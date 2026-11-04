@@ -14,45 +14,35 @@
 # ---
 
 # %% [markdown]
-# # ETF allocation: how much is the signal, and how much is the weighting
+# <a id="etf-allocation-how-much-is-the-signal-and-how-much-is-the-weighting"></a>
 #
-# [`14_backtest`](14_backtest.ipynb) traded every prediction set one way: pick the top k funds by
-# predicted score and hold them in equal weight. That rule makes one decision - **which** funds to
-# hold - and declines the other, which is **how much** of each. This notebook makes the second
-# decision six different ways on the same predictions and measures what it is worth.
+# # ETF 资产配置：收益有多少来自信号，有多少来自加权方式
 #
-# The reason to ask is that the two decisions are not obviously comparable in size. A weighting
-# scheme can only redistribute capital among funds the signal already chose; it cannot put money
-# into a fund the ranking left out. So the question is not whether a better allocator helps, it is
-# whether the help is on the scale of the difference between model families, or an order of
-# magnitude below it.
+# [`14_backtest`](14_backtest.ipynb) 只用一种方式交易每个预测集：按预测分数选出排名前 k 的基金，并等权持有。该规则作出了一个决策——持有**哪些**基金——但没有
+# 决定另一个问题，即每只基金持有**多少**。本 notebook 会在相同预测上以六种不同方式作出第二个决策，并衡量其价值。
 #
-# **The concentration is swept alongside the allocator, because the two interact.** At a top-5
-# selection there is little for an allocator to do and the schemes converge on each other; at
-# top-20 the basket holds funds with genuinely different volatilities and the schemes separate.
-# Reading either axis alone would attribute the interaction to whichever one was varied.
+# 之所以提出这个问题，是因为两个决策的影响大小并不明显可比。加权方案只能在信号已经选出的基金之间重新分配资金，无法投资排名未选中的基金。因此，问题不是更好的配置器
+# 是否有帮助，而是它带来的帮助能否与模型系列之间的差异相提并论，还是会小一个数量级。
 #
-# **Learning objectives**
+# **集中度会与配置器一起搜索，因为二者会相互影响。**选择 Top-5 时，配置器发挥的空间很小，各方案结果趋同；选择 Top-20 时，篮子中基金的波动率确有差异，各方案也会
+# 拉开差距。只看其中一个维度，会把这种交互影响归因于当时改变的那个维度。
 #
-# - Say what a portfolio allocator can and cannot change about a strategy built on a ranking.
-# - Compare equal-weight, score-weighted, inverse-volatility, risk-parity, mean-variance and
-#   hierarchical risk parity on one set of predictions.
-# - Read an allocator comparison against the spread across prediction sources, rather than on its
-#   own scale.
-# - Say why the concentration level and the allocator have to be swept together.
+# **学习目标**
 #
-# **Book reference**: Chapter 17, Sections 17.2 to 17.8.
+# - 说明组合配置器能改变、不能改变基于排名构建的策略中的哪些内容。
+# - 在同一组预测上比较等权、分数加权、逆波动率、风险平价、均值-方差和层次风险平价。
+# - 将配置器之间的差异与预测来源之间的差异进行对照，而非只看配置器自身的表现尺度。
+# - 说明为何集中度和配置器必须共同搜索。
 #
-# **Prerequisites**: [`14_backtest`](14_backtest.ipynb), whose signal-stage results select the
-# prediction sets this sweep starts from.
+# **书中参考**：第 17 章第 17.2 至 17.8 节。
 #
-# **What it writes**: one row in `backtest_runs` per prediction set, concentration level and
-# allocator, at `stage='allocation'`. [`16_risk_management`](16_risk_management.ipynb) overlays
-# risk rules on the leading combinations from here, and [`17_costs`](17_costs.ipynb) then prices
-# the winner of both.
+# **前置条件**：[`14_backtest`](14_backtest.ipynb) 的信号阶段结果决定本次搜索的起始预测集。
+#
+# **写入内容**：在 `stage='allocation'` 下，为每个预测集、集中度和配置器组合向 `backtest_runs` 写入一行。
+# [`16_risk_management`](16_risk_management.ipynb) 会在此处的领先组合上叠加风险规则，随后 [`17_costs`](17_costs.ipynb) 会评估两者胜出组合的成本。
 
 # %%
-"""Sweep portfolio allocators and concentration levels over the leading ETF predictions."""
+"""针对 ETF 领先预测搜索组合配置器与集中度。"""
 
 import json
 import time
@@ -91,28 +81,23 @@ warnings.filterwarnings("ignore")
 CASE_STUDY_ID = "etfs"
 LABEL = ""
 MAX_SYMBOLS = 0
-# None means every live prediction set; an int caps the shortlist.
+# None 表示使用所有当前有效的预测集；整数值用于限制候选清单的长度。
 TOP_N_PREDICTIONS = None
-# Both names stay bound here although nothing below reads them: that is what makes the harness
-# force preview and supply a workspace - `_declares_tier_and_workspace` in `tests/pm_helpers.py`
-# looks for exactly this pair. Without them the canonical
-# branch regenerates in place, which needs symlinks a CI checkout does not have.
+# 尽管下方不会读取这两个名称，此处仍保留绑定，以便测试框架强制使用预览层级并提供工作区——`tests/pm_helpers.py` 中的
+# `_declares_tier_and_workspace` 会专门查找这一对变量。若没有它们，规范分支会在原地重新生成内容，而这需要 CI 检出目录中不存在的符号链接。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 
 # %% [markdown]
-# ## 1. Which predictions the sweep starts from
+# <a id="1-which-predictions-the-sweep-starts-from"></a>
 #
-# The prediction sets carried forward are the leaders **by signal-stage Sharpe**, not by
-# information coefficient. That is the selection rule the case study states, and
-# [`14_backtest`](14_backtest.ipynb) is where the two orderings were shown to disagree: a ranking
-# that correlates well with returns across the whole cross-section is not the same thing as a
-# ranking whose head is worth holding.
+# ## 1. 搜索的起始预测集
 #
-# `checkpoints_per_config` caps how many checkpoints of a single configuration may advance. Without
-# it a family that saves eight checkpoints of one network would fill the shortlist with eight
-# near-identical variants of one model, and the allocator comparison below would be measured almost
-# entirely on that one prediction.
+# 后续使用的预测集是**按信号阶段 Sharpe** 排出的领先配置，而非按信息系数排序。这是案例研究声明的选择规则；[`14_backtest`](14_backtest.ipynb) 展示了两种排名
+# 会产生分歧：在整个横截面上与收益相关性较高的排序，不等于其前端值得持有的排序。
+#
+# `checkpoints_per_config` 限制单个配置最多有多少个检查点进入后续阶段。如果没有此限制，某个模型系列可能会因一个网络保存了八个检查点，就让八个几乎相同的变体
+# 填满候选清单；下方的配置器比较就几乎完全基于同一个预测。
 
 # %%
 bt_config = get_backtest_config(CASE_STUDY_ID)
@@ -124,17 +109,11 @@ CHECKPOINTS_PER_CONFIG = get_checkpoints_per_config(CASE_STUDY_ID)
 print(f"Case study: {CASE_STUDY_ID}, label: {LABEL}")
 
 # %% [markdown]
-# **The population the ranking runs over.** A model notebook that refits publishes a second
-# generation under the same population name, and the generation it replaced stays in the registry:
-# complete, current under a schema version that has not moved, and carrying whatever backtests the
-# previous sweep registered for it. Ranking over both lets an identity its own publisher has
-# retired take a slot from a live one, which is not a reporting error - the retired row is what
-# every stage after this one then builds on. `split_unpublished_members` reads the population
-# lineage, and the surviving members are what every reader below is scoped to.
+# **排名所依据的模型群体。**模型 notebook 重新拟合后，会在同一模型群体名称下发布新一代，而被替代的代次仍保留在登记表中：它仍完整，模式版本未变，并且保留着此前
+# 搜索为其登记的回测结果。如果将两代都纳入排名，发布者已退役的身份可能会挤掉当前有效身份的名额；这并非单纯的报告错误——后续每个阶段都会基于退役行继续构建。
+# `split_unpublished_members` 会读取模型群体沿革，之后的所有读取都限定在筛选后仍有效的成员上。
 #
-# It keeps what a population currently lists, rather than dropping what one has retired. The two
-# differ by the identities no population ever listed, which nobody retired and an exclusion set
-# therefore admits.
+# 它保留当前模型群体列出的成员，而不只是排除已退役的成员。二者的差别是从未被任何群体列出的身份：没人将这些身份退役，因此排除集合仍会放行它们。
 
 # %%
 LIVE_PREDICTIONS = (
@@ -170,32 +149,22 @@ print(f"{len(top_preds)} prediction sets advance, ranked by equal-weight top-k S
 top_preds.select("source", "sharpe")
 
 # %% [markdown]
-# ## 2. The sweep
+# <a id="2-the-sweep"></a>
 #
-# Every advancing prediction, crossed with every concentration level and every allocator. As in the
-# signal stage this is orchestration over one `run_backtest` call: the allocator travels inside the
-# strategy specification, so it lands in the backtest hash and a combination already registered is
-# not recomputed.
+# ## 2. 搜索
+#
+# 每个进入本阶段的预测，都会与每个集中度和每个配置器组合。与信号阶段一样，这里是对单次 `run_backtest` 调用进行编排：配置器包含在策略规格中，因此会纳入回测哈希，
+# 登记表中已有的组合不会重复计算。
 
 # %%
 prices = load_backtest_prices_for(CASE_STUDY_ID, LABEL, split="validation", max_symbols=MAX_SYMBOLS)
 
-# `MAX_SYMBOLS` reduces the price panel, and until the run says so in its own specification
-# that reduction did not reach `backtest_hash`: a reduced run and the full run over the same
-# predictions hashed alike, so the second was served the first's result and the reduction
-# bought nothing (ml4t/agent-workspace#911). Declaring it here, before anything is hashed,
-# gives a reduced run an identity of its own; `run_backtest` checks the panel against the
-# declaration and narrows the predictions to it, so the sweep ranks the cross-section this
-# says it ranks and `n_assets` above describes that same set. A full run declares nothing and
-# is byte-identical to before.
-# A reduced run is a preview run. Refused on the canonical tier so a narrowed result can
-# never land in the registry the book's numbers come from, and so the two can never sit in
-# one registry to be ranked against each other: `resolve_best_predictions` takes MAX(sharpe)
-# over every backtest of a prediction, and a Sharpe earned over a handful of names would
-# advance a configuration ahead of one earned over the whole panel. `us_equities_panel` 16
-# through 19 already refuse the parameter this way, and `canonically_refused_parameters`
-# reads the refusal out of the source, so the canonical fixture path drops the name rather
-# than handing the notebook something its first cell raises on.
+# `MAX_SYMBOLS` 会缩减价格面板；在运行规格声明该缩减之前，它不会纳入 `backtest_hash`：对相同预测的缩减运行和完整运行会得到相同哈希，因此第二次运行会直接读取
+# 第一次的结果，缩减并未生效（ml4t/agent-workspace#911）。在任何哈希生成前于此处声明，可为缩减运行赋予独立身份；`run_backtest` 会根据声明检查面板并将预测范围缩小到该面板，
+# 因此搜索实际排序的横截面与此声明一致，上方的 `n_assets` 也描述同一集合。完整运行不声明缩减，其行为与之前逐字节相同。
+# 缩减运行属于预览运行。规范层级会拒绝该参数，以防缩窄后的结果进入本书数值所来自的登记表，也避免两者进入同一登记表相互排名：`resolve_best_predictions` 会在某个预测的
+# 所有回测结果中取 MAX(sharpe)，而只在少数标的上得到的 Sharpe 可能让某配置超过在整个面板上得到的 Sharpe。`us_equities_panel` 第 16 至 19 章已按这种方式拒绝该参数；
+# `canonically_refused_parameters` 会从源码读取此拒绝规则，因此规范测试夹具路径会删除该参数，而不会将一个会在 notebook 第一个单元报错的配置传进来。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
@@ -219,18 +188,12 @@ print(
 )
 
 # %% [markdown]
-# Mean-variance optimization is the one allocator whose cost is not bounded by the grid: it inverts
-# a covariance matrix per rebalance, and on a wide basket that is where the sweep's time goes. The
-# loop measures its first fit, projects the remainder, and drops it from the rest of the grid if
-# that projection exceeds the budget - reporting that it did, because an allocator silently absent
-# from the comparison below would read as one that was tried and lost.
+# 均值-方差优化是唯一成本不由网格规模限制的配置器：它在每次再平衡时都会求协方差矩阵的逆，篮子较宽时这一步会占用搜索的大部分时间。循环会测量首次拟合所需时间，
+# 估算剩余部分；如果预计总耗时超出预算，就从网格后续部分移除该配置器，并明确报告这一情况，因为如果配置器悄悄缺席下方比较，会被误解为它参与搜索但表现不佳。
 
 # %% [markdown]
-# Two facts, and a reader needs both: what the **stage** holds before this run, and what **this
-# execution** did. `run_backtest` returns a cached result and a fresh fit through the same call,
-# so a warm re-run would otherwise report a completed sweep in no time at all - a wrong number
-# that looks exactly like a right one - while reporting only what this run computed would make
-# that same re-run look like an empty stage.
+# 读者需要同时了解两项事实：本次运行前该**阶段**已有哪些结果，以及**本次执行**实际完成了什么。`run_backtest` 通过同一调用返回缓存结果或新拟合结果，因此如果不区分二者，
+# 热启动重跑就会在瞬间报告搜索完成——一个看似正确、实则错误的数字；而如果只报告本次计算的内容，同一次重跑又会看起来像一个空阶段。
 
 # %%
 BUDGET_SECONDS = 3600
@@ -322,15 +285,11 @@ print(
     f"{reuse_disclosure(n_done - served - len(failures), served, len(failures))}"
 )
 
-# What this sweep actually advanced, which is narrower than "every live prediction". The
-# allocation stage holds rows from earlier sweeps too, and a live prediction this run did not
-# advance still has historical allocation rows. Reporting over those would let a prediction the
-# current sweep never touched set the source spreads, the concentration table and the leaders.
+# 本次搜索实际推进的预测集范围比“所有当前有效预测”更窄。资产配置阶段也保留了此前搜索的行；本次未推进的当前有效预测仍可能有历史资产配置行。若将它们纳入报告，
+# 当前搜索从未处理的预测就会影响预测来源差异、集中度表和领先配置。
 ADVANCED_PREDICTIONS = top_preds["prediction_hash"].to_list()
 
-# An allocator dropped part-way through the grid has results for some cells and not others, so
-# its average is taken over an easier subset than a complete allocator's. Comparing the two
-# would read the truncation as a property of the method.
+# 在网格运行中途被移除的配置器只在部分单元格中有结果，因此其均值是在比完整配置器更容易的子集上计算的。比较二者会把截断误当成方法本身的属性。
 INCOMPLETE_ALLOCATORS = sorted(MVO_METHODS) if skip_mvo else []
 if INCOMPLETE_ALLOCATORS:
     print(
@@ -345,15 +304,14 @@ else:
     print("no backtest raised")
 
 # %% [markdown]
-# ## 3. What the allocator bought
+# <a id="3-what-the-allocator-bought"></a>
 #
-# From here the notebook queries the registry rather than the sweep it just ran, so the tables
-# describe the whole registered allocation stage and not the part this session happened to compute.
+# ## 3. 配置器带来了什么
 #
-# The comparison is restricted to this notebook's label and to the prediction sets that advanced.
-# Both restrictions matter: the registry accumulates rows from every label the case study has ever
-# swept, and from earlier sweeps whose shortlist differed, and folding those in would rank
-# allocators on a population that was never compared against itself.
+# 从这里开始，本 notebook 查询登记表，而非刚刚运行的搜索，因此表格描述的是整个已登记资产配置阶段，而不仅是本次会话碰巧计算的部分。
+#
+# 比较范围限定为本 notebook 的标签和已推进的预测集。这两个限制都很重要：登记表会累积本案例研究搜索过的所有标签，以及候选清单不同的早期搜索结果；若把这些行混在一起，
+# 就会基于一个从未作为整体相互比较过的模型群体来排列配置器。
 
 # %%
 explorer = BacktestExplorer(CASE_STUDY_ID)
@@ -367,13 +325,12 @@ if alloc_comparison.is_empty():
     raise RuntimeError("the allocation stage registered no comparable rows")
 
 # %% [markdown]
-# ### Against what the allocator changed, and what the prediction changed
+# <a id="against-what-the-allocator-changed-and-what-the-prediction-changed"></a>
 #
-# The bar chart is the mean Sharpe per allocator. On its own it says which weighting scheme did
-# best on average, which is the less interesting half. The number printed beneath it is the one to
-# read it against: the spread across allocators next to the spread across the prediction sets they
-# were applied to. If the second is the larger, then which model produced the ranking decided more
-# than how the ranking was weighted, and no allocator rescues a prediction that had nothing in it.
+# ### 对比配置器和预测各自带来的变化
+#
+# 柱状图显示各配置器的平均 Sharpe。它单独只能说明哪种加权方案的平均表现最好，这只是问题较次要的一面。下方打印的数值才是解读它所需的对照：一方面是不同配置器之间的
+# 差异，另一方面是这些配置器所应用的预测集之间的差异。如果后者更大，说明由哪个模型生成排序，比如何为排序加权影响更大；任何配置器都无法挽救一个本身不含信息的预测。
 
 # %% tags=["results"]
 alloc_comparison
@@ -396,9 +353,8 @@ fig.update_layout(
     title="Mean Sharpe by weighting scheme",
     height=380,
     width=800,
-    # The left margin is explicit because the allocator names are the y tick labels and the
-    # longest of them ran off the canvas: the rendered PNG read "ormal_weighted" and
-    # "score_weighted". Plotly sizes the default margin before it lays the labels out.
+    # 左侧边距显式设置，因为配置器名称是 y 轴刻度标签，最长的几个此前会超出画布：渲染出的 PNG 上显示为 "ormal_weighted" 和
+#    "score_weighted"。Plotly 会在排布标签之前就确定默认边距。
     margin=dict(t=90, l=150),
 )
 _span = ordered["avg_sharpe"]
@@ -410,19 +366,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The whole allocation stage for this label, with the concentration and the weighting scheme read
-# back out of each row's own stored specification. They are not columns of the registry: they are
-# part of what the backtest hash was taken over, so reading them from the spec is reading the same
-# declaration the run was identified by rather than a second copy of it.
+# 本标签下整个资产配置阶段的结果；集中度和加权方案均从各行自身保存的规格中读回。它们不是登记表的列，而是参与计算回测哈希的内容，因此从规格中读取就是读取运行身份所依据的
+# 同一份声明，而非其第二个副本。
 #
-# It takes two readers, because neither carries both halves. `resolve_best_backtest_runs` returns
-# the stored specification and projects the model away; `BacktestExplorer.best` returns the model
-# and drops the specification. They share `backtest_hash`, which is what the join is on.
+# 这里需要两个读取器，因为没有一个能同时提供两部分信息。`resolve_best_backtest_runs` 返回已保存的规格，但会移除模型信息；`BacktestExplorer.best` 返回模型信息，
+# 但会丢弃规格。二者共有 `backtest_hash`，因此以此字段连接。
 
 
 # %%
 def _strategy_field(spec_json: str, section: str, field: str):
-    """Read one declared field out of a registered backtest specification."""
+    """从已登记的回测规格中读取一个已声明字段。"""
     return strategy_view(json.loads(spec_json)).get(section, {}).get(field)
 
 
@@ -460,22 +413,16 @@ allocation_rows = (
         how="inner",
     )
 )
-# Dropped here rather than at each reader. An allocator that ran part of the grid is excluded
-# from the allocator comparison above for a reason that holds everywhere: its average is taken
-# over an easier subset. Filtering only the concentration table left its partial rows moving the
-# prediction-source spread below - which is then compared against a span computed on the filtered
-# frame - and standing among the leading combinations at the end.
+# 在此处统一排除，而非让每个读取器分别排除。由于中途只运行了部分网格的配置器，其平均值是在较容易的子集上计算的，因此已从上方配置器比较中排除。若只在集中度表中
+# 过滤，其部分行仍会影响下方的预测来源差异——而该差异会与过滤后的数据框计算出的范围相比较——还可能出现在最后的领先组合中。
 if INCOMPLETE_ALLOCATORS:
     allocation_rows = allocation_rows.filter(~pl.col("allocator").is_in(INCOMPLETE_ALLOCATORS))
 if allocation_rows.is_empty():
     raise RuntimeError("no allocation row carries both a stored specification and a source")
 
 # %% [markdown]
-# Beneath the spread comparison, the same rows crossed the other way: one row per concentration
-# level, one column per allocator. A weighting scheme has nothing to redistribute when the basket
-# is small, so the columns should converge at the tightest concentration and separate as the basket
-# widens - and where they do not, the allocator is responding to something other than how much the
-# holdings differ from each other.
+# 在差异对比下方，同一批行会以另一种方式交叉排列：每个集中度一行，每个配置器一列。篮子较小时，加权方案几乎没有可重新分配的内容，因此集中度最高时各列应趋于一致，
+# 随着篮子扩大，各列应逐渐分开；若没有这种情况，说明配置器响应的并非持仓之间的差异程度。
 
 # %% tags=["results"]
 by_source = allocation_rows.group_by("source").agg(pl.col("sharpe").mean().alias("avg_sharpe"))
@@ -501,17 +448,16 @@ print("\nMean Sharpe by concentration and allocator:")
 print(concentration.pivot(on="allocator", index="top_k", values="avg_sharpe"))
 
 # %% [markdown]
-# ### The leading combinations
+# <a id="the-leading-combinations"></a>
+#
+# ### 领先组合
 
 # %% tags=["results"]
-# Ranked over the whole advanced allocation stage, then narrowed to the allocators whose grid
-# completed - so a truncated allocator cannot lead the table on the easier subset it finished.
-# The ranking is taken deep and cut to ten afterwards rather than asked for ten and filtered,
-# which would return fewer than ten rows whenever an excluded row was inside the top ten.
+# 先在整个已推进的资产配置阶段排序，再限定为网格已完成的配置器——这样中途截断的配置器就不会凭借已经完成的较容易子集登上榜首。先获取完整的深度排名、再截取前十，
+# 而不是先请求前十再过滤；后一种做法只要前十中包含被排除行，返回结果就会少于十行。
 #
-# The sort is re-applied after the join because a semi-join carries no ordering guarantee: it
-# returns the left rows that matched, in whatever order the join produced them, so `head(10)`
-# on the unsorted result would be ten eligible rows rather than the ten leading ones.
+# 连接后会重新排序，因为半连接不保证顺序：它会按连接结果生成的任意顺序返回匹配的左侧行。因此，对未排序结果调用 `head(10)`，得到的只是十个符合条件的行，
+# 而非排名前十的行。
 _leaders = explorer.best(
     stage="allocation", top_n=100000, label=LABEL, prediction_hashes=ADVANCED_PREDICTIONS
 )
@@ -522,31 +468,21 @@ if INCOMPLETE_ALLOCATORS:
 _leaders.head(10).select("source", "signal_method", "sharpe", "cagr", "max_drawdown")
 
 # %% [markdown]
-# ## 4. What to notice
+# <a id="4-what-to-notice"></a>
 #
-# **An allocator cannot choose an asset.** Every scheme here weights the same top-k basket, chosen
-# by the same predicted ranking, rebalanced on the same calendar. What separates two rows of the
-# comparison above is entirely how capital was split among funds the signal had already picked, so
-# whatever the allocator is worth is bounded above by how much the funds in that basket differ from
-# each other.
+# ## 4. 观察要点
 #
-# **The concentration is a portfolio decision made before the allocator sees anything.** Holding
-# five funds instead of twenty changes which funds are in the basket, how much of the ranking's
-# information is used, and how much any weighting scheme can move the result. It is swept here
-# rather than fixed because the answer to "does the allocator matter" is different at each level.
+# **配置器无法选择资产。**这里每种方案都对同一个预测排名选出的同一 Top-k 篮子进行加权，并按同一日历再平衡。上方比较中的两行之间，差别完全来自信号已选定基金之间
+# 的资金分配方式，因此配置器的价值上限取决于篮子中基金的差异程度。
 #
-# **Mean-variance is the one scheme whose cost scales with the basket.** Estimating a covariance
-# matrix from a rolling window and inverting it is where the sweep's time goes, and the estimation
-# error in that matrix is also why the theoretical advantage over a simpler scheme often does not
-# appear. The budget check above is an operational guard, not a judgement about the method.
+# **集中度是在配置器发挥作用之前作出的组合决策。**持有 5 只而非 20 只基金，会改变篮子中的基金、实际使用的排名信息量，以及任何加权方案改变结果的空间。因此这里会对
+# 集中度进行搜索，而非将其固定，因为“配置器是否重要”的答案会随集中度而变化。
 #
-# **Known limitations.** Every Sharpe here is gross of the cost differences between schemes: a
-# scheme that rebalances weights within a stable basket trades more than one that does not, and
-# nothing in this stage charges it for that. [`17_costs`](17_costs.ipynb) is where that is priced.
-# The volatility windows are declared rather than tuned. And this is measured on validation folds
-# throughout; the holdout is not consulted.
+# **均值-方差是唯一成本随篮子规模增长的方案。**从滚动窗口估计协方差矩阵并求其逆，会占用大量搜索时间；矩阵中的估计误差也解释了为何该方法的理论优势经常未能
+# 体现。上方的预算检查是运行保障，而非对该方法的评价。
+#
+# **已知局限。**这里所有 Sharpe 都未反映不同方案之间的交易成本差异：在稳定篮子内调整权重的方案，交易次数会多于不调整的方案，而本阶段不会向其收取额外成本。
+# [`17_costs`](17_costs.ipynb) 会对这项成本进行评估。波动率窗口是预先声明而非经调优得到的。此外，所有结果都在验证折上测量；不会查看留出集。
 
 # %% [markdown]
-# **Next**: [`16_risk_management`](16_risk_management.ipynb) overlays position and portfolio risk
-# rules on the leading combinations here, and [`17_costs`](17_costs.ipynb) then walks a cost grid
-# over whichever of the two the measurement favours.
+# **下一步**：[`16_risk_management`](16_risk_management.ipynb) 会在此处的领先组合上叠加仓位和组合风险规则；随后 [`17_costs`](17_costs.ipynb) 会根据测量结果偏好的方案进行成本网格搜索。

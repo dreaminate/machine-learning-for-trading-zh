@@ -45,15 +45,14 @@ from pathlib import Path
 
 from sanitize_notebook_paths import REPO_ROOT, _iter_notebooks
 
-# Two serializations occur, depending on whether ``tags`` is the last key of the
-# cell's metadata object. Both are removed whole; the comma is part of the match
-# so the surrounding JSON stays valid.
+# 根据 ``tags`` 是否为单元格元数据对象的最后一个键，会出现两种序列化形式。
+# 两者都整体移除；逗号属于匹配的一部分，使周围 JSON 仍保持有效。
 #
-#   mid-object:   "tags": [],          -> drop the line
-#   last key:     ...,\n   "tags": []  -> drop the line and the preceding comma
+#   对象中间：   "tags": [],          -> 删除该行
+#   最后一个键： ...,\n   "tags": []  -> 删除该行及前面的逗号
 #
-# ``\[\]`` only ever matches an *empty* list, so multi-line non-empty tag blocks
-# ("tags": [\n "parameters"\n ]) can never be touched.
+# ``\[\]`` 只匹配*空*列表，因此绝不会改动跨多行的非空标签块
+# （"tags": [\n "parameters"\n ]）。
 PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r'[ \t]*"tags": \[\],\n'), ""),
     (re.compile(r',\n[ \t]*"tags": \[\]\n'), "\n"),
@@ -70,10 +69,9 @@ def strip_text(text: str) -> tuple[str, int]:
 
 
 def paired_py_has_fossil(nb: Path) -> bool:
-    """True if this notebook's paired .py carries `tags=[]` markers of its own.
+    """本 Notebook 配对的 .py 自身带有 `tags=[]` 标记时，返回 True。
 
-    Both sides then agree and the notebook loads; stripping one side would break
-    the pair. See module docstring.
+    此时两侧一致，Notebook 可以加载；只移除一侧会破坏配对关系。参见模块文档字符串。
     """
     py = nb.with_suffix(".py")
     return py.exists() and "tags=[]" in py.read_text(encoding="utf-8", errors="replace")

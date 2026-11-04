@@ -54,12 +54,10 @@ if TYPE_CHECKING:
     from case_studies.research.workspace import Study
 
 
-# Coordinate descent and the BLAS kernels behind these fits reduce in thread-order, so a fit is
-# a deterministic function of the pool rather than of the data alone. Measured on
-# crypto_perps_funding lasso_f0.08: identical training_hash 51c3b31a83a2 under both arms, with
-# prediction digests 37352b2ff14a4b6a uncapped (pools 16/24) against c81ca6b5302e1dc2 capped.
-# Fixed rather than derived: a value like -1 varies with the host, so a result would not be
-# identity-stable across the readers' hardware.
+# 坐标下降及其底层 BLAS 内核按线程顺序执行归约，因此拟合结果确定地取决于线程池，而非仅取决于数据。crypto_perps_funding 的
+# lasso_f0.08 实测：两种线程策略下 training_hash 均为 51c3b31a83a2，预测摘要则分别为未限额时的 37352b2ff14a4b6a（线程池 16/24）
+# 和限额后的 c81ca6b5302e1dc2。
+# 该值固定，而非从主机推导：类似 -1 的值会随主机改变，因此无法保证结果在不同读者的硬件上保持身份稳定。
 LINEAR_THREAD_LIMIT = 1
 
 _MODEL_CLASSES = {
@@ -71,14 +69,12 @@ _MODEL_CLASSES = {
 }
 from case_studies.utils.preview_fields import LINEAR_PREVIEW_FIELDS as _PREVIEW_FIELDS
 
-# Declared behaviour of this runner. Bump when a change here would change a fitted result: the
-# model classes it dispatches to, how a hyperparameter is derived, the fitting procedure, or what
-# is predicted. Do not bump for logging, comments, refactoring or anything a run merely records.
+# 声明此运行器的行为版本。当此处改动会改变拟合结果时应提升版本，包括分派的模型类、超参数推导方式、拟合流程或预测内容。日志、注释、重构或运行
+# 仅作记录的内容发生变化时，不要提升版本。
 LINEAR_RUNNER_VERSION = 1
 
-# Re-exported so the runner's own callers and tests keep one import. The rule and the measurement
-# behind it are in case_studies/utils/derived_params.py, which the GBM runner uses for the same
-# reason on Huber's delta.
+# 重新导出该符号，使运行器的调用方和测试只需使用一个导入路径。其规则及测量过程位于 case_studies/utils/derived_params.py；GBM 运行器基于相同
+# 原因也在此使用 Huber delta 的相关逻辑。
 DERIVED_PARAM_SIGNIFICANT_DIGITS = _DERIVED_PARAM_SIGNIFICANT_DIGITS
 
 
@@ -123,7 +119,7 @@ class _BatchCandidate:
 
 
 def _sha256(path: Path) -> str:
-    """Digest a fitted-state artefact. Recovery compares these; identity does not use them."""
+    """计算拟合状态产物的摘要。恢复流程会比较该摘要；身份不使用它。"""
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
@@ -132,19 +128,14 @@ def _sha256(path: Path) -> str:
 
 
 def _source_identity() -> dict[str, int | str]:
-    """The behaviour of this runner, declared rather than fingerprinted.
+    """以声明版本标识运行器行为，而非对其进行指纹计算。
 
-    This used to be the SHA-256 of ``linear.py`` and ``utils/modeling.py``, which made every
-    edit to either file - a comment, a log line, a refactoring that moved code without changing
-    it - invalidate every linear result ever registered. That is unworkable against the rule
-    that a fix which does not change a result must not force a refit, and it is why the same
-    configuration could not survive an unrelated change to a neighbouring function.
+    过去该值是 ``linear.py`` 和 ``utils/modeling.py`` 的 SHA-256，因此编辑任一文件都会使所有已登记的线性模型结果失效——包括只改注释、
+    日志行，或不改变行为的重构。这与“不会改变结果的修复不得强制重新拟合”这一规则相冲突，也使同一配置无法跨越相邻函数中的无关修改继续复用。
 
-    What replaces it is a declaration. ``LINEAR_RUNNER_VERSION`` is bumped when a change to this
-    module would change a fitted result; ``FOLD_PREPARATION_VERSION`` covers the shared fold
-    preparation the same way. ``tests/test_linear_identity.py`` pins the coefficients these
-    versions claim to describe and fails when they move without a bump, so the declaration is
-    checked rather than trusted.
+    现在改为版本声明。当本模块的改动会改变拟合结果时，提高 ``LINEAR_RUNNER_VERSION``；共享折准备逻辑则由 ``FOLD_PREPARATION_VERSION``
+    以相同方式标识。``tests/test_linear_identity.py`` 会固定检验这些版本所描述的系数；若系数改变而版本未提升，测试就会失败，因此声明会经过检查，
+    而不是被盲目信任。
     """
     return {
         "linear_runner": LINEAR_RUNNER_VERSION,
@@ -170,12 +161,10 @@ def _runtime_provenance(study: Study, *, notebook: str | None = None) -> dict[st
         "python": platform.python_version(),
         "source_commit": commit,
     }
-    # `notebook_path` says which notebook produced a row; `entry_point` says which module ran.
-    # Different questions, and the module is legitimately shared - several notebooks call this one,
-    # so `entry_point` cannot name a notebook and should not try. Both sit in
-    # `registry/specs.py:_V2_PROVENANCE_FIELDS`, so neither reaches the training identity. Absent
-    # when the caller names no notebook: a holdout reconstruction is not a notebook run, and a
-    # wrong notebook name would be worse than none.
+    # `notebook_path` 表示生成该行的笔记本；`entry_point` 表示运行的模块。
+    # 两者回答不同问题，且模块确实由多个笔记本共用，因此 `entry_point` 无法也不应标识笔记本。二者都属于
+    # `registry/specs.py:_V2_PROVENANCE_FIELDS`，不会进入训练身份。调用方没有指定笔记本时留空：holdout 重建并非笔记本运行，错误的笔记本名称比
+    # 不提供名称更糟。
     if notebook:
         record["notebook_path"] = notebook
     return record
@@ -254,10 +243,9 @@ def _load_preset(config_name: str) -> dict[str, Any]:
 
 
 def _quantize_derived(value: Any) -> Any:
-    """Round a data-derived float to the digits that carry information.
+    """将数据推导的浮点数四舍五入到承载信息的有效位数。
 
-    See :mod:`case_studies.utils.derived_params`. Applied before the value is recorded and before
-    it is passed to the estimator, so the identity always describes the fitted model.
+    参见 :mod:`case_studies.utils.derived_params`。在记录数值和传给估计器之前应用该处理，使身份始终描述实际拟合的模型。
     """
     return _quantize_shared(value)
 
@@ -435,20 +423,16 @@ def _build_resolved_request(
     return spec, context
 
 
-# The joined dataset for the configurations currently being resolved. Every configuration of a
-# label reads the same one, and re-reading it per configuration cost 0.8s each on etfs and far
-# more on the panels, where the feature parquet is 4.2 GB and 6.8 GB rather than 140 MB.
+# 当前正在解析的配置所使用的连接后数据集。同一标签的每个配置都会读取同一数据集；若每个配置都重新读取，etfs 上每次耗时 0.8s，而在面板数据上
+# 耗时高得多，特征 parquet 大小分别为 4.2 GB、6.8 GB（而非 140 MB）。
 #
-# One entry, and it is re-validated rather than trusted. A cache that answers from what a loader
-# returned earlier is only safe while nothing that decides the loader's answer has changed, so
-# the entry records which loader produced it and what its input files looked like, and a hit that
-# cannot show both are unchanged is discarded. Skipping that check is how a run reads a dataset
-# it has already replaced.
+# 缓存只有一个条目，并且每次都会重新校验，而非盲目信任。只有当决定加载器返回结果的所有条件都未改变时，读取旧结果才安全；因此条目会记录生成它的
+# 加载器及输入文件状态。若命中缓存却无法证明二者均未改变，就丢弃该条目。跳过这项检查会让运行读取已经被替换的数据集。
 _INPUT_MEMO: dict[tuple[str, str, str, int], tuple[Any, Any, Any, tuple]] = {}
 
 
 def _artifact_stamp(mds: Any) -> tuple:
-    """Size and modification time of every file the dataset was built from."""
+    """数据集构建所用每个文件的大小和修改时间。"""
     artifacts = (getattr(mds, "lineage_inputs", None) or {}).get("artifacts") or {}
     stamp = []
     for name, path in sorted(artifacts.items()):
@@ -461,13 +445,11 @@ def _artifact_stamp(mds: Any) -> tuple:
 
 
 def _config_stamp(study: Study) -> str:
-    """Digest of the configuration the walk-forward folds are derived from.
+    """对推导前向滚动折所用配置计算摘要。
 
-    The artifact stamp covers the feature and label files. The fold boundaries do not come from
-    those: `setup.yaml` holds the walk-forward parameters, and editing one changes `mds.splits`
-    without touching a parquet file. Stamping by content rather than by size and modification
-    time because the edits that matter are often the same length - `train_size: 4D` to
-    `train_size: 3D` leaves both unchanged.
+    产物戳涵盖特征和标签文件，但折边界并非从这些文件推导：前向滚动参数保存在 `setup.yaml` 中，修改参数会改变 `mds.splits`，却不会改动任何
+    parquet 文件。应根据配置内容计算摘要，而不是根据文件大小和修改时间，因为关键配置修改后文件长度常常不变——例如将 `train_size: 4D` 改为
+    `train_size: 3D`，文件大小和修改时间都可能保持不变。
     """
     root = Path(study.root) / "config"
     if not root.is_dir():
@@ -506,7 +488,7 @@ def _load_inputs(study: Study, request: dict[str, Any], tier, max_symbols: int):
 
 
 def clear_input_memo() -> None:
-    """Drop the held dataset. For tests, and for freeing memory between labels."""
+    """释放暂存的数据集，用于测试以及在标签之间释放内存。"""
     _INPUT_MEMO.clear()
 
 
@@ -592,9 +574,7 @@ def _compatibility_key(request: dict[str, Any]) -> str:
 def resolve_model_request(study: Study, request: dict[str, Any]):
     base = _load_batch_base(study, request)
     mds = base["mds"]
-    # The same preparation the batch planner uses. When these were two implementations they
-    # disagreed by 1.4e-11 in the standardised design matrix, which was enough to move every
-    # data-derived alpha and give one declared configuration two training identities.
+    # 与批处理规划器使用相同的准备流程。过去两处分别实现时，标准化设计矩阵会相差 1.4e-11，足以改变所有数据推导的 alpha，使同一声明配置产生两个训练身份。
     folds = prepare_standardized_folds(
         mds, base["splits"], train_sample_frac=base["train_sample_frac"]
     )
@@ -619,30 +599,20 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
 
 
 def _require_holdout_temporal_features(mds, split: dict[str, Any]) -> None:
-    """Refuse to re-key onto a holdout fold the fold-scoped temporal artifact does not cover.
+    """若按折限定的时序产物未覆盖 holdout 折，则拒绝重键控到该折。
 
-    Stage 04 writes model-based features per validation fold, and `locked_holdout_split` takes
-    the holdout fold's id from the spec's CV, defaulting to 0. Both ways of getting this wrong
-    are silent:
+    Stage 04 按验证折写入基于模型的特征，`locked_holdout_split` 从 spec 的 CV 中读取 holdout 折编号，缺省为 0。以下两种错误都会静默发生：
 
-    - a holdout id absent from the artifact joins no temporal rows, and the model fits on
-      all-null features rather than the ones it was selected with;
-    - a holdout id that collides with a validation id - id 0 is the default, and every case
-      study has a fold 0 - joins successfully against features fitted on that validation
-      fold's training window, which ends before the holdout interval begins. Nothing raises;
-      the holdout number is simply computed from the wrong feature vintage.
+    - 产物中不存在该 holdout 编号，因此连接不到任何时序特征行，模型最终使用全空特征拟合，而不是选择时所用的特征；
+    - holdout 编号与某个验证编号冲突——缺省为 0，且每个案例研究都有第 0 折——于是成功连接到基于该验证折训练窗口拟合的特征；该窗口在
+      holdout 区间开始前就结束了。整个过程不会抛出异常，holdout 预测只是使用了错误版本的特征计算。
 
-    The question asked is COVERAGE, not fold-boundary compatibility, and this is the same branch
-    `gbm.py` and `latent_factors/adapter.py:603` take. Compatibility asks whether the artifact
-    declares a fold with this geometry; for a holdout it never does, because the fold is derived
-    after stage 04 ran and the artifact cannot be rebuilt to declare it without changing the
-    sha256 the selection was made under. Asking it here refused every holdout refit on a
-    linear-carried case study with fold-scoped model-based features. The features are joined by
-    (entity, date), so what the run needs is rows spanning the dates it trains and evaluates on.
+    此处要检查的是覆盖范围，而不是折边界兼容性；`gbm.py` 和 `latent_factors/adapter.py:603` 也采用相同逻辑。兼容性检查会询问产物是否声明了
+    具有该几何结构的折；但对于 holdout，产物从未声明该折，因为它是在 stage 04 运行后才推导出来的，而且重建产物以补充声明会改变选择时所依据的
+    sha256。此前进行此项检查，导致所有携带按折区分的基于模型特征的线性案例研究都无法重拟合 holdout。特征按 (entity, date) 连接，因此运行所需
+    的只是覆盖训练和评估日期范围的行。
 
-    `reconstruct_locked_request` runs the same check. Checking here as well means the refusal
-    happens while the holdout specification is still being built, rather than after it is
-    registered.
+    `reconstruct_locked_request` 也会执行相同检查。此处再次检查，可在 holdout spec 尚在构建时拒绝无效请求，而不是等登记之后才拒绝。
     """
     if mds.temporal_by_fold is None or not mds.temporal_keys or not mds.temporal_feature_names:
         return
@@ -674,26 +644,19 @@ def rekey_holdout_spec(
     *,
     validation_spec: dict[str, Any],
 ) -> None:
-    """Recompute the fold-derived fields against the holdout fold, in place, before a lock.
+    """在锁定前，基于 holdout 折原位重算由折推导的字段。
 
-    ``spec`` arrives with its CV already replaced by the single derived holdout fold, and with
-    ``expected_prediction_keys`` and ``effective_params_by_fold`` still describing the VALIDATION
-    folds. Both are checked after the lock by ``validate_locked_expected_keys`` and by
-    ``reconstruct_locked_request``, so carrying them forward produces a lock that fails at
-    execution and dropping them produces one that fails differently. They have to be recomputed.
+    ``spec`` 传入时，CV 已替换为单个推导出的 holdout 折，而 ``expected_prediction_keys`` 和 ``effective_params_by_fold`` 仍描述
+    验证折。锁定后，二者都会分别由 ``validate_locked_expected_keys`` 和 ``reconstruct_locked_request`` 检查；沿用它们会导致执行时失败，
+    删除它们则会以另一种方式失败。因此必须重新计算。
 
-    Recomputing is not copying. A data-derived penalty - any ``alpha_frac`` configuration - is
-    resolved from the training rows of its own fold, so the holdout fold's alpha is a different
-    number from every validation fold's, and carrying one forward would lock a model that is not
-    the model selection chose. Measured on ``fx_pairs``: 48 of 84 linear specs vary their
-    parameters across folds, ``lasso_f0.85`` among them.
+    重新计算不等于复制。由数据推导的惩罚项——任何 ``alpha_frac`` 配置——都是根据各折自身的训练行解析，因此 holdout 折的 alpha 与每个验证折都
+    不同；若沿用验证折参数，就会锁定一个并非选择过程所选的模型。在 ``fx_pairs`` 上实测：84 个线性 spec 中有 48 个参数会随折变化，包含
+    ``lasso_f0.85``。
 
-    The rule that derives them lives in the preset, not in the spec, which records only the
-    resolved values. So the preset is loaded by ``config_name`` and **verified against a recorded
-    validation fold before it is trusted**: if replaying the rule does not reproduce the
-    parameters the spec already carries, the preset has changed since the validation run and
-    deriving the holdout parameters from it would silently lock a different configuration. One
-    fold is enough to establish that, and eight would cost eight fold preparations.
+    参数推导规则保存在预设中，而非 spec；spec 只记录解析结果。因此按 ``config_name`` 加载预设，并在使用前**与已记录的验证折核验**：若重放规则
+    得不到 spec 已记录的参数，就说明预设在验证运行后发生了变化；此时从新预设推导 holdout 参数会静默锁定不同配置。检查一折即可确认这一点，若检查
+    8 折则需付出 8 次折准备成本。
     """
     from case_studies.research.models import locked_holdout_split
 
@@ -758,7 +721,7 @@ def reconstruct_locked_request(
     checkpoint_kind: str,
     checkpoint_value: int | None,
 ):
-    """Reconstruct a linear holdout fit without consulting a mutable preset."""
+    """重建线性模型 holdout 拟合，不读取可变预设。"""
     from case_studies.research.models import (
         ResolvedModelRequest,
         locked_holdout_split,
@@ -807,13 +770,9 @@ def reconstruct_locked_request(
 
     split = locked_holdout_split(spec, mds.dataset, mds.date_col, study.case_study)
     if mds.temporal_by_fold is not None and mds.temporal_keys and mds.temporal_feature_names:
-        # Coverage, not fold-boundary compatibility - the branch `latent_factors/adapter.py:603`
-        # and `gbm.py` already take, for the same reason. Compatibility asks whether the stage-04
-        # artifact declares a fold with this geometry, and for a holdout that question has no good
-        # answer: the fold is derived after stage 04 ran, so the artifact does not declare it, and
-        # rebuilding it to declare it changes the sha256 the selection was made under. The
-        # features are joined by (entity, date), so what the run needs is rows spanning the dates
-        # it trains and evaluates on, not a fold labelled for it.
+        # 检查覆盖范围，而非折边界兼容性；`latent_factors/adapter.py:603` 和 `gbm.py` 也基于相同原因采用这一分支。兼容性检查会询问 stage-04 产物
+        # 是否声明了具有该几何结构的折；对 holdout 而言没有合适答案，因为该折是在 stage-04 运行后才推导的，产物并未声明它；重建产物以补充声明又会
+        # 改变选择时依据的 sha256。特征按 (entity, date) 连接，因此运行只需要覆盖训练和评估日期的行，无需为它们标记折编号。
         require_fold_scoped_temporal_holdout_coverage(
             split,
             mds.temporal_by_fold,
@@ -829,8 +788,7 @@ def reconstruct_locked_request(
         label_col=mds.label_col,
     )
     validate_locked_expected_keys(spec, expected)
-    # The holdout fit must be prepared exactly as the cross-validation fits were, or the model
-    # the holdout scores is not the model that was selected.
+    # holdout 拟合的准备方式必须与交叉验证拟合完全一致，否则用于评分的模型就不是选择阶段选出的模型。
     folds = prepare_standardized_folds(mds, [split], train_sample_frac=1.0)
     if not folds:
         raise ValueError("locked linear holdout fold could not be prepared")
@@ -950,14 +908,9 @@ def _fold_predictions(model: Any, fold: dict[str, Any], context: LinearContext) 
     else:
         predictions = np.asarray(model.predict(fold["X_val"]), dtype=np.float64)
     fold_id = int(fold["fold"])
-    # Non-finite predictions are a numerical failure and stop the run. Constant ones are not:
-    # a declared configuration whose penalty zeroes every coefficient on one fold predicts the
-    # intercept everywhere, which is a legitimate outcome of sweeping penalty strength and is
-    # what the grid is meant to expose. The scoring layer is already built for it - a fold with
-    # no cross-sectional variation yields no IC, the headline aggregates over the folds that
-    # produced one, and `n_folds_ic` next to `n_folds` is what makes the shortfall visible
-    # (`registry/metrics.py`). Raising here instead aborted the whole population for one
-    # degenerate member: it is how a binary label lost 28 configurations to one of them.
+    # 非有限预测属于数值失败，应停止运行。常数预测则不是：若声明配置的惩罚项在某折将所有系数压为零，模型会在所有位置预测截距，这是惩罚强度网格中
+    # 的一种合法结果，也是网格要揭示的现象。评分层已能处理此情况——横截面无变异的折不产生 IC，汇总指标只聚合有 IC 的折；`n_folds` 旁的
+    # `n_folds_ic` 可显示折数缺口（`registry/metrics.py`）。若在此抛出异常，一个退化配置就会中止整个样本群体；过去一个二元标签因此丢失了 28 个配置。
     if not np.isfinite(predictions).all():
         raise ValueError(f"linear fold {fold_id} produced non-finite predictions")
     return predictions
@@ -992,14 +945,10 @@ def _record_runtime(
     cpu_s: float | None = None,
     fit_s: float | None = None,
 ) -> None:
-    """Record what this training run cost, against its registry row.
+    """在注册表记录本次训练运行的成本。
 
-    Wall time on its own cannot tell a run that saturated the machine from one that spent the
-    time waiting, so CPU seconds and the ratio between them go with it, and peak resident memory
-    decides whether two notebooks can share the machine. The measurement lands in the registry
-    rather than only in the run's ``runtime.json``: the artifact is compared byte for byte when
-    the same identity is registered again, and the query that schedules the next run reads the
-    column.
+    仅看壁钟时间无法区分机器满负荷运行与等待中的运行，因此还要记录 CPU 秒数及二者之比；峰值常驻内存则用于判断两个笔记本能否共用机器。测量结果
+    写入注册表，而不只写在运行目录的 ``runtime.json`` 中：同一身份再次登记时会逐字节比较该产物，而用于安排下次运行的查询会读取该列。
     """
     from case_studies.utils.registry.registration import record_training_runtime
 
@@ -1018,12 +967,10 @@ def _fit_or_reuse_fold(
     ledger: ExecutionLedger,
     fold: dict[str, Any],
 ) -> tuple[Path, bool, float]:
-    """Fit one fold of one configuration, and return the shard it is persisted in.
+    """拟合一个配置的一折，并返回其持久化分片路径。
 
-    Returning the path rather than the frame is what bounds a compatibility group. Fold-major
-    execution fits every configuration in the group against one prepared fold, so a returned
-    frame is retained until that configuration finishes - which is after the last fold, for
-    every configuration at once.
+    返回路径而非数据帧，才能限制一个兼容组的内存占用。折优先执行会让组内每个配置都使用同一份预处理折，因此若返回数据帧，它会一直保留到该配置
+    完成——而对每个配置而言，这都要等到最后一折处理完之后。
     """
     fold_id = int(fold["fold"])
     params = spec["computation"]["model"]["effective_params_by_fold"][str(fold_id)]
@@ -1168,15 +1115,11 @@ def _fit_or_reuse_predictions(
 
 
 def _prepare_batch_fold(base: dict[str, Any], split: dict[str, Any]) -> dict[str, Any]:
-    """One prepared fold, built as one fold.
+    """单独构建并返回一个预处理折。
 
-    The batch path walks folds on the outside so that a fold set never has to be held whole, and
-    asking for the whole set here and picking one out of it gave that back: when the set fits the
-    memoisation budget it is built once and shared, but when it does not - `us_equities_panel` is
-    16 folds of 9.97 million rows by 71 features, 90 GB in total - nothing is retained, so every
-    call rebuilt all sixteen folds to return one of them. Requesting the single split is both
-    bounded and linear. Preparation is per-fold independent, so a fold built alone is the same
-    fold built alongside its neighbours.
+    批处理路径将折循环置于外层，避免一次持有整个折集合；但若此处仍请求整个集合并从中挑选单折，就会重新引入该问题：若集合未超出记忆化预算，则构建
+    一次并共享；若超出——`us_equities_panel` 有 16 折，每折 9.97 million 行、71 个特征，共 90 GB——就不会保留任何内容，每次调用都会重建全部
+    16 折后只返回其中一折。请求单个切分的内存有界且耗时随单折规模线性变化。各折准备过程互相独立，因此单独构建的折与和其他折一起构建时完全相同。
     """
     folds = prepare_standardized_folds(
         base["mds"], [split], train_sample_frac=base["train_sample_frac"]
@@ -1241,18 +1184,13 @@ def _fail_batch_candidate(candidate: _BatchCandidate, error: Exception) -> None:
 
 
 def _progress(message: str) -> None:
-    """One timestamped line per unit of work, flushed.
+    """每个工作单元输出并立即刷新的时间戳日志行。
 
-    Deliberately not a tqdm bar. This runner's output is read two ways and neither favours
-    one: papermill captures it into a notebook cell, and `nb-run.sh` tees it to a log that
-    someone greps hours later to ask whether the run is moving. A bar rewrites one line with
-    carriage returns, which a log file records as an unreadable single line and a captured
-    cell renders as the final frame only - so at 07:30 it says exactly as little as no output
-    at all.
+    特意不使用 tqdm 进度条。本运行器输出有两种读取方式，进度条均不适用：papermill 会将其捕获到笔记本单元格中，`nb-run.sh` 会将其同时写入日志，
+    供数小时后通过 grep 查询运行是否仍在推进。进度条使用回车符重写同一行，日志中会变成不可读的单行，捕获的单元格也只显示最终帧——因此到了 07:30，
+    它提供的信息与完全没有输出一样少。
 
-    Discrete lines carry the thing a bar cannot: when each unit finished. That is what makes
-    "no new line for four hours" a legible statement, which is the question this exists to
-    answer.
+    逐行日志能提供进度条无法提供的信息：每个工作单元的完成时间。因此“4 小时没有新日志行”就成为清晰可读的状态，这正是此函数要回答的问题。
     """
     print(f"[{datetime.now(UTC).strftime('%H:%M:%S')}] {message}", flush=True)
 
@@ -1388,8 +1326,7 @@ def _run_batch_group(
     dependent_indices = {candidate.index for candidate in dependent}
 
     preparation_elapsed_s = 0.0
-    # Folds this group actually built. Preparation is shared across every configuration and
-    # cached between runs, so counting requests would report work that did not happen.
+    # 该组实际构建的折数。准备结果由所有配置共享并跨运行缓存，因此若统计请求数，就会把未实际发生的工作也算进去。
     built_before = folds_built()
     first_pass_needed = bool(dependent) or any(
         candidate.result is None and candidate.error is None for candidate in candidates
@@ -1506,7 +1443,7 @@ def plan_model_requests(
     study: Study,
     requests: list[dict[str, Any]],
 ) -> tuple[tuple[dict[str, Any], ...], tuple[Any, ...]]:
-    """Resolve a request batch once without fitting or writing result rows."""
+    """一次性解析一批请求，不进行拟合或写入结果行。"""
     if not requests:
         raise ValueError("linear batch planner requires at least one request")
     groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
@@ -1515,18 +1452,16 @@ def plan_model_requests(
 
     ordered: list[dict[str, Any] | None] = [None] * len(requests)
     planned_groups = []
-    # One entry, not a growing dict. The cache is here so two compatibility groups over the same
-    # inputs read the panel once; keeping every group's panel instead is what made a multi-label
-    # plan carry one modeling dataset per label to the end of the run. Measured 2026-09-10 on
-    # nasdaq100_microstructure, one `load_modeling_dataset` per label with nothing released:
-    # 6.71, 12.65, 18.41, 22.53 GiB resident and a 35.79 GiB peak, before a single fit. Its
-    # 06_linear fits four labels in one call and died at 48.6 GB on the third of them.
+    # 缓存只保留一个条目，而不是不断增长的字典。该缓存使使用同一输入的两个兼容组只读取一次面板；若保留所有组的面板，多标签计划就会在整个运行期间
+    # 为每个标签各自保留一个建模数据集。2026-09-10 在 nasdaq100_microstructure 上实测，每个标签调用一次 `load_modeling_dataset` 且没有释放：
+    # 未进行任何拟合前，常驻内存依次达到 6.71、12.65、18.41、22.53 GiB，峰值为 35.79 GiB。其 06_linear 在一次调用中拟合 4 个标签，
+    # 并在第三个标签处因 48.6 GB 占用而崩溃。
     cached_input_key: tuple[str, str, int] | None = None
     cached_inputs: tuple[Any, Any] | None = None
     for key, indexed_requests in groups.items():
         input_key = _input_compatibility_key(indexed_requests[0][1])
         if cached_input_key != input_key:
-            # Released before the next panel is read, so the two are never alive together.
+            # 在读取下一面板之前释放，因此两者不会同时驻留。
             cached_input_key, cached_inputs = None, None
         base = _load_batch_base(
             study,
@@ -1589,16 +1524,12 @@ def plan_model_requests(
                 {candidate.index: candidate.effective_params for candidate in candidates},
             )
         )
-        # The payload outlives planning by the whole length of the run, and `mds` is by far the
-        # largest thing in `base`. `run_model_plan` reloads this group's panel when it reaches
-        # the group and drops it again afterwards, so one is alive at a time instead of one per
-        # group. Nothing else planning derived is rebuilt - the splits, the expected keys and
-        # the provenance in `base` are the planned ones - so no identity can move.
+        # payload 会在整个运行期间保留，而 `mds` 远大于 `base` 中的其他内容。`run_model_plan` 到达本组时重新加载其面板，结束后再释放，因此任一时刻
+        # 只保留一个面板，而不是每个组各留一个。规划阶段的其他结果不会重建——切分、预期键和 `base` 中的来源信息仍采用原规划值——因此身份不会改变。
         base["mds"] = None
     cached_input_key, cached_inputs = None, None
-    # `_INPUT_MEMO` is left holding the last group's panel rather than cleared. It is a
-    # one-entry memo that clears itself on the next miss, so it costs one panel and not one per
-    # group, and it is what lets a single-group plan reach execution without a second read.
+    # 保留 `_INPUT_MEMO` 中最后一组的面板，而不是清空。它是单条目备忘，下一次未命中时会自行清除，因此最多占用一个面板而非每组一个，也让单组规划可以
+    # 不经第二次读取直接进入执行阶段。
     if any(spec is None for spec in ordered):
         raise RuntimeError("linear batch planner did not resolve every request")
     return tuple(spec for spec in ordered if spec is not None), tuple(planned_groups)
@@ -1611,9 +1542,9 @@ def run_model_plan(study: Study, payload: tuple[Any, ...]) -> tuple[ModelRun, ..
     failures = []
     for key, indexed_requests, base, planned_effective in payload:
         if base.get("mds") is None:
-            # Planning dropped it rather than carry every group's panel to the end of the run.
-            # One reload per group - a scan, ~18 s on the nasdaq100_microstructure minute panel -
-            # against 22.53 GiB held for the length of a four-label call.
+            # 规划阶段将其释放，而不是让每组面板一直保留到运行结束。
+            # 每组重新加载一次只需进行一次扫描，nasdaq100_microstructure 分钟面板约耗时 18 s；相比之下，原方案会在包含 4 个标签的调用期间持续占用
+            # 22.53 GiB。
             request = indexed_requests[0][1]
             tier = ExecutionTier(request["execution_tier"])
             study.require_writable()
@@ -1637,7 +1568,7 @@ def run_model_plan(study: Study, payload: tuple[Any, ...]) -> tuple[ModelRun, ..
             failures.append(error)
             continue
         finally:
-            # Whatever the group did, its panel goes now: the next group loads its own.
+            # 无论该组执行了什么操作，现在都释放其面板，下一组会加载自己的面板。
             base["mds"] = None
             clear_input_memo()
         for candidate in candidates:
@@ -1661,9 +1592,8 @@ def run_model_requests(study: Study, requests: list[dict[str, Any]]) -> tuple[Mo
 
     ordered: list[ModelRun | None] = [None] * len(requests)
     failures: list[Exception] = []
-    # One entry, not a growing dict - see `plan_model_requests`. A dict keyed by input holds
-    # every label's panel to the end of the call; measured at 22.53 GiB over four labels on
-    # nasdaq100_microstructure, before a single fit.
+    # 保留一个条目，而非不断增长的字典——见 `plan_model_requests`。以输入为键的字典会把每个标签的面板都保留到调用结束；在
+    # nasdaq100_microstructure 上，4 个标签在任何拟合开始前就会占用 22.53 GiB。
     cached_input_key: tuple[str, str, int] | None = None
     cached_inputs: tuple[Any, Any] | None = None
     for key, indexed_requests in groups.items():
@@ -1753,7 +1683,7 @@ def validate_locked_run(
     context: LinearContext,
     run: ModelRun,
 ) -> str:
-    """Validate the persisted fit, prediction shard, and selected prediction."""
+    """校验持久化拟合、预测分片和选中的预测结果。"""
     if run.training.hash != training_hash_from_spec(spec) or len(run.predictions) != 1:
         raise ValueError("locked linear run has the wrong training or prediction identity")
     prediction = run.predictions[0]
@@ -1798,19 +1728,11 @@ def validate_locked_run(
         ):
             raise ValueError("locked linear completed-fold record does not validate")
         shards.append(pl.read_parquet(shard))
-    # Publication stamps the label onto every prediction frame that arrives without one
-    # (`_with_prediction_label`, the single path all four families publish through), and the
-    # per-fold shards on disk are written before that. So the reconstruction has to be stamped
-    # the same way before the two frames can be compared. Without it this check compared a
-    # five-column frame against a six-column one and could never pass - unreachable until a
-    # linear configuration first carried a holdout, which is what fx_pairs did once its
-    # carrier selection was corrected. The stamp is added rather than the column dropped: the
-    # published label is part of what the reconstruction has to agree with.
-    # The shards are the frame as the fit wrote it; `published` came back through
-    # `PredictionResult.load`, which widens a `Date` decision-time column to
-    # `Datetime(us, 'UTC')` so the families join. `equals` compares dtypes, so the
-    # reconstruction is widened the same way or this check fails on the representation
-    # rather than on the values it exists to compare.
+    # 发布时，如果预测帧尚未包含标签，流水线会为其添加标签（`_with_prediction_label` 是 4 个模型族共同使用的唯一发布路径）；逐折分片已先写入磁盘。
+    # 因此，在比较重建帧与已发布帧之前，重建帧也必须以相同方式附加标签。否则本检查会比较 5 列帧与 6 列帧，永远无法通过；直到线性配置首次
+    # 携带 holdout 才会触发，而 fx_pairs 正是在载体选择修正后发生这种情况。应添加该标签，而不是删掉已发布列，因为重建结果必须与发布时的标签一致。
+    # 分片保存的是拟合过程写出的原始帧；`published` 经 `PredictionResult.load` 读取后，会将 `Date` 决策时间列扩展为 `Datetime(us, 'UTC')`，
+    # 以便不同模型族进行连接。`equals` 会比较 dtype，因此重建帧必须采用同样转换，否则检查会因表示形式而失败，而不是检测它本来要比较的数值。
     reconstructed = _timestamps_as_utc(
         _with_prediction_label(
             pl.concat(shards).sort("symbol", "timestamp", "fold"), str(spec["label"])

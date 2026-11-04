@@ -40,7 +40,7 @@ import pytest
 from case_studies.utils import analytics
 
 # -----------------------------------------------------------------------------
-# Metadata invariants
+# 元数据不变量
 # -----------------------------------------------------------------------------
 
 
@@ -66,9 +66,10 @@ def test_case_study_ids_match_metadata_keys() -> None:
     ["PRIMARY_LABELS", "SHORT_NAMES", "DATASET_META", "CADENCE_MAP", "DISPLAY_NAMES"],
 )
 def test_metadata_dict_keys_match_case_study_ids(dict_name) -> None:
-    """Every metadata dict must enumerate the same 9 case studies — otherwise
-    cross-dict joins in load_best_ic_per_family / load_chapter_backtests drop
-    rows silently.
+    """每个元数据字典都必须列出相同的 9 个案例。
+
+    否则，``load_best_ic_per_family`` 或 ``load_chapter_backtests`` 跨字典连接时
+    会静默丢失记录。
     """
     d = getattr(analytics, dict_name)
     assert set(d.keys()) == set(analytics.CASE_STUDY_IDS), (
@@ -83,12 +84,12 @@ def test_primary_labels_are_non_empty_strings() -> None:
 
 
 # -----------------------------------------------------------------------------
-# Path resolution
+# 路径解析
 # -----------------------------------------------------------------------------
 
 
 def test_cs_dir_production_path(monkeypatch) -> None:
-    """With no ML4T_OUTPUT_DIR, _cs_dir falls back to REPO_ROOT/case_studies."""
+    """未设置 ML4T_OUTPUT_DIR 时，_cs_dir 回退到 REPO_ROOT/case_studies。"""
     monkeypatch.delenv("ML4T_OUTPUT_DIR", raising=False)
     from utils.paths import REPO_ROOT
 
@@ -96,8 +97,8 @@ def test_cs_dir_production_path(monkeypatch) -> None:
 
 
 def test_cs_dir_redirects_to_output_dir_when_registry_present(tmp_path, monkeypatch) -> None:
-    """With ML4T_OUTPUT_DIR set AND a registry.db present under tmp, _cs_dir
-    returns the tmp root instead of the production case_studies path.
+    """设置 ``ML4T_OUTPUT_DIR`` 且临时目录下存在 ``registry.db`` 时，
+    ``_cs_dir`` 应返回临时根目录，而不是生产环境的 ``case_studies`` 路径。
     """
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
     (tmp_path / "etfs" / "run_log").mkdir(parents=True)
@@ -106,7 +107,7 @@ def test_cs_dir_redirects_to_output_dir_when_registry_present(tmp_path, monkeypa
 
 
 def test_cs_dir_falls_back_when_registry_missing_under_output_dir(tmp_path, monkeypatch) -> None:
-    """ML4T_OUTPUT_DIR set but no registry.db under it → fall back to production."""
+    """已设置 ML4T_OUTPUT_DIR 但其中无 registry.db 时，应回退到生产路径。"""
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
     from utils.paths import REPO_ROOT
 
@@ -122,7 +123,7 @@ def test_registry_path_is_three_levels_deep(tmp_path, monkeypatch) -> None:
 
 
 # -----------------------------------------------------------------------------
-# _query behavior on empty / missing databases
+# _query 对空数据库与缺失数据库的行为
 # -----------------------------------------------------------------------------
 
 
@@ -155,12 +156,12 @@ def test_query_returns_populated_df(tmp_path) -> None:
 
 
 # -----------------------------------------------------------------------------
-# Seeded-registry fixture: builds the schema + minimal rows
+# registry fixture：构建 schema 与最小记录集
 # -----------------------------------------------------------------------------
 
 
 def _create_registry_schema(conn: sqlite3.Connection) -> None:
-    """Create the subset of the registry schema the analytics queries touch."""
+    """创建 analytics 查询会访问的 registry schema 子集。"""
     conn.executescript(
         """
         CREATE TABLE training_runs (
@@ -222,22 +223,23 @@ def _create_registry_schema(conn: sqlite3.Connection) -> None:
 
 
 def _seed_registry(db_path: Path) -> None:
-    """Populate a registry with 4 training runs + predictions + 2 backtests.
+    """向 registry 写入 4 次训练及其预测，并加入 2 次回测。
 
-    Layout (etfs):
+    etfs 数据布局如下：
         linear_a / fwd_ret_21d / validation / ic=0.05 / regression
-        linear_b / fwd_ret_21d / validation / ic=0.08 / regression  <- best linear
-        gbm_a / fwd_ret_21d / validation / ic=0.10 / regression  <- best gbm (primary)
+        linear_b / fwd_ret_21d / validation / ic=0.08 / regression  <- linear 最优
+        gbm_a / fwd_ret_21d / validation / ic=0.10 / regression  <- gbm 最优（主标签）
         gbm_a / fwd_ret_21d / holdout / ic=0.03 / regression
-        linear_c / fwd_dir_5d / validation / ic=0.04 / classification (task_type='classification')
-    Plus 1 ch16 (signal) backtest and 1 ch17 (allocation) backtest on the
-    same gbm prediction_hash.
+        linear_c / fwd_dir_5d / validation / ic=0.04 / classification
+        （task_type='classification'）
+    此外，对同一个 gbm ``prediction_hash`` 分别写入 1 次第 16 章信号回测和
+    1 次第 17 章配置回测。
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     _create_registry_schema(conn)
 
-    # training_runs
+    # 训练记录
     conn.executemany(
         "INSERT INTO training_runs VALUES (?, ?, ?, ?, ?, ?)",
         [
@@ -247,7 +249,7 @@ def _seed_registry(db_path: Path) -> None:
             ("th_lin_c", "linear", "fwd_dir_5d", "logistic", None, "2024-01-01T00:00:00"),
         ],
     )
-    # prediction_sets
+    # 预测结果集
     conn.executemany(
         "INSERT INTO prediction_sets VALUES (?, ?, ?, ?, ?, ?)",
         [
@@ -258,7 +260,7 @@ def _seed_registry(db_path: Path) -> None:
             ("ph_lin_c_val", "th_lin_c", 0, "final", "validation", "2024-01-02T00:00:00"),
         ],
     )
-    # prediction_metrics — regression and classification
+    # 预测指标：回归与分类
     conn.executemany(
         "INSERT INTO prediction_metrics (prediction_hash, computed_at, ic_mean, task_type, "
         "auc_roc, accuracy) VALUES (?, ?, ?, ?, ?, ?)",
@@ -270,7 +272,7 @@ def _seed_registry(db_path: Path) -> None:
             ("ph_lin_c_val", "2024-01-03", 0.04, "classification", 0.62, 0.55),
         ],
     )
-    # backtest_runs — one signal (ch16) + one allocation (ch17) on the gbm prediction
+    # 回测记录：对 gbm 预测写入一个信号阶段（第 16 章）和一个配置阶段（第 17 章）
     spec_v2 = {
         "version": 2,
         "strategy": {"allocation": {"method": "inverse_vol"}},
@@ -300,15 +302,15 @@ def _seed_registry(db_path: Path) -> None:
 
 @pytest.fixture
 def seeded_registries(tmp_path, monkeypatch) -> Path:
-    """Build registries for etfs + crypto_perps_funding under a temp output dir.
+    """在临时输出目录下构造 etfs 与 crypto_perps_funding 的 registry。
 
-    The second case study (crypto) is intentionally empty (only schema) so
-    multi-case-study queries have a no-op partition to merge against.
+    第二个案例 crypto 有意只建 schema、不写记录，用于确认多案例查询能够合并一个
+    无数据分区。
     """
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
     _seed_registry(tmp_path / "etfs" / "run_log" / "registry.db")
 
-    # crypto: schema but no rows
+    # crypto：仅有 schema，没有记录
     crypto_db = tmp_path / "crypto_perps_funding" / "run_log" / "registry.db"
     crypto_db.parent.mkdir(parents=True)
     conn = sqlite3.connect(str(crypto_db))
@@ -320,7 +322,7 @@ def seeded_registries(tmp_path, monkeypatch) -> Path:
 
 
 # -----------------------------------------------------------------------------
-# load_model_ic
+# 加载模型 IC
 # -----------------------------------------------------------------------------
 
 
@@ -404,8 +406,8 @@ def test_load_model_ic_reports_when_a_legacy_registry_cannot_be_guarded(
 
 def test_load_model_ic_returns_all_families_by_default(seeded_registries) -> None:
     df = analytics.load_model_ic(case_studies=["etfs", "crypto_perps_funding"], split="validation")
-    # etfs: 3 validation rows (lin_a, lin_b, gbm_a) with regression task_type;
-    # lin_c is also validation but the query doesn't filter task_type here.
+    # etfs 有 3 条回归 validation 记录（lin_a、lin_b、gbm_a）；lin_c 也属于
+    # validation，但该查询此处不筛选 task_type。
     assert df.height == 4
     assert set(df["case_study"].unique().to_list()) == {"etfs"}
     assert set(df["family"].unique().to_list()) == {"linear", "gbm"}
@@ -419,7 +421,7 @@ def test_load_model_ic_filters_by_family(seeded_registries) -> None:
 
 def test_load_model_ic_filters_by_split_holdout(seeded_registries) -> None:
     df = analytics.load_model_ic(case_studies=["etfs"], split="holdout")
-    # only gbm_a has a holdout prediction
+    # 只有 gbm_a 包含 holdout 预测
     assert df.height == 1
     assert df["split"].to_list() == ["holdout"]
     assert df["ic_mean"].to_list() == [0.03]
@@ -437,12 +439,12 @@ def test_load_model_ic_has_case_study_label_column(seeded_registries) -> None:
 
 
 # -----------------------------------------------------------------------------
-# load_classification_metrics
+# 加载分类指标
 # -----------------------------------------------------------------------------
 
 
 def test_load_classification_metrics_filters_task_type_eq_1(seeded_registries) -> None:
-    """Only the linear_c row (task_type='classification') should come back."""
+    """只应返回 task_type='classification' 的 linear_c 行。"""
     df = analytics.load_classification_metrics(case_studies=["etfs"], split="validation")
     assert df.height == 1
     assert df["family"].to_list() == ["linear"]
@@ -451,9 +453,9 @@ def test_load_classification_metrics_filters_task_type_eq_1(seeded_registries) -
 
 
 def test_load_classification_metrics_excludes_regression_rows(seeded_registries) -> None:
-    """Regression rows (task_type='regression') must not leak into the classification view."""
+    """task_type='regression' 的回归行不得进入分类视图。"""
     df = analytics.load_classification_metrics(case_studies=["etfs"], split="validation")
-    # Spec: no rows with null AUC should appear
+    # 规范要求：分类视图中不应出现 AUC 为 null 的记录
     assert df.filter(pl.col("auc_roc").is_null()).is_empty()
 
 
@@ -550,13 +552,15 @@ def test_a_legacy_and_a_current_registry_load_together(seeded_registries) -> Non
 
 
 # -----------------------------------------------------------------------------
-# load_best_ic_per_family
+# 加载每个模型族的最佳 IC
 # -----------------------------------------------------------------------------
 
 
 def test_load_best_ic_per_family_picks_max_per_pair(seeded_registries) -> None:
-    """Primary label for etfs is fwd_ret_21d. Among linear runs on that label,
-    lin_b (IC=0.08) beats lin_a (IC=0.05). gbm has only one run (IC=0.10).
+    """etfs 的主标签是 fwd_ret_21d。
+
+    该标签的 linear 训练中，lin_b（IC=0.08）优于 lin_a（IC=0.05）；gbm 只有
+    一次训练（IC=0.10）。
     """
     best = analytics.load_best_ic_per_family(case_studies=["etfs"], split="validation")
     rows = {(r["case_study"], r["family"]): r for r in best.to_dicts()}
@@ -568,8 +572,9 @@ def test_load_best_ic_per_family_picks_max_per_pair(seeded_registries) -> None:
 def test_load_best_ic_per_family_primary_label_excludes_other_labels(
     seeded_registries,
 ) -> None:
-    """With use_primary_label=True (default), the linear_c run on fwd_dir_5d must
-    not appear — only rows with label == primary are kept.
+    """默认 ``use_primary_label=True`` 时，不应返回 fwd_dir_5d 上的 linear_c。
+
+    此模式只保留 ``label == primary`` 的记录。
     """
     best = analytics.load_best_ic_per_family(case_studies=["etfs"], split="validation")
     assert all(row["label"] == "fwd_ret_21d" for row in best.to_dicts())
@@ -578,11 +583,11 @@ def test_load_best_ic_per_family_primary_label_excludes_other_labels(
 def test_load_best_ic_per_family_use_primary_label_false_includes_all(
     seeded_registries,
 ) -> None:
-    """With use_primary_label=False, the fwd_dir_5d row competes for best linear."""
+    """use_primary_label=False 时，fwd_dir_5d 行参与 linear 最优值比较。"""
     best = analytics.load_best_ic_per_family(
         case_studies=["etfs"], split="validation", use_primary_label=False
     )
-    # linear: best of {lin_a 0.05, lin_b 0.08, lin_c 0.04} is lin_b
+    # linear 候选为 {lin_a 0.05, lin_b 0.08, lin_c 0.04}，其中 lin_b 最优
     linear_row = next(r for r in best.to_dicts() if r["family"] == "linear")
     assert linear_row["ic_mean"] == 0.08
 
@@ -594,12 +599,12 @@ def test_load_best_ic_per_family_adds_display_name(seeded_registries) -> None:
 
 
 # -----------------------------------------------------------------------------
-# load_chapter_backtests
+# 加载章节回测
 # -----------------------------------------------------------------------------
 
 
 def test_load_chapter_backtests_ch16_maps_to_signal_stage(seeded_registries) -> None:
-    """chapter='ch16' → stage='signal' → returns the bh_sig backtest row."""
+    """chapter='ch16' 映射到 stage='signal'，并返回 bh_sig 回测行。"""
     df = analytics.load_chapter_backtests("ch16", case_studies=["etfs"])
     assert df.height == 1
     assert df["backtest_hash"].to_list() == ["bh_sig"]
@@ -621,7 +626,7 @@ def test_load_chapter_backtests_joins_sharpe_and_training_columns(seeded_registr
 
 def test_load_chapter_backtests_metrics_filter_selects_columns(seeded_registries) -> None:
     df = analytics.load_chapter_backtests("ch17", case_studies=["etfs"], metrics=["sharpe"])
-    # Only meta columns + sharpe; sortino/total_return/max_drawdown excluded
+    # 只保留元数据列与 sharpe，排除 sortino、total_return 和 max_drawdown
     assert "sharpe" in df.columns
     assert "sortino" not in df.columns
     assert "total_return" not in df.columns
@@ -633,7 +638,7 @@ def test_load_chapter_backtests_returns_empty_for_unused_stage(seeded_registries
 
 
 # -----------------------------------------------------------------------------
-# Spec helpers
+# Spec 辅助函数
 # -----------------------------------------------------------------------------
 
 
@@ -657,7 +662,7 @@ def test_extract_cost_bps_sums_commission_and_slippage_from_v2_spec() -> None:
 
 
 def test_extract_cost_bps_handles_v1_spec() -> None:
-    """v1 specs store costs in a flat ``costs`` dict; cost_view falls back to it."""
+    """v1 spec 将成本存于扁平 ``costs`` 字典，cost_view 应回退读取该字段。"""
     spec_json = json.dumps({"costs": {"commission_bps": 2.0, "slippage_bps": 1.5}})
     assert analytics.extract_cost_bps(spec_json) == pytest.approx(3.5)
 

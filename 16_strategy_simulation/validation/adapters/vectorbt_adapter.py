@@ -1,10 +1,8 @@
-"""VectorBT OSS adapter for backtesting validation.
+"""用于回测验证的 VectorBT OSS 适配器。
 
-Takes pre-computed target weights and runs them through VectorBT's
-Portfolio.from_orders with size_type='targetpercent'.
+接收预先计算的目标权重，并通过 VectorBT 的 Portfolio.from_orders 使用 size_type='targetpercent' 执行。
 
-VectorBT fills at close price (same-bar execution), matching ml4t-backtest's
-SAME_BAR mode.
+VectorBT 按收盘价成交（同柱执行），与 ml4t-backtest 的 SAME_BAR 模式一致。
 """
 
 import pandas as pd
@@ -20,18 +18,18 @@ def run_vectorbt(
     initial_cash: float = 1_000_000,
     commission_rate: float = 0.001,
 ) -> BacktestResult:
-    """Run VectorBT OSS with pre-computed target weights.
+    """使用预先计算的目标权重运行 VectorBT OSS。
 
-    VectorBT executes at close price (same-bar), matching ml4t SAME_BAR mode.
+    VectorBT 按收盘价执行（同柱成交），与 ml4t 的 SAME_BAR 模式一致。
 
-    Args:
-        prices: Polars DataFrame with [timestamp, asset, open, high, low, close, volume]
-        weights: Pandas DataFrame with DatetimeIndex, asset columns, weight values
-        initial_cash: Starting capital
-        commission_rate: Per-trade commission as fraction
+    参数：
+        prices：包含 [timestamp, asset, open, high, low, close, volume] 的 Polars DataFrame。
+        weights：索引为 DatetimeIndex、列为资产代码、值为权重的 Pandas DataFrame。
+        initial_cash：初始资金。
+        commission_rate：每笔交易佣金费率，以比例表示。
 
-    Returns:
-        BacktestResult with equity curve, trades, and metrics
+    返回：
+        包含权益曲线、交易记录和指标的 BacktestResult。
     """
     vectorbt_runner = load_validation_helper("vectorbt_runner")
     vbt = vectorbt_runner.load_vectorbt_package("vectorbt")

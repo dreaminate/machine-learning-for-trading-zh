@@ -33,7 +33,7 @@ def _make_zip(zip_path: Path, entries: dict[str, bytes]) -> None:
 
 
 def test_extract_zip_strips_datasets_wrapper(tmp_path):
-    """A ``datasets/`` wrapper is stripped so files land directly under the dir."""
+    """移除 ``datasets/`` wrapper，使文件直接写入目标目录。"""
     zip_path = tmp_path / "datasets.zip"
     _make_zip(
         zip_path,
@@ -50,12 +50,12 @@ def test_extract_zip_strips_datasets_wrapper(tmp_path):
     assert (extract_dir / "RetChar.csv").exists()
     assert (extract_dir / "char" / "Char_train.npz").exists()
     assert (extract_dir / "macro" / "macro_test.npz").exists()
-    # wrapper directory itself must NOT survive
+    # wrapper 目录本身不得保留
     assert not (extract_dir / "datasets").exists()
 
 
 def test_extract_zip_strips_data_wrapper(tmp_path):
-    """The alternate ``data/`` wrapper is stripped identically."""
+    """备用 ``data/`` wrapper 应按同一规则移除。"""
     zip_path = tmp_path / "data.zip"
     _make_zip(zip_path, {"data/char/Char_valid.npz": b"x"})
     extract_dir = tmp_path / "out"
@@ -67,7 +67,7 @@ def test_extract_zip_strips_data_wrapper(tmp_path):
 
 
 def test_extract_zip_skips_macos_cruft(tmp_path):
-    """``__MACOSX`` resource forks and ``.DS_Store`` files are dropped."""
+    """删除 ``__MACOSX`` resource fork 与 ``.DS_Store`` 文件。"""
     zip_path = tmp_path / "datasets.zip"
     _make_zip(
         zip_path,
@@ -84,12 +84,12 @@ def test_extract_zip_skips_macos_cruft(tmp_path):
     assert (extract_dir / "RetChar.csv").exists()
     assert not (extract_dir / ".DS_Store").exists()
     assert not (extract_dir / "__MACOSX").exists()
-    # the resource-fork file must not have leaked in under any name
+    # resource fork 文件不得以任何名称泄漏到输出目录
     assert not any(p.name == "._RetChar.csv" for p in extract_dir.rglob("*"))
 
 
 def test_extract_zip_cleans_temp_dir(tmp_path):
-    """The intermediate ``_temp_extract`` scratch dir is removed."""
+    """处理结束后删除中间临时目录 ``_temp_extract``。"""
     zip_path = tmp_path / "datasets.zip"
     _make_zip(zip_path, {"datasets/RetChar.csv": b"data"})
     extract_dir = tmp_path / "out"
@@ -100,7 +100,7 @@ def test_extract_zip_cleans_temp_dir(tmp_path):
 
 
 def test_extract_zip_returns_false_on_bad_archive(tmp_path):
-    """A corrupt archive fails gracefully (returns False, no raise)."""
+    """损坏压缩包应稳妥失败：返回 ``False``，不抛出异常。"""
     bad = tmp_path / "broken.zip"
     bad.write_bytes(b"not a real zip")
     extract_dir = tmp_path / "out"
@@ -109,11 +109,11 @@ def test_extract_zip_returns_false_on_bad_archive(tmp_path):
 
 
 def test_expected_files_manifest_is_sane():
-    """The published dataset ships 11 files across RetChar/Macro/char/macro/RF."""
+    """发布数据应在 RetChar、Macro、char、macro 与 RF 下共包含 11 个文件。"""
     assert len(EXPECTED_FILES) == 11
     assert "RetChar.csv" in EXPECTED_FILES
     assert all(size > 0 for size in EXPECTED_FILES.values())
-    # the three split families each contribute a train/valid/test triple
+    # 三个切分系列都应分别包含 train、valid 与 test 文件
     for prefix in ("char/", "macro/", "RF/"):
         assert sum(1 for k in EXPECTED_FILES if k.startswith(prefix)) == 3
 

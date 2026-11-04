@@ -1,29 +1,11 @@
-"""A price panel narrower than the predictions is reported, not acted on.
+"""价格面板比预测结果窄时，应报告此情况，而非采取行动。
 
-ml4t/agent-workspace#911. The vectorized path computes `gross_ret = weight *
-y_true` from the predictions frame and reads `prices` only for the rebalance
-calendar - the same set of decision dates whichever symbols are in the panel. So
-a preview taken at a reduced `MAX_SYMBOLS` was the production sweep at the
-production cost per backtest: measured on us_firm_characteristics/11_backtest,
-32 backtests at 300 symbols and at 3,708 agreed in every column to six decimals.
+ml4t/agent-workspace#911。向量化路径会基于预测数据帧中的 `gross_ret = weight *
+y_true` 计算毛收益，而 `prices` 仅用于读取再平衡日历——无论面板包含哪些标的，决策日期集合都相同。因此，将 `MAX_SYMBOLS` 调低进行预览时，实际上仍执行了生产扫描，而且每次回测的成本也与生产运行相同。在 us_firm_characteristics/11_backtest 上的测量显示：300 个标的与 3,708 个标的下各运行 32 次回测，所有列在小数点后六位均一致。
 
-Two ways of acting on it inside the runner are wrong, and each was tried.
-Narrowing the predictions to the panel unasked makes the traded universe decide
-the portfolio without entering the backtest identity - the caller hashes its
-specification before this module sees the run, so a reduced preview would be
-served the full-universe result. Refusing the run stops a preview that is
-legitimately configured this way: the CI `us_firm_characteristics` fixture holds
-a 5-symbol panel against 20-symbol predictions, and refusing took four notebooks
-down.
+在运行器中对此采取的两种做法都不正确，而且两种都曾尝试过。未经请求就将预测收窄到价格面板，会导致交易总体决定投资组合，却未纳入回测身份；调用方会在本模块接手运行前计算规格哈希，因此缩减后的预览会读取全总体的结果。拒绝运行则会阻止一种有效配置的预览：CI 的 `us_firm_characteristics` 夹具使用 5 标的价格面板和 20 标的预测结果，拒绝此配置会导致四个笔记本失败。
 
-What closes it is the caller declaring the universe it trades, before it hashes.
-`traded_universe_declaration` builds that declaration from the panel and
-`build_backtest_spec(traded_universe=...)` puts it in `strategy.signal`, which is
-hashed whole; `apply_traded_universe` reads it back in the runner, checks the
-panel against it, and narrows the predictions to it. A caller that declares
-nothing gets the old behaviour in every respect, which is what leaves every
-registered backtest at the identity it was written under - the first two groups
-of tests below hold both halves of that.
+解决方式是让调用方在计算哈希前声明实际交易的总体。`traded_universe_declaration` 根据面板构建该声明，`build_backtest_spec(traded_universe=...)` 将其写入 `strategy.signal` 并整体纳入哈希；`apply_traded_universe` 会在运行器中读取声明、检查面板是否符合要求，并据此收窄预测结果。若调用方没有声明任何总体，则所有行为都保持原样，因此已登记回测仍使用原有身份。下方前两组测试分别固定验证这两方面。
 """
 
 from __future__ import annotations
@@ -70,7 +52,7 @@ def _prices(symbols: list[str]) -> pl.DataFrame:
 
 
 def _run(monkeypatch, prices, **kwargs) -> dict:
-    """Call run_backtest and capture what the vectorized path was handed."""
+    """调用 run_backtest，并捕获传入向量化路径的内容。"""
     import case_studies.utils.backtest_runner as br
     import case_studies.utils.conformal as conformal
 
@@ -105,20 +87,19 @@ def _run(monkeypatch, prices, **kwargs) -> dict:
 
 
 def test_a_panel_that_cannot_price_the_predictions_says_so(monkeypatch) -> None:
-    """The defect: the panel was reduced and the sweep ran over all four names."""
+    """复现缺陷：价格面板已缩减，但扫描仍覆盖全部四个标的。"""
     with pytest.warns(UserWarning) as record:
         captured = _run(monkeypatch, _prices(["A", "C"]))
     message = str(record[0].message)
     assert "2 of which it cannot price" in message
-    # Names the knob that does reduce this stage, so the reader is not left to guess.
+    # 点明确实能缩减此阶段的参数，避免读者猜测。
     assert "TOP_N_PREDICTIONS" in message
-    # And says it without changing the run: the identity the caller already hashed
-    # describes a sweep over all four names, and that is what it gets.
+    # 同时不改变运行行为：调用方已计算哈希的身份描述的是四个标的的扫描，实际运行也正是如此。
     assert captured["predictions"]["symbol"].to_list() == ["A", "B", "C", "D"]
 
 
 def test_a_covering_panel_is_silent(monkeypatch) -> None:
-    """The control: nothing is reported when the panel carries every predicted name."""
+    """对照情况：面板包含所有预测标的时，不应报告任何内容。"""
     import warnings as _warnings
 
     with _warnings.catch_warnings():
@@ -129,7 +110,7 @@ def test_a_covering_panel_is_silent(monkeypatch) -> None:
 
 
 def test_a_precomputed_allocation_is_reported_on_too(monkeypatch) -> None:
-    """The Ch19 risk sweep reads y_true from the same predictions frame."""
+    """第 19 章风险扫描同样从该预测数据帧读取 y_true。"""
     weights = pl.DataFrame(
         {
             "timestamp": [datetime(2024, 1, 1)] * 4,
@@ -142,7 +123,7 @@ def test_a_precomputed_allocation_is_reported_on_too(monkeypatch) -> None:
 
 
 def test_an_empty_panel_says_nothing() -> None:
-    """No panel is not a reduction to zero; the engine's own guards cover it."""
+    """没有面板并不等同于将总体缩减为零；该情况由引擎自身的保护逻辑处理。"""
     import warnings as _warnings
 
     from case_studies.utils.backtest_runner import warn_if_the_panel_does_not_bound_the_universe
@@ -155,7 +136,7 @@ def test_an_empty_panel_says_nothing() -> None:
 
 
 def test_the_htm_option_path_keeps_its_own_universe(monkeypatch) -> None:
-    """sp500_options/ret_to_expiry indexes prices and predictions differently."""
+    """sp500_options/ret_to_expiry 对价格和预测使用不同索引。"""
     import case_studies.utils.backtest_runner as br
     import case_studies.utils.conformal as conformal
 
@@ -189,14 +170,9 @@ def test_the_htm_option_path_keeps_its_own_universe(monkeypatch) -> None:
 
 
 def test_the_notebooks_blanket_warning_filter_does_not_hide_it(capsys) -> None:
-    """Eleven backtest notebooks ignore warnings at import; the reader still sees this.
+    """有 11 个回测笔记本会在导入时忽略警告；读者仍须能看到这条提示。
 
-    `us_firm_characteristics/11_backtest.py:62` and ten siblings call
-    `warnings.filterwarnings("ignore")` before the first backtest runs, so a
-    diagnostic that only warns reaches nobody who reads the executed notebook.
-    This asserts the message survives that filter, which is the condition the
-    notebook actually runs under - `pytest.warns` in the tests above installs its
-    own filter and cannot see the difference.
+    `us_firm_characteristics/11_backtest.py:62` 及另外十个同类笔记本会在首次回测前调用 `warnings.filterwarnings("ignore")`，因此仅通过警告发出的诊断信息无法到达阅读已执行笔记本的人。本测试断言消息会穿过该过滤器；这正是笔记本实际运行时的条件。上方测试中的 `pytest.warns` 会自行安装过滤器，因此无法观察到这一差异。
     """
     import warnings as _warnings
 
@@ -211,12 +187,9 @@ def test_the_notebooks_blanket_warning_filter_does_not_hide_it(capsys) -> None:
 
 
 def test_a_sweep_over_one_prediction_set_says_it_once(capsys) -> None:
-    """A twelve-scheme sweep calls `run_backtest` twelve times over one panel.
+    """包含 12 种方案的扫描会在同一面板上调用 `run_backtest` 12 次。
 
-    Each call sees the same panel and the same predictions, so twelve copies of
-    one diagnostic would bury the cell output it is printed into. The case study
-    name here is distinct from every other test in this file, so what is counted
-    is this loop and not a report some earlier test already made.
+    每次调用看到的面板和预测结果都相同，因此重复输出 12 条相同诊断会淹没其所在单元格的输出。此处使用的案例研究名称与本文件中的其他测试不同，因此统计到的是本循环输出，而非此前测试已生成的报告。
     """
     import warnings as _warnings
 
@@ -232,7 +205,7 @@ def test_a_sweep_over_one_prediction_set_says_it_once(capsys) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The declaration: what a reduced run says about itself, and what that changes.
+# 总体声明：缩减运行如何描述自身，以及这会带来什么变化。
 # ---------------------------------------------------------------------------
 
 
@@ -251,7 +224,7 @@ def _declared_spec(symbols: list[str]) -> dict:
 
 
 def test_a_declared_universe_narrows_the_run_to_the_panel(monkeypatch) -> None:
-    """The reduction reduces: two names priced, two names traded, not four."""
+    """缩减确实生效：两个标的参与定价、两个标的参与交易，而非四个。"""
     import warnings as _warnings
     from copy import deepcopy
 
@@ -277,8 +250,7 @@ def test_a_declared_universe_narrows_the_run_to_the_panel(monkeypatch) -> None:
 
     monkeypatch.setattr(br, "_run_vectorized", fake_vectorized)
     with _warnings.catch_warnings():
-        # And the warning goes quiet, because the panel now does bound the run. Leaving it
-        # would tell the reader a reduced run is inert at exactly the point it stopped being.
+        # 此时面板已限定了运行范围，因此不再发出警告。若保留警告，会让读者误以为缩减运行仍然不起作用，而实际上它已开始生效。
         _warnings.simplefilter("error", UserWarning)
         br.run_backtest(
             "us_firm_characteristics",
@@ -292,7 +264,7 @@ def test_a_declared_universe_narrows_the_run_to_the_panel(monkeypatch) -> None:
 
 
 def test_a_reduced_run_does_not_hash_like_the_full_run() -> None:
-    """The identity half. Without this the reduced run is served the full run's result."""
+    """身份检查的另一半。若缺少此项，缩减后的运行就会读取完整运行的结果。"""
     from case_studies.utils.registry.specs import backtest_hash_from_parts
 
     full = backtest_hash_from_parts("pred1", SPEC)
@@ -301,7 +273,7 @@ def test_a_reduced_run_does_not_hash_like_the_full_run() -> None:
 
 
 def test_two_universes_of_the_same_size_do_not_hash_alike() -> None:
-    """A symbol count is not a universe: {A, C} and {A, D} are different portfolios."""
+    """标的数量不能代表总体：{A, C} 和 {A, D} 是不同的投资组合。"""
     from case_studies.utils.registry.specs import backtest_hash_from_parts
 
     assert _declaration(["A", "C"])["n_symbols"] == _declaration(["A", "D"])["n_symbols"] == 2
@@ -311,11 +283,9 @@ def test_two_universes_of_the_same_size_do_not_hash_alike() -> None:
 
 
 def test_a_full_run_hashes_exactly_as_it_did_before() -> None:
-    """The compatibility half, and the reason the key is emitted only on request.
+    """兼容性检查的另一半，也是只有收到请求时才输出该键的原因。
 
-    `build_backtest_spec(traded_universe=None)` must produce the spec it produced before the
-    parameter existed, or all 21,117 registered backtests re-key and every sweep recomputes
-    from scratch.
+    `build_backtest_spec(traded_universe=None)` 必须生成与参数出现前完全相同的规格，否则所有 21,117 个已登记回测都会重新生成哈希，且每次扫描都要从头重算。
     """
     from copy import deepcopy
 
@@ -350,10 +320,9 @@ def test_a_full_run_hashes_exactly_as_it_did_before() -> None:
 
 
 def test_a_panel_that_is_not_the_declared_universe_stops_the_run() -> None:
-    """The declaration is checked against the panel, not trusted.
+    """声明内容会与价格面板核对，而不会被盲目信任。
 
-    Registering a portfolio under an identity that describes a different one is the failure
-    the key exists to prevent, so a spec and a panel that disagree is a refusal.
+    在描述另一投资组合的身份下登记投资组合正是该键要阻止的错误，因此规格与价格面板不一致时必须拒绝运行。
     """
     from case_studies.utils.backtest_runner import apply_traded_universe
 
@@ -375,11 +344,9 @@ def test_no_declaration_leaves_the_predictions_alone() -> None:
 
 
 def test_every_notebook_that_reduces_its_panel_declares_what_it_trades() -> None:
-    """The fleet-wide statement, so a new backtest notebook cannot reintroduce this.
+    """检查整个代码库，避免新回测笔记本再次引入该问题。
 
-    A notebook that passes `MAX_SYMBOLS` to a price loader and then hashes a specification
-    has to say which universe that specification is for. Reading the source rather than
-    keeping a list is what stops this going stale silently.
+    若笔记本向价格加载器传入 `MAX_SYMBOLS`，随后又对规格计算哈希，就必须声明该规格对应哪个总体。直接读取源码而非维护一份名单，可以防止名单悄然过时。
     """
     import re
     from pathlib import Path
@@ -401,15 +368,9 @@ def test_every_notebook_that_reduces_its_panel_declares_what_it_trades() -> None
 
 
 def test_the_reduced_and_the_full_run_now_disagree(monkeypatch) -> None:
-    """The isolating measurement this issue was left open for.
+    """用于隔离比较的问题实测结果。
 
-    Its recorded reproduction backtested predictions that were themselves produced at the
-    reduced width, so it could not separate `MAX_SYMBOLS` reducing the backtest from the
-    predictions already being narrow. Here one prediction set over four names is backtested
-    twice through the real vectorized path: once against the full panel and once against a
-    two-name panel the spec declares. `top_k=2` picks A and B from the full cross-section
-    and C and D from the declared one, so the two runs hold different portfolios and report
-    different returns - which is what `MAX_SYMBOLS` was supposed to do and did not.
+    先前记录的复现结果中，预测数据本身也由缩减后的宽度生成，因此无法区分是 `MAX_SYMBOLS` 缩减了回测总体，还是输入预测原本就很窄。本测试使用覆盖四个标的的同一预测集，通过真实向量化路径运行两次：一次使用完整面板，另一次使用规格声明的两标的面板。`top_k=2` 在完整横截面中选中 A、B，在声明的总体中则选中 C、D；因此两次运行会持有不同投资组合并报告不同收益——这正是 `MAX_SYMBOLS` 本应实现、但此前未能实现的行为。
     """
     from copy import deepcopy
 
@@ -437,12 +398,11 @@ def test_the_reduced_and_the_full_run_now_disagree(monkeypatch) -> None:
 
     full_ret = full.daily_returns["daily_return"].to_list()
     reduced_ret = reduced.daily_returns["daily_return"].to_list()
-    # y_true is 0.1/0.2 for A/B against 0.3/0.4 for C/D, so the two portfolios cannot agree.
+# A/B 的 y_true 为 0.1/0.2，C/D 的 y_true 为 0.3/0.4，因此两个投资组合的结果不可能相同。
     assert full_ret != reduced_ret, (full_ret, reduced_ret)
     assert sorted(full.weights["symbol"].to_list()) == ["A", "B"]
     assert sorted(reduced.weights["symbol"].to_list()) == ["C", "D"]
-    # `register=False` returns no hash, so the identity half is stated on the specs the two
-    # runs were built from - the same pair the caller hashes before deciding what to skip.
+# `register=False` 不会返回哈希，因此身份检查针对的是构建两次运行所用的规格；调用方也会先对同一组规格计算哈希，再决定是否跳过运行。
     from case_studies.utils.registry.specs import backtest_hash_from_parts
 
     assert backtest_hash_from_parts("pred1", SPEC) != backtest_hash_from_parts(
@@ -451,20 +411,14 @@ def test_the_reduced_and_the_full_run_now_disagree(monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# What a distinct identity lets in: the two now coexist, so nothing downstream
-# may rank one against the other.
+# 独立身份允许两种运行共存，因此下游不得将二者相互排名。
 # ---------------------------------------------------------------------------
 
 
 def test_precomputed_and_ordinary_execution_agree_on_a_reduced_book(monkeypatch) -> None:
-    """The Ch19 risk sweep brings its own weights and skips weight construction.
+    """第 19 章风险扫描会自带权重，因此跳过权重构建步骤。
 
-    Both paths have to narrow at the same point, and that point is before ranking. Narrowing
-    the finished weights instead is a different operation and a worse one: `top_k=2` over the
-    full cross-section picks A and B at half each, and dropping B from that leaves a book half
-    in cash - an overlay holding a different portfolio from its own parent, under one
-    identity. Narrowing first picks A and C at half each, which is what ordinary execution
-    does.
+    两条执行路径必须在同一个位置缩减总体，而且该位置必须在排名之前。若改为缩减已生成的权重，就是另一种操作，而且结果更差：对完整横截面应用 `top_k=2` 会各以一半权重选中 A、B；再移除 B 会导致一半仓位闲置现金，使覆盖策略在同一身份下持有与其母组合不同的投资组合。先缩减总体则会各以一半权重选中 A、C，这与常规执行一致。
     """
     from copy import deepcopy
 
@@ -511,25 +465,16 @@ def test_precomputed_and_ordinary_execution_agree_on_a_reduced_book(monkeypatch)
         .select(key + ["weight"])
         .equals(ordinary.sort(key).select(key + ["weight"]))
     ), (precomputed.sort(key).to_dicts(), ordinary.sort(key).to_dicts())
-    # Fully invested, which is the half that catches narrowing after allocation.
+    # 投资组合保持满仓；此项用于捕获在资产配置后才缩减总体的情况。
     assert precomputed["weight"].sum() == pytest.approx(ordinary["weight"].sum())
 
 
 def test_a_reduced_run_is_refused_on_the_canonical_tier() -> None:
-    """Coexistence is made impossible rather than filtered for.
+    """通过禁止两种运行共存来解决问题，而非在下游过滤。
 
-    A reduced run now has a backtest identity of its own, so where it used to be skipped as
-    already-done it would register a row beside the full one. Nothing downstream distinguishes
-    them: `resolve_best_predictions` takes MAX(sharpe) over every backtest of a prediction and
-    `resolve_best_backtest_runs` the top Sharpe at a stage, and a Sharpe earned over a handful
-    of names would advance a configuration ahead of one earned over the whole panel.
+    缩减总体的运行现在拥有独立回测身份，因此过去会因“已完成”而跳过的运行，如今会在完整运行旁登记一行。下游没有任何机制区分二者：`resolve_best_predictions` 会对某预测的所有回测取 MAX(sharpe)，`resolve_best_backtest_runs` 会选择某阶段的最高 Sharpe。只基于少数标的计算出的 Sharpe 会使某配置排在完整面板结果之前。
 
-    Filtering at those ten call sites cannot have one right default - excluding reduced rows is
-    correct for the canonical registry and empties a preview workspace, where every row is
-    reduced. So the two are never allowed into one registry instead: a reduced run is a preview
-    run, and every notebook that hashes a specification off a reducible panel says so. The
-    refusal is read out of the source by `canonically_refused_parameters`, which is what makes
-    the canonical fixture path drop the name rather than raise on it.
+    在那十个调用点进行过滤无法使用同一个正确默认值：标准注册表应排除缩减运行，但预览工作区中的每一行都是缩减运行，过滤后会清空整个工作区。因此，改为禁止两者进入同一注册表：缩减总体的运行属于预览运行，每个基于可缩减面板计算规格哈希的笔记本都必须显式声明这一点。`canonically_refused_parameters` 会从源码中读取拒绝条件，因此标准夹具路径会移除该配置，而不会因此抛出异常。
     """
     import re
     from pathlib import Path
@@ -554,14 +499,9 @@ def test_a_reduced_run_is_refused_on_the_canonical_tier() -> None:
 
 
 def test_the_refusal_runs_after_papermill_injects_its_overrides() -> None:
-    """A refusal in the parameters cell reads the defaults and never fires.
+    """若在参数单元格中拒绝运行，就会读取默认值，因而永远不会触发拒绝。
 
-    Papermill puts the injected values in a cell immediately after the tagged one, so a
-    guard placed inside that cell evaluates `MAX_SYMBOLS = 0` - the literal above it - and a
-    canonical run supplying a nonzero value walks straight past it into a reduced sweep
-    against the canonical registry. That is what `nasdaq100_microstructure/17_costs` did when
-    the refusal was first added, and a check that only reads whether the condition exists
-    cannot see it. This reads where it is.
+    Papermill 会将注入值放在带标签单元格之后的下一个单元格中。因此，如果把门控放在带标签单元格里，它实际读取的是 `MAX_SYMBOLS = 0`——即上方写死的字面量；标准运行传入非零值后就会跳过门控，直接以缩减总体对标准注册表执行扫描。最初添加拒绝条件时，`nasdaq100_microstructure/17_costs` 就发生过此问题；仅检查条件是否存在无法发现这一点。本测试会检查其实际位置。
     """
     from pathlib import Path
 
@@ -592,13 +532,7 @@ def test_the_refusal_runs_after_papermill_injects_its_overrides() -> None:
     )
 
 
-# `ensure_backtest_spec` normalizes a spec carried forward from an earlier stage rather than
-# building one, and it had no `traded_universe` parameter, so the 21 call sites that reduce a
-# panel on that path - every `*_holdout_backtest`, plus `16_risk_management` and `17_costs`
-# across several case studies - had a reduction that reached `backtest_hash` through nothing
-# (ml4t/agent-workspace#1119). The four tests below hold the same two halves the
-# `build_backtest_spec` group above holds: a declaration gets its own identity, and no
-# declaration is byte-identical to before the parameter existed.
+    # `ensure_backtest_spec` 会规范化从前一阶段传入的规格，而非重新构建规格；且它没有 `traded_universe` 参数。因此，走该路径缩减面板的 21 个调用点——所有 `*_holdout_backtest`，以及多个案例研究中的 `16_risk_management` 和 `17_costs`——都没有声明交易总体，缩减情况未能进入 `backtest_hash`（ml4t/agent-workspace#1119）。下方四项测试与上方 `build_backtest_spec` 组测试验证相同的两方面：声明应有独立身份；未声明时则应与参数引入前逐字节相同。
 
 
 def _ensure_kwargs() -> dict:
@@ -620,7 +554,7 @@ def _ensure(strategy_spec: dict, **kwargs) -> dict:
 
 
 def test_a_carried_forward_spec_can_declare_the_universe_it_trades() -> None:
-    """The holdout path: the spec is already canonical, so it takes the passthrough branch."""
+    """留出期路径：规格已采用标准格式，因此会走透传分支。"""
     from copy import deepcopy
 
     from case_studies.utils.registry.specs import backtest_hash_from_parts
@@ -634,7 +568,7 @@ def test_a_carried_forward_spec_can_declare_the_universe_it_trades() -> None:
 
 
 def test_a_projected_spec_can_declare_the_universe_it_trades() -> None:
-    """The other branch: a flat strategy_spec projected into the canonical envelope."""
+    """另一个分支：将扁平的 strategy_spec 投影到标准规格结构中。"""
     flat = {
         "signal": {"method": "equal_weight_top_k", "top_k": 2, "long_short": False},
         "execution": {"mode": "vectorized", "cadence": "daily", "step": 1},
@@ -652,7 +586,7 @@ def test_a_projected_spec_can_declare_the_universe_it_trades() -> None:
 
 
 def test_ensure_backtest_spec_declaring_nothing_is_what_it_was() -> None:
-    """The compatibility half. All 21 existing call sites pass nothing and must not re-key."""
+    """兼容性检查的另一半：现有 21 个调用点都不传该参数，因此回测身份不得改变。"""
     from copy import deepcopy
 
     from case_studies.utils.backtest_presets import serializable_backtest_spec
@@ -668,7 +602,7 @@ def test_ensure_backtest_spec_declaring_nothing_is_what_it_was() -> None:
 
 
 def test_two_universes_of_the_same_size_do_not_hash_alike_on_this_path() -> None:
-    """The digest covers the symbol list, so {A, C} and {A, D} are two different portfolios."""
+    """摘要包含标的列表，因此 {A, C} 和 {A, D} 属于两个不同的投资组合。"""
     from copy import deepcopy
 
     from case_studies.utils.registry.specs import backtest_hash_from_parts

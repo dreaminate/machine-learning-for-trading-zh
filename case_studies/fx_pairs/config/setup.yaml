@@ -29,26 +29,16 @@ decision:
   cadence: daily_ny_close
   snapshot: ny_5pm_close
   execution_delay: next_bar_open
-  # The venue calendar that implements the 5PM rollover, and so the one that assigns a
-  # four-hour bar to the session it was printed in. Distinct from `evaluation.calendar`,
-  # which is the calendar the cross-validation splitter counts train and validation
-  # windows on. `02_labels` and `04_model_based_features` aggregate on this same value.
+  # 该交易所日历实现下午 5 点换日规则，因此会将四小时 bar 分配到其产生时所属的交易周期。它不同于 ``evaluation.calendar``；后者是交叉验证拆分器统计训练和验证窗口所用的日历。``02_labels`` 和 ``04_model_based_features`` 都按此处同一日历汇总数据。
   session_calendar: CME_FX
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study (cash + share_type are spec-hash inputs).
+# 引擎级交易默认项，是唯一事实来源。第 16–19 章的 notebook 通过 get_backtest_config() 读取这些设置；不要在本地另行声明 INITIAL_CASH 或 share_type 常量。修改此处数值会使本案例已有的 backtest_hash 全部失效（现金和 share_type 都是规格摘要的输入）。
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator (inverse_vol, risk_parity, hrp,
-# mvo_ledoit_wolf). FX pairs has daily OANDA bars → 63 ≈ 3 months. Keeps
-# allocators comparable — MVO is not granted a longer covariance window than
-# IV by default.
+# ``allocator_lookback`` 是统一应用于所有基于矩的配置器（inverse_vol、risk_parity、hrp、mvo_ledoit_wolf）的标的价格 bar 回看窗口。外汇货币对使用 OANDA 日频 bar，63 个交易日约为 3 个月。这样可保持各配置器之间可比——默认情况下，不会给 MVO 设置比 IV 更长的协方差窗口。
 execution:
-  initial_cash: 100_000          # IBKR retail cohort default
-  share_type: integer            # FX traded in units of base currency, integer share semantics
-  allocator_lookback: 63         # 3 months of daily OANDA bars
+  initial_cash: 100_000          # IBKR 零售账户用户群体的默认值
+  share_type: integer            # 外汇以基准货币单位交易，份额按整数处理
+  allocator_lookback: 63         # OANDA 日频 bar 的 3 个月窗口
 
 mapping:
   class: long_short_rank_rebalance
@@ -65,10 +55,7 @@ costs:
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 当单个资产的权重变化低于 min_weight_change，且由此产生的交易名义金额低于 min_trade_value 时，会跳过再平衡。基准方案会关闭这些阈值，因此仍会对整个投资范围按等权（每项资产为 1/N）进行再平衡。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -76,31 +63,23 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0`` 表示“使用全部预测”；下游阶段从上游阶段排名第 1 的配置中选取前 N 个。notebook 通过 get_top_n_predictions(case_study, stage) 读取这些设置。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation: 10            # top-10 model configs by equal-weight baseline Sharpe
-      cost_sensitivity: 1       # top-1 of {signal+allocation} per label
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+      signal: 0                 # 全部信号预测（等权基线）
+      allocation: 10            # 按等权基线 Sharpe 排名前 10 的模型配置
+      cost_sensitivity: 1       # 每个标签中从 {signal+allocation} 组合中选出的前 1 个配置
+      risk_overlay: 1           # 每个标签中从 {signal+allocation} 组合中选出的前 1 个配置
+    # 当配置器运行时间成为瓶颈时（如日内横截面 CS），跳过 MVO/HRP。
     expensive_allocators_skip: false
-    # All alternative allocators take the cheap path except the two moment-based
-    # methods covered by expensive_allocators_skip. Equal weight is the baseline
-    # and is intentionally absent here so the allocation stage cannot double-count it.
-    # Ch16 baseline selection. Long-short equal-weight top-k on all
-    # three label horizons; long-short is enforced at the backtest config
-    # level (allow_short_selling=true).
+    # 除 expensive_allocators_skip 涵盖的两种基于矩的方法外，其他备选配置器都采用低开销路径。等权是基准方案，这里有意不列出它，避免配置阶段重复计算。
+    # 第 16 章的基准选择：在全部三个标签预测期上，对排名前 k 的资产采用等权多空策略；多空约束由回测配置层级的 allow_short_selling=true 实施。
     top_k_grid:
       fwd_ret_1d:  [5, 10]
       fwd_ret_5d:  [5, 10]
       fwd_ret_21d: [5, 10]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Moment-based allocators (IV/RP/HRP/MVO_LW) all use the CS-level
-    # ``execution.allocator_lookback`` — no per-allocator vol_window / lookback
-    # fields. No max-weight cap: each allocator expresses its natural
-    # concentration profile so the cross-method comparison is honest.
+    # 第 17 章的投资组合分析：复用上方 top_k_grid，并遍历不同配置器。
+    # 基于矩的配置器（IV/RP/HRP/MVO_LW）都使用横截面层级的 ``execution.allocator_lookback``，不设各配置器专属的 vol_window 或回看窗口。
+    # 不设置最大权重上限：每种配置器都按自身特点体现集中度，以保证跨方法比较可信。
     allocators:
       - {name: score_weighted,  method: score_weighted}
       - {name: inverse_vol,     method: inverse_vol}
@@ -108,10 +87,9 @@ backtest:
       - {name: mvo_ledoit_wolf, method: mvo_ledoit_wolf}
       - {name: hrp,             method: hrp}
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps; spread is the dominant cost component,
-    # captured here as combined commission + slippage in bps).
+    # 第 18 章的成本敏感性（bps；点差是主要成本组成部分，在此将佣金与滑点合并后以 bps 表示）。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Ch19 risk overlays.
+    # 第 19 章的风险覆盖方案。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -129,18 +107,13 @@ backtest:
         - {name: time_exit_20,    type: time_exit,     bars: 20}
         - {name: time_exit_40,    type: time_exit,     bars: 40}
 
-# The feature-specification register. ``03_financial_features`` binds every window
-# from here and renders ``families`` as the register table; nothing in that notebook
-# retypes a number this block declares. ``lookback`` is the longest chain of trailing
-# bars a family reads, counted from the decision timestamp, and it is the floor the
-# warmup audit holds each column to. ``lag`` is zero throughout: every input is an
-# OANDA spot bar, on the tape at the NY 5PM snapshot the decision is taken at.
+# 特征规格登记表。``03_financial_features`` 会绑定此处的所有窗口，并将 ``families`` 渲染为登记表；该 notebook 不会重新输入此代码块声明的数值。``lookback`` 是某特征族从决策时间戳向前读取的最长滞后 bar 链，也就是预热审计要求每列达到的最低历史长度。所有特征的 ``lag`` 都为零：输入均为决策作出时已出现在纽约时间下午 5 点快照中的 OANDA 即期 bar。
 features:
   windows:
     momentum: [5, 10, 21, 42, 63, 126, 252]
     close_to_close_volatility: [21, 63]
     garman_klass: [21, 63, 126, 252]
-    zscore: 252              # trailing window the multi-horizon returns are standardized against
+    zscore: 252              # 多预测期收益进行标准化所用的滞后窗口
     zscore_horizons: [21, 63, 126]
     channel: [21, 63, 126]
     skip_recent: 21
@@ -149,8 +122,8 @@ features:
     moving_average: [21, 63, 252]
     range: [21, 63]
     bollinger: 21
-    dollar: [21, 63]         # horizons the dollar proxy is accumulated over
-    dollar_exposure: 252     # window each pair's correlation with the proxy is taken over
+    dollar: [21, 63]         # 美元代理变量进行累积的预测期
+    dollar_exposure: 252     # 计算各货币对与代理变量相关系数的窗口
   ranked:
     - ret_21d
     - ret_63d
@@ -160,12 +133,10 @@ features:
     - sharpe_21d
     - sharpe_63d
     - sharpe_126d
-  # Rows are kept from the bar this column can first hold a value, which is the
-  # longest chain in the matrix and the point past which every family is dense.
+  # 从该特征列首次能够产生数值的 bar 开始保留数据；这是矩阵中最长的窗口链，也是此后所有特征族均有完整值的起点。
   null_policy_carrier: zscore_126d
-  persistence_horizon: 63    # bars F6 reads the feature autocorrelation out to
-  # Rank correlation at which the redundancy tree is cut: two columns agreeing this
-  # closely on their ordering are one column as far as a linear model is concerned.
+  persistence_horizon: 63    # F6 计算特征自相关时向前读取的 bar 数
+  # 冗余树按秩相关阈值截断：若两列的排序高度一致，在线性模型中便可视为同一列。
   redundancy_cut: 0.7
   families:
     - name: momentum
@@ -249,75 +220,63 @@ features:
       representation: percentile within the decision date
       failure_mode: discards the level the state families carry instead
 
-# What `04_model_based_features` decides, declared here for the same reason the
-# feature windows above are: an estimation window is part of a fitted feature's
-# definition, so it belongs where the definition lives rather than inside the
-# notebook that runs it. Every count is in trading sessions on the FX calendar.
+# ``04_model_based_features`` 的设置也在此声明，原因与上方特征窗口相同：估计窗口
+# 是拟合类特征定义的一部分，因此应放在定义所在处，而不是运行它的 notebook 中。
+# 所有计数都按外汇日历中的交易周期计算。
 #
-# A fitted feature is bounded by the schedule below and not by a cross-validation
-# fold. The parameters behind a value are estimated from sessions strictly before
-# it, refreshed on the cadence given, and the same value comes out whichever fold
-# later selects the row - so the artifact carries no fold column.
+# 拟合类特征由下方计划限定，而非由交叉验证折限定。一个数值所用参数仅用严格早于它的
+# 交易周期估计，并按给定间隔刷新；无论之后哪个折选中该行，取到的值都相同——因此产物
+# 不包含 fold 列。
 #
-# The panel runs 2011-01-03 to 2025-12-31, 3,874 sessions, and every pair quotes
-# on all of them. Only one session precedes the oldest fold's training start, so
-# each burn-in below is paid out of that fold's training window rather than ahead
-# of it. The sessions it costs are named against each entry; no validation window
-# is touched, because the earliest one opens 2016-01-05.
+# 面板覆盖 2011-01-03 至 2025-12-31，共 3,874 个交易周期，每个货币对在每个周期都有报价。
+# 最早折的训练窗口起点只比面板起点晚一个交易周期，因此下方各预热期都计入该折训练窗口，
+# 而非提前消耗在窗口之外。每项配置会注明预热期消耗量；不会影响任何验证窗口，因为最早
+# 的验证窗口始于 2016-01-05。
 model_based:
   kalman:
-    # Sessions of a pair's own log price before its local linear trend model is
-    # fitted. One year. The three noise variances are separated by how often the
-    # level moves against how far a quote strays from it, and a shorter window
-    # does not contain enough of either to tell them apart. It costs the oldest
-    # fold 251 of its 1,289 training sessions and no validation session.
+    # 对每个货币对的自身对数价格进行局部线性趋势模型拟合前所需的交易周期数。一年。
+    # 三个噪声方差由水平变化频率与报价偏离水平的幅度共同区分；较短的窗口无法提供足够数据
+    # 来区分二者。这会占用最早折训练窗口中的 1,289 个交易周期里的 251 个，不影响验证期。
     burnin: 252
-    # How often the three variances are re-estimated. A quarter. Each estimate is
-    # a Nelder-Mead search over the whole expanding history, which is the most
-    # expensive fit in the notebook, and quoting noise is not a fast-moving
-    # quantity. The first value lands 2011-12-22.
+    # 三个方差的重新估计间隔。一个季度。每次估计都会在不断扩大的完整历史上执行
+    # Nelder–Mead 搜索，这是 notebook 中开销最大的拟合；而报价噪声并非快速变化的
+    # 量。首次特征值出现在 2011-12-22。
     refit_every: 63
-    # Iteration cap for that search.
+    # 该搜索的迭代上限。
     maxiter: 300
   hmm:
-    # A calm dollar state and a turbulent one.
+    # 美元市场有平静和动荡两种状态。
     n_states: 2
-    # Sessions of the dollar factor before the regime chain is fitted. Two years.
-    # A two-state chain has to see both states switch several times before its
-    # transition matrix means anything, and this is one market-level series
-    # rather than a panel, so the burn-in is paid once for the whole notebook.
-    # It matches cme_futures, whose regime model reads a daily market-level
-    # series of the same shape. The dollar factor itself starts 2011-02-01,
-    # after the 21-session volatility window it carries, so the first regime
-    # value lands 2013-01-15: 504 of the oldest fold's 1,269 dollar-factor
-    # training sessions, and no validation session.
+    # 拟合状态链前需要使用的美元因子交易周期数。两年。双状态链需要多次看到两种状态
+    # 切换后，其转移矩阵才有意义；这里使用的是一个市场级序列，而非面板，因此整个 notebook
+    # 只支付一次预热成本。cme_futures 也读取同样形状的市场级日频序列，其状态模型与此一致。
+    # 美元因子自身在 2011-02-01 才开始，此前需要先填满 21 周期的波动率窗口，因此第一个
+    # 状态值出现在 2013-01-15：最早折的 1,269 个美元因子训练周期中消耗 504 个，不影响
+    # 验证期。
     burnin: 504
-    # How often the chain is re-estimated. A quarter, as in etfs and cme_futures:
-    # regime parameters are the slowest-moving thing this notebook fits and each
-    # estimate costs `n_restarts` expectation-maximization searches.
+    # 状态链的重新估计间隔。与 etfs 和 cme_futures 一样，每季度重新估计一次：
+    # 状态参数是本 notebook 拟合的参数中变化最慢的，每次估计需要执行 n_restarts 次
+    # 期望最大化搜索。
     refit_every: 63
-    # Expectation-maximization reaches a local optimum, so each fit is repeated
-    # from this many starting points and the highest training likelihood is kept.
+    # 期望最大化会收敛到局部最优值，因此每次拟合会从这里指定的多个起点重复运行，
+    # 并保留训练似然最高的结果。
     n_restarts: 10
-    # A restart is rejected when its final EM step falls by more than this
-    # fraction of the log-likelihood's own magnitude. Real divergence moves
-    # hundreds of nats; what this has to tolerate is single digits against a
-    # likelihood of about 4.3e4.
+    # 若最后一次 EM 迭代的似然下降幅度超过对数似然绝对值的这一比例，就会拒绝该次重启。
+    # 真正的发散会造成数百 nat 的变化；这里要容忍的是相对于约 4.3e4 量级似然值而言的
+    # 个位数变化。
     stability_rel_tol: 0.001
   arima:
-    # Sessions of a pair's own returns before its short-memory return model is
-    # fitted. One year, matching cme_futures' ARIMA, which is the same kind of
-    # model on the same kind of daily per-entity series. A return needs the
-    # session before it, so this series starts one session later than the price
-    # panel and the first value lands 2011-12-23, costing the oldest fold 252 of
-    # its 1,289 training sessions and no validation session.
+    # 对每个货币对的自身收益序列进行短记忆模型拟合前所需的交易周期数。一年，与
+    # cme_futures 的 ARIMA 一致，因为两者都是作用于相同类型的实体级日频序列。计算收益
+    # 需要前一个交易周期，因此收益序列比价格面板晚一个交易周期开始；首个特征值出现在
+    # 2011-12-23。最早折的训练窗口共有 1,289 个交易周期，其中有 252 个用于预热，不影响
+    # 验证期。
     burnin: 252
-    # Monthly. The coefficients of a one-lag return model are the fastest-moving
-    # parameters here and the fit is cheap, so this is the shortest cadence in
-    # the block.
+    # 每月一次。一个滞后项收益模型的系数是此处变化最快的参数，且拟合开销很小，
+    # 因此它在本组模型中采用最短的重新拟合间隔。
     refit_every: 21
-    # One autoregressive term and one moving-average term - the shortest memory
-    # the family offers, which is all daily currency returns support.
+    # 一个自回归项和一个移动平均项——这是模型族能提供的最短记忆，也足以涵盖
+    # 每日货币收益的特征。
     order: [1, 0, 1]
 
 evaluation:
@@ -327,7 +286,7 @@ evaluation:
   holdout_start: '2024-01-01'
   holdout_end: '2025-12-31'
   calendar: FX
-  periods_per_year: 252  # FX 5d/wk
+  periods_per_year: 252  # 外汇每周 5 个交易日
 
 labels:
   primary: fwd_ret_1d
@@ -338,8 +297,7 @@ labels:
   variant_buffers:
     fwd_ret_5d: 5D
     fwd_ret_21d: 21D
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap.
+  # 向量化回测按标签抽稀的步长：每笔交易需要推进的计划时隙数量，以避免持仓期重叠。
   rebalance_step:
     fwd_ret_1d: 1
     fwd_ret_5d: 5
@@ -350,39 +308,17 @@ modeling:
     libraries: [lightgbm]
     preset: default
     device: cpu
-    # LightGBM's own CPU default. 63 is the GPU default and was carried over with the
-    # device when these runs moved off the GPU, so every CPU fit was quantizing the design
-    # matrix into a quarter of the bins the library would have used. Coarser bins are
-    # faster and lose split points; the reader running this on a CPU gets what the
-    # documentation describes.
+    # LightGBM 自身的 CPU 默认值。63 是 GPU 默认值；运行从 GPU 转到 CPU 时，该值随设备设置一起沿用，因此每次 CPU 拟合都只把设计矩阵量化为库原本会使用的四分之一分箱数。较粗的分箱速度更快，但会减少可用的切分点；在 CPU 上运行的读者会得到文档所述的行为。
     max_bin: 255
 
 causal:
   treatment: mom_skip_recent
-  # Bars the treatment's own construction window spans, which is what the placebo block has
-  # to cover: permuting mom_skip_recent in blocks shorter than this destroys the serial
-  # dependence the refutation exists to preserve, and the resulting p-value reads like a
-  # refutation without being one. Declared here rather than inferred, because guessing which
-  # element of a window list a column was built from puts a wrong number behind a right-looking
-  # one. Derived from the construction, not chosen:
+  # 因果处理变量自身的构造窗口覆盖多少根 bar，安慰剂区块就必须至少覆盖多少：若以短于该窗口的区块置换 `mom_skip_recent`，就会破坏检验所需保留的序列依赖，使 p 值看起来像是反证，实际却不是。此处显式声明而非推导，因为猜测某列来自窗口列表中的哪个元素，可能在外观正确的结果后面放入错误数值。该长度由特征构造决定，不是人为选择：
   #
-  # `close.shift(skip_recent) / close.shift(momentum[-1]) - 1` in 03_financial_features,
-  # which is 21 and 252. Three different numbers live in that one expression and conflating them
-  # is easy, so all three are stated: the LOOKBACK is 252 sessions, the oldest price it reads;
-  # the RETURN INTERVAL is 231 sessions, from t-252 to t-21, which is what the value measures;
-  # and consecutive values OVERLAP in 230 of those 231. The declaration takes the lookback
-  # because it is the larger, so a block of this length spans the 231-session dependence
-  # whichever way the arithmetic is read.
+  # `close.shift(skip_recent) / close.shift(momentum[-1]) - 1` 位于 `03_financial_features`，其中使用了 21 和 252。这个表达式包含三个容易混淆的不同数值，因此需要分别说明：LOOKBACK 为 252 个交易周期，即读取到的最早价格；RETURN INTERVAL 为 231 个交易周期，从 t-252 到 t-21，即该特征衡量的区间；相邻数值在这 231 个周期中重叠 230 个。此处声明 LOOKBACK，因为它更长，因此无论如何理解该算式，区块长度都覆盖 231 个交易周期的依赖。
   treatment_window: 252
   confounders: [vol_gk_21d, vol_gk_63d, zscore_21d]
   method: walk_forward_dml
-  # Two things the register above cannot supply, and this is why the number is written here
-  # rather than derived. `features.windows.momentum` is a list of bar counts, not a
-  # suffix-keyed mapping, and `mom_skip_recent` is not built from any single element of it.
+  # 上方登记表无法提供两项信息，因此这里直接写出数值，而不从表中推导。`features.windows.momentum` 是 bar 数量的列表，而非以预测期后缀为键的映射；`mom_skip_recent` 也不是由其中任何单个元素构建的。
   #
-  # And the block has to span this window, which is the reason it is declared at all. A block
-  # permutation keeps the treatment's serial dependence while breaking its alignment with the
-  # outcome; a block shorter than the construction window breaks the dependence too, which
-  # narrows the placebo distribution and makes the p-value read stronger than the evidence is.
-  # Sized from the label buffer alone this case study permuted a 252-session momentum column
-  # in blocks of 1, 5 and 21.
+  # 区块必须至少覆盖该窗口，这也是声明它的原因。区块置换会保留处理变量的序列依赖，同时打破它与结果的对齐；若区块短于构造窗口，也会破坏序列依赖、缩窄安慰剂分布，使 p 值显得比证据本身更有力。过去仅按标签缓冲长度设置区块时，本案例曾将一个 252 周期动量列按 1、5 和 21 个周期分块。

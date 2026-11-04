@@ -1,10 +1,8 @@
-"""Contracts for the SDF checkpoint schedule and the two numbering schemes around it.
+"""SDF checkpoint 日程及相关两种编号方案的约定。
 
-The preset field `checkpoint_epochs` is CONDITIONAL-RELATIVE: the model config validates
-it against `n_epochs_cond` alone. The checkpoint labels the run publishes are GLOBAL:
-`n_epochs_unc` plus the conditional epoch. Every preset in the corpus was written in the
-global scheme, and the canonical path refused it while the preview path passed because
-`resolve_checkpoint_epochs` silently dropped the entry that exposed the mismatch.
+预设字段 `checkpoint_epochs` 使用条件阶段相对编号：模型配置只根据 `n_epochs_cond` 对其校验。运行发布的 checkpoint 标签使用全局编号：
+`n_epochs_unc` 加上条件阶段 epoch。代码库中的所有预设都采用全局编号；canonical 路径会拒绝它们，而 preview 路径会通过，因为
+`resolve_checkpoint_epochs` 静默丢弃了暴露编号不匹配的条目。
 """
 
 from __future__ import annotations
@@ -46,7 +44,7 @@ def _presets() -> list[tuple[str, dict]]:
 
 
 def _published_labels(preset: dict) -> list[int]:
-    """Reproduce `_resolve_latent_checkpoints` for the SDF branch."""
+    """复现 SDF 分支中的 `_resolve_latent_checkpoints`。"""
     unc = int(preset["n_epochs_unc"])
     cond = int(preset["n_epochs_cond"])
     physical = resolve_checkpoint_epochs(
@@ -63,8 +61,7 @@ def _published_labels(preset: dict) -> list[int]:
     "name,preset", _presets(), ids=lambda value: value if isinstance(value, str) else ""
 )
 def test_every_sdf_preset_is_within_its_conditional_budget(name: str, preset: dict) -> None:
-    """The canonical path hands the raw preset to the model config, which validates it
-    against `n_epochs_cond`. A preset above that budget fails production, not review."""
+    """canonical 路径会把原始预设交给模型配置，由它根据 `n_epochs_cond` 校验。超出该预算的预设会在生产运行中失败，而不是在审阅中失败。"""
     cond = int(preset["n_epochs_cond"])
     declared = [int(epoch) for epoch in preset["checkpoint_epochs"]]
     assert max(declared) <= cond, f"{name}: {max(declared)} exceeds n_epochs_cond {cond}"
@@ -74,13 +71,11 @@ def test_every_sdf_preset_is_within_its_conditional_budget(name: str, preset: di
     "name,preset", _presets(), ids=lambda value: value if isinstance(value, str) else ""
 )
 def test_every_sdf_preset_declares_exactly_the_schedule_that_runs(name: str, preset: dict) -> None:
-    """The declared list must equal the resolved physical list.
+    """声明列表必须与实际解析出的列表一致。
 
-    Asserting on the published labels instead does not work, and the reason is the trap
-    worth naming: `include_final` appends `max_epoch`, so `[256,512,768]`,
-    `[256,512,768,1024]` and `[256,512,768,1024,1280]` all publish the same labels. A
-    truncated preset is invisible in the schedule and still moves the training identity,
-    because the declared list is what enters the spec.
+    仅断言发布的标签并不起作用；原因是 `include_final` 会追加 `max_epoch`，因此 `[256,512,768]`、
+    `[256,512,768,1024]` 和 `[256,512,768,1024,1280]` 最终发布的标签完全相同。被截短的预设在日程中不可见，却仍会改变训练身份，
+    因为进入 spec 的是声明列表。
     """
     unc = int(preset["n_epochs_unc"])
     cond = int(preset["n_epochs_cond"])
@@ -95,15 +90,14 @@ def test_every_sdf_preset_declares_exactly_the_schedule_that_runs(name: str, pre
     "name,preset", _presets(), ids=lambda value: value if isinstance(value, str) else ""
 )
 def test_every_sdf_preset_publishes_the_full_conditional_horizon(name: str, preset: dict) -> None:
-    """The final published label is the end of the conditional stage in global numbering.
-    This is the property the renumbering had to preserve."""
+    """最终发布的标签必须是全局编号下条件阶段的终点。这是编号转换必须保持的性质。"""
     unc = int(preset["n_epochs_unc"])
     cond = int(preset["n_epochs_cond"])
     assert _published_labels(preset)[-1] == unc + cond, name
 
 
 def test_out_of_range_checkpoint_is_refused_not_dropped() -> None:
-    """Filtering silently is what let a globally numbered preset survive review."""
+    """静默过滤正是全局编号预设得以通过审阅的原因。"""
     with pytest.raises(ValueError, match=r"must be within 1\.\.1024"):
         resolve_checkpoint_epochs(
             1024, checkpoint_interval=None, checkpoint_epochs=[256, 512, 768, 1024, 1280]
@@ -117,9 +111,8 @@ def test_in_range_checkpoints_resolve_unchanged() -> None:
 
 
 def test_beta_schedule_is_a_separate_budget_and_is_left_alone() -> None:
-    """`beta_checkpoint_epochs` validates against `beta_n_epochs`, not `n_epochs_cond`,
-    and is already exactly at its budget. The 256 it shares with `n_epochs_unc` is a
-    coincidence of value; renumbering it would break it."""
+    """`beta_checkpoint_epochs` 根据 `beta_n_epochs` 而非 `n_epochs_cond` 校验，且当前已恰好达到预算。
+    它与 `n_epochs_unc` 共享数值 256 只是巧合；若为此改编号，反而会破坏它。"""
     for name, preset in _presets():
         beta_total = int(preset["beta_n_epochs"])
         beta_epochs = [int(epoch) for epoch in preset["beta_checkpoint_epochs"]]

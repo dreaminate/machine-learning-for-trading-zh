@@ -36,36 +36,35 @@ import yaml
 from utils.cv_splits import generate_cv_splits
 from utils.paths import get_case_study_dir
 
-# (loader name in the `data` package, bar frequency to request, loader takes `lazy=`).
-# Adding an entry is the whole cost of extending this to a case study; an entry not
-# exercised by a regenerated benchmark is not an entry.
+# （`data` 包中的加载器名称、请求的 bar 频率、加载器是否接受 `lazy=`）。
+# 扩展到一个案例研究只需添加一项；若未用重新生成的基准验证该项，就不算完成添加。
 _LOADERS: dict[str, tuple[str, str, bool]] = {
     "nasdaq100_microstructure": ("load_nasdaq100_bars", "1m", True),
     "crypto_perps_funding": ("load_crypto_perps", "8h", False),
 }
 
-# Case studies whose bars are RAW, so a close-to-close return spans corporate actions.
-# AlgoSeek's NASDAQ-100 minute archive carries `last_trade_price` and no adjustment field
-# in any of its 63 columns: AAPL closes 499.23 on 2020-08-28 and 129.04 on 2020-08-31, and
-# TSLA splits 5:1 three days later, both inside the validation window.
-# `load_sp500_daily_bars` publishes a cumulative `adj_factor`, and `close * adj_factor` is
-# continuous through the split (AAPL 4044.2 -> 4181.4, the +3.4% it actually traded).
+# bar 为原始数据的案例研究，因此收盘到收盘收益会跨越公司行动。
+# AlgoSeek 的 NASDAQ-100 分钟数据包含 `last_trade_price`，63 列中没有复权字段：
+# AAPL 在 2020-08-28 收于 499.23，在 2020-08-31 收于 129.04，
+# TSLA 三天后按 5:1 拆股，两者均位于验证窗口内。
+# `load_sp500_daily_bars` 提供累计 `adj_factor`，`close * adj_factor` 在拆股前后连续
+# （AAPL 4044.2 -> 4181.4，即实际交易产生的 +3.4%）。
 #
-# Crypto perpetuals have no corporate actions, so they are absent here by fact rather than
-# by omission - and the residual screen below is gated on this mapping for that reason.
+# 加密货币永续合约没有公司行动，因此未列在此处是符合事实，并非遗漏；
+# 下方的残余拆股筛查也因此以此映射为启用条件。
 _ADJUSTMENT_SOURCE: dict[str, str] = {
     "nasdaq100_microstructure": "load_sp500_daily_bars",
 }
 
-# Ratios a residual split shows up as, for symbols the adjustment source does not cover.
-# Matching a RATIO rather than thresholding a return is what keeps a genuine -40% session
-# in the cross-section: only a move within `_SPLIT_TOLERANCE` of one of these is dropped.
+# 对复权来源未覆盖的标的，残余拆股会表现为以下比例。
+# 匹配比例而非对收益设阈值，才能在横截面中保留真实的 -40% 交易时段：
+# 只有变化比例与下列某一比例的差距在 `_SPLIT_TOLERANCE` 内时才丢弃。
 _SPLIT_RATIOS = (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 15.0, 20.0)
 _SPLIT_TOLERANCE = 0.02
 
 
 def _daily_closes(case_study: str, symbols: list[str], start: str, end: str) -> pl.DataFrame:
-    """Last traded close per symbol per session, over ``[start, end]``."""
+    """在 ``[start, end]`` 内，获取每个标的在每个交易时段的最后成交收盘价。"""
     if case_study not in _LOADERS:
         raise NotImplementedError(
             f"{case_study} has no loader registered in _LOADERS. Add the loader that "
@@ -90,7 +89,7 @@ def _daily_closes(case_study: str, symbols: list[str], start: str, end: str) -> 
 
 
 def _apply_adjustment(case_study: str, closes: pl.DataFrame, symbols: list[str]) -> pl.DataFrame:
-    """Attach ``adj_close`` and the ``adj_factor`` that produced it, where one exists."""
+    """若有可用值，附加 ``adj_close`` 以及生成它的 ``adj_factor``。"""
     if case_study not in _ADJUSTMENT_SOURCE:
         return closes.with_columns(
             pl.col("close").alias("adj_close"),
@@ -125,9 +124,9 @@ def _apply_adjustment(case_study: str, closes: pl.DataFrame, symbols: list[str])
 
 
 def _drop_residual_splits(per_symbol: pl.DataFrame) -> tuple[pl.DataFrame, int]:
-    """Null out returns whose raw price ratio is a split ratio, for unadjusted pairs.
+    """对于未复权的价格对，将原始价格比等于拆股比例的收益置为 null。
 
-    A pair with a factor at both ends is already continuous and is never screened.
+    若一对价格的两个端点都有复权因子，它就已经连续，绝不会进入筛查。
     """
     ratio = pl.col("prev_close") / pl.col("close")
     is_split = pl.lit(False)
@@ -139,16 +138,16 @@ def _drop_residual_splits(per_symbol: pl.DataFrame) -> tuple[pl.DataFrame, int]:
 
 
 def _equal_weight_daily(closes: pl.DataFrame, screen_splits: bool = True) -> pl.DataFrame:
-    """Cross-sectional equal-weight mean of each symbol's daily close-to-close return.
+    """对各标的每日收盘到收盘收益取横截面等权平均。
 
-    A symbol contributes on a session only when it has a close on that session AND on the
-    one before it, so a listing or a delisting never enters as a return.
+    只有标的在当前交易时段和前一交易时段都有收盘价时，才对当前时段作出贡献，
+    因此上市或退市本身不会作为收益进入计算。
 
-    **Both endpoints must be on the same price scale.** Falling back to the raw close
-    per row divides an adjusted price by an unadjusted one wherever factor coverage
-    starts, ends or has a hole: unchanged closes of 100 with factors [8, null, 8] read as
-    -87.5% then +700%, and the residual screen cannot see it because the RAW ratio is
-    exactly 1. A pair straddling a coverage boundary is dropped, not approximated.
+    **两个端点必须采用相同的价格尺度。**逐行回退到原始收盘价，会在复权因子覆盖
+    开始、结束或出现缺口的位置，用复权价除以未复权价：收盘价始终为 100、
+    因子为 [8, null, 8] 时，会得到先 -87.5% 再 +700% 的收益；
+    残余拆股筛查却看不到这一问题，因为原始价格比恰好为 1。
+    跨越覆盖边界的价格对会被丢弃，而不会近似处理。
     """
     covered = pl.col("adj_factor").is_not_null()
     per_symbol = (
@@ -198,12 +197,12 @@ def _metrics(returns: np.ndarray, periods_per_year: int) -> dict:
 
 
 def _evaluation_start(case_study: str, label_path: Path):
-    """First session the strategy is measured over, from the splitter itself.
+    """从切分器本身获取策略开始接受评估的第一个交易时段。
 
-    ``WalkForwardCV`` builds folds BACKWARD from the holdout boundary using ``n_splits``
-    and ``val_size``, so advancing the label's first session by ``train_size`` lands in
-    the wrong place - on nasdaq it gives 2020-07-02 against the splitter's 2020-06-30,
-    silently dropping two evaluated sessions.
+    ``WalkForwardCV`` 使用 ``n_splits`` 和 ``val_size`` 从留出边界向后构建折，
+    因此将标签的首个交易时段向前推进 ``train_size`` 会落在错误的位置：
+    对 nasdaq 会得到 2020-07-02，而切分器给出的是 2020-06-30，
+    从而静默丢掉两个被评估的交易时段。
     """
     folds = generate_cv_splits(
         pl.scan_parquet(label_path).select("timestamp").unique().collect(),
@@ -239,7 +238,7 @@ def build(case_study: str, check: bool) -> int:
 
     lo = min(v[0] for v in spans.values())
     hi = max(v[1] for v in spans.values())
-    # A year of run-up so the first evaluated session has a prior close to price against.
+    # 预留一年的前置数据，使首个评估时段有前收盘价可供计算收益。
     closes = _daily_closes(case_study, symbols, str(lo.replace(year=lo.year - 1)), str(hi))
     closes = _apply_adjustment(case_study, closes, symbols)
     ew_all = _equal_weight_daily(closes, screen_splits=case_study in _ADJUSTMENT_SOURCE)
@@ -278,9 +277,8 @@ def build(case_study: str, check: bool) -> int:
         frame = ew.select(pl.col("date").alias("timestamp"), "ew_return")
 
         if check:
-            # Compare EVERYTHING a consumer reads. Checking only the overall block lets a
-            # moved holdout boundary report MATCHES while the validation and holdout
-            # blocks load_benchmark_metrics actually returns are stale.
+            # 比较使用方读取的所有内容。若只检查总体区块，即使留出边界移动，仍会报告 MATCHES，
+            # 而 load_benchmark_metrics 实际返回的验证与留出区块却已过时。
             was = json.loads(js.read_text()) if js.exists() else {}
             diffs = [k for k in meta if k != "by_period" and was.get(k) != meta[k]]
             diffs += [
@@ -288,9 +286,9 @@ def build(case_study: str, check: bool) -> int:
                 for k in meta["by_period"]
                 if was.get("by_period", {}).get(k) != meta["by_period"][k]
             ]
-            # "parquet" is not a metadata key, so it is kept out of the lookup below
-            # entirely rather than appended to `diffs`, where meta[k] would raise
-            # KeyError and abort every remaining label.
+            # "parquet" 不是元数据键，因此完全排除在下方的查找之外，
+            # 而不加入 `diffs`；否则 meta[k] 会引发 KeyError，
+            # 并中止对所有剩余标签的处理。
             parquet_note = None
             if not pq.exists():
                 parquet_note = f"  parquet: missing, would write {frame.height} rows"

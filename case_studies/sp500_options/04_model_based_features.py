@@ -14,59 +14,38 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 options: features that are model outputs
+# <a id="sp-500-options-features-that-are-model-outputs"></a>
 #
-# Every column `03_financial_features` wrote is a rule fixed before the data was seen - a window, a
-# difference, a rank within a date. This notebook writes four columns that are not: two of them are
-# what a *fitted* volatility model says the next day's volatility will be, and two are the gap
-# between that forecast and the volatility the option market is charging for the same day.
+# # 标普 500 期权：模型输出特征
 #
-# Two models produce the forecasts, and both are estimated on a refit schedule: fitted on the
-# history available at a given session, held fixed for the month or quarter that follows, then
-# refitted on the history available then. No value is produced by parameters that had already seen
-# the session it describes.
+# `03_financial_features` 写入的每一列都是在查看数据前就固定的规则——一个窗口、一个差值，或一个日期内排名。本 notebook 写入另外四列模型输出：其中两列是*拟合后*的波动率模型对次日波动率的预测，另两列则是该预测与期权市场对同日波动率的定价之差。
 #
-# The two models are:
+# 两个模型负责产生这些预测，二者都按重拟合计划估计：使用某个交易时段当时可用的历史进行拟合，在随后一个月或一个季度内保持参数固定，再根据届时可用的历史重新拟合。生成的任何数值都不会使用已看到其所描述交易时段的参数。
 #
-# 1. **GJR-GARCH**, a variance recursion in which each day's variance is a weighted sum of
-#    yesterday's variance and yesterday's squared return, with an extra weight on the squared
-#    return when it was negative. Its five parameters are estimated by maximum likelihood.
-# 2. **A stochastic-volatility model**, in which log-variance is itself a random walk that is never
-#    observed. Its single free parameter, the standard deviation of the random walk's steps, is
-#    estimated by Markov chain Monte Carlo; the unobserved daily volatility is then recovered by a
-#    particle filter.
+# 使用的两个模型是：
 #
-# **Learning objectives**. After working through this notebook you will be able to:
+# 1. **GJR-GARCH**：一种方差递推，每日方差是前一日方差与前一日收益平方的加权和；若前一日收益为负，其平方项还会获得额外权重。五个参数通过最大似然估计。
+# 2. **随机波动率模型**：对数方差本身遵循不可直接观测的随机游走。它唯一的自由参数是该随机游走每一步的标准差，通过马尔可夫链蒙特卡洛估计；随后用粒子滤波恢复每日不可观测的波动率。
 #
-# - Fit a volatility model on the history available at a point in time, run it forward over the
-#   dates that follow without re-estimating, and refit on a schedule - so that no value it produces
-#   was informed by the date it describes, on training dates as well as later ones.
-# - Recover a daily estimate of a quantity a model never observes, by carrying a population of
-#   candidate values forward one day at a time and reweighting them against each day's return.
-# - Write the difference between a model's volatility forecast and the option market's implied
-#   volatility as a feature, and say what a positive value of it would mean.
-# - Measure how far a fitted feature moves at the moment its parameters are replaced, and read off
-#   that comparison whether the refit cadence is buying anything.
-# - Test whether a feature ranks a cross-section against the outcome that was actually traded,
-#   correcting the test for the fact that consecutive positions overlap in time.
+# **学习目标**。完成本 notebook 后，你将能够：
 #
-# **Reads**: the straddle quote panel and the underlying daily bars from the loaders;
-# `features/financial.parquet` from [`03_financial_features`](03_financial_features.ipynb), for the
-# calendar the walk-forward split is cut on and as the reference the new columns are compared
-# against in section F; and the primary label from [`02_labels`](02_labels.ipynb), read only by
-# section F.
+# - 使用某个时点可用的历史拟合波动率模型，在之后的日期上向前运行而不重新估计，并按计划重拟合，从而确保模型对每个日期产生的数值都未使用该日期的信息，无论是训练期还是之后的日期。
+# - 逐日向前传递一组候选值，并根据每日收益重新加权，从而恢复模型无法直接观测的量的每日估计。
+# - 将模型波动率预测与期权市场隐含波动率之差写成特征，并说明该差值为正意味着什么。
+# - 衡量拟合特征在参数被替换时移动了多远，并据此判断重拟合频率是否值得。
+# - 检验特征能否按实际交易结果对横截面进行排序，并校正连续头寸在时间上重叠对检验的影响。
 #
-# **Writes**: `features/model_based.parquet`, one row per date and symbol, and the small JSON file
-# recorded beside it. There is no `fold` column: what a value was fitted on is decided by the refit
-# schedule in `setup.yaml`, not by which fold reads it.
+# **读取**：通过加载器读取跨式组合报价面板和标的日线数据；读取 `features/financial.parquet`（由 [`03_financial_features`](03_financial_features.ipynb) 写入），用于提供 walk-forward 切分所依托的日历，并作为 F 节比较新列的基准；从 [`02_labels`](02_labels.ipynb) 读取主要标签，该标签仅由 F 节使用。
 #
-# **Book reference**: Chapter 9, Section 9.3 (Volatility features)
+# **写入**：`features/model_based.parquet`，每个日期和股票一行，并在旁边写入一个小型 JSON 文件。不包含 `fold` 列：某个数值使用哪些数据拟合，由 `setup.yaml` 中的重拟合计划决定，而非由哪个折读取它决定。
 #
-# **Prerequisites**: [`02_labels`](02_labels.ipynb),
+# **书中参考**：第 9 章第 9.3 节（波动率特征）
+#
+# **前置条件**：[`02_labels`](02_labels.ipynb)、
 # [`03_financial_features`](03_financial_features.ipynb)
 
 # %%
-"""S&P 500 options: model-based features from GJR-GARCH and a particle-filtered SV model."""
+"""标普 500 期权：基于 GJR-GARCH 和粒子滤波 SV 模型的模型特征。"""
 
 import hashlib
 import logging
@@ -105,52 +84,31 @@ apply_notebook_warning_policy()
 logging.getLogger("pymc").setLevel(logging.ERROR)
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Seven settings decide how much computation the stochastic-volatility half of the notebook does,
-# and each of them trades accuracy against time.
+# ## 配置
 #
-# The Markov chain Monte Carlo step estimates one market-wide parameter, so it does not have to run
-# on every symbol: it runs on a pool of the ten symbols with the most quoted option dates inside the
-# training window, and the ten estimates are averaged. The pool size is what the step's cost is
-# linear in - ten fits per refit takes minutes, and every symbol would take days - and averaging over
-# ten stops any single company's volatility deciding the parameter. Each fit discards its first two
-# thousand draws while the sampler settles and keeps the next two thousand, on four chains started
-# from different points, because the only reliable evidence that a sampler has converged is that
-# separately started chains agree. The target acceptance rate makes the sampler take small, cautious
-# steps: this model's random-walk parameterization is badly enough conditioned that the sampler's
-# usual setting produces divergent transitions, which are steps it is known to have got wrong. The
-# retry settings are the second, longer attempt made for any symbol whose first fit fails the
-# convergence checks in section C.2.
+# 七项设置决定本 notebook 中随机波动率部分的计算量，每项都在准确性与耗时之间取舍。
 #
-# The particle filter carries a thousand candidate values of the unobserved volatility forward
-# through each symbol's history. That count sets how finely the filter resolves the state: too few
-# and the estimate is noisy in a way that has nothing to do with the market.
+# 马尔可夫链蒙特卡洛步骤估计一个全市场共用参数，因此无需对每只股票运行：它只对训练窗口内期权报价日期最多的 10 只股票运行，并将这 10 个估计值取平均。该步骤的成本随股票池大小线性增加——每次重拟合对 10 只股票运行需要数分钟，而对所有股票运行则需数天——对 10 个结果取平均可避免某一家公司的波动率单独决定该参数。每次拟合在采样器稳定期间丢弃最初 2,000 个抽样，保留之后的 2,000 个抽样，并使用从不同初值启动的 4 条链，因为判断采样器是否收敛的唯一可靠证据是独立启动的链彼此一致。目标接受率使采样器采取小而谨慎的步长：该模型的随机游走参数化条件数很差，采样器的常规设置会产生已知出错的发散转移。对首次拟合未通过 C.2 节收敛检查的股票，重试设置用于第二次、耗时更长的尝试。
 #
-# The seed is threaded through every random draw. Section C.2 explains why it is combined with the
-# symbol rather than used directly.
+# 粒子滤波器会在每只股票的历史序列中逐步传递 1,000 个不可观测波动率的候选值。这个数量决定滤波器对状态估计的精细程度：数量过少时，估计会出现与市场无关的噪声。
+#
+# 随机种子会传递到每一次随机抽样。C.2 节解释了为什么要将种子与股票代码组合使用，而不是直接使用种子。
 
 # %% tags=["parameters"]
 SEED = 42
-SV_POOL_SIZE = 10  # symbols the vol-of-vol parameter is estimated on, per refit
-SV_N_PARTICLES = 1000  # candidate volatility states the particle filter carries
-SV_DRAWS = 2000  # posterior draws kept per symbol
-SV_TUNE = 2000  # draws discarded while the sampler adapts
-SV_CHAINS = 4  # independently started chains
-SV_TARGET_ACCEPT = 0.99  # step size target; higher means smaller, safer steps
-SV_RETRY_DRAWS = 4000  # second attempt, for a symbol that fails the convergence checks
+SV_POOL_SIZE = 10  # 每次重拟合时用于估计波动率的波动率（vol-of-vol）参数的股票数
+SV_N_PARTICLES = 1000  # 粒子滤波器传递的候选波动率状态数
+SV_DRAWS = 2000  # 每只股票保留的后验抽样数
+SV_TUNE = 2000  # 采样器调整期间丢弃的抽样数
+SV_CHAINS = 4  # 独立启动的链数
+SV_TARGET_ACCEPT = 0.99  # 目标接受率；数值越高，步长越小、越稳妥
+SV_RETRY_DRAWS = 4000  # 对未通过收敛检查的股票进行第二次尝试时使用的抽样数
 SV_RETRY_TUNE = 4000
-# How often sigma_eta is re-estimated, in sessions. `None` means "use setup.yaml", which is
-# what a production run does; the sibling knobs above reduce how expensive one sampler run is
-# and this one reduces how many there are, which is the term that actually grew when this
-# notebook moved from three per-fold passes to a schedule. A run that sets it is not a
-# production run - it is not in `notebook_provenance.PRODUCTION_SAFE_PARAMETERS` - so a
-# reduced render cannot be stamped as one.
+# sigma_eta 的重估频率，单位为交易时段。`None` 表示“使用 `setup.yaml` 中的值”，正式运行即如此；上方的同类参数降低每次采样运行的成本，而此设置降低运行次数——当 notebook 从每折三次运行改为按计划重拟合时，真正增长的正是这个项。显式设置该值的运行不属于正式运行——它不在 `notebook_provenance.PRODUCTION_SAFE_PARAMETERS` 中——因此缩减版渲染不能被标记为正式运行。
 SV_REFIT_EVERY_OVERRIDE = None
-# Symbols to keep, most-observed first. 0 is a production run and reduces nothing. The knobs above
-# make one sampler run cheaper and this one makes the panel smaller, which is the term a smoke run
-# needs: without it a reduced run still fits GARCH on every symbol, so a preview of this notebook
-# cost what the full run costs.
+# 保留的股票按观测数从多到少排列。0 表示正式运行，不作缩减。上方设置让单次采样运行更便宜；此设置则缩小面板，这是冒烟运行所需的：没有它，缩减版运行仍会对所有股票拟合 GARCH，因此这个 notebook 的预览成本会与完整运行相同。
 MAX_SYMBOLS = 0
 
 # %%
@@ -162,29 +120,19 @@ STRATEGY_ID = "sp500_options"
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### What the models read
+# <a id="what-the-models-read"></a>
 #
-# Two panels and one feature file. The straddle panel carries one end-of-session quote per symbol
-# per date for the at-the-money straddle nearest the target maturity, including the implied
-# volatility the two legs solve to; the daily bar panel carries the underlying's split- and
-# dividend-adjusted closes, which is what both models are fitted on. `financial.parquet` supplies
-# the calendar the walk-forward split is cut on - it has to be the same calendar the rest of the
-# case study uses - and in section F its columns are the reference the new ones are measured
-# against.
+# ### 模型读取什么
+#
+# 两个面板和一个特征文件。跨式组合面板对每个股票、每个日期记录一条收盘报价，合约为最接近目标期限的平值跨式组合，并包含两条腿求解得到的隐含波动率；日线面板包含标的经拆股和股息调整后的收盘价，两个模型都在这些价格上拟合。`financial.parquet` 提供 walk-forward 切分所依据的日历——它必须与本案例研究其余部分使用的日历一致——而 F 节会将其中各列作为新特征的比较基准。
 
 # %%
 prices = load_sp500_options_straddles()
 features = pl.read_parquet(FEATURES_DIR / "financial.parquet")
 if MAX_SYMBOLS > 0:
-    # Reduce on the universe that actually reaches the models, which is the intersection of the
-    # straddle panel and the feature matrix - not on either one alone. Selecting from the straddle
-    # panel by itself picks the most-quoted names in the whole options universe, and on a reduced
-    # feature matrix most of them have no features: measured on the CI fixture, the 14 most-quoted
-    # straddles include 7 of the 22 symbols stage 03 wrote, which is below the 10-symbol floor
-    # section F's cross-sectional IC needs, so every date was skipped and the notebook raised.
+# 仅在真正进入模型的股票集合上进行筛选，即跨式组合面板与特征矩阵的交集，而不能只看其中之一。若只从跨式组合面板中选择报价最多的股票，在缩减后的特征矩阵中其中许多没有特征：在 CI 测试夹具上，报价最多的 14 个跨式组合标的中，只有 7 个也属于第 03 阶段写出的 22 个标的；这低于 F 节横截面 IC 所需的 10 只股票下限，因此每个日期都会被跳过，notebook 最终报错。
     #
-    # `top_entities` and its name tie-break are the same rule `05_evaluation` reduces by, so a
-    # reduced 04 and a reduced 05 see one universe.
+    # `top_entities` 及其名称并列排序规则，与 `05_evaluation` 用于缩减股票集合的规则相同，因此缩减版 04 和 05 会使用同一股票池。
     common = pl.Series(sorted(set(prices["symbol"].unique()) & set(features["symbol"].unique())))
     kept_symbols = top_entities(
         prices.filter(pl.col("symbol").is_in(common)), MAX_SYMBOLS, entity_col="symbol"
@@ -201,18 +149,13 @@ print(f"Underlying bars:  {underlying.height:,} rows, {underlying['symbol'].n_un
 print(f"Feature calendar: {features['timestamp'].n_unique():,} sessions")
 
 # %% [markdown]
-# ### The walk-forward split
+# <a id="the-walk-forward-split"></a>
 #
-# `generate_cv_splits` cuts the calendar into folds. Each fold has a training window the models are
-# estimated on and a validation window they are scored over, and consecutive folds are separated by
-# a gap wide enough that a position opened on the last training date has already closed before the
-# validation window starts. That gap is the label buffer declared in `setup.yaml`, set from how long
-# the straddle this case study sells runs before it expires. The holdout window is declared in the
-# same file and no fold reaches into it.
+# ### Walk-forward 切分
 #
-# `hold_sessions` is how many NYSE sessions that expiry corresponds to. It appears twice below: it
-# annualizes a daily volatility, and it sets how far the standard errors in section F have to look
-# for the serial correlation that overlapping positions create.
+# `generate_cv_splits` 将日历划分为若干折。每折包括模型拟合用的训练窗口和评分用的验证窗口；相邻折之间留有足够宽的间隔，确保在训练期最后一个日期开仓的头寸已于验证窗口开始前平仓。该间隔是 `setup.yaml` 中声明的标签缓冲期，根据本案例研究所卖跨式组合到期所需的时长设置。留出窗口也在同一文件中声明，没有任何折会延伸到留出期。
+#
+# `hold_sessions` 表示到期对应多少个 NYSE 交易时段。下方使用它两次：用于将日波动率年化，并为 F 节的标准误设置回看长度，以覆盖重叠头寸造成的序列相关。
 
 # %%
 _setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -220,25 +163,18 @@ _eval = load_evaluation_config(STRATEGY_ID)
 holdout_start = str(_eval["holdout_start"])
 holdout_end = str(_eval["holdout_end"])
 label_buffer = str(_setup["labels"]["buffer"])
-# What that buffer counts. `ret_to_expiry` resolves on an expiration date, so `setup.yaml`
-# declares `labels.buffer_unit: calendar`; `generate_cv_splits` defaults to sessions, and a
-# caller that does not pass the declaration silently gets fold boundaries that disagree with
-# the ones `utils/modeling.py` fits on.
+# 缓冲期的计数单位。`ret_to_expiry` 在到期日确定结果，因此 `setup.yaml` 将 `labels.buffer_unit: calendar` 声明为日历日；`generate_cv_splits` 默认按 sessions 计数，未传入该声明的调用方会静默地产生与 `utils/modeling.py` 使用边界不同的折。
 label_buffer_unit = resolve_label_buffer_unit(STRATEGY_ID, str(_setup["labels"]["primary"]), _setup)
 LABEL_HORIZON_TRADING_DAYS = int(_setup["features"]["hold_sessions"])
 PERIODS_PER_YEAR = int(_eval["periods_per_year"])
-# The refit schedule. It is declared in setup.yaml rather than here because it is part of what
-# the artifact is - two runs on different schedules produce different columns under the same
-# name - and because `05_evaluation` onwards read the same file to say what they were given.
+# 重拟合计划在 setup.yaml 声明而不写在此处，因为它是制品定义的一部分：不同计划会以相同名称产生不同列；`05_evaluation` 及其后的阶段也会读取同一文件，以说明自己使用的是何种数据。
 _schedule = _setup["model_based"]
 GARCH_BURNIN = int(_schedule["garch"]["burnin"])
 GARCH_REFIT_EVERY = int(_schedule["garch"]["refit_every"])
 SV_BURNIN = int(_schedule["stochastic_volatility"]["burnin"])
 SV_REFIT_EVERY = int(SV_REFIT_EVERY_OVERRIDE or _schedule["stochastic_volatility"]["refit_every"])
 SV_CALIBRATION_WINDOW = int(_schedule["stochastic_volatility"]["calibration_window"])
-# The GARCH specification, read rather than written here for the reason the schedule is. `o=1` is
-# this case study's declared deviation from the shared GARCH(1,1)-Normal default; setup.yaml says
-# what property of the underlying justifies it.
+# GARCH 规格也从此处读取而不在此重写，理由与计划相同。`o=1` 是本案例研究相对于共享 GARCH(1,1)-Normal 默认值声明的偏离；setup.yaml 说明标的的哪项性质构成依据。
 GARCH_KW = {k: _schedule["garch"][k] for k in ("mean", "vol", "p", "o", "q", "dist", "rescale")}
 cv_folds = generate_cv_splits(
     features.select("timestamp"),
@@ -249,10 +185,7 @@ cv_folds = generate_cv_splits(
 data_start = features["timestamp"].min()
 holdout_train_end = (date.fromisoformat(holdout_start) - timedelta(days=1)).isoformat()
 
-# The folds are read here for one purpose only: section F scores the new columns over the
-# validation windows, which is where a fold still means something. Nothing in sections C to E
-# uses them - what a value is fitted on is decided by the refit schedule, not by a fold - and
-# `model_based.parquet` carries no fold column for the same reason.
+# 此处读取折仅为一个目的：F 节在验证窗口上评估新列，此处折划分才有意义。C 至 E 节都不使用折；数值的拟合样本由重拟合计划决定，而非由折决定；因此 `model_based.parquet` 也不含 fold 列。
 print(f"Label buffer between training and validation: {label_buffer} ({label_buffer_unit})")
 print(f"Holding period: {LABEL_HORIZON_TRADING_DAYS} NYSE sessions")
 print(f"\nGARCH: {GARCH_BURNIN}-session burn-in, refit every {GARCH_REFIT_EVERY}")
@@ -269,17 +202,9 @@ for fold in cv_folds:
 print(f"  Holdout: {holdout_start}..{holdout_end}, no parameter estimated inside it")
 
 # %% [markdown]
-# One consequence of writing values across the holdout is easy to miss. Every summary this notebook
-# prints or draws - a mean, a spread, a median - would otherwise be computed over those rows too,
-# and a number computed over the holdout is a number read off it. The models may write there; the
-# notebook may not look.
+# 将数值写到留出期会带来一个容易忽略的后果。本 notebook 打印或绘制的每项汇总值——均值、离散度、中位数——本来都会把留出期行也纳入计算；在留出期上算出的数值，也就是从留出期读出的信息。模型可以在留出期生成数值，但 notebook 不得查看它们。
 #
-# The line is drawn where a number stops describing the shape of a file and starts describing what
-# is inside it. How many rows a panel holds, how many symbols it names and what dates it spans are
-# shape; they are fixed by the loaders and the fold windows, and they are shown whole because the
-# rest of the notebook cannot be followed without them. Anything computed from the values - a mean,
-# a spread, a median, a count of how often a column is empty, a per-period breakdown - goes through
-# the filter defined here.
+# 分界线画在数值从描述文件形状转为描述文件内容之处。面板包含多少行、涉及多少股票、覆盖哪些日期，属于形状；这些由加载器和折窗口确定，并完整展示，因为不看它们就无法理解 notebook 其余内容。任何根据数据值计算的内容——均值、离散度、中位数、列为空值的次数、分期统计——都须经过此处定义的筛选。
 
 
 # %%
@@ -287,22 +212,18 @@ HOLDOUT_START = date.fromisoformat(holdout_start)
 
 
 def before_holdout(frame: pl.DataFrame) -> pl.DataFrame:
-    """Return the rows dated before the holdout begins."""
+    """返回留出期开始前日期对应的行。"""
     return frame.filter(pl.col("timestamp") < HOLDOUT_START)
 
 
 # %% [markdown]
-# ### The universe the models are fitted across
+# <a id="the-universe-the-models-are-fitted-across"></a>
 #
-# It is not the same size throughout. S&P 500 membership turns over, options are listed and
-# delisted, and a symbol only appears on a date when a straddle near the target maturity was quoted
-# on it. Year by year below: how many sessions the year holds, how many symbols were quoted at
-# least once in it, the median number quoted on a single day, and the thinnest single day in it.
+# ### 模型拟合所覆盖的股票池
 #
-# Those last two are what the cross-sectional test in section F rests on - a rank correlation is
-# only as informative as the number of names it ranks, and the thinnest day is what the minimum
-# that test accepts has to clear. The panel continues through the holdout year; its coverage is not
-# shown, for the reason given just above.
+# 股票池规模并非始终不变。标普 500 成分会更替，期权会挂牌或退市；只有在某日有接近目标期限的跨式组合报价时，该股票代码才会出现。下表逐年列出：当年的交易时段数、至少有过一次报价的股票代码数、单日报价数的中位数，以及单日最稀疏时的报价数。
+#
+# 最后两项是 F 节横截面检验的基础：秩相关所含信息不可能多于参与排序的股票数；检验接受的最小横截面数必须不低于单日最稀疏时的数量。面板延伸至留出年，但基于前述原因，不展示该年的覆盖率。
 
 # %%
 coverage_by_year = (
@@ -328,69 +249,38 @@ coverage_by_year
 
 
 # %% [markdown]
-# ## A. Why a fitted feature is different
+# <a id="a-why-a-fitted-feature-is-different"></a>
 #
-# A feature in `03_financial_features` is a function of past prices: a twenty-one-session realized
-# volatility on 3 March uses the returns of the twenty-one sessions ending 3 March, and nothing
-# else. Whatever else is in the file cannot reach it.
+# ## A. 拟合特征为何不同
 #
-# A feature here is a function of past prices *and* of parameters that were themselves estimated
-# from prices. Two channels therefore carry data into the value, and both have to end at or before
-# the session it describes: the **conditioning set**, which observations the value is computed from,
-# and the **parameters**, which observations theta was estimated from. A conditional volatility for
-# 3 March computed from parameters fitted on 2017-2021 looks exactly like one computed from
-# parameters fitted on 2017-2019. The first has read four years of the future; the second has not.
+# `03_financial_features` 中的特征是过去价格的函数：3 月 3 日的 21 时段已实现波动率，只使用截至 3 月 3 日的 21 个交易时段收益，不使用其他数据。文件中的其他内容都不会影响它。
 #
-# The recursion below closes the first channel, and this notebook always closed it. The second is
-# the one that was open. Parameters were estimated once per cross-validation fold on that fold's
-# whole training window, and the model was then run forward **from the start of that same window**.
-# A training row therefore carried parameters estimated from its own future - for the earliest rows
-# of a fold, years of it - while every validation row carried parameters estimated only from its
-# past. The model was fitted on one version of the column and scored on another. Nothing raised and
-# nothing could: a fold's rows are internally consistent, and the artifact recorded no estimation
-# window.
+# 此处的特征既是过去价格的函数，*也是*由价格估计出的参数的函数。因此，数据通过两条路径进入该数值，二者的截止时间都必须不晚于该数值所描述的交易时段：一是**条件集**，即用于计算数值的观测；二是**参数**，即用于估计 theta 的观测。若用 2017–2021 年拟合的参数计算 3 月 3 日条件波动率，结果看起来会与用 2017–2019 年拟合参数计算的一样。前者实际上读取了未来四年的数据，后者则没有。
 #
-# ## B. The refit schedule
+# 下方的递推关闭了第一条信息路径，本 notebook 一直都正确处理了这一点；曾经开放的是第二条路径。参数过去是按交叉验证折估计的，即每次使用该折的完整训练窗口拟合，再**从同一窗口的起点开始**向前运行模型。因此，训练行使用了由其自身未来数据估计出的参数——对于折中最早的行，参数甚至读取了数年后的数据——而每个验证行使用的参数却只基于其过去。模型在一版数据列上拟合、在另一版上评分。整个过程不会触发任何报错，也不可能触发：每折内部的行彼此一致，制品又没有记录参数估计窗口。
 #
-# What replaces the fold is a schedule. A segment spends a burn-in during which it has no value at
-# all, is fitted on everything up to that point, and the parameters then speak for the next month
-# and no earlier session. At the next refit the fit is repeated on everything available then. So the
-# value at session $t$ is produced by parameters estimated from sessions ending at or before $t$,
-# for every $t$, with no exception for training rows.
+# <a id="b-the-refit-schedule"></a>
 #
-# The consequence for the file is that there are no passes. A session gets **one** conditional
-# volatility, not one per fold, and `model_based.parquet` carries one row per symbol and session
-# with no `fold` column. A fold selecting that session later reads the same value whichever fold it
-# is, which is what makes a column mean the same thing to a model trained across folds.
+# ## B. 重拟合计划
 #
-# The schedule is declared in `setup.yaml` under `model_based:` and read at the top of this
-# notebook, because it is part of what the artifact *is*: two runs on different schedules produce
-# different columns under the same name.
+# 取代折拟合的是一个计划。每个区段先经过一段完全不产生数值的预热期；到期后，用截至该时点的全部数据拟合参数，参数只用于随后一个月，不用于更早的交易时段。下一次重拟合时，再用届时可用的全部数据重新拟合。因此，对每个 $t$，交易时段 $t$ 的数值都由估计数据截至 $t$ 或更早的参数产生，训练行也不例外。
 #
-# The figure below is the whole claim in one line. For every session on the calendar, how recent
-# were the parameters that produced its value - drawn as the last session those parameters saw,
-# against the session itself. The staircase steps up at each refit and is flat in between, and it
-# stays below the diagonal everywhere, which is the property: no value was produced by a fit that
-# had seen it. The flat run at the right is the holdout, where the walk stops re-estimating and
-# keeps applying the last parameters fitted before the seal.
+# 这意味着文件中不再有多轮折拟合。每个交易时段只产生**一个**条件波动率，而非每折一个；`model_based.parquet` 每个股票—交易时段一行，不含 `fold` 列。后续无论哪个折选中该交易时段，读取的都是同一数值；这使模型跨折训练时，特征列具有相同含义。
+#
+# 该计划在 `setup.yaml` 的 `model_based:` 下声明，并在本 notebook 开头读取，因为它是制品*本身*定义的一部分：不同的计划会在相同列名下产生不同的数值列。
+#
+# 下图用一条线概括了核心主张。对于日历上的每个交易时段，图中将生成其数值的参数所见到的最后一个交易时段与该交易时段本身进行比较，显示参数信息有多新。每次重拟合时阶梯向上跳，期间保持平坦；并且始终位于对角线下方，这正是要验证的性质：生成某个数值的拟合没有读取该时段的数据。右侧的平坦区是留出期，此时滚动停止重估，并持续使用封口前最后一次拟合的参数。
 
 # %%
 _calendar = sorted(features["timestamp"].unique().to_list())
-# `freeze_after` is the largest **exclusive** fit end the walk may use, so it is the COUNT of
-# sessions before the holdout and not the index of the last one. Passing the index would forbid
-# the one fit that sees every pre-holdout session and nothing else - the best estimate available
-# at the seal - and freeze on the refit before it instead, throwing away up to a month of
-# perfectly usable history for no gain.
+# `freeze_after` 是遍历允许使用的最大**排他**拟合终点，因此它等于留出期之前的交易时段数，而不是最后一个交易时段的索引。若传入该索引，就会禁止那次使用全部留出期前数据且不含其他数据的拟合——也就是封口时可用的最佳估计——改为在它前一次重拟合处冻结，平白丢弃最多一个月完全可用的历史数据。
 FREEZE_AFTER = next(
     (i for i, session in enumerate(_calendar) if session >= HOLDOUT_START), len(_calendar)
 )
 
 _blocks = refit_boundaries(len(_calendar), GARCH_BURNIN, GARCH_REFIT_EVERY)
 _steps = []
-# The first session of each block that carries NEW parameters. Not every emitted session,
-# and not the first session of a frozen block either: a frozen block re-applies the estimate
-# the block before it used, so nothing changes at its boundary and counting it as a refit
-# would dilute the measurement in section D with sessions where no parameter moved.
+# 每个区块首次采用新参数的交易时段。不是每个输出数值的交易时段，也不是冻结区块的首个交易时段：冻结区块会重新应用前一区块使用的估计值，因此边界处没有变化；若将其计为重拟合，就会把参数未变化的交易时段纳入 D 节度量，稀释测量结果。
 _refit_sessions: list = []
 _frozen_fit_end = None
 for _fit_end, _emit_end in _blocks:
@@ -405,8 +295,7 @@ for _fit_end, _emit_end in _blocks:
     for _i in range(_fit_end, _emit_end):
         _steps.append((_calendar[_i], _calendar[_effective - 1]))
 
-# The property, asserted rather than described: the last session a value's parameters saw is
-# never later than the session the value is for.
+# 这里以断言而非文字描述这一性质：某个数值所用参数见过的最后一个交易时段，绝不会晚于该数值所对应的交易时段。
 assert _steps, "the refit schedule emits no session at all"
 assert all(fit_end < session for session, fit_end in _steps), (
     "a session is described by parameters that had already seen it"
@@ -416,9 +305,7 @@ print(f"  Burn-in, no value on any segment: {GARCH_BURNIN}")
 print(f"  Last session any parameter is fitted on: {_calendar[FREEZE_AFTER - 1]}")
 print(f"  Refits before the holdout: {sum(1 for f, _ in _blocks if f <= (FREEZE_AFTER or 0))}")
 print(f"  Sessions emitted: {len(_steps):,}")
-# On the calendar. A segment refits on its OWN observations, so a segment that lists later
-# than the panel starts reaches its first refit on a different date than this; the figure
-# above draws the calendar schedule, and section D classifies per segment.
+# 此处按日历计算。区段会基于其自身观测进行重拟合，因此若某区段开始挂牌晚于整个面板的起点，其首次重拟合日期就会与此处不同；上图展示日历层面的计划，D 节则按区段分类。
 print(f"  Refits on the full calendar: {len(_refit_sessions):,}")
 
 # %%
@@ -457,27 +344,18 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Values are written across the holdout, and that is deliberate: a later stage has to be able to
-# score a model over the holdout, and it cannot do that if the volatility columns are undefined
-# there. What makes it safe is the flat run in the figure - the parameters producing those values
-# were fitted before the seal, and nothing to the right of the red rule entered a fit.
+# 数值会写入留出期，这是有意为之：后续阶段必须能够在留出期对模型进行评分；如果波动率列在该处未定义，就无法做到。图中右侧的平坦区说明这样做是安全的——生成这些数值的参数是在封口前拟合的，红色界线右侧没有任何数据参与拟合。
 
 # %% [markdown]
-# ### The returns both models read
+# <a id="the-returns-both-models-read"></a>
 #
-# Both models are fitted on the underlying's daily log returns, scaled by a hundred so that a
-# typical day is a number near one rather than a small fraction - the optimizer and the sampler
-# both behave better on that scale, and the scaling is undone before anything is written.
+# ### 两个模型共同读取的收益
 #
-# A ticker is not a company. A symbol can be reassigned after a delisting, and a company can be
-# reorganized under the same symbol, so the loader assigns a **security identity** - the `sec_id`
-# column - that changes when the series behind the ticker changes. A return spanning such a change
-# is an artefact of the reassignment rather than a move anyone experienced, so those returns are
-# dropped, and every model below is fitted on one **(symbol, security identity)** pair at a time.
-# Nothing - a return, a set of fitted parameters, a filtered volatility state - crosses from one
-# such pair to another. For brevity the rest of the notebook calls one of these pairs a *segment*.
+# 两个模型都基于标的的日对数收益拟合，并将其乘以 100，使典型交易日的数值接近 1 而非一个很小的分数——优化器和采样器在该尺度下表现更好；写出任何结果前会还原这一缩放。
 #
-# A segment needs at least a hundred returns before either model is worth fitting on it.
+# 股票代码不等于公司身份。退市后，某个代码可能被重新分配；公司也可能以同一代码重组。因此，加载器会分配一个**证券身份**——`sec_id` 列——当股票代码背后的序列发生变化时，证券身份也会随之变化。跨越这种变化的收益是代码重新分配造成的伪象，而非投资者实际经历的市场变动，因此会被剔除；下方每个模型每次仅在一个 **(symbol, security identity)** 配对上拟合。任何内容——收益、拟合参数集合或滤波后的波动率状态——都不会在配对之间传递。为简洁起见，本 notebook 下文将每个配对称为一个*区段*。
+#
+# 每个区段至少需要 100 个收益观测，才值得用任一模型进行拟合。
 
 # %%
 reconciled_returns = reconcile_underlying_log_returns(underlying)
@@ -507,46 +385,30 @@ print(
 )
 
 # %% [markdown]
-# ## C. One section per model
+# <a id="c-one-section-per-model"></a>
+#
+# ## C. 每个模型单独成节
 #
 # ### C.1 GJR-GARCH
 #
-# GARCH models write today's variance as a weighted sum of yesterday's variance and yesterday's
-# squared return. The GJR variant (Glosten, Jagannathan and Runkle 1993) adds a third term that
-# fires only when yesterday's return was negative:
+# GARCH 模型将今日方差写成前一日方差与前一日收益平方的加权和。GJR 变体（Glosten、Jagannathan 和 Runkle，1993）增加第三项，仅当昨日收益为负时才触发：
 #
 # $$h_t = \omega + \alpha \varepsilon_{t-1}^2 + \gamma \varepsilon_{t-1}^2 \mathbf{1}[\varepsilon_{t-1} < 0] + \beta h_{t-1}$$
 #
-# That extra term is there because a fall of a given size raises subsequent volatility more than a
-# rise of the same size does - the asymmetry equity index options are priced around, and the reason
-# a symmetric GARCH understates volatility exactly when a short-volatility position is losing.
+# 增加该项是因为同等幅度的下跌比上涨更能提高后续波动率——股票指数期权正是围绕这种不对称性定价；这也是对称 GARCH 会在空头波动率头寸亏损时低估波动率的原因。
 #
-# Four parameters plus a constant mean are estimated by maximum likelihood on the returns available
-# at a refit. The recursion is then run forward with those parameters held fixed, one day at a time,
-# each day reading only the previous day's variance and squared return, until the next refit
-# replaces them. A segment is fitted once every twenty-one sessions on everything it has by then,
-# never on a window that reaches past the sessions the fit will speak for.
+# 每次重拟合都使用当时可用的收益，通过最大似然估计四个参数和一个常数均值项。随后固定这些参数逐日向前运行递推；每天只读取前一日的方差和收益平方，直到下一次重拟合替换参数。每个区段每 21 个交易时段拟合一次，使用截至当时已有的全部数据，绝不使用超出该拟合参数所代表时段范围的数据。
 #
-# The recursion is run by `garch11_conditional_volatility` rather than by the fitting library, and
-# the reason is worth stating because it is the kind of leak a code review does not catch. Handing
-# a fitted result back to `arch` and asking it to filter a longer series makes it recompute the
-# bounds it clips the variance path to, and it computes them from the residuals of the series it
-# was handed - which now includes the later dates. The clipping envelope would then depend on the
-# future. Everything the recursion needs - the scale, the value it starts from, the clipping
-# bounds - is derived from the training returns alone and passed in.
+# 递推由 `garch11_conditional_volatility` 执行，而非交给拟合库；这里需要说明原因，因为这类数据泄漏不会被代码审查发现。若将拟合结果交还给 `arch` 并要求它过滤更长的序列，它会重新计算用于裁剪方差路径的边界，并从传入序列的残差估计这些边界——该序列此时已包含更晚日期。这样，裁剪范围就会依赖未来数据。递推所需的一切——尺度、初始值和裁剪边界——都只从训练收益中推导并传入。
 
 
 # %% [markdown]
-# The fit itself. Maximum likelihood on a variance recursion is a hard optimization and the
-# optimizer sometimes stops without converging; when it does, it is restarted from where it stopped
-# with a tighter tolerance rather than from a random point, so the second attempt is reproducible
-# and the first attempt's progress is not thrown away. A segment that still does not converge is
-# recorded and excluded, never used.
+# 拟合本身。对方差递推模型进行最大似然估计是困难的优化问题，优化器有时会在未收敛时停止；出现这种情况时，会从它停止的位置以更严格的容差重启，而不是从随机点开始，因此第二次尝试可复现，也不会丢弃第一次的进展。仍未收敛的区段会被记录并排除，绝不使用。
 
 
 # %%
 def fit_garch_with_retry(train_returns: pd.Series):
-    """Fit GJR-GARCH once, then retry a nonconverged optimizer deterministically."""
+    """拟合一次 GJR-GARCH；若优化器未收敛，则以确定性方式重试。"""
     model = arch_model(train_returns, **GARCH_KW)
     result = model.fit(disp="off", show_warning=False)
     retried = result.convergence_flag != 0
@@ -563,7 +425,7 @@ def fit_garch_with_retry(train_returns: pd.Series):
 
 # %%
 def summarize_garch_fit(result, train_returns: pd.Series, retried: bool) -> dict:
-    """Create one complete diagnostic record for an optimizer result."""
+    """为优化器结果生成一条完整的诊断记录。"""
     persistence = (
         result.params.get("alpha[1]", 0)
         + result.params.get("beta[1]", 0)
@@ -584,16 +446,12 @@ def summarize_garch_fit(result, train_returns: pd.Series, retried: bool) -> dict
 
 
 # %% [markdown]
-# This is the cell the section opened with. Three quantities the recursion needs are not parameters
-# and are easy to forget: the scale the fitting library chose, the value the variance series starts
-# from before there is any history to compute it from, and the bounds the variance is clipped to.
-# All three are derived here from the training residuals alone and then passed forward unchanged,
-# which is what keeps the forward pass a function of the training window.
+# 这是本节开头的单元格。递推需要的三个量不是参数，容易被忽略：拟合库选定的尺度、在尚无历史可用于计算时方差序列的起始值，以及方差裁剪所用的上下界。这里仅根据训练残差推导这三者，并原样传递给后续步骤，从而保证向前计算只依赖训练窗口。
 
 
 # %%
 def training_garch_filter_state(result, train_returns: pd.Series) -> tuple[float, float, tuple]:
-    """Derive scale, initialization, and static bounds from training data only."""
+    """仅使用训练数据推导尺度、初始化值和固定边界。"""
     fit_scale = float(result.model.scale)
     mu = float(result.params.get("mu", result.params.get("Const", 0.0)))
     train_residuals = train_returns.to_numpy(dtype=float) * fit_scale - mu
@@ -608,7 +466,7 @@ def training_garch_filter_state(result, train_returns: pd.Series) -> tuple[float
 
 # %%
 def failed_garch_diagnostic(train_returns: pd.Series, retried: bool, exc: Exception) -> dict:
-    """Create a denominator-preserving diagnostic for an eligible errored fit."""
+    """为符合条件但拟合出错的运行生成一条保持分母口径的诊断记录。"""
     return {
         "converged": False,
         "retried": retried,
@@ -624,30 +482,16 @@ def failed_garch_diagnostic(train_returns: pd.Series, retried: bool, exc: Except
 
 
 # %% [markdown]
-# The four above assemble into one walk. `walk_forward_feature` spends the burn-in, fits on
-# everything up to the first refit session, emits over the month that follows, refits on everything
-# up to the next one, and carries on to the end of the segment. `fit` is handed the training prefix
-# and returns the five parameters plus the three quantities the recursion needs that are not
-# parameters; `apply` is handed the fitted object and a prefix of returns and filters over it, of
-# which only the current block's rows are kept.
+# 前面四部分合在一起构成一次向前遍历。`walk_forward_feature` 先经过预热期，使用截至第一个重拟合交易时段的全部数据拟合，在随后一个月内生成特征，再使用截至下一次重拟合时段的全部数据重新拟合，并以此继续直到区段结束。`fit` 接收训练前缀，返回五个参数和递推所需的另外三个非参数量；`apply` 接收拟合结果及收益前缀，并在其上执行滤波，只保留当前区块的行。
 #
-# Two things about it are worth stating because they are what make the walk causal rather than
-# merely walk-shaped. The estimation window expands, so a fit's last observation is at index
-# `len(train) - 1` of the segment - which is what the diagnostic record below writes down as
-# `fit_end`, and what section B asserts is never later than the session it speaks for. And
-# `freeze_after` stops the re-estimation at the last session before the holdout: the holdout still
-# receives values, produced by the last parameters fitted before it opened, because a coefficient
-# refitted on holdout sessions is a parameter estimated on the holdout however causal the recursion
-# around it looks.
+# 有两点值得说明，因为它们使这次遍历具有因果性，而不只是形式上向前遍历。估计窗口会扩展，因此拟合所用的最后一个观测在区段中的索引为 `len(train) - 1`；下方诊断记录将其写为 `fit_end`，B 节断言这个位置不晚于参数所代表的交易时段。`freeze_after` 会在留出期前的最后一个交易时段停止重估：留出期仍会获得数值，这些数值由留出期开始前拟合的最后一组参数生成。若在留出期交易时段上重拟合出的系数，就是用留出期估计出的参数，无论其周围的递推看起来多么因果。
 #
-# A block whose optimizer does not converge is left empty rather than filled with the previous
-# month's parameters, and it is counted. The record is written before the rejection is raised, so a
-# segment that drops out of a block stays in the denominator.
+# 若某个区块的优化器未收敛，该区块就保持为空，而不会填入上个月的参数，并且会被计数。记录在引发拒绝前写入，因此从某个区块中退出的区段仍保留在分母中。
 
 
 # %%
 class GarchBlockRejected(RuntimeError):
-    """Raised for an optimizer result that must not be used to emit a block."""
+    """优化器结果不应用于生成数据块时抛出。"""
 
 
 def garch_walk_segment(
@@ -656,29 +500,23 @@ def garch_walk_segment(
     refit_every: int,
     freeze_after: int | None,
 ) -> tuple[pd.Series, list[dict]]:
-    """Filter one segment on the refit schedule, returning values and one record per fit."""
+    """按重拟合计划对一个区段进行滤波，返回数值和每次拟合对应的一条记录。"""
     diagnostics: list[dict] = []
     observations = ret_series.to_numpy(dtype=float).reshape(-1, 1)
 
     def fit(train: np.ndarray) -> dict:
-        # The walk expands, so the training prefix always starts at the segment's first
-        # return and its length is the index one past the last session the fit could see.
+        # 遍历使用扩展窗口，因此训练前缀始终从区段的首个收益开始，其长度是拟合所能看到的最后一个交易时段之后的位置索引。
         train_returns = ret_series.iloc[: len(train)]
         try:
             result, retried = fit_garch_with_retry(train_returns)
         except Exception as exc:
-            # Recorded before it is re-raised, so a block whose optimizer errored stays in
-            # the denominator instead of disappearing from it. `walk_forward_feature` will
-            # leave the block null and refit at the next boundary.
+            # 在重新引发异常前写入记录，因此优化器报错的区块仍保留在分母中，而不会从中消失。`walk_forward_feature` 会将该区块留空，并在下一个边界重拟合。
             failure = failed_garch_diagnostic(train_returns, False, exc)
             failure["emit_start"] = ret_series.index[len(train)]
             diagnostics.append(failure)
             raise
         record = summarize_garch_fit(result, train_returns, retried)
-        # The first session this fit speaks for. The walk schedules on the segment's own
-        # observations, so it is not `calendar[fit_end]`: a segment that starts later, or
-        # that is missing sessions the calendar has, refits on different dates than its
-        # neighbours. Section D classifies moves by this, per segment, for that reason.
+        # 这是本次拟合所代表的首个交易时段。遍历按区段自身的观测安排计划，因此该值不是 `calendar[fit_end]`：开始较晚或缺少日历中某些交易时段的区段，其重拟合日期会与相邻区段不同。正因如此，D 节按区段依据该值对变动分类。
         record["emit_start"] = ret_series.index[len(train)]
         if not record["converged"]:
             diagnostics.append(record)
@@ -705,9 +543,7 @@ def garch_walk_segment(
         }
 
     def apply(model: dict, prefix: np.ndarray) -> np.ndarray:
-        # `arch` estimates on returns it has scaled, so mu, omega and the bounds are all in the
-        # scaled units and the recursion has to run there too. Dividing by the same factor
-        # returns the volatility to percent, and the annualization follows.
+        # `arch` 使用缩放后的收益进行估计，因此 mu、omega 和边界都采用缩放后的单位，递推也必须在该单位下运行。除以相同的缩放因子后，波动率恢复为百分比单位，随后再进行年化。
         scale = model["scale"]
         sigma = (
             garch11_conditional_volatility(
@@ -740,23 +576,16 @@ def garch_walk_segment(
 
 
 # %% [markdown]
-# The walk runs once per segment over that segment's whole history. There are no passes any more:
-# a session gets one conditional volatility, from the last parameters fitted before it, and a fold
-# selecting that session later reads the same value whichever fold it is.
+# 这次遍历会针对每个区段的完整历史各运行一次。现在不再有多轮计算：每个交易时段只有一个条件波动率，由该时段之前拟合的最后一组参数生成；之后无论哪个折选取该时段，读取的都是同一个数值。
 #
-# A segment shorter than the burn-in produces nothing and is counted. That is a statement about the
-# segment rather than an error - a symbol listed eighteen months before the panel ends cannot
-# support a fitted volatility model over most of its life - and the coverage report below is where
-# it is read.
+# 短于预热期的区段不会生成任何数值，并会被计数。这描述的是区段本身，而不是错误——若某个股票代码只在面板结束前 18 个月才开始挂牌，就无法为其大部分存续时间拟合波动率模型——下方的覆盖率报告会呈现这一点。
 
 
 # %%
 def count_before(index: pd.Index, boundary: pd.Timestamp) -> int:
-    """How many entries fall strictly before *boundary*.
+    """统计严格早于 *boundary* 的条目数。
 
-    This is what ``walk_forward_feature`` wants for ``freeze_after``: the largest exclusive
-    fit end it may use, so that the last estimate before the seal is fitted on every session
-    before it and on no session after.
+    ``walk_forward_feature`` 将该值用作 ``freeze_after``：它是允许使用的最大排他式拟合结束位置，确保封口前的最后一次估计使用其之前的所有交易时段，而不使用之后的任何时段。
     """
     return int(index.searchsorted(boundary, side="left"))
 
@@ -798,7 +627,7 @@ print(f"  Fits attempted across every segment and refit: {len(garch_diagnostics)
 
 # %%
 def validate_segment_feature_panel(frame: pl.DataFrame, value_col: str) -> None:
-    """Validate identity provenance, output uniqueness, and numeric coverage."""
+    """校验身份来源、输出唯一性和数值覆盖情况。"""
     if frame.is_empty():
         raise RuntimeError(f"No {value_col} features were generated")
 
@@ -840,20 +669,13 @@ print(
 )
 
 # %% [markdown]
-# #### What the burn-in costs this panel
+# <a id="what-the-burn-in-costs-this-panel"></a>
 #
-# The burn-in is not free and on this case study it is not cheap. The calendar runs to 1,238
-# sessions but a symbol only appears on it while a straddle near the target maturity was quoted on
-# its underlying, so the median segment is far shorter than the calendar and the shortest are
-# shorter than the burn-in itself. A segment that never reaches 252 returns produces no GARCH value
-# at all, and one that reaches it late produces values only for the part of its life after that.
+# #### 预热期对该面板的代价
 #
-# The two numbers below are the ones to read before using this column: how many segments clear the
-# burn-in, and what share of the sessions on which the underlying actually traded carry a value.
-# Both are taken before the holdout, like every other measurement here. A low second number is a
-# statement about what a fitted per-symbol volatility model can do on a panel of this shape, not a
-# parameter to tune until it looks better - 252 is already the shortest burn-in that leaves a GJR
-# recursion's leverage term anything to estimate from.
+# 预热期并非没有代价，在本案例研究中代价也不低。日历总计 1,238 个交易时段，但股票代码只有在其标的有接近目标期限的跨式组合报价时才会出现在日历中，因此区段的中位长度远短于整个日历，最短的区段甚至短于预热期本身。未达到 252 个收益观测的区段完全不会产生 GARCH 数值；较晚才达到该长度的区段，只会在其生命周期的后续部分产生数值。
+#
+# 使用该列前应先查看下方两个数值：达到预热期要求的区段数，以及标的实际交易的时段中带有数值的比例。与此处其他所有度量一样，二者都在留出期之前计算。第二个数值较低，说明在这种形状的面板上，逐股票拟合波动率模型能覆盖到什么程度；这不是一个应调到看起来更好的参数——252 已经是能让 GJR 递推中的杠杆项仍有信息可供估计的最短预热期。
 
 # %%
 _eligible = before_holdout(returns_df).select(["timestamp", "symbol", "sec_id"])
@@ -884,20 +706,15 @@ print(
 )
 
 # %% [markdown]
-# ### Figure F2. One series per symbol, and where it starts
+# <a id="figure-f2-one-series-per-symbol-and-where-it-starts"></a>
 #
-# Under the old design this figure drew one line per fold, because a date covered by two folds
-# carried two conditional volatilities for the same symbol - the same returns read through two
-# different parameter sets, and the vertical distance between the lines was the size of the problem
-# this notebook now does not have. There is one line now, because there is one value.
+# ### 图 F2. 每只股票一条序列，以及序列从何处开始
 #
-# What is worth drawing instead is where the line begins. The symbol with the longest history is
-# drawn against the one at the median length, on the same axes: the first starts shortly after the
-# burn-in and runs the width of the sample, the second starts far later and is the shape most of
-# the cross-section has. The dotted rule marks the first session any segment can carry a value.
+# 按照旧设计，这张图会为每一折绘制一条线，因为被两折覆盖的日期会为同一只股票带来两个条件波动率——相同的收益经过两套不同参数计算，线条之间的垂直距离就表示本 notebook 现在已消除的问题有多大。现在只有一条线，因为每个日期只有一个数值。
 #
-# The lines stop at the holdout. Values are written past it, and no summary in this notebook reads
-# them.
+# 更值得绘制的是序列从何处开始。在同一坐标轴上，将历史最长的股票与区段长度处于中位数的股票对照：前者在预热期后不久开始，并贯穿整个样本；后者开始得晚得多，代表横截面中大多数股票的情况。点线标记任何区段最早可能产生数值的交易时段。
+#
+# 这些线在留出期处停止。留出期之后仍会写入数值，但本 notebook 的任何汇总都不会读取它们。
 
 # %%
 _drawn = before_holdout(garch_df)
@@ -940,37 +757,26 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### C.2 Stochastic volatility
+# <a id="c2-stochastic-volatility"></a>
 #
-# GARCH makes yesterday's return determine today's variance exactly. A stochastic-volatility model
-# drops that: log-variance follows its own random walk, which nothing observes directly, and the
-# return is drawn around it.
+# ### C.2 随机波动率
+#
+# GARCH 模型将今日方差完全确定为昨日收益的函数。随机波动率模型则不再如此：对数方差遵循自身的随机游走，没有任何观测能直接测得它，而收益围绕该方差生成。
 #
 # $$h_{t} = h_{t-1} + \eta_t, \quad \eta_t \sim \mathcal{N}(0, \sigma_\eta^2)$$
 # $$r_t \sim \mathcal{N}(0, \exp(h_t))$$
 #
-# The one free parameter, $\sigma_\eta$, says how far the volatility level is allowed to drift from
-# one day to the next. Small values give a volatility that changes slowly; large values let it jump
-# to accommodate a single big return.
+# 唯一的自由参数 $\sigma_\eta$ 表示波动率水平在相邻两日之间允许漂移多远。参数较小时，波动率变化缓慢；参数较大时，波动率可以跳变，以适应单日的大幅收益。
 #
-# The model costs more than GARCH in two ways, and both shape what follows. Its likelihood has no
-# closed form, because every unobserved $h_t$ has to be integrated out, so $\sigma_\eta$ is
-# estimated by drawing from the posterior with Markov chain Monte Carlo rather than by maximizing
-# anything. And once $\sigma_\eta$ is fixed, recovering the daily $h_t$ needs a second algorithm:
-# a particle filter, which carries a population of candidate values forward and reweights them
-# against each day's return.
+# 该模型在两方面都比 GARCH 更耗计算量，且两者都会影响后续流程。它的似然没有闭式解，因为每个不可观测的 $h_t$ 都必须积分消去；因此，$\sigma_\eta$ 通过马尔可夫链蒙特卡洛从后验分布抽样估计，而不是通过最大化某个函数估计。固定 $\sigma_\eta$ 后，还需要第二种算法恢复每日的 $h_t$：粒子滤波器会逐步传递一组候选值，并根据每日收益重新加权。
 #
-# The split follows the same discipline as GARCH. $\sigma_\eta$ is a property of how equity
-# volatility behaves rather than of any one company, so it is estimated once per refit on a small
-# pool of symbols and then held fixed while every segment is filtered over the sessions that refit
-# speaks for.
+# 此处的拆分遵循与 GARCH 相同的原则。$\sigma_\eta$ 描述的是股票波动率的行为，而不是任何一家公司的特性，因此每次重拟合时只用一小组股票估计一次；随后在该次重拟合所覆盖的交易时段内，对所有区段进行滤波时都固定使用这个参数。
 #
-# #### Which symbols the parameter is estimated on
+# <a id="which-symbols-the-parameter-is-estimated-on"></a>
 #
-# The pool is chosen by option coverage *inside the calibration window* - the symbols with the most
-# dates carrying a straddle quote in the year ending at the refit - and not by coverage over the
-# whole sample. Choosing on whole-sample coverage would be a leak of exactly the kind this notebook
-# is about: which symbols stayed liquid afterwards is information from afterwards.
+# #### 用哪些股票估计该参数
+#
+# 根据*校准窗口内*的期权覆盖率选择股票池——即重拟合日前一年内有跨式组合报价的日期最多的股票，而不是按整个样本期的覆盖率选择。按整个样本期覆盖率选择会造成的正是本 notebook 要避免的数据泄漏：哪些股票之后仍保持流动，是来自未来的信息。
 
 
 # %%
@@ -980,7 +786,7 @@ def option_coverage_in_window(
     start_date: date,
     end_date: date,
 ) -> pl.DataFrame:
-    """Count observed option dates per identity inside one training window."""
+    """统计单个训练窗口内每种身份对应的期权报价日期数。"""
     in_training = pl.col("timestamp").is_between(start_date, end_date, closed="both")
     return (
         option_panel.filter(in_training)
@@ -1000,7 +806,7 @@ def option_coverage_in_window(
 def return_coverage_in_window(
     return_panel: pl.DataFrame, start_date: date, end_date: date
 ) -> pl.DataFrame:
-    """Count eligible return observations per identity inside a training window."""
+    """统计训练窗口内每种身份符合条件的收益观测数。"""
     return (
         return_panel.filter(pl.col("timestamp").is_between(start_date, end_date, closed="both"))
         .group_by(["symbol", "sec_id"])
@@ -1018,7 +824,7 @@ def select_sv_pool(
     train_end: date,
     pool_size: int,
 ) -> list[tuple[str, int]]:
-    """Select segments by training-window option coverage and return eligibility."""
+    """根据训练窗口内的期权覆盖率和收益资格筛选区段。"""
     start_date, end_date = pd.Timestamp(train_start).date(), pd.Timestamp(train_end).date()
     option_coverage = option_coverage_in_window(option_panel, identity_panel, start_date, end_date)
     return_coverage = return_coverage_in_window(return_panel, start_date, end_date)
@@ -1038,44 +844,29 @@ def select_sv_pool(
 
 
 # %% [markdown]
-# Both the sampler and the filter need random numbers, and the obvious way to supply them - one
-# generator advanced through the loop - makes every segment's result depend on how many segments
-# came before it. Adding one symbol to the universe would then change the filtered path of every
-# symbol after it in the loop, and none of those changes would be visible in a diff. Deriving each
-# stream's seed from the segment's own identity removes the dependence: a segment's numbers are the
-# same whatever else is in the run.
+# 采样器和滤波器都需要随机数，而最直接的供数方式——在循环中推进同一个随机数生成器——会使每个区段的结果取决于它之前有多少个区段。这样一来，在股票池中增加一只股票，就会改变循环中排在它之后的所有股票的滤波路径，但这些变化都不会体现在差异文件中。根据区段自身身份推导每条随机数流的种子，就能消除这种依赖：无论同一次运行中还包含什么，某个区段得到的随机数都相同。
 
 
 # %%
 def stable_segment_seed(base_seed: int, namespace: str, symbol: str, sec_id: int) -> int:
-    """Derive a stable unsigned 32-bit seed from model and security identity."""
+    """根据模型和证券身份推导稳定的 32 位无符号种子。"""
     payload = f"{base_seed}|{namespace}|{symbol}|{sec_id}".encode()
     return int.from_bytes(hashlib.blake2s(payload, digest_size=4).digest(), "big")
 
 
 # %% [markdown]
-# #### Estimating the parameter
+# <a id="estimating-the-parameter"></a>
 #
-# Each pool symbol contributes the calibration window's returns, and the
-# sampler returns a posterior distribution for $\sigma_\eta$ rather than a point. The estimate the
-# filter uses is the mean of each symbol's posterior mean, weighted equally, so that a symbol whose
-# second, longer attempt produced more draws does not count for more than one that converged first
-# time.
+# #### 估计参数
 #
-# A Monte Carlo sampler can return draws even when it has not converged, and they look like
-# ordinary draws. Four checks decide whether a symbol's posterior is used at all, and a symbol that
-# fails them after one longer retry stops the notebook rather than being quietly dropped:
+# 股票池中的每只股票都提供其校准窗口内的收益；采样器返回的是 $\sigma_\eta$ 的后验分布，而非单个点值。滤波器使用的估计值，是对每只股票的后验均值等权取平均，因此第二次较长重试产生更多抽样的股票，不会比首次就收敛的股票占更大权重。
 #
-# - **R-hat** compares the variance between chains with the variance within them. It equals one
-#   when the chains are exploring the same distribution, and the gate below rejects anything
-#   meaningfully above that.
-# - **Effective sample size**, in the bulk and in the tails of the posterior. Consecutive draws are
-#   correlated, so two thousand draws are worth fewer than two thousand independent ones; the gate
-#   asks for at least four hundred independent-equivalent draws before it trusts a posterior mean.
-# - **Divergences** are steps the sampler's integrator is known to have got wrong. Any at all mean
-#   part of the posterior was never visited.
-# - **Maximum tree depth hits** mean the sampler ran out of allowed steps before it finished a
-#   trajectory, which makes the draws it did take unrepresentative.
+# 即使蒙特卡洛采样器尚未收敛，也可能返回抽样结果，而这些结果看起来与普通抽样无异。以下四项检查决定是否使用某只股票的后验分布；若某只股票在一次较长的重试后仍未通过检查，notebook 会停止，而不会悄悄将其排除：
+#
+# - **R-hat** 比较链间方差与链内方差。若各链探索的是同一分布，其值为 1；下方门槛会拒绝明显高于 1 的结果。
+# - **有效样本量**，分别考察后验分布的主体和尾部。连续抽样之间存在相关性，因此 2,000 次抽样相当于少于 2,000 个独立抽样；只有等效独立抽样至少达到 400 次，门槛才会允许使用后验均值。
+# - **发散**是采样器积分器已知计算错误的步进。只要出现任何发散，就意味着后验分布中有一部分从未被探索到。
+# - **达到最大树深度的次数**表示采样器在完成一条轨迹前耗尽了允许的步数，因此实际获得的抽样不具代表性。
 
 
 # %%
@@ -1086,7 +877,7 @@ def fit_sv_calibration_symbol(
     n_chains: int,
     seed: int,
 ) -> tuple[np.ndarray, dict[str, float]]:
-    """Sample one security segment's SV calibration posterior and diagnostics."""
+    """对单个证券区段的 SV 校准后验分布进行抽样并计算诊断值。"""
     with pm.Model():
         sigma_eta = pm.Exponential("sigma_eta", lam=2)
         h0 = pm.Normal("h0", mu=0, sigma=1)
@@ -1112,7 +903,7 @@ def fit_sv_calibration_symbol(
 
 # %%
 def summarize_sv_trace(trace) -> dict[str, float]:
-    """Extract every hard-gate diagnostic from one accepted trace candidate."""
+    """从一个通过门槛的轨迹候选结果中提取所有硬性诊断量。"""
     sample_stats = trace.sample_stats
     if "reached_max_treedepth" in sample_stats:
         max_treedepth_hits = int(sample_stats["reached_max_treedepth"].values.sum())
@@ -1133,7 +924,7 @@ def summarize_sv_trace(trace) -> dict[str, float]:
 
 # %%
 def sv_diagnostics_pass(diagnostics: dict[str, float]) -> bool:
-    """Return whether one SV posterior clears every hard calibration gate."""
+    """判断单个 SV 后验是否通过所有校准硬性门槛。"""
     return bool(
         diagnostics["rhat"] <= 1.01
         and diagnostics["ess_bulk"] >= 400
@@ -1152,7 +943,7 @@ def run_sv_calibration_attempt(
     seed: int,
     attempt: int,
 ) -> tuple[np.ndarray | None, dict[str, float] | None, dict]:
-    """Run one SV calibration attempt and retain failure evidence."""
+    """运行一次 SV 校准尝试并保留失败证据。"""
     try:
         pool, diagnostics = fit_sv_calibration_symbol(
             train_data.to_numpy(), draws, tune, chains, seed
@@ -1177,7 +968,7 @@ def accepted_sv_calibration(
     n_chains: int,
     seed: int,
 ) -> tuple[np.ndarray, dict[str, float], list[dict]]:
-    """Retry once and fail closed unless every SV diagnostic passes."""
+    """重试一次；只有所有 SV 诊断均通过才予以接受。"""
     pool, diagnostics, first = run_sv_calibration_attempt(
         train_data, n_draws, n_tune, n_chains, seed, 1
     )
@@ -1206,7 +997,7 @@ def sv_training_window(
     train_end: pd.Timestamp,
     calibration_window: int,
 ) -> pd.Series:
-    """Return one segment's trailing calibration window inside the fit window."""
+    """返回某区段拟合窗口内尾部的校准窗口。"""
     if segment_key not in segment_returns:
         raise RuntimeError(f"Missing returns for SV calibration segment {segment_key}")
     returns = segment_returns[segment_key]
@@ -1229,7 +1020,7 @@ def sv_calibration_diagnostic(
     diagnostics: dict[str, float],
     attempts: list[dict],
 ) -> dict:
-    """Record one accepted segment calibration with its complete audit trail."""
+    """记录一个已接受区段的校准结果及其完整审计轨迹。"""
     segment_mean = float(np.mean(pool))
     return {
         "symbol": symbol,
@@ -1245,10 +1036,7 @@ def sv_calibration_diagnostic(
 
 
 # %% [markdown]
-# Both ends of the estimation window are passed in by the caller. A default that took everything up
-# to a cut-off would quietly turn the rolling calibration window into an expanding one - a change
-# in what the parameter is estimated from, and in what the refit costs, that would not show up in
-# any value.
+# 估计窗口的两个端点都由调用方传入。若默认设置为使用截至某个截止点的全部数据，就会悄悄把滚动校准窗口变成扩展窗口——这会改变参数的估计数据以及重拟合成本，却不会反映在任何数值中。
 
 
 # %%
@@ -1262,7 +1050,7 @@ def calibrate_sigma_eta(
     n_tune: int = 300,
     n_chains: int = 2,
 ) -> tuple[float, list[dict]]:
-    """Estimate equal-segment-weighted sigma_eta in one training window."""
+    """在一个训练窗口内估计各区段等权的 sigma_eta。"""
     diagnostics = []
     train_start_ts = pd.Timestamp(train_start)
     train_end_ts = pd.Timestamp(train_end)
@@ -1292,18 +1080,13 @@ def calibrate_sigma_eta(
 
 
 # %% [markdown]
-# #### Recovering the daily volatility
+# <a id="recovering-the-daily-volatility"></a>
 #
-# With $\sigma_\eta$ fixed, the filter walks through one segment's returns one day at a time,
-# carrying a thousand candidate values of the unobserved log-variance. On each day it does three
-# things: score each candidate by how likely it makes that day's return, draw a new population from
-# the scored one so that candidates explaining the return well are represented more often, and push
-# every candidate forward by one random-walk step.
+# #### 恢复每日波动率
 #
-# What is written out is the average candidate volatility **before** the day's return is scored -
-# an expectation conditioned on returns up to yesterday. That is the same information set GARCH's
-# conditional variance uses, which is what makes the two columns comparable, and it is also what
-# makes a value on any date usable by a strategy deciding on that date.
+# 固定 $\sigma_\eta$ 后，滤波器逐日遍历一个区段的收益，并传递 1,000 个不可观测对数方差的候选值。每天执行三步：根据每个候选值生成当日收益的可能性为其评分；根据评分结果抽取新一组候选值，使更能解释该收益的候选值出现得更频繁；再将每个候选值向前推进一个随机游走步长。
+#
+# 写出的数值是当日收益评分**之前**的候选波动率均值——即以截至昨日的收益为条件的期望。这与 GARCH 条件方差使用的信息集相同，因此两个列可以比较；也因此，策略可以在某日作出决策时使用该日的数值。
 
 
 # %%
@@ -1313,14 +1096,14 @@ def particle_filter_sv(
     n_particles: int = 1000,
     seed: int = 42,
 ) -> np.ndarray:
-    """Return annualized one-step-ahead volatility using information through t-1."""
+    """使用截至 t-1 的信息返回年化单步前瞻波动率。"""
     rng = np.random.default_rng(seed)
     T = len(returns)
     particles = rng.normal(0, 1, size=n_particles)
     predicted_vol = np.empty(T)
     for t in range(T):
-        # One-step-ahead prediction: E[exp(h_t/2) | r_{1:t-1}]
-        # (particles represent the prediction distribution before seeing r_t)
+        # 单步前瞻预测：E[exp(h_t/2) | r_{1:t-1}]
+        # （粒子表示观测 r_t 之前的预测分布）
         predicted_vol[t] = np.mean(np.exp(particles / 2))
 
         log_w = -0.5 * particles - 0.5 * returns[t] ** 2 * np.exp(-particles)
@@ -1342,24 +1125,15 @@ def particle_filter_sv(
 
 
 # %% [markdown]
-# #### The same schedule as GARCH, at a quarter of the cadence
+# <a id="the-same-schedule-as-garch-at-a-quarter-of-the-cadence"></a>
 #
-# $\sigma_\eta$ is not a per-symbol quantity, so it is not walked per segment. It is estimated once
-# per refit on the master session calendar, from the pool of symbols with the most quoted option
-# dates up to that refit, and every segment is then filtered under the estimate that was current on
-# each of its sessions.
+# #### 与 GARCH 使用相同计划，但每季度重拟合一次
 #
-# The cadence is one quarter where GARCH's is one month, and the reason is cost rather than
-# statistics. Each refit is a four-chain sampler run per pool symbol, and the sampler carries one
-# latent state per observation; a monthly cadence would triple that for a single scalar parameter
-# that describes how equity volatility behaves rather than how one company's does. The calibration
-# window is the trailing year, which is what the sampler read before and is the one place in this
-# notebook where an estimation window rolls rather than expanding - an expanding window would make
-# the last refit five times the cost of the first, again for one scalar.
+# $\sigma_\eta$ 不是逐股票的量，因此不会按区段分别向前计算。每次重拟合时，都会在主交易时段日历上，用截至该次重拟合日期期权报价日期最多的一组股票估计一次；随后对每个区段进行滤波时，按其各交易时段使用当时有效的估计值。
 #
-# `refit_boundaries` is the same schedule arithmetic `walk_forward_feature` runs internally for
-# GARCH, called directly here because the thing being fitted is not one of the series it is applied
-# to.
+# 这里每季度重拟合一次，而 GARCH 每月重拟合一次；原因在于计算成本，而非统计特性。每次重拟合都要为股票池中的每只股票运行一个四链采样器，采样器对每个观测值保留一个潜在状态；若按月重拟合，该成本就会增加到三倍，而估计的只是一个描述股票市场整体波动率、而非单家公司波动率的标量参数。校准窗口取滚动的一年，这也是本 notebook 中唯一滚动而非扩展的估计窗口——若使用扩展窗口，最后一次重拟合的成本将是第一次的五倍，同样只是为了估计一个标量参数。
+#
+# `refit_boundaries` 执行的计划计算与 `walk_forward_feature` 内部为 GARCH 执行的计算相同；此处直接调用它，因为被拟合的对象并不是随后应用该模型的那些序列之一。
 
 
 # %%
@@ -1370,7 +1144,7 @@ def sigma_eta_schedule(
     calibration_window: int,
     freeze_after: int | None,
 ) -> list[dict]:
-    """Estimate sigma_eta at each refit, and say which sessions each estimate speaks for."""
+    """在每次重拟合时估计 sigma_eta，并标明每个估计适用于哪些交易时段。"""
     schedule: list[dict] = []
     frozen: float | None = None
     frozen_from: date | None = None
@@ -1422,15 +1196,9 @@ def sigma_eta_schedule(
 
 
 # %% [markdown]
-# With the schedule in hand every segment is filtered block by block. The filter is started at the
-# segment's first available return rather than at the block's start, because a particle population
-# needs a run of observations before it concentrates anywhere useful; only the block's own sessions
-# are kept from each block, and the run-in is discarded.
+# 有了计划后，就按区块对每个区段进行滤波。滤波器从区段的首个可用收益开始，而不是从区块起点开始，因为粒子群需要经过一段观测才能集中到有用的范围；每个区块只保留该区块自身交易时段的结果，并丢弃前期运行结果。
 #
-# Rerunning the filter from the segment's first return on every block is what keeps the value at a
-# session a function of that session's own past under one $\sigma_\eta$, rather than a path spliced
-# together across parameter changes. The seed is derived from the segment identity, so the shared
-# prefix is identical from block to block and only the tail moves.
+# 每个区块都从区段的首个收益重新运行滤波器，这使某个交易时段的数值始终是在同一个 $\sigma_\eta$ 下、由该时段自身过去数据决定，而不是跨参数变化拼接出的路径。随机种子根据区段身份推导，因此各区块共享的前缀完全相同，只有尾部会变化。
 
 
 # %%
@@ -1440,7 +1208,7 @@ def filter_sv_segment(
     symbol: str,
     sec_id: int,
 ) -> pd.Series:
-    """Particle-filter one segment, each block under the sigma_eta current on its sessions."""
+    """对一个区段进行粒子滤波，每个区块使用其交易时段当时有效的 sigma_eta。"""
     values = pd.Series(np.nan, index=ret_series.index, dtype=float)
     for block in schedule:
         emit_start, emit_end = pd.Timestamp(block["emit_start"]), pd.Timestamp(block["emit_end"])
@@ -1507,16 +1275,13 @@ print(
 )
 
 # %% [markdown]
-# ## D. Fit stability across refits
+# <a id="d-fit-stability-across-refits"></a>
 #
-# Refitting every month is only worth its cost if the estimates move, and it is also a risk: if
-# they swing from one refit to the next, the column changes meaning inside a single fold rather
-# than between folds, which is worse than what the old design did and harder to see.
+# ## D. 重拟合间的拟合稳定性
 #
-# Three readings, in order of how directly they bear on that. How often the optimizer converged at
-# all, which bounds how much of the panel any of this describes. Whether the fitted parameters move
-# from one refit to the next. And whether the values move at the moment the parameters change,
-# which is the question that matters and is not answered by the second.
+# 只有当估计值发生变化时，每月重拟合才值得付出相应成本；这也会带来风险：若估计值在相邻重拟合间大幅波动，那么同一列的含义会在单个折内部变化，而不是在折与折之间变化。这比旧设计更糟，也更难察觉。
+#
+# 按与此问题的直接相关程度，依次考察三项：优化器的收敛频率，它限定了这些结果能描述面板的多少部分；拟合参数是否会在相邻重拟合间变化；以及参数改变时特征值是否随之变化。最后一项才是真正重要、且不能由第二项回答的问题。
 
 # %%
 garch_fits = pl.DataFrame(garch_diagnostics).with_columns(
@@ -1536,19 +1301,13 @@ fit_summary = (
 fit_summary
 
 # %% [markdown]
-# ### Figure F3. Do the fitted parameters move as the window grows?
+# <a id="figure-f3-do-the-fitted-parameters-move-as-the-window-grows"></a>
 #
-# The GARCH parameter worth watching is **persistence**, $\alpha + \gamma/2 + \beta$: the share of
-# today's variance that carries into tomorrow. The lower it is, the faster a volatility shock
-# decays. As it approaches one the shock never decays at all, and at one the long-run variance the
-# model implies stops existing. The dashed line marks that boundary.
+# ### 图 F3. 估计窗口变长时，拟合参数会变化吗？
 #
-# One box per calendar year of refits, over the persistences fitted for every converged segment in
-# it. The estimation window expands, so a refit late in the sample reads a longer history than one
-# early in it, and a longer window contains more distinct volatility regimes that a single
-# parameter set can only absorb by raising persistence. That is a property of the schedule and not
-# of the years themselves, which is why the median window length is in the table above beside the
-# median persistence.
+# 值得关注的 GARCH 参数是**持久性** $\alpha + \gamma/2 + \beta$：今日方差延续到明日的比例。该值越低，波动率冲击衰减越快；当它趋近于 1 时，冲击将不再衰减；达到 1 时，模型所隐含的长期方差不再存在。虚线标出这一边界。
+#
+# 每个重拟合日历年绘制一个箱线图，纳入该年中所有已收敛区段的拟合持久性。估计窗口逐步扩展，因此样本后期的重拟合使用的历史比前期更长；更长的窗口包含更多不同波动率状态，而单一参数集只能通过提高持久性来吸收这些状态。这是重拟合计划的属性，而非年份本身的属性，因此上表在中位持久性旁列出了窗口长度中位数。
 
 # %%
 _persist = garch_fits.filter(pl.col("converged") & pl.col("persistence").is_not_null())
@@ -1579,23 +1338,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The question the old design could ask by comparing two folds' values for the same day has to be
-# asked differently now, because a day has only one value. The equivalent is the size of the jump
-# at a refit boundary: the change in a segment's conditional volatility across the session where
-# its parameters were replaced, against the size of an ordinary one-day move inside a block. If
-# refitting moved nothing, the first would be no larger than the second.
+# 旧设计可以通过比较同一日期在两折中的数值来提出问题；现在每个日期只有一个数值，因此必须换一种问法。等价的指标是重拟合边界处的跳变幅度：比较参数被替换的交易时段前后某区段条件波动率的变化，与区块内普通单日变动的幅度。若重拟合没有带来变化，前者不会大于后者。
 #
-# This is the sharper form of the question. Under the old design the two values being differenced
-# were for the same day under different parameters, so the comparison had to be read as an upper
-# bound on how much the fold identity mattered. Here the difference is one the file actually
-# contains: a reader of this column sees exactly this jump, on this session.
+# 这种问法更直接。旧设计中相减的两个数值属于同一天，但使用了不同参数，因此比较结果只能视为折身份影响程度的上界。现在，这个差值真实存在于文件中：读取该列的人会在这个交易时段看到这一跳变。
 
 # %%
-# Per segment, not per calendar session. `garch_walk_segment` schedules on each segment's own
-# observations, so a segment that lists later or is missing sessions refits on different dates
-# than its neighbours; classifying by a shared calendar would call ordinary moves refits and
-# refits ordinary. Only converged fits are marked, because a rejected block emits nothing and
-# so contributes no move to classify.
+# 按区段而非日历交易时段分类。`garch_walk_segment` 根据每个区段自身的观测安排重拟合计划，因此开始挂牌较晚或缺少某些交易时段的区段，其重拟合日期会不同于相邻区段；若按共享日历分类，就会把普通变动误当作重拟合、把重拟合误当作普通变动。仅标记已收敛拟合，因为被拒绝区块不会输出数值，也就没有可分类的变动。
 _refit_marks = (
     garch_fits.filter(pl.col("converged"))
     .select(
@@ -1608,22 +1356,15 @@ _refit_marks = (
 )
 
 
-# A move is only a one-session move if the two rows ARE consecutive sessions for that
-# segment. `garch_df` holds only emitted rows, so a rejected block leaves a gap of up to
-# `refit_every` sessions, and a plain `diff()` would bridge it: the first value after the gap
-# would be compared against one 22 sessions earlier and counted as a refit jump, folding a
-# month of accumulated movement into the numerator. The segment's own session number comes
-# from the return panel the walk was scheduled on, so the check is against the sessions the
-# segment has rather than against the calendar.
+# 只有当两行属于该区段连续的两个交易时段时，变动才是单时段变动。`garch_df` 仅保留已输出行，因此被拒绝区块会造成最长达 `refit_every` 个时段的缺口；普通 `diff()` 会跨过缺口，将缺口后的首个数值与 22 个交易时段之前的数值比较，并将其计作重拟合跳变，把一个月累积的变动计入分子。区段自身的交易时段编号来自遍历所用的收益面板，因此检查基于区段实际拥有的交易时段，而非整个日历。
 def one_session_moves(
     panel: pl.DataFrame,
     session_numbers: pl.DataFrame,
     refit_marks: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Absolute one-session changes in the emitted volatility, labelled by refit or not.
+    """输出波动率的一交易时段绝对变动，并标记是否发生在重拟合时段。
 
-    Only rows whose predecessor is the segment's immediately preceding session survive, which
-    is what keeps a rejected block's hole out of the comparison.
+    仅保留前驱行是该区段紧邻前一个交易时段的行，从而避免将被拒绝区块留下的缺口纳入比较。
     """
     return (
         panel.join(session_numbers, on=["timestamp", "symbol", "sec_id"], how="left")
@@ -1646,9 +1387,7 @@ _session_numbers = returns_df.select(
     pl.col("timestamp").rank("ordinal").over(["symbol", "sec_id"]).alias("session_no"),
 )
 _moves = one_session_moves(before_holdout(garch_df), _session_numbers, _refit_marks)
-# About one session in twenty-one carries new parameters, so a ratio computed over a set that
-# had swallowed the other twenty would compare a population against itself and report about
-# 1.0 whatever the refits did. Assert the split rather than trusting the construction above.
+# 大约每 21 个交易时段才有一个时段采用新参数，因此若比率的样本集包含其余 20 个时段，就会拿一个总体与自身比较；无论重拟合情况如何，都会得到约 1.0。这里直接断言二者已分开，而非依赖上述构造逻辑。
 assert 0 < _moves["is_refit_session"].sum() < _moves.height, (
     "the refit sessions are not a proper subset of the sessions carrying a value"
 )
@@ -1668,46 +1407,24 @@ print(f"\nTypical within-year interquartile range of persistence: {persistence_i
 print(f"Estimated sigma_eta by refit: {sv_calibration['sigma_eta'].round(4).to_list()}")
 
 # %% [markdown] tags=["results"]
-# Three readings, in the order the cells above produce them.
+# 按上方单元格生成的顺序，解读三项结果。
 #
-# **Coverage is the binding constraint on this column, not convergence.** The optimizer converges
-# on almost every block it is given; what limits the panel is how many segments are long enough to
-# be given one. The two percentages under "What the burn-in costs this panel" are the ones to carry
-# forward, and the second - the share of eligible sessions carrying a value - is the one that
-# decides how much of the cross-section a model reading `garch_cond_vol` actually sees.
+# **限制该列的是覆盖率，而非收敛性。** 优化器几乎能在所有输入区块上收敛；面板覆盖范围受限，是因为只有一部分区段长度足够，能够进入拟合。应关注“预热期对该面板的代价”下方的两个百分比，其中第二项——带有数值的合格交易时段占比——决定读取 `garch_cond_vol` 的模型实际能看到多少横截面。
 #
-# **The parameters move, and in a direction the schedule explains.** Median persistence rises and
-# its spread narrows as the refits move through the sample, because the estimation window expands
-# and a longer window holds more regimes than one parameter set can separate. The median window
-# length beside it in the table above is what makes that readable as a property of the schedule
-# rather than of the years.
+# **参数确实在变化，且方向符合重拟合计划的解释。** 随着重拟合推进到样本后期，中位持久性上升、分布范围收窄，因为估计窗口逐渐扩展，更长的窗口包含的状态多于单一参数集能够区分的数量。上表旁列出的窗口长度中位数，说明这是重拟合计划的属性，而非年份的属性。
 #
-# **The values move at the refits, and the file now contains that move.** The ratio printed above
-# compares the jump across a refit session against an ordinary one-day move within a block. Under
-# the previous design the same disagreement existed and was larger, but it was spread across folds
-# rather than across sessions: two folds assigned one day two different values, and which one a
-# model saw depended on which fold selected the row. A reader of the current column sees one value
-# per session and one jump per refit, both of which are in front of them.
+# **特征值会在重拟合时变化，文件现在记录了这种变化。** 上方打印的比率比较了重拟合交易时段前后的跳变与区块内普通单日变动。旧设计中也存在同样且更大的差异，但它分布在不同折之间，而非不同交易时段之间：两折为同一天赋予不同数值，模型看到哪一个取决于选择该行的折。读取当前列时，每个交易时段只有一个数值，每次重拟合对应一次跳变，二者都清晰可见。
 
 # %% [markdown]
-# ## E. Combine and emit
+# <a id="e-combine-and-emit"></a>
 #
-# Four columns are written. Two are the volatilities the models produced. The other two are each
-# model's forecast subtracted from the at-the-money implied volatility quoted on the same symbol
-# and date - the **variance risk premium**, the amount by which the option market's price for the
-# next month of volatility exceeds what a model fitted on the underlying's own history expects.
-# A positive value is what a seller of that straddle is being paid for; whether it is enough to
-# cover what selling it costs is the question the rest of the case study asks.
+# ## E. 合并并输出
 #
-# The two volatility columns are joined on the segment and session, and the quote panel on symbol
-# and date. A symbol and date the models covered but the option panel did not quote leaves both
-# premium columns null rather than dropping the row: the volatility columns are still defined there
-# and a later stage may want them.
+# 写出四列：两列是模型生成的波动率；另外两列分别是同一股票、同一日期的平值隐含波动率减去各模型预测值，即**方差风险溢价**，表示期权市场对未来一个月波动率的定价高于基于标的自身历史拟合的模型预期多少。正值表示卖出该跨式组合可获得溢价；它是否足以覆盖卖出成本，是本案例研究后续部分要回答的问题。
 #
-# The GARCH and SV columns do not start on the same session for every segment. GARCH needs its
-# burn-in to have passed on that segment; SV needs a refit block to have opened, which happens on
-# the calendar rather than per segment. The join keeps every row either model produced, so a
-# session can carry one column and not the other.
+# 两个波动率列按区段和交易时段合并，报价面板按股票代码和日期合并。若模型覆盖某只股票的某个日期，但期权面板当天没有报价，就保留该行，并将两个溢价列置空，而不是删除该行：此处仍定义了波动率列，后续阶段可能会使用它们。
+#
+# GARCH 和 SV 列对每个区段并非从同一交易时段开始。GARCH 需要该区段先通过预热期；SV 则需要重拟合区块开启，而区块是在日历层面开启，并非逐区段开启。合并会保留任一模型生成的所有行，因此某个交易时段可能只有其中一个列有值。
 
 # %%
 temporal = (
@@ -1723,12 +1440,8 @@ temporal = (
         (pl.col("iv_atm") - pl.col("sv_vol")).alias("sv_vrp"),
     )
     .drop(["iv_atm", "sec_id"])
-    # Bounded at the holdout's last session. The walk runs over each segment's whole return
-    # history, which the underlying bar panel carries past the end of the evaluation window;
-    # the fold-keyed design was bounded by the fold windows and so never had to say this.
-    # Rows past the holdout describe sessions no stage of this case study evaluates, and a
-    # feature artifact wider than the period it is read over is a difference every consumer
-    # has to reconcile for itself.
+    # 截止到留出期的最后一个交易时段。遍历会覆盖每个区段的完整收益历史，而标的日线面板的历史数据超过评估窗口终点；按折键组织的旧设计受各折窗口限制，因此无需明确处理这一点。
+    # 留出期之后的行描述的是本案例研究任何阶段都不评估的交易时段；如果特征制品的时间范围宽于读取它的时期，每个使用方都必须自行协调这一差异。
     .filter(pl.col("timestamp") <= pl.lit(date.fromisoformat(holdout_end)))
     .sort(["timestamp", "symbol"])
 )
@@ -1737,9 +1450,7 @@ assert temporal["timestamp"].max() <= date.fromisoformat(holdout_end), (
 )
 
 # %% [markdown]
-# Downstream notebooks read this file by column name and dtype, so both are pinned here and
-# checked before anything is written. A column silently renamed or promoted from 32-bit to 64-bit
-# is the kind of change that surfaces as a join returning nulls three notebooks later.
+# 下游 notebook 按列名和数据类型读取此文件，因此二者都在此固定，并在写入前检查。列名被悄悄更改，或数据类型从 32 位提升为 64 位，这类变化可能直到三本 notebook 之后才以连接结果出现空值的形式暴露。
 
 
 # %%
@@ -1754,7 +1465,7 @@ MODEL_BASED_SCHEMA = {
 
 
 def validate_public_temporal_schema(frame: pl.DataFrame) -> None:
-    """Fail before write when public schema, order, or keys drift."""
+    """公共 schema、顺序或键发生偏移时，在写入前失败。"""
     if frame.columns != list(MODEL_BASED_SCHEMA):
         raise RuntimeError(f"Unexpected model_based columns: {frame.columns}")
     if dict(frame.schema) != MODEL_BASED_SCHEMA:
@@ -1777,8 +1488,7 @@ per_year = (
         pl.col("symbol").n_unique().alias("symbols"),
     )
     .join(
-        # How often a column has no value is a measurement of the data rather than a fact about
-        # the file's shape, so it is counted before the holdout like every other measurement here.
+        # 某列没有数值的频率属于数据度量，而非文件形状，因此与此处其他度量一样，在留出期之前计数。
         before_holdout(temporal)
         .group_by(pl.col("timestamp").dt.year().alias("year"))
         .agg(
@@ -1795,30 +1505,17 @@ per_year = (
 per_year
 
 # %% [markdown]
-# Rows and symbols per year are the shape of what was written. The three null counts are
-# measurements and so are taken before the holdout.
+# 每年的行数和股票代码数描述写出数据的形状。三个空值计数属于度量值，因此在留出期之前计算。
 #
-# `null_garch_vrp` counts where the premium column has no value, which happens wherever the
-# straddle panel carried no quote on a date the underlying traded. The two volatility columns can
-# also be null now, and that is the change this notebook makes visible rather than a defect: a
-# segment carries no GARCH value until its own burn-in has passed, and none at all if it never
-# reaches it. Under the per-fold design every row of a pass carried a value, because the pass began
-# where the fold began and the parameters had already read the window - the column was complete
-# because it was fitted on its own future. A model reading these columns has to handle a null, and
-# how it does so is a choice this stage does not make for it.
+# `null_garch_vrp` 统计溢价列没有数值的情况；当标的有交易、但跨式组合面板当天没有报价时，就会发生这种情况。现在两个波动率列也可能为空，而这是本 notebook 要揭示的变化，并非缺陷：区段必须先通过自身的预热期才会有 GARCH 数值；若始终未达到要求，则完全没有数值。按照逐折设计，每轮计算的每一行都有数值，因为每轮从折起点开始，参数此前已经读取过整个窗口——该列之所以完整，是因为它使用了自身未来的数据拟合。读取这些列的模型必须处理空值，但如何处理由后续阶段决定，本阶段不替它作出选择。
 #
-# ### E.1 Writing the file
+# <a id="e1-writing-the-file"></a>
 #
-# The parquet goes out beside a small JSON file recording a hash of the parquet's contents, its row
-# count, the columns and keys it carries, and the same hash for each thing it was built from. Two
-# runs that produce different values therefore produce different hashes, which is what lets a later
-# stage tell whether the features a model was trained on are the features on disk now. The hash is
-# taken over the content rather than the file bytes, so re-writing the same values in a different
-# row order leaves it alone.
+# ### E.1 写出文件
 #
-# The straddle panel and the underlying bars are hashed here as they were read. `financial.parquet`
-# is not re-hashed: `03_financial_features` already wrote its hash beside it, and reading that
-# forward is what makes the chain a chain.
+# parquet 文件旁会写出一个小型 JSON 文件，记录 parquet 内容的哈希、行数、所含列和键，以及生成它的每项输入各自的哈希。因此，两次运行若产生不同数值，就会得到不同哈希；后续阶段可据此判断模型训练时使用的特征是否与当前磁盘上的特征一致。哈希针对内容而非文件字节计算，因此以不同的行顺序重新写入相同数值不会改变哈希。
+#
+# 此处按读取时的内容对跨式组合面板和标的日线数据计算哈希。`financial.parquet` 不会重新计算哈希：`03_financial_features` 已在其旁边写入哈希，沿用该哈希才能形成连续的溯源链。
 
 # %%
 record = write_model_based(
@@ -1827,9 +1524,7 @@ record = write_model_based(
     keys=["timestamp", "symbol"],
     feature_columns=feature_cols,
     time_column="timestamp",
-    # No fold column: both volatility models come off a refit schedule over the whole panel, so a
-    # row is identified by its keys alone. Passing None rather than relying on the default is what
-    # makes `expected_folds` refused instead of quietly ignored.
+    # 不含折列：两个波动率模型都基于覆盖整个面板的重拟合计划，因此仅凭键即可标识一行。显式传入 None，而不依赖默认值，可确保 `expected_folds` 被拒绝，而不是被悄悄忽略。
     fold_column=None,
     written_by="case_studies/sp500_options/04_model_based_features.py",
     inputs={
@@ -1839,9 +1534,7 @@ record = write_model_based(
         ),
         "load_sp500_daily_bars": value_digest(returns_df),
     },
-    # The schedule goes in the sidecar because it is what the values mean. Two runs that differ
-    # only in `refit_every` produce different columns under the same name, and without this the
-    # only trace of which one is on disk would be the git history of setup.yaml.
+    # 计划写入配套文件，因为它决定这些数值的含义。两次运行若只有 `refit_every` 不同，生成的同名列就会不同；若不记录计划，磁盘上的数据采用了哪个计划，就只能从 setup.yaml 的 Git 历史中追溯。
     metadata={
         "refit_schedule": {
             "garch": {
@@ -1863,19 +1556,13 @@ record = write_model_based(
 print(f"Wrote model_based.parquet: {temporal.height:,} rows, digest {record['digest']}")
 
 # %% [markdown]
-# ## F. Incremental evaluation
+# <a id="f-incremental-evaluation"></a>
 #
-# The four columns are written whatever they turn out to be worth; deciding which features a model
-# gets is stage 05's job over the whole set. What this section asks is narrower and belongs next to
-# the models that produced the columns. On validation dates only: does sorting symbols by one of
-# these columns sort them by the return the strategy actually earned, and does it do so any better
-# than the features stage 03 already wrote?
+# ## F. 增量评估
 #
-# The measure is the **information coefficient** - the rank correlation, computed across the symbols
-# quoted on a single date, between the feature and the outcome of a position opened that date. One
-# correlation per date gives a series, and the series is what is tested. The stage-03 features are
-# put through the identical procedure on the identical rows, so "incremental" is something the
-# figure shows rather than something the text asserts. The holdout contributes to none of it.
+# 无论这四列最终是否有用，都会将它们写入；在全部特征中决定模型使用哪些特征，是第 05 阶段的工作。本节只提出一个更窄的问题，因此放在生成这些列的模型旁边。仅考察验证日期：按其中一列对股票排序，是否也能按策略实际获得的收益排序？与第 03 阶段已写入的特征相比，排序效果是否更好？
+#
+# 度量指标是**信息系数**——在单日有报价的股票横截面中，计算特征与该日开仓头寸结果之间的秩相关。每个日期得到一个相关系数，由此形成待检验的序列。第 03 阶段的特征也在完全相同的行上执行同一流程，因此“增量”由图表展示，而非由文字宣称。留出期数据完全不参与。
 
 # %%
 label_col = _setup["labels"]["primary"]
@@ -1883,25 +1570,16 @@ primary_label_df = pl.read_parquet(LABELS_DIR / f"{label_col}.parquet")
 print(f"Label: {label_col}, {primary_label_df.height:,} rows")
 
 # %% [markdown]
-# Restricting to validation dates is not sufficient on its own, because what makes a row holdout
-# information is when its position *resolves*, not when it was opened. A straddle sold in the last
-# weeks of a validation window runs to an expiry that can fall after the window closes, and if it
-# falls past the start of the holdout then its outcome is a holdout observation whatever date the
-# position was opened on.
+# 仅限制在验证日期还不够，因为决定某行是否包含留出期信息的是头寸何时*结算*，而非何时开仓。验证窗口最后几周卖出的跨式组合可能到窗口结束后才到期；若到期日在留出期开始之后，那么无论头寸在哪天开仓，其结果都属于留出期观测。
 #
-# The cut is therefore made per row, on each straddle's own calendar days to expiry, rather than by
-# subtracting one horizon from every row - the contract's life varies from row to row and a single
-# subtraction would be right for none of them. The count below is the check, not a repair: the label
-# buffer that separates each fold's training and validation windows already ends the last validation
-# window far enough before the holdout, and the point of computing the endpoint is to establish that
-# rather than assume it.
+# 因此，应按行使用每个跨式组合自身的日历到期天数进行截断，而不是从所有行中减去一个统一期限——合约存续期逐行不同，统一减去同一个期限对任何一行都不准确。下方的计数是核查结果，而非修正操作：分隔每折训练窗口与验证窗口的标签缓冲期，已经使最后一个验证窗口在留出期开始前足够早地结束；计算到期时间的目的在于确认这一点，而不是假定它成立。
 
 
 # %%
 def seal_incremental_label_endpoints(
     frame: pl.DataFrame, holdout_start_date: date
 ) -> tuple[pl.DataFrame, int, date | None]:
-    """Remove validation labels whose realized endpoint enters the holdout."""
+    """移除实际结算终点进入留出期的验证标签。"""
     if frame["dte_calendar"].null_count():
         raise RuntimeError("Incremental evaluation contains null dte_calendar")
     with_endpoint = frame.with_columns(
@@ -1913,12 +1591,9 @@ def seal_incremental_label_endpoints(
 
 
 # %% [markdown]
-# Each fold contributes its own validation window. There is nothing to select a pass by any more -
-# a session has one value - so this is a filter to the union of those windows rather than a
-# concatenation of per-fold slices. Where two folds' validation windows overlap, the sessions in
-# the overlap are scored once rather than twice, which the per-fold version could not do.
+# 每折都提供自己的验证窗口。现在不再需要按计算轮次筛选——每个交易时段只有一个数值——因此这里筛选的是这些窗口的并集，而不是拼接各折的切片。当两折的验证窗口重叠时，重叠部分的交易时段只评分一次；逐折版本无法做到这一点。
 #
-# The holdout contributes nothing.
+# 留出期完全不参与。
 
 # %%
 _validation_windows = [(_fold["val_start"].date(), _fold["val_end"].date()) for _fold in cv_folds]
@@ -1949,28 +1624,18 @@ print(
 )
 
 # %% [markdown]
-# ### Two corrections the test needs
+# <a id="two-corrections-the-test-needs"></a>
 #
-# **Overlap.** Consecutive positions in this strategy are open at the same time: one opened this
-# Friday is still running when next Friday's is opened, and both are settled by the same market
-# moves. Their outcomes are correlated for that reason alone, so the daily IC series is
-# autocorrelated and an ordinary standard error - which assumes each day is fresh evidence - is too
-# small. Newey-West standard errors widen it by looking back far enough to absorb that correlation,
-# and the distance they look is set here by the holding period in `setup.yaml` rather than picked.
-# The table below reports both standard errors side by side, so how much the correction costs is
-# visible rather than asserted.
+# ### 检验所需的两项校正
 #
-# **Multiplicity.** Four features are screened against one label. Testing four things at a
-# conventional significance level and reporting whichever clears turns up a finding far more often
-# than that level suggests, even when there is nothing to find. The Benjamini-Hochberg procedure
-# adjusts each p-value for the size of the family it was drawn from, and the count of discoveries
-# is read off the adjusted values. The unadjusted ones stay in the table because they say how
-# strong each individual estimate is, but they decide nothing.
+# **重叠。** 该策略中相邻头寸会同时持有：本周五开仓的头寸到下周五新头寸开仓时仍未结束，二者的结算都受到相同市场变动影响。仅这一点就会使头寸结果相关，因此每日 IC 序列存在自相关；而普通标准误——它假设每天都是全新的证据——会过小。Newey–West 标准误通过向过去回看足够长的距离来吸收这种相关性；回看距离在此根据 `setup.yaml` 中的持有期设定，而非人为挑选。下表并列报告两种标准误，因此校正带来的变化可直接看到，而非仅靠文字宣称。
+#
+# **多重检验。** 四个特征针对同一个标签进行筛选。以常规显著性水平分别检验四项并报告其中通过的一项，即使实际上不存在可发现的结果，也会比该显著性水平所暗示的更频繁地得到发现。Benjamini–Hochberg 方法会根据每个 p 值所属检验家族的大小进行调整；发现数量由调整后的数值确定。未调整的 p 值仍保留在表中，因为它们反映各项单独估计的强度，但不用于作出发现判定。
 
 
 # %%
 def summarize_temporal_ic(temporal_ic: dict[str, dict]) -> tuple[pl.DataFrame, int]:
-    """Build the temporal IC table with BH-FDR correction across the family."""
+    """对整个检验家族应用 BH-FDR 校正并构建时序 IC 表。"""
     feature_names = list(temporal_ic)
     p_values = [float(temporal_ic[feature]["p_value"]) for feature in feature_names]
     fdr_result = benjamini_hochberg_fdr(p_values, alpha=0.05, return_details=True)
@@ -1990,22 +1655,16 @@ def summarize_temporal_ic(temporal_ic: dict[str, dict]) -> tuple[pl.DataFrame, i
 
 
 # %% [markdown]
-# A date is only scored when at least ten symbols were quoted on it. A rank correlation over three
-# or four names is decided by which of them happened to have a straddle listed, and a series of
-# such days would look like evidence while carrying none.
+# 某个日期至少有 10 只股票获得报价时才计分。只有三四只股票的秩相关会受哪些股票恰好有跨式组合报价所左右；由这类日期构成的序列看似包含证据，实际却没有。
 #
-# `cross_sectional_ic_series` returns the series sorted by date, which matters more than it looks:
-# `compute_ic_hac_stats` reads row order as time order and does not sort, and neither Polars
-# `group_by` nor `partition_by` returns groups in key order. A series assembled by grouping and
-# passed straight in gets a serial-correlation correction computed over an arbitrary permutation of
-# the calendar.
+# `cross_sectional_ic_series` 返回按日期排序的序列，这一点比看起来更重要：`compute_ic_hac_stats` 将行顺序视为时间顺序，并不会排序；Polars 的 `group_by` 和 `partition_by` 也都不按键顺序返回分组。若直接把分组拼成的序列传入，序列相关校正就会基于日历的任意排列计算。
 
 # %%
 MIN_SYMBOLS_PER_DATE = 10
 
 
 def compute_temporal_ic(frame: pl.DataFrame, features: list[str], target: str) -> dict[str, dict]:
-    """Compute HAC-corrected IC statistics for each feature with adequate support."""
+    """对样本支持充分的每个特征计算经 HAC 校正的 IC 统计量。"""
     temporal_ic = {}
     for feature in features:
         ic_series = cross_sectional_ic_series(
@@ -2035,7 +1694,7 @@ def compute_temporal_ic(frame: pl.DataFrame, features: list[str], target: str) -
 def evaluate_incremental_temporal_features(
     frame: pl.DataFrame, features: list[str], target: str
 ) -> tuple[pl.DataFrame, int]:
-    """Evaluate the temporal family and return its BH-corrected IC table."""
+    """评估时序检验家族并返回经过 BH 校正的 IC 表。"""
     if len(frame) < 20:
         raise RuntimeError(f"Incremental evaluation has only {len(frame)} overlapping rows")
     temporal_ic = compute_temporal_ic(frame, features, target)
@@ -2053,13 +1712,11 @@ ic_summary, n_temporal_discoveries_fdr05 = evaluate_incremental_temporal_feature
 ic_summary
 
 # %% [markdown]
-# ### The stage-03 features, on the same rows
+# <a id="the-stage-03-features-on-the-same-rows"></a>
 #
-# "Incremental" only means something against a reference, so the features `03_financial_features`
-# wrote go through the same procedure on the same dates and symbols, against the same label. The
-# columns that file marks as position metadata rather than features - the prices a position is
-# valued at - are excluded, because a price is not a signal and would only widen the reference with
-# something nobody proposed to trade on.
+# ### 在相同行上评估第 03 阶段特征
+#
+# “增量”只有相对于基准才有意义，因此 `03_financial_features` 写入的特征会针对相同标签，在相同日期和股票上执行同一流程。该文件标记为头寸元数据而非特征的列——头寸估值所用的价格——会被排除，因为价格不是信号；纳入价格只会扩大基准范围，而没有人提议据此交易。
 
 # %%
 _metadata_cols = set(_setup["features"]["metadata"])
@@ -2089,17 +1746,13 @@ print(
 )
 
 # %% [markdown]
-# ### Figure F4. What the screen found
+# <a id="figure-f4-what-the-screen-found"></a>
 #
-# The table above is the whole answer for the four new columns, and a table is the wrong shape for
-# it: reading whether an estimate is distinguishable from zero means holding four numbers in mind at
-# once. Drawn as an estimate with its interval, the interval either crosses zero or it does not.
+# ### 图 F4. 筛选结果
 #
-# The grey band is where the stage-03 features sit: nine in ten of them have an absolute mean IC
-# inside it. A new column landing within the band is not a stronger single ranker than the case
-# study already had, whatever its own p-value says. A filled marker is a discovery and a hollow one
-# is not, read off the adjusted $q$-value rather than the raw p-value: with four features on the
-# page, a small raw p-value is not yet a finding.
+# 上表完整列出了四个新列的结果，但表格不适合呈现这些信息：判断某项估计是否可与零区分，意味着要同时记住四个数值。将估计值及其区间绘出后，只需看区间是否跨过零。
+#
+# 灰色带表示第 03 阶段特征的分布范围：其中 90% 的特征绝对平均 IC 落在带内。某个新列若落在带内，就不比本案例研究已有特征更擅长单独排序，无论其自身 p 值如何。实心标记表示发现，空心标记表示未发现；判定依据是调整后的 $q$ 值，而非原始 p 值：图中同时检验四个特征时，原始 p 值较小还不足以构成发现。
 
 # %%
 _ic_ordered = ic_summary.sort("ic_mean")
@@ -2124,8 +1777,7 @@ ax.scatter(
         COLORS["blue"] if significant else "white"
         for significant in _ic_ordered["significant_fdr05"].to_list()
     ],
-    # An unfilled marker outlined in the line colour, so a non-discovery still reads where it
-    # overlaps the reference band rather than dissolving into it.
+    # 空心标记采用线条颜色描边，因此即使与基准带重叠，未发现项仍然清晰可见，不会融入其中。
     edgecolor=COLORS["blue"],
     linewidths=1.4,
     zorder=3,
@@ -2155,90 +1807,41 @@ show_with_alt(
 )
 
 # %% [markdown] tags=["results"]
-# The screen was run over **124,689** validation rows across **487** symbols, and no row had to be
-# dropped for resolving inside the holdout - the label buffer between each fold's training and
-# validation windows already leaves the last position settling on **2020-12-11**, three weeks clear.
+# 筛选使用了 **124,689** 条验证行，覆盖 **487** 只股票；没有任何行因头寸在留出期内结算而被删除——各折训练窗口与验证窗口之间的标签缓冲期，已使最后一个头寸于 **2020-12-11** 结算，与留出期相隔三周。
 #
-# **None of the four** columns clears the family threshold. The largest absolute mean IC among them
-# is the particle-filtered volatility's, at **0.010**, and its Newey-West standard error is
-# roughly twice that, so the estimate is smaller than the noise around it. All four fall inside the
-# band that holds nine in ten of the stage-03 features, which reaches **0.0128**; those features
-# have a median absolute mean IC of **0.0074** and a largest of **0.0349**. On this label, at this
-# horizon, single features of either kind rank the cross-section weakly, and these four are not the
-# exception.
+# **四列均未**通过检验家族阈值。它们中绝对平均 IC 最大的是粒子滤波波动率，数值为 **0.010**；其 Newey–West 标准误约为该值的两倍，因此估计值小于其周围的噪声。四列都落在第 03 阶段特征的九成覆盖带内，该带达到 **0.0128**；这些特征的绝对平均 IC 中位数为 **0.0074**，最大值为 **0.0349**。对于此标签和期限，两类单一特征对横截面的排序能力都较弱，这四列也不例外。
 #
-# The overlap correction is doing visible work: compare the two standard-error columns in the table
-# above. Ignoring it would divide every interval on the chart by that ratio, which is the difference
-# between reporting nothing and reporting a discovery for estimates this small.
+# 重叠校正的影响清晰可见：比较上表中的两列标准误即可。若忽略该校正，图中每个区间都会按该比率缩小；对于如此小的估计值，这将决定结果是报告为没有发现，还是报告为发现。
 
 # %% [markdown]
-# What this establishes, and what it does not. Failing to reject a zero IC is not the same as
-# establishing one: the intervals are wide, and a column that ranks nothing on its own can still
-# carry information a model uses alongside others. Nor is a single-feature screen the last word on
-# incremental value - that needs a model scored with these columns and without them, and neither
-# this notebook nor the next one runs that ablation.
+# 本节能说明什么、不能说明什么。未能拒绝 IC 为零，并不等于证明 IC 为零：区间较宽，而且单独不具排序能力的列，仍可能包含模型与其他特征结合后会使用的信息。单特征筛选也不能最终判定增量价值——这需要分别评估包含和不包含这些列的模型，而本 notebook 和下一个 notebook 都没有进行这项消融。
 #
-# What the section does establish is where these four sit against the features the case study
-# already had, measured the same way on the same rows, and that they were produced without any
-# parameter seeing a date it is scored on.
+# 本节确实说明了这四列与案例研究已有特征相比处于什么位置：在相同行上采用相同方法衡量；并说明生成这些特征时，任何参数都未见过其评分所针对的日期。
 #
-# **Next**: [`05_evaluation`](05_evaluation.ipynb) is the first notebook to read
-# `model_based.parquet`. It screens these four columns alongside the stage-03 features and decides
-# which of the whole set go forward.
+# **下一步**：[`05_evaluation`](05_evaluation.ipynb) 是首个读取 `model_based.parquet` 的 notebook。它会将这四列与第 03 阶段特征一同筛选，并决定全部特征中哪些进入后续流程。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A fitted feature has two channels to close, not one.** The conditioning set decides which
-#    observations a value is computed from; the parameters decide which observations theta was
-#    estimated from. Closing the first and leaving the second open produces a column that is
-#    causal on validation rows and not on training rows, and the two are indistinguishable in the
-#    values. The schedule in section B closes the second, and the staircase figure is how you check
-#    it - cheaper than auditing the code that produced it.
+# ## 要点总结
 #
-# 2. **Prefer a refit schedule to a fold as the thing that bounds an estimate.** A fold bounds the
-#    estimate for the rows it is scored on and not for the rows it is trained on, and it makes the
-#    same session mean different things to different folds. A schedule bounds every row the same
-#    way, which is what lets the artifact carry one value per session and no fold column at all.
+# 1. **拟合特征有两条信息路径需要关闭，而不是一条。** 条件集决定计算数值使用哪些观测；参数决定估计 theta 使用哪些观测。若关闭第一条而让第二条保持开放，就会产生一列：验证行具有因果性，训练行则没有；但从数值上无法区分二者。B 节的计划关闭了第二条路径，而阶梯图可用于核查这一点，比审计生成特征的代码成本更低。
 #
-# 3. **Derive everything the forward pass needs from the training window, including the parts a
-#    library computes for you.** Handing a fitted result back to a volatility library and asking it
-#    to filter a longer series will silently recompute initialization and clipping bounds from the
-#    longer series. Writing out the recursion is worth the twenty lines when the alternative is a
-#    leak with no symptom.
+# 2. **用重拟合计划而非交叉验证折来限定估计值。** 折会限定评分行的估计范围，却不会限定训练行的估计范围；同一交易时段在不同折中也会有不同含义。计划以相同方式限定每一行，因此制品可以为每个交易时段保存一个数值，完全不需要折列。
 #
-# 4. **A parameter that is a property of the market, not of the asset, is estimated once per
-#    refit and shared.** That is what makes a sampler costing minutes per symbol affordable at all,
-#    and it is also why it is refitted quarterly where the per-symbol model is refitted monthly -
-#    a cadence chosen from what the parameter describes and what it costs, stated in `setup.yaml`
-#    rather than buried in a loop.
+# 3. **向前计算所需的一切都应从训练窗口推导，包括通常由库代为计算的部分。** 把拟合结果交还给波动率库并要求它过滤更长序列时，库会悄悄从更长序列重新计算初始化值和裁剪边界。与一个没有明显症状的数据泄漏相比，明确写出递推所需的二十行代码更值得。
 #
-# 5. **Check that a sampler converged before using what it returned.** Draws from a chain that
-#    never mixed look exactly like draws from one that did. R-hat, effective sample size in bulk
-#    and tail, and the divergence count are the four that decide it here, and failing them stops
-#    the run rather than lowering the bar.
+# 4. **描述市场而非单个资产特性的参数，应在每次重拟合时只估计一次，并由所有区段共享。** 这样一来，逐股票运行需耗费数分钟的采样器才足以负担；这也解释了为何逐股票模型每月重拟合一次，该参数却每季度重拟合一次。重拟合频率根据参数描述的对象及计算成本确定，并写在 `setup.yaml` 中，而不是隐藏在循环里。
 #
-# 6. **Test a feature on the outcome that was actually traded, and correct the test for how the
-#    positions overlap.** Consecutive positions in this strategy share most of their holding
-#    period, so an uncorrected standard error is too small by a wide margin - and where several
-#    features are screened at once, the family correction, not the individual p-value, decides what
-#    counts as found.
+# 5. **使用采样器返回的结果前，先检查它是否收敛。** 从始终未混合的链中得到的抽样，看起来与已混合链的抽样完全一样。此处由 R-hat、后验主体和尾部的有效样本量以及发散次数这四项决定是否通过；未通过就会停止运行，而非降低门槛。
 #
-# ### Known limitations
+# 6. **用实际交易结果检验特征，并根据头寸重叠情况校正检验。** 该策略中相邻头寸的大部分持有期重叠，因此未经校正的标准误会小得多；同时筛选多个特征时，决定是否构成发现的是检验家族校正，而非单项 p 值。
 #
-# - The particle filter's output is an expectation over a finite population of candidate states, so
-#   it carries Monte Carlo noise of its own. A thousand candidates keeps that noise well below the
-#   day-to-day movement in the series, but it does not remove it, and a different seed gives a
-#   slightly different series.
-# - Both models read the underlying's returns only. Neither sees the option surface, so neither can
-#   respond to a change in what the market is charging until the underlying moves - which is
-#   exactly the lag the two premium columns are constructed to measure, and also a reason they are
-#   slow.
-# - A segment carries no volatility value until its own burn-in has passed, and none at all if it
-#   never reaches 252 returns. On this panel that is not a rare edge: the median segment is far
-#   shorter than the calendar, and the coverage report in section C.1 is the measurement of what
-#   the column actually spans. The previous design had no such gap only because it fitted each
-#   fold's parameters on the whole window and then emitted backwards over it.
-# - The premium columns additionally need a straddle quote on the date and are null where there was
-#   none. A model reading them has to
-#   handle that, and how it does so is a choice this stage does not make for it.
+# <a id="known-limitations"></a>
+#
+# ### 已知限制
+#
+# - 粒子滤波器的输出是有限数量候选状态的期望值，因此本身带有蒙特卡洛噪声。1,000 个候选值可以让这种噪声远低于序列的日常变化，但无法将其消除；更换随机种子也会使序列略有不同。
+# - 两个模型都只读取标的收益。它们都不读取期权波动率面，因此只有标的发生变动后，模型才能响应市场定价的变化——这正是两个溢价列旨在衡量的滞后，也是它们反应较慢的原因之一。
+# - 区段只有在通过自身预热期后才会有波动率数值；若始终未达到 252 个收益观测，则完全不会有数值。这在该面板中并非罕见边缘情况：区段中位长度远短于整个日历；C.1 节的覆盖率报告衡量了该列的实际覆盖范围。旧设计之所以没有这一缺口，只是因为它使用每折的整个窗口拟合参数，再向过去生成该折的数值。
+# - 溢价列还要求该日期存在跨式组合报价；没有报价时，溢价列为空。读取这些列的模型必须处理这一情况；如何处理由后续阶段决定，本阶段不替它作出选择。

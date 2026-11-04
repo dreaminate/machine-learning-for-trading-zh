@@ -1,17 +1,14 @@
-"""What a published number is computed over has to be stated by its publisher.
+"""发布者必须说明其发布的数值是基于什么范围计算的。
 
-``populate_paired_metrics`` and ``compute_and_register`` each write a table that a
-strategy-analysis notebook prints as its own result. Three of their keyword arguments
-decide which registry rows those numbers cover:
+``populate_paired_metrics`` 和 ``compute_and_register`` 都会写入一张表，供策略分析笔记本作为自身结果展示。它们的三个关键字参数
+决定这些数值涵盖注册表中的哪些行：
 
-* ``prediction_hashes`` — the population the case study still stands behind,
-* ``carrier`` — the lineage the case study reports, rather than a raw-Sharpe re-rank,
-* ``replace_all`` — whether the write is a snapshot or an addition to what is there.
+* ``prediction_hashes`` — 案例研究仍认可的总体，
+* ``carrier`` — 案例研究报告的沿袭关系，而非按原始 Sharpe 重新排序，
+* ``replace_all`` — 本次写入是快照，还是在现有内容上追加。
 
-Each one used to be optional with the widest possible scope as its default, so omitting
-it type-checked, ran, and produced plausible numbers that were wrong exactly when the
-registry held something the notebook does not report. The tests below drive the two
-producers and assert that a call which states no scope does not run at all.
+这三个参数以前都是可选的，并默认采用最宽范围；因此省略它们仍能通过类型检查并运行，生成看似合理的数值，但只要注册表中有笔记本
+未报告的内容，结果就会出错。下方测试会调用两个生产方，并断言未说明范围的调用根本不会运行。
 """
 
 from __future__ import annotations
@@ -24,7 +21,7 @@ from case_studies.utils.uncertainty import STAGE_SEQUENCE
 
 
 class _Explorer:
-    """Minimal ``BacktestExplorer`` stand-in that records the scope it was queried under."""
+    """最小化的 ``BacktestExplorer`` 替身，用于记录查询所采用的范围。"""
 
     def __init__(self) -> None:
         self.scopes: list[object] = []
@@ -57,7 +54,7 @@ class _Explorer:
 
 @pytest.fixture
 def offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the producer off the real registry; this is about the call, not the numbers."""
+    """让生产方不访问真实注册表；本测试检查的是调用方式，而非数值。"""
     monkeypatch.setattr(paired_metrics, "_populate_pair", lambda *a, **k: {"kind": a[3]})
     monkeypatch.setattr(paired_metrics, "_aligned_returns", lambda cs, h: None)
     monkeypatch.setattr(paired_metrics, "_val_rank1_carrier", lambda *a, **k: None)
@@ -68,11 +65,10 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_paired_producer_will_not_run_without_a_stated_scope(offline: None) -> None:
-    """Omitting all three has to fail, not fall back to the whole registry.
+    """三个参数全部省略时必须失败，不能退回到整个注册表。
 
-    Pre-fix this call returned a full list of pair rows: every scope argument defaulted
-    to the widest reading, so a notebook that forgot one published a number computed
-    over rows it does not report and nothing anywhere said so.
+    修复前，此调用会返回完整的 pair 行列表：每个范围参数都默认采用最宽解释，因此笔记本若忘记传参，就会基于自身并未报告的行计算
+    并发布数值，而任何地方都不会提示这一点。
     """
     with pytest.raises(TypeError) as excinfo:
         paired_metrics.populate_paired_metrics(
@@ -85,11 +81,10 @@ def test_the_paired_producer_will_not_run_without_a_stated_scope(offline: None) 
 
 
 def test_the_cohort_producer_will_not_run_without_a_stated_scope() -> None:
-    """``compute_and_register`` computes K over its population, so it must be given one.
+    """``compute_and_register`` 会针对其 population 计算 K，因此必须明确指定范围。
 
-    Pre-fix this returned a populated count dict computed over every prediction set in
-    the registry, retired generations included, and the deflated Sharpe that a notebook
-    prints below it was adjusted for trials the case study never reported.
+    修复前，此调用会返回一个有值的计数字典，该字典按注册表中的每个 prediction set 计算，包括已退役的 generation；笔记本随后打印的
+    deflated Sharpe 也会按案例研究从未报告过的试验次数进行调整。
     """
     with pytest.raises(TypeError) as excinfo:
         cohort_metrics.compute_and_register("unit_cs", verbose=False)
@@ -98,11 +93,10 @@ def test_the_cohort_producer_will_not_run_without_a_stated_scope() -> None:
 
 
 def test_the_whole_registry_is_reachable_only_by_naming_it(offline: None) -> None:
-    """The sentinel is not a rename of the default: it has to reach the query as the wide read.
+    """sentinel 并非默认值的另一个名称：它必须作为宽范围读取传递给查询。
 
-    Guards the premise of the two tests above. If asking for the whole registry did not
-    still produce the whole-registry read, making the argument required would have
-    changed what the surviving callers compute rather than only how they say it.
+    此测试验证上面两项测试的前提。如果请求整个注册表时没有真正执行全表读取，那么将参数改为必填就会改变仍在使用的调用方所计算的内容，
+    而不只是改变它们声明范围的方式。
     """
     from case_studies.utils.uncertainty import ENTIRE_REGISTRY, NO_CARRIER
 
@@ -133,7 +127,7 @@ def test_the_whole_registry_is_reachable_only_by_naming_it(offline: None) -> Non
 
 @pytest.mark.parametrize("omitted", ["prediction_hashes", "carrier", "replace_all"])
 def test_each_scope_is_required_on_its_own(offline: None, omitted: str) -> None:
-    """Naming two of the three does not excuse the third."""
+    """指定了三个范围中的两个，仍不能省略第三个。"""
     from case_studies.utils.uncertainty import ENTIRE_REGISTRY, NO_CARRIER
 
     stated = {

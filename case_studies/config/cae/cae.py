@@ -1,11 +1,11 @@
-"""Conditional Autoencoder for Asset Pricing (GKX 2021).
+"""用于资产定价的条件自编码器（GKX 2021）。
 
-Architecture:
-- BetaNetwork: characteristics -> per-stock factor loadings
-- FactorNetwork: managed portfolio returns -> factor returns
-- ConditionalAutoencoder: predicted return = dot(betas, factors)
+架构：
+- BetaNetwork：特征 -> 个股因子载荷
+- FactorNetwork：管理型投资组合收益 -> 因子收益
+- ConditionalAutoencoder：预测收益 = dot(betas, factors)
 
-Reference: Gu, Kelly, Xiu (2021) "Autoencoder Asset Pricing Models"
+参考文献：Gu、Kelly、Xiu（2021）"Autoencoder Asset Pricing Models"
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import torch.nn as nn
 
 
 class BetaNetwork(nn.Module):
-    """Maps stock characteristics to per-stock factor loadings."""
+    """将股票特征映射为个股因子载荷。"""
 
     def __init__(self, n_characteristics: int, n_factors: int, hidden_units: tuple = (32,)):
         super().__init__()
@@ -36,7 +36,7 @@ class BetaNetwork(nn.Module):
 
 
 class FactorNetwork(nn.Module):
-    """Maps managed portfolio returns to factor returns (linear, no activation)."""
+    """将管理型投资组合收益映射为因子收益（线性映射，无激活函数）。"""
 
     def __init__(self, n_instruments: int, n_factors: int):
         super().__init__()
@@ -47,18 +47,18 @@ class FactorNetwork(nn.Module):
 
 
 class ConditionalAutoencoder(nn.Module):
-    """Conditional Autoencoder for Asset Pricing (GKX Architecture).
+    """用于资产定价的条件自编码器（GKX 架构）。
 
-    Architecture:
-    - Beta Network: characteristics -> ReLU -> factor loadings (with L1 regularization)
-    - Factor Network: managed portfolios -> factor returns (linear)
-    - Output: dot product of betas and factors
+    架构：
+    - Beta Network：特征 -> ReLU -> 因子载荷（使用 L1 正则化）
+    - Factor Network：管理型投资组合 -> 因子收益（线性映射）
+    - 输出：betas 与 factors 的点积
 
-    Args:
-        n_characteristics: Number of stock characteristics (L)
-        n_instruments: Number of managed portfolio instruments (L+1 typically)
-        n_factors: Number of latent factors (K)
-        hidden_units: Tuple of hidden layer sizes for BetaNetwork
+    参数：
+        n_characteristics：股票特征数量(L)
+        n_instruments：管理型投资组合工具数量（通常为 L+1）
+        n_factors：潜在因子数量(K)
+        hidden_units：BetaNetwork 隐藏层规模的元组
     """
 
     def __init__(
@@ -78,14 +78,14 @@ class ConditionalAutoencoder(nn.Module):
         self.factor_net = FactorNetwork(n_instruments, n_factors)
 
     def forward(self, characteristics: torch.Tensor, portfolios: torch.Tensor) -> torch.Tensor:
-        """Forward pass.
+        """前向传播。
 
-        Args:
-            characteristics: (batch_size, n_characteristics) per-stock
-            portfolios: (batch_size, n_instruments) managed portfolio features
+        参数：
+            characteristics：(batch_size, n_characteristics)个股特征
+            portfolios：(batch_size, n_instruments)管理型投资组合特征
 
-        Returns:
-            predicted_returns: (batch_size,)
+        返回：
+            predicted_returns：(batch_size,)预测收益
         """
         betas = self.beta_net(characteristics)  # (batch, n_factors)
         factors = self.factor_net(portfolios)  # (batch, n_factors)
@@ -93,27 +93,25 @@ class ConditionalAutoencoder(nn.Module):
         return pred
 
     def get_betas(self, characteristics: torch.Tensor) -> torch.Tensor:
-        """Extract factor loadings."""
+        """提取因子载荷。"""
         return self.beta_net(characteristics)
 
     def get_factors(self, portfolios: torch.Tensor) -> torch.Tensor:
-        """Extract factor returns."""
+        """提取因子收益。"""
         return self.factor_net(portfolios)
 
 
 def l1_regularization(model: ConditionalAutoencoder, lambda_l1: float) -> torch.Tensor:
-    """L1 regularization on BetaNetwork hidden Dense weights only.
+    """仅对 BetaNetwork 隐藏 Dense 层的权重应用 L1 正则化。
 
-    Matches the GKX (2021) reference, which applies ``kernel_regularizer='L1'``
-    only to the *hidden* Dense layers. We exclude biases (sparsity is not
-    meaningful) and the final output ``Linear(in, n_factors)`` layer (factor
-    loadings should not be pushed to zero by an external regularizer — the
-    autoencoder itself learns their magnitudes).
+    与 GKX（2021）参考实现一致，只有*隐藏* Dense 层使用 ``kernel_regularizer='L1'``。
+    偏置项不参与正则化（稀疏性对偏置没有实际意义），最终输出层 ``Linear(in, n_factors)`` 也不参与（外部正则化不应将因子载荷
+    推向零——载荷大小由自编码器自身学习）。
     """
     layers = [m for m in model.beta_net.network if isinstance(m, nn.Linear)]
     if len(layers) <= 1:
-        # No hidden layers (CA0 — direct linear projection); no L1 to apply.
+        # 无隐藏层（CA0——直接线性投影）；无需应用 L1 正则化。
         return torch.zeros((), device=next(model.parameters()).device)
-    hidden_layers = layers[:-1]  # exclude the final output Linear
+    hidden_layers = layers[:-1]  # 排除最终输出 Linear 层
     l1 = sum(layer.weight.abs().sum() for layer in hidden_layers)
     return lambda_l1 * l1

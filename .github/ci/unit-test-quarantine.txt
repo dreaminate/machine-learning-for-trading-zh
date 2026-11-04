@@ -1,80 +1,68 @@
-# What `test-unit`'s whole-directory sweep does not run, and why.
+# `test-unit` 全目录扫描不运行哪些测试，以及原因。
 #
-# The sweep runs `pytest tests/` and subtracts this file, so a new test file is
-# gated the moment it is added and a file leaves the gate only by being written
-# down here with a reason. Before this inverted the default, 118 of the repo's
-# 163 test files ran in no CI job at all: the job named the files it ran, and a
-# file nobody added to the list was silently never executed. Measured
-# 2026-08-24 on f911cf36 - 1529 tests, in the repo, passing or failing with
-# nothing watching either way.
+# 扫描执行 `pytest tests/`，再减去本文件列出的测试，因此新测试文件一经加入就
+# 纳入检查；只有在此处写明原因后，文件才会移出检查范围。在这一做法反转默认
+# 行为之前，仓库 163 个测试文件中有 118 个未在任何 CI 作业中运行：作业逐一
+# 指定要运行的文件，未被加入名单的文件就一直被悄然遗漏。2026-08-24 在
+# f911cf36 上测得：仓库内有 1529 个测试，无论通过还是失败，都无人检查。
 #
-# A bare path is `--ignore=<path>` (the whole file); a path with `::` is
-# `--deselect=<nodeid>` (that test only). Prefer the nodeid: quarantining a
-# file for one failing test throws away the coverage of the ones that pass.
+# 单独路径对应 `--ignore=<path>`（整个文件）；带有 `::` 的路径对应
+# `--deselect=<nodeid>`（仅该测试）。优先使用 nodeid：因一个失败测试而隔离
+# 整个文件，会丢掉其中通过测试所提供的覆盖。
 #
-# Every entry needs a reason, and "it fails" is not one. Say what it needs that
-# this job does not have, or name the defect and who owns it.
+# 每个条目都需要理由，“测试失败”不算理由。应说明它需要而此作业不具备的条件，
+# 或指出缺陷及其负责人。
 
 # ---------------------------------------------------------------------------
 # Needs the modelling environment - run by test-unit-image, in ml4t/ml4t:latest.
-# 46 files. The 26 that existed on 2026-08-24 measured 392 tests, 3m21s.
-# The count read 47 against 44 entries before 2026-09-18, and the recount offered
-# then was keyed on literal line numbers, which every insert above them invalidates.
-# Keyed on the two section headings instead, and the answer checked against the
-# number above before it was written here:
+# 46 个文件。2026-08-24 已存在的 26 个文件共测得 392 个测试，耗时 3 分 21 秒。
+# 2026-09-18 之前，实际有 44 个条目，计数却写为 47；当时提供的重新计数方式
+# 依据固定行号，上方每插入一行都会使其失效。改用两个节标题定位，并在写入
+# 此处之前将结果与上方数量核对：
 #   awk '/^# Needs the modelling environment/{f=1} /^# Executes notebooks through Papermill/{f=0} f&&/^tests\//{n++} END{print n+0}' .github/ci/unit-test-quarantine.txt
 #
-# It is long; leave it long. Wrapped across several lines each one would need its own
-# `#` and would therefore be a separate shell comment, so pasting the command would
-# print nothing - which is how a recount command quietly stops being run.
+# 命令较长，应保持单行。若折成多行，每行都需要自己的 `#`，从而成为独立的
+# shell 注释；粘贴命令后便不会打印任何内容，重新计数命令就这样悄然失效。
 #
-# `case_studies/utils/gbm.py` imports torch at module scope, so the LightGBM
-# files are behind this boundary too even though LightGBM itself is a small
-# wheel. The multi-GB estimate this block used to carry is right, and it is not
-# torch that makes it so: importing them pulls 110 distributions, because
-# ml4t-models brings shap, numba and xarray, and four files bring darts with
-# pytorch-lightning, transformers and triton behind it. A CPU torch wheel is
-# 184 MB and would not reach any of them.
+# `case_studies/utils/gbm.py` 在模块级导入 torch，因此即使 LightGBM 自身只是
+# 一个较小的 wheel，相关文件也受此边界限制。本段此前估计需要数 GB 是正确的，
+# 原因却不在 torch：导入它们会引入 110 个发行包，因为 ml4t-models 引入
+# shap、numba 和 xarray，另有四个文件引入 darts 及其依赖 pytorch-lightning、
+# transformers 和 triton。CPU torch wheel 为 184 MB，不会引入上述任何依赖。
 #
-# These stay excluded from THIS job's sweep, which has the fast dependency set.
-# The exclusion no longer means unrun: until 2026-08-24 the image job named here
-# did not exist, so it did.
+# 本作业使用轻量依赖集，因此扫描仍排除这些测试。排除已不再意味着不运行；
+# 但在 2026-08-24 之前，此处所指的镜像作业尚不存在，排除确实意味着不运行。
 #
-# `test_latent_factors_identity` and `test_tabular_dl_identity` were added on
-# 2026-08-25 with the us_firm_characteristics modelling pass and are behind the
-# same boundary for the same reason. The second imports torch directly; the
-# first reaches it through `case_studies/utils/tabular_dl.py:41` and the
-# latent-factor runners. Both were red on `test-unit` at collection - a new
-# test file is gated the moment it is added, which is what this file inverting
-# the default is for.
+# `test_latent_factors_identity` 和 `test_tabular_dl_identity` 于 2026-08-25
+# 随 us_firm_characteristics 建模工作加入，出于同样原因受同一边界限制。
+# 后者直接导入 torch；前者通过 `case_studies/utils/tabular_dl.py:41` 和潜在因子
+# 运行器导入它。二者都在 `test-unit` 的收集阶段失败：新测试文件一经加入便被
+# 检查，这正是本文件反转默认行为的目的。
 #
-# `test_gbm_holdout_rekey` was added on 2026-08-30 with the GBM holdout re-keying
-# hook. It imports `case_studies/utils/gbm.py`, which is the boundary itself.
+# `test_gbm_holdout_rekey` 于 2026-08-30 随 GBM holdout 重设键值钩子加入。
+# 它导入的 `case_studies/utils/gbm.py` 本身就是该依赖边界。
 #
-# `test_holdout_expected_keys`, `test_holdout_force_regenerates` and
-# `test_holdout_selection_is_single_sourced` were all deselected here because
-# `20_strategy_synthesis/holdout.py`, since deleted, imported torch and lightgbm at module
-# scope to win an OpenMP load-order race for the `_train_*` family it dispatched to.
-# Retiring that family removed both imports, so all three left this section: the first two
-# are deleted with the code they pinned, and the third now runs in `test-unit` and reads
-# `case_studies/utils/strategy_analysis.py`, which never imported either package.
+# `test_holdout_expected_keys`、`test_holdout_force_regenerates` 和
+# `test_holdout_selection_is_single_sourced` 曾都在此处取消选择，因为后来被删除的
+# `20_strategy_synthesis/holdout.py` 为了让其调度的 `_train_*` 系列赢得 OpenMP
+# 加载顺序竞态，在模块级导入了 torch 和 lightgbm。停用该系列后，两个导入也被
+# 移除，因此三个测试均移出本节：前两个随其约束的代码一并删除；第三个现在于
+# `test-unit` 中运行，读取从未导入这两个包的 `case_studies/utils/strategy_analysis.py`。
 #
-# Measured with the packages genuinely hidden, not with `sys.modules` stubbed. Only two
-# things ask for torch in that test's whole import set, and neither is a dependency:
-# polars probes `find_spec("torch")` in `_lazy_import`, which answers None when it is
-# absent, and `utils/config.py:98` does `import torch as _torch` inside a
-# `try/except ImportError: pass` that prepends the CUDA runtime to LD_LIBRARY_PATH.
-# Reading `sys.modules` says torch is LOADED when it is installed, which is true and is
-# a different question from whether it is required - the distinction that kept this
-# entry alive one revision too long.
+# 测量时实际隐藏了这些包，而非替换 `sys.modules`。该测试的全部导入中，只有
+# 两处会寻找 torch，且都不构成依赖：polars 在 `_lazy_import` 中探测
+# `find_spec("torch")`，缺失时返回 None；`utils/config.py:98` 则在
+# `try/except ImportError: pass` 中执行 `import torch as _torch`，将 CUDA
+# 运行时前置到 LD_LIBRARY_PATH。安装了 torch 时，读取 `sys.modules` 会显示
+# 它已加载；这虽属实，却不同于“是否必须依赖它”。未分清这一区别，使此条目
+# 多保留了一个修订版本。
 # ---------------------------------------------------------------------------
-# The three files the etfs deep-learning and latent-factor pass added are behind
-# the same boundary. `test_common_sample_daily_ic` tests one pure polars
-# function, but `case_studies/utils/model_analysis.py` imports lightgbm at
-# module scope; `test_latent_epoch_ic_over_dates` imports torch directly; and
-# `test_lightning_announcement_silence` reaches pytorch_lightning through
-# `case_studies/utils/darts_forecasting.py`. All three were red on `test-unit`
-# at collection, and all three run in `test-unit-image`.
+# etfs 深度学习与潜在因子工作新增的三个文件受同一边界限制。
+# `test_common_sample_daily_ic` 测试一个纯 polars 函数，但
+# `case_studies/utils/model_analysis.py` 在模块级导入 lightgbm；
+# `test_latent_epoch_ic_over_dates` 直接导入 torch；
+# `test_lightning_announcement_silence` 通过 `case_studies/utils/darts_forecasting.py`
+# 导入 pytorch_lightning。三者都在 `test-unit` 收集阶段失败，均在 `test-unit-image` 中运行。
 # ---------------------------------------------------------------------------
 tests/test_crypto_modeling_lineage.py
 tests/test_common_sample_daily_ic.py
@@ -101,13 +89,12 @@ tests/test_lightning_announcement_silence.py
 tests/test_family_hook_dispatch.py
 tests/test_model_analysis_selection.py
 tests/test_model_source_identity_versions.py
-# The gather this file tests is the torch one: it builds a FoldSequenceDataset and
-# runs a DataLoader over it, so it imports torch directly rather than reaching it
-# through the module under test.
+# 本文件测试的是 torch 的 gather：它构建 FoldSequenceDataset 并用 DataLoader
+# 遍历，因此直接导入 torch，而非通过被测模块间接导入。
 tests/test_sequence_batch_gather.py
-# `test_prediction_sequence_cap` tests the same module as `test_sequence_dataset`
-# below. `case_studies/utils/sequence_dataset.py` imports torch at :10 for the
-# Dataset subclass; these cases exercise the index builders, which never touch it.
+# `test_prediction_sequence_cap` 与下方 `test_sequence_dataset` 测试同一模块。
+# `case_studies/utils/sequence_dataset.py` 在 :10 为 Dataset 子类导入 torch；
+# 这些用例测试的是索引构建器，本身从不使用它。
 tests/test_prediction_sequence_cap.py
 tests/test_registry_metrics.py
 tests/test_research_contract_execution.py
@@ -117,137 +104,119 @@ tests/test_sae_batch_size.py
 tests/test_sdf_checkpoint_numbering.py
 tests/test_sdf_macro_context.py
 tests/test_sequence_dataset.py
-# case_studies/utils/deep_learning.py imports torch at module scope (:42), and
-# this module imports sequence_identity_params from it.
+# case_studies/utils/deep_learning.py 在模块级导入 torch（:42），
+# 本模块从中导入 sequence_identity_params。
 tests/test_sequence_identity_roundtrip.py
-# Behind the same import. The point of these cases is that the two holdout
-# re-key hooks read their keys from the same functions the validation path uses
-# rather than restating the rule, so they monkeypatch `sequence_validation_keys`,
-# `darts_validation_keys` and `_tabm_expected_keys` in place - which means
-# importing the modules that define them, and both reach torch.
+# 受同一导入关系限制。这些用例旨在验证两个 holdout 重设键值钩子从验证路径所用
+# 的同一组函数读取键，而不重述规则，因此会原地 monkeypatch
+# `sequence_validation_keys`、`darts_validation_keys` 和 `_tabm_expected_keys`。
+# 这意味着必须导入定义它们的模块，而两者都会导入 torch。
 tests/test_sequence_holdout_rekey.py
-# Only one of its checks reaches torch - the reduction vocabulary is read from the
-# runners themselves rather than restated, so it imports deep_learning. The whole file
-# moves because this section and test-unit-image's list are one decision, and
-# test_the_image_job_runs_exactly_what_is_quarantined_for_it holds them to it.
+# 其中只有一个检查会导入 torch：缩减参数的可用名称直接读取自运行器，而不在此
+# 重述，因此需导入 deep_learning。整个文件一并移动，是因为本节与 test-unit-image
+# 名单属于同一个决策；test_the_image_job_runs_exactly_what_is_quarantined_for_it
+# 负责确保二者一致。
 tests/test_smoke_configs.py
 tests/test_tabular_dl.py
 tests/test_tabular_dl_adapter.py
 tests/test_tabular_dl_identity.py
 tests/test_tabular_dl_runtime.py
 tests/test_training_identity_migration.py
-# Three files added on 2026-09-07 with the model-families infrastructure pass, all
-# behind the same import boundary.
+# 2026-09-07 随模型族基础设施工作新增的三个文件，均受同一导入边界限制。
 #
-# `test_latent_convergence_guard` fits a real SDF, CAE and SAE through
-# `latent_factors/library_bridge.py`, which imports torch and `ml4t.models` at module
-# scope - the convergence determination it pins is what those runners record, so a double
-# would not test it.
+# `test_latent_convergence_guard` 通过 `latent_factors/library_bridge.py` 拟合
+# 真实的 SDF、CAE 和 SAE；该模块在模块级导入 torch 和 `ml4t.models`。
+# 测试所约束的收敛判断正是这些运行器记录的内容，用测试替身无法验证它。
 tests/test_latent_convergence_guard.py
-# `test_fold_seed_coupling` asserts that the four modules seeding a fold from its index
-# reach one derivation, so it imports `tabular_dl`, `deep_learning` and
-# `darts_forecasting`, which reach torch, and `gbm`, which reaches lightgbm.
+# `test_fold_seed_coupling` 断言四个根据折索引生成种子的模块共用一种派生逻辑，
+# 因此导入会引入 torch 的 `tabular_dl`、`deep_learning` 和 `darts_forecasting`，
+# 以及会引入 lightgbm 的 `gbm`。
 tests/test_fold_seed_coupling.py
-# `test_model_catalog_columns` reads `GBM_MODEL_CLASS` and `TABM_MODEL_CLASS` off the
-# runners rather than repeating the strings - which is the coupling it exists to hold -
-# and both modules are the boundary itself. Its sibling `test_research_configs.py` stays
-# in this job: the catalog tests moved out of it for exactly this reason.
+# `test_model_catalog_columns` 从运行器读取 `GBM_MODEL_CLASS` 和 `TABM_MODEL_CLASS`，
+# 而不重复这些字符串；维护这种耦合正是测试的目的，两个模块本身也就是依赖边界。
+# 同组的 `test_research_configs.py` 仍在本作业中：目录测试正是因此从该文件移出。
 tests/test_model_catalog_columns.py
 
 # ---------------------------------------------------------------------------
 # Executes notebooks through Papermill, against the reader's image and the
-# sub-sampled data. Running them here would be the same work twice and hours
-# instead of minutes. Each line names the job that does run it.
+# 子样本数据执行。在此处运行会重复同一工作，将耗时从数分钟变为数小时。
+# 每行均标明实际运行它的作业。
 #
-# Those jobs are NOT required contexts - only `guards`, `lint` and `test-unit`
-# gate a merge - so a red `cs-*` or `chNN` does not block. Excluding a file here
-# therefore moves it from "gated" to "watched", not to "covered". If the
-# per-case-study jobs are ever dropped or left red, these notebooks go unwatched
-# by a second route, and the subtraction below will not say so.
+# 这些作业并非必需的检查项；只有 `guards`、`lint` 和 `test-unit` 会阻止合并，
+# 因此 `cs-*` 或 `chNN` 失败不会形成阻塞。在此排除文件，意味着将其从“合并前
+# 必须通过”改为“有人监测”，而不意味着“已获覆盖”。若各案例研究的作业被删除
+# 或一直失败，这些笔记本就会通过另一条路径失去监测，下方的排除操作不会指出这一点。
 #
-# The first three collect nothing but notebook executions, so the whole file
-# goes. `test_model_registry.py` does not: only `test_model_notebook` runs a
-# notebook, and its siblings are pure config assertions that finish in 0.14s.
-# Excluding the file threw those away, which is the same
-# exclude-more-than-you-meant defect the subtraction below exists to fix.
-# Count the deselect, not `def test_`: parametrization makes the two disagree,
-# and `test_registering_stage_maps_to_its_actual_entry_point` alone contributes
-# five. Measured 2026-09-12: 110 collected, 98 deselected, 12 left running
-# (2026-09-03 it was 105 / 94 / 11, so this number moves and is not a pin).
+# 前三个文件只收集笔记本执行测试，因此整个文件都排除。`test_model_registry.py`
+# 则不同：只有 `test_model_notebook` 会运行笔记本，同文件其他测试都是配置断言，
+# 0.14 秒即可完成。排除整个文件会丢掉这些检查，这正是下方排除逻辑要修复的
+# “排除范围大于本意”缺陷。应计算取消选择的用例数，而非 `def test_` 数量；
+# 参数化会使二者不同，仅 `test_registering_stage_maps_to_its_actual_entry_point`
+# 就贡献五个用例。2026-09-12 测得：收集 110 个、取消选择 98 个、保留运行 12 个
+#（2026-09-03 为 105 / 94 / 11，因此该数值会变化，并非固定值）。
 #
-# `test_model_notebook` is the one exception to "each line names the job that
-# does run it", because no CI job CAN run it. It skips at
-# `tests/test_model_registry.py:532` when `case_studies/<case study>/features`
-# or `labels` is absent, and both are absent on every runner: `.gitignore:152`
-# and `:154` exclude them, nothing tracks them, and a maintainer worktree
-# reaches them through a symlink into `~/ml4t/artifacts`. Every parametrization
-# would skip, so wiring it into a job buys a green that executed nothing - which
-# is the failure this file's subtraction exists to prevent, arriving by the
-# other door. It is deselected here so the file's twelve siblings still run,
-# not because a job is missing.
+# `test_model_notebook` 是“每行标明实际运行作业”的唯一例外，因为没有 CI 作业
+# 能运行它。当 `case_studies/<case study>/features` 或 `labels` 不存在时，
+# 它会在 `tests/test_model_registry.py:532` 跳过；每个 runner 都缺少这两个目录：
+# `.gitignore:152` 和 `:154` 将其排除，没有文件受版本跟踪，维护者工作树则通过
+# 指向 `~/ml4t/artifacts` 的符号链接访问它们。每个参数化用例都会跳过，因此
+# 将其接入作业只会得到什么也没执行的绿色结果，使本文件要防止的问题从另一条
+# 路径重新出现。在此取消选择该测试，是为了让同文件其他十二个测试仍能运行，
+# 而不是因为缺少作业。
 #
-# The residual gap, stated rather than implied: the end-to-end path - a notebook
-# runs, registers, and the `entry_point` it recorded names the notebook that
-# wrote it - executes nowhere in CI. `test_model_notebook` is the only test that
-# walks it, and a maintainer worktree is the only place it can. PR #1006's
-# `tests/test_entry_point_names_the_notebook.py` pins the resolver that chooses
-# the value, which is the half that runs without stage 01-05 inputs; nothing
-# observes what a real registration writes. That is why a stale `dl_tsmixer`
-# literal in this file's own query survived from the initial release commit.
+# 这里明确说明剩余缺口：笔记本运行、注册，并由所记录的 `entry_point` 指明
+# 写入它的笔记本，这条端到端路径未在任何 CI 中执行。`test_model_notebook`
+# 是唯一走通该路径的测试，也只能在维护者工作树中运行。PR #1006 中的
+# `tests/test_entry_point_names_the_notebook.py` 约束了选择该值的解析器；
+# 这是无需 stage 01–05 输入即可运行的那一半，实际注册写入什么仍无人检查。
+# 因而本文件自身查询中过时的 `dl_tsmixer` 字面量，从首次发布提交起一直保留至今。
 # ---------------------------------------------------------------------------
 tests/test_case_studies.py                       # cs-<case-study> (test-case-studies)
 tests/test_chapter_notebooks.py                  # chNN (test-chapters)
 tests/test_docker_notebooks.py                   # test-py312, test-neo4j, test-benchmark
-tests/test_model_registry.py::test_model_notebook  # no job can run it (see above); its siblings run here
+tests/test_model_registry.py::test_model_notebook  # 没有作业能运行它（见上文）；同文件其他测试在此运行
 
 # ---------------------------------------------------------------------------
-# Needs the reader's Docker image. It walks every declared third-party import
-# in the notebook corpus - alpaca, arviz, catboost, dowhy, neo4j, vectorbt and
-# some sixty more - and resolves each one against the interpreter running it.
-# `test-chapters` is the job that has that image. The two nodeids this job does
-# run from the same file are named in the import-guard step above.
+# 需要读者使用的 Docker 镜像。它遍历笔记本集合中声明的每项第三方导入，
+# 包括 alpaca、arviz、catboost、dowhy、neo4j、vectorbt 及另外约六十项，
+# 并使用运行该测试的解释器逐项解析。`test-chapters` 具备所需镜像。
+# 本作业确实会运行同文件中的两个 nodeid，它们列在上方的导入检查步骤中。
 tests/test_import_coverage.py::test_every_expected_import_resolves_in_current_image
 
-# Subprocesses a bare `import async_utils, limit_orderbook` from the repo root,
-# and the Chapter 3 helper it reaches imports nest_asyncio. Same job as the file
-# above: it wants the reader's image, not this dependency set.
+# 从仓库根目录启动子进程，直接执行 `import async_utils, limit_orderbook`；
+# 它导入的第 3 章辅助模块会导入 nest_asyncio。与上方文件由同一作业运行：
+# 它需要读者使用的镜像，而非此处的依赖集。
 tests/test_chapter_imports.py::test_chapter_helper_imports_from_repo_root
 
 # ---------------------------------------------------------------------------
-# Red on main for a reason the rebuild will remove on its own. 54 committed
-# notebooks across eight case studies carry a provenance stamp naming an older
-# .py blob than the one beside them - the stages 06+ pass commits a corrected
-# source and re-executes later, which is the documented order. The test is
-# right and gating it now would block every PR until the last cohort finishes.
-# Take this line out when it does; the rest of the file still runs.
+# main 上的失败原因会随重建自行消失。八个案例研究中，54 本已提交笔记本的
+# 来源戳指向比其配套文件更旧的 .py blob：stage 06+ 工作会先提交修正后的源码，
+# 再重新执行，这符合文档规定的顺序。测试本身正确，但若现在将其设为合并门槛，
+# 所有 PR 都会被阻塞，直到最后一批完成。届时删除此行；同文件其他测试仍会运行。
 # ---------------------------------------------------------------------------
 tests/test_notebook_sync.py::test_stamped_notebooks_are_current_and_production
 
 # ---------------------------------------------------------------------------
-# Reaches the network. Weekly, flake-tolerant, files its own issue.
+# 会访问网络。每周运行，容忍偶发失败，自行提交 issue。
 # ---------------------------------------------------------------------------
 tests/test_external_drift.py
 
 # ---------------------------------------------------------------------------
 # Needs a dataset - run by test-unit-data, which checks out the test-data
-# repository. This job checks out no test-data and points ML4T_DATA_PATH at the
-# repo's own `data/`, which holds loaders and no market data.
+# 仓库。本作业不检出 test-data，并将 ML4T_DATA_PATH 指向本仓库的 `data/`，
+# 其中只有加载器，没有市场数据。
 #
-# These sat here from 2026-08-24 to 2026-09-03 excluded from this job and named
-# by no other, so the three files ran in no CI job at all - the defect the
-# subtraction above exists to prevent, reappearing one level down because
-# test-unit-data enumerates its files by hand. Measured against the test-data
-# checkout: 35 passed, 0 skipped, up from 14.
-# test_the_data_job_runs_exactly_what_is_quarantined_for_it in
-# tests/test_quarantine_list.py is what keeps this section and that job in step,
-# the same way the modelling-environment section is kept in step with
-# test-unit-image.
+# 2026-08-24 至 2026-09-03 期间，这三个文件一直在此被排除，却未列入任何其他
+# 作业，因此未在任何 CI 中运行。上方排除逻辑本要防止的缺陷，由于 test-unit-data
+# 手动枚举文件，又在下一层重现。使用检出的 test-data 测得：通过 35 个、跳过 0 个，
+# 通过数此前为 14。tests/test_quarantine_list.py 中的
+# test_the_data_job_runs_exactly_what_is_quarantined_for_it 负责保持本节与该作业
+# 同步，如同建模环境一节与 test-unit-image 保持同步一样。
 # ---------------------------------------------------------------------------
 tests/test_artifact_specs.py
 tests/test_backtest_presets.py
-# `_etf_baseline.load_panel()` reads the ETF universe and has no skip guard; the
-# file is a parity check between the chapter helper and the notebook simulator,
-# and it is only meaningful against the real panel.
+# `_etf_baseline.load_panel()` 读取 ETF 标的池，不设跳过检查；该文件用于核对
+# 章节辅助模块与笔记本模拟器是否一致，只有使用真实面板才有意义。
 tests/test_etf_baseline_parity.py
 tests/test_sp500_options_research.py::test_official_population_is_snapshotted_before_option_execution
 tests/test_us_firm_research_workflow.py::test_open_study_writes_canonical_results_to_output_dir

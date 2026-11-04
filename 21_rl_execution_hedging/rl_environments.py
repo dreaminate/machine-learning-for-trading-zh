@@ -1,13 +1,13 @@
-# rl_environments.py - Shared RL environment classes for Chapter 21
+# rl_environments.py：第 21 章共用的强化学习环境类
 """
-Shared Gymnasium environments for execution and hedging notebooks.
+供执行和对冲 Notebook 共用的 Gymnasium 环境。
 
-Provides:
-- MarketState: Dataclass for market microstructure state
-- ExecutionEnv: Optimal execution environment (Almgren-Chriss style)
-- save_figure: Helper for saving Plotly figures to Ch21 figures directory
+提供：
+- MarketState：表示市场微观结构状态的数据类
+- ExecutionEnv：最优执行环境（Almgren-Chriss 风格）
+- save_figure：用于将 Plotly 图表保存到第 21 章图表目录的辅助函数
 
-These are shared utilities for Chapter 21 RL notebooks. Import as:
+这些是第 21 章强化学习 Notebook 共用的工具。导入方式如下：
     from rl_environments import ExecutionEnv, MarketState, save_figure
 """
 
@@ -25,13 +25,13 @@ from rl_calibration import ExecutionEnvParams
 
 @dataclass
 class MarketState:
-    """Current market microstructure state."""
+    """当前市场微观结构状态。"""
 
     mid_price: float
     spread: float
-    depth: float  # Available liquidity
+    depth: float  # 可用流动性
     volatility: float
-    regime: int  # 0=normal, 1=stressed
+    regime: int  # 0=正常，1=承压
 
 
 def save_figure(
@@ -46,19 +46,19 @@ def save_figure(
 
 class ExecutionEnv(gym.Env):
     """
-    Optimal execution environment for liquidating a position.
+    用于清仓的最优执行环境。
 
-    The agent must sell `total_shares` within `horizon` time steps,
-    minimizing implementation shortfall while managing market impact.
+    智能体必须在 `horizon` 个时间步内卖出 `total_shares`，并在管理市场冲击的同时
+    最小化实施差额。
 
-    State: [inventory_ratio, time_ratio, spread, depth, volatility, regime]
-    Action: Continuous [0, 1] -> pace multiplier around a reference schedule
-    Reward: Negative implementation shortfall plus inventory-risk penalty
+    状态：[inventory_ratio, time_ratio, spread, depth, volatility, regime]
+    行动：连续值 [0, 1] -> 相对于参考计划的节奏乘数
+    奖励：实施差额的负值，加上库存风险惩罚
 
-    Parameters
+    参数
     ----------
     cal_params : ExecutionEnvParams, optional
-        Calibrated parameters from real market data. If None, uses defaults.
+        根据真实市场数据校准的参数。若为 None，则使用默认值。
     """
 
     metadata = {"render_modes": ["human"]}
@@ -88,7 +88,7 @@ class ExecutionEnv(gym.Env):
         self.max_participation_rate = max_participation_rate
         self.rng = np.random.default_rng(seed)
 
-        # Use calibrated or default parameters
+        # 使用校准参数或默认参数
         if cal_params is not None:
             self.permanent_impact = cal_params.permanent_impact
             self.temporary_impact = cal_params.temporary_impact
@@ -96,16 +96,16 @@ class ExecutionEnv(gym.Env):
             self.spread_stressed = cal_params.spread_stressed
             self.depth_normal = cal_params.depth_normal
             self.depth_stressed = cal_params.depth_stressed
-            # GARCH parameters
+            # GARCH 参数
             self.garch_alpha = cal_params.garch.alpha
             self.garch_beta = cal_params.garch.beta
             self.garch_omega = cal_params.garch.omega
             self.uncond_vol = cal_params.garch.unconditional_vol
-            # Regime transition (use matrix diagonal for stay probabilities)
+            # 状态转移（使用矩阵对角线元素表示留在原状态的概率）
             self.p_stay_normal = cal_params.regimes.transition_matrix[0, 0]
             self.p_stay_stressed = cal_params.regimes.transition_matrix[1, 1]
         else:
-            # Defaults (still realistic, just not calibrated)
+            # 默认参数（仍符合现实，只是未经数据校准）
             self.permanent_impact = 0.01
             self.temporary_impact = 0.001
             self.spread_normal = 0.005
@@ -119,58 +119,57 @@ class ExecutionEnv(gym.Env):
             self.p_stay_normal = 0.98
             self.p_stay_stressed = 0.95
 
-        # State: [inventory_ratio, time_ratio, spread, depth, vol, regime]
+        # 状态：[inventory_ratio, time_ratio, spread, depth, vol, regime]
         self.observation_space = spaces.Box(low=0, high=np.inf, shape=(6,), dtype=np.float32)
 
-        # Action: normalized pace multiplier around a reference schedule
+        # 行动：相对于参考计划的归一化节奏乘数
         self.action_space = spaces.Box(low=0, high=1, shape=(1,), dtype=np.float32)
 
         self.reset()
 
     def _generate_market_path(self) -> list[MarketState]:
-        """Generate market microstructure path with GARCH volatility and regime switching.
+        """使用 GARCH 波动率和状态切换生成市场微观结构路径。
 
-        Uses calibrated parameters for realistic simulation dynamics.
+        使用校准参数生成符合现实的模拟动态。
         """
         states = []
         price = self.initial_price
 
-        # Initialize GARCH variance at unconditional level
+        # 将 GARCH 方差初始化为无条件方差水平
         variance = self.uncond_vol**2
-        regime = 0  # Start in normal regime
+        regime = 0  # 从正常状态开始
 
         for t in range(self.horizon):
-            # Regime switching (calibrated transition probabilities)
+            # 状态切换（使用校准后的转移概率）
             if regime == 0:
                 regime = 0 if self.rng.random() < self.p_stay_normal else 1
             else:
                 regime = 1 if self.rng.random() < self.p_stay_stressed else 0
 
-            # GARCH(1,1) volatility update
+            # 更新 GARCH(1,1) 波动率
             shock = self.rng.standard_normal()
             return_t = np.sqrt(variance) * shock
             variance = (
                 self.garch_omega + self.garch_alpha * return_t**2 + self.garch_beta * variance
             )
-            variance = max(variance, 1e-10)  # Floor for stability
+            variance = max(variance, 1e-10)  # 设置稳定性下限
             volatility = np.sqrt(variance)
 
-            # Regime-dependent spreads and depth (calibrated)
-            if regime == 0:  # Normal
+            # 根据市场状态设定价差和深度（已校准）
+            if regime == 0:  # 正常
                 base_spread = self.spread_normal
                 base_depth = self.depth_normal
-            else:  # Stressed
+            else:  # 承压
                 base_spread = self.spread_stressed
                 base_depth = self.depth_stressed
 
-            # Add noise around calibrated values
+            # 在校准值附近加入噪声
             spread = base_spread * (1 + 0.2 * self.rng.standard_normal())
-            spread = max(spread, 0.0001)  # Floor
+            spread = max(spread, 0.0001)  # 下限
             depth = base_depth * np.exp(0.3 * self.rng.standard_normal())
-            depth = max(depth, 100)  # Floor
+            depth = max(depth, 100)  # 下限
 
-            # The unaffected price process is a martingale: regimes change
-            # liquidity and volatility, not expected return.
+            # 未受冲击的价格过程为鞅：市场状态改变流动性和波动率，而非预期收益。
             price *= 1 + return_t
             price = max(price, 0.01)
 
@@ -202,7 +201,7 @@ class ExecutionEnv(gym.Env):
         return self._get_obs(), {}
 
     def _get_obs(self) -> np.ndarray:
-        """Construct observation vector."""
+        """构造观测向量。"""
         market = self.market_path[self.step_idx]
 
         inventory_ratio = self.remaining_shares / self.total_shares
@@ -212,8 +211,8 @@ class ExecutionEnv(gym.Env):
             [
                 inventory_ratio,
                 time_ratio,
-                market.spread * 100,  # Scale for learning
-                market.depth / 1000,  # Normalize
+                market.spread * 100,  # 为学习缩放数值
+                market.depth / 1000,  # 归一化
                 market.volatility * 100,
                 float(market.regime),
             ],
@@ -245,7 +244,7 @@ class ExecutionEnv(gym.Env):
     ) -> int:
         current_market = self.market_path[self.step_idx] if market is None else market
         if self.step_idx >= self.horizon - 1:
-            # The horizon step clears the book at any price: the order must complete.
+            # 最后一步无论价格如何都会清空剩余订单：订单必须完成。
             return int(self.remaining_shares)
         action_frac = self._coerce_action_fraction(action)
         multiplier = self.pace_min_multiplier + action_frac * (
@@ -291,18 +290,17 @@ class ExecutionEnv(gym.Env):
         market = self.market_path[self.step_idx]
         reference_shares = self.reference_trade_size()
 
-        # The action controls pace around a reference schedule rather than
-        # allowing immediate liquidation of all remaining inventory.
+        # 行动用于控制相对于参考计划的执行节奏，不会立即清算全部剩余库存。
         max_trade_shares = self.max_trade_size(market)
         shares_to_sell = self.action_to_target_shares(action, market)
 
         execution_price, shortfall, perm_impact = self._trade_metrics(market, shares_to_sell)
 
-        # Update state
+        # 更新状态
         self.remaining_shares -= shares_to_sell
         self.total_cost += shortfall
 
-        # Apply permanent impact to future prices
+        # 对未来价格应用永久冲击
         for future_state in self.market_path[self.step_idx + 1 :]:
             future_state.mid_price *= 1 - perm_impact
 
@@ -323,7 +321,7 @@ class ExecutionEnv(gym.Env):
 
         self.step_idx += 1
 
-        # Terminal condition
+        # 判断是否终止
         terminated = self.step_idx >= self.horizon or self.remaining_shares <= 0
         truncated = False
 
@@ -343,9 +341,9 @@ class ExecutionEnv(gym.Env):
             "holds no inventory - a nonzero remainder means the pacing logic changed"
         )
 
-        # Return terminal observation if episode is done
+        # 若回合结束，则返回终止观测
         if terminated:
-            # Clamp step_idx for final observation
+            # 限制 step_idx，以构造最终观测
             self.step_idx = min(self.step_idx, self.horizon - 1)
         obs = self._get_obs()
         info = {

@@ -14,36 +14,27 @@
 # ---
 
 # %% [markdown]
-# # Circuit Breakers for Trading Systems
+# <a id="circuit-breakers-for-trading-systems"></a>
 #
-# **Chapter 26: MLOps and Governance**
-# **Docker image**: `ml4t`
-# **Book Reference**: Chapter 26, Section 26.5
-# **Prerequisites**: Chapter 25 deployment verification and the Chapter 26 monitoring sections.
+# # 交易系统的熔断器
 #
-# **Learning Objectives**:
-# - Build one state machine that decides when an automated system stops trading, when it may
-#   try again, and when it is back to normal, and reuse it for every rule that can halt.
-# - Write four halt rules that each catch a different way a strategy fails, and combine them
-#   into a single answer to the question the trading engine asks: may I trade right now.
-# - Keep an audit log that records every state change, so an operator can reconstruct after
-#   the fact which rule stopped trading and why.
-# - Tell a market-driven halt apart from an infrastructure-driven one, since the response to
-#   each is different.
+# **第 26 章：MLOps 与治理**
+# **Docker 镜像**：`ml4t`
+# **书中位置**：第 26 章第 26.5 节
+# **前置条件**：第 25 章的部署验证，以及第 26 章的监控章节。
 #
-# A **circuit breaker** is a rule that switches a system off when a measurement crosses a
-# limit, and switches it back on only after a defined test. Borrowed from electrical
-# engineering, and used the same way here: the point is not the limit, it is that switching
-# off is automatic and switching back on is not.
+# **学习目标**：
+# - 构建一个状态机，决定自动化系统何时停止交易、何时可以重试，以及何时恢复正常，并将其用于每项可能触发停机的规则。
+# - 编写四项停机规则，分别捕捉策略失效的不同方式，并将它们合并为对交易引擎问题“现在可以交易吗？”的单一回答。
+# - 维护记录每次状态变化的审计日志，使操作者事后能够重建哪项规则停止了交易以及原因。
+# - 区分市场因素导致的停机和基础设施故障导致的停机，因为两者需要不同的响应。
 #
-# Four are built below. A drawdown breaker on the equity curve, a daily-loss breaker, a
-# consecutive-loss breaker and a latency breaker. Section 26.5 of the chapter lists more
-# (weekly drawdown, position size, sector, volatility, spread, intraday move); each of them is
-# the same state machine with a different condition, which is the reason the state machine is
-# separated out first.
+# **熔断器**是在某项测量指标越过限值时关闭系统，并且只有通过明确检查后才重新开启的规则。该概念源自电气工程，本例沿用其含义：重点不在限值本身，而在于关闭是自动的，重新开启则不是自动的。
+#
+# 下方构建四种熔断器：针对权益曲线的回撤熔断器、日损熔断器、连续亏损熔断器和延迟熔断器。本章第 26.5 节还列出了更多类型（周回撤、持仓规模、行业、波动率、价差、日内波动）；它们都使用相同的状态机，只是触发条件不同，因此这里先将状态机单独构建。
 
 # %%
-"""Circuit Breakers for Trading Systems: a shared halt state machine with four independent rules."""
+"""交易系统的熔断器：共享停机状态机与四项独立规则。"""
 
 import warnings
 from abc import ABC, abstractmethod
@@ -63,40 +54,24 @@ from data import load_etfs
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt
 
-# Named, not blanket: a bare ignore would also hide the convergence and numerical
-# warnings a reader needs to see.
+# 按警告类别指定，而不一概忽略：直接屏蔽所有警告，也会隐藏读者需要看到的收敛和数值警告。
 warnings.filterwarnings("ignore", category=FutureWarning, module="polars")
 
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# **The simulation.** `SIMULATION_START` and `N_STEPS` pick the market history the breakers
-# run over: the first `N_STEPS` sessions of SPY from that date. `INITIAL_VALUE` is the account
-# the simulation starts from, and it only sets the scale of the numbers.
+# ## 设置
 #
-# **The four limits.** `MAX_DRAWDOWN` is how far below its own running peak the account may
-# fall; `MAX_DAILY_LOSS` how much it may lose within one session, measured from that session's
-# opening value rather than from inception; `MAX_CONSECUTIVE_LOSSES` how many losing sessions
-# in a row are tolerated; and `MAX_LATENCY_MS` how slow the system's own round trip may get.
-# The four are set at levels that a real desk would recognise and are not derived from
-# anything here: what a desk can absorb is a question about its capital and its investors,
-# and no calculation in this notebook answers it.
+# **模拟设置。** `SIMULATION_START` 和 `N_STEPS` 选择熔断器运行所依据的市场历史：从该日期起 SPY 的前 `N_STEPS` 个交易时段。`INITIAL_VALUE` 是模拟账户的起始值，只决定数值的尺度。
 #
-# **Coming back on.** Each breaker has its own recovery timeout, and they differ because the
-# conditions clear at different speeds. Latency recovers in minutes if a queue drains; a
-# drawdown does not, so its timeout is hours. After the timeout the breaker does not close, it
-# moves to a half-open state and lets the next observation decide.
+# **四项限值。** `MAX_DRAWDOWN` 是账户低于自身运行峰值的最大幅度；`MAX_DAILY_LOSS` 是单个交易时段内可承受的最大亏损，以该时段开盘值为基准，而非账户初始值；`MAX_CONSECUTIVE_LOSSES` 是可容忍的连续亏损时段数；`MAX_LATENCY_MS` 是系统往返延迟的上限。这四项限值设在真实交易团队熟悉的范围内，并非由本例推导：交易团队能够承受多少风险取决于其资本和投资者，本 Notebook 中没有任何计算可以回答这一问题。
 #
-# **What the breakers read.** `LATENCY_WINDOW` is how many recent measurements the latency
-# breaker averages before comparing against its limit, so one slow round trip does not halt
-# trading; `LATENCY_HISTORY` caps what it retains.
+# **恢复交易。** 每种熔断器都有自己的恢复超时，因为不同条件消退的速度不同。队列排空后，延迟可能在几分钟内恢复；回撤则不会，因此其超时以小时计。超时后，熔断器不会直接关闭，而是进入半开状态，由下一次观测决定后续状态。
 #
-# **The synthetic latency stream.** There is no recorded system-latency series in this
-# repository, so the latency breaker is driven by draws from an exponential distribution:
-# `LATENCY_NORMAL_MS` is its mean while the system is healthy and `LATENCY_STRESSED_MS` after
-# `LATENCY_STRESS_FRACTION` of the run, at which point the rolling average crosses the limit.
-# The market path, by contrast, is real.
+# **熔断器读取的数据。** `LATENCY_WINDOW` 表示延迟熔断器在与限值比较前，平均多少个近期测量值，以免单次往返缓慢就停止交易；`LATENCY_HISTORY` 限制保留的测量值数量。
+#
+# **合成延迟序列。** 本仓库没有记录系统延迟的序列，因此延迟熔断器使用指数分布抽样驱动：系统健康时的均值为 `LATENCY_NORMAL_MS`；运行到 `LATENCY_STRESS_FRACTION` 所占比例后，均值变为 `LATENCY_STRESSED_MS`，此时滚动平均值会越过限值。与此相对，市场路径使用真实数据。
 
 # %% tags=["parameters"]
 SIMULATION_START = "2020-01-02"
@@ -122,45 +97,34 @@ set_global_seeds(SEED)
 
 
 # %% [markdown]
-# ## 1. The state machine every breaker shares
+# <a id="1-the-state-machine-every-breaker-shares"></a>
 #
-# A breaker is in one of three states. **Closed** is the electrical sense of the word: the
-# circuit is complete and trading proceeds. **Open** means the circuit is broken and nothing
-# trades. **Half-open** is the state between them: enough time has passed that the breaker is
-# willing to look again, and the next observation either closes it or opens it for another
-# timeout.
+# ## 1. 所有熔断器共用的状态机
 #
-# The half-open state is the part worth building deliberately, and worth being exact about.
-# When the timeout elapses the breaker moves from open to half-open and trading is permitted
-# again on that tick, before the condition is looked at. The next observation then decides: it
-# closes the breaker if the condition has cleared, and re-opens it for another full timeout if
-# it has not.
+# 熔断器有三种状态。**关闭**沿用电路中的含义：电路连通，交易继续。**打开**表示电路断开，不进行交易。**半开**介于二者之间：经过足够时间后，熔断器愿意再次检查；下一次观测决定是关闭熔断器，还是再次打开并等待另一个超时时段。
 #
-# So half-open is a trial, not a verdict, which is what the name says in the electrical
-# original. A breaker that closed outright when its timeout expired would resume normal
-# operation into whatever tripped it and stay there until the condition tripped it again; one
-# that only closed on manual intervention would need a person awake. This one resumes, and the
-# very next observation can revoke it.
+# 半开状态值得专门设计，也需要精确定义。超时后，熔断器从打开转为半开；在检查触发条件前，该时刻的交易会重新获准。下一次观测再作决定：若条件已经消退，就关闭熔断器；否则重新打开，并再等待一个完整超时时段。
+#
+# 因此，半开是一次试运行，而非最终判定，这也符合电气工程中该名称的原意。若超时到期就直接关闭熔断器，系统会在触发它的问题仍存在时恢复正常运行，直到该条件再次触发才停机；若只能手动关闭熔断器，则必须有人随时值守。这里的设计会恢复交易，而紧接着的下一次观测就可以撤销恢复状态。
 
 
 # %%
 class BreakerState(Enum):
-    """Circuit breaker state."""
+    """熔断器状态。"""
 
-    CLOSED = auto()  # Normal operation
-    OPEN = auto()  # Halted - no trading
-    HALF_OPEN = auto()  # Testing - limited trading
+    CLOSED = auto()  # 正常运行
+    OPEN = auto()  # 已停机，不进行交易
+    HALF_OPEN = auto()  # 测试状态，限制交易
 
 
 # %% [markdown]
-# Breaker events are the audit trail. Each state change records the reason and
-# the threshold that triggered it.
+# 熔断器事件构成审计轨迹。每次状态变化都会记录原因和触发它的阈值。
 
 
 # %%
 @dataclass
 class BreakerEvent:
-    """Event that triggered breaker."""
+    """触发熔断器的事件。"""
 
     timestamp: datetime
     breaker_name: str
@@ -172,8 +136,7 @@ class BreakerEvent:
 
 
 # %% [markdown]
-# The base circuit breaker implements the shared state machine. Specific
-# breakers only need to define their own trip condition.
+# 熔断器基类实现共用状态机。具体熔断器只需定义各自的触发条件。
 
 
 # %%
@@ -200,9 +163,9 @@ def transition_breaker(
     if new_state == BreakerState.OPEN and event.old_state != BreakerState.OPEN:
         breaker.trip_count += 1
         breaker.trip_time = event_time
-    # Audit-trail callback fires on every transition (CLOSED↔OPEN, OPEN→HALF_OPEN,
-    # HALF_OPEN↔CLOSED/OPEN). on_trip fires only when the transition lands in OPEN
-    # so manager-level alerting stays specific to trips.
+# 审计轨迹回调在每次状态转换时触发（CLOSED↔OPEN、OPEN→HALF_OPEN、
+# HALF_OPEN↔CLOSED/OPEN）。on_trip 只在状态转换进入 OPEN 时触发，
+# 因此管理器级告警只针对熔断触发事件。
     if breaker.on_transition:
         breaker.on_transition(event)
     if breaker.on_trip and new_state == BreakerState.OPEN:
@@ -210,8 +173,7 @@ def transition_breaker(
 
 
 # %% [markdown]
-# Keep the transition logic outside the class so each concrete breaker can
-# inherit a compact, readable state machine.
+# 将状态转换逻辑放在类外，使每个具体熔断器都能继承简洁、易读的状态机。
 
 
 # %%
@@ -247,8 +209,7 @@ def advance_breaker_state(
 
 
 # %% [markdown]
-# The abstract base class now delegates the mechanics to helper functions and
-# keeps only the public interface shared across breaker types.
+# 抽象基类现在将具体机制委托给辅助函数，只保留各类熔断器共用的公开接口。
 
 
 # %%
@@ -283,39 +244,37 @@ class CircuitBreaker(ABC):
         transition_breaker(self, new_state, reason, value, threshold, event_time)
 
     def reset(self, event_time: datetime | None = None):
-        """Manually reset breaker to CLOSED."""
+        """手动将熔断器重置为 CLOSED。"""
         self._transition(BreakerState.CLOSED, "Manual reset", event_time=event_time)
         self.trip_time = None
 
     def is_open(self) -> bool:
-        """Check if trading is halted."""
+        """检查交易是否已停止。"""
         return self.state == BreakerState.OPEN
 
     def allows_trading(self) -> bool:
-        """Check if trading is allowed."""
+        """检查当前是否允许交易。"""
         return self.state in [BreakerState.CLOSED, BreakerState.HALF_OPEN]
 
 
 # %% [markdown]
-# Everything above is shared. A concrete breaker below supplies only `check_condition`, which
-# answers one question - has my limit been crossed - and returns the value and threshold so the
-# audit log can record why. That is the whole extension point: a new rule is a condition, not a
-# framework.
+# 以上内容都是共用逻辑。下方的具体熔断器只需提供 `check_condition`，回答一个问题——是否已越过限值——并返回数值和阈值，以便审计日志记录原因。这就是全部扩展接口：新增规则只需新增条件，而不需要另建框架。
 
 # %% [markdown]
-# ## 2. Specific Circuit Breaker Implementations
+# <a id="2-specific-circuit-breaker-implementations"></a>
 #
-# The drawdown breaker trips when the running peak-to-current decline exceeds a
-# threshold:
+# ## 2. 具体熔断器实现
+#
+# 当运行峰值到当前值的跌幅超过阈值时，回撤熔断器会触发：
 #
 # $$DD_t = 1 - \frac{V_t}{\max_{u \le t} V_u}$$
 #
-# where $V_t$ is portfolio value at step $t$.
+# 其中，$V_t$ 是步骤 $t$ 时的投资组合价值。
 
 
 # %%
 class DrawdownBreaker(CircuitBreaker):
-    """Trips when drawdown from the running peak exceeds a threshold."""
+    """当相对运行峰值的回撤超过阈值时触发。"""
 
     def __init__(
         self,
@@ -333,7 +292,7 @@ class DrawdownBreaker(CircuitBreaker):
         if portfolio_value is None:
             return False, "", None, None
 
-        # Update peak
+        # 更新峰值
         self.peak_value = max(self.peak_value, portfolio_value)
 
         if self.peak_value == 0:
@@ -348,14 +307,13 @@ class DrawdownBreaker(CircuitBreaker):
 
 
 # %% [markdown]
-# Daily loss controls and consecutive-loss controls catch different failure
-# modes: a sharp intraday shock versus a strategy repeatedly making poor bets.
+# 日损控制和连续亏损控制捕捉不同的故障模式：前者应对日内剧烈冲击，后者应对策略反复作出不佳判断。
 
 
 # %%
 class DailyLossBreaker(CircuitBreaker):
     """
-    Trips when daily loss exceeds threshold.
+    当日亏损超过阈值时触发。
     """
 
     def __init__(
@@ -369,7 +327,7 @@ class DailyLossBreaker(CircuitBreaker):
         self.start_of_day_value: float | None = None
 
     def reset_day(self, current_value: float):
-        """Call at start of trading day."""
+        """在交易日开始时调用。"""
         self.start_of_day_value = current_value
 
     def check_condition(
@@ -396,14 +354,13 @@ class DailyLossBreaker(CircuitBreaker):
 
 
 # %% [markdown]
-# Consecutive-loss logic is a lightweight proxy for strategy health when losses
-# come from repeated bad predictions rather than one market shock.
+# 当亏损来自反复的错误预测，而非一次市场冲击时，连续亏损逻辑是策略健康状况的轻量级代理指标。
 
 
 # %%
 class ConsecutiveLossBreaker(CircuitBreaker):
     """
-    Trips after N consecutive losing trades.
+    连续亏损达到 N 笔后触发。
     """
 
     def __init__(
@@ -417,7 +374,7 @@ class ConsecutiveLossBreaker(CircuitBreaker):
         self.consecutive_losses = 0
 
     def record_trade(self, pnl: float):
-        """Record trade result."""
+        """记录交易结果。"""
         if pnl < 0:
             self.consecutive_losses += 1
         else:
@@ -438,16 +395,13 @@ class ConsecutiveLossBreaker(CircuitBreaker):
 
 
 # %% [markdown]
-# The fourth breaker watches the system rather than the market. A trading system that has
-# become slow is acting on prices that have moved, which is a way to lose money that no
-# market-risk rule sees. It shares the same state machine because the engine asking whether it
-# may trade should get one answer, not two.
+# 第四种熔断器监控系统，而非市场。交易系统变慢时，使用的价格可能已经变化，这种亏损途径不会被任何市场风险规则发现。它与其他熔断器共用同一状态机，因为引擎询问是否可以交易时，应得到一个统一回答，而不是多个答案。
 
 
 # %%
 class LatencyBreaker(CircuitBreaker):
     """
-    Trips when system latency exceeds threshold.
+    当系统延迟超过阈值时触发。
     """
 
     def __init__(
@@ -461,7 +415,7 @@ class LatencyBreaker(CircuitBreaker):
         self.latency_history: list[float] = []
 
     def record_latency(self, latency_ms: float):
-        """Record operation latency."""
+        """记录操作延迟。"""
         self.latency_history.append(latency_ms)
         self.latency_history = self.latency_history[-LATENCY_HISTORY:]
 
@@ -485,14 +439,12 @@ class LatencyBreaker(CircuitBreaker):
 
 
 # %% [markdown]
-# None of the four conditions is sophisticated, and that is deliberate. What protects a desk
-# is that they fail in different circumstances: a single shock trips the daily-loss rule, a
-# slow bleed trips the drawdown rule, a broken signal trips the streak rule, and a degraded
-# system trips the latency rule. A more elaborate single rule covers one of those better and
-# the other three not at all.
+# 四项触发条件都不复杂，这是有意为之。对交易团队的保护来自它们在不同情形下分别触发：一次冲击触发日损规则，持续缓慢亏损触发回撤规则，信号失效触发连续亏损规则，系统降级触发延迟规则。设计一条更复杂的规则可能更擅长处理其中一种情况，却无法处理其他三种。
 
 # %% [markdown]
-# ## 3. Breaker Manager: Multi-Level Defense
+# <a id="3-breaker-manager-multi-level-defense"></a>
+#
+# ## 3. 熔断器管理器：多层防御
 
 
 # %%
@@ -500,7 +452,7 @@ def make_trip_callback(
     manager,
     breaker: CircuitBreaker,
 ) -> Callable[[BreakerEvent], None]:
-    """Wrap the breaker's on_trip so manager-level trip alerts also fire."""
+    """封装熔断器的 on_trip，使管理器级别的触发告警也能发出。"""
     original_callback = breaker.on_trip
 
     def wrapped_callback(event: BreakerEvent):
@@ -514,7 +466,7 @@ def make_trip_callback(
 
 # %%
 def make_transition_logger(manager) -> Callable[[BreakerEvent], None]:
-    """Append every breaker transition to the manager's audit log."""
+    """将每次熔断器状态转换追加到管理器审计日志。"""
 
     def log_transition(event: BreakerEvent):
         manager.event_log.append(event)
@@ -523,16 +475,15 @@ def make_transition_logger(manager) -> Callable[[BreakerEvent], None]:
 
 
 # %% [markdown]
-# The manager is mostly a small coordination layer: registration, centralized
-# status, and a single event log for all breaker trips.
+# 管理器主要是一个轻量协调层：负责注册、集中管理状态，并为所有熔断器触发事件维护统一日志。
 
 
 # %%
 class BreakerManager:
     """
-    Manages multiple circuit breakers with hierarchical levels.
+    按层级管理多个熔断器。
 
-    If any breaker trips, trading is halted.
+    任一熔断器触发都会停止交易。
     """
 
     def __init__(self, on_any_trip: Callable[[BreakerEvent], None] | None = None):
@@ -551,7 +502,7 @@ class BreakerManager:
         return all(b.allows_trading() for b in self.breakers.values())
 
     def get_status(self) -> dict[str, dict]:
-        """Get status of all breakers."""
+        """获取所有熔断器的状态。"""
         return {
             name: {
                 "state": breaker.state.name,
@@ -562,14 +513,13 @@ class BreakerManager:
         }
 
     def reset_all(self, event_time: datetime | None = None):
-        """Reset all breakers."""
+        """重置所有熔断器。"""
         for breaker in self.breakers.values():
             breaker.reset(event_time=event_time)
 
 
 # %% [markdown]
-# The manager centralizes event logging and gives the trading engine one answer
-# to the question that matters operationally: is trading still allowed?
+# 管理器集中记录事件，并对交易引擎最关心的运行问题给出一个统一答案：现在是否仍允许交易？
 
 
 # %%
@@ -577,7 +527,7 @@ announced_breakers: set[str] = set()
 
 
 def alert_handler(event: BreakerEvent):
-    """Emit the first trip per breaker; full detail lives in the event log."""
+    """每个熔断器只发出首次触发通知；完整细节记录在事件日志中。"""
     if event.breaker_name in announced_breakers:
         return
     announced_breakers.add(event.breaker_name)
@@ -586,13 +536,12 @@ def alert_handler(event: BreakerEvent):
 
 
 # %% [markdown]
-# Configure one breaker for each risk layer so the later simulation can show how
-# independent protections interact.
+# 为每个风险层配置一种熔断器，使后续模拟能够展示各项独立保护措施如何相互作用。
 
 # %%
 manager = BreakerManager(on_any_trip=alert_handler)
 
-# Add breakers at different levels
+# 添加不同层级的熔断器
 DRAWDOWN_BREAKER = f"drawdown_{MAX_DRAWDOWN:.0%}"
 DAILY_LOSS_BREAKER = f"daily_loss_{MAX_DAILY_LOSS:.0%}"
 CONSECUTIVE_LOSS_BREAKER = f"consecutive_{MAX_CONSECUTIVE_LOSSES}"
@@ -634,25 +583,18 @@ print(f"Breaker Manager configured with {len(manager.breakers)} breakers.")
 
 
 # %% [markdown]
-# Four breakers, four failure modes, one halt decision and one log. `check_all` returns true
-# only when every breaker allows trading, so adding a breaker can only make the system more
-# cautious, never less.
+# 四种熔断器、四种故障模式、一个停机决策、一份日志。只有所有熔断器都允许交易时，`check_all` 才返回 true；因此新增熔断器只会使系统更加谨慎，而不会降低谨慎程度。
 
 # %% [markdown]
-# ## 4. Run the breakers over a real market shock
+# <a id="4-run-the-breakers-over-a-real-market-shock"></a>
 #
-# The market path is SPY's own daily returns from `SIMULATION_START`. Beginning in January 2020
-# puts the February and March selloff inside the window, so the two loss breakers meet real
-# sessions with real magnitudes rather than a distribution chosen to trip them.
+# ## 4. 在真实市场冲击中运行熔断器
 #
-# The latency stream is the exception and is drawn from an exponential distribution, because
-# this repository holds no recorded system-latency series. The seed is set immediately before
-# the loop so those draws are reproducible; nothing else in the run is random.
+# 市场路径使用 SPY 自 `SIMULATION_START` 起的真实日收益。从 2020 年 1 月开始，窗口会包含 2 月和 3 月的抛售，因此两种亏损熔断器面对的是实际交易时段和真实幅度，而不是为触发熔断而挑选的分布。
 #
-# Two limits are recorded from the breakers as the run proceeds, for the figure below. Both
-# move, which is the reason to take them from the breakers rather than draw them as horizontal
-# lines: the drawdown limit tracks the running peak, and the daily-loss limit resets every
-# session to that session's opening value.
+# 延迟序列是例外：由于本仓库没有记录系统延迟的数据，它是从指数分布抽取的。循环开始前立即设置随机种子，使抽样可复现；本次运行中其他内容均不带随机性。
+#
+# 运行过程中会从熔断器中记录两项限值，用于下方图形。两者都会变化，因此应直接从熔断器读取，而不是绘制为水平线：回撤限值跟随运行峰值；日损限值则在每个交易时段开始时重置为该时段的开盘价值。
 
 # %%
 set_global_seeds(SEED)
@@ -665,10 +607,7 @@ daily_loss_limits: list[float] = []
 
 
 # %% [markdown]
-# One point about what the account value below is, because it changes how the figure should be
-# read. The series keeps tracking SPY after a breaker halts trading, so from the first halt
-# onward it is a *counterfactual*: what the account would have done had nothing stopped it. It
-# is what makes the halts legible, and it is not money anyone made or lost.
+# 需要说明下方账户价值代表什么，因为这会影响图形的解读。熔断器停止交易后，序列仍继续跟踪 SPY，因此从首次停机开始，它就是一个*反事实*结果：假设没有任何因素阻止交易，账户本会如何变化。这样才能看清停机效果；这并不代表任何人实际赚取或亏损的资金。
 
 # %%
 covid_returns = (
@@ -692,7 +631,7 @@ if covid_returns.height < N_STEPS:
 # %%
 simulation_dates = covid_returns["timestamp"].to_list()
 manager.reset_all(event_time=pd.Timestamp(simulation_dates[0]).to_pydatetime())
-manager.event_log.clear()  # discard CLOSED→CLOSED reset transitions for a clean audit trail
+manager.event_log.clear()  # 丢弃 CLOSED→CLOSED 重置转换，使审计轨迹更清晰
 drawdown_breaker = cast(DrawdownBreaker, manager.breakers[DRAWDOWN_BREAKER])
 daily_loss_breaker = cast(DailyLossBreaker, manager.breakers[DAILY_LOSS_BREAKER])
 consecutive_loss_breaker = cast(ConsecutiveLossBreaker, manager.breakers[CONSECUTIVE_LOSS_BREAKER])
@@ -702,7 +641,7 @@ n_steps = N_STEPS
 real_returns = covid_returns["ret"].to_numpy()
 for i in range(n_steps):
     event_time = pd.Timestamp(simulation_dates[i]).to_pydatetime()
-    # Before the day's return: without this the breaker measures loss from inception.
+    # 在计入当日收益前调用：若不执行这一步，熔断器就会从初始时点开始计算亏损。
     start_of_day_value = portfolio_values[-1]
     daily_loss_breaker.reset_day(start_of_day_value)
 
@@ -722,7 +661,7 @@ for i in range(n_steps):
     drawdown_limits.append(drawdown_breaker.peak_value * (1 - drawdown_breaker.max_drawdown))
     daily_loss_limits.append(start_of_day_value * (1 - daily_loss_breaker.max_daily_loss))
 
-    # Record states
+    # 记录状态
     for name, breaker in manager.breakers.items():
         breaker_states[name].append(breaker.state.value)
 
@@ -734,9 +673,7 @@ print(f"Trading halted {sum(not x for x in trading_allowed)} times")
 
 
 # %% [markdown]
-# The run mixes a real market shock with a synthetic infrastructure one, and they arrive at
-# different times. That separation is the point of the panels below: both end with trading
-# halted, and what an operator does next is different in each case.
+# 本次运行将真实市场冲击与合成基础设施故障结合起来，二者发生在不同时间。下方各面板要呈现的正是这种区别：两种情况最后都会停止交易，但操作者接下来的处理方式不同。
 
 # %%
 state_colors = {
@@ -855,22 +792,16 @@ show_with_alt(
 
 
 # %% [markdown]
-# The middle panel is the diagnostic, not the halt count. Reading across a row shows one
-# breaker's history: how long it stayed open, and whether the half-open trial closed it or sent
-# it back. Reading down a column shows which breakers were open at the same time, and repeated
-# overlap is what a single event tripping several rules looks like.
+# 中间面板用于诊断，而非统计停机次数。横向阅读一行可查看某个熔断器的历史：它保持打开状态多久，以及半开试运行后是关闭还是重新打开。纵向阅读一列可查看哪些熔断器曾同时打开；反复重叠就是单个事件触发多项规则时的表现。
 #
-# What the panel shows is timing and overlap, and that is all it can show. Nothing here
-# propagates one breaker's halt into another's inputs - returns, losses and latency are
-# generated independently of whether trading is permitted - so a co-occurrence in this run is
-# two rules responding to the same session, never one causing the other. In a live system,
-# where a halt stops the trades the next observation would have been computed from, that
-# distinction is real and this timeline is where you would start looking for it.
+# 面板只能展示时序和重叠情况。这里不会将一个熔断器的停机状态传递到另一个熔断器的输入中——收益、亏损和延迟都是独立于交易是否获准而生成的——因此本次运行中的同时触发表示两项规则响应了同一交易时段，而不是一项导致了另一项。在实盘系统中，停机后下一次观测所依据的交易也会停止，这种区别确实存在；可以从这条时间线开始调查。
 
 # %% [markdown]
-# ## 5. Final Status Report
+# <a id="5-final-status-report"></a>
 #
-# Simulation outcome at a glance:
+# ## 5. 最终状态报告
+#
+# 模拟结果概览：
 
 # %%
 final_return = portfolio_values[-1] / INITIAL_VALUE - 1
@@ -882,7 +813,9 @@ print(
 
 
 # %% [markdown]
-# ### Breaker status at end of simulation
+# <a id="breaker-status-at-end-of-simulation"></a>
+#
+# ### 模拟结束时的熔断器状态
 
 # %%
 breaker_status_df = pl.DataFrame(
@@ -900,7 +833,9 @@ breaker_status_df
 
 
 # %% [markdown]
-# ### Event log (last five transitions)
+# <a id="event-log-last-five-transitions"></a>
+#
+# ### 事件日志（最后五次状态转换）
 
 # %%
 event_log_df = pl.DataFrame(
@@ -918,51 +853,25 @@ event_log_df
 
 
 # %% [markdown]
-# The log records every transition, including the half-open probes and the closes, not only
-# the trips. That is what makes it a post-mortem artifact: an operator arriving after the fact
-# can reconstruct the sequence rather than a set of alerts.
+# 日志记录每次状态转换，包括半开探测和关闭，而不只是触发事件。这使其成为事后分析产物：事后到场的操作者可以重建事件顺序，而不只是看到一组告警。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Separate the state machine from the conditions. One closed, open and half-open lifecycle
-#    shared by every breaker gives the engine one halt decision and one log, and reduces a new
-#    rule to a `check_condition` method.
-# 2. Make the return to normal a trial rather than a verdict. When the timeout expires the
-#    breaker goes half-open and trading is permitted again for one observation; that
-#    observation closes it or sends it back for another full timeout. A breaker that closed
-#    outright on its timer would resume normal operation into whatever tripped it.
-# 3. Choose breakers that fail in different circumstances. A drawdown rule and a daily-loss
-#    rule sound alike and catch different things, and the daily-loss breaker only does so
-#    because its baseline resets each session; leave that reset out and it measures loss from
-#    inception, which is the drawdown rule with a different number.
-# 4. Log every transition, not every trip. The half-open probes and the closes are what let an
-#    operator reconstruct a sequence after the fact, and they are exactly what a trip-only
-#    alert stream throws away.
-# 5. Keep the infrastructure breaker in the same control plane. A system that has gone slow is
-#    trading on stale prices, and no market-risk rule can see that.
+# ## 要点总结
 #
-# **Known limitations**
+# 1. 将状态机与触发条件分开。所有熔断器共用关闭、打开、半开的生命周期，使引擎只需作出一个停机决策并记录一份日志；新增规则只需实现 `check_condition` 方法。
+# 2. 将恢复正常设计为试运行，而非直接恢复。超时后熔断器进入半开状态，并允许进行一次观测对应的交易；该观测会关闭熔断器，或者使其重新打开并等待完整超时。如果计时器到期就直接关闭熔断器，系统会在导致停机的问题仍存在时恢复正常运行。
+# 3. 选择能应对不同情况的熔断器。回撤规则和日损规则听起来相似，却捕捉不同问题；日损熔断器之所以如此，是因为它的基准每个交易时段都会重置。若省略重置，它测量的就是从初始时点开始的亏损，相当于换了数值的回撤规则。
+# 4. 记录每次状态转换，而非只记录每次触发。半开探测和关闭事件能让操作者事后重建事件顺序，而只记录触发的告警流恰好会丢掉这些信息。
+# 5. 将基础设施熔断器纳入同一控制平面。系统变慢时会基于陈旧价格交易，任何市场风险规则都无法发现这一问题。
 #
-# - The account path here is SPY, not a strategy, and it keeps being tracked after a halt.
-#   That makes it a counterfactual - what the account would have done had nothing stopped it -
-#   and the returns after the first halt are not returns anyone earned.
-# - The latency stream is drawn from an exponential distribution because this repository has no
-#   recorded system-latency series. It shows the breaker transitioning; it says nothing about
-#   what real latency looks like.
-# - The four limits are plausible and uncalibrated. What a desk can absorb is a question about
-#   its capital and its investors, and nothing here answers it.
-# - One iteration is one trading day, so the daily-loss breaker sees a session's total move
-#   rather than the path within it. A real intraday breaker fires on the path.
-# - For the same reason the four recovery timeouts cannot be told apart here. They are 4 hours,
-#   1 hour, 30 minutes and 5 minutes, and the smallest gap between two iterations is 24 hours,
-#   so every one of them has elapsed by the next step: an OPEN breaker always attempts recovery
-#   on the following day whichever value it was given. The drawdown breaker's 31 trips above are
-#   that cycle, not its policy - SPY stayed beyond the 10% threshold for most of the window, and
-#   a breaker that re-opens the day after every recovery attempt trips about once every two days
-#   across it. The four values are written as a real deployment would set them; distinguishing
-#   them needs a simulation that steps in minutes.
+# **已知限制**
 #
-# **Next**: Continue with [`05_feast_feature_store`](05_feast_feature_store.ipynb)
-# to connect these safety controls to the data-governance layer that keeps
-# training and serving inputs consistent.
+# - 此处跟踪的是 SPY 账户路径，而非策略；停机后仍继续跟踪。因此它构成一个反事实——假设没有任何因素阻止交易，账户本会如何变化——首次停机之后的收益并非任何人实际赚取的收益。
+# - 延迟序列来自指数分布，因为本仓库没有记录系统延迟的数据。它展示了熔断器状态转换，但不能说明真实延迟的表现。
+# - 四项限值看似合理，但未经校准。交易团队能够承受多少风险取决于其资本和投资者，本例无法回答这一问题。
+# - 每次迭代代表一个交易日，因此日损熔断器看到的是整个交易时段的总变动，而非时段内的变化路径。真实的日内熔断器会根据路径触发。
+# - 同理，这里也无法区分四种恢复超时。它们分别是 4 小时、1 小时、30 分钟和 5 分钟，而两次迭代之间最短间隔为 24 小时，因此每种超时都会在下一步前到期：无论设置何值，打开状态的熔断器都会在次日尝试恢复。上方回撤熔断器的 31 次触发反映的正是这一循环，而非其策略设计：SPY 在窗口的大部分时间里都低于 10% 阈值；每次恢复尝试后的次日重新打开，导致该熔断器在窗口内约每两天触发一次。四个数值按真实部署中的方式设置；若要区分其效果，需要按分钟推进的模拟。
+#
+# **下一步**：继续阅读 [`05_feast_feature_store`](05_feast_feature_store.ipynb)，了解如何将这些安全控制与保持训练和服务输入一致的数据治理层连接起来。

@@ -14,43 +14,43 @@
 # ---
 
 # %% [markdown]
-# # Visual Diagnostics and Stationarity Testing
+# <a id="visual-diagnostics-and-stationarity-testing"></a>
 #
-# **Chapter 9 | Section 9.1**
+# # 可视化诊断与平稳性检验
 #
-# **Docker image**: `ml4t`
+# **第 9 章 | 第 9.1 节**
 #
-# Before a series can be modelled it has to be characterised. This notebook works
-# through the diagnostics that decide what kind of temporal object a price series is:
-# eyeballing it, testing whether its statistical properties hold still, measuring how
-# much of today it can predict about tomorrow, and turning those tests into features
-# that are recomputed as the sample rolls forward.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# 对序列建模前，必须先了解它的特性。本 Notebook 依次介绍用于判断价格序列属于哪类
+# 时间序列对象的诊断方法：先观察序列图形，检验统计特性是否稳定，再衡量今天的信息
+# 对明天的预测能力，最后将这些检验结果转成随样本窗口前移而重新计算的特征。
 #
-# - Read a four-panel diagnostic view of a price series and say what each panel rules in
-#   or out: a trend, clustered volatility, or tails heavier than a normal distribution.
-# - Decide whether a series can be modelled as-is by running two tests whose null
-#   hypotheses point in opposite directions, and reading them together.
-# - Measure whether the past of a series predicts its own future, and whether the past
-#   of its *squared* values predicts the size of future moves.
-# - Recompute those tests on a moving window so that "is this series well behaved" becomes
-#   a column that changes over time rather than one answer for the whole sample.
+# **学习目标**
 #
-# **Book reference**
+# - 阅读价格序列的四面板诊断图，并判断各面板支持或排除哪些特征：趋势、波动率聚集，
+#   或比正态分布更厚的尾部。
+# - 运行两个原假设方向相反的检验并结合结果，判断序列能否直接用于建模。
+# - 衡量序列的过去能否预测其未来，以及序列*平方值*的过去能否预测未来变动的幅度。
+# - 在滚动窗口上重新计算这些检验，使“该序列的统计性质是否稳定”成为一个随时间变化的
+#   特征列，而不是整个样本只有一个答案。
 #
-# Chapter 9, Section 9.1 (Diagnostics and stationarity features).
+# **书中对应内容**
 #
-# **Prerequisites**
+# 第 9 章第 9.1 节（诊断与平稳性特征）。
 #
-# None. This is the starting point for Chapter 9. The transforms that follow from these
-# diagnostics are in `02_structural_breaks` and `03_fractional_differencing`.
+# **前置条件**
+#
+# 无。这是第 9 章的起点。根据这些诊断结果进行的变换见 `02_structural_breaks` 和
+# `03_fractional_differencing`。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Visual Diagnostics and Stationarity Testing - the diagnostic workflow."""
+"""可视化诊断与平稳性检验：诊断流程。"""
 
 import warnings
 from datetime import datetime
@@ -75,15 +75,14 @@ from statsmodels.tsa.stattools import acf, adfuller, kpss, pacf
 from data import load_etfs, load_macro
 from utils.style import COLORS, FIGSIZE, show_with_alt
 
-# A KPSS p-value is looked up in a published table, and a statistic beyond the ends of
-# that table raises this warning on every call. The p-value the test returns already
-# reports the saturation, and the section below reads it, so silence this one by name.
+# KPSS 的 p 值根据已发表的表格查得。统计量超出该表格范围时，每次调用都会触发此警告。
+# 检验返回的 p 值已经反映了这一饱和边界，下文也会据此解读，因此仅按警告名称屏蔽此项。
 warnings.filterwarnings(
     "ignore",
     message="The test statistic is outside of the range of p-values",
     category=InterpolationWarning,
 )
-# Importing ml4t.diagnostic installs INFO log handlers; keep the output to results.
+# 导入 ml4t.diagnostic 会安装 INFO 级别的日志处理器；这里将日志限制为结果输出。
 configure_logging(LogLevel.WARNING)
 
 # %% tags=["parameters"]
@@ -93,20 +92,18 @@ ROLLING_WINDOW = 252
 ROLLING_STEP = 5
 
 # %% [markdown]
-# ## The two series, and why these two
+# <a id="the-two-series-and-why-these-two"></a>
 #
-# The diagnostics need a series that trends and a series that does not, so that the tests
-# have something to distinguish. SPY, the exchange-traded fund tracking the S&P 500,
-# supplies the first: its price drifts upward over two decades, so its average level in
-# one year says little about its average level in the next. The CBOE volatility index
-# (VIX) supplies the second: it measures the option market's expectation of near-term
-# volatility, spikes in a crisis, and comes back to a level in the teens afterwards, so
-# its long-run average is a number a model can use.
+# ## 两条序列及其选择原因
 #
-# `START_DATE` and `END_DATE` bound the sessions every test in this notebook may read.
-# The ETF panel's SPY history opens in 2006, so the requested start binds only the VIX
-# series and the two are tested on different samples. The table below gives each series
-# its own span, and each test result carries the observation count it was computed from.
+# 诊断需要一条有趋势和一条无趋势的序列，以便观察检验能否区分两者。跟踪 S&P 500 的
+# 交易所交易基金 SPY 是前者：其价格在过去二十年持续上行，因此某一年的平均水平对
+# 下一年的平均水平说明不多。芝加哥期权交易所波动率指数（VIX）是后者：它衡量期权市场
+# 对近期波动率的预期，在危机期间会急剧上升，之后回落至十几左右，因此长期均值可供模型使用。
+#
+# `START_DATE` 和 `END_DATE` 规定了本 Notebook 中每项检验可读取的交易时段范围。ETF 面板中
+# SPY 的历史数据始于 2006 年，因此设定的开始日期只会约束 VIX 序列；两者使用不同样本进行检验。
+# 下表分别列出每条序列的覆盖区间，每项检验结果也会注明对应的观测数。
 
 # %%
 etfs = load_etfs(symbols=["SPY"])
@@ -148,14 +145,13 @@ coverage = pd.DataFrame(
 display(coverage)
 
 # %% [markdown]
-# ## Four panels before any test
+# <a id="four-panels-before-any-test"></a>
 #
-# Every formal test below answers a question that these four panels have already raised.
-# The price panel shows whether the level wanders; the return panel shows whether large
-# moves arrive in bursts rather than independently; the VIX panel shows a series that
-# repeatedly returns to the same neighbourhood; the histogram shows how far the return
-# distribution departs from the bell curve drawn by a normal distribution with the same
-# mean and standard deviation.
+# ## 检验前先看四个面板
+#
+# 下方每项正式检验，都是为回答这四个面板提出的问题。价格面板显示价格水平是否游走；
+# 收益面板显示大幅变动是否成簇出现，而非彼此独立；VIX 面板显示序列是否反复回到同一区间；
+# 直方图则展示收益分布与同均值、同标准差正态分布曲线之间的差异。
 
 # %%
 fig, axes = plt.subplots(2, 2, figsize=FIGSIZE["dashboard_2x2"])
@@ -201,50 +197,45 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Stationarity: two tests, opposite nulls
+# <a id="stationarity-two-tests-opposite-nulls"></a>
 #
-# A series is **stationary** when its statistical properties do not depend on where in
-# the sample you look: the mean, the variance and the autocorrelations are the same in
-# the first half as in the second. A model fitted on one period only carries over to
-# another if this holds, which is why it is the first thing to test.
+# ## 平稳性：两个原假设相反的检验
 #
-# The specific failure to look for in a price series is a **unit root**: today's value is
-# yesterday's value plus a shock that never decays, so the level has no long-run average
-# to return to and shocks accumulate forever. A random walk is the canonical example.
+# 如果序列的统计特性不随样本区间而变，就称其为**平稳序列**：前半段和后半段的均值、方差
+# 和自相关相同。若此条件成立，在一个时期拟合的模型才可能适用于另一个时期，因此首先要检验平稳性。
 #
-# Two tests are used together because each has a different null hypothesis, and a test
-# only ever gives evidence against its null:
+# 价格序列需要特别检验是否存在**单位根**：今天的数值等于昨天的数值加上一个永不衰减的冲击，
+# 因此其水平没有可回归的长期均值，冲击会不断累积。随机游走是典型例子。
 #
-# | Test | Null hypothesis | Rejecting it means |
+# 这两个检验的原假设不同，因此要结合使用。检验只能提供反对其原假设的证据：
+#
+# | 检验 | 原假设 | 拒绝原假设意味着 |
 # |:--|:--|:--|
-# | Augmented Dickey-Fuller (ADF) | the series has a unit root | there is no unit root |
-# | Kwiatkowski-Phillips-Schmidt-Shin (KPSS) | the series is stationary around a constant level | the level is not constant |
+# | Augmented Dickey-Fuller (ADF) | 序列存在单位根 | 序列不存在单位根 |
+# | Kwiatkowski-Phillips-Schmidt-Shin (KPSS) | 序列围绕一个常数水平平稳 | 序列水平不是常数 |
 #
-# Reading them jointly resolves the cases that either one alone leaves open:
+# 结合两个检验，可以区分单独使用任意一项时仍无法判断的情形：
 #
-# | ADF | KPSS | Reading |
+# | ADF | KPSS | 解读 |
 # |:--|:--|:--|
-# | rejects | does not reject | stationary; both tests agree |
-# | does not reject | rejects | a unit root; both tests agree |
-# | rejects | rejects | the two disagree; diagnose before transforming |
-# | does not reject | does not reject | the sample does not settle it |
+# | 拒绝 | 不拒绝 | 平稳；两个检验结论一致 |
+# | 不拒绝 | 拒绝 | 存在单位根；两个检验结论一致 |
+# | 拒绝 | 拒绝 | 两个检验不一致；变换前先诊断 |
+# | 不拒绝 | 不拒绝 | 当前样本无法确定 |
 #
-# Both tests are read at the conventional five percent level.
+# 两个检验均按通常采用的 5% 显著性水平解读。
 #
-# The third row is the one that needs care. Both tests here are run with a constant and
-# no trend term, so a double rejection is not by itself evidence of a trend; it says the
-# two tests are pointing in opposite directions, and three things produce that. The
-# series may be stationary around a deterministic trend that neither specification
-# includes, in which case refitting both with a trend term settles it. It may contain a
-# structural break, which shifts the level without any trend and which `02_structural_breaks`
-# locates. Or the sample may simply be one where both tests are inaccurate at their
-# nominal size, which happens when the series is strongly persistent without having a
-# unit root. Diagnose which before transforming anything.
+# 第三行需要特别谨慎。本例中，两个检验均包含常数项、不包含趋势项，因此同时拒绝两个原假设
+# 本身并不能证明存在趋势；这只表示两个检验指向不同结论，可能由三种情况造成。序列可能围绕
+# 确定性趋势平稳，但两个检验设定均未包含趋势项；此时在两项检验中加入趋势项重新拟合即可判断。
+# 序列也可能存在结构突变，导致水平发生变化但没有趋势；`02_structural_breaks` 会定位这种突变。
+# 另一种可能是，序列持久性很强但不存在单位根，导致两个检验在该样本中的实际尺寸偏离名义尺寸。
+# 应先诊断原因，再进行任何变换。
 
 
 # %%
 def run_stationarity_tests(series: pd.Series, name: str) -> dict:
-    """Run ADF and KPSS on one series and combine them into a single reading."""
+    """对单条序列运行 ADF 和 KPSS，并将结果合并解读。"""
     series = series.dropna()
 
     adf_stat, adf_pval, _lags, nobs, _crit, _icbest = adfuller(series, autolag="AIC")
@@ -282,28 +273,24 @@ stationarity = pd.DataFrame(
 display(stationarity)
 
 # %% [markdown]
-# Two things about this table are properties of the tests rather than of these series,
-# and both matter every time you read one.
+# 关于此表有两点是检验本身的性质，而非这些序列的特性；每次解读时都应留意。
 #
-# The KPSS p-value is interpolated from a published table whose ends are one percent and
-# ten percent, so a statistic beyond either end returns the boundary value. A KPSS
-# p-value printed as exactly one percent means "at most one percent" and one printed as
-# exactly ten percent means "at least ten percent"; neither is a measurement of how far
-# past the boundary the statistic went.
+# KPSS 的 p 值由已发表的表格插值得到，该表格范围为 1% 至 10%；超出任一边界的统计量都会
+# 返回边界值。KPSS p 值恰好显示为 1%，表示“不高于 1%”；恰好显示为 10%，表示“不低于 10%”。
+# 两者都不能衡量统计量超出边界的具体程度。
 #
-# `nobs` is not the length of the series. ADF regresses the differenced series on its own
-# lags, and `autolag="AIC"` picks how many, so each lag costs one observation and the
-# count reported is what the regression had left.
+# `nobs` 并非序列长度。ADF 会用差分后的序列回归其滞后项，而 `autolag="AIC"` 会选择滞后阶数；
+# 每个滞后阶都会减少一个观测，因此表中报告的是回归后剩余的观测数。
 
 # %% [markdown]
-# ### The same decision from the library
+# <a id="the-same-decision-from-the-library"></a>
 #
-# Doing this by hand once is worth it: the decision matrix above is the whole content of
-# the test, and reading it off a table is how you learn what the two tests each rule out.
-# From here on, `analyze_stationarity` does the same job in one call. It adds the
-# Phillips-Perron test, which shares the ADF null of a unit root but corrects for
-# autocorrelation and heteroscedasticity in the residuals differently, and it summarises
-# the three as a consensus label with an agreement score.
+# ### 使用程序库得到同样的判断
+#
+# 手动完成一次这项判断很有价值：上方的判断矩阵概括了检验的核心内容，逐项读取能帮助理解两种
+# 检验各自能排除什么。此后，调用一次 `analyze_stationarity` 即可完成相同工作。该函数还增加
+# Phillips-Perron 检验。它与 ADF 一样，以单位根为原假设，但使用不同方法校正残差的自相关和
+# 异方差；并将三种检验结果汇总为一致性标签和一致性评分。
 
 # %%
 consensus_rows = []
@@ -325,46 +312,39 @@ for name, series in [
 display(pd.DataFrame(consensus_rows))
 
 # %% [markdown]
-# The consensus label counts votes: `strong_` when all three tests agree, `likely_` when
-# two of the three do, and `inconclusive` when the votes split evenly. The agreement
-# score is the share of tests voting with the majority, so with three tests it is one
-# when they are unanimous and two-thirds when one dissents; it cannot fall below
-# two-thirds, because a majority of three is always at least two.
+# 一致性标签根据投票结果生成：三项检验一致时为 `strong_`，其中两项一致时为 `likely_`，
+# 投票平分时为 `inconclusive`。一致性评分是支持多数结论的检验所占比例。三项检验全票一致时
+# 评分为 1；一项检验不同意时，评分为三分之二。由于三项检验总会有至少两项构成多数，该评分
+# 不会低于三分之二。
 #
-# Where the two tables disagree about a series, they are counting the same votes
-# differently rather than measuring different things. The joint matrix keeps a
-# disagreement as a disagreement and hands it back for diagnosis; the consensus label
-# has no such case and reports whichever way the majority went. The label is the more
-# convenient of the two and the less informative, so read it alongside the per-test
-# statistics in the `stationarity` table above rather than in place of them.
+# 两张表对同一序列给出不同结论时，它们采用了不同方式统计同一组投票，并非测量不同内容。联合
+# 判断矩阵会保留不一致结果，供后续诊断；一致性标签则没有“不一致”这一类别，只报告多数结论。
+# 标签使用更方便，但信息较少，因此应与上方 `stationarity` 表中的各项检验统计量一起阅读，
+# 而不是用它取代这些统计量。
 
 # %% [markdown]
-# ## Autocorrelation: what the past says about the future
+# <a id="autocorrelation-what-the-past-says-about-the-future"></a>
 #
-# The **autocorrelation function** (ACF) at lag $k$ is the correlation between the series
-# and itself shifted $k$ periods back. It answers "if I know the value $k$ days ago, how
-# much does that narrow down today's value?" The **partial** autocorrelation function
-# (PACF) asks the same question with the intervening lags held fixed, which separates a
-# direct dependence on lag $k$ from one inherited through lags $1$ to $k-1$.
+# ## 自相关：过去对未来的预测信息
 #
-# Three patterns do most of the work when reading a **correlogram**, the pair of plots
-# together:
+# 滞后 $k$ 阶的**自相关函数**（ACF），是序列与其向后移动 $k$ 个时期版本之间的相关性。它回答：
+# “如果知道 $k$ 天前的数值，对今天的数值能缩小多少不确定性？”**偏**自相关函数（PACF）提出
+# 相同问题，但会控制中间各阶滞后项，从而把对滞后 $k$ 阶的直接依赖与通过滞后 $1$ 至 $k-1$
+# 阶传递的依赖区分开来。
 #
-# - autocorrelations that decay slowly and stay positive for many lags point to a level
-#   that wanders, which is the unit root the ADF test looks for
-# - a PACF that drops to zero abruptly after lag $p$ points to an autoregressive process
-#   of order $p$: the value depends on its own last $p$ values
-# - an ACF that drops to zero abruptly after lag $q$ points to a moving-average process
-#   of order $q$: the value depends on the last $q$ shocks
+# 阅读由两张图组成的**自相关图**时，以下三种模式最有参考价值：
 #
-# The shaded band on each plot is the region within which an autocorrelation is
-# indistinguishable from zero at the five percent level, so bars inside it carry no
-# evidence of dependence.
+# - 自相关缓慢衰减，并在多个滞后阶中保持为正，说明序列水平可能游走；这正是 ADF 检验要识别的单位根。
+# - PACF 在滞后 $p$ 阶后骤降至零，说明可能存在 $p$ 阶自回归过程：数值取决于自身最近 $p$ 期的取值。
+# - ACF 在滞后 $q$ 阶后骤降至零，说明可能存在 $q$ 阶移动平均过程：数值取决于最近 $q$ 个冲击。
+#
+# 每张图中的阴影区域表示在 5% 显著性水平下无法将自相关与零区分开的范围，因此落在其中的柱子
+# 不构成存在依赖关系的证据。
 
 
 # %%
 def plot_correlogram(series: pd.Series, claim: str, lags: int = 40):
-    """Draw the four-panel correlogram: series with rolling mean, Q-Q, ACF, PACF."""
+    """绘制四面板自相关图：序列及滚动均值、Q-Q 图、ACF 和 PACF。"""
     series = series.dropna()
     fig, axes = plt.subplots(2, 2, figsize=FIGSIZE["dashboard_2x2"])
 
@@ -396,8 +376,7 @@ def plot_correlogram(series: pd.Series, claim: str, lags: int = 40):
     plot_pacf(series, lags=lags, zero=False, ax=axes[1, 1], method="ywm")
     axes[1, 1].set_title("PACF")
 
-    # Both panels answer the same question and are read against each other, so they share
-    # a limit set by the largest correlation either one draws.
+    # 两个面板回答同一问题，需要相互对照，因此使用两者中出现的最大相关系数设置共同色阶上限。
     largest = max(
         np.abs(acf(series, nlags=lags)[1:]).max(),
         np.abs(pacf(series, nlags=lags, method="ywm")[1:]).max(),
@@ -422,39 +401,37 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The rolling mean panel says the level of returns does not wander: it stays near zero
-# throughout, which is what a stationary series looks like. The quantile plot bends away
-# from the reference line at both ends, meaning the largest observed moves in each
-# direction are far larger than a normal distribution with this standard deviation would
-# produce. The ACF and PACF bars sit close to zero at every lag, so no single lag carries
-# much information about the next return; whether the small values are collectively
-# distinguishable from zero is what the Ljung-Box test below decides.
+# 滚动均值面板表明收益水平没有游走：它始终接近零，这正是平稳序列的表现。分位数图的两端均
+# 偏离参考线，意味着两个方向上观测到的最大变动，都远大于具有相同标准差的正态分布所能产生
+# 的变动。ACF 和 PACF 柱在每个滞后阶都接近零，说明单个滞后阶对下一期收益的预测信息有限；
+# 这些小值整体上能否与零区分，将由下方的 Ljung-Box 检验判断。
 
 # %% [markdown]
-# ### Order suggestion from the library
+# <a id="order-suggestion-from-the-library"></a>
 #
-# `analyze_autocorrelation` reads the same ACF and PACF pattern and proposes the ARIMA
-# order the correlogram implies, which is the starting point `07_arima_features` fits.
+# ### 由程序库建议模型阶数
+#
+# `analyze_autocorrelation` 根据相同的 ACF 和 PACF 模式，建议自相关图所暗示的 ARIMA 阶数；
+# `07_arima_features` 将以该阶数作为起点进行拟合。
 
 # %%
 acf_result = analyze_autocorrelation(returns.dropna().to_numpy())
 print(f"Suggested ARIMA order (p, d, q): {acf_result.suggested_arima_order}")
 
 # %% [markdown]
-# ## Ljung-Box: are the autocorrelations jointly zero?
+# <a id="ljung-box-are-the-autocorrelations-jointly-zero"></a>
 #
-# Reading individual ACF bars against a confidence band tests one lag at a time, and with
-# forty lags some will cross the band by chance. The **Ljung-Box** test pools the first
-# $m$ autocorrelations into a single statistic and tests them jointly, so it answers the
-# question the correlogram raises without paying for forty separate looks.
+# ## Ljung-Box：自相关是否联合为零？
 #
-# Four horizons are tested, chosen to span the intervals a daily strategy would care
-# about: one week, two weeks, one month and two months of sessions.
+# 将单个 ACF 柱与置信区间对照，一次只能检验一个滞后阶；检验四十个滞后阶时，部分柱子可能只是
+# 偶然越过置信区间。**Ljung-Box** 检验将前 $m$ 阶自相关合并为一个统计量并进行联合检验，
+# 因而能够回答自相关图提出的问题，而无需进行四十次独立检验。
 #
-# The test is then repeated on **squared** returns. Squaring discards the sign and keeps
-# the magnitude, so autocorrelation in squared returns means large moves are followed by
-# large moves regardless of direction. That is volatility clustering, and it is the
-# condition the GARCH models in `08_garch_volatility` are built to describe.
+# 检验四种期限，覆盖日频策略通常关心的范围：一周、两周、一个月和两个月的交易时段。
+#
+# 随后对**收益平方值**重复检验。平方会去掉符号、保留幅度，因此平方收益存在自相关，意味着
+# 大幅变动之后往往还会出现大幅变动，而不论涨跌方向。这就是波动率聚集，也是 `08_garch_volatility`
+# 中 GARCH 模型要描述的现象。
 
 # %%
 LJUNG_BOX_LAGS = [5, 10, 20, 40]
@@ -478,33 +455,28 @@ print(
 display(lb_squared)
 
 # %% [markdown]
-# The two results answer different questions and are worth keeping apart. Rejection on
-# raw returns says the sign of the next move is not quite independent of the last few;
-# it says nothing about how large the dependence is, and over a sample this long a
-# very small autocorrelation is enough to reject. Rejection on squared returns says the
-# *size* of the next move is predictable from recent sizes, and that dependence is what
-# a volatility model is for.
+# 两项结果回答不同问题，应分别解读。原始收益检验拒绝原假设，表示下一次变动的方向与最近几期
+# 并非完全独立；但它无法说明依赖程度有多大。在如此长的样本中，非常小的自相关也足以导致拒绝。
+# 平方收益检验拒绝原假设，则表示下一次变动的*幅度*可由近期变动幅度预测，而波动率模型就是
+# 用来刻画这种依赖的。
 
 # %% [markdown]
-# ## Turning the tests into features
+# <a id="turning-the-tests-into-features"></a>
 #
-# Stationarity is not a fixed property of a series, and treating a single test over the
-# whole sample as settled throws that away. Refitting the same two tests on a window
-# that moves forward turns each one into a column: a series that passes for years and
-# then stops is exactly the event a model wants to know about, and the same construction
-# detects a cointegrating relationship weakening before the spread stops mean-reverting.
+# ## 将检验结果转化为特征
 #
-# `ROLLING_WINDOW` sets how many sessions each test reads. At 252 it is about one trading
-# year, which is long enough for both tests to have power and short enough that a
-# regime lasting a few quarters is visible rather than averaged away. `ROLLING_STEP` sets
-# how often the tests are refitted: at 5 sessions that is once a trading week, which is
-# how often a weekly-rebalanced model would refresh the feature.
+# 平稳性并非序列的固定属性；如果只对整个样本进行一次检验，就会忽略它随时间变化的情况。在前移
+# 的窗口上重新拟合这两个检验，可将各自的结果转换为特征列：序列经过多年检验后不再平稳，正是
+# 模型需要捕捉的变化；同样的方法也能在价差停止均值回复之前，检测协整关系何时开始减弱。
 #
-# Each window ends at the session before the timestamp it is recorded under, so the value
-# stamped on a date is computable from data available on the previous close and can be
-# used as a feature for that date without look-ahead. The critical values are taken from
-# each test's own output rather than typed in, because both depend on the sample size and
-# ADF's also depends on the lag order `autolag` chose.
+# `ROLLING_WINDOW` 设置每项检验读取的交易时段数。取值 252 时约为一个交易年，既能让两项检验
+# 保持足够的检验力，又能在几季度长度的市场状态变化中及时反映，而不是把变化平均掉。
+# `ROLLING_STEP` 设置重新拟合检验的频率：设为 5 个交易时段时，即每周一次，与每周调仓模型
+# 更新特征的频率一致。
+#
+# 每个窗口都在结果所标时间戳之前的一个交易时段结束，因此标记在某日的数值仅依赖上一交易日
+# 收盘前已获得的数据，可作为该日特征而不产生前视偏差。临界值取自各检验的实际输出，不手动
+# 写入固定值，因为它们都取决于样本量，ADF 的临界值还取决于 `autolag` 选出的滞后阶数。
 
 # %%
 rolling_rows = []
@@ -561,8 +533,7 @@ for ax, column, critical, color, title in [
         linestyle="--",
         linewidth=0.8,
     )
-    # The critical value is labelled on the line rather than in a legend, which on these
-    # panels lands on the data whichever corner it is given.
+# 临界值标注在线上而非图例中；无论放在这些面板的哪个角落，图例都会覆盖数据。
     ax.annotate(
         "Five percent critical value",
         xy=(0.005, rolling_df[critical].median()),
@@ -596,18 +567,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Distribution: what shape are the returns
+# <a id="distribution-what-shape-are-the-returns"></a>
 #
-# Stationarity and autocorrelation describe how a series moves through time. The shape of
-# its distribution at a point in time is a separate question, and it decides different
-# things: how far into the tail a risk measure has to reach, whether a directional bet is
-# symmetric, and whether a model that assumes normal errors will understate extremes.
+# ## 分布：收益的形态如何
 #
-# `analyze_distribution` reports the first four moments with the **Jarque-Bera** test,
-# which combines skewness and kurtosis into one test of normality. Note the convention:
-# **excess** kurtosis is measured against the normal distribution, so a normal has excess
-# kurtosis of zero and a positive value means more probability in the tails than a normal
-# with the same standard deviation.
+# 平稳性和自相关描述序列如何随时间变化。某一时点的分布形态则是另一个问题，决定了不同事项：
+# 风险度量需要覆盖多深的尾部、方向性押注是否对称，以及假定误差服从正态分布的模型是否会低估极端值。
+#
+# `analyze_distribution` 报告前四阶矩，并使用 **Jarque-Bera** 检验；该检验将偏度和峰度合并，
+# 用于检验正态性。需注意其约定：**超额**峰度以正态分布为基准，因此正态分布的超额峰度为零，
+# 而正值表示其尾部概率比相同标准差的正态分布更高。
 
 # %%
 dist_result = analyze_distribution(returns.dropna().to_numpy())
@@ -620,22 +589,20 @@ print(f"Jarque-Bera p-value:             {dist_result.jarque_bera_result.p_value
 print(f"Consistent with a normal:        {dist_result.is_normal}")
 
 # %% [markdown]
-# Excess kurtosis this far above zero is why a model that assumes normal errors
-# understates how often a large move happens, and why a value-at-risk figure read off a
-# normal quantile is not the one to use. It does not disappear once volatility is
-# modelled: `08_garch_volatility` fits GARCH with normal innovations and then plots the
-# standardized residuals against a normal, where the tails are still too heavy. Heavier
-# innovation distributions such as Student-t are the response to what is left over.
+# 超额峰度远高于零，说明假定误差服从正态分布的模型会低估大幅变动发生的频率，因此不能直接
+# 使用正态分位数计算 VaR。对波动率建模也无法消除这一问题：`08_garch_volatility` 用正态创新项
+# 拟合 GARCH，再将标准化残差与正态分布对比，残差尾部仍然较厚。采用 Student-t 等尾部更厚的
+# 创新项分布，才能处理剩余问题。
 
 # %% [markdown]
-# ## ARCH effects: the formal test
+# <a id="arch-effects-the-formal-test"></a>
 #
-# The Ljung-Box result on squared returns pointed at volatility clustering. The ARCH-LM
-# test states the same question as a regression: it regresses squared returns on their
-# own lags and tests whether those lags jointly explain anything. Its null is that they
-# do not, so rejecting it says the variance of the next return depends on recent squared
-# returns. That condition is what a **conditionally heteroscedastic** model such as GARCH
-# is built on, and a model assuming constant variance has nothing to say about it.
+# ## ARCH 效应：正式检验
+#
+# 平方收益的 Ljung-Box 检验结果指向波动率聚集。ARCH-LM 检验以回归方式提出同一问题：将平方收益
+# 对其滞后项进行回归，并检验这些滞后项是否具有联合解释力。其原假设为滞后项没有解释力，因此
+# 拒绝原假设说明下一期收益的方差取决于近期的平方收益。这正是 GARCH 等**条件异方差**模型的
+# 依据，假定方差恒定的模型无法描述这一现象。
 
 # %%
 arch_result = arch_lm_test(returns.dropna().to_numpy())
@@ -644,45 +611,42 @@ print(f"P-value:            {arch_result.p_value:.6f}")
 print(f"ARCH effects:       {arch_result.has_arch_effects}")
 
 # %% [markdown]
-# ## The features this notebook produces
+# <a id="the-features-this-notebook-produces"></a>
 #
-# | Column | Computed from | Recomputed |
+# ## 本 Notebook 生成的特征
+#
+# | 列名 | 计算依据 | 重新计算频率 |
 # |---|---|---|
-# | `adf_statistic` | ADF over the trailing window | every `ROLLING_STEP` sessions |
-# | `adf_pvalue` | ADF over the trailing window | every `ROLLING_STEP` sessions |
-# | `kpss_statistic` | KPSS over the trailing window | every `ROLLING_STEP` sessions |
-# | `kpss_pvalue` | KPSS over the trailing window | every `ROLLING_STEP` sessions |
-# | `stationarity_regime` | the two tests read jointly | every `ROLLING_STEP` sessions |
+# | `adf_statistic` | 在过去窗口上计算的 ADF | 每隔 `ROLLING_STEP` 个交易时段 |
+# | `adf_pvalue` | 在过去窗口上计算的 ADF | 每隔 `ROLLING_STEP` 个交易时段 |
+# | `kpss_statistic` | 在过去窗口上计算的 KPSS | 每隔 `ROLLING_STEP` 个交易时段 |
+# | `kpss_pvalue` | 在过去窗口上计算的 KPSS | 每隔 `ROLLING_STEP` 个交易时段 |
+# | `stationarity_regime` | 联合解读两项检验 | 每隔 `ROLLING_STEP` 个交易时段 |
 #
-# Each is held in `rolling_df` and stamped on the session after its window closes, so a
-# model reading it on that date reads only what was available beforehand.
+# 这些结果均保存在 `rolling_df` 中，时间戳设为窗口结束后的下一个交易时段，因此模型在该日期
+# 读取特征时，使用的只是此前已经可用的信息。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Look before testing.** The four-panel view raises the questions the tests answer,
-#    and it takes one cell.
-# 2. **Two tests, opposite nulls.** ADF alone cannot distinguish "stationary" from "the
-#    sample does not settle it", and KPSS alone cannot either. Read jointly they separate
-#    four cases, and `analyze_stationarity` returns the same reading with a third test.
-# 3. **Differencing is the standard fix and it is not free.** Prices are not stationary
-#    and their returns are, but first differencing discards the level information
-#    entirely; `03_fractional_differencing` keeps as much of it as stationarity allows.
-# 4. **Test the squares, not only the series.** Autocorrelation in squared returns is
-#    what makes volatility the most forecastable part of a return series, and it is what
-#    `08_garch_volatility` models.
-# 5. **A diagnostic recomputed on a rolling window is a feature.** The same two tests
-#    that answer once over the full sample give a column that changes when the
-#    series does, provided each window is stamped on a date it could have been computed
-#    for.
+# ## 要点
 #
-# **Known limitations.** Both tests assume a single generating process over the window
-# they read, so a break inside the window shows up as a rejection without saying where it
-# happened; `02_structural_breaks` locates it. The rolling loop refits on overlapping
-# windows, so consecutive values of every column above are strongly dependent and their
-# variation is not evidence about independent draws. And the window length trades power
-# against responsiveness: a shorter window notices a change sooner and rejects less often
-# on a series that has genuinely stopped being stationary.
+# 1. **先观察，再检验。** 四面板视图提出了检验要回答的问题，只需一个单元格即可查看。
+# 2. **结合两个原假设相反的检验。** ADF 单独使用时无法区分“平稳”和“样本尚无法确定”，KPSS
+#    也一样。联合解读时，两项检验可以区分四种情况；`analyze_stationarity` 还会增加第三项检验，
+#    并给出同样的综合判断。
+# 3. **差分是常见方法，但会带来信息损失。** 价格通常非平稳，而收益通常平稳，但一阶差分会完全
+#    丢弃水平信息；`03_fractional_differencing` 会在满足平稳性的同时尽量保留这些信息。
+# 4. **检验平方收益，而不只检验序列本身。** 平方收益的自相关使波动率成为收益序列中最容易预测的
+#    部分，也是 `08_garch_volatility` 的建模对象。
+# 5. **滚动重算的诊断结果可以作为特征。** 对全样本只计算一次的两项检验，也可以在每个窗口结束
+#    后及时标记结果，生成一个能随序列变化的特征列。
 #
-# **Next**: `02_structural_breaks` for locating a break, and
-# `03_fractional_differencing` for reaching stationarity without discarding the level.
+# **已知局限。** 两项检验都假设所读取的窗口内由同一生成过程产生数据，因此窗口内部发生的结构
+# 突变只会表现为检验被拒绝，而不会指出突变位置；`02_structural_breaks` 可用于定位突变。滚动循环
+# 在彼此重叠的窗口上重新拟合，因此上表每列的相邻取值存在较强依赖，其变化不能视为独立抽样证据。
+# 窗口长度还涉及检验力与响应速度之间的权衡：窗口越短，越能及时发现变化，但若序列确实已不再平稳，
+# 短窗口下拒绝原假设的频率也会降低。
+#
+# **后续阅读**：使用 `02_structural_breaks` 定位突变；使用 `03_fractional_differencing` 在达到
+# 平稳性的同时保留水平信息。

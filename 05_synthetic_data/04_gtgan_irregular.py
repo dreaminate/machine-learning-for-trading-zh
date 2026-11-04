@@ -15,123 +15,127 @@
 # ---
 
 # %% [markdown]
-# # Chapter 5: GT-GAN - Neural ODEs for Irregular Time Series
+# <a id="chapter-5-gt-gan---neural-odes-for-irregular-time-series"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # 第 5 章：GT-GAN：面向不规则时间序列的 Neural ODE
 #
-# This notebook implements a **GT-GAN-inspired** model (based on Jeon et al., NeurIPS 2022)
-# using **Neural ODEs** to handle time series with **naturally irregular timestamps**.
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Learning Objectives**:
-# - Understand how Neural ODEs handle irregular time intervals via continuous dynamics
-# - Implement a GRU-ODE encoder that processes observations at arbitrary timestamps
-# - Train a GAN with ODE-based generator and discriminator for irregular series
-# - Evaluate interpolation quality at unobserved timestamps (GT-GAN's unique capability)
-# - Compare GT-GAN's irregular-data approach with fixed-grid generators (TimeGAN, Sig-CWGAN)
+# 本 Notebook 基于 Jeon et al.（NeurIPS 2022）实现一个受 **GT-GAN** 启发的模型，
+# 使用 **Neural ODE** 处理时间戳天然不规则的时间序列。
 #
-# **Book Reference**: Chapter 5, Section 5.5 (GANs for financial time series) - GT-GAN
-# is treated here as a hybrid GAN + continuous-time generator for irregular observations.
+# **学习目标**：
+# - 理解 Neural ODE 如何通过连续动态处理不等长时间间隔；
+# - 实现可处理任意时间戳观测值的 GRU-ODE 编码器；
+# - 训练由 ODE 生成器与判别器构成的不规则序列 GAN；
+# - 评估未观测时间戳上的插值质量，这是 GT-GAN 的特有能力；
+# - 比较 GT-GAN 的不规则数据方法与 TimeGAN、Sig-CWGAN 等固定网格生成器。
 #
-# **Prerequisites**: Familiarity with GANs (`01_timegan_pytorch.py`) and Chapter 3 bar data.
+# **书籍对应章节**：第 5 章第 5.5 节（金融时间序列生成对抗网络）将 GT-GAN 作为用于不规则观测的
+# GAN 与连续时间生成器的混合方法。
 #
-# ## Key Innovation: Genuine Irregularity
+# **先修条件**：熟悉 GAN（`01_timegan_pytorch.py`）和第 3 章的 Bar 数据。
 #
-# Unlike other notebooks that use daily returns on regular grids, GT-GAN is designed
-# for **naturally irregular** data. We use Chapter 3's information-theoretic bars:
+# <a id="key-innovation-genuine-irregularity"></a>
 #
-# - **Tick bars**: Fixed number of trades → variable time between bars
-# - **Volume bars**: Fixed volume threshold → variable time between bars
-# - **Dollar bars**: Fixed dollar volume → variable time between bars
+# ## 核心改进：处理真实的不规则性
 #
-# These bars have genuine irregular timestamps driven by market activity, not
-# artificial random masking.
+# 其他 Notebook 主要使用固定网格上的日收益率，而 GT-GAN 面向时间戳**天然不规则**
+# 的数据。这里使用第 3 章构造的信息论 bar：
 #
-# ## Neural ODEs: The Key Innovation
+# - **Tick Bar**：固定成交笔数，Bar 之间的时间间隔可变；
+# - **成交量 Bar**：固定成交量阈值，Bar 之间的时间间隔可变；
+# - **成交额 Bar**：固定成交额，Bar 之间的时间间隔可变。
 #
-# Instead of discrete recurrence:
+# 这些 Bar 的不规则时间戳由市场活跃度驱动，而不是人工随机遮蔽的结果。
+#
+# <a id="neural-odes-the-key-innovation"></a>
+#
+# ## Neural ODE：核心方法
+#
+# 不再使用离散递推：
 #
 # $$h_{t+1} = \text{RNN}(h_t, x_t)$$
 #
-# Neural ODEs define continuous dynamics:
+# Neural ODE 定义连续动态：
 #
 # $$\frac{dh}{dt} = f_\theta(h, t)$$
 #
-# The hidden state evolves continuously, and we can query it at any time point.
-# This naturally handles:
-# - Variable time intervals between observations
-# - Interpolation to any desired time grid
-# - Generation at arbitrary timestamps
+# 隐藏状态随时间连续演化，因此可以在任意时间点查询。该设定能够自然处理：
+# - 观测值之间不等长的时间间隔；
+# - 向任意目标时间网格插值；
+# - 在任意时间戳上生成数据。
 #
-# ## Model Architecture (Simplified GT-GAN)
+# <a id="model-architecture-simplified-gt-gan"></a>
 #
-# GT-GAN uses Neural ODEs to handle continuous-time dynamics:
-# 1. **GRU-ODE Encoder**: Maps irregular observations to latent space
-# 2. **ODE Generator**: Generates synthetic latent trajectories
-# 3. **ODE Discriminator**: Classifies real vs synthetic in latent space
-# 4. **ODE Decoder**: Reconstructs observations from latent space
+# ## 模型架构（简化版 GT-GAN）
 #
-# See `figures/figure_5_12_gtgan_architecture.png` for the full architecture diagram.
+# GT-GAN 使用 Neural ODE 处理连续时间动态：
+# 1. **GRU-ODE 编码器**：将不规则观测映射到潜在空间；
+# 2. **ODE 生成器**：生成合成潜在轨迹；
+# 3. **ODE 判别器**：在潜在空间中区分真实样本与合成样本；
+# 4. **ODE 解码器**：从潜在空间重建观测值。
 #
-# ## References
+# 完整架构见 `figures/figure_5_12_gtgan_architecture.png`。
 #
-# - **GT-GAN Paper**: Jeon et al. (2022). "GT-GAN: General Purpose Time Series
+# <a id="references"></a>
+#
+# ## 参考资料
+#
+# - **GT-GAN 论文**：Jeon et al. (2022). "GT-GAN: General Purpose Time Series
 #   Synthesis with Generative Adversarial Networks." NeurIPS 2022.
-# - **Neural ODEs**: Chen et al. (2018). "Neural Ordinary Differential Equations."
-# - **Information Bars**: López de Prado (2018). "Advances in Financial Machine Learning."
+# - **Neural ODE**：Chen et al. (2018). "Neural Ordinary Differential Equations."
+# - **信息论 Bar**：López de Prado（2018）。"Advances in Financial Machine Learning."
 #
 # ---
 #
-# ## WARNING: IMPORTANT: Data Source Requirement
+# <a id="warning-important-data-source-requirement"></a>
 #
-# **GT-GAN requires naturally irregular data** - that's its core design goal.
+# ## 注意：数据源要求
 #
-# | Data Source | Natural Irregularity? | Suitability |
-# |-------------|----------------------|-------------|
-# | Chapter 3 bar data | [OK] Yes (activity-driven) | [OK] Ideal |
-# | Synthetic fallback | WARNING: Simulated | WARNING: Demo only |
-# | Daily returns + masking | [FAIL] Artificial | [FAIL] Not recommended |
+# **GT-GAN 需要时间戳天然不规则的数据**，这是其核心设计目标。
 #
-# **If Chapter 3 bar data is unavailable**, this notebook falls back to generating
-# synthetic bars with log-normal inter-arrival times. While this demonstrates the
-# Neural ODE architecture, the statistical properties are artificial.
+# | 数据源 | 是否天然不规则 | 适用性 |
+# |--------|----------------|--------|
+# | 第 3 章 Bar 数据 | [OK] 是，由市场活跃度驱动 | [OK] 理想 |
+# | 合成回退数据 | 警告：模拟数据 | 警告：仅供演示 |
+# | 日收益率 + 人工遮蔽 | [FAIL] 人工构造 | [FAIL] 不建议 |
 #
-# **For production use**: Ensure Chapter 3's microstructure bar data is available.
-# Run Chapter 3 notebooks first to generate tick/volume/dollar bars.
+# **若第 3 章 Bar 数据不可用**，本 Notebook 会生成到达间隔服从对数正态分布的合成 Bar
+# 作为回退数据。该数据可用于展示 Neural ODE 架构，但其
+# 统计性质是人工设定的。
 #
-# ### What this run reports
+# **实际使用要求**：应确保第 3 章的微观结构 Bar 数据可用。请先运行第 3 章 Notebook，
+# 从真实市场数据生成 Tick、成交量或成交额 Bar。
 #
-# Three numbers say how the run went, all printed in the evaluation cells below:
-# reconstruction MSE for the autoencoder round-trip, the KS statistic against the
-# real marginal, and the smoothness ratio of the ODE interpolation against the real
-# bars. This is a short training pass over a small sample, so read them as a
-# demonstration of the architecture rather than as achievable quality.
+# <a id="what-this-run-reports"></a>
+#
+# ### 本次运行报告的指标
+#
+# 下方评估单元会打印三个数值，反映本次运行情况：自编码器往返重构的 MSE、与真实边际分布比较的 KS 统计量，以及
+# ODE 插值相对于真实 Bar 的平滑度比率。本次训练只在较小样本上短暂运行，因此应将这些数值视为模型架构的演示结果，
+# 而不是模型可达到的质量水平。
 #
 # ---
 #
-# ## Per-Sample Time Integration
+# <a id="per-sample-time-integration"></a>
 #
-# `ode_method` selects one of two fixed-step solvers, and both advance each row of a
-# batch by that row's own interval:
+# ## 逐样本时间积分
 #
-# - **Euler**: one evaluation per step, `h_new = h + dt * f(h)`.
-# - **RK4**: four evaluations per step, combined as `h + (dt / 6)(k1 + 2 k2 + 2 k3 + k4)`.
+# `ode_method` 从两种固定步长求解器中选择一种；二者都会按批次中每行自身的时间间隔推进该行：
 #
-# Neither drift network takes the time as an input, so a step depends only on the width
-# of the interval and a column of `dt` values is enough to give every row its own step.
-# That is what `ode_evolve` below does. `torchdiffeq.odeint` is still used for the
-# generator, whose whole batch genuinely shares one time span; it takes a single grid
-# for a batched initial state, so it cannot be used where the rows differ.
+# - **Euler**：每步求值一次，`h_new = h + dt * f(h)`。
+# - **RK4**：每步求值四次，并按 `h + (dt / 6)(k1 + 2 k2 + 2 k3 + k4)` 合并。
 #
-# An adaptive solver would need per-sample step control. The GT-GAN paper used
-# `torchode` (Lienen & Günnemann, 2022) for that, but its `torchtyping` dependency is
-# incompatible with current PyTorch, so the config cell rejects any method other than
-# the two above.
+# 两个漂移网络都不以时间作为输入，因此每一步只取决于时间间隔的长度；一列 `dt` 值就足以让每行采用自己的步长。下方的 `ode_evolve` 正是这样实现的。生成器的整个批次确实共用一个时间跨度，因此仍使用 `torchdiffeq.odeint`；它为批量初始状态接受单个时间网格，不能用于各行时间间隔不同的情形。
 #
-# **Reference**: Lienen, M. & Günnemann, S. (2022). "torchode: A Parallel ODE
+# 自适应求解器需要逐样本控制步长。GT-GAN 论文为此使用了 `torchode`（Lienen & Günnemann，2022），但它依赖的 `torchtyping` 与当前 PyTorch 不兼容，因此配置单元格会拒绝上述两种方法以外的任何方法。
+#
+# **参考资料**：Lienen, M. & Günnemann, S. (2022). "torchode: A Parallel ODE
 # Solver for PyTorch." https://arxiv.org/abs/2210.12375
 
 # %%
-"""GT-GAN — Neural ODE-based generative model for irregular time series."""
+"""受 GT-GAN 启发的 Neural ODE/GRU 不规则时间序列生成器。"""
 
 import hashlib
 import json
@@ -160,47 +164,48 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, plot_fidelity_comparison, show_plotly_with_alt, show_with_alt
 
 # %% [markdown]
-# ## GT-GAN Architecture
+# <a id="gt-gan-architecture"></a>
 #
-# GT-GAN uses Neural ODEs to handle continuous-time dynamics with genuine irregularity.
-# Unlike discrete RNNs, the hidden state evolves continuously and can be queried at
-# any time point.
+# ## GT-GAN 架构
+#
+# GT-GAN 使用 Neural ODE 处理具有真实不规则性的连续时间动力学。与离散 RNN 不同，
+# 其隐藏状态连续演化，可在任意时间点查询。
 # %%
 ASSETS_DIR = get_chapter_dir(5) / "assets"
 if (ASSETS_DIR / "gtgan_architecture.jpeg").exists():
     display(Image(ASSETS_DIR / "gtgan_architecture.jpeg", width=800))
 
 
-# Checkpoint path for model persistence
+# 用于持久化模型的检查点路径
 CHECKPOINT_PATH = get_output_dir(5, "gtgan") / "checkpoints" / "gtgan_model.pt"
 
 # %% tags=["parameters"]
-# Paper-faithful defaults (Jeon et al., NeurIPS 2022)
+# 与论文一致的默认值（Jeon et al., NeurIPS 2022）
 SEQ_LENGTH = 32
 LATENT_DIM = 32
 HIDDEN_DIM = 24
 ODE_HIDDEN = 24
 MAX_STEPS = 2000
 BATCH_SIZE = 128
-ODE_METHOD = "rk4"  # "euler" or "rk4"; both step each sample by its own dt
-N_BARS = 2000  # Fallback synthetic bar count (when Ch3 data unavailable)
-RETRAIN = False  # Set True to retrain even if checkpoint exists
+ODE_METHOD = "rk4"  # "euler" 或 "rk4"；二者都按各样本自己的 dt 推进一步
+N_BARS = 2000  # 第 3 章数据不可用时生成的合成 Bar 数量
+RETRAIN = False  # 即使检查点存在也强制重新训练
 SEED = 42
 
-# The reconstruction MSE this notebook treats as a well-behaved autoencoder. It is a
-# reading aid for the printed number, not a value the paper reports.
+# 本 Notebook 用此值判断自编码器往返重构是否表现良好。
+# 它用于解读打印出的数值，并非论文报告的指标。
 GOOD_RECONSTRUCTION_MSE = 0.01
 
-# Progress bars write to stderr and papermill records every repaint, so they are off by
-# default and the training loop prints the same numbers to stdout instead. Set True to
-# watch a long run interactively.
+# 进度条会向 stderr 写入每次刷新内容，而 papermill 会记录所有刷新，因此默认关闭；
+# 训练循环会改为按同一间隔向 stdout 打印数值。将其设为 True，
+# 可在交互式运行时观察长任务进度。
 PROGRESS_BARS = False
 
 # %%
 set_global_seeds(SEED)
 
 # %%
-# Configuration for naturally irregular Chapter 3 bar data
+# 第 3 章天然不规则 Bar 数据的配置
 CONFIG = {
     "bar_type": "dollar",
     "seed": SEED,
@@ -214,9 +219,9 @@ CONFIG = {
     "learning_rate": 1e-3,
     "ode_method": ODE_METHOD,
     "holdout_fraction": 0.2,
-    # Bump when the architecture changes: nothing else in a checkpoint says what the
-    # weights were fitted into, so older ones load whenever the shapes line up.
-    # 2.1.0: the decoder integrates each sequence along its own timestamps.
+    # 架构变更时递增此版本号：检查点中没有其他信息说明其权重对应的结构，
+    # 因此，只要张量形状匹配，旧权重就会加载。
+    # 2.1.0：解码器现在按每条序列自己的时间戳积分。
     "weights_version": "2.2.0",
 }
 
@@ -234,31 +239,31 @@ print(f"Using device: {device}")
 
 
 # %% [markdown]
-# ## Data: Chapter 3 Information-Theoretic Bars
+# <a id="data-chapter-3-information-theoretic-bars"></a>
 #
-# The key insight is that GT-GAN's Neural ODE architecture is designed for
-# **genuinely irregular timestamps**. Information bars from Chapter 3 provide this:
+# ## 数据：第 3 章信息驱动 Bar
 #
-# | Bar Type | Trigger Condition | Inter-arrival Time |
-# |----------|------------------|-------------------|
-# | Tick bars | Every N trades | Variable (activity-driven) |
-# | Volume bars | Every V shares | Variable (liquidity-driven) |
-# | Dollar bars | Every $D traded | Variable (value-driven) |
+# GT-GAN 的 Neural ODE 架构专门处理**真正不规则的时间戳**。第 3 章的信息驱动 Bar
+# 正好满足这一条件：
 #
-# This is fundamentally different from daily returns with artificial masking.
+# | Bar 类型 | 触发条件 | 到达间隔 |
+# |----------|----------|--------------------|
+# | Tick Bar | 每 N 笔成交 | 可变，由活跃度驱动 |
+# | 成交量 Bar | 每 V 股成交 | 可变，由流动性驱动 |
+# | 成交额 Bar | 每 $D 成交额 | 可变，由成交价值驱动 |
+#
+# 这与对日收益率进行人工遮蔽有本质区别。
 
 
 # %%
 def generate_synthetic_irregular_bars(n_bars: int = 1000, seed: int = 42) -> pl.DataFrame:
-    """
-    Generate synthetic bars with naturally irregular timestamps.
+    """生成具有天然不规则时间戳的合成 Bar。
 
-    Used as fallback when Chapter 3 bar data is not available.
-    Simulates the statistical properties of information-theoretic bars.
+    第 3 章 Bar 数据不可用时，将其作为回退数据。该数据模拟信息驱动 Bar
+    的统计性质。
 
-    WARNING: This is DEMO MODE ONLY. Synthetic bars have artificial
-    statistical properties. For production use, run Chapter 3 notebooks
-    first to generate real tick/volume/dollar bars from market data.
+    注意：这只是演示模式。合成 Bar 的统计性质由人工设定。实际使用时应先运行第 3 章
+    Notebook，从真实市场数据生成 Tick、成交量或成交额 Bar。
     """
     print("\n" + "=" * 70)
     print("WARNING: DEMO MODE: Using synthetic bars (Chapter 3 data unavailable)")
@@ -268,28 +273,28 @@ def generate_synthetic_irregular_bars(n_bars: int = 1000, seed: int = 42) -> pl.
     print("=" * 70 + "\n")
     rng = np.random.default_rng(seed)
 
-    # Simulate irregular inter-arrival times (log-normal, like real bars)
-    dt_mean = 60  # mean 60 seconds between bars
-    dt_std = 30  # high variance (realistic for dollar bars)
+    # 模拟服从对数正态分布的不规则到达间隔，近似真实 Bar
+    dt_mean = 60  # Bar 之间平均间隔 60 秒
+    dt_std = 30  # 较高方差，符合成交额 Bar 特征
     dt = rng.lognormal(np.log(dt_mean), np.log(1 + dt_std / dt_mean), n_bars)
 
-    # Cumulative timestamps
+    # 累积时间戳
     timestamps = np.cumsum(dt)
-    base_time = datetime(2024, 1, 2, 9, 30, tzinfo=UTC)  # Market open
+    base_time = datetime(2024, 1, 2, 9, 30, tzinfo=UTC)  # 开盘时间
     timestamps_dt = [base_time + timedelta(seconds=int(t)) for t in timestamps]
 
-    # Simulate OHLCV (geometric Brownian motion)
-    returns = rng.normal(0.0001, 0.001, n_bars)  # Small returns per bar
+    # 使用几何布朗运动模拟 OHLCV
+    returns = rng.normal(0.0001, 0.001, n_bars)  # 每根 Bar 的小幅收益率
     prices = 100 * np.exp(np.cumsum(returns))
 
-    # OHLC from close prices with noise
+    # 根据收盘价和噪声构造 OHLC
     close = prices
     open_ = np.roll(close, 1)
     open_[0] = close[0]
     high = np.maximum(open_, close) * (1 + rng.uniform(0, 0.001, n_bars))
     low = np.minimum(open_, close) * (1 - rng.uniform(0, 0.001, n_bars))
 
-    # Volume (correlated with price movement)
+    # 成交量与价格变动相关
     volume = rng.exponential(1000, n_bars) * (1 + 10 * np.abs(returns))
 
     df = pl.DataFrame(
@@ -307,31 +312,32 @@ def generate_synthetic_irregular_bars(n_bars: int = 1000, seed: int = 42) -> pl.
 
 
 # %% [markdown]
-# ### Load Chapter 3 Bar Data
+# <a id="load-chapter-3-bar-data"></a>
 #
-# Loads information-theoretic bars generated in Chapter 3's microstructure notebooks.
-# Falls back to synthetic bars if the data is unavailable.
+# ### 加载第 3 章 Bar 数据
+#
+# 加载第 3 章市场微观结构 Notebook 生成的信息驱动 Bar。若数据不可用，则使用合成 Bar
+# 作为回退数据。
 
 
 # %%
 def load_chapter3_bars(bar_type: str = "dollar") -> pl.DataFrame:
-    """
-    Load information-theoretic bars from Chapter 3 output.
+    """从第 3 章输出中加载信息驱动 Bar。
 
-    Args:
-        bar_type: One of 'tick', 'volume', 'dollar'
+    参数：
+        bar_type: 'tick'、'volume' 或 'dollar'。
 
-    Returns:
-        DataFrame with OHLCV and timestamp columns
+    返回：
+        包含 OHLCV 与时间戳列的 DataFrame。
     """
     if bar_type not in ("tick", "volume", "dollar"):
         raise ValueError(f"bar_type must be one of 'tick', 'volume', 'dollar' (got {bar_type!r})")
-    # Chapter 3 Databento notebook saves bars to get_output_dir(3, "databento")
+    # 第 3 章 Databento Notebook 将 Bar 保存到 get_output_dir(3, "databento")
     bar_dir = get_output_dir(3, "databento")
 
     bar_path = bar_dir / f"NVDA_{bar_type}_bars.parquet"
     if not bar_path.exists():
-        # Fallback to synthetic data when Chapter 3 hasn't been run
+        # 第 3 章尚未运行时使用合成数据作为回退
         return generate_synthetic_irregular_bars(n_bars=N_BARS)
 
     df = pl.read_parquet(bar_path)
@@ -342,61 +348,63 @@ def load_chapter3_bars(bar_type: str = "dollar") -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Compute Inter-Arrival Times
+# <a id="compute-inter-arrival-times"></a>
 #
-# Normalizes bar timestamps to the [0, 1] range for ODE integration. The variable
-# spacing between bars is the key signal that GT-GAN's Neural ODE exploits.
+# ### 计算到达间隔
+#
+# 将 Bar 时间戳归一化到 [0,1] 区间，供 ODE 积分使用。Bar 之间的可变间隔
+# 是 GT-GAN Neural ODE 所利用的关键信号。
 
 
 # %%
 def compute_inter_arrival_times(df: pl.DataFrame) -> np.ndarray:
-    """
-    Compute normalized inter-arrival times from bar timestamps.
+    """根据 Bar 时间戳计算归一化到达间隔。
 
-    Returns times in [0, 1] range for ODE integration.
+    返回位于 [0,1] 区间的时间，用于 ODE 积分。
     """
-    # Get timestamps in nanoseconds
+    # 取得以纳秒表示的时间戳
     timestamps = df.select("timestamp").to_numpy().flatten()
 
-    # Convert to numeric (nanoseconds since epoch)
+    # 转为数值，即自 Unix 纪元起的纳秒数
     if hasattr(timestamps[0], "value"):
-        # datetime64 objects
+        # datetime64 对象
         times_ns = np.array([t.value for t in timestamps], dtype=np.float64)
     else:
-        # Already numeric
+        # 已经是数值
         times_ns = timestamps.astype(np.float64)
 
-    # Normalize to [0, 1] for ODE integration
+    # 归一化到 [0,1]，供 ODE 积分使用
     times_norm = (times_ns - times_ns.min()) / (times_ns.max() - times_ns.min() + 1e-10)
 
     return times_norm.astype(np.float32)
 
 
 # %% [markdown]
-# ### Create Irregular Sequences
+# <a id="create-irregular-sequences"></a>
 #
-# Slides a window over the bar data to create training sequences, preserving
-# the per-sequence normalized timestamps that encode irregular spacing.
+# ### 构造不规则序列
+#
+# 在 Bar 数据上滑动窗口以构造训练序列，并保留每条序列的归一化时间戳，用以编码不规则
+# 时间间隔。
 
 
 # %%
 def create_irregular_sequences(
     df: pl.DataFrame, features: list[str], seq_length: int, times: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Create sequences with their associated irregular timestamps.
+    """构造序列及其对应的不规则时间戳。
 
-    Args:
-        df: DataFrame with bar data
-        features: Column names to use as features
-        seq_length: Number of bars per sequence
-        times: Normalized timestamps for each bar
+    参数：
+        df: 包含 Bar 数据的 DataFrame；
+        features: 作为特征使用的列名；
+        seq_length: 每条序列包含的 Bar 数；
+        times: 每根 Bar 的归一化时间戳。
 
-    Returns:
-        sequences: Shape (n_seq, seq_length, n_features)
-        seq_times: Shape (n_seq, seq_length) - normalized times per sequence
+    返回：
+        sequences: 形状为 (n_seq, seq_length, n_features) 的数组；
+        seq_times: 形状为 (n_seq, seq_length) 的数组，记录各序列的归一化时间。
     """
-    # Extract feature matrix
+    # 提取特征矩阵
     data = df.select(features).to_numpy().astype(np.float32)
 
     n_sequences = len(data) - seq_length + 1
@@ -407,10 +415,10 @@ def create_irregular_sequences(
 
     for i in range(n_sequences):
         sequences[i] = data[i : i + seq_length]
-        # Normalize times within each sequence to [0, 1]
+        # 将每条序列内的时间归一化到 [0,1]
         t_seq = times[i : i + seq_length]
         t_norm = (t_seq - t_seq.min()) / (t_seq.max() - t_seq.min() + 1e-10)
-        # Ensure strictly increasing (add small epsilon for duplicate timestamps)
+        # 确保严格递增；时间戳重复时增加一个很小的正数
         for j in range(1, len(t_norm)):
             if t_norm[j] <= t_norm[j - 1]:
                 t_norm[j] = t_norm[j - 1] + 1e-6
@@ -420,24 +428,25 @@ def create_irregular_sequences(
 
 
 # %% [markdown]
-# ### Prepare Training Data
+# <a id="prepare-training-data"></a>
 #
-# Load bars, compute inter-arrival times, split into train/holdout, and
-# create normalized sequences for model input.
+# ### 准备训练数据
+#
+# 加载 Bar、计算到达间隔、划分训练集/留出集，并构造归一化序列作为模型输入。
 
 # %%
-# Load data
+# 加载数据
 df = load_chapter3_bars(CONFIG["bar_type"])
 global_times = compute_inter_arrival_times(df)
 
-# Compute inter-arrival statistics
+# 计算到达间隔统计量
 dt = np.diff(global_times)
 print("\nInter-arrival time statistics (normalized [0,1]):")
 print(f"  Mean: {dt.mean():.6f}, Std: {dt.std():.6f}")
 print(f"  Min: {dt.min():.6f}, Max: {dt.max():.6f}")
 print(f"  CV (std/mean): {dt.std() / dt.mean():.2f}")
 
-# Train/holdout split (temporal)
+# 按时间顺序划分训练集/留出集
 n_total = len(df)
 n_holdout = int(n_total * CONFIG["holdout_fraction"])
 n_train = n_total - n_holdout
@@ -451,13 +460,13 @@ print("\nTrain/Holdout split:")
 print(f"  Training: {n_train} bars")
 print(f"  Holdout: {n_holdout} bars")
 
-# Create sequences from training data
+# 根据训练数据构造序列
 sequences, seq_times = create_irregular_sequences(
     df_train, CONFIG["features"], CONFIG["seq_length"], times_train
 )
 n_features = len(CONFIG["features"])
 
-# Normalize features to [0, 1] for stable training
+# 将特征归一化到 [0,1]，提高训练稳定性
 seq_min = sequences.min(axis=(0, 1), keepdims=True)
 seq_max = sequences.max(axis=(0, 1), keepdims=True)
 sequences_norm = (sequences - seq_min) / (seq_max - seq_min + 1e-8)
@@ -466,44 +475,46 @@ print(f"\nCreated {len(sequences)} training sequences")
 print(f"Sequence shape: {sequences.shape}")
 print(f"Time shape: {seq_times.shape}")
 
-# Store normalization params
+# 保存归一化参数
 norm_params = {"min": seq_min.squeeze(), "max": seq_max.squeeze()}
 
-# CONFIG names the features and the window, not the bars themselves, and the bars
-# come from Chapter 3 when it has been run and from a synthetic fallback when it
-# has not. A digest of them is what tells those two runs apart.
+# CONFIG 记录特征和窗口设置，但不记录这些窗口来自哪些 Bar；第 3 章运行后会使用真实 Bar，
+# 未运行时则会使用合成回退数据。通过对 Bar 计算摘要，才能区分这两种运行情况。
 _data_digest = hashlib.sha256(np.ascontiguousarray(sequences))
 _data_digest.update(np.ascontiguousarray(seq_times))
 CONFIG["data_digest"] = _data_digest.hexdigest()[:16]
 
 
 # %% [markdown]
-# ## Neural ODE Components
+# <a id="neural-ode-components"></a>
 #
-# The core building block is a neural network that defines the derivative:
+# ## Neural ODE 组件
+#
+# 核心组件是定义导数的神经网络：
 #
 # $$\frac{dh}{dt} = f_\theta(h)$$
 #
-# Given an initial state $h(t_0)$, the ODE solver integrates forward to compute:
+# 给定初始状态 $h(t_0)$，ODE 求解器向前积分：
 #
 # $$h(t) = h(t_0) + \int_{t_0}^{t} f_\theta(h(s)) \, ds$$
 #
-# This allows querying the hidden state at **any** time point, not just discrete steps.
+# 因此可以在**任意**时间点查询隐藏状态，而不限于离散步骤。
 
 
 # %% [markdown]
-# ### ODEFunc: Dynamics Network
+# <a id="odefunc-dynamics-network"></a>
 #
-# Defines the derivative $dh/dt = f_\theta(h)$ used by `torchdiffeq`. This is the
-# core "physics" that governs how latent states evolve continuously in time.
+# ### ODEFunc：动力学网络
+#
+# 定义 `torchdiffeq` 使用的导数 $dh/dt = f_\theta(h)$。该函数控制潜在状态随时间连续演化，
+# 是模型的核心动力学。
 
 
 # %%
 class ODEFunc(nn.Module):
-    """
-    Neural network defining the ODE dynamics: dh/dt = f(h, t).
+    """定义 ODE 动态的神经网络：dh/dt = f(h, t)。
 
-    This is the "physics" of our latent space - how states evolve over time.
+    这是潜在空间中的“物理规律”，决定状态如何随时间演化。
     """
 
     def __init__(self, hidden_dim: int):
@@ -517,34 +528,33 @@ class ODEFunc(nn.Module):
         )
 
     def forward(self, t: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
-        """Compute derivative dh/dt (torchdiffeq interface)."""
+        """计算导数 dh/dt，符合 torchdiffeq 接口。"""
         return self.net(h)
 
 
 # %% [markdown]
-# ### Advancing a batch by its own inter-arrival times
+# <a id="advancing-a-batch-by-its-own-inter-arrival-times"></a>
 #
-# `torchdiffeq.odeint` integrates one time grid for the whole batch, so a batch of
-# sequences observed at different times has to be reduced to a single grid before it
-# can be passed. That reduction is what the irregular timestamps are supposed to
-# carry, so the step below takes a `dt` per row instead. Both drift networks ignore
-# $t$, which is what makes a per-row step size well defined: over an interval the
-# state change depends on the width of the interval and not on where it sits.
+# ### 按各自的到达间隔推进批次
+#
+# `torchdiffeq.odeint` 为整个批次使用同一条时间网格，因此观测时间不同的序列必须先压缩到一条网格才能传入。
+# 但这种压缩会丢掉不规则时间戳所承载的信息，所以这里改为为每行分别传入一个 `dt`。两个漂移网络都不接收时间 $t$，
+# 因而可以明确定义逐行步长：在一个区间内，状态变化取决于区间宽度，而不取决于区间在时间轴上的位置。
 
 
 # %%
 def ode_evolve(func: nn.Module, h: torch.Tensor, dt: torch.Tensor, method: str) -> torch.Tensor:
     """
-    Advance each row of ``h`` by its own ``dt``.
+    按每行对应的 ``dt`` 推进 ``h``。
 
-    Args:
-        func: Drift network with the ``(t, y)`` signature; must ignore ``t``
-        h: State, shape (batch, hidden_dim)
-        dt: Step width per row, shape (batch,)
-        method: "euler" (one derivative evaluation) or "rk4" (four)
+    参数：
+        func: 签名为 ``(t, y)`` 的漂移网络；必须忽略 ``t``；
+        h: 状态，形状为 (batch, hidden_dim)；
+        dt: 每行的步长，形状为 (batch,)；
+        method: "euler"（每步计算一次导数）或 "rk4"（每步计算四次）。
 
-    Returns:
-        State after the step, same shape as ``h``
+    返回：
+        推进一步后的状态，形状与 ``h`` 相同。
     """
     dt = dt.unsqueeze(-1)
     zero = torch.zeros((), device=h.device)
@@ -560,23 +570,23 @@ def ode_evolve(func: nn.Module, h: torch.Tensor, dt: torch.Tensor, method: str) 
 
 
 # %% [markdown]
-# ### GRU-ODE Cell: Continuous-Time GRU
+# <a id="gru-ode-cell-continuous-time-gru"></a>
 #
-# Combines discrete GRU updates (at observation times) with continuous ODE evolution
-# (between observations). Each sample's hidden state evolves according to its own
-# inter-arrival time -- no batch averaging. Based on De Brouwer et al. (2019).
+# ### GRU-ODE 单元：连续时间 GRU
+#
+# 该单元组合观测时点上的离散 GRU 更新与两次观测之间的连续 ODE 演化。每个样本的隐藏
+# 状态按各自的到达间隔演化，不做批次平均。
+# 方法基于 De Brouwer et al.（2019）。
 
 
 # %%
 class GRUODECell(nn.Module):
-    """
-    GRU-ODE: A continuous-time version of GRU with per-sample dt handling.
+    """GRU-ODE：可逐样本处理 dt 的连续时间 GRU。
 
-    When an observation arrives, update the hidden state using GRU gates.
-    Between observations, evolve the state using ``ode_evolve``, so each sample
-    steps by its own inter-arrival time.
+    观测到达时，使用 GRU 门更新隐藏状态。两次观测之间，使用 ``ode_evolve`` 演化状态，
+    使每个样本按自身的到达间隔推进。
 
-    Reference: De Brouwer et al. (2019) "GRU-ODE-Bayes"
+    参考：De Brouwer et al. (2019), "GRU-ODE-Bayes"。
     """
 
     def __init__(self, input_dim: int, hidden_dim: int, ode_method: str = "euler"):
@@ -584,12 +594,12 @@ class GRUODECell(nn.Module):
         self.hidden_dim = hidden_dim
         self.ode_method = ode_method
 
-        # GRU gates for observation updates
+        # 用于观测更新的 GRU 门
         self.W_z = nn.Linear(input_dim + hidden_dim, hidden_dim)
         self.W_r = nn.Linear(input_dim + hidden_dim, hidden_dim)
         self.W_h = nn.Linear(input_dim + hidden_dim, hidden_dim)
 
-        # ODE function for continuous evolution
+        # 用于连续演化的 ODE 函数
         self.ode_func = ODEFunc(hidden_dim)
 
     def forward(
@@ -598,22 +608,21 @@ class GRUODECell(nn.Module):
         h: torch.Tensor,
         dt_per_sample: torch.Tensor,
     ) -> torch.Tensor:
-        """
-        Process one timestep: ODE evolution + GRU update.
+        """处理一个时间步：先做 ODE 演化，再做 GRU 更新。
 
-        Args:
-            x: Observation, shape (batch, input_dim)
-            h: Previous hidden state, shape (batch, hidden_dim)
-            dt_per_sample: Time since last step for each sample, shape (batch,)
+        参数：
+            x: 形状为 (batch, input_dim) 的观测；
+            h: 形状为 (batch, hidden_dim) 的前一期隐藏状态；
+            dt_per_sample: 每个样本距上一步的时间，形状为 (batch,)。
 
-        Returns:
-            Updated hidden state
+        返回：
+            更新后的隐藏状态。
         """
-        # A row whose dt is zero is left where it is: every term of the step
-        # carries a dt factor.
+        # 若某行的 dt 为零，则该行保持原状，因为该步计算中的每一项
+        # 都乘有 dt。
         h = ode_evolve(self.ode_func, h, dt_per_sample, self.ode_method)
 
-        # GRU update at observation time
+        # 在观测时点做 GRU 更新
         combined = torch.cat([x, h], dim=1)
         z = torch.sigmoid(self.W_z(combined))
         r = torch.sigmoid(self.W_r(combined))
@@ -624,14 +633,14 @@ class GRUODECell(nn.Module):
 
 
 # %% [markdown]
-# ## Encoder and Decoder
+# <a id="encoder-and-decoder"></a>
+#
+# ## 编码器与解码器
 
 
 # %%
 class ODEEncoder(nn.Module):
-    """
-    Encode irregular time series to latent representation using GRU-ODE.
-    """
+    """使用 GRU-ODE 将不规则时间序列编码为潜在表示。"""
 
     def __init__(self, input_dim: int, hidden_dim: int, latent_dim: int, ode_method: str = "euler"):
         super().__init__()
@@ -646,15 +655,14 @@ class ODEEncoder(nn.Module):
         x: torch.Tensor,
         times: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Encode irregular sequence to latent distribution.
+        """将不规则序列编码为潜在分布。
 
-        Args:
-            x: Observations, shape (batch, seq_len, input_dim)
-            times: Observation times, shape (batch, seq_len)
+        参数：
+            x: 形状为 (batch, seq_len, input_dim) 的观测；
+            times: 形状为 (batch, seq_len) 的观测时间。
 
-        Returns:
-            mu, logvar: Latent distribution parameters
+        返回：
+            mu, logvar：潜在分布参数。
         """
         batch_size, seq_len, _ = x.shape
         device = x.device
@@ -662,12 +670,12 @@ class ODEEncoder(nn.Module):
         h = torch.zeros(batch_size, self.hidden_dim, device=device)
 
         for t in range(seq_len):
-            # Per-sample dt (no batch averaging)
+            # 使用逐样本 dt，不做批次平均
             if t > 0:
                 dt_per_sample = times[:, t] - times[:, t - 1]
             else:
                 dt_per_sample = torch.zeros(batch_size, device=device)
-            # Clamp to non-negative
+            # 截断到非负区间
             dt_per_sample = torch.clamp(dt_per_sample, min=0.0)
             h = self.gru_ode(x[:, t], h, dt_per_sample)
 
@@ -678,17 +686,16 @@ class ODEEncoder(nn.Module):
 
 
 # %% [markdown]
-# ### ODE Decoder
+# <a id="ode-decoder"></a>
 #
-# Decodes latent representations back to time series observations at given
-# query times using a Neural ODE to evolve hidden states continuously.
+# ### ODE 解码器
+#
+# Neural ODE 使隐藏状态连续演化，并在指定查询时间将潜在表示解码为时间序列观测。
 
 
 # %%
 class ODEDecoder(nn.Module):
-    """
-    Decode latent representation to time series using Neural ODE.
-    """
+    """使用 Neural ODE 将潜在表示解码为时间序列。"""
 
     def __init__(
         self, latent_dim: int, hidden_dim: int, output_dim: int, ode_method: str = "euler"
@@ -702,21 +709,20 @@ class ODEDecoder(nn.Module):
         self.fc_out = nn.Linear(hidden_dim, output_dim)
 
     def forward(self, z: torch.Tensor, times: torch.Tensor) -> torch.Tensor:
-        """
-        Decode latent code to observations at given times.
+        """在指定时间将潜在编码解码为观测。
 
-        Args:
-            z: Latent code, shape (batch, latent_dim)
-            times: Query times, shape (batch, n_times)
+        参数：
+            z: 形状为 (batch, latent_dim) 的潜在编码；
+            times: 形状为 (batch, n_times) 的查询时间。
 
-        Returns:
-            Observations, shape (batch, n_times, output_dim)
+        返回：
+            形状为 (batch, n_times, output_dim) 的观测。
         """
         h = torch.tanh(self.fc_init(z))
 
-        # Each row is integrated along its own query times from a fixed origin at zero,
-        # where create_irregular_sequences puts the start of every window; anchoring at
-        # the first query leaves a midpoint decode incomparable with an observation one.
+        # 每行都从固定的 0 起点沿自己的查询时间积分；
+        # create_irregular_sequences 将每个窗口的起始时间设在此处。若改用首个查询时刻作为锚点，
+        # 在中点解码的结果就无法与观测值直接比较。
         prev = torch.zeros_like(times[:, 0])
 
         states = []
@@ -730,22 +736,25 @@ class ODEDecoder(nn.Module):
 
 
 # %% [markdown]
-# ## Generator and Discriminator
+# <a id="generator-and-discriminator"></a>
 #
-# The GAN components operate in latent space. The generator maps noise through a
-# Neural ODE to produce latent codes, while the discriminator uses the same GRU-ODE
-# architecture to classify sequences as real or synthetic.
+# ## 生成器与判别器
+#
+# GAN 组件在潜在空间中运行。生成器通过 Neural ODE 将噪声映射为潜在编码；判别器使用
+# 相同的 GRU-ODE 架构，将序列判定为真实或合成。
 
 # %% [markdown]
-# ### ODE Generator
+# <a id="ode-generator"></a>
 #
-# Maps random noise to latent codes by evolving initial states through
-# a Neural ODE. The ODE trajectory acts as a learned nonlinear transformation.
+# ### ODE 生成器
+#
+# Neural ODE 演化初始状态，将随机噪声映射为潜在编码。ODE 轨迹相当于学习得到的
+# 非线性变换。
 
 
 # %%
 class ODEGenerator(nn.Module):
-    """Generate latent trajectories from noise using Neural ODE."""
+    """使用 Neural ODE 从噪声生成潜在轨迹。"""
 
     def __init__(self, noise_dim: int, latent_dim: int, hidden_dim: int, ode_method: str = "euler"):
         super().__init__()
@@ -757,7 +766,7 @@ class ODEGenerator(nn.Module):
         self.fc_out = nn.Linear(hidden_dim, latent_dim)
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """Generate latent code from noise."""
+        """返回每条噪声对应的潜在编码。"""
         device = z.device
 
         h0 = torch.tanh(self.fc_init(z))
@@ -769,16 +778,17 @@ class ODEGenerator(nn.Module):
 
 
 # %% [markdown]
-# ### ODE Discriminator
+# <a id="ode-discriminator"></a>
 #
-# Processes sequences through GRU-ODE (respecting irregular timestamps) and
-# outputs a real/fake classification. The time-awareness is what distinguishes
-# this from a standard GRU discriminator.
+# ### ODE 判别器
+#
+# 使用 GRU-ODE 处理序列，保留不规则时间戳，并输出真实/合成分类。对时间间隔的显式建模
+# 是其与标准 GRU 判别器的主要区别。
 
 
 # %%
 class ODEDiscriminator(nn.Module):
-    """Discriminate real vs fake sequences using ODE-based processing."""
+    """使用基于 ODE 的处理区分真实序列与合成序列。"""
 
     def __init__(self, input_dim: int, hidden_dim: int, ode_method: str = "euler"):
         super().__init__()
@@ -787,14 +797,14 @@ class ODEDiscriminator(nn.Module):
         self.fc_out = nn.Linear(hidden_dim, 1)
 
     def forward(self, x: torch.Tensor, times: torch.Tensor) -> torch.Tensor:
-        """Classify sequence as real or fake."""
+        """将序列分类为真实或合成。"""
         batch_size, seq_len, _ = x.shape
         device = x.device
 
         h = torch.zeros(batch_size, self.hidden_dim, device=device)
 
         for t in range(seq_len):
-            # Per-sample dt (no batch averaging)
+            # 使用逐样本 dt，不做批次平均
             if t > 0:
                 dt_per_sample = times[:, t] - times[:, t - 1]
             else:
@@ -806,15 +816,16 @@ class ODEDiscriminator(nn.Module):
 
 
 # %% [markdown]
-# ## GT-GAN Model
+# <a id="gt-gan-model"></a>
+#
+# ## GT-GAN 模型
 
 
 # %%
 class GTGAN(nn.Module):
-    """
-    GT-GAN-inspired model for time series with irregular timestamps.
+    """面向不规则时间戳序列、受 GT-GAN 启发的模型。
 
-    Key difference from TimeGAN: explicitly models variable dt between observations.
+    与 TimeGAN 的主要区别是显式建模观测之间可变的 dt。
     """
 
     def __init__(
@@ -853,24 +864,21 @@ class GTGAN(nn.Module):
 
 
 # %% [markdown]
-# ### Reusing a checkpoint, and when not to
+# <a id="reusing-a-checkpoint-and-when-not-to"></a>
 #
-# Training is the expensive step, so a saved checkpoint is loaded when one matches. What
-# counts as a match is the question. `CHECKPOINT_IDENTITY` below names every setting that
-# moves the weights, including `data_digest`, because `CONFIG` names the features and the
-# window and not the bars they are cut from.
+# ### 复用检查点，以及何时不应复用
 #
-# The digest matters most on the path a reader is most likely to take. This notebook falls
-# back to synthetic bars when the Chapter 3 outputs are absent, so a first run trains on
-# the fallback and a later run, after Chapter 3 has been executed, sees real bars. Without
-# the digest that second run loads the fallback-trained weights. It also takes the
-# checkpoint's scaler, while `sequences_norm` above was scaled from the new bars, which
-# would leave the holdout comparison and the training data on different scales. A digest
-# mismatch retrains instead, which is the only answer that keeps the two consistent.
+# 训练成本高，因此只有检查点与当前设置匹配时才加载。关键在于如何判定匹配。下方的 `CHECKPOINT_IDENTITY` 列出所有会改变
+# 权重的设置，包括 `data_digest`，因为 `CONFIG` 记录了特征与窗口，却没有记录这些窗口取自哪些 Bar。
+#
+# 在读者最可能采用的运行路径中，数据摘要尤其重要。若没有第 3 章的输出，本 Notebook 会回退到合成 Bar：第一次运行在回退数据
+# 上训练；第 3 章运行后再次启动，则会使用真实 Bar。若不检查数据摘要，第二次运行就会加载基于合成数据训练的权重，并沿用检查点中的
+# 缩放器；但上方的 `sequences_norm` 已根据新 Bar 重新缩放，导致留出集对照与训练数据采用不同尺度。数据摘要不匹配时重新训练，
+# 才能保持两者一致。
 
 
 # %%
-# Initialize model
+# 初始化模型
 model = GTGAN(
     input_dim=n_features,
     hidden_dim=CONFIG["hidden_dim"],
@@ -881,7 +889,7 @@ model = GTGAN(
 
 print(f"GT-GAN parameters: {sum(p.numel() for p in model.parameters()):,}")
 
-# Check for existing checkpoint
+# 检查现有模型检查点
 SKIP_TRAINING = False
 _saved = (
     torch.load(CHECKPOINT_PATH, map_location=device, weights_only=False)
@@ -895,9 +903,9 @@ if _saved is not None and "history" not in _saved:
     )
     _saved = None
 
-# Every entry here changes the weights, so a checkpoint fitted under a different value
-# is not this run's model. Several are papermill parameters, so without this check a
-# second setting would load the first one's weights whenever the shapes still matched.
+# 以下每项配置都会改变权重，因此在不同设置下拟合的检查点不是本次运行的模型。
+# 其中几项通过 papermill 暴露为参数；如果不做此检查，只要张量形状仍匹配，
+# 使用第二组参数运行时就会加载第一组参数训练出的权重。
 CHECKPOINT_IDENTITY = (
     "seq_length",
     "features",
@@ -949,7 +957,9 @@ else:
 
 
 # %% [markdown]
-# ## Training Loop
+# <a id="training-loop"></a>
+#
+# ## 训练循环
 
 
 # %%
@@ -960,11 +970,9 @@ def train_gtgan(
     config: dict,
     device: torch.device,
 ) -> dict:
-    """
-    Train GT-GAN model on irregular time series.
+    """在不规则时间序列上训练 GT-GAN 模型。
 
-    Per Jeon et al. (NeurIPS 2022): Step-based training (10000 steps)
-    instead of epoch-based.
+    按 Jeon et al.（NeurIPS 2022）的设定，采用 10,000 步训练，而不是按轮次训练。
     """
     opt_ae = optim.Adam(
         list(model.encoder.parameters()) + list(model.decoder.parameters()),
@@ -980,14 +988,14 @@ def train_gtgan(
 
     losses = {"recon": [], "d_real": [], "d_fake": [], "g": []}
 
-    # Step-based training (not epoch-based) per Jeon et al.
+    # 按 Jeon et al. 的设定使用固定训练步数，而不是固定训练轮次
     total_steps = config.get("max_steps", 10000)
 
     print(f"\nTraining GT-GAN for {total_steps} steps...")
     print(f"  Sequences: {len(sequences)}, Features: {sequences.shape[-1]}")
     print(f"  Batch size: {config['batch_size']}, Learning rate: {config['learning_rate']}")
 
-    # Create infinite iterator over batches
+    # 构造可无限取批次的迭代器
     def infinite_dataloader():
         while True:
             yield from dataloader
@@ -1003,7 +1011,7 @@ def train_gtgan(
         batch_time = batch_time.to(device)
         batch_size = batch_seq.shape[0]
 
-        # Phase 1: Autoencoder
+        # 阶段 1：训练自编码器
         opt_ae.zero_grad()
         mu, logvar = model.encode(batch_seq, batch_time)
         z = model.reparameterize(mu, logvar)
@@ -1014,7 +1022,7 @@ def train_gtgan(
         ae_loss.backward()
         opt_ae.step()
 
-        # Phase 2: Discriminator
+        # 阶段 2：训练判别器
         opt_d.zero_grad()
         d_real = model.discriminator(batch_seq, batch_time)
         loss_d_real = nn.functional.binary_cross_entropy_with_logits(
@@ -1030,7 +1038,7 @@ def train_gtgan(
         loss_d.backward()
         opt_d.step()
 
-        # Phase 3: Generator
+        # 阶段 3：训练生成器
         opt_g.zero_grad()
         fake_seq = model.generate(batch_size, batch_time, device)
         d_fake = model.discriminator(fake_seq, batch_time)
@@ -1038,7 +1046,7 @@ def train_gtgan(
         loss_g.backward()
         opt_g.step()
 
-        # Record losses
+        # 记录各项损失
         losses["recon"].append(recon_loss.item())
         losses["d_real"].append(loss_d_real.item())
         losses["d_fake"].append(loss_d_fake.item())
@@ -1051,8 +1059,8 @@ def train_gtgan(
                 "G": f"{loss_g.item():.3f}",
             }
             pbar.set_postfix(report)
-            # The progress bar is the only place set_postfix shows up, so with bars off
-            # the same numbers go to stdout and reach the render.
+            # set_postfix 只会显示在进度条中；因此关闭进度条时，
+            # 同样的数值会改为输出到 stdout，并出现在渲染结果中。
             if not PROGRESS_BARS:
                 fields = "  ".join(f"{k}: {v}" for k, v in report.items())
                 print(f"  Step {step}/{total_steps}  {fields}", flush=True)
@@ -1062,15 +1070,17 @@ def train_gtgan(
 
 
 # %% [markdown]
-# ### Run Training
+# <a id="run-training"></a>
 #
-# Execute step-based training. Progress is logged at regular intervals.
+# ### 执行训练
+#
+# 执行按更新步数进行的训练，并按固定间隔记录进度。
 
 # %%
 if not SKIP_TRAINING:
     training_losses = train_gtgan(model, sequences_norm, seq_times, CONFIG, device)
 
-    # Save checkpoint after training
+    # 训练结束后保存检查点
     CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_data = {
         "encoder": model.encoder.state_dict(),
@@ -1082,8 +1092,7 @@ if not SKIP_TRAINING:
             "max": norm_params["max"].tolist(),
         },
         "config": CONFIG,
-        # The training-progress figure plots these. Without them a checkpoint-loading
-        # run renders that section with no figure at all.
+    # 训练进度图会绘制这些记录。若不保存，加载检查点时该部分就不会生成图。
         "history": training_losses,
     }
     torch.save(checkpoint_data, CHECKPOINT_PATH)
@@ -1091,11 +1100,13 @@ if not SKIP_TRAINING:
 
 
 # %% [markdown]
-# ## Training Progress
+# <a id="training-progress"></a>
+#
+# ## 训练过程
 
 
 # %%
-if training_losses["recon"]:  # Only plot if we have training losses
+if training_losses["recon"]:  # 仅在存在训练损失记录时绘图
     fig = make_subplots(
         rows=1, cols=2, subplot_titles=["Reconstruction Loss", "Adversarial Losses"]
     )
@@ -1129,24 +1140,18 @@ if training_losses["recon"]:  # Only plot if we have training losses
     )
 
 # %% [markdown]
-# **Interpretation**: The reconstruction loss should decrease steadily, indicating the
-# autoencoder learns to compress and reconstruct irregular sequences through the ODE
-# bottleneck. The adversarial losses (D real, D fake, Generator) should oscillate and
-# roughly balance -- if the discriminator dominates (D losses near 0), the generator
-# receives no useful gradient. The notebook prints the reconstruction MSE against
-# `GOOD_RECONSTRUCTION_MSE` below; when it clears that bar, the GAN component is
-# refining a latent space the autoencoder has already learned to invert.
+# **解读**：重构损失应稳步下降，这表示自编码器学会了通过 ODE 瓶颈压缩并重构不规则序列。对抗损失（真实样本判别器、合成样本
+# 判别器、生成器）应上下波动并大致平衡；如果判别器占优（判别器损失接近 0），生成器就得不到有效梯度。下方会将重构 MSE 与
+# `GOOD_RECONSTRUCTION_MSE` 比较；若低于该阈值，说明 GAN 组件正在细化自编码器已经学会逆映射的潜在空间。
 
 # %% [markdown]
-# ## Generate Synthetic Irregular Sequences
+# <a id="generate-synthetic-irregular-sequences"></a>
 #
-# Training draws random numbers and loading a checkpoint draws none, so the two paths
-# reach this point with different torch RNG states. The latent noise the generator is
-# fed, and the initializations inside the evaluation protocol, would then differ between
-# the run that fitted the weights and a later run that loaded the same weights back:
-# same model, same data, same seed, different reported scores. That was measured, not
-# assumed: before this reseed the training path and the loading path returned different
-# TSTR ratios from one set of weights. Reseeding here is what makes them agree.
+# ## 生成不规则合成序列
+#
+# 训练会抽取随机数，而加载检查点不会，因此两条路径到达此处时的 torch RNG 状态不同。这样，输入生成器的潜在噪声以及评估流程内的
+# 初始化都会不同：即使模型、数据和随机种子相同，报告的分数也可能不同。这一点经过实际测量，并非假设：重新设定随机种子之前，
+# 训练路径与加载路径使用同一组权重，却得到了不同的 TSTR 比率。此处重新设种可使它们一致。
 
 # %%
 set_global_seeds(SEED)
@@ -1156,7 +1161,7 @@ set_global_seeds(SEED)
 def generate_synthetic(
     model: GTGAN, n_samples: int, times: torch.Tensor, device: torch.device
 ) -> np.ndarray:
-    """Generate synthetic sequences at given time points."""
+    """在指定时间点生成合成序列。"""
     model.eval()
     with torch.no_grad():
         synthetic = model.generate(n_samples, times, device)
@@ -1165,13 +1170,13 @@ def generate_synthetic(
 
 
 # %% [markdown]
-# ### Choosing the sequences to evaluate against
+# <a id="choosing-the-sequences-to-evaluate-against"></a>
 #
-# The sequences are rolling windows at stride one, so the first N of them start on N
-# consecutive bars: one stretch of the tape repeated, not N samples of it, and a quiet
-# or a violent week would stand in for the whole period. Everything below compares
-# against `real_eval`, drawn at random, and the synthetic sequences are generated on
-# that same draw's time grids so the two stay paired.
+# ### 选择评估时对照的序列
+#
+# 序列由步长为 1 的滚动窗口构成，因此前 N 个窗口从连续的 N 根 Bar 开始：这是同一段行情的重复窗口，而非 N 个独立样本；
+# 一个平静周或剧烈波动周都可能因此代表整个时期。下方所有比较都以随机抽取的 `real_eval` 为基准，合成序列也在这些样本对应的
+# 时间网格上生成，以保持配对关系。
 
 # %%
 N_SYNTHETIC = min(200, len(sequences_norm))
@@ -1186,12 +1191,15 @@ print(f"Shape: {synthetic_sequences.shape}")
 
 
 # %% [markdown]
-# ## Evaluation
+# <a id="evaluation"></a>
 #
-# ### Fidelity: Visual Comparison with PCA and t-SNE
+# ## 评估
 #
-# We project both real and synthetic sequences into 2D to assess whether the
-# generator covers the same regions of the data manifold.
+# <a id="fidelity-visual-comparison-with-pca-and-t-sne"></a>
+#
+# ### 保真度：使用 PCA 与 t-SNE 做可视化比较
+#
+# 将真实序列与合成序列投影到二维空间，判断生成器是否覆盖数据流形中的相同区域。
 
 # %%
 fig = plot_fidelity_comparison(
@@ -1199,7 +1207,7 @@ fig = plot_fidelity_comparison(
     synthetic_sequences,
     title="GT-GAN: Real vs Synthetic Distribution",
     n_samples=min(200, N_SYNTHETIC),
-    flatten_method="flatten",  # Flatten for irregular sequence comparison
+    flatten_method="flatten",  # 展平后比较不规则序列
 )
 show_with_alt(
     fig,
@@ -1214,19 +1222,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: the two point clouds do not cover the same region. The synthetic
-# sequences project onto a narrow band in both panels while the real ones fall elsewhere,
-# which is what a generator producing a family of similar sequences looks like under a
-# projection. Neither panel is a measurement: a projection into two dimensions can
-# separate sets a model cannot, and can hide a difference a model finds easily. The
-# discriminative score reported later in the notebook is the measured version of the
-# same question, and the interpolation section immediately below asks a different one -
-# whether the decoder returns sensible values at times it was not given.
+# **解读**：两组点云覆盖的区域不同。在两个面板中，合成序列都投影成一条较窄的带状区域，而真实序列落在其他位置；
+# 这正是生成器产生的一组相似序列在投影中的表现。两个面板都不是定量测量：二维投影可能把模型无法区分的集合分开，
+# 也可能隐藏模型很容易发现的差异。Notebook 后续报告的区分度得分才是对同一问题的量化结果；紧接其后的插值部分回答的是另一个问题——
+# 解码器能否在未提供的时间点返回合理数值。
 
 # %% [markdown]
-# ### Interpolation at Arbitrary Timestamps
+# <a id="interpolation-at-arbitrary-timestamps"></a>
 #
-# GT-GAN's key capability: query the model at any timestamp, not just observed ones.
+# ### 在任意时间戳上插值
+#
+# GT-GAN 的关键能力是可以在任意时间戳上查询模型，而不限于已观测时间点。
 
 
 # %%
@@ -1237,12 +1243,11 @@ def evaluate_interpolation(
     device: torch.device,
     rng: np.random.Generator,
 ) -> dict:
-    """
-    Evaluate model's ability to interpolate at arbitrary timestamps.
+    """评估模型在任意时间戳上的插值能力。
 
-    We encode a sequence, then decode at:
-    1. Original timestamps (reconstruction)
-    2. Midpoint timestamps (interpolation)
+    先编码一条序列，再在以下时间点解码：
+    1. 原始时间戳，用于重构；
+    2. 相邻观测点的中点时间戳，用于插值。
     """
     model.eval()
 
@@ -1256,7 +1261,7 @@ def evaluate_interpolation(
         z = model.reparameterize(mu, logvar)
         recon = model.decode(z, test_time)
 
-        # Interpolate at midpoints
+        # 在相邻观测点的中点时间戳上插值
         midpoint_times = (test_time[:, :-1] + test_time[:, 1:]) / 2
         interp = model.decode(z, midpoint_times)
 
@@ -1264,10 +1269,10 @@ def evaluate_interpolation(
     interp = interp.cpu().numpy()
     test_seq_np = test_seq.cpu().numpy()
 
-    # Reconstruction error
+    # 重构误差
     recon_mse = np.mean((recon - test_seq_np) ** 2)
 
-    # Interpolation should be "between" adjacent values (smoothness check)
+    # 插值结果应位于相邻观测值之间，用于检查平滑程度
     interp_smoothness = np.mean(np.abs(np.diff(interp, axis=1)))
     real_smoothness = np.mean(np.abs(np.diff(test_seq_np, axis=1)))
 
@@ -1295,30 +1300,29 @@ print(f"Real data smoothness: {interp_results['real_smoothness']:.6f}")
 print(f"Smoothness ratio (interp/real): {interp_results['smoothness_ratio']:.2f}")
 
 # %% [markdown]
-# **Interpretation**: a smoothness ratio near one means the ODE-based interpolation
-# varies from step to step about as much as the real data does, so the model has learned
-# continuous dynamics rather than averaging adjacent points. A ratio well below one is
-# over-smoothing, the ODE being too rigid to follow the data; a ratio above one is noisy
-# interpolation. The reconstruction MSE measures how faithfully the encode-decode
-# round-trip recovers the input, and is printed above beside the bar it is judged against.
+# **解读**：平滑度比率接近 1，表示基于 ODE 的插值在相邻步骤之间的变化幅度与真实数据大致相当，说明模型学到了连续动态，
+# 而不是简单平均相邻点。比率远低于 1 表示过度平滑，说明 ODE 过于僵硬，无法跟随数据；比率高于 1 则表示插值噪声较大。
+# 重构 MSE 衡量编码再解码后对输入的还原程度；上方同时打印该值及其对照阈值。
 
 # %% [markdown]
-# ## Statistical Comparison
+# <a id="statistical-comparison"></a>
+#
+# ## 统计比较
 
 
 # %%
 def evaluate_statistics(real: np.ndarray, synthetic: np.ndarray) -> dict:
-    """Compare statistical properties."""
+    """比较统计性质。"""
     real_flat = real.reshape(-1, real.shape[-1])
     syn_flat = synthetic.reshape(-1, synthetic.shape[-1])
 
-    # KS test per feature
+    # 对每个特征执行 KS 检验
     ks_stats = []
     for i in range(real.shape[-1]):
         ks, _ = stats.ks_2samp(real_flat[:, i], syn_flat[:, i])
         ks_stats.append(ks)
 
-    # Correlation structure (if multiple features)
+    # 存在多个特征时比较相关结构
     if real.shape[-1] > 1:
         real_corr = np.corrcoef(real_flat.T)
         syn_corr = np.corrcoef(syn_flat.T)
@@ -1341,16 +1345,14 @@ print(f"Max KS statistic: {stats_results['max_ks']:.4f}")
 print(f"Correlation error: {stats_results['correlation_error']:.4f}")
 
 # %% [markdown]
-# **Interpretation**: the KS statistic measures distributional divergence, from zero for
-# identical distributions to one for completely separated ones. A middling value is
-# typical of small-sample generative models and indicates a partial distributional match.
-# A high value is expected when training on a few hundred bars and does not on its own
-# mean the model has failed - it reflects how little distributional structure a short
-# irregular series carries. The correlation error measures how well the cross-feature
-# covariance is preserved.
+# **解读**：KS 统计量衡量分布差异，取值从 0（分布相同）到 1（分布完全分离）。中等数值常见于小样本生成模型，
+# 表示分布只得到部分匹配。只用几百根 Bar 训练时，较高的 KS 值并不单独说明模型失败；它也反映了较短的不规则序列所含的
+# 分布结构有限。相关性误差则衡量跨特征协方差保留得如何。
 
 # %% [markdown]
-# ## Visualization: Real vs Synthetic with Irregular Timestamps
+# <a id="visualization-real-vs-synthetic-with-irregular-timestamps"></a>
+#
+# ## 可视化：使用不规则时间戳比较真实序列与合成序列
 
 
 # %%
@@ -1360,7 +1362,7 @@ def plot_irregular_sequences(
     synthetic_seq: np.ndarray,
     feature_idx: int = 0,
 ) -> go.Figure:
-    """Visualize sequences with their actual irregular timestamps."""
+    """按实际不规则时间戳绘制序列。"""
     fig = make_subplots(
         rows=2,
         cols=1,
@@ -1383,7 +1385,7 @@ def plot_irregular_sequences(
 
     fig.add_trace(
         go.Scatter(
-            x=real_times,  # Same timestamps for comparison
+            x=real_times,  # 使用相同时间戳以便比较
             y=synthetic_seq[:, feature_idx],
             mode="lines+markers",
             name="Synthetic",
@@ -1394,7 +1396,7 @@ def plot_irregular_sequences(
         col=1,
     )
 
-    # Share y-axis between paired panels so visual spread is comparable.
+    # 两个面板共用纵轴，使离散程度可直接比较
     real_vals = real_seq[:, feature_idx]
     synth_vals = synthetic_seq[:, feature_idx]
     y_lo = float(min(real_vals.min(), synth_vals.min()))
@@ -1412,15 +1414,15 @@ def plot_irregular_sequences(
         yaxis=dict(range=shared_range),
         yaxis2=dict(range=shared_range),
     )
-    # The x zeroline is the template's navy, the same color as the real series, and it
-    # renders inside the plotting area as a vertical rule that reads as data.
+    # x 轴零线使用模板中的藏蓝色，与真实序列同色；若在绘图区内显示为竖线，
+    # 容易被误读为数据。
     fig.update_xaxes(zeroline=False)
 
     return fig
 
 
-# `synthetic_sequences[i]` was generated on the time grid of `eval_idx[i]`, so the
-# real window and the timestamps have to be taken through the same index.
+    # `synthetic_sequences[i]` 是在 `eval_idx[i]` 对应的时间网格上生成的，因此必须用同一个索引
+    # 同时选取真实窗口及其时间戳。
 sample_idx = 0
 fig = plot_irregular_sequences(
     real_eval[sample_idx],
@@ -1439,34 +1441,31 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: both panels carry the same observation times, because the time
-# grid is an argument to `generate_synthetic` rather than something the model produces.
-# So nothing in this figure can say whether GT-GAN reproduces the arrival process of
-# information-driven bars: it is handed that process, not asked for it. What the two
-# panels compare is the values the decoder returns when it is given a real window's
-# timestamps, against the values that window actually took, on a shared vertical scale.
+# **解读**：两个面板使用相同的观测时间，因为时间网格是传给 `generate_synthetic` 的参数，而不是模型生成的结果。因此，
+# 这张图不能说明 GT-GAN 是否复现了信息驱动 Bar 的到达过程：模型收到的是该过程，而不是被要求生成该过程。两个面板比较的是：
+# 解码器在收到真实窗口的时间戳后返回的数值，与该窗口的实际取值；两个面板使用相同的纵轴尺度。
 #
-# On this window the two differ in both. The real series stays inside a narrow band and
-# reverses direction repeatedly between observations; the synthetic one rises across most
-# of the shared vertical scale without a single reversal. A decoder
-# whose output is the state of an ODE evolving between query points is smooth wherever
-# the fitted dynamics are smooth, so one window raises that question rather than
-# settling it. The interpolation section earlier in the notebook is the measured
-# version: it decodes at the observed times and again at the midpoints between them,
-# and reports the smoothness of each beside the real series.
+# 在这个窗口中，两者在路径取值上有所不同：真实序列保持在较窄范围内，并在观测点之间多次反转方向；合成序列则沿共享纵轴上升，
+# 几乎贯穿整个尺度，期间没有反转。解码器输出的是 ODE 在查询点之间演化得到的状态；只要拟合的动态是平滑的，输出就会平滑。
+# 因此，一个窗口只能提出这个问题，不能给出定论。Notebook 前面的插值部分提供了定量测量：它既在观测时刻解码，也在相邻观测点
+# 的中点解码，并将两类结果的平滑度与真实序列并列报告。
 
 # %% [markdown]
-# ## Evaluation: GT-GAN Protocol
+# <a id="evaluation-gt-gan-protocol"></a>
 #
-# **Reference**: Jeon et al. (2022) "GT-GAN: General Purpose Time Series Synthesis" [NeurIPS 2022]
+# ## 评估：GT-GAN 评估流程
 #
-# GT-GAN's evaluation follows the TimeGAN protocol with additional focus on:
-# 1. **Discriminative Score**: Can a classifier distinguish real from synthetic?
-# 2. **Predictive Score (TSTR)**: Train on synthetic, predict on real holdout
-# 3. **Interpolation Quality**: Unique to GT-GAN - measure reconstruction at irregular timestamps
+# **参考资料**：Jeon et al. (2022), "GT-GAN: General Purpose Time Series Synthesis"
+# [NeurIPS 2022]。
 #
-# The key GT-GAN advantage is handling naturally irregular data. We evaluate whether
-# the model preserves both statistical properties AND irregular timing patterns.
+# GT-GAN 评估沿用 TimeGAN 的流程，并额外关注：
+# 1. **区分度得分**：分类器能否区分真实数据与合成数据；
+# 2. **预测得分（TSTR）**：在合成数据上训练，在真实留出集上预测；
+# 3. **插值质量**：GT-GAN 特有指标，衡量不规则时间戳上的
+#    重构效果。
+#
+# GT-GAN 的主要优势是处理天然不规则的数据。这里同时评估模型能否保留统计性质与不规则
+# 时间模式。
 
 
 # %%
@@ -1481,34 +1480,33 @@ def gtgan_paper_evaluation(
     device: torch.device,
     rng: np.random.Generator,
 ) -> dict:
-    """
-    Evaluation for GT-GAN following Jeon et al. (2022).
+    """按 Jeon et al.（2022）评估 GT-GAN。
 
-    Evaluates:
-    1. Discriminative: Real/fake classification accuracy
-    2. Predictive (TSTR): Train on synthetic, predict on real holdout
-    3. Interpolation: Reconstruction at irregular timestamps (GT-GAN specific)
+    评估内容：
+    1. 区分度：真实与合成样本的分类准确率；
+    2. 预测能力（TSTR）：在合成数据上训练，在真实留出集上预测；
+    3. 插值能力：不规则时间戳上的重构效果，为 GT-GAN 特有指标。
 
-    Returns:
-        Dictionary with all evaluation metrics
+    返回：
+        包含全部评估指标的字典。
     """
     results = {}
     model.eval()
 
-    # Create holdout sequences for evaluation
+    # 构造用于评估的留出序列
     holdout_data = holdout_df.select(config["features"]).to_numpy().astype(np.float32)
     holdout_seq, holdout_seq_times = create_irregular_sequences(
         holdout_df, config["features"], config["seq_length"], holdout_times
     )
 
-    # Normalize holdout using training normalization params
+    # 使用训练集的归一化参数处理留出集
     holdout_seq_norm = (holdout_seq - norm_params["min"]) / (
         norm_params["max"] - norm_params["min"] + 1e-8
     )
 
-    # Generate synthetic sequences
-    # Drawn at random for the same reason as above: consecutive rolling windows are
-    # one stretch of the tape, and both arms of every score below read these slices.
+    # 生成合成序列
+    # 为与上方相同的原因进行随机抽样：连续滚动窗口来自同一段行情，
+    # 下方每项评分的真实组与合成组都会使用这些切片。
     n_eval = min(len(holdout_seq_norm), len(train_sequences), 100)
     train_idx = rng.choice(len(train_sequences), size=n_eval, replace=False)
     holdout_idx = rng.choice(len(holdout_seq_norm), size=n_eval, replace=False)
@@ -1517,17 +1515,17 @@ def gtgan_paper_evaluation(
     with torch.no_grad():
         synthetic_eval = model.generate(n_eval, sample_times_tensor, device).cpu().numpy()
 
-    # Flatten for sklearn
+    # 展平数据，供 sklearn 使用
     real_flat = train_sequences[train_idx].reshape(n_eval, -1)
     syn_flat = synthetic_eval.reshape(n_eval, -1)
     holdout_flat = holdout_seq_norm[holdout_idx].reshape(n_eval, -1)
 
-    # --- 1. Discriminative Score ---
-    # Train classifier to distinguish real vs synthetic
+    # --- 1. 区分度得分 ---
+    # 训练分类器区分真实数据与合成数据
     X_disc = np.vstack([real_flat, syn_flat])
     y_disc = np.array([1] * len(real_flat) + [0] * len(syn_flat))
 
-    # Shuffle and split
+    # 随机打乱后切分
     idx = np.random.permutation(len(X_disc))
     X_disc, y_disc = X_disc[idx], y_disc[idx]
     split = int(0.8 * len(X_disc))
@@ -1548,24 +1546,24 @@ def gtgan_paper_evaluation(
     print(f"    Accuracy: {disc_acc:.3f} (target: ~0.5)")
     print(f"    AUC: {disc_auc:.3f} (target: ~0.5)")
 
-    # --- 2. Predictive Score (TSTR) ---
-    # Task: Predict next-step value (following TimeGAN protocol)
+    # --- 2. 预测得分（TSTR）---
+    # 按 TimeGAN 的流程预测下一时点的值
     def create_prediction_data(sequences):
         X = sequences[:, :-1, :].reshape(len(sequences), -1)
-        y = sequences[:, -1, 0]  # Predict first feature at last timestep
+        y = sequences[:, -1, 0]  # 预测最后一个时间步的第一个特征
         return X, y
 
     X_real_train, y_real_train = create_prediction_data(train_sequences[train_idx])
     X_syn, y_syn = create_prediction_data(synthetic_eval)
     X_holdout, y_holdout = create_prediction_data(holdout_seq_norm[holdout_idx])
 
-    # TRTR: Train Real, Test Real (baseline)
+    # TRTR：使用真实数据训练并测试，作为基准
     reg_trtr = RandomForestRegressor(n_estimators=50, max_depth=5, random_state=42)
     reg_trtr.fit(X_real_train, y_real_train)
     pred_trtr = reg_trtr.predict(X_holdout)
     mae_trtr = np.mean(np.abs(pred_trtr - y_holdout))
 
-    # TSTR: Train Synthetic, Test Real
+    # TSTR：使用合成数据训练，使用真实数据测试
     reg_tstr = RandomForestRegressor(n_estimators=50, max_depth=5, random_state=42)
     reg_tstr.fit(X_syn, y_syn)
     pred_tstr = reg_tstr.predict(X_holdout)
@@ -1585,8 +1583,8 @@ def gtgan_paper_evaluation(
     print(f"    MAE (TSTR): {mae_tstr:.4f}")
     print(f"    Ratio: {mae_ratio:.2f}x (target: ~1.0)")
 
-    # --- 3. Interpolation Quality (GT-GAN specific) ---
-    # Encode real, decode at same times - measure reconstruction
+    # --- 3. 插值质量（GT-GAN 特有）---
+    # 编码真实数据，并在相同时间点解码，以衡量重构效果
     test_seq = torch.FloatTensor(train_sequences[train_idx]).to(device)
     test_times = torch.FloatTensor(train_times[train_idx]).to(device)
 
@@ -1597,16 +1595,16 @@ def gtgan_paper_evaluation(
 
     recon_mse = float(torch.mean((recon - test_seq) ** 2).cpu())
 
-    # Interpolation at midpoints (unique to irregular data)
+    # 在相邻观测点的中点时间戳上插值，这是不规则数据特有的评估
     midpoint_times = (test_times[:, :-1] + test_times[:, 1:]) / 2
     with torch.no_grad():
         interp = model.decode(z, midpoint_times)
 
-    # Smoothness: interpolated values should be "between" adjacent real values
+    # 平滑性：插值结果应位于相邻真实值之间
     interp_np = interp.cpu().numpy()
     test_np = test_seq.cpu().numpy()
 
-    # Check if interpolated values are bounded by adjacent real values (soft check)
+    # 宽松检查：判断插值结果是否受相邻真实值约束
     lower = np.minimum(test_np[:, :-1], test_np[:, 1:])
     upper = np.maximum(test_np[:, :-1], test_np[:, 1:])
     bounded_fraction = np.mean((interp_np >= lower - 0.1) & (interp_np <= upper + 0.1))
@@ -1626,13 +1624,14 @@ def gtgan_paper_evaluation(
 
 
 # %% [markdown]
-# ### Run Evaluation
+# <a id="run-evaluation"></a>
 #
-# Execute the full GT-GAN evaluation protocol: discriminative score,
-# predictive score (TSTR), and interpolation quality.
+# ### 执行评估
+#
+# 执行完整的 GT-GAN 评估流程：区分度得分、预测得分（TSTR）和插值质量。
 
 # %%
-# Run evaluation
+# 执行评估
 print("=" * 70)
 print("EVALUATION (GT-GAN Protocol)")
 print("=" * 70)
@@ -1651,7 +1650,7 @@ paper_results = gtgan_paper_evaluation(
     rng=eval_rng,
 )
 
-# Summary
+# 汇总
 print("\n" + "=" * 70)
 print("EVALUATION SUMMARY")
 print("=" * 70)
@@ -1665,33 +1664,22 @@ print(f"""
 """)
 
 # %% [markdown]
-# **Interpretation**: read the four rows together rather than choosing among them. The
-# discriminative accuracy and AUC sit at their maximum, so the classifier separates
-# synthetic from real without error: whatever the sequences preserve is not enough to
-# fool a model that is looking for the difference. The TSTR ratio misses the band the
-# protocol allows, so a predictor fitted on the synthetic sequences carries more error on
-# real ones than a predictor fitted on real data does, by the margin the ratio above
-# gives. Those two rows are not the same finding: a classifier separating two sets
-# perfectly says nothing about how much of the predictive structure the second set
-# carries. The
-# bounded fraction clears its threshold, but it checks something narrower than its name
-# suggests. It encodes a real window, decodes at the midpoint between each pair of
-# observation times, and asks whether that value lands between the two neighbouring real
-# values with a fixed tolerance added on either side. That tolerance is wider than the
-# mean gap between adjacent observations printed in the interpolation section above, so
-# most of the band being cleared is tolerance rather than data. And the latent it decodes
-# comes from encoding a real window, which makes it the one row here that never runs the
-# generator. The passing row and the failing rows are therefore not in tension: they ask
-# different questions, and discarding the failing ones to keep the passing one would be
-# choosing a metric by its answer.
+# **解读**：应结合四行结果阅读，而不是从中挑选一项。区分准确率和 AUC 都达到最大值，说明分类器能够无误地区分合成数据与真实数据：
+# 这些序列保留的信息不足以骗过正在寻找差异的模型。TSTR 比率超出评估流程允许的范围，表示在合成序列上训练的预测器在真实数据上的
+# 误差，比在真实数据上训练的预测器更大，差距如上方比率所示。这两行表达的不是同一结论：分类器能完美区分两组数据，并不能说明后一组
+# 合成数据保留了多少预测结构。
+# 有界比例虽然超过阈值，但它检查的内容比名称暗示的更窄。它先编码一个真实窗口，在每对观测时刻的中点解码，再检查该值是否落在相邻两个
+# 真实值之间，并在两侧各加入固定容差。该容差大于上方插值部分打印的相邻观测平均间隔，因此通过这个区间的大部分空间来自容差，而不是
+# 数据本身。并且，待解码的潜在表示来自真实窗口的编码，所以这一行是这里唯一没有运行生成器的指标。通过的行与未通过的行并不矛盾：
+# 它们回答的是不同问题；若为了保留通过的指标而舍弃未通过的指标，就是按照结果挑选指标。
 #
-# `MAX_STEPS` is set to two thousand, which is a short adversarial run, and the
-# training-progress figure shows the three adversarial losses settling onto a common
-# flat level well before the end. Lengthening that run is the change to make before any
-# of these numbers is quoted as a property of GT-GAN rather than of this pass.
+# `MAX_STEPS` 设为 2000，这是一次较短的对抗训练；训练进度图显示，三项对抗损失在训练结束前很久就已趋于同一水平并保持平坦。
+# 在将这些数值作为 GT-GAN 的性质引用之前，应先延长训练过程。
 
 # %% [markdown]
-# ## Save Outputs
+# <a id="save-outputs"></a>
+#
+# ## 保存输出
 
 
 # %%
@@ -1699,7 +1687,7 @@ output_dir = get_output_dir(5, "gtgan")
 checkpoint_dir = output_dir / "checkpoints" / "gtgan" / f"nvda_{CONFIG['bar_type']}_bars"
 checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
-# Save model checkpoint
+# 保存模型检查点
 checkpoint = {
     "model": model.state_dict(),
     "norm_min": norm_params["min"].tolist(),
@@ -1708,7 +1696,7 @@ checkpoint = {
 torch.save(checkpoint, checkpoint_dir / "checkpoint.pt")
 
 # %%
-# Build training metadata
+# 构造训练元数据
 metadata = {
     "version": "2.0",
     "generator": {
@@ -1737,7 +1725,7 @@ metadata = {
     "hyperparameters": {
         "latent_dim": CONFIG["latent_dim"],
         "hidden_dim": CONFIG["hidden_dim"],
-        "max_steps": CONFIG["max_steps"],  # Step-based per Jeon et al.
+        "max_steps": CONFIG["max_steps"],  # 按 Jeon et al. 的设定使用固定训练步数
         "batch_size": CONFIG["batch_size"],
         "learning_rate": CONFIG["learning_rate"],
         "ode_method": CONFIG["ode_method"],
@@ -1745,13 +1733,13 @@ metadata = {
 }
 
 # %%
-# Add evaluation metrics and save metadata
+# 添加评估指标并保存元数据
 metadata["evaluation"] = {
     "reconstruction_mse": float(interp_results["reconstruction_mse"]),
     "smoothness_ratio": float(interp_results["smoothness_ratio"]),
     "mean_ks": float(stats_results["mean_ks"]),
     "correlation_error": float(stats_results["correlation_error"]),
-    # Metrics (GT-GAN protocol)
+    # GT-GAN 评估流程中的指标
     "discriminative_accuracy": float(paper_results["discriminative"]["accuracy"]),
     "discriminative_auc": float(paper_results["discriminative"]["auc"]),
     "predictive_mae_ratio": float(paper_results["predictive"]["mae_ratio"]),
@@ -1762,7 +1750,7 @@ with open(checkpoint_dir / "metadata.json", "w") as f:
     json.dump(metadata, f, indent=2)
 
 # %%
-# Save synthetic samples (denormalized)
+# 保存还原至原始量纲的合成样本
 samples_denorm = (
     synthetic_sequences * (norm_params["max"] - norm_params["min"]) + norm_params["min"]
 )
@@ -1777,28 +1765,29 @@ print("  - sample_times.npy (irregular timestamps)")
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# **What GT-GAN Offers for Irregular Data**:
+# ## 核心结论
 #
-# 1. **Natural Irregularity**: Uses Chapter 3's information-theoretic bars with genuine
-#    variable timestamps (not artificial masking)
-# 2. **Continuous Dynamics**: Neural ODEs model evolution between observations
-# 3. **Flexible Generation**: Generate at any timestamps, not just training grid
-# 4. **Time-Aware Discrimination**: Discriminator accounts for irregular spacing
+# **GT-GAN 对不规则数据的处理能力**：
 #
-# **Comparison with Other Generators**:
+# 1. **天然不规则性**：使用第 3 章时间戳真正可变的信息论 bar，而不是人工遮蔽观测值；
+# 2. **连续动态**：使用 Neural ODE 建模观测之间的演化；
+# 3. **灵活生成**：可在任意时间戳上生成数据，不限于训练时间网格；
+# 4. **时间感知判别**：判别器将不规则时间间隔纳入判断。
 #
-# | Generator | Time Grid | Best For |
+# **与其他生成器的比较**：
+#
+# | 生成器 | 时间网格 | 适用任务 |
 # |-----------|-----------|----------|
-# | TimeGAN | Fixed | Regular daily/hourly data |
-# | Tail-GAN | Fixed | Tail risk scenarios |
-# | Sig-CWGAN | Fixed | Multi-asset correlations |
-# | Diffusion-TS | Fixed | High-dimensional data |
-# | **GT-GAN** | **Variable** | **Naturally irregular** (tick/volume bars) |
+# | TimeGAN | 固定 | 规则的日频或小时频数据 |
+# | Tail-GAN | 固定 | 尾部风险情景 |
+# | Sig-CWGAN | 固定 | 多资产相关结构 |
+# | Diffusion-TS | 固定 | 高维数据 |
+# | **GT-GAN** | **可变** | **天然不规则数据**，如 tick bar 或 volume bar |
 #
-# **Use Cases**:
+# **适用场景**：
 #
-# - High-frequency data with variable sampling (tick bars, volume bars)
-# - Multi-asset data with different trading hours
-# - Generating scenarios for backtesting irregularly-sampled strategies
+# - 采样频率可变的高频数据，例如 tick bar、volume bar；
+# - 交易时段不同的多资产数据；
+# - 为不规则采样策略的回测生成情景。

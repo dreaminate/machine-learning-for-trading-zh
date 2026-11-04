@@ -14,51 +14,56 @@
 # ---
 
 # %% [markdown]
-# # Microstructure Stylized Facts: Bid-Ask Bounce and Liquidity
+# <a id="microstructure-stylized-facts-bid-ask-bounce-and-liquidity"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # 市场微观结构典型事实：买卖价跳动（Bid–Ask Bounce）与流动性
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Demonstrate two of §3.3's stylized facts using NASDAQ ITCH-derived trade
-# data: (i) bid-ask bounce as negative first-order autocorrelation in
-# tick-level returns, and (ii) the liquidity spectrum that motivates Chapter
-# 19's price-impact model.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
-# - Compute lag-1 autocorrelation of tick-level trade returns and explain why
-#   it is negative for typical equities (bid-ask bounce).
-# - Compare liquidity metrics (volume, dollar value, average trade size,
-#   intraday volatility) across high-, medium-, and low-liquidity tickers.
-# - Recognize when trade-price returns must be replaced with mid-price
-#   returns to avoid microstructure noise.
+# 使用 NASDAQ ITCH 成交数据验证 §3.3 中的两个典型事实：第一，bid–ask bounce 表现为
+# 逐笔收益率的一阶负自相关；第二，不同股票构成明显的流动性谱，为第 19 章的价格冲击
+# 模型提供依据。
 #
-# ## Book reference
+# <a id="learning-objectives"></a>
 #
-# Section §3.3, *From Raw Messages to the Limit Order Book* — stylized-facts
-# subsection on bid-ask bounce.
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
+# - 计算逐笔成交收益率的 lag-1 自相关，并解释典型股票为何呈负值；
+# - 比较高、中、低流动性股票的成交量、成交金额、平均成交规模和日内波动率；
+# - 判断何时应使用中间价收益率替代成交价收益率，以降低微观结构噪声。
 #
-# - The canonical enriched-trade parquet at
-#   `03_market_microstructure/output/nasdaq_itch/trading_activity/trades.parquet` and the matching
-#   `trade_summary.parquet` (used for ticker selection and the liquidity-spectrum
-#   section); both are produced by `05_itch_trading_activity`.
-# - For the order-arrival panel, parsed ITCH `A`/`F`/`X` parquets at the
-#   canonical `data/equities/market/microstructure/nasdaq_itch/messages/`
-#   path (output of `01_itch_parser`).
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+#
+# §3.3“从原始消息到限价订单簿”，其中关于 bid–ask bounce 的典型事实部分。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 标准补全成交 Parquet 位于
+#   `03_market_microstructure/output/nasdaq_itch/trading_activity/trades.parquet`，配套的
+#   `trade_summary.parquet` 用于选择股票和流动性谱分析；两者均由 `05_itch_trading_activity` 生成。
+# - 订单到达面板需要已解析的 ITCH `A`/`F`/`X` 消息 Parquet，位于标准路径
+#   `data/equities/market/microstructure/nasdaq_itch/messages/`（由 `01_itch_parser` 生成）。
 #
 # ---
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 环境准备
 
 # %%
-"""Microstructure Stylized Facts — bid-ask bounce, order flow dynamics, and the liquidity spectrum."""
+"""分析 bid–ask bounce、订单流动态与流动性谱等市场微观结构典型事实。"""
 
 from pathlib import Path
 
@@ -74,11 +79,12 @@ from utils.paths import display_path, get_output_dir, require_chapter_inputs
 from utils.style import COLORS, show_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# `MIN_TRADES` is the floor a ticker must clear to stand for one of the three liquidity
-# tiers compared in the last section. It is declared here and explained where the tiers
-# are drawn.
+# ### 参数说明
+#
+# `MIN_TRADES` 是股票进入最后一节所比较的三个流动性层级所需达到的最低成交笔数。该参数在此声明，并会在绘制流动性
+# 层级时进一步说明。
 
 # %% tags=["parameters"]
 MIN_TRADES = 500
@@ -86,10 +92,10 @@ MIN_TRADES = 500
 # %%
 NASDAQ_ITCH_OUTPUT = get_output_dir(3, "nasdaq_itch")
 
-# Input: Parsed messages live under the canonical loader path (not under output/).
+# 输入：已解析消息位于标准加载路径，而不是 `output/` 下。
 MESSAGE_DIR = load_nasdaq_itch(get_base_path=True)
 
-# Input: Trade summary from notebook 05 (trading_activity_overview)
+# 输入：Notebook 05（trading_activity_overview）生成的成交汇总。
 TRADING_ACTIVITY_DIR = NASDAQ_ITCH_OUTPUT / "trading_activity"
 ENRICHED_DIR = NASDAQ_ITCH_OUTPUT / "enriched"
 
@@ -97,22 +103,23 @@ print(f"Input directory (messages): {display_path(MESSAGE_DIR)}")
 print(f"Input directory (trade summary): {display_path(TRADING_ACTIVITY_DIR)}")
 
 # %% [markdown]
-# ## 2. Load Trade Data
+# <a id="2-load-trade-data"></a>
 #
-# Load outputs from `05_itch_trading_activity`:
-# - `trade_summary.parquet`: Aggregated stats by ticker (for symbol selection)
-# - `trades.parquet`: Canonical tick-level trades (for analysis)
+# ## 2. 加载成交数据
 #
-# Using the canonical trades file ensures we include enriched E/C data
-# (executions attributed to a ticker by `05_itch_trading_activity`).
+# 加载 `05_itch_trading_activity` 的输出：
+# - `trade_summary.parquet`：按股票聚合的统计量，用于选择标的；
+# - `trades.parquet`：用于分析的标准逐笔成交表。
+#
+# 使用标准成交文件可确保包含已补全的 E/C 数据（即由 `05_itch_trading_activity` 归属到股票的成交）。
 
 # %%
-# Load trade summary and canonical trades from notebook 05
+# 加载 Notebook 05 生成的成交汇总和标准成交表。
 TRADE_SUMMARY_PATH = TRADING_ACTIVITY_DIR / "trade_summary.parquet"
 TRADES_PATH = TRADING_ACTIVITY_DIR / "trades.parquet"
 
-# Well-known tickers substituted for the ones this dataset traded would let the
-# notebook finish with most of its panels empty, so stop and say what is missing.
+        # 若用常见股票代码替代数据集中实际交易的股票，Notebook 可能完成运行却让大多数面板为空；因此这里会停止运行并
+        # 明确报告缺少什么。
 require_chapter_inputs(
     {
         MESSAGE_DIR: "01_itch_parser",
@@ -121,9 +128,9 @@ require_chapter_inputs(
     }
 )
 
-# Load trade summary for ticker selection
+# 加载成交汇总以选择股票。
 trade_summary = pl.read_parquet(TRADE_SUMMARY_PATH)
-# Sort explicitly by value to ensure correct selection
+# 显式按成交金额排序，确保选取结果正确。
 trade_summary = trade_summary.sort("total_value", descending=True)
 num_syms = len(trade_summary)
 high_sym = trade_summary["ticker"][0]  # highest value
@@ -131,7 +138,7 @@ mid_sym = trade_summary["ticker"][num_syms // 2]  # middle
 low_sym = trade_summary["ticker"][-1]  # lowest value
 print(f"Loaded trade summary: {num_syms} tickers")
 
-# Load canonical trades (single source of truth for trade extraction)
+# 加载标准成交表（成交数据的唯一来源）。
 all_trades = pl.read_parquet(TRADES_PATH)
 print(f"Loaded canonical trades: {len(all_trades):,} trades")
 if "msg_type" in all_trades.columns:
@@ -147,32 +154,35 @@ print(f"  Low liquidity:    {low_sym}")
 
 
 # %% [markdown]
-# ### Intraday Resampling
-# Resample tick-level trades to fixed-frequency bars for intraday pattern analysis.
+# <a id="intraday-resampling"></a>
+#
+# ### 日内重采样
+# 将逐笔成交重采样为固定频率 bar，用于日内模式分析。
 
 
 # %%
 def intraday_resample(trades_df: pl.DataFrame, ticker: str, freq: str = "5m") -> pl.DataFrame:
     """
-    Filter trades for a single ticker and resample to intraday bars.
+    筛选单只股票的成交，并重采样为日内 bar。
 
-    Args:
-        trades_df: Canonical trades DataFrame from notebook 05 (trades.parquet)
-        ticker: Stock symbol to filter
-        freq: Bar frequency (e.g., "5m", "15m", "30m", "1s")
+    参数：
+        trades_df：Notebook 05 的标准成交 DataFrame（`trades.parquet`）。
+        ticker：目标股票代码。
+        freq：bar 频率，例如 `"5m"`、`"15m"`、`"30m"`、`"1s"`。
 
-    Returns:
-        DataFrame with columns: timestamp, shares, value, price, vwap, trade_count
+    返回：
+        包含 `timestamp`、`shares`、`value`、`price`、`vwap`、`trade_count` 的
+        DataFrame。
     """
     if trades_df is None or len(trades_df) == 0:
         return pl.DataFrame()
 
-    # Filter to ticker
+    # 筛选目标股票。
     df = trades_df.filter(pl.col("ticker") == ticker)
     if len(df) == 0:
         return pl.DataFrame()
 
-    # Ensure we have required columns (compute value if missing)
+    # 检查必要列；缺少成交金额时现场计算。
     required = ["timestamp", "shares", "price"]
     if not all(c in df.columns for c in required):
         return pl.DataFrame()
@@ -182,7 +192,7 @@ def intraday_resample(trades_df: pl.DataFrame, ticker: str, freq: str = "5m") ->
 
     df = df.select(["timestamp", "shares", "price", "value"]).sort("timestamp")
 
-    # Resample to bars using group_by_dynamic
+    # 使用 `group_by_dynamic` 重采样为 bar。
     bars = df.group_by_dynamic("timestamp", every=freq).agg(
         [
             pl.col("shares").sum().alias("shares"),
@@ -192,7 +202,7 @@ def intraday_resample(trades_df: pl.DataFrame, ticker: str, freq: str = "5m") ->
         ]
     )
 
-    # Calculate VWAP
+    # 计算 VWAP。
     bars = bars.with_columns(
         pl.when(pl.col("shares") > 0)
         .then(pl.col("value") / pl.col("shares"))
@@ -205,27 +215,26 @@ def intraday_resample(trades_df: pl.DataFrame, ticker: str, freq: str = "5m") ->
 
 
 # %% [markdown]
-# ## 3. Order Arrivals and Order Sizes
+# <a id="3-order-arrivals-and-order-sizes"></a>
 #
-# We use the **Add** messages (`A`/`F`) to characterize order arrivals over the
-# session and the distribution of submitted order sizes, and we report the volume
-# removed by **partial-cancel** (`X`) messages as a share of submitted volume.
-# That share is small by construction rather than by finding: an `X` reduces an order's
-# size, and most orders leave the book whole, through a `D` delete.
-# `04_itch_order_lifecycle_analysis` measures how often each happens; this notebook
-# reports only the partial-cancel share and does not re-derive that rate.
+# ## 3. 订单到达与订单规模
+#
+# 使用 **Add** 消息（`A`/`F`）描述交易时段内的订单到达情况和提交订单规模分布，并将 **partial-cancel** 消息（`X`）
+# 移除的成交量表示为提交成交量的占比。该占比较小是由消息定义决定的，并非数据发现：`X` 只减少订单数量，而大多数订单
+# 会通过 `D` 删除消息整笔离开订单簿。
+# `04_itch_order_lifecycle_analysis` 会衡量这些事件各自出现的频率；本 Notebook 只报告部分撤单占比，不重新计算该频率。
 
 
 # %%
 def load_add_cancel_for_ticker(base_dir: Path, ticker: str) -> tuple[pl.DataFrame, pl.DataFrame]:
     """
-    Load 'A' (Add), 'F' (Add with Mpid), and 'X' (Cancel) for a single ticker.
+    加载单只股票的 A（Add）、F（Add with MPID）和 X（Cancel）消息。
 
     Raw X messages carry only a numeric stock_locate, so the enriched files that
     05_itch_trading_activity writes are preferred where they exist: they carry the
     ticker already joined on.
 
-    Returns tuple of (adds_df, cancels_df)
+    返回 `(adds_df, cancels_df)` 元组。
     """
     add_msgs = []
     for mt in ["A", "F"]:
@@ -236,7 +245,7 @@ def load_add_cancel_for_ticker(base_dir: Path, ticker: str) -> tuple[pl.DataFram
         try:
             dset = ds.dataset(folder.as_posix(), format="parquet")
 
-            # Try filtering by ticker or stock
+            # 尝试按 `ticker` 或 `stock` 筛选。
             try:
                 subset = dset.to_table(filter=pc.equal(pc.field("ticker"), ticker))
             except Exception:
@@ -252,21 +261,21 @@ def load_add_cancel_for_ticker(base_dir: Path, ticker: str) -> tuple[pl.DataFram
 
     add_df = pl.concat(add_msgs, how="diagonal_relaxed") if add_msgs else pl.DataFrame()
 
-    # Load cancels - prefer enriched X which has stock column
+    # 加载撤单；优先使用含 `stock` 列的补全 X 文件。
     cancel_df = pl.DataFrame()
     enriched_x = ENRICHED_DIR / "X.parquet"
     x_folder = base_dir / "X"
 
     if enriched_x.exists():
-        # The enriched X file carries the ticker; the raw one carries only stock_locate.
+# 补全后的 X 文件包含股票代码；原始文件只包含 stock_locate。
         try:
             df = pl.read_parquet(enriched_x)
             cancel_df = df.filter(pl.col("stock") == ticker)
         except Exception:
             pass
     elif x_folder.is_dir():
-        # Fall back to raw X - but note: raw X lacks ticker column
-        # This will likely return empty since filtering by ticker/stock won't work
+        # 回退到原始 X 文件。原始 X 缺少股票代码列，因此按 `ticker`/`stock` 筛选通常
+        # 会得到空结果。
         try:
             dset = ds.dataset(x_folder.as_posix(), format="parquet")
             try:
@@ -286,16 +295,18 @@ def load_add_cancel_for_ticker(base_dir: Path, ticker: str) -> tuple[pl.DataFram
 
 
 # %% [markdown]
-# ### Analyze Order Flow for a Ticker
-# Compute order submission, cancellation, and size statistics for a given stock.
+# <a id="analyze-order-flow-for-a-ticker"></a>
+#
+# ### 分析单只股票的订单流
+# 计算指定股票的订单提交、撤单和规模统计。
 
 
 # %%
 def analyze_order_flow_for_ticker(base_dir: Path, ticker: str) -> tuple[dict, pl.DataFrame]:
     """
-    Analyze order flow patterns for a given ticker.
+    分析指定股票的订单流模式。
 
-    Returns tuple of (results dict, standardized add orders DataFrame).
+    返回结果字典与标准化 Add Order DataFrame 组成的元组。
     """
     add_df, cancel_df = load_add_cancel_for_ticker(base_dir, ticker)
 
@@ -303,15 +314,13 @@ def analyze_order_flow_for_ticker(base_dir: Path, ticker: str) -> tuple[dict, pl
         print(f"{ticker}: No 'Add Order' messages found.")
         return {}, pl.DataFrame()
 
-    # A raw X message names no ticker, so the partial-cancel share can only be computed
-    # from the enriched file. Without it the filtered frame is empty and the share is
-    # zero for want of data rather than for want of cancels, so the printer says which.
+# 原始 X 消息没有股票代码，因此只能根据补全后的文件计算部分撤单占比。若没有该文件，筛选结果将为空；此时占比为零
+# 是因为缺少数据，而非没有撤单，打印信息会说明具体原因。
     cancel_data_available = (ENRICHED_DIR / "X.parquet").exists()
 
     results = {"ticker": ticker, "cancel_data_available": cancel_data_available}
 
-    # Standardize columns using Polars (vectorized)
-    # Cast to string first to handle bytes/string mix
+    # 使用 Polars 向量化操作统一列；先转为字符串以兼容 bytes/string 混用。
     if "buy_sell_indicator" in add_df.columns:
         add_df = add_df.with_columns(pl.col("buy_sell_indicator").cast(pl.Utf8).alias("_side_str"))
         add_df = add_df.with_columns(
@@ -326,7 +335,7 @@ def analyze_order_flow_for_ticker(base_dir: Path, ticker: str) -> tuple[dict, pl
     if "shares" in add_df.columns:
         add_df = add_df.with_columns(pl.col("shares").cast(pl.Float64))
 
-    # Calculate cancellation rate
+    # 计算撤单数量代理指标。
     if len(cancel_df) > 0 and "cancelled_shares" in cancel_df.columns:
         total_canceled = cancel_df.select(pl.col("cancelled_shares").sum()).item()
     elif len(cancel_df) > 0 and "canceled_shares" in cancel_df.columns:
@@ -335,9 +344,8 @@ def analyze_order_flow_for_ticker(base_dir: Path, ticker: str) -> tuple[dict, pl
         total_canceled = 0
 
     total_shares = add_df.select(pl.col("shares").sum()).item() if "shares" in add_df.columns else 0
-    # Partial-cancel (X) shares as a fraction of submitted shares. This is NOT the
-    # total cancellation rate: full order removal uses D/Delete messages, handled
-    # in 04_itch_order_lifecycle_analysis. Reported here only to size the X flow.
+# 部分撤单（X）股数占提交股数的比例。这**不是**总撤单率：整笔订单删除使用 D/Delete 消息，由
+# `04_itch_order_lifecycle_analysis` 统计。此处只报告 X 消息的规模。
     cancel_rate_proxy = total_canceled / total_shares if total_shares > 0 else 0
 
     results["total_orders"] = len(add_df)
@@ -349,17 +357,19 @@ def analyze_order_flow_for_ticker(base_dir: Path, ticker: str) -> tuple[dict, pl
 
 
 # %% [markdown]
-# ### Print Order Flow Summary
-# Display order flow statistics including counts, cancel rates, and size distribution.
+# <a id="print-order-flow-summary"></a>
+#
+# ### 输出订单流汇总
+# 显示订单数、撤单率与订单规模分布。
 
 
 # %%
 def print_order_flow_summary(results: dict, add_df: pl.DataFrame) -> None:
-    """Print order flow summary statistics."""
+    """输出订单流汇总统计量。"""
     if not results:
         return
 
-    # Order size distribution
+    # 订单规模分布
     if "shares" in add_df.columns:
         size_stats = add_df.select(
             [
@@ -397,17 +407,19 @@ def print_order_flow_summary(results: dict, add_df: pl.DataFrame) -> None:
 
 
 # %% [markdown]
-# ### Plot Order Flow
-# Visualize hourly order arrivals and print top order sizes for a ticker.
+# <a id="plot-order-flow"></a>
+#
+# ### 绘制订单流
+# 显示每小时订单到达量，并输出指定股票最常见的订单规模。
 
 
 # %%
 def plot_order_flow(add_df: pl.DataFrame, ticker: str) -> None:
-    """Plot hourly order arrivals and print top order sizes."""
+    """绘制每小时订单到达量，并输出最常见的订单规模。"""
     if len(add_df) == 0:
         return
 
-    # Plot order arrivals by time
+    # 按时间绘制订单到达量。
     if "timestamp" in add_df.columns:
         add_with_ts = add_df.filter(pl.col("timestamp").is_not_null())
         if len(add_with_ts) > 0:
@@ -418,9 +430,8 @@ def plot_order_flow(add_df: pl.DataFrame, ticker: str) -> None:
             )
 
             arrivals_pd = arrivals.to_pandas()
-            # Use the actual clock hour (HH:MM ET) for the x-axis labels rather than
-            # 0..N positional indices. ITCH timestamps are nanoseconds since session
-            # midnight ET (the exchange's local clock); strftime renders them directly.
+            # 横轴使用真实美国东部时间（HH:MM），而不是 0..N 位置索引。ITCH 时间戳
+            # 表示交易所本地时间午夜以来的纳秒数，可直接通过 `strftime` 渲染。
             hour_labels = [ts.strftime("%H:%M") for ts in arrivals_pd["timestamp"]]
             fig, ax = plt.subplots(figsize=(10, 4))
             ax.bar(range(len(arrivals_pd)), arrivals_pd["count"], color=COLORS["blue"])
@@ -434,7 +445,7 @@ def plot_order_flow(add_df: pl.DataFrame, ticker: str) -> None:
                 f"A bar chart for {ticker} with one bar per hour of the trading session, labelled with clock times along the horizontal axis and counting the add messages submitted in that hour on the vertical axis.",
             )
 
-    # Top order sizes
+    # 最常见的订单规模。
     if "shares" in add_df.columns:
         size_counts = (
             add_df.group_by("shares")
@@ -458,48 +469,48 @@ print_order_flow_summary(flow_results, flow_add_df)
 plot_order_flow(flow_add_df, mid_sym)
 
 # %% [markdown]
-# ## 4. The Bid-Ask Bounce
+# <a id="4-the-bid-ask-bounce"></a>
 #
-# A fundamental microstructure phenomenon: trade prices bounce between bid and ask,
-# creating **negative autocorrelation** in tick-level returns. This is why:
-# - Mid-price returns are preferred over trade-price returns
-# - Tick-level "momentum" signals fail
-# - The Roll (1984) spread estimator works
+# ## 4. 买卖价反弹
 #
-# **Implication for Chapter 8**: Always compute returns from mid-prices, not trade prices.
+# 成交价在买价与卖价之间来回跳动，使逐笔收益率呈现**负自相关**。因此：
+# - 中间价收益率通常优于成交价收益率；
+# - 逐笔层面的简单“动量”信号容易失效；
+# - Roll（1984）价差估计量能够成立。
+#
+# **对第 8 章的含义**：微观结构特征应优先使用中间价而不是成交价计算收益率。
 
 
 # %%
 def compute_tick_autocorrelation(trades_df: pl.DataFrame, ticker: str, max_lags: int = 20) -> dict:
     """
-    Compute autocorrelation of tick-level returns to demonstrate bid-ask bounce.
+    计算逐笔层面收益率的自相关，用于检验 bid–ask bounce。
 
-    Note: We use 1-second bars as a proxy for tick data. True tick-by-tick analysis
-    would use individual trade prices, but the bounce effect is still visible at
-    1-second resolution for liquid stocks.
+    本节以 1 秒 bar 近似逐笔数据。严格的逐笔分析应使用每笔成交价，但对高流动性股票，
+    1 秒频率仍可观察到 bounce 效应。
 
-    Args:
-        trades_df: Canonical trades DataFrame from notebook 05
-        ticker: Stock symbol to analyze
-        max_lags: Maximum number of lags to compute
+    参数：
+        trades_df：Notebook 05 的标准成交 DataFrame。
+        ticker：目标股票代码。
+        max_lags：计算的最大滞后阶数。
 
-    Returns:
-        Dict with autocorrelation results
+    返回：
+        包含自相关结果的字典。
     """
-    # Use 1-second bars as proxy for ticks (true tick data would be even noisier)
+    # 使用 1 秒 bar 近似逐笔数据；真实逐笔数据的噪声更高。
     bars = intraday_resample(trades_df, ticker, freq="1s")
     if len(bars) < 100:
         return {}
 
-    # Compute returns in basis points (1bp = 0.01% = 0.0001)
-    # pct_change() returns decimal (e.g., 0.01 = 1%), so multiply by 10000 for bps
+    # 以基点计算收益率。1 bp = 0.01% = 0.0001；`pct_change()` 返回小数，因此乘以
+    # 10000 换算为基点。
     bars = bars.with_columns(
         (pl.col("price").pct_change() * 10000).alias("return_bps"),
     ).drop_nulls()
 
     returns = bars["return_bps"].to_numpy()
 
-    # Compute autocorrelations
+    # 计算各滞后阶数的自相关。
     n = len(returns)
     mean_r = np.mean(returns)
     var_r = np.var(returns)
@@ -520,7 +531,7 @@ def compute_tick_autocorrelation(trades_df: pl.DataFrame, ticker: str, max_lags:
 
 
 # %%
-# Compute autocorrelation for high-liquidity ticker
+# 计算高流动性股票的自相关。
 bounce_result = compute_tick_autocorrelation(all_trades, high_sym, max_lags=10)
 
 if bounce_result and bounce_result["autocorrs"]:
@@ -540,7 +551,7 @@ if bounce_result and bounce_result["autocorrs"]:
     ax.set_title(f"{high_sym}: autocorrelation of trade-price returns by lag")
     ax.set_xticks(lags)
 
-    # Add annotation
+    # 添加标注。
     ax.annotate(
         f"Lag-1: {autocorrs[0]:.3f}",
         xy=(1, autocorrs[0]),
@@ -564,26 +575,27 @@ if bounce_result and bounce_result["autocorrs"]:
 
 
 # %% [markdown]
-# ## 5. The Liquidity Spectrum: From Blue Chips to Small Caps
+# <a id="5-the-liquidity-spectrum-from-blue-chips-to-small-caps"></a>
 #
-# One of the most important microstructure insights: **liquidity varies enormously**
-# across stocks. A 1000-share order has near-zero impact on AAPL but can move
-# an illiquid stock by 50+ basis points.
+# ## 5. 流动性谱：从蓝筹股到小盘股
 #
-# This comparison foreshadows the price impact discussion in Chapter 19.
+# 最重要的微观结构结论之一是：不同股票的**流动性差异极大**。一笔 1000 股订单对 AAPL
+# 的冲击接近于零，却可能使低流动性股票移动 50 个以上基点。
+#
+# 该比较为第 19 章的价格冲击分析作准备。
 
 
 # %%
 def compare_liquidity_metrics(trades_df: pl.DataFrame, tickers: list[str]) -> pl.DataFrame:
     """
-    Compare key liquidity metrics across tickers.
+    比较不同股票的主要流动性指标。
 
-    Args:
-        trades_df: Canonical trades DataFrame from notebook 05
-        tickers: List of stock symbols to compare
+    参数：
+        trades_df：Notebook 05 的标准成交 DataFrame。
+        tickers：待比较的股票代码列表。
 
-    Returns:
-        DataFrame with liquidity metrics per ticker
+    返回：
+        每只股票一行的流动性指标 DataFrame。
     """
     results = []
 
@@ -592,16 +604,15 @@ def compare_liquidity_metrics(trades_df: pl.DataFrame, tickers: list[str]) -> pl
         if len(bars) < 10:
             continue
 
-        # Compute metrics
+        # 计算指标。
         total_volume = bars["shares"].sum()
         total_value = bars["value"].sum()
         avg_trade_size = (
             total_volume / bars["trade_count"].sum() if bars["trade_count"].sum() > 0 else 0
         )
 
-        # Compute volatility (1-minute return std), winsorized at the 1st/99th
-        # percentile so a single mis-printed tick in a thinly traded name does not
-        # dominate the estimate — raw ITCH prints occasionally carry bad prices.
+        # 以 1 分钟收益率标准差衡量波动率，并在第 1/99 百分位进行 winsorize，避免低
+        # 流动性股票中的单笔错误价格主导估计；原始 ITCH 成交偶尔含异常价格。
         returns_bps = (
             bars.with_columns((pl.col("price").pct_change() * 10000).alias("return_bps"))[
                 "return_bps"
@@ -615,8 +626,8 @@ def compare_liquidity_metrics(trades_df: pl.DataFrame, tickers: list[str]) -> pl
         else:
             volatility = float("nan")
 
-        # Price range as the 5th-95th percentile spread relative to the median bar
-        # price. The raw max-min range is corrupted by the same single bad prints.
+        # 价格区间定义为第 5–95 百分位之差相对于 bar 价格中位数的比例。直接使用最大值
+        # 减最小值，同样容易受单笔异常价格污染。
         prices = bars["price"].to_numpy()
         price_range = (
             (np.percentile(prices, 95) - np.percentile(prices, 5)) / np.median(prices) * 100
@@ -638,25 +649,19 @@ def compare_liquidity_metrics(trades_df: pl.DataFrame, tickers: list[str]) -> pl
 
 
 # %% [markdown]
-# The comparison is drawn from names active enough to form one-minute bars. The session's
-# long tail runs to thousands of tickers with a handful of prints each, and a ticker that
-# printed twice has no intraday shape to compare: its volatility estimate would be a
-# statement about two moments rather than about the stock.
+# 比较对象来自活跃度足以形成一分钟 bar 的股票。交易时段的长尾包含数千只股票，每只只有少数几笔成交；若一只股票
+# 只有两笔成交，就没有可供比较的日内形态，其波动率估计只反映两个时点，而不能代表该股票。
 #
-# Above the `MIN_TRADES` floor, five names are taken at even positions in the ranking by
-# traded value: the top, the three quartiles, and the bottom. Five spans the range while
-# staying readable on a bar chart, and taking them by position rather than by name means
-# the comparison follows the data rather than a list someone wrote down. Where fewer than
-# five clear the floor, whatever cleared it is compared instead, and where nothing clears
-# it there is no spectrum to draw: a truncated parse is the case that reaches this, and
-# widening the selection to every ticker in the session would answer a different question
-# from the one the section asks.
+# 在超过 `MIN_TRADES` 下限的股票中，按成交金额排名并从五个等距位置各选一只：最高位、三个四分位位置和最低位。五只
+# 股票既能覆盖整体范围，也能在柱形图中清晰呈现；按排名位置而非固定名称选取，可使比较依据数据，而不是预先写定的名单。
+# 若超过下限的股票少于五只，就比较所有达标股票；若没有股票达标，则不绘制流动性谱。这通常表示解析数据被截断。若此时
+# 扩大选择范围、纳入交易时段内的所有股票，就会回答与本节原问题不同的问题。
 
 # %%
 tradeable = trade_summary.filter(pl.col("trade_count") >= MIN_TRADES)
 n_pool = len(tradeable)
 if n_pool >= 5:
-    # `tradeable` is sorted by traded value, descending; take five even positions in it.
+# `tradeable` 已按成交金额降序排列；从中选取五个等距排名位置。
     tier_idx = [0, n_pool // 4, n_pool // 2, 3 * n_pool // 4, n_pool - 1]
     spectrum_tickers = [tradeable["ticker"][i] for i in tier_idx]
 elif n_pool > 0:
@@ -678,7 +683,7 @@ if dropped:
     print(f"Note: dropped {', '.join(dropped)} (too few one-minute bars to compare).\n")
 
 if len(liquidity_comparison) > 0:
-    # Sort by volume
+# 按成交量排序。
     liquidity_comparison = liquidity_comparison.sort("total_volume", descending=True)
 
     print("=" * 80)
@@ -696,7 +701,7 @@ if len(liquidity_comparison) > 0:
         )
 
 # %%
-# Liquidity spectrum visualization
+# 绘制流动性谱。
 if len(liquidity_comparison) > 0:
     tickers = liquidity_comparison["ticker"].to_list()
     volumes = liquidity_comparison["total_volume"].to_numpy()
@@ -734,7 +739,7 @@ if len(liquidity_comparison) > 0:
     )
 
 # %%
-# Liquidity ratio summary
+# 汇总流动性比率。
 if len(liquidity_comparison) >= 2:
     share_ratio = volumes[0] / volumes[-1] if volumes[-1] > 0 else float("inf")
     values = liquidity_comparison["total_value"].to_numpy()
@@ -750,61 +755,64 @@ if len(liquidity_comparison) >= 2:
     )
 
 # %% [markdown]
-# ## 6. Key Takeaways
+# <a id="6-key-takeaways"></a>
 #
-# ### Market Microstructure Insights
+# ## 6. 要点
 #
-# 1. **Trade-price returns carry a mechanical negative autocorrelation.** Consecutive
-#    trades alternate between hitting the bid and lifting the ask, so the price series
-#    zig-zags across the spread whether or not the underlying value moved. A model fitted
-#    on trade-price returns learns that zig-zag first. Mid-price returns do not have it,
-#    which is why the rest of the book uses them.
-# 2. **Turnover and volatility are separate axes.** The four-panel comparison puts them
-#    side by side for the same tickers precisely so that neither can stand in for the
-#    other; a liquidity tier is not a volatility tier.
-# 3. **Plot volume on a log scale and returns on a linear one.** Shares traded spans
-#    orders of magnitude across a cross-section and a one-minute return does not, so one
-#    scale cannot serve both.
-# 4. **`X` and `D` remove size differently.** An `X` reduces an order; a `D` removes what
-#    is left of it. Reporting cancelled volume from `X` alone counts a small part of what
-#    leaves the book, and `04_itch_order_lifecycle_analysis` is where the whole picture
-#    is measured.
+# <a id="market-microstructure-insights"></a>
 #
-# ### Known limitations
+# ### 市场微观结构结论
 #
-# - One venue, one session, and five tickers spanning the activity ranking. These are
-#   illustrations of regularities established elsewhere, not evidence for them.
-# - The price-range panel is a percentile spread over the median, not a high-minus-low
-#   range: it describes where prices sat rather than how far the extremes reached.
-# - The autocorrelation is computed on one ticker's trade sequence, so it says nothing
-#   about how the effect varies with spread or tick size.
-# - Execution costs are not estimated anywhere in this notebook. The price-range panel is
-#   a range, not an impact estimate; Chapter 19 models impact.
+# 1. **成交价收益率会机械地产生负自相关。** 相邻成交会交替击中买价和卖价，因此即使基础价值没有变化，成交价序列也会
+#    在价差之间来回跳动。基于成交价收益率拟合的模型会先学到这种跳动；中间价收益率则没有这一现象，因此本书其余部分
+#    使用中间价收益率。
+# 2. **换手和波动率是两个不同维度。** 四面板图对同一批股票并列展示这两项指标，正是为了说明它们不能互相替代；流动性
+#    层级不等同于波动率层级。
+# 3. **成交量使用对数尺度，收益率使用线性尺度。** 股票截面上的成交股数跨越多个数量级，而一分钟收益率不会，因此
+#    两者不能共用同一个坐标尺度。
+# 4. **`X` 和 `D` 移除股数的方式不同。** `X` 减少订单数量，`D` 则移除订单的剩余部分。仅用 `X` 统计撤销量会漏掉
+#    离开订单簿的很大一部分股数；完整统计见 `04_itch_order_lifecycle_analysis`。
 #
-# ### Bridge to Later Chapters
+# <a id="known-limitations"></a>
 #
-# | Stylized Fact | Chapter 8 Application | Chapter 19 Application |
-# |---------------|----------------------|------------------------|
-# | **Intraday U-shape** | Time-of-day features | Execution timing |
-# | **Bid-ask bounce** | Mid-price return targets | Transaction cost models |
-# | **Liquidity spectrum** | Liquidity features | Price impact estimation |
+# ### 已知局限
 #
-# ### Next Steps
+# - 只覆盖一个交易场所、一个交易时段，以及按活跃度排序后选出的五只股票。这些结果用于展示其他研究已确认的规律，而
+#   不是证明规律本身。
+# - 价格区间面板展示的是相对于中位数的百分位区间，而非最高价减最低价；它描述价格所在范围，而不是极值相距多远。
+# - 自相关基于单只股票的成交序列计算，因此不能说明该效应如何随价差或最小报价单位变化。
+# - 本 Notebook 不估计执行成本。价格区间面板显示的是价格范围，不是价格冲击估计；第 19 章会建模价格冲击。
 #
-# - **`04_itch_order_lifecycle_analysis`**: how often orders are withdrawn, and how fast
-# - **`02_itch_lob_reconstruction`**: Build the LOB from message events
-# - **`16_itch_information_bars`**: Convert ticks to ML-ready bars
+# <a id="bridge-to-later-chapters"></a>
+#
+# ### 与后续章节的联系
+#
+# | 典型事实 | 第 8 章的应用 | 第 19 章的应用 |
+# |----------|--------------|---------------|
+# | **日内 U 形模式** | 日内时段特征 | 执行时机 |
+# | **买卖价反弹** | 中间价收益率目标 | 交易成本模型 |
+# | **流动性谱** | 流动性特征 | 价格冲击估计 |
+#
+# <a id="next-steps"></a>
+#
+# ### 后续内容
+#
+# - **`04_itch_order_lifecycle_analysis`**：订单撤回频率和撤回速度。
+# - **`02_itch_lob_reconstruction`**：根据消息事件重建 LOB。
+# - **`16_itch_information_bars`**：将 tick 转换为适用于机器学习的 bar。
 #
 # ---
 #
-# **References**:
+# **参考文献**：
 # - Harris, L. (2003). *Trading and Exchanges: Market Microstructure for Practitioners*.
 # - Roll, R. (1984). "A Simple Implicit Measure of the Effective Bid-Ask Spread."
 # - Cont, R., Kukanov, A., & Stoikov, S. (2014). "The Price Impact of Order Book Events."
 #
 # ---
 #
-# ## Reference
+# <a id="reference"></a>
+#
+# ## 参考资料
 #
 # Bouchaud, J.-P., Bonart, J., Donier, J., & Gould, M. (2018).
 # *Trades, Quotes and Prices: Financial Markets Under the Microscope*.

@@ -14,55 +14,63 @@
 # ---
 
 # %% [markdown]
-# # SEC Filing Signals: From 10-Q Text to Alpha Factors
+# <a id="sec-filing-signals-from-10-q-text-to-alpha-factors"></a>
 #
-# **Chapter 10: Text Feature Engineering**
+# # SEC 申报信号：从 10-Q 文本构建 Alpha 因子
 #
-# **Docker image**: `ml4t-gpu`
+# **第 10 章：文本特征工程**
 #
-# **Section Reference**: See Section 10.5 for practitioner workflow and signal validation protocol
+# **Docker 镜像**：`ml4t-gpu`
 #
-# > **GPU recommended**: this notebook runs FinBERT and sentence-transformer
-# > inference over thousands of MD&A passages (no training). On a GPU the
-# > MAX_SYMBOLS=50 default lands in ~5 minutes; CPU is 5–10× slower. For GPU:
+# **对应章节**：实务工作流与信号验证协议见第 10.5 节
+#
+# > **建议使用 GPU**：本 Notebook 会对数千段 MD&A 文本运行 FinBERT 和句子 Transformer 推理，不涉及训练。使用 GPU 时，默认设置
+# > MAX_SYMBOLS=50 约需 5 分钟；CPU 通常慢 5–10 倍。GPU 运行命令如下：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 10_text_feature_engineering/09_filing_text_signals.py
 # > ```
 #
 #
-# ## Purpose
+# <a id="purpose"></a>
 #
-# This notebook demonstrates how to construct alpha factors from SEC 10-Q filings.
-# Unlike headline-based signals (NB07), corporate filings provide dense, structured text
-# that reflects management's assessment of financial condition. We extract two complementary
-# signal types from MD&A sections:
+# ## 研究目的
 #
-# 1. **Sentiment signals** via FinBERT (directional bias in management language)
-# 2. **Semantic change signals** via sentence-transformer embeddings (quarter-over-quarter narrative shifts)
+# 本 notebook 演示如何从 SEC 10-Q 申报文件中构建 Alpha 因子。与基于新闻标题的信号
+# （NB07）不同，公司申报文件提供密集、结构化的文本，其中包含管理层对财务状况的判断。
+# 我们从 MD&A 章节提取两类互补信号：
 #
-# The filing date provides a natural point-in-time anchor: the signal becomes available
-# when the SEC accepts the filing, not when the quarter ends.
+# 1. 通过 FinBERT 提取的**情绪信号**（管理层措辞的方向性倾向）
+# 2. 通过句子 Transformer 嵌入提取的**语义变化信号**（叙述相对于上一季度的变化）
 #
-# ## Learning Objectives
+# 申报日期提供了自然的时点（PIT）锚点：信号在 SEC 接受申报时才可获得，
+# 而不是在财季结束时就已知。
 #
-# After completing this notebook, you will be able to:
-# - Load and explore SEC 10-Q MD&A text at scale
-# - Apply FinBERT sentiment scoring to long-form corporate text
-# - Compute document embeddings using sentence-transformers
-# - Construct a "narrative change" signal from sequential filing embeddings
-# - Join text signals to market data with point-in-time correctness
-# - Evaluate signal quality using IC, ICIR, and quintile analysis
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
-# - Section 10.5 of the chapter (alpha-factor evaluation, point-in-time joins).
-# - SEC 10-Q MD&A panel produced by `data/equities/fundamentals/filings_download.py`.
+# ## 学习目标
 #
-# ## Related Notebooks
-# - `04_bert_finetuning.py` / `06_finbert_cross_dataset.py` — FinBERT model details.
-# - `07_news_return_signals.py` — analogous workflow on headlines instead of filings.
+# 完成本 notebook 后，你将能够：
+# - 批量加载并探索 SEC 10-Q 的 MD&A 文本
+# - 对公司长文本应用 FinBERT 情绪评分
+# - 使用句子 Transformer 计算文档嵌入。
+# - 根据连续申报文件的嵌入构建“叙述变化”信号。
+# - 按照时点原则将文本信号与市场数据连接。
+# - 使用 IC、ICIR 和五分位数组合分析评估信号质量
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置知识与数据
+# - 本章第 10.5 节（Alpha 因子评估、point-in-time 连接）。
+# - 由 `data/equities/fundamentals/filings_download.py` 生成的 SEC 10-Q MD&A 面板数据。
+#
+# <a id="related-notebooks"></a>
+#
+# ## 相关 Notebook
+# - `04_bert_finetuning.py` / `06_finbert_cross_dataset.py`：FinBERT 模型细节。
+# - `07_news_return_signals.py`：将同类工作流应用于新闻标题，而非申报文件。
 
 # %%
-"""SEC Filing Text Signals - FinBERT sentiment and embedding-based alpha factors."""
+"""SEC 申报文本信号：基于 FinBERT 情绪与嵌入的 Alpha 因子。"""
 
 import os
 import warnings
@@ -76,13 +84,12 @@ from utils.paths import get_chapter_dir
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, show_with_alt
 
-# The tokenizer's Rust parallelism warns on every batch once this process has forked, and the
-# inference passes below do not need it.
+# 进程 fork 后，分词器的 Rust 并行模块会在每个批次都发出警告；下方推理过程并不需要并行处理。
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 # %% [markdown]
-# Zero means every symbol. FinBERT scores one filing at a time, so runtime is close to linear
-# in the number of filings and the default trades coverage for a notebook that finishes.
+# 设为 0 表示处理所有标的。FinBERT 每次对一份申报文件评分，因此运行时间大致随申报文件数量线性增长；默认
+# 限制覆盖范围，以确保 Notebook 能够完成运行。
 
 
 # %% tags=["parameters"]
@@ -98,7 +105,7 @@ SENTIMENT_MODEL = "yiyanghkust/finbert-tone"
 OUTPUT_DIR = get_chapter_dir(10) / "output" / "filing_signals"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
+# 可复现性：set_global_seeds 同时设置 Python random、NumPy 与 Torch 的随机种子。
 set_global_seeds(SEED)
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -107,15 +114,16 @@ if device.type == "cuda":
     print(f"GPU: {torch.cuda.get_device_name()}")
 
 # %% [markdown]
-# ## 1. Load SEC 10-Q MD&A Data
+# <a id="1-load-sec-10-q-mda-data"></a>
 #
-# The MD&A (Management's Discussion and Analysis) section is the most valuable narrative
-# section of quarterly filings. Unlike boilerplate Risk Factors that change slowly,
-# MD&A discusses current quarter performance and forward-looking outlook.
+# ## 1. 加载 SEC 10-Q MD&A 数据
 #
-# Data comes from our SEC EDGAR download script
-# (`data/equities/fundamentals/filings_download.py --form 10-Q --universe sp500`),
-# which extracts MD&A sections from S&P 500 10-Q filings (2017-2021).
+# MD&A（管理层讨论与分析）是季度申报文件中信息含量较高的叙述性章节。与变化缓慢、模板化程度较高的风险因素
+# 部分不同，MD&A 讨论当季经营表现以及管理层的前瞻判断。
+#
+# 数据来自本项目的 SEC EDGAR 下载脚本
+# (`data/equities/fundamentals/filings_download.py --form 10-Q --universe sp500`)；该脚本从 2017–2021 年
+# S&P 500 成分公司的 10-Q 文件中提取 MD&A 章节。
 
 # %%
 from data import load_sp500_10q_mda
@@ -126,8 +134,8 @@ print(f"Loaded {len(filings):,} MD&A sections from {filings['symbol'].n_unique()
 print(f"Date range: {filings['filing_date'].min()} to {filings['filing_date'].max()}")
 
 if MAX_SYMBOLS > 0:
-    # Ties broken by symbol: `group_by` returns rows in no fixed order, so sorting on the
-    # count alone picks different symbols at the cutoff on each run.
+    # 持仓数量并列时按标的代码排序：`group_by` 返回的行没有固定顺序，因此仅按数量排序会导致每次运行时截断点
+#    选中的标的不同。
     top_symbols = (
         filings.group_by("symbol")
         .len()
@@ -143,12 +151,12 @@ if MAX_FILINGS > 0 and len(filings) > MAX_FILINGS:
     print(f"Reduced to first {MAX_FILINGS} filings for test run")
 
 # %% [markdown]
-# ### One signal per filing date
+# <a id="one-signal-per-filing-date"></a>
 #
-# A catch-up filer can submit several quarters' 10-Qs on one date. The investable event is
-# the date, so only the most recent period is kept. Left in, the duplicates give the sentiment
-# and narrative tables repeated keys, the later join fans out on both sides, and those firms
-# are counted several times in every information coefficient below.
+# ### 每个申报日期只保留一个信号
+#
+# 迟报公司可能在同一天提交多个季度的 10-Q。可交易事件以日期为准，因此这里只保留最近一期报告。若保留重复项，
+# 情绪和叙事表中会出现重复键，后续连接会使两侧数据都扩增，并导致这些公司在下方每次信息系数计算中被重复计数。
 
 
 # %%
@@ -161,13 +169,13 @@ if len(filings) < n_before:
         f"Collapsed {n_before - len(filings)} same-date multi-quarter filings -> {len(filings):,}"
     )
 
-# Compute MD&A word count from the canonical `text` column.
+# 根据规范的 `text` 列计算 MD&A 词数。
 filings = filings.with_columns(pl.col("text").str.split(" ").list.len().alias("word_count"))
 
 filings.head(5).select(["symbol", "filing_date", "period_end", "word_count"])
 
 # %%
-# Word count distribution
+# 词数分布
 print("MD&A word count statistics:")
 print(filings["word_count"].describe())
 
@@ -209,27 +217,26 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The gap in the right panel is a property of the forms, not of the sample. A company files
-# three 10-Qs a year and a 10-K for the fourth quarter, and the 10-K is the form that lands
-# in the first calendar quarter for most filers. So the quarter that looks empty is the one
-# whose disclosure went into an annual report this notebook does not read.
+# 右侧面板中的缺口是表单制度造成的，而非样本问题。公司每年提交三份 10-Q，第四季度则由 10-K 年报披露；
+# 对大多数申报者来说，10-K 会在第一个日历季度提交。因此，看起来数据较少的季度，其信息通常已被纳入本 Notebook
+# 未读取的年度报告。
 #
-# Anything read seasonally from these signals has to account for that: one quarter in four is
-# a different and much smaller sample of companies, not a quiet period.
+# 因此，若根据这些信号分析季节性，必须考虑这一点：每四个季度中就有一个季度的公司样本不同且规模小得多，
+# 不能将其解读为市场较为平静。
 
 # %% [markdown]
-# ## 2. FinBERT Sentiment Scoring
+# <a id="2-finbert-sentiment-scoring"></a>
 #
-# FinBERT processes text at the sentence level (max 512 tokens). For long MD&A sections
-# (median ~7,800 words), we use a chunking strategy:
+# ## 2. FinBERT 情绪评分
 #
-# 1. Split MD&A into sentences
-# 2. Score each sentence with FinBERT (positive/negative/neutral probabilities)
-# 3. Aggregate sentence scores to document-level sentiment
+# FinBERT 按句子处理文本（最多 512 个词元）。对于较长的 MD&A 章节（中位数约 7,800 词），采用分块策略：
 #
-# This mirrors how analysts read filings: extracting overall tone from many paragraphs.
-# The aggregation captures both the **average sentiment** (management tone) and
-# **sentiment dispersion** (mixed signals within the same filing).
+# 1. 将 MD&A 拆分为句子。
+# 2. 使用 FinBERT 对每个句子评分，获得正向、负向和中性概率。
+# 3. 聚合句子级评分，形成文档级情绪指标。
+#
+# 这种处理方式接近分析师阅读申报文件的过程：根据多个段落判断整体语气。聚合结果既刻画**平均情绪**（管理层
+# 的整体语气），也刻画**情绪离散度**（同一份申报文件中是否出现相互矛盾的表达）。
 
 # %%
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, pipeline, set_seed
@@ -254,18 +261,19 @@ print("FinBERT loaded")
 
 
 # %% [markdown]
-# ### Chunking Strategy
+# <a id="chunking-strategy"></a>
 #
-# MD&A sections average ~9,500 words but FinBERT accepts only 512 tokens (~380 words).
-# We split into paragraphs and score each one, then aggregate.
+# ### 分块策略
+#
+# MD&A 章节平均约 9,500 词，而 FinBERT 最多接受 512 个词元（约 380 词）。此处按段落切分，对每段评分后再聚合。
 
 
 # %%
 def chunk_text(text: str, max_chars: int = 1500) -> list[str]:
-    """Split text into chunks suitable for FinBERT (roughly 512 tokens each)."""
+    """将文本拆成适合 FinBERT 处理的分块，每块约 512 个 token。"""
     paragraphs = [p.strip() for p in text.split("\n\n") if len(p.strip()) > 50]
     if not paragraphs:
-        # Fall back to sentence splitting
+        # 找不到有效段落时，回退为按句号切分。
         paragraphs = [s.strip() + "." for s in text.split(".") if len(s.strip()) > 30]
 
     chunks = []
@@ -285,15 +293,15 @@ def chunk_text(text: str, max_chars: int = 1500) -> list[str]:
 
 # %%
 def score_document_sentiment(text: str) -> dict:
-    """Score full MD&A document by aggregating chunk-level FinBERT predictions."""
+    """聚合分块级 FinBERT 预测，得到完整 MD&A 文档的情绪评分。"""
     chunks = chunk_text(text)
     if not chunks:
         return {"sentiment_mean": 0.0, "sentiment_std": 0.0, "n_chunks": 0}
 
-    # Score all chunks
+    # 对全部文本块评分。
     results = sentiment_pipeline(chunks)
 
-    # Convert labels to numeric: positive=+1, neutral=0, negative=-1
+    # 将标签转为数值：positive=+1、neutral=0、negative=-1。
     label_map = {"Positive": 1.0, "Neutral": 0.0, "Negative": -1.0}
     scores = []
     for r in results:
@@ -313,7 +321,7 @@ def score_document_sentiment(text: str) -> dict:
 
 
 # %%
-# Score all filings
+# 对全部申报文件评分。
 print(f"Scoring {len(filings):,} MD&A sections with FinBERT...")
 print("(This may take several minutes depending on GPU/CPU)")
 
@@ -379,22 +387,20 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The middle panel is the one to read before using the left one. Sentiment averaged over a
-# filing is a mean of chunk scores whose spread is substantial, so two filings with the same
-# mean can differ in whether the document was uniformly mild or a mix of strongly positive
-# and strongly negative passages. That is why `sentiment_std` is carried as its own signal
-# rather than discarded as noise around the mean.
+# 使用左侧面板前，应先看中间面板。申报文件的平均情绪是各文本块评分的均值，而这些评分的离散程度可能很大；
+# 因此，两份均值相同的申报文件，一份可能整体语气温和，另一份却可能混合了强烈正向和强烈负向的段落。这正是
+# 要将 `sentiment_std` 作为独立信号保留，而非视为均值周围的噪声丢弃的原因。
 
 # %% [markdown]
-# ## 3. Document Embeddings and Narrative Change
+# <a id="3-document-embeddings-and-narrative-change"></a>
 #
-# Beyond sentiment polarity, we capture **semantic content** using sentence-transformer
-# embeddings. The key signal is **narrative change**: how much the MD&A text shifts
-# from one quarter to the next.
+# ## 3. 文档嵌入与叙述变化
 #
-# Intuition: a large semantic shift between consecutive filings suggests material
-# new information that the market may not have fully priced. This is analogous to
-# the "news surprise" factor in NB07, but applied to corporate disclosures.
+# 除情绪极性外，我们还使用句子 Transformer 嵌入提取**语义内容**。核心指标是**叙述变化**，即 MD&A 文本
+# 相比上一季度发生了多大变化。
+#
+# 直观上，连续两期申报文件之间出现较大的语义变化，可能意味着公司披露了市场尚未充分定价的重要新信息。
+# 这与 NB07 的“news surprise”因子思路相近，但研究对象换成了公司披露。
 
 # %%
 from sentence_transformers import SentenceTransformer
@@ -405,16 +411,17 @@ print(f"Embedding dimension: {embed_model.get_embedding_dimension()}")
 
 
 # %% [markdown]
-# ### Document Embedding Strategy
+# <a id="document-embedding-strategy"></a>
 #
-# Full MD&A texts are too long for a single embedding pass. We use **mean pooling
-# over chunk embeddings**: embed each paragraph/chunk, then average. This captures
-# the overall semantic content while respecting model token limits.
+# ### 文档嵌入策略
+#
+# 完整 MD&A 文本过长，无法一次完成嵌入计算。这里对分块嵌入采用**均值池化**：先为每个段落或文本块生成嵌入，
+# 再取平均值。这样既遵守模型的词元上限，也能概括文档的整体语义内容。
 
 
 # %%
 def embed_document(text: str, model: SentenceTransformer) -> np.ndarray:
-    """Compute document embedding by mean-pooling chunk embeddings."""
+    """对分块嵌入进行均值池化，计算文档嵌入。"""
     chunks = chunk_text(text, max_chars=1200)
     if not chunks:
         return np.zeros(model.get_embedding_dimension())
@@ -424,7 +431,7 @@ def embed_document(text: str, model: SentenceTransformer) -> np.ndarray:
 
 
 # %%
-# Compute embeddings for all filings
+# 计算全部申报文件的 embeddings。
 print(f"Computing embeddings for {len(filings):,} filings...")
 
 embeddings = []
@@ -453,11 +460,11 @@ for row in filing_order.iter_rows(named=True):
 
     if symbol in prev_emb_by_symbol:
         prev_emb = prev_emb_by_symbol[symbol]
-        # Cosine distance (0 = identical, 2 = opposite)
+        # 余弦距离：0 表示完全相同，2 表示方向完全相反。
         cos_sim = np.dot(emb, prev_emb) / (np.linalg.norm(emb) * np.linalg.norm(prev_emb) + 1e-8)
         cos_dist = 1.0 - cos_sim
     else:
-        cos_dist = None  # No previous quarter
+        cos_dist = None  # 不存在上一季度申报文件。
 
     narrative_changes.append(
         {
@@ -496,24 +503,23 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Most consecutive filings are close together, which is what boilerplate does: an MD&A is
-# largely carried forward and edited, so the base rate of change is low and the tail is where
-# something was rewritten. The signal is the distance relative to that base rate, not the
-# distance itself.
+# 大多数连续申报文件之间的变化很小，这是沿用模板文本的结果：MD&A 大多是在上一季度内容基础上延续和修改，
+# 因此整体变化率较低，只有尾部部分会出现重写。信号表示相对于基础变化率的偏离，而非变化距离本身。
 
 # %% [markdown]
-# ## 4. Combine Signals and Join to Market Data
+# <a id="4-combine-signals-and-join-to-market-data"></a>
 #
-# Two signal families are available:
-# - **Sentiment signals**: mean, std, positive/negative fractions
-# - **Narrative change**: cosine distance between consecutive filings
+# ## 4. 合并信号并连接市场数据
 #
-# We join these to AlgoSeek S&P 500 daily prices using the **filing_date** as the
-# point-in-time anchor. The signal becomes investable on the filing date itself
-# (SEC filings are public immediately upon acceptance).
+# 当前得到两类信号：
+# - **情绪信号**：均值、标准差、正面与负面文本块占比
+# - **叙述变化**：连续两期申报文件之间的余弦距离
+#
+# 以 **filing_date** 作为 point-in-time 锚点，将这些信号连接至 AlgoSeek 的 S&P 500
+# 日频价格数据。SEC 接受申报后文件会立即公开，因此信号从申报日开始具备可交易性。
 
 # %%
-# Merge sentiment and narrative change
+# 合并情绪信号与叙述变化信号。
 signals = sentiment_df.join(
     narrative_df.select(["symbol", "filing_date", "narrative_change"]),
     on=["symbol", "filing_date"],
@@ -523,13 +529,13 @@ print(f"Combined signals: {signals.shape}")
 signals.head(5)
 
 # %%
-# Load S&P 500 daily prices
+# 加载 S&P 500 日频价格。
 from data import load_sp500_daily_bars
 
 prices = load_sp500_daily_bars()
 print(f"Loaded {len(prices):,} price observations for {prices['symbol'].n_unique()} symbols")
 
-# Compute forward returns: return from day t to day t+N
+# 计算前瞻收益率：从 t 日至 t+N 日的收益率。
 price_returns = (
     prices.sort(["symbol", "timestamp"])
     .with_columns(
@@ -541,13 +547,13 @@ price_returns = (
 )
 
 # %% [markdown]
-# ### The point-in-time join
+# <a id="the-point-in-time-join"></a>
 #
-# Each filing date is matched forward to the first trading day on or after it. Forward, not
-# backward: a backward match would attach the signal to a session that closed before the
-# filing existed, which is the look-ahead this whole construction is arranged to avoid. An
-# SEC filing is public on acceptance, so the filing date itself is investable when it is a
-# trading day.
+# ### 符合时点要求的连接
+#
+# 每个申报日期都向前匹配到当天或之后的第一个交易日。必须向前而非向后匹配：向后匹配会将信号附到申报文件
+# 尚未公开时就已收盘的交易日，这正是整个构造要避免的前视偏差。SEC 接受申报后，文件即公开；若申报日期是
+# 交易日，当天即可据此进行交易。
 
 
 # %%
@@ -557,9 +563,8 @@ prices_with_trade_date = price_returns.with_columns(trade_date=pl.col("timestamp
 
 signals_for_join = signals.rename({"filing_date": "timestamp"}).sort(["symbol", "timestamp"])
 
-# `join_asof` with `by=` cannot verify its inputs are sorted and says so once per call. Both
-# frames are sorted on (symbol, timestamp) immediately above, and the assertions state that
-# where the warning would otherwise raise it, so the check is performed rather than silenced.
+# `join_asof` 使用 `by=` 时无法验证输入是否已排序，每次调用都会对此发出提示。上方已将两个数据框按
+# (symbol, timestamp) 排序，断言也会在警告本应出现的位置检查这一条件，因此这里是执行检查，而非屏蔽警告。
 assert signals_for_join["timestamp"].is_sorted() or signals_for_join["symbol"].n_unique() > 1
 assert prices_with_trade_date["symbol"].is_sorted()
 warnings.filterwarnings("ignore", message="Sortedness of columns cannot be checked.*")
@@ -579,14 +584,14 @@ print(f"Evaluation dataset: {len(eval_df):,} observations ({eval_df['symbol'].n_
 print(f"Date range: {eval_df['filing_date'].min()} to {eval_df['filing_date'].max()}")
 
 # %% [markdown]
-# ## 5. Signal Evaluation: Information Coefficients
+# <a id="5-signal-evaluation-information-coefficients"></a>
 #
-# We evaluate each signal using rank Information Coefficients (IC): the Spearman
-# correlation between signal values and subsequent returns. A good alpha factor
-# should show consistent, positive IC over time.
+# ## 5. 信号评估：信息系数
 #
-# The **IC** measures predictive power per cross-section (one date), while
-# **ICIR** (IC / std(IC)) measures consistency across dates.
+# 使用秩信息系数（IC）评估各项信号，即信号值与后续收益率之间的 Spearman 相关系数。有效的 Alpha 因子应当
+# 在时间维度上持续呈现较稳定的正 IC。
+#
+# **IC** 衡量单个截面（一个日期）的预测能力，**ICIR**（IC / std(IC)）则衡量 IC 在不同日期之间的稳定性。
 
 # %%
 from scipy.stats import spearmanr
@@ -601,30 +606,21 @@ signal_cols = [
 return_cols = ["fwd_1d", "fwd_5d", "fwd_20d"]
 
 # %% [markdown]
-# The IC is pooled across all filing and forward-return pairs, and each one is paired with a
-# cluster bootstrap: resample whole symbols with replacement, recompute the pooled IC on each
-# replicate, and report the percentile interval and a two-sided bootstrap p-value against the
-# null that the IC is zero.
+# IC 根据所有申报文件与未来收益配对样本合并计算，并使用聚类自助法估计不确定性：以标的为单位进行有放回重抽样，
+# 在每个重抽样样本上重新计算合并 IC，再报告其百分位区间，以及检验 IC 是否为零的双侧自助法 p 值。
 #
-# The bootstrap needs a cluster id, so filings with no symbol are dropped before both the
-# point estimate and the resampling. That shrinks the observation count per row slightly and
-# is deliberate: the alternative is a point estimate computed on rows the interval could not
-# be computed on.
+# 自助法需要聚类标识，因此在计算点估计和进行重抽样之前，都会删除没有标的代码的申报文件。这样会略微减少每行
+# 观测数，这是有意为之；另一种做法则是根据无法纳入区间估计的行计算点估计。
 #
-# Why a cluster bootstrap on symbols? The pooled sample places the same firm
-# at multiple quarterly filings into one correlation. Returns are also
-# overlapping for the 5-day and 20-day horizons. The i.i.d. t-stat formula
-# `t = r·sqrt((n-2)/(1-r²))` would therefore overstate significance. Cluster
-# bootstrap on symbols preserves the within-firm dependence between filings
-# and overlapping returns. Treat the headline ICs as **screening** values;
-# the chapter's headline inference framework uses HAC on cross-sectional IC
-# series with adequate breadth (see NB07, NB08).
+# 为什么要以标的为单位进行聚类自助法？合并样本会将同一公司的多个季度申报放入同一个相关系数计算；此外，5 日
+# 和 20 日期限的收益窗口彼此重叠。因此，i.i.d. t 统计量公式 `t = r·sqrt((n-2)/(1-r²))` 会高估显著性。
+# 以标的为单位进行聚类自助法，可以保留同一公司多期申报与重叠收益之间的依赖关系。这里报告的 IC 应视为
+# **筛选**指标；本章的主要推断框架是在截面宽度足够时，对横截面 IC 序列使用 HAC 方法（见 NB07、NB08）。
 
 # %% [markdown]
-# A replicate that drops too many observations to be meaningful is discarded, and if fewer
-# than `MIN_VALID_BOOT` of the replicates survive, the interval and p-value for that pair are
-# reported as missing rather than computed from what remains. A draw dominated by one cluster
-# still produces a number, and a missing entry says that where a computed one would not.
+# 若某次重抽样丢失的观测过多、结果已无意义，就会将其丢弃；若有效重抽样少于 `MIN_VALID_BOOT` 次，则将该
+# 配对的区间和 p 值报告为缺失，而非根据剩余样本计算。由单个聚类主导的抽样仍会产生一个数值；缺失值则能说明
+# 这种情况下，计算结果本来无法表达的信息。
 
 
 # %%
@@ -632,14 +628,14 @@ print("Signal Evaluation: Pooled ICs with cluster bootstrap (cluster=symbol)")
 print("=" * 70)
 
 N_BOOT = 1000
-# One RNG across every (signal, horizon) pair, so the table reproduces only for a fixed
-# iteration order: reorder either list and every later pair draws differently.
+# 所有（信号、期限）组合共用一个随机数生成器，因此只有在迭代顺序固定时才能复现该表；若调整任一列表顺序，
+# 后续所有组合的抽样结果都会改变。
 MIN_VALID_BOOT = 200
 _boot_rng = np.random.default_rng(SEED)
 
 
 def _pooled_spearman(sig_vals: np.ndarray, ret_vals: np.ndarray) -> float:
-    """Pooled Spearman correlation, robust to constant-signal slices."""
+    """计算 pooled Spearman 相关系数，并处理信号为常数的切片。"""
     if len(sig_vals) < 5:
         return np.nan
     if np.std(sig_vals) == 0 or np.std(ret_vals) == 0:
@@ -660,7 +656,7 @@ for sig in signal_cols:
 
         ic_point = _pooled_spearman(sig_vals, ret_vals)
 
-        # Cluster bootstrap: resample whole symbols with replacement.
+        # Cluster bootstrap：以完整标的为单位进行有放回重采样。
         unique_symbols = np.unique(symbols)
         idx_by_symbol = {s: np.where(symbols == s)[0] for s in unique_symbols}
         boot_ics = np.empty(N_BOOT)
@@ -673,9 +669,8 @@ for sig in signal_cols:
         if boot_ics.size >= MIN_VALID_BOOT:
             ci_lo = float(np.percentile(boot_ics, 2.5))
             ci_hi = float(np.percentile(boot_ics, 97.5))
-            # Percentile-method test inversion: the smallest alpha whose interval excludes
-            # zero. Not a recentered reflection test, which would be
-            # `mean(|boot - boot.mean()| >= |ic_point|)`.
+            # 通过反演百分位区间执行检验：找到使区间不包含零的最小 alpha。这里不是重新中心化的反射检验；后者的
+            # 计算方式为 `mean(|boot - boot.mean()| >= |ic_point|)`。
             p_boot = 2.0 * min(
                 float(np.mean(boot_ics <= 0.0)),
                 float(np.mean(boot_ics >= 0.0)),
@@ -711,18 +706,14 @@ else:
     print("Insufficient data for IC computation (need more symbols/filings)")
 
 # %% [markdown]
-# The point estimates with their cluster-bootstrap intervals, charted so the signal-horizon
-# pairs separated from zero stand out rather than having to be read off the table above.
+# 将点估计及其聚类自助法区间绘制出来，使与零值分离的信号—期限组合一目了然，而不必逐项查看上方的表格。
 #
-# The interval lengths carry as much as the bar heights here. Where an interval is long
-# relative to the bar it sits on, the point estimate is a draw from a wide distribution and
-# its sign is not information.
+# 此处区间长度与柱高同样重要。如果区间相对于柱高很长，说明点估计来自一个很宽的分布，其正负号并不包含有效信息。
 
 # %%
 if len(ic_summary) > 0:
     signals = ic_summary["signal"].unique(maintain_order=True).to_list()
-    # Sorted by the horizon they name rather than alphabetically, which orders a set like
-    # 1d / 5d / 20d as 1, 20, 5 and puts the legend out of sequence with the axis.
+    # 按期限的数值排序，而非按名称字母顺序排序；否则 1d、5d、20d 会被排成 1、20、5，图例顺序也会与坐标轴不符。
     horizons = sorted(
         ic_summary["horizon"].unique().to_list(),
         key=lambda label: int("".join(ch for ch in label if ch.isdigit()) or 0),
@@ -757,27 +748,27 @@ if len(ic_summary) > 0:
     )
 
 # %% [markdown]
-# ## 6. Quintile Analysis
+# <a id="6-quintile-analysis"></a>
 #
-# Beyond IC, we examine whether signals produce economically meaningful return spreads
-# by sorting stocks into quintiles based on each signal and comparing average returns.
-# A strong signal should show a monotonic relationship between quintile rank and
-# subsequent returns.
+# ## 6. 五分位数组合分析
+#
+# 除 IC 外，我们还按各项信号将股票划分为五分位数组合，并比较组合平均收益，判断信号
+# 能否形成具有经济意义的收益差。较强的信号应使五分位数排序与后续收益之间呈现单调关系。
 
 
 # %%
 def quintile_analysis(df: pl.DataFrame, signal_col: str, return_col: str) -> pl.DataFrame:
-    """Sort into quintiles by signal, compute average return per quintile."""
+    """按信号划分五分位数组合，并计算各组合的平均收益率。"""
     valid = df.drop_nulls([signal_col, return_col])
-    if valid.height < 25:  # Need at least 5 per quintile
+    if valid.height < 25:  # 每个五分位数组合至少需要 5 个观测值。
         return pl.DataFrame()
 
-    # Assign quintiles using qcut on the signal column
+    # 对信号列应用 qcut，分配五分位数组合标签。
     result = valid.with_columns(
         quintile=pl.col(signal_col).qcut(5, labels=["Q1", "Q2", "Q3", "Q4", "Q5"])
     )
 
-    # Average return per quintile
+    # 计算各五分位数组合的平均收益率。
     summary = (
         result.group_by("quintile")
         .agg(
@@ -792,7 +783,7 @@ def quintile_analysis(df: pl.DataFrame, signal_col: str, return_col: str) -> pl.
 
 
 # %%
-# Quintile analysis for key signals
+# 对核心信号进行五分位数组合分析。
 key_signals = ["sentiment_mean", "narrative_change"]
 fig, axes = plt.subplots(1, len(key_signals), figsize=FIGSIZE["dual_h_tall"])
 if len(key_signals) == 1:
@@ -806,9 +797,8 @@ for i, sig in enumerate(key_signals):
         quintiles = q_df["quintile"].to_list()
         returns = q_df["avg_return"].to_numpy()
 
-        # One color for every bar: coloring by sign encodes the outcome twice, once in the
-        # height and once in the hue, and makes a difference of a basis point either side of
-        # zero look categorical.
+        # 所有柱形使用同一种颜色：按正负着色会通过柱高和色相重复编码结果，还会让零值两侧相差一个基点的差别
+#        看起来像类别区分。
         ax.bar(range(len(quintiles)), returns * 100, color=COLORS["blue"])
         ax.set_xticks(range(len(quintiles)))
         ax.set_xticklabels(quintiles, fontsize=7)
@@ -831,53 +821,50 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The spread between the extreme buckets is not annotated on either panel. It is a difference
-# between two pooled means with no interval attached, and the cluster bootstrap above is the
-# inference this notebook actually supports - putting a bare number in the corner of a chart
-# invites it to be read as a result when the chart beside it shows the ordering is not there.
+# 两个面板都未标注极端分组之间的价差。它是两个合并均值之差，没有附带区间；本 Notebook 实际支持的推断是
+# 上方的聚类自助法。若在图角落单独放一个数值，读者可能会将其误认为结论，而旁边的图却显示排序关系并不存在。
 
 # %% [markdown]
-# ## 7. Save Signals
+# <a id="7-save-signals"></a>
 #
-# Save the computed signals for potential downstream use.
+# ## 7. 保存信号
+#
+# 保存已计算的信号，供后续研究环节使用。
 
 # %%
-# Save evaluation dataset
+# 保存评估数据集。
 eval_df.write_parquet(OUTPUT_DIR / "filing_signals.parquet")
 print(f"Saved {len(eval_df):,} signal observations to {OUTPUT_DIR / 'filing_signals.parquet'}")
 
-# Save IC summary
+# 保存 IC 汇总结果。
 if len(ic_summary) > 0:
     ic_summary.write_parquet(OUTPUT_DIR / "ic_summary.parquet")
     print(f"Saved IC summary to {OUTPUT_DIR / 'ic_summary.parquet'}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **SEC filings provide dense, structured text** with natural PIT anchoring via filing dates.
-#    MD&A sections average ~9,500 words per quarter — far richer than news headlines.
+# ## 主要结论
 #
-# 2. **Chunking is essential for transformer models** that have 512-token limits.
-#    Mean-pooled paragraph-level scores approximate full-document analysis.
+# 1. **SEC 申报文件提供了密集、结构化的文本**，申报日期天然构成时点锚点。MD&A 章节平均每季度约 9,500 词，
+#    信息远比新闻标题丰富。
 #
-# 3. **Two complementary signal types emerge from the same text**:
-#    - *Sentiment* captures directional management tone (optimistic vs cautious)
-#    - *Narrative change* captures information novelty (quarter-over-quarter semantic shift)
+# 2. 对于输入上限为 512 个词元的 Transformer，**文本分块不可缺少**。对段落级评分取均值，可以近似分析全文。
 #
-# 4. **Signal evaluation is screening-grade**. The pooled Spearman ICs above
-#    are reported with cluster bootstrap (cluster=symbol) CIs and p-values
-#    rather than the i.i.d. t-stat formula, because the pooled sample
-#    contains multiple filings per firm and overlapping forward-return
-#    windows. Treat the magnitudes as a screen; chapter-headline inference
-#    uses HAC on per-date cross-sectional IC series (NB07, NB08), which
-#    requires adequate breadth per date.
+# 3. **同一份文本可以生成两类互补信号**：
+#    - *情绪*刻画管理层语气的方向（乐观或谨慎）
+#    - *叙述变化*刻画信息的新颖程度（语义相对上季度的变化）
 #
-# 5. **Filing signals complement headline signals** (NB07). News captures market reaction
-#    speed; filings capture management's own assessment of financial condition.
+# 4. **此处的信号评估仅用于初筛**。上方的合并 Spearman IC 使用以标的为聚类单位的自助法报告置信区间和 p 值，
+#    而不使用 i.i.d. t 统计量公式，因为合并样本包含同一公司的多期申报，且前瞻收益窗口彼此重叠。IC 数值应
+#    用于初筛；本章的主要推断方法是在每日截面宽度足够时，对日频横截面 IC 序列应用 HAC（见 NB07、NB08）。
 #
-# **Next**: See NB07/08 for news-based signal construction and evaluation.
-# **Book**: Section 10.5 discusses the full pre-train → adapt → fine-tune cascade
-# and signal validation protocol for production deployment.
+# 5. **申报文件信号与新闻标题信号互为补充**（NB07）。新闻反映市场反应速度，
+#    申报文件则反映管理层对公司财务状况的自身判断。
+#
+# **下一步**：新闻信号的构建与评估见 NB07/08。
+# **教材对应内容**：第 10.5 节讨论完整的预训练 → 领域适配 → 微调流程，
+# 以及生产部署所需的信号验证协议。
 
 # %%
 print("\n" + "=" * 70)

@@ -87,9 +87,8 @@ def main() -> int:
             return 1
     old_sha, new_sha = sha256_file(old_path), sha256_file(new_path)
     if old_sha == new_sha:
-        # Identity is the digest, not the path. Two byte-identical files are one artifact to
-        # every lock that pins one, so an edge from that digest to itself asserts a
-        # supersession that did not happen and names no replaced vintage.
+        # 身份由摘要决定，而非路径。对于固定引用文件的所有锁，字节完全相同的两个文件属于同一个产物，
+        # 因此从该摘要指向自身的边会声称发生了实际并不存在的替代，也没有指明任何被替代的版本。
         print(
             f"error: {old_path} and {new_path} are the same artifact ({old_sha[:12]}); "
             "an artifact cannot supersede itself",
@@ -105,11 +104,10 @@ def main() -> int:
         )
         return 1
 
-    # A file with no fold column at all is the maximal case of the replacement this script
-    # refuses below, not a different kind of input. Checking the schema before digesting is
-    # what routes it to that refusal: `fold_digests` raises KeyError, which reached an author
-    # following the documented path as a traceback rather than as the answer. Read from the
-    # schema rather than the frame so the check costs nothing on a 1.3 GB artifact.
+    # 完全没有折列的文件，是本脚本在下方拒绝的替换情形的极端情况，而不是另一类输入。
+    # 在计算摘要前检查 schema，才能让它进入这一拒绝路径：`fold_digests` 会抛出 KeyError，
+    # 导致按照文档操作的作者得到回溯信息，而非明确答复。
+    # 从 schema 而非数据框读取，使此检查对 1.3 GB 的产物也无需付出读取数据的代价。
     old_columns = pl.scan_parquet(old_path).collect_schema().names()
     new_columns = pl.scan_parquet(new_path).collect_schema().names()
     if args.fold_column not in old_columns:
@@ -173,11 +171,10 @@ def main() -> int:
     sidecar_path(new_path).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     print(f"wrote {sidecar_path(new_path)}")
 
-    # After the sidecar, because the sidecar is the evidence and this is a consequence of
-    # it. A registry that cannot take the declaration - no registry at the artifact's case
-    # directory, or no registered run fitted on the superseded sha - is reported rather than
-    # raised: the fold-continuity finding above is established either way, and the author
-    # who needs the registry edge is told exactly why they did not get one.
+    # 在辅助文件之后执行，因为辅助文件提供证据，而此处是其后续结果。
+    # 若 registry 无法接受声明——产物的案例目录中没有 registry，或没有已注册运行使用
+    # 被替代的 sha 拟合——则报告情况而非抛出异常：无论如何，上方关于折连续性的结论都已成立，
+    # 需要 registry 替代关系边的作者也会获知未能建立该边的确切原因。
     case_dir = new_path.resolve().parent.parent
     artifact_name = new_path.name.split(".")[0]
     if not (case_dir / "run_log" / "registry.db").is_file():

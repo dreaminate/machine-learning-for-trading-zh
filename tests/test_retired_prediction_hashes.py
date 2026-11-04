@@ -1,19 +1,12 @@
-"""A retired generation is one its own publishing name has moved past.
+"""一个 generation 若已被其发布名称中的后续版本取代，就属于已退役版本。
 
-Refitting under a corrected input artifact produces new prediction identities and
-publishes a snapshot that supersedes the previous one. The retired rows stay in
-``training_runs`` and ``prediction_sets``, because the record of what was replaced is
-evidence; only ``official_populations`` says which generation is in force. A reader
-that joins the result tables directly therefore sees two rows where the study has one,
-and cannot separate them on the numbers, because a refit that changes only a declared
-input leaves every metric bit-identical.
+使用修正后的输入制品重新拟合，会产生新的预测身份，并发布一个替代前一版本的快照。已退役的行仍保留在
+``training_runs`` 和 ``prediction_sets`` 中，因为被替代记录本身就是证据；只有 ``official_populations`` 能说明哪个 generation 当前有效。
+因此，直接联接结果表的读者会看到两行，而 study 只对应一行；仅看数值无法区分它们，因为只改变声明输入的重新拟合会让所有指标逐位相同。
 
-The question is asked per name. The same prediction identity is legitimately listed
-under several names - a family's own population, a case-wide one a later stage froze, a
-narrowed run's own snapshot - and those snapshots are frozen at different times, so one
-of them goes on listing a generation its own publisher has replaced. Deciding retirement
-from the union instead keeps that generation rankable, which is the defect measured on
-fx_pairs on 2026-10-16: the chapter-12 TabM cell for fx_pairs was the retired fit.
+问题必须按名称逐一判断。同一个 prediction identity 可以合理地列在多个名称下——模型族自己的 population、后续阶段冻结的案例级 population、
+缩减运行自己的快照——而这些快照的冻结时间不同，因此某个快照可能继续列出其发布者已经替换的 generation。若按并集来判断退役状态，
+这个 generation 仍可参与排名；2026-10-16 在 fx_pairs 测得了这一缺陷：fx_pairs 的第 12 章 TabM 单元格使用的是已退役拟合结果。
 """
 
 import json
@@ -28,10 +21,9 @@ CASE_WIDE = "fx_pairs:validation-predictions"
 
 
 def _registry(rows):
-    """An in-memory registry holding one official_populations row per entry.
+    """创建一个内存注册表，每个输入条目对应一行 official_populations。
 
-    ``name`` is part of the real schema and part of the question, so a fixture without it
-    is a shape the pipeline cannot produce.
+    ``name`` 是真实 schema 的一部分，也是待回答问题的一部分；缺少它的夹具无法构造出流水线实际可能产生的结构。
     """
     db = sqlite3.connect(":memory:")
     db.execute(
@@ -47,7 +39,7 @@ def _registry(rows):
 
 
 def test_a_registry_with_no_populations_table_retires_nothing():
-    # A clean clone: run_log/ is gitignored, so a reader starts with no table at all.
+    # 全新克隆中 run_log/ 被 gitignore 忽略，因此读者起步时根本没有该表。
     db = sqlite3.connect(":memory:")
     assert retired_prediction_hashes(db) == set()
 
@@ -68,8 +60,7 @@ def test_a_superseded_generations_members_are_retired():
 
 
 def test_a_member_carried_into_the_new_generation_is_not_retired():
-    # A refit moves some identities and leaves others alone; the ones the new snapshot
-    # still holds are live, whatever the old snapshot said.
+    # 重新拟合会移动部分身份并保留其他身份；无论旧快照如何记录，新快照仍包含的身份都处于有效状态。
     db = _registry(
         [
             ("gen1", FAMILY, None, "prediction", ["kept", "moved_old"]),
@@ -80,8 +71,7 @@ def test_a_member_carried_into_the_new_generation_is_not_retired():
 
 
 def test_a_hash_in_no_population_is_not_retired():
-    # Nothing has declared it superseded, and a registry may hold results a study
-    # never published under a name.
+    # 没有声明任何版本取代它；注册表也可能包含 study 从未按名称发布过的结果。
     db = _registry([("gen1", FAMILY, None, "prediction", ["published"])])
     assert "unpublished" not in retired_prediction_hashes(db)
 
@@ -98,8 +88,7 @@ def test_a_three_generation_chain_retires_all_but_the_tip():
 
 
 def test_backtest_populations_do_not_retire_prediction_hashes():
-    # The member kinds share a table and a name space; a superseded backtest snapshot
-    # says nothing about a prediction identity.
+    # 不同 member kind 共用一张表和一套名称空间；已退役的 backtest 快照不能说明 prediction identity 的状态。
     db = _registry(
         [
             ("bt1", "fx_pairs:backtests", None, "backtest", ["shared"]),
@@ -111,8 +100,7 @@ def test_backtest_populations_do_not_retire_prediction_hashes():
 
 
 def test_two_independent_current_generations_both_stay_live():
-    # Two names, each with its own chain: a supersession under one must not retire the
-    # other's members.
+    # 两个名称各有自己的链：一个名称下的替代关系不能退役另一个名称下的成员。
     db = _registry(
         [
             ("a1", FAMILY, None, "prediction", ["a_old"]),
@@ -126,13 +114,11 @@ def test_two_independent_current_generations_both_stay_live():
 
 
 def test_a_live_snapshot_under_another_name_does_not_un_retire_a_refit():
-    """The fx_pairs shape, and the one the global form got wrong.
+    """这是 fx_pairs 中的情况，也是全局形式判断错误的案例。
 
-    ``08_tabular_dl`` publishes the family's own population and advances it on a refit.
-    ``13_backtest`` publishes a case-wide population over every family's predictions and
-    was last run in September, so its live snapshot still lists the superseded TabM
-    generation beside the other families' live sets. The refit is what retires those
-    members; a snapshot nobody has re-run cannot keep them current.
+    ``08_tabular_dl`` 会发布模型族自己的 population，并在重新拟合后推进它。``13_backtest`` 会发布覆盖所有模型族预测的案例级 population，
+    上次运行是在 9 月；因此它的有效快照仍会把已被取代的 TabM generation 与其他模型族的有效集合并列。退役这些成员的是重新拟合；
+    无人重跑的快照不能让它们继续有效。
     """
     db = _registry(
         [
@@ -143,17 +129,15 @@ def test_a_live_snapshot_under_another_name_does_not_un_retire_a_refit():
     )
     retired = retired_prediction_hashes(db)
     assert retired == {"tabm_old_1", "tabm_old_2"}
-    # The other families' members in the same stale snapshot are untouched: no name has
-    # moved past them.
+    # 同一旧快照中其他模型族的成员不受影响：没有任何名称中的后续版本取代它们。
     assert "gbm_live" not in retired
 
 
 def test_a_case_wide_snapshot_that_was_re_run_carries_the_new_generation():
-    """The crypto shape, which the same rule has to leave alone.
+    """crypto 中的情况；同一规则必须保留该状态。
 
-    There the family notebook advances the case-wide population too, so both names name
-    the new generation and only the old one is retired. Nothing about the fix turns a
-    re-run downstream stage into a source of retirement.
+    在该案例中，模型族笔记本也会推进案例级 population，因此两个名称都指向新 generation，只有旧版本退役。此修复不能将下游阶段的重跑
+    本身变成退役状态的来源。
     """
     db = _registry(
         [
@@ -167,12 +151,10 @@ def test_a_case_wide_snapshot_that_was_re_run_carries_the_new_generation():
 
 
 def test_a_lineage_the_reduction_cannot_read_raises_rather_than_retiring_nothing():
-    """An unreadable lineage and an empty one are different answers.
+    """无法读取沿袭关系与沿袭为空，是两种不同答案。
 
-    Catching every ``OperationalError`` read a schema mismatch as "nothing has been
-    published", which is the shape every reader here is least able to detect: it ranks
-    both generations and reports no error. The missing-table case is answered from
-    ``sqlite_master`` instead, so only a real absence returns an empty set.
+    捕获所有 ``OperationalError`` 会把 schema 不匹配解释为“尚未发布任何内容”；这是所有读者最难发现的情况：它会同时为两个 generation
+    排名，且不报告错误。缺表情况应通过 ``sqlite_master`` 判断，只有确实没有表时才返回空集合。
     """
     db = sqlite3.connect(":memory:")
     db.execute(

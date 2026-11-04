@@ -1,10 +1,8 @@
-"""A library diagnostic must survive the blanket filter the notebook installs.
+"""库诊断必须能穿过笔记本安装的全局过滤器，继续传达给读者。
 
-175 files still call `warnings.filterwarnings("ignore")` at import, so a guard written on
-`warnings.warn` alone reports nothing to the person reading the executed notebook whether or
-not it fired. `warn_the_reader` emits on both channels. These tests run the condition the
-NOTEBOOK runs under - the blanket filter installed - which is the thing `pytest.warns`
-cannot see, because it installs a filter of its own.
+仍有 175 个文件在导入时调用 `warnings.filterwarnings("ignore")`；因此，若守卫只使用 `warnings.warn`，无论是否触发，阅读执行后笔记本的人都看不到报告。
+`warn_the_reader` 会通过两个渠道发出诊断。这些测试在被测笔记本实际运行的环境中检查条件——全局过滤器已安装；而 `pytest.warns` 看不到这种情况，
+因为它会自行安装一套过滤器。
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ def _forget_previous_reports():
 
 class TestItSurvivesTheBlanketFilter:
     def test_the_printed_line_lands_even_under_a_bare_ignore(self, capsys):
-        """The whole point. `warnings.warn` here reaches nobody; the print does."""
+        """核心行为：此处的 `warnings.warn` 无法传达给任何人，但 print 可以。"""
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
             warn_the_reader("the panel cannot price 3 symbols", source="check_universe")
@@ -59,8 +57,7 @@ class TestDeduplication:
         assert capsys.readouterr().out.count("WARN fn:") == 1
 
     def test_the_key_decides_what_counts_as_a_repeat(self, capsys):
-        """A sweep calls one function per scheme with a message carrying moving counts.
-        A coarse key is what turns twelve lines into one."""
+        """sweep 会为每个 scheme 调用一次函数，并传入计数会变化的消息。过于宽泛的 key 会把 12 条消息合并为一条。"""
         for scheme in range(12):
             warn_the_reader(
                 f"scheme {scheme}: 3 of 40 symbols unpriced",
@@ -80,7 +77,7 @@ class TestDeduplication:
         assert capsys.readouterr().out.count("WARN fn:") == 2
 
     def test_the_warning_is_not_deduplicated_with_the_print(self):
-        """A test may be counting warnings; suppressing the second would change its answer."""
+        """其他测试可能会统计 warning 数量；抑制第二条 warning 会改变它们的结果。"""
         with warnings.catch_warnings(record=True) as raised:
             warnings.simplefilter("always")
             warn_the_reader("same", source="fn")

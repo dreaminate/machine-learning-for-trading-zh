@@ -1,25 +1,17 @@
-"""Every risk-overlay notebook has to honour a width the launcher passes.
+"""每本 risk-overlay 笔记本都必须遵循 launcher 传入的宽度。
 
-The sibling of `test_allocation_width_is_overridable.py`, one stage later, and its absence is
-why the divergence it checks survived the stage-06 rebuild. Every case study declares
-`backtest.sweep.top_n_predictions.risk_overlay: 1`, so one parent per label is the shipped
-design and the notebooks agreed on the answer. They did not agree on where it came from. Four
-read the declaration through `TOP_N_COMBOS`; `cme_futures`, `crypto_perps_funding` and
-`fx_pairs` spelled the same 1 as a literal - `rank_by_validation_sharpe(...)[0]`,
-`CandidateSet.one(...).best_validation_sharpe()`, `min(eligible, key=...)` - and
-`us_equities_panel` read the declaration but bound no parameter. A launch at a wider width
-exited 0 on all four, registered the rows the declared width produces, and printed one advisory
-`Passed unknown parameter: TOP_N_COMBOS` line. Measured 2026-09-20, after a weekend sweep whose
-risk lanes ran at width 1 while reporting 999.
+这是 `test_allocation_width_is_overridable.py` 的后续阶段对应测试；此前缺少本测试，因此其中检查的分歧在 stage-06 重建后仍然存在。
+每个案例研究都声明 `backtest.sweep.top_n_predictions.risk_overlay: 1`，所以发布设计是每个标签对应一个 parent，笔记本的选择结果一致，
+但取得该值的方式不同。其中四本通过 `TOP_N_COMBOS` 读取声明；`cme_futures`、`crypto_perps_funding` 和 `fx_pairs` 将相同的 1 写成字面量：
+`rank_by_validation_sharpe(...)[0]`、`CandidateSet.one(...).best_validation_sharpe()`、`min(eligible, key=...)`；而 `us_equities_panel`
+读取了声明，却没有绑定任何参数。以更宽的宽度启动时，四本笔记本都以 0 退出，仍登记声明宽度生成的行，并打印一条提示
+`Passed unknown parameter: TOP_N_COMBOS`。2026-09-20 测量时，周末 sweep 的 risk 阶段都以宽度 1 运行，却报告宽度 999。
 
-The assertions are the allocation test's three, for the same reasons, plus the one that names
-this stage's own failure: a notebook that reads the declared width without the override
-reaching that statement.
+断言沿用 allocation 测试中的三项，理由也相同；此外还增加了一项，指出本阶段特有的失败：笔记本读取了声明宽度，但 override 没有传到该语句。
 
-`sp500_options` is exempt, and the exemption is decidable rather than a name in a list: it
-declares no position-level and no portfolio-level risk controls, so its risk notebook registers
-nothing and there is no grid for a width to size. `test_the_exemption_is_earned` fails if that
-stops being true, which is the negative control that keeps the exemption honest.
+`sp500_options` 属于豁免项；这项豁免由实际条件决定，而非仅凭清单中的名称：它没有声明 position-level 或 portfolio-level 风险控制，
+因此其 risk 笔记本不会登记任何内容，也没有待设置宽度的网格。若这一条件不再成立，`test_the_exemption_is_earned` 就会失败；这个负向对照
+确保豁免仍有依据。
 """
 
 from __future__ import annotations
@@ -69,7 +61,7 @@ def _parameter_cell_spans(source: str) -> list[tuple[int, int]]:
 
 
 def _depends_on_the_override(tree: ast.Module, call: ast.Call) -> bool:
-    """Whether `TOP_N_COMBOS` reaches the statement that reads the declared width."""
+    """检查 `TOP_N_COMBOS` 是否能到达读取声明宽度的语句。"""
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             child.parent = node  # type: ignore[attr-defined]
@@ -92,14 +84,14 @@ def _depends_on_the_override(tree: ast.Module, call: ast.Call) -> bool:
 
 
 def test_every_case_study_has_a_risk_notebook_to_check() -> None:
-    """The glob is the subject of everything below, so an empty one would pass it all."""
+    """下方所有测试检查的都是 glob 结果，因此结果为空时它们都会通过。"""
     found = {path.parent.name for path in CASE_STUDIES.glob("*/*_risk_management.py")}
     expected = {path.name for path in CASE_STUDIES.iterdir() if (path / "config").is_dir()}
     assert found == expected, f"risk notebooks missing for {sorted(expected - found)}"
 
 
 def test_the_exemption_is_earned() -> None:
-    """`sp500_options` is skipped above only while it declares no risk controls at all."""
+    """只有当 `sp500_options` 未声明任何风险控制时，才会在上方跳过它。"""
     exempt = {
         path.parent.name
         for path in CASE_STUDIES.glob("*/*_risk_management.py")
@@ -116,7 +108,7 @@ def test_the_exemption_is_earned() -> None:
 
 
 def test_every_case_study_declares_one_parent_per_label() -> None:
-    """The shipped width, which is what makes a literal `1` in a notebook invisible."""
+    """这是发布时采用的宽度；它也解释了为何笔记本中的字面量 `1` 不易被发现。"""
     declared = {
         path.parent.name: get_top_n_predictions(path.parent.name, "risk_overlay")
         for path in CASE_STUDIES.glob("*/*_risk_management.py")
@@ -139,7 +131,7 @@ def test_the_parameters_cell_binds_the_width(notebook: Path) -> None:
 
 @pytest.mark.parametrize("notebook", _risk_notebooks(), ids=lambda p: f"{p.parent.name}/{p.stem}")
 def test_papermill_can_see_the_width(notebook: Path) -> None:
-    """So `Passed unknown parameter` stays a true signal, not one fired on a honoured name."""
+    """确保 `Passed unknown parameter` 仍表示参数未知，而不会误报已生效的参数。"""
     assert notebook.with_suffix(".ipynb").exists(), f"{notebook} has no paired notebook"
     visible = _papermill_visible(notebook)
     assert visible is not None, (

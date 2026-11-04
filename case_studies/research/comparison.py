@@ -21,12 +21,11 @@ if TYPE_CHECKING:
 
 
 def binding_table(db: sqlite3.Connection) -> str:
-    """The table this registry records candidate-set name bindings in.
+    """返回此注册表中记录候选集名称绑定的表。
 
-    ``candidate_set_names`` where the registry has been opened for writing since bindings moved
-    off the identity row, and ``candidate_sets`` where it has not - which is every registry a
-    reader clones and every one an older version wrote. The fallback resolves one name per
-    identity, the only bindings such a registry ever held.
+    若注册表在名称绑定从身份行迁移出去后曾以写入方式打开，则使用 ``candidate_set_names``；否则使用
+    ``candidate_sets``——读者克隆的每个注册表以及旧版本写入的每个注册表都属于后一种情况。回退逻辑为每个身份解析一个名称，
+    这是这类注册表曾保存的唯一绑定方式。
     """
     exists = db.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'candidate_set_names'"
@@ -35,44 +34,39 @@ def binding_table(db: sqlite3.Connection) -> str:
 
 
 def name_bindings(db: sqlite3.Connection, name: str) -> list[tuple[str, str | None]]:
-    """Every ``(set_hash, supersedes_hash)`` recorded under ``name``.
+    """返回在 ``name`` 下记录的所有 ``(set_hash, supersedes_hash)``。
 
-    A name is a binding onto a candidate set, not part of its identity. ``candidate_set_names``
-    holds one row per ``(name, set_hash)``, so one set can carry several names - a union that
-    turns out to equal one of its inputs is the case that forces this - and a name can point at
-    a set first written under a different one.
+    名称是指向候选集的绑定，不属于候选集身份。``candidate_set_names`` 为每个 ``(name, set_hash)`` 保存一行，
+    因此一个集合可以有多个名称——例如某个并集最终与其一个输入相同，就需要这种表示；一个名称也可以指向最初以其他名称写入的集合。
 
-    Registries written before that table existed keep the binding in ``candidate_sets.name``,
-    one name per identity. Reading it here is what lets :meth:`CandidateSet.one` resolve against
-    a registry no writer has opened since, which is every registry a reader clones.
+    在该表出现之前写入的注册表会将绑定保存在 ``candidate_sets.name`` 中，每个身份对应一个名称。
+    此处读取旧字段，才能让 :meth:`CandidateSet.one` 在从未被写入方再次打开的注册表中完成解析；
+    读者克隆的每个注册表都属于这种情况。
     """
     table = binding_table(db)
     return db.execute(
-        f"SELECT set_hash, supersedes_hash FROM {table} WHERE name = ?",  # noqa: S608 - fixed set
+        f"SELECT set_hash, supersedes_hash FROM {table} WHERE name = ?",  # noqa: S608 - 固定集合
         (name,),
     ).fetchall()
 
 
 def _live_heads(bindings: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
-    """The generations of one name that no later generation replaces."""
+    """返回某个名称下未被后续代次取代的代次。"""
     replaced = {supersedes for _, supersedes in bindings if supersedes is not None}
     return [binding for binding in bindings if binding[0] not in replaced]
 
 
 def _unsuperseded_hash(db: sqlite3.Connection, name: str) -> str | None:
-    """The one generation of ``name`` that no later generation replaces, if it is unique."""
+    """若唯一，则返回 ``name`` 下未被后续代次取代的那个代次。"""
     heads = _live_heads(name_bindings(db, name))
     return heads[0][0] if len(heads) == 1 else None
 
 
 def _comparable_protocol_value(field: str, value):
-    """One protocol field rendered so two producers' statements of it can be compared.
+    """将一个协议字段转换为统一形式，以便比较两个生成方对它的声明。
 
-    Only `feature_artifacts` needs it, and why is in
-    :func:`case_studies.research.results.normalized_feature_artifacts`: six producers write a
-    mapping and the latent adapter writes a list, so two members fitted on identical files
-    declared themselves incompatible. Every other field is compared
-    exactly, as before.
+    只有 `feature_artifacts` 需要此处理；原因见 :func:`case_studies.research.results.normalized_feature_artifacts`：
+    六个生成方写入映射，而 latent 适配器写入列表，因此基于相同文件拟合的两个成员会声明彼此不兼容。其余字段仍与之前一样逐项精确比较。
     """
     if field != "feature_artifacts":
         return value
@@ -82,53 +76,40 @@ def _comparable_protocol_value(field: str, value):
 
 
 def candidate_set_supersedes(study: Study, *, name: str, declared: str | None) -> str | None:
-    """Whether a declared candidate-set generation may be offered to :meth:`CandidateSet.create`.
+    """判断是否可以将已声明的候选集代次传给 :meth:`CandidateSet.create`。
 
-    The same decision :func:`case_studies.research.population.population_supersedes` makes for an
-    official population, applied to a candidate set. It exists because the declaration is
-    committed source that has to be right in three situations the notebook cannot tell apart:
+    此处对候选集作出的判断，与 :func:`case_studies.research.population.population_supersedes` 对官方总体作出的判断相同。
+    之所以需要此逻辑，是因为同一份已提交声明必须适用于 Notebook 无法区分的三种情形：
 
-    - **A clean clone.** ``run_log/`` is gitignored, so a reader starts with an empty registry -
-      often with no ``candidate_sets`` table at all, which raises ``OperationalError`` rather
-      than ``ValueError``. ``create`` refuses a first generation that claims to supersede
-      something, so the declared hash must be withheld and the reader's run publishes generation
-      one. **This is the ordinary case for anyone who is not the author**, and offering the hash
-      unconditionally is what stops a published notebook running for the people it is published
-      for.
-    - **The re-run.** The generation in force is the one this declaration produced, so
-      ``current.supersedes == declared``, and offering the hash resolves to the set already
-      published rather than writing a new one.
-    - **The refit.** The declaration names the tip itself, and offering it publishes the next
-      generation over that tip.
+    - **干净克隆。** ``run_log/`` 被 Git 忽略，因此读者从空注册表开始；该注册表通常甚至没有 ``candidate_sets`` 表，
+      因而会抛出 ``OperationalError`` 而非 ``ValueError``。``create`` 会拒绝声称取代了某个对象的首个代次，因此必须不提供
+      声明哈希，让读者的运行发布第一个代次。**对作者以外的任何人来说，这是常见情形**；无条件提供哈希会使已发布 Notebook
+      无法供其预期读者运行。
+    - **重新运行。** 当前代次正是此声明生成的代次，因此 ``current.supersedes == declared``；传入该哈希会解析到已发布的集合，
+      而不是新写入一个集合。
+    - **重新拟合。** 声明指向当前链的末端；传入后会在该末端之上发布下一代。
 
-    A declaration of :data:`case_studies.research.population.SUPERSEDES_LIVE` resolves to the tip
-    in all three and is the form that does not decay. It matters more here than on the population
-    path: a candidate set's hash is computed from its members and its contract, not from what it
-    supersedes, so an unchanged re-run is answered by the existing name binding and the
-    declaration is never read at all. The only run that reads it is the one whose membership
-    moved, and that run accepts the tip and nothing else.
+    在这三种情形下，声明 :data:`case_studies.research.population.SUPERSEDES_LIVE` 都会解析到链末端，因此这种形式不会过时。
+    对候选集而言，这一点比对总体更重要：候选集哈希根据成员及其契约计算，而不是根据它取代的内容计算；
+    因此，未改变的重新运行会通过现有名称绑定得到结果，根本不会读取声明。只有成员变化的运行才会读取它，
+    而该运行仅接受链末端。
 
-    Anything else is withheld, and ``create`` then refuses and names the hash it requires, which
-    is a better answer than this function guessing.
+    其他任何值都会被暂不提供；随后 ``create`` 会拒绝操作并指出所需哈希，这比本函数自行猜测更妥当。
 
-    ``CandidateSet.create`` already takes and enforces ``supersedes``; what had no shared
-    implementation is this decision, so every notebook that declares a lineage either resolved it
-    itself or - four in ``crypto_perps_funding`` alone - did not resolve it and would have stopped
-    on a reader's first run.
+    ``CandidateSet.create`` 已接收并强制检查 ``supersedes``；此前缺少共享实现的是这里的判定逻辑。因此，每个声明沿袭关系的
+    Notebook 都需要自行解析；而仅 ``crypto_perps_funding`` 就有四个 Notebook 未解析该值，会在读者首次运行时停止。
     """
     if not declared:
         return None
     try:
         current = CandidateSet.one(study, name=name)
     except (ValueError, KeyError, sqlite3.OperationalError):
-        # No generation under this name, or no table at all: `one` raises `ValueError` when the
-        # name resolves to other than exactly one head, `open` raises `KeyError` for a hash the
-        # table does not hold, and a clean clone has no `candidate_sets` table for either to read.
+        # 该名称尚无代次，或根本没有该表：若名称没有解析到唯一的末代，`one` 会抛出 `ValueError`；若表中不含指定哈希，
+        # `open` 会抛出 `KeyError`；而干净克隆则没有 `candidate_sets` 表供二者读取。
         return None
     if declared == SUPERSEDES_LIVE:
-        # Same branch as `population_supersedes`, for the same reason and with the same reading
-        # of the two cases above it: a clean clone and an unbound name have already returned
-        # None, so there is a generation here to extend. See `SUPERSEDES_LIVE`.
+        # 与 `population_supersedes` 走相同分支，原因相同，对以上两种情形的解释也相同：干净克隆和未绑定名称都已返回
+        # None，因此此处存在可扩展的代次。参见 `SUPERSEDES_LIVE`。
         return current.hash
     if declared in (current.supersedes, current.hash):
         return declared
@@ -136,25 +117,20 @@ def candidate_set_supersedes(study: Study, *, name: str, declared: str | None) -
 
 
 def _candidate_set_root(study: Study) -> Path:
-    """The registry a candidate set is read from and written to, for the tier that is running.
+    """根据当前运行层级，返回读取和写入候选集所用的注册表路径。
 
-    A ``Study``'s ``root`` is the canonical case directory whatever tier is active, so every
-    read and every write here addressed the shared registry even under a preview. A preview
-    then resolved *canonical* members - so each one's ``execution_tier`` reads ``canonical``
-    and the member check in :meth:`CandidateSet.create` passes - and ``create`` opened the
-    canonical registry and wrote to it. Nothing downstream distinguishes that row from one a
-    canonical run wrote.
+    无论当前激活哪个层级，``Study`` 的 ``root`` 都是 canonical 案例目录，因此此前这里的所有读写在 preview 下也会访问
+    共享注册表。preview 随后解析的是 *canonical* 成员——因此每个成员的 ``execution_tier`` 都是 ``canonical``，
+    :meth:`CandidateSet.create` 中的成员检查也会通过——之后 ``create`` 打开 canonical 注册表并向其中写入。
+    下游无法将该行与 canonical 运行写入的行区分开来。
 
-    That is not hypothetical. A preview of ``crypto_perps_funding/19_strategy_analysis``
-    failed with ``a changed candidate set named 'crypto-final-selection' must explicitly
-    supersedes a840029e01ed``, and ``a840029e01ed`` is not in the preview workspace: it is in
-    the canonical crypto registry, written by that case study's canonical chain. It raised
-    only because the name was already bound. With the name unbound - a freshly reset registry,
-    which is the state five of six case studies were in on the morning of 2026-09-06 - the
-    same call reaches the write. The failure that exposed this is the case where it is safe.
+    这不是假设情形。对 ``crypto_perps_funding/19_strategy_analysis`` 执行 preview 时，报错为
+    ``a changed candidate set named 'crypto-final-selection' must explicitly supersedes a840029e01ed``；
+    ``a840029e01ed`` 不在 preview 工作区中，而是在 canonical 加密注册表中，由该案例研究的 canonical 链写入。
+    之所以触发错误，只是因为该名称已经绑定。若名称尚未绑定——例如刚重置的注册表，2026-09-06 早晨六个案例研究中有五个
+    处于这种状态——同一调用就会继续写入。暴露此问题的失败情形，恰好是安全的情形。
 
-    :meth:`Study.storage_root` returns the canonical case directory for the canonical tier, so
-    a canonical run resolves to exactly the path it resolved before.
+    :meth:`Study.storage_root` 在 canonical 层级下会返回 canonical 案例目录，因此 canonical 运行解析到的路径与此前完全相同。
     """
     return study.storage_root(study.execution_tier)
 
@@ -180,12 +156,10 @@ class CandidateSet:
         supersedes: str | None = None,
     ) -> CandidateSet:
         study.require_writable()
-        # `OfficialPopulation.create` refuses a preview here and this did not, though both
-        # perform the same activation into the canonical registry. The tier check further
-        # down refuses preview MEMBERS, which is a different question and passes: under a
-        # preview the members resolved are the canonical ones, so every tier reads
-        # `canonical`. Activation is what `_refuse_preview_activation` is named for and it is
-        # what this does.
+        # `OfficialPopulation.create` 会在此处拒绝 preview，而此函数此前不会，尽管二者都会激活到 canonical 注册表。
+        # 下方的层级检查拒绝的是 preview 成员，这是另一个问题，因此会通过：preview 下解析出的成员属于 canonical，
+        # 所以每个成员读取到的层级都是 `canonical`。`_refuse_preview_activation` 的名称指向的是激活操作，
+        # 此处执行的正是该操作。
         _refuse_preview_activation(study)
         study.activate()
         resolved = tuple(members)
@@ -232,10 +206,9 @@ class CandidateSet:
                 raise ValueError(
                     f"candidate set contains protocol-incompatible results: {sorted(undeclared)}"
                 )
-        # Compared normalized, stored raw. `common_protocol` enters `set_hash`, so rewriting
-        # the rendering here would re-key all 37 candidate sets across the five case studies
-        # that hold one, to change no answer. The comparison above is where the question is
-        # asked, and it is the question that was being answered wrongly.
+        # 比较时使用规范化形式，存储时仍使用原始形式。`common_protocol` 会参与 `set_hash`；若在此处改写呈现形式，
+        # 五个持有候选集的案例研究中共 37 个候选集都将重新计算身份，却不会改变任何答案。真正提出该问题并且此前回答错误的，
+        # 是上方的比较逻辑。
         common_protocol = {
             key: value for key, value in base.items() if key not in comparable_fields
         }
@@ -266,22 +239,17 @@ class CandidateSet:
             if existing is not None and existing != expected:
                 raise ValueError(f"immutable candidate-set conflict for {set_hash}")
 
-            # The identity and the name are written under different conditions, so they are
-            # decided apart. A set already stored is not written again; a name not yet bound to
-            # it still has to be. Deciding both on the identity alone is what let a set
-            # requested under a second name return the stored one and bind nothing, so the
-            # caller held an object whose name the registry did not have and the next
-            # `one(name=...)` raised with nothing pointing at the cause.
+            # 身份和名称的写入条件不同，因此必须分别判断。已存储的集合不会重复写入；但尚未绑定到它的名称仍需要写入。
+            # 若只根据身份作出两个决定，使用第二个名称请求的集合就会返回已存储的对象，却不会写入名称绑定；
+            # 调用方拿到的对象名称因此不存在于注册表中，下一次 `one(name=...)` 就会报错，且没有任何迹象指出原因。
             bound = db.execute(
                 "SELECT supersedes_hash FROM candidate_set_names WHERE name = ? AND set_hash = ?",
                 (name, set_hash),
             ).fetchone()
             if bound is None:
-                # A candidate set is derived, so re-running the stage that freezes it produces
-                # a second set under the same name whenever the registry or the admission rule
-                # moved. Two live generations make the name unresolvable and every reader of it
-                # raises, so a changed set has to say which one it replaces - the same contract
-                # OfficialPopulation.create holds, for the same reason.
+                # 候选集是派生结果，因此只要注册表或准入规则发生变化，重新运行冻结阶段就会以相同名称生成第二个集合。
+                # 两个同时有效的代次会使名称无法解析，并让所有读取方报错；因此集合改变时必须指出要取代哪一代。
+                # 原因相同，OfficialPopulation.create 也遵守这一契约。
                 head = _unsuperseded_hash(db, name)
                 if head is not None and supersedes != head:
                     raise ValueError(
@@ -293,9 +261,8 @@ class CandidateSet:
                 supersedes = bound[0]
 
             if existing is None:
-                # `candidate_sets.name` and `.supersedes_hash` record the binding this identity
-                # was first written under. `candidate_set_names` is what resolution reads; these
-                # two columns stay for registries and readers that predate it.
+                # `candidate_sets.name` 和 `.supersedes_hash` 记录此身份最初写入时使用的绑定。名称解析读取的是 `candidate_set_names`；
+                # 对于早于该表的注册表和读取方，仍保留这两列。
                 db.execute(
                     "INSERT INTO candidate_sets "
                     "(set_hash, name, member_kind, comparison_contract_json, created_at, "
@@ -331,42 +298,35 @@ class CandidateSet:
 
     @classmethod
     def one(cls, study: Study, *, name: str) -> CandidateSet:
-        """Resolve the generation of a named set that nothing supersedes.
+        """解析指定名称下未被其他代次取代的那一代。
 
-        Earlier generations stay readable by hash, which is what makes recording the lineage
-        worth anything: a result registered against a superseded set can still be traced to
-        the comparison it was made in.
+        通过哈希仍可读取较早代次，这正是记录沿袭的意义：根据已被取代的集合登记的结果，仍可追溯到它所参与的比较。
 
-        One set can carry several names, so this resolves the name rather than the identity:
-        two names for the same members each resolve to it, and superseding one does not retire
-        the other.
+        一个集合可以有多个名称，因此这里解析的是名称而非身份：指向同一成员的两个名称都可解析到它；取代其中一个名称的代次，
+        不会使另一个名称失效。
         """
         with closing(sqlite3.connect(_candidate_set_root(study) / "run_log" / "registry.db")) as db:
             bindings = name_bindings(db, name)
             heads = _live_heads(bindings)
             if len(heads) != 1:
-                # Heads rather than rows. Every generation of a name is a binding, so counting
-                # them reports a retired one as a live identity and tells a reader the name is
-                # ambiguous when it resolves. Bindings rather than `candidate_sets` rows for
-                # the mirror reason: a name pointing at a set first written under another name
-                # has no identity row of its own and would count zero.
+                # 统计末代而不是行数。某个名称的每一代都是一个绑定，因此统计行数会把已退役的代次报告为当前身份，
+                # 并使读取方误以为解析后的名称存在歧义。相应地，应统计绑定而非 `candidate_sets` 行：
+                # 指向最初以另一名称写入的集合的名称没有自己的身份行，按行统计会得到零。
                 raise ValueError(
                     f"candidate set name {name!r} resolved to {len(heads)} unsuperseded identities"
                 )
             head, supersedes = heads[0]
         identity = cls.open(study, head)
-        # The binding the caller asked for, not the one the identity was first written under.
-        # `open` answers by hash and has no way to know which of a set's names was meant, so a
-        # union that shares its members with an input would come back named for the input.
+        # 返回调用方请求的绑定，而不是身份最初写入时使用的名称。`open` 根据哈希查找，无法知道调用方指的是集合的哪个名称；
+        # 因此，与某个输入成员相同的并集会以该输入的名称返回。
         return replace(identity, name=name, supersedes=supersedes)
 
     @classmethod
     def open(cls, study: Study, set_hash: str) -> CandidateSet:
-        """Read one candidate set by identity.
+        """按身份读取一个候选集。
 
-        ``name`` is the binding the identity was first written under. A set opened by hash has
-        no way to say which of its names the caller meant, and this is the one the registry
-        records on the identity row; :meth:`one` is the way in when the name is what matters.
+        ``name`` 是该身份首次写入时使用的绑定。按哈希打开集合时，无法知道调用方指的是它的哪个名称；此处返回的是注册表在
+        身份行中记录的那个名称。若名称本身很重要，应使用 :meth:`one` 读取。
         """
         db_path = _candidate_set_root(study) / "run_log" / "registry.db"
         with closing(sqlite3.connect(db_path)) as db:
@@ -390,13 +350,11 @@ class CandidateSet:
     def extend(
         self, name: str, members: Iterable[Result], *, supersedes: str | None = None
     ) -> CandidateSet:
-        """A new set holding this one's members and *members*, under *name*.
+        """以 *name* 为新集合命名，并沿用此集合的成员。
 
-        *supersedes* names the generation of *name* this one retires, and is required
-        whenever one is already recorded - ``create`` refuses a changed set under a live
-        name without it. An extension is exactly where that happens: re-running the stage
-        after upstream results moved produces different members under the same name, and
-        without a way to pass the retired hash the notebook has no answer to give.
+        *supersedes* 指明此集合要取代的 *name* 代次；若该名称下已有代次，就必须提供此值——没有它，``create`` 会拒绝在
+        当前有效名称下写入不同的集合。扩展操作正是在这种情况下发生：上游结果变化后重新运行该阶段，会在同一名称下产生不同成员；
+        若无法传入被取代的哈希，Notebook 就无法说明要取代哪一代。
         """
         existing = [Result.open(self.study, member_hash) for member_hash in self.members]
         return self.create(
@@ -408,12 +366,12 @@ class CandidateSet:
         )
 
     def best_validation_sharpe(self) -> Result:
-        """Select deterministically within this immutable backtest set."""
+        """在此不可变回测集合中以确定性方式选择。"""
         hashes = self._ranked_validation_hashes()
         return Result.open(self.study, hashes[0])
 
     def ranked_validation_sharpe(self, *, limit: int | None = None) -> tuple[Result, ...]:
-        """Return complete members ordered by validation Sharpe and identity tie-break."""
+        """返回完整成员，按验证集 Sharpe 排序；并列时按身份打破平局。"""
         if limit is not None and limit < 1:
             raise ValueError("validation Sharpe ranking limit must be positive")
         hashes = self._ranked_validation_hashes()
@@ -421,31 +379,24 @@ class CandidateSet:
         return tuple(Result.open(self.study, result_hash) for result_hash in selected)
 
     def _ranked_validation_hashes(self) -> tuple[str, ...]:
-        """Order this set's members by validation Sharpe, ties broken by identity.
+        """按验证集 Sharpe 排序此集合的成员，并以身份打破平局。
 
-        A null Sharpe used to mean one thing - the run was not measured - and the
-        height check below refusing the whole set was the whole of the right answer.
-        The ruin stop gave it a second meaning: a path
-        whose equity reaches zero registers sharpe, sortino, calmar, omega, stability
-        and tail_ratio as null on purpose, because ranking a bankrupt path is what
-        that issue exists to prevent. So the refusal began firing on the case it was
-        built to protect.
+        过去，Sharpe 为 null 只有一种含义——运行未经测量——因此下方通过行数检查拒绝整个集合就是完整的正确处理方式。
+        破产停止机制又赋予 null 第二种含义：权益降至零的路径会有意将 sharpe、sortino、calmar、omega、stability 和
+        tail_ratio 登记为 null，因为该机制正是为了防止对破产路径排序。因此，原有拒绝逻辑开始在它本应保护的情形下触发。
 
-        The `ruin` column separates the two, and a ruined member has to survive the
-        filter rather than merely sort late: the check below counts rows against
-        members, so a member dropped by the filter rejects the set exactly as before.
+        `ruin` 列用于区分这两种情况；破产成员必须能通过筛选，而不能仅仅被排到末尾：下方会将行数与成员数核对，
+        因此若成员被筛除，集合仍会像以前一样遭到拒绝。
 
-        * ``ruin = 1.0`` - bankrupt. Last, ahead of nothing, never selected by
-          `best_validation_sharpe`. It does not disqualify the set: a sweep with one
-          bankrupt member and eleven solvent ones has a good ranking of the eleven.
-        * null Sharpe, no ruin flag - not measured. Refused, as before.
+        * ``ruin = 1.0`` 表示破产。排在最后，不会胜过任何成员，也不会由 `best_validation_sharpe` 选中。
+          但它不会使整个集合失效：若一次 sweep 有一个破产成员和十一个未破产成员，后十一个仍能得到正确排名。
+        * Sharpe 为 null 且无破产标记表示未经测量。与之前一样，拒绝该成员。
 
-        A registry written before #920 has no `ruin` column at all, which is not the
-        same as having no bankrupt member; there the null test stands as the whole
-        rule, which is what it was when those rows were written.
+        在 #920 之前写入的注册表没有 `ruin` 列；这不等于其中没有破产成员。对于这类注册表，null 检查仍是完整规则，
+        也就是写入这些行时采用的规则。
 
-        `rank_by_validation_sharpe` in `cme_futures/research_workflow.py` applies this
-        same rule on the preview path, and the two have to keep agreeing.
+        `cme_futures/research_workflow.py` 中的 `rank_by_validation_sharpe` 会在 preview 路径应用相同规则，
+        两处逻辑必须保持一致。
         """
         if self.member_kind != "backtest":
             raise ValueError("validation Sharpe ranking requires backtest members")
@@ -473,11 +424,9 @@ class CandidateSet:
         if rows.height != len(self.members):
             raise ValueError("candidate set contains an ineligible selection member")
         if rows.height and bool(rows.get_column("_ruined").all()):
-            # Ordering a bankrupt member last protects the selection only while something
-            # solvent is ahead of it. `best_validation_sharpe` takes the head
-            # unconditionally, so a set whose members all went bankrupt would hand back a
-            # bankrupt selection - the outcome #920 exists to prevent, reached through the
-            # fix for it. There is nothing here to select.
+            # 只有当前面存在未破产成员时，把破产成员排在末尾才会保护选择结果。`best_validation_sharpe` 会无条件取首项，
+            # 因此若集合中所有成员都已破产，就会返回一个破产策略——这正是 #920 所要防止的结果，也是通过修复 #920 时发现的情形。
+            # 此时没有可供选择的成员。
             raise ValueError("candidate set has no solvent member to select")
         if any(not Result.open(self.study, member_hash).complete for member_hash in self.members):
             raise ValueError("candidate set contains an incomplete selection member")

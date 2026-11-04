@@ -1,7 +1,6 @@
-"""Data schemas for the multi-agent forecasting pipeline.
+"""多智能体预测流水线的数据模式。
 
-Plain dataclasses — no Pydantic dependency — so the teaching code stays
-transparent and inspectable.
+使用普通数据类，不依赖 Pydantic，以保持教学代码透明且易于检查。
 """
 
 from __future__ import annotations
@@ -13,12 +12,12 @@ from enum import Enum, StrEnum
 from uuid import uuid4
 
 # ---------------------------------------------------------------------------
-# Enums
+# 枚举
 # ---------------------------------------------------------------------------
 
 
 class Sentiment(StrEnum):
-    """Agent sentiment towards YES outcome."""
+    """智能体对结果为 YES 的情绪判断。"""
 
     STRONGLY_BULLISH = "strongly_bullish"
     BULLISH = "bullish"
@@ -28,7 +27,7 @@ class Sentiment(StrEnum):
 
 
 class EvidenceQuality(StrEnum):
-    """Quality of evidence found during research."""
+    """研究中找到的证据质量。"""
 
     HIGH = "high"
     MEDIUM = "medium"
@@ -36,13 +35,13 @@ class EvidenceQuality(StrEnum):
 
 
 # ---------------------------------------------------------------------------
-# Token tracking
+# Token 跟踪
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class TokenUsage:
-    """Accumulates token counts across LLM calls."""
+    """累计统计多次 LLM 调用的 token 数量。"""
 
     input_tokens: int = 0
     output_tokens: int = 0
@@ -57,13 +56,13 @@ class TokenUsage:
 
 
 # ---------------------------------------------------------------------------
-# Search results
+# 搜索结果
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class SearchResult:
-    """A single search result from Tavily or mock provider."""
+    """来自 Tavily 或模拟提供方的一条搜索结果。"""
 
     title: str
     url: str | None = None
@@ -73,16 +72,16 @@ class SearchResult:
 
 
 # ---------------------------------------------------------------------------
-# Agent trace and artifact
+# 智能体轨迹和产物
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class AgentTrace:
-    """One step in the agent's ReAct loop."""
+    """智能体 ReAct 循环中的一个步骤。"""
 
     step: int
-    action: str  # "search" or "forecast"
+    action: str  # "search" 或 "forecast"
     query: str | None = None
     results: list[SearchResult] = field(default_factory=list)
     llm_raw: str | None = None
@@ -90,15 +89,13 @@ class AgentTrace:
 
 @dataclass(slots=True)
 class AgentForecastArtifact:
-    """Rich output from a single research agent run.
+    """单个研究智能体运行的丰富输出。
 
-    Holds the probability, the reasoning trace behind it, heuristic
-    confidence and sentiment metadata, and token usage for cost tracking.
+    保存概率、相应的推理轨迹、启发式置信度和情绪元数据，以及用于成本跟踪的 token 用量。
 
-    `status` separates an agent that committed to a probability from one that
-    ran out of turns, failed, or declined to answer. Only `accepted` carries a
-    `p_yes`; the others leave it `None`, because averaging a fallback value
-    puts an unearned 0.5 into every aggregate downstream.
+    `status` 将给出概率的智能体与耗尽轮次、运行失败或拒绝作答的智能体区分开来。只有
+    `accepted` 状态会包含 `p_yes`；其他状态都保留为 `None`，因为将回退值纳入均值，会让下游
+    每个聚合结果都无依据地包含一个 0.5。
     """
 
     agent_id: str
@@ -110,32 +107,31 @@ class AgentForecastArtifact:
     messages: list[dict[str, str]] = field(default_factory=list)
     execution_mode: str = "unspecified"
 
-    # Rich output fields
+    # 丰富输出字段
     confidence: float = 0.5
     sentiment: Sentiment = Sentiment.NEUTRAL
     key_findings: list[str] = field(default_factory=list)
     evidence_quality: EvidenceQuality = EvidenceQuality.MEDIUM
     uncertainties: list[str] = field(default_factory=list)
 
-    # Token usage
+    # Token 用量
     token_usage: TokenUsage = field(default_factory=TokenUsage)
 
-    # Search metadata
+    # 搜索元数据
     search_queries_made: int = 0
     sources_consulted: int = 0
 
 
 # ---------------------------------------------------------------------------
-# Supervisor
+# 监督者
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class SupervisorArtifact:
-    """Output from the supervisor reconciliation phase.
+    """监督者协调阶段的输出。
 
-    Two-phase process: (1) identify disagreements and propose clarifying
-    queries, (2) search and finalize with confidence-gated override.
+    分为两个阶段：(1) 识别分歧并提出澄清查询；(2) 搜索，并根据置信度门槛完成最终处理或覆盖。
     """
 
     disagreements: list[str] = field(default_factory=list)
@@ -150,13 +146,13 @@ class SupervisorArtifact:
 
 
 # ---------------------------------------------------------------------------
-# Debate
+# 辩论
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class DebateRound:
-    """A single bull-vs-bear debate round."""
+    """一轮多头—空头辩论。"""
 
     round_number: int
     bull_argument: str
@@ -170,7 +166,7 @@ class DebateRound:
 
 @dataclass(slots=True)
 class DebateArtifact:
-    """Complete debate transcript with convergence tracking."""
+    """完整辩论转录文本，并跟踪意见收敛情况。"""
 
     rounds: list[DebateRound] = field(default_factory=list)
     bull_final_probability: float | None = None
@@ -181,15 +177,15 @@ class DebateArtifact:
 
 
 # ---------------------------------------------------------------------------
-# Aggregation
+# 聚合
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class AggregationResult:
-    """Detailed result from probability aggregation."""
+    """概率聚合的详细结果。"""
 
-    method: str  # mean, median, neyman, neyman_weighted
+    method: str  # mean、median、neyman、neyman_weighted
     raw_probability: float
     extremized_probability: float | None = None
     extremization_factor: float | None = None
@@ -199,20 +195,20 @@ class AggregationResult:
 
 
 # ---------------------------------------------------------------------------
-# Forecast question and result
+# 预测问题和结果
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class ForecastQuestion:
-    """A binary prediction market question with resolution data."""
+    """带有结算数据的二元预测市场问题。"""
 
     question: str
     description: str = ""
     resolution_date: str = ""
     cutoff_date: str = ""
     current_market_price: float | None = None
-    resolved_outcome: float | None = None  # 1.0 = YES, 0.0 = NO
+    resolved_outcome: float | None = None  # 1.0 = YES，0.0 = NO
     outcome_sources: list[str] = field(default_factory=list)
     outcome_note: str = ""
     known_before_cutoff: bool = False
@@ -221,41 +217,41 @@ class ForecastQuestion:
 
 @dataclass(slots=True)
 class ForecastResult:
-    """Complete output from a forecasting pipeline run."""
+    """一次预测流水线运行的完整输出。"""
 
     question: ForecastQuestion
 
-    # Agent phase
+    # 智能体阶段
     agents: list[AgentForecastArtifact] = field(default_factory=list)
 
-    # Aggregation phase
+    # 聚合阶段
     aggregation: AggregationResult | None = None
 
-    # Debate phase
+    # 辩论阶段
     debate: DebateArtifact | None = None
 
-    # Supervisor phase
+    # 监督者阶段
     supervisor: SupervisorArtifact | None = None
 
-    # Final output
+    # 最终输出
     final_probability: float | None = None
     final_confidence: float = 0.5
     status: str = "accepted"
     failure_reason: str | None = None
 
-    # Operational
+    # 运行信息
     total_token_usage: TokenUsage = field(default_factory=TokenUsage)
     duration_seconds: float | None = None
 
 
 # ---------------------------------------------------------------------------
-# Agent state (for NB03 state management teaching)
+# 智能体状态（用于 NB03 状态管理教学）
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class QualityGateResult:
-    """Result from a single quality gate check."""
+    """单项质量门槛检查的结果。"""
 
     gate_name: str
     passed: bool
@@ -265,13 +261,11 @@ class QualityGateResult:
 
 @dataclass(slots=True)
 class AgentState:
-    """Explicit agent state for checkpoint/replay.
+    """用于检查点/重放的显式智能体状态。
 
-    Holds what the agent has established at a point in the run, separate from
-    the LLM's context window: the question and its cutoff, the evidence
-    gathered, the tool calls that gathered it, the quality-gate verdicts, and
-    whether synthesis has run. `to_json` / `from_json` round-trip the whole
-    record, which is what makes a run resumable and an ablation cheap.
+    保存智能体在运行特定时点已经确定的信息，并与 LLM 上下文窗口分开：问题及其截止日期、收集到的证据、
+    收集这些证据时的工具调用、质量门槛判定，以及是否已完成综合。`to_json` / `from_json` 可以完整地
+    序列化和恢复记录，从而支持继续运行，并以较低成本进行消融实验。
     """
 
     question: str = ""
@@ -284,12 +278,12 @@ class AgentState:
     synthesis_status: str = "pending"
 
     def to_json(self) -> str:
-        """Serialize state to JSON for checkpointing."""
+        """将状态序列化为 JSON，以便保存检查点。"""
         return json.dumps(asdict(self), indent=2, default=_json_default)
 
     @classmethod
     def from_json(cls, json_str: str) -> AgentState:
-        """Restore state from JSON checkpoint."""
+        """从 JSON 检查点恢复状态。"""
         data = json.loads(json_str)
         quality_gates = [QualityGateResult(**item) for item in data.get("quality_gates", [])]
         return cls(
@@ -305,12 +299,12 @@ class AgentState:
 
 
 # ---------------------------------------------------------------------------
-# Quality gates over AgentState
+# AgentState 的质量门槛
 # ---------------------------------------------------------------------------
 
 
 def parse_iso_date(value: str) -> date | None:
-    """Parse an ISO date, returning None for missing or malformed values."""
+    """解析 ISO 日期；值缺失或格式错误时返回 None。"""
     try:
         return date.fromisoformat(value)
     except (TypeError, ValueError):
@@ -322,7 +316,7 @@ def check_coverage_gate(
     min_items: int = 3,
     required_types: list[str] | None = None,
 ) -> QualityGateResult:
-    """Check that evidence covers the required types and meets the minimum count."""
+    """检查证据是否涵盖所需类型，且达到最小数量。"""
     required_types = required_types or ["search_results", "base_rate"]
     present_types = {item["type"] for item in state.evidence}
     missing = set(required_types) - present_types
@@ -355,7 +349,7 @@ def check_freshness_gate(
     as_of: datetime,
     max_age_hours: int = 24,
 ) -> QualityGateResult:
-    """Check that no evidence was retrieved outside the allowed age window."""
+    """检查所有证据的检索时间是否都在允许的新鲜度窗口内。"""
     stale_items = []
 
     for item in state.evidence:
@@ -388,7 +382,7 @@ def check_freshness_gate(
 
 
 def check_consistency_gate(state: AgentState) -> QualityGateResult:
-    """Check that every search result is dated and published before the cutoff."""
+    """检查每条搜索结果是否有日期，且在截止日期前发布。"""
     issues = []
     cutoff = parse_iso_date(state.cutoff_date)
     if cutoff is None:
@@ -433,7 +427,7 @@ def check_consistency_gate(state: AgentState) -> QualityGateResult:
 
 
 def run_quality_gates(state: AgentState, *, as_of: datetime) -> list[QualityGateResult]:
-    """Run every gate, store the outcomes on the state, and return them."""
+    """运行所有门槛，将结果保存在状态中并返回。"""
     gates = [
         check_coverage_gate(state),
         check_freshness_gate(state, as_of=as_of),
@@ -444,7 +438,7 @@ def run_quality_gates(state: AgentState, *, as_of: datetime) -> list[QualityGate
 
 
 def _json_default(value: object) -> object:
-    """JSON serialization hook for enums and dataclasses."""
+    """用于序列化枚举和数据类的 JSON 钩子。"""
     if isinstance(value, Enum):
         return value.value
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")

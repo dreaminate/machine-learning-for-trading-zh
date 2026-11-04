@@ -1,13 +1,6 @@
-"""A bankrupt backtest ranks last; an unmeasured one still refuses the ranking.
+"""破产回测排在末位；未测量的回测仍会使排名被拒绝。
 
-ml4t/agent-workspace#1079. The ruin stop (#920) registers `sharpe` as null for a
-path whose equity reached zero, on purpose - a bankrupt path must not produce a
-rankable Sharpe. `rank_by_validation_sharpe` read a null Sharpe as "not measured"
-and refused the whole ranking, so a sweep with one bankrupt member and several
-solvent ones ranked nothing at all. Measured on CI run 34157373964, where
-cme_futures 14_portfolio_management, 15_risk_management, 16_costs and
-19_strategy_analysis all failed at that refusal once #1003 let the sweep register
-backtests that trade.
+ml4t/agent-workspace#1079。对于资金权益降至零的路径，破产止损（#920）会有意将 `sharpe` 登记为空值，因为破产路径不应产生可排名的 Sharpe。`rank_by_validation_sharpe` 此前会将空 Sharpe 视为“未测量”并拒绝整个排名；因此，若扫描中有一个破产成员和多个有偿付能力的成员，就会导致所有成员都无法排名。CI 运行 34157373964 中观察到该问题：#1003 允许扫描登记真实交易回测后，cme_futures 的 14_portfolio_management、15_risk_management、16_costs 和 19_strategy_analysis 都因此失败。
 """
 
 from __future__ import annotations
@@ -54,45 +47,45 @@ def _rank(rows, hashes, *, with_ruin=True):
 
 
 def test_a_bankrupt_member_ranks_last_instead_of_refusing_the_set() -> None:
-    """One ruined member and two solvent ones is a ranking of three, not an error."""
+    """一个破产成员加两个有偿付能力的成员仍构成三项排名，不应视为错误。"""
     rows = [("solid", 1.2, 0.0), ("broke", None, 1.0), ("better", 2.0, 0.0)]
     assert _rank(rows, ["solid", "broke", "better"]) == ["better", "solid", "broke"]
 
 
 def test_the_bankrupt_member_is_never_the_selection() -> None:
-    """`best_validation_sharpe` takes the head, so last is the whole protection."""
+    """`best_validation_sharpe` 会取首项，因此将破产成员置于末位就是全部保护措施。"""
     rows = [("broke", None, 1.0), ("thin", -0.4, 0.0)]
     assert _rank(rows, ["broke", "thin"])[0] == "thin"
 
 
 def test_several_bankrupt_members_keep_a_deterministic_order() -> None:
-    """Ties among the unrankable break on identity, as they do among the rankable."""
+    """不可排名成员之间出现并列时，应按身份打破平局，与可排名成员采用相同规则。"""
     rows = [("b", None, 1.0), ("a", None, 1.0), ("live", 0.1, 0.0)]
     assert _rank(rows, ["b", "a", "live"]) == ["live", "a", "b"]
 
 
 def test_a_null_sharpe_without_the_ruin_flag_still_refuses() -> None:
-    """That is the other reason a Sharpe is null, and it is still a broken run."""
+    """这是 Sharpe 为空的另一种原因，仍表示运行失败。"""
     rows = [("measured", 0.5, 0.0), ("unmeasured", None, 0.0)]
     with pytest.raises(ValueError, match="no validation Sharpe recorded"):
         _rank(rows, ["measured", "unmeasured"])
 
 
 def test_a_null_ruin_flag_is_not_a_bankruptcy() -> None:
-    """Null in that column means the run predates the measurement, not that it survived."""
+    """该列为空表示运行早于此项测量，而非运行正常完成。"""
     rows = [("measured", 0.5, None), ("unmeasured", None, None)]
     with pytest.raises(ValueError, match="no validation Sharpe recorded"):
         _rank(rows, ["measured", "unmeasured"])
 
 
 def test_a_registry_without_the_column_keeps_the_old_rule() -> None:
-    """Written before #920: no `ruin` column at all, so a null Sharpe means one thing."""
+    """写入时间早于 #920：当时根本没有 `ruin` 列，因此空 Sharpe 只有一种含义。"""
     rows = [("measured", 0.5, None), ("unmeasured", None, None)]
     with pytest.raises(ValueError, match="no validation Sharpe recorded"):
         _rank(rows, ["measured", "unmeasured"], with_ruin=False)
 
 
 def test_an_all_solvent_ranking_is_unchanged() -> None:
-    """The common case has to sort exactly as it did before the ruin column existed."""
+    """在常规情况下，排序结果必须与破产标记列出现前完全一致。"""
     rows = [("mid", 1.0, 0.0), ("top", 3.0, 0.0), ("low", -1.0, 0.0)]
     assert _rank(rows, ["mid", "top", "low"]) == ["top", "mid", "low"]

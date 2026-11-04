@@ -1,24 +1,20 @@
-"""Descriptive statistics and coverage for what a production stage just wrote.
+"""描述生产阶段刚写出的产物统计特征及覆盖率。
 
-Three questions, asked at the end of the notebook that produces an artifact, about
-the frame it is about to write:
+在生成产物的笔记本末尾，针对即将写出的数据帧回答三个问题：
 
-1. **Is it the size it should be?** Not "are the rows it has non-null" - a stage that
-   emits a thousand rows where a million were expected reports no missing values and
-   is wrong. ``coverage_against`` compares the produced keys to the universe the
-   caller declares.
-2. **What is in each column?** ``profile_columns`` gives one row per column: nulls,
-   zeros, non-finites, distinct count, quantiles and a tail ratio.
-3. **What is unusual?** ``flag_columns`` marks the profile rows that cross a
-   threshold, with the reason attached.
+1. **数据量是否符合预期？** 只问“已有行是否非空”并不足够：阶段原本应输出一百万行，却只输出一千
+   行时，仍可能报告没有缺失值，但结果显然不完整。``coverage_against`` 会将已产出的键与调用方
+   声明的范围进行比较。
+2. **各列包含什么？** ``profile_columns`` 为每列生成一行，记录空值、零值、非有限值、不同值数量、
+   分位数和尾部比率。
+3. **哪些内容异常？** ``flag_columns`` 标记跨过阈值的统计行，并附上原因。
 
-Nothing here raises. A zero share of 0.5 is a defect in a return and correct in a
-binary direction label; a 45% null share is a defect in a price and expected in a
-term-structure feature that needs two expiries. Only the notebook author knows
-which, so this surfaces the number and the author signs off on it in prose. The
-gates that *do* refuse live in ``coverage.py`` and ``notebook_contracts.py``.
+本模块中的函数都不会抛出异常。收益列中 0.5 的零值比例可能是缺陷，二元方向标签中的同一比例
+则可能正确；价格列中 45% 的空值比例可能是缺陷，依赖两个到期日的期限结构特征中出现同样比例
+则可能是预期现象。只有笔记本作者知道应如何判断，因此此处展示数值，由作者在文字说明中签署。
+真正会拒绝继续执行的门禁位于 ``coverage.py`` 和 ``notebook_contracts.py``。
 
-Polars in, polars out. Pandas only if a caller is at a visualization boundary.
+输入和输出均为 Polars；只有调用方需要在可视化边界处理数据时才使用 Pandas。
 """
 
 from __future__ import annotations
@@ -40,12 +36,11 @@ __all__ = [
     "render_quality_report",
 ]
 
-#: Quantiles reported for every numeric column. The outer pair is what makes a
-#: heavy tail visible; the inner three are the shape.
+#: 报告每个数值列的分位数。最外侧一对用于显示重尾；中间三个用于呈现分布形状。
 DEFAULT_QUANTILES: tuple[float, ...] = (0.001, 0.01, 0.25, 0.5, 0.75, 0.99, 0.999)
 
-#: Advisory thresholds. Deliberately loose - these decide what a reader is asked to
-#: look at, not what is acceptable. Tighten per notebook by passing your own.
+#: 提示阈值。特意设得较宽松，用于决定提醒读者查看哪些内容，而不是判定是否可接受。各笔记本可通过
+#: 传入自定义阈值收紧规则。
 DEFAULT_RULES: dict[str, float] = {
     "null_share": 0.20,
     "zero_share": 0.60,
@@ -64,16 +59,13 @@ def profile_columns(
     key_columns: Sequence[str] = (),
     quantiles: Sequence[float] = DEFAULT_QUANTILES,
 ) -> pl.DataFrame:
-    """One row per numeric column: how much is there, and what shape is it.
+    """每个数值列返回一行：说明数据量和分布形状。
 
-    ``key_columns`` are excluded - a symbol id or a fold index has no distribution
-    worth reporting. Non-finite values are counted separately from nulls: a null is
-    an absent observation and an infinity is a computed one that overflowed, and the
-    two have different causes even though most downstream code treats them alike.
+    排除 ``key_columns``——标的 ID 或折索引没有值得报告的分布。非有限值和空值分别计数：空值表示
+    观测缺失，无穷值则表示计算结果溢出；即使大多数下游代码对二者处理相同，它们的成因仍不同。
 
-    ``tail_ratio`` is ``|q99.9| / |q75|``, which is a scale-free way to see a column
-    whose extreme values are orders of magnitude past its body. It is null where the
-    denominator is zero rather than infinite, so the column stays sortable.
+    ``tail_ratio`` 为 ``|q99.9| / |q75|``，这是无量纲指标，可用于识别极端值比主体分布高出若干
+    数量级的列。若分母为零，则该值记为空而不是无穷大，以便整列仍可排序。
     """
     columns = _numeric_columns(frame, key_columns)
     if not columns:
@@ -116,19 +108,15 @@ def coverage_against(
     *,
     keys: Sequence[str],
 ) -> dict[str, pl.DataFrame]:
-    """How much of the declared universe the stage actually produced.
+    """衡量该阶段实际产出了多少已声明范围内的数据。
 
-    ``expected`` is the universe the caller declares this stage owes a row for - the
-    label artifact restricted to a fold's validation window, a trading calendar
-    crossed with the symbol universe, the feature panel a model is scored on. Both
-    frames are reduced to their distinct ``keys`` before comparison, so passing a
-    frame with extra columns is fine.
+    ``expected`` 是调用方声明此阶段应为其生成一行的范围，例如限制在某折验证窗口内的标签产物、
+    交易日历与标的池的组合，或模型进行评分的特征面板。比较之前，会将两个数据帧都缩减为互不
+    重复的 ``keys``，因此输入帧含有额外列也没关系。
 
-    Returns ``summary`` with the counts, plus ``missing`` and ``unexpected`` carrying
-    the key tuples themselves. The tuples are what make the number readable: a
-    handful of symbols absent entirely and every symbol missing its first weeks give
-    the same percentage and are a universe restriction and a warm-up respectively.
-    Group ``missing`` by the entity column to tell them apart.
+    返回包含计数的 ``summary``，以及记录具体键元组的 ``missing`` 和 ``unexpected``。键元组有助
+    于理解计数含义：一部分标的完全缺失，与所有标的都缺少最初几周，会产生相同的百分比；前者
+    表示标的范围受限，后者表示预热期。按实体列对 ``missing`` 分组即可区分二者。
     """
     key_list = list(keys)
     mismatched = [
@@ -169,12 +157,10 @@ def flag_columns(
     *,
     rules: dict[str, float] | None = None,
 ) -> pl.DataFrame:
-    """The profile rows a reader should look at, with the reason attached.
+    """返回读者需要查看的统计行，并附上标记原因。
 
-    A flag is a request for a sentence of explanation, not a failure. Every rule is a
-    ceiling on a column of ``profile``; a column crossing none of them is absent from
-    the result. Non-finite values and constants are always flagged, because neither
-    has a legitimate reading that does not need saying out loud.
+    标记表示需要补充一句解释，不代表失败。每条规则都是 ``profile`` 中某列的上限；若某列没有超过
+    任何规则，就不会出现在结果中。非有限值和常数列始终标记，因为二者都需要明确说明其含义。
     """
     active = DEFAULT_RULES | (rules or {})
     reasons: list[pl.Expr] = [
@@ -211,19 +197,15 @@ def quality_report(
     session: str | None = None,
     expected_missing: dict[str, MissingExpectation] | None = None,
 ) -> dict[str, pl.DataFrame]:
-    """Profile, flags, coverage and (when the shortfall is declared) its explanation.
+    """返回统计概况、标记、覆盖率，以及（若已声明短缺原因）相应说明。
 
-    ``entity`` and ``session`` name the two axes of the key; ``entity`` takes a sequence where
-    the entity is compound, as it is for an option contract keyed by underlying and instrument or
-    a futures curve keyed by product and position. Given them, the missing
-    keys are classified by ``explain_missing`` and ``expected_missing`` declares which
-    positions a mechanism accounts for, so the report distinguishes a shortfall that is
-    the design from one that is a defect. Without them the report still carries the
-    coverage counts, and the notebook is left asserting a percentage is acceptable
-    without saying what produced it.
+    ``entity`` 和 ``session`` 指定键的两个维度；实体由多个字段组成时，``entity`` 可以传入字段序列，
+    例如以标的和合约构成键的期权合约，或以产品和持仓位置构成键的期货曲线。提供这两个维度后，
+    会通过 ``explain_missing`` 对缺失键分类，并由 ``expected_missing`` 声明机制能够解释哪些位置，
+    从而区分设计造成的短缺与实际缺陷。若不提供这两项，报告仍会提供覆盖率计数，但笔记本就只能
+    在没有说明原因的情况下断言某个百分比可以接受。
 
-    Returns the frames rather than printing them, so the notebook decides how to
-    display each and writes its own sign-off around them.
+    返回数据帧而不是直接打印，让笔记本决定如何展示，并在其周围撰写签署说明。
     """
     profile = profile_columns(frame, key_columns=key_columns)
     report: dict[str, pl.DataFrame] = {
@@ -254,37 +236,29 @@ def cross_sectional_dispersion(
     session: str = "timestamp",
     eps: float | None = None,
 ) -> dict:
-    """Does this forecast order anything at each decision time?
+    """该预测在每个决策时点是否能区分不同标的？
 
-    ``profile_columns`` cannot answer that. Its ``constant`` flag is
-    ``n_unique() <= 1`` over the whole column, so a forecast that is constant
-    within every timestamp and merely drifts across them profiles as varied. That
-    is the exact shape that ranks nothing: a top-k book built from it fills once and
-    never replaces, trades between zero and two times, pays almost no cost, and can
-    top a cost-dominated leaderboard on the strength of not trading.
+    ``profile_columns`` 无法回答这个问题。其 ``constant`` 标记根据整列计算 ``n_unique() <= 1``，
+    因此某个预测若在每个时间戳内都为常数、只在不同时间戳之间漂移，仍会被统计为有变化。这样的
+    预测恰好无法排序：据此构建的 top-k 组合只会建立一次持仓，之后从不替换，交易次数介于零次和两次
+    之间，成本极低，还可能凭借几乎不交易而登上由成本主导的排行榜。
 
-    So the dispersion has to be measured **within** ``session``, across ``entity``,
-    and the test is a standard deviation at or below ``eps``. That covers both shapes
-    with one clause: an exactly-constant cross-section has a standard deviation of
-    zero, and a regularized fit that leaves float noise instead of a constant carries
-    1.95e-17 to 2.02e-17 - measured on the 24 denormal rows across all nine
-    registries, against a smallest genuine value of 1.69e-03.
+    因此，离散程度必须在每个 ``session`` 内、跨 ``entity`` 衡量；若标准差小于或等于 ``eps``，
+    即判为退化。这一条规则涵盖两种情形：完全不变的横截面标准差为零；正则化拟合若留下浮点噪声
+    而非精确常数，则数值处于 1.95e-17 至 2.02e-17。该范围来自所有九个注册表中的 24 条次正规
+    数值记录；最小的真实数值为 1.69e-03。
 
-    An ``n_distinct == 1`` clause was written beside it first and removed: mutation
-    showed it dead, because every cross-section it catches the standard deviation
-    already catches. ``n_distinct`` is still reported, because a reader looking at a
-    flagged session wants to know which of the two shapes it is.
+    起初还加入了 ``n_distinct == 1`` 条件，之后将其删除：变异检查表明它没有作用，因为它捕获的每
+    个横截面也都已被标准差条件捕获。仍会报告 ``n_distinct``，因为读者查看被标记的时段时，需要
+    知道它属于哪种情形。
 
-    ``eps`` defaults to the same constant the registry's degeneracy rule uses, imported
-    rather than restated so the two cannot drift apart. The import is deferred because
-    this module is loaded by stage-02 notebooks and deliberately depends on nothing but
-    polars at module level.
+    ``eps`` 默认使用注册表退化判定所采用的相同常量；通过导入而不是另行重述，避免两处规则漂
+    移。由于 stage-02 笔记本会加载本模块，且本模块在模块级刻意只依赖 polars，因此该导入会延迟
+    执行。
 
-    Returns ``per_session``, one row per decision time, and ``summary``. **It does not
-    raise**, in keeping with the rest of this module: a prediction set that ranks
-    nothing at 3 of 500 timestamps may be a defect or may be three holidays, and only
-    the notebook author knows which. The gate that refuses lives in
-    ``notebook_contracts.degenerate_prediction_sql``.
+    返回 ``per_session``（每个决策时点一行）和 ``summary``。**本函数不会抛出异常**，与本模块其
+    他函数保持一致：预测集在 500 个时间戳中的 3 个时点无法排序，可能是缺陷，也可能只是遇到三个
+    假日；只有笔记本作者知道原因。会拒绝继续执行的门禁位于 ``notebook_contracts.degenerate_prediction_sql``。
     """
     if eps is None:
         from case_studies.utils.notebook_contracts import _DEGENERATE_IC_EPS
@@ -306,9 +280,8 @@ def cross_sectional_dispersion(
             spread=pl.col(value).max() - pl.col(value).min(),
         )
         .with_columns(
-            # A session carrying one entity is not a failure to rank, it is a session
-            # with nothing to rank. Marking it degenerate would report a universe
-            # shrinking to one name as a model defect.
+            # 某个时段只有一个实体，并不表示排名失败，而是该时段没有可排名的对象。若将其标记为退化，
+            # 就会把资产池缩减到一个标的误报为模型缺陷。
             degenerate=(pl.col("n_entities") > 1) & (pl.col("std").fill_null(0.0) <= eps),
         )
         .sort(session)
@@ -329,22 +302,18 @@ def cross_sectional_dispersion(
     return {"per_session": per_session, "summary": summary}
 
 
-#: Table width for every frame these renderers print. Polars defaults to 80 characters,
-#: which wraps a 19-column profile into an unreadable stack of fragments - the table is
-#: there to be read at a glance and at 80 it cannot be. Notebook output has the room.
+#: 这些渲染函数打印的数据帧统一使用此表格宽度。Polars 默认宽度为 80 个字符，会把 19 列统计表
+#: 折成难以阅读的多段内容；这张表本应一目了然，80 个字符不足以呈现。笔记本输出区域足够宽。
 WIDE = 240
 
 
 def render_quality_report(report: dict, *, max_rows: int = 80) -> None:
-    """Print a ``quality_report`` as a notebook reader should read it: shortfall first.
+    """按笔记本读者需要的顺序打印 ``quality_report``：先说明短缺。
 
-    Coverage leads because it is the question the other tables cannot answer - a frame
-    whose every column profiles cleanly is still wrong if it is a tenth of the universe.
-    Where the shortfall has been classified, the explanation prints next to it and the
-    residual is stated as its own number, because "76% coverage" and "76% coverage, all
-    of it a declared 252-session estimation burn-in, nothing unexplained" are the same
-    percentage and different findings. Flags come next as the shortlist a sign-off has
-    to speak to, and the full profile last.
+    首先显示覆盖率，因为其他表格无法回答这个问题——即使每列的统计特征都正常，覆盖范围只有整
+    个资产池的十分之一，结果仍然不完整。若短缺已有分类，就将说明与其并列展示，并单独报告剩余
+    未解释数量；“覆盖率为 76%”和“覆盖率为 76%，全部来自已声明的 252 个时段估计预热期，没有未
+    解释缺失”占比相同，但结论不同。随后显示需要签署说明的标记摘要，最后显示完整统计概况。
     """
     print(f"=== {report['name']} ===")
 
@@ -377,10 +346,8 @@ def render_quality_report(report: dict, *, max_rows: int = 80) -> None:
         else:
             missing = report.get("coverage_missing")
             if missing is not None and missing.height:
-                # Every key dimension, not the first one. A shortfall concentrated in a
-                # few entities and one falling on whole timestamps are different defects
-                # - a universe restriction against a feed outage - and reporting only the
-                # column written first shows one and hides the other.
+                # 显示每个键维度，而不只是第一个。短缺集中在少数实体，与整段时间戳都缺失，是不同的缺陷
+                # ——分别对应资产池受限和数据源中断。只报告第一个键列会显示一种情况、掩盖另一种。
                 for key in missing.columns:
                     per_key = missing.group_by(key).len().sort("len", descending=True)
                     print(f"  {per_key.height} distinct {key} values are short; worst:")
@@ -407,10 +374,8 @@ def render_quality_report(report: dict, *, max_rows: int = 80) -> None:
         print(report["profile"])
 
 
-#: What a declared expectation looks like: how many sessions per entity the mechanism
-#: is allowed to cost, and the mechanism's name. ``None`` for the budget means the
-#: mechanism has no per-entity ceiling worth stating - an entity absent from the
-#: universe for its whole life, say - and the position is then explained but unbounded.
+#: 声明的预期包含：机制允许每个实体缺失多少个时段，以及机制名称。预算为 ``None`` 表示无需声明
+#: 每个实体的上限，例如实体整个生命周期都不在资产池中；此位置有明确原因，但不设数量上限。
 MissingExpectation = tuple[int | None, str]
 
 
@@ -422,34 +387,26 @@ def explain_missing(
     session: str,
     expected: dict[str, MissingExpectation] | None = None,
 ) -> dict[str, pl.DataFrame]:
-    """Split the missing keys into the ones a mechanism accounts for and the residual.
+    """将缺失键拆分为机制可以解释的部分和剩余部分。
 
-    A coverage percentage on its own decides nothing. A stage whose features need a
-    year of history before they resolve, against a five-year sample, owes no row for
-    the first fifth of it and is complete at 80%; a stage losing the same fraction
-    scattered through the middle of every symbol's quoted range is broken at the same
-    number. The two are told apart by *where* the key sits relative to what the entity
-    did produce, so that is what this classifies:
+    单独看覆盖率无法得出结论。若某阶段的特征需要一年的历史数据才能生成，而样本期为五年，则前
+    五分之一不需要对应行，80% 覆盖率仍表示完整；若每个标的已有报价区间中段都零散缺失相同比例
+    的数据，则该阶段在相同覆盖率下就是有缺陷。二者要根据缺失键相对于该实体已产出内容的**位置**
+    区分，因此本函数按以下位置分类：
 
     ``leading``
-        Before the entity's first produced row. A lookback, a burn-in, an estimation
-        window, or a listing date later than the sample start.
+        早于实体首条产出记录。可能由回看期、预热期、估计窗口或晚于样本起始日的上市日期造成。
     ``trailing``
-        After its last produced row. A forward label's horizon running off the end of
-        the sample, or a delisting.
+        晚于实体最后一条产出记录。可能因为远期标签的跨度超出样本尾部，或标的退市。
     ``interior``
-        Inside the entity's own produced span, with rows on both sides. No window
-        length explains one of these.
+        位于实体自身的产出区间内部，前后都有记录。任何窗口长度都无法解释这类缺失。
     ``absent``
-        The entity produced no row at all. A universe restriction, and the case a
-        percentage misleads on hardest: it reads as thin coverage of everything rather
-        than no coverage of some.
+        实体完全没有产出记录，通常表示资产池受限。这也是单看百分比最容易误判的情形：它看起来
+        像所有实体的覆盖率都偏低，而不是某些实体完全没有覆盖。
 
-    ``expected`` declares the mechanism per position and the sessions per entity it may
-    cost: ``{"trailing": (10, "10-session forward label horizon")}``. A position with no
-    entry is unexplained in full. An entity spending more than its budget contributes
-    its keys to ``residual`` and its excess to the summary, and that is what a sign-off
-    speaks to - the rest is design, which is what declaring it says.
+    ``expected`` 声明机制在每个位置允许每个实体损失多少个时段：``{"trailing": (10, "10-session forward label horizon")}``。
+    未声明的位置完全属于未解释缺失。若某实体超过预算，则超预算的键计入 ``residual``，超出数量
+    计入摘要；签署时应说明这一部分，其余部分属于已声明的设计行为。
     """
     entity_cols = [entity] if isinstance(entity, str) else list(entity)
     span = produced.group_by(entity_cols).agg(
@@ -517,20 +474,18 @@ def label_universe(
     labels: Sequence[str] | None = None,
     keys: Sequence[str] = ("symbol", "timestamp"),
 ) -> pl.DataFrame:
-    """The distinct keys the case study's labels declare, as an ``expected`` frame.
+    """将案例研究标签声明的互不重复键组织为 ``expected`` 数据帧。
 
-    This is what a feature stage owes a row for: a key carrying a label and no feature
-    row is one no model can be asked to score. Reading it here rather than trusting the
-    stage's own inputs is the whole point - a panel can be internally consistent, carry
-    no nulls, and still be missing a fifth of the universe the labels declare.
+    特征阶段必须为这些键产出一行：如果某行有标签却没有特征，任何模型都无法对其评分。此处直接
+    从标签读取范围，而不是信任阶段自己的输入；因为即使面板内部一致、没有空值，也可能缺少标签
+    所声明资产池的五分之一。
 
-    ``labels`` names the artifacts to union; the default is every parquet in
-    ``labels/``. A row is counted whether or not its label value is null, because a
-    stage does not know which labels a later stage will filter on.
+    ``labels`` 指定要合并的产物；默认值为 ``labels/`` 中的所有 parquet。无论标签值是否为空，
+    都会计入该行，因为当前阶段不知道后续阶段会筛选哪些标签。
 
-    No dtype coercion happens here or in ``coverage_against``. A label artifact keying
-    ``timestamp`` as ``Date`` against a feature panel keying it as ``Datetime`` is a real
-    disagreement, and casting it away is how a frame reports full coverage of nothing.
+    此处和 ``coverage_against`` 都不会强制转换 dtype。若标签产物中的 ``timestamp`` 类型为 ``Date``，
+    而特征面板中的对应列类型为 ``Datetime``，这是真实的不一致；若将差异强制转换掉，数据帧
+    就可能对完全不匹配的内容报告满覆盖率。
     """
     directory = Path(case_dir) / "labels"
     paths = (
@@ -556,24 +511,18 @@ def explain_column_gaps(
     session: str,
     expected: dict[str, dict[str, MissingExpectation]] | None = None,
 ) -> dict[str, pl.DataFrame]:
-    """Where each column's nulls sit relative to the rows that column did produce.
+    """说明各列空值相对于该列已产出行的位置。
 
-    ``coverage_against`` asks whether the stage wrote a row for a key. A stage that
-    writes one row per key and leaves the estimation window null answers that question
-    perfectly and still ships an artifact whose feature is absent for a tenth of the
-    panel, because the key is present and only the value is not. This asks the same
-    positional question of each column on its own: the keys where the column is null
-    are its missing set, the keys where it carries a value are what it produced, and
-    ``explain_missing`` classifies the difference. A fitted feature's burn-in and a hole
-    in the middle of a fitted series then read as the two different things they are.
+    ``coverage_against`` 检查阶段是否为某个键写入行。若阶段为每个键都写入一行，却将估计窗口中的
+    特征值留空，那么行覆盖率仍然完整，交付产物中的该特征却缺失了面板的十分之一——键存在，只有
+    值缺失。本函数对每列单独执行相同的位置检查：该列为空的键构成缺失集合，有值的键构成产出
+    集合，再由 ``explain_missing`` 对差异分类。这样，已拟合特征的预热缺失与已拟合序列中段的缺口
+    就会被识别为不同情形。
 
-    Declaring per column is what makes the answer usable, because the families in one
-    artifact do not lose the same rows: a rolling model owes its burn-in, a
-    market-wide series owes everything before the series existed, and a spread against
-    a quoted surface owes every key the surface does not quote. ``expected`` therefore
-    maps a column name to the per-position declaration ``explain_missing`` takes. A
-    column with no entry is still measured; nothing is declared for it, so all of its
-    nulls land in the residual.
+    应按列声明，结果才有用，因为同一产物中的各类特征损失的行并不相同：滚动模型允许预热期缺失，
+    全市场序列允许其开始之前的时段缺失，而基于报价曲面的价差会缺少曲面没有报价的键。因此，
+    ``expected`` 将列名映射到 ``explain_missing`` 接受的位置声明。未列出的列仍会测量；因没有任何
+    声明，其所有空值都会计入剩余未解释部分。
     """
     entity_cols = [entity] if isinstance(entity, str) else list(entity)
     key_cols = [*entity_cols, session]
@@ -606,9 +555,8 @@ def explain_column_gaps(
         )
         summaries.append(parts["summary"].with_columns(pl.lit(column).alias("column")))
         if parts["residual"].height:
-            # explain_missing already carries an undeclared position here: its budget
-            # defaults to zero, so every entity in it is over budget and its keys are
-            # residual. Adding them again would double every unexplained null.
+            # explain_missing 已将未声明的位置包含在结果中：其预算默认为零，因此该位置的每个实体都超预算，
+            # 相应键也已计入 residual。若再次添加这些键，就会把所有未解释空值重复计数。
             residuals.append(parts["residual"].with_columns(pl.lit(column).alias("column")))
 
     summary = (
@@ -629,12 +577,11 @@ def explain_column_gaps(
 
 
 def render_column_gaps(gaps: dict[str, pl.DataFrame], *, max_rows: int = 60) -> None:
-    """Print ``explain_column_gaps`` the way a sign-off has to read it.
+    """按签署说明所需的顺序打印 ``explain_column_gaps``。
 
-    Per-column coverage first, because a column at 100% needs no further reading and a
-    column at 55% is the whole question. The positional breakdown second, for the
-    columns that lost anything. The residual last as a single number, so the sign-off
-    speaks to what no declaration accounts for rather than to a percentage.
+    首先显示逐列覆盖率：覆盖率 100% 的列无需进一步查看，而覆盖率 55% 的列就是需要解释的重点。
+    其次显示有缺失列的位置分类。最后用一个数报告剩余未解释部分，使签署说明聚焦于任何声明都
+    无法解释的内容，而不是某个百分比。
     """
     per_column = gaps["per_column"]
     dense = per_column.filter(pl.col("n_null") == 0)
@@ -667,11 +614,10 @@ def render_column_gaps(gaps: dict[str, pl.DataFrame], *, max_rows: int = 60) -> 
 
 
 def render_cross_sectional_dispersion(report: dict, *, max_rows: int = 20) -> None:
-    """Print a ``cross_sectional_dispersion`` report: the verdict, then the offenders.
+    """打印 ``cross_sectional_dispersion`` 报告：先给结论，再列出异常项。
 
-    The share leads because it is the number a reader acts on, and the degenerate
-    sessions follow because a share alone does not say whether they cluster at one end
-    of the sample - three at the start is a warmup, three scattered is something else.
+    先报告占比，因为这是读者据以采取行动的数字；随后列出退化时段，因为占比本身不能说明它们
+    是否集中在样本的一端——样本开头连续出现三次可能是预热期，零散出现的三次则意味着其他情形。
     """
     s = report["summary"]
     per_session = report["per_session"]

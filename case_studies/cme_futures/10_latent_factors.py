@@ -14,133 +14,73 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Latent-Factor Requests
+# <a id="cme-futures-latent-factor-requests"></a>
 #
-# The latent-factor stage contains two declared configurations. `10a_pca` fits principal components
-# within each training fold. `10b_stochastic_discount_factor` estimates the neural stochastic
-# discount factor within the same fold contract. Neither notebook selects by IC.
+# # CME 期货：潜在因子请求
 #
-# This index exposes the complete request population without launching either computation. The two
-# execution notebooks publish disjoint official populations that `13_backtest` later combines with
-# the other predictive families.
+# 潜在因子阶段包含两个已声明的配置。`10a_pca` 在每个训练折内拟合主成分。`10b_stochastic_discount_factor` 在相同的折划分约定下估计神经网络随机贴现因子。两个笔记本都不按 IC 进行选择。
+#
+# 此索引页展示完整的请求种群，但不会启动其中任何一项计算。两个执行笔记本会发布互不重叠的官方种群，之后由 `13_backtest` 将其与其他预测模型族合并。
 
 # %% [markdown]
-# ## What a latent factor is, and how this stage differs from the ones before it
+# <a id="what-a-latent-factor-is-and-how-this-stage-differs-from-the-ones-before-it"></a>
 #
-# Every model up to this point was handed named predictors. Carry, momentum, the volatility
-# estimate, the regime probability - each is a quantity somebody decided to compute, and the
-# model's job was to weigh them. The choice of what to compute came from the researcher, and a
-# driver nobody thought to name was a driver no model could use.
+# ## 什么是潜在因子，以及这一阶段与此前阶段的区别
 #
-# A latent factor is inferred instead of specified. The starting observation is that futures
-# returns move together far more than thirty independent series would: energy contracts rise and
-# fall as a group, the metals do, the equity indices do, and there are days on which nearly
-# everything moves the same way. That co-movement is evidence of a small number of underlying
-# drivers acting on many contracts at once. A latent-factor method estimates those drivers from
-# the covariance of returns themselves, without being told in advance what they are or how many
-# there should be.
+# 到目前为止，每个模型拿到的都是有名称的预测变量。carry、动量、波动率估计值、状态概率——每一项都是由研究者决定计算的量，模型的任务是为它们赋予权重。计算哪些量由研究者选择；一个无人想到要命名的驱动因素，也就无法被任何模型使用。
 #
-# The appeal is that it can find structure nobody encoded. The cost is that what it finds has no
-# name and no economic interpretation attached - a factor is a direction in return space that
-# explains variance, and whether it corresponds to anything a reader would recognise is a
-# separate question the method does not answer.
+# 潜在因子是推断出来的，而不是预先指定的。出发点是一个观察：期货收益的共同变动程度，远高于 30 条彼此独立的序列所能呈现的程度。能源合约会一起涨跌，金属也会，股指同样如此；有些交易日几乎所有品种都朝同一方向变动。这种共同变动表明，少数几个潜在驱动因素会同时作用于许多合约。潜在因子方法直接根据收益的协方差估计这些驱动因素，而不需要事先告知它们是什么或应有多少个。
 #
-# ## Why two configurations, and what separates them
+# 它的吸引力在于可以发现无人编码进去的结构。代价是，发现的结构没有名称，也没有经济解释——因子是收益空间中能够解释方差的一个方向；它是否对应读者能够识别的任何事物，是这个方法无法回答的另一个问题。
 #
-# The two are not variations on one method. They disagree about what a factor is *for*, and
-# that disagreement is the reason both are here.
+# <a id="why-two-configurations-and-what-separates-them"></a>
 #
-# **`10a_pca` maximizes explained variance.** Principal components find the directions along
-# which returns vary most, in order, each uncorrelated with the ones before it. It is linear,
-# it has a closed-form solution, and it makes no reference to returns being predictable at all.
-# Its first component on a futures panel is typically close to "everything moves together"; the
-# next few usually separate the sectors. It is the standard baseline for exactly the reasons
-# equal weight is one in the backtest stage: it is well understood, it estimates little, and
-# anything more elaborate has to beat it to justify itself.
+# ## 为什么有两个配置，以及它们有何区别
 #
-# The weakness is that variance and return are different quantities. The direction along which
-# a panel varies most is not necessarily the direction that pays, and PCA has no mechanism for
-# preferring one that does - a factor capturing a large, entirely unrewarded common movement is
-# exactly what it is built to find first.
+# 两者不是同一种方法的不同变体。它们对因子*要用来做什么*持不同看法，这正是两者都被纳入此处的原因。
 #
-# **`10b_stochastic_discount_factor` starts from what prices assets.** Asset pricing theory says
-# that if markets are free of arbitrage there exists a single random variable - the stochastic
-# discount factor - whose covariance with any asset's return explains that asset's expected
-# return. Everything that is priced is priced by the same object. The SDF is not observable, but
-# it is a well-defined thing to estimate, and estimating it with a neural network means not
-# having to assume in advance which functional form it takes.
+# **`10a_pca` 最大化解释方差。** 主成分按顺序找出收益变动最大的方向，且每个方向都与此前的方向不相关。它是线性方法，有闭式解，而且完全不涉及收益是否可预测。在期货面板上，第一个主成分通常近似于“所有品种共同变动”；接下来的几个通常会区分不同板块。它是标准基线，原因与等权策略会作为回测阶段的一项基线完全相同：这种方法广为人知、需要估计的内容很少，任何更复杂的方法都必须胜过它才能证明自身的价值。
 #
-# The difference from PCA is the objective and the inputs, not the architecture. PCA asks which
-# directions explain the most variation; the SDF asks which combination best explains the
-# cross-section of *returns*. A factor that moves a lot but earns nothing is a success for the
-# first and a failure for the second.
+# 它的弱点是方差与收益是不同的量。面板变动最大的方向不一定也是带来回报的方向，而 PCA 没有任何机制偏好后者——捕捉幅度很大、完全没有回报的共同变动，恰恰是它首先要找到的内容。
 #
-# They also see different data, which is easy to miss and changes what each can find.
-# `run_pca_fold` takes the characteristics panel and discards it with `del`, so PCA is handed
-# returns alone. `run_sdf_fold` passes the characteristics through, and the number of
-# instruments it builds is derived from their width. So the SDF can express "products with high
-# carry and low volatility load on this factor" and PCA structurally cannot, because PCA never
-# sees carry.
+# **`10b_stochastic_discount_factor` 从资产定价机制出发。** 资产定价理论认为，如果市场不存在套利，就存在一个随机变量——随机贴现因子——它与任何资产收益的协方差都能解释该资产的预期收益。所有被定价的对象都由同一个变量定价。SDF 无法直接观测，但它是一个定义明确、可以估计的对象；使用神经网络估计它，就不必预先假定它采用哪一种函数形式。
 #
-# So the comparison between the two is not "which fits better". It is a question about this
-# panel: whether the directions along which futures returns vary most are also the directions
-# along which they are compensated. The two configurations are run under the same fold contract
-# and the same universe precisely so the comparison isolates that.
+# 它与 PCA 的区别在于目标和输入，而不是架构。PCA 询问哪些方向最能解释变动；SDF 询问哪种组合最能解释*收益*的横截面。一个变动幅度很大却没有带来收益的因子，对前者而言是成功，对后者而言则是失败。
 #
-# ## Why the factors are fitted inside each fold, and why that matters more here
+# 两者看到的数据也不同，这一点很容易被忽视，也会改变各自能发现的内容。`run_pca_fold` 接收特征面板后用 `del` 将其丢弃，因此 PCA 只拿到收益。`run_sdf_fold` 会传入这些特征，其构造的工具变量数量也根据特征宽度确定。因此，SDF 能够表达“carry 较高、波动率较低的品种具有这一因子的载荷”这样的关系；PCA 在结构上做不到，因为它根本看不到 carry。
 #
-# Both configurations estimate their factors within the training portion of each fold, never
-# once over the whole panel. That is the same discipline every other family follows, but the
-# consequence of breaking it is worse here and easier to miss.
+# 因此，两者之间的比较不是在问“哪种拟合效果更好”，而是在问这个面板上的一个问题：期货收益变动最大的方向，是否也是获得补偿的方向。两个配置采用相同的折划分约定和相同的品种范围，正是为了隔离这一比较。
 #
-# A supervised model that saw future data would be caught by its own validation score looking
-# implausible. A latent-factor model fitted on the full sample fails more quietly: the factors
-# are estimated from the covariance of returns, so a factor fitted over 2011 to 2025 encodes
-# which contracts moved together across the entire period. Using it to form a position in 2014
-# means holding a portfolio constructed from the knowledge that those contracts would go on
-# co-moving. Nothing about the resulting prediction looks impossible. The returns are real, the
-# weights are finite, and the backtest runs - it just reports a strategy that could not have
-# been held.
+# <a id="why-the-factors-are-fitted-inside-each-fold-and-why-that-matters-more-here"></a>
 #
-# The cost of doing it correctly is visible in what the early folds can support. A covariance
-# matrix over thirty products needs a meaningful amount of history before its estimate means
-# anything, so the earliest training window supports fewer reliable factors than the latest,
-# and a factor count fixed across folds is a compromise rather than a free choice. That is the
-# tradeoff the declared configuration is making, and it is the reason the count is declared in
-# `setup.yaml` rather than selected per fold - selecting it per fold on validation performance
-# would choose the number that best suited each window's outcomes.
+# ## 为什么在每一折内拟合因子，以及这对这里更为重要的原因
 #
-# ## What the two tables below show
+# 两个配置都在每一折的训练部分内估计因子，而不是在整个面板上一次性估计。这与其他模型族遵循的要求相同，但在这里违反这一要求的后果更严重，也更容易被忽视。
 #
-# The universe table is the set of products the factors are estimated across. It is worth
-# reading before the request catalog, because a latent factor is a property of the panel rather
-# than of any one contract: adding or removing products changes what the factors are, in a way
-# that changing the universe for a per-product model does not. Two runs over different universes
-# do not produce comparable factors even under identical settings.
+# 使用未来数据的监督模型，会因自身验证分数看起来不可信而暴露问题。使用全样本拟合的潜在因子模型则会更隐蔽地出错：因子是根据收益的协方差估计的，因此在 2011 年至 2025 年间拟合的因子，会编码整个时期内哪些合约曾共同变动。在 2014 年用它建立头寸，意味着持有一个基于这些合约之后还会继续共同变动这一信息构建的投资组合。最终预测看起来并无任何不可能之处。收益是真实的，权重是有限的，回测也能运行——它只是报告了一种当时不可能持有的策略。
 #
-# The request catalog is the complete declared population - one row per label and configuration,
-# resolved but unfitted. Reading it here is what makes the count the execution notebooks produce
-# checkable against a declaration.
+# 正确执行的代价体现在早期折能够支持的内容上。估计 30 种品种的协方差矩阵需要足够长的历史数据，估计结果才有意义；因此，最早期的训练窗口能支持的可靠因子数量少于最近的窗口。跨折固定因子数量是一种折中，而不是可以随意选择的设置。这正是已声明配置作出的权衡，也是因子数量在 `setup.yaml` 中声明、而不是按折选择的原因——如果根据验证集表现逐折选择，就会挑出最适合各窗口结果的因子数量。
 #
-# ## Why neither selects by IC, and why this page launches nothing
+# <a id="what-the-two-tables-below-show"></a>
 #
-# Both fit within each training fold, and both publish predictions like any other family. They
-# are not privileged by being unsupervised: their rows enter `13_backtest` alongside the linear,
-# gradient-boosting and sequence families and are selected on validation backtest Sharpe like
-# everything else. A high IC here decides nothing, which is the same rule the whole case study
-# runs under.
+# ## 下方两个表格展示的内容
 #
-# This notebook computes neither. It exists so the declared request population can be read
-# before anything is fitted - the two execution notebooks publish disjoint official populations,
-# and seeing what they *will* contain is what makes a later count checkable against a
-# declaration rather than against whatever finished.
+# 品种范围表列出了估计因子所覆盖的品种。值得先读这个表，再看请求目录，因为潜在因子是面板的属性，而非某个单独合约的属性：增删品种会改变估计出的因子本身，而逐品种模型改变品种范围时不会产生这种变化。即使设置相同，在不同品种范围上运行也无法得到可比较的因子。
 #
-# Disjoint is the part worth noticing. The two populations share no members, so `13_backtest`
-# combines rather than reconciles them, and a configuration missing from one is not covered by
-# the other being complete.
+# 请求目录是完整的已声明种群——每个标签和配置各占一行，已经解析但尚未拟合。在这里阅读该目录，才能把执行笔记本生成的数量与声明核对。
+#
+# <a id="why-neither-selects-by-ic-and-why-this-page-launches-nothing"></a>
+#
+# ## 为什么两者都不按 IC 选择，以及为什么此页面不启动计算
+#
+# 两者都在每个训练折内拟合，也像其他模型族一样发布预测。它们不会因为属于无监督方法而获得特殊待遇：它们的行与线性、梯度提升和序列模型族一起进入 `13_backtest`，并和其他所有结果一样，根据验证回测 Sharpe 进行选择。在这里，较高的 IC 不决定任何事情；整个案例研究都遵循同一规则。
+#
+# 此笔记本不会执行其中任何一种计算。它的作用是在任何拟合开始前展示已声明的请求种群——两个执行笔记本会发布互不重叠的官方种群，先了解它们*将*包含什么，之后才能依据声明核对数量，而不是依据最终完成的内容核对。
+#
+# 值得注意的是两者互不重叠。两个种群没有共同成员，因此 `13_backtest` 会将它们合并，而不是调和它们；一个种群中缺失的配置，不会因为另一个种群完整就视为已覆盖。
 
 # %%
-"""Show the declared CME futures latent-factor requests."""
+"""展示已声明的 CME 期货潜在因子请求。"""
 
 from case_studies.cme_futures.research_workflow import (
     ALL_LABELS,

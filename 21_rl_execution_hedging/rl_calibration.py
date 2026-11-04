@@ -1,24 +1,23 @@
-# rl_calibration.py - Market calibration from real data for RL environments
+# rl_calibration.py：使用真实数据校准强化学习环境中的市场参数
 """
-Market Calibration Module for RL Environments
+强化学习环境的市场校准模块
 
-This module fits financial models to REAL market data to produce calibrated
-parameters for simulation. RL environments should use these parameters
-instead of arbitrary magic numbers.
+本模块根据真实市场数据拟合金融模型，生成用于模拟的校准参数。强化学习环境应使用
+这些参数，而非任意设定的数值。
 
-Models supported:
-- GARCH(1,1): Volatility clustering (most common for equities/crypto)
-- Regime switching: Markov regime detection for spreads/depth
+支持的模型：
+- GARCH(1,1)：波动聚类（股票和加密资产中最常见）
+- 状态切换：用马尔可夫模型识别价差和深度所处的状态
 
-Data source: Uses actual crypto hourly data from the book's case studies.
+数据来源：使用本书案例研究中的实际加密资产小时数据。
 
-Usage:
+用法：
     from rl_calibration import CryptoMarketCalibrator
 
     calibrator = CryptoMarketCalibrator()
     params = calibrator.get_execution_env_params()
 
-    # Use in environment:
+    # 在环境中使用：
     env = ExecutionEnv(**params)
 """
 
@@ -30,71 +29,70 @@ from typing import Literal
 import numpy as np
 import polars as pl
 
-# ML4T configuration
+# ML4T 配置
 from data import load_crypto_perps
 
 
 @dataclass
 class GARCHParams:
-    """GARCH(1,1) parameters fitted to data."""
+    """根据数据拟合得到的 GARCH(1,1) 参数。"""
 
-    omega: float  # Constant term
-    alpha: float  # ARCH term (reaction to shocks)
-    beta: float  # GARCH term (persistence)
-    mu: float  # Mean return
-    unconditional_vol: float  # Long-run volatility
+    omega: float  # 常数项
+    alpha: float  # ARCH 项（对冲击的反应）
+    beta: float  # GARCH 项（持久性）
+    mu: float  # 平均收益
+    unconditional_vol: float  # 无条件波动率
 
     @property
     def persistence(self) -> float:
-        """Alpha + beta (should be < 1 for stationarity)."""
+        """alpha 与 beta 之和（平稳过程应小于 1）。"""
         return self.alpha + self.beta
 
 
 @dataclass
 class RegimeParams:
-    """Regime switching parameters fitted to data."""
+    """根据数据拟合得到的状态切换参数。"""
 
     n_regimes: int
     transition_matrix: np.ndarray  # P(regime_t+1 | regime_t)
-    regime_means: dict[str, np.ndarray]  # Mean values per regime
-    regime_stds: dict[str, np.ndarray]  # Std values per regime
+    regime_means: dict[str, np.ndarray]  # 各状态下的均值
+    regime_stds: dict[str, np.ndarray]  # 各状态下的标准差
 
 
 @dataclass
 class ExecutionEnvParams:
-    """Calibrated parameters for ExecutionEnv."""
+    """ExecutionEnv 的校准参数。"""
 
-    # GARCH volatility model
+    # GARCH 波动率模型
     garch: GARCHParams
 
-    # Regime-dependent microstructure
+    # 状态相关的市场微观结构
     regimes: RegimeParams
 
-    # Spread parameters (as fraction of price)
+    # 价差参数（占价格的比例）
     spread_normal: float
     spread_stressed: float
 
-    # Depth parameters (in base units)
+    # 深度参数（以基础单位计）
     depth_normal: float
     depth_stressed: float
 
-    # Impact parameters
+    # 冲击参数
     permanent_impact: float
     temporary_impact: float
 
 
 class CryptoMarketCalibrator:
-    """Calibrate market simulation parameters from real crypto data.
+    """根据真实加密资产数据校准市场模拟参数。
 
-    This class loads actual crypto hourly data and fits models to produce
-    realistic simulation parameters for RL training.
+    此类加载实际加密资产小时数据并拟合模型，为强化学习训练生成符合现实的模拟参数。
 
-    Parameters
+    参数
     ----------
     symbol : str, default="BTCUSDT"
-        Crypto symbol to calibrate from
+        用于校准的加密资产代码
 
-    Example
+    示例
     -------
     >>> calibrator = CryptoMarketCalibrator("BTCUSDT")
     >>> params = calibrator.get_execution_env_params()
@@ -112,12 +110,12 @@ class CryptoMarketCalibrator:
         self._returns: np.ndarray | None = None
 
     def load_data(self) -> pl.DataFrame:
-        """Load crypto OHLCV data via canonical loader.
+        """通过规范加载器读取加密资产 OHLCV 数据。
 
-        Returns
+        返回值
         -------
         pl.DataFrame
-            Hourly OHLCV data for the symbol
+            指定资产的小时 OHLCV 数据
         """
         if self._df is not None:
             return self._df
@@ -130,19 +128,19 @@ class CryptoMarketCalibrator:
             )
             raise ValueError(f"Symbol {self.symbol} not found. Available: {all_symbols[:10]}")
 
-        # Sort by time
+        # 按时间排序
         df = df.sort("timestamp")
         self._df = df
 
         return df
 
     def compute_returns(self) -> np.ndarray:
-        """Compute log returns from close prices.
+        """根据收盘价计算对数收益。
 
-        Returns
+        返回值
         -------
         np.ndarray
-            Log returns (annualized for hourly data: ~8760 hours/year)
+            对数收益（小时数据按每年约 8760 小时年化）
         """
         if self._returns is not None:
             return self._returns
@@ -150,34 +148,34 @@ class CryptoMarketCalibrator:
         df = self.load_data()
         close = df["close"].to_numpy()
 
-        # Log returns
+        # 对数收益
         returns = np.diff(np.log(close))
         self._returns = returns
 
         return returns
 
     def fit_garch(self) -> GARCHParams:
-        """Fit GARCH(1,1) model to returns.
+        """根据收益拟合 GARCH(1,1) 模型。
 
-        Uses the arch library for estimation.
+        使用 arch 库进行估计。
 
-        Returns
+        返回值
         -------
         GARCHParams
-            Fitted GARCH parameters
+            拟合后的 GARCH 参数
         """
         try:
             from arch import arch_model
         except ImportError:
-            # Fallback to moment-based estimation
+            # 回退至基于矩的估计
             return self._fit_garch_moments()
 
         returns = self.compute_returns()
 
-        # Scale returns to percentage for numerical stability
+        # 将收益缩放为百分比，以提高数值稳定性
         returns_pct = returns * 100
 
-        # Fit GARCH(1,1)
+        # 拟合 GARCH(1,1)
         model = arch_model(
             returns_pct,
             vol="GARCH",
@@ -190,9 +188,8 @@ class CryptoMarketCalibrator:
         try:
             result = model.fit(disp="off", show_warning=False)
 
-            # Extract parameters and anchor the unconditional variance to the
-            # sample variance so downstream simulators receive stationary,
-            # internally consistent GARCH coefficients.
+            # 提取参数，并将无条件方差锚定到样本方差，使下游模拟器获得平稳且内部
+            # 一致的 GARCH 系数。
             alpha = result.params["alpha[1]"]
             beta = result.params["beta[1]"]
             mu = result.params["mu"] / 100
@@ -212,7 +209,7 @@ class CryptoMarketCalibrator:
             omega = max(uncond_vol**2 * (1 - alpha - beta), 1e-12)
 
         except Exception:
-            # Fallback if optimization fails
+            # 若优化失败则回退至备用方法
             return self._fit_garch_moments()
 
         return GARCHParams(
@@ -224,31 +221,31 @@ class CryptoMarketCalibrator:
         )
 
     def _fit_garch_moments(self) -> GARCHParams:
-        """Moment-based GARCH estimation (fallback).
+        """基于矩的 GARCH 估计（备用方法）。
 
-        Uses autocorrelation of squared returns to estimate parameters.
+        使用平方收益的自相关估计参数。
 
-        Returns
+        返回值
         -------
         GARCHParams
-            Estimated parameters
+            估计得到的参数
         """
         returns = self.compute_returns()
 
-        # Basic statistics
+        # 基本统计量
         mu = np.mean(returns)
         var = np.var(returns)
         vol = np.sqrt(var)
 
-        # Squared returns for GARCH estimation
+        # 用于 GARCH 估计的平方收益
         eps2 = (returns - mu) ** 2
 
-        # Autocorrelation of squared returns
+        # 平方收益的自相关
         # rho_1 = Corr(eps2_t, eps2_{t-1}) ≈ alpha(1 + alpha*beta) / (1 - beta^2 - 2*alpha*beta)
         rho_1 = np.corrcoef(eps2[1:], eps2[:-1])[0, 1]
 
-        # Typical crypto GARCH params (use rho to scale)
-        # These are ballpark estimates when formal estimation fails
+        # 典型的加密资产 GARCH 参数（使用 rho 缩放）
+        # 正式估计失败时使用这些近似值
         alpha = min(0.1, max(0.02, rho_1 * 0.3))
         beta = 0.85
         omega = var * (1 - alpha - beta)
@@ -266,47 +263,47 @@ class CryptoMarketCalibrator:
         n_regimes: int = 2,
         method: Literal["volatility", "hmm"] = "volatility",
     ) -> RegimeParams:
-        """Detect market regimes from data.
+        """根据数据识别市场状态。
 
-        Parameters
+        参数
         ----------
         n_regimes : int, default=2
-            Number of regimes (typically 2: normal/stressed)
+            状态数量（通常为 2：正常/承压）
         method : str, default="volatility"
-            Detection method:
-            - "volatility": Simple threshold on rolling volatility
-            - "hmm": Hidden Markov Model (requires hmmlearn)
+            识别方法：
+            - "volatility"：基于滚动波动率的简单阈值法
+            - "hmm"：隐马尔可夫模型（需要 hmmlearn）
 
-        Returns
+        返回值
         -------
         RegimeParams
-            Regime parameters including transition probabilities
+            状态参数，包括转移概率
         """
         df = self.load_data()
         returns = self.compute_returns()
 
-        # Rolling volatility (24-hour window for hourly data)
+        # 滚动波动率（小时数据使用 24 小时窗口）
         window = 24
         rolling_vol = np.array(
             [np.std(returns[max(0, i - window) : i + 1]) for i in range(len(returns))]
         )
 
         if method == "volatility":
-            # Simple threshold-based regime detection
+            # 基于简单阈值识别市场状态
             vol_threshold = np.percentile(rolling_vol, 75)
             regime = (rolling_vol > vol_threshold).astype(int)
 
-            # Estimate transition probabilities
+            # 估计转移概率
             transitions = np.zeros((n_regimes, n_regimes))
             for t in range(1, len(regime)):
                 transitions[regime[t - 1], regime[t]] += 1
 
-            # Normalize rows
+            # 对各行进行归一化
             row_sums = transitions.sum(axis=1, keepdims=True)
-            row_sums[row_sums == 0] = 1  # Avoid division by zero
+            row_sums[row_sums == 0] = 1  # 避免除以零
             transition_matrix = transitions / row_sums
 
-            # Regime-specific statistics
+            # 各状态的统计量
             regime_means = {
                 "volatility": np.array(
                     [
@@ -337,7 +334,7 @@ class CryptoMarketCalibrator:
             }
 
         else:
-            # HMM-based (requires hmmlearn)
+            # 基于 HMM 的方法（需要 hmmlearn）
             try:
                 from hmmlearn.hmm import GaussianHMM
 
@@ -356,7 +353,7 @@ class CryptoMarketCalibrator:
                     "returns": np.array([np.std(returns[regime == r]) for r in range(n_regimes)]),
                 }
             except ImportError:
-                # Fall back to volatility method
+                # 回退至波动率方法
                 return self.fit_regimes(n_regimes, method="volatility")
 
         return RegimeParams(
@@ -367,27 +364,27 @@ class CryptoMarketCalibrator:
         )
 
     def estimate_spread_depth(self) -> tuple[float, float, float, float]:
-        """Estimate spread and depth parameters.
+        """估计价差和深度参数。
 
-        For crypto, we estimate from high-low range as proxy for spread,
-        and volume as proxy for depth.
+        对于加密资产，使用最高价与最低价的区间作为价差代理指标，使用成交量作为深度
+        代理指标。
 
-        Returns
+        返回值
         -------
         tuple
-            (spread_normal, spread_stressed, depth_normal, depth_stressed)
+            (正常状态价差、承压状态价差、正常状态深度、承压状态深度)
         """
         df = self.load_data()
         returns = self.compute_returns()
 
-        # Use high-low range as spread proxy (skip first to align with returns)
-        # Spread ≈ (High - Low) / Close
+        # 使用高低价区间作为价差代理指标（跳过首个观测以与收益对齐）
+        # 价差 ≈ (最高价 - 最低价) / 收盘价
         spread_proxy = ((df["high"] - df["low"]) / df["close"]).to_numpy()[1:]
 
-        # Volume as depth proxy (align with returns - skip first observation)
+        # 使用成交量作为深度代理指标（与收益对齐，跳过首个观测）
         volume = df["volume"].to_numpy()[1:]
 
-        # Regime split (simple: low vol = normal, high vol = stressed)
+        # 划分状态（简单规则：低波动率为正常，高波动率为承压）
         window = 24
         rolling_vol = np.array(
             [np.std(returns[max(0, i - window) : i + 1]) for i in range(len(returns))]
@@ -395,70 +392,69 @@ class CryptoMarketCalibrator:
         vol_threshold = np.percentile(rolling_vol, 75)
         is_stressed = rolling_vol > vol_threshold
 
-        # All arrays now have same length (len(returns))
-        # Clip outliers instead of removing (preserves alignment)
+        # 现在所有数组长度均相同（len(returns)）
+        # 裁剪异常值而非删除，保留序列对齐
         spread_cap = np.percentile(spread_proxy, 99)
         spread_proxy = np.clip(spread_proxy, 0, spread_cap)
 
-        # Regime-specific statistics
+        # 各状态的统计量
         spread_normal = float(np.median(spread_proxy[~is_stressed]))
         spread_stressed = float(np.median(spread_proxy[is_stressed]))
 
-        # Depth (normalized by typical volume)
+        # 深度（按典型成交量归一化）
         depth_normal = float(np.median(volume[~is_stressed]))
         depth_stressed = float(np.median(volume[is_stressed]))
 
         return spread_normal, spread_stressed, depth_normal, depth_stressed
 
     def estimate_impact(self) -> tuple[float, float]:
-        """Estimate market impact parameters.
+        """估计市场冲击参数。
 
-        Uses Amihud illiquidity ratio as a proxy for impact.
+        使用 Amihud 非流动性比率作为冲击的代理指标。
 
-        Returns
+        返回值
         -------
         tuple
-            (permanent_impact, temporary_impact)
+            (永久冲击、暂时冲击)
         """
         df = self.load_data()
         returns = self.compute_returns()
-        volume = df["volume"].to_numpy()[1:]  # Align with returns
+        volume = df["volume"].to_numpy()[1:]  # 与收益对齐
 
-        # Amihud illiquidity: |return| / dollar_volume
+        # Amihud 非流动性指标：|收益| / 成交额
         close = df["close"].to_numpy()[1:]
         dollar_volume = volume * close
 
-        # Avoid division by zero
+        # 避免除以零
         dollar_volume = np.maximum(dollar_volume, 1)
 
         illiq = np.abs(returns) / dollar_volume
         median_illiq = np.median(illiq)
 
-        # Scale to realistic impact coefficients
-        # These relate move to trade size
-        # Permanent impact: fraction of price move per unit traded
-        # Temporary impact: additional cost for immediacy
-        permanent_impact = float(median_illiq * 1e6)  # Scale for reasonable units
-        temporary_impact = float(permanent_impact * 0.1)  # Temporary < permanent
+        # 缩放为较现实的冲击系数
+        # 这些系数描述价格变动与交易规模之间的关系
+        # 永久冲击：每单位成交量对应的价格变动比例
+        # 暂时冲击：即时成交的额外成本
+        permanent_impact = float(median_illiq * 1e6)  # 缩放到合理单位
+        temporary_impact = float(permanent_impact * 0.1)  # 暂时冲击 < 永久冲击
 
-        # Cap at reasonable values
+        # 限制在合理范围内
         permanent_impact = min(0.5, max(0.01, permanent_impact))
         temporary_impact = min(0.1, max(0.001, temporary_impact))
 
         return permanent_impact, temporary_impact
 
     def get_execution_env_params(self) -> ExecutionEnvParams:
-        """Get all calibrated parameters for ExecutionEnv.
+        """获取 ExecutionEnv 所需的全部校准参数。
 
-        This is the main entry point. Call this to get parameters
-        calibrated from real market data.
+        这是主要入口。调用此方法以获取根据真实市场数据校准的参数。
 
-        Returns
+        返回值
         -------
         ExecutionEnvParams
-            Complete set of calibrated parameters
+            完整的校准参数集
 
-        Example
+        示例
         -------
         >>> calibrator = CryptoMarketCalibrator("BTCUSDT")
         >>> params = calibrator.get_execution_env_params()
@@ -484,7 +480,7 @@ class CryptoMarketCalibrator:
         )
 
     def summary(self) -> str:
-        """Print calibration summary."""
+        """打印校准摘要。"""
         params = self.get_execution_env_params()
 
         lines = [
@@ -517,26 +513,26 @@ class CryptoMarketCalibrator:
         return "\n".join(lines)
 
 
-# Convenience function for quick calibration
+# 用于快速校准的便捷函数
 def get_calibrated_params(symbol: str = "BTCUSDT") -> ExecutionEnvParams:
-    """Quick function to get calibrated parameters.
+    """快速获取校准参数。
 
-    Parameters
+    参数
     ----------
     symbol : str
-        Crypto symbol to calibrate from
+        用于校准的加密资产代码
 
-    Returns
+    返回值
     -------
     ExecutionEnvParams
-        Calibrated parameters for RL environments
+        强化学习环境的校准参数
     """
     calibrator = CryptoMarketCalibrator(symbol)
     return calibrator.get_execution_env_params()
 
 
 if __name__ == "__main__":
-    # Demo calibration
+    # 校准示例
     print("Calibrating from BTCUSDT...")
     calibrator = CryptoMarketCalibrator("BTCUSDT")
     print(calibrator.summary())

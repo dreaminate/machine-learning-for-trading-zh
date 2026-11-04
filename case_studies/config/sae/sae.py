@@ -1,12 +1,12 @@
-"""Supervised Autoencoder (Jane Street architecture).
+"""监督式自编码器（Jane Street 架构）。
 
-Three-headed network:
-1. Decoder: reconstructs input features (regularization)
-2. Aux Head: predicts from bottleneck (forces predictive embedding)
-3. Main Head: full MLP with skip connection (best predictions)
+三头网络：
+1. Decoder：重建输入特征（正则化）
+2. Aux Head：从瓶颈层预测（促使嵌入具备预测能力）
+3. Main Head：带跳跃连接的完整 MLP（预测效果最佳）
 
-Features: BatchNorm, Swish activation, GaussianNoise, skip connections.
-Supports both classification (sigmoid) and regression (linear) output.
+包含 BatchNorm、Swish 激活、GaussianNoise 和跳跃连接。
+分类输出（sigmoid）和回归输出（linear）均支持。
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ import torch.nn as nn
 
 
 class Swish(nn.Module):
-    """Swish activation: x * sigmoid(x).
+    """Swish 激活：x * sigmoid(x)。
 
-    Also known as SiLU. Implemented explicitly for pedagogical clarity.
-    Better than ReLU: smooth, non-monotonic, self-gated, no dead neurons.
+    也称 SiLU。为便于教学，直接显式实现。
+    相较 ReLU 的优点：平滑、非单调、自门控，且不会产生死神经元。
     """
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -27,13 +27,13 @@ class Swish(nn.Module):
 
 
 class GaussianNoise(nn.Module):
-    """Additive Gaussian noise during training (dropout alternative).
+    """训练期间添加的高斯噪声（dropout 的替代方式）。
 
-    Unlike dropout (multiplicative), this adds continuous noise.
-    Better for continuous features where we want uncertainty, not zeroing.
+    与 dropout 的乘性处理不同，此处添加连续噪声。
+    对于希望引入不确定性、而非将连续特征置零的情况，这种方式更合适。
 
-    Args:
-        std: Standard deviation of noise to add
+    参数：
+        std：所加噪声的标准差
     """
 
     def __init__(self, std: float = 0.1):
@@ -48,28 +48,25 @@ class GaussianNoise(nn.Module):
 
 
 class SupervisedAutoencoder(nn.Module):
-    """Jane Street Supervised Autoencoder MLP.
+    """Jane Street 监督式自编码器 MLP。
 
-    Three-headed architecture:
-    1. Decoder: reconstructs input features (regularization)
-    2. Aux Head: predicts from bottleneck (forces predictive embedding)
-    3. Main Head: full MLP with skip connection (best predictions)
+    三头架构：
+    1. Decoder：重建输入特征（正则化）
+    2. Aux Head：从瓶颈层预测（促使嵌入具备预测能力）
+    3. Main Head：带跳跃连接的完整 MLP（预测效果最佳）
 
-    Args:
-        n_features: Number of input features
-        n_labels: Number of output labels
-        hidden_units: Hidden layer sizes [encoder, decoder_mlp, mlp1, mlp2, ...]
-        dropout_rates: Dropout rates for each position
-        noise_std: Standard deviation for input noise
-        output_activation: "sigmoid" for classification, "linear" for regression
+    参数：
+        n_features：输入特征数量
+        n_labels：输出标签数量
+        hidden_units：各隐藏层大小 [encoder, decoder_mlp, mlp1, mlp2, ...]
+        dropout_rates：各位置的 dropout 比例
+        noise_std：输入噪声的标准差
+        output_activation：分类使用 "sigmoid"，回归使用 "linear"
     """
 
-    # Keras `BatchNormalization()` defaults are eps=1e-3, momentum=0.99 for the
-    # running-stat update. PyTorch flips the convention: `momentum` is the weight
-    # given to the new batch, so the Keras-equivalent is 1 - 0.99 = 0.01. Using
-    # PyTorch's defaults (eps=1e-5, momentum=0.1) makes eval-time stats
-    # heavily skew toward the last training cross-section seen in each epoch,
-    # producing chronological drift on financial panels.
+    # Keras 的 `BatchNormalization()` 默认使用 eps=1e-3、momentum=0.99 来更新运行统计量。PyTorch 的惯例相反：
+    # `momentum` 表示新批次的权重，因此与 Keras 等效的数值是 1 - 0.99 = 0.01。使用 PyTorch 默认值（eps=1e-5、momentum=0.1）
+    # 会使每轮训练中评估时的统计量严重偏向最后看到的横截面，从而在金融面板上产生时间顺序漂移。
     BN_EPS = 1e-3
     BN_MOMENTUM = 0.01
 
@@ -112,7 +109,7 @@ class SupervisedAutoencoder(nn.Module):
         bn_eps = self.BN_EPS
         bn_mom = self.BN_MOMENTUM
 
-        # Encoder: input -> bottleneck
+        # 编码器：输入 -> 瓶颈层
         self.input_bn = nn.BatchNorm1d(n_features, eps=bn_eps, momentum=bn_mom)
         self.input_noise = GaussianNoise(noise_std)
         self.encoder = nn.Sequential(
@@ -121,11 +118,11 @@ class SupervisedAutoencoder(nn.Module):
             Swish(),
         )
 
-        # Decoder: reconstruct input from bottleneck
+        # 解码器：从瓶颈层重建输入
         self.decoder_dropout = nn.Dropout(dropout_rates[1])
         self.decoder = nn.Linear(hidden_units[0], n_features)
 
-        # Auxiliary head: predict from decoder output
+        # 辅助头：根据解码器输出进行预测
         def _make_output_act() -> nn.Module:
             return nn.Sigmoid() if output_activation == "sigmoid" else nn.Identity()
 
@@ -138,7 +135,7 @@ class SupervisedAutoencoder(nn.Module):
             _make_output_act(),
         )
 
-        # Main MLP head with skip connection
+        # 带跳跃连接的主 MLP 头
         concat_dim = n_features + hidden_units[0]
         self.main_bn = nn.BatchNorm1d(concat_dim, eps=bn_eps, momentum=bn_mom)
         self.main_dropout_input = nn.Dropout(dropout_rates[3])
@@ -163,12 +160,12 @@ class SupervisedAutoencoder(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Forward pass returning all three outputs.
+        """前向传播并返回全部三个输出。
 
-        Returns:
-            decoded: reconstructed features (for MSE loss)
-            aux_pred: auxiliary predictions
-            main_pred: main predictions (best quality)
+        返回：
+            decoded：重建的特征（用于 MSE 损失）
+            aux_pred：辅助预测
+            main_pred：主预测（效果最佳）
         """
         x_norm = self.input_bn(x)
         x_noisy = self.input_noise(x_norm)
@@ -187,11 +184,10 @@ class SupervisedAutoencoder(nn.Module):
         return decoded, aux_pred, main_pred
 
     def predict(self, x: torch.Tensor) -> torch.Tensor:
-        """Main predictions only (for inference).
+        """仅返回主预测（用于推理）。
 
-        Forces ``eval`` mode so dropout, Gaussian noise, and BatchNorm batch
-        statistics never leak into predictions even if the caller forgot to
-        switch the model out of training mode. Restores the prior mode on exit.
+        强制切换到 ``eval`` 模式，确保即使调用方忘记退出训练模式，dropout、高斯噪声和 BatchNorm 批次统计量也不会影响预测。
+        返回时恢复模型原有模式。
         """
         was_training = self.training
         self.eval()

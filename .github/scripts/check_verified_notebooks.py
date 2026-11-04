@@ -1,20 +1,18 @@
-"""Gate: a notebook that has been verified may not be changed by accident.
+"""检查：已验证的 Notebook 不得被意外改动。
 
-Verification is an assertion about one exact version of a file. Four times in the seven days to
-2026-08-06, a batch "bring everything to the standard" commit landed on top of notebooks that had
-already been verified - PR #478 did it to 34 of 45 in a single commit - and every one of those
-verdicts silently stopped describing anything that exists. Nothing in the tooling noticed, because
-nothing recorded which version had been verified.
+验证是针对文件某个精确版本作出的断言。在截至 2026-08-06 的七天中，有四次
+“把所有内容调整到标准”的批量提交改动了已经验证的 Notebook；PR #478 一次提交就改动了
+45 份中的 34 份，使每个原有判定静默地不再描述任何现存内容。工具没有察觉，
+因为没有任何地方记录经过验证的是哪个版本。
 
-``.verified-notebooks.tsv`` records it: one row per verified notebook, with the git blob hash of the
-``.py`` at the moment its verifier signed off. This gate fails a commit that changes a listed ``.py``
-while leaving its row intact. Discarding a verification stays possible and becomes explicit - drop or
-update the row in the same commit, which puts it in the diff where a reviewer sees it.
+``.verified-notebooks.tsv`` 记录这一信息：每个已验证 Notebook 占一行，保存验证者确认时
+``.py`` 的 Git blob 哈希。若提交改动了清单中的 ``.py`` 却保留原有记录，本检查会使提交失败。
+仍然可以撤销验证，但必须明确进行：在同一提交中删除或更新对应行，使其进入审查者可见的差异。
 
-Usage::
+用法::
 
-    uv run python .github/scripts/check_verified_notebooks.py            # staged changes
-    uv run python .github/scripts/check_verified_notebooks.py --audit    # worktree vs the manifest
+    uv run python .github/scripts/check_verified_notebooks.py            # 暂存改动
+    uv run python .github/scripts/check_verified_notebooks.py --audit    # 工作树与清单对比
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ def _git(*args: str) -> str:
 
 
 def _parse(text: str) -> dict[str, str]:
-    """path -> py_blob, from a manifest's text. Blank lines and the header are skipped."""
+    """从清单文本解析 path -> py_blob，跳过空行和表头。"""
     rows: dict[str, str] = {}
     for line in text.splitlines():
         if not line.strip() or line.startswith("#"):
@@ -48,12 +46,11 @@ def _parse(text: str) -> dict[str, str]:
 
 
 def _index_blobs(paths: list[str]) -> dict[str, str]:
-    """path -> the blob git would commit for it. Absent means the commit has no such file.
+    """path -> Git 将为其提交的 blob。缺失意味着提交中没有该文件。
 
-    Asking about the listed paths rather than about the staged ones is what makes a
-    deletion and a rename visible. Both leave the recorded path with no blob in the index,
-    and a rename additionally writes the same content somewhere the manifest cannot vouch
-    for, so neither can be distinguished from "still there" by looking at what changed.
+    查询清单中的路径，而非暂存路径，才能发现删除和重命名。两者都会使索引中的已记录路径
+    不再有 blob；重命名还会将相同内容写到清单无法担保的位置，
+    因此只看哪些内容发生了变化，无法将这两种情况与“仍然存在”区分开。
     """
     if not paths:
         return {}
@@ -88,7 +85,7 @@ def main(argv: list[str]) -> int:
         print(f"--- {len(moved)} of {len(recorded)} verified notebooks have moved ---")
         return 1 if moved else 0
 
-    # The manifest as this commit will leave it: a row dropped or updated here is consent.
+    # 按本提交完成后的状态读取清单：在此删除或更新一行，表示明确接受该变化。
     after = _parse(_git("show", ":" + MANIFEST.name) or MANIFEST.read_text())
 
     violations = []

@@ -1,11 +1,8 @@
-"""The batch gather must emit the batches the per-sequence path emitted.
+"""批量 gather 必须生成与逐序列路径相同的 batch。
 
-``FoldSequenceDataset.__getitems__`` replaced one Python call per sequence with one
-strided gather. Sequence runs already registered under the old path stay valid only if
-the change is invisible to the model: the same sequences in the same batches in the same
-order, with the same bits in every window. That is what these tests assert, by running
-the same sampler over the gather and over a view of the dataset that hides
-``__getitems__`` and so takes the path the loader took before.
+``FoldSequenceDataset.__getitems__`` 用一次跨步 gather 替代了每个 sequence 一次 Python 调用。只有当模型完全看不到这一变化时，
+按旧路径登记的 sequence 运行才仍然有效：sequence、batch、顺序都相同，且每个窗口的二进制位都一致。这正是这些测试要断言的内容：
+对 gather 和隐藏 ``__getitems__`` 的数据集视图使用相同 sampler，后者会走 loader 之前使用的路径。
 """
 
 from __future__ import annotations
@@ -30,7 +27,7 @@ N_FEATURES = 5
 
 
 class _PerItemView(Dataset):
-    """The dataset without ``__getitems__``, which is the path the loader took before."""
+    """不提供 ``__getitems__`` 的数据集视图，也就是 loader 过去采用的路径。"""
 
     def __init__(self, dataset: FoldSequenceDataset) -> None:
         self._dataset = dataset
@@ -43,14 +40,14 @@ class _PerItemView(Dataset):
 
 
 def _synthetic_store() -> SequenceStore:
-    """A store with uneven symbols and missing cells, which is the shape folds have."""
+    """构造一个 symbol 数量不均且包含缺失单元格的 store，模拟 fold 的实际形态。"""
 
     rng = np.random.default_rng(11)
     features, targets, timestamps, entities = [], [], [], []
     symbol_idx, end_idx = [], []
     for symbol, length in enumerate(SYMBOL_LENGTHS):
         feats = rng.standard_normal((length, N_FEATURES)).astype(np.float32)
-        # Unobserved cells reach the gather as NaN, so they have to survive it bit for bit.
+        # 未观测单元格以 NaN 形式进入 gather，因此必须逐位保留。
         feats[rng.random(feats.shape) < 0.1] = np.nan
         features.append(feats)
         targets.append(rng.standard_normal(length).astype(np.float32))
@@ -72,7 +69,7 @@ def _synthetic_store() -> SequenceStore:
 
 
 def _assert_bit_identical(gathered: torch.Tensor, per_item: torch.Tensor) -> None:
-    """Compare the raw bits, so a NaN counts as equal to itself and to nothing else."""
+    """直接比较原始位，因此 NaN 只会与自身比较为相等，不会与其他值相等。"""
 
     assert gathered.dtype == per_item.dtype
     assert gathered.shape == per_item.shape
@@ -82,7 +79,7 @@ def _assert_bit_identical(gathered: torch.Tensor, per_item: torch.Tensor) -> Non
 
 
 def _loaders(dataset: FoldSequenceDataset, collate, *, batch_size: int, shuffle: bool):
-    """The same sampler over the gather and over the per-sequence path."""
+    """使用同一个 sampler 分别运行 gather 路径和逐序列路径。"""
 
     def build(source, seed: int = 1234):
         return DataLoader(
@@ -138,7 +135,7 @@ def test_the_gathered_evaluation_batches_keep_their_timestamps_and_entities(
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 def test_a_gathered_batch_needs_no_copy_to_reach_the_model() -> None:
-    """The training loop's ``.to(device)`` must be a no-op, not a second transfer."""
+    """训练循环中的 ``.to(device)`` 必须是空操作，不能再次传输数据。"""
 
     dataset = FoldSequenceDataset(_synthetic_store(), device="cuda")
     assert dataset.returns_device_tensors
@@ -151,10 +148,9 @@ def test_a_gathered_batch_needs_no_copy_to_reach_the_model() -> None:
 def test_a_store_too_big_for_the_card_is_gathered_on_the_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The fallback is chosen by measuring, before anything is allocated.
+    """备用路径应在分配任何内存前通过测量确定。
 
-    Without a card `_resolve_gather_device` returns the host before it measures
-    anything, so this case passes on a CPU-only runner whatever the measurement does.
+    没有 GPU 卡时，`_resolve_gather_device` 会在测量前返回 host，因此无论测量结果如何，此案例都会在仅有 CPU 的 runner 上通过。
     """
 
     store = _synthetic_store()
@@ -170,7 +166,7 @@ def test_a_store_too_big_for_the_card_is_gathered_on_the_host(
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 def test_the_fit_measurement_counts_what_this_process_can_reuse() -> None:
-    """A released fold's blocks are still this process's to allocate."""
+    """已释放 fold 的内存块仍可由当前进程重新分配使用。"""
 
     device = torch.device("cuda")
     assert _device_available_bytes(device) >= torch.cuda.mem_get_info(device)[0]

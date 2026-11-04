@@ -14,68 +14,71 @@
 # ---
 
 # %% [markdown]
-# # How much do you actually know from a Sharpe ratio?
+# <a id="how-much-do-you-actually-know-from-a-sharpe-ratio"></a>
 #
-# **Docker image**: `ml4t`
+# # 从 Sharpe 比率中究竟能知道多少？
 #
-# ## Purpose
-# A Sharpe ratio is an estimate computed from a sample, and like any estimate it has a distribution
-# around the quantity it is estimating. That distribution is much wider than most people expect: on
-# one year of daily data, the standard error of an annualized Sharpe is on the order of one, so a
-# strategy that reports a comfortably positive figure and a strategy with no edge at all produce
-# overlapping evidence.
+# **Docker 镜像**：`ml4t`
 #
-# This notebook builds the tools for saying how much a single strategy's Sharpe is worth: the
-# probability that its true value exceeds a benchmark, the amount of history that probability would
-# need to be convincing, and what changes when returns are skewed, fat-tailed or serially
-# dependent - all three of which real returns are.
+# <a id="purpose"></a>
 #
-# It deliberately stops short of the harder problem. Everything here treats one strategy, chosen in
-# advance. A Sharpe that is the largest of many searched over needs a different correction, and
-# `12_dsr_validation` is where that happens.
+# ## 目的
+# Sharpe 比率是根据样本计算出的估计值，和任何估计值一样，围绕其所估计的真实量存在抽样分布。这个分布比大多数人预期的宽得多：对于一年的日频数据，年化 Sharpe 的标准误差约为1。因此，报告出明显正值的策略与完全没有优势的策略，其统计证据也会相互重叠。
 #
-# ## Learning objectives
+# 本 notebook 提供评估单个策略 Sharpe 比率所需的工具：其真实值超过基准的概率、要让这一概率具有说服力所需的历史数据长度，以及当收益存在偏度、厚尾或序列依赖——这三种特征在真实收益中都很常见——时结果会如何变化。
 #
-# - Put a confidence interval around a Sharpe ratio, and read it against the point estimate.
-# - Compute the probability that a strategy's true Sharpe exceeds a threshold, from the sample's
-#   own skewness and kurtosis rather than from a normal assumption.
-# - Work out how many observations a target Sharpe needs before it could be distinguished from
-#   zero, and use that number to decide whether an experiment is worth running.
-# - Annualize a Sharpe when returns are serially dependent, and judge how much to trust the
-#   correction on a sample of realistic length.
-# - Say why a large Sharpe picked from many candidates is not evidence, even when its
-#   single-strategy statistics look convincing.
+# 本 notebook 刻意不处理更难的问题。这里始终分析事先选定的单个策略。从大量候选策略中搜索并挑出的最大 Sharpe 需要另一种校正，相关内容见 `12_dsr_validation`。
 #
-# ## Book reference
-# Chapter 16, Section 16.7 (strategy-level overfitting control).
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# - Daily return series, annualized Sharpe ratios, and a working idea of a sampling distribution.
+# - 为 Sharpe 比率计算置信区间，并结合点估计解读该区间。
+# - 根据样本自身的偏度和峰度，而非正态分布假设，计算策略真实 Sharpe 超过某个阈值的概率。
+# - 计算目标 Sharpe 需要多少观测值才能与零区分开，并据此决定是否值得开展实验。
+# - 当收益存在序列依赖时对 Sharpe 进行年化，并判断在现实长度的样本上应在多大程度上相信该校正。
+# - 说明为什么从众多候选者中挑出的高 Sharpe 并不能构成证据，即使它的单策略统计量看起来很有说服力。
 #
-# ## The vocabulary, defined once
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# 第16章第16.7节（策略层面的过拟合控制）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 日收益序列、年化 Sharpe 比率，以及对抽样分布的基本理解。
+#
+# <a id="the-vocabulary-defined-once"></a>
+#
+# ## 本 notebook 中使用的术语（在此统一定义）
 #
 # | | |
 # |---|---|
-# | **PSR**, probabilistic Sharpe ratio | The probability that a strategy's true Sharpe exceeds a stated benchmark, given the sample's length and shape |
-# | **MinTRL**, minimum track record length | The number of observations at which an observed Sharpe would clear a significance threshold |
-# | **Power planning** | The number of observations needed *before* collecting them, to have a stated chance of detecting a target Sharpe if it is real |
-# | **DSR**, deflated Sharpe ratio | The PSR corrected for having selected the largest of many candidates. `12_dsr_validation` |
-# | **Lo annualization** | Scaling a Sharpe from one frequency to another when returns are serially dependent, rather than by the square root of the frequency ratio |
+# | **PSR**，probabilistic Sharpe ratio | 给定样本长度和分布形态，策略真实 Sharpe 超过指定基准的概率 |
+# | **MinTRL**，minimum track record length | 观测 Sharpe 达到显著性阈值所需的观测数 |
+# | **统计功效规划**（Power planning） | *在*收集数据之前，为了在目标 Sharpe 确实存在时有指定概率将其检出，所需的观测数 |
+# | **DSR**，deflated Sharpe ratio | 对从多个候选者中选择最大值进行校正后的 PSR。`12_dsr_validation` |
+# | **Lo 年化** | 当收益存在序列依赖时，将 Sharpe 从一种频率换算至另一种频率，而非直接乘以频率比的平方根 |
 #
-# ## References
+# <a id="references"></a>
+#
+# ## 参考文献
 #
 # - López de Prado et al. (2025). "How to Use the Sharpe Ratio". ADIA Lab.
 # - Bailey & López de Prado (2014). "The Deflated Sharpe Ratio".
 # - Lo (2002). "The Statistics of Sharpe Ratios".
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Fixed-strategy Sharpe inference and track-record planning."""
+"""固定策略的 Sharpe 推断与业绩记录规划。"""
 
-# Visualization
+# 可视化
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -93,7 +96,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides after this cell
+# 生产环境默认值——Papermill 会在此单元格后注入覆盖值
 N_SIMULATIONS = 1000
 SAMPLE_START = "2020"
 SAMPLE_END = "2023"
@@ -107,22 +110,17 @@ SEARCH_TRUE_SR = 0.8
 SEED = 42
 
 # %% [markdown]
-# ### What each setting decides
+# <a id="what-each-setting-decides"></a>
 #
-# **Monte Carlo draws.** How many synthetic track records the sampling-distribution demonstration
-# generates. More draws sharpen the histogram and change nothing about the estimator.
+# ### 各项设置的作用
 #
-# **Sample window.** The years of SPY history every real-data example uses. Short enough to be a
-# realistic evaluation window and, as the notebook shows, far too short for the statistics people
-# routinely compute on it.
+# **蒙特卡洛抽样次数。** 抽样分布演示要生成多少条合成业绩记录。增加抽样次数会让直方图更平滑，但不会改变估计量本身。
 #
-# **Demonstration strategy.** A true annualized Sharpe, a sample length and an annual volatility.
-# Only the first two matter: the volatility cancels out of a Sharpe ratio and is there so the
-# simulated returns are on a recognizable scale.
+# **样本窗口。** 所有真实数据示例使用的 SPY 历史数据时间范围。该窗口足够短，可以作为现实的评估期；但正如本 notebook 所示，它远不足以支撑人们通常在其上计算的那些统计量。
 #
-# **Search experiment.** How many strategies are tested, how many of them are real, how long each
-# track record is, and what Sharpe the real ones have. These decide how badly a naive reading of
-# the selected strategy's statistics fails, which is the point of section 6.
+# **演示策略。** 参数包括真实年化 Sharpe、样本长度和年化波动率。只有前两项会影响结果：计算 Sharpe 比率时波动率会抵消；设置波动率是为了让模拟收益处于容易理解的尺度。
+#
+# **搜索实验。** 参数包括测试的策略数、其中真实有效的策略数、每条业绩记录的长度，以及真实策略的 Sharpe。这些参数决定了对入选策略统计量的简单解读会出错得多严重；这正是第6节要说明的问题。
 
 # %%
 set_global_seeds(SEED)
@@ -136,85 +134,70 @@ print(f"Sample used below:  {spy_sample.index[0]:%Y-%m-%d} to {spy_sample.index[
 print(f"Observations in the sample: {len(spy_sample):,}")
 
 # %% [markdown]
-# ## 1. What a Sharpe ratio's sampling distribution looks like
+# <a id="1-what-a-sharpe-ratios-sampling-distribution-looks-like"></a>
 #
-# The Sharpe ratio is a **point estimate** with sampling uncertainty. For i.i.d.
-# normal returns at the native frequency:
+# ## 1. Sharpe 比率的抽样分布是什么样的
+#
+# Sharpe 比率是一个存在抽样不确定性的**点估计**。当原生频率的收益独立同分布且服从正态分布时：
 #
 # $$\hat{SR} \sim \mathcal{N}\!\left(SR,\;\sqrt{\frac{1 + \tfrac{1}{2}SR^{2}}{T}}\right).$$
 #
-# Real returns are non-normal *and* serially dependent, and both effects change
-# the standard error of $\widehat{SR}$. We separate the two adjustments:
+# 真实收益既可能非正态，*也*可能存在序列依赖，这两种影响都会改变 $\widehat{SR}$ 的标准误差。下面分别处理这两项调整：
 #
-# 1. **Non-normal i.i.d. (Mertens 2002).** With sample skewness $\gamma_3$ and
-#    kurtosis $\gamma_4$, the per-period variance is
+# 1. **非正态独立同分布（Mertens 2002）。** 给定样本偏度 $\gamma_3$ 和峰度 $\gamma_4$，每期方差为
 #
 #    $$\text{Var}\bigl(\widehat{SR}\bigr) = \frac{1}{T}\!\left[1 - \gamma_3\,\widehat{SR} + \tfrac{\gamma_4 - 1}{4}\widehat{SR}^{\,2}\right].$$
 #
-#    This is the asymptotic form. The implementation uses $T-1$ for the
-#    finite-sample Bessel correction in the PSR derivation.
+#    这是渐近形式。PSR 推导中的实现使用 $T-1$ 进行有限样本贝塞尔校正。
 #
-# 2. **Autocorrelation-corrected annualization (Lo 2002, Eq. 17).** If we
-#    estimate $\widehat{SR}(1)$ at the native frequency, the annualized value
-#    is *not* $\sqrt{q}\,\widehat{SR}(1)$ when returns are autocorrelated. §4
-#    implements Lo's correction and shows the gap on real returns.
+# 2. **自相关校正年化（Lo 2002，公式17）。** 如果在原生频率下估计 $\widehat{SR}(1)$，当收益存在自相关时，年化结果就*不等于* $\sqrt{q}\,\widehat{SR}(1)$。§4 会实现 Lo 的校正，并用真实收益展示两者差异。
 #
-# For the **combined** non-normal + AR(1) variance,
-# `ml4t.diagnostic.evaluation.stats.sharpe_inference.compute_sharpe_variance`
-# implements the López de Prado (2025) closed form; we benchmark against it
-# in §8.
+# 对于**非正态 + AR(1)** 的组合方差，`ml4t.diagnostic.evaluation.stats.sharpe_inference.compute_sharpe_variance` 实现了 López de Prado（2025）的闭式公式；我们将在 §8 中与之对照。
 
 
 # %%
 def sharpe_ratio_variance(
     sr: float, n: int, skewness: float = 0.0, kurtosis: float = 3.0, periods_per_year: int = 252
 ) -> float:
-    """Return Mertens' iid, non-normal variance for annualized Sharpe.
+    """计算在独立同分布、非正态收益下年化 Sharpe 的 Mertens 方差估计。
 
-    Autocorrelation is excluded. Use ``lo_2002_annualized_sharpe`` for
-    serial-correlation-aware annualization or the library variance routine for
-    the combined non-normal and AR(1) correction.
+    此处不考虑自相关。若要对序列相关进行年化校正，请使用 ``lo_2002_annualized_sharpe``；若要同时校正非正态和 AR(1)，请使用库中的方差计算函数。
     """
     if n < 2:
         raise ValueError("Need at least 2 observations for Sharpe-ratio inference.")
 
-    # Convert annualized SR to per-period SR for the Mertens formula.
+    # 将年化 SR 转换为每期 SR，以便代入 Mertens 公式。
     sr_period = sr / np.sqrt(periods_per_year)
     excess_kurtosis = kurtosis - 3
 
-    # Finite-sample PSR variance uses n - 1 (Bessel correction).
+    # 有限样本 PSR 方差使用 n - 1（贝塞尔校正）。
     variance_numerator = 1 - sr_period * skewness + 0.25 * sr_period**2 * (excess_kurtosis + 2)
     if variance_numerator <= 0:
         raise ValueError("The estimated Sharpe-ratio variance must be positive.")
     var_period = variance_numerator / (n - 1)
 
-    # Scale back to annualized: Var(SR_annual) = q * Var(SR_period)
+    # 换算回年化方差：Var(SR_annual) = q * Var(SR_period)
     var_annual = var_period * periods_per_year
     return max(var_annual, 1e-10)
 
 
 # %% [markdown]
-# ### Annualizing a Sharpe when returns are serially dependent
+# <a id="annualizing-a-sharpe-when-returns-are-serially-dependent"></a>
 #
-# Lo (2002, Eq. 17) shows that when returns are autocorrelated, the textbook
-# $\widehat{SR}(q) = \sqrt{q}\,\widehat{SR}(1)$ rule is wrong. With sample
-# autocorrelations $\hat\rho_k$, the annualized SR becomes
+# ### 收益存在序列依赖时对 Sharpe 进行年化
+#
+# Lo（2002，公式17）指出，当收益存在自相关时，教科书中的
+# $\widehat{SR}(q) = \sqrt{q}\,\widehat{SR}(1)$ 规则并不正确。给定样本自相关 $\hat\rho_k$，年化 SR 为
 #
 # $$\widehat{SR}(q) = \widehat{SR}(1)\cdot
 #     \frac{q}{\sqrt{q + 2\sum_{k=1}^{q-1}(q-k)\hat\rho_k}}.$$
 #
-# When all $\hat\rho_k = 0$ this reduces to $\sqrt{q}\,\widehat{SR}(1)$.
-# Positive autocorrelation inflates the denominator and pulls the annualized
-# Sharpe down; negative autocorrelation does the opposite. This is the
-# correct way to lift a daily Sharpe to an annual one when returns are not
-# i.i.d. In finite samples, estimating all $q-1$ autocorrelations is unstable,
-# so the implementation uses a Newey-West lag cutoff unless one is supplied.
-# We demonstrate it on real SPY returns in §4.
+# 当所有 $\hat\rho_k = 0$ 时，该公式会简化为 $\sqrt{q}\,\widehat{SR}(1)$。正自相关会增大分母，从而降低年化 Sharpe；负自相关则相反。当收益并非独立同分布时，这是将日频 Sharpe 转换为年化 Sharpe 的正确方法。在有限样本中，估计全部 $q-1$ 个自相关系数会不稳定，因此除非另行指定，该实现使用 Newey–West 滞后截断。§4 将用真实 SPY 收益演示。
 
 
 # %%
 def _sample_autocorrelations(values: np.ndarray, max_lag: int) -> np.ndarray:
-    """Return centered sample autocorrelations through ``max_lag``."""
+    """返回截至 ``max_lag`` 阶的中心化样本自相关系数。"""
     centered = values - values.mean()
     energy = float((centered**2).sum())
     return np.array(
@@ -226,7 +209,7 @@ def _sample_autocorrelations(values: np.ndarray, max_lag: int) -> np.ndarray:
 def lo_2002_annualized_sharpe(
     returns: pd.Series, periods_per_year: int = 252, max_lag: int | None = None
 ) -> dict:
-    """Annualize Sharpe with Lo (2002, Eq. 17); default to a Newey-West lag."""
+    """使用 Lo（2002，公式17）对 Sharpe 年化；默认采用 Newey–West 滞后阶数。"""
     r = pd.Series(returns).dropna().to_numpy()
     if r.size < 4:
         raise ValueError("Need at least 4 observations to estimate autocorrelations.")
@@ -266,24 +249,23 @@ def lo_2002_annualized_sharpe(
 
 
 # %% [markdown]
-# ### From variance to standard error
+# <a id="from-variance-to-standard-error"></a>
 #
-# Convert the Sharpe-ratio variance estimate into a standard error.
+# ### 从方差到标准误差
+#
+# 将 Sharpe 比率的方差估计转换为标准误差。
 
 
 # %%
 def sharpe_ratio_se(
     sr: float, n: int, skewness: float = 0.0, kurtosis: float = 3.0, periods_per_year: int = 252
 ) -> float:
-    """Standard error of annualized Sharpe ratio."""
+    """计算年化 Sharpe 比率的标准误差。"""
     return np.sqrt(sharpe_ratio_variance(sr, n, skewness, kurtosis, periods_per_year))
 
 
 # %% [markdown]
-# The cheapest way to see how wide that distribution is: generate many track records from a
-# strategy whose true Sharpe is known, compute each one's Sharpe as a practitioner would, and look
-# at the spread. The theoretical standard error is drawn over the histogram, so the formula above
-# can be checked against the simulation rather than believed.
+# 观察该分布宽度最简单的方法是：从真实 Sharpe 已知的策略生成许多条业绩记录，按实际从业者的做法计算每条记录的 Sharpe，然后观察这些估计值的分散程度。直方图上叠加了理论标准误差分布，因此可以将上面的公式与模拟结果比较验证，而不是直接相信公式。
 
 # %%
 daily_vol = DEMO_ANNUAL_VOL / np.sqrt(252)
@@ -347,28 +329,27 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The estimates are centred on the truth, which is the only reassuring thing about them. Their
-# spread is roughly one Sharpe unit, so a quarter of these draws came out negative, from a strategy
-# that genuinely makes money. A practitioner handed any single one of these track records and
-# asked "does this work" cannot answer from the Sharpe alone.
+# 这些估计值以真实值为中心，这是唯一令人安心的地方。它们的分散程度约为一个 Sharpe 单位，因此对一个确实盈利的策略，四分之一的模拟结果却是负值。若从业者拿到这些业绩记录中的任意一条，并被问到“这个策略有效吗”，单看 Sharpe 无法回答。
 
 # %% [markdown]
-# ## 2. The probability that the true Sharpe clears a benchmark
+# <a id="2-the-probability-that-the-true-sharpe-clears-a-benchmark"></a>
 #
-# PSR answers: **What is the probability that the true SR exceeds a benchmark?**
+# ## 2. 真实 Sharpe 超过基准的概率
+#
+# PSR 回答的问题是：**真实 SR 超过某个基准的概率是多少？**
 #
 # $$PSR(\hat{SR}, SR^*) = \Phi\left(\frac{\hat{SR} - SR^*}{\hat{\sigma}(\hat{SR})}\right)$$
 #
-# where $SR^*$ is the benchmark (often 0 or the risk-free rate).
+# 其中，$SR^*$ 为基准（通常为0或无风险利率）。
 
 
 # %%
 def probabilistic_sharpe_ratio(
     observed_sr: float, benchmark_sr: float, n: int, skewness: float = 0.0, kurtosis: float = 3.0
 ) -> dict:
-    """Return one-sided PSR inference against an annualized benchmark.
+    """针对年化基准进行单侧 PSR 推断。
 
-    The variance incorporates sample size, skewness, and Pearson kurtosis.
+    方差计算纳入样本量、偏度和 Pearson 峰度。
     """
     if not np.isfinite(observed_sr) or not np.isfinite(benchmark_sr):
         raise ValueError("Sharpe ratios must be finite.")
@@ -376,8 +357,7 @@ def probabilistic_sharpe_ratio(
     z_score = (observed_sr - benchmark_sr) / se
     psr = norm.cdf(z_score)
 
-    # `sf` rather than `1 - psr`: subtracting a probability near one from one keeps only the
-    # digits that survive the cancellation, and from z = 9 it returns exactly zero.
+    # 使用 `sf` 而不是 `1 - psr`：用1减去接近1的概率会因相消而只留下少数有效数字；当 z = 9 时，计算结果会恰好变成零。
     upper_tail = float(norm.sf(z_score))
     one_sided_p_value = upper_tail
     two_sided_p_value = 2 * min(psr, upper_tail)
@@ -394,10 +374,10 @@ def probabilistic_sharpe_ratio(
 
 
 # %%
-# Example: Evaluate a strategy
+# 示例：评估一个策略
 observed_sr = 1.2
-n_obs = 252  # 1 year
-benchmark = 0  # Test against zero
+n_obs = 252  # 1年
+benchmark = 0  # 与零基准进行检验
 
 psr_result = probabilistic_sharpe_ratio(observed_sr, benchmark, n_obs)
 
@@ -412,10 +392,7 @@ print(f"P-value (two-sided): {psr_result['p_value_two_sided']:.4f}")
 print(f"95% CI: [{psr_result['ci_95_lower']:.2f}, {psr_result['ci_95_upper']:.2f}]")
 
 # %% [markdown]
-# The same observed Sharpe means different things at different sample lengths. Reading down the
-# `psr` column below shows how much of the confidence in a strategy comes from the length of its
-# record rather than from its performance, and the confidence interval is the same statement in
-# units a reader can act on.
+# 同一个观测 Sharpe 在不同样本长度下代表的含义不同。查看下面的 `psr` 列，可以看到对策略的信心有多少来自业绩记录的长度，而非策略表现；置信区间则以读者可以据此采取行动的数值形式，表达了同一层含义。
 
 # %%
 sample_sizes = [63, 126, 252, 504, 756, 1008]
@@ -439,23 +416,21 @@ for n in sample_sizes:
 pl.DataFrame(psr_rows)
 
 # %% [markdown]
-# ## 3. How much history a Sharpe needs before it means anything
+# <a id="3-how-much-history-a-sharpe-needs-before-it-means-anything"></a>
 #
-# MinTRL answers: **How much data is needed to exceed a benchmark at a chosen confidence?**
+# ## 3. Sharpe 需要多少历史数据才有意义
 #
-# Given an observed SR and significance level, canonical MinTRL computes the
-# minimum observations needed. A separate prospective planning calculation adds
-# a power target before data are collected.
+# MinTRL 回答的问题是：**要以指定置信度超过基准，需要多少数据？**
 #
-# Let $SR_p = SR_{ann}/\sqrt{q}$ denote Sharpe at the return series' native
-# frequency, where $q$ is periods per year. Canonical finite-sample MinTRL is
+# 给定一个观测 SR 和显著性水平，标准 MinTRL 会计算所需的最少观测数。另有一项前瞻性规划计算，会在数据收集之前加入统计功效目标。
+#
+# 令 $SR_p = SR_{ann}/\sqrt{q}$ 表示收益序列原生频率下的 Sharpe，其中 $q$ 是每年的期数。标准有限样本 MinTRL 为
 #
 # $$T_{min} = 1 +
 # \frac{z_{1-\alpha}^{2}\left[1-\gamma_3SR_p+
 # \frac{\gamma_4-1}{4}SR_p^2\right]}{(SR_p-SR_p^*)^2}.$$
 #
-# For prospective planning with $SR_p^*=0$ and normal returns, the same
-# per-period Sharpe units give:
+# 在 $SR_p^*=0$ 且收益服从正态分布的前瞻性规划中，使用相同的每期 Sharpe 单位，可得：
 #
 # $$T_\text{plan} \approx
 # \frac{(z_{1-\alpha}+z_{1-\beta})^2\left(1 + \tfrac{1}{2}SR_p^2\right)}{SR_p^2}.$$
@@ -465,7 +440,7 @@ pl.DataFrame(psr_rows)
 def _validate_mintrl_inputs(
     target_sr: float, benchmark_sr: float, alpha: float, power: float, periods_per_year: int
 ) -> None:
-    """Reject invalid track-record planning inputs."""
+    """拒绝无效的业绩记录规划输入。"""
     if target_sr <= benchmark_sr:
         raise ValueError("target_sr must exceed benchmark_sr.")
     if not 0 < alpha < 1:
@@ -486,7 +461,7 @@ def minimum_track_record_length(
     kurtosis: float = 3.0,
     periods_per_year: int = 252,
 ) -> dict:
-    """Return canonical MinTRL and a prospective power-planning horizon."""
+    """返回标准 MinTRL 和前瞻性统计功效规划周期。"""
     _validate_mintrl_inputs(target_sr, benchmark_sr, alpha, power, periods_per_year)
 
     z_alpha = norm.ppf(1 - alpha)
@@ -496,15 +471,14 @@ def minimum_track_record_length(
     bench_period = benchmark_sr / np.sqrt(periods_per_year)
     excess_kurtosis = kurtosis - 3
 
-    # Per-period variance numerator
+    # 每期方差的分子
     numer = 1 - sr_period * skewness + 0.25 * sr_period**2 * (excess_kurtosis + 2)
     sr_diff = sr_period - bench_period
 
-    # Canonical finite-sample MinTRL includes the Bessel-correction offset.
+    # 标准有限样本 MinTRL 包含贝塞尔校正偏移量。
     min_trl_sig = 1 + z_alpha**2 * numer / (sr_diff**2)
 
-    # The chapter's prospective large-sample planning approximation adds the
-    # desired-power quantile. It is a design target, not a second p-value test.
+    # 本章前瞻性大样本规划近似会加上所需统计功效对应的分位数。这是一个设计目标，不是第二次 p 值检验。
     planning_length = (z_alpha + z_beta) ** 2 * numer / (sr_diff**2)
 
     return {
@@ -520,12 +494,9 @@ def minimum_track_record_length(
 
 
 # %%
-# MinTRL for different Sharpe ratios
+# 不同 Sharpe 比率下的 MinTRL
 # %% [markdown]
-# Two numbers per target Sharpe. The first is the point at which an observed record of that
-# size would clear the significance threshold. The second is longer, because it also asks for a
-# stated chance of detecting the effect when it is real, and that is the one to use when deciding
-# whether an experiment is worth starting.
+# 每个目标 Sharpe 对应两个数值。第一个表示观测记录长度达到多少时可以越过显著性阈值。第二个更长，因为它还要求在效应确实存在时有指定概率将其检出；决定是否值得开始实验时，应使用第二个数值。
 
 # %%
 mintrl_rows = []
@@ -542,7 +513,7 @@ for sr in [0.3, 0.5, 0.8, 1.0, 1.5, 2.0]:
 pl.DataFrame(mintrl_rows)
 
 # %%
-# Visualize MinTRL
+# 将 MinTRL 可视化
 sr_range = np.linspace(0.2, 2.5, 100)
 min_trl_values = [minimum_track_record_length(sr)["planning_length_with_power"] for sr in sr_range]
 
@@ -582,38 +553,35 @@ print(
 )
 
 # %% [markdown]
-# ## 4. What changes when returns are neither normal nor independent
+# <a id="4-what-changes-when-returns-are-neither-normal-nor-independent"></a>
 #
-# Real returns have:
-# - **Negative skewness** (crash risk)
-# - **Excess kurtosis** (fat tails)
-# - **Autocorrelation** (momentum/mean reversion)
+# ## 4. 收益既非正态、也非独立时会发生什么变化
 #
-# The skew/kurtosis effects enter the Sharpe **variance** through the Mertens
-# (2002) formula in §1 (`sharpe_ratio_variance`); we propagate them through
-# PSR in the table below. Autocorrelation enters separately, through Lo
-# (2002, Eq. 17) annualization - a wedge between the textbook
-# $\sqrt{q}\,\widehat{SR}(1)$ rule and the autocorrelation-corrected value.
-# We measure both on real SPY returns.
+# 真实收益通常具有以下特征：
+# - **负偏度**（崩盘风险）
+# - **超额峰度**（厚尾）
+# - **自相关**（动量/均值回归）
+#
+# 偏度和峰度的影响通过 §1 中的 Mertens（2002）公式进入 Sharpe 的**方差**（`sharpe_ratio_variance`）；下表会将其继续传递到 PSR 中。自相关则通过 Lo（2002，公式17）的年化方法单独纳入，造成教科书中的 $\sqrt{q}\,\widehat{SR}(1)$ 规则与自相关校正后结果之间的差异。下面将根据真实 SPY 收益同时衡量这两项影响。
 
 
 # %%
 def compute_return_moments(returns: pd.Series) -> dict:
-    """Compute mean, std, skewness, kurtosis of returns."""
+    """计算收益的均值、标准差、偏度和峰度。"""
     from scipy.stats import kurtosis, skew
 
     return {
         "mean": returns.mean(),
         "std": returns.std(),
         "skewness": skew(returns),
-        "kurtosis": kurtosis(returns, fisher=False),  # Regular kurtosis (3 for normal)
-        "excess_kurtosis": kurtosis(returns),  # Excess kurtosis (0 for normal)
+        "kurtosis": kurtosis(returns, fisher=False),  # 常规峰度（正态分布为3）
+        "excess_kurtosis": kurtosis(returns),  # 超额峰度（正态分布为0）
         "sharpe": returns.mean() / returns.std() * np.sqrt(252),
     }
 
 
 # %%
-# Analyze real return moments
+# 分析真实收益的矩
 moments = compute_return_moments(spy_sample)
 
 print(f"SPY daily return moments, {SAMPLE_START} to {SAMPLE_END}")
@@ -621,23 +589,20 @@ for key, value in moments.items():
     print(f"{key:20}: {value:.4f}")
 
 # %%
-# Compare PSR with and without non-normality adjustment
+# 比较是否进行非正态调整时的 PSR
 observed_sr = moments["sharpe"]
 n = len(spy_sample)
 
-# Normal assumption
+# 正态假设
 psr_normal = probabilistic_sharpe_ratio(observed_sr, 0, n, skewness=0, kurtosis=3)
 
-# Adjusted for actual moments
+# 根据实际矩进行调整
 psr_adjusted = probabilistic_sharpe_ratio(
     observed_sr, 0, n, skewness=moments["skewness"], kurtosis=moments["kurtosis"]
 )
 
 # %% [markdown]
-# **PSR comparison: normal vs skew/kurtosis-adjusted** (observed SR / sample
-# size shown above). Note: this comparison adjusts for *non-normality* only;
-# the autocorrelation correction enters separately via Lo (2002)
-# annualization, demonstrated immediately below.
+# **PSR 对比：正态假设与偏度/峰度调整后**（观测 SR / 样本量见上文）。注意：本比较只针对*非正态性*进行调整；自相关校正会通过 Lo（2002）的年化公式另行纳入，下面马上演示。
 
 # %%
 pl.DataFrame(
@@ -667,13 +632,11 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ### The correction on real SPY returns
+# <a id="the-correction-on-real-spy-returns"></a>
 #
-# Apply `lo_2002_annualized_sharpe` to the SPY 2020-2023 series. The textbook
-# IID rule reports $\sqrt{252}\,\widehat{SR}(1)$; Lo's correction adds the
-# weighted-autocorrelation term in the denominator. The difference between
-# the two annualizations is the autocorrelation wedge the chapter §16.7
-# narrative warns about.
+# ### 对真实 SPY 收益进行校正
+#
+# 对 SPY 2020–2023 序列应用 `lo_2002_annualized_sharpe`。教科书中的 IID 规则给出 $\sqrt{252}\,\widehat{SR}(1)$；Lo 的校正在分母中加入加权自相关项。两种年化结果之差，就是第16.7节叙述所提醒的自相关差异。
 
 # %%
 lo_result = lo_2002_annualized_sharpe(spy_sample, periods_per_year=252)
@@ -701,19 +664,11 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# The multiplier need not equal $\sqrt{252}$, and here it is not close. Positive weighted
-# autocorrelation pulls the annualized Sharpe down, because variance accumulates faster than
-# proportionally with horizon; negative autocorrelation, which is what this sample has, pushes it
-# up.
+# 该乘数不一定等于 $\sqrt{252}$，而且在此样本中与其相差很大。加权自相关为正时，方差会随期限增加得快于线性比例，因而年化 Sharpe 会降低；自相关为负时则会提高，而本样本正是后一种情况。
 #
-# Before taking the corrected number, look at how it is built. Each $\hat\rho_k$ carries a
-# standard error of roughly $1/\sqrt{T}$, about three points on a thousand observations, and the
-# formula multiplies each one by a weight close to $q$ - here around 250. A sampling error of three
-# points in a single autocorrelation therefore moves the denominator by about fifteen, which is six
-# percent of $q$ before anything real has happened. The correction is right in principle and noisy
-# in practice at this lag structure.
+# 在采用校正后的数值之前，先看看它是如何构造的。每个 $\hat\rho_k$ 的标准误差约为 $1/\sqrt{T}$；在一千个观测值时约为0.03。公式再将每个系数乘以一个接近 $q$ 的权重——此处约为250。因此，单个自相关系数有0.03的抽样误差，就会使分母变化约15；在真实效应尚未显现之前，这已经相当于 $q$ 的6%。这种校正在理论上正确，但在这种滞后结构下，实际估计会很嘈杂。
 #
-# The cheapest way to see how noisy is to compute it on each year separately.
+# 观察这种估计有多嘈杂，最简单的办法是逐年分别计算。
 
 # %%
 lo_by_year = pl.DataFrame(
@@ -734,24 +689,16 @@ lo_by_year = pl.DataFrame(
 lo_by_year
 
 # %% [markdown]
-# Across four years of the same instrument the multiplier ranges over about five units, which is
-# comparable to the entire correction it delivers on the pooled sample. The lag-1 autocorrelation
-# behind it changes sign between years. That is what an estimator dominated by sampling error looks
-# like.
+# 对同一标的的四年数据而言，该乘数的年际变化范围约为5个单位，与其在汇总样本上产生的全部校正幅度相当。作为依据的1阶自相关在不同年份之间还改变了符号。这正是估计量主要受抽样误差支配时的表现。
 #
-# It does not make the correction wrong, and ignoring serial dependence is not the safer choice -
-# the uncorrected rule is simply a different estimator, one that assumes the autocorrelations are
-# exactly zero. What it means is that the corrected Sharpe deserves the same treatment as the
-# uncorrected one: a point estimate with a wide interval around it, which is the subject of this
-# whole notebook.
+# 这并不意味着校正有误，忽略序列依赖也不是更稳妥的选择——未校正规则只是另一种估计量，它假设所有自相关恰好为零。这意味着校正后的 Sharpe 与未校正的 Sharpe 一样，都应被视为带有宽区间的点估计；这正是本 notebook 全篇讨论的主题。
 
 # %% [markdown]
-# ### What five years of a Sharpe of one is worth
+# <a id="what-five-years-of-a-sharpe-of-one-is-worth"></a>
 #
-# A concrete reference point, because "the interval is wide" is easier to dismiss than a number.
-# A strategy reports an annualized Sharpe of one on five years of daily data - a track record most
-# allocators would call substantial. The interval below is computed twice: once assuming returns
-# are normal, and once with the skewness and kurtosis measured on real SPY returns above.
+# ### 五年数据得到 Sharpe 为1，究竟说明什么
+#
+# 给出一个具体参照，因为“区间很宽”比一个明确数字更容易被忽略。某策略在五年日频数据上报告年化 Sharpe 为1——多数资产配置者会认为这是一段相当长的业绩记录。下面分别计算两次区间：一次假定收益服从正态分布，另一次则使用上面根据真实 SPY 收益测得的偏度和峰度。
 
 # %%
 five_year_days = 252 * 5
@@ -773,17 +720,16 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 5. Putting it together for one strategy
+# <a id="5-putting-it-together-for-one-strategy"></a>
 #
-# The significance statement below rests on the Mertens correction for skewness and kurtosis, and
-# treats returns as serially independent. The Lo-adjusted Sharpe is reported alongside it as a
-# diagnostic and deliberately does not feed the significance calculation: as the previous section
-# showed, at this sample length the corrected annualization is too unstable to carry a threshold.
+# ## 5. 将各项方法用于一个策略
+#
+# 下面的显著性结论依据 Mertens 对偏度和峰度的校正，并假设收益不存在序列依赖。旁边还会报告经过 Lo 校正的 Sharpe，作为诊断参考，但不会将其用于显著性计算：如上一节所示，在此样本长度下，校正后的年化结果不够稳定，无法用于判断是否越过阈值。
 
 
 # %%
 def _sharpe_sample_statistics(returns: pd.Series) -> tuple[pd.Series, int, float, float, float]:
-    """Return cleaned observations and their Sharpe-distribution inputs."""
+    """返回清洗后的观测值及其 Sharpe 分布计算输入。"""
     from scipy.stats import kurtosis, skew
 
     clean = pd.Series(returns).dropna()
@@ -804,7 +750,7 @@ def _observed_mintrl(
     skewness: float,
     kurtosis: float,
 ) -> dict:
-    """Return canonical MinTRL or infinities below the benchmark."""
+    """返回标准 MinTRL；若观测结果不超过基准，则返回无穷大。"""
     if observed_sr <= benchmark_sr:
         return {
             "min_trl_significance": np.inf,
@@ -824,9 +770,9 @@ def _observed_mintrl(
 def complete_sharpe_inference(
     returns: pd.Series, benchmark_sr: float = 0, alpha: float = 0.05
 ) -> dict:
-    """Combine fixed-strategy PSR, MinTRL, and Lo annualization.
+    """整合固定策略的 PSR、MinTRL 和 Lo 年化。
 
-    Selection adjustment remains the separate DSR layer in Notebook 12.
+    选择偏差校正仍由 Notebook 12 中单独的 DSR 层处理。
     """
     clean, n, observed_sr, skew_val, kurt_val = _sharpe_sample_statistics(returns)
     psr_result = probabilistic_sharpe_ratio(observed_sr, benchmark_sr, n, skew_val, kurt_val)
@@ -856,7 +802,7 @@ def complete_sharpe_inference(
 
 
 # %%
-# Apply to SPY
+# 应用于 SPY
 spy_inference = complete_sharpe_inference(spy_sample, benchmark_sr=0)
 
 print("=== Complete Sharpe Ratio Inference: SPY (2020-2023) ===")
@@ -881,9 +827,11 @@ print(f"Has sufficient data: {spy_inference['has_sufficient_data']}")
 print(f"\nIID Mertens PSR inference outcome: {spy_inference['iid_mertens_inference_status']}")
 
 # %% [markdown]
-# ## 6. What the same machinery does to a strategy that was searched for
+# <a id="6-what-the-same-machinery-does-to-a-strategy-that-was-searched-for"></a>
 #
-# Demonstrate the full framework when selecting from multiple strategies.
+# ## 6. 将同一套方法用于搜索后选出的策略
+#
+# 演示从多个策略中进行选择时，如何使用完整分析框架。
 
 # %%
 selection_rng = np.random.default_rng(SEED)
@@ -909,9 +857,7 @@ print(f"Of which genuinely work:  {SEARCH_REAL}, at a true annualized Sharpe of 
 print(f"Track record length:      {SEARCH_DAYS} days each")
 
 # %% [markdown]
-# The ground truth is known here and hidden from the statistics, which is the only way to see what
-# a selection procedure does. Ranking by observed Sharpe and reading the top of the table is what a
-# research process does when it has no correction; the `true_sr` column is what it cannot see.
+# 此处的真实值已知，但对统计量计算过程隐藏；只有这样才能看出选择过程带来了什么影响。在没有校正的研究过程中，人们会按观测 Sharpe 排序并查看表格顶部；`true_sr` 列所示的真实值则是他们看不到的。
 
 # %%
 top10 = pl.DataFrame(
@@ -928,10 +874,7 @@ top10 = pl.DataFrame(
 top10
 
 # %% [markdown]
-# Which of the two the top-ranked strategy turns out to be depends on the draw, so the
-# demonstration should not rest on it. The strategy to look at is the highest-ranked one whose true
-# Sharpe is zero: it exists in every draw, and it is the one a research process with no correction
-# would accept on exactly the same evidence as a real strategy.
+# 排名第一的策略属于哪一类取决于本次抽样结果，因此演示不应依赖这一点。真正要关注的是排名最高的零真实 Sharpe 策略：每次抽样中它都存在，而没有校正的研究流程会依据与真实策略完全相同的证据接受它。
 
 # %%
 best_name, (best_sr, best_true_sr) = sorted_strategies[0]
@@ -953,15 +896,9 @@ print(
 )
 
 # %% [markdown]
-# Now run the full single-strategy machinery on that null. Whether it clears a significance
-# threshold on any particular draw is luck; what matters is what the numbers look like to a reader
-# who does not know the answer. A strategy with no edge whatsoever produces a respectable
-# annualized Sharpe and a high probability of being positive, and sits near the top of the ranking.
-# The statistics are not wrong - they are answering a question about one series, in ignorance of
-# the twenty-nine others that had to lose for this one to be looked at.
+# 现在对这个真实 Sharpe 为零的策略运行完整的单策略分析。它在某次抽样中是否越过显著性阈值取决于运气；关键是，对于不知道真相的读者，数字看起来如何。一个完全没有优势的策略也可能得到体面的年化 Sharpe、较高的盈利概率，并排在名次前列。这些统计量本身没有错——它们回答的是关于单条序列的问题，却没有考虑到另外29条序列必须落败，研究者才会注意到这一条。
 #
-# Lengthen the records, or widen the search, and the same procedure starts clearing thresholds on
-# strategies that do nothing. `12_dsr_validation` supplies the correction.
+# 延长业绩记录或扩大搜索范围后，同样的流程会开始让毫无优势的策略越过阈值。`12_dsr_validation` 将提供所需校正。
 
 # %%
 null_inference = complete_sharpe_inference(best_null_returns, benchmark_sr=0, alpha=0.05)
@@ -996,25 +933,31 @@ print(
 )
 
 # %% [markdown]
-# ## 7. When to do which of these
+# <a id="7-when-to-do-which-of-these"></a>
 #
-# ### Before running the backtest
+# ## 7. 何时使用这些方法
 #
-# 1. **Define target SR**: What SR would make the strategy worthwhile?
-# 2. **Plan statistical power**: Do you have enough data for the target effect?
-# 3. **Plan for multiple testing**: How many variants will you test?
+# <a id="before-running-the-backtest"></a>
 #
-# ### After running the backtest
+# ### 运行回测之前
 #
-# 1. **Calculate observed SR** with confidence intervals (PSR)
-# 2. **Adjust for non-normality** using actual skewness/kurtosis
-# 3. **Correct for multiple testing** if you tested multiple strategies (DSR)
-# 4. **Compare with canonical MinTRL**: Does the observed effect clear its confidence gate?
+# 1. **定义目标 SR**：达到怎样的 SR，策略才值得采用？
+# 2. **规划统计功效**：现有数据是否足以检出目标效应？
+# 3. **规划多重检验**：你将测试多少个变体？
+#
+# <a id="after-running-the-backtest"></a>
+#
+# ### 运行回测之后
+#
+# 1. **计算观测 SR**，并给出置信区间（PSR）
+# 2. **校正非正态性**，使用实际偏度/峰度
+# 3. **校正多重检验**，如果测试了多个策略则使用 DSR
+# 4. **与标准 MinTRL 比较**：观测效应是否越过显著性门槛？
 
 
 # %%
 def _print_checklist_statistics(inference: dict) -> None:
-    """Print the sample and return-distribution sections."""
+    """打印样本信息和收益分布两部分内容。"""
     print("\n[1] BASIC STATISTICS")
     print(f"    Observations:        {inference['n_observations']}")
     print(f"    SR (IID rule):       {inference['observed_sr_iid']:.3f}")
@@ -1036,7 +979,7 @@ def _print_checklist_statistics(inference: dict) -> None:
 def _print_checklist_planning(
     inference: dict, mintrl: dict, target_sr: float, alpha: float
 ) -> None:
-    """Print prospective planning and fixed-strategy PSR sections."""
+    """打印前瞻性规划和固定策略 PSR 两部分内容。"""
     print("\n[3] PROSPECTIVE POWER PLANNING")
     print(f"    Target SR:        {target_sr:.2f}")
     print(
@@ -1056,9 +999,9 @@ def _print_checklist_planning(
 
 # %%
 def sharpe_ratio_checklist(returns: pd.Series, target_sr: float, alpha: float = 0.05) -> None:
-    """Print a single-strategy Sharpe inference checklist (PSR + MinTRL + Lo).
+    """打印单策略 Sharpe 推断检查清单（PSR + MinTRL + Lo）。
 
-    For the selection-bias (multiple-testing) layer, see Notebook 12.
+    选择偏差（多重检验）部分请参见 Notebook 12。
     """
     inference = complete_sharpe_inference(returns, benchmark_sr=0, alpha=alpha)
     mintrl = minimum_track_record_length(target_sr, alpha=alpha, power=0.80)
@@ -1078,21 +1021,17 @@ def sharpe_ratio_checklist(returns: pd.Series, target_sr: float, alpha: float = 
 
 
 # %%
-# Run checklist on SPY
+# 对 SPY 运行检查清单
 sharpe_ratio_checklist(spy_sample, target_sr=0.5)
 
 # %% [markdown]
-# The same checklist on the top-ranked simulated strategy. Every line of it is computed correctly
-# and the conclusion it supports is wrong, because none of the inputs record that this series was
-# picked out of a search.
+# 对排名最高的模拟策略运行同一检查清单。检查清单中的每一项都计算正确，但其支持的结论却是错误的，因为所有输入都没有记录该序列是经搜索筛选出来的。
 
 # %%
 sharpe_ratio_checklist(best_returns, target_sr=SEARCH_TRUE_SR)
 
 # %% [markdown]
-# The planning horizon across a range of target Sharpes, at the same significance level and
-# detection probability used throughout. Read it as a feasibility check before committing to an
-# experiment rather than as a judgement on data already collected.
+# 在一系列目标 Sharpe 下的规划期限，均使用全文统一的显著性水平和检出概率。应将它视为开展实验之前的可行性检查，而不是对已收集数据的评判。
 
 # %%
 mintrl_summary = pl.DataFrame(
@@ -1109,8 +1048,7 @@ mintrl_summary = pl.DataFrame(
 mintrl_summary
 
 # %% [markdown]
-# And the same statement in the units a reader argues about: half the width of the interval
-# around an observed Sharpe, as the record lengthens.
+# 随着业绩记录延长，同一结论也可用读者更容易讨论的单位表示：观测 Sharpe 置信区间宽度的一半。
 
 # %%
 ci_width_rows = []
@@ -1120,15 +1058,14 @@ for n_ci in [126, 252, 504, 1260]:
 pl.DataFrame(ci_width_rows)
 
 # %% [markdown]
-# ## 8. The same calculations from the library
+# <a id="8-the-same-calculations-from-the-library"></a>
 #
-# The implementations above expose the mechanics of fixed-strategy PSR,
-# canonical MinTRL, prospective power planning, and Lo annualization. In
-# production, the library accepts raw returns, adds its AR(1) variance
-# correction, and applies the DSR search adjustment for candidate families.
+# ## 8. 使用库实现相同计算
+#
+# 上述实现展示了固定策略 PSR、标准 MinTRL、前瞻性统计功效规划和 Lo 年化的计算机制。在生产环境中，该库接收原始收益，加入 AR(1) 方差校正，并对候选策略集合应用 DSR 搜索校正。
 
 # %%
-# --- PSR via library (single strategy, K=1) ---
+# --- 使用库计算 PSR（单策略，K=1）---
 spy_result = lib_dsr(spy_sample.values, frequency="daily")
 
 print("=== Library PSR: SPY (2020-2023) ===")
@@ -1138,8 +1075,7 @@ print(f"  Significant (95%):   {spy_result.is_significant}")
 print(f"  Min TRL:             {spy_result.min_trl_years:.1f} years")
 print(f"  Adequate sample:     {spy_result.has_adequate_sample}")
 
-# Compare assumptions rather than expecting equality: the local PSR is the
-# Mertens IID/non-normal result, while the library also uses lag-1 dependence.
+# 比较两者所依据的假设，而不要期待结果完全相同：本地 PSR 是 Mertens 独立同分布/非正态结果，而该库还纳入了1阶依赖。
 local_psr = probabilistic_sharpe_ratio(
     spy_inference["observed_sr_iid"],
     0,
@@ -1157,7 +1093,7 @@ pl.DataFrame(
 )
 
 # %%
-# --- DSR via library (multiple strategies, K=30) ---
+# --- 使用库计算 DSR（多个策略，K=30）---
 strategy_arrays = [strategy_returns[name].values for name in strategy_returns]
 dsr_result = lib_dsr(strategy_arrays, frequency="daily")
 
@@ -1169,10 +1105,10 @@ print(f"  Deflated Sharpe:          {dsr_result.deflated_sharpe:.4f}")
 print(f"  Significant (95%):        {dsr_result.is_significant}")
 
 # %%
-# --- MinTRL via library ---
+# --- 使用库计算 MinTRL ---
 mintrl_result = compute_min_trl(
     returns=best_returns.values,
-    target_sharpe=0.5 / np.sqrt(252),  # annualized 0.5 → daily
+    target_sharpe=0.5 / np.sqrt(252),  # 年化0.5 → 日频
     frequency="daily",
 )
 
@@ -1184,41 +1120,28 @@ print("\nThe library handles frequency conversion, autocorrelation,")
 print("and higher moments automatically. See NB12/NB13 for DSR + RAS.")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Report an interval, not a number.** The standard error of an annualized Sharpe on a year of
-#    daily data is around one. Any Sharpe quoted without a sample length is uninterpretable, and
-#    most Sharpes quoted with one turn out to be indistinguishable from zero.
-# 2. **Work out the required history before collecting it.** The planning calculation takes a
-#    target Sharpe and returns how long a record must be to have a decent chance of detecting it.
-#    Run it first: a target that needs a decade of data is not a research plan, it is a reason to
-#    look for a stronger effect.
-# 3. **Use the sample's own shape.** Skewness and kurtosis enter the Sharpe's variance directly.
-#    Assuming normality on a fat-tailed return series understates the uncertainty in the direction
-#    that flatters the strategy.
-# 4. **A correction can be right in principle and unusable in practice.** The autocorrelation-aware
-#    annualization is the correct estimator when returns are dependent, and on a sample of this
-#    length its multiplier moves more between years than the correction itself is worth. Check the
-#    stability of an adjustment before letting it change a decision.
-# 5. **Single-strategy statistics cannot see a search.** Every number in section 6's checklist is
-#    computed correctly on the selected strategy, and the conclusion is wrong, because none of the
-#    inputs record that the series was the largest of thirty. Report how many candidates were
-#    tried, or the statistics are not answerable.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **报告区间，而非单一数字。** 一年日频数据计算出的年化 Sharpe，其标准误差约为1。没有样本长度的 Sharpe 无法解读；即便说明了样本长度，大多数 Sharpe 最终仍会被发现与零无法区分。
+# 2. **在收集数据之前先算出所需历史长度。** 规划计算以目标 Sharpe 为输入，返回需要多长的业绩记录才能有较大概率将其检出。应先运行该计算：如果一个目标需要十年数据，它就不是可行的研究计划，而是在提醒你去寻找更强的效应。
+# 3. **使用样本自身的分布形态。** 偏度和峰度会直接影响 Sharpe 的方差。对厚尾收益序列假定正态分布，会低估不确定性，并使策略看起来更好。
+# 4. **一种校正在理论上正确，在实践中也可能无法使用。** 收益存在依赖时，应采用考虑自相关的年化估计量；但在此长度的样本中，该乘数的年际变化幅度超过了它自身校正的价值。在让某项调整改变决策之前，先检查其稳定性。
+# 5. **单策略统计量看不见搜索过程。** 第6节检查清单中的每个数字都是在所选策略上正确计算的，但所得结论却是错误的，因为输入没有记录该序列是30个候选者中最大的那个。必须报告测试过多少候选者，否则这些统计量无法回答完整的问题。
 #
-# - The variance formulas are asymptotic. At the shortest sample lengths shown here they are
-#   themselves approximations, and the intervals they produce are optimistic rather than
-#   conservative.
-# - The autocorrelation correction is truncated at a Newey-West lag cutoff, so it assumes every
-#   autocorrelation beyond that lag is exactly zero. That is an assumption, not a measurement.
-# - The search demonstration draws independent strategies. Real candidate sets are correlated,
-#   which makes the effective number of independent trials smaller than the count and is one of the
-#   things a deflated Sharpe has to estimate.
-# - Nothing here addresses whether the return series is stationary. A strategy whose edge decayed
-#   partway through the sample can produce a respectable Sharpe and a meaningless interval.
+# <a id="known-limitations"></a>
 #
-# ## Further reading
+# ### 已知局限
+#
+# - 方差公式是渐近公式。对于此处展示的最短样本长度，它们本身也是近似值，所生成的区间偏乐观，而非保守。
+# - 自相关校正采用 Newey–West 滞后截断，因此假设截断阶数以后的所有自相关系数都恰好为零。这是一个假设，而非测量结果。
+# - 搜索演示从相互独立的策略中抽样。真实候选策略集合彼此相关，因此有效独立试验次数会小于候选数；折减 Sharpe 需要估计的因素之一就是这个数量。
+# - 本文没有讨论收益序列是否平稳。某策略的优势若在样本期中途衰减，仍可能得到体面的 Sharpe 和毫无意义的区间。
+#
+# <a id="further-reading"></a>
+#
+# ## 延伸阅读
 #
 # - [López de Prado et al. (2025). "How to Use the Sharpe Ratio"](https://www.adialab.ae/research-series/how-to-use-the-sharpe-ratio)
 # - [GitHub: zoonek/2025-sharpe-ratio](https://github.com/zoonek/2025-sharpe-ratio)

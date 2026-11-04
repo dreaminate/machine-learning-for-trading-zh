@@ -9,32 +9,31 @@ decision:
 universe:
   n_assets: 3199
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study.
+# 引擎级执行默认值，唯一事实来源——第16至19章的笔记本
+# 通过get_backtest_config()读取这些值；不要声明本地INITIAL_CASH
+# 或share_type常量。在这里更改数值会使本案例研究中所有现有
+# backtest_hash失效。
 #
-# Spec-hash inputs (each invalidates every backtest_hash on change):
+# 规格哈希输入项（更改任意一项都会使所有backtest_hash失效）：
 #   - execution.initial_cash
 #   - execution.share_type
-#   - execution.allocator_lookback (CS-level fallback for moment allocators)
-#   - per-allocator overrides in backtest.sweep.allocators (e.g. lookback,
+#   - execution.allocator_lookback（基于矩的配置器所用的案例研究级回退值）
+#   - backtest.sweep.allocators中的单项配置器覆盖值（如lookback、
 #     vol_window, max_weight)
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator. Daily US equity bars → 63
-# ≈ 3 months. ``mvo_ledoit_wolf`` carries an explicit per-allocator
-# override below (126 bars ≈ 6 months) so N/K shrinkage degeneracy doesn't
-# collapse it to identity-target at top_k=50.
+# ``allocator_lookback``是应用于所有基于矩的配置器的标的价格bar窗口。
+# 美股日线→63根bar≈3个月。``mvo_ledoit_wolf``在下方显式指定了单项
+# 配置器覆盖值（126根bar≈6个月），以避免N/K收缩退化在top_k=50时
+# 使其坍缩为单位阵目标。
 #
-# ``initial_cash`` restored to 1_000_000 (2026-05-16) — the 2026-05-15 SSOT
-# migration drop to 100k caused catastrophic degenerate output here (top_k=50
-# leg suspect; integer-share rounding × high-priced names). See
-# memory/feedback_2026_05_15_equity_sizing_invalidated.md.
+# ``initial_cash``已恢复为1_000_000（2026-05-16）——2026-05-15的SSOT
+# 迁移将其降至100k，导致这里出现灾难性的退化输出（top_k=50时某一侧
+# 的结果可能有误；整数股取整与高价股叠加）。参见
+# memory/feedback_2026_05_15_equity_sizing_invalidated.md。
 execution:
-  initial_cash: 1_000_000        # restores prior validated state
-  share_type: integer            # US equities trade in whole shares
-  allocator_lookback: 63         # 3 months of daily bars (IV/RP/HRP fallback)
+  initial_cash: 1_000_000        # 恢复到先前验证过的状态
+  share_type: integer            # 美股按整股交易
+  allocator_lookback: 63         # 日频bar窗口为3个月（IV/RP/HRP的回退值）
 
 mapping:
   class: long_short_decile_rebalance
@@ -44,18 +43,16 @@ mapping:
 
 costs:
   class: material
-  model: percentage          # Loader path: bps regime via per_leg_cost_bps_range midpoint.
+  model: percentage          # 加载时通过per_leg_cost_bps_range的中点确定bps计价机制。
   components: [spread, commission, market_impact, borrow_cost]
   per_leg_cost_bps_range: [5, 20]
-  # per_share is the commission rate for the exploratory per-share
-  # cost-sensitivity regime (read by Ch18 19_costs.py and the run_sweep
-  # planner). IBKR Pro Tiered top tier. NOT used in the headline bps
-  # regime — bps regime is the production cost model.
+  # per_share是探索性每股成本敏感性机制的佣金率（第18章的19_costs.py和run_sweep
+  # 规划器会读取此值）。IBKR Pro Tiered最高档。它不用于主要呈现的基点
+  # 机制；基点机制才是生产成本模型。
   per_share: 0.0035
-  # Documentation-only: loader reads top-level per_leg_cost_bps_range. The
-  # era split is qualitative — see feasibility §B.4 for why flat bps suffices
-  # given the validation window starts 2000-01-12 (pre-decimal era is ~6.5%
-  # of the window).
+  # 仅供文档说明：加载器读取顶层的per_leg_cost_bps_range。时代划分仅作定性说明——
+  # 参见可行性分析§B.4，了解为何固定bps足够：验证窗口始于2000-01-12，小数
+  # 报价制度前的时期约占整个窗口的6.5%。
   era_dependent:
     pre_decimalization:
       period: before 2001-01-29
@@ -69,10 +66,9 @@ costs:
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 单项资产的权重变化低于min_weight_change，且由此产生的交易名义金额也低于
+    # min_trade_value时，会跳过再平衡。基准配置关闭这些阈值，因此全股票池等权
+    # （每项资产1/N）组合能够进行再平衡。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -80,33 +76,33 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0``表示“所有预测”；
+    # 后续阶段从上游阶段排名第1的结果中选取top-N。
+    # 笔记本通过get_top_n_predictions(case_study, stage)读取这些值。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation: 10            # top-10 model configs by equal-weight baseline Sharpe
-      cost_sensitivity: 1       # top-1 of {signal+allocation} per label
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+      signal: 0                 # 全部信号预测（等权基线）
+      allocation: 10            # 按等权基线Sharpe排序的前10个模型配置
+      cost_sensitivity: 1       # 每个标签取{signal+allocation}中的前1个
+      risk_overlay: 1           # 每个标签取{signal+allocation}中的前1个
+    # 盘中案例研究中，如果配置器运行时间成为瓶颈，则跳过MVO/HRP。
     expensive_allocators_skip: false
-    # All others (equal_weight, score_weighted, inverse_vol) take the cheap path.
-    # Ch16 signal-stage selection. Long-short equal-weight top-k on three
-    # label horizons (1d primary, 5d/21d variants). The wider top-k grid
-    # reflects the larger universe (~3000 names vs ETFs' 100).
+    # 其他配置器（equal_weight、score_weighted、inverse_vol）都走低成本路径。
+    # 第16章信号阶段的筛选：在三个标签期限（主标签1d，变体5d/21d）上，
+    # 按等权方式做多空top-k。由于股票池更大（约3000只，而ETF为100只），
+    # top-k网格范围也更宽。
     top_k_grid:
       fwd_ret_1d:  [20, 50]
       fwd_ret_5d:  [20, 50]
       fwd_ret_21d: [20, 50]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Moment-based allocators (IV/RP/HRP) use the CS-level
-    # ``execution.allocator_lookback`` (63 bars). ``mvo_ledoit_wolf`` gets
-    # an explicit 126-bar override (6 months) so N/K ≥ 2.5 at top_k=50 and
-    # Ledoit-Wolf shrinkage doesn't collapse to identity-target.
-    # SKIP_EXPENSIVE_ALLOC filters mvo_ledoit_wolf and hrp at notebook
-    # level when requested.
-    # No max_weight cap — see memory/feedback_max_weight_caps_intentionally_absent.md
-    # (capping near top_k forces equal-weight and defeats the comparison).
+    # 第17章组合管理：复用上方top_k_grid，并遍历不同配置器。
+    # 基于矩的配置器（IV/RP/HRP）使用案例研究级的
+    # ``execution.allocator_lookback``（63根bar）。``mvo_ledoit_wolf``有
+    # 明确的126根bar覆盖值（6个月），使top_k=50时N/K ≥ 2.5，避免
+    # Ledoit-Wolf收缩坍缩为单位阵目标。
+    # 请求时，SKIP_EXPENSIVE_ALLOC会在笔记本
+    # 层级筛除mvo_ledoit_wolf和hrp。
+    # 不设置max_weight上限——参见memory/feedback_max_weight_caps_intentionally_absent.md
+    # （上限接近top_k会强制采用等权配置，破坏比较）。
     allocators:
       - {name: equal_weight,    method: equal_weight}
       - {name: score_weighted,  method: score_weighted}
@@ -115,16 +111,13 @@ backtest:
       - {name: mvo_ledoit_wolf, method: mvo_ledoit_wolf, lookback: 126}
       - {name: hrp,             method: hrp}
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps regime — headline). A companion per-share
-    # regime is run from Ch18 cost notebooks for regime comparison; for
-    # us_equities_panel it is exploratory only because the wide price
-    # distribution + adjusted-price confounder make a flat-default
-    # half-spread an artifact rather than realistic friction.
+    # 第18章成本敏感性分析（主要报告基点机制）。另有每股计价机制由第18章成本笔记本运行，
+    # 用于比较成本机制；对us_equities_panel来说，每股机制仅作探索，因为价格分布较宽，
+    # 再加上调整后价格带来的混淆，固定默认半价差只是人为产物，并不代表真实交易摩擦。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Companion per-share half-spread grid (USD per share). Swept alongside
-    # cost_grid_bps by the planner. Values: 0¢, 0.5¢, 1¢, 2.5¢, 5¢, 10¢.
+    # 配套的每股半价差网格（美元/股）。规划器会与cost_grid_bps一同扫描。取值：0¢、0.5¢、1¢、2.5¢、5¢、10¢。
     cost_grid_half_spread_usd: [0.0, 0.005, 0.01, 0.025, 0.05, 0.10]
-    # Ch19 risk overlays.
+    # 第19章风险覆盖规则。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -149,7 +142,7 @@ evaluation:
   holdout_start: '2016-01-01'
   holdout_end: '2018-03-31'
   calendar: NYSE
-  periods_per_year: 252  # NYSE 5d/wk
+  periods_per_year: 252  # NYSE每周交易5天
 
 labels:
   primary: fwd_ret_1d
@@ -160,8 +153,8 @@ labels:
   variant_buffers:
     fwd_ret_5d: 5D
     fwd_ret_21d: 21D
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap.
+  # 每个标签在向量化回测中的稀疏步长：每笔交易要前进的计划时段数
+  # 以避免持有期重叠。
   rebalance_step:
     fwd_ret_1d: 1
     fwd_ret_5d: 5
@@ -169,59 +162,48 @@ labels:
 
 model_based:
   regime:
-    # Calm months and falling ones. Two states is the coarsest split that separates the
-    # calm, mildly positive months from the falling, turbulent ones, which is the
-    # distinction the momentum-crash literature works in.
+    # 平静月份与下跌月份。两种状态是能够区分平静、温和上涨月份与下跌、动荡月份的
+    # 最粗划分；动量崩盘文献研究的正是这种区别。
     n_clusters: 2
-    # Sessions per clustered window, and how many sessions two consecutive windows share.
-    # A month of sessions per window, overlapping by a week, so a shift in the return
-    # distribution is seen by more than one window before it is clustered.
+    # 每个聚类窗口包含的交易时段数，以及相邻窗口重叠的交易时段数。
+    # 每个窗口约含一个月的交易时段，并重叠一周，这样收益分布发生变化时，
+    # 在对窗口进行聚类前，该变化能在多个窗口中出现。
     window: 21
     overlap: 5
-    # Sessions of market history spent before the first clustering is fitted. Three years.
-    # At the 16-session step the window and overlap imply, that is 46 windows to cluster,
-    # which is the fewest that separates two centroids from the noise in a single window.
-    # The clustered series is one market-level series rather than a panel, so this is paid
-    # once for the whole notebook. It matches etfs, whose regime model reads a daily
-    # market-level series of the same shape.
+    # 首次拟合聚类前使用的市场历史交易时段数，即三年。
+    # 窗口长度和重叠设置隐含的步长为16个交易时段，由此有46个窗口可供聚类；
+    # 这是足以将两个质心与单个窗口噪声区分开的最少窗口数。
+    # 聚类序列是单条市场级序列，而不是面板，因此整个笔记本只需支付一次预热成本。
+    # 这与etfs一致，其市场状态模型也读取同样形态的日频市场级序列。
     burnin: 756
-    # How often the centroids are re-estimated. A quarter. Regime parameters are the
-    # slowest-moving thing this notebook fits and each estimate is n_init k-means searches
-    # over the whole history so far.
+    # 质心重新估计的频率为每季度一次。状态参数是本笔记本拟合的变化最慢的参数，
+    # 而每次估计都要在截至当时的全部历史上进行n_init次k-means搜索。
     refit_every: 63
   garch:
-    # Sessions of a stock's own returns before its variance model is fitted. Two years.
-    # Below that a maximum-likelihood fit of three parameters returns estimates whose
-    # standard errors swamp them, and the persistence term - the one the feature is most
-    # sensitive to - is estimated from too few volatility cycles.
+    # 拟合方差模型前所需的该股票自身收益历史时段数，即两年。
+    # 少于该长度时，三个参数的极大似然估计标准误会大到掩盖估计值；
+    # 特征最敏感的持续性参数也只能依据过少的波动周期来估计。
     burnin: 504
-    # How often the variance model is re-estimated. A quarter, which on this panel is
-    # 3,160 series - the rest carry less than the burn-in above and take the market-level
-    # volatility - re-estimated 58 times each on average, 110 times for a series that
-    # spans the whole sample, and about 183,000 times in all. Section 4b measures what the
-    # cadence buys: the fitted persistence of a US equity moves slowly, so a faster cadence
-    # would multiply the fits without moving the emitted volatility.
+    # 方差模型每季度重新估计一次。在本面板中，共有3,160条序列——其余序列的历史长度
+    # 不足上述预热期，因此使用市场级波动率——平均每条序列重新估计58次；覆盖整个样本
+    # 的序列估计110次，总计约183,000次。第4b节衡量了这种频率带来的收益：美股拟合出的
+    # 持续性变化缓慢，因此提高频率只会增加拟合次数，不会改变输出的波动率。
     refit_every: 63
-    # The specification the maximum-likelihood fit estimates, declared here rather than
-    # written into the notebook's call, so what "the GARCH feature" names on this panel is
-    # readable without opening the code. These five are the argument names `arch_model` takes
-    # and 04 passes them through unchanged.
+    # 极大似然拟合所估计的规格在这里声明，而不是写在笔记本调用中，
+    # 这样无需打开代码就能知道本面板所称的“GARCH特征”指什么。这五个参数名是
+    # `arch_model`接收的参数，04会原样传递。
     #
-    # This is the plain GARCH(1,1)-Normal baseline: a constant mean, a symmetric variance
-    # recursion of order (1,1), and Gaussian innovations. No key here differs from that
-    # baseline, so this case study declares no deviation.
+    # 这是普通的GARCH(1,1)-Normal基线：均值为常数，方差按(1,1)阶对称递推，并采用高斯创新。
+    # 此处没有任何键偏离该基线，因此本案例研究不声明偏离设置。
     #
-    # `o: 0` is the symmetric model. Setting it to 1 adds the leverage term - down days
-    # raising next-day variance more than up days of the same size - which is what
-    # sp500_options and sp500_equity_option_analytics fit on their index series. It is not
-    # fitted here because a broad cross-section of single stocks is where the term is least
-    # reliably identified: many names carry too few large down moves in a two-year estimation
-    # window to separate gamma from alpha, and Section 4b's persistence spread is already the
-    # widest thing the schedule has to hold steady.
+    # `o: 0`表示对称模型。设为1会加入杠杆项——同样幅度下跌日对下一日方差的提升，大于上涨日
+    # 的影响——sp500_options和sp500_equity_option_analytics就在其指数序列上拟合该项。这里
+    # 不拟合它，因为单只股票的宽横截面是该项最难被可靠识别的场景：许多股票在两年估计窗口内
+    # 的大幅下跌次数不足，难以区分gamma与alpha；而第4b节已显示，持续性估计的离散程度
+    # 是该调度中最难维持稳定的部分。
     #
-    # `dist: Normal` is the likelihood, not the filter. It changes which coefficients the
-    # optimizer returns and changes no step of the variance recursion those coefficients are
-    # then run through.
+    # `dist: Normal`指定似然分布，而不是滤波器。它会改变优化器返回的系数，但不会改变这些系数
+    # 随后参与的方差递推中的任何步骤。
     mean: Constant
     vol: GARCH
     p: 1
@@ -234,17 +216,14 @@ modeling:
     libraries: [lightgbm]
     preset: default
     device: cpu
-    # LightGBM's own CPU default. 63 is the GPU default and was carried over with the
-    # device when these runs moved off the GPU, so every CPU fit was quantizing the design
-    # matrix into a quarter of the bins the library would have used. Coarser bins are
-    # faster and lose split points; the reader running this on a CPU gets what the
-    # documentation describes.
+    # LightGBM自带的CPU默认值。63是GPU默认值，运行从GPU迁移到CPU时这个值也被沿用，
+    # 因此每次CPU拟合都把设计矩阵量化为库默认分箱数的四分之一。分箱更粗会加快运行，
+    # 但会丢失分裂点；在CPU上运行的读者将采用文档所述的设置。
     max_bin: 255
   latent_factors:
     persistent_entities: true
-    # Down-tune the SDF schedule on this large-N CS so training time stays
-    # in the overnight budget. Paper defaults (256/64/1024) on broad US
-    # equities at daily frequency would take many hours per fold.
+    # 在这个大N横截面案例中调低SDF训练计划，使训练时间控制在一夜运行预算内。
+    # 论文默认值（256/64/1024）若用于宽基美股日频数据，每个折都要耗费数小时。
     model_kwargs:
       ipca:
         max_iter: 10000
@@ -255,29 +234,27 @@ modeling:
         n_epochs_moment: 32
         n_epochs_cond: 512
         burn_in_epochs: 32
-        checkpoint_epochs: [128, 256, 384, 512]  # conditional-relative; publishes global 128..640
+        checkpoint_epochs: [128, 256, 384, 512]  # 相对于条件阶段计数；实际发布全局epoch 128..640
         beta_checkpoint_epochs: [256]
         beta_default_checkpoint: 256
 
 causal:
   treatment: past_ret_12m_skip
-  # Bars the treatment's own construction window spans, which is what the placebo block has
-  # to cover: permuting past_ret_12m_skip in blocks shorter than this destroys the serial
-  # dependence the refutation exists to preserve, and the resulting p-value reads like a
-  # refutation without being one. Declared here rather than inferred, because guessing which
-  # element of a window list a column was built from puts a wrong number behind a right-looking
-  # one. Derived from the construction, not chosen:
+  # 处理变量自身的构造窗口跨越的交易时段数，也就是安慰剂区块必须覆盖的长度：
+  # 如果将past_ret_12m_skip按短于该长度的区块进行置换，就会破坏安慰剂检验要保留的
+  # 序列依赖，得到的p值看似构成反证，实际却不是。该数值在这里声明，
+  # 而不是靠推断得出，因为猜测一列对应窗口列表中的哪个元素，会让错误数值看起来合理。
+  # 该长度由构造方式推导，而不是任意选择：
   #
-  # `close.shift(MOMENTUM_SKIP) / close.shift(MOMENTUM_LOOKBACK) - 1` in 02_labels, where
-  # those are 21 and 252 trading sessions. 03_financial_features recomputes it as
-  # `ret_12m_skip`; the oldest price either reads is 252 sessions back.
+  # 02_labels中的`close.shift(MOMENTUM_SKIP) / close.shift(MOMENTUM_LOOKBACK) - 1`，
+  # 其中两个回看长度分别为21和252个交易时段。03_financial_features会将其重算为
+  # `ret_12m_skip`；两者读取的最早价格都是252个交易时段前的价格。
   treatment_window: 252
   confounders: [vol_21d, illiq_rank, volume_ratio]
   method: walk_forward_dml
 
-# Declared here and cited in prose, not loaded by any notebook. 01_feasibility_analysis
-# section C.2 names the four thresholds and says where each one is measured; no code reads
-# this block, so nothing gates on it.
+# 这些阈值在此声明并在正文中引用，任何笔记本都不会加载。01_feasibility_analysis
+# 的C.2节列出了四个阈值及各自的测量方式；没有代码读取此区块，因此它不控制程序流程。
 kill_conditions:
   ic_floor: 0.01
   ic_floor_note: Cross-sectional IC below 0.01 across all features.

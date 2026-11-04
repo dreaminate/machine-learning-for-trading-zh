@@ -1,20 +1,13 @@
-"""Shared construction, auditing and figures for the ``03_financial_features`` stage.
+"""``03_financial_features`` 阶段共用的特征构造、审计和绘图函数。
 
-The stage writes ``features/financial.parquet``, the matrix every later stage reads.
-Three things are shared across the nine case studies and live here rather than in
-nine notebooks:
+该阶段写入 ``features/financial.parquet``，这是后续每个阶段读取的特征矩阵。9 个案例研究共用以下三项内容，因此集中放在此处，而不在 9 个笔记本中
+分别实现：
 
-* the **feature-specification register** - one row per family, carrying the lookback
-  and the information lag the notebook claims, which the timing figure draws and the
-  warmup audit asserts against;
-* the **construction primitives** that were copied between notebooks - the
-  cross-sectional percentile, the trailing momentum / volatility / risk-adjusted
-  block, and the rolling z-score with one denominator guard;
-* the **six figures** the stage shows the reader.
+* **特征规格登记表**——每个特征族一行，记录笔记本声明的回看窗口和信息滞后；时序图会展示这些值，预热审计会据此校验；
+* **特征构造基础函数**——过去在笔记本间复制的横截面百分位、滚动动量/波动率/风险调整特征，以及采用统一分母保护的滚动 z-score；
+* 该阶段向读者展示的**6 张图**。
 
-Every rolling primitive here reads a trailing window that ends at the row it is
-computed for, and every cross-sectional statistic is taken within one decision
-timestamp. Nothing in this module fits a parameter across dates.
+此处的每个滚动基础函数都只读取截至当前行的历史窗口；每个横截面统计量都在单个决策时间戳内计算。本模块不会跨日期拟合任何参数。
 """
 
 from __future__ import annotations
@@ -60,30 +53,24 @@ __all__ = [
     "warmup_audit",
 ]
 
-# One denominator guard for every ratio in the stage. Five different ones shipped
-# across the nine notebooks, which made otherwise identical features incomparable.
+# 此阶段所有比率统一使用一个分母保护规则。过去 9 个笔记本中出现了 5 种不同实现，使原本相同的特征无法比较。
 EPS = 1e-8
 
 
 # ---------------------------------------------------------------------------
-# The feature-specification register
+# 特征规格登记表
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class FeatureFamily:
-    """One row of the feature-specification register.
+    """特征规格登记表中的一行。
 
-    ``lookback`` is the number of bars the family's longest window spans, counted back
-    from the decision timestamp, and it is the floor the warmup audit holds each column
-    to. ``lookback`` and ``lag`` are counted in bars of the case study's own frequency,
-    so that the timing figure and the warmup audit read the same numbers the
-    construction code used.
+    ``lookback`` 是该特征族最长窗口覆盖的 bar 数，从决策时间戳向前计数；预热审计会据此检查各列的最低历史长度。``lookback`` 和 ``lag`` 均按
+    案例研究自身频率下的 bar 数计量，因此时序图和预热审计使用的数值与特征构造代码一致。
 
-    ``role`` separates a *signal* - something the thesis says ranks assets against
-    each other - from a *state* variable, which describes the environment a signal
-    is read in. The distinction decides how a feature is used downstream, and it is
-    a judgement the notebook has to record because no assertion can recover it.
+    ``role`` 用于区分*信号*（按研究假设对资产进行相对排序）和*状态*变量（描述解读信号时所处的环境）。这一判断决定下游如何使用特征，必须由笔记本
+    明确记录，因为任何断言都无法从数据中推断它。
     """
 
     name: str
@@ -98,7 +85,7 @@ class FeatureFamily:
     failure_mode: str
 
     def matches(self, column: str) -> bool:
-        """True when *column* matches any of the family's ``|``-separated patterns."""
+        """当 *column* 匹配该特征族以 ``|`` 分隔的任一模式时返回 True。"""
         return any(fnmatch(column, p) for p in self.pattern.split("|"))
 
 
@@ -108,10 +95,9 @@ def assign_families(
     *,
     strict: bool = True,
 ) -> dict[str, str]:
-    """Map each column to the first register family whose pattern matches it.
+    """将每列映射到第一个匹配其模式的登记特征族。
 
-    With ``strict`` set, a column no family claims raises: a feature written to the
-    matrix without a register row is a feature whose timing contract nobody stated.
+    若启用 ``strict``，没有任何特征族认领的列会触发异常：写入矩阵但未登记的特征没有人声明其时序约定。
     """
     assignment: dict[str, str] = {}
     unclaimed: list[str] = []
@@ -133,7 +119,7 @@ def register_frame(
     families: Sequence[FeatureFamily],
     columns: Sequence[str] | None = None,
 ) -> pl.DataFrame:
-    """Render the register as a table, with the realized column count per family."""
+    """将登记表渲染为表格，并列出每个特征族实际生成的列数。"""
     counts: dict[str, int] = dict.fromkeys((f.name for f in families), 0)
     if columns is not None:
         for _, name in assign_families(columns, families).items():
@@ -158,18 +144,16 @@ def register_frame(
 
 
 def families_from_config(setup: Mapping) -> list[FeatureFamily]:
-    """Read the register out of ``config/setup.yaml::features.families``.
+    """从 ``config/setup.yaml::features.families`` 读取特征族登记信息。
 
-    The register belongs in the configuration rather than in the notebook, for the
-    same reason the label name and the holdout boundary do: it is the statement of
-    what a case study's feature set *is*, and a statement only the notebook holds
-    cannot be read by a test, by a later stage, or by anyone asking what changed.
+    登记信息应存放在配置中，而非笔记本里，原因与标签名称和 holdout 边界相同：它定义了案例研究的特征集*是什么*。若该定义只存在于笔记本中，
+    测试、后续阶段以及想了解变更内容的人都无法读取。
     """
     return [FeatureFamily(**row) for row in setup["features"]["families"]]
 
 
 # ---------------------------------------------------------------------------
-# Construction primitives
+# 构造基础函数
 # ---------------------------------------------------------------------------
 
 
@@ -185,17 +169,13 @@ def momentum_volatility_block(
     return_prefix: str = "ret",
     time: str = "timestamp",
 ) -> pl.DataFrame:
-    """Trailing returns, volatility and risk-adjusted returns, over one entity.
+    """对单个实体计算滚动收益、波动率和风险调整收益。
 
-    Three case studies computed this block character for character and a fourth
-    almost did, with five different denominator guards between them. Every window
-    is trailing and every statistic is taken within one entity, so a shift means
-    "the previous bar for this entity" and never "the previous row in the file".
+    过去有 3 个案例研究逐字符实现了相同的代码块，第 4 个也几乎相同，但它们共用了 5 种不同的分母保护方式。所有窗口都向后滚动，所有统计量都按
+    单个实体计算，因此 shift 表示“该实体的上一根 bar”，而不是“文件中的上一行”。
 
-    Only the three families whose column names already agree across the case studies
-    are produced here. The derived columns built on top of them - skip-recent
-    momentum, acceleration, volatility ratios - are named differently in each case
-    study, and renaming a written column is a schema change for every later stage.
+    此处只生成 3 个列名已在案例研究间统一的特征族。基于这些特征构造的派生列——跳过近期数据的动量、加速度、波动率比率——在各案例研究中的命名
+    不同；重命名已写入的列会改变所有后续阶段使用的 schema。
     """
     keys = [entity] if isinstance(entity, str) else list(entity)
     df = df.sort([*keys, time])
@@ -225,12 +205,10 @@ def drawdown_block(
     price: str = "close",
     windows: Sequence[int],
 ) -> pl.DataFrame:
-    """Distance below the trailing peak, per window.
+    """逐窗口计算收盘价低于滚动峰值的幅度。
 
-    This is the *current* drawdown - where price sits now relative to the highest
-    close of the window - and not the worst peak-to-trough decline inside it. The
-    two are different statistics and shipped under one column name across the case
-    studies; they are named apart here.
+    这是*当前*回撤，即当前价格相对于窗口内最高收盘价的位置；它不是窗口内最严重的峰谷跌幅。二者是不同的统计量，过去在各案例研究中却共用了同一列名；
+    此处将它们分别命名。
     """
     keys = [entity] if isinstance(entity, str) else list(entity)
     peak = {w: pl.col(price).rolling_max(w).over(keys) for w in windows}
@@ -249,12 +227,10 @@ def relative_volume_block(
     clip_quantiles: tuple[float, float] = (0.01, 0.99),
     time: str = "timestamp",
 ) -> pl.DataFrame:
-    """Volume against its own trailing mean, clipped within the decision date.
+    """将成交量与自身滚动均值比较，并在决策日内进行裁剪。
 
-    An index rebalance puts one entity's volume orders of magnitude above its own
-    average. Clipping at percentiles taken **within the date** removes that from the
-    scale a model sees while reading no other date's volume - which a clip fitted
-    over the whole column would.
+    指数再平衡会使某个实体的成交量远高于其自身均值。按**决策日内**计算百分位并进行裁剪，可以避免模型输入受到这种极端量级影响，同时不读取其他日期的
+    成交量；对整列数据拟合裁剪阈值则会读取其他日期。
     """
     return clip_within_date(
         trailing_volume_ratio(df, entity=entity, volume=volume, windows=windows),
@@ -271,13 +247,10 @@ def trailing_volume_ratio(
     volume: str = "volume",
     windows: Sequence[int],
 ) -> pl.DataFrame:
-    """Volume over its own trailing mean, per entity, unclipped.
+    """按实体计算成交量与自身滚动均值之比，不进行裁剪。
 
-    Separate from the clip because the two need different row sets. The trailing
-    mean is a property of the entity's whole history and has to read every bar it
-    traded, including bars a downstream eligibility gate will drop; taking it after
-    the gate makes a newly eligible entity's first year read a mean of a few days,
-    and lets an entity that re-enters after a gap average across the gap.
+    它与裁剪函数分开实现，因为二者需要的行集合不同。滚动均值由实体完整历史决定，必须读取它交易过的每根 bar，包括会被下游资格门槛剔除的 bar；若在门槛
+    筛选后计算，新符合资格实体的第一年可能只用几天的数据求均值，重新进入市场的实体也会跨越缺口计算均值。
     """
     keys = [entity] if isinstance(entity, str) else list(entity)
     return df.with_columns(
@@ -295,11 +268,9 @@ def clip_within_date(
     quantiles: tuple[float, float] = (0.01, 0.99),
     time: str = "timestamp",
 ) -> pl.DataFrame:
-    """Winsorize *columns* at quantiles taken within each decision date.
+    """在每个决策日内计算分位数，并据此对*列*进行 Winsorize 处理。
 
-    The bounds are a property of one cross-section, so they read no other date -
-    and, like any within-date statistic, they must be taken over the rows that are
-    actually tradable on that date.
+    截断边界只由一个横截面决定，因此不会读取其他日期；与其他日内统计量一样，计算时必须仅使用当天实际可交易的行。
     """
     lo, hi = quantiles
     return df.with_columns(
@@ -311,15 +282,11 @@ def clip_within_date(
 
 
 def contiguous_run(step: str, over: str | Sequence[str], *, size=1) -> pl.Expr:
-    """Number each unbroken stretch of an entity's rows, in *step* order.
+    """按 *step* 顺序，为实体的每段连续行编号。
 
-    *step* is a session counter or a timestamp, and *size* the distance between two
-    consecutive observations on it: ``1`` for a session number, a ``timedelta`` for a
-    bar clock. A row whose predecessor in the same entity is not exactly one step back
-    starts a new run. A shift or a rolling window taken over ``[*over, "run"]`` then
-    counts steps rather than rows: across a halt, a vendor outage or a ticker the
-    exchange reassigned it returns nothing instead of a value spanning the gap, and it
-    warms up again after it.
+    *step* 可以是交易时段计数或时间戳，*size* 表示该坐标上相邻两次观测的距离：交易时段编号使用 ``1``，bar 时钟使用 ``timedelta``。若同一实体
+    的上一行与当前行之间恰好相差一个 step 之外的距离，当前行就开始新的连续段。随后在 ``[*over, "run"]`` 上进行 shift 或滚动计算时，计数
+    的是 step 而不是行数：遇到停牌、数据供应商中断或交易所重新分配的代码时，结果为空，而不是跨越缺口的数值；缺口之后重新预热。
     """
     partition = [over] if isinstance(over, str) else list(over)
     broken = (pl.col(step).diff().over(partition, order_by=step) != size).fill_null(False)
@@ -327,12 +294,10 @@ def contiguous_run(step: str, over: str | Sequence[str], *, size=1) -> pl.Expr:
 
 
 def cross_sectional_percentile(column: str, over: str | Sequence[str]) -> pl.Expr:
-    """Percentile position of *column* within each decision timestamp, in (0, 100).
+    """计算每个决策时间戳内 *column* 的百分位位置，取值范围为 (0, 100)。
 
-    The ``+ 1`` in the denominator is what keeps the top asset off the boundary, so
-    the mapping is a percentile rather than a rank divided by its own maximum. The
-    partition is the decision timestamp - and, where a case study carries several
-    instruments per entity-date, the timestamp together with that second key.
+    分母中的 ``+ 1`` 可使排名最高的资产不落在边界上，因此该映射是百分位，而不是用排名除以其自身最大值。分组键是决策时间戳；若案例研究在每个实体日期
+    上有多个工具，则还需加上第二个键。
     """
     partition = [over] if isinstance(over, str) else list(over)
     return (
@@ -343,11 +308,9 @@ def cross_sectional_percentile(column: str, over: str | Sequence[str]) -> pl.Exp
 
 
 def rolling_zscore(column: str, window: int, over: str | Sequence[str]) -> pl.Expr:
-    """Standardize *column* against its own trailing *window*, within one entity.
+    """按单个实体的自身滚动 *window* 对 *column* 标准化。
 
-    This is a trailing statistic: the mean and standard deviation at each row are
-    computed from that row's own history, so nothing is estimated across the sample
-    and there is no boundary to seal.
+    这是一个滚动统计量：每行的均值和标准差都根据该行自身的历史计算，因此不跨样本拟合参数，也无需封存边界。
     """
     partition = [over] if isinstance(over, str) else list(over)
     mean = pl.col(column).rolling_mean(window).over(partition)
@@ -356,7 +319,7 @@ def rolling_zscore(column: str, window: int, over: str | Sequence[str]) -> pl.Ex
 
 
 def trailing_return(price: str, window: int, over: str | Sequence[str]) -> pl.Expr:
-    """Simple return over the trailing *window* bars, within one entity."""
+    """按单个实体计算滚动 *window* 个 bar 的简单收益。"""
     partition = [over] if isinstance(over, str) else list(over)
     past = pl.col(price).shift(window).over(partition)
     return (pl.col(price) / past.clip(lower_bound=EPS) - 1).alias(f"ret_{window}")
@@ -369,7 +332,7 @@ def trailing_volatility(
     *,
     periods_per_year: float = 252.0,
 ) -> pl.Expr:
-    """Annualized close-to-close volatility over the trailing *window* bars."""
+    """计算滚动 *window* 个 bar 的年化收盘到收盘波动率。"""
     partition = [over] if isinstance(over, str) else list(over)
     return (
         pl.col(log_return).rolling_std(window).over(partition) * np.sqrt(periods_per_year)
@@ -383,16 +346,12 @@ def trailing_sharpe(
     *,
     periods_per_year: float = 252.0,
 ) -> pl.Expr:
-    """Annualized trailing Sharpe ratio: mean log return over its own dispersion.
+    """计算年化滚动 Sharpe 比率，即平均对数收益除以其自身离散程度。
 
-    Both terms are per period and the annualization is the usual root-time factor,
-    so the result is on the scale a Sharpe ratio is read on and horizons of one
-    family are comparable.
+    两项均按周期计量，年化使用常见的时间平方根因子，因此结果符合 Sharpe 比率的尺度，同一特征族中的不同预测期也可比较。
 
-    Four case studies previously divided the rolling **sum** by the per-period
-    standard deviation and scaled by ``sqrt(periods_per_year / window)``. That is
-    a mean/std ratio inflated by ``sqrt(window)`` - a factor of about 16 at a
-    one-year window - which is why the shipped one-year values ranged past 50.
+    过去有 4 个案例研究使用滚动**总和**除以单周期标准差，并乘以 ``sqrt(periods_per_year / window)``。这会使均值/标准差比率额外放大
+    ``sqrt(window)`` 倍；在一年窗口下约为 16 倍，因此已发布的一年期数值曾超过 50。
     """
     partition = [over] if isinstance(over, str) else list(over)
     mean = pl.col(log_return).rolling_mean(window).over(partition)
@@ -401,24 +360,19 @@ def trailing_sharpe(
 
 
 # ---------------------------------------------------------------------------
-# The warmup audit
+# 预热审计
 # ---------------------------------------------------------------------------
 
 
 def has_value(dtype: pl.DataType, column: str) -> pl.Expr:
-    """True where the column holds a number: neither null nor NaN.
+    """当列中包含数值时为 True：既非 null，也非 NaN。
 
-    Polars counts NaN as a value, so ``is_not_null()`` is True for it, and the
-    feature calls do not agree on which one a warm-up head is written with -
-    polars' own ``rolling_mean`` emits null, ``ml4t.engineer.features.momentum``
-    emits NaN. Reading a NaN as covered breaks both directions: ``warmup_audit``
-    takes the first bar as populated for any NaN-warmup column and raises the
-    look-ahead assertion on a column that is correctly warmed up, which is what
-    ``rsi_14d`` did in fx_pairs, and ``family_coverage`` draws a stretch holding
-    no values as fully covered, which is silent.
+    Polars 会将 NaN 计作一个值，因此 ``is_not_null()`` 对 NaN 返回 True；而不同特征调用对预热区间的表示方式并不一致——polars 自带的
+    ``rolling_mean`` 输出 null，``ml4t.engineer.features.momentum`` 输出 NaN。若将 NaN 视为已覆盖，会在两个方面出错：
+    ``warmup_audit`` 会把任何 NaN 预热列的第一根 bar 视为已有值，从而对正确预热的列触发前视断言；fx_pairs 的 ``rsi_14d`` 就发生过这种情况。
+    ``family_coverage`` 还会将一段没有任何值的区间绘制为完全覆盖，而且不会发出提示。
 
-    A notebook should not have to normalize its frame before a helper can count
-    it, so both helpers apply this rather than expecting a ``fill_nan(None)``.
+    笔记本不应在辅助函数统计之前自行规范化数据帧，因此这两个辅助函数都会应用此规则，而不要求调用方先执行 ``fill_nan(None)``。
     """
     populated = pl.col(column).is_not_null()
     if dtype.is_float():
@@ -433,16 +387,14 @@ def warmup_audit(
     entity: str | Sequence[str],
     time: str = "timestamp",
 ) -> pl.DataFrame:
-    """Assert that every column's leading nulls match its declared lookback.
+    """断言每列开头的空值数量与声明的回看窗口相符。
 
-    For each column in *expected*, the first bar at which it can hold a value is
-    counted within each entity and compared with the declared number of warmup
-    bars. A column that is populated **earlier** than its lookback allows is
-    reading rows it cannot see, so the check raises rather than reporting.
+    对 *expected* 中的每一列，按实体统计其首次出现有效值的 bar，并与声明的预热 bar 数比较。若某列在回看窗口允许的时间**之前**就出现有效值，
+    说明计算读取了不可见的行；此检查会抛出异常，而不是仅报告结果。
 
-    A NaN is not a value here: see :func:`has_value`.
+    此处 NaN 不算有效值：见 :func:`has_value`。
 
-    Returns the per-column census so the notebook can show it.
+    返回逐列统计结果，供笔记本展示。
     """
     keys = [entity] if isinstance(entity, str) else list(entity)
     ranked = df.sort([*keys, time]).with_columns(pl.col(time).cum_count().over(keys).alias("_bar"))
@@ -481,17 +433,12 @@ def assert_values_agree(
     columns: Sequence[str],
     keys: Sequence[str],
 ) -> pl.DataFrame:
-    """Assert two builds of the same rows produced the same feature values.
+    """断言对相同行构建的两份数据产生了相同特征值。
 
-    *full* is the panel built from everything and then cut back to the rows before
-    the boundary; *withheld* is the panel built from those rows alone. A trailing
-    statistic reads only its own row's history and a within-date statistic reads only
-    its own timestamp, so both are unchanged by the later rows being absent. A
-    parameter fitted over a whole column is not: truncating the column moves the
-    parameter, and with it every row it was applied to.
+    *full* 是用全部数据构建后再截取到边界之前行的面板；*withheld* 则只用这些行构建。滚动统计只读取当前行自身历史，日内统计只读取当前时间戳，
+    因此后续行缺失不会改变它们。整列拟合的参数则不同：截断该列会改变参数以及应用该参数的每一行。
 
-    This tests the whole construction at once and does not depend on anyone having
-    remembered to flag the transform that fits. Returns the per-column comparison.
+    此检查一次验证整个构造过程，不依赖开发者是否记得标记拟合参数的转换。返回逐列比较结果。
     """
     order = list(keys)
     a_frame, b_frame = full.sort(order), withheld.sort(order)
@@ -505,8 +452,7 @@ def assert_values_agree(
         a = a_frame[column].cast(pl.Float64).to_numpy()
         b = b_frame[column].cast(pl.Float64).to_numpy()
         missing_a, missing_b = np.isnan(a), np.isnan(b)
-        # A value on one side and a null on the other is the loudest form of this
-        # failure, and it is exactly what a nan-skipping maximum hides.
+        # 一侧有值而另一侧为空，是这种失败最明显的表现；跳过 NaN 的最大值运算恰好会掩盖它。
         both = missing_a & missing_b
         gap = np.where(both, 0.0, np.abs(a - b))
         gap = np.where(missing_a ^ missing_b, np.inf, gap)
@@ -537,14 +483,11 @@ def family_coverage(
     time: str = "timestamp",
     every: str | None = None,
 ) -> pl.DataFrame:
-    """Share of a family's columns holding a value, per decision timestamp.
+    """按决策时间戳统计特征族中具有有效值的列占比。
 
-    A NaN is not a value here: see :func:`has_value`. Counting one as covered
-    draws a warm-up head, or any stretch a library call filled with NaN, as a
-    dense line.
+    此处 NaN 不算有效值：见 :func:`has_value`。若将 NaN 计作已覆盖，就会把预热区间或库函数填入 NaN 的区间画成密集覆盖。
 
-    *every* buckets the time axis (``"1mo"``) where the panel has more decision
-    timestamps than a chart can resolve.
+    若面板决策时间戳数量超过图表可分辨的范围，*every* 会将时间轴分桶（``"1mo"``）。
     """
     frame = df
     if every is not None:
@@ -562,7 +505,7 @@ def family_coverage(
 
 @dataclass(frozen=True)
 class QuantileProfile:
-    """What each quantile of a feature earned, one decision time at a time."""
+    """逐个决策时点统计各特征分位组的后续收益。"""
 
     means: list[float]
     medians: list[float]
@@ -582,41 +525,25 @@ def quantile_profile(
     min_cross_section: int | None = None,
     demean_within_date: bool = False,
 ) -> QuantileProfile | None:
-    """Average and median label by feature quantile, averaged over decision times.
+    """按特征分位组计算标签均值和中位数，再对决策时点求平均。
 
-    Sorting on a feature and reading what each quantile went on to earn is the
-    shape behind a rank correlation, and the two have to be built on the same
-    inferential unit or they answer different questions while appearing to agree.
-    Both averages here are therefore taken twice: first across the assets in one
-    quantile at one decision time, and then across decision times. Every decision
-    time counts once however many assets it quoted, which is what a portfolio
-    rebalanced at every decision time earns and what the information coefficient
-    already measures.
+    按特征排序并观察各分位组随后取得的收益，是秩相关的基础；二者必须建立在同一推断单位上，否则可能看起来一致，实际却回答不同问题。因此这里的
+    均值都分两步计算：先对同一决策时点、同一分位组内的资产求平均，再对各决策时点求平均。无论某个决策时点包含多少资产，它都只计一次；这与每个
+    决策时点都进行再平衡的投资组合收益口径一致，也与信息系数衡量的口径一致。
 
-    Pooling every row into one average instead is the failure this exists to
-    prevent, and it is silent: the profile comes out looking the same, weighted by
-    how many assets happened to be quoted rather than by time.
+    本函数旨在防止将所有行合并后直接求一个均值的错误；该错误不会显式报错：图形看起来相同，但权重取决于恰好被报价的资产数，而不是时间。
 
-    Quantiles are assigned inside each decision time, so a quantile means "high
-    relative to the assets quoted alongside it" rather than "high relative to the
-    whole history". Cutting the pooled sample instead lets a period when the whole
-    market sat high place all of its assets in the top quantile, which mixes
-    movement over time into a diagnostic that is meant to be purely across assets.
+    分位数在每个决策时点内部划分，因此分位组表示“相对于同一时点其他报价资产偏高”，而不是“相对于整个历史偏高”。若改为对汇总样本统一切分，
+    整个市场处于高位的时期会将所有资产都放进最高分位，从而把时间变化混入本应只比较资产横截面的诊断中。
 
-    A decision time enters only when it quotes at least *min_cross_section* assets
-    (the number of quantiles, where none is given) and at least *n_quantiles*
-    distinct feature values. A feature taking two values cannot be split five ways,
-    and forcing it produces boundaries that fall inside a tie, where the split
-    reports the order the rows sit in rather than the feature.
+    只有当一个决策时点至少包含 *min_cross_section* 个报价资产（未显式给出时默认为分位数组数），并且特征至少有 *n_quantiles* 个不同取值时，
+    才会纳入计算。只有两个取值的特征无法被分成 5 组；强行切分会使边界落在相同值之间，此时分组反映的是行顺序而非特征值。
 
-    Set *demean_within_date* where every quantile earns whatever the market earned
-    that period and the difference between quantiles is the only quantity a
-    long-short book collects: the label is then taken relative to its own decision
-    time's average before the quantiles are formed.
+    若每个分位组都会获得该时期的市场收益，而多空组合只获得分位组之间的差额，则应设置 *demean_within_date*：先将标签减去所属决策时点的均值，
+    再划分分位组。
 
-    Returns ``None`` where nothing survives the floor, or where the surviving rows
-    do not fill all *n_quantiles* quantiles - both mean the feature has no profile
-    to read, not that its profile is flat.
+    若没有数据通过最低样本要求，或通过筛选的行未能填满全部 *n_quantiles* 个分位组，则返回 ``None``；两种情况都表示没有可读取的特征剖面，
+    而不是剖面为平坦状态。
     """
     valid = frame.select(date_col, feature, label).drop_nulls()
     periods_available = valid[date_col].n_unique()
@@ -636,11 +563,8 @@ def quantile_profile(
             (pl.col(label) - pl.col(label).mean().over(date_col)).alias(scored)
         )
 
-    # Imported here rather than at module scope. `test-unit` builds a deliberately small
-    # environment for this module's figure tests - its own comment says matplotlib and
-    # hmmlearn are the whole import surface and that nothing here pulls an `ml4t-*`
-    # package, which is what keeps it a fast per-commit gate. A module-level import of
-    # `ml4t.diagnostic` fails that job at collection, which is exactly what it did.
+    # 在此处导入，而不是放在模块级。`test-unit` 为本模块绘图测试构建了一个刻意精简的环境——其自身注释说明只依赖 matplotlib 和 hmmlearn，
+    # 此处不会导入任何 `ml4t-*` 包，因此能作为快速的逐提交门禁。若在模块级导入 `ml4t.diagnostic`，测试收集阶段就会失败；过去确实发生过。
     from ml4t.diagnostic.signal import quantize_factor
 
     binned = quantize_factor(valid, n_quantiles=n_quantiles, factor_col=feature, date_col=date_col)
@@ -673,22 +597,18 @@ def quantile_profile(
 
 
 # ---------------------------------------------------------------------------
-# The six figures
+# 六张图
 # ---------------------------------------------------------------------------
 
 
 def _cycle(n: int) -> list[tuple[str, str]]:
-    """Colour and line style per series, so more series than hues stay separable.
+    """为每个序列分配颜色和线型，使序列数量超过色相数量时仍可区分。
 
-    The style turns over once per full pass through the palette, so the first six
-    series are told apart by hue alone and only a seventh onwards needs a dash to
-    part it from the series six earlier.
+    线型在完整遍历一次调色板后轮换，因此前 6 个序列仅靠色相即可区分；从第 7 个开始，才需要用虚线与前 6 个序列之前的对应项区分。
 
-    It used to turn over every *five*. ``COLOR_CYCLER``'s sixth entry was ``slate``,
-    a second navy, so a solid first and a solid sixth series were one line, and
-    parting them by style was the only lever this helper had. The palette now ends
-    in ``recede``, which is a hue away from navy in colour and in gray, so the
-    workaround is gone and with it the combinations it cost.
+    过去每 *5* 个序列就轮换线型。``COLOR_CYCLER`` 的第 6 个颜色是 ``slate``，与 navy 相近，因此第 1 和第 6 个实线序列看起来像同一条线；
+    此辅助函数当时只能通过线型将它们分开。现在调色板以 ``recede`` 收尾，其色相与灰度都不同于 navy，因此不再需要这一变通方案，也不必消耗
+    相应的颜色和线型组合。
     """
     styles = ["-", "--", ":", "-."]
     hues = len(COLOR_CYCLER)
@@ -704,7 +624,7 @@ def plot_coverage_through_time(
     alt: str,
     subtitle: str | None = None,
 ) -> None:
-    """F1. Non-null share per family against date, with the warmup boundary drawn."""
+    """F1：按日期展示每个特征族非空值占比，并标出预热边界。"""
     families = [c for c in coverage.columns if c != time]
     fig, ax = plt.subplots(figsize=FIGSIZE["single"], layout="tight")
     x = coverage[time].to_list()
@@ -720,17 +640,13 @@ def plot_coverage_through_time(
             fontsize=7,
             color=COLORS["neutral"],
         )
-    # Scaled to the data rather than pinned to zero. A matrix that is 99% dense everywhere
-    # draws as one flat line at the top of a 0-1 axis, which hides the only thing the figure
-    # is for: where, and by how much, a family is actually thin.
+    # 根据数据范围缩放，而不是固定从零开始。若矩阵各处都达到 99% 密集度，曲线会在 0-1 坐标轴顶端呈现为一条平线，反而遮住了此图唯一要展示的
+    # 内容：哪些特征族实际较稀疏，以及稀疏程度。
     minima = [coverage[f].min() for f in families]
     lowest = min([float(v) for v in minima if v is not None], default=1.0)
-    # The headroom scales with the range too, for the same reason the floor does. The
-    # stage-03 notebooks pass the panel before the null policy, so every family starts at
-    # zero and the axis spans the full unit; a fixed 1.0005 ceiling then leaves the dense
-    # stretch half a thousandth below the top, drawn underneath the spine. That stretch is
-    # what the figure claims - the families fill and never thin again - so it has to be
-    # visible as a line rather than as the frame.
+    # 顶部留白也随取值范围缩放，原因与底部边界相同。stage-03 笔记本在应用空值策略前传入面板，因此每个特征族都会从零开始，纵轴覆盖整个单位区间；
+    # 固定的 1.0005 上限会让密集区间落在顶部下方半个千分点处，并被轴脊遮住。图表声称该区间中的特征族始终密集、不再变稀，因此必须让它作为曲线
+    # 可见，而不能与边框重合。
     ax.set_ylim(
         min(lowest - 0.02 * (1 - lowest) - 0.002, 0.999),
         1.0 + max(0.0005, 0.03 * (1 - lowest)),
@@ -753,10 +669,9 @@ def plot_feature_distributions(
     ncols: int = 3,
     clip_quantiles: tuple[float, float] | None = (0.005, 0.995),
 ) -> None:
-    """F2. Small multiples of the primary signal family, one panel per feature.
+    """F2：以小多图展示主要信号特征族，每个特征一个子图。
 
-    The tails are clipped for display only, so that one outlier cannot compress the
-    body of a distribution the reader is being asked to judge the shape of.
+    仅为展示而截去尾部，避免单个离群值压缩读者需要判断形状的分布主体。
     """
     columns = list(columns)
     nrows = int(np.ceil(len(columns) / ncols))
@@ -779,8 +694,7 @@ def plot_feature_distributions(
         ax.set_yticks([])
     for ax in flat[len(columns) :]:
         ax.set_visible(False)
-    # A grid has no single axes to hang the message title on, so it goes on the figure with
-    # a band reserved for it; `add_message_title` would put it over the top-left panel.
+    # 网格图没有一个统一坐标轴可供放置说明标题，因此标题放在整张图上，并预留专用区域；`add_message_title` 会将其放在左上角子图上方。
     height = 1.55 * nrows + 0.85
     band = 1.0 - 0.78 / height
     fig.tight_layout(rect=(0, 0, 1, band))
@@ -809,11 +723,9 @@ def plot_cross_sectional_dispersion(
     subtitle: str | None = None,
     every: str | None = None,
 ) -> None:
-    """F3. Per decision date, the 10th-90th percentile band of *column* with its median."""
-    # The quantiles are taken within one decision date and only then averaged over
-    # the period. Truncating the timestamp first and taking a quantile of the pooled
-    # month measures the spread of a month of entity-days, which is a different and
-    # always wider quantity than the cross-section a strategy actually ranks on.
+    """F3：按决策日期展示 *column* 的第 10 至第 90 百分位带及其中位数。"""
+    # 先在单个决策日期内计算分位数，再对各时段求平均。若先截断时间戳、再对整月汇总数据计算分位数，衡量的会是一个月内实体-日期记录的离散程度；
+    # 这与策略实际用于排序的横截面不同，而且始终更宽。
     daily = (
         df.group_by(time)
         .agg(
@@ -859,11 +771,9 @@ def plot_timing_contract(
     alt: str,
     subtitle: str | None = None,
 ) -> None:
-    """F4. The register's lookback and information lag, drawn on a shared axis.
+    """F4：在共享坐标轴上绘制登记表中的回看窗口和信息滞后。
 
-    Time runs left to right and ends at the decision timestamp at zero. A family's
-    bar spans the window it reads; a gap between the bar's right edge and zero is
-    the lag with which that input becomes knowable.
+    时间从左向右，决策时间戳位于零点。每个特征族的横条表示其读取的窗口；横条右端与零点之间的间隔表示该输入可被获知的滞后。
     """
     families = list(families)
     fig, ax = plt.subplots(
@@ -880,8 +790,7 @@ def plot_timing_contract(
             edgecolor="none",
         )
         if family.lag:
-            # Hatched and unfilled. A solid bar over the lag makes the family look like
-            # it reads right up to the decision, which is the opposite of what a lag is.
+            # 使用阴影且不填充。若滞后区域画成实心条，就会让人以为该特征族一直读取到决策时点，这与滞后的含义正好相反。
             ax.barh(
                 i,
                 width=family.lag,
@@ -909,14 +818,9 @@ def plot_timing_contract(
             linewidth=0.8,
             label="published but not yet available",
         )
-        # Below the axes, and owned by the figure. Inside them at the bottom left it
-        # sat on the last family's bar - the register declares the families and the
-        # axes grow one row per family, so the more a case study declares the further
-        # the bottom row reaches under the legend, and at the eight of
-        # us_firm_characteristics and cme_futures the entry crossed the `interaction`
-        # bar and touched the tick labels under it. There is no in-axes corner that is
-        # safe here: a lag bar can reach any of them, because which families are
-        # lagged and how far is exactly what the figure is drawn to show.
+        # 放在坐标轴下方，归整张图所有。若放在坐标轴内部左下角，它会压在最后一个特征族的横条上——登记表声明的特征族越多，坐标轴每族增加一行，最底行
+        # 就越会伸到图例下方；当 us_firm_characteristics 和 cme_futures 有 8 个特征族时，图例会越过 `interaction` 横条并碰到其下方的刻度标签。
+        # 坐标轴内没有任何安全角落：滞后横条可能延伸到任意位置，而图表正要展示哪些族存在滞后以及滞后多长。
         legend = fig.legend(
             *ax.get_legend_handles_labels(),
             fontsize=7,
@@ -924,13 +828,9 @@ def plot_timing_contract(
             loc="lower center",
             bbox_to_anchor=(0.5, 0.0),
         )
-    # A strip under the bottom row that belongs to the "decision" label and to nothing
-    # else, and the label anchored to the axes' floor rather than to a data coordinate
-    # guessed once. At -0.45 it was inside the bottom row's bar - which spans 0.55 - so
-    # it was drawn over the last family's lookback and its lag hatch, the same thing the
-    # legend was doing a few lines above and in the same corner. How far the label
-    # reached into the bar varied with the family count, because that sets the axes
-    # height and so what 7pt is worth in data units.
+    # 在最底行下方预留只供“decision”标签使用的区域，并将标签锚定到坐标轴底边，而不是某个一次性猜出的数据坐标。过去使用 -0.45 时，标签落在最底行
+    # 横条内部——其跨度为 0.55——因而覆盖最后一个特征族的回看窗口和滞后阴影，与上方图例重叠相同。标签侵入横条的程度会随特征族数量变化，因为
+    # 族数决定坐标轴高度，也决定 7pt 字体对应的数据坐标单位。
     ax.set_ylim(-1.0, len(families) - 0.5)
     ax.annotate(
         "decision",
@@ -944,9 +844,8 @@ def plot_timing_contract(
         color=COLORS["negative"],
     )
     add_message_title(ax, title, subtitle=subtitle)
-    # The strip the legend needs is measured after it is drawn, not guessed from the
-    # entry count, so a longer label cannot clip and a shorter one cannot leave a band
-    # of dead space. Same reservation `plot_persistence` makes for its own legend.
+    # 图例所需区域在绘制后测量，而不是根据条目数猜测，因此较长标签不会被裁切，较短标签也不会留下空白区域。`plot_persistence` 也为自身图例采用
+    # 同样的预留方式。
     if legend is not None:
         fig.canvas.draw()
         strip = legend.get_window_extent(fig.canvas.get_renderer()).transformed(
@@ -969,28 +868,20 @@ def plot_redundancy_clusters(
     max_rows: int = 200_000,
     seed: int = 42,
 ) -> dict[str, int]:
-    """F5. Hierarchical clustering on distance :math:`1 - |\\rho|`, with the cut drawn.
+    """F5：按距离 :math:`1 - |\\rho|` 进行层次聚类，并绘制切分位置。
 
-    Returns the cluster each column falls in, which the calling notebook uses to state
-    how many distinct orderings its matrix carries. Nothing downstream reads it: the
-    feature screens in ``05_evaluation`` test one column at a time, and the one case
-    study that does pick a representative per cluster builds its own clusters from its
-    own fold ICs rather than from this tree.
+    返回每列所属簇，调用笔记本据此说明特征矩阵包含多少种不同排序。下游没有读取该结果：``05_evaluation`` 中的特征筛选逐列检验；唯一按簇选取
+    代表项的案例研究会根据自身逐折 IC 构建聚类，而不是使用此树。
     """
     columns = list(columns)
     frame = df.select(columns)
     if frame.height > max_rows:
-        # Positional: `sample` draws ROW POSITIONS, so which rows the correlation is measured
-        # on is decided by the order of `df`. Every caller is a stage-03 notebook passing its
-        # canonical panel, sorted by the case study's keys, and that is what makes this
-        # reproducible - not the seed on its own. A caller passing a frame straight out of an
-        # unordered `group_by` would get a different cut on every run at the same seed, which
-        # is what happened to `_bootstrap_median_interval` below before it sorted its input.
+        # 按位置抽样：`sample` 抽取的是行位置，因此相关性使用哪些行取决于 `df` 的顺序。所有调用方都是传入按案例研究键排序的规范面板的 stage-03 笔记本；
+        # 可复现性来自这一顺序，而非仅来自随机种子。若调用方直接传入无序 `group_by` 数据帧，即使种子相同，每次运行也会得到不同切分；下方
+        # `_bootstrap_median_interval` 在排序输入前就曾出现这一问题。
         frame = frame.sample(max_rows, seed=seed)
-    # Ranked before correlating, so the distance is Spearman. The claim the figure makes
-    # is that two features carry the same *ordering*, and Pearson on raw values answers a
-    # narrower question: it misses a monotone but curved relation, which would leave two
-    # interchangeable features in separate clusters and inflate the reported count.
+    # 先排名再计算相关性，因此距离对应 Spearman 相关。图表要表达的是两个特征是否具有相同的*排序*；直接对原始值使用 Pearson 回答的问题更窄：
+    # 它会漏掉单调但弯曲的关系，使两个可互换特征落入不同簇，并夸大报告的特征数量。
     ranked = frame.with_columns(pl.col(c).rank().alias(c) for c in columns)
     matrix = ranked.to_numpy().astype(float)
     corr = np.ma.corrcoef(np.ma.masked_invalid(matrix), rowvar=False).filled(0.0)
@@ -1005,12 +896,9 @@ def plot_redundancy_clusters(
     fig, ax = plt.subplots(
         figsize=(FIGSIZE["single"][0], max(2.4, 0.13 * len(columns) + 1.2)), layout="tight"
     )
-    # Five hues, not six: the sixth is `slate`, a second navy, and a cluster drawn in it
-    # is indistinguishable from one drawn in `blue`. Above the cut the links are the
-    # figure's background - they say only "these two clusters eventually join" - so they
-    # recede to a light slate. They were `neutral`, #334155, which is the same dark
-    # blue-grey as `blue` and `slate` at the same weight, so all three read as one thing
-    # and the cluster structure the figure exists to show was not visible.
+    # 使用 5 种色相，而非 6 种：第 6 个是 `slate`，与 navy 相近，因此用它绘制的簇无法与 `blue` 区分。切分线以上的连线属于图形背景——它们只表示
+    # “这两个簇最终会合并”——因此应使用浅 slate 弱化。过去使用 `neutral`（#334155），在相同线宽下它与 `blue`、`slate` 都是相同的深蓝灰，
+    # 三者看起来完全一样，图形本要展示的簇结构也因此不可见。
     set_link_color_palette([c for c, _ in _cycle(5)])
     dendrogram(
         tree,
@@ -1033,14 +921,11 @@ def plot_redundancy_clusters(
 def _bootstrap_median_interval(
     values: np.ndarray, *, seed: int, draws: int = 500, level: float = 0.95
 ) -> tuple[float, float]:
-    """Percentile bootstrap interval for the median of *values*, resampling entities.
+    """以实体为重采样单位，计算 *values* 中位数的百分位 bootstrap 区间。
 
-    *values* is sorted first. The median does not care what order it arrives in, but
-    ``rng.choice`` draws by index, so the same entities in a different order give the
-    same seed a different resample and a different interval. The callers read their
-    values out of a ``group_by``, whose row order Polars does not guarantee, so the
-    ribbon moved between runs on byte-identical input - a seed that fixed the sampling
-    and not the ordering (#329, #333).
+    首先对 *values* 排序。中位数不受输入顺序影响，但 ``rng.choice`` 按索引抽样；同一批实体若顺序不同，即使随机种子相同，也会得到不同重采样和不同
+    区间。调用方从 ``group_by`` 读取数据，其行顺序不受 Polars 保证，因此在字节完全相同的输入上，不同运行间区间带仍会移动——随机种子固定了抽样，
+    却没有固定顺序（#329、#333）。
     """
     if values.size < 3:
         return float("nan"), float("nan")
@@ -1064,48 +949,32 @@ def plot_persistence(
     subtitle: str | None = None,
     seed: int = 42,
 ) -> Figure | None:
-    """F6. Feature autocorrelation with bootstrap intervals, plus rank stability.
+    """F6：特征自相关及其 bootstrap 区间，并展示排序稳定性。
 
-    The left panel is the autocorrelation of the feature itself, estimated per entity
-    on pairs of decision dates exactly *k* apart, summarized by the median over
-    entities and shown with a percentile bootstrap interval over entities. It runs to
-    at least one decision cycle: a feature whose value has decayed before the next
-    rebalance cannot support that cadence, however well it predicts the day it is
-    computed.
+    左图展示特征本身的自相关：对每个实体，在决策日期间隔恰为 *k* 的配对上估计；再取实体间的中位数，并按实体进行百分位 bootstrap 以显示区间。
+    横轴至少覆盖一个决策周期：若特征值在下次再平衡前已衰减，就无法支持该调仓频率，即使它对计算当日的预测效果很好。
 
-    The right panel asks the same question of the ordering rather than the level, and
-    is per date rather than per entity: one cross-sectional rank correlation for each
-    consecutive pair in ``decision_dates`` - the schedule the strategy rebalances on -
-    summarized by the median over those pairs.
+    右图对排序而非数值水平提出相同问题，并按日期而非实体计算：对 ``decision_dates`` 中每一对相邻日期（即策略再平衡计划）计算一次横截面秩相关，
+    再取所有日期对的中位数。
 
-    Both panels read every entity in *df*. An earlier version sampled 40 of them,
-    which put a number in front of the reader that was not the universe the notebook
-    had just described - and sampled an unsorted ``unique()``, so it was not even the
-    same 40 across runs.
+    两幅图都读取 *df* 中的每个实体。早期版本抽取其中 40 个实体，展示的数值因此并非笔记本刚刚描述的资产池；而且它从未排序的 ``unique()`` 结果中
+    抽样，因此不同运行间选出的 40 个实体也可能不同。
     """
     keys = [entity] if isinstance(entity, str) else list(entity)
     columns = list(columns)
     frame = df.select([*keys, time, *columns]).sort([*keys, time])
 
     lags = np.unique(np.linspace(1, max_lag, min(max_lag, 24)).astype(int))
-    # Lags are counted along the panel's decision dates, not along each entity's own
-    # rows. Slicing an entity's rows positionally makes "21 bars ago" mean "21 rows
-    # ago", which is a different date for every entity and crosses any stretch the
-    # entity was absent for - after an eligibility gate, by months or years.
+    # 滞后按面板决策日期计数，而非按每个实体自身的行数。按位置切片某实体的行，会使“21 根 bar 之前”变成“21 行之前”；不同实体对应的日期会不同，
+    # 且可能跨越实体缺席的区间——资格筛选之后，缺口可达数月或数年。
     dates = frame[time].unique().sort()
-    # Both lag maps below are built from Python objects and handed to
-    # `replace_strict`, which types its output from the values it was given, not from
-    # the column it replaces. A Python `datetime` carries microseconds, so on a panel
-    # stamped in anything else the new column came back `datetime[us]` and the join
-    # that follows failed outright:
+    # 下方两个滞后映射均由 Python 对象构造后传给 `replace_strict`；其输出 dtype 根据输入值而非被替换列推断。Python `datetime` 精确到微秒，
+    # 因此在其他精度的面板上，新列会变成 `datetime[us]`，导致后续连接直接失败：
     #
     #   SchemaError: `_then`: datetime[us, UTC] does not match `_then`: datetime[ms, UTC]
     #
-    # Binance stamps in milliseconds, so the whole crypto_perps_funding pipeline is
-    # `datetime[ms]` and this figure could not be drawn for it at all; its notebook
-    # cast the frame it passed here and nothing else, which fixes one caller and
-    # leaves the helper broken for the next. Pinning the return type to the column's
-    # own dtype fixes it for every panel, at whatever precision it is stamped in.
+    # Binance 的时间戳精度为毫秒，因此整个 crypto_perps_funding 流水线使用 `datetime[ms]`，该图此前完全无法绘制；其笔记本只转换了传入此处的
+    # 数据帧，修复了单个调用方，却让辅助函数对下一个调用方仍然失效。将返回 dtype 固定为输入列自身的 dtype，就能适用于所有面板及其各自的时间戳精度。
     when = frame.schema[time]
     acf: dict[str, list[float]] = {c: [] for c in columns}
     lower: dict[str, list[float]] = {c: [] for c in columns}
@@ -1124,11 +993,8 @@ def plot_persistence(
             on=[*keys, "_then"],
             how="inner",
         )
-        # One estimate per entity, then the median over entities. Pooling every
-        # entity-date pair into a single correlation measures something else: two ETFs
-        # that sit at different levels make the pooled pairs line up whether or not
-        # either one's value persists, so the pooled number is high for a feature with
-        # no temporal persistence at all.
+        # 每个实体分别估计，再取实体间中位数。将所有实体-日期对合并为一个相关系数会测量其他内容：两只 ETF 若长期处于不同水平，合并后的数据对就会呈现
+        # 一致关系，无论其中任何一只的数值是否持续，因此即使特征完全没有时间持续性，合并后的相关系数仍可能很高。
         per_entity = (
             pairs.group_by(keys)
             .agg(
@@ -1152,46 +1018,30 @@ def plot_persistence(
     acf["_n"] = counts
 
     width, height = FIGSIZE["dual_h_tall"]
-    # The left panel carries a full lag axis and every curve the prose reads off; the right
-    # is a horizontal bar per feature on a 0-1 axis. Equal columns compressed the panel that
-    # holds the information and left a band of white between the two.
+    # 左图包含完整的滞后轴和正文解读的所有曲线；右图在 0-1 轴上按特征显示水平条。若两列等宽，承载信息的左图会被压缩，两图之间还会留下空白带。
     fig, (left, right) = plt.subplots(
         1, 2, figsize=(width, height + 0.5), gridspec_kw={"width_ratios": [2, 1]}, layout="tight"
     )
-    # An interval around each curve, at each lag. A single width drawn around zero is
-    # a white-noise significance band, which is a different statement and not one this
-    # estimator supports: the quantity plotted is a median over ETFs, so its
-    # uncertainty is a bootstrap over ETFs and it belongs around the median.
+    # 对每个滞后、每条曲线绘制一个区间。在零点周围画一个固定宽度，表示的是白噪声显著性带；这与此估计器支持的内容不同：图中绘制的是 ETF 间中位数，
+    # 因此其不确定性应通过 ETF bootstrap 估计，并围绕该中位数展示。
     for (color, style), column in zip(_cycle(len(columns)), columns, strict=False):
         left.fill_between(lags, lower[column], upper[column], color=color, alpha=0.18, linewidth=0)
         left.plot(lags, acf[column], label=column, color=color, ls=style, linewidth=1.2, ms=2.5)
     left.axhline(0, color=COLORS["neutral"], linewidth=0.8)
     left.set_xlabel("lag (bars)")
     left.set_ylabel("autocorrelation")
-    # Below the axes, not inside them. A persistent feature fills the upper half and a
-    # decaying one fills the lower left, so every in-axes position covers either a curve
-    # or the y-axis label depending on the data - which is not something the caller
-    # should have to tune per notebook.
+    # 放在坐标轴下方，而非图内。持续性强的特征会填满上半区，衰减较快的特征则位于左下方；因此，图内任一位置都可能覆盖曲线或 Y 轴标签，具体取决于
+    # 数据分布，不应要求调用方为每个笔记本单独调整位置。
     #
-    # It belongs to the FIGURE, not to the left panel. `tight_layout` packs each axes
-    # together with its decorations, and a legend of feature names centred under a
-    # panel is far wider than the panel - so the whole column was sized to the legend
-    # and the axes inside it shrank to whatever was left. Measured on four names of
-    # `premium_vol_ratio_7d_30d` length: the lag panel held 27% of the figure with the
-    # legend attached and 42% without it. A figure legend is outside that packing, so
-    # the space it needs is reserved once, in the `rect` below.
+    # 图例属于整张图，而不是左侧子图。`tight_layout` 会将每个坐标轴与其装饰元素一起排布；居中放在子图下方的特征名图例远宽于子图，因此整列布局会
+    # 按图例宽度设定，而坐标轴只能缩到剩余空间。以 4 个 `premium_vol_ratio_7d_30d` 长度的名称实测：图例附着时，滞后子图只占整张图的 27%；
+    # 不附着时占 42%。整图图例不参与该布局计算，因此在下方的 `rect` 中一次性为其预留空间。
 
-    # One cross-sectional rank correlation per consecutive pair of decision dates, then
-    # the median over pairs. Pooling every entity-date row into one correlation instead
-    # measures how stable an entity's rank is against the whole panel, which is high
-    # whenever entities differ from each other at all, and a within-entity shift
-    # silently bridges dates that entity was absent for.
+    # 每对连续决策日期计算一个横截面秩相关，再对所有日期对取中位数。将所有实体-日期行合并计算一个相关系数，测量的是单个实体的排名相对于整个面板的
+    # 稳定性；只要实体之间存在差异，该值就可能很高，而且实体内部的移位还会静默跨过该实体缺席的日期。
     #
-    # The pairs come from the schedule the strategy rebalances on, not a fixed number of
-    # sessions. `monthly_month_end` leaves a varying number of sessions between
-    # decisions, so a fixed lag correlates dates the strategy never compares - and at a
-    # one-session lag it answers a question nobody rebalancing monthly is asking, far
-    # too favourably, because a daily ordering barely moves.
+    # 日期对来自策略的实际再平衡计划，而不是固定交易时段数。`monthly_month_end` 的决策间隔含有不同数量的交易时段，因此固定滞后会对策略从不比较的
+    # 日期进行相关性计算；若滞后仅为 1 个交易时段，则回答了月频再平衡策略并未提出的问题，并会过度乐观，因为每日排序变化很小。
     schedule = sorted(decision_dates)
     step = dict(zip(schedule[1:], schedule[:-1], strict=True))
     stability = []
@@ -1216,32 +1066,22 @@ def plot_persistence(
     right.barh(range(len(columns)), stability, color=COLORS["blue"], height=0.6)
     right.set_yticks(range(len(columns)))
     right.set_yticklabels(columns, fontsize=6)
-    # Feature names on the OUTER edge. `width_ratios` divides the axes, not the figure,
-    # and these labels are drawn outside the right panel - so on the inner edge they take
-    # their width out of the gap between the panels, and `tight_layout` pays for it by
-    # shrinking both. Names in this corpus run to `premium_vol_ratio_7d_30d`, which left
-    # the autocorrelation panel - the one the prose reads four curves off - at about a
-    # third of the figure. On the outer edge they grow into the right margin, which
-    # nothing else is using.
+    # 将特征名称放在外侧边缘。`width_ratios` 分配的是坐标轴宽度，而不是整图宽度；这些标签绘制在右侧子图之外。若放在内侧，它们会占用两图之间的
+    # 间隙，`tight_layout` 随后会缩小两个子图。此语料中最长名称为 `premium_vol_ratio_7d_30d`，曾使自相关子图——正文要从中读取 4 条曲线的
+    # 子图——缩至整图约三分之一。放在外侧边缘后，标签会扩展到右侧页边距，而该区域没有其他用途。
     right.yaxis.set_ticks_position("right")
     right.yaxis.set_label_position("right")
-    # The lower bound follows the data and is never clipped at zero: a negative value is
-    # rank reversal between rebalances, which is the most interesting thing this panel can
-    # show and the one an axis pinned at zero hides.
+    # 下界应跟随数据，且不得固定为零：负值表示两次再平衡之间发生排名反转，这是此图最值得展示、也最容易被零下限隐藏的情况。
     lowest = float(np.nanmin(stability))
     right.set_xlim(min(lowest, 0.0) - 0.08, 1.0)
     right.axvline(0, color=COLORS["neutral"], linewidth=0.8)
-    # Wrapped, and anchored to the panel's right edge rather than centred under it. On one
-    # centred line this label is wider than the panel, so it ran past the right edge of the
-    # figure and was cut mid-word - "consecutive rebala" - in every stage-03 render. How far
-    # past depends on how long the feature names are, since those are the panel's y-tick
-    # labels and they set how much width is left; anchoring makes it grow into the gap
-    # between the panels instead, which no case study can exhaust.
+    # 文本换行，并锚定到子图右边缘，而非居中放置。在一行中居中显示时，该标签宽于子图，会超出整图右边缘，并在每次 stage-03 渲染时截断为
+    # 半个单词——"consecutive rebala"。超出宽度取决于特征名称长度，因为它们是子图的 Y 轴刻度标签，会占用可用宽度；锚定到右侧后，文本转而
+    # 扩展到两个子图之间的间隙，而该空间没有案例研究会用尽。
     right.set_xlabel("rank correlation,\nconsecutive rebalances", fontsize=8, ha="right", x=1.0)
     add_message_title(left, title, subtitle=subtitle)
-    # The legend is drawn, measured, and only then is the strip it needs reserved. A
-    # guess from the row count leaves a band of dead space under one notebook's figure
-    # and clips another's, because how tall it is depends on the feature names.
+    # 先绘制并测量图例，再为其预留所需区域。若根据行数猜测，不同笔记本会出现不同问题：一个图下方留下空白带，另一个图则裁掉图例，因为图例高度取决于
+    # 特征名称。
     legend = fig.legend(
         *left.get_legend_handles_labels(),
         fontsize=6,

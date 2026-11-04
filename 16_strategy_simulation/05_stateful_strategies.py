@@ -14,68 +14,55 @@
 # ---
 
 # %% [markdown]
-# # Stateful Strategy Patterns
+# <a id="stateful-strategy-patterns"></a>
 #
-# **Docker image**: `ml4t`
+# # 有状态策略模式
 #
-# This notebook shows when a sequential backtest is the clearest representation
-# of a trading strategy.
-# In this chapter, "vectorized" means expressing the strategy as precomputed
-# aligned arrays such as signals, ranks, target weights, or cost estimates.
-# "Sequential" means evaluating the strategy bar by bar while carrying mutable
-# state such as positions, realized P&L, equity, or pending orders.
+# **Docker 镜像**：`ml4t`
 #
-# Many strategies can be written either way. If the full trading protocol can be
-# defined in advance, the array-based approach is attractive because it is fast
-# and broadcasts naturally across parameter grids, at the cost of materializing
-# larger intermediate objects in memory. A sequential engine earns its keep when
-# later decisions depend on earlier execution outcomes or on broker state that
-# is awkward to encode as a fixed matrix.
+# 本 notebook 展示何时用顺序回测来表示交易策略最为清晰。
+# 在本章中，“向量化”指将策略表示为预先计算并对齐的数组，例如信号、排名、目标权重或成本估计。
+# “顺序式”指逐根 K 线评估策略，同时维护持仓、已实现 P&L、权益或待处理订单等可变状态。
 #
-# That difference is also one of description. Trading itself has a loop-like
-# character: observe the market, update state, decide, execute, and repeat.
-# Array-based backtests compress that loop into aligned matrices. This buys speed
-# and broad parameter sweeps, but it also makes the logic more abstract and can
-# make mistakes harder to spot when timing, fills, or state transitions are not
-# written down explicitly. Sequential backtests stay closer to the way the
-# strategy would be described to a trader or implemented in a live system.
+# 许多策略都可以用这两种方式实现。如果完整交易协议可以预先确定，基于数组的方法速度快，而且能自然地扩展到参数网格，代价是需要在内存中生成更大的中间对象。若后续决策依赖先前的成交结果或 Broker 状态，而这些状态难以编码为固定矩阵，顺序式引擎就更有用。
 #
-# ## The Core Distinction
+# 两者的差异也体现在描述方式上。交易本身具有循环特征：观察市场、更新状态、作出决策、执行，然后重复。基于数组的回测将该循环压缩为对齐的矩阵，换取了速度和宽范围的参数扫描；但逻辑也会更抽象，若没有明确写下时序、成交或状态转换，错误就更难发现。顺序回测则更接近向交易员描述策略或在实盘系统中实现策略的方式。
 #
-# Array-based: compute `signals[t]`, `weights[t]`, or `orders[t]` from observed
-# data and predetermined rules, then apply the portfolio update.
+# <a id="the-core-distinction"></a>
 #
-# Sequential: update `action[t]` from observed data plus evolving state, for
-# example `action[t] = g(data[0:t], positions[t-1], fills[0:t-1], equity[t-1])`.
+# ## 核心区别
 #
-# This notebook uses `ml4t-backtest` for the sequential implementation. The
-# examples are meant to show when explicit state is useful, not to claim that
-# another framework can never reproduce the same protocol.
+# 基于数组：根据已观测数据和预设规则计算 `signals[t]`、`weights[t]` 或 `orders[t]`，然后更新投资组合。
 #
-# ## Three Patterns Demonstrated
+# 顺序式：根据已观测数据和不断变化的状态更新 `action[t]`，例如 `action[t] = g(data[0:t], positions[t-1], fills[0:t-1], equity[t-1])`。
 #
-# | Pattern | Why sequential state is a natural fit |
-# |---------|---------------------------------------|
-# | **Adaptive Kelly Sizing** | Position size depends on realized trade outcomes, so sizing becomes a recursive update rather than a fixed weight matrix |
-# | **Pairs Trading** | The two legs share cash, margin, and fill coordination, which is easier to reason about when state is explicit |
-# | **Drawdown Circuit Breaker** | Exposure changes with the realized equity path, so future actions depend on prior portfolio evolution |
+# 本 notebook 使用 `ml4t-backtest` 实现顺序式策略。这些示例旨在展示显式状态何时有用，并不是说其他框架永远无法复现相同的交易协议。
 #
-# **Learning Objectives:**
-# 1. Distinguish array-based backtests from sequential stateful simulation.
-# 2. Implement strategies whose rules depend on prior fills, positions, or equity.
-# 3. Judge when the extra flexibility of sequential simulation is worth the cost.
+# <a id="three-patterns-demonstrated"></a>
 #
-# **Book Reference:** Chapter 16, Section 16.3 - when event-driven simulation is
-# the clearest representation of a trading strategy.
+# ## 展示的三种模式
 #
-# **Prerequisites:** [`04_single_asset_ml4t_backtest`](04_single_asset_ml4t_backtest.ipynb) for the
-# `ml4t-backtest` API (Engine, Strategy, DataFeed).
+# | 模式 | 为什么顺序状态自然适用 |
+# |------|------------------------|
+# | **自适应 Kelly 仓位** | 仓位大小依赖已实现的交易结果，因此需要递归更新，而非固定权重矩阵 |
+# | **配对交易** | 两条腿共享现金、保证金并需协调成交，显式状态更便于推理 |
+# | **回撤断路器** | 敞口随实际权益路径变化，因此未来操作取决于投资组合此前的演变 |
 #
-# **Library Reference:** See the [Stateful Strategies](https://github.com/stefan-jansen/ml4t-backtest/blob/main/docs/user-guide/stateful-strategies.md)
-# guide for all five pattern categories and the broker state API.
+# **学习目标**：
+# 1. 区分基于数组的回测与带顺序状态的模拟。
+# 2. 实现规则依赖先前成交、持仓或权益的策略。
+# 3. 判断顺序模拟增加的灵活性何时值得付出相应代价。
+#
+# **教材参考**：第 16 章第 16.3 节——何时事件驱动模拟最适合表示交易策略。
+#
+# **预备条件**：[`04_single_asset_ml4t_backtest`](04_single_asset_ml4t_backtest.ipynb)，了解 `ml4t-backtest` API（Engine、Strategy、DataFeed）。
+#
+# **库参考**：有关五种模式类别和 Broker 状态 API 的说明，请参阅 [Stateful Strategies 用户指南](https://github.com/stefan-jansen/ml4t-backtest/blob/main/docs/user-guide/stateful-strategies.md)。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
 from datetime import datetime
@@ -99,7 +86,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides after this cell
+# 生产默认值；Papermill 会在此单元后注入覆盖参数。
 N_BARS = 500
 SEED = 42
 
@@ -107,20 +94,19 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Data: Real ETF Bars from `load_etfs`
+# <a id="data-real-etf-bars-from-load_etfs"></a>
 #
-# Each pattern uses a real ETF window chosen for the stateful behavior it
-# exercises. The data path is the same as the sibling Ch16 notebooks
-# (`load_etfs` returns daily OHLCV for the publication universe). Three
-# windows are loaded on demand inside each section below.
+# ## 数据：来自 `load_etfs` 的真实 ETF 行情
+#
+# 每种模式都使用一个真实 ETF 时间窗口，窗口选择取决于要展示的状态行为。数据路径与第 16 章的其他 notebook 相同（`load_etfs` 会返回正式发布版本所用资产集合的日频 OHLCV）。下方每个章节都会按需加载一个时间窗口。
 
 
 # %%
 def _load_single_window(symbol: str, start: str, n_bars: int) -> pl.DataFrame:
-    """Load the first ``n_bars`` daily OHLCV bars for ``symbol`` from ``start``.
+    """从 ``start`` 开始，为 ``symbol`` 加载最早的 ``n_bars`` 根日 OHLCV K 线。
 
-    Returns a stacked Polars DataFrame with the timestamp/symbol/OHLCV schema
-    expected by ``DataFeed`` (datetime-typed timestamp for engine compatibility).
+    返回堆叠后的 Polars DataFrame，其 schema 为 ``DataFeed`` 所需的 timestamp/symbol/OHLCV
+    格式（timestamp 使用 datetime 类型，以兼容引擎）。
     """
     df = (
         load_etfs()
@@ -140,15 +126,14 @@ def _load_single_window(symbol: str, start: str, n_bars: int) -> pl.DataFrame:
 
 
 # %% [markdown]
-# Pairs require a second loader that keeps only timestamps observed for both
-# symbols before truncating the common window.
+# 配对交易需要第二个加载器：先仅保留两个标的都存在的时间戳，再截取共同时间窗口。
 
 
 # %%
 def _load_pair_window(symbol_a: str, symbol_b: str, start: str, n_bars: int) -> pl.DataFrame:
-    """Load aligned daily OHLCV for two symbols, restricted to common timestamps.
+    """加载两个标的时间戳对齐的日 OHLCV 数据，并限制为共同时间戳。
 
-    Both legs are truncated to the first ``n_bars`` shared trading days.
+    两条腿都截取前 ``n_bars`` 个共同交易日。
     """
     raw = (
         load_etfs()
@@ -159,13 +144,13 @@ def _load_pair_window(symbol_a: str, symbol_b: str, start: str, n_bars: int) -> 
         .sort(["timestamp", "symbol"])
         .with_columns(pl.col("timestamp").cast(pl.Datetime("us")))
     )
-    # Inner-join the two legs on timestamp so the panel is bar-aligned.
+    # 按 timestamp 对两条腿执行内连接，以确保面板按 K 线对齐。
     counts = raw.group_by("timestamp").len()
     shared = counts.filter(pl.col("len") == 2)["timestamp"]
     panel = raw.join(
         counts.filter(pl.col("len") == 2).select("timestamp"), on="timestamp", how="semi"
     ).sort(["timestamp", "symbol"])
-    # First n_bars timestamps with both legs present.
+    # 取两个标的都有观测的最早 n_bars 个时间戳。
     shared_sorted = sorted(shared.to_list())[:n_bars]
     if len(shared_sorted) < n_bars:
         raise ValueError(
@@ -182,9 +167,11 @@ def _load_pair_window(symbol_a: str, symbol_b: str, start: str, n_bars: int) -> 
 
 
 # %% [markdown]
-# ### Signal Generator
+# <a id="signal-generator"></a>
 #
-# Generate momentum, random, or alternating signals for the loaded prices.
+# ### 信号生成器
+#
+# 为加载的价格数据生成动量、随机或交替信号。
 
 
 # %%
@@ -194,7 +181,7 @@ def make_signals(
     lookback: int = 20,
     seed: int = 42,
 ) -> pl.DataFrame:
-    """Generate momentum, seeded random, or alternating signals."""
+    """生成动量、设定随机种子的随机信号，或交替信号。"""
     parts = []
     for asset in prices["symbol"].unique().to_list():
         asset_df = prices.filter(pl.col("symbol") == asset).sort("timestamp")
@@ -227,39 +214,37 @@ def make_signals(
 
 
 # %% [markdown]
-# ## Pattern 1: Adaptive Kelly Sizing (Feedback Loop)
+# <a id="pattern-1-adaptive-kelly-sizing-feedback-loop"></a>
 #
-# **The idea**: Position size at each entry adapts based on the realized win rate
-# and payoff ratio from prior trades. The feedback loop:
+# ## 模式 1：自适应 Kelly 仓位（反馈循环）
+#
+# **核心思路**：每次入场时的仓位规模会根据先前交易的已实现胜率和盈亏比进行调整。反馈循环如下：
 #
 # ```
 # position_size → P&L → Kelly_fraction → next_position_size
 # ```
 #
-# **Why a fixed matrix is awkward**: The Kelly fraction at bar N depends on trade
-# outcomes from bars 0..N-1, but those outcomes were themselves shaped by earlier
-# Kelly sizes. The rule is naturally recursive. You can code that recursion, but
-# not as a single precomputed signal matrix.
+# **为什么固定矩阵不便于实现**：第 N 根 K 线上的 Kelly 比例取决于第 0 到 N-1 根 K 线的交易结果，而这些结果本身又受到之前 Kelly 仓位的影响。该规则天然具有递归性。可以将其写成递归代码，但不能表示为单个预先计算好的信号矩阵。
 #
-# ### Kelly Formula
+# <a id="kelly-formula"></a>
 #
-# The Kelly criterion determines the optimal fraction of capital to risk:
+# ### Kelly 公式
+#
+# Kelly 准则决定应承担风险的最优资金比例：
 #
 # $$f^* = W - \frac{1 - W}{R}$$
 #
-# where $W$ = win rate and $R$ = average win / average loss.
-# We use **half-Kelly**, meaning half the fraction the formula returns, for safety.
+# 其中 $W$ 为胜率，$R$ 为平均盈利 / 平均亏损。
+# 为了安全起见，我们使用 **half-Kelly**，即公式所得资金比例的一半。
 
 
 # %% [markdown]
-# The sizing helper reads only realized P&L events available from the broker at
-# the current decision time. It returns the base target until both wins and
-# losses provide enough evidence for the half-Kelly update.
+# 仓位计算辅助函数只读取 Broker 在当前决策时点已经提供的已实现 P&L 事件。在胜场和负场都积累到足够证据以更新 half-Kelly 之前，它会返回基础目标仓位。
 
 
 # %%
 def _kelly_size(self, broker, asset):
-    """Compute a bounded half-Kelly target from prior realized trades."""
+    """根据先前已实现的交易结果计算有界的 half-Kelly 目标仓位。"""
     stats = broker.get_asset_stats(asset)
     if stats.total_trades < self.min_trades:
         return self.base_size
@@ -281,8 +266,7 @@ def _kelly_size(self, broker, asset):
 
 
 # %% [markdown]
-# The event callback records the target at each entry decision and submits it for
-# next-bar execution. Exits use the same lagged execution contract.
+# 事件回调会在每次入场决策时记录目标仓位，并提交到下一根 K 线执行。出场也遵循相同的滞后执行约定。
 
 
 # %%
@@ -305,13 +289,12 @@ def _kelly_on_data(self, timestamp, data, context, broker):
 
 
 # %% [markdown]
-# The strategy object holds the mutable history while delegating each step to
-# the two small helpers above.
+# 策略对象持有可变历史状态，并将每个步骤交给上方两个小型辅助函数处理。
 
 
 # %%
 class AdaptiveKellySizingStrategy(Strategy):
-    """Position size adapts based on realized win rate and payoff ratio."""
+    """根据已实现胜率和盈亏比自适应调整仓位规模。"""
 
     _kelly_size = _kelly_size
     on_data = _kelly_on_data
@@ -340,12 +323,11 @@ class AdaptiveKellySizingStrategy(Strategy):
 
 
 # %% [markdown]
-# ### Run Kelly Strategy
+# <a id="run-kelly-strategy"></a>
 #
-# We use QQQ daily bars from 2018-01 through 2019-12 (500 trading days). The
-# window covers the Q4 2018 correction and the subsequent 2019 recovery, so
-# the realized win rate and payoff ratio shift enough to exercise the Kelly
-# feedback loop.
+# ### 运行 Kelly 策略
+#
+# 我们使用 2018-01 至 2019-12 的 QQQ 日线（500 个交易日）。该窗口覆盖 2018 年第四季度的回调和随后的 2019 年复苏，因此已实现胜率和盈亏比变化足够明显，可以展示 Kelly 反馈循环。
 
 # %%
 prices = _load_single_window(symbol="QQQ", start="2018-01-01", n_bars=N_BARS)
@@ -361,7 +343,7 @@ config = BacktestConfig(
     calendar="NYSE",
 )
 
-# Kelly strategy
+# Kelly 策略。
 kelly_strategy = AdaptiveKellySizingStrategy(
     entry_threshold=0.02,
     exit_threshold=-0.01,
@@ -377,7 +359,7 @@ engine = Engine(feed=feed, strategy=kelly_strategy, config=config)
 kelly_result = engine.run()
 
 # %% [markdown]
-# **Adaptive Kelly sizing - backtest summary:**
+# **自适应 Kelly 仓位——回测摘要：**
 
 # %%
 m = kelly_result.metrics
@@ -401,14 +383,14 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# The output below reports the realized range of signal-time target fractions. It distinguishes an
-# active feedback loop from a strategy that merely contains adaptive code but never exercises it.
+# 下方输出报告信号时点目标资金比例的实际范围，可区分真正触发反馈循环的策略与仅包含自适应代码、但从未实际使用它的策略。
 
 # %% [markdown]
-# ### Visualize Position Size Adaptation
+# <a id="visualize-position-size-adaptation"></a>
 #
-# The key observable: position sizes change over time as the strategy learns
-# from its own trade outcomes.
+# ### 可视化仓位规模的自适应变化
+#
+# 关键可观测现象是：策略根据自身交易结果不断更新，因此仓位规模会随时间变化。
 
 # %%
 if kelly_strategy.size_history:
@@ -439,7 +421,7 @@ if kelly_strategy.size_history:
         yaxis_title="Target Fraction of Equity",
         height=400,
     )
-    # A prefix count, not a total: the helper can return the base again later.
+# 这是前缀计数，而非总次数：辅助函数之后仍可能再次返回基础仓位。
     show_plotly_with_alt(
         fig,
         (
@@ -470,14 +452,16 @@ display(
 )
 
 # %% [markdown]
-# ### Compare to Fixed-Size Baseline
+# <a id="compare-to-fixed-size-baseline"></a>
 #
-# To see the impact of adaptive sizing, run the same signals at the fixed base fraction.
+# ### 与固定仓位基准比较
+#
+# 为观察自适应仓位的影响，对相同信号使用固定的基础仓位比例运行策略。
 
 
 # %%
 class FixedSizeStrategy(Strategy):
-    """Baseline: always uses fixed position size (no adaptation)."""
+    """基准策略：始终使用固定仓位（不进行自适应调整）。"""
 
     def __init__(self, size=0.10, entry_threshold=0.02, exit_threshold=-0.01):
         self.size = size
@@ -507,7 +491,7 @@ engine_fixed = Engine(feed=feed_fixed, strategy=fixed_strategy, config=config)
 fixed_result = engine_fixed.run()
 
 # %% [markdown]
-# **Adaptive Kelly vs fixed-size baseline** - same signals, different sizing rule:
+# **自适应 Kelly 与固定仓位基准比较**——信号相同，仓位规则不同：
 
 # %%
 fm = fixed_result.metrics
@@ -546,38 +530,30 @@ display(
 )
 
 # %% [markdown]
-# **Key observation**: Both strategies see the same entry and exit signals, but
-# Kelly updates exposure from realized outcomes. After a losing streak it reduces
-# size; after a winning streak it can rebuild size. That recursive state update
-# is straightforward in a sequential engine and awkward to express as a static
-# array calculation.
+# **关键观察**：两个策略使用相同的入场和出场信号，但 Kelly 会根据已实现结果更新敞口。连续亏损后会降低仓位；连续盈利后则可以逐步恢复仓位。这种递归状态更新在顺序引擎中实现直接，而用静态数组计算则不方便表达。
 
 # %% [markdown]
-# ## Pattern 2: Pairs Trading (Contingent Multi-Leg Execution)
+# <a id="pattern-2-pairs-trading-contingent-multi-leg-execution"></a>
 #
-# **The idea**: Trade the spread between two correlated assets, but stage the pair
-# entry. The strategy opens the lead leg first, waits to observe the realized fill,
-# and then sizes the hedge from the actual filled notional rather than from an
-# idealized target weight.
+# ## 模式 2：配对交易（依赖条件的多腿执行）
 #
-# **Why a fixed matrix is awkward**: The spread signal is easy to precompute, but
-# the trade management is contingent. The hedge size depends on the realized lead
-# leg quantity and entry price, both of which are outputs of the simulation. If
-# the hedge cannot be established quickly, the lead leg should be unwound rather
-# than treated as a valid standalone trade.
+# **核心思路**：交易两种相关资产之间的价差，但分阶段建立配对头寸。策略先开立主腿，等待观察实际成交，再根据实际成交的名义金额而非理想化目标权重确定对冲腿规模。
 #
-# ### Spread Trading Logic
+# **为什么固定矩阵不便于实现**：价差信号很容易预先计算，但交易管理取决于成交情况。对冲腿规模取决于主腿的实际成交数量和入场价格，而这两者都是模拟过程的输出。如果无法及时建立对冲，就应平掉主腿，而不是把它当成一笔有效的独立交易。
 #
-# 1. Compute the rolling z-score of the price ratio B/A
-# 2. Above the entry threshold: open the long A lead leg, then hedge with short B
-# 3. Below the negative entry threshold: open the long B lead leg, then hedge with short A
-# 4. Size the hedge from the realized lead-leg fill, not the intended target
-# 5. Inside the exit band, or when the hedge cannot be completed, exit the pair
+# <a id="spread-trading-logic"></a>
+#
+# ### 价差交易逻辑
+#
+# 1. 计算价格比 B/A 的滚动 z-score。
+# 2. 高于入场阈值时：先做多 A 主腿，再通过做空 B 建立对冲。
+# 3. 低于负的入场阈值时：先做多 B 主腿，再通过做空 A 建立对冲。
+# 4. 根据主腿的实际成交结果确定对冲规模，而非使用预期目标。
+# 5. z-score 回到出场区间内，或无法完成对冲时，平掉这组配对头寸。
 
 
 # %% [markdown]
-# These small state helpers keep lead entry, hedge sizing, and reset behavior
-# visible as separate transitions.
+# 这些小型状态辅助函数将主腿入场、对冲规模计算和状态重置清晰地拆分为独立的转换步骤。
 
 
 # %%
@@ -618,7 +594,7 @@ def _submit_hedge(self, short_price: float, broker) -> None:
 
 
 # %% [markdown]
-# The z-score uses only the trailing ratio history through the current close.
+# z-score 只使用截至当前收盘时点的历史价格比。
 
 
 # %%
@@ -646,8 +622,7 @@ def _compute_pair_zscore(self):
 
 
 # %% [markdown]
-# Pending states inspect realized positions before advancing or unwinding the
-# pair. Returning `True` tells the event callback that the state consumed the bar.
+# 待处理状态会先检查实际持仓，再推进或平掉这组配对头寸。返回 `True` 表示该状态已处理当前 K 线，事件回调无需再执行其他逻辑。
 
 
 # %%
@@ -681,8 +656,7 @@ def _handle_pending_pair(self, price_a: float, price_b: float, broker) -> bool:
 
 
 # %% [markdown]
-# Flat and paired states respond to the trailing z-score only after pending fills
-# have been resolved.
+# 只有在待处理成交都已解决之后，空仓和配对持仓状态才会响应滚动 z-score。
 
 
 # %%
@@ -700,8 +674,7 @@ def _update_pair_position(self, zscore: float, price_a: float, price_b: float, b
 
 
 # %% [markdown]
-# The event callback joins the data observation, pending-fill transition, and
-# z-score decision into one short state-machine step.
+# 事件回调将数据观测、待处理成交状态转换和 z-score 决策整合为一个简洁的状态机步骤。
 
 
 # %%
@@ -728,12 +701,12 @@ def _pairs_on_data(self, timestamp, data, context, broker):
 
 
 # %% [markdown]
-# The strategy owns the mutable state and binds the transition helpers above.
+# 策略对象负责持有可变状态，并调用上方的状态转换辅助函数。
 
 
 # %%
 class PairsTradingStrategy(Strategy):
-    """Trade a spread using staged, stateful pair entry."""
+    """通过分阶段、有状态的配对入场进行价差交易。"""
 
     _reset_pair_state = _reset_pair_state
     _start_pair = _start_pair
@@ -767,15 +740,11 @@ class PairsTradingStrategy(Strategy):
 
 
 # %% [markdown]
-# ### Load a Correlated ETF Pair
+# <a id="load-a-correlated-etf-pair"></a>
 #
-# The financials sector ETF (XLF) and the regional banks ETF (KRE) often co-move,
-# but their ratio diverges sharply during
-# regional-bank stress episodes (most prominently the March 2023 Silicon
-# Valley Bank failure). That mix of tight co-movement with intermittent
-# blow-out spreads is what the staged-entry mechanics need to exercise.
-# Integer shares force the hedge leg to react to realized lead-leg fills
-# instead of an idealized fractional target.
+# ### 加载一组相关 ETF
+#
+# 金融板块 ETF（XLF）和区域银行 ETF（KRE）通常同向变动，但在区域银行承压期间，两者的价格比会大幅偏离；最明显的例子是 2023 年 3 月硅谷银行倒闭。这种紧密联动与间歇性价差扩大并存的特征，适合用来检验分阶段入场机制。使用整数股会迫使对冲腿根据主腿的实际成交作出响应，而非根据理想化的分数目标仓位调整。
 
 
 # %%
@@ -810,7 +779,7 @@ engine = Engine(feed=feed, strategy=pairs_strategy, config=pair_config)
 pairs_result = engine.run()
 
 # %% [markdown]
-# **Pairs trading - backtest summary:**
+# **配对交易——回测摘要：**
 
 # %%
 pm = pairs_result.metrics
@@ -827,9 +796,7 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# The next cell injects the current co-movement, return, and state-machine counts. A high return
-# correlation does not guarantee that the price ratio is stationary, which is the risk this
-# deliberately simple rule exposes.
+# 下一个单元会注入当前的联动程度、收益率和状态机计数。收益相关性高并不保证价格比平稳，这正是这条刻意保持简单的规则所揭示的风险。
 
 # %%
 display(
@@ -845,10 +812,12 @@ display(
 )
 
 # %% [markdown]
-# ### Visualize Spread Z-Score and Trading Activity
+# <a id="visualize-spread-z-score-and-trading-activity"></a>
+#
+# ### 可视化价差 z-score 和交易活动
 
 # %%
-# Prepare pairs trading visualization data
+# 准备配对交易可视化数据。
 if pairs_strategy.zscore_history:
     close_a = pair_prices.filter(pl.col("symbol") == PAIR_A).sort("timestamp")["close"].to_numpy()
     close_b = pair_prices.filter(pl.col("symbol") == PAIR_B).sort("timestamp")["close"].to_numpy()
@@ -857,7 +826,7 @@ if pairs_strategy.zscore_history:
     z_vals = pairs_strategy.zscore_history
 
 # %%
-# Build pairs trading figure
+# 构建配对交易图。
 if pairs_strategy.zscore_history:
     fig = make_subplots(
         rows=3,
@@ -869,7 +838,7 @@ if pairs_strategy.zscore_history:
     )
 
 # %% [markdown]
-# Add the two prices, their ratio, and the rolling z-score to separate panels.
+# 将两种价格、价格比和滚动 z-score 分别绘制在不同面板中。
 
 # %%
 if pairs_strategy.zscore_history:
@@ -903,7 +872,7 @@ if pairs_strategy.zscore_history:
     )
 
 # %%
-# Add threshold lines and display
+# 添加阈值线并显示图表。
 if pairs_strategy.zscore_history:
     fig.add_hline(y=2.0, line_dash="dash", line_color=COLORS["negative"], row=3, col=1)
     fig.add_hline(y=-2.0, line_dash="dash", line_color=COLORS["negative"], row=3, col=1)
@@ -935,42 +904,34 @@ if pairs_strategy.zscore_history:
     )
 
 # %% [markdown]
-# **Key observation**: The spread signal can be precomputed, but the trade itself
-# is managed as a stateful object. The strategy opens the lead leg first, sizes
-# the hedge from the realized lead-leg fill, and unwinds the trade if the hedge
-# cannot be established quickly. That contingency depends on simulated execution
-# state, not just on the z-score path.
+# **关键观察**：价差信号可以预先计算，但交易本身需要作为有状态对象管理。策略先开立主腿，根据主腿的实际成交确定对冲规模，并在无法及时建立对冲时平仓。这一条件取决于模拟执行状态，而不仅是 z-score 轨迹。
 
 # %% [markdown]
-# ## Pattern 3: Drawdown Circuit Breaker (Path-Dependent Sizing)
+# <a id="pattern-3-drawdown-circuit-breaker-path-dependent-sizing"></a>
 #
-# **The idea**: Monitor portfolio drawdown and progressively reduce position sizing
-# as drawdown deepens. At a critical threshold, halt all new entries entirely.
-# As the portfolio recovers, gradually resume normal sizing.
+# ## 模式 3：回撤断路器（依赖路径的仓位规模）
 #
-# **Why a fixed matrix is awkward**: The sizing multiplier at bar N depends on
-# drawdown through bar N-1, but the realized equity path depends on the sizes used
-# in prior trades. Equity and exposure co-evolve, so the rule is easiest to write
-# as a recursive state update rather than as predetermined weights.
+# **核心思路**：监控投资组合回撤，随着回撤加深逐步降低仓位规模。达到关键阈值时，完全停止新开仓；随着投资组合恢复，再逐渐恢复正常仓位。
 #
-# ### Three Drawdown Zones
+# **为什么固定矩阵不便于实现**：第 N 根 K 线上的仓位乘数取决于截至 N-1 根 K 线的回撤，但实际权益路径又取决于先前交易使用的仓位规模。权益与敞口会共同演变，因此将规则写成递归状态更新比使用预设权重更直接。
 #
-# Drawdown is measured as a positive loss fraction from the running peak, so a larger number is
-# a worse position and the zones are read upwards from zero.
+# <a id="three-drawdown-zones"></a>
 #
-# | Zone | Drawdown from the peak | Behavior |
-# |------|------------------------|----------|
-# | **Normal** | below the caution threshold | Full sizing; the multiplier recovers toward one |
-# | **Caution** | between the two thresholds | Reduced sizing, interpolated linearly to zero |
-# | **Halt** | past the halt threshold | No new entries; the multiplier is zero |
+# ### 三个回撤区间
 #
-# The run below sets both thresholds explicitly and the drawdown panel of its figure annotates
-# each one, so the zone boundaries a run actually used are readable from its own output rather
-# than fixed in this table.
+# 回撤按相对于运行峰值的正值亏损比例衡量，因此数值越大代表状况越差；各区间从零开始向上划分。
+#
+# | 区间 | 相对峰值的回撤 | 行为 |
+# |------|----------------|------|
+# | **Normal** | 低于警戒阈值 | 使用完整仓位；乘数向 1 恢复 |
+# | **Caution** | 位于两个阈值之间 | 降低仓位，乘数线性下降至零 |
+# | **Halt** | 超过暂停阈值 | 不再开新仓；乘数为零 |
+#
+# 下方运行会明确设置两个阈值，并在图表的回撤面板中标注，因此可以从该次运行的输出中读取实际使用的区间边界，而不是依赖本表的固定描述。
 
 
 # %% [markdown]
-# The state update maps current account drawdown to the next target multiplier.
+# 状态更新会将当前账户回撤映射为下一时点的目标乘数。
 
 
 # %%
@@ -991,9 +952,7 @@ def _update_circuit_state(self, equity: float) -> None:
 
 
 # %% [markdown]
-# The event callback applies the current multiplier only to new entries. Existing
-# positions still follow their exit signal, which is why the breaker cannot undo
-# a loss already in progress.
+# 事件回调只对新开仓应用当前乘数。现有持仓仍根据出场信号处理，因此断路器无法撤销已经发生的亏损。
 
 
 # %%
@@ -1017,12 +976,12 @@ def _circuit_on_data(self, timestamp, data, context, broker):
 
 
 # %% [markdown]
-# The strategy object keeps only the parameters and recursive account state.
+# 策略对象只保留参数和递归账户状态。
 
 
 # %%
 class DrawdownCircuitBreakerStrategy(Strategy):
-    """Reduce or halt trading when portfolio drawdown exceeds thresholds."""
+    """当投资组合回撤超过阈值时降低仓位或暂停交易。"""
 
     _update_circuit_state = _update_circuit_state
     on_data = _circuit_on_data
@@ -1053,21 +1012,18 @@ class DrawdownCircuitBreakerStrategy(Strategy):
 
 
 # %% [markdown]
-# ### Run Circuit Breaker Strategy
+# <a id="run-circuit-breaker-strategy"></a>
 #
-# We load SPY daily bars from 2019-08 through 2021-07 (500 trading days). The
-# window covers calm late-2019, the February–March 2020 COVID crash (peak-to-
-# trough drawdown of about a third in five weeks), and the subsequent recovery into
-# 2021. An alternating entry/exit signal forces the strategy to consider re-
-# entry while the equity path is still impaired, which is exactly when the
-# circuit breaker must override the signal.
+# ### 运行回撤断路器策略
+#
+# 我们加载 2019-08 至 2021-07 的 SPY 日线（500 个交易日）。该窗口涵盖 2019 年末的平稳期、2020 年 2–3 月的新冠疫情暴跌（五周内峰谷回撤约三分之一），以及随后一直持续到 2021 年的复苏期。交替入场/出场信号会迫使策略在权益路径仍受损时考虑重新入场，而这正是断路器必须覆盖信号的时刻。
 
 # %%
 crash_prices = _load_single_window(symbol="SPY", start="2019-08-01", n_bars=N_BARS)
 crash_signals = make_signals(crash_prices, signal_fn="alternating", lookback=12)
 CRASH_SYMBOL = "SPY"
 
-# Circuit breaker strategy
+# 断路器策略。
 cb_strategy = DrawdownCircuitBreakerStrategy(
     entry_threshold=0.0,
     exit_threshold=0.0,
@@ -1082,7 +1038,7 @@ feed = DataFeed(prices_df=crash_prices, signals_df=crash_signals)
 engine = Engine(feed=feed, strategy=cb_strategy, config=config)
 cb_result = engine.run()
 
-# Unprotected baseline (same signals, no circuit breaker)
+# 未保护基准（信号相同，不启用断路器）。
 unprotected = FixedSizeStrategy(size=0.30, entry_threshold=0.0, exit_threshold=0.0)
 feed_base = DataFeed(prices_df=crash_prices, signals_df=crash_signals)
 engine_base = Engine(feed=feed_base, strategy=unprotected, config=config)
@@ -1092,8 +1048,7 @@ cbm = cb_result.metrics
 bm = base_result.metrics
 
 # %% [markdown]
-# **Drawdown circuit breaker vs unprotected baseline** (same signals, sizing rule
-# differs once the protected strategy hits the caution / halt thresholds):
+# **回撤断路器与未保护基准的比较**（信号相同；受保护策略达到警戒/暂停阈值后，仓位规则会有所不同）：
 
 # %%
 pl.DataFrame(
@@ -1131,12 +1086,14 @@ display(
 )
 
 # %% [markdown]
-# ### Visualize Circuit Breaker Behavior
+# <a id="visualize-circuit-breaker-behavior"></a>
 #
-# The key visualization: drawdown zones and the resulting sizing multiplier.
+# ### 可视化断路器行为
+#
+# 核心图示：回撤区间及其对应的仓位乘数。
 
 # %%
-# Prepare circuit breaker visualization data and equity traces
+# 准备断路器可视化数据和权益轨迹。
 if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     dates = (
         crash_prices.filter(pl.col("symbol") == CRASH_SYMBOL)
@@ -1155,7 +1112,7 @@ if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     )
 
 # %% [markdown]
-# The first panel compares protected and unprotected account values.
+# 第一个面板比较受保护与未受保护的账户价值。
 
 # %%
 if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
@@ -1184,7 +1141,7 @@ if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     )
 
 # %%
-# Add drawdown and threshold traces
+# 添加回撤曲线和阈值线。
 if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     dd_pct = [-d * 100 for d in cb_strategy.drawdown_history[:n]]
     fig.add_trace(
@@ -1216,7 +1173,7 @@ if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     )
 
 # %% [markdown]
-# The final panel makes the recursive exposure control visible.
+# 最后一个面板展示递归敞口控制的变化。
 
 # %%
 if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
@@ -1232,7 +1189,7 @@ if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     )
 
 # %%
-# Add threshold reference lines and display
+# 添加阈值参考线并显示图表。
 if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     fig.add_hline(y=0, line_dash="dot", line_color=COLORS["negative"], row=3, col=1)
     fig.add_hline(y=1, line_dash="dot", line_color=COLORS["neutral"], row=3, col=1)
@@ -1263,62 +1220,49 @@ if cb_strategy.multiplier_history and cb_strategy.drawdown_history:
     )
 
 # %% [markdown]
-# **Key observation**: A new-entry breaker cannot undo losses on a position that
-# is already open. Once this run exits into cash beyond the halt threshold, equity
-# cannot recover on its own, so the rule remains halted. A production policy
-# therefore needs an explicit reset, external-capital, or re-entry protocol. The
-# lesson is that future actions depend on realized portfolio state, not that a
-# breaker automatically improves returns.
+# **关键观察**：只限制新开仓的断路器无法弥补已开仓位的亏损。本次运行在回撤超过暂停阈值后退出至现金；此后权益无法自行恢复，因此规则会一直保持暂停。生产策略需要明确的重置、外部注资或重新入场协议。这里的启示是未来操作依赖已实现的投资组合状态，而不是断路器会自动提升收益。
 
 # %% [markdown]
-# ## Summary: When Sequential State Helps
+# <a id="summary-when-sequential-state-helps"></a>
 #
-# | Pattern | Static array form | Sequential engine | Why? |
-# |---------|-------------------|-------------------|------|
-# | Buy on signal, sell on signal | Straightforward | Also works | Decisions depend only on observable data |
-# | Equal-weight rebalancing | Straightforward | Also works | Target weights are known once the protocol is fixed |
-# | Position size adapts to realized P&L | Recursive and awkward | Natural fit | Sizing depends on prior realized outcomes |
-# | Cross-asset capital coordination | Possible, but bookkeeping-heavy | Natural fit | Fills, cash, and margin couple the legs |
-# | Equity-path-dependent behavior | Recursive and awkward | Natural fit | Equity and sizing co-evolve |
-# | Reactive order management | Not a fixed matrix | Natural fit | Fills create new contingent orders |
-# | Pyramiding (conditional entries) | Not a fixed matrix | Natural fit | Entry N depends on prior entries |
+# ## 总结：顺序状态何时有用
 #
-# **Rule of thumb**: If the full trading protocol can be precomputed as aligned
-# arrays, use the array-based path. If later actions depend on mutable portfolio
-# state, explicit sequential simulation is usually clearer and safer.
+# | 模式 | 静态数组形式 | 顺序引擎 | 原因 |
+# |------|------------|----------|------|
+# | 根据交易信号入场、出场 | 直接明了 | 也可实现 | 决策只依赖可观测数据 |
+# | 等权再平衡 | 直接明了 | 也可实现 | 协议固定后即可确定目标权重 |
+# | 仓位随已实现 P&L 自适应 | 递归实现，不够直接 | 自然适用 | 仓位规模取决于先前已实现的结果 |
+# | 跨资产协调资金 | 可以实现，但簿记繁杂 | 自然适用 | 成交、现金和保证金会使多条腿相互关联 |
+# | 依赖权益路径的行为 | 递归实现，不够直接 | 自然适用 | 权益与仓位规模共同演变 |
+# | 响应式订单管理 | 无法用固定矩阵表示 | 自然适用 | 成交会触发新的条件订单 |
+# | 金字塔加仓（条件入场） | 无法用固定矩阵表示 | 自然适用 | 第 N 次入场取决于之前的入场 |
 #
-# ## Additional Patterns
+# **经验法则**：如果完整交易协议可以预先计算为对齐数组，就使用基于数组的流程。如果后续操作依赖可变的投资组合状态，显式的顺序模拟通常更清晰、更安全。
 #
-# The library's `examples/stateful_strategies.py` includes two more patterns not
-# shown here:
+# <a id="additional-patterns"></a>
 #
-# - **Pyramiding**: Add to a position that is already ahead, at unrealized P&L thresholds
-# - **Grid Trading**: Reactive limit order management where each fill triggers
-#   new orders at adjacent price levels
+# ## 其他模式
 #
-# See the [Stateful Strategies user guide](https://github.com/stefan-jansen/ml4t-backtest/blob/main/docs/user-guide/stateful-strategies.md)
-# for all five patterns with code, explanations, and testing guidance.
+# 该库的 `examples/stateful_strategies.py` 中还包含两个此处未展示的模式：
 #
-# ## Key Takeaways
+# - **金字塔加仓**：当未实现 P&L 达到阈值时，向已有盈利的仓位追加头寸。
+# - **网格交易**：响应式限价单管理，每次成交都会在相邻价格水平触发新订单。
 #
-# 1. **Array-based backtests are fast because they operate on precomputed arrays**
-#    and broadcast naturally across parameter grids, but they can consume
-#    substantial memory when the state space grows.
+# 所有五种模式的代码、说明和测试指南，请参阅 [有状态策略用户指南](https://github.com/stefan-jansen/ml4t-backtest/blob/main/docs/user-guide/stateful-strategies.md)。
 #
-# 2. **The important question is not "vectorized or event-driven?" in the
-#    abstract**. The real question is whether the trading protocol can be fixed
-#    before execution starts or whether later actions depend on evolving state.
+# <a id="key-takeaways"></a>
 #
-# 3. **Sequential simulation is often the more natural description of trading**.
-#    It preserves the loop of observing, updating state, acting, and processing
-#    outcomes instead of hiding those transitions inside array alignment.
+# ## 主要结论
 #
-# 4. **Sequential simulation becomes valuable when fills, realized P&L, equity,**
-#    or cross-asset coordination feed back into future decisions.
+# 1. **基于数组的回测速度快，因为它们处理预先计算好的数组**，并可自然扩展到参数网格；但状态空间增大时也会占用大量内存。
 #
-# 5. **These examples are modeling patterns, not universal library limits**.
-#    The point is to make state dependence visible and inspectable.
+# 2. **关键问题并非抽象地讨论“向量化还是事件驱动”。**真正要问的是：交易协议能否在执行前固定，还是后续操作取决于不断变化的状态。
 #
-# **Next**: Chapter 19 applies these patterns in production risk management.
-# **Book**: Section 16.3 explains the speed-fidelity spectrum and why
-# stateful strategies are most naturally expressed as event-driven simulation.
+# 3. **顺序模拟通常更自然地描述交易过程。**它保留了观察、更新状态、采取行动和处理结果的循环，而不是将这些状态转换隐藏在数组对齐之中。
+#
+# 4. **当成交、已实现 P&L、权益**或跨资产协调会反馈到未来决策时，顺序模拟就很有价值。
+#
+# 5. **这些示例是建模模式，不是对库能力的普遍限制。**重点是让状态依赖关系变得可见、可检查。
+#
+# **下一步**：第 19 章会在生产风险管理中应用这些模式。
+# **教材**：第 16.3 节讨论速度与保真度之间的权衡，以及有状态策略为何最适合用事件驱动模拟表达。

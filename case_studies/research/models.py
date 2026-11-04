@@ -70,7 +70,7 @@ def reconstruct_locked_model_request(
     checkpoint_kind: str,
     checkpoint_value: int | None,
 ) -> ResolvedModelRequest:
-    """Reconstruct one canonical holdout request from an immutable training spec."""
+    """根据不可变训练规格重建一个 canonical holdout 请求。"""
     family = str(spec.get("family", ""))
     if spec.get("execution_tier") != ExecutionTier.CANONICAL.value:
         raise ValueError("locked holdout reconstruction requires a canonical training spec")
@@ -113,16 +113,13 @@ def validate_locked_model_run(
 
 
 def _boundary_in(value: Any, dtype: Any, date_col: str, name: str) -> Any:
-    """Read one locked-holdout boundary into the dataset's own date dtype.
+    """将一个锁定 holdout 边界解析为数据集自身的日期类型。
 
-    Parse, do not cast. Polars will not read a full ISO datetime string into `Date` - it
-    returns null rather than truncating - and a `strict=False` cast turns that parse failure
-    into a null indistinguishable from a boundary that was never recorded. The refusal then
-    named the symptom, "locked holdout CV contains an invalid boundary", for what was a
-    disagreement about rendering: `build_holdout_cv` wrote `2023-11-29T00:00:00` and every
-    case study with a `Date` column - which is every daily panel - could not read it back.
-    A comment here used to say the preset path was safe because it passes ISO strings; both
-    renderings are ISO strings, which is why that read as covering a case it did not.
+    应解析，不要强制转换。Polars 不会将完整的 ISO 日期时间字符串读入 `Date`——它会返回 null，而非截断字符串；
+    使用 `strict=False` 转换则会将解析失败转为 null，无法与从未记录边界的情况区分。之后报错会将症状描述为
+    "locked holdout CV contains an invalid boundary"，但实际原因是呈现格式不一致：`build_holdout_cv` 写入了
+    `2023-11-29T00:00:00`，而每个含 `Date` 列的案例研究——也就是所有日频面板——都无法将其读回。此处旧注释曾称预设路径
+    因传入 ISO 字符串而安全；实际上两种格式都是 ISO 字符串，所以该说法看似覆盖了问题，实则没有。
     """
     parsed = value
     if isinstance(value, str):
@@ -133,14 +130,10 @@ def _boundary_in(value: Any, dtype: Any, date_col: str, name: str) -> Any:
                 f"locked holdout boundary {name}={value!r} is not an ISO date or datetime"
             ) from error
         if name == "val_end":
-            # A configured end DATE means the whole of that date, and every fold filter
-            # here is `timestamp <= val_end`. On a daily panel the bar already sits at
-            # midnight and the two agree; on an intraday panel every bar of the final
-            # session sorts after midnight, so reading it as an instant drops the whole
-            # session - 38,610 rows on nasdaq100_microstructure the last time this was
-            # got wrong. `_inclusive_end_of` is that rule and reads the configured
-            # string, because "2021-12-31" and "2021-12-31 00:00:00" parse to the same
-            # instant and only the first one means the day. Do not restate it here.
+            # 配置的结束 DATE 表示当天的全部时段，而此处每个折筛选条件都是 `timestamp <= val_end`。日频面板中的行情记录本来就在午夜，
+            # 因此二者一致；对日内面板而言，最后一个交易时段的每条行情记录都晚于午夜，若将边界理解为某一时刻，就会丢掉整个交易时段——
+            # 上次在 nasdaq100_microstructure 中弄错时丢了 38,610 行。`_inclusive_end_of` 实现了这条规则，并读取原始配置字符串，
+            # 因为 "2021-12-31" 和 "2021-12-31 00:00:00" 会解析为同一时刻，但只有前一种写法表示整天。此处不要重复实现这条规则。
             from utils.modeling import _inclusive_end_of
 
             parsed = _inclusive_end_of(value)
@@ -231,11 +224,9 @@ def locked_holdout_split(
         boundaries["val_start"], boundaries["val_end"], closed="both"
     ).any():
         raise ValueError("locked holdout evaluation interval has no source rows")
-    # Widen a pl.Date boundary to datetime before handing the split to the family
-    # adapters. Polars casts either back to the column dtype, but the adapters that
-    # build masks over `dataset.to_pandas()` compare against a datetime64 column,
-    # and pandas raises TypeError on datetime64 vs datetime.date rather than
-    # coercing. The preset CV path never hits this because it passes ISO strings.
+    # 在将切分交给模型族适配器之前，把 pl.Date 边界扩展为 datetime。Polars 可以将二者重新转换为列的数据类型，
+    # 但适配器在 `dataset.to_pandas()` 上构建掩码时会与 datetime64 列比较；Pandas 对 datetime64 和 datetime.date
+    # 会抛出 TypeError，而不是自动转换。预设 CV 路径不会触发该问题，因为它传入的是 ISO 字符串。
     return {
         "fold": fold["fold"],
         **{
@@ -254,9 +245,8 @@ def validate_locked_expected_keys(spec: dict[str, Any], expected: pl.DataFrame) 
     if not isinstance(record, dict):
         raise ValueError("locked holdout training specification has no eligibility manifest")
     actual = {
-        # The same key tuple every family resolver digests. Deriving it from the frame
-        # instead would silently change the recorded identity the moment a builder
-        # gained a column, and would stop matching the specs already registered.
+        # 所有模型族解析器都对同一组键元组计算摘要。若改为从数据框中动态推导，一旦构建器增加列，记录的身份就会悄悄改变，
+        # 并与已登记的规格不再匹配。
         "digest": value_digest(expected, ("symbol", "timestamp", "fold")),
         "n_rows": expected.height,
         "n_folds": expected.get_column("fold").n_unique(),
@@ -275,14 +265,11 @@ class ModelRequest:
     cv: CVSpec | None
     execution_tier: ExecutionTier
     preview_reductions: dict[str, Any]
-    # The notebook that submitted this request, for `runtime_provenance["notebook_path"]`.
-    # Provenance only - `registry/specs.py:_V2_PROVENANCE_FIELDS` excludes it from the training
-    # identity, so two notebooks submitting the same computation still collide on one hash, which
-    # is what identity is for. It answers the separate question of which notebook produced a row,
-    # and the `entry_point` *in the provenance blob* cannot: that names the module, several
-    # notebooks share one, and naming the module is correct. Do not confuse it with the
-    # `training_runs.entry_point` column, which is the notebook stem and comes from
-    # `study.entry_point` - the same answer this field carries, which is why it defaults from it.
+    # 提交此请求的 Notebook，用于填写 `runtime_provenance["notebook_path"]`。
+    # 这只是溯源信息——`registry/specs.py:_V2_PROVENANCE_FIELDS` 会将其排除在训练身份之外，因此两个 Notebook 提交相同计算时仍会
+    # 得到同一个哈希，这正是身份标识的用途。此字段回答的是哪个 Notebook 生成了某一行，而溯源数据块中的 `entry_point` 无法回答：
+    # 它指明的是模块，多个 Notebook 共用同一模块，记录模块名称才是正确的。不要将它与 `training_runs.entry_point` 列混淆；
+    # 后者是 Notebook 文件名主干，来自 `study.entry_point`，它与此字段表达相同信息，所以默认值取自该字段。
     notebook: str | None = None
 
     @classmethod

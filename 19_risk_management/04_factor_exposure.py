@@ -14,34 +14,42 @@
 # ---
 
 # %% [markdown]
-# # Factor Exposure Analysis
-# **Docker image**: `ml4t`
+# <a id="factor-exposure-analysis"></a>
 #
-# ## Purpose
-# Decompose portfolio risk and return into factor contributions using regression
-# against the Fama-French factor library, track how those exposures evolve, and
-# show how attribution becomes ambiguous once factors are correlated.
+# # 因子暴露分析
+# **Docker 镜像**：`ml4t`
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Estimate CAPM, Fama-French 3-factor, and Fama-French 5-factor exposures
-# - Compute rolling factor betas to detect exposure drift through time
-# - Decompose returns into factor contributions and alpha with HAC standard errors
-# - Diagnose model misspecification via residual correlation and precision-matrix stability
+# <a id="purpose"></a>
 #
-# ## Book reference
-# Chapter 19 §19.2 (risk taxonomy) and §19.5 (decomposing risk); the portfolio
-# Fama-French regression is the empirical anchor for the §19.5 alpha-vs-beta
-# discussion.
+# ## 目的
+# 通过对 Fama-French 因子库进行回归，将投资组合风险和收益拆解为因子贡献，跟踪这些暴露如何变化，并展示因子之间出现相关性后归因为何会变得模糊。
 #
-# ## Prerequisites
-# Familiarity with linear regression and the Fama-French factor framework.
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# 完成本笔记本后，你将能够：
+# - 估计 CAPM、Fama-French 三因子和 Fama-French 五因子暴露
+# - 计算滚动因子 beta，以检测暴露随时间发生的漂移
+# - 使用 HAC 标准误将收益拆解为因子贡献和 alpha
+# - 通过残差相关性和精度矩阵稳定性诊断模型设定错误
+#
+# <a id="book-reference"></a>
+#
+# ## 教材对应内容
+# 第 19 章 §19.2（风险分类）和 §19.5（风险拆解）；投资组合 Fama-French 回归是 §19.5 中 alpha 与 beta 讨论的实证依据。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置要求
+# 熟悉线性回归和 Fama-French 因子框架。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境设置
 
 # %%
-"""Decompose ETF portfolio returns and risk into factor contributions."""
+"""将 ETF 投资组合的收益和风险拆解为因子贡献。"""
 
 # %%
 import numpy as np
@@ -74,28 +82,21 @@ ATTRIBUTION_LAG = 1
 RESIDUAL_CORR_THRESHOLD = 0.15
 
 # %% [markdown]
-# What each setting decides:
+# 各项设置的作用：
 #
-# - `START_DATE` and `END_DATE` bound the sample. It begins after the 2008 crisis, so the factor
-#   exposures describe a long expansion and one short shock rather than a full cycle.
-# - `ROLLING_WINDOW` is the window every rolling exposure is estimated over, about a trading year.
-#   It sets how quickly a drifting exposure becomes visible against how noisy each estimate is.
-# - `COVARIANCE_WINDOW` is the shorter window used where the question is how factor relationships
-#   move together, which needs to respond faster than a beta estimate does.
-# - `HAC_LAGS` is the Newey-West bandwidth: how many lags of autocorrelation the standard errors
-#   are made robust to. Daily return residuals carry some, and ignoring it makes every t-statistic
-#   in the notebook too large. Every regression here uses this same value, including the library
-#   calls, which would otherwise choose their own from the sample size.
-# - `ATTRIBUTION_LAG` delays the beta used to attribute each period's return, so an attribution
-#   never uses a coefficient estimated from the period it is explaining.
-# - `RESIDUAL_CORR_THRESHOLD` is the residual correlation above which the notebook treats a pair of
-#   assets as sharing something the factor model has not captured.
+# - `START_DATE` 和 `END_DATE` 界定样本范围。样本从 2008 年危机之后开始，因此因子暴露描述的是一段长期扩张期和一次短暂冲击，而不是完整周期。
+# - `ROLLING_WINDOW` 是估计每个滚动暴露所用的窗口，约为一个交易年。它决定暴露漂移多久后变得可见，同时也影响每次估计的噪声大小。
+# - `COVARIANCE_WINDOW` 是较短的窗口，用于考察因子关系如何共同变化；这类关系需要比 beta 估计更快地响应变化。
+# - `HAC_LAGS` 是 Newey-West 带宽，表示标准误对多少阶的自相关进行稳健处理。日收益残差存在一定自相关；忽略它会使本笔记本中的所有 t 统计量偏大。这里的每次回归都使用同一数值，包括库函数调用；否则库函数会根据样本量自行选择。
+# - `ATTRIBUTION_LAG` 延迟用于归因各期收益的 beta，因此归因不会使用在被解释期间估计出的系数。
+# - `RESIDUAL_CORR_THRESHOLD` 是残差相关性阈值：超过该值时，笔记本会将一对资产标记为可能共享了因子模型未捕捉到的变动来源。
 
 # %% [markdown]
-# ## 1. Load Factor Data
+# <a id="1-load-factor-data"></a>
 #
-# The canonical factor parquets preserve a reproducible local snapshot of Ken
-# French's data library. Both factor sets are validated before alignment.
+# ## 1. 加载因子数据
+#
+# 规范因子 Parquet 文件保存了 Ken French 数据库的可复现本地快照。对齐之前会先校验两组因子数据。
 
 # %% tags=["results"]
 FF3_COLUMNS = ["Mkt-RF", "SMB", "HML", "RF"]
@@ -124,7 +125,9 @@ display(
 )
 
 # %% [markdown]
-# ## 2. Load Portfolio Data
+# <a id="2-load-portfolio-data"></a>
+#
+# ## 2. 加载投资组合数据
 
 # %% tags=["results"]
 SYMBOLS = ["SPY", "QQQ", "IWM", "VTV", "VUG"]
@@ -167,7 +170,9 @@ display(
 )
 
 # %% [markdown]
-# ## 3. CAPM (Single-Factor) Analysis
+# <a id="3-capm-single-factor-analysis"></a>
+#
+# ## 3. CAPM（单因子）分析
 #
 # $R_i - R_f = \alpha + \beta (R_m - R_f) + \epsilon$
 
@@ -179,12 +184,12 @@ def capm_regression(
     rf: pd.Series,
 ) -> dict:
     """
-    Run CAPM regression.
+    运行 CAPM 回归。
 
-    Returns:
-        Dictionary with alpha, beta, R-squared, t-stats
+    返回：
+        包含 alpha、beta、R-squared 和 t 统计量的字典
     """
-    # Excess returns - reset indices for statsmodels alignment
+    # 超额收益——重置索引，以便与 statsmodels 对齐
     excess_returns = (returns - rf).reset_index(drop=True)
 
     X = sm.add_constant(market_excess.reset_index(drop=True))
@@ -252,13 +257,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Fama-French 3-Factor Analysis
+# <a id="4-fama-french-3-factor-analysis"></a>
+#
+# ## 4. Fama-French 三因子分析
 #
 # $R_i - R_f = \alpha + \beta_{MKT}(R_m - R_f) + \beta_{SMB}(SMB) + \beta_{HML}(HML) + \epsilon$
 #
-# - **MKT**: Market excess return
-# - **SMB**: Small Minus Big (size factor)
-# - **HML**: High Minus Low (value factor)
+# - **MKT**：市场超额收益
+# - **SMB**：小盘股减大盘股（规模因子）
+# - **HML**：高账面市值比减低账面市值比（价值因子）
 
 
 # %%
@@ -267,12 +274,12 @@ def ff3_regression(
     factors: pd.DataFrame,
 ) -> dict:
     """
-    Run Fama-French 3-factor regression.
+    运行 Fama-French 三因子回归。
     """
-    # Excess returns - reset indices for statsmodels alignment
+    # 超额收益——重置索引，以便与 statsmodels 对齐
     excess_returns = (returns - factors["RF"]).reset_index(drop=True)
 
-    # Factor matrix
+    # 因子矩阵
     X = factors[["Mkt-RF", "SMB", "HML"]].reset_index(drop=True)
     X = sm.add_constant(X)
 
@@ -339,11 +346,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Fama-French 5-Factor Analysis
+# <a id="5-fama-french-5-factor-analysis"></a>
 #
-# Adds two more factors:
-# - **RMW**: Robust Minus Weak (profitability)
-# - **CMA**: Conservative Minus Aggressive (investment)
+# ## 5. Fama-French 五因子分析
+#
+# 再加入两个因子：
+# - **RMW**：稳健减疲弱（盈利能力）
+# - **CMA**：保守减激进（投资）
 
 
 # %%
@@ -352,9 +361,9 @@ def ff5_regression(
     factors: pd.DataFrame,
 ) -> dict:
     """
-    Run Fama-French 5-factor regression.
+    运行 Fama-French 五因子回归。
     """
-    # Reset indices for statsmodels alignment
+    # 重置索引，以便与 statsmodels 对齐
     excess_returns = (returns - factors["RF"]).reset_index(drop=True)
 
     X = factors[["Mkt-RF", "SMB", "HML", "RMW", "CMA"]].reset_index(drop=True)
@@ -392,7 +401,7 @@ ff5_table = pd.DataFrame(
 ff5_table
 
 # %%
-# Compare R² across models
+# 比较不同模型的 R²
 r2_comparison = pd.DataFrame(
     {
         symbol: {
@@ -423,9 +432,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Rolling Factor Exposures
+# <a id="6-rolling-factor-exposures"></a>
 #
-# Factor betas change over time. Rolling analysis reveals dynamics.
+# ## 6. 滚动因子暴露
+#
+# 因子 beta 会随时间变化。滚动分析可以揭示这种动态变化。
 
 
 # %%
@@ -434,7 +445,7 @@ def rolling_factor_regression(
     factors: pd.DataFrame,
     window: int = ROLLING_WINDOW,
 ) -> pd.DataFrame:
-    """Estimate trailing factor exposures and label them at the next session."""
+    """估计滚动因子暴露，并将其标记到下一交易日。"""
     results = []
 
     for i in range(window, len(returns)):
@@ -459,7 +470,7 @@ def rolling_factor_regression(
 
 
 # %%
-# Rolling analysis for IWM (small cap ETF)
+# IWM（小盘 ETF）滚动分析
 rolling_symbol = "IWM" if "IWM" in SYMBOLS else SYMBOLS[0]
 rolling_iwm = rolling_factor_regression(returns[rolling_symbol], ff3_aligned)
 
@@ -473,7 +484,7 @@ def add_rolling_trace(
     row: int,
     col: int,
 ) -> None:
-    """Add one rolling exposure series to a subplot."""
+    """将一条滚动暴露序列添加到子图中。"""
     figure.add_trace(
         go.Scatter(x=series.index, y=series, name=name, line=dict(color=color)),
         row=row,
@@ -518,8 +529,7 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The endpoint comparison translates the visual drift into the hedge-design
-# implication.
+# 端点比较将图中观察到的漂移转化为对套期保值设计的启示。
 
 # %% tags=["results"]
 display(
@@ -531,18 +541,17 @@ display(
 )
 
 # %% [markdown]
-# ## 7. Factor Attribution
+# <a id="7-factor-attribution"></a>
 #
-# Decompose portfolio returns into factor contributions.
+# ## 7. 因子归因
 #
-# > **Caveat: contemporaneous full-sample betas.** The helper below fits
-# > $\beta$ on the entire sample and applies the same $\beta$ at every
-# > date. This is fine for *teaching* the additive decomposition
+# 将投资组合收益拆解为因子贡献。
+#
+# > **注意：同期估计的全样本 beta。** 下方辅助函数使用整个样本拟合
+# > $\beta$，并在每个日期应用同一个 $\beta$。这适合用于*教学*，以说明加法分解
 # > $r_t = \alpha + \beta_{\text{mkt}} f_{\text{mkt},t} + \dots + \varepsilon_t$,
-# > but it is **not deployable**: future betas leak into past attribution,
-# > which inflates apparent factor explanation. The deployable counterpart
-# > `compute_return_attribution` with rolling/lagged betas appears in
-# > §13's library-API walk-through.
+# > 但**不能用于部署**：未来 beta 泄漏到过去的归因中，会夸大因子对收益的表面解释力。可用于部署的对应实现
+# > `compute_return_attribution` 使用滚动/滞后 beta，见 §13 的库 API 讲解。
 
 
 # %%
@@ -550,13 +559,13 @@ def factor_attribution(
     returns: pd.Series,
     factors: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Decompose daily excess return into additive model components."""
+    """将日度超额收益拆解为模型的加法组成部分。"""
     excess_returns = returns - factors["RF"]
     excess_returns_reset = excess_returns.reset_index(drop=True)
     X = sm.add_constant(factors[["Mkt-RF", "SMB", "HML"]].reset_index(drop=True))
     model = sm.OLS(excess_returns_reset, X).fit(cov_type="HAC", cov_kwds={"maxlags": HAC_LAGS})
 
-    # Attribution
+    # 归因
     alpha_daily = model.params["const"]
 
     attribution = pd.DataFrame(
@@ -582,12 +591,12 @@ def factor_attribution(
 
 
 # %%
-# Attribution for SPY
+# SPY 的归因
 attribution_symbol = "SPY" if "SPY" in SYMBOLS else SYMBOLS[0]
 attribution_spy = factor_attribution(returns[attribution_symbol], ff3_aligned)
 
-# Arithmetic cumulative sums preserve the regression's additive identity. They
-# are percentage-point attribution paths, not independently compounded portfolios.
+# 算术累加会保留回归的加法恒等关系。这些结果表示以百分点计的归因路径，
+# 并非分别复利计算的投资组合。
 cum_attribution = attribution_spy.cumsum() * 100
 cum_attribution["Explained"] = cum_attribution[
     ["Alpha", "Mkt Contribution", "SMB Contribution", "HML Contribution"]
@@ -644,12 +653,14 @@ annual_attribution = attribution_spy.mean() * 252 * 100
 annual_attribution.to_frame("annualized_pct").round(3)
 
 # %% [markdown]
-# ## 8. Portfolio Factor Exposure
+# <a id="8-portfolio-factor-exposure"></a>
 #
-# Analyze factor exposure of a multi-asset portfolio.
+# ## 8. 投资组合因子暴露
+#
+# 分析多资产投资组合的因子暴露。
 
 # %%
-# Define portfolio
+# 定义投资组合
 portfolio_weights = {
     "SPY": 0.40,
     "QQQ": 0.20,
@@ -661,10 +672,10 @@ portfolio_weights = {symbol: portfolio_weights[symbol] for symbol in SYMBOLS}
 weight_sum = sum(portfolio_weights.values())
 portfolio_weights = {symbol: weight / weight_sum for symbol, weight in portfolio_weights.items()}
 
-# Calculate portfolio returns
+# 计算投资组合收益
 portfolio_returns = (returns * pd.Series(portfolio_weights)).sum(axis=1)
 
-# Factor analysis
+# 因子分析
 portfolio_ff3 = ff3_regression(portfolio_returns, ff3_aligned)
 
 portfolio_summary = pd.Series(
@@ -680,7 +691,7 @@ portfolio_summary = pd.Series(
 portfolio_summary.to_frame()
 
 # %%
-# Compare regressed portfolio betas with weighted-average component betas
+# 比较回归得到的投资组合 beta 与各成分 beta 的加权平均值
 weighted_mkt = sum(portfolio_weights[s] * ff3_results[s]["beta_mkt"] for s in SYMBOLS)
 weighted_smb = sum(portfolio_weights[s] * ff3_results[s]["beta_smb"] for s in SYMBOLS)
 weighted_hml = sum(portfolio_weights[s] * ff3_results[s]["beta_hml"] for s in SYMBOLS)
@@ -699,22 +710,19 @@ beta_decomp_df = pd.DataFrame(
 beta_decomp_df
 
 # %% [markdown]
-# ## 9. Attribution Uncertainty
+# <a id="9-attribution-uncertainty"></a>
 #
-# Point estimates of annualized factor contributions can be misleading when
-# either the loading or the factor's mean return is imprecise. The delta-method
-# interval below combines HAC uncertainty in both estimates. It is an
-# approximation because it omits their covariance, which is disclosed rather
-# than hidden behind a false precision claim.
+# ## 9. 归因不确定性
+#
+# 当因子载荷或因子平均收益的估计不精确时，年化因子贡献的点估计可能造成误导。下方的 delta 方法区间结合了两项估计中的 HAC 不确定性。由于忽略了两者的协方差，这只是一个近似值；这里会明确说明这一点，而不是用虚假的精确性掩盖它。
 
 # %% [markdown]
-# An intercept-only HAC regression estimates the standard error of each factor's
-# sample mean while preserving daily serial dependence.
+# 仅含截距项的 HAC 回归用于估计每个因子样本均值的标准误，同时保留日度序列相关性。
 
 
 # %%
 def hac_mean_standard_error(values: pd.Series, maxlags: int = HAC_LAGS) -> float:
-    """Return the Newey-West standard error of a sample mean."""
+    """返回样本均值的 Newey-West 标准误。"""
     array = values.to_numpy(dtype=float)
     fit = sm.OLS(array, np.ones((len(array), 1))).fit()
     hac = fit.get_robustcov_results(cov_type="HAC", maxlags=maxlags)
@@ -781,24 +789,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# These intervals quantify sampling uncertainty in both the estimated loading
-# and the factor's average return. The delta approximation treats those two
-# estimates as independent; a block bootstrap is appropriate when that
-# covariance materially affects a decision.
+# 这些区间量化了估计载荷和因子平均收益两者的抽样不确定性。delta 近似将两项估计视为相互独立；当它们之间的协方差会实质性影响决策时，适合采用分块自助法。
 
 # %% [markdown]
-# ## 10. Residual Clustering Diagnostic
+# <a id="10-residual-clustering-diagnostic"></a>
 #
-# A factor model claims to have captured everything the assets share, leaving each asset's
-# residual to be its own business. If two residuals are correlated, that claim is false: something
-# moves both assets and is not among the factors.
+# ## 10. 残差聚类诊断
 #
-# Pairs whose absolute residual correlation exceeds `RESIDUAL_CORR_THRESHOLD` are flagged. That is
-# a screening rule for deciding where to look, not a test - no null distribution is being compared
-# against, and with this many pairs some will clear any fixed bar by chance.
+# 因子模型假定已经捕捉到资产之间所有共同的变动，剩下的残差只反映各资产自身的特征。如果两个残差相关，这个假定就不成立：存在某种不属于模型因子的因素同时驱动着这两项资产。
+#
+# 绝对残差相关性超过 `RESIDUAL_CORR_THRESHOLD` 的资产对会被标记。这是一条用于筛查并决定进一步检查对象的规则，而非统计检验——它没有与任何零假设分布进行比较；资产对数量如此之多时，有些资产对可能会偶然超过任何固定阈值。
 
 # %%
-# Compute FF5 residuals for each asset
+# 计算各资产的 FF5 残差
 residuals = {}
 for symbol in SYMBOLS:
     excess_ret = (returns[symbol] - ff5_aligned["RF"]).reset_index(drop=True)
@@ -856,23 +859,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# A residual correlation is evidence of omitted shared structure, not proof of
-# a specific latent factor. Its sign matters: ignoring it can either increase or
-# decrease aggregate risk, so the next step is to identify an economic driver
-# and test it out of sample.
+# 残差相关性是存在遗漏共同结构的证据，但不能证明某个特定潜在因子的存在。相关性的正负号很重要：忽略它可能导致总体风险被高估或低估，因此下一步应识别背后的经济驱动因素，并在样本外检验。
 
 # %% [markdown]
-# ## 11. Precision-Matrix Conditioning
+# <a id="11-precision-matrix-conditioning"></a>
 #
-# Mahalanobis spikes mix two mechanisms: tail observations and covariance
-# estimation error. They cannot identify an unstable inverse by themselves.
-# The covariance condition number directly measures the numerical sensitivity
-# of the inverse. Each trailing sample covariance, taken over the shorter `COVARIANCE_WINDOW`, is
-# compared with a Ledoit-Wolf estimate built from the same information.
+# ## 11. 精度矩阵条件数
+#
+# Mahalanobis 距离的尖峰混合了两种机制：尾部观测和协方差估计误差。仅凭这些尖峰无法识别不稳定的矩阵求逆。协方差矩阵的条件数可以直接衡量求逆的数值敏感性。每个滚动样本协方差都在较短的 `COVARIANCE_WINDOW` 内计算，并与基于相同信息构造的 Ledoit-Wolf 估计进行比较。
 
 # %% [markdown]
-# The helper returns one condition number per decision date. A lower value means
-# that small estimation errors are less amplified by matrix inversion.
+# 辅助函数为每个决策日期返回一个条件数。数值越低，矩阵求逆对微小估计误差的放大程度越小。
 
 
 # %%
@@ -880,7 +877,7 @@ def rolling_covariance_condition(
     return_frame: pd.DataFrame,
     window: int = COVARIANCE_WINDOW,
 ) -> pd.DataFrame:
-    """Compare trailing sample and Ledoit-Wolf covariance conditioning."""
+    """比较滚动样本协方差与 Ledoit-Wolf 协方差估计的条件数。"""
     rows = []
     for end in range(window, len(return_frame)):
         trailing = return_frame.iloc[end - window : end].to_numpy()
@@ -934,19 +931,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Both estimates use exactly the prior 63 sessions. The comparison isolates
-# numerical conditioning rather than labeling every large realized return as a
-# precision-matrix failure. Shrinkage is preferable before inversion when it
-# persistently lowers the condition number.
+# 两种估计都只使用之前的 63 个交易日。该比较聚焦于数值条件，而不是把每次较大的实际收益都归因于精度矩阵失效。如果收缩能持续降低条件数，那么在求逆之前进行收缩更可取。
 
 # %% [markdown]
-# ## 12. Factor Rotation and Attribution Ambiguity
+# <a id="12-factor-rotation-and-attribution-ambiguity"></a>
 #
-# When factors are correlated, attribution is not unique: an orthogonal basis
-# change can redistribute component contributions without changing fitted
-# returns. A fixed rotation avoids fitting a transformation on the same sample
-# and, unlike centered PCA scores, preserves the factor means needed for return
-# attribution.
+# ## 12. 因子旋转与归因歧义
+#
+# 因子之间相关时，归因并非唯一：正交基变换可以重新分配各组成部分的贡献，同时不改变拟合收益。固定旋转避免在同一样本上拟合变换；与中心化 PCA 得分不同，它还保留了收益归因所需的因子均值。
 
 # %%
 ff3_factors = ff3_aligned[["Mkt-RF", "SMB", "HML"]].values
@@ -1027,38 +1019,36 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Both models have identical fitted values and total factor contribution, but
-# their component labels differ. Attribution therefore requires a declared
-# economic basis or a hierarchical rule; a coordinate label is not an absolute
-# explanation of performance.
+# 两个模型的拟合值和因子贡献总和完全相同，但各组成部分的标签不同。因此，归因需要明确声明经济基准或层级规则；坐标标签并不能绝对地解释绩效。
 
 # %% [markdown]
-# ## 13. Library API: `ml4t-diagnostic` Factor Attribution
+# <a id="13-library-api-ml4t-diagnostic-factor-attribution"></a>
 #
-# The preceding sections built factor models manually with statsmodels to teach
-# the mechanics. For production use, `ml4t-diagnostic` wraps the same workflow
-# in a tested, composable API that adds HAC standard errors, lagged attribution
-# (no look-ahead), and variance-based risk decomposition out of the box.
+# ## 13. 库 API：`ml4t-diagnostic` 因子归因
 #
-# ## Library vs Manual Implementation
+# 前面各节使用 statsmodels 手动构建因子模型，以讲解其原理。用于生产时，`ml4t-diagnostic` 将同一流程封装为经过测试、可组合的 API，并直接提供 HAC 标准误、滞后归因（无前视偏差）和基于方差的风险拆解。
 #
-# | Capability | Manual (above) | Library |
+# <a id="library-vs-manual-implementation"></a>
+#
+# ## 库实现与手工实现
+#
+# | 能力 | 手工实现（上文） | 库实现 |
 # |---|---|---|
-# | Static regression | `sm.OLS` | `compute_factor_model(hac=True)` |
-# | Rolling betas | Loop + window | `compute_rolling_exposures()` |
-# | Return attribution | `beta × factor_return` | `compute_return_attribution(lag=1)` |
-# | Risk decomposition | Not shown | `compute_risk_attribution()` |
-# | SE / CI | Basic OLS SEs | HAC + bootstrap CIs |
+# | 静态回归 | `sm.OLS` | `compute_factor_model(hac=True)` |
+# | 滚动 beta | 循环 + 窗口 | `compute_rolling_exposures()` |
+# | 收益归因 | `beta × factor_return` | `compute_return_attribution(lag=1)` |
+# | 风险拆解 | 未展示 | `compute_risk_attribution()` |
+# | 标准误 / 置信区间 | 基础 OLS 标准误 | HAC + Bootstrap 置信区间 |
 
 # %% [markdown]
-# ### Wrap existing factor data for the library
+# <a id="wrap-existing-factor-data-for-the-library"></a>
 #
-# We reuse the Fama-French data loaded in section 1 and wrap it in
-# `FactorData.from_dataframe()`. In a fresh workflow you can also call
-# `FactorData.from_fama_french("ff3")` to fetch and wrap in one step.
+# ### 为库实现封装现有因子数据
+#
+# 我们复用第 1 节加载的 Fama-French 数据，并用 `FactorData.from_dataframe()` 对其进行封装。在全新流程中，也可以调用 `FactorData.from_fama_french("ff3")`，一步完成获取和封装。
 
 # %%
-# Build a Polars DataFrame from the pandas FF3 data already in memory
+# 根据内存中已加载的 pandas FF3 数据构建 Polars DataFrame
 ff3_lib_df = pl.from_pandas(ff3_aligned.reset_index()[["timestamp", "Mkt-RF", "SMB", "HML", "RF"]])
 ff3_data = FactorData.from_dataframe(ff3_lib_df, rf_column="RF", source="fama_french_ff3")
 
@@ -1066,18 +1056,13 @@ print(f"FF3 factors: {ff3_data.factor_names}")
 print(f"Observations: {len(ff3_data.returns):,}")
 
 # %% [markdown]
-# ### Static factor model with HAC standard errors
+# <a id="static-factor-model-with-hac-standard-errors"></a>
 #
-# This is the same regression the manual sections ran, through the library instead. For the
-# comparison to isolate the implementation, every setting that both sides expose is passed
-# explicitly rather than left at a default: the bandwidth here is the notebook's `HAC_LAGS`, and
-# the rolling calls below take the notebook's `ROLLING_WINDOW`.
+# ### 使用 HAC 标准误的静态因子模型
 #
-# Left at their defaults the library would pick its own bandwidth from the sample size - the
-# Andrews rule, which on this many observations lands well above `HAC_LAGS` - and its own
-# sixty-three-session rolling window. Both are defensible choices and neither is the one the
-# manual sections made, so a comparison run that way would report a difference and attribute it to
-# the wrong thing.
+# 这是通过库运行的、与手工实现相同的回归。为了让比较只反映实现方式的差异，凡是两种实现都支持的设置都显式传入，不留给默认值：这里的带宽使用笔记本中的 `HAC_LAGS`，下方的滚动调用使用笔记本中的 `ROLLING_WINDOW`。
+#
+# 如果使用默认值，库会根据样本量自行选择带宽——采用 Andrews 规则时，在这么多观测值下得出的带宽远大于 `HAC_LAGS`——并使用自己的 63 个交易日滚动窗口。这两种选择都有合理依据，但都与手工实现所用的设置不同；若照此比较，就会观察到差异，却把差异归因于错误的原因。
 
 # %%
 port_aligned = portfolio_returns.values
@@ -1101,10 +1086,11 @@ hac_df = pd.DataFrame(
 hac_df
 
 # %% [markdown]
-# ### Rolling exposures
+# <a id="rolling-exposures"></a>
 #
-# Compare with the manual rolling window in section 6. The library adds
-# stability diagnostics (sign consistency, max step change).
+# ### 滚动暴露
+#
+# 与第 6 节的手工滚动窗口进行比较。库还提供稳定性诊断（符号一致性、最大阶跃变化）。
 
 # %%
 rolling = compute_rolling_exposures(port_aligned, ff3_data, window=ROLLING_WINDOW)
@@ -1123,10 +1109,11 @@ stability_df = pd.DataFrame(
 stability_df
 
 # %% [markdown]
-# ### Return attribution with lagged betas
+# <a id="return-attribution-with-lagged-betas"></a>
 #
-# The library uses `lag=1` by default so that today's attribution uses
-# yesterday's betas - no look-ahead bias, unlike the naive manual approach.
+# ### 使用滞后 beta 进行收益归因
+#
+# 库默认使用 `lag=1`，因此今天的归因使用昨天的 beta——没有前视偏差，不同于朴素的手工方法。
 
 # %% tags=["results"]
 attr = compute_return_attribution(
@@ -1162,10 +1149,11 @@ display(
 return_attr_df
 
 # %% [markdown]
-# ### Risk attribution (variance decomposition)
+# <a id="risk-attribution-variance-decomposition"></a>
 #
-# Decomposes total portfolio variance into factor contributions using
-# Euler decomposition with Ledoit-Wolf shrinkage for covariance stability.
+# ### 风险归因（方差拆解）
+#
+# 使用 Euler 分解将投资组合总方差拆解为各因子贡献，并通过 Ledoit-Wolf 收缩提高协方差估计的稳定性。
 
 # %%
 risk = compute_risk_attribution(port_aligned, ff3_data, model_result=model)
@@ -1188,24 +1176,18 @@ risk_attr_df = pd.DataFrame(
 risk_attr_df
 
 # %% [markdown]
-# With the bandwidth and the window matched, the library's static regression reproduces the manual
-# one: same coefficients, same standard errors, same t-statistics. That is the point of running
-# both - a wrapper worth using is one you can check against the thing it wraps.
+# 带宽和窗口匹配后，库的静态回归会复现手工回归的结果：系数、标准误和 t 统计量都相同。并行运行两种实现正是为了验证这一点——值得使用的封装，应该能与它封装的对象进行核对。
 #
-# The risk decomposition has no manual counterpart above and does not reproduce anything. It
-# applies Ledoit-Wolf shrinkage to the factor covariance matrix, pulling the sample estimate
-# toward a structured target, which is a different estimate rather than a different way of
-# computing the same one.
+# 上文没有与风险拆解对应的手工实现，因此这里无法复现已有结果。它对因子协方差矩阵应用 Ledoit-Wolf 收缩，将样本估计拉向一个结构化目标；这是另一种估计，而非用不同方式计算同一个估计。
 #
-# What the library adds beyond convenience is the parts that are easy to get wrong by hand:
-# alignment between returns and factors, the lag that keeps attribution free of look-ahead, and
-# bootstrap intervals.
+# 除了使用方便，库还处理了手工实现时容易出错的部分：收益与因子的对齐、避免归因产生前视偏差的滞后设置，以及 Bootstrap 区间。
 
 # %% [markdown]
-# ## 14. Key Takeaways
+# <a id="14-key-takeaways"></a>
 #
-# The final summary is computed from the executed results so revised factor
-# vintages cannot leave stale numbers in the reader-facing conclusions.
+# ## 14. 要点总结
+#
+# 最终总结根据实际运行结果计算，因此因子数据版本更新后，不会在面向读者的结论中留下过时数值。
 
 # %% tags=["results"]
 display(
@@ -1235,14 +1217,13 @@ display(
 )
 
 # %% [markdown]
-# **Previous**: `03_position_sizing_mae_mfe` calibrates position risk from post-entry paths.
+# **前一节**：`03_position_sizing_mae_mfe` 根据入场后的价格路径校准仓位风险。
 #
-# **Next**: `05_trade_shap_diagnostics` moves from portfolio-level factor attribution to
-# trade-level model diagnostics.
+# **下一节**：`05_trade_shap_diagnostics` 将从投资组合层面的因子归因转向交易层面的模型诊断。
 #
-# **Book**: Section 19.5 develops exposure decomposition and attribution uncertainty.
+# **教材**：第 19.5 节讲解暴露拆解和归因不确定性。
 
 # %% [markdown]
 # ---
-# *Notebook: factor_exposure*
-# *ML4T 3rd Edition - Chapter 19: Risk Management*
+# *笔记本：factor_exposure*
+# *ML4T 第 3 版 - 第 19 章：风险管理*

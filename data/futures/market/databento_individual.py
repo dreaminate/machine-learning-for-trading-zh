@@ -43,8 +43,8 @@ from utils.downloading import (
     resolve_data_dir,
 )
 
-# Databento's `rtype` for each OHLCV schema, recorded in the output so a reader
-# can tell the resolution of a file from the file itself.
+# 各 OHLCV 数据结构对应的 Databento `rtype`，记录在输出中，
+# 使读者仅凭文件本身就能判断其时间分辨率。
 RTYPE_BY_SCHEMA = {
     "ohlcv-1s": 32,
     "ohlcv-1m": 33,
@@ -55,7 +55,7 @@ RTYPE_BY_SCHEMA = {
 
 @dataclass
 class IndividualConfig:
-    """The `individual:` block of config.yaml."""
+    """config.yaml 中的 `individual:` 区块。"""
 
     dataset: str
     schema: str
@@ -101,12 +101,12 @@ def output_path(data_dir: Path, config: IndividualConfig, product: str) -> Path:
 
 
 def parent_symbol(product: str) -> str:
-    """Databento's parent symbol for a futures product's full contract set."""
+    """Databento 中对应某期货品种全部合约的父级代码。"""
     return f"{product}.FUT"
 
 
 def estimate_cost(client, config: IndividualConfig, products: list[str]) -> float:
-    """Sum Databento's own cost estimate over the requested products."""
+    """对请求的各品种，汇总 Databento 自身给出的费用估算。"""
     total = 0.0
     for product in products:
         try:
@@ -118,7 +118,7 @@ def estimate_cost(client, config: IndividualConfig, products: list[str]) -> floa
                 end=config.product_end(product),
                 stype_in=config.stype_in,
             )
-        except Exception as e:  # noqa: BLE001 - a failed estimate must not read as $0
+        except Exception as e:  # noqa: BLE001 - 估算失败不能被理解为费用为 0 美元
             print(f"  WARNING: cost estimate failed for {product}: {e}")
             print("  Treating this product's cost as unknown, not as zero.")
             return float("nan")
@@ -126,7 +126,7 @@ def estimate_cost(client, config: IndividualConfig, products: list[str]) -> floa
 
 
 def download_product(client, config: IndividualConfig, product: str, path: Path) -> int:
-    """Fetch one product's contracts and write the parquet. Returns row count."""
+    """获取一个品种的合约并写入 parquet，返回行数。"""
     data = client.timeseries.get_range(
         dataset=config.dataset,
         symbols=[parent_symbol(product)],
@@ -138,14 +138,12 @@ def download_product(client, config: IndividualConfig, product: str, path: Path)
 
     df = pl.from_pandas(data.to_df().reset_index())
 
-    # to_df() names the index ts_event; the loader and the notebooks expect
-    # `timestamp`.
+    # to_df() 将索引命名为 ts_event；加载函数与 Notebook 预期的是 `timestamp`。
     if "ts_event" in df.columns:
         df = df.rename({"ts_event": "timestamp"})
 
-    # `symbol` is per-contract and varies in width; instrument_id is what the
-    # notebook groups on. Keep the columns the shipped artifact carries, in its
-    # order, so a re-download is comparable to what students already have.
+    # `symbol` 随合约而异，长度也不同；Notebook 按 instrument_id 分组。
+    # 保留随书产物的列及其顺序，使重新下载的数据能与学生已有的数据比较。
     keep = [
         "timestamp",
         "rtype",
@@ -265,7 +263,7 @@ def main() -> int:
         return 1
 
     cost = estimate_cost(client, config, todo)
-    if cost != cost:  # NaN: at least one estimate failed
+    if cost != cost:  # NaN：至少一项估算失败
         print("\nRefusing to download without a cost estimate.")
         return 1
 

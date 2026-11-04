@@ -1,12 +1,10 @@
-"""Publish `download_all.py --report` to the GitHub Actions run summary.
+"""将 `download_all.py --report` 发布到 GitHub Actions 运行摘要。
 
-`Reader install` reaches seven third-party sources. When one of them is down the job
-fails with an exit code, and which dataset failed is the whole diagnosis: one source
-failing is an outage to wait out, all seven failing points at egress from the runner,
-which is ours to fix. That distinction lived only in the step log, and a log that cannot
-be retrieved (`gh run view --log` returned nothing for run 33988501549) leaves nothing
-behind. The step summary is part of the run's own record and is served by the API
-independently of the log.
+`Reader install` 会访问七个第三方来源。当其中一个不可用时，任务会以退出码报告失败，
+而哪个数据集失败就是诊断的关键：一个来源失败意味着应等待其恢复，全部七个失败则指向
+运行器的出口网络，需要由我们修复。这一区别原本只存在于步骤日志中；如果日志无法取回
+（运行 33988501549 的 `gh run view --log` 没有返回任何内容），就没有留下任何证据。
+步骤摘要属于运行自身的记录，可通过 API 独立于日志获取。
 """
 
 from __future__ import annotations

@@ -1,20 +1,10 @@
-"""A warmup prefix adds history to the universe a run trades; it does not pick it.
+"""预热前缀为运行所交易的股票池补充历史，而不负责选择股票池。
 
-``load_backtest_prices_for`` walks ``start_date`` back when the caller declares
-``warmup_periods``, so a rolling-vol allocator sees history before the first rebalance.
-``max_symbols`` keeps the entities with the most rows. Applying the second to the panel
-the first widened lets the warmup decide *which* symbols survive: a name quoted before
-the window but thin inside it outranks one quoted only inside it.
+调用方声明 ``warmup_periods`` 时，``load_backtest_prices_for`` 会把 ``start_date`` 向过去推，使滚动波动率配置器在首次再平衡前获得历史。``max_symbols`` 保留行数最多的实体；若在预热扩展后的面板上按此缩减，就会让预热决定*哪些*标的被保留：窗口前有报价、窗口内数据稀疏的标的，会排在只在窗口内有报价的标的之前。
 
-Two stages of one chain then reduce to the same count and a different set.
-``sp500_equity_option_analytics/14_backtest`` declares its universe off the canonical
-window and writes the digest into ``backtest_hash``; ``16_risk_management`` loads the
-same label with an allocator warmup and checks the declaration against its own panel.
-On 2026-09-09 that read "Declared 21 symbols (digest 029b8ccd0047), panel holds 21
-(digest 99ec40e8286d)" and stopped the run, which is the check doing its job - the
-portfolio would otherwise have registered under an identity describing a different one.
+于是，同一链路的两个阶段虽然缩减到相同数量，得到的集合却不同。``sp500_equity_option_analytics/14_backtest`` 根据规范窗口声明股票池，并把摘要写入 ``backtest_hash``；``16_risk_management`` 用配置器预热期加载同一标签，再检查声明与其自身面板是否一致。2026-09-09，检查报告“Declared 21 symbols (digest 029b8ccd0047), panel holds 21 (digest 99ec40e8286d)”并停止运行，正是在履行职责；否则，该组合就会登记在描述另一个组合的身份下。
 
-Only a reduced run can reach this. Production passes ``max_symbols=0``.
+只有缩减范围的运行会走到这里；生产运行传入 ``max_symbols=0``。
 """
 
 from __future__ import annotations
@@ -54,7 +44,7 @@ def panels():
 
 
 def test_the_reduction_actually_bites_on_this_panel(panels) -> None:
-    """Otherwise the test below passes on a panel where every symbol survives."""
+    """否则，下方测试会在所有标的都被保留的面板上直接通过。"""
     windowed, _, unreduced, _ = panels
 
     assert windowed["symbol"].n_unique() == MAX_SYMBOLS
@@ -76,14 +66,9 @@ def test_the_warmup_read_trades_the_universe_the_windowed_read_declares(panels) 
 
 
 def test_the_cap_does_not_shorten_the_warmup(panels) -> None:
-    """The narrowing must not undo what the warmup is for.
+    """缩减股票池不能破坏预热的用途。
 
-    Stated against the *unreduced warmed* read rather than against the windowed one. How far
-    back a warmup reaches depends on how much history the panel holds before the window, and
-    the CI fixture holds none - its first session is the window's first session, so a strict
-    `warmed.min() < windowed.min()` is false there through no defect and the job fails on the
-    shape of the fixture. Comparing the two warmed reads asks the question the cap can
-    actually get wrong: whether reducing the universe also reduced the history.
+    比较对象是*未缩减的预热后*读取结果，而非仅覆盖原窗口的结果。预热能回溯多远取决于面板在窗口之前有多少历史，而 CI 夹具没有这些历史：其首个交易时段就是窗口首日。因此严格断言 `warmed.min() < windowed.min()` 会在没有缺陷的情况下失败，反映的只是夹具形态。比较两个预热后的读取结果，才是在检查标的上限可能出错的地方：缩减股票池是否同时缩短了历史。
     """
     windowed, warmed, _, warmed_unreduced = panels
 
@@ -93,11 +78,9 @@ def test_the_cap_does_not_shorten_the_warmup(panels) -> None:
 
 
 def test_the_warmup_reaches_back_where_the_panel_has_history(panels) -> None:
-    """The other half, and it only holds where there is history to reach.
+    """另一半要求只在确有可回溯历史时成立。
 
-    Skipped rather than weakened on a panel whose first session is the window's first
-    session, and the skip says which panel it measured so an absent assertion is never read
-    as a passing one.
+    若面板首个交易时段就是窗口首日，应跳过而非放宽要求。跳过原因会说明测量的是哪个面板，使缺少断言不会被误读为检查通过。
     """
     windowed, warmed, _, warmed_unreduced = panels
 

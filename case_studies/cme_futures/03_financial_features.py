@@ -14,40 +14,34 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Feature Engineering
+# <a id="cme-futures-feature-engineering"></a>
 #
-# A futures panel offers something an equity panel does not: the price of the same commodity for
-# delivery at several different dates, quoted side by side. That set of prices is the **term
-# structure**, and the gap between the nearest contract - the **front month** - and the one behind
-# it is the **carry**. Carry is knowable at the moment a position is decided rather than inferred
-# from past returns. This notebook builds it, and the momentum, volatility and calendar families it
-# is read against, states what window and what delay each one carries, and shows that none of them
-# reads a settlement dated at or after the decision.
+# # CME 期货：特征工程
 #
-# ## Learning objectives
+# 期货面板有一个股票面板没有的特点：同一种商品在多个交割日期的价格会并列报价。这组价格构成**期限结构**，最接近到期的合约——**近月合约**——
+# 与其后一个合约之间的价差就是 **carry**。做出仓位决策时即可观测 carry，而不必从历史收益中推断。本笔记本构建 carry，以及用于与之对照的动量、
+# 波动率和日历特征族；说明每种特征使用的窗口和输入延迟，并展示它们都不会读取日期在决策时点或之后的结算数据。
 #
-# - Build carry and curve shape from two and three contracts quoted on the same date, and see why
-#   that spread needs the prices the exchange actually settled while every return in the same
-#   notebook needs the roll-adjusted ones
-# - Write down how many past sessions each feature family reads, and how long it waits for its
-#   inputs to be published, before writing the code that computes it
-# - Rank products within one decision date **and** one contract position, so a front-month carry is
-#   never compared against a deferred-month one
-# - Rebuild the whole matrix with the late sessions withheld and check every value agrees, which is
-#   what separates a trailing statistic from one fitted over the whole sample
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 8, Sections 8.1-8.6. Reads session-aligned daily settlement bars for three tenors per
-# product via `load_cme_futures()`, and `config/setup.yaml`. Writes `features/financial.parquet`
-# with a `.digest.json` sidecar, read by [`05_evaluation`](05_evaluation.ipynb), which tests fold
-# by fold whether any of it predicts, and by the modelling notebooks from
-# [`06_linear`](06_linear.ipynb) onward, which join it with the labels into one training matrix.
-# [`04_model_based_features`](04_model_based_features.ipynb) works from the same settlement bars
-# rather than from this file, and the two feature sets meet at that modelling stage.
+# - 用同一日期报价的两个或三个合约构建 carry 和曲线形态，并理解为何价差要使用交易所实际结算的价格，而同一笔记本中的收益都要使用展期调整后的价格
+# - 在编写计算代码之前，写明每个特征族会读取多少个过去时段，以及需要等待多久才能取得其输入
+# - 仅在同一个决策日期**且**同一个合约位置内对产品排序，避免将近月 carry 与远月 carry 相互比较
+# - 隐去较晚时段，重新构建整个矩阵并核对每个值都一致；这可以区分滚动计算的统计量与基于全样本拟合的统计量
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 教材对应内容、前置要求和产物
+#
+# 第 8 章第 8.1—8.6 节。本笔记本通过 `load_cme_futures()` 读取按时段对齐的日结算数据，每种产品包含三个期限；同时读取 `config/setup.yaml`。
+# 写入 `features/financial.parquet` 及其 `.digest.json` 伴随文件；[`05_evaluation`](05_evaluation.ipynb) 会读取该文件，逐折检验其中是否有特征具有预测力；
+# 从 [`06_linear`](06_linear.ipynb) 开始的模型笔记本会将它与标签合并为一个训练矩阵。[`04_model_based_features`](04_model_based_features.ipynb) 使用同一结算数据，
+# 而非本文件；两组特征在模型阶段合并。
 
 # %%
-"""CME Futures: Feature Engineering."""
+"""CME 期货：特征工程。"""
 
 from datetime import date
 
@@ -99,26 +93,22 @@ CASE_DIR = get_case_study_dir("cme_futures")
 FEATURES_DIR = CASE_DIR / "features"
 
 # %% [markdown]
-# `START_DATE` is the first session the panel is built from. Left unset, it takes the whole
-# history the loader has; setting it to a date shortens the window, which is what to change for
-# a quick pass over a few recent years rather than the full sample.
+# `START_DATE` 是构建面板时采用的首个时段。若不设置，就使用加载器提供的全部历史数据；设置为某个日期会缩短窗口，适合快速查看最近几年，而非运行完整样本。
 
 # %% tags=["parameters"]
 START_DATE = None
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Every window, the ranked-column mapping, the composite definitions, the sector map, the decision
-# horizon and the holdout boundary are declared in `config/setup.yaml` and bound here, so that the
-# register, the warmup assertion and the timing figure all read one set of numbers.
+# ## 配置
 #
-# Two of those settings decide how the rest of the notebook is read. The **decision cycle** is how
-# many settlement sessions pass between one rebalance and the next, and it sets how far the
-# persistence figure in Section F has to look: a feature whose ordering has decayed before the
-# next rebalance cannot be traded at that cadence however well it predicts on the day it is
-# computed. The **holdout** is the block of late sessions no feature selection may read; Section D
-# rebuilds the whole matrix without it to show that nothing here depends on having seen it.
+# 所有窗口、参与排序的列映射、复合特征定义、板块映射、决策期限和留出边界都在 `config/setup.yaml` 中声明，并在此处绑定，
+# 因此特征登记表、预热期断言和时序图都读取同一组数值。
+#
+# 其中两项设置决定了本笔记本其余内容的含义。**决策周期**是两次再平衡之间经过的结算时段数，它决定第 F 节的持续性图要观察多远：
+# 如果某项特征的排序在下一次再平衡前已经衰减，那么无论它在计算当日的预测效果多好，都无法按该频率交易。**留出集**是特征选择不得读取的较晚时段区间；
+# 第 D 节会在不使用这一区间的情况下重建整个矩阵，以证明此处结果并不依赖于曾经看过这些时段。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -135,14 +125,13 @@ DECISION_CYCLE = int(
 )
 HOLDOUT_START = date.fromisoformat(setup["evaluation"]["holdout_start"])
 HOLDOUT_END = date.fromisoformat(setup["evaluation"]["holdout_end"])
-# Two sessions carry one clearing venue's settlement file and not the other's; `setup.yaml`
-# says which and why. Every percentile in C.5 is taken within the date, and one taken over a
-# single venue's products is not comparable with one taken over thirty, so both are dropped.
+# 有两个时段只有一个清算场所提供了结算文件，另一个没有；`setup.yaml` 说明具体是哪两个时段及原因。C.5 中的每个百分位数都按日期计算；
+# 若只对单一清算场所的产品计算，所得结果无法与覆盖 30 种产品的百分位数比较，因此这两个时段都会被剔除。
 EXCLUDED_SESSIONS = [
     date.fromisoformat(str(d)) for d in setup["universe"].get("excluded_sessions", [])
 ]
 
-# The panel key, and the partition every cross-sectional statistic is taken over.
+# 面板主键，以及每项截面统计量所采用的分组键。
 ENTITY = ["product", "position"]
 PANEL_KEY = ["product", "position", "timestamp"]
 WITHIN_DATE = ["timestamp", "position"]
@@ -152,34 +141,25 @@ print(f"Decision cycle {DECISION_CYCLE} settlement sessions, so the strategy reb
 print(f"Holdout {HOLDOUT_START} to {HOLDOUT_END}, which no selection in this notebook may read")
 
 # %% [markdown]
-# ## A. What the thesis says should carry information
+# <a id="a-what-the-thesis-says-should-carry-information"></a>
 #
-# The hypothesis is cross-sectional and it is about the shape of the curve: among 30 CME products
-# spanning equity index, rates, energy, metals, currencies, grains and livestock, the ones whose
-# near contract trades above the deferred one earn the roll that shape implies, and go on earning
-# it over the following week. Three things follow.
+# ## A. 假设认为哪些因素应当包含信息
 #
-# The **signal** is carry, and it is the one family here that is not a function of past returns.
-# It is quoted directly, so it needs no lookback at all - the smoothing, the z-score and the change
-# in carry are there to say whether today's spread is unusual *for this product*, which is a
-# different claim from the spread being wide.
+# 该假设关注截面和曲线形态：在涵盖股指、利率、能源、金属、货币、谷物和畜牧业的 30 种 CME 产品中，近月合约价格高于远月合约的产品，
+# 会获得这种曲线形态所隐含的展期收益，并在随后一周继续取得这类收益。由此得到三点。
 #
-# The **conditioning** is momentum and volatility. Carry and trend are separate premia in the
-# futures literature, so the matrix carries returns at four horizons, their risk-adjusted twins,
-# the dispersion those are earned against, and whether the market is trending or reverting. The
-# calendar families rank nothing: they say which part of the year a grain or a heating-fuel curve
-# is being read in, which is what the register's `role` column records and what no assertion can
-# recover from the values.
+# **信号**是 carry，也是这里唯一不依赖历史收益的特征族。它由市场直接报价，因此完全不需要回看窗口；平滑值、z 分数和 carry 变化量用于判断今天的价差
+# 对*该产品自身*而言是否异常，这与单纯判断价差是否较大是不同的主张。
 #
-# The **frame** is what makes this case study different from the panel ones. Three tenors trade per
-# product-date, and a front-month carry and a deferred-month carry are not the same quantity, so
-# every percentile below is taken within a date **and** a contract position. Ranking across
-# positions would put ES front month and ES third month in one ordering and call the difference
-# information.
+# **条件变量**是动量和波动率。在期货研究文献中，carry 和趋势是不同的风险溢价，因此矩阵包含四种期限的收益、相应的风险调整版本、收益对应的离散度，
+# 以及市场处于趋势还是反转状态。日历特征族不参与排序：它们说明读取谷物或取暖燃料曲线时处于一年中的哪个阶段，这由登记表的 `role` 列记录，
+# 无法仅凭数值通过断言还原。
 #
-# The register is declared in `config/setup.yaml`, one row per family. Every lag in it is zero:
-# settlement prices are published at the close of the session they are dated, and the decision is
-# taken at Friday's close, so no family here waits for an input to be released.
+# **数据框架**使本案例研究有别于其他面板案例。每种产品在每个日期有三个期限的合约交易，近月 carry 与远月 carry 并非同一指标，
+# 因此下方所有百分位数都在同一日期**且**同一合约位置内计算。若跨位置排序，就会把 ES 近月与 ES 第三月合约放在同一排序中，并把它们的差异误当作信息。
+#
+# 特征登记表在 `config/setup.yaml` 中声明，每个特征族一行。登记的滞后期都为零：结算价会在其日期对应时段收盘时发布，而决策在周五收盘时作出，
+# 因此这里没有任何特征族需要等待输入发布。
 
 # %%
 register_frame(FAMILIES).select(
@@ -187,18 +167,16 @@ register_frame(FAMILIES).select(
 )
 
 # %% [markdown]
-# ## B. Inputs and their observability
+# <a id="b-inputs-and-their-observability"></a>
 #
-# Each row is one product, one contract position and one session. Position 0 is the front month,
-# 1 the second, 2 the third. Two price series arrive per row and they answer different questions.
-# `adj_close` is roll-adjusted, so a return spans a roll without the jump the contract change would
-# otherwise put there; `raw_close` is what the exchange settled, so a spread between two tenors
-# measures today's curve rather than the roll history baked into each adjusted series.
+# ## B. 输入与可观测性
 #
-# A settlement at or below zero is not a price a ratio can be taken against. WTI settled negative on
-# 2020-04-20, and one such row otherwise propagates through every window that contains it as a
-# return of the wrong sign and a volatility of the wrong size. Nulling it once, here, is the single
-# data policy the rest of the notebook inherits.
+# 每行对应一种产品、一个合约位置和一个交易时段。位置 0 是近月合约，1 是第二个合约，2 是第三个合约。每行有两种价格序列，分别回答不同问题。
+# `adj_close` 是展期调整价格，因此收益可以跨过展期而不包含合约更换带来的跳变；`raw_close` 是交易所实际结算的价格，因此两个期限之间的价差
+# 衡量的是当日曲线，而非各自调整后序列中累积的展期历史。
+#
+# 结算价小于或等于零时，不能用它作比率分母。WTI 在 2020-04-20 的结算价为负；若不处理，包含这一行的每个窗口都会被它影响，产生符号错误的收益
+# 和数值不当的波动率。在此处将其一次性置为 null，是本笔记本其余部分沿用的唯一数据处理规则。
 
 # %%
 PRICES = ["adj_open", "adj_high", "adj_low", "adj_close", "raw_close"]
@@ -216,17 +194,12 @@ print(f"{len(bars):,} bars over {bars['product'].n_unique()} products at 3 contr
 print(f"{bars['timestamp'].min()} to {bars['timestamp'].max()}")
 
 # %% [markdown]
-# The universe is worth looking at before anything is computed from it, because the
-# cross-sectional families below rank these thirty products against each other on every date. The
-# sector groups are the ones declared in `config/setup.yaml`, and the last column is the median
-# number of front-month contracts changing hands in a session.
+# 在计算任何特征之前，先查看资产池很有必要，因为下方的截面特征族会在每个日期对这 30 种产品进行相互排序。板块分组来自 `config/setup.yaml`，
+# 最后一列是每个时段成交的近月合约数量的中位数。
 #
-# Two things in it matter downstream. The seven sectors are of unequal size, from three products
-# to six, which is what makes the within-sector ranking in C.5 a coarse statistic. And liquidity
-# is not remotely uniform: the Treasury and equity-index curves trade in hundreds of thousands of
-# contracts a session where the livestock curves trade in tens of thousands, so a ranking that
-# treats all thirty as equally fillable is an assumption the cost work in Chapter 18 has to test
-# rather than a fact this stage establishes.
+# 其中两点会影响后续工作。七个板块的规模不同，从 3 种产品到 6 种不等，因此 C.5 的板块内排序是较粗的统计量。流动性也远不均匀：
+# 国债和股指曲线每个时段的成交量以数十万张合约计，而畜牧业曲线以数万张计。因此，将全部 30 种产品视为都能以同等规模成交的排序策略，
+# 是第 18 章成本分析需要检验的假设，而不是本阶段已经证实的事实。
 
 # %%
 (
@@ -243,48 +216,39 @@ print(f"{bars['timestamp'].min()} to {bars['timestamp'].max()}")
 )
 
 # %% [markdown]
-# ## C. Feature construction, one subsection per family
+# <a id="c-feature-construction-one-subsection-per-family"></a>
 #
-# ### C.1 Term structure
+# ## C. 特征构建：每个特征族各占一个小节
 #
-# Carry is how far the front contract settles above the next one along, as a fraction of the front
-# price, scaled by twelve:
+# <a id="c1-term-structure"></a>
+#
+# ### C.1 期限结构
+#
+# Carry 表示近月合约结算价高于次近月合约的幅度，占近月价格的比例，再乘以 12：
 #
 # $$c_{p,t} = 12 \times \frac{F^{(0)}_{p,t} - F^{(1)}_{p,t}}{F^{(0)}_{p,t}}$$
 #
-# where the superscript is the contract position, so $F^{(0)}$ is the front contract and
-# $F^{(1)}$ the next one along. It is positive in **backwardation**, where the near contract is
-# dearer than the deferred one, and negative in **contango**, where it is cheaper.
+# 其中上标表示合约位置，$F^{(0)}$ 是近月合约，$F^{(1)}$ 是次近月合约。近月合约价格高于远月合约时，carry 在 **backwardation** 状态下为正；
+# 近月合约价格更低时，carry 在 **contango** 状态下为负。
 #
-# The twelve would turn a one-month spread into a yearly rate, and four of these thirty products -
-# the energy curves - do list a contract every month. The other twenty-six are on quarterly or
-# irregular cycles, so for them the twelve is a scale factor and not an annual rate. It is the
-# same constant for every product and every date, so it moves no ranking and no z-score; what it
-# does not give is a level comparable between an energy curve and a Treasury one, which is why
-# C.5 also ranks carry inside its own sector.
+# 乘以 12 可以把月度价差年化；这 30 种产品中有 4 种能源曲线确实按月挂牌合约。其余 26 种按季度或不规则周期挂牌，因此对它们而言，12 只是尺度因子，
+# 不是年化率。所有产品、所有日期乘的都是同一个常数，所以不会改变排序或 z 分数；但它不能使能源曲线的 carry 水平与国债曲线具有可比性，
+# 这也是 C.5 还要在各自板块内对 carry 排序的原因。
 #
-# Curvature is the second difference across all three tenors: a curve can be in backwardation and
-# still be bent, and the two say different things about where the pressure on it sits. Both
-# quantities are one value per product-date, shared by the three positions, and both read
-# `raw_close` for the reason B gives.
+# 曲率是三个期限之间的二阶差分：曲线可以处于 backwardation 状态，同时仍然弯曲；两者分别说明曲线压力所在的位置和形态。每种指标在每个产品日期上
+# 只有一个值，供三个合约位置共享；由于 B 节所述原因，两者都读取 `raw_close`。
 #
-# The smoothing, z-score and change windows below span the sessions on which the curve was
-# actually quoted, not every session in the panel. A product-date where the second contract did
-# not trade has no carry at all, and keeping it as a gap would null the smoothed level for the
-# three weeks that follow it; the left join in `build_features` puts those dates back with a null
-# carry. The z-score is clipped at five standard deviations. It is carried as a level and never
-# ranked, so what the clip bounds is the number a model reads and the number the interaction score
-# in C.5 multiplies, in the weeks where a single settlement sends the ratio far out.
+# 下方的平滑、z 分数和变化量窗口覆盖曲线实际报价的交易时段，而非面板中的每个时段。若某个产品日期没有第二个合约成交，就没有 carry；
+# 若保留该日期作为缺口，其后三周的平滑水平都会变成 null。`build_features` 中的左连接会将这些日期补回，并把 carry 设为 null。z 分数截断在五个标准差。
+# Carry 作为水平值保留且不参与排序，因此截断限制的是模型读取的数值，以及 C.5 中交互分数相乘的数值，避免单次结算使比率在某几周大幅偏离。
 #
-# There is no library call for either quantity. `ml4t.engineer.features` covers statistics of a
-# single price series, and a term structure is a relation between contemporaneous series, so this
-# subsection is the one place in the notebook where the construction is local rather than
-# imported.
+# 这两种指标都没有可直接调用的库函数。`ml4t.engineer.features` 提供单条价格序列的统计量，而期限结构是同时点不同序列之间的关系，
+# 因此本小节是笔记本中唯一在本地构造、而非从库中导入的特征。
 
 
 # %%
 def term_structure(bars: pl.DataFrame) -> pl.DataFrame:
-    """Carry, curvature, and how unusual each is for this product, per product-date."""
+    """按产品日期计算 carry、曲率及各自相对于该产品的异常程度。"""
     smoothing = WINDOWS["carry_smoothing"]
     curve = (
         bars.filter(pl.col("position") <= 2)
@@ -329,27 +293,24 @@ def term_structure(bars: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.2 Momentum, risk-adjusted momentum and volatility
+# <a id="c2-momentum-risk-adjusted-momentum-and-volatility"></a>
 #
-# The trailing return, volatility and Sharpe block is the shared one, called here with this panel's
-# entity key so that a shift means "the previous session for this product at this contract
-# position" and never "the previous row in the file". A shared implementation is what keeps
-# `sharpe_126d` meaning one thing across the case studies: the mean log return over its own
-# dispersion, annualized, rather than a window return divided by a volatility of another window.
+# ### C.2 动量、风险调整动量与波动率
 #
-# What stays local is specific to futures. Skip-month momentum runs from $t-252$ to $t-21$ and
-# divides prices rather than subtracting returns, because returns compound. Yang-Zhang is carried
-# beside the close-to-close estimator because an overnight gap in a futures contract is a real move
-# that a close-to-close estimator cannot see. The variance ratio says whether the recent path
-# trended or reverted, which is a statement about the regime rather than the level of risk.
+# 滚动收益、波动率和 Sharpe 特征块使用共享实现；此处传入本面板的实体键，使 shift 表示“该产品在该合约位置的前一个时段”，
+# 而不是“文件中的上一行”。共享实现确保 `sharpe_126d` 在各案例中含义一致：它是平均对数收益除以自身离散度后年化，
+# 而非用某个窗口的收益除以另一窗口的波动率。
 #
-# The two ratios of volatility windows are capped at ten. A quiet stretch can put a near-zero
-# window in the denominator, and the cap bounds what that produces without discarding the row.
+# 本地构造的特征是期货特有的。跳月动量窗口从 $t-252$ 到 $t-21$，通过价格相除而非收益相减来计算，因为收益会复利累积。Yang-Zhang 估计量与
+# 收盘到收盘估计量并列保留，因为期货合约的隔夜跳空是真实价格变动，收盘到收盘估计量无法捕捉。方差比判断近期路径是趋势还是反转，
+# 这是对市场状态的描述，而非风险水平。
+#
+# 两个波动率窗口比值都封顶为 10。平静时期可能使分母窗口的波动率接近零；封顶可以限制由此产生的数值，同时保留该行。
 
 
 # %%
 def price_features(bars: pl.DataFrame) -> pl.DataFrame:
-    """Everything computed from one contract's own price history."""
+    """根据单个合约自身价格历史计算的所有特征。"""
     vol = WINDOWS["volatility"]
     horizons = WINDOWS["momentum"]
     vr = WINDOWS["variance_ratio"]
@@ -398,17 +359,15 @@ def price_features(bars: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.3 Trend and range
+# <a id="c3-trend-and-range"></a>
 #
-# Where a contract sits against its own moving averages and its own 52-week extremes. `rsi_14`
-# comes from `ml4t.engineer.features.momentum`, which applies Wilder's recursive smoothing to
-# prices; a simple moving average of the same gains and losses is a different oscillator under the
-# same name, and a reader carrying a column name between chapters is carrying a claim.
+# ### C.3 趋势与区间
 #
-# The library calls return NaN where their window has not filled, and polars treats NaN as a value
-# rather than as missing: a rank over such a column puts every warmup row at the top of the
-# cross-section. They are converted to nulls here, so the audit in D.2 and the percentiles in C.5
-# see the same missingness as the rest of the matrix.
+# 本组特征描述合约价格相对于自身移动平均线和 52 周高低点的位置。`rsi_14` 来自 `ml4t.engineer.features.momentum`，该函数对价格应用 Wilder 递归平滑；
+# 对相同涨跌幅使用简单移动平均会得到另一种同名振荡指标。读者把某个列名从一章沿用到另一章时，也是在沿用一个关于该指标定义的主张。
+#
+# 这些库函数在窗口尚未填满时会返回 NaN，而 polars 将 NaN 视为数值而非缺失值：对这类列排序会把所有预热行排在截面顶部。此处将它们转换为 null，
+# 使 D.2 的审计和 C.5 的百分位数与矩阵其余部分采用相同的缺失值处理方式。
 
 
 # %%
@@ -416,7 +375,7 @@ LIBRARY_NAN = ["rsi_14", "vol_yz_21d", "vr_63d"]
 
 
 def trend_and_range(df: pl.DataFrame) -> pl.DataFrame:
-    """Price against its own moving averages, its extremes, and a bounded oscillator."""
+    """价格相对于自身移动平均线、极值和有界振荡指标的位置。"""
     close = pl.col("adj_close")
     return df.with_columns(
         *[
@@ -430,18 +389,17 @@ def trend_and_range(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.4 Calendar and season
+# <a id="c4-calendar-and-season"></a>
 #
-# Month is encoded as a point on a circle rather than as an integer, so December sits next to
-# January instead of eleven units away from it. The seasonal flag and the sector map are read from
-# the configuration's own product groups, which is where the universe is defined; the roll-week
-# flag marks the last calendar week of the month, when CME contracts of the monthly cycle are
-# rolling and the front month is thinning out.
+# ### C.4 日历与季节性
+#
+# 月份被编码为圆上的一个点，而非整数，因此 12 月紧邻 1 月，而不会与之相差 11 个单位。季节性标记和板块映射读取自配置文件中的产品分组，
+# 资产池也由此定义；展期周标记指示一个月的最后一个日历周，此时按月度周期挂牌的 CME 合约正在展期，近月合约的流动性逐渐变薄。
 
 
 # %%
 def calendar_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Where in the year, and in the roll cycle, each session sits."""
+    """每个交易时段位于一年中的哪个阶段，以及展期周期中的哪个位置。"""
     angle = 2 * np.pi * pl.col("timestamp").dt.month().cast(pl.Float64) / 12
     sector = pl.col("product").replace_strict(SECTOR, default="unknown")
     return df.with_columns(
@@ -457,38 +415,28 @@ def calendar_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.5 Cross-sectional position and composites
+# <a id="c5-cross-sectional-position-and-composites"></a>
 #
-# A long-short strategy can only act on relative standing, so eleven of the levels above are also
-# carried as their percentile within the decision date and contract position. The rank is taken
-# over one more than the count, which keeps the top product off the boundary and makes the mapping
-# a percentile into $(0, 100)$ rather than a rank divided by its own maximum.
+# ### C.5 截面位置与复合特征
 #
-# Carry is additionally ranked within its own sector: a gold carry and a natural-gas carry differ
-# by more than either differs from its own sector's median, so the unconditional ranking is
-# dominated by which sector a product belongs to.
+# 多空策略只能依据相对位置采取行动，因此上方 11 个水平指标还会转换为其在同一决策日期、同一合约位置内的百分位数。排序时使用样本数加一作分母，
+# 使最高排名产品不落在边界上，并将映射范围限制在 $(0, 100)$ 内，而不是用排名除以其自身最大值。
 #
-# The composites average percentiles already on one scale, and `carry_mom_composite` is where the
-# thesis is stated - a product is attractive when the curve and the trend agree. `ls_signal` bands
-# that score and is null, not zero, wherever the score is: a flat reading and no reading are
-# different things, and a model handed zero for both cannot tell them apart.
+# Carry 还会在各自板块内排序：黄金 carry 与天然气 carry 的差异，大于它们各自与所属板块中位数的差异，因此不作板块内调整的排序会被产品所属板块主导。
 #
-# Two more scores read that composite differently. `risk_adj_score` divides it by the volatility
-# percentile, so a product that reaches a given standing at less dispersion scores higher than one
-# that reaches it at more. The ten added to the denominator bounds how far that can go: the
-# percentile of the calmest product on a date sits close to zero, and dividing by it alone would
-# let one quiet product dominate the whole ordering.
+# 复合特征对已处于同一尺度的百分位数取平均；`carry_mom_composite` 表达了本研究假设——曲线信号与趋势一致时，产品更有吸引力。`ls_signal` 将该分数划分为不同区间；
+# 分数为 null 的位置也保留为 null，而非设为零：平坦信号与没有信号是两回事，模型若两者都收到零值，就无法将它们区分开。
 #
-# `carry_mom_interaction` multiplies the carry z-score by the momentum percentile. The percentile
-# is always positive, so the product keeps the sign of the z-score and changes only its size: an
-# unusual carry reading counts for more where the product also stands high on momentum, and for
-# less where it stands low. It scales one signal by the other rather than testing that the two
-# point the same way, which is what `carry_mom_composite` above does.
+# 另两个分数以不同方式使用该复合分数。`risk_adj_score` 将其除以波动率百分位数，因此达到相同相对位置时，离散度较小的产品得分更高。
+# 分母中加上的 10 限制了这种差异：某日期中最平静产品的百分位数接近零，若只除以该百分位数，一个平静产品就会主导整个排序。
+#
+# `carry_mom_interaction` 将 carry 的 z 分数乘以动量百分位数。百分位数始终为正，因此乘积保留 z 分数的符号，只改变其幅度：产品动量排名高时，异常 carry 读数的权重更大；
+# 动量排名低时，权重更小。它是用一个信号缩放另一个信号，而非检验二者是否指向同一方向；上方的 `carry_mom_composite` 才进行后者。
 
 
 # %%
 def cross_sectional(df: pl.DataFrame) -> pl.DataFrame:
-    """Percentiles within the decision date and the contract position."""
+    """在决策日期和合约位置内计算的百分位数。"""
     ranked = df.with_columns(
         cross_sectional_percentile(source, WITHIN_DATE).alias(name)
         for source, name in RANKED.items()
@@ -507,7 +455,7 @@ def cross_sectional(df: pl.DataFrame) -> pl.DataFrame:
 
 # %%
 def composite_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Scores built from the percentiles, on the same scale as them."""
+    """以百分位数构建、且与百分位数处于同一尺度的分数。"""
     df = df.with_columns(
         (pl.sum_horizontal(cols, ignore_nulls=False) / len(cols)).alias(name)
         for name, cols in FEATURES["composites"].items()
@@ -531,15 +479,13 @@ def composite_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# The five subsections compose into one function, which is what lets D.3 re-run the whole
-# construction on a shorter panel and compare. Carry is joined to all three positions before
-# anything ranks, because a percentile is a property of the cross-section it is taken over and the
-# join decides which products are in it.
+# 五个小节合并为一个函数，因此 D.3 可以在较短面板上重新运行整套构造并作比较。在排序前，Carry 会连接到全部三个合约位置，
+# 因为百分位数取决于用于计算它的截面，而连接操作决定了截面中包含哪些产品。
 
 
 # %%
 def build_features(bars: pl.DataFrame) -> pl.DataFrame:
-    """Carry, price, calendar, percentile and composite families, in dependency order."""
+    """按依赖顺序构建 carry、价格、日历、百分位和复合特征族。"""
     return (
         bars.pipe(price_features)
         .pipe(trend_and_range)
@@ -556,34 +502,31 @@ feature_cols = sorted(c for c in built.columns if c not in EXCLUDED)
 print(f"{len(built):,} rows carrying {len(feature_cols)} features")
 
 # %% [markdown]
-# ## D. The timing contract
+# <a id="d-the-timing-contract"></a>
 #
-# ### D.1 What each construction reads
+# ## D. 时序约定
 #
-# Four kinds of operation appear above. A **rolling** window - every return, volatility, moving
-# average, extreme, oscillator and carry z-score - ends at its own row and reads a fixed number of
-# sessions backward within one product and contract position. A **shift** reads exactly one earlier
-# row of the same series. A **contemporaneous** relation - carry and curvature - reads the two or
-# three tenors of the same product quoted on the same date and no other date at all. A
-# **cross-sectional** statistic -
-# the twelve percentiles - is taken with `.over(["timestamp", "position"])`, so it reads every
-# product quoted at that position on that date and nothing dated before or after it.
+# <a id="d1-what-each-construction-reads"></a>
 #
-# None of the four is fitted: no bound, scaler or encoder here has parameters estimated once and
-# applied to every row. D.2 checks the windows; D.3 checks all four at once.
+# ### D.1 各种构造读取什么数据
 #
-# ### D.2 Warmup
+# 上方出现了四种运算。**滚动窗口**——包括每种收益、波动率、移动平均、极值、振荡指标和 carry z 分数——以本行结束，
+# 并在单个产品和合约位置内向过去回看固定数量的时段。**shift** 只读取同一序列中恰好早一行。**同一时点关系**——carry 和曲率——
+# 只读取同一产品在同一日期报价的两个或三个期限，不读取任何其他日期。**截面统计量**——12 个百分位数——通过 `.over(["timestamp", "position"])` 计算，
+# 因而会读取该日期、该合约位置上所有有报价的产品，不读取更早或更晚日期的数据。
 #
-# A trailing window cannot produce a value until it has enough sessions to fill. The audit checks
-# that length rather than describing it: a column carrying a value before its window could have
-# filled is reading sessions that do not exist, and that is the failure it raises on.
+# 这四类运算都没有经过拟合：此处没有任何边界、缩放器或编码器的参数先在全体样本上估计、再应用于每一行。D.2 检查窗口，D.3 一次检查全部四类运算。
 #
-# The two audits count on different frames, and the panel key forces it. A return is a statistic of
-# one contract, counted in that contract's own sessions. Carry is a statistic of the product's
-# curve, counted in the product-dates on which the curve was quoted: a product whose second
-# contract only begins trading after its front month has no carry at all until then, and counting
-# the carry z-score from the front month's first session would report a warmup that had elapsed
-# before there was a spread to smooth.
+# <a id="d2-warmup"></a>
+#
+# ### D.2 预热期
+#
+# 滚动窗口在积累足够时段之前无法产生数值。审计会检查所需长度，而非仅作描述：如果某列在窗口尚未填满时就有值，便是读取了不存在的时段，
+# 审计会针对这一错误触发异常。
+#
+# 两项审计基于不同的数据框计数，面板键决定了这一点。收益是单个合约的统计量，按该合约自身的时段计数。Carry 是产品曲线的统计量，
+# 按该曲线有报价的产品日期计数：若某产品的第二个合约晚于近月合约才开始交易，在那之前就完全没有 carry；如果从近月合约的首个时段开始计算 carry z 分数，
+# 就会错误地报告说在价差尚不存在、无从平滑之前，预热期已经结束。
 
 # %%
 warmup_audit(
@@ -610,14 +553,13 @@ warmup_audit(
 )
 
 # %% [markdown]
-# ### D.3 Withholding the holdout changes nothing
+# <a id="d3-withholding-the-holdout-changes-nothing"></a>
 #
-# Trailing, contemporaneous and within-date statistics share a property worth checking directly:
-# recomputed on a panel that stops before the holdout, they reproduce the same values on the rows
-# the two panels share. A parameter fitted over a whole column does not, because truncating the
-# column moves the parameter and with it every row it was applied to. Comparing two builds tests
-# every emitted column at once and does not depend on anyone having flagged the transform that
-# fits. A value on one side against a null on the other counts as a difference.
+# ### D.3 隐去留出集不改变结果
+#
+# 滚动、同一时点和日期内统计量有一个值得直接检验的共同性质：在留出集之前截止的面板上重新计算后，两份面板共有行上的数值应保持一致。
+# 在整列上拟合的参数则不具备这一性质，因为截断数据列会改变参数，并随之改变应用该参数的每一行。比较两次构建结果可以一次检验所有输出列，
+# 而不依赖事先有人标记出哪些变换经过拟合。一侧有值而另一侧为 null，也计作差异。
 
 # %%
 seal = assert_values_agree(
@@ -629,22 +571,18 @@ seal = assert_values_agree(
 seal.filter(pl.col("column").is_in(["carry_zscore_126d", "mom_rank_252d", "carry_rank_sector"]))
 
 # %% [markdown]
-# ## E. Matrix assembly and coverage
+# <a id="e-matrix-assembly-and-coverage"></a>
 #
-# The panel key is `product` + `position` + `timestamp`. Everything the loader supplied is excluded
-# - the two OHLC sets, volume, the roll multiplier and the session metadata - because a model handed
-# a contemporaneous settlement price beside a label derived from the same series would be reading
-# its own answer. `log_return` goes with them, as the intermediate the volatility family
-# standardizes rather than a feature.
+# ## E. 矩阵组装与覆盖率
 #
-# One null policy is applied once: a row is kept when the two shortest-window features, the
-# one-month return and the one-month volatility, have both warmed up. The longer families fill in
-# above that point, which is what F1 shows.
+# 面板键为 `product` + `position` + `timestamp`。加载器提供的其余内容都不纳入特征矩阵：
+# - 两组 OHLC、成交量、展期乘数和时段元数据均被排除，因为如果模型拿到与标签同源的同期结算价，就等于读取了自己的答案。`log_return` 也一并排除，
+#   因为它只是波动率特征族进行标准化时用到的中间量，并非特征。
 #
-# A front-month slice is cut here as well. Carry is one value per product-date, so the figures
-# that read the carry cross-section read this slice rather than the whole matrix, for the reason
-# Section A gives: an ordering taken across contract positions is an ordering of ninety contracts,
-# not the thirty a decision is taken over.
+# 缺失值规则只应用一次：两个最短窗口特征——一个月收益和一个月波动率——都完成预热后才保留该行。更长窗口的特征会在此后陆续补齐，F1 展示了这一点。
+#
+# 此处还会截取近月合约切片。Carry 每个产品日期只有一个值，因此展示 carry 截面的图会读取该切片，而非整个矩阵；原因如 A 节所述：
+# 跨合约位置排序是在 90 个合约中排序，而决策实际针对的是 30 种产品。
 
 # %%
 features = (
@@ -658,18 +596,14 @@ assignment = assign_families(feature_cols, FAMILIES)
 register_frame(FAMILIES, feature_cols).select(["family", "columns", "role", "representation"])
 
 # %% [markdown] tags=["results"]
-# The matrix carries **62 features** on **310,866 rows** across **30 products** at three contract
-# positions, from **2011-02-01** to **2025-12-31**. The null policy dropped **1,912 rows**. Past the
-# warmup boundary at **2011-12-21** the thinnest family in any month is **0.906** covered, and it is
-# term structure: carry needs a second listed contract and curvature needs a third, so a product
-# quoting only the front and the next has a curvature the panel cannot fill.
+# 矩阵包含 **62 个特征**，共 **310,866 行**，覆盖 **30 种产品**和三个合约位置，时间范围为 **2011-02-01** 至 **2025-12-31**。
+# 缺失值规则剔除了 **1,912 行**。超过 **2011-12-21** 的预热边界后，任一月份覆盖率最低的特征族为期限结构，覆盖率为 **0.906**：
+# carry 需要第二个挂牌合约，曲率需要第三个，因此只挂牌近月和次近月的产品无法在面板中计算曲率。
 
 # %% [markdown]
-# The warmup boundary below is the register's own longest lookback, counted forward from the
-# panel's first session: the date by which every declared window has had the sessions it needs.
-# That is a statement about the windows and not about coverage. A product that lists its second or
-# third contract later than its front month still has no carry or curvature after the boundary,
-# which is why the thinnest family below sits under one rather than at it.
+# 下方的预热边界取自登记表中的最长回看窗口，从面板首个时段向前计数；到这一天，所有已声明窗口都已积累所需时段数。
+# 这个日期说明的是窗口预热，而非覆盖率。若某产品的第二或第三个合约晚于近月合约才挂牌，越过该边界后仍然没有 carry 或曲率，
+# 因此下方覆盖率最低的特征族仍低于 1。
 
 # %%
 sessions = bars["timestamp"].unique().sort()
@@ -685,13 +619,13 @@ print(f"{len(built) - len(features):,} rows dropped by the null policy")
 print(f"thinnest family-month past warmup {thinnest[0]:.3f}, which is {thinnest[1]}")
 
 # %% [markdown]
-# ### F1. Coverage through time
+# <a id="f1-coverage-through-time"></a>
 #
-# Below the boundary the composites are empty by construction: a score built from percentiles of
-# a one-year return cannot exist until a one-year return does. The axis runs the full range from
-# zero to one, and the marked boundary is where the longest declared window has had its sessions.
-# What is left above it is not warmup but the panel itself - a tenor that is not listed on a date
-# has no spread to measure, and that is the one family that stays visibly short of one.
+# ### F1. 随时间变化的覆盖率
+#
+# 边界之前，复合特征按构造必为空：基于一年期收益百分位数计算的分数，只有一年期收益已经存在时才可能生成。坐标轴覆盖 0 到 1 的完整范围，
+# 标记的边界是最长已声明窗口积累足够时段的日期。边界以上剩余的缺失不是预热不足，而是面板本身的情况——某个期限在某日期没有挂牌，就没有价差可测；
+# 因此期限结构是唯一明显低于 1 的特征族。
 
 # %%
 plot_coverage_through_time(
@@ -710,7 +644,9 @@ plot_coverage_through_time(
 )
 
 # %% [markdown]
-# ### F4. The timing contract
+# <a id="f4-the-timing-contract"></a>
+#
+# ### F4. 时序约定
 
 # %%
 plot_timing_contract(
@@ -728,24 +664,22 @@ plot_timing_contract(
 )
 
 # %% [markdown]
-# ## F. What the features look like
+# <a id="f-what-the-features-look-like"></a>
 #
-# Four properties decide whether this matrix can be used at all: the scale each feature arrives on,
-# whether the cross-section disagrees enough to rank on, how much of the set is one ordering under
-# several names, and how long a value lasts. `05_evaluation` is where the matrix is tested fold by
-# fold for whether any of it predicts.
+# ## F. 特征表现
 #
-# ### F2. Feature distributions
+# 四项性质决定这个矩阵是否可用：各特征的数值尺度、截面内是否存在足够差异来排序、多少特征只是同一排序的不同名称，以及特征值能持续多久。
+# `05_evaluation` 会逐折检验矩阵中的特征是否具有预测力。
 #
-# The carry family is shown on the scale a reader would judge it: the raw spread, its smoothed
-# level, the change in it, how far it sits from its own history, and its two rankings. The same
-# quantity looks completely different in level and in percentile form, which is the point of
-# carrying both.
+# <a id="f2-feature-distributions"></a>
 #
-# The percentiles are combed rather than smooth, and that is worth reading rather than dismissing.
-# A percentile taken over thirty products can only land on thirty values, so its histogram is a
-# row of teeth wherever the cross-section is small - and the within-sector ranking, taken over
-# three to six products, is a handful of teeth and nothing between them.
+# ### F2. 特征分布
+#
+# Carry 特征族按读者实际评估时使用的尺度展示：原始价差、平滑后的水平值、价差变化、相对于自身历史的位置，以及两种排序结果。同一指标用水平值和百分位数表示时，
+# 看起来截然不同；这正是同时保留两种表示的原因。
+#
+# 百分位数的分布呈梳齿状而非平滑曲线，这一现象值得解读，而非忽略。对 30 种产品计算的百分位数只能取 30 个值，因此截面规模较小时直方图会呈锯齿状；
+# 板块内排序只覆盖 3 到 6 种产品，更只会形成少数几个离散的齿峰，中间没有其他取值。
 
 # %%
 plot_feature_distributions(
@@ -773,11 +707,11 @@ plot_feature_distributions(
 )
 
 # %% [markdown]
-# ### F3. Cross-sectional dispersion through time
+# <a id="f3-cross-sectional-dispersion-through-time"></a>
 #
-# A cross-sectional strategy needs the cross-section to disagree. On a date where the band narrows
-# to nothing there is nothing to rank, whatever the average level of carry. This reads the
-# front-month slice cut in Section E.
+# ### F3. 随时间变化的截面离散度
+#
+# 截面策略需要产品之间存在差异。如果某日的区间收窄至零，无论 carry 的平均水平如何，都没有可供排序的对象。本图读取 E 节截取的近月合约切片。
 
 # %%
 plot_cross_sectional_dispersion(
@@ -795,20 +729,16 @@ plot_cross_sectional_dispersion(
 )
 
 # %% [markdown]
-# ### F5. Redundancy structure
+# <a id="f5-redundancy-structure"></a>
 #
-# Features are ranked before they are correlated, so the correlation is Spearman's $\rho_s$ and
-# the question it answers is whether two columns carry the same *ordering* rather than the same
-# values. Clustering on the distance $1 - |\rho_s|$ therefore groups columns that order the
-# universe alike, whatever the sign of the relation. The cut is a screen and not a proof: a
-# cluster forming below it is a place to look for columns whose coefficients a linear model will
-# estimate against each other rather than independently. Average linkage joins on the mean
-# distance, so a cluster can also hold a pair that correlates less than the cut on its own.
+# ### F5. 冗余结构
 #
-# This states the structure and takes no feature out of the matrix. `05_evaluation` tests each
-# column against the label on its own, and separately lists the pairs correlating above the same
-# cut. Both lists are printed there, and reading one against the other is what tells you whether
-# several columns surviving its screen are several findings or one finding under several names.
+# 先对特征排序，再计算它们之间的相关性，因此这里使用 Spearman 的 $\rho_s$；它回答的是两列承载的*排序*是否相同，而非数值是否相同。
+# 以距离 $1 - |\rho_s|$ 聚类，会把对资产池排序相似的列归在一起，不受关系正负号影响。切分阈值用于筛查，而非证明：低于该阈值形成的簇，
+# 提示应检查线性模型是否会相互依赖地估计其中各列的系数，而非独立估计。平均连接法依据平均距离合并，因此一个簇中也可能包含彼此相关性低于阈值的列对。
+#
+# 这里只说明矩阵结构，不会从矩阵中删除任何特征。`05_evaluation` 会分别检验每一列与标签的关系，并单独列出相关性超过同一阈值的列对。
+# 两份清单都会在那里打印；对照阅读才能判断通过筛查的多个列代表多个发现，还是同一发现的不同名称。
 
 # %%
 CUT = 0.7
@@ -830,36 +760,27 @@ clusters = plot_redundancy_clusters(
 )
 
 # %% [markdown] tags=["results"]
-# Cutting the redundancy tree at $|\rho_s| = 0.7$ leaves **25 clusters** across the **62** columns,
-# so well over half the matrix repeats an ordering another column already carries.
+# 在 $|\rho_s| = 0.7$ 处切分冗余树后，**62 列**特征留下 **25 个簇**；因此矩阵中远超一半的列，都重复了其他列已经承载的排序信息。
 
 # %%
 print(f"{len(set(clusters.values()))} clusters over {len(feature_cols)} features at cut {CUT}")
 
 # %% [markdown]
-# ### F6. Persistence and rank stability
+# <a id="f6-persistence-and-rank-stability"></a>
 #
-# The left panel is the autocorrelation of the feature itself, not of the return, and it runs to
-# four decision cycles - four weeks, on this strategy's Friday-close rebalance. A feature whose
-# value has decayed before the next rebalance cannot support that cadence, however well it
-# predicts on the day it is computed. It is estimated per product on pairs of dates exactly one
-# lag apart and summarized by the median over products, with a bootstrap interval over products: a
-# correlation pooled over every product-date pair would read high whenever products sit at
-# different levels, whether or not any one of them persists.
+# ### F6. 持续性与排序稳定性
 #
-# The right panel asks the same question of the ordering rather than the level, comparing the
-# cross-sectional ranking on one rebalance against the ranking on the next. Both panels read the
-# front-month slice, for the reason Section E gives.
+# 左图展示的是特征本身而非收益的自相关，并延伸到四个决策周期——按本策略周五收盘再平衡的安排，即四周。如果特征值在下一次再平衡前已经衰减，
+# 无论它在计算当日的预测效果多好，都无法支撑这一交易频率。相关性按每种产品估算，使用恰好相隔一个滞后期的日期对；再汇总为产品间中位数，
+# 并以产品为单位计算自助法区间。若将所有产品日期对合并计算，只要不同产品处于不同水平，相关性就可能偏高，即使没有任何单个产品保持持续性。
+#
+# 右图对排序而非水平值提出同一问题：比较一次再平衡时的截面排序与下一次再平衡时的排序。由于 E 节所述原因，两幅图都读取近月合约切片。
 
 # %% [markdown]
-# The rebalance dates come from the same resolver the backtest uses, given this case study's
-# declared cadence and the sessions the panel actually holds, so the panels below are a statement
-# about the dates the strategy really acts on.
+# 再平衡日期由回测使用的同一解析器生成，并依据本案例声明的频率和面板实际包含的时段确定，因此下方图表描述的正是策略实际采取行动的日期。
 #
-# The resolver turns the cadence into real dates rather than counting days forward, so it is worth
-# seeing what `weekly_friday_close` comes out as: the last session of each week, which is Friday in
-# almost every week, Thursday where Friday is an exchange holiday, and whatever the final partial
-# week of the sample ends on. The weekday counts below are printed for that reason.
+# 解析器会将频率转换为实际日期，而不是简单地向前数日；因此有必要查看 `weekly_friday_close` 的结果：每周的最后一个交易时段，
+# 绝大多数周为周五，周五恰逢交易所假期时则为周四，样本末尾不完整的一周则取该周最后一个时段。下方打印各星期几的计数，正是为了说明这一点。
 
 # %%
 CADENCE = setup["decision"]["cadence"]
@@ -896,17 +817,15 @@ plot_persistence(
 )
 
 # %% [markdown]
-# ### F7. Two signals through time
+# <a id="f7-two-signals-through-time"></a>
 #
-# Two of the families side by side, sampled on the rebalance dates rather than on every session,
-# because a value the strategy never reads is not a value it can act on. Crude oil and the S&P 500
-# e-mini are drawn because they sit at opposite ends of the roll cycle, monthly against quarterly,
-# and a second pair would only add lines over the same shape.
+# ### F7. 两个信号随时间的变化
 #
-# The carry z-score is a distance from a product's own recent history, so it is bounded and pulled
-# back to zero; the momentum composite is a standing among the other 29 products, so it can sit at
-# one end of the range for years. A signal that oscillates and a signal that trends need different
-# holding periods, which is why both are in the matrix.
+# 并列展示两个特征族，并按再平衡日期而非每个交易时段采样，因为策略从不读取的数值也就无法用于行动。图中选取原油和 S&P 500 e-mini，
+# 因为它们处于展期周期的两端，分别为月度和季度周期；再加入一组产品只会在相同形态上增加曲线。
+#
+# Carry z 分数表示相对于产品自身近期历史的距离，因此有界并会回归零值；动量复合分数表示在其余 29 种产品中的相对位置，因此可能连续多年处于区间一端。
+# 振荡信号和趋势信号需要不同的持有期限，这就是矩阵同时保留二者的原因。
 
 # %%
 KEY_PRODUCTS = {"CL": COLORS["blue"], "ES": COLORS["amber"]}
@@ -949,18 +868,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### F8. The curve on one date
+# <a id="f8-the-curve-on-one-date"></a>
 #
-# What carry looks like across the universe at a single decision, which is the object the strategy
-# actually ranks. The date is the most recent **rebalance** on which all 30 products quoted both of
-# the contracts carry is measured between, so it is a cross-section a decision was really taken
-# over rather than an arbitrary session or a partial universe.
+# ### F8. 单一日期的曲线
 #
-# The colours come from the regime band declared in the configuration. A product counts as
-# backwardation only once its carry clears that band, and as contango only once it falls below
-# minus it; everything between is called flat, which is what keeps a curve quoted a tick apart out
-# of both baskets. The band is printed with the snapshot below, on the same scale as the axis. The
-# vertical scale itself is what a single ranking has to absorb.
+# 展示某次决策时整个资产池中的 carry，这正是策略实际排序的对象。所选日期是最近一次**再平衡**，当日全部 30 种产品都对 carry 所用的两个合约报价；
+# 因而这是真正用于决策的截面，而非任意时段或不完整的资产池。
+#
+# 颜色对应配置文件中声明的市场状态区间。只有 carry 高于该区间上界时，产品才归为 backwardation；只有低于其负值时，才归为 contango；
+# 两者之间都归为平坦状态，这样只相差一个最小变动价位的曲线就不会进入任一组。下方快照会按与坐标轴相同的尺度打印该区间，
+# 纵轴的尺度正是一次排序必须承受的差异范围。
 
 # %%
 REGIME = {1: "backwardation", 0: "flat", -1: "contango"}
@@ -1003,24 +920,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## G. Emit
+# <a id="g-emit"></a>
 #
-# The parquet is written with a sidecar recording the digest of its values, its row count and key
-# columns, and the digest of what it was built from. This stage reads no upstream case-study
-# artifact, so the sidecar records the loaded settlement panel alone, restricted to the columns and
-# window actually consumed - which is what answers "which market-data vintage produced these
-# values". The digest is computed over content rather than file bytes, so row order and parquet
-# metadata leave it alone and any feature value moves it. That is the property the registry's own
-# hashes lack: a feature-set *name* reaches the registry, a feature-set *value* does not.
+# ## G. 输出
 #
-# [`05_evaluation`](05_evaluation.ipynb) opens the file directly and screens these columns fold by
-# fold for whether any of them predicts the label. The modelling notebooks from
-# [`06_linear`](06_linear.ipynb) onward reach it through `load_modeling_dataset`, which joins it to
-# the label parquet and to the model-based features and hands one training matrix to every
-# estimator, so that they are all fitted on the same rows.
-# [`12_model_analysis`](12_model_analysis.ipynb) opens it directly too, on the one path where the
-# gradient-boosting run left no saved booster to read importances out of: it then ranks these
-# columns by their correlation with the linear model's predictions instead.
+# parquet 文件会与一个伴随文件一同写出，其中记录数值摘要、行数、键列，以及构建它所用数据的摘要。本阶段不读取任何上游案例产物，
+# 因此伴随文件只记录实际加载的结算面板，并限定为本阶段实际使用的列和时间窗口——这回答了“这些数值由哪个市场数据版本生成”。摘要依据内容而非文件字节计算，
+# 所以行顺序和 parquet 元数据不会改变摘要，而任何特征值变化都会改变它。登记表自身的哈希缺少这一性质：特征集的*名称*会进入登记表，特征集的*数值*则不会。
+#
+# [`05_evaluation`](05_evaluation.ipynb) 会直接打开该文件，并逐折筛查这些列是否有任何一列能预测标签。从 [`06_linear`](06_linear.ipynb) 开始的模型笔记本通过
+# `load_modeling_dataset` 读取它；该函数将其与标签 parquet 和基于模型的特征合并，再向每个估计器提供同一个训练矩阵，从而确保它们都在相同的行上拟合。
+# [`12_model_analysis`](12_model_analysis.ipynb) 也会直接打开该文件：梯度提升模型运行未留下可读取特征重要性的 booster，
+# 因此该笔记本改为按这些列与线性模型预测值之间的相关性排序。
 
 # %%
 record = write_artifact(
@@ -1033,24 +944,18 @@ record = write_artifact(
 print(f"Wrote {display_path(FEATURES_DIR / 'financial.parquet')}, digest {record['digest']}")
 
 # %% [markdown]
-# ## What the matrix holds, and what it owes
+# <a id="what-the-matrix-holds-and-what-it-owes"></a>
 #
-# Two questions about the file this stage just wrote. The first is what is in each column - nulls,
-# how much sits at exactly zero, how far the extreme values are from the body, whether anything is
-# constant. A threshold crossed there asks for a sentence of explanation and settles nothing on
-# its own.
+# ## 矩阵包含什么，又缺少什么
 #
-# The second is the question a null count cannot reach. **Coverage is measured against the keys
-# the labels declare, not against the rows this matrix happens to hold.** The labels describe the
-# front contract, so the comparison is against `front` rather than the whole matrix - the deferred
-# positions are inputs to the curve features and carry no label of their own, and including them
-# would report two thirds of a correct matrix as rows nobody asked for.
+# 对本阶段刚写出的文件有两个问题。第一个是各列包含什么：null 值、恰好为零的比例、极端值离主体有多远、是否有常量列。跨过某个阈值后需要给出解释，
+# 但阈值本身并不能说明结论。
 #
-# A shortfall against that reference is not by itself a defect, so the matrix declares where it is
-# entitled to be short first. The null policy keeps a row once the 21-session return and its
-# volatility have both filled, counted per `(product, position)` on that contract's own
-# settlements. What the sign-off answers for is the residual: keys inside a contract's own span,
-# where no window explains them.
+# 第二个问题无法仅凭 null 计数回答。**覆盖率以标签声明的键为基准，而非以该矩阵恰好包含的行数为基准。** 标签描述近月合约，因此比较对象是 `front`，
+# 而非整个矩阵——远月位置是曲线特征的输入，本身不对应标签；若把它们也纳入，会将本来正确的矩阵中三分之二的行误报为多余行。
+#
+# 覆盖率低于该基准本身并不代表缺陷，因此矩阵会先声明哪些位置允许缺失。缺失值规则按 `(product, position)` 和该合约自身的结算记录计数；
+# 当 21 时段收益及其波动率窗口都填满后，才保留该行。最终核验要回答的是剩余缺失：处于合约自身样本范围内、无法由窗口长度解释的键。
 
 # %%
 LEADING_BUDGET = WINDOWS["volatility"][0]
@@ -1071,52 +976,36 @@ report = quality_report(
 render_quality_report(report)
 
 # %% [markdown]
-# ### Sign-off
+# <a id="sign-off"></a>
 #
-# **Coverage is 99.44% of the keys the labels declare, and the whole shortfall is the null policy
-# arriving on schedule.** All 630 missing keys sit before a contract's first feature row, all 30
-# products lose exactly 21 settlements, and none loses more. That is `ret_21d` and `vol_21d`
-# filling, which is what the null policy above says it keeps a row for. Nothing sits inside a
-# contract's span and nothing sits after it: **the residual is zero.**
+# ### 核验结论
 #
-# **165 keys carry a feature row and no label.** These are the mirror case - the last settlements
-# of each product's history, where the forward return has no future price and the trailing features
-# are perfectly well defined. A feature row with no label is never joined, so it is carried rather
-# than dropped, and its count matching the labels' own trailing loss is the cheapest check that the
-# two stages agree about where the sample ends.
+# **覆盖率达到标签声明键的 99.44%，全部缺口都是缺失值规则按预期产生的结果。** 630 个缺失键都位于合约首个特征行之前，30 种产品都恰好缺少 21 个结算时段，
+# 没有任何产品缺失更多。这是 `ret_21d` 和 `vol_21d` 窗口尚未填满所致，正是上方缺失值规则规定不保留行的情形。合约自身的样本范围内没有缺失，
+# 范围之后也没有缺失：**剩余缺失为零。**
+#
+# **165 个键有特征行而没有标签。** 这是相反的情形——每种产品历史末尾的结算行没有未来价格可计算前向收益，但滚动特征仍然定义明确。无标签的特征行不会被合并，
+# 因此会保留而非删除；其数量与标签文件末尾缺失行数一致，是核对两个阶段对样本结束位置理解是否一致的最简便方法。
 #
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **State the timing contract before writing the feature.** The register fixes each family's
-#   lookback and lag in the configuration, and the warmup assertion, the timing figure and the
-#   review a reader can run all read those numbers rather than re-deriving them from the code.
-# - **Match the price series to the question.** A spread between two tenors needs the settled
-#   prices and a return needs the roll-adjusted ones. Using one series for both measures roll
-#   history and calls it curve shape.
-# - **Rank inside the frame a decision is taken over.** For a term structure that is the date *and*
-#   the contract position; a percentile taken across positions compares two different instruments.
-# - **Test the seal by construction, not by inspection.** Rebuilding the panel with later dates
-#   withheld and comparing values catches any transform that fits across the sample, including the
-#   ones nobody thought to flag.
-# - **Read the matrix before modelling it.** Distribution, dispersion, redundancy and decay each
-#   rule out a use: a feature with no cross-sectional spread cannot rank, and one whose ordering
-#   decays inside the rebalance cycle cannot be traded at that cadence.
+# ## 要点
 #
-# ### Known limitations
+# - **编写特征前先明确时序约定。** 登记表在配置中固定每个特征族的回看窗口和滞后期；预热期断言、时序图，以及读者可运行的审查都会读取这些数值，
+#   而非从代码中重新推导。
+# - **根据问题选择价格序列。** 两个期限之间的价差需要实际结算价，收益需要展期调整价。若两者都用同一序列，就会把展期历史误当成曲线形态。
+# - **在决策所覆盖的范围内排序。** 对期限结构而言，该范围由日期*和*合约位置共同界定；跨位置计算百分位数会把不同工具相互比较。
+# - **通过构建过程检验隔离，而非只靠检查。** 隐去较晚日期后重建面板并比较数值，可以捕捉任何跨全样本拟合的变换，包括此前无人标记出来的变换。
+# - **建模前先读懂矩阵。** 分布、离散度、冗余和衰减都会限制特征用途：没有截面差异的特征无法排序；排序在再平衡周期内衰减的特征也无法按该频率交易。
 #
-# - Carry is measured between the first two contract positions, and how far apart in time those
-#   two sit depends on the product's own listing cycle: one month for the four energy curves,
-#   three for the equity-index, Treasury and currency contracts, and anywhere from one to three
-#   for the metals, grains and livestock, whose cycles are irregular and whose gap therefore
-#   changes within the year. The construction applies the same factor of twelve to all of them, so
-#   the carry level is a per-year rate only for the monthly cycles and is not comparable
-#   between sectors - which is the reason the within-sector percentile is carried beside the
-#   unconditional one. Making the level comparable would need each contract's own expiry date,
-#   which the continuous panel does not carry.
-# - The roll-week flag is a calendar approximation, not a contract's own expiry. Products on
-#   quarterly cycles do not roll every month, and the flag marks the last week of every month for
-#   all of them.
-# - Curvature needs a third tenor, so it is null wherever the panel carries only two.
-# - Every feature here is a rule written in advance. `04_model_based_features` adds the features
-#   that are themselves model outputs, where the rule is estimated from the data.
+# <a id="known-limitations"></a>
+#
+# ### 已知局限
+#
+# - Carry 根据前两个合约位置计算，而二者的期限间隔取决于产品自身的挂牌周期：四种能源曲线相隔一个月，股指、国债和货币合约相隔三个月；
+#   金属、谷物和畜牧业合约则相隔一到三个月，周期不规则，间隔也会在年内变化。所有产品都乘以同一个 12，因此 carry 水平只有在月度周期上才是年化率，
+#   且不同板块之间不可比较——这正是同时保留板块内和不分板块百分位数的原因。若要使水平可比，需要每个合约自己的到期日，而连续合约面板没有该信息。
+# - 展期周标记只是日历近似，并非合约自己的到期日。季度周期的产品不会每月展期，但该标记仍为所有产品标出每个月的最后一周。
+# - 曲率需要第三个期限，因此面板只包含两个期限时该值为 null。
+# - 此处的每个特征都是预先写定的规则。`04_model_based_features` 会增加由模型输出构成的特征，其规则由数据估计。

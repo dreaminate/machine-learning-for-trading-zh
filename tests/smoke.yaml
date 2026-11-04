@@ -1,79 +1,69 @@
-# The smoke configuration for every stage-06-and-later case-study notebook.
+# 各案例研究第 06 阶段及之后笔记本的冒烟测试配置。
 #
-# A smoke run executes the whole notebook on a reduced problem, into a throwaway workspace, and
-# registers real rows. It is what makes "the notebook works" a thing you can see before paying for
-# a run that costs hours. Stefan set the standard on 2026-09-04, after a weekend disappeared into
-# an eight-hour run nobody could tell was progressing.
+# 冒烟测试在缩小的问题上执行整本笔记本，将输出写入临时工作区，并注册真实记录。
+# 这样就能在付出数小时运行开销之前，实际看到“笔记本可以工作”的证据。Stefan 于
+# 2026-09-04 定下这一标准；此前一次耗时八小时的运行占去了一个周末，却无人能判断
+# 它是否仍在推进。
 #
-# This file is the DECLARATION. The machinery it drives already exists and is not duplicated here:
+# 本文件只作声明。它驱动的机制已经存在，不在此重复实现：
 #
-#   scripts/nb-run.sh (agents repo)   executes one notebook under the slot semaphore, records its
-#                                     elapsed time and peak memory in notebook-runtimes.tsv, and
-#                                     routes a parameterized run to a scratch copy so the committed
-#                                     notebook is untouched
-#   scripts/nb-queue.sh (agents repo) dispatches a chain of them in stage order
-#   open_study(execution_tier=...)    reads canonical features and labels in place, redirects every
-#                                     write to the workspace
+#   scripts/nb-run.sh（agents 仓库） 在槽位信号量控制下执行一本笔记本，将耗时和内存峰值
+#                                    记录到 notebook-runtimes.tsv，并将参数化运行导向临时副本，
+#                                    保持已提交笔记本不变
+#   scripts/nb-queue.sh（agents 仓库）按阶段顺序调度一串笔记本
+#   open_study(execution_tier=...)   原地读取规范特征和标签，将所有写入重定向到工作区
 #
-# `parameters` are passed to papermill exactly as written. Reading them back is what
-# tests/test_smoke_configs.py does, so a value here that no longer reaches its notebook is a test
-# failure rather than a run that quietly does something else.
+# `parameters` 按原样传给 papermill。tests/test_smoke_configs.py 会回读这些参数，
+# 因此若此处的值不再能传到对应笔记本，会使测试失败，而不是悄然运行另一种行为。
 #
-# `measured_s` is the elapsed time of a real run, from notebook-runtimes.tsv. It is a record, not a
-# budget: criteria 5 and 6 of the stage-06 spec ask for under five minutes each and a median under
-# two, and a figure here above that is a notebook to reduce further, not a number to edit.
+# `measured_s` 来自 notebook-runtimes.tsv，记录真实运行耗时，而非预算。
+# stage-06 规格的第 5、6 项标准要求每次少于五分钟、中位数少于两分钟；此处若超过
+# 这一要求，应继续缩减对应笔记本，而不是修改数字。
 #
-# `writes` names the registry tables the smoke run must land at least one row in. It deliberately
-# omits `official_populations` and `official_population_members` for every entry: a preview run
-# cannot create an official population, and it is
-# `case_studies/research/population.py::_refuse_preview_activation` that stops it, on the grounds
-# that a population is canonical by definition and a reduced run must not be able to publish one.
+# `writes` 指定冒烟运行必须至少写入一行的注册表表名。每个条目都刻意省略
+# `official_populations` 和 `official_population_members`：预览运行不能创建正式
+# 总体，`case_studies/research/population.py::_refuse_preview_activation` 会阻止它；
+# 原因是总体按定义属于规范运行，缩减运行不得发布这样的总体。
 #
-# `exempt` marks a notebook that cannot be run under the preview tier at all, with the reason. An
-# exemption names the code that refuses, so it can be checked rather than believed.
+# `exempt` 标记完全无法在预览层级运行的笔记本，并说明原因。豁免会指明拒绝运行的
+# 代码，以便核对，而不只是要求相信声明。
 #
-# `blocked_by` marks something different, and the distinction is the point: a notebook that CAN
-# meaningfully have a smoke run and does not have a working one today. Its configuration is
-# declared and its defect has an issue. Filing it as exempt would retire the only signal saying
-# so, and leaving it out of the file entirely would make the count look better than it is.
+# `blocked_by` 标记另一种情况，而区别正在于此：笔记本可以进行有意义的冒烟运行，
+# 但目前尚无可用的运行。配置已经声明，缺陷也有对应 issue。若将它记为豁免，就会
+# 消除唯一指出此问题的信号；若完全不写入本文件，则会使计数显得比实际更好。
 #
-# `headroom_gb` is the memory a REDUCED run needs, and it is not a papermill parameter:
-# smoke-chain.sh passes it to nb-run.sh as NB_RUN_HEADROOM_GB. nb-run's own table is keyed by
-# notebook and holds the FULL sweep's figure, so without this an eight-symbol preview has to wait
-# for the twenty gigabytes the whole-universe run wants. On 2026-09-06 that stopped the etfs chain
-# before its first notebook: 15 GB available against a 20 GB precondition, for a run that peaks
-# under 3. The etfs entries below all declare 4, which is the largest peak the chain has ever
-# recorded - 2.4 GB for 10_dl_tsmixer, 0.9 GB at the low end - rounded up. One figure for the
-# whole chain rather than nineteen slightly different ones, because the statement each would make
-# is the same: this is a small run.
+# `headroom_gb` 是缩减运行所需的内存，不是 papermill 参数：smoke-chain.sh 将它
+# 作为 NB_RUN_HEADROOM_GB 传给 nb-run.sh。nb-run 自带的表以笔记本为键，保存的是
+# 完整扫描的数值；没有此参数，八个标的的预览就必须等待全标的池运行所需的 20 GB。
+# 2026-09-06，这使 etfs 流程在第一本笔记本前就停住：可用内存为 15 GB，前置要求为
+# 20 GB，实际运行峰值却不足 3 GB。下方 etfs 条目均声明为 4，这是对该流程历史最大
+# 峰值向上取整：10_dl_tsmixer 为 2.4 GB，最低为 0.9 GB。整条流程采用一个数值，
+# 而非十九个略有差异的数值，因为它们要表达的都是同一件事：这是小规模运行。
 #
-# **What a green smoke run does NOT establish.** A narrowed run gives itself its own
-# `POPULATION_NAME` - `smoke-linear` rather than `<cs>-linear-validation-v1` - because narrowing
-# to one label makes the run less than the declared catalog and the notebook then refuses to
-# publish under the canonical name. That is sanctioned and it is explained at each entry that
-# uses it. The consequence is not obvious and cost two production chains on 2026-09-06: a name
-# with no prior generation takes `OfficialPopulation.create`'s first-version path, where
-# `supersedes=None` is correct. A production re-run publishes under the CANONICAL name, which
-# already has a generation, and `create` refuses unless the run names the snapshot it replaces.
+# **冒烟测试通过不能证明什么。** 缩减运行使用自己的 `POPULATION_NAME`，例如
+# `smoke-linear` 而非 `<cs>-linear-validation-v1`；因为只保留一个标签后，运行范围
+# 小于已声明目录，笔记本便会拒绝以规范名称发布。这是被允许的做法，每个使用它的
+# 条目都有说明。但其后果并不明显，并在 2026-09-06 使两条生产流程付出了代价：
+# 没有前一代结果的名称会走 `OfficialPopulation.create` 的首版本路径，此时
+# `supersedes=None` 正确。生产重跑使用已有一代结果的规范名称发布；若运行未指明
+# 要替换的快照，`create` 就会拒绝。
 #
-# So a smoke run exercises the registration code down a branch production never takes. Every
-# etfs and crypto model notebook was green under this file on the morning of 2026-09-06 and
-# every one of them failed at registration that afternoon, after doing all of its fitting, on
-# `a changed population named ... must explicitly supersedes ...`.
+# 因此，冒烟运行验证的是生产运行从不进入的注册代码分支。2026-09-06 上午，所有
+# etfs 和 crypto 模型笔记本按本文件运行都通过了；当天下午，它们却全部在完成
+# 拟合后于注册阶段失败，报出 `a changed population named ... must explicitly supersedes ...`。
 #
-# Criterion 11 is a check that the notebook computes and registers at reduced scale. It is not
-# evidence that a production re-run of the same notebook registers, and nothing in this file can
-# be. What establishes that is the declared `SUPERSEDES_POPULATION` literal in the notebook's own
-# parameters cell, resolved through `supersedes_for_run`, checked against the tip its case
-# study's registry currently holds.
+# 第 11 项标准检查笔记本能否在缩减规模下计算并注册；这不能证明同一本笔记本的
+# 生产重跑能够注册，本文件也无法提供这种证明。能够确立这一点的是笔记本自身
+# 参数单元中声明的 `SUPERSEDES_POPULATION` 字面量：通过 `supersedes_for_run`
+# 解析后，与对应案例注册表当前保存的最新一代核对。
 
 case_studies/cme_futures/04_model_based_features:
   parameters:
     MAX_PRODUCTS: 3
     REFIT_EVERY_OVERRIDE: 63
-  # Stage 04 writes an artifact rather than registry rows, so there is no table to name here.
-  # What it must produce is a model_based.parquet whose fitted columns carry values: the smoke
-  # run above wrote 30,508 non-null ARIMA forecasts over 31,225 rows.
+  # 第 04 阶段写入产物而非注册表记录，因此此处没有要指定的表名。
+  # 它必须生成拟合列中有值的 model_based.parquet：上述冒烟运行在 31,225 行中
+  # 写入了 30,508 个非空 ARIMA 预测。
   writes: []
   measured_s: 54
 
@@ -81,9 +71,8 @@ case_studies/cme_futures/06_linear:
   parameters:
     EXECUTION_TIER: preview
     LABELS: ["fwd_ret_5d"]
-    # Narrowing to one label makes this less than the declared catalog, and the notebook then
-    # refuses to publish under the canonical population name. Giving the smoke run its own name
-    # is the sanctioned way through; it is not a workaround.
+    # 缩减为一个标签后，运行范围小于已声明目录，笔记本便会拒绝以规范总体名称
+    # 发布。为冒烟运行提供独立名称是被允许的正式做法，而非权宜绕过。
     POPULATION_NAME: smoke-linear
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 8, train_sample_frac: 0.5}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
@@ -99,8 +88,8 @@ case_studies/cme_futures/07_gbm:
 case_studies/cme_futures/08_tabular_dl:
   parameters:
     EXECUTION_TIER: preview
-    # TabM takes n_epochs, not train_sample_frac. Each family declares its own reduction
-    # vocabulary and refuses anything outside it - _TABM_PREVIEW_FIELDS in utils/tabular_dl.py.
+    # TabM 接受 n_epochs，不接受 train_sample_frac。每个模型族都声明自身的缩减
+    # 参数名称，并拒绝范围之外的参数；见 utils/tabular_dl.py 中的 _TABM_PREVIEW_FIELDS。
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 8, n_epochs: 2}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
   measured_s: 24
@@ -113,8 +102,8 @@ case_studies/cme_futures/09_dl_lstm:
   measured_s: 51
 
 case_studies/cme_futures/10_latent_factors:
-  # An index notebook: it prints the declared latent-factor request population and launches
-  # neither computation, so there is nothing to reduce and no registry row to check.
+  # 这是索引笔记本：打印已声明的潜在因子请求总体，不启动任何一种计算，
+  # 因此没有可缩减的内容，也没有需要检查的注册表记录。
   parameters: {}
   writes: []
   measured_s: 8
@@ -136,20 +125,19 @@ case_studies/cme_futures/10b_stochastic_discount_factor:
     PREVIEW_REDUCTIONS:
       {folds: [0], max_symbols: 5, n_epochs_cond: 1, n_epochs_moment: 1, n_epochs_unc: 1}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
-  # At the floor of every reduction the family accepts - five symbols, one epoch per phase - and
-  # still five minutes. SDF's cost is its three-phase structure rather than its panel, which is
-  # the same finding GATES.tsv recorded on 2026-08-23 ("SDF is ~7x cae at equal reduction - phase
-  # structure, not panel"). It cannot be brought under the budget by reducing it further.
+  # 已达到该模型族接受的每项缩减下限：五个标的、每阶段一个轮次，却仍需五分钟。
+  # SDF 的开销来自三阶段结构，而非面板规模，与 GATES.tsv 于 2026-08-23 记录的
+  # 发现相同（“相同缩减程度下，SDF 约为 cae 的 7 倍：原因在阶段结构，而非面板”）。
+  # 继续缩减也无法使其耗时低于预算。
   measured_s: 292
 
 case_studies/cme_futures/11_causal_dml:
   parameters:
     EXECUTION_TIER: preview
-    # n_placebo must clear MIN_PLACEBO_DRAWS (10) in utils/causal.py. Below it the permutation
-    # test is not computed at all, refutation_p registers NULL, and the row is then REGISTERED
-    # AND INCOMPLETE - which blocks its own re-run until someone deletes it. The recorded
-    # reduction in work/2026-08-21-stocktake/.../preview-model-analysis.sh asks for 5 and hits
-    # exactly that. All four fields are required: causal.py refuses a partial declaration.
+    # n_placebo 必须达到 utils/causal.py 中的 MIN_PLACEBO_DRAWS（10）。低于它时，
+    # 完全不会计算置换检验，refutation_p 注册为 NULL，该行就会处于“已注册但不完整”
+    # 状态，阻止自身重跑，直到有人删除它。work/2026-08-21-stocktake/.../preview-model-analysis.sh
+    # 中记录的缩减要求 5 次，恰好遇到此问题。四个字段都必需：causal.py 拒绝不完整声明。
     PREVIEW_REDUCTIONS: {max_samples: 20000, max_symbols: 12, n_folds: 2, n_placebo: 12}
   writes: [causal_runs]
   measured_s: 17
@@ -172,10 +160,9 @@ case_studies/cme_futures/14_portfolio_management:
   parameters:
     EXECUTION_TIER: preview
     PREVIEW_LABELS: ["fwd_ret_5d"]
-    # One, not six: shortlist_signal_configurations wants exactly this many DISTINCT
-    # (family, config_name) pairs and raises when the pool holds fewer. A smoke chain that
-    # backtests three predictions of one configuration has one. Asking for more here does not
-    # produce more, it fails the run.
+    # 使用一，而非六：shortlist_signal_configurations 要求恰好这么多个不同的
+    # (family, config_name) 对，候选池不足时会报错。冒烟流程若回测同一配置的
+    # 三组预测，就只有一个这样的对。此处要求更多不会生成更多结果，只会使运行失败。
     PREVIEW_MAX_BASELINE_ROWS: 1
   writes: [backtest_runs, backtest_metrics]
   measured_s: 28
@@ -219,10 +206,9 @@ case_studies/cme_futures/19_strategy_analysis:
 
 # --- crypto_perps_funding -------------------------------------------------------------------
 #
-# The downstream stages here take LABELS rather than PREVIEW_LABELS, and a POPULATION_SUFFIX that
-# keeps the smoke chain's populations from colliding with the canonical names. Its primary label
-# is fwd_ret_8h; the deep-learning stages declare REGRESSION_LABELS, so a single-label reduction
-# has to name one they accept.
+# 此处下游阶段接受 LABELS 而非 PREVIEW_LABELS，并用 POPULATION_SUFFIX 防止冒烟
+# 流程的总体与规范名称冲突。主要标签为 fwd_ret_8h；深度学习阶段声明
+# REGRESSION_LABELS，因此缩减为单一标签时必须指定其中接受的一个标签。
 
 case_studies/crypto_perps_funding/06_linear:
   parameters:
@@ -286,9 +272,9 @@ case_studies/crypto_perps_funding/13_backtest:
     LABELS: ["fwd_ret_8h"]
     POPULATION_SUFFIX: smoke
     PREVIEW_MAX_PREDICTIONS: 3
-    # Must match the upstream reduction. The model notebooks above reduce to fold 0, so fold 1
-    # has no predictions by construction, and this notebook's coverage gate - the only one of its
-    # kind in the repo - reports that as an incomplete prediction set rather than as a reduction.
+    # 必须与上游缩减一致。上方模型笔记本缩减到第 0 折，因此第 1 折按构造就没有
+    # 预测。本笔记本的覆盖检查（仓库中唯一同类检查）会将其报告为预测集不完整，
+    # 而非缩减运行。
     PREVIEW_FOLDS: [0]
   writes: [backtest_runs, backtest_metrics, backtest_fold_metrics]
   measured_s: 37
@@ -345,25 +331,24 @@ case_studies/crypto_perps_funding/18_holdout_backtest:
     preview workspace for the reason recorded on that entry.
 
 
-# --- crypto_perps_funding and etfs: what is not declared yet, and why -------------------------
+# --- crypto_perps_funding 和 etfs：哪些尚未声明，以及原因 -------------------------------------
 #
-# crypto's and fx's 07_gbm both died at the label read until LabelCatalog.get stopped defaulting
-# its execution_tier to canonical. Fixed; both measured green afterwards. Left here because the
-# shape recurs: a bare accessor call that re-activates the study at a tier the caller did not ask
-# for looks exactly like a missing artifact.
+# 在 LabelCatalog.get 不再将 execution_tier 默认设为 canonical 之前，crypto 和 fx
+# 的 07_gbm 都在读取标签时失败。现已修复，二者随后实测均通过。此处保留记录，
+# 因为这一模式会反复出现：直接调用访问器，却在调用方未要求的层级重新激活 study，
+# 看起来就如同产物缺失。
 #
-# crypto's 13_backtest refuses the reduced panel on a real invariant: at eight symbols and one
-# fold the decisions advance 1 or 22 settlements against the 1 its 8H horizon declares, from
-# calendar gaps of 8h and 7d8h. That is the reduction being wrong for an intraday cadence, not
-# the check being wrong. 14, 15 and 16 then correctly refuse for want of a signal backtest in the
-# workspace, and 19 needs a SUPERSEDES for its candidate set.
+# crypto 的 13_backtest 因真实的不变量约束拒绝缩减面板：八个标的、一折时，
+# 日历间隔为 8 小时和 7 天 8 小时，决策因此推进 1 或 22 个结算时点，而其 8H
+# 期限声明的是 1。这是缩减方式不适合盘中频率，而非检查有错。随后，14、15 和
+# 16 因工作区缺少信号回测而正确拒绝运行，19 的候选集则需要 SUPERSEDES。
 
 # --- etfs -----------------------------------------------------------------------------------
 #
-# Primary label fwd_ret_21d. The downstream stages take LABEL singular and reduce with
-# MAX_SYMBOLS and a TOP_N_* cap rather than a PREVIEW_* pair, and 12_causal_dml spells its
-# reduction as four separate parameters instead of a dict - the placebo floor is the same either
-# way. 11_latent_factors is an index over the five 11x notebooks, like cme's 10_latent_factors.
+# 主要标签为 fwd_ret_21d。下游阶段接受单数形式的 LABEL，使用 MAX_SYMBOLS 和
+# TOP_N_* 上限缩减，而非一对 PREVIEW_* 参数。12_causal_dml 用四个独立参数而非
+# 字典声明缩减；两种方式的安慰剂次数下限相同。11_latent_factors 是五本 11x
+# 笔记本的索引，与 cme 的 10_latent_factors 相同。
 
 case_studies/etfs/06_linear:
   parameters:
@@ -410,10 +395,9 @@ case_studies/etfs/10_dl_tsmixer:
     EXECUTION_TIER: preview
     LABELS: ["fwd_ret_21d"]
     POPULATION_NAME: smoke-tsmixer
-    # max_symbols is 8 rather than 5 deliberately. Darts TSMixer diverged at a per-fold
-    # dispersion ratio of 286 when it fitted five symbols against a temporal artifact covering
-    # twenty-four, and the registration guard refused it; the cause was a stale reduction, not
-    # the model. Keeping this above the temporal-coverage floor is what stops that recurring.
+    # max_symbols 有意设为 8 而非 5。Darts TSMixer 曾在覆盖二十四个标的的时序
+    # 产物上拟合五个标的，逐折离散度比达到 286，发生发散，注册检查因而拒绝它。
+    # 原因是过时的缩减设置，而非模型。保持此值高于时序覆盖下限，才能防止问题重现。
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 8, max_train_sequences: 2000}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
   headroom_gb: 4
@@ -447,9 +431,9 @@ case_studies/etfs/12_causal_dml:
 case_studies/etfs/13_model_analysis:
   parameters:
     EXECUTION_TIER: preview
-  # It reads the registry and renders; nothing it does is registered. The reductions it would
-  # otherwise want - N_BUCKETS, TOP_N_FEATURES, REGIME_WINDOW - describe the analysis rather than
-  # its cost, so narrowing them would change what the notebook says instead of what it spends.
+  # 它读取注册表并渲染，不注册任何操作结果。原本可能用于缩减的 N_BUCKETS、
+  # TOP_N_FEATURES、REGIME_WINDOW 描述分析本身，而非其开销；缩小这些值会改变
+  # 笔记本所表达的内容，而非运行开销。
   writes: []
   measured_s: 52
   headroom_gb: 4
@@ -460,9 +444,9 @@ case_studies/etfs/14_backtest:
     LABEL: fwd_ret_21d
     MAX_SYMBOLS: 8
     TOP_N_PREDICTIONS: 3
-    # TOP_K is left at 0, which means the smallest feasible k from setup.yaml
-    # backtest.sweep.top_k_grid. Pinning a k here would state a portfolio width the case study
-    # does not declare, and the smallest one is already the cheapest.
+    # TOP_K 保持为 0，表示采用 setup.yaml 的 backtest.sweep.top_k_grid 中
+    # 最小的可行 k。若在此固定 k，就会声明案例研究未定义的组合宽度；而最小值
+    # 本就开销最低。
   writes: [backtest_runs, backtest_metrics, backtest_fold_metrics]
   measured_s: 46
   headroom_gb: 4
@@ -483,8 +467,8 @@ case_studies/etfs/16_risk_management:
     LABEL: fwd_ret_21d
     MAX_SYMBOLS: 8
     TOP_N_COMBOS: 2
-    # Zero means every declared control; two caps the position and the portfolio family each, so
-    # the run still exercises both kinds rather than whichever the config happens to list first.
+    # 零表示全部已声明控制；二则分别限制头寸级和组合级两类控制的数量，
+    # 使运行仍能验证两类控制，而非只验证配置中恰好列在前面的那一类。
     MAX_RISK_VARIANTS: 2
   writes: [backtest_runs, backtest_metrics]
   measured_s: 45
@@ -503,7 +487,7 @@ case_studies/etfs/17_costs:
 case_studies/etfs/20_strategy_analysis:
   parameters:
     EXECUTION_TIER: preview
-  # Reads the backtests the stages above registered and describes the chosen configuration.
+  # 读取上方阶段注册的回测，并说明选定配置。
   writes: []
   measured_s: 28
   headroom_gb: 4
@@ -524,22 +508,22 @@ case_studies/etfs/19_holdout_backtest:
 
 # --- fx_pairs ---------------------------------------------------------------------------------
 #
-# Primary label fwd_ret_1d. Only 06 and 07 take a PREVIEW_REDUCTIONS dict here; the four
-# deep-learning notebooks and the causal one spell the same reductions as separate parameters
-# (MAX_SYMBOLS, MAX_FOLDS, N_EPOCHS, LOOKBACK, N_PLACEBO), and the downstream stages reduce with
-# TOP_K and a TOP_N_* cap. Every one of those is a parameter the notebook already reads.
+# 主要标签为 fwd_ret_1d。此处只有 06 和 07 接受 PREVIEW_REDUCTIONS 字典；
+# 四本深度学习笔记本和一本因果笔记本用独立参数声明相同缩减
+#（MAX_SYMBOLS、MAX_FOLDS、N_EPOCHS、LOOKBACK、N_PLACEBO），下游阶段则用
+# TOP_K 和 TOP_N_* 上限缩减。每项都是笔记本已经读取的参数。
 
 case_studies/fx_pairs/04_model_based_features:
   parameters:
     MAX_SYMBOLS: 3
     REFIT_EVERY_OVERRIDE: 252
-  # Stage 04 writes an artifact rather than registry rows, so there is no table to name here.
-  # What it must produce is a model_based.parquet whose fitted columns carry values: the
-  # measured run wrote all ten, with 10,863 non-null ARIMA forecasts over 10,866 rows.
+  # 第 04 阶段写入产物而非注册表记录，因此此处没有要指定的表名。它必须生成
+  # 拟合列中有值的 model_based.parquet：实测运行写入全部十列，在 10,866 行中
+  # 有 10,863 个非空 ARIMA 预测。
   #
-  # The cadence override is what brings this under the bound. At 63 the same three symbols
-  # took 577s, because the state-space model runs a Nelder-Mead search per refit and that
-  # search, not the data volume, is the cost. Narrowing the universe alone does not reach it.
+  # 覆盖更新频率才能使其耗时低于上限。设为 63 时，同样三个标的需要 577 秒，
+  # 因为状态空间模型每次重拟合都运行 Nelder–Mead 搜索，开销来自搜索而非数据量。
+  # 仅缩小标的池无法降低这部分开销。
   writes: []
   measured_s: 139
 
@@ -667,9 +651,9 @@ case_studies/fx_pairs/18_holdout_backtest:
 
 # --- sp500_options ----------------------------------------------------------------------------
 #
-# One label, ret_to_expiry, so nothing narrows the catalog and no POPULATION_NAME is needed. Its
-# downstream stages are the best-provided of the nine: 12, 13 and 15 each carry their own
-# PREVIEW_* reductions, and 11 and 14 take the tier alone.
+# 只有一个标签 ret_to_expiry，因此没有缩小目录范围，也不需要 POPULATION_NAME。
+# 在九个案例中，它的下游阶段配置最齐全：12、13 和 15 各自提供 PREVIEW_* 缩减，
+# 11 和 14 则只接受层级参数。
 
 case_studies/sp500_options/06_linear:
   parameters:
@@ -761,24 +745,22 @@ case_studies/sp500_options/15_costs:
   writes: [backtest_runs, backtest_metrics, backtest_fold_metrics, decision_artifacts]
   measured_s: 22
 
-# sp500_options/18_strategy_analysis is not declared, and the reason is an ordering dependency
-# rather than a defect. It names two canonical populations as literals -
-# `sp500-options-baseline-validation-v1` and `sp500-options-strategy-candidates-v1` - and a
-# preview cannot publish either, because `population.py::_refuse_preview_activation` refuses a
-# reduced run an official population by design. cme's `19_strategy_analysis` is the shape that
-# resolves this: it branches on the tier and reads its own workspace's candidate set instead of a
-# published name. Porting that shape is the work this entry waits on; inventing a different one
-# here would leave two answers to the same question.
+# 未声明 sp500_options/18_strategy_analysis，原因是执行顺序依赖，而非缺陷。
+# 它以字面量指定两个规范总体：`sp500-options-baseline-validation-v1` 和
+# `sp500-options-strategy-candidates-v1`。预览不能发布其中任何一个，因为
+# `population.py::_refuse_preview_activation` 按设计拒绝缩减运行创建正式总体。
+# cme 的 `19_strategy_analysis` 提供了解决方式：按层级分支，读取自身工作区的
+# 候选集，而非已发布名称。此条目正等待移植该结构；在此另创一种方式，会为同一
+# 问题留下两个答案。
 
 case_studies/sp500_options/90_ic_diagnostic:
   parameters:
     MAX_SYMBOLS: 40
     MAX_FOLDS: 2
-  # The only notebook here whose parameters cell already declares `EXECUTION_TIER = "preview"`
-  # as its default: it is a diagnostic and it registers nothing. The two caps are the whole
-  # reduction. 40 rather than 8 because `MIN_SYMBOLS_PER_DATE = 10` screens every date below ten
-  # names out of both IC computations, and a cap near that floor measures the screen instead of
-  # the notebook.
+  # 此处唯一一本在参数单元中已将 `EXECUTION_TIER = "preview"` 声明为默认值的笔记本：
+  # 它用于诊断，不注册任何内容。两个上限就是全部缩减。使用 40 而非 8，是因为
+  # `MIN_SYMBOLS_PER_DATE = 10` 会在两种 IC 计算中都排除标的不足十个的日期；
+  # 上限若接近该下限，测到的就是筛选机制，而非笔记本本身。
   writes: []
   measured_s: 35
 
@@ -797,11 +779,11 @@ case_studies/sp500_options/17_holdout_backtest:
 
 # --- us_firm_characteristics ------------------------------------------------------------------
 #
-# Primary label fwd_ret_1m. 08_latent_factors is an index over 08a through 08d, like cme's
-# 10_latent_factors, so it has nothing to reduce.
+# 主要标签为 fwd_ret_1m。08_latent_factors 是 08a 至 08d 的索引，
+# 与 cme 的 10_latent_factors 相同，因此没有可缩减内容。
 #
-# The linear stage is 05_linear, not 06_linear: this case study has no model-based feature stage,
-# so every stage from the evaluation on is numbered one lower than the other eight.
+# 线性模型阶段是 05_linear，而非 06_linear：本案例没有模型特征阶段，
+# 因而从评估开始，每个阶段的编号都比其余八个案例小一。
 
 case_studies/us_firm_characteristics/05_linear:
   parameters:
@@ -917,9 +899,8 @@ case_studies/us_firm_characteristics/16_holdout_backtest:
 
 # --- sp500_equity_option_analytics --------------------------------------------------------------
 #
-# Primary label fwd_ret_5d, four variants. 11_latent_factors is an index over 11a through 11e and
-# has nothing to reduce; 12_causal_dml spells its reduction as separate parameters rather than a
-# dict, like etfs' and fx's.
+# 主要标签为 fwd_ret_5d，另有四个变体。11_latent_factors 是 11a 至 11e 的索引，
+# 没有可缩减内容；12_causal_dml 与 etfs 和 fx 一样，用独立参数而非字典声明缩减。
 
 case_studies/sp500_equity_option_analytics/06_linear:
   parameters:
@@ -1014,9 +995,9 @@ case_studies/sp500_equity_option_analytics/11e_supervised_autoencoder:
 case_studies/sp500_equity_option_analytics/11_latent_factors:
   parameters:
     EXECUTION_TIER: preview
-  # Reads what 11a-11e register rather than fitting anything, so it cannot be first. The stage
-  # sort puts a bare number ahead of its lettered siblings, which is right for 10 -> 10a and
-  # wrong here: it raised "no latent-factor validation rows are registered" on 2026-09-06.
+  # 读取 11a–11e 注册的结果，不做拟合，因此不能最先运行。阶段排序会把纯数字
+  # 排在带字母的同组编号之前；这适合 10 -> 10a，却不适用于此处：2026-09-06
+  # 曾报错 "no latent-factor validation rows are registered"。
   runs_after: [11a_pca, 11b_ipca, 11c_conditional_autoencoder, 11d_stochastic_discount_factor,
                11e_supervised_autoencoder]
 
@@ -1037,10 +1018,9 @@ case_studies/sp500_equity_option_analytics/12_causal_dml:
 case_studies/sp500_equity_option_analytics/13_model_analysis:
   parameters:
     EXECUTION_TIER: preview
-  # Reads and reports; it registers nothing, so there is no table to name. What a preview
-  # establishes here is that the comparison runs against a registry holding only the smoke
-  # chain's own rows and no published population - the fixture-and-clean-clone path through
-  # `declared_population_members`, which the canonical run never takes.
+  # 读取并报告，不注册任何内容，因此没有要指定的表名。此处预览验证的是：比较
+  # 能否在仅含冒烟流程自身记录、不含已发布总体的注册表上运行。这是测试夹具和
+  # 干净克隆经过 `declared_population_members` 的路径，规范运行从不走这条路径。
   writes: []
   measured_s: 13
 
@@ -1049,10 +1029,9 @@ case_studies/sp500_equity_option_analytics/14_backtest:
     EXECUTION_TIER: preview
     LABEL: fwd_ret_5d
     TOP_N_PREDICTIONS: 3
-  # MAX_SYMBOLS is deliberately not declared. The chain's prediction sets already cover eight
-  # symbols, so the panel is reduced where it matters; capping the price load as well selects on
-  # a different universe than the predictions do, and the backtest then reads a cross-section
-  # its signals never scored.
+  # 有意不声明 MAX_SYMBOLS。流程的预测集已覆盖八个标的，面板已在需要的位置
+  # 缩减；若再限制价格加载，就会选择不同于预测集的标的池，使回测读取其信号
+  # 从未评分的横截面。
   writes: [backtest_runs, backtest_metrics, backtest_fold_metrics]
   measured_s: 18
 
@@ -1087,11 +1066,10 @@ case_studies/sp500_equity_option_analytics/17_costs:
     through `selected_final_result(study, label=..., canonical=CANONICAL_RUN)`, which takes the
     tier as an argument. Porting that is what this entry waits on.
 
-# sp500_equity_option_analytics/20_strategy_analysis is not declared, for the same reason as
-# sp500_options/18: it refuses a preview outright, at `if SELECTED.execution_tier != "canonical"`,
-# after resolving its selection field. The refusal is this case study's choice rather than a
-# corpus-wide one - cme's `19_strategy_analysis` branches on the tier and reads its own
-# workspace's candidate set - so the entry waits on porting that shape, not on a fix here.
+# 未声明 sp500_equity_option_analytics/20_strategy_analysis，原因与 sp500_options/18
+# 相同：解析选择范围后，它在 `if SELECTED.execution_tier != "canonical"` 处直接
+# 拒绝预览。这是本案例的选择，而非全代码库的统一规定；cme 的 `19_strategy_analysis`
+# 按层级分支并读取自身工作区候选集。因此此条目等待移植该结构，而非在此修复。
 
 case_studies/sp500_equity_option_analytics/18_holdout_predictions:
   exempt: true
@@ -1106,59 +1084,54 @@ case_studies/sp500_equity_option_analytics/19_holdout_backtest:
     Reads the holdout prediction set 18_holdout_predictions produces, which cannot exist in a preview
     workspace for the reason recorded on that entry.
 
-# --- stage 04, the one stage below 06 that has a declaration ------------------------------------
+# --- 第 04 阶段：第 06 阶段之前唯一已声明的阶段 ------------------------------------------------
 #
-# The smoke standard is written for stages 06 and later, which is where every other entry in this
-# file lives. nasdaq's 04 is here because its conversion onto `walk_forward_feature` and
-# `write_model_based` is the change criterion 7b is measured across, and a configuration that can
-# be re-run in a minute is what makes that a measurement rather than a claim. Nothing requires the
-# other case studies' stage 04s to be declared; `tests/test_smoke_configs.py` still only demands
-# stage 06 and later.
+# 冒烟标准针对第 06 阶段及之后，本文件其他条目均属于这一范围。nasdaq 的 04
+# 列在此处，是因为它迁移到 `walk_forward_feature` 和 `write_model_based` 的
+# 改动是标准 7b 的测量对象；可在一分钟内重跑的配置，使其成为测量而非声称。
+# 并不要求声明其他案例的第 04 阶段；`tests/test_smoke_configs.py` 仍只要求
+# 第 06 阶段及之后。
 
 case_studies/nasdaq100_microstructure/04_model_based_features:
   parameters:
-    # WHICH LEVER DID THE WORK: the date range, not the symbol cap. Measured 2026-09-05 through
-    # nb-run.sh, both at three symbols: the full 2020-01-01..2021-12-31 range takes 285 s, and
-    # the quarter below takes 76 s. So cutting the universe from 115 names to 3 - a 38x cut -
-    # still leaves this notebook over the four-minute bound on its own, because its cost is per
-    # BAR rather than per refit. Three procedures each walk a symbol's minute series once, and
-    # the only one that fits anything fits a 120x4 least squares, which is arithmetic rather
-    # than a search. Roughly 55 s of the 76 is fixed - imports, the parquet scan and the four
-    # label timelines that resolve the folds - and neither lever touches it.
+    # 起作用的是日期范围，而非标的上限。2026-09-05 通过 nb-run.sh 测量，均使用
+    # 三个标的：完整的 2020-01-01..2021-12-31 区间耗时 285 秒，下方季度区间
+    # 耗时 76 秒。因此，仅将标的池从 115 个减为 3 个、缩小 38 倍，仍会超过
+    # 四分钟上限，因为开销按 bar 产生，而非按重拟合产生。三个过程各遍历一次
+    # 标的分钟序列，唯一执行拟合的过程只拟合一个 120x4 的最小二乘问题，属于
+    # 算术运算，而非搜索。76 秒中约 55 秒是固定开销：导入、parquet 扫描以及
+    # 用于解析各折的四条标签时间线；两种缩减方式都无法减少这部分开销。
     #
-    # `model_based.har.refit_every` is NOT the lever here, and the contrast with the case
-    # studies where it is worth recording: lengthening it would stop the smoke run exercising
-    # the per-bar refit path that `walk_forward_feature` was adopted for, and it would buy
-    # little, because a least-squares refit is cheap where an optimizer's search is not.
+    # 此处起作用的并非 `model_based.har.refit_every`，这一点与靠它缩减的案例
+    # 之间的差别值得记录：增大该间隔会使冒烟运行不再验证采用 `walk_forward_feature`
+    # 所针对的逐 bar 重拟合路径，却节省不了多少开销，因为最小二乘重拟合成本低，
+    # 优化器搜索则不是如此。
     #
-    # The quarter has to reach past 2020-06-30 10:48, which is where fold 1's validation window
-    # opens: every readout in sections C, D and F is taken on validation rows, and a panel that
-    # stops short of them computes features nothing reports on.
-    # Twelve, not three, because the downstream sweep needs names to rank: `top_k_grid` for
-    # every nasdaq label is [5, 10, 20] and the case study is long-short, so the smallest
-    # declared k of 5 needs ten tradeable names. At three symbols 14_backtest refuses before it
-    # starts. The cost of the extra nine is per bar and bounded by the quarter below; roughly
-    # 55 s of this notebook's 76 is fixed and neither lever touches it.
+    # 季度区间必须延伸至 2020-06-30 10:48 之后，即第 1 折验证窗口开始的时点：
+    # C、D、F 节的所有读数均取自验证行；若面板在这些行之前结束，就会计算出
+    # 无任何报告使用的特征。使用十二个而非三个标的，是因为下游扫描需要标的
+    # 来排名：每个 nasdaq 标签的 `top_k_grid` 都是 [5, 10, 20]，案例采用多空
+    # 策略，因此最小的 k=5 需要十个可交易标的。三个标的时，14_backtest 会在
+    # 开始前拒绝运行。额外九个标的的开销按 bar 产生，由下方季度范围限定；
+    # 本笔记本 76 秒中约 55 秒为固定开销，两种缩减方式均无法减少。
     MAX_SYMBOLS: 12
     START_DATE: "2020-05-01"
     END_DATE: "2020-07-31"
-    # WORKSPACE is appended by smoke-chain.sh, which supplies the throwaway directory. It is
-    # where the artifact goes; the labels and the minute panel are still read from the canonical
-    # store, so this is a reduced run of this notebook and not a run of a smaller case study.
-  # Stage 04 registers nothing. It writes an artifact, and what stands in for the registry check
-  # is the notebook's own reconciliation: row count, key uniqueness, no fold column, and every
-  # feature column Float32.
+    # smoke-chain.sh 追加 WORKSPACE，提供临时目录以保存产物；标签和分钟面板
+    # 仍从规范存储读取。因此这是本笔记本的缩减运行，而非运行一个更小的案例。
+  # 第 04 阶段不注册任何内容，只写入产物。替代注册表检查的是笔记本自身的核对：
+  # 行数、键唯一性、没有折列，以及每个特征列均为 Float32。
   writes: []
   measured_s: 76
-  # 3.6 GB `Maximum resident`, 2026-09-05, from the /usr/bin/time -v file of a three-symbol run
-  # that exited 0. The full 115-symbol sweep is entered at 30 GB in nb-run.sh's table, which a
-  # reduced run would otherwise wait for.
+  # 2026-09-05，三个标的的运行以 0 退出，其 /usr/bin/time -v 文件记录
+  # `Maximum resident` 为 3.6 GB。nb-run.sh 表中完整 115 标的扫描记为 30 GB，
+  # 若无此声明，缩减运行也会等待这一内存额度。
   headroom_gb: 8
 
 # --- nasdaq100_microstructure -------------------------------------------------------------------
 #
-# Primary label fwd_ret_15m. Intraday, so the reductions are symbol caps rather than row samples -
-# a thinned intraday panel changes the decision cadence, which is what stopped crypto's backtest.
+# 主要标签为 fwd_ret_15m。由于是盘中数据，缩减采用标的上限而非行抽样；
+# 对盘中面板抽稀会改变决策频率，crypto 的回测正因此被阻止。
 
 case_studies/nasdaq100_microstructure/06_linear:
   parameters:
@@ -1168,10 +1141,10 @@ case_studies/nasdaq100_microstructure/06_linear:
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 12}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
   measured_s: 83
-  # 6.6 GB measured on 2026-09-05T22:00Z, a five-symbol preview that exited 0 in 83 s. The full
-  # 115-symbol sweep is entered at 60 GB, which is what a run inherits without this: above the
-  # 40 GB line, so it takes every slot and waits for memory the reduced run never wanted. That
-  # is not hypothetical - it happened twice earlier the same evening, for half an hour each.
+  # 2026-09-05T22:00Z 测得 6.6 GB，五个标的的预览在 83 秒后以 0 退出。
+  # 完整 115 标的扫描记为 60 GB；若无此声明，运行会继承该值，超过 40 GB 界限，
+  # 从而占用全部槽位，并等待缩减运行从未需要的内存。这并非假设：当晚早些时候
+  # 已发生两次，每次持续半小时。
   headroom_gb: 15
 
 case_studies/nasdaq100_microstructure/07_gbm:
@@ -1179,15 +1152,15 @@ case_studies/nasdaq100_microstructure/07_gbm:
     EXECUTION_TIER: preview
     LABELS: ["fwd_ret_15m"]
     POPULATION_NAME: smoke-gbm
-    # checkpoint_interval, not train_sample_frac. The fifteen fits cost about 40 s in total; the
-    # rest of the run is predicting the intraday validation rows once per checkpoint, and at the
-    # default interval of 50 over 500 trees that is 150 models. At 250 it is 30. Thinning rows
-    # instead would attack the wrong half and change the panel this case study is about.
+    # 使用 checkpoint_interval，而非 train_sample_frac。十五次拟合共约 40 秒；
+    # 其余时间是在每个检查点预测盘中验证行。500 棵树、默认间隔 50 时，共有
+    # 150 个模型；间隔为 250 时则有 30 个。改为抽稀行会缩减错误的部分，
+    # 并改变本案例研究所针对的面板。
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 12, checkpoint_interval: 250}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
   measured_s: 228
-  # 8.2 GB measured on 2026-09-05T22:01Z, a five-symbol preview that exited 0. Its full sweep is
-  # entered at 65 GB, and that entry is nb-run.sh's own weakest: no completed run backs it.
+  # 2026-09-05T22:01Z 测得 8.2 GB，五个标的的预览以 0 退出。完整扫描记为
+  # 65 GB，该条目也是 nb-run.sh 中依据最薄弱的一项：没有已完成运行支持它。
   headroom_gb: 15
 
 case_studies/nasdaq100_microstructure/08_dl_nlinear:
@@ -1222,9 +1195,9 @@ case_studies/nasdaq100_microstructure/11_dl_patchtst:
     EXECUTION_TIER: preview
     LABELS: ["fwd_ret_15m"]
     POPULATION_NAME: smoke-patchtst
-    # max_predict_sequences for the same reason 07_gbm caps its checkpoints: the training half
-    # is already small and the run's cost is scoring the intraday validation window. Its three
-    # siblings here come in at 146-149 s without it and are left alone.
+    # 使用 max_predict_sequences，原因与 07_gbm 限制检查点相同：训练部分已经
+    # 很小，开销在于对盘中验证窗口评分。此处另外三个同类模型未使用它时耗时
+    # 146–149 秒，因此保持原样。
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 12, max_train_sequences: 2000, max_predict_sequences: 2000}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
   measured_s: 78
@@ -1238,15 +1211,15 @@ case_studies/nasdaq100_microstructure/12_causal_dml:
     MAX_SAMPLES: 20000
     N_PLACEBO: 12
   writes: [causal_runs]
-  # 39 s and 8.7 GB `Maximum resident`, 2026-09-06, exit 0. The row it wrote carries a computed
-  # refutation_p over 12 successful placebo draws, so the reduction is above MIN_PLACEBO_DRAWS
-  # rather than merely at a number that parses. max_samples is the lever: 20,000 rows of a
-  # one-minute panel is about four sessions across twelve names, and the fit itself takes 3.2 s
-  # of the 39 - the rest is reading the panel.
+  # 2026-09-06，耗时 39 秒，`Maximum resident` 为 8.7 GB，以 0 退出。写入的
+  # 行含有基于 12 次成功安慰剂抽样计算的 refutation_p，因此缩减值确实高于
+  # MIN_PLACEBO_DRAWS，而不只是能被解析的数字。起作用的是 max_samples：
+  # 一分钟面板的 20,000 行约为十二个标的的四个交易时段；39 秒中拟合本身仅占
+  # 3.2 秒，其余时间都用于读取面板。
   measured_s: 39
   headroom_gb: 12
 
-# nasdaq's holdout pair, exempt for the reason every case study's holdout pair is exempt.
+# nasdaq 的两个 holdout 笔记本，豁免原因与所有案例的 holdout 笔记本对相同。
 
 case_studies/nasdaq100_microstructure/18_holdout_predictions:
   exempt: true
@@ -1262,7 +1235,7 @@ case_studies/nasdaq100_microstructure/19_holdout_backtest:
     preview workspace for the reason recorded on that entry.
 
 
-# --- declared, and blocked on a defect in the notebook ----------------------------------------
+# --- 已声明，但受笔记本缺陷阻塞 ---------------------------------------------------------------
 
 case_studies/etfs/10a_dl_nlinear:
   parameters:
@@ -1289,9 +1262,8 @@ case_studies/etfs/11b_ipca:
     EXECUTION_TIER: preview
     LABELS: ["fwd_ret_21d"]
     POPULATION_NAME: smoke-ipca
-    # max_iter 200 measured 458 s on 2026-09-06, over the five-minute criterion. The header's
-    # rule is that such a figure is a notebook to reduce further rather than a number to edit,
-    # and the alternating least squares this caps is where the time goes.
+    # max_iter 为 200 时，2026-09-06 实测耗时 458 秒，超过五分钟标准。文件头
+    # 规定应继续缩减笔记本，而非修改数字；此参数限制的交替最小二乘正是耗时所在。
     PREVIEW_REDUCTIONS: {folds: [0], max_symbols: 8, n_factors: 2, max_iter: 50}
   writes: [training_runs, prediction_sets, prediction_metrics, prediction_coverage, fold_metrics]
   measured_s: 71
@@ -1359,25 +1331,23 @@ case_studies/fx_pairs/19_strategy_analysis:
     CandidateSet call that this notebook does not contain - it only reads, via
     CandidateSet.one.
 
-# Stage 04. The file's standard starts at stage 06 - tests/test_smoke_configs.py's
-# FIRST_SMOKE_STAGE pins that, and its UNDECLARED ratchet is scoped to 06 and later - so this
-# entry is declared rather than required. Spec criterion 11 asks for a smoke configuration per
-# stage per case study, and stage 04 is where us_equities_panel's conversion landed, so the
-# configuration that proves the conversion belongs in the same file as every other one rather
-# than in a session's notes.
+# 第 04 阶段。本文件标准从第 06 阶段开始，由 tests/test_smoke_configs.py 的
+# FIRST_SMOKE_STAGE 固定，UNDECLARED 只减不增的约束也只覆盖第 06 阶段及之后，
+# 因此此条目是主动声明，而非强制要求。规格第 11 项标准要求各案例各阶段都有
+# 冒烟配置；us_equities_panel 的迁移发生在第 04 阶段，因此证明该迁移的配置
+# 应与其他配置放在同一文件，而非某次会话记录中。
 case_studies/us_equities_panel/04_model_based_features:
-  # The reduced data is the reduction. 04 takes no EXECUTION_TIER and writes no registry row:
-  # it is a feature stage, so what it produces is an artifact and a sidecar, and the reduced
-  # CI checkout of the equity archive - 56 symbols against 3,199 - is what makes it cheap.
-  # These two parameters are exactly what tests/overrides.yaml declares for the same notebook.
+  # 缩减来自数据本身。04 不接受 EXECUTION_TIER，也不写注册表记录：它是特征
+  # 阶段，只生成产物及配套 sidecar。CI 检出的股票数据归档从 3,199 个标的缩为
+  # 56 个，正是开销低的原因。这两个参数与 tests/overrides.yaml 为同一笔记本
+  # 声明的参数完全相同。
   #
-  # START_DATE has to match 02_labels'. 04 asserts that the panel it loads digests to the
-  # value 02_labels recorded against the label file it scores against, and the 1990-01-01
-  # default reads a different panel than labels written from 2000-01-01.
+  # START_DATE 必须与 02_labels 一致。04 断言所加载面板的摘要等于 02_labels
+  # 为其评分所依据的标签文件记录的值；默认的 1990-01-01 读取的面板，不同于
+  # 从 2000-01-01 开始写入标签时使用的面板。
   #
-  # XS_MIN_STOCKS is a floor on the cross-section a daily return distribution is summarized
-  # from. At the default 50 nearly every date in a 56-symbol checkout is dropped and the
-  # clustering has nothing to fit on.
+  # XS_MIN_STOCKS 是汇总每日收益分布时对横截面规模的下限。默认值为 50 时，
+  # 56 个标的的数据中几乎每个日期都会被删除，聚类便没有可用于拟合的数据。
   parameters:
     START_DATE: '2000-01-01'
     XS_MIN_STOCKS: 25
@@ -1392,26 +1362,22 @@ case_studies/us_equities_panel/04_model_based_features:
     entry therefore does NOT demonstrate criterion 13, self-containment; the sidecar gap is the
     fixture's and is owned by the session that regenerates it.
 
-# nasdaq100_microstructure 13 through 17 and 20 were blocked for one reason with two halves.
-# Both halves are gone; what follows records why, because the entries below are only correct if
-# they are.
+# nasdaq100_microstructure 的 13 至 17 和 20 曾因一个包含两部分的原因被阻塞。
+# 两部分现已解决，下文记录原因，因为只有在二者都解决后，下方条目才正确。
 #
-# The first half was that these notebooks were not on the research boundary. 14, 15, 16, 17 and
-# 20 called no `open_study` at all - they imported `run_backtest` and opened
-# `run_log/registry.db` with `sqlite3` directly - so none declared EXECUTION_TIER or WORKSPACE,
-# there was no preview tier to ask for, and a reduced run would have registered into the case
-# study's own artifacts. 14 through 17 now open through `open_study`. 13 and 20 read and
-# register nothing, so they take `read_only_study`, which resolves the root for a tier and
-# workspace without activating one.
+# 第一部分是这些笔记本未接入研究模块边界。14、15、16、17 和 20 根本不调用
+# `open_study`，而是导入 `run_backtest`，并通过 `sqlite3` 直接打开
+# `run_log/registry.db`。因此它们均未声明 EXECUTION_TIER 或 WORKSPACE，无法
+# 请求预览层级，缩减运行会注册到案例自身产物中。14 至 17 现在通过 `open_study`
+# 打开；13 和 20 只读取、不注册，因此使用 `read_only_study`，按层级和工作区
+# 解析根目录，而不执行激活。
 #
-# The second half was that there would be nothing for them to read: measured on 2026-09-06, the
-# canonical registry held 13 training_runs and 0 rows in prediction_sets, backtest_runs,
-# decision_artifacts, candidate_sets and fold_metrics. That was never a property of these
-# notebooks. The chain runs 06 through 12 into the same workspace first, and those eight now
-# pass, so the populations 13 compares and the prediction sets 14 sweeps are written by the
-# jobs ahead of them. 13 reads its population names from parameters, so the smoke run passes
-# the names a reduced run publishes under rather than the canonical ones, which resolve to
-# nothing in a workspace.
+# 第二部分是没有可供它们读取的内容：2026-09-06 测得，规范注册表含 13 行
+# training_runs，而 prediction_sets、backtest_runs、decision_artifacts、
+# candidate_sets 和 fold_metrics 均为 0 行。这从来不是这些笔记本自身的属性。
+# 流程先将 06 至 12 运行到同一工作区；这八本现在均已通过，因此 13 比较的总体
+# 和 14 扫描的预测集均由前面的作业写入。13 从参数读取总体名称，所以冒烟运行
+# 传入缩减运行发布时使用的名称，而非在工作区中无法解析到任何内容的规范名称。
 
 case_studies/nasdaq100_microstructure/13_model_analysis:
   parameters:
@@ -1431,10 +1397,10 @@ case_studies/nasdaq100_microstructure/14_backtest:
     EXECUTION_TIER: preview
     LABEL: fwd_ret_15m
     MAX_SYMBOLS: 12
-    # Two predictions over twelve schemes, not three over seventy-five. Measured 2026-09-09: the
-    # unreduced grid is 225 backtests at roughly 5.8 s each, which is 21 minutes and a production
-    # cost rather than a smoke one. The panel length is not the lever here and there is no date
-    # parameter to turn - `backtest.sweep.signal_nasdaq100` is what multiplies.
+    # 两组预测、十二种方案，而非三组预测、七十五种方案。2026-09-09 测得，
+    # 未缩减网格有 225 次回测，每次约 5.8 秒，共 21 分钟，属于生产运行而非
+    # 冒烟测试的开销。此处面板长度不起缩减作用，也没有可调日期参数；乘数来自
+    # `backtest.sweep.signal_nasdaq100`。
     TOP_N_PREDICTIONS: 2
     MAX_ENTRY_SCHEMES: 12
   writes: [backtest_runs, backtest_metrics, backtest_fold_metrics]
@@ -1483,16 +1449,15 @@ case_studies/nasdaq100_microstructure/20_strategy_analysis:
     holdout pair, one stage later. It is NOT exempt from the canonical run, where the holdout
     exists and the raise is the correct behaviour.
 
-# --- us_equities_panel: the two stages that cannot have a smoke run ----------------------------
+# --- us_equities_panel：无法进行冒烟运行的两个阶段 ---------------------------------------------
 #
-# The other fifteen stage-06-and-later notebooks in this case study are on the research boundary
-# and take a preview tier. They stay on test_smoke_configs.py's UNDECLARED ratchet because nothing
-# has measured them yet, not because anything refuses them, and a chain run is what moves them off
-# it. These two are a different statement: neither has an execution tier to ask for, so there is no
-# reduced run to measure.
+# 本案例其余十五本第 06 阶段及之后的笔记本均接入研究模块边界，接受预览层级。
+# 它们仍留在 test_smoke_configs.py 的 UNDECLARED 只减不增名单中，是因为尚未
+# 测量，而非被拒绝运行；实际运行整条流程才能将其移出。这里两本则不同：
+# 均没有可请求的执行层级，因此不存在可测量的缩减运行。
 #
-# Each names its own completion issue rather than a shared one, following the
-# nasdaq100_microstructure entries above.
+# 与上方 nasdaq100_microstructure 条目一样，每本分别指定自身的完成 issue，
+# 而非共用同一个 issue。
 
 case_studies/us_equities_panel/12_dl_weekly:
   writes: []

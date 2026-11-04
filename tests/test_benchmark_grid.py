@@ -1,13 +1,12 @@
-"""The committed benchmark must live on the grid its metrics are annualized for.
+"""已提交的 benchmark 必须基于其指标年化所采用的网格。
 
-The nasdaq100_microstructure benchmark was built on a 15-minute grid and annualized at
-``periods_per_year: 252``, which understated it by ``sqrt(6537/252)`` = 5.1x. Because the
-backtester aggregates to daily before it measures anything, every comparison in
-``18_strategy_analysis`` flattered the strategy by that factor. The three per-label files
-were also the same series: ``fwd_ret_5m.parquet`` and ``fwd_ret_15m.parquet`` were
-byte-identical frames, so a 5-minute strategy was measured against a 15-minute benchmark.
+nasdaq100_microstructure benchmark 基于 15 分钟网格构建，并按
+``periods_per_year: 252`` 年化；其指标因此被低估 ``sqrt(6537/252)`` = 5.1x。由于回测器会先
+将数据聚合为日频再计算，``18_strategy_analysis`` 中的每项比较都因此夸大了策略表现。三个逐标签文件
+实际上也是同一序列：``fwd_ret_5m.parquet`` 和 ``fwd_ret_15m.parquet`` 是字节完全一致的 frame，
+所以 5 分钟策略被拿来与 15 分钟 benchmark 比较。
 
-Regenerate with ``scripts/build_benchmark.py`` rather than editing these files.
+请用 ``scripts/build_benchmark.py`` 重新生成这些文件，不要直接编辑。
 """
 
 from __future__ import annotations
@@ -28,11 +27,11 @@ def _ids(paths):
 
 @pytest.mark.parametrize("meta_path", BENCHMARKS, ids=_ids(BENCHMARKS))
 def test_benchmark_is_one_row_per_session(meta_path: Path) -> None:
-    """A daily annualization needs a daily series: one row per calendar date."""
+    """按日频年化需要日频序列：每个日历日期一行。"""
     frame = pl.read_parquet(meta_path.with_suffix(".parquet"))
     ts = frame["timestamp"]
-    # Distinct TIMESTAMPS equalling the row count proves nothing - every intraday bar has
-    # a unique timestamp. The property is one row per calendar DATE.
+    # 即使不同的 TIMESTAMPS 数量等于行数也不能证明什么——每个日内 bar 都有唯一时间戳。
+    # 我们要验证的是每个日历 DATE 只有一行。
     dates = ts if ts.dtype == pl.Date else ts.dt.date()
     assert dates.n_unique() == frame.height, (
         f"{meta_path.parent.parent.name}/{meta_path.stem}: {frame.height} rows over "
@@ -44,7 +43,7 @@ def test_benchmark_is_one_row_per_session(meta_path: Path) -> None:
 
 @pytest.mark.parametrize("meta_path", BENCHMARKS, ids=_ids(BENCHMARKS))
 def test_benchmark_metrics_describe_their_own_parquet(meta_path: Path) -> None:
-    """``n_periods`` must count the rows actually in the file."""
+    """``n_periods`` 必须统计文件中的实际行数。"""
     meta = json.loads(meta_path.read_text())
     frame = pl.read_parquet(meta_path.with_suffix(".parquet"))
     overall = meta.get("by_period", {}).get("overall")
@@ -57,13 +56,11 @@ def test_benchmark_metrics_describe_their_own_parquet(meta_path: Path) -> None:
 
 
 def test_labels_of_one_case_study_do_not_share_a_benchmark_series() -> None:
-    """Two labels may agree on a daily grid, but not by holding the same intraday frame.
+    """两个标签可以使用相同的日频网格，但不能因为持有同一份日内 frame 而看起来一致。
 
-    The committed nasdaq files were identical because all three were the same 15-minute
-    series, not because the labels genuinely coincide. Identical daily frames are fine;
-    what is not fine is identical frames whose own JSONs claim different horizons AND a
-    non-daily grid, which the first test already rejects. This pins the weaker property
-    that every committed pair is at least consistent about its period count.
+    已提交的 nasdaq 文件完全相同，是因为三者都是同一份 15 分钟序列，而非这些标签确实一致。日频 frame 完全相同没有问题；
+    有问题的是 frame 完全相同，但各自的 JSON 声明了不同 horizon，且网格不是日频；第一项测试已会拒绝这种情况。
+    本测试固定的是较弱的性质：每一对已提交文件至少要在 period 数量上保持一致。
     """
     by_cs: dict[str, list[Path]] = {}
     for p in BENCHMARKS:
@@ -77,10 +74,9 @@ def test_labels_of_one_case_study_do_not_share_a_benchmark_series() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# Split handling. The NASDAQ-100 minute archive is unadjusted `last_trade_price`, so a
-# close-to-close return spans corporate actions: AAPL closes 499.23 on 2020-08-28 and
-# 129.04 on 2020-08-31, and TSLA splits 5:1 three days later. Both fall inside the
-# validation window, and read naively they are -74% and -80% sessions.
+# 拆股处理。NASDAQ-100 分钟归档中的 `last_trade_price` 未经调整，因此，收盘到收盘的收益会跨越公司行动：
+# AAPL 在 2020-08-28 收于 499.23，在 2020-08-31 收于 129.04；三天后 TSLA 进行 5:1 拆股。
+# 这些变化都落在验证窗口内，若直接读取，会产生 -74% 和 -80% 的单期收益。
 # --------------------------------------------------------------------------------------
 
 import sys
@@ -101,13 +97,13 @@ def _one_symbol(dates, closes, *, factor=None):
 
 
 def test_a_four_for_one_split_is_not_a_loss_when_a_factor_covers_it() -> None:
-    """`close * adj_factor` must be continuous through the split."""
+    """`close * adj_factor` 在拆股前后必须保持连续。"""
     import datetime as dt
 
     from build_benchmark import _equal_weight_daily
 
     dates = [dt.date(2020, 8, 27), dt.date(2020, 8, 28), dt.date(2020, 8, 31)]
-    # Unchanged investment value, then a 4:1 split: raw price quarters, factor quadruples.
+    # 投资价值不变，随后发生 4:1 拆股：原始价格降为四分之一，factor 增为四倍。
     frame = _one_symbol(dates, [500.0, 500.0, 125.0], factor=[8.0, 8.0, 32.0])
     ew = _equal_weight_daily(frame)
     assert ew.height == 2
@@ -117,7 +113,7 @@ def test_a_four_for_one_split_is_not_a_loss_when_a_factor_covers_it() -> None:
 
 
 def test_a_split_in_an_unadjusted_symbol_leaves_the_cross_section() -> None:
-    """With no factor available, the split session is dropped rather than counted."""
+    """没有可用 factor 时，应丢弃拆股所在的交易时段，而不是将其计入。"""
     import datetime as dt
 
     from build_benchmark import _equal_weight_daily
@@ -130,7 +126,7 @@ def test_a_split_in_an_unadjusted_symbol_leaves_the_cross_section() -> None:
 
 
 def test_a_genuine_crash_is_not_mistaken_for_a_split() -> None:
-    """A -40% session is a move, not a corporate action, and must stay in the panel."""
+    """-40% 的单期变化属于价格变动，而非公司行动，必须保留在面板中。"""
     import datetime as dt
 
     from build_benchmark import _equal_weight_daily
@@ -143,12 +139,11 @@ def test_a_genuine_crash_is_not_mistaken_for_a_split() -> None:
 
 
 def test_a_factor_coverage_boundary_produces_no_return() -> None:
-    """Adjusted and raw prices are different scales and must never divide one another.
+    """调整价与原始价格采用不同尺度，绝不能彼此相除。
 
-    Falling back to the raw close per row means a symbol whose factor coverage starts,
-    ends, or has a hole divides an adjusted price by an unadjusted one. Unchanged closes
-    of 100 with factors [8, null, 8] would read as -87.5% then +700%, and the residual
-    split screen cannot catch it because the raw ratio is exactly 1.
+    若逐行回退到原始收盘价，当某个 symbol 的 factor 覆盖从中途开始、提前结束或存在缺口时，
+    就会出现调整价除以未调整价格的情况。收盘价均为 100、factor 为 [8, null, 8] 时，会计算出 -87.5% 后再 +700%；
+    残余拆股筛查也无法发现，因为原始价格比率恰好为 1。
     """
     import datetime as dt
 

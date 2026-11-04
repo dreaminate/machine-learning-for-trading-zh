@@ -1,24 +1,10 @@
-"""A bound on prediction age changes the result, so it has to change the identity.
+"""预测时效上限会改变回测结果，因此必须反映在身份中。
 
-ml4t/agent-workspace#1135. `17_costs.py` aligns minute predictions onto coarser bars with a
-backward as-of join. That join produces a null only *before* a symbol's series begins, so
-dropping nulls trims the leading edge and nothing else: every bar after a symbol's series
-*ends* reuses its last score for as long as the panel runs. Measured on this registry's
-`fwd_dir_15m` predictions, eleven of 113 symbols stop mid-sample and the oldest match the
-join produced was 252 sessions - the whole panel.
+ml4t/agent-workspace#1135。`17_costs.py` 会通过向后 as-of join，将分钟级预测对齐到更粗粒度的 bar 上。该联接只会在标的序列开始之前产生空值，因此删除空值只会裁去前缘，不会处理其他部分：标的序列*结束*之后的每根 bar 都会在面板剩余期间继续沿用其最后一次评分。该注册表的 `fwd_dir_15m` 预测测量显示，113 个标的中有 11 个在样本中途停止，联接产生的最长匹配为 252 个交易时段，即整个面板长度。
 
-Bounding that age fixes what the backtest is computed from and touches neither
-`prediction_hash` nor the strategy spec, so without a declaration a bounded run and an
-unbounded one hash alike and the second is served the first's result. That is
-ml4t/agent-workspace#911 exactly, one level over: there the reduction was the price panel,
-here it is the aligned predictions, and in both the caller has to declare what it did before
-it hashes.
+限制预测时效会改变回测使用的数据，但不会改变 `prediction_hash` 或策略规格。因此，若不作声明，有限时效和无限时效的运行会得到相同哈希，后者就会读取前者的结果。这与 ml4t/agent-workspace#911 完全相同，只是发生在上一层：当时缩减的是价格面板，此处缩减的是对齐后的预测；两种情况下，调用方都必须在计算哈希前声明所作的缩减。
 
-`prediction_age_declaration` builds the declaration and
-`build_backtest_spec(prediction_age=...)` puts it in `strategy.signal`, which is hashed
-whole. A caller that declares nothing produces the spec it produced before the parameter
-existed, which is what leaves every registered backtest at the identity it was written
-under - the first two tests hold both halves of that.
+`prediction_age_declaration` 会构建声明，而 `build_backtest_spec(prediction_age=...)` 会将其放在 `strategy.signal` 中，并整体纳入哈希。如果调用方没有声明任何时效上限，就会生成与该参数存在前完全相同的规格，因此所有已登记回测的身份保持原样；前两项测试会分别验证这两个方面。
 """
 
 from __future__ import annotations
@@ -68,7 +54,7 @@ def _declaration(*, dropped: int = 19_667, kept: int = 283_974, symbols: int = 1
 
 
 def test_a_cadence_that_drops_nothing_hashes_exactly_as_it_did_before() -> None:
-    """The compatibility half, and why the key is emitted only when it is earned."""
+    """兼容性检查的另一半，以及为何仅在确实应用上限时才写入该键。"""
     without = _spec()
     explicit_none = _spec(prediction_age=None)
 
@@ -77,23 +63,17 @@ def test_a_cadence_that_drops_nothing_hashes_exactly_as_it_did_before() -> None:
 
 
 def test_a_bound_that_drops_rows_gets_an_identity_of_its_own() -> None:
-    """The defect. Without this the fix is invisible to a registry that already holds a row.
+    """复现缺陷。若没有此项检查，对于已经保存结果行的注册表，修复就不可见。
 
-    `prediction_hash` names the prediction set, not the subset of it this run was computed
-    from, and the strategy spec is untouched by a filter on the aligned frame. So a warm
-    re-run of an already-swept cadence returns the unbounded numbers and nothing says so.
+    `prediction_hash` 标识的是完整预测集，而非本次运行实际使用的子集；对齐数据帧上的筛选也不会改变策略规格。因此，重新运行已扫描过的频率时，会返回未经时效限制的旧结果，且没有任何信息表明这一点。
     """
     assert _hash(_spec()) != _hash(_spec(prediction_age=_declaration()))
 
 
 def test_two_different_drops_are_two_identities() -> None:
-    """The counts are in the declaration, not only the bound.
+    """声明中不仅要记录时效上限，还要记录筛选后的数量。
 
-    Two runs can declare the same tolerance and be computed from different rows: the
-    prediction set behind them moves on every refit, and a universe that left earlier is a
-    different portfolio at the same bound. A declaration carrying only `max_age_sessions`
-    would collapse those into one identity, which is the failure this whole key exists to
-    prevent rather than a smaller version of it.
+    两次运行可以声明相同的时效容差，却使用不同的数据行：它们所依据的预测集会随每次重拟合而变化；即使时效上限相同，较早移出总体的标的也会形成不同的投资组合。若声明只包含 `max_age_sessions`，就会将这些运行合并成同一身份，这正是整个键要防止的缺陷。
     """
     thirty_minute = _spec(prediction_age=_declaration(dropped=19_667, kept=283_974))
     four_hour = _spec(prediction_age=_declaration(dropped=3_593, kept=51_762))
@@ -102,21 +82,18 @@ def test_two_different_drops_are_two_identities() -> None:
 
 
 def test_a_bound_that_removed_nothing_cannot_be_declared() -> None:
-    """A declaration for a bound that did nothing would re-key a run for no change in it.
+    """若声明的上限没有筛除任何数据，就不应在实际结果未变时更改运行身份。
 
-    The refusal is what keeps the compatibility half above true by construction rather than
-    by the caller remembering: there is no way to spell "bounded, dropped zero" in a spec.
+    拒绝此类声明可以通过规格结构本身保证上方的兼容性，而非依赖调用方记忆规则：规格中不允许表达“设置了时效上限，但未筛除任何行”。
     """
     with pytest.raises(ValueError, match="removed rows"):
         prediction_age_declaration(max_age_sessions=1, dropped=0, kept=283_974, symbols_dropped=0)
 
 
 def test_the_declaration_reaches_the_hashed_block_rather_than_sitting_beside_it() -> None:
-    """Where it lands is the whole mechanism, so it is asserted rather than assumed.
+    """参数写入的位置决定了机制是否生效，因此必须明确断言，而不能假定正确。
 
-    `strategy.signal` is hashed whole. A key written anywhere `_hashable_strategy_spec`
-    strips, or outside `strategy`, would read as a declaration and change no identity - which
-    is indistinguishable from the defect it is meant to close.
+    `strategy.signal` 会整体参与哈希。若将键写入 `_hashable_strategy_spec` 会剥除的字段中，或写在 `strategy` 以外，它看起来像作出了声明，实际却不会改变身份；这与本功能要修复的缺陷无法区分。
     """
     spec = _spec(prediction_age=_declaration())
 

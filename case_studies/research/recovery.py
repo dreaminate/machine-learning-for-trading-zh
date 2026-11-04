@@ -25,25 +25,19 @@ def _sha256(path: Path) -> str:
 
 
 def _relative(root: Path, path: Path) -> str:
-    """Return the artifact's path within the study's own address space.
+    """返回制品在 Study 自身路径空间中的地址。
 
-    Deliberately does not resolve symlinks. A study whose ``run_log`` is a symlink into
-    a shared artifact store resolves its artifacts out of the study root, so resolving
-    rejects a file that is inside the study as the study addresses it. A study whose
-    ``run_log`` is a real directory - one driven through ``ML4T_OUTPUT_DIR`` - never
-    leaves the root and never saw this, which is the whole of why it survived earlier
-    runs. The trigger is the layout, not the execution tier.
+    刻意不解析符号链接。若某个 Study 的 ``run_log`` 是指向共享制品存储的符号链接，制品解析后的路径会位于 Study 根目录之外；
+    因此解析路径会拒绝一个按 Study 自身的路径体系实际上位于其内部的文件。若 ``run_log`` 是真实目录——例如由
+    ``ML4T_OUTPUT_DIR`` 驱动的情况——路径则不会离开根目录，因此此前运行没有遇到该问题；这就是它能够通过早期运行的全部原因。
+    触发条件是目录布局，而非执行层级。
 
-    Resolving was also wrong for the value's purpose. The result is a study-relative
-    label: ``reusable_fold`` compares it against the stored row, and where it is joined
-    back to open the artifact - ``scripts/prove_cme_futures_interface.py`` does exactly
-    this - it is joined onto the study root, so it has to address the artifact the way
-    the study does. A resolved label does not survive that join, and it silently
-    depends on where the symlink pointed when it was written, so re-pointing the store
-    would stop a completed fold from matching and re-run work that was already done.
+    从用途上说，解析路径也是错误的。结果是一个相对于 Study 的标签：``reusable_fold`` 会将它与存储行比较；若需要重新
+    打开制品——``scripts/prove_cme_futures_interface.py`` 就是如此——该标签会与 Study 根目录拼接，因此必须按 Study 自身
+    使用的路径来标识制品。解析后的标签无法在这次拼接中保持有效，而且会悄悄依赖写入时符号链接指向的位置；
+    若之后重新指向存储位置，已完成的折就无法匹配，导致已完成的工作被再次运行。
 
-    ``..`` is still normalized away, without following symlinks, so a path that climbs
-    out of the study root is rejected rather than recorded as a label containing ``..``.
+    ``..`` 仍会在不跟随符号链接的情况下规范化清除，因此若路径越出 Study 根目录，就会遭到拒绝，而不会被记录成包含 ``..`` 的标签。
     """
     relative = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
     if relative == os.pardir or relative.startswith(f"{os.pardir}{os.sep}"):

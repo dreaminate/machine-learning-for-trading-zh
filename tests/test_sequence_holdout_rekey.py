@@ -1,18 +1,13 @@
-"""The sequence and TabM holdout hooks must CALL the validation key rule, not restate it.
+"""sequence 和 TabM 的 holdout hook 必须调用 validation key 规则，不能重新实现一份。
 
-`validate_locked_expected_keys` compares a spec's eligibility manifest against the rule that
-wrote it. So a hook that computes the manifest by its own copy of the rule produces a holdout
-that registers, validates, and is wrong exactly where nothing looks - the check and the value
-agree because they came from the same mistake.
+`validate_locked_expected_keys` 会将 spec 的 eligibility manifest 与生成它的规则进行比较。因此，若 hook 用自己的规则副本计算 manifest，
+就会生成一个能够登记、通过校验，却恰好在无迹可查处出错的 holdout——检查和取值都一致，因为它们来自同一个错误。
 
-The equality tests below are therefore the weaker half. The half that matters replaces the
-shared key function with one returning a recognisably different frame and requires the hook's
-answer to change with it: a hook that had restated the rule would ignore the replacement and
-keep returning the right answer, which is the failure this file exists to catch.
+因此，下方的等值测试只覆盖较弱的一半。关键测试会用一个返回明显不同 frame 的函数替换共享 key 函数，并要求 hook 的结果随之变化：
+若 hook 重新实现了该规则，它就会忽略替换函数并继续返回原本“正确”的结果；本文件正是为了捕获这一失败。
 
-`sp500_options` is why these hooks exist. Correcting its label buffer to calendar time moved
-the selected configuration from `linear/lasso_f0.7` to `deep_learning/patchtst`, and until
-then no case study had ever asked a sequence family for a holdout.
+这些 hook 的来源是 `sp500_options`。将其 label buffer 修正为日历时间后，选中的配置从 `linear/lasso_f0.7` 变成了
+`deep_learning/patchtst`；此前没有任何案例研究要求 sequence 模型族生成 holdout。
 """
 
 from __future__ import annotations
@@ -67,8 +62,7 @@ def study(monkeypatch: pytest.MonkeyPatch) -> Any:
         class_values=[],
         eval_label_col=None,
         temporal_by_fold=None,
-        # Empty rather than None: the Darts key builder is handed `list(mds.temporal_keys)`
-        # unconditionally, so None is a shape production never presents it with.
+        # 用空列表而非 None：Darts key builder 会无条件接收 `list(mds.temporal_keys)`，因此生产环境不会给它传入 None。
         temporal_keys=[],
         temporal_feature_names=[],
         input_lineage={"artifacts": []},
@@ -136,7 +130,7 @@ def _tabm_spec() -> dict[str, Any]:
 
 
 def _marker_frame() -> pl.DataFrame:
-    """A frame no real derivation would return, so its digest identifies its source."""
+    """构造真实计算不会返回的 frame，以便 digest 能标识数据来源。"""
     return pl.DataFrame(
         {"symbol": ["Z"], "timestamp": [datetime(2016, 6, 30)], "fold": [2]},
         schema={"symbol": pl.String, "timestamp": pl.Datetime, "fold": pl.Int64},
@@ -158,7 +152,7 @@ def test_the_sequence_hook_writes_a_one_fold_manifest(study: Any) -> None:
 def test_the_sequence_hook_takes_its_keys_from_sequence_validation_keys(
     study: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Replace the rule and the hook's answer has to move with it."""
+    """替换规则后，hook 返回的结果也必须随之改变。"""
     from case_studies.utils import deep_learning
 
     marker = _marker_frame()
@@ -179,7 +173,7 @@ def test_the_sequence_hook_takes_its_keys_from_sequence_validation_keys(
 def test_the_darts_branch_takes_its_keys_from_darts_validation_keys(
     study: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The branch no shipped configuration exercises is held to the same rule."""
+    """尚无已发布配置使用的分支，也必须遵循同一规则。"""
     from case_studies.utils import darts_forecasting, deep_learning
 
     marker = _marker_frame()
@@ -198,7 +192,7 @@ def test_the_darts_branch_takes_its_keys_from_darts_validation_keys(
 def test_the_tabm_hook_takes_its_keys_from_tabm_expected_keys(
     study: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The family no case study has selected for a holdout is held to the same rule."""
+    """尚无案例研究选择其生成 holdout 的模型族，也必须遵循同一规则。"""
     from case_studies.utils import tabular_dl
 
     marker = _marker_frame()
@@ -219,14 +213,11 @@ def test_the_tabm_hook_takes_its_keys_from_tabm_expected_keys(
 def test_the_tabm_hook_rekeys_class_weights_from_the_function_that_wrote_them(
     study: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A classification spec carries a second fold-keyed field, and it has to move too.
+    """分类 spec 还包含另一个以 fold 为键的字段，该字段也必须同步更新。
 
-    `validate_locked_holdout_keying` refuses a spec whose
-    `task.imbalance.effective_class_weights_by_fold` is still keyed to the validation folds, so
-    a hook that re-keys only `expected_prediction_keys` produces a spec that registers and then
-    fails at reconstruction. The weights come from `_tabm_class_weights_by_fold` - the function
-    that wrote the validation ones - rather than from a second statement of the same rule, which
-    is what this replaces it to prove.
+    若 `task.imbalance.effective_class_weights_by_fold` 仍以 validation folds 为键，`validate_locked_holdout_keying` 会拒绝该 spec。
+    因此，hook 若只重新设置 `expected_prediction_keys` 的键，就会生成一个能够登记、却在重建时失败的 spec。权重应由
+    `_tabm_class_weights_by_fold` 生成，也就是写入 validation 权重时使用的函数，而不是再写一份相同规则；此处即用于证明这一点。
     """
     from case_studies.utils import tabular_dl
 
@@ -251,7 +242,7 @@ def test_the_tabm_hook_rekeys_class_weights_from_the_function_that_wrote_them(
 def test_a_regression_spec_keeps_no_class_weights_to_rekey(
     study: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The common case must not acquire a field the family never wrote."""
+    """常见情况不能凭空获得该模型族从未写入的字段。"""
     from case_studies.utils import tabular_dl
 
     monkeypatch.setattr(tabular_dl, "_tabm_expected_keys", lambda *a, **k: _marker_frame())

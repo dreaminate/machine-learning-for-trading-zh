@@ -1,31 +1,31 @@
-"""Chapter and data path management for ML4T notebooks.
+"""ML4T Notebook 的章节路径与数据路径管理。
 
-This module provides:
-1. CHAPTERS - Canonical registry of chapter numbers to directory names
-2. get_chapter_dir() - Type-safe chapter path access
-3. get_case_study_dir() - Centralized case study artifact store
-4. get_output_dir() - Chapter-local outputs (non-case-study data)
-5. CH01-CH27 - Direct chapter path constants
+本模块提供：
+1. CHAPTERS：章节编号到目录名的规范注册表
+2. get_chapter_dir()：类型安全的章节路径访问
+3. get_case_study_dir()：集中式案例研究产物存储
+4. get_output_dir()：章节本地输出（非案例研究数据）
+5. CH01-CH27：可直接导入的章节路径常量
 
-Naming Convention:
-- Dataset IDs: etf, crypto, futures, fx, equities_us, equities_nasdaq100, options_sp500
-- Strategy IDs: etfs, crypto_perps_funding, cme_futures, fx_pairs, us_equities_panel,
+命名约定：
+- 数据集 ID： etf, crypto, futures, fx, equities_us, equities_nasdaq100, options_sp500
+- 策略 ID： etfs, crypto_perps_funding, cme_futures, fx_pairs, us_equities_panel,
                 nasdaq100_microstructure, sp500_equity_option_analytics, sp500_options,
                 us_firm_characteristics
 
-Usage:
+用法：
     from utils.paths import get_case_study_dir
 
-    # Write features in Ch7
+    # 在第 7 章写入特征
     CASE_DIR = get_case_study_dir("etfs")
     features.write_parquet(CASE_DIR / "features" / "features.parquet")
 
-    # Read features in Ch9
+    # 在第 9 章读取特征
     CASE_DIR = get_case_study_dir("etfs")
     features = pl.read_parquet(CASE_DIR / "features" / "features.parquet")
     predictions.write_parquet(CASE_DIR / "models" / "linear" / "predictions.parquet")
 
-    # Chapter-local outputs (benchmarks, demonstrations - NOT case studies)
+    # 章节本地输出，供基准测试和演示使用，不用于案例研究
     from utils.paths import get_output_dir
     OUTPUT_DIR = get_output_dir(7, "benchmark_results")
 """
@@ -34,20 +34,18 @@ import os
 from pathlib import Path
 
 # =============================================================================
-# Core Paths
+# 核心路径
 # =============================================================================
 
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 
-# The same root without following symlinks. A `--case-study` worktree wires its
-# heavy state (`run_log/`, `features/`, `labels/`) in by symlink, so a path that
-# lives inside the repo through one of those links resolves to the canonical
-# artifact store outside it. Relativizing has to be tried against the path as
-# written before anything is resolved.
+# 同一个根目录，但不跟随符号链接。`--case-study` 工作树通过符号链接接入大型状态数据，
+# 包括 `run_log/`、`features/`、`labels/`，因此经这些链接位于仓库内的路径，
+# 解析后会指向仓库外的规范产物存储。必须先尝试按原始路径写法计算相对路径，再解析链接。
 _REPO_ROOT_AS_WRITTEN = Path(os.path.abspath(Path(__file__).parent.parent))
 
 # =============================================================================
-# Chapter Registry (Single Source of Truth)
+# 章节注册表，唯一权威来源
 # =============================================================================
 
 CHAPTERS: dict[int, str] = {
@@ -80,11 +78,11 @@ CHAPTERS: dict[int, str] = {
     27: "27_systematic_edge",
 }
 
-# Sub-chapters (not in main sequence)
+# 子章节（不属于主线序列）
 SUB_CHAPTERS: dict[str, str] = {}
 
-# Strategy IDs (Tier 3 naming)
-# Updated 2026-02-12 to match case_studies/ directory structure
+# 策略 ID，第 3 层命名
+# 2026-02-12 更新，以匹配 case_studies/ 目录结构
 STRATEGY_IDS = frozenset(
     {
         "etfs",
@@ -100,14 +98,14 @@ STRATEGY_IDS = frozenset(
 )
 
 
-# Stage mapping: chapter number → subdirectory within case_studies/{strategy}/
-# Used as documentation reference; notebooks use string literals directly.
-# Updated 2026-02-25 for 27-chapter scheme (old Ch16+21 merged → Ch20)
+# 阶段映射：章节编号 -> case_studies/{strategy}/ 下的子目录。
+# 仅作为文档参考；notebook 仍直接使用字符串字面量。
+# 2026-02-25 更新为 27 章方案（旧 Ch16+21 合并到 Ch20）
 CHAPTER_STAGES: dict[int, str] = {
     6: "exploration",
     7: "labels",
     8: "features",
-    9: "features",  # Temporal features
+    9: "features",  # 时间序列特征
     10: "features/text",
     11: "models/linear",
     12: "models/gbm",
@@ -123,21 +121,20 @@ CHAPTER_STAGES: dict[int, str] = {
 
 
 # =============================================================================
-# Chapter Path Functions
+# 章节路径函数
 # =============================================================================
 
 
 def display_path(path: Path | str) -> str:
-    """Return a portable, reader-safe display path for notebook output.
+    """返回可移植、适合向读者展示的 Notebook 输出路径。
 
-    Use in `print(...)` statements inside notebooks so the committed cell
-    output never bakes in machine-specific absolute paths (e.g. `/home/<user>/...`).
+    在 Notebook 的 `print(...)` 中使用，使已提交的单元输出不包含特定机器的绝对路径，
+    例如 `/home/<user>/...`。
 
-    A path inside the repository stays relative even when it is reached through a
-    symlink, which is the normal state of a `new-worktree.sh --case-study`
-    worktree: `run_log/`, `features/` and `labels/` are links into
-    `~/ml4t/artifacts/`, so resolving first would relativize against the wrong
-    root and print the absolute store path.
+    仓库内的路径即使通过符号链接访问，也应保持相对形式。
+    `new-worktree.sh --case-study` 工作树通常就是这种状态：
+    `run_log/`、`features/` 和 `labels/` 都是指向 `~/ml4t/artifacts/` 的链接。
+    若先解析链接，就会相对于错误的根目录计算路径，并打印产物存储的绝对路径。
     """
     as_written = Path(os.path.abspath(path))
     resolved = as_written.resolve()
@@ -165,18 +162,18 @@ def display_path(path: Path | str) -> str:
 
 
 def get_chapter_dir(chapter: int | str) -> Path:
-    """Get the directory path for a chapter.
+    """获取章节目录路径。
 
-    Args:
-        chapter: Chapter number (1-27)
+    参数：
+        chapter: 章节编号（1-27）
 
-    Returns:
-        Absolute path to chapter directory
+    返回：
+        章节目录的绝对路径
 
-    Raises:
-        ValueError: If chapter number is invalid
+    异常：
+        ValueError: 章节编号无效时抛出
 
-    Examples:
+    示例：
         >>> get_chapter_dir(7)
         ML4T_PATH / "code/07_feature_engineering"
     """
@@ -185,7 +182,7 @@ def get_chapter_dir(chapter: int | str) -> Path:
             raise ValueError(f"Invalid chapter number: {chapter}. Valid: 1-27")
         return REPO_ROOT / CHAPTERS[chapter]
 
-    # String: check sub-chapters
+    # 字符串：检查子章节
     if chapter in SUB_CHAPTERS:
         return REPO_ROOT / SUB_CHAPTERS[chapter]
 
@@ -201,45 +198,45 @@ def get_output_dir(
     *,
     create: bool = True,
 ) -> Path:
-    """Get output directory for cross-chapter data flow.
+    """获取跨章节数据流的输出目录。
 
-    This is the primary function for case study data that flows between chapters:
-    - Ch7 creates features.parquet -> Ch9 reads for signal evaluation
-    - Ch9 creates signals.parquet -> Ch12 reads for ML pipeline
-    - Ch12 creates predictions.parquet -> Ch18 reads for backtest
+    这是案例研究数据跨章节流转时的主函数：
+    - 第 7 章创建 features.parquet -> 第 9 章读取并评估信号
+    - 第 9 章创建 signals.parquet -> 第 12 章读取并用于机器学习流程
+    - 第 12 章创建 predictions.parquet -> 第 18 章读取并回测
 
-    When ML4T_OUTPUT_DIR is set (e.g., by pytest), outputs are redirected to
-    a temporary directory to prevent tests from overwriting production data.
+    设置 ML4T_OUTPUT_DIR 时（例如 pytest），输出会重定向到临时目录，避免测试
+    覆盖生产数据。
 
-    Args:
-        chapter: Chapter number (1-27) or sub-chapter ID
-        strategy_id: Strategy identifier (e.g., "etfs", "crypto_perps_funding")
-        create: If True, create directory if it doesn't exist
+    参数：
+        chapter: 章节编号（1-27）或子章节 ID
+        strategy_id: 策略标识符（例如 "etfs", "crypto_perps_funding"）
+        create: 若为 True，则在目录不存在时创建
 
-    Returns:
-        Path to output directory: {chapter_dir}/output/{strategy_id}/
+    返回：
+        输出目录路径：{chapter_dir}/output/{strategy_id}/
 
-    Examples:
+    示例：
         >>> get_output_dir(7, "etfs")
         PosixPath('.../07_defining_the_learning_task/output/etfs')
 
-        >>> # Read from previous chapter
+        >>> # 读取前一章节产物
         >>> features = pl.read_parquet(get_output_dir(7, "etfs") / "features.parquet")
 
-        >>> # In test mode with ML4T_OUTPUT_DIR=/tmp/test
+        >>> # 在 ML4T_OUTPUT_DIR=/tmp/test 的测试模式中
         >>> get_output_dir(7, "etfs")
         PosixPath('/tmp/test/ch07_etfs')
     """
     import os
 
-    # Test mode: allow chapter outputs to redirect independently from case studies.
+    # 测试模式：允许章节输出独立于案例研究输出重定向。
     test_output = os.environ.get("ML4T_CHAPTER_OUTPUT_DIR") or os.environ.get("ML4T_OUTPUT_DIR")
     if test_output:
-        # Get chapter number for directory naming
+        # 获取章节编号，用于目录命名
         if isinstance(chapter, int):
             ch_num = chapter
         else:
-            # Sub-chapter: use string as-is
+            # 子章节：字符串原样使用
             ch_num = chapter
         output_dir = (
             Path(test_output) / f"ch{ch_num:02d}_{strategy_id}"
@@ -250,7 +247,7 @@ def get_output_dir(
             output_dir.mkdir(parents=True, exist_ok=True)
         return output_dir
 
-    # Production mode: normal chapter output
+    # 生产模式：使用正常章节输出目录
     chapter_dir = get_chapter_dir(chapter)
     output_dir = chapter_dir / "output" / strategy_id
 
@@ -261,19 +258,18 @@ def get_output_dir(
 
 
 def require_chapter_inputs(inputs: dict[Path, str]) -> None:
-    """Refuse to continue when an input an earlier notebook produces is absent.
+    """前序 Notebook 生成的必需输入缺失时，拒绝继续运行。
 
-    Chapter outputs are gitignored (`.gitignore`: `*/output/`), so a fresh clone or a
-    fresh worktree has none of them. A notebook that substitutes defaults instead runs
-    to completion, reports no error, and writes a page with no figures on it - the
-    provenance stamp applies and the commit hooks pass, so the empty page is
-    committable. Raising here is what turns that into a stop.
+    章节输出被 Git 忽略（`.gitignore` 中的 `*/output/`），因此新克隆或新工作树中没有这些文件。
+    如果 Notebook 用默认值替代，仍会正常运行完毕、不报错，却写出没有图表的页面。
+    该页面能写入溯源记录、通过提交钩子，因此可以被提交。
+    在这里抛出异常，才能使这种情况停止。
 
-    Args:
-        inputs: Each required path mapped to the notebook stem that produces it.
+    参数：
+        inputs: 每个必需路径到生成它的 Notebook 文件名主体的映射。
 
-    Raises:
-        FileNotFoundError: Naming every missing path and the notebook to run for it.
+    异常：
+        FileNotFoundError: 列出每个缺失路径及需要运行的对应 Notebook。
     """
     missing = [(path, producer) for path, producer in inputs.items() if not path.exists()]
     if not missing:
@@ -292,7 +288,7 @@ def require_chapter_inputs(inputs: dict[Path, str]) -> None:
 
 
 def get_case_study_source_dir(strategy_id: str) -> Path:
-    """Get the source-controlled case study directory, preferring sibling dev assets."""
+    """获取受版本控制的案例研究目录，优先使用同级开发资产。"""
     dev_case_dir = REPO_ROOT.parent / "dev" / "case_studies" / strategy_id
     if dev_case_dir.exists():
         return dev_case_dir
@@ -300,53 +296,53 @@ def get_case_study_source_dir(strategy_id: str) -> Path:
 
 
 def get_case_study_dir(strategy_id: str, *, create: bool = True) -> Path:
-    """Get the case study directory for a strategy.
+    """获取某个策略的案例研究目录。
 
-    Case studies are centralized under CASE_STUDIES_DIR (default: repo_root/case_studies/).
-    Each strategy has its own directory with stage-based subdirectories:
+    案例研究集中放在 CASE_STUDIES_DIR 下（默认：repo_root/case_studies/）。
+    每个策略都有自己的目录，并按阶段组织子目录：
 
         case_studies/{strategy_id}/
-        ├── exploration/           # Ch6 priors & EDA
-        ├── labels/                # Ch7 labels & evaluation
-        ├── features/              # Ch8-10 feature engineering
-        ├── models/                # Ch11-15 ML models
+        ├── exploration/           # 第 6 章先验与 EDA
+        ├── labels/                # 第 7 章标签与评估
+        ├── features/              # 第 8-10 章特征工程
+        ├── models/                # 第 11-15 章机器学习模型
         │   ├── linear/            # Ch11
         │   ├── gbm/               # Ch12
         │   ├── deep_learning/     # Ch13
         │   ├── latent_factors/    # Ch14
         │   └── causal/            # Ch15
-        ├── backtest/              # Ch16-19 strategy implementation
+        ├── backtest/              # 第 16-19 章策略实现
         │   ├── simulation/        # Ch16
         │   ├── portfolio/         # Ch17
         │   ├── costs/             # Ch18
         │   └── risk/              # Ch19
-        └── synthesis/             # Ch20 strategy development synthesis
+        └── synthesis/             # 第 20 章策略开发综合
 
-    When ML4T_OUTPUT_DIR is set (e.g., by pytest), outputs are redirected to
-    a temporary directory to prevent tests from overwriting production data.
+    设置 ML4T_OUTPUT_DIR 时（例如 pytest），输出会重定向到临时目录，避免测试
+    覆盖生产数据。
 
-    Args:
-        strategy_id: Strategy identifier (e.g., "etfs", "crypto_perps_funding")
-        create: If True, create directory if it doesn't exist
+    参数：
+        strategy_id: 策略标识符（例如 "etfs", "crypto_perps_funding"）
+        create: 若为 True，则在目录不存在时创建
 
-    Returns:
-        Path to case study directory: case_studies/{strategy_id}/
+    返回：
+        案例研究目录路径：case_studies/{strategy_id}/
 
-    Examples:
+    示例：
         >>> get_case_study_dir("etfs")
         PosixPath('.../case_studies/etfs')
 
-        >>> # Typical usage with stage subdirectory
+        >>> # 配合阶段子目录的典型用法
         >>> CASE_DIR = get_case_study_dir("etfs")
         >>> features.write_parquet(CASE_DIR / "features" / "features.parquet")
 
-        >>> # In test mode with ML4T_OUTPUT_DIR=/tmp/test
+        >>> # 在 ML4T_OUTPUT_DIR=/tmp/test 的测试模式中
         >>> get_case_study_dir("etfs")
         PosixPath('/tmp/test/etfs')
     """
     import os
 
-    # Test mode: redirect to temp directory (prevents overwriting production data)
+    # 测试模式：重定向到临时目录（避免覆盖生产数据）
     test_output = os.environ.get("ML4T_OUTPUT_DIR")
     if test_output:
         output_dir = Path(test_output) / strategy_id
@@ -362,29 +358,27 @@ def get_case_study_dir(strategy_id: str, *, create: bool = True) -> Path:
 
 
 # =============================================================================
-# Registry access
+# 注册表访问
 # =============================================================================
 
 
 def registry_readonly_uri(registry: Path | str) -> str:
-    """Build a read-only SQLite URI for a case-study registry.
+    """为案例研究注册表构建只读 SQLite URI。
 
-    ``mode=ro`` is what makes the connection read-only. ``immutable=1`` promises SQLite
-    something else - that the file cannot change while it is open - and on that promise it
-    skips locking and never opens the ``-wal`` sidecar, so it reads whatever the main file
-    held before the most recent commits.
+    ``mode=ro`` 才使连接只读。``immutable=1`` 向 SQLite 作出的是另一项承诺：
+    文件在打开期间不会变化。基于这一承诺，SQLite 跳过加锁，也不打开 ``-wal`` 配套文件，
+    因而读取的是主文件在最近几次提交之前保存的内容。
 
-    The promise is true of exactly one registry: one that ``scripts/download_artifacts.py``
-    installed, which verifies the bundle against its manifest and then leaves the whole
-    ``run_log`` tree unwritable. There the flag is also required, because the registries are
-    WAL-mode and a WAL reader has to create the ``-shm`` sidecar unless it is told the file
-    cannot change; without it the first query raises ``attempt to write a readonly database``.
-    So the flag is decided by whether anything can still write to the directory, which is the
-    same condition that makes the promise true.
+    只有一种注册表符合这一承诺：由 ``scripts/download_artifacts.py`` 安装的注册表。
+    安装器按清单验证发布包后，会使整个 ``run_log`` 目录树不可写。
+    此时也必须使用该标志，因为注册表采用 WAL 模式；除非获知文件不可变，
+    WAL 读取方就需要创建 ``-shm`` 配套文件，否则首次查询会抛出
+    ``attempt to write a readonly database``。
+    因此，是否设置该标志取决于目录是否仍可被写入，这也正是上述承诺成立的条件。
     """
     path = Path(registry).resolve()
-    # `as_uri()` percent-encodes the path. Interpolating it raw would let a checkout whose
-    # path contains `?` or `#` be read as URI syntax and open some other file, or none.
+    # `as_uri()` 对路径进行百分号编码。若直接插入原始路径，检出目录中的 `?` 或 `#`
+    # 会被解释为 URI 语法，导致打开其他文件，或无法打开任何文件。
     uri = f"{path.as_uri()}?mode=ro"
     if not os.access(path.parent, os.W_OK):
         uri += "&immutable=1"
@@ -392,7 +386,7 @@ def registry_readonly_uri(registry: Path | str) -> str:
 
 
 # =============================================================================
-# Dataset IDs (Tier 2 naming)
+# 数据集 ID，第 2 层命名
 # =============================================================================
 
 DATASET_IDS = frozenset(
@@ -410,7 +404,7 @@ DATASET_IDS = frozenset(
 
 
 # =============================================================================
-# Chapter Path Constants (for direct imports)
+# 章节路径常量（用于直接导入）
 # =============================================================================
 
 CH01 = REPO_ROOT / CHAPTERS[1]
@@ -442,20 +436,20 @@ CH26 = REPO_ROOT / CHAPTERS[26]
 CH27 = REPO_ROOT / CHAPTERS[27]
 
 __all__ = [
-    # Registry
+    # 注册表
     "CHAPTERS",
     "SUB_CHAPTERS",
     "STRATEGY_IDS",
     "CHAPTER_STAGES",
-    "CASE_STUDIES",  # Legacy alias
+    "CASE_STUDIES",  # 旧版别名
     "DATASET_IDS",
     "REPO_ROOT",
-    # Functions
+    # 函数
     "get_chapter_dir",
     "get_output_dir",
     "get_case_study_dir",
     "registry_readonly_uri",
-    # Constants
+    # 常量
     "CH01",
     "CH02",
     "CH03",

@@ -1,22 +1,22 @@
-# ML4T Macro Data Configuration
+# ML4T 宏观数据配置
 # ============================
-# Macro indicators for regime filtering and cross-asset analysis
-# FRED provider (requires free FRED_API_KEY)
+# 用于市场状态筛选和跨资产分析的宏观指标
+# 数据提供方为 FRED，需要免费 FRED_API_KEY
 #
-# Products: Treasury yields, rates, volatility, labor, inflation, growth
-# Date range: 2000-01-01 to 2025-12-31 (26 years)
-# Estimated cost: Free (requires FRED API key from https://fred.stlouisfed.org)
+# 指标：国债收益率、利率、波动率、劳动力、通胀与增长
+# 日期范围：2000-01-01 至 2025-12-31，共 26 年
+# 预计成本：免费；需从 https://fred.stlouisfed.org 申请 FRED API 密钥
 #
-# Usage:
+# 用法：
 #   from ml4t.data.macro.downloader import MacroDataManager
 #
-#   # Initialize with config
+#   # 使用配置初始化
 #   manager = MacroDataManager.from_config("config/macro.yaml")
 #
-#   # Download all data
+#   # 下载全部数据
 #   manager.download_treasury_yields()
 #
-#   # Load data for analysis
+#   # 加载数据用于分析
 #   yields = manager.load_treasury_yields()
 
 macro:

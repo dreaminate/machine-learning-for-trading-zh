@@ -1,4 +1,4 @@
-"""Equities loaders: market (OHLCV, options, microstructure), fundamentals (SEC filings, XBRL), and positioning (13F)."""
+"""股票数据加载器：市场数据（OHLCV、期权、微观结构）、基本面（SEC 申报文件、XBRL）与持仓数据（13F）。"""
 
 from functools import lru_cache
 from pathlib import Path
@@ -12,30 +12,28 @@ from utils.data_quality import apply_max_symbols
 
 
 def _bundled(*parts: str) -> Path:
-    """Locate a dataset that ships with the repository.
+    """定位随仓库一同提供的数据集。
 
-    ML4T_DATA_PATH defaults to ``<repo>/data``, so a clone finds these with no setup.
-    A reader who points ML4T_DATA_PATH at a directory of downloads elsewhere has moved
-    the datasets they downloaded, not the ones git delivered, so fall back to the
-    repository copy rather than raising on a file that is checked in.
+    ML4T_DATA_PATH 默认指向 ``<repo>/data``，因此克隆后无需配置即可找到这些数据。
+    如果读者将 ML4T_DATA_PATH 指向其他下载目录，迁移的是自行下载的数据集，
+    而非 Git 随仓库提供的数据。因此应回退到仓库副本，而不应对已纳入版本控制的文件报缺失错误。
     """
     external = ML4T_DATA_PATH.joinpath(*parts)
     return external if external.exists() else REPO_ROOT.joinpath("data", *parts)
 
 
 # --------------------------------------------------------------------------------
-# AlgoSeek datasets
+# AlgoSeek 数据集
 # --------------------------------------------------------------------------------
 #
-# The book uses four AlgoSeek datasets. Three are published openly at the page below,
-# with no account and no API key; the fourth, the S&P 500 daily bars, ships inside this
-# repository by AlgoSeek's permission (see data/README.md#attribution).
+# 本书使用四个 AlgoSeek 数据集。其中三个在下方页面公开发布，无需账号或 API 密钥；
+# 第四个是 S&P 500 日频 K 线，经 AlgoSeek 授权随本仓库提供
+# （见 data/README.md#attribution）。
 #
-# Two of the three downloads are CSV, and every loader here reads parquet, so their
-# path is download -> algoseek_convert.py -> (for the options, one build script) ->
-# loader. The trade-and-quote ticks are already parquet in the layout the loader scans
-# and only need unzipping. The instructions below are what a reader sees when a dataset
-# is missing, so they name that path rather than an address to write to.
+# 三份下载数据中有两份是 CSV，而这里的加载函数都读取 parquet，因此处理顺序是：
+# 下载 -> algoseek_convert.py -> 期权数据另需一个构建脚本 -> 加载函数。
+# 逐笔成交与报价已经是 parquet，目录布局也符合加载函数的扫描规则，只需解压。
+# 下面的说明会在数据集缺失时显示给读者，因此应指出这一处理流程，而非提供一个供读者发信询问的地址。
 
 ALGOSEEK_PAGE = "https://algoseek.com/ml-for-trading/"
 ALGOSEEK_CONVERT = "data/equities/market/algoseek_convert.py"
@@ -68,7 +66,7 @@ Coverage: 1,259 trading days 2017-2021, 634 symbols, full daily chains with Gree
 
 
 def _nasdaq100_taq_instructions(base_path: Path) -> str:
-    """Instructions for the ticks, which are published as parquet and need no conversion."""
+    """逐笔数据的获取说明；发布格式为 parquet，无需转换。"""
     return f"""AlgoSeek publishes this dataset for the book.
 No account, no API key, no license request.
 
@@ -87,7 +85,7 @@ Coverage: AAPL on 2020-03-13 and 2020-03-16, trades and NBBO quote events."""
 
 
 def _derived_from_raw_options(build_script: str) -> str:
-    """Instructions for a dataset built out of the raw option chains."""
+    """由原始期权链构建的数据集的获取说明。"""
     return f"""This dataset is derived from the raw S&P 500 option chains.
 
   1. Obtain the raw chains first — download options_daily_greeks_sp500.zip
@@ -98,15 +96,15 @@ def _derived_from_raw_options(build_script: str) -> str:
 
 
 def load_sp500_index() -> pl.DataFrame:
-    """Load S&P 500 index OHLCV data (bundled with repository).
+    """加载仓库内置的 S&P 500 指数 OHLCV 数据。
 
-    This dataset is shipped with the ML4T repository and does not require
-    any download or API keys. It provides daily S&P 500 index data from 1980.
+    该数据随 ML4T 仓库提供，无需另行下载或配置 API 密钥，覆盖 1980 年以来的
+    S&P 500 指数日频行情。
 
-    Returns:
-        DataFrame with columns: timestamp, open, high, low, close
+    返回：
+        包含 timestamp、open、high、low、close 字段的 DataFrame。
 
-    Example:
+    示例：
         >>> sp500 = load_sp500_index()
         >>> sp500.head()
     """
@@ -128,25 +126,24 @@ def load_us_equities(
     max_symbols: int = 0,
     lazy: bool = False,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Load US equities dataset (NASDAQ Data Link, 1962-2018).
+    """加载美国股票数据集（NASDAQ Data Link，1962-2018）。
 
-    Survivorship-bias free dataset with 3,199 US companies including delisted stocks.
+    数据集包含 3,199 家美国公司，包括已退市股票，不存在生存者偏差。
 
-    Args:
-        symbols: Optional list of symbols to filter (e.g., ["AAPL", "MSFT"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        max_symbols: Limit to N most-observed symbols (0 = all).
-        lazy: Return the unexecuted plan instead of a collected frame, so a caller's
-            own ``select`` and ``filter`` are pushed into the parquet scan rather than
-            applied to a frame that has already been materialized. The panel is fourteen
-            columns over 14.5M rows: measured on 2026-09-10, a caller that reads six of
-            them collects a 1.40 GB frame at 2.88 GB peak RSS eagerly, and a 0.53 GB
-            frame at 1.66 GB deferring the collect.
+    参数：
+        symbols: 可选的标的筛选列表，例如 ["AAPL", "MSFT"]。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        max_symbols: 最多保留观测最多的 N 个标的；0 表示全部。
+        lazy: 返回尚未执行的查询计划，而非已收集的数据框，使调用方自己的 ``select``
+            和 ``filter`` 下推到 parquet 扫描，而不是应用于已经物化的数据框。
+            面板有 14 列、1,450 万行：2026-09-10 实测，读取其中六列时，
+            立即执行会收集一个 1.40 GB 数据框，峰值 RSS 为 2.88 GB；
+            延迟 collect 则收集一个 0.53 GB 数据框，峰值 RSS 为 1.66 GB。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, open, high, low, close, volume, adj_close,
-        etc., or the LazyFrame that produces it when ``lazy=True``.
+    返回：
+        包含 timestamp、symbol、open、high、low、close、volume、adj_close 等列的 DataFrame；
+        ``lazy=True`` 时返回生成该数据框的 LazyFrame。
     """
     path = ML4T_DATA_PATH / "equities" / "market" / "us_equities" / "us_equities.parquet"
     if not path.exists():
@@ -157,14 +154,14 @@ def load_us_equities(
             requires_api_key="QUANDL_API_KEY",
         )
 
-    # Lazy scan with filter pushdown into parquet (row-group pruning).
+    # 使用延迟扫描将筛选条件下推到 parquet，以便裁剪行组。
     lf = pl.scan_parquet(path)
     schema_names = lf.collect_schema().names()
 
     symbol_col = "ticker" if "ticker" in schema_names else "symbol"
-    # Prefer canonical `timestamp` if both are present (older snapshots carry
-    # both `date` and `timestamp`); rename-after-filter would otherwise collide
-    # with the existing `timestamp` column. Mirrors load_sp500_daily_bars.
+    # 若 date 与 timestamp 同时存在，优先采用标准字段 `timestamp`。旧快照可能同时
+    # 包含两者；如在筛选后再重命名，便会与已有 timestamp 冲突。该处理与
+    # load_sp500_daily_bars 一致。
     if "timestamp" in schema_names:
         time_col = "timestamp"
         drop_date = "date" in schema_names
@@ -186,8 +183,8 @@ def load_us_equities(
         if time_type == pl.Date:
             lf = lf.filter(pl.col(time_col) <= pl.lit(end_date).str.to_date())
         else:
-            # Use half-open interval for Datetime so non-midnight ticks on
-            # `end_date` are still included (matches the intraday loaders).
+            # Datetime 使用半开区间，确保 end_date 当日非零点记录仍被纳入；
+            # 该口径与日内数据加载器一致。
             lf = lf.filter(
                 pl.col(time_col) < pl.lit(end_date).str.to_datetime() + pl.duration(days=1)
             )
@@ -210,19 +207,16 @@ def load_us_equities(
     return lf if lazy else lf.collect()
 
 
-# Resampling aggregation specs for group_by_dynamic
-# A resampled vwap is the volume-weighted mean of its constituents, not any positional pick
-# among them. Every other entry here is a first, a last, an extremum or a sum, and each is
-# right for its column - which is exactly why this one is a trap: the shape of the list
-# invites a fifth positional pick, and `.mean()` is the one that looks correct. `.mean()` is
-# right only when volume is flat across the window, and intraday volume is U-shaped across
-# the session, so its error is largest at the open and the close - where a microstructure
-# case study is most interested.
+# group_by_dynamic 的重采样聚合规则
+# 重采样后的 vwap 是组成数据的成交量加权均值，不能按位置任选一个值。
+# 这里其他条目取首值、末值、极值或总和，对各自的列都适用；这恰好容易使此处出错：
+# 列表形式会诱使人再用第五种按位置取值的方法，而 `.mean()` 看起来像是正确选择。
+# 只有窗口内成交量均匀时，`.mean()` 才正确。日内成交量在交易时段中呈 U 形，
+# 因而开盘和收盘时误差最大，而微观结构案例恰恰最关注这些时点。
 #
-# Minutes with no trade contribute nothing rather than dragging the weight down: `vwap` is
-# null exactly when `volume` is 0, and a null weight is excluded from both sums rather than
-# counted as a zero-priced share. A window in which nothing traded at all has no
-# volume-weighted price, and resolves to null rather than to a division by zero.
+# 没有成交的分钟不作贡献，也不会拉低权重：恰在 `volume` 为 0 时，`vwap` 为空。
+# 空权重从两个求和项中同时排除，不会被视作价格为零的一股。
+# 整个窗口都无成交时，不存在成交量加权价格，因此结果为空，而非发生除零。
 _VWAP_WEIGHT = pl.when(pl.col("vwap").is_not_null()).then(pl.col("volume")).otherwise(None)
 _TRADE_OHLCV_AGGS = [
     pl.col("open").first().alias("open"),
@@ -249,18 +243,18 @@ _QUOTE_OHLCV_AGGS = [
 
 _RESAMPLE_FREQUENCIES = {"5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "4h": "4h"}
 
-# NYSE and NASDAQ keep the same US equity session calendar - identical sessions and
-# identical open and close on every one of them - so either name gives the same bound.
-# NYSE is the one `config/setup.yaml` declares for nasdaq100_microstructure.
+# NYSE 与 NASDAQ 使用相同的美国股票交易日历，每个交易日及其开收盘时间都相同，
+# 因此选用任一交易所名称都会得到相同边界。
+# nasdaq100_microstructure 的 `config/setup.yaml` 声明使用 NYSE。
 _SESSION_CALENDAR = "NYSE"
 
 
 @lru_cache(maxsize=1)
 def _exchange_sessions() -> pl.DataFrame:
-    """One row per trading session: its date, and the exchange's open and close.
+    """每个交易时段一行，记录日期以及交易所的开收盘时间。
 
-    Timestamps in the AlgoSeek archive are naive Eastern, so the bounds are converted
-    to Eastern and stripped of their timezone to compare against them directly.
+    AlgoSeek 档案中的时间戳是未附时区信息的美国东部时间，
+    因此边界也转换为东部时间并去掉时区信息，以便直接比较。
     """
     import pandas_market_calendars as mcal
 
@@ -281,18 +275,16 @@ def _exchange_sessions() -> pl.DataFrame:
 
 
 def _filter_to_exchange_sessions(lf: pl.LazyFrame) -> pl.LazyFrame:
-    """Keep the bars the exchange was open for, session by session.
+    """逐交易时段保留交易所开市期间的 K 线。
 
-    A fixed 09:30-16:00 clock bound is wrong on the two sessions a year the exchange
-    closes early: NYSE and NASDAQ close at 13:00 ET the day after Thanksgiving and on
-    Christmas Eve, so the 13:00-16:00 prints on those dates passed as ordinary bars.
-    They are thin - the five narrowest 15-minute cross-sections in the
-    nasdaq100_microstructure development window are all post-close bars on 2020-11-27
-    and 2020-12-24, 40 to 52 symbols against a median of 102 - which is immaterial to a
-    distribution and not immaterial to a rank across the universe or a long-short book
-    that has to fill both legs.
+    固定的 09:30-16:00 时间边界在每年两个提前收市的交易日会出错：
+    NYSE 与 NASDAQ 在感恩节次日和平安夜于美国东部时间 13:00 收市，
+    固定边界却会把这些日期 13:00-16:00 的成交记录当成普通 K 线保留。
+    这些截面很稀疏：nasdaq100_microstructure 开发窗口中最窄的五个 15 分钟截面，
+    都是 2020-11-27 和 2020-12-24 的收市后 K 线，只有 40 至 52 个标的，而中位数为 102。
+    这对分布影响不大，却会影响全标的池排名，以及需要两条腿都成交的多空组合。
 
-    A date the exchange did not hold a session drops for the same reason.
+    交易所没有开市的日期也出于同样原因被剔除。
     """
     columns = lf.collect_schema().names()
     return (
@@ -322,42 +314,37 @@ def load_nasdaq100_bars(
     lazy: bool = False,
     max_symbols: int = 0,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Load AlgoSeek NASDAQ-100 bar data.
+    """加载 AlgoSeek NASDAQ-100 K 线数据。
 
-    Default: minute-frequency trade OHLCV, filtered to the exchange's own session
-    hours. Supports resampling to coarser frequencies, optional bid/ask quote
-    OHLCV, and a raw 60-column microstructure mode.
+    默认返回分钟级成交 OHLCV，并按交易所自身的交易时段筛选。
+    支持重采样到更低频率、可选的买卖报价 OHLCV，以及包含 60 个原始列的微观结构模式。
 
-    Args:
-        frequency: Bar frequency. ``"1m"`` returns raw minute bars (no
-            resampling); ``"5m"``/``"15m"``/``"30m"``/``"1h"``/``"4h"``
-            resample via ``group_by_dynamic``. Ignored when
-            ``include_microstructure=True``.
-        symbols: Optional list of symbols to filter.
-        start_date: Optional start date (YYYY-MM-DD).
-        end_date: Optional end date (YYYY-MM-DD).
-        include_quotes: If True, include bid/ask OHLCV columns alongside
-            trade OHLCV. Required for bid/ask-aware execution in the risk
-            layer. Ignored when ``include_microstructure=True``.
-        include_microstructure: If True, return all 60 raw AlgoSeek columns
-            without projection, regular-hours filtering, or resampling.
-            Mutually exclusive with ``frequency != "1m"`` and
-            ``include_quotes``.
-        regular_hours: If True (default), keep only the bars the exchange was
-            open for, bounded by the session open and close the NYSE calendar
-            reports rather than by a fixed 09:30-16:00 clock. The two sessions a
-            year that close at 13:00 ET therefore end at 13:00, and a date with
-            no session drops. Ignored when ``include_microstructure=True``.
-        lazy: If True, return a LazyFrame for deferred execution.
-        max_symbols: Limit to N random symbols (0 = all). Seed-deterministic.
+    参数：
+        frequency: K 线频率。``"1m"`` 返回原始分钟 K 线，不重采样；
+            ``"5m"``/``"15m"``/``"30m"``/``"1h"``/``"4h"`` 通过
+            ``group_by_dynamic`` 重采样。``include_microstructure=True`` 时忽略。
+        symbols: 可选的标的筛选列表。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        include_quotes: 为 True 时，在成交 OHLCV 之外包含买卖报价 OHLCV 列。
+            风险层按买卖报价执行时需要这些列。``include_microstructure=True`` 时忽略。
+        include_microstructure: 为 True 时返回全部 60 个原始 AlgoSeek 列，
+            不进行列投影、常规交易时段筛选或重采样。
+            与 ``frequency != "1m"`` 和 ``include_quotes`` 互斥。
+        regular_hours: 为 True（默认）时，只保留交易所开市期间的 K 线。
+            边界取 NYSE 日历给出的开收盘时间，而非固定的 09:30-16:00。
+            因此每年两个在美国东部时间 13:00 收市的交易日会截到 13:00，
+            未开市日期会被剔除。``include_microstructure=True`` 时忽略。
+        lazy: 为 True 时返回 LazyFrame，以延迟执行。
+        max_symbols: 最多保留 N 个随机标的；0 表示全部。抽样结果由种子确定。
 
-    Returns:
-        DataFrame (or LazyFrame if ``lazy=True``) with columns:
+    返回：
+        包含以下列的 DataFrame；``lazy=True`` 时返回 LazyFrame：
 
-        - Default: ``[timestamp, symbol, open, high, low, close, volume]``.
-        - With ``include_quotes``: adds ``bid_open, bid_high, bid_low,
-          bid_close, ask_open, ask_high, ask_low, ask_close``.
-        - With ``include_microstructure``: all 60 raw AlgoSeek columns.
+        - 默认：``[timestamp, symbol, open, high, low, close, volume]``。
+        - 启用 ``include_quotes``：增加 ``bid_open, bid_high, bid_low,
+          bid_close, ask_open, ask_high, ask_low, ask_close``。
+        - 启用 ``include_microstructure``：全部 60 个原始 AlgoSeek 列。
     """
     if include_microstructure and (frequency != "1m" or include_quotes):
         msg = (
@@ -396,12 +383,10 @@ def load_nasdaq100_bars(
         pl.col("low_trade_price").alias("low"),
         pl.col("last_trade_price").alias("close"),
         pl.col("volume"),
-        # The AlgoSeek `VolumeWeightPrice`, projected because a backtest that fills at VWAP
-        # needs it on the bar it fills. It is null exactly when `volume` is 0 - a minute in
-        # which nothing traded - and the OHLC filter below does not drop those rows, because
-        # the trade prices are carried from the last print and are not null. So a null vwap
-        # reaches the caller by design: a minute with no trade has no volume-weighted price,
-        # and the alternative to a null is a stale carried close standing in for one.
+        # 将 AlgoSeek 的 `VolumeWeightPrice` 列纳入投影，因为按 VWAP 成交的回测需要成交所在 K 线的该值。
+        # 恰在 `volume` 为 0、即该分钟没有成交时，此值为空。下面的 OHLC 筛选不会删除这些行，
+        # 因为成交价格沿用最近一次成交记录，并不为空。因此，空 vwap 按设计会传给调用方：
+        # 没有成交的分钟就没有成交量加权价格；若不返回空值，就只能用沿用的过时收盘价冒充。
         pl.col("vwap"),
     ]
     quote_cols = [
@@ -458,22 +443,22 @@ def load_sp500_daily_bars(
     symbols: list[str] | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load AlgoSeek daily OHLCV bars for S&P 500 constituents.
+    """加载 AlgoSeek 的 S&P 500 成分股日频 OHLCV K 线。
 
-    Args:
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        symbols: Optional list of symbols to filter
-        max_symbols: Limit to N random symbols (0 = all). Seed-deterministic.
+    参数：
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        symbols: 可选标的筛选列表。
+        max_symbols: 最多保留 N 个随机标的；0 表示全部。抽样结果由种子确定。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, open, high, low, close, volume,
-        adj_factor (cumulative price factor for split adjustment)
+    返回：
+        包含 timestamp、symbol、open、high、low、close、volume、adj_factor
+        的 DataFrame；adj_factor 是用于拆股调整的累计价格因子。
 
-    Coverage: 635,703 rows, 638 symbols, 2017-01-03 to 2021-12-31.
+    覆盖范围：635,703 行、638 个标的，2017-01-03 至 2021-12-31。
 
-    Bundled with the repository at data/equities/market/sp500/daily_bars.parquet and
-    redistributed by permission of AlgoSeek; see data/README.md#attribution.
+    数据随仓库提供，位于 data/equities/market/sp500/daily_bars.parquet，
+    经 AlgoSeek 授权再分发；见 data/README.md#attribution。
     """
     path = _bundled("equities", "market", "sp500", "daily_bars.parquet")
     if not path.exists():
@@ -512,13 +497,13 @@ def load_sp500_daily_bars(
         )
         lf = lf.filter(pl.col(time_col) <= lit)
 
-    # Canonical schema: rename date → timestamp (handle "date and timestamp both present")
+    # 规范数据结构：将 date 重命名为 timestamp，并处理两者同时存在的情况
     if "date" in schema_names and "timestamp" not in schema_names:
         lf = lf.rename({"date": "timestamp"})
     elif "date" in schema_names and "timestamp" in schema_names:
         lf = lf.drop("date")
 
-    # Cast surviving timestamp column to Date (post-filter; checks final dtype)
+    # 筛选后将最终保留的 timestamp 字段转换为 Date，并检查其最终类型
     if lf.collect_schema()["timestamp"] != pl.Date:
         lf = lf.with_columns(pl.col("timestamp").cast(pl.Date))
 
@@ -535,45 +520,45 @@ def load_sp500_options(
     lazy: bool = False,
     max_symbols: int = 0,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Load RAW AlgoSeek options Greeks data for S&P 500 constituents.
+    """加载 S&P 500 成分股的 AlgoSeek 原始期权 Greeks 数据。
 
-    WARNING: Raw data is 347M rows / 11GB on disk / ~30GB in RAM.
-    Do NOT collect the full dataset eagerly. For pipeline work, use:
-      - load_sp500_options_surface() — daily IV surface summary
-      - load_sp500_options_straddles() — daily ATM straddle data
-    This loader is for EDA and deep-dive analysis only.
+    注意：原始数据约 3.47 亿行，磁盘占用 11 GB，完整载入内存约需 30 GB。
+    不要立即收集全量数据。流程中应使用：
+      - ``load_sp500_options_surface()``：日频 IV 曲面汇总；
+      - ``load_sp500_options_straddles()``：日频 ATM 跨式组合数据。
+    本加载器仅供 EDA 与专项深入分析使用。
 
-    Uses lazy scanning with Hive partition pruning for efficient loading.
-    Only reads data matching the requested date range and symbols.
+    函数通过延迟扫描与 Hive 分区裁剪提高读取效率，
+    只读取匹配指定日期区间和标的的数据。
 
-    Args:
-        symbols: Optional list of underlying symbols to filter (e.g., ["AAPL", "MSFT"])
-        option_type: "C" for calls only, "P" for puts only, "all" for both
-        start_date: Optional start date (YYYY-MM-DD format). Default: earliest available
-        end_date: Optional end date (YYYY-MM-DD format). Default: latest available
-        include_greeks: If True, include delta, gamma, theta, vega, rho columns
-        lazy: If True, return LazyFrame for deferred execution. Default: False
-        max_symbols: Limit to N random symbols (0 = all). Seed-deterministic.
+    参数：
+        symbols: 可选标的列表，例如 ``["AAPL", "MSFT"]``。
+        option_type: ``"C"`` 仅看涨期权，``"P"`` 仅看跌期权，``"all"`` 表示两者。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD；默认从最早可用日期开始。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD；默认到最晚可用日期。
+        include_greeks: 为 True 时包含 delta、gamma、theta、vega、rho 字段。
+        lazy: 为 True 时返回 LazyFrame 延迟执行；默认 False。
+        max_symbols: 最多保留 N 个随机标的；0 表示全部。抽样结果由种子确定。
 
-    Returns:
-        DataFrame (or LazyFrame if lazy=True) with columns:
+    返回：
+        包含以下字段的 DataFrame；``lazy=True`` 时返回 LazyFrame：
             date, symbol, call_put, option_style, strike, expiration,
             years_to_maturity, days_to_maturity, underlying_price,
             bid, ask, mid_price, implied_vol, theo_price,
-            delta, gamma, theta, vega, rho (if include_greeks=True),
+            delta, gamma, theta, vega, rho（include_greeks=True 时），
             iv_convergence
 
-    Coverage: 2017-2021, ~500 S&P 500 constituents, all listed options
+    覆盖范围：2017-2021 年，约 500 只 S&P 500 成分股的全部挂牌期权。
 
-    Example:
-        >>> # Load AAPL calls for 2020
+    示例：
+        >>> # 加载 AAPL 在 2020 年的看涨期权
         >>> calls = load_sp500_options(symbols=["AAPL"], option_type="C",
         ...                            start_date="2020-01-01", end_date="2020-12-31")
-        >>> # Lazy load for large queries
+        >>> # 大规模查询使用延迟加载
         >>> lf = load_sp500_options(lazy=True)
         >>> filtered = lf.filter(pl.col("implied_vol") > 0.5).collect()
     """
-    # Canonical path: Hive-partitioned options data
+    # 标准路径：按 Hive 方式分区的期权数据
     base_path = ML4T_DATA_PATH / "equities" / "market" / "sp500" / "options"
     if not base_path.exists() or not list(base_path.glob("year=*")):
         raise DataNotFoundError(
@@ -582,40 +567,40 @@ def load_sp500_options(
             instructions=_SP500_OPTIONS_INSTRUCTIONS,
         )
 
-    # Use lazy scan with Hive partitioning
+    # 使用支持 Hive 分区的延迟扫描
     lf = pl.scan_parquet(
         base_path / "**/*.parquet",
         hive_partitioning=True,
     )
 
-    # Normalize: rename date→timestamp for canonical schema, cast to Date
+    # 统一数据结构：将 date 重命名为 timestamp，并转换为 Date
     if "date" in lf.collect_schema().names():
         lf = lf.with_columns(pl.col("date").cast(pl.Date).alias("timestamp")).drop("date")
     elif lf.collect_schema()["timestamp"] != pl.Date:
         lf = lf.with_columns(pl.col("timestamp").cast(pl.Date))
 
-    # Apply date filters using timestamp
+    # 使用 timestamp 执行日期筛选
     if start_date:
         lf = lf.filter(pl.col("timestamp") >= pl.lit(start_date).str.to_date())
     if end_date:
         lf = lf.filter(pl.col("timestamp") <= pl.lit(end_date).str.to_date())
 
-    # Apply symbol filter (predicate pushdown)
+    # 应用标的筛选，并下推谓词
     if symbols:
         lf = lf.filter(pl.col("symbol").is_in(symbols))
 
-    # Apply option type filter
+    # 应用期权类型筛选
     if option_type != "all":
         lf = lf.filter(pl.col("call_put") == option_type)
 
-    # Remove Greeks if not requested
+    # 未请求 Greeks 时移除相应字段
     if not include_greeks:
         greek_cols = ["delta", "gamma", "theta", "vega", "rho"]
         existing = [c for c in greek_cols if c in lf.collect_schema().names()]
         if existing:
             lf = lf.drop(existing)
 
-    # Sort by timestamp, symbol, expiration, strike
+    # 按 timestamp、symbol、expiration、strike 排序
     lf = lf.sort(["timestamp", "symbol", "expiration", "strike"])
 
     if max_symbols > 0:
@@ -632,22 +617,22 @@ def load_sp500_options_eda(
     include_greeks: bool = True,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load the S&P 500 options EDA dataset.
+    """加载用于 EDA 的 S&P 500 期权数据集。
 
-    Daily option chains for AAPL, MSFT, GOOGL, AMZN, JPM, BA, XOM, KO over
-    2019-2020, partitioned by year so the files can be downloaded
-    independently. Full AlgoSeek schema (Greeks, implied vol, diagnostics).
+    数据包含 AAPL、MSFT、GOOGL、AMZN、JPM、BA、XOM、KO 在 2019-2020 年的
+    日频期权链，并按年份分区，便于分别下载。采用完整 AlgoSeek 数据结构，
+    包括 Greeks、隐含波动率与诊断指标。
 
-    Args:
-        symbols: Optional subset of the eight available symbols.
-        option_type: "C" for calls only, "P" for puts only, "all" for both.
-        start_date: Optional start date (YYYY-MM-DD).
-        end_date: Optional end date (YYYY-MM-DD).
-        include_greeks: If False, drop delta, gamma, theta, vega, rho.
-        max_symbols: Limit to N random symbols (0 = all).
+    参数：
+        symbols: 八个可用标的中的可选子集。
+        option_type: ``"C"`` 仅看涨期权，``"P"`` 仅看跌期权，``"all"`` 表示两者。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        include_greeks: 为 False 时移除 delta、gamma、theta、vega、rho。
+        max_symbols: 最多保留 N 个随机抽取的标的；0 表示全部。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, call_put, option_style,
+    返回：
+        包含以下字段的 DataFrame：timestamp、symbol、call_put、option_style、
         strike, expiration, years_to_maturity, days_to_maturity,
         underlying_price, bid, ask, mid_price, implied_vol, theo_price,
         delta, gamma, theta, vega, rho, iv_convergence.
@@ -697,23 +682,22 @@ def load_sp500_options_straddles_raw(
     lazy: bool = False,
     max_symbols: int = 0,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Load the lifecycle-preserving ATM-band raw option chains used by the
-    sp500_options straddle case study.
+    """加载 sp500_options 跨式组合案例使用的 ATM 区间原始期权链，并保留完整生命周期。
 
-    Contains every daily observation (both legs) of each (symbol, strike,
-    expiration) contract that enters the 30D ATM straddle candidate window
-    (DTE ∈ [25, 35], |delta| ∈ [0.35, 0.65], converged IV, tight spread) at
-    any point during 2017-2021 — from first listing through expiration.
+    数据覆盖 2017-2021 年间曾进入 30D ATM 跨式组合候选窗口的每份
+    (symbol, strike, expiration) 合约，保留看涨与看跌两条腿从首次挂牌到到期的
+    全部日频观测。候选条件为 DTE 属于 [25, 35]、|delta| 属于 [0.35, 0.65]、
+    IV 收敛且价差较窄。
 
-    Args:
-        symbols: Optional list of underlying symbols to filter.
-        start_date: Optional start date (YYYY-MM-DD).
-        end_date: Optional end date (YYYY-MM-DD).
-        lazy: If True, return a LazyFrame for deferred execution.
-        max_symbols: Limit to N random symbols (0 = all).
+    参数：
+        symbols: 可选标的筛选列表。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        lazy: 为 True 时返回 LazyFrame 延迟执行。
+        max_symbols: 最多保留 N 个随机抽取的标的；0 表示全部。
 
-    Returns:
-        DataFrame (or LazyFrame) with the full AlgoSeek option-chain schema.
+    返回：
+        采用完整 AlgoSeek 期权链数据结构的 DataFrame 或 LazyFrame。
     """
     base_path = ML4T_DATA_PATH / "equities" / "market" / "sp500" / "options_straddles_raw"
     if not base_path.exists() or not list(base_path.glob("year=*.parquet")):
@@ -753,25 +737,23 @@ def load_sp500_options_surface(
     end_date: str | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load the daily IV surface summary for S&P 500 options.
+    """加载 S&P 500 期权日频 IV 曲面汇总。
 
-    One row per (symbol, date) with ATM implied vol at 7d/30d/90d tenors,
-    25-delta risk reversal, term structure slope/ratio, bid-ask spread, and
-    IV convergence quality.
+    每个 (symbol, date) 对应一行，包含 7d/30d/90d 期限的 ATM 隐含
+    波动率、25-delta 风险逆转、期限结构斜率与比率、买卖价差
+    及 IV 收敛质量。
 
-    Columns: timestamp, symbol, iv_30_atm, iv_7_atm, iv_90_atm,
+    字段：timestamp、symbol、iv_30_atm、iv_7_atm、iv_90_atm、
     iv_30_put_25d, iv_30_call_25d, skew_rr_30_25d, spread_atm_30,
     qc_converged_share, term_slope_near_atm, term_slope_far_atm,
     term_ratio_atm, term_convexity, skew_to_atm_ratio.
 
-    An implied volatility is solved for, not quoted, and the vendor records a
-    failed solve as -1 rather than as a missing value. Those placeholders are
-    returned as nulls, along with every surface measure derived from one, so
-    that a caller sees a value it does not have as missing rather than as a
-    negative volatility. See ``_null_unsolved_iv``.
+    隐含波动率由求解得到，并非直接报价；供应商将求解失败记录为 -1，而非缺失值。
+    这些占位值及由它们派生的所有曲面指标都会以空值返回，
+    使调用方将无法获得的数值识别为缺失，而非负波动率。见 ``_null_unsolved_iv``。
 
-    Used by sp500_equity_option_analytics/03_financial_features.py, which
-    also shows how this summary is computed from raw option chains.
+    sp500_equity_option_analytics/03_financial_features.py 使用此数据，
+    也展示了如何从原始期权链计算这份汇总。
     """
     path = ML4T_DATA_PATH / "equities" / "market" / "sp500" / "options_surface_daily.parquet"
     if not path.exists():
@@ -798,10 +780,10 @@ def load_sp500_options_surface(
     return _null_unsolved_iv(df).sort(["timestamp", "symbol"])
 
 
-#: Surface measures and the implied volatilities each one is computed from, per
-#: ``data/equities/market/sp500/materialize_options.py``. A measure is only as
-#: solved as its inputs, so nulling a placeholder has to reach the differences
-#: and ratios taken from it as well.
+#: 曲面指标及各自计算所用的隐含波动率，依据
+#: ``data/equities/market/sp500/materialize_options.py``。
+#: 指标是否有效取决于输入是否成功求解，因此将占位值置空时，
+#: 也必须将根据它计算的差值和比值置空。
 _IV_LEVELS = (
     "iv_30_atm",
     "iv_7_atm",
@@ -820,20 +802,17 @@ _IV_DERIVED = {
 
 
 def _null_unsolved_iv(df: pl.DataFrame) -> pl.DataFrame:
-    """Return a failed implied-volatility solve as a null rather than as -1.
+    """隐含波动率求解失败时返回空值，而非 -1。
 
-    The option chain carries one quote per contract and the implied volatility is
-    recovered from it numerically. Where that does not converge the vendor writes
-    -1, and ``materialize_options.py`` carries the placeholder through: averaging
-    an unsolved leg with a solved one leaves a value that is negative without
-    being recognisably a placeholder, and every difference and ratio taken across
-    tenors or strikes inherits it the same way.
+    期权链中每份合约都有一个报价，隐含波动率由该报价数值反解。
+    求解不收敛时，供应商写入 -1，而 ``materialize_options.py`` 会继续传递该占位值：
+    将未求解的一条腿与已求解的一条腿取平均，会留下一个不再明显是占位值的负数，
+    跨期限或行权价计算的所有差值与比值也会继承这一问题。
 
-    A negative annualized standard deviation is not a quantity a caller can do
-    anything with, and it is worse than missing: it survives ``drop_nulls``, it
-    sorts to the bottom of a ranking, and it enters a mean. Normalising it here
-    means every reader of this dataset gets the same answer to what the file does
-    with failure, rather than each one rediscovering it.
+    负的年化标准差无法供调用方使用，而且比缺失值更糟：
+    它不会被 ``drop_nulls`` 删除，会排在排序底部，还会进入均值计算。
+    在此统一处理，使所有数据使用者对文件如何处理求解失败获得相同答案，
+    无需各自重新发现这一问题。
     """
     levels = [c for c in _IV_LEVELS if c in df.columns]
     if not levels:
@@ -855,12 +834,12 @@ def load_sp500_options_straddles(
     end_date: str | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load the daily 30D ATM straddle dataset for S&P 500 options.
+    """加载 S&P 500 期权日频 30D ATM 跨式组合数据集。
 
-    One row per (symbol, date) with call and put leg details at matched
-    strike and expiration, plus straddle-level aggregates (mid, bid/ask,
-    spread, delta, gamma, theta, vega, IV, DTE). Used by
-    sp500_options/04_financial_features.py.
+    每个 (symbol, date) 对应一行，包含行权价与到期日匹配的看涨/看跌
+    两条腿明细，以及跨式组合层面的 mid、bid/ask、spread、delta、gamma、
+    theta、vega、IV、DTE 汇总。``sp500_options/04_financial_features.py``
+    使用该数据。
     """
     path = ML4T_DATA_PATH / "equities" / "market" / "sp500" / "options_straddles_daily.parquet"
     if not path.exists():
@@ -908,32 +887,30 @@ def load_nasdaq100_taq(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load AlgoSeek TAQ tick data for March 2020 (COVID crash period).
+    """加载 2020 年 3 月 COVID 暴跌期间的 AlgoSeek TAQ 逐笔数据。
 
-    Individual trade and NBBO quote events at microsecond precision, on the two
-    days Chapter 3 contrasts: 2020-03-13, and the circuit-breaker session of
-    2020-03-16.
+    数据包含微秒精度的逐笔成交与 NBBO 报价事件，覆盖第 3 章对照的两天：
+    2020-03-13，以及发生熔断的 2020-03-16。
 
-    Args:
-        symbols: Optional list of symbols to filter. The published slice holds
-                AAPL only; the full commercial feed shares this layout, so a
-                reader with more symbols on disk can pass them here.
-        event_types: Optional list of event types to filter. Available:
-            - "TRADE": Executed trades
-            - "TRADE NB": Non-binding trades
-            - "TRADE CANCELLED": Trade cancellations
-            - "QUOTE BID" / "QUOTE ASK": NBBO quotes
-            - "QUOTE BID NB" / "QUOTE ASK NB": Non-binding quotes
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
+    参数：
+        symbols: 可选的标的筛选列表。公开切片只包含 AAPL；
+            完整商业数据采用相同布局，因此磁盘中有其他标的数据的读者也可在此传入。
+        event_types: 可选的事件类型筛选列表，可用类型：
+            - "TRADE"：已执行成交
+            - "TRADE NB"：非约束性成交
+            - "TRADE CANCELLED"：成交撤销
+            - "QUOTE BID" / "QUOTE ASK"：NBBO 报价
+            - "QUOTE BID NB" / "QUOTE ASK NB"：非约束性报价
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns:
-            timestamp (microsecond precision), symbol, event_type,
-            price, quantity, exchange, conditions
+    返回：
+        包含以下列的 DataFrame：
+            timestamp（微秒精度）、symbol、event_type、
+            price、quantity、exchange、conditions。
 
-    Coverage: 21,284,141 events — 13,651,726 on 2020-03-13 and 7,632,415 on
-    2020-03-16 — for AAPL.
+    覆盖范围：AAPL 共 21,284,141 个事件，其中 2020-03-13 有 13,651,726 个，
+    2020-03-16 有 7,632,415 个。
     """
     base_path = ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "trade_and_quotes"
 
@@ -946,9 +923,9 @@ def load_nasdaq100_taq(
             instructions=algoseek_instructions,
         )
 
-    # Load data based on symbol filter
+    # 根据标的筛选条件加载数据
     if symbols:
-        # Read specific symbol partitions
+        # 读取指定标的的分区
         dfs = []
         for s in symbols:
             pattern = base_path / f"symbol={s}" / "*.parquet"
@@ -964,13 +941,13 @@ def load_nasdaq100_taq(
             )
         data = pl.concat(dfs, how="diagonal_relaxed")
     else:
-        # Read all with hive partitioning (symbol only)
+        # 使用 Hive 分区读取全部数据，仅按 symbol 分区
         data = pl.read_parquet(
             base_path / "**/*.parquet",
             hive_partitioning=True,
         )
 
-    # Apply filters
+    # 应用筛选条件
     if event_types:
         data = data.filter(pl.col("event_type").is_in(event_types))
     if start_date:
@@ -987,32 +964,32 @@ def load_mbo_data(
     end_date: str | None = None,
     list_files: bool = False,
 ) -> pl.DataFrame | list[Path]:
-    """Load DataBento MBO (Market-By-Order) tick data.
+    """加载 DataBento MBO（Market-By-Order）逐笔数据。
 
-    High-frequency order book data from NASDAQ ITCH via DataBento API.
-    Includes individual order messages (add, cancel, fill, modify, trade).
+    数据通过 DataBento API 获取，底层来源为 NASDAQ ITCH 高频订单簿，包含新增、
+    撤单、成交、修改及交易等逐订单消息。
 
-    Args:
-        symbols: Optional list of symbols to filter (e.g., ["NVDA"])
-                Available: NVDA (Nov 2024, 10 trading days)
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        list_files: If True, return list of file paths instead of loading data.
-            Useful for notebooks that need to iterate files day-by-day.
+    参数：
+        symbols: 可选标的列表，例如 ``["NVDA"]``。当前可用数据为 NVDA 在
+            2024 年 11 月的 10 个交易日。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        list_files: 为 True 时返回文件路径列表而不加载数据，适合 notebook
+            按交易日逐文件迭代。
 
-    Returns:
-        If list_files=False (default): DataFrame with columns:
+    返回：
+        ``list_files=False``（默认）时，返回包含以下字段的 DataFrame：
             ts_event, symbol, action, side, price, size, order_id, flags
-        If list_files=True: List of Path objects to parquet files
+        ``list_files=True`` 时，返回 parquet 文件对应的 Path 列表。
 
-    Coverage: 10 trading days in November 2024, NVDA only
+    覆盖范围：2024 年 11 月的 10 个交易日，仅 NVDA。
 
-    Example:
-        >>> # Load all data
+    示例：
+        >>> # 加载全部数据
         >>> df = load_mbo_data(symbols=["NVDA"])
-        >>> # Load date range
+        >>> # 加载指定日期区间
         >>> df = load_mbo_data(symbols=["NVDA"], start_date="2024-11-04", end_date="2024-11-08")
-        >>> # Get file paths for iteration
+        >>> # 获取文件路径并逐日迭代
         >>> files = load_mbo_data(symbols=["NVDA"], list_files=True)
         >>> for f in files:
         ...     day_df = pl.read_parquet(f)
@@ -1034,7 +1011,7 @@ def load_mbo_data(
             ),
         )
 
-    # Find available symbols
+    # 查找可用标的
     available_symbols = [d.name for d in base_path.iterdir() if d.is_dir()]
     if not available_symbols:
         raise DataNotFoundError(
@@ -1052,7 +1029,7 @@ def load_mbo_data(
             ),
         )
 
-    # Filter symbols
+    # 筛选标的
     load_symbols = symbols if symbols else available_symbols
     load_symbols = [s for s in load_symbols if s in available_symbols]
 
@@ -1061,7 +1038,7 @@ def load_mbo_data(
         msg = f"No matching symbols found. Available: {available}"
         raise ValueError(msg)
 
-    # Collect files
+    # 汇总文件列表
     all_files = []
     for symbol in load_symbols:
         symbol_dir = base_path / symbol
@@ -1083,15 +1060,15 @@ def load_mbo_data(
             ),
         )
 
-    # Return file list if requested
+    # 按需直接返回文件列表
     if list_files:
         return sorted(all_files)
 
-    # Load data
+    # 加载数据
     dfs = []
     for f in all_files:
         df = pl.read_parquet(f)
-        # Infer symbol from directory structure
+        # 根据目录结构推断 symbol
         symbol = f.parent.name
         if "symbol" not in df.columns:
             df = df.with_columns(pl.lit(symbol).alias("symbol"))
@@ -1099,11 +1076,11 @@ def load_mbo_data(
 
     data = pl.concat(dfs, how="diagonal_relaxed")
 
-    # Normalize: ts_event → timestamp for canonical schema
+    # 统一数据结构：将 ts_event 重命名为 timestamp
     if "ts_event" in data.columns and "timestamp" not in data.columns:
         data = data.rename({"ts_event": "timestamp"})
 
-    # Apply date filters
+    # 应用日期筛选
     if start_date:
         data = data.filter(pl.col("timestamp").dt.date() >= pl.lit(start_date).str.to_date())
     if end_date:
@@ -1118,13 +1095,13 @@ def load_nasdaq_itch(
     get_base_path: bool = False,
     must_exist: bool = True,
 ) -> pl.DataFrame | Path:
-    """Load parsed NASDAQ ITCH message data.
+    """加载已解析的 NASDAQ ITCH 消息数据。
 
-    Pre-parsed ITCH protocol messages from NASDAQ TotalView-ITCH feed.
-    Messages are organized by type in separate partitions.
+    数据来自 NASDAQ TotalView-ITCH 数据流，已预先解析为 ITCH 协议消息，
+    并按消息类型存放在不同分区中。
 
-    Args:
-        message_types: Optional list of message types to filter. Available:
+    参数：
+        message_types: 可选的消息类型筛选列表，可用类型：
             - "A": Add Order (no attribution)
             - "F": Add Order (with attribution)
             - "E": Order Executed
@@ -1138,27 +1115,25 @@ def load_nasdaq_itch(
             - "S": System Event
             - "R": Stock Directory
             - "H": Stock Trading Action
-        symbols: Optional list of stock symbols to filter (e.g., ["AAPL", "MSFT"])
-        get_base_path: If True, return the resolved base path instead of loading data.
-            Useful for notebooks that need direct access to message type directories.
-        must_exist: Whether an absent messages directory is an error. True is right for
-            every reader: the directory is the data, so its absence is the download
-            instruction. The parser notebook of Chapter 3 is the one caller that writes
-            the directory, and it passes False to be told where to write.
+        symbols: 可选的股票代码筛选列表，例如 ["AAPL", "MSFT"]。
+        get_base_path: 为 True 时返回解析后的基础路径，而不加载数据。
+            适用于需要直接访问消息类型目录的 Notebook。
+        must_exist: 消息目录缺失是否应视为错误。对于所有读取方，应设为 True：
+            该目录就是数据，缺失时应给出下载说明。第 3 章的解析器 Notebook
+            是唯一写入该目录的调用方，它传入 False，以获得应写入的位置。
 
-    Returns:
-        If get_base_path=False (default): DataFrame with message-type-specific columns.
-            Common columns include: timestamp, stock, order_reference_number, shares, price
-        If get_base_path=True: Path to ITCH messages directory
+    返回：
+        get_base_path=False（默认）时：包含各消息类型专属列的 DataFrame。
+            公共列包括 timestamp、stock、order_reference_number、shares、price。
+        get_base_path=True 时：ITCH 消息目录的 Path。
 
-    Note:
-        Raw ITCH files (~5GB each) must first be parsed using the Rust parser
-        or Python parser in Chapter 3 notebooks.
+    说明：
+        原始 ITCH 文件每个约 5 GB，必须先用第 3 章 Notebook 中的 Rust 或 Python 解析器解析。
 
-    Example:
-        >>> # Load all add orders
+    示例：
+        >>> # 加载全部新增订单
         >>> df = load_nasdaq_itch(message_types=["A", "F"])
-        >>> # Get base path for custom access
+        >>> # 获取基础路径以便自定义读取
         >>> itch_path = load_nasdaq_itch(get_base_path=True)
         >>> add_orders = pl.read_parquet(itch_path / "A")
     """
@@ -1167,9 +1142,8 @@ def load_nasdaq_itch(
     )
     if not must_exist and not get_base_path:
         raise ValueError("must_exist=False only makes sense with get_base_path=True")
-    # An empty directory counts as absent. A parse that stops before writing anything can
-    # leave one behind, and a caller asking only for the path would then be handed it
-    # instead of the download instruction, to fail later on empty frames.
+    # 空目录也视为缺失。解析过程在写入任何内容之前停止时，可能留下空目录；
+    # 若调用方只请求路径，就会收到该空目录而非下载说明，随后再因空数据框失败。
     has_messages = base_path.is_dir() and any(
         d.is_dir() and len(d.name) == 1 and d.name.isupper() for d in base_path.iterdir()
     )
@@ -1180,11 +1154,11 @@ def load_nasdaq_itch(
             download_script="data/equities/market/microstructure/nasdaq_itch_download.py",
         )
 
-    # Return base path if requested
+    # 按需直接返回基础路径
     if get_base_path:
         return base_path
 
-    # Find available message types (single uppercase letter directories only)
+    # 查找可用消息类型，仅接受单个大写字母命名的目录
     available_types = [
         d.name for d in base_path.iterdir() if d.is_dir() and len(d.name) == 1 and d.name.isupper()
     ]
@@ -1195,7 +1169,7 @@ def load_nasdaq_itch(
             download_script="data/equities/market/microstructure/nasdaq_itch_download.py",
         )
 
-    # Filter message types
+    # 筛选消息类型
     load_types = message_types if message_types else available_types
     load_types = [t for t in load_types if t in available_types]
 
@@ -1204,7 +1178,7 @@ def load_nasdaq_itch(
         msg = f"No matching message types found. Available: {available}"
         raise ValueError(msg)
 
-    # Load data
+    # 加载数据
     dfs = []
     for msg_type in load_types:
         type_dir = base_path / msg_type
@@ -1224,9 +1198,9 @@ def load_nasdaq_itch(
 
     data = pl.concat(dfs, how="diagonal_relaxed")
 
-    # Filter by symbol if requested
+    # 按需筛选标的
     if symbols:
-        # ITCH uses 'stock' column
+        # ITCH 使用 stock 字段表示标的
         stock_col = "stock" if "stock" in data.columns else "symbol"
         if stock_col in data.columns:
             data = data.filter(pl.col(stock_col).is_in(symbols))
@@ -1238,21 +1212,20 @@ def load_firm_characteristics(
     split: Literal["all", "train", "valid", "test"] = "all",
     include_macro: bool = False,
 ) -> pl.DataFrame:
-    """Load firm characteristics dataset for ML-based asset pricing.
+    """加载用于机器学习资产定价的公司特征数据集。
 
-    Chen-Pelger-Zhu (2020) anonymized dataset with 46 firm characteristics
-    (accounting ratios, price-based measures) and monthly returns for US equities.
-    Anonymous identifiers are persistent within each published data split.
+    Chen-Pelger-Zhu（2020）的匿名数据集，包含美国股票的 46 个公司特征
+    （会计比率、基于价格的指标）和月度收益。匿名标识在每个已发布数据划分内部保持一致。
 
-    Args:
-        split: Which split to load ("all", "train", "valid", "test")
-               - train: 1967-1986
-               - valid: 1987-1991
-               - test: 1992-2016
-        include_macro: Whether to include macro columns
+    参数：
+        split: 要加载的数据划分，可选 "all"、"train"、"valid"、"test"。
+            - train: 1967-1986
+            - valid: 1987-1991
+            - test: 1992-2016
+        include_macro: 是否包含宏观变量列。
 
-    Returns:
-        DataFrame with symbol, timestamp, 46 firm characteristics, and returns
+    返回：
+        包含 symbol、timestamp、46 个公司特征和收益的 DataFrame。
     """
     filename = f"firm_characteristics_{split}.parquet"
 
@@ -1267,7 +1240,7 @@ def load_firm_characteristics(
 
     df = pl.read_parquet(path)
 
-    # Normalize date to timestamp for canonical schema.
+    # 将 date 统一为规范数据结构中的 timestamp。
     if "date" in df.columns and "timestamp" not in df.columns:
         df = df.rename({"date": "timestamp"})
     if df["timestamp"].dtype != pl.Date:
@@ -1284,7 +1257,7 @@ def load_firm_characteristics(
         df = df.filter(pl.col("split") == split)
 
     if not include_macro:
-        # Filter out macro columns if present
+        # 按需移除宏观变量字段
         macro_cols = [c for c in df.columns if c.startswith("macro_")]
         if macro_cols:
             df = df.drop(macro_cols)
@@ -1299,45 +1272,43 @@ def load_iex_hist(
     dates: list[str] | None = None,
     get_raw_files: bool = False,
 ) -> pl.DataFrame | list[Path]:
-    """Load IEX HIST market data (free public data from IEX Exchange).
+    """加载 IEX Exchange 免费公开的 IEX HIST 市场数据。
 
-    IEX provides free historical market data with 12 months rolling history.
-    Data must be downloaded first using iex_hist.py, then parsed by the
-    iex_lob_reconstruction notebook.
+    IEX 免费提供最近 12 个月滚动历史数据。使用前需先通过 ``iex_hist.py`` 下载，
+    再由 ``iex_lob_reconstruction`` notebook 解析。
 
-    Args:
-        feed: Which feed to load:
-            - "deep": Full depth of book (price level updates) - required for LOB
-            - "tops": Top of book only (BBO quotes and trades)
-        data_type: Which data type to load:
-            - "quotes": BBO quote updates (bid/ask prices and sizes)
-            - "trades": Trade executions
-            - "price_levels": Price level updates (DEEP only, for LOB reconstruction)
-            - "all": All available data types
-        symbols: Optional list of symbols to filter (e.g., ["AAPL", "SPY"])
-        dates: Optional list of dates to filter (YYYYMMDD format)
-        get_raw_files: If True, return list of raw pcap file paths instead of
-            loading parsed data. Useful for notebooks that need to parse data.
+    参数：
+        feed: 指定数据流：
+            - ``"deep"``：完整订单簿深度，即价位更新；重建 LOB 时必须使用；
+            - ``"tops"``：仅最优买卖报价，包括 BBO 报价与成交。
+        data_type: 指定数据类型：
+            - ``"quotes"``：BBO 报价更新，包括买卖报价及数量；
+            - ``"trades"``：成交记录；
+            - ``"price_levels"``：价位更新，仅 DEEP 提供，用于重建 LOB；
+            - ``"all"``：全部可用数据类型。
+        symbols: 可选标的列表，例如 ``["AAPL", "SPY"]``。
+        dates: 可选日期列表，格式为 YYYYMMDD。
+        get_raw_files: 为 True 时返回原始 pcap 文件路径列表，而不加载解析后数据；
+            适合需要自行解析数据的 notebook。
 
-    Returns:
-        If get_raw_files=False (default): DataFrame with requested data
-        If get_raw_files=True: List of Path objects to raw pcap.gz files
+    返回：
+        ``get_raw_files=False``（默认）时，返回所请求数据的 DataFrame；
+        ``get_raw_files=True`` 时，返回原始 pcap.gz 文件的 Path 列表。
 
-    Note:
-        Raw pcap files must be parsed before use. The iex_lob_reconstruction
-        notebook handles parsing and saves results to the canonical location.
+    说明：
+        原始 pcap 文件必须先解析才能使用。``iex_lob_reconstruction`` notebook
+        负责解析并将结果保存到标准位置。
 
-    Attribution:
-        Data provided for free by IEX. By accessing or using IEX Historical Data,
-        you agree to the IEX Historical Data Terms of Use:
+    数据许可：
+        数据由 IEX 免费提供。访问或使用 IEX Historical Data 即表示同意其使用条款：
         https://www.iexexchange.io/legal/hist-data-terms
 
-    Example:
-        >>> # Load all DEEP data
+    示例：
+        >>> # 加载全部 DEEP 数据
         >>> df = load_iex_hist(feed="deep")
-        >>> # Load only trades for specific symbols
+        >>> # 仅加载指定标的的成交数据
         >>> trades = load_iex_hist(feed="tops", data_type="trades", symbols=["AAPL"])
-        >>> # Get raw files for custom parsing
+        >>> # 获取原始文件以便自定义解析
         >>> raw_files = load_iex_hist(feed="deep", get_raw_files=True)
     """
     feed = feed.lower()
@@ -1353,7 +1324,7 @@ def load_iex_hist(
             download_script=f"data/equities/market/microstructure/iex_download.py --{'deep' if feed == 'deep' else 'smallest'}",
         )
 
-    # Return raw pcap files if requested
+    # 按需直接返回原始 pcap 文件
     if get_raw_files:
         raw_files = sorted(base_path.glob("*.pcap.gz"))
         if not raw_files:
@@ -1364,10 +1335,10 @@ def load_iex_hist(
             )
         return raw_files
 
-    # Look for parsed parquet files
+    # 查找已解析的 parquet 文件
     parsed_path = base_path / "parsed"
     if not parsed_path.exists() or not list(parsed_path.glob("**/*.parquet")):
-        # Check if raw files exist but aren't parsed
+        # 检查是否存在尚未解析的原始文件
         raw_files = list(base_path.glob("*.pcap.gz"))
         if raw_files:
             raise DataNotFoundError(
@@ -1381,7 +1352,7 @@ def load_iex_hist(
             download_script="data/equities/market/microstructure/iex_download.py",
         )
 
-    # Determine which data types to load
+    # 确定需要加载的数据类型
     if data_type == "all":
         if feed == "deep":
             load_types = ["quotes", "trades", "price_levels"]
@@ -1392,14 +1363,14 @@ def load_iex_hist(
             raise ValueError("price_levels only available with DEEP feed")
         load_types = [data_type]
 
-    # Load data
+    # 加载数据
     dfs = []
     for dtype in load_types:
         type_path = parsed_path / dtype
         if not type_path.exists():
             continue
 
-        # Find parquet files, optionally filtering by date
+        # 查找 parquet 文件，并按需筛选日期
         if dates:
             files = []
             for d in dates:
@@ -1422,14 +1393,14 @@ def load_iex_hist(
 
     data = pl.concat(dfs, how="diagonal_relaxed")
 
-    # Filter by symbol if requested
+    # 按需筛选标的
     if symbols and "symbol" in data.columns:
         data = data.filter(pl.col("symbol").is_in(symbols))
 
     return data.sort("timestamp")
 
 
-# --- Fundamentals: SEC filings (10-K, 10-Q, 8-K) + XBRL ---
+# --- 基本面：SEC 申报文件（10-K、10-Q、8-K）与 XBRL ---
 
 
 def load_sec_filings(
@@ -1439,22 +1410,22 @@ def load_sec_filings(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load SEC filing text from the consolidated aggregate parquet.
+    """从合并后的汇总 parquet 加载 SEC 申报文本。
 
-    The same canonical schema is returned for every form type:
+    所有申报表格类型均返回相同的规范数据结构：
 
         symbol, cik, form, filing_date, period_end, accession_no,
         company_name, year, text, text_length
 
-    Args:
-        form_type: SEC form type — ``"10-K"``, ``"10-Q"``, or ``"8-K"``.
-        universe: Symbol universe — ``"sp100"`` (full-text 10-K/8-K) or
-            ``"sp500"`` (10-Q MD&A).
-        symbols: Optional symbol filter.
-        start_date: Optional filing_date start (``YYYY-MM-DD``).
-        end_date: Optional filing_date end (``YYYY-MM-DD``).
+    参数：
+        form_type: SEC 申报表格类型，可选 ``"10-K"``、``"10-Q"``、``"8-K"``。
+        universe: 标的池；``"sp100"`` 对应 10-K/8-K 全文，``"sp500"``
+            对应 10-Q MD&A。
+        symbols: 可选标的筛选列表。
+        start_date: 可选 filing_date 起始日期，格式为 ``YYYY-MM-DD``。
+        end_date: 可选 filing_date 结束日期，格式为 ``YYYY-MM-DD``。
 
-    Download first:
+    首次使用前下载：
         python data/equities/fundamentals/filings_download.py \\
             --form {form_type} --universe {universe}
     """
@@ -1494,13 +1465,13 @@ def load_sp500_10q_mda(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Convenience wrapper for ``load_sec_filings("10-Q", "sp500")``.
+    """``load_sec_filings("10-Q", "sp500")`` 的便捷封装。
 
-    The MD&A text lives in the canonical ``text`` column; pre-canonical
-    consumers that referenced ``mda_text`` should rename to ``text``.
+    MD&A 文本保存在标准 ``text`` 字段中；旧版调用方若使用 ``mda_text``，
+    应改用 ``text``。
 
-    Source: SEC EDGAR (public domain, redistributable).
-    Coverage: 2017-2021, ~600 S&P 500 constituents, ~9,000 quarterly filings.
+    来源：SEC EDGAR，属公共领域，可再分发。
+    覆盖范围：2017-2021 年，约 600 只 S&P 500 成分股，约 9,000 份季报。
     """
     return load_sec_filings(
         form_type="10-Q",
@@ -1516,20 +1487,19 @@ def iter_sec_filings(
     universe: str = "sp100",
     symbols: list[str] | None = None,
 ):
-    """Yield per-filing dict records for filesystem-style iteration.
+    """逐份生成申报文件的字典记录，供文件系统式迭代使用。
 
-    Replaces the legacy per-ticker parquet directory layout. Each yielded
-    record has the canonical schema — readers that previously walked the
-    ``{form}/{universe}/{TICKER}/{YEAR}.parquet`` tree should iterate this
-    generator instead.
+    该生成器替代旧版按股票代码分层的 parquet 目录布局。每条记录均采用规范
+    数据结构；过去遍历 ``{form}/{universe}/{TICKER}/{YEAR}.parquet`` 目录树的
+    调用方应改为迭代本生成器。
 
-    Args:
-        form_type: SEC form type — ``"10-K"``, ``"10-Q"``, or ``"8-K"``.
-        universe: Symbol universe (``"sp100"`` or ``"sp500"``).
-        symbols: Optional symbol filter.
+    参数：
+        form_type: SEC 申报表格类型，可选 ``"10-K"``、``"10-Q"``、``"8-K"``。
+        universe: 标的池，可选 ``"sp100"`` 或 ``"sp500"``。
+        symbols: 可选标的筛选列表。
 
-    Yields:
-        dict with keys: symbol, cik, form, filing_date, period_end,
+    生成：
+        含以下键的字典：symbol、cik、form、filing_date、period_end、
         accession_no, company_name, year, text, text_length
     """
     df = load_sec_filings(form_type=form_type, universe=universe, symbols=symbols)
@@ -1542,36 +1512,30 @@ def load_sec_xbrl_fundamentals(
     symbols: list[str] | None = None,
     ciks: list[int] | None = None,
 ) -> pl.DataFrame:
-    """Load SEC XBRL fundamentals panel (CIK × quarter × concept).
+    """加载 SEC XBRL 基本面面板（CIK × 季度 × 概念）。
 
-    Produced by `data/equities/fundamentals/xbrl_download.py`. Sourced from
-    the SEC XBRL Frames API (cross-sectional bulk snapshots) with
-    filing dates joined from the Submissions API for point-in-time
-    correctness.
+    数据由 `data/equities/fundamentals/xbrl_download.py` 生成，
+    来自 SEC XBRL Frames API 的横截面批量快照，并从 Submissions API 连接申报日期，
+    以保证历史时点正确性。
 
-    Args:
-        concepts: Optional list of us-gaap concept names to keep as
-            columns (case-insensitive, e.g. ["Assets", "Revenues"]).
-            Default returns all fetched concepts.
-        years: Optional list of calendar years to filter on
-            `fiscal_quarter_end`.
-        symbols: Optional ticker filter.
-        ciks: Optional CIK filter.
+    参数：
+        concepts: 可选的 us-gaap 概念名称列表，用于保留对应列；
+            不区分大小写，例如 ["Assets", "Revenues"]。默认返回全部已获取概念。
+        years: 可选的日历年份列表，按 `fiscal_quarter_end` 筛选。
+        symbols: 可选的股票代码筛选条件。
+        ciks: 可选的 CIK 筛选条件。
 
-    Returns:
-        DataFrame with columns: symbol, cik, entity_name,
-        fiscal_quarter_end (Date), announcement_date (Date), accession,
-        and one lowercase column per requested concept.
+    返回：
+        包含 symbol、cik、entity_name、fiscal_quarter_end（Date）、
+        announcement_date（Date）、accession 的 DataFrame，
+        以及每个请求概念对应的一个小写列。
 
-    Note:
-        Use `announcement_date` for point-in-time backtesting — not
-        `fiscal_quarter_end`, which introduces lookahead bias.
+    说明：
+        历史时点回测应使用 `announcement_date`，而非会引入前视偏差的 `fiscal_quarter_end`。
 
-        `announcement_date` is the filing date of the last fact in the
-        row, so it is the date on which every value in that row was
-        public. One row per company-quarter: the Frames API carries only
-        the latest filed value for a period, so the panel cannot show
-        what a period reported before a restatement.
+        `announcement_date` 是该行最后一项财务事实的申报日期，即该行所有值均已公开的日期。
+        每个公司—季度对应一行；Frames API 对一个时期只保留最近申报的数值，
+        因此该面板无法展示该时期在重述之前报告的内容。
     """
     path = ML4T_DATA_PATH / "equities" / "fundamentals" / "xbrl" / "fundamentals.parquet"
     if not path.exists():
@@ -1611,18 +1575,17 @@ def load_sec_xbrl_fundamentals(
     return data
 
 
-# --- Positioning: 13F institutional holdings ---
+# --- 持仓：13F 机构持仓 ---
 
 
 def load_institutional_holdings_13f(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load 13F institutional holdings for Chapter 10 / Chapter 22-23 notebooks.
+    """加载第 10 章及第 22-23 章 Notebook 使用的 13F 机构持仓数据。
 
-    Produced by `data/equities/positioning/13f_download.py`. The `put_call`
-    field preserves the SEC security-type marker so consumers can separate
-    long-equity rows from put and call positions.
+    数据由 `data/equities/positioning/13f_download.py` 生成。
+    `put_call` 字段保留 SEC 的证券类型标记，使调用方能将股票多头记录与看跌、看涨期权持仓区分。
     """
     path = ML4T_DATA_PATH / "equities" / "positioning" / "13f" / "institutional_holdings.parquet"
     if not path.exists():
@@ -1651,7 +1614,7 @@ def load_institutional_holdings_13f(
 
 
 def load_13f_stock_features() -> pl.DataFrame:
-    """Load stock-level features derived from 13F holdings."""
+    """加载由 13F 持仓派生的股票层面特征。"""
     path = ML4T_DATA_PATH / "equities" / "positioning" / "13f" / "stock_features.parquet"
     if not path.exists():
         raise DataNotFoundError(
@@ -1665,7 +1628,7 @@ def load_13f_stock_features() -> pl.DataFrame:
 
 
 def load_13f_edges() -> pl.DataFrame:
-    """Load the institution-to-stock edge list for graph construction."""
+    """加载用于构建图结构的机构到股票边列表。"""
     path = ML4T_DATA_PATH / "equities" / "positioning" / "13f" / "institution_stock_edges.parquet"
     if not path.exists():
         raise DataNotFoundError(
@@ -1679,17 +1642,17 @@ def load_13f_edges() -> pl.DataFrame:
 
 
 def load_13f_bulk_holdings(quarter: str) -> pl.DataFrame:
-    """Load one quarter of SEC bulk 13F holdings (full universe, ~3M rows).
+    """加载一个季度的 SEC 批量 13F 持仓，覆盖全标的池，约 300 万行。
 
-    Produced by `data/equities/positioning/13f_download.py --mode bulk`.
-    Same canonical schema as `load_institutional_holdings_13f` (cik,
-    accession_no, issuer, cusip, value_thousands, shares, put_call,
-    report_date, filing_date, company_name) but covers all ~5-7K filers
-    in the window instead of the curated institution list.
+    数据由 `data/equities/positioning/13f_download.py --mode bulk` 生成。
+    采用与 `load_institutional_holdings_13f` 相同的规范数据结构：
+    cik、accession_no、issuer、cusip、value_thousands、shares、put_call、
+    report_date、filing_date、company_name。
+    但它覆盖该窗口内约 5,000-7,000 家申报机构，而非精选机构列表。
 
-    Args:
-        quarter: SEC filing-window label, e.g. '2024Q3'. SEC labels by
-            filing date: Q1=Mar-May, Q2=Jun-Aug, Q3=Sep-Nov, Q4=Dec-Feb.
+    参数：
+        quarter: SEC 申报窗口标签，例如 '2024Q3'。SEC 按申报日期标记：
+            Q1=3-5 月，Q2=6-8 月，Q3=9-11 月，Q4=12 月至次年 2 月。
     """
     path = (
         ML4T_DATA_PATH

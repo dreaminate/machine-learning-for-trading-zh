@@ -2,14 +2,11 @@ strategy_id: nasdaq100_microstructure
 setup_version: v1
 
 universe:
-  # Point-in-time NASDAQ-100 membership over the sample, restricted to the names
-  # that contribute at least one session before evaluation.holdout_start. The
-  # published AlgoSeek archive carries 123 symbols; eight of them first quote
-  # after 2021-07-01, so nothing is ever fit on them, the pre-holdout liquidity
-  # profile has no spread for them, and 05_evaluation drops them before it
-  # screens anything. 01_feasibility_analysis asserts this list against the
-  # archive in both directions. Names that leave the index end where they left:
-  # AAL and WLTW stop at 2020-05-01, which is the membership, not a gap.
+  # 按时点还原样本期的 NASDAQ-100 成分股，并限定为在 `evaluation.holdout_start` 之前至少贡献一个交易时段的标的。
+  # 已发布的 AlgoSeek 档案包含 123 个股票代码；其中 8 个的首笔报价出现在 2021-07-01 之后，
+  # 因此从未用它们拟合模型，留出期前流动性概况中也没有它们的价差，且 `05_evaluation` 会在筛选前将其剔除。
+  # `01_feasibility_analysis` 会双向核对该名单与档案。退出指数的标的，其数据在退出时结束：AAL 和 WLTW 均在 2020-05-01 停止，
+  # 这是指数成分变更，而非数据缺口。
   symbols:
     - AAL
     - AAPL
@@ -128,18 +125,12 @@ universe:
     - ZM
   n_assets: 115
   eligibility_rule: nasdaq100_membership_with_pre_holdout_session
-  # Cost-feasible universe: the cheapest-to-trade names by round-trip cost,
-  # frozen per split. Provenance: _build_cost_feasible_universe.py
-  # (round-trip proxy 2*(per_share/mean_price)*1e4 + 2*median_half_spread_bps).
-  # The validation list is profiled on quote bars strictly before the
-  # validation window (2020-01-01 -> 2020-06-30); the holdout list from the
-  # pre-holdout liquidity profile (< 2021-07-01). No look-ahead. Selected via
-  # strategy.signal.universe_filter='cost_feasible'; the split-specific list is
-  # chosen at backtest time by resolving the prediction set's split (NOT a
-  # spec-hash input — like the 'liquid' filter, the hash carries only the
-  # filter name). The full 115 universe collapses out of sample (featured
-  # config holdout -0.42) while the cost-feasible universe is positive; the
-  # screen is load-bearing. See 17_costs.py for the full-vs-screened contrast.
+  # 成本可行股票池：按往返成本代理指标保留最容易以低成本交易的标的，并在每个数据切分内冻结。来源：_build_cost_feasible_universe.py
+  # （往返成本代理指标为 2*(per_share/mean_price)*1e4 + 2*median_half_spread_bps）。
+  # 验证集名单依据严格早于验证窗口（2020-01-01 至 2020-06-30）的报价 bar 计算；留出集名单来自留出期前的流动性概况（< 2021-07-01）。
+  # 不使用未来信息。通过 strategy.signal.universe_filter='cost_feasible' 选择；回测时根据预测集的 split 解析对应切分名单，
+  # 该名单不是规格哈希的输入——与 'liquid' 筛选器相同，哈希只包含筛选器名称。全 115 只股票的样本外结果大幅下跌（所选配置留出 Sharpe 为 -0.42），
+  # 而成本可行股票池结果为正；这项筛选对结果起关键作用。完整股票池与筛选后股票池的对比见 17_costs.py。
   cost_feasible:
     validation:
       - AAPL
@@ -245,22 +236,15 @@ universe:
       - UAL
 
 decision:
-  # How often the strategy is allowed to act, NOT the size of a bar in the panel.
-  # The observations are one minute apart; 03_financial_features keeps every
-  # fifteenth of them to build the decision schedule. Nothing here declares the
-  # observation grid, so anything that needs it - an embargo, a permutation block,
-  # any count of periods spanning a duration - measures it from the data instead
-  # of dividing by this number. Reading this field as the bar size yields an
-  # answer fifteen times too small and nothing in the result shows it.
+  # 策略被允许采取行动的频率，而非面板中 bar 的时间粒度。观测间隔为一分钟；`03_financial_features` 每隔十五个观测取一个，
+  # 以构建决策时间表。此处没有声明观测网格，因此所有依赖该网格的计算——例如隔离缓冲、置换区块、跨时长的周期数——
+  # 都必须从数据中测量，而不能除以此处的数字。若将该字段误当作 bar 粒度，计算结果会小十五倍，且输出中不会显示这一错误。
   bar_frequency: 15_minute
-  # A model decides on its own horizon: a five-minute model every five minutes, a
-  # sixty-minute model every hour. `bar_frequency` above is the default for a label that
-  # declares nothing here, and stays the primary label's cadence.
+  # 模型按自身预测期限作出决策：五分钟模型每五分钟一次，六十分钟模型每小时一次。若标签未在此单独声明频率，
+  # 则采用上方的 `bar_frequency`，也就是主要标签的调仓频率。
   #
-  # This is the decision schedule only. The engine's price feed is one minute
-  # (`config/backtest/base.yaml::calendar.data_frequency`), so a position entered on one
-  # decision is watched every minute until the next - which is what a stop or a
-  # take-profit is measured on, and what a fifteen-minute feed could not express.
+  # 这里仅声明决策时间表。引擎的价格数据流为一分钟频率（`config/backtest/base.yaml::calendar.data_frequency`），
+  # 因此某个决策时点建立的头寸会每分钟监控，直到下一个决策时点——止损或止盈正是按此频率衡量，而十五分钟数据流无法表达这种监控。
   cadence_by_label:
     fwd_ret_5m: 5_minute
     fwd_ret_15m: 15_minute
@@ -270,34 +254,27 @@ decision:
   execution_delay: 1_bar
   execution_price_assumption: next_bar_open_or_vwap
 
-# The feature specification read by 03_financial_features. Windows are counted
-# in minute bars and every one of them is session-bounded: a window never spans
-# an overnight gap, so each session restarts its own warmup.
+# 特征规范供 03_financial_features 读取。窗口按分钟 bar 计，并且都限定在单个交易时段内：窗口不会跨越隔夜间隔，
+# 因此每个交易时段都会重新进行预热。
 features:
-  # Feature matrices are stored and fitted in single precision. 16,098,877 rows x 88 features
-  # in float64 is a 10.9 GB modeling dataset and a 58.9 GB peak through one gradient-boosting
-  # fold; in float32 those are 5.6 GB and 38.0 GB. LightGBM bins to uint8 regardless, and the
-  # linear families fit standardised columns where the extra mantissa carries nothing this
-  # case study can measure. Declared here rather than globally: the smaller case studies fit
-  # comfortably in double precision, and narrowing them would move their numbers for nothing.
+  # 特征矩阵以单精度存储和拟合。16,098,877 行 × 88 个特征若采用 float64，建模数据集为 10.9 GB，
+  # 单次梯度提升折的峰值内存为 58.9 GB；采用 float32 时分别为 5.6 GB 和 38.0 GB。无论输入精度如何，LightGBM 都会分箱为 uint8；
+  # 线性模型族拟合的是标准化后的列，额外尾数精度对本案例可测量的结果没有帮助。此设置仅在此处声明，而不设为全局值：
+  # 较小的案例研究可轻松使用双精度，将其缩窄只会改变数值，却没有收益。
   storage_dtype: float32
   windows:
-    fast: 5              # one fast aggregate
-    decision: 15         # one decision bar at the declared bar_frequency
-    slow: 30             # realized-volatility horizon and the Amihud average
-    hour: 60             # Kyle's lambda regression and the slow regime average
-    ewma_half_life: 30   # half-life of the EWMA volatility, in bars
-    stale_cap: 5         # consecutive stale-quote bars tolerated before nulling
-    edge_block: 30       # width of the open and close blocks the flags mark
-  # The quantity the thesis puts forward: the order-flow imbalance measured over
-  # one decision bar. Its one-bar form is this case study's causal treatment (see
-  # `causal.treatment` below). Read by 03_financial_features, which draws it in
-  # F2, F3 and F6.
+    fast: 5              # 一个快速汇总窗口
+    decision: 15         # 按声明的 bar_frequency 对应的一个决策 bar
+    slow: 30             # 实现波动率期限和 Amihud 均值窗口
+    hour: 60             # Kyle lambda 回归和慢速状态均值窗口
+    ewma_half_life: 30   # EWMA 波动率的半衰期，单位为 bar
+    stale_cap: 5         # 报价连续陈旧多少根 bar 后置为空值
+    edge_block: 30       # 标记开盘与收盘区块的宽度
+  # 论文提出的核心量：在一个决策 bar 上测量的订单流失衡。其单 bar 形式是本案例的因果处理变量（见下方
+  # `causal.treatment`）。由 03_financial_features 读取，并绘制在 F2、F3 和 F6 中。
   carrier: signed_vol_share_15m
-  # One row per family. `pattern` claims a family's columns in both
-  # representations - the level and its cross-sectional z-score twin - because
-  # the two carry the same hypothesis on two scales. `lookback` and `lag` are
-  # minute bars, and they are what the warmup audit and the timing figure read.
+  # 每个特征族占一行。`pattern` 会同时匹配该特征族的两种列：原始水平值及其横截面 z-score，因为二者在不同尺度上表达同一假设。
+  # `lookback` 和 `lag` 的单位均为分钟 bar，预热审计和时间图表都会读取这两个值。
   families:
     - name: quote_liquidity
       pattern: rel_spread_*|depth_imb*|quote_rate*
@@ -399,44 +376,32 @@ features:
         Measured against the session's realized bar count rather than its scheduled
         close, it is a quantity no one had at the time.
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study.
+# 引擎层执行默认值，唯一事实来源——第 16—19 章笔记本会通过 get_backtest_config() 读取这些值；不要在本地另行声明 INITIAL_CASH
+# 或 share_type 常量。修改此处的值会使本案例所有现有 backtest_hash 失效。
 #
-# Spec-hash inputs (each invalidates every backtest_hash on change):
+# 规格哈希输入（任一项变更都会使所有 backtest_hash 失效）：
 #   - execution.initial_cash
 #   - execution.share_type
-#   - execution.allocator_lookback (CS-level fallback for moment allocators)
-#   - per-allocator overrides in backtest.sweep.allocators
+#   - execution.allocator_lookback（案例级的矩型配置器回退值）
+#   - backtest.sweep.allocators 中的逐配置器覆盖值
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator. It is counted in ROWS OF THE PRICE
-# FRAME, and that frame is one-minute: ``config/backtest/base.yaml`` declares
-# ``calendar.data_frequency: 1m``, ``load_backtest_prices_for`` returns bars
-# measured at 60-second spacing, and ``_compute_rolling_vol`` applies
-# ``rolling_std(vol_window)`` to those rows with no resampling. So 520 is 520
-# MINUTES - about 1.3 regular sessions - and not the 20 trading days this comment
-# claimed until 2026-09-06. The value is unchanged; what was wrong was the
-# sentence describing it, which read the decision cadence as the bar size.
-# ``periods_per_year`` annualizes Sharpe at daily-equivalent grain (252),
-# independently of this window.
+# ``allocator_lookback`` 是统一应用于所有矩型配置器的底层价格回看窗口。它按价格框架的行数计数，而该框架为一分钟频率：
+# ``config/backtest/base.yaml`` 声明 ``calendar.data_frequency: 1m``，``load_backtest_prices_for`` 返回间隔为 60 秒的 bar，
+# ``_compute_rolling_vol`` 则不经重采样，直接对这些行应用 ``rolling_std(vol_window)``。因此 520 表示 520 分钟，约 1.3 个常规交易时段，
+# 而非本注释截至 2026-09-06 之前所称的 20 个交易日。数值本身没有变化；错误在于说明文字把决策频率误当成了 bar 粒度。
+# ``periods_per_year`` 独立于此窗口，按日频等效粒度（252）对 Sharpe 年化。
 #
-# Expensive allocators (RP/HRP/MVO_LW) are dropped via expensive_allocators_skip
-# below — covariance estimation at 15-min cadence is prohibitive and
-# empirically degenerate. MVO_LW carries no per-allocator lookback override
-# here for that reason; revisit if expensive allocators are reintroduced
-# (a 6-month equivalent at 15-min would need ~3,300 bars).
+# 下方通过 expensive_allocators_skip 排除高成本配置器（RP/HRP/MVO_LW），因为在 15 分钟频率下估计协方差成本过高，
+# 实证结果也会退化。基于此，MVO_LW 在此没有单独的配置器回看窗口覆盖值；若重新引入高成本配置器，应重新审视该设定
+#（按 15 分钟间隔覆盖 6 个月约需 3,300 根 bar）。
 #
-# ``initial_cash`` restored to 1_000_000 (2026-05-16) — the 2026-05-15 SSOT
-# migration drop to 100k caused catastrophic degenerate output here
-# (avg Sharpe -11 across 339 signal runs; integer-share rounding × the
-# nasdaq-100 high-priced tail (BKNG≈$5k, MSTR/NFLX/AVGO $700-1.5k)). See
-# memory/feedback_2026_05_15_equity_sizing_invalidated.md.
+# ``initial_cash`` 已于 2026-05-16 恢复为 1_000_000——2026-05-15 的 SSOT 迁移将其降至 100k，导致本案例产生严重退化结果
+#（339 条信号运行的平均 Sharpe 为 -11；整数股取整叠加 NASDAQ-100 中高价股票尾部所致，BKNG 约 $5k，MSTR/NFLX/AVGO 为 $700—1.5k）。
+# 详见 memory/feedback_2026_05_15_equity_sizing_invalidated.md。
 execution:
-  initial_cash: 1_000_000        # restores prior validated state
-  share_type: integer            # US equities trade in whole shares
-  allocator_lookback: 520        # rows of the 1-minute price frame: ~1.3 sessions
+  initial_cash: 1_000_000        # 恢复先前验证过的状态
+  share_type: integer            # 美股按整股交易
+  allocator_lookback: 520        # 一分钟价格框架的 520 行，约 1.3 个交易时段
 
 mapping:
   class: intraday_rank_and_trade
@@ -446,13 +411,11 @@ mapping:
 
 costs:
   class: dominant
-  # Per-share commission plus measured per-asset half-spread slippage from
-  # AlgoSeek NBBO close quotes over the training window. Integer share
-  # sizing. The asset_spreads_source parquet is loaded by the backtest
-  # cost-preset builder and joined per symbol; default_half_spread_usd is
-  # the universe p75 fallback for symbols not in the profile.
+  # 每股佣金加上在训练窗口内根据 AlgoSeek NBBO 收盘报价测得的逐资产半价差滑点。按整股确定头寸规模。
+  # asset_spreads_source parquet 由回测成本预设构建器载入，并按股票代码连接；对于概况文件中没有的标的，
+  # default_half_spread_usd 使用全股票池第 75 百分位数作为回退值。
   model: per_share_plus_spread
-  per_share: 0.0035   # IBKR Pro Tiered top tier (<=300K shares/mo)
+  per_share: 0.0035   # IBKR Pro Tiered 最高档（每月不超过 300K 股）
   minimum: 0.0
   asset_spreads_source: liquidity_profile.parquet
   asset_spreads_column: median_half_spread_usd
@@ -463,10 +426,8 @@ costs:
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 若单个资产的权重变化低于 min_weight_change，且由此产生的交易名义金额低于 min_trade_value，则跳过调仓。
+    # 基准配置关闭这两项阈值，使全股票池等权配置（每个资产 1/N）始终执行调仓。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -474,184 +435,123 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Canonical strategy universe. The 15-min round-trip cost on the
-    # cost-expensive tail of the 115-name panel consumes the intraday edge:
-    # the featured config collapses out of sample on the full universe
-    # (holdout -0.42) but is positive on the cost-feasible subset (the
-    # cheapest-to-trade names, frozen per split — see universe.cost_feasible).
-    # The full-universe variant is NOT a canonical rank-1 / cohort / DSR
-    # candidate; it lives only in the 17_costs.py full-vs-screened comparison,
-    # mirroring sp500_options' liquid screen. Read by
-    # case_studies.utils.sweep_config.get_universe_filters_for.
+    # 规范策略股票池。115 只股票中交易成本最高的一端，其 15 分钟往返成本会吞噬日内优势：主打配置在全股票池样本外崩塌
+    #（留出 Sharpe 为 -0.42），但在成本可行子集（各切分中冻结的最低交易成本标的；见 universe.cost_feasible）上为正。
+    # 全股票池变体不是规范排名第一、样本组或 DSR 候选项；它只出现在 17_costs.py 的全股票池与筛选池比较中，
+    # 与 sp500_options 的 liquid 筛选类似。筛选条件由 case_studies.utils.sweep_config.get_universe_filters_for 读取。
     universe_filter: cost_feasible
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0`` 表示“全部预测”；下游阶段从上游阶段排名第一的配置中取前 N 名。
+    # 笔记本通过 get_top_n_predictions(case_study, stage) 读取这些设置。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation: 10            # top-10 model configs by equal-weight baseline Sharpe
-      # top-1 of every pre-cost stage per label. `17_costs` pools {signal, allocation,
-      # risk_overlay} - `STAGE_SEQUENCE` minus the stage it writes - because an overlay is a
-      # candidate to carry the case study and pricing only its parent would put a cost curve
-      # in the chapter for a strategy this case study does not select.
+      signal: 0                 # 所有信号预测（等权基线）
+      allocation: 10            # 按等权基线 Sharpe 排名前 10 的模型配置
+      # 每个标签的所有成本前阶段各取第一名。`17_costs` 汇集 {signal, allocation,
+      # risk_overlay}——即 `STAGE_SEQUENCE` 中除它自身写入阶段外的阶段——因为风险覆盖策略也可能成为本案例采用的配置；
+      # 若只对其父配置计价，就会为本案例并未选择的策略绘制成本曲线。
       cost_sensitivity: 1
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # No expensive allocators on nasdaq. At 15-min frequency the 1.3M-bar
-    # panel makes covariance estimation on the rebalance schedule
-    # prohibitive; empirically every expensive allocator (risk_parity,
-    # mvo_ledoit_wolf, hrp) produces deeply negative Sharpes (-7 to -10)
-    # on every nasdaq label and equal_weight ties at the top. The 15-min
-    # cadence is a costs-dominated regime where signal-stage selection
-    # carries the entire story.
+      risk_overlay: 1           # 每个标签的 {signal+allocation} 中取第一名
+    # NASDAQ 不使用高成本配置器。15 分钟频率下，130 万根 bar 的价格面板使调仓网格上的协方差估计成本过高；
+    # 实测中，所有高成本配置器（risk_parity、mvo_ledoit_wolf、hrp）在每个 NASDAQ 标签上都产生很低的 Sharpe（-7 至 -10），
+    # 等权配置也并列最高。15 分钟频率属于成本主导区间，整个策略表现主要由信号阶段的选择决定。
     expensive_allocators_skip: true
-    # Ch16 signal-stage selection. Long-short equal-weight top-k on the
-    # 15-min schedule across four labels (5m/15m/60m continuous + 15m
-    # direction). The classification label fwd_dir_15m is a first-class
-    # signal alongside the continuous labels and carries the same top_k
-    # grid.
+    # 第 16 章信号阶段的选择网格：在 15 分钟计划上做多空等权 top-k，覆盖四个标签（5 分钟、15 分钟、60 分钟连续收益，以及 15 分钟方向）。
+    # 分类标签 fwd_dir_15m 与连续收益标签同样作为正式信号使用，并采用相同的 top_k 网格。
     top_k_grid:
       fwd_ret_5m:  [5, 10, 20]
       fwd_ret_15m: [5, 10, 20]
       fwd_ret_60m: [5, 10, 20]
       fwd_dir_15m: [5, 10, 20]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Nasdaq runs only the three fast allocators — the moment-based ones are
-    # too slow at intraday frequency (``expensive_allocators_skip: true``).
-    # No max_weight cap on inverse_vol — see
-    # memory/feedback_max_weight_caps_intentionally_absent.md (would force
-    # equal-weight at top_k=5 and defeat the moment-allocator comparison).
+    # 第 17 章组合配置：复用上方的 top_k_grid，并搜索不同配置器。NASDAQ 只运行三种快速配置器；基于矩估计的配置器在日内频率下太慢
+    #（``expensive_allocators_skip: true``）。inverse_vol 不设置 max_weight 上限——参见
+    # memory/feedback_max_weight_caps_intentionally_absent.md（上限会在 top_k=5 时强制变成等权，破坏矩型配置器比较）。
     allocators:
       - {name: equal_weight,    method: equal_weight}
       - {name: score_weighted,  method: score_weighted}
       - {name: inverse_vol,     method: inverse_vol}
-    # Ch18 cost sensitivity (bps regime).
+    # 第 18 章成本敏感性分析（基点成本方案）。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Companion per-share cost regime: dollars per share half-spread. Swept
-    # alongside cost_grid_bps for CSes whose declared cost model is
-    # per_share_plus_spread. Values: 0¢, 0.5¢, 1¢, 2.5¢, 5¢, 10¢.
+    # 配套的单股成本方案：价差一半的美元/股金额。对于声明成本模型为 per_share_plus_spread 的案例，会与 cost_grid_bps 同时搜索。
+    # 取值为 0¢、0.5¢、1¢、2.5¢、5¢、10¢。
     cost_grid_half_spread_usd: [0.0, 0.005, 0.01, 0.025, 0.05, 0.10]
-    # Alternative rebalance cadences explored by Ch18's cadence × cost
-    # heatmap (17_costs.py Section 4). The first entry must be the CS's
-    # default cadence (``decision.bar_frequency``). Each cadence reuses the
-    # ``cost_grid_half_spread_usd`` grid above. Tokens are the same cadence
-    # vocabulary recognized by the engine; the notebook pulls the list from
-    # here, never hardcoded.
+    # 第 18 章调仓频率 × 成本热力图探索的其他调仓频率（17_costs.py 第 4 节）。首项必须是本案例的默认频率（``decision.bar_frequency``）。
+    # 各频率复用上方 ``cost_grid_half_spread_usd`` 网格。频率标记沿用引擎识别的词汇，笔记本从此处读取列表，不硬编码。
     cadence_sweep: [15_minute, 30_minute, 1_hour, 4_hour]
-    # nasdaq100 v4 slot-mechanism sweep (Ch16 signal stage replacement).
+    # nasdaq100 v4 槽位机制搜索（替代第 16 章信号阶段扩展）。
     #
-    # Adds two selection methods to the canonical Ch16 expansion:
-    #   - slot_persistent_signal_exit: per-symbol rolling-percentile entry,
-    #     fixed weight-per-slot allocation (slots ARE the allocation —
-    #     Ch17 allocator stage is skipped for these rows), max-hold +
-    #     optional signal-exit (rolling lower quantile crossover) for
-    #     position lifecycle. See case_studies/utils/slot_strategy.py for
-    #     the mechanism. Sub-params live under selection_method_config in
-    #     the flattened scheme dict.
-    #   - eq_w_topk: the canonical equal-weight top-K baseline, kept as
-    #     a within-sweep comparison. Direction grid covers long_only,
-    #     long_short.
+    # 在第 16 章规范扩展中增加两种选择方法：
+    #   - slot_persistent_signal_exit：按单标的滚动百分位入场，并按槽位分配固定权重（槽位本身就是配置——这些记录跳过第 17 章的配置器阶段）；
+    #     通过最大持有期和可选信号退出（滚动下分位交叉）管理头寸生命周期。机制见 case_studies/utils/slot_strategy.py；
+    #     子参数存放在展开方案字典的 selection_method_config 下。
+    #   - eq_w_topk：规范的等权 top-K 基线，作为同一搜索中的比较方案。方向网格包括 long_only 和 long_short。
     #
-    # slot × long_short is intentionally dropped — slot books are
-    # single-direction by construction (one symbol cannot occupy a long
-    # AND short slot simultaneously). The cross-asset long-short story
-    # belongs to eq_w_topk / quintile_long_short.
+    # 有意排除 slot × long_short 组合——槽位组合按构造只能是单一方向（同一标的不能同时占据多头和空头槽位）。
+    # 跨资产多空比较由 eq_w_topk / quintile_long_short 承担。
     #
-    # Per-prediction cardinality:
-    #   slot:      long_q(3) × max_slots(3) × hold_bars(2) × exit_signal_q(2)
-    #              × bars_per_day_grid(1) = 36 (long_only only)
-    #   eq_w_topk: top_k(3) × direction(2) = 6
-    # 42 per prediction, and `signal_passes` below says how many predictions
-    # each of them runs on.
+    # 每组预测的配置数量：
+    #   slot：      long_q(3) × max_slots(3) × hold_bars(2) × exit_signal_q(2)
+    #              × bars_per_day_grid(1) = 36（仅 long_only）
+    #   eq_w_topk： top_k(3) × direction(2) = 6
+    # 每组预测共 42 种配置；下方的 `signal_passes` 声明每种方法要运行多少组预测。
     #
-    # `hold_bars` and `exit_signal_q` were cut here, from 3 and 4 values to 2
-    # each, on 2026-09-11. Both keep their endpoints: hold_bars keeps 2h and 8h
-    # and drops the 4h midpoint, exit_signal_q keeps "off" and the median
-    # crossover and drops 0.30 and 0.70. A midpoint is what a grid can lose
-    # without losing the comparison it draws - the question the sweep asks is
-    # whether a longer hold and a signal exit move the result, and two values
-    # answer it. `long_q` and `max_slots` are untouched: `14_backtest.py`'s
-    # Act 2 selects the carrier by `slots == 10` and `entry_q == 0.9`
-    # literally, so removing either value empties the table that section
-    # prints.
+    # 2026-09-11，此处将 `hold_bars` 和 `exit_signal_q` 的取值分别从 3 个和 4 个缩减为 2 个。两者都保留端点：`hold_bars` 保留 2h、8h，
+    # 去掉 4h 中间值；`exit_signal_q` 保留 "off" 和中位数交叉值，去掉 0.30、0.70。网格可以删去中间值而不影响要回答的比较问题——
+    # 搜索要检验的是延长持有期和加入信号退出是否会改变结果；两个取值足以回答。`long_q` 和 `max_slots` 未作改动：`14_backtest.py` 的
+    # Act 2 会严格按 `slots == 10` 和 `entry_q == 0.9` 选择承载配置，因此删去其中任一取值都会使该节打印的表格变空。
     signal_nasdaq100:
       selection_method: [slot_persistent_signal_exit, eq_w_topk]
       long_q: [0.90, 0.95, 0.99]
       direction: [long_only, long_short]
       max_slots: [5, 10, 20]
-      # hold_bars and bars_per_day count rows of the grid the slot simulator walks, which is
-      # the PRICE grid, now one minute. Restated from the fifteen-minute counts they carried
-      # (8/16/32 and 14) at the same wall-clock durations, so the sweep asks the same question
-      # of the same intervals rather than silently asking about 8, 16 and 32 minutes.
-      hold_bars: [120, 480]               # 2h, 8h, in minute bars
-      exit_signal_q: [null, 0.50]         # null disables signal-exit
-      pred_freshness_max_min: 14          # tolerated staleness of a prediction, in minutes
-      bars_per_day_grid: [210]            # was 14 bars of 15 minutes; same 3.5h window
+      # hold_bars 和 bars_per_day 按槽位模拟器遍历的数据网格行数计算，即价格网格；目前为一分钟。
+      # 为保持相同的实际时长，参数已从原 15 分钟网格下的计数（8/16/32 和 14）换算而来，
+      # 因此搜索的仍是相同时间区间，不会误变成 8、16 和 32 分钟。
+      hold_bars: [120, 480]               # 2 小时、8 小时，单位为分钟 bar
+      exit_signal_q: [null, 0.50]         # null 表示禁用信号退出
+      pred_freshness_max_min: 14          # 预测允许陈旧的最长时间，单位为分钟
+      bars_per_day_grid: [210]            # 原为 14 根 15 分钟 bar，表示相同的 3.5 小时窗口
       top_k_grid: [5, 10, 20]
       lookback_days: 21
-      # What this grid reaches is not what it declares, and it differs by family.
-      # `long_q` x `max_slots` x `hold_bars` x `exit_signal_q` is 36 combinations per
-      # prediction, and 36 rows per prediction were registered. Measured 2026-09-24
-      # against the canonical registry, on the reported Sharpe, total return and trade
-      # count: `deep_learning` produces 36 distinct outcomes from its 36 rows on all ten
-      # of its prediction sets and `gbm` 35.5 on average over its eighteen, but `linear`
-      # produces **4 or 5** on every one of its eight. Its 288 registered rows carry 36
-      # distinguishable results between them.
+      # 网格声明的组合数与实际得到的不同，而且各模型族之间也不同。每组预测有
+      # `long_q` × `max_slots` × `hold_bars` × `exit_signal_q` 这 36 种组合，且每组预测都注册了 36 行。
+      # 2026-09-24 对照规范注册表测量 Sharpe、总收益和交易次数发现：`deep_learning` 的 10 组预测中，每组 36 行产生 36 种不同结果；
+      # `gbm` 的 18 组预测平均产生 35.5 种不同结果；而 `linear` 的 8 组预测中，每组只产生 **4 或 5** 种不同结果，
+      # 其 288 条注册记录合计只有 36 种可区分结果。
       #
-      # The cause is in `slot_strategy.py`: entries are ranked within the candidate set
-      # and admitted up to free capacity, so raising the entry quantile only removes
-      # names the capacity cap was already excluding. On linear predictions the 0.95 and
-      # 0.99 candidate sets differ only below that cap, and `long_q: 0.90` is the only
-      # level that binds. Read a linear slot count as an upper bound on the search that
-      # was actually run.
-    # How the signal stage walks the grid above. Two passes, because the whole
-    # grid over every prediction is not affordable here and nothing else in the
-    # book has this shape: every other case study declares 2 to 4 entry schemes
-    # and one universe, and no completed case study holds more than about 3,000
-    # signal backtests.
+      # 原因在 `slot_strategy.py`：入场标的先在候选集合内排序，再按空余容量纳入，因此提高入场分位数只会移除已被容量上限排除的标的。
+      # 对线性模型预测，0.95 与 0.99 的候选集合只在容量上限以下有所不同；真正起约束作用的只有 `long_q: 0.90`。
+      # 因此，线性模型的槽位结果数只能视为实际搜索数量的上限。
+    # 信号阶段通过两轮遍历上方网格，因为本案例无法负担在所有预测上运行完整网格；本书没有其他案例具有这种规模：
+    # 其他案例研究都声明 2 至 4 种入场方案和一个股票池，且没有已完成案例的信号回测超过约 3,000 条。
     #
-    # Counted against this registry and measured on 2026-09-11. A backtest of
-    # this panel costs 31.8 s (four arms timed on the live 10.1M-row price
-    # frame, both universes, 29.2 s to 36.3 s), and the registry offers 741
-    # admissible prediction sets: 226 for each of the three continuous labels
-    # and 63 for `fwd_dir_15m`.
+    # 根据此注册表计数，并于 2026-09-11 测量。本价格面板单次回测耗时 31.8 秒（在实时 1,010 万行价格框架和两个股票池上计时四种方案，
+    # 耗时为 29.2 至 36.3 秒）；注册表中有 741 组符合条件的预测：三种连续标签各 226 组，`fwd_dir_15m` 有 63 组。
     #
-    #   pass 1  baseline    741 × 3 canonical arms  × cost_feasible = 2,223
-    #   pass 2  mechanism    32 × 42 arms           × cost_feasible = 1,344
-    #   pass 2  reference    32 × 3 canonical arms  × full          =    96
-    #                                                       total   = 3,663  ≈ 32 h
+    #   第 1 轮  基线        741 × 3 种规范方案 × cost_feasible = 2,223
+    #   第 2 轮  机制网格     32 × 42 种方案    × cost_feasible = 1,344
+    #   第 2 轮  参考组       32 × 3 种规范方案 × full          =    96
+    #                                                  合计     = 3,663  ≈ 32 小时
     #
-    # Crossing all 117 arms with both universes over all 741 predictions, which
-    # is what this block replaces, is 173,394 backtests and about 1,500 hours.
-    # The prediction count is not what was wrong with it: 741 sets is what three
-    # DL families at 20 epoch checkpoints, 15 gbm configs at 10 tree-count
-    # checkpoints and 16 linear configs come to, and every one of them is a
-    # configuration this case study fitted on purpose. The arm count was.
+    # 若在全部 741 组预测、两个股票池上交叉运行所有 117 种方案（本段配置要替代的做法），将产生 173,394 条回测，耗时约 1,500 小时。
+    # 问题不在预测数量：741 组预测来自三个 DL 模型族在 20 个 epoch 检查点上的结果、15 个 GBM 配置在 10 个树数检查点上的结果，以及 16 个线性配置；
+    # 这些都是本案例有意拟合的配置。真正的问题在方案数量。
     signal_passes:
-      # Pass 1 ranks every admissible prediction on three equal-weight
-      # concentrations, on the universe the carrier actually trades. Ranking on
-      # the full universe instead would order the predictions by a Sharpe no
-      # selected strategy ever earns, because the cost-expensive tail of the
-      # panel is exactly what `universe.cost_feasible` removes.
+      # 第 1 轮在承载配置实际交易的股票池上，使用三种等权集中度对所有符合条件的预测排名。
+      # 若改在全股票池上排名，就会根据任何入选策略都无法取得的 Sharpe 排序，因为面板中交易成本最高的尾部标的正是
+      # `universe.cost_feasible` 会剔除的部分。
       baseline_schemes: [ew_top5, ew_top10, ew_top20]
       baseline_universe: cost_feasible
-      # Pass 2 runs the mechanism grid on the strongest predictions of pass 1,
-      # per label, ranked by pass-1 validation Sharpe.
+      # 第 2 轮按标签，对第 1 轮验证 Sharpe 最高的预测运行机制网格。
       #
-      # By Sharpe and not by IC. `top_n_predictions.signal` is the other lever
-      # that would cut this grid and it is the wrong one: `load_prediction_index`
-      # ends `ORDER BY m.ic_mean DESC NULLS LAST`, so any positive value there
-      # screens the signal stage on rank correlation and decides which models are
-      # backtested at all before a backtest has run. All nine case studies
-      # declare `signal: 0` for that reason, and it stays 0 here.
+      # 按 Sharpe 选取，而非按 IC。`top_n_predictions.signal` 是另一个可以缩小该网格的参数，但不应使用它：
+      # `load_prediction_index` 以 `ORDER BY m.ic_mean DESC NULLS LAST` 排序，因此此处任何正值都会在回测前按秩相关性筛选信号阶段，
+      # 从而决定哪些模型能进入回测。全部九个案例研究都将 `signal: 0` 设为不筛选，原因就在于此；本案例也保持为 0。
       mechanism_top_n: 8
-      # The full universe is kept as a reference arm rather than a second copy of
-      # the sweep: the canonical concentrations only, on the pass-2 predictions.
-      # That is what `17_costs` reads for its full-vs-screened comparison - it
-      # prices the top-1 of each pre-cost stage, which is always inside pass 2 -
-      # and what Act 1 of `14_backtest` reads to show the unscreened baseline.
+      # 全股票池仅作为参考方案保留，而非再运行一份搜索：只在第 2 轮预测上使用规范集中度。
+      # `17_costs` 的全股票池与筛选池比较会读取这些结果——它对每个成本前阶段的第一名进行计价，而这些记录总在第 2 轮内——
+      # `14_backtest` 的第一幕也会读取它们，用于展示未经筛选的基线。
       reference_schemes: [ew_top5, ew_top10, ew_top20]
       reference_universe: full
-    # Ch19 risk overlays.
+    # 第 19 章的风险覆盖规则。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -669,84 +569,62 @@ backtest:
         - {name: time_exit_20,    type: time_exit,     bars: 20}
         - {name: time_exit_40,    type: time_exit,     bars: 40}
 
-# The mean-forecast ensemble this case study features, and the only thing in the repository
-# that produces `family: ensemble` rows. Declared rather than assembled in the notebook
-# because the member set is what the ensemble *is*: change the rule and it is a different
-# object under the same name.
+# 本案例重点使用的均值预测集成模型，也是仓库中唯一会生成 `family: ensemble` 记录的组件。
+# 它在配置文件中声明，而非在笔记本里临时拼装，因为成员集合定义了该集成模型本身：改变规则，就会得到一个同名但不同的对象。
 #
-# The lesson this case study ends on is that choosing among a family's configurations on a
-# validation window does not carry to a later window, while the family itself does. An object
-# that makes no choice is what shows it, and that object has to be registered like a model so
-# the backtest stage, the cohort comparison and the holdout all read it the way they read one.
+# 本案例最后要说明的是：在验证窗口上从模型族配置中择优，所得选择不能直接沿用到后续窗口；但模型族本身可以沿用。
+# 一个不作选择的对象可以展示这一点；它必须像模型一样注册，才能让回测阶段、样本组比较和留出阶段都按读取模型的方式读取它。
 ensemble:
-  # The family averaged, and the rule that decides which of its configurations are in.
+  # 要求均值的模型族，以及决定纳入哪些配置的规则。
   #
-  # 31 leaves is the boundary between the regularized presets and the one that is not:
-  # `leaves_7`, `leaves_15` and `leaves_31` carry `lambda_l1`, `lambda_l2`, `bagging_fraction`
-  # and `feature_fraction`; `default` carries none of them and trains at LightGBM's own
-  # default of 31 leaves; `leaves_63` is the only configuration above the line. The rule keeps
-  # twelve of the fifteen for each continuous label - three losses across four leaf counts.
+  # 31 个叶节点是正则化预设与未正则化预设的分界：`leaves_7`、`leaves_15` 和 `leaves_31` 配置了 `lambda_l1`、`lambda_l2`、
+  # `bagging_fraction` 和 `feature_fraction`；`default` 不使用这些参数，并采用 LightGBM 默认的 31 个叶节点；`leaves_63` 是唯一高于该界限的配置。
+  # 每个连续标签下，该规则从 15 个配置保留 12 个——四种叶节点数量中共淘汰 3 个。
   #
-  # A count is not declared here on purpose. The rule is the declaration and the members are
-  # resolved from what is registered, so a configuration added to `config/training/*.yaml`
-  # joins the ensemble and a number written down here could only disagree with it.
+  # 此处有意不声明成员数量。成员由规则和已注册记录共同决定，因此新增到 `config/training/*.yaml` 的配置会自动加入集成；
+  # 在此手写数量只会造成不一致。
   member_family: gbm
   max_num_leaves: 31
   method: mean_forecast
   config_name: gbm_mean_leaves31
-  # Each member enters at its last checkpoint. Taking the checkpoint with the best validation
-  # metric would select on the window the ensemble is then measured on, which is the thing
-  # the ensemble exists not to do.
+  # 每个成员都使用其最后一个检查点。若选择验证指标最佳的检查点，就会在集成模型随后要评估的窗口上进行选择；
+  # 而集成模型正是为了避免这种做法。
   checkpoint: last
-  # The entry scheme the ensemble is backtested on, by the name `get_entry_schemes_for`
-  # gives it: 10 slots, an 8-hour maximum hold, a 0.90 entry quantile, no signal exit, on the
-  # 210-bar execution window. `14_backtest.py` Act 2 reads the carrier by `slots == 10` and
-  # `entry_q == 0.9` literally, so this arm and that filter have to agree.
+  # 集成模型的回测入场方案由 `get_entry_schemes_for` 以方案名确定：10 个槽位、最多持有 8 小时、入场分位数 0.90、不启用信号退出，
+  # 执行窗口为 210 根 bar。`14_backtest.py` 第二幕会严格按 `slots == 10` 和 `entry_q == 0.9` 查找承载配置，
+  # 因此这里的方案必须与该筛选条件一致。
   #
-  # One arm and not the grid: the ensemble is not a sweep participant. It is the object the
-  # chapter carries, backtested on the design the sweep already chose, and putting it through
-  # the sweep would make it one more configuration to select among.
+  # 集成模型是单独的方案，不参与网格搜索。它是本章要保留的对象，按照网格搜索已经选定的设计进行回测；
+  # 若将它放入搜索，就会多出一个供选择的配置。
   featured_scheme: slot_l_lq90_s10_h480_noexit_b210
   universe_filter: cost_feasible
 
-# The model specification 04_model_based_features estimates under. Declared here rather than
-# typed into the notebook so that a window is one number in one place, readable without opening
-# the code that consumes it.
+# 04_model_based_features 使用的模型规格在此声明，而非直接写在笔记本中；这样每个窗口只在一处定义，读者无需打开使用它的代码也能查看。
 #
-# This case study fits no GARCH, no regime chain and no ARIMA: its three procedures are a
-# heterogeneous autoregression of realized variance, a rolling Fourier transform and a rolling
-# depth-2 path signature. Only the first estimates anything, which is why only `har` carries a
-# refit schedule.
+# 本案例不拟合 GARCH、状态链或 ARIMA；采用的三种方法是实现方差的异质自回归、滚动傅里叶变换，以及滚动的二阶路径签名。
+# 只有第一种方法需要估计参数，因此只有 `har` 声明重拟合计划。
 model_based:
   har:
-    # The three lengths of history the regression averages squared one-minute returns over,
-    # in bars. Corsi's day/week/month on a minute grid: minutes, a quarter hour, an hour.
+    # 回归分别对三个历史窗口内的一分钟平方收益取平均，窗口长度以 bar 计。这是在分钟网格上实现 Corsi 的日、周、月尺度：
+    # 5 分钟、一刻钟和一小时。
     components: [5, 15, 60]
-    # Bars of history each refit reads. Two hours - long enough for four coefficients to be
-    # identified, short enough that the fit follows the day rather than the quarter. It is
-    # also the burn-in: the first `fit_window + 1` bars of a symbol carry no HAR value,
-    # because they are what pays for the first estimate.
+    # 每次重拟合读取的历史 bar 数。两小时足以识别四个系数，又足够短，使拟合跟随日内变化而非季度变化。
+    # 这同时也是预热期：每个标的最初 `fit_window + 1` 根 bar 没有 HAR 值，因为这些 bar 用于计算首次估计。
     fit_window: 120
-    # Bars between refits. One, which is the finest cadence the panel has and the reason this
-    # artifact carries no fold column: the coefficients describing bar t come from a
-    # regression whose last observation is bar t-1, so no fold boundary enters the fit and a
-    # bar's value is the same value whichever fold selects it.
+    # 两次重拟合之间的 bar 数为 1，这是该面板能够达到的最高频率，也解释了此产物为何没有折编号：描述 t 时刻 bar 的系数来自
+    # 最后一次观测为 t-1 的回归，因此拟合不受折边界影响，无论选中哪个折，同一 bar 的数值都相同。
     refit_every: 1
-    # Usable observations a refit window needs before it is fitted at all. Below this the four
-    # coefficients are estimated off too few points to identify them, and the bar keeps a null
-    # rather than a fit on whatever survived the warm-up.
+    # 开始拟合所需的重拟合窗口内有效观测数。若少于此值，四个系数的估计点数不足以识别它们；对应 bar 会保留空值，
+    # 而不会使用预热后剩余的任意样本强行拟合。
     min_train_obs: 20
   spectrum:
-    # Bars each trailing window spans. Sixty resolves repetition periods up to an hour, which
-    # is the longest intraday rhythm this panel is asked about.
+    # 每个滚动窗口覆盖的 bar 数。60 根 bar 可以解析最长一小时的重复周期，这是本面板要研究的最长日内节律。
     window: 60
-    # The period, in bars, above which power counts as low frequency. Twenty separates a slow
-    # drift in activity from minute-to-minute churn, and it is what `*_low_freq_ratio` is the
-    # share of.
+    # 以 bar 为单位的周期阈值；高于此值的频谱功率计为低频功率。20 根 bar 将活动度的缓慢漂移与逐分钟波动区分开来，
+    # 也是 `*_low_freq_ratio` 所占功率的分界。
     low_frequency_period: 20
   signature:
-    # Bars each signature path spans. Thirty is the horizon over which order flow and price are
-    # expected to lead one another, which is the quantity the cross terms measure.
+    # 每条路径签名覆盖的 bar 数。30 根 bar 是订单流与价格预期相互领先的时间范围，也是交叉项衡量的量。
     window: 30
 
 evaluation:
@@ -756,25 +634,20 @@ evaluation:
   holdout_start: '2021-07-01'
   holdout_end: '2021-12-31'
   calendar: NYSE
-  periods_per_year: 252  # NYSE 5d/wk (daily MTM despite intraday signal cadence)
+  periods_per_year: 252  # NYSE 每周 5 个交易日（信号频率虽为日内，仍按日频盯市）
 
 labels:
   primary: fwd_ret_15m
-  # The outcome horizon each label's name states. Declared rather than left to the default,
-  # because `resolve_label_horizon` falls back to the BUFFER when no horizon is given - so
-  # widening a buffer below would silently lengthen the return the label measures, and
-  # `fwd_ret_15m` would be a sixteen-minute return that every consumer still called fifteen.
+  # 标签名称所表示的结果期限。此处显式声明，而不依赖默认值，因为未给出期限时 `resolve_label_horizon` 会回退到 BUFFER；
+  # 若扩大下方的缓冲区，标签衡量的收益期限也会被静默延长，`fwd_ret_15m` 就会变成十六分钟收益，所有使用方却仍称之为十五分钟。
   horizons:
     fwd_ret_15m: 15min
     fwd_ret_5m: 5min
     fwd_ret_60m: 60min
     fwd_dir_15m: 15min
-  # The purge, which is the horizon PLUS ONE BAR - wider than the horizon, and deliberately.
-  # The entry leg is the VWAP of the bar after the decision and the exit leg is H past the
-  # entry, so a label at t consumes a quote at t+H+1: one bar past the horizon its name
-  # states. A buffer of H would leave the last bar of every training window inside the first
-  # validation label's window. The extra minute is not conservatism; it is the width of the
-  # window that the horizon alone does not describe.
+  # 数据清洗间隔等于预测期限加一根 bar——特意比期限宽一根 bar。入场腿采用决策后下一根 bar 的 VWAP，退出腿则在入场后 H 时点执行，
+  # 因此时点 t 的标签会读取 t+H+1 的报价，即比标签名称所示期限多一根 bar。若缓冲区仅为 H，
+  # 每个训练窗口的最后一根 bar 就会落入第一个验证标签的计算窗口。额外的一分钟不是保守处理，而是预测期限本身未能描述的结算窗口宽度。
   buffer: 16min
   variants:
     - fwd_ret_5m
@@ -784,92 +657,64 @@ labels:
     fwd_ret_5m: 6min
     fwd_ret_60m: 61min
     fwd_dir_15m: 16min
-  # How many slots of the DECISION schedule to advance per trade, so a position is held for
-  # its label's horizon and no two holdings overlap. A slot is one interval of the declared
-  # cadence, so these are `ceil(horizon / cadence)` and nothing else.
+  # 每笔交易在决策时间表上前进多少个时点，使头寸持有一个标签期限且不同持仓互不重叠。
+  # 一个 slot 是所声明调仓频率的一个时间间隔，因此步长仅为 `ceil(horizon / cadence)`。
   #
-  # That reading is only true because `resolve_rebalance_timestamps` now builds the schedule
-  # from the declared cadence. It used to return the panel's own timestamps unchanged for
-  # every intraday cadence, and this panel carries every minute, so these values thinned
-  # minutes rather than fifteen-minute slots and three of the four labels traded every
-  # minute (ml4t/agent-workspace#187). The values did not change; what they count did.
-  # Every label now trades on a cadence equal to its own horizon (decision.cadence_by_label
-  # above), so one slot is one holding period and no label needs a multi-slot step. The
-  # `fwd_ret_60m: 4` this replaces was `ceil(60 / 15)` against a single fifteen-minute
-  # default; the cadence carries that now, and carries it for the Ch18 sweep arms too,
-  # which differ from the default in exactly this token.
+  # 只有因为 `resolve_rebalance_timestamps` 现在根据声明的频率构建时间表，上述解释才成立。此前，对于每种日内频率，该函数都会原样返回面板时间戳；
+  # 而本面板是分钟数据，因此这些值实际按分钟抽样，而非按 15 分钟决策时点抽样，四个标签中有三个每分钟交易一次（ml4t/agent-workspace#187）。
+  # 数值没有变，改变的是它们所计数的单位。现在每个标签都按自身期限的频率交易（见上方 decision.cadence_by_label），
+  # 因此一个 slot 就是一个持有期，所有标签的步长都是 1。此处被替换的 `fwd_ret_60m: 4` 是按统一的 15 分钟默认频率计算 `ceil(60 / 15)` 得出的；
+  # 现在频率由标签配置承载，第 18 章网格中的方案也使用同一机制，而它们与默认设置的差异恰好就在这一项。
   rebalance_step:
     fwd_ret_15m: 1
     fwd_ret_5m: 1
     fwd_ret_60m: 1
     fwd_dir_15m: 1
-  # Continuous return that each classification label is derived from.
+  # 各分类标签派生自对应的连续收益标签。
   classification_eval_label:
     fwd_dir_15m: fwd_ret_15m
 
 modeling:
   dl:
-    # The backend the sequence families are trained on in production. Declared rather
-    # than defaulted: the four deep-learning notebooks refuse to train on a device other
-    # than the one asked for, because the device is part of what the run is registered
-    # under, and a notebook that invents `gpu` from a missing section makes a
-    # CUDA-free environment fail on a requirement nobody wrote down. A run on other
-    # hardware sets the notebook's DEVICE parameter, which is then what gets registered.
+    # 生产环境中用于训练序列模型族的后端。此处显式声明，而不依赖默认值：四个深度学习笔记本会拒绝在用户未指定的设备上训练，
+    # 因为设备类型属于运行注册身份的一部分；若配置节缺失时笔记本擅自设为 `gpu`，没有 CUDA 的环境就会因无人声明的要求而失败。
+    # 若在其他硬件上运行，应设置笔记本的 DEVICE 参数，注册时也会记录该值。
     device: gpu
-    # How far apart the training windows of one sequence configuration sit, counted in
-    # label horizons. This is the only case study that needs the key: every row of a panel
-    # starts a window, and this panel is minute bars, so an unspaced fold builds about 4.0
-    # million near-identical overlapping sequences where the daily case studies build tens
-    # of thousands. Measured on the canonical plan, 2026-09-02: fold 0 has 4,066,041
-    # training rows and fold 1 has 3,997,571, across 115 symbols.
+    # 同一序列配置的训练窗口之间相隔多少个标签期限。本案例是唯一需要该参数的案例研究：面板中的每一行都会开启一个窗口，
+    # 而本面板是分钟 bar；若不设置步距，每折会生成约 400 万个几乎相同且相互重叠的序列，而日频案例只有数万个。
+    # 按规范计划于 2026-09-02 测得：第 0 折有 4,066,041 个训练行，第 1 折有 3,997,571 个，覆盖 115 个标的。
     #
-    # One window per label horizon. Consecutive windows of a symbol then carry labels that
-    # do not overlap: the window ending at t is scored on the return from t to t+H, and the
-    # next one starts at t+H. Every window is still an example the model has to fit; what
-    # changes is that no two of them are the same example seen twice.
+    # 每个标签期限对应一个窗口步距。这样，同一标的相邻窗口的标签不会重叠：截至 t 的窗口以 t 至 t+H 的收益评分，
+    # 下一个窗口则从 t+H 开始。每个窗口仍是模型需要拟合的样本；变化之处在于，不会重复看到相同样本。
     #
-    # Declared in horizons rather than in windows because the horizon differs by label, and
-    # one line then covers all four: `fwd_ret_15m` and `fwd_dir_15m` stride 15 observations,
-    # `fwd_ret_5m` strides 5 and `fwd_ret_60m` strides 60, each spacing its own labels
-    # exactly. A single count could only be right for one of them. On fold 0 the primary
-    # label draws about 271,000 windows, and the count is derived at run time and printed,
-    # not written down here - it differs between folds because the folds differ in length.
+    # 参数按标签期限而非窗口数量声明，因为不同标签的期限不同；一行设置即可覆盖全部四种标签：`fwd_ret_15m` 和 `fwd_dir_15m` 的步距为 15 个观测，
+    # `fwd_ret_5m` 为 5 个，`fwd_ret_60m` 为 60 个，从而与各自标签期限准确对应。单一窗口数量只能适用于其中一种标签。
+    # 第 0 折的主要标签约有 271,000 个窗口；该计数在运行时计算并打印，而非写死在这里，因为各折长度不同，窗口数量也随之不同。
     #
-    # This replaces `max_train_sequences: 750000`, which had been carried unchanged since
-    # the original release and through the stage-06 rebuild that moved the folds underneath
-    # it, so nothing derived it. At 750,000 a window was drawn every 5.4 minutes, finer than
-    # the 15-minute horizon, so neighbouring training windows carried overlapping labels and
-    # the extra 2.8x of them were re-presentations of examples already in the batch. That is
-    # not wrong - correlated examples are not invalid ones - but it was a number with no
-    # argument behind it, and the number is part of the training identity
-    # (ml4t/agent-workspace#1015).
+    # 这取代了 `max_train_sequences: 750000`。该参数自最初发布起一直未变，并延续到第 6 阶段重建——重建时各折也随之调整——
+    # 因此它从未由数据推导。在 750,000 的设置下，每 5.4 分钟就抽取一个窗口，密于 15 分钟标签期限，
+    # 导致相邻训练窗口的标签重叠；额外增加的 2.8 倍窗口只是重复表示批次中已有的样本。这并非错误——相关样本不等于无效样本——
+    # 但这个数值没有依据，而且它属于训练身份的一部分（ml4t/agent-workspace#1015）。
     #
-    # `max_train_sequences` is still available and is what a case study declares when it
-    # wants the overlap: it fixes the count and lets the spacing follow. The two are
-    # mutually exclusive.
+    # 仍可使用 `max_train_sequences`；案例研究若需要重叠采样，可声明该参数：它固定样本数，窗口间距则随之确定。两种设置互斥。
     train_sequence_stride_horizons: 1
   gbm:
     libraries: [lightgbm]
     preset: default
     device: cpu
-    # LightGBM's own CPU default. 63 is the GPU default and was carried over with the
-    # device when these runs moved off the GPU, so every CPU fit was quantizing the design
-    # matrix into a quarter of the bins the library would have used. Coarser bins are
-    # faster and lose split points; the reader running this on a CPU gets what the
-    # documentation describes.
+    # LightGBM 在 CPU 上的默认值。GPU 默认值为 63，这些运行从 GPU 转到 CPU 时连同设备设置一起沿用了该值，
+    # 因此每次 CPU 拟合都会将设计矩阵量化到库默认分箱数的四分之一。分箱更粗会更快，但会丢失分割点；
+    # 读者在 CPU 上运行时，当前设置对应文档所述行为。
     max_bin: 255
 
 causal:
   treatment: signed_vol_share
-  # Bars the treatment's own construction window spans, which is what the placebo block has
-  # to cover: permuting signed_vol_share in blocks shorter than this destroys the serial
-  # dependence the refutation exists to preserve, and the resulting p-value reads like a
-  # refutation without being one. Declared here rather than inferred, because guessing which
-  # element of a window list a column was built from puts a wrong number behind a right-looking
-  # one. Derived from the construction, not chosen:
+  # 处理变量自身构造窗口所覆盖的 bar 数，也是安慰剂置换区块必须覆盖的长度：若以更短区块置换 signed_vol_share，
+  # 就会破坏该反驳检验要保留的序列依赖，使 p-value 看起来像反驳结果，实际上却不是。此处显式声明而非推断，
+  # 因为猜测某列对应窗口列表中的哪一项，会造成数值看起来合理、实际却错误。该值由变量构造推导得出，而非人工选择：
   #
-  # `signed / TRADED_VOLUME` in 03_financial_features, both from the same bar. The smoothed
-  # versions this feeds are separate columns; the treatment itself spans one bar.
+  # 03_financial_features 中的 `signed / TRADED_VOLUME` 由同一根 bar 构造。由该变量平滑得到的版本是单独的列；
+  # 处理变量本身只覆盖一根 bar。
   treatment_window: 1
   confounders: [rel_spread_close, rv_5m, r1m]
   method: walk_forward_dml

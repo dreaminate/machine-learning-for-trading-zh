@@ -101,7 +101,7 @@ def write_deep_checkpoint(
     preprocessing: Mapping[str, Any],
     metadata: Mapping[str, Any],
 ) -> Path:
-    """Write one immutable fitted checkpoint and its digest sidecar."""
+    """写入一个不可变的拟合检查点及其摘要 sidecar。"""
     path = Path(path)
     sidecar = checkpoint_sidecar(path)
     payload = {
@@ -148,7 +148,7 @@ def write_deep_checkpoint(
 
 
 def load_deep_checkpoint(path: Path) -> dict[str, Any]:
-    """Load a checkpoint only after its immutable digest contract passes."""
+    """仅在不可变摘要约定校验通过后加载检查点。"""
     path = Path(path)
     sidecar = checkpoint_sidecar(path)
     if not path.is_file() or not sidecar.is_file():
@@ -167,7 +167,7 @@ def restore_deep_model(
     path: Path,
     factory: Callable[[str, Mapping[str, Any]], nn.Module],
 ) -> tuple[nn.Module, dict[str, Any], dict[str, Any]]:
-    """Rebuild a fitted model and return its preprocessing and metadata."""
+    """重建拟合后的模型，并返回其预处理信息和元数据。"""
     payload = load_deep_checkpoint(path)
     model = factory(payload["architecture"], payload["model_kwargs"])
     tensor_state = {
@@ -182,10 +182,10 @@ def restore_deep_model(
 def _deep_checkpoint_defect(
     path: Path, *, config_name: str, architecture: str | None
 ) -> str | None:
-    """Why this one checkpoint is not usable fitted state, or None when it is.
+    """说明此检查点为何不能作为可用的拟合状态；可用时返回 None。
 
-    Both the strict population check and the per-fold report below decide a single
-    checkpoint here, so a resume can never accept a file the promote would reject.
+    下方的严格总体检查和逐折报告都会在此判定单个检查点，因此恢复运行绝不会接受
+    晋升操作会拒绝的文件。
     """
     try:
         payload = load_deep_checkpoint(path)
@@ -218,7 +218,7 @@ def validate_deep_checkpoint_population(
     checkpoints: list[int] | tuple[int, ...],
     architecture: str | None = None,
 ) -> tuple[Path, ...]:
-    """Require the exact fitted-state population declared by one request."""
+    """要求拟合状态的文件集合与单个请求声明的总体完全一致。"""
     expected = tuple(
         deep_checkpoint_path(root, config_name, fold, checkpoint)
         for fold in sorted({int(value) for value in fold_ids})
@@ -250,12 +250,12 @@ def complete_deep_checkpoint_folds(
     checkpoints: list[int] | tuple[int, ...],
     architecture: str | None = None,
 ) -> tuple[int, ...]:
-    """Declared folds under `root` that already hold every declared checkpoint.
+    """返回 `root` 下已包含所有声明检查点的各个折。
 
-    This reports; it never raises on a partial tree. A fold counts only when all of
-    its declared checkpoints pass exactly the check `validate_deep_checkpoint_population`
-    applies, so the folds named here are folds the promote will accept. A fold half
-    written when a run died is absent, and refitting it overwrites what is there.
+    此函数只报告状态，不会因目录结构不完整而抛出异常。只有某折所有已声明的检查点
+    都通过 `validate_deep_checkpoint_population` 所执行的同一项检查，该折才会计入；
+    因此此处列出的折都能通过晋升操作的检查。若运行中断导致某折只写入一部分文件，
+    该折就不会计入，重新拟合时会覆盖已有内容。
     """
     wanted = sorted({int(value) for value in checkpoints})
     complete = []

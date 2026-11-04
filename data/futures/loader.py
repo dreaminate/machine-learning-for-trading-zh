@@ -1,4 +1,4 @@
-"""CME futures loaders."""
+"""CME 期货数据加载器。"""
 
 from typing import Literal
 
@@ -19,54 +19,52 @@ def load_cme_futures(
     lazy: bool = False,
     max_symbols: int = 0,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Load CME futures data.
+    """加载 CME 期货数据。
 
-    Default: session-aligned **daily** bars (used by Ch6-Ch21).
-    Use ``frequency="hourly"`` for raw Databento hourly bars (Ch2 only).
+    默认返回按交易时段对齐的**日频** K 线，供第 6-21 章使用。
+    设置 ``frequency="hourly"`` 可读取原始 Databento 小时 K 线，仅第 2 章使用。
 
-    Data pipeline::
+    数据流程::
 
-        DataBento API → hourly OHLCV → session-aligned daily OHLCV
-        (download)      frequency="hourly"   frequency="daily" (default)
+        DataBento API → 小时 OHLCV → 按交易时段对齐的日频 OHLCV
+        （下载）         frequency="hourly"   frequency="daily"（默认）
 
-    The daily data is generated once in Ch2
-    (``05_futures_session_aggregation.py``) and consumed by all later chapters.
+    日频数据在第 2 章的 ``05_futures_session_aggregation.py`` 中生成一次，
+    随后供所有后续章节使用。
 
-    Args:
-        products: Product codes (e.g., ``["ES", "NQ", "GC"]``).
-                 If None, loads all available products.
-        tenors: Contract tenors (0=front month, 1=second, 2=third).
-        start_date: Filter start date (YYYY-MM-DD).
-        end_date: Filter end date (YYYY-MM-DD).
-        frequency: ``"daily"`` (default) for session-aligned bars, or
-                  ``"hourly"`` for raw Databento bars.
-        continuous: If True (default), load volume-rolled continuous contracts.
-                   If False, load individual contract data.
-                   Only applies when ``frequency="hourly"``.
-        lazy: If True, return LazyFrame for deferred execution.
-              Only applies when ``frequency="hourly"``.
-        max_symbols: Limit to N random products (0 = all). Seed-deterministic.
+    参数：
+        products: 品种代码，例如 ``["ES", "NQ", "GC"]``。
+            为 None 时加载全部可用品种。
+        tenors: 合约期限，0 为近月，1 为第二近月，2 为第三近月。
+        start_date: 筛选起始日期，格式为 YYYY-MM-DD。
+        end_date: 筛选结束日期，格式为 YYYY-MM-DD。
+        frequency: ``"daily"``（默认）返回按交易时段对齐的 K 线；
+            ``"hourly"`` 返回原始 Databento K 线。
+        continuous: 为 True（默认）时加载按成交量换月的连续合约；
+            为 False 时加载单个合约数据。仅在 ``frequency="hourly"`` 时适用。
+        lazy: 为 True 时返回 LazyFrame，以延迟执行。
+            仅在 ``frequency="hourly"`` 时适用。
+        max_symbols: 最多保留 N 个随机品种；0 表示全部。抽样结果由种子确定。
 
-    Returns:
-        DataFrame with futures prices.
+    返回：
+        包含期货价格的 DataFrame。
 
-        Daily columns: session_date, product, tenor, adj_open, adj_high,
+        日频列：session_date、product、tenor、adj_open、adj_high、
         adj_low, adj_close, raw_open, raw_high, raw_low, raw_close, cum_ratio,
-        volume, bar_count, session_start, session_end. There is no bare
-        ``close``: use ``adj_close`` for returns / momentum / volatility /
-        labels (roll-continuous) and ``raw_close`` for carry / term structure
-        / roll yield / notional / costs (contemporaneous traded levels);
-        ``adj_close == raw_close * cum_ratio``.
+        volume、bar_count、session_start、session_end。没有单独的
+        ``close`` 列：收益率、动量、波动率和标签应使用经过换月连续化调整的 ``adj_close``；
+        持有收益、期限结构、展期收益、名义金额和成本应使用反映同期实际交易价格的 ``raw_close``；
+        ``adj_close == raw_close * cum_ratio``。
 
-        Hourly columns: ts_event, product, tenor, open, high, low,
-        close, volume. (Hourly bars are per-contract and not roll-adjusted,
-        so they keep bare OHLC.)
+        小时频列：ts_event、product、tenor、open、high、low、
+        close、volume。小时 K 线按单个合约记录，没有进行换月调整，
+        因此保留原始 OHLC。
 
-    Example:
-        >>> # Daily data (default) — most notebooks use this
+    示例：
+        >>> # 日频数据为默认选项，多数 notebook 使用该频率
         >>> df = load_cme_futures(products=["ES", "NQ"], tenors=[0])
         >>>
-        >>> # Hourly data — Ch2 session aggregation notebook
+        >>> # 小时频数据供第 2 章按交易时段聚合的 Notebook 使用
         >>> df = load_cme_futures(products=["ES"], frequency="hourly")
     """
     if frequency == "daily":
@@ -81,21 +79,21 @@ def load_cme_futures(
 
 
 def list_cme_products(frequency: str = "hourly") -> list[str]:
-    """List CME product codes available in the local data store.
+    """列出本地数据存储中可用的 CME 品种代码。
 
-    Args:
-        frequency: ``"hourly"`` (default) lists products under the Hive-partitioned
-            continuous hourly store (``futures/continuous/hourly/product={P}/``);
-            ``"individual"`` lists products with raw per-contract files under
-            ``futures/individual/{P}/data.parquet``.
+    参数：
+        frequency: ``"hourly"``（默认）列出 Hive 分区连续小时频存储
+            ``futures/continuous/hourly/product={P}/`` 下的品种；
+            ``"individual"`` 列出 ``futures/individual/{P}/data.parquet``
+            下具有原始单一合约文件的品种。
 
-    Returns:
-        Sorted list of product codes (e.g., ``["6A", "6B", ..., "ZW"]``).
+    返回：
+        已排序的品种代码列表，例如 ``["6A", "6B", ..., "ZW"]``。
 
-    Raises:
-        DataNotFoundError: If the relevant directory is missing.
+    异常：
+        DataNotFoundError: 相关目录缺失时抛出。
 
-    Example:
+    示例：
         >>> list_cme_products()[:5]
         ['6A', '6B', '6C', '6E', '6J']
     """
@@ -137,7 +135,7 @@ def _load_cme_futures_daily(
     end_date: str | None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load session-aligned daily CME futures (internal)."""
+    """加载按交易时段对齐的 CME 日频期货数据，内部函数。"""
     daily_path = (
         ML4T_DATA_PATH / "futures" / "market" / "continuous" / "daily" / "continuous_daily.parquet"
     )
@@ -186,7 +184,7 @@ def _load_cme_futures_hourly(
     lazy: bool,
     max_symbols: int = 0,
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Load hourly CME futures from Hive-partitioned storage (internal)."""
+    """从 Hive 分区存储加载 CME 小时频期货数据，内部函数。"""
     if continuous:
         hive_path = ML4T_DATA_PATH / "futures" / "market" / "continuous" / "hourly"
         if not hive_path.exists():
@@ -225,8 +223,7 @@ def _load_cme_futures_hourly(
         schema_names = lf.collect_schema().names()
         if "asset" in schema_names and "symbol" not in schema_names:
             lf = lf.with_columns(pl.col("asset").alias("symbol"))
-        # Normalize time column: ensure both ts_event (for internal filtering)
-        # and timestamp (canonical schema) exist
+        # 统一时间字段：确保内部筛选使用的 ts_event 与规范数据结构的 timestamp 同时存在
         if "timestamp" in schema_names and "ts_event" not in schema_names:
             lf = lf.with_columns(pl.col("timestamp").alias("ts_event"))
         elif "ts_event" in schema_names and "timestamp" not in schema_names:
@@ -312,32 +309,29 @@ def load_cot(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load CFTC Commitment of Traders (COT) data.
+    """加载 CFTC 交易者持仓报告（Commitment of Traders，COT）数据。
 
-    Reads per-product parquets written by ``data/futures/positioning/cot_download.py``
-    from ``$ML4T_DATA_PATH/futures/positioning/cot/{PRODUCT}.parquet`` and concatenates
-    them into a single DataFrame using ``diagonal_relaxed`` to reconcile
-    schema differences between financial (TFF) and commodity (disaggregated)
-    report types.
+    从 ``$ML4T_DATA_PATH/futures/positioning/cot/{PRODUCT}.parquet`` 读取
+    ``data/futures/positioning/cot_download.py`` 生成的逐品种 parquet，并通过
+    ``diagonal_relaxed`` 合并为单一 DataFrame，以兼容金融期货 TFF 报告与商品期货
+    分类持仓报告（disaggregated）之间的数据结构差异。
 
-    Args:
-        products: Product codes (e.g., ``["ES", "NQ", "CL"]``). If None,
-                 loads all products available under ``futures/positioning/cot/``.
-        start_date: Filter ``report_date`` >= this date (YYYY-MM-DD).
-        end_date: Filter ``report_date`` <= this date (YYYY-MM-DD).
+    参数：
+        products: 品种代码，例如 ``["ES", "NQ", "CL"]``；None 表示加载
+            ``futures/positioning/cot/`` 下全部可用品种。
+        start_date: 筛选 ``report_date >=`` 该日期，格式为 YYYY-MM-DD。
+        end_date: 筛选 ``report_date <=`` 该日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns including ``product``, ``report_type``,
-        ``report_date``, ``open_interest``, plus per-trader long/short/net
-        columns that depend on the report type. Financial futures rows carry
-        ``dealer_*``, ``asset_mgr_*``, ``lev_money_*``; commodity rows carry
-        ``commercial_*``, ``managed_money_*``, ``swap_*``.
+    返回：
+        DataFrame 包含 ``product``、``report_type``、``report_date``、
+        ``open_interest``，以及由报告类型决定的交易者 long/short/net 字段。
+        金融期货记录包含 ``dealer_*``、``asset_mgr_*``、``lev_money_*``；
+        商品期货记录包含 ``commercial_*``、``managed_money_*``、``swap_*``。
 
-    Raises:
-        DataNotFoundError: If the CoT directory is missing or the requested
-            products are not present.
+    异常：
+        DataNotFoundError: COT 目录缺失或请求品种不存在时抛出。
 
-    Example:
+    示例：
         >>> df = load_cot(products=["ES", "NQ"])
     """
     root = ML4T_DATA_PATH / "futures" / "positioning" / "cot"
@@ -379,14 +373,14 @@ def load_cot(
 
 
 def list_cot_products() -> list[str]:
-    """List CoT product codes available in the local data store.
+    """列出本地数据存储中可用的 COT 品种代码。
 
-    Returns:
-        Sorted list of product codes with per-product parquets under
-        ``$ML4T_DATA_PATH/futures/positioning/cot/``.
+    返回：
+        ``$ML4T_DATA_PATH/futures/positioning/cot/`` 下具有逐品种 parquet 的
+        已排序品种代码列表。
 
-    Raises:
-        DataNotFoundError: If the CoT directory is missing.
+    异常：
+        DataNotFoundError: COT 目录缺失时抛出。
     """
     root = ML4T_DATA_PATH / "futures" / "positioning" / "cot"
     if not root.exists():

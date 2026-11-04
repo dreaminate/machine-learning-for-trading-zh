@@ -14,38 +14,31 @@
 # ---
 
 # %% [markdown]
-# # Constructing Continuous Futures Contracts
+# <a id="constructing-continuous-futures-contracts"></a>
 #
-# **Docker image**: `ml4t`
+# # 构造期货连续合约
 #
-# **Purpose**: Walk through the construction of a continuous futures price
-# series from individual expiring contracts: detect rolls, compare
-# adjustment methods (raw, Panama / additive back-adjustment, ratio /
-# multiplicative back-adjustment), and validate against the vendor-built
-# continuous series.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
+# **研究目的**：从逐个到期的单合约构造期货连续价格序列，包括识别换月、比较原始价格、
+# Panama 加法回溯调整和比例乘法回溯调整，并与供应商构造的连续合约序列进行对照。
 #
-# - Detect roll dates using volume-based front-month identification (with a
-#   no-rollback constraint to avoid spurious switches).
-# - Apply Panama (additive) back-adjustment to preserve dollar P&L across
-#   rolls.
-# - Apply ratio (multiplicative) back-adjustment to preserve percentage
-#   returns across rolls.
-# - Cross-check constructed continuous prices against Databento's pre-built
-#   continuous series and quantify the disagreement.
+# **学习目标**：
 #
-# **Book reference**: §2.2, "The asset-class market data landscape" - the futures part of
-# it. The methodology comparison here is what underpins that section's engineering
-# decision to store raw contract histories alongside one or more continuous variants.
+# - 根据成交量识别近月合约和换月日期，并使用禁止回切约束避免虚假切换。
+# - 应用 Panama 加法回溯调整，保持换月前后以美元计量的 P&L 连续。
+# - 应用比例乘法回溯调整，保持换月前后百分比收益率连续。
+# - 将自建连续价格与 Databento 预构建序列对照，并量化差异。
 #
-# **Prerequisites**: `data` package on `PYTHONPATH`; individual ES contract
-# parquet at `ML4T_DATA_PATH/futures/market/individual/ES/data.parquet` and
-# the contract-definitions parquet at
-# `ML4T_DATA_PATH/futures/market/contract_definitions.parquet`.
+# **书中对应内容**：§2.2，“The asset-class market data landscape”中的期货部分。本节的方法比较为其中的工程决策
+# 提供依据：同时保存原始合约历史和一种或多种连续合约变体。
+#
+# **前置条件**：`data` 包已加入 `PYTHONPATH`；ES 单合约 Parquet 数据位于
+# `ML4T_DATA_PATH/futures/market/individual/ES/data.parquet`，合约定义文件位于
+# `ML4T_DATA_PATH/futures/market/contract_definitions.parquet`。
 
 # %%
-"""Continuous Futures Construction."""
+"""构造期货连续合约。"""
 
 import re
 from datetime import UTC, datetime, timedelta
@@ -59,30 +52,32 @@ from utils import ML4T_DATA_PATH
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# ### Two declared parameters
+# <a id="two-declared-parameters"></a>
 #
-# `MIN_OUTRIGHT_PRICE` separates outright contracts from calendar spreads. CME lists both, and
-# a spread trades at the inter-month price difference rather than at the index level, so a
-# price floor tells them apart without needing a separate instrument-type field. Raise it for
-# a higher-priced index, lower it for a cheaper one.
+# ### 两个已声明参数
 #
-# `CALENDAR_ROLL_SESSIONS_BEFORE` is how far ahead of a contract's last trading day the
-# calendar method switches to the next one, counted in **trading sessions** rather than
-# calendar days. Five sessions is the conservative end of the range used for equity index
-# futures, and the unit matters here: every ES expiry is a Friday, so five calendar days before
-# one lands on the preceding Sunday and pushes the switch out to the Monday.
+# `MIN_OUTRIGHT_PRICE` 用于区分单边合约与日历价差。CME 同时挂牌这两类合约；价差合约按月份之间的价格差交易，
+# 而非按指数点位交易，因此可以通过最低价格阈值将两者区分，无需额外的合约类型字段。对于价格较高的指数，应
+# 提高阈值；对于价格较低的指数，则应降低阈值。
 #
-# Both are declared here so Papermill can override them for CI, and so that nothing further
-# down repeats the value as a default.
+# `CALENDAR_ROLL_SESSIONS_BEFORE` 指日历换月法提前多少个交易时段切换到下一合约，按**交易时段**而非自然日
+# 计数。对股指期货而言，五个交易时段是较保守的提前量；计数单位在这里很重要：每份 ES 合约都在周五到期，
+# 因此到期前五个自然日会落在前一个周日，并将切换时间推迟到周一。
+#
+# 这两个参数都在此处声明，以便 Papermill 在 CI 中覆盖它们，也避免下文再次重复设置默认值。
 
 # %% tags=["parameters"]
 MIN_OUTRIGHT_PRICE = 500.0
 CALENDAR_ROLL_SESSIONS_BEFORE = 5
 
 # %% [markdown]
-# ## 1. Understanding the Data
+# <a id="1-understanding-the-data"></a>
 #
-# ### Loading the individual contracts
+# ## 1. 理解数据结构
+#
+# <a id="loading-the-individual-contracts"></a>
+#
+# ### 加载单个合约
 
 # %%
 es_individual = load_cme_futures(products=["ES"], frequency="hourly", continuous=False)
@@ -94,25 +89,24 @@ print("Sample:")
 es_individual.head()
 
 # %% [markdown]
-# ### The bar length is in the data, not in the argument name
+# <a id="the-bar-length-is-in-the-data-not-in-the-argument-name"></a>
 #
-# `frequency="hourly"` selects the raw per-contract capture rather than the session-aggregated
-# daily file that `05_futures_session_aggregation` writes. It does not promise hourly bars, and
-# for individual contracts it does not deliver them: Databento captured this feed at daily
-# resolution. The capture records its own bar length in `rtype` - 34 is a one-hour bar, 35 a
-# one-day bar - so the frame can be asked rather than assumed, and the modal gap between
-# consecutive timestamps confirms the answer independently.
+# ### bar 周期由数据决定，而非由参数名称决定
 #
-# This matters for the rest of the notebook. The validation section compares what we build against the
-# vendor's continuous series, and that series *is* hourly. Joining the two on a bare timestamp
-# without noticing would silently pair a whole day against one hour of it.
+# `frequency="hourly"` 会选择按单合约保存的原始数据，而不是 `05_futures_session_aggregation` 写出的按
+# 交易时段聚合的日频文件。这个参数并不保证返回小时 bar；对于单个合约，实际返回的也不是小时 bar：Databento
+# 以日频采集了这条数据流。采集文件会通过 `rtype` 记录 bar 周期——34 表示小时 bar，35 表示日 bar——因此可以
+# 直接检查数据框，而不是根据参数名称作假设；相邻时间戳之间的众数间隔也能独立确认结果。
+#
+# 这会影响本 Notebook 后续内容。验证部分会将我们构建的序列与供应商连续合约比较，而供应商的序列*确实是小时频*。
+# 如果没有注意到这一点，仅按时间戳进行连接，就会悄悄将一整天的数据与其中一个小时的数据配对。
 
 # %%
 _RTYPE_BAR = {32: "1 second", 33: "1 minute", 34: "1 hour", 35: "1 day"}
 
 
 def describe_bars(frame: pl.DataFrame, label: str) -> None:
-    """Report a frame's declared bar length and the spacing actually observed."""
+    """报告数据框声明的 bar 周期和实际观测到的时间间隔。"""
     codes = frame["rtype"].unique().to_list()
     declared = ", ".join(_RTYPE_BAR.get(c, f"rtype {c}") for c in sorted(codes))
     stamps = frame.select("timestamp").unique().sort("timestamp")["timestamp"]
@@ -138,20 +132,20 @@ print(f"Contracts: {len(contract_stats)} (sorted by first trade)")
 contract_stats.head(10)
 
 # %% [markdown]
-# ### Reading a contract symbol
+# <a id="reading-a-contract-symbol"></a>
 #
-# A CME contract symbol is the product code, then a month code, then a year code:
+# ### 解读合约代码
 #
-# - H = March, M = June, U = September, Z = December (the standard quarterly cycle)
-# - F = January, G = February, J = April, K = May, N = July, Q = August, V = October, X = November
+# CME 合约代码依次由品种代码、月份代码和年份代码组成：
 #
-# The month code is unambiguous. **The year code is not**, and the definitions file this
-# notebook reads writes it with a single digit. `ESM1` is the June contract of a year ending in
-# 1, which over a long enough history could be 2001, 2011, 2021 or 2031. Nothing in the symbol
-# says which. A parser that assumes a two-digit year and pads it reads `ESM1` as June 2001.
+# - H = 3 月，M = 6 月，U = 9 月，Z = 12 月（标准季度周期）
+# - F = 1 月，G = 2 月，J = 4 月，K = 5 月，N = 7 月，Q = 8 月，V = 10 月，X = 11 月
 #
-# The next cell measures what that assumption costs on this file, rather than asserting that it
-# is a problem.
+# 月份代码没有歧义。**年份代码则有歧义**；本 Notebook 读取的合约定义文件只用一位数字表示年份代码。`ESM1`
+# 表示年份以 1 结尾的某一年的 6 月合约；如果历史跨度足够长，该年份可能是 2001、2011、2021 或 2031。代码本身
+# 没有说明具体是哪一年。若解析器假定年份代码只有两位，并在前面补位，就会将 `ESM1` 误读为 2001 年 6 月合约。
+#
+# 下一个单元会在当前文件上量化这一假设造成的影响，而不是只断言它有问题。
 
 # %%
 _MONTH_CODES = {
@@ -172,10 +166,9 @@ _SYMBOL_RE = re.compile(r"^([A-Z]+)([FGHJKMNQUVXZ])(\d+)$")
 
 
 def parse_contract_symbol(symbol: str) -> dict:
-    """Split a contract symbol into the parts the symbol actually determines.
+    """将合约代码拆分为代码本身能够确定的组成部分。
 
-    The product code and the delivery month are fully determined by the symbol. The year is
-    not, so it is returned as the raw digits and a decade has to come from somewhere else.
+    品种代码和交割月份都可以由代码完全确定。年份则无法确定，因此这里只返回原始数字，年代需要从其他地方获取。
     """
     match = _SYMBOL_RE.match(symbol)
     if not match:
@@ -190,7 +183,7 @@ def parse_contract_symbol(symbol: str) -> dict:
 
 
 def naive_year(year_code: str) -> int:
-    """The two-digit-year assumption, kept only so its cost can be measured below."""
+    """两位数年份的假设，仅用于在下文量化其影响。"""
     year = int(year_code)
     return year + 2000 if year < 50 else year + 1900
 
@@ -225,27 +218,24 @@ print("The delivery month it reads off the symbol is right for every one of them
 contract_df.select("symbol", "month_code", "month", "naive_year", "year", "expiration").head(10)
 
 # %% [markdown]
-# The assumption is wrong on every contract in the file, and the printed table shows why it is
-# the kind of error a reader is unlikely to catch: `naive_year` and `expiration` sit on the
-# same row and contradict each other, and nothing about the frame looks empty or missing.
+# 对文件中的每份合约而言，这个假设都不正确。打印出的表格展示了这种错误为何容易被忽略：`naive_year` 和
+# `expiration` 位于同一行，却彼此矛盾；而数据框表面上并没有缺失或为空。
 #
-# The fix is not a cleverer parser. A one-digit year code does not carry a decade, so no rule
-# over the symbol alone can recover one. The `expiration` column is the authority, and `year`
-# above is read from it. Where a definitions file is not available, Recovering expiration from the price history recovers the
-# same information from the price history itself.
+# 解决方法不是编写更聪明的解析器。一位数年份代码并不包含年代信息，因此仅凭代码无法通过任何规则还原年代。
+# `expiration` 列才是权威来源，上方的 `year` 也正是从该列读取。如果没有合约定义文件，就可以从价格历史中恢复
+# 到期日期，获得相同信息。
 
 # %% [markdown]
-# ### Recovering expiration from the price history
+# <a id="recovering-expiration-from-the-price-history"></a>
 #
-# The definitions file gives expirations by symbol, and the price bars are keyed by
-# `instrument_id`. Neither file carries the other's key, so the two cannot be joined, and the
-# calendar-roll method below needs an expiry per *contract in the bars*.
+# ### 从价格历史中恢复到期日期
 #
-# It can be recovered without them. A futures contract stops printing when it stops existing,
-# so the last date on which a contract trades is its last trading day. That is an observation
-# rather than a rule, which makes it worth checking against what the rule would say: ES expires
-# on the third Friday of the delivery month, so every last trading day should be a Friday
-# falling between the 15th and the 21st.
+# 合约定义文件按代码提供到期日期，价格 bar 则以 `instrument_id` 为键。两个文件都不包含对方的键，因此无法
+# 将它们连接起来；而下方的日历换月法需要为 bar 中的*每份合约*提供到期日期。
+#
+# 即使没有合约定义文件，也可以恢复到期日期。期货合约终止后便不再产生报价，因此合约最后一次交易的日期就是其
+# 最后交易日。这是观测结果，而非规则本身；因此值得将它与规则预测进行核验：ES 在交割月第三个星期五到期，所以
+# 每份合约的最后交易日都应为 15 日至 21 日之间的一个星期五。
 
 # %%
 contract_life = (
@@ -265,8 +255,8 @@ _liquid = contract_life.filter(pl.col("total_volume") >= pl.col("total_volume").
 _third_friday = _liquid.filter(
     (pl.col("last_trade").dt.weekday() == 5) & (pl.col("last_trade").dt.day().is_between(15, 21))
 )
-# ES expires on the third Friday of the delivery month. Contracts whose last print falls there
-# are the ones whose observed end really is an expiry; the rest simply stopped trading.
+# ES 在交割月第三个星期五到期。最后一次报价落在这一天的合约，其观测结束日期才是真正的到期日；其他合约只是
+# 停止了交易。
 scheduled_contracts = contract_life.filter(
     (pl.col("last_trade").dt.weekday() == 5) & (pl.col("last_trade").dt.day().is_between(15, 21))
 )
@@ -282,40 +272,37 @@ contract_life.filter(pl.col("total_volume") >= pl.col("total_volume").quantile(0
 ).head(10)
 
 # %% [markdown]
-# The rule holds without exception for the contracts carrying real volume, which is the
-# population the roll logic cares about. It does not hold for every contract, and that is what
-# should be expected: the ones that miss are thin deferred listings whose last print is the day
-# the last interested party lost interest, which is not an expiration date at all.
+# 对有实际成交量的合约，该规则无一例外地成立；换月逻辑关注的正是这一类合约。它并不适用于所有合约，这也在
+# 预期之中：不符合规则的合约是成交稀疏的远月挂牌合约，其最后报价日期只是最后一位参与者失去兴趣的那一天，
+# 根本不是到期日。
 #
-# The claim is therefore reported as two counts over two populations rather than as a rule.
-# Stating it as "last trade is expiry" would be false for the file as a whole and true for the
-# part of it the notebook uses, and the difference between those is the reason to count.
+# 因此，结果应按两个样本群体分别报告计数，而不应将其表述为一条普遍规则。若说“最后交易日就是到期日”，对于
+# 整个文件而言是错误的，但对 Notebook 实际使用的那部分数据而言又是正确的；两者之间的差异正是需要分组计数的
+# 原因。
 
 # %% [markdown]
-# ## 2. Roll Detection
+# <a id="2-roll-detection"></a>
 #
-# The "roll" is when we switch from the near-month contract to the next contract.
-# There are several approaches:
+# ## 2. 换月识别
 #
-# 1. **Volume-based**: Roll when the next contract has higher daily volume
-# 2. **Open Interest-based**: Roll when next contract has higher open interest
-# 3. **Fixed Schedule**: Roll N days before expiration (e.g., first Thursday of expiry month)
+# “换月”是指从近月合约切换到下一合约。常用方法包括：
 #
-# We implement volume-based rolling first, then calendar rolling, and compare
-# the two.
+# 1. **基于成交量**：次月合约日成交量超过近月时换月；
+# 2. **基于持仓量**：次月合约持仓量超过近月时换月；
+# 3. **固定日程**：到期前 N 天换月，例如到期月第一个星期四。
 #
-# The identifier throughout is `instrument_id`, not the `ESH24`-style symbol above.
-# The price file is keyed by instrument id and nothing joins it to the symbol table, so the
-# columns below are named for what they hold.
+# 我们先实现基于成交量的换月，再实现按日历换月，并比较两者。
+#
+# 全文使用的标识符是 `instrument_id`，而不是上文 `ESH24` 这样的合约代码。价格文件以合约 ID 为键，且没有字段
+# 能将其与合约代码表连接起来，因此下方的列按其实际内容命名。
 
 
 # %%
 def identify_front_month(
     individual_df: pl.DataFrame, min_outright_price: float = MIN_OUTRIGHT_PRICE
 ) -> pl.DataFrame:
-    """Pick each day's front contract by traded volume, and never return to a retired one."""
-    # Calendar spreads trade at the inter-month difference rather than the index level, so a
-    # price floor separates outright contracts from them.
+    """每天按成交量选取近月合约，并且不再返回已经退出近月序列的合约。"""
+# 日历价差按月份间价格差交易，而非按指数点位交易，因此可以用价格下限将其与单边合约区分开。
     outrights = individual_df.filter(pl.col("close") >= min_outright_price)
 
     daily_volume = (
@@ -330,7 +317,7 @@ def identify_front_month(
         .sort("date")
     )
 
-    # No-rollback constraint: adopt a new leader, but never switch back to one already retired.
+    # 禁止回切约束：采用新的成交量领先合约后，不再切回已经退出的合约。
     leader_ids = daily_leader["volume_leader"].to_list()
     dates = daily_leader["date"].to_list()
     retired = {leader_ids[0]}
@@ -371,16 +358,16 @@ print("Most recent 10 rolls:")
 roll_dates.tail(10).select("timestamp", "prev_front", "front_instrument_id")
 
 # %% [markdown]
-# ### What the no-rollback constraint is worth
+# <a id="what-the-no-rollback-constraint-is-worth"></a>
 #
-# The loop above exists to stop the series flickering between two contracts when their daily
-# volumes are close. That is a plausible failure and a cheap guard, and it is also a claim
-# about this data that can be checked: the constraint changes the answer on exactly those days
-# where the raw volume leader differs from the contract the constraint holds us to.
+# ### 禁止回切约束的作用
 #
-# It is worth checking rather than assuming, because the guard is not free of risk in the other
-# direction. It is irreversible: one spurious leader is adopted permanently, and the series can
-# never return to the contract that was really the front month.
+# 上方循环用于防止两个合约的日成交量接近时，序列在它们之间来回切换。这是一种可能出现的失效模式，设置防护
+# 的代价也很低；同时，这也是一个可以针对当前数据验证的主张：只有在原始成交量领先合约与约束所保持的合约不同
+# 的日期，约束才会改变结果。
+#
+# 这项约束值得通过检查来验证，而不应直接假设其有效，因为它也可能带来反方向的风险。该约束不可逆：一旦错误地
+# 采用某个成交量领先合约，序列就会永久跟随它，无法再切回真正的近月合约。
 
 # %%
 _disagree = front_months.filter(pl.col("volume_leader") != pl.col("front_instrument_id")).select(
@@ -396,44 +383,37 @@ else:
     print("On this history the constraint never changes the contract selected.")
 
 # %% [markdown]
-# On ES over this sample the constraint never fires: the raw volume leader is already
-# monotone, so the guarded series and the unguarded one are the same series. The guard should
-# stay - it costs nothing and the flicker it prevents is real on thinner products - but the
-# notebook should not tell the reader it is what makes the roll dates come out right here,
-# because on this data it makes no difference at all. What produces the roll dates reported
-# above is the volume rule itself.
+# 在这段 ES 样本中，约束从未触发：原始成交量领先合约本身已经单调变化，因此启用和不启用约束得到的序列完全
+# 相同。该约束仍应保留——实现成本为零，而且在流动性较差的品种上确实能防止来回切换——但本 Notebook 不应声称
+# 它在这里使换月日期变得正确，因为在这份数据上它完全没有影响。上方报告的换月日期来自成交量规则本身。
 
 # %% [markdown]
-# ### Rolling on the calendar instead
+# <a id="rolling-on-the-calendar-instead"></a>
 #
-# The alternative is to ignore volume and roll a fixed number of days before the contract stops
-# trading. It is predictable and reproducible - the roll dates can be published a year ahead -
-# and it does not depend on a volume field that a vendor may revise.
+# ### 改用日历换月
 #
-# Each contract's last trading day was recovered from its own price history, so this
-# runs on the same frame as the volume method and the two can be compared on their output
-# rather than on their descriptions.
+# 另一种方法是忽略成交量，在合约停止交易前固定若干天换月。这种方法可预测、可复现——换月日期可以提前一年
+# 发布——而且不依赖供应商可能修订的成交量字段。
+#
+# 每份合约的最后交易日都是从其自身价格历史中恢复的，因此日历换月法和成交量换月法使用相同的数据框；可以直接
+# 比较两者的结果，而不只是比较文字描述。
 
 
 # %% [markdown]
-# Counting sessions needs one more step, and it is the same point the notebook has already made
-# twice. These daily bars are keyed by UTC calendar date, and a CME session spans two of them:
-# the session that ends on Monday afternoon opens on Sunday evening, so the file carries a
-# Sunday-dated bar holding those few opening hours.
+# 要按交易时段计数，还需要多做一步；这与本 Notebook 前面两次说明的是同一问题。这些日频 bar 以 UTC 日历日期
+# 为键，而一个 CME 交易时段会横跨两个 UTC 日期：周一下午结束的交易时段在周日晚间开盘，因此文件中会有一根日期
+# 标为周日、包含这几小时开盘交易的 bar。
 #
-# Treating each date as a session would therefore count Sunday as a trading day, and five
-# "sessions" back from a Friday expiry would land on the preceding Sunday rather than the
-# preceding Friday - the exact error that counting calendar days makes, arrived at by a
-# different route. The Sunday bar is folded onto the Monday session it belongs to, and the cell
-# below shows the volume evidence that this is what it is.
+# 如果把每个日期都当作一个交易时段，就会把周日算作交易日；从周五到期日向前数五个“交易时段”，会落在前一个
+# 周日而非前一个周五——这与按自然日计数造成的错误完全相同，只是由另一条路径得出。周日 bar 会并入它所属的
+# 周一交易时段；下方单元会展示成交量证据，说明它确实属于该时段。
 
 
 # %%
 def session_grid(individual_df: pl.DataFrame) -> pl.DataFrame:
-    """Number the trading sessions in the file and map each UTC date onto its session.
+    """为文件中的交易时段编号，并将每个 UTC 日期映射到所属时段。
 
-    A Sunday-dated bar holds the opening hours of Monday's session, so it carries Monday's
-    session number rather than one of its own.
+    日期标为周日的 bar 包含周一交易时段的开盘时段，因此应使用周一的时段编号，而不是单独编号。
     """
     dates = individual_df.select(pl.col("timestamp").dt.date().alias("date")).unique().sort("date")
     dates = dates.with_columns(
@@ -470,9 +450,8 @@ print("Median volume per UTC date, by weekday (1 = Monday):")
 _by_weekday
 
 # %% [markdown]
-# A Sunday-dated bar carries a small fraction of a weekday's volume, which is what a few
-# evening hours look like beside a full session. It is not a quiet trading day; it is part of
-# the next one.
+# 日期标为周日的 bar，其成交量只有完整工作日交易量的一小部分，这正是少数夜间交易小时相较于完整交易时段的
+# 表现。它不是一个交易清淡的独立交易日，而是下一个交易时段的一部分。
 
 
 # %%
@@ -482,15 +461,11 @@ def identify_front_month_calendar(
     roll_sessions_before: int = CALENDAR_ROLL_SESSIONS_BEFORE,
     min_outright_price: float = MIN_OUTRIGHT_PRICE,
 ) -> pl.DataFrame:
-    """Pick each day's front contract as the nearest one still more than N sessions from expiry.
+    """每天选取距到期仍超过 N 个交易时段的最近合约作为近月合约。
 
-    ``scheduled_df`` must hold only contracts whose last trading day is a real expiry. A thin
-    listing that merely stopped printing would otherwise be treated as an expiring front month
-    and pull the series onto it for a few days.
+    ``scheduled_df`` 只能包含最后交易日确实为到期日的合约。否则，仅仅停止产生报价的冷门合约也会被当成即将到期的近月合约，使连续序列在几天内错误切换到它。
 
-    The offset counts trading sessions taken from the data rather than calendar days, because
-    an ES expiry is always a Friday and counting calendar days back from one lands on a
-    weekend.
+    偏移量按数据中的交易时段计算，而不是按日历日计算，因为 ES 到期日总在周五，按日历日回数会落在周末。
     """
     sessions = session_grid(individual_df)
 
@@ -555,25 +530,21 @@ if _uncovered.height:
     )
 
 # %% [markdown]
-# ### Volume against calendar
+# <a id="volume-against-calendar"></a>
 #
-# The two methods select the same contract on almost every day and differ only around the
-# rolls. How long each disagreement lasts is the number the choice between them turns on, so
-# the episodes are measured rather than described.
+# ### 比较成交量换月与日历换月
 #
-# The comparison also stops short of the end of the sample, and the count above says by how
-# much. The nearest contract when the download ends has not expired, so its last observed print
-# is the day the data stops rather than an expiry, and it fails the third-Friday test the
-# scheduled set is built from. A production pipeline reads expirations from the exchange
-# calendar and has no such gap. A notebook working from price history alone cannot know the
-# expiry of a contract that is still trading, and reporting the excluded days is the honest
-# alternative to letting an inner join swallow them.
+# 两种方法几乎每天都会选择相同的合约，只在换月前后出现差异。选择哪种方法，关键在于每次差异持续多久；因此，
+# 这里会测量这些差异区间，而不是只作文字描述。
+#
+# 比较也无法覆盖样本末尾的一段时间，上方的计数说明了具体范围。数据下载结束时，最近的合约尚未到期，因此它的
+# 最后观测日是数据停止的日期，而非到期日，也不符合构建计划集合所依据的“第三个星期五”检验。生产流水线会从
+# 交易所日历读取到期日期，因此不存在这个缺口。仅依据价格历史的 Notebook 无法知道仍在交易中的合约何时到期；
+# 诚实的做法是报告被排除的日期，而不是任由内连接将它们悄悄吞掉。
 
 # %% [markdown]
-# Episodes are numbered on the complete ordered comparison frame rather than on the disagreeing
-# rows alone. Numbering them by the gaps between disagreement dates would split any episode
-# spanning a weekend or a holiday into two, and report the roll disagreement as lasting half as
-# long as it really does.
+# 差异区间的编号基于完整排序后的比较数据框，而非只基于不一致的行。如果根据不一致日期之间的间隔编号，任何跨越
+# 周末或节假日的区间都会被拆成两段，报告出的换月分歧时长也会只有实际长度的一半。
 
 # %%
 _flagged = both.sort("date").with_columns(
@@ -604,36 +575,35 @@ else:
     print("The two methods never disagree on this history.")
 
 # %% [markdown]
-# **What the choice comes down to.** On ES the two methods land within a session or two of each
-# other, so the cost of picking one over the other is a day or two of holding the other
-# contract, a few times a year. That is a statement about a deeply liquid index future whose
-# volume crossover is sharp, not a general result: on a product where liquidity migrates
-# gradually, the volume rule would drift away from any fixed schedule for much longer.
+# **选择的实际影响。** 对 ES 而言，两种方法的切换时间只相差一两个交易时段，因此选择其中一种的代价是每年有
+# 几次需要多持有另一份合约一两天。这是针对流动性很高、成交量领先关系切换迅速的股指期货得出的结论，并非普遍
+# 规律：对于流动性逐渐转移的品种，成交量规则偏离固定日程的时间可能会长得多。
 #
-# The tradeoff is otherwise the familiar one. Volume rolling follows the liquidity, so the
-# series is always on the contract most people are actually trading, but its roll date is
-# known only after the fact and moves with the market. Calendar rolling fixes the date in
-# advance and anyone with an expiry schedule can reproduce it, at the cost of holding a
-# contract through a stretch where the next one is already the more liquid of the two.
+# 其余取舍与常见情况相同。按成交量换月会跟随流动性，因此序列始终对应大多数参与者实际交易的合约；但换月日期
+# 只能事后确定，并会随市场变化。按日历换月则能提前固定日期，任何人都可以根据到期日程复现；代价是有一段时间
+# 仍持有的合约流动性已经低于下一份合约。
 #
-# The rest of the notebook uses volume-based detection, because the validation section holds our series against a
-# vendor series built the same way and comparing like with like is the point of that section.
+# 本 Notebook 其余部分使用基于成交量的检测，因为验证章节会将我们构造的序列与供应商以相同方式构造的序列比较；
+# 该章节的目的正是比较口径一致的序列。
 
 # %% [markdown]
-# ## 3. Adjustment Methods
+# <a id="3-adjustment-methods"></a>
 #
-# When we roll from contract A to contract B, there's usually a price gap.
-# If we don't adjust, our time series will have artificial jumps.
+# ## 3. 连续合约复权方法
 #
-# ### No adjustment (raw)
+# 从合约 A 换到合约 B 时通常存在价差。若不复权，时间序列会出现人为跳变。
 #
-# Simply use prices as-is. Returns calculated on roll dates are invalid.
+# <a id="no-adjustment-raw"></a>
+#
+# ### 不复权（原始价格）
+#
+# 直接拼接原始价格；换月日计算出的收益率无效。
 
 
 # %%
 def create_continuous_raw(individual_df: pl.DataFrame, front_months: pl.DataFrame) -> pl.DataFrame:
-    """Create continuous series with no adjustment (raw prices)."""
-    # Join individual prices with front month info
+    """使用未复权原始价格构造连续合约序列。"""
+    # 将单合约价格与近月合约标识合并
     continuous = (
         individual_df.join(
             front_months.select(["timestamp", "front_instrument_id"]), on="timestamp", how="inner"
@@ -654,21 +624,21 @@ print(
 es_continuous_raw.head(10)
 
 # %% [markdown]
-# ### Panama, or additive back-adjustment
+# <a id="panama-or-additive-back-adjustment"></a>
 #
-# Add the price gap to all historical prices. This preserves dollar P&L
-# but distorts percentage returns for old data.
+# ### Panama（加法回溯调整）
+#
+# 将换月价差加到全部历史价格上。这能保持美元 P&L 连续，但会扭曲较早数据的百分比收益率。
 #
 # Gap = Close_new_contract - Close_old_contract
 # Adjusted_price = Price + cumulative_gap
 #
-# Note: We add (not subtract) because we're bringing old prices UP to the
-# current contract's level, eliminating the discontinuity at roll dates.
+# 注意：这里使用加法而不是减法，是为了把历史价格抬升到当前合约的价位，消除换月断点。
 
 
 # %%
 def _compute_roll_gaps(individual_df: pl.DataFrame, front_months: pl.DataFrame) -> pl.DataFrame:
-    """Compute price gaps at each roll date (new - old contract close)."""
+    """计算各换月日的新旧合约收盘价差。"""
     roll_info = front_months.filter(pl.col("is_roll"))
     prices_lookup = individual_df.select(["timestamp", "instrument_id", "close"])
 
@@ -694,18 +664,20 @@ def _compute_roll_gaps(individual_df: pl.DataFrame, front_months: pl.DataFrame) 
 
 
 # %% [markdown]
-# ### Panama Adjustment
+# <a id="panama-adjustment"></a>
 #
-# Apply the computed gaps cumulatively backwards through the raw series.
+# ### 应用 Panama 复权
+#
+# 从当前向历史方向累计应用已计算的价差。
 
 
 # %%
 def create_continuous_panama(
     individual_df: pl.DataFrame, front_months: pl.DataFrame
 ) -> pl.DataFrame:
-    """Create continuous series with Panama (back) adjustment.
+    """使用 Panama 加法回溯调整构造连续合约序列。
 
-    Uses vectorized Polars joins instead of row-by-row iteration for O(n) complexity.
+    使用 Polars 向量化 join 代替逐行迭代，时间复杂度为 O(n)。
     """
     raw = create_continuous_raw(individual_df, front_months)
     roll_info = front_months.filter(pl.col("is_roll"))
@@ -718,12 +690,12 @@ def create_continuous_panama(
     if len(gaps_df) == 0:
         return raw.with_columns(pl.lit(0.0).alias("cumulative_adjustment"))
 
-    # Adjustment applies to dates STRICTLY BEFORE each roll date
+    # 复权只应用于每个换月日之前的日期，不包含换月日
     raw_with_gaps = raw.join(gaps_df, on="timestamp", how="left").with_columns(
         pl.col("gap").fill_null(0.0)
     )
 
-    # Cumulative sum in reverse, shift by 1 to exclude roll date from adjustment
+    # 反向累计求和，并位移一期以排除换月日
     raw_with_gaps = raw_with_gaps.with_columns(
         pl.col("gap")
         .reverse()
@@ -764,10 +736,11 @@ es_continuous_panama.select(
 ).head(10)
 
 # %% [markdown]
-# ### Ratio, or multiplicative back-adjustment
+# <a id="ratio-or-multiplicative-back-adjustment"></a>
 #
-# Multiply historical prices by the ratio of new/old contract prices.
-# This preserves percentage returns but distorts dollar amounts.
+# ### 比例（乘法回溯调整）
+#
+# 将历史价格乘以新旧合约价格比。这能保持百分比收益率，但会改变以美元计量的金额。
 #
 # Ratio = Close_new_contract / Close_old_contract
 # Adjusted_price = Price * cumulative_ratio
@@ -775,7 +748,7 @@ es_continuous_panama.select(
 
 # %%
 def _compute_roll_ratios(individual_df: pl.DataFrame, front_months: pl.DataFrame) -> pl.DataFrame:
-    """Compute price ratios (new/old) at each roll date."""
+    """计算各换月日的新旧合约价格比。"""
     roll_info = front_months.filter(pl.col("is_roll"))
     prices_lookup = individual_df.select(["timestamp", "instrument_id", "close"])
 
@@ -802,18 +775,20 @@ def _compute_roll_ratios(individual_df: pl.DataFrame, front_months: pl.DataFrame
 
 
 # %% [markdown]
-# ### Ratio Adjustment
+# <a id="ratio-adjustment"></a>
 #
-# Apply the computed ratios cumulatively backwards through the raw series.
+# ### 应用比例复权
+#
+# 从当前向历史方向累计应用已计算的价格比。
 
 
 # %%
 def create_continuous_ratio(
     individual_df: pl.DataFrame, front_months: pl.DataFrame
 ) -> pl.DataFrame:
-    """Create continuous series with ratio adjustment.
+    """使用比例乘法复权构造连续合约序列。
 
-    Uses vectorized Polars joins instead of row-by-row iteration for O(n) complexity.
+    使用 Polars 向量化 join 代替逐行迭代，时间复杂度为 O(n)。
     """
     raw = create_continuous_raw(individual_df, front_months)
     roll_info = front_months.filter(pl.col("is_roll"))
@@ -826,12 +801,12 @@ def create_continuous_ratio(
     if len(ratios_df) == 0:
         return raw.with_columns(pl.lit(1.0).alias("cumulative_ratio"))
 
-    # Adjustment applies to dates STRICTLY BEFORE each roll date
+    # 复权只应用于每个换月日之前的日期，不包含换月日
     raw_with_ratios = raw.join(ratios_df, on="timestamp", how="left").with_columns(
         pl.col("ratio").fill_null(1.0)
     )
 
-    # Cumulative product in reverse, shift by 1 to exclude roll date
+    # 反向累计求积，并位移一期以排除换月日
     raw_with_ratios = raw_with_ratios.with_columns(
         pl.col("ratio")
         .reverse()
@@ -862,12 +837,10 @@ print(f"  that is a shift of {100 * (ratio_first - 1):+.1f}% at the earliest clo
 print("  every historical price moves by the same proportion, so percentage returns are preserved")
 
 # %% [markdown]
-# The two methods disagree about the earliest prices, and the size of the disagreement is the
-# reason the choice matters. Panama moves the start of the history by a fixed number of index
-# points; that was a large fraction of the index in 2016 and would be a small one today. Ratio
-# moves it by a fixed proportion, which is the same fraction whenever it is applied. Neither is
-# a correction of the other - they preserve different things, and the table at the end of the
-# notebook says which to reach for.
+# 两种方法得到的最早期价格不同，而差异幅度正是选择方法时需要考虑的因素。Panama 会将历史起点平移固定数量的
+# 指数点；这在 2016 年相当于指数的较大比例，放到今天则只占较小比例。比例复权按固定比例调整，因此无论何时
+# 应用都会改变相同的百分比。两种方法并非互相纠正——它们保留的是不同特征；Notebook 末尾的表格会说明各自的
+# 适用场景。
 
 # %%
 es_continuous_ratio.select(
@@ -875,36 +848,31 @@ es_continuous_ratio.select(
 ).head(10)
 
 # %% [markdown]
-# ## 4. Validation
+# <a id="4-validation"></a>
 #
-# The test of a construction is whether it reproduces one built independently. Databento ships
-# a pre-built continuous series for ES, also volume-rolled, so ours can be held against it.
+# ## 4. 对照检验
 #
-# **The two frames do not have the same bar length.** The loading section measured it: the
-# individual contracts arrive as daily bars stamped at midnight UTC, the vendor's continuous
-# series as hourly bars. Joining them on `timestamp` matches our whole day against the vendor's
-# midnight hour alone. The comparison would run, print a plausible-looking difference, and be
-# measuring the wrong thing.
+# 判断一种构造方法是否有效，要看它能否复现独立构建的序列。Databento 提供了一条预先构造的 ES 连续序列，也按
+# 成交量换月，因此可以将我们的结果与之比较。
 #
-# So the vendor's hours are collapsed to a daily grid first. **The grid is the UTC calendar
-# day**, which is what the individual daily bars already use, and it is worth being exact about
-# that because it is not the CME session.
+# **两个数据框的 bar 周期不同。** 加载部分已经测量过：单合约数据以 UTC 午夜时间戳标记日频 bar，供应商的连续
+# 序列则是小时 bar。如果按 `timestamp` 直接连接，就会把我们的一整天与供应商午夜时的一小时相匹配。比较仍会
+# 正常运行并打印一个看起来合理的差异，但测量的对象是错误的。
 #
-# A CME equity-index session opens at 17:00 Chicago time and closes the following afternoon, so
-# a UTC calendar day holds the tail of one session and the start of the next. Chicago is six
-# hours behind UTC in winter and five in summer, so that 17:00 open is 23:00 UTC under central
-# standard time and 22:00 UTC under daylight saving. The last hourly bar inside a UTC day is
-# the 23:00 bar, which is the opening hour of the next session in winter and its second hour in
-# summer.
+# 因此，先将供应商的小时数据压缩到日频网格。**该网格是 UTC 日历日**，与单合约日频 bar 使用的网格相同；需要
+# 明确这一点，因为它并不是 CME 交易时段。
 #
-# In both halves of the year that bar sits inside the session starting that evening rather than
-# the session that closed that afternoon, so the accurate name for it is a UTC day close. The
-# cell below measures which hour it lands on rather than taking that on trust.
+# CME 股指期货交易时段于芝加哥时间 17:00 开盘，并在次日下午收盘，因此一个 UTC 日历日包含前一交易时段的尾部
+# 和下一交易时段的开头。芝加哥冬季比 UTC 晚 6 小时，夏季晚 5 小时，因此 17:00 开盘在中部标准时间对应 UTC
+# 23:00，在夏令时对应 UTC 22:00。UTC 日内最后一根小时 bar 是 23:00 的 bar；冬季它是下一交易时段的第一小时，
+# 夏季则是第二小时。
 #
-# Matching the vendor's daily convention is exactly what makes the comparison valid: both sides
-# are then the same object, and any difference is about roll logic. It is also the convention
-# `05_futures_session_aggregation` exists to replace, because a UTC calendar day splits a
-# trading session in the middle and is the wrong grid for anything downstream.
+# 无论冬夏，该 bar 都属于当晚开始的交易时段，而非当天下午结束的交易时段，因此更准确的名称是 UTC 日收盘 bar。
+# 下方单元会测量它落在哪个小时，而不是直接假定这一点。
+#
+# 与供应商保持相同的日频口径，才能使比较有效：此时双方处理的是同一种对象，任何差异都来自换月逻辑。这也正是
+# `05_futures_session_aggregation` 要替换该口径的原因，因为 UTC 日历日会在交易时段中间将其切开，不适合作为
+# 下游分析所用的网格。
 
 # %%
 es_databento = load_cme_futures(products=["ES"], tenors=[0], frequency="hourly", continuous=True)
@@ -967,22 +935,19 @@ for label, col in [
     )
 
 # %% [markdown]
-# The two rows differ by more than an order of magnitude, and only the second one is about the
-# construction. Aligning the bars is not a presentational detail here: it is the difference
-# between a validation that says our roll logic disagrees with the vendor's everywhere and one
-# that says it agrees almost everywhere.
+# 两行结果相差一个数量级以上，而且只有第二行反映了构造差异。这里对齐 bar 并非图表呈现细节，而是决定验证结果
+# 的关键：未对齐时会得出我们的换月逻辑处处都与供应商不同；对齐之后则发现两者几乎处处一致。
 #
-# ### Where the remaining disagreement lives
+# <a id="where-the-remaining-disagreement-lives"></a>
 #
-# With the bars aligned, the residual can be attributed. Our volume rule leaves the expiring
-# contract as soon as the next one out-trades it; the vendor keeps its own timing. Between our
-# roll date and the day the old contract stops trading, the two series can be quoting different
-# contracts, and the calendar spread between those is what a reader would see.
+# ### 剩余差异出现在哪里
 #
-# That interval is the prediction, and it is derived rather than chosen: it runs from each roll
-# to the last trading day of the contract just left. Everywhere outside it, the two series
-# should hold the same contract and agree. The window is not a tuned constant, so the check can
-# fail.
+# bar 对齐后，剩余差异便可以归因。我们的成交量规则会在下一份合约成交量超过当前合约时退出即将到期的合约；
+# 供应商则采用自己的换月时点。从我们的换月日到旧合约停止交易日，两条序列可能对应不同合约，读者看到的差异就是
+# 两者之间的日历价差。
+#
+# 这段区间就是事先推导出的预测范围，而非人为选择：从每次换月延续到刚退出合约的最后交易日。在此区间之外，两条
+# 序列应持有同一合约并保持一致。该窗口不是调参得到的常数，因此检查结果确实可能失败。
 
 # %%
 _rolls = (
@@ -1034,21 +999,16 @@ print(
 )
 
 # %% [markdown]
-# The prediction holds exactly. Outside the handover the two series are not merely close, they
-# are identical - every day, to the cent - and the whole of the disagreement falls inside a
-# window that was derived from the mechanism rather than fitted to the residual.
+# 预测完全成立。在换月交接区间之外，两条序列并非只是接近，而是每天都精确到美分地完全一致；全部差异都落在
+# 根据机制推导、而非根据残差拟合出来的时间窗口内。
 #
-# That is a stronger result than the one the notebook set out to report, and it is only visible
-# because the bars were aligned first. Against the unaligned comparison every day looked
-# different, so no window could have separated the days that disagree from the days that do
-# not: the signal was there, buried under an artifact an order of magnitude larger.
+# 这一结果比本 Notebook 原计划报告的结论更强，而只有先对齐 bar 才能发现这一点。在未对齐的比较中，每一天看起来
+# 都不同，因此不存在能够区分差异日和相同日的时间窗口：信号本来就存在，只是被大一个数量级的伪影掩盖了。
 #
-# What remains is a single explained effect. Our volume rule leaves the expiring contract as
-# soon as the next one out-trades it; the vendor holds on for roughly another week, through the
-# old contract's last trading day. In between, the two series quote different contracts, and
-# what separates them is the calendar spread between two expiries - small most of the time, and
-# large when the term structure moves, which is why the biggest gaps sit on the March and June
-# 2020 expirations.
+# 剩下的只有一个已解释的效应：一旦下一份合约成交量超过当前合约，我们的成交量规则就会退出即将到期的合约；
+# 供应商则会继续持有约一周，直到旧合约的最后交易日。在这段区间内，两条序列对应不同合约，差异来自两份合约到期
+# 日之间的日历价差。该价差大多数时候较小，但期限结构变化时会变大；因此最大的差距出现在 2020 年 3 月和 6 月
+# 合约到期时。
 
 # %%
 comparison.with_columns(pl.col("diff").abs().alias("abs_diff")).sort(
@@ -1056,16 +1016,15 @@ comparison.with_columns(pl.col("diff").abs().alias("abs_diff")).sort(
 ).head(10).select("date", "instrument_id", "our_close", "utc_day_close", "diff")
 
 # %% [markdown]
-# ### The size of the handover gap is not constant
+# <a id="the-size-of-the-handover-gap-is-not-constant"></a>
 #
-# What separates the two series during a handover is the spread between two expiries, and that
-# spread is carry: roughly the index level times the difference between the financing rate and
-# the dividend yield, over the time between the two deliveries. None of those three terms is
-# fixed, so the gap should be small when the financing rate sits near the dividend yield and
-# wider when it does not.
+# ### 换月交接区间的价差并非常数
 #
-# Expressing it in basis points of the index removes the effect of the index level itself, so
-# what is left is the part that is about rates.
+# 换月交接期间两条序列之间的差异，是两个到期月份合约之间的价差；该价差属于 carry，约等于指数水平乘以融资利率
+# 与股息率之差，再乘以两个交割日期之间的时间长度。这三个因素都不是固定值，因此融资利率接近股息率时价差应较小，
+# 两者差距较大时价差也应扩大。
+#
+# 用指数点位的基点表示价差，可以剔除指数水平本身的影响，留下由利率差异造成的部分。
 
 # %%
 gap_by_year = (
@@ -1088,23 +1047,20 @@ print("Handover gap by year (days on which the two series differ at all):")
 gap_by_year
 
 # %% [markdown]
-# The gap widens by roughly an order of magnitude between the first four years of the sample
-# and the last three, and it widens in basis points, not just in points - so it is not the
-# index having got bigger. The zero-rate years leave almost nothing between one expiry and the
-# next; once financing costs exceed the dividend yield by several percent, a quarter of carry
-# is worth tens of index points and a week of disagreement about which contract to hold becomes
-# visible.
+# 样本最初四年与最后三年之间的价差扩大了约一个数量级；即使以基点衡量也会扩大，而不只是指数点位变大造成的。
+# 利率接近零时，相邻到期月份之间几乎没有价差；一旦融资成本比股息率高出几个百分点，一个季度的 carry 就相当于
+# 数十个指数点，双方对持有哪份合约存在一周分歧便会显现出来。
 #
-# The count of days apart moves too, for the same reason. The handover window has the same
-# length throughout, but in the early years the spread is small enough that the two contracts
-# frequently print the same close and the difference is exactly zero.
+# 差异日期数量也因同一原因而变化。换月交接窗口的长度始终相同，但在样本早期，价差足够小，以至于两份合约经常
+# 报出相同收盘价，差异精确为零。
 #
-# For a reader this is the practical case for the adjustment methods in the previous section
-# rather than a curiosity: the roll convention mattered least in precisely the period whose data
-# is most often used to prototype, and it matters most now.
+# 对读者而言，这说明上一节介绍的复权方法具有实际意义，而非仅仅是有趣现象：在最常用于原型开发的历史时期，换月
+# 规则的影响恰恰最小；到了当前时期，其影响则最大。
 
 # %% [markdown]
-# ### Seeing the difference
+# <a id="seeing-the-difference"></a>
+#
+# ### 观察差异
 
 # %%
 fig = make_subplots(
@@ -1170,20 +1126,20 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Construct + Validate Helper
+# <a id="5-construct--validate-helper"></a>
 #
-# The construction logic is generic across products, so it is worth wrapping. What the wrapper
-# must carry with it is the daily alignment the validation section established: a helper that repeated the raw
-# timestamp join would reintroduce the same error on every product it was pointed at.
+# ## 5. 构造与检验辅助函数
 #
-# It is applied to ES alone because ES is the only product for which individual contract data
-# is on disk. The Databento subscription bundled with the book delivers the other 29 products
-# exclusively as pre-built continuous series, so there is nothing to reconstruct them from.
+# 该构造逻辑适用于不同品种，因此值得封装。封装时必须保留验证部分建立的日频对齐方式：如果辅助函数再次直接按
+# 原始时间戳连接，就会在每个调用品种上重新引入同一错误。
+#
+# 该方法仅应用于 ES，因为只有 ES 品种的单合约数据保存在本地。本书附带的 Databento 订阅中，其余 29 个品种只
+# 提供预先构建的连续序列，因此没有可用于重建这些品种的数据。
 
 
 # %%
 def construct_and_validate(product: str, min_outright_price: float = MIN_OUTRIGHT_PRICE) -> dict:
-    """Build a raw continuous series for one product and score it against the vendor's."""
+    """为一个品种构建原始连续序列，并与供应商序列比较评分。"""
     individual = load_cme_futures(products=[product], frequency="hourly", continuous=False)
     fronts = identify_front_month(individual, min_outright_price=min_outright_price)
     continuous_raw = create_continuous_raw(individual, fronts)
@@ -1217,72 +1173,65 @@ print("Construction-vs-vendor validation (ES):")
 validation_summary
 
 # %% [markdown]
-# ## 6. Production Pipeline
+# <a id="6-production-pipeline"></a>
 #
-# The teaching examples above demonstrate roll detection and adjustment methods on a single product.
-# For production use, the pipeline is:
+# ## 6. 生产数据流程
 #
-# 1. **Download**: Databento provides pre-rolled continuous contracts (hourly OHLCV) for
-#    front, second, and third month tenors -> `data/futures/market/continuous/hourly/`
-# 2. **Session aggregation**: [`05_futures_session_aggregation`](05_futures_session_aggregation.ipynb) assigns CME session dates
-#    and aggregates hourly bars into daily OHLCV -> `data/futures/market/continuous/daily/continuous_daily.parquet`
-# 3. **Loading**: `load_cme_futures()` reads the daily parquet for downstream analysis
+# 上述教学示例以单个品种说明换月识别与复权方法。生产流程如下：
+#
+# 1. **下载**：Databento 提供近月、次近月和第三近月期限的预换月连续合约（小时频 OHLCV），保存至
+#    `data/futures/market/continuous/hourly/`。
+# 2. **交易时段聚合**：[`05_futures_session_aggregation`](05_futures_session_aggregation.ipynb) 分配 CME 交易时段日期，
+#    并将小时 bar 聚合为日频 OHLCV，保存至 `data/futures/market/continuous/daily/continuous_daily.parquet`。
+# 3. **加载**：`load_cme_futures()` 读取日频 Parquet 文件供下游分析使用。
 
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A symbol is not a date.** The contract-definitions file writes the year with one digit,
-#    so `ESM1` is the June contract of a year ending in 1 and nothing in the symbol says which
-#    decade. A parser that pads it to a two-digit year dates every contract in this file to the
-#    wrong one, and prints the wrong year on the same row as the right expiration. The delivery
-#    month is recoverable from the symbol; the year has to come from the expiration column, or
-#    from the price history, as this notebook does.
+# ## 要点总结
 #
-# 2. **An argument named for a bar length does not guarantee one.** `frequency="hourly"`
-#    selects the raw per-contract capture; for individual contracts that capture is daily. The
-#    frame declares its own bar length in `rtype`, and the spacing between timestamps confirms
-#    it. The notebook asks rather than assumes, because the validation depends on the answer.
+# 1. **代码并不包含完整年份。** 合约定义文件用一位数字表示年份，因此 `ESM1` 只能说明它是年份末位为 1 的某年
+#    6 月合约，代码本身无法确定具体年代。若解析器将年份补成两位数，文件中每份合约都会被标记到错误的年份，
+#    同一行中就会出现错误年份和正确到期日。交割月份可以从代码中还原；年份则必须来自到期日期列，或者像本 Notebook
+#    这样从价格历史中恢复。
 #
-# 3. **Aligning the bars is the validation.** Joining our daily series to the vendor's hourly
-#    one on a bare timestamp pairs a whole trading day against the vendor's midnight hour, and
-#    the resulting difference is an order of magnitude larger than the one being studied. It is
-#    also completely plausible on the page: a mean absolute difference of tens of points on an
-#    index in the thousands reads like an ordinary construction disagreement. Aggregating the
-#    vendor's hours to UTC day closes first is what makes the comparison a comparison.
+# 2. **参数名称不能保证 bar 周期。** `frequency="hourly"` 选择的是按单合约采集的原始数据；对单个合约而言，
+#    该数据实际为日频。数据框通过 `rtype` 声明自身的 bar 周期，时间戳之间的间隔也能确认这一点。Notebook 会
+#    实际检查，而不作假设，因为验证结果取决于周期是否一致。
 #
-# 4. **Once aligned, the two constructions are identical except during the handover.** Outside
-#    the interval between our roll and the old contract's last trading day, they agree to the
-#    cent on every day of the sample; inside it, they quote different contracts and differ by
-#    the calendar spread. All of the disagreement lives there. The window is derived from the
-#    mechanism rather than fitted, so the check could have failed - and against the unaligned
-#    comparison it would have, because there roll days were no worse than ordinary ones and
-#    every day disagreed.
+# 3. **对齐 bar 本身就是验证的一部分。** 若仅按时间戳将我们的日频序列与供应商小时序列连接，就会把完整交易日
+#    与供应商的午夜小时匹配，产生的差异会比实际研究的差异大一个数量级。页面上的结果仍可能看起来合理：指数为
+#    数千点时，数十点的平均绝对差异像是普通的构造差别。只有先将供应商小时数据聚合到 UTC 日收盘，比较才有意义。
 #
-# 5. **The no-rollback constraint never fires on this history.** The notebook counts the days
-#    where it changes the contract selected, and the count is zero: the raw volume leader is
-#    already monotone across the sample. The guard is cheap and the flicker it prevents is real
-#    on thinner products, so it stays - but it is not what makes the ES roll dates come out
-#    clean, and the notebook no longer says it is.
+# 4. **对齐之后，两种构造只在换月交接区间内不同。** 在我们的换月日与旧合约最后交易日之间的区间外，整个样本
+#    中两条序列每天都精确到美分地一致；在区间内，它们对应不同合约，差异等于日历价差。所有不一致都位于该区间。
+#    这个区间根据机制推导而非拟合，因此检查本可以失败；如果使用未对齐的比较，就会得到失败结果，因为当时每一天
+#    都不一致，换月日并不比普通日期差得更多。
 #
-# 6. **Calendar spreads contaminate raw individual data.** CME lists them alongside outright
-#    contracts, and they trade at the inter-month difference rather than the index level. The
-#    `MIN_OUTRIGHT_PRICE` floor is what stops a high-volume spread being selected as the front
-#    month; the sample includes spread rows quoted in single-digit negative numbers.
+# 5. **禁止回切约束在这段历史中从未触发。** Notebook 统计了该约束改变所选合约的日期数量，结果为零：整个样本
+#    中原始成交量领先合约已呈单调变化。该防护成本很低，且确实能避免流动性较弱品种的来回切换，因此仍予以保留；
+#    但它并非 ES 换月日期整洁的原因，Notebook 也不再这样声称。
 #
-# 7. **Panama preserves dollars, ratio preserves percentages, and on a decade of ES the two
-#    disagree substantially about the earliest prices.** Both figures are printed by the adjustment section
-#    rather than described here, because both move every time the history is extended.
+# 6. **日历价差会污染单合约原始数据。** CME 将其与单边合约一同挂牌；它们按月份间价差交易，而非按指数点位交易。
+#    `MIN_OUTRIGHT_PRICE` 下限可防止成交量很大的价差合约被选为近月合约；样本中确实包含报价为个位数负值的价差行。
 #
-# ### Adjustment Method Selection
-# | Use Case | Recommended Method | Reason |
+# 7. **Panama 保持美元盈亏连续，比例复权保持百分比收益连续；在 ES 十年历史中，两种方法对早期价格的调整结果
+#    差异显著。** 两种方法的具体数值会随着历史延长而变化，因此由复权部分直接打印，而不在此处描述。
+#
+# <a id="adjustment-method-selection"></a>
+#
+# ### 复权方法选择
+# | 使用场景 | 推荐方法 | 原因 |
 # |----------|-------------------|--------|
-# | Backtesting P&L | Panama (additive) | Preserves dollar gains/losses across rolls |
-# | Statistical analysis | Ratio | Preserves percentage returns accurately |
-# | Live trading | Raw + position management | Handle rolls in execution layer |
+# | 回测 P&L | Panama 加法复权 | 保持换月前后的美元盈亏连续 |
+# | 统计分析 | 比例复权 | 准确保留百分比收益率 |
+# | 实盘交易 | 原始价格 + 头寸管理 | 在执行层处理移仓换月 |
 #
-# ### Next Steps
+# <a id="next-steps"></a>
 #
-# - **Chapter 8**: Carry and momentum features built on continuous series.
-# - **Chapter 16**: Backtesting with adjusted P&L.
+# ### 后续内容
+#
+# - **第 8 章**：基于连续合约构造 Carry 和动量特征。
+# - **第 16 章**：使用复权 P&L 进行回测。

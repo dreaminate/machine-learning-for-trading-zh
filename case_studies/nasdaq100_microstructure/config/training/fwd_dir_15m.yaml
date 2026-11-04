@@ -1,6 +1,6 @@
-# Model configurations for fwd_dir_15m (classification)
-# Each entry references a preset in case_studies/config/{model_type}/.
-# Comment out lines to skip configs; add new preset names to extend.
+# fwd_dir_15m（分类）的模型配置
+# 每个条目引用 case_studies/config/{model_type}/ 下的一个预设。
+# 注释配置行即可跳过相应配置；添加新的预设名称即可扩展配置。
 
 linear:
 - logistic_none
@@ -22,20 +22,12 @@ gbm:
 - leaves_15_multiclass
 - leaves_31_multiclass
 - leaves_63_multiclass
-# No `deep_learning`, for the same reason and one family over. The sequence runner refuses a
-# non-regression label outright - `case_studies/utils/deep_learning.py:374`, "sequence runner
-# currently supports regression labels only" - and it refuses inside `resolve_model_request`,
-# so the four architectures declared here could never have been fitted on this label. The
-# refusal is cheap, which is exactly why the declaration survived: nothing ran it. What it did
-# was put four members in the declared menu that no notebook can produce, so the run either
-# narrows to the return labels silently or stops at planning. The three return labels keep
-# theirs.
-# No `causal_dml`. The DML nuisance models are regressors - `case_studies/utils/causal.py`
-# builds both as `HistGradientBoostingRegressor` - and there is no classification branch, so
-# running a declared causal menu on this label fits a regressor to a class target and banks the
-# result as a canonical causal estimate. `12_causal_dml` estimates on `labels.primary`
-# (`fwd_ret_15m`) and never reads this file, so the key ran nothing; what it did was tell the
-# next reader, comparing the declared menu against the production count, that a causal result
-# for the direction label was missing and the notebook should be extended to produce it.
-# ml4t/agent-workspace#396. The three return labels keep theirs: a continuous target is what
-# DML as implemented estimates.
+# 不声明 `deep_learning`，原因相同，只是再多一个模型族。序列运行器会直接拒绝非回归标签——`case_studies/utils/deep_learning.py:374`，
+# 其错误信息为 "sequence runner currently supports regression labels only"——并且会在 `resolve_model_request` 内拒绝；
+# 因此，此处声明的四种架构从未能用于该标签拟合。拒绝成本很低，所以这项声明才一直保留：没有任何运行会触发它。
+# 这会在声明菜单中放入四个没有笔记本能够产出的成员，使运行要么静默缩减到收益标签，要么在规划阶段停止。三个收益标签仍保留这些配置。
+# 不声明 `causal_dml`。DML 的干扰模型是回归器——`case_studies/utils/causal.py` 中的两个模型都由 `HistGradientBoostingRegressor` 构建——
+# 且没有分类分支，因此若在该标签上运行已声明的因果菜单，就会将回归器拟合到类别目标，并把结果注册为规范因果估计。
+# `12_causal_dml` 使用 `labels.primary`（`fwd_ret_15m`）进行估计，从不读取此文件，因此此处的声明没有触发任何运行；
+# 它只会让下一位查看者在将声明菜单与实际运行数对比时，以为方向标签缺少因果结果，进而认为需要扩展笔记本生成该结果。
+# ml4t/agent-workspace#396。三个收益标签保留该配置：当前实现的 DML 估计的是连续目标。

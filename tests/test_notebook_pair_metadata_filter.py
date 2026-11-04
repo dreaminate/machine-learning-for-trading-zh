@@ -1,23 +1,12 @@
-"""A paired notebook must filter papermill's cell metadata out of its ``.py``.
+"""配对笔记本必须在 ``.py`` 文件中滤除 papermill 的单元格元数据。
 
-Papermill stamps ``metadata.papermill`` on every cell it executes. Without
-``cell_metadata_filter: tags,-all`` in the jupytext header that stamp round-trips
-into the ``.py`` on the next ``jupytext --sync``, so the pair disagrees with what
-is committed and JupyterLab's contents manager refuses to open the notebook with a
-``File Load Error`` (public #372).
+Papermill 会在每个已执行单元格上加盖 ``metadata.papermill`` 标记。若 jupytext 头部没有 ``cell_metadata_filter: tags,-all``，下次执行 ``jupytext --sync`` 时，该标记就会往返写入 ``.py`` 文件；于是笔记本与已提交内容不一致，JupyterLab 内容管理器也会拒绝打开，并显示 ``File Load Error``（公开问题 #372）。
 
-The defect is invisible until something re-executes: a committed pair whose ``.py``
-carries the markers inline agrees with its ``.ipynb`` and opens fine. Five stage
-01-05 notebooks sat in that state, and a sweep that re-executes all 44 would have
-turned every one of them into a tree the ``notebook-sync`` pre-commit gate refuses.
+该缺陷在重新执行前不可见：若已提交配对中的 ``.py`` 将标记内联写入，它仍与 ``.ipynb`` 一致，也可以正常打开。曾有五个第 01–05 阶段的笔记本处于这种状态；若对全部 44 个笔记本执行扫描，这五个都会变成 ``notebook-sync`` pre-commit 门控所拒绝的内容。
 
-Nothing checked the header, which is why it could be dropped by editing a notebook
-by hand or by adding one from a template that predates the convention.
+此前没有任何检查会验证头部设置，因此手动编辑笔记本或使用不含该约定的旧模板新增笔记本，都可能将其删除。
 
-The guard covers every paired case-study notebook. The stage 06+ repair found 113
-notebooks without ``cell_metadata_filter`` and five sources with inline markers.
-Leaving the test scoped to stages 01-05 would let the same failure recur on the
-downstream notebooks before their production execution.
+该门控覆盖所有配对的案例研究笔记本。第 06 阶段及之后的修复发现，有 113 个笔记本缺少 ``cell_metadata_filter``，有 5 个源码将标记内联写入。若将测试限定在第 01–05 阶段，下游笔记本就可能在生产执行前再次出现相同问题。
 """
 
 from __future__ import annotations
@@ -32,7 +21,7 @@ REQUIRED_FILTER = "tags,-all"
 
 
 def _paired_notebooks() -> list[Path]:
-    """Every ``.ipynb`` under ``case_studies`` with a paired ``.py`` source."""
+    """``case_studies`` 下所有配有 ``.py`` 源文件的 ``.ipynb``。"""
     return sorted(
         nb
         for nb in (REPO_ROOT / "case_studies").glob("*/*.ipynb")
@@ -53,12 +42,9 @@ def test_the_jupytext_header_filters_cell_metadata(notebook: Path) -> None:
 
 @pytest.mark.parametrize("notebook", _paired_notebooks(), ids=lambda p: p.stem)
 def test_the_paired_py_carries_no_papermill_marker(notebook: Path) -> None:
-    """The state the filter prevents, read from the other side of the pair.
+    """从配对文件的另一侧读取过滤器所要阻止的状态。
 
-    A ``.py`` carrying ``papermill={...}`` on its cell markers is a pair that already
-    round-tripped once. It opens today and desyncs on the next run, which is the
-    trap: the header check above would pass on a file someone has since re-added the
-    header to without stripping what the earlier runs left behind.
+    若 ``.py`` 单元格标记中包含 ``papermill={...}``，就表示此配对曾完成过一次往返同步。它今天仍能打开，但下次运行时会失去同步，这正是陷阱：如果有人后来重新添加头部设置，却未清除先前遗留的标记，上方的头部检查仍会通过。
     """
     source = notebook.with_suffix(".py").read_text()
     assert "papermill={" not in source, (

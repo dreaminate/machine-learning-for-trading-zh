@@ -1,81 +1,109 @@
-# Chapter 21: Reinforcement Learning for Execution and Hedging
+<a id="chapter-21-reinforcement-learning-for-execution-and-hedging"></a>
 
-The chapter explains why reinforcement learning matters in finance only in certain settings. Its core contribution is to separate prediction from control: supervised learning forecasts what may happen, while RL decides what to do next when actions affect future outcomes. The section is strongest when it argues that RL is structurally better matched to execution, market making, and hedging than to broad alpha discovery, because these tasks have clearer objectives, tighter feedback loops, and more defensible reward signals.
+# 第 21 章：用于执行与对冲的强化学习
 
-## Learning Objectives
+本章说明强化学习为何只在金融中的某些场景里有用。核心在于区分预测与控制：监督学习预测可能发生什么；当行动会影响未来结果时，RL 决定下一步做什么。本章最有说服力的观点是，RL 的结构更适合执行、做市和对冲，而非广泛寻找 alpha，因为这些任务的目标更明确、反馈回路更紧密，奖励信号也更站得住脚。
 
-- Formulate execution, market making, and derivatives hedging problems as partially observed Markov Decision Processes with economically coherent state, action, reward, and constraint design
-- Match value-based and actor-critic RL methods to financial tasks based on action-space structure, sample-efficiency needs, and stability requirements
-- Benchmark RL execution policies against TWAP and Almgren-Chriss-style schedules in controlled simulated and crypto-data settings, and interpret apparent gains with appropriate caution
-- Compare deep hedging results with delta hedging and Whalley-Wilmott-style benchmarks under transaction costs using P&L distributions and tail-risk metrics
-- Distinguish inverse reinforcement learning from behavior cloning and explain what reward inference can and cannot recover from observed trading behavior
-- Diagnose the simulation-to-reality risks that govern deployability, including non-stationarity, reward hacking, market impact, partial observability, latency, and benchmark mismatch
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 21.1 The Sequential Decision-Making Paradigm in Finance
+- 将执行、做市和衍生品对冲问题表述为部分可观测马尔可夫决策过程，并以经济含义一致的方式设计状态、行动、奖励和约束
+- 根据动作空间结构、样本效率需求和稳定性要求，为金融任务匹配基于价值的方法与 actor-critic 强化学习方法
+- 在受控模拟和加密货币数据场景中，将强化学习执行策略与 TWAP 及 Almgren-Chriss 风格的执行计划进行基准比较，并审慎解读表面上的收益
+- 在交易成本下，使用盈亏分布和尾部风险指标，将深度对冲结果与 delta 对冲及 Whalley-Wilmott 风格的基准进行比较
+- 区分逆强化学习与行为克隆，并解释奖励推断能够和不能从观察到的交易行为中恢复什么
+- 诊断决定模型能否部署的仿真到现实风险，包括非平稳性、奖励投机、市场冲击、部分可观测性、延迟以及基准错配
 
-This section explains why reinforcement learning matters in finance only in certain settings. Its core contribution is to separate prediction from control: supervised learning forecasts what may happen, while RL decides what to do next when actions affect future outcomes. The section is strongest when it argues that RL is structurally better matched to execution, market making, and hedging than to broad alpha discovery, because these tasks have clearer objectives, tighter feedback loops, and more defensible reward signals.
+<a id="sections"></a>
 
-### 21.2 Financial Markets as Markov Decision Processes
+## 章节
 
-This section translates financial trading problems into the language RL needs: state, action, reward, transition, and discounting. It shows that MDP specification is not a technical formality but a modeling decision that embeds market assumptions, constraints, and economic goals. The treatment of partial observability is especially important because it explains why state engineering, recurrent models, and private agent information matter so much in financial applications.
+<a id="211-the-sequential-decision-making-paradigm-in-finance"></a>
+
+### 21.1 金融中的序列决策范式
+
+本节说明强化学习为何只在金融中的某些场景里有用。核心在于区分预测与控制：监督学习预测可能发生什么；当行动会影响未来结果时，RL 决定下一步做什么。本节最有说服力的观点是，RL 的结构更适合执行、做市和对冲，而非广泛寻找 alpha，因为这些任务的目标更明确、反馈回路更紧密，奖励信号也更站得住脚。
+
+<a id="212-financial-markets-as-markov-decision-processes"></a>
+
+### 21.2 将金融市场表述为马尔可夫决策过程
+
+本节用 RL 所需的语言——状态、行动、奖励、转移和折扣——来表述金融交易问题。MDP 设定并非技术上的形式步骤，而是一种将市场假设、约束和经济目标纳入模型的决策。本节对部分可观测性的讨论尤其重要，因为它解释了为何状态构造、循环模型和智能体的私有信息在金融应用中如此关键。
 
 - `rl_environments`
 - `rl_calibration`
 
-### 21.3 Core Algorithms: From DQN to Actor-Critic
+<a id="213-core-algorithms-from-dqn-to-actor-critic"></a>
 
-This section gives readers the practical algorithm map rather than a full RL survey. It explains why discrete-action problems can use value-based methods like DQN, while most realistic financial control tasks require actor-critic methods that handle continuous actions. The section also adds useful depth by introducing risk-sensitive variants and clarifying the practical trade-off between stability, sample efficiency, and action-space flexibility.
+### 21.3 核心算法：从 DQN 到 Actor-Critic
 
-- [`algorithms_comparison`](01_algorithms_comparison.ipynb) — Trains DQN, PPO and A2C on one trading environment with the same interaction budget and scores them on the same episodes. The point is that a single average reward cannot tell you whether a policy is trading or has collapsed onto one position, and that the distribution of chosen actions can. The return process is a GARCH(1,1) model fitted to hourly BTCUSDT bars.
+本节为读者提供实用的算法路线图，而非完整的 RL 综述。离散动作问题可以使用 DQN 等基于价值的方法；大多数现实的金融控制任务则需要能够处理连续动作的 actor-critic 方法。本节还介绍了风险敏感型变体，并阐明稳定性、样本效率和动作空间灵活性之间的实际权衡。
 
-### 21.4 Application I: Optimal Trade Execution
+- [`algorithms_comparison`](01_algorithms_comparison.ipynb) — 在同一交易环境中，以相同的交互预算训练 DQN、PPO 和 A2C，并用相同的回合为它们评分。要点是，单一平均奖励无法说明策略是在交易，还是已经退化为只持有一个仓位；所选动作的分布则能揭示这一点。收益过程使用根据 BTCUSDT 小时 bar 拟合的 GARCH(1,1) 模型。
 
-This section presents execution as the cleanest institutional RL use case. It frames the problem around implementation shortfall, timing risk, and market impact, then positions RL as a dynamic alternative to fixed schedules like TWAP and Almgren-Chriss when liquidity and volatility vary over time. The key reader takeaway is not that RL wins outright, but that any claim of improvement depends heavily on simulator realism, reward design, and careful benchmarking.
+<a id="214-application-i-optimal-trade-execution"></a>
 
-- [`optimal_execution_ppo`](02_optimal_execution_ppo.ipynb) — Trains a PPO agent to pace a liquidation and compares it against TWAP and an Almgren-Chriss schedule on identical simulated paths, with the paired differences and their standard errors. Says which of the simulator's parameters were fitted to market data, which are proxies, and which are the calibration's clamp.
-- [`crypto_execution_rl`](04_crypto_execution_rl.ipynb) — Replays recorded hourly perpetual-futures bars instead of a simulated path, so the agent's state can carry the perpetual-spot premium and the hours to the next funding settlement. Builds the panel so every feature a decision uses comes from bars that had closed, and separates training from reported episodes by date.
+### 21.4 应用一：最优交易执行
 
-### 21.5 Application II: Market Making
+本节将交易执行作为机构应用中最清晰的 RL 用例。它围绕实施差额、时机风险和市场冲击来构建问题，并将 RL 定位为 TWAP 和 Almgren-Chriss 等固定执行计划的动态替代方案，适用于流动性和波动率随时间变化的情形。读者需要把握的重点不是 RL 必然胜出，而是任何改进主张都高度依赖仿真器的真实性、奖励设计和审慎的基准比较。
 
-This section shows why market making is a natural RL problem: quoting decisions must continuously balance spread capture, inventory risk, and adverse selection. The classical Avellaneda-Stoikov benchmark gives readers a principled reference point, while the RL framing shows how adaptive quoting can respond to richer market states without fully specified analytical assumptions. The section works best as an illustration of learned inventory-aware behavior rather than a claim that the learned policy already dominates analytical baselines.
+- [`optimal_execution_ppo`](02_optimal_execution_ppo.ipynb) — 训练 PPO 智能体安排清仓节奏，并在相同的模拟路径上将其与 TWAP 和 Almgren-Chriss 执行计划比较，同时报告配对差异及其标准误。说明仿真器参数中哪些由市场数据拟合、哪些是代理值，以及校准采用的截断范围。
+- [`crypto_execution_rl`](04_crypto_execution_rl.ipynb) — 回放记录下来的永续合约小时 bar，而非模拟路径，因此智能体状态可以包含永续合约相对现货的溢价，以及距离下一次资金费结算的小时数。构造面板时，确保决策所用的每项特征都来自已经收盘的 bar，并按日期划分训练回合与报告结果的回合。
 
-- [`market_making_ppo`](03_market_making_ppo.ipynb) — Trains a PPO agent to choose a quote skew and a spread width against three fixed rules. The environment centres every quote on the reservation price, the agent's and the rules' alike, so what the comparison isolates is what a learned skew and an adaptive spread width add to an inventory response that is already programmed in. Fills arrive with a probability that falls with distance from the mid, which is where the spread-versus-fill-rate trade-off comes from.
+<a id="215-application-ii-market-making"></a>
 
-### 21.6 Application III: Deep Hedging for Derivatives
+### 21.5 应用二：做市
 
-This section reframes hedging from exact replication toward friction-aware risk control. It explains why transaction costs, discrete rebalancing, and model misspecification weaken classical delta hedging, and why deep hedging becomes interesting when the objective is explicitly a risk measure of terminal P&L. The comparison with Whalley-Wilmott, tabular Q-learning, and delta hedging is valuable because it teaches readers how to interpret learned hedging results cautiously rather than assuming that neural methods automatically outperform classical benchmarks.
+本节说明为何做市是一个适合 RL 的问题：报价决策必须持续平衡价差收益、库存风险和逆向选择。经典的 Avellaneda-Stoikov 基准为读者提供有理论依据的参照；RL 框架则展示了自适应报价如何响应更丰富的市场状态，而无需完全指定解析假设。将本节视为学习到的库存感知行为示例最为恰当，不应据此宣称学习策略已经胜过解析基准。
 
-- [`deep_hedging_pfhedge`](05_deep_hedging_pfhedge.ipynb) — Hedges a short call under discrete rebalancing and proportional costs, where exact replication is impossible and the question becomes which P&L distribution to accept. Compares five hedges on identical Heston paths: Black-Scholes delta, Whalley-Wilmott, a `pfhedge` deep hedger, the same idea written from scratch, and a tabular Q-learner.
+- [`market_making_ppo`](03_market_making_ppo.ipynb) — 训练 PPO 智能体选择报价偏移和价差宽度，并与三条固定规则比较。环境中的所有报价，包括智能体和规则的报价，都以保留价格为中心。因此，这项比较隔离出的是：对于已经内置库存响应的环境，学习得到的偏移和自适应价差宽度带来了什么。成交概率会随报价与中间价的距离增加而下降，这便形成价差与成交率之间的权衡。
 
-### 21.7 Inverse Reinforcement Learning: Learning from Observed Behavior
+<a id="216-application-iii-deep-hedging-for-derivatives"></a>
 
-This section broadens the chapter from optimizing known rewards to inferring objectives from observed behavior. It usefully distinguishes inverse RL from behavior cloning and shows why reward inference can sometimes generalize more meaningfully than direct imitation. Its main value for readers is conceptual: it opens a path from imitation to objective discovery while also making clear that identifiability, demonstration quality, and model assumptions sharply limit what can really be inferred.
+### 21.6 应用三：衍生品深度对冲
 
-- [`inverse_reinforcement_learning`](06_inverse_reinforcement_learning.ipynb) — Runs the arrow backwards: given a record of what a trader did, what objective would make those actions sensible? Compares behaviour cloning against two reward-inference methods on demonstrations from a rule whose objective is already known, so the inferred reward can be checked rather than believed.
+本节将对冲目标从精确复制转向考虑交易摩擦的风险控制。交易成本、离散调仓和模型设定错误会削弱经典 delta 对冲；当目标明确设为期末盈亏的风险度量时，深度对冲便值得研究。将结果与 Whalley-Wilmott、表格型 Q-learning 和 delta 对冲比较很有价值，因为它教会读者审慎解读学得的对冲结果，而非假设神经网络方法必然优于经典基准。
 
-### 21.8 The Simulation-to-Reality Gap
+- [`deep_hedging_pfhedge`](05_deep_hedging_pfhedge.ipynb) — 在离散调仓和比例交易成本下对卖出的看涨期权进行对冲。此时精确复制不可能实现，问题转为选择接受哪一种盈亏分布。它在相同的 Heston 路径上比较五种对冲方法：Black-Scholes delta、Whalley-Wilmott、基于 `pfhedge` 的深度对冲器、从零实现的同类方法，以及表格型 Q-learning。
 
-This is the chapter's governing cautionary section. It argues that non-stationarity, impact reflexivity, latency, poor fill assumptions, and reward hacking are the real barriers to deploying financial RL, not merely choosing the right algorithm. By emphasizing simulator fidelity, offline RL, off-policy evaluation, staged deployment, and governance, the section turns the chapter from a collection of promising applications into a more credible guide to what would have to be true for RL to work in practice.
+<a id="217-inverse-reinforcement-learning-learning-from-observed-behavior"></a>
 
-### Summary
+### 21.7 逆强化学习：从观察到的行为中学习
 
-The chapter's message is that reinforcement learning is most credible for sequential control problems with well-defined economic objectives, evaluated under realistic assumptions. Its contribution is the combination of application case studies with disciplined skepticism about benchmarks, simulation design, and deployment risk.
+本节将本章的范围从优化已知奖励扩展到根据观察到的行为推断目标。它清楚地区分了逆 RL 和行为克隆，并展示为何奖励推断有时比直接模仿更有意义地泛化。对读者而言，本节的主要价值在于概念层面：它展现了从模仿走向目标发现的路径，同时也说明，可识别性、示范质量和模型假设会严格限制实际能够推断出的内容。
 
-- [`backtest_with_impact`](07_backtest_with_impact.ipynb) — Runs one momentum strategy and one dollar order across real US equity names spanning the liquidity range, under four strengths of a square-root impact model. Measures how much of a paper return the impact charge removes, and how often it is the difference between a profit and a loss, separately for a liquid cohort and a thin one.
+- [`inverse_reinforcement_learning`](06_inverse_reinforcement_learning.ipynb) — 将推断方向反过来：给定交易者的行为记录，什么目标能让这些行动显得合理？它在一个目标已知的规则所产生的示范数据上，将行为克隆与两种奖励推断方法比较，因此可以检验推断出的奖励，而不必盲信结果。
 
-## Running the Notebooks
+<a id="218-the-simulation-to-reality-gap"></a>
+
+### 21.8 仿真与现实之间的差距
+
+这是统领全章的审慎提醒。本节指出，非平稳性、市场冲击的反身性、延迟、不可靠的成交假设和奖励投机，才是部署金融 RL 的真正障碍，而不只是算法选择。通过强调仿真器保真度、离线 RL、离策略评估、分阶段部署和治理，本节将本章从一组颇有前景的应用案例，转变为对 RL 在实践中要成立所需条件的可信说明。
+
+<a id="summary"></a>
+
+### 小结
+
+本章指出，在经济目标明确且依据现实假设进行评估的序列控制问题中，强化学习最有说服力。本章将应用案例与对基准、仿真设计和部署风险的审慎质疑结合起来。
+
+- [`backtest_with_impact`](07_backtest_with_impact.ipynb) — 在流动性范围各异的真实美国股票上，使用同一个动量策略和同一美元金额的订单，并应用四种强度的平方根冲击模型。它分别针对高流动性组和低流动性组，衡量冲击成本扣除了多少账面收益，以及冲击成本有多频繁地使盈利变成亏损。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 21_rl_execution_hedging/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 减少数据量）
 uv run pytest tests/test_chapter_notebooks.py -v -k "21_rl_execution_hedging"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Aaron J. Snoswell et al.** (2020). [Revisiting Maximum Entropy Inverse Reinforcement Learning: New Perspectives and Algorithms](https://doi.org/10.1109/SSCI47803.2020.9308391).
 - **Adrian Millea** (2021). [Deep Reinforcement Learning for Trading—A Critical Survey](https://doi.org/10.3390/data6110119). *Data*.

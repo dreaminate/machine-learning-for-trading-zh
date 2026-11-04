@@ -14,29 +14,32 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Gross vs Net Performance Analysis
+# <a id="gross-vs-net-performance-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # 毛收益与净收益分析
 #
-# This notebook provides a descriptive framework for analyzing the gap between gross
-# (theoretical) and net performance under explicit scenario costs.
+# **Docker 镜像**：`ml4t`
 #
-# **Key Learning Objectives:**
-# - Understand the full cost stack from gross to net
-# - Apply parameterized costs to return-series scenarios
-# - Compute net Sharpe under a parameterised cost stack
-# - Compare three archetypes driven by real ETF return series under a common cost stack
+# 本 notebook 提供一个描述性分析框架，用于在明确设定场景成本的前提下分析毛收益（理论值）与净收益之间的差距。
 #
-# **Book Reference:** Chapter 18: Section 18.8 (Designing practical cost guardrails)
+# **主要学习目标：**
+# - 理解毛收益到净收益之间的完整成本构成
+# - 在收益序列场景中应用参数化成本
+# - 在参数化成本构成下计算净 Sharpe
+# - 在统一成本构成下，比较由真实 ETF 收益序列驱动的三类策略范型
 #
-# **Prerequisites:** Read [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) for the cost stack and
-# [`09_frequency_tradeoff`](09_frequency_tradeoff.ipynb) for turnover-driven breakeven logic.
+# **书中对应内容：**第18章第18.8节（设计实用的成本护栏）
+#
+# **前置条件：**阅读 [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) 了解成本构成，并阅读
+# [`09_frequency_tradeoff`](09_frequency_tradeoff.ipynb) 了解由换手率决定的盈亏平衡逻辑。
 
 # %% [markdown] tags=[]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %% tags=[]
-"""Gross vs Net Performance - descriptive cost-stack scenario arithmetic."""
+"""毛收益与净收益分析——描述性成本构成场景计算。"""
 
 from dataclasses import dataclass
 
@@ -50,10 +53,10 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# No heavy computation - runs in seconds. Retained for Papermill compatibility.
+# 不执行繁重计算，数秒内即可完成。保留此设置以兼容 Papermill。
 SEED = 42
-# The three archetypes are driven by real daily ETF return series; only the
-# turnover/leverage/short configuration differs between them.
+# 三种策略范型均由真实 ETF 日收益序列驱动；
+# 它们之间只有换手率/杠杆/空头配置不同。
 GROSS_START_DATE = "2021-01-01"
 GROSS_END_DATE = "2023-12-31"
 
@@ -61,29 +64,31 @@ GROSS_END_DATE = "2023-12-31"
 set_global_seeds(SEED)
 
 # %% [markdown] tags=[]
-# ## 2. The Cost Stack
+# <a id="2-the-cost-stack"></a>
 #
-# Converting gross to net involves multiple layers:
+# ## 2. 成本构成
+#
+# 从毛收益转换为净收益需要逐层扣除成本：
 #
 # ```
-# Gross Strategy Return
-#     - Bid-Ask Spread Costs
-#     - Market Impact Costs
-#     = Trading P&L
-#     - Commission/Fees
-#     - Financing Costs (margin interest, borrow costs)
-#     = Net Trading P&L
-#     - Fund Expenses (mgmt fee, admin)
-#     = Investor Net Return
+# 策略毛收益
+#     - 买卖价差成本
+#     - 市场冲击成本
+#     = 交易损益
+#     - 佣金/费用
+#     - 融资成本（保证金利息、借券成本）
+#     = 交易净损益
+#     - 基金费用（管理费、行政费用）
+#     = 投资者净收益
 # ```
 
 
 # %% [markdown] tags=[]
-# ### CostStack dataclass: fields
+# <a id="coststack-dataclass-fields"></a>
 #
-# The dataclass groups trading, financing, and fund-expense parameters so a
-# single instance carries the full set of frictions used throughout the
-# notebook.
+# ### CostStack dataclass：字段
+#
+# 此 dataclass 将交易、融资和基金费用参数归在一起，使单个实例包含本 notebook 中使用的全部摩擦成本。
 
 
 # %% tags=[]
@@ -114,7 +119,7 @@ class CostStack:
         short_pct: float = 0.0,
     ) -> float:
         margin_cost = max(0, gross_leverage - 1) * self.margin_rate_annual
-        # ``short_pct`` is the short notional as a fraction of gross exposure.
+        # ``short_pct`` 表示空头名义金额占总敞口的比例。
         short_notional = gross_leverage * short_pct
         borrow_cost = short_notional * self.borrow_rate_annual
         return margin_cost + borrow_cost
@@ -124,10 +129,12 @@ class CostStack:
 
 
 # %% [markdown] tags=[]
-# ### Default cost stack instance
+# <a id="default-cost-stack-instance"></a>
+#
+# ### 默认成本构成实例
 
 # %% tags=[]
-# Default cost stack
+# 默认成本构成。
 costs = CostStack()
 
 print("Cost Stack Summary:")
@@ -138,19 +145,17 @@ print(f"  Short borrow cost: {costs.borrow_rate_annual:.1%} p.a.")
 print(f"  Management fee: {costs.management_fee_annual:.1%} p.a.")
 
 # %% [markdown] tags=[]
-# ## 3. Real Return Series and Strategy Configurations
+# <a id="3-real-return-series-and-strategy-configurations"></a>
 #
-# **Scope**: this section drives three strategy *configurations*: a high-turnover
-# ETF profile, a leveraged long-short profile, and a low-turnover profile. Each uses
-# **real daily ETF return series**, then varies turnover and leverage while holding
-# the cost stack fixed to read off how the stack transforms gross into net.
-# The gross return series are real (QQQ, a dollar-neutral QQQ-IWM spread, and SPY);
-# turnover and leverage are configuration choices, not return-generating assumptions.
-# A full real-data ETF momentum backtest is outside this descriptive cost exercise.
+# ## 3. 真实收益序列与策略配置
+#
+# **范围**：本节使用三种策略*配置*：高换手 ETF、杠杆多空和低换手配置。每种都使用**真实 ETF 日收益序列**，并在成本构成固定的情况下改变换手率和杠杆，以观察成本如何将毛收益转化为净收益。毛收益序列来自真实数据（QQQ、美元中性 QQQ-IWM 价差和 SPY）；换手率和杠杆是配置选择，不是生成收益的假设。本节是描述性成本分析，不包含基于真实数据的完整 ETF 动量回测。
 
 
 # %% [markdown] tags=[]
-# ### Load Real ETF Return Series
+# <a id="load-real-etf-return-series"></a>
+#
+# ### 加载真实 ETF 收益序列
 
 # %% tags=[]
 _panel = load_etfs(
@@ -166,17 +171,19 @@ _wide = (
 spy_ret = _wide["SPY"].to_numpy()
 qqq_ret = _wide["QQQ"].to_numpy()
 iwm_ret = _wide["IWM"].to_numpy()
-ls_ret = qqq_ret - iwm_ret  # dollar-neutral long QQQ / short IWM spread
+ls_ret = qqq_ret - iwm_ret  # 美元中性多 QQQ / 空 IWM 价差
 print(
     f"Loaded {_wide.height} daily returns ({GROSS_START_DATE}..{GROSS_END_DATE}) for SPY, QQQ, IWM"
 )
 
 
 # %% [markdown] tags=[]
-# ### Strategy Builder
+# <a id="strategy-builder"></a>
 #
-# Wraps a real gross-return series with a turnover/leverage/short configuration.
-# Turnover is the per-day one-way turnover implied by the annual figure.
+# ### 策略构建器
+#
+# 将真实毛收益序列与换手率/杠杆/空头配置组合起来。
+# 日单边换手率由年度数值换算得到。
 
 
 # %% tags=[]
@@ -187,7 +194,7 @@ def build_strategy(
     short_pct: float = 0.0,
     name: str = "Strategy",
 ) -> dict:
-    """Pair a real return series with a turnover/leverage configuration."""
+    """将真实收益序列与换手率/杠杆配置配对。"""
     daily_turnover = annual_turnover / 252
     return {
         "name": name,
@@ -200,31 +207,31 @@ def build_strategy(
 
 
 # %% tags=[]
-# Three descriptive configurations spanning turnover and leverage extremes, each on a real series.
+# 三种描述性配置覆盖换手率和杠杆的不同极端，每种均基于真实收益序列。
 
-# High-turnover ETF configuration: QQQ, long-only, no leverage, 24x annual turnover.
+# 高换手率 ETF 配置：QQQ，仅做多，不加杠杆，年换手24次。
 high_turnover_etf = build_strategy(
     qqq_ret,
-    annual_turnover=24.0,  # 2400% annual
+    annual_turnover=24.0,  # 年化2400%
     gross_leverage=1.0,
     short_pct=0.0,
     name="High Turnover ETF (24x, Long-Only)",
 )
 
-# Leveraged long-short scenario: QQQ-IWM spread, 200% gross, 50% of gross short
-# exposure (100% of NAV short), and 6x turnover.
+# 杠杆多空场景：QQQ-IWM 价差，总敞口为200%，空头占总敞口的50%
+# （即空头金额占 NAV 的100%），年换手6次。
 long_short = build_strategy(
     ls_ret,
-    annual_turnover=6.0,  # 600% annual
-    gross_leverage=2.0,  # 200% gross
+    annual_turnover=6.0,  # 年化600%
+    gross_leverage=2.0,  # 总敞口200%
     short_pct=0.5,
     name="Leveraged Long-Short (6x, 2x Gross)",
 )
 
-# Low-turnover ETF configuration: SPY, long-only, no leverage, 1x annual turnover.
+# 低换手率 ETF 配置：SPY，仅做多，不加杠杆，年换手1次。
 value_strategy = build_strategy(
     spy_ret,
-    annual_turnover=1.0,  # 100% annual
+    annual_turnover=1.0,  # 年化100%
     gross_leverage=1.0,
     short_pct=0.0,
     name="Low Turnover (1x, Long-Only)",
@@ -233,7 +240,9 @@ value_strategy = build_strategy(
 strategies = [high_turnover_etf, long_short, value_strategy]
 
 # %% [markdown] tags=[]
-# ## 4. Apply Costs and Compute Net Returns
+# <a id="4-apply-costs-and-compute-net-returns"></a>
+#
+# ## 4. 应用成本并计算净收益
 
 
 # %% tags=[]
@@ -241,26 +250,26 @@ def apply_cost_stack(
     strategy: dict,
     costs: CostStack,
 ) -> dict:
-    """Apply full cost stack to get net returns."""
+    """应用完整成本构成，计算净收益。"""
     gross_returns = strategy["gross_returns"]
     turnover = strategy["turnover"]
 
-    # Daily trading costs
+    # 日交易成本
     trading_cost_bps = costs.trading_cost_per_trade()
     commission_bps = costs.commission_bps + costs.exchange_fee_bps
     daily_trading_cost = turnover * 2 * ((trading_cost_bps + commission_bps) / 10000)
 
-    # Daily financing costs
+    # 日融资成本
     financing_annual = costs.annual_financing_cost(
         strategy["gross_leverage"], strategy["short_pct"]
     )
     daily_financing = financing_annual / 252
 
-    # Daily fund expenses
+    # 每日基金费用
     expense_annual = costs.annual_expense_cost()
     daily_expense = expense_annual / 252
 
-    # Net returns
+    # 净收益
     net_returns = gross_returns - daily_trading_cost - daily_financing - daily_expense
 
     return {
@@ -272,17 +281,19 @@ def apply_cost_stack(
     }
 
 
-# Apply costs
+# 应用成本。
 for i, strat in enumerate(strategies):
     strategies[i] = apply_cost_stack(strat, costs)
 
 # %% [markdown] tags=[]
-# ## 5. Performance Comparison
+# <a id="5-performance-comparison"></a>
+#
+# ## 5. 表现比较
 
 
 # %% tags=[]
 def compute_performance(returns: np.ndarray) -> dict:
-    """Compute performance metrics."""
+    """计算表现指标。"""
     ann_return = np.mean(returns) * 252
     ann_vol = np.std(returns, ddof=1) * np.sqrt(252)
     sharpe = ann_return / ann_vol if ann_vol > 0 else 0
@@ -301,7 +312,7 @@ def compute_performance(returns: np.ndarray) -> dict:
 
 
 # %% tags=[]
-# Compute summary rows for the chart annotations and downstream checks.
+# 计算图表标注和后续检查所需的汇总行。
 comparison_rows = []
 for strat in strategies:
     gross_perf = compute_performance(strat["gross_returns"])
@@ -323,15 +334,17 @@ for row in comparison_rows:
     )
 
 # %% [markdown] tags=[]
-# **Reading**: the computed summary rows show how the same illustrative cost stack
-# changes three real ETF return series under different turnover and leverage configurations.
-# These are descriptive full-sample scenarios, not realized strategy estimates.
+# **解读**：计算得到的汇总行展示了同一示例成本构成如何影响三条真实 ETF 收益序列，以及不同换手率和杠杆配置会造成什么变化。这些是描述性全样本场景，并非实际策略表现估计。
 
 # %% [markdown] tags=[]
-# ## 6. Equity Curve Comparison
+# <a id="6-equity-curve-comparison"></a>
+#
+# ## 6. 净值曲线比较
 
 # %% [markdown] tags=[]
-# ### Build cumulative equity series
+# <a id="build-cumulative-equity-series"></a>
+#
+# ### 构建累计净值序列
 
 # %% tags=[]
 equity_series = [
@@ -345,7 +358,9 @@ equity_series = [
 ]
 
 # %% [markdown] tags=[]
-# ### Stacked subplot of gross vs net equity curves
+# <a id="stacked-subplot-of-gross-vs-net-equity-curves"></a>
+#
+# ### 毛收益与净收益曲线的上下分面图
 
 # %% tags=[]
 fig = make_subplots(
@@ -399,19 +414,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **Interpretation**: The equity curves make cost drag path-dependent rather than
-# abstract. Small daily deductions compound into visibly different wealth paths,
-# especially for the highest-turnover strategy.
+# **解读**：净值曲线展示了成本拖累如何沿时间累积，而非抽象概念。每日少量扣减会复利累积，形成明显不同的财富路径；高换手策略尤其如此。
 
 # %% [markdown] tags=[]
-# ## 7. Cost Attribution
+# <a id="7-cost-attribution"></a>
+#
+# ## 7. 成本归因
 
 # %% tags=[]
-# Cost breakdown for each strategy.
+# 各策略的成本分解。
 cost_breakdown = []
 
 for strat in strategies:
-    # Annual costs
+    # 年度成本
     trading_annual = np.mean(strat["trading_cost"]) * 252
     financing_annual = np.mean(strat["financing_cost"]) * 252
     expense_annual = np.mean(strat["expense_cost"]) * 252
@@ -430,15 +445,13 @@ for strat in strategies:
 cost_df = pl.DataFrame(cost_breakdown)
 
 # %% [markdown] tags=[]
-# **Finding**: The computed attribution object separates execution drag from financing drag.
-# That distinction matters because lowering turnover will not fix a strategy whose
-# economics are dominated by leverage and borrow costs.
+# **发现**：计算得到的归因对象将执行拖累与融资拖累分开。若策略的主要成本来自杠杆和借券费用，降低换手率并不能解决问题，因此这一区分很重要。
 
 # %% [markdown] tags=[]
-# The attribution object feeds the grouped chart below. No side-effect files are written.
+# 下方分组图使用该归因对象作为输入。本单元不会写入副作用文件。
 
 # %% tags=[]
-# Grouped bar chart
+# 分组柱状图。
 fig = go.Figure()
 categories = ["Trading Costs", "Financing Costs", "Fund Expenses"]
 colors = ml4t_palette(3, categorical=True)
@@ -469,25 +482,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **Finding**: The grouped bars show that "cost" is not a single knob. Different
-# strategy archetypes fail for different reasons, so the repair has to target the
-# dominant source of drag rather than treat all frictions as interchangeable.
+# **发现**：分组柱状图说明“成本”并非一个单一旋钮。不同策略范型的失效原因各异，因此应针对主要拖累来源采取措施，而不是把所有摩擦成本当作可以互换的量。
 
 # %% [markdown] tags=[]
-# ## 8. Sensitivity Analysis: Costs vs Turnover
+# <a id="8-sensitivity-analysis-costs-vs-turnover"></a>
+#
+# ## 8. 敏感性分析：成本与换手率
 
 # %% tags=[]
-# How does net Sharpe vary with turnover for different one-way cost levels?
+# 不同单边成本水平下，净 Sharpe 如何随换手率变化？
 turnovers = np.linspace(0.5, 30, 50)
-one_way_cost_bps = [5, 10, 20, 40]  # one-way trading cost in bps
+one_way_cost_bps = [5, 10, 20, 40]  # 单边交易成本（基点）
 
 sensitivity_data = []
 
 for cost_bps in one_way_cost_bps:
     for turnover in turnovers:
-        # Gross Sharpe of 1.5, 15% vol
+        # 毛 Sharpe 为1.5，波动率为15%
         gross_daily_ret = 1.5 * 0.15 / 252
-        # Both annual turnover and cost_bps are one-way; a round trip has two legs.
+        # 年换手率和 cost_bps 都按单边计；一次往返交易包含两条交易腿。
         daily_cost = 2 * turnover / 252 * (cost_bps / 10000)
         net_daily_ret = gross_daily_ret - daily_cost
         net_sharpe = net_daily_ret * 252 / 0.15
@@ -543,30 +556,28 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **Interpretation**: The sensitivity chart is the general policy rule behind the
-# case studies. Each line plots Net Sharpe as a function of annual one-way
-# turnover at a fixed one-way cost level. As per-trade one-way costs rise, the
-# feasible turnover range contracts sharply even if the gross signal quality
-# stays unchanged.
+# **解读**：敏感性图展示了案例研究背后的通用规律。每条线都在固定单边成本水平下，绘制净 Sharpe 随年度单边换手率的变化。即使毛信号质量不变，单笔单边成本越高，可行换手率范围也会显著收窄。
 
 # %% [markdown] tags=[]
-# ## 9. Vector-L2 Turnover Diagnostic
+# <a id="9-vector-l2-turnover-diagnostic"></a>
 #
-# Standard turnover measures weight changes: $\sum_i |w_{i,t} - w_{i,t-1}|$.
-# This diagnostic measures weight changes caused by the configured risk-input path;
-# it does not identify alpha-signal turnover.
+# ## 9. 向量 L2 换手率诊断
 #
-# A vector L2 turnover diagnostic measures the size of each weight-change vector.
+# 标准换手率衡量权重变化：$\sum_i |w_{i,t} - w_{i,t-1}|$。
+# 此诊断衡量由配置中的风险输入路径引起的权重变化；
+# 它无法识别 alpha 信号导致的换手。
 #
-# This is an illustrative vector norm, not a factor-portfolio matrix norm or an
-# alpha-signal decomposition.
+# 向量 L2 换手率诊断衡量每个权重变化向量的大小。
+#
+# 这是一个示例向量范数，不是因子投资组合矩阵范数，也不是
+# alpha 信号分解。
 
 # %% [markdown] tags=[]
-# ### Set up the covariance-input scenario
+# <a id="set-up-the-covariance-input-scenario"></a>
 #
-# 20 assets, base covariance held fixed, only a small rotation of the first two
-# axes each period to simulate regime drift. Minimum-variance weights respond to
-# this risk-input change, creating a descriptive covariance-drift scenario.
+# ### 设置协方差输入场景
+#
+# 使用20项资产并固定基准协方差，仅在每个周期轻微旋转前两个轴以模拟状态漂移。最小方差权重会响应这一风险输入变化，从而构成描述性的协方差漂移场景。
 
 # %% tags=[]
 n_assets = 20
@@ -577,12 +588,14 @@ base_cov = np.random.randn(n_assets, n_assets)
 base_cov = base_cov @ base_cov.T / n_assets + np.eye(n_assets) * 0.5
 
 # %% [markdown] tags=[]
-# ### Roll the min-var portfolio through the rotating covariance
+# <a id="roll-the-min-var-portfolio-through-the-rotating-covariance"></a>
+#
+# ### 在旋转的协方差矩阵下滚动调整最小方差组合
 
 # %% tags=[]
 turnovers_fro = []
 turnovers_l1 = []
-prev_weights = np.ones(n_assets) / n_assets  # start equal-weight
+prev_weights = np.ones(n_assets) / n_assets  # 初始权重为等权
 
 for t in range(n_periods):
     angle = 0.05 * t
@@ -603,7 +616,9 @@ for t in range(n_periods):
     prev_weights = w
 
 # %% [markdown] tags=[]
-# ### Summarize covariance-drift maintenance turnover
+# <a id="summarize-covariance-drift-maintenance-turnover"></a>
+#
+# ### 汇总协方差漂移导致的维护换手
 
 # %% tags=[]
 maintenance_l1 = np.asarray(turnovers_l1[1:])
@@ -613,9 +628,7 @@ print(f"  Mean one-way L1 turnover after construction: {0.5 * np.mean(maintenanc
 print(f"  Mean vector L2 turnover after construction:   {np.mean(maintenance_l2):.4f}")
 
 # %% [markdown] tags=[]
-# **Finding**: after excluding initial portfolio construction, this rotating-covariance
-# scenario describes covariance-driven maintenance turnover. It is not an alpha-signal
-# decomposition or a claim about a null portfolio.
+# **发现**：排除初始组合构建后，这一旋转协方差场景描述的是由协方差变化驱动的维护换手。它既不是 alpha 信号分解，也不是关于零假设组合的结论。
 
 # %% tags=[]
 fig = go.Figure()
@@ -647,39 +660,32 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **Finding**: covariance drift creates maintenance turnover under this fixed-rule
-# scenario. The plotted L1 and vector-L2 paths use different norms and are not
-# additive alpha-signal decompositions.
+# **发现**：在这一固定规则场景中，协方差漂移会产生维护换手。图示的 L1 和向量 L2 路径采用不同范数，并非可相加的 alpha 信号分解。
 
 # %% [markdown] tags=[]
-# ## 10. Mechanism Summary
+# <a id="10-mechanism-summary"></a>
 #
-# Each item below restates a relationship between an input dial (turnover, leverage,
-# expense ratio, covariance drift) and the cost-stack output. The gross return
-# series are real ETF returns; the turnover and leverage are configuration choices,
-# so the cost-drag numbers reflect those configurations applied to real returns.
+# ## 10. 机制总结
 #
-# 1. **Trading drag scales with turnover**: the computed summary rows show the cost-stack
-#    effect of increasing the annual turnover configuration.
+# 以下各项分别说明一个输入旋钮（换手率、杠杆、费用率、协方差漂移）与成本构成输出之间的关系。毛收益序列来自真实 ETF；换手率和杠杆则是配置选择，因此成本拖累数值反映的是这些配置作用于真实收益后的结果。
 #
-# 2. **Financing matters for leverage**: a leveraged long-short configuration pays
-#    margin interest and borrow on the short notional. Both are explicit assumptions.
+# 1. **交易拖累随换手率增加**：计算得到的汇总行展示了提高年度换手率配置对成本构成的影响。
 #
-# 3. **Fund expenses are a constant drag**: the configured management and admin
-#    assumptions apply regardless of gross return.
+# 2. **杠杆会带来融资成本**：杠杆多空配置需要为空头名义金额支付保证金利息和借券费；二者都是明确列出的假设。
 #
-# 4. **Net Sharpe ordering reflects the full cost mix, not gross alone**: the
-#    computed rows recompute each configuration's gross and net metrics from the
-#    same return path and explicit cost assumptions.
+# 3. **基金费用构成固定拖累**：设定的管理费和行政费用假设不随毛收益变化。
 #
-# 5. **Covariance drift changes risk inputs**: the §9 scenario describes maintenance
-#    weight changes after construction under a rotating covariance matrix.
+# 4. **净 Sharpe 排序反映完整成本构成，而非只反映毛收益**：计算结果基于相同收益路径和明确的成本假设，重新计算各配置的毛收益与净收益指标。
+#
+# 5. **协方差漂移会改变风险输入**：第9节的场景描述了协方差矩阵旋转时，组合构建完成后的维护性权重变化。
 
 # %% [markdown] tags=[]
-# ## 11. Net Sharpe by Configuration
+# <a id="11-net-sharpe-by-configuration"></a>
+#
+# ## 11. 各配置的净 Sharpe
 
 # %% tags=[]
-# Net Sharpe summary across the three parametric configurations.
+# 三种参数化配置下的净 Sharpe 汇总。
 print("\nNet Sharpe by Configuration:")
 viability_rows = []
 for strat in strategies:
@@ -701,28 +707,17 @@ for strat in strategies:
     )
 
 # %% [markdown] tags=[]
-# **Mechanism**: the computed Net-Sharpe rows are binned by configuration into three
-# Net-Sharpe ranges. The two bucket boundaries are set in the cell above and are presentation
-# thresholds for grouping the demonstration outcomes, not a thumbs-up / thumbs-down
-# judgment on whether any of these configurations would be deployable on real data.
-# The point of these computed rows is to make the gross-to-net gap visible for each
-# configuration of turnover and leverage.
+# **机制说明**：计算得到的净 Sharpe 行按配置分入三个净 Sharpe 区间。两个区间边界在上方单元格中设置，仅用于对示例结果分组展示，并不用于判定任何配置是否可在真实数据上部署。此处计算这些结果，是为了展示不同换手率和杠杆配置下毛收益与净收益之间的差距。
 #
-# **Next**: See [`11_cost_cliff`](11_cost_cliff.ipynb) for the intraday version of this cost arithmetic and
-# [`12_commission_slippage_comparison`](12_commission_slippage_comparison.ipynb) for explicit model-choice sensitivity.
+# **下一步**：参见 [`11_cost_cliff`](11_cost_cliff.ipynb)，了解日内版本的成本计算；参见
+# [`12_commission_slippage_comparison`](12_commission_slippage_comparison.ipynb)，了解明确的模型选择敏感性分析。
 
 # %% [markdown] tags=[]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **The cost stack is layered**: gross-to-net translation is not a single
-#   "cost" deduction; trading frictions, financing, and fund expenses each
-#   answer to different design levers. Lowering turnover does not fix a
-#   leverage-driven cost problem.
-# - **Financing dominates leveraged long-short**: under the default cost stack,
-#   the leveraged long-short configuration loses more Sharpe to margin and
-#   borrow than to trading frictions, while the high-turnover long-only loses
-#   most of its Sharpe to per-trade costs.
-# - **Turnover sensitivity is linear under fixed assumptions**: the §8 surface
-#   shows net Sharpe declining linearly with turnover for each one-way cost level.
-# - **Risk-input drift creates maintenance turnover**: the minimum-variance scenario
-#   changes weights as covariance rotates, but it provides no alpha-signal conclusion.
+# ## 要点总结
+#
+# - **成本构成是分层的**：从毛收益到净收益并非只扣除一项“成本”；交易摩擦、融资成本和基金费用分别对应不同的设计旋钮。降低换手率无法解决由杠杆驱动的成本问题。
+# - **杠杆多空策略的主要成本来自融资**：在默认成本构成下，杠杆多空配置因保证金利息和借券损失的 Sharpe 大于因交易摩擦损失的部分；而高换手率仅做多配置损失的 Sharpe 大多来自单笔交易成本。
+# - **固定假设下，换手率敏感性呈线性**：第8节曲面显示，在各单边成本水平下，净 Sharpe 都随换手率线性下降。
+# - **风险输入漂移会造成维护换手**：最小方差场景中，权重会随协方差旋转而改变，但这并不能得出任何关于 alpha 信号的结论。

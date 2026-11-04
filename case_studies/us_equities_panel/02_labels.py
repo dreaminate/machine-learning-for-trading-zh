@@ -14,41 +14,33 @@
 # ---
 
 # %% [markdown]
-# # US Equities Panel: Label Engineering
+# <a id="us-equities-panel-label-engineering"></a>
 #
-# Every model in this case study is trained to predict the label defined here, so an error in it
-# is silent where it is made and reaches every metric and every backtest after it. This notebook
-# settles which price is bought and which is sold and how far apart they are, checks that every
-# labelled row really has both, measures how much independent information the rows carry once
-# their windows overlap, measures what a signal the case study already believes in earns before
-# any feature is built, and writes the files stage 03 reads.
+# # 美国股票面板：标签构造
 #
-# ## Learning objectives
+# 本案例研究中的每个模型都用此处定义的标签进行训练，因此标签出错时不会立即显现，却会传递到此后的每项指标和回测。本笔记本确定买入价与卖出价及二者相隔多少交易日，检查每个带标签的行是否确实同时有这两个价格，衡量窗口重叠后各行还包含多少独立信息，在构造任何特征前先衡量案例研究已认可的信号取得的收益，并写入第 03 阶段读取的文件。
 #
-# - Write a forward return as a formula that says which price opens the position, which price
-#   closes it, and how many trading sessions apart the two are
-# - Test, rather than assume, that every labelled row really has a price exactly that many
-#   sessions later, and give every row that has none a reason
-# - Apply a minimum-price and minimum-turnover screen after the return is computed, so that
-#   dropping one row cannot change how far ahead another row looks
-# - Measure how much of its forward window one row shares with the next, and turn that into the
-#   number of independent observations a file of overlapping returns actually holds
-# - Measure what a signal the case study already believes in earns against the label, before any
-#   feature exists, using a standard error that allows for that sharing
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 7, Section 7.2. Reads the split- and dividend-adjusted daily panel through
-# `load_us_equities()`, whose coverage
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) establishes, and
-# `config/setup.yaml`, which declares the label set, the horizons and the holdout boundary.
-# Writes `labels/fwd_ret_1d.parquet`, `labels/fwd_ret_5d.parquet` and
-# `labels/fwd_ret_21d.parquet`, each next to a small JSON file recording a hash of what is in
-# it. `03_financial_features.py` reads `fwd_ret_1d.parquet`, which it names directly; the model
-# stages read the variants through `labels.variants`.
+# - 将未来收益写成公式，明确持仓按哪个价格开仓、按哪个价格平仓，以及两者相隔多少个交易日
+# - 不凭假设，而是检验每个带标签的行是否确实有恰好相隔这么多个交易日后的价格；对没有该价格的每一行说明原因
+# - 在计算收益后再应用最低价格和最低成交额筛选，避免删除某一行改变其他行向前看的距离
+# - 衡量相邻行的未来窗口有多少重叠，并据此计算一份含重叠收益的文件实际包含多少个独立观测
+# - 在构造特征之前，用能考虑窗口重叠的标准误，衡量案例研究已认可的信号相对于标签取得的收益
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 教材对应内容、先修要求与产物
+#
+# 第 7 章第 7.2 节。通过 `load_us_equities()` 读取已按拆股和分红调整的日频面板；其覆盖范围由
+# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 确定，并读取 `config/setup.yaml`，其中声明了标签集合、预测周期和留出期边界。
+# 写入 `labels/fwd_ret_1d.parquet`、`labels/fwd_ret_5d.parquet` 和
+# `labels/fwd_ret_21d.parquet`；每个文件旁边都有一个小型 JSON 文件，记录该文件内容的哈希值。`03_financial_features.py` 直接读取 `fwd_ret_1d.parquet`；模型阶段则通过 `labels.variants` 读取其他周期的标签。
 
 # %%
-"""US Equities Panel: Label Engineering."""
+"""美国股票面板：标签构造。"""
 
 import math
 import warnings
@@ -77,26 +69,19 @@ CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 LABELS_DIR = CASE_DIR / "labels"
 
 # %% [markdown]
-# `START_DATE` is where the price history begins, and moving it forward costs more than the
-# sessions it removes. The tradability screen in Section B needs a month of trailing volume
-# before it admits any stock, so the first sessions after a later start carry none at all, and
-# both the dispersion in Section E and the rank correlation in Section G need a wide
-# cross-section of stocks on each session before they mean anything.
+# `START_DATE` 是价格历史的起点；将它向后移动，会损失的不止被移除的那些交易日。B 节的可交易性筛选需要一个月的过去成交量数据才会纳入股票，因此起点后移时，开头一段交易日不会留下任何股票。E 节的离散度和 G 节的秩相关也都需要每个交易日有足够宽的股票横截面，计算结果才有意义。
 
 # %% tags=["parameters"]
 START_DATE = "1990-01-01"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything that defines a label is declared in `config/setup.yaml` and read from there, so
-# that the notebook and the model stages downstream cannot end up holding two copies of the
-# same horizon.
+# ## 配置
 #
-# `resolve_label_horizon` prefers an explicit `labels.horizons` entry and falls back to the
-# cross-validation buffer. The two fields are separate, because the gap that keeps folds
-# independent need not equal the horizon an outcome resolves over; here they coincide, and
-# both are declared in trading sessions.
+# 定义标签的全部内容都声明在 `config/setup.yaml` 中，并从该文件读取，因此本笔记本与后续模型阶段不会各自保存一份相同的预测周期配置。
+#
+# `resolve_label_horizon` 优先使用显式声明的 `labels.horizons`，缺省时回退到交叉验证缓冲区。两项字段彼此独立，因为用于保持各折独立的间隔不一定要等于结果所覆盖的预测周期；本案例中二者恰好相同，且都以交易日声明。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -111,8 +96,7 @@ PRIMARY_HORIZON = HORIZONS[PRIMARY_LABEL]
 HOLDOUT_START = date.fromisoformat(setup["evaluation"]["holdout_start"])
 END_DATE = setup["evaluation"]["holdout_end"]
 
-# The tradability screen, Section B. `03_financial_features` carries the same three constants
-# and rebuilds the screen from them.
+# B 节的可交易性筛选。`03_financial_features` 使用相同的三个常量，并据此重新构建筛选条件。
 MIN_PRICE, MIN_ADV_USD, ADV_WINDOW = 5.0, 1_000_000, 21
 
 for name in LABEL_NAMES:
@@ -136,65 +120,32 @@ print(
 )
 
 # %% [markdown]
-# ## A. The learning task
+# <a id="a-the-learning-task"></a>
 #
-# The hypothesis is cross-sectional and it is about breadth. No single US stock carries much
-# predictable return, but the panel is wide, and the Fundamental Law of Active Management says
-# a weak per-stock edge applied across thousands of names can still add up to a portfolio-level
-# one. The claim to test is that stocks can be ranked against each other on the strength of
-# their recent price history, so the label is a forward price return and the strategy that
-# consumes it is long-short across the deciles of that ranking.
+# ## A. 学习任务
 #
-# The decision cadence comes from `setup.yaml`: the position is decided at a daily close and
-# entered at the next open. That fixes the primary horizon at one session, which is also the
-# horizon with the least overlap and therefore the most independent rows. The weekly and
-# monthly variants ask whether the same ranking still pays when the book turns over a fifth
-# and a twentieth as often - a question about cost and turnover rather than a second
-# hypothesis.
+# 该假设是横截面的，关注的是覆盖面。单只美国股票的可预测收益不多，但面板横截面很宽；主动管理基本定律指出，即使单只股票上的优势很弱，应用于数千只股票后仍可累积为组合层面的优势。要检验的主张是：可以根据股票近期价格历史的强弱对它们排序，因此标签采用未来价格收益，使用该标签的策略则对排序结果的十分位组做多空交易。
+#
+# 决策频率来自 `setup.yaml`：在每日收盘时决定仓位，并于下一交易日开盘时建仓。因此，主要预测周期固定为一个交易日；它也是窗口重叠最少、独立行数最多的周期。周度和月度变体检验的是同一排序在组合换手频率降至五分之一和二十分之一时是否仍能带来收益——这是关于成本和换手的问题，而不是第二个假设。
 
 # %% [markdown]
-# ## B. Preparation before the label
+# <a id="b-preparation-before-the-label"></a>
 #
-# A forward window is meaningful only on a price series that is adjusted, ordered and complete.
-# `adj_close` carries the split and dividend adjustment, so a return taken across a split does
-# not register the split as a price move; sorting by `symbol` then `timestamp` is what makes a
-# shift mean "the next session for this stock".
+# ## B. 标签计算前的准备
 #
-# The tradability screen asks a different question and therefore reads a different price. A stock
-# enters on a date only if its **printed close** is above five dollars and the dollar volume it
-# actually traded averaged more than a million a day over the previous month: `close` for the
-# price leg, and `close * volume` averaged over 21 sessions for the liquidity leg. Both figures
-# are ones the tape carried on the day, so both are knowable when the position is decided.
+# 只有在经过复权、排序且完整的价格序列上，未来窗口才有意义。`adj_close` 已按拆股和分红调整，因此跨越拆股计算收益时不会把拆股误记为价格变动；先按 `symbol`、再按 `timestamp` 排序，才能让移位表示“这只股票的下一交易日”。
 #
-# The liquidity leg is counted in sessions, exactly as the forward window in Section C is. The
-# average runs over the stock's own rows - a session it sat out contributed no volume and is not
-# part of what it turned over - but the row qualifies only where those 21 rows are the 21
-# consecutive sessions ending on it. Without that condition a stock returning from a month-long
-# halt qualifies on the volume it traded before the halt, which is not what it turns over now.
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) screens the same panel under the
-# same condition, and [`03_financial_features`](03_financial_features.ipynb) rebuilds it from
-# the same three constants, so all three stages admit the same stock-sessions.
+# 可交易性筛选回答的是另一个问题，因此读取另一种价格。只有当股票的**实际收盘报价**高于 5 美元，且前一个月的日均实际成交额超过 100 万美元时，它才会在该日进入股票池：价格条件使用 `close`；流动性条件使用 `close * volume` 在 21 个交易日上的平均值。这两个数值都来自当天的市场记录，因此在作出仓位决策时均已可知。
 #
-# The adjusted series cannot answer that question, because its adjustment is anchored at the end
-# of the vendor file rather than at the row. `adj_close` on an early date is that date's price
-# divided by every split and dividend between it and the file's last session, so `close /
-# adj_close` equals one on each stock's final session and grows going backwards. A five dollar
-# floor on it screens on corporate actions that had not happened yet rather than on the share
-# price, and it drops stock-dates that printed well above five dollars on the day. What it drops
-# is concentrated in the early sample, which is where the earliest folds train.
+# 流动性条件按交易日计数，与 C 节的未来窗口一致。平均值基于该股票自身的行计算——它未交易的日期没有成交量，也不计入它的成交额——但只有当这 21 行对应截至当日连续的 21 个交易日时，该行才符合条件。若不设此条件，停牌一个月后复牌的股票仍可能凭停牌前的成交量通过筛选，而这并不代表它目前的成交额。
+# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 对同一面板使用相同条件进行筛选；[`03_financial_features`](03_financial_features.ipynb) 则用同样的三个常量重新构造筛选。因此，三个阶段纳入的股票-交易日观测一致。
 #
-# Dollar volume needs no adjustment at all, because a two-for-one split halves the price and
-# doubles the shares and leaves `close * volume` unchanged through it. `adj_close * adj_volume`
-# does not survive the same test: `adj_volume` carries only the split factor while `adj_close`
-# carries splits and dividends, so their product keeps the end-anchored dividend factor and
-# understates what a dividend payer traded, by more the further back the date.
+# 复权序列无法回答这个问题，因为它以供应商文件末尾为调整基准，而不是以当前行作为基准。较早日期的 `adj_close` 等于当日价格除以该日期至文件最后一个交易日之间所有拆股和分红调整因子的结果，因此每只股票最后一个交易日的 `close /
+# adj_close` 等于 1，向过去看则逐渐增大。若在该序列上设置 5 美元最低价，筛选依据会包含当时尚未发生的公司行动，而不是当日股价；因此会剔除当日实际报价远高于 5 美元的股票-日期观测。被剔除的观测集中在样本早期，也正是最早几折训练数据所在的时期。
 #
-# **The screen runs after the forward return is computed, not before.** Once ineligible rows are
-# dropped, the row that sits one place ahead of a kept row is no longer the next session: a stock
-# that falls below either threshold and recovers would carry a label spanning the whole excursion,
-# reported as a one-session return. Running the screen afterwards reaches the same eligible
-# universe, because it removes whole rows and never changes what any row it keeps is looking
-# forward at. Section D applies it, once every window has been checked.
+# 美元成交额完全不需要复权，因为二比一拆股会令价格减半、股数加倍，`close * volume` 在拆股前后保持不变。`adj_close * adj_volume` 则无法通过同一检验：`adj_volume` 只包含拆股因子，而 `adj_close` 同时包含拆股和分红调整，因此二者乘积保留了以文件末尾为基准的分红因子，会低估派息股票的实际成交额，而且日期越早，低估越严重。
+#
+# **先计算未来收益，再进行筛选。** 如果先删除不符合条件的行，保留行之后相邻的下一行就不再对应下一个交易日：股票跌破任一阈值后又恢复时，标签会覆盖整个期间，却被报告为单日收益。计算收益后再筛选会得到相同的合格股票池，因为筛选只删除整行，不会改变任何保留行向前看的位置。D 节会在检查完所有窗口后应用筛选。
 
 # %%
 prices = load_us_equities(start_date=START_DATE, end_date=END_DATE)
@@ -202,9 +153,8 @@ if prices.schema["timestamp"] == pl.Datetime:
     prices = prices.with_columns(pl.col("timestamp").dt.date().alias("timestamp"))
 prices = prices.sort(["symbol", "timestamp"])
 
-# Recorded as every label's `inputs`: a re-run against a refreshed download is otherwise
-# indistinguishable from this one. `adj_close` sets the label values while the printed close and
-# volume decide which rows are written, so a corrected volume moves the artifact on its own.
+# 每个标签的 `inputs` 都会记录这些信息，否则无法区分基于更新后下载数据的重跑与本次运行。`adj_close` 决定标签值；实际收盘价和成交量则决定哪些行会写入。因此，成交量若被修正，产物也会随之变化。
+
 MARKET_DATA_DIGEST = value_digest(prices, ["symbol", "timestamp", "close", "volume", "adj_close"])
 
 print(f"{prices['symbol'].n_unique():,} stocks, {prices.height:,} rows")
@@ -212,22 +162,9 @@ print(f"Dates {prices['timestamp'].min()} to {prices['timestamp'].max()}")
 print(f"market_data digest: {MARKET_DATA_DIGEST}")
 
 # %% [markdown]
-# One thing has to be settled before any horizon can be counted: which of the dates in the
-# archive are trading sessions. A trading session is a date the exchange held a market, and the
-# archive carries a small number of stray prints on dates it did not - a date that was never
-# open is not a date a position can be entered or closed on. `evaluation.calendar` in
-# `config/setup.yaml` names the exchange, and `get_sessions` maps each date to the session that
-# settles it, so a date that maps to itself is one the exchange held and a stray print maps to a
-# neighbour instead. [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) makes the same
-# check on the same archive.
+# 在统计任何预测周期之前，必须先确定档案中的哪些日期是交易日。交易日是交易所开市的日期；档案中少数日期有零散报价，但交易所当天并未开市——从未开市的日期不能用于建仓或平仓。`evaluation.calendar`（见 `config/setup.yaml`）指定交易所，`get_sessions` 则将每个日期映射到结算该日期的交易日；若日期映射到自身，说明交易所当天开市，零散报价则会映射到相邻交易日。[`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 会对同一档案执行相同检查。
 #
-# Numbering the surviving dates in order gives each one a position, and the difference between
-# two positions is the number of sessions between them. That counter is what makes "five
-# sessions ahead" mean five sessions rather than five rows, and the stray-print rows are dropped
-# with the join, so nothing off-session reaches a label file. The files this notebook writes
-# therefore carry only session dates, which is what lets
-# [`utils/cv_splits.py`](../../utils/cv_splits.py) count a purge gap by position in a label
-# file's own timeline and get sessions.
+# 按顺序为保留下来的日期编号，就能为每个日期分配一个位置；两个位置之差就是它们之间相隔的交易日数。该计数器让“向前 5 个交易日”确实表示 5 个交易日，而不是 5 行。零散报价行会在连接时删除，因此非交易日数据不会进入标签文件。本笔记本写出的文件只包含交易日日期，因此 [`utils/cv_splits.py`](../../utils/cv_splits.py) 可以按标签文件自身时间线中的位置计算隔离间隔，并得到交易日数。
 
 # %%
 dates = prices.select("timestamp").unique().sort("timestamp")
@@ -251,17 +188,9 @@ print(
 )
 
 # %% [markdown]
-# The filter above answers one direction only: which dates in the archive the exchange never held.
-# The other direction is a session the exchange **did** hold that the archive never printed, and
-# it leaves no row to test - nothing raises, every query succeeds, and one day's rows are simply
-# gone. A rolling window downstream reads its input in order and treats consecutive elements as
-# consecutive sessions, so a session missing that way is priced as though the gap across it were
-# one day's move.
+# 上述筛选只回答一个方向的问题：档案中哪些日期交易所没有开市。另一个方向的问题是，交易所**确实**开市、但档案没有报价记录的交易日；这种情况没有对应行可供检查——不会触发异常，所有查询都会成功，只是少了一天的数据。下游滚动窗口会按顺序读取输入，并把相邻元素视为连续交易日，因此这种缺失会让跨越该日的间隔被当作单日价格变动。
 #
-# This archive is missing exactly one, `2017-11-08`, a Wednesday. It is missing upstream - the raw
-# archive carries no row on it - and over the whole archive, 1962-01-02 to 2018-03-27, it is the
-# only NYSE session of 14,156 absent. Declaring it here lets it pass deliberately while a second
-# one refuses the notebook before anything is written.
+# 该档案恰好缺少一个交易日：`2017-11-08`，星期三。缺失发生在上游——原始档案中没有这一天的行；在整个档案的 1962-01-02 至 2018-03-27 期间，这是 14,156 个 NYSE 交易日中唯一缺失的一天。在这里声明该日期后，它会被明确放行；若再缺少一天，笔记本会在写入任何内容前报错。
 
 # %%
 KNOWN_ABSENT_SESSIONS = [date(2017, 11, 8)]
@@ -279,14 +208,7 @@ print(
 )
 
 # %% [markdown]
-# What the panel holds, a decade at a time, and two things in it that shape the rest of the
-# notebook. The number of stocks quoting on a session grows steadily across the sample, so a
-# threshold written as a fixed number of names would mean something different at the start than
-# at the end - Section G states its minimum cross-section as a share of the median instead. And
-# the median stock's daily turnover grows far faster than its price does, so the dollar-volume
-# leg of the tradability screen bites hardest on the early years and barely at all on the late
-# ones. Read the last two columns against each other: the price column is flat and the turnover
-# column is not.
+# 面板按十年分段展示其覆盖范围，以及其中会影响本笔记本后续内容的两个特征。整个样本期内，每个交易日有报价的股票数稳步增加，因此若把阈值设为固定股票数，样本初期与末期代表的要求就不同了；G 节将最低横截面规模设为中位数的一定比例。中位数股票的日成交额增长远快于股价，因此成交额筛选在样本早期最严格，在后期则几乎不起作用。对照最后两列即可看出：价格列基本持平，成交额列则不是。
 
 # %%
 panel.with_columns((pl.col("timestamp").dt.year() // 10 * 10).alias("decade")).group_by(
@@ -300,39 +222,26 @@ panel.with_columns((pl.col("timestamp").dt.year() // 10 * 10).alias("decade")).g
 ).sort("decade")
 
 # %% [markdown]
-# ## C. Label construction
+# <a id="c-label-construction"></a>
 #
-# One execution convention, written once and applied at all three horizons:
+# ## C. 标签构造
+#
+# 三个预测周期都采用同一种成交约定，只在此处定义一次：
 #
 # $$r^{(h)}_{i,t} = \frac{P_{i,t+h}}{P_{i,t}} - 1$$
 #
-# where $P$ is the adjusted close of stock $i$ and $t+h$ is $h$ **trading sessions** later:
-# Chapter 7.2's close-to-close convention. It is not the convention the backtest fills at -
-# `setup.yaml` places execution at the next open - and that difference is a real gap, left to
-# [`19_costs`](19_costs.ipynb), which sweeps commission and spread rather than the return
-# definition.
+# 其中，$P$ 是股票 $i$ 的复权收盘价，$t+h$ 表示 $h$ 个**交易日**之后；这是第 7.2 章的收盘到收盘约定。回测采用的成交约定与此不同——`setup.yaml` 将成交设在下一交易日开盘——二者之间存在实际价差，留待 [`19_costs`](19_costs.ipynb) 通过遍历佣金和价差来评估，而不改变收益定义。
 #
-# Stepping $h$ rows forward inside one stock is **not** the same as stepping $h$ sessions
-# forward. A stock that was halted, or that the vendor simply has no quote for, is missing those
-# dates from its own rows, so its $h$-th next row lands further ahead than $h$ sessions and the
-# label reports a longer price change under a shorter name. It is a rare event on this panel and
-# that is what makes it dangerous: too rare to meet in a spot check, common enough to put
-# thousands of mislabelled rows into a file nothing downstream can tell apart from the rest.
+# 在单只股票内部向前移动 $h$ 行，**并不等于**向前移动 $h$ 个交易日。股票停牌或供应商缺少报价时，这些日期不会出现在该股票自身的行中；因此，第 $h$ 个后续行可能落在 $h$ 个交易日之后更远的位置，标签的名称虽短，实际报告的价格变动区间却更长。这种情况在该面板中很少见，也正因如此而危险：抽查时不容易碰到，却足以让数千行被错误标记的数据混入文件，下游无法将其与其他行区分开。
 #
-# So the closing price is not read off the $h$-th next row at all. It is looked up at the session
-# numbered $h$ higher, which is what `rows_sessions_ahead` builds: the stock's own row on that
-# session, re-keyed to the session the window opens on, so that a plain join attaches each row to
-# the price that closes it. Where the stock has no observation on that exact session there is
-# nothing to divide by and the label is null rather than approximate. Sessions in between do not
-# enter the formula and are not required.
+# 因此，平仓价格根本不从第 $h$ 个后续行读取，而是查找编号比当前日期大 $h$ 的交易日；`rows_sessions_ahead` 正是构造这一对应关系的函数：取该股票在该交易日的行，并将其键改为窗口起始交易日，从而通过普通连接为每一行附上平仓价。如果股票在那个确切交易日没有观测值，就没有可用于除法的价格，标签应为空值，而非近似值。中间的交易日不参与公式，也不要求必须有观测。
 #
-# `from_end` counts sessions back from each stock's last one, for Section D's boundary profile.
-# Neither it nor `session` reaches a label file, which writes three columns.
+# `from_end` 从每只股票最后一个交易日向前计数，供 D 节分析边界分布。该变量和 `session` 都不会写入标签文件；每个文件只写三列。
 
 
 # %%
 def rows_sessions_ahead(horizon: int) -> pl.DataFrame:
-    """Each stock's row `horizon` sessions later, re-keyed to the session the window opens on."""
+    """每只股票向后第 `horizon` 个交易日对应的行，并将其键改为窗口起始交易日。"""
     return panel.select(
         "symbol",
         (pl.col("session") - horizon).alias("session"),
@@ -359,20 +268,13 @@ for label_name, horizon in HORIZONS.items():
 print(f"Constructed {', '.join(LABEL_NAMES)} on {panel.height:,} stock-sessions")
 
 # %% [markdown]
-# ## D. Window validity
+# <a id="d-window-validity"></a>
 #
-# A shift always returns something; the question is whether what it returns is the quantity the
-# label claims. Each property below fails silently and leaves plausible numbers behind, so each
-# is asserted rather than described.
+# ## D. 窗口有效性
 #
-# The third assertion is a full reconciliation rather than a bound. Every row carrying no label
-# is attributed to exactly one cause - the window reaches past the last session the stock has, the
-# stock has no observation on the session that closes it, or a price is absent at one end - and
-# the four counts have to sum to the height of the frame. A label crossing a symbol boundary, or a
-# short label masked by a longer one's null set, would break that identity, and on this panel the
-# second is the likelier failure: the monthly label is null on twenty more rows per stock than the
-# daily one, and a single shared `drop_nulls` would silently trim the daily file to the monthly
-# one's support.
+# 移位操作总会返回某个值；关键是这个值是否真的是标签所声称的量。下列每项属性一旦不满足都会悄然失败，却留下看似合理的数值，因此都用断言检查，而不是只作说明。
+#
+# 第三条断言是完整核对，而不是只检查上下界。每个没有标签的行都必须恰好归因于一种原因：窗口超出该股票的最后一个交易日；股票在平仓所需的交易日没有观测；或窗口一端缺少价格。四项计数之和必须等于数据框的行数。标签跨越股票代码边界，或短周期标签被长周期标签的空值集合遮蔽，都会破坏这一恒等关系；在本面板中，后一种情况更可能发生：月度标签每只股票比日度标签多 20 个空值行。若对二者共用一次 `drop_nulls`，日度文件就会悄然被裁剪到月度文件的样本范围。
 
 # %%
 for label_name, horizon in HORIZONS.items():
@@ -387,19 +289,18 @@ for label_name, horizon in HORIZONS.items():
     }
     labelled = checked.drop_nulls(label_name)
 
-    # 1. A window reaching past the stock's last session is null, never a value.
+    # 1. 窗口超出该股票最后一个交易日时应为空值，不能生成数值。
     assert checked.filter(tail)[label_name].null_count() == checked.filter(tail).height
 
-    # 2. Every labelled window closes exactly `horizon` sessions after it opens.
+    # 2. 每个带标签的窗口都必须恰好在开始后 `horizon` 个交易日结束。
     span = pl.col("_end_session") - pl.col("session")
     assert labelled.filter(span != horizon).height == 0, label_name
 
-    # 3. Labelled rows plus the three causes account for every row, each cause once.
+    # 3. 带标签行与三种空值原因的计数合计必须覆盖每一行，且每种原因恰好计数一次。
     counts = {cause: checked.filter(cond).height for cause, cond in causes.items()}
     assert labelled.height + sum(counts.values()) == checked.height, (label_name, counts)
 
-    # 4. No discrete label is derived from a null return - vacuous by dtype here, since
-    #    this notebook writes continuous labels only.
+    # 4. 不得从空收益生成离散标签；本项在此因数据类型而自然成立，因为本笔记本只写连续型标签。
     assert labels_df.schema[label_name] == pl.Float64, label_name
 
     unlabelled = ", ".join(f"{n:,} {cause}" for cause, n in counts.items())
@@ -409,14 +310,7 @@ for label_name, horizon in HORIZONS.items():
     )
 
 # %% [markdown]
-# Position zero below is each stock's last session. The non-null rate has to fall to zero over
-# exactly the last `horizon` positions and be flat beyond them. A scalar count of valid rows shows
-# neither failure this catches: a tail fabricated instead of nulled, or a short label masked by a
-# longer one's null set. The flat stretch is at one for practical purposes - the rows beyond the
-# horizon that are still null are the missed closing sessions the reconciliation above counted,
-# and they are too rare to see at this scale. The figure reads only which rows are null and never
-# a label value, so the holdout does not affect it, and it is drawn before the tradability screen
-# because the screen removes whole rows rather than nulling them.
+# 下图中每只股票的最后一个交易日对应位置零。非空比例必须在最后 `horizon` 个位置内降至零，并在更早的位置保持平坦。有效行数这一单一计数无法显示本图要捕捉的两种失败：应为空值的尾部被伪造出来，或短周期标签被长周期标签的空值集合遮蔽。实际上，超过预测周期后，非空比例基本保持为 1；仍为空值的少数行是上方核对中统计的平仓交易日缺失，这种情况极少，在该图的比例下看不出来。图中只读取哪些行为空值，从不读取标签值，因此不受留出期影响；图在可交易性筛选前绘制，因为筛选会删除整行，而不是将其设为空值。
 
 # %%
 profile = (
@@ -442,16 +336,12 @@ ax.legend(loc="center left", frameon=False)
 show_with_alt(fig, "Non-null label rate by position from the end of each stock's series.")
 
 # %% [markdown]
-# The tradability screen declared in Section B is applied here, on the frame whose windows the
-# assertions above have just checked. `session` came from the market's own list of dates and does
-# not renumber, so the stretches the screen removes stay visible as gaps to Section F rather than
-# closing up; that is the grid the overlap statistics have to be counted on.
+# B 节声明的可交易性筛选在此应用于已通过上方断言检查窗口的数据框。`session` 来自市场自身的日期清单，不会重新编号，因此筛选删除的区段会在 F 节中保留为可见间隔，而不会首尾接续；重叠统计必须基于这一日期网格计数。
 
 # %%
 ADV_COVERED = pl.col("session") - pl.col("session").shift(ADV_WINDOW - 1) == ADV_WINDOW - 1
 
-# Sorted first: the label joins above carry no ordering guarantee, and both the rolling
-# average and the coverage test below read neighbouring rows.
+# 先排序：上方标签连接不保证行序；下方滚动平均和覆盖检查都会读取相邻行。
 screened = labels_df.sort(["symbol", "timestamp"]).with_columns(
     (pl.col("close") * pl.col("volume")).rolling_mean(ADV_WINDOW).over("symbol").alias("adv_21d"),
     ADV_COVERED.over("symbol").alias("adv_covered"),
@@ -470,22 +360,16 @@ print(
 )
 
 # %% [markdown]
-# ## E. Distribution and base rate
+# <a id="e-distribution-and-base-rate"></a>
 #
-# What scale is the label, and does it mean the same thing across stocks and across regimes?
-# Everything from here through Section G is computed on rows whose forward window **closes**
-# before the holdout opens, not on rows merely observed before it. A row observed a few days
-# before the boundary has its outcome decided by prices inside the holdout, so filtering on the
-# observation date leaves holdout prices in the diagnostic while appearing not to. The label
-# files themselves keep every tradable row, holdout included: what is restricted here is what
-# this notebook is allowed to look at, not what it writes.
+# ## E. 分布与基准水平
+#
+# 标签的取值范围有多大？在不同股票和市场状态下，它是否代表相同的含义？从本节到 G 节的所有计算，只使用未来窗口在留出期开始前**结束**的行，而不是仅要求观测日期早于留出期。若某行的观测日期在边界前几天，其结果仍可能由留出期内的价格决定；按观测日期筛选看似排除了留出期，实际上仍会让留出期价格进入诊断。标签文件本身保留所有可交易行，包括留出期行；这里限制的是本笔记本能够读取的内容，而不是它写入的内容。
 
 # %%
 dev = {}
 for label_name, horizon in HORIZONS.items():
-    # The date a label resolves on is a property of the label, so it comes from the complete
-    # series the label was built on. Looking it up on the screened frame instead would return the
-    # next tradable date, which is later and depends on what happens after the decision.
+# 标签在哪个日期结束是标签本身的属性，因此应从构建标签时使用的完整序列中读取。若改为在筛选后的数据框中查找，得到的会是下一个可交易日期；这个日期更晚，并取决于决策之后发生的情况。
     ends = rows_sessions_ahead(horizon).select("symbol", "session", "_label_end")
     dev[label_name] = (
         eligible.join(ends, on=["symbol", "session"], how="left")
@@ -496,12 +380,7 @@ for label_name, horizon in HORIZONS.items():
     print(f"{label_name}: {frame.height:,} development rows through {frame['timestamp'].max()}")
 
 # %% [markdown]
-# All three labels go on one axis with identical bins and a logarithmic count axis. The claim
-# the figure has to support is about shape rather than width - three dispersion scalars would
-# carry the width, and they are printed below - and the shape here is that the longer horizons
-# move mass out of the centre into both tails rather than spreading the body evenly. The axis
-# is symmetric and narrower than any label's range, so rows outside it are counted below rather
-# than drawn.
+# 三种标签使用相同的分箱，绘制在同一张图上，并采用对数计数轴。该图要支持的是关于分布形状、而非宽度的判断——三个离散度数值会概括宽度，并在下方打印。这里的形状特征是：预测周期越长，概率质量越从中心移向两侧尾部，而不是让主体均匀变宽。坐标轴关于零对称，且范围窄于任一标签的取值范围，因此轴外的行会在下方计数，而不在图中绘出。
 
 # %%
 bins = np.linspace(-0.30, 0.30, 121)
@@ -538,12 +417,7 @@ for name in LABEL_NAMES:
     )
 
 # %% [markdown]
-# Chapter 7.2 asks for the base rate to be tracked through time. For a continuous label ranked
-# across a cross-section, the quantity that has to be stable is the spread the model ranks
-# within: where it is not, the same rank correlation buys a different amount of return. The
-# spread is measured across stocks on one session and only then averaged over the year, so what
-# the chart reports is how far apart two stocks are on a given day - which is what a ranking
-# model is scored on - and not how far the whole panel moved between one day and the next.
+# 第 7.2 章要求跟踪基准水平随时间的变化。对于在横截面上排序的连续型标签，必须保持稳定的是模型据以排序的收益差距：若该差距不稳定，相同的秩相关对应的收益幅度也会不同。先在每个交易日上衡量股票之间的差距，再对全年求平均；因此，图表报告的是某一天两只股票相差多远——这正是排序模型的评分依据——而非整个面板从一天到下一天变动了多少。
 
 # %%
 annual = (
@@ -580,32 +454,18 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# On the development window the daily label has a standard deviation of 0.02849, the weekly
-# 0.06187 and the monthly 0.12338 - 2.17x and 4.33x the daily one, against the 2.24x and 4.58x
-# square-root-of-horizon scaling implies, so the longer horizons come out slightly narrower than
-# a run of independent daily moves would make them. Their tails thin as the horizon lengthens:
-# excess kurtosis falls from 96.5 on the daily label to 21.6 on the monthly one, because a month
-# of returns averages away the single-session jumps that dominate the daily tail. The spread a
-# ranking model works inside is not stable through time: cross-sectional dispersion peaks at
-# 4.31% in 2000 against 1.88% in 2013, a ratio of 2.29, with a median year of 2.15%.
+# 在开发期内，日度标签的标准差为 0.02849，周度为 0.06187，月度为 0.12338，分别是日度的 2.17 倍和 4.33 倍；平方根预测周期缩放关系给出的倍数为 2.24 和 4.58，因此较长周期的分布略窄于独立日收益所暗示的宽度。预测周期越长，尾部越薄：超额峰度从日度标签的 96.5 降至月度标签的 21.6，因为一个月的收益会平均掉主导日度尾部的单日跳跃。排序模型所处的横截面差距并不随时间稳定：横截面离散度在 2000 年达到 4.31%，而 2013 年为 1.88%，比值为 2.29；年度中位数为 2.15%。
 
 # %% [markdown]
-# ## F. Overlap and effective sample size
+# <a id="f-overlap-and-effective-sample-size"></a>
 #
-# Sampling a multi-session label at every session makes consecutive rows share most of their
-# forward window, so the row count overstates the evidence. Two measurements answer that in
-# different units: how fast the overlap decays, and what the rows are worth once it is priced
-# in. `effective_sample_size` applies Chapter 7.2's average-uniqueness weighting per stock,
-# because concurrency is a property of one stock's own overlapping windows.
+# ## F. 重叠与有效样本量
 #
-# Both are counted on `session`, the market's list of dates, rather than on position among the
-# rows that survive into the frame being measured. Counting positions among survivors would make
-# the two rows either side of a removed stretch adjacent, pairing windows that share nothing and
-# reporting more overlap than there is.
+# 每个交易日都对多日标签取样，会让相邻行的未来窗口大部分重叠，因此行数会夸大证据量。两个指标从不同角度回答这一问题：重叠衰减得有多快，以及计入重叠影响后这些行相当于多少样本。`effective_sample_size` 按股票应用第 7.2 章的平均唯一性权重，因为并发度是单只股票自身重叠窗口的属性。
 #
-# The daily label is the case that fixes the arithmetic: consecutive one-session forward returns
-# are built from disjoint returns, so its effective count has to come back equal to its row
-# count exactly. A window that counted its anchor bar as consumed would halve it instead.
+# 两个指标都按 `session`——市场日期清单中的交易日编号——计数，而不是按最终保留在待测数据框中的行位置计数。若按保留行的位置计数，被删除区段两侧的行就会变成相邻行，把毫无重叠的窗口配在一起，从而报告出过高的重叠程度。
+#
+# 日度标签可以检验计算是否正确：相邻的单交易日未来收益由互不重叠的收益构成，因此其有效样本数必须与行数完全相等。如果窗口把作为锚点的交易日也算作已占用观测，有效样本数就会减半。
 
 # %%
 max_lag = max(HORIZONS.values()) + 4
@@ -630,8 +490,7 @@ add_message_title(
 ax.legend(loc="upper right", frameon=False)
 show_with_alt(fig, "Panel autocorrelation of all three labels against lag in trading sessions.")
 
-# A horizon-h label consumes the h returns realised over its window, and its neighbour one
-# session later shares h-1 of them, so average uniqueness converges to 1/h.
+# 周期为 h 的标签使用其窗口内实现的 h 个收益；起始日期晚一个交易日的相邻窗口与它共享 h-1 个收益，因此平均唯一性趋近于 1/h。
 for label_name, horizon in HORIZONS.items():
     n_rows, n_eff = effective_sample_size(dev[label_name], horizon=horizon, bar_col="session")
     at_horizon = "" if horizon == 1 else f" and {acf[label_name][horizon - 1]:.3f} at lag {horizon}"
@@ -642,54 +501,31 @@ for label_name, horizon in HORIZONS.items():
     )
 
 # %% [markdown] tags=["results"]
-# The daily label's 8,764,331 development rows carry 8,764,331 effective observations, a ratio of
-# exactly 1.0000, as windows that share nothing require. The weekly label's 8,754,174 rows carry
-# 1,776,784, a ratio of 0.2030 against the 0.2000 a fully overlapped five-session window implies,
-# and the monthly label's 8,713,856 rows carry 436,516, a ratio of 0.0501 against 0.0476. Both
-# variants sit above their reference value because a stock dropping out of the tradable universe
-# ends an overlap early. Autocorrelation at lag 1 is -0.015 for the daily label, 0.784 for the
-# weekly and 0.944 for the monthly, and the two variants fall to -0.044 at lag 5 and -0.019 at
-# lag 21. So the monthly label buys twenty times the rows of a monthly sample and roughly one
-# twentieth of the evidence per row. The purge gap a fold needs is set by the forward window
-# itself, not by these counts.
+# 日度标签在开发期的 8,764,331 行对应 8,764,331 个有效观测，比值恰为 1.0000，符合窗口互不重叠时的要求。周度标签的 8,754,174 行对应 1,776,784 个有效观测，比值为 0.2030，高于完全重叠的五交易日窗口所对应的 0.2000；月度标签的 8,713,856 行对应 436,516 个有效观测，比值为 0.0501，高于 0.0476。两种变体都高于各自的参考值，因为股票退出可交易股票池会让窗口重叠提前结束。日度标签的 1 阶自相关为 -0.015，周度为 0.784，月度为 0.944；两个变体在 5 阶时降至 -0.044，在 21 阶时降至 -0.019。因此，月度标签提供的行数是按月取样的二十倍，但每行所含证据约只有其二十分之一。每折所需的剔除间隔由未来窗口本身决定，而非这些计数。
 
 # %% [markdown]
-# ## G. Baseline floor
+# <a id="g-baseline-floor"></a>
 #
-# One signal against the primary label, on the same rows the rest of the notebook is restricted
-# to, with no feature engineering: the skip-month momentum the case study's hypothesis names, the
-# return from twelve months back to one month back, which `setup.yaml` declares as the causal
-# treatment and `03_financial_features` recomputes under the name `ret_12m_skip`. Jegadeesh and
-# Titman (1993) skip the most recent month because short-horizon reversal runs against momentum
-# inside it. Measuring what this earns before building any feature is what makes a later
-# improvement mean something.
+# ## G. 基准门槛
 #
-# The information coefficient is the rank correlation between the signal and the label across the
-# stocks quoting on one session, averaged over sessions. That is the quantity a ranking model is
-# scored on: it asks whether the stocks the signal put at the top outran the ones it put at the
-# bottom, on each day separately. Sessions with too thin a cross-section for a rank correlation
-# to mean anything are left out of the average, and the threshold is half the median
-# cross-section rather than a fixed count of stocks, so it carries over to a universe of another
-# size. The standard error is HAC-adjusted - widened to allow for the IC series being correlated
-# with itself from one session to the next, which an ordinary standard error assumes away.
+# 使用主标签检验一个信号，所用样本行与本笔记本其余部分允许查看的范围相同，且不做特征工程：案例研究假设中提出的跳过最近一个月的动量，即从 12 个月前到 1 个月前的收益。`setup.yaml` 将其声明为因果处理变量，`03_financial_features` 会用 `ret_12m_skip` 这一名称重新计算。Jegadeesh 和 Titman（1993）跳过最近一个月，因为该月内的短期反转会抵消动量。在构造任何特征前先衡量这一信号的表现，才能让后续改进具有实际意义。
 #
-# The two lookbacks are looked up on the session list, exactly as the label's endpoint is, and
-# for the same reason: counting 252 rows back inside a stock that missed a session reaches
-# further back than twelve months.
+# 信息系数是每个交易日上、有报价股票的信号与标签之间的秩相关，再对各交易日求平均。这是排序模型的评分指标：它逐日检验信号排在顶部的股票是否跑赢排在底部的股票。若横截面过窄，秩相关就没有意义，这些交易日不会纳入平均；阈值设为横截面中位数的一半，而不是固定股票数，因此可迁移到规模不同的股票池。标准误经过 HAC 调整，即扩大标准误以允许 IC 序列在相邻交易日之间存在自相关；普通标准误则假设不存在这种相关性。
+#
+# 两个回溯点都在交易日清单上查找，与标签的终点相同，原因也一致：若在漏过某个交易日的股票行中向前数 252 行，日期会早于 12 个月前。
 
 # %%
-MOMENTUM_LOOKBACK, MOMENTUM_SKIP = 252, 21  # 12-1 momentum, in trading sessions
+MOMENTUM_LOOKBACK, MOMENTUM_SKIP = 252, 21  # 12-1 动量，按交易日计
 
 
 def close_sessions_back(lag: int, name: str) -> pl.DataFrame:
-    """Each stock's close `lag` sessions earlier, re-keyed to the session reading it."""
+    """每只股票向前第 `lag` 个交易日的收盘价，并将其键改为读取该价格的交易日。"""
     return panel.select(
         "symbol", (pl.col("session") + lag).alias("session"), pl.col("adj_close").alias(name)
     )
 
 
-# Built on the complete price series, for the reason the label is: a lookback taken on the
-# screened frame reaches back past the sessions the screen removed.
+# 与标签采用相同原因，在完整价格序列上计算：若在筛选后的数据框上回溯，日期会跨过筛选删除的交易日。
 momentum = (
     panel.select("symbol", "timestamp", "session")
     .join(close_sessions_back(MOMENTUM_SKIP, "_skip"), on=["symbol", "session"], how="left")
@@ -711,7 +547,7 @@ ic = cross_sectional_ic_series(
     date_col="timestamp",
     entity_col="symbol",
     min_obs=min_obs,
-).sort("timestamp")  # HAC autocovariances are meaningless over a permutation of time
+).sort("timestamp")  # 时间顺序被打乱后，HAC 自协方差没有意义
 stats = compute_ic_hac_stats(ic, ic_col="ic", label_horizon=PRIMARY_HORIZON)
 
 print(
@@ -729,34 +565,18 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# Skip-month momentum earns a mean information coefficient of 0.0105 against the daily label,
-# positive as the momentum hypothesis implies. It is averaged over the 5,062 sessions that carry
-# at least 631 stocks with both a signal and a label, out of the 6,300 sessions that carry any;
-# the 1,238 left out are early ones whose cross-section is too thin for a rank correlation to say
-# much. Under the ordinary standard error that is a t-statistic of 5.35; the Newey-West rule picks
-# 9 lags here, well above the zero a one-session horizon needs on its own, and the HAC statistic
-# is 4.76 with a p-value of 2e-06. So a feature has to beat a mean IC of 0.0105 that the
-# correction still separates from zero, and that correction costs about a tenth of the statistic
-# even where the label itself does not overlap - the IC series carries persistence of its own,
-# which is what the lag rule is reading.
+# 跳过最近一个月的动量相对于日度标签取得了 0.0105 的平均信息系数，方向为正，符合动量假设。在 6,300 个至少有一个观测的交易日中，有 5,062 个交易日的横截面包含至少 631 只有信号和标签的股票，平均值基于这些日期计算；其余 1,238 个日期都在样本早期，横截面过窄，秩相关无法说明多少信息。采用普通标准误时，t 统计量为 5.35；Newey-West 规则在此选择 9 阶滞后，远高于单交易日预测周期本身所需的 0 阶。HAC 统计量为 4.76，p 值为 2e-06。因此，特征必须超过 0.0105 的平均 IC；经校正后，该数值仍显著高于零。即使标签本身没有重叠，该校正仍会让统计量降低约十分之一——IC 序列本身存在持续性，滞后阶数规则正是在读取这种持续性。
 
 # %% [markdown]
-# ## H. Artifacts and the audit record
+# <a id="h-artifacts-and-the-audit-record"></a>
 #
-# Every label file gets a small JSON file written beside it, `labels/<name>.digest.json`. Its
-# job is to let a later stage decide whether the file it just read is the one it was built
-# against, without re-reading the data: the JSON holds a single hash of the label values, and any
-# change to any value or any row changes it. Beside the hash it records how many rows the file
-# has, which columns identify a row, the notebook that wrote it, and a hash of the price data the
-# label came from. That last one distinguishes a re-run against a refreshed download from a
-# re-run against the same one, which is otherwise invisible.
+# ## H. 产物与审计记录
 #
-# Each file is dropped to its own non-null rows, so the daily label keeps the rows the monthly
-# one cannot carry.
+# 每个标签文件旁边都会写入一个小型 JSON 文件：`labels/<name>.digest.json`。后续阶段可用它判断刚读取的文件是否就是基于当前数据构建的，而不必重新读取数据：JSON 中存有一个标签值哈希，任何值或任何行发生变化都会改变该哈希。文件还会记录行数、用于标识每一行的列、写出该文件的笔记本，以及标签所用价格数据的哈希。最后一项可以区分基于更新后的下载数据重新运行和基于同一份数据重新运行；若无此记录，两者无法区分。
 #
-# The folds that train models are derived per label by `case_studies/utils/cv_window.py` from
-# `config/setup.yaml` and the timeline of the label parquet written here, so which rows land in
-# these files is what sets where the fold boundaries fall.
+# 每个文件都只保留自身非空的行，因此日度标签会保留月度标签无法覆盖的行。
+#
+# 模型训练折会按标签分别由 `case_studies/utils/cv_window.py` 根据 `config/setup.yaml` 以及此处写出的标签 Parquet 时间线生成，因此哪些行进入这些文件，就决定了折边界的位置。
 
 # %%
 for label_name in LABEL_NAMES:
@@ -771,8 +591,7 @@ for label_name in LABEL_NAMES:
     print(f"{label_name}.parquet: {record['n_rows']:,} rows, digest {record['digest']}")
 
 # %% [markdown]
-# The record Chapter 7.2 requires to close a label definition, one row per label, built from the
-# values computed above rather than written by hand.
+# 第 7.2 章要求用来完成标签定义的记录，每个标签占一行，取自上文计算出的数值，而非手工填写。
 
 # %%
 readers = {PRIMARY_LABEL: "03_financial_features.py, as the label it names directly"}
@@ -791,36 +610,17 @@ for label_name, horizon in HORIZONS.items():
     )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Count a horizon on the market's list of dates, not on a stock's own rows.** Stepping five
-#    rows forward inside a stock reaches five sessions ahead only if the stock has a quote on all
-#    of them; where it does not, the label reports a longer price change under a shorter name.
-#    Number the sessions once and look the closing price up on the session that closes the
-#    window, so a missing quote produces no label instead of the wrong one.
-# 2. **Screen the universe after the label, not before it.** A tradability filter applied first
-#    makes the forward step count surviving rows, so the horizon stops being measured in trading
-#    sessions and the window silently spans whatever was removed. Applied afterwards it reaches
-#    the same universe, because it removes whole rows and never changes what a row it keeps is
-#    looking forward at.
-# 3. **Give every unlabelled row a reason, and make the reasons add up.** A window running off
-#    the end of a stock's history, a stock that missed a session, and a label crossing from one
-#    stock into the next all fail without raising an error. A count of the labelled rows passes
-#    over all three; a reconciliation that has to sum to the height of the frame does not.
-# 4. **Restrict a diagnostic by when the outcome is known, not by when it was observed.** A row
-#    observed before the holdout whose return finishes inside it is a holdout row, so the usable
-#    boundary is the boundary minus the horizon, counted in sessions.
-# 5. **A row count overstates the evidence when forward windows overlap.** The effective count
-#    says by how much, and the one-session label is the case that proves the arithmetic: with
-#    windows that share nothing it has to come back unchanged.
-# 6. **Measure what a known signal earns before building a feature.** A baseline the hypothesis
-#    already names, under a standard error that allows for the label's overlap, is what makes a
-#    later improvement a result rather than a number.
+# ## 核心要点
 #
-# **Known limitations.** Close-to-close is not the next-open execution the backtest fills at, and
-# nothing here measures that gap. The window is checked at its two ends only, so a stock that was
-# untradable in the middle of a 21-session window still carries a label for it. The baseline is
-# one signal, on price history alone.
+# 1. **在市场日期清单上计算预测周期，而不是在股票自身的行上计算。** 只有当某只股票在这五个日期上都有报价时，向前移动五行才等于向前五个交易日；若缺少报价，标签就会用较短的名称报告更长区间的价格变动。先统一为交易日编号，再查找窗口平仓交易日的收盘价；报价缺失时应生成空标签，而不是错误标签。
+# 2. **先生成标签，再筛选股票池。** 若先进行可交易性筛选，向前移动时就会按保留下来的行计数，预测周期不再以交易日衡量，窗口也会悄然跨过已删除的行。之后再筛选会得到相同股票池，因为它只删除整行，不会改变任何保留行向前看的位置。
+# 3. **为每个无标签行说明原因，并核对计数总和。** 窗口超出股票历史末尾、股票漏过一个交易日、标签跨越到另一只股票，这些情况都会在不报错的情况下发生。只统计有标签的行无法发现这三类问题；要求各项计数之和等于数据框行数的核对则可以。
+# 4. **根据结果何时确定来限制诊断，而不是根据观测日期。** 留出期之前观测、但收益在留出期内结束的行仍属于留出期数据；因此可用边界必须按交易日从留出期边界向前减去预测周期。
+# 5. **未来窗口重叠时，行数会夸大证据量。** 有效样本数给出夸大的幅度；单交易日标签可以验证计算：窗口互不重叠时，有效样本数必须保持不变。
+# 6. **先衡量已知信号的收益，再构造特征。** 先检验假设已提出的基准信号，并采用能考虑标签窗口重叠的标准误，后续的改进才是结果，而不只是一个数值。
 #
-# **Next**: [`03_financial_features`](03_financial_features.ipynb) builds the momentum,
-# volatility, liquidity and value features and screens the panel these labels are joined to.
+# **已知局限。** 收盘到收盘的标签不等于回测按下一交易日开盘成交的执行方式，本笔记本没有衡量二者的价差。窗口只检查两端，因此股票即使在 21 个交易日窗口中途无法交易，仍会保留该窗口的标签。基准仅包含一个基于价格历史的信号。
+#
+# **后续**：[`03_financial_features`](03_financial_features.ipynb) 将构造动量、波动率、流动性和价值特征，并筛选与这些标签连接的面板。

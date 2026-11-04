@@ -1,9 +1,8 @@
-"""Shared signal-to-weight conversion for Chapter 16 validation.
+"""第16章验证任务共用的信号到权重转换工具。
 
-Converts ML prediction artifacts into a target-weight time series that all
-three frameworks (ml4t-backtest, VectorBT, Backtrader) consume identically.
+将 ML 预测产物转换为目标权重时间序列，供三个框架（ml4t-backtest、VectorBT、Backtrader）以相同方式使用。
 
-This eliminates signal-generation differences and isolates execution-engine parity.
+这样可以消除信号生成方面的差异，并单独检验执行引擎的一致性。
 """
 
 import sqlite3
@@ -32,10 +31,10 @@ SKIP_CASE_STUDIES = {"sp500_options", "us_firm_characteristics"}
 
 
 # --------------------------------------------------------------------------- #
-# Price loading (reuses patterns from run_linear_backtests.py)
+# 价格加载（复用 run_linear_backtests.py 中的模式）
 # --------------------------------------------------------------------------- #
 def _base_rename(df: pl.DataFrame, ts_col: str, asset_col: str) -> pl.DataFrame:
-    """Rename timestamp and asset columns to standard names."""
+    """将时间戳列和资产列重命名为标准列名。"""
     renames = {}
     if ts_col != "timestamp":
         renames[ts_col] = "timestamp"
@@ -50,7 +49,7 @@ def _base_rename(df: pl.DataFrame, ts_col: str, asset_col: str) -> pl.DataFrame:
 
 
 def _first_existing_path(*candidates: Path) -> Path:
-    """Return the first available artifact path from current and legacy layouts."""
+    """从当前和旧版目录结构中返回第一个存在的产物路径。"""
     for candidate in candidates:
         if candidate.exists():
             return candidate
@@ -60,7 +59,7 @@ def _first_existing_path(*candidates: Path) -> Path:
 
 
 def _resolve_column(df: pl.DataFrame, *candidates: str) -> str:
-    """Return the first matching column name from a list of schema variants."""
+    """从一组模式变体中返回第一个匹配的列名。"""
     for candidate in candidates:
         if candidate in df.columns:
             return candidate
@@ -80,7 +79,7 @@ _LOADERS: dict[str, str] = {
 
 
 def load_prices(case_study: str) -> pl.DataFrame:
-    """Load OHLCV prices with columns: [timestamp, asset, open, high, low, close, volume]."""
+    """加载 OHLCV 价格，列为：[timestamp, asset, open, high, low, close, volume]。"""
     case_dir = get_case_study_dir(case_study, create=False)
     candidates = [
         case_dir / "data" / "labels" / "prices.parquet",
@@ -97,7 +96,7 @@ def load_prices(case_study: str) -> pl.DataFrame:
     if prices_path is not None:
         df = pl.read_parquet(prices_path)
     elif case_study in _LOADERS:
-        # Fall back to data provider when cached prices don't exist
+        # 缓存价格不存在时，回退到数据提供器加载。
         import importlib
 
         module_name, func_name = _LOADERS[case_study].rsplit(".", 1)
@@ -110,13 +109,11 @@ def load_prices(case_study: str) -> pl.DataFrame:
             f"No data loader registered. Run the labels pipeline first."
         )
 
-    # CME daily bars carry `session_date` rather than `timestamp`.
+    # CME 日线柱使用 `session_date` 而非 `timestamp`。
     ts_col = _resolve_column(df, "timestamp", "date", "session_date")
     asset_col = _resolve_column(df, "symbol", "asset", "product", "stock_id")
 
-    # Front month only. Cached label artifacts name the tenor `position`; the
-    # canonical loader returns `tenor`. Without this the panel carries three rows
-    # per (date, product).
+    # 仅保留近月合约。缓存的标签产物将期限列命名为 `position`，规范加载器则返回 `tenor`。若不筛选，面板中每个（日期、产品）组合都会有三行。
     if case_study == "cme_futures":
         tenor_col = next((c for c in ("position", "tenor") if c in df.columns), None)
         if tenor_col:
@@ -133,7 +130,7 @@ def load_prices(case_study: str) -> pl.DataFrame:
             pl.col("adj_volume").alias("volume"),
         )
     elif case_study == "cme_futures" and "adj_close" in df.columns:
-        # Backtest fills ride the roll-adjusted series; volume is unadjusted.
+        # 回测成交使用经过换月调整的序列；成交量不作调整。
         df = df.select(
             ts_col,
             asset_col,
@@ -160,20 +157,19 @@ def load_prices(case_study: str) -> pl.DataFrame:
 
 
 def _find_linear_predictions(case_study: str, label: str) -> Path:
-    """Find linear prediction parquet via the model registry.
+    """通过模型注册表查找线性预测 parquet 文件。
 
-    Prefers consolidated runs (multiple models in one file) over per-config runs.
-    Falls back to the per-config run with the highest IC.
+    优先使用合并运行结果（一个文件中包含多个模型），而非每个配置单独生成的文件。若不存在合并文件，则回退到 IC 最高的单配置运行结果。
     """
     case_dir = get_case_study_dir(case_study, create=False)
     run_log = case_dir / "run_log"
 
-    # Current schema: registry.db with training_runs + prediction_sets
+    # 当前模式：registry.db 包含 training_runs 和 prediction_sets。
     registry_path = run_log / "registry.db"
     if registry_path.exists():
         db = sqlite3.connect(str(registry_path))
         try:
-            # Find linear prediction sets, ordered by IC
+            # 查找线性预测集合，并按 IC 排序。
             rows = db.execute(
                 "SELECT ps.prediction_hash "
                 "FROM training_runs tr "
@@ -190,7 +186,7 @@ def _find_linear_predictions(case_study: str, label: str) -> Path:
         finally:
             db.close()
 
-    # Legacy schema: models.db with model_runs table
+    # 旧版模式：models.db 包含 model_runs 表。
     for db_path in [run_log / "models.db", run_log / "models" / "models.db"]:
         if not db_path.exists():
             continue
@@ -220,7 +216,7 @@ def _find_linear_predictions(case_study: str, label: str) -> Path:
         finally:
             db.close()
 
-    # Legacy path fallback (models/linear/{label}/predictions.parquet)
+    # 旧版路径回退（models/linear/{label}/predictions.parquet）。
     legacy_candidates = [
         case_dir / "models" / "linear" / label / "predictions.parquet",
         REPO_ROOT
@@ -242,11 +238,11 @@ def _find_linear_predictions(case_study: str, label: str) -> Path:
 
 
 def _detect_linear_labels(case_study: str) -> list[str]:
-    """Detect available linear labels from the model registry."""
+    """从模型注册表中检测可用的线性模型标签。"""
     case_dir = get_case_study_dir(case_study, create=False)
     run_log = case_dir / "run_log"
 
-    # Current schema: registry.db with training_runs
+    # 当前模式：registry.db 包含 training_runs。
     registry_path = run_log / "registry.db"
     if registry_path.exists():
         db = sqlite3.connect(str(registry_path))
@@ -259,7 +255,7 @@ def _detect_linear_labels(case_study: str) -> list[str]:
         finally:
             db.close()
 
-    # Legacy schema: models.db with model_runs
+    # 旧版模式：models.db 包含 model_runs。
     for db_path in [run_log / "models.db", run_log / "models" / "models.db"]:
         if not db_path.exists():
             continue
@@ -273,7 +269,7 @@ def _detect_linear_labels(case_study: str) -> list[str]:
         finally:
             db.close()
 
-    # Legacy fallback: scan models/linear/ directory
+    # 旧版回退：扫描 models/linear/ 目录。
     linear_dir = REPO_ROOT / "case_studies" / case_study / "models" / "linear"
     if linear_dir.exists():
         return [d.name for d in sorted(linear_dir.iterdir()) if d.is_dir()]
@@ -282,11 +278,11 @@ def _detect_linear_labels(case_study: str) -> list[str]:
 
 
 def load_signals(case_study: str, label: str, best_model: str) -> pl.DataFrame:
-    """Load prediction signals with columns: [timestamp, symbol, prediction]."""
+    """加载预测信号，列为：[timestamp, symbol, prediction]。"""
     pred_path = _find_linear_predictions(case_study, label)
     df = pl.read_parquet(pred_path)
 
-    # Filter by model if the column exists (legacy consolidated files)
+    # 如果列存在，则按模型筛选（适用于旧版合并文件）。
     if "model" in df.columns:
         df = df.filter(pl.col("model") == best_model)
 
@@ -305,7 +301,7 @@ def load_signals(case_study: str, label: str, best_model: str) -> pl.DataFrame:
 
 
 def get_best_model(case_study: str, label: str) -> str:
-    """Get best linear model from registry, validated against available predictions."""
+    """从注册表中获取最佳线性模型，并根据可用预测结果进行验证。"""
     from case_studies.utils.analytics import load_best_ic_per_family
 
     best_model = "elastic_net"
@@ -316,7 +312,7 @@ def get_best_model(case_study: str, label: str) -> str:
         if not _match.is_empty():
             best_model = str(_match["config_name"][0])
 
-    # Validate against available models in predictions
+    # 根据预测文件中可用的模型进行验证。
     try:
         pred_path = _find_linear_predictions(case_study, label)
     except FileNotFoundError:
@@ -336,7 +332,7 @@ def get_best_model(case_study: str, label: str) -> str:
     if best_model in available_models:
         return best_model
 
-    # Best model not in predictions — pick the best available by IC from registry
+    # 预测文件中不存在最佳模型——根据注册表中的 IC 选择当前可用模型中最好的一个。
     _all_linear = load_best_ic_per_family(["linear"], case_studies=[case_study])
     if not _all_linear.is_empty():
         ranked_available = sorted(
@@ -360,7 +356,7 @@ def get_best_model(case_study: str, label: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Weight generation
+# 权重生成
 # --------------------------------------------------------------------------- #
 def predictions_to_weights(
     prices: pl.DataFrame,
@@ -369,19 +365,18 @@ def predictions_to_weights(
     long_only: bool = True,
     min_assets: int = 5,
 ) -> pd.DataFrame:
-    """Convert predictions to a target-weight DataFrame.
+    """将预测结果转换为目标权重 DataFrame。
 
-    Returns:
-        pd.DataFrame with DatetimeIndex, one column per asset, values = target weights.
-        All NaN rows (dates without enough signals) are dropped.
+    返回：
+        索引为 DatetimeIndex、每个资产一列、值为目标权重的 pd.DataFrame。会删除所有 NaN 行（信号数量不足的日期）。
     """
-    # Align timezone/time-unit between prices and signals
+    # 对齐价格和信号的时区/时间单位。
     signals = _align_timestamps(prices, signals)
 
-    # Get dates where we have signals
+    # 获取存在信号的日期。
     signal_dates = signals["timestamp"].unique().sort()
 
-    # Get all assets
+    # 获取全部资产。
     all_assets = sorted(prices["symbol"].unique().to_list())
 
     rows = []
@@ -403,14 +398,14 @@ def predictions_to_weights(
     if not rows:
         return pd.DataFrame()
 
-    # Convert Polars datetime to pandas
+    # 将 Polars 日期时间转换为 pandas 格式。
     dates_pd = pd.DatetimeIndex(
         [d.to_pydatetime() if hasattr(d, "to_pydatetime") else d for d in dates]
     )
 
     weights_df = pd.DataFrame(rows, index=dates_pd, columns=all_assets).fillna(0.0)
 
-    # Round to 6 decimals to avoid floating-point noise across frameworks
+    # 四舍五入到小数点后6位，以避免不同框架之间的浮点噪声。
     weights_df = weights_df.round(6)
 
     return weights_df
@@ -419,7 +414,7 @@ def predictions_to_weights(
 def _top_quintile_weights(
     signals: pl.DataFrame, all_assets: list[str], long_only: bool
 ) -> dict[str, float]:
-    """Compute top-quintile equal-weight allocation."""
+    """计算排名前五分之一资产的等权配置。"""
     sorted_sigs = signals.sort("prediction", descending=True)
     n = len(sorted_sigs)
     top_n = max(1, n // 5)
@@ -430,7 +425,7 @@ def _top_quintile_weights(
 
 
 def _align_timestamps(prices: pl.DataFrame, signals: pl.DataFrame) -> pl.DataFrame:
-    """Align signal timestamps to match prices dtype."""
+    """调整信号时间戳，使其数据类型与价格一致。"""
     if prices["timestamp"].dtype != signals["timestamp"].dtype:
         if hasattr(prices["timestamp"].dtype, "time_zone") and prices["timestamp"].dtype.time_zone:
             prices_tz = prices["timestamp"].dtype.time_zone
@@ -454,20 +449,16 @@ def _align_timestamps(prices: pl.DataFrame, signals: pl.DataFrame) -> pl.DataFra
 
 
 # --------------------------------------------------------------------------- #
-# Convenience: load everything for a case study
+# 便捷函数：加载案例研究所需的全部数据。
 # --------------------------------------------------------------------------- #
 def _truncate_to_common_end(
     prices: pl.DataFrame, weights: pd.DataFrame, coverage_pct: float = 0.90
 ) -> tuple[pl.DataFrame, pd.DataFrame]:
-    """Truncate simulation to last date where >=coverage_pct of weighted assets have prices.
+    """将模拟截断至至少有 coverage_pct 的已配置资产仍有价格的最后日期。
 
-    When assets have different end dates, VBT and ml4t handle stale positions
-    differently (VBT closes on NaN, ml4t carries at last known price). This
-    truncates to the point where most assets still have coverage.
+    资产终止日期不同时，VBT 和 ml4t 对过期持仓的处理不同（VBT 遇到 NaN 时平仓，ml4t 沿用最近已知价格）。此函数会截断到大多数资产仍有价格数据的时点。
 
-    Delistments (assets ending months/years early) are fine — both engines handle
-    them. The problem is the trailing edge where a few assets continue past the
-    majority, leaving positions un-valued in some engines.
+    退市情况（少数资产提前数月或数年终止）不构成问题——两个引擎都能处理。问题出现在末尾：少数资产的数据晚于大多数资产，使得部分引擎无法为某些持仓估值。
     """
     ever_weighted = set(c for c in weights.columns if (weights[c] != 0).any())
     if not ever_weighted:
@@ -482,7 +473,7 @@ def _truncate_to_common_end(
     if n_assets < 2:
         return prices, weights
 
-    # Sort end dates descending and find the cutoff where coverage_pct of assets are covered
+    # 将结束日期降序排列，并找到覆盖 coverage_pct 资产的截断日期。
     end_dates = asset_ends["end"].sort(descending=True).to_list()
     cutoff_idx = int(n_assets * coverage_pct) - 1
     cutoff_idx = max(0, min(cutoff_idx, n_assets - 1))
@@ -508,15 +499,15 @@ def load_case_study_data(
     label: str | None = None,
     model: str | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pd.DataFrame, dict]:
-    """Load prices, signals, and pre-computed weights for a case study.
+    """加载案例研究的价格、信号和预先计算的权重。
 
-    Returns:
+    返回：
         (prices_pl, signals_pl, weights_pd, metadata)
     """
     if case_study in SKIP_CASE_STUDIES:
         raise ValueError(f"Cannot backtest {case_study}")
 
-    # Auto-detect label if not provided
+    # 如果未提供标签，则自动检测。
     if label is None:
         labels = _detect_linear_labels(case_study)
         if not labels:
@@ -539,7 +530,7 @@ def load_case_study_data(
         prices, signals, strategy="top_quintile", min_assets=min_assets
     )
 
-    # Truncate trailing coverage gaps to prevent engine divergence
+    # 截断末尾的覆盖缺口，以防止引擎结果出现差异。
     prices, weights = _truncate_to_common_end(prices, weights)
 
     metadata = {

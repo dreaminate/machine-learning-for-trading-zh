@@ -14,54 +14,37 @@
 # ---
 
 # %% [markdown]
-# # Feature Evaluation - CME Futures
+# <a id="feature-evaluation---cme-futures"></a>
 #
-# One screening pass over every candidate feature the two upstream notebooks built,
-# against the forward return the case study is trying to predict. For each feature it
-# asks three questions in order. Can the value be trusted at the moment a decision is
-# made? Does it sort next week's returns better than chance would? And is that sorting
-# the same in every year of the walk-forward test, or the product of one good period?
+# # CME 期货：特征评估
 #
-# The answers become one record per feature. This notebook chooses nothing: it does not
-# fit a model, it does not pick the feature set the training notebooks use, and it says
-# nothing about whether a strategy built on these features would make money. Chapter 7
-# is explicit that screening features one at a time is necessary and not sufficient.
+# 对上游两个笔记本构建的所有候选特征进行一轮筛查，并与本案例试图预测的前向收益对照。对每个特征依次提出三个问题：作出决策时，能否信任该值？
+# 它对下周收益的排序是否优于随机结果？在前向验证的每一年中，这种排序是否都一致，还是仅由某个表现好的周期带动？
 #
-# **What it reads**: `features/financial.parquet` (built by `03_financial_features`),
-# `features/model_based.parquet` (built by `04_model_based_features`), the forward-return
-# labels under `labels/` (built by `02_labels`), and `config/setup.yaml` for the label
-# names, the walk-forward geometry and the date the holdout begins.
+# 每个特征的答案会汇总为一条记录。本笔记本不作任何选择：不拟合模型，不挑选训练笔记本将使用的特征集，也不判断基于这些特征构建的策略能否盈利。
+# 第 7 章明确指出，逐一筛查特征是必要条件，但并非充分条件。
 #
-# **What it writes**: `evaluation/triage_ledger.parquet`, one row per feature carrying
-# its decision and the evidence behind it, and `evaluation/ic_timeseries.parquet`, the
-# per-date correlation series the figures here are drawn from.
+# **读取内容**：`features/financial.parquet`（由 `03_financial_features` 构建）、`features/model_based.parquet`（由 `04_model_based_features` 构建）、
+# `labels/` 下的前向收益标签（由 `02_labels` 构建），以及 `config/setup.yaml` 中的标签名称、前向验证划分和留出集起始日期。
 #
-# **Learning objectives**:
+# **写入内容**：`evaluation/triage_ledger.parquet`，每个特征一行，记录其决策及支持证据；以及 `evaluation/ic_timeseries.parquet`，本笔记本图表所用的逐日期相关系数序列。
 #
-# - Measure how well a feature sorts next week's returns, by correlating the rank of the
-#   feature with the rank of the return across the products quoted on each decision date,
-#   then averaging that correlation over dates.
-# - Widen the error bars on that average to allow for consecutive dates being computed
-#   from price windows that overlap, so the daily measurements are not independent of
-#   each other and there are fewer of them than there appear to be.
-# - Correct for having tested every candidate feature at once rather than one, using
-#   Benjamini-Hochberg control of the share of announced findings that are false.
-# - Split a feature's results by walk-forward validation year, to tell one that works
-#   throughout the sample from one carried by a single period.
-# - Record a keep, revisit or drop decision per feature - the book calls these PROCEED,
-#   REVISE and STOP - together with the evidence that produced it.
+# **学习目标**：
 #
-# **Book reference**: Chapter 7, Section 7.3 (Univariate feature-label evaluation) and
-# Section 7.4 (Search accounting and multiple testing). Section 8.6 covers controlling
-# the search once features are combined rather than screened one at a time.
+# - 衡量特征对下周收益的排序效果：对每个决策日期有报价的产品，计算特征排名与收益排名之间的相关性，再对各日期的相关性取平均。
+# - 考虑相邻日期的价格窗口存在重叠、日度测量并非相互独立且有效样本数少于表面数量，对该平均值扩宽误差区间。
+# - 使用 Benjamini-Hochberg 方法控制已公布发现中的误报比例，以校正同时检验所有候选特征而非单个特征的情况。
+# - 按前向验证年份拆分特征结果，区分整个样本期内都有效的特征与仅由单个周期带动的特征。
+# - 为每个特征记录保留、复查或剔除的决定——教材将其称为 PROCEED、REVISE 和 STOP——以及作出该决定的证据。
 #
-# **Prerequisites**: run `03_financial_features` and `04_model_based_features` first.
+# **教材对应内容**：第 7 章第 7.3 节（单变量特征—标签评估）和第 7.4 节（搜索核算与多重检验）。第 8.6 节讨论组合特征后控制搜索，而非逐一筛查。
+#
+# **前置要求**：先运行 `03_financial_features` 和 `04_model_based_features`。
 
 # %%
-"""Feature Evaluation - CME Futures.
+"""CME 期货特征评估。
 
-Screens the financial and model-based features against the primary forward-return
-label and writes one triage record per feature.
+筛查金融特征和模型派生特征与主要前向收益标签的关系，并为每个特征写入一条初筛记录。
 """
 
 import re
@@ -91,39 +74,23 @@ from utils.style import COLORS, GRAY_FILLS, show_plotly_with_alt
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# The label, the horizon it looks forward over and the date the holdout begins are read
-# from `config/setup.yaml`, which is also what the training notebooks read, so the two
-# cannot drift apart on which return is being predicted. The thresholds below are
-# choices this notebook makes. Each is bound once, and the value is not repeated in
-# prose or in a figure title, because a threshold written twice is a decision with two
-# sources of truth. What each one decides:
+# ## 配置
 #
-# - **Coverage** and **staleness** are the two correctness gates. A feature must have a
-#   value on most of the rows it is screened on, and must not simply repeat the previous
-#   session's number on most of them. A feature that is mostly absent cannot be ranked
-#   on, and one that rarely moves cannot separate this week's products from last week's.
-# - **The false-discovery level** is the share of the features this notebook calls
-#   significant that we are willing to have be noise.
-# - **The exploration bar** is a pair of conditions. A feature that is not significant on
-#   its own is still carried forward if it points the same way in most of the validation
-#   years and its average correlation clears a floor. A rank correlation is unitless and
-#   does not convert into a return, so the floor is a judgement about how weak an
-#   association can be and still be worth carrying into a strategy that pays commission,
-#   bid-ask spread and roll slippage. It is a stated choice rather than an estimate, and
-#   Section 6 says what follows from that.
-# - **The redundancy cut** is the correlation above which two features are reported as
-#   one piece of evidence rather than two.
-# - **The minimum cross-section** is how many products must carry both a feature value
-#   and a label on a date before that date's correlation is used at all. A rank
-#   correlation over a handful of products is mostly noise. It is capped by the universe
-#   actually loaded, so a run over a reduced universe narrows the gate with it rather
-#   than silently discarding every date.
-# - **The extreme-value limits** are what the quality gate treats as impossible rather
-#   than merely large: a weekly futures return above the return limit is a failure of
-#   the back-adjustment that stitches consecutive contracts into one price series, not a
-#   market move.
+# 标签、前向预测期限和留出集起始日期均从 `config/setup.yaml` 读取，训练笔记本也读取该文件，因此预测哪种收益不会出现不一致。下方阈值由本笔记本选择，
+# 每项只在一处设定，不会在正文或图标题中重复数值，因为重复写阈值会产生两个事实来源。各阈值的用途如下：
+#
+# - **覆盖率**和**陈旧率**是两项正确性门槛。特征在大多数待筛行上都必须有值，而且多数情况下不能只是重复上一时段的数值。缺失过多的特征无法排序，
+#   很少变化的特征则无法区分本周与上周的产品。
+# - **错误发现率水平**是本笔记本愿意容忍的比例：被判为显著的特征中，有多少可能其实是噪声。
+# - **探索门槛**由两个条件构成。某特征即使单独检验不显著，只要在大多数验证年份中方向一致，且平均相关性超过下限，仍会被保留供进一步考察。
+#   秩相关无单位，不能换算成收益；因此这个下限是一个判断标准，用于决定相关性弱到什么程度时，仍值得放入需要支付佣金、买卖价差和展期滑点的策略中。
+#   这是明确作出的选择，而非估计结果；第 6 节会说明由此产生的影响。
+# - **冗余阈值**规定相关性达到多少后，应将两个特征报告为同一项证据，而非两项。
+# - **最小截面规模**规定某日期至少要有多少产品同时具有特征值和标签，才使用该日期的相关性。仅在少数产品上计算秩相关，大多得到的是噪声。
+#   该门槛不会超过实际加载的资产池规模，因此缩小资产池时门槛也会相应降低，而不会悄然丢弃所有日期。
+# - **极值上限**规定质量门槛将哪些数值视为不可能，而非只是偏大：若周度期货收益超过收益上限，说明将连续合约拼接成一条价格序列的回溯调整失败，而不是市场发生了这种变动。
 
 # %%
 CASE_STUDY_ID = "cme_futures"
@@ -145,80 +112,60 @@ assert LABEL_BUFFER, f"No label buffer configured for {PRIMARY_LABEL}"
 
 
 def horizon_sessions(buffer_spec: str) -> int:
-    """Sessions a label looks forward over, from its `setup.yaml` buffer."""
+    """根据 `setup.yaml` 中的缓冲区设置，标签向前延伸的时段数。"""
     return int(re.match(r"^(\d+)", buffer_spec).group(1))
 
 
 PRIMARY_HORIZON = horizon_sessions(LABEL_BUFFER)
-# The bandwidth of the serial-correlation correction is the label horizon, because that
-# is the overlap a daily-sampled forward return induces. Deriving it here rather than
-# typing it keeps the correction and the label from drifting apart.
+# 序列相关校正的带宽取标签期限，因为这是逐日采样的前向收益所产生的重叠范围。此处从配置派生而非手工输入，以免校正设置与标签期限不一致。
 HAC_MAXLAGS = PRIMARY_HORIZON
-# Every forward return the case study declares, primary first, for the horizon profile.
+# 本案例声明的所有前向收益，主要标签排在首位，用于期限剖面。
 LABEL_HORIZONS = {PRIMARY_LABEL: PRIMARY_HORIZON} | {
     name: horizon_sessions(spec) for name, spec in SETUP["labels"]["variant_buffers"].items()
 }
 
-FDR_ALPHA = 0.05  # Benjamini-Hochberg level
-NAIVE_T = 1.96  # two-sided normal critical value, both significance tiers are read against
-REDUNDANCY_CUT = 0.7  # |rho| above which two features are reported as one piece of evidence
-MIN_SIGN_CONSISTENCY = 0.60  # fold-sign agreement the exploration arm requires
-IC_THRESHOLD = 0.008  # |IC| the exploration arm requires, at a weekly horizon
+FDR_ALPHA = 0.05  # Benjamini-Hochberg 显著性水平
+NAIVE_T = 1.96  # 双侧正态临界值，两个显著性层级都以此为参照
+REDUNDANCY_CUT = 0.7  # |rho| 高于此值时，将两个特征视为同一项证据
+MIN_SIGN_CONSISTENCY = 0.60  # 探索路径要求的跨折方向一致性
+IC_THRESHOLD = 0.008  # 周频期限下探索路径要求的 |IC|
 N_QUANTILES = 5
-MIN_COVERAGE = 0.70  # non-null fraction the correctness gate requires
-MAX_STALENESS = 0.50  # unchanged-from-prior-date fraction the correctness gate allows
-MAX_ABS_RETURN = 1.0  # a weekly futures return past this is a back-adjustment failure
-MAX_ABS_FEATURE = 1e6  # feature magnitude past this is a construction failure, not a value
-CROSS_SECTION_TARGET = 10  # products a date needs before its rank correlation is used
-MIN_IC_DATES = 20  # dates a feature needs before its IC series is summarized at all
-MIN_FOLD_DATES = 5  # dates a fold must contribute before its mean IC is read
-LEADING_FOR_SERIES = 3  # features the IC-through-time figure draws, by |IC|
-ROLLING_DAYS = 126  # sessions in the rolling mean drawn over the IC series, about half a year
-RANKED_SHOWN = 25  # features the ranking figure draws
-FOLDS_SHOWN = 12  # features the fold-stability figure draws
-HORIZON_SHOWN = 8  # features the horizon profile draws
-SHAPE_SHOWN = 6  # features the quantile-profile figure draws
-TOP_PAIRS = 15  # correlated pairs the redundancy figure ranks
+MIN_COVERAGE = 0.70  # 正确性门槛要求的非 null 比例
+MAX_STALENESS = 0.50  # 正确性门槛允许的与前一日期相同的比例上限
+MAX_ABS_RETURN = 1.0  # 周度期货收益超过此值即视为回溯调整失败
+MAX_ABS_FEATURE = 1e6  # 特征绝对值超过此值表示构造失败，而非有效数值
+CROSS_SECTION_TARGET = 10  # 某日期使用秩相关前必须具备的产品数
+MIN_IC_DATES = 20  # 汇总特征 IC 序列所需的最少日期数
+MIN_FOLD_DATES = 5  # 读取某折平均 IC 前，该折必须贡献的最少日期数
+LEADING_FOR_SERIES = 3  # IC 时序图按 |IC| 绘制的特征数
+ROLLING_DAYS = 126  # IC 序列滚动均值的窗口，约半年
+RANKED_SHOWN = 25  # 排序图绘制的特征数
+FOLDS_SHOWN = 12  # 折稳定性图绘制的特征数
+HORIZON_SHOWN = 8  # 期限剖面图绘制的特征数
+SHAPE_SHOWN = 6  # 分位数剖面图绘制的特征数
+TOP_PAIRS = 15  # 冗余图排序的高相关特征对数量
 
 # %% [markdown]
-# ## The data this screen runs on
+# <a id="the-data-this-screen-runs-on"></a>
 #
-# Three upstream artifacts are combined into one table with a row per product per
-# session: the price-derived features from `features/financial.parquet`, the
-# model-derived features from `features/model_based.parquet`, and the forward return
-# from `labels/`. Every candidate feature is a column, and the label is the column each
-# one is measured against.
+# ## 本次筛查使用的数据
 #
-# **One contract per product.** A futures product does not trade as a single
-# instrument. On any day the exchange lists several delivery months of the same
-# underlying, and the pipeline tracks three of them: the *front month*, the contract
-# nearest to delivery and the most heavily traded, and the two behind it, the first and
-# second *deferred*. This screen keeps the front month alone. The three contracts on one
-# product are three views of the same market, so keeping all of them would present the
-# rank correlation with roughly ninety entities per date when there are only thirty
-# independent ones, and a correlation across near-duplicate rows looks more reliable
-# than it is.
+# 将三个上游产物合并为一张表，每种产品、每个时段一行：来自 `features/financial.parquet` 的价格特征、来自 `features/model_based.parquet` 的模型特征，
+# 以及来自 `labels/` 的前向收益。每个候选特征占一列，标签是所有特征共同对照的列。
 #
-# **The holdout stays unread.** Everything computed below is an input to which features
-# the later notebooks work with, which is a form of selection. `config/setup.yaml` names
-# the date the holdout starts; no row on or after it is loaded into any statistic here,
-# so the holdout is still untouched when it is used, once, to confirm or disconfirm the
-# final result.
+# **每种产品只保留一个合约。** 期货产品并非以单一工具进行交易。交易所每天会挂牌同一标的的多个交割月份，流水线跟踪其中三个：*近月合约*（最接近交割且交易最活跃），
+# 以及其后的第一个和第二个*远月合约*。本次筛查只保留近月合约。同一产品的三个合约只是同一市场的三种视角；若全部纳入，每个日期会有约 90 个实体，
+# 而独立实体只有 30 个。近似重复行之间的相关性看起来会比实际更可靠。
 #
-# **Which rows the model-derived features are read on.** `model_based.parquet` carries one
-# row per `(timestamp, product, position)` and no `fold` column. Both fitted families in it
-# are re-estimated on the schedule `setup.yaml` declares, so a value on a date was produced
-# by an estimate made from sessions strictly earlier than it -
-# `04_model_based_features` section A sets out why a walk-forward period does not do that
-# job on its own - and the same value is out of sample wherever it is read. There is no
-# vintage to choose between and nothing to select by fold id.
+# **留出集保持未读取状态。** 下方计算结果会影响后续笔记本使用哪些特征，这本身就是一种筛选。`config/setup.yaml` 指定留出集起始日期；本次所有统计都不加载该日期及之后的行，
+# 因而最终结果只在留出集上确认或否证一次时，留出数据仍未被触碰。
 #
-# The screen still runs on the union of the five validation windows rather than on the
-# whole span before the holdout, and the price-derived features are measured on the same
-# rows. A correlation measured over the whole span is not comparable with one measured over
-# the validation windows alone, so a ranking that mixed the two would rank the window as
-# much as the feature - and the training sessions are the ones the estimates behind a
-# column read, which is the half a screen must not report on.
+# **模型特征所对应的行。** `model_based.parquet` 每个 `(timestamp, product, position)` 一行，且不含 `fold` 列。文件中的两类拟合特征都按 `setup.yaml` 声明的计划重新估计，
+# 因此每个日期上的值都由严格早于该日期的时段估计得到——`04_model_based_features` 的 A 节解释了为什么单靠前向验证周期无法做到这一点——同一值无论在哪处读取都是样本外值。
+# 因此无需在不同版本之间选择，也无需按 fold 编号筛选。
+#
+# 筛查仍只使用五个验证窗口的并集，而非留出集之前的全部时段；价格特征也在相同的行上衡量。全时段计算的相关性无法与仅在验证窗口计算的相关性比较，
+# 若将两者混在一起排序，结果就会同等反映窗口差异和特征差异；而特征背后的估计过程读取过训练时段，这正是筛查不可报告的那一部分。
 
 # %%
 features = pl.read_parquet(CASE_DIR / "features" / "financial.parquet").filter(
@@ -234,23 +181,22 @@ label_col = [c for c in label_df.columns if c not in ("timestamp", "product", "p
 
 HOLDOUT_START = date(*map(int, eval_config["holdout_start"].split("-")))
 
-# position is fixed at 0 throughout, and kept in the key so every join below is on the
-# same three columns the artifacts are written with.
+# position 全程固定为 0，但仍保留在键中，以确保下方每次连接都使用产物写入时采用的这三列。
+
 JOIN_COLS = ["timestamp", "product", "position"]
 DATE_COL = "timestamp"
 
 # %% [markdown]
-# ### The universe
+# <a id="the-universe"></a>
 #
-# The thirty products the screen ranks against each other, grouped the way the exchange
-# and the trading desk group them. This is what "the cross-section" means in every
-# statistic below: on a given session, each product contributes one feature value and
-# one forward return, and the correlation is taken across the rows of this table.
+# ### 资产池
 #
-# Two things in it matter for what follows. The sectors differ in how many products they
-# contain, so a sector with more products moves the cross-sectional ranking more than
-# one with fewer, whatever the economics. And the first session differs across products,
-# so the early years of the panel rank fewer products than the late ones.
+# 这 30 种产品按交易所和交易台的分组方式列出，筛查会将它们相互排序。下方统计中的“截面”就是指这个范围：在某个时段，每种产品贡献一个特征值和一个前向收益，
+# 相关性则基于该表中的行计算。
+#
+# 其中两点会影响后续结果。各板块包含的产品数量不同，因此不论经济含义如何，产品较多的板块对截面排序的影响会大于产品较少的板块。另外，各产品的首个交易时段不同，
+# 所以面板早期参与排序的产品少于后期。
+
 
 # %%
 universe = (
@@ -270,22 +216,16 @@ with pl.Config(tbl_rows=universe.height, tbl_width_chars=170, fmt_str_lengths=40
     display(universe)
 
 # %% [markdown]
-# ### The walk-forward folds
+# <a id="the-walk-forward-folds"></a>
 #
-# *Walk-forward* means the sample is cut into consecutive blocks, each with an earlier
-# training window and a later validation window that the training window never reaches
-# into, so a feature is always judged on dates after the ones any estimator saw. The
-# boundaries come from `generate_cv_splits`, which reads them out of `config/setup.yaml`
-# and is the same call every other notebook in this pipeline makes. They are derived
-# here rather than copied, so the periods printed below are the ones
-# `04_model_based_features` screens over too.
+# ### 前向验证折
 #
-# The gap between a training window's end and its validation window's start is the label
-# horizon. Without it, the last training dates would carry a return that resolves after
-# validation begins, and the estimator would have seen part of what it is about to be
-# tested on. The same reasoning ends each validation window short of the holdout: a
-# decision made on the last validation date has to have its return observable before the
-# holdout period starts, so the last few sessions of the final fold are dropped.
+# *前向验证*是将样本划分为连续区块，每块包含较早的训练窗口和较晚的验证窗口；训练窗口不会延伸到验证窗口，因此特征总是在估计器未见过的日期上接受评估。
+# 边界由 `generate_cv_splits` 从 `config/setup.yaml` 读取；流水线中的其他笔记本也会调用同一函数。此处直接派生边界而非复制，因此下方打印的周期也与
+# `04_model_based_features` 用于筛查的周期相同。
+#
+# 训练窗口结束与验证窗口开始之间的间隔就是标签期限。若没有该间隔，最后几个训练日期对应的收益会在验证期开始后才确定，估计器就会提前见到它即将接受检验的结果。
+# 同样的理由也要求每个验证窗口都在留出集开始前结束：最后一个验证日期作出的决策，其收益必须在留出期开始前确定，因此最终一折的最后几个时段会被舍弃。
 
 # %%
 splits = generate_cv_splits(
@@ -315,17 +255,16 @@ display(
 )
 
 # %% [markdown]
-# ### Checking the artifact is keyed the way this notebook believes it is
+# <a id="checking-the-artifact-is-keyed-the-way-this-notebook-believes-it-is"></a>
 #
-# Under the previous artifact this section had real work to do: the hidden Markov model was
-# fitted once per fold, so its value for a date depended on which fold was asking, and each
-# fitted column had to be taken from its own fold's validation window while the unfitted
-# ones were asserted identical across folds and read once.
+# ### 检查产物的键是否符合本笔记本的预期
 #
-# None of that survives the conversion. Every fitted column is now produced by a refit
-# schedule, so it is out of sample wherever it is read, and the artifact holds one row per
-# key. What is left is the check that this is actually true of the file in front of us: a
-# `fold` column here, or a duplicated key, means the writer changed and this cell did not.
+# 在旧版产物中，本节确实需要处理这些事项：隐马尔可夫模型按折拟合，因此某日期的值会因读取它的折不同而改变；每个拟合特征列都必须从自身所在折的验证窗口中提取，
+# 而未拟合的特征列则要断言在各折间完全相同，并且只读取一次。
+#
+# 转换后，这些处理都不再需要。每个拟合特征列现在都按重新拟合计划生成，因此无论在哪里读取都是样本外值；产物也按每个键只保留一行。
+# 剩下的工作是检查当前文件是否确实如此：若其中存在 `fold` 列或重复键，就说明写入逻辑已改变而本单元格尚未同步。
+
 
 # %%
 assert "fold" not in temporal.columns, (
@@ -335,9 +274,8 @@ assert "fold" not in temporal.columns, (
 assert temporal.select(JOIN_COLS).is_duplicated().sum() == 0, (
     "model_based.parquet is not one row per (timestamp, product, position)"
 )
-# The artifact as written. The quality gate below reads this rather than the screened
-# frame, because the training notebooks read every row of it and the screened frame keeps
-# only the validation windows.
+# 原样写出的产物。下方质量门槛读取它，而非筛查用的数据框，因为训练笔记本会读取产物的每一行，而筛查数据框只保留验证窗口。
+
 temporal_artifact = temporal
 temporal_feature_cols = [c for c in temporal.columns if c not in JOIN_COLS]
 val_windows = {
@@ -353,11 +291,11 @@ print(
 
 
 # %% [markdown]
-# ### Assembling the table
+# <a id="assembling-the-table"></a>
 #
-# `ls_signal` and `risk_adj_score` are dropped: they are the case study's own composite
-# trading signals, built downstream from several of the columns beside them, so scoring
-# them here would measure the combination rather than a candidate input to it.
+# ### 组装表格
+#
+# 删除 `ls_signal` 和 `risk_adj_score`：它们是本案例自身的复合交易信号，由下游相邻的多个特征列构建；在此对其评分衡量的是组合结果，而非组合所用的候选输入。
 
 # %%
 COMPOSITE_COLS = ["ls_signal", "risk_adj_score"]
@@ -370,18 +308,16 @@ eval_panel = (
     features.drop(COMPOSITE_COLS, strict=False)
     .join(temporal, on=JOIN_COLS, how="left")
     .join(label_df, on=JOIN_COLS, how="inner")
-    # The holdout first, then the validation windows, which is what every screen reads.
+    # 先排除留出集，再保留验证窗口；所有筛查都读取这一范围。
     .filter(pl.col(DATE_COL) < HOLDOUT_START)
     .filter(IN_VALIDATION)
 )
 assert eval_panel[DATE_COL].max() < HOLDOUT_START
 
-# Reduce the universe for a fast development run. Left at zero, every product is kept.
-# `top_entities` breaks a tie on the product code, which a local sort did not: on a padded
-# grid every product quoting the whole window carries the same row count, and the winner
-# then came from frame order. Two callers reducing the same panel to the same size have to
-# choose the same universe, or a product one of them kept joins to null features in the
-# other and the run answers cleanly and wrongly.
+# 开发运行时可缩小资产池以加快速度。保持为零时会保留全部产品。
+# `top_entities` 在并列时按产品代码打破平局，而本地排序没有这样做：在补齐后的网格中，每个产品若覆盖整个窗口，行数都相同，胜出产品就取决于数据框顺序。
+# 两个调用方缩小同一面板且取相同数量时，必须选出相同资产池；否则一个调用方保留的产品在另一个调用方中会连接到空特征，运行虽然正常完成，答案却是错误的。
+
 if MAX_SYMBOLS > 0:
     kept = top_entities(eval_panel, MAX_SYMBOLS, entity_col="product")
     eval_panel = eval_panel.filter(pl.col("product").is_in(kept))
@@ -389,9 +325,8 @@ if MAX_SYMBOLS > 0:
 n_rows = len(eval_panel)
 n_symbols = eval_panel["product"].n_unique()
 n_dates = eval_panel[DATE_COL].n_unique()
-# A rank correlation over a handful of products is mostly noise, so a date has to carry
-# a minimum cross-section to count. Capping it by the universe actually loaded means a
-# reduced run measures something rather than discarding every date.
+# 只在少数产品上计算秩相关，大多得到的是噪声，因此一个日期必须包含足够大的截面才会计入。将门槛限制在实际加载的资产池规模以内，
+# 可以让缩小资产池的运行仍然能衡量结果，而不至于丢弃所有日期。
 MIN_CROSS_SECTION = min(CROSS_SECTION_TARGET, n_symbols)
 
 print(f"Screening {len(all_feature_cols)} features against {label_col}")
@@ -403,32 +338,22 @@ print(f"  {len(financial_cols)} price-derived, {len(temporal_cols)} model-derive
 print(f"  a session counts once at least {MIN_CROSS_SECTION} products carry both columns")
 
 # %% [markdown]
-# ### What each fold's training window can actually supply
+# <a id="what-each-folds-training-window-can-actually-supply"></a>
 #
-# A feature can be present in the declared set, present in every model's recorded
-# specification, and still be almost entirely absent from the rows a given fold trains on.
-# Anything with a long warm-up does this by construction: a rolling statistic over a year
-# needs a year before it produces anything, and a feature derived from a model fitted on
-# history cannot exist before that model has enough history to fit.
+# ### 各折训练窗口实际能提供什么
 #
-# Nothing downstream will complain. The imputer fills a missing value with the training
-# median, the scaler standardises that median to zero, and the fit proceeds with a column
-# that is present, inert, and indistinguishable in the registry from a column carrying real
-# variation. The only case that raises is a feature missing from *every* training row, which
-# is a narrow escape rather than a safety net: it fires at zero coverage and says nothing at
-# one per cent.
+# 某个特征可能已列入声明集合，也出现在每个模型的记录规格中，但在某折用于训练的行里仍可能几乎全为空。预热期较长的特征必然会出现这种情况：
+# 一年滚动统计需要积累一年数据才能生成；由拟合模型派生的特征，也要等历史数据足够拟合模型后才能产生。
 #
-# So the rate is reported here, before any model is fitted, for both halves of the declared
-# set. Both are read from the artifacts as written rather than from the screened frame
-# above, which keeps only the validation windows - and the training rows are exactly what
-# this question is about. For the model-derived columns the rate now varies across periods
-# only because the periods have different training windows, not because a different fit
-# produced each one.
+# 下游不会因此报错。插补器会用训练集的中位数填补缺失值，缩放器再将该中位数标准化为零，模型仍会继续拟合；这个列虽然存在，却没有作用，
+# 在登记表里也与包含真实变化的列无法区分。只有特征在*所有*训练行中都缺失时才会报错；这是一条很狭窄的逃生通道，而非安全网：覆盖率为零时才触发，
+# 覆盖率为百分之一时不会。
 #
-# **This table does not repair anything, and it is not meant to.** Whether a fold should be
-# fitted at all when one of its declared features barely exists there is a question about
-# what this case study is teaching, and it is answered by a reader looking at the numbers,
-# not by a notebook quietly imputing its way past them.
+# 因此，在拟合任何模型之前，此处会报告声明集合两部分的可用率。它们都从原样写出的产物中读取，而非从上方只保留验证窗口的筛查表读取；
+# 因为此处关注的正是训练行。对于模型派生列，各周期可用率如今的差异只来自训练窗口不同，而非来自不同拟合结果。
+#
+# **此表不会修复任何问题，也无意如此。** 当某折声明的特征几乎不存在时，是否仍应拟合该折，关系到本案例要传达什么；应由读者查看数字后作出判断，
+# 而非让笔记本悄悄插补后继续运行。
 
 # %%
 train_windows = {
@@ -475,36 +400,27 @@ print(f"{fold_coverage.height} (fold, feature) pairs across {len(train_windows)}
 print(f"{sparse.height} are below {SPARSE_PCT:.0f}% non-null in their fold's training window")
 
 # %% tags=["results"]
-# Every feature whose fold sees almost none of it, and the per-fold rate for the columns
-# that vary most across folds. A feature absent here is imputed, not refused.
+# 展示各折中几乎没有数据的特征，以及跨折变化最大的列在每折中的可用率。此处缺失的特征会被插补，而不会使流程拒绝拟合。
 fold_coverage.filter(
     pl.col("feature").is_in(sparse.get_column("feature").unique().to_list())
 ).pivot(on="fold", index=["source", "feature"], values="non_null_pct").sort("source", "feature")
 
 # %% [markdown]
-# ## 0. Data quality gate
+# <a id="0-data-quality-gate"></a>
 #
-# Before asking whether a feature predicts anything, check that the numbers are numbers:
-# no infinities, no column that is entirely absent, no return so large it can only be a
-# construction failure. The failures this catches are silent ones. A division by zero in
-# a derived feature or a break in the back-adjustment that stitches consecutive delivery
-# months into one continuous price series does not raise anything here; it surfaces
-# several notebooks later as an unexplained loss or a model that refuses to fit.
+# ## 0. 数据质量门槛
 #
-# **This gate reads more rows than the screens below do, deliberately.** The screens are
-# a selection decision and run on the validation windows, where every candidate exists.
-# This gate asks whether the artifact is sound at all, and the rows the training
-# notebooks read include every fold's training window back to the start of the panel, so
-# a broken value there reaches a model whether or not this notebook screened it. It
-# therefore runs on the whole span before the holdout. It stops there for two reasons:
-# its counts are printed, so reading holdout rows would put a description of the holdout
-# into this notebook's output, and it is allowed to halt the run, which would make
-# whether this notebook executes depend on data it is not permitted to see.
+# 在判断特征是否具有预测力之前，先确认数值本身有效：不能有无穷值、完全缺失的列，也不能有大到只能由构造错误导致的收益。本门槛捕捉的是静默错误。
+# 衍生特征中的除零错误，或将相邻交割月拼接成连续价格序列时的复权断裂，都不会在此处报错；它们可能到几本笔记本之后，才以无法解释的亏损或模型拒绝拟合的形式显现。
+#
+# **该门槛有意读取比下方筛查更多的行。** 筛查用于作出选择，因此仅在每个候选特征都有值的验证窗口上运行。本门槛检查产物整体是否可靠；
+# 而训练笔记本会读取各折的整个训练窗口，最早可追溯至面板起点，因此其中的错误值无论本笔记本是否筛查，都会进入模型。质量检查遂覆盖留出集之前的整个区间。
+# 之所以在留出集之前停止，有两个原因：检查计数会打印出来，读取留出行会把留出集信息写入本笔记本输出；此外，该门槛可以中止运行，若读取了无权查看的数据，
+# 笔记本是否执行就会取决于这些数据。
 
 # %%
 sealed_features = features.filter(pl.col(DATE_COL) < HOLDOUT_START)
-# The fold-bearing artifact rather than the resolved frame, for the reason in the
-# markdown above: every fold's value is a value a training notebook can read.
+# 这里读取带 fold 信息的产物，而非已解析的表格，原因如上方说明：训练笔记本可以读取每一折的对应值。
 sealed_temporal = temporal_artifact.filter(pl.col(DATE_COL) < HOLDOUT_START)
 sealed_labels = label_df.filter(pl.col(DATE_COL) < HOLDOUT_START)
 
@@ -535,34 +451,23 @@ temporal_quality = validate_modeling_inputs(
 )
 
 # %% [markdown]
-# ## 1. Can the value be trusted at decision time?
+# <a id="1-can-the-value-be-trusted-at-decision-time"></a>
 #
-# Two properties are checked per feature, and both are about whether the column can
-# carry a ranking at all rather than about whether it predicts anything.
+# ## 1. 决策时点能否信任该值？
 #
-# **Coverage** is the share of rows where the feature has a value. A product with no
-# value on a date cannot be placed in that date's ranking, so a sparse feature is
-# ranking a shifting subset of the universe and its correlation is not comparable with
-# one measured on the full cross-section.
+# 每个特征检查两项性质，二者都关注该列是否具备排序条件，而非是否具有预测力。
 #
-# **Staleness** is the share of rows where the value repeats the same product's previous
-# session. A feature that rarely changes ranks this week's products almost exactly as it
-# ranked last week's, so whatever it appears to predict it predicts by persistence.
-# Slow-moving is not the same as broken - a quarterly quantity is legitimately flat
-# between releases - but at a weekly decision cadence a column that almost never moves
-# cannot be the thing that distinguishes one week from the next.
+# **覆盖率**是特征有值的行所占比例。某产品在某日没有特征值，就无法参与该日排序；因此稀疏特征排序的资产池子集不断变化，其相关性不能与基于完整截面的相关性直接比较。
 #
-# A feature failing either is recorded as STOP and takes no further part.
+# **陈旧率**是特征值与同一产品前一时段相同的行所占比例。很少变化的特征，会用近乎相同的顺序排列本周和上周的产品；看似预测了什么，其实预测力来自持续性。
+# 变化缓慢不等于失效——季度指标在发布间隔内保持平稳是正常的——但在按周决策的频率下，几乎不动的列无法区分相邻两周。
 #
-# The book names four correctness checks at this point in the pipeline. These are two of
-# them. The other two - whether a feature's timestamp is the moment its information was
-# available, and whether the feature and the label are restricted to the same eligible
-# rows - are settled where the columns are built, in `03_financial_features` and
-# `04_model_based_features`, and cannot be re-derived from the artifacts they write.
+# 任一项未通过，该特征就记为 STOP，不再参与后续筛查。
 #
-# Both are measured on the validation windows, so a feature fitted per fold is judged
-# over the rows where it is out of sample rather than over a span where it does not
-# exist.
+# 教材要求在流水线的此处执行四项正确性检查，这里检查其中两项。另外两项——特征时间戳是否对应其信息实际可用的时点，以及特征和标签是否限定在相同的合格行上——
+# 已在 `03_financial_features` 和 `04_model_based_features` 构建列时处理，无法从它们写出的产物中重新推导。
+#
+# 两项都在验证窗口上衡量，因此按折拟合的特征会在样本外的行上接受评价，而不是在特征尚不存在的区间上评价。
 
 # %%
 coverage = {}
@@ -573,7 +478,7 @@ for feat in all_feature_cols:
     unchanged = ordered.with_columns(
         (pl.col(feat) == pl.col(feat).shift(1).over("product")).alias("unchanged")
     )["unchanged"].sum()
-    # One row per product has no predecessor, so those rows are out of the denominator.
+    # 每种产品的首行没有前一时段，因此不计入分母。
     staleness[feat] = float(unchanged) / max(n_rows - n_symbols, 1)
 
 correctness = {
@@ -606,43 +511,29 @@ if n_fail > 0:
         display(fail_df)
 
 # %% [markdown]
-# ## 2. Does the feature sort next week's returns?
+# <a id="2-does-the-feature-sort-next-weeks-returns"></a>
 #
-# The measure is the **information coefficient**, or IC: on each session, rank the
-# products by the feature, rank the same products by the return they went on to earn,
-# and take the correlation between the two rankings. That gives one number per session,
-# and the series of those numbers is the object this section summarizes. Ranks rather
-# than raw values, because what a long-short book acts on is the order of the products,
-# not the distance between them, and because a single outsized futures return would
-# otherwise dominate the statistic.
+# ## 2. 特征能否对下周收益进行有效排序？
 #
-# The series is computed by `cross_sectional_ic_series`, which pairs the feature and the
-# label on both the session and the product, so a session's correlation is taken across
-# that session's cross-section and nothing else. A session where too few products carry
-# both columns is dropped, as is one where the feature is the same for every product,
-# because a correlation needs the feature to vary across the things being ranked.
+# 衡量指标为**信息系数**（IC）：每个时段内，按特征给产品排序，再按这些产品随后取得的收益排序，并计算两种排序之间的相关性。
+# 每个时段会得到一个数值，本节汇总的就是这组数值。采用排序而非原始值，是因为多空组合依据产品顺序行动，而非产品之间的距离；同时也避免单个异常大的期货收益主导统计量。
 #
-# ### Why the average of that series needs a wider error bar than it looks like it needs
+# 该序列由 `cross_sectional_ic_series` 计算；它同时按时段和产品配对特征与标签，因此每个时段的相关性只基于该时段的截面。若某时段同时拥有两列数值的产品太少，
+# 或该时段所有产品的特征值相同，就会丢弃该时段，因为相关性要求被排序对象之间的特征值存在变化。
 #
-# The label looks forward over several sessions, and it is measured on every session, so
-# two consecutive observations are computed from price windows that overlap almost
-# entirely. They are close to the same measurement made twice. A standard error that
-# treats them as independent therefore counts far more information than the sample
-# holds. Newey-West standard errors correct for exactly this, by estimating how much the
-# series correlates with itself at each lag up to a chosen bandwidth and inflating the
-# error bar accordingly:
+# <a id="why-the-average-of-that-series-needs-a-wider-error-bar-than-it-looks-like-it-needs"></a>
+#
+# ### 为什么该序列的平均值需要更宽的误差区间
+#
+# 标签向前跨越多个时段，并且每个时段都计算一次，因此相邻两项观测使用的价格窗口几乎完全重叠，接近于同一测量做了两次。
+# 若标准误将它们视为独立观测，就会高估样本所含信息量。Newey-West 标准误正是为此进行校正：估计该序列在所选带宽范围内各滞后阶数上的自相关，并据此扩大误差区间：
 #
 # $$N_{\text{eff}} \approx \frac{N}{1 + 2\sum_{k=1}^{q} w_k \hat{\rho}_k}$$
 #
-# where $w_k$ are Bartlett kernel weights and $\hat{\rho}_k$ are the estimated
-# autocorrelations. With a label spanning $h$ overlapping sessions the effective sample
-# is roughly $N / h$, so an uncorrected standard error understates the true one by about
-# $\sqrt{h}$. The bandwidth is the label horizon, taken from the same configuration
-# entry that decides the label, so the two cannot drift apart.
+# 其中 $w_k$ 是 Bartlett 核权重，$\hat{\rho}_k$ 是估计得到的自相关系数。若标签覆盖 $h$ 个重叠时段，有效样本量约为 $N / h$，
+# 因此未校正的标准误会比真实值低约 $\sqrt{h}$。带宽取标签期限，并从同一配置项读取，因此二者不会出现不一致。
 #
-# The three counts printed below are a different quantity from the error bars: they say
-# how many features clear a fixed t-statistic under each correction. They fall as the
-# correction gets stricter, but not in proportion to it.
+# 下方打印的三个计数与误差区间不是同一量：它们表示在不同校正方式下，有多少特征超过固定 t 统计量阈值。校正越严格，计数会下降，但下降幅度并非与校正程度成正比。
 
 # %%
 evaluable_features = [f for f in all_feature_cols if correctness[f]]
@@ -662,38 +553,32 @@ for feat in evaluable_features:
             method="spearman",
             min_obs=MIN_CROSS_SECTION,
         )
-        # A thin session comes back with a null IC; a session where the feature is the
-        # same for every product comes back NaN, which drop_nulls does not remove.
+        # 截面过稀的时段会返回 null IC；若某时段所有产品的特征值相同，则会返回 NaN，而 drop_nulls 不会将其移除。
         .drop_nulls("ic")
         .filter(pl.col("ic").is_not_nan())
         .sort(DATE_COL)
     )
     if len(ic_df) >= MIN_IC_DATES:
-        # The estimator reads the series in stored order, so the sort above is the
-        # caller's responsibility and is kept visible at the call site.
+        # 估计器按照序列的存储顺序读取数据，因此调用方负责排序，并在此处显式保留该步骤。
         ic_results[feat] = compute_ic_hac_stats(ic_df, ic_col="ic", maxlags=HAC_MAXLAGS)
         ic_timeseries[feat] = ic_df
 
 print(f"Measured an IC series for {len(ic_results)} of {len(evaluable_features)} features")
 
 # %% [markdown]
-# ### Is it the same in every validation year?
+# <a id="is-it-the-same-in-every-validation-year"></a>
 #
-# A feature whose IC is positive in one fold and negative in the next has an average
-# that describes no period in the sample. The measure of that is **sign consistency**:
-# the share of validation windows whose mean IC points the same way as the feature's own
-# overall mean.
+# ### 每个验证年份的结果都一致吗？
 #
-# Agreement with its *own* direction is the point. A feature that is negative in every
-# window is exactly as stable as one that is positive in every window, and just as
-# usable - a long-short book takes the short side of it. The strongest associations in
-# this panel are negative, so a rule that scored agreement with a positive sign would
-# make them unpromotable at any threshold.
+# 某特征的 IC 在一折中为正、下一折中为负，那么它的平均值并不能描述样本中的任何一个周期。对此的衡量指标是**符号一致性**：验证窗口中，平均 IC 与该特征总体均值方向相同的比例。
+#
+# 与特征*自身*的方向一致才是重点。每个窗口都为负的特征，与每个窗口都为正的特征同样稳定、同样可用——多空组合可以做空它。该面板中最强的相关关系为负，
+# 因此，若规则只计算与正方向的一致程度，那么无论阈值如何设置，这些特征都无法被提升。
 
 
 # %%
 def fold_mean_ics(ts: pl.DataFrame) -> list[float]:
-    """Mean of an IC series inside each fold's validation window."""
+    """计算 IC 序列在每折验证窗口内的均值。"""
     out = []
     for split in splits:
         window = ts.filter(
@@ -726,30 +611,21 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Correcting for having tested every feature at once
+# <a id="3-correcting-for-having-tested-every-feature-at-once"></a>
 #
-# A significance level of five percent means one test in twenty clears it on noise. Run
-# dozens of tests and a handful of apparent discoveries is the expected outcome even if
-# no feature carries anything. The Benjamini-Hochberg procedure controls the **false
-# discovery rate**: of the features this notebook announces as significant, the expected
-# share that are noise is held to the configured level. It does that by ranking the
-# p-values and comparing each against a threshold that loosens with rank, which is less
-# severe than demanding that no false positive occur at all and is the right trade when
-# the output is a shortlist to investigate rather than a single claim.
+# ## 3. 校正同时检验所有特征的影响
 #
-# **What was searched has to be stated, or the corrected p-value means nothing.** The
-# search here is every column the two upstream notebooks wrote, screened once, against
-# one label. The price-derived columns are the term-structure, carry, momentum,
-# volatility, technical and calendar families built in `03_financial_features`; the
-# model-derived ones are the three families in `04_model_based_features`. Neither
-# notebook generated its columns by scanning parameter grids for association with this
-# label, so the candidate set is not itself the product of a search - which is what makes
-# the count below the right denominator. The search that this correction cannot see is
-# the one across horizons, and Section 3.4 is where that becomes visible.
+# 显著性水平为 5%，意味着即使没有任何特征包含信息，每 20 次检验中也会有一次因噪声而通过。进行几十项检验时，即使没有有效特征，也预期会出现少数表面上的发现。
+# Benjamini-Hochberg 方法控制**错误发现率**：在本笔记本宣布显著的特征中，预期属于噪声的比例不超过配置水平。该方法按 p 值排序，并按排序名次与逐渐放宽的阈值比较；
+# 这比要求完全没有假阳性更宽松，因此适用于产出待进一步调查的候选名单，而非单独作出一个结论。
 #
-# Three tiers are printed. **Uncorrected** ignores both problems. **Newey-West** allows
-# for the overlapping label but not for the number of tests. **False-discovery** allows
-# for both.
+# **必须说明搜索了哪些内容，否则校正后的 p 值没有意义。** 此处的搜索集合是两个上游笔记本写出的全部列，每列都针对同一标签筛查一次。
+# 价格派生列包括 `03_financial_features` 构建的期限结构、carry、动量、波动率、技术和日历特征族；模型派生列则是 `04_model_based_features` 中的三个特征族。
+# 两个笔记本都没有通过扫描参数网格来搜索与该标签的相关性，因此候选集合本身不是搜索的产物；下方的计数才是正确的分母。本校正看不到跨预测期限的搜索，
+# 第 3.4 节会揭示这一点。
+#
+# 下方打印三个层级。**未校正**忽略上述两项问题。**Newey-West** 考虑标签窗口重叠，但不考虑检验次数。**错误发现率校正**则同时考虑二者。
+
 
 # %%
 feature_names = list(ic_results.keys())
@@ -757,7 +633,7 @@ p_values = [ic_results[f]["p_value"] for f in feature_names]
 
 fdr_result = benjamini_hochberg_fdr(p_values, alpha=FDR_ALPHA, return_details=True)
 
-# Build evaluation summary
+# 构建评估汇总表
 eval_summary = pl.DataFrame(
     {
         "feature": feature_names,
@@ -781,15 +657,14 @@ eval_summary = pl.DataFrame(
     },
 ).sort(pl.col("ic_mean").cast(pl.Float64, strict=False).abs(), descending=True)
 
-# The uncorrected tier reads the uncorrected t-statistic; `p_values` above holds the
-# Newey-West one, and reading it here would make the two tiers the same test.
+# 未校正层级读取未校正的 t 统计量；上方 `p_values` 保存的是 Newey-West 校正后的 p 值，若在此读取它，就会使两个层级成为同一种检验。
 n_significant_naive = sum(1 for f in feature_names if abs(ic_results[f]["naive_t_stat"]) > NAIVE_T)
 n_significant_hac = sum(1 for f in feature_names if abs(ic_results[f]["t_stat"]) > NAIVE_T)
 n_significant_fdr = int(fdr_result["n_rejected"])
 
 
 def shrinkage(numerator: int, denominator: int) -> str:
-    """How many times more features the uncorrected test announces, or why there is no ratio."""
+    """未校正检验宣布的特征数是校正后多少倍，或说明为何无法计算该比率。"""
     if denominator == 0:
         return "undefined - the corrected test announces nothing"
     return f"{numerator / denominator:.2f}x"
@@ -803,20 +678,16 @@ print(f"  uncorrected / Newey-West:      {shrinkage(n_significant_naive, n_signi
 print(f"  uncorrected / false-discovery: {shrinkage(n_significant_naive, n_significant_fdr)}")
 
 # %% [markdown]
-# ### The series behind the average
+# <a id="the-series-behind-the-average"></a>
 #
-# Every number above is a one-line summary of the same object, the per-session IC
-# series, and two ways of arriving at a respectable average are invisible in the
-# summary. One is an association confined to a single episode, with the series flat
-# either side of it. The other is a series that changes sign between validation windows
-# and averages to something no period actually earned. So the series is drawn before it
-# is reduced, for the features with the largest absolute average.
+# ### 平均值背后的序列
 #
-# The thin line is the session-by-session IC and it is mostly noise at this width; the
-# heavy line is its rolling mean over about half a year, which is what makes an episode
-# visible. The horizontal lines are the full-sample average and the Newey-West interval
-# around it - the interval covers the uncertainty in the average, not the spread of the
-# series, and the gap between the two is the point of the figure.
+# 上方每个数值都是逐时段 IC 序列的单行摘要，而摘要会掩盖两种看起来同样不错的平均值来源：一种关联只存在于单个阶段，前后序列都很平；
+# 另一种序列在验证窗口间改变符号，平均后得到的值却没有任何周期实际达到。因此，对于绝对平均值最大的特征，先绘出序列，再将其压缩为摘要。
+#
+# 细线是逐时段 IC，在该纵轴尺度下大多表现为噪声；粗线是约半年窗口的滚动均值，可使阶段性表现显现出来。水平线表示全样本平均值及其 Newey-West 置信区间——
+# 区间刻画平均值的不确定性，而非序列本身的分布；图表正是要显示二者的区别。
+
 
 # %%
 series_features = eval_summary.head(LEADING_FOR_SERIES)["feature"].to_list()
@@ -893,13 +764,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Every feature ranked, with the correction attached
+# <a id="every-feature-ranked-with-the-correction-attached"></a>
 #
-# The bars are the average IC, ordered by size, and the number on each is its
-# Newey-West t-statistic. Colour is one thing throughout this section and the next: the
-# feature cleared false-discovery control, or it did not. Reading the two together is
-# the point - a bar can be among the longest and still be uncoloured, which says the
-# association is large relative to the others and small relative to its own uncertainty.
+# ### 全部特征的排序及其校正结果
+#
+# 条形表示平均 IC，并按大小排序；每个条形旁的数值是其 Newey-West t 统计量。本节及下一节中，颜色始终表示同一件事：该特征是否通过错误发现率控制。
+# 二者要结合起来看：条形可能很长，却仍未着色，说明该关联相对其他特征较强，但相对于自身的不确定性仍不够显著。
+
 
 # %%
 top = eval_summary.head(min(RANKED_SHOWN, len(eval_summary))).sort("ic_mean")
@@ -920,8 +791,7 @@ fig = go.Figure(
 for colour, label in ((SURVIVES, "Clears false-discovery control"), (DOES_NOT, "Does not")):
     fig.add_trace(go.Bar(x=[None], y=[None], orientation="h", marker_color=colour, name=label))
 fig.add_vline(x=0, line=dict(color=GRAY_FILLS["border"], width=1))
-# The t-statistic is drawn past the end of its bar, so the axis needs room beyond the
-# longest one or the leftmost label runs into the feature names.
+# t 统计量标注在条形末端之外，因此坐标轴范围必须超出最长条形，否则最左侧标签会与特征名称重叠。
 ic_span = max(abs(value) for value in top["ic_mean"].to_list()) * 1.35
 fig.update_layout(
     template="ml4t",
@@ -945,15 +815,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The same features, one window at a time
+# <a id="the-same-features-one-window-at-a-time"></a>
 #
-# The average above is drawn over the whole span. This is the same quantity computed
-# inside each validation window separately: one dot per window, with the middle one
-# marked. A feature whose dots sit on one side of zero is one the average describes; a
-# feature whose dots straddle zero has an average that is a compromise between periods
-# that disagreed. The dots and the marker are produced by the same function the
-# sign-consistency screen reads, so the marked value is always the middle of the windows
-# drawn beside it.
+# ### 分别查看各窗口中的同一组特征
+#
+# 上方的平均值基于整个样本区间。这里展示同一指标在各验证窗口内分别计算的结果：每个窗口一个点，并标出中位数。若某特征的点都在零的一侧，整体平均值就能描述它；
+# 若这些点跨越零，平均值就折中了相互矛盾的周期。点和标记由符号一致性筛查所用的同一函数生成，因此标记值始终是旁边所绘窗口值的中位数。
+
 
 # %%
 fold_features = [f for f in eval_summary["feature"].to_list() if f in fold_stats][:FOLDS_SHOWN]
@@ -999,12 +867,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### What the overlap correction costs
+# <a id="what-the-overlap-correction-costs"></a>
 #
-# One point per feature: its t-statistic before the correction against its t-statistic
-# after. The dashed line is where the two agree. A point below it in the upper half, or
-# above it in the lower half, is a feature whose evidence was overstated by treating
-# overlapping observations as independent.
+# ### 重叠校正带来的变化
+#
+# 每个特征一个点，横纵坐标分别是校正前和校正后的 t 统计量。虚线表示二者相等。上半区中位于虚线下方的点，或下半区中位于虚线上方的点，
+# 都表示把重叠观测视为独立时高估了该特征的证据强度。
+
 
 # %%
 fig = go.Figure(
@@ -1055,41 +924,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The correction moves points toward the horizontal axis, which is what a positive
-# autocorrelation in the IC series does: the same evidence, counted once instead of
-# several times. False-discovery control then applies a second penalty for the number of
-# features tested, and the features drawn in the survivor colour are the ones that clear
-# both.
+# 校正会将点推向横轴，这正是 IC 序列存在正自相关时应有的效果：同一证据不再被重复计数。错误发现率控制随后再根据特征检验数量施加第二项惩罚，
+# 使用保留色绘出的特征才同时通过两项校正。
 
 # %% [markdown]
-# ### The same features against the other forward horizon
+# <a id="the-same-features-against-the-other-forward-horizon"></a>
 #
-# Everything above reads one label. The case study also builds a longer forward return,
-# and the difference between the two matters for what a strategy could do with a
-# feature: an association that exists at the weekly horizon and has gone by the monthly
-# one cannot be held for a month, whatever its average says. Repeating the measurement
-# at each declared horizon is also what makes the size of the search visible - screening
-# two horizons and reporting the better one is a search the false-discovery correction
-# above cannot see, because it was given one set of p-values.
+# ### 用另一个前向期限评估同一组特征
 #
-# Each horizon is held out of the holdout on its own terms. A longer forward return
-# settles later, so a session safely inside the development period for the weekly label
-# can have its monthly label realized inside the holdout. The sessions within one
-# horizon's reach of the holdout are therefore dropped for that horizon separately.
+# 上方所有内容都只读取一个标签。本案例还构建了一个更长期限的前向收益；两者的差异会影响策略如何使用特征：若某种关联在周频期限存在、到月频期限已消失，
+# 无论其平均值如何，都无法据此持有一个月。在每个已声明的期限上重复测量，也能显示搜索规模——筛查两个期限后只报告较优者，就是上方错误发现率校正无法识别的搜索，
+# 因为它只收到一组 p 值。
 #
-# The count runs over the sessions each *product* trades, not over the sessions the market
-# trades. The products here do not quote the same calendar: the equity-index contract
-# quotes 2,170 sessions in this window and the grains over 3,750, so twenty-one of the
-# market's sessions can be a good deal fewer than twenty-one of a given product's, and a
-# row sealed on the market's calendar can still have its outcome fall inside the holdout.
-# Counting within the product is what makes the seal mean the same thing for every one.
+# 每个期限都按自身的时序边界避开留出集。较长的前向收益较晚才确定，因此某个时段对周频标签而言稳妥地位于开发期内，但对月频标签而言，其结果可能在留出期内才实现。
+# 因此，对每种期限都要分别剔除距离留出集起点不足一个该期限的时段。
 #
-# Two quantities per feature per horizon. The **average IC** is the level. The **IC
-# information ratio** is that average divided by how much it varies across the
-# validation windows, which is a per-unit-of-instability reading of the same thing. The
-# ratio is computed across windows rather than across sessions on purpose: at the longer
-# horizon consecutive sessions overlap far more, so a session-level ratio would flatter
-# the longer horizon for a reason that has nothing to do with the feature.
+# 计数按照每种*产品*自身的交易时段进行，而非按照整个市场的交易时段。这里各产品使用不同日历：股指合约在该窗口内有 2,170 个时段，谷物合约则超过 3,750 个；
+# 因此市场的 21 个时段可能远少于某种产品自身的 21 个时段，按市场日历封存的一行，其结果仍可能落入留出集。按产品自身计数才能让封存对所有产品含义一致。
+#
+# 每个特征、每个期限报告两个量。**平均 IC**表示相关性的水平。**IC 信息比率**是该平均值除以其在验证窗口之间的变化幅度，可视为按单位不稳定性衡量同一指标。
+# 信息比率有意按窗口而非时段计算：较长期限下相邻时段的重叠程度更高，按时段计算会因此抬高较长期限的比率，而这与特征本身无关。
 
 # %%
 leaders = eval_summary.head(HORIZON_SHOWN)["feature"].to_list()
@@ -1100,12 +954,9 @@ for variant_label, variant_horizon in LABEL_HORIZONS.items():
         .filter(pl.col("position") == 0)
         .select([*JOIN_COLS, variant_label])
     )
-    # A label advances over the sessions its own product trades, and the products do not
-    # trade the same sessions: RTY quotes 2,170 of the 3,853 in this window while the
-    # grains quote over 3,750. Counting the horizon on the market's calendar therefore
-    # lands short for a product that skips sessions, and the row it leaves in has its
-    # outcome realized inside the holdout. So each row's settling session is found within
-    # its own product, and a row is kept only when that session falls before the holdout.
+    # 标签期限按产品自身的交易时段推进，而各产品交易时段并不相同：RTY 在该窗口内有 2,170 个时段，谷物则超过 3,750 个。
+    # 因此若按全市场日历计算期限，对跳过部分时段的产品就会少算；留下的那行，其结果可能在留出集内才确定。于是每行都在所属产品的序列中查找结果确定时段，
+    # 且只有该时段早于留出集时才保留该行。
     sealed = (
         variant.sort(["product", DATE_COL])
         .with_columns(pl.col(DATE_COL).shift(-variant_horizon).over("product").alias("_settles"))
@@ -1215,33 +1066,24 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. What shape is the relationship?
+# <a id="4-what-shape-is-the-relationship"></a>
 #
-# A correlation says a feature and the return move together; it does not say the
-# relationship is one a model can use in a straight line. This section splits the
-# products into five buckets by the feature and reads off the average return in each,
-# from the lowest bucket to the highest. A profile that rises or falls all the way
-# across is one a single coefficient can carry. One that turns in the middle says the
-# information is there but a linear model cannot reach it, and a tree-based model in a
-# later notebook could.
+# ## 4. 这种关系呈现什么形态？
 #
-# **The buckets are formed inside each session and every session counts once.** The
-# correlation beside them ranks products against each other on a given day, so the
-# profile has to be built the same way. Cutting the buckets once over every row of the
-# panel would sort an observation from one year against one from another and let the
-# feature's movement over time stand in for its spread across products, which is a
-# different question with a different answer - and one whose profile could contradict
-# the correlation it sits next to, with nothing in the notebook to reconcile them.
+# 相关性说明特征与收益共同变化，却不能说明二者关系是否可以由模型用一条直线表达。本节按特征将产品分成五档，并从最低档到最高档读取各档平均收益。
+# 若收益从头到尾持续上升或下降，一个系数就能表示这种关系；若在中间转向，则说明存在信息，但线性模型无法捕捉，后续笔记本中的树模型或许可以。
 #
-# Two summaries are drawn per bucket. The **mean** is what a book holding every product
-# in the bucket would earn. The **median** is the typical product. Where they disagree,
-# the difference is a few large returns rather than the shape of the relationship, and a
-# rank correlation follows the median.
+# **每个时段内部单独分档，且每个时段权重相同。** 旁边的相关性是在某日对产品相互排序，因此收益剖面也必须采用相同方式构建。
+# 若在整个面板的所有行上只分一次档，就会把不同年份的观测放在一起排序，让特征随时间的变化代替其跨产品的差异；这回答的是另一个问题，也可能与旁边的相关性相矛盾，
+# 而笔记本中没有任何办法调和这种矛盾。
+#
+# 每档绘制两个汇总值。**均值**表示持有该档所有产品的组合会取得什么收益；**中位数**代表典型产品。二者不一致时，差异来自少数大额收益，而非关系形态；
+# 秩相关更接近中位数所反映的情况。
+
 
 # %% [markdown]
-# The panels show the features that cleared false-discovery control first, then the next
-# largest by absolute correlation, so the figure stays informative when few features
-# clear it.
+# 图中优先展示通过错误发现率控制的特征，其余位置再展示绝对相关性最大的特征，因此即使通过校正的特征很少，图表仍然有信息量。
+
 
 # %%
 fdr_shape = eval_summary.filter(pl.col("fdr_sig").fill_null(False))["feature"].to_list()
@@ -1269,9 +1111,7 @@ for feat in top_features_for_shape:
         "q_medians": profile.medians,
         "spread": profile.spread,
     }
-    # The recorded shape score is the rank correlation between the bucket's position
-    # and its mean return: one at a profile that rises all the way across, minus one at
-    # one that falls all the way, near zero at one that turns in the middle.
+    # 记录的形态得分是分桶位置与平均收益之间的秩相关：剖面一路上升时为 1，一路下降时为 -1，在中间转向时接近零。
     monotonicity_scores[feat] = profile.monotonicity
 
 # %%
@@ -1307,8 +1147,7 @@ if quantile_spreads:
             row=r + 1,
             col=c + 1,
         )
-    # One y range across the panels: the point of the panels side by side is that their
-    # heights are comparable, which independent auto-scaling would destroy.
+    # 所有面板共用一个 y 轴范围：并排绘制是为了比较其高度，若分别自动缩放就会破坏这一点。
     span = max(
         abs(value)
         for feat in feats_to_show
@@ -1335,61 +1174,39 @@ if quantile_spreads:
     )
 
 # %% [markdown]
-# Three things to read off these panels. Whether the profile runs all the way across or
-# turns, which is what decides whether a single coefficient can carry it. Whether it
-# runs in the direction the feature's correlation implies. It usually will, because both
-# are formed within the session, but they are different statistics - a profile that is
-# flat at the ends and turns in the middle can average out either way - so a disagreement
-# is something to look into rather than a result to accept. And whether the median markers
-# track the bars: where they do, the shape is a property of the typical product; where a
-# bar runs well past its marker, that bucket's average is a few large returns.
+# 从这些面板中应读出三点：收益剖面是一路上升/下降还是中途转向，这决定了单一系数能否表示它；收益是否沿相关性所暗示的方向变化。二者通常一致，
+# 因为都在时段内构造，但它们是不同统计量——若剖面两端平坦、中间转向，平均值可能朝任一方向，因此二者不一致时应进一步调查，而不是直接接受结果。
+# 还要看中位数标记是否跟随条形：若跟随，关系形态属于典型产品；若条形显著超出标记，则该档的均值由少数大额收益拉动。
 #
-# A profile that climbs to the fourth bucket and gives part of it back at the fifth is
-# common and is worth separating from a flat one. The information is real, and a linear
-# coefficient fitted across the ranks has to average the reversal away, while a
-# tree-based model can isolate the top bucket instead.
+# 收益剖面升至第四档、第五档又回落一部分的情况很常见，值得与平坦关系区分开。信息确实存在，但线性模型只能对各档排序拟合一个系数，因而会把这种反转平均掉；
+# 树模型则可以单独捕捉最高档。
 
 # %% [markdown]
-# ## 5. Which candidates are the same evidence twice?
+# <a id="5-which-candidates-are-the-same-evidence-twice"></a>
 #
-# Two features that are nearly the same number under different names do not carry twice
-# the information, but a screen that tests both counts them as two findings, and a model
-# fitted on both splits one effect across two coefficients that then move against each
-# other. This section does two things about that: it groups the features into families
-# by what they are built from, and it ranks the individual pairs whose correlation is
-# high enough that they should be read as one piece of evidence.
+# ## 5. 哪些候选特征重复表达了同一证据？
 #
-# The grouping is by name, because the names were assigned by construction upstream: a
-# column built from the term structure carries a term-structure prefix. That makes the
-# assignment cheap and it makes it brittle in one specific way - a column renamed
-# upstream falls to the catch-all family, so the catch-all is worth looking at rather
-# than skipping.
+# 两个名称不同、但数值几乎相同的特征并不包含双倍信息；筛查若分别检验它们却会计为两项发现，而同时拟合二者的模型会把一个效应分摊到两个彼此抵消的系数上。
+# 本节对此做两件事：按特征的构造来源分组，并列出相关性足够高、应作为同一项证据看待的特征对。
 #
-# What the families are built from:
+# 分组依据是名称，因为名称在上游按构造来源指定：期限结构特征的列名带有期限结构前缀。这样分组成本低，但有一个脆弱点——若上游重命名某列，它就会被归入兜底类别；
+# 因此值得查看兜底类别，而不能直接跳过。
 #
-# - **carry** - the gap between the price of the contract nearest to delivery and the one
-#   behind it, and how that gap has been moving. Where the near contract trades above the
-#   deferred one, a long position that rolls forward as delivery approaches moves into a
-#   cheaper contract whose price then converges upward toward the spot market, and the
-#   size of the gap is the standard measure of what that is worth. Also here: the
-#   curvature of the price ladder across the three contracts, which says whether the gap
-#   widens evenly or bends.
-# - **momentum** - past returns over various lookbacks, and their rate of change.
-# - **volatility** - realized variability of the product's own returns, at several
-#   lookbacks and in ratios between them.
-# - **sharpe** - a past return divided by the volatility over the same window.
-# - **technical** - chart quantities such as the relative strength index, distance from
-#   a moving average, and distance from a running high or low.
-# - **calendar** - where in the year or in the roll cycle the session falls.
-# - **temporal_arima**, **temporal_regime**, **temporal_fft** - the three model-derived
-#   families: a forecast from a fitted time-series model and its error, the probability
-#   of being in a fitted market state, and quantities read off the frequency content of
-#   the price series.
+# 各特征族的构造来源如下：
+#
+# - **carry**——最接近交割的合约与其后一个合约之间的价差，以及价差的变化。若近月合约价格高于远月合约，多头随交割临近而向后展期时会转入价格更低的合约，
+#   该合约价格随后向现货价格收敛；价差大小是衡量这项收益的标准指标。此类特征还包括三个合约价格梯级的曲率，用于判断价差是均匀扩大还是呈弯曲形态。
+# - **动量**——不同回看窗口内的历史收益及其变化率。
+# - **波动率**——产品自身收益的实际变异程度，包含多个回看窗口及其比值。
+# - **夏普比率**——某一历史窗口的收益除以同一窗口内的波动率。
+# - **技术指标**——相对强弱指数、价格偏离移动平均线的距离、以及距离滚动高点或低点的程度等图表指标。
+# - **日历**——时段在一年或展期周期中的位置。
+# - **temporal_arima**、**temporal_regime**、**temporal_fft**——三个模型派生特征族：时序模型拟合后的预测及误差、处于某个拟合市场状态的概率，以及从价格序列频率成分中提取的量。
 
 
 # %%
 def assign_feature_family(name: str) -> str:
-    """Map a feature name to the family it was built from."""
+    """将特征名称映射到其构造来源对应的特征族。"""
     if any(k in name for k in ["carry", "curvature"]):
         return "carry"
     if name.startswith("ret_") or "mom" in name.lower():
@@ -1409,8 +1226,8 @@ def assign_feature_family(name: str) -> str:
 
 families = {feat: assign_feature_family(feat) for feat in all_feature_cols}
 
-# The model-derived columns are grouped by the estimator that produced them instead,
-# because what they share is the model, not the price quantity underneath it.
+# 模型派生列则按生成它们的估计器分组，因为它们共有的是模型，而非底层价格指标。
+
 for feat in temporal_cols:
     if "regime" in feat.lower() or "hmm" in feat.lower():
         families[feat] = "temporal_regime"
@@ -1422,10 +1239,9 @@ for feat in temporal_cols:
         families[feat] = "temporal_other"
 
 # %% [markdown]
-# The pairwise correlations are taken over a sample of the sessions rather than all of
-# them. The quantity is a correlation between two feature columns, which changes slowly
-# over the sample, so a few hundred sessions estimate it as well as every session and at
-# a fraction of the cost of a full pairwise matrix over the whole panel.
+# 两两相关性只基于部分时段计算，而非使用全部时段。该指标衡量两个特征列之间的相关性，在样本期内变化缓慢，因此只用数百个时段就能达到与全样本相近的估计效果，
+# 而计算成本只是整个面板完整两两相关矩阵的一小部分。
+
 
 # %%
 CORRELATION_SAMPLE_SESSIONS = 200
@@ -1450,12 +1266,12 @@ print(
 )
 
 # %% [markdown]
-# ### Which families the candidates fall into
+# <a id="which-families-the-candidates-fall-into"></a>
 #
-# One row per family: how many features it contributes, how strong their correlations
-# are on average, and how many of them cleared false-discovery control. The average
-# absolute correlation says which family is worth the reader's attention; the signed
-# average says whether the family points one way or cancels itself out.
+# ### 候选特征所属的特征族
+#
+# 每个特征族一行：该族贡献的特征数、平均相关性强度，以及通过错误发现率控制的特征数。平均绝对相关性显示哪些特征族值得关注；带符号的平均值则显示该族总体方向一致还是相互抵消。
+
 
 # %%
 fdr_sig_features = set(eval_summary.filter(pl.col("fdr_sig").fill_null(False))["feature"].to_list())
@@ -1484,18 +1300,17 @@ with pl.Config(tbl_rows=fam_df.height):
     display(fam_df)
 
 # %% [markdown]
-# ### The strongest pairs
+# <a id="the-strongest-pairs"></a>
 #
-# A full correlation matrix over this many features has tick labels too small to read
-# and is mostly empty space. What has to be decided is which pairs are one piece of
-# evidence counted twice, so the strongest are ranked instead. The count above the
-# threshold is printed rather than written into the title, so it cannot go stale.
+# ### 相关性最强的特征对
+#
+# 对如此多的特征绘制完整相关矩阵会让刻度标签小到无法阅读，且大部分区域都是空白。需要判断的是哪些特征对重复计为同一项证据，因此改为对相关性最强的特征对排序。
+# 超过阈值的数量会打印在标题之外，避免数量变化后标题内容过时。
 
 # %%
 ranked_pairs = sorted(high_corr_pairs, key=lambda item: -abs(item[2]))[:TOP_PAIRS]
 if ranked_pairs:
-    # Anchored at zero and extended only as far as the pairs actually reach, so a set of
-    # pairs that are all one sign does not leave half the axis empty.
+    # 坐标轴以零为起点，并只延伸到特征对实际达到的范围；这样即使所有特征对的相关系数同号，也不会让半条坐标轴空着。
     rhos = [rho for _, _, rho in ranked_pairs]
     pair_range = [min(0.0, min(rhos)) - 0.05, max(0.0, max(rhos)) + 0.05]
     fig = go.Figure(
@@ -1530,58 +1345,38 @@ if ranked_pairs:
     )
 
 # %% [markdown] tags=["results"]
-# **The carry family runs negative over these validation windows, and the screen reports
-# that rather than resolving it.** The textbook reading of carry says the product whose
-# nearby contract trades furthest above its deferred contract is the one that pays a long
-# holder who rolls forward, so a ranking on carry is normally taken long at the top. What
-# the ranking figure shows over these windows is the opposite sign for the family, and
-# the strongest member is the five-day change in carry rather than its level - a product
-# whose carry has just risen did worse over the following week than one whose carry has
-# just fallen.
+# **在这些验证窗口中，carry 特征族呈负向关联；筛查只报告这一结果，不试图解释它。** 教材对 carry 的解释是：近月合约相对于远月合约溢价最大的产品，
+# 会让向后展期的多头持有人获利，因此通常在 carry 排名中做多最靠前的产品。但这些窗口中的排序图显示该特征族方向相反，
+# 其中最强的特征是 carry 的 5 日变化而非其水平——carry 刚刚上升的产品，随后一周表现差于 carry 刚刚下降的产品。
 #
-# Two readings survive this evidence and it does not separate them. Either the premium
-# is absent or reversed in this universe over this period, or the level and the change
-# carry different information and a screen that ranks them side by side is mixing two
-# effects. Nothing here settles it: a univariate correlation over one window and one
-# horizon is not the instrument for that, and a model with both columns in front of it
-# is. What the screen owes the reader is that the sign is visible rather than folded
-# into a ranking on magnitude, which is why the ranking figure is drawn signed.
+# 现有证据支持两种解释，但无法将它们区分开：在该资产池和时期，carry 溢价可能不存在或方向反转；也可能是 carry 水平与变化包含不同信息，
+# 将二者并列排序的筛查混合了两种效应。此处无法定论：单一窗口、单一预测期限下的单变量相关性不是解决该问题的工具，包含这两列的模型才是。
+# 筛查应向读者展示相关性符号，而非将它折叠进绝对值排序；这就是排序图保留正负方向的原因。
 
 # %% [markdown]
-# ## 6. One decision per feature
+# <a id="6-one-decision-per-feature"></a>
 #
-# Book Table 7.2's three outcomes, assigned by the rule below.
+# ## 6. 每个特征一项决定
 #
-# | Decision | Criteria | Route |
+# 按下方规则指定教材表 7.2 中的三种结果。
+#
+# | 决策 | 条件 | 路径 |
 # |----------|----------|-------|
-# | **STOP** | fails the coverage or staleness gate | - |
-# | **PROCEED** | clears false-discovery control | confirmation |
-# | **PROCEED** | keeps its own sign in enough validation windows *and* its average correlation clears the floor | exploration |
-# | **REVISE** | everything else | - |
+# | **STOP** | 未通过覆盖率或陈旧率门槛 | - |
+# | **PROCEED** | 通过错误发现率控制 | 确认 |
+# | **PROCEED** | 足够多的验证窗口中方向与总体方向一致，*且*平均相关性超过下限 | 探索 |
+# | **REVISE** | 其他所有情况 | - |
 #
-# **The two routes to PROCEED are alternatives, not conditions.** A feature needs one of
-# them, so the count of features reaching PROCEED can exceed the count that cleared
-# false-discovery control, and the two populations are not interchangeable. The `note`
-# column on every row records which route fired, and reading the decision without it
-# treats a confirmed feature and an unconfirmed one as the same finding.
+# **通往 PROCEED 的两条路径是二选一，而非需要同时满足的条件。** 特征只需符合其中一条，因此达到 PROCEED 的特征数可能多于通过错误发现率控制的数量，
+# 两类特征不能互换看待。每行的 `note` 列记录触发了哪条路径；若只读决策而不看该列，就会把已确认和未确认的特征当作同一种发现。
 #
-# **The exploration route is a filter, not a test.** Section 7.4 distinguishes an
-# exploration pass, which promotes on stability rather than on peak significance, from a
-# confirmation pass. This is the former. It exists because false-discovery control on a
-# thirty-product cross-section at a weekly cadence will often clear nothing at all, and
-# a screen that returns an empty shortlist has not told the modelling notebooks anything
-# about which candidates are worth their compute. Its correlation floor is a judgement
-# about how weak an association can be and still be worth carrying into a strategy that
-# pays the cost components `config/setup.yaml` declares for the backtest - commission,
-# bid-ask spread and roll slippage. There is no conversion from a rank correlation to a
-# return that would let the floor be computed from those costs, which is exactly why it
-# is stated rather than derived, and why a feature reaching PROCEED through this route
-# has not been confirmed by anything.
+# **探索路径是筛选器，不是检验。** 第 7.4 节区分两种流程：探索流程根据稳定性而非峰值显著性提升候选，确认流程则不同。这里采用的是前者。
+# 这是因为在 30 种产品的周频截面上，错误发现率控制通常一个特征也无法通过；若筛查返回空候选名单，建模笔记本就无法据此判断哪些候选值得消耗计算资源。
+# 相关性下限是一个判断标准：关联弱到什么程度时，仍值得纳入需承担 `config/setup.yaml` 所声明回测成本的策略——佣金、买卖价差和展期滑点。
+# 秩相关无法换算为收益，因此不能根据这些成本计算出该下限；这正是下限需要明确给出而不能推导的原因，也说明通过此路径进入 PROCEED 的特征尚未得到确认。
 #
-# **REVISE means not ruled out.** It is not a weaker version of PROCEED and not a
-# rejection: it says this screen found no standalone evidence, and a feature can be
-# worthless alone and useful in combination with others. Only STOP is a judgement that
-# the column itself is unusable.
+# **REVISE 表示尚未排除。** 它既不是较弱的 PROCEED，也不是拒绝：它表示本次筛查未发现该特征独立有效的证据；一个特征单独使用可能无效，与其他特征组合时却可能有用。
+# 只有 STOP 表示该列本身不可用。
 
 # %%
 triage = {}
@@ -1606,16 +1401,15 @@ for feat in all_feature_cols:
         triage[feat] = ("REVISE", "not_significant_standalone")
 
 # %% [markdown]
-# ### The record this notebook hands on
+# <a id="the-record-this-notebook-hands-on"></a>
 #
-# One row per candidate feature, carrying the decision and everything the decision was
-# made from, so a reader can disagree with the rule without re-running the screen.
-# `20_strategy_synthesis/02_feature_evaluation` reads this file for all nine case
-# studies and compares how much each of them found.
+# ### 本笔记本交付的记录
 #
-# The per-session correlation series is written beside it, in long form. It is the raw
-# object every scalar above summarizes, and it is what the figures in Section 3 are
-# drawn from.
+# 每个候选特征一行，记录决策及作出该决策所依据的全部内容，使读者无需重新运行筛查即可对规则提出异议。`20_strategy_synthesis/02_feature_evaluation` 会读取全部九个案例的该文件，
+# 并比较各案例发现了多少内容。
+#
+# 逐时段相关系数序列以长表形式一并写出。它是上方各标量所汇总的原始数据，也是第 3 节图表的来源。
+
 
 # %%
 ledger_rows = []
@@ -1656,7 +1450,10 @@ print(f"Wrote {display_path(EVAL_DIR / 'triage_ledger.parquet')}, {triage_ledger
 print(f"Wrote {display_path(EVAL_DIR / 'ic_timeseries.parquet')}, {ic_ts_all.height} rows")
 
 # %% [markdown]
-# ### How the decisions divide, and by which route
+# <a id="how-the-decisions-divide-and-by-which-route"></a>
+#
+# ### 各类决定的数量及其进入路径
+
 
 # %%
 decision_summary = (
@@ -1668,66 +1465,32 @@ with pl.Config(tbl_rows=decision_summary.height, fmt_str_lengths=40):
     display(decision_summary)
 
 # %% [markdown] tags=["results"]
-# **What this screen decided, and how much it is worth.** Few features clear
-# false-discovery control here, and that is a property of the measurement rather than a
-# fault in the screen. A rank correlation across thirty products carries little
-# information on any one session, and the overlapping weekly label means the sessions
-# are far from independent, so the effective sample behind each average is a fraction of
-# the number of sessions. A feature has to be strong to clear multiplicity correction
-# under those conditions.
+# **本次筛查作出了什么决定，这些决定有多大分量。** 通过错误发现率控制的特征很少，这是测量方式本身的性质，并非筛查有误。30 种产品之间的秩相关在单个时段所含信息有限，
+# 周频标签窗口相互重叠也使各时段远非独立，因此每个平均值背后的有效样本量只是时段数的一部分。在这种条件下，特征必须很强才能通过多重检验校正。
 #
-# **Most of what reaches PROCEED gets there by the exploration route.** With five
-# validation windows, sign consistency takes only six possible values and the bar is
-# agreement in three of them, which an association with no substance clears about half
-# the time. So the route rules out a correlation confined to one episode and establishes
-# nothing beyond that. A reader of the ledger who treats a feature promoted this way as
-# a finding has been misled by their own summary, which is why the route is recorded per
-# row.
+# **大多数进入 PROCEED 的特征都通过探索路径。** 五个验证窗口下，符号一致性只有六种可能取值；门槛要求其中三个方向一致，而没有实际内容的关联也约有一半概率达到该门槛。
+# 因此，这条路径可以排除仅在单个阶段出现的相关性，但不能证明更多。若读者把通过此路径提升的特征当作已证实发现，就会被自己的摘要误导；这就是为何要逐行记录进入路径。
 #
-# This notebook does not pronounce on the case study. Screening features one at a time
-# is necessary and not sufficient, and whether anything here is tradable is decided by a
-# backtest several notebooks later.
+# 本笔记本不对整个案例作最终判断。逐一筛查特征是必要条件，但不是充分条件；这些特征能否交易，要由后续几本笔记本中的回测决定。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **State the size of the search next to the p-value.** The three counts above differ
-#    by a wide margin, and the gap is the price of having tested every feature rather
-#    than one. A significance claim without the search that produced it cannot be read
-#    at all, which is why the searched set is printed rather than described.
-# 2. **Measure the association where the feature is out of sample.** Features fitted per
-#    fold are out of sample only inside their own validation window. Measured over the
-#    whole development span, their coverage would be whatever share of it the folds
-#    happen to reach, and the correctness gate would read that design property as a
-#    broken column. Screening every candidate on the same rows is also what makes the
-#    ranking a ranking of features rather than of windows.
-# 3. **Judge stability against the feature's own direction.** A feature that is
-#    consistently negative is as usable as one that is consistently positive, and a rule
-#    that counts positive windows makes a reliable inverse predictor unpromotable no
-#    matter what threshold it is given.
-# 4. **Form the buckets the same way the correlation ranks.** Cutting quantiles across
-#    the pooled panel instead of within each session answers a question about the
-#    feature over time while the correlation beside it answers one about the feature
-#    across products, and the two can then appear to corroborate each other while
-#    disagreeing.
-# 5. **Repeat the measurement at every horizon the case study declares.** Screening two
-#    horizons and reporting the better one is a search that the multiplicity correction
-#    was not given and cannot see.
-# 6. **Know what a decision here is worth.** Only STOP says a column is unusable.
-#    PROCEED through the confirmation route is a finding; PROCEED through the
-#    exploration route is a candidate; REVISE is neither an endorsement nor a rejection.
+# ## 要点
 #
-# **Known limitations.** The screen is univariate, so a feature that carries information
-# only in combination with another is invisible to it. It reads one label in detail and
-# the other only at the horizon profile. Sign consistency across five windows is a coarse
-# statistic. And the correlation floor on the exploration route is a judgement about
-# costs rather than a quantity estimated from the data, so it is the part of the rule
-# most worth disagreeing with.
+# 1. **在 p 值旁注明搜索规模。** 上方三个计数相差很大，这种差距正是同时检验所有特征而非只检验一个特征的代价。若不说明产生显著性结论的搜索范围，
+#    该结论便无法解读；因此这里直接打印搜索集合，而非只作描述。
+# 2. **在特征处于样本外的范围内衡量关联。** 按折拟合的特征仅在自身验证窗口内是样本外的。若在整个开发期内衡量，其覆盖率取决于各折恰好覆盖了开发期的多少；
+#    正确性门槛会把这一设计属性误判为列有问题。让所有候选特征在同一组行上接受筛查，也能确保排序比较的是特征，而非窗口。
+# 3. **依据特征自身的方向判断稳定性。** 每个窗口都为负的特征与每个窗口都为正的特征同样可用；若规则只统计正方向窗口，无论阈值如何设置，稳定的反向预测因子都无法被提升。
+# 4. **按与相关性排序相同的方式分桶。** 若对合并后的整个面板分位分桶，而非在每个时段内部进行分桶，回答的将是特征随时间变化的问题；旁边的相关性回答的却是特征跨产品变化的问题。
+#    两项结果可能看起来相互印证，实际上却彼此矛盾。
+# 5. **在案例声明的每个预测期限上重复衡量。** 筛查两个期限后只报告较优者，相当于进行了多重检验校正未覆盖、也无法发现的一项搜索。
+# 6. **弄清此处各项决定代表什么。** 只有 STOP 表示该列不可用；通过确认路径进入 PROCEED 才算发现，通过探索路径进入 PROCEED 只是候选；REVISE 既不代表认可，也不代表拒绝。
 #
-# **What reads this.** `20_strategy_synthesis/02_feature_evaluation` (Ch20) loads the
-# ledger from all nine case studies and compares what each of them found. The modelling
-# notebooks that follow this one, starting with [`06_linear`](06_linear.ipynb) (Ch11),
-# load the full feature set through `load_modeling_dataset` and do their own selection
-# with the model in hand; they do not read this ledger, and the decisions here are a
-# record of what a univariate screen could establish rather than a filter applied
-# downstream.
+# **已知局限。** 该筛查是单变量的，因此看不到只有与其他特征组合后才包含信息的特征。它详细评估一个标签，对另一个标签则只在期限剖面中读取。五个窗口上的符号一致性是粗略统计量。
+# 探索路径中的相关性下限是基于成本作出的判断，而非从数据估计所得，因此这是最值得质疑的一项规则。
+#
+# **读取方。** `20_strategy_synthesis/02_feature_evaluation`（第 20 章）会加载全部九个案例的台账，并比较各自的发现。本笔记本之后的建模笔记本从第 11 章的
+# [`06_linear`](06_linear.ipynb) 开始，会通过 `load_modeling_dataset` 加载完整特征集，并结合具体模型自行筛选；它们不会读取此台账。这里的决定记录的是单变量筛查能够确立什么，
+# 而非应用于下游的过滤条件。

@@ -1,13 +1,12 @@
-"""Tests for case_studies/utils/uncertainty.py CSCV partition + PBO smoke.
+"""测试 ``case_studies/utils/uncertainty.py`` 的 CSCV 分区与 PBO 冒烟路径。
 
-Covers two pieces P2.5 added:
+覆盖 P2.5 新增的两部分：
 
-1. ``_cscv_split_pairs`` — IS/OOS partition shape and balance for
-   ``n_folds`` in {2, 3, 4}, including the asymmetric odd-fold case.
-2. ``compute_cohort_metrics`` end-to-end with a ``fold_returns_by_hash``
-   argument, asserting that ``pbo`` / ``pbo_median_oos_rank`` /
-   ``pbo_mean_degradation`` come back populated (i.e. the
-   ``compute_pbo`` field-name and partition wiring is intact).
+1. ``_cscv_split_pairs``：当 ``n_folds`` 为 2、3、4 时，检查 IS/OOS 分区形状与
+   平衡关系，包括折数为奇数时的非对称情况。
+2. 向 ``compute_cohort_metrics`` 传入 ``fold_returns_by_hash`` 做端到端检查，确认
+   ``pbo``、``pbo_median_oos_rank`` 与 ``pbo_mean_degradation`` 均有值，即
+   ``compute_pbo`` 字段名和分区连接保持正确。
 """
 
 from __future__ import annotations
@@ -26,9 +25,9 @@ import pytest
 @pytest.mark.parametrize(
     "n_folds, is_half, oos_half",
     [
-        (2, 1, 1),  # balanced
-        (3, 1, 2),  # asymmetric — OOS gets the extra fold
-        (4, 2, 2),  # balanced
+        (2, 1, 1),  # 平衡分区
+        (3, 1, 2),  # 非对称分区，多出的一折分给 OOS
+        (4, 2, 2),  # 平衡分区
     ],
 )
 def test_cscv_split_pairs_partition_shape(n_folds: int, is_half: int, oos_half: int) -> None:
@@ -44,11 +43,10 @@ def test_cscv_split_pairs_partition_shape(n_folds: int, is_half: int, oos_half: 
     assert is_perf.shape == (expected_n, k_variants)
     assert oos_perf.shape == (expected_n, k_variants)
 
-    # Every row must be the mean of `is_half` folds (IS) and
-    # `oos_half` folds (OOS) of the original matrix — verified by
-    # reconstructing the underlying sums.
+    # 每一行都必须分别是原矩阵中 ``is_half`` 个 IS 折和 ``oos_half`` 个 OOS 折的
+    # 均值；通过重建底层总和进行验证。
     for row_is, row_oos in zip(is_perf, oos_perf, strict=True):
-        # IS mean × is_half + OOS mean × oos_half == sum of all folds
+        # IS 均值 × is_half + OOS 均值 × oos_half == 全部折之和
         total = fold_sharpes.sum(axis=0)
         reconstructed = row_is * is_half + row_oos * oos_half
         np.testing.assert_allclose(reconstructed, total, atol=1e-12)
@@ -63,11 +61,11 @@ def test_cscv_split_pairs_single_fold_returns_empty() -> None:
 
 
 def test_compute_cohort_metrics_populates_pbo_with_fold_returns() -> None:
-    """End-to-end smoke: PBO fields must come back non-null when
-    ``fold_returns_by_hash`` is supplied for >=2 variants with >=2 folds.
+    """端到端冒烟检查：至少 2 个变体且至少 2 折时，传入
+    ``fold_returns_by_hash`` 后，PBO 字段必须为非空。
 
-    The pre-P2.5 code called ``compute_pbo(fs, fs)`` and read the wrong
-    PBOResult attribute names — both bugs would surface here as NULLs.
+    P2.5 之前的代码会调用 ``compute_pbo(fs, fs)``，并读取错误的 ``PBOResult``
+    属性名；这两类问题都会在本测试中表现为 NULL。
     """
     from case_studies.utils.uncertainty import compute_cohort_metrics
 
@@ -84,8 +82,8 @@ def test_compute_cohort_metrics_populates_pbo_with_fold_returns() -> None:
         ret = rng.normal(loc=mu / 252, scale=0.01, size=n_periods)
         return pl.DataFrame({"timestamp": timestamps, "ret": ret})
 
-    # Three "variants" with hash-shaped keys (32 hex chars satisfies any
-    # downstream FK convention; here we just need stable dict keys).
+    # 构造 3 个“变体”，键采用 32 位十六进制 hash 形式，可满足下游外键约定；
+    # 本测试只要求字典键稳定。
     returns_by_hash = {f"{i:032x}": _make_frame(mu=mu) for i, mu in enumerate([0.05, 0.08, 0.12])}
 
     n_folds = 4
@@ -105,7 +103,7 @@ def test_compute_cohort_metrics_populates_pbo_with_fold_returns() -> None:
     assert out["leader_hash"] in returns_by_hash
     assert out["k_variants"] == 3
 
-    # PBO fields must be populated (the bug-surface check).
+    # PBO 字段必须有值，这是历史缺陷的直接检查面
     assert out["pbo"] is not None
     assert 0.0 <= out["pbo"] <= 1.0
     assert out["pbo_n_combinations"] == float(comb(n_folds, n_folds // 2))
@@ -115,14 +113,9 @@ def test_compute_cohort_metrics_populates_pbo_with_fold_returns() -> None:
 
 
 def test_an_overlay_that_sits_out_the_first_sessions_still_gets_a_paired_bootstrap() -> None:
-    """A risk overlay exists to sit out sessions, and that must not cost it the comparison.
+    """风险叠加规则的用途之一就是让策略在某些时段空仓，这不能使其失去参与比较的资格。
 
-    The two series reach the bootstrap pre-aligned on the timestamp, so position i is the same
-    session on both sides. Coercing each side on its own breaks that: the leading run of zeros
-    is trimmed per series, so a challenger that stays flat while its carrier trades comes out
-    shorter and the equal-length precondition refuses the pair. ``17_risk_management`` raised on
-    every overlay for this reason. The trim has to be taken once, over both sides, so that what
-    is dropped is the prefix where neither side had a position.
+    两个序列进入自助法前已按时间戳对齐，位置 i 在两侧代表同一时段。若分别转换两侧，开头的零收益段会被各自裁剪；当载体交易而挑战方案空仓时，后者就会更短，等长前置条件因而拒绝配对。``17_risk_management`` 曾因此对所有风险叠加方案报错。裁剪必须同时作用于两侧，只删除双方都尚未持仓的前缀。
     """
     from case_studies.utils.uncertainty import compute_paired_uncertainty
 
@@ -142,14 +135,9 @@ def test_an_overlay_that_sits_out_the_first_sessions_still_gets_a_paired_bootstr
 
 
 def test_a_paired_bootstrap_keeps_the_sessions_the_overlay_sat_out() -> None:
-    """Only the leading sessions on which NEITHER side traded are dropped.
+    """只删除开头双方都没有交易的时段。
 
-    A session the carrier traded and the overlay sat out is the largest instance of the effect
-    the comparison exists to measure, whether it falls at the start of the sample or in the
-    middle. Starting the sample where both sides are non-zero would delete exactly those rows
-    and pull the measured difference toward zero in the direction the overlay is being tested
-    for. The trim is the joint analogue of "bars before the first signal", so the sample starts
-    where anything first held a position.
+    载体交易而风险叠加方案空仓的时段，正是比较所要测量效应的最大实例之一，无论它出现在样本开头还是中间。若等到两侧收益都非零才开始，就会恰好删除这些行，并沿被检验效果的方向将差值拉向零。联合裁剪对应“首个信号之前的 bar”，因此只要任一方首次持仓，样本就应开始。
     """
     from case_studies.utils.uncertainty import joint_returns
 
@@ -166,12 +154,9 @@ def test_a_paired_bootstrap_keeps_the_sessions_the_overlay_sat_out() -> None:
 
 
 def test_an_overlay_flat_for_the_whole_sample_is_compared_rather_than_refused() -> None:
-    """Holding nothing all sample is an answer about the overlay, not an absence of data.
+    """整个样本期都不持仓，是风险叠加规则给出的答案，不是缺少数据。
 
-    Under a both-sides-traded start rule this pair has no starting session at all, so the
-    bootstrap returns an empty mapping and `17_risk_management` raises. The overlay did make a
-    decision on every one of these sessions; its return was zero. The difference is then the
-    carrier's own Sharpe, negated, over the sessions the carrier traded.
+    若要求双方都交易才开始，此配对就完全没有起始时段，自助法返回空映射，``17_risk_management`` 随后报错。但风险叠加方案已在这些时段逐一作出决策，收益均为零；此时差值就是载体实际交易时段上的 Sharpe 取负。
     """
     from case_studies.utils.uncertainty import _sample_stats, compute_paired_uncertainty
 
@@ -188,14 +173,9 @@ def test_an_overlay_flat_for_the_whole_sample_is_compared_rather_than_refused() 
 
 
 def test_a_strategy_is_not_charged_for_the_sessions_before_its_first_signal() -> None:
-    """The default pairing drops the challenger's warmup, and it has to.
+    """默认配对必须剔除挑战方案的预热期。
 
-    A strategy backtest's daily returns begin at the first bar, not at the first signal, so the
-    series carries a leading run of zeros while the equal-weight benchmark it is compared
-    against is invested from the first joined session. Those rows are pre-sample for the
-    strategy rather than a result, and keeping them would deflate its Sharpe against every
-    benchmark. This is the mirror of the risk-overlay case, which is why the caller has to say
-    which pair it holds rather than one rule serving both.
+    策略回测的日收益从第一根 bar 开始，而不是从首个信号开始，所以序列开头会有零收益；作为比较对象的等权基准则从首个连接后的时段起已投资。这些行对策略而言属于样本前阶段，并非结果；若保留，就会压低其相对所有基准的 Sharpe。这与风险叠加情形相对，因此调用方必须说明配对类型，不能用同一条规则处理两者。
     """
     from case_studies.utils.uncertainty import compute_paired_uncertainty, joint_returns
 
@@ -220,7 +200,7 @@ def test_a_strategy_is_not_charged_for_the_sessions_before_its_first_signal() ->
 
 
 def test_joint_returns_refuses_a_pair_that_did_not_arrive_aligned() -> None:
-    """Position i must already be the same session; there is no way to recover it here."""
+    """位置 i 必须已经代表同一交易时段；这里无法恢复错位的对应关系。"""
     from case_studies.utils.uncertainty import joint_returns
 
     with pytest.raises(ValueError, match="must arrive aligned"):
@@ -228,7 +208,7 @@ def test_joint_returns_refuses_a_pair_that_did_not_arrive_aligned() -> None:
 
 
 def test_a_paired_bootstrap_refuses_two_series_of_different_lengths() -> None:
-    """Truncating to the shorter one would silently compare different sessions."""
+    """若截断到较短序列的长度，就会悄悄比较不同的交易时段。"""
     from case_studies.utils.uncertainty import compute_paired_uncertainty
 
     rng = np.random.default_rng(11)
@@ -288,24 +268,13 @@ def test_sparse_bootstrap_samples_do_not_emit_correlation_warnings() -> None:
 
 
 def test_where_a_benchmark_pair_starts_is_pinned_by_what_it_returns() -> None:
-    """One producer, and the start rule stated as a property rather than as an agreement.
+    """只保留一个生成方，并直接陈述起点规则应满足的性质。
 
-    ``20_strategy_synthesis/01_aggregate_synthesis.py`` carried its own copy of the joint
-    coercion, ``_joint_coerce``, while ``case_studies/utils/paired_metrics.py`` reached
-    ``joint_returns``. Both wrote ``backtest_paired_metrics`` for the same stage
-    transitions, so a change to one and not the other made ``sharpe_diff`` for a row depend
-    on which producer ran last. The copy is gone and Ch20 calls the shared helper, so there
-    is no second implementation left for a test to check the first against.
+    ``20_strategy_synthesis/01_aggregate_synthesis.py`` 曾自带联合转换的副本 ``_joint_coerce``，而 ``case_studies/utils/paired_metrics.py`` 调用 ``joint_returns``。二者为同样的阶段转换写入 ``backtest_paired_metrics``；只修改一处，就会让同一行的 ``sharpe_diff`` 取决于哪个生成方最后运行。副本已移除，第 20 章调用共享辅助函数，因此测试不再需要拿第二份实现核对第一份。
 
-    What that test was really protecting is the rule itself, and this pins it directly: for
-    a strategy against a benchmark the sample keeps only sessions finite on both sides, and
-    opens on the first session where both are trading. Asserted on what comes back rather
-    than against a second copy of the arithmetic, because a reference implementation in the
-    test would be the same duplication one file further away.
+    真正需要保护的是规则本身：策略与基准比较时，只保留双方收益均有限的时段，并从双方都开始交易的首个时段起算。断言直接检查返回结果，而非对照另一份算术实现；否则只是把重复代码移进了测试文件。
 
-    The pairs are built rather than drawn at random, because the session the rule turns on
-    is one where the earlier starter posts an exactly zero return on the later starter's
-    opening day, and a continuous distribution never produces one.
+    配对样例通过构造而非随机抽样生成，因为边界情形是较早开始的一方在另一方开始当天恰好得到零收益，连续分布不会生成这样的精确值。
     """
     from case_studies.utils.uncertainty import joint_returns
 
@@ -370,23 +339,13 @@ def test_where_a_benchmark_pair_starts_is_pinned_by_what_it_returns() -> None:
 
 
 def test_the_ch20_producer_can_say_which_pairing_it_holds() -> None:
-    """The copy took no position, and a producer that cannot say gets one pair type wrong.
+    """旧副本未表明配对类型；无法表明类型的生成方总会把其中一种情形处理错。
 
-    Ch20's ``_joint_coerce`` hard-coded the both-sides-traded rule. That is right for a
-    strategy against a benchmark, where the challenger's leading zeros are warmup before its
-    first signal, and wrong for a risk overlay against its own carrier, where a flat
-    challenger is a position it chose to hold and is the effect the comparison exists to
-    measure. Trimming those rows pulls the measured difference toward zero in exactly the
-    direction the overlay is under test, and nothing in the copy could express the
-    difference.
+    第 20 章的 ``_joint_coerce`` 硬编码了双方都交易才开始的规则。这适用于策略与基准：挑战方案开头的零收益是首个信号之前的预热；却不适用于风险叠加方案与其载体：此时空仓是主动持仓决策，也是比较要测量的效果。裁掉这些行，会沿被检验效果的方向将差值拉向零，旧副本无法表达这种区别。
 
-    Every pair this notebook builds today is the first kind. The point is that the second is
-    now sayable, so a future overlay pair is a keyword rather than a second copy of the
-    coercion with the other rule in it.
+    本笔记本当前构建的所有配对都属于第一类。重要的是，第二类现在也能表达：将来只需传入关键字参数，无须再复制一份采用另一条规则的转换代码。
 
-    Ch20's real function is lifted out of the notebook source rather than reimplemented,
-    because a test that passes the flag to the shared helper by hand cannot see what the
-    producer does with it.
+    测试从笔记本源码中提取第 20 章的真实函数，而不重新实现，因为手动向共享辅助函数传标志的测试，看不到生成方如何使用该标志。
     """
     import ast
 
@@ -457,7 +416,7 @@ def test_the_ch20_producer_can_say_which_pairing_it_holds() -> None:
 
 
 def test_the_overlay_trim_starts_at_the_earlier_of_the_two_first_sessions() -> None:
-    """The overlay rule is the mirror: the sample opens as soon as anything held a position."""
+    """风险叠加规则与默认情形相对：任一方开始持仓时，样本就开始。"""
     from case_studies.utils.uncertainty import joint_returns
 
     baseline = np.array([0.0, 0.0, 0.01, 0.02, 0.0, 0.03])
@@ -471,15 +430,11 @@ def test_the_overlay_trim_starts_at_the_earlier_of_the_two_first_sessions() -> N
 
 
 def test_a_full_mode_synthesis_refuses_a_registry_set_it_cannot_see() -> None:
-    """The bad run was indistinguishable from a good one in its own output.
+    """有问题的运行，其自身输出却与正确运行无法区分。
 
-    On 2026-08-28 a synthesis run from a worktree carrying three of the nine registries
-    stamped itself production and published a holdout Sharpe under prose describing nine
-    case studies (ml4t/agent-workspace#964). The notebook printed a ``[MISSING]`` line per
-    absent registry and carried on; the push gate caught it, several hours later.
+    2026-08-28，一次综合分析从仅有九个注册表中三个的工作树运行，却将自身标记为生产运行，并在描述九个案例的正文下发布留出 Sharpe（ml4t/agent-workspace#964）。笔记本为每个缺失注册表打印一行 ``[MISSING]`` 后继续；几个小时后才由推送检查发现。
 
-    The refusal is lifted out of the notebook rather than reimplemented, because a test that
-    rebuilds the condition by hand cannot see what the producer does with it.
+    测试提取笔记本中的真实拒绝逻辑，而非自行实现条件，以便看到生成方实际如何使用该逻辑。
     """
     import ast
 
@@ -522,13 +477,9 @@ def test_a_full_mode_synthesis_refuses_a_registry_set_it_cannot_see() -> None:
 
 
 def test_a_subset_synthesis_run_leaves_the_chapter_artifacts_alone(tmp_path: Path) -> None:
-    """The completeness check and the export block have to agree, and they did not.
+    """完整性检查与导出区块必须一致，此前二者并不一致。
 
-    The refusal above tells a reader that a subset run repopulates one case study. The
-    export block wrote every chapter-wide table unconditionally, so taking that route
-    replaced nine case studies' worth of tables with one's - the same reader-facing artifact
-    the check exists to protect (ml4t/agent-workspace#964). Asserted on the files, because
-    the defect was that the files changed.
+    上方拒绝逻辑告诉读者，子集运行只重建一个案例；但导出区块无条件写入所有跨章节表格，导致九个案例的表格被替换成一个案例的内容——恰好损坏了该检查要保护的读者可见制品（ml4t/agent-workspace#964）。因此直接断言文件，因为缺陷正是文件被改动。
     """
     import ast
 

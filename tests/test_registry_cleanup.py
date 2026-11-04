@@ -170,10 +170,9 @@ def test_non_finite_fold_is_rejected_before_registry_or_artifact_write(
 
 
 def _seed_prediction_store(case_dir: Path, rows: list[tuple[str, int | None]]) -> None:
-    """Write a minimal training_runs/prediction_sets pair, one row per (hash, identity).
+    """写入最小化的 training_runs/prediction_sets 配对表，每个（hash、identity）对应一行。
 
-    ``identity`` of None writes NULL, which is what a row created before the field
-    existed carries.
+    identity 为 None 时会写入 NULL，这正是该字段引入前创建的记录所具有的值。
     """
     db_path = case_dir / "run_log" / "registry.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,13 +228,9 @@ def _seed_prediction_store(case_dir: Path, rows: list[tuple[str, int | None]]) -
 def test_the_identity_filter_applies_only_when_the_store_spans_generations(
     tmp_path: Path, rows: list[tuple[str, int | None]], expected: int, why: str
 ) -> None:
-    """A store holding one generation is not something a query can select across.
+    """若存储中只有一个代次，查询就无需在不同代次之间进行选择。
 
-    The filter exists to stop a backtest comparing models fitted under different identity
-    rules. Applied unconditionally it instead empties every registry whose rows predate the
-    field, which is every seeded fixture and every reader's existing run log: three
-    case-study CI jobs went from green to "No predictions found" in the backtest downstream
-    of the model stage, and no reader would have got a different answer.
+    此过滤器用于避免回测比较按不同身份规则拟合的模型。若无条件启用，就会清空所有该字段出现前创建的注册表记录；种子夹具和读者现有运行日志均属于此类。三个案例研究的 CI 作业曾因此由通过变成在模型阶段下游的回测中显示 "No predictions found"，但读者实际得到的结果并无不同。
     """
     from case_studies.utils.registry import queries
 

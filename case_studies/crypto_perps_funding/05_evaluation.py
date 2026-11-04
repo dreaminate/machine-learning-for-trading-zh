@@ -14,48 +14,30 @@
 # ---
 
 # %% [markdown]
-# # Feature Evaluation - Crypto Perpetuals Funding
+# <a id="feature-evaluation---crypto-perpetuals-funding"></a>
 #
-# A perpetual futures contract has no expiry, so instead of converging to a spot price at
-# settlement it is pulled toward it by a periodic cash payment between longs and shorts called
-# **funding**. On Binance that payment settles every eight hours. The features built in the two
-# previous notebooks describe how rich that payment is, how far the contract trades from the spot
-# index, and how volatile both have been. This notebook asks the first question anyone should ask
-# of a feature before training on it: taken one at a time, does it say anything about what the
-# contract returns over the next eight hours?
+# # 特征评估——加密货币永续合约资金费率
 #
-# The method is univariate screening. Each feature is scored on its own, the scores are corrected
-# for the fact that many features were searched, and the result is a per-feature record. It is
-# deliberately not a feature-selection step: nothing here removes a column from what the model
-# notebooks train on.
+# 永续期货合约没有到期日，因此它不会在结算时向现货价格收敛，而是通过多空双方之间定期支付的现金款项——**资金费率**——向现货价格靠拢。在 Binance 上，该款项每八小时结算一次。前两个 notebook 构建的特征描述这笔费用有多高、合约价格偏离现货指数多远，以及二者的波动情况。本 notebook 要回答模型训练前应当首先检验的问题：逐个考察这些特征，它们是否能说明合约未来八小时的收益？
 #
-# **Reads** `features/financial.parquet` (notebook 03), `features/model_based.parquet`
-# (notebook 04) and `labels/fwd_ret_8h.parquet` (notebook 02).
-# **Writes** `evaluation/triage_ledger.parquet`, one row per feature carrying its evidence and its
-# decision, and `evaluation/ic_timeseries.parquet`, the score series the ledger summarizes.
+# 本 notebook 采用单变量筛查。每个特征单独评分，对多个特征同时搜索造成的多重检验进行校正，并为每个特征生成一条记录。此步骤有意不做特征选择：不会从模型 notebook 的训练数据中删除任何列。
 #
-# **Learning objectives**:
-# - Build the frame a walk-forward evaluation is allowed to use, so that no feature is scored on a
-#   period the model that produced it was trained on, and no score reaches the period held back
-#   for the final test.
-# - Measure how well a feature ranks the perpetuals against each other at one moment, repeat that
-#   at every moment, and average the result into a single number with an honest error bar.
-# - Read the same evidence a second way, one validation year at a time, to tell a feature that
-#   works throughout from one that worked once.
-# - Adjust the significance of forty scores for the fact that forty were looked at, and say what
-#   that adjustment costs.
-# - Record a decision per feature, with the evidence that produced it, in a form the strategy
-#   synthesis in Chapter 20 can read.
+# **读取** `features/financial.parquet`（notebook 03）、`features/model_based.parquet`（notebook 04）和 `labels/fwd_ret_8h.parquet`（notebook 02）。
+# **写入** `evaluation/triage_ledger.parquet`，每个特征一行，记录其证据和判断；以及 `evaluation/ic_timeseries.parquet`，保存供登记表汇总的评分序列。
 #
-# **Book reference**: Chapter 7, Section 7.3 (Univariate feature-label evaluation) and
-# Section 7.4 (Search accounting and multiple testing).
+# **学习目标**：
+# - 构建滚动前推评估允许使用的数据框，确保任何特征都不会在生成它的模型已经训练过的时段上评分，也不会将评分延伸至留待最终测试的时段。
+# - 衡量某个特征在一个时点对永续合约进行横截面排序的能力，在每个时点重复计算，并汇总成带有合理误差区间的单个数值。
+# - 逐个验证年份重新查看相同证据，区分持续有效的特征与只在某一阶段有效的特征。
+# - 对 40 个评分的显著性作校正，因为实际查看了 40 个评分，并说明这种校正带来的代价。
+# - 为每个特征记录判断及其依据，采用第 20 章策略综合分析可读取的格式。
 #
-# **Prerequisites**: [`02_labels`](02_labels.ipynb),
-# [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb).
+# **书中参考**：第 7 章第 7.3 节（特征与标签的单变量评估）和第 7.4 节（搜索计数与多重检验）。
+#
+# **前置条件**：[`02_labels`](02_labels.ipynb)、[`03_financial_features`](03_financial_features.ipynb) 和 [`04_model_based_features`](04_model_based_features.ipynb)。
 
 # %%
-"""Evaluate crypto financial and temporal features on canonical validation folds."""
+"""在规范验证折上评估加密货币价格、资金费率和时序特征。"""
 
 from datetime import timedelta
 
@@ -85,23 +67,18 @@ apply_notebook_warning_policy()
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# Everything the case study has already decided is read from `config/setup.yaml` rather than
-# retyped here, so this notebook cannot end up screening a different label, a different holdout
-# boundary or a different redundancy threshold than the notebooks around it.
+# ## 设置
 #
-# Four settings are this notebook's own, and each one decides something:
+# 案例研究中已确定的所有设置都从 `config/setup.yaml` 读取，而非在此重新输入，因此本 notebook 不会筛查与前后 notebook 不同的标签、留出边界或冗余阈值。
 #
-# - **Minimum cross-section, 10 perpetuals.** A rank correlation is computed across the contracts
-#   quoted at one moment. The universe is nineteen contracts, and a rank correlation over a
-#   handful of them is mostly noise, so a settlement offering fewer than ten usable pairs
-#   contributes no score rather than a bad one. Section 2 shows how often that bites.
-# - **Minimum score count, 20 settlements.** A feature needs a score series long enough to average
-#   before it gets a row in the ledger.
-# - **HAC bandwidth, one funding day.** Explained where it is used, in section 4.
-# - **Exploration threshold on the average score.** Printed with the other bound settings below
-#   and explained where it is used, in section 8.
+# 本 notebook 自有四项设置，各自决定一项处理规则：
+#
+# - **最小横截面为 10 个永续合约。**秩相关根据一个时点同时报价的合约计算。投资范围有 19 个合约，若仅用少数合约计算秩相关，结果大多是噪声，因此若某结算时点可用配对数少于 10，就不计评分，而不是记录一个较差的分数。第 2 节会展示这一规则触发的频率。
+# - **最少评分数为 20 个结算时点。**特征需要足够长的评分序列才能计算平均值，才会在登记表中占一行。
+# - **HAC 带宽为一个资金费率日。**第 4 节会在使用处说明。
+# - **平均评分的探索阈值。**下方与其他边界设置一起打印，并在第 8 节说明用途。
 
 # %%
 CASE_STUDY_ID = "crypto_perps_funding"
@@ -129,26 +106,17 @@ print(f"HAC bandwidth {HAC_MAXLAGS} settlements, exploration threshold {IC_THRES
 print(f"redundancy threshold {REDUNDANCY_CUT} and {N_QUANTILES} groups per settlement")
 
 # %% [markdown]
-# ## 1. The frame this notebook is allowed to score on
+# <a id="1-the-frame-this-notebook-is-allowed-to-score-on"></a>
 #
-# The case study trains with **walk-forward cross-validation**: the history is cut into folds,
-# each fold trains on a block of time and is tested on the block that follows it, and the whole
-# arrangement is repeated further along the history. The folds stop short of the end: a final
-# stretch of history, the **holdout**, is reserved for one measurement of the finished strategy,
-# several notebooks from here.
+# ## 1. 本 notebook 允许评分的数据框
 #
-# Two constraints follow, and together they fix which rows may be scored.
+# 本案例研究采用**滚动前推交叉验证**训练：历史数据划分为多个折，每折用一段时间训练，并在紧随其后的区间测试；随后沿历史向前重复这一安排。交叉验证折不会延伸到样本末尾：最后一段历史是**留出集**，仅供后续多个 notebook 对完整策略进行一次最终评估。
 #
-# First, the five features from notebook 04 are themselves model output: a volatility model and a
-# regime model are fitted on a walk-forward refit schedule and run forward from each estimate.
-# A settlement therefore carries one value for those five columns, computed from parameters
-# estimated strictly before it, whichever fold later tests it. Each row still enters exactly
-# once, selected by the validation window it falls in.
+# 由此产生两项约束，共同确定哪些行可以评分。
 #
-# Second, a feature scored at time `t` is scored against the return realized by `t` plus eight
-# hours. Reading a return that lands inside the holdout would spend the holdout on a diagnostic.
-# `load_modeling_dataset` derives the folds through `generate_cv_splits`, which ends the last
-# validation block one label horizon before the holdout begins; the check below confirms it.
+# 第一，notebook 04 的五项特征本身是模型输出：波动率模型和市场状态模型按滚动前推重估计划拟合，并从每次估计时点向前运行。因此，这五列在每个结算时点只有一个值，该值由严格早于该时点的数据估计出的参数生成，不受之后哪个折对它进行测试的影响。每行仍只纳入一次，由其落入的验证窗口决定。
+#
+# 第二，在时点 `t` 评分的特征，要与 `t` 之后八小时实现的收益比较。如果读取在留出集内才确定的收益，就会在诊断中消耗留出集。`load_modeling_dataset` 通过 `generate_cv_splits` 生成交叉验证折，使最后一个验证区间在留出集开始前一个标签预测期结束；下方检查会对此进行核验。
 
 # %%
 mds = load_modeling_dataset(CASE_STUDY_ID, PRIMARY_LABEL, max_symbols=MAX_SYMBOLS)
@@ -157,10 +125,7 @@ financial_cols = [name for name in financial.columns if name not in JOIN_COLS]
 temporal_cols = mds.temporal_feature_names
 
 assert set(mds.feature_names) == set(financial_cols) | set(temporal_cols)
-# A settlement carries one value for the model-based columns, so the loader joins them onto
-# the panel once and there is no per-fold frame to substitute from. A non-None value here would
-# mean the artifact still carries a fold column, and every value below would depend on which
-# fold read it.
+# 模型生成列在每个结算时点只有一个值，因此加载器只需将其连接到面板一次，不需要按折替换数据框。若此处值不是 None，就说明产物仍带有 fold 列，下方所有数值都会取决于读取它的折。
 assert mds.temporal_by_fold is None, (
     "the loader found a fold-keyed model-based artifact, so notebook 04 still writes a fold column"
 )
@@ -175,9 +140,7 @@ for split in mds.splits:
     validation_frames.append(frame)
 
 eval_panel = pl.concat(validation_frames).sort(["timestamp", "symbol"])
-# `generate_cv_splits` lays the validation windows end to end, so concatenating them cannot
-# claim a settlement twice. Checked rather than assumed: a duplicate would weight one
-# settlement twice in every correlation below.
+# `generate_cv_splits` 将验证窗口首尾相接地排列，因此拼接它们不会重复纳入某个结算时点。下方会进行检查而非直接假定：若存在重复行，后续每个相关系数都会将该结算时点重复计权。
 assert eval_panel.select(JOIN_COLS).is_duplicated().sum() == 0
 assert eval_panel.columns == [*JOIN_COLS, *financial_cols, *temporal_cols, mds.label_col, "cv_fold"]
 
@@ -199,12 +162,11 @@ print(
 )
 
 # %% [markdown]
-# ## 2. What is actually in the panel
+# <a id="2-what-is-actually-in-the-panel"></a>
 #
-# Every number below rests on how many contracts are quoted side by side at each settlement, so
-# that is worth seeing before any of it. This is an **unbalanced panel**: a perpetual enters on
-# the date the exchange listed it and there is no history before that. Three of the nineteen
-# listed part-way through the two validation years.
+# ## 2. 面板中实际包含什么
+#
+# 下方每个数值都取决于每次结算时并列报价的合约数，因此应先查看这一点。本面板是**非平衡面板**：永续合约从交易所上市日期开始进入面板，此前没有历史数据。19 个合约中有 3 个是在两个验证年份期间才上市的。
 
 # %%
 universe = (
@@ -222,11 +184,7 @@ universe = (
 display(universe)
 
 # %% [markdown]
-# Listing dates are not the whole story. Notebook 03 emits a row only where every one of its
-# thirty-nine features is complete, so a contract also leaves the panel while any of its windows
-# is filling, and the longest of those windows spans ninety settlements. The effect on this
-# notebook is not spread evenly: the cross-section thins into two long stretches where fewer than
-# ten contracts are left, and every score below skips those settlements entirely.
+# 上市日期并非全部原因。notebook 03 只在其 39 个特征全部完整时才输出一行，因此只要任一窗口仍在预热，该合约就不会进入面板；其中最长窗口覆盖 90 个结算周期。其影响并非均匀分布：横截面有两段较长时期少于 10 个合约，下方所有评分都会完全跳过这些结算时点。
 
 # %%
 cross_section = (
@@ -266,21 +224,15 @@ print(f"{thin.height} of {cross_section.height} settlements carry fewer than {MI
 print(f"smallest cross-section: {cross_section['perpetuals'].min()} perpetuals")
 
 # %% [markdown]
-# ## 3. Can each feature be trusted, and can it be ranked?
+# <a id="3-can-each-feature-be-trusted-and-can-it-be-ranked"></a>
 #
-# Two different questions, and the notebook keeps them apart.
+# ## 3. 特征数据是否可信，是否能够排序？
 #
-# **Is the column usable?** Coverage is the share of rows where the feature has a value, and a
-# column below ninety per cent coverage, or with a single value throughout, fails and stops the
-# run. Staleness, the share of rows equal to the previous row for the same contract, is reported
-# and not enforced: the fee tier and the fitted volatility parameters are meant to persist, so a
-# repeated value is correct rather than a stale feed.
+# 这是两个不同的问题，本 notebook 会分别处理。
 #
-# **Can the column rank contracts against each other?** The score used below is a correlation
-# computed *across* the contracts quoted at one settlement. A column that takes the same value
-# for every contract at that settlement carries no ordering, so no such correlation exists for it,
-# however informative it may be. Those columns are identified here rather than discovered as a
-# failure later, and they stay in the training frame.
+# **该列是否可用？**覆盖率是特征有值的行所占比例；若覆盖率低于 90%，或整列只有一个取值，就会判定失败并停止运行。陈旧度，即同一合约中与上一行取值相同的行所占比例，只报告而不作强制要求：手续费档位和拟合出的波动率参数本就应持续一段时间，因此重复值是正确现象，而非数据流陈旧。
+#
+# **该列能否对合约进行横截面排序？**下方的评分是在单次结算时点对报价合约计算的相关性。若某列对该时点的所有合约取值相同，就不包含排序信息，因此无法计算相关性，无论它本身可能包含多少信息。此处会识别这类列，而非等到下游失败后才发现；这些列仍保留在训练数据框中。
 
 # %%
 quality_rows = []
@@ -321,34 +273,20 @@ display(
 )
 
 # %% [markdown]
-# The columns that cannot be ranked are market-wide state: the settlement slot of the day and the
-# dispersion of funding across the universe are one number per settlement by construction, and
-# both regime probabilities from notebook 04 are fitted on the market rather than per contract.
-# They condition how a signal should be read, which is why they stay in the training frame, and
-# they simply have no cross-sectional score to report.
+# 无法进行横截面排序的列都是市场级状态：当天的结算时段和投资范围内的资金费率离散程度，按定义每次结算只有一个数值；notebook 04 的两个状态概率也在全市场上拟合，而非逐个合约拟合。它们用于提供信号解读所需的条件，因此保留在训练数据框中；只是没有可报告的横截面评分。
 
 # %%
 not_rankable = quality.filter(~pl.col("cross_sectionally_identifiable"))["feature"].to_list()
 print(f"cannot be ranked across contracts: {', '.join(not_rankable)}")
 
 # %% [markdown]
-# ## 4. The score: how well does a feature rank the next eight hours?
+# <a id="4-the-score-how-well-does-a-feature-rank-the-next-eight-hours"></a>
 #
-# At each settlement, rank the contracts by the feature, rank them by the return they go on to
-# earn, and take the Spearman correlation of the two rankings. This is the **information
-# coefficient**, and it is deliberately a within-settlement quantity: it asks whether the feature
-# picks the better contract *right now*, not whether it moves with the market over time.
-# Repeating it at every settlement gives a series, and the feature's headline number is the
-# average of that series.
+# ## 4. 评分：特征能否为接下来八小时排序？
 #
-# Averaging a series is only half of it. The average has a standard error, and the usual formula
-# for one assumes the settlements are independent. Two things here argue against that assumption
-# and they pull in opposite directions. Consecutive labels do not overlap, because `fwd_ret_8h`
-# spans exactly one settlement interval, so there is none of the artificial persistence that a
-# multi-day label would create. But funding settles three times a day and several features are
-# built from that cycle, so dependence at the scale of a funding day is expected. The standard
-# error below is therefore a **Newey-West** one, which widens or narrows the error bar according
-# to the correlation actually present in the series, at a bandwidth of one funding day.
+# 每次结算时，分别按特征值和之后实现的收益为合约排序，再计算这两组排序的 Spearman 相关系数，即**信息系数**。它有意定义为结算时点内的指标：检验特征能否*在当前时点*选出表现更好的合约，而不是检验它是否随市场整体变化。对每次结算重复计算，就得到一个评分序列；特征的主评分是该序列的平均值。
+#
+# 对序列取平均只是问题的一半。平均值有标准误，而常用公式假设各结算时点相互独立。这里有两个因素会影响这一假设，而且方向相反。相邻标签不会重叠，因为 `fwd_ret_8h` 恰好跨越一个结算区间，因此不存在多日标签带来的虚假持续性。不过资金费率每天结算三次，多个特征也基于这一周期构建，所以预计在一个资金费率日的尺度上存在依赖性。下方使用 **Newey-West** 标准误，根据序列中实际存在的相关性扩大或缩小误差区间；带宽为一个资金费率日。
 
 # %%
 rankable = quality.filter(pl.col("cross_sectionally_identifiable"))["feature"].to_list()
@@ -388,15 +326,11 @@ print(
 )
 
 # %% [markdown]
-# ### Is the score the same in both validation years?
+# <a id="is-the-score-the-same-in-both-validation-years"></a>
 #
-# The average above pools both folds. A feature that worked once and not again averages to the
-# same place as one that worked throughout, and only the fold-by-fold view separates them. With
-# two folds there is no distribution to summarize, so what is reported is simply whether the
-# fold averages agree in sign with the feature's own overall direction, in both, one or neither.
-# Comparing against the feature's *own* direction rather than against zero matters: a feature
-# that reliably ranks the contracts backwards is as stable as one that ranks them forwards, and
-# is just as usable once the model is allowed to trade it the other way.
+# ### 两个验证年份中的评分是否一致？
+#
+# 上方的平均值合并了两个折。只在一个年份有效、另一个年份无效的特征，与两个年份都有效的特征可能得到相同平均值，只有逐折查看才能区分。两个折不足以形成有意义的分布，因此这里只报告各折平均值的符号是否与该特征整体方向一致：两个年份都一致、仅一个一致，或都不一致。应与特征*自身的*整体方向比较，而非只看是否高于零：若某特征稳定地反向排列合约，它与稳定地正向排序同样稳定；只要模型允许反向交易，它也同样可用。
 
 # %%
 fold_stats = {}
@@ -412,28 +346,23 @@ stable_count = sum(stats["sign_consistency"] == 1.0 for stats in fold_stats.valu
 print(f"same score sign in both validation folds: {stable_count} of {len(fold_stats)}")
 
 # %% [markdown]
-# ### The score series, before it is reduced
+# <a id="the-score-series-before-it-is-reduced"></a>
 #
-# Everything from here on is a scalar summary of one object, the series computed above, so the
-# series is drawn first. Two patterns are visible in it and in nothing downstream of it: a score
-# that comes from a single episode and sits at zero either side of it, and a score that changes
-# sign between the two validation years. The band is the Newey-West interval around the average,
-# taken from the same call that produces the significance tests below, so the band and the tests
-# rest on one bandwidth.
+# ### 汇总前的评分序列
 #
-# The line is broken wherever the series is, which is at the two stretches section 2 identified
-# and at the join between the folds. Drawing through a break would suggest the notebook had
-# scored settlements it skipped.
+# 从此处开始的所有数值都是对上方同一评分序列的标量汇总，因此先将序列绘出。序列中能看到两种模式，而下游汇总都无法显示：评分只在某一阶段出现、前后都为零；以及评分在两个验证年份之间改变符号。阴影带是平均值周围的 Newey-West 区间，由下方显著性检验使用的同一调用生成，因此图中区间和检验采用同一带宽。
+#
+# 曲线会在评分序列中断处断开，即第 2 节识别的两个区间以及两个折之间的连接处。若跨过缺口连线，就会让人误以为 notebook 为跳过的结算时点计算了评分。
 
 # %%
 LEADING_FOR_SERIES = 3
-ROLLING_BARS = 90  # thirty days at three settlements a day
+ROLLING_BARS = 90  # 每天三次结算，90 个周期为 30 天
 eval_summary_ordering = sorted(ic_results, key=lambda name: -abs(ic_results[name]["mean_ic"]))
 series_features = eval_summary_ordering[:LEADING_FOR_SERIES]
 
 
 def contiguous_segments(series: pl.DataFrame) -> list[pl.DataFrame]:
-    """Split a score series wherever it skips at least one settlement."""
+    """在评分序列跳过至少一个结算时点的位置进行拆分。"""
     marked = series.sort("timestamp").with_columns(
         (pl.col("timestamp").diff() > timedelta(hours=BAR_HOURS))
         .fill_null(False)
@@ -484,11 +413,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Fold by fold
+# <a id="fold-by-fold"></a>
 #
-# The same evidence split in two. Each feature gets one point per validation year and a diamond
-# at its pooled average, so a feature whose two years land on opposite sides of zero is visible
-# as such rather than hidden inside an average.
+# ### 逐折比较
+#
+# 将同一证据按年份拆分。每个特征在每个验证年份各有一个点，并以菱形标出合并平均值；这样两个年份的评分分别落在零两侧的特征就会显现出来，而不会被平均值掩盖。
 
 # %%
 FOLD_FEATURES_SHOWN = 12
@@ -533,17 +462,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Paying for the search
+# <a id="5-paying-for-the-search"></a>
 #
-# Forty features were scored, so the weakest of them would clear a five per cent significance
-# test roughly twice by chance alone. The **Benjamini-Hochberg** procedure controls that: instead
-# of asking whether each feature alone is unlikely under no relationship, it fixes the share of
-# false ones among those declared significant, and adjusts every test for the size of the set it
-# came from. The searched set here is those forty features on the primary label, and it is the
-# whole of what was looked at.
+# ## 5. 搜索带来的代价
 #
-# The naive and Newey-West counts below come from their own t-statistics; neither is read off the
-# other's p-values.
+# 本次评分了 40 个特征，因此即使完全由偶然造成，其中最弱的特征也可能有约两次通过 5% 显著性检验。**Benjamini-Hochberg** 程序用于控制这一风险：它不逐个询问单个特征在不存在关系时是否罕见，而是控制所有被判为显著的结果中错误发现所占比例，并根据所属特征集合的大小调整每项检验。此处搜索集合是主标签上的 40 个特征，也是本次检查的全部候选项。
+#
+# 下方朴素方法和 Newey-West 方法的计数，分别根据各自的 t 统计量计算；二者都不是从另一种方法的 p 值推导出来的。
 
 # %%
 feature_names = list(ic_results)
@@ -573,15 +498,11 @@ print(f"significant at 5%: naive {n_naive}, Newey-West {n_hac}, after BH correct
 print(f"largest average score: {leading['mean_ic']:.3f} on {leading['feature']}")
 
 # %% [markdown]
-# ### Sign first, then magnitude
+# <a id="sign-first-then-magnitude"></a>
 #
-# The chart below is ordered by size, which makes it easy to miss that the sign is the same
-# throughout. Every one of the strongest features scores **negative**: contracts trading at a
-# high premium, paying high funding, or moving most violently are the ones that go on to earn
-# *less* over the next eight hours. That is the direction the crowding argument predicts, since a
-# rich premium is a payment longs are making to hold a position that is already popular. It also
-# means a model built on these features has to be free to sell them, and that a feature ranked by
-# the size of its score alone would hide the fact entirely.
+# ### 先看方向，再看幅度
+#
+# 下图按评分幅度排序，因此容易忽略这些评分的符号始终相同。所有最强特征的评分都为**负**：溢价高、资金费率高或价格波动最剧烈的合约，未来八小时的收益反而*更低*。这符合拥挤假设的预测：溢价较高说明多头正在为持有已经热门的仓位付费。这也意味着基于这些特征构建的模型必须允许做空；若只按评分幅度排序，就会完全掩盖这一点。
 
 # %%
 top_ic = eval_summary.head(20).sort("mean_ic")
@@ -610,14 +531,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### What the correction for dependence costs, or pays
+# <a id="what-the-correction-for-dependence-costs-or-pays"></a>
 #
-# Plotting the two t-statistics against each other shows what the Newey-West standard error did to
-# each feature. Points on the diagonal were unaffected. Points below it, in this quadrant, are
-# features the correction made *more* significant, not less: the score series carries negative
-# dependence at the funding cycle, so treating settlements as independent understated the
-# precision of the average rather than overstating it. The shift is small, which is what a
-# non-overlapping label should produce.
+# ### 依赖性校正带来的代价或收益
+#
+# 将两种 t 统计量相互作图，可看出 Newey-West 标准误对每个特征的影响。对角线上的点不受影响。本象限中位于对角线下方的点，其显著性经校正后*更高*而非更低：评分序列在资金费率周期上存在负相关，因此把结算时点视为独立观测，会低估平均值的精度，而非高估。变化幅度较小，这符合标签窗口互不重叠时的预期。
 
 # %%
 limit = 1.1 * max(eval_summary["naive_t"].abs().max(), eval_summary["hac_t"].abs().max())
@@ -645,51 +563,24 @@ show_with_alt(
 )
 
 # %% [markdown] tags=["results"]
-# **40** of the **44** features carry a score; the other four take one value across the whole
-# cross-section at a settlement and cannot be ranked. Every score is computed on at most **2,003**
-# of the **2,189** settlements in the two validation years, because **186** of them offer fewer
-# than ten contracts. **30** of the 40 clear the Benjamini-Hochberg correction, and **34** hold
-# the same sign in both validation years. The largest average score is **-0.041**, on
-# `price_vol_7d`.
+# **44** 个特征中有 **40** 个可以评分；其余 4 个在每次结算时对整个横截面取同一个值，无法排序。两个验证年份共 **2,189** 个结算时点中，每个评分最多使用 **2,003** 个，因为有 **186** 个时点的报价合约少于 10 个。40 个可评分特征中有 **30** 个通过 Benjamini-Hochberg 校正，**34** 个在两个验证年份保持相同符号。平均评分最大的是 `price_vol_7d`，数值为 **-0.041**。
 
 # %% [markdown]
-# ## 6. Is the relationship shaped like a ranking?
+# <a id="6-is-the-relationship-shaped-like-a-ranking"></a>
 #
-# A rank correlation would look the same whether the effect sits in the extremes or spreads
-# evenly across the middle, and a strategy that goes long one end and short the other cares a
-# great deal which. So at each settlement the contracts are split into five equal groups by the
-# feature, and the return of each group is averaged over all settlements.
+# ## 6. 这种关系是否呈现为排序？
 #
-# The group boundaries come from the contracts quoted at that settlement and from nothing else, so
-# the diagnostic asks the same question as the score it accompanies: given what is on the screen
-# right now, does the top group beat the bottom one?
+# 无论效应集中在极端值还是均匀分布在中间，秩相关看起来都一样；但对一端做多、另一端做空的策略来说，两者差别很大。因此，每次结算时按特征将合约分成五个等量组，再对各组收益跨结算时点取平均。
 #
-# Two kinds of settlement are left out, and for the profile to mean what the score means it has to
-# be the same two. The first is a settlement below the minimum cross-section, exactly as in
-# section 4, so the profile and the score are built on one set of settlements rather than two that
-# nearly agree. The second is a settlement offering fewer distinct values than there are groups,
-# which cannot be split five ways at all. A feature taking only two values, such as the fee tier,
-# is in that position at every settlement: contracts sharing a value share a rank, so they land in
-# one group together and the five groups collapse to two. Such a feature gets no profile and no
-# `monotonicity` value.
+# 分组边界仅由该结算时点正在报价的合约确定，不受其他因素影响；因此，该诊断与配套评分回答相同的问题：根据当前可见的信息，排名最高的一组是否胜过排名最低的一组？
 #
-# The return of a group is averaged twice, first over the contracts in it at one settlement and
-# then over settlements, so a settlement quoting nineteen contracts counts once and so does one
-# quoting ten. That is what a book rebalanced at every settlement earns, and it is the unit the
-# score alongside is already built on, so the two weigh the sample the same way. Averaging every
-# contract-settlement in one pass hands the profile to the widest settlements, and leaves no
-# trace of having done it: the five bars still appear and still carry a `monotonicity` value.
+# 有两类结算时点会被排除；为了让分组画像和评分含义一致，二者必须排除相同的时点。第一类是横截面低于最低门槛的时点，与第 4 节相同，这样分组画像和评分使用的就是同一组结算时点，而非大致相同的两个集合。第二类是特征不同取值的数量少于分组数，因而无法分成五组。手续费档位等只有两个取值的特征，每个结算时点都属于这种情况：取值相同的合约秩也相同，会进入同一组，五组最终会合并为两组。这类特征不会生成分组画像，也不会得到 `monotonicity` 值。
 #
-# Both the average and the median of each group are drawn. The average is what a book holding
-# every contract in the group earns; the median is where the typical contract ends up. Eight-hour
-# crypto returns have heavy tails, so the two can point in opposite directions, and where they do
-# the rank score sides with the median, because both ignore how far the extremes reach and it is
-# exactly that reach the average is picking up. The `monotonicity` column written to the ledger
-# is computed on the averages, which is the convention shared with the other eight case studies.
+# 每组收益分两步取平均：先计算单次结算内该组各合约的平均收益，再对各结算时点取平均。因此，有 19 个合约报价的结算时点与只有 10 个合约报价的结算时点权重相同。这对应每次结算都再平衡的组合实际获得的收益，也与配套评分使用相同的样本权重。若将所有合约-结算观测一次性汇总平均，横截面更宽的结算时点就会占更大权重，但结果不会显示这种变化：仍会画出五根柱，也仍会得到 `monotonicity` 值。
 #
-# Features are chosen for this figure by score, skipping any whose score series is identical to
-# one already drawn. Four of the premium features produce the same ordering of contracts at every
-# settlement, so drawing them all would repeat one chart four times. Section 7 comes back to that.
+# 每组同时绘制平均值和中位数。平均值表示持有该组内所有合约的组合收益；中位数表示典型合约的表现。八小时加密货币收益具有厚尾，因此二者可能方向相反；若出现这种情况，秩评分更接近中位数，因为二者都忽略极端值的幅度，而平均值恰恰会受到该幅度影响。写入登记表的 `monotonicity` 列根据平均收益计算，这是本案例研究与其他八个案例研究共用的约定。
+#
+# 此图按评分选择特征，并跳过评分序列与已绘制特征完全相同的项。四个溢价特征在每次结算时都会给合约生成相同排序，若全部绘制就会重复四次同一张图。第 7 节会进一步讨论这一点。
 
 # %%
 FEATURES_SHAPED = 6
@@ -771,20 +662,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Which features are the same evidence twice?
+# <a id="7-which-features-are-the-same-evidence-twice"></a>
 #
-# Forty scores are not forty independent pieces of evidence. Features built from the same input
-# over overlapping windows move together, and a linear model given both cannot separate their
-# contributions. The pairwise rank correlation below is computed on a sample of roughly two
-# hundred settlements, which is enough to rank the pairs and cheap enough to compute over every
-# pair; the threshold above which a pair counts as redundant is the same one notebook 03 uses to
-# cut its redundancy tree, read from the configuration rather than retyped.
+# ## 7. 哪些特征重复表达了相同证据？
 #
-# Each feature also carries a **family**, the group of features built from one input under one
-# hypothesis. The register lives in `config/setup.yaml` and notebook 03 assigns from it, so this
-# notebook assigns from the same register rather than restating it. The two families produced by
-# notebook 04 are added here, because they are the output of a model rather than a construction
-# from the price and funding record.
+# 40 个评分不等于 40 份独立证据。若多个特征基于相同输入和重叠窗口构建，它们就会同步变化；线性模型同时使用它们时，无法区分各自的贡献。下方的成对秩相关在约 200 个结算时点的样本上计算；这一数量足以排列特征对，也能以较低成本遍历所有特征对。判断一对特征是否冗余的阈值与 notebook 03 绘制冗余树时使用的阈值相同，并从配置读取而非重复输入。
+#
+# 每个特征还属于一个**特征系列**，即在同一假设下基于同一输入构建的一组特征。系列登记表位于 `config/setup.yaml`，notebook 03 会根据它分配系列，因此本 notebook 也读取同一登记表，而不重复声明。notebook 04 生成的两个系列在此处补充，因为它们由模型输出，而非直接根据价格和资金费率数据构建。
 
 # %%
 families = dict(assign_families(financial_cols, FAMILY_REGISTER))
@@ -807,9 +691,7 @@ sample_dates = (
     .sort()
     .gather_every(max(1, eval_panel["timestamp"].n_unique() // 200))
 )
-# `implode` because polars deprecated `is_in` against a Series of the same dtype as
-# ambiguous: it cannot tell "is this value one of those" from an element-wise compare.
-# Imploding says which was meant. Verified to select the same rows.
+# 使用 `implode`：polars 已将 `is_in` 接收同一数据类型的 Series 视为含义不明确，无法区分“此值是否属于该集合”和逐元素比较。将 Series 收拢后即可明确表示前一种意图。已验证筛选出的行与原写法相同。
 correlation_sample = eval_panel.filter(pl.col("timestamp").is_in(sample_dates.implode()))
 high_corr_pairs = []
 for left_idx, left in enumerate(rankable):
@@ -852,13 +734,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# A pairwise correlation over pooled settlements understates the sharpest case. Four premium
-# features - the level, its cross-sectional rank, its distance from the cross-sectional median
-# and its cross-sectional z-score - are each a strictly increasing function of the same quantity
-# *within* a settlement. They therefore produce one ordering of the contracts, one score at every
-# settlement, and one row of evidence between them, even though their pooled correlation is below
-# one because the mapping differs from settlement to settlement. Counting them as four is what
-# the search accounting in section 5 does, and it is conservative in the right direction.
+# 将结算时点合并后计算成对相关性，会低估最明显的重复情况。四个溢价特征——原始水平、横截面排名、相对横截面中位数的偏差、横截面 z-score——在每个结算时点内，都是同一个量的严格递增函数。因此它们会产生完全相同的合约排序、每个结算时点也得到相同评分，彼此只对应一份证据；但由于映射关系在不同结算时点之间会变化，合并样本后的相关性仍可能低于 1。第 5 节的搜索计数将它们算作四项，这种处理在保守方向上是合理的。
 
 # %%
 identical_groups: dict[str, list[str]] = {}
@@ -882,40 +758,24 @@ display(
 )
 
 # %% [markdown]
-# ## 8. The ledger
+# <a id="8-the-ledger"></a>
 #
-# Every feature gets a decision and the evidence behind it, written to
-# `evaluation/triage_ledger.parquet`. Chapter 20 reads that file for all nine case studies at once
-# and builds its comparison from it.
+# ## 8. 评估登记表
 #
-# The rule has two ways to reach `PROCEED`, and they answer different questions. The first is the
-# **confirmation** arm: the feature cleared the correction for the size of the search, so its
-# score is unlikely to be an artifact of having looked at forty things. The second is the
-# **exploration** arm: the feature held its sign in both validation years and its average score
-# clears the exploration threshold printed at the top of the notebook in absolute value. That
-# threshold is a judgment, not an inference. It exists so
-# that a small cross-section, where almost nothing clears a corrected significance test, does not
-# leave the next stage with nothing to model, and it is set an order of magnitude below the
-# strongest scores here and an order of magnitude above the ones indistinguishable from zero. A
-# feature promoted this way has not been confirmed, and the ledger's `note` column records which
-# arm fired so that a reader can tell the two apart.
+# 每个特征都会得到一项判断及其依据，并写入 `evaluation/triage_ledger.parquet`。第 20 章会一次性读取九个案例研究的该文件，并据此构建比较结果。
 #
-# `REVISE` is not a rejection. It says the feature has no univariate evidence of its own, which is
-# the expected outcome for a conditioning variable whose job is to change how another feature
-# should be read.
+# 规则有两种途径得到 `PROCEED`，各自回答不同问题。第一种是**确认**途径：特征通过了针对搜索规模的多重检验校正，因此其评分不太可能只是查看 40 个特征后偶然得到的结果。第二种是**探索**途径：特征在两个验证年份保持相同符号，且其平均评分的绝对值达到 notebook 开头打印的探索阈值。该阈值是判断而非推断。设置它是为了避免在横截面较小、几乎没有特征能通过显著性校正时，下一个阶段无特征可供建模。阈值约比此处最强评分低一个数量级，又比无法与零区分的评分高一个数量级。通过这一途径晋级的特征尚未得到确认；登记表的 `note` 列会记录触发了哪种途径，以便读者区分二者。
 #
-# The third outcome the book's rule defines, `STOP`, is for a feature whose column cannot be
-# trusted. It does not appear in this ledger, because the completeness check in section 3 raises
-# rather than passing such a column through to here.
+# `REVISE` 并非拒绝该特征，而是表示它没有自身的单变量证据。对于条件变量而言，这是预期结果，因为其作用是改变其他特征的解读方式。
 #
-# None of the three filters anything. The model notebooks train on all forty-four features. Making
-# this a selection step would choose features on the same validation years the models are then
-# scored on, which is how a validation result stops meaning anything.
+# 书中规则定义的第三种结果是 `STOP`，用于无法信任其列数据的特征。本登记表中不会出现该结果，因为第 3 节的完整性检查会直接报错，不会将这类列传到此处。
+#
+# 这三种结果都不会筛除特征。模型 notebook 会使用全部 44 个特征训练。若在此处执行特征选择，就会依据模型随后用于评分的同一批验证年份选择特征，从而使验证结果失去意义。
 
 
 # %%
 def assign_triage(feature: str, quality_row: dict, result: dict | None) -> tuple[str, str]:
-    """Apply the book's triage rule without changing the model input contract."""
+    """应用书中的分流规则，同时保持模型输入约定不变。"""
     if not quality_row["quality_pass"]:
         return "STOP", "quality_failure"
     if result is None:
@@ -970,47 +830,24 @@ print(f"triage ledger: {len(triage_ledger)} features")
 print(f"score series: {len(ic_ts_all):,} feature-settlements")
 
 # %% [markdown] tags=["results"]
-# The ledger records **32** features at `PROCEED` and **12** at `REVISE`. **30** of the 32 were
-# promoted by clearing the correction for the size of the search, and the other **2** by the
-# exploration arm; **4** of the 12 are the market-wide columns with no cross-sectional score at
-# all. **45** feature pairs correlate above **0.70** in absolute value, and **4** premium features
-# produce one and the same ordering of the contracts, so the forty-four columns carry
-# substantially fewer than forty-four distinct pieces of evidence.
+# 登记表中有 **32** 个特征为 `PROCEED`，**12** 个为 `REVISE`。其中 **30** 个通过搜索规模校正后晋级，另外 **2** 个通过探索途径晋级；需要修订的 12 个特征中，有 **4** 个是无法计算横截面评分的市场级特征。**45** 对特征的绝对相关系数高于 **0.70**，另有 **4** 个溢价特征产生完全相同的合约排序，因此 44 列所包含的独立证据远少于 44 份。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Score a feature the way the strategy will use it.** The strategy ranks contracts against
-#    each other at one settlement, so the score is a correlation across contracts at one
-#    settlement, averaged over settlements. Every diagnostic built on top of it - the group
-#    profile, the redundancy check - is built the same way, so they answer one question rather
-#    than three that happen to agree.
-# 2. **Build the evaluation frame from the folds, not from the calendar.** Where a feature is
-#    itself fitted per fold, a row is out of sample only in the fold that tests it, and using one
-#    fold's version of the column everywhere quietly scores a model on its own training data.
-# 3. **The error bar is part of the estimate.** The average of a score series is easy; whether the
-#    settlements are independent enough to average that way is the question, and it is answered by
-#    the dependence actually present in the series rather than assumed away.
-# 4. **Adjust for the size of the search and say what the size was.** A significance claim with no
-#    statement of how many candidates were tried cannot be interpreted, and the number of features
-#    scored is not the same as the number searched when several are the same ordering in disguise.
-# 5. **Screening is not selection.** The ledger is a record. Filtering the training matrix on
-#    validation evidence, and then measuring the model on the same validation years, is the
-#    mistake this separation exists to prevent.
+# ## 要点
 #
-# **Known limitations**
+# 1. **按策略实际使用方式评估特征。**策略在每个结算时点对合约进行横截面排序，因此评分是在每个时点计算合约间相关性，再对结算时点取平均。分组画像和冗余检查等后续诊断也采用相同方式，这样它们回答的是同一个问题，而非三个碰巧一致的问题。
+# 2. **根据交叉验证折而非日历时间构建评估数据框。**若某个特征本身按折拟合，那么一行只在测试它的那一折中属于样本外数据；若在所有折中都使用某一折的特征列，就会悄悄让模型在自己的训练数据上评分。
+# 3. **误差区间是估计的一部分。**计算评分序列的平均值很容易；真正的问题是结算时点是否足够独立，能否按这种方式取平均。应根据序列中实际存在的依赖性回答，而非假设其不存在。
+# 4. **按搜索规模校正，并说明搜索了多少项。**若不说明尝试过多少个候选项，就无法解读显著性结论；多个特征可能只是同一排序的不同表示，因此评分特征数不等于实际搜索的独立候选数。
+# 5. **筛查不等于选择。**登记表只记录证据。在训练矩阵中根据验证结果筛选特征、再用同一批验证年份评估模型，正是此处将筛查与选择分开的目的所在。
 #
-# - Univariate screening cannot see an interaction. A feature that only works in one regime, or
-#   only in combination with another, scores near zero here and may still be useful. Chapters 11
-#   and 12 make the decisive judgments.
-# - Two folds is enough to tell "worked twice" from "worked once" and not enough for a
-#   distribution. An interquartile range across two numbers would be an ornament.
-# - The score is measured on the settlements where at least ten contracts are quoted, which
-#   excludes two stretches of about a month. Whatever happened in those stretches is not in any
-#   number here.
-# - Nothing in this notebook says a feature is tradable. A score of the size seen here has to
-#   survive costs, position sizing and turnover before it earns anything, and those are the
-#   subject of the backtest notebooks.
+# **已知局限**
 #
-# **Next**: [`06_linear`](06_linear.ipynb) fits the first models on the full forty-four-column
-# frame.
+# - 单变量筛查无法识别交互效应。若某个特征只在一种状态下有效，或只与其他特征组合时有效，它在此处的评分可能接近零，但仍有用。第 11 章和第 12 章会作出关键判断。
+# - 两折足以区分“两个年份都有效”和“只在一个年份有效”，却不足以形成分布。只有两个数值的四分位距毫无意义。
+# - 评分只在至少有 10 个合约报价的结算时点计算，因此排除了两段约一个月的时期。这些时期发生的情况不会体现在此处任何数值中。
+# - 本 notebook 不判断特征是否可交易。此处的评分还必须经受成本、仓位规模和换手率的检验，才可能带来收益；这些问题由回测 notebook 处理。
+#
+# **下一步**：[`06_linear`](06_linear.ipynb) 将在包含全部 44 列的数据框上拟合第一批模型。

@@ -14,48 +14,42 @@
 # ---
 
 # %% [markdown]
-# # Instrumented PCA: Conditional Betas and Factor Forecasts
+# <a id="instrumented-pca-conditional-betas-and-factor-forecasts"></a>
 #
-# **Docker image**: `ml4t`
+# # 工具变量 PCA：条件 Beta 与因子预测
 #
-# **Chapter 14: Latent Factor Models**
+# **Docker 镜像**：`ml4t`
 #
-# Instrumented PCA (IPCA) makes an asset's factor loadings linear functions of
-# characteristics observed before the return:
+# **第 14 章：潜在因子模型**
+#
+# 工具变量 PCA（IPCA）将资产的因子载荷表示为收益实现前观测到的特征的线性函数：
 #
 # $$r^e_{i,t+1}=z_{i,t}^{\top}\Gamma f_{t+1}+\varepsilon_{i,t+1}.$$
 #
-# This notebook uses a synthetic panel with known $\Gamma$ for two separate
-# checks. First, it verifies that alternating least squares (ALS) recovers the
-# loading *subspace*. Second, it passes the estimated factors through the
-# chapter's three-stage forecasting adapter without assuming that the factors
-# are predictable.
+# 本 notebook 使用 $\Gamma$ 已知的合成面板进行两项独立检验。首先，验证交替最小二乘（ALS）能否恢复载荷*子空间*。其次，将估计出的因子传入本章的三阶段预测适配器，但不预设这些因子具有可预测性。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - implement the two ALS updates for IPCA;
-# - evaluate recovery with rotation-invariant subspace diagnostics;
-# - map genuinely walk-forward factor forecasts back to asset returns; and
-# - report forecast uncertainty and sensitivity to the factor count.
+# - 实现 IPCA 的两项 ALS 更新；
+# - 使用旋转不变的子空间诊断评估恢复效果；
+# - 将真正采用 walk-forward 得到的因子预测映射回资产收益率；以及
+# - 报告预测不确定性及其对因子数量的敏感性。
 #
-# **Evaluation contract**: the synthetic characteristics at $t$ generate only
-# $r_{t+1}$. The structural model uses 349 training pairs, followed by a
-# one-period embargo and 150 evaluation pairs. The evaluation window is a
-# teaching demonstration: it is neither a holdout kept untouched for a final
-# measurement nor a set used to choose between models.
+# **评估约定**：时点 $t$ 的合成特征只生成 $r_{t+1}$。结构模型使用 349 组训练样本，随后留出一个周期的隔离期，再使用 150 组评估样本。该评估窗口仅用于教学演示：它既不是最终测量时完全未触碰的留出集，也不会用于模型选择。
 #
-# **Prerequisite**: [`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb)
+# **预备条件**：[`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb)。
 #
-# **Book section**: Section 14.5, "Bridging economics and statistics with advanced models"
+# **书中对应内容**：第 14.5 节“使用高级模型连接经济学与统计学”。
 #
-# **Next**: [`05_rp_pca`](05_rp_pca.ipynb) changes the Stage 1 objective to
-# emphasize priced variation.
+# **下一步**：[`05_rp_pca`](05_rp_pca.ipynb) 将阶段 1 的目标改为强调被定价的变异。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""Recover an IPCA loading subspace and evaluate walk-forward factor forecasts."""
+"""恢复 IPCA 载荷子空间，并评估 walk-forward 因子预测。"""
 
 from datetime import datetime
 from time import perf_counter
@@ -96,10 +90,7 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# The adapter keeps three responsibilities separate. IPCA estimates the
-# conditional loadings and realized factor history in Stage 1. Stage 2 uses
-# only factor realizations available at each decision. Stage 3 combines the
-# current characteristics with the fixed, train-only loading map.
+# 该适配器将三项职责分开。阶段 1 中，IPCA 估计条件载荷和已实现因子历史；阶段 2 仅使用各决策时点可用的因子实现值；阶段 3 将当前特征与固定的、仅使用训练集拟合的载荷映射相结合。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single_wide"])
@@ -142,11 +133,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 2. Alternating least squares
+# <a id="2-alternating-least-squares"></a>
 #
-# For fixed $\Gamma$, each date is a small cross-sectional least-squares
-# problem for $f_{t+1}$. A small ridge term protects the solve when the
-# conditional beta matrix is nearly singular.
+# ## 2. 交替最小二乘
+#
+# 对于固定的 $\Gamma$，每个日期都会形成一个小型横截面最小二乘问题，用于估计 $f_{t+1}$。条件 Beta 矩阵接近奇异时，加入较小的 Ridge 项以稳定求解。
 
 
 # %%
@@ -155,7 +146,7 @@ def estimate_factor_history(
     characteristics: np.ndarray,
     gamma: np.ndarray,
 ) -> np.ndarray:
-    """Estimate one realized factor vector per return cross-section."""
+    """为每个收益横截面估计一个已实现因子向量。"""
     n_periods = returns.shape[0]
     n_factors = gamma.shape[1]
     factors = np.empty((n_periods, n_factors))
@@ -170,8 +161,7 @@ def estimate_factor_history(
 
 
 # %% [markdown]
-# For fixed factors, stack the characteristic-factor interactions into one
-# pooled regression. The coefficient vector reshapes directly into $\Gamma$.
+# 固定因子后，将特征与因子的交互项堆叠为一个合并回归。回归系数向量可直接重塑为 $\Gamma$。
 
 
 # %%
@@ -180,7 +170,7 @@ def update_gamma(
     characteristics: np.ndarray,
     factors: np.ndarray,
 ) -> np.ndarray:
-    """Update the characteristic loading map in one pooled regression."""
+    """通过一次合并回归更新特征载荷映射。"""
     n_characteristics = characteristics.shape[2]
     n_factors = factors.shape[1]
     gram = np.zeros((n_characteristics * n_factors,) * 2)
@@ -196,9 +186,7 @@ def update_gamma(
 
 
 # %% [markdown]
-# IPCA is unchanged by invertible rotations of $\Gamma$ and the factors.
-# Orthonormalizing the loading map and ordering directions by factor variance
-# chooses a stable representation without changing fitted returns.
+# 对 $\Gamma$ 和因子进行可逆旋转，不会改变 IPCA。对载荷映射进行正交化，并按因子方差对方向排序，可以在不改变拟合收益率的情况下，选取稳定的表示方式。
 
 
 # %%
@@ -206,7 +194,7 @@ def normalize_ipca(
     gamma: np.ndarray,
     factors: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Choose an orthonormal, variance-ordered representation."""
+    """选取正交且按方差排序的表示方式。"""
     gamma_orthogonal, transform = np.linalg.qr(gamma)
     factor_history = factors @ transform.T
     covariance = np.atleast_2d(np.cov(factor_history, rowvar=False))
@@ -221,8 +209,7 @@ def normalize_ipca(
 
 
 # %% [markdown]
-# The initializer applies PCA to characteristic-managed returns. ALS then
-# alternates the two closed-form updates until both objects stabilize.
+# 初始化步骤对特征管理的收益率应用 PCA。随后 ALS 交替执行两个闭式更新，直至载荷和因子都趋于稳定。
 
 
 # %%
@@ -233,7 +220,7 @@ def fit_ipca(
     max_iter: int = 100,
     tolerance: float = 1e-6,
 ) -> dict[str, object]:
-    """Fit IPCA by alternating least squares."""
+    """通过交替最小二乘法拟合 IPCA。"""
     managed = np.einsum("tnl,tn->tl", characteristics, returns) / returns.shape[1]
     eigenvalues, eigenvectors = np.linalg.eigh(managed.T @ managed)
     gamma = eigenvectors[:, np.argsort(eigenvalues)[-n_factors:]]
@@ -261,16 +248,16 @@ def fit_ipca(
 
 
 # %% [markdown]
-# ## 3. A timing-correct synthetic panel
+# <a id="3-a-timing-correct-synthetic-panel"></a>
 #
-# Characteristics follow persistent AR(1) processes and are standardized
-# within each cross-section. The return paired with $z_t$ is generated from
-# the independent factor shock at $t+1$, exactly matching the model equation.
+# ## 3. 时序对齐正确的合成面板
+#
+# 特征遵循持续性 AR(1) 过程，并在每个横截面内标准化。与 $z_t$ 配对的收益率由 $t+1$ 时点的独立因子冲击生成，与模型方程完全一致。
 
 
 # %%
 def generate_ipca_panel(seed: int = SEED) -> dict[str, np.ndarray]:
-    """Generate lagged characteristics and their next-period returns."""
+    """生成滞后特征及其下一期收益率。"""
     rng = np.random.default_rng(seed)
     characteristics = np.empty((N_PERIODS, N_ASSETS, N_CHARACTERISTICS))
     characteristics[0] = rng.normal(size=(N_ASSETS, N_CHARACTERISTICS))
@@ -312,11 +299,11 @@ print(
 )
 
 # %% [markdown]
-# ## 4. Stage 1: recover the loading subspace
+# <a id="4-stage-1-recover-the-loading-subspace"></a>
 #
-# Individual columns of $\Gamma$ are not identified: rotations and sign flips
-# leave fitted returns unchanged. Principal-angle cosines and the distance
-# between projection matrices therefore test the estimable object.
+# ## 4. 阶段 1：恢复载荷子空间
+#
+# $\Gamma$ 的各列并不能被唯一识别：旋转和符号翻转都不会改变拟合收益率。因此，应使用主角余弦和投影矩阵间的距离来评估可识别的对象。
 
 # %%
 started = perf_counter()
@@ -351,9 +338,7 @@ print(
 )
 
 # %% [markdown]
-# Both panels below use the same color scale. Similar vertical patterns after
-# orthogonal alignment indicate recovery of the loading subspace, not recovery
-# of arbitrarily labeled columns.
+# 下方两个面板使用相同的颜色尺度。正交对齐后呈现相似的纵向模式，表示载荷子空间得到恢复，而非任意编号的各列都被单独恢复。
 
 # %%
 gamma_cmap = LinearSegmentedColormap.from_list("ml4t_diverging", ml4t_diverging())
@@ -385,22 +370,22 @@ show_with_alt(
 print(f"Minimum principal-angle cosine between the two subspaces: {principal_cosines.min():.3f}")
 
 # %% [markdown]
-# ## 5. Stage 2: one-step factor forecasts
+# <a id="5-stage-2-one-step-factor-forecasts"></a>
 #
-# Each forecast is computed before the matching evaluation factor is appended
-# to history. The embargo-period return is observable at the first evaluation
-# decision, so it updates the factor history but never enters the Stage 1 fit.
+# ## 5. 阶段 2：一步因子预测
+#
+# 每次预测都在将对应评估因子加入历史记录之前计算。第一个评估决策时，隔离期内的收益率已经可观测，因此可用于更新因子历史，但绝不进入阶段 1 的拟合。
 
 
 # %%
 def constant_factor_forecast(history: np.ndarray) -> np.ndarray:
-    """Forecast each factor with its expanding historical mean."""
+    """使用各因子不断扩展的历史均值进行预测。"""
     return history.mean(axis=0)
 
 
 # %%
 def ar1_factor_forecast(history: np.ndarray) -> np.ndarray:
-    """Fit one AR(1) per factor and forecast from the latest realization."""
+    """为每个因子分别拟合 AR(1)，并根据最新实现值进行预测。"""
     forecasts = np.empty(history.shape[1])
     design = np.column_stack([np.ones(len(history) - 1), history[:-1]])
     for factor in range(history.shape[1]):
@@ -416,7 +401,7 @@ def ewma_factor_forecast(
     history: np.ndarray,
     half_life: int = EWMA_HALF_LIFE,
 ) -> np.ndarray:
-    """Forecast with an exponentially weighted mean of available factors."""
+    """使用可用因子的指数加权均值进行预测。"""
     ages = np.arange(len(history) - 1, -1, -1)
     weights = np.exp(-np.log(2) * ages / half_life)
     weights /= weights.sum()
@@ -428,7 +413,7 @@ def walk_forward_factor_forecasts(
     initial_history: np.ndarray,
     realized_factors: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """Forecast first, then reveal and append each realized factor vector."""
+    """先进行预测，再揭示并追加各个已实现的因子向量。"""
     forecasters = {
         "Expanding mean": constant_factor_forecast,
         "AR(1)": ar1_factor_forecast,
@@ -461,12 +446,11 @@ factor_forecasts = walk_forward_factor_forecasts(
 )
 
 # %% [markdown]
-# ## 6. Stage 3: asset forecasts and uncertainty
+# <a id="6-stage-3-asset-forecasts-and-uncertainty"></a>
 #
-# The mapper uses only current characteristics and the train-only $\Gamma$.
-# Forecast $R^2$ uses the economically neutral zero-return forecast as its
-# denominator. Cross-sectional IC uncertainty uses a Newey-West standard error;
-# the displayed interval is not an independence-based shortcut.
+# ## 6. 阶段 3：资产预测与不确定性
+#
+# 映射器只使用当前特征和仅通过训练集估计的 $\Gamma$。预测 $R^2$ 以经济含义中性的零收益预测作为分母。横截面 IC 的不确定性采用 Newey-West 标准误估计；图中区间并非基于独立性假设的简化处理。
 
 
 # %%
@@ -475,13 +459,13 @@ def map_asset_forecasts(
     gamma: np.ndarray,
     factor_forecasts: np.ndarray,
 ) -> np.ndarray:
-    """Map factor forecasts through current conditional betas."""
+    """通过当前条件 Beta 将因子预测映射为资产预测。"""
     return np.einsum("tnk,tk->tn", characteristics @ gamma, factor_forecasts)
 
 
 # %%
 def as_long_panel(values: np.ndarray, value_name: str) -> pl.DataFrame:
-    """Convert a period-by-asset matrix to the canonical long schema."""
+    """将周期 × 资产矩阵转换为标准长表结构。"""
     timestamps = pl.datetime_range(
         datetime(2000, 1, 1),
         datetime(2000, 1, 1) + pl.duration(days=values.shape[0] - 1),
@@ -504,7 +488,7 @@ def evaluate_asset_forecast(
     realized_returns: np.ndarray,
     seed: int,
 ) -> dict[str, float | str]:
-    """Compute zero-benchmark error and HAC IC uncertainty."""
+    """计算相对于零预测基准的误差及 HAC IC 不确定性。"""
     pred_frame = as_long_panel(predictions, "prediction")
     return_frame = as_long_panel(realized_returns, "forward_return")
     ic_frame = cross_sectional_ic_series(
@@ -550,10 +534,7 @@ for index, (name, forecast) in enumerate(factor_forecasts.items()):
     )
 
 # %% [markdown]
-# The zero-return benchmark is deliberately hard to beat when latent premia
-# are independent draws with mean zero. The IC intervals show whether any
-# apparent cross-sectional ordering is larger than the time-series uncertainty
-# around it.
+# 当潜在溢价是均值为零的独立抽样时，零收益基准有意设置得较难超越。IC 区间用于判断表面上的横截面排序是否大于其时间序列不确定性。
 
 # %%
 names = [result["name"] for result in forecast_results]
@@ -584,16 +565,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Factor-count sensitivity
+# <a id="7-factor-count-sensitivity"></a>
 #
-# This is a sensitivity analysis, not hyperparameter selection. Every value of
-# $K$ is fit on the same training panel and evaluated with the expanding-mean
-# forecaster. The evaluation window never chooses the reported factor count.
+# ## 7. 因子数量敏感性
+#
+# 这是敏感性分析，而非超参数选择。每个 $K$ 值都在相同训练面板上拟合，并由扩展均值预测器评估。评估窗口绝不会用于选择最终报告的因子数量。
 
 
 # %%
 def evaluate_factor_count(n_factors: int) -> dict[str, float]:
-    """Fit one K and evaluate its expanding-mean forecast."""
+    """拟合一个 K 值，并评估其扩展均值预测。"""
     candidate = fit_ipca(
         train_returns,
         train_characteristics,
@@ -667,19 +648,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Takeaways
+# <a id="8-takeaways"></a>
 #
-# 1. **Timing defines the model.** Characteristics at $t$ are paired with the
-#    return and factor realization at $t+1$; shifting a contemporaneously
-#    generated return would test a different data-generating process.
-# 2. **The loading subspace is identified, not its labels.** Principal angles
-#    and projection distance remain valid under rotations and sign changes.
-# 3. **Walk-forward means forecast, then reveal.** Each evaluation factor is
-#    appended only after its prediction, while the one-period embargo protects
-#    the structural fit at the boundary.
-# 4. **Good reconstruction is not factor timing.** ALS recovers the synthetic
-#    structure, but all Stage 2 forecasters remain indistinguishable from the
-#    zero-return baseline when factor premia are independent.
-# 5. **Sensitivity is not selection.** The $K$ sweep documents how the result
-#    changes across plausible dimensions; it does not tune on the evaluation
-#    window.
+# ## 8. 要点总结
+#
+# 1. **时序决定模型含义。** 时点 $t$ 的特征与 $t+1$ 时点的收益和因子实现值配对；若将同一时点生成的收益率移入配对，就会检验另一个数据生成过程。
+# 2. **可识别的是载荷子空间，而非各列的标签。** 主角和投影距离在旋转和符号变化下仍保持有效。
+# 3. **Walk-forward 的含义是先预测、后揭示。** 每个评估因子只有在预测完成后才会加入历史，而一个周期的隔离期可以保护边界处的结构拟合。
+# 4. **重构良好不等于因子择时有效。** ALS 可以恢复合成结构，但当因子溢价彼此独立时，所有阶段 2 预测器的表现仍无法与零收益基线区分。
+# 5. **敏感性分析不等于模型选择。** $K$ 扫描记录结果在合理维度范围内如何变化，并不会利用评估窗口进行调优。

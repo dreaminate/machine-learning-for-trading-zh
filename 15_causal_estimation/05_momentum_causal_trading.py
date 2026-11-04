@@ -14,57 +14,57 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Causal Analysis for Trading Decisions: A Momentum Case Study
+# <a id="causal-analysis-for-trading-decisions-a-momentum-case-study"></a>
 #
-# **Chapter 15: Causal Estimation with ML**
-# **Docker image**: `ml4t`
+# # 交易决策的因果分析：动量案例研究
 #
-# Causal inference applied to a trading decision, and what it does and does not settle once
-# the strategy meets a holdout period.
+# **第 15 章：使用机器学习进行因果估计**
+# **Docker 镜像**：`ml4t`
 #
-# **Section Reference**: Section 15.4, and its regime-conditional position-sizing case study
+# 将因果推断用于交易决策，并考察策略进入留出期后，它能回答哪些问题、又不能解决哪些问题。
 #
-# **The Question**: Does momentum have a causal effect on forward returns, and
-# does this effect vary by volatility regime?
+# **章节参考**：第 15.4 节及其按市场状态调整仓位规模的案例研究。
 #
-# **Methodological Approach**:
-# 1. Define a clear train/test split (no look-ahead bias)
-# 2. Estimate causal effects using only training data
-# 3. Apply regime-conditional allocation to held-out test period
-# 4. Compare to naive baseline and simple alternatives
-# 5. Include transaction costs
+# **要回答的问题**：动量是否会因果性地影响远期收益率？这种影响是否随波动率状态而变化？
 #
-# What the notebook shows is the workflow, and what the workflow produces on this data is a
-# case where the in-sample improvement does not carry to the holdout. That is the usual
-# outcome and it is the reason the split exists.
+# **方法**：
+# 1. 明确划分训练集和测试集（不引入前视偏差）。
+# 2. 仅使用训练数据估计因果效应。
+# 3. 将按市场状态调整的资产配置应用于留出的测试期。
+# 4. 与朴素基准和简单替代方案进行比较。
+# 5. 纳入交易成本。
 #
-# **Learning Outcomes**:
-# - Estimate causal effects on training data alone and apply them to a holdout period
-# - Separate what a causal estimate establishes from what it earns in a backtest
-# - Turn a regime-conditional effect into a position size, and compare it against a
-#   baseline that uses no causal machinery at all
+# 本 notebook 展示的是这套流程；在当前数据上，流程得到的结果是样本内改进未能延续到留出期。这是常见结果，也是设置数据划分的原因。
 #
-# **Prerequisites**: [`03_econml_dml`](03_econml_dml.ipynb) for the DML machinery, and an
-# ETF modeling dataset built by the features pipeline
+# **学习目标**：
+# - 仅用训练数据估计因果效应，并将估计结果应用于留出期。
+# - 区分因果估计能够确立什么，以及它在回测中实际带来的收益。
+# - 将按市场状态区分的效应转换为仓位规模，并与完全不使用因果方法的基准进行比较。
 #
-# ## Causal Design Contract
+# **预备条件**：通过 [`03_econml_dml`](03_econml_dml.ipynb) 了解 DML 方法，并准备由特征流程构建的 ETF 建模数据集。
 #
-# | Element                   | This notebook                                                                                |
-# |---------------------------|----------------------------------------------------------------------------------------------|
-# | Unit                      | ETF-date row from the ETF modeling panel                                                     |
-# | Treatment                 | `skip_recent_6_1` momentum (continuous)                                                       |
-# | Outcome                   | `fwd_ret_21d` - 21-day forward return                                                         |
-# | Controls (W)              | `vol_21d`, `vol_63d`, `vol_126d`, `yield_curve_slope`                                         |
-# | Effect modifiers (X)      | `market_volatility` (SPY 63-day vol) + high-/low-vol regime indicators, via CausalForestDML   |
-# | Identification assumption | Selection on observables given the four controls; CATE varies smoothly with realized vol     |
-# | Main failure modes        | Unobserved confounding; CATE generalization failure out of sample; trading cost erosion       |
-# | Estimand                  | ATE and regime-conditional CATE from CausalForestDML; downstream trading rule scales position by sign-of-CATE × magnitude |
+# <a id="causal-design-contract"></a>
+#
+# ## 因果设计约定
+#
+# | 要素 | 本 notebook 中的定义 |
+# |---|---|
+# | 分析单位 | ETF 建模面板中每个 ETF-日期对应的一行 |
+# | 处理变量 | `skip_recent_6_1` 动量（连续变量） |
+# | 结果变量 | `fwd_ret_21d`（21 日远期收益率） |
+# | 控制变量（W） | `vol_21d`、`vol_63d`、`vol_126d`、`yield_curve_slope` |
+# | 效应修饰变量（X） | `market_volatility`（SPY 的 63 日波动率）及高/低波动状态指标，通过 CausalForestDML 纳入 |
+# | 效应识别假设 | 给定四个控制变量后，处理的选择仅依赖可观测变量；CATE 随实现波动率平滑变化 |
+# | 主要失败模式 | 未观测混杂；CATE 样本外泛化失败；交易成本侵蚀收益 |
+# | 估计目标 | 由 CausalForestDML 得到的 ATE 和按市场状态区分的 CATE；下游交易规则按 CATE 的符号 × 数值大小缩放仓位 |
 
 # %% [markdown] tags=[]
-# ## 1. Setup and Configuration
+# <a id="1-setup-and-configuration"></a>
+#
+# ## 1. 设置与配置
 
 # %% tags=[]
-"""Causal Analysis for Trading Decisions - apply DML-based causal estimates to a momentum trading strategy."""
+"""交易决策的因果分析：将基于 DML 的因果估计应用于动量交易策略。"""
 
 import datetime
 import json
@@ -78,19 +78,17 @@ from plotly.subplots import make_subplots
 from scipy import stats
 from sklearn.ensemble import GradientBoostingRegressor
 
-import utils.style  # noqa: F401  # registers + activates the ml4t Plotly template
+import utils.style  # noqa: F401  # 注册并启用 ml4t Plotly 模板
 from utils.cv_splits import most_recent_split
 from utils.modeling import load_modeling_dataset
 from utils.paths import get_output_dir
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
-# scikit-learn repeats a notice, once per nuisance fit, that a frame carrying feature names
-# was fitted and a bare array predicted; EconML does that internally. Convergence and
-# numerical warnings stay visible.
+# scikit-learn 会在每次拟合干扰模型时重复提示：模型使用带特征名的数据框拟合，却用普通数组进行预测；这是 EconML 内部操作导致的。收敛警告和数值警告仍会显示。
 warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.validation")
 
-# Try to import EconML
+# 尝试导入 EconML
 try:
     from econml.dml import CausalForestDML, LinearDML
 
@@ -102,29 +100,28 @@ except Exception as e:
     ECONML_AVAILABLE = False
 
 # %% tags=["parameters"]
-# Configuration
+# 配置项
 CASE_STUDY_ID = "etfs"
 PRIMARY_LABEL = "fwd_ret_21d"
 MAX_SYMBOLS = 0
 SEED = 42
-RETRAIN = True  # Refit from raw; set False to reuse a cache you built earlier
+RETRAIN = True  # 从原始数据重新拟合；设为 False 可复用之前生成的缓存
 MAX_SAMPLES = 0
 
-# Momentum parameters
-FORWARD_DAYS = 21  # Forward return horizon (matches label)
+# 动量参数
+FORWARD_DAYS = 21  # 远期收益率跨度（与标签一致）
 
-# Strategy parameters
-N_QUANTILES = 5  # Quintile portfolios
-# A date needs at least this many complete pairs before its cross-sectional rank
-# correlation is worth averaging into the IC; a five-name cross-section is noise.
+# 策略参数
+N_QUANTILES = 5  # 五分位投资组合
+# 每个日期至少需要这么多组完整观测，横截面秩相关才值得纳入 IC 平均值；只有五个标的的横截面只是噪声。
 MIN_IC_NAMES = 20
 
-# Transaction Costs: 10 bps round-trip for liquid ETFs
+# 交易成本：流动性较好的 ETF 双边往返成本为 10 个基点
 TRANSACTION_COST_BPS = 10
 
-# DML parameters
+# DML 参数
 CV_FOLDS = 5
-RUN_TAG = "full"  # Suffix for cached artifacts
+RUN_TAG = "full"  # 缓存产物的后缀
 SYMBOL_SUBSET = []
 DML_NUISANCE_ESTIMATORS = 100
 CF_MODEL_ESTIMATORS = 100
@@ -145,21 +142,22 @@ print(f"  Run tag: {RUN_TAG}")
 print(f"  Retrain DML artifacts: {RETRAIN}")
 
 # %% [markdown] tags=[]
-# ## 2. Load ETF Features from Modeling Pipeline
+# <a id="2-load-etf-features-from-modeling-pipeline"></a>
 #
-# We use `load_modeling_dataset()` to load pre-computed momentum features (Ch8),
-# temporal features (Ch9), and labels from the case study pipeline.
+# ## 2. 从建模流程加载 ETF 特征
+#
+# 使用 `load_modeling_dataset()` 加载案例研究流程生成的预计算动量特征（第 8 章）、时序特征（第 9 章）和标签。
 
 # %% tags=[]
 mds = load_modeling_dataset(CASE_STUDY_ID, PRIMARY_LABEL, max_symbols=MAX_SYMBOLS)
 splits = mds.splits
 
-# Key columns
-treatment_col = "skip_recent_6_1"  # 6-month skip-recent momentum
+# 关键列
+treatment_col = "skip_recent_6_1"  # 跳过近期窗口的 6 个月动量
 outcome_col = mds.label_col
 date_col = mds.date_col
 
-# We need momentum, volatility, and regime for the trading strategy
+# 交易策略需要动量、波动率和市场状态
 needed_cols = [
     date_col,
     "symbol",
@@ -175,32 +173,34 @@ needed_cols = [
 available = set(mds.dataset.columns)
 analysis_cols = [c for c in needed_cols if c in available]
 
-# Convert to pandas for downstream analysis
+# 转换为 pandas，以便进行后续分析
 features_df = mds.dataset.select(analysis_cols).drop_nulls().sort(date_col)
 print(
     f"Feature dataset: {features_df.shape[0]:,} observations across {features_df['symbol'].n_unique()} ETFs"
 )
 print(f"Date range: {features_df[date_col].min()} to {features_df[date_col].max()}")
 
-# Optional asset subset for faster runs
+# 可选的资产子集，可加快运行
 if SYMBOL_SUBSET:
     features_df = features_df.filter(pl.col("symbol").is_in(SYMBOL_SUBSET))
     print(f"Reduced to {features_df['symbol'].n_unique()} assets")
 
 # %% [markdown] tags=[]
-# ### Defining the Market Volatility Regime
+# <a id="defining-the-market-volatility-regime"></a>
 #
-# We define regime based on market-wide volatility (SPY as proxy).
-# This is a potential confounder OR effect modifier.
+# ### 定义市场波动率状态
+#
+# 使用全市场波动率定义市场状态（以 SPY 作为代理变量）。
+# 这可能是混杂因素，也可能是效应修饰变量。
 
 
 # %% tags=[]
 def assign_volatility_regime(features_df, date_col, splits):
-    """Assign market volatility regime labels using pre-holdout thresholds."""
+    """使用留出期之前确定的阈值标注市场波动率状态。"""
     if "regime" in features_df.columns:
-        # Regime already computed in Ch8 features
-        # Map numeric regime to string labels for strategy logic
-        # Use SPY when available; otherwise fall back to cross-sectional median volatility.
+        # 第 8 章的特征中已计算市场状态。
+        # 将数值型状态映射为字符串标签，供策略逻辑使用。
+        # 若有 SPY 数据则使用 SPY；否则回退到横截面波动率中位数。
         if features_df.filter(pl.col("symbol") == "SPY").height > 0:
             market_vol = (
                 features_df.filter(pl.col("symbol") == "SPY")
@@ -216,13 +216,12 @@ def assign_volatility_regime(features_df, date_col, splits):
             )
             market_vol_source = "cross-sectional median"
 
-        # The boundary is the latest fold's validation start, read from the window
-        # rather than from a list position.
+        # 从时间窗口读取最新一折验证期的起始时间作为边界，而不依赖列表中的位置。
         holdout_boundary = datetime.date.fromisoformat(
             str(most_recent_split(splits)["val_start"])[:10]
         )
 
-        # Regime thresholds from pre-holdout data only
+        # 仅使用留出期之前的数据计算市场状态阈值。
         train_market_vol = market_vol.filter(pl.col(date_col) < holdout_boundary)
         vol_values = train_market_vol["market_volatility"].drop_nulls().to_numpy()
         if len(vol_values) == 0:
@@ -255,7 +254,7 @@ def assign_volatility_regime(features_df, date_col, splits):
             how="inner",
         )
     else:
-        # Fallback: compute from vol_63d
+        # 回退方案：根据 vol_63d 计算。
         features_df = features_df.with_columns(
             pl.lit("mid_vol").alias("regime_label"),
             pl.col("vol_63d").alias("market_volatility"),
@@ -266,14 +265,16 @@ def assign_volatility_regime(features_df, date_col, splits):
 features_df = assign_volatility_regime(features_df, date_col, splits)
 
 # %% [markdown] tags=[]
-# ### The Train/Test Split
+# <a id="the-traintest-split"></a>
 #
-# We use the walk-forward splits from the modeling pipeline.
-# Training: all folds except last validation period.
-# Test: last validation period (most recent data).
+# ### 训练集与测试集的划分
+#
+# 使用建模流程提供的 walk-forward 划分。
+# 训练集：除最后一个验证期外的所有折。
+# 测试集：最后一个验证期（最新数据）。
 
 # %% tags=[]
-# The latest fold, read from the window rather than from a list position.
+# 从时间窗口读取最新一折，而不依赖列表中的位置。
 _latest_split = most_recent_split(splits)
 TRAIN_END = _latest_split["train_end"]
 TEST_START = _latest_split["val_start"]
@@ -304,10 +305,11 @@ print("\nRegime distribution (HOLDOUT):")
 print(test_df.group_by("regime_label").agg(pl.len().alias("count")))
 
 # %% [markdown] tags=[]
-# ## 3. Training Period: Estimate Causal Effects
+# <a id="3-training-period-estimate-causal-effects"></a>
 #
-# We fit all causal models on the TRAINING data only. These estimates will
-# then be applied to the held-out test period.
+# ## 3. 训练期：估计因果效应
+#
+# 所有因果模型都只在训练数据上拟合，随后将这些估计应用于留出的测试期。
 
 # %% tags=[]
 print("\n" + "=" * 60)
@@ -318,13 +320,9 @@ train_pd = train_df.to_pandas()
 
 
 def cross_sectional_ic(frame: pd.DataFrame) -> float:
-    """Mean over dates of the cross-sectional Spearman correlation.
+    """计算各日期横截面 Spearman 相关系数的平均值。
 
-    The strategy sorts each date's cross-section into quintiles, so the association it
-    trades is a within-date one. Pooling every symbol-date row into a single Spearman
-    mixes that with the market's own time series, and the two need not even share a sign.
-    Ranks are taken within a date, and dates with fewer than `MIN_IC_NAMES` complete pairs
-    contribute nothing.
+    策略会将每个日期的横截面分成五分位，因此它实际交易的是日期内的关联。若将所有标的-日期行合并后只计算一个 Spearman 相关系数，就会把该关联与市场自身的时间序列混在一起；二者的符号甚至可能不同。秩在每个日期内单独计算，完整观测对少于 `MIN_IC_NAMES` 的日期不计入平均值。
     """
     pairs = frame[[date_col, treatment_col, outcome_col]].dropna()
     per_date = pairs.groupby(date_col).apply(
@@ -349,14 +347,16 @@ for regime_label in ["low_vol", "mid_vol", "high_vol"]:
         print(f"  {regime_label}: IC = {ic:.4f} (n={len(regime_data):,})")
 
 # %% [markdown] tags=[]
-# ### Estimating the Effect with DML
+# <a id="estimating-the-effect-with-dml"></a>
 #
-# We estimate:
-# 1. Average Treatment Effect (ATE) - overall momentum effect
-# 2. Conditional Average Treatment Effect (CATE) by regime
+# ### 使用 DML 估计效应
+#
+# 我们估计：
+# 1. 平均处理效应（ATE）——整体动量效应。
+# 2. 按市场状态区分的条件平均处理效应（CATE）。
 
 # %% tags=[]
-# Prepare training arrays for DML
+# 为 DML 准备训练数组
 ate = None
 ate_ci = (np.nan, np.nan)
 naive_estimate = None
@@ -368,9 +368,9 @@ if ECONML_AVAILABLE:
     train_pd["regime_high"] = (train_pd["regime_label"] == "high_vol").astype(float)
     train_pd["regime_low"] = (train_pd["regime_label"] == "low_vol").astype(float)
 
-    # Effect modifiers (X): variables along which the treatment effect may vary.
-    # Controls (W): pre-treatment confounders used to residualize Y and T.
-    # Mixing these blurs what CATE varies across, so we declare them separately.
+    # 效应修饰变量（X）：处理效应可能随之变化的变量。
+    # 控制变量（W）：处理前的混杂因素，用于对 Y 和 T 去混杂。
+    # 混用两类变量会模糊 CATE 的变化来源，因此将它们分别声明。
     effect_modifier_cols = ["market_volatility", "regime_high", "regime_low"]
     control_cols = [
         c for c in ["vol_21d", "vol_63d", "vol_126d", "yield_curve_slope"] if c in train_pd.columns
@@ -398,15 +398,16 @@ else:
 
 
 # %% [markdown] tags=[]
-# ### Walk-Forward Cross-Fitting Splits
+# <a id="walk-forward-cross-fitting-splits"></a>
 #
-# Cross-fitting uses the chapter pipeline's walk-forward schedule (`mds.splits`)
-# restricted to the training period. No sklearn `TimeSeriesSplit` fallback is used.
+# ### Walk-Forward 交叉拟合的折
+#
+# 交叉拟合使用本章流程提供的 walk-forward 时序安排（`mds.splits`），并限制在训练期内。不使用 sklearn `TimeSeriesSplit` 作为回退方案。
 
 
 # %% tags=[]
 def build_walk_forward_cv_splits(train_dates: pd.Series, valid_mask: np.ndarray) -> list:
-    """Build EconML-compatible walk-forward splits from modeling pipeline boundaries."""
+    """根据建模流程的时序边界构建 EconML 兼容的 walk-forward 划分。"""
     train_dates = pd.to_datetime(train_dates)
     train_end_ts = pd.to_datetime(TRAIN_END)
     raw_splits = []
@@ -444,18 +445,13 @@ def build_walk_forward_cv_splits(train_dates: pd.Series, valid_mask: np.ndarray)
 
 
 # %% [markdown] tags=[]
-# ### Cached DML Artifacts
+# <a id="cached-dml-artifacts"></a>
 #
-# The causal-forest fit is the expensive step, so the estimates it produces are written to a
-# cache beside the notebook. `RETRAIN` defaults to `True`, which means every run refits from
-# the raw modeling dataset and the cache is only ever written. A published render has to be
-# something the shipped code reproduces, and a cache hit is not a reproduction: the cached
-# numbers came from whatever the estimator looked like when they were written.
+# ### 缓存的 DML 产物
 #
-# Set it to `False` while iterating on the strategy code below, where the causal estimates
-# are an input you are not changing. The cache records the effect-modifier and control
-# columns it was built with and refuses itself if either has moved, so it cannot silently
-# answer for a different specification - but it cannot detect a change inside the estimator.
+# 拟合因果森林的计算成本较高，因此会将其生成的估计结果写入 notebook 同目录下的缓存。`RETRAIN` 默认为 `True`，因此每次运行都会根据原始建模数据集重新拟合，并且只会写入缓存。发布的渲染结果必须能由随附代码复现；命中缓存不等于复现，因为缓存中的数值来自写入缓存时所使用的估计器。
+#
+# 在迭代调试下方策略代码时，可以将其设为 `False`；此时因果估计是输入，不在修改范围内。缓存会记录构建时使用的效应修饰变量列和控制变量列，只要其中任一列发生变化就会拒绝使用，因此不会悄然为不同设定给出结果；但它无法检测估计器内部发生的变化。
 
 # %% tags=[]
 DML_CACHE_SCHEMA = "v3_xw_wfcv"
@@ -491,7 +487,9 @@ if ECONML_AVAILABLE:
 
 
 # %% [markdown] tags=[]
-# ### Fitting LinearDML and CausalForestDML
+# <a id="fitting-lineardml-and-causalforestdml"></a>
+#
+# ### 拟合 LinearDML 和 CausalForestDML
 
 # %% tags=[]
 if ECONML_AVAILABLE and need_dml_fit:
@@ -509,7 +507,7 @@ if ECONML_AVAILABLE and need_dml_fit:
     )
     print("Fitting LinearDML on training data...")
     dml.fit(Y, T, X=X, W=W)
-    # With effect modifiers, ATE is the average of CATE over the training sample.
+    # 存在效应修饰变量时，ATE 是训练样本上 CATE 的平均值。
     ate = float(dml.ate(X=X))
     ate_ci_raw = dml.ate_interval(X=X, alpha=0.05)
     ate_ci = (float(ate_ci_raw[0]), float(ate_ci_raw[1]))
@@ -559,7 +557,9 @@ if ECONML_AVAILABLE and need_dml_fit:
 
 
 # %% [markdown] tags=[]
-# ### The ATE and the CATE by Regime
+# <a id="the-ate-and-the-cate-by-regime"></a>
+#
+# ### 总体 ATE 与各市场状态下的 CATE
 
 # %% tags=[]
 if ECONML_AVAILABLE:
@@ -574,20 +574,20 @@ if ECONML_AVAILABLE:
         print(f"  {regime_label}: CATE = {regime_cate:.6f} (std: {regime_std:.6f})")
 
 # %% [markdown] tags=[]
-# ## 4. Define Trading Strategies
+# <a id="4-define-trading-strategies"></a>
 #
-# We define three strategies to compare:
-# 1. **Naive**: Equal momentum exposure across all regimes
-# 2. **Causal-Informed**: Scale by estimated CATE from training
-# 3. **Simple Heuristic**: Reduce exposure in high-vol (no causal machinery)
+# ## 4. 定义交易策略
 #
-# ### Where the Heuristic Factors Come From
+# 定义三种策略进行比较：
+# 1. **朴素策略**：在所有市场状态下保持相同的动量敞口。
+# 2. **因果信息策略**：根据训练期估计的 CATE 调整敞口。
+# 3. **简单启发式策略**：在高波动期降低敞口（不使用因果方法）。
 #
-# `SIMPLE_HEURISTIC` encodes practitioner intuition rather than an estimate: raise exposure
-# in calm markets, hold it neutral in the middle, cut it when volatility is high, because
-# momentum is widely held to break down in crises. The factors are printed below. They exist
-# to give the causal strategy something to beat that costs nothing to build, which is the
-# comparison that decides whether the causal machinery earned its place.
+# <a id="where-the-heuristic-factors-come-from"></a>
+#
+# ### 启发式因子的由来
+#
+# `SIMPLE_HEURISTIC` 编码的是从业者的直觉，而非估计结果：平静市场提高敞口，中等状态保持中性，高波动时降低敞口，因为普遍认为动量策略在危机中会失效。下方会打印这些因子。设置它们，是为了给因果策略提供一个无需构建成本的比较基准；这一比较决定因果方法是否值得采用。
 
 # %% tags=[]
 MIN_SCALING_FLOOR = 0.5
@@ -599,23 +599,16 @@ def compute_regime_scaling(
     cate_by_regime: dict,
     cate_std_by_regime: dict | None = None,
 ) -> dict:
-    """Convert CATE estimates to regime scaling factors using signal-to-noise.
+    """使用信噪比将 CATE 估计转换为市场状态缩放因子。
 
-    Each regime's factor combines the sign and magnitude of the training-period CATE with
-    the estimation uncertainty, measured by the within-regime standard deviation. A regime
-    whose estimate is weak or noisy is shrunk toward neutral exposure; the output is clipped
-    to [MIN_SCALING_FLOOR, MAX_SCALING_CAP].
+    每个市场状态的因子结合训练期 CATE 的符号和大小，以及用状态内标准差衡量的估计不确定性。估计较弱或噪声较大的状态会向中性敞口收缩；输出会截断在 [MIN_SCALING_FLOOR, MAX_SCALING_CAP] 内。
 
-    Every regime is scored in the same unit. When at least one regime has a usable standard
-    deviation, a missing or zero one is imputed with the median of the others, so all scores
-    are signal-to-noise ratios. Only when no regime has a usable standard deviation does the
-    function fall back to raw point estimates, and then for every regime at once, so
-    ``max_abs_score`` never divides a signal-to-noise ratio by a raw CATE.
+    所有市场状态都使用相同单位评分。只要至少一个状态具有可用标准差，其他缺失或为零的标准差就会用其余标准差的中位数填补，因此所有评分都是信噪比。只有当没有任何状态具有可用标准差时，函数才会对所有状态同时回退到原始点估计；这样 ``max_abs_score`` 就不会将信噪比与原始 CATE 混在一起相除。
     """
     if not cate_by_regime:
         return {"low_vol": 1.0, "mid_vol": 1.0, "high_vol": 1.0}
 
-    # Every regime scored in the same unit; see the markdown above for why that matters.
+    # 所有市场状态都使用相同单位评分；为何如此，见上方说明。
     stds = cate_std_by_regime or {}
     usable_stds = [float(s) for s in stds.values() if np.isfinite(s) and s > 0]
     median_std = float(np.median(usable_stds)) if usable_stds else None
@@ -624,7 +617,7 @@ def compute_regime_scaling(
     for regime, cate in cate_by_regime.items():
         std = stds.get(regime, np.nan)
         if median_std is None:
-            # No usable std anywhere - raw point estimates for all regimes.
+            # 所有状态都没有可用标准差，因此所有状态均使用原始点估计。
             signal_to_noise[regime] = float(cate)
         elif not np.isfinite(std) or std <= 0:
             signal_to_noise[regime] = float(cate) / median_std
@@ -658,15 +651,16 @@ print(f"  Heuristic: {SIMPLE_HEURISTIC}")
 
 
 # %% [markdown] tags=[]
-# ### Backtest Helpers
+# <a id="backtest-helpers"></a>
 #
-# Helper functions for the momentum backtest: quintile assignment,
-# position-weighted returns, and turnover-based transaction costs.
+# ### 回测辅助函数
+#
+# 动量回测的辅助函数：五分位分组、按仓位加权的收益，以及根据换手率计算的交易成本。
 
 
 # %% tags=[]
 def _assign_quintiles(frame, treatment_col, n_quantiles):
-    """Quintile rank of each row within its own date's cross-section."""
+    """在每个日期自身的横截面内为每行计算五分位排名。"""
 
     def bucket(values):
         try:
@@ -677,23 +671,19 @@ def _assign_quintiles(frame, treatment_col, n_quantiles):
                 duplicates="drop",
             ).astype(float)
         except ValueError:
-            # Fewer distinct values than quantiles on this date; everything goes to the
-            # middle bucket, which carries no position either way.
+            # 该日期的不同取值少于分位组数；所有观测都放入中间组，因此不会建立多头或空头仓位。
             return pd.Series(float(n_quantiles // 2 + 1), index=values.index)
 
     return frame.groupby(date_col)[treatment_col].transform(bucket)
 
 
 # %% [markdown] tags=[]
-# Raw long-short positions are converted into gross-normalized portfolio
-# weights so that regime scaling actually changes gross exposure. Without
-# this normalization, a market-wide scale would cancel out of exposure-
-# weighted returns and only affect costs through turnover.
+# 将多空原始仓位转换为按总敞口归一化的投资组合权重，使市场状态缩放确实改变总敞口。如果没有这一步归一化，全市场统一缩放会在按敞口加权的收益中相互抵消，只会通过换手率影响成本。
 
 
 # %% tags=[]
 def _assign_base_weights(frame, n_quantiles):
-    """Gross-normalized long-short weight for each row, normalized within its date."""
+    """为每行计算按总敞口归一化的多空权重，并在每个日期内分别归一化。"""
     raw_signal = np.select(
         [frame["quantile"] == n_quantiles, frame["quantile"] == 1], [1.0, -1.0], default=0.0
     )
@@ -703,13 +693,12 @@ def _assign_base_weights(frame, n_quantiles):
 
 
 # %% [markdown] tags=[]
-# Portfolio return is the sum of weight × outcome across the cross-section;
-# turnover is the sum of absolute weight changes between consecutive dates.
+# 投资组合收益是横截面上权重 × 结果变量的总和；换手率是相邻日期之间权重变化绝对值的总和。
 
 
 # %% tags=[]
 def _compute_portfolio_returns(df, outcome_col, cost_bps):
-    """Compute gross return, turnover, cost, and net return from weights."""
+    """根据权重计算毛收益、换手率、成本和净收益。"""
     contribution = df["weight"] * df[outcome_col]
     portfolio_returns = contribution.groupby(df[date_col]).sum().reset_index(name="strategy_return")
 
@@ -728,9 +717,7 @@ def _compute_portfolio_returns(df, outcome_col, cost_bps):
 
 
 # %% [markdown] tags=[]
-# Combine quintile construction, weight normalization, regime scaling, and
-# turnover costs into one backtest function used for both train and test
-# periods.
+# 将五分位分组、权重归一化、市场状态缩放和换手成本整合到一个回测函数中，用于训练期和测试期。
 
 
 # %% tags=[]
@@ -742,7 +729,7 @@ def backtest_momentum_strategy(
     treatment_col: str = "skip_recent_6_1",
     outcome_col: str = "fwd_ret_21d",
 ) -> pd.DataFrame:
-    """Backtest a regime-scaled long-short momentum strategy on portfolio weights."""
+    """基于投资组合权重回测按市场状态缩放的动量多空策略。"""
     df = df.copy()
 
     df["quantile"] = _assign_quintiles(df, treatment_col, n_quantiles)
@@ -757,11 +744,11 @@ def backtest_momentum_strategy(
 
 
 # %% [markdown] tags=[]
-# ## 5. Out-of-Sample Evaluation
+# <a id="5-out-of-sample-evaluation"></a>
 #
-# Everything above was fitted on the training period alone: the regime thresholds, the CATE
-# estimates and the scaling factors they produce. All three are now fixed, and the test
-# period sees them for the first time.
+# ## 5. 样本外评估
+#
+# 上述所有内容——市场状态阈值、CATE 估计及由此得到的缩放因子——都只在训练期拟合。现在三者都已固定，测试期第一次使用它们。
 
 # %% tags=[]
 print("\n" + "=" * 60)
@@ -770,12 +757,12 @@ print("=" * 60)
 
 test_pd = test_df.to_pandas()
 
-# Test period IC, on the same within-date definition as the training one
+# 测试期 IC，定义与训练期相同，均按日期内横截面计算。
 test_ic = cross_sectional_ic(test_pd)
 print(f"\nMomentum IC (test): {test_ic:.4f}")
 print(f"IC change from train: {test_ic - train_ic:+.4f}")
 
-# Run backtests on holdout data
+# 在留出数据上运行回测。
 print("\nRunning backtests on test period...")
 
 naive_test = backtest_momentum_strategy(
@@ -790,18 +777,14 @@ heuristic_test = backtest_momentum_strategy(
 
 
 # %% [markdown] tags=[]
-# Compute comparable risk/return metrics for each strategy.
+# 计算各策略可比较的风险/收益指标。
 
 
 # %% tags=[]
 def compute_metrics(returns: pd.Series, name: str) -> dict:
-    """Sharpe ratio of overlapping 21-day forward returns.
+    """计算重叠 21 日远期收益率的 Sharpe 比率。
 
-    `returns` is one row per holding date with a 21-day forward return, so
-    consecutive rows share 20 days of underlying P&L. Compounding the series
-    via `cumprod` therefore double-counts each day twenty times; we report
-    only the Sharpe ratio (invariant to overlap up to the sqrt(N_OVERLAP)
-    Newey-West correction we omit here for clarity).
+    `returns` 每个持有日期对应一行 21 日远期收益率，因此相邻行共享 20 天的底层盈亏。通过 `cumprod` 对序列复利会把每天的盈亏重复计算 20 次；所以这里只报告 Sharpe 比率（除略去的 sqrt(N_OVERLAP) Newey-West 修正外，该比率不受重叠影响）。
     """
     periods_per_year = 252 / FORWARD_DAYS
     ann_return = returns.mean() * periods_per_year
@@ -833,7 +816,9 @@ for name, strat_df in [
     print()
 
 # %% [markdown] tags=[]
-# ### In-Sample Against Out-of-Sample
+# <a id="in-sample-against-out-of-sample"></a>
+#
+# ### 样本内与样本外对比
 
 # %% tags=[]
 print("=== TRAINING PERIOD PERFORMANCE (For Comparison) ===\n")
@@ -868,7 +853,9 @@ for train_m, test_m in zip(train_results, results, strict=False):
     )
 
 # %% [markdown] tags=[]
-# ### Sensitivity to the Transaction-Cost Assumption
+# <a id="sensitivity-to-the-transaction-cost-assumption"></a>
+#
+# ### 对交易成本假设的敏感性
 
 # %% tags=[]
 print("\n=== TRANSACTION COST SENSITIVITY (HOLDOUT PERIOD) ===\n")
@@ -904,10 +891,12 @@ for cost_bps in COST_SCENARIOS:
     print(f"{cost_bps:<12} {row['Naive']:>10.2f} {row['Causal']:>10.2f} {row['Heuristic']:>10.2f}")
 
 # %% [markdown] tags=[]
-# ### The Three Strategies Side by Side
+# <a id="the-three-strategies-side-by-side"></a>
+#
+# ### 并列比较三种策略
 
 # %% tags=[]
-# Merge strategy returns into comparison DataFrame
+# 将各策略收益合并到用于比较的 DataFrame 中。
 comparison = naive_test[[date_col, "net_return"]].rename(columns={"net_return": "naive"})
 comparison = comparison.merge(
     causal_test[[date_col, "net_return"]].rename(columns={"net_return": "causal"}),
@@ -917,9 +906,7 @@ comparison = comparison.merge(
     heuristic_test[[date_col, "net_return"]].rename(columns={"net_return": "heuristic"}),
     on=date_col,
 )
-# Each row is an overlapping 21-day forward return, so compounding the full series would
-# count each day's P&L twenty times. Every FORWARD_DAYS-th row gives a non-overlapping
-# sequence, which is what a wealth curve can be built from.
+# 每行是一个与相邻行重叠的 21 日远期收益率，因此对整个序列复利会将每天的盈亏重复计算 20 次。每隔 FORWARD_DAYS 行取一行可得到不重叠序列，进而用于构建财富曲线。
 non_overlap = comparison.iloc[::FORWARD_DAYS].copy()
 for strat in ["naive", "causal", "heuristic"]:
     non_overlap[f"cum_{strat}"] = (1 + non_overlap[strat]).cumprod()
@@ -931,7 +918,7 @@ colors = {
 }
 
 # %% tags=[]
-# Four-panel out-of-sample comparison
+# 样本外结果的四面板比较。
 fig = make_subplots(
     rows=2,
     cols=2,
@@ -962,9 +949,7 @@ for col, label in [
 
 # %% tags=[]
 for col, label in [("naive", "Naive"), ("causal", "Causal"), ("heuristic", "Heuristic")]:
-    # 126 rows ≈ 6 months here. Each row is a 21-day forward return, so mean over standard
-    # deviation is a 21-day Sharpe and sqrt(252 / FORWARD_DAYS) annualizes it, the factor
-    # `compute_metrics` uses; sqrt(252) would scale this panel by sqrt(21) against the table.
+    # 此处 126 行约为 6 个月。每行对应一个 21 日远期收益率，因此均值除以标准差得到 21 日 Sharpe；再乘 sqrt(252 / FORWARD_DAYS) 年化，这正是 `compute_metrics` 使用的因子。若改用 sqrt(252)，该面板的尺度就会相对于表格放大 sqrt(21) 倍。
     roll_sharpe = (
         comparison[col].rolling(126).mean()
         / comparison[col].rolling(126).std()
@@ -1023,7 +1008,7 @@ fig.update_layout(
     barmode="group",
     margin=dict(t=80, b=80, l=70, r=50),
 )
-# Nine categories at -45 degrees crowd at the default tick size.
+# 默认刻度字号下，倾斜 -45 度的九个类别标签会挤在一起。
 fig.update_xaxes(tickfont=dict(size=9), row=2, col=1)
 show_plotly_with_alt(
     fig,
@@ -1037,7 +1022,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## 6. What the Holdout Settles
+# <a id="6-what-the-holdout-settles"></a>
+#
+# ## 6. 留出期能说明什么
 
 # %% tags=[]
 print("\n" + "=" * 60)
@@ -1047,36 +1034,19 @@ print("=" * 60)
 print(f"\nMomentum IC: {train_ic:.4f} in training, {test_ic:.4f} in the holdout")
 
 # %% [markdown] tags=[]
-# ### Reading the comparison
+# <a id="reading-the-comparison"></a>
 #
-# The information coefficient printed above is a property of the signal rather than of any
-# strategy built on it: the average, over dates, of the rank correlation between momentum
-# and the forward return within that date's cross-section. A sign change between the
-# training period and the holdout says the association the three rules all lean on was not
-# stable, which is the first thing to know about any of them. It does not by itself settle
-# what a strategy earned - the rules trade quintile spreads with regime-dependent exposure,
-# and an average that flips sign is consistent with several quintile patterns. The three
-# Sharpe ratios below say what each rule actually did, and neither they nor the IC are
-# evidence about the causal estimate that produced the scaling.
+# ### 如何解读比较结果
 #
-# What the causal analysis establishes is a statement about confounding in the training
-# period, conditional on the controls being adequate. It is not a forecast, and the holdout
-# is not a test of it. A regime-conditional effect can be correctly estimated and still fail
-# to earn anything, because whether it persists is a separate empirical question that the
-# estimate makes no claim about.
+# 上方打印的信息系数（IC）描述的是信号本身，而不是基于信号构建的任何策略：它是按日期计算的动量与远期收益率横截面秩相关的平均值。训练期与留出期之间符号改变，说明三种规则共同依赖的关联并不稳定；这是理解这些策略时首先要知道的事。但这本身并不能说明策略赚了多少，因为这些规则交易的是五分位组合之间的收益差，并按市场状态调整敞口；IC 均值符号翻转也可能对应多种五分位收益形态。下方三个 Sharpe 比率才反映了各规则的实际表现；它们和 IC 都不能作为产生缩放因子的因果估计的证据。
 #
-# Three practical consequences:
+# 在控制变量足够充分的前提下，因果分析说明的是训练期中的混杂问题。它不是预测，留出期也不是对该因果结论的检验。即使按市场状态区分的效应估计正确，策略仍可能无法获利，因为效应是否持续是另一个实证问题，当前估计并未对此作出判断。
 #
-# - **Compare against a baseline that costs nothing.** `SIMPLE_HEURISTIC` uses no causal
-#   machinery. Any gap between it and the causal rule is what the machinery bought; where
-#   there is no gap, it bought nothing here.
-# - **Read the sizing rule's floor and cap.** The scaling is clipped to
-#   `[MIN_SCALING_FLOOR, MAX_SCALING_CAP]` and shrunk toward neutral by `SHRINKAGE`, so a
-#   noisy CATE cannot produce a large position. That bounds the damage and it also bounds
-#   the upside.
-# - **Vary the cost assumption before believing any of it.** The sensitivity table above
-#   sweeps the round-trip cost, and a ranking that changes across that sweep is a ranking
-#   about the cost assumption rather than about the strategies.
+# 由此有三点实际启示：
+#
+# - **与构建成本为零的基准比较。**`SIMPLE_HEURISTIC` 不使用因果方法。它与因果规则之间的差距，就是因果方法带来的收益；如果没有差距，那么在这里因果方法就没有带来额外收益。
+# - **留意仓位规则的下限和上限。**缩放因子被截断在 `[MIN_SCALING_FLOOR, MAX_SCALING_CAP]` 内，并通过 `SHRINKAGE` 向中性敞口收缩，因此噪声较大的 CATE 不会产生大仓位。这既限制了损失，也限制了上行空间。
+# - **相信结果之前，先改变成本假设。**上方的敏感性表格扫描了双边往返成本；如果策略排名随成本假设改变，那么该排名反映的是成本假设，而非策略本身。
 
 # %% tags=[]
 print("\nHoldout Sharpe by strategy:")

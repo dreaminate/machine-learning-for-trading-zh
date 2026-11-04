@@ -1,56 +1,65 @@
 # %% [markdown]
-# # DataBento MBO: Limit Order Book Reconstruction
+# <a id="databento-mbo-limit-order-book-reconstruction"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # Databento MBO：限价订单簿重建
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Reconstruct the NASDAQ limit order book for one symbol-day from DataBento
-# MBO messages, compute spread and depth features, and emit the per-snapshot
-# parquet that the bar-sampling and trade-classification notebooks reuse.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
-# - Process DataBento MBO `A`/`C`/`M`/`F`/`T`/`R` messages with correct
-#   semantics (`F` updates book state, `T` is trade tape only).
-# - Build the modular `OrderState -> PriceLevel -> BookSide -> LOB`
-#   reconstruction engine and handle venue quirks (UNDEF_PRICE, unknown
-#   order IDs, top-of-book-only feeds).
-# - Compute and validate microstructure features from snapshots: best bid /
-#   ask, mid, spread (absolute and bps), depth at multiple levels.
+# 根据 Databento MBO 消息重建单个 NASDAQ 标的在单个交易日的限价订单簿，计算价差
+# 与深度特征，并输出供 bar 采样和成交方向分类 Notebook 复用的逐快照 Parquet。
 #
-# ## Book reference
+# <a id="learning-objectives"></a>
 #
-# Section §3.3, *From raw messages to the limit order book*; Figure 3.2, the distribution
-# of the NASDAQ-visible spread, is drawn from this notebook.
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
+# - 按正确语义处理 Databento MBO `A`/`C`/`M`/`F`/`T`/`R` 消息，其中 `F`
+#   更新订单簿状态，`T` 只记录成交 tape；
+# - 构建模块化的 `OrderState -> PriceLevel -> BookSide -> LOB` 重建引擎，并处理
+#   `UNDEF_PRICE`、未知订单 ID 和仅 top-of-book 数据源等场所差异；
+# - 根据快照计算并校验最优买卖价、中间价、绝对/基点价差和多档深度等微观结构特征。
 #
-# - DataBento XNAS-ITCH MBO parquets at
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+#
+# 第 §3.3 节“从原始消息到限价订单簿”；图 3.2 中 NASDAQ 可见价差的分布由本 Notebook 绘制。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 以下目录中存在 Databento XNAS-ITCH MBO Parquet：
 #   `data/equities/market/microstructure/market_by_order/{SYMBOL}/`.
 #
-# ## Why an execution arrives twice
+# <a id="why-an-execution-arrives-twice"></a>
 #
-# DataBento MBO generates **two messages per execution**:
+# ## 为什么每次成交会产生两条消息
 #
-# | Message | Book Update? | Use For |
-# |---------|--------------|---------|
-# | **F (Fill)** | YES | Reduces resting order size |
-# | **T (Trade)** | NO | Trade tape, aggressor labels for bars |
+# Databento MBO 会为每次成交生成**两条消息**：
 #
-# We process F for book state; we use T for building bars (see
-# `17_databento_bar_sampling`).
+# | 消息 | 是否更新订单簿 | 用途 |
+# |------|----------------|------|
+# | **F（Fill）** | 是 | 减少簿上订单的剩余数量 |
+# | **T（Trade）** | 否 | 成交 tape，以及 bar 所需的主动方标签 |
+#
+# F 用于更新订单簿状态，T 用于构建 bar，见 `17_databento_bar_sampling`。
 #
 # ---
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境准备
 
 # %%
-"""DataBento MBO: Limit Order Book Reconstruction — modular LOB engine from MBO messages."""
+"""根据 Databento MBO 消息构建模块化 LOB 重建引擎。"""
 
 from __future__ import annotations
 
@@ -63,27 +72,26 @@ import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-# Import loader for MBO data
+# 导入 MBO 数据加载器。
 from data import load_mbo_data
 
-# ML4T imports - path resolution
+# 导入 ML4T 路径解析工具。
 from utils.paths import display_path, get_output_dir
 from utils.style import show_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# `SYMBOL` is the one symbol whose book is reconstructed. MBO is per-symbol data and a
-# book describes one instrument, so this is a choice of subject rather than a sample
-# size.
+# ### 参数说明
 #
-# `SNAPSHOT_FREQ_MS` is how often the book is written down. The message stream updates
-# continuously; five seconds is often enough to see liquidity change and coarse enough
-# that a window of messages produces a frame a reader can look at.
+# `SYMBOL` 指定要重建订单簿的标的。MBO 数据按标的提供，每个订单簿也只描述一个金融工具，因此这是对分析对象的选择，
+# 而非样本规模。
 #
-# `N_LEVELS` is how many price levels each side of the snapshot records. One gives the
-# touch; five reaches far enough in that depth means more than the size sitting at the
-# highest bid and the lowest ask, which is what the depth panels below are about.
+# `SNAPSHOT_FREQ_MS` 设置订单簿快照的记录频率。消息流会持续更新；5 秒通常足以观察流动性变化，同时也能将一段消息
+# 压缩成读者可以查看的数据帧。
+#
+# `N_LEVELS` 设置每侧快照记录的价位数。设为 1 只记录最优档；设为 5 则能观察更深层的流动性，不只看到最高买价和
+# 最低卖价上的挂单规模。下方深度面板就展示了这一点。
 
 # %% tags=["parameters"]
 SYMBOL = "NVDA"
@@ -93,36 +101,38 @@ N_LEVELS = 5
 # %%
 OUTPUT_DIR = get_output_dir(3, "databento")
 
-# The loader resolves the on-disk layout, which has changed once.
+# 由加载器解析磁盘目录结构；该结构曾经调整过一次。
 data_files = load_mbo_data(symbols=[SYMBOL], list_files=True)
 SYMBOL_DATA_DIR = data_files[0].parent if data_files else None
 
-# Price scaling: DataBento raw format uses nanodollars (1e9 scale), but our
-# parquet files may be pre-converted to dollars. We auto-detect below.
-# If prices are > 1e6, they're likely nanodollars; otherwise dollars.
+# 价格缩放：Databento 原始格式使用 nanodollar（1e9 倍），但 Parquet 可能已预先换算
+# 为美元。下文自动判断；价格大于 1e6 时通常为 nanodollar，否则视为美元。
 PRICE_SCALE_NANODOLLARS = 1e9
 PRICE_SCALE_DOLLARS = 1.0
 
-# DataBento record flags (bitmask)
-# See: https://databento.com/docs/standards-and-conventions/common-fields-enums-types
-F_LAST = 128  # Last message in event
-F_TOB = 32  # Top-of-book only (IEXG, NYSE National)
-F_SNAPSHOT = 8  # Snapshot message
-F_MAYBE_BAD = 2  # Possibly erroneous
+# Databento 记录 flags，采用 bitmask。参见：
+# https://databento.com/docs/standards-and-conventions/common-fields-enums-types
+F_LAST = 128  # 事件中的最后一条消息。
+F_TOB = 32  # 仅 top-of-book，例如 IEXG、NYSE National。
+F_SNAPSHOT = 8  # 快照消息。
+F_MAYBE_BAD = 2  # 可能存在错误。
 
-# UNDEF_PRICE constant (maximum int64 - 1)
+# `UNDEF_PRICE` 常量，等于 int64 最大值减 1。
 UNDEF_PRICE = 9223372036854775807
 
 # %% [markdown]
-# ## 1. Load MBO Data
+# <a id="1-load-mbo-data"></a>
 #
-# We load DataBento MBO data and filter to Regular Trading Hours (RTH).
-# Note: The UTC hour filter is an approximation; production systems should
-# use a proper market calendar with DST handling.
+# ## 1. 加载 MBO 数据
+#
+# 加载 Databento MBO 数据，并筛选常规交易时段（RTH）。这里按 UTC 小时筛选只是近似；
+# 生产系统应使用能处理夏令时的正式市场日历。
 
 # %% [markdown]
-# ### Select Columns and Cast Timestamps
-# Keep only the columns needed for LOB reconstruction and ensure nanosecond timestamp types.
+# <a id="select-columns-and-cast-timestamps"></a>
+#
+# ### 选择列并转换时间戳
+# 只保留 LOB 重建所需列，并确保时间戳采用纳秒精度。
 
 
 # %%
@@ -140,7 +150,7 @@ MBO_COLUMNS = [
 
 
 def _select_and_cast_columns(df: pl.DataFrame) -> pl.DataFrame:
-    """Select MBO columns and cast timestamps to nanosecond datetime."""
+    """选择 MBO 列，并将时间戳转换为纳秒精度 datetime。"""
     cols = [c for c in MBO_COLUMNS if c in df.columns]
     df = df.select(cols)
     if "ts_event" in df.columns:
@@ -151,8 +161,10 @@ def _select_and_cast_columns(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Load, Filter, and Sort
-# Read the parquet file, select columns, sort chronologically, and filter to RTH.
+# <a id="load-filter-and-sort"></a>
+#
+# ### 加载、筛选与排序
+# 读取 Parquet，选择目标列，按时间排序并筛选 RTH。
 
 
 # %%
@@ -167,19 +179,19 @@ def load_and_filter_mbo(file_path: Path, max_rows: int | None = None) -> pl.Data
         file_path: Path to parquet file
         max_rows: Maximum rows to return (for testing)
 
-    Returns:
-        DataFrame with MBO messages, filtered to RTH and sorted by timestamp
+    返回：
+        已筛选至 RTH 并按时间戳排序的 MBO 消息 DataFrame。
     """
     df = _select_and_cast_columns(pl.read_parquet(file_path))
 
-    # Sort by event timestamp, then order_id for deterministic ordering
+    # 先按事件时间戳、再按 `order_id` 排序，保证顺序确定。
     sort_cols = ["ts_event"] if "ts_event" in df.columns else ["ts_recv"]
     if "order_id" in df.columns:
         sort_cols.append("order_id")
     df = df.sort(sort_cols)
 
-    # Filter to RTH (13:30-21:00 UTC = 9:30-16:00 ET, ignoring DST).
-    # Production should use a proper market calendar to handle DST and holidays.
+    # 筛选 RTH：13:30–21:00 UTC 近似对应 09:30–16:00 ET，此处忽略夏令时。
+    # 生产环境应使用正式市场日历处理夏令时和节假日。
     ts_col = "ts_event" if "ts_event" in df.columns else "ts_recv"
     df = df.filter(
         (
@@ -196,7 +208,7 @@ def load_and_filter_mbo(file_path: Path, max_rows: int | None = None) -> pl.Data
 
 
 # %%
-# Load data
+# 加载数据
 mbo = None
 preprocessed_path = OUTPUT_DIR / f"{SYMBOL}_mbo_rth.parquet"
 
@@ -215,9 +227,9 @@ else:
         print(f"Expected location: {SYMBOL_DATA_DIR}")
 
 # %%
-# Brief data exploration
+# 简要检查数据。
 if mbo is not None and len(mbo) > 0:
-    # Message type distribution
+    # 消息类型分布。
     action_counts = mbo.group_by("action").len().sort("len", descending=True)
     total = len(mbo)
 
@@ -235,7 +247,7 @@ if mbo is not None and len(mbo) > 0:
         }.get(action, action)
         print(f"  {action} ({label:7s}): {count:>10,} ({pct:5.1f}%)")
 
-    # Side attribution for trades (key for bar construction)
+    # 成交方向归属，是 bar 构建的关键输入。
     trades = mbo.filter(pl.col("action") == "T")
     if len(trades) > 0:
         side_counts = trades.group_by("side").len().sort("side")
@@ -252,26 +264,29 @@ if mbo is not None and len(mbo) > 0:
         print(f"\n  Usable for imbalance bars: {usable:,} ({usable / total_trades * 100:.1f}%)")
 
 # %% [markdown]
-# ## 2. The reconstruction engine
+# <a id="2-the-reconstruction-engine"></a>
 #
-# We build the LOB reconstruction as modular components. This design is more
-# maintainable and testable than a monolithic function.
+# ## 2. 订单簿重建引擎
 #
-# ### Tracking one order
+# 将 LOB 重建拆分为模块化组件，便于维护和测试。
 #
-# Each order in the book is tracked with its current state.
+# <a id="tracking-one-order"></a>
+#
+# ### 跟踪单笔订单
+#
+# 订单簿中的每笔订单都维护当前状态。
 
 
 # %%
 @dataclass(slots=True)
 class OrderState:
-    """State of a single order in the book.
+    """订单簿中单笔订单的当前状态。
 
-    Attributes:
-        side: 'B' for bid, 'A' for ask
-        price: Price (raw nanodollars or pre-scaled dollars)
-        size: Current size (decremented by fills/cancels)
-        is_tob: True if this is a top-of-book synthetic order
+    属性：
+        side：`B` 表示买盘，`A` 表示卖盘。
+        price：价格，可以是原始 nanodollar 或预先换算后的美元。
+        size：当前剩余数量，随 Fill/Cancel 递减。
+        is_tob：是否为 top-of-book 合成订单。
     """
 
     side: str
@@ -281,20 +296,22 @@ class OrderState:
 
 
 # %% [markdown]
-# ### Aggregating orders into a price level
+# <a id="aggregating-orders-into-a-price-level"></a>
 #
-# A price level aggregates all orders at a single price point.
+# ### 将订单汇总到价位
+#
+# 一个价位聚合同一价格上的全部订单。
 
 
 # %%
 @dataclass(slots=True)
 class PriceLevel:
-    """Aggregated depth at a single price level.
+    """单个价位的聚合深度。
 
-    Attributes:
-        price: Price (raw or scaled)
-        size: Total size across all orders
-        order_count: Number of distinct orders (excluding TOB synthetic orders)
+    属性：
+        price：原始或已缩放价格。
+        size：该价位全部订单的总数量。
+        order_count：不同订单数量，不含 TOB 合成订单。
     """
 
     price: int | float
@@ -303,24 +320,25 @@ class PriceLevel:
 
 
 # %% [markdown]
-# ### One side of the book
+# <a id="one-side-of-the-book"></a>
 #
-# Each side (bid/ask) of the book is managed separately with a sorted structure.
+# ### 订单簿的一侧
+#
+# 买盘与卖盘分别管理，并按价格优先级排序。
 
 
 # %%
 @dataclass
 class BookSide:
-    """One side of the limit order book (bids or asks).
+    """限价订单簿的单侧结构，即买盘或卖盘。
 
-    Uses a Counter for O(1) add/remove and sorts only when querying levels.
-    This is more efficient than maintaining a sorted structure for high-frequency
-    updates where we only need the top levels occasionally.
+    使用 Counter 以 O(1) 复杂度增减数量，只在查询价位时排序。对于高频更新、仅偶尔
+    查询前几档的场景，这比持续维护有序结构更高效。
 
-    Attributes:
-        levels: Price -> total size mapping
-        order_ids: Set of order IDs on this side (for count)
-        is_bid: True for bid side (descending sort), False for ask (ascending)
+    属性：
+        levels：价格到总数量的映射。
+        order_ids：该侧订单 ID 集合，用于计数。
+        is_bid：`True` 表示买盘并按价格降序，`False` 表示卖盘并按升序。
     """
 
     levels: Counter = field(default_factory=Counter)
@@ -328,13 +346,13 @@ class BookSide:
     is_bid: bool = True
 
     def add_size(self, price: int | float, size: int, order_id: int | None = None) -> None:
-        """Add size at a price level."""
+        """在指定价位增加数量。"""
         self.levels[price] += size
         if order_id is not None:
             self.order_ids.add(order_id)
 
     def remove_size(self, price: int | float, size: int, order_id: int | None = None) -> None:
-        """Remove size from a price level (clamped to available)."""
+        """从指定价位移除数量，移除量不超过现有数量。"""
         available = self.levels.get(price, 0)
         decrement = min(size, available)
         self.levels[price] -= decrement
@@ -344,31 +362,29 @@ class BookSide:
             self.order_ids.discard(order_id)
 
     def clear(self) -> None:
-        """Clear all levels (for TOB replacement or reset)."""
+        """清空全部价位，用于 TOB 替换或 Reset。"""
         self.levels.clear()
         self.order_ids.clear()
 
     def get_top_levels(self, n: int) -> list[PriceLevel]:
-        """Get top N price levels, sorted by price priority.
+        """按价格优先级返回前 N 档价位。
 
-        For bids: highest prices first (descending)
-        For asks: lowest prices first (ascending)
+        买盘按价格从高到低，卖盘按价格从低到高。
 
-        Note: order_count is not tracked per-level and returns 0.
-        For true order counts, production systems should track orders per level.
+        当前实现不逐价位追踪 `order_count`，因此返回 0。生产系统若需要真实订单数，
+        应按价位维护订单集合。
         """
         if not self.levels:
             return []
 
-        # Sort prices by priority
+        # 按价格优先级排序。
         prices = sorted(self.levels.keys(), reverse=self.is_bid)[:n]
 
-        # order_count=0 indicates we don't track per-level order counts
-        # (would require mapping orders to price levels, not implemented)
+        # `order_count=0` 表示当前未实现逐价位订单计数；这需要维护订单到价位的映射。
         return [PriceLevel(price=p, size=self.levels[p], order_count=0) for p in prices]
 
     def get_best_price(self) -> int | float | None:
-        """Get the best (top) price, or None if empty."""
+        """返回最优价；该侧为空时返回 `None`。"""
         if not self.levels:
             return None
         if self.is_bid:
@@ -376,7 +392,7 @@ class BookSide:
         return min(self.levels.keys())
 
     def get_total_depth(self, n_levels: int | None = None) -> int:
-        """Get total depth across top N levels (or all if None)."""
+        """返回前 N 档总深度；N 为 `None` 时返回全部深度。"""
         if n_levels is None:
             return sum(self.levels.values())
         top = self.get_top_levels(n_levels)
@@ -384,53 +400,54 @@ class BookSide:
 
 
 # %% [markdown]
-# ### The book itself
+# <a id="the-book-itself"></a>
 #
-# The complete LOB combines both sides and computes features.
+# ### 订单簿本身
+#
+# 完整 LOB 组合买卖两侧，并计算特征。
 
 
 # %%
 @dataclass
 class LimitOrderBook:
-    """Complete limit order book with bid and ask sides.
+    """包含买卖两侧的完整限价订单簿。
 
-    Handles:
-    - Order tracking via registry
-    - Add, Modify, Cancel, Fill, Trade, Reset actions
-    - Top-of-book (TOB) flag for venues like IEXG
-    - UNDEF_PRICE for clearing sides
-    - Feature computation (spread, depth, imbalance)
+    处理内容：
+    - 通过登记表追踪订单；
+    - Add、Modify、Cancel、Fill、Trade、Reset 动作；
+    - IEXG 等场所使用的 top-of-book（TOB）flag；
+    - 用于清空单侧订单簿的 `UNDEF_PRICE`；
+    - 价差、深度和不平衡等特征。
 
-    Attributes:
-        bids: Bid side of the book
-        asks: Ask side of the book
-        orders: Registry mapping order_id -> OrderState
-        price_scale: Divisor to convert raw prices to dollars
+    属性：
+        bids：买盘。
+        asks：卖盘。
+        orders：`order_id → OrderState` 登记表。
+        price_scale：将原始价格换算为美元的除数。
     """
 
     bids: BookSide = field(default_factory=lambda: BookSide(is_bid=True))
     asks: BookSide = field(default_factory=lambda: BookSide(is_bid=False))
     orders: dict[int, OrderState] = field(default_factory=dict)
-    price_scale: float = 1.0  # Set by reconstructor after detecting format
+    price_scale: float = 1.0  # 重建器识别格式后设置。
 
-    # Diagnostic counters
+    # 诊断计数器。
     unknown_order_count: int = 0
     negative_size_count: int = 0
 
     def _get_side(self, side: str) -> BookSide:
-        """Get the appropriate book side."""
+        """根据方向返回对应一侧订单簿。"""
         return self.bids if side == "B" else self.asks
 
 
 # %% [markdown]
-# The `apply` method processes each MBO action (Add, Modify, Cancel, Fill,
-# Trade, Reset) to update book state, handling both full-depth and
-# top-of-book venues.
+# `apply` 方法处理 Add、Modify、Cancel、Fill、Trade、Reset 等 MBO 动作，更新
+# 订单簿状态，并兼容全深度和仅 top-of-book 的场所。
 
 
 # %%
 def _apply_tob_replace(self, side, price, size, order_id, book_side):
-    """Replace entire side for top-of-book venues (IEXG, NYSE National)."""
+    """对 IEXG、NYSE National 等 TOB 场所替换整侧订单簿。"""
     stale_ids = [oid for oid, order in self.orders.items() if order.side == side and order.is_tob]
     for oid in stale_ids:
         del self.orders[oid]
@@ -442,13 +459,15 @@ def _apply_tob_replace(self, side, price, size, order_id, book_side):
 LimitOrderBook._apply_tob_replace = _apply_tob_replace
 
 # %% [markdown]
-# ### Cancel/Fill Handler
-# Remove size from the book on Cancel or Fill actions.
+# <a id="cancelfill-handler"></a>
+#
+# ### Cancel/Fill 处理器
+# 收到 Cancel 或 Fill 动作时，从订单簿中扣减数量。
 
 
 # %%
 def _apply_cancel_fill(self, size, order_id):
-    """Handle Cancel/Fill — use EXISTING order's side, not message side."""
+    """处理 Cancel/Fill；使用已有订单方向，而不是消息中的方向。"""
     existing = self.orders.get(order_id)
     if existing is None:
         self.unknown_order_count += 1
@@ -470,8 +489,10 @@ def _apply_cancel_fill(self, size, order_id):
 LimitOrderBook._apply_cancel_fill = _apply_cancel_fill
 
 # %% [markdown]
-# ### Apply Action Dispatcher
-# Route each MBO action (Add, Cancel, Fill, Modify, Trade, Clear) to the appropriate handler.
+# <a id="apply-action-dispatcher"></a>
+#
+# ### 动作分派器
+# 将 Add、Cancel、Fill、Modify、Trade、Clear 等 MBO 动作分派到对应处理器。
 
 
 # %%
@@ -484,15 +505,15 @@ def _apply(
     order_id: int,
     flags: int = 0,
 ) -> None:
-    """Apply an MBO message to update book state.
+    """应用一条 MBO 消息以更新订单簿状态。
 
-    Args:
-        action: Message action (A, M, C, F, T, R, N)
-        side: Order side (A=ask, B=bid, N=neutral)
-        price: Price (raw nanodollars or pre-scaled dollars)
-        size: Size (shares)
-        order_id: Unique order identifier
-        flags: DataBento flags bitmask
+    参数：
+        action：消息动作 A、M、C、F、T、R 或 N。
+        side：订单方向；A 为卖盘，B 为买盘，N 为中性。
+        price：原始 nanodollar 或已换算的美元价格。
+        size：股数。
+        order_id：唯一订单标识。
+        flags：Databento flags bitmask。
     """
     if action in ("T", "N"):
         return
@@ -508,7 +529,7 @@ def _apply(
 
     book_side = self._get_side(side)
 
-    # UNDEF_PRICE with TOB flag: clear entire side
+    # `UNDEF_PRICE` 与 TOB flag 同时出现时，清空整侧订单簿。
     if price == UNDEF_PRICE and (flags & F_TOB):
         book_side.clear()
         return
@@ -543,17 +564,19 @@ LimitOrderBook.apply = _apply
 
 
 # %% [markdown]
-# ### Reading features off the book
+# <a id="reading-features-off-the-book"></a>
 #
-# BBO, spread, and depth features are added to `LimitOrderBook` as methods.
+# ### 从订单簿读取特征
+#
+# 将 BBO、价差和深度特征计算作为方法加入 `LimitOrderBook`。
 
 
 # %%
 def _get_bbo(self) -> tuple[float | None, float | None]:
-    """Get best bid and ask prices in dollars."""
+    """返回以美元计价的最优买价和卖价。"""
     best_bid = self.bids.get_best_price()
     best_ask = self.asks.get_best_price()
-    # Use explicit None check (price=0 is technically valid, though rare)
+    # 显式检查 `None`；价格 0 在语义上仍是有效值，尽管极少出现。
     return (
         best_bid / self.price_scale if best_bid is not None else None,
         best_ask / self.price_scale if best_ask is not None else None,
@@ -563,13 +586,15 @@ def _get_bbo(self) -> tuple[float | None, float | None]:
 LimitOrderBook.get_bbo = _get_bbo
 
 # %% [markdown]
-# ### Spread Computation
-# Compute bid-ask spread in basis points from the current BBO.
+# <a id="spread-computation"></a>
+#
+# ### 价差计算
+# 根据当前 BBO 计算以基点表示的买卖价差。
 
 
 # %%
 def _get_spread_bps(self) -> float | None:
-    """Get bid-ask spread in basis points."""
+    """返回以基点表示的买卖价差。"""
     best_bid, best_ask = self.get_bbo()
     if best_bid is None or best_ask is None:
         return None
@@ -582,19 +607,21 @@ def _get_spread_bps(self) -> float | None:
 LimitOrderBook.get_spread_bps = _get_spread_bps
 
 # %% [markdown]
-# ### Feature Extraction
-# Compute microstructure features (spread, depth, imbalance) from current book state.
+# <a id="feature-extraction"></a>
+#
+# ### 特征提取
+# 根据当前订单簿状态计算价差、深度和不平衡等微观结构特征。
 
 
 # %%
 def _get_features(self, n_levels: int = 5) -> dict[str, Any]:
-    """Compute microstructure features from current book state.
+    """根据当前订单簿状态计算微观结构特征。
 
-    Args:
-        n_levels: Number of price levels to include in depth
+    参数：
+        n_levels：深度计算纳入的价位档数。
 
-    Returns:
-        Dictionary with spread, depth, and imbalance features
+    返回：
+        包含价差、深度与不平衡特征的字典。
     """
     best_bid, best_ask = self.get_bbo()
 
@@ -610,7 +637,7 @@ def _get_features(self, n_levels: int = 5) -> dict[str, Any]:
     total_depth = bid_depth + ask_depth
     depth_imbalance = (bid_depth - ask_depth) / total_depth if total_depth > 0 else 0
 
-    # Per-level sizes
+    # 逐档数量。
     bid_levels = self.bids.get_top_levels(n_levels)
     ask_levels = self.asks.get_top_levels(n_levels)
 
@@ -626,9 +653,8 @@ def _get_features(self, n_levels: int = 5) -> dict[str, Any]:
         "depth_imbalance": depth_imbalance,
     }
 
-    # Add per-level sizes AND prices (pad with 0/NaN if fewer levels available).
-    # Per-level prices are needed downstream (e.g. Figure 3.2 generator) to
-    # render the bid/ask depth profile as price-by-volume bars.
+    # 加入逐档数量和价格；实际档数不足时用 0/NaN 填充。下游图 3.2 生成器等工具需要
+    # 逐档价格，才能将买卖盘深度绘制为价格–成交量条形图。
     for i in range(n_levels):
         features[f"bid_size_{i + 1}"] = bid_levels[i].size if i < len(bid_levels) else 0
         features[f"ask_size_{i + 1}"] = ask_levels[i].size if i < len(ask_levels) else 0
@@ -646,20 +672,22 @@ LimitOrderBook.get_features = _get_features
 
 
 # %% [markdown]
-# ### Driving the reconstruction
+# <a id="driving-the-reconstruction"></a>
 #
-# The reconstructor processes a stream of MBO messages and takes periodic snapshots.
-# It uses **numpy arrays** for iteration instead of `to_dicts()` for better performance.
+# ### 驱动重建过程
+#
+# 重建器处理 MBO 消息流并定期生成快照。为提高性能，迭代使用 **numpy array**，而不是
+# `to_dicts()`。
 
 
 # %%
 class LOBReconstructor:
-    """Processes MBO messages to reconstruct LOB and compute features.
+    """处理 MBO 消息，重建 LOB 并计算特征。
 
-    Performance optimizations:
-    - Extracts columns as numpy arrays (avoids to_dicts() overhead)
-    - Uses integer nanoseconds for snapshot timing (avoids datetime conversion)
-    - Processes messages in a tight loop with minimal Python overhead
+    性能优化：
+    - 将列提取为 numpy array，避免 `to_dicts()` 开销；
+    - 使用整数纳秒控制快照时间，避免 datetime 转换；
+    - 在紧凑循环中处理消息，降低 Python 开销。
 
     Usage:
         reconstructor = LOBReconstructor(snapshot_freq_ms=SNAPSHOT_FREQ_MS, n_levels=N_LEVELS)
@@ -672,22 +700,23 @@ class LOBReconstructor:
         n_levels: int = 5,
         price_scale: float | None = None,
     ):
-        """Initialize the reconstructor.
+        """初始化重建器。
 
-        Args:
-            snapshot_freq_ms: Milliseconds between snapshots (default 5000 = 5 sec)
-            n_levels: Number of price levels for depth features
-            price_scale: Divisor for converting raw prices to dollars (auto-detected if None)
+        参数：
+            snapshot_freq_ms：快照间隔，单位毫秒；默认 5000，即 5 秒。
+            n_levels：深度特征使用的价位档数。
+            price_scale：原始价格换算为美元的除数；为 `None` 时自动判断。
         """
         self.snapshot_freq_ms = snapshot_freq_ms
         self.n_levels = n_levels
-        self.price_scale = price_scale  # Will auto-detect if None
+        self.price_scale = price_scale  # 为 `None` 时自动判断。
 
 
 # %% [markdown]
-# ### Extract Numpy Arrays
-# Convert selected Polars columns to numpy arrays for fast iteration (5-10x faster
-# than `to_dicts()`).
+# <a id="extract-numpy-arrays"></a>
+#
+# ### 提取 NumPy 数组
+# 将选定的 Polars 列转换为 numpy array，以便快速迭代；通常比 `to_dicts()` 快 5–10 倍。
 
 
 # %%
@@ -696,7 +725,7 @@ def _mbo_to_numpy(
 ) -> tuple[
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
 ]:
-    """Extract MBO columns as numpy arrays for the snapshot loop."""
+    """将 MBO 列提取为 numpy array，供快照循环使用。"""
     has_flags = "flags" in messages.columns
     df = messages.select(
         [
@@ -723,8 +752,7 @@ def _mbo_to_numpy(
 
 
 # %% [markdown]
-# The `process` method validates columns, auto-detects price scaling, extracts
-# numpy arrays for fast iteration, and runs the snapshot loop.
+# `process` 方法校验列、自动判断价格缩放、提取 numpy array，并执行快照循环。
 
 
 # %%
@@ -741,17 +769,17 @@ def _prepare_mbo_arrays(
     np.ndarray,
     float,
 ]:
-    """Validate columns, detect price scale, and extract numpy arrays."""
-    # Determine timestamp column
+    """校验列、判断价格缩放，并提取 numpy array。"""
+    # 确定时间戳列。
     ts_col = "ts_event" if "ts_event" in messages.columns else "ts_recv"
 
-    # Validate required columns
+    # 校验必要列。
     required = [ts_col, "action", "side", "price", "size", "order_id"]
     missing = [c for c in required if c not in messages.columns]
     if missing:
         raise ValueError(f"Missing required columns: {missing}")
 
-    # Auto-detect price scale
+    # 自动判断价格缩放。
     if self.price_scale is None:
         median_price = messages["price"].median()
         if median_price > 1e6:
@@ -770,22 +798,24 @@ def _prepare_mbo_arrays(
 LOBReconstructor._prepare_mbo_arrays = _prepare_mbo_arrays
 
 # %% [markdown]
-# ### Process MBO Messages
-# Iterate through messages, apply each to the LOB, and capture periodic snapshots.
+# <a id="process-mbo-messages"></a>
+#
+# ### 处理 MBO 消息
+# 逐条应用消息以更新 LOB，并定期生成快照。
 
 
 # %%
 def _process(self, messages: pl.DataFrame) -> pl.DataFrame:
-    """Process MBO messages and return LOB snapshots.
+    """处理 MBO 消息并返回 LOB 快照。
 
-    Args:
-        messages: DataFrame with MBO messages. Required columns:
-            - ts_event or ts_recv (timestamp)
-            - action, side, price, size, order_id
-            - flags (optional, for TOB handling)
+    参数：
+        messages：MBO 消息 DataFrame，必要列包括：
+            - `ts_event` 或 `ts_recv` 时间戳；
+            - `action`、`side`、`price`、`size`、`order_id`；
+            - 可选的 `flags`，用于 TOB 处理。
 
-    Returns:
-        DataFrame with one row per snapshot, containing features
+    返回：
+        每个快照一行、包含相应特征的 DataFrame。
     """
     (
         ts_arr,
@@ -823,8 +853,7 @@ def _process(self, messages: pl.DataFrame) -> pl.DataFrame:
                 snapshots.append(features)
             last_snapshot_ns = now_ns
 
-    # Two counts a reader has to see, because both are ordinary on a window that starts
-    # mid-session and both would be alarming anywhere else.
+    # 这两类计数都需要报告：若窗口从交易时段中途开始，它们都可能正常出现；在其他情况下则应引起注意。
     if book.unknown_order_count > 0:
         print(f"  {book.unknown_order_count:,} messages named an order the book had not seen added")
     if book.negative_size_count > 0:
@@ -840,16 +869,18 @@ LOBReconstructor.process = _process
 
 
 # %% [markdown]
-# ## 3. Running it
+# <a id="3-running-it"></a>
 #
-# We reconstruct the LOB from a sample of MBO messages and analyze the results.
+# ## 3. 运行重建
+#
+# 根据 MBO 消息样本重建 LOB，并分析结果。
 
 # %%
 mbo_sample = None
 lob = None
 
 if mbo is not None and len(mbo) > 0:
-    # Use first 10 minutes for demo (full reconstruction is computationally intensive)
+    # 示例只使用前 10 分钟；完整重建的计算量较大。
     ts_col = "ts_event" if "ts_event" in mbo.columns else "ts_recv"
     first_ts = mbo.select(pl.col(ts_col).first()).item()
     end_time = first_ts + pl.duration(minutes=10)
@@ -858,11 +889,11 @@ if mbo is not None and len(mbo) > 0:
     print("Sample period: 10 minutes")
     print(f"Messages: {len(mbo_sample):,}")
 
-    # Show action distribution
+    # 显示动作分布。
     print("\nAction distribution:")
     print(mbo_sample.group_by("action").len().sort("action"))
 
-    # Reconstruct LOB
+    # 重建 LOB。
     print("\nReconstructing LOB...")
     reconstructor = LOBReconstructor(snapshot_freq_ms=SNAPSHOT_FREQ_MS, n_levels=N_LEVELS)
     lob = reconstructor.process(mbo_sample)
@@ -872,22 +903,18 @@ if mbo is not None and len(mbo) > 0:
     print(lob.head())
 
 # %% [markdown]
-# ## 4. What the spread did
+# <a id="4-what-the-spread-did"></a>
 #
-# The spread is what a round trip costs before any price impact: buy at the ask, sell at
-# the bid, and the difference is gone. Four views of it follow - how it moved through the
-# window, how its values were distributed, where the mid price went, and whether it
-# varied with the price level.
+# ## 4. 价差的变化
 #
-# The last panel needs reading carefully, because two different things would produce a
-# tilt in it. A spread quoted in basis points has the price in its denominator, so the
-# same dollar spread reads smaller at a higher price whatever liquidity does. And the
-# dollar spread itself moves with liquidity, which is the effect anyone would want to
-# see. This scatter cannot separate the two: it shows whether a relationship exists,
-# not which mechanism produced it.
+# 在考虑价格冲击之前，价差就是一轮买卖的成本：以卖价买入、以买价卖出，两者之差就是损失。下方从四个角度展示价差：
+# 它在所选时间窗口内如何变化、数值如何分布、中间价如何变化，以及价差是否随价格水平变化。
 #
-# DataBento stamps its messages in UTC and nothing here converts them, so the time axes
-# below are UTC rather than exchange-local.
+# 最后一个面板需要谨慎解读，因为两种不同因素都可能造成倾斜。以基点表示的价差将价格作为分母，因此即使流动性不变，
+# 同一美元价差在更高股价下看起来也会更小。另一方面，美元价差本身也会随流动性变化，这才是通常希望观察的效应。该
+# 散点图无法区分两者：它只能显示是否存在关系，不能说明是哪种机制造成的。
+#
+# DataBento 的消息时间戳采用 UTC，本 Notebook 没有进行时区转换，因此下方时间轴显示 UTC，而不是交易所本地时间。
 
 # %%
 if lob is not None and len(lob) > 0:
@@ -897,12 +924,12 @@ if lob is not None and len(lob) > 0:
     print(f"Mean spread (bps): {lob['spread_bps'].mean():.2f}")
     print(f"Std spread (bps): {lob['spread_bps'].std():.2f}")
 
-    # Convert to pandas for matplotlib (at boundary only)
+    # 仅在可视化边界转换为 pandas。
     lob_pd = lob.to_pandas()
 
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 
-    # Spread over time
+    # 价差时序。
     ax = axes[0, 0]
     ax.plot(lob_pd["timestamp"], lob_pd["spread_bps"], alpha=0.7, linewidth=0.8)
     ax.axhline(lob_pd["spread_bps"].mean(), color="red", linestyle="--", label="Mean", alpha=0.7)
@@ -911,7 +938,7 @@ if lob is not None and len(lob) > 0:
     ax.set_ylabel("Spread (bps)")
     ax.legend()
 
-    # Spread distribution
+    # 价差分布。
     ax = axes[0, 1]
     ax.hist(lob_pd["spread_bps"], bins=50, edgecolor="white", alpha=0.7)
     ax.axvline(lob_pd["spread_bps"].mean(), color="red", linestyle="--", label="Mean")
@@ -921,14 +948,14 @@ if lob is not None and len(lob) > 0:
     ax.set_ylabel("Frequency")
     ax.legend()
 
-    # Mid price
+    # 中间价。
     ax = axes[1, 0]
     ax.plot(lob_pd["timestamp"], lob_pd["mid_price"], alpha=0.7, linewidth=0.8)
     ax.set_title("Mid price through the window")
     ax.set_xlabel("Time (UTC)")
     ax.set_ylabel("Price ($)")
 
-    # Spread vs price
+    # 价差与价格水平。
     ax = axes[1, 1]
     ax.scatter(lob_pd["mid_price"], lob_pd["spread_bps"], alpha=0.3, s=10)
     ax.set_title("Spread against the price level it was quoted at")
@@ -941,27 +968,22 @@ if lob is not None and len(lob) > 0:
     )
 
 # %% [markdown]
-# ## 5. What was resting behind the touch
+# <a id="5-what-was-resting-behind-the-touch"></a>
 #
-# Depth is the size resting at each price. Its imbalance - bid depth minus ask depth over
-# their total - is bounded between minus one and one, and is one of the oldest candidate
-# predictors of the next price move: more size on the bid than the ask is read as more
-# willingness to buy than to sell.
+# ## 5. 最优档之后的挂单深度
 #
-# The last of the four panels below is where that reading is put to the test, scattering
-# each snapshot's imbalance against the mid-price change that followed it. Read the shape
-# of the cloud rather than any single point: a relationship would show as a tilt, and its
-# absence as a round blob. One symbol over one window cannot settle the question either
-# way.
+# 深度表示各价位上的挂单数量。深度不平衡定义为买盘深度减去卖盘深度，再除以两者总和，其取值在 -1 到 1 之间，是
+# 预测下一次价格变动的经典候选指标之一：买盘挂单多于卖盘，通常被解读为买入意愿强于卖出意愿。
 #
-# `03_itch_lob_analysis` runs a related test across a cross-section of stocks, and it is
-# a different quantity: order-flow imbalance, which counts shares added and removed over
-# an interval, against the return over the following minute. Depth imbalance here is a
-# snapshot of what is resting. The two are cousins, not the same predictor at the same
-# horizon.
+# 下方第四个面板会检验这种解读：将每个快照的不平衡值与其后的中间价变化绘制为散点。应观察点云形态，而不是单个点：
+# 若存在关系，点云会呈倾斜状；若不存在，点云则较为圆散。单个标的在一个时间窗口内的结果不足以定论。
+#
+# `03_itch_lob_analysis` 会在股票截面上执行相关检验，但测量的是另一种量：统计某个时间间隔内新增和移除的股数，
+# 并与下一分钟收益率比较。这里的深度不平衡是某一时点挂单状态的快照。两者相关，但不是同一预测指标，也不对应相同的
+# 预测期限。
 
 # %%
-# Depth statistics and data preparation
+# 深度统计与数据准备。
 if lob is not None and len(lob) > 0:
     print("=== Depth Statistics ===\n")
     print(f"Mean bid depth: {lob['bid_depth'].mean():,.0f}")
@@ -969,12 +991,12 @@ if lob is not None and len(lob) > 0:
     print(f"Mean depth imbalance: {lob['depth_imbalance'].mean():.4f}")
     print(f"Std depth imbalance: {lob['depth_imbalance'].std():.4f}")
 
-    # Add price change for predictability analysis
+    # 加入价格变化，供预测能力分析。
     lob_pd = lob.to_pandas()
-    lob_pd["price_change"] = lob_pd["mid_price"].pct_change() * 10000  # bps
+    lob_pd["price_change"] = lob_pd["mid_price"].pct_change() * 10000  # 单位为基点。
 
 # %%
-# Depth visualization (4-panel: depth, imbalance time series, distribution, predictability)
+# 四面板深度可视化：深度、不平衡时序、分布与预测关系。
 if lob is not None and len(lob) > 0:
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 
@@ -1022,7 +1044,9 @@ if lob is not None and len(lob) > 0:
     )
 
 # %% [markdown]
-# ## 6. Saving the snapshots
+# <a id="6-saving-the-snapshots"></a>
+#
+# ## 6. 保存快照
 
 # %%
 if lob is not None:
@@ -1031,48 +1055,60 @@ if lob is not None:
     print(f"Saved {len(lob):,} snapshots to {display_path(output_path)}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# ### MBO Message Semantics
+# ## 要点
 #
-# | Action | Meaning | Book Update |
-# |--------|---------|-------------|
-# | **A** | Add new order | YES |
-# | **M** | Modify order (price/size) | YES |
-# | **C** | Cancel (partial or full) | YES |
-# | **F** | Fill (execution reduces resting order) | YES |
-# | **T** | Trade record (informational) | NO |
-# | **R** | Reset/clear book | YES (clears all) |
+# <a id="mbo-message-semantics"></a>
 #
-# ### TOB Handling (IEXG, NYSE National)
+# ### MBO 消息语义
 #
-# Some venues only provide top-of-book data. When `flags & F_TOB`:
-# - **Add**: Replaces entire side with new top-of-book
-# - **UNDEF_PRICE**: Clears entire side (no depth)
+# | 动作 | 含义 | 是否更新订单簿 |
+# |------|------|----------------|
+# | **A** | 新增订单 | 是 |
+# | **M** | 修改订单价格或数量 | 是 |
+# | **C** | 部分或全部撤单 | 是 |
+# | **F** | 成交并减少簿上订单数量 | 是 |
+# | **T** | 仅供记录的成交消息 | 否 |
+# | **R** | Reset/清空订单簿 | 是，清空全部状态 |
 #
-# ### Features Computed
+# <a id="tob-handling-iexg-nyse-national"></a>
 #
-# | Feature | Description |
-# |---------|-------------|
-# | `spread_bps` | Bid-ask spread in basis points |
-# | `depth_imbalance` | (bid_depth - ask_depth) / total_depth |
-# | `bid_size_N`, `ask_size_N` | Depth at N-th best level |
+# ### TOB 处理（IEXG、NYSE National）
 #
-# ### Performance Notes
+# 部分场所只提供 top-of-book 数据。当 `flags & F_TOB` 时：
+# - **Add**：使用新的 top-of-book 替换整侧；
+# - **UNDEF_PRICE**：清空整侧，表示没有深度。
 #
-# - **Array iteration** is 5-10x faster than `to_dicts()`
-# - **Integer nanoseconds** avoid datetime conversion overhead
-# - **Counter for levels** gives O(1) add/remove, sort only on query
+# <a id="features-computed"></a>
 #
-# ### Next Steps
+# ### 计算的特征
 #
-# 1. **Bar Construction**: See `17_databento_bar_sampling`
-# 2. **OFI Analysis**: See `09_databento_mbo_analysis`
-# 3. **Feature Engineering**: See the Chapter 8 notebooks
+# | 特征 | 含义 |
+# |------|------|
+# | `spread_bps` | 以基点表示的买卖价差 |
+# | `depth_imbalance` | `(bid_depth - ask_depth) / total_depth` |
+# | `bid_size_N`、`ask_size_N` | 第 N 档深度 |
+#
+# <a id="performance-notes"></a>
+#
+# ### 性能说明
+#
+# - **Array 迭代**通常比 `to_dicts()` 快 5–10 倍；
+# - **整数纳秒**避免 datetime 转换开销；
+# - **使用 Counter 维护价位**可使增减操作达到 O(1)，只在查询时排序。
+#
+# <a id="next-steps"></a>
+#
+# ### 后续内容
+#
+# 1. **Bar 构建**：参见 `17_databento_bar_sampling`。
+# 2. **订单流不平衡分析**：参见 `09_databento_mbo_analysis`。
+# 3. **特征工程**：参见第 8 章的 Notebook。
 #
 # ---
 #
-# **References**:
-# - DataBento MBO Schema: https://databento.com/docs/schemas-and-data-formats/mbo
-# - DataBento LOB Example: https://databento.com/docs/examples/order-book/limit-order-book
+# **参考资料**：
+# - Databento MBO schema：https://databento.com/docs/schemas-and-data-formats/mbo
+# - Databento LOB 示例：https://databento.com/docs/examples/order-book/limit-order-book
 # - López de Prado (2018): "Advances in Financial Machine Learning"

@@ -58,12 +58,12 @@ def _dump(nb: dict) -> str:
 
 
 def roundtrip_is_lossless(raw: str) -> bool:
-    """True if reserializing this notebook changes nothing but what we remove."""
+    """重新序列化本 Notebook 时，除预定移除的内容外没有任何变化，则返回 True。"""
     return _dump(json.loads(raw)) == raw
 
 
 def strip_cell_papermill(raw: str) -> tuple[str, int]:
-    """Remove per-cell papermill blocks. Returns (new_text, cells_changed)."""
+    """移除每个单元格的 papermill 块。返回 (new_text, cells_changed)。"""
     nb = json.loads(raw)
     n = 0
     for cell in nb.get("cells", []):
@@ -91,7 +91,7 @@ def main() -> int:
         if not nb_path.exists():
             raise SystemExit(f"notebook not found: {nb_path}")
         if not pair_diff(nb_path):
-            continue  # pair already agrees; the fossil is harmless here
+            continue  # 配对文件已经一致；残留标记在此无害
         raw = nb_path.read_text(encoding="utf-8")
         new, n = strip_cell_papermill(raw)
         if not n:

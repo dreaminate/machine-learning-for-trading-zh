@@ -14,56 +14,33 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Options: Patched Attention
+# <a id="sp-500-equityoptions-patched-attention"></a>
 #
-# [`09_dl_lstm`](09_dl_lstm.ipynb) fitted the two sequence architectures that read a window one
-# observation at a time: a linear map with no memory, and gated memory carried along the window.
-# This notebook fits the third the menu declares, which reads the same window a different way.
+# # 标普 500 股票与期权：分块注意力
 #
-# **A patched transformer cuts the window into contiguous blocks and treats each block as one
-# token.** Sixty observations become a handful of patches, and attention runs over those patches
-# rather than over the sixty steps. Two things follow. Attention compares every patch with every
-# other directly, so a relationship between the start of the window and its end does not have to
-# survive being carried step by step the way it does in a recurrent model. And the sequence the
-# attention layers see is short, which is what makes attention affordable on a window of this length
-# at all.
+# [`09_dl_lstm`](09_dl_lstm.ipynb) 拟合了两种逐个观测读取窗口的序列架构：一种是没有记忆的线性映射，另一种是在窗口中传递状态的门控记忆。本 notebook 拟合菜单声明的第三种架构，它以不同方式读取同一个窗口。
 #
-# **The patch size is the modelling choice, and it is a coarseness decision.** Observations inside
-# one patch are summarized together before attention ever sees them, so structure finer than a patch
-# has to survive that summary. A larger patch buys a shorter sequence and loses resolution; a
-# smaller one keeps resolution and gives attention more to compare.
+# **分块 Transformer 将窗口切成连续区段，并把每个区段视为一个 token。**60 个观测会变成少数几个 patch，注意力机制处理的是这些 patch，而不是 60 个时间步。由此带来两点：注意力机制会直接比较每个 patch 与其他所有 patch，因此窗口开头与结尾之间的关系不必像循环模型那样逐步传递才能保留下来；注意力层看到的序列也更短，这使得在如此长度的窗口上使用注意力机制的计算成本可以承受。
 #
-# **This architecture is declared on one label, and that limits what the notebook can say.** The
-# menu declares `patchtst` for the primary label alone, so unlike its siblings this population has
-# no companion rows on the other two targets, and nothing here separates what the architecture does
-# from what this particular target rewards. Section 1 reports what the menu declares rather than
-# assuming it.
+# **patch 大小是建模选择，也就是对粒度的选择。**同一 patch 内的观测会先汇总，之后才交给注意力机制，因此细于一个 patch 的结构必须在汇总后仍能保留下来。较大的 patch 能缩短序列，但会降低分辨率；较小的 patch 保留分辨率，同时也让注意力机制有更多内容可比较。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# **这种架构只在一个标签上声明，这限制了本 notebook 能得出的结论。**菜单只为主要标签声明了 `patchtst`，因此与同族架构不同，这个模型群组在另外两个目标上没有对应行；此处也无法区分结果来自架构本身，还是来自该特定目标的偏好。第 1 节会报告菜单实际声明的内容，而不作假设。
 #
-# - Say what patching does to a window before attention sees it, and what a larger patch trades
-#   away.
-# - Explain why attention over patches is affordable where attention over raw steps would not be.
-# - Read a curve of out-of-sample ranking accuracy against training epoch and tell a model still
-#   learning apart from one fitting its training window.
-# - Say what a single-label population cannot establish, and where the comparison that needs more
-#   than one label is made instead.
+# **学习目标。**完成本 notebook 后，你将能够：
 #
-# **Book reference**: Chapter 13, Section 13.6 (attention and transformer architectures for time
-# series), and Chapter 6, Section 6.7 (Search accounting and run logging) for the run log this
-# notebook writes into.
+# - 说明注意力机制看到窗口前，分块操作对窗口做了什么，以及较大的 patch 会牺牲什么。
+# - 解释为何对 patch 计算注意力的成本可以接受，而对原始时间步计算注意力则不行。
+# - 阅读样本外排序准确度随训练轮次变化的曲线，并区分模型仍在学习与已经开始拟合训练窗口的情况。
+# - 说明单标签模型群组无法确立什么结论，以及需要多个标签的比较会在哪里进行。
 #
-# **Prerequisites**: [`05_evaluation`](05_evaluation.ipynb) established the walk-forward folds, and
-# [`09_dl_lstm`](09_dl_lstm.ipynb) fitted the rest of the declared `deep_learning` family, whose
-# lookback and epoch schedule this configuration shares.
+# **书中参考**：第 13 章第 13.6 节（时间序列中的注意力与 Transformer 架构）；第 6 章第 6.7 节（搜索核算与运行记录），介绍本 notebook 写入的运行日志。
 #
-# **What it writes**: one training run and one complete validation prediction set per epoch
-# checkpoint, in `run_log/registry.db` and under `run_log/training/` and `run_log/predictions/`,
-# grouped under a named population. Together with `09_dl_lstm`'s population it covers the declared
-# family. **Selection happens in [`14_backtest`](14_backtest.ipynb), not here.**
+# **前置条件**：[`05_evaluation`](05_evaluation.ipynb) 已确定滚动前推折；[`09_dl_lstm`](09_dl_lstm.ipynb) 已拟合已声明的 `deep_learning` 模型族中的其余架构，本配置与其共享回看长度和轮次安排。
+#
+# **写出内容**：写出一次训练运行，并为每个训练轮次检查点写出一套完整验证预测，记录在 `run_log/registry.db` 以及 `run_log/training/`、`run_log/predictions/` 目录下，并归入具名模型群组。与 `09_dl_lstm` 的模型群组合并后，即覆盖已声明的完整模型族。**模型选择在 [`14_backtest`](14_backtest.ipynb) 中进行，不在此处进行。**
 
 # %%
-"""Fit the declared option-analytics patched-transformer population on the walk-forward folds."""
+"""在滚动前推折上拟合已声明的期权分析分块 Transformer 模型群组。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -98,22 +75,15 @@ study = open_study(
 )
 
 # %% [markdown]
-# ## 1. Which labels, and which model
+# <a id="1-which-labels-and-which-model"></a>
 #
-# `declared_labels` reports every label whose training menu declares `deep_learning`. The
-# configuration frame below is the subset of that menu naming `patchtst`, and the gap between the
-# two is the fact this notebook has to live with: the other architectures in the family are declared
-# on all three regression labels and this one is not.
+# ## 1. 选择哪些标签，以及哪种模型
 #
-# `patch_size` is how many consecutive observations become one token, `d_model` the width of the
-# representation each token is embedded into, `n_heads` how many attention comparisons run in
-# parallel, and `n_layers` how many times the sequence is passed through the block. `lookback`
-# matches the rest of the family, so the input window is the same one `09_dl_lstm` read and a
-# difference between the populations is a difference between architectures rather than samples.
+# `declared_labels` 会报告训练菜单中声明了 `deep_learning` 的所有标签。下方配置表是该菜单中名为 `patchtst` 的子集；两者之间的差异是本 notebook 必须面对的事实：该模型族中的其他架构在三个回归标签上都有声明，而此架构没有。
 #
-# `n_epochs` and `checkpoint_interval` come from the preset rather than from here, because they
-# decide how many prediction sets the configuration owes: 100 epochs saved every 5 is 20, and a run
-# that quietly trained for fewer would publish a different population under the same name.
+# `patch_size` 表示多少个连续观测合并为一个 token；`d_model` 表示每个 token 嵌入的表示维度；`n_heads` 表示并行进行的注意力比较数；`n_layers` 表示序列经过该区块的次数。`lookback` 与该模型族的其他架构相同，因此输入窗口与 `09_dl_lstm` 读取的窗口一致，模型群组之间的差异来自架构，而非样本。
+#
+# `n_epochs` 和 `checkpoint_interval` 来自预设文件，而非在此设置，因为它们决定该配置应生成多少套预测：训练 100 轮、每隔 5 轮保存一次，即需生成 20 套；若运行静默地少训练几轮，就会在同一名称下发布不同的模型群组。
 
 # %%
 declared_labels(study, "deep_learning")
@@ -131,17 +101,9 @@ if not configs.height:
 configs
 
 # %% [markdown]
-# `LABELS` narrows the run below what the menu declares, and a narrowed run declares a different set
-# of members than the published population does. A population is immutable once written, so such a
-# run must publish under its own name rather than registering an incomplete snapshot under the
-# published one.
+# `LABELS` 会将运行范围缩小到菜单声明内容以下，因此缩减运行声明的成员集与已发布模型群组不同。模型群组一经写出便不可变，所以此类运行必须使用自己的名称发布，而不能以已发布名称登记不完整快照。
 #
-# The device is checked in the same cell. A network trained on a GPU and the same network trained on
-# a CPU accumulate their sums in different orders and reach different weights, so the device is part
-# of what the fitted model is and is recorded inside the computation's identity rather than beside
-# it. The runner refuses to substitute a CPU for a requested GPU rather than publishing a different
-# model under the published name, so on a machine with no NVIDIA card this notebook stops at the
-# next cell; set `DEVICE="cpu"` and pass a `POPULATION_NAME` to fit the same configuration there.
+# 同一单元格还会检查计算设备。同一网络在 GPU 和 CPU 上训练时，求和顺序不同，最终权重也不同；因此设备是拟合模型的一部分，并记录在计算身份中，而非作为附注。若请求 GPU，运行器会拒绝改用 CPU，以免在已发布名称下发布不同模型。因此，在没有 NVIDIA 显卡的机器上，本 notebook 会在下一个单元格停止；若要在那里拟合同一配置，应设置 `DEVICE="cpu"` 并传入 `POPULATION_NAME`。
 
 # %%
 PUBLISHED_DEVICE = "cuda"
@@ -159,29 +121,18 @@ if (narrows or device != PUBLISHED_DEVICE) and not POPULATION_NAME:
     )
 
 # %% [markdown]
-# ## 2. Binding the declaration to the data
+# <a id="2-binding-the-declaration-to-the-data"></a>
 #
-# A menu entry says which network to fit. It does not say which feature columns exist today, where
-# the walk-forward folds fall, or which symbol-date pairs have both a feature row and a label - nor,
-# for a sequence model, which of those pairs have a full lookback behind them. **Resolving** a
-# request goes and finds all of that, and fits nothing, so the plan can be inspected before any
-# training starts.
+# ## 2. 将模型声明绑定到数据
 #
-# - **`eligible_rows` is below what a tabular family reports on the same label.** A prediction needs
-#   a full, gap-free window of prior observations behind it, so what drops out is a stock too new to
-#   have accumulated one, or a stretch where the calendar has a hole inside the window. It should
-#   match what `09_dl_lstm` reported for this label, because the two share a lookback - a difference
-#   would mean the two populations are measured on different samples and their results are not
-#   directly comparable.
-# - **`folds` equals the number of walk-forward splits** `05_evaluation` established.
-# - **`validation_start` and `validation_end` bracket the development sample.** The held-out tail
-#   must not appear here: it is scored once, at the end of the case study.
-# - **`checkpoints` is the epoch schedule**, and multiplying it by the number of rows gives the
-#   number of candidate models this notebook is about to create.
+# 菜单条目说明要拟合哪种网络，但不说明当前有哪些特征列、滚动前推折边界在哪里，或哪些“股票—日期”对同时有特征行和标签；对于序列模型，也不说明哪些配对此前有完整的回看窗口。**解析**请求时会查明这些内容，但不会进行拟合，因此可在任何训练开始前检查计划。
 #
-# The `training_hash` on each row is the identity of that computation, derived from everything that
-# can change its result - the device, the lookback and the patch size included.
-# [`RUN_LOG.md`](../RUN_LOG.md#identity) sets out what goes into one.
+# - **`eligible_rows` 少于表格模型族在同一标签上的报告值**。预测需要此前有完整且无缺口的观测窗口，因此被排除的是历史太短、尚未积累足够观测的股票，或窗口内日历存在缺口的时段。此值应与 `09_dl_lstm` 对该标签的报告一致，因为两者共享回看长度；若数值不同，就说明两个模型群组基于不同样本评估，结果无法直接比较。
+# - **`folds` 等于** `05_evaluation` 确定的滚动前推切分数。
+# - **`validation_start` 和 `validation_end` 覆盖开发样本**。不得包含留出期末端：它只在案例研究末尾评分一次。
+# - **`checkpoints` 是轮次安排**，将其乘以行数即可得到本 notebook 即将创建的候选模型数量。
+#
+# 每行的 `training_hash` 是该次计算的身份标识，由所有可能改变结果的内容推导而来，其中包括设备、回看长度和 patch 大小。[`RUN_LOG.md`](../RUN_LOG.md#identity) 说明其组成。
 
 # %%
 requests = model_requests(
@@ -207,31 +158,17 @@ plan.select(
 )
 
 # %% [markdown]
-# ## 3. Fitting the population
+# <a id="3-fitting-the-population"></a>
 #
-# `run_model_population` walks the folds. On each one it cuts the training rows into overlapping
-# windows belonging to one stock and ending before the timestamp they predict, replaces missing
-# feature values with zero and standardizes each column - the mean and scale measured on the
-# training rows and applied unchanged to validation - then trains for the declared epochs, writing
-# weights every fifth, and predicts that fold's validation rows from each saved set.
+# ## 3. 拟合模型群组
 #
-# **A window never crosses a stock, and it reads only what was observable.** The observations behind
-# a prediction are always that stock's own. They are not confined to the training window: each
-# stock's validation history is primed with the rows immediately preceding it, and later validation
-# dates read earlier validation rows - feature values already on the table at the timestamp being
-# predicted, never a label from the interval that prediction covers. The purge gap the folds impose
-# on labels is not crossed.
+# `run_model_population` 会遍历各折。每折中，它会将训练行切分为彼此重叠的窗口，每个窗口只属于一只股票且在预测时间戳之前结束；将特征缺失值替换为零，再对每列进行标准化，均值和尺度在训练行上测量并原样应用于验证行；随后按声明的轮数训练，每隔 5 轮写出权重，并使用每组已保存的权重预测该折的验证行。
 #
-# What the call publishes is a **population**: a named, immutable list of the prediction sets it is
-# going to produce, computed from the resolved specification before the first fit. Afterwards every
-# member must exist and be complete, which is why a failure fails the whole call rather than
-# publishing a population one member short. Everything that finished stays registered, and
-# re-running trains only what is missing.
+# **窗口不会跨越股票，且只读取当时可观测的信息。**预测所用的观测始终属于对应股票。它们不局限于训练窗口：每只股票的验证历史会用验证窗口开始前紧邻的行预热，后续验证日期会读取更早的验证行——即预测时间戳时已经存在于数据表中的特征值，不会读取该预测区间的标签。各折针对标签设置的清除间隔不会被跨越。
 #
-# `SUPERSEDES_POPULATION` names the population hash this run replaces, and is empty because this is
-# the first generation under this name. Anything that moves a training identity - a changed epoch
-# schedule, lookback, patch size or device - produces a different population under the same name,
-# and the registry refuses to write it without being told which snapshot it supersedes.
+# 该调用发布的是一个**模型群组**：一个具名且不可变的预测集列表，在首次拟合前根据已解析的规格计算得出。此后每个成员都必须存在且完整，因此任何失败都会使整个调用失败，而不会发布一个缺少成员的模型群组。已完成的内容仍保留在注册表中，再次运行时只会训练缺失的部分。
+#
+# `SUPERSEDES_POPULATION` 指定本次运行取代的模型群组哈希；由于这是以该名称发布的第一代版本，因此该值为空。凡是会改变训练身份的内容（如轮次安排、回看长度、patch 大小或设备发生变化），都会使同一名称对应不同的模型群组；若未说明它取代哪个快照，注册表就会拒绝写入。
 
 # %%
 population_name = POPULATION_NAME or "sp500_equity_option_analytics-patchtst-validation-v1"
@@ -249,18 +186,13 @@ print(
 print(f"population {population.name}: {len(population.members)} prediction sets")
 
 # %% [markdown]
-# ## 4. What came out
+# <a id="4-what-came-out"></a>
 #
-# One row per epoch checkpoint. `ic_mean` is the **information coefficient**: on each validation
-# date, rank the stocks by the model's prediction, rank them by the return they went on to earn,
-# correlate the two rankings, and average that daily correlation over the validation period. Zero is
-# no relationship.
+# ## 4. 结果
 #
-# `ic_n_days` is how many validation dates produced a defined correlation. A network that has
-# settled into predicting nearly the same value for every stock on a date gives that date no spread
-# to rank, and the date drops out of the average - so a checkpoint with fewer scored dates has its
-# `ic_mean` taken over a different sample from its neighbours', and `full_coverage` marks the rows
-# measured on every date this label offers.
+# 每行对应一个训练轮次检查点。`ic_mean` 是**信息系数**：在每个验证日期，按模型预测对股票排序，再按这些股票随后实现的收益排序，计算两组排序的相关性，并对验证期内的日相关系数取平均。0 表示不存在这种关系。
+#
+# `ic_n_days` 是产生有效相关系数的验证日期数。如果网络已稳定为对某个日期的所有股票给出几乎相同的预测值，该日期就没有可排序的差异，因此不会计入平均值；所以评分日期较少的检查点，其 `ic_mean` 是在与相邻检查点不同的样本上计算的。`full_coverage` 标记在该标签提供的每个日期上都完成测量的行。
 
 # %% tags=["results"]
 catalog = (
@@ -308,17 +240,13 @@ catalog.select(
 )
 
 # %% [markdown]
-# ### What more training does
+# <a id="what-more-training-does"></a>
 #
-# The line traces out-of-sample IC as epochs are added. It separates two things a single
-# end-of-training number cannot.
+# ### 增加训练轮次会怎样
 #
-# A line that rises and then falls has an interior optimum: the network was still learning, then
-# began fitting the training window at the expense of the validation folds. A line that wanders
-# around zero without trend never had anything to learn in the first place, and its highest point is
-# wherever the noise happened to peak. Both produce a respectable-looking maximum, which is why the
-# maximum is not what a configuration is judged on, and why every checkpoint is registered rather
-# than only the strongest.
+# 这条线追踪样本外 IC 随训练轮次增加的变化，能区分两种单个训练结束数值无法区分的情况。
+#
+# 曲线先升后降，说明存在一个内部最优点：网络起初仍在学习，随后开始以损害验证折表现为代价拟合训练窗口。若曲线在零附近无趋势地徘徊，说明一开始就没有可学的信号，其最高点只是噪声碰巧达到峰值的位置。这两种情况都会产生看似不错的最大值，因此配置并不按最大值评判，也因此会登记每个检查点，而非只登记表现最好的一个。
 
 # %%
 curve = catalog.filter("full_coverage").sort("label", "checkpoint_value")
@@ -344,8 +272,7 @@ fig.update_layout(
     width=880,
     margin=dict(t=90),
 )
-# The span of the line and where it sits relative to zero are facts about the frame, so the
-# description counts them rather than asserting a shape the next run may not reproduce.
+# 这条线的取值范围及其相对零点的位置，都是当前数据帧中的事实；因此描述会统计这些数值，而不预先断言下一次运行未必出现的曲线形态。
 spans = "; ".join(
     "{} spans {:+.4f} to {:+.4f} with {} of {} checkpoints above zero".format(
         row["label"], row["lo"], row["hi"], row["above"], row["total"]
@@ -367,21 +294,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. What to notice
+# <a id="5-what-to-notice"></a>
 #
-# **A single-label population cannot separate the architecture from the target.** The rest of the
-# family is fitted on three labels, so a pattern that holds across all three there is evidence about
-# the architecture. Here there is one, and whatever this curve does is a statement about this
-# architecture on this target, jointly. Reading it as a statement about patched attention in
-# general takes more than one label's worth of evidence out of one label.
+# ## 5. 观察要点
 #
-# **The patch size is not searched.** One value is declared and one is fitted, so nothing here says
-# whether a coarser or finer patch reads this surface better. Adding a second preset and listing it
-# under the label's `deep_learning` menu is what would make that a question this notebook answers;
-# as it stands the patch size is a fixed assumption rather than a tested one.
+# **单标签模型群组无法区分架构与目标的影响。**该模型族的其余架构是在三个标签上拟合的，因此若某种模式在三个标签上都成立，就能作为关于架构的证据。此处只有一个标签，这条曲线无论呈现什么，都只能共同反映该架构在这个目标上的表现。若将其解读为关于分块注意力的一般性结论，就等于试图从一个标签的证据中得到超出该单一标签证据范围的结论。
 #
-# **Nothing here is selected.** Every checkpoint is registered, and what advances is decided in
-# [`14_backtest`](14_backtest.ipynb) on validation backtest Sharpe after costs.
+# **patch 大小没有经过搜索。**目前只声明并拟合了一个取值，因此此处无法说明较粗或较细的 patch 是否更适合读取这一曲面。只有再增加一个预设并将其列入该标签的 `deep_learning` 菜单，本 notebook 才能回答这个问题；目前 patch 大小只是固定假设，并未经过检验。
 #
-# **Next**: [`11_latent_factors`](11_latent_factors.ipynb) turns to the latent-factor families, and
-# [`13_model_analysis`](13_model_analysis.ipynb) compares every family fitted so far.
+# **此处不进行选择。**所有检查点都会登记；哪些结果进入下一阶段，由 [`14_backtest`](14_backtest.ipynb) 根据扣除成本后的验证回测夏普率决定。
+#
+# **下一步**：[`11_latent_factors`](11_latent_factors.ipynb) 将转向潜在因子模型族；[`13_model_analysis`](13_model_analysis.ipynb) 会比较迄今拟合的所有模型族。

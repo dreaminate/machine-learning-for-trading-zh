@@ -14,59 +14,63 @@
 # ---
 
 # %% [markdown]
-# # Reinforcement Learning for Crypto Execution
+# <a id="reinforcement-learning-for-crypto-execution"></a>
 #
-# **Chapter 21: Reinforcement Learning for Execution and Hedging**
+# # 加密货币执行中的强化学习
 #
-# ## Purpose
+# **第 21 章：用于执行与对冲的强化学习**
 #
-# The execution notebook before this one trained an agent inside a simulator.
-# This one replaces the simulated price path with recorded hourly bars from a
-# perpetual-futures venue, which changes what can and cannot be claimed. The
-# prices are real, so the agent faces the volatility and the liquidity that
-# actually occurred; the fills are still modelled, so nothing here is evidence
-# about what an order would have cost.
+# <a id="purpose"></a>
 #
-# What recorded data buys is a set of state variables a simulator would have had
-# to invent: the perpetual-spot basis, the hours remaining until the next
-# funding settlement, and the volume that actually traded in the previous hour.
-# The agent can condition on all three, and the diagnostics at the end ask
-# whether it does.
+# ## 目的
 #
-# ## Learning objectives
+# 前一个执行 Notebook 在模拟器内训练智能体。本 Notebook 使用永续合约交易场所
+# 记录的小时 bar 替代模拟价格路径，因此能得出和不能得出的结论也随之改变。价格
+# 来自真实市场，所以智能体面对的是实际发生过的波动率和流动性；但成交仍为模型
+# 估算，因此这里的结果不能证明某笔订单实际会产生多少成本。
 #
-# After working through this notebook you will be able to:
+# 使用记录数据可获得一组模拟器原本只能虚构的状态变量：永续合约与现货的基差、
+# 距离下次资金费结算的剩余小时数，以及上一小时的实际成交量。智能体可以根据这
+# 三项信息调整策略，最后的诊断会检查它是否如此。
 #
-# - Build an hourly execution panel in which every feature a decision uses is
-#   drawn from bars that had closed when the decision was made, and say which
-#   column would leak if it were not lagged.
-# - Explain what the perpetual-spot premium index and the eight-hourly funding
-#   settlement are, and why either might change when a trader wants to sell.
-# - Split a price history by date so that the training episodes and the reported
-#   episodes cannot overlap, and check the split rather than assert it.
-# - Compare a learned execution policy with fixed and rule-based schedules on
-#   the same windows, using a paired difference and its standard error.
-# - Read a forced-liquidation rate correctly: what it counts, what it does not
-#   count, and which other column has to be read beside it.
+# <a id="learning-objectives"></a>
 #
-# ## Book reference
+# ## 学习目标
 #
-# Section 21.4, *Application I - Optimal trade execution*.
+# 完成本 Notebook 后，你将能够：
 #
-# ## Prerequisites
+# - 构建小时级执行面板，确保决策所用的每项特征都来自作出决策时已经收盘的 bar，
+#   并指出哪些列若不滞后就会造成泄漏。
+# - 解释永续合约相对现货的溢价指数和每八小时进行一次的资金费结算，以及为何这两项
+#   信息可能影响交易者的卖出时机。
+# - 按日期划分价格历史，使训练回合与报告回合互不重叠，并通过检查验证划分，而非
+#   只做口头说明。
+# - 在相同窗口上使用配对差值及其标准误，将学习到的执行策略与固定计划和规则计划
+#   进行比较。
+# - 正确解读强制清算率：它统计什么、不统计什么，以及需要结合哪一列一同查看。
 #
-# - `02_optimal_execution_ppo`, for implementation shortfall, the pacing action
-#   and the Almgren-Chriss reference point.
-# - Hourly perpetual-futures bars and the premium index, both read through
-#   `data.load_crypto_perps` and `data.load_crypto_premium`.
-# - `crypto_execution_env.CryptoExecutionEnv`, the environment that replays
-#   those bars.
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+#
+# 第 21.4 节，*应用一：最优交易执行*。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - `02_optimal_execution_ppo`，介绍实施差额、节奏行动和 Almgren-Chriss 参照方案。
+# - 通过 `data.load_crypto_perps` 和 `data.load_crypto_premium` 读取的永续合约小时
+#   bar 和溢价指数。
+# - `crypto_execution_env.CryptoExecutionEnv`，用于回放这些 bar 的环境。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""RL for crypto execution - a learned hourly schedule on recorded perpetual-futures bars."""
+"""加密货币执行中的强化学习：在记录的永续合约小时 bar 上学习执行计划。"""
 
 import warnings
 from datetime import UTC, datetime
@@ -77,9 +81,8 @@ import polars as pl
 from IPython.display import Markdown, display
 from plotly.subplots import make_subplots
 
-# Deprecation notices from these dependencies repeat on every environment
-# construction and report nothing about this run. Convergence, overflow and
-# invalid-value warnings stay visible: they report conditions results depend on.
+# 这些依赖项的弃用提示会在每次构造环境时重复出现，与本次运行无关。收敛、
+# 溢出和值无效警告仍然显示，因为结果可能受这些情况影响。
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="gymnasium")
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="stable_baselines3")
 warnings.filterwarnings("ignore", category=UserWarning, module="stable_baselines3")
@@ -88,39 +91,38 @@ from crypto_execution_env import CryptoExecutionEnv
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-import utils  # noqa: F401  - sets the Plotly renderer so figures carry a static PNG
+import utils  # noqa: F401  - 设置 Plotly 渲染器，使图表包含静态 PNG
 from data import load_crypto_perps, load_crypto_premium
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-SYMBOL = "BTCUSDT"  # the one contract the order is executed in
+SYMBOL = "BTCUSDT"  # 订单执行所针对的合约
 START_DATE = "2022-01-01"
 END_DATE = "2024-12-01"
-EVAL_START_DATE = "2024-01-01"  # every reported episode starts on or after this date
-TOTAL_SHARES = 100.0  # size of the parent order, in contracts
-EXECUTION_HORIZON = 24  # hourly steps available to complete it
-TOTAL_TIMESTEPS = 200_000  # environment steps PPO may consume while learning
-EVAL_EPISODES = 200  # 24-hour windows every strategy is scored on
-EVAL_SEED_BASE = 1000  # first evaluation seed; the rest follow consecutively
-RISK_AVERSION = 1e-4  # weight on unsold inventory, per unit of price variance
-SCHEDULE_PENALTY = 5e-4  # weight on deviating from the even-pace reference schedule
-FUNDING_INTERVAL_HOURS = 8  # settlement cadence on this venue
+EVAL_START_DATE = "2024-01-01"  # 每个报告回合均从此日期或之后开始
+TOTAL_SHARES = 100.0  # 母订单规模，以合约数计
+EXECUTION_HORIZON = 24  # 完成订单的可用小时步数
+TOTAL_TIMESTEPS = 200_000  # PPO 训练时可使用的环境步数
+EVAL_EPISODES = 200  # 各策略用于评分的 24 小时时间窗口数
+EVAL_SEED_BASE = 1000  # 首个评估随机种子，其余种子依次递增
+RISK_AVERSION = 1e-4  # 未售库存的权重，按单位价格方差计
+SCHEDULE_PENALTY = 5e-4  # 偏离均匀节奏参考计划的惩罚权重
+FUNDING_INTERVAL_HOURS = 8  # 此交易场所的结算间隔
 SEED = 314
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### What the settings decide
+# <a id="what-the-settings-decide"></a>
 #
-# The order size and the horizon together set how hard the execution problem is.
-# A hundred contracts spread over twenty-four hours is roughly four contracts an
-# hour against hourly volume that runs in the thousands, so the participation
-# cap in the environment binds only in unusually thin hours. That is a
-# deliberate choice: it keeps the exercise about *when* to trade rather than
-# about whether the order fits at all, which is the question
-# `07_backtest_with_impact` takes up.
+# ### 参数设定决定什么
+#
+# 订单规模和执行区间共同决定执行问题的难度。100 份合约分散在 24 小时内，平均
+# 每小时约 4 份；而小时成交量以数千份计，因此环境中的参与率上限只有在异常清淡
+# 的时段才会起作用。这是有意的设定：本练习关注的是*何时*交易，而非订单规模
+# 是否能成交；后一个问题由 `07_backtest_with_impact` 讨论。
 
 # %%
 display(
@@ -141,32 +143,31 @@ display(
 )
 
 # %% [markdown]
-# ## 1. Two things a perpetual futures market has that an equity market does not
+# <a id="1-two-things-a-perpetual-futures-market-has-that-an-equity-market-does-not"></a>
 #
-# A **perpetual future** has no expiry date. Nothing forces its price to
-# converge to the spot price, so the venue makes the two track each other with a
-# periodic cash payment between longs and shorts called **funding**. On this
-# venue funding settles every eight hours, at 00:00, 08:00 and 16:00 UTC.
+# ## 1. 永续合约市场有两项股票市场没有的特征
 #
-# The **premium index** is the venue's measure of how far the perpetual is
-# trading from spot, quoted as a fraction of the price. It is what the funding
-# payment is computed from: a positive premium means the perpetual is rich, longs
-# pay shorts, and a trader who wants to sell is selling into a market that is
-# paying to be long.
+# **永续合约**没有到期日。没有任何机制会迫使其价格与现货价格收敛，因此交易
+# 场所通过多头和空头之间定期进行的现金支付来使两者保持同步，这种支付称为
+# **资金费**。此交易场所每八小时结算一次资金费，结算时间为 UTC 00:00、08:00
+# 和 16:00。
 #
-# Both matter to an execution schedule. A seller may prefer to trade while the
-# premium is rich, and flow tends to concentrate around a funding settlement as
-# positions are adjusted, which changes the liquidity available in those hours.
-# Neither is a signal about the direction of the price, and this notebook makes
-# no claim that they are; they are state the policy is allowed to condition on.
+# **溢价指数**是交易场所衡量永续合约价格偏离现货价格幅度的指标，以价格的比例
+# 表示。资金费支付额依据该指数计算：溢价为正表示永续合约价格偏高，多头向空头
+# 支付资金费；此时想卖出的交易者面对的市场，正在为持有多头付费。
+#
+# 两者都与执行计划有关。溢价较高时，卖方可能更愿意交易；资金费结算前后，交易者
+# 会调整仓位，订单流往往集中，从而改变这些时段的可用流动性。它们都不是价格方向
+# 信号，本 Notebook 也不作此主张；它们只是允许策略据以调整行动的状态信息。
 
 # %% [markdown]
-# ## 2. Build the execution panel
+# <a id="2-build-the-execution-panel"></a>
 #
-# Hourly bars and the premium index arrive on different clocks: the bars are
-# hourly, the premium index is published every eight hours. The join carries the
-# most recent published premium forward to each hour, which is what a trader
-# would have had.
+# ## 2. 构建执行面板
+#
+# 小时 bar 和溢价指数的发布频率不同：bar 按小时更新，溢价指数每八小时发布一次。
+# 关联数据时，将最近一次发布的溢价指数延续到每个小时，这与交易者当时能够看到的
+# 信息一致。
 
 # %%
 ohlcv = load_crypto_perps(
@@ -188,20 +189,18 @@ panel = ohlcv.join_asof(
 )
 
 # %% [markdown]
-# ### Every feature is lagged to what a decision could have known
+# <a id="every-feature-is-lagged-to-what-a-decision-could-have-known"></a>
 #
-# A decision taken at the top of hour $t$ can use the opening price of that hour,
-# because it is the price being traded at, and the calendar, because a clock
-# needs no data. Everything else has to come from bars that had already closed.
-# So the return, the rolling volatility, the volume and the premium index are all
-# shifted by one hour before they enter the panel.
+# ### 每项特征都滞后到决策当时可知的时点
 #
-# The volume column carries the most weight of the four. The environment charges
-# market impact against a volume figure, and the figure it charges against is the
-# previous hour's, because that is the last one a trader deciding at the top of
-# the hour has seen. A schedule built on that column is choosing its hours from
-# liquidity that had already printed, which is the only version of the choice a
-# trader could make.
+# 在 $t$ 小时开始时作出的决策，可以使用该小时的开盘价，因为交易正以该价格进行；
+# 也可以使用日历信息，因为读取时钟不需要市场数据。其他所有信息都必须来自已经
+# 收盘的 bar。因此，收益、滚动波动率、成交量和溢价指数在进入面板前都会滞后一小时。
+#
+# 四项特征中，成交量列的影响最大。环境根据成交量计算市场冲击，而用于计算的是
+# 前一小时的成交量，因为它是交易者在当前小时开始时作出决策前能看到的最新数据。
+# 根据该列制定的执行计划，依据的是已经发生的流动性；交易者只能基于这种已知信息
+# 做选择。
 
 # %%
 panel = (
@@ -222,11 +221,13 @@ panel = (
 )
 
 # %% [markdown]
-# ### Split by date, then check the split
+# <a id="split-by-date-then-check-the-split"></a>
 #
-# Training episodes are drawn from bars before `EVAL_START_DATE` and reported
-# episodes from bars on or after it. The assertion below is the check: a split
-# that is only described in prose is a split nobody has verified.
+# ### 按日期划分，再检查划分结果
+#
+# 训练回合从 `EVAL_START_DATE` 之前的 bar 抽取，报告结果的回合则从该日期当天或
+# 之后的 bar 抽取。下方的断言用于检查划分：只在文字中描述、没有实际验证的划分，
+# 无法证明训练集和评估集互不重叠。
 
 # %%
 eval_start_ts = pl.lit(datetime.fromisoformat(EVAL_START_DATE).replace(tzinfo=UTC)).cast(
@@ -250,12 +251,12 @@ Panel: **{panel.height:,}** hourly rows, {panel["timestamp"].min():%Y-%m-%d} to
 )
 
 # %% [markdown]
-# ### The history the agent trades in
+# <a id="the-history-the-agent-trades-in"></a>
 #
-# Price, premium index and hourly volume over the whole panel, with the
-# boundary between the training bars and the evaluation bars marked. The
-# evaluation year is not a quiet corner of the sample, which is worth
-# establishing before reading any result taken from it.
+# ### 智能体交易所用的历史数据
+#
+# 展示整个面板的价格、溢价指数和小时成交量，并标出训练 bar 与评估 bar 的分界。
+# 评估年份并非样本中平静的一段；在解读该年份的任何结果前，先确认这一点很重要。
 
 # %%
 fig = make_subplots(
@@ -321,54 +322,54 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. The environment
+# <a id="3-the-environment"></a>
 #
-# `CryptoExecutionEnv` replays a window of the panel. `reset` draws a start hour
-# at random from its own generator, so a seed fixes the window; every strategy
-# run on the same seed therefore trades the same twenty-four hours.
+# ## 3. 环境
 #
-# The observation is seven numbers:
+# `CryptoExecutionEnv` 回放面板中的一个时间窗口。`reset` 使用自身的随机数生成器
+# 随机抽取开始小时，因此随机种子会固定这个窗口；使用同一随机种子运行的所有策略
+# 都会交易相同的 24 小时。
 #
-# | Feature | What it is |
+# 观测包含七个数值：
+#
+# | 特征 | 含义 |
 # |---|---|
-# | `inventory_ratio` | fraction of the order still unsold |
-# | `time_ratio` | fraction of the horizon still available |
-# | `volatility` | 24-hour rolling volatility of returns, through the previous bar |
-# | `premium_index` | most recently published perpetual-spot premium |
-# | `volume_ratio` | previous hour's volume against its 24-hour average |
-# | `hour_of_day` | UTC hour |
-# | `hours_to_funding` | hours until the next settlement |
+# | `inventory_ratio` | 订单尚未卖出的比例 |
+# | `time_ratio` | 剩余执行区间的比例 |
+# | `volatility` | 截至前一根 bar 的 24 小时滚动收益波动率 |
+# | `premium_index` | 最近一次发布的永续合约相对现货溢价 |
+# | `volume_ratio` | 前一小时成交量相对于过去 24 小时平均成交量的比例 |
+# | `hour_of_day` | UTC 小时 |
+# | `hours_to_funding` | 距离下一次资金费结算的小时数 |
 #
-# The action is a single number in $[0, 1]$ scaling the even-pace reference
-# quantity between half and one and a half times, subject to a cap at a tenth of
-# the previous hour's volume. Impact follows a square-root-plus-linear function
-# of the participation rate, so the marginal cost of trading more in one hour
-# rises but not without limit.
+# 行动是 $[0, 1]$ 内的单一数值，用于将均匀节奏参考数量缩放至其一半到 1.5 倍，
+# 并受前一小时成交量 10% 的上限约束。市场冲击根据参与率按平方根加线性的函数
+# 计算，因此一小时内多交易的边际成本会上升，但不会无限增大。
 #
-# ### What happens when a policy runs out of horizon
+# <a id="what-happens-when-a-policy-runs-out-of-horizon"></a>
 #
-# There is no exemption from the participation cap on the final hour. Whatever
-# the policy has not sold by then is unwound against that same bar, and the
-# forced quantity and the policy's own quantity are charged impact on their
-# combined participation, so splitting the order between them costs exactly what
-# selling it in one trade costs. Each such episode is recorded as a **forced
-# liquidation**.
+# ### 执行区间结束时策略仍未完成怎么办
+#
+# 最后一小时也不能豁免参与率上限。策略届时尚未卖出的数量，会根据同一根 bar
+# 进行平仓；强制卖出的数量和策略自身的交易量会按其合计参与率计算市场冲击。因此，
+# 将订单分成这两部分执行，与一次性卖出相同数量的成本完全相同。每个出现此情况的
+# 回合都会被记录为一次**强制清算**。
 
 # %% [markdown]
-# ## 4. Two schedules to compare against
+# <a id="4-two-schedules-to-compare-against"></a>
 #
-# **TWAP** sells the same quantity every hour and conditions on nothing. The
-# **funding-aware rule** starts from the same even pace and speeds up when the
-# premium is rich and when a settlement is within two hours, which is the
-# hand-written version of the behaviour the agent is being asked to learn.
-# Having both makes the comparison specific: the gap to TWAP measures the value
-# of conditioning at all, and the gap to the rule measures the value of learning
-# the conditioning rather than writing it down.
+# ## 4. 两种执行计划作为比较基准
+#
+# **TWAP** 每小时卖出相同数量，不依据任何状态信息调整。**资金费感知规则**也从
+# 同一均匀节奏开始，但在溢价较高、且距离资金费结算不足两小时时加快交易速度，
+# 这是用手写规则实现的、供智能体学习的行为模式。两者共同构成具体的比较：与
+# TWAP 的差距衡量根据状态调整策略的价值；与规则的差距衡量通过学习而非手写规则
+# 来进行条件化的价值。
 
 
 # %%
 def summarize_execution(env: CryptoExecutionEnv) -> dict:
-    """Shortfall of a completed episode in basis points, plus its execution history."""
+    """返回完整回合的实施差额（基点数）及其执行历史。"""
     return {
         "shortfall_bps": env.total_cost / (env.arrival_price * env.total_shares) * 10_000,
         "forced_liquidation": any(h["forced_liquidation"] for h in env.execution_history),
@@ -377,7 +378,7 @@ def summarize_execution(env: CryptoExecutionEnv) -> dict:
 
 
 def twap_execution(env: CryptoExecutionEnv, reset_seed: int) -> dict:
-    """Sell an equal quantity every hour."""
+    """每小时卖出相同数量。"""
     env.reset(seed=reset_seed)
     done = False
     while not done:
@@ -392,13 +393,13 @@ def twap_execution(env: CryptoExecutionEnv, reset_seed: int) -> dict:
 
 
 # %%
-PREMIUM_SCALE = 0.001  # premium level at which the pacing adjustment saturates
-FUNDING_WINDOW_HOURS = 2  # "near funding" means this many hours or fewer remain
-FUNDING_SPEEDUP = 1.25  # pace multiplier applied inside that window
+PREMIUM_SCALE = 0.001  # 使节奏调整达到饱和的溢价水平
+FUNDING_WINDOW_HOURS = 2  # 剩余该小时数或更少时视为“临近资金费结算”
+FUNDING_SPEEDUP = 1.25  # 在该时间窗口内应用的节奏乘数
 
 
 def funding_aware_execution(env: CryptoExecutionEnv, reset_seed: int) -> dict:
-    """Sell faster into a rich premium and near a funding settlement."""
+    """在溢价较高和资金费结算临近时加快卖出。"""
     env.reset(seed=reset_seed)
     done = False
     while not done:
@@ -419,16 +420,17 @@ def funding_aware_execution(env: CryptoExecutionEnv, reset_seed: int) -> dict:
 
 
 # %% [markdown]
-# ## 5. Train the PPO agent
+# <a id="5-train-the-ppo-agent"></a>
 #
-# The agent learns on the training bars only. Each episode it sees is a
-# twenty-four hour window drawn at random from those bars, so over two hundred
-# thousand steps it works through roughly eight thousand different windows.
+# ## 5. 训练 PPO 智能体
+#
+# 智能体只使用训练 bar 学习。每个回合是从这些 bar 中随机抽取的 24 小时时间窗口，
+# 因此在二十万步训练过程中，它大约会经历八千个不同的窗口。
 
 
 # %%
 def make_env(seed: int):
-    """Factory returning an execution environment over the training bars."""
+    """返回基于训练 bar 的执行环境工厂。"""
 
     def _init():
         return CryptoExecutionEnv(
@@ -444,8 +446,8 @@ def make_env(seed: int):
     return _init
 
 
-# The policy is a small MLP; on networks this size the cost of moving a batch to a
-# GPU exceeds the cost of the arithmetic, so CPU is the faster device.
+# 策略采用小型 MLP。对于这种规模的网络，将一批数据传到 GPU 的成本高于计算本身，
+# 因此 CPU 运行更快。
 model = PPO(
     "MlpPolicy",
     DummyVecEnv([make_env(seed=SEED)]),
@@ -469,7 +471,7 @@ print("Training complete")
 
 # %%
 def ppo_execution(env: CryptoExecutionEnv, reset_seed: int) -> dict:
-    """Execute with the trained policy, acting greedily on its own observation."""
+    """使用训练好的策略执行，依据其观测采取贪心行动。"""
     obs, _ = env.reset(seed=reset_seed)
     done = False
     while not done:
@@ -480,24 +482,24 @@ def ppo_execution(env: CryptoExecutionEnv, reset_seed: int) -> dict:
 
 
 # %% [markdown]
-# ## 6. Evaluate on the held-out year
+# <a id="6-evaluate-on-the-held-out-year"></a>
 #
-# Every strategy is run on the same list of seeds over the evaluation bars, and
-# each gets a fresh environment, so nothing carries between them. A seed fixes
-# the twenty-four hour window, which makes the comparison paired: a difference
-# between two strategies on the same seed is a difference between the schedules
-# rather than between the hours they happened to be given.
+# ## 6. 在留出年份上评估
+#
+# 所有策略都使用相同的随机种子列表在评估 bar 上运行，每个策略均使用新的环境，
+# 因此状态不会在策略间延续。随机种子固定 24 小时时间窗口，从而形成配对比较：
+# 同一随机种子下两种策略之间的差异来自执行计划，而非它们碰巧得到的小时不同。
 
 
 # %%
 def episode_diagnostics(env: CryptoExecutionEnv, result: dict) -> dict:
-    """Cost of one episode, plus where in the horizon its volume sat."""
+    """返回一个回合的成本，以及成交量在执行区间中的分布。"""
     history = result["history"]
     quarter_cutoff = max(env.horizon - env.horizon // 4, 0)
     return {
         "shortfall_bps": result["shortfall_bps"],
         "forced_liquidation": result["forced_liquidation"],
-        # `shares_sold` is the whole bar and `forced_shares` its involuntary part.
+        # `shares_sold` 表示整根 bar 的成交总量，`forced_shares` 表示其中的非自愿部分。
         "last_hour_share": float(history[-1]["shares_sold"]) / env.total_shares,
         "forced_share": sum(float(h["forced_shares"]) for h in history) / env.total_shares,
         "final_quarter_share": sum(
@@ -509,7 +511,7 @@ def episode_diagnostics(env: CryptoExecutionEnv, result: dict) -> dict:
 
 
 def evaluate_strategy(strategy_name: str, strategy_fn) -> tuple[dict, list[dict]]:
-    """Run one strategy over every evaluation seed and collect its per-episode diagnostics."""
+    """对每个评估随机种子运行一种策略，并收集逐回合诊断结果。"""
     diagnostics, all_paths = [], []
     for i in range(EVAL_EPISODES):
         episode_seed = EVAL_SEED_BASE + i
@@ -569,11 +571,12 @@ for name, fn in STRATEGIES.items():
     )
 
 # %% [markdown]
-# ### Cost, and how much of the difference the windows explain
+# <a id="cost-and-how-much-of-the-difference-the-windows-explain"></a>
 #
-# Implementation shortfall on a real price path is dominated by what the price
-# did during the window, which is the same for all three strategies. The box
-# plot shows how wide that is; the paired differences beside it remove it.
+# ### 成本，以及窗口行情能解释多少差异
+#
+# 真实价格路径上的实施差额主要由窗口内的价格走势决定，而三种策略面对的价格走势
+# 相同。箱线图展示这一影响有多大；旁边的配对差值则将其抵消。
 
 # %%
 fig = make_subplots(
@@ -636,12 +639,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. The shape of each schedule
+# <a id="7-the-shape-of-each-schedule"></a>
 #
-# Averaging over the evaluation episodes hour by hour shows how each strategy
-# paced. The premium panel carries one line rather than three: the seeds are
-# shared, so the premium path is the same for every strategy and drawing it
-# three times would say nothing.
+# ## 7. 各执行计划的形态
+#
+# 按小时计算各评估回合的平均值，可以观察每种策略如何安排交易节奏。溢价面板中
+# 只画一条线，而非三条：所有策略共用随机种子，因此它们面对的溢价路径相同，重复
+# 绘制不会增加信息。
 
 # %%
 evaluation_df = pl.DataFrame(evaluation_paths).with_columns(
@@ -716,19 +720,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Forced liquidation, and how to read it
+# <a id="8-forced-liquidation-and-how-to-read-it"></a>
 #
-# The flag fires when a policy reaches the final hour still holding more than it
-# sells there, either because it paced too slowly or because the schedule and
-# participation caps bind. The environment unwinds the remainder against that
-# same bar and charges both legs on their combined participation.
+# ## 8. 强制清算及其解读方式
 #
-# The rate counts *episodes that ended with an involuntary trade*. On its own it
-# does not say the policy back-loaded, and it says nothing about how much was
-# unwound. Read it against the volume columns: a policy can execute less of the
-# order late than TWAP does and still leave a residual it fails to clear on the
-# last bar, which is a pacing failure of a completely different kind from
-# postponement.
+# 若策略到达最后一小时时持有的未售数量超过该小时可卖出的数量，标记便会触发；
+# 这可能是由于交易节奏过慢，也可能是执行计划和参与率上限同时生效。环境会基于
+# 同一根 bar 平掉剩余仓位，并按两部分合计的参与率收费。
+#
+# 该比率统计的是*以非自愿交易告终的回合*。单独看它，既不能说明策略是否将交易
+# 后置，也不能说明被强制平掉了多少数量。应结合成交量列解读：策略可能在临近结束
+# 时成交的订单比例低于 TWAP，但仍会剩下无法在最后一根 bar 完成交易的部分。这与
+# 延迟交易属于完全不同的节奏安排失败。
 
 # %%
 fig = go.Figure()
@@ -759,18 +762,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 9. Does the agent condition on what it was given?
+# <a id="9-does-the-agent-condition-on-what-it-was-given"></a>
 #
-# The state includes the premium index and the hours to the next settlement.
-# Pooling every step of every evaluation episode and grouping the execution rate
-# by those two variables shows how fast the policy traded in each group. Read it
-# as an association and nothing more: the execution rate also depends on the
-# inventory left, the horizon remaining and the participation cap, and hours
-# grouped by premium state differ in those too, so a gap between the bars is
-# consistent with a policy that never reads the premium at all.
+# ## 9. 智能体会依据提供的信息调整策略吗？
+#
+# 状态中包含溢价指数和距离下一次结算的小时数。汇总所有评估回合的每一步，并按这
+# 两项变量分组统计执行速度，可以看出策略在各组中的交易速度。这只能视为相关性，
+# 不能作进一步解释：执行速度也取决于剩余库存、剩余执行区间和参与率上限；按溢价
+# 状态分组的小时，在这些方面也不相同。因此，即使策略根本不使用溢价信息，柱状图
+# 之间也可能出现差异。
 
 # %%
-PREMIUM_BAND_BPS = 5.0  # boundary between rich, neutral and cheap premium states
+PREMIUM_BAND_BPS = 5.0  # 高溢价、中性和低溢价状态之间的界限
 
 ppo_steps = evaluation_df.filter(pl.col("strategy") == "PPO").with_columns(
     pl.when(pl.col("premium_bps") > PREMIUM_BAND_BPS)
@@ -838,7 +841,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 10. Summary
+# <a id="10-summary"></a>
+#
+# ## 10. 小结
 
 # %%
 pl.DataFrame(
@@ -857,17 +862,17 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 11. Key takeaways
+# <a id="11-key-takeaways"></a>
+#
+# ## 11. 主要结论
 
 # %%
 
 
 def comparison_row(reference: str, other: str) -> str:
-    """One line comparing two arms, with the paired and unpaired standard errors side by side.
+    """用一行比较两个方案，并将配对和非配对标准误并列展示。
 
-    Pairing changes the variance of a difference by minus twice the covariance, so it narrows
-    the interval only when the two arms move together. Reporting both, with the correlation,
-    lets the reader see which of the two applies rather than take it on trust.
+    配对会在差值方差中减去两倍协方差，因此只有两个方案同向变动时才会收窄区间。同时报告两种标准误及相关性，可以让读者看到实际属于哪种情形，而不必直接采信。
     """
     a = results[other]["shortfall_bps"]
     b = results[reference]["shortfall_bps"]

@@ -35,27 +35,23 @@ REPO = "stefan-jansen/machine-learning-for-trading"
 WORKFLOW = "Tests"
 BRANCH = "main"
 
-# A matrix job that is skipped before its matrix expands is reported under the
-# unexpanded expression rather than under a job name. It names no job, so counting it
-# would report a permanent gap for something that never runs.
+# 在矩阵展开前被跳过的矩阵任务，会按未展开表达式而非任务名报告。
+# 它没有指定任何实际任务，因此计入它会为从未运行的东西报告永久缺口。
 UNEXPANDED = ("${{", "matrix.")
 
-# `cancelled` is the absence of a verdict, which is the whole subject here. `skipped`
-# IS a verdict, and only because this reads `main`.
+# `cancelled` 表示没有结论，这正是此处要讨论的问题。`skipped` 则是一种结论，
+# 但仅因为这里读取的是 `main`。
 #
-# `test.yml`'s `Build dynamic matrices` step forces the whole matrix on `main`: `main_push`
-# and `after_docker` both set `all="true"`, bypassing the path filter. Its comment says why:
-# "The path
-# filter is a PR economy: it skips jobs a PR's diff cannot have broken. On `main` that
-# economy buys nothing and costs the signal ... Ten notebook jobs were failing on `main`
-# for a long time with nothing to report it." So a skip on `main` is rare and says
-# something real, while the same skip on a pull request means the filter judged the diff
-# incapable of touching that job - an economy, not a statement about the tree.
+# `test.yml` 的 `Build dynamic matrices` 步骤会在 `main` 上强制运行整个矩阵：
+# `main_push` 和 `after_docker` 都设置 `all="true"`，绕过路径过滤器。其注释解释了原因：
+# “路径过滤器是为 PR 节省资源：跳过 PR 差异不可能破坏的任务。在 `main` 上，这种节省
+# 没有收益，却会丢失信号……十个 Notebook 任务曾在 `main` 上长期失败，却无处报告。”
+# 因此，`main` 上的跳过很少见，而且反映真实情况；同样的跳过若发生在拉取请求上，
+# 则意味着过滤器判断差异不可能影响该任务，只是节省资源，并非对目录树状态作出判断。
 #
-# The magnitude: a diff under `case_studies/utils/` matches the `shared` filter and fans
-# the matrix to 37 jobs; one confined to a chapter directory runs 1. A report that scored
-# both as full coverage would read 36 holes as zero, which is the failure that comment
-# was written to record.
+# 量级如下：`case_studies/utils/` 下的差异会匹配 `shared` 过滤器，将矩阵扩展到 37 个任务；
+# 仅限某个章节目录的差异只运行 1 个任务。若报告将两者都视为完整覆盖，就会把 36 个缺口
+# 读成零，这正是那条注释要记录的失败。
 NO_VERDICT = {"cancelled", None, "", "null"}
 
 
@@ -69,10 +65,10 @@ class JobRow:
 
 
 def newest_verdicts(rows: list[JobRow], main_shas: list[str]) -> dict[str, tuple[str, str, int]]:
-    """Per job, the newest completed non-cancelled conclusion and its lag in merges.
+    """按任务返回最近一次已完成且未取消的结论，以及它落后的合并次数。
 
-    "Newest" is by position in `main_shas`, not by timestamp: a run started earlier can
-    finish later, and the question is which commit the verdict is about.
+    “最近”按 `main_shas` 中的位置判断，而非时间戳：较早启动的运行可能较晚完成，
+    此处要回答的是结论对应哪个提交。
     """
     depth = {sha: i for i, sha in enumerate(main_shas)}
     best: dict[str, tuple[str, str, int]] = {}
@@ -83,12 +79,11 @@ def newest_verdicts(rows: list[JobRow], main_shas: list[str]) -> dict[str, tuple
             continue
         lag = depth.get(row.sha)
         if lag is None:
-            # Not on `main`. This is the second of two guards against counting a pull
-            # request's run, and the one that matters: a PR runs only what its diff
-            # touches, so its skips answer "this diff did not need this job" and never
-            # "this tree has been tested by it". Those two readings coincide on a PR and
-            # come apart at the merge, which is the gap this report exists to show - four
-            # of the five merges that opened it skipped the six jobs correctly.
+            # 不在 `main` 上。这是防止计入拉取请求运行的第二道防护，也是关键的一道：
+            # PR 只运行其差异涉及的任务，因此跳过表示“这份差异不需要此任务”，
+            # 绝不表示“此任务已经测试了这棵目录树”。在 PR 上，两种理解一致，
+            # 合并后却会分离；本报告要展示的正是这一缺口。造成该缺口的五次合并中，
+            # 有四次在 PR 阶段正确地跳过了这六个任务。
             continue
         if row.name not in best or lag < best[row.name][2]:
             best[row.name] = (row.sha, row.conclusion, lag)
@@ -96,11 +91,11 @@ def newest_verdicts(rows: list[JobRow], main_shas: list[str]) -> dict[str, tuple
 
 
 def _gh_lines(path: str, jq: str) -> list[str]:
-    """`gh api --paginate` with a jq projection, read as lines.
+    """为 `gh api --paginate` 添加 jq 投影，并按行读取结果。
 
-    Not as JSON: `--paginate` concatenates one document per page, so a caller that
-    reassembles them has to split on a brace boundary that also occurs inside string
-    values. Projecting to lines in `gh` avoids inventing that parser.
+    不按 JSON 读取：`--paginate` 为每页拼接一个文档，调用者若重新组装，
+    就必须按同样可能出现在字符串值中的花括号边界分割。
+    在 `gh` 中投影为行，可以避免另写这样的解析器。
     """
     out = subprocess.run(
         ["gh", "api", path, "--paginate", "-q", jq],
@@ -114,12 +109,12 @@ def _gh_lines(path: str, jq: str) -> list[str]:
 
 
 def fetch_rows(runs_to_scan: int) -> tuple[list[JobRow], list[str]]:
-    """`main`'s `Tests` runs and their jobs.
+    """`main` 的 `Tests` 运行及其任务。
 
-    `branch=main` is the first of the two guards against counting a pull request's run:
-    a PR run carries its own head branch, and the API filter drops it. Verified
-    2026-09-12 - the filtered page is 100 of 100 on `main`, the unfiltered one is mostly
-    feature branches.
+    `branch=main` 是防止计入拉取请求运行的两道防护中的第一道：
+    PR 运行带有自己的头部分支，API 过滤器会将其排除。
+    2026-09-12 的验证显示，过滤后的页面中 100 条记录全部位于 `main`，
+    未过滤的页面则大多来自功能分支。
     """
     runs = [
         line.split("\t")
@@ -149,12 +144,12 @@ def fetch_rows(runs_to_scan: int) -> tuple[list[JobRow], list[str]]:
 
 
 def main_history(depth: int) -> list[str]:
-    """`main`'s commits, newest first.
+    """`main` 的提交，按从新到旧排列。
 
-    Tried in order because the three contexts this runs in name the same history
-    differently: a working checkout has `origin/main`, an `actions/checkout` of main has
-    a local `main`, and a detached checkout has only `HEAD`. A wrong ref is not a
-    fallback worth taking, so all three are the same branch or the run fails.
+    按顺序尝试，因为脚本运行的三种上下文对同一历史使用不同名称：
+    正常工作目录中有 `origin/main`，通过 `actions/checkout` 检出 main 时有本地 `main`，
+    而分离检出时只有 `HEAD`。错误的引用不是值得采用的回退，
+    因此三者必须属于同一分支，否则运行失败。
     """
     for ref in (f"origin/{BRANCH}", BRANCH, "HEAD"):
         out = subprocess.run(
@@ -173,10 +168,8 @@ def report(verdicts: dict[str, tuple[str, str, int]], max_lag: int) -> int:
         print("no completed job conclusions found on main in the scanned window")
         return 1
 
-    # The breadth of the corpus this is reporting on. `main` forces the whole matrix, so a
-    # count well below the usual 37 is itself the signal - the shape the same comment
-    # records, where "~26 of 28 jobs were skipped and the green badge reported on the one
-    # or two that ran".
+    # 报告所覆盖语料的广度。`main` 强制运行整个矩阵，因此数量明显低于通常的 37 本身就是信号。
+    # 这与同一注释记录的情况一致：“28 个任务中约 26 个被跳过，绿色徽章反映的只是实际运行的一两个。”
     print(f"{len(verdicts)} jobs on main, lag in merges behind the tip\n")
     width = max(len(name) for name in verdicts)
     over = []
@@ -207,9 +200,8 @@ def report(verdicts: dict[str, tuple[str, str, int]], max_lag: int) -> int:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    # 4, from the 2026-09-12 measurement: 31 of 37 jobs sat at 1 merge back during a
-    # heavy evening and the six longest sat at 5, so 4 separates "a merge landed while
-    # the matrix was running" from "these jobs are not converging".
+    # 阈值 4 来自 2026-09-12 的实测：在一个繁忙晚间，37 个任务中有 31 个落后 1 次合并，
+    # 最耗时的六个落后 5 次，因此 4 可以区分“矩阵运行期间又有合并”与“这些任务一直跟不上”。
     parser.add_argument("--max-lag", type=int, default=4)
     parser.add_argument("--runs", type=int, default=25, help="how many main Tests runs to scan")
     return parser.parse_args(argv)

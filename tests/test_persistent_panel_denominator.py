@@ -1,16 +1,8 @@
-"""A model whose panel builder refuses an entity never lost it, and must not be charged.
+"""面板构建器拒绝某实体后，模型并未丢失数据，因此不应为其扣减覆盖率。
 
-``latent_factors/pca`` is the only config built by ``prepare_panel_data`` rather than
-``prepare_ragged_panel_data``, and that builder admits an entity only if it appears on at
-least half the dates of the fold's training window. Measured on ``etfs``/``fwd_ret_5d``
-2026-09-14, replaying the rule against the rolling ten-year fold windows in the training
-spec predicts pca's missing entity set exactly on 8 of 8 folds, and within the entities it
-does carry pca covers 166,372 of 166,372 pairs on every fold. The shortfall is entirely the
-entity axis and it is the estimator's declared behaviour, not a defect in the member.
+``latent_factors/pca`` 是唯一使用 ``prepare_panel_data``、而非 ``prepare_ragged_panel_data`` 构建的配置。该构建器只会接纳出现在折训练窗口至少一半日期中的实体。2026-09-14 对 ``etfs``/``fwd_ret_5d`` 的测量显示，将该规则应用于训练规格中的滚动十年折窗口后，8 个折中每折缺失的实体集合都能被精确预测；对于 pca 实际包含的实体，每折均覆盖 166,372 对中的全部 166,372 对。覆盖短缺完全来自实体维度，是估计器声明的行为，而非成员数据的缺陷。
 
-The tests below are the two halves of that: the narrowing must reach pca, and it must not
-become a hole. A pca member that loses a session for an entity it *does* carry still fails,
-and no other config is narrowed at all.
+下方测试覆盖两个方面：缩减必须应用于 pca，但不能因此造成数据缺口。若 pca 成员在其*实际包含*的实体上缺少某个时段，仍须失败；其他配置则完全不作缩减。
 """
 
 from __future__ import annotations
@@ -80,12 +72,9 @@ def declared(monkeypatch):
 
 
 def _panel() -> pl.DataFrame:
-    """The whole panel, train and validation, as ``feature_panel_keys`` returns it.
+    """完整面板，包含训练集和验证集，如 ``feature_panel_keys`` 的返回值。
 
-    ``SPARSE`` appears on 3 of the 20 training dates and on every validation session. So the
-    panel offers it and the builder refuses it, which is the shape the fix is about: the
-    member is offered a name its own builder will not admit, and charging it for the
-    difference charges it for a denominator it cannot reach.
+    ``SPARSE`` 出现在 20 个训练日期中的 3 个日期，并出现在每个验证时段中。因此面板包含该实体，但构建器会拒绝它；这正是本修复要处理的情况：成员收到一个自身构建器不会接纳的实体名称，若按此差异扣减覆盖率，就会使用一个该成员无法达到的分母。
     """
     rows = [{"entity": sym, "session": ts} for ts in TRAIN for sym in ("AAA", "BBB")]
     rows += [{"entity": "SPARSE", "session": ts} for ts in TRAIN[:3]]
@@ -109,7 +98,7 @@ def test_the_rule_admits_the_dense_entities_and_refuses_the_sparse_one():
 
 
 def test_ten_dates_is_the_floor_not_half_of_a_short_window():
-    """``max(int(n * min_coverage), 10)``: on a five-date window half is 2, the floor is 10."""
+    """``max(int(n * min_coverage), 10)``：五日期窗口的一半为 2，但下限为 10。"""
     short = pl.DataFrame(
         [{"entity": "AAA", "session": ts} for ts in TRAIN[:5]]
         + [{"entity": "BBB", "session": TRAIN[0]}]
@@ -119,7 +108,7 @@ def test_ten_dates_is_the_floor_not_half_of_a_short_window():
 
 
 def test_only_the_persistent_panel_models_are_narrowed():
-    """The negative selftest: the exemption must not reach pca's four siblings."""
+    """负向自检：此豁免不得扩展到 pca 以外的四个同类配置。"""
     assert set(PERSISTENT_PANEL_MODELS) == {"pca"}
     for config in ("ipca", "cae", "sae", "sdf"):
         assert (
@@ -134,13 +123,13 @@ def test_only_the_persistent_panel_models_are_narrowed():
 
 
 def test_a_spec_without_a_training_window_narrows_nothing():
-    """Guessing a window would charge the member against a denominator nobody declared."""
+    """猜测训练窗口会根据无人声明的分母对成员扣减覆盖率。"""
     spec = json.dumps({"computation": {"cv": {"folds": [{"fold": 0, "val_start": "2020-01-06"}]}}})
     assert _persistent_panel_entities(spec, _panel(), family="latent_factors", config="pca") is None
 
 
 def test_a_member_missing_only_the_refused_entity_is_whole(case_dir):
-    """Charged against the full panel this reads 2/3; against what it was handed, 1.0."""
+    """若按完整面板计算，覆盖率为 2/3；若按实际提供给它的面板计算，则为 1.0。"""
     delivered = _predictions(symbols=("AAA", "BBB"))
     admitted = _persistent_panel_entities(SPEC, _panel(), family="latent_factors", config="pca")
 
@@ -157,7 +146,7 @@ def test_a_member_missing_only_the_refused_entity_is_whole(case_dir):
 
 
 def test_a_session_lost_inside_an_admitted_entity_still_fails(case_dir):
-    """The case that decides whether this is a narrowing or a hole."""
+    """用于区分总体缩减与数据缺口的情形。"""
     delivered = _predictions(symbols=("AAA", "BBB"), sessions=SESSIONS[:-2])
     admitted = _persistent_panel_entities(SPEC, _panel(), family="latent_factors", config="pca")
 
@@ -170,7 +159,7 @@ def test_a_session_lost_inside_an_admitted_entity_still_fails(case_dir):
 
 
 def test_an_entity_the_builder_admitted_and_the_member_dropped_still_fails(case_dir):
-    """Narrowing to the admitted set is not narrowing to what the member happens to carry."""
+    """按构建器接纳的实体进行缩减，不等于按成员恰好包含的实体进行缩减。"""
     delivered = _predictions(symbols=("AAA",))
     admitted = _persistent_panel_entities(SPEC, _panel(), family="latent_factors", config="pca")
 
@@ -182,19 +171,11 @@ def test_an_entity_the_builder_admitted_and_the_member_dropped_still_fails(case_
 
 
 def test_the_memo_cannot_go_stale_against_a_narrowing(case_dir):
-    """The failure that made the first version of this fix silently do nothing.
+    """说明本修复首版为何会悄然失效。
 
-    That version memoized ``reachable`` - ``want`` narrowed to the panel - against a key that
-    enumerated ``want``'s inputs by hand. ``eligible_entities`` was not among them, so the
-    narrowed call read an entry built on the full entity axis and reported the member against
-    exactly the denominator the narrowing had just removed. Right code, wrong number, nothing
-    raised: measured on ``etfs``/``fwd_ret_5d``, pca came back at 83.0% with the narrowing
-    correctly in place.
+    首版将 ``reachable``（即缩减到面板后的 ``want``）按某个键进行记忆化，而该键手工枚举了 ``want`` 的输入，却遗漏了 ``eligible_entities``。因此，缩减后的调用读取了基于完整实体维度构建的缓存项，仍按刚刚被缩减去掉的分母计算成员覆盖率。代码正确、数值错误，也没有抛出异常：在 ``etfs``/``fwd_ret_5d`` 的测量中，即使缩减已正确生效，pca 覆盖率仍返回 83.0%。
 
-    The memo now holds ``offered``, the panel's distinct keys, which is a function of the panel
-    alone and cannot depend on any narrowing - so this is a property of the shape rather than
-    of a list someone maintains, and the order of the two calls cannot matter. Both orders are
-    asserted, because a hand-maintained bypass passes one of them and fails the other.
+    现在记忆化缓存的是 ``offered``，即面板中的不同键集合；它仅取决于面板，不受任何缩减影响。因此这是数据结构本身的属性，而非需要人工维护的清单，且两次调用的先后顺序不会影响结果。本测试断言两种调用顺序，因为手工维护的绕过逻辑会通过其中一种顺序，却在另一种顺序下失败。
     """
     import case_studies.utils.coverage as cov
 
@@ -227,28 +208,16 @@ def test_the_memo_cannot_go_stale_against_a_narrowing(case_dir):
 
 
 def test_the_guard_does_not_pull_torch_in():
-    """The coverage guard must stay importable where there is no torch.
+    """覆盖率门控必须能在未安装 torch 的环境中导入。
 
-    ``case_studies/utils/latent_factors/__init__.py`` imports ``torch`` unconditionally and
-    deliberately, so torch's bundled cudart wins symbol resolution before the ml4t libraries
-    load. Anything imported from under that package therefore requires torch. CI's
-    ``test-unit`` installs the import surface of the tests it runs and nothing else - no
-    torch, on purpose, to stay a fast per-commit gate - so putting this rule beside
-    ``prepare_panel_data`` made both the guard and this file unimportable there, with
-    ``ModuleNotFoundError: No module named 'torch'`` as a collection error rather than a
-    failure.
+    ``case_studies/utils/latent_factors/__init__.py`` 会有意无条件导入 ``torch``，以便在加载 ml4t 库之前由 torch 自带的 cudart 优先解析符号。因此，从该包中导入任何内容都需要 torch。CI 的 ``test-unit`` 仅安装所运行测试的导入依赖，特意不安装 torch，以保持每次提交检查快速；若将此规则放在 ``prepare_panel_data`` 旁边，门控和本文件在 CI 中都会无法导入，并在测试收集阶段报出 ``ModuleNotFoundError: No module named 'torch'``，而非报告实际测试失败。
 
-    Checked as "was torch imported" rather than by blocking it: scipy inspects
-    ``sys.modules['torch']`` and raises ``AttributeError`` on a ``None`` sentinel, so the
-    blunt version of this test fails for a reason that has nothing to do with the property.
+    本测试检查“是否导入了 torch”，而非阻止导入：scipy 会检查 ``sys.modules['torch']``，并在遇到 ``None`` 占位值时抛出 ``AttributeError``。因此，过于粗暴的测试版本会因与此性质无关的原因失败。
     """
     import subprocess
     import sys
 
-    # The guard's import is lazy, so the probe has to *call* it with a pca member: importing
-    # the module alone leaves the import unexecuted and the check passes whatever it points
-    # at. Found by mutating the import back to the torch-bearing package and watching this
-    # test stay green.
+    # 门控采用延迟导入，因此探测时必须传入 pca 成员并*实际调用*；仅导入模块不会执行导入语句，无论该语句指向哪里，检查都会通过。该问题是在将导入语句改回依赖 torch 的包后，观察到本测试仍保持通过时发现的。
     probe = (
         "import sys, json, datetime as dt, polars as pl;"
         "from case_studies.utils.notebook_contracts import _persistent_panel_entities;"

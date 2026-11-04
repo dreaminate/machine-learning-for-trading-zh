@@ -14,26 +14,27 @@
 # ---
 
 # %% [markdown]
-# # Aggregate Synthesis
+# <a id="aggregate-synthesis"></a>
 #
-# **Docker image**: `ml4t`
+# # 汇总综合分析
 #
-# This notebook queries all 9 case study registries via `BacktestExplorer`
-# and builds cross-dataset comparison DataFrames for the remaining Ch20 notebooks.
+# **Docker 镜像**：`ml4t`
 #
-# **Data source**: `registry.db` per case study (no JSON files needed).
+# 本笔记本通过 `BacktestExplorer` 查询全部 9 个案例研究的注册表，并构建跨数据集比较 DataFrame，供第 20 章其余笔记本使用。
 #
-# **Learning Objectives**:
-# - Query per-case-study backtest registries for signal, allocation, cost, and risk metrics
-# - Build cross-dataset comparison tables
-# - Export summary DataFrames for downstream notebooks (02–06)
+# **数据源**：每个案例研究各自的 `registry.db`（无需 JSON 文件）。
 #
-# **Book Reference**: Chapter 20, Section 20.1 (First-pass results across nine case studies)
+# **学习目标**：
+# - 查询各案例研究的回测注册表，提取信号、配置、成本和风险指标
+# - 构建跨数据集比较表
+# - 导出汇总 DataFrame，供后续笔记本（02–06）使用
 #
-# **Prerequisites**: Case studies must have run Ch16–19 backtests.
+# **教材对应内容**：第 20 章第 20.1 节（九个案例研究的初步结果）
+#
+# **前置要求**：各案例研究必须已运行第 16–19 章的回测。
 
 # %%
-"""Ch20 Aggregate Synthesis — query registries and compare all 9 case studies."""
+"""第 20 章综合汇总——查询注册表并比较全部 9 个案例研究。"""
 
 import json
 import sqlite3
@@ -56,21 +57,21 @@ from utils.paths import REPO_ROOT, get_case_study_dir, get_chapter_dir
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = 0
-# When non-empty, restricts the cross-CS iteration to the given subset.
-# Used by the per-CS pipeline driver to populate `backtest_paired_metrics`
-# for a single CS after its holdout has landed, without re-running the
-# full 9-CS aggregation.
+# 非空时，将跨案例研究迭代限制为指定子集。
+# 供单案例研究流程驱动器使用：在某个案例的留出结果生成后，
+# 填充其 `backtest_paired_metrics`，无需重新运行
+# 九案例汇总。
 CASE_STUDIES: list[str] = []
-# Test-only: in an isolated test registry, nasdaq's out-of-band cost-feasible
-# selected configuration is absent, so its spine cannot resolve. Production leaves this False
-# (a missing selection fails loudly); the test harness sets it True so cost/risk
-# for such a case study are reported not-applicable instead of raising.
+# 仅供测试使用：在隔离的测试注册表中，NASDAQ 超出常规范围的
+# 成本可行入选配置缺失，因此无法解析其主干。
+# 生产环境将此项设为 False（缺少入选配置时会明确报错）；
+# 测试框架将其设为 True，使此类案例的成本/风险报告为“不适用”，而不抛出异常。
 ALLOW_MISSING_SPINE = False
-# A full-mode run overwrites the nine-case-study artifacts every downstream notebook and the
-# chapter figures read. Refuse to start one unless all nine registries are present and carry
-# backtests, so a partial aggregation cannot be published as a complete one. The test harness
-# sets this False because its isolated registry is not the production store; a subset run
-# (`CASE_STUDIES` non-empty) is the per-case-study driver path and is never full mode.
+# 完整模式运行会覆盖所有下游笔记本和本章图表读取的九案例产物。
+# 除非九个注册表均存在且包含回测，否则拒绝启动完整模式，
+# 以免将部分汇总作为完整结果发布。测试框架将此项设为 False，
+# 因为其隔离注册表不是生产注册表；子集运行（`CASE_STUDIES` 非空）
+# 属于单案例研究驱动路径，永远不属于完整模式。
 REQUIRE_ALL_REGISTRIES = True
 
 # %%
@@ -83,12 +84,11 @@ ALL_CASE_STUDIES = [
     "nasdaq100_microstructure",
     "sp500_equity_option_analytics",
     "us_firm_characteristics",
-    # FX rank-1 is linear/ridge_a100.0 on fwd_ret_21d (val Sharpe +0.048,
-    # holdout +0.194), resolved after the 2026-06-01 DL-lookback fix. The
-    # earlier deep_learning/tcn selection (val +0.108 / holdout -1.59) was an
-    # artifact of gappy validation folds (lookback=60 warmup consumed each
-    # fold's head); those sets were purged and the clean lineage re-resolved.
-    # See backtest_audit.md and project_registry_hash_collisions.
+    # FX 的排名第一配置是 linear/ridge_a100.0，目标为 fwd_ret_21d（验证 Sharpe +0.048，
+    # 留出 Sharpe +0.194），这是在 2026-06-01 修复深度学习回看窗口后解析出的结果。
+    # 此前选中的 deep_learning/tcn（验证 +0.108 / 留出 -1.59）是验证折存在空档所导致的伪象
+    # （lookback=60 的预热消耗了每折开头部分）；相关集合已隔离清理，
+    # 并重新解析出正确谱系。参见 backtest_audit.md 和 project_registry_hash_collisions。
     "fx_pairs",
     "cme_futures",
     "sp500_options",
@@ -135,9 +135,11 @@ FREQ_MAP = {
 }
 
 # %% [markdown]
-# ## Load Registries
+# <a id="load-registries"></a>
 #
-# Create a `BacktestExplorer` for each case study that has a registry.
+# ## 加载注册表
+#
+# 为每个存在注册表的案例研究创建一个 `BacktestExplorer`。
 
 # %%
 explorers: dict[str, BacktestExplorer] = {}
@@ -167,19 +169,13 @@ for cs in ALL_CASE_STUDIES:
 print(f"\nLoaded: {len(explorers)}/{len(ALL_CASE_STUDIES)} case studies")
 
 # %% [markdown]
-# ### The full-mode precondition
+# <a id="the-full-mode-precondition"></a>
 #
-# This notebook overwrites the nine-case-study artifacts that notebooks 02 through 08 and the
-# chapter figures read. A run that finds only some of the nine registries produces an output
-# indistinguishable from a complete one, and on 2026-08-28 that is exactly what happened: a
-# synthesis run from a worktree carrying three registries stamped itself production and
-# published a holdout Sharpe under prose describing nine case studies. The push gate caught it;
-# the notebook did not.
+# ### 完整模式的前置条件
 #
-# So a full-mode run refuses to continue unless every case study named above has a readable
-# registry holding backtests. A subset run - `CASE_STUDIES` non-empty, the per-case-study
-# driver path that repopulates one case study's paired metrics after its holdout lands - is not
-# full mode and is not covered by the check.
+# 本笔记本会覆盖后续笔记本 02 至 08 以及本章图表读取的九案例汇总产物。如果运行时只找到九个注册表中的一部分，输出仍会与完整运行的结果无法区分；2026-08-28 确实发生过这种情况：一个仅包含三个注册表的工作树运行了汇总流程，却将结果标记为生产结果，并在描述九个案例研究的文字下发布了留出集 Sharpe。推送门禁发现了问题，笔记本本身却没有。
+#
+# 因此，除非上面列出的每个案例研究都有可读取且包含回测的注册表，完整模式运行就会拒绝继续。子集运行——即 `CASE_STUDIES` 非空、在某个案例研究的留出结果生成后重新填充该案例配对指标的单案例驱动路径——不属于完整模式，也不受此检查覆盖。
 
 
 # %%
@@ -191,11 +187,11 @@ def refuse_partial_full_mode(
     empty: list[str],
     enforce: bool = True,
 ) -> None:
-    """Raise unless a full-mode run can see every registry it claims to aggregate.
+    """要求完整模式运行必须能读取其声称要汇总的所有注册表，否则报错。
 
-    A subset run - ``subset`` non-empty - is the per-case-study driver path and is not
-    full mode, so it is never refused. ``enforce`` is the seeded-test-registry escape and
-    is False in exactly one place, ``tests/overrides.yaml``.
+    子集运行——即 ``subset`` 非空——属于单案例研究驱动路径，并非
+    完整模式，因此不会被拒绝。``enforce`` 是种子测试注册表的例外开关，且
+    只在一处设为 False，即 ``tests/overrides.yaml``。
     """
     if not enforce or subset or not (unreadable or empty):
         return
@@ -222,72 +218,39 @@ refuse_partial_full_mode(
 )
 
 # %% [markdown]
-# ## Top-Cluster Diagnostics
+# <a id="top-cluster-diagnostics"></a>
 #
-# Rather than pre-committing to a single selected configuration per case study, we inspect the
-# *cluster* of top configurations on the validation split. A signal with genuine predictive
-# structure shows a thick top of the distribution: many configurations sit within a
-# fold-standard-error of the top-ranked Sharpe, and the implied pick is insensitive to small
-# perturbations in the selection rule. A thin cluster - a large gap between the top-ranked
-# configuration and the tenth - suggests the top result is closer to a tail draw than to a
-# stable optimum.
+# ## 顶部配置簇诊断
 #
-# For each case study we report the top-ranked Sharpe, the tenth-ranked Sharpe where ten
-# configurations exist, the spread between them, the mean per-fold Sharpe, and the number of
-# folds in which the top-ranked configuration has positive Sharpe. These are measurements that
-# feed the downstream narrative.
+# 我们不预先为每个案例研究指定单一配置，而是在验证集上检查排名靠前的配置*簇*。如果信号确有预测结构，分布顶部会比较厚：许多配置的 Sharpe 与排名第一的结果相差不超过一个折标准误，而且对选择规则的微小调整不敏感。若配置簇较薄——排名第一与排名第十的配置差距很大——则表明顶端结果更像是尾部抽样值，而非稳定的最优点。
 #
-# ### The selection rule
+# 对每个案例研究，我们报告排名第一的 Sharpe；若至少有十个配置，也报告排名第十的 Sharpe；以及二者的差距、逐折 Sharpe 均值、排名第一配置 Sharpe 为正的折数。这些指标为后续分析提供依据。
 #
-# **A backtest's full strategy specification is the signal method, the allocation method and the
-# risk overlay taken together.** Naming all three is what makes a validation result and a
-# holdout result comparable, because it pins every stage rather than the signal alone.
+# <a id="the-selection-rule"></a>
 #
-# Each case study's selected configuration is the highest-Sharpe validation backtest across
-# those three pipeline stages. The deployed holdout configuration is that same specification,
-# retrained on holdout data. When the holdout retrain produces no usable backtest at it -
-# degenerate predictions, a vol window that does not match the history available, a universe
-# filter that rejects the sample, or another generation failure - the rule falls back to the
-# next-highest validation Sharpe that does have a usable holdout, and so on until one succeeds.
-# The helper implementing that walk feeds the holdout query and the lineage resolver, which pin
-# each validation and holdout pair to one specification.
+# ### 选择规则
+#
+# **完整的回测策略规格由信号方法、配置方法和风险覆盖规则共同构成。** 明确列出这三者，才能让验证集结果与留出集结果具有可比性，因为这样固定了整个流程，而非仅固定信号。
+#
+# 每个案例研究选用的配置，是这三个流程阶段中验证集 Sharpe 最高的回测。部署时使用的留出集配置仍是同一规格，但会在留出数据上重新训练。如果留出集重训后无法在该配置下生成可用回测——例如预测退化、波动窗口与可用历史不匹配、样本被资产池筛选器拒绝，或发生其他生成失败——规则就会回退到验证集 Sharpe 次高且留出结果可用的配置，并依次尝试，直到成功。执行这一遍历的辅助函数会为留出查询和谱系解析器提供结果，确保每组验证集与留出集结果对应同一规格。
 
 # %% [markdown]
-# ### Two restrictions, and why the selection needs both
+# <a id="two-restrictions-and-why-the-selection-needs-both"></a>
 #
-# **A label restriction**, so the cluster diagnostics and the Chapter 20 holdout retrain rank the
-# same thing. sp500_options trains a hold-to-maturity label with coherent option costs alongside
-# four fixed-horizon straddle labels priced through the vectorized path with a generic
-# basis-point cost. The Chapter 20 narrative uses the hold-to-maturity label as its
-# option-strategy reference, so restricting the cluster diagnostics to that same label keeps the
-# §20.1 top-cluster numbers aligned with the §20.5 and §20.6 narrative.
+# ### 两项限制及其必要性
 #
-# Those two section numbers are right, and they are recorded here because they will not look it.
-# Eleven references in this chapter pointed at sections that exist and do not carry what was
-# claimed, and a sweep for §20.5 in a chapter-20 notebook now finds this one and sees the same
-# shape. It is not the same: §20.5's Table 20.6 carries an sp500_options allocator row, and which
-# row that is depends on the label pinned here; §20.6 carries the option cost model, which is the
-# hold-to-maturity accounting rather than the basis-point sweep the other four labels get. Both
-# targets hold material this restriction decides. Do not retarget it.
+# **标签限制**，使配置簇诊断与第 20 章留出集重训对同一对象进行排序。sp500_options 会训练一个持有到期标签，并使用一致的期权成本；此外还有四个固定期限跨式组合标签，通过向量化路径和通用基点成本进行定价。第 20 章叙述以持有到期标签作为期权策略基准，因此将配置簇诊断限定为同一标签，才能使 §20.1 的顶部配置簇数值与 §20.5 和 §20.6 的叙述保持一致。
 #
-# **An execution-regime restriction**, because sp500_options is evaluated under the
-# O'Donovan-Yu (2025) cost-mitigation cascade, whose three rungs are a naive round trip, full
-# hold-to-maturity, and hold-to-maturity restricted to the liquid bottom-spread quintile. The
-# registered strategy is the third rung; the second is the demoted variant §18.8 discusses. The
-# first two rungs both carry the same universe filter, so filtering on that column
-# alone leaves `ORDER BY sharpe DESC LIMIT 1` free to pick whichever of the two happens to score
-# higher in the current data. Pinning the universe filter *and* the exit rule together is what
-# makes the selected row deterministic and coherent with hold-to-maturity. Case studies with no
-# entry here skip the filter altogether.
+# 这两个章节编号是正确的，这里之所以记录下来，是因为它们看起来并不像正确引用。本章有十一个引用指向确实存在、但并不包含所声称内容的章节；现在在第 20 章笔记本中搜索 §20.5 会找到这里，并看到类似的结构。但内容并不相同：§20.5 的表 20.6 包含 sp500_options 配置器行，而具体是哪一行取决于这里固定的标签；§20.6 包含期权成本模型，采用持有到期核算，而其他四个标签使用基点扫描。这两处目标章节都包含由该限制决定的材料。不要更改这项引用。
+#
+# **执行机制限制**，因为 sp500_options 根据 O'Donovan-Yu（2025）成本缓解阶梯进行评估，该阶梯包括三个层级：朴素往返交易、全资产池持有到期，以及限制在买卖价差最低的流动性五分位内持有到期。注册策略采用第三个层级；第二个是 §18.8 讨论的降级版本。前两个层级使用相同的资产池筛选条件，因此仅按该列筛选时，`ORDER BY sharpe DESC LIMIT 1` 仍可根据当前数据在二者中选择得分较高者。将资产池筛选条件与退出规则一并固定，才能使所选行确定且与持有到期方式一致。没有该限制项的案例研究会跳过此筛选。
 
 # %%
-# The rung pins are imported, not restated. This file used to carry its own copy of both
-# predicates and of the dict around them, verbatim, and `paired_metrics.populate_paired_metrics`
-# carries the other - both write `backtest_paired_metrics`, so a pin corrected on one side only
-# would let one of them overwrite the other's rows with a differently-selected lineage. The
-# duplication is how that drift happens, and the mirror keys beside each predicate
-# (`universe_filter`, `exit_at_max_days`, `label`) exist for the SQL paths and `progression(...)`
-# calls that cannot take a polars expression.
+# 层级固定条件从其他模块导入，而不是在此重复声明。本文件过去逐字复制了两个谓词及其字典，
+# `paired_metrics.populate_paired_metrics` 中也有另一份副本——二者都会写入 `backtest_paired_metrics`，
+# 因此若只修正一处固定条件，其中一个流程就可能用不同选择的谱系覆盖另一个流程的行。重复实现正是产生偏差的原因；
+# 每个谓词旁的镜像键（`universe_filter`、`exit_at_max_days`、`label`）供 SQL 路径和
+# 无法接收 polars 表达式的 `progression(...)` 调用使用。
 from case_studies.utils.paired_metrics import RUNG_PINS as _CLUSTER_RUNG_RESTRICTIONS  # noqa: E402
 from case_studies.utils.strategy_analysis import (  # noqa: E402
     LABEL_RESTRICTIONS as _CLUSTER_LABEL_RESTRICTIONS,
@@ -301,29 +264,27 @@ from case_studies.utils.strategy_analysis import (  # noqa: E402
 
 @cache
 def _canonical_carrier(cs: str) -> dict | None:
-    """The configuration this case study reports, from the resolver that decides it.
+    """返回解析器为该案例研究确定并报告的配置。
 
-    This notebook built the same cross-stage rank-1 by hand in four places - concatenating
-    `explorer.best` over signal, allocation and risk_overlay, dropping benchmark families,
-    applying `LABEL_RESTRICTIONS` and `RUNG_PINS`, and taking the highest Sharpe. Three of
-    them wanted the winner and read it from here; the fourth, `_val_rank1_carrier`, walks the
-    whole field and takes it from `selectable_validation_candidates`, which is the same
-    ranking one step earlier. That is not the ranking the case studies report. `resolve_canonical_rank1_lineage` re-ranks the field
-    on exact common timestamp support whenever a conformal candidate is in it, because a
-    conformal allocator abstains until it is calibrated and books zeros over the abstention,
-    and it applies `UNIVERSE_RESTRICTIONS` and `CARRIER_PINS` besides. Measured 2026-09-18
-    against the nine canonical registries, the two rankings named different configurations on
-    two case studies: `fx_pairs` (`linear/ridge_a1000000.0` at Sharpe 0.4121
-    against `deep_learning/lstm_h64` at comparison Sharpe 0.3091) and
-    `nasdaq100_microstructure` (`deep_learning/nlinear` on fwd_ret_15m at 2.3001 against
-    `gbm/default_multiclass` on fwd_dir_15m at 2.4159). `spine_prediction_hash` is what
-    `05_portfolio_allocation` and Figure 20.7 pin their allocator comparison to, so on
-    `fx_pairs` the chapter compared allocators on a configuration the case study does not
-    report.
+    本笔记本曾在四处手工构建相同的跨阶段排名第一配置：拼接
+    `explorer.best` 的 signal、allocation 和 risk_overlay 阶段结果，排除基准家族，
+    应用 `LABEL_RESTRICTIONS` 和 `RUNG_PINS`，再取最高 Sharpe。三个位置需要获胜配置时会从这里读取；
+    第四处 `_val_rank1_carrier` 会遍历整个候选字段，并从
+    `selectable_validation_candidates` 读取前一流程步骤的同类排序；
+    但这并不是案例研究实际报告的排序。
+    `resolve_canonical_rank1_lineage` 会在候选中包含保形配置时，按完全相同的共同时间戳样本重新排序，
+    因为保形配置器在完成校准前会弃权，并将弃权期间的收益记为零。
+    它还会应用 `UNIVERSE_RESTRICTIONS` 和 `CARRIER_PINS`。2026-09-18
+    对照九个规范注册表时，两种排序在
+    两个案例中选出了不同配置：`fx_pairs`（`linear/ridge_a1000000.0` 的 Sharpe 为 0.4121，
+    对比 `deep_learning/lstm_h64` 的比较 Sharpe 0.3091）以及
+    `nasdaq100_microstructure`（`deep_learning/nlinear` 对 fwd_ret_15m 的 Sharpe 为 2.3001，
+    对比 `gbm/default_multiclass` 对 fwd_dir_15m 的 2.4159）。`spine_prediction_hash` 被
+    `05_portfolio_allocation` 和图 20.7 用于固定配置器比较，因此在
+    `fx_pairs` 案例中，本章曾将配置器与案例实际报告的配置不同的配置进行比较。
 
-    Returns None where the resolver finds nothing selectable, which is the state the
-    hand-built rankings reported as an empty frame. An insolvent or mis-calibrated carrier
-    still raises: it is a sweep to fix, not a case study to skip.
+    如果解析器找不到可选配置，则返回 None；手工构建的排序曾将这种状态报告为空数据框。
+    若主干已资不抵债或校准不当，仍会抛出异常：这是需要修复的扫描问题，而非应跳过该案例研究。
     """
     try:
         return resolve_solvent_carrier(cs)
@@ -332,9 +293,8 @@ def _canonical_carrier(cs: str) -> dict | None:
 
 
 def _retired(cs: str) -> frozenset[str]:
-    """Identities a later generation retired, from the same helper `populate_paired_metrics`
-    uses. Both write `backtest_paired_metrics`, so a disagreement here would let a Chapter 20
-    run overwrite the corrected pairs with a retired lineage."""
+    """返回由后续一代标记为退役的身份；该逻辑与 `populate_paired_metrics` 使用同一个辅助函数。
+    两者都会写入 `backtest_paired_metrics`，若这里结果不一致，第 20 章运行就可能用退役谱系覆盖已修正的配对。"""
     from case_studies.utils.paired_metrics import _retired_prediction_hashes
 
     return _retired_prediction_hashes(cs)
@@ -342,15 +302,15 @@ def _retired(cs: str) -> frozenset[str]:
 
 @cache
 def _live_predictions(cs: str) -> list[str] | None:
-    """What this case study currently publishes, or None when it declares no populations.
+    """返回该案例研究当前发布的预测；若未声明任何资产总体，则返回 None。
 
-    Membership, not the complement of retirement. A prediction no population ever listed has
-    not been retired by anyone, so ranking over "everything not retired" admits experimental
-    results the case study never published; ranking over the members in force does not.
+    按当前有效成员筛选，而非取退役集合的补集。若某个预测从未被任何总体列出，
+    就谈不上被退役；因此，按“所有未退役项”排序会纳入案例从未发布的实验结果，
+    而仅按当前有效成员排序则不会。
 
-    Applied inside the query rather than to its result, because `best()` applies its SQL
-    `LIMIT top_n` first - a row filtered afterwards has already consumed a slot and can hide a
-    live candidate below the cut.
+    筛选在查询内部完成，而非查询结果返回后再处理，因为 `best()` 会先应用 SQL
+    `LIMIT top_n`；之后才筛掉的行已经占用了一个名额，可能遮住截断位置以下的
+    有效候选项。
     """
     from case_studies.research.population import published_members_at
 
@@ -358,26 +318,24 @@ def _live_predictions(cs: str) -> list[str] | None:
     if published is None:
         return None
     if not published:
-        # `best()` tests this argument for truthiness, so an empty list would read as "no
-        # filter" and rank everything. A study that declares populations and publishes
-        # nothing has nothing to report, which is a refusal rather than a wide-open ranking.
+        # `best()` 会检查此参数的真值，因此空列表会被视为“无筛选”，并对所有内容排序。如果某项研究声明了资产总体
+        # 却没有发布任何内容，那么就没有可报告结果；此时应拒绝运行，而非取消限制后开放全部排序。
         raise RuntimeError(f"{cs} declares populations but publishes no prediction identities")
     return sorted(published)
 
 
 def _best_live(explorer: "BacktestExplorer", cs: str, stage: str, top_n: int) -> pl.DataFrame:
-    """`explorer.best` narrowed to what the case study still publishes."""
+    """将 `explorer.best` 限定为案例研究仍在发布的内容。"""
     return explorer.best(stage=stage, top_n=top_n, prediction_hashes=_live_predictions(cs))
 
 
 def _best_pinned(explorer: "BacktestExplorer", cs: str, stage: str, top_n: int) -> pl.DataFrame:
-    """`explorer.best` for a stage, fetching enough rows that a rung-restricted
-    cohort survives the post-hoc predicate filter.
+    """获取某阶段的 `explorer.best` 结果，并多取足够的行，使受层级限制的样本组
+    能在事后谓词筛选后保留下来。
 
-    `best()` extracts `universe_filter` from `spec_json` in Python, after the
-    SQL `LIMIT top_n`. For nasdaq the pinned cost-feasible carrier sits below
-    the full-universe in-sample maxima, so a small `top_n` truncates it before
-    `_apply_rung_restriction` runs. Pull all rows for restricted case studies."""
+    `best()` 在 Python 中从 `universe_filter`（由 `spec_json` 提取）执行筛选；这一操作发生在 SQL `LIMIT top_n` 之后。
+    对于 nasdaq，固定的成本可行主干排在全资产池样本内最大值之后，
+    因此较小的 `top_n` 会在 `_apply_rung_restriction` 执行前将其截掉。受限案例应拉取所有行。"""
     live = _live_predictions(cs)
     if cs in _CLUSTER_RUNG_RESTRICTIONS:
         return explorer.best(stage=stage, top_n=1_000_000, prediction_hashes=live)
@@ -385,41 +343,36 @@ def _best_pinned(explorer: "BacktestExplorer", cs: str, stage: str, top_n: int) 
 
 
 def _apply_rung_restriction(df: pl.DataFrame, cs: str) -> pl.DataFrame:
-    """Filter `df` to the case study's pinned rung, if one is configured.
+    """如果为该案例配置了层级限制，则按固定层级筛选 `df`。
 
-    Returns the input untouched if no restriction applies. The helper
-    relies on `BacktestExplorer.best()` always emitting both
-    `universe_filter` and `exit_at_max_days` columns; if a future
-    schema regression drops them, the polars `filter` will raise a
-    column-not-found error rather than silently allowing the rank-1
-    selection to drift back to the cross-rung max."""
+    若没有适用的限制，则原样返回输入。该辅助函数
+    假定 `BacktestExplorer.best()` 始终输出
+    `universe_filter` 和 `exit_at_max_days` 两列；若将来
+    schema 回归时这两列被移除，polars `filter` 会抛出
+    找不到列的错误，而不会静默允许排名第一配置
+    漂移回跨层级最大值。"""
     rung = _CLUSTER_RUNG_RESTRICTIONS.get(cs)
     if rung is None or df.is_empty():
         return df
     return df.filter(rung["predicate"])
 
 
-# There is no selected configuration pin here, and there is no mechanism for one.
-# `_CARRIER_PIN_PREDICATES` held `"us_firm_characteristics": pl.col("config_name") ==
-# "default_huber"` until 2026-08-25, copied from `case_studies.utils.strategy_analysis.CARRIER_PINS`
-# and translated into a config-name predicate, under a "keep in sync" comment doing the job a
-# mechanism should.
+# 这里没有所选配置固定条件，也没有应用固定条件的机制。
+# `_CARRIER_PIN_PREDICATES` 曾在 2026-08-25 之前保留
+# `"us_firm_characteristics": pl.col("config_name") == "default_huber"`，这是从
+# `case_studies.utils.strategy_analysis.CARRIER_PINS` 复制并转换成配置名称谓词的副本，
+# 旁边只有一句“保持同步”的注释，试图代替真正的机制。
 #
-# It had not been in sync for a rebuild. Against the current registry `default_huber` is the
-# WEAKEST of the ten configs that reached the allocation stage (48 validation backtests, best
-# Sharpe 2.128, 2.075 average - tenth of ten), while the documented rule selects `leaves_63_mse`
-# (59 backtests, 3.116). So this restricted one case study to its worst advanced configuration
-# while every notebook inside that case study reported its best.
+# 注册表重建后，该副本没有同步。根据当前注册表，进入配置阶段的十个配置中，`default_huber` 是表现最差的
+# （48 个验证回测中，最高 Sharpe 为 2.128，均值 2.075，在十个配置中排名第十）；而文档规定的规则会选择
+# `leaves_63_mse`（59 个回测，Sharpe 为 3.116）。因此，该固定条件将这个案例限制在表现最差的高级配置上，
+# 而该案例的每个笔记本却都报告了最佳配置。
 #
-# Worse than the hash pin removed from `CARRIER_PINS` the same day, because a hash pin dies
-# loudly: every hash changes when a sweep is rebuilt, so it resolves to nothing and stops. A
-# config-name predicate survives the rebuild and keeps selecting, silently and wrongly.
+# 这比同日从 `CARRIER_PINS` 移除的哈希固定条件更糟，因为哈希固定条件失效时会明确报错：每次重新扫描都会改变哈希，
+# 因而旧哈希无法解析并会停止流程。配置名称谓词却能在重建后继续运行，并悄悄选错配置。
 #
-# The mapping stayed empty behind an `_apply_carrier_pin` that could no longer fire, which is a
-# second implementation of a rule nothing applied. A selected configuration restriction needed here
-# again is `carrier_pins.carrier_config_name(cs)`, which resolves an owner's pin to its config
-# through the registry - the thing the copy existed to avoid, and the thing that would have failed
-# loudly rather than filtering to the wrong config.
+# 一个再也不会触发的 `_apply_carrier_pin` 背后仍保留着空映射，这是第二份无人使用的规则实现。此处若再次需要限制
+# 所选配置，应使用 `carrier_pins.carrier_config_name(cs)`，通过注册表将所有者的固定条件解析为其配置——这正是当初复制谓词想要避免的机制，但它会明确失败，而不是筛选出错误配置。
 
 
 def _progression_for(
@@ -427,7 +380,7 @@ def _progression_for(
     pred_hash: str,
     cs: str,
 ) -> pl.DataFrame:
-    """Call `progression()` with the case study's rung scope, if any."""
+    """如果案例设有限制层级，则在调用 `progression()` 时传入该范围。"""
     rung = _CLUSTER_RUNG_RESTRICTIONS.get(cs)
     if rung is None:
         return explorer.progression(pred_hash)
@@ -438,22 +391,17 @@ def _progression_for(
     )
 
 
-# Stages whose registry numbers should never be reported for a case study,
-# either because the strategy makes the stage structurally meaningless (HTM
-# short-straddle has no allocator choice, no bps cost sweep) or because the
-# legacy registry contains deprecated entries that pre-date the strategy
-# redesign. Consumed by both `build_backtest_rows` and the `synthesis_dict`
-# sanitizer below so the in-notebook attrition funnel and the JSON artifact
-# cannot drift on the same case study.
+# 某个案例研究不应报告其注册表中的某些阶段数值：要么是该策略导致阶段在结构上没有意义（持有到期的卖出跨式策略没有配置选项，也没有基点成本扫描），
+# 要么是旧注册表包含策略重构前已弃用的条目。下方的 `build_backtest_rows` 和 `synthesis_dict` 清理器都会读取此配置，
+# 以确保笔记本内的流失漏斗和 JSON 产物不会对同一案例给出不同结果。
 _STAGES_NOT_APPLICABLE: dict[str, set[str]] = {
     "sp500_options": {"costs", "risk"},
     "us_firm_characteristics": {"risk"},
     "nasdaq100_microstructure": {"allocation", "costs", "risk"},
 }
 
-# Per-CS rationale strings for `not_applicable_reason` fields written into
-# `synthesis_dict`. Keyed by (cs, stage) so two case studies that skip the
-# same stage for different structural reasons render different prose.
+# `not_applicable_reason` 字段的逐案例说明文字写入 `synthesis_dict`。按（案例、阶段）作为键，
+# 这样两个案例即使因不同结构性原因跳过同一阶段，也会显示不同说明。
 _STAGE_NA_REASONS: dict[tuple[str, str], str] = {
     ("sp500_options", "allocation"): ("HTM short-straddle has fixed 1/n_roll cohort weighting"),
     ("sp500_options", "costs"): ("option costs use §18.8 bid-ask accounting, not bps sweep"),
@@ -474,11 +422,11 @@ _STAGE_NA_REASONS: dict[tuple[str, str], str] = {
 
 
 def _stage_applicable(cs: str, stage: str) -> bool:
-    """Return False if `cs` has stage `stage` declared not applicable.
+    """如果 `cs` 声明阶段 `stage` 不适用，则返回 False。
 
-    `stage` must be one of the canonical labels used by
-    ``_STAGES_NOT_APPLICABLE`` itself (`allocation`, `costs`, `risk`).
-    Callers in this notebook always pass canonical literals."""
+    `stage` 必须是
+    ``_STAGES_NOT_APPLICABLE`` 中使用的标准标签之一（`allocation`、`costs`、`risk`）。
+    本笔记本的调用方始终传入标准字面值。"""
     return stage not in _STAGES_NOT_APPLICABLE.get(cs, set())
 
 
@@ -499,7 +447,7 @@ for cs, explorer in explorers.items():
     rank1 = top["sharpe"][0]
     rank10 = top["sharpe"][9] if top.height >= 10 else None
     spread = (rank1 - rank10) if rank10 is not None else None
-    # Fold-level stability for the rank-1 backtest
+    # 排名第一回测的逐折稳定性
     try:
         bt_hash = top["backtest_hash"][0]
         fold_df = explorer.fold_performance(bt_hash)
@@ -550,19 +498,14 @@ if not cluster_df.is_empty():
     )
 
 # %% [markdown]
-# Read the table as a tuple: (rank1 Sharpe, rank10 Sharpe, spread, fold-SE,
-# folds-positive). A small rank1→rank10 spread relative to the fold-SE signals
-# a thick top-of-distribution. Folds-positive close to the total fold count
-# signals temporal stability. Both can be read off per case study without
-# collapsing the evidence into a single label.
+# 按一组指标读取此表：（rank1 Sharpe、rank10 Sharpe、spread、fold-SE、folds-positive）。相较于 fold-SE，rank1→rank10 的差距较小，表示分布顶部较厚。folds-positive 接近折总数，表示时间稳定性较强。每个案例研究都可以单独读出这两项信息，而不必将证据压缩为单一标签。
 
 # %% [markdown]
-# ## Overview Table
+# <a id="overview-table"></a>
 #
-# The nine case studies differ in asset class, rebalancing frequency, universe
-# size, and the cost assumption each one carries. The table records those four
-# properties so that a later result can be attributed to the setting it was
-# measured in rather than to the model that produced it.
+# ## 概览表
+#
+# 九个案例研究在资产类别、再平衡频率、资产池规模和成本假设方面各不相同。该表记录了这四项属性，使后续结果能够归因于测量时的设定，而不是生成结果的模型。
 
 # %%
 overview_rows = []
@@ -570,9 +513,9 @@ for cs, explorer in explorers.items():
     setup = configs.get(cs, {})
     cost_bps = compute_cost_bps(setup)
     universe = setup.get("universe", {})
-    # A futures universe is sized in products rather than in assets, so
-    # cme_futures declares `n_products` where the others declare `n_assets`.
-    # Reading only the latter reported that case study as an empty universe.
+    # 期货资产池按产品数量而非资产数量计数，
+    # 因此 cme_futures 声明的是 `n_products`，其他案例声明的是 `n_assets`。
+    # 若只读取后者，该案例研究就会被误报为空资产池。
     n_assets = (
         universe.get("n_assets")
         or universe.get("n_products")
@@ -600,17 +543,14 @@ overview_df = pl.DataFrame(overview_rows)
 overview_df.select("case_study", "asset_class", "frequency", "universe", "cost_bps")
 
 # %% [markdown]
-# The test bed covers equity ETFs, crypto perpetuals, intraday microstructure, equity plus
-# options, firm characteristics, FX, futures, pure options, and a broad equity panel. The
-# `cost_bps` column of the table above records the transaction-cost assumption each one
-# carries, so a later result can be read against the cost regime it was measured under.
+# 测试集涵盖股票 ETF、加密货币永续合约、日内微观结构、股票及期权、公司特征、外汇、期货、纯期权和广泛的股票面板。上表的 `cost_bps` 列记录每个案例采用的交易成本假设，因此后续结果都可以结合其测量时的成本机制来解读。
 
 # %% [markdown]
-# ## Model IC Comparison
+# <a id="model-ic-comparison"></a>
 #
-# Mean IC by model family across case studies, queried from `prediction_metrics`.
-# Each cell shows the average IC across all configurations within a family,
-# filtered to each case study's primary label.
+# ## 模型 IC 比较
+#
+# 通过 `prediction_metrics` 查询各案例研究中按模型家族汇总的平均 IC。每个单元格显示该家族所有配置在案例主要标签上的平均 IC。
 
 # %%
 ic_rows = []
@@ -620,15 +560,15 @@ for cs, explorer in explorers.items():
     if not db_path.exists():
         continue
 
-    # Filter by primary label so IC values match book prose
+    # 按主要标签筛选，使 IC 数值与教材叙述一致
     primary_label = configs.get(cs, {}).get("labels", {}).get("primary", "")
 
     db = sqlite3.connect(str(db_path))
-    # Best IC per family on primary label only
-    # Exclude causal_dml: it estimates treatment effects, not predictive IC.
-    # NOTE: best_ic and best_ic_daily are independent per-family MAXes — they may
-    # come from *different* predictions. This is intentional ("best daily IC in
-    # the family"), not "the daily IC of the best-by-fold model".
+    # 仅针对主要标签，取各家族中的最高 IC
+    # 排除 causal_dml：它估计的是处理效应，而非预测性 IC。
+    # 注意：best_ic 和 best_ic_daily 分别独立地对每个家族取最大值，二者可能
+    # 来自*不同*的预测。这是有意设计的（“该家族中最高的日度 IC”），而不是
+    # “逐折指标最高的模型对应的日度 IC”。
     query = """
         SELECT t.family, MAX(pm.ic_mean) AS best_ic,
                MAX(pm.ic_mean_daily) AS best_ic_daily,
@@ -670,45 +610,38 @@ else:
     ic_pivot = pl.DataFrame()
 
 # %% [markdown]
-# ### Mean IC by Model Family
+# <a id="mean-ic-by-model-family"></a>
+#
+# ### 各模型家族的平均 IC
 
 # %%
 ic_pivot
 
 # %% [markdown]
-# Each cell is the mean of `ic_mean` over that family's non-holdout prediction sets, taken at
-# the primary label the case study declares in `setup.yaml`, with `causal_dml` excluded because
-# its runs are not fit to predict. Families are comparable within a row, since the label is
-# fixed across the row; they are not comparable across rows, because each case study declares a
-# different primary label, from a fifteen-minute forward return to a twenty-one-day one, and
-# prices a different instrument. A negative mean IC marks a case study where prediction is
-# difficult under that label rather than a defect in the family. §20.3 carries this table as
-# Table 20.4, and §20.6 works through how an option case study's raw IC translates into Sharpe
-# once single-name execution costs are charged.
+# 每个单元格是该模型家族非留出预测集的 `ic_mean` 均值，使用案例研究在 `setup.yaml` 中声明的主要标签；由于 `causal_dml` 的运行并非用于预测，因此予以排除。同一行内的模型家族可以比较，因为整行使用相同标签；不同行之间则不可直接比较，因为每个案例研究声明的主要标签不同，范围从 15 分钟前向收益到 21 天前向收益不等，而且定价的工具也不同。平均 IC 为负表示该标签下的案例研究较难预测，而非该模型家族存在缺陷。§20.3 将此表列为表 20.4；§20.6 讨论期权案例在计入单名执行成本后，原始 IC 如何转化为 Sharpe。
 
 # %% [markdown]
-# ## Backtest Comparison
+# <a id="backtest-comparison"></a>
 #
-# Cross-dataset comparison of pipeline outcomes. Each row takes the highest-Sharpe result at
-# each stage **independently**, so the signal that tops one column may come from a different
-# model than the allocation that tops the next.
+# ## 回测比较
+#
+# 跨数据集比较流程结果。每一行在**每个阶段独立**选取 Sharpe 最高的结果，因此某列排名第一的信号可能来自与下一列排名第一的配置不同的模型。
 
 
 # %%
 def build_backtest_rows():
-    """Build backtest comparison rows from all case study explorers."""
+    """根据所有案例研究的 explorer 构建回测比较行。"""
     bt_rows = []
     for cs, explorer in explorers.items():
         summary = explorer.summary()
 
-        # Best signal-stage result — exclude benchmark families (equal_weight,
-        # etc.) since §20.4's model comparison is about trained models, not
-        # passive baselines. Also apply case-study label and universe-filter
-        # restrictions so the Ch20 rank-1 is HTM-coherent for sp500_options
-        # and pinned to the Rung-3 liquid subset, which is what
-        # `strategy_analysis.UNIVERSE_RESTRICTIONS` holds ({"sp500_options":
-        # "liquid"}). The Rung-2 full universe is retained only for the §18.8
-        # cascade comparison and never anchors the deployed carrier.
+        # 信号阶段的最佳结果——排除基准家族（如 equal_weight 等），
+        # 因为 §20.4 的模型比较针对训练模型，而非被动基准。
+        # 同时应用案例标签和资产池筛选限制，使第 20 章排名第一的 sp500_options 结果
+        # 与持有到期（HTM）方式一致，并固定到第 3 层级的流动性子集，
+        # 即 `strategy_analysis.UNIVERSE_RESTRICTIONS` 中的设置（{"sp500_options": "liquid"}）。
+        # 第 2 层级的完整资产池仅用于 §18.8 成本缓解阶梯比较，
+        # 不作为部署主干。
         label_restriction = _CLUSTER_LABEL_RESTRICTIONS.get(cs)
         signal_candidates = _best_pinned(explorer, cs, "signal", 200)
         if not signal_candidates.is_empty() and "family" in signal_candidates.columns:
@@ -726,22 +659,18 @@ def build_backtest_rows():
         signal_sharpe = best_signal["sharpe"][0] if not best_signal.is_empty() else None
         best_source = best_signal["source"][0] if not best_signal.is_empty() else ""
 
-        # Carrier-pred pin for cost/risk. Case studies with a rung restriction
-        # (nasdaq cost-feasible ensemble) carry their headline cost/risk on the
-        # selected prediction only; the full-universe sweep rows are the
-        # Ch18/Ch19 cost-defeat demonstration and must not pool into the
-        # cross-case comparison. Other case studies pass None (no pin) and keep
-        # the registry-wide aggregation unchanged.
+        # 成本/风险计算固定到主干预测。带有层级限制的案例研究（nasdaq 成本可行集）
+        # 仅对选定预测报告核心成本/风险指标；全资产池扫描行用于第 18/19 章展示成本如何令策略表现失效，
+        # 不得汇总到跨案例比较中。其他案例传入 None（不固定），保持注册表范围内的聚合方式不变。
         carrier_pred = (
             best_signal["prediction_hash"][0]
             if cs in _CLUSTER_RUNG_RESTRICTIONS and not best_signal.is_empty()
             else None
         )
 
-        # Best allocation-stage result (same filters). For case studies that
-        # declare the allocation stage not applicable (e.g. sp500_options HTM),
-        # the registry numbers come from deprecated runs, so report None to
-        # match the synthesis_dict sanitizer below.
+        # 配置阶段的最佳结果（使用相同筛选条件）。若案例研究声明配置阶段不适用
+        # （例如持有到期的 sp500_options），注册表中的数值来自已弃用的运行，
+        # 因此应报告 None，与下方 synthesis_dict 清理逻辑保持一致。
         if _stage_applicable(cs, "allocation"):
             alloc_candidates = _best_live(explorer, cs, "allocation", 200)
             if not alloc_candidates.is_empty() and "family" in alloc_candidates.columns:
@@ -757,9 +686,9 @@ def build_backtest_rows():
             alloc_candidates = _apply_rung_restriction(alloc_candidates, cs)
             best_alloc = alloc_candidates.head(1)
             alloc_sharpe = best_alloc["sharpe"][0] if not best_alloc.is_empty() else None
-            # The allocator that produced `alloc_sharpe`, read from that row's own spec, so
-            # the name and the number describe one configuration. See
-            # `strategy_analysis.allocation_method_of`.
+            # 从该行自己的规格中读取生成 `alloc_sharpe` 的配置方法，
+            # 确保名称和数值描述同一配置。参见
+            # `strategy_analysis.allocation_method_of`。
             best_allocator = allocation_method_of(
                 cs, best_alloc["backtest_hash"][0] if not best_alloc.is_empty() else None
             )
@@ -767,7 +696,7 @@ def build_backtest_rows():
             alloc_sharpe = None
             best_allocator = ""
 
-        # Cost sensitivity (gated by stage policy)
+        # 成本敏感性（受阶段策略限制）
         survives_costs = None
         if _stage_applicable(cs, "costs"):
             cost_df = explorer.cost_sensitivity(prediction_hash=carrier_pred)
@@ -775,23 +704,22 @@ def build_backtest_rows():
                 zero_cost = cost_df.filter(pl.col("cost_bps") == 0)
                 survives_costs = not zero_cost.is_empty() and zero_cost["sharpe"].max() > 0
 
-        # Risk overlay (gated by stage policy)
+        # 风险覆盖（受阶段策略限制）
         best_overlay = ""
         managed_sharpe = None
         if _stage_applicable(cs, "risk"):
             risk_df = explorer.risk_impact(prediction_hash=carrier_pred)
             if not risk_df.is_empty():
-                # rank_one, not a one-key sort: overlays that never trigger book the
-                # baseline Sharpe exactly, so ties at the top are ordinary here and a
-                # one-key sort would let frame order decide the name reported below.
+                # 使用 rank_one，而非仅按一个键排序：从未触发的风险覆盖会得到与基线完全相同的 Sharpe，
+                # 因此最高分并列很常见；若只按一个键排序，
+                # 下方报告的名称就会由数据框行顺序决定。
                 best_risk_row = rank_one(risk_df, by="sharpe", name="risk_name")
                 best_overlay = best_risk_row["risk_name"][0]
                 managed_sharpe = best_risk_row["sharpe"][0]
 
-        # Spine rank-1 prediction_hash - the configuration the case study reports, taken
-        # from `_canonical_carrier` rather than ranked a second time here. Figure 20.7 and
-        # `05_portfolio_allocation` both read this value, and Ch20 prose Tables 20.5-20.7
-        # quote the resolver, so the two have to be one answer.
+        # 主干排名第一预测的 prediction_hash——它标识案例研究报告的配置，直接从 `_canonical_carrier` 读取，
+        # 而不是在此处再次排序。图 20.7 和 `05_portfolio_allocation` 都会读取该值；
+        # 第 20 章表 20.5–20.7 也引用解析器结果，因此两者必须一致。
         _carrier = _canonical_carrier(cs)
         spine_pred_hash = _carrier["val_prediction_hash"] if _carrier else None
 
@@ -833,72 +761,55 @@ print(
 )
 
 # %% [markdown]
-# Read the baseline column of the table above for how many case studies enter the pipeline with
-# a positive baseline-stage Sharpe and which do not. Those counts move whenever a registry is
-# rebuilt, which is why they are in the table rather than in this sentence.
+# 查看上表的基线列，可知有多少案例研究在流程开始时基线阶段 Sharpe 为正，以及哪些不是。每次重建注册表后，计数都可能变化，因此将其放在表中，而不是写死在句子里。
 #
-# The lineage table below traces each selected prediction across the stages in the order the
-# backtests run: baseline, allocation, risk overlay, then the cost sweep charged against
-# whatever survived. A Sharpe that rises from one column to the next is what that stage added,
-# and only where the later stage carries the earlier one's configuration - the paired rows above
-# say which transitions meet that test. NASDAQ-100 is excluded from that comparison in v3.0
-# because its timing-corrected broad cost and risk grids are deferred to v3.1.
+# 下方的谱系表按回测执行顺序追踪每项入选预测经过的阶段：基线、配置、风险覆盖，最后是对保留下来的结果应用成本扫描。只有当后续阶段沿用前一阶段的配置时，Sharpe 从一列到下一列的上升才表示该阶段带来的增益；上方配对行指出哪些阶段转换符合这一条件。v3.0 中未将 NASDAQ-100 纳入该比较，因为其经过时序校正的广泛成本和风险网格已推迟到 v3.1。
 
 # %% [markdown]
-# ## Paired-Bootstrap Comparison vs Equal-Weight Benchmark
+# <a id="paired-bootstrap-comparison-vs-equal-weight-benchmark"></a>
 #
-# Each case study's selected baseline-stage backtest, under the same label, universe-filter and
-# rung restrictions used for the cluster diagnostics, is compared to its equal-weight benchmark
-# using a **paired stationary block bootstrap on daily strategy returns**. Block length is derived from
-# ``setup.yaml.labels.{label}.rebalance_step`` (falling back to the optimal
-# block size, never below the label horizon). Reported quantities:
+# ## 与等权基准的配对自助法比较
 #
-# - ``sharpe_diff`` with a bootstrap confidence interval
-# - ``ret_diff``, the annualized return difference, with its confidence interval
-# - ``info_ratio`` of the daily-return difference
-# - ``prob_challenger_wins`` — bootstrap fraction in which challenger Sharpe
-#   exceeds the benchmark
-# - ``p_value`` — two-sided bootstrap p-value for ``sharpe_diff = 0``
+# 对每个案例研究，采用与配置簇诊断相同的标签、资产池筛选器和层级限制，将选定的基线阶段回测与其等权基准进行**基于日策略收益的配对平稳区块自助法**比较。区块长度根据 ``setup.yaml.labels.{label}.rebalance_step`` 推导（若不可用，则回退到最优区块大小，且不得小于标签期限）。报告以下指标：
 #
-# Results land in ``backtest_paired_metrics`` (per case study) and roll up
-# into the cross-dataset table below. Intervals are at the conventional confidence level the
-# bootstrap call sets. This is the right unit of uncertainty for the headline claim about the
-# selected configuration: the Sharpe **difference against the passive baseline that experienced
-# the same market conditions**, rather than the Sharpe alone.
+# - ``sharpe_diff`` 及其自助法置信区间
+# - ``ret_diff``（年化收益差）及其置信区间
+# - 日收益差的 ``info_ratio``
+# - ``prob_challenger_wins``——挑战策略 Sharpe 高于基准的自助抽样比例
+# - ``p_value``——检验 ``sharpe_diff = 0`` 的双侧自助法 p 值
+#
+# 结果写入 ``backtest_paired_metrics``（每个案例研究各自一份），并汇总到下方的跨数据集表格。区间置信水平由自助法调用设置，采用常用水平。对于所选配置的核心结论而言，这是恰当的不确定性度量单位：即**经历相同市场条件的被动基准与该配置之间的 Sharpe 差**，而非单看 Sharpe。
 
 
 # %%
 def _benchmark_returns_from_artifact(
     cs: str, label: str, period: str = "overall"
 ) -> tuple[str, pl.DataFrame, str] | None:
-    """Resolve the side-artifact equal-weight benchmark for ``(cs, label)``.
+    """解析 ``(cs, label)`` 对应的旁路等权基准。
 
-    The benchmark is the daily-MTM EW reference series persisted by
-    ``scripts/compute_vectorized_ew_benchmark.py`` at
-    ``case_studies/{cs}/benchmark/{label}.parquet``. Single, well-defined
-    methodology per (cs, label) — no universe/rung/cadence ambiguity that
-    a registry-side ``family='benchmark'`` lookup would have to disambiguate.
+    该基准是由 ``scripts/compute_vectorized_ew_benchmark.py`` 持久化保存的
+    日度 MTM 等权参考序列，路径为
+    ``case_studies/{cs}/benchmark/{label}.parquet``。每个（cs，label）仅对应一种明确的方法，
+    不存在注册表侧的 ``family='benchmark'`` 查询必须消解的资产池/层级/频率歧义。
 
-    ``period`` selects the time window slice (``"overall"`` or ``"holdout"``)
-    applied by ``load_benchmark_returns``. Classification-label fallback to
-    the matching ``fwd_ret_*`` artifact applies in both periods.
+    ``period`` 选择时间窗口切片（``"overall"`` 或 ``"holdout"``），
+    并由 ``load_benchmark_returns`` 应用。分类标签在两个时期都会回退到
+    匹配的 ``fwd_ret_*`` 产物。
 
-    Returns ``(synthetic_hash, returns_df, resolved_label)`` where
-    ``synthetic_hash`` is a deterministic identifier safe to use as the PK
-    column in ``backtest_paired_metrics`` (which has no FK on
-    ``benchmark_hash``) and ``resolved_label`` is the actual label whose
-    artifact was loaded — equal to ``label`` unless the classification
-    fallback fired, in which case it's the matching ``fwd_ret_*`` label.
-    Returns ``None`` if the artifact is missing.
+    返回 ``(synthetic_hash, returns_df, resolved_label)``，其中
+    ``synthetic_hash`` 是确定性标识符，可安全用作
+    ``backtest_paired_metrics`` 的主键列
+    （该表在 ``benchmark_hash`` 上没有外键）。``resolved_label`` 是所加载产物的实际标签，
+    通常等于 ``label``；若触发分类标签回退，则等于匹配的
+    ``fwd_ret_*`` 标签。若产物不存在，则返回 ``None``。
     """
     df = load_benchmark_returns(cs, label, period=period)
     bench_label = label
     if df.is_empty() or "ew_return" not in df.columns:
-        # Fallback: classification labels (``fwd_class_*``, ``fwd_dir_*``,
-        # ``fwd_tb_*``, ``fwd_carry_*``) share the same forecast window as
-        # their continuous counterpart (``fwd_ret_*``). The EW universe over
-        # the same window is identical regardless of the label being
-        # predicted, so map e.g. ``fwd_class_1m`` to ``fwd_ret_1m``.
+        # 回退处理：分类标签（``fwd_class_*``、``fwd_dir_*``、
+        # ``fwd_tb_*``、``fwd_carry_*``）与其连续型对应项（``fwd_ret_*``）
+        # 使用相同的预测窗口。相同窗口内的等权资产池与标签类型无关，保持一致。
+        # 因此，例如将 ``fwd_class_1m`` 映射到 ``fwd_ret_1m``。
         fallback = None
         for prefix in ("fwd_class_", "fwd_dir_", "fwd_tb_", "fwd_carry_"):
             if label.startswith(prefix):
@@ -923,7 +834,7 @@ def _benchmark_returns_from_artifact(
 
 
 def _aligned_returns(cs: str, h: str) -> pl.DataFrame | None:
-    """Load and normalize a backtest's daily returns; columns ``[timestamp, ret]``."""
+    """加载并规范化回测的日收益；返回列为 ``[timestamp, ret]`` 的数据。"""
     parquet = get_case_study_dir(cs) / "run_log" / "backtest" / h / "daily_returns.parquet"
     if not parquet.exists():
         return None
@@ -956,29 +867,29 @@ from case_studies.utils.uncertainty import (
 
 
 def _min_paired_n(ppy: int) -> int:
-    """Minimum series length for paired-bootstrap stability, frequency-aware.
+    """配对自助法稳定性所需的最小序列长度，按频率调整。
 
-    The ~21 floor was written for daily cadences (about a month of obs).
-    Monthly case studies (e.g. ``us_firm_characteristics``) have ~12 holdout
-    observations by design, and ``compute_paired_uncertainty`` runs cleanly
-    on n=12. Scale the floor with ``ppy`` so monthly/weekly CSs aren't
-    blocked by a daily-tuned guard.
+    约 21 的下限适用于日度频率（约一个月的观测值）。
+    月度案例研究（例如 ``us_firm_characteristics``）按设计约有 12 个留出
+    观测值，而 ``compute_paired_uncertainty`` 在 n=12 时也能正常运行。
+    根据 ``ppy`` 缩放下限，避免月度/周度案例受到
+    按日度频率调优的限制。
     """
-    if ppy <= 12:  # monthly
+    if ppy <= 12:  # 月度
         return 6
-    if ppy <= 52:  # weekly
+    if ppy <= 52:  # 周度
         return 12
-    return 21  # daily / 8h / intraday
+    return 21  # 日度 / 8h / 日内
 
 
-# Distinguish skipped CSs from real failures so empty cross-dataset rollups
-# aren't indistinguishable from a silent crash.
+# 区分跳过案例和真实失败，避免空的跨数据集汇总
+# 与静默崩溃无法区分。
 paired_rows: list[dict] = []
 paired_skips: list[dict] = []
 
 for cs, explorer in explorers.items():
-    # The leader is the configuration the case study reports, not a ranking rebuilt here.
-    # `_canonical_carrier` documents why the two are not the same ordering.
+    # 主选配置是案例研究报告的配置，而非在此重新排序的结果。
+    # `_canonical_carrier` 说明了两种顺序为何不同。
     carrier = _canonical_carrier(cs)
     if carrier is None:
         paired_skips.append({"case_study": cs, "reason": "no_selectable_candidates"})
@@ -1011,8 +922,8 @@ for cs, explorer in explorers.items():
             {"case_study": cs, "reason": f"insufficient_overlap:n={aligned.height}"}
         )
         continue
-    # A strategy against a benchmark: the leader's leading flat run is warmup before its
-    # first signal, not a position it held, so the sample starts where both are trading.
+    # 策略与基准比较时：主选策略开头连续持平的区间是其首个信号出现前的预热期，
+    # 而非实际持仓，因此样本从双方都开始交易时算起。
     c_arr, b_arr = joint_returns(aligned["ret"].to_numpy(), aligned["ret_b"].to_numpy())
     if c_arr.size < min_n:
         paired_skips.append(
@@ -1032,14 +943,14 @@ for cs, explorer in explorers.items():
         paired_skips.append({"case_study": cs, "reason": "paired_uncertainty_empty"})
         continue
 
-    # Side-artifact benchmark — deterministic across (cs, label), no
-    # universe/rung ambiguity, no fallback-by-recency.
+    # 旁路产物基准——在 (cs, label) 维度确定性唯一，不存在资产池/层级歧义，
+    # 也不会按最近时间回退。
     benchmark_kind = f"{SIGNAL_BASELINE_BY_CASE_STUDY.get(cs, 'equal_weight')}_side_artifact"
     paired_rows.append(
         {
             "case_study": DISPLAY_NAMES.get(cs, cs),
             "label": leader_label,
-            "benchmark_label": resolved_bench_label,  # may differ from leader_label when classification fallback fired
+            "benchmark_label": resolved_bench_label,  # 分类标签回退触发时可能不同于 leader_label
             "sharpe_diff": paired.get("sharpe_diff"),
             "sharpe_diff_ci_lo": paired.get("sharpe_diff_ci95_lo"),
             "sharpe_diff_ci_hi": paired.get("sharpe_diff_ci95_hi"),
@@ -1077,64 +988,41 @@ if paired_skips:
     for s in paired_skips:
         print(f"  - {s['case_study']:<32}  {s['reason']}")
 
-# Loud invariant — a 0/N or all-skipped outcome is now obvious in the
-# notebook output instead of buried under "no paired-bootstrap rows."
+# 明确展示关键不变量：0/N 或全部跳过的结果会直接显示在笔记本输出中，
+# 不会再埋在“没有配对自助法数据行”的信息下面。
 print(f"\npaired={len(paired_rows)}/{len(explorers)}, skipped={len(paired_skips)}/{len(explorers)}")
 
 # %% [markdown]
-# Read each row as the selected challenger's annualized Sharpe **minus** the equal-weight
-# benchmark's, with a confidence interval from the paired stationary block bootstrap on the
-# daily-return difference; the information ratio summarizes the
-# excess-return-to-tracking-error ratio; ``prob_wins`` is the fraction of
-# bootstrap resamples in which the challenger beat the benchmark; ``p_value``
-# tests ``H0: sharpe_diff = 0``. A confident "the model adds skill over the
-# passive baseline" claim requires (i) the CI excludes zero, (ii) ``prob_wins``
-# close to 1, and (iii) a small ``p_value``. Cases where the CI straddles
-# zero are not failures — they signal that the apparent Sharpe gap is within
-# block-bootstrap sampling error and should be reported as such.
+# 每一行表示入选挑战策略的年化 Sharpe **减去**等权基准的年化 Sharpe；置信区间来自对日收益差进行的配对平稳区块自助法。信息比率总结超额收益与跟踪误差之比；``prob_wins`` 表示自助重采样中挑战策略胜过基准的比例；``p_value`` 检验 ``H0: sharpe_diff = 0``。若要有把握地声称“模型相较被动基准带来了技能增益”，需要：(i) CI 不包含零；(ii) ``prob_wins`` 接近 1；(iii) ``p_value`` 较小。CI 跨过零并不代表失败——它说明表面上的 Sharpe 差异处于区块自助法抽样误差范围内，应如实报告。
 
 # %% [markdown]
-# ## Paired metrics — full coverage for strategy-analysis notebook
+# <a id="paired-metrics--full-coverage-for-strategy-analysis-notebook"></a>
 #
-# The block above populates the first pair type, the selected baseline signal against
-# equal-weight over the whole window. The strategy-analysis notebook (per-CS strategy notebooks)
-# requires five additional pair types per case study to render §2 (stage-
-# transition waterfall), §6 (holdout decay + holdout-vs-benchmark) and §7
-# (benchmark-aware diagnostics) without inline bootstrap recomputation.
+# ## 配对指标——完整覆盖策略分析笔记本
 #
-# The pair set:
+# 上一部分填充了第一种配对类型，即在整个窗口内将所选基线信号与等权基准比较。策略分析笔记本（各案例研究的策略笔记本）还需要为每个案例研究提供另外五种配对类型，以便在 §2（阶段转换瀑布图）、§6（留出表现衰减及留出集与基准比较）和 §7（基准感知诊断）中展示结果，而无需在笔记本内重新计算自助法。
 #
-# 1. selected signal (overall) ↔ equal-weight (overall) — populated above
-# 2. selected signal (holdout) ↔ equal-weight (holdout window)
-# 3. the selected configuration on holdout ↔ the same configuration on
-#    validation (same lineage decay; min-length truncation since the
-#    windows are disjoint)
-# 4-6. one pair per consecutive stage transition the prediction actually has,
-#    in ``STAGE_SEQUENCE`` order: allocation ↔ signal, risk-overlay ↔
-#    allocation, cost-sensitivity ↔ risk-overlay. A case study that did not
-#    run a stage yields fewer pairs, and a stage that does not carry the
-#    previous stage's configuration yields none for that transition - the two
-#    were selected independently and their difference is not a stage effect.
+# 配对集合如下：
 #
-# Pair #3 truncates both series to ``min(len(val), len(ho))`` to satisfy
-# ``compute_paired_uncertainty``'s equal-length precondition. The CI is
-# interpreted as bootstrap resampling Sharpe in each window independently
-# and taking the difference; the truncation is preserved in the
-# ``benchmark_kind`` value (``val_rank1_self`` always carries the truncation
-# caveat). All pairs use the same paired stationary block bootstrap helper.
+# 1. 所选信号（整体窗口）↔ 等权基准（整体窗口）——已在上文填充
+# 2. 所选信号（留出集）↔ 等权基准（留出窗口）
+# 3. 留出集上的所选配置 ↔ 验证集上的同一配置（同一谱系表现衰减；由于两个窗口不重叠，按较短长度截断）
+# 4–6. 按 ``STAGE_SEQUENCE`` 顺序，对预测实际经过的每个连续阶段转换各做一组配对：配置 ↔ 信号、风险覆盖 ↔ 配置、成本敏感性 ↔ 风险覆盖。未运行某个阶段的案例研究会产生较少配对；若某个阶段未沿用前一阶段的配置，则不会为该转换生成配对——两阶段是独立选择的，其差异不能归因于阶段变化。
+#
+# 第 3 组配对将两个序列都截断为 ``min(len(val), len(ho))``，以满足 ``compute_paired_uncertainty`` 对等长序列的前置要求。CI 的解读方式是：分别对两个窗口的 Sharpe 进行自助重采样，再计算两者之差；截断信息保存在 ``benchmark_kind`` 值中（``val_rank1_self`` 始终附有截断说明）。所有配对都使用相同的配对平稳区块自助法辅助函数。
 
 
 # %%
 def _full_strategy_spec_from_backtest(db: sqlite3.Connection, bt_hash: str) -> dict | None:
-    """Pull the full strategy spec dict (signal + allocation + risk) from
-    `bt_hash`'s spec_json. Returns None if the row is missing or signal has
-    no `method` field.
+    """从 `bt_hash` 的 spec_json 中提取完整策略规格字典（signal + allocation + risk）。
+    若对应记录缺失，或 signal 没有
+    `method` 字段，则返回 None。
 
-    A backtest's full specification is the tuple (signal, allocation, risk). Pinning
-    the val→holdout pair on this full spec keeps the comparison apples-to-
-    apples; pinning on signal alone allows MAX(sharpe) to surface a holdout
-    row with a different allocation (e.g. conformal_weighted) or risk overlay
-    than the validation rank-1 carrier.
+    回测的完整规格是（signal, allocation, risk）元组。根据完整规格固定
+    val→holdout 配对，才能进行同规格比较；若只按 signal 固定，MAX(sharpe) 可能选出
+    配置不同（例如 conformal_weighted）或风险覆盖不同的留出
+    结果，
+    而非验证集排名第一主干对应的完整规格。
     """
     row = db.execute(
         "SELECT spec_json FROM backtest_runs WHERE backtest_hash = ?",
@@ -1166,49 +1054,49 @@ def _full_strategy_spec_from_backtest(db: sqlite3.Connection, bt_hash: str) -> d
 
 
 def _val_rank1_carrier(cs: str) -> dict | None:
-    """Return ``{'spec', 'prediction_hash'}`` for ``cs``'s validation rank-1 carrier.
+    """返回 ``{'spec', 'prediction_hash'}``，对应 ``cs`` 的验证集排名第一主干。
 
-    The prediction hash is carried out alongside the spec because the holdout resolver
-    needs it: naming all three stages pins the configuration AND the checkpoint, and without
-    it a case study that registered several checkpoints against one strategy is ambiguous
-    and the resolver refuses. It was determinable all along - this walk had it in hand and
-    threw it away - so refusing there would have dropped a case study out of the
-    reader-facing holdout table for want of a value one line above.
+    同时传递预测哈希和规格，因为留出解析器需要它：列出全部三个阶段
+    可固定配置和检查点；若一个案例为同一策略登记了多个检查点，
+    不提供预测哈希就会造成歧义，
+    从而使解析器拒绝。这个哈希一直可以确定——遍历中已有，
+    却把它丢弃了；若在此拒绝处理，案例研究就会
+    因缺少上方已有的该值而从面向读者的留出表中消失。
 
-    The val rank-1 *full strategy* spec for ``cs`` — the
-    highest-Sharpe validation backtest across (signal, allocation,
-    risk_overlay) stages — walking candidates by val Sharpe descending until
-    one with a matching holdout backtest at the SAME full spec is found.
+    ``cs`` 的验证集排名第一完整策略规格，是
+    跨（signal、allocation、risk_overlay）阶段 Sharpe 最高的验证回测。
+    按验证 Sharpe 从高到低遍历候选项，
+    直到找到具有相同完整规格的留出回测。
 
-    Implements the selection rule documented in §20.1: the deployed
-    holdout for each case study is the val rank-1 across all three pipeline
-    stages, retrained on holdout data; when retrain produces no usable
-    holdout at that full spec (degenerate predictions, vol-window mismatch,
-    universe filter rejection, etc.) the walk falls through to the next
-    candidate by val Sharpe. The first val candidate with a registered
-    holdout backtest at the same (signal, allocation, risk) tuple defines
-    the apples-to-apples carrier pair.
+    实现 §20.1 所述的选择规则：
+    每个案例的部署留出配置，是三个流程阶段中验证集排名第一的配置，
+    并在留出数据上重训；若重训没有在该完整规格下生成可用的
+    留出回测（例如预测退化、波动窗口不匹配、资产池筛选拒绝等），
+    遍历就按验证 Sharpe 从高到低继续尝试下一候选。
+    首个已登记留出回测并且完整
+    （signal, allocation, risk）元组一致的验证候选项，
+    构成公平可比的主干配对。
 
-    Returns None when no val candidate up to rank ~200 has a matching
-    holdout under the case study's label / rung restrictions.
+    若排名约前 200 的验证候选项中，没有任何一项在该案例的标签/层级限制下找到匹配的
+    留出回测，则返回 None。
     """
     explorer = explorers.get(cs)
     if explorer is None:
         return None
-    # The field the resolver ranks, in the resolver's order, rather than a concat of
-    # `explorer.best` re-filtered here: the walk starts at the carrier `_canonical_carrier`
-    # names and falls through in the same order the resolver would. Every row is kept - no
-    # dedup by prediction_hash - because when the rank-1 configuration has no matching holdout
-    # retrain but a same-prediction lower-Sharpe variant (a different allocator or risk
-    # overlay) does, a dedup would jump to a different prediction instead of accepting the
-    # same-prediction variant as the apples-to-apples match.
+    # 字段按解析器的实际排序顺序处理，而非在此重新筛选 `explorer.best` 的拼接结果：
+    # 遍历从主干 `_canonical_carrier` 指定的名称开始，
+    # 并按与解析器相同的顺序依次回退。保留每一行，不按 prediction_hash 去重，
+    # 因为排名第一配置没有匹配留出重训结果时，可能存在同一预测下 Sharpe 较低的变体
+    # （采用了不同配置器或风险覆盖）；若去重，就会跳到
+    # 另一项预测，而不是接受同一预测的变体
+    # 作为公平的一一比较。
     try:
         candidates = selectable_validation_candidates(cs)
     except NoSelectableCandidates:
-        # The helper raises on an empty pool rather than returning one, and this walk's
-        # callers read `None` as "no holdout pair for this case study" - the state the
-        # hand-built ranking reported as an empty frame. A pool with nothing eligible in it
-        # is that state, not a reason to stop aggregating the other eight.
+        # 辅助函数遇到空资产池时会抛出异常，而非返回空值；本遍历的调用方将 `None` 解释为
+        # “该案例研究没有留出配对”——这正是手工排序结果为空数据框时的状态。
+        # 若资产池中没有符合条件的条目，就表示处于这种状态，
+        # 而不应因此停止对其他八个案例的汇总。
         return None
     label_restriction = _CLUSTER_LABEL_RESTRICTIONS.get(cs)
 
@@ -1222,15 +1110,15 @@ def _val_rank1_carrier(cs: str) -> dict | None:
             spec = _full_strategy_spec_from_backtest(db, bt_hash)
             if spec is None:
                 continue
-            # The probe below asks whether THIS candidate has a holdout, so it matches the
-            # candidate's own configuration and checkpoint and not only its strategy spec.
+            # 下方探测会检查当前候选项自身是否有留出结果，因此会匹配
+            # 候选项自己的配置和检查点，而不只匹配策略规格。
             #
-            # Matching the spec alone made the walk stop at a candidate whose own checkpoint
-            # had no holdout whenever a sibling checkpoint had one at the same spec. The
-            # resolver, handed that configuration, then finds nothing for it - and the walk has
-            # already stopped, so the case study reports no holdout while one exists for a
-            # later candidate. Advancing instead is what makes the fall-through the resolver
-            # no longer performs unnecessary rather than merely forbidden.
+            # 仅按规格匹配会使遍历停在一个自身检查点没有留出结果的候选项上，
+            # 只因为同一规格的兄弟检查点有留出结果。解析器收到该配置后仍找不到对应结果，
+            # 而遍历已经停止，所以即使后续候选项有留出结果，
+            # 该案例也会被报告为没有留出结果。继续遍历到下一个候选项，
+            # 才能完成解析器不再执行的回退，
+            # 而不只是禁止解析器进行回退。
             carrier_row = db.execute(
                 """
                 SELECT t.family, t.config_name, t.label,
@@ -1268,16 +1156,16 @@ def _val_rank1_carrier(cs: str) -> dict | None:
                         "json_extract(b.spec_json, '$.strategy.signal.exit_at_max_days') = ?"
                     )
                     ho_params.append(rung["exit_at_max_days"])
-            # `t.spec_json` rather than `1`, and no LIMIT: the probe has to apply the same
-            # eligibility test the resolver applies, and that test is not expressible in SQL.
+            # 使用 `t.spec_json` 而不是 `1`，且不设 LIMIT：探测必须应用与解析器相同的
+            # 资格判断，而该判断无法用 SQL 表达。
             #
-            # A model fitted on the validation folds can publish predictions over the holdout
-            # window, so `p.split = 'holdout'` with a non-null Sharpe is not enough to make a
-            # row a holdout result. The resolver drops those through
-            # `training_run_fitted_for_the_holdout`; a probe that admitted them would stop the
-            # walk at a candidate whose only holdout is validation-fitted, the resolver would
-            # then find nothing eligible for it, and the case study would report no holdout
-            # while a later candidate had a real one.
+            # 根据验证折拟合的模型也可能在留出窗口生成预测，因此仅凭 `p.split = 'holdout'`
+            # 且 Sharpe 非空，并不足以认定该行是留出结果。解析器会通过
+            # `training_run_fitted_for_the_holdout` 排除这类结果；若探测纳入这些行，遍历就会停在
+            # 一个候选项上，而该候选项唯一的留出结果是由验证数据拟合得到的模型生成的。
+            # 解析器随后找不到符合条件的结果，因此该案例
+            # 会被报告为没有留出结果，
+            # 尽管后续候选项存在真实的留出结果。
             probe_rows = db.execute(
                 f"""
                 SELECT t.spec_json FROM prediction_sets p
@@ -1304,15 +1192,15 @@ def _val_rank1_carrier(cs: str) -> dict | None:
 
 
 def _full_strategy_clauses(spec: dict | None) -> tuple[list[str], list[object]]:
-    """Build SQL WHERE clauses + params that pin a backtest row to the full
-    strategy spec (signal + allocation + risk). Empty list returned when
-    spec is None (no constraint).
+    """构建 SQL WHERE 子句和参数，将回测行固定到完整
+    策略规格（signal + allocation + risk）。spec 为 None 时返回空列表
+    （即不添加限制）。
 
-    Pinning on the full spec ensures `MAX(sharpe)` over candidate holdout
-    backtests cannot surface a different allocator (e.g. conformal_weighted
-    when val rank-1 was score_weighted) or a different risk overlay than
-    the validation carrier — the val→holdout pair stays apples-to-apples
-    on the full pipeline configuration, not just the signal.
+    按完整规格固定配置，可确保候选留出回测中的 `MAX(sharpe)` 不会选出
+    与验证集主干不同的配置器（例如验证排名第一为 score_weighted，却选到 conformal_weighted）
+    或不同的风险覆盖规则，
+    从而使 val→holdout 配对始终基于完整流程配置进行公平比较，
+    而不只是固定信号。
     """
     if not spec:
         return [], []
@@ -1383,30 +1271,30 @@ def _holdout_lineage_for(
     *,
     prefer_prediction_hash: str | None = None,
 ) -> dict | None:
-    """Return ``{backtest_hash, prediction_hash, family, config_name, label}`` for this
-    case study's holdout, from the shared resolver.
+    """使用共享解析器，返回该案例研究的留出结果
+    ``{backtest_hash, prediction_hash, family, config_name, label}``。
 
-    This used to be a second implementation of the query, and it drifted from the one in
-    `populate_paired_metrics` in three ways that all pointed the same direction. It did not
-    check that the training run behind a candidate was actually refitted for the holdout, so
-    a model fitted on the validation folds and scored over the holdout window was eligible.
-    It took `ORDER BY b.backtest_hash LIMIT 1` where several candidates survived, which
-    decides on nothing the configuration determines. And it preferred the validation
-    `training_hash`, which a correct holdout refit does not share - the refit registers its
-    own identity covering the holdout CV interval - so the preference could only ever match a
-    holdout scored from the validation-fitted model, which is the thing to exclude.
+    这曾是查询的另一套实现，并且与
+    `populate_paired_metrics` 的实现存在三处同向偏差：它没有
+    检查候选项背后的训练运行是否确实针对留出集重训，因此
+    根据验证折拟合、在留出窗口评分的模型也会被当作合格结果。
+    当有多个候选项时，它使用 `ORDER BY b.backtest_hash LIMIT 1`，
+    该排序并不由策略配置决定。它还优先使用验证集的
+    `training_hash`，但正确的留出重训不会共享此哈希——重训会注册自己的身份，
+    该身份覆盖留出集 CV 区间，因此这种优先顺序只能匹配
+    由验证集拟合模型评分的留出结果，而这正是要排除的对象。
 
-    Both this notebook and `populate_paired_metrics` write `backtest_paired_metrics`. Two
-    copies of the rule let a Chapter 20 run overwrite the case study's pairs with a different
-    lineage, which is the reason the delegation matters beyond the duplication.
+    本笔记本和 `populate_paired_metrics` 都会写入 `backtest_paired_metrics`。
+    两套重复规则可能导致第 20 章运行以不同谱系覆盖案例研究的配对结果；
+    这正是委托统一处理的重要性，不只是为了消除重复代码。
 
-    The specification is named by its PREDICTION hash rather than its training hash, because
-    pins the checkpoint as well as the configuration: one trained model registers one
-    prediction set per declared checkpoint and they share a strategy spec.
+    规格通过预测哈希标识，而非训练哈希，因为它既能固定检查点，
+    也能固定配置；一个训练模型会为每个声明的检查点注册一个预测集，
+    这些预测集共享相同的策略规格。
 
-    ``leader_label`` is unused, as it was before: the holdout's own label is returned so
-    callers can pair it against matching benchmarks, and restricting on the leader's label
-    would silently miss a holdout that fell through to another one.
+    ``leader_label`` 与以前一样未使用：这里返回留出结果自身的标签，
+    使调用方可以与匹配的基准配对；若限制为主选项的标签，
+    就会悄悄漏掉回退到其他标签的留出结果。
     """
     from case_studies.utils.paired_metrics import _holdout_lineage_for as _shared_lineage_for
 
@@ -1423,12 +1311,12 @@ def _holdout_lineage_for(
 
 
 def _val_backtest_for_lineage(cs: str, family: str, config_name: str, label: str) -> str | None:
-    """Return the highest-Sharpe validation signal-stage backtest_hash for
-    the given (family, config_name, label) lineage, or None if absent.
+    """返回给定（family、config_name、label）谱系中验证集信号阶段 Sharpe 最高的 backtest_hash，
+    若不存在则返回 None。
 
-    Used by ``val_rank1_self`` pair construction so the comparison stays
-    *within* a lineage when the holdout retrain came from a fallback
-    candidate (ranks 2+) rather than the validation rank-1.
+    供 ``val_rank1_self`` 配对构造使用，以确保留出重训来自回退
+    候选项（第 2 名及之后）而非验证集排名第一时，比较仍保持在
+    *同一谱系*内。
     """
     case_dir = get_case_study_dir(cs)
     db_path = case_dir / "run_log" / "registry.db"
@@ -1481,25 +1369,24 @@ def _populate_pair(
     challenger_overlays_baseline: bool = False,
     benchmark_label: str | None = None,
 ):
-    """Compute one paired-metric row without mutating a case-study registry.
+    """计算一行配对指标，不修改案例研究的注册表。
 
-    With ``disjoint_windows=True`` (val→holdout decay), each side is bootstrapped
-    over its full window and the difference distribution is built from those draws,
-    because two windows sharing no timestamps leave no difference series to pair on.
-    ``info_ratio`` columns will be NaN for the same reason. See
-    :func:`case_studies.utils.uncertainty.compute_independent_diff_uncertainty` for
-    what that interval does and does not cover.
+    当 ``disjoint_windows=True``（验证集到留出集的衰减）时，两个序列分别在
+    各自完整窗口上进行自助抽样，再由这些抽样结果构建差值分布，
+    因为两个窗口没有共享时间戳，无法形成可配对的差值序列。
+    同理，``info_ratio`` 列会是 NaN。关于该区间涵盖和不涵盖的内容，参见
+    :func:`case_studies.utils.uncertainty.compute_independent_diff_uncertainty`。
 
-    Otherwise, the streams are inner-joined on timestamp and a paired stationary
-    bootstrap runs on the aligned diff series.
+    否则，会按时间戳对两个序列进行内连接，并对对齐后的差值序列运行配对平稳
+    自助法。
 
-    ``challenger_overlays_baseline`` says what a leading flat run on the challenger
-    means, and only the caller knows. Against a benchmark it is warmup before the
-    challenger's first signal and the sample starts where both are trading; for a risk
-    overlay against its own carrier it is a position the overlay chose to hold and is
-    the effect being measured, so the sample starts where either has traded. Every pair
-    this notebook builds is the first kind, and it says so rather than relying on a
-    default: see :func:`case_studies.utils.uncertainty.joint_returns`.
+    ``challenger_overlays_baseline`` 指明挑战策略开头的平坦区间代表什么，
+    这一点只有调用方知道。若与基准比较，这段时间是挑战策略发出首个信号前的预热期，
+    样本从双方都开始交易时计起；若风险覆盖规则与其主干配置比较，
+    这段时间表示覆盖规则选择继续持仓，是被衡量的效果，
+    因此样本从任一策略开始交易时计起。本笔记本构建的所有配对都属于第一种，
+    因此显式传入该含义，而不依赖默认值。参见
+    :func:`case_studies.utils.uncertainty.joint_returns`。
     """
     min_n = _min_paired_n(ppy)
     if disjoint_windows:
@@ -1540,11 +1427,11 @@ def _populate_pair(
             }
         c_arr = aligned["ret"].to_numpy()
         b_arr = aligned["ret_b"].to_numpy()
-        # Measured here, applied once inside `compute_paired_uncertainty`, which trims
-        # whatever it is handed. Handing it the already-trimmed pair silently undoes the
-        # overlay rule: the second trim runs under this function's own default, so an
-        # overlay pair would come back with the benchmark shape and no error. Same
-        # arrangement `paired_metrics._populate_pair` uses, because both write this table.
+        # 在此处计算，并在 `compute_paired_uncertainty` 内只应用一次；该函数会裁剪
+        # 传入的数据。若传入已裁剪的配对数据，就会悄悄抵消覆盖规则：
+        # 第二次裁剪会使用此函数自身的默认值，因此覆盖规则配对可能会以
+        # 基准配对的形状返回且不报错。这与 `paired_metrics._populate_pair` 使用的
+        # 安排相同，因为两者都写入此表。
         n_overlap = joint_returns(
             c_arr, b_arr, challenger_overlays_baseline=challenger_overlays_baseline
         )[0].size
@@ -1575,11 +1462,10 @@ def _populate_pair(
             "benchmark_label": benchmark_label if benchmark_label is not None else label,
             "skip": "uncertainty_empty",
         }
-    # For the disjoint path, paired carries n_c/n_b (post-coerce per-side
-    # sizes); use min(n_c, n_b) so n_overlap reflects what the bootstrap
-    # actually used, not the pre-coerce min from the populator. For the
-    # paired path, paired has no n_c/n_b and n_overlap is already the
-    # post-`joint_returns` length.
+    # 对不相交窗口路径，paired 携带 n_c/n_b（各侧强制转换后的样本量）；
+    # 使用 min(n_c, n_b)，使 n_overlap 反映自助法实际采用的样本量，
+    # 而非填充器在强制转换前计算的最小值。对已配对路径，
+    # paired 不含 n_c/n_b，n_overlap 已是 `joint_returns` 之后的长度。
     n_actual = n_overlap
     n_c = paired.get("n_c")
     n_b = paired.get("n_b")
@@ -1603,11 +1489,11 @@ def _populate_pair(
 extra_paired_rows: list[dict] = []
 _PAIRED_STAGES = ("signal", "allocation", "risk_overlay")
 for cs, explorer in explorers.items():
-    # The same carrier the spine and the paired-bootstrap leader above take. The holdout
-    # retrain replays the rank-1's whole strategy spec, which is why this reads the
-    # cross-stage carrier rather than a signal-stage rank-1: on crypto the signal-stage
-    # rank-1 is `quintile_long_short` while the carrier is `score_weighted` over
-    # `equal_weight_top_k`, and `_val_rank1_signal_spec` would find no matching holdout.
+    # 与主干和上方配对自助法主选项相同的主干配置。留出重训会重放排名第一项的完整策略规格，
+    # 因此这里读取跨阶段主干，而不是信号阶段的排名第一项：在加密案例中，信号阶段排名第一的是
+    # `quintile_long_short`，而主干的配置方法为 `score_weighted`，作用于 `equal_weight_top_k`；
+    # 若使用 `_val_rank1_signal_spec`，
+    # 将找不到匹配的留出结果。
     carrier = _canonical_carrier(cs)
     if carrier is None:
         continue
@@ -1624,33 +1510,28 @@ for cs, explorer in explorers.items():
     if chal_full is None:
         continue
 
-    # Pair #2: cross-stage rank-1 holdout backtest ↔ equal-weight (holdout
-    # window). Use the holdout's *own* label for benchmark resolution. The
-    # holdout lineage may differ from the validation rank-1 in both family
-    # AND label when generate_holdout's degeneracy fallback fires (e.g.,
-    # crypto's cross-stage rank-1 over signal/allocation/risk_overlay runs
-    # on fwd_ret_24h but the next fall-through candidate runs on
-    # fwd_ret_8h). Constrain by val rank-1's full (signal, allocation,
-    # risk) spec so val→holdout decay isn't measured across different
-    # allocators (e.g. score_weighted vs conformal_weighted), different
-    # position-sizing parameters, or different risk overlays.
-    # The selected configuration is whatever the WALK settled on, spec and prediction hash together, and it
-    # is not `leader_phash`. The walk advances past the leader when the leader has no holdout
-    # of its own, so passing the leader's hash alongside a later candidate's spec asks for a
-    # holdout that matches neither - and the strict pin answers None rather than quietly
-    # falling through, which is how the case study would lose a fallback configuration it has.
+    # 配对 2：跨阶段排名第一的留出回测 ↔ 等权基准（留出
+    # 窗口）。解析基准时使用留出结果*自身*的标签。留出谱系的模型家族
+    # 和标签都可能不同于验证集排名第一项，因为 generate_holdout 的退化回退可能被触发（例如，
+    # 加密案例跨阶段排名第一在 signal/allocation/risk_overlay 阶段
+    # 使用 fwd_ret_24h，而下一回退候选项使用
+    # fwd_ret_8h）。约束到验证集排名第一的完整（signal、allocation、
+    # risk）规格，避免把验证集到留出集的衰减与不同的配置器
+    # （例如 score_weighted 与 conformal_weighted）、不同
+    # 仓位规模参数或不同风险覆盖混为一谈。
+    # 最终入选配置由 WALK 决定，规格和预测哈希需作为整体处理，
+    # 不能只用 `leader_phash`。如果主选项没有自己的留出结果，遍历会继续寻找后续候选项；
+    # 若将主选项哈希与后续候选项的规格组合传入，就会请求一个二者都不匹配的留出结果，
+    # 严格固定逻辑会返回 None，而不会悄悄继续回退；这样会使案例研究遗漏已有的回退配置。
     #
-    # The prediction hash is what is passed, not the training hash: it pins the checkpoint as
-    # well as the configuration, and a correct holdout refit registers a NEW training identity
-    # covering the holdout CV interval, so preferring the validation training hash could only
-    # ever match a holdout scored from the validation-fitted model. The lookup that used to
-    # sit here - prediction hash to training hash, with its own connection and error branch -
-    # is gone with it; the resolver reads the selected configuration itself.
+    # 这里传入预测哈希，而非训练哈希：它同时固定检查点和配置；正确的留出重训会注册一个新的训练身份，
+    # 覆盖留出 CV 区间。若优先使用验证训练哈希，只能匹配由验证拟合模型评分的留出结果。
+    # 原先放在此处的查找逻辑——从预测哈希映射到训练哈希，另有自己的连接和错误分支——
+    # 已随之移除；解析器现在直接读取所选配置。
     #
-    # The refusal is caught here for the same reason `query_holdout_rows` catches it: it is a
-    # statement about ONE case study, and letting it propagate would end the loop and drop the
-    # other eight. The notebook then reports no holdout pair for this case study, which is the
-    # correct answer when nothing can be shown to have selected one, and carries on.
+    # 与 `query_holdout_rows` 一样，此处会捕获拒绝异常：它只针对某一个案例研究，若让异常向外传播，
+    # 循环就会终止并丢弃其他八个案例。随后本笔记本会报告此案例没有留出配对；如果无法证明任何配置
+    # 被选中，这就是正确答案，然后流程继续。
     val_rank1 = _val_rank1_carrier(cs)
     val_spec = val_rank1["spec"] if val_rank1 else None
     try:
@@ -1680,20 +1561,20 @@ for cs, explorer in explorers.items():
                 bench_ho_norm,
                 ppy,
                 ho_label,
-                # A strategy against a benchmark, so a flat opening run on the holdout
-                # challenger is warmup before its first signal rather than a held position.
+                # 该挑战策略与基准比较，因此留出集开始时的平坦区间是首次信号前的预热期，
+                # 而非持仓状态。
                 challenger_overlays_baseline=False,
                 benchmark_label=bench_ho_label,
             )
         )
     else:
-        # Surface the silent skip so downstream summaries don't conflate
-        # "no holdout EW pair" with "fallback succeeded but bootstrap empty".
-        # Hits us_firm_characteristics fwd_class_1m when the holdout-window
-        # EW artifact is absent for both the classification label and its
-        # fwd_ret_* fallback.
-        # Multi-axis classification: when both inputs are missing, combine
-        # the reasons so reviewers see the full gap, not just the first one.
+        # 显示被静默跳过的情况，避免下游汇总混淆
+        # "no holdout EW pair" 与 "fallback succeeded but bootstrap empty"。
+        # 当 us_firm_characteristics 的留出窗口中
+        # 分类标签及其
+        # fwd_ret_* 回退标签都缺少等权基准产物时，就会出现这种情况。
+        # 这是多轴原因分类：若两类输入都缺失，应合并
+        # 各项原因，以便审查者看到完整的问题，而非只看到第一个。
         skip_parts: list[str] = []
         if chal_ho is None:
             skip_parts.append("no_holdout_challenger_returns")
@@ -1709,14 +1590,14 @@ for cs, explorer in explorers.items():
             }
         )
 
-    # Pair #3: holdout rank-1 ↔ validation backtest of the SAME lineage.
-    # A case study's holdout notebook may fall back from val rank-1 to rank-K
-    # when the rank-1 retrain produces degenerate predictions. When that happens,
-    # comparing the
-    # holdout against the val rank-1 of a *different* lineage measures
-    # cross-lineage difference, not decay. Always pair against the
-    # holdout-lineage's own validation backtest so val_rank1_self holds its
-    # "same-lineage decay" semantics.
+    # 配对 3：留出集排名第一 ↔ 同一谱系的验证回测。
+    # 当排名第一的重训产生退化预测时，案例研究的留出笔记本可能会从验证集排名第一回退到排名第 K。
+    # 发生回退后，
+    # 若将留出结果与
+    # 不同谱系的验证集排名第一配置比较，衡量的就是跨谱系差异，
+    # 而非表现衰减。应始终与
+    # 留出谱系自身的验证回测配对，以保留 val_rank1_self 的
+    # "同谱系衰减"语义。
     if chal_ho is not None and ho_lineage is not None:
         ho_family = ho_lineage["family"]
         ho_config = ho_lineage["config_name"]
@@ -1746,9 +1627,9 @@ for cs, explorer in explorers.items():
                 )
             )
 
-    # Stage transitions on the validation rank-1 lineage. Consecutive *present* stages of
-    # STAGE_SEQUENCE, and only where the later one was actually built on the earlier - the
-    # same rule `populate_paired_metrics` applies, because both write this table.
+    # 追踪验证集排名第一谱系上的阶段转换。仅对 STAGE_SEQUENCE 中连续且*实际存在*的阶段，
+    # 并且仅当后一阶段确实基于前一阶段构建时才进行配对——
+    # 这与 `populate_paired_metrics` 使用相同规则，因为两者都会写入此表。
     lineage = explorer.champion_lineage(leader_phash)
     present = [s for s in STAGE_SEQUENCE if lineage.get(s)]
     for prev_stage, this_stage in zip(present, present[1:]):
@@ -1779,10 +1660,10 @@ for cs, explorer in explorers.items():
                 prev_returns,
                 ppy,
                 leader_label,
-                # `champion_lineage` takes the best backtest at each stage independently, so
-                # two adjacent entries are not demonstrably parent and child and the later
-                # one can carry a genuine warmup. Same position `populate_paired_metrics`
-                # takes on the same transitions, because both write this table.
+                # `champion_lineage` 会在各阶段独立选择最佳回测，因此
+                # 两个相邻条目不一定存在可证明的父子关系，后一项也可能包含真实的预热期。
+                # `populate_paired_metrics` 对相同阶段转换也采用相同处理，
+                # 因为两者都会写入此表。
                 challenger_overlays_baseline=False,
             )
         )
@@ -1799,35 +1680,30 @@ else:
     )
 
 # %% [markdown]
-# ### Extended Paired-Bootstrap Coverage
+# <a id="extended-paired-bootstrap-coverage"></a>
+#
+# ### 扩展配对自助法覆盖
 
 # %%
 extra_paired_df
 
 # %% [markdown]
-# Summary by `benchmark_kind` shows which extension pair types landed for
-# which CSs. ``equal_weight_holdout_side_artifact`` and ``val_rank1_self``
-# are universal (modulo holdout availability); stage-transition pairs
-# (one ``<stage>_leader`` per stage that has a successor in
-# ``STAGE_SEQUENCE``: ``signal_leader``, ``allocation_leader``,
-# ``risk_overlay_leader``) vary by CS pipeline coverage. CSs pinned at the signal stage (e.g.
-# ``sp500_options`` Rung-2) will surface zero stage-transition rows.
+# 按 `benchmark_kind` 汇总可显示各案例研究生成了哪些扩展配对类型。``equal_weight_holdout_side_artifact`` 和 ``val_rank1_self`` 是通用类型（是否有留出结果会影响可用性）；阶段转换配对则取决于各案例研究的流程覆盖情况：每个有后继阶段的阶段各生成一条 ``<stage>_leader``，后继关系按 ``STAGE_SEQUENCE`` 判断；具体包括 ``signal_leader``、``allocation_leader`` 和 ``risk_overlay_leader``。固定在信号阶段的案例研究（例如 ``sp500_options`` 的第 2 层级）不会生成阶段转换行。
 
 # %% [markdown]
-# ## Sharpe Progression
+# <a id="sharpe-progression"></a>
 #
-# For each case study, trace how the **best signal's** Sharpe evolves
-# through the pipeline stages. This follows a single `prediction_hash`
-# through allocation, costs, and risk — case studies that show `null`
-# at later stages have not had those stages run for this particular signal.
+# ## Sharpe 变化轨迹
+#
+# 对每个案例研究，追踪**最佳信号**的 Sharpe 如何随流程阶段变化。本节沿着一个 `prediction_hash` 追踪配置、成本和风险阶段；后续阶段显示 `null`，表示这些阶段尚未针对该信号运行。
 
 # %%
 prog_rows = []
 for cs, explorer in explorers.items():
-    # Apply the same family / label / universe-filter scoping as the rank-1
-    # cluster diagnostics so the Sharpe progression chart follows the
-    # chapter-wide rank-1 signal rather than whichever Sharpe happens to be
-    # highest under any execution regime.
+    # 与排名第一的配置簇诊断采用相同的模型家族/标签/资产池筛选条件，
+    # 使 Sharpe 变化轨迹图跟踪
+    # 本章范围内排名第一的信号，而不是任何执行机制下
+    # 恰好 Sharpe 最高的信号。
     label_restriction = _CLUSTER_LABEL_RESTRICTIONS.get(cs)
     candidates = _best_live(explorer, cs, "signal", 200)
     if not candidates.is_empty() and "family" in candidates.columns:
@@ -1839,14 +1715,14 @@ for cs, explorer in explorers.items():
     if best_signal.is_empty():
         continue
     pred_hash = best_signal["prediction_hash"][0]
-    # Pin progression() to the same rung so allocation/cost/risk rows for
-    # sp500_options trace the Rung-2 lineage instead of the higher-Sharpe
-    # Rung-3 backtests that share the same prediction_hash.
+    # 将 progression() 固定到相同层级，使 sp500_options 的配置/成本/风险行
+    # 跟踪第 2 层级谱系，而不是使用相同 prediction_hash、Sharpe 更高的
+    # 第 3 层级回测。
     prog = _progression_for(explorer, pred_hash, cs)
     if prog.is_empty():
         continue
-    # Inject the scope-filtered best_signal as the signal row to keep the
-    # rank-1 Sharpe consistent with the cluster diagnostics table.
+    # 将经过范围筛选的 best_signal 作为信号行传入，确保
+    # 排名第一的 Sharpe 与配置簇诊断表保持一致。
     _bs = best_signal.row(0, named=True)
     prog_rows.append(
         {
@@ -1875,35 +1751,32 @@ else:
     prog_pivot = pl.DataFrame()
 
 # %% [markdown]
-# ### Sharpe Progression (best prediction per CS)
+# <a id="sharpe-progression-best-prediction-per-cs"></a>
+#
+# ### Sharpe 变化轨迹（每个案例研究的最佳预测）
 
 # %%
 prog_pivot
 
 # %% [markdown]
-# Read the columns left to right to see how far the selected prediction hash was carried and
-# where the trace stops. A `null` entry says that hash was not tested at that stage; it does
-# not say the case study lacks the stage.
+# 从左到右查看各列，即可了解所选预测哈希经过了哪些阶段，以及轨迹在哪一阶段停止。`null` 表示该哈希未在该阶段测试，并不表示案例研究没有这一阶段。
 
 # %% [markdown]
-# ## Selected-Configuration Lineage
+# <a id="selected-configuration-lineage"></a>
 #
-# For each case study, trace the *locked* path through the pipeline for the selected validation
-# signal: how Sharpe moves when the same prediction set is carried through the allocation, cost
-# and risk stages. Locking the prediction makes each stage-to-stage difference attributable - if
-# Sharpe moves between allocation and cost, the variable is cost and not a silently changed
-# upstream signal.
+# ## 所选配置的谱系
 #
-# The path is: the selected signal, then the highest-Sharpe allocation on that signal, then the
-# cost-tested version, then the risk-managed version.
+# 对每个案例研究，追踪所选验证信号在流程中的*固定*路径：同一预测集经过配置、成本和风险阶段时，Sharpe 如何变化。锁定预测后，每个阶段之间的差异才能归因明确——若 Sharpe 在配置和成本阶段之间变化，变化来自成本，而非上游信号悄悄改变。
+#
+# 路径依次为：所选信号、该信号下 Sharpe 最高的配置、经过成本检验的版本，以及经过风险管理的版本。
 
 # %%
 lineage_rows = []
 for cs, explorer in explorers.items():
-    # Apply case-study filters: exclude passive benchmarks (equal_weight,
-    # etc.), restrict sp500_options to ret_to_expiry / HTM dispatch, and
-    # pin sp500_options to the Rung-2 full-universe baseline so lineage
-    # traces the same signal as the cross-case cluster diagnostics.
+    # 应用案例研究筛选条件：排除被动基准（equal_weight 等），
+    # 将 sp500_options 限制为 ret_to_expiry / HTM 规则，并
+    # 将 sp500_options 固定到第 2 层级的全资产池基线，使谱系
+    # 跟踪与跨案例配置簇诊断相同的信号。
     label_restriction = _CLUSTER_LABEL_RESTRICTIONS.get(cs)
     candidates = _best_live(explorer, cs, "signal", 200)
     if not candidates.is_empty() and "family" in candidates.columns:
@@ -1930,10 +1803,9 @@ for cs, explorer in explorers.items():
     stage_order = list(STAGE_SEQUENCE)
     for stage in stage_order:
         if stage == "signal":
-            # Use the scope-filtered best_signal directly; progression() does
-            # not apply universe_filter, so for sp500_options a prediction
-            # that's backtested under both Rung-2 (full) and Rung-3 (liquid)
-            # universes would otherwise surface the higher-Sharpe Rung-3 run.
+            # 直接使用经过范围筛选的 best_signal；progression() 本身不会
+            # 应用 universe_filter，因此 sp500_options 中同时在第 2 层级（全资产池）和第 3 层级（高流动性）
+            # 运行过回测的预测，若不这样处理，便会显示 Sharpe 更高的第 3 层级结果。
             r = best_signal.row(0, named=True)
             row["signal_sharpe"] = round(r["sharpe"], 3)
             row["signal_max_dd"] = round(r.get("max_drawdown") or 0, 3)
@@ -1965,27 +1837,23 @@ if not lineage_df.is_empty():
     )
 
 # %% [markdown]
-# The lineage table shows how the selected signal's Sharpe moves stage by stage. A blank in a
-# later stage means no downstream backtest has been run for that prediction hash. It says
-# nothing about whether the stage exists in the pipeline, only that it was not re-run after this
-# hash became the selection. §20.3 works through how to read the pattern.
+# 谱系表展示所选信号的 Sharpe 如何逐阶段变化。后续阶段留空，表示尚未针对该预测哈希运行下游回测；这不代表流程中没有该阶段，只表示该哈希被选中后没有重新运行该阶段。§20.3 将详细说明如何解读这一模式。
 
 # %% [markdown]
-# ## Holdout Integration
+# <a id="holdout-integration"></a>
 #
-# Load holdout backtest results from each case study's registry.
-# These are the frozen out-of-sample validations each case study generates in its own
-# `NN_holdout_predictions` and `NN_holdout_backtest` pair, registered in `prediction_sets`
-# with `split='holdout'`. This chapter reads them; it does not produce them.
+# ## 留出集结果集成
+#
+# 从各案例研究的注册表加载留出集回测结果。这些结果是各案例研究通过自身的 `NN_holdout_predictions` 和 `NN_holdout_backtest` 配对生成并冻结的样本外验证结果，在 `prediction_sets` 中登记为 `split='holdout'`。本章只读取这些结果，不生成它们。
 
 
 # %%
 def _optional_metric(db: sqlite3.Connection, table: str, column: str, alias: str) -> str:
-    """Select `table.column` when the registry has it, otherwise a NULL of the same alias.
+    """若注册表中存在 `table.column`，则选择该列；否则返回同别名的 NULL。
 
-    Registries written before a metric existed simply lack its column, and a query naming one
-    aborts with `no such column` - taking every other case study down with it. Probing the schema
-    keeps a stale registry a row of missing values rather than a failed run.
+    指标加入前写入的注册表不会包含对应列；查询引用该列会因 `no such column`
+    错误而中止，并连带影响其他所有案例研究。先检查 schema 可将旧注册表处理为缺失值，
+    而不是让整个运行失败。
     """
     columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
     prefix = {"backtest_metrics": "bm", "prediction_metrics": "pm"}[table]
@@ -1993,17 +1861,17 @@ def _optional_metric(db: sqlite3.Connection, table: str, column: str, alias: str
 
 
 def query_holdout_rows():
-    """Query holdout backtest results from each case study registry.
+    """从各案例研究的注册表查询留出集回测结果。
 
-    Applies the same label / universe-filter restrictions as the
-    cluster-diagnostics rank-1 selection so the reported holdout follows
-    the canonical signal. For sp500_options that is the Rung-3 retrain -
-    hold to maturity on the liquid bottom-quintile-half-spread subset -
-    because ``strategy_analysis.UNIVERSE_RESTRICTIONS`` pins the case study
-    to ``liquid`` and excludes full-universe rows from rank-1 selection.
-    The Rung-2 full-universe variant is the demoted one, kept for the
-    cost-mitigation cascade §18.8 works through rung by rung, and it is not
-    the headline here.
+    应用与配置簇诊断排名第一选择相同的标签和
+    资产池筛选条件，
+    使报告的留出结果与规范信号一致。对于 sp500_options，使用第 3 层级重训——
+    在半价差最低五分位的流动性子集上持有至到期——
+    因为 ``strategy_analysis.UNIVERSE_RESTRICTIONS`` 将该案例限制到
+    ``liquid`` 资产池，并在排名第一的选择中排除完整资产池的行。
+    第 2 层级的全资产池版本是降级方案，
+    保留供 §18.8 逐层分析成本缓解阶梯时使用，
+    并非此处的核心结果。
     """
     holdout_rows = []
     for cs in ALL_CASE_STUDIES:
@@ -2012,31 +1880,31 @@ def query_holdout_rows():
         if not db_path.exists():
             continue
 
-        # WHICH holdout is decided by the one resolver, and only the metrics are read here.
+        # 具体选中哪一个留出结果由唯一的解析器决定，这里只读取指标。
         #
-        # This used to build its own WHERE clause and take `ORDER BY b.backtest_hash LIMIT 1`,
-        # which selected on nothing the configuration determines and admitted a training run
-        # that was never refitted for the holdout. It was also a second copy of a rule that
-        # `_holdout_lineage_for` already applies - and the two write the same reader-facing
-        # comparison, so a disagreement between them publishes a holdout row against paired
-        # metrics computed from a different evaluation.
+        # 这里过去曾自行构建 WHERE 子句，并使用 `ORDER BY b.backtest_hash LIMIT 1`，
+        # 该查询的选择依据不受配置约束，还会纳入未针对留出集重训的训练运行。
+        # 它也是 `_holdout_lineage_for` 已有规则的另一份副本，
+        # 而这两处都会写入同一张面向读者的比较表；若两者不一致，
+        # 就会发布一个留出行，而其配对指标来自另一项评估，
+        # 从而造成结果不匹配。
         #
-        # A refusal is per case study, not fatal to the chapter: the resolver raises when
-        # several candidates survive, and the other eight case studies still have rows to
-        # report. The reason is printed rather than swallowed, because a case study silently
-        # missing from the holdout table looks like unrun work.
-        # No selected configuration is an ANSWER here, and the answer is no row.
+        # 拒绝只针对单个案例研究，不会导致整章失败：解析器在多个候选项都满足条件时会报错，
+        # 但其他八个案例研究仍有结果可报告。
+        # 拒绝原因会打印出来，而不是被吞掉，因为
+        # 案例研究悄然缺席留出表会看起来像尚未运行。
+        # 没有选定配置本身就是一个答案：对应的结果是没有数据行。
         #
-        # The selection IS the answer: the rank-1 validation configuration is the only thing
-        # that nominates a holdout, and the invariant the resolver exists to hold is that the
-        # holdout is never chosen by its own holdout result. Falling through to an unpinned
-        # query when the selected configuration is missing breaks exactly that - it publishes whatever single
-        # eligible holdout the registry happens to hold, which is a holdout that selected
-        # itself. This table is reader-facing, so it takes the pinned answer or none.
+        # 选定配置本身就是答案：只有验证集排名第一的配置可以指定留出结果，
+        # 解析器的核心不变量是留出结果不能由其自身结果选出。
+        # 若选定配置缺失时回退到未固定的查询，
+        # 就会破坏这一原则——它会发布注册表中碰巧存在的任意一个合格留出结果，
+        # 这等于让留出结果自行选择了自己。
+        # 此表面向读者，因此只能呈现固定选择的结果或空值。
         #
-        # It differs from the paired-metrics caller above, which falls back to `leader_phash`:
-        # there a leader is already in hand and the pin narrows a known lineage. Here the
-        # label is unrestricted (`""`), so an unpinned query is at its most permissive.
+        # 这与上方的配对指标调用方不同：后者回退到 `leader_phash`，
+        # 因为已有一个主选项，固定条件会将结果限定到已知谱系。此处标签不受限制（`""`），
+        # 因此未固定查询会放宽到最大程度。
         carrier = _val_rank1_carrier(cs)
         if carrier is None:
             print(
@@ -2129,11 +1997,11 @@ def query_holdout_rows():
     return holdout_rows
 
 
-# The columns query_holdout_rows emits, declared so the empty case still has a shape.
-# `pl.DataFrame([])` is 0x0 with no columns, and the downstream notebooks select and join
-# on these names: a schema-less frame turns "no case study has a holdout yet" into a
-# missing-column error one notebook later, which is a worse failure than the one it
-# replaces. The populated path is unchanged - polars infers from the rows exactly as before.
+# 显式声明 query_holdout_rows 输出的列，使空结果也具有固定结构。
+# `pl.DataFrame([])` 是 0x0 的无列数据框；下游笔记本会按这些列名进行选择和连接：
+# 没有 schema 的数据框会把“暂时没有案例研究有留出结果”
+# 变成后续笔记本中的缺列错误，比原问题更糟。
+# 非空路径不变——polars 仍按原有方式从数据行推断类型。
 HOLDOUT_SCHEMA = {
     "case_study": pl.String,
     "cs_id": pl.String,
@@ -2170,73 +2038,57 @@ if not holdout_df.is_empty():
     )
 
 # %% [markdown]
-# The table above is the whole holdout result, and it is the place to read which case studies
-# come out positive on Sharpe and which on IC. Those two columns need not agree for a given
-# case study, which is why both columns are printed rather than one. Ranking accuracy and
-# portfolio construction are different things, and a case study can have one without the
-# other: the construction contributes variance that out-of-sample ranking accuracy says
-# nothing about.
+# 上表汇总了全部留出结果，可用于查看哪些案例研究的 Sharpe 为正、哪些案例研究的 IC 为正。对同一个案例研究，这两列的结果不一定一致，因此两列都要展示。排序准确度和投资组合构建是不同问题：案例研究可能只在其中一个方面表现良好，因为投资组合构建会引入样本外排序准确度无法反映的方差。
 #
-# **Reading a case study whose edge does not carry forward.** Where a case study's holdout
-# Sharpe and holdout IC are both negative while its validation Sharpe was strongly positive, the
-# model ranking has inverted on the holdout window. That is the outcome the holdout exists to
-# be able to report, and the table above says which configuration was retrained.
+# **解读优势未延续到留出集的案例。** 如果某案例研究的留出集 Sharpe 和 IC 都为负，而验证集 Sharpe 显著为正，说明模型排序在留出窗口发生了反转。留出评估正是为了能够报告这样的结果；上表还会注明重训时采用的配置。
 #
-# The counts on both columns move whenever a registry is rebuilt, which is why this section
-# states the shape and leaves the tally to the table.
+# 每次重建注册表后，这两列的计数都可能变化，因此本节只说明结果形态，具体数量以表格为准。
 
 # %% [markdown]
-# ## Stage Attrition Funnel
+# <a id="stage-attrition-funnel"></a>
 #
-# How many case studies survive each stage of the pipeline?
-# A "good predictor" has positive IC. A "tradable" strategy has positive
-# gross Sharpe. "Cost-surviving" means positive Sharpe at assumed costs.
-# "Risk-tolerable" means managed Sharpe is positive. "Holdout-valid"
-# means the holdout Sharpe is positive.
+# ## 各阶段留存漏斗
 #
-# Each row is counted *independently* against `bt_df` and `holdout_df` —
-# a case study can appear in `cost_surviving` without appearing in
-# `tradable_gross`, since the pipeline runs both stages off the selected
-# trained model. NB08 reports a *cumulative* version of the same funnel
-# (each gate is the subset that passed every preceding gate); use NB08
-# for the strict survivor count and this section for the per-stage
-# attrition that the chapter prose discusses.
+# 流程的每个阶段分别有多少案例研究通过？
+# “预测效果良好”表示 IC 为正；“可交易”表示毛 Sharpe 为正；“计入成本后仍有表现”表示在假定成本下 Sharpe 为正；“风险可接受”表示风险管理后的 Sharpe 为正；“留出集有效”表示留出集 Sharpe 为正。
+#
+# 各行分别对照 `bt_df` 和 `holdout_df` 进行*独立*计数——案例研究可能出现在 `cost_surviving` 中，却没有出现在 `tradable_gross` 中，因为流程的两个阶段都基于选定的已训练模型运行。NB08 报告的是同一漏斗的*累计*版本（每个门槛统计通过此前所有门槛的子集）；严格统计最终留存数量时请使用 NB08，而本节用于查看章节叙述讨论的各阶段流失情况。
 
 # %%
 attrition = {
-    "good_predictor": 0,  # positive IC
-    "tradable_gross": 0,  # positive signal-stage Sharpe
-    "cost_surviving": 0,  # positive cost-adjusted Sharpe
-    "risk_tolerable": 0,  # positive managed Sharpe
-    "holdout_valid": 0,  # positive holdout Sharpe
+    "good_predictor": 0,  # IC 为正
+    "tradable_gross": 0,  # 信号阶段 Sharpe 为正
+    "cost_surviving": 0,  # 成本调整后 Sharpe 为正
+    "risk_tolerable": 0,  # 风险管理后 Sharpe 为正
+    "holdout_valid": 0,  # 留出集 Sharpe 为正
 }
 
 for cs in ALL_CASE_STUDIES:
     display_name = DISPLAY_NAMES.get(cs, cs)
 
-    # IC check
+    # 检查 IC
     cs_ic = ic_df.filter(pl.col("case_study") == display_name)
     if not cs_ic.is_empty() and cs_ic["ic_best"].max() > 0:
         attrition["good_predictor"] += 1
 
-    # Signal Sharpe check
+    # 检查信号 Sharpe
     cs_bt = bt_df.filter(pl.col("case_study") == display_name)
     if not cs_bt.is_empty():
         sig_sr = cs_bt["signal_sharpe"][0]
         if sig_sr is not None and sig_sr > 0:
             attrition["tradable_gross"] += 1
 
-        # Cost check (from bt_df survives_costs)
+        # 成本检查（来自 bt_df 的 survives_costs）
         surv = cs_bt["survives_costs"][0] if cs_bt["survives_costs"][0] is not None else False
         if surv:
             attrition["cost_surviving"] += 1
 
-        # Risk check (from bt_df managed_sharpe)
+        # 风险检查（来自 bt_df 的 managed_sharpe）
         mgd = cs_bt["managed_sharpe"][0]
         if mgd is not None and mgd > 0:
             attrition["risk_tolerable"] += 1
 
-    # Holdout check
+    # 检查留出集
     cs_ho = (
         holdout_df.filter(pl.col("cs_id") == cs) if not holdout_df.is_empty() else pl.DataFrame()
     )
@@ -2252,27 +2104,14 @@ for stage, count in attrition.items():
     print(f"  {stage:20s}  {bar}  {count}/{total}")
 
 # %% [markdown]
-# Each row is an independent count: how many of the nine case studies pass that one gate,
-# tested against `bt_df` and `holdout_df` rather than against the set that cleared the gate
-# above it. A row's own failures are nine minus its count. The difference between two adjacent
-# rows is not how many case studies a gate removed, because two gates can pass the same number
-# while failing different case studies, and a case study can appear in a lower row without
-# appearing in a higher one. See NB08 for the cumulative funnel, where each gate is applied to
-# the survivors of the one above it and the drop-outs are named at each cut. Whatever holdout
-# rate these counts give, it does not account for evidence quality, which the next section
-# addresses.
+# 每行都是独立计数：在九个案例研究中，有多少通过了这一项门槛；判断对象是 `bt_df` 和 `holdout_df`，而非通过上方门槛的子集。该行的失败数量等于 9 减去通过数。相邻两行的差值不表示某一门槛剔除了多少案例，因为两项门槛通过的数量可能相同、但失败的是不同案例；也可能某案例出现在较低行却未出现在较高行。累计漏斗见 NB08：每项门槛仅作用于上一项的留存案例，并标明每轮剔除的案例。无论这些计数显示的留出率是多少，它们都没有考虑证据质量；下一节将对此进行说明。
 
 # %% [markdown]
-# ## Measurement Quality Disclosures
+# <a id="measurement-quality-disclosures"></a>
 #
-# Rather than a single trust label per case study, we surface the measurement characteristics
-# that decide how far a selected configuration's number should be trusted: how much the per-fold
-# Sharpe moves around, how many folds are positive, how wide the spread is to the tenth-ranked
-# configuration, and how severe the validation-to-holdout decay is. These are independent
-# axes; a case study can have narrow per-fold dispersion but sharp holdout
-# decay (signal is temporally stable in validation but doesn't generalize
-# forward), or vice versa. Collapsing these into "high-confidence /
-# provisional / unreliable" hides the trade-off the reader needs to see.
+# ## 度量质量说明
+#
+# 我们不为每个案例研究贴上单一可信度标签，而是展示决定所选配置数值可信程度的度量特征：各折 Sharpe 的波动程度、Sharpe 为正的折数、与排名第十配置之间的差距，以及从验证集到留出集的衰减幅度。这些是相互独立的维度；一个案例研究可能逐折离散程度较小，却在留出集上大幅衰减（信号在验证期内时间稳定，但无法泛化），反之亦然。将这些维度压缩为“高置信/暂定/不可靠”，会掩盖读者需要了解的权衡。
 
 # %%
 measurement_rows = []
@@ -2325,16 +2164,16 @@ print(
 )
 
 # %% [markdown]
-# ## Variant Analysis
+# <a id="variant-analysis"></a>
 #
-# All signal-stage model variants across case studies — IC, Sharpe, and
-# share of variants with positive Sharpe. Used by NB03 for detailed
-# cross-variant analysis.
+# ## 模型变体分析
+#
+# 汇总各案例研究信号阶段所有模型变体的 IC、Sharpe 和 Sharpe 为正的变体占比。NB03 使用此表进行详细的跨变体分析。
 
 
 # %%
 def build_variant_rows():
-    """Collect all signal-stage model variants across case studies."""
+    """收集所有案例研究在信号阶段的模型变体。"""
     variant_rows = []
     for cs, explorer in explorers.items():
         case_dir = get_case_study_dir(cs)
@@ -2385,11 +2224,7 @@ def build_variant_rows():
 
 
 # %% [markdown]
-# The schema is declared rather than inferred. Polars reads the leading rows to guess a column's
-# type, and a registry that has no metrics yet contributes rows whose `ic` and `sharpe` are all
-# null - enough of them and the guess comes back as a null column, which then refuses the first
-# real float that arrives behind it. Declaring the types makes an empty registry contribute
-# missing values instead of breaking the frame.
+# 这里显式声明数据结构，而不是依赖推断。Polars 会读取前几行来猜测列类型；尚无指标的注册表会提供 `ic` 和 `sharpe` 均为空的行。此类行足够多时，推断结果会变成 Null 列，之后遇到第一个实际浮点数就会报错。显式声明类型后，空注册表只会提供缺失值，而不会破坏数据框。
 
 # %%
 variant_rows = build_variant_rows()
@@ -2417,31 +2252,19 @@ if not variant_df.is_empty():
     )
 
 # %% [markdown]
-# The `pct_positive` column reports the share of a case study's signal-stage model variants
-# whose baseline Sharpe is positive. It is a property of the variant space rather than of the
-# selected configuration: a case study can carry a strong selected row and a low positive-Sharpe
-# share, or the reverse.
+# `pct_positive` 列报告案例研究信号阶段的模型变体中，基线 Sharpe 为正的比例。这反映的是整个变体空间，而非所选配置：案例研究可能所选行表现强劲，但 Sharpe 为正的变体占比很低，反之亦然。
 #
-# One caveat applies to the option case studies, and it is large. The positive-Sharpe rate here
-# is measured **before execution costs**. The hold-to-maturity short-straddle backtest in §20.6
-# charges the full option bid-ask and commissions and reports the rate that survives them.
+# 期权案例研究有一项重要注意事项：这里的 Sharpe 正值比例是在**计入执行成本之前**测量的。§20.6 中持有到期的卖出跨式回测会计入完整的期权买卖价差和佣金，并报告扣除这些成本后仍保持正值的比例。
 
 # %% [markdown]
-# ## Synthesis JSON
+# <a id="synthesis-json"></a>
 #
-# Build `all_synthesis.json` — the per-case-study summary consumed by
-# notebooks 02–06 and `generate_figures.py`. All values are queried
-# from `registry.db` and `setup.yaml`; nothing is hardcoded.
+# ## 综合 JSON
+#
+# 构建 `all_synthesis.json`，其中包含按案例研究汇总的数据，供笔记本 02–06 和 `generate_figures.py` 使用。所有值都从 `registry.db` 和 `setup.yaml` 查询；没有任何硬编码值。
 
 # %% [markdown]
-# Pinning a case study to its spine prediction stops cost and risk figures being
-# pooled out of full-universe rows when the selected strategy runs on a
-# restricted subset, and `build_all_synthesis` raises rather than pool silently.
-# That guard is aimed at a pin which fails to match rows that do exist, meaning
-# the pin has gone stale. A case study whose registry holds no backtests at all
-# has nothing to pool and nothing to be stale against, and pinning it would abort
-# the nine-case-study aggregation over one empty registry. Those are left
-# unpinned, and their cost and risk entries are reported as not applicable.
+# 将案例研究固定到其主干预测，可避免所选策略只运行于受限子集时，从完整资产池的行中汇总成本和风险指标；若无法匹配，`build_all_synthesis` 会抛出异常，而非静默汇总。此保护针对的是无法匹配到现存行的固定项，表示该固定项已经过时。如果注册表中完全没有回测，则无行可汇总，也无从判断固定项是否过时；若对其进行固定，就会因一个空注册表而中止九案例汇总。此类案例会保持未固定状态，其成本和风险条目报告为不适用。
 
 # %%
 _PINNED_WITH_EVIDENCE = frozenset(
@@ -2468,22 +2291,22 @@ synthesis_dict = build_all_synthesis(
     allow_missing_spine=ALLOW_MISSING_SPINE,
 )
 
-# Strip pipeline stages that don't apply to a case study's canonical
-# strategy. sp500_options under the HTM short-straddle discipline has no
-# generic allocation stage (capital is 1/n_roll equal-weight across
-# overlapping cohorts by construction), no generic cost_sensitivity
-# stage (the §18.8 cascade uses option-native bid-ask accounting, not a
-# bps sweep), and no generic risk_overlay stage (the expiration
-# structure of the strategy sets the risk profile). us_firm_characteristics
-# skips risk_overlay because the vectorized-engine code path used for the
-# monthly long-short panel does not consume position-level overlays, and
-# portfolio-level overlays were purged 2026-05-17 (`f3d7fa8f`) after the
-# permanent-halt zero-std Sharpe artifact was diagnosed. Rationale strings
-# live in `_STAGE_NA_REASONS` so two CSes that skip the same stage for
-# different reasons render different prose. `_STAGES_NOT_APPLICABLE` is
-# defined once near the top of the notebook and consumed both here (for
-# `synthesis_dict` JSON) and inside `build_backtest_rows` (for `bt_df`)
-# so the two artifacts cannot drift on the same case study.
+# 移除不适用于某案例规范策略的流程阶段。
+# 对 HTM 卖出跨式策略 sp500_options 而言，
+# 不存在通用配置阶段，因为资本按 1/n_roll
+# 在重叠 cohort 中等权分配；也不存在通用 cost_sensitivity
+# 阶段，因为 §18.8 阶梯使用期权专属买卖价差核算，而非
+# 基点扫描；也不存在通用 risk_overlay 阶段，因为到期
+# 结构决定其风险特征。us_firm_characteristics 会跳过
+# risk_overlay，因为月度多空面板采用的向量化引擎路径
+# 不使用仓位级覆盖规则；组合级覆盖规则则在 2026-05-17
+# （`f3d7fa8f`）被清除，此前已诊断出
+# 永久停交易导致的零标准差 Sharpe 伪象。原因说明
+# 保存在 `_STAGE_NA_REASONS` 中，确保两个案例研究即使
+# 因不同原因跳过同一阶段，也能呈现不同说明。
+# `_STAGES_NOT_APPLICABLE` 在笔记本顶部只定义一次，
+# 并由此处（`synthesis_dict` JSON）和 `build_backtest_rows`（`bt_df`）共同使用，
+# 防止同一案例的两个产物出现内容不一致。
 for _cs, _stages in _STAGES_NOT_APPLICABLE.items():
     if _cs not in synthesis_dict:
         continue
@@ -2524,15 +2347,13 @@ for cs_id, cs_data in synthesis_dict.items():
     print(f"  {cs_id}: {len(models)} families, best IC={best_ic}")
 
 # %% [markdown]
-# ## Save Aggregated DataFrames
+# <a id="save-aggregated-dataframes"></a>
 #
-# Export for use by downstream notebooks (02–06).
+# ## 保存汇总数据框
 #
-# **A subset run writes none of these.** Downstream notebooks and the chapter figures read
-# every path below as a complete set covering all nine case studies, so a run restricted to
-# one case study would replace nine case studies' worth of tables with one's. Its job is the
-# paired metrics it has already written into that case study's own registry, and it stops
-# here.
+# 导出以供后续笔记本（02–06）使用。
+#
+# **子集运行不会写入下列任何文件。** 后续笔记本和本章图表将下方每个路径都视为覆盖全部九个案例研究的完整数据集，因此仅限于一个案例研究的运行会用一份案例的表格替换原先九个案例的表格。子集运行应只负责将配对指标写入该案例自己的注册表，并在此停止。
 
 
 # %%
@@ -2543,10 +2364,10 @@ def write_chapter_artifacts(
     *,
     subset: list[str],
 ) -> list[str]:
-    """Write the chapter-wide artifacts and return their names, or write none for a subset run.
+    """写入本章范围的产物并返回其名称；若为子集运行，则不写入任何文件。
 
-    A ``None`` frame is one there is nothing to write; the caller decides which tables are
-    allowed to be absent and which have to exist even when empty.
+    ``None`` 数据框表示无需写入；调用方负责决定哪些表可以缺失，
+    哪些表即使为空也必须存在。
     """
     if subset:
         print(
@@ -2567,12 +2388,12 @@ def write_chapter_artifacts(
     return written
 
 
-# `holdout_results.parquet` and `measurement_quality.parquet` are written even when empty,
-# unlike their neighbours. 04_signal_to_strategy and 08_recommendations both read them with a
-# bare `pl.read_parquet`, and 08 already distinguishes "no holdout row for this case study"
-# from "failed a gate" - so an empty table is a state it can report, while an absent file is a
-# FileNotFoundError in its fifth cell. The CI fixture seeds no holdout rows for any case study,
-# which is the all-empty case.
+# `holdout_results.parquet` 和 `measurement_quality.parquet` 即使为空也会写入，
+# 这与相邻产物不同。04_signal_to_strategy 和 08_recommendations 都会直接使用
+# `pl.read_parquet` 读取；而 08 已区分“该案例研究没有留出行”
+# 和“未通过门槛”，因此空表是一种可以报告的状态，而文件缺失会在第五个单元格中触发
+# FileNotFoundError。CI 夹具没有为任何案例研究预置留出行，
+# 这就是所有留出数据均为空的情形。
 saved = write_chapter_artifacts(
     OUTPUT_DIR,
     {
@@ -2593,24 +2414,19 @@ saved = write_chapter_artifacts(
     subset=CASE_STUDIES,
 )
 
-# Relative to the repository root: an absolute path is specific to the machine
-# that ran the notebook and tells a reader nothing.
+# 使用相对于仓库根目录的路径：绝对路径只适用于运行笔记本的机器，
+# 对读者没有帮助。
 if saved:
     print(f"\nSaved aggregated data to {OUTPUT_DIR.relative_to(REPO_ROOT)}")
     for name in saved:
         print(f"  {name}: {(OUTPUT_DIR / name).stat().st_size / 1024:.1f} KB")
 
 # %% [markdown]
-# ## What the Empty Cells Mean
+# <a id="what-the-empty-cells-mean"></a>
 #
-# Several tables above carry nulls for whole case studies. A null here is not a
-# failed strategy, it is an absent measurement: those case studies are being
-# rebuilt and their registries hold no backtest rows yet, so there is nothing
-# for the aggregation to read. Predictions and their IC survive the rebuild -
-# those are in `prediction_metrics`, a separate table - which is why a case study
-# can have an IC in the family comparison and nulls everywhere downstream of it.
-# The cell below names which ones, rather than leaving the reader to infer it
-# from a pattern of blanks.
+# ## 空单元格的含义
+#
+# 上方多张表中，某些案例研究的整行数据为 null。这并不代表策略失败，而是表示当前没有度量结果：这些案例研究正在重建，注册表中尚无回测行，因此汇总流程无数据可读。预测及其 IC 在重建过程中会保留于另一张表 `prediction_metrics` 中；因此，同一案例研究可能在模型家族比较中有 IC，而其下游结果均为 null。下方单元格会明确指出这些案例，而不是让读者从空白模式中自行推测。
 
 # %% tags=["results"]
 _empty = [
@@ -2628,46 +2444,24 @@ display(
 )
 
 # %% [markdown]
-# ## Artifacts Produced
+# <a id="artifacts-produced"></a>
 #
-# This notebook aggregates registry state across all 9 case studies into
-# the comparison tables consumed by notebooks 02–06 and by the Ch20 figure
-# generator. All quantitative data is sourced from `registry.db` and
-# `setup.yaml` per case study; nothing is hardcoded.
+# ## 生成的产物
 #
-# - `overview.parquet`: Case study metadata (asset class, frequency, universe
-#   size, cost assumptions, primary label, number of model families).
-# - `ic_comparison.parquet`: Top-ranked per-family IC per case study, for the
-#   model-family comparison of Table 20.4 in §20.3, read by notebooks 03 and 04.
-# - `backtest_comparison.parquet`: Per-(case-study, stage) Sharpe / CAGR /
-#   drawdown for the selected configuration at each pipeline stage.
-# - `sharpe_progression.parquet`: Stage-by-stage Sharpe for the selected
-#   configuration per case study.
-# - `lineage.parquet`: The stage-path from signal → allocation → cost →
-#   risk for the selected configuration per case study.
-# - `holdout_results.parquet`: Validation-vs-holdout Sharpe for the selected
-#   configuration, used for the validation→holdout decay analysis in §20.1.
-# - `rank1_cluster_diagnostics.parquet`: top-ranked and tenth-ranked Sharpe,
-#   the spread between them, the fold standard error and the folds-positive
-#   count for each case study — the measurement that lets readers judge how
-#   stable each selection is. The filename predates the vocabulary and is kept
-#   because downstream notebooks read it by name.
-# - `measurement_quality.parquet`: Per-case-study disclosures (fold standard
-#   error, the top-to-tenth spread, folds-positive fraction, holdout decay) —
-#   the evidence the reader needs to weigh, unbundled from any single
-#   trust label.
-# - `variant_analysis.parquet`: All model variants per case study with IC,
-#   Sharpe, and positive-Sharpe indicator — supports the variant-space
-#   density discussion in §20.3.
-# - `stage_attrition.json`: Pipeline funnel counts by stage.
-# - `all_synthesis.json`: The combined per-case-study summary consumed by
-#   downstream notebooks.
+# 本笔记本汇总全部 9 个案例研究的注册表状态，生成供笔记本 02–06 和第 20 章图表生成器使用的比较表。所有定量数据均来自各案例研究自己的 `registry.db` 和 `setup.yaml`；没有任何硬编码数据。
 #
-# The framing throughout is measurement-first: every number is a registry
-# read with known uncertainty (per-fold SE, rank-cluster width), and the
-# downstream notebooks interpret those measurements rather than collapse
-# them into categorical labels.
+# - `overview.parquet`：案例研究元数据（资产类别、频率、资产池规模、成本假设、主要标签、模型家族数量）。
+# - `ic_comparison.parquet`：每个案例研究中各模型家族排名最高的 IC，用于 §20.3 表 20.4 的模型家族比较，由笔记本 03 和 04 读取。
+# - `backtest_comparison.parquet`：每个案例研究在各流程阶段选定配置的 Sharpe / CAGR / 回撤。
+# - `sharpe_progression.parquet`：各案例研究的选定配置在每个阶段的 Sharpe。
+# - `lineage.parquet`：各案例研究选定配置从信号 → 配置 → 成本 → 风险的阶段路径。
+# - `holdout_results.parquet`：各案例研究选定配置的验证集与留出集 Sharpe，用于 §20.1 的验证集到留出集衰减分析。
+# - `rank1_cluster_diagnostics.parquet`：每个案例研究排名第一和第十的 Sharpe、二者差距、折标准误以及 Sharpe 为正的折数——这些指标帮助读者判断各项选择的稳定性。该文件名早于当前术语，但因下游笔记本按名称读取，故予以保留。
+# - `measurement_quality.parquet`：各案例研究的度量质量说明（折标准误、排名第一至第十的差距、Sharpe 为正的折比例、留出集衰减）——这些是读者评估证据所需的信息，不会被捆绑成单一可信度标签。
+# - `variant_analysis.parquet`：各案例研究所有模型变体的 IC、Sharpe 和 Sharpe 为正标记，用于支持 §20.3 对变体空间密度的讨论。
+# - `stage_attrition.json`：各流程阶段的漏斗计数。
+# - `all_synthesis.json`：汇总各案例研究结果，供下游笔记本使用。
 #
-# **Next**: [`02_feature_evaluation`](02_feature_evaluation.ipynb) for the
-# cross-case-study feature evaluation, then [`03_signal_quality`](03_signal_quality.ipynb)
-# for the IC landscape and model family comparison.
+# 全文采用度量优先的思路：每个数值都从注册表读取，且其不确定性已知（逐折标准误、排名簇宽度）；下游笔记本会解读这些度量，而不是将它们压缩成类别标签。
+#
+# **下一步**：使用 [`02_feature_evaluation`](02_feature_evaluation.ipynb) 评估跨案例研究特征，再使用 [`03_signal_quality`](03_signal_quality.ipynb) 分析 IC 格局和模型家族比较。

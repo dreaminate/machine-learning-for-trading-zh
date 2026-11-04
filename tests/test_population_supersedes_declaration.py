@@ -1,28 +1,14 @@
-"""The notebook parameter that says which population snapshot a refit retires.
+"""用于声明重拟合时要退役哪个总体快照的笔记本参数。
 
-`OfficialPopulation.create` refuses to publish a changed list under a name that already
-has one unless the run names the snapshot it supersedes - `case_studies/research/
-population.py:246`, `a changed population named ... must explicitly supersedes ...`.
+若某个名称已有总体成员列表，`OfficialPopulation.create` 就会拒绝在该名称下发布已变更的列表，除非运行明确指出要替代哪个快照——见 `case_studies/research/ population.py:246`，其中规定 `a changed population named ... must explicitly supersedes ...`。
 
-The refusal is cheap, and that is what makes it easy to leave unanswered.
-`run_model_population` creates the population before it fits anything - `execution.py:584`
-and `:596` both snapshot, then call `run_official_model_subset` - so a notebook missing the
-parameter fails in seconds rather than after the sweep. What it cannot do is proceed: the
-run that changes the member list cannot publish until someone edits the notebook, and a
-notebook is edited under a provenance gate rather than at a prompt.
+拒绝发生得很快，因此很容易被搁置。`run_model_population` 会在拟合任何模型之前创建总体——`execution.py:584` 和 `:596` 都会先制作快照，再调用 `run_official_model_subset`——因此缺少该参数的笔记本会在几秒内失败，而非扫描完成后才失败。但它无法继续：要更改成员列表，必须先有人修改笔记本，而笔记本修改受来源门控约束，不能在交互提示中完成。
 
-`create` matches on the member list first, so a re-run publishing a byte-identical list
-returns the existing population whatever `supersedes` says. The parameter is dead weight on
-every re-run and the only way through on the one that widens or narrows the list - which is
-exactly the shape of thing a rewrite drops without noticing it was load-bearing.
+`create` 会先比较成员列表，因此重新运行时若发布的列表逐字节相同，就会返回现有总体，不受 `supersedes` 值影响。每次重复运行时，该参数都不起作用；只有在成员列表变宽或变窄时才需要它——重写代码时很容易认为此类参数多余而删除，却没意识到它承担了关键功能。
 
-The only way to answer the refusal is a papermill-settable parameter, so this checks the
-three things that have to hold together: the name exists, it is in the tagged cell where
-papermill can set it, and it reaches the call. Any one of them alone is inert.
+要处理这一拒绝，唯一方式是使用 papermill 可设置的参数。因此，本测试会检查必须同时成立的三个条件：参数名称存在；它位于 papermill 能够注入参数的标记单元格中；该参数最终传递到调用处。单独满足其中任意一项都不起作用。
 
-Found on `origin/rescue/nasdaq100-07-gbm-rewrite-main`, a rewrite of `07_gbm` that dropped
-the parameter its predecessor carried, against a registry that already holds two
-populations named `nasdaq100_microstructure-gbm-validation-v1`.
+此问题发现于 `origin/rescue/nasdaq100-07-gbm-rewrite-main`。该分支重写了 `07_gbm`，并删除了前一版本携带的参数；当时注册表中已存在两个名为 `nasdaq100_microstructure-gbm-validation-v1` 的总体。
 """
 
 from __future__ import annotations
@@ -34,11 +20,11 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Notebooks that call the publish without the parameter. Empty, and the emptiness is checked:
-# `test_every_exemption_is_still_earned` asserts each entry is still needed, so an exemption
-# has to be deleted in the same change that adds the parameter rather than outliving it
-# unread. `crypto_perps_funding/06_linear.py` was the one entry and lost it the same day, in
-# stefan-jansen/machine-learning-for-trading#721.
+# 调用 publish 时未传入该参数的笔记本。清单当前为空，且测试会检查其确实为空：
+# `test_every_exemption_is_still_earned` 会断言每项豁免仍有必要，因此添加参数时
+# 必须在同一变更中删除对应豁免，不能让它长期未被使用却仍留在清单里。
+# `crypto_perps_funding/06_linear.py` 曾是唯一条目，并在同日的
+# stefan-jansen/machine-learning-for-trading#721 中移除了该豁免。
 KNOWN_UNDECLARED: set[str] = set()
 
 
@@ -58,11 +44,9 @@ def _call_name(node: ast.Call) -> str | None:
 
 
 def _discover() -> list[str]:
-    """Every case-study notebook that publishes a population.
+    """查找所有会发布总体的案例研究笔记本。
 
-    Discovered rather than listed: a new notebook that publishes one is exactly the case
-    this guards, and a hardcoded list would not see it. Restricted to the numbered notebooks
-    so `case_studies/research/execution.py`, which defines the call, is not swept up.
+    通过发现逻辑扫描，而非硬编码清单：新增一个会发布总体的笔记本正是本检查要防范的情形，固定清单无法发现它。扫描范围限定于编号笔记本，因此不会将定义调用逻辑的 `case_studies/research/execution.py` 纳入。
     """
     found = []
     for path in sorted((REPO / "case_studies").glob("*/[0-9]*.py")):
@@ -76,14 +60,14 @@ GUARDED = [path for path in NOTEBOOKS if path not in KNOWN_UNDECLARED]
 
 
 def test_the_corpus_publishes_populations_at_all():
-    """Without this the parametrized checks below can pass on an empty list."""
+    """若缺少此项，下面的参数化检查可能在空列表上通过。"""
     assert len(NOTEBOOKS) > 10, f"only {len(NOTEBOOKS)} publishing notebooks discovered"
     assert GUARDED
 
 
 @pytest.mark.parametrize("path", GUARDED)
 def test_the_parameter_is_in_the_parameters_cell(path: str):
-    """Papermill only overrides names in the tagged cell; elsewhere it is a constant."""
+    """Papermill 只会覆盖标记单元格中的名称；其他位置的名称都是常量。"""
     cells = (REPO / path).read_text().split("\n# %%")
     tagged = [cell for cell in cells if cell.startswith(' tags=["parameters"]')]
     assert tagged, f"{path} has no parameters cell"
@@ -95,7 +79,7 @@ def test_the_parameter_is_in_the_parameters_cell(path: str):
 
 @pytest.mark.parametrize("path", GUARDED)
 def test_the_parameter_reaches_the_publish(path: str):
-    """Declaring it and not passing it is the same as not declaring it."""
+    """声明参数却不将其传入调用，效果等同于未声明。"""
     tree = ast.parse((REPO / path).read_text())
     passed = [
         keyword
@@ -112,7 +96,7 @@ def test_the_parameter_reaches_the_publish(path: str):
 
 @pytest.mark.parametrize("path", sorted(KNOWN_UNDECLARED))
 def test_every_exemption_is_still_earned(path: str):
-    """An exemption for a notebook that now declares it hides the next regression."""
+    """若笔记本已声明该参数，却仍保留豁免，就会掩盖下一次回归。"""
     assert path in NOTEBOOKS, f"{path} no longer publishes a population; drop the exemption"
     assert "SUPERSEDES_POPULATION" not in (REPO / path).read_text(), (
         f"{path} now declares SUPERSEDES_POPULATION; remove it from KNOWN_UNDECLARED so the "

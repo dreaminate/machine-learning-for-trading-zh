@@ -13,52 +13,46 @@
 # ---
 
 # %% [markdown]
-# # Interactive Brokers Basket Rebalance Demo
+# <a id="interactive-brokers-basket-rebalance-demo"></a>
 #
-# **Chapter 25: Live Trading Systems**
-# **Section Reference**: 25.2 (Integrating with Interactive Brokers)
+# # Interactive Brokers 组合再平衡演示
 #
-# **Docker image**: `ml4t` (requires IB TWS/Gateway running on host port 7497)
+# **第 25 章：实时交易系统**
+# **章节位置**：25.2（接入 Interactive Brokers）
 #
-# This notebook extends `03_ib_paper_trading_demo` from a single-order workflow to a full daily-rebalance
-# workflow against a fixed 20-name US large-cap universe. Publication execution is planning-only;
-# the opt-in paper path demonstrates three mechanics that a single-order
-# demo cannot:
+# **Docker 镜像**：`ml4t`（需要在主机端口 7497 运行 IB TWS/Gateway）
 #
-# 1. **Reconciliation.** Compare current IB positions against model-target positions and compute the
-#    order basket required to close the gap. In production this is the *only* place position drift gets
-#    corrected, and without it every divergence compounds.
-# 2. **Basket planning and optional submission.** Build the complete delta basket. Only an explicitly
-#    authorized paper run routes it concurrently through `SafeBroker`.
-# 3. **Post-fill attribution contract.** The optional paper path compares fills with the last completed
-#    close. Publication mode reports planned notional and makes no broker mutation.
+# 本 Notebook 将 `03_ib_paper_trading_demo` 从单笔订单流程扩展为针对固定 20 只美国大盘股标的的完整日频再平衡流程。发布运行只做规划；选择启用的模拟交易路径则展示单笔订单演示无法涵盖的三种机制：
 #
-# **Universe**: 20 fixed US large-cap names (AAPL, MSFT, GOOGL, AMZN, META, NVDA, JPM, V, JNJ, PG, UNH, HD,
-# DIS, MA, BAC, KO, PEP, XOM, CVX, WMT).
+# 1. **对账。** 将 IB 当前持仓与模型目标持仓进行比较，并计算弥合差额所需的订单组合。在生产环境中，这是*唯一*修正持仓偏差的环节；如果没有这一步，每次偏离都会累积。
+# 2. **组合规划和可选提交。** 构建完整的差额组合。只有明确授权的模拟运行才会通过 `SafeBroker` 并发路由订单。
+# 3. **成交后归因契约。** 可选的模拟交易路径会将成交与最近一个已完成收盘价进行比较。发布模式只报告计划名义金额，不会修改经纪商状态。
 #
-# **Cross-References**
-# - Chapter 25.2: Interactive Brokers integration overview
-# - Chapter 25.5: Order lifecycle management (state machine used by `SafeBroker`)
-# - Chapter 25.7: Operational readiness (kill switch, risk limits wrapped around the basket)
+# **标的范围**：20 只固定的美国大盘股（AAPL、MSFT、GOOGL、AMZN、META、NVDA、JPM、V、JNJ、PG、UNH、HD、DIS、MA、BAC、KO、PEP、XOM、CVX、WMT）。
 #
-# **Learning Objectives**
-# - Diff current broker positions against model targets and express the gap as a concrete order list.
-# - Inspect a no-mutation order plan with per-order risk inputs intact.
-# - Understand how an explicitly authorized paper run reconciles fills and estimates execution cost.
+# **交叉引用**
+# - 第 25.2 节：Interactive Brokers 接入概述
+# - 第 25.5 节：订单生命周期管理（`SafeBroker` 使用的状态机）
+# - 第 25.7 节：运行就绪（组合外围的熔断开关和风险限制）
 #
-# **Prerequisites**
-# - Chapter 25.2 for IB connectivity; Chapter 25.5 for the order state machine.
-# - IB TWS or Gateway running with paper-account API access enabled. This is required: the
-#   notebook fails loudly when no session is reachable and never substitutes a mock.
+# **学习目标**
+# - 将经纪商当前持仓与模型目标持仓进行比较，并将差额表示为具体订单列表。
+# - 检查不会修改账户状态、且保留逐笔订单风险输入的订单计划。
+# - 了解明确授权的模拟运行如何对账成交并估算执行成本。
+#
+# **前置条件**
+# - 阅读第 25.2 节了解 IB 连接，第 25.5 节了解订单状态机。
+# - 运行 IB TWS 或 Gateway，并启用模拟账户 API 访问。这是必需条件：如果会话不可访问，Notebook 会明确报错，绝不会改用模拟对象。
 
 # %% [markdown]
-# ## 1. Setup and Configuration
+# <a id="1-setup-and-configuration"></a>
 #
-# The parameters cell fixes the deployment surface: which host/port to reach, how much notional to deploy
-# per rebalance, and how many names the long leg spans. Production overrides flow through Papermill.
+# ## 1. 设置与配置
+#
+# 参数单元固定部署范围：要连接的主机和端口、每次再平衡投入的名义金额，以及做多一侧覆盖的标的数。生产环境中的覆盖值通过 Papermill 传入。
 
 # %%
-"""IB Basket Rebalance Demo: daily rebalance of a 20-name US large-cap universe via IB paper."""
+"""IB 组合再平衡演示：通过 IB 模拟交易对 20 只美国大盘股进行日频再平衡。"""
 
 import asyncio
 import hashlib
@@ -80,18 +74,15 @@ from utils.style import COLORS, add_message_title, show_with_alt
 
 
 def run_demo(awaitable):
-    """Run an async demo while suppressing only nest_asyncio's Python 3.14 deprecation."""
+    """运行异步演示，仅屏蔽 nest_asyncio 在 Python 3.14 中的弃用警告。"""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"nest_asyncio")
         return run_async(awaitable)
 
 
 # %% [markdown]
-# `MARKET_DATA_TYPE` decides which quote TWS returns. Leaving it at `None` keeps whatever the
-# session is configured for, which is the right choice when the paper account carries live Level 1
-# subscriptions. A paper account without them rejects MARKET orders with "No market data
-# available...", so this notebook asks for delayed quotes instead. The four values TWS accepts are
-# 1 for real time, 2 for frozen, 3 for delayed and 4 for delayed frozen.
+# `MARKET_DATA_TYPE` 决定 TWS 返回哪种报价。将其设为 `None` 会沿用会话配置；如果模拟账户订阅了实时 Level 1 行情，这就是合适的选择。没有这类订阅的模拟账户会因 "No market data
+# available..." 拒绝 MARKET 订单，因此本 Notebook 改为请求延迟报价。TWS 接受四个取值：1 表示实时，2 表示冻结，3 表示延迟，4 表示冻结的延迟数据。
 
 # %% tags=["parameters"]
 IB_HOST = "127.0.0.1"
@@ -126,9 +117,9 @@ MAX_POSITION_USD = 15_000
 MAX_ORDER_USD = 12_000
 MAX_DAILY_LOSS_USD = 5_000
 WARMUP_DAYS = 60
-OUTSIDE_RTH = False  # set True to permit extended-hours execution on market orders
-MARKET_DATA_TYPE: int | None = 3  # delayed quotes; see above
-SUBMIT_PAPER_ORDERS = False  # explicit opt-in only; publication execution is read-only
+OUTSIDE_RTH = False  # 设为 True 才允许市价订单在延长交易时段执行
+MARKET_DATA_TYPE: int | None = 3  # 使用延迟报价；见上文
+SUBMIT_PAPER_ORDERS = False  # 只有明确选择启用后才执行；发布运行只读
 
 # %%
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -147,17 +138,14 @@ print(f"Host/port: {IB_HOST}:{IB_PORT}  client_id={CLIENT_ID}")
 print(f"Order submission: {'ENABLED' if SUBMIT_PAPER_ORDERS else 'DISABLED (planning only)'}")
 
 # %% [markdown]
-# The configuration banner makes the deployment envelope explicit. Position and order caps are
-# risk controls rather than guidelines: `SafeBroker` enforces them, so exceeding one raises before
-# the order reaches IB.
+# 配置横幅会明确显示部署边界。持仓和订单上限属于风险控制，而非建议：`SafeBroker` 会强制执行这些限制，超限时会在订单到达 IB 前抛出异常。
 
 # %% [markdown]
-# ## 2. Connect to IB Paper Session
+# <a id="2-connect-to-ib-paper-session"></a>
 #
-# The notebook requires a reachable IB paper session and has no silent fallback. If TWS or IB Gateway
-# is not running on the configured host and port, the cell prints actionable setup instructions and exits.
-# Demos that quietly substitute mock state when the real broker is missing are inconsistent with the
-# operational discipline this chapter is teaching.
+# ## 2. 连接 IB 模拟会话
+#
+# 本 Notebook 必须能够连接到 IB 模拟会话，不会静默回退。如果 TWS 或 IB Gateway 未在配置的主机和端口运行，单元会打印可执行的设置说明并退出。真实经纪商不可用时悄悄替换成模拟状态的演示，不符合本章要传达的操作规范。
 
 # %%
 OUTPUT_DIR = get_output_dir(25, "ib_basket_rebalance_demo")
@@ -166,12 +154,12 @@ STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 # %% [markdown]
-# The connection gate rejects unreachable services and any managed account that is not an IB paper account.
+# 连接门槛会拒绝无法访问的服务，以及任何并非 IB 模拟账户的受管账户。
 
 
 # %%
 async def open_ib_session() -> IBBroker:
-    """Connect to the IB paper session. Raises on failure with actionable instructions."""
+    """连接 IB 模拟会话。连接失败时抛出异常并提供可执行的说明。"""
     broker = IBBroker(
         host=IB_HOST,
         port=IB_PORT,
@@ -214,18 +202,14 @@ broker = run_demo(open_ib_session())
 print(f"\nVerified IB paper session connected at {IB_HOST}:{IB_PORT}")
 
 # %% [markdown]
-# Reaching this line means the paper session is real. Every subsequent order, position
-# snapshot, and reconciliation diff reflects the broker's authoritative state, not an in-process
-# simulation.
+# 执行到此行意味着模拟会话确实已连接。此后的每笔订单、持仓快照和对账差异都反映经纪商的权威状态，而非进程内模拟结果。
 
 # %% [markdown]
-# ## 3. Wrap in SafeBroker and Reconcile Persisted State
+# <a id="3-wrap-in-safebroker-and-reconcile-persisted-state"></a>
 #
-# `SafeBroker` enforces position and order caps, persists kill-switch state across runs, and on
-# `connect()` diffs the persisted snapshot from the previous session against the broker's current
-# positions and pending orders. A non-clean report means something changed between sessions
-# (uncleared after-hours order, manual close, partial fill landed after the last persist), and the
-# notebook must stop and let the operator investigate before submitting a basket.
+# ## 3. 使用 SafeBroker 封装并对账持久化状态
+#
+# `SafeBroker` 会执行持仓和订单上限、在多次运行之间持久化熔断开关状态，并在 `connect()` 时将上一会话的持久化快照与经纪商当前持仓和待处理订单进行比较。报告不干净意味着会话之间发生了变化（盘后订单未清除、手动平仓，或上次持久化后才到达的部分成交）；提交组合前，Notebook 必须停止并由操作者调查。
 
 # %%
 risk_config = LiveRiskConfig(
@@ -269,21 +253,14 @@ print(
 print(f"Reconciliation: clean (state file {display_path(STATE_FILE)})")
 
 # %% [markdown]
-# `SafeBroker.connect()` is the single place where stale-session damage gets caught.
-# A previous run that left orders pending after-hours, a manual flatten in the GUI, or a partial fill
-# that landed after the last persist all show up as a non-clean reconciliation report, and the
-# notebook refuses to launch the basket until the operator resolves the divergence. The position and order
-# caps that follow apply uniformly because every leg flows through `safe_broker`.
+# `SafeBroker.connect()` 是发现会话间状态变化所造成损害的唯一环节。上一次运行遗留的盘后待处理订单、在图形界面中手动平仓，或上次持久化后才到达的部分成交，都会显示在不干净的对账报告中；在操作者解决偏差前，Notebook 不会启动组合。由于每条交易腿都会经过 `safe_broker`，后续的持仓和订单上限会统一生效。
 
 # %% [markdown]
-# ## 4. Fetch Warmup Bars from IB
+# <a id="4-fetch-warmup-bars-from-ib"></a>
 #
-# The rebalance ranks names against a 20-day momentum signal, so the notebook needs roughly three months
-# of recent daily history. A live-trading notebook must source warmup bars from the same broker session
-# that will execute the orders. Using a research-time loader risks ranking names on stale prices and
-# computing position sizes against historical levels that no longer reflect the live tape. We pull
-# `WARMUP_DAYS` of daily bars per universe symbol via `reqHistoricalDataAsync`, parallelising the 20
-# requests through `asyncio.gather`.
+# ## 4. 从 IB 获取预热 K 线
+#
+# 再平衡依据 20 日动量信号对标的排序，因此 Notebook 需要约三个月的近期日频历史数据。实时交易 Notebook 必须从将执行订单的同一经纪商会话获取预热 K 线。使用研究阶段的数据加载器，可能会基于过时价格对标的排序，并根据不再反映实时行情的历史价位计算持仓规模。我们通过 `reqHistoricalDataAsync` 为标的范围中的每个标的获取 `WARMUP_DAYS` 天的日频 K 线，并通过 `asyncio.gather` 并行发送 20 个请求。
 
 
 # %%
@@ -291,12 +268,12 @@ IB_BAR_AUDIT: list[dict] = []
 
 
 # %% [markdown]
-# Raw IB bars are hashed and counted before parsing so the broker-data boundary is reproducible.
+# 解析前会对 IB 原始 K 线计算哈希并计数，以便复现经纪商数据边界。
 
 
 # %%
 def audit_ib_bars(symbol: str, bars: list) -> dict:
-    """Return raw-record identity and duplicate-date diagnostics."""
+    """返回原始记录身份和重复日期诊断信息。"""
     canonical = [
         {
             "date": str(bar.date),
@@ -319,12 +296,12 @@ def audit_ib_bars(symbol: str, bars: list) -> dict:
 
 
 # %% [markdown]
-# Each symbol parser preserves identity and converts one raw IB bar to one canonical row.
+# 每个标的解析器都会保留标的身份信息，并将一根 IB 原始 K 线转换为一条规范行。
 
 
 # %%
 async def fetch_one_symbol_bars(ib_app: object, symbol: str, days: int) -> list[dict]:
-    """Return daily OHLCV bars for `symbol` from IB. Returns [] when IB has no data for the contract."""
+    """从 IB 获取 `symbol` 的日频 OHLCV K 线。如果该合约没有 IB 数据，则返回 []。"""
     contract = Stock(symbol, "SMART", "USD")
     qualified = await ib_app.qualifyContractsAsync(contract)
     if not qualified:
@@ -337,9 +314,7 @@ async def fetch_one_symbol_bars(ib_app: object, symbol: str, days: int) -> list[
         barSizeSetting="1 day",
         whatToShow="TRADES",
         useRTH=True,
-        # `timeout=0` disables ib_async's internal `asyncio.wait_for` wrapper,
-        # which fails under nest_asyncio on Python 3.14. The IB request keeps
-        # its own network timeout.
+        # `timeout=0` 会禁用 ib_async 内部的 `asyncio.wait_for` 封装；在 Python 3.14 中配合 nest_asyncio 时，该封装会失败。IB 请求仍会使用自己的网络超时。
         timeout=0,
     )
     audit = audit_ib_bars(symbol, raw_bars)
@@ -365,13 +340,12 @@ async def fetch_one_symbol_bars(ib_app: object, symbol: str, days: int) -> list[
 
 
 # %% [markdown]
-# Fan the per-symbol fetch out across the universe via `asyncio.gather`,
-# then concatenate the rows into a single OHLCV panel for downstream use.
+# 通过 `asyncio.gather` 并行获取各标的数据，再将各行拼接为一个供后续步骤使用的 OHLCV 面板。
 
 
 # %%
 async def fetch_warmup_bars(ib_app: object, universe: list[str], days: int) -> pl.DataFrame:
-    """Pull daily bars for every name in `universe` from IB in parallel."""
+    """从 IB 并行获取 `universe` 中每个标的的日频 K 线。"""
     per_symbol = await asyncio.gather(*[fetch_one_symbol_bars(ib_app, s, days) for s in universe])
     rows = [r for symbol_rows in per_symbol for r in symbol_rows]
     if not rows:
@@ -391,7 +365,7 @@ assert ib_audit_frame["duplicate_dates"].sum() == 0
 
 
 # %% [markdown]
-# The decision panel excludes the current UTC date and reconciles that exclusion against raw counts.
+# 决策面板会排除当前 UTC 日期，并通过原始计数核对排除情况。
 
 
 # %%
@@ -430,16 +404,16 @@ latest_close = (
 print(f"Latest close table: {len(latest_close)} symbols")
 
 # %% [markdown]
-# ## 5. Signal Computation and Target Basket
+# <a id="5-signal-computation-and-target-basket"></a>
 #
-# The signal is a simple 20-day momentum proxy, adequate for a live-mechanics demonstration even though
-# Chapter 6 establishes that naïve momentum on its own is insufficient as a research-grade factor. The
-# target basket longs the top `TOP_K_LONG` by signal and leaves everything else flat.
+# ## 5. 信号计算与目标组合
+#
+# 该信号是简单的 20 日动量代理指标，足以用于演示实时交易机制；不过第 6 章已经说明，朴素动量本身不足以成为研究级因子。目标组合做多信号排名前 `TOP_K_LONG` 的标的，其余全部保持空仓。
 
 
 # %%
 def compute_target_basket(bars_frame: pl.DataFrame, top_k: int, notional: float) -> pl.DataFrame:
-    """Return a frame with `symbol`, `signal`, `target_qty` for the current rebalance."""
+    """返回包含 `symbol`、`signal` 和 `target_qty` 的数据框，表示当前再平衡状态。"""
     log_close = pl.col("close").log()
     with_momentum = bars_frame.with_columns(
         momentum_20d=(log_close - log_close.shift(20)).over("symbol"),
@@ -468,8 +442,7 @@ print("\nTarget basket (top 5 by signal):")
 target.head(TOP_K_LONG)
 
 # %% [markdown]
-# The ranked momentum view shows exactly why each name enters or misses the
-# target basket before any broker mutation is possible.
+# 排序后的动量视图会在经纪商状态发生任何变化之前，明确显示每个标的进入或未进入目标组合的原因。
 
 # %%
 plot_target = target.sort("signal")
@@ -499,21 +472,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Printing the head of the target basket before any order is sent makes the intended
-# portfolio state auditable. In production the same table is logged and stored as the rebalance intent,
-# so that post-fill state can be compared against it.
+# 发送订单前打印目标组合的前几行，可审计预期的投资组合状态。在生产环境中，同一张表会作为再平衡意图记录并保存，以便与成交后的状态进行比较。
 
 # %% [markdown]
-# ## 6. Reconciliation: Current Positions versus Target
+# <a id="6-reconciliation-current-positions-versus-target"></a>
 #
-# Reconciliation is the step that distinguishes a real live-trading loop from a fire-and-forget signal
-# pipeline. The `current` frame comes from the broker; the `target` frame comes from the model. The
-# `delta` frame is the order basket required to move from one to the other.
+# ## 6. 对账：当前持仓与目标持仓
+#
+# 对账是区分真正实时交易循环与“发出信号后不管”的流水线的关键步骤。`current` 数据框来自经纪商，`target` 数据框来自模型；`delta` 数据框表示从当前持仓转换到目标持仓所需的订单组合。
 
 
 # %%
 async def fetch_current_positions(active_broker: object, universe: list[str]) -> pl.DataFrame:
-    """Return current broker positions as a frame keyed by symbol, with every universe name represented."""
+    """返回按标的代码索引的经纪商当前持仓数据框，其中包含标的范围内的每个标的。"""
     raw = await active_broker.get_positions_async()
     rows = []
     for sym in universe:
@@ -531,14 +502,12 @@ async def fetch_current_positions(active_broker: object, universe: list[str]) ->
 current_positions = run_demo(fetch_current_positions(broker, UNIVERSE))
 
 # %% [markdown]
-# `reconcile` joins current and target positions and emits a `delta_qty`
-# column, the per-symbol order instruction that drives the basket
-# submission step.
+# `reconcile` 会连接当前持仓和目标持仓，并生成 `delta_qty` 列，即驱动组合提交步骤的逐标的订单指令。
 
 
 # %%
 def reconcile(current: pl.DataFrame, target_frame: pl.DataFrame) -> pl.DataFrame:
-    """Join current and target positions, emit a `delta_qty` column as the order instruction per symbol."""
+    """连接当前持仓和目标持仓，并生成 `delta_qty` 列作为逐标的订单指令。"""
     joined = current.join(target_frame, on="symbol", how="full", coalesce=True).with_columns(
         pl.col("target_qty").fill_null(0.0),
         pl.col("current_qty").fill_null(0.0),
@@ -553,21 +522,16 @@ print(f"\nReconciliation: {len(orders_needed)} orders needed to reach target")
 print(orders_needed.select(["symbol", "current_qty", "target_qty", "delta_qty", "last_close"]))
 
 # %% [markdown]
-# The delta table is the audit surface. Each row justifies exactly one order; rows that
-# vanish (delta already zero) are implicit parity confirmations. A production run would checkpoint this
-# table before any submission, so a mid-rebalance crash can resume from the same intent.
+# 差额表是审计界面。每行都对应一笔有明确依据的订单；未出现的行（差额已为零）则隐含表示当前状态与目标一致。生产运行会在提交订单前检查点保存此表，因此再平衡中途崩溃后可以从同一意图恢复。
 
 # %% [markdown]
-# ## 6b. Cache Reference Prices for SafeBroker
+# <a id="6b-cache-reference-prices-for-safebroker"></a>
 #
-# `SafeBroker.submit_order_async` rejects orders when no recent price snapshot is cached for the asset.
-# We seed the cache with the latest completed daily close per symbol, using the same
-# `reqHistoricalDataAsync` data that fed the signal in section 4. The notebook excludes the current
-# UTC date before selecting these observations, so an unfinished daily bar cannot leak into sizing.
+# ## 6b. 为 SafeBroker 缓存参考价格
 #
-# A continuous-loop deployment would replace this seed with a streaming `IBDataFeed` driven by
-# `LiveEngine`, so every rebalance is preceded by a continuously refreshed quote. For this one-shot
-# planning demonstration, the completed close provides a reproducible reference for the safety checks.
+# 如果资产没有缓存近期价格快照，`SafeBroker.submit_order_async` 就会拒绝订单。我们使用第 4 节信号所用的同一批 `reqHistoricalDataAsync` 数据，为每个标的缓存最近一个已完成的日收盘价。Notebook 会在选取这些观测前排除当前 UTC 日期，以免未完成的日线泄漏到仓位规模计算中。
+#
+# 连续循环部署会将此初始缓存替换为由 `LiveEngine` 驱动的流式 `IBDataFeed`，使每次再平衡前都有持续刷新的报价。对于本次一次性的规划演示，已完成的收盘价为安全检查提供了可复现的参考值。
 
 # %%
 for row in latest_close.iter_rows(named=True):
@@ -577,15 +541,16 @@ for row in latest_close.iter_rows(named=True):
 print(f"Cached {len(latest_close)} IB-sourced reference prices for SafeBroker staleness guard")
 
 # %% [markdown]
-# ## 7. Basket Submission
+# <a id="7-basket-submission"></a>
 #
-# Submitting the basket through `asyncio.gather` parallelises I/O without changing the per-order
-# semantics. Every leg still flows through `SafeBroker`, so caps and the kill switch apply uniformly.
+# ## 7. 提交组合订单
+#
+# 通过 `asyncio.gather` 提交组合订单可以并行执行 I/O，而不改变逐笔订单的语义。每条交易腿仍会经过 `SafeBroker`，因此上限和熔断开关都会统一生效。
 
 
 # %%
 def dry_run_basket(basket: pl.DataFrame) -> list[dict]:
-    """Convert order deltas to auditable intents without broker calls."""
+    """将订单差额转换为可审计的交易意图，不调用经纪商。"""
     return [
         {
             "symbol": row["symbol"],
@@ -601,12 +566,12 @@ def dry_run_basket(basket: pl.DataFrame) -> list[dict]:
 
 
 # %% [markdown]
-# One submitted leg carries its close as a risk-check hint; IB still receives a market order.
+# 提交的一条交易腿将收盘价作为风险检查提示；IB 收到的仍然是市价订单。
 
 
 # %%
 async def submit_one_basket_order(active_broker: SafeBroker, row: dict) -> dict:
-    """Submit one delta through `SafeBroker` and return its audit record."""
+    """通过 `SafeBroker` 提交一笔差额订单，并返回其审计记录。"""
     qty = abs(row["delta_qty"])
     side = OrderSide.BUY if row["delta_qty"] > 0 else OrderSide.SELL
     record = {
@@ -633,13 +598,12 @@ async def submit_one_basket_order(active_broker: SafeBroker, row: dict) -> dict:
 
 
 # %% [markdown]
-# Basket submission is an explicit switch: publication mode returns intents, while an authorized paper
-# run submits all legs concurrently through the risk wrapper.
+# 组合提交由一个显式开关控制：发布模式返回交易意图，而经授权的模拟运行会通过风险封装并发提交所有交易腿。
 
 
 # %%
 async def submit_basket(active_broker: SafeBroker, basket: pl.DataFrame) -> list[dict]:
-    """Plan or submit every non-zero rebalance delta."""
+    """规划或提交每一笔非零再平衡差额订单。"""
     if not SUBMIT_PAPER_ORDERS:
         return dry_run_basket(basket)
     tasks = [submit_one_basket_order(active_broker, row) for row in basket.to_dicts()]
@@ -657,24 +621,21 @@ if len(submissions_frame):
     print(submissions_frame)
 
 # %% [markdown]
-# The fills frame is the first place an execution problem becomes visible. A row with a `rejected`
-# status, or a large gap between `fill_price` and `last_close`, is something the operator has to
-# investigate before the next rebalance.
+# 成交数据框是执行问题首次显现的地方。出现 `rejected` 状态的行，或 `fill_price` 与 `last_close` 之间存在较大差异时，操作者都必须在下一次再平衡前进行调查。
 
 # %% [markdown]
-# ## 8. Wait for Fills and Reconcile Post-Submission State
+# <a id="8-wait-for-fills-and-reconcile-post-submission-state"></a>
 #
-# `submit_order_async` returns as soon as the order is queued; fills arrive asynchronously via IB
-# callbacks. A short sleep lets routing complete, after which re-fetching positions reflects the
-# executed basket. A residual delta after this wait means an unfilled or rejected order, which is
-# what the operator needs to see before the next rebalance cycle.
+# ## 8. 等待成交并对账提交后的状态
+#
+# `submit_order_async` 会在订单进入队列后立即返回；成交结果通过 IB 回调异步到达。短暂等待可让路由完成，随后重新获取的持仓便会反映已执行的组合。等待后仍存在差额，意味着订单未成交或被拒绝；操作者需要在下一次再平衡前看到这一情况。
 
 
 # %%
 async def wait_for_basket_to_settle(
     active_broker: object, expected_symbols: list[str], timeout_s: float = 15.0
 ) -> dict:
-    """Poll the broker for position updates until every expected symbol is reflected, or timeout."""
+    """轮询经纪商的持仓更新，直到所有预期标的都已反映在持仓中，或等待超时。"""
     deadline = asyncio.get_event_loop().time() + timeout_s
     while asyncio.get_event_loop().time() < deadline:
         if hasattr(active_broker, "_sync_positions"):
@@ -705,24 +666,21 @@ else:
     print("\nPost-submission reconciliation skipped: planning mode made no broker mutations.")
 
 # %% [markdown]
-# **Finding:** A non-empty post-submission residual is not automatically a bug. It can also mean a
-# kill-switch or risk-cap triggered mid-basket and blocked a leg. Distinguishing the two requires the
-# per-order status from step 7, which is why both are printed side by side.
+# **发现：**提交后仍有差额并不一定是程序缺陷，也可能是组合提交过程中触发了熔断开关或风险上限，导致某条交易腿被拦截。需要结合第 7 步中的逐笔订单状态才能区分，因此这两项结果会并列打印。
 
 # %% [markdown]
-# ## 9. Execution Cost and Expected-versus-Realised P\&L
+# <a id="9-execution-cost-and-expected-versus-realised-pl"></a>
 #
-# The final check estimates execution cost per leg and aggregates it against the notional deployed. In
-# production this number feeds Chapter 26 (MLOps and Governance): sustained drift between `fill_price`
-# and `last_close` is the first signal that venue or router assumptions have changed.
+# ## 9. 执行成本与预期—实际盈亏
+#
+# 最后一步会估算每条交易腿的执行成本，并将其汇总后与部署名义金额进行比较。在生产环境中，这个数值会输入第 26 章（MLOps 与治理）的流程：`fill_price` 与 `last_close` 之间持续出现偏差，是交易场所或路由器假设发生变化的首个信号。
 
 
 # %%
 def execution_summary(submissions: pl.DataFrame, raw_positions: dict) -> dict:
-    """Cross-reference submitted orders with post-fill positions and report slippage vs last_close.
+    """将已提交订单与成交后持仓交叉核对，并报告相对于 last_close 的滑点。
 
-    For a new long position, the post-fill `entry_price` is the weighted-average fill price for that
-    symbol. We compare it to the `last_close` at submission time to estimate intraday slippage in bps.
+    对于新建的多头持仓，成交后的 `entry_price` 是该标的的加权平均成交价。我们将其与提交时的 `last_close` 比较，以基点估算日内滑点。
     """
     if not len(submissions):
         return {"orders": 0, "notional": 0.0, "slippage_bps": 0.0, "buys": 0, "sells": 0}
@@ -779,34 +737,24 @@ for key, value in summary.items():
         print(f"  {key:18s}: {value}")
 
 # %% [markdown]
-# ## 10. End-of-Day Flatten via Market-On-Close
+# <a id="10-end-of-day-flatten-via-market-on-close"></a>
 #
-# A daily basket strategy that opens positions at start of day and re-evaluates
-# at the next rebalance leaves overnight exposure unless the operator explicitly
-# closes out. The clean primitive for this is a Market-On-Close (MOC) order:
-# IB queues it for the closing auction and targets the official session close.
-# Exchange cutoffs, halts, and broker rejection still prevent any guarantee.
+# ## 10. 通过收盘市价单在日终平仓
 #
-# This cell submits opposing-side MOC orders only for positions opened by this
-# notebook run. Existing account positions and orders remain outside its
-# mutation boundary. In a continuous
-# loop deployment, the same MOC step would be conditional on the next-rebalance
-# decision (hold overnight if the signal still ranks the name long, flatten via
-# MOC otherwise). The operator must use the current broker and exchange cutoff;
-# late orders may be rejected.
+# 每日组合策略在开盘时建立持仓，并在下一次再平衡时重新评估；除非操作者明确平仓，否则会留下隔夜敞口。对此，最直接的工具是收盘市价单（Market-On-Close，MOC）：IB 会将其排入收盘集合竞价队列，目标是官方收盘价。但交易所截止时间、停牌和经纪商拒单仍使成交无法得到保证。
+#
+# 此单元只为本 Notebook 本次运行所建立的持仓提交反向 MOC 订单。账户中已有的持仓和订单不在其状态修改范围内。在连续循环部署中，同一个 MOC 步骤会根据下一次再平衡决策有条件地执行（如果信号仍将标的排在做多范围内，则隔夜持有；否则通过 MOC 平仓）。操作者必须遵守当前经纪商和交易所的截止时间；过晚提交的订单可能被拒绝。
 
 
 # %% [markdown]
-# `submit_eod_flatten` issues one MOC order per position opened by this run. The
-# MOC primitive routes each leg to the closing auction; the side is
-# opposite the current position.
+# `submit_eod_flatten` 会为本次运行建立的每个持仓提交一笔 MOC 订单。MOC 工具会将每条交易腿路由到收盘集合竞价；订单方向与当前持仓相反。
 
 
 # %%
 async def submit_eod_flatten(
     active_broker: SafeBroker, symbols_with_qty: list[tuple[str, float]]
 ) -> list[dict]:
-    """Submit one MOC order per non-zero position to flatten via the closing auction."""
+    """为每个非零持仓提交一笔 MOC 订单，通过收盘集合竞价平仓。"""
 
     async def one_flatten(symbol: str, qty: float) -> dict:
         side = OrderSide.SELL if qty > 0 else OrderSide.BUY
@@ -838,16 +786,14 @@ async def submit_eod_flatten(
 
 
 # %% [markdown]
-# `confirm_orders_accepted` waits for IB to acknowledge every MOC order
-# before disconnect. Without this gate, a fast teardown can race the
-# acceptance and queued orders never reach the closing-auction queue.
+# `confirm_orders_accepted` 会等待 IB 确认接受每笔 MOC 订单，然后才断开连接。没有这个门槛时，快速清理会与订单确认发生竞态，导致已排队订单始终未进入收盘集合竞价队列。
 
 
 # %%
 async def confirm_orders_accepted(
     active_ib: object, expected_count: int, timeout_s: float = 5.0
 ) -> list[dict]:
-    """Wait until IB acknowledges all expected open orders (status != 'PendingSubmit')."""
+    """等待 IB 确认所有预期的未结订单（status != 'PendingSubmit'）。"""
     deadline = asyncio.get_event_loop().time() + timeout_s
     while asyncio.get_event_loop().time() < deadline:
         trades = active_ib.openTrades()
@@ -898,46 +844,30 @@ else:
     print("\nEnd-of-day flatten skipped: planning mode created no positions or orders.")
 
 # %% [markdown]
-# **Finding:** The MOC primitive turns end-of-day flattening into a single library call
-# per leg. Without it, a basket strategy must either submit market orders ahead of the
-# 16:00 ET clock or accept overnight exposure. The MOC path is explicit and
-# auditable, but exchange acceptance and the broker acknowledgement remain gates.
+# **发现：**MOC 工具将日终平仓简化为每条交易腿一次库调用。没有它，组合策略必须在美东时间 16:00 前提交市价单，或者接受隔夜敞口。MOC 路径明确且可审计，但仍受交易所接受和经纪商确认这两道门槛限制。
 #
-# **Operator note:** TWS's `Global Configuration → API → Settings → Auto-cancel API
-# orders on disconnect` defaults to *enabled* on most paper accounts. With that
-# setting, IB cancels these MOC orders the moment the notebook disconnects, defeating
-# the close-out. An operator who explicitly enables paper submission must reconcile
-# that account-level setting before relying on queued DAY orders.
+# **操作提示：**大多数模拟账户中的 TWS `Global Configuration → API → Settings → Auto-cancel API
+# orders on disconnect` 默认设置为*启用*。启用该项后，Notebook 一断开连接，IB 就会取消这些 MOC 订单，从而导致平仓失败。明确选择启用模拟订单提交的操作者，在依赖已排队的 DAY 订单前，必须先核对该账户级设置。
 
 # %% [markdown]
-# ## 11. Teardown
+# <a id="11-teardown"></a>
+#
+# ## 11. 清理
 
 # %%
 run_demo(broker.disconnect())
 print(f"\nIB paper session closed at {datetime.now(UTC).isoformat(timespec='seconds')}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Reconciliation is the loop.** A daily rebalance is not "submit these orders"; it is "diff current
-#    against target, then submit only the delta." The diff table is the audit artefact.
-# 2. **Basket I/O is parallelised in `asyncio.gather`; order controls stay in `SafeBroker`.**
-#    Parallelising submission is a latency optimisation and enforcing caps is a risk control, and
-#    separating the two layers keeps one from overriding the other.
-# 3. **Post-fill reconciliation is a separate step.** The same reconciliation routine used to *plan*
-#    the basket is used to *verify* the basket. Residual deltas name the specific failure modes.
-# 4. **Execution cost is a monitoring signal, not a KPI.** When paper submission is enabled, drift in
-#    average slippage across successive rebalances is the Chapter 26 monitoring input.
-# 5. **Programmatic close-out is part of the loop, not an operator chore.** A daily basket strategy
-#    that opens positions at start of day needs an explicit close-out path. `OrderType.MOC`
-#    targets each newly opened leg for the closing auction, subject to exchange acceptance
-#    and cutoff rules. Planning mode creates no exposure to flatten.
-# 6. **Live-trading data sources come from the broker.** Warmup bars and pre-submission quotes both
-#    come from IB in this notebook. A research-time loader can carry a different cutoff date, a
-#    different survivor universe or a different vendor, so the training pipeline reads from one and
-#    the live execution path does not.
-#    Chapter 25.6's feature-parity discussion applies: when the live and training data sources differ,
-#    the signal ranks names the model was never validated on.
+# ## 要点总结
 #
-# **Next:** See `10_safety_risk_demo` for the kill-switch and state-persistence behaviour that `SafeBroker`
-# enforces on every leg of this basket.
+# 1. **再平衡循环的核心是对账。** 日频再平衡并不是“提交这些订单”，而是“比较当前持仓和目标持仓，然后只提交差额”。差额表就是审计产物。
+# 2. **组合 I/O 通过 `asyncio.gather` 并行处理；订单控制仍由 `SafeBroker` 执行。**并行提交是延迟优化，执行上限是风险控制；将两层分开可以避免二者相互覆盖。
+# 3. **成交后对账是独立步骤。**用于*规划*组合的同一对账流程也用于*验证*组合。剩余差额会指出具体故障模式。
+# 4. **执行成本是监控信号，而不是 KPI。**启用模拟订单提交后，连续多次再平衡中的平均滑点偏差会作为第 26 章的监控输入。
+# 5. **程序化平仓是循环的一部分，而非操作员的额外工作。**在开盘时建立持仓的每日组合策略需要明确的平仓路径。`OrderType.MOC` 会将每条新建交易腿送入收盘集合竞价，但仍受交易所接受和截止时间规则约束。规划模式不会产生需要平仓的敞口。
+# 6. **实时交易的数据源来自经纪商。**本 Notebook 的预热 K 线和提交前报价均来自 IB。研究阶段的数据加载器可能采用不同的截止日期、存续标的范围或数据供应商，因此训练流水线使用的来源与实时执行路径不同。第 25.6 节关于特征一致性的讨论同样适用：如果实时和训练数据源不同，信号可能会给出模型从未验证过的标的排名。
+#
+# **下一步：**参见 `10_safety_risk_demo`，了解 `SafeBroker` 如何对本组合的每条交易腿执行熔断开关和状态持久化控制。

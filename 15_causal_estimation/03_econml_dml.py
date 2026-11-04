@@ -14,62 +14,67 @@
 # ---
 
 # %% [markdown]
-# # Double Machine Learning for Momentum Causal Effect
+# <a id="double-machine-learning-for-momentum-causal-effect"></a>
 #
-# **Chapter 15: Causal Estimation**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 15.4 for DML theory and the ETF factor application
+# # 使用双重机器学习估计动量因果效应
 #
-# ## Purpose
-# **Double machine learning** (DML) estimates the effect of a momentum signal on forward
-# returns while adjusting for volatility and regime, on a panel of ETFs. The estimate is one
-# of two things this notebook is about. The other is that a panel breaks every correction
-# that has a notion of "nearby": the standard error, the cross-validation folds, the
-# permutation blocks and the temporal subsets all count in rows unless they are told not to,
-# and on a stacked panel a row is a different ETF rather than the next day.
+# **第 15 章：因果估计**
+# **Docker 镜像**：`ml4t`
+# **章节参考**：DML 理论和 ETF 因子应用见第 15.4 节。
 #
-# ## Learning Objectives
-# - LO1: Explain what confounding does to a factor regression, and what adjustment can and
-#   cannot recover
-# - LO2: Fit a DML estimator with EconML for a continuous treatment
-# - LO3: Compare the raw and adjusted estimates and read the direction of the bias
-# - LO4: Build folds, standard errors and permutations that count in decision times
-# - LO5: Read a refutation test, including one that cannot refute anything
+# <a id="purpose"></a>
 #
-# ## Cross-References
-# - **Upstream**: Chapter 8 (ETF momentum features)
-# - **Downstream**: Chapter 16 (strategy simulation), Chapter 19 (risk management)
-# - **Related**: [`02_dowhy_causal_graph`](02_dowhy_causal_graph.ipynb) (graphical approach), [`04_dml_crypto_regime`](04_dml_crypto_regime.ipynb) (regime effects)
+# ## 目的
+# **双重机器学习**（DML）在 ETF 面板上估计动量信号对远期收益的影响，同时调整波动率和市场状态。估计结果是本 notebook 要讨论的两件事之一；另一件是面板数据会让所有依赖“邻近”概念的修正失效：除非另作说明，标准误、交叉验证折、置换区块和时间子集都按行计数；但在堆叠后的面板中，相邻行可能属于不同 ETF，而非同一 ETF 的相邻日期。
 #
-# ## Methodological Notes
-# Following Chernozhukov et al. (2017) and de Prado (2018):
-# - **WalkForwardCV** from ml4t-diagnostics, with purging and embargo, built over the
-#   panel's decision times
-# - **Driscoll-Kraay standard errors**, which aggregate by decision time before applying the
-#   Newey-West kernel
-# - **Block permutation within entity**, so the placebo treatment keeps its persistence
+# <a id="learning-objectives"></a>
 #
-# **Prerequisites**: [`02_dowhy_causal_graph`](02_dowhy_causal_graph.ipynb) for the DoWhy
-# workflow, and an ETF modeling dataset built by the features pipeline
+# ## 学习目标
+# - LO1：解释混杂因素对因子回归的影响，以及调整能够或不能恢复什么。
+# - LO2：使用 EconML 针对连续处理变量拟合 DML 估计器。
+# - LO3：比较未经调整和调整后的估计，并判断偏差方向。
+# - LO4：构造按决策时点而非行计数的折、标准误和置换方式。
+# - LO5：解读反驳检验，包括无法反驳任何内容的检验。
 #
-# ## Causal Design Contract
+# <a id="cross-references"></a>
 #
-# | Element                   | This notebook                                                                                |
-# |---------------------------|----------------------------------------------------------------------------------------------|
-# | Unit                      | ETF-date row from the ETF modeling panel                                                     |
-# | Treatment                 | `skip_recent_6_1` - 6/1 momentum factor (continuous)                                          |
-# | Outcome                   | `fwd_ret_21d` - 21-day forward return                                                         |
-# | Controls (W in EconML)    | `vol_21d`, `vol_126d`, `regime`, `yield_curve_slope` - all backward-looking, pre-treatment    |
-# | Effect modifiers (X)      | None in this notebook; constant ATE target. See `04_dml_crypto_regime` for the X-slot example |
-# | Identification assumption | Selection on observables given the four controls; sufficient pre-treatment information       |
-# | Main failure mode         | Unobserved confounding (sentiment / macro shocks), nuisance-model misspecification, panel-time leakage if CV is not date-grouped |
-# | Estimand                  | Marginal effect of a one-unit change in 6/1 momentum on 21-day forward return after adjustment |
+# ## 交叉引用
+# - **前置内容**：第 8 章（ETF 动量特征）。
+# - **后续内容**：第 16 章（策略模拟）、第 19 章（风险管理）。
+# - **相关内容**：[`02_dowhy_causal_graph`](02_dowhy_causal_graph.ipynb)（图模型方法）、[`04_dml_crypto_regime`](04_dml_crypto_regime.ipynb)（市场状态效应）。
+#
+# <a id="methodological-notes"></a>
+#
+# ## 方法说明
+# 遵循 Chernozhukov 等（2017）和 de Prado（2018）：
+# - 基于面板决策时点构造 ml4t-diagnostics 中的 **WalkForwardCV**，并进行 purge 和 embargo。
+# - 使用 **Driscoll-Kraay 标准误**，先按决策时点聚合，再应用 Newey-West 核。
+# - 在实体内部进行**区块置换**，使安慰剂处理变量保留原有持续性。
+#
+# **预备条件**：DoWhy 工作流见 [`02_dowhy_causal_graph`](02_dowhy_causal_graph.ipynb)；此外，还需由特征流程构建的 ETF 建模数据集。
+#
+# <a id="causal-design-contract"></a>
+#
+# ## 因果设计约定
+#
+# | 要素 | 本 notebook 中的定义 |
+# |---|---|
+# | 分析单位 | ETF 建模面板中的“ETF—日期”行 |
+# | 处理变量 | `skip_recent_6_1`：6/1 动量因子（连续变量） |
+# | 结果变量 | `fwd_ret_21d`：21 日远期收益率 |
+# | 控制变量（EconML 中的 W） | `vol_21d`、`vol_126d`、`regime`、`yield_curve_slope`，均为处理前的历史变量 |
+# | 效应修饰变量（X） | 本 notebook 中无，目标是常数 ATE。X 参数示例见 `04_dml_crypto_regime`。 |
+# | 效应识别假设 | 给定四个控制变量后，选择仅依赖可观测变量；处理前信息充分 |
+# | 主要失败模式 | 未观测混杂（情绪/宏观冲击）、干扰模型错设；交叉验证未按日期分组时发生面板时间泄漏 |
+# | 估计目标 | 调整后，6/1 动量每增加一个单位对 21 日远期收益率产生的边际效应 |
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Double Machine Learning for Momentum Causal Effect - estimate causal effect of momentum on forward returns."""
+"""动量因果效应的双重机器学习：估计动量对远期收益率的因果影响。"""
 
 import warnings
 
@@ -87,52 +92,51 @@ from case_studies.utils.causal import (
 from utils.modeling import load_modeling_dataset
 from utils.reproducibility import set_global_seeds
 
-# scikit-learn repeats a notice, once per nuisance fit, that a frame carrying feature names
-# was fitted and a bare array predicted; EconML does that internally. Convergence and
-# numerical warnings stay visible.
+# 每次拟合干扰模型时，scikit-learn 都会重复提示：模型使用带特征名的数据框拟合，却用裸数组进行预测；这是 EconML 内部的处理方式。收敛和数值警告仍会显示。
 warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.validation")
 
-# Statsmodels for HAC standard errors
+# 使用 statsmodels 计算 HAC 标准误
 import statsmodels.api as sm
 from econml.dml import LinearDML
 from statsmodels.regression.linear_model import OLS
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
+#
+# ## 配置
 
 # %% tags=["parameters"]
-# Configuration - readers can modify these
+# 配置项——读者可以修改
 CASE_STUDY_ID = "etfs"
 PRIMARY_LABEL = "fwd_ret_21d"
 MAX_SYMBOLS = 0
 CV_FOLDS = 5
-MAX_SAMPLES = 50000  # Temporal subsample if dataset too large
+MAX_SAMPLES = 50000  # 数据集过大时按时间子采样
 SEED = 42
 
-# Cross-validation parameters for WalkForwardCV
-FORWARD_HORIZON = 21  # 21-day forward returns
-LABEL_HORIZON = FORWARD_HORIZON  # Purge overlapping samples
-EMBARGO_PCT = 0.01  # 1% embargo after test set
+# WalkForwardCV 交叉验证参数
+FORWARD_HORIZON = 21  # 21 日远期收益率
+LABEL_HORIZON = FORWARD_HORIZON  # purge 重叠样本
+EMBARGO_PCT = 0.01  # 测试集之后的 1% embargo
 
-# Refutation test parameters
+# 反驳检验参数
 N_PLACEBO_PERMUTATIONS = 100
-BLOCK_SIZE = 21  # Block size for permutation (match forward horizon)
+BLOCK_SIZE = 21  # 置换区块大小（与远期预测期限相同）
 
 # %%
 set_global_seeds(SEED)
 print(f"Seed: {SEED}")
 
 # %% [markdown]
-# ## 1. Load ETF Features from Modeling Pipeline
+# <a id="1-load-etf-features-from-modeling-pipeline"></a>
 #
-# We use `load_modeling_dataset()` to load pre-computed features (Ch8),
-# temporal features (Ch9), and labels, joined and ready for analysis.
-# Real-data only - no synthetic fallback. If the modeling dataset is missing,
-# the notebook fails loudly with a clear error rather than silently switching
-# to a synthetic substitute that would publish indistinguishable numbers.
+# ## 1. 从建模流程加载 ETF 特征
+#
+# 使用 `load_modeling_dataset()` 加载预计算特征（第 8 章）、时间特征（第 9 章）和标签；这些数据已经完成连接，可直接用于分析。
+# 仅使用真实数据，不提供合成数据回退。如果建模数据集缺失，notebook 会明确报错，而非悄然切换到会生成相似结果的合成替代数据。
 
 # %%
-# A load failure is fatal rather than a fallback to synthetic data.
+# 若加载失败则直接报错，不回退到合成数据。
 mds = load_modeling_dataset(CASE_STUDY_ID, PRIMARY_LABEL, max_symbols=MAX_SYMBOLS)
 
 treatment_col = "skip_recent_6_1"
@@ -151,7 +155,7 @@ if missing:
         f"study '{CASE_STUDY_ID}'."
     )
 
-# Convert to pandas for sklearn/econml, sorted by date
+# 转换为 pandas 格式供 sklearn/EconML 使用，并按日期排序
 analysis_cols = [mds.date_col] + mds.entity_cols + [treatment_col, outcome_col] + confounder_cols
 df = (
     mds.dataset.select([c for c in analysis_cols if c in available])
@@ -159,9 +163,7 @@ df = (
     .sort(mds.date_col)
     .to_pandas()
 )
-# Temporal subsample if too large: take the most recent N unique dates so the
-# subsample never cuts through a cross-section. `df.iloc[-MAX_SAMPLES:]` would
-# slice at row level on a stacked panel and leave a fragmented final date.
+# 数据过大时按时间取子样本：选择最近 N 个唯一日期，避免从横截面中间截断。`df.iloc[-MAX_SAMPLES:]` 会在堆叠面板上按行截取，使最后一个日期的横截面残缺。
 if len(df) > MAX_SAMPLES:
     rows_per_date = df.groupby(mds.date_col).size().median()
     n_dates = int(np.ceil(MAX_SAMPLES / max(rows_per_date, 1)))
@@ -174,16 +176,13 @@ print(f"Date range: {df[mds.date_col].min()} to {df[mds.date_col].max()}")
 print(f"Treatment: {treatment_col}, Outcome: {outcome_col}")
 
 # %% [markdown]
-# ### The Panel Keys, and Why Everything Below Needs Them
+# <a id="the-panel-keys-and-why-everything-below-needs-them"></a>
 #
-# A row here is an ETF *and* a date, and the frame is sorted by date, so consecutive rows
-# are usually different ETFs on the same day rather than the same ETF on consecutive days.
-# Every correction in this notebook that has a notion of "nearby" - the standard error, the
-# cross-validation folds, the permutation blocks, the temporal subsets - has to count in
-# decision times, not in rows. Counting in rows on this frame measures a slice of one day's
-# cross-section and calls it three weeks.
+# ### 面板键，以及下方分析为何都需要它们
 #
-# The two arrays below carry that information, and each of those four places takes them.
+# 每行对应一个 ETF 和一个日期；数据框按日期排序，因此相邻行通常是同一天的不同 ETF，而非同一 ETF 的相邻日期。本 notebook 中所有涉及“邻近”的修正——标准误、交叉验证折、置换区块和时间子集——都必须按决策时点而非行计数。若在此数据框中按行计数，实际取到的可能只是一天横截面的一部分，却被误称为三周。
+#
+# 下方两个数组保存了这些信息，上述四个需要时序结构的环节都会使用它们。
 
 # %%
 decision_times = df[mds.date_col].to_numpy()
@@ -201,12 +200,9 @@ print(
 
 
 def panel_folds(n_splits):
-    """Walk-forward folds built over decision times, then expanded to panel rows.
+    """先按决策时点构造 walk-forward 折，再扩展为面板行。
 
-    WalkForwardCV counts `label_horizon` and the embargo in the positions it is handed. Fed
-    the panel's rows it would purge a fraction of one date; fed the ordered unique dates it
-    purges the 21 trading days the forward return actually spans. The row indices come back
-    by membership, so no fold boundary cuts through a cross-section.
+    WalkForwardCV 根据传入序列中的位置计算 `label_horizon` 和 embargo。若传入面板的行号，就会只 purge 一个日期的一部分；若传入排序后的唯一日期，则会准确 purge 远期收益率实际覆盖的 21 个交易日。随后根据成员关系映射回行索引，因此折边界不会切开横截面。
     """
     splitter = WalkForwardCV(
         n_splits=n_splits,
@@ -226,28 +222,20 @@ def panel_folds(n_splits):
 
 
 # %% [markdown]
-# ## 2. The Unadjusted Slope
+# <a id="2-the-unadjusted-slope"></a>
 #
-# An OLS regression of forward returns on momentum, with nothing else in it. It is the
-# benchmark the adjusted estimates are read against, and it is confounded by construction:
-# volatility and the yield-curve regime both move the momentum signal and move forward
-# returns, so its slope carries their contribution as well as momentum's. Which way that
-# pushes the slope is an empirical question the comparison below answers.
+# ## 2. 未调整斜率
+#
+# 对远期收益率仅使用动量进行 OLS 回归，不加入其他变量。它是解读调整后估计值的参照，并且按构造就存在混杂：波动率和收益率曲线状态都会影响动量信号及远期收益率，因此回归斜率包含它们的贡献以及动量自身的贡献。混杂会将斜率推向哪个方向，是下方比较要回答的实证问题。
 
 # %% [markdown]
-# ### Which Robust Standard Error a Panel Takes
+# <a id="which-robust-standard-error-a-panel-takes"></a>
 #
-# Overlapping 21-day returns make consecutive observations of one ETF correlated, and the
-# usual answer is a Newey-West standard error with the bandwidth set to the label horizon.
-# On this frame that answer is applied to the wrong axis. `cov_type="HAC"` runs its kernel
-# down the rows, and 21 rows here are a fifth of one day's cross-section, so the correction
-# treats different ETFs on the same day as if they were successive days.
+# ### 面板数据应使用哪种稳健标准误
 #
-# **Driscoll-Kraay** is the version that fits a panel. It aggregates the regression score by
-# decision time first and applies the Newey-West kernel to that time series, which makes it
-# robust both to the serial correlation the overlap creates and to whatever the ETFs share
-# on a given day. statsmodels reaches it through `cov_type="hac-groupsum"` with a `time`
-# argument, which is the same call `case_studies/utils/causal.py` makes for every case study.
+# 相互重叠的 21 日收益率使同一 ETF 的相邻观测相关；常见做法是使用带宽设为标签期限的 Newey-West 标准误。但对当前面板而言，这会将修正应用于错误的轴。`cov_type="HAC"` 会沿行方向应用核函数，而这里 21 行只有一个日横截面的五分之一，因此该修正会把同一天的不同 ETF 当作连续日期。
+#
+# **Driscoll-Kraay** 标准误适用于面板数据。它会先按决策时点聚合回归得分，再对该时间序列应用 Newey-West 核，因此既能稳健处理收益重叠导致的序列相关，也能处理 ETF 在某一天共同受到的影响。statsmodels 通过传入 `time` 参数并设置 `cov_type="hac-groupsum"` 实现该方法；`case_studies/utils/causal.py` 中所有案例研究也使用相同调用方式。
 
 # %%
 y = df[outcome_col].values
@@ -257,8 +245,7 @@ ols_iid = OLS(y, X_with_const).fit()
 naive_estimate = float(ols_iid.params.iloc[1])
 se_iid = float(ols_iid.bse.iloc[1])
 
-# Driscoll-Kraay: the kernel runs over decision times, with the bandwidth at the label
-# horizon because a 21-day forward return overlaps for 20 of every 21 days.
+# Driscoll-Kraay 的核沿决策时点计算，带宽取标签期限，因为 21 日前瞻收益在每 21 天中有 20 天重叠。
 HAC_LAGS = FORWARD_HORIZON
 time_codes = pd.factorize(decision_times, sort=False)[0]
 ols_dk = ols_iid.get_robustcov_results(
@@ -284,39 +271,29 @@ print(f"95% CI (Driscoll-Kraay): [{naive_ci[0]:.6f}, {naive_ci[1]:.6f}]")
 print(f"t-statistic (Driscoll-Kraay): {t_stat_hac:.2f}")
 
 # %% [markdown]
-# ## 3. Double Machine Learning Estimate under Observed-Confounder Adjustment
+# <a id="3-double-machine-learning-estimate-under-observed-confounder-adjustment"></a>
 #
-# DML uses a three-step orthogonalization process:
+# ## 3. 调整可观测混杂后的双重机器学习估计
 #
-# 1. **Predict outcome from confounders**: $\hat{Y} = g(X)$ → residual $\tilde{Y} = Y - \hat{Y}$
-# 2. **Predict treatment from confounders**: $\hat{T} = m(X)$ → residual $\tilde{T} = T - \hat{T}$
-# 3. **Regress residual outcome on residual treatment**: $\tilde{Y} \sim \theta \tilde{T}$
+# DML 使用三步正交化流程：
 #
-# The coefficient $\theta$ is an *orthogonalized* estimate of the treatment
-# effect under the maintained assumption that the specified controls capture
-# the relevant pre-treatment confounding variation. DML reduces sensitivity
-# to nuisance-model errors but does not, by itself, solve unobserved
-# confounding, simultaneity, interference, or bad-control bias.
+# 1. **根据混杂因素预测结果变量**：$\hat{Y} = g(X)$ → 残差 $\tilde{Y} = Y - \hat{Y}$。
+# 2. **根据混杂因素预测处理变量**：$\hat{T} = m(X)$ → 残差 $\tilde{T} = T - \hat{T}$。
+# 3. **用残差处理变量回归残差结果变量**：$\tilde{Y} \sim \theta \tilde{T}$。
 #
-# The folds come from `WalkForwardCV` rather than `KFold` or `TimeSeriesSplit`, because
-# cross-fitting a forward-looking label needs two things neither of those provides. **Purging**
-# drops training rows whose 21-day label window overlaps the test window; the **embargo**
-# leaves a gap after the test window so autocorrelation does not carry back into the next
-# training set (Chernozhukov et al. 2017, de Prado 2018).
+# 系数 $\theta$ 是处理效应的*正交化*估计，前提是指定的控制变量能够捕捉相关的处理前混杂变异。DML 可降低结果模型和处理模型误差的影响，但本身无法解决未观测混杂、同时性、干扰或不当控制偏差。
+#
+# 折由 `WalkForwardCV` 生成，而非使用 `KFold` 或 `TimeSeriesSplit`，因为对远期标签进行交叉拟合需要两项它们都不具备的机制。**Purging** 会剔除 21 日标签窗口与测试窗口重叠的训练行；**Embargo** 则在测试窗口之后留出间隔，避免自相关延伸至下一训练集（Chernozhukov 等，2017；de Prado，2018）。
 
 # %% [markdown]
-# The confounders go into EconML's `W` slot, which holds controls used for residualization.
-# The `X` slot is for effect modifiers, the variables along which the treatment effect is
-# allowed to vary. Putting plain confounders in `X` still produces a single ATE, so nothing
-# visibly breaks, but it teaches the wrong habit for `04_dml_crypto_regime`, where the two
-# slots carry different variables and the distinction decides what the model estimates.
+# 混杂因素应传入 EconML 的 `W` 参数，该参数接收用于残差化的控制变量。`X` 参数则用于效应修饰变量，即处理效应允许沿其变化的变量。若将普通混杂因素放入 `X`，仍会得到单个 ATE，代码不会明显出错；但这会养成错误习惯。在 `04_dml_crypto_regime` 中，这两个参数接收不同变量，二者的区别会决定模型实际估计什么。
 
 # %%
 Y = df[outcome_col].to_numpy()
 T = df[treatment_col].to_numpy()
-W = df[confounder_cols].to_numpy()  # controls used for residualization
+W = df[confounder_cols].to_numpy()  # 用于残差化的控制变量
 
-# Walk-forward folds over decision times, expanded to rows (see `panel_folds` above).
+# 按决策时点构造 walk-forward 折，再扩展为面板行（见上方 `panel_folds`）。
 cv = panel_folds(CV_FOLDS)
 print(
     f"Using WalkForwardCV over decision times (label_horizon={LABEL_HORIZON} trading days, "
@@ -366,31 +343,21 @@ else:
     print("\n-> The adjusted effect is larger: the controls were masking part of the slope")
 
 # %% [markdown]
-# **Interpretation**: The naive OLS estimate captures both the causal momentum effect and
-# spurious correlation induced by shared confounders (volatility, regime). DML's
-# orthogonalization removes this confounding by residualizing both treatment and outcome
-# against the confounders before estimating the final coefficient.
+# **解读**：朴素 OLS 估计同时捕捉了动量的因果效应，以及共同混杂因素（波动率、市场状态）引入的伪相关。DML 会先分别对处理变量和结果变量进行混杂调整，再估计最终系数，以消除这些混杂影响。
 #
-# The direction of bias reveals the confounding structure. If the naive effect is
-# smaller in magnitude than the DML estimate, confounders *mask* the true effect -
-# for example, high volatility reduces both momentum and returns simultaneously.
-# If the naive effect is larger, confounders *inflate* the apparent predictive power.
+# 偏差方向能够揭示混杂结构。若朴素估计的绝对值小于 DML 估计，说明混杂因素*掩盖*了真实效应——例如，高波动率会同时降低动量和收益率。若朴素估计较大，则混杂因素会*夸大*表面上的预测能力。
 #
-# **What it changes downstream**: a position size derived from the raw slope inherits
-# whatever the confounders contributed to it. The adjusted estimate is the one to size on
-# when volatility and regime are not separately hedged, and the gap between the two is how
-# much the raw slope was carrying.
+# **这会如何影响下游操作**：根据原始斜率决定仓位时，会将混杂因素对斜率的贡献一并继承。若未对波动率和市场状态分别对冲，应使用调整后估计值确定仓位；两者的差异则表示原始斜率中包含了多少混杂影响。
 
 # %% [markdown]
-# ## 4. The Same Estimate, Assembled by Hand
+# <a id="4-the-same-estimate-assembled-by-hand"></a>
 #
-# `manual_dml_timeseries` from `case_studies/utils/causal.py` runs the three steps in the
-# open: cross-fit the two nuisance models over walk-forward folds with an embargo, take the
-# residuals, regress one on the other. Handed `groups`, it builds those folds over decision
-# times and reports a Driscoll-Kraay standard error; without them it would do both by row.
+# ## 4. 手动实现同一估计
+#
+# `case_studies/utils/causal.py` 中的 `manual_dml_timeseries` 会显式运行上述三个步骤：在带 embargo 的 walk-forward 折上交叉拟合两个干扰模型，计算残差，再以其中一个残差回归另一个。传入 `groups` 后，它会按决策时点构造各折并报告 Driscoll-Kraay 标准误；若不传入，则会按行处理两项操作。
 
 # %%
-# Use shared manual DML implementation
+# 使用共用的手动 DML 实现
 dml_result = manual_dml_timeseries(
     df[outcome_col].values,
     df[treatment_col].values,
@@ -418,26 +385,26 @@ print(f"95% CI (HAC): [{manual_ci[0]:.6f}, {manual_ci[1]:.6f}]")
 print(f"t-statistic (Driscoll-Kraay): {manual_t_hac:.2f}")
 
 # %% [markdown]
-# ## 5. Refutation Tests
+# <a id="5-refutation-tests"></a>
 #
-# **Critical for causal validity**: We validate the DML estimate using refutation tests.
+# ## 5. 反驳检验
 #
-# 1. **Temporal Placebo**: Regress Y on *lead* of T (should be ~0 if no reverse causality)
-# 2. **Block Permutation**: Shuffle treatment in blocks to preserve autocorrelation
-# 3. **Subset Stability**: Check if effect is stable across temporal subsets
+# **因果有效性的重要检查**：使用反驳检验验证 DML 估计。
+#
+# 1. **时间安慰剂**：用未来的 T 回归 Y（若不存在反向因果，系数应接近 0）。
+# 2. **区块置换**：按区块打乱处理变量，以保留自相关性。
+# 3. **子集稳定性**：检查效应在不同时间子集上是否稳定。
 
 # %%
 print("\n" + "=" * 60)
 print("REFUTATION TESTS")
 print("=" * 60)
 
-# The lead is taken within symbol; a row-level shift would mix ETFs at the boundary.
+# 在各标的内部向前移位；按行移位会在边界处混合不同 ETF。
 print("\n1. TEMPORAL PLACEBO TEST (lead of treatment)")
 df_placebo = df.sort_values([entity_col, mds.date_col]).copy()
 df_placebo["treatment_lead"] = df_placebo.groupby(entity_col)[treatment_col].shift(-FORWARD_HORIZON)
-# Back to date order before the fit. The shift needed entity-major rows; the folds need
-# every row of a decision time adjacent, and `manual_dml_timeseries` rejects groups that
-# are not sorted and contiguous rather than silently splitting one date across two folds.
+# 拟合前恢复按日期排序。移位操作需要将行排为实体优先；而交叉验证折要求同一决策时点的所有行相邻。`manual_dml_timeseries` 会拒绝未排序或不连续的分组，而不会悄然将同一天切分到两个折中。
 df_placebo = (
     df_placebo.dropna(subset=["treatment_lead", outcome_col])
     .sort_values(mds.date_col, kind="stable")
@@ -464,36 +431,23 @@ else:
     print("   Insufficient data for placebo test")
 
 # %% [markdown]
-# **Reading the temporal placebo.** A ratio near one is what this test returns here, and it
-# is not evidence of reverse causality. The treatment is a momentum signal that barely moves
-# over 21 trading days, so the horizon-shifted placebo is nearly the same variable as the
-# real treatment and reproduces a similar effect. For a treatment this persistent, the
-# shifted-signal placebo cannot refute anything.
+# **解读时间安慰剂。** 此处的检验结果比率接近 1，但这并不意味着存在反向因果。处理变量是一个 21 个交易日内变化很小的动量信号，因此按预测期限平移后的安慰剂变量几乎与真实处理变量相同，会产生相似效应。对如此持续的处理变量而言，这种信号平移安慰剂无法反驳任何内容。
 #
-# The block permutation below is the refuter that can, because it breaks the alignment
-# between treatment and outcome while keeping the treatment's own persistence intact - but
-# only if the blocks are built along time.
+# 下方的区块置换检验能够进行反驳，因为它在保留处理变量自身持续性的同时，打破处理与结果之间的对齐关系——但前提是区块按时间构造。
 
 # %% [markdown]
-# ### Blocks Along Time, Not Along Rows
+# <a id="blocks-along-time-not-along-rows"></a>
 #
-# `block_permute` given a bare array counts `BLOCK_SIZE` in the positions it is handed. On
-# this frame that is about a fifth of one day's cross-section, so a "block" is a handful of
-# ETFs on a single day. Permuting those destroys the serial dependence the test is supposed
-# to preserve, which is the iid shuffle `block_permute`'s own docstring warns makes placebo
-# tests too easy to pass.
+# ### 按时间构造区块，而非按行
 #
-# Passing `groups` and `units` makes it permute within each ETF, where `BLOCK_SIZE` counts
-# that ETF's own ordered trading days and a block is the three weeks the name promises.
+# 若向 `block_permute` 传入普通数组，`BLOCK_SIZE` 就会按照数组位置计数。在此面板中，这约为一个日横截面的五分之一，因此所谓的“区块”只包含同一天的少数 ETF。打乱这些区块会破坏检验原本要保留的序列相关性。`block_permute` 自身的文档字符串也提醒，独立同分布的打乱会让安慰剂检验过于容易通过。
 #
-# Each placebo also runs the estimator being tested, with the same fold count and embargo. A
-# placebo fitted on three folds against an estimate fitted on five is a different estimator
-# on a different number of cross-fitted rows, and the null would then be centred wherever
-# that difference puts it rather than where the absence of an effect does. The observed
-# statistic itself moves between the two settings.
+# 传入 `groups` 和 `units` 后，置换会在每只 ETF 内部进行；此时 `BLOCK_SIZE` 按该 ETF 自身有序的交易日计数，一个区块对应参数所指的三周。
+#
+# 每项安慰剂检验都会运行待检验的估计器，并保持折数和 embargo 一致。若将基于三个折拟合的安慰剂与基于五个折的估计结果比较，实际比较的就是不同估计器和不同数量的交叉拟合行；零分布的中心反映的将是这些差异，而非无效应状态。观测统计量本身也会随这两种设置而变化。
 
 # %%
-# Test 2: Block Permutation Test (uses shared block_permute)
+# 检验 2：区块置换检验（使用共用的 block_permute）
 print(f"\n2. BLOCK PERMUTATION TEST ({N_PLACEBO_PERMUTATIONS} permutations)")
 placebo_effects = []
 placebo_t_stats = []
@@ -518,7 +472,7 @@ for i in range(N_PLACEBO_PERMUTATIONS):
             df_perm[outcome_col].values,
             df_perm[treatment_col].values,
             df_perm[confounder_cols].values,
-            n_folds=CV_FOLDS,  # the estimate's own setting; see the markdown above
+            n_folds=CV_FOLDS,  # 与原始估计使用相同设置；见上方 Markdown 说明
             embargo=LABEL_HORIZON,
             groups=decision_times,
             horizon=FORWARD_HORIZON,
@@ -541,40 +495,22 @@ if len(placebo_effects) < PERMUTATION_MIN_SUCCESS:
     )
 
 # %% [markdown]
-# ### Compared on t-Statistics, Not on Effect Sizes
+# <a id="compared-on-t-statistics-not-on-effect-sizes"></a>
 #
-# Permuting the treatment also frees it from the controls. The second stage regresses the
-# residualized outcome on the residualized treatment, so whatever the controls explain leaves
-# the denominator; a permuted treatment is no longer explained by them, its residual variance
-# is larger, and a placebo effect is mechanically smaller than the observed one whether or not
-# there is anything to find. Comparing raw effects against that distribution reports
-# significance the standard error does not support. Each permutation's t-statistic divides by
-# its own standard error, so the scale cancels and only the alignment between treatment and
-# outcome is left.
+# ### 比较 t 统计量，而非效应大小
 #
-# The p-value is the fraction of the placebo distribution at least as extreme as the observed
-# statistic, and it carries a plus-one correction because the observed statistic is itself one
-# draw that distribution could produce. Without the correction, a run in which no placebo
-# reaches it reports zero, which no finite number of permutations can establish. With n draws
-# the smallest reportable value is 1 / (n + 1), printed beside it as the floor. It is not a
-# false discovery rate, which is what this quantity used to be called.
+# 置换处理变量也会使其与控制变量脱离。第二阶段用残差化处理变量回归残差化结果变量，因此分母中会留下控制变量能够解释的部分；被置换的处理变量不再能由控制变量解释，其残差方差会更大。无论是否存在效应，安慰剂效应都会机械地小于观测效应。若直接比较原始效应值和其零分布，就会报告标准误并不支持的显著性。每次置换的 t 统计量都除以自身标准误，从而抵消尺度影响，只保留处理变量与结果变量之间的对齐关系。
 #
-# **What cancelling the scale does not buy.** It removes one known bias and does not make the
-# test calibrated. A permutation test is valid when the permuted labels are exchangeable under
-# the null, and a treatment that persistent confounders predict is not: the shuffle breaks the
-# confounding along with the effect, so an estimate that is itself biased sits far from its own
-# permutation null and the test reports that distance. Measured on twelve synthetic panels with
-# a true effect of exactly zero and persistent AR(1) confounders, the studentized comparison
-# still rejects at the conventional five percent level on five of the twelve, against eleven for
-# the raw-effect comparison. `10_case_study_insights` carries that measurement. Read the count below as a comparison against a shuffle
-# rather than as a significance level.
+# p 值表示安慰剂分布中至少与观测统计量同样极端的比例，并加入 plus-one 修正，因为观测统计量本身也是该分布可能产生的一个样本。若没有修正，某次运行中若所有安慰剂统计量都未达到观测值，就会报告零；有限次置换无法证明概率为零。若有 n 次抽样，最小可报告值为 1/(n+1)，并会作为下限一并打印。它不是错误发现率；该数值此前曾被误称为错误发现率。
+#
+# **抵消尺度影响并不意味着什么。** 它只消除一种已知偏差，并不会让检验自动校准。在零假设下，置换标签必须具有可交换性，置换检验才有效；但持续性混杂因素能够预测处理变量，因此并不满足这一点。置换会同时破坏混杂关系和真实效应，所以即使原始估计本身有偏，它也可能远离自身的置换零分布，检验结果反映的只是这种距离。在 12 个真实效应恰为零且混杂因素具有持续 AR(1) 结构的合成面板上，使用 studentized 统计量的比较仍有 5 个在常见的 5% 水平拒绝零假设；原始效应比较则有 11 个。`10_case_study_insights` 汇总了这一测量。下方计数应视为与置换结果的比较，而非显著性水平。
 
 # %%
 if len(placebo_t_stats) > 10:
     placebo_mean = np.mean(placebo_t_stats)
     placebo_std = np.std(placebo_t_stats)
     z_score = (manual_t_hac - placebo_mean) / placebo_std if placebo_std > 0 else np.inf
-    # The plus-one correction is why the floor below is 1 / (n + 1); see the markdown above.
+    # plus-one 修正使得下方报告的最小值为 1 / (n + 1)；详见上方 Markdown 说明。
     permutation_p = empirical_permutation_p(np.asarray(placebo_t_stats), manual_t_hac)
 
     print(f"   Placebo t mean: {placebo_mean:.4f}")
@@ -600,29 +536,12 @@ else:
     permutation_p = None
 
 # %% [markdown]
-# **The z-score and the p-value can disagree, and the count is the one that holds.** The
-# z-score measures how far the observed t-statistic sits from the placebo *mean* in placebo
-# standard deviations, which is a statement about a normal distribution centred where the
-# placebos are. The permutation p-value counts how many placebo draws reach its magnitude.
-# When the placebo distribution is not centred near zero the two answer different questions,
-# and only the count is a statement about the null the test actually built. Read the count
-# printed above, and the mean and standard deviation beside it, before reading the z-score.
+# **z-score 和 p 值可能给出不同结论，应以计数为准。** z-score 衡量观测 t 统计量距离安慰剂*均值*有多少个安慰剂标准差，因此对应的是以安慰剂均值为中心的正态分布。置换 p 值则统计安慰剂抽样中有多少个达到或超过观测统计量的幅度。当安慰剂分布的中心不接近零时，二者回答不同问题；只有计数是针对该检验实际构造的零假设给出的结论。解读 z-score 前，应先查看上方打印的计数及其旁边的均值和标准差。
 #
-# **This null is not centred at zero, and that is worth looking at rather than reporting.**
-# A permutation that implemented "no association" would put the placebo statistics around
-# zero. Two obvious explanations do not survive a check: demeaning the fitted residuals by
-# symbol leaves the placebo estimates positive, and so does demeaning them by date, so
-# neither a preserved between-symbol nor a preserved between-date component accounts for it.
-# What does is not settled here. Until it is, the count is the statistic to read - it asks
-# how often a permuted treatment reaches the observed statistic, which stays a fair question
-# whatever the distribution's centre - and the z-score, which measures distance from that
-# centre in placebo standard deviations, is a statement about a distribution the test has not
-# explained.
+# **该零分布并非以零为中心，值得关注，而不应掩盖。** 若置换真正实现了“无关联”，安慰剂统计量应围绕零分布。两种显而易见的解释经检查后都不成立：按标的去均值后安慰剂估计仍为正，按日期去均值也如此，因此这既不是保留了标的间成分，也不是保留了日期间成分所致。这里尚未确定真正原因。在此之前，应阅读计数统计量——它回答的是无论分布中心在哪里，置换处理变量达到观测统计量的频率；而 z-score 衡量的是与安慰剂均值之间的距离，单位为安慰剂标准差，它描述的分布机制尚未得到解释。
 
 # %% [markdown]
-# The two halves are cut at a decision time rather than at a row, so neither holds a
-# fragment of a cross-section. That is the same reason the subsample near the top keeps
-# whole dates.
+# 两个子集的分界设在决策时点，而非行号处，因此都不会包含不完整的横截面。这与上方子采样保留完整日期的原因相同。
 
 # %%
 print("\n3. SUBSET STABILITY TEST (temporal halves)")
@@ -668,9 +587,11 @@ else:
     print("   Insufficient data for subset test")
 
 # %% [markdown]
-# ## 6. Nuisance Model Sensitivity
+# <a id="6-nuisance-model-sensitivity"></a>
 #
-# DML results depend on the quality of nuisance models. Let's compare different choices.
+# ## 6. 干扰模型敏感性
+#
+# DML 结果取决于干扰模型的质量。下面比较不同的模型选择。
 
 # %%
 results = []
@@ -702,9 +623,7 @@ print("\n" + "=" * 60)
 print("NUISANCE MODEL SENSITIVITY")
 print("=" * 60)
 print(sensitivity_df.to_string(index=False))
-# A ratio of magnitudes reports 1.00x, which reads as no spread at all, when the
-# specifications straddle zero symmetrically - the one case where the nuisance choice
-# changes the conclusion rather than its size. The signed range cannot do that.
+# 若不同设定的效应估计以零为中心对称分布，按绝对值计算的比率会报告 1.00x，看起来完全没有分散；但这是干扰模型选择会改变结论而非仅改变效应大小的唯一情形。有符号的范围能够显示这一点。
 lo = float(sensitivity_df["ATE Estimate"].min())
 hi = float(sensitivity_df["ATE Estimate"].max())
 print(
@@ -714,7 +633,9 @@ print(
 print(f"  Specifications agreeing in sign: {'all' if lo * hi > 0 else 'not all'}")
 
 # %% [markdown]
-# ## 7. Results Summary
+# <a id="7-results-summary"></a>
+#
+# ## 7. 结果总结
 
 # %%
 print("\n" + "=" * 60)
@@ -751,32 +672,26 @@ for key, value in results_summary.items():
         print(f"{key}: {value}")
 
 # %% [markdown]
-# ## Key Methodological Points
+# <a id="key-methodological-points"></a>
 #
-# ### The four choices that decide whether the estimate means anything
-# 1. **Cross-fitting with purging and embargo**, over decision times rather than rows.
-#    Purging drops training rows whose labels overlap the test window; the embargo adds a
-#    buffer after it (Chernozhukov et al. 2017, de Prado 2018).
-# 2. **Driscoll-Kraay standard errors**, so the serial-correlation correction is applied
-#    along time and the cross-sectional dependence within a date is absorbed rather than
-#    counted as extra observations.
-# 3. **Block permutation within entity**, so the placebo distribution is built from a
-#    treatment that keeps its persistence.
-# 4. **A nuisance-model sweep**, because the point estimate depends on the first stage and
-#    the spread across specifications is the honest width of the finding.
+# ## 关键方法选择
+#
+# <a id="the-four-choices-that-decide-whether-the-estimate-means-anything"></a>
+#
+# ### 决定估计是否有意义的四项选择
+# 1. **带清除和隔离期的交叉拟合**，按决策时点而非按行拆分。清除会删除标签与测试窗口重叠的训练行；隔离期在测试窗口之后增加缓冲（Chernozhukov et al. 2017，de Prado 2018）。
+# 2. **Driscoll-Kraay 标准误**，使序列相关校正沿时间维度进行，同一日期内的横截面依赖被吸收，而不被计作额外观测。
+# 3. **实体内的分块置换**，使安慰剂分布基于保留了自身持续性的处理变量构建。
+# 4. **干扰模型扫描**，因为点估计取决于第一阶段，不同规格之间的差异才如实体现该发现的宽度。
 
 # %% [markdown]
-# ### Three Intervals on One Effect
+# <a id="three-intervals-on-one-effect"></a>
 #
-# The notebook produces three statements of uncertainty about the same quantity, and they do
-# not agree. EconML's `ate_interval` treats the residualized observations as independent
-# draws. The manual DML path reports a Driscoll-Kraay standard error, which aggregates by
-# decision time and absorbs whatever the ETFs share on a day. The permutation test compares
-# the estimate against a null built by shuffling the treatment within each ETF.
+# ### 同一效应的三种区间
 #
-# The spread between them is not a defect in any one of them. It is the price of the panel:
-# an interval is only as good as its account of what is independent, and 52,000 ETF-days are
-# not 52,000 independent observations.
+# 本笔记本对同一数量给出三种不确定性描述，结果并不一致。EconML 的 `ate_interval` 将残差化观测视为独立抽样。手动 DML 路径报告 Driscoll-Kraay 标准误，它按决策时点汇总并吸收 ETF 在同一天共享的因素。置换检验则将估计与在每只 ETF 内打乱处理变量构建的零假设分布比较。
+#
+# 三者之间的差异不代表任何一个本身有缺陷。这是面板结构带来的代价：区间是否可靠取决于它对独立性的描述是否正确，而 52,000 个 ETF-日并非 52,000 个独立观测。
 
 # %%
 se_inflation = se_hac / se_iid
@@ -810,32 +725,16 @@ if permutation_p is not None:
     print(f"Permutation p-value: {permutation_p:.4f}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **DML is an adjusted estimate, not a free lunch**. The orthogonalized
-#    coefficient is interpretable as a causal effect only under the maintained
-#    assumptions: pre-treatment controls are sufficient, positivity holds, no
-#    interference, and the specified DAG is correct.
+# ## 要点
 #
-# 2. **The robust standard error has to match the data's axis.** Overlapping 21-day labels
-#    make the iid standard error too small, and on a stacked panel the ordinary Newey-West
-#    correction fixes that along the wrong axis: its lags run across the cross-section.
-#    Driscoll-Kraay aggregates by decision time first, which is what the SE inflation
-#    printed above measures.
+# 1. **DML 是经调整的估计，并非免费午餐**。只有在所维持的假设成立时，正交化系数才能解释为因果效应：处理前控制变量充分、正值性成立、不存在干扰效应，以及所指定的 DAG 正确。
 #
-# 3. **Manual DML matches EconML conceptually and differs numerically.** The point estimate
-#    moves with nuisance-model flexibility, and the sweep in section 6 shows by how much.
-#    Neyman orthogonality is a guarantee about first-order sensitivity to nuisance error,
-#    not about agreement across nuisance choices.
+# 2. **稳健标准误必须匹配数据的维度。** 重叠的 21 日标签会使 iid 标准误过小；在堆叠面板上，普通 Newey-West 校正却沿错误的维度处理问题：它的滞后跨越了横截面。Driscoll-Kraay 先按决策时点汇总；上方打印的标准误膨胀幅度度量的正是这一差异。
 #
-# 4. **A refutation counts in the units its name claims.** Block permutation preserves
-#    autocorrelation only when the blocks run along an entity's own trading days; on a
-#    flattened panel the same call permutes a slice of one day's cross-section, which is
-#    the iid shuffle the test exists to avoid. The same is true of the walk-forward folds
-#    and of the temporal halves.
+# 3. **手动 DML 与 EconML 在概念上一致，数值上不同。** 点估计随干扰模型的灵活性变化，第 6 节的扫描展示变化幅度。Neyman 正交性提供的是关于干扰估计误差一阶敏感性的保证，而不是不同干扰模型选择所得结果相同。
 #
-# 5. **The sign of the confounding bias is a result, not a rule.** Here the controls change
-#    the momentum slope in one direction; on the crypto funding premium in
-#    `02_dowhy_causal_graph` they change it in the other. The comparison printed above says
-#    which happened on this data, and it is the printed numbers, not this sentence, that
-#    settle it.
+# 4. **反驳检验必须按其名称所指的单位计数。** 只有区块沿每个实体自身的交易日排列，分块置换才会保留自相关。在展平的面板上，同一调用置换的却是某一天横截面的一部分，相当于该检验本来要避免的 iid 打乱。滚动前推折和按时间划分的两半也有相同要求。
+#
+# 5. **混杂偏差的符号是结果，不是规则。** 在这里，控制变量使动量斜率沿一个方向变化；在 `02_dowhy_causal_graph` 的加密资金费率溢价中，它们使斜率沿另一个方向变化。上方打印的比较说明这份数据上发生了什么；作出判定的是打印的数字，而不是这句话。

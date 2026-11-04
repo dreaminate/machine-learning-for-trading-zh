@@ -1,20 +1,14 @@
-"""A ``columns=`` projection narrows the load and must not narrow the recorded identity.
+"""``columns=`` 投影会缩小加载列的范围，但不能改变记录的 identity。
 
-``load_modeling_dataset`` derives ``feature_names`` from the joined frame, and that list is
-hashed into every registered run twice: directly as ``computation.feature_names`` and again
-inside ``computation.input_data_spec``, both of which ``training_hash_from_spec`` covers. So
-a caller that asks for seven of seventy-four columns to save memory would, without this,
-re-key every run its case study has registered - for a change that reads the same artifacts,
-retains the same values in the columns it keeps, and computes the same estimate.
+``load_modeling_dataset`` 会从连接后的数据帧推导 ``feature_names``，该列表会被纳入每个已注册 run 的 hash 两次：一次直接写入
+``computation.feature_names``，另一次写入 ``computation.input_data_spec``；两处都由 ``training_hash_from_spec`` 覆盖。因此，
+如果调用方为了节省内存只请求 74 列中的 7 列，若不做此保护，案例研究已注册的每个 run 都会被重新分配 key；但该变化读取的产物相同，
+保留列中的值也相同，最终计算出的估计值也相同。
 
-``build_modeling_input_lineage`` already states the rule for the same event in the other
-direction, about why ``feature_dtype`` is written only when it is not the default: a key that
-moves the fingerprint of a case study whose declaration did not change invalidates every run
-registered against it.
+``build_modeling_input_lineage`` 已从相反方向说明同一原则，也解释了为何只有 ``feature_dtype`` 非默认值时才会写入它：若案例研究的声明未变，
+某个 key 却改变了它的 fingerprint，就会使依赖该 fingerprint 注册的每个 run 失效。
 
-The control is the last test. Without it, the fingerprint comparison would pass just as well
-against an implementation that projects nothing at all, which is the outcome the parameter
-exists to avoid.
+最后一个测试是对照组。若没有它，即使某个实现完全没有做投影，fingerprint 比较也可能照样通过；而这正是该参数要避免的情况。
 """
 
 from __future__ import annotations
@@ -48,8 +42,7 @@ def test_a_projected_load_records_the_panels_feature_list_not_its_own(
     full = load_modeling_dataset(CASE, "fwd_ret_1d")
     projected = load_modeling_dataset(CASE, "fwd_ret_1d", columns=PROJECTION)
 
-    # Order, not just membership: the payload is json.dumps(..., sort_keys=True), which sorts
-    # dict keys and leaves list order alone, so a reordering moves the fingerprint too.
+    # 不只检查成员是否相同，也检查顺序：payload 使用 json.dumps(..., sort_keys=True)，它会排序 dict 键但保留 list 顺序，因此重排也会改变 fingerprint。
     assert projected.panel_feature_names == full.feature_names
 
 
@@ -68,7 +61,7 @@ def test_a_projection_does_not_move_the_input_lineage_fingerprint(
 def test_feature_names_still_describes_the_frame_the_caller_was_handed(
     seeded_case_study: Path,  # noqa: F811
 ) -> None:
-    """The two lists are different things, and the projected load is where that shows."""
+    """这两个列表含义不同，投影加载能体现这种区别。"""
     from utils.modeling import load_modeling_dataset
 
     projected = load_modeling_dataset(CASE, "fwd_ret_1d", columns=PROJECTION)
@@ -81,7 +74,7 @@ def test_feature_names_still_describes_the_frame_the_caller_was_handed(
 def test_an_unprojected_load_records_exactly_what_it_always_did(
     seeded_case_study: Path,  # noqa: F811
 ) -> None:
-    """The new field must be inert when nothing is projected, or it moves every fingerprint."""
+    """未执行投影时，新字段必须保持不生效，否则会改变每个 fingerprint。"""
     from utils.modeling import load_modeling_dataset
 
     full = load_modeling_dataset(CASE, "fwd_ret_1d")
@@ -91,19 +84,18 @@ def test_an_unprojected_load_records_exactly_what_it_always_did(
 
 
 def test_the_fingerprint_comparison_can_fail(seeded_case_study: Path) -> None:  # noqa: F811
-    """Control: the lineage fingerprint does move when the recorded feature list moves.
+    """对照组：记录的 feature 列表变化时，lineage fingerprint 确实会变化。
 
-    Without this, the equality above is satisfied by any implementation whose fingerprint is
-    insensitive to ``feature_names``, including one that never projects.
+    若没有该测试，上方的相等断言会被任何对 ``feature_names`` 不敏感的 fingerprint 实现满足，包括完全不执行投影的实现。
     """
     from utils.modeling import load_modeling_dataset
 
     full = load_modeling_dataset(CASE, "fwd_ret_1d")
     projected = load_modeling_dataset(CASE, "fwd_ret_1d", columns=PROJECTION)
 
-    # What the projected load WOULD have registered if the projection reached the identity.
+    # 若投影也进入 identity，本次投影加载本应注册的内容。
     projected.panel_feature_names = list(projected.feature_names)
-    projected._input_lineage = None  # noqa: SLF001 - re-derive under the narrowed list
+    projected._input_lineage = None  # noqa: SLF001 - 在缩小后的列表上重新推导
 
     assert projected.feature_names != full.feature_names
     assert _lineage(projected)["fingerprint"] != _lineage(full)["fingerprint"]
@@ -152,11 +144,10 @@ def _seed_colliding(tmp_path: Path) -> None:
 def test_a_name_carried_by_both_artifacts_is_refused_rather_than_guessed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """polars suffixes the second one ``_t``, and its position is not recoverable here.
+    """polars 会给第二个同名列加上 ``_t`` 后缀，这里无法还原其原始位置。
 
-    No case study has such a name - checked across all eight on 2026-09-11 - so a projected
-    load refuses rather than registering an identity that differs from the unprojected load's.
-    An unprojected load is unaffected, because it reads ``feature_names`` itself.
+    截至 2026-09-11，检查过的八个案例研究都没有这种列名；因此，投影加载会拒绝执行，而不是注册一个与未投影加载不同的 identity。
+    未投影加载不受影响，因为它会直接读取 ``feature_names``。
     """
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
     _seed_colliding(tmp_path)
@@ -174,7 +165,7 @@ def test_a_name_carried_by_both_artifacts_is_refused_rather_than_guessed(
     cv_window._fold_splits.cache_clear()
     cv_window._load_setup_yaml.cache_clear()
     try:
-        modeling.load_modeling_dataset(CASE, "fwd_ret_1d")  # unprojected: still fine
+        modeling.load_modeling_dataset(CASE, "fwd_ret_1d")  # 未投影：仍可正常加载
 
         with pytest.raises(ValueError, match=f"both carry.*{COLLIDING}"):
             modeling.load_modeling_dataset(CASE, "fwd_ret_1d", columns=["beta"])

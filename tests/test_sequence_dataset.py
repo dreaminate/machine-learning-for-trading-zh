@@ -1,16 +1,12 @@
-"""Correctness tests for case_studies/utils/sequence_dataset.py.
+"""测试 ``case_studies/utils/sequence_dataset.py`` 的正确性。
 
-These tests encode the methodology property that every DL case study
-depends on: the first validation sequence must predict the target at
-val_start, using an input window that may extend back into train (this
-is legal because features at times ≤ val_start are already known at
-val_start; only labels after val_start are held out).
+这些测试固定所有深度学习案例依赖的方法契约：第一条验证序列必须预测
+``val_start`` 时点的目标；其输入窗口可以向前延伸至训练期。这样处理是合规的，因为
+``val_start`` 时已经知道该时点及此前的特征，只有 ``val_start`` 之后的标签被留出。
 
-A test failure here means validation sequences have a warmup-drop bug
-where the first `lookback` trading days of each val fold are silently
-discarded — this inflates DL Sharpe on adversarial sample-period
-exclusions and diverges from how the model would be deployed in
-production.
+如果测试失败，说明验证序列存在预热期丢弃问题：每个验证折开头 ``lookback`` 个交易日
+被静默删除。该问题会在不利样本期排除条件下高估深度学习策略的 Sharpe，并偏离模型的
+实际生产部署方式。
 """
 
 from __future__ import annotations
@@ -35,9 +31,9 @@ def _synthetic_fold_df(
     val_end: str = "2021-06-30",
     freq: str = "B",
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series, pd.Timestamp, pd.Timestamp]:
-    """Build a synthetic panel: N symbols × business days train+val.
+    """构造包含 N 个标的、覆盖训练期与验证期工作日的合成面板。
 
-    Returns (df, train_mask, val_mask, val_start_ts, val_end_ts).
+    返回 ``(df, train_mask, val_mask, val_start_ts, val_end_ts)``。
     """
     all_dates = pd.date_range(train_start, val_end, freq=freq)
     rows = []
@@ -65,12 +61,11 @@ def _synthetic_fold_df(
 
 
 def test_val_sequence_starts_at_val_start():
-    """Every symbol's first val sequence should have target == val_start.
+    """每个标的第一条验证序列的目标时点都应等于 ``val_start``。
 
-    This is the core correctness property: in production, on val_start
-    we have all pre-val features available and must emit a prediction
-    for val_start. The prior (buggy) implementation discards the first
-    `lookback` rows of each val fold.
+    这是核心正确性要求：生产环境到达 ``val_start`` 时，验证期之前的全部特征均已可用，
+    模型必须为 ``val_start`` 生成预测。此前的错误实现会丢弃每个验证折开头
+    ``lookback`` 行。
     """
     from case_studies.utils.sequence_dataset import prepare_fold_sequence_stores
 
@@ -91,7 +86,7 @@ def test_val_sequence_starts_at_val_start():
 
     assert fold_info["val_sequences"] > 0, "No val sequences generated"
 
-    # For each symbol, find the first sequence's target timestamp
+    # 对每个标的查找第一条序列的目标时间戳
     for symbol_id in range(val_store.n_symbols):
         end_positions = val_store.end_idx[val_store.symbol_idx == symbol_id]
         if len(end_positions) == 0:
@@ -107,7 +102,7 @@ def test_val_sequence_starts_at_val_start():
 
 
 def test_val_sequence_count_matches_val_calendar_days():
-    """Number of val sequences per symbol == number of val-period rows."""
+    """每个标的的验证序列数量应等于验证期记录数。"""
     from case_studies.utils.sequence_dataset import prepare_fold_sequence_stores
 
     df, train_mask, val_mask, val_start_ts, val_end_ts = _synthetic_fold_df()
@@ -208,10 +203,9 @@ def test_declared_validation_keys_equal_sequence_store(missing_validation_row):
 
 
 def test_val_sequence_targets_never_include_train_period():
-    """No val sequence should have a target timestamp < val_start.
+    """任何验证序列的目标时间戳都不得早于 ``val_start``。
 
-    Train-tail rows are used for priming input features only; their
-    labels must not appear as val targets (that would be leakage).
+    训练期尾部记录只用于填充输入特征，其标签不得作为验证目标，否则会造成泄漏。
     """
     from case_studies.utils.sequence_dataset import prepare_fold_sequence_stores
 
@@ -242,11 +236,10 @@ def test_val_sequence_targets_never_include_train_period():
 
 
 def test_backwards_compatible_without_val_start():
-    """Omitting val_start should preserve the legacy behavior exactly.
+    """省略 ``val_start`` 时，应完整保留旧版行为。
 
-    This ensures existing callers that don't pass val_start get the
-    same (buggy, but known) output — the fix is opt-in via val_start.
-    The legacy path may be removed in a later commit.
+    这样可保证未传入 ``val_start`` 的现有调用方仍得到相同的已知输出；修正路径通过
+    ``val_start`` 显式启用。旧路径可能在后续提交中移除。
     """
     from case_studies.utils.sequence_dataset import prepare_fold_sequence_stores
 
@@ -262,11 +255,11 @@ def test_backwards_compatible_without_val_start():
         date_col="timestamp",
         entity_col="symbol",
         lookback=lookback,
-        # val_start intentionally omitted — legacy behavior
+        # 有意省略 val_start，以检查旧版行为
     )
 
-    # In legacy mode, first val sequence should be at position `lookback`
-    # within the val slice (the bug we're documenting).
+    # 在旧版模式下，第一条验证序列应位于验证切片的 ``lookback`` 位置；
+    # 这里固定的是该已知行为。
     for symbol_id in range(val_store.n_symbols):
         end_positions = val_store.end_idx[val_store.symbol_idx == symbol_id]
         if len(end_positions) == 0:

@@ -20,8 +20,8 @@ import re
 import subprocess
 from pathlib import Path
 
-# A pull request "closes" an issue only through a keyword GitHub itself honours.
-# "See #12" or "related to #12" leaves the issue open after the merge.
+# 拉取请求只有通过 GitHub 本身认可的关键字才能“关闭”议题。
+# "See #12" 或 "related to #12" 会使议题在合并后仍保持打开。
 CLOSES = re.compile(
     r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b\s*:?\s*"
     r"(#\d+|https://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
@@ -30,9 +30,8 @@ CLOSES = re.compile(
 AI_DISCLOSED = re.compile(
     r"\b(ai|llm|claude|copilot|chatgpt|gpt-|codex|cursor|gemini|agent)\b", re.IGNORECASE
 )
-# A notebook's .ipynb is generated from its .py. A commit carrying the .ipynb
-# alone did not come through jupytext, so the pair is out of sync and the
-# provenance stamp no longer describes the source beside it.
+# Notebook 的 .ipynb 由 .py 生成。只包含 .ipynb 的提交没有经过 Jupytext，
+# 因此配对文件不同步，来源记录也不再描述旁边的源文件。
 NOTEBOOK = re.compile(r"^(.+)\.ipynb$")
 
 
@@ -50,11 +49,10 @@ def changed_files(base: str, head: str) -> list[str]:
 
 
 def top_level_areas(paths: list[str]) -> set[str]:
-    """The chapter or top-level directory each path belongs to.
+    """每个路径所属的章节或顶层目录。
 
-    Two chapters in one pull request is the signal that it bundles unrelated
-    fixes. A test beside the fix is not a second area, so ``tests/`` and the
-    repository's shared directories do not count.
+    一个拉取请求涉及两个章节，是捆绑不相关修复的信号。
+    与修复对应的测试不算第二个区域，因此 ``tests/`` 和仓库的共享目录不计入。
     """
     shared = {"tests", "utils", "data", ".github", "docs"}
     areas = set()
@@ -154,13 +152,11 @@ CONTRIBUTING = (
 
 
 def render(pr: int, findings: list[dict[str, str]]) -> str:
-    """The maintainer's report, and under it a reply they can paste or ignore.
+    """维护者报告，其下附有可由维护者粘贴或忽略的回复。
 
-    Two audiences in one file deliberately. The findings are addressed to whoever is
-    deciding what to do with the pull request; the reply is addressed to the
-    contributor and is sent by a person or not at all. An earlier version of this was
-    the comment itself, which is why it spoke only to the contributor and promised to
-    update itself.
+    有意在一个文件中面向两类读者。发现面向决定如何处理拉取请求的人，
+    回复则面向贡献者，且只能由人发送，否则就不发送。
+    早期版本本身就是评论，因此只对贡献者说话，并承诺自行更新。
     """
     if not findings:
         return (

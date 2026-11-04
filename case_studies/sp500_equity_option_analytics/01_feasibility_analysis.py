@@ -14,49 +14,42 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity + Option Analytics: Feasibility Analysis
+# <a id="sp-500-equity--option-analytics-feasibility-analysis"></a>
 #
-# Before building a trading strategy it is worth asking whether the data can support one at all.
-# This notebook does that and nothing else: it fits no model and makes no forecast.
+# # 标普 500 股票与期权分析：可行性分析
 #
-# The strategy being checked is described in `config/setup.yaml`. Once a week it ranks S&P 500
-# constituents by a number read off their listed options, and buys the shares at the top of that
-# ranking. It holds shares, never options: the option market supplies the opinion, and the equity
-# market is where the position is taken. That file says which stocks it may hold, on which day of
-# the week it decides, what it assumes a trade costs, and how the history is divided between
-# designing the strategy and testing it. This notebook checks each of those assumptions against the
-# data and reports what it finds.
+# 在构建交易策略前，值得先问数据是否足以支持它。本 notebook 只做这件事：不拟合任何模型，也不作预测。
 #
-# ## Learning objectives
+# 要检查的策略见 `config/setup.yaml`。它每周按一个从上市期权读取的数值对标普 500 成分股排序，并买入排名靠前的股票。策略持有股票，从不持有期权：期权市场提供判断，股票市场才是建仓的地方。该文件说明策略可以持有哪些股票、每周哪一天作出决策、假设交易成本是多少，以及如何将历史划分为策略设计期和测试期。本 notebook 会逐项用数据检查这些假设并报告结果。
 #
-# By the end of this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Read an implied volatility off an option surface summary, and find out what a dataset does
-#   with a calculation that failed before computing anything from the column
-# - Describe a universe of several hundred stocks by the property the strategy's cost model is
-#   sensitive to, rather than by counting its members
-# - Explain why the number of stocks carrying an option quote swings on a monthly cycle, from the
-#   expiration calendar rather than from anything the strategy does
-# - See why a charge quoted per share and a charge quoted as a percentage are different assumptions
-#   about friction, not two units for the same one
-# - Measure a move between the two prices a position is actually opened and closed at, then read
-#   off one chart what fraction of those moves are larger than the cost of trading them
-# - Measure how much of a ranking across stocks is left by the next decision date, computing the
-#   correlation between two orderings rather than inside a single stock's history
-# - Check that a walk-forward split fits the history available and leaves the test period unread
+# ## 学习目标
 #
-# ## Book reference
+# 完成本 notebook 后，你将能够：
 #
-# Chapter 6, Sections 6.2-6.6. This notebook reads the daily implied volatility surface summary,
-# daily share prices and `config/setup.yaml`, and writes nothing.
+# - 从期权曲面汇总中读取隐含波动率，并在用该列计算任何内容前，查明数据集如何记录计算失败
+# - 用策略成本模型敏感的属性描述数百只股票构成的投资范围，而非只统计成员数量
+# - 说明股票期权报价数为何按月周期波动，原因来自到期日历，而非策略本身
+# - 说明按股报价与按百分比报价的收费为何代表对摩擦成本的不同假设，而非同一收费的两种单位
+# - 测量仓位实际开仓价与平仓价之间的价格变动，并从一张图中读出变动超过交易成本的比例
+# - 测量一个横跨股票的排序到下一决策日还保留多少：计算两个排序之间的相关性，而非单只股票历史内部的相关性
+# - 检查滚动前推划分是否符合现有历史长度，并确保测试期未被查看
 #
-# ## Prerequisites
+# <a id="book-reference"></a>
 #
-# None beyond what the sections below define. A reader who has not traded an option will find the
-# instrument, its price and implied volatility explained where they are first used.
+# ## 书中参考
+#
+# 第 6 章第 6.2–6.6 节。本 notebook 读取每日隐含波动率曲面汇总、每日股票价格和 `config/setup.yaml`，不写入任何内容。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# 除下文各节所定义的内容外，无其他前置要求。没有期权交易经验的读者可以在这些概念首次使用处找到期权合约、期权价格和隐含波动率的说明。
 
 # %%
-"""S&P 500 Equity + Option Analytics - Feasibility Analysis."""
+"""标普 500 股票与期权分析——可行性分析。"""
 
 import datetime as dt
 
@@ -87,36 +80,19 @@ START_DATE = "2017-01-01"
 END_DATE = "2021-12-31"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything the strategy assumes is declared in `config/setup.yaml`, and this notebook reads those
-# values rather than repeating them, so the two can never disagree. Four groups of settings matter
-# here, and each one decides something the sections below test.
+# ## 配置
 #
-# **How the history is divided.** The sample runs from the start of 2017 to the end of 2021. The
-# final year is the *holdout*: a stretch of history that is not looked at while the strategy is
-# being designed, so that when it is finally evaluated there, the result is not a rehearsal of
-# choices already tuned on the same data. Everything computed in this notebook uses the earlier
-# part, called the development period, and `evaluation.holdout_start` is where the line falls.
+# 策略依赖的所有假设都在 `config/setup.yaml` 中声明；本 notebook 读取这些值而不重复填写，因此两处不会发生不一致。此处有四组重要设置，下文各节会分别检验它们所决定的内容。
 #
-# **What the strategy ranks, and what it holds.** The ranking is built from one column of the
-# option surface summary, the thirty-day at-the-money implied volatility that Section A defines,
-# and `features.surface` records the contracts it is selected from. A stock is available to rank on
-# a date only where that number exists for it, which is not every date. From the ranking the
-# strategy holds the leading names, at most `backtest.sweep.top_k_grid` of them, so that count is
-# the floor the universe has to clear on a decision date and Section B.2 counts against it.
+# **历史数据如何划分**。样本从 2017 年初延续至 2021 年末。最后一年是*留出集*：设计策略时不会查看这段历史，因此最终在此评估策略时，结果不是对已在同一数据上调优过的选择再演练一次。本 notebook 的所有计算都使用较早的部分，即开发期；划分边界由 `evaluation.holdout_start` 指定。
 #
-# **What a trade is assumed to cost.** `costs.model` declares a percentage regime: one round-trip
-# charge in basis points, the same for every stock whatever it costs per share. A basis point is
-# one hundredth of one percent. Alongside it the sweep carries a per-share regime, where the charge
-# is a commission plus a half-spread quoted in cents and the percentage follows from the share
-# price. Section B.3 measures how far apart the two are across this universe.
+# **策略按什么排序，以及持有什么**。排序依据期权曲面汇总中的一列，即 A 节定义的 30 日平值隐含波动率；`features.surface` 记录了该数值取自哪些合约。只有在某个日期存在该数值的股票才能参与排序，而并非每个日期都有。从排序结果中，策略持有排名靠前的股票，最多持有 `backtest.sweep.top_k_grid` 只；因此该数量是投资范围在决策日必须超过的下限，B.2 节会按此核算。
 #
-# **What is being predicted, and how it is evaluated.** `labels.primary` names the forward share
-# return the strategy is trying to rank stocks by, and `labels.horizons` gives every holding period
-# the design considers. Because a position opened on one decision date is still open on the next,
-# `labels.buffer` is the separation a walk-forward split has to leave between training and
-# validation, and Section D reads it.
+# **假设每笔交易的成本**。`costs.model` 声明了百分比成本模式：以基点计收一次往返费用，对每只股票都相同，无论其每股价格是多少。一个基点为 0.01%。搜索同时保留按股计费模式，其中费用为佣金加以美分报价的半价差，换算出的费用百分比随股价而变。B.3 节会测量这两种模式在该投资范围内相差多大。
+#
+# **预测什么，以及如何评估**。`labels.primary` 指定策略试图用来给股票排序的前向股票收益；`labels.horizons` 列出设计所考虑的所有持有期。由于一个决策日开仓的仓位到下一个决策日仍未平仓，滚动前推划分必须在训练与验证之间留出由 `labels.buffer` 指定的间隔，D 节会读取该值。
 
 # %%
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
@@ -134,15 +110,14 @@ COST_BPS = SETUP["costs"]["round_trip_cost_bps"]
 PER_SHARE = SETUP["costs"]["per_share"]
 HALF_SPREADS = SETUP["backtest"]["sweep"]["cost_grid_half_spread_usd"]
 ATM_IV = "iv_30_atm"
-# Every series below is taken inside one security, as 02_labels and 03_financial_features do.
+# 下方各条序列都在单个证券内部计算，与 02_labels 和 03_financial_features 一致。
 SECURITY = "sec_id"
 DTE_LOW, DTE_HIGH = SETUP["features"]["surface"]["dte_buckets"]["30d"]
 IV_LAG = int(SETUP["decision"]["iv_feature_lag"].split("_")[0])
 IV_STALE = SETUP["features"]["windows"]["iv_forward_fill"]
 CALENDAR = TradingCalendar(SETUP["evaluation"]["calendar"])
 SESSIONS = CALENDAR.trading_days_between(START_DATE, HOLDOUT_START)
-# Persistence is read in decision dates rather than sessions, so the ordering is compared against
-# the next decision the strategy takes. Two months of them is long enough to see it flatten.
+# 持续性按决策日期而非交易时段衡量，因此排序与策略下一次作出的决策相比较。两个月的决策日期足以看出其趋于平坦。
 PERSISTENCE_WEEKS = 8
 
 print(f"Sample: {START_DATE} to {END_DATE}")
@@ -173,81 +148,54 @@ print(
 )
 
 # %% [markdown]
-# ## A. Orientation
+# <a id="a-orientation"></a>
 #
-# ### What the option market is being asked
+# ## A. 概览
 #
-# An option is a contract on a stock. A **call** gives its holder the right to buy the stock at a
-# fixed price, the **strike**, up to a fixed date, the **expiration**; a **put** gives the right to
-# sell it on the same terms. The holder pays for that right, and the amount paid is the
-# **premium**. A contract whose strike sits nearest the current share price is **at the money**.
+# <a id="what-the-option-market-is-being-asked"></a>
 #
-# What a contract is worth depends above all on how far the market expects the stock to travel
-# before it expires. So the traded premium implies a movement, which is quoted the way
-# statisticians quote one: as an annualized standard deviation of returns. That number is the
-# **implied volatility**. It is not a price the exchange publishes; it is solved for, by asking
-# what volatility would make a pricing model return the premium the contract actually trades at.
-# Solving can fail, on a contract that has barely traded or whose quotes are crossed, and the
-# vendor records the failure rather than dropping the row. Section B.1 is where that is handled.
+# ### 期权市场提供的是什么信息
 #
-# ### The one number this strategy reads
+# 期权是以股票为标的的合约。**看涨期权（call）**赋予持有人在固定日期——**到期日**——之前按固定价格买入股票的权利；该固定价格称为**行权价**。**看跌期权（put）**则赋予持有人在相同条件下卖出股票的权利。持有人为这项权利支付的金额称为**权利金**。行权价最接近当前股价的合约称为**平值期权**。
 #
-# A stock has hundreds of listed contracts at any moment, at many strikes and expirations, so a
-# strategy that wants one number per stock per day has to say which. `features.surface` says: take
-# the contracts maturing inside the declared day range, take the call and the put nearest the
-# money, and average their implied volatilities. `materialize_options.py` does that once for the
-# whole market and writes the daily surface summary this notebook loads. A stock therefore has a
-# value on a date only if it had a listed expiration inside that maturity window, which is a
-# property of the option listing calendar rather than of the stock, and Section B.2 is about what
-# that does to the universe.
+# 合约价值最主要取决于市场预期股票在到期前会波动多大。因此，成交权利金隐含了一个价格变动幅度，按统计学中常见的方式报价：收益率的年化标准差。这个数值就是**隐含波动率**。它不是交易所发布的价格，而是通过求解得到：找出能使定价模型给出与该合约实际成交权利金相符结果的波动率。对于成交很少或买卖报价交叉的合约，求解可能失败；数据供应商会记录失败，而不是删掉该行。B.1 节会处理这种情况。
 #
-# ### What the strategy does with it
+# <a id="the-one-number-this-strategy-reads"></a>
 #
-# It ranks the stocks by that number and buys the shares of the ones at the top, in equal weights,
-# holding until the next weekly decision. It never holds an option. Two consequences run through
-# everything below. Every cost is an ordinary equity trading cost, charged on the share price, not
-# an option cost charged on a premium. And there is nothing to hedge: a share position's exposure
-# to the share price is the position, not a side effect of it.
+# ### 策略读取的一个数值
 #
-# ### The three questions this notebook asks
+# 任一时点，一只股票都有数百份上市合约，行权价和到期日各不相同；因此，若策略每天需要每只股票对应一个数值，就必须明确选取哪一项。`features.surface` 的规定是：选出在声明的日数范围内到期的合约，分别取最接近平值的看涨期权和看跌期权，并对二者的隐含波动率取平均。`materialize_options.py` 会为整个市场统一计算一次，并写出本 notebook 加载的每日曲面汇总。因此，只有当某只股票在该到期窗口内存在上市合约时，它在该日期才有数值；这取决于期权上市日历，而非股票本身。B.2 节讨论其对投资范围的影响。
 #
-# 1. **Does the universe exist when the strategy acts?** Decisions are taken once a week, and a
-#    stock can be ranked only where the option market gave it a value, so enough stocks have to
-#    carry one on each of those dates to fill the book.
-# 2. **Is a typical move in the share price worth more than it costs to trade?** The declared
-#    percentage cost charges every stock alike; a per-share charge does not, and the universe runs
-#    from a few dollars a share to well over a thousand.
-# 3. **Is there enough history to evaluate this honestly?** Enough to split into training and
-#    validation periods more than once, with the holdout left untouched, and with a gap wide enough
-#    that a position opened in training does not resolve inside validation.
+# <a id="what-the-strategy-does-with-it"></a>
+#
+# ### 策略如何使用这个数值
+#
+# 策略按该数值对股票排序，以等权方式买入排名靠前的股票，并持有至下一次每周决策。策略从不持有期权。以下内容都受两项后果影响：所有成本都是普通股票交易成本，按股价收取，而非按权利金收取的期权成本；也无需对冲，因为股票仓位对股价的敞口就是该仓位本身，而非其附带效应。
+#
+# <a id="the-three-questions-this-notebook-asks"></a>
+#
+# ### 本 notebook 要回答的三个问题
+#
+# 1. **策略执行时，投资范围是否存在**？每周作出一次决策，而且只有期权市场提供了数值的股票才能参与排序；因此，在每个决策日都必须有足够多的股票带有该数值，才能填满组合。
+# 2. **股价的典型变动是否大于交易成本**？声明的百分比成本对每只股票一视同仁；按股收费则不会如此，而该投资范围的股价从几美元到一千多美元不等。
+# 3. **历史数据是否足以支持公正评估**？历史必须足以多次划分训练期和验证期，同时留出集保持未查看；训练期开仓的仓位也不能在验证期内才实现结果，因此二者之间还须留有足够宽的间隔。
 
 # %% [markdown]
-# ## B. Universe and cost feasibility
+# <a id="b-universe-and-cost-feasibility"></a>
 #
-# ### B.1 Load the data and look at the universe
+# ## B. 投资范围与成本可行性
 #
-# Two files are loaded: the surface summary, one row per stock and session, and daily share prices.
+# <a id="b1-load-the-data-and-look-at-the-universe"></a>
 #
-# One property of the implied volatility decides how it may be used. Where the solve described in
-# Section A did not converge, the vendor records the failure as a negative number rather than as an
-# empty field, and a difference or ratio taken across tenors inherits it. A negative annualized
-# standard deviation is not a quantity, and it is worse than a missing one: a drop-missing leaves
-# it in place, and in a ranking it sorts that stock to the bottom on the strength of a solver
-# failure rather than a cheap option. `load_sp500_options_surface` returns those placeholders as
-# missing values, along with every surface measure derived from one, so that this notebook and
-# every later stage see the same thing. The count of stock-sessions with no value is reported
-# below; the assertion states the invariant the loader is there to give.
+# ### B.1 加载数据并查看投资范围
 #
-# The other assertion is that the summary holds at most one row per stock and session, since a
-# second would double that stock's weight in every average taken across the panel.
+# 加载两个文件：期权曲面汇总，每只股票每个交易时段一行；以及每日股票价格。
 #
-# The entity every series below is taken inside is the **security**, `sec_id`, not the ticker. A
-# ticker is reassigned after a merger or a spin-off, and it is also changed while the security
-# behind it stays the same, so a window bounded by the ticker either carries a dead company's
-# implied volatility into its successor or cuts a live company's history in half at a rename.
-# `02_labels` and `03_financial_features` both bound every window by `sec_id` for that reason, and
-# this notebook measures what they will build. The two counts printed below are what the
-# distinction costs: the tickers, and the securities behind them.
+# 隐含波动率的一项属性决定了它应如何使用。A 节所述求解未收敛时，数据供应商会用负数记录失败，而不是留空；跨期限计算差值或比率时也会继承这个负数。负的年化标准差不是有意义的量，而且比缺失值更糟：删除缺失值的操作会保留它；排序时，它会因求解失败而将该股票排在最末，而不是因为期权便宜。`load_sp500_options_surface` 会把这些占位值及由其派生的所有曲面指标都转为缺失值，使本 notebook 和后续各阶段看到同一数据。下方会报告没有数值的“股票-交易时段”数量；断言则检验加载器要保证的不变量。
+#
+# 另一项断言检查汇总中每只股票每个交易时段至多一行，因为重复行会使该股票在面板所有均值计算中的权重翻倍。
+#
+# 下方所有序列都在**证券**层面计算，使用的是 `sec_id`，而非股票代码。公司合并或分拆后，股票代码可能重新分配；即使证券本身不变，代码也可能更改。因此，若窗口按股票代码界定，要么会把已终止公司的隐含波动率带入其继任公司，要么会在代码更名时将仍存续公司的历史截成两段。`02_labels` 和 `03_financial_features` 都因此按 `sec_id` 界定每个窗口；本 notebook 会测量它们将据此构建的数据。下方打印的两个计数展示了这一区分的影响：股票代码数，以及其背后证券的数量。
 
 # %%
 surface = load_sp500_options_surface(start_date=START_DATE, end_date=END_DATE)
@@ -277,18 +225,9 @@ print(
 )
 
 # %% [markdown]
-# Six hundred tickers are a list, not a description. The property to sort them by here is the share
-# price, because Section B.3's subject is that a charge quoted in cents per share and a charge
-# quoted as a percentage of the trade rank this universe differently, and the price is what
-# separates them. The table below cuts the universe at fifty, one hundred and two hundred and fifty
-# dollars a share and reports what each group looks like.
+# 六百个股票代码只是一份清单，并不能描述投资范围。此处按股价分组，因为 B.3 节讨论的是：以美分/股报价的费用与按交易额百分比报价的费用，会对这一投资范围产生不同排序；造成差异的正是股价。下表按每股 50、100 和 250 美元划分投资范围，并报告各组的特征。
 #
-# Three things to read off it. The price range across the whole universe spans nearly three orders
-# of magnitude, which is what makes a fixed charge per share a very different assumption at one end
-# than at the other. Implied volatility is not ordered by price: the cheapest group and the dearest
-# group are the two most volatile, so a cost model built on the price is not quietly selecting on
-# how much the stock moves. And no group is quotable on more than about half the sessions in the
-# period, which is the listing cycle Section B.2 takes up.
+# 有三点值得从中读出。整个投资范围的股价跨度接近三个数量级，因此固定的每股费用在价格区间两端代表截然不同的假设。隐含波动率并不随股价排序：股价最低和最高的两组波动率都最大，因此基于股价的成本模型不会暗中按股票的波动幅度筛选。并且，没有任何一组在该时期超过约一半的交易时段有报价；B.2 节会讨论这种上市周期。
 
 # %%
 PRICE_CUTS = [50, 100, 250]
@@ -324,28 +263,15 @@ print(
 )
 
 # %% [markdown]
-# ### B.2 How many stocks can be ranked when the strategy decides
+# <a id="b2-how-many-stocks-can-be-ranked-when-the-strategy-decides"></a>
 #
-# `setup.yaml::decision.cadence` decides at the last close of each week, so that is where the
-# universe has to exist. A stock counts on that date under the delay the design assumes: the
-# surface summary describes the close it is stamped at and is not read until the next session, and
-# `03_financial_features` carries a value forward over a short gap, so the count below applies that
-# lag and that tolerance first. Both are declared in sessions, and the summary skips the sessions a
-# stock had no surface point on, so the panel is placed on the trading calendar before either is
-# applied. On a row-counted lag, a month-old value reads as one session late.
+# ### B.2 策略决策时有多少只股票可参与排序
 #
-# The count swings, and the reason is the option listing calendar rather than anything about the
-# stocks. Every optionable US stock has **monthly** expirations, one in the third week of each
-# month, on the third Friday or on the session before it when that Friday is a market holiday.
-# Liquid names additionally have **weekly** expirations on most other Fridays. A stock enters the
-# summary on a session only if one of its expirations falls inside the maturity window, so on the
-# sessions when a monthly expiration is inside that window the whole universe qualifies, and on
-# the rest only the names carrying weeklies do. The figure separates the decision dates on that
-# basis, asking the question of the session the value was stamped on rather than of the decision
-# date, because those are one session apart and the answer differs between them.
+# `setup.yaml::decision.cadence` 规定每周最后一个收盘时点作出决策，因此必须在该时点检查投资范围。按设计假设的延迟计算股票在该日期是否可用：曲面汇总描述的是其标注日期的收盘情况，要到下一个交易时段才会读取；`03_financial_features` 还会在短暂缺口内向前填充数值。因此下方计数会先应用该滞后和容忍间隔。二者都以交易时段计数，而汇总会跳过某只股票没有曲面点的时段，所以要先将面板对齐到交易日历，再应用这两项设置。若按行数计算滞后，一个月前的数值也会被当成仅滞后一个交易时段。
 #
-# The maturity window is eleven calendar days wide and a monthly expiration arrives once a month,
-# so at most one can be inside the window at a time, which the assertion states.
+# 可用股票数会波动，原因是期权上市日历，而非股票本身。所有可交易期权的美国股票都有**月度**到期日，每月一个，落在第三周的第三个星期五；若当天是市场假日，则提前至前一个交易时段。流动性较高的股票通常还会在其他星期五设置**周度**到期日。只有某只股票存在到期日落在期限窗口内的合约时，它才会进入该时段的汇总。因此，月度到期日在窗口内的时段，整个投资范围都符合条件；其余时段只有有周度合约的股票符合条件。图中据此区分决策日期；它考察的是数值标注所在的时段，而非决策日期，因为二者相差一个交易时段，结论也不同。
+#
+# 期限窗口宽 11 个日历日，而月度到期日每月出现一次，因此同一时间至多只有一个月度到期日落在窗口内；断言会检验这一点。
 
 # %%
 sessions = bars["timestamp"].unique().sort().to_list()
@@ -353,7 +279,7 @@ last_session = max(s for s in sessions if s < dt.date.fromisoformat(HOLDOUT_STAR
 
 
 def _monthly_expirations(first: dt.date, last: dt.date) -> set[dt.date]:
-    """Third-week expirations, moved back to the previous session on a market holiday."""
+    """第三周到期日；若遇市场假日，则提前到前一个交易时段。"""
     trading = set(sessions)
     dates, day = set(), first
     while day <= last:
@@ -374,8 +300,7 @@ in_window = {
     for day in sessions
     if any(day + dt.timedelta(days=k) in monthlies for k in range(DTE_LOW, DTE_HIGH + 1))
 }
-# The value read at a decision was stamped IV_LAG sessions earlier, so the listing question is
-# about that session rather than about the decision date, and the flag is carried forward with it.
+# 决策时读取的数值标注于 IV_LAG 个交易时段之前，因此上市情况应按该标注时段判断，而非按决策日期；标记也会随数值一并向前填充。
 listings = (
     pl.DataFrame({"timestamp": sessions})
     .sort("timestamp")
@@ -388,17 +313,9 @@ assert len({(d.year, d.month) for d in monthlies}) == len(monthlies), (
 
 
 # %% [markdown]
-# The summary carries a row only where a stock had a surface point, so it is not a complete grid:
-# a stock's rows skip whole weeks. Both `iv_feature_lag` and `iv_forward_fill` are declared in
-# sessions, so the panel is placed on the session grid before either is applied. Shifting the rows
-# as they come would read "one session late" off a value up to a month old, and would spend the
-# five-session tolerance on five rows that can span far more than five sessions.
+# 只有在某只股票存在期权曲面点时，汇总才会为其保留一行，因此它不是完整网格：股票的记录可能跳过整周。`iv_feature_lag` 和 `iv_forward_fill` 都以交易时段声明，因此要先将面板放到交易时段网格上，再应用任一设置。若直接按现有行移位，就会把一个可能已过期一个月的数值当成只滞后一个交易时段；五个交易时段的容忍间隔也会被用在五行上，而这些行可能跨越远多于五个交易时段。
 #
-# The grid is the sessions each **security** traded, taken from the share bars, which is the grid
-# `03_financial_features::on_session_grid` reindexes the surface onto. Building it that way is what
-# keeps the lag and the fill from crossing a ticker changing hands: they are applied inside
-# `sec_id`, so a dead security's last quoted volatility is not carried into whichever company
-# picked the ticker up.
+# 网格由股票 bar 中每个**证券**实际交易的时段构成；`03_financial_features::on_session_grid` 也会将曲面重索引到这一网格。这样构建可避免滞后和前向填充值跨越股票代码易主：二者均在 `sec_id` 内应用，因此已终止证券的最后一个隐含波动率报价不会被带到后来使用该代码的公司。
 
 # %%
 grid = quotes.select("timestamp", "symbol", SECURITY).join(
@@ -415,8 +332,7 @@ decisions = rankable.group_by(pl.col("timestamp").dt.truncate("1w")).agg(
 entries = rankable.join(decisions, left_on="timestamp", right_on="decision_date").join(
     listings, on="timestamp"
 )
-# Whether a monthly expiration is in the maturity window is a property of the date rather than of
-# the stock, so the two groups are two sets of decision dates, not two parts of one count.
+# 月度到期日是否落在期限窗口内是日期属性，而非股票属性；因此，两组是两类决策日期，而非同一计数的两个部分。
 breadth = (
     entries.group_by("timestamp")
     .agg(
@@ -462,24 +378,15 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Breadth never approaches the floor, so it is not what limits this strategy. What the swing
-# changes is *which* stocks can be ranked. On the narrow dates the cross-section is about half the
-# universe and the half that disappears is the less liquid half, so a statistic averaged over
-# decision dates is an average over two different universes, and the carry-forward tolerance does
-# not close the gap because the narrow stretches run longer than it does.
+# 可用广度从未接近下限，因此它不是限制该策略的因素。数量波动改变的是*哪些*股票能参与排序。在可用范围较窄的日期，横截面约为整个投资范围的一半，消失的也是流动性较低的一半；因此，跨决策日期取平均的统计量实际上是在对两个不同的投资范围取平均。向前填充的容忍间隔无法弥合这一缺口，因为狭窄区间的持续时间更长。
 #
-# ### B.3 What a trade costs, and what a move is worth
+# <a id="b3-what-a-trade-costs-and-what-a-move-is-worth"></a>
 #
-# `setup.yaml::costs.model` declares a percentage regime: one round trip in basis points, charged
-# alike on every stock. The companion the sweep keeps is a per-share regime, where the charge is a
-# commission plus a half-spread quoted in cents, so the percentage it works out to depends on the
-# share price, and a cent is a far larger fraction of a cheap share than of an expensive one.
+# ### B.3 每笔交易的成本，以及价格变动的价值
 #
-# The curve below states the per-share regime in the percentage regime's units, one point per
-# stock, ordered by share price. The band spans the declared half-spread grid from its cheapest
-# rung, which charges commission alone, to its dearest. The flat line is what the percentage regime
-# charges the same stock. Nominal quoted prices are used, not prices adjusted for splits and
-# dividends: a commission is charged on the price a share actually traded at.
+# `setup.yaml::costs.model` 声明了百分比成本模式：按基点收取一次往返费用，对所有股票一视同仁。搜索同时保留按股计费模式，费用为佣金加以美分报价的半价差，因此换算出的费用百分比取决于股价；同样一美分占低价股价格的比例远高于其占高价股价格的比例。
+#
+# 下方曲线以百分比模式的单位展示按股收费模式的成本，每只股票对应一个点，并按股价排序。色带覆盖声明的半价差网格，从只收佣金的最低档到最高档。水平线表示百分比模式对同一股票收取的费用。这里使用名义报价，而非拆股和分红调整后的价格：佣金按股票实际成交时的价格收取。
 
 # %%
 prices = (
@@ -530,37 +437,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The band crosses the flat line rather than sitting to one side of it, so no single figure in
-# cents reproduces the percentage regime across a universe this wide in price. That is why the
-# percentage regime is the headline and the per-share regime is carried as a companion: the two are
-# different assumptions about what friction is, and Chapter 18 sweeps both rather than choosing.
+# 色带与水平线相交，而非始终位于其一侧，因此在股价跨度如此大的投资范围内，没有一个以美分表示的固定数值能复现百分比模式。这就是为何以百分比模式为主、将按股模式作为对照：二者代表对摩擦成本的不同假设，第 18 章会同时扫描两种模式，而不在此作选择。
 #
-# Against that cost sits the move the strategy would have been holding through. It is measured
-# between the two prices a position is actually opened and closed at, which `decision` declares and
-# `02_labels` builds every label on: in at the adjusted open of the session after the decision,
-# out at the adjusted close $h$ sessions later. The decision close is one session earlier than the
-# first price the strategy can reach, so a move quoted from it contains the overnight gap between
-# reading the data and acting on it, which is a move no position was open for.
+# 与该成本相对照的是策略持仓期间经历的价格变动。它按仓位实际开仓和平仓的两个价格衡量，这两个价格由 `decision` 声明，也是 `02_labels` 构建所有标签所依据的价格：决策后的下一个交易时段以复权开盘价买入，$h$ 个交易时段后以复权收盘价卖出。决策日收盘比策略能触及的第一个价格早一个交易时段，因此若从决策日收盘计算变动，会把读取数据到实际行动之间的隔夜跳空计入；当时仓位尚未开仓。
 #
-# Three things bound what is counted. Prices are adjusted for splits and dividends, so a corporate
-# action does not enter as a move. Every window is taken inside one security identity, so a ticker
-# changing hands between two companies does not either. And the window has to be complete on the
-# market's own session grid rather than on the security's rows, because a name that stops trading
-# for a fortnight has consecutive rows spanning a hole; $h$ rows would then not be $h$ sessions.
-# The windows are measured over the stock-sessions the strategy could have ranked, which is the
-# population the question is about: a move in a stock the strategy could not have held that day is
-# not an opportunity it passed up. The last few development sessions carry no window, because
-# theirs would resolve inside the holdout.
+# 计入的价格变动受三项条件约束。价格已按拆股和分红调整，因此公司行动不会作为价格变动计入。每个窗口都限定在同一个证券身份内，因此股票代码在两家公司间易主也不会造成串接。此外，窗口必须按照市场自身的交易时段网格完整计算，而非按证券行数计算，因为某只股票若停牌两周，前后两行之间就跨越了缺口；此时 $h$ 行并不等于 $h$ 个交易时段。窗口仅在策略能够对其排序的“股票-交易时段”样本上计算，因为问题针对的就是这一总体：策略当天无法持有的股票，其变动不是策略错失的机会。开发期最后几个交易时段不计算窗口，因为这些窗口会在留出集内才结束。
 #
-# The chart is an **exceedance curve**, and it reads from the right: for each magnitude on the
-# horizontal axis it gives the fraction of moves at least that large. Where it crosses the cost
-# line is the fraction of moves bigger than what it costs to trade them. One thing it is not: it
-# ignores direction entirely, so it is the distribution of how far the share travels, not the
-# return the strategy would earn. Whether the ranking picks the stocks that travel upward is the
-# question Chapter 7 onward asks.
+# 图中是**超越曲线**，应从右向左读：横轴上的每个变动幅度对应的纵轴值，表示幅度至少达到该值的价格变动比例。曲线与成本线的交点就是变动幅度大于交易成本的比例。但它完全忽略方向，因此展示的是股价变动距离的分布，而非策略会获得的收益。排序能否选中上涨的股票，是第 7 章及后续内容要回答的问题。
 
 # %%
-# The session grid is the market's, so `h` counts trading sessions rather than surviving rows.
+# 交易时段网格采用市场日历，因此 `h` 计数的是交易时段，而不是剩余行数。
 grid_sessions = pl.DataFrame({"timestamp": sessions}).sort("timestamp").with_row_index("session")
 held = prices.join(grid_sessions, on="timestamp").sort([SECURITY, "session"])
 entry = pl.col("adj_open").shift(-1).over(SECURITY)
@@ -606,27 +492,15 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### B.4 How much of the ranking is left at the next decision
+# <a id="b4-how-much-of-the-ranking-is-left-at-the-next-decision"></a>
 #
-# Re-ranking every week is worth the trading it causes only if what the data says on one decision
-# date still says something on the next. `mapping.entry_logic` acts on a stock's *place* in the
-# cross-section rather than on its implied volatility as a level, and the two are not the same
-# thing: every stock's volatility can rise together while the ordering among them is untouched.
-# So the quantity to measure is the ordering.
+# ### B.4 到下一次决策时，排序还保留多少
 #
-# The measurement builds the ranking on one decision date, builds it again some number of decision
-# dates later, and correlates the two over the stocks present on both. Plotted against that number
-# of weeks, it shows how much of an ordering is still in place and how quickly the rest is
-# replaced.
+# 每周重新排序所引发的交易只有在数据于某个决策日给出的信息到下一个决策日仍有意义时才值得。`mapping.entry_logic` 作用于股票在横截面中的*位置*，而非其隐含波动率水平；二者并非一回事：所有股票的波动率可以同时上升，而它们之间的排序仍保持不变。因此需要衡量的是排序。
 #
-# It is computed this way, rather than by correlating each stock's own history against itself, for
-# a reason Section B.2 supplies. A correlation inside a stock needs that stock quoted without
-# interruption, and here more than two thirds of the universe is missing from the summary on the
-# narrow dates, so that form would answer the question for the always-quoting minority and discard
-# everyone the listing cycle actually affects. Comparing two orderings uses whichever stocks are
-# present on both dates and excludes nobody permanently. The shaded region shows how much the
-# result varies from one pair of dates to another, and the band around zero shows how large a
-# correlation could plausibly get between two unrelated orderings of this many stocks.
+# 该测量先在某个决策日建立排序，再在若干个决策日后重新建立排序，并对两个日期都出现的股票计算这两个排序间的相关性。将结果按间隔周数绘图，就能看到排序保留了多少，以及其余部分被替换的速度。
+#
+# 采用这种算法而非计算每只股票自身历史与自身的相关性，原因见 B.2 节。单只股票内部的相关性要求该股票报价连续；而这里在可用范围较窄的日期，汇总中缺少超过三分之二的股票。因此，前一种算法只会回答始终有报价的少数股票的情况，并丢弃受上市周期实际影响的其他股票。比较两个排序则使用两个日期都出现的股票，不会永久排除任何成员。阴影区域表示不同日期对之间结果的变化幅度；零线附近的带状区域表示对于这么多只股票，两个互不相关的排序可能产生多大的相关性。
 
 # %%
 persistence = cross_sectional_persistence(
@@ -688,18 +562,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### B.5 Move size against cost
+# <a id="b5-move-size-against-cost"></a>
 #
-# Three numbers summarise what B.3 and B.4 drew. The first is the median absolute move over the
-# primary horizon, as a multiple of the declared round trip, which says how much larger a typical
-# move is than a typical cost. The second is the fraction of moves larger than that round trip,
-# which is where the exceedance curve crosses the cost line. The third is how much of the ordering
-# is left one decision date later.
+# ### B.5 价格变动幅度与成本的比较
 #
-# None of them says the strategy earns anything. A move counts the same whether the share rises or
-# falls, and a long position is helped by one and hurt by the other. What they rule out is the case
-# where the design fails immediately, because a typical move is smaller than the cost of taking the
-# position.
+# 三个数值概括了 B.3 和 B.4 两节图表所示的内容。第一个数值是主要预测期内绝对变动的中位数，以声明的往返成本为单位，表示典型变动是典型成本的多少倍。第二个是变动幅度大于该往返成本的比例，即超越曲线与成本线交点处的比例。第三个是排序到下一个决策日仍保留的程度。
+#
+# 这些数值都不能说明策略会盈利。股价上涨或下跌，变动幅度都会以相同方式计数；多头仓位会受益于前者、受损于后者。它们能排除的是设计一开始就无法成立的情形：典型价格变动小于建仓成本。
 
 # %%
 primary = f"h{PRIMARY_HORIZON}"
@@ -719,72 +588,51 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# The median absolute five-session move is 209 bps, sixteen times the declared 13 bps round trip,
-# and 0.965 of moves exceed it. Priced per share instead, the same round trip runs from 0.04 bps on
-# the most expensive stock to 619 bps on the cheapest. The implied volatility ordering correlates
-# 0.92 with itself one decision date later and 0.75 after eight.
+# 五个交易时段绝对变动的中位数为 209 个基点，是声明的 13 个基点往返成本的 16 倍；变动幅度超过该成本的比例为 0.965。若改按股收费，同一往返成本在股价最高的股票上为 0.04 个基点，在最便宜的股票上为 619 个基点。隐含波动率排序在一个决策日后与自身的相关性为 0.92，八个决策日后为 0.75。
 
 # %% [markdown]
-# ## C. Design decisions
+# <a id="c-design-decisions"></a>
 #
-# The sections above are evidence. This section is where that evidence meets the choices recorded
-# in `setup.yaml`, and says what each one rests on.
+# ## C. 设计决策
 #
-# ### C.1 When to decide, and when to trade
+# 上述各节提供证据。本节将这些证据与 `setup.yaml` 中记录的选择对应起来，并说明每项选择的依据。
 #
-# `setup.yaml::decision.snapshot` reads the data at the Friday close and
-# `decision.execution_delay` fills at the following Monday open. Unlike the option-selling case
-# study alongside this one, this strategy trades shares, and shares have an opening auction, so the
-# first price a decision taken at Friday's close can reach is Monday's open rather than another
-# close. `decision.iv_feature_lag` is the other half of the same argument: a surface summary
-# describes the close it is stamped at and is not published before it, so the ranking is built from
-# the previous session's value and cannot read a number that did not exist when the decision was
-# taken.
+# <a id="c1-when-to-decide-and-when-to-trade"></a>
 #
-# Section B.4 supports acting weekly rather than daily. Most of the ordering is still there a week
-# later, so a daily rebalance would pay the spread again for a cross-section that has barely moved;
-# but enough of it is gone within a few weeks that a monthly rebalance would be acting on a stale
-# ranking.
+# ### C.1 决策时点与交易时点
 #
-# ### C.2 What would send this design back
+# `setup.yaml::decision.snapshot` 在星期五收盘时读取数据，`decision.execution_delay` 则将成交安排在下一个星期一开盘。与此处相邻的卖出期权案例不同，本策略交易股票；股票有开盘集合竞价，因此星期五收盘时作出的决策能触及的第一个价格是星期一开盘价，而非另一个收盘价。`decision.iv_feature_lag` 是同一逻辑的另一部分：曲面汇总描述的是其标注日期的收盘数据，且不会提前发布，因此排序使用前一个交易时段的数值，不能读取决策时尚不存在的数据。
 #
-# A feasibility study is only useful if some result would have stopped it. Three would, and each is
-# measured where its evidence exists rather than here.
+# B.4 节的结果支持每周而非每日行动。一周后大部分排序仍然保留，因此每日再平衡会为几乎没变的横截面再次支付价差；但数周内也有足够多的排序发生变化，所以每月再平衡就会依据过时排序行动。
 #
-# The one this notebook could have produced is a cost failure: if a typical move in the share price
-# were no larger than what a round trip costs, no ranking would repair that. Section B.5 is that
-# measurement, and Chapter 18 repeats it against the trades a backtest actually places, sweeping
-# both cost regimes rather than assuming one.
+# <a id="c2-what-would-send-this-design-back"></a>
 #
-# The other two are outcomes of the strategy rather than properties of the data, and neither can be
-# settled at this stage. Chapter 7 asks whether the ranking has any relationship at all to the
-# returns that follow it.
+# ### C.2 什么结果会让我们退回修改设计
 #
-# The question specific to this case study is whether the option market's opinion is worth more
-# than the share price history that is free, and the stages ahead do not settle it. From Chapter 11
-# on, every model is fitted on the option-derived and the price-derived columns together, so what
-# those stages report is how far each column carries a model that was given both, never what the
-# same model would have done on the price columns alone. Separating the two takes a second fit with
-# the option columns withheld, and no notebook here runs one;
-# [`13_model_analysis`](13_model_analysis.ipynb), which compares the model families on this data,
-# records the same limit against its own importance ranking.
+# 可行性研究只有在某种结果足以叫停方案时才有用。这里有三种这样的结果；每一种都在证据能够支持的位置测量，而不是都放在本节测量。
 #
-# ### C.3 What the strategy does with the ranking
+# 本 notebook 能够得到的一种叫停结果是成本不成立：如果股价的典型变动不大于一次往返交易成本，那么任何排序都无法弥补这一点。B.5 节给出了这项测量；第 18 章会针对回测实际下单的交易重复测量，并同时扫描两种成本模式，而非预先假定其中一种。
 #
-# `setup.yaml::mapping.class` holds the top of the ranking long and in equal weights. Long-only
-# keeps borrow and locate frictions out of an example whose subject is the signal, and equal weight
-# avoids stacking a second optimization on top of the one being tested. Chapter 17 sweeps the
-# allocators against that baseline.
+# 另外两种属于策略结果，而非数据属性；在当前阶段，两者都无法确定。第 7 章会检验该排序与之后收益之间是否存在任何关系。
+#
+# 本案例特有的问题是：期权市场的判断是否比免费的股价历史包含更多价值？后续各阶段无法回答这个问题。从第 11 章开始，每个模型都同时使用期权特征列和价格特征列拟合；因此这些阶段报告的是，在模型同时获得两类特征时各列贡献多少，而不是同一个模型只使用价格特征列会得到什么结果。要区分二者，需要另外拟合一个剔除期权特征列的模型，但本案例没有任何 notebook 做这项比较；[`13_model_analysis`](13_model_analysis.ipynb) 比较本案例的模型族，也在自身的重要性排序处记录了同一限制。
+#
+# <a id="c3-what-the-strategy-does-with-the-ranking"></a>
+#
+# ### C.3 策略如何使用排序
+#
+# `setup.yaml::mapping.class` 以等权方式做多排序靠前的股票。只做多可以避免在以信号为研究对象的示例中引入借券和券源摩擦；等权则避免在正在检验的优化之外再叠加第二层优化。第 17 章会在这一基线上比较不同的仓位配置方法。
 
 # %% [markdown]
-# ## D. Walk-forward structure
+# <a id="d-walk-forward-structure"></a>
 #
-# ### D.1 How much an evaluation has to spend
+# ## D. 滚动前推结构
 #
-# A panel of stock-sessions looks large, but a strategy that decides once a week does not get to
-# treat every row as an independent opportunity. What it spends is decision dates, and Section B.4
-# is why even those are worth less than their count suggests: consecutive weeks rank the same
-# stocks in nearly the same order, so they are not independent draws.
+# <a id="d1-how-much-an-evaluation-has-to-spend"></a>
+#
+# ### D.1 评估可用的样本量
+#
+# “股票-交易时段”面板看起来很大，但每周决策一次的策略不能把每一行都当成独立机会。策略实际使用的是决策日期；B.4 节说明，即使这些日期的价值也低于其数量所暗示的程度：相邻两周对同一批股票的排序几乎相同，因此并非独立抽样。
 
 # %%
 print(
@@ -796,32 +644,17 @@ print(
 )
 
 # %% [markdown]
-# ### D.2 The folds
+# <a id="d2-the-folds"></a>
 #
-# A model is fitted on one stretch of history and evaluated on the stretch that follows it, then
-# the pair moves forward and the process repeats. Each fit-then-evaluate pair is a **fold**, and
-# evaluating this way is called **walk-forward**, because the split always runs in the direction
-# time does.
+# ### D.2 交叉验证折
 #
-# One detail decides whether the evaluation is honest. A position opened near the end of a training
-# block is labelled with a price from after that block ends, so validating on the session
-# immediately following training would score the model on an outcome it had partly seen. The fix is
-# to leave a gap between the two at least as wide as the outcome takes to arrive, and that gap is
-# called **purging**. Its width comes from `labels.buffer`, which `generate_cv_splits` counts in
-# trading sessions on the calendar `evaluation.calendar` names.
+# 模型在一段历史数据上拟合，并在其后的另一段数据上评估；随后两段窗口向前推进，重复这一过程。每个“拟合后评估”的组合称为一个**折**；这种评估方式称为**滚动前推**，因为数据划分始终沿时间前进。
 #
-# What the splitter is handed is the sessions this panel carries: the dates on which some stock had
-# both a solved implied volatility and a share price. That is the timeline the later stages build
-# their folds from as well, because they read the label file, which is written on the same dates
-# and stops a horizon short of the sample's end since a forward return needs sessions after it. The
-# splitter numbers folds chronologically, so fold 0 is the earlier one and fold 1 ends against the
-# holdout. The figure draws them earliest-first and labels each with that number, so the labels
-# count up alongside the dates; every later stage prints the same ones.
-# It draws the boundaries the splitter returned rather than recomputing them.
+# 有一项细节决定评估是否公正。训练区块末尾附近开仓的仓位，会用该区块结束之后的价格标注；因此，若紧接训练期的时段开始验证，模型评分所用的结果就有一部分已在训练期间被看到。解决方法是在二者之间留出至少等于结果实现所需时间的间隔，这称为**清除（purging）**。间隔宽度由 `labels.buffer` 指定，`generate_cv_splits` 按 `evaluation.calendar` 指定的交易日历，以交易时段计数。
 #
-# The purge gap is narrow next to training blocks measured in years, so counting it off the session
-# timeline is the only way to confirm it is as wide as the buffer declares. The three assertions
-# check that, the fold count, and that no validation window reaches the holdout.
+# 分割器接收的是该面板包含的交易时段：至少有一只股票在这些日期同时存在已求解的隐含波动率和股价。后续各阶段也基于这一时间轴构造折，因为它们读取的标签文件是在相同日期写入的；由于前向收益需要使用之后的交易时段，标签文件会比样本末尾早一个预测期停止。分割器按时间顺序为折编号，因此折 0 较早，折 1 结束于留出集边界。图按时间从早到晚绘制，并以相同编号标注，因此编号随日期递增；后续各阶段打印的编号也都相同。图直接绘制分割器返回的边界，而不重新计算。
+#
+# 相对于以年计的训练区块，清除间隔很窄，因此只有沿交易时段时间轴计数，才能确认它的宽度是否符合缓冲区声明。三项断言分别检查间隔、折数，以及没有验证窗口延伸到留出集。
 
 # %%
 splits = generate_cv_splits(
@@ -867,24 +700,25 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## E. What this notebook hands on
+# <a id="e-what-this-notebook-hands-on"></a>
 #
-# Nothing. Membership follows the option listings themselves, as Section B.2 showed, so there is no
-# eligibility table for a later stage to filter on, and `03_financial_features` rebuilds the same
-# universe by calling the same two loaders over the same window.
+# ## E. 本 notebook 向后续阶段交接什么
+#
+# 无。正如 B.2 节所示，成员资格由期权上市情况本身决定，因此没有供后续阶段筛选的资格表；`03_financial_features` 会在相同窗口内调用同一对加载器，重新构建相同的投资范围。
 
 # %% [markdown]
-# ## F. What the evidence says about each setting
+# <a id="f-what-the-evidence-says-about-each-setting"></a>
 #
-# One row per setting: the evidence behind it, and the condition under which a reader working on
-# their own data would choose differently.
+# ## F. 证据对各项设置的说明
 #
-# | Setting | Evidence | Choose differently when |
+# 每项设置各占一行：列出其依据，以及读者使用自己的数据时应在什么条件下作出不同选择。
+#
+# | 设置 | 依据 | 应在何种情况下作不同选择 |
 # |---|---|---|
-# | `universe.n_assets` | B.2, stocks that can be ranked at each decision date | the count on a decision date falls towards the number of positions the book has to fill |
-# | `decision.cadence` | B.3 the move distribution, B.4 how long the ordering lasts | the ordering is replaced inside one week, or moves stop clearing the round trip |
-# | `costs.model` | B.3, the per-share band against the flat percentage line | a measured per-stock spread arrives, which is what would make the per-share regime the headline rather than the companion |
-# | `evaluation.n_splits` | D.1 decision dates, D.2 the fold boundaries | the folds no longer fit the development period ahead of the holdout |
+# | `universe.n_assets` | B.2：每个决策日可参与排序的股票数 | 决策日可用股票数接近组合必须填满的持仓数 |
+# | `decision.cadence` | B.3：价格变动分布；B.4：排序能维持多久 | 排序在一周内就被替换，或价格变动不再超过往返成本 |
+# | `costs.model` | B.3：按股费用带与固定百分比费用线的比较 | 出现逐股实测价差；此时按股模式就应成为主要口径，而非对照 |
+# | `evaluation.n_splits` | D.1：决策日期；D.2：折边界 | 折数已不足以在留出集之前容纳开发期 |
 
 # %%
 thin = breadth.filter(pl.col("n_stocks") < BREADTH_FLOOR)
@@ -904,42 +738,26 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# 599 securities, trading under 609 tickers, quote a solved implied volatility over the development
-# period, and between 213 and 503 of them can be ranked on a decision date, against a declared
-# universe of 633 and a book of 20 that no date comes close to failing to fill. The declared 13 bps
-# round trip is the same charge as anything from 0.04 to 619 bps if it is levied per share instead.
-# Two folds are generated, the last validation ending 2020-12-23, ten sessions of purging at every
-# boundary.
+# 开发期内，599 个证券共使用 609 个股票代码，且都有已求解的隐含波动率；每个决策日可参与排序的证券数在 213 至 503 之间，而声明的投资范围为 633 个，20 个持仓从未接近无法填满。声明的 13 个基点往返成本，若改为按股收费，相当于 0.04 至 619 个基点。生成了两个折，最后一个验证期于 2020-12-23 结束，每个边界都清除 10 个交易时段。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A placeholder is not a measurement.** Where a vendor writes a sentinel value for a
-#    calculation that failed, a ranking will happily sort on it, because it is a number and a
-#    drop-missing leaves it in place; find out what a file does with failure before computing
-#    anything from the column, and normalise it at the loader so every reader gets one answer.
-# 2. **Count the universe on the dates the strategy acts.** Where membership follows a listing
-#    calendar rather than a liquidity rule, the count cycles for reasons the strategy does not
-#    control, and an average over all sessions hides it.
-# 3. **Express a cost in the unit it is actually charged in.** A charge per share and a charge as a
-#    percentage of the trade are different assumptions about friction, and they rank a universe
-#    spanning three orders of magnitude in price very differently.
-# 4. **Measure the persistence of the thing the strategy acts on.** For a strategy that ranks, that
-#    is the ordering across entities and not the level inside one, and correlating two orderings
-#    keeps the entities that come and go, which correlating a single entity's history cannot.
-# 5. **Adjust prices for splits and dividends, and stay inside one security identity**, so that a
-#    corporate action does not enter the return distribution as a move.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **占位符不是测量值**。若供应商用哨兵值表示某项计算失败，排序会照样使用它，因为它是一个数值，而且删除缺失值也不会将它去掉；在用一列计算任何内容前，应先查明文件如何记录失败，并在加载器中统一处理，使所有读取方看到同一种表示。
+# 2. **在策略行动的日期统计投资范围**。若成员资格由上市日历而非流动性规则决定，股票数会因策略无法控制的原因周期性变化；对所有交易时段取平均会掩盖这种变化。
+# 3. **按实际收费单位表达成本**。按股收费与按交易额百分比收费代表不同的摩擦成本假设；面对股价跨度达三个数量级的投资范围，两者给出的排序会截然不同。
+# 4. **衡量策略实际作用对象的持续性**。对排序策略而言，要衡量的是实体间的排序，而非单只股票内部的水平；比较两个排序可以保留进出投资范围的实体，而单只实体的历史相关性做不到这一点。
+# 5. **按拆股和分红调整价格，并始终限定在同一证券身份内**，以免公司行动作为价格变动进入收益分布。
 #
-# - Four years of development period, of which the ordering's slow decay makes fewer independent
-#   observations than the count of decision dates suggests.
-# - Cost here is the declared commission and half-spread. Market impact needs a position size to be
-#   expressed against and enters at the cost stage.
-# - The moves in Section B.3 are unsigned and unconditional. Nothing here says the ranking selects
-#   the stocks that move upward, which is what Chapter 7 onward measures.
-# - The implied volatility is read from contracts inside a maturity window rather than at a fixed
-#   tenor, so a change of expiration moves the series alongside the volatility it is meant to
-#   measure.
+# <a id="known-limitations"></a>
 #
-# **Next**: labels at the declared horizons, built on this development period.
+# ### 已知局限
+#
+# - 开发期为四年。由于排序缓慢衰减，独立观测数少于决策日期数量所暗示的程度。
+# - 此处成本采用声明的佣金和半价差。市场冲击需要结合仓位规模表达，将在成本阶段纳入。
+# - B.3 节的价格变动没有方向，且未作条件筛选。这里没有说明排序是否能选出上涨的股票；第 7 章及后续内容会衡量这一点。
+# - 隐含波动率取自到期日落在期限窗口内的合约，而非固定期限；因此，到期日变化时，衡量序列也会随之变化，而不仅反映其要测量的波动率。
+#
+# **下一步**：基于该开发期数据，按已声明的预测期构建标签。

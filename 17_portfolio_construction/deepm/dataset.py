@@ -1,4 +1,4 @@
-"""Torch datasets for DeePM-style windowed training and inference."""
+"""用于 DeePM 风格窗口化训练和推断的 Torch 数据集。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .features import FeaturePanel
 
 @dataclass(frozen=True, slots=True)
 class StaticAssetMetadata:
-    """Static per-asset metadata used as context."""
+    """用作上下文的各资产静态元数据。"""
 
     assets: list[str]
     asset_ids: torch.Tensor  # (N,)
@@ -29,7 +29,7 @@ def build_static_metadata(
     asset_to_group: dict[str, str] | None = None,
     asset_to_cost_bps: dict[str, float] | None = None,
 ) -> StaticAssetMetadata:
-    """Create tensors for asset id, group id, and costs."""
+    """创建资产 ID、分组 ID 和成本对应的张量。"""
     assets_list = [str(a) for a in assets]
     n = len(assets_list)
 
@@ -52,10 +52,10 @@ def build_static_metadata(
 
 
 class DeepmWindowDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]):
-    """Sliding-window dataset for training.
+    """用于训练的滑动窗口数据集。
 
-    Each item returns (x_seq, y_seq, v_seq, m_seq) of shapes
-    (L, N, F), (L, N), (L, N), (L, N).
+    每个样本返回 (x_seq, y_seq, v_seq, m_seq)，其形状分别为
+    (L, N, F)、(L, N)、(L, N)、(L, N)。
     """
 
     def __init__(
@@ -107,7 +107,7 @@ class DeepmWindowDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor,
 
 
 class RollingWindowInferenceDataset(Dataset[tuple[torch.Tensor, torch.Tensor, int]]):
-    """Dataset for batched rolling-window inference."""
+    """用于批量滚动窗口推断的数据集。"""
 
     def __init__(self, panel: FeaturePanel, *, seq_len: int, start_t: int) -> None:
         if seq_len <= 1:

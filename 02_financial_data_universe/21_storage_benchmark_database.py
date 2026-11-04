@@ -14,129 +14,117 @@
 # ---
 
 # %% [markdown]
-# # Storage Benchmark: Database Engines
+# <a id="storage-benchmark-database-engines"></a>
 #
-# **Docker image**: `benchmark`
+# # 存储基准测试：数据库引擎
 #
-# > **Docker required**: This notebook depends on the `benchmark` environment and
-# > database services. Run with:
+# **Docker 镜像**：`benchmark`
+#
+# > **必须使用 Docker**：本 Notebook 依赖 `benchmark` 环境及相应数据库服务。
+# > 运行命令如下：
 # > ```bash
 # > docker compose --profile benchmark up -d timescaledb clickhouse questdb influxdb
 # > docker compose --profile benchmark run --rm benchmark python 02_financial_data_universe/21_storage_benchmark_database.py
 # > ```
 #
-# **Focus**: Query-capable databases for financial time-series
+# **测试对象**：支持查询的金融时间序列数据库
 #
-# ## Database Categories
+# <a id="database-categories"></a>
 #
-# | Category | Examples | Characteristics |
-# |----------|----------|-----------------|
-# | **Embedded** | SQLite, DuckDB, ArcticDB | In-process, no server required |
-# | **Time-Series Servers** | ClickHouse, QuestDB, TimescaleDB | Production-scale, Docker required |
-# | **General Purpose** | PostgreSQL, InfluxDB | Baseline comparisons |
-# | **HFT Specialized** | kdb+/PyKX | Industry standard for trading |
+# ## 数据库类别
 #
-# ## Operations Benchmarked
+# | 类别 | 示例 | 特点 |
+# |------|------|------|
+# | **嵌入式** | SQLite、DuckDB、ArcticDB | 进程内运行，无需服务器 |
+# | **时间序列服务器** | ClickHouse、QuestDB、TimescaleDB | 面向生产规模，需要 Docker |
+# | **通用数据库** | PostgreSQL、InfluxDB | 作为基准参照 |
+# | **HFT 专用** | kdb+/PyKX | 交易领域的行业标准 |
 #
-# 1. **Write** - Bulk insert performance
-# 2. **Read** - Full table scan
-# 3. **Range Query** - 7-day time window (backtesting workflow)
-# 4. **OHLCV Aggregation** - Resample minute bars to daily bars
-# 5. **ASOF Join** - Trade-quote alignment (critical for microstructure)
+# <a id="operations-benchmarked"></a>
 #
-# ## Timing Policy
+# ## 测试操作
 #
-# One policy, applied identically to every engine. Engines that were timed
-# under different rules would not belong on the same chart, so the rules are
-# stated here and enforced by the `time_write` / `time_read` helpers rather
-# than by per-call arguments:
+# 1. **写入** - 批量插入性能
+# 2. **读取** - 全表扫描
+# 3. **范围查询** - 7 天时间窗口（回测工作流）
+# 4. **OHLCV 聚合** - 将分钟 bar 重采样为日频 bar
+# 5. **ASOF Join** - 交易与报价对齐（对市场微观结构分析至关重要）
 #
-# - **Writes** (`time_write`) - a single shot, no warm-up, against a table
-#   created fresh for the run. Bulk load happens once per dataset, so that is
-#   what we time. Repeating it would append duplicate rows on the append-only
-#   engines, or require a teardown that is not part of the write.
-# - **A write bar is what the client pays, and the clients differ.** SQLite,
-#   DuckDB, ClickHouse and kdb+ take the panel in one block (`to_sql`, a Parquet
-#   scan, `insert_df`, `set`). PostgreSQL and TimescaleDB have to build one
-#   Python tuple per row for `execute_values`, and InfluxDB one `Point` per row
-#   for line protocol. That construction is what using those interfaces costs,
-#   so it stays inside the timed region, and each of the three also measures it
-#   on its own and prints the share; the table above the chart collects them.
-#   Those three numbers are the *explicit* row construction and nothing more.
-#   Every client converts and serializes somewhere - `to_sql` still prepares and
-#   binds each row, `insert_df` still serializes the frame - and none of that is
-#   separable from outside, so a bar without a measured share is not a bar that
-#   is all engine. Read every write bar as "what it costs to get this panel into
-#   this engine through its Python client", never as the engine's ingest rate.
-# - **Durability inside the timed region.** PostgreSQL and TimescaleDB commit
-#   synchronously, so their flush cost is inside the timed call. QuestDB (ILP
-#   + WAL) and InfluxDB acknowledge before the rows are queryable, so they
-#   poll to first-queryable via `wait_until_rows_visible` *inside* the timed
-#   call. Every write time therefore ends at the same event: the data is
-#   durable and readable.
-# - **Reads, aggregations, and joins** (`time_read`) - mean of `TIMING_RUNS`
-#   runs after one untimed warm-up. **These are warm numbers**, on both the OS
-#   page cache and each server's buffer pool, and they flatter every engine
-#   that caches. A client cannot drop a server's cache, so a "cold" read here
-#   would be cold for the embedded engines and warm for the servers - neither
-#   cold nor comparable. Warm and uniform is the measurable choice; §2.4 says
-#   so where it reports these figures.
-# - **Every read is validated** against the expected row count, exactly. Each
-#   query below is deterministic and its answer is known before it runs, so a
-#   near miss is a wrong answer rather than a tolerable one - and a query that
-#   silently returns a truncated result would otherwise post the fastest time
-#   on the chart.
+# <a id="timing-policy"></a>
 #
-# ## What the size column does and does not mean
+# ## 计时策略
 #
-# Unlike the timings, on-disk size is **not** measured the same way for every
-# engine, because each engine only exposes its own accounting. Read the size
-# column as "what this engine reports it is using", not as a like-for-like
-# compression ratio:
+# 所有引擎都采用同一计时策略。若不同引擎按不同规则计时，就不应放在同一张图中比较，因此在此统一说明规则，并由
+# `time_write` / `time_read` 辅助函数强制执行，而非通过每次调用的参数控制：
 #
-# | Engine | Reported by | Counts |
-# |--------|-------------|--------|
-# | SQLite / DuckDB | file size on disk | the database file |
-# | ClickHouse | `system.parts.bytes_on_disk` | **compressed** data parts |
-# | QuestDB | `table_storage().diskSize` | the table's full on-disk footprint |
-# | PostgreSQL / TimescaleDB | `pg_total_relation_size` / `hypertable_size` | table **plus indexes** (and, for the hypertable, all its chunks) |
-# | InfluxDB | *not exposed* | client API reports no per-bucket size, so it is left empty rather than recorded as zero |
+# - **写入**（`time_write`）- 单次计时，不预热，目标表在本次运行时新建。每个数据集只需批量加载一次，因此就按此
+#   方式计时。重复写入会在只追加的引擎中附加重复行，或者需要执行不属于写入操作本身的清理流程。
+# - **写入柱形表示客户端付出的成本，而不同客户端存在差异。** SQLite、DuckDB、ClickHouse 和 kdb+ 可以一次性
+#   接收整个面板（`to_sql`、扫描 Parquet、`insert_df`、`set`）。PostgreSQL 和 TimescaleDB 则需要为
+#   `execute_values` 的每行构造一个 Python tuple，InfluxDB 需要为行协议的每行构造一个 `Point`。这些对象构造属于
+#   使用对应接口的成本，因此计时区域会包含它；此外，这三个引擎还会单独测量该成本并打印占比，相关数据汇总在图表
+#   上方。三个数字只统计*明确测量的*逐行构造成本。每种客户端都会在某处执行转换和序列化——`to_sql` 仍需准备并
+#   绑定每一行，`insert_df` 仍需序列化整个数据框——这些开销无法从外部单独拆分。因此，没有单独测量客户端占比的
+#   写入柱形并非纯引擎性能。应将每根写入柱形解读为“通过该引擎的 Python 客户端写入本面板的总成本”，而非引擎
+#   本身的摄取速度。
+# - **持久化过程包含在计时范围内。** PostgreSQL 和 TimescaleDB 同步提交，因此计时调用包含其刷盘成本。QuestDB（ILP
+#   + WAL）和 InfluxDB 会在数据可查询前先确认写入，所以计时调用中还会通过 `wait_until_rows_visible` 轮询，
+#   直至数据首次可查询。这样所有写入计时都在同一事件结束：数据已持久化且可读取。
+# - **读取、聚合和连接**（`time_read`）- 先进行一次不计时的预热，再对 `TIMING_RUNS` 次运行取平均。**这些是
+#   缓存预热后的数据**，数据位于操作系统页缓存及各服务器缓冲池中，因此会让所有使用缓存的引擎显得更快。客户端
+#   无法清空服务器缓存；因此本基准中的“冷”读会对嵌入式引擎是冷缓存、对服务器却是热缓存，既不冷也不可比。采用
+#   缓存预热且统一的计时方法，是可测量的选择；§2.4 在报告这些数据时也会说明这一点。
+# - **每次读取都会与预期行数进行精确验证。** 下方每个查询都是确定性的，查询执行前就知道答案，因此结果略有偏差
+#   就意味着答案错误，而非可以容忍的误差；否则，一个静默返回截断数据的查询反而会在图表中显示为最快。
 #
-# Comparing ClickHouse's compressed parts against PostgreSQL's table-plus-index
-# total is not a compression comparison. The file-format notebook
-# (`20_storage_benchmark_file`) is where size is measured identically across
-# contenders and can be compared directly.
+# <a id="what-the-size-column-does-and-does-not-mean"></a>
 #
-# ## Quick Start
+# ## 存储大小这一列代表什么、不代表什么
+#
+# 与计时数据不同，各引擎暴露的统计口径各异，因此磁盘占用大小**并未**采用统一方式测量。应将这一列理解为“该引擎
+# 报告的存储占用”，而不是可直接比较的压缩率：
+#
+# | 引擎 | 数据来源 | 统计内容 |
+# |------|----------|----------|
+# | SQLite / DuckDB | 磁盘上的文件大小 | 数据库文件 |
+# | ClickHouse | `system.parts.bytes_on_disk` | **压缩后**的数据分区 |
+# | QuestDB | `table_storage().diskSize` | 表在磁盘上的完整占用 |
+# | PostgreSQL / TimescaleDB | `pg_total_relation_size` / `hypertable_size` | 表**及索引**（hypertable 还包括其全部分块） |
+# | InfluxDB | *未提供* | 客户端 API 不提供每个 bucket 的大小，因此留空，而不记为零 |
+#
+# 将 ClickHouse 的压缩分区与 PostgreSQL 的表和索引总大小进行比较，并不能比较压缩效果。文件格式 Notebook
+#（`20_storage_benchmark_file`）会对所有候选格式采用相同口径测量大小，因此可以直接比较。
+#
+# <a id="quick-start"></a>
+#
+# ## 快速开始
 #
 # ```bash
-# # Embedded engines only. DuckDB and SQLite need nothing beyond the base install.
+# # 仅测试嵌入式数据库。除基础安装外，DuckDB 和 SQLite 无需额外依赖。
 # uv run python 02_financial_data_universe/21_storage_benchmark_database.py
 #
-# # With the server engines as well, from the host (compose publishes their ports)
+# # 同时测试服务器数据库时，在宿主机上运行（Compose 会发布相应端口）。
 # docker compose --profile databases up -d timescaledb postgres clickhouse questdb influxdb
 # uv run --extra db-benchmark python 02_financial_data_universe/21_storage_benchmark_database.py
 # ```
 #
-# The `db-benchmark` extra also carries ArcticDB, which publishes no Linux ARM64 wheel
-# and no source distribution. On ARM64 the install fails before the notebook can run,
-# so the optional-import guard never gets the chance to skip it: use the Docker path
-# above, whose `benchmark` image ships the server clients without ArcticDB.
+# `db-benchmark` extra 还会安装 ArcticDB，但它没有 Linux ARM64 wheel，也没有源码分发包。在 ARM64 上，安装会在
+# Notebook 启动前失败，因此可选导入保护来不及跳过它；请使用上面的 Docker 方式，其中的 `benchmark` 镜像包含服务器
+# 客户端，但不包含 ArcticDB。
 #
-# The scale is the `BENCHMARK_SCALE` parameter below, not an environment variable:
-# the cell after the parameters cell writes the parameter back into the environment
-# for `utils.storage_benchmarks` to read, so a `BENCHMARK_SCALE=...` prefix on the
-# command line is overwritten before anything reads it. Change the scale by editing
-# the parameter, or by injecting it with Papermill as CI does.
+# 数据规模由下方的 `BENCHMARK_SCALE` 参数控制，而不是由环境变量控制：参数单元之后的单元会将该参数写入环境，供
+# `utils.storage_benchmarks` 读取。因此，命令行中的 `BENCHMARK_SCALE=...` 前缀会在读取前被覆盖。可直接修改该参数，
+# 也可像 CI 一样通过 Papermill 注入参数来更改规模。
 #
-# Whichever engines answer, the coverage report near the bottom names the ones that
-# produced the numbers on this page, and the ones that did not.
+# 无论哪些引擎成功响应，靠近页面底部的覆盖报告都会列出产生本页数据的引擎，以及未能产生数据的引擎。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Storage Benchmark — Database engine comparison for financial time-series."""
+"""存储基准测试——金融时间序列数据库引擎对比。"""
 
 import contextlib
 import gc
@@ -152,21 +140,19 @@ from datetime import UTC, timedelta
 from pathlib import Path
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# `BENCHMARK_SCALE` selects the panel size; the production setting is the one §2.4
-# quotes, and CI overrides it to the small scale through Papermill. Every cell that
-# reports a number also reports the scale that produced it, so a figure lifted off
-# this page carries its own provenance.
+# ### 参数说明
 #
-# `RANGE_QUERY_SHARE` is the fraction of the panel the range query should select.
-# It is a share rather than a fixed number of days because the panel's calendar span
-# grows with the scale: a fixed seven-day window selects a fifth of the large panel
-# and *all* of the small one, which would silently turn the range-query panel of the
-# chart into a second copy of the full scan.
+# `BENCHMARK_SCALE` 用于选择面板规模；§2.4 引用的是生产环境设置，CI 则通过 Papermill 将其覆盖为小规模。每个
+# 报告数值的单元也会报告生成该数值时使用的规模，因此从本页单独截取的图表仍会保留其来源信息。
 #
-# `LOG_AXIS_RATIO` is the spread at which a chart panel switches to a logarithmic
-# x-axis, measured on the bars actually drawn rather than assumed from a past run.
+# `RANGE_QUERY_SHARE` 表示范围查询应选取的面板比例。这里使用比例而非固定天数，是因为面板的日历跨度会随规模扩大：
+# 固定的七天窗口会选中大规模面板的五分之一，却会覆盖小规模面板的*全部*数据，从而悄然使图表中的范围查询面板变成
+# 全表扫描的另一份副本。
+#
+# `LOG_AXIS_RATIO` 表示图表面板切换到对数 x 轴的跨度阈值；该阈值根据本次实际绘制的柱形测定，而非沿用过去某次
+# 运行的假设。
 
 # %% tags=["parameters"]
 BENCHMARK_SCALE = "L"
@@ -174,9 +160,7 @@ RANGE_QUERY_SHARE = 0.2
 LOG_AXIS_RATIO = 10.0
 
 # %% [markdown]
-# `utils.storage_benchmarks` reads the scale from the environment when it is imported,
-# so the variable has to be set before the import rather than passed to a function
-# afterwards.
+# `utils.storage_benchmarks` 在导入时从环境中读取规模，因此必须在导入前设置该变量，不能在之后将其作为参数传给函数。
 
 # %%
 os.environ["BENCHMARK_SCALE"] = BENCHMARK_SCALE
@@ -218,17 +202,18 @@ OUTPUT_DIR = get_output_dir(2, "storage_benchmark")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## Check Available Databases
+# <a id="check-available-databases"></a>
+#
+# ## 检查可用数据库
 
 # %%
 benchmark_status = {
-    # Embedded (always available if package installed)
+    # 嵌入式数据库：安装相应 Python 包后即可使用。
     "SQLite": {"expected": True, "tested": False, "category": "embedded"},
-    # DuckDB is imported unconditionally below, so its absence raises rather than
-    # lowering the bar this run is measured against.
+    # 下方会无条件导入 DuckDB；若其缺失就会报错，而不会降低本次运行所采用的基准要求。
     "DuckDB": {"expected": True, "tested": False, "category": "embedded"},
     "ArcticDB": {"expected": False, "tested": False, "category": "embedded"},
-    # Servers (need Docker)
+    # 服务器数据库：需要 Docker 服务。
     "ClickHouse": {"expected": True, "tested": False, "category": "server"},
     "QuestDB": {"expected": True, "tested": False, "category": "server"},
     "TimescaleDB": {"expected": True, "tested": False, "category": "server"},
@@ -242,12 +227,13 @@ print(f"DATABASE BENCHMARK - Scale: {ACTIVE_SCALE}")
 print("=" * 70)
 
 # %% [markdown]
-# ### Which engines are present
+# <a id="which-engines-are-present"></a>
 #
-# DuckDB ships in both the `benchmark` (ARM64) and `benchmark-full` (x86) images, and
-# SQLite comes with Python, so both are always available and the notebook refuses to
-# continue without DuckDB rather than quietly dropping it. ArcticDB is x86-only and
-# lives in `benchmark-full`; where it is absent it is reported as absent.
+# ### 当前有哪些引擎可用
+#
+# `benchmark`（ARM64）和 `benchmark-full`（x86）镜像都包含 DuckDB，SQLite 则随 Python 一同提供，因此两者始终
+# 可用。若缺少 DuckDB，Notebook 会拒绝继续运行，而不会悄悄将其排除。ArcticDB 仅适用于 x86，包含在
+# `benchmark-full` 中；若当前环境没有它，报告会将其标记为不可用。
 
 # %%
 try:
@@ -265,11 +251,9 @@ print("[OK] DuckDB: Available")
 print("[OK] SQLite: Available (built-in)")
 
 # %% [markdown]
-# The ArcticDB guard below catches `Exception`, not `ImportError`. An ArcticDB that is
-# installed but cannot run raises something else entirely - `NotImplementedError`
-# against an unsupported protobuf, for one - and a guard that catches only
-# `ImportError` lets that end the notebook. An optional engine has to be optional in
-# every way it can fail to be usable, not only in the one way it can be absent.
+# 下方的 ArcticDB 保护捕获的是 `Exception`，而不只是 `ImportError`。即使 ArcticDB 已安装，也可能因其他原因无法运行，
+# 例如遇到不受支持的 protobuf 时会引发 `NotImplementedError`。若保护只捕获 `ImportError`，Notebook 仍会因此中止。
+# 一个可选引擎在所有无法使用的情况下都必须保持可选，而不只是缺少安装包时如此。
 
 # %%
 try:
@@ -283,7 +267,7 @@ except Exception as exc:
     print(f"○ ArcticDB: unavailable, skipping ({type(exc).__name__}: {exc})")
 
 # %%
-# === Check Server Databases ===
+# === 检查服务器数据库 ===
 print("\n### Server Databases (Docker required)")
 
 # ClickHouse
@@ -313,7 +297,7 @@ except Exception:
     print("[FAIL] QuestDB: Not available (start Docker)")
 
 # %%
-# Check TimescaleDB and InfluxDB availability
+# 检查 TimescaleDB 与 InfluxDB 是否可用。
 try:
     import psycopg2
 
@@ -354,7 +338,7 @@ except Exception:
     print("[FAIL] InfluxDB: Not available (start Docker)")
 
 # %%
-# PostgreSQL (vanilla, separate from TimescaleDB)
+# 原生 PostgreSQL，与 TimescaleDB 分开测试。
 try:
     import psycopg2
 
@@ -374,23 +358,23 @@ except Exception:
     print("[FAIL] PostgreSQL: Not available (start Docker)")
 
 # %% [markdown]
-# ### kdb+ via PyKX, in IPC mode
+# <a id="kdb-via-pykx-in-ipc-mode"></a>
 #
-# The q binary and the licence are looked for *before* PyKX is imported, and the
-# order is load-bearing. PyKX must never be imported in unlicensed mode
-# (`PYKX_UNLICENSED=1`). An unlicensed import leaves the process in a state where
-# later numpy work segfaults, and the crash lands in `generate_ohlcv_data`, nowhere
-# near the import that caused it, so it reads as a data bug. Without a licence there
-# is nothing to benchmark, so PyKX is not imported at all and kdb+ is skipped.
+# ### 通过 PyKX 使用 IPC 模式访问 kdb+
+#
+# 导入 PyKX *之前*会先查找 q 二进制文件和许可证，且这个顺序不可更改。绝不能在未授权模式
+#（`PYKX_UNLICENSED=1`）下导入 PyKX。未授权导入会使进程进入一种状态：后续执行 numpy 操作时可能发生段错误，
+# 而崩溃会出现在 `generate_ohlcv_data` 中，远离真正导致问题的导入语句，因此看起来像是数据错误。没有许可证就没有
+# 可供基准测试的内容，所以此时完全不导入 PyKX，并跳过 kdb+。
 
 # %%
 HAS_PYKX = False
 Q_BINARY: Path | None = None
 
-# Check multiple locations for q binary (host install or Docker mount)
+# 依次检查宿主机安装位置与 Docker 挂载位置中的 q 二进制文件。
 Q_BINARY_LOCATIONS = [
-    Path.home() / ".kx" / "bin" / "q",  # Standard location
-    Path("/opt/kx/bin/q"),  # Alternative system location
+    Path.home() / ".kx" / "bin" / "q",  # 标准安装位置
+    Path("/opt/kx/bin/q"),  # 备用系统路径
 ]
 KX_LICENSE_DIRS = [Path.home() / ".pykx", Path.home() / ".kx"]
 
@@ -412,8 +396,8 @@ if Q_BINARY is None or KX_LICENSE_FILE is None:
         print(f"    → Place the licence file (kc.lic) in: {display_path(KX_LICENSE_DIRS[0])}")
 else:
     try:
-        # q resolves its licence from QLIC, not from the file merely existing on
-        # disk: without this the q process starts and dies "no license loaded".
+        # q 通过 QLIC 查找许可证，不会仅因许可证文件存在于磁盘上就自动加载；若未设置 QLIC，q 进程会启动后因
+        # "no license loaded" 而退出。
         os.environ["QLIC"] = str(KX_LICENSE_FILE.parent)
         import pykx as kx
 
@@ -424,17 +408,13 @@ else:
             f"(IPC mode, licence {display_path(KX_LICENSE_FILE)})"
         )
     except Exception as exc:
-        # As with ArcticDB: an optional engine that is present but unusable must not
-        # end the run, whatever it raises on the way out.
+        # 与 ArcticDB 一样，即使可选引擎已安装但无法使用，也不能让本次运行中止，无论它因此抛出哪种异常。
         print(f"○ PyKX/kdb+: unavailable, skipping ({type(exc).__name__}: {exc})")
 
 # %% [markdown]
-# `expected` marks an engine as one the chapter compares. `available` says it answered
-# the availability check on this machine. They are different questions, and conflating
-# them turns a laptop with no Docker running into a run that reports five failures.
-# The three counts below, and the coverage report at the end, are read off the status
-# table rather than written as literals, so adding an engine to that table is most of
-# what adding an engine takes.
+# `expected` 标记某个引擎是否属于本章的比较对象；`available` 则表示该引擎是否通过了当前机器上的可用性检查。这是
+# 两个不同的问题；若将它们混为一谈，未启动 Docker 的笔记本就会被报告为有五项测试失败。下方三个计数以及末尾的覆盖
+# 报告都直接读取状态表，而非写死为常量，因此新增引擎时，主要工作就是将其加入该表。
 
 # %%
 AVAILABILITY = {
@@ -467,7 +447,9 @@ if n_servers == 0:
     )
 
 # %% [markdown]
-# ## Generate Test Data
+# <a id="generate-test-data"></a>
+#
+# ## 生成测试数据
 
 # %%
 scale_cfg = get_scale_config(ACTIVE_SCALE)
@@ -477,43 +459,42 @@ print(f"Tick: {N_TICKS_TRADES:,} trades, {N_TICKS_QUOTES:,} quotes")
 
 print("\n=== Generating synthetic data ===\n")
 
-# Generate OHLCV data
+# 生成 OHLCV 数据。
 ohlcv_df = generate_ohlcv_data(n_symbols=N_SYMBOLS, n_rows=N_ROWS_PER_SYMBOL)
 total_rows = len(ohlcv_df)
 memory_mb = estimate_memory_mb(ohlcv_df)
 print(f"OHLCV data: {total_rows:,} rows ({memory_mb:.2f} MB)")
 
-# Generate tick data for ASOF joins
+# 生成用于 ASOF Join 的逐笔数据。
 trades_df, quotes_df = generate_tick_data(
     n_trades=N_TICKS_TRADES, n_quotes=N_TICKS_QUOTES, n_symbols=N_SYMBOLS
 )
 print(f"Tick data: {len(trades_df):,} trades, {len(quotes_df):,} quotes")
 
-# pandas versions (some tools require pandas)
+# 部分工具仅接受 pandas，因此同时保留 pandas 版本。
 ohlcv_pandas = ohlcv_df.to_pandas()
 trades_pandas = trades_df.to_pandas()
 quotes_pandas = quotes_df.to_pandas()
 
-# Results collection
+# 汇总基准测试结果。
 results: list[BenchmarkResult] = []
 
 # %% [markdown]
-# ### Measuring the row construction that is written out
+# <a id="measuring-the-row-construction-that-is-written-out"></a>
 #
-# PostgreSQL, TimescaleDB and InfluxDB reach their servers through interfaces that
-# take one Python object per row, so building those objects is part of what writing
-# through them costs and it stays inside the timed write. Because that construction
-# is a separate expression, it can also be timed on its own, which the helper below
-# does. What comes back is a lower bound on each of those three clients' share, not
-# the whole of it: the client still converts and serializes what it is handed, and
-# so does every client whose interface takes a frame. Nothing here measures that.
+# ### 测量逐行构造开销
+#
+# PostgreSQL、TimescaleDB 和 InfluxDB 通过要求每行传入一个 Python 对象的接口连接服务器，因此构造这些对象也是
+# 经由这些接口写入的成本之一，必须计入写入计时。由于对象构造是一个独立表达式，也可以单独计时；下方辅助函数就会
+# 执行此操作。测得的结果只是这三个客户端各自开销的下界，并非全部开销：客户端仍需转换并序列化收到的数据；接口接收
+# 整个数据框的其他客户端也会执行这些操作。这里不会测量这部分开销。
 
 # %%
 client_side_build: dict[str, float] = {}
 
 
 def measure_row_build(engine: str, build) -> float:
-    """Time an engine's client-side row construction in isolation."""
+    """单独测量引擎客户端逐行构造对象的耗时。"""
     gc.collect()
     started = time_module.perf_counter()
     rows = build()
@@ -525,7 +506,7 @@ def measure_row_build(engine: str, build) -> float:
 
 
 def report_row_build(engine: str, write_seconds: float) -> None:
-    """Print an engine's client-side share of its own write time."""
+    """打印客户端逐行构造时间占该引擎写入时间的比例。"""
     build_seconds = client_side_build[engine]
     print(
         f"  Client-side row building: {build_seconds:.3f}s of the {write_seconds:.3f}s "
@@ -534,23 +515,18 @@ def report_row_build(engine: str, write_seconds: float) -> None:
 
 
 # %% [markdown]
-# ## Benchmark Windows
+# <a id="benchmark-windows"></a>
 #
-# Two derived quantities that every engine below reuses, so that all engines answer
-# the *same* question and can be validated against the same expected row count:
+# ## 基准测试窗口
 #
-# - **Range query**: the leading sessions of the panel, the slice a backtest walks.
-#   The window is sized as a share of the panel rather than as a fixed number of
-#   calendar days, because the panel's span is a function of the scale. Seven
-#   calendar days is a fifth of the large panel but covers the small panel entirely,
-#   and a range query that selects every row is a full scan wearing a different
-#   name: the chart would show two panels measuring one query and the reader would
-#   have no way to tell. Sizing by share keeps the question the same at every scale,
-#   and the cell below prints the share it actually achieved.
-# - **Aggregation**: minute bars resampled to **daily** bars. Every engine buckets
-#   by day; bucketing minute data by minute would be a near-identity for the engines
-#   that did it and a real reduction for the ones that did not, which is not a
-#   comparison.
+# 下方所有引擎都会复用两个派生量，从而回答*同一个*问题，并以相同的预期行数进行验证：
+#
+# - **范围查询**：选择面板中最早的若干个交易时段，也就是回测会遍历的数据片段。窗口按面板比例设定，而非固定的
+#   日历天数，因为面板跨度取决于数据规模。七个日历日占大规模面板的五分之一，却会覆盖小规模面板的全部数据；若范围
+#   查询选中每一行，它就只是换了名字的全表扫描：图表会显示两个面板，实际上测量的却是同一个查询，读者也无从辨别。
+#   按比例确定窗口可以让不同规模下的查询保持一致，下方单元还会打印实际覆盖的比例。
+# - **聚合**：将分钟 bar 重采样为**日频** bar。所有引擎都按日分桶；若仍按分钟分桶，对某些引擎来说几乎没有变化，
+#   对另一些引擎却会显著缩减数据，这样就无法进行公平比较。
 
 # %%
 session_first_ts = (
@@ -591,17 +567,21 @@ if range_sessions >= n_sessions:
 
 # %% [markdown]
 # ---
-# # Part 1: Embedded Databases
+# <a id="part-1-embedded-databases"></a>
+#
+# # 第一部分：嵌入式数据库
 # ---
 
 # %% [markdown]
-# ## SQLite (Embedded RDBMS)
+# <a id="sqlite-embedded-rdbms"></a>
 #
-# SQLite is an embedded relational database:
-# - ACID compliant, single-file database
-# - Good for transactional workloads (OLTP)
-# - Limited analytical query optimization
-# - No native ASOF join
+# ## SQLite（嵌入式关系数据库）
+#
+# SQLite 是嵌入式关系数据库：
+# - 符合 ACID，数据存储在单个文件中；
+# - 适合事务型负载（OLTP）；
+# - 分析查询优化能力有限；
+# - 不原生支持 ASOF Join。
 
 # %%
 print("\n" + "=" * 70)
@@ -612,7 +592,7 @@ benchmark_status["SQLite"]["tested"] = True
 sqlite_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.db"
 
 
-# Write
+# 写入。
 def write_sqlite():
     if sqlite_path.exists():
         sqlite_path.unlink()
@@ -626,7 +606,9 @@ sqlite_size = sqlite_path.stat().st_size
 results.append(BenchmarkResult("SQLite", "write", write_time, sqlite_size, total_rows))
 
 # %% [markdown]
-# ### SQLite Read and Aggregation
+# <a id="sqlite-read-and-aggregation"></a>
+#
+# ### SQLite 读取与聚合
 
 
 # %%
@@ -641,10 +623,11 @@ validate_result(sqlite_result, total_rows, "SQLite read")
 results.append(BenchmarkResult("SQLite", "read", read_time, sqlite_size, total_rows))
 
 # %% [markdown]
-# ### SQLite Range Query
+# <a id="sqlite-range-query"></a>
 #
-# SQLite stores the timestamps as ISO-8601 text, which sorts lexicographically,
-# so the string bounds below use the covering `(symbol, timestamp)` index.
+# ### SQLite 范围查询
+#
+# SQLite 将时间戳存为 ISO-8601 文本，并按字典序排序，因此下方的字符串边界会使用覆盖索引 `(symbol, timestamp)`。
 
 
 # %%
@@ -666,14 +649,14 @@ validate_result(sqlite_range, range_expected_rows, "SQLite range query")
 results.append(BenchmarkResult("SQLite", "range_query", range_time, 0, len(sqlite_range)))
 
 # %% [markdown]
-# ### SQLite OHLCV Aggregation
+# <a id="sqlite-ohlcv-aggregation"></a>
 #
-# `open` is the first price of the session and `close` the last, ordered by
-# time — not `MIN(open)` / `MAX(close)`, which are a different (and wrong)
-# statistic. SQLite has no `first`/`last` aggregate, so the OHLCV reduction
-# needs window functions. That costs SQLite time relative to the engines with
-# native `first`/`last`, and that cost is the honest answer to "what does this
-# aggregation take on SQLite?"
+# ### SQLite OHLCV 聚合
+#
+# `open` 是按时间排序后的交易时段首个价格，`close` 是最后一个价格；这不等同于 `MIN(open)` / `MAX(close)`，
+# 后者是另一种统计量，而且是错误的统计口径。SQLite 没有 `first`/`last` 聚合函数，因此 OHLCV 汇总需要使用窗口
+# 函数。与原生支持 `first`/`last` 的引擎相比，这会增加 SQLite 的耗时；而这部分耗时正是回答“在 SQLite 上执行
+# 这种聚合需要多久”的真实结果。
 
 
 # %%
@@ -707,13 +690,15 @@ print(f"  Aggregation: {agg_time:.3f}s ({len(agg_result):,} daily bars)")
 print("  Note: No native ASOF join")
 
 # %% [markdown]
-# ## DuckDB (Embedded Analytics)
+# <a id="duckdb-embedded-analytics"></a>
 #
-# DuckDB is designed for analytical workloads (OLAP):
-# - Columnar storage, vectorized execution
-# - Native ASOF join support (v1.1+)
-# - Zero-copy reads from Parquet
-# - Out-of-core processing for data larger than RAM
+# ## DuckDB（嵌入式分析数据库）
+#
+# DuckDB 面向分析型负载（OLAP）设计：
+# - 采用列式存储与向量化执行；
+# - 从 v1.1 起原生支持 ASOF Join；
+# - 可对 Parquet 执行零拷贝读取；
+# - 支持处理超过内存容量的数据。
 
 # %%
 print("\n" + "=" * 70)
@@ -724,11 +709,11 @@ benchmark_status["DuckDB"]["tested"] = True
 duckdb_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.duckdb"
 parquet_path = BENCHMARK_DIR / f"ohlcv_{ACTIVE_SCALE.lower()}.parquet"
 
-# Save to Parquet for DuckDB's preferred workflow
+# 先保存为 Parquet，以采用 DuckDB 常见的数据处理流程。
 ohlcv_df.write_parquet(parquet_path)
 
 
-# Write DuckDB native
+# 写入 DuckDB 原生表。
 def write_duckdb():
     if duckdb_path.exists():
         duckdb_path.unlink()
@@ -742,7 +727,7 @@ duckdb_size = duckdb_path.stat().st_size
 results.append(BenchmarkResult("DuckDB", "write", write_time, duckdb_size, total_rows))
 
 
-# Read
+# 读取。
 def read_duckdb():
     conn = duckdb.connect(str(duckdb_path), read_only=True)
     df = conn.execute("SELECT * FROM ohlcv").pl()
@@ -756,7 +741,7 @@ results.append(BenchmarkResult("DuckDB", "read", read_time, duckdb_size, total_r
 
 
 # %%
-# Range query
+# 范围查询。
 def duckdb_range_query():
     conn = duckdb.connect(str(duckdb_path), read_only=True)
     df = conn.execute(
@@ -772,7 +757,7 @@ results.append(BenchmarkResult("DuckDB", "range_query", range_time, 0, len(duckd
 
 
 # %%
-# Aggregation
+# 聚合。
 def duckdb_aggregation():
     conn = duckdb.connect(str(duckdb_path), read_only=True)
     result = conn.execute("""
@@ -790,7 +775,7 @@ agg_time, agg_result = time_read(duckdb_aggregation)
 validate_result(agg_result, agg_expected_rows, "DuckDB aggregation")
 results.append(BenchmarkResult("DuckDB", "aggregation", agg_time, 0, len(agg_result)))
 
-# ASOF Join
+# ASOF Join。
 trades_path = BENCHMARK_DIR / f"trades_{ACTIVE_SCALE.lower()}.parquet"
 quotes_path = BENCHMARK_DIR / f"quotes_{ACTIVE_SCALE.lower()}.parquet"
 trades_df.sort(["symbol", "timestamp"]).write_parquet(trades_path)
@@ -821,19 +806,18 @@ print(f"  Aggregation: {agg_time:.3f}s ({len(agg_result):,} daily bars)")
 print(f"  ASOF Join: {asof_time:.3f}s ({N_TICKS_TRADES / asof_time / 1e6:.2f}M trades/s)")
 
 # %% [markdown]
-# ## ArcticDB (Versioned DataFrames)
+# <a id="arcticdb-versioned-dataframes"></a>
 #
-# ArcticDB is designed for versioned time-series storage:
-# - "Git for DataFrames" - version history, time travel
-# - Optimized for financial time-series
-# - LMDB backend (local), S3/Azure (cloud)
+# ## ArcticDB（带版本管理的数据框）
 #
-# ArcticDB answers the read and the aggregation but not the range query. Its
-# server-side `date_range` filter keys off a datetime *index*, and this panel carries
-# `timestamp` as a column, which is the canonical schema; pushing the filter down
-# would need a different write layout from the one timed above. So ArcticDB is absent
-# from the range-query panel rather than being timed on a client-side filter no other
-# engine pays.
+# ArcticDB 面向带版本管理的时间序列存储而设计：
+# - “数据框的 Git”——版本历史与时间回溯；
+# - 针对金融时间序列进行了优化；
+# - 使用 LMDB 作为本地后端，并支持 S3/Azure 云存储。
+#
+# ArcticDB 支持读取和聚合，但不参与范围查询。它的服务端 `date_range` 过滤依赖 datetime *索引*；而本面板采用
+# `timestamp` 列，这是规范的数据模式。若要将过滤下推，就必须采用与上方计时所用布局不同的写入方式。因此，范围查询
+# 面板会排除 ArcticDB，而不会用其他引擎无需承担的客户端过滤来计时。
 
 # %%
 if HAS_ARCTICDB:
@@ -895,16 +879,20 @@ else:
 
 # %% [markdown]
 # ---
-# # Part 2: Server Databases (Docker Required)
+# <a id="part-2-server-databases-docker-required"></a>
+#
+# # 第二部分：服务器数据库（需要 Docker）
 # ---
 
 # %% [markdown]
-# ## ClickHouse (OLAP Analytics)
+# <a id="clickhouse-olap-analytics"></a>
 #
-# ClickHouse excels at:
-# - Massive aggregations (billions of rows/second)
-# - Columnar compression (10-15x)
-# - Native ASOF JOIN
+# ## ClickHouse（OLAP 分析）
+#
+# ClickHouse 的主要优势：
+# - 支持超大规模聚合，吞吐量可达每秒数十亿行；
+# - 列式压缩通常可达到 10–15 倍；
+# - 原生支持 ASOF JOIN。
 
 # %%
 if HAS_CLICKHOUSE:
@@ -924,7 +912,7 @@ if HAS_CLICKHOUSE:
         PARTITION BY toYYYYMM(timestamp) ORDER BY (symbol, timestamp)
     """)
 
-    # Write
+    # 写入。
     def write_clickhouse():
         ch_client.insert_df("ohlcv_benchmark", ohlcv_pandas)
 
@@ -937,7 +925,7 @@ if HAS_CLICKHOUSE:
     )
     results.append(BenchmarkResult("ClickHouse", "write", ch_write_time, ch_size, total_rows))
 
-    # Read
+    # 读取。
     def read_clickhouse():
         return ch_client.query_df("SELECT * FROM ohlcv_benchmark")
 
@@ -947,7 +935,7 @@ if HAS_CLICKHOUSE:
 
 # %%
 if HAS_CLICKHOUSE:
-    # Range query
+    # 范围查询。
     def clickhouse_range_query():
         return ch_client.query_df(
             "SELECT * FROM ohlcv_benchmark WHERE timestamp >= %(start)s AND timestamp < %(end)s",
@@ -962,7 +950,7 @@ if HAS_CLICKHOUSE:
 
 # %%
 if HAS_CLICKHOUSE:
-    # Aggregation — bucket to DAY, matching every other engine.
+    # 聚合：按日分桶，与其他引擎保持一致。
     def clickhouse_ohlcv():
         return ch_client.query_df("""
             SELECT symbol, toStartOfDay(timestamp) as bar_time,
@@ -978,7 +966,7 @@ if HAS_CLICKHOUSE:
 
 # %%
 if HAS_CLICKHOUSE:
-    # ASOF JOIN
+    # ASOF JOIN。
     ch_client.command("DROP TABLE IF EXISTS ch_trades")
     ch_client.command("DROP TABLE IF EXISTS ch_quotes")
     ch_client.command("""
@@ -1030,21 +1018,21 @@ else:
     print("\n⊘ ClickHouse benchmark skipped")
 
 # %% [markdown]
-# ## QuestDB (High-Throughput Time-Series)
+# <a id="questdb-high-throughput-time-series"></a>
 #
-# QuestDB is optimized for:
-# - Ultra-high ingestion (1M+ rows/second via ILP)
-# - Time-series specific SQL extensions (SAMPLE BY)
-# - Native ASOF JOIN
+# ## QuestDB（高吞吐量时间序列数据库）
+#
+# QuestDB 针对以下场景优化：
+# - 通过 ILP 实现每秒百万行以上的高吞吐写入；
+# - 提供面向时间序列的 SQL 扩展，如 `SAMPLE BY`；
+# - 原生支持 ASOF JOIN。
 
 # %% [markdown]
-# QuestDB ingests over ILP, which acknowledges before the rows are queryable. The WAL
-# commit is therefore polled *inside* the timed region, so QuestDB's write ends where
-# PostgreSQL's does: when the data can be read back. A fixed sleep outside the timed
-# call charges QuestDB nothing for durability.
+# QuestDB 通过 ILP 写入，并会在数据可查询之前先确认收到数据。因此，计时区域*内部*会轮询 WAL 提交状态，使
+# QuestDB 的写入计时与 PostgreSQL 一样，在数据可读时结束。若在计时调用之外固定等待一段时间，QuestDB 的持久化
+# 成本就不会计入。
 #
-# The panel is handed to `Sender.dataframe` as a block, so QuestDB pays no per-row
-# Python cost and does not appear in the client-side table.
+# 整个面板以数据块形式传给 `Sender.dataframe`，因此 QuestDB 不会产生逐行 Python 构造成本，也不会出现在客户端开销表中。
 
 # %%
 if HAS_QUESTDB:
@@ -1056,11 +1044,10 @@ if HAS_QUESTDB:
     from questdb.ingress import Sender
 
     def questdb_query(sql, limit: str | None = None):
-        """Run SQL over QuestDB's HTTP endpoint.
+        """通过 QuestDB 的 HTTP 接口执行 SQL。
 
-        `/exec` caps the JSON result set unless an explicit `limit` is given, so
-        every full-result query below passes one. Without it the endpoint
-        returns a truncated page: a fast time on a wrong answer.
+        除非显式提供 `limit`，否则 `/exec` 会限制 JSON 结果集的大小，因此下方每个需要完整结果的查询都会传入
+        limit。若未传入，接口返回的结果页就会被截断，从而产生“答案错误、耗时却很快”的结果。
         """
         url = (
             f"http://{DB_CONFIG['questdb']['host']}:{DB_CONFIG['questdb']['http_port']}"
@@ -1075,7 +1062,7 @@ if HAS_QUESTDB:
         try:
             payload = questdb_query("SELECT count() FROM ohlcv_benchmark")
         except Exception:
-            return 0  # table not created yet
+            return 0  # 表尚未创建。
         dataset = payload.get("dataset") or [[0]]
         return int(dataset[0][0])
 
@@ -1115,18 +1102,16 @@ if HAS_QUESTDB:
 
 # %%
 if HAS_QUESTDB:
-    # Read — explicit limit so the endpoint returns the whole table, then
-    # validated like every other engine's read.
+        # 读取时显式设置 limit，让接口返回整张表；随后与其他引擎的读取结果一样进行验证。
     def read_questdb():
-        # One past the expected count: asking for exactly the expected number would
-        # truncate an over-large result to exactly right and validate it as correct.
+        # 比预期行数多请求一行：若只请求预期行数，超大的结果会被截断到恰好正确的数量，从而被误判为通过验证。
         return questdb_query("SELECT * FROM ohlcv_benchmark", limit=f"1,{total_rows + 1}")
 
     qdb_read_time, qdb_result = time_read(read_questdb, n_runs=min(3, TIMING_RUNS))
     validate_result(qdb_result, total_rows, "QuestDB read")
     results.append(BenchmarkResult("QuestDB", "read", qdb_read_time, qdb_size, total_rows))
 
-    # Range query
+    # 范围查询。
     def questdb_range_query():
         sql = (
             "SELECT * FROM ohlcv_benchmark "
@@ -1143,7 +1128,7 @@ if HAS_QUESTDB:
         )
     )
 
-    # OHLCV aggregation (SAMPLE BY) — daily buckets, matching every other engine
+    # OHLCV 聚合（SAMPLE BY）：按日分桶，与其他引擎保持一致。
     def questdb_ohlcv():
         return questdb_query(
             """
@@ -1171,12 +1156,14 @@ else:
     print("\n⊘ QuestDB benchmark skipped")
 
 # %% [markdown]
-# ## TimescaleDB (PostgreSQL + Time-Series)
+# <a id="timescaledb-postgresql--time-series"></a>
 #
-# TimescaleDB combines PostgreSQL with time-series optimizations:
-# - Hypertables (automatic partitioning)
-# - time_bucket() for aggregations
-# - Full SQL + relational integrity
+# ## TimescaleDB（PostgreSQL 时间序列扩展）
+#
+# TimescaleDB 在 PostgreSQL 基础上增加时间序列优化：
+# - 使用 hypertable 自动分区；
+# - 使用 `time_bucket()` 执行时间聚合；
+# - 保留完整 SQL 能力与关系完整性约束。
 
 # %%
 if HAS_TIMESCALEDB:
@@ -1211,18 +1198,16 @@ if HAS_TIMESCALEDB:
     )
 
 # %% [markdown]
-# ### TimescaleDB write
+# <a id="timescaledb-write"></a>
 #
-# `execute_values` takes a sequence of Python tuples, so the panel has to be turned
-# into one tuple per row before any of it reaches the server. That construction uses
-# `itertuples`, not `iterrows`: `iterrows` boxes each row as a Series first, which
-# costs an order of magnitude more to produce tuples that compare equal. The
-# difference is pandas rather than the database, and it was being charged to this
-# engine's write bar. The cell below prints what the construction cost on this run.
+# ### TimescaleDB 写入
 #
-# On size, `hypertable_size()` rather than `pg_total_relation_size()`: a hypertable's
-# rows live in child chunks, so the parent relation is empty and
-# `pg_total_relation_size` reports about 16 kB of catalog overhead instead of data.
+# `execute_values` 接收 Python tuple 序列，因此面板中的数据在传到服务器前必须转换为每行一个 tuple。这里使用
+# `itertuples`，而非 `iterrows`：`iterrows` 会先将每行封装成 Series，再生成内容相同的 tuple，耗时会高出一个
+# 数量级。这部分差异来自 pandas，而非数据库，却会被计入该引擎的写入柱形。下方单元会打印本次运行中对象构造的耗时。
+#
+# 存储大小采用 `hypertable_size()`，而非 `pg_total_relation_size()`：hypertable 的数据行位于子分块中，因此
+# 父关系为空，`pg_total_relation_size` 报告的会是约 16 kB 的目录开销，而非数据大小。
 
 # %%
 if HAS_TIMESCALEDB:
@@ -1260,7 +1245,7 @@ if HAS_TIMESCALEDB:
 
 # %%
 if HAS_TIMESCALEDB:
-    # Read
+    # 读取。
     def read_timescaledb():
         cur.execute("SELECT * FROM ohlcv_benchmark;")
         return cur.fetchall()
@@ -1271,7 +1256,7 @@ if HAS_TIMESCALEDB:
 
 # %%
 if HAS_TIMESCALEDB:
-    # Range query
+    # 范围查询。
     def timescaledb_range_query():
         cur.execute(
             "SELECT * FROM ohlcv_benchmark WHERE timestamp >= %s AND timestamp < %s;",
@@ -1285,7 +1270,7 @@ if HAS_TIMESCALEDB:
         BenchmarkResult("TimescaleDB", "range_query", ts_range_time, 0, len(ts_range_result))
     )
 
-    # Aggregation (time_bucket) — daily buckets, matching every other engine
+    # 聚合（time_bucket）：按日分桶，与其他引擎保持一致。
     def timescaledb_ohlcv():
         cur.execute("""
             SELECT symbol, time_bucket('1 day', timestamp) as bar_time,
@@ -1314,12 +1299,13 @@ else:
     print("\n⊘ TimescaleDB benchmark skipped")
 
 # %% [markdown]
-# ## PostgreSQL (Vanilla RDBMS Baseline)
+# <a id="postgresql-vanilla-rdbms-baseline"></a>
 #
-# Vanilla PostgreSQL serves as the relational baseline: same SQL surface as
-# TimescaleDB but without hypertables, compression, or time-series functions.
-# The comparison isolates what TimescaleDB's time-series extensions buy you
-# on the same engine.
+# ## PostgreSQL（原生 RDBMS 基准）
+#
+# 原生 PostgreSQL 是关系数据库基准。它与 TimescaleDB 使用相同的 SQL 接口，但不含
+# hypertable、压缩和时间序列函数。两者基于同一数据库引擎，可以据此单独衡量
+# TimescaleDB 时间序列扩展带来的收益。
 
 # %%
 if HAS_POSTGRES:
@@ -1351,10 +1337,12 @@ if HAS_POSTGRES:
     pg_cur.execute("CREATE INDEX idx_pg_symbol_timestamp ON ohlcv_benchmark(symbol, timestamp);")
 
 # %% [markdown]
-# ### PostgreSQL write
+# <a id="postgresql-write"></a>
 #
-# The same `execute_values` interface as TimescaleDB, so the same per-row Python
-# construction, built the same way and measured separately for the same reason.
+# ### PostgreSQL 写入
+#
+# 这里与 TimescaleDB 使用相同的 `execute_values` 接口，因此逐行构造 Python 对象的方式也相同，并基于相同原因
+# 单独测量这部分开销。
 
 # %%
 if HAS_POSTGRES:
@@ -1392,7 +1380,7 @@ if HAS_POSTGRES:
 
 # %%
 if HAS_POSTGRES:
-    # Read
+    # 读取。
     def read_postgres():
         pg_cur.execute("SELECT * FROM ohlcv_benchmark;")
         return pg_cur.fetchall()
@@ -1403,7 +1391,7 @@ if HAS_POSTGRES:
 
 # %%
 if HAS_POSTGRES:
-    # Range query
+    # 范围查询。
     def postgres_range_query():
         pg_cur.execute(
             "SELECT * FROM ohlcv_benchmark WHERE timestamp >= %s AND timestamp < %s;",
@@ -1419,7 +1407,7 @@ if HAS_POSTGRES:
 
 # %%
 if HAS_POSTGRES:
-    # Aggregation (date_trunc to the day; emulates time_bucket without the TimescaleDB extension)
+    # 聚合（date_trunc 按日分桶；在未安装 TimescaleDB 扩展时模拟 time_bucket）。
     def postgres_ohlcv():
         pg_cur.execute("""
             SELECT symbol, date_trunc('day', timestamp) as bar_time,
@@ -1448,12 +1436,13 @@ else:
     print("\n⊘ PostgreSQL benchmark skipped")
 
 # %% [markdown]
-# ## InfluxDB (Time-Series Database)
+# <a id="influxdb-time-series-database"></a>
 #
-# InfluxDB is a purpose-built time-series database with a tag-based data model
-# and the Flux query language. We benchmark line-protocol writes via the Python
-# client, full-bucket Flux reads, and per-minute aggregation via
-# `aggregateWindow` joined back with `pivot`.
+# ## InfluxDB（时间序列数据库）
+#
+# InfluxDB 是专用时间序列数据库，采用基于 tag 的数据模型和 Flux 查询语言。本节测试
+# Python 客户端的 line protocol 写入、Flux 全 bucket 读取，以及先通过
+# `aggregateWindow` 按分钟聚合、再用 `pivot` 合并字段的处理性能。
 
 # %%
 if HAS_INFLUXDB:
@@ -1470,13 +1459,13 @@ if HAS_INFLUXDB:
     influx_token = DB_CONFIG["influxdb"]["token"]
     influx_bucket = DB_CONFIG["influxdb"]["bucket"]
 
-    # Read timeout in ms: the L-scale (1M-row) Flux read + aggregate/pivot queries
-    # take well over the client default, so allow several minutes before giving up.
+    # 读取超时（毫秒）：L 规模（100 万行）下，Flux 读取及 aggregate/pivot 查询耗时远超客户端默认值，
+    # 因此将等待时间延长至数分钟后再放弃。
     influx_client = InfluxDBClient(
         url=influx_url, token=influx_token, org=influx_org, timeout=600_000
     )
 
-    # Recreate the bucket for a clean run
+    # 重建 bucket，确保每轮测试使用干净环境。
     buckets_api = influx_client.buckets_api()
     existing = buckets_api.find_bucket_by_name(influx_bucket)
     if existing is not None:
@@ -1489,14 +1478,14 @@ if HAS_INFLUXDB:
     del buckets_api, existing, orgs, org
 
 # %% [markdown]
-# ### InfluxDB write
+# <a id="influxdb-write"></a>
 #
-# The line-protocol client takes one `Point` per row, so InfluxDB pays a per-row
-# Python cost like PostgreSQL and TimescaleDB, and like theirs it is inside the timed
-# write and measured separately. The poll to first-queryable is inside the timed
-# region too, so this write ends at the same event as every other one: the rows are
-# readable. A fixed sleep outside the timed call would charge InfluxDB nothing for
-# the acknowledge-early behaviour that makes it fast.
+# ### InfluxDB 写入
+#
+# 行协议客户端要求每行传入一个 `Point`，因此 InfluxDB 与 PostgreSQL、TimescaleDB 一样会产生逐行 Python 构造
+# 成本；这部分开销既计入写入计时，也会单独测量。计时区域还会轮询数据，直到其首次可查询，因此 InfluxDB 的写入也
+# 与其他引擎一样，在数据可读时结束。若在计时调用之外固定等待一段时间，就不会把 InfluxDB 提前确认写入所带来的
+# 持久化开销计入。
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
@@ -1527,7 +1516,7 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
 
     def write_influxdb():
         points = build_influx_points()
-        # Batched so memory and request size stay bounded.
+        # 分批写入，以限制内存占用和请求大小。
         for i in range(0, len(points), INFLUX_BATCH_ROWS):
             influx_write_api.write(
                 bucket=influx_bucket, org=influx_org, record=points[i : i + INFLUX_BATCH_ROWS]
@@ -1559,14 +1548,13 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
     influx_write_time, influx_visible = time_write(write_influxdb_durable)
     assert influx_visible == total_rows, f"InfluxDB ingested {influx_visible:,} of {total_rows:,}"
     measure_row_build("InfluxDB", build_influx_points)
-    # size_bytes=0 -> recorded as empty, not as zero: InfluxDB's client API
-    # exposes no per-bucket on-disk size, so this engine is absent from the size
-    # column rather than claiming it stores the panel for free.
+    # size_bytes=0 会记录为空，而不是零：InfluxDB 客户端 API 不提供每个 bucket 的磁盘占用，因此大小列会将该
+    # 引擎留空，而不会让人误以为它免费存储了整个面板。
     results.append(BenchmarkResult("InfluxDB", "write", influx_write_time, 0, total_rows))
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
-    # Read — pivot rows back so each timestamp yields one record across all fields
+    # 读取：通过 pivot 合并各字段，使每个时间戳对应一条完整记录。
     influx_query_api = influx_client.query_api()
 
     read_flux = f"""
@@ -1591,8 +1579,7 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
-    # Range query — Flux range() takes RFC-3339 bounds; the panel timestamps
-    # were localized to UTC on write, so the bounds are localized to match.
+    # 范围查询：Flux range() 接收 RFC-3339 时间边界；写入时已将面板时间戳转换为 UTC，因此查询边界也转换为 UTC。
     range_flux = f"""
     from(bucket: "{influx_bucket}")
       |> range(start: {range_start.replace(tzinfo=UTC).isoformat()}, stop: {range_end.replace(tzinfo=UTC).isoformat()})
@@ -1614,16 +1601,12 @@ if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
     )
 
 # %% [markdown]
-# Every InfluxDB handle is dropped as soon as it is done with, rather than left to the
-# interpreter. The client signs out from its destructor, and by the time the
-# interpreter tears down, the module globals that sign-out needs are already gone: any
-# surviving handle then becomes a traceback on stderr after the last cell has run.
+# 每个 InfluxDB 句柄使用完后都会立即释放，而不会留给解释器清理。客户端会在析构函数中注销；等解释器开始清理时，
+# 注销所需的模块全局变量已经消失，因此任何未释放的句柄都会在最后一个单元运行完后，于 stderr 输出 traceback。
 #
-# The aggregation buckets to daily bars with the OHLCV-correct reduction per field
-# (first, max, min, last, sum), which is what TimescaleDB, QuestDB and PostgreSQL
-# compute. A single-pass `last()` across all fields would be both semantically wrong
-# for open, high, low and volume, and artificially fast against the engines doing the
-# mixed aggregation.
+# 聚合会按日分桶，并针对每个字段采用符合 OHLCV 定义的归约方式（first、max、min、last、sum），与 TimescaleDB、
+# QuestDB 和 PostgreSQL 的计算口径一致。若对所有字段一次性使用 `last()`，不仅会错误处理 open、high、low 和
+# volume，而且会相对于执行混合聚合的引擎得到虚假的速度优势。
 
 # %%
 if HAS_INFLUXDB and benchmark_status["InfluxDB"]["tested"]:
@@ -1668,27 +1651,26 @@ else:
     print("\n⊘ InfluxDB benchmark skipped")
 
 # %% [markdown]
-# ## kdb+/PyKX (HFT Industry Standard)
+# <a id="kdbpykx-hft-industry-standard"></a>
 #
-# kdb+ is the industry standard for high-frequency trading:
-# - In-memory columnar storage
-# - Native ASOF joins (`aj` function)
-# - q language for array programming
+# ## kdb+/PyKX（高频交易行业标准）
 #
-# **Setup**: Requires standalone q binary at `~/.kx/bin/q` with valid license
-# in `~/.kx/` or `~/.pykx/`. Personal licenses available from kx.com.
+# kdb+ 广泛用于高频交易：
+# - 采用内存列式存储；
+# - 通过 `aj` 函数原生支持 ASOF Join；
+# - 使用面向数组编程的 q 语言。
 #
-# We use IPC mode (connecting to external q process) rather than PyKX's embedded q
-# because it provides more reliable license handling and better reflects production usage.
+# **环境准备**：需要在 `~/.kx/bin/q` 放置独立 q 二进制文件，并在 `~/.kx/` 或
+# `~/.pykx/` 中配置有效许可证。个人许可证可从 kx.com 获取。
+#
+# 本节使用连接外部 q 进程的 IPC 模式，而不是 PyKX 的嵌入式 q。前者的许可证处理
+# 更稳定，也更接近生产环境的部署方式。
 
 # %% [markdown]
-# The kdb+ write persists a splayed table to disk with `set`, which is what a kdb+
-# shop does to persist a table and ends with the data on disk. It used to time `-8!`,
-# in-memory IPC serialization, and call that a write while every other engine on the
-# same chart wrote to disk or to a server. That is a different operation, and it is
-# why kdb+ once looked about forty times faster than anything else: it was not doing
-# the work. `.Q.en` enumerates the symbol column against the sym file, which a
-# splayed table requires, and the whole persist is inside the timed region.
+# kdb+ 写入使用 `set` 将分列存储的表持久化到磁盘，这是 kdb+ 实际存储表的方式，计时也会持续到数据写入磁盘为止。
+# 过去曾将 `-8!`（内存中的 IPC 序列化）计作写入，而同一张图里的其他引擎都将数据写入磁盘或服务器。这是不同的
+# 操作，也正是 kdb+ 曾看起来比其他引擎快约 40 倍的原因：它并未完成同样的工作。`.Q.en` 会根据 sym 文件对
+# symbol 列进行枚举，这是分列存储表所必需的；整个持久化过程都计入计时范围。
 
 # %%
 if HAS_PYKX:
@@ -1696,7 +1678,7 @@ if HAS_PYKX:
     print("KDB+/PYKX BENCHMARK (IPC mode)")
     print("=" * 70)
 
-    # Start external q process
+    # 启动外部 q 进程。
     Q_PORT = 5099
     q_proc = None
 
@@ -1708,19 +1690,19 @@ if HAS_PYKX:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        time_module.sleep(1.0)  # Wait for q to start
+        time_module.sleep(1.0)  # 等待 q 启动。
 
-        # Check if process started successfully
+        # 检查进程是否成功启动。
         if q_proc.poll() is not None:
             stderr = q_proc.stderr.read().decode() if q_proc.stderr else ""
             raise RuntimeError(f"q process failed to start: {stderr}")
 
-        # Connect via IPC
+        # 通过 IPC 建立连接。
         q = kx.SyncQConnection(port=Q_PORT)
         benchmark_status["kdb+/PyKX"]["tested"] = True
         print(f"Connected to q {q('.z.K').py()} ({q('.z.k').py()})")
 
-        # Convert data to kdb+ format via IPC
+        # 通过 IPC 将数据转换为 kdb+ 格式。
         kdb_ohlcv = kx.toq(ohlcv_pandas)
         q["ohlcv"] = kdb_ohlcv
 
@@ -1728,8 +1710,8 @@ if HAS_PYKX:
         if KDB_DIR.exists():
             shutil.rmtree(KDB_DIR)
         KDB_DIR.mkdir(parents=True, exist_ok=True)
-        # PyKX converts a Python str to a q SYMBOL, so the file handles are built
-        # here as explicit `:path symbols rather than joined inside q.
+        # PyKX 会将 Python str 转换为 q SYMBOL，因此在这里将文件句柄构造成显式的 `:path` symbol，
+        # 而不在 q 内部拼接路径。
         KDB_DB_HANDLE = kx.SymbolAtom(f":{KDB_DIR}")
         KDB_TBL_HANDLE = kx.SymbolAtom(f":{KDB_DIR}/ohlcv/")
 
@@ -1749,9 +1731,8 @@ if HAS_PYKX:
 # %%
 if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
     try:
-        # Read — load the splayed table back off disk and force materialization,
-        # matching the other engines' full scan rather than deserializing a blob
-        # that never left memory.
+        # 读取：从磁盘重新载入分列存储的表并强制物化结果，与其他引擎执行全表扫描的方式一致；不会只反序列化一份
+        # 从未离开内存的数据块。
         def read_pykx():
             return q("{select from get x}", KDB_TBL_HANDLE)
 
@@ -1759,7 +1740,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
         validate_result(pykx_read_result.pd(), total_rows, "kdb+ read")
         results.append(BenchmarkResult("kdb+/PyKX", "read", pykx_read_time, pykx_size, total_rows))
 
-        # Range query
+        # 范围查询。
         def pykx_range_query():
             return q(
                 "{[s;e] select from ohlcv where timestamp >= s, timestamp < e}",
@@ -1780,7 +1761,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
 # %%
 if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
     try:
-        # ASOF Join (kdb+'s killer feature)
+        # ASOF Join 是 kdb+ 的核心优势之一。
         kdb_trades = kx.toq(trades_df.to_pandas())
         kdb_quotes = kx.toq(quotes_df.to_pandas())
         q["trades"] = q("`symbol`timestamp xasc", kdb_trades)
@@ -1795,7 +1776,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
             BenchmarkResult("kdb+/PyKX", "asof_join", pykx_asof_time, 0, len(pykx_asof_result))
         )
 
-        # Aggregation — daily buckets, matching every other engine
+        # 聚合：按日分桶，与其他引擎保持一致。
         def pykx_ohlcv():
             return q(
                 "{select o:first open, h:max high, l:min low, c:last close, v:sum volume "
@@ -1822,7 +1803,7 @@ if HAS_PYKX and benchmark_status["kdb+/PyKX"]["tested"]:
         benchmark_status["kdb+/PyKX"]["tested"] = False
 
     finally:
-        # Clean up q process
+        # 清理 q 进程。
         if q_proc and q_proc.poll() is None:
             q_proc.terminate()
             q_proc.wait(timeout=5)
@@ -1832,7 +1813,9 @@ else:
 
 # %% [markdown]
 # ---
-# # Results Summary
+# <a id="results-summary"></a>
+#
+# # 结果汇总
 # ---
 
 # %%
@@ -1854,7 +1837,7 @@ if results:
         ]
     )
 
-    # Summary by operation
+    # 按操作汇总。
     for op in ["write", "read", "range_query", "aggregation", "asof_join"]:
         op_data = results_df.filter(pl.col("operation") == op).sort("time_s")
         if len(op_data) > 0:
@@ -1862,12 +1845,12 @@ if results:
             print(op_data.select(["database", "time_s"]))
 
 # %% [markdown]
-# ### The row construction inside three of the write bars
+# <a id="the-row-construction-inside-three-of-the-write-bars"></a>
 #
-# Only the engines whose interface takes one Python object per row appear here, and
-# only the construction of those objects is counted. An engine that is absent from
-# this table is not an engine whose write time is all database; it is one whose
-# client conversion happens inside a call this notebook cannot time separately.
+# ### 三个写入柱形中的逐行构造开销
+#
+# 这里只有接口要求每行传入一个 Python 对象的引擎，且只统计这些对象的构造时间。某个引擎未出现在此表中，并不表示
+# 它的写入耗时完全来自数据库；这只表示其客户端转换发生在一个 Notebook 无法单独计时的调用内部。
 
 # %%
 if client_side_build:
@@ -1893,23 +1876,18 @@ else:
     )
 
 # %% [markdown]
-# ### The chart
+# <a id="the-chart"></a>
 #
-# Every engine on a panel was timed under the one read policy stated at the top, so
-# the bars within a panel are comparable. Each panel picks its own x-axis scale from
-# the bars it actually has: a wide spread gets a logarithmic axis so the short bars
-# stay legible, and a narrow one stays linear so that bar length remains proportional
-# to time. On a logarithmic axis a bar starts at the axis floor rather than at zero,
-# so a two-fold difference reads as a much larger one; choosing the axis from the
-# measured spread rather than from a remembered one keeps that from happening when
-# a different set of engines answers.
+# ### 图表
 #
-# The three panels will not hold the same number of bars, because an engine answers
-# only the operations its interface supports: ArcticDB is timed on the full scan and
-# is deliberately absent from the range query, and only a few engines have a native
-# ASOF join at all. The figure's alt text counts the bars in each panel off the
-# results rather than describing them, so it cannot drift from the image - and the
-# reader it is written for is the one who cannot notice if it does.
+# 每个面板中的引擎都按开头声明的同一读取策略计时，因此同一面板内的柱形可以比较。每个面板根据实际柱形自行选择
+# x 轴尺度：数值跨度较大时使用对数轴，避免短柱难以辨认；跨度较小时使用线性轴，使柱长与耗时保持正比。对数轴上的
+# 柱形从坐标轴下限而非零开始，因此两倍差异看起来可能大得多。根据实测跨度而非过去的记录选择坐标轴，可以避免在
+# 本次响应的引擎集合变化时造成这种误读。
+#
+# 三个面板中的柱形数量不会相同，因为每个引擎只会测试其接口支持的操作：ArcticDB 会参加全表扫描计时，但有意不参与
+# 范围查询；而原生支持 ASOF join 的引擎也只有少数几个。图表的替代文本根据结果统计各面板的柱形数量，而不是逐一
+# 描述图形，因此不会与图像内容不一致；这对无法直接看到图表的读者尤其重要。
 
 # %%
 if results:
@@ -1937,9 +1915,7 @@ if results:
                 orientation="h",
                 marker_color=color,
                 text=[f"{t:.3f}s" for t in op_data["time_s"].to_list()],
-                # "auto" keeps the longest bar's label inside the bar so it does
-                # not overrun into the neighbouring panel's y-axis labels; short
-                # bars still get an outside label.
+                # "auto" 会将最长柱形的标签放在柱内，避免其延伸到相邻面板的 y 轴标签上；短柱形仍会在柱外显示标签。
                 textposition="auto",
                 cliponaxis=False,
             ),
@@ -1952,8 +1928,8 @@ if results:
             fig.update_xaxes(
                 title_text="Seconds (log, lower is better)",
                 type="log",
-                # One tick per decade. The default labels the minor ticks as well, which
-                # on a two-decade axis reads "5 0.1 2 5 1 2" - a 5 to the left of a 0.1.
+                # 每个数量级设置一个刻度。默认设置还会为次刻度显示标签；在跨两个数量级的坐标轴上，标签会变成
+                # "5 0.1 2 5 1 2"，其中 5 会排在 0.1 左侧。
                 dtick=1,
                 row=1,
                 col=col,
@@ -1964,12 +1940,12 @@ if results:
     fig.update_layout(
         title_text="Read, range-query and ASOF-join time by engine",
         height=500,
-        # Fixed width: the default ~700px crowds eight engines and their value labels.
+        # 固定宽度：默认约 700 px 的宽度会让八个引擎及其数值标签挤在一起。
         width=1050,
         showlegend=False,
         paper_bgcolor=COLORS["bg_light"],
         plot_bgcolor=COLORS["bg_light"],
-        # Wider right margin so the 'X.XXXs' value labels don't crop.
+        # 增大右侧边距，避免 "X.XXXs" 数值标签被裁切。
         margin=dict(l=90, r=90, t=80, b=50),
     )
 
@@ -1980,7 +1956,7 @@ if results:
         f"Range query covers the first {range_sessions} of {n_sessions} sessions "
         f"({range_share:.1%} of the panel)."
     )
-    # Counted off the results, not described: see the markdown above this cell.
+    # 根据结果计数，而非手工描述；参见本单元上方的 Markdown。
     _bars = {op: results_df.filter(pl.col("operation") == op).height for op, _title, _c in _panels}
     show_plotly_with_alt(
         fig,
@@ -2002,9 +1978,8 @@ if results:
             OUTPUT_DIR / "server_database_comparison.png", width=1200, height=600, scale=2
         )
     except (RuntimeError, OSError) as exc:
-        # Kaleido/Chrome is absent from some benchmark images. Say so rather than
-        # passing silently: the book figure is then missing, and a silent skip is
-        # indistinguishable from a file that was written.
+        # 某些基准测试镜像中没有 Kaleido/Chrome。这里会明确报告，而不是静默跳过：否则书中的图表文件会缺失，
+        # 且静默跳过与成功写入文件无法区分。
         print(f"PNG export skipped, the static figure was not written: {exc}")
     save_chart(fig, f"database_comparison_{ACTIVE_SCALE.lower()}")
     save_benchmark_results(results, "databases")
@@ -2020,9 +1995,9 @@ for db in sorted(benchmark_status.keys()):
     if entry["tested"]:
         status = "[OK]"
     elif entry["available"]:
-        status = "[FAIL]"  # answered the availability check, then did not benchmark
+        status = "[FAIL]"  # 已通过可用性检查，但未执行基准测试。
     else:
-        status = "absent"  # not reachable here; no result is claimed for it
+        status = "absent"  # 当前环境无法访问该引擎；不报告其测试结果。
     print(f"  {status:<8}{db} ({entry['category']})")
 
 print("\n" + "=" * 70)
@@ -2030,8 +2005,7 @@ print("[OK] Database benchmark complete!")
 print("=" * 70)
 
 # %% [markdown]
-# The fastest engine per operation, read back off the results this run actually
-# collected. An engine that did not answer cannot appear.
+# 根据本次实际收集的结果列出各项操作中速度最快的引擎。未能响应的引擎不会出现在其中。
 
 # %%
 if results:
@@ -2047,42 +2021,31 @@ if results:
     print(f"\nEngines benchmarked: {', '.join(sorted(results_df['database'].unique().to_list()))}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# No engine is named as fastest here. Which one answered each operation quickest is
-# printed above, from this run's own results on your hardware, and it can differ from
-# ours. What carries across runs is the shape of the answer:
+# ## 要点
 #
-# 1. **Storage layout sets the scan cost.** An engine that stores a column together
-#    and executes over it in batches reads a minute panel differently from one that
-#    stores a row together and must touch all nine fields to answer a question about
-#    two. That division - DuckDB and ClickHouse on one side, SQLite and PostgreSQL
-#    on the other - is a fact about how the engines are built, and it is the first
-#    thing to look at in the full-scan panel.
-# 2. **A range query is a different question from a scan**, and it is the one a
-#    backtest asks. The window above covers the leading sessions of the panel; the
-#    cell that defines it prints what share of the rows that turned out to be. An
-#    engine that prunes by time partition or walks a time-ordered index answers it
-#    without reading the rest, and one that scans and filters does not. Ranking on
-#    full scans alone would hide the difference. Watch the share: if the window ever
-#    covers the whole panel, the two left-hand chart panels are measuring one query.
-# 3. **Ingest rate and durability are one number, not two.** Every write time here
-#    ends when the data is queryable, which is why the engines that acknowledge
-#    early - QuestDB over ILP, InfluxDB - do not look free.
-# 4. **Every write bar contains a client; three of them let you see how much.**
-#    PostgreSQL, TimescaleDB and InfluxDB are reached through interfaces that want
-#    one Python object per row, and building those objects is a separate expression
-#    that can be timed on its own. The table above the chart gives that time. The
-#    engines missing from it are not free of client cost - their conversion happens
-#    inside the call that also does the write, where it cannot be separated - so
-#    read the table as three lower bounds, not as a division of the field.
-# 5. **The comparison is only as good as its policy.** Every number above is one
-#    cold write and a warm mean read, for every engine. Warm reads flatter anything
-#    with a buffer pool; on a cold cache, or across a network, the compressed engines
-#    gain. Rerun on your own ingestion path before choosing.
+# 这里不会预先指定哪个引擎最快。上方打印的是本次在你的硬件上运行所得的各项操作最快引擎，结果可能与我们的不同。
+# 不同运行之间相对稳定的是结果呈现出的规律：
 #
-# **kdb+/PyKX** is skipped unless you supply a q binary and a license, so it is
-# absent from the numbers above unless you configured it. The chapter discusses
-# where it fits; this notebook does not claim a result it did not measure.
+# 1. **存储布局决定扫描成本。** 将同一列连续存储并按批处理的引擎，与将同一行的数据存放在一起、回答两个字段的问题
+#    却必须读取全部九个字段的引擎，读取分钟面板的方式不同。DuckDB 和 ClickHouse 属于前一类，SQLite 和
+#    PostgreSQL 属于后一类；这是引擎构造方式带来的差异，也是阅读全表扫描面板时首先要关注的内容。
+# 2. **范围查询与扫描回答的是不同问题**，而回测关心的是范围查询。上方窗口覆盖面板中最早的若干个交易时段；定义
+#    窗口的单元会打印它实际覆盖的行数比例。按时间分区裁剪数据或遍历时间索引的引擎，无需读取其余数据就能完成查询；
+#    扫描后再过滤的引擎则做不到。只按全表扫描排名会掩盖这种差异。要留意窗口覆盖比例：若窗口覆盖了整个面板，图表
+#    左侧两个面板测量的其实就是同一个查询。
+# 3. **写入速度和持久性是同一个数字，而非两个数字。** 这里的写入计时都在数据可查询时结束，因此通过 ILP 写入的
+#    QuestDB 和 InfluxDB 等提前确认收到数据的引擎，并不会显得毫无持久化成本。
+# 4. **每个写入柱形都包含客户端开销，其中三个引擎可以单独显示这部分开销。** PostgreSQL、TimescaleDB 和
+#    InfluxDB 使用的接口要求每行传入一个 Python 对象；对象构造是独立表达式，因此可以单独计时。图表上方的表格
+#    给出了这部分耗时。未出现在表中的引擎也有客户端开销，只是转换发生在无法与写入分开计时的调用内部。因此，应将
+#    表中数据视为三个引擎客户端开销的下界，而不是全部引擎的完整拆分。
+# 5. **比较结果取决于所采用的计时策略。** 上方每个引擎的数字都来自一次冷写入和多次预热读取的平均值。预热读取会
+#    让使用缓冲池的引擎显得更快；在冷缓存或跨网络读取时，压缩型引擎则会受益。作出选择前，应在自己的数据写入路径
+#    上重新运行基准测试。
 #
-# **Next**: See `20_storage_benchmark_file` for file-format benchmarks (Parquet, Arrow, HDF5).
+# 除非提供 q 二进制文件和许可证，否则会跳过 **kdb+/PyKX**；若未完成配置，上方数据中就不会包含它。本章会介绍
+# kdb+ 的适用场景，但本 Notebook 不会声称获得了未经测量的结果。
+#
+# **下一节**：`20_storage_benchmark_file` 比较 Parquet、Arrow、HDF5 等文件格式。

@@ -1,15 +1,11 @@
-"""The prediction-side preview cap: `max_predict_sequences`.
+"""预测阶段的 preview 上限：`max_predict_sequences`。
 
-`max_train_sequences` bounds how many windows a fold trains on. Nothing bounded how
-many it *scores*: `prepare_fold_sequence_stores` built its validation index with a
-hardcoded zero, and `sequence_validation_keys` had no cap to take. For an architecture
-whose per-window forward pass is expensive the validation pass then scales with the
-panel, which is why `nasdaq100_microstructure`'s patchtst notebook sat at its 600s cell
-budget while its three siblings finished in 92-94s.
+`max_train_sequences` 限制每折用于训练的窗口数量，但没有任何参数限制评分窗口数：`prepare_fold_sequence_stores` 用硬编码的 0 构造
+验证索引，而 `sequence_validation_keys` 也没有接收上限。对于每个窗口的前向计算都很昂贵的架构，验证阶段会随 panel 扩大；这就是
+`nasdaq100_microstructure` 的 patchtst 笔记本耗尽 600s 单元格预算，而另外三个同类笔记本只用 92-94s 的原因。
 
-These tests pin the two halves separately and then together, because the failure mode
-that matters is not "too slow" - it is the two halves disagreeing, which publishes a
-prediction set that does not match the keys it was registered against.
+这些测试先分别固定两侧行为，再检查它们是否一致，因为关键故障并非“运行太慢”，而是两侧不一致：最终发布的 prediction set
+与登记时对应的 keys 不匹配。
 """
 
 import numpy as np
@@ -73,7 +69,7 @@ def _stored(df, train_mask, val_mask, val_start_ts, cap):
 
 
 class TestTheTwoHalvesAgree:
-    """The declared keys and the scored windows must be the same set, capped or not."""
+    """无论是否设置上限，声明的 keys 和评分窗口都必须是同一集合。"""
 
     @pytest.mark.parametrize("cap", [0, 12, 60])
     def test_declared_keys_equal_the_validation_store(self, cap):
@@ -83,7 +79,7 @@ class TestTheTwoHalvesAgree:
         assert declared == stored
 
     def test_a_cap_applied_to_only_one_half_desynchronises_them(self):
-        """The regression this guards: capping keys without capping the store."""
+        """此测试防止的回归：只限制 keys，却不限制 store。"""
         df, train_mask, val_mask, val_start_ts, split = _fixture()
         declared = set(_declared(df, split, 12).iter_rows())
         _, stored_uncapped = _stored(df, train_mask, val_mask, val_start_ts, 0)
@@ -100,7 +96,7 @@ class TestTheCapActuallyBinds:
         assert _declared(df, split, 12).height < _declared(df, split, 0).height
 
     def test_zero_means_uncapped(self):
-        """Canonical runs pass zero, so this is the no-change guarantee."""
+        """canonical 运行传入 0，因此这项测试保证行为没有变化。"""
         df, _, _, _, split = _fixture()
         without = sequence_validation_keys(
             df,
@@ -115,7 +111,7 @@ class TestTheCapActuallyBinds:
 
 class TestWhatTheCapMustNotDo:
     def test_every_symbol_survives_the_cap(self):
-        """A cap that dropped symbols would change the cross-section, not just its size."""
+        """若上限导致实体被丢弃，改变的就不只是横截面大小。"""
         df, _, _, _, split = _fixture()
         uncapped = {row[0] for row in _declared(df, split, 0).iter_rows()}
         capped = {row[0] for row in _declared(df, split, 12).iter_rows()}
@@ -123,7 +119,7 @@ class TestWhatTheCapMustNotDo:
         assert len(capped) == 3
 
     def test_it_leaves_the_training_store_alone(self):
-        """It is a coverage reduction, not a model property: the fit must not move."""
+        """这是覆盖范围缩减，不是模型属性：拟合过程不能因此改变。"""
         df, train_mask, val_mask, val_start_ts, _ = _fixture()
         uncapped, _ = _stored(df, train_mask, val_mask, val_start_ts, 0)
         capped, _ = _stored(df, train_mask, val_mask, val_start_ts, 12)
@@ -132,7 +128,7 @@ class TestWhatTheCapMustNotDo:
         np.testing.assert_array_equal(capped.feature_mean, uncapped.feature_mean)
 
     def test_a_cap_below_the_symbol_count_is_refused(self):
-        """Silently dropping symbols to honour the number would be worse than failing."""
+        """为了满足数量而静默丢弃实体，比直接失败更糟。"""
         df, _, _, _, split = _fixture()
         with pytest.raises(ValueError, match="cannot preserve full universe coverage"):
             _declared(df, split, 2)

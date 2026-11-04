@@ -1,34 +1,25 @@
-"""PatchTST: patching + channel-independent Transformer for time series.
+"""PatchTST：采用分块处理和通道独立 Transformer 的时间序列模型。
 
-From Nie, Nguyen, Sinthong, Kalagnanam (2023), *A Time Series is Worth 64
-Words: Long-term Forecasting with Transformers*, ICLR 2023.
+该模型来自 Nie、Nguyen、Sinthong 和 Kalagnanam（2023）的论文 *A Time Series is Worth 64 Words: Long-term Forecasting with Transformers*，
+发表于 ICLR 2023。
 
-Two structural properties distinguish the paper's PatchTST from naive
-"tokenize-the-input-with-a-Transformer" baselines:
+论文中的 PatchTST 与简单的“将输入分词后交给 Transformer”基线相比，具有两个结构特点：
 
-1. **Channel-independent patching.** Each feature channel is treated as its
-   own univariate sequence and passed through the same shared Transformer
-   weights. There is no cross-channel mixing inside the encoder. This file
-   delegates to ``PatchTST_backbone`` from the authors' repo to preserve
-   this exactly.
-2. **RevIN (Reversible Instance Normalization).** Per-sample per-channel
-   statistics are removed before the backbone and re-added after, making
-   the model robust to distribution shift. The vendored backbone wires
-   this up when ``revin=True``.
+1. **通道独立分块。** 每个特征通道都被视为独立的一元序列，并通过同一组共享 Transformer 权重处理。编码器内部不会混合不同通道。
+   本文件调用作者仓库中的 ``PatchTST_backbone``，以精确保留这一结构。
+2. **RevIN（可逆实例归一化）。** 在进入主干网络前，去除每个样本、每个通道的统计量；之后再加回，使模型对分布变化具有稳健性。
+   当 ``revin=True`` 时，引用的主干网络会完成此处理。
 
-Additionally, the paper uses **overlapping patches** (stride < patch_len)
-and a **flatten + linear** prediction head rather than global mean pooling.
+此外，论文采用**重叠分块**（stride < patch_len）和**展平后接线性层**的预测头，而非全局平均池化。
 
-Adapter layer on top of the backbone:
-- The backbone returns ``(batch, n_vars, target_window)``. For cross-sectional
-  scalar regression we set ``target_window=1`` and then project the per-channel
-  outputs to a single scalar via ``Linear(n_vars -> 1)``.
+主干网络之上的适配层：
+- 主干网络返回 ``(batch, n_vars, target_window)``。对于横截面标量回归，我们将 ``target_window=1``，
+  再通过 ``Linear(n_vars -> 1)`` 将各通道输出投影为一个标量。
 
-Reference implementation vendored from https://github.com/yuqinie98/PatchTST
-(MIT License) into ``_reference/`` with import paths adjusted. RevIN is
-vendored from https://github.com/ts-kim/RevIN (MIT License).
+参考实现取自 https://github.com/yuqinie98/PatchTST（MIT License），放在 ``_reference/`` 中，并调整了导入路径。
+RevIN 实现取自 https://github.com/ts-kim/RevIN（MIT License）。
 
-Interface preserved for the factory:
+保留供工厂调用的接口：
   PatchTST(n_features: int, lookback: int, patch_size: int = 16, ...)
   forward(x: (batch, seq_len, n_features)) -> (batch,)
 """
@@ -42,10 +33,9 @@ from case_studies.config.patchtst._reference import PatchTST_backbone
 
 
 class PatchTST(nn.Module):
-    """PatchTST channel-independent regressor.
+    """PatchTST 通道独立回归器。
 
-    Wraps the paper authors' ``PatchTST_backbone`` with a scalar regression
-    head. RevIN on by default; overlapping patches with stride=patch_size/2.
+    在论文作者的 ``PatchTST_backbone`` 外封装标量回归头。默认启用 RevIN；分块相互重叠，stride=patch_size/2。
     """
 
     def __init__(
@@ -94,10 +84,10 @@ class PatchTST(nn.Module):
         self.head = nn.Linear(n_features, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (batch, seq_len, n_features) → backbone wants (batch, n_vars, seq_len)
+        # x: (batch, seq_len, n_features) → 主干需要 (batch, n_vars, seq_len)
         z = x.permute(0, 2, 1)
-        # backbone out: (batch, n_vars, target_window=1)
+        # 主干输出：(batch, n_vars, target_window=1)
         z = self.backbone(z)
-        # collapse target_window and project across channels to scalar
+        # 合并 target_window 维度，并跨通道投影为标量
         z = z.squeeze(-1)  # (batch, n_vars)
         return self.head(z).squeeze(-1)

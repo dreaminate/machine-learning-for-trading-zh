@@ -1,4 +1,4 @@
-"""Small utilities shared across deepm modules."""
+"""deepm 各模块共享的小型工具。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import torch
 
 
 def set_seed(seed: int) -> None:
-    """Set random seed for numpy, random, and torch."""
+    """为 numpy、random 和 torch 设置随机种子。"""
     os.environ.setdefault("PYTHONHASHSEED", str(seed))
     random.seed(seed)
     np.random.seed(seed)
@@ -19,9 +19,9 @@ def set_seed(seed: int) -> None:
 
 
 def causal_attention_mask(seq_len: int, device: torch.device) -> torch.Tensor:
-    """Return a causal mask for torch.nn.MultiheadAttention.
+    """返回供 torch.nn.MultiheadAttention 使用的因果掩码。
 
-    The mask is True where attention is disallowed (i.e., future positions).
+    掩码为 True 的位置表示禁止注意（即未来位置）。
     """
     return torch.triu(torch.ones((seq_len, seq_len), dtype=torch.bool, device=device), diagonal=1)
 
@@ -35,7 +35,7 @@ def to_float_tensor(x: np.ndarray | torch.Tensor, device: torch.device) -> torch
 def iter_batches(
     indices: np.ndarray, batch_size: int, *, drop_last: bool = False
 ) -> Iterator[np.ndarray]:
-    """Yield index batches."""
+    """生成索引批次。"""
     n: int = int(indices.shape[0])
     for start in range(0, n, batch_size):
         end = start + batch_size

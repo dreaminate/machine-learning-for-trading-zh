@@ -1,11 +1,8 @@
-"""A feature lag in `90_ic_diagnostic` is a number of sessions, not a number of rows.
+"""`90_ic_diagnostic` 中的 feature lag 按交易时段计数，而非按行计数。
 
-The options panel is sparse per symbol: a name carries a row only on sessions its selected
-contract quoted, and the validation windows the lag sweep reads are separated by training
-spans. A shift over a symbol's rows therefore reaches back to whatever row came before, which
-is `lag` sessions earlier only when the name quoted on every session in between. The figure
-labels its axis in sessions, so the lagged value has to come from exactly that many sessions
-back, or be missing.
+期权 panel 对每个 symbol 都是稀疏的：只有其所选合约有报价的交易时段才会有一行；lag sweep 读取的 validation window 之间还隔着训练区间。
+因此，按 symbol 的行做 shift 会回到上一行；只有当该合约在两者之间的每个交易时段都有报价时，这一行才恰好对应 `lag` 个交易时段之前。
+图中的坐标轴单位是交易时段，因此滞后值必须来自正好这么多个交易时段之前，否则应为缺失。
 """
 
 from __future__ import annotations
@@ -25,7 +22,7 @@ SESSIONS = pl.Series("timestamp", [date(2024, 1, 1) + timedelta(days=d) for d in
 
 
 def _panel() -> pl.DataFrame:
-    # "A" quotes every session; "B" skips sessions 2-4, so its row 5 follows its row 1.
+    # "A" 每个交易时段都有报价；"B" 跳过第 2-4 个时段，因此它的第 5 行紧跟在第 1 行之后。
     a = [("A", SESSIONS[i], float(i)) for i in range(10)]
     b = [("B", SESSIONS[i], 100.0 + i) for i in (0, 1, 5, 6, 7, 8, 9)]
     return pl.DataFrame(a + b, schema=["symbol", "timestamp", "x"], orient="row")
@@ -45,14 +42,14 @@ def test_a_complete_series_is_lagged_by_its_rows() -> None:
 
 def test_a_lag_reaching_into_a_gap_is_missing_not_the_row_before_it() -> None:
     lagged = lagged_by_sessions(_panel(), "x", 1, alias="lagged", sessions=SESSIONS)
-    # Row 5 of B follows row 1 of B, but session 4 carried no quote for B.
+    # B 的第 5 行紧跟在第 1 行之后，但 B 在第 4 个交易时段没有报价。
     assert _value(lagged, "B", 5) is None
     assert _value(lagged, "B", 6) == 105.0
 
 
 def test_a_lag_spanning_a_gap_reads_the_session_that_many_back() -> None:
     lagged = lagged_by_sessions(_panel(), "x", 5, alias="lagged", sessions=SESSIONS)
-    # Five sessions before session 6 is session 1, which B quoted: two rows back, not five.
+    # 第 6 个交易时段之前五个时段是第 1 个时段，B 在此有报价：对应往前数两行，而不是五行。
     assert _value(lagged, "B", 6) == 101.0
     assert _value(lagged, "B", 7) is None
 
@@ -69,7 +66,7 @@ def test_the_input_rows_are_kept_one_for_one() -> None:
 
 
 def _feature_artifact() -> Path | None:
-    """The checkout's own artifact, else the maintainer's artifact store."""
+    """优先使用当前 checkout 自带的 artifact，否则使用维护者的 artifact store。"""
     relative = Path("features") / "financial.parquet"
     for root in (
         get_case_study_dir("sp500_options", create=False),
@@ -91,7 +88,7 @@ def test_real_options_panel_lags_land_exactly_that_many_sessions_back() -> None:
         .with_columns(pl.col("timestamp").alias("source"))
     )
     sessions = panel["timestamp"].unique().sort()
-    # The session grid is the panel's own dates, so it has to be the exchange's.
+    # session grid 使用 panel 自身日期，因此必须对应交易所的交易日。
     assert absent_calendar_sessions(sessions.to_list(), calendar="NYSE") == []
     number = sessions.to_frame().with_row_index("n")
     for lag in (5, 63):

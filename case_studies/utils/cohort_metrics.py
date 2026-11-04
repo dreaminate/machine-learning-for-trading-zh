@@ -1,31 +1,27 @@
-"""Compute-and-register the per-case-study ``cohort_metrics`` selection-bias table.
+"""计算并登记各案例研究的 ``cohort_metrics`` 选择偏差表。
 
-This is the in-repo home of the cohort selection-bias producer that the
-strategy-analysis notebook (``NN_strategy_analysis.py``) runs so a reader who
-never touches Chapter 20 still lands a populated ``cohort_metrics`` table. It
-was migrated verbatim from ``agents/scripts/backfill_cohort_metrics.py`` (the
-post-engine-rerun backfill); the only change is that the per-cohort write goes
-through :func:`case_studies.utils.registry.register_cohort_metrics` instead of
-an inline upsert.
+这是仓库内的 cohort 选择偏差计算实现，由策略分析笔记本（``NN_strategy_analysis.py``）
+调用，因此从未运行第 20 章的读者也能得到已填充的 ``cohort_metrics`` 表。该实现从
+``agents/scripts/backfill_cohort_metrics.py``（引擎重跑后的回填脚本）原样迁入；唯一
+变化是，每个 cohort 改由 :func:`case_studies.utils.registry.register_cohort_metrics`
+写入，而非内联 upsert。
 
-For each case study the table carries, per cohort:
+对于每个案例研究，该表会为每个 cohort 记录：
 
-* Raw-K, MP-K, ER-K DSR (with p-values, expected_max_sharpe, min_trl_periods)
-* Effective trial counts (n_trials_effective_mp / _er)
-* Rademacher-Adjusted Sharpe leader bound + complexity
-* White's Reality Check vs ``STAGE_BASELINE``
-* PBO via CSCV on per-fold Sharpe matrix
-* Leader Sharpe / Sortino / MinTRL
+* Raw-K、MP-K、ER-K DSR（含 p 值、expected_max_sharpe、min_trl_periods）
+* 有效试验次数（n_trials_effective_mp / _er）
+* Rademacher 调整后的 Sharpe 领先者上界及复杂度
+* 相对于 ``STAGE_BASELINE`` 的 White Reality Check
+* 基于逐折 Sharpe 矩阵，通过 CSCV 计算的 PBO
+* 领先者的 Sharpe / Sortino / MinTRL
 
-Three cohort granularities are computed: per-family, per-(stage, label), and
-per-label. See ``~/ml4t/agents/memory/UNCERTAINTY_ARCHITECTURE.md`` for the
-design rationale.
+计算三种粒度的 cohort：按模型族、按 (stage, label) 以及按标签。设计理由见
+``~/ml4t/agents/memory/UNCERTAINTY_ARCHITECTURE.md``。
 
-The ``universe_filter`` argument scopes cohorts to backtests whose
-``signal.universe_filter`` equals the given value — load-bearing for
-``nasdaq100_microstructure``, whose curated ``causal_top50`` carrier must not be
-diluted by thousands of dead full-universe rows in the selection-bias K.
-"""
+``universe_filter`` 参数会将 cohort 限定在 ``signal.universe_filter`` 等于指定值的
+回测上。对 ``nasdaq100_microstructure`` 而言，这是关键约束：其筛选出的
+``causal_top50`` carrier 不应因选择偏差统计量 K 中成千上万条已失效的全标的池记录
+而被稀释。"""
 
 from __future__ import annotations
 
@@ -56,19 +52,19 @@ from case_studies.utils.uncertainty import (
 
 logger = logging.getLogger("cohort_metrics")
 
-# Cohort trial counts must exclude prediction sets with any constant-prediction
-# (NULL-IC) fold — degenerate L1/EN configs are not valid trials. Single source
-# of truth for the clause lives in notebook_contracts.
+# 统计 cohort 试验次数时，必须排除在任一折中出现恒定预测（NULL-IC）的预测集；
+# 退化的 L1/EN 配置不构成有效试验。该筛选子句的唯一真实来源位于
+# notebook_contracts。
 _DEGENERATE_CLAUSE = degenerate_prediction_sql("ps.prediction_hash")
 
-# Optional gated scope: when set, the three cohort listers additionally require
-# the backtest's signal-stage universe_filter to equal this value.
+# 可选的限定范围：设置后，三个 cohort 列表函数还会要求回测信号阶段的
+# universe_filter 等于此值。
 _UNIVERSE_FILTER_CLAUSE = "json_extract(br.spec_json, '$.strategy.signal.universe_filter') = ?"
 
-# Optional scope to the population the caller reports. A cohort is "how many variants were
-# tried", so a retired generation left in it inflates K and can lead the cohort outright; the
-# correction is then computed over a variant the caller excludes. Without this, a notebook that
-# detects stale cohort rows and asks for a rebuild gets the same rows written back.
+# 可选地限定为调用方正在报告的总体。cohort 表示“尝试了多少种变体”，因此若保留已
+# 退役的代际，就会抬高 K，甚至使其成为 cohort 领先者；之后还会针对调用方已排除的
+# 变体计算校正。若没有此项限定，笔记本发现 cohort 记录过期并请求重建后，写回的仍是
+# 同一批记录。
 _LIVE_POPULATION_CLAUSE = " AND ps.prediction_hash IN (SELECT value FROM json_each(?))"
 
 
@@ -77,10 +73,10 @@ def _registry_db(cs: str) -> Path:
 
 
 def _equal_weight_benchmark_hash(db: sqlite3.Connection, label: str) -> str | None:
-    """Find the equal-weight benchmark backtest_hash for this label.
+    """查找此标签的等权基准 backtest_hash。
 
-    Heuristic: stage='signal', family='benchmark', allocation method=equal_weight,
-    matching label. Falls back to first signal-stage equal-weight row.
+    使用的启发式条件：stage='signal'、family='benchmark'、配置方法为 equal_weight，
+    且标签匹配。若无此项，则回退到第一条信号阶段的等权记录。
     """
     rows = db.execute(
         """
@@ -100,7 +96,7 @@ def _equal_weight_benchmark_hash(db: sqlite3.Connection, label: str) -> str | No
 
 
 def _stage_leader_hash(db: sqlite3.Connection, stage: str, label: str) -> str | None:
-    """Find the highest-Sharpe backtest at a given stage+label."""
+    """查找指定阶段和标签下 Sharpe 最高的回测。"""
     row = db.execute(
         f"""
         SELECT br.backtest_hash
@@ -119,13 +115,12 @@ def _stage_leader_hash(db: sqlite3.Connection, stage: str, label: str) -> str | 
 
 
 def _resolve_baseline_hash(db: sqlite3.Connection, stage: str, label: str) -> str | None:
-    """Leader of the nearest earlier stage that has rows, or the equal-weight benchmark.
+    """查找最近的、具有记录的前序阶段中的领先者，或等权基准。
 
-    Any ``<stage>_leader`` kind resolves by name rather than by a hardcoded list, so adding
-    or reordering a stage in :data:`STAGE_SEQUENCE` cannot leave this returning ``None``
-    silently. When the named stage has no backtests for this label - a case study that has
-    not run the risk stage yet - the search walks back through :data:`STAGE_SEQUENCE` and
-    ends at the equal-weight benchmark.
+    任意 ``<stage>_leader`` 类型都会按名称解析，而非依赖硬编码列表，因此在
+    :data:`STAGE_SEQUENCE` 中新增或重排阶段时，不会导致此函数悄然返回 ``None``。
+    若指定阶段没有该标签的回测（例如案例研究尚未运行风险阶段），搜索会沿
+    :data:`STAGE_SEQUENCE` 回溯，最终退回等权基准。
     """
     kind = STAGE_BASELINE.get(stage, "equal_weight")
     if kind == "equal_weight":
@@ -145,10 +140,10 @@ def _resolve_baseline_hash(db: sqlite3.Connection, stage: str, label: str) -> st
 
 
 def _per_fold_sharpe_by_variant(db: sqlite3.Connection, hashes: list[str]) -> dict[str, np.ndarray]:
-    """For each variant, return the per-fold Sharpe array (NaN for missing folds).
+    """为每个变体返回逐折 Sharpe 数组，缺失折填为 NaN。
 
-    Variants are dropped if no fold rows are recorded. Folds present for *any*
-    variant become the canonical fold index; missing entries are NaN.
+    若没有记录任何折行，则舍弃该变体。任一变体中出现的折都会纳入规范折索引；
+    缺失的折项填为 NaN。
     """
     if not hashes:
         return {}
@@ -178,12 +173,11 @@ def _list_family_cohorts(
     universe_filter: str | None = None,
     prediction_hashes: list[str] | None = None,
 ) -> list[tuple[str, str, str, list[str]]]:
-    """Return [(stage, label, family, [hash, ...])] for each per-family cohort.
+    """返回每个按模型族分组的 cohort：[(stage, label, family, [hash, ...])]。
 
-    Restricted to ``split='validation'`` rows: cohort selection-bias is a
-    measurement on the validation surface, not on the holdout. Including
-    holdout backtests pollutes the inner-join alignment for case studies
-    whose holdout window is disjoint from the validation window.
+    仅限 ``split='validation'`` 的行：cohort 选择偏差是在验证期上测量，而不是在
+    holdout 上测量。对于 holdout 窗口与验证窗口完全不相交的案例，若包含 holdout
+    回测，会污染内连接对齐结果。
     """
     extra = f" AND {_UNIVERSE_FILTER_CLAUSE}" if universe_filter else ""
     params = (universe_filter,) if universe_filter else ()
@@ -212,7 +206,7 @@ def _list_stagelabel_cohorts(
     universe_filter: str | None = None,
     prediction_hashes: list[str] | None = None,
 ) -> list[tuple[str, str, list[str]]]:
-    """Per ``_list_family_cohorts``: validation-split only."""
+    """与 ``_list_family_cohorts`` 相同：只使用 validation 划分。"""
     extra = f" AND {_UNIVERSE_FILTER_CLAUSE}" if universe_filter else ""
     params = (universe_filter,) if universe_filter else ()
     extra += _LIVE_POPULATION_CLAUSE if prediction_hashes is not None else ""
@@ -240,11 +234,9 @@ def _list_label_cohorts(
     universe_filter: str | None = None,
     prediction_hashes: list[str] | None = None,
 ) -> list[tuple[str, list[str]]]:
-    # Exclude cost_sensitivity: those rows are perturbation analyses on a
-    # fixed strategy spec, not alternative strategies. They must not inflate
-    # the selection-bias K - see ``strategy_analysis.SELECTION_STAGES`` for the
-    # matching rank-1 rule.
-    # Restricted to validation split per ``_list_family_cohorts``.
+    # 排除 cost_sensitivity：这些记录是在固定策略规格上进行的扰动分析，并非替代策略。
+    # 它们不得抬高选择偏差指标 K；相应的 rank-1 规则见 ``strategy_analysis.SELECTION_STAGES``。
+    # 与 ``_list_family_cohorts`` 相同，仅限 validation 划分。
     extra = f" AND {_UNIVERSE_FILTER_CLAUSE}" if universe_filter else ""
     params = (universe_filter,) if universe_filter else ()
     extra += _LIVE_POPULATION_CLAUSE if prediction_hashes is not None else ""
@@ -279,11 +271,11 @@ def process_cohort(
     member_hashes: list[str],
     ppy: float,
 ) -> tuple[dict | None, str]:
-    """Compute one cohort. Returns ``(cohort_row_or_None, message)``.
+    """计算一个 cohort，并返回 ``(cohort_row_or_None, message)``。
 
-    On success the first element is a dict ``{cohort_type, stage, label,
-    family, metrics}`` ready for :func:`register_cohort_metrics`; ``None`` on a
-    skip (fewer than two variants with returns, empty compute result, etc.).
+    成功时，第一个元素是可传给 :func:`register_cohort_metrics` 的字典
+    ``{cohort_type, stage, label, family, metrics}``；跳过时则返回 ``None``
+   （例如，含收益数据的变体少于两个、计算结果为空等）。
     """
     returns_by_hash: dict[str, pl.DataFrame] = {}
     for h in member_hashes:
@@ -293,7 +285,7 @@ def process_cohort(
     if len(returns_by_hash) < 2:
         return None, f"only {len(returns_by_hash)} variant(s) with returns"
 
-    # Baseline lookup for Reality Check
+    # 查询 Reality Check 的基准
     baseline_stage = stage or ("signal" if cohort_type == "label" else None)
     baseline_hash = None
     if baseline_stage:
@@ -305,18 +297,17 @@ def process_cohort(
         if baseline_hash
         else None
     )
-    # If baseline is in the cohort, drop it from challengers to avoid self-reference
+    # 若基准本身位于 cohort 中，就将其从挑战者中移除，以避免自我引用。
     challengers = (
         {h: f for h, f in returns_by_hash.items() if h != baseline_hash}
         if baseline_hash
         else returns_by_hash
     )
     if len(challengers) < 2:
-        challengers = returns_by_hash  # baseline drop would collapse cohort
+        challengers = returns_by_hash  # 移除基准会使 cohort 规模不足
 
-    # Per-fold Sharpe for PBO (only meaningful for family cohorts).
-    # Dict keys ARE backtest_hash — compute_cohort_metrics requires this
-    # for the leader_hash FK contract.
+    # 计算 PBO 所需的逐折 Sharpe（仅对模型族 cohort 有意义）。
+    # 字典键必须是 backtest_hash；compute_cohort_metrics 的 leader_hash 外键约定要求如此。
     fold_returns_by_hash: dict[str, np.ndarray] | None = None
     if cohort_type == "family":
         fold_returns_by_hash = _per_fold_sharpe_by_variant(db, list(challengers.keys()))
@@ -362,25 +353,22 @@ def compute_and_register(
     case_dir: Path | None = None,
     prediction_hashes: PredictionScope,
 ) -> dict[str, int]:
-    """Compute all cohorts for ``cs`` and persist them to ``cohort_metrics``.
+    """计算 ``cs`` 的所有 cohort，并将其写入 ``cohort_metrics``。
 
-    Runs the three cohort granularities (family, stagelabel, label) over the
-    case-study registry, then writes every computed cohort in a single call to
-    :func:`register_cohort_metrics` (which also prunes cohort rows whose leader
-    no longer maps to a ``backtest_runs`` row).
+    在案例研究注册表上计算三种粒度（family、stagelabel、label），然后通过一次
+    :func:`register_cohort_metrics` 调用写入所有计算结果（该函数还会清理领先者已
+    无法关联到 ``backtest_runs`` 行的 cohort 记录）。
 
-    Returns a per-granularity count dict, e.g.
-    ``{"family": 6, "stagelabel": 4, "label": 2, "errors": 0,
-    "dangling_pruned": 0}``.
+    返回按粒度计数的字典，例如 ``{"family": 6, "stagelabel": 4, "label": 2,
+    "errors": 0, "dangling_pruned": 0}``。
 
-    ``prediction_hashes`` restricts every cohort to that population, so a caller reporting
-    a live population gets corrections computed over it rather than over the whole registry;
-    ``ENTIRE_REGISTRY`` asks for the whole-registry read.
+    ``prediction_hashes`` 会将所有 cohort 限定为该总体，因此调用方报告当前总体时，
+    校正会基于该总体计算，而非整个注册表；``ENTIRE_REGISTRY`` 则请求读取整个注册表。
 
-    It carries no default. K is the trial count the deflated Sharpe below it is adjusted
-    for, so this argument decides what a published number covers, and a default of the
-    widest reading meant omitting it type-checked, ran and produced a plausible K over
-    generations the caller does not report. See ``uncertainty.ENTIRE_REGISTRY``.
+    该参数没有默认值。K 是下方 deflated Sharpe 所校正的试验次数，因此此参数决定
+    发布数值所涵盖的范围。默认采用最宽范围会导致调用方漏传该参数，代码仍可通过
+    类型检查并正常运行，却会基于调用方未报告的多个代际生成看似合理的 K。见
+    ``uncertainty.ENTIRE_REGISTRY``。
     """
     db_path = (case_dir / "run_log" / "registry.db") if case_dir else _registry_db(cs)
     if not db_path.exists():

@@ -14,37 +14,37 @@
 # ---
 
 # %% [markdown]
-# # Corporate Event Extraction from SEC 8-K Filings at Scale
+# <a id="corporate-event-extraction-from-sec-8-k-filings-at-scale"></a>
 #
-# **Chapter 23: Knowledge Graphs for Financial AI** | Section 23.6
+# # 大规模抽取 SEC 8-K 申报文件中的公司事件
 #
-# **Docker image**: `ml4t-gpu`
+# **第 23 章：金融 AI 知识图谱** | 第 23.6 节
 #
-# > **Neo4j + GPU required**: This notebook needs a Neo4j graph database and GPU
-# > for NER/embedding models:
+# **Docker 镜像**：`ml4t-gpu`
+#
+# > **需要 Neo4j 和 GPU**：本 Notebook 需要 Neo4j 图数据库，并需要 GPU 运行命名实体识别和嵌入模型：
 # > ```bash
 # > docker compose --profile kg up -d neo4j
 # > docker compose run --rm ml4t-gpu python 23_knowledge_graphs/08_8k_event_extraction.py
 # > ```
 #
 #
-# This notebook demonstrates large-scale event extraction from SEC 8-K filings,
-# using batch LLM inference and deterministic schema normalization to construct
-# a corporate event knowledge graph.
+# 本 Notebook 演示如何从 SEC 8-K 申报文件中大规模抽取事件，并通过批量 LLM 推理和确定性模式
+# 规范化构建公司事件知识图谱。
 #
-# **Learning Objectives**:
-# - Extract structured event quadruples (subject, relation, object, timestamp) from 8-K filings
-# - Validate and normalize extracted events against an explicit schema
-# - Load event graphs into Neo4j using efficient UNWIND batch operations
-# - Write temporal Cypher queries over corporate event data
+# **学习目标**：
+# - 从 8-K 申报文件中抽取结构化事件四元组（主体、关系、客体、时间戳）。
+# - 根据明确的模式验证并规范化抽取出的事件。
+# - 使用高效的 UNWIND 批量操作将事件图加载到 Neo4j。
+# - 针对公司事件数据编写时序 Cypher 查询。
 #
-# **Book Reference**: Chapter 23, Section 23.6 (Temporal Integrity and Leakage-Safe Evaluation)
+# **书中对应内容**：第 23 章第 23.6 节（时序完整性与防泄漏评估）
 #
-# **Prerequisites**: Familiarity with `02_supply_chain_kg_construction` notebook;
-# requires Neo4j for graph loading and a GPU-backed Qwen model for extraction.
+# **前置条件**：了解 `02_supply_chain_kg_construction` Notebook；加载图需要 Neo4j，抽取事件
+# 需要由 GPU 支持的 Qwen 模型。
 
 # %%
-"""Corporate Event Extraction from SEC 8-K Filings at Scale."""
+"""大规模抽取 SEC 8-K 申报文件中的公司事件。"""
 
 from __future__ import annotations
 
@@ -68,28 +68,27 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, add_message_title, show_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill overrides for testing.
-# The staged SP100 8-K corpus ships with ~1,249 filings × 101 SP100 companies × 2020-2025.
-# The notebook narrative is calibrated to a 50-filing demo for tractability.
-# Set MAX_FILINGS=0 to process the entire staged corpus (~10x runtime).
+# 生产默认值；测试时由 Papermill 覆盖。
+# 预备的 SP100 8-K 语料包含约 1,249 份申报文件 × 101 家 SP100 公司 × 2020–2025 年。
+# 为便于运行，Notebook 示例按 50 份申报文件设计。
+# 将 MAX_FILINGS 设为 0 可处理全部预备语料（运行时间约为 10 倍）。
 MAX_FILINGS = 50
 
-# LLM model - local HuggingFace transformers checkpoint loaded onto CUDA.
-#   Default: Qwen/Qwen2.5-7B-Instruct (fp16 ~14 GB, fits 24 GB GPU comfortably).
-#   Alt:     Qwen/Qwen3-8B            (fp16 ~16 GB; native thinking mode).
-# Set ENABLE_THINKING=True only with a Qwen3 family model.
-# Bump MAX_NEW_TOKENS to ~2048 when ENABLE_THINKING=True (CoT eats tokens).
+# LLM 模型：加载到 CUDA 的本地 HuggingFace transformers 检查点。
+#   默认：Qwen/Qwen2.5-7B-Instruct（fp16 约 14 GB，可轻松适配 24 GB GPU）。
+#   备选：Qwen/Qwen3-8B（fp16 约 16 GB；支持原生思维模式）。
+# 仅在使用 Qwen3 系列模型时将 ENABLE_THINKING 设为 True。
+# ENABLE_THINKING=True 时，将 MAX_NEW_TOKENS 增至约 2048（思维链会消耗 token）。
 MODEL_NAME = "Qwen/Qwen2.5-7B-Instruct"
 MODEL_REVISION = "a09a35458c702b33eeacc393d103063234e8bc28"
 ENABLE_THINKING = False
 MAX_NEW_TOKENS = 512
 
-# Batch size for LLM inference
-BATCH_SIZE = 4  # Smaller than supply chain due to longer prompts
+# LLM 推理批次大小
+BATCH_SIZE = 4  # 提示词较长，因此批次小于供应链抽取的批次
 
-# Greedy decoding pins outputs run-to-run. With sampling on (do_sample=True) the
-# validation %, correction counts, and event totals drift between runs even at
-# low temperature - see Ch23 diagnosis methodology.
+# 贪心解码可以固定各次运行的输出。启用采样（do_sample=True）后，即使温度较低，验证通过率、
+# 修正次数和事件总数也会在不同运行间波动，详见第 23 章的诊断方法。
 DO_SAMPLE = False
 SEED = 42
 
@@ -98,19 +97,21 @@ set_global_seeds(SEED)
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
 # %% [markdown]
-# ## Infrastructure Detection
+# <a id="infrastructure-detection"></a>
 #
-# Detect available infrastructure: GPU for Qwen2.5-7B, Neo4j for graph storage.
+# ## 基础设施检测
+#
+# 检测所需基础设施是否可用：运行 Qwen2.5-7B 需要 GPU，存储图需要 Neo4j。
 
 # %%
-# GPU-backed production extraction is mandatory.
+# 正式事件抽取必须使用 GPU。
 if not torch.cuda.is_available():
     raise RuntimeError("CUDA is required for the Qwen event-extraction run.")
 print(f"GPU: {torch.cuda.get_device_name(0)}")
 print(f"Memory: {torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB")
 
 # %%
-# Neo4j connection settings (from environment or defaults)
+# Neo4j 连接设置（从环境变量读取，或使用默认值）
 NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "password")
@@ -122,7 +123,7 @@ NEO4J_DRIVER.verify_connectivity()
 print(f"Neo4j connected: {NEO4J_URI}")
 
 # %%
-# Load only the pinned local checkpoint. Production must not fetch from the network.
+# 只加载已固定版本的本地检查点。正式运行时不得从网络下载模型。
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.utils import logging as transformers_logging
 
@@ -159,12 +160,14 @@ if not DO_SAMPLE:
 print(f"LLM loaded on {next(LLM_MODEL.parameters()).device}; batch size: {BATCH_SIZE}")
 
 # %% [markdown]
-# ## 1. Configuration
+# <a id="1-configuration"></a>
 #
-# Event schema and extraction parameters.
+# ## 1. 配置
+#
+# 事件模式和抽取参数。
 
 # %%
-# Event types from SEC 8-K item numbers
+# 根据 SEC 8-K 条款编号确定事件类型
 EVENT_TYPES = {
     "1.01": "Material Agreement",
     "2.01": "Acquisition/Disposition",
@@ -181,58 +184,57 @@ META_TYPES = [
     "DISCLOSURE",
 ]
 
-# CheckRules validation settings
+# CheckRules 验证设置
 MAX_ENTITY_WORDS = 5
 VALID_RELATIONS = set(RELATIONSHIP_TYPES)
 
 # %% [markdown]
-# ## 2. 8-K Filing Data
+# <a id="2-8-k-filing-data"></a>
 #
-# Load the immutable staged 8-K corpus. Missing input stops the run.
+# ## 2. 8-K 申报文件数据
+#
+# 加载不可变的预备 8-K 语料。若输入缺失，则停止运行。
 
 
 # %% [markdown]
-# ### Which Items a Filing Reports
+# <a id="which-items-a-filing-reports"></a>
 #
-# An 8-K names the items it reports, and the prompt passes them to the model as
-# context. A filing can report several at once, and a filing whose stored text
-# does not name one at all is a real case: the staged text is an excerpt, and the
-# item header may sit outside it.
+# ### 申报文件报告了哪些条款
 #
-# Returning a list rather than the first match, and saying "not identified"
-# rather than falling back to the Other Events item, is what keeps the prompt from
-# telling the model that a filing it cannot classify is an Other Events
-# disclosure. The counts below say how often each case occurs. Neither is rare: a
-# large minority of the staged filings name no item in their stored text, and
-# dozens name two, where the earlier code returned whichever appeared first in the
-# schema.
+# 8-K 会列出其所报告的条款，提示词会将这些条款作为上下文传给模型。一份申报文件可能同时报告
+# 多个条款；而已存储文本中完全没有条款名称的申报文件也确实存在：预备文本只是摘录，条款标题
+# 可能位于摘录之外。
+#
+# 返回匹配项列表而不是第一个匹配项，并将未匹配情况标为“未识别”而不是回退到 Other Events，
+# 可以避免提示词把无法分类的申报文件说成 Other Events 披露。下方计数显示了两种情况出现的
+# 频率。两者都不少见：相当一部分预备文件的存储文本没有列出任何条款，数十份文件列出了两个
+# 条款；旧代码会返回模式中最先出现的条款。
 
 
 # %%
 def detect_item_numbers(text: str) -> list[str]:
-    """Every 8-K item number named in the filing text, in schema order."""
+    """按模式顺序返回申报文本中列出的所有 8-K 条款编号。"""
     return [item_num for item_num in EVENT_TYPES if f"Item {item_num}" in text]
 
 
 def describe_items(items: list[str]) -> str:
-    """Render the detected items for the extraction prompt."""
+    """将识别出的条款格式化后放入抽取提示词。"""
     if not items:
         return "not identified in the stored text"
     return "; ".join(f"{item} ({EVENT_TYPES[item]})" for item in items)
 
 
 # %% [markdown]
-# ### Immutable Input Identity
+# <a id="immutable-input-identity"></a>
 #
-# Hash the corpus the notebook actually read, rather than the file a loader
-# happened to open. `load_sec_filings` owns where the staged 8-K parquet lives,
-# so re-deriving that path here would pin this notebook to a storage layout it
-# does not control; hashing the returned frame pins it to the content instead.
+# ### 不可变的输入标识
 #
-# Every field the extraction prompt reads has to be in the hash. `company_name` and
-# `symbol` are handed to the model alongside the text, so a corpus that renamed a
-# filer produces different extractions under an unchanged run identity unless they
-# are covered.
+# 对 Notebook 实际读取的语料进行哈希，而不是对加载器碰巧打开的文件进行哈希。预备 8-K Parquet
+# 文件的位置由 `load_sec_filings` 管理，因此在此重新推导路径会使 Notebook 依赖其无法控制的
+# 存储布局；对返回的数据框计算哈希，则会根据内容固定其身份。
+#
+# 哈希必须包含抽取提示词读取的每个字段。`company_name` 和 `symbol` 会与文本一同传给模型；
+# 因此，如果语料中的申报方名称发生变化而这两个字段未纳入哈希，抽取结果会变化，但运行标识不变。
 
 
 # %%
@@ -240,7 +242,7 @@ HASHED_FILING_FIELDS = ("accession_no", "cik", "company_name", "filing_date", "s
 
 
 def frame_sha256(frame: pl.DataFrame) -> str:
-    """Content hash over the fields that identify a filing, independent of row order."""
+    """对用于标识申报文件的字段计算内容哈希，不受行顺序影响。"""
     digest = hashlib.sha256()
     for row in frame.select(HASHED_FILING_FIELDS).sort("accession_no").iter_rows(named=True):
         for field_name in HASHED_FILING_FIELDS:
@@ -256,9 +258,8 @@ SOURCE_SHA256 = frame_sha256(filings_df)
 SOURCE_ROWS = filings_df.height
 
 # %% [markdown]
-# A hash that misses a field the prompt reads is worse than no hash: it asserts an
-# identity the extraction does not have. Changing each hashed field in turn on one
-# row, and requiring the digest to move, is what makes the claim checkable.
+# 如果哈希遗漏了提示词读取的字段，那比没有哈希更糟：它会声称抽取结果具有实际并不存在的身份。
+# 逐一修改某一行中的每个哈希字段，并要求摘要随之变化，才能使这一主张可检查。
 
 # %%
 _probe = filings_df.head(1)
@@ -330,23 +331,26 @@ print(f"Selected accessions SHA-256: {SELECTED_ACCESSIONS_SHA256}")
 print(f"Run ID: {RUN_ID}")
 
 # %% [markdown]
-# ## 3. Event Extraction Schema
+# <a id="3-event-extraction-schema"></a>
 #
-# Define the event quadruple structure.
+# ## 3. 事件抽取模式
+#
+# 定义事件四元组结构。
 
 
 # %% [markdown]
-# ### EventQuadruple
+# <a id="eventquadruple"></a>
 #
-# Each extracted event follows the FinDKG quadruple format: (subject, relation,
-# object, timestamp) plus optional metadata. This mirrors the temporal knowledge
-# graph representation used in Section 23.6.
+# ### EventQuadruple（事件四元组）
+#
+# 每个抽取出的事件都遵循 FinDKG 四元组格式：（主体、关系、客体、时间戳），并可带有可选元数据。
+# 这与第 23.6 节采用的时序知识图谱表示相对应。
 
 
 # %%
 @dataclass
 class EventQuadruple:
-    """Event extraction result following FinDKG quadruple format."""
+    """遵循 FinDKG 四元组格式的事件抽取结果。"""
 
     event_id: str
     subject: str
@@ -375,16 +379,17 @@ class EventQuadruple:
 
 
 # %% [markdown]
-# ### CheckRulesResult
+# <a id="checkrulesresult"></a>
 #
-# Container for the CheckRules validation outcome, capturing
-# which rules were violated and how to correct them.
+# ### CheckRulesResult（规则检查结果）
+#
+# 用于封装 CheckRules 验证结果，记录违反了哪些规则以及如何修正。
 
 
 # %%
 @dataclass
 class CheckRulesResult:
-    """Result of CheckRules validation."""
+    """CheckRules 验证结果。"""
 
     is_valid: bool
     violations: list[str] = field(default_factory=list)
@@ -394,7 +399,7 @@ class CheckRulesResult:
 # %%
 @dataclass
 class ExtractionResult:
-    """Conserved extraction outcome for one filing."""
+    """一份申报文件的守恒抽取结果。"""
 
     accession_no: str
     status: str
@@ -403,9 +408,11 @@ class ExtractionResult:
 
 
 # %% [markdown]
-# ## 4. LLM Event Extraction
+# <a id="4-llm-event-extraction"></a>
 #
-# Extract events using Qwen2.5-7B-Instruct with structured prompting.
+# ## 4. LLM 事件抽取
+#
+# 使用结构化提示词和 Qwen2.5-7B-Instruct 抽取事件。
 
 # %%
 EVENT_PROMPT_HEADER = """You are an expert financial analyst extracting corporate events from SEC 8-K filings.
@@ -460,14 +467,16 @@ Extract ALL events from the text. Be precise with dates - use the specific date 
 EVENT_EXTRACTION_PROMPT = f"{EVENT_PROMPT_HEADER}\n{EVENT_PROMPT_RULES}"
 
 # %% [markdown]
-# ### Single-Filing Extraction
+# <a id="single-filing-extraction"></a>
 #
-# Extract events from one 8-K filing using Qwen2.5-7B-Instruct.
+# ### 单份申报文件抽取
+#
+# 使用 Qwen2.5-7B-Instruct 从一份 8-K 申报文件中抽取事件。
 
 
 # %%
 def build_event_prompt(filing: dict, max_chars: int | None = None) -> str:
-    """Create the user prompt for event extraction."""
+    """为事件抽取构造用户提示词。"""
     filing_text = filing["text"].strip()
     if max_chars is not None:
         filing_text = filing_text[:max_chars]
@@ -497,15 +506,16 @@ Extract all events as JSON:""",
 
 
 # %% [markdown]
-# ### Response Parser
+# <a id="response-parser"></a>
 #
-# Normalize model output into `EventQuadruple` objects and raise if the
-# model response is not valid structured JSON.
+# ### 响应解析器
+#
+# 将模型输出规范化为 `EventQuadruple` 对象；若模型响应不是有效的结构化 JSON，则抛出异常。
 
 
 # %%
 def extract_json_events(response: str) -> list[dict]:
-    """Extract the event list from a model response."""
+    """从模型响应中提取事件列表。"""
     clean = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
     fenced = re.search(r"```json\s*(.*?)\s*```", clean, re.DOTALL)
     unfenced = re.search(r"\{.*\}", clean, re.DOTALL)
@@ -521,7 +531,7 @@ def extract_json_events(response: str) -> list[dict]:
 
 # %%
 def parse_event_response(response: str, filing: dict) -> list[EventQuadruple]:
-    """Parse an LLM response while preserving the filing-to-output boundary."""
+    """解析 LLM 响应，并保留申报文件与输出之间的对应关系。"""
     key = filing["accession_no"]
     try:
         parsed = []
@@ -561,14 +571,16 @@ def parse_event_response(response: str, filing: dict) -> list[EventQuadruple]:
 
 
 # %% [markdown]
-# ### Single-Filing Extraction
+# <a id="single-filing-extraction-1"></a>
 #
-# Run one filing through the local LLM and parse the generated JSON output.
+# ### 单份申报文件抽取
+#
+# 使用本地 LLM 处理一份申报文件，并解析生成的 JSON 输出。
 
 
 # %%
 def extract_events_llm(filing: dict) -> list[EventQuadruple]:
-    """Extract events using Qwen2.5-7B-Instruct."""
+    """使用 Qwen2.5-7B-Instruct 抽取事件。"""
     text = build_event_prompt(filing)
     inputs = LLM_TOKENIZER([text], return_tensors="pt").to("cuda")
     options = {
@@ -592,16 +604,17 @@ def extract_events_llm(filing: dict) -> list[EventQuadruple]:
 
 
 # %% [markdown]
-# ### Batch Extraction
+# <a id="batch-extraction"></a>
 #
-# Process multiple filings in a single forward pass to amortize per-token GPU
-# overhead across the batch. This notebook runs with `BATCH_SIZE=4` and does
-# not benchmark sequential extraction.
+# ### 批量抽取
+#
+# 在一次前向传递中处理多份申报文件，将逐 token 的 GPU 开销分摊到整个批次。本 Notebook 使用
+# `BATCH_SIZE=4`，不对顺序抽取进行基准比较。
 
 
 # %%
 def extract_events_batch(filings: list[dict]) -> list[ExtractionResult]:
-    """Extract events with one explicit outcome for every input filing."""
+    """为每份输入申报文件抽取事件，并明确记录其处理结果。"""
     prompts = [build_event_prompt(filing, max_chars=4000) for filing in filings]
     model_inputs = LLM_TOKENIZER(
         prompts, return_tensors="pt", padding=True, truncation=True, max_length=4096
@@ -633,28 +646,32 @@ def extract_events_batch(filings: list[dict]) -> list[ExtractionResult]:
 
 
 # %% [markdown]
-# ### Batch Iterator
+# <a id="batch-iterator"></a>
 #
-# Chunk filings into GPU-friendly groups before sending them to the model.
+# ### 批次迭代器
+#
+# 将申报文件切分为适合 GPU 处理的小组后再发送给模型。
 
 
 # %%
 def batched(iterable, n: int):
-    """Yield successive n-sized chunks from iterable."""
+    """依次从可迭代对象中生成大小为 n 的数据块。"""
     items = list(iterable)
     for i in range(0, len(items), n):
         yield items[i : i + n]
 
 
 # %% [markdown]
-# ## 5. CheckRules Validation
+# <a id="5-checkrules-validation"></a>
 #
-# Validate extractions against schema rules.
+# ## 5. CheckRules 验证
+#
+# 根据模式规则验证抽取结果。
 
 
 # %%
 def check_rules(event: EventQuadruple) -> CheckRulesResult:
-    """Validate one extracted event against the declared graph schema."""
+    """根据声明的图模式验证一个抽取事件。"""
     violations = []
     suggestions = []
 
@@ -670,7 +687,7 @@ def check_rules(event: EventQuadruple) -> CheckRulesResult:
         violations.append(f"Subject '{event.subject}' not properly formatted")
         suggestions.append(f"Normalize to: '{event.subject.upper()}'")
 
-    # Check object
+    # 检查客体
     if len(event.object.split()) > MAX_ENTITY_WORDS:
         violations.append(f"Object '{event.object}' exceeds {MAX_ENTITY_WORDS} words")
         suggestions.append("Manual review required for long object")
@@ -679,7 +696,7 @@ def check_rules(event: EventQuadruple) -> CheckRulesResult:
         violations.append(f"Object '{event.object}' not properly formatted")
         suggestions.append(f"Normalize to: '{event.object.upper()}'")
 
-    # Check relation
+    # 检查关系
     if event.relation not in VALID_RELATIONS:
         violations.append(f"Relation '{event.relation}' not in valid set")
         suggestions.append(f"Valid relations: {sorted(VALID_RELATIONS)}")
@@ -696,35 +713,39 @@ def check_rules(event: EventQuadruple) -> CheckRulesResult:
 
 
 # %% [markdown]
-# ## 6. Deterministic Schema Normalization
+# <a id="6-deterministic-schema-normalization"></a>
 #
-# Normalize formatting errors, then route unresolved schema failures for review.
+# ## 6. 确定性模式规范化
+#
+# 规范化格式错误，然后将仍未解决的模式错误交由复核。
 
 
 # %% [markdown]
-# ### Validator
+# <a id="validator"></a>
 #
-# The validator reports schema violations without judging whether an extracted
-# fact is supported by the filing text.
+# ### 验证器
+#
+# 验证器会报告模式违反情况，但不会判断抽取出的事实是否得到申报文本支持。
 
 
 # %%
 def validate_event(event: EventQuadruple) -> CheckRulesResult:
-    """Identify schema violations."""
+    """识别违反模式的情况。"""
     return check_rules(event)
 
 
 # %% [markdown]
-# ### Normalizer
+# <a id="normalizer"></a>
 #
-# The normalizer deterministically fixes formatting violations:
-# uppercasing and stripping leading articles.
-# It does not rewrite relations, dates, event categories, or semantic content.
+# ### 规范化器
+#
+# 规范化器以确定性方式修正格式问题：转换为大写并删除开头的冠词。
+# 它不会改写关系、日期、事件类别或语义内容。
 
 
 # %%
 def normalize_event(event: EventQuadruple) -> EventQuadruple:
-    """Normalize entity formatting without changing event semantics."""
+    """规范化实体格式，不改变事件语义。"""
     corrected = EventQuadruple(
         event_id=event.event_id,
         subject=event.subject,
@@ -738,11 +759,11 @@ def normalize_event(event: EventQuadruple) -> EventQuadruple:
         source_accession_no=event.source_accession_no,
     )
 
-    # Fix format violations
+    # 修正格式问题
     corrected.subject = corrected.subject.upper()
     corrected.object = corrected.object.upper()
 
-    # Remove articles
+    # 删除冠词
     for article in ["THE ", "A ", "AN "]:
         if corrected.subject.startswith(article):
             corrected.subject = corrected.subject[len(article) :]
@@ -753,17 +774,18 @@ def normalize_event(event: EventQuadruple) -> EventQuadruple:
 
 
 # %% [markdown]
-# ### Validation Boundary
+# <a id="validation-boundary"></a>
 #
-# Normalize once. Events that still fail are excluded from the graph and
-# retained in the unresolved collection for manual review.
+# ### 验证边界
+#
+# 只进行一次规范化。仍未通过验证的事件会从图中排除，并保留在待解决集合中供复核。
 
 
 # %%
 def normalize_and_validate(
     events: list[EventQuadruple],
 ) -> tuple[list[EventQuadruple], list[EventQuadruple], dict[str, int]]:
-    """Return accepted and unresolved events with conservation statistics."""
+    """返回已接受和未解决的事件，并附带守恒统计量。"""
     stats = {"initial_valid": 0, "normalized_valid": 0, "normalized_events": 0}
     accepted = []
     unresolved = []
@@ -788,7 +810,9 @@ def normalize_and_validate(
 
 
 # %% [markdown]
-# ## 7. Run Batch Extraction Pipeline
+# <a id="7-run-batch-extraction-pipeline"></a>
+#
+# ## 7. 运行批量抽取流水线
 
 # %%
 print("=" * 60)
@@ -817,7 +841,7 @@ print(f"\nExtraction completed in {elapsed:.1f}s")
 print(f"Initial extraction: {len(all_events)} events")
 print(f"Filing outcomes: {outcome_counts}")
 
-# Apply deterministic schema normalization.
+# 应用确定性模式规范化。
 accepted_events, unresolved_events, validation_stats = normalize_and_validate(all_events)
 
 print("\nSchema validation:")
@@ -827,17 +851,17 @@ print(f"  Valid after normalization: {validation_stats['normalized_valid']}")
 print(f"  Unresolved for manual review: {len(unresolved_events)}")
 
 # %% [markdown]
-# **Interpretation**: Schema validation and semantic accuracy are different
-# questions. The deterministic normalizer repairs casing and leading articles.
-# Long entities, invalid relations, invalid dates, and invalid categories remain
-# unresolved and do not enter the graph. Confirming that an accepted event is
-# supported by the filing text requires a separate labeled audit.
+# **解读**：模式验证和语义准确性是两个不同的问题。确定性规范化器会修正大小写并删除开头的
+# 冠词。实体过长、关系无效、日期无效或类别无效的事件仍会保持未解决状态，不会进入图中。要确认
+# 已接受的事件是否得到申报文本支持，需要另行开展带标签的审计。
 
 # %% [markdown]
-# ## 8. Graph Statistics
+# <a id="8-graph-statistics"></a>
+#
+# ## 8. 图统计
 
 # %%
-# Analyze extracted events
+# 分析抽取出的事件
 companies = set()
 persons = set()
 acquisitions = []
@@ -855,7 +879,7 @@ for event in accepted_events:
     elif event.relation in {"ANNOUNCED", "VALUED_AT"}:
         companies.add(event.subject)
 
-# Event type distribution
+# 事件类型分布
 event_types = {}
 for event in accepted_events:
     meta = event.meta_entity or "UNKNOWN"
@@ -876,14 +900,16 @@ for event_type, count in sorted(event_types.items()):
     print(f"  {event_type}: {count}")
 
 # %% [markdown]
-# ### Event Type Distribution
+# <a id="event-type-distribution"></a>
 #
-# Visualize the mix of extracted event types and per-company event counts.
+# ### 事件类型分布
+#
+# 可视化抽取出的事件类型构成，以及每家公司的事件数量。
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(12, 5), layout="constrained")
 
-# Panel (a): Event type distribution
+# 面板 (a)：事件类型分布
 if event_types:
     types = list(event_types.keys())
     counts = list(event_types.values())
@@ -894,7 +920,7 @@ if event_types:
     for i, (t, c) in enumerate(zip(types, counts)):
         axes[0].text(i, c + 0.2, str(c), ha="center", fontweight="bold")
 
-# Panel (b): Events per company
+# 面板 (b)：每家公司的事件数量
 if companies:
     company_counts = {}
     for event in accepted_events:
@@ -926,23 +952,25 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: The chart describes this fixed filing sample, not the population
-# of 8-K events. Category totals depend on both the sampled filings and the
-# model extraction. The unresolved count above is the correct boundary for
-# manual review; schema-valid output is not labeled semantic ground truth.
+# **发现**：该图描述的是固定申报文件样本，而不是全部 8-K 事件总体。类别总数取决于抽样的
+# 申报文件和模型抽取结果。上方未解决事件的数量才是需要复核的正确范围；通过模式验证的输出
+# 不能视作语义层面的真实标签。
 
 # %% [markdown]
-# ## 9. Neo4j Loading
+# <a id="9-neo4j-loading"></a>
 #
-# Load events to Neo4j with a real database connection.
+# ## 9. 加载到 Neo4j
+#
+# 通过真实数据库连接将事件加载到 Neo4j。
 
 
 # %% [markdown]
-# ### Batch Neo4j Loader
+# <a id="batch-neo4j-loader"></a>
 #
-# Use Cypher `UNWIND` to load events in batches of 500 (configurable).
-# This is orders of magnitude faster than individual `CREATE` statements
-# because it amortizes network round-trips and transaction overhead.
+# ### Neo4j 批量加载器
+#
+# 使用 Cypher `UNWIND` 按批次（默认 500，可配置）加载事件。相比逐条执行 `CREATE` 语句，这种
+# 方式快几个数量级，因为它分摊了网络往返和事务开销。
 
 
 # %%
@@ -953,7 +981,7 @@ def load_event_batches(
     query: str,
     mapper,
 ) -> None:
-    """Load one relation type with UNWIND and fail on any write error."""
+    """使用 UNWIND 加载一种关系类型；任何写入错误都会导致失败。"""
     for batch in batched(events, batch_size):
         session.run(query, batch=[mapper(event) for event in batch]).consume()
 
@@ -1017,14 +1045,16 @@ SET r.run_id = row.run_id,
 
 
 # %% [markdown]
-# ### Event Load Specs
+# <a id="event-load-specs"></a>
 #
-# Pair each event relation with its UNWIND query, row mapper, and counter updates.
+# ### 事件加载规范
+#
+# 将每种事件关系与其 UNWIND 查询、行映射器和计数器更新配对。
 
 
 # %%
 def _base_event_row(event):
-    """Map an event to the base Neo4j parameter dict shared across event types."""
+    """将事件映射为各类事件共用的 Neo4j 基本参数字典。"""
     return {
         "subject": event.subject,
         "object": event.object,
@@ -1051,15 +1081,16 @@ EVENT_LOAD_SPECS = [
 
 
 # %% [markdown]
-# ### Batch Neo4j Loader
+# <a id="batch-neo4j-loader-1"></a>
 #
-# Load each event type with a dedicated UNWIND template while keeping the
-# orchestration cell short and readable.
+# ### Neo4j 批量加载器
+#
+# 使用专用的 UNWIND 模板加载每种事件类型，同时让编排单元保持简短易读。
 
 
 # %%
 def graph_counts(session) -> dict[str, int]:
-    """Return relationship counts for this exact extraction run."""
+    """返回本次抽取运行对应的关系数量。"""
     rows = session.run(
         "MATCH ()-[r]->() WHERE r.run_id = $run_id "
         "RETURN type(r) AS relation, count(r) AS count ORDER BY relation",
@@ -1070,7 +1101,7 @@ def graph_counts(session) -> dict[str, int]:
 
 # %%
 def load_events_to_neo4j(events: list[EventQuadruple], batch_size: int = 500) -> dict:
-    """Idempotently load one extraction run and bind its graph snapshot."""
+    """以幂等方式加载一次抽取运行，并绑定其图快照。"""
     with NEO4J_DRIVER.session() as session:
         constraints = [
             "CREATE CONSTRAINT IF NOT EXISTS FOR (c:Company) REQUIRE c.name IS UNIQUE",
@@ -1087,8 +1118,7 @@ def load_events_to_neo4j(events: list[EventQuadruple], batch_size: int = 500) ->
         counts = graph_counts(session)
         snapshot = {
             "run_id": RUN_ID,
-            # 05 writes a GraphSnapshot too, for the 13F graph. A consumer that
-            # wants this one has to say so rather than take whichever sorts first.
+            # 05 也会为 13F 图写入 GraphSnapshot。需要此快照的使用者必须明确指定，不能直接取排序最靠前的节点。
             "snapshot_kind": "8k_events",
             "source_sha256": SOURCE_SHA256,
             "source_rows": SOURCE_ROWS,
@@ -1115,7 +1145,7 @@ def load_events_to_neo4j(events: list[EventQuadruple], batch_size: int = 500) ->
 
 
 # %%
-# Load twice and assert that the second pass creates no duplicate relationships.
+# 加载两次，并断言第二次运行不会创建重复关系。
 expected_counts = {
     relation: sum(event.relation == relation for event in accepted_events)
     for relation in RELATIONSHIP_TYPES
@@ -1132,7 +1162,9 @@ print(f"Neo4j relationship counts: {neo4j_stats}")
 print("Idempotent replay: PASS")
 
 # %% [markdown]
-# ## 10. Example Temporal Queries
+# <a id="10-example-temporal-queries"></a>
+#
+# ## 10. 时序查询示例
 
 # %%
 print("=" * 50)
@@ -1164,10 +1196,12 @@ for name, query in temporal_queries.items():
     print(query.strip())
 
 # %% [markdown]
-# ## 11. Summary Statistics
+# <a id="11-summary-statistics"></a>
+#
+# ## 11. 汇总统计
 
 # %%
-# Calculate validation metrics.
+# 计算验证指标。
 initial_valid_rate = validation_stats["initial_valid"] / len(all_events) * 100 if all_events else 0
 final_valid_rate = len(accepted_events) / len(all_events) * 100 if all_events else 0
 
@@ -1210,14 +1244,14 @@ print("=" * 50)
 print(summary_df)
 
 # %% [markdown]
-# **Interpretation**: The table reports the complete accounting boundary for
-# the fixed 50-filing sample. A filing is parsed, explicitly produces zero
-# events, or records a parse failure. Every parsed event is either accepted
-# after schema validation or retained for manual review. These descriptive
-# counts do not measure semantic precision or downstream predictive value.
+# **解读**：该表展示固定 50 份申报文件样本的完整核算范围。每份申报文件都会被解析、明确标记为
+# 未产生事件，或记录为解析失败。每个已解析事件要么在通过模式验证后被接受，要么保留待复核。
+# 这些描述性计数不衡量语义精确率或下游预测价值。
 
 # %% [markdown]
-# ## 12. Verification
+# <a id="12-verification"></a>
+#
+# ## 12. 验证
 
 # %%
 print("\n" + "=" * 50)
@@ -1253,25 +1287,20 @@ completion_record = {
 print(f"COMPLETION_RECORD={json.dumps(completion_record, sort_keys=True)}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Structured prompting with CheckRules** embeds schema constraints directly
-#    in the LLM system prompt, while explicit accounting conserves every filing
-#    and every parsed event.
-# 2. **Deterministic normalization** repairs entity formatting only. Unsupported
-#    relations, dates, or categories remain unresolved for manual review rather
-#    than being silently rewritten.
-# 3. **Batch inference** (processing multiple filings per forward pass)
-#    amortizes per-token GPU overhead across a batch; this notebook runs only
-#    one configuration (`BATCH_SIZE=4`) and does not measure the speed-up
-#    against sequential extraction.
-# 4. **Neo4j UNWIND batch loading** amortizes network round-trips and
-#    transaction overhead. Stable event and run identifiers make replay
-#    idempotent and bind the graph to a `GraphSnapshot`.
-# 5. **Temporal Cypher queries** over the event graph express multi-hop joins
-#    (e.g., "companies with both acquisitions and executive changes in Q3 2024")
-#    directly in the query language; this notebook does not benchmark them
-#    against vector-retrieval baselines.
+# ## 要点总结
 #
-# **Next**: `07_dynamic_kg_temporal` consumes this exact graph snapshot to track
-# how disclosed events become available over time.
+# 1. **使用 CheckRules 进行结构化提示**：在 LLM 系统提示词中直接嵌入模式约束，同时通过明确
+#    核算确保每份申报文件和每个解析出的事件均有记录。
+# 2. **确定性规范化**：只修正实体格式。关系、日期或类别不受支持时，会保留待复核，而非悄悄
+#    改写。
+# 3. **批量推理**（每次前向传递处理多份申报文件）可将逐 token 的 GPU 开销分摊到整个批次；
+#    本 Notebook 只运行一种配置（`BATCH_SIZE=4`），并不测量相对于顺序抽取的提速幅度。
+# 4. **Neo4j UNWIND 批量加载**可以分摊网络往返和事务开销。稳定的事件标识和运行标识使重复
+#    加载具备幂等性，并将图绑定到一个 `GraphSnapshot`。
+# 5. **事件图上的时序 Cypher 查询**可以直接在查询语言中表达多跳连接（例如“2024 年第三季度
+#    同时发生收购和高管变动的公司”）；本 Notebook 不与向量检索基线进行基准比较。
+#
+# **下一步**：`07_dynamic_kg_temporal` 会使用这个准确的图快照，追踪已披露事件如何随时间变得
+# 可用。

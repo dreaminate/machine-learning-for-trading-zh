@@ -1,4 +1,4 @@
-"""Reader-facing S&P 500 option decision and backtest workflow."""
+"""面向读者的标普 500 期权决策与回测流程。"""
 
 from __future__ import annotations
 
@@ -69,12 +69,10 @@ def _dl_config() -> dict[str, Any]:
 
 
 def published_dl_device() -> str:
-    """The device the published deep-learning populations were fitted on.
+    """已发布的深度学习总体拟合时所使用的设备。
 
-    Read from `modeling.dl.device` without checking whether that device is present, because
-    this answers what the population holds rather than what this machine can run. The two
-    differ exactly when a reader on a CPU refits, which is the case the population-name guard
-    in 08, 09, 09a and 09b exists to catch.
+    从 `modeling.dl.device` 读取，不检查当前是否具备该设备，因为这里回答的是总体使用了什么设备，而非本机能运行什么设备。
+    二者恰好会在读者使用 CPU 重新拟合时不同；08、09、09a 和 09b 中的总体名称保护逻辑就是为发现这种情况而设。
     """
     declared = _dl_config().get("device")
     if not declared:
@@ -87,38 +85,30 @@ def published_dl_device() -> str:
 
 
 def declared_dl_device(requested: str | None = None) -> str:
-    """The device this run fits on, resolved through the shared sequence contract.
+    """通过共享序列模型约定解析本次运行所使用的设备。
 
-    Reads `modeling.dl.device` rather than letting each notebook carry its own constant: 08,
-    09, 09a and 09b fit into one identity space, and four transcriptions of one device are
-    four chances for them to disagree. `requested` is the notebook's DEVICE parameter, empty
-    meaning "use what the case study declared".
+    读取 `modeling.dl.device`，而不是让每个 notebook 各自维护常量：这样 08、09、09a 和 09b 共用一个身份空间；
+    若分别录入同一个设备设置，就有四次机会产生不一致。`requested` 是 notebook 的 DEVICE 参数；留空表示“使用案例研究声明的设备”。
 
-    `resolve_dl_device` refuses an undeclared device and refuses a GPU that is not present
-    rather than falling back to CPU: the device is inside the training identity, so a silent
-    fallback registers a fit under an identity it does not have.
+    `resolve_dl_device` 会拒绝未声明的设备，也会拒绝当前不可用的 GPU，而不会退回 CPU：设备属于训练身份的一部分，
+    悄悄回退会让拟合结果登记在一个与其实际设备不符的身份下。
     """
-    # Imported here rather than at module scope: `case_studies.utils.deep_learning` imports
-    # torch, and this module is imported by the torch-free `test-unit` job, which excludes
-    # torch deliberately so a required per-commit gate does not cost gigabytes. Only the
-    # deep-learning notebooks call this, and they have torch.
+    # 在函数内导入，而非模块顶层：`case_studies.utils.deep_learning` 会导入 torch；本模块也会由不含 torch 的 `test-unit` 作业导入，
+    # 该作业有意排除 torch，避免必需的每次提交检查耗费数 GB。只有深度学习 notebook 会调用此函数，而且它们都有 torch。
     from case_studies.utils.deep_learning import resolve_dl_device
 
     return resolve_dl_device(_dl_config(), requested)
 
 
 def open_study(*, execution_tier: str, workspace: str | Path | None = None) -> Study:
-    """Open canonical regeneration, canonical execution into a workspace, or a reader preview.
+    """打开规范重建、在工作区执行规范运行，或供读者预览。
 
-    ``workspace`` used to be read on the preview branch only, so a canonical run that passed one
-    was answered with ``Study.regenerate`` and wrote to the released case directory. It did not
-    raise and it did not warn: the caller read from the workspace it asked for and registered its
-    backtests somewhere else. On 2026-09-15 a rehearsal run against a private registry left 60
-    allocation rows and 60 artifact directories in the published ``sp500_options`` store that way.
+    过去只有预览分支会读取 ``workspace``，因此规范运行即使传入工作区，也会调用 ``Study.regenerate``，并写入已发布的案例目录。
+    该操作既不报错也不警告：调用方从其指定的工作区读取数据，回测却登记在别处。2026-09-15，一次使用私有注册表的演练运行
+    就以这种方式在已发布的 ``sp500_options`` 存储中留下了 60 行配置结果和 60 个制品目录。
 
-    Canonical *with* a workspace is the same full-fidelity computation writing to that root
-    instead, which is also the only form a checkout without the generated-artifact symlinks can
-    run - CI seeds its fixture into a workspace and has nothing to regenerate over.
+    规范运行若带工作区，执行的仍是相同的完整计算，只是改为写入该根目录；对于没有生成制品符号链接的工作树，这也是唯一可用的运行形式——
+    CI 会将夹具写入工作区，没有可供覆盖重建的既有制品。
     """
     if execution_tier == "canonical":
         if workspace is None:
@@ -163,12 +153,11 @@ def model_request_catalog(
     labels: Iterable[str] = ALL_LABELS,
     config_names: Iterable[str] | None = None,
 ) -> pl.DataFrame:
-    """Return the declared model population as visible Polars rows."""
+    """以可见的 Polars 行返回已声明的模型总体。"""
     selected = set(config_names) if config_names is not None else None
     if selected is not None and not selected:
-        # An empty selection is the caller's, so say so. Falling through left every row filtered
-        # out and the function reported "no declared requests for <family>", blaming the family's
-        # menu for a list the caller passed empty.
+        # 空选择由调用方传入，应明确说明。若继续执行，所有行都会被筛掉，函数会报告 "no declared requests for <family>"，
+        # 并把调用方传入空列表的问题错误归咎于模型家族菜单。
         raise ValueError("config_names is empty; omit it to request every declared configuration")
     rows = []
     for label in labels:
@@ -189,17 +178,15 @@ def resolve_model_requests(
     overrides: dict[str, Any] | None = None,
     preview_reductions: dict[str, Any] | None = None,
 ) -> tuple[ResolvedModelRequest, ...]:
-    """Resolve visible catalog rows through the shared family boundary.
+    """通过共享的模型家族边界解析可见目录行。
 
-    Its three callers - `09_deep_learning`, `09a_lstm`, `09b_patchtst` - are all family
-    `deep_learning`, and `case_studies/utils/deep_learning.py` defines neither
-    `run_model_requests` nor `plan_model_requests`. So `run_models` and `plan_models` both fall
-    through to the same per-request `resolve()` this does, and there is no batch runner for a
-    caller here to reach or to miss. Handing the results to `run_resolved_model_requests` is not
-    the batch bypass it looks like from the shape of the call.
+    该函数的三个调用方——`09_deep_learning`、`09a_lstm`、`09b_patchtst`——都属于 `deep_learning` 家族，
+    而 `case_studies/utils/deep_learning.py` 并未定义 `run_model_requests` 或 `plan_model_requests`。因此，
+    `run_models` 和 `plan_models` 都会落到此处相同的逐请求 `resolve()`，这里没有可供调用或遗漏的批量运行器。
+    将结果交给 `run_resolved_model_requests`，从调用形状看似绕过批处理，实际并非如此。
 
-    The three notebooks that do reach a batch runner - `06_linear`, `07_gbm`, `08_tabular_dl` -
-    resolve inline and call the shared `run_model_population` rather than going through here.
+    真正调用批量运行器的三个 notebook——`06_linear`、`07_gbm`、`08_tabular_dl`——会在各自代码中解析请求，
+    并调用共享的 `run_model_population`，而不经过此函数。
     """
     required = {"family", "label", "config_name"}
     missing = required - set(request_catalog.columns)
@@ -220,7 +207,7 @@ def run_resolved_model_requests(
     study: Study,
     resolved_requests: Iterable[ResolvedModelRequest],
 ) -> ModelExecution:
-    """Execute already-resolved requests without re-resolving their inputs."""
+    """执行已解析的请求，不再重新解析其输入。"""
     resolved = tuple(resolved_requests)
     if not resolved:
         raise ValueError("resolved model requests cannot be empty")
@@ -236,7 +223,7 @@ def run_resolved_model_requests(
 def expected_prediction_hashes(
     resolved_requests: Iterable[ResolvedModelRequest],
 ) -> tuple[str, ...]:
-    """Project declared checkpoints to immutable validation prediction identities."""
+    """将已声明检查点映射到不可变的验证期预测身份。"""
     hashes = []
     for request in resolved_requests:
         computation = request.spec.get("computation", request.spec)
@@ -263,14 +250,11 @@ def run_official_model_catalog(
     resolved_requests: Iterable[ResolvedModelRequest] | None = None,
     supersedes: str | None = None,
 ) -> tuple[ModelExecution, OfficialPopulation]:
-    """Snapshot and execute one complete canonical model population.
+    """快照并执行一个完整的规范模型总体。
 
-    ``supersedes`` names the population hash this run replaces, and it is a value a person sets
-    after reading the registry rather than one the notebook can derive. It belongs in the
-    snapshot, so passing it changes the population identity: a re-run that supplies it registers
-    a new population recording what it replaced, not the old one again. Where a population
-    already exists under this name and the membership has changed, ``OfficialPopulation.create``
-    refuses without it and names the hash required.
+    ``supersedes`` 指定本次运行要替换的总体哈希；这是用户查看注册表后手动设置的值，notebook 无法自行推导。它属于快照内容，
+    因此传入该值会改变总体身份：提供它重跑时，会登记一个记录被替代对象的新总体，而不是再次登记原总体。若该名称下已有总体，
+    但成员发生变化，``OfficialPopulation.create`` 会在未提供该值时拒绝创建，并指出所需哈希。
     """
     resolved = tuple(resolved_requests or ())
     if not resolved:
@@ -299,7 +283,7 @@ def snapshot_official_model_catalog(
     resolved_requests: Iterable[ResolvedModelRequest] | None = None,
     supersedes: str | None = None,
 ) -> OfficialPopulation:
-    """Snapshot every expected canonical prediction before any member executes."""
+    """在任何成员开始执行前，先为所有预期的规范预测创建快照。"""
     resolved = tuple(resolved_requests or ())
     if not resolved:
         resolved = resolve_model_requests(study, request_catalog, execution_tier="canonical")
@@ -323,7 +307,7 @@ def run_official_model_subset(
     population: OfficialPopulation | str,
     require_population_complete: bool = False,
 ) -> tuple[ModelExecution, OfficialPopulation]:
-    """Execute members already declared by a case-wide official population."""
+    """执行已由案例级正式总体声明的成员。"""
     resolved = tuple(resolved_requests)
     if any(request.spec["execution_tier"] != "canonical" for request in resolved):
         raise ValueError("official model subsets require canonical requests")
@@ -349,7 +333,7 @@ def run_official_model_subset(
 def resolved_model_plan(
     resolved_requests: Iterable[ResolvedModelRequest],
 ) -> pl.DataFrame:
-    """Show the data, folds, checkpoints, and eligibility for each request."""
+    """展示每个请求所用的数据、数据折、检查点和资格状态。"""
     rows = []
     for request in resolved_requests:
         computation = request.spec.get("computation", request.spec)
@@ -385,7 +369,7 @@ def official_prediction_catalog(
     study: Study,
     population_names: Iterable[str],
 ) -> pl.DataFrame:
-    """Resolve named complete prediction populations to exact Polars catalog rows."""
+    """将命名的完整预测总体解析为准确的 Polars 目录行。"""
     members = []
     for name in population_names:
         population = OfficialPopulation.one(study, name=name)
@@ -412,21 +396,17 @@ def preview_prediction_candidates(
     labels: Iterable[str],
     limit: int,
 ) -> pl.DataFrame:
-    """The preview validation predictions to backtest, capped per label.
+    """返回供预览回测的验证期预测，并按标签设定上限。
 
-    A canonical run resolves named populations, which a preview cannot: preview results
-    never enter one. It used to name its prediction sets as literal hashes instead, and
-    that is why `12_backtest` could not run anywhere but on the workstation that had just
-    produced them - a hash is a property of the run, so nothing could declare one ahead
-    of time and the notebook was skipped in CI rather than executed.
+    规范运行会解析命名总体，预览则无法如此，因为预览结果不会进入这类总体。以前预览只能将预测集写成哈希常量，
+    因此 `12_backtest` 只能在刚生成这些哈希的工作站上运行——哈希是运行产生的结果，无法预先声明，所以该 notebook
+    在 CI 中被跳过而没有执行。
 
-    The selection is declarative instead: the label, and how many configurations of it to
-    trade. The cap is applied per label rather than to the whole frame, so a later label
-    is not left short by whichever one sorts first; sp500_options declares a single label
-    today and the grouping is what keeps that true if it declares another.
+    现在改为声明式选择：指定标签，以及要交易该标签多少个配置。上限逐标签应用，而非针对整个数据帧，
+    因此排在前面的标签不会挤占后续标签的名额；sp500_options 目前只声明一个标签，按标签分组可确保将来
+    声明更多标签时仍维持此规则。
 
-    This lives here rather than inline in the notebook so the notebook and its test call
-    the same code.
+    此逻辑放在这里而非直接写在 notebook 中，使 notebook 与其测试调用相同的代码。
     """
     labels = list(labels)
     if not labels:
@@ -459,18 +439,14 @@ def preview_baseline_candidates(
     labels: Iterable[str],
     limit: int,
 ) -> pl.DataFrame:
-    """The preview baseline backtests a downstream stage builds on, capped per label.
+    """返回下游阶段在预览模式中建立其上的基线回测，并按标签设定上限。
 
-    The counterpart of :func:`preview_prediction_candidates` one stage on. A canonical run
-    reads the named baseline population; a preview reads what the preview baseline stage
-    just registered in the same workspace, selected by label rather than by hash for the
-    same reason.
+    这是 :func:`preview_prediction_candidates` 的下游一阶段对应实现。规范运行会读取已命名的基线总体；预览则读取
+    同一工作区内刚由预览基线阶段登记的结果。出于相同原因，此处按标签而非哈希选择。
 
-    The cap counts model configurations, not backtest rows: the baseline stage registers
-    one row per concentration and per saved checkpoint, so a limit applied to rows would
-    spend the whole budget on the first configuration's grid and hand the next stage a
-    shortlist with one model in it. Every row of each selected configuration is returned,
-    because a downstream stage ranks within a configuration before it ranks across them.
+    上限按模型配置计数，而非按回测行计数：基线阶段会为每个集中度和每个已保存检查点各登记一行，因此若按行限额，
+    第一个配置的网格就会耗尽全部名额，交给下一阶段的候选清单中只剩一个模型。每个入选配置的所有行都会返回，
+    因为下游阶段先在配置内排序，再跨配置排序。
     """
     labels = list(labels)
     if not labels:
@@ -506,22 +482,18 @@ def option_decision_dates(
     prices: pl.DataFrame,
     signal: dict[str, Any],
 ) -> pl.Series:
-    """Return the weekly decision dates the engine will enter on, over these predictions.
+    """返回引擎将根据这些预测执行入场的每周决策日期。
 
-    The engine resolves its schedule from the prediction frame it is handed, not from the
-    contract artifact: ``weekly_friday`` means the last session present in each ISO week of
-    *those* timestamps. A prediction set missing a Friday therefore rebalances on that
-    week's Thursday, and a schedule read off the complete artifact would name a session the
-    engine cannot trade.
+    引擎根据传入的预测数据帧而非合约制品解析日程：``weekly_friday`` 表示在这些时间戳所属的每个 ISO 周内，
+    选择实际出现的最后一个交易时段。因此，若预测集缺少周五数据，就会在该周周四再平衡；若按完整合约制品生成日程，
+    就会指定引擎无法交易的时段。
 
-    ``prices`` and ``signal`` are the ones the requests carry, because the frame the engine
-    ranks is the filtered one: ``resolve_short_straddle_decisions`` applies the declared
-    universe filter before ranking, and that filter is a semi-join against price rows, so it
-    can empty a decision date and move that week's last session earlier.
+    此处使用请求携带的 ``prices`` 和 ``signal``，因为引擎实际排序的是筛选后的数据帧：
+    ``resolve_short_straddle_decisions`` 会在排序前应用已声明的股票池筛选，而该筛选通过价格行进行半连接，
+    因此可能清空某个决策日期，并让该周的最后一个时段提前。
 
-    Prediction sets do not share one schedule. A sequence model needs its lookback window
-    before it scores anything, so its first weeks are absent and its schedule starts later.
-    The union is returned: every date on which some prediction set in the request enters.
+    不同预测集不会共用同一日程。序列模型必须先积累回溯窗口才能产生分数，因此初期几周没有预测，其日程也开始得较晚。
+    此处返回这些日期的并集：请求中至少一个预测集会入场的每个日期。
     """
     from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
@@ -545,18 +517,13 @@ def option_decision_dates(
 
 
 def option_trade_calendar(decision_dates: pl.Series) -> pl.DataFrame:
-    """Return the decision, entry and expiration date of every candidate straddle.
+    """返回每个候选跨式组合的决策日、入场日和到期日。
 
-    One row per ``(decision date, symbol)`` in the option artifact the strategy chooses
-    from, before any ranking. The three dates are what a reader needs to check that the
-    interval traded is the interval the label measures: the decision uses information up
-    to its own session close, the position opens at the next session close, and it is held
-    until the contracts expire.
+    对策略所选用的期权制品，在排序前按 ``(decision date, symbol)`` 每项一行。这三个日期可用于检查实际交易区间是否与
+    标签衡量区间一致：决策使用截至该交易时段收盘的信息，头寸在下一交易时段收盘时开仓，并持有至合约到期。
 
-    ``decision_dates`` is the schedule the engine resolved from the predictions it trades,
-    from :func:`option_decision_dates`. The artifact carries a candidate for every session,
-    and the intervals from the sessions the engine never enters on are not intervals
-    anything can hold.
+    ``decision_dates`` 是引擎根据其交易的预测解析出的日程，来自 :func:`option_decision_dates`。制品中每个交易时段都有一个
+    候选项；引擎从未入场的时段对应的区间，不是任何头寸能够持有的区间。
     """
     labels_dir, _raw_options_dir = option_data_paths()
     calendar = pl.read_parquet(labels_dir / "contract_returns.parquet").select(
@@ -585,16 +552,13 @@ def paired_sharpe_on_common_support(
     *,
     include_preview: bool = False,
 ) -> pl.DataFrame:
-    """Recompute each pair's two Sharpe ratios over the dates both backtests actually traded.
+    """在两项回测实际交易日期的交集上，重新计算每一对结果各自的 Sharpe 比率。
 
-    ``pairs`` carries ``baseline_hash`` and ``backtest_hash``. An allocator that needs a
-    prior-only calibration window has no weight for the entry dates before its first one, so
-    its return series starts later than the baseline it is built from. The registered Sharpe
-    of each is computed over its own series, so comparing the two registered numbers mixes
-    the allocator with the period. Both sides are recomputed here over the intersection of
-    their dates, and ``n_periods`` says how much of the baseline the comparison kept.
+    ``pairs`` 包含 ``baseline_hash`` 和 ``backtest_hash``。需要仅使用过去数据的校准窗口的配置器，在首个可校准入场日之前
+    没有权重，因此其收益序列会比基线开始得晚。两者登记的 Sharpe 分别基于各自的序列计算，直接比较会把配置器差异和
+    时段差异混在一起。此处会在双方日期交集上重新计算，并由 ``n_periods`` 表示比较中保留了基线的多少期。
 
-    ``include_preview`` reaches the preview namespace, where a preview run's backtests live.
+    ``include_preview`` 会将查询路由至预览命名空间，预览运行的回测结果保存在该处。
     """
     from case_studies.utils.backtest_runner import compute_portfolio_metrics
 
@@ -649,7 +613,7 @@ def paired_sharpe_on_common_support(
 
 
 def selected_prediction(study: Study, catalog_row: dict[str, Any]) -> PredictionResult:
-    """Resolve one complete selected prediction row."""
+    """解析一行完整的已选预测记录。"""
     result = Result.open(
         study,
         str(catalog_row["prediction_hash"]),
@@ -671,18 +635,15 @@ def resolve_short_straddle_decisions(
     option_contract_returns: dict[str, Any] | None = None,
     option_sources: dict[str, Any] | None = None,
 ) -> pl.DataFrame:
-    """Resolve ranked predictions to exact option contracts and cohort weights.
+    """将排序后的预测解析为确切的期权合约和批次权重。
 
-    ``data_paths`` binds the resolved ``(labels_dir, raw_options_dir)`` explicitly so a clean
-    replay reproduces the parent's decisions from the parent's inputs rather than whatever the
-    child process would resolve on its own.
+    ``data_paths`` 会显式绑定已解析的 ``(labels_dir, raw_options_dir)``，使独立重放使用父进程的输入复现其决策，
+    而非使用子进程自行解析出的路径。
 
-    ``option_contract_returns`` and ``option_sources`` are the option-artifact identities recorded
-    in the decision artifact's ``declared_inputs``. ``research.holdout`` injects every declared
-    input back into this function when it replays a locked decision on the holdout prediction, so
-    they must be accepted here. They are checked rather than consumed: the option artifacts are
-    immutable, so a holdout replay that resolves a different digest than the lock recorded is
-    reading different data and must fail instead of silently producing a second population.
+    ``option_contract_returns`` 和 ``option_sources`` 是记录在决策制品 ``declared_inputs`` 中的期权制品身份。
+    ``research.holdout`` 在留出期预测上重放已锁定决策时，会将所有已声明输入重新传回此函数，因此这里必须接受这些参数。
+    这些参数用于核对，而非用于消费：期权制品不可变，因此留出期重放若解析出的摘要与锁定记录不同，就说明读取了不同数据，
+    必须报错，而不是悄悄生成第二个总体。
     """
     if prediction.lineage()["training_spec"]["label"] != PRIMARY_LABEL:
         raise ValueError("short-straddle decisions require ret_to_expiry predictions")
@@ -717,9 +678,8 @@ def resolve_short_straddle_decisions(
         raw_options_dir=raw_options_dir,
     )
     if allocation:
-        # The label goes with the allocation. A conformal allocator needs widths, and
-        # generating them where none exist needs an embargo the label supplies. Without it the
-        # first conformal request on a prediction set refuses instead of calibrating.
+        # 标签与配置器同时传入。Conformal 配置器需要区间宽度；若尚无宽度，生成时需要由标签提供 embargo。
+        # 若缺少标签，预测集上的首次 conformal 请求就会拒绝执行，而不是进行校准。
         decisions = _apply_cohort_allocator(
             decisions,
             raw_options_dir,
@@ -757,7 +717,7 @@ def publish_short_straddle_decisions(
     canonical: bool = False,
     clean_replay_digest: str | None = None,
 ) -> DecisionArtifact:
-    """Publish exact short-straddle contracts with settlement and hedge policy."""
+    """发布确切的卖出跨式组合合约及其结算和对冲策略。"""
     if signal.get("exit_at_max_days") is not None:
         raise ValueError("short-straddle decisions are hold-to-expiry and cannot declare an exit")
     decisions = resolve_short_straddle_decisions(
@@ -839,12 +799,10 @@ def _clean_replay_digests(
     *,
     split: str,
 ) -> dict[str, str]:
-    """Replay a complete decision request set in a fresh interpreter.
+    """在全新解释器中重放完整的决策请求集。
 
-    ``split`` names the price window the decisions are resolved over and has to reach the
-    replay, because the digest it returns is compared against the one this process computed.
-    A replay that always loaded the validation window would disagree with every holdout run
-    and report it as a dirty replay.
+    ``split`` 指定解析决策所用的价格窗口，必须传入重放流程，因为重放返回的摘要要与本进程计算的摘要比较。
+    若重放总是加载验证期窗口，就会与所有留出期运行不一致，并将其报告为重放不一致。
     """
     tiers = {str(request["execution_tier"]) for request in requests}
     if len(tiers) != 1:
@@ -885,7 +843,7 @@ def _clean_replay_digests(
 
 
 def strategy_request_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
-    """Build visible option strategy rows while retaining nested request fields."""
+    """构建可见的期权策略行，同时保留嵌套的请求字段。"""
     if not rows:
         raise ValueError("strategy request rows cannot be empty")
     nested = ("signal", "allocation", "risk", "costs")
@@ -904,22 +862,16 @@ def run_official_backtest_requests(
     supersedes: str | None = None,
     split: str = "validation",
 ) -> OptionBacktestExecution:
-    """Resolve and execute typed option requests, snapshotting canonical populations.
+    """解析并执行类型化期权请求，同时为规范总体创建快照。
 
-    ``split`` is the price window the decisions and the backtest run over. Every sweep in
-    this case study runs on the validation window, so that is the default; the holdout
-    notebook passes ``"holdout"`` and is the only caller that does. It is a parameter rather
-    than a second code path because the entry schedule, the hedge rule and the settlement are
-    the same in both windows - only the prices differ - and a copy of this function for the
-    holdout would be a copy that can drift from the one every validation number came from.
+    ``split`` 是决策解析和回测使用的价格窗口。本案例研究所有扫描都使用验证期窗口，因此将其设为默认值；留出期 notebook
+    会传入 ``"holdout"``，也是唯一这样做的调用方。窗口作为参数传入，而不另建代码路径，因为两个窗口的入场日程、对冲规则和
+    结算方式都相同，只有价格不同；若为留出期复制此函数，副本可能逐渐偏离所有验证数值所用的函数。
 
-    ``supersedes`` names the generation of ``population_name`` this run replaces, and is
-    threaded here for the same reason ``run_backtests`` takes it: a name that already exists
-    with a different member list is refused unless the caller says which generation it is
-    replacing. This path did not take it, so anything that moved a backtest identity - a
-    corrected label, a changed accounting field - raised a refusal the notebook had no way to
-    answer, and re-running the baseline sweep was impossible. Passing it for an unchanged
-    member list is a no-op; passing it for a name that does not exist yet is refused.
+    ``supersedes`` 指定本次运行要替换的 ``population_name`` 代际；此处传递它的原因与 ``run_backtests`` 相同：
+    若某名称已存在但成员列表不同，除非调用方指定要替换的代际，否则会拒绝运行。此路径原先未接收该参数，因此任何会改变回测身份的
+    情况——例如修正标签或更改核算字段——都会触发拒绝，而 notebook 无法处理，导致基线扫描无法重跑。若成员列表未变，传入该值
+    不会产生作用；若该名称尚不存在，则会拒绝传入。
     """
     required = {"request_name", "prediction_hash", "label", "signal"}
     missing = required - set(requests.columns)
@@ -1022,11 +974,8 @@ def run_official_backtest_requests(
             study,
             predictions=prediction_row,
             signal=row["signal"],
-            # `Strategy` refuses reader-supplied prices on the holdout split and loads the
-            # canonical window itself, which is the guard that stops a holdout result being
-            # produced from a frame the notebook assembled. The decisions above are resolved
-            # against the same window - same split, same warmup - so what is withheld here is
-            # the frame, not the window.
+    # 留出期 split 下，`Strategy` 会拒绝读者提供的价格，并自行加载规范窗口；这一保护机制可防止用 notebook 自行拼装的数据帧
+    # 生成留出期结果。上方决策解析所用的窗口与此处一致——相同的 split、相同的预热期——因此被隔离的是数据帧，而非窗口。
             prices=None if split == "holdout" else prices,
             allocation=allocation,
             risk=row.get("risk"),
@@ -1054,14 +1003,11 @@ def run_official_backtest_requests(
         else None
     )
     _, raw_options_dir = option_data_paths()
-    # Read the option chain once for the whole run. `prime_option_lifecycle` stores what it
-    # built under the digest of the files it read, and each request below looks up its own
-    # declared digest, so the sharing costs nothing in trust: no frame crosses the boundary.
+    # 整次运行只读取一次期权链。`prime_option_lifecycle` 会将构建结果按其读取文件的摘要存储，
+    # 下方每个请求都使用自己声明的摘要查找，因此共享数据不会降低信任边界：没有数据帧跨越该边界。
     #
-    # Only the columns the loader reads are carried over, and the concat is relaxed. Decisions
-    # published by different model families do not agree on the width of their `fold` column -
-    # Int32 from one producer, Int64 from another - and a strict concat over the full frames
-    # fails on that, having nothing to do with the contracts being unioned here.
+    # 这里只保留加载器会读取的列，并采用 relaxed 模式连接数据。不同模型家族发布的决策中，`fold` 列宽度不同——
+    # 一个生产方使用 Int32，另一个使用 Int64。若直接严格连接完整数据帧，就会因此失败，而这与此处合并的合约无关。
     lifecycle_columns = [
         "timestamp",
         "symbol",

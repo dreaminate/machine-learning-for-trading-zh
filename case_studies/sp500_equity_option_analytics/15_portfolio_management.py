@@ -14,32 +14,25 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Options: Portfolio Allocation
+# <a id="sp-500-equityoptions-portfolio-allocation"></a>
 #
-# This notebook advances the highest-ranked primary-label model configurations
-# from the equal-weight baseline and tests the point-in-time allocation methods
-# `setup.yaml` declares. It asks whether portfolio sizing improves validation
-# performance without changing the prediction model or consulting the holdout.
+# # 标普 500 股票与期权：组合配置
 #
-# **Learning objectives**
+# 本 notebook 从等权基准中推进主要标签排名最高的模型配置，并测试 `setup.yaml` 声明的基于当时可得信息的配置方法。它考察在不改变预测模型、也不查看留出集的前提下，组合仓位配置是否能改善验证表现。
 #
-# 1. Apply the top-ten, one-checkpoint-per-configuration selection funnel.
-# 2. Compare score weighting, conformal weighting, inverse volatility, risk
-#    parity, MVO and HRP on the same validation predictions.
-# 3. Measure how the number of selected stocks changes allocation performance.
-# 4. Separate a validation improvement from evidence of out-of-sample efficacy.
+# **学习目标**
 #
-# **Book reference:** Chapter 17, Sections 17.2-17.8.
+# 1. 应用前十名、每个配置只取一个检查点的筛选流程。
+# 2. 在相同验证集预测上比较分数加权、conformal 加权、逆波动率、风险平价、MVO 和 HRP。
+# 3. 衡量入选股票数量如何影响配置表现。
+# 4. 区分验证集表现改善与样本外有效性的证据。
 #
-# **Prerequisites:** `14_backtest` and its registry-backed equal-weight
-# baselines. Signals form after Friday's close and execute at the next available
-# open, normally Monday. Every result here is validation data. The
-# current-constituent universe retains survivorship bias, so results describe
-# this retrospective roster rather than historical S&P 500 membership or a
-# prospective index population.
+# **书中参考：**第 17 章，第 17.2–17.8 节。
+#
+# **前置条件：**`14_backtest` 及其由注册表支持的等权基准。信号在周五收盘后形成，并在下一个可用开盘时执行，通常是周一。此处所有结果都来自验证集。当前成分股股票池存在幸存者偏差，因此结果描述的是这份回溯性名单，而非历史标普 500 成分或未来的指数成分股总体。
 
 # %%
-"""S&P 500 Equity+Options: portfolio allocation sweep."""
+"""标普 500 股票与期权：组合配置扫描。"""
 
 import sqlite3
 import time
@@ -97,26 +90,25 @@ TOP_N_PREDICTIONS = None
 SUPERSEDES_ALLOCATION_POPULATIONS: dict[str, str] | None = None
 
 # %% [markdown]
-# ### What is asked for, and what it resolves to
+# <a id="what-is-asked-for-and-what-it-resolves-to"></a>
 #
-# The parameters above are the request; the values this notebook runs on are resolved here under
-# different names, so a resolved value can never overwrite the request that produced it. An
-# injected parameter wins; otherwise the case study's own declaration does.
+# ### 请求的参数及其解析结果
+#
+# 上方参数表示请求值；本 notebook 实际使用的值在此解析，并采用不同名称，因此解析值不会覆盖产生它的请求值。注入的参数优先；否则使用案例研究自身的声明。
 
 # %%
-# A run given a workspace reads and registers there rather than in the released case
-# directory, and `open_study` is what activates that root. Activation rewrites
-# `ML4T_OUTPUT_DIR` for the rest of the process, so it has to happen before the first
-# `get_case_study_dir` rather than beside the registry read further down: `CASE_DIR` has to
-# already answer for the workspace.
+# 指定 workspace 的运行会从该位置读取并登记结果，而非写入已发布案例目录；
+# `open_study` 用于激活该根目录。激活会在当前进程剩余期间重写
+# `ML4T_OUTPUT_DIR`，所以必须在第一次调用 `get_case_study_dir` 时就完成，
+# 而不能等到下方读取注册表时再激活：`CASE_DIR` 必须
+# 已经解析为 workspace 对应的目录。
 #
-# `WORKSPACE` is read at both tiers. Reading it on the preview branch only would answer a
-# canonical run that passed one with `Study.regenerate`, registering its backtests in the
-# published store while its caller read from the workspace it asked for - no exception, no
-# warning, and an exit status saying the run had refused. A canonical run with a workspace is
-# the same full-fidelity sweep writing to that root, which is what a rehearsal against a
-# private registry needs. A preview still requires one, because a preview with no workspace
-# has nowhere of its own to write.
+# 两种层级都会读取 `WORKSPACE`。若只在 preview 分支读取，就会让一个传入 workspace 的
+# canonical 运行走 `Study.regenerate`，并把回测登记到已发布存储中；调用者却以为
+# 读取的是它指定的 workspace——不会抛出异常或发出警告，但退出状态却显示运行已拒绝。
+# 指定 workspace 的 canonical 运行与全量扫描相同，只是写入该根目录；这正是
+# 对私有注册表进行演练所需的行为。preview 仍需 workspace，因为没有 workspace 时，
+# preview 没有自己的写入位置。
 _workspace_study = None
 if EXECUTION_TIER == "preview" and not WORKSPACE:
     raise ValueError("preview execution requires WORKSPACE")
@@ -143,15 +135,15 @@ print(
     f"top configs: {TOP_N}; checkpoints/config: {CHECKPOINTS_PER_CONFIG}"
 )
 
-# `Study.at` is the read-only form: one root, no activation. These notebooks only read the
-# populations - their backtests reach the registry by their own paths - and every other way in
-# ends in `activate()`, which rewrites `ML4T_OUTPUT_DIR` process-wide. `open_study` at the
-# canonical tier with no workspace routes to `Study.regenerate`, which refuses unless
-# `features`, `labels` and `run_log` are symlinks: true in a maintainer worktree, false in
-# every clean clone and CI run. Given a workspace it routes to `Study.open` instead, which is
-# why the branch above opens one whenever `WORKSPACE` is set rather than only for a preview.
-# `CASE_DIR` is already the directory this notebook resolved, including under a workspace, so
-# asking it directly answers for the registry the rest of the notebook reads.
+# `Study.at` 是只读形式：单一根目录，不执行激活。这些 notebook 只读取
+# 模型群组——它们的回测通过各自路径访问注册表——而其他入口都会调用
+# `activate()`，在整个进程范围内重写 `ML4T_OUTPUT_DIR`。在没有 workspace 的
+# canonical 层级上，`open_study` 会路由到 `Study.regenerate`；除非
+# `features`、`labels` 和 `run_log` 都是符号链接，否则它会拒绝执行：维护者工作树中
+# 符合这一条件，而所有干净克隆和 CI 运行都不符合。指定 workspace 后，它会路由到
+# `Study.open`；因此上方分支会在任何层级设置了 `WORKSPACE` 时打开 workspace，而非只在 preview 时打开。
+# `CASE_DIR` 已经是本 notebook 解析出的目录，在 workspace 下也一样；直接访问它即可得到
+# 其他单元格读取的同一注册表。
 _study = (
     _workspace_study
     if _workspace_study is not None
@@ -163,19 +155,14 @@ for _note in _population_notes:
 CURRENT_MEMBERS = _members
 
 # %% [markdown]
-# ## 1. Advance the leading baselines
+# <a id="1-advance-the-leading-baselines"></a>
 #
-# Selection uses validation Sharpe and counts distinct `(family, config_name)`
-# pairs. Each configuration enters through its best full-coverage checkpoint,
-# so a long checkpoint grid cannot crowd other model families out of the
-# allocation round.
+# ## 1. 推进领先基准
+#
+# 选择依据是验证集 Sharpe，并按不同的 `(family, config_name)` 配对计数。每个配置通过其覆盖度完整的最佳检查点进入，因此检查点网格较长的配置不会挤占其他模型族参与配置比较的机会。
 
 # %% [markdown]
-# The baseline sweep this ranks is required first. Its plan says which backtests
-# the current grid contains, and its attestation says the run that filled them
-# finished; without both, the leading configurations here are whatever the
-# registry happens to hold, which is how three of ten configurations advanced on
-# an unfinished baseline once already.
+# 本节排名所依据的基准扫描必须先完成。扫描计划说明当前网格包含哪些回测，attestation 则说明填充这些结果的运行已经完成；缺少其中任一项，此处的领先配置就只能取决于注册表当时恰好保存了什么。此前就曾发生过基准扫描未完成却有十个配置中的三个被推进的情况。
 
 # %%
 UPSTREAM_PLANS = upstream_plan_hashes(
@@ -204,10 +191,10 @@ top_preds = resolve_best_predictions(
     prediction_hashes=CURRENT_MEMBERS,
     backtest_hashes=BASELINE_GRID,
 )
-# The unit here is a configuration, not a row: `resolve_best_predictions` returns
-# `checkpoints_per_config` rows per advancing config, so `len(top_preds)` counts configurations
-# only while that is 1. A width of 0 asks for every configuration, as `top_n_predictions.signal`
-# does in this setup.yaml, and then there is no count to promise - only that something advanced.
+# 此处按配置计数，而不是按行计数：`resolve_best_predictions` 对每个推进的配置返回
+# `checkpoints_per_config` 行，因此只有当该值为 1 时，`len(top_preds)` 才等于配置数。
+# 宽度为 0 表示请求所有配置；此 `setup.yaml` 中的 `top_n_predictions.signal` 就是如此，
+# 因而无法承诺具体计数，只能说明至少有一项配置得以推进。
 advancing_configs = top_preds.select("family", "config_name").n_unique()
 if TOP_N_CAP is None:
     if not advancing_configs:
@@ -219,9 +206,7 @@ selected_hashes = top_preds["prediction_hash"].to_list()
 top_preds.select("source", "prediction_hash", "sharpe")
 
 # %% [markdown]
-# The table above is authoritative: each row is one current configuration's
-# best full-coverage checkpoint. These are inputs to the allocation comparison,
-# not conclusions from it.
+# 上表是权威依据：每行对应当前一个配置的覆盖度完整的最佳检查点。这些是配置方法比较的输入，而非比较所得的结论。
 
 # %%
 prices = load_backtest_prices_for(
@@ -234,22 +219,20 @@ prices = load_backtest_prices_for(
 n_assets = prices["symbol"].n_unique()
 print(f"Price support: {len(prices):,} rows across {n_assets} historical symbols")
 
-# `MAX_SYMBOLS` reduces the price panel, and until the run says so in its own specification
-# that reduction did not reach `backtest_hash`: a reduced run and the full run over the same
-# predictions hashed alike, so the second was served the first's result and the reduction
-# bought nothing (ml4t/agent-workspace#911). Declaring it here, before anything is hashed,
-# gives a reduced run an identity of its own; `run_backtest` checks the panel against the
-# declaration and narrows the predictions to it, so the sweep ranks the cross-section this
-# says it ranks and `n_assets` above describes that same set. A full run declares nothing and
-# is byte-identical to before.
-# A reduced run is a preview run. Refused on the canonical tier so a narrowed result can
-# never land in the registry the book's numbers come from, and so the two can never sit in
-# one registry to be ranked against each other: `resolve_best_predictions` takes MAX(sharpe)
-# over every backtest of a prediction, and a Sharpe earned over a handful of names would
-# advance a configuration ahead of one earned over the whole panel. `us_equities_panel` 16
-# through 19 already refuse the parameter this way, and `canonically_refused_parameters`
-# reads the refusal out of the source, so the canonical fixture path drops the name rather
-# than handing the notebook something its first cell raises on.
+# `MAX_SYMBOLS` 会缩小价格面板；在运行规格声明这一点之前，
+# 该缩减不会纳入 `backtest_hash`：对同一预测集进行缩减运行和全量运行时，
+# 两者会得到相同哈希，因此第二次会复用第一次的结果，缩减也就没有生效（ml4t/agent-workspace#911）。
+# 在进行任何哈希计算前于此声明缩减，可为缩减运行生成独立身份；`run_backtest` 会根据
+# 声明检查面板并据此缩小预测集，因此扫描排名所用的横截面与声明一致，
+# 上方的 `n_assets` 描述的也是同一集合。全量运行不声明缩减，
+# 因此与此前字节完全一致。
+# 缩减运行属于 preview 运行。canonical 层级会拒绝它，以免缩减结果
+# 写入本书数据所依据的注册表，也避免全量与缩减结果进入同一注册表互相排名：
+# `resolve_best_predictions` 会对一个预测集的所有回测取 MAX(sharpe)，
+# 因此基于少数标的计算的 Sharpe 可能会使配置胜过全股票池上的结果。
+# `us_equities_panel` 第 16 至 19 章已采用相同方式拒绝此参数，
+# `canonically_refused_parameters` 会从源文件读取拒绝声明，因此 canonical 测试夹具路径
+# 会移除该名称，而不会把它交给会在首个单元格报错的 notebook。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
@@ -261,12 +244,11 @@ TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None
 
 
 # %% [markdown]
-# ## 2. Sweep alternative allocators
+# <a id="2-sweep-alternative-allocators"></a>
 #
-# Equal weight is the baseline established in `14_backtest`, so it is not an
-# allocation-stage method. The sweep combines every declared concentration level with every
-# declared alternative allocator, both read from `setup.yaml` rather than counted here, so the
-# grid follows the declaration. Existing hashes are reused; only missing combinations run.
+# ## 2. 扫描其他配置器
+#
+# 等权是 `14_backtest` 建立的基准，因此不属于配置阶段的方法。扫描会将每个已声明的集中度水平与每个已声明的其他配置器组合；两者都从 `setup.yaml` 读取，而非在此计数，因此网格与声明保持一致。已有哈希会复用；只运行缺失的组合。
 
 # %%
 TOP_K_VALUES = get_top_k_values_for(CASE_STUDY_ID, ALLOCATION_LABEL, n_assets)
@@ -283,8 +265,7 @@ if "equal_weight" in allocation_methods:
 print(f"TOP_K grid: {TOP_K_VALUES}; alternative allocators: {allocation_methods}")
 
 # %% [markdown]
-# Each planned row carries the same prediction set and execution convention as
-# its parent baseline. Only the allocation method and concentration change.
+# 每个计划行都沿用其父基准相同的预测集和执行约定。只有配置方法与集中度发生变化。
 
 # %%
 planned = []
@@ -307,8 +288,8 @@ for pred_row in top_preds.iter_rows(named=True):
                 allocation={**alloc, "top_k": top_k, "long_short": bt_config.long_short},
                 label=ALLOCATION_LABEL,
             )
-            # run_backtest resolves the conformal calibration identity into the spec
-            # before registering, so hash the resolved spec or the cache never hits.
+            # run_backtest 会在登记前将 conformal 校准身份解析进规格，
+            # 因此必须对解析后的规格计算哈希，否则缓存永远不会命中。
             spec = ensure_conformal_calibration_identity(spec)
             planned.append(
                 {
@@ -322,63 +303,48 @@ for pred_row in top_preds.iter_rows(named=True):
             )
 
 # %% [markdown]
-# ### Record the grid before running it
+# <a id="record-the-grid-before-running-it"></a>
 #
-# `planned` is every backtest this sweep intends to register, identified before any of them
-# executes, and the loop below raises rather than dropping one. Publishing that list as an
-# official population is what lets the freeze in `16_risk_management` tell an interrupted sweep
-# from a finished one - which no reading of the registered rows can do, because an interruption
-# leaves rows that look exactly like a smaller finished grid whether they are counted as rows,
-# as model configurations, or as stages present.
+# ### 运行前记录网格
 #
-# It is published *before* the sweep and checked with `require_complete` after, rather than
-# written once at the end. Writing it at the end leaves a changed sweep represented by the
-# previous generation: that generation is complete, so an interrupted re-run under a widened
-# grid reports as finished on the strength of a plan it has already replaced. Publishing first
-# means the name always describes the sweep in flight, and an interruption leaves a population
-# whose members are not all registered - which `require_complete` reports and the freeze reads.
+# `planned` 列出本次扫描计划登记的所有回测，并在其中任何一项执行前确定；下方循环遇到失败会抛出异常，而不会丢弃该项。将这份清单作为正式模型群组发布，才能让 `16_risk_management` 中的 freeze 区分扫描中断与扫描完成；仅查看已登记的行无法做到这一点，因为无论按行数、模型配置数还是已出现的阶段计数，中断留下的记录都与一个更小但已完成的网格完全相同。
 #
-# Writing it activates the study, which rewrites `ML4T_OUTPUT_DIR` process-wide, so the guard
-# below refuses if the study does not root at the directory the sweep resolves against. Doing
-# that here also means the mismatch costs nothing, where at the end it cost the whole sweep. A
-# reader's clean clone has no writable registry and reports that instead of failing; it has no
-# field to freeze either.
+# 清单会在扫描*之前*发布，并在扫描后通过 `require_complete` 检查，而非只在最后写入。若在最后才写入，发生变化的扫描仍会由上一代代表：上一代是完整的，因此在扩大网格后重新运行时，即使中断，也会依据已被取代的计划报告为完成。先发布意味着该名称始终描述正在进行的扫描；若发生中断，留下的模型群组便会有成员尚未登记，这会由 `require_complete` 报告并由 freeze 读取。
+#
+# 写入清单会激活 study，并在整个进程范围内重写 `ML4T_OUTPUT_DIR`，因此如果 study 的根目录与扫描所解析的目录不一致，下方保护逻辑就会拒绝执行。在此处检查意味着发现不一致时还没有成本；若到最后才检查，则会损失整个扫描。读者的干净克隆没有可写注册表，会报告这一点而不是失败；也没有需要 freeze 的字段。
 
 # %%
-# The name carries which prediction sets the sweep planned against, so "has this sweep run
-# against the predictions in force" is a lookup rather than an inference over its members. An
-# inference answers one direction only: comparing members against the current predictions
-# catches one the refit removed and cannot see one it added, because the backtests riding a new
-# prediction do not exist until this notebook runs again.
+# 名称包含扫描计划所依据的预测集，因此“本次扫描是否已针对当前生效的预测集运行”
+# 可以直接查询，而无需从成员推断。成员推断只能提供单向结果：将成员与当前预测集比较，
+# 可以发现重拟合后被移除的成员，却看不到新增的成员，因为基于新
+# 预测集的回测只有在本 notebook 再次运行后才会生成。
 ALLOCATION_POPULATION = sweep_plan_name(
     CASE_STUDY_ID, ALLOCATION_LABEL, "allocation", predictions_identity(CURRENT_MEMBERS)
 )
-# The generation this run retires, per population name. A plan that has grown - a new
-# configuration advancing, a widened top-k grid - is a changed population under a live name and
-# has to say which one it replaces; the refusal prints the current hash. Absent for a name this
-# registry has never held, which is every clean clone and every first run of a label.
+    # 分别记录每个模型群组名称下，本次运行要退役的代际。计划扩大——有新的配置推进，
+    # 或 top-k 网格变宽——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
+    # 拒绝信息会打印当前哈希。若注册表从未包含过该名称，该值便不存在；
+    # 所有干净克隆和每个标签的首次运行都属于这种情况。
 #
-# All five moved on 2026-09-01. The generation each replaces was planned at 21:40 UTC, before
-# 14_backtest published its baseline sweep at 22:34-22:46 and before the tabm_m, tabm_s and sae
-# baselines were registered at 22:42. The top-ten those runs ranked was therefore taken over a
-# baseline set that was still being produced, and three of the ten it named are not the ten the
-# complete set gives. This is the state 16_risk_management declines to freeze over.
-# Empty: this run reproduces the grid each name already holds, and `create` returns the
-# recorded population unchanged when the member list matches. A declaration that names the
-# generation currently in force is not a record of a retirement, it is standing permission to
-# change that name's membership without saying so, and the refusal it pre-empts is the one
-# thing that makes a changed grid visible. Add an entry when a run is actually refused, with
-# the hash the refusal prints.
+    # 这五个模型群组都在 2026-09-01 发生了变化。它们各自取代的代际于 21:40 UTC 计划，
+    # 早于 14_backtest 在 22:34-22:46 发布基准扫描，也早于 tabm_m、tabm_s 和 sae
+    # 基准于 22:42 登记。因此，这些运行排名所用的前十项来自仍在生成中的基准集合；
+    # 它们列出的十项中有三项，并非完整集合最终给出的那十项。这正是
+    # 16_risk_management 拒绝冻结的状态。
+    # 留空：本次运行重现每个名称当前已有的网格；成员列表相同时，`create` 会原样返回
+    # 已登记的模型群组。声明当前生效的代际不是退役记录，而是允许在不作说明的情况下
+    # 更改该名称成员的长期授权；而它所预先阻止的拒绝，正是让网格变更可见的唯一机制。
+    # 若运行实际被拒绝，就添加一项，并填写拒绝信息打印的哈希。
 _DECLARED_SUPERSEDES_ALLOCATION_POPULATIONS: dict[str, str] = {}
 
-# Resolved under a different name, per the convention stated at the parameters cell: an
-# injected parameter wins, otherwise the case study's own declaration does. Until 2026-09-18
-# the committed map above *was* the parameter name, and because it is assigned here rather
-# than in the parameters cell it overwrote whatever papermill injected, before the
-# `population_supersedes` call below ever read it. A run that declared the supersedes it was
-# asked for was refused as though it had declared nothing. The two sibling notebooks guarded by the same freeze already take this
-# as a parameter: cme_futures as SUPERSEDES_ALLOCATION_POPULATION, crypto_perps_funding as
-# SUPERSEDES_ALLOCATION.
+    # 按参数单元格中说明的约定，在另一个名称下解析：注入参数优先，
+    # 否则使用案例研究自身的声明。直到 2026-09-18，
+    # 上方已提交的映射*本身就是*参数名称；但它在此处赋值，
+    # 而非在参数单元格赋值，因此覆盖了 papermill 注入的值，早于下方
+    # `population_supersedes` 调用读取该值。即使运行声明了要求其取代的模型群组，
+    # 也会被拒绝，仿佛它什么都没有声明。由同一个 freeze 保护的两个相邻 notebook 已将此项作为参数：
+    # cme_futures 使用 SUPERSEDES_ALLOCATION_POPULATION，crypto_perps_funding 使用
+    # SUPERSEDES_ALLOCATION。
 _supersedes_allocation_populations = (
     _DECLARED_SUPERSEDES_ALLOCATION_POPULATIONS
     if SUPERSEDES_ALLOCATION_POPULATIONS is None
@@ -395,21 +361,21 @@ try:
 except PermissionError as exc:
     print(f"Not recording the allocation plan here: {exc}")
 else:
-    # `storage_root` is the registry this run writes, which is not always `root`: a preview's
-    # `root` stays the case directory while its writes go to `<workspace>/.preview/<case>`. A
-    # canonical run, with or without a workspace, writes its own root. Either way the guard
-    # compares it against the directory the sweep above read, so a run that reads one registry
-    # and records its plan in another is refused rather than recorded.
+        # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
+        # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
+        # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
+        # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
+        # 记录到另一个注册表，就会拒绝而非登记。
     if _writable.storage_root(EXECUTION_TIER) != CASE_DIR:
         raise RuntimeError(
             f"15 ran its sweep against {CASE_DIR} but opened a study writing to {_writable.storage_root(EXECUTION_TIER)}. "
             "Recording the plan there would describe a registry this run did not write."
         )
     if EXECUTION_TIER != "canonical":
-        # `OfficialPopulation.create` refuses a preview, and rightly: a published population is
-        # a durable claim about what this case study publishes, and a preview is discarded with
-        # its workspace. The sweep still executes and still registers. `_plan` stays None, which
-        # the attestation below already tests for - the same state a non-writable study leaves.
+        # `OfficialPopulation.create` 会拒绝 preview，这是合理的：已发布的模型群组
+        # 是对案例研究所发布内容的持久声明，而 preview 会随 workspace 一并丢弃。
+        # 扫描仍会执行并登记回测。`_plan` 保持为 None，下方 attestation 会检查这一点——
+        # study 不可写时也会出现相同状态。
         print(
             f"{EXECUTION_TIER} tier: the sweep executes and registers, and publishes no "
             f"official population under {ALLOCATION_POPULATION}."
@@ -426,7 +392,7 @@ else:
                 declared=_supersedes_allocation_populations.get(ALLOCATION_POPULATION),
             ),
         )
-        # Before any member executes; see `sweep_attestation_name`.
+        # 在任何成员执行前打开；原因见 `sweep_attestation_name`。
         _attempt = open_sweep_attempt(_writable, _plan, UPSTREAM_PLANS)
         print(
             f"Allocation plan {ALLOCATION_POPULATION}: {_plan.hash}, {len(planned)} planned, "
@@ -434,8 +400,7 @@ else:
         )
 
 # %% [markdown]
-# A production run fails if any planned backtest fails. The notebook does not
-# silently drop expensive allocators based on elapsed time.
+# 任何计划回测失败都会使生产运行失败。本 notebook 不会根据耗时悄然丢弃计算成本高的配置器。
 
 # %%
 with sqlite3.connect(CASE_DIR / "run_log" / "registry.db") as db:
@@ -475,17 +440,17 @@ if failures:
 print(f"Allocation surface complete in {(time.monotonic() - started):.1f}s")
 if _plan is not None:
     _plan.require_complete()
-    # Only a run that raised on nothing reaches this. See `sweep_attestation_name`.
+    # 只有上方没有抛出任何异常的运行才能到达此处。原因见 `sweep_attestation_name`。
     _attestation = attest_sweep(_writable, _plan, _attempt, UPSTREAM_PLANS)
     print(f"Allocation plan {ALLOCATION_POPULATION} complete: {len(planned)} backtests")
     print(f"Sweep attested as {_attestation.name}")
 
 # %% [markdown]
-# ## 3. Compare the active allocation surface
+# <a id="3-compare-the-active-allocation-surface"></a>
 #
-# The analysis is restricted to the primary label, maximum-coverage prediction
-# sets, and the ten configurations advanced above. Accumulated rows from other
-# labels or earlier funnels cannot enter these summaries.
+# ## 3. 比较当前生效的配置范围
+#
+# 分析仅限于主要标签、覆盖度最大的预测集，以及上方推进的十个配置。其他标签或此前筛选流程累积的行不会进入这些汇总。
 
 # %%
 from case_studies.utils.backtest_explorer import BacktestExplorer
@@ -498,10 +463,7 @@ alloc_comparison = explorer.compare_allocators(
 alloc_comparison
 
 # %% [markdown]
-# The table pairs each allocator's mean Sharpe across its prediction-by-concentration
-# combinations with its single strongest one. Read the pair, not either column alone:
-# an allocator can lead on the mean while another owns the peak, and a mean over a
-# handful of combinations moves on one of them.
+# 表格将各配置器在所有预测与集中度组合上的平均 Sharpe，与其单个最高值并列。应结合两者阅读，而非单独看某一列：一个配置器可能平均值领先，而另一个拥有峰值；若组合数量很少，平均值也会因其中一个组合而变动。
 
 # %%
 plot_alloc = alloc_comparison.sort("avg_sharpe")
@@ -515,7 +477,7 @@ _ALLOCATOR_NAMES = {
 
 
 def allocator_label(method: str) -> str:
-    """Chart label for an allocator declared in `setup.yaml`."""
+    """`setup.yaml` 中已声明配置器的图表标签。"""
     return _ALLOCATOR_NAMES.get(method, method.replace("_", " ").capitalize())
 
 
@@ -537,13 +499,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Inspect the leading allocation
+# <a id="4-inspect-the-leading-allocation"></a>
 #
-# The table keeps the highest-Sharpe rows visible, and the figure after it shows whether that
-# result depends on one concentration choice. **Read the two together.** A row that leads at one
-# `top_k` and disappears at the next is a concentration artefact rather than an allocator that
-# suits this signal, and the sweep runs every level precisely so that is visible rather than
-# assumed.
+# ## 4. 检查领先的配置方案
+#
+# 表格保留 Sharpe 最高的行，后面的图则显示该结果是否依赖某一个集中度选择。**应将两者结合阅读。**若某行在一个 `top_k` 下领先、在下一个水平便消失，这说明结果是集中度造成的假象，而非该配置器适合此信号；扫描覆盖每个水平，正是为了让这一点可见，而非依赖假设。
 
 # %%
 top_rows = explorer.best(
@@ -567,15 +527,10 @@ print(f"Equal-weight baseline={baseline_sharpe:.3f}; allocation delta={allocatio
 top_rows.select("source", "prediction_hash", "sharpe", "cagr", "max_drawdown")
 
 # %% [markdown]
-# The point estimate is conditional on selecting this row from the full allocation sweep. An
-# ordinary interval for this one return path would omit that search, so it is not reported as
-# uncertainty about the selected allocation.
+# 此点估计以从完整配置扫描中选中该行为条件。若只对这条收益路径计算普通区间，就会忽略这一搜索过程；因此这里不将其报告为所选配置方案的不确定性。
 
 # %% [markdown]
-# The curve below asks whether the allocation result depends on how many names are
-# held. A Sharpe that falls as the basket widens is what dilution of the
-# cross-sectional ranking looks like; one that is flat says the allocator, not the
-# concentration, is doing the work.
+# 下方曲线考察配置结果是否取决于持有的标的数量。随着组合扩大而下降的 Sharpe，体现了横截面排名信号被稀释；若曲线平坦，则说明发挥作用的是配置器，而非集中度。
 
 # %%
 winner_curve = explorer.concentration_curve(winner.prediction_hash).filter(
@@ -624,30 +579,18 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Equal weight is the baseline, not a competitor.** It is the signal stage's own weighting,
-#    so it is excluded from the allocator menu and the notebook raises if it reappears there.
-#    Every Sharpe here is read against it rather than ranked alongside it.
+# ## 要点
 #
-# 2. **An allocator is judged across concentration levels, not at one.** The method averages and
-#    the per-`top_k` figure answer different questions: which allocator suits this signal on
-#    average, and whether its leading row persists when the number of names held changes.
+# 1. **等权是基准，不是竞争者。**它是信号阶段自身的加权方式，因此不纳入配置器菜单；若它再次出现在菜单中，notebook 会抛出异常。此处每个 Sharpe 都与等权基准比较，而不是与其并列排名。
 #
-# 3. **The gain from allocation is measured against that lineage's own baseline.** The
-#    difference between a lineage's equal-weight Sharpe and its highest allocated Sharpe is
-#    what allocation contributed. That comparison holds the predictions fixed, which is what
-#    isolates the allocator's effect from the signal's.
+# 2. **配置器应跨集中度水平评估，而非只看一个水平。**按均值汇总的结果与逐 `top_k` 图回答不同问题：哪个配置器平均而言适合此信号，以及持有标的数量变化时领先项是否仍然成立。
 #
-# 4. **The declared allocators read three different things.** Score weighting reads the
-#    point prediction, `conformal_weighted` reads the width of its interval, and inverse
-#    volatility, risk parity, MVO and HRP weight by a moment of returns. Where the conformal
-#    intervals under-cover out of time - which `13_model_analysis` measures - only the
-#    interval-width allocator inherits that miscalibration, so read its result beside that
-#    coverage rather than on its own.
+# 3. **配置带来的增益应与该谱系自身的基准比较。**同一谱系的等权 Sharpe 与其最高配置 Sharpe 之间的差值，就是配置带来的贡献。比较时预测保持不变，从而将配置器的影响与信号本身区分开。
 #
-# 5. **These are selection-stage results on a current-constituent universe**, so they carry
-#    survivorship bias and establish no out-of-sample edge. The holdout is untouched here.
+# 4. **已声明的配置器读取三种不同的信息。**分数加权读取点预测，`conformal_weighted` 读取预测区间宽度；逆波动率、风险平价、MVO 和 HRP 则按收益的某个矩进行加权。若 conformal 区间样本外覆盖不足——`13_model_analysis` 会测量这一点——只有按区间宽度配置的方式会继承这种校准偏差；因此应结合覆盖率阅读其结果，而非孤立看待。
 #
-# **Next:** [`16_risk_management`](16_risk_management.ipynb) applies friction to the leading validation lineage. See
-# Chapter 18 for the transaction-cost framework.
+# 5. **这些是当前成分股股票池上的筛选阶段结果**，因此带有幸存者偏差，不能证明存在样本外优势。此处没有触及留出集。
+#
+# **下一步：**[`16_risk_management`](16_risk_management.ipynb) 会在验证集领先谱系上计入交易摩擦。交易成本框架见第 18 章。

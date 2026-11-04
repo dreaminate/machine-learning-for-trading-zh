@@ -13,68 +13,74 @@
 # ---
 
 # %% [markdown]
-# # LOB Analysis: Stylized Facts and Predictive Patterns
+# <a id="lob-analysis-stylized-facts-and-predictive-patterns"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # LOB 分析：典型事实与预测模式
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Book reference
+# **Docker 镜像**：`ml4t`
 #
-# Section §3.3, *From raw messages to the limit order book*, and Figure 3.3.
+# <a id="book-reference"></a>
 #
-# ## Purpose
+# ## 书中对应内容
 #
-# The reconstructed books from `02_itch_lob_reconstruction` are the input. This notebook
-# reads them for three things: how the spread moves through a session, how the shares
-# resting at the touch move with it, and whether the imbalance between buying and selling
-# pressure says anything about the return over the bucket that follows. The last of those
-# is measured
-# across a cross-section of stocks rather than one, because a single symbol cannot
-# distinguish a signal from a coincidence.
+# 第 §3.3 节“从原始消息到限价订单簿”及图 3.3。
 #
-# ## Pipeline Position
+# <a id="purpose"></a>
+#
+# ## 目的
+#
+# 输入是 `02_itch_lob_reconstruction` 生成的重建订单簿。本 Notebook 会据此分析三件事：价差在交易时段内如何变化，
+# 最优档的挂单股数如何随价差变化，以及买卖压力的不平衡能否说明下一个时间桶的收益率。最后一项会在股票截面上测量，
+# 而不是只看一个标的，因为单个标的无法区分信号与巧合。
+#
+# <a id="pipeline-position"></a>
+#
+# ## 在数据管线中的位置
 #
 # ```
-# nasdaq_itch_parser (01)
+# nasdaq_itch_parser（01）
 #        ↓
-# order_book_reconstruction (02) → LOB snapshots → THIS NOTEBOOK (03)
+# order_book_reconstruction（02）→ LOB 快照 → 本 Notebook（03）
 #        ↓                                              ↓
-# order_lifecycle_analysis (04)               Ch8: Feature Engineering
+# order_lifecycle_analysis（04）               第 8 章：特征工程
 # ```
 #
-# **Upstream**: LOB snapshots from `02_itch_lob_reconstruction` in
+# **上游数据**：`02_itch_lob_reconstruction` 生成的 LOB 快照，位于
 # `03_market_microstructure/output/nasdaq_itch/order_book/{SYMBOL}/`
 #
-# See the **README.md** for the full notebook inventory and learning paths.
+# 完整 Notebook 清单与学习路径见 **README.md**。
 #
-# ## Learning Objectives
+# <a id="learning-objectives"></a>
 #
-# After completing this notebook, you will be able to:
+# ## 学习目标
 #
-# - Read the bid-ask spread off a reconstructed book and express it in basis points, so
-#   that a wide spread on a $300 stock and a wide spread on a $3 stock are comparable.
-# - Plot how the spread and the depth at the touch move through a trading session, and
-#   say what shape they take.
-# - Build order-flow imbalance - shares added to one side minus shares taken off it -
-#   from raw ITCH messages, and say which messages that construction ignores.
-# - Correlate that imbalance against the following bucket's return for one stock, then
-#   for a cross-section of fifty, and read the spread of correlations rather than any
-#   single value.
+# 完成本 Notebook 后，你将能够：
 #
-# ## Prerequisites
+# - 从重建的订单簿中读取买卖价差，并将其表示为基点，使 300 美元股票和 3 美元股票的价差可以比较；
+# - 绘制交易时段内价差和最优档深度的变化，并说明它们呈现的形态；
+# - 根据原始 ITCH 消息计算订单流不平衡（某一侧新增股数减去移除股数），并指出这种计算忽略了哪些消息；
+# - 先计算单只股票的订单流不平衡与下一时间桶收益率之间的相关性，再对 50 只股票进行截面分析，并观察相关系数的
+#   分布，而不只关注某个单独数值。
 #
-# - LOB snapshots from `02_itch_lob_reconstruction`, one directory per symbol. The
-#   cross-section in Section 5 needs that notebook run once per symbol.
-# - Parsed ITCH messages from `01_itch_parser`, for the imbalance built in Section 4.
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - `02_itch_lob_reconstruction` 生成的 LOB 快照，每个标的一个目录。第 5 节进行截面分析时，需要对每个标的各运行一次
+#   该 Notebook。
+# - `01_itch_parser` 解析的 ITCH 消息，用于第 4 节计算订单流不平衡。
 #
 # ---
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境准备
 
 # %%
-"""LOB analysis: spread, depth and order-flow imbalance over reconstructed ITCH books."""
+"""分析重建 ITCH 订单簿的价差、深度和订单流不平衡。"""
 
 from pathlib import Path
 
@@ -90,19 +96,17 @@ from utils.paths import display_path, get_output_dir
 from utils.style import COLORS, show_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# `TRADING_DATE` is the session the books were reconstructed for; it labels the figures
-# and nothing else selects on it, because each symbol directory holds one day.
+# ### 参数说明
 #
-# `BUCKET_FREQ` is the interval the imbalance is summed over and the return measured
-# across. One minute is short enough that order flow and the next price move are plausibly
-# related and long enough that a bucket holds many messages.
+# `TRADING_DATE` 表示订单簿所对应的交易日；它用于标注图表，不用于其他筛选，因为每个标的目录只存放一个交易日的数据。
 #
-# `MIN_BUCKETS` is how many buckets a symbol must contribute before its
-# correlation is reported. A correlation over a handful of points is noise with a value
-# attached, so thinly traded symbols drop out rather than widening the cross-section with
-# estimates nobody should read.
+# `BUCKET_FREQ` 是汇总订单流不平衡及计算收益率所用的时间间隔。1 分钟足够短，可以观察订单流与随后价格变动之间的
+# 可能联系；同时也足够长，能让每个时间桶包含大量消息。
+#
+# `MIN_BUCKETS` 规定了报告某个标的相关性所需的最少时间桶数量。若只用少数几个点计算相关性，结果只是附带一个数值的
+# 噪声；因此交易稀疏的标的会被排除，而不会用不应解读的估计值扩大截面。
 
 # %% tags=["parameters"]
 TRADING_DATE = "2020-01-30"
@@ -117,15 +121,17 @@ ORDER_BOOK_DIR = NASDAQ_ITCH_OUTPUT / "order_book"
 MESSAGES_DIR = load_nasdaq_itch(get_base_path=True)
 
 # %% [markdown]
-# ### Which symbols have a reconstructed book
+# <a id="which-symbols-have-a-reconstructed-book"></a>
 #
-# `02_itch_lob_reconstruction` writes one directory per symbol it was run for, so the
-# directory listing is the inventory: whatever is there is what this notebook can read.
+# ### 哪些标的已有重建订单簿
+#
+# `02_itch_lob_reconstruction` 会为运行过的每个标的写入一个目录，因此目录列表就是可用数据清单；本 Notebook 只能
+# 读取其中实际存在的目录。
 
 
 # %%
 def discover_available_symbols(base_dir: Path) -> list[str]:
-    """Find all symbols with reconstructed LOB data."""
+    """查找所有已经生成 LOB 数据的标的。"""
     symbols = []
     if not base_dir.exists():
         return symbols
@@ -144,18 +150,19 @@ print(
 
 
 # %% [markdown]
-# ## 1. Load Reconstructed LOB Data
+# <a id="1-load-reconstructed-lob-data"></a>
 #
-# LOB snapshots were generated by `02_itch_lob_reconstruction.py` and saved to
-# `03_market_microstructure/output/nasdaq_itch/order_book/{SYMBOL}/`. Each symbol has its own directory
-# containing snapshots and order-level data.
+# ## 1. 加载重建后的 LOB 数据
 #
-# If data is missing, run notebook 02 first.
+# LOB 快照由 `02_itch_lob_reconstruction.py` 生成，并保存在
+# `03_market_microstructure/output/nasdaq_itch/order_book/{SYMBOL}/`。每个标的都有自己的目录，其中包含快照和订单级数据。
+#
+# 若数据不存在，请先运行 Notebook 02。
 
 
 # %%
 def load_lob_snapshots(symbol: str, base_dir: Path) -> pl.DataFrame | None:
-    """Load LOB snapshots for a symbol from the order book directory."""
+    """从订单簿目录加载指定标的的 LOB 快照。"""
     symbol_dir = base_dir / symbol
     snapshot_file = symbol_dir / "lob_snapshots.parquet"
 
@@ -169,7 +176,7 @@ def load_lob_snapshots(symbol: str, base_dir: Path) -> pl.DataFrame | None:
 
 
 # %%
-# Load available LOB data (dynamically discovered)
+# 加载动态发现的可用 LOB 数据。
 print("Loading LOB snapshots from order_book_reconstruction output:")
 lob_data = {}
 
@@ -189,38 +196,36 @@ assert lob_data, (
 print(f"\nLoaded {len(lob_data)} symbols for analysis.")
 
 # %% [markdown]
-# ## 2. Spread Dynamics: Intraday Patterns
+# <a id="2-spread-dynamics-intraday-patterns"></a>
 #
-# The spread is the distance between the highest bid and the lowest ask: what it costs to
-# buy and immediately sell. Quoted in dollars it is not comparable across stocks, so it is
-# converted to basis points - hundredths of a percent of the mid price - which is what
-# makes a penny spread on a $3 stock and a penny spread on a $300 stock tell different
-# stories.
+# ## 2. 价差动态：日内模式
 #
-# Spreads are widely reported to trace a U through the session: wide at the open while
-# overnight information is still being priced, narrower through the middle of the day,
-# and wide again into the close as positions are squared. The figure below is one symbol
-# on one day, which is an illustration of the shape rather than evidence for it.
-# Chapter 8 builds time-of-day features on the same idea.
+# 价差是最高买价与最低卖价之间的距离，也就是买入后立即卖出的成本。以美元表示的价差无法在不同股票间直接比较，
+# 因此这里将其换算为基点，以中间价的万分之一为单位；这样，3 美元股票上的 1 美分价差和 300 美元股票上的 1 美分价差才会
+# 呈现出不同含义。
+#
+# 价差常被描述为在交易时段内呈 U 形：开盘时，市场仍在消化隔夜信息，价差较宽；日间逐渐收窄；临近收盘时，随着
+# 头寸平仓又会变宽。下图只展示一个标的的一个交易日，用于说明这种形态，并不能作为证明。第 8 章会据此构造日内时段
+# 特征。
 
 
 # %%
 def compute_spread_metrics(lob_df: pl.DataFrame) -> pl.DataFrame:
-    """Compute spread-related metrics from LOB snapshots."""
+    """根据 LOB 快照计算价差相关指标。"""
     result = lob_df.clone()
 
-    # Ensure spread exists
+    # 确保存在 `spread` 列。
     if "spread" not in result.columns:
         if "best_ask" in result.columns and "best_bid" in result.columns:
             result = result.with_columns((pl.col("best_ask") - pl.col("best_bid")).alias("spread"))
 
-    # Mid price if not present
+    # 缺少中间价时现场计算。
     if "mid_price" not in result.columns and "best_ask" in result.columns:
         result = result.with_columns(
             ((pl.col("best_ask") + pl.col("best_bid")) / 2).alias("mid_price")
         )
 
-    # Spread in basis points (only meaningful for positive spreads)
+    # 将价差换算为基点；只对正价差具有解释意义。
     if "spread" in result.columns and "mid_price" in result.columns:
         result = result.with_columns(
             (pl.col("spread") / pl.col("mid_price") * 10000).alias("spread_bps")
@@ -230,7 +235,7 @@ def compute_spread_metrics(lob_df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %%
-# Select first available stock for spread dynamics analysis
+# 选择第一个可用标的分析价差动态。
 SPREAD_SYMBOL = list(lob_data.keys())[0] if lob_data else None
 
 spread_1m = None
@@ -239,19 +244,18 @@ mid_1m = None
 if lob_data and SPREAD_SYMBOL:
     spread_df = compute_spread_metrics(lob_data[SPREAD_SYMBOL])
 
-    # Filter to valid spreads only
+    # 只保留有效的正价差。
     spread_df = spread_df.filter(pl.col("spread") > 0)
 
     if len(spread_df) > 10:
-        # Convert timestamp to pandas for time-series operations
+        # 转为 pandas，以使用时序操作。
         spread_pd = spread_df.to_pandas()
         if "timestamp" in spread_pd.columns:
-            # Polars hands back microseconds; pandas resampling and plotting want
-            # nanoseconds, so make the unit explicit rather than inferred.
+# Polars 返回微秒时间戳，而 pandas 重采样和绘图需要纳秒，因此这里显式转换单位，而不依赖推断。
             spread_pd["timestamp"] = spread_pd["timestamp"].astype("datetime64[ns]")
             spread_pd = spread_pd.set_index("timestamp")
 
-        # Resample to 1-minute for cleaner visualization
+        # 重采样为 1 分钟频率，降低图形噪声。
         if "spread_bps" in spread_pd.columns:
             spread_1m = spread_pd["spread_bps"].resample("1min").mean()
             mid_1m = spread_pd["mid_price"].resample("1min").last()
@@ -304,24 +308,22 @@ if spread_1m is not None and mid_1m is not None:
     print(f"  Median: {spread_clean.median():.2f} bps")
 
 # %% [markdown]
-# ## 3. Top-of-Book Evolution
+# <a id="3-top-of-book-evolution"></a>
 #
-# The previous figure shows what the touch cost; this one shows where it sat and how much
-# was resting there. Each minute contributes one bid point and one ask point, positioned
-# at that side's price, and shaded by the log of the shares behind it - darker means more
-# depth. The mid price runs through the middle as a line.
+# ## 3. 最优档变化
 #
-# The log scaling on the shading matters: depth at the touch spans several orders of
-# magnitude within a session, so a linear shade would leave every minute but the busiest
-# few indistinguishable.
+# 上图展示最优档交易成本；本图展示最优档的价格位置及其挂单量。每分钟绘制一个买盘点和一个卖盘点，纵坐标是对应
+# 一侧的价格，颜色深浅按挂单股数的对数编码，颜色越深表示深度越大。中间价以折线显示在图中。
 #
-# These snapshots carry the top of the book only. `08_databento_lob_reconstruction`
-# builds the same picture with several price levels a side.
+# 颜色使用对数尺度很重要：一个交易时段内最优档深度可能跨越几个数量级；若使用线性颜色尺度，除最繁忙的少数几分钟
+# 外，其余时刻将难以区分。
+#
+# 这些快照只包含订单簿最优档。`08_databento_lob_reconstruction` 会对买卖双方的多个价位重建同类图表。
 
 
 # %%
 def _resample_side_depth(pdf, price_col: str, size_col: str, freq: str) -> list[dict]:
-    """Resample one side's depth at a single level into scatter records."""
+    """将单侧单档深度重采样为散点记录。"""
     if price_col not in pdf.columns or size_col not in pdf.columns:
         return []
     resampled = (
@@ -335,49 +337,48 @@ def _resample_side_depth(pdf, price_col: str, size_col: str, freq: str) -> list[
 
 
 # %% [markdown]
-# ### Build Depth Scatter Data
-# Resample order book levels to a fixed frequency for scatter visualization.
+# <a id="build-depth-scatter-data"></a>
+#
+# ### 构建深度散点数据
+# 将订单簿价位重采样到固定频率，供散点图使用。
 
 
 # %%
 def build_depth_scatter_data(
     lob_df: pl.DataFrame, n_levels: int = 1, resample_freq: str = "1min"
 ) -> tuple:
-    """Build scatter plot data for top-of-book / inside-quote visualization.
+    """构建 top-of-book / inside quote 可视化所需的散点数据。
 
-    Resamples to the specified frequency and extracts bid/ask prices and depths
-    at each requested level. ``n_levels>1`` only returns rows where per-level
-    price columns (``bid_price_{i}``, ``ask_price_{i}``) are present in
-    ``lob_df``; on ITCH inside-quote frames levels >0 degrade silently to
-    empty.
+    按指定频率重采样，并提取各目标档位的买卖价格与深度。仅当 `lob_df` 中存在逐档
+    价格列（`bid_price_{i}`、`ask_price_{i}`）时，`n_levels > 1` 才会返回对应记录；
+    对只含 inside quote 的 ITCH 快照，0 档以上会得到空结果。
 
-    Args:
-        lob_df: LOB snapshot DataFrame with bid/ask price and size columns
-        n_levels: Number of price levels to include (1 = top-of-book only)
-        resample_freq: Resample frequency (e.g., "1min", "5min")
+    参数：
+        lob_df：包含买卖价格与数量列的 LOB 快照 DataFrame。
+        n_levels：纳入的价位档数；1 表示只使用 top-of-book。
+        resample_freq：重采样频率，例如 `"1min"`、`"5min"`。
 
-    Returns:
-        Tuple of (mid_prices_df, bid_scatter_df, ask_scatter_df)
-        Each scatter df has columns: [timestamp, price, depth, log_depth]
+    返回：
+        `(mid_prices_df, bid_scatter_df, ask_scatter_df)` 元组。两个散点 DataFrame
+        均包含 `[timestamp, price, depth, log_depth]` 列。
     """
     pdf = lob_df.to_pandas()
     pdf["timestamp"] = pd.to_datetime(pdf["timestamp"])
     pdf = pdf.set_index("timestamp")
 
-    # The ITCH snapshots name the touch best_bid/best_ask; the resampler asks for the
-    # level-0 names, so alias them.
+# ITCH 快照将最优买卖价命名为 best_bid/best_ask；重采样器使用 level-0 字段名，因此这里为其设置别名。
     if "bid_price_0" not in pdf.columns and "best_bid" in pdf.columns:
         pdf["bid_price_0"] = pdf["best_bid"]
     if "ask_price_0" not in pdf.columns and "best_ask" in pdf.columns:
         pdf["ask_price_0"] = pdf["best_ask"]
 
-    # Resample mid prices
+    # 重采样中间价。
     if "mid_price" not in pdf.columns:
         pdf["mid_price"] = (pdf["best_bid"] + pdf["best_ask"]) / 2
 
     mid_prices = pdf["mid_price"].resample(resample_freq).last().dropna()
 
-    # Build bid/ask scatter data across all levels
+    # 汇总各档买卖盘散点数据。
     bid_records, ask_records = [], []
     for level in range(n_levels):
         bid_records.extend(
@@ -390,7 +391,7 @@ def build_depth_scatter_data(
     bid_df = pd.DataFrame(bid_records)
     ask_df = pd.DataFrame(ask_records)
 
-    # Add log depth for color scaling
+    # 增加对数深度，用于颜色映射。
     if not bid_df.empty:
         bid_df["log_depth"] = np.log1p(bid_df["depth"])
     if not ask_df.empty:
@@ -408,7 +409,7 @@ ask_scatter = None
 if lob_data and DEPTH_SYMBOL:
     depth_lob = lob_data[DEPTH_SYMBOL]
 
-    # These snapshots carry one level a side, so n_levels=1 is what there is to draw.
+# 这些快照的买卖双方各只有一个价位，因此绘图时 `n_levels=1`。
     mid_prices, bid_scatter, ask_scatter = build_depth_scatter_data(
         depth_lob, n_levels=1, resample_freq="1min"
     )
@@ -422,13 +423,12 @@ if (
 ):
     fig, ax = plt.subplots(figsize=(14, 7))
 
-    # Cast both series to nanoseconds before plotting: the resampled index keeps polars'
-    # microseconds, a frame built from dicts defaults to nanoseconds.
+# 绘图前将两个序列都转换为纳秒：重采样索引仍保留 Polars 的微秒单位，而由字典构造的数据框默认使用纳秒。
     mid_ts_numeric = mid_prices.index.astype("datetime64[ns]").astype(np.int64)
     bid_ts_numeric = bid_scatter["timestamp"].astype("datetime64[ns]").astype(np.int64)
     ask_ts_numeric = ask_scatter["timestamp"].astype("datetime64[ns]").astype(np.int64)
 
-    # Plot bid depth (blue) - below mid price
+    # 绘制位于中间价下方的蓝色买盘深度。
     ax.scatter(
         bid_ts_numeric,
         bid_scatter["price"],
@@ -439,7 +439,7 @@ if (
         label="Bid",
     )
 
-    # Plot ask depth (red) - above mid price
+    # 绘制位于中间价上方的红色卖盘深度。
     ax.scatter(
         ask_ts_numeric,
         ask_scatter["price"],
@@ -450,10 +450,10 @@ if (
         label="Ask",
     )
 
-    # Plot mid price as black line
+    # 使用黑色曲线绘制中间价。
     ax.plot(mid_ts_numeric, mid_prices.values, color="black", linewidth=1.5, label="Mid Price")
 
-    # Format x-axis with clock-time labels (avoid raw nanosecond ticks)
+    # 横轴使用时钟时间标签，避免显示原始纳秒刻度。
     n_ticks = 8
     tick_indices = np.linspace(0, len(mid_prices) - 1, n_ticks, dtype=int)
     tick_positions = mid_ts_numeric[tick_indices]
@@ -464,7 +464,7 @@ if (
     ax.set_ylabel("Price ($)", fontsize=12)
     ax.set_xlabel("Time (ET)", fontsize=12)
 
-    # Add legend with colored patches
+    # 使用色块添加图例。
     blue_patch = mpatches.Patch(color="royalblue", alpha=0.6, label="Bid Depth")
     red_patch = mpatches.Patch(color="indianred", alpha=0.6, label="Ask Depth")
     black_line = plt.Line2D([0], [0], color="black", linewidth=1.5, label="Mid Price")
@@ -484,7 +484,7 @@ else:
     )
 
 # %%
-# Summary statistics
+# 汇总统计。
 if (
     mid_prices is not None
     and len(mid_prices) > 10
@@ -502,36 +502,34 @@ if (
         print(f"  Mean ask depth: {ask_scatter['depth'].mean():,.0f} shares")
 
 # %% [markdown]
-# ## 4. Order-flow imbalance, built from raw messages
+# <a id="4-order-flow-imbalance-built-from-raw-messages"></a>
 #
-# Depth says how much is resting; order-flow imbalance says which way it is moving. Within
-# a time bucket, count the shares added to the bid and subtract the shares taken off it,
-# do the same for the ask, and take the difference of the two:
+# ## 4. 基于原始消息计算订单流不平衡
+#
+# 深度表示当前有多少挂单；订单流不平衡表示挂单朝哪个方向变化。在每个时间桶内，统计买盘新增股数并减去买盘移除股数，
+# 对卖盘执行相同计算，再取两者之差：
 #
 # $$\text{OFI} = (\text{bid adds} - \text{bid removes}) - (\text{ask adds} - \text{ask removes})$$
 #
-# A positive value means the bid side grew relative to the ask, which is the footprint of
-# buying pressure; a negative value is the reverse.
+# 正值表示买盘相较卖盘有所扩大，是买入压力的体现；负值则相反。
 #
-# **What this construction counts.** Adds come from `A` and `F` messages, removals from
-# `D`, `X`, `E` and `C`. It does not read `U` replaces, so an order moved from one price to
-# another contributes nothing here. That is a deliberate simplification for building the
-# quantity by hand: `02_itch_lob_reconstruction` computes an imbalance inside the
-# reconstruction loop that does process replaces, and Section 5 uses that one. The two
-# will not agree to the share, and the section that reports a cross-section says which it
-# is reading.
+# **此处计算所包含的消息。** 新增订单来自 `A` 和 `F`，移除订单来自 `D`、`X`、`E` 和 `C`。这里不读取 `U`
+# 替换消息，因此订单从一个价位移到另一个价位时不会计入这项计算。这是为了手动构造该指标而采用的有意简化：
+# `02_itch_lob_reconstruction` 会在重建循环中计算不平衡，并处理替换消息；第 5 节使用的是该结果。两种结果不会精确到
+# 股数完全一致，报告截面结果的章节会说明使用的是哪一种。
 
 # %% [markdown]
-# ### Build the order registry
+# <a id="build-the-order-registry"></a>
 #
-# A removal names an order, not a side. So the first step is a registry built from the
-# add messages: every order reference the day created, with the side, size and price it
-# was created at.
+# ### 构建订单登记表
+#
+# 移除消息指定的是订单，而不是买卖方向。因此第一步要根据新增消息建立登记表，记录当天创建的每笔订单编号、买卖方向、
+# 数量和创建时的价格。
 
 
 # %%
 def load_order_registry(messages_dir: Path, symbol: str) -> pl.DataFrame:
-    """Build order registry: order_reference_number → (side, shares, price, timestamp)."""
+    """建立订单登记表：order_reference_number →（方向、数量、价格、时间戳）。"""
     orders = []
     for msg_type in ["A", "F"]:
         path = messages_dir / msg_type
@@ -552,25 +550,24 @@ def load_order_registry(messages_dir: Path, symbol: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Load the removals
+# <a id="load-the-removals"></a>
 #
-# Four message types take shares off the book: `D` deletes what is left of an order, `X`
-# cancels part of one, and `E` and `C` execute against one. `C` adds an execution price
-# and a printable flag that `E` does not carry, but neither changes `executed_shares`, so
-# both take the same shares off the book and leaving `C` out undercounts executions.
+# ### 加载移除事件
 #
-# `D` carries no share count, because it removes whatever remained: its size is the
-# original add less the cancels and executions that came before it. Charging a delete the
-# full original size would count a partially filled order twice, once for the fill and
-# again for the remainder.
+# 四种消息类型会从订单簿中移除股数：`D` 删除订单剩余部分，`X` 撤销订单的一部分，`E` 和 `C` 则执行订单。`C`
+# 还包含 `E` 没有的成交价格和 printable 标记，但两者都不会改变 `executed_shares`，因此它们从订单簿移除的股数相同；
+# 若遗漏 `C`，就会低估成交量。
+#
+# `D` 不携带股数，因为它会移除订单的全部剩余部分：删除股数等于最初新增的股数减去此前的撤单和成交股数。若删除时
+# 扣除整个原始数量，就会把部分成交订单重复计算两次：一次计入已成交部分，一次又计入剩余部分。
 
 
 # %%
 def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
-    """Load cancel/delete/execute messages for orders in our registry."""
+    """加载登记表中订单对应的撤单、删除与成交消息。"""
     removals = []
 
-    # Delete messages (D) - full order deletion
+    # Delete 消息（D）：整笔订单删除。
     d_path = messages_dir / "D"
     if d_path.exists():
         d_df = (
@@ -583,7 +580,7 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
             d_df = d_df.with_columns(pl.lit("delete").alias("event_type"))
             removals.append(d_df)
 
-    # Cancel messages (X) - partial cancellation
+    # Cancel 消息（X）：部分撤单。
     x_path = messages_dir / "X"
     if x_path.exists():
         x_df = (
@@ -597,7 +594,7 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
             x_df = x_df.with_columns(pl.lit("cancel").alias("event_type"))
             removals.append(x_df)
 
-    # Execute messages (E) - shares executed
+    # Execute 消息（E）：订单成交。
     e_path = messages_dir / "E"
     if e_path.exists():
         e_df = (
@@ -611,7 +608,7 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
             e_df = e_df.with_columns(pl.lit("execute").alias("event_type"))
             removals.append(e_df)
 
-    # Execute-with-price messages (C) - same shares off the book, priced separately
+# 带价格的执行消息（C）：从订单簿移除相同股数，但单独记录成交价。
     c_path = messages_dir / "C"
     if c_path.exists():
         c_df = (
@@ -631,17 +628,18 @@ def load_order_removals(messages_dir: Path, order_refs: set) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Aggregate into buckets
+# <a id="aggregate-into-buckets"></a>
 #
-# Adds and removals are summed within each time bucket and each side, laid out one column
-# per side, and the four columns combined into the imbalance.
+# ### 按时间桶聚合
+#
+# 在每个时间桶内分别汇总买卖两侧的新增量和移除量，每侧各占一列，再将四列合并计算不平衡。
 
 
 # %%
 def _pivot_by_side(
     df: pl.DataFrame, freq: str, value_col: str, bid_name: str, ask_name: str
 ) -> pl.DataFrame:
-    """Aggregate a DataFrame by time bucket and side, then pivot to wide format."""
+    """按时间桶和买卖方向聚合 DataFrame，再 pivot 为宽表。"""
     agg = (
         df.with_columns(pl.col("timestamp").dt.truncate(freq).alias("bucket"))
         .group_by(["bucket", "side"])
@@ -656,13 +654,15 @@ def _pivot_by_side(
 
 
 # %% [markdown]
-# ### Enrich Removals with Registry Data
-# Join order removals with the registry to recover side and share count for each removal event.
+# <a id="enrich-removals-with-registry-data"></a>
+#
+# ### 使用登记表补全移除事件
+# 将订单移除事件与登记表连接，补出每次移除事件的买卖方向和股数。
 
 
 # %%
 def _enrich_removals(removals: pl.DataFrame, registry: pl.DataFrame) -> pl.DataFrame:
-    """Join removals with the registry and size each delete at the shares still resting."""
+    """将移除事件与登记表连接，并按仍在订单簿中的股数计算每笔删除。"""
     removals = removals.join(
         registry.select(["order_reference_number", "side", "shares"]),
         on="order_reference_number",
@@ -671,9 +671,8 @@ def _enrich_removals(removals: pl.DataFrame, registry: pl.DataFrame) -> pl.DataF
     if "shares_removed" not in removals.columns:
         removals = removals.with_columns(pl.lit(None, dtype=pl.Int64).alias("shares_removed"))
 
-    # Shares already taken off this order by earlier cancels and executions. A delete has
-    # to sort after a partial that shares its timestamp, and polars does not keep input
-    # order for tied keys, so the sort ranks deletes last explicitly.
+# 该订单此前已被撤单和成交移除的股数。若删除消息与部分成交时间戳相同，删除必须排在部分成交之后；Polars 不保证
+# 相同排序键的输入顺序，因此这里显式将删除消息排在最后。
     sized = pl.col("shares_removed").fill_null(0).cast(pl.Int64)
     removals = removals.sort(
         ["order_reference_number", "timestamp", (pl.col("event_type") == "delete")]
@@ -687,56 +686,56 @@ def _enrich_removals(removals: pl.DataFrame, registry: pl.DataFrame) -> pl.DataF
 
 
 # %% [markdown]
-# ### Compute Order Flow Imbalance
-# Aggregate order book changes into a directional imbalance measure at a given frequency.
+# <a id="compute-order-flow-imbalance"></a>
+#
+# ### 计算订单流不平衡
+# 按指定频率聚合订单簿变化，得到方向性不平衡指标。
 
 
 # %%
 def compute_ofi(messages_dir: Path, symbol: str, freq: str) -> pl.DataFrame:
-    """Compute Order Flow Imbalance from raw ITCH messages.
+    """根据原始 ITCH 消息计算订单流不平衡。
 
-    Args:
-        messages_dir: Parsed ITCH message store, one directory per message type.
-        symbol: Stock to build the imbalance for.
-        freq: Bucket width, as a polars duration string. The caller passes
-            `BUCKET_FREQ` so the single stock and the cross-section are measured
-            over the same interval.
+    参数：
+        messages_dir：已解析的 ITCH 消息存储目录，每种消息类型一个子目录。
+        symbol：要计算订单流不平衡的股票。
+        freq：时间桶宽度，格式为 Polars duration 字符串。调用方传入 `BUCKET_FREQ`，使单股分析和截面分析使用相同的
+            时间间隔。
     """
-    # Build order registry
+# 构建订单登记表。
     registry = load_order_registry(messages_dir, symbol)
     if registry.is_empty():
         return pl.DataFrame()
 
     print(f"  {symbol}: {len(registry):,} orders")
 
-    # Load removals and join with registry to get sides
+    # 将移除事件连接到登记表，以补出买卖方向。
     removals = load_order_removals(messages_dir, set(registry["order_reference_number"].to_list()))
 
     if not removals.is_empty():
         removals = _enrich_removals(removals, registry)
         print(f"  {symbol}: {len(removals):,} removals")
 
-    # Aggregate additions and removals by time bucket
+    # 按时间桶聚合新增量与移除量。
     add_pivot = _pivot_by_side(registry, freq, "shares", "bid_adds", "ask_adds")
-    # The empty case needs the bucket column typed. `pl.DataFrame({"bucket": []})` gives it
-    # Null, and a join against a datetime key then fails on the schema rather than
-    # returning the adds unchanged, which is what a session with no removals means.
+# 空结果也必须为时间桶列指定类型。`pl.DataFrame({"bucket": []})` 会将其设为 Null；此时再与 datetime 键连接，就会
+# 因模式不匹配而失败，而不是像“该交易时段没有移除事件”时应有的那样原样返回新增订单。
     rem_pivot = (
         _pivot_by_side(removals, freq, "shares_removed", "bid_removes", "ask_removes")
         if not removals.is_empty()
         else pl.DataFrame(schema={"bucket": add_pivot.schema["bucket"]})
     )
 
-    # A bucket may hold adds with no removals, or removals with no adds, so the join keeps
-    # both sides and coalesces the key rather than dropping either.
+# 一个时间桶可能只有新增事件、没有移除事件，也可能只有移除事件、没有新增事件，因此连接时会保留两侧，并合并键值，
+# 而不是丢弃任意一侧的数据。
     ofi_df = add_pivot.join(rem_pivot, on="bucket", how="full", coalesce=True).fill_null(0)
 
     for col in ["bid_adds", "ask_adds", "bid_removes", "ask_removes"]:
         if col not in ofi_df.columns:
             ofi_df = ofi_df.with_columns(pl.lit(0).alias(col))
 
-    # Share counts arrive as unsigned integers, and imbalance is a signed quantity.
-    # Cast before subtracting: 100 - 200 in UInt32 wraps to 4,294,967,196.
+# 股数以无符号整数读入，而不平衡指标是有符号数值。相减前必须先转换类型：在 UInt32 中计算 100 - 200 会溢出为
+# 4,294,967,196。
     ofi_df = ofi_df.with_columns(
         (
             (pl.col("bid_adds").cast(pl.Int64) - pl.col("bid_removes").cast(pl.Int64))
@@ -748,16 +747,16 @@ def compute_ofi(messages_dir: Path, symbol: str, freq: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Imbalance against the next bucket's return
+# <a id="imbalance-against-the-next-buckets-return"></a>
 #
-# Line the buckets up with the mid price at the end of each, take the return over the
-# following bucket, and correlate. The return is shifted backwards by one bucket so that
-# each imbalance is matched with what happened *after* it, which is the only alignment
-# that could be predictive rather than contemporaneous.
+# ### 订单流不平衡与下一时间桶的收益率
+#
+# 将时间桶与每个桶结束时的中间价对齐，计算随后一个时间桶的收益率并求相关性。收益率向前移一个时间桶，使每个不平衡
+# 值都与其*之后*发生的变化匹配；只有这种对齐方式才可能用于预测，而非衡量同时发生的变化。
 
 
 # %%
-# Initialize OFI analysis variables
+# 初始化 OFI 分析变量。
 OFI_SYMBOL = list(lob_data.keys())[0] if lob_data else None
 ofi_arr = None
 ret_arr = None
@@ -765,7 +764,7 @@ corr_raw = None
 corr_log = None
 
 # %%
-# Compute OFI and align with price data
+# 计算 OFI，并与价格数据对齐。
 if MESSAGES_DIR.exists() and OFI_SYMBOL:
     print(f"Computing OFI for {OFI_SYMBOL}...")
     ofi_df = compute_ofi(MESSAGES_DIR, OFI_SYMBOL, freq=BUCKET_FREQ)
@@ -774,24 +773,24 @@ if MESSAGES_DIR.exists() and OFI_SYMBOL:
         lob_df = lob_data[OFI_SYMBOL]
 
         if "mid_price" in lob_df.columns:
-            # Get price buckets
+            # 构建价格时间桶。
             prices = (
                 lob_df.with_columns(pl.col("timestamp").dt.truncate(BUCKET_FREQ).alias("bucket"))
                 .group_by("bucket")
                 .agg(pl.col("mid_price").last())
             )
 
-            # Align datetime units and join
+            # 统一 datetime 单位后执行连接。
             ofi_df = ofi_df.with_columns(pl.col("bucket").dt.cast_time_unit("us"))
             prices = prices.with_columns(pl.col("bucket").dt.cast_time_unit("us"))
             ofi_prices = ofi_df.join(prices, on="bucket", how="inner")
 
-            # Compute next-period returns
+            # 计算下一期收益率。
             ofi_prices = ofi_prices.sort("bucket").with_columns(
                 (pl.col("mid_price").pct_change().shift(-1) * 10000).alias("next_return_bps")
             )
 
-            # Filter valid observations
+            # 筛选有效观测。
             valid = ofi_prices.filter(
                 pl.col("ofi").is_not_null() & pl.col("next_return_bps").is_finite()
             )
@@ -800,7 +799,7 @@ if MESSAGES_DIR.exists() and OFI_SYMBOL:
                 ofi_arr = valid["ofi"].to_numpy()
                 ret_arr = valid["next_return_bps"].to_numpy()
 
-                # Signed log transform: sign(x) * log(1 + |x|)
+                # 有符号对数变换：sign(x) × log(1 + |x|)。
                 ofi_log = np.sign(ofi_arr) * np.log1p(np.abs(ofi_arr))
 
                 corr_raw = np.corrcoef(ofi_arr, ret_arr)[0, 1]
@@ -814,26 +813,26 @@ else:
     print("No parsed ITCH messages found. Run 01_itch_parser first.")
 
 # %%
-# Visualize OFI vs returns
+# 可视化 OFI 与收益率的关系。
 if ofi_arr is not None and ret_arr is not None:
     ofi_log = np.sign(ofi_arr) * np.log1p(np.abs(ofi_arr))
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-    # Panel 1: OFI time series (raw values, symlog scale)
-    ofi_scaled = ofi_arr / 1000  # Scale to thousands for display
+    # 面板 1：OFI 时序，原始值采用 symlog 坐标。
+    ofi_scaled = ofi_arr / 1000  # 以千股为显示单位。
     axes[0].bar(range(len(ofi_arr)), ofi_scaled, color=COLORS["slate"], alpha=0.7)
     axes[0].axhline(0, color="black", lw=0.5)
     axes[0].set_xlabel(f"Time bucket ({BUCKET_FREQ})")
     axes[0].set_ylabel("OFI (thousands of shares)")
     axes[0].set_title(f"Imbalance per {BUCKET_FREQ} bucket")
-    axes[0].set_yscale("symlog", linthresh=1)  # Log scale for signed data
+    axes[0].set_yscale("symlog", linthresh=1)  # 带符号数据的对数尺度。
     axes[0].grid(True, alpha=0.3)
 
-    # Panel 2: Scatter plot using log-transformed OFI
+    # 面板 2：使用对数变换后 OFI 的散点图。
     axes[1].scatter(ofi_log, ret_arr, alpha=0.7, s=80, color=COLORS["slate"])
 
-    # Trend line on log-transformed data
+    # 对数变换数据上的趋势线。
     z = np.polyfit(ofi_log, ret_arr, 1)
     x_line = np.linspace(ofi_log.min(), ofi_log.max(), 100)
     axes[1].plot(x_line, np.polyval(z, x_line), color=COLORS["amber"], lw=2, label="Trend")
@@ -868,54 +867,50 @@ if ofi_arr is not None and ret_arr is not None:
 
 
 # %% [markdown]
-# ## 5. The same measurement across fifty stocks
+# <a id="5-the-same-measurement-across-fifty-stocks"></a>
 #
-# One stock's correlation is one number, and a single number cannot say whether order flow
-# carries information or whether this stock happened to trend. The cross-section can: run
-# the same measurement on fifty stocks and read the distribution of correlations rather
-# than any one of them.
+# ## 5. 在 50 只股票上执行同一测量
 #
-# The imbalance used here is the one the reconstruction computed per second, summed into
-# one-minute buckets - not the hand-built version from Section 4, which ignores replaces.
+# 单只股票的相关性只是一个数值，无法判断订单流是否包含信息，还是这只股票恰好处于趋势中。截面分析可以帮助区分：
+# 对 50 只股票执行同一测量，观察相关系数的分布，而不是只看其中某一个值。
 #
-# A symbol reaches the figure only if it contributed at least `MIN_BUCKETS` buckets, so
-# the number of points is at most fifty and the cell prints what it was on this run
-# rather than leaving the reader to count them.
+# 这里使用的是订单簿重建过程按秒计算的订单流不平衡，再将其汇总到 1 分钟时间桶；并非第 4 节手动计算的版本，后者
+# 忽略了替换消息。
 #
-# The fifty symbols are fixed rather than discovered, so the figure redraws to the same
-# cross-section on every run. They are drawn in five strata of ten by daily message
-# count, because a cross-section of only heavily traded names would answer a narrower
-# question than the one being asked. Reconstructing another symbol is a run of
-# `02_itch_lob_reconstruction` with `ITCH_SYMBOL` set to it.
+# 只有贡献了至少 `MIN_BUCKETS` 个时间桶的标的才会出现在图中，因此点数最多为 50。单元会打印本次实际点数，读者无需
+# 手动数图上的点。
+#
+# 这 50 只股票是预先固定的，而非运行时动态发现，因此每次运行都会绘制同一截面。它们按每日消息数分为五层，每层选十只；
+# 若截面只包含交易活跃的股票，回答的问题就会更狭窄。若要重建其他标的，可运行 `02_itch_lob_reconstruction`，并将
+# `ITCH_SYMBOL` 设为对应标的。
 
 
 # %% [markdown]
-# ### One stock's correlation
+# <a id="one-stocks-correlation"></a>
 #
-# Sum the per-second imbalance into `BUCKET_FREQ` buckets, take the mid price at the end of
-# each bucket, and correlate the bucket's imbalance against the return over the following
-# bucket. The imbalance enters as a signed log - the sign kept, the magnitude compressed -
-# because a handful of enormous buckets would otherwise decide a Pearson correlation on
-# their own.
+# ### 单只股票的相关性
+#
+# 将每秒订单流不平衡汇总到 `BUCKET_FREQ` 时间桶，取每个时间桶结束时的中间价，再计算该桶不平衡与下一桶收益率的
+# 相关性。这里使用带符号对数变换：保留正负方向，同时压缩数值幅度；否则，少数数值极大的时间桶就会主导 Pearson
+# 相关性。
 
 
 # %%
 def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
-    """Correlate bucketed order-flow imbalance against the next bucket's return.
+    """计算分桶后的订单流不平衡与下一时间桶收益率之间的相关性。
 
-    Args:
-        lob_df: LOB snapshots carrying `ofi` and `mid_price`.
-        symbol: Stock symbol, for reporting.
+    参数：
+        lob_df：包含 `ofi` 和 `mid_price` 的 LOB 快照。
+        symbol：用于报告的股票代码。
 
-    Returns:
-        Dictionary with symbol, bucket count, correlation and imbalance dispersion,
-        or None when the symbol contributes fewer than MIN_BUCKETS buckets.
+    返回：
+        包含股票代码、时间桶数量、相关性和不平衡指标离散度的字典；若该股票贡献的时间桶少于 MIN_BUCKETS，则返回 None。
     """
     if "ofi" not in lob_df.columns:
         print(f"  {symbol}: snapshots carry no ofi column")
         return None
 
-    # Aggregate to 1-minute buckets
+    # 聚合为 1 分钟时间桶。
     df = (
         lob_df.with_columns(pl.col("timestamp").dt.truncate(BUCKET_FREQ).alias("bucket"))
         .group_by("bucket")
@@ -926,12 +921,12 @@ def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
         .sort("bucket")
     )
 
-    # Compute next-minute returns
+    # 计算下一分钟收益率。
     df = df.with_columns(
         (pl.col("mid_price").pct_change().shift(-1) * 10000).alias("next_return_bps")
     )
 
-    # Filter to valid observations
+# 筛选有效观测。
     valid = df.filter(pl.col("ofi_bucket").is_not_null() & pl.col("next_return_bps").is_finite())
 
     if len(valid) < MIN_BUCKETS:
@@ -952,23 +947,21 @@ def compute_ofi_correlation(lob_df: pl.DataFrame, symbol: str) -> dict | None:
 
 
 # %% [markdown]
-# ### How active each stock was
+# <a id="how-active-each-stock-was"></a>
 #
-# The number of add messages a stock received over the day is the plainest measure of how
-# actively it was quoted, and it is what the cross-section figure uses for its horizontal
-# axis.
+# ### 各股票的交易活跃度
+#
+# 一只股票全天收到的新增订单消息数，是衡量其报价活跃度最直接的指标，也是截面图的横轴变量。
 
 
 # %%
 def load_order_counts() -> dict[str, int]:
-    """Count each stock's add messages, A and F together.
+    """统计每只股票的新增订单消息数，将 A 和 F 合并计算。
 
-    F is an Add Order carrying the market participant's identifier, so it creates an
-    order reference exactly as A does. It is 1% of the day's adds overall but a third of
-    them for some thinly quoted names, and load_order_registry above reads both.
+    F 是携带市场参与者标识符的 Add Order，因此和 A 一样会创建订单编号。F 占当天全部新增订单的 1%，但对部分报价
+    稀疏的股票而言，占比可达三分之一；上方的 `load_order_registry` 会同时读取两种消息。
     """
-    # Scanned per type, not as one file list: F carries an `attribution` column that A
-    # does not, and a single scan over both raises on the schema mismatch.
+# 按消息类型分别扫描，而不是一次传入所有文件：F 含有 A 不含的 `attribution` 列，合并扫描两者会因模式不匹配而报错。
     counts: dict[str, int] = {}
     for msg_type in ("A", "F"):
         files = list((MESSAGES_DIR / msg_type).glob("*.parquet"))
@@ -981,17 +974,18 @@ def load_order_counts() -> dict[str, int]:
 
 
 # %% [markdown]
-# ### The cross-section
+# <a id="the-cross-section"></a>
 #
-# Run the single-stock measurement over every symbol that has a book, attach its daily
-# order count, and drop the ones too thinly quoted to estimate.
+# ### 股票截面
+#
+# 对每个已有订单簿的标的执行单股测量，附上其每日订单数，并剔除报价过少、无法可靠估计的标的。
 
 
 # %%
 def analyze_all_stocks_ofi(
     lob_data: dict, order_counts: dict[str, int] | None = None
 ) -> list[dict]:
-    """Compute OFI → return correlation for all available stocks."""
+    """计算所有可用股票的 OFI 与后续收益率相关性。"""
     if order_counts is None:
         order_counts = load_order_counts()
 
@@ -999,28 +993,28 @@ def analyze_all_stocks_ofi(
     for symbol, df in lob_data.items():
         result = compute_ofi_correlation(df, symbol)
         if result is not None:
-            # Add order count (more intuitive measure of activity)
+            # 加入订单数量，作为更直观的活跃度指标。
             result["order_count"] = order_counts.get(symbol, 0)
             results.append(result)
     return sorted(results, key=lambda x: x["corr"], reverse=True)
 
 
 # %% [markdown]
-# ### Reading the cross-section
+# <a id="reading-the-cross-section"></a>
 #
-# Each stock is one point: how many orders it received that day against its imbalance-to-
-# return correlation. The horizontal axis is logarithmic because daily order counts span
-# several orders of magnitude across the cross-section. What to look at is the spread of
-# the points around zero and whether it narrows as activity rises.
+# ### 解读股票截面
+#
+# 每个点代表一只股票：横轴是当天收到的订单数，纵轴是订单流不平衡与收益率之间的相关性。横轴采用对数尺度，因为截面
+# 中各股票的每日订单数跨越数个数量级。应关注各点围绕零的分布范围，以及该范围是否会随交易活跃度上升而收窄。
 
 
 # %%
 def plot_ofi_vs_returns(results: list[dict], ax=None):
-    """Scatter each stock's daily order count against its imbalance-return correlation.
+    """绘制每只股票的每日订单数与不平衡指标收益率相关性之间的散点图。
 
-    Args:
-        results: One dict per stock with 'symbol', 'order_count' and 'corr'.
-        ax: Optional axis; a new figure is created when None.
+    参数：
+        results：每只股票对应一个字典，包含 `symbol`、`order_count` 和 `corr`。
+        ax：可选坐标轴；若为 None，则创建新图。
     """
     if not results:
         print("No results to plot")
@@ -1031,13 +1025,12 @@ def plot_ofi_vs_returns(results: list[dict], ax=None):
     else:
         fig = ax.get_figure()
 
-    # Use order_count as x-axis (more intuitive than buckets)
+    # 横轴使用订单数量，比时间桶数量更直观。
     order_counts = np.array([r.get("order_count", r.get("buckets", 0)) for r in results])
     corrs = np.array([r["corr"] for r in results])
     symbols = [r["symbol"] for r in results]
 
-    # Blue for negative, red for positive, on a scale centred on zero and set by the
-    # widest correlation actually observed, so the neutral colour always means neutral.
+# 负值用蓝色、正值用红色，颜色尺度以零为中心，并根据实际观测到的最大相关性范围设置，因此中性色始终对应零。
     color_bound = float(np.max(np.abs(corrs))) if len(corrs) else 1.0
     scatter = ax.scatter(
         order_counts,
@@ -1051,7 +1044,7 @@ def plot_ofi_vs_returns(results: list[dict], ax=None):
         linewidth=1.5,
     )
 
-    # Labels for each symbol
+    # 标注各股票代码。
     for sym, oc, c in zip(symbols, order_counts, corrs, strict=False):
         ax.annotate(
             sym, (oc, c), textcoords="offset points", xytext=(8, 5), fontsize=9, fontweight="bold"
@@ -1070,14 +1063,12 @@ def plot_ofi_vs_returns(results: list[dict], ax=None):
 
 
 # %% [markdown]
-# The five strata below were drawn from the day's stocks by daily add-message count, ten
-# from each, and then fixed. Fixing them is what makes the figure reproducible: a
-# cross-section re-sampled on every run would move for reasons that have nothing to do
-# with order flow.
+# 下方五个分层根据当天股票的新增订单消息数抽取，每层选十只，随后固定下来。固定样本才能让图表可复现；若每次运行都
+# 重新抽取截面，图表就会因为与订单流无关的原因而变化。
 
 # %%
 HIGH_AND_MID_ACTIVITY = [
-    # Stratum 1: high activity
+# 第 1 层：高活跃度。
     "QQQ",
     "SPY",
     "TQQQ",
@@ -1088,7 +1079,7 @@ HIGH_AND_MID_ACTIVITY = [
     "XLK",
     "SH",
     "MSFT",
-    # Stratum 2: medium-high activity
+    # 第 2 层：中高活跃度。
     "DBO",
     "NWS",
     "AAWW",
@@ -1099,7 +1090,7 @@ HIGH_AND_MID_ACTIVITY = [
     "FPX",
     "FUT",
     "PRTY",
-    # Stratum 3: medium activity
+    # 第 3 层：中等活跃度。
     "CDMO",
     "DWX",
     "RYF",
@@ -1113,7 +1104,7 @@ HIGH_AND_MID_ACTIVITY = [
 ]
 
 LOW_ACTIVITY = [
-    # Stratum 4: medium-low activity
+# 第 4 层：中低活跃度。
     "AUG",
     "ISR",
     "ELAT",
@@ -1124,7 +1115,7 @@ LOW_ACTIVITY = [
     "UBP-K",
     "CIK",
     "AIRI",
-    # Stratum 5: low activity
+    # 第 5 层：低活跃度。
     "VGI",
     "PMM",
     "WINS",
@@ -1157,8 +1148,7 @@ print(
 )
 
 if len(cross_section_results) >= 3:
-    # The book's figure script rebuilds this chart from the saved cross-section rather
-    # than re-running the chapter's ITCH pipeline.
+# 书中的绘图脚本会根据已保存的股票截面重新生成此图，而不会重新运行本章的 ITCH 数据流程。
     results_df = pl.DataFrame(
         [
             {
@@ -1189,8 +1179,7 @@ else:
     )
 
 # %% [markdown]
-# The cross-section as a table, sorted from the most positive correlation to the most
-# negative, with the spread of the whole set below it.
+# 将股票截面整理成表格，按相关性从最高的正值排到最低的负值，并在表格下方给出整个样本的分布范围。
 
 # %%
 cross_section_table = pl.DataFrame(
@@ -1216,28 +1205,30 @@ if len(cross_section_results) >= 3:
     print(f"  Positive:           {(corrs > 0).sum()} of {len(corrs)}")
 
 # %% [markdown]
-# ## 6. Summary Statistics
+# <a id="6-summary-statistics"></a>
 #
-# Compute summary metrics for the LOB data we analyzed.
+# ## 6. 汇总统计
+#
+# 计算本节分析的 LOB 数据的汇总指标。
 
 
 # %%
 def compute_liquidity_summary(lob_df: pl.DataFrame) -> dict:
-    """Compute liquidity summary metrics from LOB data."""
+    """根据 LOB 数据计算流动性汇总指标。"""
     metrics = {}
 
-    # Spread metrics
+    # 价差指标。
     if "spread" in lob_df.columns:
         valid = lob_df.filter(pl.col("spread") > 0)["spread"]
         if len(valid) > 0:
             metrics["mean_spread"] = valid.mean()
             metrics["median_spread"] = valid.median()
 
-    # Price
+    # 价格。
     if "mid_price" in lob_df.columns:
         metrics["mean_price"] = lob_df["mid_price"].mean()
 
-    # Depth at best level
+    # 最优价位深度。
     if "bid_size_0" in lob_df.columns:
         metrics["mean_bid_depth"] = lob_df["bid_size_0"].mean()
     if "ask_size_0" in lob_df.columns:
@@ -1247,7 +1238,7 @@ def compute_liquidity_summary(lob_df: pl.DataFrame) -> dict:
 
 
 # %%
-# Print summary for available stocks
+# 输出可用股票的汇总结果。
 if lob_data:
     print("\n" + "=" * 60)
     print("LOB Analysis Summary")
@@ -1269,47 +1260,46 @@ if lob_data:
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Quote the spread in basis points, not dollars.** A dollar spread mixes the cost of
-#    trading with the price level, so it cannot be compared across stocks or across a
-#    period in which the price moved.
-# 2. **Compress before correlating.** Bucketed order flow is heavy-tailed, and a Pearson
-#    correlation on the raw values is decided by a handful of buckets. The signed log
-#    keeps the direction and takes the scale out. The notebook reports both, and the gap
-#    between them is the size of that effect.
-# 3. **A cross-section answers what one stock cannot.** A single correlation has no
-#    reference; a cross-section has a distribution, and the spread of that distribution
-#    is the quantity to read.
-# 4. **Say which imbalance.** This chapter has two: one built by hand from adds and
-#    removals, which ignores replaces, and one computed inside the reconstruction, which
-#    does not. They are different numbers under one name, so every section names its
-#    source.
-# 5. **Fix the cross-section to make the figure reproducible.** Symbols discovered at run
-#    time move the chart for reasons unconnected to the question.
+# ## 要点
 #
-# ### Known limitations
+# 1. **价差用基点表示，不要用美元。** 美元价差混合了交易成本和价格水平，因此无法跨股票比较，也无法比较价格发生变化
+#    前后的价差。
+# 2. **先压缩数据，再计算相关性。** 分桶后的订单流呈厚尾分布，直接对原始值计算 Pearson 相关性会被少数几个大桶主导。
+#    带符号对数变换保留方向并压缩幅度。本 Notebook 会同时报告变换前后的结果，两者差距体现了变换的影响。
+# 3. **单只股票无法回答的问题，可以通过截面观察。** 单个相关系数缺少参照；股票截面提供了一个分布，而应解读的是该
+#    分布的离散程度。
+# 4. **说明使用的是哪种不平衡指标。** 本章使用两种指标：一种手动根据新增和移除消息计算，会忽略替换消息；另一种在
+#    订单簿重建过程中计算，会处理替换消息。同名指标的计算口径不同，因此每个章节都会标明其来源。
+# 5. **固定截面样本，保证图表可复现。** 若在运行时动态发现股票，图表就会因与研究问题无关的原因发生变化。
 #
-# - One venue and one day. Everything here is NASDAQ-routed activity on a single session,
-#   so nothing about it establishes what holds over time or across venues.
-# - The correlations are contemporaneous with the data that produced them: no split, no
-#   holdout, nothing withheld. They describe the day; they do not forecast another one.
-# - Thinly quoted stocks drop out at the bucket threshold, so the cross-section is
-#   conditioned on having been quoted enough to measure.
-# - The books carry the top of the book only, so depth here means depth at the touch.
+# <a id="known-limitations"></a>
 #
-# ### Bridge to Later Chapters
+# ### 已知局限
 #
-# | Chapter | How These Patterns Connect |
-# |---------|---------------------------|
-# | **Chapter 6** | An order-flow strategy that conditions on extreme flow and spread |
-# | **Chapter 8** | Feature engineering: spread, imbalance, time-of-day |
-# | **Chapter 9** | Evaluating microstructure signal decay |
-# | **Chapter 19** | Price impact modeling using liquidity |
+# - 只覆盖一个交易场所和一个交易日。这里的所有数据都是单个时段中路由至 NASDAQ 的活动，因此不能据此推断其他时段或
+#   其他场所的情况。
+# - 相关性与生成它的数据来自同一时段：没有数据拆分、留出集或任何保留数据。结果描述的是当天，并不预测其他交易日。
+# - 报价稀疏的股票会因未达到时间桶阈值而被排除，因此截面只包含报价数量足以测量的股票。
+# - 订单簿只包含最优档，因此这里的深度指最优报价处的深度。
+#
+# <a id="bridge-to-later-chapters"></a>
+#
+# ### 与后续章节的联系
+#
+# | 章节 | 相关内容 |
+# |------|----------|
+# | **第 6 章** | 根据极端订单流和价差设定条件的订单流策略 |
+# | **第 8 章** | 特征工程：价差、不平衡指标和日内时段 |
+# | **第 9 章** | 评估微观结构信号的衰减 |
+# | **第 19 章** | 使用流动性建立价格冲击模型 |
 #
 # ---
 #
-# ## Reference
+# <a id="reference"></a>
+#
+# ## 参考文献
 #
 # Bouchaud, J.-P., Bonart, J., Donier, J., & Gould, M. (2018).
 # *Trades, Quotes and Prices: Financial Markets Under the Microscope*.

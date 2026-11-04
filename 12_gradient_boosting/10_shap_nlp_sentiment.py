@@ -14,38 +14,40 @@
 # ---
 
 # %% [markdown]
-# # Interpreting Financial NLP Models with SHAP
+# <a id="interpreting-financial-nlp-models-with-shap"></a>
 #
-# **Chapter 12: Advanced Models for Tabular Data**
-# **Section 12.5: Model Explainability with SHAP**
+# # 使用 SHAP 解释金融 NLP 模型
 #
-# ## Purpose
+# **第 12 章：表格数据的高级模型**
+# **第 12.5 节：使用 SHAP 解释模型**
 #
-# This notebook extends SHAP from tabular models to a pretrained financial language model. It
-# examines whether token attributions support FinBERT's sentiment decisions and shows how a token's
-# contribution can change with context.
+# <a id="purpose"></a>
 #
-# ## Learning objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
+# 本 notebook 将 SHAP 的应用从表格模型扩展到预训练金融语言模型。它考察 token 归因是否支持 FinBERT 的情感判断，并展示一个 token 的贡献如何随上下文变化。
 #
-# - explain Transformer sentiment probabilities with token-level SHAP values;
-# - distinguish a token's contribution to one prediction from its standalone sentiment;
-# - test a contextual explanation with a controlled text perturbation; and
-# - state what attribution can, and cannot, establish in model validation.
+# <a id="learning-objectives"></a>
 #
-# **Prerequisites**: Sections 12.5 on SHAP and Chapter 10 on financial text features. The notebook
-# downloads the pinned FinBERT-tone checkpoint on first use. A CUDA-capable PyTorch environment is
-# faster, but the same inference path runs on CPU.
+# ## 学习目标
+#
+# 完成本 notebook 后，你将能够：
+#
+# - 使用 token 级 SHAP 值解释 Transformer 的情感概率；
+# - 区分 token 对单次预测的贡献与其独立的情感含义；
+# - 通过控制文本扰动检验上下文解释；以及
+# - 说明归因在模型验证中能证明和不能证明什么。
+#
+# **预备知识**：第 12.5 节的 SHAP 内容，以及第 10 章的金融文本特征。首次使用时，本 notebook 会下载固定版本的 FinBERT-tone 检查点。支持 CUDA 的 PyTorch 环境运行更快，但相同推理流程也可在 CPU 上运行。
 
 # %%
-"""Apply SHAP to FinBERT for token-level financial sentiment attribution."""
+"""对 FinBERT 应用 SHAP，进行 token 级金融情感归因。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-import torch  # isort:skip  # Import before SHAP to initialize the CUDA runtime first.
+import torch  # isort:skip  # 在 SHAP 之前导入，以先初始化 CUDA runtime。
 import shap
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
@@ -53,7 +55,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt, zero_line
 
 # %% tags=["parameters"]
-MAX_SENTENCES = 0  # 0 uses the full teaching sample
+MAX_SENTENCES = 0  # 0 表示使用完整教学样本
 SEED = 42
 
 # %%
@@ -68,12 +70,11 @@ print(f"Inference device: {'CUDA GPU' if TORCH_DEVICE.type == 'cuda' else 'CPU'}
 print(f"FinBERT revision: {MODEL_REVISION[:12]}")
 
 # %% [markdown]
-# ## Load a pinned FinBERT checkpoint
+# <a id="load-a-pinned-finbert-checkpoint"></a>
 #
-# FinBERT-tone is already fine-tuned for three-way financial sentiment. Pinning the model revision
-# makes the weights and tokenizer part of the notebook's reproducibility contract. The checkpoint's
-# native class indices are validated, then outputs are reordered once into the reader-facing order
-# Negative, Neutral, Positive.
+# ## 加载固定版本的 FinBERT 检查点
+#
+# FinBERT-tone 已针对三分类金融情感任务完成微调。固定模型版本会将权重和 tokenizer 纳入本 notebook 的可复现约定。我们会先验证检查点原生类别索引，再将输出统一重排为面向读者的顺序：Negative、Neutral、Positive。
 
 # %%
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
@@ -88,14 +89,12 @@ if set(model_labels) != set(LABEL_ORDER):
     raise ValueError(f"Unexpected FinBERT labels: {model_labels}")
 
 # %% [markdown]
-# The probability wrapper is the single class-order boundary between FinBERT and SHAP. It batches
-# inference, applies softmax to the native logits, and reorders columns by the checkpoint's label
-# metadata rather than assuming that model indices have a particular meaning.
+# 概率封装函数是 FinBERT 和 SHAP 之间唯一的类别顺序边界。它会将推理分批执行，对原生 logits 应用 softmax，并依据检查点的标签元数据重新排列列，而非假定模型索引具有特定含义。
 
 
 # %%
 def predict_proba(texts):
-    """Return FinBERT probabilities in LABEL_ORDER for SHAP."""
+    """按 LABEL_ORDER 顺序返回 FinBERT 概率，供 SHAP 使用。"""
     text_batch = [str(text) for text in texts]
     encoded = tokenizer(text_batch, padding=True, return_tensors="pt").to(TORCH_DEVICE)
     with torch.inference_mode():
@@ -105,9 +104,7 @@ def predict_proba(texts):
 
 
 # %% [markdown]
-# Five short sentences establish the model's behavior before attribution. These are constructed
-# teaching examples, not a labeled evaluation sample, so confidence describes model certainty on
-# each example rather than out-of-sample accuracy.
+# 归因分析前，我们用五个短句了解模型的行为。这些句子是构造的教学示例，并非带标签的评估样本，因此置信度反映的是模型对各示例的确信程度，而非样本外准确率。
 
 # %%
 test_sentences = [
@@ -131,15 +128,14 @@ prediction_summary = pl.DataFrame(
 prediction_summary
 
 # %% [markdown]
-# ## Explain individual predictions
+# <a id="explain-individual-predictions"></a>
 #
-# The text masker creates coalitions by hiding token groups and querying the probability wrapper.
-# Because the explained outputs are probabilities, each SHAP value is a contribution in probability
-# points relative to the explainer's baseline. A positive value pushes toward the named class; a
-# negative value pushes away from it.
+# ## 解释单次预测
+#
+# 文本 masker 会隐藏 token 组并调用概率封装函数，从而形成各类组合。被解释的输出是概率，因此每个 SHAP 值表示相对于解释器基准值的概率点贡献。正值会提高指定类别的概率，负值则会降低该概率。
 
 # %%
-# Each call passes silent=True: the partition explainer's tqdm bar writes to stderr.
+# 每次调用都传入 silent=True：partition explainer 的 tqdm 进度条会写入 stderr。
 explainer = shap.Explainer(
     predict_proba,
     tokenizer,
@@ -158,8 +154,7 @@ explain_winners = explain_probabilities.argmax(axis=1)
 shap_values = explainer(explain_sentences, silent=True)
 
 # %% [markdown]
-# Each panel ranks tokens by absolute contribution to that sentence's predicted class. Direction is
-# relative to the predicted class: green pushes its probability higher and red pushes it lower.
+# 每个面板都按 token 对该句预测类别的绝对贡献值排序。颜色方向以预测类别为参照：绿色会提高其概率，红色会降低其概率。
 
 # %%
 fig, axes = plt.subplots(3, 1, figsize=FIGSIZE["grid_3x2"], sharex=True)
@@ -203,14 +198,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Controlled context test: narrowed versus widened
+# <a id="controlled-context-test-narrowed-versus-widened"></a>
 #
-# A token's SHAP value is a property of the complete input rather than of the token alone. To
-# test that
-# distinction, hold the sentence template fixed and replace only *narrowed* with *widened*. The
-# resulting predictions and Positive-class attributions provide an adversarial check on the
-# contextual interpretation. A sensible-looking local explanation does not guarantee that the model
-# will respond sensibly to a nearby input.
+# ## 控制上下文检验：narrowed 与 widened
+#
+# token 的 SHAP 值取决于完整输入，而非仅由 token 本身决定。为检验这一区别，我们固定句子模板，只将 *narrowed* 替换为 *widened*。由此产生的预测和 Positive 类归因可用于对上下文解释进行对抗式检验。局部解释看起来合理，并不保证模型面对相近输入时也会给出合理响应。
 
 # %%
 context_sentences = [
@@ -268,12 +260,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Aggregate a small teaching sample
+# <a id="aggregate-a-small-teaching-sample"></a>
 #
-# Aggregating signed Positive-class contributions can reveal recurring patterns, but the ten
-# constructed sentences below are too small and too curated to support claims about a global finance
-# vocabulary. The chart is therefore a diagnostic of this teaching sample only. Repeated corpus
-# tokens contribute repeatedly to the sum.
+# ## 汇总小规模教学样本
+#
+# 汇总有符号的 Positive 类贡献可以揭示重复模式，但下方十个构造句子的样本规模太小、选择也过于精心，不足以支持有关整体金融词汇的主张。因此，该图仅用于诊断本教学样本。语料中重复出现的 token 会在总和中重复计入。
 
 # %%
 teaching_sentences = [
@@ -340,27 +331,22 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## What attribution can support
+# <a id="what-attribution-can-support"></a>
 #
-# - **Model validation**: token attributions can reveal reliance on implausible artifacts or language
-#   that deserves further testing. They cannot prove that training data were leak-free.
-# - **Debugging**: controlled text perturbations can identify brittle or counterintuitive decisions,
-#   but the explanation is still local to the model, masker, and input.
-# - **Research hypotheses**: recurring attributions in a representative corpus may motivate a
-#   candidate signal. They are predictive associations, not causal effects or evidence of alpha by
-#   themselves.
+# ## 归因能提供什么依据
+#
+# - **模型验证**：token 归因可以揭示模型是否依赖不合理的线索或值得进一步检验的语言模式，但不能证明训练数据不存在泄漏。
+# - **调试**：控制文本扰动有助于发现脆弱或违反直觉的决策，但解释仍局限于特定模型、masker 和输入。
+# - **研究假设**：在具有代表性的语料中重复出现的归因模式，可能促使研究者提出候选信号；它们属于预测关联，本身不是因果效应或 alpha 证据。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. SHAP can decompose FinBERT class probabilities into token-level contributions using the same
-#    coalition logic applied to tabular features.
-# 2. The narrowed-versus-widened perturbation shows why attribution needs an adversarial check: a
-#    locally plausible explanation can coexist with a counterintuitive nearby prediction.
-# 3. Aggregated token scores depend on the sampled documents. This constructed sample demonstrates
-#    the workflow, not a stable finance-domain vocabulary.
-# 4. Attribution is a diagnostic layer. Leakage checks, representative validation, and economic
-#    testing remain separate requirements before using text predictions in a strategy.
+# ## 要点总结
 #
-# These examples complete the token-attribution extension in **Section 12.5**. Next,
-# `11_conformal_gbm` adds calibrated uncertainty intervals to gradient-boosting predictions.
+# 1. SHAP 可使用与表格特征相同的联盟逻辑，将 FinBERT 类别概率分解为 token 级贡献。
+# 2. narrowed 与 widened 扰动展示了归因为何需要对抗式检查：局部解释看似合理，附近输入的预测却可能违反直觉。
+# 3. 汇总 token 分数会受到抽样文档影响。本构造样本仅演示工作流，不能代表稳定的金融领域词汇。
+# 4. 归因只是诊断层。在将文本预测用于策略之前，仍需单独进行数据泄漏检查、代表性验证和经济检验。
+#
+# 以上示例完成了 **第 12.5 节**中 token 归因部分的拓展。接下来，`11_conformal_gbm` 将为梯度提升模型的预测增加校准不确定性区间。

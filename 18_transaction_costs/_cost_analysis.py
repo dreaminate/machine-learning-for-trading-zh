@@ -1,17 +1,17 @@
-"""Shared transaction cost analysis for Ch18 notebooks and case study costs.py.
+"""第18章 notebook 和案例研究 costs.py 共用的交易成本分析。
 
-Provides:
-- corwin_schultz_spread(): High-low spread estimator (Corwin & Schultz 2012)
-- roll_spread(): Serial covariance spread estimator (Roll 1984)
-- compute_adv(): Rolling average daily volume
-- compute_adv_usd(): Rolling average daily dollar volume
-- calibrate_sqrt_impact(): Fit η in Impact = σ·η·√(Q/V)
-- estimate_kyle_lambda(): Linear price-impact coefficient ΔP = λQ
-- estimate_capacity(): Max AUM given impact coefficient and alpha
-- breakeven_alpha(): Required gross alpha given turnover and costs
-- get_fee_schedule(): Codified exchange fee schedules
+提供：
+- corwin_schultz_spread()：高低价点差估计器（Corwin & Schultz 2012）
+- roll_spread()：序列协方差点差估计器（Roll 1984）
+- compute_adv()：日均成交量的滚动平均值
+- compute_adv_usd()：日均美元成交量的滚动平均值
+- calibrate_sqrt_impact()：拟合 η，Impact = σ·η·√(Q/V)
+- estimate_kyle_lambda()：线性价格冲击系数 ΔP = λQ
+- estimate_capacity()：根据冲击系数和 alpha 估计最大 AUM
+- breakeven_alpha()：根据换手率和成本计算所需毛 alpha
+- get_fee_schedule()：编码后的交易所费率表
 
-All functions operate on Polars Series/DataFrames.
+所有函数均作用于 Polars Series/DataFrames。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import numpy as np
 import polars as pl
 
 # =============================================================================
-# SPREAD ESTIMATION
+# 点差估计
 # =============================================================================
 
 
@@ -29,33 +29,33 @@ def corwin_schultz_spread(
     low: pl.Series | pl.Expr,
     window: int = 1,
 ) -> pl.Series | pl.Expr:
-    """Corwin-Schultz (2012) high-low spread estimator.
+    """Corwin-Schultz（2012）高低价点差估计器。
 
-    Estimates the bid-ask spread from daily high and low prices using the
-    insight that daily highs (lows) are predominantly at ask (bid) prices.
+    根据日最高价和最低价估计买卖价差，依据是日最高价通常出现在卖价处，
+    日最低价通常出现在买价处。
 
-    The two-period estimator uses:
-        β = E[ln(H/L)²]  over consecutive single periods
-        γ = ln(H₂/L₂)²   where H₂, L₂ are 2-period high/low
+    两期估计器使用：
+        β = E[ln(H/L)²]  连续两个单期对数区间平方和的期望
+        γ = ln(H₂/L₂)²   其中 H₂、L₂ 分别为两期最高价和最低价
         α = (√2β - √β) / (3 - 2√2) - √(γ / (3 - 2√2))
 
-    Spread S = 2(eᵅ - 1) / (1 + eᵅ)
+    点差 S = 2(eᵅ - 1) / (1 + eᵅ)
 
-    Args:
-        high: High prices (Series or Expr)
-        low: Low prices (Series or Expr)
-        window: Rolling window for averaging β (default 1 = raw estimator)
+    参数：
+        high：最高价（Series 或 Expr）
+        low：最低价（Series 或 Expr）
+        window：用于计算 β 平均值的滚动窗口（默认1，表示原始估计器）
 
-    Returns:
-        Estimated spread as fraction (not bps). Negative values clamped to 0.
+    返回值：
+        以比例表示的估计点差（非基点）。负值会截断为0。
     """
     ln_hl = (high / low).log()
     ln_hl_sq = ln_hl**2
 
-    # β: average of sum of consecutive single-period squared log ranges
+    # β：连续两个单期对数区间平方和的平均值。
     beta = ln_hl_sq + ln_hl_sq.shift(1)
 
-    # γ: squared log range over 2-period high/low
+    # γ：两期最高价与最低价对数区间的平方。
     high_2 = high.rolling_max(2)
     low_2 = low.rolling_min(2)
     gamma = (high_2 / low_2).log() ** 2
@@ -64,7 +64,7 @@ def corwin_schultz_spread(
         beta = beta.rolling_mean(window)
         gamma = gamma.rolling_mean(window)
 
-    # α coefficient
+    # α 系数。
     denom = 3 - 2 * np.sqrt(2)  # ≈ 0.1716
 
     alpha = (((2 * beta).sqrt() - beta.sqrt()) / denom) - (gamma / denom).sqrt()
@@ -73,46 +73,45 @@ def corwin_schultz_spread(
     exp_alpha = alpha.exp()
     spread = 2 * (exp_alpha - 1) / (1 + exp_alpha)
 
-    # Clamp negatives to zero
+    # 将负值截断为零。
     return spread.clip(lower_bound=0)
 
 
 def roll_spread(close: pl.Series | pl.Expr, window: int = 20) -> pl.Series | pl.Expr:
-    """Roll (1984) serial covariance spread estimator.
+    """Roll（1984）序列协方差点差估计器。
 
-    If the bid-ask bounce is the dominant source of serial correlation in
-    returns, then: Spread = 2√(-Cov(Δpₜ, Δpₜ₋₁))
+    若买卖价反弹是收益序列相关性的主要来源，则：Spread = 2√(-Cov(Δpₜ, Δpₜ₋₁))
 
-    Only defined when autocovariance is negative (efficient market condition).
+    仅当自协方差为负时有定义（有效市场条件）。
 
-    Args:
-        close: Closing prices
-        window: Rolling window for covariance estimation
+    参数：
+        close：收盘价
+        window：估计协方差的滚动窗口
 
-    Returns:
-        Estimated spread as fraction. Returns 0 where cov > 0.
+    返回值：
+        以比例表示的估计点差。cov > 0 时返回0。
     """
     ret = close.pct_change()
     ret_lag = ret.shift(1)
 
-    # Rolling covariance: Cov(rₜ, rₜ₋₁)
-    # Using: Cov(X,Y) = E[XY] - E[X]E[Y]
+    # 滚动协方差：Cov(rₜ, rₜ₋₁)。
+    # 使用公式：Cov(X,Y) = E[XY] - E[X]E[Y]
     cov = (ret * ret_lag).rolling_mean(window) - ret.rolling_mean(window) * ret_lag.rolling_mean(
         window
     )
 
-    # Spread = 2 * sqrt(-cov) where cov < 0, else 0
+    # 当 cov < 0 时，Spread = 2 * sqrt(-cov)；否则为0。
     neg_cov = (-cov).clip(lower_bound=0)
     return 2 * neg_cov.sqrt()
 
 
 # =============================================================================
-# VOLUME & IMPACT
+# 成交量与价格冲击
 # =============================================================================
 
 
 def compute_adv(volume: pl.Series | pl.Expr, window: int = 20) -> pl.Series | pl.Expr:
-    """Rolling average daily volume (shares/contracts)."""
+    """日均成交量（股/合约）的滚动平均值。"""
     return volume.rolling_mean(window)
 
 
@@ -121,7 +120,7 @@ def compute_adv_usd(
     close: pl.Series | pl.Expr,
     window: int = 20,
 ) -> pl.Series | pl.Expr:
-    """Rolling average daily dollar volume."""
+    """日均美元成交量的滚动平均值。"""
     return (volume * close).rolling_mean(window)
 
 
@@ -133,23 +132,23 @@ def calibrate_sqrt_impact(
     *,
     min_adv: float = 1e3,
 ) -> dict:
-    """Calibrate η in the square-root impact model: |r| = σ · η · √(V/ADV).
+    """校准平方根价格冲击模型中的 η：|r| = σ · η · √(V/ADV)。
 
-    Uses OLS regression of |r|/σ on √(V/ADV) to estimate η.
+    使用 OLS 回归，以 √(V/ADV) 为自变量、|r|/σ 为因变量，估计 η。
 
-    Args:
-        returns: Daily returns
-        volume: Daily volume
-        sigma: Rolling volatility (same frequency as returns)
-        adv: Average daily volume
-        min_adv: Minimum ADV filter to avoid division by near-zero
+    参数：
+        returns：日收益
+        volume：日成交量
+        sigma：滚动波动率（频率与收益相同）
+        adv：日均成交量
+        min_adv：ADV 最低筛选阈值，避免除以接近零的数
 
-    Returns:
-        dict with keys: eta, r_squared, std_err, n_obs
+    返回值：
+        包含 eta、r_squared、std_err、n_obs 键的 dict
     """
     from sklearn.linear_model import LinearRegression
 
-    # Filter valid observations
+    # 筛选有效观测值。
     mask = (
         np.isfinite(returns)
         & np.isfinite(volume)
@@ -193,16 +192,16 @@ def estimate_kyle_lambda(
     price_changes: np.ndarray,
     signed_volume: np.ndarray,
 ) -> dict:
-    """Estimate Kyle's lambda: ΔP = λ · Q + ε.
+    """估计 Kyle lambda：ΔP = λ · Q + ε。
 
-    Uses HuberRegressor for robustness to outliers.
+    使用 HuberRegressor 提高对离群值的稳健性。
 
-    Args:
-        price_changes: Price changes (ΔP)
-        signed_volume: Signed order flow (Q, positive = buy-initiated)
+    参数：
+        price_changes：价格变化（ΔP）
+        signed_volume：带符号订单流（Q，正值表示买方发起）
 
-    Returns:
-        dict with keys: lambda_, r_squared, std_err, n_obs
+    返回值：
+        包含 lambda_、r_squared、std_err、n_obs 键的 dict
     """
     from sklearn.linear_model import HuberRegressor
 
@@ -235,7 +234,7 @@ def estimate_kyle_lambda(
 
 
 # =============================================================================
-# CAPACITY & BREAKEVEN
+# 容量与盈亏平衡
 # =============================================================================
 
 
@@ -246,28 +245,28 @@ def estimate_capacity(
     turnover: float = 1.0,
     max_participation: float = 0.01,
 ) -> dict:
-    """Estimate strategy capacity (maximum AUM).
+    """估计策略容量（最大 AUM）。
 
-    A strategy's capacity is limited by market impact eating into gross alpha.
-    At max AUM, net alpha ≈ 0.
+    当市场冲击吞噬毛 alpha 时，策略容量达到上限。
+    最大 AUM 对应的净 alpha ≈ 0。
 
-    Uses: Impact_bps ≈ impact_coeff * 10_000 * √(trade_$ / ADV_$)
-    where trade_$ = AUM * turnover * max_participation
+    使用：Impact_bps ≈ impact_coeff * 10_000 * √(trade_$ / ADV_$)
+    其中 trade_$ = AUM * turnover * max_participation
 
-    Args:
-        adv_usd: Average daily dollar volume of the universe
-        impact_coeff: Calibrated η from sqrt impact model
-        gross_alpha_bps: Expected gross alpha in bps per rebalance
-        turnover: One-way turnover per rebalance (fraction)
-        max_participation: Maximum volume participation rate
+    参数：
+        adv_usd：该投资范围的日均美元成交量
+        impact_coeff：平方根价格冲击模型中经校准的 η
+        gross_alpha_bps：每次再平衡的预期毛 alpha（基点）
+        turnover：每次再平衡的单边换手率（比例）
+        max_participation：最大成交量参与率
 
-    Returns:
-        dict with max_aum_usd, breakeven_participation, impact_at_max_bps
+    返回值：
+        包含 max_aum_usd、breakeven_participation、impact_at_max_bps 的 dict
     """
     if impact_coeff <= 0 or gross_alpha_bps <= 0 or adv_usd <= 0:
         return {"max_aum_usd": 0.0, "breakeven_participation": 0.0, "impact_at_max_bps": 0.0}
 
-    # Solve: gross_alpha_bps = impact_coeff * 10_000 * sqrt(participation)
+    # 求解：gross_alpha_bps = impact_coeff * 10_000 * sqrt(participation)
     # => participation = (gross_alpha_bps / (impact_coeff * 10_000))²
     breakeven_participation = (gross_alpha_bps / (impact_coeff * 10_000)) ** 2
     breakeven_participation = min(breakeven_participation, max_participation)
@@ -285,20 +284,20 @@ def estimate_capacity(
 
 
 def breakeven_alpha(turnover: float, cost_bps: float) -> float:
-    """Required gross alpha (as decimal) to break even after costs.
+    """扣除成本后达到盈亏平衡所需的毛 alpha（小数）。
 
-    Args:
-        turnover: Annual one-way turnover (e.g., 12 for monthly rebalance)
-        cost_bps: Round-trip cost in basis points
+    参数：
+        turnover：单边年化换手率（例如，月度再平衡时为12）
+        cost_bps：往返成本（基点）
 
-    Returns:
-        Required annual gross alpha as decimal (e.g., 0.01 = 1%)
+    返回值：
+        以小数表示的年度毛 alpha（例如，0.01 = 1%）
     """
     return turnover * cost_bps / 10_000
 
 
 # =============================================================================
-# FEE SCHEDULES
+# 费率表
 # =============================================================================
 
 FEE_SCHEDULES = {
@@ -308,8 +307,8 @@ FEE_SCHEDULES = {
         "min_commission": 1.00,
         "sec_fee_per_million": 27.80,
         "finra_taf_per_share": 0.000166,
-        "exchange_rebate_per_share": -0.002,  # Maker rebate
-        "exchange_fee_per_share": 0.003,  # Taker fee
+        "exchange_rebate_per_share": -0.002,  # 做市返佣
+        "exchange_fee_per_share": 0.003,  # 吃单费用
         "notes": "IB Pro tiered pricing. SEC/FINRA fees on sells only.",
     },
     "etfs": {
@@ -354,14 +353,14 @@ FEE_SCHEDULES = {
 
 
 def get_fee_schedule(asset_class: str) -> dict:
-    """Get codified fee schedule for an asset class.
+    """获取某资产类别的编码费率表。
 
-    Args:
-        asset_class: One of 'us_equities', 'etfs', 'crypto_perps',
-            'cme_futures', 'fx_spot', 'sp500_options'
+    参数：
+        asset_class：以下取值之一：'us_equities'、'etfs'、'crypto_perps'、
+            'cme_futures'、'fx_spot'、'sp500_options'
 
-    Returns:
-        Dict with fee components and notes
+    返回值：
+        包含费用组成和备注的 Dict
     """
     if asset_class not in FEE_SCHEDULES:
         available = ", ".join(sorted(FEE_SCHEDULES.keys()))
@@ -370,16 +369,16 @@ def get_fee_schedule(asset_class: str) -> dict:
 
 
 def standardized_cost_per_100k(asset_class: str, price: float = 50.0) -> dict:
-    """Estimate total cost for a $100K trade by asset class.
+    """估算各资产类别中 $100K 交易的总成本。
 
-    Useful for cross-asset comparison. Returns cost breakdown in bps.
+    此结果可用于跨资产比较，并以基点返回成本明细。
 
-    Args:
-        asset_class: Fee schedule key
-        price: Representative price per unit (for per-share fees)
+    参数：
+        asset_class：费率表键
+        price：代表性单位价格（用于按股收费的费用）
 
-    Returns:
-        dict with commission_bps, exchange_bps, total_bps
+    返回值：
+        包含 commission_bps、exchange_bps、total_bps 的 dict
     """
     trade_usd = 100_000
     fees = get_fee_schedule(asset_class)
@@ -395,8 +394,8 @@ def standardized_cost_per_100k(asset_class: str, price: float = 50.0) -> dict:
         commission = total
         exchange = 0
     elif asset_class == "cme_futures":
-        # Representative CME contract: median notional ~$75K across product mix
-        # (e.g., E-mini ES ~$260K, corn ~$23K, crude ~$70K, gold ~$230K)
+        # CME 代表性合约：不同产品组合的名义金额中位数约为 $75K
+        # （例如 E-mini ES 约 $260K、玉米约 $23K、原油约 $70K、黄金约 $230K）
         contracts = trade_usd / 75_000
         per_contract = (
             fees["commission_per_contract"]
@@ -412,7 +411,7 @@ def standardized_cost_per_100k(asset_class: str, price: float = 50.0) -> dict:
         commission = 0
         exchange = total
     elif asset_class == "sp500_options":
-        # Assume ATM option at $5 premium, 100 shares per contract
+        # 假设 ATM 期权权利金为 $5，每份合约对应100股
         contracts = trade_usd / 500  # $5 * 100
         per_contract = (
             fees["commission_per_contract"]

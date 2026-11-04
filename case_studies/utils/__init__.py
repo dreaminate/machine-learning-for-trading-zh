@@ -1,1 +1,1 @@
-"""Case-study-specific utilities — model runners, backtesting, strategy config."""
+"""案例专用工具：模型运行器、回测和策略配置。"""

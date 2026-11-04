@@ -1,18 +1,16 @@
-"""Tests for case_studies/utils/slot_strategy.py — persistent-slot selection.
+"""测试 ``case_studies/utils/slot_strategy.py`` 的 persistent-slot 选样机制。
 
-The slot mechanism is a new selection method introduced for intraday case
-studies where per-symbol score distributions and signal-based exits matter.
-These tests pin the observable contracts of the high-level
-``build_persistent_slot_weights_hybrid`` entry plus the underlying
-``_run_slot_simulation`` mechanism:
+slot 机制面向日内案例，适用于逐标的 score 分布和信号退出都很重要的场景。
+本文件固定高层入口 ``build_persistent_slot_weights_hybrid`` 与底层
+``_run_slot_simulation`` 的可观测契约：
 
-  - max-hold caps position age regardless of score
-  - signal-exit fires when current score < stay threshold
-  - capacity is respected (max_slots concurrent holdings)
-  - new entries are score-ordered when capacity is constrained
-  - short_only flips the weight sign
-  - stale-pred rows (older than freshness tolerance) are dropped before entry
-  - empty input returns empty frame with canonical schema
+  - 无论 score 如何，max-hold 都限制持仓期限；
+  - 当前 score 低于持有阈值时触发信号退出；
+  - 同时持仓数量不得超过 ``max_slots``；
+  - 容量受限时，新入场标的按 score 排序；
+  - ``short_only`` 只翻转权重符号；
+  - 超过 freshness 容差的陈旧预测在入场前删除；
+  - 空输入返回具有规范 schema 的空表。
 """
 
 from __future__ import annotations
@@ -30,24 +28,24 @@ from case_studies.utils.slot_strategy import (
 )
 
 # -----------------------------------------------------------------------------
-# Fixtures
+# 测试 fixture
 # -----------------------------------------------------------------------------
 
 
 def _bars(n: int, start: datetime | None = None, step: timedelta | None = None) -> list[datetime]:
-    """Generate ``n`` evenly spaced bar timestamps."""
+    """生成 ``n`` 个等间隔 bar 时间戳。"""
     start = start or datetime(2024, 1, 2, 9, 30)
     step = step or timedelta(minutes=15)
     return [start + i * step for i in range(n)]
 
 
 # -----------------------------------------------------------------------------
-# _run_slot_simulation — pure mechanism
+# _run_slot_simulation：纯机制测试
 # -----------------------------------------------------------------------------
 
 
 def test_simulation_single_symbol_fill_then_maxhold_exit() -> None:
-    """One symbol enters at bar 0, must exit at bar 4 when hold_bars=4."""
+    """单个标的在第 0 根 bar 入场；当 ``hold_bars=4`` 时，必须在第 4 根退出。"""
     bars = _bars(8)
     signals = {bars[0]: [("AAA", 1.0)]}
     weights, stats = _run_slot_simulation(
@@ -59,7 +57,7 @@ def test_simulation_single_symbol_fill_then_maxhold_exit() -> None:
         score_by_ts_sym=None,
         stay_threshold_by_ts_sym=None,
     )
-    # Held bars 0..3 inclusive, exits at bar 4 (entry_i=0, i-entry_i=4 >= hold_bars)
+    # 持有第 0 至第 3 根 bar，在第 4 根退出（entry_i=0，i-entry_i=4 >= hold_bars）
     held_ts = weights["timestamp"].to_list()
     assert held_ts == bars[:4]
     assert (weights["symbol"] == "AAA").all()
@@ -69,7 +67,7 @@ def test_simulation_single_symbol_fill_then_maxhold_exit() -> None:
 
 
 def test_simulation_max_slots_caps_concurrent_holdings() -> None:
-    """5 symbols signal simultaneously, max_slots=2 keeps top-2 by score."""
+    """5 个标的同时发出信号时，``max_slots=2`` 只保留 score 最高的两个。"""
     bars = _bars(3)
     signals = {bars[0]: [(s, sc) for s, sc in zip("ABCDE", [0.1, 0.9, 0.5, 0.7, 0.3])]}
     weights, stats = _run_slot_simulation(
@@ -82,12 +80,12 @@ def test_simulation_max_slots_caps_concurrent_holdings() -> None:
         stay_threshold_by_ts_sym=None,
     )
     held_first_bar = set(weights.filter(pl.col("timestamp") == bars[0])["symbol"].to_list())
-    assert held_first_bar == {"B", "D"}  # top-2 scores 0.9 and 0.7
+    assert held_first_bar == {"B", "D"}  # score 前两名分别为 0.9 和 0.7
     assert stats["n_entries"] == 2
 
 
 def test_simulation_signal_exit_fires_when_score_below_stay() -> None:
-    """Signal-exit triggers when current score drops below stay threshold."""
+    """当前 score 跌破持有阈值时，应触发信号退出。"""
     bars = _bars(5)
     signals = {bars[0]: [("AAA", 0.9)]}
     score_lookup = {(bars[i], "AAA"): 0.9 if i < 2 else 0.1 for i in range(5)}
@@ -102,17 +100,17 @@ def test_simulation_signal_exit_fires_when_score_below_stay() -> None:
         stay_threshold_by_ts_sym=stay_lookup,
     )
     held_ts = weights["timestamp"].to_list()
-    # Held at bars 0, 1; at bar 2 score (0.1) < stay (0.5) → exit at start of bar 2
+    # 持有第 0、1 根；第 2 根的 score (0.1) < stay (0.5)，因此在该 bar 开始时退出
     assert held_ts == bars[:2]
     assert stats["n_exits_signal"] == 1
     assert stats["n_exits_maxhold"] == 0
 
 
 def test_simulation_signal_exit_skipped_when_score_unknown() -> None:
-    """If a (ts,sym) is missing from score_lookup, signal-exit must not fire."""
+    """如果 ``score_lookup`` 缺少某个 (ts, sym)，不得触发信号退出。"""
     bars = _bars(4)
     signals = {bars[0]: [("AAA", 0.9)]}
-    score_lookup = {(bars[0], "AAA"): 0.9}  # only bar 0
+    score_lookup = {(bars[0], "AAA"): 0.9}  # 只有第 0 根 bar
     stay_lookup = {(bars[i], "AAA"): 0.5 for i in range(4)}
     weights, stats = _run_slot_simulation(
         signals_by_ts=signals,
@@ -123,7 +121,7 @@ def test_simulation_signal_exit_skipped_when_score_unknown() -> None:
         score_by_ts_sym=score_lookup,
         stay_threshold_by_ts_sym=stay_lookup,
     )
-    # Missing scores at bars 1,2,3 → never signal-exit. Held all 4 bars.
+    # 第 1、2、3 根均缺少 score，因此不触发信号退出，连续持有全部 4 根 bar
     assert weights.height == 4
     assert stats["n_exits_signal"] == 0
 
@@ -172,19 +170,19 @@ def test_simulation_empty_signals_returns_empty_frame_with_schema() -> None:
 
 
 # -----------------------------------------------------------------------------
-# _align_predictions_to_bars — backward-asof staleness filter
+# _align_predictions_to_bars：backward-asof 陈旧度筛选
 # -----------------------------------------------------------------------------
 
 
 def test_align_drops_predictions_older_than_freshness_tolerance() -> None:
-    """Predictions older than ``pred_freshness_max_min`` are filtered out."""
+    """过滤早于 ``pred_freshness_max_min`` 容差的预测。"""
     bar_grid = pl.DataFrame(
         {
             "symbol": ["AAA"] * 3,
-            "timestamp": _bars(3),  # 09:30, 09:45, 10:00
+            "timestamp": _bars(3),  # 09:30、09:45、10:00
         }
     )
-    # One prediction at 09:30 (fresh), one at 09:20 (stale for 09:45 bar with 14m tol)
+    # 09:30 的预测为新鲜值；09:20 的预测对 09:45 bar 而言超过 14 分钟容差
     preds = pl.DataFrame(
         {
             "symbol": ["AAA", "AAA"],
@@ -200,22 +198,22 @@ def test_align_drops_predictions_older_than_freshness_tolerance() -> None:
         time_col="timestamp",
         asset_col="symbol",
     )
-    # 09:30 bar: 09:30 pred (0m stale) -> 0.5
-    # 09:45 bar: 09:30 pred (15m stale) -> dropped; 09:20 also too old
-    # 10:00 bar: same — all preds >14m stale
+    # 09:30 bar：采用 09:30 预测（陈旧度 0 分钟），值为 0.5
+    # 09:45 bar：09:30 预测已陈旧 15 分钟，09:20 预测更早，因此均删除
+    # 10:00 bar：同理，所有预测的陈旧度都超过 14 分钟
     aligned_ts = aligned["timestamp"].to_list()
     assert aligned_ts == [datetime(2024, 1, 2, 9, 30)]
     assert aligned["y_score"].to_list() == [0.5]
 
 
 # -----------------------------------------------------------------------------
-# build_persistent_slot_weights_hybrid — high-level entry
+# build_persistent_slot_weights_hybrid：高层入口
 # -----------------------------------------------------------------------------
 
 
 @pytest.fixture
 def predictions_dense() -> pl.DataFrame:
-    """50 days × 3 symbols × 14 bars/day; deterministic seeded scores."""
+    """构造 50 日、3 个标的、每日 14 根 bar 的固定 seed score。"""
     rng = np.random.default_rng(7)
     rows = []
     for d in range(50):
@@ -241,7 +239,7 @@ def test_build_weights_returns_canonical_schema(predictions_dense) -> None:
     )
     assert set(weights.columns) == {"timestamp", "symbol", "weight"}
     assert weights.schema["timestamp"] == pl.Datetime("us")
-    # weight defaults to 1/max_slots
+    # 默认权重为 1/max_slots
     if not weights.is_empty():
         assert (weights["weight"] - 0.5).abs().max() < 1e-9
     assert stats["max_slots"] == 2
@@ -272,7 +270,7 @@ def test_build_weights_short_only_flips_sign(predictions_dense) -> None:
     )
     assert long_w.shape == short_w.shape
     if not long_w.is_empty():
-        # short_only is a pure sign flip
+        # short_only 只执行符号翻转
         merged = long_w.join(short_w, on=["timestamp", "symbol"], suffix="_s")
         assert (merged["weight"] + merged["weight_s"]).abs().max() < 1e-9
 
@@ -308,7 +306,7 @@ def test_build_weights_rejects_stay_q_at_or_above_long_q(predictions_dense) -> N
 
 
 def test_build_weights_with_stay_threshold_runs_clean(predictions_dense) -> None:
-    """End-to-end with signal-exit enabled — schema + non-degenerate stats."""
+    """端到端检查启用信号退出后的 schema 与非退化统计量。"""
     prices = predictions_dense.select(["symbol", "timestamp"]).with_columns(close=pl.lit(100.0))
     _weights, stats = build_persistent_slot_weights_hybrid(
         predictions_dense,
@@ -321,6 +319,5 @@ def test_build_weights_with_stay_threshold_runs_clean(predictions_dense) -> None
         exit_signal_q=0.40,
     )
     assert stats["exit_signal_q"] == 0.40
-    # Either path can produce zero entries on a tiny synthetic sample, but the
-    # mechanism must not crash and stats must be coherent.
+    # 小型合成样本在任一路径下都可能没有入场记录；机制不能崩溃，统计量之间也必须一致。
     assert stats["n_exits_total"] == stats["n_exits_maxhold"] + stats["n_exits_signal"]

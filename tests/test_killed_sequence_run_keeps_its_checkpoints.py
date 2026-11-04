@@ -1,16 +1,10 @@
-"""A failed sequence fit must leave its checkpoints on disk.
+"""序列拟合失败后，已写入的检查点必须保留在磁盘上。
 
-`_fit_sequence_population` staged checkpoints in `.models.<uuid>.tmp` and promoted the
-tree with `os.replace` once every fold had fitted. The exception handler `rmtree`d the
-staging tree, so a run that died with a Python-level exception destroyed every checkpoint
-it had written, and the next attempt refit all sixteen folds.
+`_fit_sequence_population` 会将检查点暂存到 `.models.<uuid>.tmp`，待所有折都完成拟合后，再通过 `os.replace` 提升该目录。异常处理程序会对暂存目录调用 `rmtree`，因此运行若因 Python 层异常中止，就会删除此前写入的所有检查点，下次尝试时必须重新拟合全部 16 折。
 
-The behaviour it produced was backwards: a `SIGKILL` skips the handler and orphans the
-tree, so an uncaught death preserved more than a caught one. Measured on the 2026-09-13
-machine crash, the orphaned tree held 139 checkpoints over 7 of 16 folds.
+这造成了相反的行为：`SIGKILL` 会跳过异常处理程序并留下孤立目录，因此未捕获的进程终止比已捕获的异常保留了更多数据。2026-09-13 的机器崩溃记录显示，孤立目录中有 7 个折的 139 个检查点。
 
-Two properties are pinned here, because dropping the handler is only safe if the second
-one holds:
+此处固定验证两项性质；只有第二项成立，移除异常处理程序才是安全的：
 
 - a failure leaves the staging tree, with the checkpoints written before it
 - a staging tree is invisible to the warm path, which gates on `models/` and cannot
@@ -30,7 +24,7 @@ DEEP_LEARNING = REPO / "case_studies" / "utils" / "deep_learning.py"
 
 
 def _stage_and_fail(train_dir: Path, folds_written: int) -> Path:
-    """The staging/promote block's shape: write checkpoints, then raise before the promote."""
+    """构造暂存和提升区块的形态：先写入检查点，再于提升前抛出异常。"""
     staging = train_dir / ".models.deadbeef.tmp"
     model_dir = train_dir / "models"
     try:
@@ -54,20 +48,19 @@ def test_a_failed_fit_leaves_its_checkpoints(tmp_path: Path) -> None:
 
 
 def test_the_surviving_tree_cannot_be_mistaken_for_a_complete_fit(tmp_path: Path) -> None:
-    """The warm path's gate is `models/`, which only the promote creates."""
+    """预热路径以 `models/` 为门控目录，只有提升操作会创建该目录。"""
     _stage_and_fail(tmp_path, folds_written=7)
 
-    # `reused_fitted_state = model_dir.exists()` in `_fit_sequence_population`.
+    # `_fit_sequence_population` 中的 `reused_fitted_state = model_dir.exists()`。
     assert not (tmp_path / "models").exists()
-    # And the tree is discoverable for a resume without being reachable by that gate.
+    # 该目录可供恢复流程发现，但不会被上述门控路径访问。
     assert [p.name for p in tmp_path.glob(".models.*.tmp")] == [".models.deadbeef.tmp"]
 
 
 def test_the_promote_refuses_to_clobber_a_complete_fit(tmp_path: Path) -> None:
-    """Why keeping staging trees cannot corrupt a finished run.
+    """说明保留暂存目录为何不会破坏已完成的运行。
 
-    Two attempts at one training hash each hold their own tree, and the second's
-    `os.replace` raises rather than replacing the first's promoted `models/`.
+    同一个训练哈希的两次尝试各自拥有独立目录；第二次调用 `os.replace` 时会抛出异常，而不是替换第一次已提升的 `models/`。
     """
     model_dir = tmp_path / "models"
     model_dir.mkdir()
@@ -81,7 +74,7 @@ def test_the_promote_refuses_to_clobber_a_complete_fit(tmp_path: Path) -> None:
 
 
 def _staging_handler() -> ast.ExceptHandler:
-    """The `except` guarding the staged fit in `_fit_sequence_population`."""
+    """`_fit_sequence_population` 中保护暂存拟合流程的 `except` 分支。"""
     tree = ast.parse(DEEP_LEARNING.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if not isinstance(node, ast.Try):
@@ -108,10 +101,9 @@ def _names(node: ast.AST) -> set[str]:
 
 
 def test_the_handler_deletes_nothing() -> None:
-    """The regression guard the tests above cannot be.
+    """上述测试无法替代的回归保护。
 
-    They model the block; this reads it. If the `rmtree` comes back, or any other deletion
-    is added to that handler, an interrupted run goes back to costing its whole fit.
+    上述测试模拟该代码区块，而本测试会直接读取它。若重新加入 `rmtree` 或在异常处理程序中添加任何其他删除操作，中断的运行就又会导致整个拟合过程需要重做。
     """
     handler = _staging_handler()
     deleting = {"rmtree", "unlink", "rmdir", "remove"}
@@ -121,5 +113,5 @@ def test_the_handler_deletes_nothing() -> None:
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
     } | _names(handler)
     assert not (called & deleting), f"the staging tree is deleted again by {called & deleting}"
-    # It must still re-raise: swallowing the failure would register a run that never fitted.
+    # 必须继续抛出异常：若吞掉故障，就会登记一次从未完成拟合的运行。
     assert any(isinstance(n, ast.Raise) for n in ast.walk(handler))

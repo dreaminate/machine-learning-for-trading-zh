@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the typed S&P 500 option path on a reduced real prediction set."""
+"""使用缩小规模的真实预测集验证带类型定义的 S&P 500 期权处理路径。"""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def _boundary(moment) -> str:
-    """One rendering for a reduction boundary, whatever zone the artifact carries."""
+    """无论产物使用何种时区，缩减边界都采用同一种表示。"""
     return str(moment.replace(tzinfo=None) if getattr(moment, "tzinfo", None) else moment)
 
 
@@ -61,10 +61,9 @@ def _seed_real_preview_prediction(
 ) -> PredictionResult:
     if max_symbols < 2 or max_sessions < 5:
         raise ValueError("the real preview fixture requires at least two symbols and five sessions")
-    # Resolved through the registry, not read off a constructed path. The fixture republishes
-    # this frame as a complete `ret_to_expiry` validation prediction under a new identity, so a
-    # stale parquet, a partial one, or one scored on another label would enter the registry
-    # saying it is something it is not.
+    # 通过 registry 解析，而非从拼接的路径读取。测试夹具会以新身份将此数据框重新发布为
+    # 完整的 `ret_to_expiry` 验证预测，因此若读取的是过时、不完整或按其他标签评分的 parquet，
+    # registry 中对它的描述就会与实际内容不符。
     source_result = Result.open(study, source_prediction_hash)
     if not isinstance(source_result, PredictionResult):
         raise ValueError(f"{source_prediction_hash} is not a prediction result")
@@ -117,11 +116,10 @@ def _seed_real_preview_prediction(
         "folds": [fold],
         "max_symbols": max_symbols,
         "max_sessions": max_sessions,
-        # Rendered without the zone. These boundaries go into `preview_reductions`, which
-        # is part of the spec the identity is computed over, so rendering them off the
-        # artifact's own dtype would give one reduction two identities depending on
-        # whether the prediction it reduces was written before or after decision times
-        # were stored UTC-aware. The instants are the same either way.
+        # 表示中不包含时区。这些边界会进入 `preview_reductions`，后者属于计算身份所用的规格。
+        # 因此，若依据产物自身的 dtype 生成表示，同一个缩减操作就会产生两个身份，
+        # 具体取决于被缩减的预测是在决策时间改为带 UTC 时区存储之前还是之后写入的。
+        # 两种情况下的实际时刻相同。
         "date_start": _boundary(preview.get_column("timestamp").min()),
         "date_end": _boundary(preview.get_column("timestamp").max()),
     }

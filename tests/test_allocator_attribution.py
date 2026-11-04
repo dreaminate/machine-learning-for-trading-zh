@@ -1,18 +1,14 @@
-"""An allocator's name and the Sharpe printed beside it come from one row.
+"""allocator 名称和与其并列显示的 Sharpe 必须来自同一行。
 
-`BacktestExplorer.compare_allocators` ranks allocators by their MEAN Sharpe across the
-configurations each was run on. A synthesis page that took the name from that ranking and
-the number from the single highest-Sharpe allocation row was pairing two different answers:
-the sweeps vary concentration per prediction and per allocator, so the allocator with the
-best average and the allocator on the best individual row are routinely different.
+`BacktestExplorer.compare_allocators` 按每个 allocator 所运行配置的平均 Sharpe 对 allocator 排名。若 synthesis 页面从该排名读取名称，
+却从 Sharpe 最高的单条 allocation 记录读取数值，就会把两种不同结果配在一起：sweep 中每个 prediction、每种 allocator 的持仓集中度都不同，
+因此平均排名最佳的 allocator 通常并不是单条最佳记录所属的 allocator。
 
-Measured on the production registries 2026-09-07, on each case study's leading
-allocation-stage row: `etfs` printed `risk_parity` beside a Sharpe of 0.8769 that `hrp`
-produced, `sp500_equity_option_analytics` printed `mvo_ledoit_wolf` beside 2.0408, also
-`hrp`. Four of six agreed, which is why it read as correct.
+2026-09-07 在生产 registry 中检查每个案例研究排名第一的 allocation-stage 行时发现：`etfs` 将 Sharpe 0.8769 与 `risk_parity` 并列显示，
+但该数值实际由 `hrp` 产生；`sp500_equity_option_analytics` 将 2.0408 与 `mvo_ledoit_wolf` 并列显示，该数值同样来自 `hrp`。
+六个案例中有四个结果一致，因此问题看起来像是正确的。
 
-`allocation_method_of` reads the allocator off the row itself, so there is nothing to
-disagree with.
+`allocation_method_of` 会直接从记录行读取 allocator，因此不会出现信息不一致。
 """
 
 from __future__ import annotations
@@ -28,9 +24,8 @@ from case_studies.utils.strategy_analysis import allocation_method_of
 
 CASE_STUDY = "fixture_case_study"
 
-# `hrp` books the single best row and a poor second; `risk_parity` books two middling ones
-# and the better average. This is the production shape rather than a contrived one - it is
-# what a concentration sweep does when one allocator is sensitive to top_k and another is not.
+# `hrp` 的单条最佳记录 Sharpe 最高，但第二条较差；`risk_parity` 的两条记录都居中，但平均值更高。这对应生产中的实际情形，而非人为构造：
+# 当一种 allocator 对 top_k 敏感、另一种不敏感时，持仓集中度 sweep 就会产生这种结果。
 _ROWS = [
     ("bt_hrp_best", "hrp", 2.10),
     ("bt_hrp_poor", "hrp", 0.10),
@@ -79,9 +74,8 @@ def case_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             strategy: dict = {"signal": {"method": "equal_weight_top_k", "top_k": 10}}
             if allocator is not None:
                 strategy["allocation"] = {"method": allocator}
-            # The canonical shape `is_backtest_spec` recognises - version 2 with both
-            # `strategy` and `backtest_config` - because `strategy_view` reads the whole
-            # spec as the strategy block for anything else, and both readers go through it.
+            # 使用 `is_backtest_spec` 能识别的 canonical 结构，即 version 2 且同时包含 `strategy` 和 `backtest_config`；
+            # 对其他格式，`strategy_view` 会将整个 spec 当作 strategy 区块读取，而两个 reader 都会经过该逻辑。
             db.execute(
                 "INSERT INTO backtest_runs VALUES (?, 'pred', ?, 'allocation')",
                 (
@@ -97,11 +91,10 @@ def case_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_the_allocator_reported_is_the_one_on_the_highest_sharpe_row(case_dir: Path) -> None:
-    """The pair the page prints, and the two answers that used to supply it.
+    """页面显示的配对值，以及过去为其提供的两种结果。
 
-    `compare_allocators` puts `risk_parity` first because its two rows average better than
-    `hrp`'s two. The Sharpe the page prints comes from `bt_hrp_best`. Both statements are
-    true and neither is a defect; pairing them is.
+    `compare_allocators` 会将 `risk_parity` 排在首位，因为它两条记录的平均值高于 `hrp` 的两条记录。页面显示的 Sharpe 来自 `bt_hrp_best`。
+    两项单独看都正确，缺陷在于将它们配在了一起。
     """
     explorer = BacktestExplorer(CASE_STUDY, case_dir=case_dir)
     leading = explorer.best(stage="allocation", top_n=10).head(1)
@@ -119,10 +112,9 @@ def test_the_allocator_reported_is_the_one_on_the_highest_sharpe_row(case_dir: P
 def test_an_allocation_row_with_no_allocation_block_is_named_equal_weight(
     case_dir: Path,
 ) -> None:
-    """Equal weight is an allocation decision, so it is named rather than left blank.
+    """等权也是一种 allocation 决策，因此应明确命名，而不是留空。
 
-    ``reference/CASE_STUDY_PIPELINE.md`` section 12: the baseline "acts as if we didn't
-    allocate" when it did. A blank here would read as missing data.
+    ``reference/CASE_STUDY_PIPELINE.md`` 第 12 节指出：baseline 实际执行了 allocation，却"acts as if we didn't allocate"。此处若留空就会被理解为缺少数据。
     """
     assert allocation_method_of(CASE_STUDY, "bt_baseline") == "equal_weight"
 
@@ -131,5 +123,5 @@ def test_an_allocation_row_with_no_allocation_block_is_named_equal_weight(
 def test_an_absent_row_answers_with_nothing_rather_than_raising(
     case_dir: Path, backtest_hash: str | None
 ) -> None:
-    """A case study with no allocation stage has no allocator, which is not an error."""
+    """没有 allocation stage 的案例研究没有 allocator，这并不算错误。"""
     assert allocation_method_of(CASE_STUDY, backtest_hash) == ""

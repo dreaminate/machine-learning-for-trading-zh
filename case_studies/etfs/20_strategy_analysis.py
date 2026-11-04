@@ -14,51 +14,33 @@
 # ---
 
 # %% [markdown]
-# # ETFs - Strategy Analysis
+# <a id="etfs---strategy-analysis"></a>
 #
-# This notebook reads the ETF case study's whole registered pipeline - every backtest from the
-# signal sweep through the risk overlay - and turns it into one strategy assessment. Every metric
-# carries a block-bootstrap confidence interval, every comparison between two strategies goes
-# through a paired bootstrap rather than a difference of point estimates, and the holdout closure
-# is read the same way. Comparison across case studies is Chapter 20's subject.
+# # ETF——策略分析
 #
-# **Learning objectives**
+# 本 notebook 读取 ETF 案例研究中已登记的完整流程——从信号搜索到风险覆盖的所有回测——并据此形成策略评估。每个指标都附有区块自助法置信区间；两个策略之间的每项比较都使用
+# 配对自助法，而非直接比较点估计差值；留出集闭环也采用同样方法。跨案例研究的比较属于第 20 章的主题。
 #
-# - Read uncertainty-aware backtest metrics - Sharpe with its interval, PSR, DSR - from the
-#   registry rather than transcribing point estimates.
-# - Trace one strategy configuration through the four pipeline stages
-#   (signal to allocation → cost → risk) with paired-bootstrap stage
-#   transitions.
-# - Use the equal-weight ETF universe benchmark, sliced into validation and holdout periods, for
-#   both the equity-curve overlay and the holdout strategy-versus-benchmark paired test.
-# - Layer 1 + Layer 2 benchmark-aware diagnostics: PortfolioAnalysis
-#   alpha/beta/IR against the equal-weight universe, plus an FF5+MOM
-#   factor attribution with placebo-portfolio control. The cross-asset
-#   ETF universe (equities / bonds / commodities / currencies) means
-#   factor R² is structurally limited; the placebo benchmark separates
-#   universe-driven from selection-driven factor exposure.
+# **学习目标**
 #
-# **Book reference**: Chapter 20, §20.1 (the §9 handoff feeds Ch20's
-# cross-case-study aggregation).
+# - 从登记表读取带有不确定性评估的回测指标——带区间的 Sharpe、PSR、DSR——而非抄录点估计。
+# - 通过配对自助法阶段过渡，跟踪一个策略配置经过四个流程阶段（信号 → 资产配置 → 成本 → 风险）。
+# - 将 ETF 投资范围的等权基准切分为验证期和留出期，用于权益曲线叠加图以及留出集策略与基准的配对检验。
+# - 分层计算基准感知诊断：使用 PortfolioAnalysis 计算相对于等权投资范围的 alpha/beta/IR，并通过安慰剂投资组合控制进行 FF5+MOM 因子归因。跨资产 ETF 投资范围
+#   （股票 / 债券 / 商品 / 货币）意味着因子 R² 从结构上受到限制；安慰剂基准可以区分因子暴露是由投资范围驱动还是由选择驱动。
 #
-# **Prerequisites**: case-study pipeline through `19_holdout_backtest`;
-# the locked registry (`case_studies/etfs/run_log/registry.db`).
+# **书中参考**：第 20 章，§20.1（§9 的交接结果会用于第 20 章跨案例研究汇总）。
 #
-# **Scope**: no training and no re-backtesting. It does write two derived tables,
-# `cohort_metrics` and `backtest_paired_metrics`, which is deliberate rather than a read-only
-# scope.
+# **前置条件**：案例研究流程已运行至 `19_holdout_backtest`；登记表已锁定（`case_studies/etfs/run_log/registry.db`）。
 #
-# Both tables are derived from backtests that already exist - selection-bias statistics over the
-# cohorts, and paired-bootstrap comparisons between registered return series. Nothing is refitted
-# and no backtest is added. Producing them in a chapter-20 notebook looping over every case study
-# would make a case study's own strategy analysis unreadable until a later chapter had been run,
-# and leave both tables empty for any reader working the case study in order.
-# A stage that cannot be read without running a chapter that comes after it is not a stage. So the
-# notebook that has every stage in front of it produces them, and re-running it recomputes only
-# what is missing.
+# **范围**：不训练模型、不重新回测。但会有意写入两个派生表 `cohort_metrics` 和 `backtest_paired_metrics`，所以这并非只读操作。
+#
+# 两张表都从已有回测中推导：分组层面的选择偏差统计，以及登记收益序列之间的配对自助法比较。不重新拟合，也不增加回测。如果在第 20 章遍历每个案例研究的 notebook 中生成这两张表，
+# 那么案例研究自身的策略分析要等后续章节运行后才能读取；按顺序学习案例研究的读者也会发现这两张表都是空的。
+# 如果一个阶段必须等到运行后续章节才能读取，它就不算一个阶段。因此，由已经汇总所有阶段的 notebook 生成两张表；重跑时只重算缺失部分。
 
 # %%
-"""ETFs - Strategy Analysis."""
+"""ETF——策略分析。"""
 
 import json
 import sqlite3
@@ -68,9 +50,8 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-# ml4t.diagnostic loads cudart; torch must import first, so its bundled runtime wins symbol
-# resolution. Imported for that side effect alone, which ruff cannot see - without the noqa
-# a dead-import sweep deletes it and the notebook fails on the cudart load.
+# ml4t.diagnostic 会加载 cudart；必须先导入 torch，使其捆绑的运行时优先参与符号解析。此导入仅用于这一副作用，ruff 无法识别；若没有 noqa，清理未使用导入时会删除它，
+# 随后 notebook 就会在加载 cudart 时失败。
 import torch  # noqa: F401
 import yaml
 from ml4t.diagnostic.evaluation import PortfolioAnalysis
@@ -119,25 +100,20 @@ from utils.paths import get_case_study_dir, get_output_dir
 from utils.style import show_with_alt
 
 # %% tags=["parameters"]
-# MAX_SYMBOLS is gone. Nothing below read it, and a declared cap the run does not apply is
-# worse than no cap: a reader who sets it gets a full run and no warning. The two names that
-# remain are read - `_declares_tier_and_workspace` (tests/pm_helpers.py) looks for exactly
-# this pair - which is why they stay bound although nothing below references them. Without
-# them the canonical branch regenerates in place, which needs symlinks a CI checkout has not
-# got.
+# MAX_SYMBOLS 已移除。下方没有读取它，而且声明却未实际应用的上限比没有上限更糟：读者设置该值后仍会执行完整运行，且不会收到警告。保留的两个名称会被读取——
+# `tests/pm_helpers.py` 中的 `_declares_tier_and_workspace` 会专门查找这一对变量——因此即使下方没有引用它们，也必须保持绑定。若没有它们，规范分支会在原地重新生成内容，
+# 而这需要 CI 检出目录中不存在的符号链接。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 
 # %% [markdown]
-# The study is opened before any path or registry read. Under the preview tier, opening it
-# activates a workspace and rewrites `ML4T_OUTPUT_DIR` process-wide; a `CASE_DIR` or a
-# `BacktestExplorer` built first would address the released registry while everything after it
-# reads the preview one.
+# 在读取任何路径或登记表之前，先打开研究。在预览层级下打开研究会激活工作区，并在整个进程范围内重设 `ML4T_OUTPUT_DIR`；如果提前创建 `CASE_DIR` 或
+# `BacktestExplorer`，它们就会指向已发布登记表，而之后的操作会读取预览登记表。
 
 # %%
 CASE_STUDY = "etfs"
 PRIMARY_LABEL = "fwd_ret_21d"
-PERIODS_PER_YEAR = 252  # NYSE calendar, daily bars
+PERIODS_PER_YEAR = 252  # NYSE 交易日历，日线 bar
 study = open_study(CASE_STUDY, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 CASE_DIR = get_case_study_dir(CASE_STUDY)
 OUTPUT_DIR = get_output_dir(20, CASE_STUDY)
@@ -150,12 +126,8 @@ explorer = BacktestExplorer(CASE_STUDY)
 print(explorer)
 
 # %% [markdown]
-# **Which prediction sets their publishers still stand behind.** A refit publishes a second
-# generation under the same population name, and the generation it replaced stays in the registry:
-# complete, current under a schema version that has not moved, and carrying every backtest the
-# previous sweep registered for it. The configuration this notebook describes is chosen by
-# backtest Sharpe over that pool, so without the lineage the analysis can be about a strategy the
-# case study no longer publishes.
+# **哪些预测集仍受到其发布者认可。**重新拟合会在同一模型群体名称下发布新一代，被替代版本仍会留在登记表中：保持完整、模式版本未变，并包含之前搜索为其登记的所有回测。
+# 本 notebook 描述的配置，是在这一候选池中按回测 Sharpe 选出的；如果不检查沿革，分析对象就可能是案例研究已不再发布的策略。
 
 # %%
 LIVE_PREDICTIONS = (
@@ -173,9 +145,8 @@ if not LIVE_PREDICTIONS:
     )
 print(f"Live prediction sets: {len(LIVE_PREDICTIONS):,}")
 
-# Both derived tables fill in two waves - stage transitions once allocation, cost and risk have
-# run, holdout kinds only once the holdout has been evaluated - so the predicate is whether every
-# kind this notebook reads is present, not whether anything is.
+# 两张派生表会分两批填充——资产配置、成本和风险阶段运行后才会生成阶段转换指标；留出集评估完成后才会生成留出类指标——因此，检查条件应当是本 notebook 会读取的每种类型是否
+# 均已存在，而非是否至少存在任意结果。
 PAIRED_KINDS = (
     "signal_leader",
     "allocation_leader",
@@ -187,7 +158,7 @@ COHORT_TYPES = ("family", "stagelabel", "label")
 
 
 def _derived_table_state() -> tuple[set[str], set[str]]:
-    """Which paired kinds and cohort granularities the registry already holds."""
+    """读取登记表中已存在的配对指标类型和分组粒度。"""
     with sqlite3.connect(str(CASE_DIR / "run_log" / "registry.db")) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         kinds = (
@@ -207,23 +178,16 @@ def _derived_table_state() -> tuple[set[str], set[str]]:
 
 
 def _stale_derived_rows(live: list[str]) -> tuple[int, int]:
-    """Derived rows built over anything this notebook does not report as live.
+    """统计使用本 notebook 不报告为当前有效的数据构建的派生行。
 
-    Presence of every enum value says the tables were built; it does not say they were built
-    over the population this notebook reports. A refit retires the generation a previous run
-    led with, and its cohort and paired rows survive intact under those same enum values.
+    每个枚举值均存在，只能说明这些表已构建，不能说明它们使用的是本 notebook 当前报告的模型群体。重新拟合会使上一轮运行选出的模型代次退役，但其分组和配对结果行会在相同枚举值下完整保留。
 
-    A leader and a challenger are the visible halves. A cohort is also stale when a retired
-    prediction is one of the variants the correction was computed over - the leader can be
-    live while the trial count and the deflated Sharpe are not - and a pair is also stale
-    when its benchmark side is retired, which is the side the difference is measured
-    against. `member_digest` records the cohort's members, so a cohort whose digest is
-    absent cannot be shown to be live either and is recomputed rather than trusted.
+    领先项和挑战项是可见的两部分。若某个退役预测属于校正过程使用的变体，分组结果也会过期——领先项可能有效，但试验次数和 Deflated Sharpe 已基于过期数据；
+    如果配对结果的基准侧已退役，该配对结果也会过期，因为差值是相对于基准侧测量的。`member_digest` 记录分组成员，因此若摘要缺失，也无法证明该分组仍然有效，
+    会重新计算而非直接信任。
 
-    Cohort membership is not queryable here - `backtest_runs` carries neither label nor
-    family - so the membership test is that the cohort's stage still holds a retired
-    backtest at all. `compute_and_register` refreshes the whole table rather than one row,
-    so triggering it too readily costs a recompute and can never report a stale number.
+    此处无法查询分组成员——`backtest_runs` 不包含标签或模型系列——因此成员有效性通过检查该分组所属阶段是否仍存在退役回测来判断。
+    `compute_and_register` 会刷新整张表，而非单行，因此不应过于频繁地触发重算；否则只会增加重算成本，但不会报告过期数值。
     """
     with sqlite3.connect(str(CASE_DIR / "run_log" / "registry.db")) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -269,14 +233,9 @@ def _stale_derived_rows(live: list[str]) -> tuple[int, int]:
     return stale_cohort, stale_paired
 
 
-# §1 reports the configuration the validation stages ranked first, and the paired-metrics
-# producer below has to be told what it is. Left to itself the producer ranks the registry on
-# raw Sharpe, which is a second selector beside this one - it applies neither the common-support
-# re-ranking a conformal candidate forces nor the restrictions the resolver holds. The two agree
-# on this registry today, which is why the published rows are right; etfs now has a second fully
-# backtested label, so agreement is a fact about this registry rather than a property of either
-# ranking. So the selection is resolved here, before anything is written, and the two rankings
-# are required to agree rather than assumed to.
+# §1 会报告验证阶段排名第一的配置，下方的配对指标生成器也必须接收这个配置。若不指定，生成器会按原始 Sharpe 对登记表排序，这就会在此处之外再增加一条选择规则——
+# 它既不会执行 conformal 候选项要求的共同样本重排，也不会采用解析器的筛选限制。目前在此登记表上，两种排序结果一致，因此已发布行正确；但 etfs 现在有第二个全覆盖回测标签，
+# 所以这种一致性只是该登记表的事实，而非任一排名方法的固有性质。因此，此处会在任何写入发生前解析所选配置，并要求两种排名一致，而非默认它们一致。
 
 # %%
 _HOLDOUT_STAGES = ("signal", "allocation", "risk_overlay")
@@ -298,20 +257,15 @@ TOP_HASH = top_signal.row(0, named=True)["backtest_hash"]
 TOP_PHASH = top_signal.row(0, named=True)["prediction_hash"]
 RANK1_FAMILY = top_signal.row(0, named=True)["family"]
 RANK1_CONFIG = top_signal.row(0, named=True)["config_name"]
-# Every label the case study declares is backtested equal-weight and competes here; what wins
-# decides the label everything below is keyed to. Reading `labels.primary` instead was only ever
-# right by coincidence, and etfs has a second fully backtested label, so the coincidence is not
-# one to rely on. The primary is kept as the declared value, to say when the two differ.
+# 案例研究声明的每个标签都会以等权方式回测并参与此处竞争；胜出的标签决定下方所有内容所使用的标签。若读取 `labels.primary`，过去只是偶然得到正确结果；etfs 现在有
+# 第二个已完整回测的标签，因此不能依赖这种巧合。保留声明的主标签，是为了指出它与实际获胜标签何时不同。
 SELECTED_LABEL = top_signal.row(0, named=True)["label"]
 
-# The resolver is given the same field, not the whole registry: it re-ranks on common timestamp
-# support wherever a conformal candidate is present, so a row this notebook never admitted would
-# otherwise decide how far the intersection reaches and therefore which admitted row wins.
+# 向解析器传入的是同一字段，而非整个登记表：只要存在 conformal 候选项，它就会依据共同时间戳样本重新排名；否则，此 notebook 未准入的行会决定共同样本能延伸到哪里，
+# 进而影响已准入行中的赢家。
 #
-# `resolve_solvent_carrier` rather than the bare lineage resolver, so a selected configuration whose
-# equity reached zero is refused rather than reported. A long-short book with no margin call keeps
-# compounding through zero, so every metric it reports after that point - including a Sharpe high
-# enough to top a ranking - is arithmetic on a balance that no longer exists.
+# 使用 `resolve_solvent_carrier`，而非普通沿革解析器，这样权益已降至零的所选配置会被拒绝，而非报告。没有追加保证金要求的多空组合可以在权益穿过零后继续复利；
+# 因此，此后报告的每项指标——包括高到足以登顶的 Sharpe——都是基于已不存在余额的算术结果。
 CARRIER = resolve_solvent_carrier(CASE_STUDY, admitted=ADMITTED)
 if CARRIER["val_backtest_hash"] != TOP_HASH:
     raise RuntimeError(
@@ -347,9 +301,7 @@ if missing_kinds or stale_paired:
         if missing_kinds
         else f"{stale_paired} pair(s) challenged by a retired prediction"
     )
-    # `replace_all=False` is additive: the pairs this call does not produce stay. That is
-    # what this notebook has always done, and it is stated now because the argument
-    # decides what the table a reader loads below contains.
+    # `replace_all=False` 表示采用追加方式：本次调用未生成的配对记录会保留。这是本 notebook 一贯的行为；此处特意说明，因为该参数决定读者下方加载的表格内容。
     rows = populate_paired_metrics(
         CASE_STUDY,
         prediction_hashes=LIVE_PREDICTIONS,
@@ -364,19 +316,12 @@ else:
         "challenger is live, nothing recomputed"
     )
 
-# Both producers are additive: they write the rows this run's population produces and leave
-# every other row where it is. So the rebuild above cannot remove a cohort or a pair built over
-# a generation that has since been retired, and re-checking only which *kinds* are present would
-# report a table that still holds them as clean. The staleness check is run again and its
-# residual stated.
+# 两个生成器都采用追加方式：只写入本次运行模型群体产生的行，其余行保持不变。因此，上方重建不会删除基于现已退役代次构造的分组或配对结果；若只重新检查存在的*类型*，
+# 仍含有这些过期数据的表会被误报为干净。这里会再次执行过期检查，并报告剩余过期行。
 #
-# Neither producer is asked to prune. `_prune_paired_metrics` deletes the complement of what a
-# run wrote, and a run scoped to one label's live predictions has not written the pairs Chapter
-# 20 registered for the other labels - pruning to that partial set would delete them. The rows
-# are inert for this notebook either way: every reader below resolves a pair by an explicit
-# challenger hash taken from the live lineage, never by scanning the table, so a stale row has
-# nothing here that would read it. It is stated rather than ignored because that is a property
-# of this notebook's readers and not of the table.
+# 这两个生成器都不会执行清理。`_prune_paired_metrics` 会删除本次运行未写入的行；而限定为单个标签当前有效预测的运行，并未写入第 20 章为其他标签登记的配对数据——
+# 若按这个部分集合清理，就会误删它们。无论如何，这些行不会影响本 notebook：下方每个读取器都会根据当前沿革中明确的挑战者哈希来解析配对记录，而非扫描整张表；
+# 因此这里没有读取任何过期行的操作。特此说明而不忽略，是因为这是本 notebook 读取器的性质，并非表本身的性质。
 residual_cohort, residual_paired = _stale_derived_rows(LIVE_PREDICTIONS)
 if residual_cohort or residual_paired:
     print(
@@ -389,14 +334,12 @@ else:
 have_kinds, have_cohorts = _derived_table_state()
 STILL_MISSING_KINDS = sorted(set(PAIRED_KINDS) - have_kinds)
 if STILL_MISSING_KINDS:
-    # Named rather than left to surface as an empty frame eight cells later. The holdout kinds
-    # are absent until the holdout has been evaluated, which is a stage that has not run rather
-    # than a failure of this one.
+    # 直接列出缺失类型，而不是等到八个单元之后因空数据框而报错。留出类数据在留出集评估前不存在；这是尚未运行该阶段，而非本阶段失败。
     print(f"  still unavailable: {', '.join(STILL_MISSING_KINDS)}")
 
 
 def _fmt_ci(point: float | None, lo: float | None, hi: float | None, fmt: str = ".3f") -> str:
-    """Compact `point [lo, hi]` formatter with NULL-safety."""
+    """简洁格式化 `point [lo, hi]`，并安全处理 NULL。"""
     if point is None:
         return "-"
     p = format(point, fmt)
@@ -409,28 +352,20 @@ def _fmt(val: float | None, fmt: str = ".4f") -> str:
     return "-" if val is None else format(val, fmt)
 
 
-# The stage transitions below are read off `champion_lineage`, which takes the highest-Sharpe
-# backtest at each stage independently. Two consecutive entries therefore share a prediction and
-# nothing else: `populate_paired_metrics` says so where it builds them - "the pair is a stage
-# comparison, not a demonstrated parent and child". Nothing in `backtest_paired_metrics` records
-# which axes moved, so a difference produced by three simultaneous changes and one produced by a
-# single change are stored identically and read alike.
+# 下方阶段转换从 `champion_lineage` 读取，该函数会在每个阶段分别选取 Sharpe 最高的回测。因此，连续两个条目共享的是预测，而非其他内容：
+# `populate_paired_metrics` 在生成配对时也指出，“配对表示阶段比较，而非已证实的父子关系”。`backtest_paired_metrics` 不记录哪些维度发生了变化，因此由三个维度同时变化造成的差异，
+# 与仅一个维度变化造成的差异会以相同方式保存和呈现。
 #
-# The cost stage makes that concrete rather than theoretical. `cost_sensitivity` is a monotone
-# grid - the same strategy priced at seventeen cost levels - so its Sharpe maximum is the
-# zero-cost point by construction, in this case study and in every other. Taking it as "the cost
-# stage's leader" makes the allocation-to-cost transition a comparison of the same returns with
-# friction switched off, and reports the saving as a gain the cost model contributed. Its interval
-# is tight and its p-value is zero because the two series are nearly identical, which is a
-# property of the comparison rather than evidence for it.
+# 成本阶段将这一点从理论问题变成了实际问题。`cost_sensitivity` 是单调网格——对同一策略按 17 个成本水平定价——因此在本案例研究及其他案例中，Sharpe 最大值必然对应零成本。
+# 若把它当作“成本阶段领先者”，就会让资产配置到成本阶段的转换变成对同一收益序列在关闭摩擦成本前后的比较，并把节省的成本误报成成本模型带来的收益。该比较的区间很窄、
+# p 值为零，是因为两个序列几乎相同；这反映的是比较方法本身，而非证据。
 #
-# So each transition prints the axes that actually differ, and the reading is qualified when more
-# than one of them moved.
+# 因此，每个阶段转换都会打印实际发生变化的维度；若多个维度同时变化，解读时就会作相应限定。
 _COST_KEYS = ("commission", "slippage")
 
 
 def _axes(backtest_hash: str) -> dict:
-    """The comparable axes of one registered backtest, read from its stored specification."""
+    """从已保存规格中读取某个已登记回测的可比较维度。"""
     with sqlite3.connect(str(CASE_DIR / "run_log" / "registry.db")) as db:
         row = db.execute(
             "SELECT spec_json FROM backtest_runs WHERE backtest_hash = ?", (backtest_hash,)
@@ -451,7 +386,7 @@ def _axes(backtest_hash: str) -> dict:
 
 
 def _priced(axes: dict) -> bool:
-    """Whether this backtest charges anything at all to trade."""
+    """判断该回测是否计入任何交易成本。"""
     for key in _COST_KEYS:
         model = json.loads(axes.get(key) or "{}")
         if any(type(v) in (int, float) and v > 0 for v in model.values()):
@@ -460,32 +395,28 @@ def _priced(axes: dict) -> bool:
 
 
 def _changed(challenger_hash: str, benchmark_hash: str) -> list[str]:
-    """Which axes differ between a transition's two sides, in reading order."""
+    """按阅读顺序返回一次阶段转换两侧的不同维度。"""
     chal, bench = _axes(challenger_hash), _axes(benchmark_hash)
     if not chal or not bench:
         return []
     moved = [name for name in chal if chal[name] != bench[name]]
-    # The two cost keys always move together here and name one decision, so they read as one.
+    # 这里的两个成本字段总是一起变化，且表示同一个决策，因此合并为一个维度。
     if set(_COST_KEYS) <= set(moved):
         moved = [m for m in moved if m not in _COST_KEYS] + ["cost model"]
     return moved
 
 
 # %% [markdown]
-# ## §1 What the strategy phase inherits
+# <a id="1-what-the-strategy-phase-inherits"></a>
 #
-# The strategy phase does not choose a model. It receives one: **the configuration with the
-# highest validation backtest Sharpe** across the holdout-eligible stages, where a configuration
-# is the whole package - model, label, feature set, backtest settings and any risk overlay - and
-# the checkpoint is part of it. Everything below describes that one configuration rather than
-# comparing candidates. Note which metric selected it: not the information coefficient, which
-# orders nothing here, and not a chapter's headline figure. [`13_model_analysis`](13_model_analysis.ipynb)
-# is where the population was described; the choosing happened in the backtest stages.
+# ## §1 策略阶段继承了什么
 #
-# The prediction-side information coefficient printed below is the upstream prior on everything
-# that follows. If the ranking the strategy trades on is not credibly different from zero, a
-# strategy Sharpe that looks good is a fact about the portfolio construction and the window rather
-# than about the signal - and the interval on the IC is what says which case this is.
+# 策略阶段不会选择模型，而是接收一个已经选出的配置：**在所有符合留出资格的阶段中验证集回测 Sharpe 最高的配置**。配置是一个完整组合——模型、标签、特征集、回测设置及任何风险覆盖——
+# 检查点也是其中一部分。下方内容都描述这一个配置，而非比较候选项。请注意选择依据：不是在此处无法进行排序的信息系数，也不是某一章的标题数值。模型群体的说明见
+# [`13_model_analysis`](13_model_analysis.ipynb)；实际选择发生在回测阶段。
+#
+# 下方打印的预测 IC 是所有后续分析的上游先验信息。如果策略交易所依据的排序无法可信地与零区分，那么看起来不错的策略 Sharpe 反映的就是组合构建和窗口特性，而非信号本身；
+# IC 区间会说明属于哪种情况。
 
 # %%
 _db = CASE_DIR / "run_log" / "registry.db"
@@ -508,33 +439,24 @@ print(f"  n_days = {int(ic_ndays)}, pct_positive = {ic_pct:.1%}")
 print(f"  CI status: {ci_status(ic_lo, ic_hi)}")
 
 # %% [markdown]
-# **Read the interval, not the point.** A daily-pooled IC is an average of many daily rank
-# correlations on an overlapping label, so consecutive days are dependent and the HAC correction is
-# what makes its interval mean anything. Whether that interval clears zero is the question; the
-# magnitude is small on this panel either way, because the instruments are themselves diversified
-# and there is little idiosyncratic variation left to rank.
+# **阅读区间，而非点估计。**按日汇总的 IC 是许多每日排序相关性的平均值，且标签彼此重叠，因此相邻日期之间存在依赖；HAC 修正使其区间具有意义。关键问题是区间是否越过零；
+# 无论如何，该面板上的数值都较小，因为这些工具本身已分散化，剩余可用于排序的特质变动很少。
 #
-# **What follows from each answer.** An interval clearing zero sets the expectation that the
-# strategy Sharpe in §3 should also be credible, and makes it worth asking what went wrong if it is
-# not. An interval spanning zero says the opposite: whatever §3 reports has no upstream support,
-# and a good Sharpe there needs explaining rather than celebrating.
+# **两种答案分别意味着什么。**如果区间不包含零，就预期 §3 中的策略 Sharpe 也应可信；若并非如此，就值得追问原因。若区间跨过零，则意味着相反：§3 中报告的结果没有上游
+# 支持，即使 Sharpe 看起来不错，也应先解释原因，而非庆祝结果。
 #
-# **Kill conditions are not declared in `setup.yaml`.** §9 evaluates two universal gates: the
-# validation Sharpe interval's lower bound against zero, and the holdout strategy-versus-equal-
-# weight paired interval against zero on the negative side. Both are reported as pass, partial or
-# fail, and neither is a judgement on the strategy.
+# **`setup.yaml` 中没有声明淘汰条件。**§9 会评估两项通用门槛：验证 Sharpe 区间下界是否高于零，以及留出集策略与等权基准的配对区间是否在负方向越过零。两项都报告为通过、
+# 部分通过或失败，且均不构成对策略的主观评判。
 
 # %% [markdown]
-# ## §2 Where the leader sits in the search that produced it
+# <a id="2-where-the-leader-sits-in-the-search-that-produced-it"></a>
 #
-# A leader is the maximum of a search, and the maximum of a search is not the same quantity as the
-# performance of a strategy chosen in advance. The table below puts it back in context: how many
-# backtests the signal stage produced, where their Sharpe ratios fell, and how far above the middle
-# of that distribution the leader sits.
+# ## §2 领先配置在其搜索中的位置
 #
-# The wider that distribution and the more configurations in it, the more of the leader's margin is
-# attributable to having looked. §9's selection-adjusted statistics price that directly; this
-# section is where the shape it prices becomes visible.
+# 领先配置是搜索结果的最大值，而搜索最大值与预先选定策略的表现并非同一个量。下表将其放回搜索背景中：信号阶段进行了多少次回测，Sharpe 分布如何，以及领先配置高于分布
+# 中间位置多少。
+#
+# 分布越宽、配置越多，领先配置的优势中由搜索过程本身带来的部分就越大。§9 的选择调整统计会直接对其定价；本节则展示这些统计所评估的分布形态。
 
 # %%
 ctx = explorer.search_context("signal", prediction_hashes=LIVE_PREDICTIONS)
@@ -629,21 +551,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **The median and the maximum answer different questions, which is why both are drawn.** A
-# family's median says what a configuration drawn from it typically does; its maximum says what its
-# strongest one did, and the strongest is what a search returns. A family whose maximum stands far above
-# its own median is a family whose leader is mostly a draw from a wide distribution.
+# **中位数和最大值回答的是不同问题，因此图中同时画出了二者。**某个模型系列的中位数表示从中抽取一个配置通常会取得怎样的表现；最大值表示其中最强配置的表现，而搜索返回的正是最强配置。若某个系列的最大值远高于其中位数，说明该系列的领先配置很可能是从较宽的分布中抽中的。
 #
-# **Where the families sit relative to each other matters less than how much they overlap.** Read
-# the interquartile bars: where they cover each other, the ordering between those families is not
-# something the signal stage decided, and the selected configuration's family may hold that
-# position because of the stages that came after rather than because of the signal.
+# **各模型系列彼此所处的位置，不如它们重叠的程度重要。**观察四分位区间条：当它们相互覆盖时，这些系列之间的排序并非由信号阶段决定；所选配置所属系列取得该位置，可能是后续阶段的结果，而非信号本身造成的。
 #
-# **The lineage waterfall below is where that is settled.** It tracks one prediction through
-# signal, allocation, cost and risk, so a leader that arrives in the lead late - lifted by portfolio
-# construction rather than by its ranking - is visible as a rising line rather than as a high
-# starting point. Neither shape is better; they are different claims about where the performance
-# came from.
+# **下方的沿革瀑布图会进一步说明这一点。**它跟踪一个预测依次经过信号、资产配置、成本和风险阶段的表现，因此，如果某个领先配置是在后续阶段才因组合构建而上升，而不是凭借信号排序从高位起步，图中就会表现为一条上升线。两种形态没有优劣之分；它们表达的是业绩来源不同。
 
 # %%
 lineage = explorer.champion_lineage(TOP_PHASH)
@@ -670,13 +582,8 @@ show_with_alt(
 )
 
 # %%
-# Stage-transition deltas via load_paired_metrics — never recompute paired
-# metrics inline. ETFs is one of the few CSs whose rank-1 prediction has
-# all four pipeline stages registered against it, so each transition has
-# a populated paired row.
-# The pairs are the consecutive stages this prediction actually has, taken in
-# STAGE_SEQUENCE order, which is the order the backtests run: size positions,
-# apply risk controls, then measure what realistic costs take off the winner.
+# 阶段转换差值通过 load_paired_metrics 读取——绝不在此处内联重算配对指标。ETFs 是少数几个为排名第一的预测登记了完整四阶段结果的案例之一，因此每个转换都有对应的配对行。
+# 配对按该预测实际经历的连续阶段构造，并遵循 `STAGE_SEQUENCE` 顺序，也就是回测运行顺序：确定仓位、应用风险控制，然后衡量实际成本从领先策略中削去了多少收益。
 present = [s for s in STAGE_SEQUENCE if lineage.get(s)]
 for stage_name in STAGE_SEQUENCE:
     if lineage.get(stage_name) is None:
@@ -684,11 +591,8 @@ for stage_name in STAGE_SEQUENCE:
 for prev_stage, stage_name in zip(present, present[1:]):
     kind = f"{prev_stage}_leader"
     stage_info = lineage[stage_name]
-    # champion_lineage selects each stage independently, so two entries can be
-    # siblings rather than parent and child. The producer writes a paired row
-    # only where the later stage carries the earlier one's whole strategy
-    # prefix; asking for one it declined to write is normal, and the reason is
-    # worth naming rather than reporting as a missing row.
+    # champion_lineage 会独立选择各阶段的配置，因此两个条目可能是同级项，而非父项与子项。只有当后续阶段保留前一阶段的完整策略前缀时，生成器才会写入配对行；它未写入配对行是正常的，
+#    值得说明原因，而非报告成记录缺失。
     if not descends_from(
         stage_info.get("_strategy", {}),
         lineage[prev_stage].get("_strategy", {}),
@@ -721,7 +625,7 @@ for prev_stage, stage_name in zip(present, present[1:]):
     print(f"  axes that differ: {', '.join(moved) if moved else 'none'}")
     chal_axes, bench_axes = _axes(stage_info["backtest_hash"]), _axes(r["benchmark_hash"])
     if "cost model" in moved and _priced(bench_axes) and not _priced(chal_axes):
-        # Read the other way round, which is the direction the comparison supports.
+        # 反向解读，这才是该比较所支持的方向。
         print(
             f"  the challenger is the frictionless member of the cost grid and the benchmark is "
             f"priced, so what this measures is the price of friction: {r['sharpe_diff']:.3f} "
@@ -735,27 +639,16 @@ for prev_stage, stage_name in zip(present, present[1:]):
     print()
 
 # %% [markdown]
-# Read the transitions printed above against the order the backtests run:
-# positions are sized, risk controls are applied to the sized strategy, and
-# costs are charged against the strategy that survives both. Each printed row
-# compares a stage against the leader of the stage before it, so a positive
-# `sharpe_diff` is what that one step added and nothing else.
+# 结合回测执行顺序阅读上方打印的阶段转换：先确定仓位规模，再对该策略应用风险控制，最后对通过前两项的策略计入成本。每一行都是某阶段与前一阶段领先项的比较，因此正的
+# `sharpe_diff` 只表示这一步本身增加的部分。
 #
-# Two readings need care. A confidence interval that straddles zero means the
-# step's contribution is not resolved at this sample - the point estimate still
-# says which way it leaned, and `prob_challenger_wins` says how often it led
-# across bootstrap draws, but neither is a rejection. And a transition reported
-# as siblings rather than a pair is not a gap in the evidence: the two stages
-# were selected independently and the later one does not carry the earlier
-# one's configuration, so their difference mixes the stage with everything else
-# that differs between them, and no paired row is written for it.
+# 两项解读需要谨慎。置信区间跨过零，说明当前样本无法确定该阶段的贡献——点估计仍表示倾向方向，`prob_challenger_wins` 表示自助抽样中挑战者获胜的频率，但二者都不能构成拒绝结论。
+# 若转换被报告为同级项而非配对项，也不表示证据缺失：这两个阶段分别独立选择，后续阶段并未承接前一阶段的配置，因此二者差值混合了阶段变化及其余所有差异，
+# 所以不会为其写入配对行。
 
 # %%
-# The stage is named rather than defaulted. This notebook plots one line per
-# allocator, so it wants the allocation stage, and it happens to be what the old
-# default gave it - but most predictions in this registry hold signal rows and no
-# allocation rows, so a carrier that had not been through the allocator menu used
-# to make this cell raise with the stage nowhere in the call.
+# 阶段会显式指定，而非使用默认值。本 notebook 为每个配置器绘制一条曲线，因此需要资产配置阶段；旧默认值恰好返回这一阶段——但登记表中大多数预测只有信号阶段行，没有资产配置行，
+# 因此，如果所选配置尚未通过配置器菜单，旧代码会在调用中没有写明阶段时导致本单元报错。
 conc_df = explorer.concentration_curve(TOP_PHASH, stage="allocation")
 if not conc_df.is_empty():
     fig = plot_concentration_curve(conc_df)
@@ -771,27 +664,19 @@ else:
     print("No concentration data - allocation stage absent for this prediction.")
 
 # %% [markdown]
-# **Concentration is the portfolio decision the ranking does not make.** Holding fewer funds uses
-# more of the signal's confidence and less of the universe's diversification; holding more does the
-# reverse. On a cross-asset universe that trade has a second edge, because the funds are drawn from
-# equities, bonds, commodities and currencies, and a tight selection can end up inside one of those
-# rather than across them.
+# **集中度是排序本身没有作出的组合决策。**持有更少基金会更多依赖信号置信度、更少利用投资范围的分散化；持有更多则相反。对跨资产投资范围而言，这一取舍还有另一个特点：
+# 基金来自股票、债券、商品和货币；若选择过于集中，最终持仓可能落在其中单一类别，而非横跨各类资产。
 #
-# The curve is read for where it flattens rather than for its maximum. A maximum picked off this
-# scan is a selection over the same validation window everything else was selected on, and the
-# concentration the lineage actually uses is the one the allocation stage registered.
+# 阅读曲线时应关注其趋平的位置，而非最大值。从该扫描中选最大值，就相当于在其他所有选择所用的同一验证窗口上再次选择；实际沿革采用的集中度，则是资产配置阶段登记的集中度。
 
 # %% [markdown]
-# ## §3 What the strategy earned, with its uncertainty
+# <a id="3-what-the-strategy-earned-with-its-uncertainty"></a>
 #
-# One strategy, one validation window, every figure with the interval the block bootstrap gives it.
-# The block bootstrap rather than an independent one because daily strategy returns are serially
-# dependent, and resampling them independently would produce an interval far tighter than the data
-# support.
+# ## §3 策略收益及其不确定性
 #
-# The equity overlay puts the strategy against the equal-weight ETF universe over the same dates.
-# That benchmark is the honest comparator for this case study: it holds the same instruments with
-# no model at all, so the gap between the two curves is what the ranking bought.
+# 一个策略、一个验证窗口，每个数值都附有区块自助法计算的区间。这里使用区块自助法而非独立抽样，因为策略每日收益存在序列相关性；若独立重采样，会得到远超数据支持范围的窄区间。
+#
+# 权益曲线叠加图会在相同日期上比较策略与 ETF 投资范围等权基准。该基准是本案例研究合适的对照：它持有相同工具，但不使用任何模型，因此两条曲线之间的差距就是排序带来的收益。
 
 # %%
 full = load_backtest_metrics(CASE_STUDY, backtest_hash=TOP_HASH).row(0, named=True)
@@ -816,9 +701,7 @@ print("The selected configuration specification (signal stage, validation window
 for k, v in spec_block.items():
     print(f"  {k}: {v}")
 
-# Audit: bootstrap_block_length resolves from the label horizon (21 trading
-# days for fwd_ret_21d). Rebalance cadence in setup.yaml is monthly
-# month-end (~21 bars) - the two encode the same autocorrelation scale.
+# 审计：bootstrap_block_length 根据标签期限解析（`fwd_ret_21d` 为 21 个交易日）。`setup.yaml` 中的再平衡频率为月末（月度，约 21 个 bar），二者表示相同的自相关尺度。
 _block = int(full["bootstrap_block_length"])
 print(
     f"  audit: bootstrap_block_length={_block} days "
@@ -837,8 +720,7 @@ def _hrow(metric: str, point: str, lo: str, hi: str, status: str) -> dict:
     return {"metric": metric, "point": point, "ci95_lo": lo, "ci95_hi": hi, "status": status}
 
 
-# The selection-adjusted columns join in from cohort_metrics and carry no per-row interval, so
-# their CI cells read as unavailable rather than as a computed bound.
+# 经选择调整的列从 cohort_metrics 表连接而来，没有逐行区间，因此相应置信区间单元应显示为不可用，而非已计算的界限。
 headline = pl.DataFrame(
     [
         _hrow(
@@ -910,7 +792,7 @@ print("The selected configuration headline metrics with 95% CIs:")
 print(headline)
 
 # %%
-# Forest plot: rank-1 metrics with CI bars + reference lines
+# 森林图：排名第一配置的指标、置信区间条和参考线
 ew_val = load_benchmark_metrics(CASE_STUDY, SELECTED_LABEL, period="validation")
 forest_metrics = [
     ("Sharpe", full["sharpe"], full["sharpe_ci95_lo"], full["sharpe_ci95_hi"]),
@@ -936,11 +818,8 @@ ax.errorbar(
     markersize=7,
 )
 ax.axvline(0, color="#9E9E9E", linestyle="--", linewidth=0.8)
-# `load_benchmark_metrics` returns None when the benchmark JSON is absent, which its docstring
-# states and which is the ordinary case in a workspace that holds only what this run wrote. The
-# reference line is a comparison against the equal-weight baseline, so without it there is
-# nothing to draw - and drawing the rest of the forest is still worth doing. Same shape as the
-# risk-overlay line below, which has always been conditional.
+# 如果缺少基准 JSON，`load_benchmark_metrics` 会返回 None，其 docstring 已说明这一点；对于只包含本次运行写入内容的工作区，这也是常见情况。参考线用于与等权基线比较，
+# 因此缺少基准时无参考线可画——但其他森林图内容仍值得绘制。下方风险覆盖线也采用相同处理方式，始终是按条件绘制。
 if ew_val is not None:
     ax.axvline(
         ew_val["sharpe"],
@@ -973,7 +852,7 @@ show_with_alt(
 )
 
 # %%
-# Equity-curve overlay vs validation EW benchmark
+# 权益曲线叠加图：与验证期等权基准比较
 strat_returns_path = CASE_DIR / "run_log" / "backtest" / TOP_HASH / "daily_returns.parquet"
 strat_df = (
     pl.read_parquet(strat_returns_path)
@@ -1016,34 +895,22 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **The lower bound of the Sharpe interval is what the first gate reads**, and it answers a
-# narrower question than the point estimate: not how well the strategy did, but whether this window
-# is consistent with it having no edge at all. A point estimate cannot answer that; an interval can.
+# **第一道门槛读取 Sharpe 区间的下界**，它回答的问题比点估计更窄：不是策略表现有多好，而是该窗口是否与策略完全没有优势相一致。点估计无法回答这一点，区间可以。
 #
-# **The probabilistic Sharpe ratio is a second, parametric answer to the same question.** It
-# corrects for the skew and kurtosis a Sharpe ratio assumes away. Where the two disagree, the
-# bootstrap interval is the one that made fewer assumptions.
+# **概率 Sharpe 比率以参数方法从另一个角度回答同一问题。**它会校正 Sharpe 比率忽略的偏度和峰度。如果两者结果不一致，应优先参考假设较少的自助法区间。
 #
-# **The drawdown interval is not a test.** A drawdown is negative by construction, so an interval
-# excluding zero says nothing. What it bounds is the magnitude, and the width is what to size
-# against rather than the point.
+# **回撤区间不是检验。**回撤的定义决定了它必为负数，因此区间不包含零并不能说明任何问题。区间限制的是回撤幅度，仓位配置应当参考区间宽度，而非点估计。
 #
-# **The selection-adjusted statistics are what price the search**, and they read as unavailable
-# rather than as favourable when `cohort_metrics` holds no row for this lineage. A deflated Sharpe
-# absent from a table is not a deflation of zero. Where they are absent the in-sample guard is the
-# probabilistic Sharpe alone and the decisive evidence moves to §6 - a weaker position, and worth
-# saying so.
+# **选择调整统计用于评估搜索代价**；如果 `cohort_metrics` 中没有该沿革对应的行，就应显示为不可用，而非有利结果。表中没有 Deflated Sharpe 并不等于经过折减后为零。
+# 这些统计缺失时，样本内保护仅依赖概率 Sharpe，关键证据则转到 §6——这是较弱的证据状态，值得明确说明。
 
 # %% [markdown]
-# ## §4 Risk and drawdown analysis
+# <a id="4-risk-and-drawdown-analysis"></a>
 #
-# Risk metrics use the validation-window strategy returns paired
-# against the validation EW benchmark. The drawdown panel surfaces the
-# worst episode and recovery; rolling Sharpe and rolling beta locate
-# when the strategy decoupled from the universe. ETFs are among the
-# most liquid instruments in this book, so drawdowns reflect signal
-# decay or cross-asset rotation reversals rather than execution
-# slippage.
+# ## §4 风险与回撤分析
+#
+# 风险指标基于验证窗口的策略收益，并与验证期等权基准配对。回撤面板展示最严重的回撤及其恢复情况；滚动 Sharpe 和滚动 beta 则定位策略何时偏离整个投资范围。
+# ETF 是本书中流动性最高的工具之一，因此回撤更多反映信号衰减或跨资产轮动反转，而非执行滑点。
 
 # %%
 strat_arr = aligned["strategy"].to_numpy()
@@ -1070,12 +937,12 @@ show_with_alt(
 )
 
 # %%
-# Rolling Sharpe + rolling beta (window 126 ~ 6 months)
+# 滚动 Sharpe + 滚动 beta（窗口 126，约 6 个月）
 roll = pa.compute_rolling_metrics(windows=[126], metrics=["sharpe", "beta"])
 print("Rolling-window keys:")
 print({k: type(v).__name__ for k, v in roll.items()} if isinstance(roll, dict) else roll)
 
-# Tail risk straight from registry
+# 直接从登记表读取尾部风险
 tail_table = pl.DataFrame(
     [
         {"metric": "Volatility (ann.)", "value": f"{full['volatility']:.4f}"},
@@ -1108,31 +975,24 @@ else:
     )
 
 # %% [markdown]
-# **Depth and duration are different risks and only one is in the Sharpe.** A strategy can recover
-# quickly from a deep fall or sit underwater for years after a shallow one, and the second is what
-# ends a mandate. The panel reports both.
+# **回撤深度和持续时间是不同风险，只有一个会体现在 Sharpe 中。**策略可能从深度下跌中快速恢复，也可能在浅跌后长期处于亏损状态；后者更可能导致投资委托终止。
+# 面板会同时报告这两项。
 #
-# **Kurtosis decides whether the interval above can be trusted.** Heavy tails mean the observed
-# Sharpe rests on fewer effective observations than the sample size suggests, and a risk overlay
-# clipping the left tail harder than the right shows up here as skew moving with the overlay rather
-# than with the signal.
+# **峰度影响上方区间的可信程度。**厚尾意味着 Sharpe 所依据的有效观测数少于样本量所暗示的数量；如果风险覆盖削减左尾的幅度大于右尾，该影响会体现为偏度随风险覆盖改变，
+# 而非随信号改变。
 #
-# **Rolling Sharpe and rolling beta locate when the strategy stopped tracking its universe.** A
-# cross-asset strategy that is long equities most of the time has a beta near one and no
-# diversifying behaviour to show for itself. Where beta falls is where the model rotated into bonds
-# or commodities, and whether that helped is in the rolling Sharpe over the same dates.
+# **滚动 Sharpe 和滚动 beta 会定位策略何时不再跟随投资范围。**如果跨资产策略大多数时间都持有股票，其 beta 会接近 1，也无法体现分散化效果。beta 下降的时期表示模型
+# 转向了债券或商品；这是否有帮助，可通过同一日期范围内的滚动 Sharpe 判断。
 
 # %% [markdown]
-# ## §5 How much friction the strategy tolerates
+# <a id="5-how-much-friction-the-strategy-tolerates"></a>
 #
-# ETFs are among the most liquid instruments in this book: the spread on the largest funds is a
-# fraction of a basis point, while sector, international and commodity funds cost several. The cost
-# stage walked a per-leg grid over the selected configuration; the curve below is how its Sharpe
-# responds, with bands marking the most-liquid end of the universe and the typical one.
+# ## §5 策略能承受多少成本摩擦
 #
-# The reading that matters is the distance between the declared cost and where the curve crosses
-# zero, not the Sharpe at any single level. [`17_costs`](17_costs.ipynb) computes that crossing
-# directly and reports it as a bound when the grid does not reach it.
+# ETF 是本书中流动性最高的工具之一：最大型基金的价差不到一个基点，而行业、国际和商品基金的价差则达到数个基点。成本阶段对所选配置逐边搜索成本网格；下方曲线展示其
+# Sharpe 如何变化，并标出投资范围中流动性最高的一端和一般水平。
+#
+# 应关注声明成本与曲线穿过零值位置之间的距离，而非某个单独成本水平下的 Sharpe。 [`17_costs`](17_costs.ipynb) 会直接计算交叉点；如果网格没有覆盖该位置，则报告一个界限。
 
 # %%
 with sqlite3.connect(str(_db)) as _con:
@@ -1166,11 +1026,9 @@ with sqlite3.connect(str(_db)) as _con:
 
 
 def _cost_bps(spec_str: str) -> float:
-    """Per-leg cost (bps) extracted from locked spec.
+    """从锁定规格中提取的每条交易腿成本，单位为 bps。
 
-    Cost rates live under backtest_config.commission.rate +
-    backtest_config.slippage.rate as decimal fractions; sum × 10_000
-    is total per-leg cost in bps.
+    费率以小数形式保存在 backtest_config.commission.rate + backtest_config.slippage.rate 中；二者之和乘以 10_000，得到以基点计的每条交易腿总成本。
     """
     spec = json.loads(spec_str)
     bc = spec.get("backtest_config", {})
@@ -1224,9 +1082,9 @@ ax.plot(
     label="best-config Sharpe",
 )
 ax.axhline(0, color="#9E9E9E", linewidth=0.8, linestyle="--")
-# Realistic ETF friction:
-# - Most-liquid ETF spread (SPY/QQQ/IWM): 0.2-1 bps round-trip
-# - Typical ETF spread: 2-5 bps round-trip
+# ETF 的现实摩擦成本：
+# - 流动性最高的 ETF 价差（SPY/QQQ/IWM）：往返 0.2-1 bps
+# - ETF 的典型价差：往返 2-5 bps
 ax.axvspan(0.2, 1.0, color="#43A047", alpha=0.10, label="most-liquid ETF (0.2–1 bps)")
 ax.axvspan(2.0, 5.0, color="#FB8C00", alpha=0.10, label="typical ETF (2 to 5 bps)")
 ax.set_xlabel("Per-leg cost (bps)")
@@ -1242,7 +1100,7 @@ show_with_alt(
 )
 
 # %%
-# Breakeven cost: where the best-config Sharpe lower bound crosses zero.
+# 盈亏平衡成本：最佳配置 Sharpe 的下界穿过零值时对应的成本。
 crossing_rows = cost_curve.filter(pl.col("sharpe_ci_lo") > 0)
 if not crossing_rows.is_empty():
     breakeven = crossing_rows["cost_bps"].max()
@@ -1250,7 +1108,7 @@ if not crossing_rows.is_empty():
 else:
     print("Sharpe CI lower bound never exceeds 0 across the cost grid.")
 
-# Setup-encoded cost configuration
+# setup.yaml 中配置的成本参数
 cost_config = setup.get("costs", {})
 print()
 print("Realistic ETF friction (per setup.yaml):")
@@ -1259,36 +1117,24 @@ for k, v in cost_config.items():
 print("See Chapter 18 for the transaction-cost framework.")
 
 # %% [markdown]
-# **Read the dispersion across configurations against the slope of the cost curve.** Where the
-# spread between configurations at one cost level is wider than the effect of moving several
-# levels, friction is not what decides this strategy's fate and the choice of configuration is.
-# That is the ordinary situation for a monthly strategy, and it is a statement about the cadence
-# rather than about the model. [`17_costs`](17_costs.ipynb) computes the crossing directly.
+# **将配置间差异与成本曲线斜率进行对照。**如果同一成本水平下配置间的差异，大于跨越数个成本水平所产生的影响，那么决定策略表现的主要因素就不是成本摩擦，而是配置选择。
+# 这对月度策略而言很常见，反映的是调仓频率，而非模型本身。[`17_costs`](17_costs.ipynb) 会直接计算交叉点。
 
 # %% [markdown]
-# ## §6 The holdout, opened once
+# <a id="6-the-holdout-opened-once"></a>
 #
-# Everything above is measured on the window the strategy was selected on. This section is the only
-# out-of-sample evidence in the case study, and the holdout may be spent once: it is read here, and
-# nothing that follows may be used to choose anything.
+# ## §6 仅打开一次的留出集
 #
-# Two paired tests. The first asks whether the edge held between the window that selected the
-# strategy and the window that did not. The second asks whether it beat the equal-weight universe
-# *inside* the holdout - the same instruments, the same dates, no model. Both come from
-# `backtest_paired_metrics`, never from subtracting one Sharpe from another.
+# 上方所有结果都在策略用于选择的窗口上测量。本节是本案例研究唯一的样本外证据，而留出集只能使用一次：在此读取之后，不能再依据它进行任何选择。
+#
+# 这里进行两项配对检验。第一项询问策略优势在用于选择的窗口与未用于选择的窗口之间是否保持。第二项询问策略在留出窗口*内部*是否跑赢等权投资范围——相同工具、相同日期、
+# 不使用模型。两项结果都来自 `backtest_paired_metrics`，而非直接将两个 Sharpe 相减。
 
 # %% [markdown]
-# The anchor is the holdout backtest that replays the selected configuration's **strategy**, not
-# the highest-Sharpe holdout backtest sharing its training hash. Matching on the strategy keeps the
-# anchor on the lineage that was actually selected, even where an experimental side-channel
-# allocator shares the holdout prediction set and posts a higher holdout Sharpe. The
-# `val_rank1_self` pair is written against the canonical lineage's holdout hash, so it is findable
-# only under that match.
+# 基准是重放所选配置**策略**的留出回测，而非与之共享训练哈希的留出回测中 Sharpe 最高者。按策略匹配会让基准沿用实际入选的沿革，即使存在实验性旁路配置器共享留出预测集、
+# 并取得更高留出 Sharpe 也不改变这一点。`val_rank1_self` 配对结果针对规范沿革的留出哈希写入，因此只有按该策略匹配才能找到。
 #
-# When no such backtest exists the section reports which state the registry is in and computes
-# nothing further. The ordinary case is that the holdout has not been evaluated yet, which a
-# reader working the case study in order meets before it has, and that is a stage that has not
-# run rather than a failure of this one.
+# 如果不存在这类回测，本节会报告登记表当前状态，不再继续计算。通常这是因为留出集尚未评估；按顺序学习案例研究的读者会先遇到这种情况，这表示该阶段尚未运行，而非本阶段失败。
 
 # %%
 holdout_replay = resolve_holdout_self_backtest(CASE_STUDY, TOP_HASH)
@@ -1309,10 +1155,8 @@ ho_full = (
 )
 
 # %% [markdown]
-# A missing paired row is reported as missing rather than filled with NaN. A NaN decay propagates
-# into the table below, into the section-9 gate, and into the assessment artifact, where it prints
-# as a dash that a reader cannot distinguish from a computed zero - and the gate would then be
-# evaluated on a comparison that was never made. Nothing here is computed from a substitute.
+# 缺失配对行会明确报告为缺失，而非填入 NaN。NaN 衰减值会继续传播到下方表格、第 9 节门槛和评估产物，最终显示为短横线，读者无法区分它与实际计算出的零；
+# 这样门槛就会在从未进行的比较上得到评估。这里不会用替代值进行计算。
 
 # %%
 vh = None
@@ -1449,48 +1293,27 @@ else:
     print(f"  CI status: {ci_status(he['sharpe_diff_ci95_lo'], he['sharpe_diff_ci95_hi'])}")
 
 # %% [markdown]
-# **Two paired tests, and they answer different questions.** The first asks whether the strategy's
-# edge held between the window it was selected on and the window it was not: a large negative
-# difference says the selection did not generalize. The second asks whether it beat the naive
-# alternative *within* the holdout: the equal-weight universe, over the same dates, with no model
-# at all. A strategy can lose the first and win the second, or the reverse, and each is worth
-# knowing on its own.
+# **两项配对检验回答不同问题。**第一项询问策略优势在用于选择的窗口与未用于选择的窗口之间是否保持：差值明显为负，说明所选策略未能泛化。第二项询问它在留出窗口*内部*是否
+# 跑赢朴素替代方案：相同日期上的等权投资范围，不使用模型。策略可能第一项落败、第二项胜出，反之亦然；两项结果分别都值得了解。
 #
-# **Both come from `backtest_paired_metrics` rather than from subtracting one Sharpe from
-# another.** A difference of point estimates has no interval, so it cannot say whether the gap is
-# larger than the noise. The paired bootstrap resamples the two return series together and gives
-# the difference its own confidence interval, which is the quantity the section-9 gate reads.
+# **两项都来自 `backtest_paired_metrics`，而非将一个 Sharpe 从另一个中相减。**点估计差值没有区间，因此无法说明差距是否大于噪声。配对自助法会共同重采样两个收益序列，
+# 并为差值计算独立置信区间；第 9 节的门槛会读取该差值区间。
 #
-# **The windows do not overlap in calendar time**, so there is nothing to pair. Each window is
-# bootstrapped separately over its whole length and the difference is formed from independent
-# draws, which is why the information ratio is null here: an information ratio needs a difference
-# *series*, and disjoint windows produce no such series. An interval read as though the two were
-# contemporaneous, or as though draws were matched to each other, would be read as something
-# stronger than it is.
+# **两个窗口在日历时间上不重叠**，因此没有可配对的观测。两个窗口会各自针对完整窗口长度执行自助抽样，再根据独立抽样形成差值；因此这里的信息比率为空：信息比率需要一条差值
+# *序列*，互不重叠的窗口无法产生该序列。如果将区间解读为两个窗口同时发生，或将抽样误认为彼此匹配，就会过度夸大其含义。
 #
-# **Independent draws are not independent Sharpes.** Resampling inside a window conditions on that
-# window's returns, so the interval measures the gap between these two windows. What it cannot see
-# is a market regime that lands differently on the two of them, and that is the part which decides
-# whether one edge carried across both. The interval therefore runs narrow, not wide, for that
-# second reading - an unresolved decay here is weaker evidence of stability than the same interval
-# over a single window would be.
+# **抽样相互独立，不代表 Sharpe 相互独立。**在一个窗口内重采样，会以该窗口的收益为条件，因此区间衡量的是两个窗口之间的差距。它无法捕捉的是两个窗口所处的市场状态不同；
+# 而这一点决定了策略优势是否在两个窗口间延续。因此，从这一角度解读时区间偏窄而非偏宽——此处衰减结果未确定，对稳定性的支持弱于在单个窗口内计算的同一宽度区间。
 #
-# **The holdout is short.** Whatever the point estimates, an interval computed over a window this
-# size is wide, and a decay that is not statistically resolved is the expected outcome rather than
-# a surprising one. What the point estimate says and what the interval excludes are two separate
-# readings, and the honest report gives both.
+# **留出窗口较短。**无论点估计是多少，在这么短的窗口上计算的区间都会较宽，因此衰减在统计上无法确定是预期结果，而非意外。点估计表达的内容与区间排除的内容属于两种不同解读；
+# 诚实的报告应当同时给出。
 
 # %% [markdown]
-# ## §7 Benchmark-aware diagnostics
+# <a id="7-benchmark-aware-diagnostics"></a>
 #
-# The canonical benchmark is the equal-weight ETF universe. Layer 1
-# reports the universal alpha/beta/IR profile via `PortfolioAnalysis`;
-# Layer 2 adds an FF5+MOM factor attribution with placebo-portfolio
-# control. ETFs span equities, bonds, commodities, and currencies, so
-# FF5+MOM (designed for individual US equities) captures only the
-# equity component - expect a modest R² rather than a strategy-defining
-# decomposition. The placebo benchmark separates universe-driven from
-# selection-driven factor exposure.
+# ## §7 基准感知诊断
+#
+# 规范基准是 ETF 投资范围的等权组合。第 1 层通过 `PortfolioAnalysis` 报告通用的 alpha/beta/IR 特征；第 2 层增加 FF5+MOM 因子归因，并以安慰剂投资组合作控制。ETF 涵盖股票、债券、商品和货币，因此，FF5+MOM（为美国个股设计）只捕捉其中的股票成分；预期 R² 不高，不应将其视为能够界定策略表现的完整分解。安慰剂基准用于区分由投资范围驱动和由选择驱动的因子暴露。
 
 # %%
 metrics = pa.compute_summary_stats()
@@ -1508,7 +1331,7 @@ print("Layer 1: rank-1 vs validation EW universe (PortfolioAnalysis):")
 print(attr_df)
 
 # %%
-# Placebo regression: residual α and HAC t-stat from regressing on EW alone.
+# 安慰剂回归：仅以 EW 为自变量进行回归所得的残差 α 和 HAC t 统计量。
 import statsmodels.api as sm
 
 X = sm.add_constant(bench_arr)
@@ -1526,7 +1349,7 @@ print(f"  β        = {beta:.3f}, β t-stat = {beta_t:.3f}")
 print(f"  CI status (α): {'excludes_zero_strong' if alpha_p < 0.05 else 'straddles_zero'}")
 
 # %% [markdown]
-# **Layer 2 - FF5+MOM factor attribution (HAC, 5 lags):**
+# **第 2 层——FF5+MOM 因子归因（HAC，5 阶滞后）：**
 
 # %%
 strat_returns_pd = pd.Series(
@@ -1559,7 +1382,7 @@ for factor, beta_f in _reg["betas"].items():
     print(f"  {factor:8s}: {beta_f:+.4f}  (t={t:+.2f}){sig}")
 
 # %%
-# Rolling factor exposures (63-day window ~ 3 months)
+# 滚动因子暴露（63 日窗口，约 3 个月）
 _rolling = compute_rolling_exposures(
     strat_returns_pd, _factors, model="ff5_mom", window=63, dollar_neutral=False
 )
@@ -1573,7 +1396,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Placebo benchmark (random ETF portfolios):**
+# **安慰剂基准（随机 ETF 投资组合）：**
 
 # %%
 from data import load_etfs as _load_etfs
@@ -1623,7 +1446,7 @@ Random R-squared:   {_placebo["r_squared_mean"]:.3f}
         )
 
 # %%
-# Block bootstrap CI on alpha and factor loadings
+# 对 alpha 和因子载荷计算区块自助法置信区间
 _boot = compute_bootstrap_ci(
     strat_returns_pd,
     _factors,
@@ -1653,35 +1476,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Layer-1 placebo-regression alpha and Layer-2 FF5+MOM attribution
-# tell consistent stories. The cross-asset universe limits R² - bond,
-# commodity, and currency ETFs contribute returns largely orthogonal
-# to equity factors - so the residual Sharpe is a meaningful fraction
-# of the headline Sharpe, but the absolute alpha CI is wide enough
-# that "selection adds value over factor replication" cannot be
-# strongly resolved on the validation window alone. The placebo
-# benchmark confirms that random ETF portfolios show similarly modest
-# factor R² - the strategy's factor profile is partially
-# universe-driven rather than wholly selection-driven. AQR cross-asset
-# factors (TSMOM, value-everywhere, term-structure carry) would
-# provide a more complete attribution; that is a Ch20 cross-asset
-# extension rather than a per-CS deepening.
+# 第 1 层安慰剂回归的 alpha 与第 2 层 FF5+MOM 归因得出了相互一致的结果。跨资产投资范围限制了 R²：债券、商品和货币 ETF 的收益大多与股票因子正交。因此，残差 Sharpe 占整体 Sharpe 的比例不小，但 alpha 的绝对值置信区间足够宽，仅凭验证窗口无法有力判断“相对于因子复制，选择是否带来增值”。安慰剂基准也表明，随机 ETF 投资组合的因子 R² 同样不高；该策略的因子特征部分由投资范围驱动，而非完全由选择驱动。AQR 跨资产因子（TSMOM、value-everywhere、term-structure carry）可提供更完整的归因；这是第 20 章跨资产扩展的内容，而非逐个案例研究深入展开的内容。
 
 # %% [markdown]
-# ## §8 Strategy tear sheet
+# <a id="8-strategy-tear-sheet"></a>
 #
-# The diagnostic library renders the selected configuration's full tear sheet
-# directly from the on-disk artifacts; we wire the validation-window
-# equal-weight ETF universe in as the benchmark series. The tear sheet
-# HTML is written under `OUTPUT_DIR` and is gitignored - readers
-# regenerate it locally.
+# ## §8 策略概览报告
 #
-# The artifacts are written by the stages above, not by this notebook, so the presence check
-# below is about ordering rather than about a healthy repository. Running 18 against a registry
-# where [`14_backtest`](14_backtest.ipynb) through
-# [`16_risk_management`](16_risk_management.ipynb) have not run leaves `TOP_HASH` naming a
-# directory that holds no `trades.parquet`, and the tear sheet fails on a missing file. Nothing
-# is broken and nothing needs repairing: run the backtest stages first.
+# 诊断库会直接根据磁盘上的产物生成所选配置的完整 tear sheet，并将验证窗口内的 ETF 投资范围等权序列接入为基准序列。tear sheet 的 HTML 写入 `OUTPUT_DIR`，且已加入 Git 忽略规则；读者需在本地重新生成。
+#
+# 这些产物由上方各阶段写入，而非由本 notebook 写入，因此下面的存在性检查关注的是运行顺序，而不是仓库是否健康。如果在尚未运行 [`14_backtest`](14_backtest.ipynb) 至
+# [`16_risk_management`](16_risk_management.ipynb) 的登记表上运行 18，`TOP_HASH` 指向的目录中就没有 `trades.parquet`，tear sheet 会因缺少文件而失败。这不表示出错，也无需修复；先运行回测阶段即可。
 
 # %%
 backtest_dir = CASE_DIR / "run_log" / "backtest" / TOP_HASH
@@ -1694,8 +1499,7 @@ else:
     print(f"Holdout backtest_dir:    {ho_dir}")
     print(f"  trades.parquet present: {(ho_dir / 'trades.parquet').exists()}")
 
-# generate_tearsheet_from_run_artifacts wants a 1-D benchmark series,
-# not a multi-column DataFrame.
+# generate_tearsheet_from_run_artifacts 需要一维基准序列，而非多列 DataFrame。
 bench_series = aligned["benchmark"].to_numpy()
 
 meta = BacktestReportMetadata(
@@ -1721,15 +1525,15 @@ print(f"Tear sheet written to: {tear_path}")
 print(f"HTML size: {len(html):,} bytes")
 
 # %% [markdown]
-# ## §9 Pre-Ch20 judgment & handoff
+# <a id="9-pre-ch20-judgment--handoff"></a>
 #
-# This section is the explicit hand-off point to Chapter 20. Numbers
-# below stay strictly inside the ETF case study - cross-case-study
-# comparison is Ch20's lane.
+# ## §9 第 20 章之前的判断与交接
+#
+# 本节是明确交接至第 20 章的位置。下方数字严格限定在 ETF 案例研究内；跨案例研究比较属于第 20 章的范围。
 
 # %%
 op_profile = compute_operating_profile(lineage, setup)
-# ETFs setup uses `decision.cadence` rather than evaluation_protocol.
+# ETF 配置使用 `decision.cadence`，而非 evaluation_protocol。
 op_profile = op_profile.with_columns(
     pl.when(pl.col("property") == "Trading cadence")
     .then(pl.lit(setup["decision"]["cadence"]))
@@ -1755,18 +1559,14 @@ _gate1_phrase = {
 gate1_evidence = (
     f"Sharpe CI lower bound = {_fmt(val_full['sharpe_ci95_lo'], '.3f')} ({_gate1_phrase})"
 )
-# The gate reads the holdout comparison, so without one there is no gate to evaluate. Reporting
-# it as "not evaluated" is the answer; computing it from an absent difference would publish a
-# pass or a fail that rests on nothing, which is worse than reporting neither.
+# 该门槛读取留出集比较结果；没有比较结果，就无从评估门槛。报告为“尚未评估”就是答案；若依据不存在的差值计算并发布通过或失败，都没有依据，比两者都不报告更糟。
 if HO_VS_EW_AVAILABLE:
     gate2_ci_status = ci_status(he["sharpe_diff_ci95_lo"], he["sharpe_diff_ci95_hi"])
     gate2_status = gate2_holdout_diff_not_excludes_zero_negatively(
         gate2_ci_status, he["sharpe_diff"]
     )
 else:
-    # `no_data` is the existing status for a gate with nothing to read, and
-    # `gate_passes` already maps it to null in the assessment artifact. Inventing a
-    # fourth state would put a string through `fmt_gate` that it has no label for.
+    # `no_data` 是现有的“没有可读数据”门槛状态，`gate_passes` 已会在评估工件中将其映射为 null。若新增第四种状态，就会向 `fmt_gate` 传入一个没有对应标签的字符串。
     gate2_ci_status = None
     gate2_status = "no_data"
 gate2_evidence = (
@@ -1784,39 +1584,18 @@ print(f"  [{fmt_gate(gate2_status)}] Holdout strategy CI does not exclude zero n
 print(f"      {gate2_evidence}")
 
 # %% [markdown]
-# **What this analysis does not say.**
+# **这项分析不能说明什么。**
 #
-# **The validation window is one regime and the holdout is another.** A decade of US equity
-# strength under falling rates is not a sample of market conditions; it is one condition observed
-# for a long time. A holdout of a year or two in a different regime cannot separate a strategy that
-# stopped working from a strategy that works in conditions the holdout did not contain, and the
-# width of the decay interval is that ambiguity made visible rather than a defect in the test.
+# **验证窗口和留出窗口属于不同的市场状态。**美国股票在利率下行期间持续十年的强势并不是一组市场环境样本，而是对一种环境的长期观察。在不同市场状态下只有一两年的留出窗口，无法区分策略已经失效，还是策略适用于留出窗口未包含的环境；衰减区间的宽度正是这种不确定性的体现，并非检验缺陷。
 #
-# **The point estimates and the intervals can point in different directions, and both are true.**
-# A decay whose interval spans zero is not resolved; a decay whose point estimate is large is
-# still the most likely value. Reporting only the interval reads as reassurance and reporting only the
-# point reads as a conclusion. §6 prints both for that reason.
+# **点估计和区间可能指向不同方向，但两者都成立。**若衰减区间跨过零，结论尚未确定；若衰减的点估计较大，它仍是最可能的取值。只报告区间看起来像是在宽慰读者，只报告点估计则像是在下结论。因此，§6 会同时给出二者。
 #
-# **Where the selection-adjusted statistics are absent, the in-sample guard is weaker than it
-# looks.** The probabilistic Sharpe corrects for the shape of one return distribution; it does not
-# correct for how many configurations were tried before this one was chosen. Only the deflated
-# Sharpe and the probability of backtest overfitting do that, and where `cohort_metrics` holds no
-# row for this lineage neither is available.
+# **缺少选择调整统计时，样本内保护比表面上更弱。**概率 Sharpe 会校正单个收益分布的形态，但不会校正选出当前配置前尝试过多少个配置。只有 Deflated Sharpe 和回测过拟合概率能处理这一点；如果 `cohort_metrics` 中没有该沿革对应的行，两项指标都不可用。
 #
-# **Capacity is not modelled anywhere in this case study.** The strategy holds a fifth of the
-# universe at monthly frequency at the declared initial cash, and nothing here charges market
-# impact. Production sizing on the less liquid bond and commodity funds would face costs no curve
-# in §5 contains.
+# **本案例研究没有对容量建模。**在声明的初始资金下，该策略按月持有投资范围的五分之一，本案例研究也没有计入市场冲击成本。生产环境中，若要对流动性较差的债券和商品基金确定仓位规模，会面临 §5 曲线未涵盖的成本。
 
 # %% [markdown]
-# **What this case study contributes to the cross-case-study view.** It is the long-only,
-# cross-asset, monthly-cadence datapoint: a universe whose members are themselves diversified
-# portfolios, rebalanced twelve times a year rather than daily. Chapter 20 reads two things from
-# the assessment artifact written below - the selected configuration's Sharpe with its interval,
-# and the
-# holdout closure - and the second is recorded as absent rather than as null fields when the
-# holdout has not been evaluated, so a cross-case-study panel cannot average a stage that has not
-# run into one that has.
+# **本案例研究对跨案例研究视角的贡献。**它提供了一个只做多、跨资产、按月调仓的数据点：投资范围中的成员本身就是分散化投资组合，每年再平衡十二次，而非每日调仓。第 20 章会从下方写入的评估工件中读取两项内容：所选配置的 Sharpe 及其区间，以及留出集闭环。如果留出集尚未评估，第二项会记为缺失，而不是一组 null 字段；这样跨案例研究面板就不会把尚未运行的阶段与已运行阶段一起求平均。
 
 # %%
 search_ctx = ctx
@@ -1830,7 +1609,7 @@ assessment = {
         "label": SELECTED_LABEL,
         "prediction_hash": TOP_PHASH,
         "validation_backtest_hash": TOP_HASH,
-        "holdout_backtest_hash": HO_HASH,  # None until the holdout has been evaluated
+        "holdout_backtest_hash": HO_HASH,  # 留出集评估完成前为 None
     },
     "headline_performance": {
         "sharpe": {
@@ -1886,9 +1665,7 @@ assessment = {
         "beta_to_ew": float(beta),
         "factor_attribution": format_attribution_summary(_reg, _boot),
     },
-    # The artifact records the holdout closure only when there is one. A block of nulls under
-    # this key would be read downstream as a measured absence of decay rather than as a stage
-    # that has not run, and Chapter 20 aggregates across case studies on exactly these fields.
+    # 只有在存在留出集闭环结果时，工件才会记录该项。若此键下是一组 null，下游会将其理解为已测得“没有衰减”，而非该阶段尚未运行；第 20 章正是根据这些字段汇总各案例研究。
     "holdout_decay": None
     if not VAL_HO_DECAY_AVAILABLE
     else {

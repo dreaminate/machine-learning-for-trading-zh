@@ -1,4 +1,4 @@
-"""Reusable specialist definitions from the debate and composed teaching notebooks."""
+"""辩论和组合式教学 Notebook 中复用的专业组件定义。"""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def _run_debate_round(
     consensus_threshold: float,
     artifact: DebateArtifact,
 ) -> tuple[DebateRound, TokenUsage]:
-    """Run one bull→bear round. Returns (DebateRound, round_token_usage)."""
+    """运行一轮多头—空头辩论。返回 (DebateRound, round_token_usage)。"""
     round_tokens = TokenUsage()
 
     bear_section = ""
@@ -131,7 +131,7 @@ def _run_debate_round(
 
 
 class DebateAgent:
-    """Structured adversarial debate between bull and bear positions."""
+    """围绕多头和空头立场开展结构化对抗辩论。"""
 
     def __init__(
         self,
@@ -150,7 +150,7 @@ class DebateAgent:
         agent_summaries: str,
         aggregate_p_yes: float,
     ) -> DebateArtifact:
-        """Run the debate. Returns a DebateArtifact with full transcript."""
+        """运行辩论，返回包含完整转录文本的 DebateArtifact。"""
         self.token_usage = TokenUsage()
         self.artifact = DebateArtifact()
         rounds = self.artifact.rounds
@@ -237,7 +237,7 @@ def _supervisor_identify_disagreements(
     max_queries: int,
     artifact: SupervisorArtifact,
 ) -> tuple[list[str], list[str], TokenUsage]:
-    """Phase 1: LLM call asking for disagreements and clarifying queries."""
+    """阶段 1：调用 LLM，要求识别分歧并提出澄清查询。"""
     prompt = SUPERVISOR_DISAGREEMENTS_PROMPT.format(
         max_queries=max_queries, agent_summaries=agent_summaries
     )
@@ -257,7 +257,7 @@ def _supervisor_run_searches(
     max_search_results: int,
     cutoff_date: date | None,
 ) -> dict[str, list[SearchResult]]:
-    """Phase 2: execute the clarifying-search queries via ToolExecutor."""
+    """阶段 2：通过 ToolExecutor 执行澄清搜索查询。"""
     if search is None:
         return {}
     executor = ToolExecutor(search=search)
@@ -268,7 +268,7 @@ def _supervisor_run_searches(
 
 
 def _format_supervisor_evidence(sr: dict[str, list[SearchResult]]) -> str:
-    """Render the search-result dict into the supervisor-finalize prompt's evidence block."""
+    """将搜索结果字典渲染为监督者最终处理提示词中的证据块。"""
     lines: list[str] = []
     for q, results in sr.items():
         lines.append(f"QUERY: {q}")
@@ -291,7 +291,7 @@ def _supervisor_finalize(
     search_results: dict[str, list[SearchResult]],
     artifact: SupervisorArtifact,
 ) -> tuple[float | None, str | None, str | None, TokenUsage]:
-    """Phase 3: LLM call asking for final p_yes / confidence / rationale."""
+    """阶段 3：调用 LLM，要求返回最终 p_yes、置信度和理由。"""
     evidence_text = _format_supervisor_evidence(search_results)
     prompt = SUPERVISOR_FINALIZE_PROMPT.format(
         question=question,
@@ -323,7 +323,7 @@ def _supervisor_finalize(
 
 
 class SupervisorAgent:
-    """Supervisor that reconciles agent ensemble via clarifying searches."""
+    """通过澄清搜索协调智能体集成结果的监督者。"""
 
     def __init__(
         self,
@@ -344,7 +344,7 @@ class SupervisorAgent:
         agent_summaries: str,
         cutoff_date: date | None = None,
     ) -> SupervisorArtifact:
-        """Run supervisor reconciliation. Returns SupervisorArtifact."""
+        """运行监督者协调流程，返回 SupervisorArtifact。"""
         self.token_usage = TokenUsage()
         self.artifact = SupervisorArtifact()
         disagreements, queries, t1 = _supervisor_identify_disagreements(

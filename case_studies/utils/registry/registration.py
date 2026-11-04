@@ -1,4 +1,4 @@
-"""Registration functions for training runs, prediction sets, and backtest runs."""
+"""用于登记训练运行、预测集与回测运行的函数。"""
 
 from __future__ import annotations
 
@@ -45,9 +45,7 @@ logger = logging.getLogger(__name__)
 
 VALID_PREDICTION_SPLITS = frozenset({"validation", "holdout"})
 
-# Columns a schema migration added, which an immutable row may therefore be missing
-# through no change of its own. Nothing else is filled on NULL: see the comment at the
-# backfill itself for why a nullable column is not the same as a migrated one.
+# schema 迁移新增的列，因此不可变记录可能并未包含这些列，且这并非记录自身发生了变化。不会因 NULL 而回填其他列；为什么可空列不等同于迁移新增列，见回填逻辑处的注释。
 MIGRATION_BACKFILLED_COLUMNS = frozenset(
     {
         "refutation_n_successful",
@@ -70,14 +68,10 @@ def _atomic_save_json(path: Path, data: dict) -> None:
 
 
 def _sampling_reduced(spec_json: str | None) -> bool:
-    """Whether the parent training run declared a sampling reduction.
+    """父训练运行是否声明了抽样缩减。
 
-    Every family records ``computation.sampling`` and each writes its own no-op
-    value into it: a count reads 0 and a fraction reads 1.0 when nothing was
-    reduced (``deep_learning.py``, ``gbm.py``, ``linear.py``, ``tabular_dl.py``
-    and ``latent_factors/adapter.py`` each build the dict, and each already
-    compares against exactly that shape before reconstructing a locked request).
-    Anything else means a preview drew less than the run declares.
+    每个模型族都会记录 ``computation.sampling``，并将各自的无操作值写入其中：未缩减时，计数形式为 0，比例形式为 1.0（``deep_learning.py``、``gbm.py``、``linear.py``、``tabular_dl.py`` 和 ``latent_factors/adapter.py`` 都会构造该字典；在重建锁定请求前，也都会按这一确切结构进行比较）。
+    其他值都表示预览抽取的样本少于该运行声明的数量。
     """
     if not spec_json:
         return False
@@ -97,14 +91,9 @@ def _sampling_reduced(spec_json: str | None) -> bool:
 
 
 def _artifacts_mapping(artifacts: object) -> dict[str, str]:
-    """``{name: {"sha256": ...}}`` as a flat mapping, dropping records that pin nothing.
+    """将 ``{name: {"sha256": ...}}`` 转为扁平映射，并丢弃未固定任何内容的记录。
 
-    The ``sha256:`` prefix is stripped here as well as in :func:`_files_mapping`, because a
-    prefixed digest compared against a bare one can never match and the guard would pass such
-    a run in silence. All 3,359 records in the nine live registries are bare, so this changes
-    nothing today - but ``darts_forecasting.py`` already builds a record as
-    ``{"dataset": ..., "sha256": f"sha256:{...}"}``, and ``tests/fixture_registry.py`` has
-    been stripping the prefix on this shape since before it delegated here.
+    这里与 :func:`_files_mapping` 一样会去掉 ``sha256:`` 前缀，因为带前缀的摘要与不带前缀的摘要永远无法匹配，校验逻辑就会悄然放过这类运行。九个当前注册表中的 3,359 条记录都不带此前缀，因此目前不会改变任何结果；但 ``darts_forecasting.py`` 已会构造 ``{"dataset": ..., "sha256": f"sha256:{...}"}`` 这样的记录，而 ``tests/fixture_registry.py`` 在将这种结构交给本函数之前就已经会去掉此前缀。
     """
     if not isinstance(artifacts, dict):
         return {}
@@ -115,24 +104,21 @@ def _artifacts_mapping(artifacts: object) -> dict[str, str]:
     }
 
 
-#: The latent adapter's ``files`` roles that name the same artifact under a different word.
-#: The guard compares per NAME, so ``evaluation_label`` and ``eval_label`` would never be
-#: compared to each other however wide the reader got - the same file pinned twice, checked
-#: never. Measured across the nine live registries before this was added: the only case is
-#: ``us_firm_characteristics/fwd_class_1m``, where the four latent runs pin 04c53aa6a847 as
-#: ``evaluation_label`` and the gbm, linear and tabular_dl runs pin that same sha as
-#: ``eval_label``. Every eval-label sha agrees within its label, so folding the names
-#: together refuses nothing that registers today.
+#: latent adapter 的 ``files`` 中用不同名称指代同一制品的 role。
+#: 保护逻辑按名称逐项比较，因此无论读取器扩展到何种程度，``evaluation_label`` 和
+#: ``eval_label`` 都不会彼此比较——同一个文件被固定了两次，却一次也没有经过比较。
+#: 在添加此逻辑之前检查九个当前注册表，发现唯一案例是
+#: ``us_firm_characteristics/fwd_class_1m``：四个 latent 运行将 04c53aa6a847 固定为
+#: ``evaluation_label``，而 gbm、linear 和 tabular_dl 运行将同一 sha 固定为
+#: ``eval_label``。同一 label 内所有 eval-label sha 都一致，因此合并这两种名称
+#: 不会拒绝当前可以登记的任何记录。
 _FILES_ROLE_ALIASES = {"evaluation_label": "eval_label"}
 
 
 def _files_mapping(files: object) -> dict[str, str]:
-    """A ``files`` list of ``{role, sha256}`` as the same mapping, keyed by role.
+    """将由 ``{role, sha256}`` 项组成的 ``files`` 列表转为同样的映射，并以 role 为键。
 
-    The ``sha256:`` prefix is stripped so a latent run's pin compares against the bare digest
-    every other family records, and a role in ``_FILES_ROLE_ALIASES`` is renamed to the word
-    the other families use. Two records naming one role would be a spec defect rather than a
-    legitimate second vintage, so the later one is not allowed to win silently.
+    去掉 ``sha256:`` 前缀，使 latent 运行的固定值可以与其他模型族记录的不带前缀的摘要比较；同时，将 ``_FILES_ROLE_ALIASES`` 中的 role 改成其他模型族使用的名称。两条记录使用同一 role 表示规格有缺陷，而非合法的第二个数据版本，因此不允许后出现的记录悄然覆盖前一条。
     """
     if not isinstance(files, list):
         return {}
@@ -154,25 +140,15 @@ def _files_mapping(files: object) -> dict[str, str]:
 
 
 def _input_artifact_shas(spec: dict | str | None) -> dict[str, str]:
-    """The whole-file sha256 a training spec pins per input artifact.
+    """训练规格为每个输入制品固定的整文件 sha256。
 
-    Three shapes, because the producers write three and reading only one left 119 of the
-    1,156 registered runs vintage-checked by nothing at all:
+    生产方会写入以下三种结构；如果读取时只支持一种，那么 1,156 个已登记运行中的 119 个就完全不会受到数据版本校验：
 
-    - ``computation.input_data_spec.artifacts``, what ``gbm``, ``linear`` and ``tabular_dl``
-      build from ``mds.input_lineage``.
-    - ``computation.input_data_spec.input_data_spec.artifacts``. ``deep_learning`` builds its
-      payload as ``{"input_data_spec": mds.input_lineage, ...}``
-      (``case_studies/utils/deep_learning.py``), so the same mapping ends up one level down.
-      A nesting slip, not a different contract.
-    - ``computation.input_data_spec.files``, a list of ``{role, sha256}`` with a ``sha256:``
-      prefix, which is what the latent adapter records.
+    - ``computation.input_data_spec.artifacts``：``gbm``、``linear`` 和 ``tabular_dl`` 根据 ``mds.input_lineage`` 构造的结构。
+    - ``computation.input_data_spec.input_data_spec.artifacts``：``deep_learning`` 将载荷构造成 ``{"input_data_spec": mds.input_lineage, ...}``（见 ``case_studies/utils/deep_learning.py``），因此同一映射会多嵌套一层。这是嵌套层级不同，不是契约不同。
+    - ``computation.input_data_spec.files``：由 ``{role, sha256}`` 组成且带有 ``sha256:`` 前缀的列表，这是 latent adapter 记录的结构。
 
-    Reading all three is what makes ``_enforce_input_artifact_vintage`` cover the population
-    it claims to. Measured across the nine live registries before the widening landed: the
-    119 newly-read runs introduce no conflict the rule would refuse - every (label, artifact)
-    pair they pin already agrees with itself - so this changes what is checked from here on
-    without retroactively refusing anything already registered.
+    只有读取这三种结构，``_enforce_input_artifact_vintage`` 才能覆盖其声称要覆盖的运行总体。在扩展读取范围之前，对九个当前注册表的测量结果显示：新增读取的 119 个运行不会引入该规则应拒绝的冲突——它们固定的每一对 (label, artifact) 都彼此一致。因此，这一改动会扩大今后的校验范围，但不会追溯性地拒绝任何已登记运行。
     """
     if isinstance(spec, str):
         try:
@@ -196,13 +172,9 @@ def _input_artifact_shas(spec: dict | str | None) -> dict[str, str]:
 
 
 def _registered_artifact_shas(db, *, label: str) -> dict[str, set[str]]:
-    """Per artifact name, the shas the runs already registered for *label* were fitted on.
+    """按制品名称列出已登记且使用 *label* 拟合的运行所依据的 sha。
 
-    Scoped to the label because the name ``label`` addresses ``labels/<label>.parquet``:
-    across labels those are different files by design, so a name-only comparison would
-    refuse every legitimate run. The case-study-wide artifacts (``financial``,
-    ``model_based``) are unaffected by the narrowing - a case study fits its labels from the
-    same files - and where one ever does not, the per-label answer is the right one.
+    范围限定到 label，是因为名为 ``label`` 的制品对应 ``labels/<label>.parquet``：不同 label 本来就是不同文件，因此仅按名称比较会拒绝所有合法运行。缩小范围不会影响案例研究级制品（``financial``、``model_based``），因为一个案例研究的各个 label 都使用相同文件进行拟合；若有案例不符合这一点，按 label 分别比较才是正确做法。
     """
     shas: dict[str, set[str]] = {}
     for (spec_json,) in db.execute("SELECT spec_json FROM training_runs WHERE label = ?", (label,)):
@@ -212,15 +184,9 @@ def _registered_artifact_shas(db, *, label: str) -> dict[str, set[str]]:
 
 
 def _declared_artifact_supersessions(db, *, artifact_name: str, sha256: str) -> set[str]:
-    """Every sha *sha256* is declared to replace for *artifact_name*, following the chain back.
+    """沿替代链回溯，返回 *artifact_name* 的每个 sha256 已声明替代的版本。
 
-    Ancestry, not one edge. A second deliberate regeneration produces a chain - C replaces
-    B, which already replaced A - and the population still holds runs fitted on A, because
-    a declaration retires a vintage for future runs and does not delete the runs that used
-    it. Reading one edge would demand that C also declare it supersedes A, which
-    :func:`declare_artifact_supersession` refuses: A already names B as its successor, and a
-    sha has one. So the chain would be unregisterable and the error would name the
-    declaration that cannot be made.
+    这里返回的是整条祖先链，而非单条边。第二次有意重新生成会形成链条：C 替代 B，而 B 已替代 A。总体中仍可能存在基于 A 拟合的运行，因为声明会使某个版本不再供未来运行使用，却不会删除已使用该版本的运行。若只读取一条边，就会要求 C 也声明替代 A；但 :func:`declare_artifact_supersession` 会拒绝这种声明，因为 A 已将 B 记为其后继，而一个 sha 只能有一个后继。因此，这条替代链将无法登记，报错也会指出无法作出的声明。
     """
     predecessors: dict[str, set[str]] = {}
     for successor, superseded in db.execute(
@@ -239,30 +205,15 @@ def _declared_artifact_supersessions(db, *, artifact_name: str, sha256: str) -> 
 
 
 def _enforce_input_artifact_vintage(db, spec: dict) -> None:
-    """A run may not join a population fitted on a different vintage of the same artifact.
+    """运行不得加入一个使用同一制品的不同版本进行拟合的总体。
 
-    A training run pins its inputs by whole-file sha256 and then fits on whatever is on
-    disk, and nothing compares the two. Regenerate a stage-03 or stage-04 artifact and the
-    next run registers against a vintage no prior member of that population was fitted
-    under - and it is silent, so the mixture is found later by comparing the registry to the
-    disk by hand, if at all.
+    训练运行通过整文件 sha256 固定其输入，但随后会直接使用磁盘上的文件进行拟合，而此前没有任何逻辑比较两者。重新生成 stage-03 或 stage-04 制品后，下一个运行就可能基于一个此前该总体中没有任何成员使用过的版本登记；这一变化不会发出提示，混用版本的问题只能等到之后手动比较注册表与磁盘文件时才可能发现。
 
-    The state this catches is reachable and was reached. On 2026-09-07 `fx_pairs` held 138
-    training runs pinning one `model_based` sha while no file on disk carried it; a
-    re-derivation later the same day put those bytes back. Nothing reported either change,
-    and a fit registered in between would have joined that population under a vintage no
-    other member was fitted on.
+    这种情况确实可能发生，而且已经发生过。2026-09-07，`fx_pairs` 中有 138 个训练运行固定了一个 `model_based` sha，但磁盘上没有文件带有该 sha；当天稍后重新推导数据又恢复了那些字节。这两次变化都没有任何提示；若在此期间登记一个拟合运行，它就会以一个总体中其他成员都未使用过的版本加入该总体。
 
-    Refusing here is what makes it cheap: `register_training_run` runs before the fit on
-    every path, so the run stops at the moment the change can still be undone rather than
-    after a population has been mixed.
+    在此处拒绝可以低成本地阻止问题：所有路径都会在拟合前调用 `register_training_run`，因此运行会在仍可撤销变更时停止，而不是等总体已经混入不同版本后才停止。
 
-    Superseding an artifact on purpose is a legitimate operation, so the refusal has a
-    declared override rather than a bypass: :func:`declare_artifact_supersession` records
-    which sha the new one replaces, the same way a changed population names the snapshot it
-    supersedes and a second causal identity names the one it retires. Every diverging sha
-    must be declared, so a declaration cannot half-cover a registry that already holds two
-    vintages.
+    有意替代制品是合法操作，因此对此拒绝提供的是明确声明式覆盖，而非绕过机制：:func:`declare_artifact_supersession` 会记录新 sha 替代了哪个 sha，这与发生变化的总体会注明被替代的快照、第二个因果身份会注明将退役的身份相同。每个不同的 sha 都必须声明，因此注册表已经包含两个版本时，单条声明无法只覆盖其中一部分。
     """
     label = spec.get("label")
     incoming = _input_artifact_shas(spec)
@@ -274,7 +225,7 @@ def _enforce_input_artifact_vintage(db, spec: dict) -> None:
 
 @dataclass(frozen=True)
 class ArtifactVintageConflict:
-    """One artifact whose on-disk vintage the population does not carry and nothing retires."""
+    """磁盘版本不被总体中的运行持有、且未被任何声明退役的一个制品。"""
 
     artifact_name: str
     label: str
@@ -286,26 +237,18 @@ class ArtifactVintageConflict:
 def input_artifact_vintage_conflicts(
     db, *, label: str, incoming: dict[str, str]
 ) -> list[ArtifactVintageConflict]:
-    """The refusals :func:`_enforce_input_artifact_vintage` would raise, as values.
+    """以返回值形式列出 :func:`_enforce_input_artifact_vintage` 将会引发的拒绝。
 
-     Separated from the raise so the same question can be asked BEFORE a chain is queued.
-     The refusal costs a launch rather than a fit - ``register_training_run`` runs ahead of
-     the fit on every path - but it still stops the chain ten seconds in, and until
-     ``scripts/check_input_artifact_vintage.py`` existed the only warning was that stop
-    .
+     将检查与引发异常分开，以便在排入运行链之前就能查询同一问题。由于所有路径都会在拟合前调用 ``register_training_run``，拒绝发生时损失的是一次启动而非一次拟合；但运行链仍会在启动十秒后停止。在 ``scripts/check_input_artifact_vintage.py`` 出现之前，唯一的警示就是这次中止。
 
-     The pre-flight has to ask THIS function rather than its own version of the comparison.
-     A check that re-implements the rule can disagree with it, and a pre-flight that passes
-     where registration refuses is worse than no pre-flight: it is a green light for a chain
-     that will not run.
+     预检必须调用本函数，而不是自行实现一套比较逻辑。重复实现可能与本规则不一致；如果登记时会拒绝、预检却通过，那么这种预检比没有预检更糟，因为它会为一条无法运行的链发出绿灯。
     """
     conflicts: list[ArtifactVintageConflict] = []
     registered = _registered_artifact_shas(db, label=label)
     for name, sha in incoming.items():
         known = registered.get(name)
         if not known or sha in known:
-            # Nothing to compare against, or this run is fitting on the vintage the
-            # population already carries.
+            # 没有可供比较的记录，或者本次运行使用的版本就是总体现有记录所依据的版本。
             continue
         undeclared = sorted(
             known - _declared_artifact_supersessions(db, artifact_name=name, sha256=sha)
@@ -342,27 +285,13 @@ def declare_artifact_supersession(
     supersedes_sha256: str,
     case_dir: Path | None = None,
 ) -> None:
-    """Record that *sha256* deliberately replaces *supersedes_sha256* for *artifact_name*.
+    """记录 *sha256* 有意替代 *artifact_name* 的 *supersedes_sha256*。
 
-    The override for :func:`_enforce_input_artifact_vintage`. An author who regenerates a
-    stage-03 or stage-04 artifact on purpose calls this once, naming the sha being retired,
-    and every later run reading the new file registers normally.
+    这是 :func:`_enforce_input_artifact_vintage` 的覆盖声明。作者有意重新生成 stage-03 或 stage-04 制品时，调用一次本函数并指出将退役的 sha，之后读取新文件的所有运行都可以正常登记。
 
-    Validated the way ``declare_causal_supersedes`` is, and for the same reason: this is a
-    function an author calls by hand with a hash copied out of an error message, so a
-    mistyped predecessor must be refused rather than recorded. A declaration naming a sha no
-    registered run was fitted on cannot unblock anything and would sit in the registry
-    reading as though it had.
+    校验方式与 ``declare_causal_supersedes`` 相同，原因也一样：作者会手动调用此函数，并从报错信息中复制哈希，因此前置版本写错时必须拒绝，而不能将其记录下来。若声明指定的 sha 从未被任何已登记运行用于拟合，它就不能解除任何阻止，却会留在注册表中，使人误以为它确实发挥了作用。
 
-    ``scripts/record_artifact_supersession.py`` records the neighbouring fact in the new
-    artifact's *sidecar* - which folds came through the replacement unchanged - and calls
-    this function when it succeeds, so one author action leaves both records. The two are
-    not interchangeable: the sidecar answers whether a lock fitted on the old file can be
-    reconstructed against the new one, and refuses a replacement that is not a fold-wise
-    extension; this answers whether a new training run may join a population fitted on the
-    old vintage, which is a live question exactly when the sidecar route refuses. The
-    registry is where this one belongs because the guard that reads it runs at registration
-    time, where a spec carries shas and no artifact paths.
+    ``scripts/record_artifact_supersession.py`` 会在新制品的 *sidecar* 中记录相邻的信息——替换后哪些折保持不变——并在成功时调用本函数，因此作者一次操作即可留下两类记录。二者不能互相替代：sidecar 用于判断基于旧文件拟合的锁能否在新文件上重建，并会拒绝不能逐折扩展的替换；本函数则用于判断新训练运行能否加入一个基于旧版本拟合的总体，而在 sidecar 路径拒绝时，这个问题恰好仍然存在。此声明应存入注册表，因为读取它的保护逻辑在登记时运行，此时规格包含 sha，却不包含制品路径。
     """
     if sha256 == supersedes_sha256:
         raise ValueError(f"artifact {artifact_name!r} cannot supersede itself ({sha256})")
@@ -407,17 +336,11 @@ def declare_artifact_supersession(
 def _resolved_prediction_label(
     case_study: str, training_hash: str, label: str | None, case_dir: Path
 ) -> str | None:
-    """The label a prediction set was produced under: its parent run's, checked against the caller's.
+    """返回预测集所依据的 label，即其父运行的 label，并与调用方提供的值核对。
 
-    `training_runs.label` is authoritative and always present, so a caller that does not pass
-    one is not an error - it is the common case, and every family reaches this through
-    `publish_predictions`, whose `label` is optional. No family runner passes one.
+    `training_runs.label` 是权威值，且始终存在，因此调用方未传入 label 并非错误，反而是常见情况；每个模型族都会通过 `publish_predictions` 调用此逻辑，而该函数的 `label` 参数是可选的。没有任何模型族运行器会传入此参数。
 
-    A caller that passes a label the parent run disagrees with is refused rather than
-    believed. Letting the argument win would stamp the artifact with a label its own
-    training run was not fitted under, and the coverage guard reading that column would
-    then accept the wrong declaration and refuse the right one - which is the mistake this
-    column exists to catch, made one layer up.
+    如果调用方传入的 label 与父运行不一致，则拒绝该值，而不予采信。若以参数为准，就会给制品标上一个其父训练运行并未据以拟合的 label；之后读取该列的覆盖率保护逻辑就会接受错误的声明、拒绝正确的声明——正是要通过此列从上游捕获的错误。
     """
     registered = None
     try:
@@ -443,7 +366,7 @@ def _resolved_prediction_label(
 
 
 def _prediction_frame_label(predictions) -> str | None:
-    """The single label *predictions* states, or ``None`` where it states none."""
+    """返回 *predictions* 声明的唯一 label；若未声明则返回 ``None``。"""
     from case_studies.utils.artifact_digest import PREDICTION_LABEL_COLUMN
 
     if predictions is None or PREDICTION_LABEL_COLUMN not in getattr(predictions, "columns", ()):
@@ -460,18 +383,11 @@ def _prediction_frame_label(predictions) -> str | None:
 
 
 def _without_prediction_label(predictions, label: str | None):
-    """*predictions* as its content is measured: without the label it was produced under.
+    """返回用于度量 *predictions* 内容的数据框，其中不含生成该内容时所依据的 label。
 
-    The label is a constant the registry already holds on the parent training run, so it is
-    data about the frame rather than part of it - which is why `artifact_digest` excludes it
-    and why every digest recorded before the column existed stays valid. `schema_json` has
-    to agree: recording a schema without the column while writing a parquet that has it
-    makes the published artifact fail its own immutability check when it is read back and
-    re-registered, which is what a resumed or replayed registration does.
+    label 是注册表中已记录在父训练运行上的常量，因此它是关于数据框的信息，而非数据框本身的内容。这就是 `artifact_digest` 不包含该列的原因，也是此前记录的所有摘要在该列出现后仍保持有效的原因。`schema_json` 也必须与之保持一致：若记录的 schema 不包含该列，而写出的 parquet 却包含该列，那么在续跑或重放登记时重新读取并登记该制品，就会使其无法通过自身的不变性检查。
 
-    A frame that states a label the publication contradicts is refused here rather than
-    silently stripped, because the two are then telling different stories about what was
-    fitted.
+    如果数据框中声明的 label 与本次发布所依据的 label 冲突，则在此拒绝，而不是悄然移除该列，因为两者对拟合所依据的目标给出了不同说法。
     """
     from case_studies.utils.artifact_digest import PREDICTION_LABEL_COLUMN
 
@@ -490,21 +406,11 @@ def _without_prediction_label(predictions, label: str | None):
 
 
 def _with_prediction_label(predictions, label: str | None):
-    """Stamp *label* onto a published prediction frame, so it states its own declaration.
+    """将 *label* 标记到已发布的预测数据框上，使其自身注明对应声明。
 
-    A coverage check is sized by the label's outcome horizon, and the frames carried no
-    record of which label produced them, so a caller checking a variant's predictions against
-    the case study's primary label got a small, plausible, entirely spurious gap - two
-    sessions on `crypto_perps_funding`, invisible in the direction that makes the observed
-    frame a subset of the declaration. `coverage.py` has refused a
-    frame whose own `label` disagrees since that was found; the column it reads was never
-    written.
+    覆盖率检查的范围由 label 的结果期限决定，而数据框没有记录生成它的 label；因此，调用方若将某个变体的预测与案例研究的主 label 比较，就可能得到一个幅度很小、看似合理但完全虚假的缺口——在 `crypto_perps_funding` 中相差两个交易时段；由于观测数据框是声明数据的子集，这种差异不会显现出来。发现这一问题后，`coverage.py` 已会拒绝自身 `label` 不一致的数据框，但它读取的这一列此前从未写入。
 
-    Written here because this is the one path every family publishes through, and last,
-    because everything that measures the frame - coverage, `schema_json`, the artifact
-    digest - measures it without this column. :func:`_without_prediction_label` has already
-    taken any column the caller supplied off, and refused it if it disagreed with the label
-    being published under.
+    在此写入该列，是因为所有模型族的发布都经过这一条路径；最后才写入，则是因为用于度量数据框的各项内容——覆盖率、`schema_json` 和制品摘要——都不包含该列。:func:`_without_prediction_label` 已移除调用方提供的任何同名列，并在其与本次发布所依据的 label 不一致时拒绝发布。
     """
     import polars as pl
 
@@ -526,29 +432,13 @@ def _with_prediction_label(predictions, label: str | None):
 
 
 def _validate_prediction_dispersion(predictions, *, refuse: bool = True) -> None:
-    """Reject a prediction set with an implausible score scale on any fold.
+    """若任一折的预测分数尺度不合理，则拒绝该预测集。
 
-    The bound is deliberately wide. Across 8,090 finite folds in the nine
-    production registries, the largest fold below the failure population was
-    72.72. The known divergent folds started at 187.41 and extended to
-    9.22e39. Rank correlation cannot detect this failure because it is invariant
-    to score scale.
+    此处的界限有意设置得较宽。在九个生产注册表中的 8,090 个有限值折中，未归入失败组的最大值为 72.72。已知发散的折从 187.41 起，最高达到 9.22e39。秩相关无法发现此类问题，因为它对分数尺度不敏感。
 
-    ``refuse`` is false for a run that declared a sampling reduction or a preview
-    tier. The ratio compares the score scale to the label scale, and that says
-    something about the fit only once the fit has converged: before then the
-    numerator is set by weight initialization and the input scale, the
-    denominator by the label alone, so the quotient tracks the label's magnitude
-    rather than the model's behaviour. Under the CI fixture a sequence preset
-    draws one batch of 2,048 windows from a 2,000-window sample and takes two
-    optimizer steps, which is not a fit that can have diverged; the eight case
-    studies that pass there do so because their labels sit near 1e-2, not
-    because anything about them converged. The ratio is still computed and
-    logged on such a run, so the number stays visible; it does not refuse.
+    对声明了抽样缩减或预览层级的运行，``refuse`` 为 false。该比率比较分数尺度与标签尺度；只有拟合收敛后，它才能反映拟合情况。在此之前，分子由权重初始化和输入尺度决定，分母仅由标签决定，因此商反映的是标签的量级，而非模型的行为。CI 夹具中的序列预设会从 2,000 个窗口的样本中抽取一个含 2,048 个窗口的批次，并执行两次优化器步骤；这样的拟合不可能已经发散。八个案例研究能通过该检查，是因为其标签接近 1e-2，而不是因为拟合已经收敛。此类运行仍会计算并记录该比率，以便保留这一数值供查看；但不会因此拒绝运行。
 
-    A non-finite score is refused either way. That failure does not depend on how
-    far a fit progressed, and a NaN score breaks every downstream read of the
-    prediction set whatever produced it.
+    无论哪种情况，非有限分数都会被拒绝。此类失败与拟合进展到哪一步无关；无论由何种原因产生，NaN 分数都会破坏下游对该预测集的所有读取。
     """
     import math
 
@@ -632,11 +522,9 @@ def clear_prediction_sets(
     split: str = "validation",
     case_dir: Path | None = None,
 ) -> dict[str, int]:
-    """Remove one training run's existing prediction surface and descendants.
+    """移除某个训练运行已有的预测数据及其派生项。
 
-    Forced retraining reuses the deterministic training hash. Clearing first
-    prevents checkpoints that are absent from the replacement run from leaking
-    back into registry-backed leaderboards.
+    强制重新训练会复用确定性的 training hash。先清理已有数据，可以防止替代运行中不存在的检查点重新混入基于注册表的排行榜。
     """
     if split not in VALID_PREDICTION_SPLITS:
         raise ValueError(f"invalid prediction split: {split!r}")
@@ -720,7 +608,7 @@ def clear_prediction_sets(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Training Runs
+# 登记：训练运行
 # ---------------------------------------------------------------------------
 
 
@@ -734,26 +622,26 @@ def register_training_run(
     elapsed_s: float | None = None,
     runtime_provenance: dict | None = None,
 ) -> str:
-    """Register a training run. Returns training_hash.
+    """登记一个训练运行，并返回 training_hash。
 
     Parameters
     ----------
     case_study : str
-        Case study ID (e.g. "etfs").
+        案例研究 ID（例如 "etfs"）。
     spec : dict
-        Identity-defining config (hashed). Must contain at least
-        ``family``, ``label``, and ``seed``. If ``seed`` is omitted,
-        DEFAULT_SEED (42) is injected automatically.
+        用于确定身份的配置（会进行哈希）。至少须包含
+        ``family``、``label`` 和 ``seed``。若省略 ``seed``，
+        会自动填入 DEFAULT_SEED (42)。
     entry_point : str, optional
-        Notebook or script path that produced this run.
+        生成此运行的 Notebook 或脚本路径。
     case_dir : Path, optional
-        Override case study directory.
+        覆盖案例研究目录。
     started_at : str, optional
-        ISO timestamp when training started.
+        训练开始时间的 ISO 时间戳。
     elapsed_s : float, optional
-        Wall-clock seconds for the training run.
+        此训练运行耗费的实际秒数。
     runtime_provenance : dict, optional
-        Execution environment recorded separately from the portable hash.
+        单独于可移植哈希记录的执行环境信息。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -761,20 +649,17 @@ def register_training_run(
     spec = _validate_spec(spec)
     t_hash = training_hash_from_spec(spec)
     spec_json_str = canonical_json(spec)
-    # Defaulted here rather than only in `ResultsCatalog.register_training`, because this
-    # function has five other callers and none of them supplied it. A NULL `started_at` is
-    # what leaves a row with no recoverable timing at all: `elapsed_s` is filled in later by
-    # `record_training_runtime` and stays NULL when a run does not reach it, and without a
-    # start there is nothing to fall back on. Measured on the current nasdaq registry,
-    # 2026-09-05: 13 of 13 linear rows carry NULL for both, registered across 3.1 seconds.
-    # "When the identity was registered" is within seconds of "when work on it began" on
-    # every path that registers before fitting, which is all of them.
+    # 在这里设置默认值，而不只在 `ResultsCatalog.register_training` 中设置，是因为本函数
+    # 还有另外五个调用方，且它们都未提供该值。`started_at` 为 NULL 会使记录完全无法恢复
+    # 时间信息：`elapsed_s` 之后由 `record_training_runtime` 填入；若运行未能执行到该处，
+    # 它就会保持 NULL，而没有开始时间也就无从回退。根据 2026-09-05 当前 nasdaq 注册表的
+    # 测量结果：13 条 linear 记录中有 13 条的两列均为 NULL，登记时间跨度为 3.1 秒。
+    # 在所有先登记再拟合的路径中（即全部路径），登记身份的时间与开始工作时间相差不到几秒。
     started_at = started_at or _utc_now()
 
-    # Ahead of both branches, because both write before they insert - the versioned one an
-    # immutable spec.json, the legacy one the same file unconditionally - and this check has
-    # to refuse before anything about the new vintage is on disk. Every path that reaches
-    # here registers before the fit, so the refusal costs no training time.
+    # 检查位于两个分支之前，因为二者都是先写文件再插入记录：版本化分支写入不可变的
+    # spec.json，旧分支则无条件写入同一文件。此检查必须在新版本的任何信息写入磁盘前拒绝。
+    # 所有到达此处的路径都会在拟合前登记，因此拒绝不会耗费训练时间。
     vintage_db = _open_registry(case_dir)
     try:
         _enforce_input_artifact_vintage(vintage_db, spec)
@@ -873,13 +758,13 @@ def register_training_run(
             db.close()
         return t_hash
 
-    # Write spec.json (authoritative identity artifact)
+    # 写入 spec.json（权威身份制品）
     train_dir = _training_dir(case_dir, t_hash)
     _save_json(train_dir / "spec.json", spec)
     if runtime_provenance is not None:
         _save_json(train_dir / "runtime.json", runtime_provenance)
 
-    # Insert into DB
+    # 插入数据库
     db = _open_registry(case_dir)
     try:
         db.execute(
@@ -918,21 +803,13 @@ def record_training_runtime(
     case_dir: Path | None = None,
     measured: dict,
 ) -> None:
-    """Record what a completed training run cost, against the row it produced.
+    """在训练运行对应的记录中，登记该运行完成所耗费的资源。
 
-    A training run is registered before it is fitted, because the identity has to exist before
-    anything can be written under it. Nothing then came back to say what the fit cost, so
-    ``training_runs.elapsed_s`` was NULL on every row the current path produced while the value
-    sat in the run's ``runtime.json`` where no query looks. Scheduling the next run from recorded
-    cost - which is what ``reference/case-study-runtimes.md`` exists to do - needs the column.
+    训练运行在拟合之前登记，因为必须先建立身份，才能将任何内容写入其名下。但拟合结束后，没有任何信息回写其耗费，因此当前路径生成的每一行 ``training_runs.elapsed_s`` 都是 NULL；对应数值只保存在运行的 ``runtime.json`` 中，而没有查询会读取该文件。若要依据记录的成本安排下一次运行——这正是 ``reference/case-study-runtimes.md`` 的用途——就需要此列。
 
-    ``measured`` carries the resource capture: wall seconds, CPU seconds, cores actually used and
-    peak resident memory. ``elapsed_s`` is promoted to its own column because that is what is
-    queried; the rest is merged into ``runtime_json``.
+    ``measured`` 保存资源测量结果：实际耗时秒数、CPU 秒数、实际使用的核心数和峰值常驻内存。由于 ``elapsed_s`` 是查询所需的值，因此将其单独存入一列；其余信息合并到 ``runtime_json`` 中。
 
-    The ``runtime.json`` artifact beside the row is deliberately left alone. It records what the
-    run *was* and is compared byte for byte when the same identity is registered again, so
-    writing a measurement into it would turn a legitimate re-run into an identity conflict.
+    此记录旁边的 ``runtime.json`` 制品会有意保持不变。它记录运行的环境来源信息；相同身份再次登记时会逐字节比较该文件，因此若将测量结果写入其中，就会把合法的重跑变成身份冲突。
     """
     if not measured:
         return
@@ -954,8 +831,7 @@ def record_training_runtime(
             runtime = {}
         if not isinstance(runtime, dict):
             runtime = {}
-        # Measurements are namespaced so they cannot collide with a declared provenance field,
-        # and so a reader can tell what the run declared from what it turned out to cost.
+        # 将测量结果放入独立命名空间，避免与声明的来源字段冲突，也便于读取方区分运行声明的内容和运行实际耗费。
         resources = dict(runtime.get("resources") or {})
         resources.update(measured)
         runtime["resources"] = resources
@@ -1001,87 +877,56 @@ def register_epoch_checkpoint(
     eval_col: str | None = None,
     training_spec: dict | None = None,
 ) -> str:
-    """Shared 'one-config-per-epoch-checkpoint' registration path.
+    """共享的“每个 epoch 检查点对应一个配置”登记路径。
 
-    Used by the ``tabular_dl`` and ``deep_learning`` families, both of
-    which run a walk-forward CV per config, score each checkpointed
-    epoch on the validation slice, and register the best-checkpoint
-    predictions as a single prediction_set under a training_hash keyed
-    on the *configured* n_epochs (not the discovered best epoch).
+    供 ``tabular_dl`` 和 ``deep_learning`` 模型族使用。这两个模型族都会针对每个配置执行 walk-forward CV，在验证切片上评估各个保存检查点的 epoch，并将最佳检查点的预测作为一个 prediction_set 登记在由*配置的* n_epochs（而非发现的最佳 epoch）确定的 training_hash 之下。
 
-    Other families use their own registration paths:
-    - GBM has ``register_gbm_result`` (multi-checkpoint with
-      fold_metrics.parquet and a checkpoint_interval hash field).
-    - Latent factors register inline from ``run_latent_factor_cv`` via
-      ``_register_model_predictions`` (multi-model, multi-epoch).
-    - Causal DML registers treatment effect metrics, not IC predictions.
+    其他模型族使用各自的登记路径：
+    - GBM 使用 ``register_gbm_result``（多检查点，并包含 fold_metrics.parquet 和 checkpoint_interval 哈希字段）。
+    - Latent factor 模型通过 ``run_latent_factor_cv`` 内联调用 ``_register_model_predictions`` 登记（多模型、多 epoch）。
+    - Causal DML 登记处理效应指标，而非 IC 预测。
 
     Parameters
     ----------
     case_study : str
-        Case study ID (e.g. "etfs").
+        案例研究 ID（例如 "etfs"）。
     family : str
-        Model family — must be "deep_learning" or "tabular_dl". Drives
-        the registry ``family`` column and the ``build_training_spec``
-        family-specific field population.
+        模型族——必须为 "deep_learning" 或 "tabular_dl"。用于设置注册表的 ``family`` 列，并决定 ``build_training_spec`` 中模型族特定字段的填充方式。
     library : str
-        Library used to train the model ("pytorch" for deep_learning,
-        "tabm" for tabular_dl). Written to ``spec["library"]`` in the
-        FileNotFoundError fallback branch.
+        用于训练模型的库（deep_learning 使用 "pytorch"，tabular_dl 使用 "tabm"）。若进入 FileNotFoundError 回退分支，该值会写入 ``spec["library"]``。
     config_name : str
-        Preset name (e.g. "lstm_h128", "tabm_h256_m16").
+        预设名称（例如 "lstm_h128"、"tabm_h256_m16"）。
     label : str
-        Target label (e.g. "fwd_ret_21d").
+        目标 label（例如 "fwd_ret_21d"）。
     n_folds : int
-        Number of CV folds executed.
+        已执行的 CV 折数。
     n_epochs : int | None
-        The CONFIGURED total training budget (from the preset YAML).
-        This goes into the training_hash so the hash identifies the
-        configuration, not the outcome. Pass None to omit from the
-        hash (same training_hash as historical runs without the field).
+        已配置的总训练预算（来自预设 YAML）。此值会纳入 training_hash，使哈希标识配置，而非训练结果。传入 None 可将其从哈希中省略（与历史上不含此字段的运行得到相同 training_hash）。
     best_epoch : int
-        The DISCOVERED best checkpoint from early-stopping evaluation.
-        Used only as ``checkpoint_value`` on the prediction_set — never
-        in the training_hash, because two runs of the same config with
-        the same seed can (in principle) pick different best epochs
-        and must still hash to the same training identity.
+        通过 early-stopping 评估发现的最佳检查点。仅用作 prediction_set 的 ``checkpoint_value``，绝不纳入 training_hash；因为相同配置和相同 seed 的两次运行原则上可能选出不同的最佳 epoch，但仍必须映射到相同的训练身份哈希。
     ic_mean : float
-        Mean cross-sectional IC of the best-checkpoint predictions.
-        Written as a metric on the prediction_set.
+        最佳检查点预测的横截面 IC 均值。作为指标写入 prediction_set。
     predictions : pandas.DataFrame | polars.DataFrame
-        Best-checkpoint predictions for the validation slice. Schema
-        per ``register_prediction_set``.
+        验证切片上的最佳检查点预测。schema 参见 ``register_prediction_set``。
     extra_params : dict, optional
-        Params used ONLY in the fallback (no-preset-file) branch to
-        build a hand-crafted spec when ``load_preset`` would raise
-        ``FileNotFoundError``. When the preset file is found on disk,
-        these values are ignored — the preset's own params are
-        authoritative and adding ``extra_params`` to the main-path
-        spec would change existing training_hashes. Used by the
-        deep_learning family to carry ``architecture`` and
-        ``lookback`` as fallback-only hints.
+        仅在回退（找不到预设文件）分支中使用的参数：当 ``load_preset`` 会引发 ``FileNotFoundError`` 时，以此构建手工规格。若磁盘上找到预设文件，则忽略这些值——预设自身的参数具有权威性；若将 ``extra_params`` 加入主路径规格，就会改变现有 training_hashes。deep_learning 模型族用此参数携带仅供回退分支使用的 ``architecture`` 和 ``lookback`` 提示。
     learning_curves : polars.DataFrame, optional
-        Per-epoch IC curves for this config. Written to
-        ``<training_dir>/learning_curves.parquet`` via ``_save_parquet``
-        (handles pl.Object columns).
+        此配置逐 epoch 的 IC 曲线。通过 ``_save_parquet`` 写入 ``<training_dir>/learning_curves.parquet``（可处理 pl.Object 列）。
     feature_sets : list[str], optional
-        Override for the spec's ``feature_sets`` field. Default is
-        ``["financial", "model_based"]`` in ``build_training_spec``.
+        覆盖规格中的 ``feature_sets`` 字段。``build_training_spec`` 中的默认值为 ``["financial", "model_based"]``。
     entry_point : str, optional
-        Notebook label for provenance.
+        用于追溯来源的 Notebook 标签。
     started_at : str, optional
-        ISO timestamp when this config's training started.
+        此配置开始训练时的 ISO 时间戳。
     elapsed_s : float, optional
-        Wall-clock seconds for this config's training.
+        此配置训练所耗费的实际秒数。
     training_spec : dict, optional
-        Prebuilt identity used by cache lookup. When supplied, registration
-        validates its family, config, label, and fold count and stores this
-        exact spec instead of rebuilding it.
+        缓存查找使用的预构建身份。提供后，登记过程会校验其 family、config、label 和折数，并直接存储此规格，而不是重新构建。
 
     Returns
     -------
     str
-        The ``training_hash`` for the registered run.
+        已登记运行的 ``training_hash``。
     """
     assert family in ("deep_learning", "tabular_dl"), (
         f"register_epoch_checkpoint: family must be 'deep_learning' or 'tabular_dl', got {family!r}"
@@ -1106,11 +951,10 @@ def register_epoch_checkpoint(
         spec = None
 
     try:
-        # Main path: preset loaded from disk is authoritative.
-        # extra_params is deliberately NOT passed here — doing so would
-        # merge architecture/lookback into spec["params"] and change the
-        # training_hash vs. historical runs that already populated the
-        # preset's own params from disk.
+        # 主路径：从磁盘加载的预设具有权威性。
+        # 此处有意不传入 extra_params——否则会将 architecture/lookback 合并到
+        # spec["params"] 中，从而改变 training_hash；历史运行已从磁盘预设中填充了
+        # 自身的 params。
         if spec is None:
             spec = build_training_spec(
                 family,
@@ -1123,7 +967,7 @@ def register_epoch_checkpoint(
                 extra_params=spec_extra_params,
             )
     except FileNotFoundError:
-        # Fallback for unknown config_name (no preset on disk).
+        # 未知 config_name 的回退路径（磁盘上没有对应预设）。
         spec = {
             "config_name": config_name,
             "family": family,
@@ -1148,7 +992,7 @@ def register_epoch_checkpoint(
         elapsed_s=elapsed_s,
     )
 
-    # Save learning curves using _save_parquet (handles pl.Object columns).
+    # 使用 _save_parquet 保存学习曲线（可处理 pl.Object 列）。
     if (
         learning_curves is not None
         and hasattr(learning_curves, "height")
@@ -1176,34 +1020,28 @@ def register_epoch_checkpoint(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Prediction Sets
+# 登记：预测集
 # ---------------------------------------------------------------------------
 
 
 def _declared_label_buffer(case_study: str, label: str | None) -> str | None:
-    """The holding period the case study declares for ``label``."""
+    """案例研究为 ``label`` 声明的持有期。"""
     if not label:
         return None
     try:
         from utils.artifact_specs import load_setup_config, resolve_label_buffer
 
         return resolve_label_buffer(case_study, label, load_setup_config(case_study))
-    except Exception:  # noqa: BLE001 - a missing declaration is not a registration failure
+    except Exception:  # noqa: BLE001 - 声明缺失不会导致登记失败
         return None
 
 
 def _sibling_direction_labels(case_study: str, case_dir, label: str | None):
-    """The binary direction label cut from ``label``, loaded, or ``(None, None)``.
+    """从 ``label`` 导出的二元方向标签；若无法加载，则返回 ``(None, None)``。
 
-    Scoring a regression model by AUC needs the direction label derived from the same return,
-    which ``labels.classification_eval_label`` already declares in the other direction. A label
-    with more than two levels is skipped rather than collapsed: ``fwd_dir_8h_3c`` has a neutral
-    band, so "up" in it is "up beyond the band", a different event from the plain direction
-    label's "up", and storing the two under one column is how a distinction gets lost. Where a
-    case study declares both, the strictly binary one is used.
+    用 AUC 评估回归模型，需要从同一收益率导出的方向标签；这种反向映射已由 ``labels.classification_eval_label`` 声明。若某个标签有两个以上的取值，则跳过而不将其折叠：``fwd_dir_8h_3c`` 含有中性区间，因此其中的 "up" 意为“超过该区间的上涨”，这与普通方向标签中的 "up" 代表不同事件；若把两者存到同一列，就会丢失这一区别。若案例研究同时声明了两种标签，则使用严格的二元标签。
 
-    A missing or unreadable label is not a registration failure - the AUC is a secondary
-    reading, and the run that produced the predictions is what matters.
+    标签缺失或不可读取不会导致登记失败——AUC 只是次要指标，重要的是生成这些预测的运行本身。
     """
     if not label:
         return None, None
@@ -1244,41 +1082,34 @@ def register_prediction_set(
     allow_partial: bool = False,
     retiring: Sequence[str] = (),
 ) -> str:
-    """Register a prediction set. Returns prediction_hash.
+    """登记一个预测集，并返回 prediction_hash。
 
     Parameters
     ----------
     case_study : str
-        Case study ID.
+        案例研究 ID。
     training_hash : str
-        Parent training run hash.
+        父训练运行的哈希。
     checkpoint_value : int, optional
-        Checkpoint number (e.g. 150 trees, 50 epochs). None for final-only.
+        检查点编号（例如 150 棵树、50 个 epoch）。仅有最终结果时为 None。
     checkpoint_kind : str, optional
-        Checkpoint type: "tree_limit", "epoch", "final".
+        检查点类型："tree_limit"、"epoch"、"final"。
     split : str
-        "validation" or "holdout".
+        "validation" 或 "holdout"。
     predictions : DataFrame, optional
-        Predictions to save as parquet.
+        要保存为 parquet 的预测结果。
     metrics : dict, optional
-        Convenience: metrics to register in the same call.
-        Keys are metric names, values are floats.
+        便捷参数：在同一次调用中登记的指标。键为指标名称，值为浮点数。
     task_type : str
-        "regression" or "classification". Controls which metrics are computed.
+        "regression" 或 "classification"。决定计算哪些指标。
     class_values : list, optional
-        Sorted unique class values for classification (e.g. [0, 1] or [-1, 0, 1]).
-        Required when task_type="classification".
+        分类任务中排序后的唯一类别值（例如 [0, 1] 或 [-1, 0, 1]）。当 task_type="classification" 时必填。
     eval_col : str, optional
-        For classification predictions, the column name in ``predictions``
-        holding the continuous return that the binary/categorical label was
-        derived from. IC is computed against this column; AUC/accuracy/log_loss
-        use the binary label. Required when ``task_type="classification"``.
+        对分类预测而言，该参数指定 ``predictions`` 中保存连续收益率的列名，二元/分类标签由此收益率导出。IC 以该列计算；AUC/accuracy/log_loss 使用二元标签。当 ``task_type="classification"`` 时必填。
     case_dir : Path, optional
-        Override case study directory.
+        覆盖案例研究目录。
     retiring : sequence of str, optional
-        For ``split="holdout"`` only: prediction hashes the operator accepts retiring from
-        the window. Empty, the default, means a window already carrying another
-        configuration's evaluation refuses this one. See
+        仅适用于 ``split="holdout"``：操作人员允许从该窗口中退役的预测哈希。默认值为空；若窗口已包含另一配置的评估结果，则会拒绝本次评估。参见
         :func:`case_studies.utils.strategy_analysis.refuse_a_second_look`.
     """
     from .metrics import compute_prediction_fold_metrics
@@ -1306,21 +1137,17 @@ def register_prediction_set(
         raise ValueError(f"unknown training_hash {training_hash}")
     identity_version, execution_tier, parent_spec_json, parent_config_name = parent
 
-    # A holdout window carries one evaluation. Here rather than in a notebook, because the
-    # question is about what the registry is being asked to hold and every path that holds
-    # something arrives through this call: five of the nine holdout notebooks wrote this
-    # check out for themselves and four never did, which is not a judgement any of the four
-    # made - `fx_pairs` now carries two generations on one window, registered a week apart,
-    # and the notebook that registered the second had no check to fire. A guard copied into
-    # nine notebooks is a guard that is in five of them.
+    # 一个 holdout 窗口只应有一次评估。此检查放在这里而非 Notebook 中，是因为问题在于注册表
+    # 被要求保存什么，而且所有保存操作都会经过此调用：九个 holdout Notebook 中，五个各自实现
+    # 了这项检查，另外四个则没有；这并非对那四个 Notebook 所作的判断——`fx_pairs` 现在就有
+    # 两个代际落在同一窗口，登记时间相隔一周，而登记第二个代际的 Notebook 没有任何检查可触发。
+    # 将保护逻辑复制到九个 Notebook 中，最终就只有五个 Notebook 具备这项保护。
     #
-    # Re-registering THIS generation is not a second look and is not refused:
-    # `holdout_generations_to_retire` puts a row equal to `this_generation` in no bucket, so
-    # a holdout notebook re-runs like any other stage. What refuses is a DIFFERENT
-    # configuration, or a different checkpoint of the same run, arriving at a window that has
-    # already been observed - and deleting the earlier row is the documented way past it,
-    # because retiring it through the registry's lifecycle records that a second look
-    # was taken, which is the fact the refusal exists to keep.
+    # 重新登记本代际不属于重复查看，也不会被拒绝：`holdout_generations_to_retire` 不会将与
+    # `this_generation` 相同的记录放入任何分组，因此 holdout Notebook 可以像其他阶段一样重跑。
+    # 会被拒绝的是：不同配置，或同一运行的不同检查点，进入已经观测过的窗口。已记录的处理
+    # 方式是删除较早的记录，因为通过注册表生命周期将其退役，能够留下曾进行第二次查看的记录；
+    # 而这正是该拒绝机制要确保保留下来的事实。
     if split == "holdout":
         from case_studies.utils.strategy_analysis import (
             holdout_generations_to_retire,
@@ -1338,9 +1165,8 @@ def register_prediction_set(
             retiring=retiring,
         )
 
-    # After the parent lookup, not before it: the dispersion bound is a statement about a
-    # converged fit, and only the parent row says whether this run claims to be one. The
-    # reduction is read from what was registered rather than from what the caller asserts.
+    # 应在查找父记录之后检查，而非之前：分散度界限针对的是已收敛的拟合，只有父记录能说明
+    # 本次运行是否声明自己属于此类。抽样缩减信息取自已登记的内容，而非调用方的说法。
     if predictions is not None:
         _validate_prediction_dispersion(
             predictions,
@@ -1349,14 +1175,12 @@ def register_prediction_set(
                 or _sampling_reduced(parent_spec_json)
             ),
         )
-    # Before coverage, not after. `schema_json` records the dtypes of the frame handed in
-    # and the immutability check compares one checkpoint's against another's, so
-    # normalizing later would store a naive schema beside a UTC-aware parquet and make two
-    # equivalent checkpoints disagree on nothing but the zone.
+    # 必须在覆盖率计算之前完成，而非之后。`schema_json` 记录传入数据框的数据类型，不变性检查
+    # 会比较不同检查点的 schema；若之后才做规范化，就会把无时区的 schema 与带 UTC 时区的
+    # parquet 并列存储，导致两个等价检查点仅因时区不同而被判为不一致。
     predictions = _timestamps_as_utc(predictions)
-    # Resolved and removed before anything measures the frame, so coverage, `schema_json`
-    # and the artifact digest all describe the same thing: the predictions, without the
-    # label they were produced under. The column goes back on at the write below.
+    # 在任何逻辑度量数据框之前解析并移除该列，这样覆盖率、`schema_json` 和制品摘要描述的
+    # 都是同一内容：预测本身，不含生成它们所依据的 label。稍后的写入会重新加上此列。
     resolved_label = _resolved_prediction_label(
         case_study, training_hash, label, case_dir
     ) or _prediction_frame_label(predictions)
@@ -1392,14 +1216,11 @@ def register_prediction_set(
         if existing_coverage is not None:
             if existing_coverage[0] != coverage.schema_json:
                 raise ValueError("prediction schema differs from an existing checkpoint")
-            # And the same question one level down. A checkpoint registered under a changed
-            # key rendering digests differently from its siblings whatever its keys, so a
-            # consumer grouping a training run's checkpoints by eligibility splits one
-            # contract into two and nothing says why. Refusing
-            # here is what makes the next rendering change arrive as an error naming its
-            # cause rather than as a quiet mis-grouping in a notebook. The stored digest
-            # is handed the keys it was taken over, so a row written before the rendering
-            # was stamped is identified by recomputing it rather than assumed to be old.
+            # 在下一层级也需要检查同一问题。若 key 的序列化方式发生变化，即使检查点的 keys 相同，
+            # 其摘要也会与同级检查点不同；按资格条件对某训练运行的检查点分组时，就会将同一契约拆为
+            # 两组，却没有任何信息说明原因。在这里拒绝，下一次序列化方式变化时才能报出具体原因，
+            # 而不是让 Notebook 静默地错误分组。计算摘要时会传入实际参与摘要的 keys，因此，对于
+            # 序列化格式标记加入前写入的记录，会通过重新计算摘要识别，而不是直接假定它属于旧格式。
             require_comparable_key_digests(
                 (existing_coverage[1], coverage.expected_key_digest),
                 what=f"training run {training_hash} at split {split!r}",
@@ -1423,13 +1244,10 @@ def register_prediction_set(
         normalized_predictions = (
             predictions if isinstance(predictions, pl.DataFrame) else pl.from_pandas(predictions)
         )
-        # The published frame states its own label; the digest is taken without it. The
-        # column is a constant the registry already holds on the parent training run, so it
-        # is data about the frame rather than part of its content identity - and excluding
-        # it is what keeps every `artifact_digest` already recorded in the fleet valid
-        # . Coverage and `schema_json` above are computed on the
-        # frame with the column removed, for the same reason and so that the artifact
-        # written here passes its own immutability check when it is read back.
+        # 已发布的数据框会注明自身 label；计算摘要时则不包含该列。注册表已将该列的常量值保存在
+        # 父训练运行上，因此它是关于数据框的信息，而非其内容身份的一部分；排除该列，才能让
+        # 整个项目中已记录的所有 `artifact_digest` 继续有效。上方的覆盖率和 `schema_json` 也在
+        # 移除此列后的数据框上计算，原因相同，同时确保此处写入的制品再次读取时能通过自身的不变性检查。
         published_predictions = _with_prediction_label(normalized_predictions, resolved_label)
         prediction_artifact_digest = published_prediction_digest(normalized_predictions)
         pred_dir = _prediction_dir(case_dir, p_hash)
@@ -1516,7 +1334,7 @@ def register_prediction_set(
             temporary.unlink(missing_ok=True)
             db.close()
     else:
-        # Save predictions
+        # 保存预测结果
         if predictions is not None:
             import polars as pl
 
@@ -1531,7 +1349,7 @@ def register_prediction_set(
                 ),
             )
 
-        # Insert into DB
+        # 插入数据库
         db = _open_registry(case_dir)
         try:
             db.execute(
@@ -1558,7 +1376,7 @@ def register_prediction_set(
         finally:
             db.close()
 
-    # Auto-compute fold metrics when predictions are provided
+    # 提供预测结果时，自动计算逐折指标
     if predictions is not None and _has_fold_column(predictions):
         try:
             fold_col = _detect_fold_col(predictions)
@@ -1586,10 +1404,10 @@ def register_prediction_set(
                 direction_labels=direction_frame,
                 direction_col=direction_name,
             )
-            # Merge auto-computed headline with caller-provided metrics
+            # 合并自动计算的汇总指标与调用方提供的指标
             merged = {**headline, **(metrics or {})}
             register_prediction_metrics(case_study, p_hash, merged, case_dir=case_dir)
-            # Store per-fold metrics
+            # 保存逐折指标
             register_fold_metrics(case_study, p_hash, fold_m, case_dir=case_dir)
         except Exception as exc:
             if identity_version in SUPPORTED_IDENTITY_VERSIONS:
@@ -1600,19 +1418,16 @@ def register_prediction_set(
 
 
 def _has_fold_column(predictions) -> bool:
-    """Return True iff the predictions frame carries a fold column.
+    """当且仅当预测数据框包含折列时返回 True。
 
-    Single-fold frames (i.e. holdout retrains, where ``fold_id`` is a constant
-    0) still need the SSOT metrics path: daily-pooled IC + HAC inference on
-    the holdout window is the canonical signal-quality readout, not the
-    per-fold ``ic_mean`` alone.
+    单折数据框（即 holdout 重新训练的结果，其中 ``fold_id`` 恒为 0）仍需使用 SSOT 指标路径：在 holdout 窗口上计算按日汇总的 IC 和 HAC 推断，才是标准的信号质量读数，不能只看逐折 ``ic_mean``。
     """
     fold_col = _detect_fold_col(predictions)
     return fold_col is not None
 
 
 def _detect_fold_col(predictions) -> str | None:
-    """Detect fold column name (fold_id or fold)."""
+    """检测折列名称（fold_id 或 fold）。"""
     cols = predictions.columns
     if "fold_id" in cols:
         return "fold_id"
@@ -1622,7 +1437,7 @@ def _detect_fold_col(predictions) -> str | None:
 
 
 def _detect_score_cols(predictions) -> tuple[str, str]:
-    """Detect (y_true_col, y_score_col) from column names."""
+    """根据列名检测 (y_true_col, y_score_col)。"""
     cols = set(predictions.columns)
     y_true = "y_true" if "y_true" in cols else "actual" if "actual" in cols else "y_true"
     y_score = (
@@ -1632,7 +1447,7 @@ def _detect_score_cols(predictions) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Registration: Prediction Metrics (standalone)
+# 登记：预测指标（独立）
 # ---------------------------------------------------------------------------
 
 
@@ -1643,13 +1458,13 @@ def register_prediction_metrics(
     *,
     case_dir: Path | None = None,
 ) -> None:
-    """Register metrics for an existing prediction set.
+    """为已有预测集登记指标。
 
     Parameters
     ----------
     metrics : dict
-        Keys are metric names (e.g. "ic_mean", "ic_std").
-        Values are floats (scalar) or dicts (with "value" key and extra detail).
+        键为指标名称（例如 "ic_mean"、"ic_std"）。
+        值为浮点数（标量）或字典（包含 "value" 键和额外详情）。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -1671,13 +1486,13 @@ def register_fold_metrics(
     *,
     case_dir: Path | None = None,
 ) -> None:
-    """Register per-fold metrics for a prediction set.
+    """为预测集登记逐折指标。
 
     Parameters
     ----------
     fold_metrics : dict[int, dict[str, float]]
-        Outer key = fold_id, inner key = metric name, value = metric value.
-        Example: {0: {"ic": 0.03, "rmse": 0.05}, 1: {"ic": 0.01, "rmse": 0.06}}
+        外层键为 fold_id，内层键为指标名称，值为指标值。
+        示例：{0: {"ic": 0.03, "rmse": 0.05}, 1: {"ic": 0.01, "rmse": 0.06}}
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -1699,7 +1514,7 @@ def register_fold_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Backtest Runs
+# 登记：回测运行
 # ---------------------------------------------------------------------------
 
 
@@ -1720,31 +1535,31 @@ def register_backtest_run(
     started_at: str | None = None,
     elapsed_s: float | None = None,
 ) -> str:
-    """Register a backtest run. Returns backtest_hash.
+    """登记一个回测运行，并返回 backtest_hash。
 
     Parameters
     ----------
     prediction_hash : str
-        Input prediction set hash.
+        输入预测集的哈希。
     strategy_spec : dict
-        Identity-defining strategy config (hashed).
+        用于确定身份的策略配置（会进行哈希）。
     stage : str, optional
-        Pipeline stage: "signal", "allocation", "cost_sensitivity",
-        "risk_overlay".  If None, inferred from strategy_spec content.
+        流水线阶段："signal"、"allocation"、"cost_sensitivity"、
+        "risk_overlay"。若为 None，则根据 strategy_spec 内容推断。
     returns : DataFrame, optional
-        Daily portfolio returns to save as parquet.
+        要保存为 parquet 的每日组合收益。
     trades : DataFrame, optional
-        Trade log (entry/exit/pnl/fees) to save as parquet.
+        要保存为 parquet 的交易日志（entry/exit/pnl/fees）。
     fills : DataFrame, optional
-        Per-fill execution records (quote-aware) to save as parquet.
+        要保存为 parquet 的逐笔成交执行记录（包含报价信息）。
     equity : DataFrame, optional
-        Bar-level equity curve [timestamp, equity, return, drawdown, ...].
+        Bar 级别的权益曲线 [timestamp, equity, return, drawdown, ...]。
     portfolio_state : DataFrame, optional
-        Bar-level portfolio state [timestamp, equity, cash, gross_exposure, ...].
+        Bar 级别的组合状态 [timestamp, equity, cash, gross_exposure, ...]。
     weights : DataFrame, optional
-        Target weights [timestamp, symbol, weight] to save as parquet.
+        要保存为 parquet 的目标权重 [timestamp, symbol, weight]。
     metrics : dict, optional
-        Convenience: metrics to register in the same call.
+        便捷参数：在同一次调用中登记的指标。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -1857,7 +1672,7 @@ def register_backtest_run(
         ):
             return b_hash
 
-    # Write spec.json
+    # 写入 spec.json
     expected_artifact_spec = (
         existing_strategy_spec if existing_strategy_spec is not None else stored_strategy_spec
     )
@@ -1895,31 +1710,31 @@ def register_backtest_run(
         if path.exists() and value_digest(pl.read_parquet(path)) != value_digest(frame):
             raise ValueError(f"immutable backtest artifact conflict for {b_hash}")
 
-    # Save returns
+    # 保存收益
     if returns is not None and not (
         existing_backtest and (bt_dir / "daily_returns.parquet").exists()
     ):
         _save_parquet(bt_dir / "daily_returns.parquet", returns)
 
-    # Save trade log
+    # 保存交易日志
     if trades is not None and not (existing_backtest and (bt_dir / "trades.parquet").exists()):
         _save_parquet(bt_dir / "trades.parquet", trades)
 
-    # Save fill-level execution records
+    # 保存逐笔成交执行记录
     if fills is not None and not (existing_backtest and (bt_dir / "fills.parquet").exists()):
         _save_parquet(bt_dir / "fills.parquet", fills)
 
-    # Save bar-level equity curve
+    # 保存 bar 级别的权益曲线
     if equity is not None and not (existing_backtest and (bt_dir / "equity.parquet").exists()):
         _save_parquet(bt_dir / "equity.parquet", equity)
 
-    # Save bar-level portfolio state
+    # 保存 bar 级别的组合状态
     if portfolio_state is not None and not (
         existing_backtest and (bt_dir / "portfolio_state.parquet").exists()
     ):
         _save_parquet(bt_dir / "portfolio_state.parquet", portfolio_state)
 
-    # Save target weights
+    # 保存目标权重
     if weights is not None and not (existing_backtest and (bt_dir / "weights.parquet").exists()):
         _save_parquet(bt_dir / "weights.parquet", weights)
 
@@ -1930,13 +1745,10 @@ def register_backtest_run(
         raise ValueError("registered backtest has no daily-returns artifact")
     artifact_digests_json = canonical_json(artifact_digests)
 
-    # Defensive: compute per-backtest uncertainty inline from daily
-    # returns when the caller didn't pre-compute it. The canonical
-    # backtest path (case_studies.utils.backtest_runner.run_backtest)
-    # already populates uncertainty via compute_portfolio_metrics, so
-    # this branch only fires for callers that bypass that path. Catches
-    # the stale-CI class of bugs where a code path writes point
-    # estimates without the uncertainty pack.
+    # 补充处理：如果调用方尚未预先计算不确定性，则在此根据每日收益内联计算逐个回测的不确定性。
+    # 规范回测路径（case_studies.utils.backtest_runner.run_backtest）已通过
+    # compute_portfolio_metrics 填充不确定性，因此只有绕过该路径的调用方才会进入此分支。
+    # 这可以捕获一类 CI 数据陈旧问题：代码路径写入了点估计，却没有写入不确定性指标包。
     needs_uncertainty = returns is not None and (metrics is None or "sharpe_se_lo" not in metrics)
     if needs_uncertainty:
         assert returns is not None
@@ -1975,8 +1787,7 @@ def register_backtest_run(
                 n = returns.height if hasattr(returns, "height") else len(returns)
                 metrics["n_periods"] = float(n)
 
-    # Insert into DB without replacing an existing parent row. Metric UPSERTs
-    # below update only supplied columns and preserve prior headline and fold data.
+    # 插入数据库时不替换已有的父记录。下方的指标 UPSERT 只更新本次提供的列，并保留已有汇总指标和逐折数据。
     db = _open_registry(case_dir)
     try:
         if identity_version in SUPPORTED_IDENTITY_VERSIONS:
@@ -2033,7 +1844,7 @@ def register_backtest_run(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Backtest Metrics (standalone)
+# 登记：回测指标（独立）
 # ---------------------------------------------------------------------------
 
 
@@ -2044,7 +1855,7 @@ def register_backtest_metrics(
     *,
     case_dir: Path | None = None,
 ) -> None:
-    """Register metrics for an existing backtest run."""
+    """为已有回测运行登记指标。"""
     if case_dir is None:
         case_dir = _case_dir(case_study)
 
@@ -2057,7 +1868,7 @@ def register_backtest_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Backtest Fold Metrics
+# 登记：回测逐折指标
 # ---------------------------------------------------------------------------
 
 
@@ -2068,13 +1879,13 @@ def register_backtest_fold_metrics(
     *,
     case_dir: Path | None = None,
 ) -> None:
-    """Register per-fold backtest metrics (Sharpe, max_dd, etc. per CV fold).
+    """登记逐折回测指标（每个 CV 折的 Sharpe、max_dd 等）。
 
     Parameters
     ----------
     fold_metrics : dict[int, dict[str, float]]
-        Outer key = fold_id, inner key = metric name, value = metric value.
-        Example: {0: {"sharpe": 0.5, "max_drawdown": -0.1}, 1: {...}}
+        外层键为 fold_id，内层键为指标名称，值为指标值。
+        示例：{0: {"sharpe": 0.5, "max_drawdown": -0.1}, 1: {...}}
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -2096,7 +1907,7 @@ def register_backtest_fold_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Paired-bootstrap comparison (challenger vs baseline)
+# 登记：配对自助法比较（挑战者与基线）
 # ---------------------------------------------------------------------------
 
 
@@ -2110,12 +1921,12 @@ def register_paired_metrics(
     periods_per_year: int | None = None,
     case_dir: Path | None = None,
 ) -> None:
-    """Register paired-bootstrap comparison metrics for a challenger vs baseline.
+    """登记挑战者与基线之间的配对自助法比较指标。
 
-    ``metrics`` is the dict returned by
+    ``metrics`` 是以下函数返回的字典：
     :func:`case_studies.utils.uncertainty.compute_paired_uncertainty`.
-    ``benchmark_kind`` is one of ``"equal_weight"``, ``"signal_leader"``,
-    ``"cost_sensitivity_leader"``, or any caller-defined label.
+    ``benchmark_kind`` 可以是 ``"equal_weight"``、``"signal_leader"``、
+    ``"cost_sensitivity_leader"`` 或调用方自定义的标签。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -2185,13 +1996,12 @@ def register_paired_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Selection-bias cohort metrics (cohort_metrics table)
+# 登记：选择偏差分析组指标（cohort_metrics 表）
 # ---------------------------------------------------------------------------
 
 
-# Identity + meta columns that the caller supplies out-of-band; every other
-# key in a cohort's ``metrics`` dict is a bare cohort_metrics column name
-# (matching the flat dict returned by ``compute_cohort_metrics``).
+# 身份列和元数据列由调用方通过其他参数提供；每个分析组的 ``metrics`` 字典中其他所有
+# 键都是裸的 cohort_metrics 列名（与 ``compute_cohort_metrics`` 返回的扁平字典一致）。
 _COHORT_META_COLS = ("leader_hash", "k_variants", "periods_per_year", "computed_at")
 
 
@@ -2203,25 +2013,21 @@ def register_cohort_metrics(
     replace_all: bool = False,
     case_dir: Path | None = None,
 ) -> int:
-    """Persist selection-bias cohort rows to ``cohort_metrics``.
+    """将选择偏差分析组记录持久化到 ``cohort_metrics``。
 
-    Each entry in ``cohorts`` is a dict with keys ``cohort_type``, ``stage``,
-    ``label``, ``family`` and ``metrics`` — the last being the flat dict
-    returned by :func:`case_studies.utils.uncertainty.compute_cohort_metrics`,
-    which carries ``leader_hash``, ``k_variants``, ``periods_per_year`` and the
-    DSR / RAS / reality-check / PBO columns. Rows are keyed by the
-    ``(cohort_type, stage, label, family)`` identity (matching
-    ``idx_cohort_unique``); an existing row with that identity is replaced.
+    ``cohorts`` 中的每一项都是一个字典，包含 ``cohort_type``、``stage``、
+    ``label``、``family`` 和 ``metrics`` 键。最后一项是
+    :func:`case_studies.utils.uncertainty.compute_cohort_metrics` 返回的扁平字典，
+    包含 ``leader_hash``、``k_variants``、``periods_per_year`` 以及
+    DSR / RAS / reality-check / PBO 列。记录以
+    ``(cohort_type, stage, label, family)`` 身份为键（与
+    ``idx_cohort_unique`` 相符）；若已存在该身份的记录，则将其替换。
 
-    When ``replace_all`` is set, the case-study cohort table is cleared in the
-    same transaction before the supplied complete snapshot is inserted. This
-    removes identities that cease to qualify after an eligibility-rule change.
+    设置 ``replace_all`` 时，会在同一事务中先清空案例研究的分析组表，再插入提供的完整快照。这样可以移除资格规则变更后不再符合条件的身份。
 
-    When ``prune_dangling`` is set (default), cohort rows whose ``leader_hash``
-    no longer maps to a ``backtest_runs`` row are removed after the writes, so a
-    post-rerun leader shift cannot leave a stale leader row behind.
+    设置 ``prune_dangling``（默认值）时，写入后会移除 ``leader_hash`` 已无法对应到 ``backtest_runs`` 记录的分析组行，从而避免重新运行后领先者变更，却留下过时的领先者记录。
 
-    Returns the number of dangling rows pruned.
+    返回清理的悬空记录数。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -2231,7 +2037,7 @@ def register_cohort_metrics(
         if replace_all:
             db.execute("DELETE FROM cohort_metrics")
         for c in cohorts:
-            metrics = dict(c["metrics"])  # copy — we pop meta keys below
+            metrics = dict(c["metrics"])  # 复制一份——下方会弹出元数据键
             leader_hash = metrics.pop("leader_hash")
             k_variants = metrics.pop("k_variants")
             ppy = metrics.pop("periods_per_year")
@@ -2266,7 +2072,7 @@ def register_cohort_metrics(
                 cols.append(k)
                 vals.append(v)
 
-            # Explicit REPLACE semantics on the identity index (DELETE + INSERT).
+            # 在身份索引上显式采用 REPLACE 语义（DELETE + INSERT）。
             db.execute(
                 """
                 DELETE FROM cohort_metrics
@@ -2297,7 +2103,7 @@ def register_cohort_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Registration: Causal-DML runs (dedicated causal_runs table)
+# 登记：因果 DML 运行（专用 causal_runs 表）
 # ---------------------------------------------------------------------------
 
 
@@ -2310,13 +2116,9 @@ def declare_causal_supersedes(
     tier: str = "canonical",
     case_dir: Path | None = None,
 ) -> None:
-    """Record which identity *causal_hash* retires, without re-running the fit.
+    """记录身份 *causal_hash* 使哪个旧身份退役，而无需重新拟合。
 
-    The repair path needs this. A registry holding two undeclared identities is fixed
-    by re-registering the newer one naming the older, and re-registering reproduces the
-    same hash - so the fit is served from cache and never reaches the write. Fill-once,
-    and validated the same way the registering path is: a predecessor that is not
-    itself current is refused rather than recorded.
+    修复流程需要此函数。若注册表中存在两个未声明关系的身份，可通过重新登记较新的身份并指明较旧身份来修复；重新登记会生成相同哈希，因此拟合结果会从缓存读取，不会再次执行写入。本函数只允许填写一次，并按登记路径相同的方式校验：若前置身份本身已不是当前身份，则拒绝记录。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -2325,10 +2127,9 @@ def declare_causal_supersedes(
         row = db.execute(
             "SELECT supersedes_hash FROM causal_runs WHERE causal_hash = ?", (causal_hash,)
         ).fetchone()
-        # This is the one function an author calls by hand, typing a hash copied out of
-        # the `CausalResult.one` error text. Without this check a truncated or mistyped
-        # hash makes the UPDATE below match zero rows, commit, and return None - so the
-        # repair reports success and the label still resolves to two identities.
+        # 这是作者唯一需要手动调用的函数，会输入从 `CausalResult.one` 错误信息中复制的哈希。若缺少
+        # 此检查，哈希被截断或写错时，下方的 UPDATE 就会匹配到零行、提交并返回 None；这样修复流程会
+        # 报告成功，但该 label 仍会解析到两个身份。
         if row is None:
             raise ValueError(
                 f"no causal run {causal_hash!r} in {case_study}'s registry, so there is "
@@ -2369,22 +2170,11 @@ def check_causal_supersedes(
     supersedes_hash: str | None,
     case_dir: Path | None = None,
 ) -> None:
-    """Raise now what :func:`register_causal_run` would raise after the fit.
+    """提前引发 :func:`register_causal_run` 在拟合后才会引发的异常。
 
-    The refusal it wraps is correct and stays where it is; only its timing is the
-    problem. A causal identity moves whenever ``case_studies/utils/causal.py`` changes,
-    because the resolved spec carries a hash of that whole file, so an ordinary edit to
-    the shared resolver leaves every case study on it registering a second identity for
-    its label. The run then misses the cache, pays the full DML fit and every placebo
-    refit, and is refused at the write for naming no predecessor - which is an hour on
-    this panel to be told a hash the registry could have named before the first fold.
+    它所包装的拒绝逻辑是正确的，应继续保留；问题只在于触发时机。每当 ``case_studies/utils/causal.py`` 改动时，因果身份都会变化，因为解析后的规格包含整个文件的哈希；因此，共享解析器的一次普通编辑，就会使所有使用它的案例研究为其 label 登记第二个身份。随后运行会无法命中缓存，耗费完整的 DML 拟合及每一次 placebo 重拟合，最后在写入时因未指明前置身份而被拒绝——按当前机器的速度，这需要一小时，才能得知一个本可在第一折开始前由注册表指出的哈希。
 
-    This calls the write-time rule itself rather than restating it. Two copies of this
-    condition would decide what may be written and what is worth starting, and a
-    disagreement between them either refuses a run that would have registered or starts
-    one that cannot. The one place they differ is unavoidable and harmless: another
-    writer can change the registry while the fit runs, so passing here is not a promise
-    that the write will succeed. ``register_causal_run`` remains the authority.
+    这里直接调用写入时使用的规则，而不另行重述。若这项决定“哪些内容可以写入、哪些运行值得启动”的条件存在两份实现，两者一旦不一致，就会拒绝原本可以登记的运行，或启动一项最终无法登记的运行。两者唯一不可避免且无害的差异是：拟合期间其他写入方可能更改注册表，因此通过此处检查并不保证最终写入一定成功。``register_causal_run`` 仍是最终依据。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -2414,25 +2204,13 @@ def _enforce_causal_supersedes(
     supersedes_hash: str | None,
     is_repair: bool = False,
 ) -> None:
-    """A second canonical identity for a label must say which one it retires.
+    """同一 label 的第二个规范身份必须注明它将使哪个旧身份退役。
 
-    Without the declaration the registry ends up holding two rows a reader cannot
-    choose between, and ``CausalResult.one`` refuses forever. Recency is not the
-    fallback: ``created_at`` ties on a fast refit, and it would be the only recency
-    rule in a registry that is otherwise entirely spec-addressed. So the chain is
-    declared by a person, the way a changed population is.
+    若没有此声明，注册表就会包含两条记录，读取方无法决定使用哪一条，``CausalResult.one`` 也会一直拒绝读取。不能以最近记录作为回退方案：快速重拟合时 ``created_at`` 可能相同，而且这会成为一个其余部分完全通过规格寻址的注册表中唯一的时间优先规则。因此，与变更总体时一样，身份替代链由人明确声明。
 
-    Refusing here rather than at read time is what makes it fixable. The read happens
-    in a downstream notebook, hours later, with no idea which run introduced the
-    ambiguity.
+    在此处拒绝而非等到读取时才拒绝，才能及时修复。读取发生在下游 Notebook 中，可能已是数小时之后，届时无法知道是哪次运行引入了歧义。
 
-    ``is_repair`` is what lets an already-broken registry be fixed. A new fit must
-    leave exactly one identity current, because that is the state it is responsible
-    for. Chaining rows that already exist cannot: with three stranded identities,
-    every single declaration leaves two current, so requiring one at every step
-    deadlocks - the middle row is refused because the newest is live and the newest is
-    refused because the middle is. A repair step is allowed to reduce the count
-    without finishing the job, and the reader's error still names what is left.
+    ``is_repair`` 允许修复已经损坏的注册表。新拟合必须确保恰好有一个身份仍为当前身份，因为它有责任产生这种状态。但无法通过串联已有记录做到这一点：若有三个身份被搁置，每条声明之后仍会有两个当前身份；若要求每一步都只留下一个，就会陷入死锁——中间记录会因最新身份仍有效而被拒绝，最新记录又会因中间身份仍有效而被拒绝。修复步骤可以先减少当前身份数量，而不必一次完成整个修复；读取方的错误信息仍会列出剩余记录。
     """
     stored = (
         db.execute(
@@ -2441,28 +2219,22 @@ def _enforce_causal_supersedes(
         or (None,)
     )[0]
     if supersedes_hash is not None and stored == supersedes_hash:
-        # Re-registering a row that already carries this exact declaration changes
-        # nothing, and it has to be allowed or a wired notebook is not idempotent on
-        # its second run. The check below would reject it: the predecessor is retired
-        # by this row's own edge, so it is no longer in the current set and reads as
-        # "not a current identity ... Current: none".
+        # 重新登记已包含这一确切声明的记录不会改变任何内容，因此必须允许，否则接入此逻辑的 Notebook
+        # 第二次运行时就不再具有幂等性。下方检查原本会拒绝这种情况：前置身份已由该行自身的关系边退役，
+        # 因而不再属于当前身份集合，并会显示为 "not a current identity ... Current: none"。
         return
     if stored is not None and supersedes_hash is not None:
-        # One column holds one edge, so a row cannot retire two identities. The INSERT
-        # this guards uses COALESCE, which keeps the stored value and drops the new one
-        # in silence; declare_causal_supersedes refuses the same case. Both paths answer
-        # the same question and must answer it the same way, or which one an author
-        # happened to call decides whether a contradiction is reported.
+        # 一列只能保存一条关系边，因此一条记录不能使两个身份退役。本逻辑保护的 INSERT 使用
+        # COALESCE，会保留已存值并静默丢弃新值；declare_causal_supersedes 也会拒绝同一情况。
+        # 两条路径回答的是同一个问题，必须作出相同判断，否则是否报告矛盾将取决于作者碰巧调用了哪条路径。
         raise ValueError(
             f"causal run {causal_hash} already declares it supersedes {stored}; "
             f"it cannot also supersede {supersedes_hash}"
         )
     if causal_hash in causal_identities_retired(db, label=label):
-        # Reproducing a retired identity is a no-op, but the declaration it carries is
-        # not exempt from being checked. An author reproducing A from an older checkout
-        # with SUPERSEDES_CAUSAL still pointing at B - the run that retired A - would
-        # otherwise make both rows retired, and the reader would resolve to zero with
-        # no hint at all. Worse than the two-identity state this exists to prevent.
+        # 重现一个已退役的身份本身不会改变状态，但它所携带的声明仍须校验。否则，作者从旧 checkout
+        # 从旧工作副本重现 A 时，若 SUPERSEDES_CAUSAL 仍指向 B（也就是使 A 退役的运行），就会让两条记录都处于退役状态；
+        # 读取方会解析到零个身份，却没有任何提示。这比本逻辑要防止的双身份状态更糟。
         if supersedes_hash is not None and supersedes_hash != stored:
             raise ValueError(
                 f"causal run {causal_hash} is already retired by a later identity, and "
@@ -2481,12 +2253,10 @@ def _enforce_causal_supersedes(
             )
         remaining = [other for other in others if other != supersedes_hash]
         if remaining and not is_repair:
-            # One column holds one edge, so a single declaration retires a single row.
-            # A *new* identity that retires one of several would let the write succeed
-            # and leave the label exactly as unresolvable as before, with nothing
-            # saying so - the failure moves back to the downstream notebook, which is
-            # what declaring the chain at the write is here to prevent. Repair first,
-            # then fit.
+            # 一列只能保存一条关系边，因此单条声明只能使一条记录退役。
+            # 若一个*新*身份仅使多个身份中的一个退役，写入就会成功，但该 label 仍然像之前一样无法解析，
+            # 且没有任何提示——失败会重新延后到下游 Notebook；在写入时声明身份链，正是为了避免此情况。
+            # 先修复，再拟合。
             raise ValueError(
                 f"causal run {causal_hash} retires {supersedes_hash}, but {remaining} would "
                 f"still be current for {label!r}, so a reader still resolves to "
@@ -2531,20 +2301,11 @@ def register_causal_run(
     supersedes_hash: str | None = None,
     case_dir: Path | None = None,
 ) -> None:
-    """Persist one causal-DML run to ``causal_runs``.
+    """将一个因果 DML 运行持久化到 ``causal_runs``。
 
-    Causal-DML estimation lives in its own table because the predictive
-    completeness contract (``ic_mean`` non-null, etc.) does not apply to
-    treatment-effect estimates. Callers compute the spec and result fields
-    upstream; this function owns the SQL row write.
+    因果 DML 估计结果存放在独立表中，因为预测结果完整性契约（例如 ``ic_mean`` 非空）不适用于处理效应估计。调用方在上游计算规格和结果字段；本函数负责将记录写入 SQL 表。
 
-    ``supersedes_hash`` names the canonical identity this run retires, and a second
-    canonical identity for a label is refused without one. That refusal is the point:
-    ``CausalResult.one`` requires exactly one current identity per label, so an
-    undeclared refit leaves the registry in a state no reader can resolve, and it does
-    so silently at write time and loudly at read time in a different notebook. Mirrors
-    ``official_populations``, where a changed population under an existing name must
-    name the hash it supersedes.
+    ``supersedes_hash`` 指明本次运行要使哪个规范身份退役；若同一 label 已存在一个规范身份，再登记第二个而不提供该值就会被拒绝。拒绝正是此处的目的：``CausalResult.one`` 要求每个 label 恰好有一个当前身份，因此未声明关系的重拟合会使注册表处于读取方无法解析的状态；写入时会静默产生这一状态，另一个 Notebook 到读取时才会明确报错。这与 ``official_populations`` 的规则一致：以已有名称登记变更后的总体时，必须注明它替代的哈希。
     """
     if case_dir is None:
         case_dir = _case_dir(case_study)
@@ -2561,9 +2322,7 @@ def register_causal_run(
             label=label,
             tier=str(spec.get("execution_tier", "canonical")),
             supersedes_hash=supersedes_hash,
-            # A row that already exists is not a new fit, so this call is a step in
-            # chaining what is already there rather than the write that must leave the
-            # label resolvable.
+            # 已存在的记录不代表一次新拟合，因此此调用是在串联已有记录，而非负责确保该 label 可解析的写入。
             is_repair=db.execute(
                 "SELECT 1 FROM causal_runs WHERE causal_hash = ?", (causal_hash,)
             ).fetchone()
@@ -2618,18 +2377,13 @@ def register_causal_run(
             notebook,
         )
         if immutable and existing is not None:
-            # A row written before a column existed carries NULL there, and filling it in
-            # is not a conflict: nothing about the run changed, the registry simply had no
-            # place to record that fact yet. Treating it as one would make an upgrade break
-            # re-registration of results that are identical - the same shape as a fix that
-            # forces a refit without changing a number.
+            # 在某列出现之前写入的记录会在该列保存 NULL；之后填入该值不构成冲突，因为运行本身没有变化，
+            # 只是注册表当时还没有位置记录这一事实。若将其视为冲突，升级后就无法重新登记完全相同的结果——
+            # 这相当于做了一次修复，强制重新拟合却没有改变任何数值。
             #
-            # Only a column a migration added is filled this way. The other comparable
-            # columns are nullable for reasons that have nothing to do with the schema:
-            # refutation_p is None whenever the refutation produced too few successful
-            # placebos, so a later run that does produce one has genuinely changed and must
-            # still conflict. Filling on NULL alone would write that over an immutable row
-            # and refresh its execution provenance on the way through.
+            # 只有迁移新增的列会以这种方式填充。其他可比较列允许为空，与 schema 无关：当反驳检验成功的
+            # placebo 数量不足时，refutation_p 为 None；因此后续运行若得到该值，就是真正发生了变化，仍须
+            # 判定为冲突。仅凭 NULL 就填充，会覆盖不可变记录，并在此过程中刷新其执行来源信息。
             stored = list(existing)
             backfilled_positions: set[int] = set()
             for position, value in enumerate(expected):
@@ -2640,12 +2394,9 @@ def register_causal_run(
                     backfilled_positions.add(position)
             backfilled = bool(backfilled_positions)
             if tuple(stored) != expected:
-                # Excluded because it was filled, not because of its name. A migrated
-                # column whose stored value is not NULL - a recording convention that
-                # changes 1000 to 998, or a re-registration passing None where 10 was
-                # stored - is a genuine difference, and excluding it by name would raise
-                # naming nothing. That empty message is the same defect this branch
-                # already fixed once, reached from the other side.
+                # 排除该列是因为它已被填充，而非因为列名。迁移列中已存值非 NULL 时——例如记录约定将 1000
+                # 改为 998，或重新登记时传入 None 而原记录保存了 10——这都是真实差异；若按名称排除该列，
+                # 就会抛出不含任何信息的异常。这个空错误消息与本分支此前已从另一条路径修复的问题相同。
                 conflicting = [
                     name
                     for position, (name, was, now) in enumerate(
@@ -2665,9 +2416,8 @@ def register_causal_run(
                 db.commit()
             if not backfilled:
                 return
-        # ON CONFLICT DO UPDATE rather than INSERT OR REPLACE — consistent with
-        # register_paired_metrics, avoids the implicit DELETE that triggers
-        # FK cascades and loses the original created_at timestamp.
+        # 使用 ON CONFLICT DO UPDATE，而非 INSERT OR REPLACE——与 register_paired_metrics 一致，
+        # 可避免隐式 DELETE 触发外键级联，并丢失原始 created_at 时间戳。
         db.execute(
             """
             INSERT INTO causal_runs (

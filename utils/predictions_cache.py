@@ -1,26 +1,25 @@
-"""Predictions cache for chapter teaching notebooks.
+"""各章教学 notebook 使用的预测缓存。
 
-Cache long-form prediction frames keyed by a content-addressed spec hash so
-re-running visualization / interpretation cells doesn't require re-training
-the upstream stages. Cache files live under
+以按内容寻址的 spec 哈希为键缓存长表形式的预测数据框，使重新运行可视化或
+解释单元时无需重新训练上游阶段。缓存文件位于：
 
     {chapter_dir}/output/predictions/{notebook_id}/{spec_hash}.parquet
 
-which is gitignored.
+该目录由 Git 忽略。
 
-Frame schema (required columns):
+数据框的必需字段：
 
-    date    -- value identifying the prediction period
-    symbol  -- value identifying the asset
-    y_pred  -- float, model prediction
-    y_true  -- float, realised forward return
+    date    -- 标识预测期的取值
+    symbol  -- 标识资产的取值
+    y_pred  -- float，模型预测
+    y_true  -- float，已实现前瞻收益
 
-Optional column:
+可选字段：
 
-    forecaster -- string label, when one notebook stacks multiple forecasters
-                  (e.g. Constant / AR(1) / EWMA) into a single frame.
+    forecaster -- 字符串标签；当一个 notebook 将 Constant、AR(1)、EWMA 等
+                  多种预测器堆叠到同一数据框时使用。
 
-Typical use::
+典型用法::
 
     from utils.predictions_cache import load_predictions, save_predictions
 
@@ -33,16 +32,14 @@ Typical use::
     }
     cached = load_predictions(chapter=14, notebook_id="rp_pca", spec=spec)
     if cached is None:
-        # ... expensive Stage 1-3 work, build long-form `frame` ...
+        # ... 执行开销较高的第 1-3 阶段，并构建长表形式的 `frame` ...
         save_predictions(chapter=14, notebook_id="rp_pca", spec=spec, frame=frame)
         cached = frame
 
-    # downstream code consumes `cached` for plotting / IC summaries.
+    # 下游代码使用 `cached` 绘图或汇总 IC。
 
-The spec dict is the contract: any value that materially changes the
-predictions must appear in it. Two runs that share a spec hash will share a
-cache entry, so changing a hyperparameter without updating the spec will
-silently reuse stale predictions.
+spec 字典就是缓存契约：任何会实质改变预测的取值都必须写入其中。具有相同 spec
+哈希的两次运行会共享缓存；若修改超参数却未更新 spec，将无提示地复用过期预测。
 """
 
 from __future__ import annotations
@@ -60,19 +57,19 @@ KEY_LENGTH = 12
 
 
 def predictions_cache_key(spec: dict) -> str:
-    """SHA-1 hash of the canonicalised spec; first 12 hex digits."""
+    """返回规范化 spec 的 SHA-1 哈希前 12 位十六进制字符。"""
     payload = json.dumps(spec, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha1(payload).hexdigest()[:KEY_LENGTH]
 
 
 def predictions_cache_path(chapter: int | str, notebook_id: str, spec: dict) -> Path:
-    """Deterministic parquet path; does not create the file or its parents."""
+    """返回确定性的 parquet 路径，不创建文件或父目录。"""
     root = get_chapter_dir(chapter) / "output" / "predictions" / notebook_id
     return root / f"{predictions_cache_key(spec)}.parquet"
 
 
 def load_predictions(chapter: int | str, notebook_id: str, spec: dict) -> pl.DataFrame | None:
-    """Return the cached predictions frame, or None if no cache entry exists."""
+    """返回缓存的预测 DataFrame；缓存不存在时返回 None。"""
     path = predictions_cache_path(chapter, notebook_id, spec)
     if not path.exists():
         return None
@@ -80,7 +77,7 @@ def load_predictions(chapter: int | str, notebook_id: str, spec: dict) -> pl.Dat
 
 
 def save_predictions(chapter: int | str, notebook_id: str, spec: dict, frame: pl.DataFrame) -> Path:
-    """Write predictions frame to its content-addressed cache location."""
+    """将预测 DataFrame 写入内容寻址的缓存位置。"""
     missing = [c for c in REQUIRED_COLUMNS if c not in frame.columns]
     if missing:
         raise ValueError(

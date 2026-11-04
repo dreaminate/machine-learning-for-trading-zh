@@ -1,15 +1,12 @@
-"""The top table names the checkpoint each row was predicted at.
+"""顶部表格应标明每一行预测时对应的 checkpoint。
 
-A configuration publishes a prediction set per checkpoint, and those checkpoints
-rank separately, so a ten-row table can print one configuration six times at six
-Sharpes with nothing on the page saying what separates them. Measured on
-`us_firm_characteristics`, `best(stage="signal", top_n=10, label="fwd_ret_1m")`:
-six of the ten rows were `gbm/leaves_7_mse` at `top_k` 50, at iterations 200,
-250, 300, 350, 400 and 450, Sharpe 2.70 to 2.82.
+一个配置会为每个 checkpoint 发布一个 prediction set，而这些 checkpoint 分别排名；因此十行表格可能会把同一配置按六个 Sharpe 显示六次，
+却没有说明它们之间的区别。在 `us_firm_characteristics` 上测得，`best(stage="signal", top_n=10, label="fwd_ret_1m")` 的十行中，
+有六行属于 `gbm/leaves_7_mse`，其 `top_k` 为 50，迭代次数分别为 200、
+250、300、350、400 和 450，Sharpe 为 2.70 至 2.82。
 
-`checkpoint_kind` and `checkpoint_value` are on `prediction_sets`, which `best`
-already joins. This is the same defect `top_k` had one level up: the displayed
-columns could not separate rows that genuinely differed.
+`checkpoint_kind` 和 `checkpoint_value` 位于 `prediction_sets` 中，而 `best` 已经会连接该表。这与上一层 `top_k` 遇到的是同一缺陷：
+展示列无法区分实际存在差异的行。
 """
 
 from __future__ import annotations
@@ -25,7 +22,7 @@ from case_studies.utils.backtest_explorer import (
     _drop_rows_a_reader_cannot_tell_apart,
 )
 
-# One configuration, one concentration, four checkpoints of the same fit.
+# 一个配置、一种集中度、四个 checkpoint，均来自同一次拟合。
 CHECKPOINTS = [(200, 2.70), (250, 2.75), (300, 2.82), (350, 2.71)]
 
 
@@ -59,7 +56,7 @@ def _build_registry(case_dir) -> None:
             );
             """
         )
-        # One fit, so one training_hash for every checkpoint below.
+        # 同一次拟合，因此下方所有 checkpoint 都使用同一个 training_hash。
         db.execute(
             "INSERT INTO training_runs VALUES ('train', 'gbm', 'leaves_7_mse', 'fwd_ret_1m')"
         )
@@ -102,7 +99,7 @@ def test_the_top_table_names_the_checkpoint(explorer) -> None:
     top = explorer.best(stage="signal", top_n=10)
 
     assert top.height == len(CHECKPOINTS)
-    # Without the columns this reads as one strategy at four Sharpes.
+    # 如果不显示这些列，结果看起来就像同一策略对应四个 Sharpe。
     assert top["source"].n_unique() == 1
     assert top["top_k"].n_unique() == 1
     assert sorted(top["checkpoint_value"].to_list()) == [c for c, _ in CHECKPOINTS]
@@ -117,10 +114,9 @@ def test_the_checkpoint_sits_beside_the_configuration_it_disambiguates(explorer)
 
 
 def test_the_collapse_does_not_drop_a_row_that_differs_only_by_checkpoint() -> None:
-    # `best` drops rows identical in every column a caller receives except
-    # `backtest_hash`. Two checkpoints of one fit are two measurements, so the
-    # checkpoint has to be inside that comparison: drop it from the subset and
-    # the collapse deletes one of them with nothing on the page to say so.
+    # `best` 会删除除 `backtest_hash` 外、调用方可见列完全相同的行。
+    # 同一次拟合的两个 checkpoint 是两次测量，因此 checkpoint 必须参与比较；
+    # 若将其从比较子集中移除，归并就会删掉其中一个结果，页面上也没有信息说明原因。
     rows = pl.DataFrame(
         [
             {
@@ -147,8 +143,7 @@ def test_the_collapse_does_not_drop_a_row_that_differs_only_by_checkpoint() -> N
 
 
 def test_an_empty_result_carries_the_checkpoint_columns(explorer) -> None:
-    # An empty frame typed from the declared schema, so a caller that selects the
-    # columns gets an empty result rather than a SchemaError.
+    # 空 frame 按声明的 schema 设置了类型，因此调用方选择这些列时会得到空结果，而非 SchemaError。
     empty = explorer.best(stage="risk_overlay", top_n=10)
 
     assert empty.is_empty()

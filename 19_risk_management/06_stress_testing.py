@@ -14,38 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Stress Testing and Scenario Analysis
-# **Docker image**: `ml4t`
+# <a id="stress-testing-and-scenario-analysis"></a>
 #
-# **Purpose**: Replay historical crises, apply user-defined scenario shocks, and
-# run Monte Carlo simulations on a panel of canonical ETF allocations to quantify
-# tail behaviour and contrast portfolio robustness.
+# # 压力测试与情景分析
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
-# 1. Reproduce portfolio losses during the 2008 GFC, 2020 COVID, and 2022 Fed
-#    tightening windows for four reference allocations (60/40, All Weather,
-#    Aggressive Equity, Defensive).
-# 2. Define hand-authored simultaneous-shock scenarios and apply them via a weighted sum.
-# 3. Run a symmetric Student-t Monte Carlo with kurtosis-matched degrees of freedom and read the
-#    resulting loss quantiles and expected shortfall over a multi-week horizon.
-# 4. Compare regime-conditional return statistics (Bull / Calm / High Vol / Bear).
+# **目的**：重放历史危机，应用用户定义的情景冲击，并在规范 ETF 配置面板上运行 Monte Carlo 模拟，以量化尾部风险并比较投资组合的稳健性。
 #
-# **Book reference**: §19.6 (Stress Testing and Scenario Analysis); also cited
-# from §19.1 and §19.2.
+# **学习目标**：
+# 1. 重现 2008 年全球金融危机（GFC）、2020 年 COVID 疫情和 2022 年美联储货币政策收紧期间四种参考配置（60/40、All Weather、Aggressive Equity、Defensive）的投资组合亏损。
+# 2. 定义手工编写的同步冲击情景，并通过加权求和应用这些情景。
+# 3. 运行对称 Student-t Monte Carlo 模拟，使自由度与峰度匹配，并解读数周期限内的损失分位数和尾部期望损失。
+# 4. 比较按市场状态划分的收益统计量（Bull / Calm / High Vol / Bear）。
 #
-# **Prerequisites**: `01_var_cvar` for what VaR and CVaR measure and how a drawdown is defined,
-# Chapter 17 for portfolio construction, and comfort treating stress tables as decision support
-# rather than point forecasts. This notebook loads its own price panel and reads no artifact from
-# any other.
+# **教材对应内容**：§19.6（压力测试与情景分析）；§19.1 和 §19.2 也引用了本节内容。
 #
-# **Data**: Canonical ETF panel via `data.load_etfs()` for SPY, EFA, EEM, AGG,
-# TLT, GLD, VNQ; window 2007-01-01 to 2024-01-01.
+# **前置要求**：通过 `01_var_cvar` 了解 VaR、CVaR 的含义以及回撤的定义；通过第 17 章了解投资组合构建；并能够将压力测试表视为决策支持，而非点预测。本笔记本加载自己的价格面板，不读取其他笔记本生成的任何产物。
+#
+# **数据**：通过 `data.load_etfs()` 获取规范 ETF 面板，包含 SPY、EFA、EEM、AGG、TLT、GLD 和 VNQ；时间范围为 2007-01-01 至 2024-01-01。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境设置
 
 # %%
-"""Replay historical crises, design scenarios, and simulate portfolio tails."""
+"""重放历史危机、设计情景并模拟投资组合尾部风险。"""
 
 from dataclasses import dataclass
 from datetime import date
@@ -76,31 +70,20 @@ HIGH_VOL_MULTIPLE = 1.3
 set_global_seeds(SEED)
 
 # %% [markdown]
-# What each setting decides:
+# 各项设置的作用：
 #
-# - `N_SIMULATIONS` and `HORIZON_DAYS` size the Monte Carlo: how many paths are drawn and how far
-#   ahead each runs. The horizon is a few trading weeks, which is the span over which a risk
-#   committee would ask what a bad outcome looks like.
-# - `CONFIDENCE_LEVELS` are the loss quantiles reported. The deepest of them is estimated from a
-#   handful of the drawn paths, so it moves noticeably between seeds and should be read as an
-#   order of magnitude.
-# - `REGIME_LOOKBACK` is the window the market state is read from - both the trailing volatility
-#   and the trend. It also sets how long the classifier waits before labelling anything.
-# - `BEAR_TREND_THRESHOLD` and `BULL_TREND_THRESHOLD` are the annualized trailing returns that
-#   separate a falling market from a rising one, and `HIGH_VOL_MULTIPLE` is how far above its own
-#   historical median trailing volatility has to sit before a day counts as stressed. All three are
-#   round numbers chosen to split this sample into usable groups, not estimated boundaries.
+# - `N_SIMULATIONS` 和 `HORIZON_DAYS` 决定 Monte Carlo 模拟的规模：抽取多少条路径，以及每条路径向前模拟多远。期限为数个交易周，正是风险委员会会关注不利结果可能如何呈现的时间范围。
+# - `CONFIDENCE_LEVELS` 是要报告的损失分位数。其中最深的分位数根据少数模拟路径估计，因此会随随机种子明显变化，应将其理解为数量级估计。
+# - `REGIME_LOOKBACK` 是读取市场状态所用的窗口，包括滚动波动率和趋势。它也决定分类器需要等待多久才能开始标记状态。
+# - `BEAR_TREND_THRESHOLD` 和 `BULL_TREND_THRESHOLD` 是区分市场下跌与上涨的年化滚动收益；`HIGH_VOL_MULTIPLE` 表示滚动波动率必须高于其自身历史中位数多少倍，才将某日视为压力状态。这三个阈值都是为了将本样本划分为可用组而选取的整齐数值，并非估计所得的边界。
 
 # %% [markdown]
-# `max_drawdown` returns the most negative point of the equity curve
-# relative to its running peak (a percentage, not an absolute wealth
-# difference). It is the single drawdown definition used throughout the
-# stress-period replay, sensitivity analysis, and regime tables below.
+# `max_drawdown` 返回权益曲线相对于此前运行峰值的最负值（百分比，而非财富绝对差额）。下方的压力期重放、敏感性分析和市场状态表格都使用这一回撤定义。
 
 
 # %%
 def max_drawdown(returns_array: np.ndarray) -> float:
-    """Compute percentage maximum drawdown from a 1D returns series."""
+    """根据一维收益序列计算百分比形式的最大回撤。"""
 
     values = np.asarray(returns_array, dtype=float)
     if values.ndim != 1 or not np.isfinite(values).all():
@@ -117,10 +100,12 @@ def max_drawdown(returns_array: np.ndarray) -> float:
 
 
 # %% [markdown]
-# ## 1. Historical Data
+# <a id="1-historical-data"></a>
+#
+# ## 1. 历史数据
 
 # %%
-# Load diversified portfolio from canonical ETF universe
+# 从规范 ETF 标的池加载分散化投资组合
 SYMBOLS = {
     "SPY": "US Equity",
     "EFA": "Int'l Equity",
@@ -131,7 +116,7 @@ SYMBOLS = {
     "VNQ": "Real Estate",
 }
 
-START_DATE = "2007-01-01"  # Include 2008 crisis
+START_DATE = "2007-01-01"  # 纳入 2008 年危机
 END_DATE = "2024-01-01"
 
 etf_filtered = load_etfs(
@@ -140,7 +125,7 @@ etf_filtered = load_etfs(
     end_date=END_DATE,
 ).sort(["symbol", "timestamp"])
 
-# Pivot to wide format
+# 转换为宽表
 close_prices = (
     etf_filtered.select(["timestamp", "symbol", "close"])
     .pivot(on="symbol", index="timestamp", values="close")
@@ -160,19 +145,17 @@ returns = (
 print(f"Loaded {returns.height:,} daily returns from canonical data")
 
 # %% [markdown]
-# The return panel spans the crises we want to replay, so it gives the notebook one consistent
-# base dataset for historical stress, hypothetical shocks, and simulated tail scenarios.
+# 收益面板涵盖了我们要重放的危机，因此为历史压力测试、假设冲击和模拟尾部情景提供了统一的基础数据集。
 
 # %% [markdown]
-# ## 2. Historical Crisis Periods
+# <a id="2-historical-crisis-periods"></a>
 #
-# Define major market stress events for analysis. Each tuple contains two
-# observed closing-session endpoints. Portfolio returns are compounded over
-# `(start close, end close]`, so the starting capital is explicit and the first
-# included return is the session after `start`.
+# ## 2. 历史危机时期
+#
+# 定义用于分析的主要市场压力事件。每个元组包含两个实际观测到的收盘交易日端点。投资组合收益按 `(start close, end close]` 区间复利，因此起始资金时点明确，纳入的第一笔收益属于 `start` 之后的交易日。
 
 # %%
-# Major historical stress periods
+# 主要历史压力时期
 STRESS_PERIODS = {
     "2008 GFC Selloff": ("2008-09-02", "2009-03-09"),
     "2010 Flash Crash and Next Session": ("2010-05-05", "2010-05-07"),
@@ -193,9 +176,7 @@ STRESS_PLOT_LABELS = {
 }
 
 # %% [markdown]
-# Portfolio aggregation below requires complete asset returns and weights that sum to one. It
-# implements a constant-weight portfolio rebalanced at each daily close, before costs. That
-# assumption makes crisis comparisons consistent but can overstate implementability during stress.
+# 下方的投资组合汇总要求资产收益完整且权重之和为 1。它实现的是一个每天收盘时按固定权重再平衡且不计成本的投资组合。该假设使危机间的比较保持一致，但在压力时期可能高估策略的可实施性。
 
 
 # %%
@@ -203,7 +184,7 @@ def aggregate_portfolio_returns(
     asset_returns: pl.DataFrame,
     portfolio_weights: dict[str, float],
 ) -> pl.DataFrame:
-    """Aggregate complete asset returns with validated constant daily weights."""
+    """使用经过校验的每日固定权重汇总完整资产收益。"""
 
     if not np.isclose(sum(portfolio_weights.values()), 1.0, rtol=0, atol=1e-12):
         raise ValueError("portfolio weights must sum to one")
@@ -228,9 +209,7 @@ def aggregate_portfolio_returns(
 
 
 # %% [markdown]
-# The stress helper treats each boundary as a close endpoint, validates that both are observed
-# sessions, and reports the actual included return labels. This avoids silently snapping a holiday
-# or weekend boundary to a different economic window.
+# 压力测试辅助函数将每个边界视为收盘端点，校验两个端点是否都是实际观测到的交易日，并报告实际纳入的收益日期标签。这样可避免将节假日或周末边界悄悄调整为另一个经济窗口。
 
 
 # %%
@@ -239,7 +218,7 @@ def slice_stress_window(
     start_date: str,
     end_date: str,
 ) -> tuple[pl.DataFrame, date, date]:
-    """Select return labels in an explicit `(start close, end close]` interval."""
+    """选择明确区间 `(start close, end close]` 内的收益标签。"""
 
     if returns.schema.get("timestamp") != pl.Date:
         raise TypeError("stress replay requires canonical daily timestamps with Polars Date dtype")
@@ -257,8 +236,7 @@ def slice_stress_window(
 
 
 # %% [markdown]
-# With the interval fixed, the analysis helper applies the validated portfolio aggregation and
-# computes contiguous close-to-close stress statistics.
+# 区间确定后，分析辅助函数会应用经过校验的投资组合汇总方式，并计算连续收盘到收盘收益的压力统计量。
 
 
 # %%
@@ -268,7 +246,7 @@ def analyze_stress_period(
     end_date: str,
     portfolio_weights: dict[str, float] | None = None,
 ) -> dict:
-    """Analyze portfolio performance during a stress period."""
+    """分析投资组合在压力时期的表现。"""
 
     period_returns, start, end = slice_stress_window(returns, start_date, end_date)
     if portfolio_weights is None:
@@ -297,7 +275,7 @@ def analyze_stress_period(
 
 
 # %%
-# Analyze all stress periods with equal-weight portfolio
+# 使用等权投资组合分析所有压力时期
 print("Historical Stress Period Analysis")
 print("=" * 70)
 
@@ -316,12 +294,10 @@ for name, (start, end) in STRESS_PERIODS.items():
     print(f"  Volatility:   {result['volatility'] * 100:.1f}% (ann.)")
 
 # %% [markdown]
-# Historical replay shows how a diversified portfolio behaves when correlations compress and
-# defensive sleeves are tested alongside equities. The next chart makes the cross-asset damage
-# pattern easier to compare across crises.
+# 历史重放展示了分散化投资组合在相关性趋同、且防御性配置与股票一同受到考验时的表现。下图便于比较不同危机对各类资产造成的损害模式。
 
 # %%
-# Visualize stress period returns
+# 可视化压力时期收益
 stress_df = pl.DataFrame(
     [
         {
@@ -373,17 +349,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The grouped bars make an important point for governance: which allocations hold up and which
-# give way changes materially by crisis type, so one historical event is not enough to size a
-# risk limit on.
+# 分组柱状图揭示了风险治理中的一个重要问题：不同配置在不同类型危机中的承受能力差异很大，因此不能只依据一次历史事件来确定风险限额。
 
 # %% [markdown]
-# ## 3. Portfolio Comparison Under Stress
+# <a id="3-portfolio-comparison-under-stress"></a>
 #
-# Compare different portfolio allocations during stress periods.
+# ## 3. 压力情境下的投资组合比较
+#
+# 比较不同投资组合配置在压力时期的表现。
 
 # %%
-# Define portfolio allocations
+# 定义投资组合配置
 PORTFOLIOS = {
     "60/40 Stocks/Bonds": {"SPY": 0.60, "AGG": 0.40},
     "All Weather": {"SPY": 0.30, "TLT": 0.40, "GLD": 0.15, "VNQ": 0.15},
@@ -392,8 +368,7 @@ PORTFOLIOS = {
 }
 
 # %% [markdown]
-# The comparison helper applies the same explicit close endpoints and constant-weight aggregation
-# to every allocation, producing one tidy row per portfolio-window pair.
+# 比较辅助函数对所有配置使用相同的明确收盘端点和固定权重汇总方式，并为每个投资组合与窗口组合生成一行整洁数据。
 
 
 # %%
@@ -402,7 +377,7 @@ def compare_portfolios_stress(
     portfolios: dict[str, dict[str, float]],
     stress_periods: dict[str, tuple],
 ) -> pl.DataFrame:
-    """Compare portfolio performance across stress periods."""
+    """比较投资组合在不同压力时期的表现。"""
     results = []
 
     for period_name, (start, end) in stress_periods.items():
@@ -429,12 +404,10 @@ portfolio_order = list(PORTFOLIOS)
 pivot_return_pd = pivot_return.to_pandas().set_index("Period")
 
 # %% [markdown]
-# Comparing allocations across the same crisis windows highlights the tradeoff between protection
-# and participation. Defensive mixes lose less in equity crashes, but they are not uniformly best
-# once the stress comes from rates instead of growth.
+# 在相同危机窗口中比较各类配置，可以看出保护与参与之间的权衡。防御型组合在股市崩盘时损失较少，但当压力来自利率而非增长时，它们并非始终表现最佳。
 
 # %%
-# Heatmap of stress performance
+# 压力表现热力图
 fig = go.Figure(
     data=go.Heatmap(
         z=pivot_return.select(portfolio_order).to_numpy(),
@@ -467,34 +440,32 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The heatmap is the compact committee view: it shows immediately which portfolios are robust
-# across several historical episodes and which ones rely on one specific crisis pattern.
+# 热力图为委员会提供了简明视图：可以快速看出哪些投资组合在多个历史事件中都较稳健，哪些则依赖于某一种特定危机模式。
 
 # %% [markdown]
-# ## 4. Hypothetical Scenario Analysis
+# <a id="4-hypothetical-scenario-analysis"></a>
 #
-# Create user-defined stress scenarios to test portfolio resilience. These shock vectors are
-# hand-authored simultaneous moves. They are not estimated from a covariance matrix and should not
-# be interpreted as statistically calibrated correlated shocks.
+# ## 4. 假设情景分析
+#
+# 创建用户定义的压力情景，以检验投资组合的韧性。这些冲击向量由人工编写，表示多个资产同时变动。它们并非根据协方差矩阵估计而来，不应被视为经过统计校准的相关冲击。
 
 
 # %% [markdown]
-# Hypothetical scenarios let us test exposures that are plausible but not identical to any one
-# historical window. We start by defining a simple scenario object.
+# 假设情景可以用来检验合理但并不完全等同于任何一个历史窗口的风险暴露。我们先定义一个简单的情景对象。
 
 
 # %%
 @dataclass
 class StressScenario:
-    """User-defined stress scenario."""
+    """用户定义的压力情景。"""
 
     name: str
-    shocks: dict[str, float]  # Asset -> shock magnitude
+    shocks: dict[str, float]  # 资产 -> 冲击幅度
     description: str = ""
 
 
 # %%
-# Define hypothetical scenarios
+# 定义假设情景
 SCENARIOS = [
     StressScenario(
         name="Equity Crash (-30%)",
@@ -574,8 +545,7 @@ SCENARIOS.extend(
 )
 
 # %% [markdown]
-# Applying a scenario is just a weighted sum of the asset shocks. Keeping that logic separate
-# makes the scenario table easier to audit and reuse.
+# 应用情景时，只需对资产冲击进行加权求和。将这段逻辑单独处理，可以让情景表更易审查和复用。
 
 
 # %%
@@ -583,7 +553,7 @@ def apply_scenario(
     portfolio_weights: dict[str, float],
     scenario: StressScenario,
 ) -> dict:
-    """Calculate portfolio impact from a stress scenario."""
+    """计算压力情景对投资组合的影响。"""
     if not np.isclose(sum(portfolio_weights.values()), 1.0, rtol=0, atol=1e-12):
         raise ValueError("portfolio weights must sum to one")
     missing_shocks = sorted(set(portfolio_weights) - set(scenario.shocks))
@@ -601,7 +571,7 @@ def apply_scenario(
 
 
 # %%
-# Apply scenarios to all portfolios
+# 对所有投资组合应用情景
 print("Hypothetical Scenario Analysis")
 print("=" * 70)
 
@@ -622,11 +592,10 @@ for scenario in SCENARIOS:
 scenario_df = pl.DataFrame(scenario_results)
 
 # %% [markdown]
-# The scenario table is the fastest way to test whether a portfolio is accidentally concentrated
-# in one macro view, such as falling rates or benign inflation.
+# 情景表是最快捷的检验方式，可用于判断投资组合是否意外地集中押注某一种宏观观点，例如利率下降或通胀温和。
 
 # %%
-# Visualize scenario impacts
+# 可视化情景影响
 pivot_scenario = scenario_df.pivot(on="Portfolio", index="Scenario", values="Impact")
 
 fig = go.Figure(
@@ -655,24 +624,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The hypothetical heatmap complements the historical one: it shows the same diversification
-# question under shocks we choose deliberately rather than inherit from history.
+# 假设情景热力图补充了历史热力图：它在我们主动选择的冲击下考察同一个分散化问题，而不是沿用历史中发生过的冲击。
 
 # %% [markdown]
-# ## 5. Univariate Portfolio-Return Student-t Monte Carlo
+# <a id="5-univariate-portfolio-return-student-t-monte-carlo"></a>
 #
-# Simulate the *portfolio-return series*, not the underlying asset returns, under a symmetric
-# Student-t distribution fitted to full-sample mean, variance, and excess kurtosis. Daily draws are
-# iid: the model omits serial dependence, volatility clustering, regime transitions, and changing
-# cross-asset dependence. Constant weights imply daily rebalancing before costs. Student-t support
-# is unbounded below, while a simple return cannot fall below losing everything; the
-# implementation raises if a seeded sample crosses that boundary rather than compounding an
-# impossible path.
+# ## 5. 单变量投资组合收益 Student-t Monte Carlo 模拟
+#
+# 对*投资组合收益序列*进行模拟，而非模拟底层资产收益；使用对称 Student-t 分布，并根据全样本均值、方差和超额峰度进行拟合。每日抽样独立同分布（iid）：模型不包含序列相关性、波动率聚类、市场状态转变或跨资产相关性的变化。固定权重意味着每天在计入成本前再平衡。Student-t 分布的取值范围在下方没有界限，而简单收益率不能低于亏光全部资金的水平；如果带种子的样本越过这一界限，实现会报错，而不会复利计算不可能出现的路径。
 
 
 # %%
 def student_t_parameters(excess_kurtosis: float, target_std: float) -> tuple[float, float]:
-    """Return Student-t degrees of freedom and variance-matched scale."""
+    """返回 Student-t 自由度及与方差匹配的尺度参数。"""
 
     if excess_kurtosis <= 0:
         raise ValueError("a Student-t distribution cannot match non-positive excess kurtosis")
@@ -686,8 +650,7 @@ def student_t_parameters(excess_kurtosis: float, target_std: float) -> tuple[flo
 
 
 # %% [markdown]
-# A local generator makes the iid and support assumptions executable. It returns the sampled daily
-# paths with the fitted parameters and refuses to compound any invalid simple return.
+# 本地生成器将 iid 和取值范围假设落实到运行逻辑中。它使用拟合参数返回抽取的日度路径，并拒绝对任何无效的简单收益率进行复利计算。
 
 
 # %%
@@ -699,7 +662,7 @@ def simulate_student_t_paths(
     horizon_days: int,
     seed: int,
 ) -> tuple[np.ndarray, float, float]:
-    """Draw iid symmetric Student-t paths with variance-matched scale."""
+    """使用与方差匹配的尺度参数，抽取 iid 对称 Student-t 路径。"""
 
     df_t, scale_t = student_t_parameters(excess_kurtosis, sigma)
     rng = np.random.default_rng(seed)
@@ -717,9 +680,7 @@ def simulate_student_t_paths(
 
 
 # %% [markdown]
-# Tail summarization is separate from sampling so the conventions stay visible. VaR is the lower
-# quantile of the simulated cumulative returns; CVaR is the mean of every path at or below the
-# first of the configured confidence levels.
+# 尾部汇总与抽样分开处理，使计算约定一目了然。VaR 是模拟累计收益的下侧分位数；CVaR 是累计收益低于或等于所配置的第一个置信水平对应分位数的所有路径的均值。
 
 
 # %%
@@ -727,7 +688,7 @@ def summarize_simulated_returns(
     simulated_cum: np.ndarray,
     confidence_levels: tuple[float, ...],
 ) -> dict[str, float]:
-    """Summarize simulated cumulative-return tails."""
+    """汇总模拟累计收益的尾部。"""
 
     var_results = {
         f"VaR_{level:.1%}": np.percentile(simulated_cum, (1 - level) * 100)
@@ -743,8 +704,7 @@ def summarize_simulated_returns(
 
 
 # %% [markdown]
-# The portfolio-level wrapper compounds the daily paths, attaches their fitted diagnostics, and
-# retains the raw distribution for visual comparison.
+# 投资组合层面的封装会对日度路径进行复利计算，附加拟合诊断信息，并保留原始分布以供可视化比较。
 
 
 # %%
@@ -757,11 +717,11 @@ def monte_carlo_stress_test(
     seed: int = SEED,
 ) -> dict:
     """
-    Univariate portfolio-return Student-t Monte Carlo for tail VaR/CVaR.
+    用于估计尾部 VaR/CVaR 的单变量投资组合收益 Student-t Monte Carlo 模拟。
 
-    Simulate independent symmetric Student-t portfolio returns with degrees
-    of freedom matched to empirical excess kurtosis and scale adjusted to
-    reproduce the target daily variance.
+    模拟相互独立的对称 Student-t 投资组合收益，
+    使其自由度与经验超额峰度匹配，并调整尺度参数，
+    以重现目标日度方差。
     """
     portfolio_returns = aggregate_portfolio_returns(returns, portfolio_weights)[
         "portfolio_return"
@@ -788,7 +748,7 @@ def monte_carlo_stress_test(
 
 
 # %%
-# Run Monte Carlo for each portfolio
+# 为每个投资组合运行 Monte Carlo 模拟
 print(f"Monte Carlo stress test: {N_SIMULATIONS:,} paths over {HORIZON_DAYS} trading days")
 print("=" * 70)
 
@@ -808,12 +768,10 @@ for port_name, weights in PORTFOLIOS.items():
     print(f"  Support violations: {result['support_violations']}")
 
 # %% [markdown]
-# The Monte Carlo block is not a forecast of the next crisis. It maps full-sample portfolio moments
-# into one possible tail range under a symmetric iid law. Empirical skew is displayed only as a
-# diagnostic and is not fitted by the symmetric Student-t distribution.
+# Monte Carlo 部分并不是对下一次危机的预测。它将全样本投资组合矩映射为对称 iid 分布下的一种可能尾部范围。经验偏度仅作为诊断信息展示，不参与对称 Student-t 分布的拟合。
 
 # %%
-# Visualize return distributions
+# 可视化收益分布
 fig = go.Figure()
 
 for port_name, result in mc_results.items():
@@ -837,15 +795,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# These simulated distributions are most useful for ranking tail severity across allocations.
-# The left tail is the key object because that is where capital and governance constraints bind.
+# 这些模拟分布最适合用于比较不同配置的尾部严重程度。左尾是关注重点，因为资本和治理约束会在此处生效。
 
 # %% [markdown]
-# **Distribution parameters by portfolio.** For empirical excess kurtosis
-# $\kappa > 0$, the Student-t degrees of freedom are $\nu = 6 / \kappa + 4$.
-# Its scale is $s = \sigma\sqrt{(\nu-2)/\nu}$, which preserves the target daily
-# variance because $\operatorname{Var}(T)=s^2\nu/(\nu-2)$. Lower $\nu$ means
-# heavier tails. Skew is diagnostic only because the fitted law is symmetric.
+# **各投资组合的分布参数。**
+# 当经验超额峰度 $\kappa > 0$ 时，Student-t 的自由度为 $\nu = 6 / \kappa + 4$。
+# 其尺度参数为 $s = \sigma\sqrt{(\nu-2)/\nu}$，该参数可保持目标日度方差，因为 $\operatorname{Var}(T)=s^2\nu/(\nu-2)$。$\nu$ 越低，尾部越厚。由于拟合的分布是对称的，偏度仅用于诊断。
 
 # %% tags=["results"]
 mc_df_table = pl.DataFrame(
@@ -863,9 +818,11 @@ mc_df_table = pl.DataFrame(
 display(mc_df_table.to_pandas().round(3))
 
 # %% [markdown]
-# ## 6. Sensitivity Analysis
+# <a id="6-sensitivity-analysis"></a>
 #
-# Test how portfolio performance changes with parameter variations.
+# ## 6. 敏感性分析
+#
+# 检验投资组合表现随参数变化的情况。
 
 
 # %%
@@ -874,17 +831,17 @@ def sensitivity_analysis(
     base_weights: dict[str, float],
     asset_to_vary: str,
     weight_range: np.ndarray,
-    adjust_asset: str,  # Asset to adjust when varying
+    adjust_asset: str,  # 调整某一权重时要相应调整的资产
 ) -> pl.DataFrame:
     """
-    Analyze sensitivity of portfolio metrics to weight changes.
+    分析投资组合指标对权重变化的敏感性。
 
-    When increasing one asset's weight, decrease another's proportionally.
+    提高某项资产的权重时，按比例降低另一项资产的权重。
     """
     results = []
 
     for new_weight in weight_range:
-        # Adjust weights
+        # 调整权重
         weights = base_weights.copy()
         weight_change = new_weight - base_weights[asset_to_vary]
         weights[asset_to_vary] = new_weight
@@ -910,11 +867,10 @@ def sensitivity_analysis(
 
 
 # %% [markdown]
-# Sensitivity analysis isolates one design choice at a time. Here we vary equity weight inside a
-# simple 60/40 portfolio to see how return, volatility, and drawdown move together.
+# 敏感性分析每次只考察一项设计选择。这里调整简单 60/40 投资组合中的股票权重，观察收益、波动率和回撤如何共同变化。
 
 # %%
-# Sensitivity: Vary equity allocation (SPY) in 60/40 portfolio
+# 敏感性分析：调整 60/40 投资组合中的股票配置（SPY）
 base_60_40 = {"SPY": 0.60, "AGG": 0.40}
 weight_range = np.linspace(0.20, 0.80, 13)
 
@@ -922,9 +878,7 @@ sensitivity_df = sensitivity_analysis(returns, base_60_40, "SPY", weight_range, 
 sensitivity_pd = sensitivity_df.to_pandas()
 
 # %% [markdown]
-# The four metrics are drawn as separate panels on a shared horizontal axis. They are measured in
-# different units and are not comparable to each other; putting them on one vertical scale would
-# suggest otherwise.
+# 四项指标绘制在共用横轴的独立子图中。它们的单位不同，彼此不能直接比较；若使用同一纵轴，会让人误以为它们可以比较。
 
 # %%
 fig = make_subplots(
@@ -961,8 +915,7 @@ _ = fig.add_trace(
 )
 
 # %% [markdown]
-# With the upper row held in memory, the lower row completes the figure before the notebook renders
-# it. This prevents an incomplete intermediate Plotly panel from appearing in the output.
+# 将上排保留在内存中后，下排会在笔记本渲染图表前补全整张图。这可以防止不完整的中间 Plotly 子图出现在输出中。
 
 # %%
 fig.add_trace(
@@ -1009,23 +962,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# This panel treats stress management as a frontier problem rather than a single optimum. It shows
-# how return, volatility, risk-adjusted performance, and drawdown change together as equity weight
-# rises; it does not assume that the in-sample Sharpe-maximizing mix will persist out of sample.
+# 该面板将压力管理视为前沿问题，而非寻找单一最优点。它展示股票权重上升时收益、波动率、风险调整后表现和回撤如何共同变化；并不假设样本内夏普比率最高的配置在样本外仍会保持最佳。
 
 # %% [markdown]
-# ## 7. Regime-Based Stress Analysis with Lagged State
+# <a id="7-regime-based-stress-analysis-with-lagged-state"></a>
 #
-# A label applied to return day $t$ must be known before that return is realized. Trend and
-# volatility therefore use the previous 60 completed SPY sessions. Their high-volatility reference
-# is an expanding median of trailing volatility, also lagged one session. This point-in-time state
-# avoids both full-sample median lookahead and same-day return endogeneity. The labels remain a
-# simple diagnostic rule, not an optimized or validated trading signal.
+# ## 7. 基于滞后市场状态的压力分析
+#
+# 应用于收益日 $t$ 的状态标签，必须在该日收益实现之前就已确定。因此，趋势和波动率使用此前已完成的 60 个 SPY 交易日。高波动率参考水平是滚动波动率的扩展中位数，同样滞后一个交易日。这个时点状态避免了使用全样本中位数带来的前视偏差，也避免了与当日收益的内生性。此类标签仍只是简单的诊断规则，并非经过优化或验证的交易信号。
 
 
 # %%
 def classify_regime(returns: pl.DataFrame, lookback: int = REGIME_LOOKBACK) -> pl.DataFrame:
-    """Classify day t from SPY state available through the close of t-1."""
+    """根据截至 t-1 收盘时可得的 SPY 状态，对第 t 日进行分类。"""
 
     values = returns["SPY"].to_numpy()
     trailing_vol = np.full(values.size, np.nan)
@@ -1053,7 +1002,7 @@ def classify_regime(returns: pl.DataFrame, lookback: int = REGIME_LOOKBACK) -> p
 
 
 # %% tags=["results"]
-# Classify regimes using SPY
+# 使用 SPY 划分市场状态
 regimes = classify_regime(returns.select("timestamp", "SPY"))
 
 print("Market Regime Distribution")
@@ -1061,11 +1010,10 @@ print("=" * 40)
 display(regimes.group_by("regime", maintain_order=True).len().to_pandas())
 
 # %% [markdown]
-# Regime counts tell us whether the sample is dominated by calm markets or contains enough stressed
-# observations to make the regime comparison informative.
+# 市场状态计数可说明样本是否主要由平静市场构成，或是否包含足够多的压力观测值，从而使市场状态比较具有参考意义。
 
 # %% [markdown]
-# The next helper summarizes portfolio behavior conditional on the market regime labels above.
+# 下一个辅助函数根据上面的市场状态标签，汇总投资组合在各状态下的表现。
 
 
 # %%
@@ -1074,7 +1022,7 @@ def analyze_by_regime(
     regimes: pl.DataFrame,
     portfolio_weights: dict[str, float],
 ) -> pl.DataFrame:
-    """Calculate conditional one-day portfolio metrics by lagged regime."""
+    """按滞后市场状态计算投资组合的条件单日指标。"""
 
     aligned = aggregate_portfolio_returns(returns, portfolio_weights).join(regimes, on="timestamp")
     return (
@@ -1095,7 +1043,7 @@ def analyze_by_regime(
 
 
 # %% tags=["results"]
-# Analyze each portfolio by regime
+# 按市场状态分析各投资组合
 print("\nPerformance by Market Regime")
 print("=" * 70)
 
@@ -1112,16 +1060,14 @@ regime_summary = pl.concat(regime_tables).select(
 display(regime_summary.to_pandas().round(2))
 
 # %% [markdown]
-# Conditional one-day metrics close the loop between static stress tests and time-varying risk. A
-# portfolio that looks acceptable in full-sample averages can still have poor returns in bear or
-# high-vol states. Maximum drawdown is intentionally absent: concatenating noncontiguous days from
-# one regime would invent a wealth path that no investor experienced.
+# 条件单日指标将静态压力测试与时变风险联系起来。投资组合即使全样本平均表现尚可，在熊市或高波动状态下仍可能收益不佳。这里有意不报告最大回撤：将同一市场状态下不连续的交易日拼接起来，会虚构一条没有投资者实际经历过的财富路径。
 
 # %% [markdown]
-# ## 8. Stress Test Summary Report
+# <a id="8-stress-test-summary-report"></a>
 #
-# A compact decision table retains the worst historical window, worst hand-authored scenario, and
-# simulated tail metrics for each allocation without recomputing or repeating earlier sections.
+# ## 8. 压力测试总结报告
+#
+# 一张简洁的决策表为每种配置保留最差历史窗口、最差手工编写情景和模拟尾部指标，而不重新计算或重复前面各节的内容。
 
 
 # %% tags=["results"]
@@ -1152,7 +1098,9 @@ stress_report = pl.DataFrame(summary_rows)
 display(stress_report.to_pandas().round(2))
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
+#
+# ## 要点总结
 
 # %% tags=["results"]
 gfc = pivot_return_pd.loc["2008 GFC Selloff"]
@@ -1178,50 +1126,28 @@ display(
 )
 
 # %% [markdown]
-# 1. **Replay more than one crisis, because they are not the same shock.** In 2008 the assets that
-#    protected a portfolio were the ones with no equity exposure; in 2022 those same assets were
-#    the source of the loss, because the shock was to rates rather than to growth. An allocation
-#    tested against a single historical window is tested against a single mechanism.
+# 1. **重放多场危机，因为它们并非同一种冲击。** 2008 年，保护投资组合的是没有股票敞口的资产；到了 2022 年，这些资产反而成为亏损来源，因为当时的冲击来自利率，而非增长。用单一历史窗口检验一种配置，实际上只是在检验单一机制。
 #
-# 2. **Write scenarios down as simultaneous shocks to every asset, not to one.** A crisis moves
-#    everything at once and moves correlations with it. Shocking one holding and leaving the rest
-#    at their historical relationships understates the loss precisely because it preserves the
-#    diversification that a crisis removes.
+# 2. **把情景写成对所有资产的同步冲击，而不是只冲击一种资产。** 危机同时影响所有资产，也会改变它们之间的相关性。只冲击一种持仓、而让其他资产维持历史关系，会保留危机中已经消失的分散化效果，因而低估损失。
 #
-# 3. **Match the simulation's tails to the data before reading its quantiles.** A normal draw
-#    calibrated to the same mean and variance will understate every tail loss here, because daily
-#    returns have far more mass in the extremes than it allows. Matching the degrees of freedom to
-#    the observed excess kurtosis and rescaling to preserve the variance is the minimum.
+# 3. **解读模拟分位数前，先使模拟分布的尾部与数据相匹配。** 即使均值和方差与数据相同，正态分布抽样仍会低估这里的所有尾部损失，因为日收益落在极端值上的概率质量远高于正态分布所允许的水平。至少应将自由度与观测到的超额峰度匹配，并重新缩放以保持方差。
 #
-# 4. **State what a simulation leaves out.** Independent daily draws contain no volatility
-#    clustering, no regime shifts and no change in cross-asset dependence, which is to say none of
-#    the mechanisms that make a real crisis a crisis. The result maps moments into a tail range; it
-#    is not a distribution of what happens next.
+# 4. **说明模拟忽略了哪些因素。** 独立日度抽样不包含波动率聚类、市场状态变化或跨资产依赖关系变化；也就是说，它没有包含任何使真实危机成为危机的机制。结果只是将矩映射为一个尾部范围，并非对下一步会发生什么的概率分布。
 #
-# 5. **Classify the market state from information that predates the day it labels.** Both the
-#    trend and the volatility here end at the previous close, and the reference level they are
-#    compared against expands through time. A state label that uses the day's own return will make
-#    any conditional risk number look far better than it is.
+# 5. **根据早于被标记日期的信息划分市场状态。** 这里的趋势和波动率都截至前一日收盘，比较所用的参考水平也会随时间扩展。若状态标签使用当天自身的收益，任何条件风险数值看起来都会比实际情况好得多。
 #
-# 6. **Keep the deepest quantile in proportion to the number of paths behind it.** The most extreme
-#    confidence level reported here rests on a handful of the drawn paths, so it moves between
-#    seeds. Report it as an order of magnitude, or draw enough paths to pin it.
+# 6. **根据支撑路径数量谨慎解读最深分位数。** 这里报告的最极端置信水平仅依据少数抽样路径估计，因此会随随机种子变化。应将其作为数量级报告，或抽取足够多的路径以稳定估计。
 #
-# ### Known limitations
+# <a id="known-limitations"></a>
 #
-# - The historical windows are hand-dated. Moving a boundary by a few weeks moves every return in
-#   the replay, and nothing here tests how sensitive the comparison is to those dates.
-# - The hand-authored scenarios are judgements about what a shock would look like. They are
-#   internally consistent and are not calibrated to anything.
-# - The simulation fits one symmetric distribution to the whole sample. Real returns are skewed,
-#   the skew is reported as a diagnostic, and the symmetric fit does not use it.
-# - Constant weights imply the portfolio is rebalanced every day at no cost. Rebalancing daily
-#   through a crisis means trading the most in the least liquid conditions, which
-#   `18_transaction_costs` prices and this notebook does not.
-# - The regime thresholds are round numbers on this sample's own volatility distribution, so the
-#   states are relative to what this period contained.
+# ### 已知局限
 #
-# **Next**: `07_drift_detection` moves from offline scenario tests to monitoring a live model for
-# the moment its inputs stop resembling what it was trained on.
+# - 历史窗口的日期是手工指定的。边界移动几周，就会改变重放中每一笔收益；这里没有检验比较结果对这些日期的敏感程度。
+# - 手工编写的情景是对冲击表现形式的判断。它们内部一致，但没有经过任何校准。
+# - 模拟对整个样本拟合一个对称分布。真实收益存在偏度；这里将偏度作为诊断信息报告，但对称分布拟合并未使用它。
+# - 固定权重意味着投资组合每天都要再平衡且不产生成本。危机期间每日再平衡意味着要在流动性最差时进行最多的交易；`18_transaction_costs` 会对这些交易定价，而本笔记本没有计入。
+# - 市场状态阈值是根据本样本自身的波动率分布选取的整齐数值，因此状态划分只反映这一时期的特征。
 #
-# **Book reference**: Chapter 19, Section 19.6.
+# **下一节**：`07_drift_detection` 将从离线情景测试转向监控实际运行的模型，以便发现其输入何时不再类似于训练数据。
+#
+# **教材对应内容**：第 19 章第 19.6 节。

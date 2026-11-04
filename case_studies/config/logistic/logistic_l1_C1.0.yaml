@@ -1,33 +1,25 @@
-# L1 logistic regression. The solver is `saga` rather than `liblinear`, and the tolerance
-# is set explicitly rather than left at scikit-learn's 1e-4 default.
+# L1 逻辑回归。求解器使用 `saga` 而非 `liblinear`，并显式设置容差，而不沿用 scikit-learn 默认值 1e-4。
 #
-# Two reasons, and the first one is not optional. These labels are three-class (-1, 0, 1),
-# and scikit-learn 1.8 makes multiclass `liblinear` a hard error; #740 already moved our
-# floor to 1.7. `OneVsRestClassifier(liblinear)` would reproduce the current objective
-# exactly - liblinear multiclass IS one-vs-rest - and would keep the problem below.
+# 原因有两个，且第一个不可忽略。这些标签包含三个类别（-1、0、1），而 scikit-learn 1.8 会将多分类 `liblinear` 视为硬错误；
+# #740 已将我们的最低版本提高到 1.7。`OneVsRestClassifier(liblinear)` 会完全复现当前目标——liblinear 的多分类实现本身就是 one-vs-rest——
+# 但下述问题仍会存在。
 #
-# The second is that `liblinear` does not finish. It is single-threaded coordinate descent
-# and scales about N^1.4 here. Measured on nasdaq100_microstructure's `fwd_dir_15m` panel:
+# 第二个原因是 `liblinear` 无法完成。它采用单线程坐标下降，在此处的运行时间大约随 N^1.4 增长。
+# 在 nasdaq100_microstructure 的 `fwd_dir_15m` 面板上测量：
 #
-#     rows      liblinear 1000/1e-4     saga 200/1e-2
+#     行数       liblinear 1000/1e-4     saga 200/1e-2
 #     400,000     144.4s  converged      11.0s  converged
 #   1,200,000     716.9s  converged      44.8s  converged
 #
-# which extrapolates to roughly eight hours per configuration at the full 16.9M rows against
-# about twenty minutes. That is not a projection: `06_linear` ran 7h23m at 100% of one core
-# on 2026-09-05 and was killed with two of thirteen configurations still unfinished, both of
-# them these L1 ones.
+# 按此速度推算，在完整的 16.9M 行数据上每个配置约需八小时，而另一方案约需 20 分钟。这不是推算：`06_linear` 于 2026-09-05
+# 在单核 100% 占用下运行了 7 小时 23 分钟后被终止，当时 13 个配置中还有两个未完成，且这两个都是 L1 配置。
 #
-# `tol: 0.01` is what makes saga converge. At 1e-3 it hits the iteration cap without
-# converging at either size; at 1e-2 it converges in 22 to 29 iterations, which is the same
-# count liblinear needs at 1e-4. On a 20% out-of-sample split at 1.2M rows the looser
-# tolerance costs nothing measurable and is slightly better: log loss 1.0275 against 1.0294,
-# accuracy 0.4183 against 0.4106.
+# `tol: 0.01` 才能使 saga 收敛。在 1e-3 下，两种数据规模都会达到迭代上限而未收敛；在 1e-2 下，
+# 它会在 22 至 29 次迭代内收敛，与 liblinear 在 1e-4 下所需的迭代数相同。在 120 万行、20% 样本外切分下，
+# 较宽松的容差没有可测量的成本，效果略好：log loss 为 1.0275，对比 1.0294；accuracy 为 0.4183，对比 0.4106。
 #
-# One property to know rather than to be surprised by: the two solvers reach different
-# points in coefficient space (correlation 0.77) while predicting almost identically. At
-# C >= 10 the penalty leaves 195 of 198 coefficients non-zero, so it is barely binding and
-# the solution is weakly identified - that is a property of the configuration, not of saga.
+# 有一点应提前了解：两个求解器得到的系数点不同（相关系数为 0.77），但预测几乎一致。当 C >= 10 时，
+# 惩罚后仍有 198 个系数中的 195 个非零，说明惩罚作用很弱、解的识别度也不高——这是该配置的特性，而非 saga 的问题。
 model_class: LogisticRegression
 params:
   C: 1.0

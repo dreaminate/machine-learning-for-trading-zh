@@ -14,82 +14,46 @@
 # ---
 
 # %% [markdown]
-# # Online Drift Detection on Real Validation Streams
+# <a id="online-drift-detection-on-real-validation-streams"></a>
 #
-# **Chapter 26: MLOps and Governance**
-# **Docker image**: `ml4t`
-# **Book Reference**: Chapter 26, Section 26.3
-# **Prerequisites**: Drift basics from [`01_drift_monitoring`](01_drift_monitoring.ipynb) and Chapter 25 deployment verification.
+# # 在真实验证序列上进行在线漂移检测
 #
-# **Learning Objectives**:
-# - Run two sequential drift detectors over a live error stream: a two-window mean-shift
-#   test on prediction error, and a bad-day frequency monitor in the style of the Drift
-#   Detection Method.
-# - Set each detector's sensitivity from a calibration period, so what counts as an alert
-#   is fixed before the period being monitored begins.
-# - Place each alert against an independent measure of how turbulent the market was, so a
-#   cluster of alerts can be read as a change in conditions rather than as model decay.
-# - Measure how far ahead of or behind a turbulence episode each detector fired, keeping
-#   the sign, since early and late warnings are different failures.
+# **第 26 章：MLOps 与治理**
+# **Docker 镜像**：`ml4t`
+# **书中位置**：第 26 章第 26.3 节
+# **前置条件**：阅读 [`01_drift_monitoring`](01_drift_monitoring.ipynb) 了解漂移基础，并完成第 25 章的部署验证。
 #
-# A *sequential* detector reads one observation at a time and decides after each whether
-# what it has seen so far looks like the stream it was calibrated on. That is the shape
-# monitoring takes in production, where the question arrives daily and there is no second
-# sample to compare against.
+# **学习目标**：
+# - 在实盘误差序列上运行两个序贯漂移检测器：针对预测误差的双窗口均值变化检验，以及采用漂移检测方法思路的坏日频率监控器。
+# - 根据校准期设定每个检测器的灵敏度，使告警判定标准在监控期开始前就已固定。
+# - 使用独立的市场波动程度指标对照每次告警，从而判断告警聚集可能表示市场条件变化，而非模型衰退。
+# - 测量每个检测器相对于剧烈波动事件的提前或滞后时间，并保留正负号，因为过早和过晚告警代表不同故障。
 #
-# The stream here is real. `us_equities_panel` holds validation predictions for its linear
-# model grid, so the notebook watches two of those configurations through one calendar year
-# and asks how often a detector would have told a desk that the error stream was changing.
-# The holdout window is never read.
+# *序贯*检测器每次读取一个观测，并在每次读取后判断目前看到的序列是否仍像校准时的序列。这正是生产监控的形式：问题每天出现一次，也没有另一组样本可供比较。
+#
+# 这里使用的是真实序列。`us_equities_panel` 保存了线性模型网格的验证预测，因此 Notebook 会跟踪其中两个配置在一个日历年内的表现，并考察检测器会多频繁地提示交易团队误差序列正在变化。本 Notebook 不读取留出窗口。
 
 # %%
-"""Online Drift Detection on Real Validation Streams: sequential detectors over a year of prediction error."""
+"""在真实验证序列上进行在线漂移检测：检测一整年预测误差的序贯变化。"""
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# **What is watched.** `VALIDATION_START` and `VALIDATION_END` bound the year the detectors
-# run over, and `CALIBRATION_DAYS` splits it: the first stretch calibrates each detector and
-# raises no alerts, the rest is monitored. Calibrating on the same data being monitored would
-# let a detector tune itself to the shift it is supposed to find. Sixty-three sessions is a
-# quarter, enough for a bad-day rate to have a stable mean.
+# ## 设置
 #
-# `OLS_CONFIG` and `RIDGE_CONFIG` name two configurations from the case study's linear grid by
-# the names the registry stores, not by prediction hash. A hash is content-addressed and moves
-# whenever the case study is refitted; a configuration name does not. The pair is the
-# unpenalized fit and a heavily penalized one, chosen so the two error streams are actually
-# different - adjacent penalties in this grid produce predictions that agree to five decimal
-# places, and comparing detector behaviour across two identical streams would look like a
-# result and be an artifact. The check below asserts they differ.
+# **监控范围。** `VALIDATION_START` 和 `VALIDATION_END` 界定检测器运行的年份，`CALIBRATION_DAYS` 将其分开：前一段用于校准检测器，不产生告警；其余时段用于监控。在同一批数据上校准并监控，会让检测器针对本应发现的变化自行调参。63 个交易时段约为一个季度，足以使坏日比例的均值相对稳定。
 #
-# **Who is in the universe.** `TOP_N_LIQUID` keeps the most heavily traded names, ranked on the
-# year before the monitoring window so the ranking uses no information from inside it.
-# `MIN_ASSETS_PER_DATE` is the fewest names a session may carry before its cross-sectional
-# statistics stop meaning anything: with two or three names a daily rank correlation is plus or
-# minus one by construction, so what the detector reports is then an artifact of how many
-# names happened to survive the joins.
+# `OLS_CONFIG` 和 `RIDGE_CONFIG` 使用注册表中保存的名称，指定案例研究线性模型网格中的两个配置，而不是使用预测哈希。哈希按内容寻址，案例研究重新拟合时会变化；配置名称则不会。这两个配置分别是未惩罚拟合和强惩罚拟合，选择它们是为了确保两个误差序列确实不同：该网格中相邻惩罚值产生的预测在小数点后五位都一致；若在两个相同序列上比较检测器行为，看起来会得到结果，实际上只是数据构造造成的假象。下方的检查会断言两者不同。
 #
-# **How sensitive each detector is.** `ADWIN_WINDOW` sets how many sessions each of the
-# mean-shift detector's two windows holds, `ADWIN_SENSITIVITY` how many pooled standard errors
-# the two window means must differ by, and `ADWIN_COOLDOWN` how long it stays quiet after an
-# alert, so one sustained shift produces one alert rather than a run of them.
+# **监控哪些标的。** `TOP_N_LIQUID` 保留交易最活跃的标的，并根据监控窗口之前一年的交易情况排序，因此排序不会使用窗口内的信息。`MIN_ASSETS_PER_DATE` 是保持横截面统计有意义所需的单个交易时段最少标的数：只有两三个标的时，日频秩相关按构造只能为正一或负一，检测器报告的结果就会受连接后碰巧留下多少标的影响。
 #
-# `DDM_MIN_SAMPLES` is how many sessions the bad-day monitor observes before it will alert.
-# `DDM_WARNING_SIGMA` and `DDM_DRIFT_SIGMA` are how many standard errors above its best
-# observed bad-day rate the current rate must sit to warn and to declare drift; two standard
-# errors is the conventional pair and, as with any test repeated daily, it fires on chance
-# alone often enough that its alerts are a queue to review rather than a finding.
+# **检测器的灵敏度。** `ADWIN_WINDOW` 设定均值变化检测器两个窗口各自包含的交易时段数；`ADWIN_SENSITIVITY` 设定两个窗口的均值必须相差多少个合并标准误；`ADWIN_COOLDOWN` 则设定一次告警后暂停告警的时长，使持续的单次变化只产生一条告警，而非连续多条。
 #
-# `BAD_DAY_MARGIN` and `BAD_DAY_FLOOR` decide which sessions count as bad. A session is bad
-# when more than half its directional calls are wrong, or when it is worse than the
-# calibration period's own average by the margin, whichever is stricter. The floor exists
-# because a model that was already wrong more often than not during calibration would
-# otherwise set a bar it meets by standing still.
+# `DDM_MIN_SAMPLES` 是坏日监控器在发出告警前必须观察的交易时段数。`DDM_WARNING_SIGMA` 和 `DDM_DRIFT_SIGMA` 分别设定当前坏日比例超过历史最低坏日比例多少个标准误时，发出警告和判定漂移；两个标准误是常用设置，但与任何每日重复执行的检验一样，它仅凭随机波动就会频繁触发，因此告警应被视为待审查队列，而非结论。
 #
-# **The turbulence proxy.** `STRESS_VOL_WINDOW` is the width of the rolling volatility measure
-# and `STRESS_QUANTILE` the point in the calibration year's own distribution above which the
-# market counts as turbulent. Calibrating the threshold on the prior year and holding it fixed
-# is what makes the episodes in the monitored year events rather than a re-description of it.
+# `BAD_DAY_MARGIN` 和 `BAD_DAY_FLOOR` 决定哪些交易时段计为坏日。若超过半数方向判断错误，或坏日表现比校准期自身的平均值差出设定幅度（以更严格的条件为准），该时段就计为坏日。设置下限是因为若模型在校准期本来就经常判断错误，它可能只要维持原状就达到判定标准。
+#
+# **市场波动代理指标。** `STRESS_VOL_WINDOW` 是滚动波动率的窗口宽度；`STRESS_QUANTILE` 是校准年份自身分布中的分位点，超过它的市场状态就计为剧烈波动。阈值在上一年数据上校准后固定，才能使其标出的区间成为实际事件，而非对监控年份的重新描述。
 
 # %% tags=["parameters"]
 CASE_STUDY_ID = "us_equities_panel"
@@ -128,8 +92,7 @@ import polars as pl
 from utils.paths import get_case_study_dir
 from utils.style import COLORS, FIGSIZE, add_message_title, format_pct_axis, show_with_alt
 
-# Named, not blanket: a bare ignore would also hide the convergence and numerical
-# warnings a reader needs to see.
+# 按警告类别指定，而不一概忽略：直接屏蔽所有警告，也会隐藏读者需要看到的收敛和数值警告。
 warnings.filterwarnings("ignore", category=FutureWarning, module="polars")
 
 DETECTOR_MEAN_SHIFT = "Two-window mean shift"
@@ -138,8 +101,7 @@ DETECTOR_BAD_DAY = "Bad-day frequency"
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 REGISTRY_DB = CASE_DIR / "run_log" / "registry.db"
 
-# The two streams are labelled by configuration throughout, so a figure legend and a
-# detector summary row name the same thing.
+# 两个序列始终使用配置名称标记，因此图例和检测器摘要行的名称一致。
 MODEL_OLS = f"linear/{OLS_CONFIG}"
 MODEL_RIDGE = f"linear/{RIDGE_CONFIG}"
 
@@ -147,21 +109,21 @@ print("Online Drift Detection on Real Validation Streams")
 print("=" * 60)
 
 # %% [markdown]
-# ## 1. Build a real chronological error stream
+# <a id="1-build-a-real-chronological-error-stream"></a>
 #
-# The stream is restricted to the 200 most liquid names from the prior year so
-# detector behavior reflects a plausible execution universe rather than the full
-# research panel.
+# ## 1. 构建真实的时间序列误差流
+#
+# 将序列限制为上一年交易最活跃的 200 个标的，使检测器行为反映合理的执行范围，而非完整研究面板。
 
 
 # %%
 def get_liquid_universe(top_n: int) -> pl.DataFrame:
-    """The *top_n* names by average dollar volume over the year before the monitored one."""
+    """按监控年份之前一年的平均美元成交额选出的前 *top_n* 个标的。"""
     from data import load_us_equities
 
     ranking_end = pd.Timestamp(VALIDATION_START) - pd.Timedelta(days=1)
     ranking_start = ranking_end - pd.DateOffset(years=1) + pd.Timedelta(days=1)
-    # Enough extra history in front of the ranking window to fill the rolling average.
+# 在排序窗口前增加足够的历史数据，以计算滚动均值。
     load_start = ranking_start - pd.Timedelta(days=90)
     prices = load_us_equities(
         start_date=load_start.date().isoformat(), end_date=ranking_end.date().isoformat()
@@ -190,16 +152,16 @@ def get_liquid_universe(top_n: int) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Look up each configuration's predictions in the registry
+# <a id="look-up-each-configurations-predictions-in-the-registry"></a>
 #
-# The registry addresses a prediction set by a hash of what produced it, so the hash changes
-# whenever the case study is refitted even if the configuration did not. The configuration
-# name is stable across refits, so that is what this notebook pins and the hash is looked up.
+# ### 在注册表中查找每个配置的预测
+#
+# 注册表使用生成预测集内容的哈希寻址，因此案例研究重新拟合后，即使配置没有变化，哈希也会变化。配置名称在重新拟合之间保持稳定，所以本 Notebook 固定使用配置名称，再查找对应哈希。
 
 
 # %%
 def resolve_prediction_hash(config_name: str) -> str:
-    """The validation prediction hash the registry holds for one linear configuration."""
+    """注册表中某个线性配置对应的验证集预测哈希。"""
     import sqlite3
 
     with sqlite3.connect(REGISTRY_DB) as conn:
@@ -227,12 +189,14 @@ def resolve_prediction_hash(config_name: str) -> str:
 
 
 # %% [markdown]
-# ### Load predictions from a content-addressed hash
+# <a id="load-predictions-from-a-content-addressed-hash"></a>
+#
+# ### 从内容寻址哈希加载预测
 
 
 # %%
 def _load_predictions_from_hash(run_hash: str, model_label: str) -> pl.LazyFrame:
-    """Load predictions from a run hash using the canonical registry loader."""
+    """使用标准注册表加载器，根据运行哈希加载预测。"""
     from case_studies.utils.registry import read_predictions
 
     df = read_predictions(CASE_STUDY_ID, run_hash)
@@ -246,19 +210,13 @@ def _load_predictions_from_hash(run_hash: str, model_label: str) -> pl.LazyFrame
 
 
 # %% [markdown]
-# ### Assemble the prediction stream
+# <a id="assemble-the-prediction-stream"></a>
 #
-# Both configurations' predictions are stacked into one frame, filtered to the monitoring
-# year and to the liquid universe, and labelled by configuration.
+# ### 组装预测序列
 #
-# Two checks run before anything is returned, and both guard against a comparison that looks
-# fine and is empty. The first is that both configurations survived the filters: a stream that
-# the date filter or the universe join emptied leaves no group to inspect, so a check over the
-# groups that remain would pass while the notebook compared one model against nothing. The
-# second is breadth. Every detector below reads a statistic computed across the names quoted on
-# a session, and a stream can span every session in the year while carrying a handful of names
-# on each of them, so session coverage alone does not establish that those statistics mean
-# anything.
+# 将两个配置的预测堆叠到同一数据框中，筛选监控年份和流动性标的范围，并标记配置名称。
+#
+# 返回数据前会运行两项检查，避免比较表面正常、实际为空。第一项检查两个配置是否都通过筛选：日期筛选或标的范围连接可能清空某个序列，导致剩余组上的检查通过，但 Notebook 实际上是在拿一个模型和空数据比较。第二项检查横截面宽度。下方每个检测器都读取按每个交易时段所含标的计算的统计量；一个序列即使覆盖全年的每个交易时段，每个时段也可能只有少数标的，因此仅有交易时段覆盖并不能证明这些统计量有意义。
 
 
 # %%
@@ -303,11 +261,11 @@ validation_predictions = load_validation_predictions()
 validation_predictions.group_by("model").len()
 
 # %% [markdown]
-# ### Confirm both streams cover the same year
+# <a id="confirm-both-streams-cover-the-same-year"></a>
 #
-# Two detectors compared over different date ranges are not being compared. These assertions
-# fix that the streams start together, end together, and between them cover a full trading
-# year, which for US equities is about 252 sessions.
+# ### 确认两个序列覆盖同一年份
+#
+# 若两个检测器覆盖的日期范围不同，比较就不成立。这些断言确保两个序列起止日期相同，并共同覆盖一个完整交易年；对美国股票而言，约为 252 个交易时段。
 
 # %%
 coverage = validation_predictions.group_by("model").agg(
@@ -325,14 +283,11 @@ assert observed_end >= pd.Timestamp(VALIDATION_END) - pd.Timedelta(days=7)
 coverage
 
 # %% [markdown]
-# ### Date each error by when the desk could have known it
+# <a id="date-each-error-by-when-the-desk-could-have-known-it"></a>
 #
-# A prediction made on one session is scored against the next session's return, so the error
-# is not knowable until that next session closes. Dating an error by the session that produced
-# it would put every alert one session earlier than a desk could have raised it, and the
-# lead-lag measurement later in the notebook would inherit that shift. Each error is therefore
-# carried forward to the session on which its outcome becomes available, and every statistic
-# below is indexed on that date.
+# ### 按交易团队能够获知误差的时间为误差标注日期
+#
+# 在一个交易时段做出的预测，要用下一交易时段的收益评分，因此只有等到下一交易时段收盘后才能知道误差。若将误差日期标为预测产生的交易时段，所有告警都会比交易团队实际能够发出的时间早一个交易时段，Notebook 后续的领先/滞后测量也会继承这一偏移。因此，每项误差都会前移到结果可用的交易时段；下方所有统计量均按该日期索引。
 
 # %%
 from data import load_us_equities
@@ -368,13 +323,11 @@ assert (daily_errors["timestamp"] > daily_errors["prediction_timestamp"]).all()
 daily_errors.head()
 
 # %% [markdown]
-# ### Confirm the two configurations produce different streams
+# <a id="confirm-the-two-configurations-produce-different-streams"></a>
 #
-# A detector comparison across two model streams says nothing if the streams are the same.
-# Shrinkage is a continuum, and adjacent penalties in this grid produce predictions that agree
-# to several decimal places, so two configurations can be distinct rows in the registry and one
-# stream in practice. The check is on the bad-day rate, which is what the frequency monitor
-# reads: it has to differ on a meaningful share of the sessions being monitored.
+# ### 确认两个配置生成的序列不同
+#
+# 如果两个模型序列相同，跨序列比较检测器就毫无意义。收缩强度是连续变量，此网格中相邻惩罚值产生的预测可在小数点后多位一致，因此注册表中的两条配置记录在实际中可能仍对应同一序列。这里检查坏日比例，因为频率监控器读取的就是该指标；在具有实际意义的一部分监控时段中，两者的坏日比例必须不同。
 
 # %%
 _paired = daily_errors.pivot(
@@ -392,17 +345,13 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Measure how turbulent the market was, independently of the model
+# <a id="2-measure-how-turbulent-the-market-was-independently-of-the-model"></a>
 #
-# Live trading has no label saying when conditions changed, so an alert cannot be checked
-# against one. What is available is a measure of the market itself. Here it is the rolling
-# standard deviation of the median daily return across the liquid universe, annualized, which
-# rises when the whole cross-section starts moving more.
+# ## 2. 独立于模型测量市场波动程度
 #
-# The threshold separating turbulent from ordinary is fixed before the monitored year begins,
-# at a high quantile of the previous year's own distribution. Fixing it in advance is what
-# makes the episodes it marks out events: a threshold set inside the monitored year is a
-# quantile of that year and marks out the same share of it whatever happened.
+# 实盘交易没有标记市场条件何时变化的标签，因此无法用该标签检查告警。可以使用的是市场本身的度量。这里采用流动性标的范围中位数日收益的滚动标准差，并进行年化；当整个横截面的波动增大时，该指标会上升。
+#
+# 区分剧烈波动与普通状态的阈值，在监控年份开始前，基于上一年自身分布的高分位点固定下来。事先固定阈值，才能使其标出的区间代表真实事件；若在监控年份内设阈值，它就只是当年分布的一个分位点，无论实际发生了什么，都会标出同样比例的时段。
 
 # %%
 market_history = (
@@ -445,30 +394,20 @@ print(
 print("Turbulent episodes begin on:", [d.date() for d in stress_starts])
 
 # %% [markdown]
-# ## 3. Two sequential detectors
+# <a id="3-two-sequential-detectors"></a>
 #
-# Both detectors below are written out in full because the point is to see what each one is
-# actually testing. A production system would use a library implementation; the arithmetic is
-# the same and it is short enough to read.
+# ## 3. 两种序贯检测器
 #
-# The two ask different questions of the same stream. The first watches the *size* of the
-# error: it holds two adjacent windows and alerts when their means separate by more than
-# sampling noise explains. The second watches the *frequency* of bad sessions: it tracks the
-# running share of sessions worse than a fixed bar and alerts when that share climbs above the
-# lowest it has ever reached by more than a set number of standard errors. A model whose
-# errors grow on a few days trips the first; one that is wrong slightly more often on many
-# days trips the second.
+# 下方完整写出两个检测器，是为了展示它们实际检验的内容。生产系统会使用库实现；计算方法相同，而且篇幅足够短，便于阅读。
+#
+# 两种检测器针对同一序列提出不同问题。第一种监测误差的*幅度*：它维护两个相邻窗口，当两窗口均值之间的差距超过抽样噪声可解释的范围时发出告警。第二种监测坏时段的*频率*：它跟踪表现低于固定标准的时段比例；当该比例比历史最低值高出设定的标准误数时发出告警。模型误差只在少数几天增大时，第一种会触发；模型在许多天里略微更常出错时，第二种会触发。
 
 
 # %%
 class TwoWindowMeanShift:
-    """Alerts when two adjacent windows of the stream have separated means.
+    """当序列的两个相邻窗口均值相差显著时发出告警。
 
-    Each observation is appended to a rolling history. Once there are two full windows
-    the detector compares their means against the pooled standard error of that
-    difference, which is the same statistic a two-sample t-test uses. After an alert it
-    stays quiet for *cooldown_days*, so one sustained shift produces one alert instead of
-    a run of them while the shift walks through the windows.
+    每个观测都会追加到滚动历史中。序列包含两个完整窗口后，检测器会用均值差的合并标准误进行比较；这与双样本 t 检验使用的统计量相同。告警后，检测器会在 *cooldown_days* 内保持静默，因此一次持续变化只产生一条告警，而不会随着变化经过各个窗口而连续产生多条告警。
     """
 
     def __init__(
@@ -504,22 +443,18 @@ class TwoWindowMeanShift:
 
 
 # %% [markdown]
-# ### The bad-day frequency monitor
+# <a id="the-bad-day-frequency-monitor"></a>
 #
-# This follows the Drift Detection Method of Gama and colleagues, which was written for
-# classifiers reading one labelled example at a time. The reading here is one session at a
-# time, and the binary outcome is whether that session was a bad one.
+# ### 坏日频率监控器
 #
-# The method keeps the lowest error rate plus standard error it has ever seen, treats that as
-# the stream at its best, and compares the current rate against it. Because the standard error
-# shrinks as sessions accumulate, the same absolute rise in error rate becomes significant
-# later in the stream than it would be early on, which is the behaviour wanted: an unusual
-# stretch in the first month is weaker evidence than the same stretch in the sixth.
+# 该方法沿用 Gama 等人提出的漂移检测方法，原本用于逐个读取带标签样本的分类器。这里每次读取一个交易时段，二元结果表示该时段是否为坏日。
+#
+# 该方法会保留历史上观察到的最低错误率加标准误，并将其视为序列的最佳状态，再将当前错误率与之比较。随着交易时段累积，标准误会缩小，因此错误率的同一绝对增幅在序列后段比前段更容易达到显著；这正是预期行为：第一月出现的异常时段，不如第六月出现相同异常时段所提供的证据充分。
 
 
 # %%
 class BadDayFrequencyMonitor:
-    """Alerts when the running share of bad sessions rises above its own best level."""
+    """当坏日比例高于其历史最低水平时发出告警。"""
 
     def __init__(
         self,
@@ -557,7 +492,9 @@ class BadDayFrequencyMonitor:
 
 
 # %% [markdown]
-# ### Detector summary record
+# <a id="detector-summary-record"></a>
+#
+# ### 检测器摘要记录
 
 
 # %%
@@ -571,11 +508,11 @@ class DetectorSummary:
 
 
 # %% [markdown]
-# ### Measure signed lead/lag of alerts vs stress regimes
+# <a id="measure-signed-leadlag-of-alerts-vs-stress-regimes"></a>
 #
-# Positive lag means the stress event came after the alert (detector led the
-# regime change); negative lag means the alert fired after the regime had
-# already started. Absolute distance hides this direction.
+# ### 测量告警相对于剧烈波动状态的有符号领先/滞后
+#
+# 滞后值为正表示剧烈波动事件发生在告警之后（检测器领先于状态变化）；为负表示状态变化已经开始后才发出告警。只看绝对距离会丢失方向信息。
 
 
 # %%
@@ -589,14 +526,15 @@ def nearest_stress_lag(
         nearest_stress = min(
             stress_dates, key=lambda stress_date: abs((alert_date - stress_date).days)
         )
-        # Signed: positive => stress occurred AFTER alert (detector led);
-        # negative => alert fired AFTER stress started (detector lagged).
+        # 滞后值为正表示告警后才发生压力事件（检测器领先）；为负表示压力状态已开始后才发出告警（检测器滞后）。
         lags.append((nearest_stress - alert_date).days)
     return float(np.median(lags)) if lags else None
 
 
 # %% [markdown]
-# ### Run both detectors on each model stream
+# <a id="run-both-detectors-on-each-model-stream"></a>
+#
+# ### 在每个模型序列上运行两个检测器
 
 
 # %%
@@ -652,7 +590,7 @@ def run_ddm_stream(
 
 # %%
 def run_detectors(daily_errors, stress_starts):
-    """Run both detectors over each model's error stream."""
+    """在每个模型的误差序列上运行两种检测器。"""
     detector_records: list[DetectorSummary] = []
     alert_history: list[dict[str, object]] = []
 
@@ -693,24 +631,16 @@ detector_table = pd.DataFrame([record.__dict__ for record in detector_records])
 detector_table
 
 # %% [markdown]
-# The table has one row per configuration and detector. `alert_count` is how many alerts the
-# detector raised over the monitored sessions, `first_alert` when the first one came, and
-# `median_lag_days` how far the nearest turbulent episode sat from a typical alert: positive
-# means the episode came after the alert, negative means the alert came after the episode had
-# already begun.
+# 表格每个配置和检测器各占一行。`alert_count` 是监控时段内检测器发出的告警数量，`first_alert` 是首次告警日期；`median_lag_days` 表示典型告警与最近剧烈波动事件之间的距离：正值表示事件发生在告警之后，负值表示事件已经开始后才发出告警。
 #
-# The two detectors are reading different things off the same stream, so their counts are not
-# comparable as a score. A detector that raises more alerts is more sensitive, not better; what
-# separates them is which sessions they pick and whether those sessions are ones a desk would
-# have wanted to look at.
+# 两种检测器从同一序列读取不同信息，因此告警数量不能作为得分直接比较。告警更多表示检测器更灵敏，而不代表更好；二者的区别在于选中了哪些交易时段，以及这些时段是否值得交易团队关注。
 
 # %% [markdown]
-# ## 4. Read the alerts against the market
+# <a id="4-read-the-alerts-against-the-market"></a>
 #
-# The four panels share a time axis so an alert can be located against what the market was
-# doing on the same date. The top-left panel is the turbulence measure; the two middle panels
-# are the quantities each detector reads; the bottom-right panel accumulates the alerts
-# themselves, so a cluster shows as a step and a quiet stretch as a flat run.
+# ## 4. 结合市场情况解读告警
+#
+# 四个面板共用时间轴，因此可以将告警与同一日期的市场表现对照。左上面板显示波动程度指标；中间两个面板显示各检测器读取的量；右下面板累计告警次数，因此告警聚集会呈现为阶梯，安静时段则表现为平坦区间。
 
 # %%
 alert_frame = pd.DataFrame(alert_history)
@@ -746,8 +676,7 @@ ax1.set_ylabel(f"{STRESS_VOL_WINDOW}-session annualized volatility (%)")
 format_pct_axis(ax1)
 ax1.legend()
 
-# The two configurations' error streams overlap closely, so the second is drawn thinner and
-# semi-transparent: painted at equal weight it would simply cover the first.
+# 两个配置的误差序列非常接近，因此第二条线绘制得更细且半透明；若使用相同线宽和不透明度，它会完全遮住第一条线。
 MODEL_STYLE = {
     MODEL_OLS: {"color": COLORS["blue"], "linewidth": 1.8, "alpha": 1.0},
     MODEL_RIDGE: {"color": COLORS["amber"], "linewidth": 1.0, "alpha": 0.85},
@@ -796,15 +725,12 @@ if not alert_frame.empty:
     cumulative = (
         alert_frame.groupby(["timestamp", "model", "detector"]).size().rename("count").reset_index()
     )
-    # Colour separates the detectors and dash pattern separates the configurations. Four
-    # hues would not work here: two of the palette's darks are indistinguishable at this
-    # size, and two of these four curves land on nearly the same dates.
+# 颜色用于区分检测器，线型用于区分配置。这里无法用四种色相区分，因为调色板中的两种深色在此尺寸下难以分辨，而且四条曲线中有两条几乎落在相同日期。
     detector_color = {
         DETECTOR_MEAN_SHIFT: COLORS["blue"],
         DETECTOR_BAD_DAY: COLORS["copper"],
     }
-    # A coarse dash on a wider line, drawn second: the two mean-shift curves alert on
-    # nearly the same sessions, so a fine dash over an identical solid line is invisible.
+# 第二条曲线采用较粗虚线并绘制在上层：两个均值变化检测器几乎在相同交易时段告警，因此在重合的实线上叠加细虚线会看不出来。
     model_style = {
         MODEL_OLS: {"linestyle": "-", "linewidth": 1.6},
         MODEL_RIDGE: {"linestyle": (0, (7, 4)), "linewidth": 2.6},
@@ -844,62 +770,30 @@ show_with_alt(
 )
 
 # %% [markdown]
-# What a desk takes from this is a dated queue: on which sessions did which configuration trip
-# which detector, and was the market unusual on those sessions. That is an escalation list, and
-# what it points to is an investigation rather than a retrain. An alert says the error stream
-# changed; it does not say whether the data broke, the market moved or the model decayed, and
-# those three call for different responses.
+# 交易团队从中得到的是一份按日期排列的待处理清单：哪个配置在哪个交易时段触发了哪个检测器，以及这些时段的市场是否异常。这是一份升级处理清单，指向的是调查而非重新训练。告警只说明误差序列发生了变化，并不说明是数据故障、市场变化还是模型衰退；这三种原因需要不同响应。
 #
-# The bottom-right panel is worth reading twice. Colour separates the detectors and the dash
-# pattern separates the configurations, so a pair of curves running together means two
-# configurations tripped the same detector on nearly the same sessions. That narrows the
-# cause: something both models see moved. It does not identify what, and it does not rule out
-# both models degrading together, which two models fitted on the same features and the same
-# history can do.
+# 右下面板值得反复查看。颜色区分检测器，线型区分配置，因此两条曲线接近表示两个配置在几乎相同的交易时段触发了同一检测器。这能缩小可能原因：两个模型共同使用的信息发生了变化。但它不能指出具体变化，也不能排除两个模型同时衰退；使用相同特征和相同历史拟合的两个模型确实可能同时衰退。
 #
-# The same care applies to reading the alerts against the volatility panel. An alert cluster
-# sitting on a turbulent stretch means the error stream changed while conditions changed, which
-# is a coincidence in time and not a cause; it is a reason to ask whether the strategy is sized
-# for those conditions before asking whether the model is broken. A cluster in a quiet stretch
-# removes one candidate explanation and leaves the rest, since the volatility proxy sees the
-# size of market moves and not a change in how features relate to returns.
+# 将告警与波动面板对照时也应保持同样谨慎。告警聚集在剧烈波动区间，表示误差序列变化的同时市场条件也发生了变化；两者只是时间上重合，并不代表因果关系。此时应先检查策略的仓位规模是否适应该市场条件，再判断模型是否失效。若告警聚集在平静区间，则可以排除一个候选原因，但其他原因仍然存在，因为波动代理指标只观察市场波动幅度，不观察特征与收益之间的关系是否变化。
 #
-# Neither reading is a diagnosis. What the queue supports is an ordering of what to check
-# first, and the checks themselves are elsewhere: data integrity in
-# [`01_drift_monitoring`](01_drift_monitoring.ipynb), and a candidate model in
-# [`03_safe_model_rollout`](03_safe_model_rollout.ipynb).
+# 这两种解读都不是诊断结论。这份清单只能帮助安排检查优先级；具体检查见 [`01_drift_monitoring`](01_drift_monitoring.ipynb) 中的数据完整性检查，以及 [`03_safe_model_rollout`](03_safe_model_rollout.ipynb) 中的候选模型评估。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. A sequential detector has to be calibrated on a period it is not then judged over.
-#    Calibrating and monitoring on the same sessions lets the detector tune itself to the
-#    shift it is supposed to find.
-# 2. Choose the detector for the failure you care about. A two-window mean-shift test finds
-#    errors that grow; a bad-day frequency monitor finds a model that is wrong slightly more
-#    often. A stream can trip one and not the other, and neither is the more sensitive one in
-#    general.
-# 3. An alert is not a degradation label. Without an independent measure of what the market
-#    was doing, there is no way to tell a model that broke from a market that moved, and the
-#    turbulence proxy here is what makes that distinction available at all.
-# 4. Keep the sign when measuring alert timing. Averaging absolute distances to the nearest
-#    episode hides the difference between a detector that warns early and one that confirms
-#    what already happened, which is the only thing the timing was measured for.
-# 5. Check that two configurations being compared are actually different streams. Shrinkage is
-#    continuous, so two registered configurations can produce predictions that agree to five
-#    decimal places, and a detector comparison across them would report noise as a finding.
+# ## 要点总结
 #
-# **Known limitations**
+# 1. 序贯检测器必须在不用于判定的时段进行校准。在同一批交易时段上校准和监控，会让检测器针对其本应发现的变化自行调参。
+# 2. 根据关心的故障类型选择检测器。双窗口均值变化检验能发现误差幅度增大；坏日频率监控器能发现模型出错频率略有上升。一个序列可能触发其中一个而不触发另一个，通常不能笼统地说哪种更灵敏。
+# 3. 告警不是衰退标签。若没有独立的市场状态指标，就无法区分模型失效和市场变化；这里的波动代理指标正是让这种区分成为可能的依据。
+# 4. 测量告警时间时保留正负号。对最近波动事件的绝对距离求平均，会掩盖提前预警与事后确认之间的区别；而告警时机测量的目的正是区分二者。
+# 5. 确认比较的两个配置确实对应不同序列。收缩是连续的，因此注册表中两个不同配置可能生成小数点后五位都一致的预测；比较它们的检测器会把噪声误报成发现。
 #
-# - The turbulence proxy is a volatility measure, not a regime label. It says the market moved
-#   more, not that anything about the model changed, and quiet regime shifts are invisible to
-#   it.
-# - Both detectors run over a single year on a single universe. Alert counts on one year say
-#   nothing about the false-alarm rate, which needs many periods to estimate.
-# - The lead-lag measure pairs each alert with the nearest episode in either direction, so it
-#   reports a distance even when the two are unrelated. It describes timing; it does not
-#   establish that the detector responded to the episode.
-# - Both detectors are calibrated on the first quarter of the same year they monitor. That is
-#   the shortest calibration the sessions allow and it makes their thresholds noisy.
+# **已知限制**
 #
-# **Next**: See `03_safe_model_rollout` for incumbent-candidate testing and staged rollout using the same real prediction artifacts.
+# - 波动代理指标衡量的是波动率，而非市场状态标签。它能说明市场波动幅度增大，但不能说明模型发生变化；平静的状态转换也不会被它发现。
+# - 两个检测器都只在单一标的范围的一年数据上运行。一年内的告警数量不能说明误报率；估计误报率需要多个时段。
+# - 领先/滞后测量会将每次告警与前后最近的事件配对，因此即使告警和事件互不相关，也会报告一个距离。它描述时机，不证明检测器是对该事件作出响应。
+# - 两个检测器都在其所监控年份的第一季度校准。这是可用交易时段允许的最短校准期，因此阈值会有较大噪声。
+#
+# **下一步**：参见 `03_safe_model_rollout`，了解如何使用相同的真实预测产物比较现有模型与候选模型，并进行分阶段发布。

@@ -14,55 +14,52 @@
 # ---
 
 # %% [markdown]
-# # Backtesting First Principles: From Returns to Portfolio Simulation
+# <a id="backtesting-first-principles-from-returns-to-portfolio-simulation"></a>
 #
-# **Docker image**: `ml4t`
+# # 回测基本原理：从收益率到投资组合模拟
 #
-# ## Purpose
-# Build an auditable portfolio simulator from first principles with Polars and NumPy. The
-# implementation makes signal timing, next-open execution, transaction costs, cash constraints,
-# and benchmark rebalancing explicit before later notebooks introduce backtesting frameworks.
+# **Docker 镜像**：`ml4t`
 #
-# ## Learning objectives
+# <a id="purpose"></a>
 #
-# - Write a period's portfolio return as the weighted sum of its assets' returns, using weights
-#   that were already tradable when the period began.
-# - Rank ten exchange-traded funds each month from their own trailing prices, so the ranking on
-#   any date reads only prices published on or before that date.
-# - Simulate the resulting trades at the following session's opening price, charge a fee on every
-#   dollar traded, and keep the cash balance from going negative.
-# - Put a fixed 60/40 stock-bond portfolio through the same simulator, so the two are compared on
-#   identical trading dates, prices and fees.
-# - Score the finished backtest against pass-or-fail criteria written down before it was run.
+# ## 目的
+# 使用 Polars 和 NumPy 从基本原理出发构建可审计的投资组合模拟器。在后续 notebook 引入回测框架之前，本实现会明确说明信号时点、下一交易日开盘执行、交易成本、现金约束和基准再平衡。
 #
-# ## Book reference
-# Chapter 16, Section 16.2 (protocol specification) and Section 16.4 (the non-ML baseline).
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# - Chapter 6 strategy term-sheet conventions.
-# - Familiarity with return, volatility, Sharpe ratio, and drawdown calculations.
+# - 使用期初已经可以交易的权重，将某一期投资组合收益写成各资产收益的加权和。
+# - 每月根据十只交易所交易基金各自的历史价格进行排名，确保任一日期的排名只使用该日或更早发布的价格。
+# - 按下一交易日的开盘价模拟由此产生的交易，对每一美元交易额收取费用，并确保现金余额不为负。
+# - 使用同一模拟器运行固定的 60/40 股债组合，确保两者在相同交易日期、价格和费用下进行比较。
+# - 根据回测运行前写下的通过/失败标准为回测评分。
 #
-# Every date in the sample is reported, so nothing here is a holdout estimate: the rule was never
-# scored on data it had not already been shown. What protects the exercise instead is that the
-# configuration is fixed before the run and is never adjusted to improve what the run produced.
+# <a id="book-reference"></a>
+#
+# ## 教材参考
+# 第 16 章第 16.2 节（协议规范）和第 16.4 节（非机器学习基准）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 预备条件
+#
+# - 第 6 章的策略条款说明惯例。
+# - 熟悉收益率、波动率、Sharpe 比率和回撤的计算。
+#
+# 样本中的每个日期都会报告，因此这里没有留出期估计：策略规则从未在此前未见过的数据上评分。对此示例提供约束的是，配置在运行前固定，且不会根据运行结果进行调整。
 
 # %% [markdown]
-# ## 1. Setup and protocol
+# <a id="1-setup-and-protocol"></a>
 #
-# Two pieces of information drive the portfolio, both read at the close of the last trading day of
-# each month. The first is each fund's own price history. The second is the 10Y-2Y Treasury spread:
-# the yield on a ten-year US Treasury note minus the yield on a two-year note. A wide spread means
-# long borrowing costs more than short borrowing, which is the ordinary shape of the curve and is
-# taken here as the *risk-on* state; a spread at or below the threshold, including an inverted one
-# where short rates exceed long rates, is the *risk-off* state.
+# ## 1. 设置与协议
 #
-# Orders execute at the next trading day's open. That one-session gap is what keeps the backtest
-# honest: a return that begins before the signal existed can never be earned by the strategy. Both
-# the momentum portfolio and the benchmark rebalance on those same dates.
+# 投资组合由两项信息驱动，每项都在每月最后一个交易日收盘时读取。第一项是各基金自身的价格历史。第二项是 10Y-2Y 美国国债利差，即十年期美国国债收益率减去两年期国债收益率。利差较宽表示长期借款成本高于短期借款成本，这是收益率曲线的常见形态；这里将其视为*风险偏好*状态。利差处于阈值或低于阈值时（包括短期利率高于长期利率的倒挂情形），则视为*规避风险*状态。
+#
+# 订单在下一交易日开盘时执行。一个交易日的间隔确保回测没有前视偏差：策略不可能赚取信号产生之前就已开始的收益。动量投资组合和基准都在相同日期再平衡。
 
 # %%
-"""Backtesting first principles with point-in-time signals and next-open execution."""
+"""回测基本原理：使用时点可得的信号，并在下一交易日开盘执行。"""
 
 import hashlib
 
@@ -104,29 +101,19 @@ DEFENSIVE_MIX = {"AGG": 0.60, "TLT": 0.40}
 BENCHMARK_MIX = {"SPY": 0.60, "AGG": 0.40}
 
 # %% [markdown]
-# ### What each setting decides
+# <a id="what-each-setting-decides"></a>
 #
-# **Lookback.** Each fund is scored on its return over a trailing window of daily closes, divided
-# by how volatile it was over that same window. The window has to be long enough that a trend is
-# distinguishable from noise, and short enough that the score still describes the present rather
-# than last year. Roughly half a year of sessions is the usual compromise.
+# ### 各项设置的作用
 #
-# **Breadth.** A risk-on month holds an equally weighted slice of the highest-scoring funds.
-# Holding more of them dilutes whatever the ranking knows; holding fewer makes the result turn on
-# one fund. Three out of ten keeps the portfolio concentrated enough to express the ranking while
-# still spreading a single blow-up across two other positions.
+# **回看窗口。**根据每只基金在过去一段日收盘价窗口内的收益率评分，再除以同一窗口内的波动率。窗口必须足够长，使趋势能够与噪声区分；又必须足够短，使评分描述当前状况而非去年的情况。通常以大约半年的交易日作为折中。
 #
-# **Regime threshold.** The threshold sits a little above zero rather than at zero, so that a curve
-# which has flattened to nearly nothing counts as risk-off. A flat curve is the state that
-# historically precedes an inversion, and waiting for the sign to actually change would put the
-# portfolio in equities through it.
+# **持仓广度。**风险偏好月份持有评分最高的一部分基金，并采用等权配置。持有过多基金会稀释排名所包含的信息；持有过少则会让结果取决于单只基金。十只中选三只，既让组合足够集中以表达排名信息，又能将单只基金暴跌的影响分散到另外两只持仓上。
 #
-# **Fees.** Every dollar bought or sold pays a proportional fee. The level stands in for a
-# commission plus roughly half the bid-ask spread on a liquid US-listed ETF.
+# **市场状态阈值。**阈值设在略高于零的位置，而不是零，因此利差接近于零的平坦曲线会被视为规避风险状态。历史上，平坦曲线往往先于倒挂；若等到利差符号真正改变，组合在此期间仍会持有股票。
 #
-# **Defensive and benchmark mixes.** Risk-off months hold aggregate bonds and long Treasuries. The
-# benchmark is the standard 60/40 stock-bond portfolio, rebalanced on the same dates so that the
-# comparison isolates the selection rule and nothing else.
+# **费用。**每买入或卖出一美元都按比例支付费用。该费率模拟了流动性较好的美国上市 ETF 的佣金和约一半买卖价差。
+#
+# **防御组合与基准组合。**规避风险月份持有综合债券和长期国债。基准是标准 60/40 股债组合，并在相同日期再平衡，使比较只反映筛选规则的影响。
 
 # %%
 print("Signal")
@@ -146,17 +133,14 @@ print(f"  Benchmark: {benchmark}, rebalanced on the same dates")
 print(f"  Sample: {START_DATE} through {END_DATE}")
 
 # %% [markdown]
-# **Universe limitation.** This fixed set is a current, hand-curated teaching universe, not a
-# historical constituent list. All ten ETFs had valid observations at the 2010 start, but selecting
-# familiar funds with data available today creates selection and survivorship limitations. Results
-# therefore describe these ten surviving funds and are not a survivorship-free universe estimate.
+# **资产集合的局限。**这组固定资产是当前手工整理的教学集合，并非历史成分名单。十只 ETF 在 2010 年起始日都有有效观测，但选择如今已熟悉且能取得数据的基金会带来选择偏差和幸存者偏差。因此结果描述的是这十只存续基金，不是消除了幸存者偏差的资产集合估计。
 
 # %% [markdown]
-# ## 2. Load and validate the market panel
+# <a id="2-load-and-validate-the-market-panel"></a>
 #
-# The canonical loader returns long-form Polars data keyed by `symbol` and `timestamp`. Open prices
-# determine fills; close prices determine end-of-day portfolio value. Forward filling only carries
-# the last observed quote forward, and the complete-case filter removes any pre-inception rows.
+# ## 2. 加载并验证市场面板
+#
+# 标准加载器返回以 `symbol` 和 `timestamp` 为键的长格式 Polars 数据。开盘价用于确定成交价格；收盘价用于确定日终投资组合价值。向前填充只沿用最近一次观测到的报价，完整案例筛选则会删除基金上市前的行。
 
 # %%
 etf_long = load_etfs(
@@ -206,11 +190,7 @@ print(f"Loaded {len(dates):,} complete daily bars for {len(ETF_SYMBOLS)} symbols
 print(f"Date range: {dates[0]} to {dates[-1]}")
 
 # %% [markdown]
-# Before any score is computed, this is what the ten funds are and how much history the loader
-# returned for each. A cross-sectional ranking only means something if every candidate is quoted on
-# the ranking date, so what to look for here is a common first bar and an identical bar count: any
-# fund starting late would be scored against a shorter window than its rivals, or excluded from the
-# early rankings altogether.
+# 在计算任何评分之前，先查看这十只基金及加载器为每只基金返回的历史长度。只有当每个候选基金在排名日都有报价时，横截面排名才有意义；因此这里应检查所有基金是否有相同的首个行情日和相同的行情条数：开始时间较晚的基金要么使用比竞争者更短的窗口评分，要么完全被排除在早期排名之外。
 
 # %%
 exposures = pl.DataFrame(
@@ -230,19 +210,13 @@ universe_table = (
 universe_table
 
 # %% [markdown]
-# ## 3. Align the yield-curve regime point in time
+# <a id="3-align-the-yield-curve-regime-point-in-time"></a>
 #
-# The two series keep different calendars: the ETFs trade on exchange sessions, the Treasury
-# yields are published by the Federal Reserve on its own schedule. A *backward as-of join* pairs
-# each ETF date with the most recent yield observation dated on or before it, and never with a
-# later one. Because orders execute at the following open, the month-end yield reading is already
-# published when the fill happens.
+# ## 3. 按时点对齐收益率曲线状态
 #
-# What the join cannot fix is the vintage of the file. The local FRED extract is a single current
-# snapshot: every series holds the value FRED publishes for that date *today*. Treasury yields are
-# revised rarely and by small amounts, so the effect on this rule is minor, but the file is still a
-# present-day view of the past. The two facts printed below - how far the snapshot's coverage runs,
-# and the hash of the file this run read - are what lets a later run be compared with this one.
+# 两类数据使用不同的日历：ETF 按交易所交易日交易，美国财政部收益率则按美联储自己的时间表发布。*向后时点连接*会为每个 ETF 日期匹配日期不晚于该日期的最近一条收益率观测，而不会匹配之后的数据。由于订单在下一交易日开盘执行，成交时月末收益率数据已经发布。
+#
+# 这种连接无法解决文件版本时点的问题。本地 FRED 数据提取文件只是一个当前快照：每条序列都使用 FRED *今天*为该日期发布的数值。美国财政部收益率很少修订，修订幅度也很小，因此对这条规则的影响有限，但该文件仍然是用今天的数据回看过去。下方打印的两项信息——快照覆盖到的日期，以及本次运行读取文件的哈希——可用于与之后的运行进行比较。
 
 # %%
 macro_df = load_macro(start_date=START_DATE, end_date=END_DATE)
@@ -259,16 +233,9 @@ yield_curve = macro_df.select(
 ).drop_nulls()
 
 # %% [markdown]
-# A backward as-of join has exactly one way to produce no match: no yield observation dated
-# on or before the ETF date. That happens only before the Treasury series begins. Once it has
-# begun the join always matches something, so a row count answers *did the series start in
-# time* and says nothing about whether it kept going - a month the Fed published nothing would
-# carry the last slope across it and still fill every row.
+# 向后时点连接只有一种情况会找不到匹配：ETF 日期当日或之前不存在收益率观测。这只会发生在财政部序列开始之前。一旦序列开始，连接总能匹配到某条记录，因此行数只能回答*序列是否及时开始*，却无法说明它是否持续发布——若美联储某个月没有发布数据，最后一个利差值仍会被沿用，所有行依旧都能填上。
 #
-# What separates the two is the age of the observation each date matched. The series is
-# published every business day, so one day is a normal match and a long holiday weekend is the
-# most a healthy feed should ever be behind. The tolerance is declared here rather than read
-# off the result, so the print below is a check and not just a number.
+# 两者的区别在于每个日期匹配到的观测有多旧。该序列每个工作日都会发布，因此匹配晚一天属于正常情况；数据源正常时，最长也不应延迟超过一个较长的假期周末。容差在此处预先声明，而非从结果中倒推，因此下方打印的数值是一项检查，而不只是一个数字。
 
 # %%
 MAX_SLOPE_AGE_DAYS = 4
@@ -305,17 +272,18 @@ print(f"Risk-on days: {regime.sum():,} ({risk_on_share:.1%})")
 print(f"Risk-off days: {(~regime).sum():,} ({1 - risk_on_share:.1%})")
 
 # %% [markdown]
-# ## 4. Compute trailing risk-adjusted momentum
+# <a id="4-compute-trailing-risk-adjusted-momentum"></a>
 #
-# For ETF $i$, the month-end score uses only closes through date $t$:
+# ## 4. 计算回看期风险调整动量
+#
+# 对 ETF $i$，月末评分只使用截至日期 $t$ 的收盘价：
 #
 # $$
 # m_{i,t} = \frac{P_{i,t}/P_{i,t-L}-1}{\operatorname{sd}(r_{i,t-L+1:t})\sqrt{252}},
 # \qquad L=126.
 # $$
 #
-# The cross-sectional rank is formed independently at each date. No full-sample statistic enters
-# the score.
+# 每个日期都独立形成横截面排名。评分不使用任何全样本统计量。
 
 # %%
 close_frame = price_panel.select(
@@ -348,10 +316,7 @@ first_valid_idx = int(np.flatnonzero(np.isfinite(momentum_scores).sum(axis=1) >=
 print(f"First valid momentum date: {dates[first_valid_idx]}")
 
 # %% [markdown]
-# The scores on the last date in the sample, highest at the top. The blue bars are the funds a
-# risk-on month would buy. What matters is the spacing rather than the order: where the top scores
-# are bunched together the ranking is close to arbitrary, and a small change in the lookback window
-# would reshuffle which three are held.
+# 这是样本最后日期的评分，分数最高者位于顶部。蓝色柱表示风险偏好月份将买入的基金。关键在于分数间距，而非排序本身：若最高分聚集在一起，排名就近乎任意；回看窗口稍有变化，就可能改变持有的三只基金。
 
 # %%
 latest_scores = pl.DataFrame({"symbol": ETF_SYMBOLS, "momentum_score": momentum_scores[-1]}).sort(
@@ -393,16 +358,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Generate target weights that were tradable when the period began
+# <a id="5-generate-target-weights-that-were-tradable-when-the-period-began"></a>
 #
-# The signal is formed from the closes of the last session of each month, so it cannot be acted on
-# until the next session opens. Shifting the whole weight matrix down by one row is what encodes
-# that: row $k$ of the executed matrix holds the target the previous session's close produced. The
-# very first row is the defensive mix, because on day one no trailing score exists yet.
+# ## 5. 生成期初即可交易的目标权重
 #
-# The check below is against the calendar rather than against the construction. A monthly rule run
-# over this sample has to fill once in every month it covers, plus once on the opening day, and any
-# other count means the month boundaries were misidentified.
+# 信号根据每个月最后一个交易日的收盘价形成，因此只能在下一交易日开盘后执行。将整个权重矩阵向下移动一行来编码这一时序：执行矩阵的第 $k$ 行保存前一交易日收盘时生成的目标权重。第一行采用防御组合，因为第一天还没有历史评分。
+#
+# 下方检查依据日历，而非权重构造方式。对该样本应用月度规则时，覆盖到的每个月都必须有一次调仓，此外开盘日还应有一次调仓；任何其他计数都表示月份边界识别错误。
 
 # %%
 month_end_signal = np.zeros(len(dates), dtype=bool)
@@ -443,16 +405,11 @@ print(f"Calendar months in the sample: {len(calendar_months)}")
 print(f"Next-open rebalances, including the opening purchase: {rebalance_at_open.sum()}")
 
 # %% [markdown]
-# ## 6. Read the regime and the allocation it produced
+# <a id="6-read-the-regime-and-the-allocation-it-produced"></a>
 #
-# The two panels share a time axis, so they can be read together: the spread on top, the weights it
-# produced underneath. A heatmap carries the weights because ten funds would need ten competing
-# colors as lines, and because what the reader is judging is a pattern of presence and absence
-# rather than a level. Dark bands on the AGG and TLT rows are the defensive months; a dark band on
-# three equity rows at once is a momentum rotation. The dashed line on the top panel is the
-# threshold, and a stretch below it should be followed by bonds - followed, not matched,
-# because the regime is read at a month end and the weights it produces fill on the next
-# session.
+# ## 6. 解读市场状态及其产生的资产配置
+#
+# 两个面板共用时间轴，因此可以一起阅读：上方是利差，下方是由其产生的权重。使用热力图表示权重，是因为若将十只基金都画成折线，就需要十种相互竞争的颜色；而读者要判断的是有无持仓的模式，而非具体水平。AGG 和 TLT 行中的深色带表示防御月份；若三只股票行同时出现深色带，则表示动量轮换。上方面板的虚线是阈值，利差低于阈值后，权重应转向债券——是在之后跟随，而不是当日同步切换——因为市场状态在月末读取，产生的权重要到下一交易日才成交。
 
 # %%
 fig = make_subplots(
@@ -504,17 +461,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. The fundamental return equation
+# <a id="7-the-fundamental-return-equation"></a>
 #
-# If weights are executable before period $t$ begins, portfolio return is the inner product
+# ## 7. 基本收益方程
+#
+# 如果权重在第 $t$ 期开始前即可执行，那么投资组合收益就是以下内积：
 #
 # $$
 # R_{p,t} = \sum_{i=1}^{N} w_{i,t}r_{i,t} = \mathbf{w}_t^\top\mathbf{r}_t.
 # $$
 #
-# A close-derived signal cannot use this equation with the same close-to-close return. The
-# simulator below therefore waits until the next open, then values the resulting holdings at each
-# close. This explicit event order is the protection against same-bar look-ahead.
+# 由收盘价产生的信号不能直接与同一时段的收盘到收盘收益一起代入此方程。因此下方模拟器会等到下一交易日开盘再执行交易，并在之后每个收盘时为持仓估值。明确这一事件顺序可防止同一根 K 线内的前视偏差。
 
 # %%
 toy_weights = np.array([0.60, 0.40])
@@ -523,11 +480,11 @@ toy_portfolio_return = float(toy_weights @ toy_asset_returns)
 print(f"Toy portfolio return: {toy_portfolio_return:.3%}")
 
 # %% [markdown]
-# ## 8. Simulate next-open fills with a cash constraint
+# <a id="8-simulate-next-open-fills-with-a-cash-constraint"></a>
 #
-# On every scheduled rebalance, the simulator sells first, deducts fees, and then scales purchases
-# to the remaining cash. End-of-day equity is marked at the close. This ordering prevents the fee
-# financing and negative-cash behavior that a simultaneous full-notional rebalance can introduce.
+# ## 8. 在现金约束下模拟下一交易日开盘成交
+#
+# 每次按计划再平衡时，模拟器先卖出并扣除费用，再按剩余现金缩放买入量。每日权益按收盘价计值。这一顺序可以避免同时按完整名义金额调仓可能引入的费用融资和现金为负问题。
 
 
 # %%
@@ -539,7 +496,7 @@ def simulate_portfolio(
     initial_cash: float,
     fee_rate: float,
 ) -> dict[str, np.ndarray]:
-    """Simulate long-only next-open rebalancing with proportional fees."""
+    """模拟仅做多策略的下一交易日开盘再平衡，并按比例收取费用。"""
     n_bars, n_assets = closes.shape
     holdings = np.zeros(n_assets)
     cash = initial_cash
@@ -570,8 +527,7 @@ def simulate_portfolio(
 
 
 # %% [markdown]
-# The momentum strategy and benchmark use the same starting capital, fee rate, data window, and
-# monthly next-open rebalance mask. Only their target-weight rules differ.
+# 动量策略和基准使用相同的初始资金、费用率、数据窗口及月度下一交易日开盘再平衡掩码，只有目标权重规则不同。
 
 # %%
 strategy_result = simulate_portfolio(
@@ -612,16 +568,16 @@ print(f"Final 60/40 value: ${benchmark_value[-1]:,.2f}")
 print(f"Minimum cash balance: ${strategy_result['cash'].min():,.2f}")
 
 # %% [markdown]
-# ## 9. Compute one internally consistent metric set
+# <a id="9-compute-one-internally-consistent-metric-set"></a>
 #
-# Sharpe and Sortino use mean periodic excess return with a zero annual risk-free rate, matching
-# `PortfolioAnalysis`. CAGR remains a separate growth metric rather than being substituted into the
-# Sharpe numerator.
+# ## 9. 计算一套内部一致的指标
+#
+# Sharpe 和 Sortino 使用均值周期超额收益，并假设年化无风险利率为零，与 `PortfolioAnalysis` 一致。CAGR 作为独立的增长指标，不替代 Sharpe 分子中的收益率。
 
 
 # %%
 def calculate_metrics(returns: np.ndarray, periods_per_year: int = 252) -> dict[str, float]:
-    """Calculate growth, risk, and risk-adjusted performance metrics."""
+    """计算增长、风险和风险调整后的表现指标。"""
     total_return = float(np.prod(1 + returns) - 1)
     annual_return = float((1 + total_return) ** (periods_per_year / len(returns)) - 1)
     annual_vol = float(np.std(returns, ddof=1) * np.sqrt(periods_per_year))
@@ -652,13 +608,11 @@ comparison = pl.DataFrame(
 comparison
 
 # %% [markdown]
-# ## 10. Score the run against criteria fixed before it
+# <a id="10-score-the-run-against-criteria-fixed-before-it"></a>
 #
-# A term sheet is the short written statement of what a strategy has to achieve to be worth
-# running, agreed before any backtest is scored against it. Writing it down first is what stops the
-# criteria from being adjusted to whatever the run produced. Three lines are enough here: a
-# risk-adjusted return floor, a limit on how far the portfolio may fall from its own peak, and a
-# requirement to earn more over the sample than the 60/40 mix would have.
+# ## 10. 根据运行前固定的标准评分
+#
+# 策略条款说明是一份简短的书面文件，规定策略必须达到什么目标才值得运行，并在用回测结果评分之前达成一致。先将其写下来，可以防止根据运行结果调整标准。这里列出三项即可：风险调整收益的下限、投资组合相对于自身峰值的最大跌幅，以及样本期收益必须高于 60/40 组合。
 
 # %%
 criteria = pl.DataFrame(
@@ -680,17 +634,14 @@ criteria = pl.DataFrame(
 criteria
 
 # %% [markdown]
-# A rule that misses part of its own term sheet is still worth keeping as a reference point, and
-# that is the role this one plays for the rest of the chapter. Its value is that every assumption
-# behind it is visible: the dates, the fills, the fee, the benchmark. A later strategy that claims
-# to do better has to be run through the same simulator on the same dates before the claim means
-# anything.
+# 即使策略未能满足自己的部分条款，仍然值得保留为参照；这正是它在本章后续内容中的作用。它的价值在于背后的每项假设都清晰可见：日期、成交、费用和基准。后续策略若声称表现更好，就必须在相同日期通过同一模拟器运行，这种主张才有意义。
 
 # %% [markdown]
-# ## 11. Compare cumulative performance and drawdowns
+# <a id="11-compare-cumulative-performance-and-drawdowns"></a>
 #
-# Growth of the initial capital answers who finishes ahead; the underwater curve shows the path
-# risk hidden by an endpoint comparison.
+# ## 11. 比较累计表现与回撤
+#
+# 初始资金的增长曲线回答最终谁领先；水下曲线则展示终点比较所掩盖的过程风险。
 
 # %%
 strategy_cum = portfolio_value / INITIAL_CASH - 1
@@ -733,12 +684,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Drawdown is measured from the running peak, with zero at the top and losses below.
+# 回撤相对于运行过程中的峰值计算，零值位于顶部，亏损位于下方。
 
 
 # %%
 def compute_drawdown(equity: np.ndarray, initial_cash: float) -> np.ndarray:
-    """Return percentage drawdown from the running portfolio peak."""
+    """返回相对于投资组合运行峰值的百分比回撤。"""
     running_max = np.maximum.accumulate(np.r_[initial_cash, equity])[1:]
     return equity / running_max - 1
 
@@ -784,10 +735,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 12. Compare performance by contemporaneous regime
+# <a id="12-compare-performance-by-contemporaneous-regime"></a>
 #
-# This descriptive slice attributes realized strategy returns to the yield-curve state observed on
-# that day. It does not claim that the state causes the return difference.
+# ## 12. 按同期市场状态比较表现
+#
+# 这项描述性切片根据当日观测到的收益率曲线状态归类已实现的策略收益，并不声称市场状态导致了收益差异。
 
 # %%
 risk_on_returns = portfolio_returns[regime]
@@ -856,10 +808,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 13. Reconcile with `ml4t-diagnostic`
+# <a id="13-reconcile-with-ml4t-diagnostic"></a>
 #
-# The library receives the same daily return arrays and dates. Its headline Sharpe, Sortino, CAGR,
-# volatility, and drawdown should agree with the table above up to display precision.
+# ## 13. 与 `ml4t-diagnostic` 对账
+#
+# 该库接收相同的日收益率数组和日期。其主要指标 Sharpe、Sortino、CAGR、波动率和回撤应与上表一致，误差不超过显示精度。
 
 # %%
 analysis = PortfolioAnalysis(
@@ -876,36 +829,22 @@ assert np.isclose(diagnostic_metrics.max_drawdown * 100, strategy_metrics["Max D
 print(diagnostic_metrics.summary())
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Event order is part of the model, not an implementation detail.** The gap between the close
-#    that produces a signal and the open that fills it is a modelling choice, and moving it changes
-#    the result. Write the gap down before running anything, and encode it as a shift of the whole
-#    weight matrix rather than as a condition inside a loop, where it is easy to lose.
-# 2. **A simulator that cannot go short or borrow has to be told what to do when it runs out of
-#    cash.** Selling before buying, charging the fee on each leg, and scaling the purchases to
-#    whatever cash is left is one such rule. Simultaneously moving every position to its target is
-#    another, and it quietly finances the fees from a negative balance.
-# 3. **The benchmark has to run through the same simulator.** Comparing a strategy computed with
-#    fills and fees against a benchmark computed from a return series compares two protocols, not
-#    two strategies. Both portfolios here trade on the same dates at the same prices.
-# 4. **Reconcile against a library before trusting a metric.** Sharpe, Sortino and drawdown all
-#    have several defensible conventions, and a hand-rolled version that disagrees with the library
-#    by a factor of the annualization is the usual first bug. The assertions in section 13 are the
-#    check, not the prose.
+# ## 主要结论
 #
-# ### Known limitations
+# 1. **事件顺序属于模型，而非实现细节。**产生信号的收盘价与执行成交的开盘价之间存在时间间隔；这是一个建模选择，改变间隔就会改变结果。运行前应明确写下这个间隔，并通过移动整个权重矩阵一行来编码，而不是将其写成循环中的条件，因为后者很容易遗漏。
+# 2. **不能做空或借款的模拟器必须明确规定现金不足时如何处理。**一种规则是先卖出、每条交易腿分别收取费用，再按剩余现金缩放买入量。另一种规则是同时将所有仓位调整到目标值，但这会悄悄地用负现金余额为费用融资。
+# 3. **基准必须通过同一个模拟器运行。**若用成交和费用计算策略，却用收益率序列计算基准，比较的就是两套协议，而不是两种策略。这里两个组合都在同一日期、以相同价格交易。
+# 4. **相信指标之前，先与现有库对账。**Sharpe、Sortino 和回撤都有多种合理的计算约定；手工实现结果若与库相差一个年化因子，通常就是首先要排查的错误。第 13 节中的断言才是检查依据，文字说明本身不能替代验证。
 #
-# - The universe is ten funds picked because they exist today, so it carries selection and
-#   survivorship bias. Nothing here estimates what the rule would have earned on a universe built
-#   from what was investable at the time.
-# - The macro series is a single current snapshot, not a release-vintage panel, so the spread used
-#   on any historical date may have been revised since.
-# - Every date is reported. There is no held-out period, so the sample cannot support a statement
-#   about what the rule would do next.
-# - Fills happen at the open at no impact and no slippage beyond the flat fee, which is optimistic
-#   for anything larger than a small account. Chapter 18 puts a cost model behind those fills.
+# <a id="known-limitations"></a>
 #
-# **Next:** `03_single_asset_vectorbt` and `04_single_asset_ml4t_backtest` implement one RSI rule in
-# two engines, and `06_framework_parity` isolates what makes their results differ. Section 16.4
-# covers the role of a fixed-rule baseline.
+# ### 已知局限
+#
+# - 资产集合中的十只基金是因为目前仍存在而选入的，因此带有选择偏差和幸存者偏差。这里没有估计该规则在按历史时点可投资资产构建的集合上会有何表现。
+# - 宏观序列是单一的当前快照，并非按数据发布版本记录的历史面板，因此任何历史日期使用的利差都可能已被修订。
+# - 所有日期都会报告结果，没有留出期，因此该样本无法支持关于策略未来表现的结论。
+# - 假设所有成交都在开盘价执行，不考虑市场冲击，也不计固定费用之外的滑点；对于较大资金规模，这一假设过于乐观。第 18 章将为这些成交加入成本模型。
+#
+# **下一步**：`03_single_asset_vectorbt` 和 `04_single_asset_ml4t_backtest` 会在两个引擎中实现同一 RSI 规则，`06_framework_parity` 则会分析两者结果为何不同。固定规则基准的作用见第 16.4 节。

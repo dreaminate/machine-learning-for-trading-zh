@@ -1,91 +1,117 @@
-# Chapter 18: Transaction Costs
+<a id="chapter-18-transaction-costs"></a>
 
-The chapter reframes transaction costs from a backtest adjustment into a workflow constraint that affects factor evaluation, simulation, portfolio construction, risk management, and production monitoring. Readers should care because it establishes the chapter's central claim: many strategies fail not because the forecast is wrong, but because the implementation problem was ignored.
+# 第 18 章：交易成本
 
-## Learning Objectives
+本章将交易成本从回测调整项重新界定为工作流中的约束；它会影响因子评估、仿真、投资组合构建、风险管理和生产监控。读者应关注本章，因为它提出了一个核心观点：许多策略失效并非预测错误，而是因为忽视了实施问题。
 
-- Identify where transaction costs enter the ML4T workflow, from factor evaluation and backtesting to portfolio construction, risk management, and production monitoring
-- Distinguish explicit, implicit, and capacity-related trading costs and map each component to the relevant modeling choice
-- Explain why execution costs vary with market regime, intraday liquidity, volatility, and execution urgency
-- Choose and calibrate baseline backtest cost models, from spread-based assumptions to linear and square-root impact models, using conservative research defaults when direct execution data is unavailable
-- Compare common execution approaches, including TWAP, VWAP, adaptive participation, and Almgren-Chriss-style optimal execution, in terms of impact, timing risk, and signal decay
-- Use transaction cost analysis to decompose realized costs, diagnose model misspecification, and recalibrate ex ante assumptions
-- Apply break-even turnover, minimum required edge, alpha-to-go, capacity analysis, and precommitted kill criteria to decide whether a strategy remains economically viable after costs
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 18.1 Where Costs Enter the ML4T Workflow
+- 识别交易成本在 ML4T 工作流中出现的环节，从因子评估、回测到投资组合构建、风险管理和生产监控
+- 区分显性、隐性和容量相关交易成本，并将每项成本对应到相关的建模选择
+- 解释执行成本为何会随市场状态、日内流动性、波动率和执行紧迫程度而变化
+- 选择和校准基线回测成本模型，涵盖基于价差的假设、线性冲击模型和平方根冲击模型；缺乏直接执行数据时，采用审慎的研究默认值
+- 从冲击、时序风险和信号衰减角度比较常见执行方法，包括 TWAP、VWAP、自适应参与率和 Almgren-Chriss 式最优执行
+- 使用交易成本分析分解实际成本、诊断模型设定错误，并重新校准事前假设
+- 运用盈亏平衡换手率、最低必要优势、alpha-to-go、容量分析和预先约定的停止标准，判断策略计入成本后是否仍有经济可行性
 
-This section reframes transaction costs from a backtest adjustment into a workflow constraint that affects factor evaluation, simulation, portfolio construction, risk management, and production monitoring. Readers should care because it establishes the chapter's central claim: many strategies fail not because the forecast is wrong, but because the implementation problem was ignored.
+<a id="sections"></a>
 
-- [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) — This notebook maps the transaction cost landscape across our seven asset classes, comparing exchange fee structures, spread regimes, and the resulting breakeven alpha requirements for each case study. Uses cme_futures, crypto_perps, etfs and 3 more data.
-- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — This notebook calibrates market impact models using real market data, estimates Kyle's lambda from NASDAQ-100 trade classification data, maps intraday volume profiles, and estimates strategy capacity limits for each asset class. Uses cme_futures, crypto_perps, etfs and 5 more data.
+## 各节内容
 
-### 18.2 A Cost Taxonomy for Practitioners
+<a id="181-where-costs-enter-the-ml4t-workflow"></a>
 
-This section organizes costs into explicit, implicit, and capacity components and shows that each one demands a different modeling response. Its practical value is that it stops readers from collapsing everything into a vague slippage assumption and instead teaches them how to think about the actual sources of gross-to-net decay.
+### 18.1 成本在 ML4T 工作流中的作用
 
-- [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) — This notebook maps the transaction cost landscape across our seven asset classes, comparing exchange fee structures, spread regimes, and the resulting breakeven alpha requirements for each case study. Uses cme_futures, crypto_perps, etfs and 3 more data.
-- [`02_spread_estimation`](02_spread_estimation.ipynb) — This notebook estimates bid-ask spreads from OHLCV data using two classical estimators, validates them against ground-truth microstructure data, and applies them across all seven asset classes. Uses cme_futures, crypto_perps, etfs and 5 more data.
-- [`12_commission_slippage_comparison`](12_commission_slippage_comparison.ipynb) — Provides a side-by-side comparison of all 6 commission models and 5 slippage models in ml4t.backtest.models. We compute costs for identical trades across varying sizes, define 4 asset-class cost stacks, and measure the P&L sensitivity and frequency sensitivity of model choice.
+本节将交易成本从回测调整项重新界定为工作流中的约束；它会影响因子评估、仿真、投资组合构建、风险管理和生产监控。读者应关注本节，因为它提出了本章的核心观点：许多策略失效并非预测错误，而是因为忽视了实施问题。
 
-### 18.3 The Microstructure Regime Link
+- [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) — 本 notebook 比较七类资产中的交易成本构成，包括交易所费率结构、价差状态，以及每个案例对应的盈亏平衡 alpha 要求。使用 cme_futures、crypto_perps、etfs 和其他 3 组数据。
+- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — 本 notebook 使用真实市场数据校准市场冲击模型，根据 NASDAQ-100 交易方向分类数据估计 Kyle's lambda，绘制日内成交量分布，并估计各资产类别下的策略容量上限。使用 cme_futures、crypto_perps、etfs 和其他 5 组数据。
 
-This section explains why cost parameters are not stationary and must be conditioned on time of day, volatility, liquidity, and stress. It matters because even a well-designed cost model becomes dangerous when it treats crisis execution like normal execution or assumes that today's spread and depth are stable inputs.
+<a id="182-a-cost-taxonomy-for-practitioners"></a>
 
-- [`02_spread_estimation`](02_spread_estimation.ipynb) — This notebook estimates bid-ask spreads from OHLCV data using two classical estimators, validates them against ground-truth microstructure data, and applies them across all seven asset classes. Uses cme_futures, crypto_perps, etfs and 5 more data.
-- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — This notebook calibrates market impact models using real market data, estimates Kyle's lambda from NASDAQ-100 trade classification data, maps intraday volume profiles, and estimates strategy capacity limits for each asset class. Uses cme_futures, crypto_perps, etfs and 5 more data.
+### 18.2 从业者的成本分类
 
-### 18.4 Baseline Backtesting Cost Models
+本节将成本分为显性、隐性和容量相关部分，并说明每一类都需要不同的建模方法。它的实用价值在于，不再将所有成本都混为笼统的滑点假设，而是帮助读者理解毛收益到净收益之间损耗的实际来源。
 
-This section gives readers a practical ladder of cost models, from spread-only assumptions to linear slippage and square-root impact. It is useful because it offers a concrete modeling toolkit for research backtests while making clear when simple models are acceptable, when they are too optimistic, and why conservative calibration is often the right default.
+- [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) — 本 notebook 比较七类资产中的交易成本构成，包括交易所费率结构、价差状态，以及每个案例对应的盈亏平衡 alpha 要求。使用 cme_futures、crypto_perps、etfs 和其他 3 组数据。
+- [`02_spread_estimation`](02_spread_estimation.ipynb) — 本 notebook 使用两种经典估计方法根据 OHLCV 数据估算买卖价差，再与真实微观结构数据校验，并将方法应用于全部七类资产。使用 cme_futures、crypto_perps、etfs 和其他 5 组数据。
+- [`12_commission_slippage_comparison`](12_commission_slippage_comparison.ipynb) — 并列比较 ml4t.backtest.models 中的全部 6 种佣金模型和 5 种滑点模型。我们对不同规模的相同交易计算成本，定义 4 类资产成本构成，并衡量模型选择对盈亏和交易频率的敏感性。
 
-- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — This notebook calibrates market impact models using real market data, estimates Kyle's lambda from NASDAQ-100 trade classification data, maps intraday volume profiles, and estimates strategy capacity limits for each asset class. Uses cme_futures, crypto_perps, etfs and 5 more data.
-- [`06_ml4t_execution_demo`](06_ml4t_execution_demo.ipynb) — This notebook demonstrates the ml4t.backtest.execution module for realistic execution cost modeling. The library provides four market impact models: Uses etfs data.
+<a id="183-the-microstructure-regime-link"></a>
 
-### 18.5 Execution Algorithms as Controls, Not Magic
+### 18.3 微观结构与市场状态的联系
 
-This section demystifies execution algorithms by presenting TWAP, VWAP, and regime-aware participation as ways to manage trade-offs rather than eliminate costs. Readers should care because it ties execution design back to signal half-life, urgency, and capacity, showing that execution choices are part of strategy design, not an afterthought left to a trading desk.
+本节解释了成本参数为何并非平稳，而必须根据时段、波动率、流动性和市场压力等条件进行估计。这一点很重要，因为即使成本模型设计得当，若将危机期间的执行视同正常时期，或假设当前价差和深度是稳定输入，也会导致危险结果。
 
-- [`04_vwap_twap_execution`](04_vwap_twap_execution.ipynb) — This notebook implements the two most common execution benchmarks: Uses synthetic data.
-- [`07_ml4t_volume_participation`](07_ml4t_volume_participation.ipynb) — This notebook demonstrates VolumeParticipationLimit from ml4t.backtest.execution for realistic institutional order execution: Uses synthetic data.
-- [`08_ml_dynamic_execution`](08_ml_dynamic_execution.ipynb) — This notebook explores how machine learning can be used to dynamically adapt execution strategies based on real-time market conditions. Instead of following a fixed VWAP/TWAP schedule, we use ML to predict optimal execution parameters.
+- [`02_spread_estimation`](02_spread_estimation.ipynb) — 本 notebook 使用两种经典估计方法根据 OHLCV 数据估算买卖价差，再与真实微观结构数据校验，并将方法应用于全部七类资产。使用 cme_futures、crypto_perps、etfs 和其他 5 组数据。
+- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — 本 notebook 使用真实市场数据校准市场冲击模型，根据 NASDAQ-100 交易方向分类数据估计 Kyle's lambda，绘制日内成交量分布，并估计各资产类别下的策略容量上限。使用 cme_futures、crypto_perps、etfs 和其他 5 组数据。
 
-### 18.6 Optimizing Execution with Almgren-Chriss as a Unifying Framework
+<a id="184-baseline-backtesting-cost-models"></a>
 
-This section introduces Almgren-Chriss as the cleanest framework for thinking about impact, timing risk, and urgency in one model. Its importance is less in deriving a perfect trading schedule than in giving readers a disciplined way to reason about execution feasibility and to connect portfolio intent with execution reality.
+### 18.4 回测成本基线模型
 
-- [`05_almgren_chriss_optimal_execution`](05_almgren_chriss_optimal_execution.ipynb) — This notebook implements the seminal Almgren-Chriss (2001) framework for optimal trade execution. We derive the efficient frontier of execution strategies, compute optimal trajectories, and demonstrate Transaction Cost Analysis (TCA) methodology.
+本节为读者提供一套实用的成本模型阶梯，从仅基于价差的假设，到线性滑点和平方根冲击模型。它提供具体的研究回测建模工具，同时说明简单模型何时可接受、何时过于乐观，以及为什么审慎校准通常是合适的默认选择。
 
-### 18.7 Transaction Cost Analysis and Model Validation
+- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — 本 notebook 使用真实市场数据校准市场冲击模型，根据 NASDAQ-100 交易方向分类数据估计 Kyle's lambda，绘制日内成交量分布，并估计各资产类别下的策略容量上限。使用 cme_futures、crypto_perps、etfs 和其他 5 组数据。
+- [`06_ml4t_execution_demo`](06_ml4t_execution_demo.ipynb) — 本 notebook 演示如何使用 ml4t.backtest.execution 模块构建更贴近实际的执行成本模型。该程序库提供四种市场冲击模型：使用 etfs 数据。
 
-This section turns realized fills into model feedback through implementation shortfall, decomposition, regime-aware benchmarking, and calibration. It matters because it closes the loop: cost assumptions stop being static research inputs and become hypotheses that are tested, decomposed, and revised against live evidence.
+<a id="185-execution-algorithms-as-controls-not-magic"></a>
 
-- [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) — This notebook maps the transaction cost landscape across our seven asset classes, comparing exchange fee structures, spread regimes, and the resulting breakeven alpha requirements for each case study. Uses cme_futures, crypto_perps, etfs and 3 more data.
-- [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) — This notebook provides a comprehensive framework for analyzing the gap between gross (theoretical) and net (realized) strategy performance. This is the ultimate reality check for any trading strategy.
+### 18.5 将执行算法作为控制手段，而非灵丹妙药
 
-### 18.8 Designing Practical Cost Guardrails
+本节通过介绍 TWAP、VWAP 和依据市场状态调整参与率，说明执行算法用于管理权衡，而非消除成本，从而消解其神秘感。读者应关注本节，因为它将执行设计与信号半衰期、紧迫性和容量联系起来，说明执行选择属于策略设计的一部分，而不应留到最后交由交易台处理。
 
-This section provides decision rules such as break-even turnover, minimum required edge, alpha-to-go, capacity analysis, and kill criteria. Readers should care because this is where the chapter becomes operational: it shows how to decide whether a strategy can be deployed, scaled, modified, or abandoned once trading frictions are treated honestly.
+- [`04_vwap_twap_execution`](04_vwap_twap_execution.ipynb) — 本 notebook 实现最常见的两种执行基准：使用合成数据。
+- [`07_ml4t_volume_participation`](07_ml4t_volume_participation.ipynb) — 本 notebook 演示如何使用 ml4t.backtest.execution 中的 VolumeParticipationLimit 模拟更贴近实际的机构订单执行：使用合成数据。
+- [`08_ml_dynamic_execution`](08_ml_dynamic_execution.ipynb) — 本 notebook 探索如何根据实时市场状况，使用机器学习动态调整执行策略。模型不再遵循固定的 VWAP/TWAP 计划，而是用 ML 预测最优执行参数。
 
-- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — This notebook calibrates market impact models using real market data, estimates Kyle's lambda from NASDAQ-100 trade classification data, maps intraday volume profiles, and estimates strategy capacity limits for each asset class. Uses cme_futures, crypto_perps, etfs and 5 more data.
-- [`09_frequency_tradeoff`](09_frequency_tradeoff.ipynb) — This notebook demonstrates the critical tradeoff between signal quality and transaction costs at different rebalancing frequencies. Uses synthetic data.
-- [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) — This notebook provides a comprehensive framework for analyzing the gap between gross (theoretical) and net (realized) strategy performance. This is the ultimate reality check for any trading strategy.
-- [`11_cost_cliff`](11_cost_cliff.ipynb) — This notebook demonstrates the dramatic impact of transaction costs on intraday trading strategies. What looks like a stellar strategy on a gross basis often becomes unprofitable or marginal after realistic costs.
+<a id="186-optimizing-execution-with-almgren-chriss-as-a-unifying-framework"></a>
 
-The cross-case-study cost-survival comparison lives in Chapter 20: see [`20_strategy_synthesis/06_cost_survival`](../20_strategy_synthesis/06_cost_survival.ipynb).
+### 18.6 以 Almgren-Chriss 统一框架优化执行
 
-## Running the Notebooks
+本节介绍 Almgren-Chriss，作为在同一模型中思考市场冲击、时序风险和紧迫性的清晰框架。该方法的价值不在于推导完美的交易计划，而在于为读者提供有纪律的方法来思考执行可行性，并将投资组合意图与实际执行情况联系起来。
+
+- [`05_almgren_chriss_optimal_execution`](05_almgren_chriss_optimal_execution.ipynb) — 本 notebook 实现 Almgren-Chriss（2001）提出的最优交易执行经典框架。我们推导执行策略的有效前沿，计算最优轨迹，并演示交易成本分析（TCA）方法。
+
+<a id="187-transaction-cost-analysis-and-model-validation"></a>
+
+### 18.7 交易成本分析与模型验证
+
+本节通过实施差额、成本分解、按市场状态设定基准和校准，将实际成交结果转化为模型反馈。这一环节很重要，因为它形成了闭环：成本假设不再是静态研究输入，而成为可以依据实际证据检验、分解和修订的假设。
+
+- [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) — 本 notebook 比较七类资产中的交易成本构成，包括交易所费率结构、价差状态，以及每个案例对应的盈亏平衡 alpha 要求。使用 cme_futures、crypto_perps、etfs 和其他 3 组数据。
+- [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) — 本 notebook 提供完整框架，用于分析策略毛表现（理论值）和净表现（实际值）之间的差距。这是检验任何交易策略的最终现实考验。
+
+<a id="188-designing-practical-cost-guardrails"></a>
+
+### 18.8 设计实用的成本护栏
+
+本节提供一系列决策规则，包括盈亏平衡换手率、最低必要优势、alpha-to-go、容量分析和停止标准。读者应关注本节，因为它让本章进入实际操作层面：当如实考虑交易摩擦后，如何判断一个策略是否可以部署、扩大规模、修改或放弃。
+
+- [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) — 本 notebook 使用真实市场数据校准市场冲击模型，根据 NASDAQ-100 交易方向分类数据估计 Kyle's lambda，绘制日内成交量分布，并估计各资产类别下的策略容量上限。使用 cme_futures、crypto_perps、etfs 和其他 5 组数据。
+- [`09_frequency_tradeoff`](09_frequency_tradeoff.ipynb) — 本 notebook 展示不同再平衡频率下，信号质量和交易成本之间的关键权衡。使用合成数据。
+- [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) — 本 notebook 提供完整框架，用于分析策略毛表现（理论值）和净表现（实际值）之间的差距。这是检验任何交易策略的最终现实考验。
+- [`11_cost_cliff`](11_cost_cliff.ipynb) — 本 notebook 展示交易成本对日内交易策略的巨大影响。毛收益出色的策略，在计入现实成本后往往会变得无利可图或只剩微薄利润。
+
+跨案例研究的成本存续比较见第 20 章：[`20_strategy_synthesis/06_cost_survival`](../20_strategy_synthesis/06_cost_survival.ipynb)。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 18_transaction_costs/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "18_transaction_costs"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Albert S. Kyle** (1985). [Continuous Auctions and Insider Trading](https://doi.org/10.2307/1913210). *Econometrica*.
 - **Ananth Madhavan** (2002). [Market Microstructure: A Practitioner's Guide](https://www.jstor.org/stable/4480415). *Financial Analysts Journal*.

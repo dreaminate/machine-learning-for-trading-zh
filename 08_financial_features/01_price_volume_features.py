@@ -14,45 +14,54 @@
 # ---
 
 # %% [markdown]
-# # Price and Volume Feature Families
+# <a id="price-and-volume-feature-families"></a>
 #
-# **Chapter 8: Feature Engineering**
-# **Section Reference**: 8.2 - Price-Derived Features
-# **Docker image**: `ml4t`
+# # 价格与成交量特征家族
 #
-# ## Purpose
+# **第 8 章：特征工程**
+# **对应正文**：第 8.2 节 - 价格派生特征
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates the **core feature families** derived from a single
-# asset's price and volume history. These are the workhorse features of most
-# quantitative strategies, available for every tradeable instrument.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# 1. Understand the core feature families for price/volume data
-# 2. Implement features with explicit time-safety (sorting, window alignment)
-# 3. Choose appropriate normalization for cross-sectional vs time-series use
-# 4. Compare volatility estimators (close-to-close, Parkinson, Garman-Klass, Yang-Zhang)
-# 5. Build volatility state features (vol ratio, percentile, decile)
-# 6. Avoid common leakage patterns in feature construction
+# 本 notebook 展示从单个资产的价格与成交量历史中提取的**核心特征家族**。
+# 这些特征是大多数量化策略中的常用工具，适用于所有可交易金融工具。
 #
-# ## Feature Families Covered
+# <a id="learning-objectives"></a>
 #
-# | Family | Representative Features | Key Use Case |
+# ## 学习目标
+#
+# 1. 理解价格与成交量数据的核心特征家族
+# 2. 在显式保证时间安全的前提下实现特征，包括排序与窗口对齐
+# 3. 为横截面和时间序列用途选择合适的标准化方式
+# 4. 比较收盘到收盘、Parkinson、Garman-Klass 与 Yang-Zhang 波动率估计量
+# 5. 构建波动率比率、百分位数、十分位数等波动率状态特征
+# 6. 避免特征构造中的常见泄漏模式
+#
+# <a id="feature-families-covered"></a>
+#
+# ## 本 notebook 涵盖的特征家族
+#
+# | 家族 | 代表性特征 | 主要用途 |
 # |--------|------------------------|--------------|
-# | **Returns & Horizons** | Simple, log, skip-1, cumulative | Base signals |
-# | **Trend & Reversal** | MA distance, regression slope, dist-to-MA | Momentum/reversion |
-# | **Volatility** | CC, Parkinson, GK, YZ, vol-of-vol | Risk scaling |
-# | **Volatility State** | Vol ratio, percentile, decile | Regime conditioning |
-# | **Volume & Liquidity** | Dollar volume, relative volume, VWAP | Capacity signals |
-# | **Risk** | VaR, CVaR, tail ratio | Position sizing |
-# | **Cross-Sectional** | Ranks, z-scores | Universe normalization |
+# | **收益率与期限** | 简单、对数、跳过一期、累积收益 | 基础信号 |
+# | **趋势与反转** | MA 距离、回归斜率、距 MA 的距离 | 动量/均值回归 |
+# | **波动率** | CC、Parkinson、GK、YZ、波动率的波动率 | 风险缩放 |
+# | **波动率状态** | 波动率比率、百分位数、十分位数 | 按市场状态条件化 |
+# | **成交量与流动性** | 美元成交额、相对成交量、VWAP | 交易容量信号 |
+# | **风险** | VaR、CVaR、尾部比率 | 仓位规模 |
+# | **横截面** | 排名、Z 分数 | 资产池标准化 |
 #
-# ## Data Policy
+# <a id="data-policy"></a>
 #
-# All examples use **real ETF data** (no synthetic data).
+# ## 数据使用原则
+#
+# 所有示例均使用**真实 ETF 数据**，不使用合成数据。
 
 # %%
-"""Price and Volume Feature Families: the core feature families derived from a single asset's price and volume history."""
+"""价格与成交量特征家族：从单个资产的价格与成交量历史中提取的核心特征。"""
 
 from __future__ import annotations
 
@@ -64,7 +73,7 @@ import polars as pl
 from plotly.subplots import make_subplots
 
 from utils.paths import get_chapter_dir
-from utils.style import (  # importing utils.style sets the ml4t Plotly template as default
+from utils.style import (  # 导入 utils.style 会将 ml4t Plotly 模板设为默认模板
     COLORS,
     show_plotly_with_alt,
     show_with_alt,
@@ -73,18 +82,19 @@ from utils.style import (  # importing utils.style sets the ml4t Plotly template
 # %% tags=["parameters"]
 SEED = 42
 START_DATE = "2015-01-01"
-# The cut the volume figure draws and the spike diagnostic applies, in z-score units.
+# 成交量图中绘制的阈值，以及尖峰诊断使用的阈值，均以 Z-score 单位表示。
 VOLUME_SPIKE_CUT = 2.0
 
 # %% [markdown]
-# ## Feature Discovery with ml4t-engineer
+# <a id="feature-discovery-with-ml4t-engineer"></a>
 #
-# Before building features manually, let's see what the `ml4t-engineer` library
-# offers. The registry provides 120 pre-built, validated features that the
-# case study notebooks use throughout Chapters 8-12.
+# ## 使用 ml4t-engineer 发现特征
 #
-# For a full tour of the library ecosystem (data loaders, feature computation,
-# evaluation tools), see `10_ml4t_library_ecosystem` in Chapter 7.
+# 在手工构建特征前，先看看 `ml4t-engineer` 库提供了什么。其注册表包含 120 个预构建且经过验证的特征，
+# 案例研究 notebook 会在第 8 至第 12 章中持续使用这些特征。
+#
+# 关于整个库生态（数据加载器、特征计算和评估工具）的完整介绍，
+# 见第 7 章中的 `10_ml4t_library_ecosystem`。
 
 # %%
 from ml4t.engineer import compute_features
@@ -93,7 +103,7 @@ from ml4t.engineer.core.registry import get_registry
 registry = get_registry()
 all_features = registry.list_all()
 
-# Features by category
+# 按类别查看特征
 categories = {}
 for name in all_features:
     metadata = registry.get(name)
@@ -107,11 +117,12 @@ for cat, feats in sorted(categories.items()):
     print(f"  {cat:20s}: {len(feats):3d}  ({examples}{suffix})")
 
 # %% [markdown]
-# ### Feature metadata
+# <a id="feature-metadata"></a>
 #
-# Each registry entry carries self-documenting metadata: formula, parameters,
-# input type, and description. This makes features discoverable without reading
-# source code.
+# ### 特征元数据
+#
+# 注册表中的每条记录都包含自描述元数据：公式、参数、输入类型和说明。
+# 无需阅读源代码即可查找这些特征。
 
 # %%
 rsi_meta = registry.get("rsi")
@@ -122,11 +133,12 @@ print(f"Parameters:  {rsi_meta.parameters}")
 print(f"Input type:  {rsi_meta.input_type}")
 
 # %% [markdown]
-# ### Quick computation
+# <a id="quick-computation"></a>
 #
-# `compute_features()` accepts a list of feature names (default parameters)
-# or dicts (custom parameters). We'll use it throughout the case study
-# notebooks; the sections below show the manual implementations for teaching.
+# ### 快速计算
+#
+# `compute_features()` 接受特征名称列表（使用默认参数）或字典（为每个特征设置自定义参数）。
+# 后续案例研究 notebook 将持续使用该函数；下文则展示手动实现，供教学使用。
 
 # %%
 from data import load_etfs
@@ -139,27 +151,28 @@ print(f"Computed {len(new_cols)} feature columns: {new_cols}")
 result.select(["timestamp", "close"] + new_cols).tail(5)
 
 # %% [markdown]
-# The notebooks that follow build these features manually to explain the
-# economics and implementation details, then use the registry for production
-# pipelines.
+# 后续 notebook 会先手动构建这些特征，以解释其经济含义和实现细节，
+# 然后在生产流水线中使用注册表。
 
 # %% [markdown]
-# ## Data Loading and Sorting
+# <a id="data-loading-and-sorting"></a>
 #
-# **Critical**: All rolling/window operations require chronological ordering.
-# We establish sorting once at data load, not implicitly per operation.
+# ## 数据加载与排序
+#
+# **关键**：所有滚动/窗口操作都要求数据按时间先后排序。
+# 我们在加载数据时统一完成排序，而不是在每项操作中隐式排序。
 
 # %%
-# Load and sort by symbol, then timestamp (CRITICAL for .over() operations)
+# 加载数据，并依次按 symbol、timestamp 排序；.over() 操作要求按此顺序排列
 etfs = load_etfs().sort(["symbol", "timestamp"])
 
-# Filter date range
+# 筛选日期范围
 etfs = etfs.filter(pl.col("timestamp") >= datetime.strptime(START_DATE, "%Y-%m-%d"))
 
-# For single-asset demos: SPY
+# 单资产示例使用 SPY
 spy = etfs.filter(pl.col("symbol") == "SPY").sort("timestamp")
 
-# For cross-sectional demos: subset of liquid ETFs
+# 横截面示例使用流动性 ETF 子集
 cs_symbols = ["SPY", "QQQ", "IWM", "TLT", "GLD", "XLF", "XLE", "XLK"]
 cs_etfs = etfs.filter(pl.col("symbol").is_in(cs_symbols)).sort(["symbol", "timestamp"])
 
@@ -168,36 +181,40 @@ print(f"Cross-sectional universe: {len(cs_etfs):,} rows, {cs_etfs['symbol'].n_un
 print(f"Date range: {spy['timestamp'].min()} to {spy['timestamp'].max()}")
 
 # %% [markdown]
-# ## Returns and Horizons
+# <a id="returns-and-horizons"></a>
 #
-# Returns are the foundation of all momentum features. Key variants:
+# ## 收益率与期限
 #
-# | Variant | Formula | Use Case |
+# 收益率是全部动量特征的基础，主要形式如下：
+#
+# | 形式 | 公式 | 用途 |
 # |---------|---------|----------|
-# | Simple return | $(P_t - P_{t-h}) / P_{t-h}$ | Standard momentum |
-# | Log return | $\ln(P_t / P_{t-h})$ | Additive across time |
-# | Skip-1 momentum | $r_{t-1:t-h}$ | Avoid microstructure noise |
-# | Cumulative | $\sum_{i=0}^{h} r_{t-i}$ | Multi-period signals |
+# | 简单收益率 | $(P_t - P_{t-h}) / P_{t-h}$ | 标准动量 |
+# | 对数收益率 | $\ln(P_t / P_{t-h})$ | 可跨期相加 |
+# | 跳过一期的动量 | $r_{t-1:t-h}$ | 避免微观结构噪声 |
+# | 累积收益率 | $\sum_{i=0}^{h} r_{t-i}$ | 多期信号 |
 
 # %% [markdown]
-# ### Manual Implementation (Teaching)
+# <a id="manual-implementation-teaching"></a>
 #
-# Understanding the mechanics of return computation.
+# ### 手动实现（教学用途）
+#
+# 理解收益率计算机制。
 
 
 # %%
 def compute_returns_manual(df: pl.DataFrame, horizons: list[int]) -> pl.DataFrame:
     """
-    Compute returns for multiple horizons using pure Polars.
+    使用纯 Polars 计算多个期限的收益率。
 
-    Note: This is for teaching. Use ml4t-engineer in production.
+    注意：此实现仅供教学。生产环境请使用 ml4t-engineer。
     """
     return_exprs = []
 
     for h in horizons:
-        # Simple returns
+        # 简单收益率
         return_exprs.append(pl.col("close").pct_change(h).alias(f"ret_{h}d"))
-        # Log returns
+        # 对数收益率
         return_exprs.append(
             (pl.col("close").log() - pl.col("close").log().shift(h)).alias(f"logret_{h}d")
         )
@@ -205,63 +222,66 @@ def compute_returns_manual(df: pl.DataFrame, horizons: list[int]) -> pl.DataFram
     return df.with_columns(return_exprs)
 
 
-# Single with_columns for efficiency
+# 在一次 with_columns 中完成，提升效率
 returns_df = compute_returns_manual(spy, horizons=[1, 5, 21])
 
 print("Return features computed:")
 returns_df.select(["timestamp", "close", "ret_1d", "ret_5d", "ret_21d"]).tail(10)
 
 # %% [markdown]
-# ### Skip-1 Momentum
+# <a id="skip-1-momentum"></a>
 #
-# Skip the most recent day to avoid microstructure reversals (bid-ask bounce).
+# ### 跳过一天的动量
+#
+# 跳过最近一个交易日，以避免微观结构反转（bid-ask bounce）。
 #
 # $$\text{Skip-1 Momentum}_{21d} = \frac{P_{t-1}}{P_{t-21}} - 1$$
 
 # %%
-# Skip-1 momentum: shift(1) before computing the horizon return
+# 跳过一期动量：计算期限收益前先执行 shift(1)
 skip1_df = spy.with_columns(
     [
-        # Standard 21-day momentum
+        # 标准 21 日动量
         pl.col("close").pct_change(21).alias("mom_21d"),
-        # Skip-1: use yesterday's close as numerator
+# 跳过一期：使用昨日收盘价作为分子
         ((pl.col("close").shift(1) / pl.col("close").shift(21)) - 1).alias("mom_21d_skip1"),
     ]
 )
 
-# Show correlation - should be high but not identical
+# 展示相关性；应当很高，但不会完全一致
 correlation = skip1_df.drop_nulls().select(
     [pl.corr("mom_21d", "mom_21d_skip1").alias("correlation")]
 )
 print(f"Correlation between standard and skip-1 momentum: {correlation[0, 0]:.4f}")
 
 # %% [markdown]
-# **Interpretation**: the correlation printed above is close enough to one that the two
-# series carry very similar information at this horizon. The skip-1 variant removes
-# the last day's microstructure noise (bid-ask bounce), so it is preferred for
-# daily-rebalanced strategies where the most recent close is noisiest.
+# **解读**：上方打印的相关系数足够接近 1，说明这两个序列在该期限上传递的信息非常相似。
+# Skip-1 变体去掉了最近一日的微观结构噪声（bid-ask bounce），因此更适合每日调仓的策略，
+# 因为这类策略中最近一次收盘价的噪声最大。
 
 # %% [markdown]
-# ### Session-Based Returns
+# <a id="session-based-returns"></a>
 #
-# Decomposing returns into overnight (gap) and intraday components:
+# ### 基于交易时段的收益率
 #
-# - **Overnight return**: $\frac{Open_t}{Close_{t-1}} - 1$
-# - **Intraday return**: $\frac{Close_t}{Open_t} - 1$
+# 将收益拆分为隔夜跳空与日内部分：
+#
+# - **隔夜收益**：$\frac{Open_t}{Close_{t-1}} - 1$
+# - **日内收益**：$\frac{Close_t}{Open_t} - 1$
 
 # %%
 session_df = spy.with_columns(
     [
-        # Overnight (gap)
+        # 隔夜跳空
         ((pl.col("open") / pl.col("close").shift(1)) - 1).alias("overnight_ret"),
-        # Intraday
+        # 日内
         ((pl.col("close") / pl.col("open")) - 1).alias("intraday_ret"),
-        # Total for reference
+        # 总收益，供对照
         pl.col("close").pct_change().alias("total_ret"),
     ]
 )
 
-# Verify decomposition: (1 + overnight) * (1 + intraday) ≈ (1 + total)
+# 验证拆分：(1 + overnight) * (1 + intraday) ≈ (1 + total)
 session_df = session_df.with_columns(
     ((1 + pl.col("overnight_ret")) * (1 + pl.col("intraday_ret")) - 1).alias("reconstructed")
 )
@@ -272,28 +292,32 @@ session_df.select(
 ).tail(10)
 
 # %% [markdown]
-# ## Trend and Reversal Features
+# <a id="trend-and-reversal-features"></a>
 #
-# These features capture where price is relative to historical patterns.
+# ## 趋势与反转特征
 #
-# | Feature | Signal Type | Interpretation |
+# 这些特征刻画当前价格相对于历史形态的位置。
+#
+# | 特征 | 信号类型 | 解读 |
 # |---------|-------------|----------------|
-# | MA Distance | Trend | >0 bullish, <0 bearish |
-# | Regression Slope | Trend strength | Steeper = stronger trend |
-# | Short-term Reversal | Mean reversion | Oversold/overbought |
+# | MA 距离 | 趋势 | >0 看涨，<0 看跌 |
+# | 回归斜率 | 趋势强度 | 斜率越大，趋势越强 |
+# | 短期反转 | 均值回归 | 超卖/超买 |
 
 # %% [markdown]
-# ### MA Distance (Volatility-Scaled)
+# <a id="ma-distance-volatility-scaled"></a>
 #
-# Raw MA distance varies with price level. Scaling by volatility creates
-# a standardized signal comparable across assets and time.
+# ### MA 距离（波动率缩放）
+#
+# 原始 MA 距离会随价格水平变化。按波动率缩放后，
+# 可得到可跨资产、跨时间比较的标准化信号。
 #
 # $$\text{MA Distance} = \frac{P_t - SMA_{21}}{ATR_{21}}$$
 
 # %%
 from ml4t.engineer.features.volatility import atr
 
-# MA distance scaled by ATR
+# 使用 ATR 缩放 MA 距离
 ma_df = spy.with_columns(
     [
         pl.col("close").rolling_mean(21).alias("sma_21"),
@@ -301,15 +325,15 @@ ma_df = spy.with_columns(
     ]
 ).with_columns(
     [
-        # Raw distance (not comparable across assets)
+        # 原始距离，无法跨资产比较
         (pl.col("close") - pl.col("sma_21")).alias("ma_dist_raw"),
-        # Vol-scaled (standardized)
+        # 波动率缩放后的标准化值
         ((pl.col("close") - pl.col("sma_21")) / pl.col("atr_21")).alias("ma_dist_scaled"),
     ]
 )
 
 # %%
-# Visualize MA distance
+# 展示 MA 距离
 fig = make_subplots(
     rows=3,
     cols=1,
@@ -318,7 +342,7 @@ fig = make_subplots(
     vertical_spacing=0.08,
 )
 
-n = 252  # Last year
+n = 252  # 最近一年
 fig.add_trace(
     go.Scatter(x=ma_df["timestamp"].to_list()[-n:], y=ma_df["close"].to_list()[-n:], name="Close"),
     row=1,
@@ -378,7 +402,7 @@ show_plotly_with_alt(
 )
 
 # %%
-# What the ATR divisor does to the curve, rather than what it is assumed to do.
+# 展示 ATR 作为除数后对曲线实际产生的影响，而不是假设中的影响。
 _win = ma_df.tail(n)
 _atr, _raw, _scaled = _win["atr_21"], _win["ma_dist_raw"], _win["ma_dist_scaled"]
 print(
@@ -389,31 +413,29 @@ print(f"largest positive distance in dollars:   {_win['timestamp'][_raw.arg_max(
 print(f"largest positive distance in ATR units: {_win['timestamp'][_scaled.arg_max()]}")
 
 # %% [markdown]
-# The bottom panel keeps the middle panel's sign on every day of the window and crosses zero
-# on the same dates, but it is not the same curve redrawn. ATR itself moves over the window by
-# the spread printed above, so each day is divided by a different number and the relative
-# heights change: the largest positive distance in dollars and the largest in ATR units fall
-# in different months, because a smaller dollar move during a quiet stretch is the larger one
-# once measured against that stretch's typical range.
+# 底部面板在窗口内的每一天都与中部面板保持相同符号，并在相同日期穿过零点，但它并不是把同一条曲线重新绘制了一遍。
+# ATR 本身会在窗口内变化，上方显示了其变动幅度，因此每天都要除以不同的数值，相对高度也随之变化：
+# 以美元计的最大正向距离和以 ATR 单位计的最大距离出现在不同月份，因为在平静时期较小的美元变动，
+# 按该时期的典型价格区间衡量反而更大。
 #
-# That is what the scaling is for. A dollar distance cannot be compared across assets or
-# across regimes - it is larger for a more expensive instrument and larger again for a more
-# volatile one - while a distance in ATR units says how far the price has moved relative to
-# how far it usually moves, which means the same thing on any instrument.
+# 这正是缩放的目的。美元计价的距离无法在不同资产或市场状态之间比较：价格更高的工具会有更大的距离，
+# 波动率更高时距离也会进一步变大。而以 ATR 为单位的距离表示价格相对其通常波动幅度移动了多远，
+# 因此在任何工具上的含义都相同。
 
 
 # %% [markdown]
-# ### Rolling Regression Slope
+# <a id="rolling-regression-slope"></a>
 #
-# OLS slope over a rolling window measures trend strength more robustly than
-# endpoint-to-endpoint returns: it uses all intermediate prices and is less
-# sensitive to start/end outliers.
+# ### 滚动回归斜率
 #
-# For evenly spaced data with $x = [0, 1, \ldots, n-1]$:
+# 滚动窗口 OLS 斜率比端点收益更稳健地衡量趋势强度：
+# 它使用全部中间价格，对起点和终点异常值不那么敏感。
+#
+# 对等间隔数据，令 $x = [0, 1, \ldots, n-1]$：
 #
 # $$\hat\beta = \frac{\text{Cov}(x, P)}{\text{Var}(x)}$$
 #
-# We normalize by mean price to get a percentage slope comparable across assets.
+# 使用平均价格标准化，得到跨资产可比的百分比斜率。
 
 
 # %%
@@ -422,7 +444,7 @@ def rolling_regression_slope(
     price_col: str = "close",
     period: int = 21,
 ) -> pl.DataFrame:
-    """Rolling OLS slope, normalized by mean price."""
+    """计算滚动 OLS 斜率，并按平均价格标准化。"""
     return df.with_columns(
         pl.col(price_col)
         .rolling_map(
@@ -439,10 +461,11 @@ print("Rolling regression slope (normalized %-change over 21d):")
 slope_df.select(["timestamp", "close", "slope_21d"]).tail(10)
 
 # %% [markdown]
-# ### Short-Term Reversal
+# <a id="short-term-reversal"></a>
 #
-# Over a horizon of a few days, the assets that fell most recently tend to rise, and the
-# reverse. This is the complement to momentum.
+# ### 短期反转
+#
+# 在几天的期限内，最近跌幅最大的资产往往会上涨，反之亦然。这是与动量互补的现象。
 #
 # $$\text{Reversal} = -r_{1d}$$
 
@@ -451,7 +474,7 @@ reversal_df = spy.with_columns(
     [
         pl.col("close").pct_change(1).alias("ret_1d"),
         (-pl.col("close").pct_change(1)).alias("reversal_1d"),
-        # Z-scored reversal for comparability
+        # 对 reversal 计算 Z-score，便于比较
         (
             (-pl.col("close").pct_change(1) - (-pl.col("close").pct_change(1)).rolling_mean(63))
             / (-pl.col("close").pct_change(1)).rolling_std(63)
@@ -463,18 +486,18 @@ print("Short-term reversal features:")
 reversal_df.select(["timestamp", "close", "ret_1d", "reversal_1d"]).tail(10)
 
 # %% [markdown]
-# ### Directional Persistence: Distance to MA in ATR Units
+# <a id="directional-persistence-distance-to-ma-in-atr-units"></a>
 #
-# This extends the vol-scaled MA distance from **MA Distance (Volatility-Scaled)** above,
-# with different parameters and a different reading. There a fast moving average over a
-# matching ATR window measures *current* deviation; here a slower anchor over a shorter
-# ATR window captures *directional persistence* - how far price has trended away from
-# that anchor.
+# ### 方向持续性：以 ATR 单位衡量的距 MA 距离
+#
+# 该特征扩展了上文的**MA 距离（波动率缩放）**，但使用不同参数，解读也不同。前者使用与 ATR 窗口相匹配的
+# 快速移动平均线衡量*当前*偏离；这里则使用较慢的锚点和较短的 ATR 窗口，刻画*方向持续性*——价格沿趋势偏离
+# 该锚点的距离。
 #
 # $$\text{dist-to-ma-atr} = \frac{P_t - MA_{50}}{ATR_{14}}$$
 #
-# ATR is used here for normalization, in price units, rather than as a volatility
-# estimator. **Volatility Features** below draws that distinction.
+# 这里将 ATR 作为以价格单位表示的标准化尺度，而不是波动率估计量。
+# 下文的**波动率特征**会说明这一区别。
 
 # %%
 dist_ma_df = spy.with_columns(
@@ -492,29 +515,35 @@ print("Distance to MA in ATR units:")
 dist_ma_df.select(["timestamp", "close", "ma_50", "atr_14", "dist_to_ma_atr"]).tail(10)
 
 # %% [markdown]
-# Values beyond $\pm 3$ indicate extreme directional extension. This feature
-# works well as both a signal (contrarian at extremes) and a state variable
-# (conditioning faster signals on trend context).
+# 超出 $\pm 3$ 的取值表示方向偏离达到极端水平。
+# 该特征既可以作为信号，在极端位置采取逆向策略；
+# 也可以作为状态变量，让更快信号以趋势背景为条件。
 
 # %% [markdown]
-# ## Volatility Features
+# <a id="volatility-features"></a>
 #
-# Volatility is essential for:
-# - **Risk scaling**: Adjust signals by volatility
-# - **Position sizing**: Kelly criterion, risk parity
-# - **Regime detection**: High vs low vol environments
+# ## 波动率特征
 #
-# ### Estimator Efficiency Comparison
+# 波动率主要用于：
+# - **风险缩放**：按波动率调整信号
+# - **仓位规模**：Kelly 准则、风险平价
+# - **市场状态识别**：区分高波动与低波动环境
 #
-# | Estimator | Efficiency | Best For |
+# <a id="estimator-efficiency-comparison"></a>
+#
+# ### 估计量效率比较
+#
+# | 估计量 | 相对效率 | 适用场景 |
 # |-----------|------------|----------|
-# | Close-to-Close | 1× | Baseline |
-# | Parkinson (H-L) | ~5× | High-low only |
-# | Garman-Klass | ~7× | Full OHLC |
-# | Yang-Zhang | ~8–14× | Best overall |
+# | 收盘到收盘 | 1× | 基准 |
+# | Parkinson（高低价） | ~5× | 仅使用最高价和最低价 |
+# | Garman-Klass | ~7× | 完整 OHLC 数据 |
+# | Yang-Zhang | ~8–14× | 综合表现最佳 |
 
 # %% [markdown]
-# ### Realized Volatility (Close-to-Close)
+# <a id="realized-volatility-close-to-close"></a>
+#
+# ### 已实现波动率（收盘到收盘）
 #
 # $$\sigma_{CC} = \sqrt{252} \times \text{std}(r_t)$$
 
@@ -525,9 +554,9 @@ vol_df = spy.with_columns(
     pl.col("close").pct_change().alias("ret"),
 ).with_columns(
     [
-        # Close-to-close (annualized); realized_volatility expects returns, not prices
+        # 年化的收盘到收盘估计；realized_volatility 接收收益率而非价格
         realized_volatility("ret", period=21, annualize=True).alias("vol_cc_21"),
-        # Yang-Zhang (most efficient)
+        # Yang-Zhang，效率最高
         yang_zhang_volatility("open", "high", "low", "close", period=21, annualize=True).alias(
             "vol_yz_21"
         ),
@@ -538,33 +567,33 @@ print("Volatility comparison:")
 vol_df.select(["timestamp", "close", "vol_cc_21", "vol_yz_21"]).tail(10)
 
 # %% [markdown]
-# ### Range-Based Estimators
+# <a id="range-based-estimators"></a>
 #
-# Range-based estimators use OHLC data for much higher efficiency than
-# close-to-close. Key formulas:
+# ### 基于价格区间的估计量
 #
-# **Parkinson (1980)** uses the high-low range only:
+# 基于价格区间的估计量使用 OHLC 数据，效率明显高于收盘到收盘估计量。
+# 主要公式如下：
+#
+# **Parkinson（1980）** 仅使用最高价与最低价区间：
 #
 # $$\hat{\sigma}^2_P = \frac{1}{4 \ln 2} (\ln H_t - \ln L_t)^2$$
 #
-# **Garman-Klass (1980)** adds open-close information:
+# **Garman-Klass（1980）** 增加开盘价与收盘价信息：
 #
 # $$\hat{\sigma}^2_{GK} = \tfrac{1}{2} (\ln H_t - \ln L_t)^2 - (2\ln 2 - 1)(\ln C_t - \ln O_t)^2$$
 #
-# **Note**: ATR (Average True Range) measures price *range* in dollar terms,
-# not *volatility* in return terms. ATR is useful for stop placement and
-# normalization but is not a volatility estimator.
+# **注意**：ATR（平均真实波幅）衡量以价格单位表示的*区间*，
+# 而不是以收益率表示的*波动率*。ATR 可用于设置止损和标准化，
+# 但本身不是波动率估计量。
 
 # %% [markdown]
-# The four estimators and what each buys. The efficiency column holds the published
-# asymptotic variance ratio against the close-to-close estimator, derived in each paper
-# under driftless geometric Brownian motion with no overnight gap. Nothing in this
-# notebook measures these; they are the reason to reach for a range estimator, and the
-# figures below are where you see what the assumption costs on real data. The legend of
-# the overlaid figure reads these same values, so the table and the chart cannot disagree.
+# 这四种估计量各有其优势。效率列列出文献发表的渐近方差比，比较对象是收盘到收盘估计量；
+# 各论文是在无漂移、无隔夜跳空的几何布朗运动假设下推导这些数值的。本 notebook 并未测量这些效率值；
+# 它们说明了为何要使用区间型估计量，下面的图则展示这些假设在真实数据上会带来什么影响。
+# 叠加图的图例也读取相同数值，因此表格与图表不会出现不一致。
 
 # %%
-# col, label, published efficiency vs close-to-close, prices required
+# col、label、相对收盘到收盘估计量的已发表效率比、所需价格字段
 ESTIMATORS = [
     ("vol_cc", "Close-to-Close", 1.0, "close"),
     ("vol_parkinson", "Parkinson", 5.2, "high, low"),
@@ -578,34 +607,34 @@ for _col, _label, _eff, _inputs in ESTIMATORS:
 
 
 # %%
-# Manual implementations for teaching
+# 教学用手工实现
 def parkinson_vol(period: int = 21) -> pl.Expr:
-    """Parkinson range-based volatility (annualized)."""
+    """计算 Parkinson 区间波动率，并年化。"""
     log_hl_sq = ((pl.col("high").log() - pl.col("low").log()) ** 2) / (4 * np.log(2))
     return (log_hl_sq.rolling_mean(period) * 252).sqrt()
 
 
 # %%
 def garman_klass_vol(period: int = 21) -> pl.Expr:
-    """Garman-Klass OHLC volatility (annualized)."""
+    """计算 Garman-Klass OHLC 波动率，并年化。"""
     log_hl_sq = 0.5 * (pl.col("high").log() - pl.col("low").log()) ** 2
     log_co_sq = (2 * np.log(2) - 1) * (pl.col("close").log() - pl.col("open").log()) ** 2
     return ((log_hl_sq - log_co_sq).rolling_mean(period) * 252).sqrt()
 
 
 # %%
-# Compare all four estimators
+# 比较四种估计量
 vol_compare_df = spy.with_columns(
     pl.col("close").pct_change().alias("ret"),
 ).with_columns(
     [
-        # Close-to-close; realized_volatility expects returns, not prices
+        # 收盘到收盘估计；realized_volatility 接收收益率而非价格
         realized_volatility("ret", period=21, annualize=True).alias("vol_cc"),
-        # Parkinson (manual, works on OHLC directly)
+        # Parkinson（手动实现，直接使用 OHLC）
         parkinson_vol(period=21).alias("vol_parkinson"),
-        # Garman-Klass (manual, works on OHLC directly)
+        # Garman-Klass（手动实现，直接使用 OHLC）
         garman_klass_vol(period=21).alias("vol_gk"),
-        # Yang-Zhang (library, works on OHLC directly, most efficient)
+        # Yang-Zhang（库实现，直接使用 OHLC，效率最高）
         yang_zhang_volatility("open", "high", "low", "close", period=21, annualize=True).alias(
             "vol_yz"
         ),
@@ -613,13 +642,12 @@ vol_compare_df = spy.with_columns(
 )
 
 # %% [markdown]
-# The four panels below share one vertical range. Plotly's `shared_yaxes` ties panels
-# within a row and not across rows, so without an explicit range the top and bottom rows
-# rescale independently and the estimator with the smallest spread is drawn as tall as the
-# one with the largest - which is the comparison this figure exists to make.
+# 下方四个面板共用同一纵轴范围。Plotly 的 `shared_yaxes` 只会关联同一行内的面板，不会跨行关联；
+# 若不显式设置范围，顶部和底部两行会各自缩放，波动幅度最小的估计量看起来会和波动幅度最大的估计量一样高——
+# 而这正是本图要比较的内容。
 
 # %%
-n = 504  # Last ~2 years for visualization
+n = 504  # 用于可视化的最近约 2 年数据
 fig = make_subplots(
     rows=2,
     cols=2,
@@ -670,25 +698,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: on one scale the ordering is legible, and it is not a single
-# ordering. Close-to-close reaches the highest peak and is the most jagged of the four,
-# but it is not the highest line most of the time: the counts printed below say which
-# estimator sits on top day by day, and Yang-Zhang holds that position on the majority of
-# days in this window. Parkinson and Garman-Klass are never the highest and are usually
-# the lowest.
+# **解读**：使用同一尺度后，排序清晰可见，但并非始终保持同一种排序。收盘到收盘估计量达到四者中的最高峰值，
+# 曲线也最锯齿，但大多数时候它并不是最高的那条线：下方的计数逐日显示哪种估计量居于最高，
+# Yang-Zhang 在该窗口的大多数日期都位居最高。Parkinson 和 Garman-Klass 从未居于最高位置，通常最低。
 #
-# The smoothness has one cause and the level has another, and it is worth keeping them
-# apart. Range estimators are smoother because a day's high and low carry more
-# information about that day's variation than its two endpoints do, which is what the
-# efficiency column claims. They read lower for a different reason, developed against
-# the next figure.
+# 平滑程度与数值水平的成因不同，应把二者区分开。区间估计量更平滑，是因为当日最高价和最低价比开盘价与收盘价
+# 这两个端点包含更多当日波动信息；这正是效率列所表达的结论。它们的估计值较低则另有原因，下一张图会展开说明。
 #
-# This panel covers only the last two years. The overlaid figure below runs the full
-# history, where a much larger volatility event separates the estimators far more than
-# this window can.
+# 本面板只展示最近两年。下方的叠加图覆盖完整历史，其中一个幅度大得多的波动事件使各估计量之间的差异
+# 远大于本窗口所能显示的程度。
 
 # %%
-# Which estimator is on top, and which at the bottom, day by day.
+# 逐日确定哪种估计量位于最高和最低位置。
 _cols = [c for c, _l, _e, _i in ESTIMATORS]
 _w = vol_compare_df.drop_nulls(subset=_cols).tail(n)
 _m = _w.select(_cols).to_numpy()
@@ -701,29 +722,30 @@ for _j, (_col, _label, _eff, _inputs) in enumerate(ESTIMATORS):
     )
 
 # %% [markdown]
-# ### Four OHLC Estimators Overlaid
+# <a id="four-ohlc-estimators-overlaid"></a>
 #
-# Overlaying all four estimators on a single panel makes their level and timing
-# differences directly comparable. Line styles vary alongside color so the series
-# stay distinct in grayscale.
+# ### 叠加显示四种 OHLC 估计量
+#
+# 将四种估计量叠加到同一面板，可以直接比较它们的数值水平和时间变化差异。
+# 除颜色外，线条样式也各不相同，因此在灰度打印时仍能辨认各条序列。
 
 # %%
 import matplotlib.pyplot as plt
 
-# Prepare data: the full history, so the window includes a volatility spike
+# 准备完整历史数据，使时间窗口包含一次波动率尖峰
 vol_plot = vol_compare_df.drop_nulls(subset=["vol_cc", "vol_parkinson", "vol_gk", "vol_yz"])
 
 fig_mpl, ax = plt.subplots(figsize=(12, 5))
 
-# SPY close price on secondary axis (context for vol spikes)
+# 在次坐标轴绘制 SPY 收盘价，为波动率尖峰提供背景
 ax2 = ax.twinx()
 dates = vol_plot["timestamp"].to_list()
 ax2.fill_between(dates, vol_plot["close"].to_list(), alpha=0.08, color=COLORS["neutral"])
 ax2.set_ylabel("SPY Close ($)", color=COLORS["neutral"])
 ax2.tick_params(axis="y", labelcolor=COLORS["neutral"])
 
-# Vol estimators on primary axis (convert to percentage for readability).
-# Line styles vary alongside color so the four series stay distinct in grayscale print.
+# 主坐标轴绘制波动率估计量（转换为百分比，以便阅读）。
+# 除颜色外，还使用不同线型区分四条序列，确保灰度打印时仍可辨认。
 _STYLES = {
     "vol_cc": ("-", COLORS["blue"]),
     "vol_parkinson": ("--", COLORS["amber"]),
@@ -760,8 +782,8 @@ show_with_alt(
     ),
 )
 
-# Persist source data so the book figure script can re-render at print resolution
-# without re-executing this notebook.
+# 持久化保存源数据，以便书中的图表脚本可在不重新执行本 notebook 的情况下，
+# 按印刷分辨率重新渲染图表。
 _FIG_8_3_ARTIFACT = (
     get_chapter_dir(8)
     / "output"
@@ -774,14 +796,10 @@ vol_plot.select(
 ).write_parquet(_FIG_8_3_ARTIFACT)
 
 # %% [markdown]
-# Why the range estimators read low. Parkinson and Garman-Klass read the high, the low,
-# the open and the close of one session, so every price they touch is inside trading
-# hours: the jump from the previous close to this open is not in their inputs. They are
-# therefore estimating the volatility of the within-session return, while close-to-close
-# estimates the volatility of the whole daily return. The reference row below is that
-# within-session return volatility, computed directly and divided by the same denominator
-# as the estimators, so the comparison is against a measured quantity rather than an
-# assumption.
+# 区间估计量的数值为何偏低。Parkinson 和 Garman-Klass 使用同一交易时段的最高价、最低价、开盘价和收盘价，
+# 因此输入价格都来自交易时段内：前一日收盘到当日开盘的跳空不在输入中。由此，它们估计的是盘中收益率的
+# 波动率，而收盘到收盘估计量衡量的是完整日收益率的波动率。下方的参考行直接计算盘中收益率波动率，
+# 并使用与各估计量相同的分母，因此比较对象是测得的数量，而不是假设。
 
 # %%
 _ref = vol_compare_df.with_columns(
@@ -805,29 +823,23 @@ for _col, _label, _eff, _inputs in ESTIMATORS:
     print(f"  {_label:<16} {_peak[_col][0] * 100:>5.1f}%")
 
 # %% [markdown]
-# Parkinson and Garman-Klass land on the within-session reference, not below
-# close-to-close by some amount of noise. That is the whole of the level difference: they
-# answer a different question, and they answer it accurately. Yang-Zhang sits at
-# close-to-close instead, because it carries an explicit overnight term alongside its range
-# terms, which is why it stays with close-to-close through the peak while the other two
-# fall away.
+# Parkinson 和 Garman-Klass 的估计值落在盘中参考值上，并非低于收盘到收盘估计值某个噪声幅度。
+# 数值水平的差异就在于：它们回答的是不同问题，而且都准确地回答了各自的问题。Yang-Zhang 则接近收盘到收盘估计量，
+# 因为除区间项外，它还显式包含隔夜项；因此在峰值期间，它与收盘到收盘估计量保持接近，而另外两种则明显降低。
 #
-# The separation is therefore not a question of efficiency, and the distinction is worth
-# holding on to: efficiency says how much data an estimator needs to reach a given
-# precision, and it says nothing about what the estimator is precise about. A more
-# efficient estimator of the wrong quantity is still an estimator of the wrong quantity.
+# 因此，二者的差异并非效率问题，这个区别值得记住：效率说明估计量需要多少数据才能达到给定精度，
+# 但并不说明该估计量具体针对什么量达到精度。对错误的数量而言，更高效的估计量仍然是在估计错误的数量。
 #
-# Which one is right follows from the return being modelled. Reach for Parkinson or
-# Garman-Klass when the question is about the session itself, such as intraday range or
-# execution risk inside the day. When the position is held overnight and the daily
-# close-to-close return is what is being scaled or sized against, their level is the wrong
-# denominator by the margin in the table above, and the choice is close-to-close for
-# simplicity or Yang-Zhang for the same quantity with less noise.
+# 选哪一种取决于要建模的收益率。若关注交易时段本身，例如日内区间或日内执行风险，可使用 Parkinson 或
+# Garman-Klass。若持仓跨夜，且要依据完整的日度收盘到收盘收益率进行缩放或确定仓位，那么按上表所示的差距，
+# 它们的数值水平就不是合适的分母；此时可为简洁选用收盘到收盘估计量，或选用针对同一数量但噪声更低的 Yang-Zhang。
 
 # %% [markdown]
-# ### Volatility-of-Volatility (Vol-of-Vol)
+# <a id="volatility-of-volatility-vol-of-vol"></a>
 #
-# Second moment of volatility, which detects unstable regimes.
+# ### 波动率的波动率（Vol-of-Vol）
+#
+# 这是波动率的二阶矩，可用于识别不稳定的市场状态。
 
 # %%
 from ml4t.engineer.features.volatility import volatility_of_volatility
@@ -845,13 +857,15 @@ print("Vol-of-vol (last 10 rows):")
 vov_df.select(["timestamp", "vol", "vol_of_vol"]).tail(10)
 
 # %% [markdown]
-# ### Volatility State Features
+# <a id="volatility-state-features"></a>
 #
-# Volatility state features transform continuous vol into conditioning variables:
+# ### 波动率状态特征
 #
-# - **Vol ratio** (short/long): Detects expansion/contraction
-# - **Vol percentile**: Where current vol sits in its 252-day history
-# - **Vol decile**: Binned version for evaluation slicing
+# 波动率状态特征将连续波动率转换为条件变量：
+#
+# - **波动率比率**（短期/长期）：识别波动扩张与收缩
+# - **波动率百分位数**：当前波动率在过去 252 日中的位置
+# - **波动率十分位数**：按十分位分箱，便于分组评估
 
 # %%
 SHORT_VOL_WINDOW = 10
@@ -869,12 +883,12 @@ vol_state_df = (
         ]
     )
     .with_columns(
-        # Vol ratio: short over long; above one is expansion, below one contraction
+        # 波动率比率：短期波动率除以长期波动率；大于 1 表示扩张，小于 1 表示收缩
         (pl.col("vol_short") / pl.col("vol_long").clip(1e-10, None)).alias("vol_ratio"),
     )
 )
 
-# Vol percentile: rolling rank over 252 days
+# 波动率百分位数：过去 252 日的滚动排名
 vol_state_df = vol_state_df.with_columns(
     pl.col("vol_short")
     .rolling_map(
@@ -885,7 +899,7 @@ vol_state_df = vol_state_df.with_columns(
     .alias("vol_percentile")
 )
 
-# Vol decile: clipped 0-9
+# 波动率十分位数：截断至 0–9
 vol_state_df = vol_state_df.with_columns(
     (pl.col("vol_percentile").fill_nan(None).fill_null(-10.0) / 10)
     .floor()
@@ -898,16 +912,18 @@ print("Volatility state features:")
 vol_state_df.select(["timestamp", "vol_ratio", "vol_percentile", "vol_decile"]).tail(10)
 
 # %% [markdown]
-# ### Price-Derived Regime Indicators
+# <a id="price-derived-regime-indicators"></a>
 #
-# `ml4t-engineer` provides rolling statistical tests that detect market regime
-# changes without relying on parametric models (HMM, GARCH are in Chapter 9):
+# ### 基于价格的市场状态指标
 #
-# | Indicator | Test/Signal | Interpretation |
+# `ml4t-engineer` 提供滚动统计检验，无需依赖参数模型即可识别市场状态变化；
+# HMM 与 GARCH 将在第 9 章介绍：
+#
+# | 指标 | 检验/信号 | 解读 |
 # |-----------|-------------|----------------|
-# | **Variance Ratio** | Lo-MacKinlay RW test | >1 trending, <1 mean-reverting |
-# | **Fractal Efficiency** | Mandelbrot efficiency | 1=trending, 0=noise |
-# | **Trend Intensity** | ADX-like directional | High=strong trend |
+# | **Variance Ratio** | Lo-MacKinlay 随机游走检验 | >1 表示趋势，<1 表示均值回归 |
+# | **Fractal Efficiency** | Mandelbrot 效率 | 1 表示趋势，0 表示噪声 |
+# | **Trend Intensity** | 类 ADX 方向指标 | 取值高表示趋势强 |
 
 # %%
 from ml4t.engineer.features.regime import fractal_efficiency, trend_intensity_index, variance_ratio
@@ -927,28 +943,30 @@ regime_ind_df.select(
 ).tail(10)
 
 # %% [markdown]
-# **Variance Ratio**: Values above 1 indicate positive autocorrelation (trending);
-# below 1 indicates mean-reversion. This is the Lo-MacKinlay (1988) test as a
-# rolling feature.
+# **Variance Ratio**：大于 1 表示正自相关，即趋势；小于 1 表示均值回归。
+# 这是 Lo-MacKinlay（1988）检验的滚动特征版本。
 #
-# **Fractal Efficiency**: Measures path efficiency. One means price moves in a
-# straight line (trend), zero means random wandering.
+# **Fractal Efficiency**：衡量路径效率。取值为 1 表示价格沿直线移动（趋势），取值为 0 表示随机游走。
 #
-# **Note**: These are *rolling-window* regime indicators derived purely from price.
-# Parametric regime models (HMM, Markov-switching GARCH) appear in Chapter 9.
+# **注意**：这些是完全由价格派生的*滚动窗口*市场状态指标。
+# HMM、Markov-switching GARCH 等参数化市场状态模型见第 9 章。
 
 # %% [markdown]
-# ## Volume and Liquidity Features
+# <a id="volume-and-liquidity-features"></a>
 #
-# Volume features proxy for:
-# - **Attention**: High volume = information event
-# - **Liquidity**: Capacity to trade
-# - **Conviction**: Volume confirms price moves
+# ## 成交量与流动性特征
+#
+# 成交量特征可作为以下因素的代理：
+# - **关注度**：高成交量意味着发生信息事件
+# - **流动性**：市场可承载的交易规模
+# - **确认力度**：成交量可确认价格变动
 
 # %% [markdown]
-# ### Dollar Volume
+# <a id="dollar-volume"></a>
 #
-# Raw volume is not comparable across assets. Dollar volume normalizes.
+# ### 美元成交额
+#
+# 原始成交量无法跨资产比较；美元成交额将其转换为统一尺度。
 #
 # $$\text{Dollar Volume} = \text{Volume} \times \text{Close}$$
 
@@ -956,7 +974,7 @@ regime_ind_df.select(
 volume_df = spy.with_columns(
     [
         (pl.col("volume") * pl.col("close")).alias("dollar_volume"),
-        # Log transform for better distribution
+        # 对数变换，改善分布形态
         (pl.col("volume") * pl.col("close")).log().alias("log_dollar_volume"),
     ]
 )
@@ -965,9 +983,11 @@ print("Dollar volume:")
 volume_df.select(["timestamp", "close", "volume", "dollar_volume"]).tail(10)
 
 # %% [markdown]
-# ### Relative Volume
+# <a id="relative-volume"></a>
 #
-# Volume relative to its recent average. >1 means above-average activity.
+# ### 相对成交量
+#
+# 当前成交量相对于近期均值的比例；>1 表示交易活跃度高于均值。
 #
 # $$\text{Relative Volume} = \frac{V_t}{\text{SMA}_{21}(V)}$$
 
@@ -975,7 +995,7 @@ volume_df.select(["timestamp", "close", "volume", "dollar_volume"]).tail(10)
 rel_vol_df = spy.with_columns(
     [
         (pl.col("volume") / pl.col("volume").rolling_mean(21)).alias("rel_volume"),
-        # Volume shock: z-score of log volume
+        # 成交量冲击：对数成交量的 Z-score
         (
             (pl.col("volume").log() - pl.col("volume").log().rolling_mean(21))
             / pl.col("volume").log().rolling_std(21)
@@ -984,7 +1004,7 @@ rel_vol_df = spy.with_columns(
 )
 
 # %%
-# Visualize relative volume features
+# 展示相对成交量特征
 fig = make_subplots(
     rows=3,
     cols=1,
@@ -1043,8 +1063,8 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two lower panels are different transformations, so the same numeric cut does not select
-# the same days. Measure that disagreement rather than assume it away.
+# 底部两个面板采用不同的变换，因此相同的数值阈值不会选出相同的日期。
+# 应测量这种差异，而不是假设它不存在。
 
 # %%
 _v = rel_vol_df.tail(n).drop_nulls(["rel_volume", "volume_zscore"])
@@ -1060,41 +1080,40 @@ if len(_near):
         f"{_near['rel_volume'].min():.2f} to {_near['rel_volume'].max():.2f}"
     )
 else:
-    # A high enough cut leaves no day near it, and an empty column's min and max are
-    # None rather than an error, so the format string is where it would have failed.
+    # 阈值设置得足够高时，附近可能没有交易日；空列的 min 和 max 会返回 None，而不是抛出异常，
+    # 因此错误会在格式化字符串处发生。
     print(f"no day in this window has a z-score within 0.1 of {VOLUME_SPIKE_CUT}")
 
 # %% [markdown]
-# The two lower panels are not one quantity in two units. Relative volume divides raw volume
-# by its own rolling mean; the z-score standardizes the **logarithm** of volume, which pulls
-# in the long right tail that volume always has. The counts printed above are what that costs:
-# the same numeric cut applied to each selects overlapping but different sets of days, and the
-# relative-volume level corresponding to a z-score at the cut is a range rather than a number.
+# 底部两个面板表示的并非同一数量的两种单位。相对成交量用原始成交量除以其滚动均值；Z-score 则对成交量的
+# **对数**进行标准化，从而压缩成交量固有的长右尾。上方的计数显示了这种差异的影响：对两种指标应用相同数值
+# 阈值时，筛出的日期有重叠但并不相同；而与该 Z-score 阈值对应的相对成交量水平是一个区间，不是单个数值。
 #
-# The z-score is the one worth writing a rule against. A cut expressed in standard deviations
-# of log volume means the same thing on an instrument whose volume is more dispersed, while a
-# ratio threshold does not.
+# 更适合将 Z-score 用作规则阈值。以对数成交量的标准差为单位设置阈值，即使不同工具的成交量离散程度不同，
+# 其含义仍然相同；比例阈值则不是这样。
 
 # %% [markdown]
-# ### VWAP Distance
+# <a id="vwap-distance"></a>
 #
-# How far price has moved from the volume-weighted average price.
-# Useful for intraday strategies and execution.
+# ### VWAP 距离
+#
+# 衡量价格偏离成交量加权平均价的程度，
+# 适用于日内策略与执行分析。
 #
 # $$\text{VWAP Distance} = \frac{P_t - VWAP_t}{VWAP_t}$$
 
 # %%
-# Daily VWAP using typical price as proxy
+# 日频数据使用典型价格近似 VWAP
 vwap_df = (
     spy.with_columns(
         [
-            # Typical price as VWAP proxy for daily data
+            # 日频数据使用典型价格作为 VWAP 代理
             ((pl.col("high") + pl.col("low") + pl.col("close")) / 3).alias("typical_price"),
         ]
     )
     .with_columns(
         [
-            # Rolling VWAP (volume-weighted rolling mean)
+            # 滚动 VWAP，即成交量加权滚动均值
             (
                 (pl.col("typical_price") * pl.col("volume")).rolling_sum(5)
                 / pl.col("volume").rolling_sum(5)
@@ -1112,46 +1131,48 @@ print("VWAP distance:")
 vwap_df.select(["timestamp", "close", "vwap_5d", "vwap_distance"]).tail(10)
 
 # %% [markdown]
-# **Interpretation**: Positive VWAP distance means the close is above the
-# volume-weighted average, so buying pressure exceeded selling pressure over the
-# lookback. Negative indicates the opposite. For intraday strategies this is a
-# key mean-reversion anchor; for daily data it proxies volume-weighted trend.
+# **解读**：VWAP 距离为正，表示收盘价高于成交量加权平均价，因此回看期内买方压力超过卖方压力；为负则相反。
+# 对日内策略而言，它是重要的均值回归锚点；对日频数据而言，它可作为成交量加权趋势的代理指标。
 
 # %% [markdown]
-# ## Cross-Sectional Normalization
+# <a id="cross-sectional-normalization"></a>
 #
-# For multi-asset strategies, raw features are not comparable. Normalization
-# creates standardized signals across the universe.
+# ## 横截面标准化
 #
-# **Warning**: Cross-sectional operations can introduce leakage if not careful
-# about timing. Always use point-in-time data.
+# 对多资产策略，原始特征无法直接比较。标准化用于在资产池内
+# 构建尺度一致的信号。
+#
+# **注意**：如果不注意时点，横截面操作可能引入泄漏。
+# 必须始终使用符合时点要求的数据。
 
 # %% [markdown]
-# ### Cross-Sectional Ranks
+# <a id="cross-sectional-ranks"></a>
 #
-# Rank-based features are robust to outliers.
+# ### 横截面排名
+#
+# 基于排名的特征对异常值较稳健。
 #
 # $$\text{Rank}_{t,i} = \frac{\text{rank}(f_{t,i})}{\text{N}_t}$$
 
 # %%
-# Add momentum to cross-sectional data
+# 在横截面数据中加入动量
 cs_mom = cs_etfs.with_columns(
     [
         pl.col("close").pct_change(21).over("symbol").alias("mom_21d"),
     ]
 )
 
-# Cross-sectional rank within each day
+# 每日横截面排名
 cs_ranked = cs_mom.with_columns(
     [
-        # Rank: 0 = lowest momentum, 1 = highest
+        # 排名：0 表示动量最低，1 表示最高
         (
             pl.col("mom_21d").rank().over("timestamp") / pl.col("symbol").count().over("timestamp")
         ).alias("mom_rank"),
     ]
 )
 
-# Show one day
+# 展示一个交易日
 sample_date = cs_ranked["timestamp"].max()
 print(f"Cross-sectional ranks for {sample_date}:")
 (
@@ -1161,31 +1182,27 @@ print(f"Cross-sectional ranks for {sample_date}:")
 )
 
 # %% [markdown]
-# ### Vol-Scaled Cross-Sectional Momentum
+# <a id="vol-scaled-cross-sectional-momentum"></a>
 #
-# The text's spec-table formula: cumulative return divided by realized volatility,
-# then cross-sectional percentile rank. Vol-scaling penalizes momentum driven by
-# high volatility: two assets that rose by the same amount are not equally interesting if
-# one of them did it with several times the dispersion of the other.
+# ### 波动率缩放的横截面动量
 #
-# $\sigma_{21d}$ here is the annualized volatility estimated on a 21-day window, which is
-# what the `vol_21d` column below holds and what a `vol_<h>d` column means throughout this
-# repository: the standard deviation of daily returns over $h$ days, times $\sqrt{252}$.
-# Writing the annualization into the formula is the point - without it the expression and
-# the `vol_scaled_mom` column do not agree:
+# 正文规格表中的公式是：累积收益除以已实现波动率，再计算横截面百分位排名。波动率缩放会降低高波动率驱动的动量：
+# 如果两个资产涨幅相同，但其中一个的离散程度是另一个的数倍，它们的吸引力并不相同。
+#
+# 这里的 $\sigma_{21d}$ 是在 21 日窗口估计的年化波动率；下方 `vol_21d` 列即为该值。
+# 本仓库中的 `vol_<h>d` 列都表示日收益率在 $h$ 日窗口内的标准差乘以 $\sqrt{252}$。
+# 将年化因子写入公式是关键，否则该表达式与 `vol_scaled_mom` 列的值就不一致：
 #
 # $$\text{Vol-Scaled Mom} = \frac{r_{21d}}{\sigma_{21d}\sqrt{252}}$$
 #
-# The numerator is a 21-day cumulative return and the denominator is an annual rate, so
-# the ratio is not a standardized return and does not compare across horizons. The
-# feature pipelines build the same quantity and call it `sharpe_<h>d`
-# (`case_studies/us_equities_panel/03_financial_features.py`), which is the convention
-# this cell follows. Scaling the denominator by any positive constant leaves the
-# cross-sectional percentile rank below unchanged, so `vol_scaled_rank` is the same
-# either way; `vol_scaled_mom` itself is not.
+# 分子是 21 日累积收益，分母是年化波动率，因此该比值既不是标准化收益，也无法跨期限比较。
+# 特征流水线会构造相同的数量，并将其命名为 `sharpe_<h>d`
+# （`case_studies/us_equities_panel/03_financial_features.py`）；本单元沿用这一惯例。
+# 分母乘以任一正数都不会改变下方的横截面百分位排名，因此 `vol_scaled_rank` 在两种情况下相同，
+# 而 `vol_scaled_mom` 本身则不同。
 
 # %%
-# Vol-scaled momentum: return / realized vol
+# 波动率缩放动量：收益率 / 已实现波动率
 cs_vol_scaled = cs_etfs.with_columns(
     [
         pl.col("close").pct_change(21).over("symbol").alias("mom_21d"),
@@ -1198,7 +1215,7 @@ cs_vol_scaled = cs_etfs.with_columns(
     (pl.col("mom_21d") / pl.col("vol_21d").clip(1e-10, None)).alias("vol_scaled_mom"),
 )
 
-# Cross-sectional percentile rank
+# 横截面分位数排名
 cs_vol_ranked = cs_vol_scaled.with_columns(
     (
         pl.col("vol_scaled_mom").rank().over("timestamp")
@@ -1206,7 +1223,7 @@ cs_vol_ranked = cs_vol_scaled.with_columns(
     ).alias("vol_scaled_rank"),
 )
 
-# Compare raw vs vol-scaled rankings
+# 比较原始排名与波动率缩放后排名
 print(f"Vol-scaled cross-sectional momentum ({sample_date}):")
 (
     cs_vol_ranked.filter(pl.col("timestamp") == sample_date)
@@ -1215,30 +1232,31 @@ print(f"Vol-scaled cross-sectional momentum ({sample_date}):")
 )
 
 # %% [markdown]
-# **Interpretation**: Vol-scaling reshuffles the ranking. High-momentum assets
-# with elevated volatility drop, while steady trending assets rise. This is the
-# same intuition as the Sharpe ratio applied cross-sectionally.
+# **解读**：波动率缩放会重排名次。波动率较高的高动量资产排名下降，而趋势稳定的资产排名上升。
+# 这与将 Sharpe 比率的思路用于横截面的直觉相同。
 
 # %% [markdown]
-# ### Cross-Sectional Z-Scores
+# <a id="cross-sectional-z-scores"></a>
 #
-# Z-score normalization assumes (roughly) normal distribution.
+# ### 横截面 Z-score
+#
+# Z-score 标准化假设分布近似正态。
 #
 # $$z_{t,i} = \frac{f_{t,i} - \mu_t}{\sigma_t}$$
 #
-# **Robustness**: Use median/MAD instead of mean/std for robustness to outliers.
+# **稳健性**：使用中位数/MAD 代替均值/标准差，降低异常值影响。
 
 # %%
-# Z-score within each day
+# 每日横截面 Z-score
 cs_zscored = cs_mom.with_columns(
     [
-        # Standard z-score
+        # 标准 Z-score
         (
             (pl.col("mom_21d") - pl.col("mom_21d").mean().over("timestamp"))
             / pl.col("mom_21d").std().over("timestamp")
         ).alias("mom_zscore"),
-        # Robust z-score (using median and MAD)
-        # MAD × 1.4826 ≈ σ for normal data (1.4826 = 1/Φ⁻¹(3/4))
+        # 稳健 Z-score，使用中位数和 MAD
+        # 对正态数据，MAD × 1.4826 ≈ σ，其中 1.4826 = 1/Φ⁻¹(3/4)
         (
             (pl.col("mom_21d") - pl.col("mom_21d").median().over("timestamp"))
             / (
@@ -1252,7 +1270,7 @@ cs_zscored = cs_mom.with_columns(
     ]
 )
 
-# Show one day
+# 展示一个交易日
 print(f"Cross-sectional z-scores for {sample_date}:")
 (
     cs_zscored.filter(pl.col("timestamp") == sample_date)
@@ -1261,35 +1279,37 @@ print(f"Cross-sectional z-scores for {sample_date}:")
 )
 
 # %% [markdown]
-# ### Leakage Warning: Point-in-Time Discipline
+# <a id="leakage-warning-point-in-time-discipline"></a>
 #
-# **Common Leakage Patterns**:
+# ### 泄漏警告：遵守时点纪律
 #
-# 1. **Using future data**: Z-score computed over future values
-# 2. **Survivorship bias**: Only including current constituents
-# 3. **Look-ahead in ranks**: Ranking before data was available
+# **常见泄漏模式**：
 #
-# **Safe Pattern**: Always use `.over("timestamp")` for cross-sectional
-# operations; that guarantees each date's statistics use only
-# contemporaneous data:
+# 1. **使用未来数据**：计算 Z-score 时纳入未来取值
+# 2. **幸存者偏差**：只包含当前成分股
+# 3. **排名前视**：在数据可得前就执行排名
+#
+# **安全写法**：横截面操作始终使用 `.over("timestamp")`，这样可保证每个日期的统计量只使用同期数据：
 #
 # ```python
-# # WRONG: full-sample z-score includes future data
+# # 错误：全样本 Z-score 包含未来数据
 # pl.col("mom").zscore()
 #
-# # CORRECT: point-in-time cross-sectional z-score
+# # 正确：符合时点要求的横截面 Z-score
 # (pl.col("mom") - pl.col("mom").mean().over("timestamp"))
 # / pl.col("mom").std().over("timestamp")
 # ```
 
 # %% [markdown]
-# ## Risk Features
+# <a id="risk-features"></a>
 #
-# Risk features capture the *shape* of the return distribution beyond simple volatility.
-# Tail risk measures like VaR, CVaR, and tail ratio are essential for:
-# - **Position sizing**: Scale down exposure when tail risk is elevated
-# - **Feature conditioning**: Momentum works differently in fat-tail vs thin-tail regimes
-# - **Risk-adjusted signals**: Sharpe ratios penalize return/vol; CVaR penalizes tail events
+# ## 风险特征
+#
+# 风险特征用于刻画简单波动率之外的收益分布*形态*。
+# VaR、CVaR 和尾部比率等尾部风险指标主要用于：
+# - **仓位规模**：尾部风险上升时降低风险暴露
+# - **特征条件化**：动量在厚尾与薄尾市场状态下表现不同
+# - **风险调整信号**：Sharpe 比率惩罚收益/波动比，CVaR 惩罚尾部事件
 
 # %%
 from ml4t.engineer.features.risk import (
@@ -1318,29 +1338,31 @@ risk_df.select(
 ).tail(10)
 
 # %% [markdown]
-# | Risk Feature | Interpretation | Trading Use |
+# | 风险特征 | 含义 | 交易用途 |
 # |-------------|----------------|-------------|
-# | **VaR** | Loss threshold that the worst tail of days exceeds, at the configured level | Position sizing threshold |
-# | **CVaR** | Expected loss beyond VaR | Tail risk penalty |
-# | **Downside Deviation** | Volatility of negative returns only | Sortino ratio denominator |
-# | **Tail Ratio** | Right tail / left tail size | Asymmetry of return distribution |
+# | **VaR** | 在设定水平下，最差一部分交易日的亏损会超过该阈值 | 仓位规模阈值 |
+# | **CVaR** | 超过 VaR 阈值后的预期亏损 | 尾部风险惩罚项 |
+# | **Downside Deviation** | 仅针对负收益计算的波动率 | Sortino 比率的分母 |
+# | **Tail Ratio** | 右尾与左尾的大小之比 | 收益分布的不对称性 |
 
 # %% [markdown]
-# ## ML-Specific Transforms
+# <a id="ml-specific-transforms"></a>
 #
-# ML-specific transforms prepare features for tree and linear models:
-# - **Fractional differencing**: Makes features stationary while preserving memory
-# - **Volatility-adjusted returns**: Standardizes by recent volatility
+# ## 机器学习专用变换
+#
+# 机器学习专用变换用于为树模型和线性模型准备特征：
+# - **分数阶差分**：在保留记忆性的同时使特征平稳
+# - **波动率调整收益**：按近期波动率标准化
 
 # %%
 from ml4t.engineer.features.fdiff import ffdiff
 
-# Fractional differencing preserves memory while achieving stationarity
-# d=0.5 is a common starting point; use find_optimal_d() for data-driven choice
+# 分数阶差分在实现平稳性的同时保留记忆性
+# d=0.5 是常见起点；使用 find_optimal_d() 根据数据选择参数
 ffd_df = spy.with_columns(
     [
         ffdiff("close", d=0.5).alias("close_ffd_05"),
-        ffdiff("close", d=1.0).alias("close_ffd_10"),  # Equivalent to first difference
+        ffdiff("close", d=1.0).alias("close_ffd_10"),  # 等价于一阶差分
     ]
 )
 
@@ -1348,56 +1370,59 @@ print("Fractional differencing (d=0.5 vs d=1.0):")
 ffd_df.select(["timestamp", "close", "close_ffd_05", "close_ffd_10"]).tail(10)
 
 # %% [markdown]
-# | Transform | Differencing order | Stationarity | Memory | Use case |
+# | 变换 | 差分阶数 | 平稳性 | 记忆性 | 使用场景 |
 # |-----------|--------------------|--------------|--------|----------|
-# | Original | none | Non-stationary | Full | Not for ML |
-# | Fractional | between none and full | Near-stationary | Preserved | Tree models, regressions |
-# | First difference | full | Stationary | Lost | Benchmark comparison |
+# | 原始序列 | 无 | 非平稳 | 完整保留 | 不用于机器学习 |
+# | 分数阶差分 | 介于不差分与完全差分之间 | 近似平稳 | 保留 | 树模型、回归模型 |
+# | 一阶差分 | 完全差分 | 平稳 | 丢失 | 基准比较 |
 #
-# A fractional order around the middle of that range is a good default for financial time
-# series - the two orders computed above bracket it. It achieves the stationarity most ML
-# models require while retaining the long-range dependence a fully differenced series
-# throws away.
+# 对金融时间序列而言，将分数阶差分阶数设在该范围中间附近通常是不错的默认选择——上方计算的两个阶数界定了这一范围。
+# 它既能实现大多数机器学习模型所需的平稳性，又能保留完全差分会丢失的长程依赖。
 
 # %% [markdown]
-# **Caveat**: with finite truncation, a full differencing order *approximates* but does
-# not exactly equal first differencing. The truncated weight series drops small
-# high-lag coefficients that a true first difference implicitly includes. For
-# practical purposes the difference is negligible, but be aware when comparing
-# FFD output to `pct_change()`.
+# **注意**：有限截断下，完全差分阶数*近似*一阶差分，但并不完全等同。一阶差分隐含包含的较小高阶滞后系数
+# 会被截断的权重序列舍弃。实际应用中，这一差异可以忽略不计；但将 FFD 输出与 `pct_change()` 比较时仍需留意。
 
 # %% [markdown]
-# **ml4t-engineer Production API**: For production feature computation using
-# config-driven batch processing and library RSI/MACD/Bollinger implementations,
-# see `10_ml4t_library_ecosystem` (Chapter 7).
+# **ml4t-engineer 生产环境 API**：使用配置驱动批处理和库版
+# RSI/MACD/布林带实现计算生产特征时，参见第 7 章
+# `10_ml4t_library_ecosystem`。
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# ### Feature Family Decision Guide
+# ## 总结
 #
-# | Family | When to Use | Key Considerations |
+# <a id="feature-family-decision-guide"></a>
+#
+# ### 特征家族选择指南
+#
+# | 家族 | 使用场景 | 主要考虑因素 |
 # |--------|-------------|-------------------|
-# | **Returns** | Base signals, momentum | Skip-1 for short horizons |
-# | **Trend** | Trend-following | Vol-scale for comparability |
-# | **Volatility** | Risk scaling, sizing | Yang-Zhang most efficient |
-# | **Vol State** | Regime conditioning | Percentile > decile for granularity |
-# | **Regime Indicators** | Trend detection | Rolling-window, model-free |
-# | **Volume** | Liquidity, conviction | Use relative, not raw |
-# | **Risk** | Position sizing, tail risk | VaR, CVaR, downside dev |
-# | **Cross-sectional** | Multi-asset | Point-in-time discipline |
-# | **ML transforms** | Stationarity | Fractional differencing |
+# | **收益率** | 基础信号、动量 | 短期限使用跳过一期的动量 |
+# | **趋势** | 趋势跟随 | 使用波动率缩放以便比较 |
+# | **波动率** | 风险缩放、仓位控制 | Yang-Zhang 效率最高 |
+# | **波动率状态** | 市场状态条件化 | 需要更细粒度时使用百分位数，而非十分位数 |
+# | **市场状态指标** | 趋势检测 | 滚动窗口、无模型 |
+# | **成交量** | 流动性、确认力度 | 使用相对成交量，而非原始成交量 |
+# | **风险** | 仓位规模、尾部风险 | VaR、CVaR、下行偏差 |
+# | **横截面** | 多资产策略 | 遵守时点纪律 |
+# | **机器学习变换** | 平稳性 | 分数阶差分 |
 #
-# ### Implementation Rules
+# <a id="implementation-rules"></a>
 #
-# 1. **Sort once at load**: `df.sort(["symbol", "timestamp"])`
-# 2. **Single with_columns**: All transforms in one call for parallelism
-# 3. **Vol-scale for comparability**: Raw features vary with price level
-# 4. **Library for production**: ml4t-engineer for validated implementations
-# 5. **Point-in-time for cross-sectional**: Use `.over("timestamp")`
+# ### 实施规则
 #
-# ### Next Notebooks
+# 1. **加载时只排序一次**：`df.sort(["symbol", "timestamp"])`
+# 2. **单次 with_columns 调用**：所有变换放在一次调用中，以支持并行执行
+# 3. **使用波动率缩放以便比较**：原始特征会随价格水平变化
+# 4. **生产环境使用库**：通过 ml4t-engineer 获得经过验证的实现
+# 5. **横截面操作遵守时点原则**：使用 `.over("timestamp")`
 #
-# - `02_microstructure_features`: trade-based features (§8.2)
-# - `03_structural_cross_instrument_features`: carry, cross-asset, options (§8.3)
-# - `04_fundamentals_macro_calendar`: fundamentals, macro, calendar (§8.4)
+# <a id="next-notebooks"></a>
+#
+# ### 后续 notebook
+#
+# - `02_microstructure_features`：基于成交的特征（§8.2）
+# - `03_structural_cross_instrument_features`：carry、跨资产特征、期权（§8.3）
+# - `04_fundamentals_macro_calendar`：基本面、宏观、日历（§8.4）

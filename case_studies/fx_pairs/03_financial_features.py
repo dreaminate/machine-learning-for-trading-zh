@@ -14,37 +14,29 @@
 # ---
 
 # %% [markdown]
-# # FX Pairs: Feature Engineering
+# <a id="fx-pairs-feature-engineering"></a>
 #
-# Twenty currency pairs, one decision a day, taken at the New York 5PM close. Every column below
-# answers one question: at the moment the position is decided, which bars are already on the tape,
-# and what does the feature make of them?
+# # 外汇货币对：特征工程
 #
-# ## Learning objectives
+# 20 个货币对，每天在纽约时间下午 5 点收盘时作出一次决策。下方每一列都回答同一个问题：作出仓位决策时，哪些 bar 已经产生，特征如何利用这些数据？
 #
-# - State how far back a feature reads and how long its inputs take to publish, before writing
-#   its code
-# - Aggregate intraday bars onto the decision calendar so a daily feature ends at the 5PM close it
-#   is decided on, and no later
-# - Show that withholding later dates leaves every value unchanged, which separates a trailing
-#   statistic from one fitted over the whole sample
-# - Read a feature set for scale, dispersion, redundancy and decay before any model sees it
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 8, Sections 8.2-8.4, which is also the only prerequisite: this notebook reads four-hour
-# OANDA spot bars through `load_fx_pairs()` and its settings from `config/setup.yaml`, and reads
-# nothing another notebook wrote. It writes `features/financial.parquet` with a `.digest.json`
-# sidecar beside it. [`05_evaluation`](05_evaluation.ipynb) reads that parquet and tests fold by
-# fold whether any column predicts, as does [`12_model_analysis`](12_model_analysis.ipynb), which
-# reads it back to attribute what a fitted model used. The six modelling notebooks,
-# [`06_linear`](06_linear.ipynb) through [`11_causal_dml`](11_causal_dml.ipynb), reach it through
-# the shared loader `utils.modeling.load_modeling_dataset`, which joins it to the labels and to
-# the fold-aware features [`04_model_based_features`](04_model_based_features.ipynb) builds from
-# the same prices.
+# - 编写特征代码前，明确它回看多远，以及其输入需要多久才会发布。
+# - 将日内 bar 按决策日历汇总，使日频特征截至作出决策的下午 5 点收盘，不使用更晚的数据。
+# - 验证截去较晚日期后所有数值保持不变，以此区分滚动历史统计量和基于全样本拟合的统计量。
+# - 在模型使用特征前，检查特征集的尺度、离散度、冗余性和衰减特征。
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 书中参考、前置条件和产物
+#
+# 第 8 章第 8.2–8.4 节，这也是唯一的前置要求：本 notebook 通过 `load_fx_pairs()` 读取 OANDA 四小时即期 bar，并读取 `config/setup.yaml` 中的设置；它不读取其他 notebook 写入的内容。它会生成 `features/financial.parquet`，并在旁边附上 `.digest.json` 文件。[`05_evaluation`](05_evaluation.ipynb) 会读取该 parquet，逐折检验各列是否具有预测能力；[`12_model_analysis`](12_model_analysis.ipynb) 也会回读该文件，以归因已拟合模型使用了哪些特征。六个建模 notebook（从 [`06_linear`](06_linear.ipynb) 到 [`11_causal_dml`](11_causal_dml.ipynb)）会通过共享加载器 `utils.modeling.load_modeling_dataset` 读取它；加载器将其与标签及 [`04_model_based_features`](04_model_based_features.ipynb) 根据相同价格构建的折感知特征连接起来。
 
 # %%
-"""FX Pairs: Feature Engineering."""
+"""外汇货币对：特征工程。"""
 
 from datetime import date
 
@@ -92,23 +84,17 @@ CASE_DIR = get_case_study_dir("fx_pairs")
 FEATURES_DIR = CASE_DIR / "features"
 
 # %% [markdown]
-# One setting is left open for whoever runs the notebook. `START_DATE` of `None` takes the whole
-# OANDA history, which is what the production run does; a shorter run overrides it through
-# Papermill to pin the window a reduced dataset covers. There is no cap on how many pairs are
-# loaded, because the percentile columns need a cross-section to rank within and this universe is
-# only twenty pairs wide to begin with.
+# 本 notebook 留有一个可选设置供运行者决定。`START_DATE` 为 `None` 时会使用 OANDA 的全部历史数据，与正式运行相同；若要缩短运行范围，可通过 Papermill 覆盖该值，以固定缩减数据集覆盖的时间窗口。货币对数量没有上限，因为分位数列需要足够宽的横截面进行排序，而当前投资范围本身也只有 20 个货币对。
 
 # %% tags=["parameters"]
 START_DATE = None
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Every window, the list of columns that get a percentile, the session calendar and the holdout
-# boundary live in `config/setup.yaml` and are bound here. The rest of the pipeline reads the same
-# file, so a number retyped in this notebook would be a second answer to a question that already
-# has one. What each of them decides is said where it is used; the four printed below set the
-# shape of everything that follows.
+# ## 配置
+#
+# 所有窗口、要计算分位数的列、交易周期日历和留出集边界都在 `config/setup.yaml` 中声明，并在此处绑定。流水线其他部分也读取同一文件，因此在 notebook 中重新输入数值，就会为已有定义的问题再创建一份答案。各项设置的用途会在使用处说明；下方打印的四个设置决定后续处理的整体结构。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -129,30 +115,17 @@ print(f"Rows begin where {CARRIER} can first hold a value, the longest warmup in
 print(f"Dates from {HOLDOUT_START} are the holdout; Section D rebuilds the panel without them")
 
 # %% [markdown]
-# ## A. What the thesis says should carry information
+# <a id="a-what-the-thesis-says-should-carry-information"></a>
 #
-# The strategy is a long-short rank rebalance over twenty pairs, so the hypothesis has to be a
-# cross-sectional one: a pair stretched against its own recent range comes back relative to the
-# rest, and how far it can stretch depends on the state the market is in.
+# ## A. 假设哪些信息应当具有预测力
 #
-# That splits the matrix in two, and the register's `role` column is where the split is written
-# down. A **signal** column is one the ranking may be formed on: the trailing z-score of a
-# multi-horizon return, and where price sits in the channel it has recently traded through. Which
-# horizon the effect lives at is an empirical question, so the matrix carries three of each,
-# alongside the returns they are standardized from - mean reversion and momentum are the same
-# measurement read with opposite sign. A **state** column describes the environment the ranking is
-# formed in and is never ranked on: volatility, distance below a trailing peak, the width of the
-# daily range, the broad dollar. Nothing in a column's values says which of the two it is, so the
-# role is declared here rather than inferred later.
+# 策略在 20 个货币对上按排名进行多空再平衡，因此假设必须是横截面的：相对于自身近期区间显得极端的货币对，会相对其他货币对回归；它能偏离多远，则取决于市场状态。
 #
-# How a quantity is represented matters as much as the quantity, so eight of the signal and state
-# columns are carried a second time as percentiles within the decision date, which are comparable
-# across dates in a way a level is not.
+# 这会把特征矩阵分为两类，`role` 列会记录这种划分。**信号**列用于构建排序：包括多预测期收益的滚动 z-score，以及价格在近期交易区间中的位置。效应存在于哪个预测期是一个经验问题，因此每类特征都提供三个预测期的版本，并附带计算标准化值所依据的收益——均值回归和动量是同一测量的相反符号读法。**状态**列描述构建排序时的环境，不参与排序：波动率、价格低于历史窗口峰值的幅度、日内区间宽度，以及整体美元走势。单看数值无法判断列属于哪类，因此在此明确声明角色，而不留待之后推断。
 #
-# The register is declared in `config/setup.yaml`, one row per family: what it reads, how far
-# back, with what delay. Every lag is zero - nothing here waits for a publication - and in this
-# market that is a claim about the session calendar rather than about the vendor, which is what
-# Section B checks.
+# 数值如何表示与数值本身同样重要，因此有 8 个信号和状态列会额外转换为决策日期内的横截面分位数。与原始水平值不同，分位数可跨日期比较。
+#
+# 特征登记表在 `config/setup.yaml` 中按特征族逐项声明：读取内容、回看长度和延迟。所有滞后均为零——此处没有任何特征等待数据发布——但在这个市场中，这是对交易周期日历的要求，而非对数据供应商的要求；B 节会检验这一点。
 
 # %%
 register_frame(FAMILIES).select(
@@ -160,22 +133,19 @@ register_frame(FAMILIES).select(
 )
 
 # %% [markdown]
-# ## B. Inputs and their observability
+# <a id="b-inputs-and-their-observability"></a>
 #
-# Spot FX runs continuously from Sunday evening to Friday evening, so a "day" is a convention
-# rather than a fact, and the convention has to be the one the decision is taken on.
-# `config/setup.yaml` fixes it at the New York 5PM rollover and names the venue calendar that
-# implements it - the same calendar `02_labels` aggregates on.
+# ## B. 输入及其可观测性
 #
-# That aggregation is where a daily FX feature leaks if it is going to. A session is built from the
-# bars that print inside it and closes on the last of them; a bar one slot later is part of the next
-# session. It is that boundary, not the calendar date, that makes every feature below knowable at
-# the decision it is used for, so it is asserted rather than described. The session close is
-# therefore the last price that printed before the snapshot rather than a price stamped at it: on
-# US market holidays the feed thins out hours early and the close is whatever traded last, which is
-# the price a decision taken at the snapshot could actually have seen. The bar timestamp is kept as
-# `bar_ts` and the open and close are taken by sorting on it, because a group-by does not
-# contractually preserve row order.
+# 现货外汇从周日晚上到周五晚上持续交易，因此“日”是一个约定而非客观事实；该约定必须与作出决策所依据的日历一致。`config/setup.yaml` 将其固定为纽约时间下午 5 点换日，并指定实现该换日规则的交易场所日历——`02_labels` 也按同一日历汇总数据。
+#
+# 若日频外汇特征会泄漏信息，问题就出在这一汇总步骤。一个交易周期由其内部产生的 bar 构成，
+# 最后一根 bar 作为该周期收盘；再晚一个时隙的 bar 属于下一周期。正是这个边界（而非日历日期）
+# 决定下方各特征在其决策时点是否可知，因此必须通过断言检查，而不能只作描述。周期收盘
+# 取快照前最后一笔成交价，而非恰好标记在快照时点的价格：美国市场假日时，
+# 报价数据可能提前数小时变少，收盘价就是最后一笔成交价，也就是决策在快照时点
+# 实际能够看到的价格。bar 时间戳会保留在 `bar_ts` 列中，开盘价和收盘价
+# 都按该列排序后选取，因为 group-by 不保证保留行顺序。
 
 # %%
 bars = load_fx_pairs(frequency="4h", start_date=START_DATE).select(
@@ -204,9 +174,7 @@ prices = (
 assert prices.filter(pl.col("_last").dt.date() > pl.col("timestamp")).height == 0, (
     "a session absorbed a bar dated after its own decision date"
 )
-# The Garman-Klass variance proxy is non-negative only for a bar whose high and low bracket its
-# open and close. A malformed bar would make the window mean negative and its square root arrive
-# as a silent null, so the input is checked here rather than the output guarded downstream.
+# Garman-Klass 方差代理值只有在 bar 的最高价不低于开盘价和收盘价、最低价不高于二者时才非负。若 bar 格式错误，窗口均值可能为负数，开平方后会静默变成空值；因此在此检查输入，而不是等到下游再保护输出。
 assert prices.select(
     (
         (pl.col("high") >= pl.max_horizontal("open", "close"))
@@ -218,22 +186,9 @@ print(f"{len(prices):,} sessions over {prices['symbol'].n_unique()} pairs")
 print(f"{prices['timestamp'].min()} to {prices['timestamp'].max()}")
 
 # %% [markdown]
-# The twenty pairs are not twenty independent markets, and the way the market groups them is the
-# way the features below will behave. Seven have the dollar on one of their two legs and share
-# whatever the dollar does, which is the common component Section C.5 measures. Which leg it is
-# matters and is not the same across the seven: the dollar is the second currency in `EUR_USD` and
-# the first in `USD_JPY`, so the same dollar move pushes those two quotes in opposite directions,
-# and C.5 has to sign each of them before it can average them. Six of the remaining pairs are yen
-# crosses, which the domestic rate cycle moves together and which travel the widest daily range of
-# the three groups; the last seven are crosses among the European and Antipodean currencies. Every
-# pair has the same number of sessions, so the panel is balanced and no feature below has to reason
-# about a pair joining or leaving part-way through.
+# 20 个货币对并非 20 个相互独立的市场；市场的分组方式会影响下方特征的表现。其中 7 个货币对的一侧是美元，因此会共享美元走势，这就是 C.5 节要测量的共同成分。美元位于货币对的哪一侧也很重要，而且这 7 个货币对并不相同：在 `EUR_USD` 中美元是报价货币，在 `USD_JPY` 中则是基准货币，因此同一美元变动会让两个报价朝相反方向变化；C.5 计算平均值前必须先为每个货币对确定符号。其余货币对中有 6 个日元交叉盘，它们会随本国利率周期共同变动，而且在三类货币对中日波动区间最大；最后 7 个是欧洲货币和澳大拉西亚货币之间的交叉盘。所有货币对的交易周期数相同，因此面板平衡，下方特征无需处理样本中途新增或退出的货币对。
 #
-# The range column is in basis points, hundredths of a percent, which is already a division by the
-# price level - and that division is why every feature below is a return or a ratio rather than a
-# price. The pairs are quoted on scales orders of magnitude apart, so a move of one unit means
-# something different in each of them, and the table shows that even after scaling they do not
-# travel the same distance in a session.
+# 区间列以基点（1 个基点为 0.01%）表示，这已经是对价格水平进行过缩放；正因如此，下方每个特征都是收益或比率，而非价格。不同货币对的报价尺度相差多个数量级，因此同样一个单位的变动在不同货币对中含义不同；下表还显示，即使经过缩放，各货币对每个交易周期的变动幅度仍不相同。
 
 # %%
 _base, _quote = pl.col("symbol").str.head(3), pl.col("symbol").str.tail(3)
@@ -258,25 +213,21 @@ with pl.Config(tbl_rows=universe.height):
     display(universe)
 
 # %% [markdown]
-# ## C. Feature construction, one subsection per family
+# <a id="c-feature-construction-one-subsection-per-family"></a>
 #
-# ### C.1 Momentum, volatility and their differences
+# ## C. 特征构建：每个特征族一个小节
 #
-# Three quantities come out of the same trailing window and a shared helper computes them
-# together: the return over the window, the annualized standard deviation of the daily log returns
-# inside it, and the ratio of the two, which is a trailing Sharpe ratio. Reading the same window
-# three ways separates a move that was steady from one that was a single jump.
+# <a id="c1-momentum-volatility-and-their-differences"></a>
 #
-# What stays local is specific to this universe. `mom_skip_recent` is the return over a year that
-# stops a month short of the decision, because the most recent month of an FX move is the part
-# most likely to reverse, and leaving it out asks whether the slower trend is still there.
-# `accel_21_63` and `accel_63_126` are differences between horizons, and say whether a trend is
-# speeding up or bleeding away.
-
+# ### C.1 动量、波动率及其差值
+#
+# 同一个历史回看窗口可计算三个量，并由共享辅助函数一次完成：窗口收益、其中日对数收益的年化标准差，以及二者之比（历史窗口 Sharpe 比率）。从三个角度读取同一窗口，可以区分平稳变动与单次跳跃。
+#
+# 另外几项是本投资范围特有的。`mom_skip_recent` 表示截至决策前一个月停止的年度收益，因为外汇走势最近一个月最可能反转；舍弃这一段可以检验较慢的趋势是否仍然存在。`accel_21_63` 和 `accel_63_126` 是不同预测期之间的差值，用于判断趋势是在加速还是减弱。
 
 # %%
 def momentum_features(df: pl.DataFrame) -> pl.DataFrame:
-    """The shared trailing block, plus the differences this case study builds on it."""
+    """返回共享的滚动特征块，以及本案例研究据此构建的差值特征。"""
     df = momentum_volatility_block(
         df,
         entity="symbol",
@@ -294,26 +245,20 @@ def momentum_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.2 Garman-Klass volatility
+# <a id="c2-garman-klass-volatility"></a>
 #
-# A close-to-close deviation sees two prices a session apart and discards everything that happened
-# between them, so a session that travelled a long way and came back reads as quiet. The
-# Garman-Klass estimator uses all four prices in the bar, combining the high-to-low range with the
-# open-to-close move:
+# ### C.2 Garman-Klass 波动率
+#
+# 收盘到收盘标准差只使用相隔一个交易周期的两个价格，忽略期间发生的一切，因此某个周期内价格大幅变动后又回到原位时，会被看作平静。Garman-Klass 估计量使用 bar 中的全部四个价格，将最高价至最低价区间与开盘至收盘变动结合起来：
 #
 # $$\sigma^2_{GK} = \tfrac{1}{2}\left(\ln\tfrac{H}{L}\right)^2 - (2\ln 2 - 1)\left(\ln\tfrac{C}{O}\right)^2$$
 #
-# For a session of the same true volatility that is several times less noisy than the
-# close-to-close estimate, which is why Chapter 8 uses it here: the range is where most of an FX
-# session's information about dispersion sits. The columns carry the square root of the window
-# mean of that variance, annualized, so they are on the same scale as the close-to-close deviation
-# beside them. The two ratios read the regime rather than the level - a short window against a
-# longer one says whether dispersion is rising or falling, which no single window can.
+# 对真实波动率相同的交易周期而言，该估计量的噪声比收盘到收盘估计低数倍，因此第 8 章在此采用它：外汇交易周期的大部分离散信息体现在价格区间中。各列采用窗口方差均值的平方根并进行年化，因此与旁边的收盘到收盘标准差处于同一尺度。两个比率反映市场状态而非绝对水平：用短窗口对照长窗口，可以判断离散度正在上升还是下降，这是单个窗口无法回答的。
 
 
 # %%
 def volatility_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Garman-Klass deviation at four windows, and the two ratios between them."""
+    """计算四个窗口下的 Garman-Klass 标准差，以及它们之间的两个比率。"""
     short, mid, long = (WINDOWS["garman_klass"][i] for i in (0, 1, -1))
     return df.with_columns(
         garman_klass_volatility(
@@ -333,34 +278,21 @@ def volatility_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.3 Mean reversion: z-scores, channel position and Bollinger %B
+# <a id="c3-mean-reversion-z-scores-channel-position-and-bollinger-b"></a>
 #
-# These are the columns the ranking is formed on. Each multi-horizon return is standardized
-# against its own trailing year, so the z-score says how unusual the move is for that pair rather
-# than how large it is in price terms. The universe table above is the reason that matters: the
-# same move is unremarkable in a pair that travels the widest daily range here and a large one in
-# the pair that travels the narrowest, and standardizing each pair against its own history is what
-# makes the two comparable on the day the ranking is formed.
+# ### C.3 均值回归：z-score、通道位置和布林带 %B
 #
-# Channel position and Bollinger %B ask the same question of the level instead of the change:
-# where does price sit in the range it has recently traded through? Channel position measures that
-# against the highest and lowest close of the window, so it reads zero at the bottom of the range
-# and one at the top. Bollinger bands replace the range with a moving average of the close plus
-# and minus two standard deviations of it, so the band widens when the pair is volatile instead of
-# staying pinned by one old extreme for the length of the window. %B is where the close sits
-# between the two bands, on the same zero-to-one reading:
+# 这些是构建排序所用的列。每种多周期收益都根据其自身过去一年的历史数据标准化，因此 z-score 表示该变动对于该货币对有多异常，而非价格绝对变化有多大。上方投资范围表正说明了这样做的原因：同样的价格变动，对日内区间最大的货币对而言并不突出，对区间最窄的货币对而言却很大；只有将每个货币对都相对于自身历史标准化，才能在排序日进行比较。
+#
+# 通道位置和布林带 %B 衡量的是价格水平而非变动：价格处于近期交易区间的什么位置？通道位置依据窗口内收盘价的最高值和最低值测量，因此区间底部为 0，顶部为 1。布林带则用收盘价移动平均线及其上下两个标准差取代高低区间，所以货币对波动变大时，带宽会随之扩大，而不再被窗口内某个较早的极值固定住。%B 表示收盘价位于两条布林带之间的哪个位置，取值同样介于 0 和 1：
 #
 # $$\%B = \frac{C - (\mu - 2\sigma)}{4\sigma}$$
 #
-# It leaves that interval whenever price is more than two deviations away from the average, which
-# is why the column runs a little below zero and a little above one rather than stopping at the
-# ends. All three are trailing statistics within one pair, so nothing here is estimated across
-# pairs or across the sample.
-
+# 价格偏离均值超过两个标准差时，%B 会超出该区间，因此这一列可能略低于 0 或高于 1，而非在端点处截断。三个特征都是针对单个货币对计算的滚动历史统计量，不会跨货币对或跨整个样本估计。
 
 # %%
 def mean_reversion_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Trailing z-scores of the multi-horizon returns, and two range positions."""
+    """计算多预测期收益的滚动 z-score，以及两个区间位置特征。"""
     bb, close = WINDOWS["bollinger"], pl.col("close")
     hi = {w: close.rolling_max(w).over("symbol") for w in WINDOWS["channel"]}
     lo = {w: close.rolling_min(w).over("symbol") for w in WINDOWS["channel"]}
@@ -380,29 +312,19 @@ def mean_reversion_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.4 Drawdown, range and oscillators
+# <a id="c4-drawdown-range-and-oscillators"></a>
 #
-# `max_dd_63d` is the share by which price sits below its highest close of the trailing quarter,
-# so it is zero at a new high and negative otherwise. That is the *current* drawdown and not the
-# worst peak-to-trough decline anywhere inside the window: the two are different statistics, and a
-# pair that sold off early in the quarter and then made the whole move back scores nothing on the
-# current drawdown and its full decline on the worst one.
+# ### C.4 回撤、区间和振荡指标
 #
-# The relative strength index, RSI, compares how much price gained on the sessions that closed up
-# with how much it lost on the sessions that closed down over a trailing window, and maps the
-# comparison onto a nought-to-hundred scale where fifty is as much up move as down. The averaging
-# is Wilder's recursive one, which folds each new session into the running average with weight
-# `1/period` rather than taking a plain mean of the last `period` sessions; the two give different
-# numbers on the same data, and Wilder's is the convention the library implements.
+# `max_dd_63d` 表示价格低于过去一个季度最高收盘价的比例，因此创新高时为零，否则为负值。这是*当前*回撤，而非窗口内任意时点的最大峰谷跌幅：二者是不同统计量。若某货币对在季度初下跌、之后完全收复失地，则当前回撤为零，而最大回撤仍会记录完整跌幅。
 #
-# The last two families are plainer. `avg_range_*` is the high-to-low range as a share of the
-# close, averaged over the window, which says how far a pair typically travels within a session.
-# `price_to_ma_*` is how far price sits above or below its own moving average.
-
+# 相对强弱指数 RSI 会比较历史回看窗口内收涨周期的价格涨幅与收跌周期的价格跌幅，再将比较结果映射到 0–100 范围；涨跌幅相等时为 50。它采用 Wilder 递归平均，每个新周期按权重 `1/period` 并入当前平均值，而非对最近 `period` 个周期直接取均值。二者在相同数据上会得到不同结果，库实现的是 Wilder 约定。
+#
+# 最后两个特征族更直观。`avg_range_*` 是最高价与最低价之差占收盘价的比例，并在窗口内取平均，反映货币对每个周期的典型波动幅度。`price_to_ma_*` 表示价格高于或低于自身移动平均线的幅度。
 
 # %%
 def drawdown_range_and_oscillators(df: pl.DataFrame) -> pl.DataFrame:
-    """Distance below the trailing peak, normalized range, RSI and trend ratios."""
+    """计算低于历史窗口峰值的幅度、归一化区间、RSI 和趋势比率。"""
     close = pl.col("close")
     rng = (pl.col("high") - pl.col("low")) / close.clip(lower_bound=EPS)
     return drawdown_block(df, entity="symbol", windows=WINDOWS["drawdown"]).with_columns(
@@ -418,30 +340,19 @@ def drawdown_range_and_oscillators(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.5 The dollar factor
+# <a id="c5-the-dollar-factor"></a>
 #
-# Seven of the twenty pairs have the dollar on one leg and share a common component that is not
-# pair-specific. The proxy is a signed average of those seven returns, and the sign is what Section
-# B flagged: a rise in `EUR_USD` is a falling dollar and a rise in `USD_JPY` is a rising one, so a
-# pair quoting the dollar second enters the average with its return negated. The seven are found
-# from the symbols themselves rather than from a list typed here, so the proxy follows the universe.
+# ### C.5 美元因子
 #
-# It is a transparent average and not an estimated factor: no loading is fitted and nothing is
-# regressed. The average is over log returns, so accumulating it over a horizon is a sum and the
-# aggregates are the proxy's own cumulative move rather than an approximation of one.
+# 20 个货币对中有 7 个包含美元这一侧，因此共享一个不属于特定货币对的共同成分。代理变量是这 7 个货币对收益的带符号平均值，方向正是 B 节提示的内容：`EUR_USD` 上涨意味着美元走弱，而 `USD_JPY` 上涨意味着美元走强，因此美元作为报价货币的货币对要以收益取反后计入平均。符合条件的 7 个货币对直接根据 symbol 识别，而非在此手动列出，因此代理变量会随投资范围变化。
 #
-# How much each pair moves with the proxy is then a rolling correlation over the trailing year,
-# reading the pair's history and the proxy's, both ending at the decision. A correlation and not a
-# regression slope, which is what the column name has to say: `usd_corr_63d` runs between minus
-# one and one and reports how *reliably* the pair tracks the dollar, where a beta would report by
-# how much and would move with the pair's own volatility whether or not the relationship changed.
-# The frame is re-sorted after the join: a rolling window reads row order rather than the
-# timestamp column, and a join promises nothing about order.
-
+# 这是一个透明的平均值，而非估计得到的因子：不拟合载荷，也不做回归。平均值基于对数收益，因此按预测期累积时可以直接求和；聚合值就是该代理变量自身的累计变动，而非其近似值。
+#
+# 随后使用过去一年的滚动相关性，测量每个货币对与代理变量的联动程度；两条序列都截至决策时点。该指标是相关系数而非回归斜率，因此列名使用 `usd_corr_63d`：取值范围为 -1 到 1，反映该货币对跟随美元走势的*可靠程度*；Beta 衡量的则是变动幅度，并会随货币对自身波动率变化，即使两者关系没有改变也可能变化。连接后会重新排序数据框：滚动窗口按行顺序读取，而非根据时间戳列读取，并且 join 不保证顺序。
 
 # %%
 def dollar_factor(df: pl.DataFrame) -> pl.DataFrame:
-    """The signed dollar proxy at three horizons, and each pair's correlation with it."""
+    """计算三个预测期的带符号美元代理变量，以及各货币对与该代理变量的相关性。"""
     base, quote = pl.col("symbol").str.head(3), pl.col("symbol").str.tail(3)
     signed = (
         df.filter((base == "USD") | (quote == "USD"))
@@ -475,22 +386,18 @@ def dollar_factor(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.6 Cross-sectional position, and the whole construction
+# <a id="c6-cross-sectional-position-and-the-whole-construction"></a>
 #
-# The ranked columns become percentiles within their own decision date. The strategy is long-short
-# over a ranking, so relative standing is what it can act on, and a percentile is comparable across
-# dates in a way a level is not. The partition is the decision timestamp and nothing else, so the
-# statistic reads twenty rows and no other date.
+# ### C.6 横截面位置及完整特征构建
+#
+# 被排序的列会在各自决策日期内转换为横截面分位数。策略根据排序进行多空交易，因此它能利用的是相对位置；与原始水平值不同，分位数可以跨日期比较。分组只依据决策时间戳，因此统计量只读取该时点的 20 行，不读取其他日期。
 
 
 # %%
 def build_features(df: pl.DataFrame) -> pl.DataFrame:
-    """The whole construction, as one function Section D can re-run on a shorter panel.
+    """将全部特征构建步骤合为一个函数，便于 D 节在较短面板上重新运行。
 
-    The last step converts NaN to null. Some library calls fill their warmup with NaN and
-    others with null, and a NaN is a missing value dressed as a number: `is_not_null` reads
-    it as present, so the warmup audit and the coverage figure would score an empty stretch
-    as covered.
+    最后一步会将 NaN 转换为 null。部分库函数用 NaN 填充预热期，另一些则填充 null；NaN 是伪装成数值的缺失值：`is_not_null` 会将其判为非空，导致预热审核和覆盖率图把空白区间误判为已覆盖。
     """
     df = (
         df.pipe(momentum_features)
@@ -511,28 +418,19 @@ feature_cols = [c for c in built.columns if c not in EXCLUDED]
 print(f"{len(built):,} sessions carrying {len(feature_cols)} features")
 
 # %% [markdown]
-# ## D. The timing contract
+# <a id="d-the-timing-contract"></a>
 #
-# Each feature makes two promises about time: how many bars back it reads, and how long its inputs
-# take to become available after the period they describe. Together those fix the earliest decision
-# the feature can be used at, and they are what the register declares in Section A. This section
-# checks all three - what the constructions actually read, that no column fills before its window
-# could have, and that no value depends on a date after it.
+# ## D. 时序约定
 #
-# ### D.1 What each construction reads
+# 每个特征都对时序作出两项承诺：向前读取多少根 bar，以及它所描述期间的数据要过多久才能获得。两者共同决定该特征最早可用于哪个决策时点，也就是 A 节登记表声明的内容。本节会逐项核查：构建过程实际读取的窗口是否正确、列是否会在窗口填满前就出现数值，以及数值是否依赖未来日期。
 #
-# Three kinds of operation appear above. A **rolling** window ends at its own row and reads a fixed
-# number of bars backward within one pair. A **cross-sectional** statistic - the percentiles and
-# the dollar proxy - is taken over the decision timestamp, so it reads every pair on that date and
-# no other. A **join** broadcasts the proxy back to the panel and is followed by an explicit sort,
-# so the rolling correlation that reads it sees the order it assumes.
+# <a id="d1-what-each-construction-reads"></a>
 #
-# The figure below draws the register: each bar runs leftward from the decision by the number of
-# sessions that family reads, and stops where its oldest input sits. What to look for is the right
-# edge. A family whose input is published with a delay - a survey, a restated fundamental, an
-# exchange file that lands the next morning - would end short of the line by the length of that
-# delay, and everything between the two would be information the decision cannot have. Every input
-# here is a spot bar already on the tape at the 5PM close, so every bar reaches the line.
+# ### D.1 各项构建读取了什么
+#
+# 上述构建过程包含三类操作。**滚动窗口**以当前行为终点，在单个货币对内部固定向前读取若干根 bar。**横截面统计量**——分位数和美元代理变量——按决策时间戳计算，因此会读取该日期的所有货币对，不读取其他日期。**连接**会将代理变量广播回面板，之后再显式排序，这样读取该数据的滚动相关性就能获得预期顺序。
+#
+# 下图展示登记表中的回看窗口：每根 bar 从决策时点向左延伸，其长度对应该特征族读取的交易周期数，并在最早输入处结束。应重点查看右边界。若某个特征的输入有发布延迟——例如调查数据、修订后的基本面数据，或次日早晨才到达的交易所文件——其 bar 就会比决策线短一截，二者之间的数据都是决策时点无法获得的信息。此处所有输入都是纽约时间下午 5 点收盘时已经产生的即期 bar，因此每根 bar 都延伸到决策线。
 
 # %%
 plot_timing_contract(
@@ -548,15 +446,11 @@ plot_timing_contract(
 )
 
 # %% [markdown]
-# ### D.2 Warmup
+# <a id="d2-warmup"></a>
 #
-# A trailing window cannot produce a value until it has enough bars to fill. The audit checks that
-# length rather than describing it: a column carrying a value before its window could have filled
-# is reading bars that do not exist, and that is what it raises on. The two longest are chains
-# rather than single windows - `zscore_126d` standardizes a return against a further year of them,
-# and `usd_corr_63d` correlates a horizon return over a year of sessions. The census it returns
-# shows, per column, the warmup declared for it and the bar it actually first held a value on; a
-# column may fill later than its window if the pair's own history is short, and never earlier.
+# ### D.2 预热期
+#
+# 历史回看窗口必须有足够的 bar 才能生成数值。此处通过审核实际检查所需长度，而非只作描述：若某列在窗口尚未填满时就已有数值，就说明它读取了不存在的 bar，审核会对此报错。最长的两个预热期由多个窗口串接而成，而非单一窗口：`zscore_126d` 需要先计算 126 个交易周期的收益，再用此前一年的这些收益进行标准化；`usd_corr_63d` 则要在一年交易周期上计算预测期收益的相关性。审核结果逐列显示声明的预热期，以及首次实际得到数值的 bar。若某货币对自身历史较短，特征可能比声明窗口更晚填满，但绝不会更早。
 
 # %%
 warmup_audit(
@@ -576,21 +470,13 @@ warmup_audit(
 )
 
 # %% [markdown]
-# ### D.3 Withholding the holdout changes nothing
+# <a id="d3-withholding-the-holdout-changes-nothing"></a>
 #
-# Trailing and within-date statistics share a property worth checking directly: recomputed on a
-# panel that stops before the holdout, they reproduce the same values on the rows the two panels
-# share. A parameter fitted over a whole column - a winsorization bound, a scaler, an encoder -
-# does not, because truncating the column moves the parameter and with it every row it was applied
-# to. Building the panel twice and comparing tests the whole construction at once, every emitted
-# column rather than a sample, and does not depend on anyone having flagged the transform that
-# fits. A value on one side against a null on the other counts as a difference, which is the form
-# of failure a null-skipping comparison hides.
+# ### D.3 截去留出集后，历史特征不变
 #
-# The comparison raises if any column moves, so reaching the next cell is the result. Three rows of
-# it are shown - one trailing statistic, one percentile taken within a date, one rolling
-# correlation - each reporting how many rows were compared and the largest gap found between the
-# two builds.
+# 滚动历史统计量和日期内横截面统计量有一项值得直接核验的共同性质：若将面板截断在留出集之前重新计算，共同日期上的数值应完全相同。对整列数据拟合的参数——例如缩尾边界、缩放器或编码器——则不具备这一性质，因为截短数据列会改变拟合参数，并影响其应用到的每一行。分别构建完整面板和截短面板并逐项比较，就能一次性检查全部特征列，而非抽样检查；也无需事先标出哪些变换会拟合参数。一侧是数值而另一侧为空值也会计为差异，避免空值跳过式比较掩盖这类问题。
+#
+# 若任一列发生变化，比较就会抛出异常，因此能够执行到下一个单元格本身就是结果。下方展示其中三行：一个滚动历史统计量、一个日期内分位数和一个滚动相关性；每行都报告比较的行数，以及两个构建结果之间的最大差异。
 
 # %%
 seal = assert_values_agree(
@@ -602,20 +488,13 @@ seal = assert_values_agree(
 seal.filter(pl.col("column").is_in(["zscore_126d", "rank_ret_126d", "usd_corr_63d"]))
 
 # %% [markdown]
-# ## E. Matrix assembly and coverage
+# <a id="e-matrix-assembly-and-coverage"></a>
 #
-# The panel key is `symbol` + `timestamp`. Raw OHLC, volume and the intermediate log return are
-# excluded: they are the inputs the features are made of, and the log return dated `t` is the
-# primary label dated one session earlier, so a model handed it beside that label would be reading
-# an answer it was asked for one row before. The shortest trailing return the matrix ships spans a
-# trading week.
+# ## E. 矩阵组装与覆盖率
 #
-# One null policy is applied once, and it is a cut rather than a fill: nothing is imputed,
-# forward-filled or zero-filled, because a filled warmup value is a number the window never
-# produced. A pair's rows start where the column with the longest chain of trailing windows can
-# first hold a value - the 126-session z-score, which then needs a further trailing year to
-# standardize against - and every shorter window has filled by then. The assertion below makes
-# that a fact rather than an intention.
+# 面板键由 `symbol` 和 `timestamp` 组成。原始 OHLC、成交量和中间对数收益都不纳入矩阵：它们是特征的输入；时间戳为 `t` 的对数收益，对应的是前一个交易周期的主要标签。若将它与该标签并列交给模型，模型就会提前一行读取答案。矩阵中最短的历史收益窗口覆盖一个交易周。
+#
+# 只应用一次空值策略，并且采用裁剪而非填补：不作插补、不向前填充，也不填零，因为填补出的预热期数值并非窗口实际计算所得。每个货币对的行从其最长的历史窗口计算链首次可以产生数值的时点开始——基于 126 个交易周期收益计算的 z-score 还需额外回看一年的历史数据进行标准化；到此时，所有较短窗口也都已填满。下方断言将此要求落实为可验证条件，而非停留在意图层面。
 
 # %%
 features = (
@@ -634,18 +513,15 @@ print(f"null policy dropped {len(built) - len(features):,} warmup rows")
 register_frame(FAMILIES, feature_cols).select(["family", "columns", "role", "representation"])
 
 # %% [markdown] tags=["results"]
-# The matrix carries **53 features** on **69,940 rows** across **20 pairs**, from **2012-06-19** to
-# **2025-12-31**. The null policy costs **7,540 rows**, every one of them inside the warmup stretch
-# at the start of a pair's history.
+# 矩阵包含 **53 个特征**，覆盖 **20 个货币对**的 **69,940 行**，时间范围为 **2012-06-19** 至
+# **2025-12-31**。空值策略剔除了 **7,540 行**，全部位于每个货币对历史开头的预热区间。
 
 # %% [markdown]
-# ### F1. Coverage through time
+# <a id="f1-coverage-through-time"></a>
 #
-# Drawn on the panel *before* the null policy, so the figure shows what the policy is for. Each
-# family climbs to complete coverage as its longest window fills, and the dashed boundary marks
-# the first session the emitted matrix keeps. Read the two halves separately: the ramp to the left
-# of the boundary is the stretch the policy removes, and the flat run at one to the right of it is
-# the assertion in the cell above, drawn month by month.
+# ### F1. 随时间变化的覆盖率
+#
+# 图绘制在应用空值策略*之前*的面板上，因此可以看出该策略的用途。随着每个特征族的最长窗口逐渐填满，其覆盖率上升至完整覆盖；虚线边界标记输出矩阵保留的第一个交易周期。应分别看边界两侧：左侧上升段是策略剔除的区间；右侧始终为 1 的平坦部分，是上方单元格中断言的内容，按月绘出。
 
 # %%
 plot_coverage_through_time(
@@ -662,14 +538,15 @@ plot_coverage_through_time(
 )
 
 # %% [markdown]
-# ## F. What the features look like
+# <a id="f-what-the-features-look-like"></a>
 #
-# Four properties decide whether this matrix can be used at all: the scale each feature arrives on,
-# whether the cross-section disagrees enough to rank on, how much of the set is one ordering under
-# several names, and how long a value lasts. `05_evaluation` is where the matrix is tested fold by
-# fold for whether any of it predicts.
+# ## F. 特征概貌
 #
-# ### F2. Feature distributions
+# 四项属性决定这个矩阵是否可用：每个特征的数值尺度、横截面是否有足够分歧可供排序、多列中有多少是以不同名称表示的同一排序，以及特征值能持续多久。`05_evaluation` 会在每个折上检验其中是否有特征具备预测能力。
+#
+# <a id="f2-feature-distributions"></a>
+#
+# ### F2. 特征分布
 
 # %%
 plot_feature_distributions(
@@ -686,12 +563,11 @@ plot_feature_distributions(
 )
 
 # %% [markdown]
-# ### F3. Cross-sectional dispersion through time
+# <a id="f3-cross-sectional-dispersion-through-time"></a>
 #
-# A cross-sectional strategy needs the cross-section to disagree. On a date where the band narrows
-# to nothing there is nothing to rank, whatever the average level of the feature. That never
-# happens here, which is the necessary condition rather than a promising one: a band this wide says
-# a ranking exists to be formed, not that it predicts anything.
+# ### F3. 横截面离散度随时间的变化
+#
+# 横截面策略要求不同货币对之间存在差异。若某个日期的范围收缩为零，无论特征平均水平如何，都没有可排序的内容。本案例中这种情况从未发生；这只是必要条件，而非有效预测的证据：范围有宽度表示可以形成排序，不代表排序具有预测能力。
 
 # %%
 plot_cross_sectional_dispersion(
@@ -709,31 +585,15 @@ plot_cross_sectional_dispersion(
 )
 
 # %% [markdown]
-# ### F5. Redundancy structure
+# <a id="f5-redundancy-structure"></a>
 #
-# Two columns are redundant when they carry the same ordering, however different their formulas
-# look, so the distance clustered on is $1 - |\rho_s|$: $\rho_s$ is the rank correlation between
-# the pair of columns, and taking its absolute value treats a feature and its negation as the same
-# thing. The tree is cut at the rank correlation the configuration declares, drawn as the dashed
-# line and named in the subtitle. Linkage is average, so a cluster is a group whose members are
-# that close to each other *on average*, not one in which every pair clears the threshold. Read it
-# as a screen for duplication and nothing stronger: these columns largely agree about which pair is
-# high and which is low, which is a reason to suspect they are one measurement under several names.
+# ### F5. 冗余结构
 #
-# What the tree groups on is the horizon rather than the family. The three largest
-# clusters are the short, medium and long windows, and each one mixes families freely: the
-# short-window cluster holds the return, the risk-adjusted return, the z-score, the channel
-# position, Bollinger %B, the oscillator, the trend ratio and both percentile columns, all at
-# roughly a month. A pair of columns crosses horizons - the quarterly drawdown joins the medium
-# cluster and the longer oscillator the long one - which is the tree saying those two read the same
-# ordering as a different window's family, not as their own.
+# 两列若给出相同排序，就属于冗余，无论它们的公式看起来多么不同。因此聚类距离使用 $1 - |\rho_s|$：$\rho_s$ 是两列间的秩相关，取绝对值就会将一个特征与其相反数视为同一事物。树会在配置声明的秩相关阈值处截断，图中以虚线绘出，副标题中也会注明。聚类采用平均链接，因此簇内成员*平均而言*彼此足够接近，而非每一对成员都必须达到该阈值。应将结果仅作为冗余筛查：这些列大体同意哪些货币对偏高、哪些偏低，说明它们可能只是同一测量的多个名称。
 #
-# The volatility columns are the exception and cluster with each other across every window rather
-# than with the signals beside them. What stays out is worth as much as what joins: three
-# dollar-factor aggregates, two volatility ratios, two acceleration columns and the longest z-score
-# each sit alone above the cut, so they are the only columns in the matrix carrying an ordering no
-# other column repeats. Which member of a cluster to keep is a question the tree cannot answer,
-# because it needs a criterion measured out of sample; `05_evaluation` measures one fold by fold.
+# 树主要按预测期而非特征族聚类。最大的三个簇分别对应短、中、长窗口，且每个簇都会混合不同特征族：短窗口簇中包括收益、风险调整收益、z-score、通道位置、布林带 %B、振荡指标、趋势比率和两个分位数列，预测期都约为一个月。有两列跨预测期聚类——季度回撤进入中窗口簇，较长周期的振荡指标进入长窗口簇——这表示它们与其他窗口的特征给出相同排序，而非与自身特征族聚在一起。
+#
+# 波动率列是例外：它们跨越所有窗口彼此聚类，而非与旁边的信号列聚在一起。未能归入任何簇的列与聚在一起的列同样值得关注：三个美元因子汇总值、两个波动率比率、两个加速度列和最长周期 z-score 都在截断线以上单独成列，因此它们是矩阵中唯一未被其他列重复排序信息的特征。树无法决定一个簇中应保留哪个成员，因为这需要样本外的评判标准；`05_evaluation` 会逐折进行测量。
 
 # %%
 clusters = plot_redundancy_clusters(
@@ -758,21 +618,14 @@ clusters = plot_redundancy_clusters(
 print(f"{len(set(clusters.values()))} redundancy clusters at the drawn cut")
 
 # %% [markdown] tags=["results"]
-# Cutting the redundancy tree leaves **16 clusters** for **53 features**, so most of the matrix
-# repeats an ordering another column already carries.
+# 将冗余树截断后，**53 个特征**形成 **16 个簇**，因此矩阵中的大多数特征都重复了其他列已有的排序信息。
 
 # %% [markdown]
-# ### F6. Persistence and rank stability
+# <a id="f6-persistence-and-rank-stability"></a>
 #
-# The cadence is daily, so the right panel compares the ordering across consecutive sessions, the
-# schedule the strategy rebalances on. At that cadence the panel separates nothing - one session is
-# short enough that every feature keeps its ordering - and the left panel is what carries the
-# information: the autocorrelation of the feature itself, run out to a quarter. It is estimated per
-# pair on sessions exactly one lag apart and summarized by the median over pairs, with a bootstrap
-# interval over pairs; a correlation pooled over every pair-date would read high whenever pairs sit
-# at different levels, whether or not any one of them persists. Read that way the figure says which
-# columns are state and which are signal, and it puts the short z-score at zero at a lag equal to
-# its own window - a value that has nothing left to say about the one before it.
+# ### F6. 持续性与排序稳定性
+#
+# 再平衡频率为日频，因此右图比较策略实际再平衡的连续交易周期之间的排序。在这一频率下，横截面排序没有区分度——一个交易周期太短，所有特征都保持原有排序——真正携带信息的是左图中延伸至一个季度的特征自相关。该值按每个货币对计算，使用相隔恰好一个滞后期的观测，再对货币对取中位数，并通过货币对重采样得到自助法区间。若将所有“货币对-日期”观测合并计算相关性，只要不同货币对的水平值各异，结果就会偏高，无论各自是否真的具有持续性。这样解读时，该图可以区分哪些列是状态、哪些是信号；同时，短期 z-score 在滞后期达到自身窗口长度时降至零，表示该时点的值已无法提供前一个窗口的额外信息。
 
 # %%
 plot_persistence(
@@ -796,15 +649,11 @@ plot_persistence(
 )
 
 # %% [markdown]
-# ## G. Emit
+# <a id="g-emit"></a>
 #
-# The parquet is written with a sidecar beside it, a small JSON file. The sidecar records a hash of
-# the table's contents, alongside its row count, its key columns and the same hash taken over the
-# price panel the table was built from. The hash is over values rather than over the bytes of the
-# file, so re-writing the parquet, reordering its rows or changing how it is compressed leaves the
-# hash alone, while any change to a single feature value moves it. That is what makes "the artifact
-# on disk is the one this code produces" a question anyone can settle by reading two files, instead
-# of re-deriving the table and comparing it column by column.
+# ## G. 写出产物
+#
+# parquet 文件旁会写入一个小型 JSON sidecar。sidecar 记录表内容哈希、行数、键列，以及生成该表所用价格面板的同类哈希。哈希基于数据值而非文件字节计算，因此重新写入 parquet、调整行顺序或改变压缩方式都不会改变哈希；而任一特征值发生变化都会使其改变。这样，任何人只需读取这两个文件，就能确认“磁盘上的产物是否由当前代码生成”，而无需重新推导整张表并逐列比较。
 
 # %%
 FEATURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -818,29 +667,15 @@ record = write_artifact(
 print(f"Wrote {display_path(FEATURES_DIR / 'financial.parquet')} under digest {record['digest']}")
 
 # %% [markdown]
-# ## What the matrix holds, and what it owes
+# <a id="what-the-matrix-holds-and-what-it-owes"></a>
 #
-# Two questions about the file this stage just wrote. The first is what is in each column - nulls,
-# how much sits at exactly zero, how far the extreme values are from the body, whether anything is
-# constant. A threshold crossed there asks for a sentence of explanation and settles nothing on
-# its own.
+# ## 矩阵包含什么，以及它应当提供什么
 #
-# The second is the question a null count cannot reach. **Coverage is measured against the keys
-# the labels declare, not against the rows this matrix happens to hold.** A matrix emitting a
-# thousand rows where a million were owed carries no nulls at all and is wrong; nothing inside it
-# can say so, because the missing rows are not there to be counted. A `(symbol, timestamp)`
-# carrying a label and no feature row is one no model can be asked to score, and it is lost to
-# every family at once before any of them is fitted.
+# 对本阶段刚写出的文件有两个问题。第一个是各列包含什么：有多少空值、恰好为零的值有多少、极端值离分布主体有多远、是否存在常量列。若某项指标越过阈值，需要给出解释，但仅凭这一点无法得出结论。
 #
-# A shortfall against that reference is not by itself a defect, so the matrix declares where it is
-# entitled to be short first. One null policy is applied and it names the single feature every row
-# must hold, and that feature's cost is the sum of two windows rather than one: `zscore_126d`
-# standardizes a 126-session return over a 252-session trailing window, so a pair owes nothing
-# until it has both - 377 prior sessions, not the 252 the z-score window alone would suggest.
-# Naming only the outer window would report the inner one as a defect on every pair at once. The
-# budget below is assembled from that feature's own name and the configured windows rather than
-# typed in, and it is counted per pair. What the sign-off answers for is the residual: keys inside
-# a pair's own span, where no window explains them.
+# 第二个问题无法通过空值计数回答。**覆盖率应以标签声明的键集合为参照，而非以此矩阵碰巧包含的行作为参照**。若标签应有一百万行，矩阵却只输出一千行，那么即使矩阵没有任何空值，它仍然是错误的；由于缺失行根本不存在，矩阵内部也无法指出这一点。带有标签却没有特征行的 `(symbol, timestamp)` 无法用于模型评分，因此在任何模型拟合之前就会同时从所有特征族中丢失。
+#
+# 相对于该参照值出现缺口，并不一定就是缺陷，因此矩阵会先声明哪些位置允许缺失。只应用一套空值策略，并指定每行都必须有值的唯一特征；该特征的预热成本来自两个窗口相加，而非单个窗口：`zscore_126d` 对一个 126 交易周期收益再用 252 个交易周期的历史回看窗口进行标准化。因此，某个货币对必须至少有 377 个历史周期才能产生数值，而非仅 252 个 z-score 窗口所暗示的数量。若只声明外层窗口，就会把所有货币对内层窗口造成的缺失都错误地报告为缺陷。下方预算根据特征名称和配置窗口自动计算，而非手动填写，并且按货币对计数。最终核验要回答的是剩余缺口：即某个货币对自身历史区间内、无法由任何窗口解释的缺失键。
 
 # %%
 CARRIER_HORIZON = int(CARRIER.split("_")[1].rstrip("d"))
@@ -868,51 +703,31 @@ report = quality_report(
 render_quality_report(report)
 
 # %% [markdown]
-# ### Sign-off
+# <a id="sign-off"></a>
 #
-# **Coverage is 90.27% of the keys the labels declare, and every one of the 7,540 missing keys is
-# that feature warming up.** All 20 pairs lose exactly 377 sessions and not one loses 378: the
-# median and the maximum are the same number, so there is no distribution here to interpret. That
-# is `zscore_126d` needing 126 sessions of return and 252 more to standardize it over, and it is
-# the whole of the shortfall. **The residual is zero.**
+# ### 最终核验
 #
-# The uniformity is what makes the number readable. Every pair quotes on every session in this
-# panel, so a warmup that is identical across pairs is what a correct one looks like; a pair
-# short by a different amount would mean its price history starts late or has a hole, and none
-# does. **20 keys carry a feature row and no label** - one per pair, the last session, where the
-# one-session forward return has no next price.
+# **标签声明的键覆盖率为 90.27%，且缺失的 7,540 个键全部来自该特征的预热期。**20 个货币对都恰好缺少 377 个周期，没有一个缺少 378 个：中位数和最大值相同，因此没有需要解释的分布差异。这正是 `zscore_126d` 需要 126 个周期的收益再用额外 252 个周期进行标准化所造成的全部缺口**。剩余缺失为零。**
 #
-# The 90.27% is worth stating plainly rather than leaving as a percentage: a 377-session warmup
-# against a 3,874-session panel costs a tenth of the sample, and it buys the standardized
-# multi-horizon returns the model stages rank on. That is a design choice this notebook makes and
-# the reader can now see the price of.
+# 缺失数量一致，才让这一结果清晰可读。面板中每个货币对在每个交易周期都有报价，因此正确的预热期应当对所有货币对相同；若某个货币对缺失数量不同，就说明其价格历史开始较晚或存在缺口，但这里并未发现此类情况。**另有 20 个键有特征行却没有标签**——每个货币对对应其最后一个交易周期，因为一周期前向收益没有下一期价格。
+#
+# 值得明确说明 90.27% 所代表的含义，而不只是列出一个百分比：在 3,874 个交易周期的面板中，377 个周期的预热期占去约十分之一的样本，换来的是模型阶段可用于排序的标准化多预测期收益。这是本 notebook 作出的设计选择，读者现在可以看到它的代价。
 #
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **Declare how far back each feature reads before writing it.** The configuration holds one
-#   lookback and one lag per family, and the warmup assertion, the timing figure and the register
-#   table all read those declared numbers instead of re-deriving them from the code, so a window
-#   that disagrees with what was promised raises rather than passing quietly.
-# - **In a market that never closes, the aggregation is what makes a feature knowable.** A daily FX
-#   feature is available at its decision only because the session boundary is the same rollover the
-#   decision is taken at, which is why Section B asserts that boundary rather than describing it.
-# - **Check for a fitted transform by rebuilding, not by reading.** Recomputing the whole panel with
-#   the later dates removed and comparing value by value catches anything estimated across the
-#   sample, including the transforms nobody thought to flag.
-# - **Read the matrix before modelling it.** Distribution, dispersion, redundancy and decay each
-#   rule out a use: a feature with no cross-sectional spread cannot rank, and one whose ordering
-#   decays inside the rebalance cycle cannot be traded at that cadence.
+# ## 要点总结
 #
-# ### Known limitations
+# - **编写特征前声明每项特征回看多远**。配置中为每个特征族声明一个回看窗口和一个滞后期；预热断言、时序图和特征登记表都会读取这些声明值，而非从代码重新推导。因此，若实际窗口与声明不符，就会抛出异常，而不会悄悄通过。
+# - **在永不收市的市场中，正确汇总才能让特征变得可知**。日频外汇特征只有在交易周期边界与实际决策所用换日时点一致时，才能在决策时获得；因此 B 节会断言并核对该边界，而非只作说明。
+# - **通过重新构建而非阅读代码来检查是否存在拟合变换**。截去较晚日期后重建整个面板并逐值比较，能发现任何基于全样本估计的内容，包括此前没人意识到会拟合参数的变换。
+# - **建模前先查看特征矩阵**。分布、离散度、冗余性和衰减情况分别决定特征是否可用：没有横截面差异的特征无法排序；若特征的排序在再平衡周期内就已衰减，也无法按该频率交易。
 #
-# - There is no carry feature, and carry is the most thoroughly documented effect in this asset
-#   class. It needs the interest-rate differential between the two legs, which the OANDA spot feed
-#   does not carry, so the matrix says nothing about the return a position earns for being held.
-#   Every conclusion drawn downstream is a conclusion about spot dynamics alone.
-# - The dollar proxy is an equal-weighted signed average of seven pairs, not an estimated factor.
-#   It says nothing about the euro or yen blocs, which the crosses here load on as heavily.
-# - Volume on a spot feed is tick count at one venue rather than traded notional, so it is used
-#   only through the daily range and not as a participation feature.
-# - Every feature here is a rule written in advance. `04_model_based_features` adds the features
-#   that are themselves model outputs, where the rule is estimated from the data.
+# <a id="known-limitations"></a>
+#
+# ### 已知局限
+#
+# - 此处没有套息特征，而套息是该资产类别中研究记录最充分的效应。构建套息特征需要货币对两侧的利率差，而 OANDA 即期数据流不含该信息，因此矩阵无法说明持仓所赚取的收益。下游所有结论都只涉及即期价格动态。
+# - 美元代理变量是 7 个货币对收益的带符号等权平均，并非估计得到的因子。它无法描述欧元或日元板块，而此处的交叉盘也会大量暴露于这些板块。
+# - 即期数据中的成交量是单一交易场所的 tick 数，而非成交名义金额，因此这里只通过日内区间间接使用成交量，不将其作为参与度特征。
+# - 此处所有特征都是预先设定的规则。`04_model_based_features` 会增加模型自身输出的特征，其规则将从数据中估计。

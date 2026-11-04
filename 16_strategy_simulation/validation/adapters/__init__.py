@@ -1,1 +1,1 @@
-"""Framework adapters used by Chapter 16 validation notebooks."""
+"""第16章验证 notebook 使用的框架适配器。"""

@@ -14,57 +14,58 @@
 # ---
 
 # %% [markdown]
-# # Word2Vec: what a word's neighbors can and cannot tell you
+# <a id="word2vec-what-a-words-neighbors-can-and-cannot-tell-you"></a>
 #
-# **Chapter 10: Text feature engineering**
-# **Section reference**: Section 10.2, on the distributional hypothesis and Word2Vec
+# # Word2Vec：词语近邻能告诉我们什么、不能告诉我们什么
 #
-# **Docker image**: `ml4t-py312`
+# **第 10 章：文本特征工程**
+# **书中对应内容**：第 10.2 节，介绍分布假设和 Word2Vec
 #
-# > **Docker required**: this notebook uses `gensim`, which does not build against the
-# > Python version the rest of the repository runs on. Run it with:
+# **Docker 镜像**：`ml4t-py312`
+#
+# > **需要 Docker**：本 Notebook 使用 `gensim`，该程序库无法在本仓库其他部分所用的 Python 版本上构建。请使用：
 # > ```bash
 # > docker compose --profile py312 run --rm py312 python 10_text_feature_engineering/01_word2vec_training.py
 # > ```
 #
-# ## What this notebook is for
+# <a id="what-this-notebook-is-for"></a>
 #
-# Word2Vec turns one idea into a number: a word is described by the words it appears next
-# to. The idea is worth understanding twice over, because Chapter 10 applies exactly the
-# same machinery to portfolios, where a stock is described by the stocks held alongside it.
+# ## 本 Notebook 的用途
 #
-# This notebook trains the model on a small corpus of financial sentences and then asks
-# what the resulting vectors know. The answer is more interesting than a demonstration
-# that it works: co-occurrence puts words used in the same sentences close together, and
-# the words a financial writer uses in the same sentence as `profit` include `loss`. What
-# the model learns is topic, and polarity is not topic.
+# Word2Vec 将一个观点转化为数值：用一个词周围出现的其他词来描述它。理解这一观点有双重意义，因为第 10 章
+# 会将完全相同的机制应用于投资组合，用与某只股票同时持有的其他股票来描述它。
 #
-# ## Learning objectives
+# 本 Notebook 使用一个小型金融句子语料训练模型，然后考察生成的向量学到了什么。其结果比单纯展示模型能够
+# 运行更有意思：共同出现会让在同一句子中使用的词彼此接近，而金融作者会在包含 `profit` 的句子中使用
+# `loss`。模型学到的是主题，而情感倾向并非主题。
 #
-# After working through this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Train a Word2Vec model on your own sentences and say what each of its five main
-#   settings changes about the result.
-# - Read a nearest-neighbor table as evidence about what the model measures, rather than
-#   as a list of synonyms.
-# - Show why a model built from co-occurrence places opposites next to each other, and
-#   name the cases where that makes it the wrong feature.
-# - Compare a model trained on a few thousand domain sentences against one trained on
-#   billions of general ones, and say what each has that the other does not.
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
 #
-# - Section 10.2 of the chapter.
-# - A vocabulary is the set of distinct tokens a model keeps; a context window is the
-#   number of words on each side that count as a word's neighbors. Nothing else is assumed.
+# - 使用自己的句子训练 Word2Vec 模型，并说明五个主要设置分别会如何改变结果。
+# - 将近邻表解读为模型度量内容的证据，而不是同义词列表。
+# - 说明为什么基于共同出现训练的模型会将反义词放在一起，并指出在哪些情况下这会使它成为错误的特征。
+# - 比较仅用几千条领域句子训练的模型与用数十亿条通用语料训练的模型，并说明各自具备哪些对方没有的特点。
 #
-# ## Related notebooks
+# <a id="prerequisites"></a>
 #
-# - `02_asset_embeddings.py` - the same Skip-gram machinery applied to 13F portfolios
-# - `03_sentiment_evolution.py` - compares static embeddings to TF-IDF and Transformers
+# ## 前置条件
+#
+# - 先阅读本章第 10.2 节。
+# - 词汇表是模型保留的不同词元集合；上下文窗口是词语左右两侧被视为其近邻的词数。除此之外不作其他假设。
+#
+# <a id="related-notebooks"></a>
+#
+# ## 相关 Notebook
+#
+# - `02_asset_embeddings.py`：将相同的 Skip-gram 机制应用于 13F 投资组合。
+# - `03_sentiment_evolution.py`：比较静态嵌入、TF-IDF 和 Transformer。
 
 # %%
-"""Train Word2Vec on financial sentences and read what the vectors encode."""
+"""在金融句子上训练 Word2Vec，并解读向量所编码的信息。"""
 
 import contextlib
 import io
@@ -84,18 +85,17 @@ from utils.paths import get_chapter_dir
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, show_with_alt
 
-# gensim builds its Cython extensions against an older NumPy ABI and imports `scipy.linalg`
-# through a path scipy has deprecated. Both are import-time and neither can report a problem
-# with this notebook's own arithmetic. Everything else stays visible.
+# gensim 会基于较旧的 NumPy ABI 构建 Cython 扩展，并通过 scipy 已弃用的路径导入 `scipy.linalg`。这两类
+# 提示都发生在导入时，且都与本 Notebook 自身的计算无关。其他提示仍会正常显示。
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="gensim")
 warnings.filterwarnings("ignore", category=UserWarning, module="gensim")
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 SEED = 42
 
 # %%
-# Reproducibility - single source of seeds for Python random, NumPy, and (if installed) Torch.
+# 可复现性：Python random、NumPy 和（若已安装）Torch 使用同一随机种子来源。
 set_global_seeds(SEED)
 
 CONFIG = {
@@ -104,9 +104,9 @@ CONFIG = {
         "vector_size": 100,
         "window": 5,
         "min_count": 3,
-        "sg": 1,  # 1 = Skip-gram, 0 = CBOW
-        "negative": 10,  # Negative sampling
-        "workers": 1,  # Use 1 for reproducibility (workers > 1 is non-deterministic)
+        "sg": 1,  # 1 表示 Skip-gram，0 表示 CBOW
+        "negative": 10,  # 负采样数量
+        "workers": 1,  # 为保证可复现使用 1；workers > 1 时结果不确定
         "epochs": 20,
     },
     "dataset": {
@@ -120,32 +120,31 @@ print(json.dumps(CONFIG, indent=2))
 
 
 # %% [markdown]
-# ## The one assumption
+# <a id="the-one-assumption"></a>
 #
-# "You shall know a word by the company it keeps," in J. R. Firth's 1957 phrasing. Word2Vec
-# turns that into an optimization: two words that appear beside the same other words are
-# pushed toward the same vector. There are two ways to set up the prediction and they differ
-# only in direction. **Skip-gram** is given a word and predicts its neighbors; **CBOW** is
-# given the neighbors and predicts the word.
+# ## 一个基本假设
 #
-# The assumption is doing more work than it looks like. It defines similar to mean *used in
-# the same places*, and that is not the same as *means the same thing*. Where a corpus uses
-# two opposite words in the same sentence frames, the model has been told they are similar,
-# and it will say so. The rest of this notebook is largely about that gap.
+# 用 J. R. Firth 1957 年的表述来说：“一个词的意义，可以从与它相伴的词中得知。”Word2Vec 将这一观点转化
+# 为优化问题：若两个词都出现在相同的其他词附近，就将它们的向量推向彼此。预测任务有两种设置方式，区别只在
+# 方向上：**Skip-gram** 根据给定词预测其近邻；**CBOW** 则根据近邻预测该词。
+#
+# 这一假设发挥的作用比表面上看起来更大。它将“相似”定义为*出现在相同语境中*，但这并不等于*含义相同*。
+# 如果语料在相同句式中使用两个反义词，模型就会认为它们相似。接下来的 Notebook 大部分内容都在讨论这一差距。
 
 # %% [markdown]
-# ## The corpus
+# <a id="the-corpus"></a>
 #
-# The Financial PhraseBank is a few thousand sentences from financial news, each labeled for
-# sentiment by human annotators. The `sentences_allagree` subset keeps only the sentences
-# every annotator scored the same way, which is the cleanest and the smallest of the four.
-# Its size is the point of the comparison later on: this is a domain corpus, not a large one.
+# ## 语料
+#
+# Financial PhraseBank 包含数千条财经新闻句子，每条都由人工标注情绪。`sentences_allagree` 子集只保留所有
+# 标注者意见一致的句子；这是四个子集中最干净、规模也最小的一个。后续比较的重点正是它的规模：这是一个领域
+# 语料，但并不庞大。
 
 
 # %%
-# Load Financial PhraseBank
+# 加载 Financial PhraseBank
 def load_financial_phrasebank() -> pl.DataFrame:
-    """Load Financial PhraseBank dataset from canonical local storage."""
+    """从规范的本地存储中加载 Financial PhraseBank 数据集。"""
     return load_financial_phrasebank_canonical()
 
 
@@ -156,22 +155,21 @@ df.head()
 
 
 # %% [markdown]
-# Tokenization here is deliberately the simplest thing that works: lowercase, drop
-# punctuation, split on whitespace, and discard single characters. Note what it does *not*
-# do, because it shapes every result below: it keeps numbers. A corpus of earnings sentences
-# is full of them, and they will compete with words for the model's attention.
+# 此处刻意采用能够正常工作的最简单分词方式：转为小写、删除标点、按空白字符拆分，并丢弃单字符词元。需要
+# 注意它*没有*做什么，因为这会影响下方所有结果：它保留了数字。财报语料中有大量数字，它们会与词语争夺模型
+# 的注意力。
 
 
 # %%
 def tokenize(text: str) -> list[str]:
-    """Lowercase, strip punctuation, split on whitespace, drop single characters."""
+    """转为小写、删除标点、按空白字符拆分，并丢弃单字符词元。"""
     text = text.lower()
     text = re.sub(r"[^\w\s]", " ", text)
     tokens = text.split()
     return [t for t in tokens if len(t) > 1]
 
 
-# Tokenize all sentences
+# 对全部句子分词
 sentences = [tokenize(s) for s in df["sentence"].to_list()]
 print(f"Total sentences: {len(sentences):,}")
 print(f"Total tokens: {sum(len(s) for s in sentences):,}")
@@ -179,10 +177,8 @@ print("\nSample tokenized sentence:")
 print(sentences[0])
 
 # %% [markdown]
-# The fifteen most frequent tokens, before `min_count` removes anything. Function words lead,
-# as they do in any corpus. What is worth noticing is how high `eur` and `mn` sit: currency
-# and magnitude markers are among the most common tokens in this corpus, and the numbers they
-# introduce are in the vocabulary too.
+# 这是频率最高的 15 个词元，尚未应用 `min_count` 过滤。与其他语料一样，排在前面的是功能词。值得关注的是
+# `eur` 和 `mn` 的排名很高：货币和数量级标记在本语料中非常常见，它们引出的数字也进入了词汇表。
 
 
 # %%
@@ -199,22 +195,21 @@ vocab_freq = pl.DataFrame(
 vocab_freq
 
 # %% [markdown]
-# ## Training
+# <a id="training"></a>
 #
-# Five settings decide what comes out, and each answers a different question:
+# ## 训练
 #
-# - `vector_size` is how many numbers describe a word. More capacity needs more text to fill
-#   it; 100 to 300 is the usual range and this corpus does not justify the top of it.
-# - `window` is how many words on each side count as neighbors. A small window learns which
-#   words are interchangeable in a phrase; a large one learns which words share a topic.
-# - `min_count` drops words seen fewer than this many times, because a handful of occurrences
-#   cannot locate a vector.
-# - `sg` picks the direction of the prediction: 1 for Skip-gram, 0 for CBOW.
-# - `negative` is how many random words each update pushes *away*, which is what keeps the
-#   optimization from collapsing every vector onto one point.
+# 五个设置决定模型的输出，每个都对应不同的问题：
 #
-# `workers=1` is not a performance choice. More than one worker means the OS decides the
-# order updates are applied in, and the result stops being reproducible from the seed.
+# - `vector_size` 表示用于描述一个词的数值维度。容量越大，需要更多文本才能充分学习；常见范围为 100 到
+#   300，而此处语料不足以支持该范围的上限。
+# - `window` 表示词语左右两侧各有多少个词被视为近邻。较小窗口学习短语中哪些词可以互换；较大窗口学习哪些
+#   词属于相同主题。
+# - `min_count` 会丢弃出现次数少于该值的词，因为少数几次出现不足以确定一个向量的位置。
+# - `sg` 选择预测方向：1 表示 Skip-gram，0 表示 CBOW。
+# - `negative` 表示每次更新时将多少个随机词推*远*；这能防止优化过程将所有向量压缩到同一个点上。
+#
+# `workers=1` 并非为了性能。若使用多个工作线程，更新顺序将由操作系统决定，结果也就无法仅凭随机种子复现。
 
 
 # %%
@@ -238,16 +233,17 @@ print(f"Embedding shape: ({len(model.wv)}, {model.wv.vector_size})")
 
 
 # %% [markdown]
-# ## What the neighbors actually are
+# <a id="what-the-neighbors-actually-are"></a>
 #
-# The most direct question to ask a set of embeddings is which words each one sits next to.
-# Read the table below as evidence about what the model measures, not as a thesaurus.
+# ## 近邻实际表示什么
+#
+# 检验一组嵌入最直接的问题，是看每个词与哪些其他词相邻。下表应被视为模型度量内容的证据，而不是同义词词典。
 
 
 # %%
-# Build a similarity table for a fixed set of financial probe words.
+# 为固定的金融探针词构造相似度表
 def similar_words_frame(words: list[str], top_n: int = 5) -> pl.DataFrame:
-    """Return top-n similar tokens (and cosine similarity) for each probe word."""
+    """返回各探针词最相似的前 n 个词元及其余弦相似度。"""
     rows = []
     for word in words:
         if word not in model.wv:
@@ -262,37 +258,32 @@ probe_words = ["profit", "loss", "revenue", "growth", "shares", "market"]
 similar_words_frame(probe_words, top_n=5).pivot(values="neighbor", index="rank", on="probe")
 
 # %% [markdown]
-# Two things in that table are the notebook's whole argument.
+# 表格中的两点构成本 Notebook 的核心论据。
 #
-# **The nearest neighbor of `profit` is `loss`, and the nearest neighbor of `loss` is
-# `profit`.** They are not similar in meaning; they are maximally opposite. But a sentence
-# reporting one is written almost identically to a sentence reporting the other - "operating
-# profit rose to EUR ... mn" against "operating loss narrowed to EUR ... mn" - so their
-# neighbors are the same words and co-occurrence has no way to tell them apart. This is not
-# a defect in the training run; it is what the distributional hypothesis says, applied
-# honestly.
+# **`profit` 的最近邻是 `loss`，而 `loss` 的最近邻是 `profit`。** 它们含义并不相似，甚至截然相反。但报告
+# 二者的句子结构几乎相同，例如“营业利润升至……百万欧元”和“营业亏损收窄至……百万欧元”，因此它们周围的
+# 词也相同，共同出现关系无法区分二者。这并非训练过程的缺陷，而是如实应用分布假设后得到的结果。
 #
-# **Several neighbors are numbers or currency fragments.** The tokenizer kept digits and
-# `eur4`, `eur7` and bare figures are frequent enough to earn vectors of their own. They
-# attach to `profit` because they appear in the same frames it does. A production pipeline
-# either strips numeric tokens or normalizes them to a placeholder before training; this one
-# leaves them in so the effect is visible rather than hidden.
+# **一些近邻是数字或货币片段。** 分词器保留了数字，`eur4`、`eur7` 和单独的数字出现频率足够高，因此各自
+# 都获得了独立向量。它们会靠近 `profit`，是因为它们出现在相同句式中。生产流水线通常会在训练前删除数字词元，
+# 或将其归一化为占位符；此处则有意保留数字，让这一影响显现出来。
 
 # %% [markdown]
-# ## Analogies, and what a small corpus does to them
+# <a id="analogies-and-what-a-small-corpus-does-to-them"></a>
 #
-# The property Word2Vec is famous for is that some relationships behave like vector
-# addition: the vector for `king` minus `man` plus `woman` lands near `queen`. It is a
-# genuine property of the geometry, and it is also the part of the technique that scales
-# worst with corpus size, because it needs each of the four words to be well located.
+# ## 类比关系，以及小型语料对它的影响
 #
-# On a few thousand sentences they are not. Read the completions below as a check on whether
-# the arithmetic is even defined here, not as an answer to the analogy.
+# Word2Vec 广为人知的性质之一，是某些关系可以通过向量加减表示：`king` 的向量减去 `man` 的向量，再加上
+# `woman` 的向量，结果会接近 `queen`。这确实是嵌入空间的性质，但也是最受语料规模影响的部分，因为这四个词
+# 都需要有准确的向量位置。
+#
+# 只有数千条句子的语料无法充分定位这些词。下方的补全结果用于检查这里的向量运算是否有意义，而不是对类比问题
+# 给出答案。
 
 
 # %%
 def analogy_frame(triplets: list[tuple[str, str, str]], top_n: int = 3) -> pl.DataFrame:
-    """For each (a, b, c), return top completions of a - b + c."""
+    """对每组 (a, b, c)，返回 a - b + c 得分最高的补全词。"""
     rows = []
     for a, b, c in triplets:
         try:
@@ -328,15 +319,15 @@ analogy_triplets = [
 analogy_frame(analogy_triplets, top_n=3)
 
 # %% [markdown]
-# ## The same words, trained on six billion others
+# <a id="the-same-words-trained-on-six-billion-others"></a>
 #
-# GloVe on Wikipedia plus Gigaword sees roughly six billion tokens against this corpus's
-# forty thousand. The interesting comparison is not which is better but what each has: the
-# large model has enough text to separate words that this one confuses, and the small model
-# has read sentences about earnings that the large one has barely seen.
+# ## 用 60 亿条其他文本训练的同一组词向量
 #
-# The download is about 128 MB and is cached after the first run. Its progress bar streams
-# tens of thousands of lines, so it is captured rather than printed.
+# 基于 Wikipedia 和 Gigaword 训练的 GloVe 模型读取了约 60 亿个词元，而本语料只有约 4 万个。值得比较的
+# 不是哪一个更好，而是它们各自具备什么：大模型有足够文本区分本模型混淆的词，小模型则读过大量大模型几乎
+# 未见过的财报句子。
+#
+# 下载文件约 128 MB，首次运行后会缓存。下载进度条会持续输出数万行文本，因此此处会捕获这些输出，而不将其打印出来。
 
 
 # %%
@@ -371,23 +362,19 @@ for term in probe_terms:
 pl.DataFrame(comparison_rows)
 
 # %% [markdown]
-# ## The same finding, drawn
+# <a id="the-same-finding-drawn"></a>
 #
-# The neighbor table showed the effect one probe word at a time. To see whether it holds
-# across a set, take three groups a reader would separate without hesitation - words they
-# would call positive, words they would call negative, and topical financial nouns - and
-# measure every pair.
+# ## 将同一发现绘制出来
 #
-# The measurement is cosine similarity in the model's own hundred-dimensional space, drawn as
-# a matrix with the words ordered by group. Shading runs light at zero to dark at one, so if
-# these words clustered by polarity the two diagonal blocks - positive with positive, negative
-# with negative - would be darker than the off-diagonal block pairing one against the other.
+# 近邻表逐个展示了探针词的效果。若要检查这一结果在一组词中是否成立，可以选取读者毫不犹豫就会区分的三类词：
+# 通常认为具有正向含义的词、通常认为具有负向含义的词，以及表示金融主题的名词；然后计算所有词对之间的相似度。
 #
-# A projection to two dimensions would be the more familiar picture and it is the wrong tool
-# here. t-SNE preserves neighborhoods only approximately and distorts exactly the points that
-# sit at the edge of a cloud: run on these words it puts `profit` and `loss` at opposite
-# corners of the plot, which is the reverse of what cosine says about them and would make the
-# figure argue against the notebook's own printed table.
+# 度量采用模型自身 100 维空间中的余弦相似度，并以矩阵呈现，词语按类别排序。颜色从浅色的 0 逐渐加深至 1；
+# 若这些词按情感倾向聚类，则两个对角区块——正向词之间、负向词之间——应比正负词配对的非对角区块颜色更深。
+#
+# 降到二维的投影图更常见，但不适合此处。t-SNE 只能近似保留近邻关系，而且会扭曲点云边缘处的点：对这些词
+# 运行 t-SNE 后，`profit` 和 `loss` 会出现在图的相对两角；这与余弦相似度所反映的关系相反，会让图形结论与
+# Notebook 自身打印的表格相矛盾。
 
 # %%
 categories = {
@@ -412,15 +399,12 @@ print(
 )
 
 # %% [markdown]
-# Before the picture, the two numbers it has to be consistent with. Mean similarity within a
-# polarity group against mean similarity across the two, with each word's similarity to
-# itself excluded.
+# 在查看图形前，先检查需要与其保持一致的两个数值：情感倾向组内的平均相似度，以及两个组之间的平均相似度；
+# 计算时排除了每个词与其自身的相似度。
 #
-# Be precise about what this tests. It asks whether these words cluster by polarity under
-# cosine similarity, which is the property any use built on nearest neighbors or distance
-# depends on. It does not ask whether a polarity direction exists anywhere in the space: one
-# can be present and still be swamped by variation that has nothing to do with sentiment,
-# which is why a supervised classifier can find what a similarity ranking cannot.
+# 需要准确说明此处检验的内容：它检验这些词在余弦相似度下是否按情感倾向聚类，这是任何基于近邻或距离的用法
+# 所依赖的性质。它不检验向量空间中是否存在情感方向：即使存在该方向，也可能被与情绪无关的变化淹没。这正是
+# 监督分类器能够找到相似度排名无法呈现信息的原因。
 
 # %%
 groups = np.array(selected_groups)
@@ -443,7 +427,7 @@ ax.set_yticks(range(len(selected_words)))
 ax.set_xticklabels(selected_words, rotation=90, fontsize=6)
 ax.set_yticklabels(selected_words, fontsize=6)
 
-# Boundaries between the three groups, so the blocks are readable without counting words.
+# 标出三类词的分界线，便于查看矩阵区块，无须逐个数词。
 boundary = 0
 for category in list(categories)[:-1]:
     boundary += sum(1 for g in selected_groups if g == category)
@@ -463,86 +447,70 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The blocks do not separate, and the two printed means say the same thing without needing
-# the picture: under cosine similarity these words do not group by polarity, and a word is no
-# closer to others of its own polarity than to its opposites. The two darkest cells away from
-# the diagonal both sit in the block pairing the two opposite groups - `improved` against
-# `negative`, and `profit` against `loss`.
+# 各区块并未分离，打印的两个均值无需借助图形也能说明同样的结论：在余弦相似度下，这些词不会按情感倾向
+# 聚类；一个词与同一倾向词语的距离，并不比它与反义词的距离更近。主对角线以外颜色最深的两个单元，都位于
+# 两类相反词语的交叉区块：`improved` 与 `negative`，以及 `profit` 与 `loss`。
 #
-# The topical nouns behave the same way. They do not form a block of their own, because
-# `revenue` is placed by the sentences it appears in rather than by what it denotes, and
-# those sentences are the ones `profit` and `growth` appear in too.
+# 表示主题的名词也呈现出相同情况。它们没有单独形成一个区块，因为 `revenue` 的位置取决于它出现在哪些句子中，
+# 而非取决于它所指代的对象；`profit` 和 `growth` 也会出现在这些句子里。
 #
-# What the geometry does encode is which words are used in the same frames. That is a real
-# and useful signal - it is what makes a nearest-neighbor lookup a good way to expand a query
-# or find a substitutable term - and it is the wrong feature to hand a sentiment model
-# expecting the distance to mean agreement.
+# 向量几何编码的是哪些词出现在相同句式中。这是一个真实且有用的信号——它能让近邻查询成为扩展检索词或寻找
+# 可替换术语的有效方法；但对于期望距离表示情感一致性的情绪模型来说，它却是错误的特征。
 #
-# ## The same machinery, on portfolios
+# <a id="the-same-machinery-on-portfolios"></a>
 #
-# `02_asset_embeddings` does not adapt this technique to assets; it runs the same one on a
-# different corpus. The correspondence is exact term for term:
+# ## 将相同机制应用于投资组合
 #
-# | Here | There |
+# `02_asset_embeddings` 并未改造这项技术以适配资产，而是在另一种语料上运行相同的方法。两者的对应关系一一对应：
+#
+# | 这里 | 那里 |
 # |---|---|
-# | A sentence | A filer's portfolio |
-# | A word in it | A stock held in it |
-# | Words sharing a sentence are pushed together | Stocks held by the same institution are pushed together |
-# | Nearest neighbors give substitutable words | Nearest neighbors give substitutable stocks |
+# | 一个句子 | 一位申报者的投资组合 |
+# | 句子中的一个词 | 投资组合中持有的一只股票 |
+# | 同一句子中的词会被推向彼此 | 同一机构持有的股票会被推向彼此 |
+# | 近邻词可用于寻找可替换词 | 近邻股票可用于寻找可替换股票 |
 #
-# The transfer carries this notebook's finding with it. Co-holding is not similar
-# performance any more than co-occurrence is similar meaning, and two stocks a manager holds
-# as a pair trade are held together precisely because they are expected to move apart. The
-# question to bring to the next notebook is which of those two things its embedding measures.
+# 将方法迁移过去时，本 Notebook 的发现也随之成立：共同持有不代表表现相似，正如共同出现不代表含义相似；
+# 管理者作为配对交易同时持有两只股票，恰恰是因为预期它们会朝不同方向变动。下一 Notebook 要回答的问题是：
+# 资产嵌入衡量的是这两种关系中的哪一种？
 #
-# ## What static embeddings do not encode
+# <a id="what-static-embeddings-do-not-encode"></a>
 #
-# Four limits, in the order they cost you something. Each is about what the geometry carries,
-# not about what can eventually be built on it.
+# ## 静态嵌入没有编码的内容
 #
-# 1. **Polarity is not a direction in this space.** Demonstrated above: distance measures
-#    interchangeable usage, so `profit` and `loss` are close. A supervised classifier trained
-#    on labeled sentences can still separate them - `03_sentiment_evolution` does exactly
-#    that on averaged vectors - because two vectors that sit close together are still distinct
-#    points. What the labels have to supply is the direction itself, which is why an
-#    unsupervised method that ranks by similarity alone conflates the two.
-# 2. **One vector per word, whatever it meant.** `Apple` the company and `apple` the fruit are
-#    averaged into a single point, and so are `charge` the fee and `charge` the accusation.
-#    The vector alone cannot say which sense an occurrence carries, so a downstream model has
-#    to read the surrounding words to tell them apart - which is what the contextual models
-#    below do by construction rather than as a repair.
-# 3. **Nothing to say about a word it never saw.** A ticker that listed last month, a term of
-#    art absent from the corpus, and any typo are out of vocabulary and have no vector at all,
-#    not a poor one.
-# 4. **No unit above the word.** "Net loss narrowed" is positive and none of its three words
-#    is. Averaging or summing the three ignores order and negation, so composition is
-#    something the downstream model has to learn rather than something the vectors provide.
+# 以下四项局限按其造成的影响排列。每一项讨论的都是向量几何本身表达了什么，而不是基于它最终能够构建什么。
 #
-# Section 10.4's contextual models change what is encoded rather than what can be learned on
-# top: a word's vector becomes a function of the sentence it appears in, which addresses the
-# first three, and the model emits a vector for the sentence itself, which addresses the
-# fourth.
+# 1. **该空间中没有表示情感倾向的方向。** 上文已展示：距离度量的是可互换的用法，因此 `profit` 和 `loss`
+#    会彼此接近。使用标注句子训练的监督分类器仍能将它们区分开来——`03_sentiment_evolution` 正是在平均
+#    向量上这样做的——因为即使两个向量彼此接近，它们仍是不同的点。需要由标签提供的正是情感方向，因此，
+#    仅按相似度排序的无监督方法会混淆二者。
+# 2. **每个词只有一个向量，不区分其含义。** 公司名称 `Apple` 和水果 `apple` 会被平均到同一个点；表示费用
+#    的 `charge` 和表示指控的 `charge` 也是如此。单靠向量无法判断某次出现使用的是哪个词义，因此下游模型必须
+#    读取周围词语才能区分；下方的上下文模型从构造上就能做到这一点，而非事后补救。
+# 3. **模型无法表示从未见过的词。** 上个月才上市的股票代码、语料中没有的专业术语以及拼写错误都会成为未登录词，
+#    完全没有向量，而不只是向量质量较差。
+# 4. **无法表示词语之上的组合。** “Net loss narrowed”表达了正面含义，但这三个词单独都无法表达这一含义。对三者取
+#    平均或求和会忽略顺序和否定，因此组合含义必须由下游模型学习，而不是由词向量直接提供。
 #
-# ## Key takeaways
+# 第 10.4 节的上下文模型改变了被编码的内容，而不只是改变其上能够学习的内容：一个词的向量会随它所在句子
+# 而变化，从而解决前三项局限；模型还会为句子本身生成向量，从而解决第四项局限。
 #
-# 1. **Co-occurrence measures topic, not meaning.** The method places two words together when
-#    they are used in the same frames. Read a nearest-neighbor list as "used like this", and
-#    check the opposite of your target word before you trust it as a feature.
-# 2. **The tokenizer is part of the model.** Keeping numeric tokens put currency fragments
-#    among the neighbors of the most important word in the corpus. Decide what a token is
-#    before deciding what the vectors mean.
-# 3. **Corpus size buys precision, domain buys coverage.** A large general model separates
-#    words a small one confuses; a small domain model has read sentences the large one has
-#    not. Neither substitutes for the other, and the useful question is which failure your
-#    task can tolerate.
-# 4. **Reproducibility costs a worker.** More than one training thread means the update order
-#    is the OS's decision and the seed no longer determines the result.
+# <a id="key-takeaways"></a>
+#
+# ## 要点
+#
+# 1. **共同出现关系衡量的是主题，而非含义。** 如果两个词出现在相同句式中，模型就会将它们放在一起。阅读近邻
+#    列表时，应理解为“用法相似”，并在将其用作特征前检查目标词的反义词。
+# 2. **分词器也是模型的一部分。** 保留数字词元，会让货币片段成为语料中最重要词语的近邻。在判断向量含义之前，
+#    先决定如何定义词元。
+# 3. **语料规模带来精度，领域语料带来覆盖。** 大型通用模型能够区分小型模型混淆的词；小型领域模型则读过大型
+#    模型未见过的句子。两者不可互相替代，关键是你的任务可以容忍哪一种局限。
+# 4. **复现结果需要牺牲工作线程。** 使用多个训练线程后，更新顺序由操作系统决定，结果也就不再由随机种子决定。
 
 # %% [markdown]
-# The trained model and a short summary are written to the chapter's output directory. No
-# other notebook reads them - `02_asset_embeddings` trains its own model on portfolios and
-# `03_sentiment_evolution` downloads pretrained vectors - so this is here for a reader who
-# wants to load the vectors and probe them without paying for the training run again.
+# 训练得到的模型和简短摘要会写入本章的输出目录。其他 Notebook 不会读取这些文件：`02_asset_embeddings` 会
+# 使用投资组合自行训练模型，`03_sentiment_evolution` 则会下载预训练向量。因此，保留这些文件是为了让读者在
+# 不重复训练的情况下加载并探查向量。
 
 
 # %%

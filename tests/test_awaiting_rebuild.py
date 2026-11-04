@@ -1,10 +1,8 @@
-"""Guard the awaiting-rebuild skips so they cannot become permanent.
+"""防止等待重建的跳过声明永久保留。
 
-The risk with any skip mechanism is that it quietly becomes the state of the world: a third of
-the suite skipping because nobody removed the declarations. These tests make that visible.
+任何跳过机制都有这样的风险：它会悄然成为常态，因为无人删除声明，导致三分之一的测试套件一直被跳过。这些测试会把问题显现出来。
 
-A declaration whose condition the registry already satisfies is a failure, not a warning. It
-means the input exists, the notebook could run, and the skip is now hiding it.
+如果 registry 已满足某项声明中的条件，这属于失败，而不是警告。这意味着输入已经存在，notebook 可以运行，而跳过声明正在把它隐藏起来。
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ def _declarations() -> dict[str, dict]:
 
 
 def test_every_declaration_is_well_formed():
-    """`needs.of` is required and `needs` must name something checkable."""
+    """必须提供 `needs.of`，并且 `needs` 必须指明可检查的对象。"""
     for key, declaration in _declarations().items():
         needs = declaration.get("needs")
         assert isinstance(needs, dict), f"{key}: awaiting_rebuild.needs must be a mapping"
@@ -42,10 +40,9 @@ def test_every_declaration_is_well_formed():
 
 @pytest.mark.parametrize("key", sorted(_declarations()))
 def test_declaration_has_not_outlived_its_reason(key):
-    """The declared input is still missing.
+    """声明所需的输入仍然缺失。
 
-    When the rebuild produces it this fails, which is the signal to delete the declaration. The
-    test the skip was covering then runs on its own, with no other edit.
+    重建流程生成该输入后，本测试就会失败，这正是删除该声明的信号。被跳过声明覆盖的测试随后会自行运行，无需其他修改。
     """
     reason = unmet_reason(_declarations()[key])
     assert reason is not None, (
@@ -55,11 +52,9 @@ def test_declaration_has_not_outlived_its_reason(key):
 
 
 def test_skips_stay_a_minority():
-    """A ceiling on how much of the suite may be waiting at once.
+    """限制测试套件中同时等待重建的比例。
 
-    Not a substitute for the per-declaration check above, which is what actually retires them.
-    This catches the failure mode where declarations accumulate faster than the rebuild retires
-    them, before it reaches a third of the suite.
+    这不能替代上方逐项检查；真正移除声明的是该检查。此处用于捕捉声明累积速度超过重建清理速度的情况，避免等待重建的测试达到套件的三分之一。
     """
     overrides = yaml.safe_load(OVERRIDES_PATH.read_text()) or {}
     waiting = len(_declarations())

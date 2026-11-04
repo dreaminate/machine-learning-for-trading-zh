@@ -14,27 +14,25 @@
 # ---
 
 # %% [markdown]
-# # Causal DML for US Firm Characteristics
+# <a id="causal-dml-for-us-firm-characteristics"></a>
 #
-# This notebook asks whether 12-to-2-month momentum predicts next-month returns after conditioning
-# on four observed risk characteristics. It uses expanding-window double machine learning (DML),
-# keeps every firm at a decision month on the same side of each fold boundary, and leaves the final
-# 2016 holdout out of the analysis entirely. What the estimate and the two uncertainty checks come
-# to is read off the row the run registers.
+# # 美国公司特征的因果 DML
 #
-# **Learning objectives**
+# 本笔记本考察在控制四项已观测风险特征后，12 至 2 个月动量能否预测下个月收益。它使用扩展窗口双重机器学习（DML），并确保每个决策月份中的所有公司都落在每个折边界的同一侧；最终的 2016 年留出期完全不参与分析。估计结果和两项不确定性检验的结果均从本次运行登记的行中读取。
 #
-# - Residualize momentum and returns with nuisance models fit on earlier decision months.
-# - Compare the adjusted effect with naive OLS on the exact same out-of-fold sample.
-# - Use panel-robust inference and an entity-aware block-permutation refutation.
-# - Distinguish a conditional causal estimate from proof that all confounding is observed.
+# **学习目标**
 #
-# **Book reference:** Chapter 15, cross-dataset causal evidence.
+# - 使用较早决策月份上拟合的干扰模型，对动量和收益进行残差化。
+# - 在完全相同的折外样本上，将调整后的效应与朴素 OLS 进行比较。
+# - 使用面板稳健推断，以及考虑实体身份的区块置换反证检验。
+# - 区分条件因果估计与“已观测到所有混杂因素”的证明。
 #
-# **Prerequisites:** `03_financial_features` and `04_evaluation`.
+# **书中对应内容：**第 15 章，跨数据集因果证据。
+#
+# **前置内容：**`03_financial_features` 和 `04_evaluation`。
 
 # %%
-"""Panel-aware causal DML that leaves the final holdout out of the analysis."""
+"""面向面板数据、并将最终留出期排除在分析之外的因果 DML。"""
 
 import warnings
 
@@ -45,12 +43,7 @@ from case_studies.research import causal_supersedes, open_study, primary_label
 from utils.modeling import load_configs
 from utils.style import COLORS, add_message_title
 
-# `matplotlibrc` turns constrained layout on for every figure in this repo, and
-# `add_message_title` reserves the title pad through `tight_layout`, so the two together
-# warn on every figure. The warning is raised from the kernel's own scratch module, which
-# puts a `/tmp/ipykernel_<pid>/` path into the committed cell output; the sanitizer cannot
-# rewrite it and refuses to stamp the notebook. Filtered by message rather than by a bare
-# `filterwarnings("ignore")`, so a warning about the analysis still reaches the reader.
+# `matplotlibrc` 会为本仓库的每幅图启用 constrained layout，而 `add_message_title` 又通过 `tight_layout` 预留标题边距；二者同时使用时，每幅图都会产生警告。该警告来自内核自己的临时模块，因此会把 `/tmp/ipykernel_<pid>/` 路径写入提交的单元格输出；清理器无法改写该路径，因而拒绝盖章。这里按警告消息筛选，而不是直接使用 `filterwarnings("ignore")`，这样与分析有关的警告仍会传达给读者。
 warnings.filterwarnings("ignore", message="The figure layout has changed to tight")
 
 # %% tags=["parameters"]
@@ -60,43 +53,21 @@ WORKSPACE: str = ""
 PREVIEW_REDUCTIONS: dict = {}
 LABEL = ""
 CONFIG_NAME = ""
-# The causal identity this run retires, as a bare hash. The source component of that identity
-# is `CAUSAL_RUNNER_VERSION`, a declared integer in `case_studies/utils/causal.py`; nothing
-# hashes the file itself. So an edit to the estimator moves the identity only if that constant
-# is raised by hand, and an edit that changes a registered value without raising it leaves the
-# next run to hit the cache and serve the old number under the new code. Once it is raised the
-# same fit resolves to a new identity, and two current identities for one label make
-# `CausalResult.one` unresolvable. Registration refuses the write rather than leaving the
-# ambiguity for a downstream notebook to hit hours later, so a refit has to say here which
-# identity it replaces. Empty means the fit must leave exactly one current identity on its own.
-# Papermill passes parameters through as strings, which is why this is a str and not a
-# mapping.
-# Retired by this run: the block-permutation refutation now compares the HAC t-statistic
-# rather than the raw effect, so CAUSAL_RUNNER_VERSION moved and every causal identity with
-# it. The rows named here hold a p-value computed on the shrunken placebo effects; this run
-# supersedes them rather than correcting them, because the statistic is different, not the
-# arithmetic. Read out of each registry's current canonical identity per label, 2026-09-10.
+# 本次运行要替代的因果身份，以纯哈希表示。该身份的来源组成部分是 `CAUSAL_RUNNER_VERSION`，即 `case_studies/utils/causal.py` 中声明的整数；系统不会对文件本身计算哈希。因此，只有手动提高该常量，估计器修改才会改变身份；若修改使登记值变化却没有提高常量，下次运行就会命中缓存，并在新代码下返回旧数值。提高常量后，同一拟合会解析为新身份；同一标签若同时存在两个当前身份，`CausalResult.one` 就无法解析。注册过程会拒绝写入，而不是把歧义留给下游笔记本数小时后再遇到，因此重新拟合时必须在此说明要替代哪个身份。留空表示拟合后该标签必须恰好只保留一个当前身份。Papermill 会将参数作为字符串传递，因此此处类型为 str，而不是映射。
+# 本次运行替代的旧值：区块置换反证检验现在比较 HAC t 统计量，而非原始效应，因此 CAUSAL_RUNNER_VERSION 及所有因果身份均已更新。此处列出的行包含基于收缩后的安慰剂效应计算的 p 值；本次运行会替代这些行，而不是纠正它们，因为变化的是统计量，而非算术。该值于 2026-09-10 从各注册表中每个标签当前的标准身份读取。
 SUPERSEDES_CAUSAL: str = "96b84e61bab8"
 
 # %%
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
 # %% [markdown]
-# ## 1. The request
+# <a id="1-the-request"></a>
 #
-# A causal request names three things: the method, the label whose return is the outcome, and the
-# configuration that carries the DML budget. Everything else the analysis needs comes from the
-# case study's own declarations and is resolved below rather than chosen here.
+# ## 1. 请求
 #
-# The label is the one the strategy chapters trade, and the configuration is the first the case
-# study declares for it. **Its `max_samples` does not apply here.** A canonical request resolves
-# the full declared population, and a row cap reaches the resolver only through
-# `preview_reductions`, which a canonical request may not carry; the resolved spec records
-# `max_samples: 0` accordingly. The preset still declares one because six case-study DML stages
-# have not migrated to this path and read it as their own default. What that changes for this
-# notebook is the size of the analysis: under a cap, the estimate is computed on the most recent
-# whole decision months that fit beneath it - the last two years of the panel - rather than on all
-# of it.
+# 因果请求包含三个名称：方法、作为结果变量的收益标签，以及承载 DML 预算的配置。分析所需的其他内容都来自案例自身的声明，并会在下方解析，而非在此处选择。
+#
+# 该标签是策略章节实际交易所用的标签，配置则是案例为其声明的第一个配置。**这里不使用其 `max_samples`。** 标准请求会解析完整的已声明总体；样本行数上限只能通过 `preview_reductions` 传给解析器，而标准请求不能携带该参数，因此解析后的规格相应记录 `max_samples: 0`。预设仍声明了一个上限，因为案例中有六个 DML 阶段尚未迁移到这条路径，并将其作为各自的默认值读取。对本笔记本而言，该设置会改变分析样本规模：若启用上限，估计将使用最靠近当前时点且完整纳入上限的决策月份——面板最后两年——而不是使用全部样本。
 
 # %%
 label = LABEL or primary_label(study)
@@ -107,11 +78,7 @@ request = study.causal(
     config_name=config_name,
     execution_tier=EXECUTION_TIER,
     preview_reductions=PREVIEW_REDUCTIONS,
-    # The declared hash is only meaningful where this registry already holds a current
-    # identity for the label. A reader's clone holds no causal rows at all, and naming a
-    # predecessor that does not exist fails at registration, after the fit and every placebo
-    # refit have been paid for. The resolution lives in shared code so no notebook branches
-    # on the tier.
+    # 声明的替代哈希只有在此注册表已有该标签的当前身份时才有意义。读者的克隆仓库中没有任何因果记录；若指定了不存在的前序身份，注册时就会失败，而此时模型拟合和全部安慰剂重拟合的成本都已产生。解析逻辑位于共享代码中，因此笔记本无需按执行等级分支处理。
     supersedes=causal_supersedes(
         study,
         SUPERSEDES_CAUSAL,
@@ -125,17 +92,13 @@ print(f"{request.method} | label {label} | configuration {config_name}")
 print(f"Causal identity: {resolved.identity}")
 
 # %% [markdown]
-# ## 2. What the resolver decided
+# <a id="2-what-the-resolver-decided"></a>
 #
-# Resolving reads the panel, seals it against the holdout, and fixes every quantity the estimate
-# depends on before a single model is fit. Two of those quantities are the sample: `n_rows` and
-# `n_timestamps` describe the analysis frame after the seal, and the seal is per firm, so a firm
-# that does not hold more observations than the buffer contributes nothing rather than dragging
-# the boundary back for everyone.
+# ## 2. 解析器的决策
 #
-# `holdout_endpoint_cutoff` is the loosest of the per-firm cutoffs, which is the honest scalar to
-# record when each firm is sealed against its own: no firm retains a row at or after its own
-# cutoff, and none of those cutoffs is later than this one.
+# 解析时会读取面板、按留出集边界封住样本，并在拟合任何模型前固定估计所依赖的所有量。其中两项描述样本：封存后的分析框架包含多少行（`n_rows`）和多少个时间戳（`n_timestamps`）。封存按公司分别进行，因此观测数不超过缓冲期的公司不会贡献样本，也不会使所有公司的边界一起后移。
+#
+# `holdout_endpoint_cutoff` 是各公司封存截止点中最宽松的一个；各公司分别按自身边界封存时，记录这一标量是诚实的概括：没有公司保留自身截止点当日或之后的行，而且这些截止点都不会晚于该值。
 
 # %%
 spec = resolved.spec
@@ -157,44 +120,20 @@ design = pl.DataFrame(
 design
 
 # %% [markdown]
-# ### The embargo, the permutation block and the outcome horizon answer different questions
+# <a id="the-embargo-the-permutation-block-and-the-outcome-horizon-answer-different-questions"></a>
 #
-# The **embargo** separates a fold's training months from its test months, so a label still running
-# at the end of training cannot also be scored in test. The **permutation block** is the scale of
-# serial dependence the placebo has to leave intact: shuffling in blocks shorter than that scale
-# pulls dependent observations apart, and the placebo degrades towards an independent draw, which
-# is the permutation that is too easy to pass and therefore establishes nothing. The **outcome
-# horizon** is how far past its own timestamp a label resolves, and it sets the floor on the
-# Newey-West bandwidth, because that is the span over which consecutive outcomes overlap.
+# ### 禁运期、置换区块和结果期限回答不同问题
 #
-# The three are separate numbers here and the table below prints all of them, counted in the
-# panel's own observations. `labels.buffer` is `1M`, one observation on a monthly panel.
-# `labels.horizons` declares `0D` for this label: the release pairs characteristics observed at
-# the close of one month with the return earned over the next and dates the row by the month the
-# return was earned, so the outcome is already realised on the timestamp its row carries and no
-# two labels overlap at all. `label_horizon_steps` reads 1 rather than 0 because the step count
-# floors at one observation - a span shorter than a bar still covers the bar it resolves inside -
-# so read that column as the floor and the `0D` declaration as the statement about overlap. With
-# no overlap the bandwidth falls to the sample-size rule.
+# **禁运期（embargo）**将一个折中的训练月份与测试月份隔开，避免训练期末尚未确定的标签也进入测试评分。**置换区块**决定安慰剂检验要保留多大尺度的序列相关性：若打乱的区块短于该尺度，就会拆开相依观测，使安慰剂样本退化为近似独立抽样；这种置换太容易通过，因此不能说明任何问题。**结果期限**表示标签在自身时间戳之后多久才确定，并设定 Newey-West 带宽下限，因为这就是相邻结果发生重叠的区间长度。
 #
-# The block is neither of those. The treatment is a cumulative return from twelve months back to
-# two months back, so it is autocorrelated over its whole construction window whatever the label
-# does, and `block_size_basis` records which of the two quantities the block was taken from.
-# `causal.treatment_window` in `config/setup.yaml` declares that window rather than inferring it,
-# because guessing which element of a window list a column was built from puts a wrong number
-# behind a right-looking one.
+# 这里三者是彼此独立的数值，下表会按面板自身的观测单位分别列出。`labels.buffer` 为 `1M`，即月度面板中的一个观测期。
+# 此标签的 `labels.horizons` 声明为 `0D`：数据发布将一个月收盘时观测到的特征与随后一个月取得的收益配对，并按收益实际发生的月份标记该行日期，因此结果在行所带时间戳上已经实现，标签之间没有任何重叠。`label_horizon_steps` 显示 1 而不是 0，因为步数下限为一个观测期——短于一个 bar 的期限仍覆盖其内实现结果的那个 bar——因此该列表示下限，而 `0D` 声明才表示没有重叠。没有重叠时，带宽由样本量规则决定。
 #
-# **Sizing the block from the label buffer instead would under-size it.** The buffer is one month
-# here, and permuting a twelve-month momentum measure in one-month blocks is close enough to an
-# independent shuffle of momentum against time that the p-value does not mean what it reads as,
-# and the refutation registered under it would be weaker than it looks. Assembling the
-# registration call by hand has the same character: a wrapper that writes no `identity_version`,
-# which `current_causal_identities` requires, leaves rows that resolve for nobody. Resolving the
-# request here avoids both - the block and the identity are decided in shared code, once, for
-# every case study that runs DML.
+# 区块大小不属于上述任一时长。处理变量是从十二个月前累计到两个月前的收益，因此无论结果标签如何，它在自身完整构造窗口内都存在自相关；`block_size_basis` 记录区块大小依据的是哪一项。`config/setup.yaml` 中的 `causal.treatment_window` 会显式声明该窗口，而不是通过推断得到，因为猜测某列对应窗口列表中的哪一项，可能让一个看起来合理的数字实际错误。
 #
-# The observed cadence is recorded as well, which is what lets a hole in a firm's history end a
-# block rather than be permuted across.
+# **若按标签缓冲期设定区块，区块就会过短。** 此处缓冲期为一个月；用一个月区块置换十二个月动量，近似于将动量与时间独立打乱，因此 p 值不再具有其表面含义，基于它登记的反证结果也会比看起来更弱。手工组装登记调用会产生类似问题：若包装器没有写入 `identity_version`，而 `current_causal_identities` 要求该字段，这些记录就无法被任何请求解析。此处解析请求可同时避免这两种问题：区块大小和身份都由共享代码统一决定，供每个运行 DML 的案例使用。
+#
+# 观测频率也会记录下来，使公司历史中的缺口能够结束一个区块，而不会被跨越后参与置换。
 
 # %%
 refutation_design = pl.DataFrame(
@@ -211,48 +150,29 @@ refutation_design.select(
 )
 
 # %% [markdown]
-# ## 3. Fit, refute and register
+# <a id="3-fit-refute-and-register"></a>
 #
-# Each fold trains on earlier months and scores later months after the embargo. Driscoll-Kraay
-# inference aggregates the second-stage score by month, allowing general dependence across firms at
-# the same decision time. The naive comparison uses exactly the rows with out-of-fold DML
-# residuals. The placebo then permutes each firm's treatment history in contiguous blocks and
-# refits, which is the expensive part of the call.
+# ## 3. 拟合、反证并登记
 #
-# Causal DML has its own registry table because it estimates a treatment effect rather than a
-# cross-sectional prediction score. Everything that would change the estimate is in the identity
-# printed above: the fold and embargo geometry, the placebo design and its seed, the outcome
-# horizon, the configuration the case study declares, and the sealed sample. Two runs that differ
-# in any of them are two identities rather than one row overwriting another. Re-running this
-# notebook against a registry that already holds the identity serves the row from the registry
-# instead of refitting.
+# 每折使用较早月份训练，并在禁运期之后的较晚月份评分。Driscoll-Kraay 推断按月汇总第二阶段得分，因此允许同一决策时点上公司之间存在一般形式的依赖。朴素比较只使用与折外 DML 残差完全相同的行。之后，安慰剂检验会按连续区块置换每家公司的处理变量历史并重新拟合，这是该调用中耗费最大的部分。
+#
+# 因果 DML 使用独立的注册表，因为它估计的是处理效应，而非横截面预测分数。所有会改变估计结果的内容都包含在上方打印的身份中：折和禁运期结构、安慰剂设计及其随机种子、结果期限、案例声明的配置，以及封存后的样本。任何一项不同，都会形成不同身份，而不是覆盖同一行。若在已有该身份的注册表上重新运行，笔记本会从注册表读取记录，而不会重新拟合。
 
 # %%
 result = resolved.run()
 metrics = result.metrics
 if not result.complete:
-    # A run whose placebo refits mostly failed registers a null p-value, and every number
-    # below would then be formatted from a null. The stop matters more than the
-    # formatting: the row is already in the registry, so the next run reads it from the
-    # cache and nothing recomputes the refutation that went missing.
+    # 若安慰剂重拟合大多失败，登记结果中的 p 值将为空值，下方所有数值格式化时也会遇到空值。停止流程比格式化更重要：该行已写入注册表，因此下次运行会从缓存读取，而不会重新计算缺失的反证结果。
     raise ValueError(
         f"causal identity {result.hash} registered an incomplete result - "
         f"n_obs={metrics.get('n_obs')}, effect={metrics.get('dml_effect')}, "
         f"refutation_p={metrics.get('refutation_p')}. Delete the row and re-run rather "
         "than reading it."
     )
-# The draw count is a separate question from completeness: it arrived with a migration,
-# so a row written before that column existed carries None there whatever its run did.
-# Completeness cannot require it without condemning those rows, which leaves the two
-# numbers derived from it - the p-value's floor and the verdict - to be reported as
-# unavailable here rather than computed from a null.
+# 抽样次数是独立于结果完整性的另一项信息；该字段随一次迁移才加入，因此在字段存在前写入的行无论当时运行如何，都会在此处记录为 None。若将该字段列为完整性必需项，就会把这些旧行判为不完整；因此，由此计算的两个数值——p 值下限和判定结果——在此应报告为不可用，而不是基于空值进行计算。
 draws = metrics.get("refutation_n_successful")
 placebo_p_floor = 1.0 / (draws + 1) if draws is not None else None
-# A null p-value reaches this point as a COMPLETE row, so the stop above does not catch it: a
-# configuration that asks for no placebos is complete without one by contract
-# (research/causal.py, `requested == 0`). Formatting it would raise from inside the figure's
-# subtitle, after the row was registered and after the axes were drawn - the same trap the draw
-# count on the line above already avoids, which is why it is avoided the same way.
+# 空 p 值可能来自 COMPLETE 行，因此上方的停止逻辑不会捕获它：按约定，不要求安慰剂检验的配置即使没有 p 值也算完整（research/causal.py 中 `requested == 0`）。若此时尝试格式化 p 值，图形坐标轴绘制完、结果行登记后，才会在图形副标题中抛出错误。这与上方抽样次数代码所避免的问题相同，因此这里也用同样方式处理。
 refutation_p = metrics["refutation_p"]
 refutation_clause = (
     "no permutation test was run"
@@ -263,10 +183,11 @@ refutation_clause = (
 print(f"Registered causal identity: {result.hash} ({result.execution_tier})")
 
 # %% [markdown]
-# ## 4. Adjusted and naive estimates use the same sample
+# <a id="4-adjusted-and-naive-estimates-use-the-same-sample"></a>
 #
-# A difference between the two estimates measures sensitivity to the observed confounder set. It
-# does not establish that conditional ignorability, overlap, or no-interference assumptions hold.
+# ## 4. 调整估计与朴素估计使用相同样本
+#
+# 两个估计值之间的差异衡量了结果对已观测混杂因素集合的敏感性；它并不能证明条件可忽略性、重叠性或无干扰假设成立。
 
 # %%
 effect_table = pl.DataFrame(
@@ -280,22 +201,13 @@ effect_table = pl.DataFrame(
 effect_table
 
 # %% [markdown]
-# ## 5. Read the estimate against its own uncertainty
+# <a id="5-read-the-estimate-against-its-own-uncertainty"></a>
 #
-# The band below is the DML coefficient plus and minus 1.96 Driscoll-Kraay standard errors, which
-# is a normal-approximation reading of that standard error and **not** the interval implied by the
-# registered `p_hac`: that p-value comes from a Student-t on the second-stage period count, which
-# the registry does not carry, so an exact inversion is not available to a reader of the row. The
-# two agree closely at this many periods and are not the same statement, and the band is drawn
-# from the quantity that is recorded. The naive estimate is a point on the same axis because it is
-# computed on the same rows, so the distance between them is the adjustment rather than a
-# difference in sample. Both are monthly effects in basis points.
+# ## 5. 结合估计本身的不确定性解读结果
 #
-# Every number in this figure is read back from the registered row, so it redraws identically
-# whether this run fitted the model or the registry served it. The placebo draws themselves are
-# not persisted - the row records the empirical p-value and how many refits succeeded - so the
-# refutation is reported as those two numbers rather than as a histogram that a re-run could not
-# reproduce.
+# 下方区间为 DML 系数加减 1.96 个 Driscoll-Kraay 标准误；它是对该标准误的正态近似解读，**并非**登记的 `p_hac` 所隐含的区间：该 p 值基于第二阶段的期间数计算 Student-t 分布，而注册表没有保存期间数，因此读者无法从该行精确反推区间。在当前期间数下，二者数值接近，但含义并不相同；图中区间依据实际记录的量绘制。朴素估计也位于同一坐标轴上，因为它使用相同的行，因此两者的距离反映调整幅度，而非样本差异。两者都是以基点表示的月度效应。
+#
+# 图中的每个数值都从已登记行中读取，因此无论本次运行实际拟合了模型，还是由注册表返回结果，重新绘制都会得到相同图形。安慰剂抽样本身不会持久化——该行只记录经验 p 值和成功重拟合次数——因此反证结果以这两个数值报告，而不绘制无法在重跑时复现的直方图。
 
 # %%
 effect_bps = metrics["dml_effect"] * 10_000
@@ -333,13 +245,11 @@ fig.tight_layout(rect=(0, 0, 1, 0.82))
 fig.show()
 
 # %% [markdown]
-# ## What the run produced
+# <a id="what-the-run-produced"></a>
 #
-# One cell, so every number this notebook publishes is in one place and moves together on a re-run.
-# `placebo_p_floor` is one over the number of successful placebo draws plus one, the smallest
-# p-value a permutation test of this size can report. `refutation_class` is derived from the
-# p-value and that draw count together, so a run whose draws could not have rejected at all is
-# not reported as having failed to reject.
+# ## 本次运行的结果
+#
+# 所有数值集中在一个单元格中，因此重新运行时，本笔记本发布的结果会一并更新。`placebo_p_floor` 等于 1 除以成功安慰剂抽样次数加 1，是该规模置换检验所能报告的最小 p 值。`refutation_class` 根据 p 值和抽样次数共同推导，因此若抽样次数不足以产生拒绝结果，就不会将其报告为“未能拒绝”。
 
 # %% tags=["results"]
 pl.DataFrame(
@@ -359,26 +269,14 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## Takeaways
+# <a id="takeaways"></a>
 #
-# - This is a development-stage robustness diagnostic for the momentum signal. Prediction and
-#   strategy selection are downstream tasks and read different evidence.
-# - Read the coefficient against its Driscoll-Kraay standard error rather than against zero: that
-#   standard error allows for dependence along time and across firms at the same decision month,
-#   which an IID standard error on a panel this wide does not.
-# - Naive OLS and the adjusted estimate are computed on the same out-of-fold rows, so the gap
-#   between them measures sensitivity to the observed confounder set rather than two estimators
-#   reading different numbers of observations.
-# - The permutation p-value cannot fall below its floor however extreme the estimate is, so a value
-#   at the floor is a bound and not a measurement. A block permutation disturbs the timing of the
-#   treatment; it does not disturb confounding.
-# - The block spans the treatment's own construction window, so what the placebo holds fixed is the
-#   dependence a twelve-to-two-month momentum measure carries, and the p-value is readable as a
-#   statement about timing. That changes what the number means rather than guaranteeing the number
-#   moves: a permutation test can report the same value for a sound reason and an unsound one, and
-#   it is the block, not the p-value, that says which of the two is on offer.
-# - Read the refutation against the coefficient's own uncertainty rather than on its own. Where
-#   the estimate is not separable from zero by its Driscoll-Kraay standard error, a placebo test
-#   of that estimate could not have said much whichever way it came out.
-# - Conditioning on Beta, IdioVol, LME and Variance does not establish that conditional
-#   ignorability, overlap or no-interference hold. Every step above ends before the 2016 holdout.
+# ## 要点
+#
+# - 这是开发阶段对动量信号进行的稳健性诊断。预测和策略筛选属于下游任务，依据的证据也不同。
+# - 应结合 Driscoll-Kraay 标准误解读系数，而不是只与零比较：该标准误允许时间方向上的依赖，也允许同一决策月各公司之间存在依赖；对如此宽的面板使用 IID 标准误则无法做到这一点。
+# - 朴素 OLS 和调整后估计使用相同的折外行，因此二者差距衡量的是对已观测混杂因素集合的敏感性，而不是两个估计器使用了不同数量的观测。
+# - 无论估计值多极端，置换检验的 p 值都不能低于其下限；因此，落在下限处的数值是界限，而非测量值。区块置换会扰动处理变量的时间顺序，但不会扰动混杂因素。
+# - 区块长度覆盖处理变量自身的构造窗口，因此安慰剂检验保留的是 12 至 2 个月动量所带有的依赖结构；p 值可解读为关于时间顺序的陈述。这改变的是数值的含义，并不保证数值一定变化：置换检验可能因合理或不合理的原因报告相同数值；决定所提供的是哪种检验的是区块设计，而非 p 值本身。
+# - 应将反证结果与系数自身的不确定性一起解读，而非孤立看待。若按 Driscoll-Kraay 标准误，估计值与零无法区分，那么无论安慰剂检验结果如何，它都无法提供太多信息。
+# - 控制 Beta、IdioVol、LME 和 Variance 并不能证明条件可忽略性、重叠性或无干扰假设成立。上述流程全部止于 2016 年留出期之前。

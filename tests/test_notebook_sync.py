@@ -1,4 +1,4 @@
-"""Gate: a committed notebook must be its current .py executed in production.
+"""门禁：已提交 notebook 必须由当前 ``.py`` 源文件按生产参数执行得到。
 
 Stamped notebooks carry ``metadata.ml4t_provenance`` recording the git blob of the
 paired ``.py`` they were executed from and whether the run used production

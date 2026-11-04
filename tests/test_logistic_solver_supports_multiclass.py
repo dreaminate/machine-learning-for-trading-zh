@@ -1,23 +1,12 @@
-"""No shared logistic preset may pin `liblinear`, because these labels are multiclass.
+"""共享逻辑回归预设不得固定使用 `liblinear`，因为这些标签是多分类的。
 
-Four case studies fit the `logistic_l1_*` presets, and their direction labels take three
-values (-1, 0, 1) rather than two. scikit-learn 1.8 makes multiclass `liblinear` a hard
-error, and #740 already moved this repo's floor to 1.7, so the deprecation is one release
-away from breaking every one of them.
+四个案例研究会拟合 `logistic_l1_*` 预设，其方向标签包含三个取值（-1、0、1），而非两个。scikit-learn 1.8 会将多分类 `liblinear` 变成硬错误；#740 已将本仓库的最低版本提高到 1.7，因此再过一个版本，弃用项就会导致上述所有案例研究无法运行。
 
-Speed is the second reason and it is the one that was actually costing time. `liblinear` is
-single-threaded coordinate descent scaling about N^1.4 on this data. Measured on
-nasdaq100_microstructure's `fwd_dir_15m` panel, L1 at C=100: 144.4 s at 400k rows and 716.9 s
-at 1.2M, against 11.0 s and 44.8 s for `saga` at `tol=1e-2`. That extrapolates to roughly
-eight hours per configuration at the full 16.9M rows against about twenty minutes - and
-`06_linear` did run 7h23m before being killed with exactly these two configurations
-unfinished.
+第二个原因是速度问题，这也是实际耗时的来源。`liblinear` 使用单线程坐标下降，在此数据上的复杂度约为 N^1.4。对 nasdaq100_microstructure 的 `fwd_dir_15m` 面板进行测量，C=100 时 L1 在 400k 行上耗时 144.4 秒，在 1.2M 行上耗时 716.9 秒；而 `saga` 在 `tol=1e-2` 时分别耗时 11.0 秒和 44.8 秒。按此推算，完整 16.9M 行数据下每个配置约需 8 小时，而 saga 约需 20 分钟；事实上，`06_linear` 曾运行 7 小时 23 分钟后被终止，当时恰好还剩这两个配置未完成。
 
-`OneVsRestClassifier(liblinear)` is the fix this test is written to refuse. It silences the
-deprecation while preserving the objective exactly, because liblinear multiclass already is
-one-vs-rest - so it keeps the eight hours.
+本测试要拒绝的补救方案正是 `OneVsRestClassifier(liblinear)`。它能在完全保留目标函数的情况下消除弃用警告，因为 liblinear 多分类本就采用 one-vs-rest；因此这种方案仍会耗时 8 小时。
 
-Refs ml4t/agent-workspace#1040.
+参考：ml4t/agent-workspace#1040。
 """
 
 from __future__ import annotations
@@ -28,20 +17,14 @@ import pytest
 import yaml
 
 PRESETS = Path(__file__).resolve().parents[1] / "case_studies" / "config" / "logistic"
-# The tolerance is split by where the penalty binds, and both halves are measured.
+# 根据惩罚项开始生效的区间设置两档容差，并分别进行测量。
 #
-# Weakly penalised (C >= 1): saga needs a LOOSER tolerance than coordinate descent to
-# converge at all. At 1e-4 and 1e-3 it hits the iteration cap at every size tried; at 1e-2 it
-# converges in 22 to 29 iterations, the count liblinear needs at 1e-4.
+# 弱惩罚（C >= 1）：saga 需要比坐标下降更宽松的容差才能收敛。在 1e-4 和 1e-3 时，所有测试规模都会达到迭代上限；在 1e-2 时，22 至 29 次迭代即可收敛，与 liblinear 在 1e-4 时所需次数相近。
 #
-# Strongly penalised (C <= 0.1): 1e-2 converges but leaves coefficients stranded NEAR zero
-# rather than AT zero, and `coef_ != 0` counts those as live. At C=0.01 that is 24 exact
-# zeros against 52 below 1e-8, where liblinear has 40 of each. At 1e-3 the two counts agree
-# and saga is more sparse than liblinear at every C measured. Sparsity is the entire point of
-# the small-C end of this sweep, so it gets the tighter tolerance.
+# 强惩罚（C <= 0.1）：1e-2 虽能收敛，但系数只是接近零，而非恰为零；因此 `coef_ != 0` 会将这些系数视为非零。在 C=0.01 时，有 24 个精确零值，另有 52 个小于 1e-8 的值；而 liblinear 两类各有 40 个。在 1e-3 时，两种算法的计数相同；在所有已测 C 值上，saga 都比 liblinear 更稀疏。本扫描较小 C 区间的目的正是获得稀疏性，因此此区间使用更严格的容差。
 LOOSE_TOL = 0.01
 TIGHT_TOL = 0.001
-# Where the penalty starts binding hard enough for the stranding to matter.
+# 惩罚项从此处开始强到足以使系数残留问题产生影响。
 TIGHT_TOL_MAX_C = 0.1
 
 
@@ -54,7 +37,7 @@ def _presets() -> list[Path]:
 
 
 def test_the_l1_presets_are_present() -> None:
-    """A guard over an empty glob passes without checking anything."""
+    """若 glob 为空，门控就会不经检查直接通过。"""
     assert len(_presets()) >= 6, f"expected the six shared L1 presets, found {_presets()}"
 
 
@@ -74,7 +57,7 @@ def test_no_l1_preset_pins_liblinear(preset: Path) -> None:
 
 @pytest.mark.parametrize("preset", _presets(), ids=lambda p: p.stem)
 def test_each_l1_preset_sets_the_tolerance_saga_needs(preset: Path) -> None:
-    """Left at the 1e-4 default, saga does not converge within any iteration cap tried."""
+    """若保留默认值 1e-4，saga 在尝试过的任何迭代上限内都无法收敛。"""
     params = yaml.safe_load(preset.read_text())["params"]
     expected = TIGHT_TOL if _c_of(preset) <= TIGHT_TOL_MAX_C else LOOSE_TOL
     assert params.get("tol") == expected, (

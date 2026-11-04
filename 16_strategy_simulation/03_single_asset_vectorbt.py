@@ -14,38 +14,39 @@
 # ---
 
 # %% [markdown]
-# # Single Asset Backtest with VectorBT
+# <a id="single-asset-backtest-with-vectorbt"></a>
 #
-# **Docker image**: `ml4t`
+# # 使用 VectorBT 进行单资产回测
 #
-# This notebook introduces **VectorBT**, a vectorized backtesting library that enables
-# fast simulation of trading strategies. We start with a simple single-asset RSI mean-reversion
-# strategy on Bitcoin before moving to multi-asset portfolio strategies. Every performance result
-# is an in-sample teaching output, not a holdout estimate or deployable strategy claim.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives:**
+# 本 notebook 介绍向量化回测库 **VectorBT**，它可快速模拟交易策略。我们先以比特币的单资产 RSI 均值回归策略为例，再转向多资产投资组合策略。所有表现结果都是样本内教学输出，并非留出期估计或可部署的策略结论。
 #
-# 1. Understand VectorBT's core API and portfolio simulation
-# 2. Implement entry/exit signals from technical indicators
-# 3. Analyze performance metrics and visualizations
-# 4. Compare strategy vs buy-and-hold benchmark
+# **学习目标**：
 #
-# **Book Reference:** Chapter 16, Section 16.3 - vectorized and event-driven engines.
+# 1. 理解 VectorBT 的核心 API 和投资组合模拟。
+# 2. 根据技术指标实现入场/出场信号。
+# 3. 分析表现指标和可视化结果。
+# 4. 将策略与买入并持有基准进行比较。
 #
-# **Prerequisites:** Ch16 NB 01 (backtesting first principles).
+# **教材参考**：第 16 章第 16.3 节——向量化引擎和事件驱动引擎。
 #
-# **Strategy:** RSI Mean Reversion on BTC
+# **预备条件**：第 16 章 NB 01（回测基本原理）。
 #
-# - **Long Entry**: RSI below the configured lower threshold
-# - **Exit**: RSI above the configured upper threshold
-# - **Rebalancing**: Daily
-# - **Transaction Costs**: Fee plus slippage on each fill
+# **策略**：BTC 上的 RSI 均值回归。
+#
+# - **做多入场**：RSI 低于设定的下限阈值。
+# - **出场**：RSI 高于设定的上限阈值。
+# - **再平衡**：每日。
+# - **交易成本**：每次成交都收取费用并计入滑点。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Single-asset RSI mean-reversion strategy using vectorized backtesting."""
+"""使用向量化回测实现单资产 RSI 均值回归策略。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -58,7 +59,7 @@ from data import load_crypto_perps
 from utils.style import COLORS, ml4t_diverging, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides for CI
+# 生产默认值；CI 会由 Papermill 注入覆盖参数。
 START_DATE = "2020-01-01"
 END_DATE = "2024-01-01"
 INITIAL_CASH = 100_000
@@ -79,11 +80,11 @@ display(
 )
 
 # %% [markdown]
-# ## 1. Data Acquisition
+# <a id="1-data-acquisition"></a>
 #
-# Load BTC/USDT daily bars from the local crypto perpetuals dataset and
-# convert to pandas Series indexed by timestamp at the VectorBT boundary. The UTC-day aggregation
-# is a calendar convention for a continuously traded market, not an exchange session close.
+# ## 1. 获取数据
+#
+# 从本地加密货币永续合约数据集中加载 BTC/USDT 日线，并在 VectorBT 接口处转换为以时间戳为索引的 pandas Series。按 UTC 日聚合是对连续交易市场采用的日历约定，并非交易所的收盘时段。
 
 # %%
 _crypto = load_crypto_perps(
@@ -111,8 +112,7 @@ btc_df = (
 )
 
 # %% [markdown]
-# Canonical keys must remain unique through aggregation. Positive, internally consistent OHLC bars
-# protect the backtest from malformed price records before the VectorBT boundary.
+# 聚合过程中必须保持规范键唯一。OHLC 行必须为正且内部一致，以便在进入 VectorBT 接口前排除格式错误的价格记录。
 
 # %%
 assert btc_df.n_unique(["symbol", "timestamp"]) == len(btc_df)
@@ -124,7 +124,7 @@ assert btc_df.select((pl.col("high") >= pl.max_horizontal("open", "close", "low"
 assert btc_df.select((pl.col("low") <= pl.min_horizontal("open", "close", "high")).all()).item()
 assert len(btc_df) > RSI_WINDOW
 
-# Convert at the library boundary; subsequent pandas objects come from VectorBT.
+# 在库接口处进行转换；后续 pandas 对象由 VectorBT 生成。
 btc_pd = btc_df.to_pandas()
 btc_pd.set_index("timestamp", inplace=True)
 close = btc_pd["close"]
@@ -137,10 +137,11 @@ print(f"Date range: {btc_df['timestamp'].min()} to {btc_df['timestamp'].max()}")
 close.head(10)
 
 # %% [markdown]
-# ## 2. RSI Indicator Calculation
+# <a id="2-rsi-indicator-calculation"></a>
 #
-# VectorBT provides optimized indicator calculations. The RSI indicator
-# can be computed for multiple parameter values simultaneously.
+# ## 2. 计算 RSI 指标
+#
+# VectorBT 提供经过优化的指标计算。RSI 指标可以同时针对多个参数值计算。
 
 # %%
 rsi = vbt.RSI.run(close, window=RSI_WINDOW)
@@ -196,15 +197,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Generate Trading Signals
+# <a id="3-generate-trading-signals"></a>
 #
-# RSI Mean Reversion Logic:
+# ## 3. 生成交易信号
 #
-# - **Enter Long**: the prior close's RSI is below the lower threshold
-# - **Exit Long**: the prior close's RSI is above the upper threshold
+# RSI 均值回归逻辑：
 #
-# RSI is observed only after the daily close. Shifting both conditions by one row makes the order
-# eligible at the next UTC day's open and prevents a same-close look-ahead fill.
+# - **做多入场**：前一收盘时的 RSI 低于下限阈值。
+# - **多头出场**：前一收盘时的 RSI 高于上限阈值。
+#
+# RSI 只有在日收盘后才能观测到。将两个条件都向后移动一行，可使订单在下一个 UTC 日的开盘时生效，并避免用同一收盘价进行前视成交。
 
 # %%
 entry_condition = rsi_series < RSI_LOWER
@@ -224,10 +226,11 @@ display(
 )
 
 # %% [markdown]
-# ## 4. Run Backtest with VectorBT
+# <a id="4-run-backtest-with-vectorbt"></a>
 #
-# VectorBT's `Portfolio.from_signals()` is the core backtesting function.
-# It simulates a portfolio based on entry/exit signals.
+# ## 4. 使用 VectorBT 运行回测
+#
+# VectorBT 的 `Portfolio.from_signals()` 是核心回测函数，根据入场/出场信号模拟投资组合。
 
 # %%
 portfolio = vbt.Portfolio.from_signals(
@@ -245,10 +248,9 @@ portfolio = vbt.Portfolio.from_signals(
 )
 
 # %% [markdown]
-# **Portfolio performance summary** (VectorBT's built-in strategy statistics):
+# **投资组合表现摘要**（VectorBT 内置策略统计量）：
 #
-# The matched-cost benchmark is constructed below. This view suppresses VectorBT's implicit
-# frictionless close-to-close benchmark so the notebook does not mix execution assumptions.
+# 下方会构造交易成本匹配的基准。此处隐藏 VectorBT 隐式提供的无摩擦收盘到收盘基准，避免 notebook 混用不同的执行假设。
 
 # %%
 strategy_stats = portfolio.stats()
@@ -269,23 +271,24 @@ display(
 )
 
 # %% [markdown]
-# ## 5. Analyze Trade Statistics
+# <a id="5-analyze-trade-statistics"></a>
 #
-# VectorBT records each trade lifecycle, including any position still open at the sample end. The
-# table exposes entry and exit prices so the execution convention remains auditable.
+# ## 5. 分析交易统计量
+#
+# VectorBT 会记录每笔交易的完整过程，包括样本结束时仍未平仓的头寸。表格展示入场价和出场价，以便审计成交约定。
 
 # %%
 trades = portfolio.trades.records_readable
 display(Markdown(f"The simulation contains **{len(trades)} trade records**."))
 
 # %% [markdown]
-# **Trade statistics** (per-trade entry/exit, P&L, holding period summary):
+# **交易统计量**（逐笔入场/出场、P&L 和持有期摘要）：
 
 # %%
 portfolio.trades.stats()
 
 # %% [markdown]
-# **Sample individual trades** with entry/exit timing and realized P&L:
+# **个别交易样例**，展示入场/出场时点和已实现 P&L：
 
 # %%
 display_cols = [
@@ -301,10 +304,11 @@ available_cols = [c for c in display_cols if c in trades.columns]
 trades[available_cols].head(10)
 
 # %% [markdown]
-# ## 6. Performance Visualization
+# <a id="6-performance-visualization"></a>
 #
-# Portfolio value reveals when the rule is invested and when capital is idle. The underwater curve
-# measures each close relative to the running peak, with zero fixed at the top of the chart.
+# ## 6. 表现可视化
+#
+# 投资组合价值展示规则何时持仓、何时资金闲置。水下曲线以运行中的峰值为基准衡量每个收盘时点的回撤，零值固定在图表顶部。
 
 # %%
 portfolio_value = portfolio.value()
@@ -373,11 +377,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Compare to Buy-and-Hold Benchmark
+# <a id="7-compare-to-buy-and-hold-benchmark"></a>
 #
-# Buy-and-hold is a simple exposure benchmark. Both paths deploy the same fraction of capital and
-# use the same next-open price, fee, and slippage assumptions. The benchmark remains open at the
-# sample end, so it does not pay a terminal exit cost.
+# ## 7. 与买入并持有基准比较
+#
+# 买入并持有是一个简单的敞口基准。两条路径使用相同比例的资金，并采用相同的下一交易日开盘价、费用和滑点假设。基准在样本结束时仍保持持仓，因此不支付期末平仓成本。
 
 # %%
 bh_portfolio = vbt.Portfolio.from_holding(
@@ -423,7 +427,7 @@ comparison = pl.DataFrame(
 )
 
 # %% [markdown]
-# **Strategy vs buy-and-hold comparison** (daily data; risk ratios use daily annualization):
+# **策略与买入并持有的比较**（日频数据；风险比率按日频进行年化）：
 
 # %%
 comparison.with_columns(pl.col(["RSI Strategy", "Buy & Hold"]).round(3))
@@ -495,10 +499,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Parameter Sensitivity
+# <a id="8-parameter-sensitivity"></a>
 #
-# VectorBT makes parameter sweeps inexpensive. This section measures in-sample sensitivity; it does
-# not treat its highest-Sharpe row as a deployment choice, because no holdout is used.
+# ## 8. 参数敏感性
+#
+# VectorBT 可以低成本地进行参数扫描。本节衡量的是样本内敏感性；由于没有留出期，因此不会将 Sharpe 最高的行作为部署方案。
 
 # %%
 rsi_windows = [7, 14, 21]
@@ -551,7 +556,7 @@ ranked_results = results_df.filter(pl.col("sharpe").is_finite()).sort("sharpe", 
 assert len(ranked_results) > 0
 
 # %% [markdown]
-# **Highest-Sharpe RSI parameter combinations** (in-sample sweep):
+# **Sharpe 最高的 RSI 参数组合**（样本内扫描）：
 
 # %%
 ranked_results.head(10)
@@ -575,9 +580,7 @@ window_best = (
 )
 
 # %% [markdown]
-# The heatmap holds the RSI window fixed and exposes the threshold surface. Centering the diverging
-# scale at zero distinguishes positive from negative in-sample Sharpe ratios without implying that
-# the highest cell is a validated choice.
+# 热力图固定 RSI 窗口，并展示阈值变化面。将发散色标以零为中心，可以区分正负样本内 Sharpe 比率，但不意味着最高值单元格经过验证、可据此选择。
 
 # %%
 fig = go.Figure(
@@ -633,11 +636,11 @@ display(
 )
 
 # %% [markdown]
-# ## 9. Evaluate with ml4t-diagnostic
+# <a id="9-evaluate-with-ml4t-diagnostic"></a>
 #
-# `PortfolioAnalysis` recomputes portfolio statistics from the return series. Agreement on total
-# return and maximum drawdown provides a cross-library accounting check; the remaining rows extend
-# the report with distribution and benchmark-relative diagnostics.
+# ## 9. 使用 ml4t-diagnostic 评估
+#
+# `PortfolioAnalysis` 会根据收益率序列重新计算投资组合统计量。总收益和最大回撤一致，可用于跨库核对账务计算；其余行则通过分布特征和相对基准的诊断扩展报告。
 
 # %%
 strategy_returns = portfolio.returns().values
@@ -647,7 +650,7 @@ analysis = PortfolioAnalysis(
     returns=strategy_returns,
     benchmark=benchmark_returns,
     dates=portfolio.returns().index,
-    periods_per_year=365,  # Crypto trades 365 days
+    periods_per_year=365,  # 加密货币全年 365 天均可交易。
 )
 
 metrics = analysis.compute_summary_stats()
@@ -655,7 +658,7 @@ assert abs(metrics.total_return - baseline_return) < 1e-10
 assert abs(metrics.max_drawdown - strategy_drawdown) < 1e-10
 
 # %% [markdown]
-# **Selected ml4t-diagnostic portfolio statistics:**
+# **选取的 ml4t-diagnostic 投资组合统计量：**
 
 # %%
 percentage_metrics = [
@@ -688,29 +691,30 @@ metrics_table = (
 metrics_table
 
 # %% [markdown]
-# ## See Also
+# <a id="see-also"></a>
 #
-# **ml4t-backtest Implementation**: See [`04_single_asset_ml4t_backtest`](04_single_asset_ml4t_backtest.ipynb) for the same
-# strategy implemented with ml4t-backtest's event-driven engine. The main difference
-# is not capability - VectorBT also supports stops, fills, and risk rules - but
-# representation: ml4t-backtest expresses strategy logic as a Python class with
-# explicit state, which mirrors how live trading code is typically structured.
+# ## 另见
+#
+# **ml4t-backtest 实现**：[`04_single_asset_ml4t_backtest`](04_single_asset_ml4t_backtest.ipynb) 使用 ml4t-backtest 的事件驱动引擎实现了相同策略。两者的主要差异不在能力方面——VectorBT 也支持止损、成交和风险规则——而在表示方式：ml4t-backtest 将策略逻辑表示为带显式状态的 Python 类，这与实盘交易代码的常见结构相似。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **VectorBT API**: `Portfolio.from_signals()` is the core function for signal-based backtests
+# ## 主要结论
 #
-# 2. **Signal timing**: Close-derived conditions are shifted to the next UTC-day open
+# 1. **VectorBT API**：`Portfolio.from_signals()` 是基于信号回测的核心函数。
 #
-# 3. **Parameter sensitivity**: Vectorized operations enable fast parameter sweeps, but ranking
-#    candidates on one sample does not establish out-of-sample improvement
+# 2. **信号时序**：由收盘价计算的条件会移至下一个 UTC 日开盘时使用。
 #
-# 4. **Transaction costs**: Strategy and benchmark use the same fee and slippage convention
+# 3. **参数敏感性**：向量化操作可快速扫描参数，但不能根据单一样本中的候选排名得出样本外有所改善的结论。
 #
-# 5. **Benchmarking**: A same-budget buy-and-hold path separates timing from passive exposure
+# 4. **交易成本**：策略与基准采用相同的费用和滑点约定。
 #
-# ## Next Steps
+# 5. **基准比较**：使用相同资金预算的买入并持有路径，可将择时效果与被动敞口区分开。
 #
-# - **06_framework_parity**: Compare vectorized and event-driven implementations
-# - **08_signal_method_comparison**: Compare signal conversion methods
+# <a id="next-steps"></a>
+#
+# ## 下一步
+#
+# - **06_framework_parity**：比较向量化和事件驱动实现。
+# - **08_signal_method_comparison**：比较信号转换方法。

@@ -1,90 +1,116 @@
-# Chapter 19: Risk Management
+<a id="chapter-19-risk-management"></a>
 
-This opening section reframes risk management as part of system design rather than post hoc reporting. It explains why a strategy is not deployable until its limits, escalation rules, and governance artifacts are defined in advance, auditable, and point-in-time safe.
+# 第 19 章：风险管理
 
-## Learning Objectives
+本章开篇将风险管理重新定位为系统设计的一部分，而非事后报告。它解释了策略为何必须预先明确限额、升级规则和治理文档，并确保这些内容可审计、符合时点要求，之后才可部署。
 
-- Measure tail risk with VaR and CVaR, including regime-conditional estimates and liquidity-aware interpretation
-- Evaluate path risk using drawdown depth, drawdown duration, recovery time, and related path-dependent metrics
-- Decompose portfolio risk into market, factor, sector, geographic, and macro exposures to distinguish intended from unintended bets
-- Design and interpret historical, hypothetical, and reverse stress tests that challenge return, cost, volatility, and correlation assumptions together
-- Build adaptive risk controls, including volatility targeting, exposure caps, and position-level exits, using only information available at decision time
-- Specify kill switches, drift monitoring, and governance artifacts that turn a backtested strategy into a deployable trading system
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 19.1 Turning Your Backtest Winner into a Tradable System
+- 使用 VaR 和 CVaR 衡量尾部风险，包括按市场状态估计，并结合流动性进行解读
+- 使用回撤深度、回撤持续时间、恢复时间及其他路径依赖指标评估路径风险
+- 将投资组合风险分解为市场、因子、行业、地域和宏观敞口，区分有意承担与无意承担的风险
+- 设计并解读历史、假设和反向压力测试，综合检验收益、成本、波动率和相关性假设
+- 仅使用决策时可用的信息，构建自适应风险控制，包括波动率目标、敞口上限和头寸层面的退出机制
+- 明确熔断机制、漂移监控和治理文档，将回测策略转化为可部署的交易系统
 
-This opening section reframes risk management as part of system design rather than post hoc reporting. It explains why a strategy is not deployable until its limits, escalation rules, and governance artifacts are defined in advance, auditable, and point-in-time safe.
+<a id="sections"></a>
 
-- [`01_var_cvar`](01_var_cvar.ipynb) — This notebook demonstrates VaR and CVaR computation methods—historical, parametric, and Cornish-Fisher—along with backtesting to validate estimates against realized losses. These tail risk metrics form the foundation for risk budgeting and regulatory reporting.
-- [`06_stress_testing`](06_stress_testing.ipynb) — This notebook demonstrates stress testing methodologies including historical crisis replay, hypothetical scenarios, and Monte Carlo simulation. We treat historical crises as regime exemplars that reveal strategy behavior under extreme conditions.
+## 各节内容
 
-### 19.2 A Practical Risk Taxonomy for Quant Strategies
+<a id="191-turning-your-backtest-winner-into-a-tradable-system"></a>
 
-This section gives readers a usable map of what can actually go wrong in production. By linking market, factor, leverage, concentration, liquidity, model, and operational risk to observable proxies and controls, it turns abstract risk categories into practical monitoring and portfolio rules.
+### 19.1 将回测胜出策略转化为可交易系统
 
-- [`04_factor_exposure`](04_factor_exposure.ipynb) — This notebook decomposes portfolio risk into factor components using regression-based methods. We estimate exposures to market, size, value, profitability, and investment factors, and track how these exposures change over time.
-- [`06_stress_testing`](06_stress_testing.ipynb) — This notebook demonstrates stress testing methodologies including historical crisis replay, hypothetical scenarios, and Monte Carlo simulation. We treat historical crises as regime exemplars that reveal strategy behavior under extreme conditions.
+本节开篇将风险管理重新定位为系统设计的一部分，而非事后报告。它解释了策略为何必须预先明确限额、升级规则和治理文档，并确保这些内容可审计、符合时点要求，之后才可部署。
 
-### 19.3 Measuring the Tail: VaR and CVaR
+- [`01_var_cvar`](01_var_cvar.ipynb) — 本 notebook 演示 VaR 与 CVaR 的计算方法，包括历史模拟、参数法和 Cornish-Fisher 法，并通过回测将估计与实际损失进行验证。这些尾部风险指标构成风险预算和监管报告的基础。
+- [`06_stress_testing`](06_stress_testing.ipynb) — 本 notebook 演示压力测试方法，包括重演历史危机、设定假设情景和 Monte Carlo 仿真。我们将历史危机视作市场状态范例，用来揭示策略在极端条件下的表现。
 
-Here the chapter moves from ordinary variability to true downside risk. It explains why VaR alone is incomplete, why CVaR is more informative once losses breach a threshold, and why regime-conditional and liquidity-aware tail estimates are more realistic than a single unconditional number.
+<a id="192-a-practical-risk-taxonomy-for-quant-strategies"></a>
 
-- [`01_var_cvar`](01_var_cvar.ipynb) — This notebook demonstrates VaR and CVaR computation methods—historical, parametric, and Cornish-Fisher—along with backtesting to validate estimates against realized losses. These tail risk metrics form the foundation for risk budgeting and regulatory reporting.
+### 19.2 量化策略的实用风险分类
 
-### 19.4 Drawdowns, Path Risk, and Time-to-Recovery
+本节为读者提供生产环境中可能出现问题的实用分类图。它将市场、因子、杠杆、集中度、流动性、模型和运营风险，与可观察的代理指标和控制措施对应起来，把抽象的风险类别转化为实际监控和投资组合规则。
 
-This section shifts the focus from point losses to lived investor experience. By covering drawdown depth, duration, recovery time, and related path-risk measures, it shows why strategies fail not only because they lose money, but because they lose it in ways allocators and operators cannot tolerate.
+- [`04_factor_exposure`](04_factor_exposure.ipynb) — 本 notebook 使用基于回归的方法将投资组合风险分解为因子成分。我们估计市场、规模、价值、盈利能力和投资因子的敞口，并追踪这些敞口随时间的变化。
+- [`06_stress_testing`](06_stress_testing.ipynb) — 本 notebook 演示压力测试方法，包括重演历史危机、设定假设情景和 Monte Carlo 仿真。我们将历史危机视作市场状态范例，用来揭示策略在极端条件下的表现。
 
-- [`01_var_cvar`](01_var_cvar.ipynb) — This notebook demonstrates VaR and CVaR computation methods—historical, parametric, and Cornish-Fisher—along with backtesting to validate estimates against realized losses. These tail risk metrics form the foundation for risk budgeting and regulatory reporting.
-- [`02_exit_strategies`](02_exit_strategies.ipynb) — This notebook explores exit strategies that protect profits and limit losses. We compare fixed stops, trailing stops, volatility-adjusted exits, and hybrid approaches, analyzing whipsaw costs and the tradeoff between protection and premature exit.
-- [`03_position_sizing_mae_mfe`](03_position_sizing_mae_mfe.ipynb) — This notebook demonstrates position sizing methods and MAE/MFE analysis for stop calibration. We implement fixed fractional and volatility-based sizing, then use trade excursion analysis to optimize stop placement.
-- [`10_ml4t_backtest_risk_demo`](10_ml4t_backtest_risk_demo.ipynb) — Demonstrates the ml4t.backtest.risk module—the library implementation of risk management concepts discussed in Chapter 19. This provides production-ready stop-loss rules, rule composition, and portfolio-level kill switches.
+<a id="193-measuring-the-tail-var-and-cvar"></a>
 
-### 19.5 Decomposing Factor, Sector, and Macro Exposures
+### 19.3 衡量尾部风险：VaR 和 CVaR
 
-This section asks where portfolio risk really comes from. It shows how factor, sector, geographic, and macro decomposition reveal whether performance reflects intended exposures, accidental bets, or risks that were never part of the original thesis.
+本节从一般波动转向真正的下行风险。它解释了单独使用 VaR 为什么不够、损失超过阈值后 CVaR 为何能提供更多信息，以及按状态估计并考虑流动性的尾部风险比单一无条件数值更贴近现实。
 
-- [`04_factor_exposure`](04_factor_exposure.ipynb) — This notebook decomposes portfolio risk into factor components using regression-based methods. We estimate exposures to market, size, value, profitability, and investment factors, and track how these exposures change over time.
-- [`05_trade_shap_diagnostics`](05_trade_shap_diagnostics.ipynb) — This notebook demonstrates TradeShapAnalyzer from ml4t.diagnostic.evaluation, which connects SHAP explanations to trade outcomes for systematic improvement. Trade-level SHAP forensics help answer the key risk question: why did this trade fail?
+- [`01_var_cvar`](01_var_cvar.ipynb) — 本 notebook 演示 VaR 与 CVaR 的计算方法，包括历史模拟、参数法和 Cornish-Fisher 法，并通过回测将估计与实际损失进行验证。这些尾部风险指标构成风险预算和监管报告的基础。
 
-### 19.6 Stress Testing and Scenario Analysis
+<a id="194-drawdowns-path-risk-and-time-to-recovery"></a>
 
-This section broadens risk measurement beyond history-matching. By replaying crises, constructing hypothetical shock matrices, and using reverse stress tests, it shows how to identify vulnerabilities before markets force the question in real time.
+### 19.4 回撤、路径风险和恢复时间
 
-- [`06_stress_testing`](06_stress_testing.ipynb) — This notebook demonstrates stress testing methodologies including historical crisis replay, hypothetical scenarios, and Monte Carlo simulation. We treat historical crises as regime exemplars that reveal strategy behavior under extreme conditions.
+本节将重点从单次亏损转向投资者的实际体验。它讨论回撤深度、持续时间、恢复时间及其他路径风险指标，说明策略的失败不仅源于亏损，也源于其亏损方式无法为配置者和运营者所接受。
 
-### 19.7 Adaptive Risk Controls Without Leakage
+- [`01_var_cvar`](01_var_cvar.ipynb) — 本 notebook 演示 VaR 与 CVaR 的计算方法，包括历史模拟、参数法和 Cornish-Fisher 法，并通过回测将估计与实际损失进行验证。这些尾部风险指标构成风险预算和监管报告的基础。
+- [`02_exit_strategies`](02_exit_strategies.ipynb) — 本 notebook 探索保护利润、限制亏损的退出策略。我们比较固定止损、移动止损、波动率调整退出和混合方法，并分析止损震荡成本，以及保护和过早退出之间的权衡。
+- [`03_position_sizing_mae_mfe`](03_position_sizing_mae_mfe.ipynb) — 本 notebook 演示仓位规模确定方法，以及用于校准止损的 MAE/MFE 分析。我们实现固定比例和基于波动率的仓位规模方法，再利用交易偏移分析优化止损位置。
+- [`10_ml4t_backtest_risk_demo`](10_ml4t_backtest_risk_demo.ipynb) — 演示 ml4t.backtest.risk 模块，即该程序库对第 19 章风险管理概念的实现。模块提供可用于生产环境的止损规则、规则组合方式和投资组合层面的熔断机制。
 
-This is the chapter's operational core for live implementation. It explains how volatility targeting, exposure caps, turnover tightening, and position-level exits can adapt to changing conditions without smuggling future information into the backtest.
+<a id="195-decomposing-factor-sector-and-macro-exposures"></a>
 
-- [`02_exit_strategies`](02_exit_strategies.ipynb) — This notebook explores exit strategies that protect profits and limit losses. We compare fixed stops, trailing stops, volatility-adjusted exits, and hybrid approaches, analyzing whipsaw costs and the tradeoff between protection and premature exit.
-- [`07_drift_detection`](07_drift_detection.ipynb) — This notebook demonstrates drift detection methods for production ML trading systems. When live data distributions diverge from training data, models silently degrade.
-- [`08_ml_exit_signals`](08_ml_exit_signals.ipynb) — This notebook demonstrates a two-model architecture for exit timing. The entry model predicts high-return opportunities while the exit model predicts adverse moves.
-- [`09_deep_hedging`](09_deep_hedging.ipynb) — This notebook demonstrates deep hedging (Buehler et al., 2019): a neural network learns hedging positions that minimize CVaR of terminal PnL under transaction costs. Where Section 19.7 builds adaptive risk controls from rules (vol targeting, regime caps, stops), this notebook shows how the same risk objective can be optimized end-to-end by a neural network — bridging the gap between measurement (Section 19.3) and learned control.
-- [`11_systematic_risk_sweep`](11_systematic_risk_sweep.ipynb) — Demonstrates how to systematically optimize position-level exit rules (StopLoss, TakeProfit, TrailingStop) through 1D sweeps, 2D grid searches, and MAE/MFE-calibrated stops. Rather than hand-picking 3-5 configurations, we sweep the full parameter space and visualize Sharpe/Calmar trade-offs as heatmaps --- letting the data reveal the optimal risk regime.
+### 19.5 分解因子、行业和宏观敞口
 
-### 19.8 Applying Kill Switches and Risk Governance
+本节探究投资组合风险的实际来源，并展示因子、行业、地域和宏观分解如何揭示绩效究竟反映了预期敞口、意外押注，还是从未纳入原始论点的风险。
 
-This section turns metrics and controls into institutional process. It defines what failure conditions look like, how escalation should work, when re-research is required, and why drift detection and written risk governance are necessary for any strategy that is meant to survive contact with the market.
+- [`04_factor_exposure`](04_factor_exposure.ipynb) — 本 notebook 使用基于回归的方法将投资组合风险分解为因子成分。我们估计市场、规模、价值、盈利能力和投资因子的敞口，并追踪这些敞口随时间的变化。
+- [`05_trade_shap_diagnostics`](05_trade_shap_diagnostics.ipynb) — 本 notebook 演示 ml4t.diagnostic.evaluation 中的 TradeShapAnalyzer，它将 SHAP 解释与交易结果关联，以便系统性改进。交易层面的 SHAP 分析可以帮助回答关键的风险问题：这笔交易为什么会失败？
 
-- [`07_drift_detection`](07_drift_detection.ipynb) — This notebook demonstrates drift detection methods for production ML trading systems. When live data distributions diverge from training data, models silently degrade.
-- [`10_ml4t_backtest_risk_demo`](10_ml4t_backtest_risk_demo.ipynb) — Demonstrates the ml4t.backtest.risk module—the library implementation of risk management concepts discussed in Chapter 19. This provides production-ready stop-loss rules, rule composition, and portfolio-level kill switches.
+<a id="196-stress-testing-and-scenario-analysis"></a>
 
-The cross-case-study risk-overlay comparison lives in Chapter 20: see [`20_strategy_synthesis/07_regime_risk`](../20_strategy_synthesis/07_regime_risk.ipynb).
+### 19.6 压力测试和情景分析
 
-## Running the Notebooks
+本节将风险衡量从匹配历史行情拓展到其他情景。通过重演危机、构造假设冲击矩阵并进行反向压力测试，它展示了如何在市场迫使我们实时应对之前，先行识别脆弱点。
+
+- [`06_stress_testing`](06_stress_testing.ipynb) — 本 notebook 演示压力测试方法，包括重演历史危机、设定假设情景和 Monte Carlo 仿真。我们将历史危机视作市场状态范例，用来揭示策略在极端条件下的表现。
+
+<a id="197-adaptive-risk-controls-without-leakage"></a>
+
+### 19.7 不发生数据泄漏的自适应风险控制
+
+这是本章在实盘实施方面的核心内容。本节解释波动率目标、敞口上限、收紧换手限制和头寸层面的退出机制如何适应环境变化，同时避免将未来信息带入回测。
+
+- [`02_exit_strategies`](02_exit_strategies.ipynb) — 本 notebook 探索保护利润、限制亏损的退出策略。我们比较固定止损、移动止损、波动率调整退出和混合方法，并分析止损震荡成本，以及保护和过早退出之间的权衡。
+- [`07_drift_detection`](07_drift_detection.ipynb) — 本 notebook 演示用于生产级机器学习交易系统的漂移检测方法。当实盘数据分布偏离训练数据时，模型会悄然退化。
+- [`08_ml_exit_signals`](08_ml_exit_signals.ipynb) — 本 notebook 演示用于确定退出时机的双模型架构。入场模型预测高收益机会，退出模型预测不利走势。
+- [`09_deep_hedging`](09_deep_hedging.ipynb) — 本 notebook 演示深度对冲（Buehler 等，2019）：神经网络学习在交易成本下使期末盈亏 CVaR 最小的对冲仓位。第 19.7 节用规则（波动率目标、市场状态上限、止损）构建自适应风险控制；本 notebook 则展示如何使用神经网络端到端优化相同的风险目标，连接了风险衡量（第 19.3 节）与学习式控制。
+- [`11_systematic_risk_sweep`](11_systematic_risk_sweep.ipynb) — 演示如何通过一维扫描、二维网格搜索和根据 MAE/MFE 校准的止损，系统性优化头寸层面的退出规则（StopLoss、TakeProfit、TrailingStop）。我们不手动挑选 3 到 5 种配置，而是扫描完整参数空间，并用热图展示 Sharpe/Calmar 权衡，让数据揭示最优风险状态。
+
+<a id="198-applying-kill-switches-and-risk-governance"></a>
+
+### 19.8 应用熔断机制和风险治理
+
+本节将指标和控制措施转化为机构流程。它定义失效条件、升级流程、需要重新研究的情况，以及为什么漂移检测和书面风险治理是任何希望经受真实市场检验的策略所必需的。
+
+- [`07_drift_detection`](07_drift_detection.ipynb) — 本 notebook 演示用于生产级机器学习交易系统的漂移检测方法。当实盘数据分布偏离训练数据时，模型会悄然退化。
+- [`10_ml4t_backtest_risk_demo`](10_ml4t_backtest_risk_demo.ipynb) — 演示 ml4t.backtest.risk 模块，即该程序库对第 19 章风险管理概念的实现。模块提供可用于生产环境的止损规则、规则组合方式和投资组合层面的熔断机制。
+
+跨案例研究的附加风险控制比较见第 20 章：[`20_strategy_synthesis/07_regime_risk`](../20_strategy_synthesis/07_regime_risk.ipynb)。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 19_risk_management/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "19_risk_management"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Aaron Brixton et al.** (2022). [A Changing Stock-Bond Correlation](https://www.aqr.com/Insights/Research/Journal-Article/A-Changing-Stock-Bond-Correlation). *AQR Alternative Thinking*.
 - **A. E. Whalley and P. Wilmott** (1997). [An Asymptotic Analysis of an Optimal Hedging Model for Option Pricing with Transaction Costs](https://doi.org/10.1111/1467-9965.00034). *Mathematical Finance*.

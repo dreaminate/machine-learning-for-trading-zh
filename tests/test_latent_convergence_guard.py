@@ -1,18 +1,8 @@
-"""Every iterative latent-factor fit records a convergence determination, and the runner
-refuses a cohort that did not converge.
+"""每次迭代式潜在因子拟合都会记录收敛判定；未收敛的总体会被运行器拒绝。
 
-`_require_ipca_convergence` reads a ``converged`` flag that only the IPCA branch of
-``library_bridge`` writes. The SDF, CAE and SAE branches wrote no such flag, so a fit that
-never identified registered, its predictions entered the population, and `require_complete`
-and the notebook's IC table both passed - the failure was invisible at the point where it
-happened.
+`_require_ipca_convergence` 会读取 ``converged`` 标记，但此前只有 ``library_bridge`` 的 IPCA 分支会写入该标记。SDF、CAE 和 SAE 分支没有写入，因此即使拟合从未完成识别，运行仍会登记，预测也会加入总体；`require_complete` 和笔记本中的 IC 表格都会通过，故障发生时并不可见。
 
-The determination is not the same statement for every model and these tests say which is
-which. IPCA reports whether its alternating least squares settled within ``tol``. The three
-gradient-descent models have no such tolerance - SAE's training loss routinely rises on the
-last step of a short fit - so what is checkable there is that the fit produced a finite
-terminal objective, and for SDF a finite terminal Sharpe as well. A delta is recorded as a
-diagnostic and is deliberately not gated on.
+不同模型的判定内容并不相同，本测试会分别说明。IPCA 会报告交替最小二乘是否在 ``tol`` 范围内收敛。三个梯度下降模型没有这类容差——短轮次拟合中，SAE 的训练损失在最后一步经常上升——因此这些模型可检查的是拟合是否得到有限的最终目标值；SDF 还须检查最终 Sharpe 是否有限。delta 会作为诊断信息记录，但有意不将其用作门控条件。
 """
 
 from __future__ import annotations
@@ -34,11 +24,9 @@ def _panel(seed: int = 0) -> tuple[np.ndarray, ...]:
 
 
 def test_a_diverged_tail_is_not_hidden_by_an_earlier_finite_objective() -> None:
-    """The terminal objective is the last one recorded, not the last finite one.
+    """最终目标值是最后记录的目标值，而非最后一个有限值。
 
-    `_latest_sdf_sharpe` scans backwards for a finite value, so a fit that ran to NaN reports
-    the Sharpe from before it diverged. A convergence determination read the same way would
-    call that fit converged, which is the opposite of what happened.
+    `_latest_sdf_sharpe` 会向前回溯以寻找有限值，因此运行到 NaN 的拟合会报告发散前的 Sharpe。若收敛判定也采用相同做法，就会将该拟合判为收敛，与实际情况相反。
     """
     history = [
         {"epoch": 1.0, "train_loss": 0.5},
@@ -52,9 +40,7 @@ def test_a_diverged_tail_is_not_hidden_by_an_earlier_finite_objective() -> None:
 
 
 def test_the_cae_validation_summary_entry_is_not_the_terminal_objective() -> None:
-    """CAE appends a ``validation_best`` entry after its per-checkpoint ones, and that entry
-    carries ``val_loss`` and no ``train_loss``. Reading the objective off the last entry
-    would report every CAE fit as having produced none."""
+    """CAE 会在各检查点条目之后追加一个 ``validation_best`` 条目；该条目包含 ``val_loss``，而没有 ``train_loss``。若从最后一个条目读取目标值，就会报告所有 CAE 拟合均未产生目标值。"""
     history = [
         {"epoch": 5.0, "train_loss": 0.3},
         {"epoch": 10.0, "train_loss": 0.2},
@@ -68,8 +54,7 @@ def test_the_cae_validation_summary_entry_is_not_the_terminal_objective() -> Non
 
 
 def test_a_rising_objective_still_converges() -> None:
-    """A short SAE fit ends on a higher loss than the step before it. Gating on the delta
-    would refuse a fit that is fine, so the delta is recorded and not gated on."""
+    """短轮次 SAE 拟合的最终损失高于前一步。若按损失变化量设置门槛，就会拒绝本来有效的拟合，因此只记录 delta，不将其用作门控条件。"""
     history = [
         {"epoch": 1.0, "train_loss": 1.61},
         {"epoch": 2.0, "train_loss": 1.44},
@@ -89,8 +74,7 @@ def test_an_empty_history_never_converges() -> None:
 
 
 def test_the_sdf_criterion_also_requires_a_finite_terminal_sharpe() -> None:
-    """A finite loss with a non-finite Sharpe is a fit whose reported statistic does not
-    exist. The same history passes the criterion that does not ask for one."""
+    """若损失有限而 Sharpe 非有限，则拟合所报告的该项统计量不存在。同一历史记录仍会通过未检查 Sharpe 的判定条件。"""
     history = [
         {"epoch": 1.0, "phase": "conditional", "train_loss": 0.4, "train_sharpe": 0.2},
         {"epoch": 2.0, "phase": "conditional", "train_loss": 0.3, "train_sharpe": float("nan")},
@@ -169,26 +153,20 @@ def test_the_guard_refuses_a_cohort_a_fold_did_not_converge_in(model_name: str) 
 
 @pytest.mark.parametrize("model_name", ["sdf", "cae", "sae"])
 def test_the_guard_refuses_a_cohort_that_recorded_no_determination(model_name: str) -> None:
-    """A runner that stops writing the flag must fail loudly rather than silently lose the
-    guard. IPCA is excluded: its branch treats an absent flag as a fit that did not settle,
-    and that reading is what the historical extras were written under."""
+    """运行器若停止写入标记，就必须明确失败，不能悄然失去保护。IPCA 除外：该分支会将标记缺失视为拟合未收敛，历史附加结果也正是按这一解释写入的。"""
     with pytest.raises(RuntimeError, match="no convergence determination"):
         _require_fit_convergence(model_name, [{"fold_id": 0}])
 
 
 def test_the_guard_leaves_pca_alone() -> None:
-    """PCA is a deterministic decomposition with nothing to converge, so it records no
-    determination and must not be asked for one."""
+    """PCA 是确定性分解，不存在需要收敛的迭代，因此不会记录收敛判定，也不应要求其提供判定。"""
     _require_fit_convergence("pca", [{"fold_id": 0}])
 
 
 def test_the_determination_never_reaches_the_training_identity() -> None:
-    """A convergence determination says how a fit went, not what was fitted.
+    """收敛判定说明拟合结果如何，而不说明拟合了什么。
 
-    `computation` is hashed whole, so a key that reaches it reprices every registered row in
-    every registry. `_apply_latent_factor_runtime_spec` copies a fixed allowlist out of the
-    first fold's extras, and none of the determination's keys is on it - this pins that,
-    because adding one there is a refit of four case studies rather than a diagnostic.
+    `computation` 会整体参与哈希，因此写入其中的键会改变所有注册表中的每条已登记记录的哈希。`_apply_latent_factor_runtime_spec` 会从首折附加字段中复制固定允许列表，而判定信息的键都不在其中。本测试固定这一点，因为若添加该键，就会导致四个案例研究重新拟合，而非仅增加诊断信息。
     """
     from case_studies.utils.latent_factors.cv import _apply_latent_factor_runtime_spec
 

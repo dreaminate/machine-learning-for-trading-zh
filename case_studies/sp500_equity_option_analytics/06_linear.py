@@ -14,64 +14,35 @@
 # ---
 
 # %% [markdown]
-# # Option analytics: can what the options market prices rank the stock
+# <a id="option-analytics-can-what-the-options-market-prices-rank-the-stock"></a>
 #
-# Every other case study in this book builds its features from the history of the thing it is
-# trying to predict - past returns, past volatility, past volume. This one does not. Its features
-# come from the options written on each stock, and an option price is not a record of what
-# happened. It is what someone was willing to pay today for a claim on what happens next. Implied
-# volatility, the skew between puts and calls, the slope of the term structure, the gap between
-# implied and realized variance: each is a statement the market is making about the future.
+# # 期权分析：期权市场定价能否为股票排序？
 #
-# That makes the question here sharper than "do these features work". The features are already
-# forecasts, made by people with money at stake. If a forecast that good does not rank the
-# cross-section, the interesting part is understanding what it is a forecast *of*.
+# 本书其他案例研究都根据预测对象的历史数据构建特征——过去的收益、波动率和成交量。本案例并非如此：特征来自以各只股票为标的的期权，而期权价格不是对已发生事情的记录，而是市场参与者今天愿为未来的权利支付多少。隐含波动率、看跌与看涨期权之间的偏度、期限结构斜率，以及隐含方差与实现方差之差，都是市场对未来作出的判断。
 #
-# The design matrix has the redundancy every case study in this book has - implied volatility
-# appears at three tenors and again as a rank, a percentile and two z-scores; the variance risk
-# premium appears as a level, a rank and a z-score - so the penalty sweep has the same job here as
-# elsewhere. **Regularization** adds a penalty on coefficient size to the fitting objective, and
-# how much to apply is an empirical question this notebook answers by trying ten orders of
-# magnitude of it.
+# 因此，此处的问题比“这些特征是否有效”更具体：这些特征本身已经是预测，来自承担资金风险的市场参与者。若如此有信息的预测仍无法为横截面股票排序，关键就在于理解它究竟在预测*什么*。
 #
-# Two folds, and one of them validates on 2020. The usable history of this option analytics
-# dataset is short, so `05_evaluation` set a walk-forward schedule whose validation windows are
-# 2019 and 2020. Whatever the models find or fail to find, they are being asked about a period
-# containing the fastest volatility shock in the sample.
+# 设计矩阵与本书其他案例研究一样存在冗余——隐含波动率在三个期限上出现，还以排序、百分位和两个 z 分数形式出现；方差风险溢价也以水平值、排序和 z 分数形式出现——因此，此处的惩罚项网格搜索与其他案例研究承担相同任务。**正则化**会在拟合目标中加入系数大小惩罚，惩罚强度应取多大是一个经验问题；本 notebook 会跨越十个数量级进行尝试。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 共两个折，其中一个在 2020 年进行验证。本期权分析数据集可用历史较短，因此 `05_evaluation` 设置的滚动前推验证窗口为 2019 年和 2020 年。无论模型发现了什么或一无所获，它们面对的都是包含样本中最快速波动率冲击的一段时期。
 #
-# - Read the set of models a case study has declared for a label, and say which estimator and
-#   which hyperparameters each declared name resolves to.
-# - Bind those declarations to the data on disk and check, before anything is fitted, that every
-#   configuration will be measured on the same stocks, the same dates and the same folds.
-# - Fit a population of models on walk-forward folds and publish one complete set of validation
-#   predictions per configuration.
-# - Say what a feature set of option-implied quantities is a forecast of, and why that is not the
-#   same thing as the quantity this notebook asks it to rank.
-# - Read a grid that sits entirely on one side of zero on one label and entirely on the other
-#   side on another, and say what that is and is not evidence for.
-# - Run configurations of your own into a private copy of the run log, and have them compared on
-#   the same footing as the ones shipped here.
+# **学习目标**。完成本 notebook 后，你将能够：
 #
-# **Book reference**: Chapter 11 (The ML Pipeline). Chapter 6, Section 6.7 (Search accounting and
-# run logging) introduces the run log this notebook writes to.
+# - 阅读案例研究为某个标签声明的模型集合，并说明每个配置名对应哪种估计器及哪些超参数。
+# - 将这些声明与磁盘上的数据绑定，并在拟合开始前检查每个配置是否都基于相同股票、相同日期和相同折进行评估。
+# - 在滚动前推折上拟合一组模型，并为每个配置发布完整的验证预测集。
+# - 说明由期权隐含量构成的特征集预测的是什么，以及该预测对象为何不同于本 notebook 要求其排序的量。
+# - 阅读某个标签的网格结果全部位于零的一侧、而另一个标签全部位于另一侧的情况，并说明这能证明什么、不能证明什么。
+# - 将自己的配置运行到私有副本运行日志中，并与此处提供的配置在同一条件下比较。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb) have written the feature matrices,
-# and [`05_evaluation`](05_evaluation.ipynb) has established the walk-forward folds and screened
-# the individual features.
+# **书中参考**：第 11 章（机器学习流水线）。第 6 章第 6.7 节（搜索核算与运行记录）介绍本 notebook 写入的运行日志。
 #
-# **What it writes**: one training run and one complete validation prediction set per
-# configuration, in `run_log/registry.db` and under `run_log/training/` and
-# `run_log/predictions/`, grouped under a named population.
-# [`14_backtest`](14_backtest.ipynb) reads that population, runs every member against the
-# equal-weight baseline, and selects on validation backtest Sharpe. **Selection happens there,
-# not here.** This notebook ranks configurations by information coefficient to show what
-# regularization does to this feature set; that ranking decides nothing.
+# **前置条件**：[`03_financial_features`](03_financial_features.ipynb) 和 [`04_model_based_features`](04_model_based_features.ipynb) 已写出特征矩阵；[`05_evaluation`](05_evaluation.ipynb) 已确定滚动前推折，并筛选了单个特征。
+#
+# **写出内容**：每个配置对应一次训练运行和一套完整的验证预测，记录在 `run_log/registry.db` 以及 `run_log/training/`、`run_log/predictions/` 目录下，并归入具名模型群组。 [`14_backtest`](14_backtest.ipynb) 会读取该模型群组，将每个成员与等权基准比较，并依据验证回测 Sharpe 选择配置。**选择在回测阶段进行，不在此处进行**。本 notebook 按信息系数为配置排序，以展示正则化对该特征集的影响；此处的排序不作任何决策。
 
 # %%
-"""Fit the declared option-analytics linear-model population on the walk-forward folds."""
+"""在滚动前推折上拟合已声明的期权分析线性模型群组。"""
 
 import re
 
@@ -110,45 +81,26 @@ study = open_study(
 )
 
 # %% [markdown]
-# ## 1. Which label, and which models
+# <a id="1-which-label-and-which-models"></a>
 #
-# A label is the thing being predicted. This case study defines five in `config/setup.yaml`.
-# `fwd_ret_5d`, the stock's total return over the five trading days after the decision date, is
-# the primary one - the horizon the strategy chapters trade. `fwd_ret_10d` is the same idea over
-# a longer horizon, `fwd_ret_risk_adj_5d` divides the move by a volatility estimate, and
-# `fwd_dir_5d` and `fwd_dir_10d` are classification variants that ask for the direction rather
-# than the size.
+# ## 1. 选择哪个标签，以及哪些模型
 #
-# **This notebook fits every declared label in one run.** Each label has its own training menu at
-# `config/training/{label}.yaml`, listing family by family the named configurations to fit for
-# that label. A label with no menu file has nothing declared and nothing to fit; the ones below
-# are those that declare linear models. `LABELS` narrows the run to a subset, which is a
-# diagnostic rather than the canonical population.
+# 标签是模型要预测的对象。本案例在 `config/setup.yaml` 中声明五个标签。主标签 `fwd_ret_5d` 是决策日期之后五个交易日的股票总收益，也是策略章节实际交易的预测期。`fwd_ret_10d` 是同一概念在更长预测期上的版本；`fwd_ret_risk_adj_5d` 用波动率估计值缩放收益；`fwd_dir_5d` 和 `fwd_dir_10d` 则是分类版本，预测方向而非幅度。
+#
+# **本 notebook 在一次运行中拟合所有已声明标签**。每个标签在 `config/training/{label}.yaml` 中都有自己的训练菜单，按特征族列出该标签要拟合的配置名。没有菜单文件的标签就没有声明模型，也没有模型可拟合；下方列出的是声明了线性模型的标签。`LABELS` 可将运行范围缩小到子集，但这只是诊断运行，并非规范模型群组。
 
 # %%
 declared_labels(study, "linear")
 
 # %% [markdown]
-# Each name in the menu resolves to a preset file in the shared directory
-# `case_studies/config/{model_type}/`, which holds that configuration's hyperparameters. The
-# frame below is the menu for every declared label, with each name resolved to the estimator class it names
-# and the arguments that class is constructed with. To change what runs, edit the menu or the
-# presets rather than this notebook.
+# 菜单中的每个名称都会解析到共享目录 `case_studies/config/{model_type}/` 下的预设文件，其中保存该配置的超参数。下方表格列出每个已声明标签的菜单，并将每个名称解析为它所指定的估计器类及其构造参数。若要更改运行内容，应编辑菜单或预设，而非本 notebook。
 #
-# The grid covers the two shapes a penalty can take:
+# 网格覆盖惩罚项的两种形式：
 #
-# - **Ridge** penalizes the sum of squared coefficients. It shrinks correlated coefficients
-#   towards each other and keeps every feature, at a strength set by `alpha`. The grid steps
-#   `alpha` by powers of ten across ten orders of magnitude, because the useful value depends on
-#   the scale and the collinearity of the design matrix and neither is known in advance.
-# - **Lasso** penalizes the sum of absolute coefficients, which drives some of them exactly to
-#   zero: it selects features rather than shrinking them. **ElasticNet** mixes the two.
+# - **Ridge** 对系数平方和施加惩罚，使相关特征的系数彼此收缩，同时保留所有特征；惩罚强度由 `alpha` 控制。网格让 `alpha` 按十的幂变化，覆盖十个数量级，因为有效取值取决于设计矩阵的尺度和共线性，而这两者都无法事先确定。
+# - **Lasso** 对系数绝对值之和施加惩罚，使部分系数精确变为零：它会选择特征，而非收缩所有特征。**ElasticNet** 混合这两种惩罚。
 #
-# Lasso and ElasticNet are parameterized here by `alpha_frac` rather than a raw penalty. For any
-# fold there is a threshold penalty $\alpha_{\max}$ - the smallest one that zeros every
-# coefficient - which is computed from that fold's own data. `alpha_frac` is the fraction of it
-# to apply, so one declared `alpha_frac` means the same thing on every fold, while a fixed raw
-# penalty would mean something different on each.
+# 此处用 `alpha_frac` 而非原始惩罚强度为 Lasso 和 ElasticNet 参数化。每个折都有一个阈值惩罚 $\alpha_{\max}$，即能将所有系数压为零的最小值；该值根据该折自身数据计算。`alpha_frac` 表示实际应用的惩罚占该阈值的比例，因此一个已声明的 `alpha_frac` 在每折含义相同，而固定的原始惩罚强度在不同折上含义会变。
 
 # %%
 configs = load_model_configs(
@@ -160,12 +112,7 @@ configs = load_model_configs(
 configs
 
 # %% [markdown]
-# `LABELS` and `CONFIG_NAMES` both narrow what is fitted, and a narrowed run declares a different
-# set of members than the canonical population does. A population is immutable once written, so
-# such a run must publish under its own name: on a fresh workspace it would otherwise register an
-# incomplete snapshot under the canonical one, and where the full population already exists the
-# registry refuses it. Comparing the loaded rows against the complete declared catalog catches
-# either knob, and says so here rather than several cells later in a message about hashes.
+# `LABELS` 和 `CONFIG_NAMES` 都会缩小拟合范围，因此缩减运行声明的成员集与规范模型群组不同。模型群组一经写出便不可变，因此此类运行必须使用自己的名称发布：否则在全新工作区中，它会将不完整快照登记为规范群组；若完整群组已存在，注册表则会拒绝写入。将已加载行与完整声明目录比较，可以捕捉任一参数造成的缩减，并在此处明确报告，而非等到几个单元格之后才在哈希信息中提示。
 
 # %%
 if narrows_declared_catalog(study, "linear", configs) and not POPULATION_NAME:
@@ -177,33 +124,19 @@ if narrows_declared_catalog(study, "linear", configs) and not POPULATION_NAME:
 
 
 # %% [markdown]
-# ## 2. Binding the declarations to the data
+# <a id="2-binding-the-declarations-to-the-data"></a>
 #
-# A menu entry says which estimator to fit. It does not say which feature columns exist today,
-# where the walk-forward folds fall, or which stock-date pairs have both a feature row and a
-# label. **Resolving** a request is the step that goes and finds all of that: it reads the label
-# and feature files, computes the fold boundaries from the walk-forward parameters in
-# `config/setup.yaml`, works out the exact set of rows each fit is expected to predict, and turns
-# any data-dependent hyperparameter into the number it will actually use - each fold's own
-# $\alpha_{\max}$ times `alpha_frac`, in the case of Lasso.
+# ## 2. 将模型声明绑定到数据
 #
-# Resolving reads the inputs and fits nothing, so the plan below can be inspected before any
-# computation starts. The three things to check in it:
+# 菜单条目说明要拟合哪种估计器，但不说明当前有哪些特征列、滚动前推折的边界在哪里，或哪些“股票—日期”对同时具有特征行和标签。**解析**请求时会查明所有这些内容：读取标签和特征文件；根据 `config/setup.yaml` 中的滚动前推参数计算折边界；确定每次拟合预计要预测的精确行集；并将依赖数据的超参数转换为实际使用的数值——对于 Lasso，即每折自身的 $\alpha_{\max}$ 乘以 `alpha_frac`。
 #
-# - **`feature_count`, `eligible_entities` and `eligible_rows` agree across every row.** They are
-#   the width of the design matrix, the number of stocks with a usable option surface, and the
-#   number of stock-date pairs to be predicted. Every configuration here reads the same feature
-#   matrix, so a row that differs is a configuration being measured on a different sample from
-#   its neighbours, and its results are not comparable with theirs.
-# - **`folds` is the same everywhere**, and equals the number of walk-forward splits
-#   `05_evaluation` established.
-# - **`validation_start` and `validation_end` bracket the development sample.** The held-out tail
-#   must not appear here: it is scored once, at the end of the case study, and any of it visible
-#   in this window would mean it had been used to choose something.
+# 解析会读取输入，但不会进行拟合，因此可在任何计算开始前检查下方计划。需要核对三项：
 #
-# Each row also carries a `training_hash`: the identity of that computation, derived from
-# everything that can change its result. [`RUN_LOG.md`](../RUN_LOG.md#identity) sets out what goes
-# into one and what follows from it.
+# - **每一行的 `feature_count`、`eligible_entities` 和 `eligible_rows` 都相同**。它们分别表示设计矩阵宽度、拥有可用期权曲面的股票数量，以及待预测的“股票—日期”对数量。此处每个配置读取相同的特征矩阵；若某行不同，就说明该配置在不同样本上评估，结果不能与其他配置比较。
+# - **各行的 `folds` 相同**，并且等于 `05_evaluation` 确定的滚动前推切分数。
+# - **`validation_start` 和 `validation_end` 覆盖开发样本**。不得包含留出期末端：留出集只在案例研究末尾评分一次，若它出现在该窗口内，就表示它已被用于选择。
+#
+# 每行还带有 `training_hash`，即该次计算的身份标识，由所有可能改变结果的输入推导而来。[`RUN_LOG.md`](../RUN_LOG.md#identity) 说明其组成内容及其含义。
 
 # %%
 requests = model_requests(
@@ -226,38 +159,22 @@ plan.select(
 )
 
 # %% [markdown]
-# ## 3. Fitting the population
+# <a id="3-fitting-the-population"></a>
 #
-# `run_model_population` fits every resolved request. For one request it walks the folds, and on
-# each one:
+# ## 3. 拟合模型群组
 #
-# 1. takes the rows inside that fold's training window,
-# 2. fills missing feature values with the training window's median for that column, then
-#    standardizes each column to zero mean and unit variance - both fitted on training rows only
-#    and then applied to the validation rows, so nothing from the validation window reaches the
-#    fit,
-# 3. fits the estimator with that fold's resolved parameters,
-# 4. predicts the fold's validation rows.
+# `run_model_population` 会拟合每个已解析请求。对每项请求，它遍历各折，并在每折中：
 #
-# The fold predictions are concatenated into one series covering the whole validation period,
-# which is what a walk-forward prediction set is: each date predicted by a model that saw only
-# data before it. The run then writes a `training_runs` row and the fitted coefficients, a
-# `prediction_sets` row and the predictions themselves, and the metrics computed from them. It
-# does this per configuration rather than once at the end, so an interruption costs the
-# configuration in flight and nothing else.
+# 1. 取出该折训练窗口中的行；
+# 2. 用训练窗口中该列的中位数填补特征缺失值，再将每列标准化为零均值、单位方差。中位数和标准化参数都只在训练行上拟合，再应用到验证行，因此验证窗口的信息不会进入拟合；
+# 3. 使用该折解析后的参数拟合估计器；
+# 4. 预测该折的验证行。
 #
-# Every case study that fits linear models calls this same runner, which is what makes their
-# results comparable. Unlike gradient boosting or a neural network, a linear model has no
-# intermediate states worth scoring: there is one fit and therefore one checkpoint per
-# configuration, and no learning curve to plot.
+# 将各折预测拼接成覆盖整个验证期的一条序列，这就是滚动前推预测集：每个日期都由只见过此前数据的模型预测。随后每次运行都会写入一条 `training_runs` 记录及拟合系数、一条 `prediction_sets` 记录及预测结果，以及基于预测计算的指标。这些内容按配置逐项写入，而非最后一次性写入，因此中断时只会影响正在处理的配置。
 #
-# **What the call publishes is a population**: a named, immutable list of the prediction sets it
-# is going to produce. The list is computed from the resolved specifications before the first fit
-# and written down, and afterwards every member must exist and be complete. That is what makes
-# the downstream comparison well defined - `14_backtest` backtests this population, not whatever
-# predictions happen to be in the registry - and it is why a configuration that raises fails the
-# whole call rather than publishing a population one member short. Everything that finished stays
-# registered, and re-running fits only what is missing.
+# 所有拟合线性模型的案例研究都调用同一个运行器，因此结果可比较。与梯度提升或神经网络不同，线性模型没有值得评分的中间状态：每个配置只拟合一次，也就只有一个检查点，没有学习曲线可画。
+#
+# **该调用发布的是一个模型群组**：一份具名且不可变的预测集清单。清单由已解析规格在首次拟合前计算并写下；之后每个成员都必须存在且完整。这样下游比较才有明确对象——`14_backtest` 回测的是该模型群组，而非注册表中碰巧存在的预测——因此任何配置报错都会使整个调用失败，而不会发布少一个成员的群组。已完成的内容仍保留在注册表中，重新运行时只拟合缺失项。
 
 # %%
 population_name = POPULATION_NAME or "sp500_equity_option_analytics-linear-validation-v1"
@@ -271,14 +188,13 @@ print(f"{len(execution.runs)} configurations: {fitted} folds fitted, {reused} re
 print(f"population {population.name}: {len(population.members)} prediction sets")
 
 # %% [markdown]
-# `reused` is not zero on a second run. Every identity is re-derived from the inputs, the
-# registry already holds the matching rows, and the runner returns the stored result rather than
-# fitting again - so re-running this notebook unchanged costs the time it takes to read the data.
+# 第二次运行时 `reused` 不会是零。每项身份都会从输入重新推导；注册表中已有匹配行时，运行器会返回已存结果，而不会重新拟合。因此，不改动地再次运行本 notebook，只需花费读取数据的时间。
 #
-# ### Running configurations of your own
+# <a id="running-configurations-of-your-own"></a>
 #
-# The published run log is read-only. To add runs, open the study against a workspace, which
-# holds its own registry and artifacts and reads the same labels and features:
+# ### 运行自己的配置
+#
+# 已发布的运行日志为只读。若要添加运行记录，请在某个工作区中打开该研究；该工作区拥有独立的注册表和产物，同时读取相同的标签与特征：
 #
 # ```python
 # study = open_study("sp500_equity_option_analytics", workspace="~/ml4t-experiments")
@@ -290,42 +206,20 @@ print(f"population {population.name}: {len(population.members)} prediction sets"
 # execution, population = run_model_population(study, resolved, population_name="my-linear-v1")
 # ```
 #
-# `CONFIG_NAMES` fits a subset of what the menu already declares; a name the menu does not
-# declare raises rather than quietly fitting fewer models than you asked for. To fit something
-# new, add a preset at `case_studies/config/ridge/ridge_a3.0.yaml` and list `ridge_a3.0` under
-# `linear:` in the label's menu. Editing an existing preset changes that configuration's
-# identity, so its result registers as a new row beside the old one instead of replacing it.
+# `CONFIG_NAMES` 只拟合菜单已声明配置的一个子集；若名称未在菜单中声明，就会报错，而不会静默地少拟合几个模型。若要拟合新配置，应在 `case_studies/config/ridge/ridge_a3.0.yaml` 添加预设，并将 `ridge_a3.0` 列在相应标签菜单的 `linear:` 下。编辑已有预设会改变该配置的身份，因此结果会作为新行登记在旧行旁，而不会替换旧结果。
 #
-# Give the run its own `population_name`: a name refers to one set of members permanently, and
-# reusing it for a different set raises. Everything downstream reads the registry rather than the
-# notebook, so predictions produced this way are selected and backtested on the same footing as
-# the ones shipped here, inside your workspace.
-# [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations) covers the rest, including how to
-# rehearse on a reduced universe first.
+# 为本次运行使用自己的 `population_name`：一个名称永久对应一组成员，若将它用于另一组成员就会报错。所有下游阶段读取注册表而非 notebook，因此在你的工作区中生成的预测会与此处提供的预测一样参与选择和回测。 [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations) 还介绍其他事项，包括如何先在缩减投资范围上演练。
 
 # %% [markdown]
-# ## 4. What came out
+# <a id="4-what-came-out"></a>
 #
-# One row per configuration and label, read back from the registry. `ic_mean` is the **information
-# coefficient**: on each validation date, rank the stocks by the model's prediction, rank them by
-# the return they went on to earn, correlate the two rankings, and average that daily correlation
-# over the validation period. It measures whether the model ranks stocks correctly, on a scale
-# where zero is no relationship, positive means the ranking points the right way, and negative
-# means it points the wrong way.
+# ## 4. 结果
 #
-# The catalog is joined to the menu on **both** `label` and `config_name`. A configuration name is
-# unique within a label's menu and not across them: `ridge_a1.0` is declared by every regression
-# label here, so joining on the name alone would multiply each result row by the number of labels
-# that declare it and fill the table with copies carrying identical ICs.
+# 从注册表读取，每个配置和标签一行。`ic_mean` 是**信息系数**：在每个验证日期，分别按模型预测值和股票随后实现的收益排序，计算两个排序之间的相关性，再对验证期内的日度相关性求平均。它衡量模型为股票排序是否正确；零表示没有关系，正值表示方向正确，负值表示方向相反。
 #
-# `ic_n_days` is how many validation dates produced a defined correlation, and coverage is judged
-# against **each label's own** maximum. The labels do not offer the same number of dates to begin
-# with - a ten-day forward window runs out earlier than a five-day one - so a single global
-# maximum would mark a whole label incomplete for a reason that has nothing to do with any model.
-# Within a label, the check is doing what it was built for: a model whose coefficients collapse to
-# one or two features predicts nearly the same value for every stock on some dates, a constant has
-# no rank correlation with anything, and its IC is then an average over a sample it selected
-# itself. `full_coverage` marks the configurations measured on all of their label's dates.
+# 目录与菜单连接时，必须**同时**使用 `label` 和 `config_name` 两列。配置名只在单个标签的菜单内唯一，不在各菜单间全局唯一：此处每个回归标签都声明了 `ridge_a1.0`，所以仅按配置名连接会让每条结果行按声明该配置的标签数倍增，表中充满 IC 完全相同的副本。
+#
+# `ic_n_days` 表示产生有效相关性的验证日期数；覆盖率则相对于**各标签自身**的最大日期数计算。不同标签原本可用日期数就不同——十日收益窗口比五日窗口更早结束——因此使用统一最大值会因与模型无关的原因，将某个标签误判为不完整。在单个标签内，这项检查发挥了应有作用：若模型系数收缩到一两个特征，某些日期它对所有股票的预测值就会近乎相同；常数列也与任何变量都没有秩相关；此时 IC 就是对模型自行筛出的样本求平均。`full_coverage` 标记在该标签所有日期上都完成评估的配置。
 
 # %% tags=["results"]
 catalog = (
@@ -360,8 +254,7 @@ catalog = catalog.with_columns(
 
 primary = primary_label(study)
 present = sorted(set(catalog.get_column("label")))
-# The primary label leads when it was fitted. A subset run that leaves it out orders the panels by
-# whichever label it did fit rather than by one that is not there.
+# 拟合时主标签排在最前。若子集运行排除了主标签，图表就会按实际拟合的某个标签排序，而非按不存在的标签排序。
 panel_labels = [label for label in [primary] if label in present] + [
     label for label in present if label != primary
 ]
@@ -378,30 +271,15 @@ catalog.select(
 )
 
 # %% [markdown]
-# ### What the grid does on each label
+# <a id="what-the-grid-does-on-each-label"></a>
 #
-# The frame below is the comparison this notebook exists to make, and it is only available because
-# every declared label was fitted in one run. The features are the same and the folds are the
-# same throughout. The grid is the same across the three regression labels, which share one menu
-# of 28 configurations, so down those three rows the only thing that changes is what is being
-# predicted. The two `fwd_dir_*` labels declare their own menu of 10 classifiers, because a
-# ridge regression has nothing to say about a binary outcome; read those rows against each other
-# and against their own regression sibling, not as two more members of the same sweep. The
-# `configurations` column is what tells them apart.
+# ### 网格在每个标签上的表现
 #
-# Read `n_positive` against `configurations`. A label where the whole grid sits on one side of zero
-# is saying something about the label; a label where the grid straddles zero is saying that the
-# spread across configurations is larger than anything the features contribute.
+# 下方表格展示本 notebook 要进行的比较；只有在一次运行中拟合所有已声明标签，才能形成这张表。所有标签使用相同特征和相同折。三个回归标签共享一个含 28 个配置的菜单，因此表格前三行之间只改变了预测对象。两个 `fwd_dir_*` 标签各自声明了 10 个分类器，因为 Ridge 回归不能处理二元结果；应将这两行彼此比较，并与各自的回归兄弟标签比较，而非视作同一网格中的另外两个成员。`configurations` 列用于区分配置。
 #
-# Every row can carry `auc_mean_daily`, the within-date reading of how well a score separates
-# the stocks that went up from those that did not, and `direction_label` says what it was scored
-# against. A classification row scores its own label and leaves that column null. A regression
-# row has no classes of its own, so its predicted return is scored as a ranking signal against a
-# declared direction sibling: `fwd_ret_5d` against `fwd_dir_5d`, `fwd_ret_10d` against
-# `fwd_dir_10d`. That makes a regression row and its sibling classification row comparable on
-# one number - the same dates, the same outcome, two ways of getting at it. `fwd_ret_risk_adj_5d`
-# declares no direction sibling, so it carries no AUC at all; null there means not computed, not
-# zero.
+# 对照 `n_positive` 与 `configurations`。若某标签的整个网格都位于零的一侧，说明结果主要与标签有关；若网格跨越零，则说明配置之间的差异大于特征带来的差异。
+#
+# 每行还可有 `auc_mean_daily`，它按日期衡量评分将上涨股票与未上涨股票区分得有多好；`direction_label` 则说明 AUC 对照的是哪个标签。分类行针对自身标签评分，因此该列为空。回归行没有自身类别，所以将预测收益作为排序信号，与声明的方向标签兄弟项对照：`fwd_ret_5d` 对应 `fwd_dir_5d`，`fwd_ret_10d` 对应 `fwd_dir_10d`。这样回归行与其分类兄弟行可用一个数值比较：日期相同、结果相同，只是获取方式不同。`fwd_ret_risk_adj_5d` 没有声明方向兄弟项，因此完全不计算 AUC；此处空值表示未计算，而非零。
 
 # %% tags=["results"]
 by_label = (
@@ -422,20 +300,18 @@ by_label = (
 by_label
 
 # %% [markdown]
-# ### How the penalty grid ranks
+# <a id="how-the-penalty-grid-ranks"></a>
 #
-# One panel per label on one shared vertical scale, so the labels are compared rather than
-# each one rescaled to fill its own panel. Only configurations measured on all of their label's dates are
-# charted. The zero line is the reference that matters: a bar below it is a model whose ranking
-# pointed the wrong way out of sample.
+# ### 惩罚强度网格的排序
 #
-# The configurations are held in one order across the panels - their ranking on the primary label
-# - so a panel that does not descend is a label that orders the grid differently.
+# 每个标签一个面板，并共用纵轴尺度，因此比较的是不同标签，而非各面板分别缩放后的结果。图中只绘制在该标签全部日期上都完成测量的配置。关键参照是零线：柱位于零以下表示模型在样本外的排序方向错误。
+#
+# 所有面板的配置顺序保持一致，依据是它们在主标签上的排名；因此，某个面板中的柱条若不递减，就说明该标签对配置网格的排序不同。
 
 
 # %%
 def compact(params: str) -> str:
-    """Render declared parameters for a label: `alpha=1000000.0` reads as `alpha=1e+06`."""
+    """将已声明参数格式化用于标签：`alpha=1000000.0` 显示为 `alpha=1e+06`。"""
     return re.sub(r"\d+\.?\d*(?:[eE][+-]?\d+)?", lambda m: f"{float(m.group()):g}", params)
 
 
@@ -447,9 +323,7 @@ config_order = (
     .to_list()
 )
 
-# `shared_yaxes` matches axes across columns, so with one column it does nothing and each
-# panel would be rescaled to fill itself. Matching every row to the first is what puts the
-# labels on one vertical scale, which is what stacking them is for.
+# `shared_yaxes` 会在列间共享坐标轴；只有一列时它不起作用，每个面板都会各自缩放以填满空间。将每行坐标轴与第一行对齐，才能让所有标签共用一个纵轴尺度，这正是将面板纵向堆叠的目的。
 fig_ic = make_subplots(
     rows=len(panel_labels),
     cols=1,
@@ -461,8 +335,7 @@ fig_ic = make_subplots(
 )
 for row, label in enumerate(panel_labels, start=1):
     panel = full.filter(pl.col("label") == label)
-    # A label whose menu declares different configurations - the classification ones do - keeps
-    # its own members and appends them after the shared order rather than being dropped.
+# 若某标签的菜单声明了不同配置（分类标签就是如此），就保留其自身成员，并将其追加在共享排序之后，而非将其丢弃。
     order = [name for name in config_order if name in set(panel.get_column("config_name"))]
     order += [name for name in panel.get_column("config_name").to_list() if name not in order]
     panel = panel.with_columns(
@@ -502,22 +375,16 @@ fig_ic.update_layout(
     width=1100,
     margin=dict(t=90),
 )
-# Which labels clear zero is a fact about the frame, so the alt text reads it rather than
-# asserting it. Describing every bar as negative was true of the one label this notebook used to
-# fit and is false of the set it fits now.
+# 哪些标签的结果超过零是数据框中的事实，因此替代文本会读取并描述该事实，而非预先断言。将所有柱都描述为负值，曾适用于本 notebook 过去拟合的单个标签，但不适用于现在拟合的标签集合。
 side_text = "; ".join(
     f"{row['label']} has {row['n_positive']} of {row['configurations']} above zero"
     for row in by_label.sort("label").iter_rows(named=True)
 )
-# Whether the panels overlap is also a fact about the frame. Stating a magnitude - "the spread
-# within a panel is small next to the gap between panels" - is the thing that goes stale on the
-# next run, so the two quantities are read and compared here.
+# 面板是否重叠同样是数据框中的事实。若写死某个幅度（例如“面板内部的跨度相对于面板之间的差距很小”），下一次运行就会过时；因此这里直接读取并比较这两个量。
 leader = by_label.sort("best_ic", descending=True).row(0, named=True)
 rest_best = by_label.filter(pl.col("label") != leader["label"]).get_column("best_ic").max()
 if rest_best is None:
-    # A one-label `LABELS` run has no second panel, and `max()` over the empty selection is null
-    # rather than a number: comparing it raises, and formatting it would publish alt text about a
-    # comparison that was never made.
+# `LABELS` 只含一个标签的运行没有第二个面板；对空选择调用 `max()` 会得到 null，而非数值：比较时会报错，若将其格式化，就会针对从未执行的比较发布替代文本示例“the closest two lines come within nan of each other”。
     separation_text = (
         f"there is one panel: this run fitted {leader['label']} alone, whose configurations "
         f"span {leader['worst_ic']:.4f} to {leader['best_ic']:.4f}, so no comparison across "
@@ -546,13 +413,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### What shrinkage does on its own
+# <a id="what-shrinkage-does-on-its-own"></a>
 #
-# The bar chart mixes three estimators. Tracing IC across the Ridge penalty alone isolates the
-# effect of shrinkage, with the estimator, the features and the folds all held fixed and only
-# `alpha` moving. The alpha is read from each configuration's declared parameters rather than
-# parsed out of its name, so the curve plots what was fitted. One line per label, because the
-# question is whether the penalty behaves the same way regardless of what is being predicted.
+# ### 单独观察收缩效应
+#
+# 柱状图混合了三种估计器。只追踪 Ridge 惩罚强度变化时的 IC，即可单独观察收缩效应：估计器、特征和折都保持不变，只有 `alpha` 变化。每个 alpha 都从配置声明的参数中读取，而非从配置名解析，因此曲线展示的是实际拟合所用的数值。每个标签绘制一条线，因为要回答的是无论预测对象是什么，惩罚强度的作用是否相同。
 
 # %%
 ridge = (
@@ -562,9 +427,7 @@ ridge = (
     .sort("label", "alpha")
 )
 if ridge.height:
-    # One colour per label, and amber is not among them: the peak marker is amber, so a line
-    # drawn in it would swallow its own ring. Wrapping a short palette would give two labels
-    # the same colour and two identical legend swatches, so this raises instead.
+# 每个标签使用一种颜色，且不使用琥珀色：峰值标记为琥珀色，若线条也使用该色，就会遮住自身圆环。循环使用较短的调色板会使两个标签颜色相同，图例也出现相同色块，因此这里选择报错。
     line_colors = [
         COLORS["blue"],
         COLORS["copper"],
@@ -616,9 +479,7 @@ if ridge.height:
     )
     fig_alpha.update_xaxes(title_text="log₁₀(α)  (Ridge penalty strength)", zeroline=False)
     fig_alpha.update_yaxes(title_text="Mean cross-sectional IC (validation)")
-    # Whether the label or the penalty dominates is the claim this figure is here to support,
-    # so it is measured rather than described: the widest sweep any one line covers, against
-    # the narrowest vertical gap between two lines at a penalty they both carry.
+# 本图用于判断标签差异还是惩罚强度起主导作用，因此直接测量而非只作描述：比较任一条线覆盖的最大纵向跨度，与两条线在共同惩罚值处的最小垂直间距。
     sweep_span = float(
         ridge.group_by("label")
         .agg(span=pl.col("ic_mean").max() - pl.col("ic_mean").min())
@@ -634,9 +495,7 @@ if ridge.height:
         .filter(pl.col("n_labels") > 1)
     )
     if not shared_alpha.height:
-        # One Ridge label carries no gap between lines to measure. Computing one gave nan, which
-        # fell through to the else branch and published "the closest two lines come within nan of
-        # each other" over a chart showing one line.
+# 有一个 Ridge 标签只有一条线，因此没有线间距可测。计算间距得到 nan 后，代码落入 else 分支，并在只显示一条线的图上发布了示例文本“the closest two lines come within nan of each other”。
         dominance = (
             f"the one line drawn covers {sweep_span:.4f} across the sweep; a second label "
             "carrying Ridge at the same penalties is what this chart would compare it against"
@@ -670,61 +529,20 @@ else:
     )
 
 # %% [markdown]
-# ## 5. What to notice
+# <a id="5-what-to-notice"></a>
 #
-# **What is being predicted decides which side of zero the grid sits on; the penalty does not.**
-# `fwd_ret_risk_adj_5d` has every one of its configurations above zero and `fwd_ret_5d` has none
-# of them there, and the two share a menu, a feature set and a fold schedule. Nothing inside the
-# grid produces a separation of that kind: the alt text under the penalty sweep measures how far
-# the most penalty-sensitive line moves against how close two lines ever come, and the sign of a
-# label's whole grid is not something ten orders of magnitude of shrinkage reverses. What this
-# does not say is that the gap between labels exceeds the spread inside every one of them: read
-# `best_ic` against `worst_ic` in `by_label` and the leading label's own grid is wider than the
-# distance from it to the next label. The claim is about which side of zero, not about
-# magnitude. The top row of a grid sorted across labels
-# reports which label was easiest, dressed as a model comparison, so the table below is grouped
-# by label and never sorted across them.
+# ## 5. 需要关注什么
 #
-# **These features are a forecast of dispersion, not of direction, and the labels test that
-# directly.** That is a property of what an option price is. Implied volatility says how wide the
-# market expects the distribution to be; skew says how asymmetric; the term structure says how
-# that changes with horizon; the variance risk premium says how much the market charges for
-# bearing it. None of them is a statement about the *mean* of the distribution, which is what a
-# forward return is. A risk-adjusted return divides that mean by a measure of width, so a feature
-# set that forecasts width well and direction badly should rank the risk-adjusted label better
-# than the raw one. Read the `by_label` frame with that expectation in hand: it is a prediction
-# the mechanism makes about which row leads, and it is the reason to fit more than one label
-# rather than a decoration on having done so. `05_evaluation` screens these features one at a time
-# and reaches the same place before any model is fitted.
+# **预测对象决定网格位于零线哪一侧，惩罚强度则不会**。`fwd_ret_risk_adj_5d` 的所有配置都在零以上，而 `fwd_ret_5d` 的配置没有一个在零以上；二者使用同一菜单、特征集和折时序。网格内没有任何因素造成这种分离：惩罚网格下方的替代文本比较最敏感线条移动的幅度与两条线曾达到的最近距离；惩罚强度跨越十个数量级，也无法反转某个标签整个网格的符号。这并不表示标签之间的差距大于每个标签内部的所有跨度：对照 `best_ic` 与 `worst_ic`，并在 `by_label` 中查看，领先标签自身网格的跨度比它与下一标签之间的距离更大。这里的主张只涉及零线哪一侧，不涉及幅度。跨标签排序的网格首行会把最容易预测的标签伪装成模型比较；因此下表按标签分组，而不跨标签排序。
 #
-# **Two folds, and one of them is 2020.** Half the validation evidence comes from a year in which
-# implied volatility across every name moved together and by more than in the rest of the sample
-# combined. A cross-sectional ranking asks which stock will out-return which, and that question
-# gets harder when one factor is moving everything. Nothing above separates a weak feature set
-# from an unrepresentative window, and with two folds nothing can. This applies to every panel,
-# including whichever one leads.
+# **这些特征预测的是离散程度，而非方向；标签直接检验了这一点**。这是期权价格本身的性质。隐含波动率表示市场预期收益分布有多宽；偏度表示分布有多不对称；期限结构表示这种状况如何随预测期变化；方差风险溢价表示市场要求为承担这种风险支付多少。它们都不是对分布*均值*的判断，而前向收益衡量的正是均值。风险调整收益会用宽度度量除以该均值，因此若特征集能很好地预测宽度，却不善于预测方向，它对风险调整标签的排序就应优于原始收益标签。带着这一预期阅读 `by_label` 表：它展示这种机制对哪个标签会领先所作的预测，也是拟合多个标签而非仅作装饰的理由。`05_evaluation` 在拟合任何模型前逐一筛选这些特征，也得到了相同结果。
 #
-# **What this does not rule out.** It says nothing about whether these features forecast the
-# *volatility* of these stocks, which is the quantity they are actually about and which the risk
-# chapters use them for. It says nothing about a strategy that trades the options rather than the
-# underlying, which is the question the `sp500_options` case study asks. And a linear model can
-# only represent a weighted sum of these columns, so it cannot express something like "skew
-# matters when the term structure is inverted" unless someone builds that column first.
+# **本案例只有两个折，其中一个是 2020 年**。一半验证证据来自这样一年：所有股票的隐含波动率同步变动，且变动幅度超过样本其余年份的总和。横截面排序要判断哪只股票会跑赢哪只；当单一因子推动所有股票时，这个问题会更难。上方结果无法区分特征集较弱与验证窗口不具代表性；两个折也不足以作出这种区分。这一限制适用于每个面板，包括表现领先的面板。
 #
-# **None of this selects anything.** IC measures whether predictions rank stocks correctly, not
-# whether a strategy trading them makes money after costs and turnover. Selection is on validation
-# backtest Sharpe over the population this notebook just published, and it happens in
-# [`14_backtest`](14_backtest.ipynb).
+# **这些结果不能排除什么**。它们没有说明这些特征能否预测股票的*波动率*；这才是这些特征实际描述的量，也是风险管理章节使用它们的目的。它们也没有说明交易期权而非标的股票的策略是否有效；这是 `sp500_options` 案例研究要回答的问题。线性模型只能表示这些列的加权和，因此无法表达“期限结构倒挂时偏度才重要”之类的关系，除非先构造相应特征列。
 #
-# **Known limitations.** The IC here is an average of daily rank correlations with no adjustment
-# for the serial dependence that overlapping multi-day returns create, so it is a ranking
-# diagnostic rather than a test. The grid is a one-dimensional sweep of penalty strength at fixed
-# features and fixed folds. And every number here is measured on the validation folds, which have
-# been read many times over by the time a case study reaches this notebook.
+# **以上结果都不负责选择模型**。IC 衡量预测是否正确地为股票排序，而不衡量策略扣除成本和换手后能否赚钱。模型选择依据本 notebook 刚发布的模型群组在验证期回测的 Sharpe，并在 [`14_backtest`](14_backtest.ipynb) 中完成。
 #
-# **Next**: [`07_gbm`](07_gbm.ipynb) asks whether gradient boosting finds structure a linear model
-# cannot represent at all. The interaction named above is the concrete version of that question,
-# and it is worth being clear in advance what a better result there would mean: with this many
-# features and two folds, a tree ensemble that clears zero where the linear grid did not has
-# either found a real interaction or fitted the 2020 window, and telling those apart is what
-# [`13_model_analysis`](13_model_analysis.ipynb) is for.
+# **已知局限**。这里的 IC 是日度秩相关的平均值，没有校正多日收益重叠产生的序列依赖，因此它是排序诊断，而非统计检验。网格只在特征和折固定时对惩罚强度作一维搜索。此外，到案例研究运行本 notebook 时，验证折中的每个数值都已被多次查看。
+#
+# **下一步**：[`07_gbm`](07_gbm.ipynb) 将检验梯度提升能否发现线性模型无法表示的结构。上文提到的交互效应正是这一问题的具体形式；应预先明确如何解释更好的结果：在特征数量如此多、且只有两个折的情况下，若树集成在零线上方而线性网格没有，可能是发现了真实交互，也可能是拟合了 2020 年窗口；区分二者是 [`13_model_analysis`](13_model_analysis.ipynb) 的任务。

@@ -67,57 +67,48 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Applied in order; earlier (longer) rules win. The two repo-root prefixes map
-# to "" so paths become repo-relative. `third_edition/code` is a stale former
-# layout that still lingers in some papermill metadata. The ``/home/<user>/``
-# prefix is matched generically (not just one username) so any contributor's
-# or CI runner's path (e.g. /home/runner/...) is sanitized and CI-guarded.
+# 按顺序应用，靠前的较长规则优先。两个仓库根目录前缀映射为 ""，使路径变为仓库相对路径。
+# `third_edition/code` 是过时的旧布局，仍残留在部分 Papermill 元数据中。
+# 通用匹配 ``/home/<user>/`` 前缀，而非仅匹配一个用户名，使任何贡献者或 CI 运行器的路径
+# （如 /home/runner/...）都得到清理并受到 CI 检查。
 REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"/home/[^/]+/ml4t/third_edition/code/"), ""),
     (re.compile(r"/home/[^/]+/ml4t/code/"), ""),
-    # A worktree is a repo root too. `~/ml4t/public` is the main checkout and
-    # `~/ml4t/public-<lane>` a per-lane worktree, so both map to "" like the two
-    # repo roots above rather than falling through to the generic `~/ml4t/` rule,
-    # which strips the username and leaves the lane name - a directory that exists
-    # on one machine and belongs to a lane rather than to the book.
+    # 工作树也是仓库根目录。`~/ml4t/public` 是主检出目录，`~/ml4t/public-<lane>`
+    # 是各工作线的工作树，因此两者都像上方两个仓库根目录一样映射为 ""，
+    # 而不会落入通用的 `~/ml4t/` 规则；后者会去除用户名却保留工作线名称，
+    # 而这个目录只存在于一台机器上，属于某条工作线，不属于本书。
     #
-    # The second spelling is not redundant. The generic rule below has been turning
-    # the first into the second since worktrees came in, so 410 committed notebooks
-    # already carry the `~/` form and nothing downstream can see it: `nbcheck`'s
-    # ABSOLUTE_PATH and this file's own CI guard both only match the `/home/` form.
-    # Without the second rule the sweep finds nothing to fix.
+    # 第二种写法并不多余。自引入工作树起，下方的通用规则一直把第一种写法变成第二种，
+    # 因此 410 份已提交 Notebook 已带有 `~/` 形式，下游却完全看不到：
+    # `nbcheck` 的 ABSOLUTE_PATH 与本文件自身的 CI 检查都只匹配 `/home/` 形式。
+    # 没有第二条规则，扫描就找不到任何要修复的内容。
     #
-    # `(?=/)` after the optional lane suffix is what keeps a hypothetical
-    # `~/ml4t/publications/` out; a bare `public[^/]*` would eat it.
+    # 可选工作线后缀后的 `(?=/)` 用于排除假设存在的 `~/ml4t/publications/`；
+    # 单独的 `public[^/]*` 会把它也匹配进去。
     (re.compile(r"/home/[^/]+/ml4t/public(?:-[A-Za-z0-9._-]+)?/"), ""),
     (re.compile(r"~/ml4t/public(?:-[A-Za-z0-9._-]+)?/"), ""),
-    # Docker container repo root: GPU notebooks (e.g. Ch12 02_gbm_comparison run
-    # in the ml4t-gpu image) bake the container working dir /app into outputs.
+    # Docker 容器内的仓库根目录：GPU Notebook（如在 ml4t-gpu 镜像中运行的第 12 章
+    # 02_gbm_comparison）会把容器工作目录 /app 写入输出。
     (re.compile(r"/app/"), ""),
     (re.compile(r"/home/[^/]+/ml4t/"), "~/ml4t/"),
     (re.compile(r"/home/[^/]+/"), "~/"),
-    # Scratch roots under /tmp. Two of the four shapes found under /tmp are leaks
-    # and two are not, so the rules below are anchored and the two exemptions are
-    # excluded by name rather than left to ordering:
+    # /tmp 下的临时根目录。在发现的四种形式中，两种属于泄漏，另两种不是，
+    # 因此下方规则带有位置约束，并按名称排除两种例外，而非依赖规则顺序：
     #
-    # rewritten - an agent session's scratchpad, whose path carries a user id, a
-    #   working-directory slug and a session uuid, and a staging notebook or
-    #   output directory a maintainer executed from /tmp, whose name is
-    #   per-session and so has no stable replacement;
-    # left alone - `/tmp/ml4t-test-output...`, which is the documented test
-    #   output directory (`AGENTS.md`, "Output isolation"), so a notebook
-    #   printing it is showing real configuration, and `/tmp/ipykernel_<pid>/`,
-    #   which is how IPython names a cell in every user's kernel rather than one
-    #   machine's layout, and which appears inside tracebacks a reader may need
-    #   to follow.
+    # 改写：智能体会话的临时工作区，其路径带有用户 ID、工作目录 slug 和会话 UUID；
+    #   以及维护者从 /tmp 执行的暂存 Notebook 或输出目录，其名称随会话变化，
+    #   因此没有稳定的替代名称；
+    # 保留：`/tmp/ml4t-test-output...`，它是文档规定的测试输出目录
+    #   （`AGENTS.md`，"Output isolation"），所以 Notebook 打印它是在展示真实配置；
+    #   另一个是 `/tmp/ipykernel_<pid>/`，这是 IPython 在每个用户内核中命名单元格的方式，
+    #   并非某一机器的布局，而且会出现在读者可能需要追踪的回溯信息中。
     #
-    # `(?<![\w.~-])` requires the match to be a filesystem root: without it the
-    # `/tmp/` inside an already-rewritten `~/.claude/jobs/<id>/tmp/run.ipynb`
-    # would be rewritten a second time, splicing a `~` into the middle of a path.
-    # The anchor is not what keeps these rules out of a base64 payload - `+` and
-    # `/` are both in that alphabet and both satisfy it. What does that is the
-    # MIME filter above, which every rule in this list depends on: `t`, `m` and
-    # `p` are as much a part of base64 as `a` and `p` are.
+    # `(?<![\w.~-])` 要求匹配位置是文件系统根路径：没有它，已改写的
+    # `~/.claude/jobs/<id>/tmp/run.ipynb` 中的 `/tmp/` 会被再次改写，
+    # 将一个 `~` 拼进路径中间。防止规则触及 base64 载荷的并不是这个位置约束：
+    # `+` 和 `/` 都属于 base64 字符集，也都满足它。真正起作用的是上方的 MIME 过滤器，
+    # 此列表中的每条规则都依赖它；`t`、`m` 和 `p` 与 `a`、`p` 一样，都是 base64 字符。
     (re.compile(r"(?<![\w.~-])/tmp/claude-\d+/[^/\s]+/[0-9a-fA-F-]{36}/scratchpad/"), "~/scratch/"),
     (re.compile(r"(?<![\w.~-])/tmp/claude-\d+/"), "~/scratch/"),
     (re.compile(r"(?<![\w.~-])/tmp/(?!ml4t-test-output|ipykernel_)"), "~/scratch/"),
@@ -125,8 +116,8 @@ REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
 
 SKIP_PARTS = {"_reference", ".venv", ".git"}
 
-# The output MIME types nbformat stores base64-encoded rather than as text. A path
-# rule that fires inside one of these has matched the encoding, not a path.
+# nbformat 以 base64 编码而非文本存储的输出 MIME 类型。
+# 路径规则若在其中触发，匹配到的是编码，而非路径。
 BINARY_MIME = frozenset(
     {
         "image/png",
@@ -140,16 +131,13 @@ BINARY_MIME = frozenset(
 
 
 def _ignored_notebooks() -> set[Path]:
-    """Untracked notebooks git is configured to ignore, so ones no reader ever gets.
+    """Git 配置为忽略、且未受版本控制的 Notebook，也就是读者不会获得的文件。
 
-    Papermill stages every execution as `.<name>.papermill.<pid>.ipynb` beside the
-    notebook and leaves it behind when a run is killed. Those are gitignored scratch
-    carrying the `tags: []` and the machine paths of a run in progress, and the
-    guards here had been reading them as if they were part of the repository: a
-    working copy that had executed a notebook recently failed the gate while CI,
-    which clones fresh, passed. A file that is ignored but nonetheless tracked stays
-    in scope, because it does reach readers. Outside a git checkout nothing is
-    ignored and every notebook is scanned.
+    Papermill 在每次执行时，会在 Notebook 旁暂存 `.<name>.papermill.<pid>.ipynb`，
+    若运行被终止，就会将其留下。这些被 gitignore 忽略的临时文件包含执行中的 `tags: []`
+    和机器路径；这里的检查过去却把它们当成仓库的一部分。因此，近期执行过 Notebook 的工作副本
+    会无法通过检查，而全新克隆的 CI 却能通过。即使文件匹配忽略规则，只要仍受版本控制，
+    就仍在检查范围内，因为它会到达读者手中。Git 检出目录之外不忽略任何文件，扫描所有 Notebook。
     """
     try:
         listed = subprocess.run(
@@ -172,14 +160,12 @@ def _iter_notebooks() -> list[Path]:
             continue
         if p.name.startswith("_executed_"):
             continue
-        # `nb-run.sh` writes `.<stem>.build.<pid>.ipynb` and `.<stem>.papermill.<pid>.ipynb`
-        # beside the notebook it is running and deletes them on exit. They belong to that run,
-        # not to the working tree this script fixes, and a concurrent run in the same directory
-        # deletes one between this walk and the read below. On 2026-09-08 that raced four
-        # teaching notebooks at once: a healthy `12_kalshi_prediction_markets` run printed a
-        # `FileNotFoundError` naming `11_defi_tvl_evaluation`'s build file, the sweep died
-        # before sanitizing kalshi's own outputs, and the run still exited 0 with the notebook
-        # no longer matching its stamp.
+        # `nb-run.sh` 会在正在运行的 Notebook 旁写入 `.<stem>.build.<pid>.ipynb` 和
+        # `.<stem>.papermill.<pid>.ipynb`，并在退出时删除它们。它们属于那次运行，
+        # 而非本脚本修复的工作树；同目录的并发运行可能在本次遍历与下方读取之间删除其中一个。
+        # 2026-09-08，这种竞态同时影响了四份教学 Notebook：正常的 `12_kalshi_prediction_markets`
+        # 运行打印了指向 `11_defi_tvl_evaluation` 构建文件的 `FileNotFoundError`，
+        # 扫描在清理 kalshi 自身输出前就终止，但运行仍以状态码 0 退出，Notebook 却已与来源记录不符。
         if p.name.startswith("."):
             continue
         if p in ignored:
@@ -189,16 +175,15 @@ def _iter_notebooks() -> list[Path]:
 
 
 def iter_committed_notebooks() -> list[Path]:
-    """``_iter_notebooks`` restricted to what git tracks.
+    """将 ``_iter_notebooks`` 限定为 Git 跟踪的文件。
 
-    The two are deliberately different. This script fixes the working tree, so it has to see
-    a notebook that has not been added yet - that is the moment its fix is most wanted. A test
-    asserting about *committed* content must not see it: an untracked scratch copy in one
-    worktree then fails a gate that CI, checking out only tracked files, can never fail on the
-    same file, and the author has no way to reproduce it. Measured 2026-08-25 on
-    `cs6/cme_futures`, where leftover copies under `.workspace/preserved/` failed
-    `test_no_empty_cell_tags_in_committed_notebooks` locally while `test-unit` was green on the
-    same commit.
+    两者有意不同。本脚本修复工作树，因此必须能看到尚未加入 Git 的 Notebook，
+    那正是最需要修复的时刻。针对*已提交*内容作断言的测试则不能看到它：
+    否则某个工作树中的未跟踪临时副本会使检查失败，而只检出受版本控制文件的 CI
+    永远不会因同一文件失败，作者也就无法复现。
+    2026-08-25 在 `cs6/cme_futures` 的实测表明，`.workspace/preserved/` 下遗留的副本
+    使本地 `test_no_empty_cell_tags_in_committed_notebooks` 失败，
+    但同一提交的 `test-unit` 却通过。
     """
     listed = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", "*.ipynb"],
@@ -211,7 +196,7 @@ def iter_committed_notebooks() -> list[Path]:
 
 
 def sanitize_text(text: str) -> tuple[str, int]:
-    """Apply the path rules to one string. Says nothing about where it came from."""
+    """对一个字符串应用路径规则，不判断它来自何处。"""
     n = 0
     for pat, new in REPLACEMENTS:
         text, k = pat.subn(new, text)
@@ -220,7 +205,7 @@ def sanitize_text(text: str) -> tuple[str, int]:
 
 
 def _strings(obj: object, out: list[str]) -> None:
-    """Every string reachable from ``obj``."""
+    """从 ``obj`` 可访问的每个字符串。"""
     if isinstance(obj, str):
         out.append(obj)
     elif isinstance(obj, list):
@@ -232,7 +217,7 @@ def _strings(obj: object, out: list[str]) -> None:
 
 
 def _binary_payloads(nb: dict) -> list[str]:
-    """Every base64 output payload in the notebook, in cell order."""
+    """按单元格顺序获取 Notebook 中每个 base64 输出载荷。"""
     out: list[str] = []
     for cell in nb.get("cells", []):
         for output in cell.get("outputs", []):
@@ -244,11 +229,10 @@ def _binary_payloads(nb: dict) -> list[str]:
 
 
 def _output_strings(outputs: list, into: list[str]) -> None:
-    """Strings from one cell's outputs, minus the base64 image payloads.
+    """一个单元格输出中的字符串，不含 base64 图像载荷。
 
-    A payload is skipped by MIME rather than by looking at the string, because
-    what makes it ineligible is that it is an encoding rather than prose - not
-    that it happens to be long or to look like base64.
+    按 MIME 类型而非字符串外观跳过载荷，因为它不应被处理的原因是它属于编码而非文字，
+    并不是它碰巧很长或看起来像 base64。
     """
     for output in outputs:
         for key, value in output.items():
@@ -261,11 +245,10 @@ def _output_strings(outputs: list, into: list[str]) -> None:
 
 
 def _partition(nb: dict) -> tuple[list[str], list[str]]:
-    """(strings this tool may rewrite, strings it must leave alone).
+    """（本工具可以改写的字符串，必须保持不变的字符串）。
 
-    The second list is the notebook's ``source``. Everything in the first is
-    reachable only through notebook metadata, cell metadata or cell outputs, and
-    excludes the base64 image payloads for the reason given at the top of this file.
+    第二个列表是 Notebook 的 ``source``。第一个列表的所有内容只可通过 Notebook 元数据、
+    单元格元数据或单元格输出访问，并基于本文件开头所述原因排除 base64 图像载荷。
     """
     rewritable: list[str] = []
     protected: list[str] = []
@@ -278,12 +261,11 @@ def _partition(nb: dict) -> tuple[list[str], list[str]]:
 
 
 def _assert_binary_intact(before: dict, raw: str) -> None:
-    """Every base64 payload survives the rewrite unchanged, or nothing is written.
+    """每个 base64 载荷在改写后都保持不变，否则不写入任何内容。
 
-    The MIME filter above is what keeps payloads out of the candidate set. This is
-    the check that the filter worked, and it runs on the rewritten text rather than
-    on the plan, so a future rule that reaches a payload some other way is caught
-    here instead of in a rendered page.
+    上方的 MIME 过滤器负责将载荷排除在候选集合之外。此检查验证过滤确实生效，
+    且针对改写后的文本而非计划运行，因此未来若某条规则以其他方式触及载荷，
+    就会在这里发现，而非等到呈现页面时才发现。
     """
     after = _binary_payloads(json.loads(raw))
     expected = _binary_payloads(before)
@@ -296,19 +278,18 @@ def _assert_binary_intact(before: dict, raw: str) -> None:
 
 
 def _encoded(text: str) -> str:
-    """``text`` as it appears inside a JSON string literal, without the quotes."""
+    """``text`` 在 JSON 字符串字面量中的形式，不包含引号。"""
     return json.dumps(text)[1:-1]
 
 
 def sanitize_notebook(raw: str) -> tuple[str, int, list[str]]:
-    """Rewrite the machine-specific paths in one notebook's outputs and metadata.
+    """改写单个 Notebook 输出和元数据中的机器专属路径。
 
-    Args:
-        raw: the notebook file's text.
+    参数：
+        raw：Notebook 文件的文本。
 
-    Returns:
-        (new text, paths rewritten, strings skipped because the notebook's
-        ``source`` contains them too).
+    返回：
+        （新文本、改写的路径数、因 Notebook 的 ``source`` 也包含它们而跳过的字符串数）。
     """
     parsed = json.loads(raw)
     rewritable, protected = _partition(parsed)
@@ -319,8 +300,8 @@ def sanitize_notebook(raw: str) -> tuple[str, int, list[str]]:
 
     replaced = 0
     skipped: list[str] = []
-    # Longest first: one leaked string is often a substring of another, and
-    # rewriting the shorter one first would leave the longer one unfindable.
+    # 先处理最长字符串：一个泄漏字符串经常是另一个的子串，
+    # 若先改写较短者，就无法再找到较长者。
     for original in sorted(targets, key=len, reverse=True):
         encoded = _encoded(original)
         if any(encoded in candidate for candidate in protected_encoded):
@@ -336,10 +317,9 @@ def sanitize_notebook(raw: str) -> tuple[str, int, list[str]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="report only; exit 1 if any leak found")
-    # Named notebooks, so a caller that has just produced one can sanitize that one.
-    # `run-production-notebook.sh` does exactly that, between stripping papermill's cell
-    # fossils and stamping provenance; without an argument it would rewrite every notebook
-    # in the tree as a side effect of running one.
+    # 指定 Notebook，使刚生成某份 Notebook 的调用者可以只清理这一份。
+    # `run-production-notebook.sh` 就是在移除 Papermill 单元格残留与写入来源记录之间这样做的；
+    # 若不传参数，运行一份 Notebook 就会附带改写目录树中的每一份 Notebook。
     ap.add_argument("notebooks", nargs="*", type=Path, help="default: every tracked notebook")
     args = ap.parse_args()
 
@@ -351,9 +331,8 @@ def main() -> int:
         try:
             raw = nb.read_text(encoding="utf-8")
         except FileNotFoundError:
-            # Only reachable for a path that existed during the walk and is gone now, which
-            # means another process owns it. Skipping one such file is right; failing the whole
-            # sweep leaves every notebook after it in the sort order unsanitized.
+            # 只有路径在遍历时存在、现在却已消失时才会到达这里，说明它由另一个进程管理。
+            # 跳过这样的单个文件是正确做法；让整个扫描失败，会使排序在它之后的每份 Notebook 都未获清理。
             if args.notebooks:
                 raise
             continue

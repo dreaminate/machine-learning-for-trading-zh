@@ -1,4 +1,4 @@
-"""Verified reuse of complete training results across identity representation changes."""
+"""验证训练身份表示变更后完整训练结果仍可复用。"""
 
 # ruff: noqa: E402  # pytest.importorskip must run before the torch-backed imports
 

@@ -1,195 +1,246 @@
-# CME Futures Contract Specifications
+<a id="cme-futures-contract-specifications"></a>
 
-This document captures the official CME contract specifications for the 35 products in the ML4T futures universe. Data sourced directly from CME Group website (December 2025).
+# CME 期货合约规格
 
-## Contract Month Patterns
+本文档记录 ML4T 期货标的池中 35 个品种的官方 CME 合约规格。数据直接来自 CME Group 网站（2025 年 12 月）。
 
-CME uses three main listing patterns:
+<a id="contract-month-patterns"></a>
 
-1. **Monthly** - Contracts for all 12 calendar months (26 consecutive months typical)
-2. **Quarterly** - Mar (H), Jun (M), Sep (U), Dec (Z) plus 3 serial months
-3. **Bi-monthly** - Specific months based on harvest/delivery cycles
+## 合约月份模式
 
-### CME Month Codes
-| Code | Month | Code | Month |
+CME 主要使用三种挂牌模式：
+
+1. **月度挂牌（Monthly）**：12 个日历月全部挂牌，通常覆盖连续 26 个月；
+2. **季度挂牌（Quarterly）**：3 月（H）、6 月（M）、9 月（U）、12 月（Z），再加 3 个近端连续月份；
+3. **特定月份挂牌（Bi-monthly）**：根据收获或交割周期确定月份。
+
+<a id="cme-month-codes"></a>
+
+### CME 月份代码
+
+| 代码 | 月份 | 代码 | 月份 |
 |------|-------|------|-------|
-| F | January | N | July |
-| G | February | Q | August |
-| H | March | U | September |
-| J | April | V | October |
-| K | May | X | November |
-| M | June | Z | December |
+| F | 1 月 | N | 7 月 |
+| G | 2 月 | Q | 8 月 |
+| H | 3 月 | U | 9 月 |
+| J | 4 月 | V | 10 月 |
+| K | 5 月 | X | 11 月 |
+| M | 6 月 | Z | 12 月 |
 
 ---
 
-## Equity Index Futures (4 products)
+<a id="equity-index-futures-4-products"></a>
 
-All quarterly: **H, M, U, Z**
+## 股指期货（4 个产品）
 
-| Product | Name | Listed Contracts |
+全部按季度挂牌：**H、M、U、Z**。
+
+| 品种代码 | 名称 | 挂牌规则 |
 |---------|------|------------------|
-| ES | E-mini S&P 500 | Quarterly (H,M,U,Z) for 5+ years |
-| NQ | E-mini Nasdaq 100 | Quarterly (H,M,U,Z) for 5+ years |
-| YM | E-mini Dow | Quarterly (H,M,U,Z) for 5+ years |
-| RTY | E-mini Russell 2000 | Quarterly (H,M,U,Z) for 5+ years |
+| ES | E-mini S&P 500 | H、M、U、Z 季度合约，挂牌 5 年以上 |
+| NQ | E-mini Nasdaq 100 | H、M、U、Z 季度合约，挂牌 5 年以上 |
+| YM | E-mini Dow | H、M、U、Z 季度合约，挂牌 5 年以上 |
+| RTY | E-mini Russell 2000 | H、M、U、Z 季度合约，挂牌 5 年以上 |
 
 ---
 
-## Treasury Futures (4 products)
+<a id="treasury-futures-4-products"></a>
 
-All quarterly: **H, M, U, Z**
+## 国债期货（4 个产品）
 
-| Product | Name | Listed Contracts |
+全部按季度挂牌：**H、M、U、Z**。
+
+| 品种代码 | 名称 | 挂牌规则 |
 |---------|------|------------------|
-| ZN | 10-Year T-Note | Quarterly (H,M,U,Z) |
-| ZB | 30-Year T-Bond | Quarterly (H,M,U,Z) |
-| ZF | 5-Year T-Note | Quarterly (H,M,U,Z) |
-| ZT | 2-Year T-Note | Quarterly (H,M,U,Z) |
+| ZN | 10 年期美国国债 | H、M、U、Z 季度合约 |
+| ZB | 30 年期美国国债 | H、M、U、Z 季度合约 |
+| ZF | 5 年期美国国债 | H、M、U、Z 季度合约 |
+| ZT | 2 年期美国国债 | H、M、U、Z 季度合约 |
 
 ---
 
-## Energy Futures (4 products)
+<a id="energy-futures-4-products"></a>
 
-All monthly: **All 12 months**
+## 能源期货（4 个产品）
 
-| Product | Name | Listed Contracts |
+全部按月挂牌：**12 个日历月**。
+
+| 品种代码 | 名称 | 挂牌规则 |
 |---------|------|------------------|
-| CL | Crude Oil WTI | Monthly for 9+ years |
-| NG | Natural Gas | Monthly for 12+ years |
-| RB | RBOB Gasoline | Monthly for 3+ years |
-| HO | Heating Oil | Monthly for 3+ years |
+| CL | WTI 原油 | 按月挂牌 9 年以上 |
+| NG | 天然气 | 按月挂牌 12 年以上 |
+| RB | RBOB 汽油 | 按月挂牌 3 年以上 |
+| HO | 取暖油 | 按月挂牌 3 年以上 |
 
 ---
 
-## Metals Futures (5 products)
+<a id="metals-futures-5-products"></a>
 
-### Base Metals (3 products) - Monthly
+## 金属期货（5 个产品）
 
-| Product | Name | Listed Contracts | Source |
+<a id="base-metals-3-products---monthly"></a>
+
+### 基本金属（3 个产品）：按月挂牌
+
+| 品种代码 | 名称 | 挂牌规则 | 来源 |
 |---------|------|------------------|--------|
-| GC | Gold | "Monthly contracts listed for 26 consecutive months and any Jun and Dec in the nearest 72 months" | CME Verified |
-| SI | Silver | "Monthly contracts listed for 26 consecutive months and any Jul and Dec in the nearest 60 months" | CME Verified |
-| HG | Copper | "Monthly contracts listed for 24 consecutive months and any Mar, May, Jul, Sep, and Dec in the nearest 63 months" | CME Verified |
+| GC | 黄金 | “连续挂牌 26 个月，并挂牌最近 72 个月内的 6 月和 12 月合约” | 已对照 CME 核验 |
+| SI | 白银 | “连续挂牌 26 个月，并挂牌最近 60 个月内的 7 月和 12 月合约” | 已对照 CME 核验 |
+| HG | 铜 | “连续挂牌 24 个月，并挂牌最近 63 个月内的 3 月、5 月、7 月、9 月和 12 月合约” | 已对照 CME 核验 |
 
-### PGM (2 products) - Quarterly
+<a id="pgm-2-products---quarterly"></a>
 
-| Product | Name | Listed Contracts | Pattern | Source |
+### 铂族金属（PGM，2 个产品）：按特定季度月份挂牌
+
+| 品种代码 | 名称 | 挂牌规则 | 月份代码 | 来源 |
 |---------|------|------------------|---------|--------|
-| PL | Platinum | "Monthly contracts listed for 3 consecutive months and any Jan, Apr, Jul, and Oct in the nearest 36 months" | F, J, N, V | CME Verified |
-| PA | Palladium | "Monthly contracts listed for 3 consecutive months and any Mar, Jun, Sep, Dec in the nearest 36 months" | H, M, U, Z | CME Verified |
+| PL | 铂 | “连续挂牌 3 个月，并挂牌最近 36 个月内的 1 月、4 月、7 月和 10 月合约” | F、J、N、V | 已对照 CME 核验 |
+| PA | 钯 | “连续挂牌 3 个月，并挂牌最近 36 个月内的 3 月、6 月、9 月和 12 月合约” | H、M、U、Z | 已对照 CME 核验 |
 
-**Note**: PL and PA use quarterly patterns, NOT monthly like GC/SI/HG. Near-term monthly contracts have limited liquidity.
+**注意**：PL 和 PA 使用特定季度月份模式，不同于 GC、SI、HG 的月度挂牌。近端连续月份
+合约的流动性有限。
 
 ---
 
-## Currency Futures (7 products)
+<a id="currency-futures-7-products"></a>
 
-### G10 Currencies (6 products)
-Quarterly: **H, M, U, Z** (plus 3 serial months for near-term)
+## 货币期货（7 个产品）
 
-| Product | Name | Listed Contracts | Source |
+<a id="g10-currencies-6-products"></a>
+
+### G10 货币（6 个产品）
+
+季度合约：**H、M、U、Z**，近端另加 3 个连续月份合约。
+
+| 品种代码 | 名称 | 挂牌规则 | 来源 |
 |---------|------|------------------|--------|
-| 6E | Euro FX | "Quarterly contracts (Mar, Jun, Sep, Dec) listed for 20 consecutive quarters and serial contracts listed for 3 months" | CME Verified |
-| 6J | Japanese Yen | Same pattern as 6E | Inferred |
-| 6B | British Pound | Same pattern as 6E | Inferred |
-| 6A | Australian Dollar | Same pattern as 6E | Inferred |
-| 6C | Canadian Dollar | Same pattern as 6E | Inferred |
-| 6S | Swiss Franc | Same pattern as 6E | Inferred |
+| 6E | 欧元 | “3 月、6 月、9 月、12 月季度合约连续挂牌 20 个季度，另挂牌 3 个近端连续月份” | 已对照 CME 核验 |
+| 6J | 日元 | 与 6E 相同 | 推断 |
+| 6B | 英镑 | 与 6E 相同 | 推断 |
+| 6A | 澳元 | 与 6E 相同 | 推断 |
+| 6C | 加元 | 与 6E 相同 | 推断 |
+| 6S | 瑞士法郎 | 与 6E 相同 | 推断 |
 
-**Note**: Serial months (non-quarterly) have limited historical data. For backtesting, use quarterly contracts only.
+**注意**：非季度的连续月份合约历史数据有限。回测时只使用季度合约。
 
-### Emerging Market Currencies (1 product)
-Monthly: **All 12 months**
+<a id="emerging-market-currencies-1-product"></a>
 
-| Product | Name | Listed Contracts | Source |
+### 新兴市场货币（1 个产品）
+
+按月挂牌：**12 个日历月**。
+
+| 品种代码 | 名称 | 挂牌规则 | 来源 |
 |---------|------|------------------|--------|
-| 6M | Mexican Peso | "Monthly contracts listed for 13 consecutive months and 2 additional quarterly contracts (Mar, Jun, Sep, Dec)" | CME Verified |
+| 6M | 墨西哥比索 | “连续挂牌 13 个月，另挂牌 2 个季度合约（3 月、6 月、9 月、12 月）” | 已对照 CME 核验 |
 
 ---
 
-## Interest Rate Futures (1 product)
+<a id="interest-rate-futures-1-product"></a>
 
-| Product | Name | Listed Contracts |
+## 利率期货（1 个产品）
+
+| 品种代码 | 名称 | 挂牌规则 |
 |---------|------|------------------|
-| SR3 | Three-Month SOFR | Monthly (all 12 months) - IMM quarterly + serial months |
+| SR3 | 三个月 SOFR | 12 个月全部挂牌，包括 IMM 季度月份与近端连续月份 |
 
 ---
 
-## Agriculture Futures (5 products)
+<a id="agriculture-futures-5-products"></a>
 
-| Product | Name | Contract Months | Pattern |
+## 农产品期货（5 个产品）
+
+| 品种代码 | 名称 | 合约月份代码 | 对应月份 |
 |---------|------|-----------------|---------|
-| ZC | Corn | H, K, N, U, Z | Mar, May, Jul, Sep, Dec |
-| ZS | Soybeans | F, H, K, N, Q, U, X | Jan, Mar, May, Jul, Aug, Sep, Nov |
-| ZW | Wheat | H, K, N, U, Z | Mar, May, Jul, Sep, Dec |
-| ZM | Soybean Meal | F, H, K, N, Q, U, V, Z | Jan, Mar, May, Jul, Aug, Sep, Oct, Dec |
-| ZL | Soybean Oil | F, H, K, N, Q, U, V, Z | Jan, Mar, May, Jul, Aug, Sep, Oct, Dec |
+| ZC | 玉米 | H、K、N、U、Z | 3 月、5 月、7 月、9 月、12 月 |
+| ZS | 大豆 | F、H、K、N、Q、U、X | 1 月、3 月、5 月、7 月、8 月、9 月、11 月 |
+| ZW | 小麦 | H、K、N、U、Z | 3 月、5 月、7 月、9 月、12 月 |
+| ZM | 豆粕 | F、H、K、N、Q、U、V、Z | 1 月、3 月、5 月、7 月、8 月、9 月、10 月、12 月 |
+| ZL | 豆油 | F、H、K、N、Q、U、V、Z | 1 月、3 月、5 月、7 月、8 月、9 月、10 月、12 月 |
 
 ---
 
-## Livestock Futures (3 products)
+<a id="livestock-futures-3-products"></a>
 
-| Product | Name | Contract Months | Pattern |
+## 畜牧期货（3 个产品）
+
+| 品种代码 | 名称 | 合约月份代码 | 对应月份 |
 |---------|------|-----------------|---------|
-| LE | Live Cattle | G, J, M, Q, V, Z | Feb, Apr, Jun, Aug, Oct, Dec |
-| HE | Lean Hogs | G, J, K, M, N, Q, V, Z | Feb, Apr, May, Jun, Jul, Aug, Oct, Dec |
-| GF | Feeder Cattle | F, H, J, K, Q, U, V, X | Jan, Mar, Apr, May, Aug, Sep, Oct, Nov |
+| LE | 活牛 | G、J、M、Q、V、Z | 2 月、4 月、6 月、8 月、10 月、12 月 |
+| HE | 瘦肉猪 | G、J、K、M、N、Q、V、Z | 2 月、4 月、5 月、6 月、7 月、8 月、10 月、12 月 |
+| GF | 育肥牛 | F、H、J、K、Q、U、V、X | 1 月、3 月、4 月、5 月、8 月、9 月、10 月、11 月 |
 
 ---
 
-## Crypto Futures (2 products)
+<a id="crypto-futures-2-products"></a>
 
-Monthly: **All 12 months**
+## 加密期货（2 个产品）
 
-| Product | Name | Listed Contracts |
+按月挂牌：**12 个日历月**。
+
+| 品种代码 | 名称 | 挂牌规则 |
 |---------|------|------------------|
-| BTC | Bitcoin | Monthly for nearest months + quarterly |
-| ETH | Ether | Monthly for nearest months + quarterly |
+| BTC | Bitcoin | 近端连续月份与季度合约 |
+| ETH | Ether | 近端连续月份与季度合约 |
 
 ---
 
-## Data Collection Notes
+<a id="data-collection-notes"></a>
 
-### Source
-- Primary: CME Group website contract specs pages
-- Tool: Chrome DevTools MCP for JavaScript-rendered content
-- Date: December 20, 2025
+## 数据收集说明
 
-### Important Distinction
-**CME Listed Contracts** vs **Databento Available Data**:
-- CME lists what contracts CAN trade
-- Databento definition data shows what contracts ARE actively trading
-- Far-deferred contracts may be listed but have no trades (no data)
-- For historical backtesting, use the pattern that matches liquid contracts
+<a id="source"></a>
 
-### Serial vs Quarterly Months
-For FX futures (6E, 6J, etc.):
-- **Quarterly** (H, M, U, Z): Full historical depth, most liquid
-- **Serial** (non-quarterly): Only near-term, limited history
-- **Recommendation**: Download quarterly only for backtesting
+### 来源
+
+- 主要来源：CME Group 网站的合约规格页面；
+- 工具：Chrome DevTools MCP，用于读取由 JavaScript 渲染的内容；
+- 核对日期：2025-12-20。
+
+<a id="important-distinction"></a>
+
+### 重要区分
+
+**CME 挂牌合约**与**Databento 可用数据**不是同一概念：
+
+- CME 规格说明哪些合约可以交易；
+- Databento 合约定义数据反映哪些合约处于实际交易状态；
+- 远期合约可能已挂牌但无成交（无数据）
+- 历史回测应使用与流动合约一致的月份模式。
+
+<a id="serial-vs-quarterly-months"></a>
+
+### 连续月份与季度月份
+
+对外汇期货（6E、6J 等）：
+
+- **季度月份**（H、M、U、Z）：历史深度完整，流动性最好；
+- **连续月份**（非季度）：只在近端挂牌，历史有限；
+- **建议**：回测只下载季度合约。
 
 ---
 
-## Configuration Summary
+<a id="configuration-summary"></a>
 
-For the `individual_contracts.yaml` download config:
+## 配置摘要
 
-| Category | Products | Pattern | Months |
+用于 `individual_contracts.yaml` 下载配置：
+
+| 类别 | 品种 | 挂牌模式 | 月份代码 |
 |----------|----------|---------|--------|
-| Equity Index | ES, NQ, YM, RTY | Quarterly | H, M, U, Z |
-| Treasury | ZN, ZB, ZF, ZT | Quarterly | H, M, U, Z |
-| Energy | CL, NG, RB, HO | Monthly | All 12 |
-| Base Metals | GC, SI, HG | Monthly | All 12 |
-| PGM | PL | Quarterly | F, J, N, V |
-| PGM | PA | Quarterly | H, M, U, Z |
-| G10 FX | 6E, 6J, 6B, 6A, 6C, 6S | Quarterly | H, M, U, Z |
-| EM FX | 6M | Monthly | All 12 |
-| Rates | SR3 | Monthly | All 12 |
-| Grains | ZC, ZS, ZW | Bi-monthly | Specific |
-| Oilseeds | ZM, ZL | Bi-monthly | Specific |
-| Livestock | LE, HE, GF | Bi-monthly | Specific |
-| Crypto | BTC, ETH | Monthly | All 12 |
+| 股指 | ES、NQ、YM、RTY | 季度 | H、M、U、Z |
+| 美国国债 | ZN、ZB、ZF、ZT | 季度 | H、M、U、Z |
+| 能源 | CL、NG、RB、HO | 月度 | 12 个月全部挂牌 |
+| 基本金属 | GC、SI、HG | 月度 | 12 个月全部挂牌 |
+| 铂族金属 | PL | 特定季度月份 | F、J、N、V |
+| 铂族金属 | PA | 季度 | H、M、U、Z |
+| G10 外汇 | 6E、6J、6B、6A、6C、6S | 季度 | H、M、U、Z |
+| 新兴市场外汇 | 6M | 月度 | 12 个月全部挂牌 |
+| 利率 | SR3 | 月度 | 12 个月全部挂牌 |
+| 谷物 | ZC、ZS、ZW | 特定月份 | 按品种确定 |
+| 油籽 | ZM、ZL | 特定月份 | 按品种确定 |
+| 畜牧 | LE、HE、GF | 特定月份 | 按品种确定 |
+| 加密资产 | BTC、ETH | 月度 | 12 个月全部挂牌 |
 
 ---
 
-*Last updated: 2025-12-20*
+*最后更新：2025-12-20*

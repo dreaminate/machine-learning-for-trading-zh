@@ -14,44 +14,55 @@
 # ---
 
 # %% [markdown]
-# # Data Quality Diagnostics
+# <a id="data-quality-diagnostics"></a>
 #
-# **Docker image**: `ml4t`
+# # 数据质量诊断
 #
-# **Chapter 7: Defining the Learning Task**
-# **Section Reference**: 7.1 - Data Preprocessing and Encodings
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# **第 7 章：定义学习任务**
+# **对应正文**：第 7.1 节 - 数据预处理与编码
 #
-# This notebook provides a **standardized diagnostic survey** across all ML4T datasets.
-# No cleaning is performed - just assessment. The output is a "health report" identifying
-# which datasets need active preprocessing versus which are already in good shape.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# 1. Build reusable diagnostic functions for financial panel data
-# 2. Understand common data quality issues: missingness, duplicates, outliers, gaps
-# 3. Identify dataset-specific quirks that affect ML pipeline design
-# 4. Create a systematic framework for data validation
+# 本 notebook 对所有 ML4T 数据集开展一套**标准化诊断**。这里只做评估，不执行清洗。输出的“健康报告”会指出哪些数据集需要主动预处理，
+# 哪些数据集的状况已经良好。
 #
-# ## Book Reference
+# <a id="learning-objectives"></a>
 #
-# Section 7.1 emphasizes that **data quality determines model quality**. This notebook
-# operationalizes that principle with concrete diagnostics before any feature engineering.
+# ## 学习目标
 #
-# ## Prerequisites
+# 1. 为金融面板数据构建可复用的诊断函数
+# 2. 理解常见数据质量问题：缺失、重复、异常值和时间缺口
+# 3. 识别会影响机器学习流程设计的数据集特性
+# 4. 建立系统化的数据验证框架
 #
-# - Familiarity with the seven ML4T datasets and their loaders (`data` module).
-# - Polars basics (`pl.DataFrame`, `group_by`, `with_columns`).
-# - No prior notebook output is required; this is the entry point of the pipeline.
+# <a id="book-reference"></a>
 #
-# ## Data Contract
+# ## 书籍参考
 #
-# - **Input**: Raw datasets from data loaders (ETFs, US Equities, Crypto, etc.)
-# - **Output**: Diagnostic reports and quality assessments (no mutations)
+# 第 7.1 节强调：**数据质量决定模型质量**。本 notebook 在任何特征工程之前，
+# 通过具体诊断把这一原则落实为可执行检查。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置知识
+#
+# - 熟悉 7 个 ML4T 数据集及其数据加载器（`data` 模块）
+# - 掌握 Polars 基础用法（`pl.DataFrame`、`group_by`、`with_columns`）
+# - 无需先运行其他 notebook；本 notebook 是该流程的入口
+#
+# <a id="data-contract"></a>
+#
+# ## 数据契约
+#
+# - **输入**：由数据加载器提供的原始数据集（ETF、US Equities、Crypto 等）
+# - **输出**：诊断报告和质量评估，不修改输入数据
 
 # %%
-"""Data Quality Diagnostics - Survey all ML4T datasets."""
+"""数据质量诊断：巡检全部 ML4T 数据集。"""
 
 from __future__ import annotations
 
@@ -74,17 +85,14 @@ from data import (
     load_fx_pairs,
     load_us_equities,
 )
-from utils.style import COLORS, show_plotly_with_alt  # activates the ml4t Plotly template
+from utils.style import COLORS, show_plotly_with_alt  # 启用 ml4t 的 Plotly 绘图模板
 
 
 def quiet_ml4t_logging() -> None:
-    """Keep ml4t.diagnostic's INFO narration out of the output cells.
+    """避免 ml4t.diagnostic 的 INFO 级日志出现在输出单元格中。
 
-    Each of its modules builds a `DiagnosticLogger`, which sets INFO on its own leaf
-    logger and attaches its own stderr handler, so a level set on the `ml4t` parent
-    never reaches them. The leaves come into existence when their module is imported,
-    which is why this is called again after the two ml4t imports further down rather
-    than once here.
+    其各模块都会创建 `DiagnosticLogger`，在各自的叶子 logger 上设置 INFO 级别，并添加自己的 stderr 处理器。因此，在 `ml4t` 父 logger 上设置
+    级别无法传递到这些叶子。叶子 logger 在模块导入时才会创建，所以要在下方导入两个 ml4t 模块后再次调用本函数，而不能只在这里调用一次。
     """
     for name, logger in logging.root.manager.loggerDict.items():
         if name.startswith("ml4t") and isinstance(logger, logging.Logger):
@@ -94,7 +102,7 @@ def quiet_ml4t_logging() -> None:
 quiet_ml4t_logging()
 
 # %% tags=["parameters"]
-# Production defaults
+# 生产环境默认值
 ETF_START_DATE = "2015-01-01"
 US_EQUITIES_START_DATE = "1970-01-01"
 CRYPTO_START_DATE = "2021-01-01T00:00:00+00:00"
@@ -104,21 +112,22 @@ FIRM_CHARACTERISTICS_START_DATE = "1990-01-01"
 
 
 # %% [markdown]
-# ## Diagnostic Function Library
+# <a id="diagnostic-function-library"></a>
 #
-# These functions are designed to be **reusable** across datasets and chapters.
-# They follow a consistent interface: input DataFrame, return diagnostic results.
+# ## 诊断函数库
+#
+# 以下函数设计为可跨数据集、跨章节**复用**，并采用统一接口：
+# 输入 DataFrame，返回诊断结果。
 
 # %% [markdown]
-# ### Index Integrity Check
+# <a id="index-integrity-check"></a>
 #
-# Validates that the time index has correct dtype, monotonicity, and uniqueness.
-# For panel data, also checks that (date, symbol) pairs are unique.
+# ### 索引完整性检查
 #
-# The monotonicity check reads each symbol's rows in the order they arrive. Sorting the
-# frame by symbol and time before asking whether time is sorted would return True for
-# every input, including a frame whose rows are in the wrong order - a check that cannot
-# fail is the defect this notebook exists to find, and it is an easy one to commit here.
+# 检查时间索引的数据类型、单调性和唯一性。对于面板数据，还会检查 (date, symbol) 组合是否唯一。
+#
+# 单调性检查按每个标的的行到达顺序读取数据。若在检查时间是否有序之前，先按标的和时间对数据框排序，那么所有输入都会返回 True，包括行顺序
+# 本来有误的数据框。一个永远不会失败的检查，正是本 notebook 要找出的缺陷，而且这种错误很容易在这里不慎提交。
 
 
 # %%
@@ -127,15 +136,15 @@ def check_index_integrity(
     time_col: str = "timestamp",
     symbol_col: str | None = "symbol",
 ) -> dict[str, Any]:
-    """Check index integrity: dtype, monotonicity, uniqueness.
+    """检查索引完整性：数据类型、单调性和唯一性。
 
-    Args:
-        df: Input DataFrame
-        time_col: Name of the time column
-        symbol_col: Name of the symbol column (None for single-asset data)
+    参数：
+        df：输入 DataFrame
+        time_col：时间列名称
+        symbol_col：标的列名称；单资产数据传入 None
 
-    Returns:
-        Dictionary with diagnostic results
+    返回：
+        包含诊断结果的字典
     """
     results = {
         "time_col": time_col,
@@ -144,57 +153,58 @@ def check_index_integrity(
         "checks": {},
     }
 
-    # Check time column dtype
+    # 检查时间列的数据类型
     time_dtype = df[time_col].dtype
     results["time_dtype"] = str(time_dtype)
     results["checks"]["valid_time_dtype"] = time_dtype in [pl.Date, pl.Datetime]
 
-    # Check for null time values
+    # 检查时间列是否存在空值
     null_times = df[time_col].is_null().sum()
     results["null_times"] = null_times
     results["checks"]["no_null_times"] = null_times == 0
 
     if symbol_col and symbol_col in df.columns:
-        # Panel data: check uniqueness of (date, symbol)
+        # 面板数据：检查 (date, symbol) 组合是否唯一
         n_unique = df.select([time_col, symbol_col]).unique().height
         results["unique_pairs"] = n_unique
         results["checks"]["unique_date_symbol"] = n_unique == len(df)
 
-        # `maintain_order=True` keeps each group's rows in their arrival sequence,
-        # which is what makes the comparison capable of failing.
+    # `maintain_order=True` 保留每组行的到达顺序，这样比较才可能发现问题。
         mono_check = df.group_by(symbol_col, maintain_order=True).agg(
             is_mono=(pl.col(time_col) == pl.col(time_col).sort()).all()
         )
         all_mono = mono_check["is_mono"].all()
         results["checks"]["monotonic_per_symbol"] = all_mono
 
-        # Symbol statistics
+        # 标的统计
         n_symbols = df[symbol_col].n_unique()
         results["n_symbols"] = n_symbols
     else:
-        # Single asset: check global monotonicity
+        # 单资产数据：检查全局时间单调性
         is_sorted = (df[time_col] == df[time_col].sort()).all()
         results["checks"]["monotonic"] = is_sorted
 
-        # Check uniqueness
+        # 检查唯一性
         n_unique = df[time_col].n_unique()
         results["unique_times"] = n_unique
         results["checks"]["unique_times"] = n_unique == len(df)
 
-    # Date range
+    # 日期范围
     results["date_min"] = str(df[time_col].min())
     results["date_max"] = str(df[time_col].max())
 
-    # Overall pass/fail
+    # 汇总通过/失败状态
     results["passed"] = all(results["checks"].values())
 
     return results
 
 
 # %% [markdown]
-# ### Duplicate Detection
+# <a id="duplicate-detection"></a>
 #
-# Finds exact duplicates (identical rows) and near-duplicates (same index, different values).
+# ### 重复检测
+#
+# 查找完全重复记录（整行一致）和近似重复记录（索引相同、取值不同）。
 
 
 # %%
@@ -203,39 +213,39 @@ def check_duplicates(
     key_cols: list[str],
     value_cols: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Detect exact and near-duplicates.
+    """检测完全重复记录和近似重复记录。
 
-    Args:
-        df: Input DataFrame
-        key_cols: Columns that define uniqueness (e.g., ['timestamp', 'symbol'])
-        value_cols: Columns to check for value differences in near-duplicates
+    参数：
+        df：输入 DataFrame
+        key_cols：定义唯一性的字段，例如 ['timestamp', 'symbol']
+        value_cols：用于判断近似重复记录取值差异的字段
 
-    Returns:
-        Dictionary with duplicate counts and examples
+    返回：
+        包含重复数量和示例的字典
     """
     results = {"key_cols": key_cols, "n_rows": len(df)}
 
-    # Exact duplicates (all columns identical)
+    # 完全重复：所有字段均一致
     n_exact = len(df) - df.unique().height
     results["exact_duplicates"] = n_exact
 
-    # Key duplicates (same key, potentially different values)
+    # 键重复：键相同，其他字段可能不同
     key_counts = df.group_by(key_cols).len()
     dupes = key_counts.filter(pl.col("len") > 1)
     n_key_dupes = dupes["len"].sum() - len(dupes) if len(dupes) > 0 else 0
     results["key_duplicates"] = n_key_dupes
 
-    # If there are key duplicates and value columns specified, check for near-dupes
+    # 如果存在重复键且指定了取值字段，继续检查近似重复记录
     if n_key_dupes > 0 and value_cols:
-        # Near-duplicates: same key, different values
+        # 近似重复：键相同、取值不同
         dupe_keys = dupes.select(key_cols)
         dupe_rows = df.join(dupe_keys, on=key_cols, how="inner")
 
-        # Group by key and check if values vary
+        # 按键分组，检查各取值字段是否发生变化
         near_dupes = dupe_rows.group_by(key_cols).agg(
             [pl.col(c).n_unique().alias(f"{c}_nunique") for c in value_cols]
         )
-        # Count rows where any value column has more than 1 unique value
+        # 统计至少一个取值字段存在多个唯一值的记录数
         vary_cols = [f"{c}_nunique" for c in value_cols]
         has_variation = near_dupes.select([(pl.col(c) > 1) for c in vary_cols]).select(
             pl.any_horizontal(pl.all())
@@ -244,7 +254,7 @@ def check_duplicates(
         n_near = has_variation.sum().item() if len(has_variation) > 0 else 0
         results["near_duplicates"] = n_near
 
-        # Sample of duplicates
+        # 重复记录样本
         if n_key_dupes > 0 and len(dupe_rows) > 0:
             results["sample_duplicates"] = dupe_rows.head(5).to_dicts()
     else:
@@ -256,9 +266,11 @@ def check_duplicates(
 
 
 # %% [markdown]
-# ### Coverage Report
+# <a id="coverage-report"></a>
 #
-# Analyzes missingness patterns by field, by asset, and by time period.
+# ### 覆盖率报告
+#
+# 分别按字段、资产和时间区间分析缺失模式。
 
 
 # %%
@@ -268,20 +280,20 @@ def coverage_report(
     symbol_col: str | None = "symbol",
     value_cols: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Generate coverage report: missingness by field, asset, time.
+    """生成覆盖率报告：按字段、资产和时间统计缺失情况。
 
-    Args:
-        df: Input DataFrame
-        time_col: Time column name
-        symbol_col: Symbol column name (None for single-asset)
-        value_cols: Columns to check for missingness (default: numeric columns)
+    参数：
+        df：输入 DataFrame
+        time_col：时间列名称
+        symbol_col：标的列名称；单资产数据传入 None
+        value_cols：需要检查缺失情况的字段；默认使用数值字段
 
-    Returns:
-        Dictionary with coverage statistics
+    返回：
+        包含覆盖率统计的字典
     """
     results = {"n_rows": len(df), "n_cols": len(df.columns)}
 
-    # Default to numeric columns if not specified
+    # 未指定字段时，默认检查全部数值字段
     if value_cols is None:
         value_cols = [
             c
@@ -292,7 +304,7 @@ def coverage_report(
 
     results["checked_cols"] = value_cols
 
-    # Missingness by column
+    # 按字段统计缺失率
     col_missing = {}
     for col in value_cols:
         n_null = df[col].is_null().sum()
@@ -301,13 +313,13 @@ def coverage_report(
 
     results["by_column"] = col_missing
 
-    # Worst columns
+    # 缺失最严重的字段
     sorted_cols = sorted(col_missing.items(), key=lambda x: x[1]["pct_null"], reverse=True)
     results["worst_columns"] = sorted_cols[:5]
 
-    # Missingness by asset (if panel)
+    # 面板数据按资产统计缺失率
     if symbol_col and symbol_col in df.columns:
-        # For each symbol, count rows with any missing value
+        # 对每个标的统计至少包含一个缺失值的记录数
         symbol_missing = df.group_by(symbol_col).agg(
             [
                 pl.len().alias("n_rows"),
@@ -316,7 +328,7 @@ def coverage_report(
         )
         results["n_symbols"] = df[symbol_col].n_unique()
 
-        # Find symbols with most missing data
+        # 找出缺失数据最多的标的
         null_cols = [f"{c}_null" for c in value_cols[:5]]
         if null_cols:
             symbol_missing = symbol_missing.with_columns(
@@ -324,7 +336,7 @@ def coverage_report(
             ).sort("total_null", descending=True)
             results["worst_symbols"] = symbol_missing.head(5).to_dicts()
 
-    # Missingness by time period
+    # 按时间区间统计缺失率
     time_missing = df.group_by(time_col).agg(
         [pl.col(c).is_null().sum().alias(f"{c}_null") for c in value_cols[:3]]
     )
@@ -333,7 +345,7 @@ def coverage_report(
         worst_dates = time_missing.sort(null_col, descending=True).head(5)
         results["worst_dates"] = worst_dates.to_dicts()
 
-    # Overall coverage
+    # 总体覆盖率
     total_cells = len(df) * len(value_cols)
     total_missing = sum(v["n_null"] for v in col_missing.values())
     results["overall_coverage_pct"] = (
@@ -344,15 +356,14 @@ def coverage_report(
 
 
 # %% [markdown]
-# ### Coverage Heatmap
+# <a id="coverage-heatmap"></a>
 #
-# Visualizes data availability across time × asset for panel data.
+# ### 覆盖率热力图
 #
-# The pivot underneath emits one row per month that *has* data, so a month in which the
-# whole panel is missing - a vendor outage, an ingestion gap - would be absent from the
-# matrix rather than present as an all-zero row. Any count of "months missing for every
-# asset" taken off that matrix is therefore zero by construction. Reindexing onto a
-# continuous month range first is what makes the count capable of firing.
+# 可视化面板数据在时间 × 资产维度上的数据可用性。
+#
+# 底层 pivot 只会为*存在数据*的月份生成一行，因此若整个面板某个月都缺失——例如供应商中断或数据导入缺口——该月不会以全零行出现在矩阵里。
+# 因而，从矩阵统计“所有资产都缺失的月份”会因构造方式而始终为零。先将索引重建到连续月份范围，统计才有可能检出这类月份。
 
 
 # %%
@@ -365,32 +376,29 @@ def coverage_heatmap(
     max_symbols: int = 50,
     order_by: Literal["symbol", "first_observation"] = "first_observation",
 ) -> tuple[go.Figure, np.ndarray]:
-    """Create time × asset coverage heatmap.
+    """创建时间 × 资产覆盖率热力图。
 
-    Args:
-        df: Input DataFrame
-        time_col: Time column name
-        symbol_col: Symbol column name
-        value_col: Column to check for presence
-        title: Plot title
-        max_symbols: Maximum symbols to show (for readability)
-        order_by: Column order along the x axis. Alphabetical order scatters entry
-            dates at random, so a survivorship-free panel reads as a ragged skyline
-            with no visible structure. Ordering by first observation is what turns
-            the same data into the listing staircase the pattern actually is.
+    参数：
+        df：输入 DataFrame
+        time_col：时间列名称
+        symbol_col：标的列名称
+        value_col：用于检查数据是否存在的列
+        title：图表标题
+        max_symbols：为保证可读性而展示的最大标的数
+        order_by：x 轴列的顺序。按字母排序会让进入日期随机散布，因此无幸存者偏差的面板会呈现没有明显结构的参差天际线。按首次观测时间排序，
+            才会让同一数据形成真正的上市阶梯。
 
-    Returns:
-        The figure, and the presence matrix it draws (months x assets), so the
-        notebook can quantify the pattern rather than assert it.
+    返回：
+        图表及其绘制的数据存在性矩阵（月 × 资产），供 notebook 量化该模式，而不只是陈述它。
     """
-    # Aggregate to reduce data size - use monthly periods
+    # 按月聚合，降低数据规模
     coverage_df = (
         df.with_columns(period=pl.col(time_col).dt.truncate("1mo"))
         .group_by(["period", symbol_col])
         .agg(has_data=(pl.col(value_col).is_not_null().sum() > 0).cast(pl.Int8))
     )
 
-    # Column order
+    # 列顺序
     if order_by == "first_observation":
         symbols = (
             coverage_df.filter(pl.col("has_data") == 1)
@@ -403,7 +411,7 @@ def coverage_heatmap(
         symbols = coverage_df[symbol_col].unique().sort().to_list()
 
     if len(symbols) > max_symbols:
-        # Even sample across the ordering, so the thinned axis keeps its shape
+        # 沿当前顺序均匀抽样，使稀疏后的坐标轴保留原有形状
         symbols = symbols[:: len(symbols) // max_symbols][:max_symbols]
         coverage_df = coverage_df.filter(pl.col(symbol_col).is_in(symbols))
 
@@ -413,7 +421,7 @@ def coverage_heatmap(
         on=symbol_col,
     ).sort("period")
 
-    # Reindex onto a continuous month range before anything reads the matrix.
+    # 在任何代码读取矩阵之前，先重建到连续月份范围。
     if len(pivot_df):
         full_months = pl.DataFrame(
             {
@@ -427,16 +435,14 @@ def coverage_heatmap(
         )
         pivot_df = full_months.join(pivot_df, on="period", how="left").fill_null(0).sort("period")
 
-    # Pivot emits columns in order of first appearance, which is not `symbols`.
-    # Select explicitly, or the x labels would name different assets than the
-    # columns they sit under.
+    # Pivot 按首次出现顺序生成列，该顺序不一定等于 `symbols`。
+    # 必须显式选择列，否则 x 轴标签所写的资产会与其下方的列不一致。
     symbols = [s for s in symbols if s in pivot_df.columns]
     periods = pivot_df["period"].to_list()
-    period_labels = [str(p)[:7] for p in periods]  # YYYY-MM format
+    period_labels = [str(p)[:7] for p in periods]  # YYYY-MM 格式
     matrix = pivot_df.select(symbols).to_numpy()
 
-    # Create heatmap - present bars are filled (blue), missing periods stay white, so the
-    # listing/delisting staircase reads as "where do we have data" rather than the reverse.
+    # 绘制热力图：有数据的区间填充为蓝色，缺失时段保持白色，因此上市/退市阶梯表示“哪些时段有数据”，而不是相反。
     fig = go.Figure(
         data=go.Heatmap(
             z=matrix,
@@ -448,8 +454,7 @@ def coverage_heatmap(
         )
     )
 
-    # Cap the pixel height so a multi-decade monthly panel renders as a readable block
-    # instead of an unusable vertical strip (588 months × 15px would be > 8000px tall).
+    # 限制像素高度，使数十年月度面板显示为易读的块状图，而不是难以使用的长条（588 个月 × 15px 会超过 8000px）。
     fig.update_layout(
         title=title,
         xaxis_title="Symbol",
@@ -462,9 +467,11 @@ def coverage_heatmap(
 
 
 # %% [markdown]
-# ### Distribution Summary
+# <a id="distribution-summary"></a>
 #
-# Computes summary statistics and flags extreme values.
+# ### 分布摘要
+#
+# 计算描述性统计，并标记极端值。
 
 
 # %%
@@ -473,15 +480,15 @@ def distribution_summary(
     fields: list[str],
     extreme_threshold: float = 5.0,
 ) -> pl.DataFrame:
-    """Compute distribution statistics with extreme value flags.
+    """计算分布统计，并标记极端值。
 
-    Args:
-        df: Input DataFrame
-        fields: Columns to summarize
-        extreme_threshold: Z-score threshold for flagging extremes
+    参数：
+        df：输入 DataFrame
+        fields：需要汇总的字段
+        extreme_threshold：标记极端值所用的 Z-score 阈值
 
-    Returns:
-        DataFrame with summary statistics
+    返回：
+        包含描述性统计的 DataFrame
     """
     stats_list = []
 
@@ -493,7 +500,7 @@ def distribution_summary(
         if len(col) == 0:
             continue
 
-        # Basic stats
+        # 基础统计量
         stats = {
             "field": field,
             "count": len(col),
@@ -507,7 +514,7 @@ def distribution_summary(
             "max": round(col.max(), 6),
         }
 
-        # Skewness and kurtosis (using numpy for robustness)
+        # 偏度与峰度；使用 numpy 提高稳健性
         arr = col.to_numpy()
         if len(arr) > 2 and np.std(arr) > 0:
             stats["skew"] = round(float(np.mean(((arr - np.mean(arr)) / np.std(arr)) ** 3)), 4)
@@ -518,7 +525,7 @@ def distribution_summary(
             stats["skew"] = 0.0
             stats["kurtosis"] = 0.0
 
-        # Extreme value count
+        # 极端值数量
         if stats["std"] > 0:
             z_scores = np.abs((arr - np.mean(arr)) / np.std(arr))
             n_extreme = int(np.sum(z_scores > extreme_threshold))
@@ -534,9 +541,11 @@ def distribution_summary(
 
 
 # %% [markdown]
-# ### Outlier Flags
+# <a id="outlier-flags"></a>
 #
-# Detects domain violations and spike anomalies (single-bar reversals).
+# ### 异常值标记
+#
+# 检测违反取值域约束的记录，以及单根 K 线反转形成的尖峰异常。
 
 
 # %%
@@ -549,23 +558,23 @@ def outlier_flags(
     high_spike_ratio: float = 1.5,
     low_spike_ratio: float = 0.5,
 ) -> dict[str, Any]:
-    """Flag domain violations and spike anomalies.
+    """标记取值域违规和尖峰异常。
 
-    Args:
-        df: Input DataFrame
-        price_cols: Price columns to check for domain violations
-        volume_col: Volume column to check for negative values
-        return_col: Return column to check for extreme spikes
-        max_return_threshold: Maximum plausible return, as a fraction of the prior price
-        high_spike_ratio: Flag a bar whose high exceeds this multiple of its close
-        low_spike_ratio: Flag a bar whose low falls below this multiple of its close
+    参数：
+        df：输入 DataFrame
+        price_cols：用于检查取值域违规的价格字段
+        volume_col：用于检查负值的成交量字段
+        return_col：用于检查极端尖峰的收益率字段
+        max_return_threshold：可接受的最大收益率，以前一价格的比例表示
+        high_spike_ratio：K 线的 high 超过 close 的该倍数时，标记该记录
+        low_spike_ratio：K 线的 low 低于 close 的该倍数时，标记该记录
 
-    Returns:
-        Dictionary with outlier counts and examples
+    返回：
+        包含异常值数量和示例的字典
     """
     results = {"n_rows": len(df), "flags": {}}
 
-    # Check for negative prices
+    # 检查负价格
     if price_cols:
         for col in price_cols:
             if col in df.columns:
@@ -574,12 +583,12 @@ def outlier_flags(
                 results["flags"][f"{col}_negative"] = n_negative
                 results["flags"][f"{col}_zero"] = n_zero
 
-    # Check for negative volume
+    # 检查负成交量
     if volume_col and volume_col in df.columns:
         n_neg_vol = (df[volume_col] < 0).sum()
         results["flags"]["negative_volume"] = n_neg_vol
 
-    # Check for impossible returns
+    # 检查不合理收益率
     if return_col and return_col in df.columns:
         impossible = df[return_col].abs() > max_return_threshold
         n_impossible = impossible.sum()
@@ -589,9 +598,8 @@ def outlier_flags(
             examples = df.filter(impossible).head(5)
             results["impossible_return_examples"] = examples.to_dicts()
 
-    # Resolve the high/low/close names so roll-adjusted panels (adj_*) are covered too:
-    # every OHLC field in a bar shares one adjustment factor, so the ratios below are
-    # adjust-invariant and the same thresholds apply to raw and adjusted panels alike.
+    # 解析 high/low/close 字段名，以便也覆盖滚动复权面板（adj_*）：每根 K 线的 OHLC 字段共用一个复权因子，因此下方比率不受复权影响，同一阈值
+    # 可用于原始和复权面板。
     def _resolve(*names: str) -> str | None:
         return next((n for n in names if n in df.columns), None)
 
@@ -604,7 +612,7 @@ def outlier_flags(
         n_spikes = (high_spike | low_spike).sum()
         results["flags"]["price_spikes"] = n_spikes
 
-    # Count total flags
+    # 汇总全部异常标记
     results["total_flags"] = sum(results["flags"].values())
     results["passed"] = results["total_flags"] == 0
 
@@ -612,14 +620,16 @@ def outlier_flags(
 
 
 # %% [markdown]
-# ## Dataset Registry
+# <a id="dataset-registry"></a>
 #
-# Central registry mapping dataset names to loader functions and metadata.
+# ## 数据集注册表
+#
+# 集中维护数据集名称、数据加载函数与元数据的映射关系。
 
 
 # %%
 def load_dataset_safely(loader_func, *args, **kwargs):
-    """Attempt to load a dataset, returning None with message if unavailable."""
+    """尝试加载数据集；不可用时输出说明并返回 None。"""
     try:
         return loader_func(*args, **kwargs)
     except Exception as e:
@@ -628,7 +638,7 @@ def load_dataset_safely(loader_func, *args, **kwargs):
         return None
 
 
-# Define dataset registry
+# 定义数据集注册表
 DATASET_REGISTRY = {
     "etfs": {
         "loader": load_etfs,
@@ -676,8 +686,7 @@ DATASET_REGISTRY = {
         "time_col": "session_date",
         "symbol_col": "product",
         "freq": "daily",
-        # Diagnostics run on the adjusted series (the canonical downstream series);
-        # per-row OHLC share one cum_ratio, so integrity checks are adjust-invariant.
+# 诊断针对复权序列运行（下游使用的规范序列）；每行 OHLC 共用一个 cum_ratio，因此完整性检查不受复权影响。
         "price_cols": ["adj_open", "adj_high", "adj_low", "adj_close"],
         "volume_col": "volume",
         "description": "CME futures (front month)",
@@ -703,10 +712,11 @@ DATASET_REGISTRY = {
 }
 
 # %% [markdown]
-# ## Per-Dataset Diagnostics
+# <a id="per-dataset-diagnostics"></a>
 #
-# Run all diagnostics for each available dataset. Results are stored for the
-# summary dashboard.
+# ## 按数据集诊断
+#
+# 对每个可用数据集运行全部诊断，并保存结果供汇总面板使用。
 
 # %%
 diagnostic_results = {}
@@ -714,7 +724,7 @@ diagnostic_results = {}
 
 # %%
 def ensure_symbol_alias(df: pl.DataFrame) -> pl.DataFrame:
-    """Expose the canonical asset identifier under the symbol name when needed."""
+    """必要时以 symbol 字段名暴露规范资产标识。"""
     if "asset" in df.columns and "symbol" not in df.columns:
         return df.with_columns(pl.col("asset").alias("symbol"))
     return df
@@ -722,7 +732,7 @@ def ensure_symbol_alias(df: pl.DataFrame) -> pl.DataFrame:
 
 # %%
 def filter_from_start(df: pl.DataFrame, time_col: str, start_value: str) -> pl.DataFrame:
-    """Apply a start-date filter without tripping over timezone/unit differences."""
+    """应用起始日期过滤，同时兼容时区和时间单位差异。"""
     start_date = datetime.fromisoformat(start_value).date()
     dtype = df.schema[time_col]
     if dtype == pl.Date:
@@ -731,10 +741,12 @@ def filter_from_start(df: pl.DataFrame, time_col: str, start_value: str) -> pl.D
 
 
 # %% [markdown]
-# ### ETF Universe
+# <a id="etf-universe"></a>
 #
-# Yahoo Finance data covering 100 ETFs across 9 asset classes. Key concerns:
-# adjustment artifacts from corporate actions and ticker changes.
+# ### ETF 股票池
+#
+# Yahoo Finance 数据覆盖 9 个资产类别的 100 只 ETF。主要需要关注：
+# 公司行动和证券代码变更造成的复权伪影。
 
 # %%
 etfs = load_dataset_safely(DATASET_REGISTRY["etfs"]["loader"])
@@ -750,7 +762,7 @@ if etfs is not None:
 
 # %%
 if etfs is not None:
-    # Index integrity and duplicates
+    # 索引完整性与重复记录
     idx_check = check_index_integrity(etfs, config["time_col"], config["symbol_col"])
     dupe_check = check_duplicates(
         etfs,
@@ -765,7 +777,7 @@ if etfs is not None:
 
 # %%
 if etfs is not None:
-    # Coverage and outlier flags
+    # 覆盖率与异常值标记
     cov_report = coverage_report(
         etfs,
         config["time_col"],
@@ -785,7 +797,7 @@ if etfs is not None:
 
 # %%
 if etfs is not None:
-    # Distribution summary
+    # 分布统计摘要
     dist_summary = distribution_summary(etfs, config["price_cols"][:3])
     display(dist_summary)
 
@@ -797,17 +809,17 @@ if etfs is not None:
     }
 
 # %% [markdown]
-# ETFs pass index integrity and duplicate checks. Coverage is near-complete for
-# OHLCV fields. Any outlier flags likely reflect Yahoo Finance adjustment
-# artifacts (split ratios applied to historical bars) rather than genuine
-# price anomalies.
+# ETF 数据通过索引完整性与重复记录检查，OHLCV 字段覆盖率接近完整。
+# 异常值标记更可能来自 Yahoo Finance 的复权伪影，例如拆股比例被应用到历史 K 线，
+# 而不是真实价格异常。
 
 # %% [markdown]
-# ### US Equities
+# <a id="us-equities"></a>
 #
-# The longest panel in the survey, and the only survivorship-free one. Key concerns:
-# penny stocks, stock splits, and delisting events. The loaded span starts at
-# `US_EQUITIES_START_DATE` rather than at the vendor's first year.
+# ### 美国股票
+#
+# 这是本次诊断中时间跨度最长的面板，也是唯一不受幸存者偏差影响的数据集。主要需要关注低价股、拆股和退市事件。加载的数据从
+# `US_EQUITIES_START_DATE` 开始，而不是从供应商最早提供数据的年份开始。
 
 # %%
 us_equities = load_dataset_safely(DATASET_REGISTRY["us_equities"]["loader"])
@@ -822,12 +834,11 @@ if us_equities is not None:
 
 # %%
 if us_equities is not None:
-    # Index integrity
+    # 索引完整性
     idx_check = check_index_integrity(us_equities, config["time_col"], config["symbol_col"])
     print(f"Index Integrity: {'PASSED' if idx_check['passed'] else 'FAILED'}")
 
-    # Duplicates and coverage (same battery as the other panels; this is the
-    # largest dataset and the one that most needs the full check).
+    # 重复与覆盖率检查（与其他面板使用同一套检查；这是规模最大的、也最需要完整检查的数据集）。
     dupe_check = check_duplicates(
         us_equities,
         key_cols=[config["time_col"], config["symbol_col"]],
@@ -845,7 +856,7 @@ if us_equities is not None:
     )
     print(f"Coverage: {cov_report['overall_coverage_pct']}%")
 
-    # Penny stocks and extreme returns
+    # 低价股与极端收益
     penny = us_equities.filter(pl.col("close") < 1)
     us_equities_ret = us_equities.sort(["symbol", "timestamp"]).with_columns(
         returns=pl.col("close").pct_change().over("symbol")
@@ -857,17 +868,14 @@ if us_equities is not None:
     print(f"Extreme returns (>100%):   {len(extreme_ret):,} rows")
 
 # %% [markdown]
-# ### A one-sided filter, and the column that shows it
+# <a id="a-one-sided-filter-and-the-column-that-shows-it"></a>
 #
-# It is tempting to read "extreme returns" as "corporate actions" and move on. This
-# dataset ships a `split_ratio` column, so we do not have to guess - and checking
-# turns the reading around.
+# ### 单边过滤条件，以及揭示这一点的字段
 #
-# A raw return is bounded below by $-1$, because a price cannot fall below zero. So a
-# symmetric-looking filter on $|r| > 1$ **can only ever fire on the upside**. A reverse
-# split, which multiplies the price, clears the threshold easily. A forward split, which
-# divides it, cannot reach $-1$ however large the split, so it is invisible to the filter
-# by construction rather than by accident.
+# 容易把“极端收益”直接理解成“公司行动”，然后不再追问。该数据集提供 `split_ratio` 字段，因此无需猜测；检查这个字段后，结论会反过来。
+#
+# 原始收益率的下界为 $-1$，因为价格不可能低于零。因此，看似对称的 $|r| > 1$ 过滤条件**只会筛出上涨**。反向拆股会提高价格，很容易越过
+# 该阈值；正向拆股会降低价格，无论拆股比例多大，收益率都不会达到 $-1$，所以它从机制上就无法被该过滤条件捕捉，并非偶然漏掉。
 
 # %%
 if us_equities is not None:
@@ -895,21 +903,15 @@ if us_equities is not None:
     )
 
 # %% [markdown]
-# The smallest flagged return is positive, which is the whole story in one number:
-# not a single row was flagged for falling. The filter catches most reverse splits
-# and essentially none of the forward splits, even though forward splits are the far
-# more common event here by roughly eight to one.
+# 最小的异常收益率仍为正数，这一个数就说明了全部情况：没有任何一行因下跌而被标记。该过滤条件捕捉到了多数反向拆股，却几乎没有捕捉到
+# 正向拆股，尽管这里的正向拆股大约是反向拆股的八倍。
 #
-# So "extreme returns signal corporate actions" is the wrong direction of inference.
-# Most flagged rows are *not* splits, and the great majority of splits are *not*
-# flagged. The lesson is the general one: **when a dataset records an event
-# directly, detect it from that column rather than inferring it from a threshold on
-# something else** - and check the bounds of the quantity you are thresholding before
-# assuming a two-sided rule is two-sided.
+# 因此，“极端收益意味着公司行动”是错误的推断方向。大多数被标记的行并非拆股，而绝大多数拆股也没有被标记。一般性的教训是：**如果数据集有
+# 直接记录某事件的字段，就应从该字段检测事件，而不是通过其他指标的阈值推断**；此外，在假设规则是双边的之前，应先检查被设阈值指标的取值范围。
 
 # %%
 if us_equities is not None:
-    # Outlier flags
+    # 异常值标记
     outliers = outlier_flags(
         us_equities,
         price_cols=["open", "high", "low", "close"],
@@ -931,20 +933,16 @@ if us_equities is not None:
     }
 
 # %% [markdown]
-# US Equities is the dataset that most needs active cleaning. Penny stocks should be
-# filtered so microstructure noise does not dominate cross-sectional models, and the
-# rows the return threshold flags need investigating rather than deleting: the section
-# above shows they are not the corporate actions they look like. See
-# `02_preprocessing_pipeline` for the full cleaning pipeline.
+# US Equities 是最需要主动清洗的数据集。应过滤低价股，避免微观结构噪声主导横截面模型；收益率阈值标记出的行则需要调查，而不是删除：上文已
+# 说明它们并非表面看起来的公司行动。完整清洗流程见 `02_preprocessing_pipeline`。
 
 # %% [markdown]
-# ### Coverage Heatmap: US Equities
+# <a id="coverage-heatmap-us-equities"></a>
 #
-# Visualize data availability across time and assets. Shaded cells mark months with
-# data; white marks their absence. **Assets are ordered left to right by the month
-# they first appear**, which is what makes the pattern legible: in alphabetical order
-# the same panel is a ragged skyline with no visible structure, because a ticker's
-# spelling says nothing about when it listed.
+# ### 覆盖率热力图：US Equities
+#
+# 可视化数据在时间和资产维度上的可用情况。着色单元表示该月有数据，白色表示缺失。**资产按首次出现月份从左到右排列**，这使模式清晰可见：若按
+# 字母顺序排列，同一面板会像参差不齐的天际线，看不出明显结构，因为股票代码的拼写无法说明该资产何时上市。
 
 # %%
 if us_equities is not None:
@@ -974,34 +972,22 @@ if us_equities is not None:
     )
 
 # %% [markdown]
-# Two things to read off it. The **staircase rising to the right** is the listing
-# history: each column begins at the month its asset first traded, and because the
-# columns are ordered by that month the start dates form a step rather than
-# scattering. The **broken top edge** is delisting - a column that stops short of the
-# present is an asset that left the panel, and it is still in the data. That is what
-# survivorship-free means, and it is the reason a universe must be rebuilt as of each
-# decision date rather than taken from today's index membership.
+# 从图中可以读出两点。向右上升的**阶梯**表示上市历史：每列从对应资产首次交易的月份开始；由于列按该月份排序，起始日期呈阶梯状而非散乱
+# 分布。**顶部边缘断裂**表示退市：某列在当前时间之前就结束，说明资产已离开面板，但仍保留在数据中。这就是无幸存者偏差的含义，也因此资产池
+# 必须按每个决策日期重建，而不能直接使用当前指数成分。
 #
-# What is *not* here is equally informative, but only one of the two absences is
-# something this figure can report. There are **no full-width white rows**: the month
-# axis is a continuous range built from the panel's own bounds, so a month in which
-# nothing traded would be drawn as a blank row, and none is - no vendor outage or
-# exchange closure is written into this panel.
+# 图中没有出现的内容同样重要，不过两种缺失中只有一种能由该图报告。图中**没有整行白色区域**：月份轴是根据面板自身范围建立的连续区间，
+# 因此若某个月所有资产都没有交易，就会显示一整行空白；但图中没有这样的行——没有供应商中断或交易所停市被记录在这个面板中。
 #
-# The columns cannot answer the matching question. The symbol axis is assembled from
-# the assets that *appear in the data*, so an asset missing throughout would not be a
-# white column - it would not be a column at all. "No asset is entirely absent" is
-# therefore not a finding this figure can produce, and checking it needs an
-# independently defined expected universe to compare against, which this notebook
-# does not have. The cell below counts only what is countable here.
+# 这些列无法回答另一个对应问题。symbol 轴由*出现在数据中的资产*组成，因此若某个资产始终缺失，它不会显示为白色列，而是根本不会成为一列。
+# 因而，“没有资产完全缺失”不是这张图能够得出的结论；要检查这一点，需要一个独立定义的预期资产池来比较，而本 notebook 并没有该资产池。下方
+# 单元只统计在这里能够统计的内容。
 #
-# Interior gaps, where an asset goes quiet and comes back, do exist but are rare.
-# Missingness is overwhelmingly a question of when each asset entered and left, which
-# makes the Section 7.1 strategy a universe-construction problem rather than an
-# imputation one.
+# 资产暂时没有数据、随后又重新出现的内部缺口确实存在，但很少见。缺失主要取决于各资产何时进入和离开面板，因此第 7.1 节讨论的策略应聚焦于
+# 构建资产池，而不是填补缺失值。
 
 # %%
-# Quantify what the heatmap shows, so the reading above is checkable
+# 量化热力图展示的内容，使上方解读可以核验
 if us_equities is not None:
     _m = np.nan_to_num(matrix_for_summary.astype(float), nan=0.0)
     _interior = 0
@@ -1010,9 +996,8 @@ if us_equities is not None:
         if len(_idx):
             _interior += int((_m[_idx[0] : _idx[-1] + 1, _j] == 0).sum())
     print(f"Sampled panel: {_m.shape[0]} months x {_m.shape[1]} assets")
-    # The month axis is a continuous range, so this count can actually fire; the
-    # symbol axis is the observed universe, so "an asset absent in every month" is
-    # not expressible here and is deliberately not printed as a guaranteed zero.
+    # 月份轴是连续区间，因此该计数确实可能大于零；symbol 轴是观察到的资产池，因此无法在此表示“某资产每个月都缺失”，也就不会故意把它报告为
+    # 确定的零。
     print(f"  Months missing for every asset:       {int((_m.sum(axis=1) == 0).sum())}")
     print(
         f"  Assets listing after the first month: {int(sum(1 for j in range(_m.shape[1]) if _m[0, j] == 0))}"
@@ -1023,10 +1008,12 @@ if us_equities is not None:
     print(f"  Interior gaps (absent, then back):    {_interior} cells")
 
 # %% [markdown]
-# ### Crypto Perpetuals
+# <a id="crypto-perpetuals"></a>
 #
-# 24/7 trading with 8-hour funding settlement cycles. Bars should
-# align exactly to 00:00, 08:00, 16:00 UTC.
+# ### 加密永续合约
+#
+# 市场全年无休交易，资金费率每 8 小时结算一次。K 线应严格对齐
+# UTC 00:00、08:00 和 16:00。
 
 # %%
 crypto_perps = load_dataset_safely(DATASET_REGISTRY["crypto_perps"]["loader"])
@@ -1059,10 +1046,12 @@ if crypto_perps is not None:
     }
 
 # %% [markdown]
-# ### Crypto Premium Index
+# <a id="crypto-premium-index"></a>
 #
-# Premium index for funding arbitrage strategies. Same 8-hour frequency
-# as perpetuals; values represent the basis between spot and futures.
+# ### 加密资产溢价指数
+#
+# 该溢价指数用于资金费率套利策略，频率与永续合约相同，均为 8 小时；
+# 数值表示现货与期货之间的基差。
 
 # %%
 crypto_premium = load_dataset_safely(DATASET_REGISTRY["crypto_premium"]["loader"])
@@ -1082,14 +1071,15 @@ if crypto_premium is not None:
     diagnostic_results["crypto_premium"] = {"index": idx_check}
 
 # %% [markdown]
-# Both crypto datasets pass integrity checks. The 24/7 schedule means no
-# weekend gaps to worry about, but delisting events mid-panel (coins removed
-# from the exchange) can create sudden coverage drops.
+# 两个 crypto 数据集均通过完整性检查。由于市场全年无休，不存在周末缺口；
+# 但面板期间发生的退市事件，即币种被交易所移除，可能导致覆盖率突然下降。
 
 # %% [markdown]
-# ### CME Futures
+# <a id="cme-futures"></a>
 #
-# Session-aligned daily bars with roll continuity across contract months.
+# ### CME 期货
+#
+# 日频 K 线与交易时段对齐，并在不同合约月份之间保持换月连续性。
 
 # %%
 cme_futures = load_dataset_safely(DATASET_REGISTRY["cme_futures"]["loader"])
@@ -1117,13 +1107,12 @@ if cme_futures is not None:
     diagnostic_results["cme_futures"] = {"index": idx_check, "n_products": len(products)}
 
 # %% [markdown]
-# ### FX Pairs
+# <a id="fx-pairs"></a>
 #
-# 4-hour bars with expected weekend gaps: the market closes Friday 17:00 EST and reopens
-# Sunday 17:00 EST. That reopen lands between 21:00 and 22:00 UTC depending on daylight
-# saving, so a Sunday bar at or after the reopen hour is ordinary market data rather than
-# an anomaly. Saturday bars, and Sunday bars earlier in the day, fall outside the trading
-# week and are the ones worth filtering.
+# ### 外汇货币对
+#
+# 4 小时 K 线在周末出现缺口是正常情况：市场于周五 17:00 EST 收盘，并在周日 17:00 EST 重开。根据夏令时不同，重开时间对应 21:00 至
+# 22:00 UTC，因此周日重开时刻及之后的 K 线属于正常市场数据，而非异常值。周六 K 线，以及周日较早时段的 K 线，才落在交易周之外，值得过滤。
 
 # %%
 fx_pairs = load_dataset_safely(DATASET_REGISTRY["fx_pairs"]["loader"])
@@ -1136,7 +1125,7 @@ if fx_pairs is not None:
     print(f"Loaded {len(fx_pairs):,} rows, {fx_pairs['symbol'].n_unique()} pairs")
 
     idx_check = check_index_integrity(fx_pairs, config["time_col"], config["symbol_col"])
-    # Polars dt.weekday() is ISO: Monday=1 ... Saturday=6, Sunday=7.
+# Polars 的 dt.weekday() 遵循 ISO：周一=1、……、周六=6、周日=7。
     FX_REOPEN_HOUR_UTC = 21
     fx_pairs_with_weekday = fx_pairs.with_columns(
         weekday=pl.col("timestamp").dt.weekday(),
@@ -1173,20 +1162,16 @@ if fx_pairs is not None:
     }
 
 # %% [markdown]
-# FX trades continuously from the Sunday 17:00 EST reopen to the Friday close, so
-# Sunday bars at or after 21:00 UTC are expected market data. Saturday bars and
-# Sunday-daytime bars fall outside the trading week and are the genuine anomalies
-# to filter.
+# FX 市场从周日 17:00 EST 重开后持续交易至周五收盘，因此周日 21:00 UTC 及之后的 K 线属于预期市场数据。周六 K 线和周日白天的 K 线不在
+# 交易周内，才是真正需要过滤的异常值。
 
 # %% [markdown]
-# ### Firm Characteristics
+# <a id="firm-characteristics"></a>
 #
-# Chen-Pelger-Zhu academic monthly panel with 46 pre-computed characteristics
-# (plus `ret`, `timestamp`, and a `split` indicator). Coverage is engineered
-# upstream: rows that fail the source paper's data-availability rules are
-# dropped before the panel is published, so the columns themselves arrive
-# dense - but the *firm-month* footprint shrinks substantially relative to a
-# raw CRSP–Compustat join.
+# ### 公司特征
+#
+# Chen-Pelger-Zhu 学术月度面板包含 46 个预先计算的特征（另有 `ret`、`timestamp` 和 `split` 指示列）。上游已经按论文的数据可用性规则筛选：
+# 不符合规则的行会在发布面板前删除，因此各列本身较为完整；但与原始 CRSP–Compustat 连接结果相比，面板覆盖的*公司-月份*大幅减少。
 
 # %%
 firm_char = load_dataset_safely(DATASET_REGISTRY["firm_characteristics"]["loader"])
@@ -1202,7 +1187,7 @@ if firm_char is not None:
     print(f"Index integrity: {'PASSED' if idx_check['passed'] else 'FAILED'}")
     print(f"  {idx_check['n_symbols']:,} firms, {idx_check['unique_pairs']:,} unique firm-months")
 
-    # Sort columns alphabetically before slicing for reproducibility
+    # 切片前按字母顺序排列字段，保证结果可复现
     char_cols = sorted(c for c in firm_char.columns if c not in ["timestamp", "split", "ret"])[:10]
     cov_report = coverage_report(firm_char, config["time_col"], None, char_cols)
     print(f"Coverage (sample of 10 chars): {cov_report['overall_coverage_pct']}%")
@@ -1216,24 +1201,22 @@ if firm_char is not None:
     }
 
 # %% [markdown]
-# The sampled characteristics show complete column-level coverage, because the upstream
-# filter only retains firm-months with valid characteristic vectors. The cost of that
-# filter is in the row count: many small-cap firm-months are excluded entirely, which is
-# the right framing for Section 7.1's discussion of "missing due to observed coverage
-# rules". Downstream notebooks should not attempt to reconstruct dropped rows; treat the
-# panel as the authors' own coverage rule applied at source.
+# 抽样特征的列级覆盖完整，因为上游筛选只保留特征向量有效的公司-月份。该筛选的代价体现在行数上：许多小市值公司月份被完全排除。第 7.1 节
+# 所说的“因已观察到的覆盖规则而缺失”正是这种情况。下游 notebook 不应尝试重建已删除的行，而应将该面板视为作者在数据源端应用其覆盖规则后的结果。
 
 # %% [markdown]
-# ## Summary Dashboard
+# <a id="summary-dashboard"></a>
 #
-# Comparative view across all datasets.
+# ## 汇总面板
+#
+# 对全部数据集进行横向比较。
 
 
 # %%
 def rag_status(
     passed: bool | None, warning_threshold: float | None = None, value: float | None = None
 ) -> str:
-    """Convert pass/fail to RAG status."""
+    """将通过/失败结果转换为 RAG 状态。"""
     if passed is None:
         return "N/A"
     if passed:
@@ -1277,18 +1260,17 @@ summary_df = pl.DataFrame(summary_rows)
 summary_df
 
 # %% [markdown]
-# All datasets pass index integrity. Coverage is high for market data (ETFs,
-# crypto, futures, FX). Firm characteristics show full coverage for the sampled
-# columns, though sparsity increases for less common characteristics.
-# US Equities has outlier flags (price spikes) that `02_preprocessing_pipeline`
-# addresses with domain filters and spike detection.
+# 所有数据集均通过索引完整性检查。ETF、加密货币、期货和外汇等市场数据
+# 覆盖率较高。Firm Characteristics 的抽样字段覆盖完整，但较少使用的特征会更稀疏。
+# US Equities 存在价格尖峰等异常标记，`02_preprocessing_pipeline`
+# 将通过取值域过滤和尖峰检测进行处理。
 
 # %% [markdown]
-# ## Normality Testing
+# <a id="normality-testing"></a>
 #
-# The **Jarque-Bera test** jointly tests whether skewness and kurtosis match
-# a normal distribution. Financial returns almost always reject normality
-# due to fat tails and asymmetric distributions.
+# ## 正态性检验
+#
+# **Jarque-Bera 检验**联合检验偏度和峰度是否符合正态分布。由于金融收益率通常具有厚尾和非对称分布，检验结果几乎总是拒绝正态性假设。
 
 # %%
 from ml4t.diagnostic.evaluation.distribution.tests import jarque_bera_test
@@ -1313,17 +1295,17 @@ if "etfs" in diagnostic_results:
     print(f"  Normal:          {jb_result.is_normal}")
 
 # %% [markdown]
-# SPY daily returns strongly reject normality ($p \approx 0$), driven by
-# excess kurtosis (fat tails). This confirms that robust scaling and
-# winsorization - not standard z-scoring - are appropriate for financial
-# returns. See `02_preprocessing_pipeline` for winsorization in practice.
+# SPY 日收益率强烈拒绝正态性假设（$p \approx 0$），这主要由超额峰度（厚尾）导致。这说明对金融收益率而言，稳健缩放和缩尾处理比标准 z 分数
+# 标准化更合适。缩尾处理的实践见 `02_preprocessing_pipeline`。
 
 # %% [markdown]
-# ### Stationarity Quick Check
+# <a id="stationarity-quick-check"></a>
 #
-# Prices are non-stationary (they trend); returns are typically stationary.
-# This validates using returns, not prices, as ML features and labels.
-# Stationarity testing is covered formally in Chapter 9.
+# ### 平稳性快速检查
+#
+# 价格水平通常非平稳并带有趋势，收益率则通常平稳。
+# 因此，ML 特征和标签应优先使用收益率而不是价格水平。
+# 第 9 章将正式介绍平稳性检验。
 
 # %%
 from ml4t.diagnostic.evaluation.stationarity import analyze_stationarity
@@ -1346,40 +1328,32 @@ if "etfs" in diagnostic_results:
     print(f"SPY Returns - Consensus: {return_stat.consensus}")
 
 # %% [markdown]
-# Prices carry a unit root and returns do not, which is what the standard practice of
-# feeding models returns (or differences) rather than levels rests on. Chapter 9 covers
-# formal time series analysis including ADF, KPSS, and Phillips-Perron tests.
+# 价格序列含单位根，而收益率序列不含。这正是通常向模型输入收益率（或差分）而非价格水平的依据。第 9 章将介绍正式的时间序列分析，包括 ADF、
+# KPSS 和 Phillips-Perron 检验。
 #
-# KPSS reports its p-value from a lookup table, and a statistic outside that table's
-# range gets the nearest tabulated bound rather than an interpolated value. The cell
-# above silences the resulting `InterpolationWarning` for this one module: the consensus
-# label turns on which side of the critical value the statistic falls, not on the
-# p-value's fourth digit, so the clipping changes nothing that is read here.
+# KPSS 的 p 值来自查找表；若统计量落在表格范围之外，程序会返回最接近的表列边界，而不是插值得出的值。上方单元会对本模块屏蔽由此产生的
+# `InterpolationWarning`：综合判定取决于统计量落在临界值的哪一侧，而非 p 值的小数点后第四位，因此这种截断不会改变此处读取的结论。
 
 # %% [markdown]
-# ## Key Findings
+# <a id="key-findings"></a>
 #
-# Based on the diagnostic survey, the datasets fall into two groups:
+# ## 关键发现
 #
-# **Ready for direct use** (no structural cleaning needed):
-# - **ETFs** - complete OHLCV coverage; outlier flags reflect Yahoo adjustment artifacts.
-# - **Crypto perpetuals and premium** - complete coverage, 8-hour-aligned timestamps.
-# - **CME futures** - session-aligned bars across every product, with no null closes.
-# - **Firm Characteristics** - column-level coverage is complete by construction;
-#   downstream models inherit the source paper's coverage rule.
+# 根据诊断结果，数据集可分为两组：
 #
-# **Require active preprocessing** (see `02_preprocessing_pipeline`):
-# 1. **US Equities** - a penny-stock filter, extreme-return handling, and price-spike
-#    review. Every row the return threshold flags is an *upward* move, so corporate
-#    actions should be taken from `split_ratio` rather than inferred from return size;
-#    see the split analysis under **US Equities** above.
-# 2. **FX Pairs** - almost every weekend timestamp is a Sunday reopen bar at or after
-#    the reopen hour and stays in the panel. Only the Saturday and Sunday-daytime bars
-#    are anomalies to filter before the spot-vs-forward analytics in Section 7.2.
+# **可直接使用**（无需结构性清洗）：
+# - **ETFs**：OHLCV 字段覆盖完整；异常标记反映 Yahoo 的复权伪影。
+# - **Crypto perpetuals and premium**：覆盖完整，时间戳按 8 小时周期对齐。
+# - **CME futures**：所有产品的 K 线均与交易时段对齐，收盘价无空值。
+# - **Firm Characteristics**：按设计具有完整的列级覆盖；下游模型继承源论文的覆盖规则。
 #
-# The two lists above are qualitative on purpose. The cell below sizes them from the
-# stored diagnostics, so the figures move with the run instead of ageing inside a
-# sentence.
+# **需要主动预处理**（见 `02_preprocessing_pipeline`）：
+# 1. **US Equities**：过滤低价股、处理极端收益，并复核价格尖峰。收益率阈值标记出的行都是*上涨*，因此公司行动应从 `split_ratio` 字段识别，
+#    而不是根据收益率幅度推断；拆股分析见上文 **US Equities** 小节。
+# 2. **FX Pairs**：几乎所有周末时间戳都是周日重开时刻或之后的 K 线，应保留在面板中。只有周六 K 线和周日白天的 K 线才是异常值；在第 7.2 节
+#    现货与远期分析之前，应过滤这些记录。
+#
+# 上述两组有意只作定性描述。下方单元会根据保存的诊断结果计算具体数量，因此数值会随运行变化，而不会固化在文字中。
 
 # %% tags=["results"]
 us_diag = diagnostic_results.get("us_equities")
@@ -1400,22 +1374,18 @@ if fx_diag is not None:
     print(f"  Saturday or Sunday daytime: {fx_diag['anomalous_weekend']:>10,}")
 
 # %% [markdown]
-# The next notebook applies these cleaning steps and demonstrates split-aware
-# preprocessing to prevent information leakage.
+# 下一本 notebook 将应用这些清洗步骤，并展示如何在预处理时考虑拆股，以避免信息泄漏。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Index integrity** is fundamental - time monotonicity and uniqueness must pass,
-#    and the check has to be capable of failing: sorting a frame before asking whether
-#    it is sorted returns True for every input
-# 2. **Column coverage is not panel coverage** - a dataset can report complete columns
-#    while whole rows are absent, because a null count only sees rows that exist
-# 3. **Domain violations** (negative prices/volume) indicate data quality issues
-# 4. **Detect events from the column that records them** - `split_ratio` identifies
-#    splits directly, while a `|return| > 1` threshold is one-sided by construction and
-#    misses nearly every forward split
-# 5. **Calendar alignment** matters for FX (weekends) and crypto (24/7)
+# ## 要点
 #
-# **Next**: See `02_preprocessing_pipeline` for cleaning and split-aware preprocessing.
-# **Book**: Section 7.1 discusses why data quality determines model quality.
+# 1. **索引完整性**至关重要：时间单调性和唯一性都必须通过检查，而且检查本身必须能够失败；若先排序再检查，任何输入都会返回 True。
+# 2. **列覆盖不等于面板覆盖**：即使整行缺失，数据集仍可能显示各列完整，因为空值计数只能看到实际存在的行。
+# 3. **取值域违规**（价格或成交量为负）表明存在数据质量问题。
+# 4. **从记录事件的字段检测事件**：`split_ratio` 可直接识别拆股；而 `|return| > 1` 阈值本身是单边的，会漏掉几乎所有正向拆股。
+# 5. **日历对齐**对外汇（周末）和加密货币（24/7）很重要。
+#
+# **下一步**：阅读 `02_preprocessing_pipeline`，学习数据清洗与考虑拆股的预处理。
+# **正文**：第 7.1 节解释数据质量为什么会决定模型质量。

@@ -15,87 +15,91 @@
 # ---
 
 # %% [markdown]
-# # Diffusion-TS: Interpretable Diffusion with Conditional Generation
+# <a id="diffusion-ts-interpretable-diffusion-with-conditional-generation"></a>
 #
-# **Chapter 5: Synthetic Data Generation**
-# **Section Reference**: Section 5.6 (Diffusion models for financial time series)
+# # Diffusion-TS：可解释扩散模型与条件生成
 #
-# **Docker image**: `ml4t-gpu`
+# **第 5 章：合成数据生成**
+# **章节对应**：第 5.6 节（金融时间序列扩散模型）
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# **Docker 镜像**：`ml4t-gpu`
+#
+# > **建议使用 GPU**：本 notebook 使用 PyTorch/CUDA 训练模型。CPU 也可以运行，但训练速度
+# > 可能很慢。GPU 运行命令：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 05_synthetic_data/05_diffusion_ts.py
 # > ```
 #
 #
-# ## Purpose
+# <a id="purpose"></a>
 #
-# This notebook implements **Diffusion-TS** (Yuan & Qiao, ICLR 2024), a diffusion
-# model that decomposes the denoising prediction into **trend** (polynomial regression)
-# and **seasonal** (Fourier basis) components. This interpretable structure encourages
-# the model to separate slow drift from periodic patterns, analogous to classical STL
-# decomposition but learned end-to-end within the diffusion framework.
+# ## 研究目的
 #
-# Unlike vanilla diffusion models that predict noise $\varepsilon$, Diffusion-TS
-# predicts $x_0$ directly. The Fourier-domain loss further regularizes spectral
-# fidelity -- critical for preserving autocorrelation structure in financial returns.
+# 本 notebook 实现 **Diffusion-TS**（Yuan & Qiao，ICLR 2024）。该扩散模型将去噪预测
+# 分解为**趋势项**（多项式回归）与**季节项**（Fourier 基函数）两部分。这种可解释结构
+# 促使模型将缓慢漂移与周期模式分离，思路类似经典 STL 分解，但整个过程在扩散框架内
+# 端到端学习。
 #
-# ## Learning Objectives
+# 标准扩散模型预测噪声 $\varepsilon$，Diffusion-TS 则直接预测 $x_0$。此外，频域损失对
+# 频谱保真度施加正则化，这是保留金融收益率自相关结构的关键。
 #
-# By completing this notebook, you will:
-# - Implement a diffusion model with **interpretable trend+seasonal decomposition**
-# - Train with a combined **time-domain + Fourier-domain** loss
-# - Use **DDIM** fast sampling to reduce generation from 500 to 50 reverse steps
-# - Build a **regime classifier** on noised data and apply **classifier guidance**
-#   to generate regime-conditional synthetic returns
-# - Evaluate unconditional and conditional generation quality
+# <a id="learning-objectives"></a>
 #
-# ## Cross-References
+# ## 学习目标
 #
-# - **Upstream**: ETF Universe loader (`data`)
-# - **Downstream**: Regime-conditioned synthetic data for stress testing (Ch 20)
-# - **Book**: Section 5.6 discusses diffusion and conditional generation
-# - **Related**: [`02_tailgan_tail_risk`](02_tailgan_tail_risk.ipynb) (GAN), [`03_sigcwgan_signatures`](03_sigcwgan_signatures.ipynb) (GAN)
+# 完成本 notebook 后，你应能够：
+# - 实现具有**可解释趋势-季节分解**的扩散模型；
+# - 使用组合的**时域 + Fourier 频域**损失训练模型；
+# - 使用 **DDIM** 快速采样，将生成过程从 500 个反向步骤缩短到 50 个；
+# - 在加噪数据上构建**市场状态分类器**，并应用**分类器引导**生成特定市场状态下的合成收益；
+# - 评估无条件生成与条件生成的质量。
+#
+# <a id="cross-references"></a>
+#
+# ## 前后关联
+#
+# - **上游**：ETF Universe 数据加载器（`data`）
+# - **下游**：用于压力测试的市场状态条件合成数据（第 20 章）
+# - **书籍**：第 5.6 节讨论扩散模型与条件生成
+# - **相关方法**：[`02_tailgan_tail_risk`](02_tailgan_tail_risk.ipynb)（GAN）、[`03_sigcwgan_signatures`](03_sigcwgan_signatures.ipynb)（GAN）
 #
 # ---
 #
-# ## From GANs to Interpretable Diffusion
+# <a id="from-gans-to-interpretable-diffusion"></a>
 #
-# GANs face training instability, mode collapse, and limited interpretability.
-# Diffusion models solve the first two by replacing adversarial training with a
-# simple regression objective. Diffusion-TS goes further by decomposing the
-# denoising network's output into components with known semantics:
+# ## 从 GAN 到可解释扩散模型
+#
+# GAN 面临训练不稳定、模式崩溃和可解释性有限等问题。扩散模型以简单的回归目标取代
+# 对抗训练，解决前两个问题。Diffusion-TS 进一步将去噪网络的输出分解为含义明确的组件：
 #
 # $$\hat{x}_0 = \text{Trend}(z) + \text{Season}(z) + \text{Residual}(z)$$
 #
-# where $z$ is the latent representation at diffusion step $t$. The trend block
-# uses polynomial regression, the seasonal block selects top-$k$ Fourier modes,
-# and the residual captures everything else. This makes the model's behavior
-# inspectable -- you can visualize what the model attributes to drift versus
-# cyclical patterns.
+# 其中，$z$ 是扩散步骤 $t$ 的潜在表示。趋势模块使用多项式回归，季节模块选择前 $k$ 个
+# Fourier 模态，残差项捕捉其余部分。该分解使模型行为可以检查：研究者可以分别观察模型
+# 归因于漂移与周期模式的内容。
 #
-# ## References
+# <a id="references"></a>
 #
-# - **Paper**: Yuan, X. & Qiao, Y. (2024). "Diffusion-TS: Interpretable Diffusion
+# ## 参考资料
+#
+# - **论文**：Yuan, X. & Qiao, Y. (2024). "Diffusion-TS: Interpretable Diffusion
 #   for General Time Series Generation." ICLR 2024.
-# - **Code**: https://github.com/Y-debug-sys/Diffusion-TS
+# - **代码**：https://github.com/Y-debug-sys/Diffusion-TS
 #
-# ## Key Adaptation Decisions
+# <a id="key-adaptation-decisions"></a>
 #
-# 1. **No clamp(-1, 1)**: The original code clamps predicted $x_0$ to [-1, 1] for
-#    image-like data. Financial returns are StandardScaler-normalized (unbounded),
-#    so we remove the clamp entirely.
-# 2. **Predict $x_0$** (not noise): The model outputs $\hat{x}_0 = \text{trend} +
-#    \text{season}$, then derives noise analytically. This pairs naturally with the
-#    decomposition.
-# 3. **Fourier loss preserved**: The frequency-domain regularizer matches spectral
-#    properties -- essential for autocorrelation fidelity in returns.
-# 4. **Classifier guidance**: A separate Transformer classifier trained on noised
-#    sequences enables regime-conditional generation at sampling time.
+# ## 主要调整
+#
+# 1. **不使用 clamp(-1, 1)**：原始代码针对图像类数据，将预测的 $x_0$ 截断到
+#    [-1, 1]。金融收益率经过 StandardScaler 归一化后没有固定边界，因此完全移除 clamp；
+# 2. **预测 $x_0$ 而不是噪声**：模型先输出 $\hat{x}_0 = \text{trend} +
+#    \text{season}$，再解析推导噪声。这与分解结构自然匹配；
+# 3. **保留 Fourier 损失**：频域正则项用于匹配频谱性质，是保持收益率自相关保真度的关键；
+# 4. **分类器引导**：另行训练 Transformer 分类器，在采样阶段实现市场状态条件生成。
+#    该分类器在加噪序列上训练。
 
 # %%
-"""Diffusion-TS: Interpretable Diffusion with Conditional Generation."""
+"""Diffusion-TS 教学实现：结构化去噪与市场状态条件生成。"""
 
 import json
 import math
@@ -104,8 +108,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
-# Scoped by category and module so a warning raised by this notebook's own code
-# still reaches the reader.
+# 按警告类别和模块限定屏蔽范围，因此本 Notebook 自身代码发出的警告仍会显示给读者。
 warnings.filterwarnings("ignore", category=FutureWarning, module="torch")
 warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
 
@@ -130,11 +133,12 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, plot_fidelity_comparison, show_with_alt
 
 # %% [markdown]
-# ## Diffusion Process Overview
+# <a id="diffusion-process-overview"></a>
 #
-# Diffusion models work by gradually adding noise (forward process) and then
-# learning to reverse it (denoising). Diffusion-TS adds interpretable
-# trend+seasonal decomposition to the denoiser.
+# ## 扩散过程概览
+#
+# 扩散模型先在前向过程中逐步加入噪声，再学习逆转该过程，即去噪。
+# Diffusion-TS 在去噪器中加入可解释的趋势-季节分解。
 
 # %%
 ASSETS_DIR = get_chapter_dir(5) / "assets"
@@ -142,91 +146,90 @@ if (ASSETS_DIR / "diffusion_forward_reverse.jpeg").exists():
     display(Image(ASSETS_DIR / "diffusion_forward_reverse.jpeg", width=800))
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# The original Diffusion-TS paper uses seq_length=24, 6 stocks, and 10,000 epochs.
-# We adapt for financial applications with the following considerations:
+# ## 配置
 #
-# | Parameter | Paper | Ours | Rationale |
+# Diffusion-TS 原论文使用 seq_length=24、6 只股票和 10,000 个训练轮次。针对金融应用，
+# 本 notebook 做如下调整：
+#
+# | 参数 | 论文 | 本实现 | 依据 |
 # |-----------|-------|------|-----------|
-# | seq_length | 24 | 60 | ~3 months of trading context |
-# | feature_size | 6 | 20 | Balance diversity vs complexity |
-# | epochs | 10,000 | 10,000 | Match paper for convergence |
-# | lr | 1e-5→8e-4 | 1e-5→8e-4 | Warmup schedule from paper |
+# | seq_length | 24 | 60 | 约 3 个月的交易上下文 |
+# | feature_size | 6 | 20 | 平衡多样性与复杂度 |
+# | 训练轮数 | 10,000 | 10,000 | 与论文一致，以达到收敛 |
+# | lr | 1e-5→8e-4 | 1e-5→8e-4 | 使用论文中的预热计划 |
 #
-# With 20 assets × 60 timesteps = 1,200 values per sample (vs paper's 144),
-# we train longer to capture the richer cross-asset structure.
+# 每个样本包含 20 个资产 × 60 个时间步，共 1,200 个数值，而论文为 144 个。因此需要较长训练，才能刻画
+# 更丰富的跨资产结构。
 
 # %% tags=["parameters"]
-# Production defaults (Yuan & Qiao, ICLR 2024)
-SEQ_LENGTH = 60  # ~3 months of trading context (paper uses 24)
-FEATURE_SIZE = 20  # Number of ETFs (paper uses 6)
-N_LAYER_DEC = 4  # Decoder layers (paper uses 2; we use 4 for more capacity)
-TIMESTEPS = 500  # Forward diffusion steps
-SAMPLING_TIMESTEPS = 50  # DDIM fast sampling steps
-EPOCHS = 10000  # Training epochs (paper uses 10000)
-BATCH_SIZE = 64  # Training batch size
-WARMUP_STEPS = 500  # LR warmup steps
-GRADIENT_ACCUMULATE_EVERY = 2  # Gradient accumulation steps
-CLASSIFIER_EPOCHS = 1500  # Regime classifier training epochs
-SCHEDULER_PATIENCE = 500  # ReduceLROnPlateau patience
-N_SYNTHETIC = 500  # Number of unconditional synthetic sequences
-N_COND = 100  # Number of conditional samples per regime
+# 生产默认值（Yuan & Qiao，ICLR 2024）
+SEQ_LENGTH = 60  # 约 3 个月的交易上下文（论文使用 24）
+FEATURE_SIZE = 20  # ETF 数量（论文使用 6）
+N_LAYER_DEC = 4  # 解码器层数（论文使用 2；本实现用 4 增加容量）
+TIMESTEPS = 500  # 前向扩散步数
+SAMPLING_TIMESTEPS = 50  # DDIM 快速采样步数
+EPOCHS = 10000  # 训练轮数（论文使用 10000）
+BATCH_SIZE = 64  # 训练批次大小
+WARMUP_STEPS = 500  # 学习率预热步数
+GRADIENT_ACCUMULATE_EVERY = 2  # 梯度累积步数
+CLASSIFIER_EPOCHS = 1500  # 市场状态分类器训练轮数
+SCHEDULER_PATIENCE = 500  # ReduceLROnPlateau 的等待轮数
+N_SYNTHETIC = 500  # 无条件合成序列数量
+N_COND = 100  # 每个市场状态的条件样本数
 SEED = 42
 
 # %% [markdown]
-# Guidance is set per regime rather than globally. The minority high-volatility regime
-# needs *gentler* steering than the majority one, which is the opposite of the intuition
-# that a rarer target needs a harder push: classifier gradients toward a rare class are
-# strong enough to drive every sample to extreme volatility, collapsing the mode the
-# guidance was meant to reach. Its lower scale is paired with a higher temperature, which
-# buys back diversity, and a larger eta, which leaves more noise in each sampling step.
+# 引导参数按市场状态分别设置，而非对所有状态使用同一组值。相较占多数的状态，少数高波动状态需要*更温和*的引导；
+# 这与“目标越少见，就越需要强力推动”的直觉相反：朝少数类方向的分类器梯度足以把所有样本推向极高波动率，
+# 从而使引导原本要到达的模式发生坍塌。该状态使用更低的引导尺度并配合更高温度，以恢复多样性；更大的 eta 则使每个采样步骤保留更多噪声。
 
 # %%
 set_global_seeds(SEED)
 
-# Configuration
-RETRAIN = False  # Set True to retrain even if checkpoint exists
+# 配置
+RETRAIN = False  # True 表示忽略兼容 checkpoint 并重新训练
 
 CONFIG = {
-    # Sequence/architecture - scaled from paper (24×6) to financial use case
+    # 序列与架构：从论文的 24×6 设置调整到金融应用
     "seq_length": SEQ_LENGTH,
     "feature_size": FEATURE_SIZE,
     "d_model": 64,
     "n_heads": 4,
     "n_layer_enc": 2,
     "n_layer_dec": N_LAYER_DEC,
-    # Diffusion process
+    # 扩散过程
     "timesteps": TIMESTEPS,
     "sampling_timesteps": SAMPLING_TIMESTEPS,
-    "eta": 0.0,  # Deterministic DDIM (eta=1 made variance worse, not better)
+    "eta": 0.0,  # 确定性 DDIM（eta=1 会使方差变差，而非更好）
     "beta_schedule": "cosine",
     "loss_type": "l1",
-    # Training - match paper's schedule
+    # 训练：与论文中的计划保持一致
     "epochs": EPOCHS,
     "batch_size": BATCH_SIZE,
-    "lr": 1e-5,  # Paper's base_lr (not warmup target)
-    "warmup_lr": 8e-4,  # Paper's warmup target
+    "lr": 1e-5,  # 论文的 base_lr（不是预热目标）
+    "warmup_lr": 8e-4,  # 论文中的预热目标
     "warmup_steps": WARMUP_STEPS,
     "ema_decay": 0.995,
     "gradient_accumulate_every": GRADIENT_ACCUMULATE_EVERY,
-    # Data split
+    # 时间顺序切分
     "start_date": "2005-01-01",
     "holdout_start": "2024-01-01",
-    # Classifier guidance for regime-conditional generation
+    # 市场状态条件分类器引导配置
     "classifier_epochs": CLASSIFIER_EPOCHS,
     "classifier_lr": 5e-4,
-    # Per-regime guidance; see the markdown above for why the minority class is
-    # steered less hard than the majority one.
+    # 各市场状态分别设置引导力度；少数类的引导强度低于多数类，
+    # 原因见上方说明。
     "guidance_settings": {
         0: {"scale": 0.75, "temperature": 1.0, "eta": 0.5},  # Low-Vol
-        1: {"scale": 0.3, "temperature": 2.0, "eta": 0.7},  # High-Vol: gentler
+        1: {"scale": 0.3, "temperature": 2.0, "eta": 0.7},  # High-Vol：引导更温和
     },
-    "n_regimes": 2,  # Low-Vol vs High-Vol (imbalanced data precludes 3-way)
+    "n_regimes": 2,  # Low-Vol 与 High-Vol；数据不平衡，不宜分为 3 类
 }
 
 # %%
-# Output paths and reproducibility
+# 输出路径与可复现性
 OUTPUT_DIR = get_output_dir(5, "diffusion_ts")
 CHECKPOINT_DIR = OUTPUT_DIR / "checkpoints"
 CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
@@ -236,15 +239,17 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {device}")
 
 # %% [markdown]
-# ## 1. Data Loading and Preparation
+# <a id="1-data-loading-and-preparation"></a>
 #
-# We load daily ETF returns and create overlapping sequences. The temporal
-# train/holdout split at 2024-01-01 ensures unbiased TSTR evaluation.
+# ## 1. 加载并准备数据
+#
+# 加载 ETF 日收益率并构造重叠序列。在 2024-01-01 按时间切分训练集与留出集，
+# 以保证 TSTR 评估无偏。
 
 
 # %%
 def load_returns_data(start_date: str, n_assets: int) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """Load daily returns for ETF assets with temporal split."""
+    """加载 ETF 日收益率，并按时间切分数据。"""
     df = load_etfs()
     start_dt = pl.lit(start_date).str.to_date()
 
@@ -267,14 +272,16 @@ def load_returns_data(start_date: str, n_assets: int) -> tuple[np.ndarray, np.nd
 
 
 # %% [markdown]
-# ### Create Overlapping Sequences
+# <a id="create-overlapping-sequences"></a>
 #
-# Sliding windows maximize sample count from limited financial data.
+# ### 构造重叠序列
+#
+# 使用滑动窗口，尽量从有限的金融数据中取得更多样本。
 
 
 # %%
 def create_sequences(data: np.ndarray, seq_length: int) -> np.ndarray:
-    """Create overlapping sequences from time series data."""
+    """根据时间序列数据构造重叠序列。"""
     n_seq = len(data) - seq_length + 1
     seqs = np.zeros((n_seq, seq_length, data.shape[1]), dtype=np.float32)
     for i in range(n_seq):
@@ -288,7 +295,7 @@ all_returns, all_timestamps, asset_names = load_returns_data(
 )
 n_assets = all_returns.shape[1]
 
-# Temporal split
+# 按时间切分
 holdout_dt = np.datetime64(CONFIG["holdout_start"])
 train_mask = all_timestamps < holdout_dt
 
@@ -302,17 +309,18 @@ holdout_sequences = create_sequences(holdout_returns, CONFIG["seq_length"])
 print(f"Train sequences: {sequences.shape} | Holdout: {holdout_sequences.shape}")
 
 # %% [markdown]
-# ## 2. Utility Modules
+# <a id="2-utility-modules"></a>
 #
-# These building blocks support the Transformer architecture: sinusoidal
-# timestep embeddings, learnable positional encoding, and adaptive layer
-# normalization that conditions on the diffusion timestep.
+# ## 2. 工具模块
+#
+# 以下基础组件用于支持 Transformer 架构：正弦时间步嵌入、可学习位置编码，以及以扩散
+# 时间步为条件的自适应层归一化。
 
 
 # %%
-# Inline helpers (from Diffusion-TS model_utils)
+# Diffusion-TS model_utils 模块使用的基础工具
 def extract(a, t, x_shape):
-    """Gather values from `a` at indices `t`, reshape for broadcasting."""
+    """从 `a` 中取出索引 `t` 对应的值，并重塑为可广播的形状。"""
     b, *_ = t.shape
     out = a.gather(-1, t)
     return out.reshape(b, *((1,) * (len(x_shape) - 1)))
@@ -320,7 +328,7 @@ def extract(a, t, x_shape):
 
 # %%
 class SinusoidalPosEmb(nn.Module):
-    """Sinusoidal positional embedding for diffusion timestep."""
+    """扩散时间步的正弦嵌入。"""
 
     def __init__(self, dim):
         super().__init__()
@@ -335,16 +343,17 @@ class SinusoidalPosEmb(nn.Module):
 
 
 # %% [markdown]
-# ### Adaptive Layer Normalization
+# <a id="adaptive-layer-normalization"></a>
 #
-# AdaLayerNorm modulates the normalized activations by a scale and shift
-# derived from the diffusion timestep embedding. This gives each Transformer
-# layer information about the current noise level.
+# ### 自适应层归一化
+#
+# AdaLayerNorm 根据扩散时间步嵌入导出的缩放与平移参数调节归一化后的
+# 激活值，使每个 Transformer 层都能获知当前噪声水平。
 
 
 # %%
 class AdaLayerNorm(nn.Module):
-    """Layer norm conditioned on diffusion timestep via scale+shift."""
+    """通过缩放和平移参数，使层归一化以扩散时间步为条件。"""
 
     def __init__(self, n_embd):
         super().__init__()
@@ -363,16 +372,18 @@ class AdaLayerNorm(nn.Module):
 
 
 # %% [markdown]
-# ### Learnable Positional Encoding and Conv Embedding
+# <a id="learnable-positional-encoding-and-conv-embedding"></a>
 #
-# LearnablePositionalEncoding adds a learned position vector to each timestep.
-# Conv_MLP projects the input feature dimension to the model dimension using
-# a 1D convolution, which captures local patterns in the feature axis.
+# ### 可学习位置编码与卷积嵌入
+#
+# LearnablePositionalEncoding 为每个时间步加入学习得到的位置向量。
+# Conv_MLP 使用一维卷积将输入特征维度投影到模型维度，以捕捉特征轴上的
+# 局部模式。
 
 
 # %%
 class LearnablePositionalEncoding(nn.Module):
-    """Learned positional encoding added to sequence embeddings."""
+    """为序列嵌入添加可学习的位置编码。"""
 
     def __init__(self, d_model, dropout=0.1, max_len=1024):
         super().__init__()
@@ -386,7 +397,7 @@ class LearnablePositionalEncoding(nn.Module):
 
 # %%
 class Transpose(nn.Module):
-    """Transpose wrapper for use in nn.Sequential."""
+    """供 nn.Sequential 使用的转置包装模块。"""
 
     def __init__(self, shape: tuple):
         super().__init__()
@@ -398,7 +409,7 @@ class Transpose(nn.Module):
 
 # %%
 class Conv_MLP(nn.Module):
-    """1D convolution embedding: features → model dimension."""
+    """使用一维卷积将特征维度投影到模型维度。"""
 
     def __init__(self, in_dim, out_dim, resid_pdrop=0.0):
         super().__init__()
@@ -413,36 +424,40 @@ class Conv_MLP(nn.Module):
 
 
 # %% [markdown]
-# ## 3. Interpretable Decomposition
+# <a id="3-interpretable-decomposition"></a>
 #
-# The key innovation of Diffusion-TS: each decoder layer extracts **trend**
-# and **seasonal** components from its intermediate representation.
+# ## 3. 可解释分解
 #
-# - **TrendBlock**: Learns a polynomial basis (degree 3) via 1D convolutions,
-#   then multiplies by a polynomial space $[t, t^2, t^3]$ to produce a smooth trend.
-# - **FourierLayer**: Computes the DFT of the latent, selects top-$k$ frequencies
-#   by magnitude, then reconstructs via inverse DFT. This extracts dominant
-#   periodic patterns without assuming a fixed period.
+# Diffusion-TS 的关键改进在于：每个解码器层都从中间表示中提取**趋势分量**与
+# **季节分量**。
 #
-# Across decoder layers, trend and seasonal residuals accumulate, building up
-# the full decomposition progressively.
+# - **TrendBlock**：通过一维卷积学习 3 阶多项式基，再与多项式空间
+#   $[t, t^2, t^3]$ 相乘，生成平滑趋势；
+# - **FourierLayer**：计算潜在表示的 DFT，按幅值选择前 $k$ 个频率，再通过逆 DFT 重建。
+#   该方法无需预设固定周期，即可提取主要周期模式。
+#
+# 趋势项与季节性残差在各解码器层之间逐层累加，最终形成完整分解。
 
 
 # %%
 class TrendBlock(nn.Module):
-    """Polynomial regression on latent representation → smooth trend."""
+    """在潜在表示上执行多项式回归，输出平滑趋势。"""
 
     def __init__(self, in_dim, out_dim, in_feat, out_feat, act):
         super().__init__()
         trend_poly = 3
         self.trend = nn.Sequential(
-            nn.Conv1d(in_channels=in_dim, out_channels=trend_poly, kernel_size=3, padding=1),
+            nn.Conv1d(
+                in_channels=in_dim, out_channels=trend_poly, kernel_size=3, padding=1
+            ),
             act,
             Transpose(shape=(1, 2)),
             nn.Conv1d(in_feat, out_feat, 3, stride=1, padding=1),
         )
         lin_space = torch.arange(1, out_dim + 1, 1) / (out_dim + 1)
-        self.poly_space = torch.stack([lin_space ** float(p + 1) for p in range(trend_poly)], dim=0)
+        self.poly_space = torch.stack(
+            [lin_space ** float(p + 1) for p in range(trend_poly)], dim=0
+        )
 
     def forward(self, x):
         x = self.trend(x).transpose(1, 2)
@@ -451,16 +466,17 @@ class TrendBlock(nn.Module):
 
 
 # %% [markdown]
-# ### FourierLayer: Top-k Frequency Selection
+# <a id="fourierlayer-top-k-frequency-selection"></a>
 #
-# Rather than using all Fourier coefficients, the layer selects the top-$k$
-# frequencies (by magnitude) and reconstructs only those. This acts as a
-# learned bandpass filter that adapts to the data's spectral content.
+# ### FourierLayer：选择前 k 个频率
+#
+# 该层不使用全部 Fourier 系数，而是按幅值选择前 $k$ 个频率，并只重建这些分量。
+# 其作用类似根据数据频谱内容自适应学习的带通滤波器。
 
 
 # %%
 class FourierLayer(nn.Module):
-    """Extract seasonal component via top-k inverse DFT."""
+    """通过前 k 个 Fourier 系数与逆 DFT 提取季节分量。"""
 
     def __init__(self, d_model, low_freq=1, factor=1):
         super().__init__()
@@ -469,7 +485,7 @@ class FourierLayer(nn.Module):
         self.low_freq = low_freq
 
     def forward(self, x):
-        """x: (b, t, d)"""
+        """x 的形状为 (b, t, d)。"""
         b, t, d = x.shape
         x_freq = torch.fft.rfft(x, dim=1)
 
@@ -481,14 +497,18 @@ class FourierLayer(nn.Module):
             f = torch.fft.rfftfreq(t)[self.low_freq :]
 
         x_freq, index_tuple = self.topk_freq(x_freq)
-        f = repeat(f, "f -> b f d", b=x_freq.size(0), d=x_freq.size(2)).to(x_freq.device)
+        f = repeat(f, "f -> b f d", b=x_freq.size(0), d=x_freq.size(2)).to(
+            x_freq.device
+        )
         f = rearrange(f[index_tuple], "b f d -> b f () d").to(x_freq.device)
         return self.extrapolate(x_freq, f, t)
 
     def extrapolate(self, x_freq, f, t):
         x_freq = torch.cat([x_freq, x_freq.conj()], dim=1)
         f = torch.cat([f, -f], dim=1)
-        t_range = rearrange(torch.arange(t, dtype=torch.float), "t -> () () t ()").to(x_freq.device)
+        t_range = rearrange(torch.arange(t, dtype=torch.float), "t -> () () t ()").to(
+            x_freq.device
+        )
         amp = rearrange(x_freq.abs(), "b f d -> b f () d")
         phase = rearrange(x_freq.angle(), "b f d -> b f () d")
         x_time = amp * torch.cos(2 * math.pi * f * t_range + phase)
@@ -498,7 +518,9 @@ class FourierLayer(nn.Module):
         length = x_freq.shape[1]
         top_k = int(self.factor * math.log(max(length, 2)))
         top_k = max(top_k, 1)
-        values, indices = torch.topk(x_freq.abs(), top_k, dim=1, largest=True, sorted=True)
+        values, indices = torch.topk(
+            x_freq.abs(), top_k, dim=1, largest=True, sorted=True
+        )
         mesh_a, mesh_b = torch.meshgrid(
             torch.arange(x_freq.size(0)), torch.arange(x_freq.size(2)), indexing="ij"
         )
@@ -508,17 +530,18 @@ class FourierLayer(nn.Module):
 
 
 # %% [markdown]
-# ## 4. Transformer Architecture
+# <a id="4-transformer-architecture"></a>
 #
-# The encoder-decoder Transformer processes noised sequences. The **encoder**
-# creates a contextual representation conditioned on the diffusion timestep.
-# The **decoder** cross-attends to the encoder output and, at each layer,
-# extracts trend and seasonal residuals that accumulate across layers.
+# ## 4. Transformer 架构
+#
+# 编码器-解码器 Transformer 处理加噪序列。**编码器**构造以扩散时间步为条件的上下文
+# 表示；**解码器**对编码器输出执行交叉注意力，并在每一层提取趋势与季节性残差，
+# 再跨层累加。
 
 
 # %%
 class FullAttention(nn.Module):
-    """Multi-head self-attention."""
+    """实现多头自注意力。"""
 
     def __init__(self, n_embd, n_head, attn_pdrop=0.0, resid_pdrop=0.0):
         super().__init__()
@@ -545,16 +568,17 @@ class FullAttention(nn.Module):
 
 
 # %% [markdown]
-# ### Cross-Attention
+# <a id="cross-attention"></a>
 #
-# The decoder cross-attends to the encoder's output. Queries come from the
-# decoder, while keys and values come from the encoder -- this lets each
-# decoder position gather relevant context from the full encoded sequence.
+# ### 交叉注意力
+#
+# 解码器对编码器输出执行交叉注意力。查询向量来自解码器，键向量与值向量来自编码器，
+# 因此每个解码器位置都能从完整编码序列中提取相关上下文。
 
 
 # %%
 class CrossAttention(nn.Module):
-    """Multi-head cross-attention (decoder queries, encoder keys/values)."""
+    """实现多头交叉注意力：解码器提供查询，编码器提供键和值。"""
 
     def __init__(self, n_embd, condition_embd, n_head, attn_pdrop=0.0, resid_pdrop=0.0):
         super().__init__()
@@ -582,19 +606,22 @@ class CrossAttention(nn.Module):
 
 
 # %% [markdown]
-# ### Encoder and Decoder Blocks
+# <a id="encoder-and-decoder-blocks"></a>
 #
-# Each encoder block applies adaptive layer norm → self-attention → FFN.
-# Each decoder block adds cross-attention to the encoder output, then
-# splits the representation into two branches: one for trend extraction
-# (polynomial regression) and one for seasonal extraction (Fourier layer).
+# ### 编码器与解码器模块
+#
+# 每个编码器模块依次应用自适应层归一化 → 自注意力 → FFN。每个解码器模块先对编码器
+# 输出增加交叉注意力，再将表示拆为两个分支：一个通过多项式回归提取趋势，另一个通过
+# Fourier 层提取季节分量。
 
 
 # %%
 class EncoderBlock(nn.Module):
-    """Transformer encoder block with timestep-conditioned AdaLayerNorm."""
+    """带时间步条件 AdaLayerNorm 的 Transformer 编码器模块。"""
 
-    def __init__(self, n_embd=64, n_head=4, attn_pdrop=0.0, resid_pdrop=0.0, mlp_hidden_times=4):
+    def __init__(
+        self, n_embd=64, n_head=4, attn_pdrop=0.0, resid_pdrop=0.0, mlp_hidden_times=4
+    ):
         super().__init__()
         self.ln1 = AdaLayerNorm(n_embd)
         self.ln2 = nn.LayerNorm(n_embd)
@@ -614,12 +641,15 @@ class EncoderBlock(nn.Module):
 
 # %%
 class Encoder(nn.Module):
-    """Stack of encoder blocks."""
+    """堆叠多个编码器模块。"""
 
     def __init__(self, n_layer=2, n_embd=64, n_head=4, attn_pdrop=0.0, resid_pdrop=0.0):
         super().__init__()
         self.blocks = nn.ModuleList(
-            [EncoderBlock(n_embd, n_head, attn_pdrop, resid_pdrop) for _ in range(n_layer)]
+            [
+                EncoderBlock(n_embd, n_head, attn_pdrop, resid_pdrop)
+                for _ in range(n_layer)
+            ]
         )
 
     def forward(self, x, t):
@@ -630,7 +660,7 @@ class Encoder(nn.Module):
 
 # %%
 class DecoderBlock(nn.Module):
-    """Decoder block: self-attn + cross-attn + trend/season extraction."""
+    """组合自注意力、交叉注意力与趋势/季节提取的解码器模块。"""
 
     def __init__(
         self,
@@ -649,7 +679,9 @@ class DecoderBlock(nn.Module):
         self.ln1_1 = AdaLayerNorm(n_embd)
 
         self.attn1 = FullAttention(n_embd, n_head, attn_pdrop, resid_pdrop)
-        self.attn2 = CrossAttention(n_embd, condition_dim, n_head, attn_pdrop, resid_pdrop)
+        self.attn2 = CrossAttention(
+            n_embd, condition_dim, n_head, attn_pdrop, resid_pdrop
+        )
 
         act = nn.GELU()
         self.trend = TrendBlock(n_channel, n_channel, n_embd, n_feat, act=act)
@@ -676,7 +708,7 @@ class DecoderBlock(nn.Module):
 
 # %%
 class Decoder(nn.Module):
-    """Stack of decoder blocks, accumulating trend and seasonal components."""
+    """堆叠解码器模块，并累加趋势与季节分量。"""
 
     def __init__(
         self,
@@ -722,19 +754,18 @@ class Decoder(nn.Module):
 
 
 # %% [markdown]
-# ### Full Transformer
+# <a id="full-transformer"></a>
 #
-# The Transformer wraps encoder and decoder with input/output projections.
-# The forward pass returns two tensors whose sum is $\hat{x}_0$: `trend`, which is the
-# trend accumulated across decoder layers plus the residual's mean, and `season_error`,
-# which is the seasonal component projected back to feature space plus the residual with
-# that mean removed. Splitting the residual this way keeps the trend term carrying the
-# level and the seasonal term carrying the variation around it.
+# ### 完整 Transformer
+#
+# Transformer 通过输入/输出投影层封装编码器与解码器。前向传播返回两个张量，其和为 $\hat{x}_0$：`trend` 是跨解码器层累积的
+# 趋势加上残差均值；`season_error` 是投影回特征空间的季节分量，加上去除该均值后的残差。这样拆分残差可使趋势项承载水平值，
+# 季节项承载其周围的变化。
 
 
 # %%
 class DiffusionTransformer(nn.Module):
-    """Encoder-decoder Transformer with interpretable trend+seasonal decomposition."""
+    """带趋势/季节结构化分解的编码器-解码器 Transformer。"""
 
     def __init__(
         self,
@@ -809,25 +840,24 @@ class DiffusionTransformer(nn.Module):
 
 
 # %% [markdown]
-# ## 5. Diffusion Process
+# <a id="5-diffusion-process"></a>
 #
-# The `DiffusionTS` class implements the full DDPM framework with $x_0$
-# prediction. Key methods:
-# - `q_sample`: Forward process -- add noise to clean data
-# - `model_predictions`: Get model's $\hat{x}_0$ and derived noise
-# - `p_mean_variance`: Compute posterior $p(x_{t-1}|x_t)$ -- **no clamp**
-# - the training loss, internally: L1 in the time domain plus a Fourier term in the
-#   frequency domain
-# - `fast_sample`: DDIM-style accelerated sampling
+# ## 5. 扩散过程
 #
-# **Critical adaptation**: We remove `clamp(-1, 1)` from `p_mean_variance`
-# and `model_predictions`. Financial returns are StandardScaler-normalized
-# but unbounded -- clamping would truncate the distribution tails.
+# `DiffusionTS` 类实现了完整的 DDPM 框架，并预测 $x_0$。主要方法包括：
+# - `q_sample`：前向过程，向干净数据中添加噪声；
+# - `model_predictions`：获取模型的 $\hat{x}_0$ 预测值及由此推导出的噪声；
+# - `p_mean_variance`：计算后验分布 $p(x_{t-1}|x_t)$，**不做截断**；
+# - 内部计算的训练损失：时域 L1 项加上频域 Fourier 项；
+# - `fast_sample`：采用 DDIM 风格的加速采样。
+#
+# **关键调整**：`clamp(-1, 1)` 截断操作已从 `p_mean_variance` 与 `model_predictions` 中移除。金融
+# 收益率虽经 StandardScaler 归一化，但没有固定边界；截断会切掉分布尾部。
 
 
 # %%
 def cosine_beta_schedule(timesteps, s=0.008):
-    """Cosine schedule (Nichol & Dhariwal 2021)."""
+    """构造 Nichol 与 Dhariwal（2021）的余弦 beta 计划。"""
     steps = timesteps + 1
     x = torch.linspace(0, timesteps, steps, dtype=torch.float64)
     alphas_cumprod = torch.cos(((x / timesteps) + s) / (1 + s) * math.pi * 0.5) ** 2
@@ -838,7 +868,7 @@ def cosine_beta_schedule(timesteps, s=0.008):
 
 # %%
 class DiffusionTS(nn.Module):
-    """Diffusion-TS: x_0-prediction diffusion with Fourier loss."""
+    """Diffusion-TS：使用 Fourier 损失并预测 x_0 的扩散模型。"""
 
     def __init__(
         self,
@@ -927,18 +957,18 @@ class DiffusionTS(nn.Module):
         return posterior_mean, posterior_variance, posterior_log_variance
 
     def output(self, x, t):
-        """Model forward: predict x_0 as trend + season."""
+        """模型前向传播：以 trend + season 预测 x_0。"""
         trend, season = self.model(x, t)
         return trend + season
 
     def model_predictions(self, x, t):
-        """Predict x_0 (NO clamp -- returns are unbounded) and derive noise."""
+        """预测 x_0 并推导噪声；收益率无界，因此不做截断。"""
         x_start = self.output(x, t)
         pred_noise = self.predict_noise_from_start(x, t, x_start)
         return pred_noise, x_start
 
     def p_mean_variance(self, x, t):
-        """Posterior mean and variance -- NO clamp on x_start."""
+        """计算后验均值与方差；不对 x_start 做截断。"""
         _, x_start = self.model_predictions(x, t)
         model_mean, posterior_variance, posterior_log_variance = self.q_posterior(
             x_start=x_start, x_t=x, t=t
@@ -946,7 +976,7 @@ class DiffusionTS(nn.Module):
         return model_mean, posterior_variance, posterior_log_variance, x_start
 
     def p_sample(self, x, t: int, cond_fn=None, model_kwargs=None):
-        """Single DDPM reverse step with optional classifier guidance."""
+        """执行单个 DDPM 反向步骤，可选分类器引导。"""
         batched_times = torch.full((x.shape[0],), t, device=x.device, dtype=torch.long)
         model_mean, _, model_log_variance, x_start = self.p_mean_variance(x=x, t=batched_times)
         noise = torch.randn_like(x) if t > 0 else 0.0
@@ -963,7 +993,7 @@ class DiffusionTS(nn.Module):
 
     @torch.no_grad()
     def sample(self, shape):
-        """Full DDPM reverse sampling (all timesteps)."""
+        """使用全部时间步执行完整 DDPM 反向采样。"""
         img = torch.randn(shape, device=self.betas.device)
         for t in reversed(range(self.num_timesteps)):
             img, _ = self.p_sample(img, t)
@@ -971,7 +1001,7 @@ class DiffusionTS(nn.Module):
 
     @torch.no_grad()
     def fast_sample(self, shape):
-        """DDIM-style accelerated sampling."""
+        """执行 DDIM 风格的加速采样。"""
         batch, total_timesteps = shape[0], self.num_timesteps
         sampling_timesteps, eta = self.sampling_timesteps, self.eta
 
@@ -1000,7 +1030,7 @@ class DiffusionTS(nn.Module):
 
     @torch.no_grad()
     def fast_sample_cond(self, shape, cond_fn=None, model_kwargs=None, eta=None):
-        """DDIM-style sampling with classifier guidance."""
+        """执行带分类器引导的 DDIM 风格采样。"""
         batch, total_timesteps = shape[0], self.num_timesteps
         sampling_timesteps = self.sampling_timesteps
         eta = eta if eta is not None else self.eta
@@ -1036,9 +1066,9 @@ class DiffusionTS(nn.Module):
 
     @torch.no_grad()
     def sample_cond(self, shape, cond_fn=None, model_kwargs=None, eta=None):
-        """Full DDPM reverse sampling with classifier guidance.
+        """执行带分类器引导的完整 DDPM 反向采样。
 
-        Note: eta parameter is ignored for full DDPM (inherently stochastic).
+        注意：完整 DDPM 本身具有随机性，因此忽略 eta 参数。
         """
         img = torch.randn(shape, device=self.betas.device)
         for t in reversed(range(self.num_timesteps)):
@@ -1046,11 +1076,11 @@ class DiffusionTS(nn.Module):
         return img
 
     def generate_mts(self, batch_size=16, model_kwargs=None, cond_fn=None, eta=None):
-        """Entry point: generate multivariate time series.
+        """生成多变量时间序列的入口。
 
-        Args:
-            eta: Stochasticity for DDIM sampling. eta=0 is deterministic, eta=1 is full DDPM.
-                 For conditional sampling, eta>0 adds diversity and prevents mode collapse.
+        参数：
+            eta: DDIM 采样的随机性。eta=0 表示确定性采样，eta=1 对应完整 DDPM。
+                条件采样中，eta>0 可增加多样性并避免模式崩溃。
         """
         shape = (batch_size, self.seq_length, self.feature_size)
         if cond_fn is not None:
@@ -1068,7 +1098,7 @@ class DiffusionTS(nn.Module):
         raise ValueError(f"invalid loss type {self.loss_type}")
 
     def q_sample(self, x_start, t, noise=None):
-        """Forward process: add noise to x_0."""
+        """前向过程：向 x_0 加入噪声。"""
         if noise is None:
             noise = torch.randn_like(x_start)
         return (
@@ -1077,7 +1107,7 @@ class DiffusionTS(nn.Module):
         )
 
     def _train_loss(self, x_start, t, target=None, noise=None):
-        """Combined time-domain (L1) + frequency-domain (Fourier) loss."""
+        """组合时域 L1 损失与频域 Fourier 损失。"""
         if noise is None:
             noise = torch.randn_like(x_start)
         if target is None:
@@ -1088,7 +1118,7 @@ class DiffusionTS(nn.Module):
 
         train_loss = self.loss_fn(model_out, target, reduction="none")
 
-        # Fourier loss: match spectral content
+        # Fourier 损失：匹配频谱内容
         fft1 = torch.fft.fft(model_out.transpose(1, 2), norm="forward")
         fft2 = torch.fft.fft(target.transpose(1, 2), norm="forward")
         fft1, fft2 = fft1.transpose(1, 2), fft2.transpose(1, 2)
@@ -1108,7 +1138,7 @@ class DiffusionTS(nn.Module):
         return self._train_loss(x_start=x, t=t, **kwargs)
 
     def return_components(self, x, t: int):
-        """Return trend, seasonal, residual decomposition for visualization."""
+        """返回用于可视化的趋势、季节与残差分解。"""
         b, c, n, device = *x.shape, x.device
         t_tensor = torch.tensor([t]).repeat(b).to(device)
         x_noised = self.q_sample(x, t_tensor)
@@ -1116,12 +1146,12 @@ class DiffusionTS(nn.Module):
         return trend, season, residual, x_noised
 
     def condition_mean(self, cond_fn, mean, log_variance, x, t, model_kwargs=None):
-        """Shift mean by σ² · ∇_x log p(y|x) for classifier guidance."""
+        """按 σ² · ∇_x log p(y|x) 移动均值，实现分类器引导。"""
         gradient = cond_fn(x=x, t=t, **(model_kwargs or {}))
         return mean.float() + torch.exp(log_variance) * gradient.float()
 
     def condition_score(self, cond_fn, x_start, x, t, model_kwargs=None):
-        """Score-based conditioning (Song et al. 2020)."""
+        """执行基于得分的条件化（Song 等，2020）。"""
         alpha_bar = extract(self.alphas_cumprod, t, x.shape)
         eps = self.predict_noise_from_start(x, t, x_start)
         eps = eps - (1 - alpha_bar).sqrt() * cond_fn(x=x, t=t, **(model_kwargs or {}))
@@ -1134,16 +1164,18 @@ class DiffusionTS(nn.Module):
 
 
 # %% [markdown]
-# ## 6. Exponential Moving Average
+# <a id="6-exponential-moving-average"></a>
 #
-# EMA maintains a shadow copy of model weights that is updated as a running
-# average: $\theta_{\text{ema}} \leftarrow \beta \theta_{\text{ema}} + (1-\beta) \theta$.
-# Sampling from the EMA model produces smoother, higher-quality outputs.
+# ## 6. 指数移动平均
+#
+# EMA 保存一份模型权重的影子副本，并按移动平均更新：
+# $\theta_{\text{ema}} \leftarrow \beta \theta_{\text{ema}} + (1-\beta) \theta$。
+# 从 EMA 模型采样通常可得到更平滑、质量更高的输出。
 
 
 # %%
 class EMA:
-    """Simple exponential moving average of model parameters."""
+    """维护模型参数的指数移动平均。"""
 
     def __init__(self, model, decay=0.995, update_every=10):
         self.decay = decay
@@ -1170,17 +1202,17 @@ class EMA:
 
 
 # %% [markdown]
-# ## 7. Training
+# <a id="7-training"></a>
 #
-# Training follows the standard diffusion objective: sample a timestep $t$,
-# add noise to create $x_t$, predict $\hat{x}_0$, and minimize the combined
-# time-domain + Fourier loss. We use gradient clipping, warmup scheduler,
-# gradient accumulation, and EMA for stable convergence.
+# ## 7. 训练
+#
+# 训练遵循标准扩散目标：抽取时间步 $t$，加入噪声得到 $x_t$，预测 $\hat{x}_0$，再最小化
+# 时域 + Fourier 组合损失。使用梯度裁剪、预热学习率调度器、梯度累积与 EMA 提高收敛稳定性。
 
 # %%
-# Normalize data before training
+# 训练前对数据做归一化
 scaler = StandardScaler()
-scaler.fit(returns)  # Fit on raw returns, not sequences
+scaler.fit(returns)  # 在原始收益率上拟合，而不是在序列上拟合
 
 seq_shape = sequences.shape
 sequences_flat = sequences.reshape(-1, seq_shape[-1])
@@ -1189,7 +1221,7 @@ sequences_norm = scaler.transform(sequences_flat).reshape(seq_shape).astype(np.f
 print(f"Normalized: mean={sequences_norm.mean():.4f}, std={sequences_norm.std():.4f}")
 
 # %%
-# Initialize model
+# 初始化模型
 diffusion_model = DiffusionTS(
     seq_length=CONFIG["seq_length"],
     feature_size=n_assets,
@@ -1208,14 +1240,15 @@ print(f"Model parameters: {n_params:,}")
 print(f"DDIM: {CONFIG['timesteps']} training steps → {CONFIG['sampling_timesteps']} sampling steps")
 
 # %% [markdown]
-# ### Checkpoint Loading
+# <a id="checkpoint-loading"></a>
 #
-# If a trained model exists and `RETRAIN=False`, we skip training and load
-# the saved weights. This allows iterating on evaluation/visualization
-# without retraining.
+# ### 加载模型检查点
+#
+# 若已存在训练模型且 `RETRAIN=False`，则跳过训练并加载已保存权重。这样无需重复训练，
+# 即可反复调整评估与可视化。
 
 # %%
-# Check for existing checkpoint
+# 检查现有模型检查点
 checkpoint_exists = CHECKPOINT_PATH.exists()
 training_losses = []
 
@@ -1229,7 +1262,7 @@ if checkpoint_exists and not RETRAIN:
     training_losses = checkpoint.get("training_losses", [])
     print(f"Loaded model trained for {len(training_losses)} epochs")
 
-    # Create EMA wrapper with loaded weights
+    # 使用已加载权重构造 EMA 封装器
     ema = EMA(diffusion_model, decay=CONFIG["ema_decay"]).to(device)
     ema.ema_model.load_state_dict(checkpoint["ema_state"])
     SKIP_TRAINING = True
@@ -1241,22 +1274,24 @@ else:
     SKIP_TRAINING = False
 
 # %%
-# Create tensor data and utilities (needed for visualization/classifier even when loading from checkpoint)
+# 即使从模型检查点加载，后续可视化与分类器训练仍需要这些 tensor 数据和工具
 tensor_data = torch.FloatTensor(sequences_norm).to(device)
 grad_accum = CONFIG["gradient_accumulate_every"]
 
 
 def cycle(dl):
-    """Infinite iterator over a dataloader."""
+    """把 dataloader 包装为无限迭代器。"""
     while True:
         yield from dl
 
 
 # %% [markdown]
-# ### Training (or Loading from Checkpoint)
+# <a id="training-or-loading-from-checkpoint"></a>
+#
+# ### 训练或从模型检查点加载
 
 # %%
-# Training setup: optimizer, scheduler, dataloader
+# 训练设置：优化器、学习率调度器与数据加载器
 if not SKIP_TRAINING:
     ema = EMA(diffusion_model, decay=CONFIG["ema_decay"]).to(device)
 
@@ -1277,7 +1312,7 @@ if not SKIP_TRAINING:
     print(f"Effective batch size: {CONFIG['batch_size'] * grad_accum}")
 
 # %%
-# Training loop
+# 训练循环
 if not SKIP_TRAINING:
     print(f"Training Diffusion-TS for {CONFIG['epochs']} epochs...")
 
@@ -1286,13 +1321,13 @@ if not SKIP_TRAINING:
         diffusion_model.train()
         total_loss = 0.0
 
-        # Warmup LR
+        # 对学习率做预热
         if step < warmup_steps:
             lr = base_lr + (warmup_lr - base_lr) * step / max(warmup_steps, 1)
             for pg in optimizer.param_groups:
                 pg["lr"] = lr
 
-        # Gradient accumulation
+        # 梯度累积
         for _ in range(grad_accum):
             (batch,) = next(data_iter)
             loss = diffusion_model(batch, target=batch)
@@ -1318,7 +1353,7 @@ if not SKIP_TRAINING:
     print(f"Training complete. Final loss: {training_losses[-1]:.6f}")
 
 # %%
-# Save checkpoint
+# 保存模型检查点
 if not SKIP_TRAINING:
     checkpoint = {
         "model_state": diffusion_model.state_dict(),
@@ -1332,7 +1367,9 @@ if not SKIP_TRAINING:
     print(f"Saved checkpoint to {CHECKPOINT_PATH}")
 
 # %% [markdown]
-# ### Training Progress
+# <a id="training-progress"></a>
+#
+# ### 训练过程
 
 # %%
 if training_losses:
@@ -1353,30 +1390,30 @@ else:
 
 
 # %% [markdown]
-# ## 8. Generate Synthetic Sequences
+# <a id="8-generate-synthetic-sequences"></a>
 #
-# We sample from the EMA model using DDIM fast sampling (50 steps instead
-# of 500). The samples are generated in normalized space and then
-# denormalized back to original return scale.
+# ## 8. 生成合成序列
+#
+# 使用 EMA 模型与 DDIM 快速采样，将 500 个步骤缩短到 50 个。先在归一化空间中生成
+# 样本，再反归一化回原始收益率尺度。
 
 # %%
-# N_SYNTHETIC is set in the parameters cell above
+# N_SYNTHETIC 在上方参数单元格中设置
 
 print(
     f"Generating {N_SYNTHETIC} synthetic sequences via DDIM ({CONFIG['sampling_timesteps']} steps)..."
 )
 synthetic_norm = ema.ema_model.generate_mts(batch_size=N_SYNTHETIC).detach().cpu().numpy()
 
-# Diagnostic: compare normalized variance
+# 诊断：比较归一化后的方差
 print("\nNormalized space (before scaling):")
 print(f"  Training std:  {sequences_norm.std():.4f}")
 print(f"  Synthetic std: {synthetic_norm.std():.4f}")
 variance_ratio = synthetic_norm.std() / sequences_norm.std()
 print(f"  Ratio:         {variance_ratio:.2%}")
 
-# Variance scaling: Diffusion-TS with trend+seasonal decomposition tends to underestimate
-# variance. We scale outputs to match training distribution variance.
-# This scale_factor is also applied to regime-conditional samples below.
+# 方差缩放：带趋势-季节分解的 Diffusion-TS 容易低估方差。这里缩放输出，使其匹配训练
+# 分布的方差。下文的市场状态条件样本也使用同一个缩放系数。
 if variance_ratio < 0.9:
     VARIANCE_SCALE_FACTOR = sequences_norm.std() / synthetic_norm.std()
     synthetic_norm = synthetic_norm * VARIANCE_SCALE_FACTOR
@@ -1385,7 +1422,7 @@ if variance_ratio < 0.9:
 else:
     VARIANCE_SCALE_FACTOR = 1.0
 
-# Denormalize
+# 反归一化
 syn_shape = synthetic_norm.shape
 synthetic_flat = synthetic_norm.reshape(-1, syn_shape[-1])
 synthetic_sequences = scaler.inverse_transform(synthetic_flat).reshape(syn_shape).astype(np.float32)
@@ -1396,52 +1433,56 @@ print(f"  Real:      mean={sequences.mean():.6f}, std={sequences.std():.6f}")
 
 
 # %% [markdown]
-# ## 9. Unconditional Evaluation
+# <a id="9-unconditional-evaluation"></a>
 #
-# We evaluate the generated data on three axes:
+# ## 9. 无条件生成评估
 #
-# ### Statistical Tests
+# 从三个维度评估生成数据：
 #
-# - **Kolmogorov-Smirnov (KS) test**: Measures the maximum distance between
-#   two empirical CDFs. Values range from 0 for identical distributions to 1 for
-#   completely separated ones, so a small value indicates a close marginal fit.
+# <a id="statistical-tests"></a>
 #
-# - **Correlation error**: Mean absolute difference between real and synthetic
-#   cross-asset correlation matrices. Captures whether the model learned
-#   dependence structure (e.g., sector correlations).
+# ### 统计检验
 #
-# - **Autocorrelation error**: Compares lag-1 autocorrelation. Returns have
-#   near-zero AC (weak form efficiency) but volatility clusters (squared returns
-#   have positive AC). Good generators preserve these stylized facts.
+# - **Kolmogorov-Smirnov（KS）检验**：衡量两条经验累积分布函数（CDF）之间的最大距离。分布相同时取值为 0，完全分离时取值为 1；
+#   因此，数值较小表示边际分布较为接近。
 #
-# ### Visual Comparison
+# - **相关性误差**：真实数据与合成数据的跨资产相关矩阵之间的平均绝对差，用于判断模型
+#   是否学到行业相关性等依赖结构；
 #
-# - **PCA/t-SNE**: Project high-dimensional sequences to 2D. Real and synthetic
-#   distributions should overlap if the generator captures the data manifold.
+# - **自相关误差**：比较一阶滞后自相关。收益率 AC 接近零，符合弱式有效，但平方收益率
+#   通常具有正 AC，反映波动率聚集。表现良好的生成器应保留这些典型事实。
 #
-# ### Utility (TSTR)
+# <a id="visual-comparison"></a>
 #
-# - **Train-Synthetic-Test-Real**: Train a classifier on synthetic data, test
-#   on real data. High accuracy means synthetic data is useful for downstream
-#   ML tasks -- the ultimate practical validation.
+# ### 可视化比较
+#
+# - **PCA/t-SNE**：将高维序列投影到二维空间。若生成器捕捉到数据流形，真实分布与合成
+#   分布应相互重叠。
+#
+# <a id="utility-tstr"></a>
+#
+# ### 效用评估（TSTR）
+#
+# - **TSTR**：在合成数据上训练分类器，再用真实数据测试。准确率越高，说明合成数据越
+#   适合后续 ML 任务，这是最终的实际效用检验。
 
 
 # %%
 def evaluate_statistics(real_data: np.ndarray, synthetic_data: np.ndarray) -> dict:
-    """Compare distributional properties of real and synthetic data."""
+    """比较真实数据与合成数据的分布性质。"""
     n_assets = real_data.shape[2]
     real_flat = real_data.reshape(-1, n_assets)
     syn_flat = synthetic_data.reshape(-1, n_assets)
 
-    # KS test per asset
+    # 对每个资产执行 KS 检验
     ks_stats = [stats.ks_2samp(real_flat[:, i], syn_flat[:, i])[0] for i in range(n_assets)]
 
-    # Correlation matrix comparison
+    # 比较相关矩阵
     real_corr = np.corrcoef(real_flat.T)
     syn_corr = np.corrcoef(syn_flat.T)
     corr_error = np.mean(np.abs(real_corr - syn_corr))
 
-    # Autocorrelation (lag-1) per asset
+    # 计算每个资产的一阶滞后自相关
     def autocorr(x, lag=1):
         return np.corrcoef(x[:-lag], x[lag:])[0, 1]
 
@@ -1449,8 +1490,7 @@ def evaluate_statistics(real_data: np.ndarray, synthetic_data: np.ndarray) -> di
     syn_ac = [autocorr(syn_flat[:, i]) for i in range(n_assets)]
     ac_error = np.mean(np.abs(np.array(real_ac) - np.array(syn_ac)))
 
-    # Every figure below averages over assets. Carry the spread as well, so a mean
-    # that hides one badly-fitted asset is visible as one (standard C18).
+    # 下方每张图都对资产取均值；同时保留分布范围，使均值掩盖拟合不佳资产时能够看出来（标准 C18）。
     return {
         "n_assets": n_assets,
         "mean_ks_statistic": np.mean(ks_stats),
@@ -1471,24 +1511,16 @@ for key, value in stats_results.items():
     print(f"  {key}: {value:.4f}" if isinstance(value, float) else f"  {key}: {value}")
 
 # %% [markdown]
-# **Interpretation**: a low KS statistic means the marginal distribution for an asset
-# is well matched. Correlation error tests whether cross-asset dependence survived, and
-# autocorrelation error whether the weak serial dependence of daily returns did.
+# **解读**：KS 统计量较低，表示资产的边际分布匹配较好。相关性误差检验跨资产依赖结构是否得到保留；自相关误差则检验
+# 日收益率的弱序列相关性是否得到保留。
 #
-# Read each mean against the range printed beside it, not on its own. Five of the nine
-# printed numbers are means. Four of those - the KS statistic, the mean error, the
-# standard-deviation error and the autocorrelation error - average over assets, while
-# the correlation error averages the absolute difference between corresponding entries
-# of the real and synthetic correlation matrices, so it averages over asset pairs. The
-# other four are not means: `n_assets` counts the assets, and the two extreme KS values
-# and the largest autocorrelation error are each one asset's.
+# 解读均值时，要结合旁边打印的取值范围，而不是孤立地看均值。打印的九个数值中有五个是均值：其中 KS 统计量、均值误差、
+# 标准差误差和自相关误差是跨资产平均值；相关性误差则是对真实与合成相关矩阵对应元素的绝对差取平均，也就是跨资产对平均。
+# 其余四个数值不是均值：`n_assets` 是资产数量；KS 的最大值与最小值，以及最大的自相关误差，都分别来自单个资产。
 #
-# All of these errors are absolute, so a small mean cannot come from large errors
-# cancelling; it comes from many small ones diluting a few large ones. The extreme
-# per-asset KS values say whether that happened: a maximum near the mean means the fit
-# is even across assets, and one far above it means the mean describes the assets the
-# model handles and conceals the one it does not. The maximum per-asset autocorrelation
-# error reads the same way.
+# 所有误差都是绝对误差，因此较小的均值不可能来自正负大误差相互抵消；它可能是多数小误差稀释了少数大误差。逐资产 KS 的
+# 极值可以说明是否发生了这种情况：最大值接近均值，表示各资产的拟合较均匀；若最大值远高于均值，均值描述的只是模型处理较好的
+# 资产，并掩盖了拟合不好的资产。逐资产自相关误差的最大值也应按同样方式解读。
 
 
 # %%
@@ -1497,7 +1529,7 @@ fig = plot_fidelity_comparison(
     synthetic_sequences,
     title="Diffusion-TS: Real vs Synthetic Distribution",
     n_samples=500,
-    flatten_method="flatten",  # Flatten all timesteps for full sequence comparison
+    flatten_method="flatten",  # 展平全部时间步，比较完整序列
 )
 show_with_alt(
     fig,
@@ -1509,27 +1541,24 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: Overlapping PCA/t-SNE point clouds confirm that synthetic
-# sequences occupy the same region of feature space as real data. Gaps or
-# isolated clusters would indicate missing regimes.
+# **结果解读**：PCA/t-SNE 点云相互重叠，表明合成序列与真实数据位于特征空间的相同区域。
+# 明显空缺或孤立簇表示可能遗漏了某些市场状态。
 
 # %% [markdown]
-# ### TSTR Evaluation
+# <a id="tstr-evaluation"></a>
 #
-# We evaluate downstream utility via **extreme-move classification**: predict
-# whether the next-day absolute return exceeds the 90th percentile.
+# ### TSTR 评估
 #
-# **Important context**: this is a heavily imbalanced task. The threshold is a high
-# percentile of absolute *training* returns, so only that tail fraction of the training
-# window is positive by construction. Applied out-of-sample to a calmer holdout period,
-# fewer test days still clear the bar, which pushes the accuracy of a classifier that
-# never predicts the positive class very high. Both rates are printed below. Read the
-# **TSTR ratio** (synthetic over real), not raw accuracy.
+# 使用**极端波动分类**评估后续效用：预测下一日绝对收益率是否超过第 90 百分位。
+#
+# **重要背景**：这是一个类别严重不平衡的任务。阈值取自*训练集*绝对收益率的高分位数，因此按定义，只有训练窗口中的尾部比例
+# 属于正类。将该阈值用于波动较平缓的留出期后，超过阈值的测试日会更少；即使分类器从不预测正类，也会因此得到很高的准确率。
+# 下方会打印这两个比例。应查看**TSTR 比率**（合成数据模型与真实数据模型之比），而不是原始准确率。
 
 
 # %%
 def tstr_evaluation(train_data, holdout_data, synthetic_data):
-    """TSTR on extreme-move classification (90th percentile threshold)."""
+    """对采用第 90 百分位阈值的极端波动分类执行 TSTR。"""
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import precision_recall_fscore_support
 
@@ -1614,53 +1643,40 @@ print()
 print(f"  TSTR Ratio: {tstr_results['tstr_ratio']:.3f}")
 
 # %% [markdown]
-# **Interpretation**: the TSTR ratio is one accuracy divided by another, so it says
-# how the two models compare and nothing about whether either one works. Two models
-# that both fall short put it at one just as readily as two that both succeed, and
-# neither of the accuracies printed above reaches the naive baseline printed beside
-# them. Precision and recall are
-# where a model that finds the rare large moves separates from one that predicts the
-# negative class throughout, and the accuracy column cannot make that distinction
-# because the positive class is a few percent of the test rows.
+# **解读**：TSTR 比率是一个准确率除以另一个准确率，只说明两种模型的相对表现，并不能说明任一模型是否有效。两个模型都未达到
+# 基准时，和两个模型都成功时一样，也可能得到 1；而且，上方打印的两种准确率都没有达到旁边的朴素基准。精确率和召回率可以区分
+# 模型是否找到了罕见的大幅变动，还是始终预测负类；测试样本中的正类只有几个百分点，因此准确率无法作出这种区分。
 #
-# **Trading context**: extreme-move prediction leans on volatility clustering, so this
-# section was meant to ask whether the synthetic paths carry it. A ratio near one
-# answers that only once both models clear the naive baseline on the metric the ratio
-# is built from. Where neither does, the ratio establishes nothing either way about
-# volatility clustering, and the precision and recall columns are the ones to read
-# instead: they are computed on the positive class, so they separate a model that finds
-# some extreme moves from one that never predicts them, which accuracy at this
-# prevalence cannot. The lag-1 autocorrelation reported earlier does not settle the
-# question either, being computed on returns rather than on squared returns.
+# **交易背景**：极端波动预测依赖波动率聚集，因此本节原本要检验合成路径是否包含这一特征。该比率基于准确率；只有两个模型都超过
+# 这一指标对应的朴素基准时，比率接近 1 才能回答这一问题。如果两个模型都未达到基准，比率就不能说明是否保留了波动率聚集。此时应
+# 查看精确率和召回率：它们是在正类上计算的，能区分模型是否找到了部分极端变动，还是从未预测正类；在当前正类占比下，准确率无法
+# 作出这种区分。前面报告的一阶自相关也不能回答该问题，因为它计算的是收益率而非收益率平方的自相关。
 
 # %% [markdown]
-# ### Sample Sequences and Decomposition
+# <a id="sample-sequences-and-decomposition"></a>
 #
-# Visualize example synthetic paths and the model's internal trend+seasonal
-# decomposition. The decomposition shows what the model attributes to slow
-# drift versus periodic patterns at a given noise level.
+# ### 样本序列与分解结果
+#
+# 可视化合成路径示例及模型内部的趋势-季节分解。该分解展示在给定噪声水平下，模型分别
+# 归因于缓慢漂移与周期模式的部分。
 
 # %% [markdown]
-# Daily returns on the left show moment-to-moment behaviour; the cumulative series on
-# the right makes drift visible, which a returns plot hides.
+# 左侧的日收益率显示瞬时变化；右侧的累计序列显出漂移，而收益率图会将其隐藏。
 #
-# The windows to plot are drawn at random rather than taken from the front of the array.
-# The sequences are overlapping rolling windows, so the first ten start on consecutive
-# days: they are one short stretch of history repeated with a nine-day shift, not ten
-# samples of it, and a quiet fortnight would make the real panel look calmer than the
-# data it came from.
+# 要绘制的窗口是随机抽取的，而不是从数组开头顺序取出。序列由相互重叠的滚动窗口组成，因此前 10 个窗口从连续日期开始：
+# 它们只是同一小段历史以 9 天步长重复取样，并非 10 个独立样本；若这两周较为平静，真实数据面板看起来就会比其来源数据更平稳。
 
 # %%
 n_sample_paths = 10
 
-# A separate generator, so this draw does not move the rest of the notebook's randomness.
+# 使用独立的随机数生成器抽样，不会改变 Notebook 其余部分的随机状态。
 path_rng = np.random.default_rng(SEED)
 real_idx = path_rng.choice(len(sequences), size=n_sample_paths, replace=False)
 synth_idx = path_rng.choice(len(synthetic_sequences), size=n_sample_paths, replace=False)
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 6), constrained_layout=True)
 
-# Top row: Real data
+# 上排：真实数据
 for i in real_idx:
     axes[0, 0].plot(sequences[i, :, 0], color=COLORS["blue"], alpha=0.4, linewidth=0.8)
     axes[0, 1].plot(sequences[i, :, 0].cumsum(), color=COLORS["blue"], alpha=0.4, linewidth=0.8)
@@ -1671,7 +1687,7 @@ axes[0, 1].set_title("Real - Cumulative")
 for ax in axes[0]:
     ax.axhline(0, color=COLORS["neutral"], linestyle="--", linewidth=0.5, alpha=0.5)
 
-# Bottom row: Synthetic data
+# 下排：合成数据
 for i in synth_idx:
     axes[1, 0].plot(synthetic_sequences[i, :, 0], color=COLORS["copper"], alpha=0.4, linewidth=0.8)
     axes[1, 1].plot(
@@ -1686,7 +1702,7 @@ axes[1, 1].set_title("Synthetic - Cumulative")
 for ax in axes[1]:
     ax.axhline(0, color=COLORS["neutral"], linestyle="--", linewidth=0.5, alpha=0.5)
 
-# Match y-axis for fair comparison
+# 统一 y 轴范围，保证比较公平
 for col in range(2):
     ymin = min(axes[0, col].get_ylim()[0], axes[1, col].get_ylim()[0])
     ymax = max(axes[0, col].get_ylim()[1], axes[1, col].get_ylim()[1])
@@ -1704,25 +1720,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: ten windows drawn at random from each, on a shared scale per
-# column. Compare how far the two rows spread, in the daily returns and in what those
-# returns accumulate to, rather than tracking any individual line.
+# **解读**：每组随机抽取 10 个窗口，并按列共用尺度。应比较两行在日收益率及其累计值上的离散范围，而不是追踪某一条具体曲线。
 #
-# Do not read a population claim off ten paths, in either direction: ten windows are a
-# thin sample, and the real ones overlap each other, so they carry less independent
-# information than ten separate lines suggest. The statistical tests above - the KS
-# statistics and the correlation error - are the population comparison for these
-# unconditional samples.
+# 不应依据这 10 条路径对总体作出任何方向的结论：10 个窗口样本很少，而且真实窗口彼此重叠，因此它们包含的独立信息少于
+# 10 条互不重叠的路径所暗示的数量。上方统计检验中的 KS 统计量和相关性误差才是对这些无条件样本的总体比较。
 #
-# Not the regime histograms further down: those plot `regime_samples`, generated
-# separately under classifier guidance and without the variance rescaling applied here,
-# so they measure conditional generation and say nothing about `synthetic_sequences`.
+# 下方的市场状态直方图不属于这组比较：它们绘制的是 `regime_samples`，这些样本是在分类器引导下单独生成的，而且没有应用此处的
+# 方差缩放，因此衡量的是条件生成，与 `synthetic_sequences` 无关。
 
 # %%
-# Trend + Seasonal decomposition visualization (Matplotlib, vertically stacked)
+# 使用 Matplotlib 纵向排列趋势、季节与残差分解
 with torch.no_grad():
     sample_batch = tensor_data[:4]
-    # Show decomposition at moderate noise level (t = T/4)
+    # 在中等噪声水平（t=T/4）展示分解结果
     t_vis = CONFIG["timesteps"] // 4
     trend, season, residual, x_noised = ema.ema_model.return_components(sample_batch, t_vis)
 
@@ -1751,45 +1761,40 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: the trend component carries slow drift, the seasonal component
-# carries periodic oscillation, and the residual carries what neither explains. The
-# decomposition is analogous to classical STL, but learned end-to-end inside the
-# diffusion framework rather than imposed.
+# **解读**：趋势分量承载缓慢漂移，季节分量承载周期振荡，残差分量则承载两者都无法解释的部分。该分解类似经典 STL，但它是在
+# 扩散框架内端到端学习得到的，而不是预先规定的。
 #
-# Read the vertical scales before reading the shapes. At this noise level the residual
-# is far larger than the trend and seasonal components put together, so most of what
-# the model is reconstructing here is not being explained by the interpretable parts.
-# That is what the chosen noise level buys: the sample is drawn a quarter of the way
-# through the diffusion schedule, where a lot of noise is still present and there is
-# correspondingly less structure to attribute. The decomposition gets noisier still at
-# larger $t$.
+# 阅读形态之前，应先看纵轴尺度。在当前噪声水平下，残差远大于趋势与季节分量之和，因此模型在此重构的大部分内容都没有被
+# 可解释分量说明。这是选择该噪声水平的结果：样本取自扩散进度的四分之一处，此时仍有大量噪声，对应地，可归因的结构较少。
+# 当 $t$ 更大时，分解结果中的噪声会进一步增加。
 
 
 # %% [markdown]
-# ## 10. Regime-Conditional Generation
+# <a id="10-regime-conditional-generation"></a>
 #
-# This section implements **classifier guidance** for conditional diffusion:
+# ## 10. 市场状态条件生成
 #
-# 1. Fit a Gaussian HMM on SPY returns to identify market regimes
-# 2. Train a classifier on noised sequences labeled by regime
-# 3. At sampling time, compute $\nabla_x \log p(\text{regime}|x_t)$ and
-#    shift the denoising trajectory toward the target regime
+# 本节为条件扩散模型实现**分类器引导**：
 #
-# ### Hidden Markov Models for Regime Detection
+# 1. 在 SPY 收益率上拟合高斯 HMM，识别市场状态；
+# 2. 在带市场状态标签的加噪序列上训练分类器；
+# 3. 采样时计算 $\nabla_x \log p(\text{regime}|x_t)$，将去噪轨迹推向目标状态。
 #
-# A **Hidden Markov Model (HMM)** assumes the market cycles through unobserved
-# "states" (regimes), each with its own return distribution. The Gaussian HMM
-# assumes each regime has a distinct mean and variance. Given observed returns,
-# the Viterbi algorithm infers the most likely regime sequence.
+# <a id="hidden-markov-models-for-regime-detection"></a>
 #
-# Here we use a simple 2-state HMM as a label source for conditional generation.
-# **Chapter 9 (Model-Based Feature Extraction)** covers HMMs in depth, including:
-# - Multi-state regime models for volatility forecasting
-# - Regime-switching strategies
-# - Comparison with Markov-switching GARCH
+# ### 使用隐马尔可夫模型识别市场状态
+#
+# **隐马尔可夫模型（HMM）**假设市场在不可观测状态之间循环，每个状态对应不同的收益率分布。高斯 HMM 假设各状态
+# 具有不同均值与方差。给定观测收益率后，Viterbi 算法推断最可能的状态序列。
+#
+# 这里使用简单的 2 状态 HMM，为条件生成提供标签。**第 9 章（基于模型的特征提取）**
+# 将深入讨论 HMM，包括：
+# - 用于波动率预测的多状态模型；
+# - 状态切换策略；
+# - 与马尔可夫切换 GARCH 的比较。
 
 # %%
-# Fit HMM on SPY returns (first asset) from training period
+# 在训练期 SPY 收益率，即第一个资产上拟合 HMM
 spy_returns = returns[:, 0].reshape(-1, 1)
 
 hmm = GaussianHMM(
@@ -1801,12 +1806,12 @@ regime_labels = hmm.predict(spy_returns)
 regime_means = hmm.means_.flatten()
 regime_vols = np.sqrt(hmm.covars_.flatten())
 
-# Sort regimes by volatility (0=low-vol, 1=high-vol)
+# 按波动率对市场状态排序（0=低波动，1=高波动）
 sort_idx = np.argsort(regime_vols)
 label_map = {old: new for new, old in enumerate(sort_idx)}
 regime_labels = np.array([label_map[r] for r in regime_labels])
 
-regime_names = ["Low-Vol", "High-Vol"]  # 2 regimes for cleaner separation
+regime_names = ["Low-Vol", "High-Vol"]  # 使用 2 个市场状态，使区分更清晰
 print("\nHMM Regime Detection (SPY):")
 for i in range(CONFIG["n_regimes"]):
     mask = regime_labels == i
@@ -1816,29 +1821,30 @@ for i in range(CONFIG["n_regimes"]):
     )
 
 # %% [markdown]
-# ### Label Training Sequences by Majority Regime
+# <a id="label-training-sequences-by-majority-regime"></a>
 #
-# Each training sequence of length $L$ spans multiple days. We assign the
-# regime label that covers the majority of days in the window.
+# ### 按占多数的市场状态标记训练序列
+#
+# 每条长度为 $L$ 的训练序列跨越多个交易日。使用窗口内覆盖天数最多的市场状态作为标签。
 
 # %%
 seq_len = CONFIG["seq_length"]
 n_seq = len(returns) - seq_len + 1
 
-# Label by last day in window (preserves rare regime labels better than majority vote)
+# 使用窗口最后一天的标签，比多数投票更能保留少数市场状态
 seq_regime_labels = np.array([regime_labels[i + seq_len - 1] for i in range(n_seq)], dtype=np.int64)
 
-# Check for underrepresented regimes and merge if needed
+# 检查样本不足的市场状态，必要时合并
 MIN_SEQUENCES = 20
 regime_counts = {i: (seq_regime_labels == i).sum() for i in range(CONFIG["n_regimes"])}
 active_regimes = [i for i, c in regime_counts.items() if c >= MIN_SEQUENCES]
 
 if len(active_regimes) < CONFIG["n_regimes"]:
     print(f"\nWarning: Only {len(active_regimes)} regimes have >= {MIN_SEQUENCES} sequences")
-    # Merge underrepresented regimes into the nearest active regime (by volatility)
+    # 将样本不足的市场状态合并到波动率最接近的活跃状态
     for i in range(CONFIG["n_regimes"]):
         if i not in active_regimes:
-            # Merge into nearest active regime by volatility
+            # 按波动率合并到最近的活跃状态
             nearest = min(
                 active_regimes,
                 key=lambda a: abs(regime_vols[sort_idx[a]] - regime_vols[sort_idx[i]]),
@@ -1848,7 +1854,7 @@ if len(active_regimes) < CONFIG["n_regimes"]:
                 f"  Merged {regime_names[i]} ({regime_counts[i]} seq) into {regime_names[nearest]}"
             )
 
-    # Remap labels to contiguous range
+    # 将标签重新映射到连续整数区间
     unique_labels = sorted(set(seq_regime_labels))
     label_remap = {old: new for new, old in enumerate(unique_labels)}
     seq_regime_labels = np.array([label_remap[l] for l in seq_regime_labels], dtype=np.int64)
@@ -1865,17 +1871,17 @@ for i in range(n_active_regimes):
 
 
 # %% [markdown]
-# ### Regime Classifier on Noised Data
+# <a id="regime-classifier-on-noised-data"></a>
 #
-# The classifier must operate on noised sequences $x_t$ (not clean data),
-# because during sampling we compute gradients w.r.t. partially-denoised
-# samples. We reuse the Encoder architecture from Diffusion-TS with an
-# attention pooling head for classification.
+# ### 在加噪数据上训练市场状态分类器
+#
+# 分类器必须处理加噪序列 $x_t$，而不是干净数据，因为采样时需要对部分去噪样本计算梯度。
+# 这里复用 Diffusion-TS 的编码器架构，并增加注意力池化头执行分类。
 
 
 # %%
 class GroupNorm32(nn.GroupNorm):
-    """GroupNorm cast to float32 for numerical stability."""
+    """用 float32 计算 GroupNorm，再转换回输入数据类型。"""
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
         return super().forward(input.float()).type(input.dtype)
@@ -1883,7 +1889,7 @@ class GroupNorm32(nn.GroupNorm):
 
 # %%
 class QKVAttention(nn.Module):
-    """QKV attention for attention pooling."""
+    """供注意力池化使用的 QKV 注意力。"""
 
     def __init__(self, n_heads):
         super().__init__()
@@ -1900,13 +1906,15 @@ class QKVAttention(nn.Module):
             (k * scale).view(bs * self.n_heads, ch, length),
         )
         weight = torch.softmax(weight.float(), dim=-1).type(weight.dtype)
-        a = torch.einsum("bts,bcs->bct", weight, v.reshape(bs * self.n_heads, ch, length))
+        a = torch.einsum(
+            "bts,bcs->bct", weight, v.reshape(bs * self.n_heads, ch, length)
+        )
         return a.reshape(bs, -1, length)
 
 
 # %%
 class AttentionPool(nn.Module):
-    """Attention pooling: sequence → single vector."""
+    """通过注意力池化把序列聚合为单个向量。"""
 
     def __init__(self, embed_dim, num_heads_channels, output_dim=None):
         super().__init__()
@@ -1927,7 +1935,7 @@ class AttentionPool(nn.Module):
 
 # %%
 class RegimeClassifier(nn.Module):
-    """Transformer classifier for noised time series sequences."""
+    """用于加噪时间序列的 Transformer 分类器。"""
 
     def __init__(
         self,
@@ -1944,7 +1952,7 @@ class RegimeClassifier(nn.Module):
         self.encoder = Encoder(n_layer_enc, n_embd, n_heads)
         self.pos_enc = LearnablePositionalEncoding(n_embd, max_len=seq_length)
 
-        # Encoder output is (B, seq, n_embd); transpose to (B, n_embd, seq) for Conv1d ops
+        # 编码器输出为 (B,seq,n_embd)，进入 Conv1d 前转为 (B,n_embd,seq)
         self.out = nn.Sequential(
             Transpose((1, 2)),
             GroupNorm32(32, n_embd),
@@ -1960,11 +1968,12 @@ class RegimeClassifier(nn.Module):
 
 
 # %% [markdown]
-# ### Train the Classifier
+# <a id="train-the-classifier"></a>
 #
-# Training samples noised sequences at random timesteps and classifies them.
-# The classifier must learn to identify regime characteristics even through
-# heavy noise -- this is what makes the gradient signal useful during sampling.
+# ### 训练分类器
+#
+# 训练时在随机时间步对序列加噪，再做分类。分类器必须学会在高噪声下识别市场状态特征，
+# 才能在采样时提供有效梯度信号。
 
 # %%
 classifier = RegimeClassifier(
@@ -1978,7 +1987,7 @@ classifier = RegimeClassifier(
 
 cls_optimizer = torch.optim.Adam(classifier.parameters(), lr=CONFIG["classifier_lr"])
 
-# Prepare labeled dataset
+# 准备带标签的数据集
 labels_tensor = torch.LongTensor(seq_regime_labels).to(device)
 cls_dataset = TensorDataset(tensor_data, labels_tensor)
 cls_loader = DataLoader(cls_dataset, batch_size=CONFIG["batch_size"], shuffle=True, drop_last=True)
@@ -1993,7 +2002,7 @@ for step in range(CONFIG["classifier_epochs"]):
     for _ in range(grad_accum):
         batch_x, batch_y = next(cls_iter)
 
-        # Forward-noise the batch
+        # 对批次执行前向加噪
         t = torch.randint(
             0, diffusion_model.num_timesteps, (batch_x.shape[0],), device=device
         ).long()
@@ -2017,32 +2026,34 @@ print("Classifier training complete.")
 
 
 # %% [markdown]
-# ### Classifier Guidance Function
+# <a id="classifier-guidance-function"></a>
 #
-# The `cond_fn` computes $\nabla_x \log p(y|x_t)$ -- the gradient of the
-# classifier's log-probability for the target regime with respect to the
-# noised input. This gradient steers the diffusion sampling toward
-# sequences that the classifier recognizes as belonging to the target regime.
+# ### 分类器引导函数
+#
+# `cond_fn` 计算 $\nabla_x \log p(y|x_t)$，即目标市场状态的分类器对数概率相对于
+# 加噪输入的梯度。该梯度引导扩散采样，使生成序列更接近分类器识别出的目标状态。
 
 
 # %%
 def make_cond_fn(classifier, target_regime, scale=1.0, temperature=1.0):
-    """Create a conditioning function for classifier guidance.
+    """构造分类器引导的条件函数。
 
-    Args:
-        classifier: Trained regime classifier
-        target_regime: Target regime index
-        scale: Gradient scale - higher = stronger steering toward target regime
-        temperature: Softmax temperature - higher = softer classifier, more diverse samples
+    参数：
+        classifier: 经过训练的市场状态分类器
+        target_regime: 目标市场状态索引
+        scale: 梯度尺度；值越高，越能将样本引向目标状态
+        temperature: Softmax 温度；值越高，分类器越平滑，生成样本的多样性越高
     """
 
     def cond_fn(x, t, **kwargs):
         with torch.enable_grad():
             x_in = x.detach().requires_grad_(True)
             logits = classifier(x_in, t)
-            # Temperature scaling: higher temp = softer distribution, less confident
+            # 温度越高，概率分布越平滑，置信度越低
             log_probs = F.log_softmax(logits / temperature, dim=-1)
-            target = torch.full((x.shape[0],), target_regime, device=x.device, dtype=torch.long)
+            target = torch.full(
+                (x.shape[0],), target_regime, device=x.device, dtype=torch.long
+            )
             selected = log_probs[range(len(logits)), target]
             return torch.autograd.grad(selected.sum(), x_in)[0] * scale
 
@@ -2050,18 +2061,19 @@ def make_cond_fn(classifier, target_regime, scale=1.0, temperature=1.0):
 
 
 # %% [markdown]
-# ### Generate Regime-Conditional Samples
+# <a id="generate-regime-conditional-samples"></a>
 #
-# For each regime, we generate synthetic sequences steered by the classifier.
-# Then we compare the volatility characteristics of generated samples against
-# historical data from that regime.
+# ### 生成市场状态条件样本
+#
+# 对每个市场状态，使用分类器引导生成合成序列，再将生成样本的波动率特征与该状态
+# 的历史数据比较。
 
 # %%
-# N_COND is set in the parameters cell above
+# N_COND 在上方参数单元格中设置
 
 regime_samples = {}
 for regime_id in range(n_active_regimes):
-    # Regime-specific guidance settings
+# 各市场状态专用的引导设置
     settings = CONFIG["guidance_settings"].get(
         regime_id, {"scale": 0.5, "temperature": 1.0, "eta": 0.5}
     )
@@ -2086,11 +2098,10 @@ for regime_id in range(n_active_regimes):
             .numpy()
         )
 
-    # Note: Do NOT apply VARIANCE_SCALE_FACTOR here. Classifier guidance already
-    # adjusts variance (and tends to inflate it for minority regimes). The variance
-    # scaling is only for unconditional samples where the raw model output is low.
+    # 注意：此处不应用 VARIANCE_SCALE_FACTOR。分类器引导已经调整方差，且容易放大
+    # 少数市场状态的方差。方差缩放只用于原始模型输出偏低的无条件样本。
 
-    # Denormalize
+    # 反归一化
     samples_flat = samples.reshape(-1, n_assets)
     samples_denorm = scaler.inverse_transform(samples_flat).reshape(samples.shape)
     regime_samples[regime_id] = samples_denorm.astype(np.float32)
@@ -2100,13 +2111,14 @@ for regime_id in range(n_active_regimes):
 
 
 # %% [markdown]
-# ### Compare Regime-Conditional Statistics
+# <a id="compare-regime-conditional-statistics"></a>
 #
-# For each regime, we compare the volatility and mean return of the generated
-# samples against the historical sequences labeled with that regime.
+# ### 比较市场状态条件统计量
+#
+# 对每个市场状态，将生成样本的波动率与平均收益同带有相同状态标签的历史序列比较。
 
 # %%
-# Reference: unconditional synthetic volatility
+# 参考：无条件合成样本的波动率
 uncond_vol = np.std(synthetic_sequences[:, :, 0])
 real_vol = np.std(sequences[:, :, 0])
 
@@ -2136,7 +2148,7 @@ for regime_id in range(n_active_regimes):
     )
 
 # %%
-# Per-sequence volatility distribution diagnostics
+# 诊断每条序列的波动率分布
 print("\n=== Per-Sequence Volatility Distribution ===")
 print(
     f"{'Regime':<12} {'Source':<10} {'Min':>8} {'25%':>8} {'50%':>8} {'75%':>8} {'Max':>8} {'Kurtosis':>10}"
@@ -2157,32 +2169,22 @@ for regime_id in range(n_active_regimes):
         )
 
 # %% [markdown]
-# **Interpretation**: classifier guidance separates the regimes. Read the table above
-# against three things it is doing.
+# **解读**：分类器引导区分了不同市场状态。解读上表时，应结合它同时呈现的三方面信息。
 #
-# 1. **Variance scaling**: the model generates less variance than the real series in
-#    normalized space. That is expected of a diffusion model built on a trend and
-#    seasonal decomposition, whose smooth components cannot carry high-frequency
-#    variation, so the notebook applies a post-hoc variance rescaling to the training
-#    distribution. The ratio it needed is printed above.
+# 1. **方差缩放**：在归一化空间中，模型生成样本的方差小于真实序列。这对基于趋势和季节分解构建的扩散模型而言是预期现象，
+#    因为平滑分量无法承载高频变化。因此，本 Notebook 事后对样本方差进行缩放，使其匹配训练分布。所需缩放比率已在上方打印。
 #
-# 2. **The majority regime**: unconditional samples already resemble the low-volatility
-#    regime, so gentle guidance is enough and the generated volatility lands near the
-#    historical level.
+# 2. **占多数的市场状态**：无条件样本本来就与低波动状态相似，因此只需温和引导，生成样本的波动率便接近历史水平。
 #
-# 3. **The minority regime**: classifier gradients have to push harder to move samples
-#    into the high-volatility regime, and pushing adds variance of its own. Whether the
-#    result overshoots is exactly what the volatility ratio in the table measures.
+# 3. **占少数的市场状态**：分类器梯度必须施加更强推动，才能让样本进入高波动状态；这种推动本身也会增加方差。上表中的波动率
+#    比率正是用来衡量结果是否过冲。
 #
-# **Scale tuning**: a higher guidance scale buys more regime separation and costs more
-# variance. The per-regime settings are declared in `guidance_settings` in the config
-# cell, where the minority class is deliberately steered less hard than the majority
-# one, to keep it from collapsing onto extreme volatility.
+# **引导尺度调节**：提高引导尺度能进一步拉开状态差异，但也会增加方差。各状态的设置保存在配置单元的 `guidance_settings` 中，
+# 少数类特意采用比多数类更弱的引导，避免样本坍塌到极端波动率。
 
 # %% [markdown]
-# Historical and generated sequences side by side, one row per regime. Every panel
-# shares a y-axis, so the volatility difference between regimes and between real and
-# generated is a difference in the picture rather than in the axis.
+# 真实序列与生成序列并排显示，每行对应一个市场状态。所有面板共用 y 轴，因此不同状态之间、以及真实与生成数据之间的波动率差异
+# 来自图中数据本身，而不是坐标轴尺度不同。
 
 # %%
 sns.set_style("whitegrid")
@@ -2206,7 +2208,7 @@ for regime_id in range(n_active_regimes):
     hist_seqs = sequences[mask]
     gen_seqs = regime_samples[regime_id]
 
-    # Left: Historical paths
+    # 左图：历史路径
     ax_hist = axes[regime_id, 0]
     for j in range(min(n_paths, len(hist_seqs))):
         ax_hist.plot(hist_seqs[j, :, 0], color=regime_colors["hist"], alpha=0.5, linewidth=0.8)
@@ -2214,15 +2216,14 @@ for regime_id in range(n_active_regimes):
     ax_hist.axhline(0, color=COLORS["neutral"], linestyle="--", linewidth=0.5, alpha=0.5)
     sns.despine(ax=ax_hist)
 
-    # Right: Generated paths
+    # 右图：生成路径
     ax_gen = axes[regime_id, 1]
     for j in range(min(n_paths, len(gen_seqs))):
         ax_gen.plot(gen_seqs[j, :, 0], color=regime_colors["gen"], alpha=0.5, linewidth=0.8)
     ax_gen.axhline(0, color=COLORS["neutral"], linestyle="--", linewidth=0.5, alpha=0.5)
     sns.despine(ax=ax_gen)
 
-# Column titles carry no volatility numbers: the cell after next plots the full
-# per-regime distribution, which is what those two figures stood in for.
+# 列标题不显示波动率数值：下下个单元会绘制完整的逐状态分布，这正是前两幅图所代表的总体信息。
 axes[0, 0].set_title("Historical")
 axes[0, 1].set_title("Generated")
 axes[-1, 0].set_xlabel("Time Step")
@@ -2239,22 +2240,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: the two historical panels differ the way the regime labels say
-# they should, the low-volatility one visibly calmer than the high-volatility one. The
-# two generated panels are harder to tell apart by eye, and both range wider than their
-# historical counterparts.
+# **解读**：两个历史面板呈现出与状态标签一致的差异：低波动状态明显比高波动状态平稳。生成数据的两个面板则很难用肉眼区分，
+# 且二者的取值范围都宽于对应的历史数据。
 #
-# Ten paths per panel is too thin a sample to conclude from, which is what the next
-# figure is for: it compares the full volatility distributions of these same
-# regime-conditional samples, where the separation the guidance is meant to produce
-# either shows up or does not. Read that one before deciding what this one means.
+# 每个面板只有 10 条路径，样本不足以据此下结论；因此下一张图会比较同一批市场状态条件样本的完整波动率分布，检验引导本应产生的
+# 状态差异是否出现。判断这张图的含义之前，应先看下一张图。
 #
-# One thing this figure does show that a distribution cannot: the generated paths widen
-# from left to right, and the historical ones do not. Volatility that grows with
-# position in the window is an artifact of the sampler, not a property of the regime.
+# 这张图呈现了分布统计无法体现的一点：生成路径从左向右逐渐变宽，而历史路径没有这种现象。窗口位置越靠后、波动率越大的现象
+# 是采样器造成的伪影，并非市场状态本身的性质。
 
 # %%
-# Collect all volatilities to set shared bins
+# 汇总全部波动率，以设置共用分箱
 all_hist_vols = []
 all_gen_vols = []
 for regime_id in range(n_active_regimes):
@@ -2266,7 +2262,7 @@ all_vols = np.concatenate([all_hist_vols, all_gen_vols])
 bins = np.linspace(all_vols.min(), all_vols.max(), 31)
 
 # %%
-# Volatility distribution comparison - shared x-axis across regimes
+# 比较波动率分布；各市场状态共用 x 轴
 fig, axes = plt.subplots(
     1,
     n_active_regimes,
@@ -2320,10 +2316,12 @@ show_with_alt(
 
 
 # %% [markdown]
-# ## 11. Save Samples (Model checkpoint saved after training)
+# <a id="11-save-samples-model-checkpoint-saved-after-training"></a>
+#
+# ## 11. 保存样本；模型检查点已在训练后保存
 
 # %%
-# Save samples and metadata (model checkpoint already saved in training section)
+# 保存样本与元数据；模型检查点已在训练部分保存
 samples_dir = OUTPUT_DIR / "samples"
 samples_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2333,12 +2331,12 @@ np.save(samples_dir / "train_returns.npy", returns)
 np.save(samples_dir / "historical_sequences.npy", sequences)
 np.save(samples_dir / "seq_regime_labels.npy", seq_regime_labels)
 
-# Save regime-conditional samples
+# 保存市场状态条件样本
 for regime_id, samples in regime_samples.items():
     np.save(samples_dir / f"regime_{regime_id}_samples.npy", samples)
 np.save(samples_dir / "active_regime_names.npy", np.array(active_regime_names))
 
-# Save evaluation metadata
+# 保存评估元数据
 metadata = {
     "created_at": datetime.now(UTC).isoformat(),
     "config": CONFIG,
@@ -2357,29 +2355,25 @@ print(f"Saved samples to: {samples_dir}/")
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Interpretable decomposition**: Diffusion-TS separates denoising predictions
-#    into trend (polynomial), seasonal (Fourier), and residual components, making
-#    the generator's behavior inspectable.
+# ## 核心结论
 #
-# 2. **Fourier loss preserves spectral structure**: The frequency-domain regularizer
-#    encourages the model to match autocorrelation and periodicity patterns, which
-#    is critical for realistic financial time series.
+# 1. **可解释分解**：Diffusion-TS 将去噪预测分解为趋势（多项式）、季节（Fourier）与
+#    残差分量，使生成器行为可检查；
 #
-# 3. **Classifier guidance enables conditional generation**: By training a separate
-#    classifier on noised data, we can steer sampling toward specific regimes
-#    (low-volatility vs high-volatility) -- enabling regime-specific stress testing
-#    with synthetic data.
+# 2. **Fourier 损失保留频谱结构**：频域正则项促使模型匹配自相关与周期模式，这是生成
+#    符合实际的金融时间序列的关键；
 #
-# 4. **DDIM fast sampling**: Reducing reverse steps from 500 to 50 provides ~10x
-#    speedup with minimal quality loss, making generation practical.
+# 3. **分类器引导实现条件生成**：在加噪数据上单独训练分类器后，可将采样过程引导至特定市场状态（低波动或高波动），
+#    从而使用合成数据针对不同状态开展压力测试。
 #
-# **Limitations**:
-# - Classifier guidance quality depends on regime label accuracy (HMM is simple)
-# - The guidance scale requires tuning per application
-# - High-dimensional generation (here 20 assets) is computationally intensive;
-#   scaling to broader universes raises cost further
+# 4. **DDIM 快速采样**：将反向步骤从 500 减少到 50，在质量损失较小的情况下
+#    提供约 10 倍加速，使生成过程更适合实际使用。
 #
-# **Next**: Section 5.8 applies the Fidelity-Utility-Privacy framework to
-# systematic evaluation of any synthetic generator.
+# **局限**：
+# - 分类器引导的质量取决于市场状态标签的准确度，而此处使用的 HMM 较为简单；
+# - 引导尺度需要针对具体应用调节；
+# - 高维生成（此处有 20 个资产）计算成本较高，扩展到更大的资产范围会进一步增加成本。
+#
+# **下一步**：第 5.8 节将使用保真度、效用与隐私框架，系统评估各种合成数据生成器。

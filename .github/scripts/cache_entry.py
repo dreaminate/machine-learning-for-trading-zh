@@ -23,7 +23,7 @@ import urllib.request
 
 
 def entries(repo: str, token: str) -> list[dict]:
-    request = urllib.request.Request(  # noqa: S310 - github.com over https, fixed path
+    request = urllib.request.Request(  # noqa: S310 - 通过 HTTPS 访问 github.com，路径固定
         f"https://api.github.com/repos/{repo}/actions/caches?per_page=100",
         headers={
             "Accept": "application/vnd.github+json",
@@ -48,8 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         found = [e for e in entries(args.repo, token) if e["key"] == args.key]
     except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
-        # Named rather than bare: an unexpected exception here is a defect in this
-        # script and should surface as one.
+        # 明确指定异常类型，而非捕获所有异常：此处的意外异常属于本脚本的缺陷，应直接暴露。
         print(f"could not read the cache API: {exc}")
         return 0
 

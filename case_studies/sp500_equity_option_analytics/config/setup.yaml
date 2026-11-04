@@ -10,30 +10,22 @@ decision:
   snapshot: friday_16:00_et
   execution_delay: monday_open
   iv_feature_lag: 1_day
-  # Per-label decision cadence; `cadence` above applies to every label not named here. The five
-  # 5-day labels trade the weekly grid, which is what they forecast. The two 10-day labels
-  # resolve after two weeks, so on the weekly grid a new position is opened while the previous
-  # one is still inside its own horizon - overlapping the very quantity being measured. They
-  # rebalance every other week instead.
+  # 按标签设置决策频率；上方的 `cadence` 适用于此处未单独列出的所有标签。五个 5 日标签按其预测的每周网格交易。两个 10 日标签
+  # 两周后才可确定结果，因此若按每周网格交易，上一仓位尚在自身期限内时就会开立新仓位——这会使被测量的量本身发生重叠。它们
+  # 改为每隔一周再平衡。
   cadence_by_label:
     fwd_ret_10d: biweekly
     fwd_dir_10d: biweekly
 
-# The feature-specification register for 03_financial_features, and every window
-# it computes over. It lives here rather than in the notebook for the same reason
-# the label name and the holdout boundary do: it is the statement of what this
-# case study's feature set is, and a statement only the notebook holds cannot be
-# read by a test, by a later stage, or by anyone asking what changed.
+# 03_financial_features 的特征规格登记表，以及它计算所用的每个窗口。它和标签名称、留出边界一样写在此处，而不是 notebook 中：它
+# 声明本案例研究的特征集合是什么；若这项声明只保存在 notebook 中，测试、后续阶段或任何想了解变更的人都无法读取。
 #
-# ``lookback`` is counted in daily bars back from the decision timestamp and is
-# the floor the warmup audit holds each column to. ``lag`` is the delay with
-# which the input becomes knowable: every option-derived family carries one
-# session because the surface summary is stamped at the close it summarizes and
-# is not read until the next session's decision, and every equity-price family
-# carries zero because the close is the decision snapshot itself.
+# ``lookback`` 按决策时间戳向前回数的日线 bar 数量，也是预热审计对每列要求的下限。``lag`` 表示输入变得可知的延迟：每个期权衍生
+# 特征族都滞后一时段，因为曲面摘要带有其所概括收盘时点的时间戳，且到下一时段作出决策时才会读取；每个股价特征族的滞后为零，
+# 因为收盘价本身就是决策快照。
 features:
-  # Surface contract selection, fixed by data/equities/market/sp500/materialize_options.py.
-  # Repeated here only so section B can state the observability of what it loads.
+  # 曲面合约的选择由 data/equities/market/sp500/materialize_options.py 固定。
+  # 此处重复列出，只为让 B 节能说明所加载数据的可观测性。
   surface:
     dte_buckets: {'7d': [5, 10], '30d': [25, 35], '90d': [80, 110]}
     delta_targets: {atm: 0.50, '25d': 0.25, '10d': 0.10}
@@ -49,17 +41,15 @@ features:
     vol_of_vol: 21
     realized_skew: 21
     momentum: [5, 21, 63, 126, 252]
-    skip_recent: 21          # skip-month momentum runs t-252 to t-21
+    skip_recent: 21          # 跳月动量使用 t-252 至 t-21 的区间
     skip_start: 252
-    risk_adjusted: 63        # the momentum horizon its own volatility scales
-    # Annualized volatility floor in the risk-adjusted momentum denominator. A share
-    # that realized almost nothing over a quarter would otherwise carry an unbounded
-    # ratio, and one such row dominates the within-date percentile taken from it.
+    risk_adjusted: 63        # 风险调整动量所用的期限；其自身波动率按该期限进行缩放
+    # 风险调整动量分母中的年化波动率下限。若一只股票在一个季度内几乎没有实现波动，其比值本会无界；这样的行
+    # 会主导据此计算的日期内百分位数。
     risk_adjusted_vol_floor: 0.01
-    iv_forward_fill: 5       # sessions a lagged surface value may be carried forward
-  # Source column -> the name its within-date percentile is written under. The
-  # names predate this register and later stages select by them, so the mapping
-  # is explicit rather than a suffix rule.
+    iv_forward_fill: 5       # 滞后曲面值允许向前延用的时段数
+  # 源列 -> 日期内百分位数写入的名称。
+  # 这些名称早于本登记表存在，后续阶段按名称选择，因此此处明确给出映射，而不采用后缀规则。
   ranked:
     iv_30_atm: iv_rank
     skew_rr_30_25d: skew_rank
@@ -151,32 +141,27 @@ features:
       representation: relative spread, and the share of selected points that converged
       failure_mode: it measures quotation quality, not liquidity, and the two part company around expiry
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study.
+# 引擎级执行默认值。单一事实来源——第 16–19 章的 notebook 通过 get_backtest_config() 读取这些值；不得声明本地 INITIAL_CASH
+# 或 share_type 常量。在此更改值会使本案例研究现有的每个 backtest_hash 失效。
 #
-# Spec-hash inputs (each invalidates every backtest_hash on change):
+# 规格哈希输入（任一项更改都会使所有 backtest_hash 失效）：
 #   - execution.initial_cash
 #   - execution.share_type
-#   - execution.allocator_lookback (CS-level fallback for moment allocators)
-#   - per-allocator overrides in backtest.sweep.allocators
+#   - execution.allocator_lookback（案例研究级的基于矩配置器回退值）
+#   - backtest.sweep.allocators 中各配置器的覆盖值
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator. Daily S&P 500 equity bars
-# → 63 ≈ 3 months. ``mvo_ledoit_wolf`` carries an explicit per-allocator
-# override below (126 bars ≈ 6 months) so N/K shrinkage degeneracy doesn't
-# collapse it to identity-target at top_k=20.
+# ``allocator_lookback`` 是对每种基于矩的配置器统一应用的标的价格 bar 窗口。标普 500 股票日线 bar 数
+# → 63 ≈ 3 个月。``mvo_ledoit_wolf`` 在下方有显式的配置器级覆盖值（126 bars ≈ 6 个月），以避免 N/K 收缩退化
+# 在 top_k=20 时使其塌缩为 identity-target。
 #
-# ``initial_cash`` restored to 1_000_000 (2026-05-16) — the 2026-05-15 SSOT
-# migration drop to 100k caused near-zero rebalancing here (min num_trades
-# = 27 over 4y daily on 500-name × top_k=20: at $5k/name budget × integer
-# rounding × the S&P high-priced tail, the engine almost never trades).
-# See memory/feedback_2026_05_15_equity_sizing_invalidated.md.
+# ``initial_cash`` 已于 2026-05-16 恢复至 1_000_000 ——2026-05-15 的 SSOT
+# 迁移将其降至 100k，导致此处再平衡几乎为零（500 只股票 × top_k=20，4 年日频期间 min num_trades
+# = 27：每只股票预算 $5k × 整数股数取整 × 标普高价股尾部，使引擎几乎从不交易）。
+# 参见 memory/feedback_2026_05_15_equity_sizing_invalidated.md。
 execution:
-  initial_cash: 1_000_000        # restores prior validated state
-  share_type: integer            # US equities trade in whole shares
-  allocator_lookback: 63         # 3 months of daily bars (IV/RP/HRP fallback)
+  initial_cash: 1_000_000        # 恢复此前验证过的状态
+  share_type: integer            # 美国股票以整股交易
+  allocator_lookback: 63         # 3 个月的日线 bar（IV/RP/HRP 回退值）
 
 mapping:
   class: long_only_rank_and_rebalance
@@ -186,23 +171,19 @@ mapping:
 
 costs:
   class: material
-  model: percentage          # Loader path: bps regime via per_leg_cost_bps_range midpoint.
+  model: percentage          # 加载器路径：通过 per_leg_cost_bps_range 中点使用 bps 机制。
   components: [spread, commission, market_impact]
   per_leg_cost_bps_range: [3, 10]
-  round_trip_cost_bps: 13    # Midpoint of per_leg_cost_bps_range (6.5 bps × 2 legs).
-  # per_share is the commission rate for the exploratory per-share
-  # cost-sensitivity regime (read by Ch18 17_costs.py and the run_sweep
-  # planner). IBKR Pro Tiered top tier. NOT used in the headline bps
-  # regime — bps regime is the production cost model.
+  round_trip_cost_bps: 13    # per_leg_cost_bps_range 的中点（6.5 bps × 2 条腿）。
+  # per_share 是探索性按股成本敏感性机制的佣金率（由第 18 章 17_costs.py 和 run_sweep
+  # 规划器读取）。IBKR Pro Tiered 最高档位。不用于主要 bps 机制——bps 机制才是生产成本模型。
   per_share: 0.0035
   note: Trades equities (not options); S&P 500 names are liquid and weekly rebalancing keeps turnover moderate.
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 当单项资产的权重变化低于 min_weight_change 且由此产生的交易名义金额低于
+    # min_trade_value 时，会跳过再平衡。基准配置禁用这些阈值，使全股票池等权（每项资产 1/N）组合能够进行再平衡。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -210,57 +191,48 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 各阶段的迭代控制。``signal: 0`` 表示“所有预测”；
+    # 下游阶段取上游阶段排名第一的配置中的 top-N。
+    # Notebook 通过 get_top_n_predictions(case_study, stage) 读取这些值。
     top_n_predictions:
-      signal: 0                 # all signal predictions (eq-weight baseline)
-      allocation: 10            # top-10 model configs by equal-weight baseline Sharpe
-      cost_sensitivity: 1       # top-1 of {signal+allocation} per label
-      risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+      signal: 0                 # 所有信号预测（等权基准）
+      allocation: 10            # 按等权基准 Sharpe 排名的前 10 个模型配置
+      cost_sensitivity: 1       # 每个标签从 {signal+allocation} 中取排名第一的配置
+      risk_overlay: 1           # 每个标签从 {signal+allocation} 中取排名第一的配置
+    # 当配置器运行时间成为瓶颈时跳过 MVO/HRP（盘中案例研究）。
     expensive_allocators_skip: false
-    # Equal weight is the baseline above, not an allocation-stage method.
-    # Score-weighted and inverse-vol take the cheap path.
-    # Ch16 signal-stage selection. Long-only equal-weight top-k for every
-    # label.
+    # 等权是上方的基准，并非配置阶段的方法。
+    # score_weighted 和 inverse_vol 使用低成本路径。
+    # 第 16 章信号阶段的选择：每个标签均采用仅做多的等权 top-k。
     top_k_grid:
       fwd_ret_5d:           [5, 10, 20]
       fwd_ret_10d:          [5, 10, 20]
       fwd_ret_risk_adj_5d:  [5, 10, 20]
       fwd_dir_5d:           [5, 10, 20]
       fwd_dir_10d:          [5, 10, 20]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Moment-based allocators (IV/RP/HRP) use the CS-level
-    # ``execution.allocator_lookback`` (63 bars). ``mvo_ledoit_wolf`` gets
-    # an explicit 126-bar override (6 months) so N/K ≥ 2.5 at top_k=20 and
-    # Ledoit-Wolf shrinkage doesn't collapse to identity-target.
-    # No max_weight cap — see memory/feedback_max_weight_caps_intentionally_absent.md
-    # (the prior 0.40 cap was already the loosened-from-0.20 workaround;
-    # restoring it would push moment allocators back toward equal-weight).
+    # 第 17 章组合配置复用上方的 top_k_grid，并对配置器进行扫描。
+    # 基于矩的配置器（IV/RP/HRP）使用案例研究级的
+    # ``execution.allocator_lookback``（63 个 bar）。``mvo_ledoit_wolf`` 显式覆盖为 126 个 bar（6 个月），使 top_k=20 时 N/K ≥ 2.5，避免
+    # Ledoit-Wolf 收缩塌缩为 identity-target。
+    # 不设置 max_weight 上限——参见 memory/feedback_max_weight_caps_intentionally_absent.md
+    # （此前的 0.40 上限已是从 0.20 放宽而来的权宜方案；恢复它会使基于矩的配置器重新趋向等权）。
     allocators:
       - {name: score_weighted,  method: score_weighted}
       - {name: inverse_vol,     method: inverse_vol}
       - {name: risk_parity,     method: risk_parity}
       - {name: mvo_ledoit_wolf, method: mvo_ledoit_wolf, lookback: 126}
       - {name: hrp,             method: hrp}
-      # Sizes each position by the width of its conformal prediction interval rather than by a
-      # moment of returns, so it is the one allocator here that reads the model's own
-      # uncertainty. It was absent while etfs, cme_futures and fx_pairs declared it, which made
-      # this case study's sweep narrower than theirs for no stated reason. 13_model_analysis
-      # measures the coverage those widths come from, so a run of this allocator is also the
-      # test of whether that calibration is good enough to size with.
+      # 它按 conformal 预测区间的宽度而不是收益矩来确定每个仓位的大小，因此是此处唯一读取模型自身
+      # 不确定性的配置器。etfs、cme_futures 和 fx_pairs 声明了它，而本案例研究此前没有，因此在没有说明理由的情况下，本案例研究的扫描范围比它们更窄。
+      # 13_model_analysis 会衡量这些区间宽度所依据的覆盖度，因此运行该配置器也能检验这种校准是否足以用于仓位大小设定。
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps regime — headline). A companion per-share
-    # regime is run from Ch18 cost notebooks for regime comparison; for
-    # sp500_eoa it is exploratory only because flat-default half-spread on
-    # split-adjusted prices conflates split adjustment with realized
-    # friction.
+    # 第 18 章成本敏感性（bps 机制——主要报告机制）。第 18 章成本 notebook 还会运行配套的按股
+    # 机制以比较两种机制；对于 sp500_eoa，该机制仅作探索用途，因为在拆股调整价格上使用固定默认半价差，会把拆股调整与实际
+    # 交易摩擦混为一谈。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Companion per-share half-spread grid (USD per share). Swept alongside
-    # cost_grid_bps by the planner. Values: 0¢, 0.5¢, 1¢, 2.5¢, 5¢, 10¢.
+    # 配套的按股半价差网格（美元/股）。规划器会将其与 cost_grid_bps 一并扫描。取值：0¢、0.5¢、1¢、2.5¢、5¢、10¢。
     cost_grid_half_spread_usd: [0.0, 0.005, 0.01, 0.025, 0.05, 0.10]
-    # Ch19 risk overlays.
+    # 第 19 章风险叠加项。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -285,13 +257,12 @@ evaluation:
   holdout_start: '2021-01-01'
   holdout_end: '2021-12-31'
   calendar: NYSE
-  periods_per_year: 252  # NYSE 5d/wk
+  periods_per_year: 252  # NYSE 每周 5 个交易日
 
 labels:
   primary: fwd_ret_5d
   buffer: 10D
-  # Outcome horizons seal validation before holdout. They are separate from
-  # the deliberately conservative primary train-to-validation buffer above.
+  # 结果期限会在留出期开始前封住验证期。它们不同于上方有意设置得较保守的主要训练集到验证集缓冲期。
   horizons:
     fwd_ret_5d: 5D
     fwd_ret_10d: 10D
@@ -308,20 +279,17 @@ labels:
     fwd_ret_risk_adj_5d: 5D
     fwd_dir_5d: 5D
     fwd_dir_10d: 10D
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap.
-  # The step is ceil(horizon / cadence), and `cadence` is now per label, so it must be read
-  # against decision.cadence_by_label rather than against the weekly default. The two 10-day
-  # labels moved to the biweekly grid, which already spaces their decisions 10 sessions apart;
-  # leaving their step at 2 would thin an already-thinned schedule and trade them every four
-  # weeks under a spec that says biweekly.
+  # 向量化回测中每个标签的稀疏化步长：每笔交易要向前推进的调度时隙数，以免持有期彼此重叠。
+  # 步长为 ceil(horizon / cadence)，而 `cadence` 现在按标签分别设置，因此必须结合
+  # decision.cadence_by_label 读取，不能沿用每周默认值。两个 10 日标签已改为双周网格，其决策间隔已是 10 个交易时段；
+  # 若仍将步长设为 2，就会对已经稀疏化的调度再次抽稀，导致它们在声明为双周的规格下每四周才交易一次。
   rebalance_step:
-    fwd_ret_5d: 1            # ceil(5 / 5) on the weekly_friday_close schedule
-    fwd_ret_10d: 1           # ceil(10 / 10) on the biweekly schedule
+    fwd_ret_5d: 1            # weekly_friday_close 调度下的 ceil(5 / 5)
+    fwd_ret_10d: 1           # 双周调度下的 ceil(10 / 10)
     fwd_ret_risk_adj_5d: 1   # ceil(5 / 5)
     fwd_dir_5d: 1            # ceil(5 / 5)
-    fwd_dir_10d: 1           # ceil(10 / 10) on the biweekly schedule
-  # Continuous return that each classification label is derived from.
+    fwd_dir_10d: 1           # 双周调度下的 ceil(10 / 10)
+  # 每个分类标签所依据的连续收益。
   classification_eval_label:
     fwd_dir_5d: fwd_ret_5d
     fwd_dir_10d: fwd_ret_10d
@@ -331,22 +299,17 @@ modeling:
     libraries: [lightgbm]
     preset: default
     device: cpu
-    # LightGBM's own CPU default. 63 is the GPU default and was carried over with the
-    # device when these runs moved off the GPU, so every CPU fit was quantizing the design
-    # matrix into a quarter of the bins the library would have used. Coarser bins are
-    # faster and lose split points; the reader running this on a CPU gets what the
-    # documentation describes.
+    # LightGBM 自身的 CPU 默认值。63 是 GPU 默认值；这些运行从 GPU 转到 CPU 时，该值随 device 一并沿用，导致每个 CPU 拟合都把设计矩阵
+    # 量化为该库原本会使用的四分之一数量的 bins。更粗的分箱速度更快，但会损失分割点；在 CPU 上运行的读者得到的就是文档
+    # 所描述的行为。
     max_bin: 255
   latent_factors:
     persistent_entities: true
-    # The device the family is fitted on. Declared rather than left out: it sits inside
-    # the hashed computation (case_studies/utils/latent_factors/adapter.py, computation
-    # .runtime and .numerical_runtime), and with no key here case_study.py falls back to
-    # preferred_latent_device(), which returns cuda or cpu depending on what the machine
-    # running it happens to have. That makes the training identity a property of the host.
-    # The three neural members are fitted here; 11a_pca and 11b_ipca override it to cpu,
-    # because run_pca_fold and run_ipca_fold are numpy and scipy and take no device at
-    # all, so recording cuda for them would describe a computation that did not happen.
+    # 该系列拟合所用的设备。此处明确声明而不省略：它属于哈希计算的一部分（case_studies/utils/latent_factors/adapter.py 中的 computation
+    # .runtime 和 .numerical_runtime）；若此处没有该键，case_study.py 会回退到
+    # preferred_latent_device()，并根据运行机器实际具备的设备返回 cuda 或 cpu。这会使训练身份取决于主机。
+    # 此处拟合三个神经网络成员；11a_pca 和 11b_ipca 会将其覆盖为 cpu，因为 run_pca_fold 和 run_ipca_fold 使用 numpy 和 scipy，
+    # 完全不需要设备；若为它们记录 cuda，就会描述一项实际并未发生的计算。
     device: cuda
     model_kwargs:
       ipca:
@@ -354,59 +317,41 @@ modeling:
         factor_ridge: 0.01
         gamma_ridge: 0.01
       sdf:
-        checkpoint_epochs: [256, 512, 768, 1024]  # conditional-relative; publishes global 256..1280
+        checkpoint_epochs: [256, 512, 768, 1024]  # 相对于条件阶段；发布全局 256..1280
         beta_checkpoint_epochs: [256]
         beta_default_checkpoint: 256
       sae:
-        # Rows per gradient step. Declared because the alternative is not a smaller batch but
-        # no batching at all: SAEConfig.batch_size defaults to None and the library reads that
-        # as one batch holding the whole training window, about 250,000 rows here, which does
-        # not fit a 24 GB card. Its sibling run_cae_fold has carried this same value as a
-        # runner default all along; only the SAE runner never passed one.
+        # 每个梯度步处理的行数。这里必须声明，因为另一种情况并非使用更小的批次，而是完全不分批：SAEConfig.batch_size 默认值为 None，
+        # 库会将其解释为一个批次容纳整个训练窗口；此处约有 250,000 行，24 GB 显卡无法容纳。其同系列的 run_cae_fold 一直将同一数值作为
+        # runner 默认值；只有 SAE runner 从未传入该值。
         batch_size: 10000
 
-# What `04_model_based_features` decides, declared here for the same reason the feature
-# windows are: an estimation window is part of a fitted feature's definition, so it belongs
-# where the definition lives rather than inside the notebook that runs it. Every count is in
-# NYSE sessions.
+# `04_model_based_features` 的决策项也在此声明，原因与特征窗口相同：估计窗口属于拟合特征定义的一部分，因此应写在定义所在之处，
+# 而不是运行该特征的 notebook 内。所有计数单位均为 NYSE 交易时段。
 #
-# A fitted feature is bounded by the schedule below and not by a cross-validation fold. The
-# parameters behind a value are estimated from sessions strictly before it, refreshed on the
-# cadence given, and the same value comes out whichever fold later selects the row - so the
-# artifact carries no fold column.
+# 拟合特征受下方调度约束，而不受交叉验证折约束。组成某个数值的参数根据严格早于该数值对应时点的交易时段估计，并按给定频率更新；
+# 因此无论之后由哪个折选中该行，得到的数值都相同，制品中也不包含折列。
 #
-# The panel runs 2017-01-03 to 2021-12-31, 1,259 sessions over 624 securities carrying an
-# option surface. Fold 0's training window opens 2018-01-04, so only about 250 sessions of
-# history precede the first fold, and that run-up is what a burn-in has to be paid out of.
+# 面板覆盖 2017-01-03 至 2021-12-31，共 1,259 个交易时段，涉及 624 只带有期权曲面的证券。第 0 折训练窗口于 2018-01-04 开启，
+# 因此首折前只有约 250 个交易时段的历史，而预热期必须从这段前置历史中扣除。
 model_based:
   gjr_garch:
-    # Sessions of a security's own adjusted returns before its volatility model is fitted.
-    # One year, and it is bounded above by the panel rather than chosen freely: 252 is very
-    # nearly the 250 sessions that precede fold 0, so it comes out of the run-up instead of
-    # out of training data. Measured against the alternative on the 624-security roster, a
-    # 504 burn-in takes emitted coverage from 76.5% of the panel to 54.7%, takes the
-    # securities that emit nothing at all from 57 to 103, and eats 159,463 of fold 0's
-    # training sessions across 592 securities rather than 22,130 across 121.
+    # 拟合证券波动率模型前所用的该证券自身调整后收益的交易时段数。
+    # 一年；其上限由面板数据决定，而非任意选择：252 几乎等于第 0 折之前的 250 个交易时段，因此会消耗预热期，而不是训练数据。
+    # 与 624 只证券名单上的另一方案相比，504 个时段的预热会使输出覆盖率从面板的 76.5% 降至 54.7%，使完全没有输出的证券数从 57 增至 103，
+    # 并在 592 只证券上消耗第 0 折的 159,463 个训练时段；另一方案则在 121 只证券上消耗 22,130 个。
     #
-    # It is not free. A GJR-GARCH fitted on 252 observations returns a degenerate parameter
-    # vector - alpha + gamma < 0, so a larger down-shock lowers next session's variance -
-    # for 19.0% of securities on the first block, against 1.8% of fits averaged over the
-    # whole walk as the expanding window grows. Section C reports both.
+    # 这并非没有代价。基于 252 个观测拟合的 GJR-GARCH 会对首个区块中 19.0% 的证券返回退化参数向量 - alpha + gamma < 0，
+    # 因此更大的下跌冲击会降低下一交易时段的方差；随着扩展窗口增长，整个滚动过程平均只有 1.8% 的拟合出现该情况。C 节报告了这两个数值。
     burnin: 252
-    # How often the parameters are re-estimated. A month. Each estimate is a
-    # quasi-maximum-likelihood fit over the whole expanding history, and the leverage
-    # parameter it is estimated for is not a fast-moving quantity.
+    # 参数重新估计的频率。每月一次。每次估计都对完整扩展历史进行准极大似然拟合；所估计的杠杆参数并非快速变化的量。
     refit_every: 21
-    # The specification itself, for the same reason the schedule is here: what was fitted is
-    # part of what the feature means, and a reader comparing this chapter's model-based
-    # features against another's needs to see where they differ without reading two notebooks.
+    # 规格本身也在此声明，理由与调度相同：拟合所用的设定是特征含义的一部分；读者比较本章与另一章的模型特征时，
+    # 应能直接看到差异，而无需阅读两本 notebook。
     #
-    # `o: 1` is this case study's declared deviation from the shared GARCH(1,1)-Normal default,
-    # and it is what makes this a GJR rather than a plain GARCH. The justification is a property
-    # of the data, not a preference: a negative return raises next session's variance by more
-    # than a positive return of the same size, and on single-name equity underlying an option
-    # book that asymmetry is what the option prices are quoted around. Section C of the notebook
-    # carries the measurement. `sp500_options` declares the same deviation for the same reason.
+    # `o: 1` 是本案例研究相对于共享的 GARCH(1,1)-Normal 默认值所声明的偏离，也正是它成为 GJR 而非普通 GARCH 的原因。依据来自数据特性，
+    # 而非偏好：负收益比同等幅度的正收益更能提高下一交易时段的方差；对于期权组合所对应的单只股票标的，期权报价围绕的正是这种不对称性。
+    # notebook 的 C 节给出测量结果。`sp500_options` 出于同一原因声明了相同偏离。
     mean: Constant
     vol: GARCH
     p: 1
@@ -416,16 +361,12 @@ model_based:
 
 causal:
   treatment: ivrv_spread
-  # Bars the treatment's own construction window spans, which is what the placebo block has
-  # to cover: permuting ivrv_spread in blocks shorter than this destroys the serial
-  # dependence the refutation exists to preserve, and the resulting p-value reads like a
-  # refutation without being one. Declared here rather than inferred, because guessing which
-  # element of a window list a column was built from puts a wrong number behind a right-looking
-  # one. Derived from the construction, not chosen:
+  # 处理变量自身构造窗口所跨越的 bar 数，也是安慰剂分块必须覆盖的长度：若以短于此长度的块置换 ivrv_spread，就会破坏反证检验试图保留的序列
+  # 相关性；由此得到的 p 值看似构成反证，实际却不是。此处显式声明而非推断，因为猜测某列依据窗口列表中的哪个元素构造，
+  # 会得出看似合理、实际错误的数字。该数值由构造方式推导，而非任意选择：
   #
-  # `iv_30_atm - rv_{realized_vol[0]}` in 03_financial_features, and features.windows
-  # declares realized_vol as [20, 63]. The implied leg is a quote and rolls nothing; the
-  # realized leg is what makes the spread autocorrelated, over its own 20 sessions.
+  # 03_financial_features 中的 `iv_30_atm - rv_{realized_vol[0]}`；features.windows 将 realized_vol 声明为 [20, 63]。隐含波动率一侧是报价，
+  # 不进行滚动；使价差产生自相关的是已实现波动率一侧，其窗口为自身的 20 个交易时段。
   treatment_window: 20
   confounders: [rv_20, mom_21d, skew_rr_30_25d]
   method: walk_forward_dml

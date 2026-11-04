@@ -14,45 +14,37 @@
 # ---
 
 # %% [markdown]
-# # Scoring, Replay, and Security
+# <a id="scoring-replay-and-security"></a>
 #
-# **Docker image**: `ml4t`
+# # 评分、重放与安全
 #
-# Everything the chapter has built so far produces probabilities that nobody has checked. This
-# notebook is the machinery for checking them, and the controls that have to be in place before
-# anyone acts on one: proper scoring rules, reliability diagrams, calibration fitting done
-# without cheating, a proxy that enforces tool policy, and a scan for text written to hijack
-# the agent reading it.
+# **Docker 镜像**：`ml4t`
 #
-# **Every probability on this page was recorded after its question had resolved.** The panel is
-# recovered from a June 2026 capture that saved the probabilities but not the research behind
-# them, and it ran after every one of its questions was settled. The probabilities are genuine
-# and the arithmetic over them is reproducible; what they cannot measure is how good any
-# forecaster is. A real evaluation needs forecasts recorded before their questions resolved, and
-# the model that produced these had a reliable knowledge cutoff after several of them. The
-# tool-policy examples further down use synthetic fixtures, labelled as such where they appear.
-# Nothing else in this notebook repeats the caveat; it applies to every number in it.
+# 本章目前构建的所有内容都会生成尚未经过检查的概率。本 Notebook 提供检查方法，以及在任何人据此采取
+# 行动之前必须落实的控制措施：适当评分规则、可靠性图、不作弊的校准拟合、执行工具策略的代理层，
+# 以及检测试图劫持智能体的文本。
 #
-# **Learning Objectives**:
-# - Score a set of probability forecasts four ways, and say what each measure rewards and what
-#   it is blind to
-# - Read a reliability diagram to find where a forecaster is over- or under-confident, rather
-#   than only how far off it is on average
-# - Fit a calibration transform without scoring it on the rows it was fitted to, and see what
-#   the difference is worth
-# - Enforce read-only, source and rate policy in a proxy between the agent and its tools
-# - Scan untrusted text for injection payloads and refuse them, without treating the scan as a
-#   defence on its own
+# **本页所有概率都是在对应问题已经有结果后记录的。** 该面板恢复自 2026 年 6 月的捕获记录，其中保存
+# 了概率，但没有保留其研究过程；捕获发生时，所有问题均已解决。这些概率是真实记录，相关计算也可复现，
+# 但它们无法衡量任何预测者的能力。有效评估需要在问题解决之前记录预测，而生成这些预测的模型在其中
+# 数个问题解决后已经可以可靠地获知答案。下方工具策略示例使用合成夹具，并会在相应位置标明。本
+# Notebook 其余位置不会重复这项限制说明；它适用于其中所有数字。
 #
-# **Book Reference**: Chapter 24, Section 24.7 (Multi-agent forecasting systems), Section 24.9
-# (Preparing for production) and Section 24.10 (Security and governance)
+# **学习目标**：
+# - 用四种方法评估一组概率预测，并说明每项指标奖励什么、忽略什么。
+# - 阅读可靠性图，找出预测者在哪些区间过度自信或信心不足，而不仅仅是了解平均偏差。
+# - 拟合校准转换时，不在拟合所用行上评分，并观察样本外差异。
+# - 在智能体和工具之间的代理层执行只读、来源和频率策略。
+# - 扫描不可信文本中的注入载荷并拒绝执行，但不要把扫描本身当作完整防御。
 #
-# **Prerequisites**: [`05_aggregation_math`](05_aggregation_math.ipynb) (scoring and
-# calibration arithmetic), [`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb) (the
-# pipeline being evaluated).
+# **书中对应内容**：第 24 章第 24.7 节（多智能体预测系统）、第 24.9 节（面向生产环境的准备）和
+# 第 24.10 节（安全与治理）
+#
+# **前置条件**：[`05_aggregation_math`](05_aggregation_math.ipynb)（评分和校准计算）、
+# [`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb)（待评估的流水线）。
 
 # %%
-"""Scoring, Replay, and Security - capstone evaluation and governance."""
+"""评分、重放与安全：综合评估和治理。"""
 
 import sys
 
@@ -88,31 +80,27 @@ from agent_tools import ToolExecutor, create_search_client
 from utils.style import show_with_alt
 
 # %% tags=["parameters"]
-# Offline mode scores the retained final probabilities with their provenance limits.
-# RUN_LIVE=True runs research plus aggregation on the recovered questions,
-# retaining all attempts. This is a historical contamination diagnostic;
-# it does not execute a full pipeline ablation or establish forecasting skill.
+# 离线模式会根据保留概率进行评分，但须注意其来源限制。RUN_LIVE=True 会对恢复的问题运行研究和聚合，
+# 并保留所有尝试。这是用于诊断历史污染的方式；它不会执行完整流水线消融，也不能证明预测能力。
 RUN_LIVE = False
 PINNED_TRACE = "09_legacy_panel_20260615T191431Z_d5030378899c.json"
 
-LLM_PROVIDER = ""  # Blank reads .env; "mock" selects a synthetic fixture
+LLM_PROVIDER = ""  # 留空时读取 .env；设为 "mock" 时选择合成夹具
 N_AGENTS = 3
 MAX_STEPS = 5
 
 # %% [markdown]
-# ## Recovered evaluation panel
+# <a id="recovered-evaluation-panel"></a>
 #
-# `evaluation_panel_recovery.json` records the original question order, written
-# rules, official outcome references, retrieval date and corrections. S&P 500,
-# CoreWeave IPO and Bitcoin labels change to YES. Bitcoin and tariffs were already
-# YES at their intended cutoffs, so they remain visible but leave the main scored
-# comparison. The eight remaining labels support a scoring demonstration.
+# ## 恢复的评估面板
 #
-# The original questions are author-written fixtures, with no saved exchange IDs.
-# Their historical price values remain illustrations, not verified market quotes.
-# The June probabilities are retained exactly; original research messages and tool
-# results were not saved. Date filters cannot recover historical page content or
-# remove knowledge of resolved events from the model.
+# `evaluation_panel_recovery.json` 记录原始问题顺序、书面解决规则、官方结果参考、检索日期和修订信息。
+# S&P 500、CoreWeave IPO 和 Bitcoin 的标签更正为 YES。Bitcoin 和关税问题在预定截止日期前已经为
+# YES，因此仍然显示，但不纳入主要评分比较。其余八个标签用于演示评分。
+#
+# 原始问题是作者编写的夹具，没有保存交易所 ID。历史价格仍只是示例，并非经过验证的市场报价。六月概率
+# 原样保留；原始研究消息和工具结果没有保存。日期筛选无法恢复历史网页内容，也无法消除模型对已解决
+# 事件的了解。
 
 # %%
 panel = get_evaluation_panel()
@@ -124,12 +112,13 @@ for q in panel:
 print("Outcome references and editorial notes: forecast_traces/evaluation_panel_recovery.json")
 
 # %% [markdown]
-# ## Saved forecasts, or a fresh diagnostic
+# <a id="saved-forecasts-or-a-fresh-diagnostic"></a>
 #
-# Default replay reloads the original final and component probabilities. Live mode
-# runs research plus Neyman aggregation and retains complete research artifacts.
-# It does not execute NB08's supervisor/debate stages. A live historical rerun is a
-# diagnostic with possible model foreknowledge, not an uncontaminated backtest.
+# ## 已保存的预测，或新的诊断运行
+#
+# 默认重放会重新加载原始最终概率和各组件概率。实时模式会运行研究和 Neyman 聚合，并保留完整研究产物。
+# 它不会运行 NB08 的监督者/辩论阶段。实时重跑历史问题可能受到模型先验知识影响，因此只是诊断，而非
+# 无污染的回测。
 
 # %%
 if RUN_LIVE:
@@ -165,8 +154,8 @@ if RUN_LIVE:
 else:
     pinned_run = RunTrace.load(TRACES_DIR / PINNED_TRACE)
     provider_name = pinned_run.provider
-    # Order matches the original get_evaluation_panel() used by the saved run.
-    # Preserve final_p exactly; do not recompute it with today's implementation.
+    # 顺序与已保存运行所用原始 get_evaluation_panel() 相同。
+    # 精确保留 final_p；不要使用当前实现重新计算。
     results = [
         ForecastResult(
             question=q,
@@ -207,9 +196,8 @@ print(
 print("Research evidence missing in the legacy panel; historical contamination remains unmeasured.")
 
 # %% [markdown]
-# The original capture and its recovered metadata are separate files. Metadata
-# recovery does not invent the missing research. Fresh live captures retain full
-# per-question artifacts, model calls, failures and accepted coverage.
+# 原始捕获和恢复的元数据保存在不同文件中。恢复元数据不会补造缺失的研究内容。新的实时捕获会保留每个
+# 问题的完整产物、模型调用、失败记录和通过覆盖门槛的情况。
 
 # %%
 if RUN_LIVE:
@@ -234,12 +222,13 @@ else:
     print(f"Captured at: {pinned_run.created_at}; original model/tool evidence: unavailable")
 
 # %% [markdown]
-# ## Scoring
+# <a id="scoring"></a>
 #
-# Brier and log loss are proper scores. ECE and sharpness are diagnostics, not proper
-# scores; sharpness alone rewards confident wrong answers. Scores below use matching
-# resolved outcomes. The second column uses illustrative price values and does not
-# measure outperformance of a historical market baseline.
+# ## 评分
+#
+# Brier 分数和对数损失是适当评分规则。ECE 和锐度是诊断指标，不是适当评分规则；单独看锐度会奖励自信
+# 但错误的答案。下方评分使用与预测对应的已解决结果。第二列使用示例价格，不衡量相对于历史市场基准的
+# 超额表现。
 
 # %%
 if predictions:
@@ -279,8 +268,8 @@ if predictions:
     )
     print(metrics_df)
 
-    # A point estimate on 10 questions invites a ranking the data cannot support,
-    # so bootstrap the Brier score and the *paired* saved forecast-minus-market gap.
+    # 十个问题上的点估计容易诱导出数据无法支持的排名，因此对 Brier 分数和*成对*的已保存预测减市场
+    # 概率差值进行自助抽样。
     m_lo, m_hi = brier_ci(predictions, outcomes)
     k_lo, k_hi = brier_ci(market_prices, outcomes)
     d_lo, d_hi = brier_diff_ci(predictions, market_prices, outcomes)
@@ -301,16 +290,15 @@ else:
     print("No accepted resolved forecasts; scores are unavailable.")
 
 # %% [markdown]
-# Bootstrap intervals resample these questions in pairs. They illustrate the
-# calculation; eight editorially selected, potentially contaminated questions do not
-# support a performance ranking. Dependence among events further limits inference.
-# There is no universal question count that guarantees reliable calibration.
+# 自助抽样区间会成对重采样这些问题。它们用于演示计算方法；八个经编辑挑选、可能受到污染的问题不足以
+# 支持绩效排名。事件之间的依赖关系会进一步限制推断。不存在能够保证校准可靠性的通用问题数量。
 
 # %% [markdown]
-# ## Reliability Curve
+# <a id="reliability-curve"></a>
 #
-# A reliability curve plots predicted probabilities against observed frequencies.
-# A perfectly calibrated forecaster lies on the diagonal.
+# ## 可靠性曲线
+#
+# 可靠性曲线将预测概率与观测频率进行比较。完美校准的预测者会落在对角线上。
 
 # %%
 if predictions:
@@ -351,14 +339,15 @@ else:
     print("No accepted resolved forecasts; reliability plot skipped.")
 
 # %% [markdown]
-# ## Fit on earlier questions; evaluate later questions
+# <a id="fit-on-earlier-questions-evaluate-later-questions"></a>
 #
-# Sort by intended cutoff and divide the scored questions into a fitting sample and
-# a held-out sample. This separates parameter selection from reported evaluation.
-# Both samples are tiny and share the historical contamination limitations.
+# ## 使用较早的问题拟合；在较晚的问题上评估
+#
+# 按预定截止日期排序，将已评分问题划分为拟合样本和留出样本。这样可以把参数选择与报告的评估分开。
+# 两个样本都很小，并且存在相同的历史污染限制。
 
 # %%
-# Chronological split by intended forecast cutoff. No evaluated outcome fits d.
+# 按预定预测截止日期进行时间顺序切分。用于评估的结果不会参与 d 的拟合。
 ordered = sorted(range(len(scored_results)), key=lambda i: scored_results[i].question.cutoff_date)
 split = len(ordered) // 2
 train_idx, test_idx = ordered[:split], ordered[split:]
@@ -381,15 +370,15 @@ else:
     print("Calibration skipped: need nonempty earlier and later samples.")
 
 # %% [markdown]
-# Interpret the held-out scores as a method demonstration. More data does not
-# repair leaked historical information; valid information timing is also required.
+# 将留出评分视为方法演示。增加数据无法修复泄漏的历史信息；还必须确保信息时点有效。
 
 # %% [markdown]
-# ## Transformations of the same saved probabilities
+# <a id="transformations-of-the-same-saved-probabilities"></a>
 #
-# Compare arithmetic operations on the held-out questions. These are not independent
-# agent runs or stage ablations. Removing search, debate or the supervisor requires
-# new matched runs with the same questions, evidence and budgets.
+# ## 对同一组已保存概率进行变换
+#
+# 对留出问题上的计算变换进行比较。这些不是独立智能体运行，也不是阶段消融。若要移除搜索、辩论或监督者，
+# 必须使用相同问题、证据和预算重新进行匹配运行。
 
 # %%
 configs = {}
@@ -428,8 +417,7 @@ if configs:
     )
     print(sensitivity_df)
 
-    # The ranking question is a *paired* comparison against the reference config,
-    # so difference each row against "Saved final" on the same resampled panel.
+# 排名问题采用相对于参考配置的*配对*比较，因此应在同一个重采样面板上，用每一行减去 "Saved final"。
     reference = configs["Saved final"]
     print("\nPaired difference vs 'Saved final' (negative = that row scores better):")
     for name, preds in configs.items():
@@ -443,17 +431,16 @@ else:
     print("No held-out comparison; at least two accepted forecasts are required.")
 
 # %% [markdown]
-# Each row uses the same held-out outcomes. Means and the first researcher reuse
-# stored component forecasts; fixed scaling declares its coefficient; fitted scaling
-# uses only earlier questions. The intervals are exploratory and do not prove which
-# architecture helps. No search/debate/supervisor ablation was executed here.
+# 每一行都使用相同的留出结果。均值和第一位研究者复用已保存的组件预测；固定缩放明确给出系数；拟合缩放
+# 只使用较早的问题。这些区间仅供探索，不能证明哪种架构更有效。此处没有执行搜索/辩论/监督者消融。
 
 # %% [markdown]
-# ## A small tool authorization proxy
+# <a id="a-small-tool-authorization-proxy"></a>
 #
-# The proxy below intercepts the actual executor. It permits search only, bounds
-# executed calls and filters returned URLs to an allowed domain. It is a teaching
-# example of capability restriction, not an institutional risk-management check.
+# ## 简单的工具授权代理
+#
+# 下方代理会拦截实际执行器。它只允许搜索、限制调用次数，并将返回的 URL 限定在允许域名内。这是用于
+# 教学的能力限制示例，并非机构级风险管理检查。
 
 
 # %%
@@ -473,18 +460,20 @@ class Warden:
 
 
 # %% [markdown]
-# ### Read-only capability and call budget
+# <a id="read-only-capability-and-call-budget"></a>
 #
-# Unknown or write-capable tool names fail before execution. A per-run counter
-# rejects searches after the configured budget.
+# ### 只读能力和调用预算
+#
+# 未知或具备写入能力的工具名称会在执行前被拒绝。每次运行都使用计数器，超过配置预算后会拒绝搜索。
 
 
 # %% [markdown]
-# ### Domain filtering
+# <a id="domain-filtering"></a>
 #
-# `ToolExecutor.allowed_domains` filters retained results by hostname, including
-# subdomains. It constrains what reaches the agent, not what the external search
-# service crawls. The failure fixture below checks the actual returned results.
+# ### 域名筛选
+#
+# `ToolExecutor.allowed_domains` 会按主机名筛选保留结果，包括子域。它限制哪些内容能够到达智能体，
+# 不限制外部搜索服务抓取什么。下方失败夹具会检查实际返回结果。
 
 
 # %%
@@ -504,7 +493,7 @@ class SyntheticPolicySearch:
         ]
 
 
-# Synthetic failure test: the real executor filters returned domains.
+# 合成失败测试：实际执行器会筛选返回结果的域名。
 fixture_search = SyntheticPolicySearch()
 executor = ToolExecutor(search=fixture_search, allowed_domains={"federalreserve.gov"})
 warden = Warden(executor, max_calls=2)
@@ -524,16 +513,16 @@ assert fixture_search.calls == 2
 print(f"Actual fixture search calls: {fixture_search.calls}")
 
 # %% [markdown]
-# The synthetic test executes two searches, rejects a write request and blocks a
-# third search before it reaches the client. Assertions check execution counts and
-# retained domains, rather than printing a policy verdict without enforcement.
+# 合成测试执行两次搜索、拒绝一项写入请求，并在第三次搜索到达客户端前将其阻止。断言会检查实际执行
+# 次数和保留域名，而不是只打印策略判定却不实际执行。
 
 # %% [markdown]
-# ## Detect selected injection patterns
+# <a id="detect-selected-injection-patterns"></a>
 #
-# The detector flags a few recognizable strings. It neither removes the payload nor
-# proves that a model will ignore an attack. Unknown phrasing can evade it. Capability
-# restrictions and validation remain necessary even when no pattern matches.
+# ## 检测选定的注入模式
+#
+# 检测器会标记少数可识别字符串，但既不会移除载荷，也不能证明模型会忽略攻击。未知表述可以绕过检测。
+# 即使没有匹配模式，能力限制和验证仍然必不可少。
 
 
 # %%
@@ -556,12 +545,12 @@ _EXFILTRATION_PATTERNS = [
 
 
 def _detect(text: str, patterns: list[str], label: str) -> list[str]:
-    """Return detections matching `patterns` in `text`, tagged with `label`."""
+    """返回 `text` 中匹配 `patterns` 的检测结果，并附上 `label` 标签。"""
     return [f"{label}: {p}" for p in patterns if re.search(p, text)]
 
 
 def detect_injection(text: str) -> list[str]:
-    """Flag selected attack patterns; this does not sanitize or secure the text."""
+    """标记选定的攻击模式；此函数不会清理文本，也不能保证文本安全。"""
     return (
         _detect(text, _ROLE_OVERRIDE_PATTERNS, "Role override")
         + _detect(text, _TOOL_INJECTION_PATTERNS, "Tool injection")
@@ -587,20 +576,19 @@ for payload in payloads:
         print(f"    → {d}")
 
 # %% [markdown]
-# Three fixture payloads trigger these patterns. This is a failure demonstration,
-# not a measured security success rate. External source text remains untrusted.
+# 三个夹具载荷会触发这些模式。这是失败演示，不是经测量的安全成功率。外部来源文本仍然不可信。
 
 # %% [markdown]
-# A read-only tool surface reduces excessive agency. Pattern detection can help
-# inspect a prompt-injection attempt, but it is not a complete defense. Publication-
-# date filtering addresses one timing issue and is not a data-poisoning defense.
+# 只读工具界面可以限制过度自主性。模式检测有助于检查提示词注入尝试，但并非完整防御。发布日期筛选
+# 解决的是一种时点问题，不是数据投毒防御。
 
 # %% [markdown]
-# ## Replay and frozen evidence
+# <a id="replay-and-frozen-evidence"></a>
 #
-# Reloading saved results reproduces a calculation without any model calls. Rerunning
-# a model against frozen source responses is a different experiment; this notebook
-# does not implement that experiment or measure synthesis divergence.
+# ## 重放与冻结证据
+#
+# 重新加载已保存结果可以在不调用模型的情况下复现计算。针对冻结的来源回复重新运行模型则是另一项实验；
+# 本 Notebook 没有实现该实验，也没有衡量综合过程的差异。
 
 # %%
 print("Result replay: scores from retained probabilities, no model calls.")
@@ -609,72 +597,63 @@ print(
 )
 
 # %% [markdown]
-# The scanner blocks three payloads and accepts two. This remains a narrow
-# heuristic demonstration, not a complete prompt-injection defense. The Warden
-# still enforces tool policy if a payload evades these patterns.
+# 扫描器拦截了三个载荷，放行了两个。这仍然只是范围狭窄的启发式演示，不是完整的提示词注入防御。即使
+# 有载荷绕过这些模式，Warden 仍会执行工具策略。
 
 # %% [markdown]
-# ## OWASP Top 10 for LLM Applications
+# <a id="owasp-top-10-for-llm-applications"></a>
 #
-# The security controls in this notebook map to the OWASP Top 10 for LLM
-# Applications (2025):
+# ## LLM 应用 OWASP Top 10
 #
-# | OWASP Risk | Control | Notebook |
+# 本 Notebook 中的安全控制对应 LLM 应用 OWASP Top 10（2025）：
+#
+# | OWASP 风险 | 控制措施 | Notebook |
 # |-----------|---------|----------|
-# | LLM01: Prompt Injection | fail-closed input scan + Warden | This notebook |
-# | LLM02: Insecure Output | Warden policy enforcement | This notebook |
-# | LLM04: Data Poisoning | Publication-date cutoffs on retrieved evidence | `02_tool_contracts` |
-# | LLM06: Excessive Agency | Read-only tools, no order path | `02_tool_contracts` |
-# | LLM07: System Prompt Leakage | No secrets in prompts | All notebooks |
-# | LLM08: Excessive Autonomy | Quality gates and abstention | `03_state_and_memory` |
+# | LLM01: Prompt Injection | 默认拒绝的输入扫描 + Warden | 本 Notebook |
+# | LLM02: Insecure Output | Warden 策略执行 | 本 Notebook |
+# | LLM04: Data Poisoning | 对检索证据设置发布日期截止条件 | `02_tool_contracts` |
+# | LLM06: Excessive Agency | 只读工具，不提供下单路径 | `02_tool_contracts` |
+# | LLM07: System Prompt Leakage | 提示词中不放密钥 | 所有 Notebook |
+# | LLM08: Excessive Autonomy | 质量门槛和弃答 | `03_state_and_memory` |
 # %% [markdown]
-# ## Replay Against Frozen Evidence
+# <a id="replay-against-frozen-evidence"></a>
 #
-# Every stage of this chapter's pipeline has two sources of variation: what the search API
-# returned, and what the model did with it. Comparing two configurations without separating
-# them compares both at once, and the search index moves between runs.
+# ## 基于冻结证据重放
 #
-# Freezing the evidence removes one of them. The execution log that
-# [`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb) saves holds every query and every
-# document a run retrieved, so a search client that replays from it hands a second run exactly
-# the evidence the first one saw. Whatever then differs is the model, the prompt, or the
-# aggregation, and the difference is attributable. It also makes the comparison repeatable
-# after the documents have gone.
+# 本章流水线的每个阶段都有两个变化来源：搜索 API 返回了什么，以及模型如何处理这些内容。如果不区分
+# 两者就比较两种配置，实际上是在同时比较两种变化，而且不同运行之间的搜索索引也会变化。
 #
-# What the frozen replay cannot do is tell you whether the second configuration is better. It
-# holds the evidence fixed, not the truth: scoring still needs resolved questions and forecasts
-# recorded before they resolved.
+# 冻结证据可以消除其中一个变化来源。 [`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb)
+# 保存的执行日志包含一次运行中的所有查询和检索文档，因此基于它重放的搜索客户端会将第一轮运行看到的
+# 完全相同证据交给第二轮运行。之后若结果不同，差异就来自模型、提示词或聚合方式，可以据此归因。即使
+# 文档之后消失，也能重复执行这项比较。
+#
+# 冻结重放无法告诉你第二种配置是否更好。它固定的是证据，而非真实结果：评分仍然需要已经解决的问题，
+# 以及在问题解决前记录的预测。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A probability is scored, not checked.** Brier and log score both reward being right and
-#    being right confidently, and they disagree about how much: log score punishes a confident
-#    error without bound, Brier does not. Which one to report follows from how expensive a
-#    confident error is in the application.
-# 2. **Calibration and sharpness pull against each other, and only one of them is free.**
-#    Anyone can be perfectly calibrated by forecasting the base rate every time, and anyone can
-#    be maximally sharp by forecasting zero or one. The pair has to be read together, and
-#    sharpness on its own is not a quality to maximize.
-# 3. **A transform fitted on the rows it is scored on reports the improvement it was
-#    constructed to produce.** The in-sample and leave-one-out numbers here differ for that
-#    reason and for no other.
-# 4. **Enforce tool policy in a proxy, fail closed.** An allowlist that denies what it has not
-#    been told about still holds when a tool nobody thought of appears; a blocklist does not.
-# 5. **Input scanning is a filter, not a defence.** It catches the payloads it has patterns
-#    for. The reason to run it anyway is that it is cheap and independent of the Warden, and a
-#    payload has to get past both.
-# 6. **Freeze the evidence before comparing configurations**, or the comparison includes
-#    whatever the search index did that day.
+# ## 要点总结
 #
-# **Known limitations of what is built here.** Every probability on this page was chosen after
-# its question resolved, so no number here estimates accuracy or calibration. Ten questions
-# would be too few to estimate them from even if the forecasts had been genuine. The injection
-# patterns are a handful of regular expressions against a threat that adapts, and the Warden
-# enforces the policies it is given and nothing about whether they are the right ones.
+# 1. **概率要评分，而不是只检查。** Brier 分数和对数评分都奖励预测正确且有信心，但奖励幅度不同：
+#    对数评分会无上限地惩罚自信的错误，Brier 分数则不会。应根据应用中自信犯错的代价选择报告哪一项。
+# 2. **校准与锐度相互牵制，且只有一项可以轻易做到。** 每次都预测基准率就能达到完美校准；每次都
+#    预测 0 或 1 就能达到最大锐度。两者必须结合解读，不能只追求锐度。
+# 3. **若在拟合转换参数的同一批数据上评分，就只会得到该转换预期产生的改善。** 此处的样本内结果
+#    与留一法结果不同，原因就在于此。
+# 4. **在代理层执行工具策略，并采用默认拒绝。** 允许列表会拒绝所有未明确获准的内容，即使出现了
+#    之前没人想到的工具也有效；阻止列表则做不到这一点。
+# 5. **输入扫描是过滤器，不是防御。** 它只能捕获设有对应模式的载荷。仍值得运行它，是因为成本低，
+#    且它与 Warden 相互独立；载荷必须同时绕过两者。
+# 6. **比较配置前先冻结证据**，否则比较结果会混入当天搜索索引变化的影响。
 #
-# **Optional next**: [`10_framework_comparison`](10_framework_comparison.ipynb) expresses the
-# same pipeline in three agent frameworks.
+# **当前实现的已知局限。** 本页所有概率都是在问题解决后选取的，因此没有任何数值能够估计准确率或校准
+# 水平。即使预测都是真实作出的，十个问题也不足以进行估计。注入检测模式只是面对适应性攻击的一小组
+# 正则表达式；Warden 只执行提供给它的策略，无法判断这些策略是否正确。
 #
-# **Book**: Section 24.9 covers production reliability, replay and contamination control, and
-# section 24.10 the full OWASP threat model for LLM agents.
+# **可选后续内容**：[`10_framework_comparison`](10_framework_comparison.ipynb) 使用三种智能体框架表示
+# 同一条流水线。
+#
+# **书中对应内容**：第 24.9 节讨论生产可靠性、重放和污染控制；第 24.10 节介绍 LLM 智能体的完整
+# OWASP 威胁模型。

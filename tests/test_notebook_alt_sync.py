@@ -1,21 +1,10 @@
-"""Correcting a figure description must not cost a re-run, and must not be free of proof.
+"""更正图表说明不应要求重新执行笔记本，也必须经过验证。
 
-Two halves, and until 2026-09-08 only one of them existed.
+该机制包含两部分，而在 2026-09-08 之前只实现了其中一部分。
 
-`alt_text_only_drift` decides whether a `.py` that drifted from its stamp drifted only in
-alt text. Its second half is meant to require that the outputs on disk already carry the
-corrected string, so "edited the .py and left the executed alt saying the old thing" stays
-stale. It read those alts out of the NOTEBOOK's own cell source, which is the source that
-produced those very outputs - so it compared an execution against itself, was true of every
-executed notebook, and said nothing about the edit under adjudication. Measured: appending a
-sentence to a plain-literal alt in `cme_futures/03_financial_features.py` was reported
-ALT-TEXT ONLY and allowed to commit, with the rendered alt still saying the old thing.
+`alt_text_only_drift` 会判断 `.py` 文件相对其签名的变化是否仅涉及 alt 文本。它的第二部分应要求磁盘上的输出已经包含更正后的字符串，这样“修改了 .py，但执行输出中的 alt 仍是旧内容”就会继续被判为过时。此前它从笔记本自身的单元格源码中读取 alt，而这恰是生成那些输出的源码；因此相当于拿执行结果与其自身比较，所有已执行笔记本都会通过，却无法评判当前编辑。实测发现：在 `cme_futures/03_financial_features.py` 的纯文本 alt 后追加一句话后，检查报告为 ALT-TEXT ONLY 并允许提交，但渲染出的 alt 仍是旧内容。
 
-Making that check real leaves the corrected alt genuinely stale, which is correct and, on
-its own, useless: nothing could write the new string into the output metadata, so the
-documented cheap path could never be reached. `sync-alt` is that half. It is sound because
-`show_plotly_with_alt` takes the image from `fig._repr_mimebundle_()`, which never sees the
-alt string, so the file it produces is byte-for-byte the file a re-run would produce.
+让该检查真正生效后，更正过的 alt 会被准确识别为过时；但若没有另一部分，这样仍毫无用处，因为没有机制能将新字符串写入输出元数据，文档所述的低成本路径也就永远无法使用。`sync-alt` 补上了这一部分。它是可靠的，因为 `show_plotly_with_alt` 从 `fig._repr_mimebundle_()` 获取图像，该接口不会读取 alt 字符串；因此它生成的文件与重新执行笔记本产生的文件逐字节相同。
 """
 
 from __future__ import annotations
@@ -133,7 +122,7 @@ def _drift(nb_path: Path, py: Path, blob: str) -> bool:
 
 
 def test_an_alt_the_outputs_do_not_carry_is_not_alt_text_only_drift(repo):
-    """The defect this file exists for: the gate used to allow this."""
+    """复现本文件要防止的缺陷：此前门控会放行这种情况。"""
     py, nb_path = _write_pair(
         repo, PLAIN, "Bars sorted from tallest at the left to shortest at the right."
     )
@@ -143,7 +132,7 @@ def test_an_alt_the_outputs_do_not_carry_is_not_alt_text_only_drift(repo):
 
 
 def test_an_alt_the_outputs_do_carry_is_alt_text_only_drift(repo):
-    """The no-hit half. Without it the test above passes against a gate that always says no."""
+    """验证未命中情形。若没有此测试，上方测试面对一个始终返回 no 的门控也会通过。"""
     py, nb_path = _write_pair(
         repo, PLAIN, "Bars sorted from tallest at the left to shortest at the right edge."
     )
@@ -174,7 +163,7 @@ def test_sync_alt_writes_the_correction_into_the_outputs(repo):
 
 
 def test_sync_alt_keeps_the_interpolated_values_of_a_computed_alt(repo):
-    """The values need a kernel; the prose around them does not."""
+    """数据值需要内核，而其周围的说明文字不需要。"""
     py, nb_path = _write_pair(repo, COMPUTED, "IC of 0.031 over 5 folds.")
     _stamp(nb_path, py)
     py.write_text(
@@ -195,7 +184,7 @@ def test_sync_alt_keeps_the_interpolated_values_of_a_computed_alt(repo):
 
 
 def test_sync_alt_refuses_a_changed_constant(repo):
-    """It is the alt exception, not a way past the gate."""
+    """这是针对 alt 的例外，不是绕过门控的途径。"""
     py, nb_path = _write_pair(
         repo, PLAIN, "Bars sorted from tallest at the left to shortest at the right."
     )
@@ -208,11 +197,9 @@ def test_sync_alt_refuses_a_changed_constant(repo):
 
 
 def test_sync_alt_refuses_a_computed_alt_that_interpolates_differently(repo):
-    """A different number of values is a change to what the alt asserts, not to its wording.
+    """数值数量变化会改变 alt 所表达的内容，而非仅改变措辞。
 
-    Refused before the splice is reached: an added ``FormattedValue`` is a node, so the
-    blanked-AST comparison sees it and reports a changed code cell. The message names the
-    cell rather than the interpolation, which is accurate - what changed is the call.
+    在进入拼接步骤之前即拒绝：新增的 ``FormattedValue`` 是 AST 节点，因此对清除文本后的 AST 进行比较时会发现该节点，并报告代码单元格发生变化。错误消息指出单元格而非字符串插值，这样描述是准确的——实际发生变化的是调用。
     """
     py, nb_path = _write_pair(repo, COMPUTED, "IC of 0.031 over 5 folds.")
     _stamp(nb_path, py)
@@ -235,20 +222,17 @@ def test_sync_alt_refuses_a_computed_alt_that_interpolates_differently(repo):
             "IC of 0.031 over 5 folds.",
             "Rank IC of 0.031 across 5 folds.",
         ),
-        # A single segment interpolates nothing, so the whole alt is prose and must match.
+    # 单个片段不执行插值，因此整个 alt 都是说明文字，内容必须相同。
         (("Sharpe 1.24",), ("Annualised Sharpe 1.24",), "Sharpe 1.24", "Annualised Sharpe 1.24"),
         (("Sharpe ",), ("Annualised Sharpe ",), "Sharpe 1.24", None),
-        # Scanning left to right takes the FIRST occurrence of the delimiter, which here is
-        # the decimal point inside the value: the value reads as "0" and "031." is appended
-        # after the new prose, producing "IC 0 overall.031." and stamping it as current.
-        # Anchoring the last segment to the end of the string is what rejects that reading.
+    # 从左向右扫描会取分隔符的第一次出现；此处它是数值中的小数点：数值会被读为 "0"，"031." 则会接在新说明之后，生成 "IC 0 overall.031." 并被签为当前版本。
+    # 要排除此类解析，必须将最后一个片段锚定在字符串末尾。
         (("IC ", "."), ("IC ", " overall."), "IC 0.031.", "IC 0.031 overall."),
-        # More than one split is consistent with the source, so there is no telling which
-        # the notebook meant. Refused rather than guessed.
+    # 多个拆分方式都与源码一致，因此无法判断笔记本原本想表达哪一种。应拒绝处理，而非猜测。
         ((" ", " ", " "), ("x ", " y ", " z"), "a b c d", None),
-        # One more gap to fill than there are values to fill it with.
+    # 待填补的间隔数比可用值的数量多一个。
         (("A ", " chart."), ("A ", " plot.", " Extra."), "A bar chart.", None),
-        # The carried alt was not produced by these segments at all.
+    # 原有 alt 根本不是由这些片段生成的。
         (
             ("IC of ", " over ", " folds."),
             ("Rank IC of ", " across ", " folds."),
@@ -260,16 +244,14 @@ def test_sync_alt_refuses_a_computed_alt_that_interpolates_differently(repo):
 def test_splice_keeps_the_values_and_refuses_what_it_cannot_place(
     old_segments, new_segments, carried, expected
 ):
-    """The splice is what makes a computed alt correctable without a kernel, so it is
-    pinned directly - `sync_alt` refuses these shapes earlier and cannot reach them."""
+    """拼接操作使计算生成的 alt 可以在无内核的情况下更正，因此要直接固定检查这一点；`sync_alt` 会在更早阶段拒绝这些结构，无法进入此处。"""
     assert provenance._splice_alt(old_segments, new_segments, carried) == expected
 
 
 def test_code_bodies_drops_the_preamble_so_cells_line_up(repo):
-    """`_percent_cells` labels the pre-marker header `code`; a notebook has no cell for it.
+    """`_percent_cells` 会将标记前的文件头标为 `code`，但笔记本中并不存在与之对应的单元格。
 
-    Off by one here does not misalign - it rejects every notebook, so the alt exception
-    silently stops working and every corrected alt is priced at a re-run again.
+    此处若差一，并非单纯错位，而是会拒绝所有笔记本；alt 例外便会悄然失效，所有更正 alt 又都要重新执行笔记本。
     """
     src = "# ---\n# jupyter: meta\n# ---\n\n# %% [markdown]\n# Prose.\n\n# %%\nx = 1\n"
     assert len(provenance._code_bodies(src)) == 1
@@ -277,11 +259,9 @@ def test_code_bodies_drops_the_preamble_so_cells_line_up(repo):
 
 
 def test_blank_alts_sees_an_alt_passed_by_keyword(repo):
-    """The defect: one positional argument, so the call was skipped and never blanked.
+    """复现缺陷：alt 是一个位置参数，因此该调用被跳过，从未清空相应字段。
 
-    Counted across main when this was fixed, 38 calls in 8 files pass the alt by
-    keyword and 1,033 pass it positionally. All 38 are chapter 7, which had merged
-    and so would have paid a re-execution for any wording fix.
+    修复时对主分支进行统计发现：8 个文件中有 38 次调用通过关键字传递 alt，另有 1,033 次通过位置参数传递。38 个关键字调用均位于第 7 章，该章已合并，因此任何措辞修正都需要重新执行笔记本。
     """
     positional = provenance._blank_alts('show_plotly_with_alt(fig, "A bar chart.")')
     keyword = provenance._blank_alts('show_plotly_with_alt(fig, alt="A bar chart.")')
@@ -291,12 +271,9 @@ def test_blank_alts_sees_an_alt_passed_by_keyword(repo):
 
 
 def test_blank_alts_reports_a_call_that_names_no_alt_as_unknowable(repo):
-    """The no-hit half: reading keywords must not invent an alt where there is none.
+    """验证未命中情形：读取关键字时不得为原本没有 alt 的调用凭空添加 alt。
 
-    Keep this even though it passes with and without the keyword fix. The other three
-    tests would all pass against a checker that reported an alt for every call, so this
-    is the case that makes them about keywords rather than about reporting more. A rule
-    you cannot write a must-still-fail case for is not a rule.
+    即使此测试在关键字修复前后都会通过，也应保留。若检查器为每个调用都报告 alt，其他三个测试仍会全部通过；该测试确保它们验证的是关键字处理，而非增加报告数量。若一条规则无法编写一个必须失败的反例，它就不算真正的规则。
     """
     tree_and_alts = provenance._blank_alts("show_plotly_with_alt(fig)")
     assert tree_and_alts is not None
@@ -304,7 +281,7 @@ def test_blank_alts_reports_a_call_that_names_no_alt_as_unknowable(repo):
 
 
 def test_a_corrected_keyword_alt_is_alt_text_only_drift(repo):
-    """Same contract as the positional case, which is the whole point of the fix."""
+    """与位置参数情形采用相同约定，这正是本次修复的目标。"""
     py, nb_path = _write_pair(
         repo, KEYWORD, "Bars sorted from tallest at the left to shortest at the right edge."
     )
@@ -314,7 +291,7 @@ def test_a_corrected_keyword_alt_is_alt_text_only_drift(repo):
 
 
 def test_sync_alt_writes_a_keyword_correction_into_the_outputs(repo):
-    """The cheap path end to end: before the fix this left the outputs saying the old thing."""
+    """端到端验证低成本路径：修复前，此路径会让输出仍保留旧内容。"""
     py, nb_path = _write_pair(
         repo, KEYWORD, "Bars sorted from tallest at the left to shortest at the right."
     )

@@ -73,7 +73,7 @@ from __future__ import annotations
 
 import os
 
-# Before `import polars`, and for the reason in the module docstring above.
+# 放在 `import polars` 之前，原因见上方模块文档字符串。
 os.environ.setdefault("_RJEM_MALLOC_CONF", "dirty_decay_ms:0,muzzy_decay_ms:0")
 
 import argparse
@@ -96,13 +96,12 @@ import pyarrow.parquet as pq
 from utils.downloading import print_section, resolve_data_dir
 
 # --------------------------------------------------------------------------------
-# NASDAQ-100 extended minute bars
+# NASDAQ-100 含延长交易时段的分钟 K 线
 # --------------------------------------------------------------------------------
 
-# AlgoSeek ships 90 columns; the loaders read 62 of them. The dropped ones are
-# either counts whose volume twin is already kept (TradeAtBidCount), FINRA/PRP
-# splits the book does not use, or the SecId the canonical schema replaces with
-# `symbol`. Left is the CSV header, right is the canonical name.
+# AlgoSeek 提供 90 列，加载函数读取其中 62 列。删除的列包括：
+# 已保留对应成交量列的计数列（TradeAtBidCount）、本书不使用的 FINRA/PRP 拆分列，
+# 以及由规范数据结构中的 `symbol` 替代的 SecId。左侧是 CSV 表头，右侧是规范名称。
 NASDAQ100_COLUMNS: dict[str, str] = {
     "Date": "date",
     "Ticker": "symbol",
@@ -167,8 +166,8 @@ NASDAQ100_COLUMNS: dict[str, str] = {
     "TimeWeightAsk": "time_weight_ask",
 }
 
-# String columns keep AlgoSeek's nanosecond time-of-day text verbatim ("04:00:57.069651992"),
-# which no datetime type round-trips. Everything else is numeric.
+# 字符串列逐字保留 AlgoSeek 的纳秒级日内时间文本，如 "04:00:57.069651992"，
+# 任何 datetime 类型都无法无损往返转换。其余列均为数值。
 _NASDAQ100_STRING = {"Ticker", "TimeBarStart"} | {
     c for c in NASDAQ100_COLUMNS if c.endswith("Time")
 }
@@ -219,7 +218,7 @@ def _nasdaq100_schema() -> dict[str, pl.DataType]:
 
 
 def parse_nasdaq100_csv(payload: bytes) -> pl.DataFrame:
-    """One symbol-day of extended minute bars, in canonical schema."""
+    """一个标的在一天内、包含延长交易时段的分钟 K 线，采用规范数据结构。"""
     df = pl.read_csv(
         payload,
         columns=list(NASDAQ100_COLUMNS),
@@ -232,8 +231,7 @@ def parse_nasdaq100_csv(payload: bytes) -> pl.DataFrame:
             pl.col("date").cast(pl.String).str.to_date("%Y%m%d"),
         )
         .with_columns(
-            # AlgoSeek's bar label is the minute the bar opens, which is what the
-            # loaders filter regular hours on.
+            # AlgoSeek 以 K 线开始的分钟标记 K 线，加载函数也据此筛选常规交易时段。
             (pl.col("date").cast(pl.String) + pl.lit(" ") + pl.col("time"))
             .str.to_datetime("%Y-%m-%d %H:%M")
             .alias("timestamp"),
@@ -243,12 +241,12 @@ def parse_nasdaq100_csv(payload: bytes) -> pl.DataFrame:
 
 
 # --------------------------------------------------------------------------------
-# S&P 500 daily option chains with Greeks
+# 带 Greeks 的 S&P 500 日频期权链
 # --------------------------------------------------------------------------------
 
-# 1:1 onto the option-chain schema the sp500_options case study reads. AlgoSeek's
-# three timestamp columns (UnderLastMidTime, LastBidTime, LastAskTime) are dropped:
-# nothing downstream reads them and they double the width of the largest dataset.
+# 与 sp500_options 案例读取的期权链数据结构一一对应。
+# 删除 AlgoSeek 的三个时间戳列 UnderLastMidTime、LastBidTime、LastAskTime：
+# 下游没有代码读取它们，而它们会使最大数据集的宽度增加一倍。
 SP500_OPTIONS_COLUMNS: dict[str, str] = {
     "TradeDate": "date",
     "Ticker": "symbol",
@@ -297,7 +295,7 @@ _SP500_OPTIONS_SCHEMA: dict[str, pl.DataType] = {
 
 
 def parse_sp500_options_csv(payload: bytes) -> pl.DataFrame:
-    """One symbol-day of option chain, in canonical schema."""
+    """一个标的在一天内的期权链，采用规范数据结构。"""
     df = pl.read_csv(
         payload,
         columns=list(SP500_OPTIONS_COLUMNS),
@@ -310,14 +308,14 @@ def parse_sp500_options_csv(payload: bytes) -> pl.DataFrame:
             pl.col("date").cast(pl.String).str.to_date("%Y%m%d"),
             pl.col("expiration").cast(pl.String).str.to_date("%Y%m%d"),
         )
-        # read_csv keeps the file's order, which interleaves the time columns and so
-        # puts mid before ask. Select explicitly so the layout matches the delivery.
+        # read_csv 保持文件中的列顺序，其中时间列交错分布，使 mid 位于 ask 之前。
+        # 显式选择列，确保布局与交付数据一致。
         .select(list(SP500_OPTIONS_COLUMNS.values()))
     )
 
 
 # --------------------------------------------------------------------------------
-# Reading a day out of either archive shape
+# 从任一档案形式读取一天的数据
 # --------------------------------------------------------------------------------
 
 _DAY_ZIP = re.compile(r"(?:^|/)(\d{4})/(\d{8})\.zip$")
@@ -326,11 +324,10 @@ _NASDAQ_MEMBER = re.compile(r"(?:^|/)(\d{8})/[A-Z0-9]/([^/]+)\.csv$", re.IGNOREC
 
 
 class DaySource:
-    """The per-day members of one archive, whether zipped or already extracted.
+    """档案中按日组织的成员文件，可来自 zip，也可来自已解压目录。
 
-    ``days()`` yields ``(YYYYMMDD, reader)``, and calling ``reader()`` returns the
-    CSV payloads for that day. Reading is deferred so a resumed run pays nothing
-    for the days it skips.
+    ``days()`` 生成 ``(YYYYMMDD, reader)``，调用 ``reader()`` 返回该日的 CSV 内容。
+    读取延迟执行，因此恢复运行时，跳过的日期不会产生读取开销。
     """
 
     def __init__(self, path: Path, dataset: str) -> None:
@@ -346,12 +343,11 @@ class DaySource:
             msg = f"--source is neither a directory nor a zip archive: {self.path}"
             raise SystemExit(msg)
 
-    # -- extracted directory ------------------------------------------------
+    # -- 已解压目录 ------------------------------------------------
 
     def _days_from_directory(self) -> Iterator[tuple[str, object]]:
-        # Extracting the NASDAQ-100 archive gives per-day zips, not CSVs — its outer
-        # archive is a zip of zips. A reader who unpacks one level and points at the
-        # result has done nothing wrong, so read both shapes.
+        # 解压 NASDAQ-100 档案得到的是按日划分的 zip，而非 CSV，外层 zip 内仍是 zip。
+        # 读者只解压一层并指向结果目录并没有做错，因此两种形式都支持读取。
         day_zips = sorted(
             (p for p in self.path.rglob("*.zip") if "__MACOSX" not in p.parts and _day_of(p)),
             key=lambda p: _day_of(p),
@@ -364,7 +360,7 @@ class DaySource:
         suffix = "*.csv.gz" if self.dataset == "sp500-options" else "*.csv"
         by_day: dict[str, list[Path]] = defaultdict(list)
         for file in self.path.rglob(suffix):
-            # macOS zips carry a __MACOSX shadow tree of resource forks.
+            # macOS 的 zip 带有保存资源分支的 __MACOSX 镜像目录树。
             if "__MACOSX" in file.parts:
                 continue
             day = _day_of(file)
@@ -374,15 +370,14 @@ class DaySource:
             files = sorted(by_day[day])
             yield day, lambda files=files: [_read_file(f) for f in files]
 
-    # -- zip archive --------------------------------------------------------
+    # -- zip 压缩包 --------------------------------------------------------
 
     def _days_from_zip(self) -> Iterator[tuple[str, object]]:
         archive = zipfile.ZipFile(self.path)
-        # The options archive AlgoSeek serves today was re-zipped on a macOS machine:
-        # it nests everything under one top-level folder and carries explicit directory
-        # entries, a __MACOSX shadow tree and .DS_Store files. A directory entry sits in
-        # a day's folder and reads back as zero bytes, which read_csv rejects, so match
-        # the data members by suffix rather than taking every name under a day.
+        # AlgoSeek 当前提供的期权档案曾在 macOS 上重新打包：所有内容都位于一个顶层文件夹下，
+        # 并带有显式目录条目、__MACOSX 镜像目录树和 .DS_Store 文件。
+        # 某日文件夹内的目录条目读取后是零字节，read_csv 会拒绝它，
+        # 因此按后缀匹配数据成员，不读取该日下的所有名称。
         suffix = ".csv.gz" if self.dataset == "sp500-options" else ".csv"
         names = [
             info.filename
@@ -390,7 +385,7 @@ class DaySource:
             if not info.is_dir() and "__MACOSX" not in info.filename
         ]
 
-        # NASDAQ-100: one inner zip per day. Options: members grouped by day directory.
+        # NASDAQ-100 每天对应一个内层 zip；期权数据则按日期目录分组。
         inner_zips = [n for n in names if _DAY_ZIP.search(n)]
         if inner_zips:
             for name in sorted(inner_zips, key=lambda n: _DAY_ZIP.search(n).group(2)):
@@ -411,7 +406,7 @@ class DaySource:
 
 
 def _day_of(path: Path) -> str | None:
-    """The YYYYMMDD a member belongs to, from its own name or a parent directory."""
+    """根据成员自身名称或其父目录，确定它所属的 YYYYMMDD 日期。"""
     for part in reversed(path.parts):
         stem = part.split(".", 1)[0]
         if len(stem) == 8 and stem.isdigit():
@@ -448,7 +443,7 @@ def _read_day_zip(path: Path) -> list[bytes]:
 
 
 # --------------------------------------------------------------------------------
-# Conversion
+# 转换
 # --------------------------------------------------------------------------------
 
 
@@ -457,8 +452,8 @@ def _log(message: str) -> None:
 
 
 def _parse_day(payloads: list[bytes], parse, workers: int) -> pl.DataFrame | None:
-    """Parse one day's CSVs. Decompression and CSV parsing both release the GIL,
-    so threads are what make a 504-file day tolerable."""
+    """解析一天的 CSV。解压与 CSV 解析都会释放 GIL，
+    因此使用线程才能让一天 504 个文件的处理耗时可以接受。"""
     frames: list[pl.DataFrame] = []
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -478,22 +473,20 @@ def _write(df: pl.DataFrame, path: Path, compression_level: int = 9) -> float:
     return path.stat().st_size / 1024 / 1024
 
 
-# Symbols per pass when a month is assembled from its staged days. The batches are
-# written in ascending symbol order, so the file ends up ordered by (symbol, timestamp)
-# exactly as the whole-month sort left it, while only one batch is resident at a time.
-# Measured on a 2.0M x 62 month (about 1.0 GB in memory), assembly over and above the
-# interpreter: 5 -> 483 MB in 3.7s, 10 -> 665 MB in 3.0s, 25 -> 1176 MB in 2.4s.
+# 从暂存的每日数据组装一个月时，每批处理的标的数量。各批按标的升序写入，
+# 因而最终文件按 (symbol, timestamp) 排列，与整月排序结果完全一致，同时内存中只保留一批。
+# 在 200 万行 × 62 列的一个月数据上实测，数据内存占用约 1.0 GB；
+# 组装过程在解释器之外的开销为：5 个标的 -> 483 MB、3.7s；
+# 10 个 -> 665 MB、3.0s；25 个 -> 1176 MB、2.4s。
 _SYMBOL_BATCH = 10
 
 
 def _assemble_month(staging: Path, out_path: Path) -> tuple[int, int]:
-    """Combine one month's staged days into the single parquet the loader scans.
+    """将一个月暂存的每日数据合并为加载函数扫描的单个 parquet。
 
-    Sorting a whole month at once costs about three times the month in memory - the
-    staged frames, the concatenation and the sort result are all live together. Reading
-    one batch of symbols at a time instead bounds the peak at a fraction of a month,
-    and appending each batch as its own row group reproduces the whole-month sort's
-    output row for row, in the same order.
+    一次排序整个月会占用约该月数据三倍的内存，因为暂存数据框、拼接结果和排序结果同时存在。
+    改为每次读取一批标的后，峰值内存只占整月的一部分；
+    将各批次分别追加为行组，可逐行重现整月排序的输出，且顺序完全相同。
     """
     pattern = str(staging / "*.parquet")
     symbols = (
@@ -522,12 +515,11 @@ def _assemble_month(staging: Path, out_path: Path) -> tuple[int, int]:
             table = part.to_arrow()
             del part
             if writer is None:
-                # pyarrow's default dictionary encoding, which is what suits this data:
-                # the published conversion is 3.5 GB for 505 days of 95,480 x 62, i.e.
-                # ~1.2 bytes per 8-byte value, so the columns are highly repetitive and
-                # dictionaries pay on the floats as well as the strings. On
-                # bar-shaped data it writes 10-20% smaller than polars' own writer;
-                # on uniform noise, which this data is not, it is larger.
+                # 使用适合该数据的 pyarrow 默认字典编码：发布的转换结果为 3.5 GB，
+                # 覆盖 505 天，每天 95,480 行 × 62 列，相当于每个 8 字节值约占 1.2 字节。
+                # 因此各列重复性很高，字典编码对浮点数和字符串都有收益。
+                # 对 K 线形式的数据，它写出的文件比 polars 自身写入器小 10-20%；
+                # 对均匀噪声则更大，但这里的数据并非均匀噪声。
                 writer = pq.ParquetWriter(
                     tmp,
                     table.schema,
@@ -545,7 +537,7 @@ def _assemble_month(staging: Path, out_path: Path) -> tuple[int, int]:
 
 
 def convert_nasdaq100(source: Path, out_root: Path, workers: int, force: bool) -> int:
-    """One parquet per month, matching the layout load_nasdaq100_bars() scans."""
+    """每月一个 parquet，与 load_nasdaq100_bars() 扫描的布局一致。"""
     out_dir = out_root / "equities" / "market" / "nasdaq100" / "minute_bars"
     days = list(DaySource(source, "nasdaq100-minute-bars").days())
     if not days:
@@ -556,10 +548,9 @@ def convert_nasdaq100(source: Path, out_root: Path, workers: int, force: bool) -
     for day, reader in days:
         by_month[(day[:4], day[4:6])].append((day, reader))
 
-    # Outside minute_bars/, because load_nasdaq100_bars() scans it as
-    # `minute_bars/**/*.parquet` with hive_partitioning=True: a staging directory left
-    # behind by a killed run would otherwise be read back as data with an unparseable
-    # partition key.
+    # 放在 minute_bars/ 之外，因为 load_nasdaq100_bars() 以 hive_partitioning=True
+    # 扫描 `minute_bars/**/*.parquet`；否则运行被终止后遗留的暂存目录会被当作数据读取，
+    # 并带来无法解析的分区键。
     staging_root = out_dir.parent / ".minute_bars_staging"
 
     _log(f"{len(days)} days across {len(by_month)} months -> {out_dir}")
@@ -568,21 +559,18 @@ def convert_nasdaq100(source: Path, out_root: Path, workers: int, force: bool) -
         out_path = out_dir / f"year={year}" / f"month={month}.parquet"
         staging = staging_root / f"{year}{month}"
         if out_path.exists() and not force:
-            # The month is published, so its staged days are spent. Clearing them here
-            # and not only after assembly covers a kill in the window between the two,
-            # which the skip would otherwise make permanent: the month is never entered
-            # again, so nothing else would ever delete them.
+            # 该月已发布，因此其暂存每日文件已经用完。在这里清理，而不只在组装后清理，
+            # 能处理发布与清理之间运行被终止的情况。否则跳过逻辑会让残留永久存在：
+            # 该月不会再次进入处理流程，也就不会再有其他步骤删除这些文件。
             shutil.rmtree(staging, ignore_errors=True)
             _log(f"{year}-{month}: already converted, skipping")
             continue
 
         t0 = time.time()
-        # Each day is written out and dropped rather than held. A month is ~21 days of
-        # ~100 symbol files each, and keeping them all resident to concatenate and sort
-        # at the end held about three copies of the month at once - enough for a
-        # memory-capped container to kill the run partway through. Because the skip
-        # above is per month, that kill discarded every day already parsed, so a retry
-        # restarted the same month and died in the same place. Staged days survive it.
+        # 每天的数据写出后即释放，不继续保留。一个月约有 21 天，每天约 100 个标的文件；
+        # 若一直保留到最后再拼接排序，会同时占用约三份整月数据的内存，
+        # 足以让受内存限制的容器在中途终止运行。由于上方按月跳过，终止会丢失所有已解析日期，
+        # 重试时又从该月开始，并在同一位置失败。暂存的每日数据则能在中断后保留。
         staging.mkdir(parents=True, exist_ok=True)
         staged = 0
         for n, (day, reader) in enumerate(entries, start=1):
@@ -596,8 +584,8 @@ def convert_nasdaq100(source: Path, out_root: Path, workers: int, force: bool) -
                 _log(f"  {day} ({n}/{len(entries)}): no rows")
                 continue
             height = df.height
-            # Sorted here as well as on assembly: it costs nothing at this size and lets
-            # the per-batch filter below skip whole row groups on their statistics.
+        # 这里和组装时都进行排序：在这一规模下没有开销，
+            # 并让下方逐批筛选利用统计信息跳过整个行组。
             _write(df.sort("symbol", "timestamp"), day_path, compression_level=1)
             del df
             staged += 1
@@ -624,7 +612,7 @@ def convert_nasdaq100(source: Path, out_root: Path, workers: int, force: bool) -
 
 
 def convert_sp500_options(source: Path, out_root: Path, workers: int, force: bool) -> int:
-    """One parquet per trading day, under the year the build scripts glob."""
+    """每个交易日一个 parquet，存放在构建脚本匹配的年份目录下。"""
     out_dir = out_root / "equities" / "market" / "sp500" / "options"
     days = list(DaySource(source, "sp500-options").days())
     if not days:

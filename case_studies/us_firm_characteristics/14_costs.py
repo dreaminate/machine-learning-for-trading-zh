@@ -14,38 +14,26 @@
 # ---
 
 # %% [markdown]
-# # US Firm Characteristics: Cost Sensitivity
+# <a id="us-firm-characteristics-cost-sensitivity"></a>
 #
-# **Chapter 18 - Transaction Costs and Execution**
+# # 美国公司特征：成本敏感性
 #
-# Every Sharpe reported so far is net of one cost assumption: the commission and
-# slippage `setup.yaml` declares, charged on turnover at each rebalance. That is a
-# single number standing in for the whole of execution, and it was picked before any
-# of these strategies existed. This notebook asks what the result would have been had
-# that number been wrong.
+# **第 18 章——交易成本与执行**
 #
-# The question is not whether costs matter but *how fast* the result decays as they
-# rise. A strategy whose Sharpe falls slowly across the grid is one whose edge is
-# large relative to what it pays to trade, and it can survive being wrong about
-# execution. One that falls off a cliff is being carried by the cost assumption
-# rather than by the signal, and the assumption is then the finding.
+# 迄今报告的所有 Sharpe 都基于同一成本假设：`setup.yaml` 声明的佣金和滑点，并在每次调仓时按换手扣除。这个单一数值代表了全部执行成本，而且是在这些策略出现之前选定的。本笔记本要检验的是：如果这个数值设错了，结果会怎样？
 #
-# The declared level sits inside the swept range rather than at its edge, so the
-# curve shows the result both above and below what the other notebooks charged.
+# 问题不在于成本是否重要，而在于成本上升时结果会*多快*衰减。若策略的 Sharpe 随网格成本缓慢下降，说明其优势相对于交易成本较大，即使执行成本估错也能维持表现。若 Sharpe 急剧下跌，说明结果依赖成本假设而非信号；此时成本假设本身就是发现。
 #
-# Sections 1-2 write cost-sensitivity backtests to the registry. Section 3 is
-# read-only and reads them back.
+# 声明的成本水平位于扫描范围内部，而非端点，因此曲线会同时展示高于和低于其他笔记本所采用成本时的结果。
 #
-# **Book Reference:** Chapter 18, Sections 18.2-18.5
+# 第 1–2 节会将成本敏感性回测写入注册表。第 3 节为只读，并从注册表读回结果。
 #
-# **Prerequisites:** the Chapter 16 backtest, the Chapter 17 allocation notebook and
-# [`13_risk_management`](13_risk_management.ipynb). Cost sensitivity runs last of the
-# selection stages: it sweeps the configuration the case study reports, which is chosen
-# across the baseline, allocation and risk-overlay stages together, so risk management
-# runs before it rather than after.
+# **教材对应：**第 18 章第 18.2–18.5 节
+#
+# **前置条件：**第 16 章回测、第 17 章资产配置笔记本，以及 [`13_risk_management`](13_risk_management.ipynb)。成本敏感性是最后一个筛选阶段：它扫描本案例最终报告的配置；该配置是综合基准、资产配置和风险叠加阶段后选出的，因此风险管理先于成本敏感性运行。
 
 # %%
-"""US Firm Characteristics: Costs."""
+"""美国公司特征：成本。"""
 
 import json
 import time
@@ -77,19 +65,12 @@ from utils.style import COLORS, add_message_title, show_with_alt
 CASE_STUDY_ID = "us_firm_characteristics"
 LABEL = ""
 MAX_SYMBOLS = 0
-# Both names stay bound here although nothing below reads them: that is what makes the harness
-# force preview and supply a workspace - `_declares_tier_and_workspace` in `tests/pm_helpers.py`
-# looks for exactly this pair. Without them the canonical branch regenerates in place, which
-# needs symlinks a CI checkout does not have.
+# 尽管下文不会读取，这两个名称仍保留在此：测试框架会据此强制使用预览模式并提供工作区。`tests/pm_helpers.py` 中的 `_declares_tier_and_workspace` 会精确查找这一对名称。缺少它们时，标准分支会原地重新生成；这需要 CI 检出中不存在的符号链接。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 
 # %% [markdown]
-# The study is opened before anything resolves a path or reads the registry. Under the preview
-# tier, opening it activates a workspace and rewrites `ML4T_OUTPUT_DIR` process-wide, and every
-# later `get_case_study_dir` call resolves against that. A `CASE_DIR`, a candidate index or a
-# `BacktestExplorer` built first would address the released registry while this notebook writes
-# to the preview one, and the two never meet.
+# 在解析路径或读取注册表之前，先打开研究。在预览等级下，打开研究会激活工作区，并在整个进程范围内重写 `ML4T_OUTPUT_DIR`；之后每次调用 `get_case_study_dir` 都会据此解析路径。若先构建 `CASE_DIR`、候选索引或 `BacktestExplorer`，它们会指向已发布的注册表，而本笔记本却会写入预览注册表，两者将无法对接。
 
 # %%
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
@@ -105,34 +86,22 @@ print(f"Case study: {CASE_STUDY_ID}, label: {LABEL}")
 COST_GRID_BPS = get_cost_grid_bps(CASE_STUDY_ID)
 
 # %% [markdown]
-# ## 1. Which run is swept
+# <a id="1-which-run-is-swept"></a>
 #
-# The sweep runs one configuration: the one this case study reports. That is the
-# validation rank-1 `resolve_canonical_rank1_lineage` selects, and it is read here through
-# `resolve_solvent_carrier` rather than ranked again.
+# ## 1. 扫描哪次运行
 #
-# Ranking it again is what this notebook used to do, and a second ranking is not the same
-# selection even when it names the same stages. The canonical resolver re-ranks
-# `walk_forward_v2` conformal candidates on exact common timestamp support and applies
-# `LABEL_RESTRICTIONS`, `UNIVERSE_RESTRICTIONS` and `CARRIER_PINS`; a Sharpe ordering beside
-# it does none of those. Where the two disagreed, this notebook would sweep a strategy the
-# case study does not report, and [`17_strategy_analysis`](17_strategy_analysis.ipynb) would
-# find no cost rows for the one it does.
+# 扫描只运行一个配置：本案例最终报告的配置。它是 `resolve_canonical_rank1_lineage` 在验证集上选出的第 1 名；此处通过 `resolve_solvent_carrier` 读取该配置，而不会重新排序。
 #
-# `resolve_solvent_carrier` also refuses a selected configuration whose equity reached zero. This
-# book is long-short with no margin call, so a run can compound through zero and carry a Sharpe
-# computed on a balance that no longer exists - and such a Sharpe can top a ranking. It raises
-# rather than quietly sweeping the runner-up, because substituting a different configuration is the
-# divergence the shared resolver exists to remove.
+# 本笔记本过去会重新排序，但即使涉及相同阶段，第二次排序也不等于同一次选择。标准解析器会在精确共有的时间戳范围内重新排序 `walk_forward_v2` 共形候选项，并应用 `LABEL_RESTRICTIONS`、`UNIVERSE_RESTRICTIONS` 和 `CARRIER_PINS`；旁边的 Sharpe 排序不包含这些操作。若两种排序不一致，本笔记本就会扫描一个本案例不报告的策略，而 [`17_strategy_analysis`](17_strategy_analysis.ipynb) 则找不到本案例所报告策略的成本记录。
 #
-# Which stage the selected configuration came from is printed rather than assumed.
+# `resolve_solvent_carrier` 也会拒绝净值已归零的所选配置。本案例采用无保证金追缴的多空策略，因此运行净值可能穿过零点，并在已不存在的余额上计算出 Sharpe；这样的 Sharpe 甚至可能排名第一。它会直接报错，而不会静默改为扫描第二名，因为共享解析器正是用来消除此类配置偏差的。
+#
+# 选中配置来自哪个阶段会明确打印，而不会预先假定。
 
 # %%
 carrier = resolve_solvent_carrier(CASE_STUDY_ID)
 
-# The label is the selected configuration's, not the case study's declared primary. They are the
-# same here, and reading it from the selected configuration is what keeps the prices and the
-# predictions loaded below on the same label the swept configuration was fitted and ranked on.
+    # 标签来自选中的配置，而非本案例声明的主标签。此处两者相同；从选中配置读取标签，可确保下方加载的价格与预测使用的正是该配置拟合和排序所用的标签。
 if carrier["label"] != LABEL:
     print(f"Carrier is on {carrier['label']}, not the declared primary label {LABEL}.")
     LABEL = carrier["label"]
@@ -143,10 +112,7 @@ print(
     f"max_drawdown={carrier['max_drawdown']:.3f}  bt_hash={carrier['val_backtest_hash'][:8]}"
 )
 
-# Whether the overlay earned its place, reported rather than assumed. The risk stage files a
-# row per named control and none for the un-overlaid strategy, so the two sides have to be
-# read separately and differenced. A negative difference is the stage saying its controls did
-# not help, which is a result and not a failure.
+# 风险叠加规则是否值得保留，应通过结果报告，而非预先假定。风险阶段会为每项命名控制规则登记一行，而未叠加策略不会登记，因此必须分别读取两组结果并求差值。差值为负表示该阶段的控制规则没有带来帮助，这是结果而非运行失败。
 _best = {}
 for _stage in ("risk_overlay", "allocation"):
     _frame = resolve_best_backtest_runs(
@@ -171,40 +137,21 @@ prices = load_backtest_prices_for(CASE_STUDY_ID, LABEL, split="validation", max_
 print(f"Prices: {len(prices):,} rows, {prices['symbol'].n_unique()} assets")
 
 # %% [markdown]
-# ## 2. Cost Grid Sweep
+# <a id="2-cost-grid-sweep"></a>
 #
-# Each selected run is re-executed at every cost level in the declared grid, with
-# the level split evenly between commission and slippage. Nothing else about the
-# strategy changes, so the only thing separating one row from the next is what it
-# was charged to trade.
+# ## 2. 成本网格扫描
 #
-# The grid and the strategy interact through turnover, which this panel keeps low by
-# rebalancing monthly: a cost level is paid once a month here rather than once a day,
-# so the same bps figure bites a monthly strategy far less than a daily one. That is
-# a property of the rebalance cadence, not a virtue of the signal, and it is the
-# reason the curve below can stay flat over a range that would destroy a
-# higher-frequency strategy.
+# 对每个入选运行，都在声明的成本网格中按每个水平重新回测，并将总成本平均分为佣金和滑点。策略的其他部分保持不变，因此各行之间唯一变化的是交易成本。
 #
-# A backtest hash covers the whole strategy spec, so a level already registered under
-# the same spec is served from the registry rather than recomputed. The summary below
-# reports two separate facts: what the stage contains, which is the same number whether
-# this execution was cold or warm and is what a reader needs, and what this execution
-# did, which is what a maintainer needs. Reported as one number they are
-# indistinguishable, and a warm re-run publishes a page claiming eleven backtests it
-# did not run.
+# 网格成本通过换手与策略发生作用；本面板每月调仓，因此换手较低：此处每月支付一次成本，而非每天支付，所以相同的基点成本对月度策略的影响远小于日频策略。这是调仓频率的属性，而非信号的优点；也正因为如此，下方曲线能在一个足以摧毁更高频策略的成本范围内保持平缓。
 #
-# The three execution counts sum to the levels attempted. `n_done` counts attempts, so a
-# failure has to come out of the computed figure or it is reported twice.
+# 回测哈希涵盖完整策略规格，因此若相同规格的成本水平已登记，就会从注册表读取而不重新计算。下方摘要分别报告两件事：阶段包含多少结果——冷启动或复用运行都相同，这是读者需要的信息；本次执行实际做了什么，这是维护者需要的信息。若合并为一个数字，就无法区分；一次复用运行可能会在页面上声称执行了十一次实际上并未运行的回测。
 #
-# The reuse count asks `backtest_run_status`, which is the same call `run_backtest`
-# makes to decide, rather than checking the hash against a snapshot of the registry
-# taken before the loop. The two differ where a row is registered but has no
-# `daily_returns.parquet`: the runner recomputes it and a snapshot reports it as
-# reused, which is wrong in the direction that hides work.
+# 三类执行计数相加后应等于尝试的成本水平数。`n_done` 统计尝试次数，因此失败项必须从已计算数中扣除，否则会被重复报告。
 #
-# `run_backtest` fills allocator defaults inside the call, so a hash built from the
-# spec this notebook holds is not necessarily the registered one. The set is keyed on
-# the hash the runner returns.
+# 复用计数通过 `backtest_run_status` 查询；这是 `run_backtest` 作出读取决定时使用的同一调用，而不是用循环开始前的注册表快照检查哈希。二者的区别在于某行虽已登记，却没有 `daily_returns.parquet` 时：运行器会重新计算，而快照法会将其误计为复用，从而掩盖实际工作量。
+#
+# `run_backtest` 会在调用内部补齐配置器默认值，因此根据本笔记本持有的规格构造的哈希不一定是实际登记的哈希。该集合以运行器返回的哈希为键。
 
 # %% tags=["results"]
 n_total = len(COST_GRID_BPS)
@@ -263,8 +210,7 @@ for cost_bps in COST_GRID_BPS:
             f"Sharpe={result.metrics.get('sharpe', 0):.3f}"
         )
     except Exception as error:
-        # Counted rather than swallowed: the summary below reports this count, and
-        # the check after the loop refuses to go on when nothing was registered.
+        # 记录该失败而不将其吞掉：下方摘要会报告失败数，循环后的检查会在没有任何运行登记时拒绝继续。
         n_failed += 1
         failures[f"{type(error).__name__}: {error}"] += 1
         print(
@@ -284,15 +230,9 @@ for reason, count in failures.most_common():
     print(f"  {count:>3} x {reason[:150]}")
 
 # %% [markdown]
-# Section 3 reads the registry rather than the loop above, so a sweep that wrote nothing
-# and one that wrote everything look identical from there: the curve would be drawn from
-# whatever an earlier run left behind. Counting the failures is not enough on its own,
-# so the count stops the notebook.
+# 第 3 节会读取注册表，而非上方循环的即时结果；因此，如果扫描一次都没有写入，和扫描全部写入，在该节看来会完全相同：曲线会根据之前运行留下的记录绘制。仅统计失败数还不够，因此只要有失败就会停止笔记本。
 #
-# Any failure stops it, not only a total one. Section 3 tells the reader that every level
-# is printed and that the top of the grid is what decides whether the curve reaches zero
-# inside it, so a single missing level can be the one the section is about. A grid with a
-# hole in it is not a smaller grid.
+# 任何失败都会使其停止，而非只有全部失败才停止。第 3 节会告诉读者每个成本水平都已打印，而且网格上端决定曲线是否会在网格内降至零；因此，单个缺失水平就可能是本节所关注的那个水平。有缺口的网格并不只是更小的网格。
 
 # %%
 if n_failed:
@@ -304,18 +244,13 @@ if n_failed:
     )
 
 # %% [markdown]
-# ## 3. Cost Sensitivity Analysis
+# <a id="3-cost-sensitivity-analysis"></a>
 #
-# This section is **read-only**: it reads the cost-sensitivity rows back out of the
-# registry.
+# ## 3. 成本敏感性分析
 #
-# What to look for in the curve is its slope, not its height. The height is the
-# Sharpe already reported by the earlier notebooks and inherits their selection. The
-# slope is new information, and it says how much of that Sharpe was a claim about
-# execution rather than about the signal. A curve that reaches zero inside the grid
-# names the cost level at which the strategy stops being worth trading; one that does
-# not reach zero says only that the level is somewhere beyond the range tested, which
-# is a weaker statement than it looks.
+# 本节为**只读**：从注册表读回成本敏感性记录。
+#
+# 曲线要关注的是斜率，而非高度。高度是前面笔记本已报告的 Sharpe，继承了那些阶段的选择结果。斜率提供了新信息，说明该 Sharpe 在多大程度上源于执行假设，而非信号本身。若曲线在网格范围内降至零，就能指出策略不再值得交易的成本水平；若未降至零，只能说明盈亏平衡点在测试范围之外，这一结论比看起来更弱。
 
 # %%
 from case_studies.utils.backtest_explorer import BacktestExplorer
@@ -323,28 +258,15 @@ from case_studies.utils.backtest_explorer import BacktestExplorer
 explorer = BacktestExplorer(CASE_STUDY_ID)
 
 # %% [markdown]
-# The read is scoped to the backtests the sweep above registered, not to the prediction
-# they were run on. The cost-sensitivity table accumulates across runs and labels, and the
-# selection feeding this notebook moves whenever an upstream stage is re-run, so an
-# unscoped read pools the current curve with every curve that preceded it and draws them
-# as one series per allocator.
+# 查询范围限制为上方扫描登记的回测，而非这些回测所用的预测。成本敏感性表会累积不同运行和标签的记录；每当上游阶段重新运行，传入本笔记本的选择也会变化。若不限制查询范围，就会将当前曲线与此前所有曲线合并，并按配置器绘制为同一条序列。
 #
-# A prediction is not a strategy, so scoping by prediction is not enough here. The retired
-# `walk_forward_v2` conformal sweep and the `walk_forward_v3` one that replaced it were run
-# on the same prediction set, both are in the registry, and both are `conformal_weighted` -
-# so a read scoped by prediction returns twenty-two rows under one allocator name and draws
-# two generations as one line.
+# 预测不等于策略，因此仅按预测限制范围还不够。已停用的 `walk_forward_v2` 共形扫描及取代它的 `walk_forward_v3` 扫描，使用的是同一预测集；二者都在注册表中，配置器名称也都是 `conformal_weighted`。因此，若只按预测查询，就会在同一个配置器名称下返回 22 行记录，并将两代结果画成一条线。
 
 # %%
 cost_df = explorer.cost_sensitivity(backtest_hashes=swept_hashes)
 
 # %% [markdown]
-# The figure below shows the slope; this is the curve it is drawn from. A reader
-# comparing a decay rate against their own estimate of what they would pay needs the
-# levels themselves, and reading them off a line is not the same as having them. Every
-# level is printed rather than polars' default ten, so the top of the grid - the level
-# that decides whether the curve reaches zero inside it - is never the row that is
-# elided.
+# 下图展示成本曲线的斜率，曲线依据下方这些记录绘制。若读者要将衰减速度与自己的成本估计比较，就需要每个成本水平的具体值；从曲线上读取并不等同于拥有这些数值。此处会打印所有水平，而非使用 Polars 默认的十行，因此决定曲线是否在网格内降至零的最高成本水平不会被省略。
 
 # %% tags=["results"]
 if cost_df.is_empty():
@@ -364,8 +286,7 @@ if not cost_df.is_empty():
         ax.plot(subset["cost_bps"].to_list(), subset["sharpe"].to_list(), marker="o", label=alloc)
 
     ax.axhline(0, color=COLORS["recede"], linestyle="--", alpha=0.7)
-    # The declared level, so the reader can see which part of the curve the rest of
-    # the case study was run on and which part is the counterfactual.
+    # 标出声明的成本水平，让读者看清本案例其余部分采用曲线中的哪一段，以及哪些部分属于反事实。
     declared_bps = bt_config.commission_bps + bt_config.slippage_bps
     ax.axvline(declared_bps, color=COLORS["amber"], linestyle=":", alpha=0.8)
     ax.annotate(
@@ -384,9 +305,7 @@ if not cost_df.is_empty():
         subtitle="Validation months; the strategy is unchanged, only what it pays to trade",
     )
     ax.legend(frameon=False)
-    # No tight_layout(): matplotlibrc sets `figure.constrained_layout.use: True` repo-wide,
-    # and calling tight_layout() over it makes matplotlib switch layout engines and say so in
-    # a stderr block under the figure.
+    # 不调用 tight_layout()：仓库范围内的 matplotlibrc 将 `figure.constrained_layout.use: True` 设为默认值；在此基础上调用 tight_layout() 会使 matplotlib 切换布局引擎，并在图下方的 stderr 区块中输出提示。
     show_with_alt(
         fig,
         "Line chart of validation Sharpe against the total commission and slippage "
@@ -398,25 +317,14 @@ if not cost_df.is_empty():
     )
 
 # %% [markdown]
-# ## What this notebook establishes, and what it does not
+# <a id="what-this-notebook-establishes-and-what-it-does-not"></a>
 #
-# The curve is a statement about one strategy, not about the surface. It re-runs the
-# single highest-Sharpe validation run at each cost level, so it answers how *that*
-# result would have moved had execution been priced differently. It does not say
-# whether a different strategy would have been chosen under a different cost
-# assumption, which is a larger question: the selection that produced this run was
-# itself made on results charged at the declared level.
+# ## 本笔记本能够证明什么，不能证明什么
 #
-# The height of the curve carries the selection of every stage before it and should
-# not be read as an estimate of what the strategy would earn. The slope is the part
-# that is this notebook's own, and it is what the strategy analysis notebook uses.
+# 这条曲线说明的是一个策略的表现，而非整个结果面。它在每个成本水平下重新运行验证集 Sharpe 最高的单个策略，因此回答的是：若执行成本不同，*该策略*的结果会如何变化。它并未说明不同成本假设会不会选出另一种策略——这是更大的问题，因为产生当前运行的筛选本身，就是依据声明成本水平下的结果进行的。
 #
-# These are validation months throughout. Nothing here reads or selects on the holdout
-# period, which stays untouched until the strategy analysis notebook.
+# 曲线高度继承了之前每个阶段的选择结果，不应将其解读为策略未来收益的估计。斜率才是本笔记本独有的信息，也是策略分析笔记本所使用的信息。
 #
-# **Next:** [`15_holdout_predictions`](15_holdout_predictions.ipynb), which refits the
-# configuration swept above on the history before the holdout window;
-# [`16_holdout_backtest`](16_holdout_backtest.ipynb) trades it, and
-# [`17_strategy_analysis`](17_strategy_analysis.ipynb) reads this sweep back alongside the
-# holdout. Risk management is no longer next: it ran before this notebook, and its result
-# is one of the stages the selection above drew from.
+# 所有结果均来自验证月份。此处不会读取留出期，也不会据其进行选择；留出期会一直保持未触碰状态，直到策略分析笔记本使用。
+#
+# **接下来：**[`15_holdout_predictions`](15_holdout_predictions.ipynb) 会使用留出窗口之前的历史数据重新拟合上方扫描的配置；[`16_holdout_backtest`](16_holdout_backtest.ipynb) 会对其进行交易回测；[`17_strategy_analysis`](17_strategy_analysis.ipynb) 会将本次扫描与留出期结果一起读取。风险管理不再是下一步：它已在本笔记本之前运行，其结果也是上方筛选所依据的阶段之一。

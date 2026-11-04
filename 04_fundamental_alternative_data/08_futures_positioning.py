@@ -14,60 +14,60 @@
 # ---
 
 # %% [markdown]
-# # Futures Positioning: CFTC Commitment of Traders Analysis
+# <a id="futures-positioning-cftc-commitment-of-traders-analysis"></a>
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: Section 4.3 (Fundamentals Across the Asset-Class Spectrum)
+# # 期货持仓：CFTC Commitments of Traders 分析
 #
-# ## Purpose
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.3 节（跨资产类别的基本面数据）
 #
-# In a futures market every long position is somebody's short, so the aggregate is always zero
-# and tells you nothing. What is informative is *who* is on each side. The Commodity Futures
-# Trading Commission requires any trader holding more than a reporting threshold to disclose
-# their positions weekly, sorts them into categories by what kind of firm they are, and publishes
-# the totals for free in the Commitment of Traders report.
+# <a id="purpose"></a>
 #
-# That gives a weekly picture of how each kind of participant is positioned: which way the hedge
-# funds lean, whether the physical producers are hedged more than usual, and where the dealers
-# are absorbing the other side. This notebook loads those reports, turns raw contract counts into
-# a comparable measure of how unusual the current positioning is, attaches the date the report
-# became public, and joins it onto futures prices at that date rather than at the date it
-# describes.
+# ## 目的
 #
-# ## Learning Objectives
+# 在期货市场，每个多头头寸都对应另一个人的空头，因此合计始终为零，无法提供信息。真正有信息量的是*谁*站在每一方。美国
+# 商品期货交易委员会要求持仓超过报告门槛的交易者每周披露头寸，按机构类型划分交易者类别，并在免费的 Commitment of Traders
+# 报告中公布各类持仓总量。
 #
-# After completing this notebook, you will be able to:
+# 这些报告每周展示了各类参与者的持仓状况：对冲基金倾向哪一方，实物生产商的套保规模是否高于平常，以及做市商在哪一侧
+# 承接对手盘。本 Notebook 加载这些报告，将原始合约数量转换为可比较的指标，以衡量当前持仓有多异常；随后为报告附上公开
+# 日期，并按该日期而非报告所描述的日期将其连接到期货价格。
 #
-# - Name the trader categories in each of the two report formats and say which kind of firm
-#   each one holds.
-# - Load a product's report history and resolve the several CFTC contract markets that share one
-#   product code down to the one that carries the position.
-# - Turn a net contract count into a rolling z-score, and say what window it is measured against.
-# - Compute the date a report became public and join it onto a daily price series at that date,
-#   so that every session reads only reports already published.
-# - Build a contrarian signal from extreme positioning and a change signal from a weekly move,
-#   with the threshold for the change measured on prior weeks only.
-# - Compare positioning extremes across asset classes and say whether they arrive together.
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# Two free downloads, neither of which needs a key or a subscription. The first is the COT
-# archive; the second is the S&P 500 ETF, whose sessions Part 4 joins the reports onto.
+# 完成本 Notebook 后，你将能够：
+#
+# - 说出两种报告格式中的交易者类别，并说明每类对应哪种机构。
+# - 加载某种产品的报告历史，并从共享同一产品代码的多个 CFTC 合约市场中，识别实际承载该持仓的市场。
+# - 将净合约数转换为滚动 z-score，并说明它对应的窗口。
+# - 计算报告公开日期，并在该日期将报告连接到日价格序列，使每个交易时段只读取此前已发布的报告。
+# - 根据极端持仓构建反向信号，根据周度变动构建变化信号；变化信号的阈值只用此前各周测量。
+# - 比较不同资产类别的持仓极端，并判断它们是否同时出现。
+#
+# <a id="prerequisites"></a>
+#
+# ## 先决条件
+#
+# 需要下载两项免费数据，均不需要密钥或订阅。第一项是 COT 档案；第二项是标普 500 ETF，第 4 部分会按其交易时段连接报告。
 #
 # ```bash
-# python data/futures/positioning/cot_download.py --products ES,CL,GC   # this notebook's subset
-# python data/etfs/market/download.py --symbol SPY                      # the price series
+# python data/futures/positioning/cot_download.py --products ES,CL,GC   # 本 Notebook 使用的子集
+# python data/etfs/market/download.py --symbol SPY                      # 用于连接的价格序列
 # ```
 #
-# ## Cross-References
+# <a id="cross-references"></a>
 #
-# - **Upstream**: `data/futures/positioning/cot_download.py` (CFTC COT reports, weekly, free)
-# - **Downstream**: `08_financial_features/03_structural_cross_instrument_features.py` (sentiment features)
-# - **Related**: [`07_macro_data_alignment`](07_macro_data_alignment.ipynb) (the same publication-date correction on macro series)
+# ## 交叉参考
+#
+# - **上游**：`data/futures/positioning/cot_download.py`（CFTC COT 报告，按周发布，免费）
+# - **下游**：`08_financial_features/03_structural_cross_instrument_features.py`（情绪特征）
+# - **相关内容**：[`07_macro_data_alignment`](07_macro_data_alignment.ipynb)（对宏观序列进行同样的发布日期校正）
 
 # %%
-"""Futures Positioning: CFTC Commitment of Traders Analysis - track institutional positioning for contrarian signals."""
+"""期货持仓：分析 CFTC 交易者持仓报告中的机构持仓，并构建反向信号。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -79,47 +79,40 @@ from data.futures.loader import load_cot
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# Four settings decide what the notebook measures. The z-score window is the one that changes an
-# answer: at fifty-two weekly reports it asks how unusual today's positioning is against the
-# past year, which is short enough to adapt to a changed regime and long enough that a single
-# quarter cannot move the mean far.
+# 四项设置决定 Notebook 测量什么。其中会改变结果的是 z-score 窗口：以 52 份周报为窗口，衡量当前持仓相对于过去一年有多
+# 异常。这个窗口足够短，能适应状态变化；也足够长，不会让单个季度大幅改变均值。
 
 # %% tags=["parameters"]
-EQUITY_PRODUCT = "ES"  # E-mini S&P 500; the worked example throughout
-COMPARISON_PRODUCTS = ["ES", "CL", "GC"]  # equity index, energy, precious metal
-PRICE_PROXY = "SPY"  # ships with the book and trades the US equity calendar the E-mini does
+EQUITY_PRODUCT = "ES"  # E-mini 标普 500；后文贯穿使用的示例产品
+COMPARISON_PRODUCTS = ["ES", "CL", "GC"]  # 股票指数、能源、贵金属
+PRICE_PROXY = "SPY"  # 随书提供，交易日历与 E-mini 一致
 START_DATE = "2020-01-01"
-ZSCORE_WEEKS = 52  # one year of weekly reports
-EXTREME_Z = 2.0  # how many standard deviations counts as extreme positioning
-CHANGE_WINDOW_WEEKS = 26  # window the weekly-change threshold is measured over
-RELEASE_LAG_DAYS = 7  # Tuesday positions, published Friday; usable from the next Tuesday
+ZSCORE_WEEKS = 52  # 52 份周报，即一年
+EXTREME_Z = 2.0  # 判定持仓极端所用的标准差倍数
+CHANGE_WINDOW_WEEKS = 26  # 测量周度变动阈值所用的窗口
+RELEASE_LAG_DAYS = 7  # 周二持仓，周五发布；下周二起可用
 
 # %% [markdown]
-# ## 1. What is in a COT report
+# <a id="1-what-is-in-a-cot-report"></a>
 #
-# Positions are recorded as of the close on **Tuesday** and published on **Friday afternoon**.
-# The report gives, for each trader category, the number of contracts held long and the number
-# held short. The difference is the category's **net position**: positive means the category is
-# collectively long.
+# ## 1. COT 报告包含什么
 #
-# The CFTC publishes two formats, and which one a product gets depends on what it is.
+# 持仓以**周二**收盘时为准，并于**周五下午**发布。报告按交易者类别列出多头和空头合约数。两者之差就是该类别的**净持仓**：
+# 数值为正表示该类别整体为净多头。
 #
-# | Format | Products | Categories |
+# CFTC 发布两种格式，产品使用哪一种取决于它的类型。
+#
+# | 格式 | 产品 | 类别 |
 # |--------|----------|------------|
-# | Traders in Financial Futures | Equity index, rates, currencies | Dealers, asset managers, leveraged money, other reportables, non-reportables |
-# | Disaggregated | Physical commodities | Producers and merchants, swap dealers, managed money, other reportables |
+# | Traders in Financial Futures | 股票指数、利率、货币 | Dealers, asset managers, leveraged money, other reportables, non-reportables |
+# | Disaggregated | 实物商品 | Producers and merchants, swap dealers, managed money, other reportables |
 #
-# The category names differ but the roles line up. **Dealers** and **swap dealers** are
-# intermediaries: they take the other side of what their clients want and hedge the residue.
-# **Asset managers** are long-only institutions whose positions move with allocation decisions
-# rather than with views on the next few weeks. **Leveraged money** and **managed money** are
-# hedge funds and commodity trading advisors, the participants who take directional risk
-# deliberately and who unwind it quickly. **Producers and merchants** hedge physical inventory,
-# which is why a commodity's commercial category is read as informed about that commodity.
+# 类别名称不同，但各自承担的角色相近。**Dealers** 和 **swap dealers** 是中介机构：它们承接客户所需头寸的另一侧，并对剩余
+# 风险进行套保。**Asset managers** 是只做多的机构，其持仓随资产配置决策变化，而不是随对未来几周的看法变化。**Leveraged
+# money** 和 **managed money** 指对冲基金和商品交易顾问，这些参与者有意承担方向性风险，并会迅速平仓。**Producers and
+# merchants** 对冲实物库存，因此通常认为商品的商业类别掌握该商品的相关信息。
 #
-# The reading that follows from this is that an extreme in the speculative category is worth
-# attention: hedge funds crowded on one side have no one left to buy from, and the position has
-# to be unwound eventually.
+# 由此可知，投机类持仓达到极端时值得关注：对冲基金若集中在同一侧，便没有其他交易者可供其买入，最终必须平仓。
 
 # %%
 covered = {
@@ -153,29 +146,25 @@ print(f"Of the ones listed here, unmapped: {catalogue['description'].is_null().s
 catalogue
 
 # %% [markdown]
-# ## 2. Loading a product, and the duplicate rows
+# <a id="2-loading-a-product-and-the-duplicate-rows"></a>
 #
-# The CFTC reports on **contract markets**, not on the ticker a trader thinks in. Several
-# distinct contract markets map to one product code: the E-mini S&P 500 shares its code with a
-# smaller related contract, and crude oil with more than one delivery specification. The
-# downloader writes them all, so a product's history has more than one row on many report dates.
+# ## 2. 加载产品数据及重复行
 #
-# Leaving them in would double-count the position and make any statistic over the series
-# meaningless. The rule used here is to keep, on each date, the row with the largest open
-# interest, which is the market that actually carries the position. What makes that safe rather
-# than convenient is that the choice has to be *stable*: if the largest market changed from week
-# to week, the resulting series would be jumping between contracts and its week-over-week changes
-# would be fiction.
+# CFTC 报告按**合约市场**列示，而不是按交易者习惯使用的股票代码列示。多个不同合约市场可能映射到同一个产品代码：E-mini
+# 标普 500 与一个规模更小的相关合约共用代码，原油也有多个交割规格。下载器会写入所有这些市场，因此许多报告日期上同一
+# 产品的历史记录不止一行。
 #
-# The loader carries no contract-market identifier, so stability cannot be read off directly.
-# What can be measured is the margin: how many times larger the kept market is than the one
-# dropped beside it. A margin that never narrows toward one makes a change of rank implausible,
-# which is evidence and not proof.
+# 若保留这些行，就会重复计算持仓，并使序列上的任何统计量失去意义。这里采用的规则是：每个日期只保留未平仓合约量最大的那一
+# 行，因为该市场才真正承载了持仓。选择规则必须*稳定*，这样做才安全，而不只是方便：若最大市场每周都在变化，生成的序列就
+# 会在不同合约之间跳转，其周环比变化也会变成虚构结果。
+#
+# 加载器没有提供合约市场标识符，因此无法直接判断市场选择是否稳定。可以测量的是两者的差距：保留市场的未平仓合约量是相邻
+# 被舍弃市场的多少倍。如果这个倍数始终没有接近 1，排名发生变化的可能性就很低；这是证据，但不是证明。
 
 
 # %%
 def keep_deepest_market(reports: pl.DataFrame) -> pl.DataFrame:
-    """One row per report date: the contract market carrying the most open interest."""
+    """每个报告日期保留一行：未平仓合约量最大的合约市场。"""
     return (
         reports.sort(["product", "report_date", "open_interest"], descending=[False, False, True])
         .unique(subset=["product", "report_date"], keep="first")
@@ -209,21 +198,22 @@ print(f"Median margin: {margins['margin'].median():.1f}x")
 margins.sort("margin").head(3)
 
 # %% [markdown]
-# ### The columns
+# <a id="the-columns"></a>
 #
-# The loader derives a net column for each category, which is the only column most analysis uses.
+# ### 各列含义
 #
-# | Column | What it holds |
+# 加载器为每个类别计算一个净持仓列，这是大多数分析唯一使用的列。
+#
+# | 列 | 含义 |
 # |--------|---------------|
-# | `open_interest` | Contracts outstanding across all traders |
-# | `lev_money_long`, `lev_money_short` | Hedge fund positions, gross |
-# | `lev_money_net` | Hedge funds long minus short |
-# | `asset_mgr_net` | Asset managers long minus short |
-# | `dealer_net` | Dealers long minus short |
+# | `open_interest` | 所有交易者持有的未平仓合约总量 |
+# | `lev_money_long`, `lev_money_short` | 对冲基金多头和空头持仓，未扣减 |
+# | `lev_money_net` | 对冲基金多头减去空头 |
+# | `asset_mgr_net` | 资产管理机构多头减去空头 |
+# | `dealer_net` | 做市商多头减去空头 |
 #
-# A commodity's report uses `managed_money_net` for the speculative category rather than
-# `lev_money_net`, which is a naming difference and not a difference in what is measured, so the
-# comparison in Part 6 renames it.
+# 商品报告用 `managed_money_net` 而不是 `lev_money_net` 表示投机类别的持仓。这只是命名不同，测量内容并无差别，因此第 6
+# 部分会将列名统一。
 
 # %%
 equity.select("report_date", "open_interest", "dealer_net", "asset_mgr_net", "lev_money_net").tail(
@@ -231,28 +221,26 @@ equity.select("report_date", "open_interest", "dealer_net", "asset_mgr_net", "le
 )
 
 # %% [markdown]
-# ## 3. From contracts to something comparable
+# <a id="3-from-contracts-to-something-comparable"></a>
 #
-# A net position of two hundred thousand contracts means nothing on its own. It is large or
-# small only against how large that category's position usually is, and open interest grows over
-# the years, so even the same number means something different a decade apart. The standard
-# correction is a rolling z-score: how many standard deviations today's net position sits from
-# its own average over the last year.
+# ## 3. 将合约数转换为可比较的指标
 #
-# Two details decide what the number means. The window is counted in **reports**, and reports are
-# weekly, so fifty-two of them is a year. And the window ends on the current report, which is
-# available at the moment the score is computed, so including it introduces no look-ahead; it
-# only means a single extreme reading pulls its own mean slightly toward itself.
+# 净持仓为 20 万份合约本身并不能说明什么。只有与该类别通常持仓规模相比，才能判断它是大还是小；未平仓合约量会逐年增长，
+# 因此同一个数值在相隔十年的两个时期含义也不同。常用的校正方法是滚动 z-score：衡量今天的净持仓偏离过去一年自身均值多少
+# 个标准差。
+#
+# 两个细节决定了该数值的含义。窗口按**报告份数**计数，而报告每周发布一次，因此 52 份报告就是一年。窗口在当前报告处结束，
+# 这份报告在计算得分时已经可用，所以纳入它不会造成前视偏差；这只意味着某个极端读数会稍微把自己的均值拉向自身。
 
 
 # %%
 def add_positioning_zscore(reports: pl.DataFrame, net_column: str, window: int) -> pl.DataFrame:
-    """Add the rolling z-score of `net_column` over the trailing `window` reports."""
+    """基于最近 `window` 份报告，为 `net_column` 添加滚动 z-score。"""
     mean = pl.col(net_column).rolling_mean(window)
     std = pl.col(net_column).rolling_std(window)
     return reports.with_columns(
-        # A window in which the position never moved has no scale to measure against, so the
-        # score is undefined rather than zero: zero would read as "exactly average".
+        # 如果窗口内持仓从未变化，就没有可供比较的尺度，因此得分应为未定义，而不是零；
+        # 零会被理解为“恰好等于平均值”。
         pl.when(std > 0)
         .then((pl.col(net_column) - mean) / std)
         .otherwise(None)
@@ -290,7 +278,7 @@ fig.add_trace(
         mode="lines",
         line=dict(color=COLORS["blue"], width=1.5),
         fill="tozeroy",
-        fillcolor="rgba(10, 22, 40, 0.15)",  # translucent COLORS["blue"]
+        fillcolor="rgba(10, 22, 40, 0.15)",  # 半透明的 COLORS["blue"]
     ),
     row=1,
     col=1,
@@ -322,32 +310,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two panels are the same data and answer different questions. The upper one says the
-# position is short and roughly how short; the lower one says whether it is unusually so. A
-# position that is short every week is not a signal, and the z-score is what turns a level into
-# one.
+# 两个面板展示的是同一组数据，却回答不同问题。上图说明持仓是否为空头以及空头规模大致多大；下图说明空头程度是否异常。
+# 如果每周都持有空头，这本身不是信号；z-score 才能把持仓水平转化为信号。
 
 # %% [markdown]
-# ## 4. When the report becomes usable
+# <a id="4-when-the-report-becomes-usable"></a>
 #
-# The report describes Tuesday and is published on Friday afternoon, after the close in most
-# markets a US-hours strategy trades. Anything that reads it on its Tuesday date is reading a
-# number three days before it existed, and a strategy backtested that way trades on positions
-# that had not been disclosed.
+# ## 4. 报告何时可用
 #
-# The correction is the same as the macro one in the previous notebook: give every report the
-# date it became usable, and join on that. The lag used here is seven days, taking Tuesday to
-# the following Tuesday. Two days of that are slack rather than schedule. One covers the Friday
-# release landing after the close, so a same-day rule would have the strategy trading on a
-# report it could not have read. The other covers the CFTC's own holiday policy, which pushes a
-# release to the next business day whenever a federal holiday falls inside the report week, so
-# some Friday releases arrive on the Monday.
+# 报告描述周二的持仓，并在周五下午发布，此时大多数按美国交易时段运行的市场已经收盘。若按周二日期读取报告，就会提前三天
+# 读取当时尚不存在的数值；按这种方式回测的策略，交易的是尚未披露的持仓。
 #
-# **This is a schedule bound rather than a recorded release date.** The downloaded reports carry
-# no publication timestamp, so the correction is an assumption about when each one appeared, made
-# deliberately late. Where a feed does carry release timestamps, join on those instead; where it
-# does not, a bound that is a day or two conservative costs a little signal and an aggressive one
-# costs the validity of the whole backtest.
+# 修正方法与上一个 Notebook 中的宏观数据相同：为每份报告标出其可用日期，并按该日期连接。这里使用 7 天滞后，即从周二到下
+# 一个周二。其中两天是额外缓冲，并非日程本身所需的时间：一天用于覆盖周五收盘后才发布的情况，否则按同日交易的规则会让
+# 策略交易一份它还无法读取的报告；另一天用于覆盖 CFTC 的假日政策——报告周内若遇联邦假日，发布日期会推迟到下一个工作日，
+# 因此有些报告会从周五延至周一。
+#
+# **这是发布日程的边界，而非记录下来的实际发布日期。**下载的报告没有发布时间戳，因此这里假设报告何时出现，并刻意取较晚
+# 的时间。若数据源提供发布时间戳，就应按时间戳连接；若没有，取晚一两天的边界只会损失少量信号，而取值过早则会使整个回测
+# 失去效力。
 
 # %%
 equity = equity.with_columns(
@@ -356,13 +337,10 @@ equity = equity.with_columns(
 equity.select("report_date", "available_from", "lev_money_net", "lev_money_net_zscore").tail(5)
 
 # %% [markdown]
-# Joining onto prices is where the date does its work. The price series used here is the S&P 500
-# ETF rather than the E-mini itself: the two track the same index, the ETF's sessions are the US
-# equity trading calendar an E-mini strategy trades on, and its download is free, whereas the
-# CME futures panel needs a paid market-data subscription. A backward as-of join on
-# `available_from` gives each session the most recent report that had been published by then, so
-# a session late in the week still carries the previous week's report until the new one clears
-# its lag.
+# 将报告连接到价格时，发布日期才真正发挥作用。这里使用标普 500 ETF，而不是 E-mini 期货本身：两者跟踪同一指数；E-mini
+# 策略使用的美国股票交易日历与 ETF 的交易时段一致；而 ETF 数据可免费下载，CME 期货面板则需要付费市场数据订阅。按
+# `available_from` 做向后 as-of 连接，会为每个交易时段匹配当时已经发布的最新报告，因此在一周后半段，新报告尚未度过其
+# 滞后期时，连接结果仍会使用上一周的报告。
 
 # %%
 prices = (
@@ -388,30 +366,27 @@ print(
 sessions.tail(8)
 
 # %% [markdown]
-# The median age of the attached report is what the join costs: on any given session the newest
-# available positioning is about a week old, and that is a property of the data rather than
-# something the pipeline can improve.
+# 连接的代价体现在所附报告的中位数年龄上：任一交易时段可用的最新持仓信息大约已有一周时间。这是数据本身的属性，流程无法
+# 消除。
 
 # %% [markdown]
-# ## 5. Two signals, and one threshold that has to be measured carefully
+# <a id="5-two-signals-and-one-threshold-that-has-to-be-measured-carefully"></a>
 #
-# A **contrarian** signal fades an extreme: the signal is short when the speculative category is
-# crowded long, and long when it is crowded short. A **change** signal reacts to the size of a weekly
-# move rather than the level, on the reading that a large repositioning matters whatever the
-# starting point.
+# ## 5. 两种信号，以及必须谨慎测量的阈值
 #
-# The change signal needs a threshold for what counts as large, and the natural one is the
-# standard deviation of recent weekly changes. That standard deviation has to be measured on
-# weeks *before* the one being tested. A rolling window ending on the current week includes the
-# very change it is judging, which drags the threshold toward whatever value it is being compared
-# with and makes a genuinely large move harder to flag the larger it is.
+# **反向**信号与极端持仓反向：投机类别过度做多时发出做空信号，过度做空时发出做多信号。**变化**信号关注周度变动幅度，
+# 而非持仓水平，因为无论起点如何，大幅调整持仓都值得关注。
+#
+# 变化信号需要一个判定“大幅变动”的阈值，最自然的选择是近期周度变化的标准差。该标准差必须根据待检验周*之前*的数据
+# 测量。若滚动窗口在当前周结束，就会包含正在判断的这次变化；这会把阈值拉向被比较的数值，变动越大，反而越难将它标记为
+# 真正的大幅变动。
 
 
 # %%
 def add_signals(reports: pl.DataFrame, net_column: str) -> pl.DataFrame:
-    """Add a contrarian signal from the z-score and a change signal from the weekly move."""
+    """根据 z-score 添加反向信号，并根据周度变动添加变化信号。"""
     weekly_change = pl.col(net_column).diff()
-    # Shifted by one report, so the threshold is built from weeks strictly before this one.
+    # 向前移动一份报告，因此阈值仅根据当前周之前的数据构建。
     prior_change_std = weekly_change.rolling_std(CHANGE_WINDOW_WEEKS).shift(1)
     return reports.with_columns(
         weekly_change=weekly_change,
@@ -447,11 +422,12 @@ signalled.select(
 ).tail(8)
 
 # %% [markdown]
-# ## 6. Do positioning extremes arrive together?
+# <a id="6-do-positioning-extremes-arrive-together"></a>
 #
-# A contrarian rule applied across several products is only diversifying if the products reach
-# their extremes at different times. If speculative positioning were crowded in equities, energy
-# and metals in the same weeks, the rule would be one bet in three places.
+# ## 6. 持仓极端是否同时出现？
+#
+# 在多个产品上应用反向规则，只有当各产品在不同时间达到极端时，才真正实现了分散。如果股票、能源和金属的投机持仓在同一
+# 周都过度拥挤，那么这个规则只是在三个地方押注同一件事。
 
 # %%
 SPECULATIVE_COLUMN = {"ES": "lev_money_net", "CL": "managed_money_net", "GC": "managed_money_net"}
@@ -505,9 +481,8 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Reading three panels for coincidence is a job for a number rather than an eye. Correlating the
-# three z-score series on the report dates they share says how much a rule applied to all three
-# is really one bet.
+# 判断三张图中的极端是否同时出现，应依靠数字而不是目测。在共同的报告日期上计算三个 z-score 序列之间的相关性，就能衡量
+# 同时应用于三种产品的规则在多大程度上其实只是同一笔押注。
 
 # %%
 aligned = None
@@ -519,18 +494,19 @@ for product in COMPARISON_PRODUCTS:
 aligned = aligned.drop_nulls()
 
 print(f"Report dates all three products share: {len(aligned):,}")
-# `corr` returns a square frame with no row labels, so the product names are put back on.
+# `corr` 返回的方阵没有行标签，因此需要补回产品名称。
 aligned.select(COMPARISON_PRODUCTS).corr().insert_column(
     0, pl.Series("product", COMPARISON_PRODUCTS)
 )
 
 # %% [markdown]
-# ## 7. Who takes the other side
+# <a id="7-who-takes-the-other-side"></a>
 #
-# Every contract one trader is long, another is short, so the net positions of all the report's
-# categories sum to zero. A financial futures report has five of them: the three plotted below
-# plus other reportables and non-reportables, and those two are large enough that the three alone
-# do not balance. The identity is worth measuring rather than asserting.
+# ## 7. 谁在另一侧持仓
+#
+# 一名交易者做多的每份合约，必然由另一名交易者做空，因此报告中所有类别的净持仓之和为零。金融期货报告有五类：下方绘出的
+# 三类，以及 other reportables 和 non-reportables；这两类的规模足以让其余三类的净持仓之和不为零。值得实际测量这一关系，
+# 而不只是断言它成立。
 
 # %%
 five_category_imbalance = equity.select(
@@ -607,31 +583,22 @@ category_profile = pl.DataFrame(
 category_profile
 
 # %% [markdown]
-# The table settles two things the chart leaves ambiguous. Asset managers hold a long position in
-# every week of the sample, so their sign carries no information and only their size does. And
-# the category that moves most from week to week is not the speculative one but the dealers, who
-# stand between the others and absorb what they do. A feature built on "how much did the
-# speculators move" is therefore measuring a smaller part of the market's movement than its name
-# suggests, and the two categories left off the chart carry the rest.
+# 表格澄清了图表无法明确显示的两点。资产管理机构在样本的每一周都持有多头，因此多空方向本身不含信息，只有持仓规模有。
+# 此外，周度变动最大的不是投机类别，而是处于其他参与者之间、承接其交易的做市商。因此，以“投机者变动了多少”为基础的
+# 特征，实际衡量的市场变动比其名称暗示的更少；图中未显示的另外两类则承载了其余变动。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. A COT report is free, weekly, and the only public record of who holds a futures market's
-#    open interest. Its value is in the split between categories, since the aggregate net
-#    position is zero by construction.
-# 2. A product code covers several CFTC contract markets, so a downloaded history has duplicate
-#    report dates. Resolve them by a stated rule and check that the rule is stable over time; a
-#    series that alternates between contract markets has week-over-week changes that mean
-#    nothing.
-# 3. A raw net position is not comparable across time or products. A rolling z-score over a
-#    stated number of reports is, and the window has to be named in reports rather than in days,
-#    because the reports are the grid.
-# 4. Positions are as of Tuesday and published on Friday. Attach the date the report became
-#    usable and join on that, or the backtest trades on disclosures that had not been made.
-# 5. A threshold measured on a window that includes the observation it is judging is
-#    self-referential: the larger the move, the more it raises its own bar. Shift the window.
-# 6. The intermediary category moves most. Dealers stand between the other participants and
-#    absorb what they do, so a feature built only on speculative positioning measures less of the
-#    market's movement than its name suggests. All five categories sum to zero; any three of them
-#    do not.
+# ## 核心要点
+#
+# 1. COT 报告每周免费发布，是唯一公开说明谁持有期货市场未平仓合约的记录。它的价值在于各类别的持仓划分，因为所有类别净
+#    持仓之和按定义为零。
+# 2. 一个产品代码可能对应多个 CFTC 合约市场，因此下载的历史数据会有重复报告日期。应按明确规则去重，并检查该规则是否始终
+#    稳定；若序列在不同合约市场之间切换，周环比变化就没有意义。
+# 3. 原始净持仓无法跨时间或跨产品比较。按明确报告份数计算的滚动 z-score 可以比较；窗口应按报告数而非天数命名，因为报告
+#    本身才是数据网格。
+# 4. 持仓截至周二，报告在周五发布。应附上报告可用日期并按该日期连接，否则回测交易的就是尚未披露的持仓。
+# 5. 若测量阈值的窗口包含正在判断的观测，阈值就会自我参照：变动越大，它把自己的门槛抬得越高。应将窗口向前移动。
+# 6. 中介类别的变动最大。做市商处于其他参与者之间并承接其交易，因此只依据投机持仓构建的特征，衡量的市场变动比其名称暗示
+#    的更少。五个类别的净持仓之和为零；任取其中三个都不会。

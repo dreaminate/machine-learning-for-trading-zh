@@ -14,48 +14,57 @@
 # ---
 
 # %% [markdown] tags=[]
-# # US Equities — Exploratory Data Analysis
+# <a id="us-equities--exploratory-data-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # 美国股票——探索性数据分析
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Profile the **US equities panel**: its schema, its price conventions, and — the part
-# that decides whether it can carry a backtest — the shape of its coverage through time.
+# <a id="purpose"></a>
 #
-# The panel is sourced from the legacy Quandl WIKI end-of-day file: community-maintained,
-# free, and discontinued in March 2018. That provenance is not trivia. It determines what
-# the panel can and cannot tell us, and this notebook's job is to find out which.
+# ## 目的
 #
-# ## Learning objectives
+# 概览**美国股票面板**：检查其数据结构、价格口径，以及决定其能否用于回测的关键因素——覆盖范围随时间
+# 如何变化。
 #
-# - Load the panel via `data.load_us_equities` and inspect its canonical schema.
-# - Distinguish raw from split/dividend-adjusted price columns.
-# - Chart how many symbols the panel covers in each year, and when symbols enter and leave it.
-# - Read the coverage chart as evidence about the *data collection process*, not about the market.
-# - Check OHLC invariants and null rates across the full panel.
+# 该面板来自旧版 Quandl WIKI 日终文件：由社区维护、免费提供，并于 2018 年 3 月停止更新。这个来源信息并非
+# 无关紧要，它决定了面板能告诉我们什么、不能告诉我们什么；本 Notebook 就是要弄清这一点。
 #
-# ## How this notebook relates to `15_survivorship_bias_detection`
+# <a id="learning-objectives"></a>
 #
-# This notebook establishes **what is in the file**. It ends by surfacing one anomaly in the
-# coverage record that it deliberately does not resolve.
+# ## 学习目标
 #
-# `15_survivorship_bias_detection` picks that anomaly up and asks the follow-on question:
-# *given what the panel records about symbols that leave it, how wrong is a backtest that
-# ignores them?* Read this one first; it is the shorter one, and it sets up the problem.
+# - 通过 `data.load_us_equities` 加载面板，并检查其规范数据结构。
+# - 区分原始价格列与经过拆股/股息调整的价格列。
+# - 绘制面板每年覆盖的代码数量，以及各代码进入和退出面板的时间。
+# - 将覆盖图解读为关于*数据采集过程*的证据，而非关于市场本身的证据。
+# - 检查整个面板的 OHLC 不变量和空值率。
 #
-# ## Book reference
+# <a id="how-this-notebook-relates-to-15_survivorship_bias_detection"></a>
 #
-# §2.2, "The asset-class market data landscape" - the equities part of it.
+# ## 本 Notebook 与 `15_survivorship_bias_detection` 的关系
 #
-# ## Prerequisites
+# 本 Notebook 用于确认**文件中实际包含什么**。结尾会揭示覆盖记录中的一个异常，但有意不在此处解释。
 #
-# `data` package on `PYTHONPATH`; the panel's parquet present at
-# `ML4T_DATA_PATH/equities/market/us_equities/`. Run
-# `python data/equities/market/us_equities/download.py` if missing.
+# `15_survivorship_bias_detection` 会进一步研究这一异常，并提出后续问题：*根据面板记录的退出代码信息，忽略
+# 这些代码的回测会偏离多少？* 建议先读本 Notebook；它篇幅较短，也为后续问题作了铺垫。
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+#
+# §2.2，“The asset-class market data landscape”中的股票部分。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# 将 `data` 包加入 `PYTHONPATH`；面板 Parquet 文件应位于
+# `ML4T_DATA_PATH/equities/market/us_equities/`。如果缺少该文件，运行
+# `python data/equities/market/us_equities/download.py` 下载。
 
 # %% tags=[]
-"""US Equities — Exploratory data analysis of the US equities panel."""
+"""美国股票——美国股票面板探索性数据分析。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -66,11 +75,13 @@ from utils.data_quality import check_ohlc_invariants
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all symbols; a positive value subsets for fast execution
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
+MAX_SYMBOLS = 0  # 0 表示全部代码；正数表示抽取部分代码以加快执行
 
 # %% [markdown] tags=[]
-# ## 1. Load and inspect
+# <a id="1-load-and-inspect"></a>
+#
+# ## 1. 加载并检查
 
 # %% tags=[]
 wiki = load_us_equities()
@@ -89,27 +100,28 @@ for col, dtype in wiki.schema.items():
     print(f"  {col}: {dtype}")
 
 # %% [markdown] tags=[]
-# ### Raw versus adjusted prices
+# <a id="raw-versus-adjusted-prices"></a>
 #
-# This panel carries **both** price conventions. Which one you reach for is not a
-# style preference — it changes the numbers.
+# ### 原始价格与调整后价格
 #
-# | Column type | Columns | Use for |
+# 该面板同时提供**两种**价格口径。选择哪种口径并非风格偏好之别——它会改变计算结果。
+#
+# | 列类型 | 列 | 用途 |
 # |---|---|---|
-# | Raw | `open`, `high`, `low`, `close`, `volume` | Analysis at actually traded price levels |
-# | Adjusted | `adj_open`, `adj_high`, `adj_low`, `adj_close`, `adj_volume` | Return calculations and backtesting |
+# | 原始 | `open`、`high`、`low`、`close`、`volume` | 按实际成交价格水平进行分析 |
+# | 调整后 | `adj_open`、`adj_high`、`adj_low`、`adj_close`、`adj_volume` | 收益计算与回测 |
 #
-# The adjusted columns are meant to absorb splits and dividends so that a return computed
-# across a corporate action is a return an investor could have earned. Use `adj_*` for
-# returns; use the raw columns when you need the price a trade would have printed at.
+# 调整后价格列用于吸收拆股和股息的影响，使跨越公司行动计算出的收益等于投资者实际可能获得的收益。计算收益时
+# 使用 `adj_*`；需要交易实际成交价格时，则使用原始价格列。
 #
-# The panel also ships the two corporate-action inputs themselves, `ex-dividend` and
-# `split_ratio`, which is what lets `02_corporate_actions` verify the adjustment on a
-# worked example rather than take it on trust. That check passes on AAPL. It does not
-# pass everywhere — see `15_survivorship_bias_detection` §3.
+# 面板还提供两项公司行动原始数据：`ex-dividend` 和 `split_ratio`。因此，`02_corporate_actions` 可以用
+# 一个具体案例验证调整结果，而不是直接假定其正确。AAPL 通过了该检查，但并非所有股票都通过——参见
+# `15_survivorship_bias_detection` §3。
 
 # %% [markdown] tags=[]
-# ## 2. Coverage: the cross-section
+# <a id="2-coverage-the-cross-section"></a>
+#
+# ## 2. 覆盖范围：横截面
 
 # %% tags=[]
 print("=== Coverage ===")
@@ -118,7 +130,7 @@ print(f"Date range: {wiki['timestamp'].min()} to {wiki['timestamp'].max()}")
 print(f"Total rows: {len(wiki):,}")
 
 # %% tags=[]
-# One row per symbol: when it enters the panel, when it leaves, how long it trades.
+# 每个代码一行：记录其进入面板、离开面板的时间，以及持续交易的时长。
 dataset_end = wiki.select(pl.col("timestamp").max()).item()
 
 lifespans = (
@@ -141,27 +153,26 @@ lifespans = (
 )
 
 # %% [markdown] tags=[]
-# Per-symbol coverage distribution — number of trading days and mean adjusted price.
+# 各代码的覆盖分布——交易日数量和调整后价格均值。
 
 # %% tags=[]
 lifespans.select(["days", "avg_price"]).describe()
 
 # %% [markdown] tags=[]
-# ## 3. Coverage through time
+# <a id="3-coverage-through-time"></a>
 #
-# The cross-section above says how many symbols the panel holds *in total*. It says nothing
-# about **when**. The same total is consistent with every symbol being quoted in every year,
-# and with a universe that grows and shrinks as firms list and delist. Those are different
-# datasets and only one of them can carry a backtest.
+# ## 3. 覆盖范围随时间的变化
 #
-# Two views answer this:
+# 上述横截面统计说明面板*总共*包含多少代码，却没有说明**这些代码何时出现**。相同的总数可能意味着每个代码
+# 每年都有报价，也可能意味着资产池会随着公司上市和退市而增减。这代表两种不同的数据集，只有其中一种适合用于
+# 回测。
 #
-# - **Universe size** — how many distinct symbols are quoted in each calendar year.
-# - **Entries and exits** — how many symbols record their *first* observation in each year,
-#   and how many record their *last*.
+# 可以从两个角度回答这个问题：
 #
-# For a panel tracking a real equity market, both flows should run continuously: firms IPO
-# every year, and firms are acquired or fail every year.
+# - **资产池规模**——每个日历年有多少不同代码获得报价。
+# - **进入和退出**——每年有多少代码记录了*首次*观测，以及有多少代码记录了*最后一次*观测。
+#
+# 对于追踪真实股票市场的面板，这两种流动都应持续发生：每年都有公司 IPO，也有公司被收购或倒闭。
 
 # %% tags=[]
 active_by_year = (
@@ -208,14 +219,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# The universe grows for fifty years, peaks, and then declines. A market does not do that.
-# A *data collection process* does. Hold that thought; the next chart names the mechanism.
+# 资产池持续扩大五十年，达到峰值后再缩小。市场本身不会这样变化，*数据采集过程*却可能如此。先记住这一点；
+# 下一张图会指出背后的机制。
 
 # %% tags=[]
 entries = (
     lifespans.group_by("entry_year").agg(pl.len().alias("entries")).rename({"entry_year": "year"})
 )
-# A symbol whose last observation is the panel's last date has not left — it is still quoted.
+# 如果某个代码的最后一次观测日期与面板的最后日期相同，它就尚未退出——该代码仍在报价。
 exits = (
     lifespans.filter(pl.col("leaves_early"))
     .group_by("exit_year")
@@ -279,29 +290,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## 4. What the exit record actually shows
+# <a id="4-what-the-exit-record-actually-shows"></a>
 #
-# Entries run continuously from 1962. Exits do not: **the panel records no symbol leaving
-# before 2014.**
+# ## 4. 退出记录实际说明了什么
 #
-# Firms plainly did exit before 2014 — they were acquired, they went bankrupt, they went
-# private. Enron delisted in 2002. What the chart shows is therefore not a fact about the
-# equity market. It is a fact about the file: **exit information was not being captured until
-# roughly 2014, and started being captured around then.**
+# 进入记录从 1962 年起持续出现，退出记录却并非如此：**面板没有记录任何 2014 年之前退出的代码。**
 #
-# This is the tax on free, community-maintained data. The panel was assembled from the
-# symbols that existed when the project ran, each backfilled to its own IPO. Symbols that had
-# already died were never added, so their disappearance was never recorded. From 2014 the
-# panel is live, so symbols leaving it *are* recorded. Both flows then decay as contributors
-# drift away, until the feed stops in March 2018.
+# 公司显然在 2014 年之前也有退出——它们被收购、破产或私有化。安然在 2002 年退市。因此，图表显示的并非
+# 股票市场本身的事实，而是文件的特征：**退出信息直到约 2014 年才开始被采集。**
 #
-# What follows for a backtest:
+# 这是免费社区维护数据需要付出的代价。该面板根据项目运行时仍存在的代码构建，并将每个代码的历史回溯至其 IPO。
+# 已经消失的代码从未被加入，因此其退出也从未被记录。自 2014 年起，面板开始实时维护，代码退出*会*被记录。
+# 随着贡献者逐渐离开，进入和退出两类记录都随之减少，直到数据源于 2018 年 3 月停止更新。
 #
-# - Before 2014 the panel holds **only firms that survived to 2014**. A 1990s backtest run on
-#   it will not see a single failure, because none are there to see.
-# - From 2014 the panel does record exits, and can support survivorship-aware work.
-# - The absence of exits before 2014 is **absence of evidence**, not evidence that nothing
-#   left. We do not know what left. The panel cannot tell us.
+# 对回测而言，这意味着：
+#
+# - 2014 年之前，面板中**只有存续到 2014 年的公司**。用它进行 20 世纪 90 年代的回测时，不会看到任何失败
+#   公司，因为面板里没有这些记录。
+# - 从 2014 年起，面板会记录退出事件，因此可以用于考虑幸存者偏差的研究。
+# - 2014 年之前没有退出记录，代表**缺乏证据**，而不是没有公司退出的证据。我们不知道哪些公司退出过，面板
+#   无法告诉我们。
 
 # %% tags=[]
 exit_summary = (
@@ -333,7 +341,9 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## 5. Data quality
+# <a id="5-data-quality"></a>
+#
+# ## 5. 数据质量
 
 # %% tags=[]
 null_counts = wiki.null_count()
@@ -362,13 +372,13 @@ for row in invariants.iter_rows(named=True):
     print(f"  {status} {row['check']}: {row['valid_pct']:.2f}%")
 
 # %% [markdown] tags=[]
-# Both checks pass, and neither one would catch the coverage gap in §4. Nulls and OHLC
-# invariants are *within-row* checks: they ask whether each observation is internally
-# consistent. Survivorship is a property of **which rows exist at all**, and no amount of
-# row-level validation will surface a symbol that was never written to the file.
+# 两项检查都通过了，但它们都无法发现 §4 中的覆盖缺口。空值和 OHLC 不变量属于*行内*检查：它们判断每条观测
+# 内部是否一致。幸存者偏差取决于**究竟有哪些数据行存在**，无论进行多少行级验证，都无法找出从未写入文件的代码。
 
 # %% [markdown] tags=[]
-# ## 6. Example: a single symbol
+# <a id="6-example-a-single-symbol"></a>
+#
+# ## 6. 示例：单个代码
 
 # %% tags=[]
 aapl = wiki.filter(pl.col("symbol") == "AAPL").sort("timestamp")
@@ -378,38 +388,33 @@ print(f"Trading days: {len(aapl):,}")
 print(f"Date range: {aapl['timestamp'].min()} to {aapl['timestamp'].max()}")
 
 # %% [markdown] tags=[]
-# Five most recent trading days for AAPL, adjusted prices.
+# AAPL 最近五个交易日的调整后价格。
 
 # %% tags=[]
 aapl.select(["timestamp", "adj_open", "adj_high", "adj_low", "adj_close", "adj_volume"]).tail(5)
 
 # %% [markdown] tags=[]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **Profile the coverage before profiling the rows.** Nulls and OHLC invariants ask whether
-#   each observation is internally consistent. Survivorship is a property of which rows exist
-#   at all, and no within-row check can raise a symbol that was never written to the file.
-# - **Plot both flows, not the total.** A count of symbols per year and a count of first and
-#   last observations per year answer different questions, and it is the second that showed
-#   the exit record switching on partway through the sample. The total is consistent with
-#   either dataset.
-# - **A discontinuity in a data-collection record is not a market event.** Firms were acquired
-#   and did fail throughout this history; the panel simply did not record it until collection
-#   went live. Read a break in coverage as a fact about the file first, and look for the
-#   collection mechanism that produced it.
-# - **Absence of exits is absence of evidence.** For the years before the record starts, this
-#   panel cannot say which symbols left, so it cannot say how wrong a backtest run on it would
-#   be. That is a stronger statement than "the bias is small", and a weaker one than any number.
-# - **Say which price convention a number came from.** Raw prices are what a trade would have
-#   printed at; the adjusted columns are what a return should be computed on. The panel carries
-#   both, and the two disagree across every split and dividend.
+# ## 要点总结
 #
-# **Known limitations.** The panel is the discontinued Quandl WIKI file, so it stops in 2018
-# and nothing here extends past it. Symbols are identified by ticker, which is reused after a
-# delisting, so a long history under one ticker is not proof of one continuous company. And the
-# adjustment columns are taken on trust in this notebook: `02_corporate_actions` checks them on
-# a worked example, and `15_survivorship_bias_detection` finds where the check fails.
+# - **先检查覆盖范围，再检查数据行。** 空值和 OHLC 不变量用于判断每条观测内部是否一致。幸存者偏差取决于
+#   究竟有哪些数据行存在；行内检查无法发现从未写入文件的代码。
+# - **绘制进入和退出两种流动，而不只看总量。** 每年代码数量与每年首次、最后观测数量回答的是不同问题；
+#   正是后者揭示了样本中途才开始记录退出事件。总量数据与这两种不同情况都相容。
+# - **数据采集记录中的断点不是市场事件。** 在这段历史中，公司一直在被收购，也一直有公司倒闭；只是面板直到
+#   数据采集开始实时运行后才记录这些事件。首先应将覆盖范围的断点视为文件本身的特征，再寻找造成这一现象的
+#   采集机制。
+# - **没有退出记录，只能说明缺乏证据。** 对于退出记录开始之前的年份，该面板无法说明哪些代码曾退出，因此也
+#   无法说明基于它运行的回测会错多少。这比“偏差很小”更有力，却又没有任何具体数值那么确定。
+# - **说明数值采用了哪种价格口径。** 原始价格对应实际成交价；调整后价格列用于计算收益。面板同时提供两种
+#   价格口径，而拆股和股息都会使两者产生差异。
 #
-# **Next**: `02_corporate_actions` validates the adjustment factors behind the `adj_*` columns
-# on a worked example. `15_survivorship_bias_detection` takes the coverage finding and asks how
-# much a backtest that ignores the leavers gets wrong. **Book reference**: §2.2.
+# **已知局限。** 面板来自已停止维护的 Quandl WIKI 文件，因此数据截至 2018 年，本 Notebook 中的内容不会
+# 延伸到该日期之后。代码使用 ticker 标识，而 ticker 在退市后可能被复用；因此，同一 ticker 下的长时间历史并不
+# 能证明它属于同一家连续经营的公司。此外，本 Notebook 没有全面核验调整后价格列：`02_corporate_actions` 会用
+# 一个具体案例进行检查，`15_survivorship_bias_detection` 则会指出检查在哪些地方未能通过。
+#
+# **下一步**：`02_corporate_actions` 会用一个具体案例验证 `adj_*` 列背后的调整因子；
+# `15_survivorship_bias_detection` 则基于覆盖范围的发现，研究忽略退出代码的回测会偏离多少。
+# **书中对应内容**：§2.2。

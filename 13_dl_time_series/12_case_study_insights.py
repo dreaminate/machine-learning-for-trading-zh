@@ -14,52 +14,32 @@
 # ---
 
 # %% [markdown]
-# # What the architectures did across the book's case studies
+# <a id="what-the-architectures-did-across-the-books-case-studies"></a>
 #
-# **Docker image**: `ml4t`
+# # 各种架构在本书案例研究中的表现
 #
-# Every notebook in this chapter demonstrated an architecture on one split of one
-# panel, and each said in its own words that a single split cannot rank
-# architectures. This notebook is where the ranking question is actually asked. It
-# reads the registry - the stored results of walk-forward runs on whichever case
-# studies carry deep-learning pipelines - and compares LSTM, NLinear, TSMixer,
-# TCN and PatchTST against each other and against the linear baseline of Chapter 11,
-# the gradient-boosted models of Chapter 12, and the tabular network TabM.
+# **Docker 镜像**：`ml4t`
 #
-# Nothing here is trained. Every number is read from runs that already happened, which
-# is why this is the only place in the chapter where a comparison spans datasets, and
-# why the per-case-study detail lives elsewhere, in
-# `case_studies/{cs}/11_model_analysis.py`.
+# 本章的每个 notebook 都在一个面板的一次切分上演示某种架构，并各自指出单次切分无法对架构进行排名。这个 notebook 才真正提出排名问题。它读取注册表——包含深度学习流程所覆盖案例研究的 walk-forward 运行结果——并比较 LSTM、NLinear、TSMixer、TCN 和 PatchTST 彼此之间的表现，以及它们与第 11 章线性基线、第 12 章梯度提升模型和表格网络 TabM 的表现。
 #
-# **Two things to hold on to while reading.** Each comparison is restricted to
-# configurations that covered the same folds and the same number of days, so a model
-# evaluated on an easier or shorter window cannot win by that alone. And a spread of
-# per-fold results is a description of the folds, not a confidence interval - the HAC
-# intervals on daily IC are the uncertainty estimate, and the fold violins are not.
+# 此处不会训练任何模型。所有数值都来自已经完成的运行，因此这里是本章唯一进行跨数据集比较的位置；各案例研究的详细分析则位于 `case_studies/{cs}/11_model_analysis.py`。
 #
-# **Learning objectives**
+# **阅读时要记住两点。** 每项比较仅纳入覆盖相同折数和相同天数的配置，避免某个模型仅凭评估窗口更容易或更短而占优。其次，各折结果的分布只是对这些折的描述，并非置信区间——日 IC 的 HAC 区间才是不确定性估计，小提琴图并不是。
 #
-# - Read an average daily Spearman IC with a HAC 95 % interval and say what the
-#   interval does and does not cover.
-# - Trace the architecture-by-case-study coverage map, and notice which cells are
-#   empty before reading the ones that are full.
-# - Read per-fold distributions, checkpoint trajectories and conformal coverage as
-#   diagnostics of a run rather than as scores.
-# - Compare deep learning against the strongest tabular family on shared timestamps,
-#   and say why a point-estimate difference is not a test.
-# - Place each architecture in its class - recurrent, MLP-style, convolutional,
-#   attention - and ask whether the class explains more than the individual model.
+# **学习目标**
 #
-# **Book reference**: Section 13.7 (A practical framework) and Section 13.9
-# (Case study insights).
+# - 解读带 HAC 95% 区间的日均 Spearman IC，并说明该区间涵盖和不涵盖什么。
+# - 检查各架构与各案例研究的覆盖图，先留意哪些单元格为空，再查看有结果的单元格。
+# - 将各折分布、检查点轨迹和 conformal 覆盖率视为运行诊断，而非模型得分。
+# - 在共享时间戳上比较深度学习与最强表格模型家族，并说明为何点估计差异并非统计检验。
+# - 将每种架构归入相应类别——循环、MLP 类、卷积、注意力——并考察类别能否比单个模型更好地解释结果。
 #
-# **Prerequisites**: each case study's per-architecture training notebooks
-# (`dl_lstm.py`, `dl_nlinear.py`, `dl_tsmixer.py`, `dl_tcn.py`, `dl_patchtst.py`)
-# have populated that study's `run_log/registry.db` for the `deep_learning` family. The
-# linear, GBM, and TabM baselines come from Ch11-Ch12 pipelines.
+# **书中对应内容**：第 13.7 节（实践框架）和第 13.9 节（案例研究洞察）。
+#
+# **预备条件**：每个案例研究的各架构训练 notebook（`dl_lstm.py`、`dl_nlinear.py`、`dl_tsmixer.py`、`dl_tcn.py`、`dl_patchtst.py`）已将 `deep_learning` 家族的运行结果写入各自的 `run_log/registry.db`。线性模型、GBM 和 TabM 基线来自第 11–12 章的流程。
 
 # %%
-"""Case Study Insights: Deep Learning cross-case-study registry aggregation."""
+"""案例研究洞察：汇总各案例研究的深度学习注册表结果。"""
 
 import warnings
 
@@ -67,8 +47,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-# ml4t.diagnostic dlopens cudart; load torch first so its bundled CUDA
-# runtime wins. Same precedence pattern as case_studies/utils/model_analysis.py.
+# ml4t.diagnostic 会通过 dlopen 加载 cudart；先加载 torch，可使其捆绑的 CUDA
+# runtime 优先使用。与 case_studies/utils/model_analysis.py 中的优先级处理方式相同。
 import torch  # noqa: F401
 from IPython.display import Markdown, display
 from matplotlib.colors import LinearSegmentedColormap
@@ -102,13 +82,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_diverging, ml4t_palette, show_with_alt
 
 # %% [markdown]
-# One warning is silenced, by message and module rather than by a blanket filter.
-# polars cannot verify that a frame is sorted once `by` groups are given, and says so
-# on every grouped `join_asof`. `case_studies/utils/conformal.py` sorts by entity and
-# step itself immediately before each of those joins, which is exactly the
-# precondition the warning is about, so the warning reports a check polars could not
-# perform rather than a problem. Every other warning, from that module or anywhere
-# else, still reaches the output.
+# 此处仅按具体消息和模块屏蔽一条警告，而非使用全局过滤器。指定 `by` 分组后，polars 无法验证数据框是否已排序，因此每次分组 `join_asof` 都会发出提示。`case_studies/utils/conformal.py` 会在每次连接前按实体和步数自行排序，正好满足警告所指的前置条件；因此，该警告只表示 polars 无法执行这一检查，并非实际问题。该模块或其他位置产生的所有其他警告仍会输出。
 
 # %%
 warnings.filterwarnings(
@@ -129,15 +103,12 @@ set_global_seeds(SEED)
 
 
 # %% [markdown]
-# **Architecture helper**: maps registry `config_name` values to the display
-# names used across every downstream table and figure so the four LSTM
-# variants collapse to a single `LSTM` row and the per-architecture grids
-# stay consistent.
+# **架构辅助函数**：将注册表中的 `config_name` 映射为所有下游表格和图形使用的显示名称，使四种 LSTM 变体合并为单个 `LSTM` 行，并保持各架构网格一致。
 
 
 # %%
 def architecture(config_name: str) -> str:
-    """Display name for a DL config_name (LSTM variants collapse to 'LSTM')."""
+    """深度学习配置的显示名称（各 LSTM 变体统一显示为 'LSTM'）。"""
     if config_name.startswith("lstm"):
         return "LSTM"
     return {"nlinear": "NLinear", "tsmixer": "TSMixer", "tcn": "TCN", "patchtst": "PatchTST"}.get(
@@ -147,8 +118,7 @@ def architecture(config_name: str) -> str:
 
 
 # %% [markdown]
-# Architectural classes support the aggregate comparison, while the complete
-# grid loader keeps missing architectures explicit.
+# 架构类别用于汇总比较，完整网格加载器则明确保留缺失的架构。
 
 # %%
 ARCH_CLASS = {
@@ -166,20 +136,14 @@ dl_grid = collect_grid_per_cs(
 
 
 # %% [markdown]
-# Every comparison below ranks only configurations that covered the same folds and the
-# same number of days, so a model evaluated on a shorter or easier window cannot come
-# out ahead on that account.
+# 下方每项比较都只对覆盖相同折数和相同天数的配置进行排名，避免某个模型仅凭评估窗口更短或更容易而占优。
 
 # %% [markdown]
-# ## 1. Scope and Coverage
+# <a id="1-scope-and-coverage"></a>
 #
-# The DL grid varies across the case studies - not every architecture trains
-# on every panel, and US Firm Characteristics (monthly cross-section) carries
-# no DL family at all. The headline metric is the average daily Spearman IC
-# with HAC 95 % confidence interval on each case study's primary label
-# (`prediction_metrics.ic_mean_daily`, `ic_ci_lo`, `ic_ci_hi`, `ic_t_hac`).
-# The linear (Ch11), GBM (Ch12), and TabM (`tabular_dl`, Ch12) baselines are
-# loaded so the §5 delta is computable.
+# ## 1. 范围与覆盖情况
+#
+# 各案例研究中的深度学习网格并不相同——并非每种架构都会在每个面板上训练，而且美国公司特征（月度横截面）完全没有深度学习家族。主要指标是各案例研究主标签的日均 Spearman IC 及其 HAC 95% 置信区间（`prediction_metrics.ic_mean_daily`、`ic_ci_lo`、`ic_ci_hi`、`ic_t_hac`）。同时载入线性基线（第 11 章）、GBM（第 12 章）和 TabM（`tabular_dl`，第 12 章），以便计算 §5 中的差值。
 
 # %%
 coverage_rows = []
@@ -211,7 +175,7 @@ print("DL architecture coverage per case study (primary label):")
 coverage_df
 
 # %%
-# Architecture × CS availability matrix at the primary label
+# 主标签上的架构 × 案例研究覆盖矩阵
 all_archs_sorted = ["LSTM", "NLinear", "TSMixer", "TCN", "PatchTST"]
 avail_rows = []
 for cs in CASE_STUDY_IDS:
@@ -224,12 +188,9 @@ for cs in CASE_STUDY_IDS:
         dl.with_columns(
             architecture=pl.col("config_name").map_elements(architecture, return_dtype=pl.Utf8)
         )
-        # maintain_order on every group_by in this notebook: polars does not preserve
-        # input order across a group_by, so five rendered cells - two tables and three
-        # computed sentences naming case studies - came back in a different order on
-        # each execution with identical data underneath. Nothing about the values
-        # changed, which is what made it hard to see: a real movement and a reshuffle
-        # look the same in a diff.
+        # 本 notebook 的所有 group_by 都设置 maintain_order：polars 不会在 group_by 后保留输入顺序，
+        # 因此即使底层数据相同，五个渲染单元——两张表和三个列出案例研究名称的计算句子——也会在不同运行中顺序变化。
+        # 数值本身并未变化，这使问题难以察觉：真实数值变化和单纯重排在 diff 中看起来相同。
         .group_by("architecture", maintain_order=True)
         .agg(pl.col("ic_mean_daily").max().alias("ic"))
     )
@@ -252,9 +213,7 @@ print(
 avail_pivot.select(["short_name", *all_archs_sorted])
 
 # %% [markdown]
-# Architecture coverage is computed from full-day, exact-fold candidates. A
-# missing family stays missing rather than being filled with a shorter-span or
-# stale candidate.
+# 架构覆盖情况根据完整日期且折数完全一致的候选项计算。缺失的模型家族仍保持缺失，不会用时间跨度较短或已过期的候选项填补。
 
 # %%
 architecture_coverage = (
@@ -263,9 +222,8 @@ architecture_coverage = (
     )
     .group_by("architecture", maintain_order=True)
     .agg(n_case_studies=pl.col("case_study").n_unique())
-    # Ties break on the name. NLinear and LSTM both cover 8 and TCN and PatchTST both
-    # cover 3, and `sort` does not keep tied rows in input order, so without this the
-    # table, the chart's bar order and the sentence built from it permute between runs.
+    # 并列时按名称排序。NLinear 和 LSTM 的覆盖案例数都是 8，TCN 和 PatchTST 都是 3；
+    # `sort` 不会保留并列行的输入顺序，因此若不这样处理，表格、图表柱形顺序以及据此生成的句子都会在运行间发生变化。
     .sort(["n_case_studies", "architecture"], descending=[True, False])
 )
 missing_dl = [
@@ -281,12 +239,11 @@ display(
 architecture_coverage
 
 # %% [markdown]
-# ## 2. Cross-CS Forest of Highest-IC DL Configurations
+# <a id="2-cross-cs-forest-of-highest-ic-dl-configurations"></a>
 #
-# For each DL-covered case study, the architecture and configuration with
-# the highest average daily IC on the primary label is plotted with its HAC
-# 95 % CI. Filled markers indicate $|t_{HAC}| > 2$ (CI excludes zero); open
-# markers indicate the CI overlaps zero.
+# ## 2. 各案例研究中 IC 最高的深度学习配置森林图
+#
+# 对每个有深度学习覆盖的案例研究，绘制其主标签上日均 IC 最高的架构和配置，并显示 HAC 95% 置信区间。实心标记表示 $|t_{HAC}| > 2$（置信区间不含零）；空心标记表示置信区间与零重叠。
 
 # %%
 dl_rank1 = collect_rank1_per_cs(
@@ -342,22 +299,18 @@ display(
 )
 
 # %% [markdown]
-# ## 3. Within-Family Comparison
+# <a id="3-within-family-comparison"></a>
 #
-# Three subsections trace the architecture grid: the highest IC by architecture
-# inside each case study (3a), the aggregate count of which architecture
-# achieves the highest IC (3b), and the per-checkpoint IC trajectory of the
-# highest-IC configuration on each case study (3c).
+# ## 3. 同一模型家族内的比较
+#
+# 三个小节依次考察架构网格：各案例研究中不同架构的最高 IC（3a）、各架构取得最高 IC 的汇总次数（3b），以及各案例研究最高 IC 配置的逐检查点 IC 轨迹（3c）。
 
 # %% [markdown]
-# ### 3a. Architecture × case-study heatmap
+# <a id="3a-architecture--case-study-heatmap"></a>
 #
-# Within each case study, the highest IC achieved by each architecture is shown as a
-# heatmap cell. A blank cell means no eligible run, which covers two situations: the
-# architecture was never trained on that case study, or it was but its runs did not
-# cover the same folds and the same number of days as the rest of the row. Both are
-# coverage facts and neither is a low score, so they stay blank rather than being
-# filled in.
+# ### 3a. 架构 × 案例研究热力图
+#
+# 对每个案例研究，以热力图单元格显示各架构达到的最高 IC。空白单元格表示没有符合条件的运行，可能有两种情况：该架构从未在此案例研究上训练，或虽然训练过，但其运行未覆盖与该行其他配置相同的折数和天数。两者都是覆盖情况，而非低分，因此保留空白，不进行填充。
 
 # %%
 arch_cols = all_archs_sorted
@@ -415,13 +368,11 @@ display(
 )
 
 # %% [markdown]
-# ### 3b. Aggregate: which architecture achieves the highest IC most often
+# <a id="3b-aggregate-which-architecture-achieves-the-highest-ic-most-often"></a>
 #
-# Counting across DL-covered case studies, how often does each architecture
-# achieve the highest IC at the primary label? The bar is annotated with the
-# mean IC of the case studies where the architecture achieves the highest IC
-# (the table above also reports the min/max across those case studies) -
-# magnitudes matter as much as counts.
+# ### 3b. 汇总：哪种架构最常取得最高 IC
+#
+# 在具有深度学习覆盖的案例研究中，各架构在主标签上取得最高 IC 的次数分别是多少？柱形上同时标注了该架构取得最高 IC 的案例研究的平均 IC（上表还列出了这些案例研究中的最小值和最大值）；幅度与次数同样重要。
 
 # %%
 arch_top_counts = (
@@ -476,12 +427,11 @@ display(
 )
 
 # %% [markdown]
-# ### 3c. Checkpoint dynamics
+# <a id="3c-checkpoint-dynamics"></a>
 #
-# For each case study's highest-IC DL configuration, the per-checkpoint
-# (epoch) IC trajectory is plotted with the IQR band across folds. Peaked
-# curves identify clear early-stopping value; flat curves indicate the
-# optimization landscape is benign across the budget.
+# ### 3c. 检查点动态
+#
+# 对每个案例研究中 IC 最高的深度学习配置，绘制逐检查点（epoch）的 IC 轨迹，并叠加各折之间的四分位距（IQR）区间。曲线出现峰值，说明提前停止能发挥明显作用；曲线平坦，则表明在当前预算内优化过程较为平稳。
 
 # %%
 checkpoint_folds = collect_checkpoint_fold_trajectories(dl_rank1)
@@ -558,17 +508,18 @@ peak_text = ", ".join(
 display(Markdown(f"**Computed checkpoint peaks.** Selected median-IC peaks occur at {peak_text}."))
 
 # %% [markdown]
-# ## 4. Stability and Uncertainty
+# <a id="4-stability-and-uncertainty"></a>
 #
-# Average daily IC with HAC CI is the headline metric. Per-fold IC is the
-# stability diagnostic; conformal coverage is the calibration diagnostic.
+# ## 4. 稳定性与不确定性
+#
+# 日均 IC 及其 HAC 置信区间是主要指标；逐折 IC 用于诊断稳定性，conformal 覆盖率用于诊断校准情况。
 
 # %% [markdown]
-# ### 4a. Per-fold IC distribution
+# <a id="4a-per-fold-ic-distribution"></a>
 #
-# For each DL-covered case study, the per-fold IC distribution of the highest-
-# IC configuration is shown as a box-plus-scatter, sorted left-to-right by
-# headline IC.
+# ### 4a. 逐折 IC 分布
+#
+# 对每个有深度学习覆盖的案例研究，以箱线图叠加散点展示最高 IC 配置的逐折 IC 分布，并按主要 IC 从左到右排序。
 
 # %%
 dl_fold = collect_fold_ic_per_cs(dl_rank1)
@@ -601,8 +552,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Fold summaries diagnose stability only. Inference remains attached to the
-# chronological daily IC series, not to the small collection of fold summaries.
+# 各折汇总值仅用于诊断稳定性。统计推断仍基于按时间顺序排列的日 IC 序列，而非少量折汇总值。
 
 # %%
 positive_majority = dl_fold_summary.filter(pl.col("pct_positive") > 0.5)["short_name"].to_list()
@@ -615,26 +565,14 @@ display(
 )
 
 # %% [markdown]
-# ### 4b. Cross-fitted OOF fold calibration at the 90 % nominal level
+# <a id="4b-cross-fitted-oof-fold-calibration-at-the-90--nominal-level"></a>
 #
-# The width measured here is the one the `conformal_weighted` allocator sizes
-# positions with: calibrated per symbol on every residual known at `t - h`,
-# where `h` is the sizing lag in data steps - `max(1, label horizon)`, one step
-# even where the horizon is zero, because the position was chosen before the row
-# that records its outcome - falling back to a quantile
-# pooled over every symbol where one has too few residuals of its own. A
-# decision is covered when its absolute residual falls inside that half-width.
-# A well-calibrated DL signal sits near the diagonal (empirical coverage =
-# nominal level); points below indicate the interval is too narrow, points
-# above that it is too wide. Per-CS interval width is reported in units of the
-# standard deviation of the outcomes it was measured against, so case studies
-# trading different return magnitudes stay comparable.
+# ### 4b. 90% 名义水平下的交叉拟合 OOF 折校准
 #
-# Read it as a diagnostic of residual dispersion, not a guarantee. Split
-# conformal's finite-sample coverage needs the calibration and evaluation
-# residuals to be exchangeable and return residuals are not, each OOF fold can
-# come from a different fitted model, and nothing in the allocation path reads
-# an interval or a coverage level.
+# 此处测量的区间宽度供 `conformal_weighted` 资产配置器用于确定仓位大小：对截至 `t - h` 时已知的每个残差按标的进行校准；其中 `h` 是数据步数上的仓位时滞，即 `max(1, label horizon)`。即使预测期限为零，时滞也至少为一步，因为作出仓位决策时，记录结果的行尚未出现。若某个标的自身的残差数量不足，则回退到基于所有标的合并计算的分位数。绝对残差落在该半宽以内时，决策即视为覆盖。
+# 校准良好的深度学习信号应位于对角线附近（实证覆盖率 = 名义水平）；点位于对角线下方表示区间过窄，位于上方则表示区间过宽。每个案例研究的区间宽度以相应结果的标准差为单位报告，使交易收益量级不同的案例研究仍可比较。
+#
+# 应将此图视为残差离散程度的诊断，而非覆盖率保证。Split conformal 的有限样本覆盖要求校准残差与评估残差可交换，而收益残差并不可交换；此外，每个 OOF 折可能来自不同的拟合模型，资产配置流程也不会读取区间或覆盖水平。
 
 # %%
 conformal_rows = []
@@ -680,13 +618,9 @@ conformal_df.select(
 
 # %%
 def label_placements(x: np.ndarray, y: np.ndarray) -> list[tuple[int, int, str]]:
-    """Offset in points and horizontal alignment for each point's label.
+    """为每个数据点的标签设置偏移量（单位为点）和水平对齐方式。
 
-    Labels are placed to the right of their marker by default. Where a point sits
-    close to its vertical neighbour in both axes, the two alternate sides instead:
-    stacking them vertically collides once several case studies share a narrow
-    coverage band, and pushing each successive label further up walks the topmost
-    one off the axes.
+    默认将标签放在标记右侧。若两个坐标轴上相邻的数据点彼此接近，则让两个标签交替放在左右两侧：当多个案例研究的覆盖率区间很窄时，纵向堆叠会导致标签重叠；而逐个向上推高标签，则会使最上方标签超出坐标轴。
     """
     order = sorted(range(len(y)), key=lambda i: y[i])
     y_span = float(np.ptp(y)) or 1.0
@@ -705,8 +639,7 @@ def label_placements(x: np.ndarray, y: np.ndarray) -> list[tuple[int, int, str]]
 
 
 # %% [markdown]
-# The complete calibration chart is assembled in one rendering cell. The
-# horizontal reference marks the nominal target, not a performance threshold.
+# 完整校准图在同一个渲染单元格中组装。水平参考线表示名义目标，而非性能阈值。
 
 
 # %%
@@ -784,13 +717,11 @@ if not conformal_df.is_empty():
     )
 
 # %% [markdown]
-# ## 5. DL versus Tabular Baselines
+# <a id="5-dl-versus-tabular-baselines"></a>
 #
-# The DL family enters a contested space - for every case study it is
-# compared to the highest-IC tabular configuration across linear, GBM, and
-# TabM. The selected models are rescored over the exact intersection of their
-# evaluation timestamps. The notebook does not infer uncertainty from a small set of
-# fold summaries.
+# ## 5. 深度学习与表格基线比较
+#
+# 深度学习模型进入一个竞争激烈的领域：对每个案例研究，都与线性模型、GBM 和 TabM 中 IC 最高的表格配置比较。所选模型会在评估时间戳的精确交集上重新评分。Notebook 不会根据少量折汇总值推断不确定性。
 
 
 # %%
@@ -813,8 +744,7 @@ def family_rank1_collect(family: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# Apply the same complete-coverage selector to each tabular family before
-# choosing the strongest point estimate within a case study.
+# 对每个表格模型家族使用相同的完整覆盖选择器，再为每个案例研究选出点估计最高的配置。
 
 # %%
 linear_rank1 = family_rank1_collect("linear")
@@ -830,7 +760,7 @@ ic_lookup = {
 
 
 def dl_tabular_delta(cs: str) -> dict | None:
-    """Compare the selected DL row with the strongest tabular family row."""
+    """将选定的深度学习记录与最强表格模型家族记录进行比较。"""
     dl_row = dl_rank1.filter(pl.col("case_study") == cs)
     if dl_row.is_empty():
         return None
@@ -864,9 +794,7 @@ def dl_tabular_delta(cs: str) -> dict | None:
 
 
 # %% [markdown]
-# The comparison selects complete-coverage rows from each family, then
-# computes both point estimates from their shared evaluation timestamps. The
-# table does not estimate uncertainty for the difference between models.
+# 比较时从每个模型家族中选取覆盖完整的记录，再根据双方共享的评估时间戳计算点估计。该表不会估计模型之间差值的不确定性。
 
 # %%
 delta_rows = [entry for cs in CASE_STUDY_IDS if (entry := dl_tabular_delta(cs)) is not None]
@@ -886,14 +814,11 @@ delta_df.select(
 )
 
 # %% [markdown]
-# ### 5a. DL versus highest-IC tabular baseline - scatter
+# <a id="5a-dl-versus-highest-ic-tabular-baseline---scatter"></a>
 #
-# The scatter plots the highest-IC tabular baseline on the x-axis and the
-# highest-IC DL configuration on the y-axis, one point per case study.
-# Points above the diagonal indicate DL exceeds the highest-IC tabular
-# baseline; points below indicate the tabular baseline tops the DL signal.
-# Marker shape identifies the selected tabular family; color shows only the
-# direction of the point-estimate difference.
+# ### 5a. 深度学习与 IC 最高的表格基线：散点图
+#
+# 散点图以 IC 最高的表格基线为横轴，以 IC 最高的深度学习配置为纵轴，每个案例研究对应一个点。点位于对角线上方，表示深度学习优于 IC 最高的表格基线；点位于下方，则表示表格基线优于深度学习信号。标记形状表示所选表格模型家族，颜色仅表示点估计差异的方向。
 
 # %%
 fam_marker = {"linear": "o", "gbm": "s", "tabular_dl": "D"}
@@ -925,8 +850,7 @@ def add_scatter_points(ax: plt.Axes, delta_df: pl.DataFrame) -> tuple[np.ndarray
 
 
 # %% [markdown]
-# A common scale and equality line make the point-estimate comparison
-# interpretable without implying paired uncertainty.
+# 统一坐标尺度和相等线使点估计比较更易解读，同时不会暗示存在配对不确定性估计。
 
 
 # %%
@@ -942,8 +866,7 @@ def format_scatter_axes(ax: plt.Axes, xs: np.ndarray, ys: np.ndarray) -> None:
 
 
 # %% [markdown]
-# Shape identifies the selected tabular family; fill identifies only the
-# direction of the observed difference.
+# 标记形状表示所选表格模型家族；填充颜色仅表示观察到的差异方向。
 
 
 # %%
@@ -972,7 +895,7 @@ def scatter_legend_elements() -> list[Line2D]:
 
 
 # %% [markdown]
-# The figure is created only after all drawing helpers are defined.
+# 只有在所有绘图辅助函数定义完毕后，才创建图形。
 
 # %%
 fig, ax = plt.subplots(figsize=(8.5, 6.5))
@@ -996,11 +919,11 @@ print(
 )
 
 # %% [markdown]
-# ### 5b. When does DL help? Diagnostic table
+# <a id="5b-when-does-dl-help-diagnostic-table"></a>
 #
-# The same delta cross-referenced with panel-level features: data frequency,
-# universe size (entities), and the highest-IC tabular family. The rows are
-# sorted by the DL-minus-tabular point-estimate delta, largest first.
+# ### 5b. 深度学习何时有帮助？诊断表
+#
+# 在相同差值基础上，对照面板级特征：数据频率、资产范围大小（实体数）以及 IC 最高的表格模型家族。各行按“深度学习减表格模型”的点估计差值从大到小排序。
 
 # %%
 diagnostic_rows = []
@@ -1045,11 +968,11 @@ display(
 )
 
 # %% [markdown]
-# ## 6. Multi-Label Horizon View
+# <a id="6-multi-label-horizon-view"></a>
 #
-# Only case studies with at least two complete registered regression labels
-# enter the horizon figure. Single-point series are excluded rather than
-# padded.
+# ## 6. 多标签预测期限视角
+#
+# 只有至少注册了两个完整回归标签的案例研究才会纳入预测期限图。只包含单个数据点的序列会被排除，而非补齐。
 
 
 # %%
@@ -1065,25 +988,9 @@ def regression_labels(cs: str) -> list[str]:
 
 
 # %% [markdown]
-# Only complete registered labels enter the horizon census and figure, and "complete"
-# is measured against the case study's own fold grid rather than against what the run
-# declared. `us_equities_panel/12_dl_weekly` sets `MAX_FOLDS = 4` and scores four of
-# that case study's sixteen modelling folds on a Friday-resampled panel, so its
-# `fwd_ret_5d` point is a weekly IC over a quarter of the grid. Drawn on this figure it
-# would join the daily `fwd_ret_1d` point on a shared "average daily IC" axis and read
-# as one quantity moving with horizon. A cell whose grid could not be derived is kept,
-# because "not measured" is not "measured and short", and the cell below prints how many
-# of the retained cells that covers.
+# 只有已注册且覆盖完整的标签才会纳入预测期限统计和图形；“完整”是相对于案例研究自身的折网格衡量，而非依据运行所声明的内容。`us_equities_panel/12_dl_weekly` 设置 `MAX_FOLDS = 4`，并在按周五重采样的面板上对该案例研究 16 个建模折中的 4 个评分，因此其 `fwd_ret_5d` 点是覆盖四分之一网格的周度 IC。若将该点画在此图上，它会与日度 `fwd_ret_1d` 点共用“日均 IC”坐标轴，读起来就像同一个量随预测期限变化。若无法推导某个单元格的折网格，则仍予保留，因为“未测量”不等于“测量后覆盖不足”；下方单元格会打印这些保留单元格中有多少属于此情况。
 #
-# The grid fails to derive for two different reasons, and the printed count does not
-# separate them. On this worktree it is the two intraday case studies, whose fold
-# boundaries carry a time of day that `fold_boundary_date` refuses. The second reason
-# reaches a reader rather than us: `case_studies/*/labels` is gitignored and the release
-# bundle ships `run_log/` alone, so running this chapter from a downloaded bundle derives
-# no grid for any case study. That prints "not derivable" for every retained cell and
-# excludes nothing - including the `us_equities_panel` weekly point this filter exists to
-# exclude. A census reading "17 of 17" means the label surfaces are absent, not that
-# seventeen grids were checked and found underivable.
+# 折网格无法推导有两种原因，打印的计数不会将二者区分。在此工作树中，原因是两个日内案例研究的折边界包含时刻，而 `fold_boundary_date` 无法处理。另一种情况会影响读者而非我们：`case_studies/*/labels` 被 Git 忽略，发布包只包含 `run_log/`，因此从下载包运行本章时，所有案例研究都无法推导网格。此时每个保留单元格都会显示“无法推导”，不会排除任何内容——包括本筛选原本意图排除的 `us_equities_panel` 周度数据点。若统计结果为“17 个中 17 个”，意味着标签文件缺失，并不表示已检查 17 个网格且发现它们都无法推导。
 
 # %%
 dl_horizon_all = collect_multi_label_per_cs(
@@ -1091,10 +998,8 @@ dl_horizon_all = collect_multi_label_per_cs(
     family=FAMILY,
     labels=regression_labels,
 )
-# `!= False` is not the complement of `== False` here: the column is null wherever the
-# grid could not be derived, both comparisons return null on a null, and `filter` drops
-# a null row. Written as a negation this silently removed the five intraday cells as
-# well as the one partial-grid cell, taking the census from 18 to 12.
+# 此处 `!= False` 并非 `== False` 的补集：无法推导折网格的行在该列上为 null，对 null 执行两种比较都会返回 null，而 `filter` 会丢弃 null 行。
+# 若写成取反条件，就会悄然移除五个日内单元格以及一个部分网格单元格，使统计总数从 18 降到 12。
 if dl_horizon_all.is_empty():
     partial_grid = dl_horizon_all
     dl_horizon = dl_horizon_all
@@ -1108,8 +1013,7 @@ print(
     f"DL multi-label horizon coverage: {dl_horizon.height} (CS, label) cells "
     f"across {dl_horizon['case_study'].n_unique() if not dl_horizon.is_empty() else 0} case studies."
 )
-# The exclusion below reports only the cells whose grid could be derived. Say how many
-# were never measured, so "none" is never read as "every cell was checked and passed".
+# 下方排除操作只报告能够推导折网格的单元格。还要说明有多少单元格从未测量，避免把“无”误读为“所有单元格都经过检查且符合条件”。
 print(f"Fold grid not derivable for {unmeasured} of {dl_horizon.height} retained cells.")
 if partial_grid.is_empty():
     print("Excluded for scoring part of the fold grid: none")
@@ -1158,17 +1062,16 @@ display(
 )
 
 # %% [markdown]
-# ## 7. Architectural Patterns
+# <a id="7-architectural-patterns"></a>
 #
-# The five architectures map to four classes - recurrent (LSTM), MLP-style
-# (NLinear, TSMixer), convolutional (TCN), attention (PatchTST). For each
-# class, we read the highest IC achieved on each case study where the class
-# has at least one trained configuration.
+# ## 7. 架构模式
+#
+# 五种架构可归为四类：循环网络（LSTM）、MLP 类（NLinear、TSMixer）、卷积网络（TCN）和注意力模型（PatchTST）。对每一类，我们查看该类至少训练过一种配置的案例研究中所达到的最高 IC。
 
 
 # %%
 def architecture_class_rows(cs: str) -> list[dict]:
-    """Return highest-IC complete row for each trained architecture class."""
+    """为每个已训练的架构类别返回 IC 最高且覆盖完整的记录。"""
     df = dl_grid.filter(pl.col("case_study") == cs)
     if df.is_empty():
         return []
@@ -1193,7 +1096,7 @@ def architecture_class_rows(cs: str) -> list[dict]:
 
 
 # %% [markdown]
-# Missing architecture classes remain absent rather than being imputed.
+# 缺失的架构类别保持缺失，不进行填补。
 
 # %%
 class_rows = [row for cs in CASE_STUDY_IDS for row in architecture_class_rows(cs)]
@@ -1248,8 +1151,7 @@ def add_architecture_bars(ax: plt.Axes) -> None:
 
 
 # %% [markdown]
-# The HAC intervals belong to each selected daily IC series; they are not
-# uncertainty estimates for the difference between architecture classes.
+# HAC 区间对应各个已选日 IC 序列，并非架构类别之间差值的不确定性估计。
 
 # %%
 fig, ax = plt.subplots(figsize=(11, 5))
@@ -1293,10 +1195,11 @@ display(
 )
 
 # %% [markdown]
-# ## Cross-CS Key Takeaways
+# <a id="cross-cs-key-takeaways"></a>
 #
-# The synthesis below is computed from the selected prediction hashes and their
-# complete fold panels.
+# ## 跨案例研究要点
+#
+# 以下综合结果根据选定的预测哈希及其完整折面板计算。
 
 # %%
 largest_dl_delta = delta_df.row(0, named=True)

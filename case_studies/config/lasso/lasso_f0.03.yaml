@@ -1,5 +1,5 @@
-# Data-driven L1 grid: alpha = 0.03 x alpha_max (per-fold degeneracy boundary).
-# Auto-calibrates per case study so the family is never silently all-degenerate.
+# 数据驱动的 L1 网格：alpha = 0.03 x alpha_max（按折确定的退化边界）。
+# 按案例研究自动校准，确保该模型族不会悄悄全部退化。
 model_class: Lasso
 params:
   alpha_frac: 0.03

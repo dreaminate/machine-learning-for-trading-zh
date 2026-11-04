@@ -1,11 +1,6 @@
-"""A label buffer is a duration, and the duration alone does not say what it counts.
+"""标签缓冲期是一段时长，但仅凭时长无法判断其计数单位。
 
-`21D` on a daily equity panel means 21 sessions; subtracting 21 calendar days from the
-holdout boundary leaks about six sessions into it. `sp500_options` declares `35D` for
-`ret_to_expiry`, a genuine calendar horizon to option expiry; counting 35 sessions there
-trims about seven weeks where five is correct. Both readings were live and neither was
-declared, so every consumer guessed independently and each guess was wrong for one class
-of label.
+对日频股票面板来说，`21D` 表示 21 个交易时段；若从留出期边界减去 21 个日历日，就会有约 6 个交易时段泄漏到留出期中。`sp500_options` 为 `ret_to_expiry` 声明了 `35D`，这确实是到期日的日历期限；若按 35 个交易时段计数，就会多裁掉约七周，而正确值是五周。这两种解释此前都在使用，却都未声明，因此每个调用方都独立猜测，而每种标签至少有一类会猜错。
 """
 
 from __future__ import annotations
@@ -48,7 +43,7 @@ def test_an_unknown_unit_is_refused_rather_than_read_as_the_default() -> None:
 
 
 def test_a_session_buffer_is_counted_and_a_calendar_one_is_not() -> None:
-    """The int is what makes the splitter count sessions; the string is a duration."""
+    """整数值使切分器按交易时段计数；字符串则表示一段时长。"""
     assert _horizon_for_config("35D", calendar_id="NYSE", buffer_unit="sessions") == 35
     assert _horizon_for_config("35D", calendar_id="NYSE", buffer_unit="calendar") == "35D"
 
@@ -59,7 +54,7 @@ def test_without_a_calendar_there_are_no_sessions_to_count() -> None:
 
 
 def test_the_purge_reads_the_same_declaration_as_the_fold_geometry() -> None:
-    """A calendar horizon purged as sessions removes decisions the label never reaches."""
+    """将日历期限按交易时段清除，会移除标签期限实际并未覆盖的决策点。"""
     import numpy as np
     import pandas as pd
 

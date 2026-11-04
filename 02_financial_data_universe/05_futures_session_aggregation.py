@@ -14,34 +14,31 @@
 # ---
 
 # %% [markdown]
-# # Futures Session Aggregation: Hourly to Daily
+# <a id="futures-session-aggregation-hourly-to-daily"></a>
 #
-# **Docker image**: `ml4t`
+# # 期货交易时段聚合：从小时频到日频
 #
-# **Purpose**: Convert hourly continuous futures bars (Databento, UTC) to
-# session-aware daily bars that respect the 4:00 PM Central Time CME session
-# boundary, applying ratio back-adjustment to eliminate roll-induced price
-# gaps.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
+# **研究目的**：把 Databento 的 UTC 小时频连续期货 bar 转换为按交易时段划分的日频 bar，
+# 以美国中部时间下午 4 点作为 CME 交易日边界，并使用比例回溯调整消除换月造成的价格跳空。
 #
-# - Understand why CME session dates differ from UTC calendar dates and how
-#   Sunday-evening bars are counted into Monday's session.
-# - Apply ratio (multiplicative) back-adjustment to a continuous series so
-#   percentage returns are preserved across rolls.
-# - Aggregate hourly bars to session-correct daily OHLCV across all 30 products
-#   and three tenors (front month, first deferred, second deferred).
+# **学习目标**：
 #
-# **Book reference**: §2.2, "The asset-class market data landscape" - the futures part of
-# it. `06_futures_continuous` compares the adjustment methods.
+# - 理解 CME 交易时段日期为何不同于 UTC 日历日期，以及周日夜间的 bar 如何计入周一交易时段。
+# - 对连续序列应用比例（乘法）回溯调整，使换月前后的百分比收益保持不变。
+# - 对全部 30 个品种和三个期限（近月、第一远月、第二远月）的小时 bar 进行聚合，得到与交易时段对齐的日频
+#   OHLCV 数据。
 #
-# **Prerequisites**: `data` package on `PYTHONPATH`; hourly continuous parquet
-# present at `ML4T_DATA_PATH/futures/market/continuous/`. See
-# [`06_futures_continuous`](06_futures_continuous.ipynb) for the teaching
-# explanation of ratio vs Panama adjustment.
+# **书中对应内容**：§2.2，“The asset-class market data landscape”中的期货部分。`06_futures_continuous` 会
+# 比较不同复权方法。
+#
+# **前置条件**：`data` 包已加入 `PYTHONPATH`；小时频连续合约 Parquet 数据已存放在
+# `ML4T_DATA_PATH/futures/market/continuous/`。比例复权与 Panama 复权的教学说明见
+# [`06_futures_continuous`](06_futures_continuous.ipynb)。
 
 # %%
-"""Session-aware aggregation of hourly futures to daily bars."""
+"""按 CME 交易时段将小时频期货数据聚合为日频 bar。"""
 
 import os
 from datetime import datetime, timedelta
@@ -60,7 +57,7 @@ from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 
 def _rel(path):
-    """Repo-relative display path (keeps absolute machine paths out of outputs)."""
+    """相对于仓库的显示路径，避免在输出中出现机器的绝对路径。"""
     try:
         return path.relative_to(REPO_ROOT)
     except ValueError:
@@ -68,12 +65,12 @@ def _rel(path):
 
 
 # %% [markdown]
-# ### Where the aggregated bars are written
+# <a id="where-the-aggregated-bars-are-written"></a>
 #
-# `WRITE_TO_DATA=1` materialises the canonical daily parquet under `ML4T_DATA_PATH`, which is
-# what the later chapters and case studies read. The default writes to a chapter-local output
-# directory instead, so running this notebook to see how it works cannot overwrite the data
-# everything downstream depends on.
+# ### 聚合后的 bar 写入位置
+#
+# `WRITE_TO_DATA=1` 会将规范日频 Parquet 文件写入 `ML4T_DATA_PATH`，供后续章节和案例研究读取。默认情况下，
+# 文件会写入本章专属的输出目录，因此运行本 Notebook 以了解其工作方式时，不会覆盖所有下游流程依赖的数据。
 
 # %% tags=["parameters"]
 WRITE_TO_DATA = os.environ.get("WRITE_TO_DATA", "0") == "1"
@@ -86,63 +83,67 @@ OUTPUT_DIR = (
 )
 
 # %% [markdown]
-# ## 1. CME Session Boundaries
+# <a id="1-cme-session-boundaries"></a>
 #
-# ### Session Definition
+# ## 1. CME 交易时段边界
 #
-# CME Globex sessions follow this schedule:
-# - **Session Start**: Sunday 5:00 PM CT (for Monday session)
-# - **Session End**: 4:00 PM CT (defines the session date)
-# - **Daily Maintenance**: 4:00-5:00 PM CT (1-hour break)
+# <a id="session-definition"></a>
 #
-# ### Why This Matters
+# ### 交易时段定义
 #
-# If we aggregate by calendar day (midnight UTC), we split a single trading
-# session across two days, creating incorrect daily bars:
+# CME Globex 采用以下时间安排：
+# - **开盘**：美国中部时间周日下午 5 点，对应周一交易时段；
+# - **收盘**：美国中部时间下午 4 点，以收盘日确定交易时段日期；
+# - **每日维护**：美国中部时间下午 4 至 5 点，休市 1 小时。
 #
-# | Approach | Sunday 11 PM UTC | Monday 3 PM UTC |
+# <a id="why-this-matters"></a>
+#
+# ### 为什么不能按 UTC 日历日聚合
+#
+# 若按 UTC 午夜划分日历日，同一个交易时段会被拆到两天，生成错误的日频 bar：
+#
+# | 聚合方式 | 周日 23:00 UTC | 周一 15:00 UTC |
 # |----------|------------------|-----------------|
-# | **Calendar Day (Wrong)** | Sunday | Monday |
-# | **CME Session (Correct)** | Monday | Monday |
+# | **日历日（错误）** | 周日 | 周一 |
+# | **CME 交易时段（正确）** | 周一 | 周一 |
 #
-# Both bars fall inside Monday's session, which ends Monday 4 PM CT.
+# 两根 bar 都属于周一交易时段，该时段于周一下午 4 点（CT）结束。
 
 # %%
-# Timezone constants
+# 时区常量
 CT = ZoneInfo("America/Chicago")
 UTC = ZoneInfo("UTC")
 
-# CME session ends at 4 PM CT
-SESSION_END_HOUR_CT = 16  # 4:00 PM
+# CME 交易时段在美国中部时间下午 4 点结束
+SESSION_END_HOUR_CT = 16  # 16:00
 
 
 def assign_cme_session_date(ts: datetime) -> datetime:
     """
-    Assign CME session date to a UTC timestamp.
+    为 UTC 时间戳分配 CME 交易时段日期。
 
-    The session date is the date when the session ENDS (4 PM CT).
-    A bar at Sunday 11 PM UTC belongs to Monday's session.
+    交易时段日期取该时段结束时的日期，即美国中部时间下午 4 点所在日期。
+    周日 23:00 UTC 的 bar 属于周一交易时段。
 
-    CME closes Friday at 4 PM CT and reopens Sunday 5 PM CT.
-    Bars after Friday 4 PM CT still belong to Friday's session —
-    they must NOT roll to Saturday.
+    CME 在周五美国中部时间下午 4 点收盘，周日下午 5 点重新开盘。
+    周五下午 4 点后的 bar 仍归入周五，不能滚入周六。
 
-    Args:
-        ts: UTC timestamp
+    参数：
+        ts：UTC 时间戳
 
-    Returns:
-        Session date (as date, no time component)
+    返回：
+        交易时段日期，类型为不含时间部分的 date
     """
-    # Convert to Central Time
+    # 转换为美国中部时间
     ts_ct = ts.astimezone(CT)
 
-    # If we're past 4 PM CT, this belongs to tomorrow's session
+    # 下午 4 点后通常归入下一交易日
     if ts_ct.hour >= SESSION_END_HOUR_CT:
         candidate = ts_ct.date() + timedelta(days=1)
-        # Friday after 4 PM CT → keep as Friday (no Saturday session)
-        # isoweekday: Mon=1, Fri=5, Sat=6
-        if candidate.isoweekday() == 6:  # Saturday
-            candidate = ts_ct.date()  # Keep as Friday
+        # 周五下午 4 点后仍保留为周五，因为不存在周六交易时段
+        # isoweekday：周一=1，周五=5，周六=6
+        if candidate.isoweekday() == 6:  # 周六
+            candidate = ts_ct.date()  # 保留为周五
         session_date = candidate
     else:
         session_date = ts_ct.date()
@@ -151,14 +152,14 @@ def assign_cme_session_date(ts: datetime) -> datetime:
 
 
 # %%
-# Quick test
+# 快速检查
 test_times = [
-    datetime(2024, 1, 7, 23, 0, tzinfo=UTC),  # Sunday 11 PM UTC = Sunday 5 PM CT -> Monday
-    datetime(2024, 1, 8, 15, 0, tzinfo=UTC),  # Monday 3 PM UTC = Monday 9 AM CT -> Monday
-    datetime(2024, 1, 8, 22, 0, tzinfo=UTC),  # Monday 10 PM UTC = Monday 4 PM CT -> Tuesday
+    datetime(2024, 1, 7, 23, 0, tzinfo=UTC),  # 周日 23:00 UTC = 周日 17:00 CT -> 周一
+    datetime(2024, 1, 8, 15, 0, tzinfo=UTC),  # 周一 15:00 UTC = 周一 09:00 CT -> 周一
+    datetime(2024, 1, 8, 22, 0, tzinfo=UTC),  # 周一 22:00 UTC = 周一 16:00 CT -> 周二
     datetime(
         2024, 1, 12, 22, 0, tzinfo=UTC
-    ),  # Friday 10 PM UTC = Friday 4 PM CT -> Friday (NOT Saturday)
+    ),  # 周五 22:00 UTC = 周五 16:00 CT -> 周五，而非周六
 ]
 
 print("Session Assignment Examples:")
@@ -168,9 +169,11 @@ for ts in test_times:
     print(f"  {ts} ({ts_ct.strftime('%a %I:%M %p CT')}) -> Session: {session}")
 
 # %% [markdown]
-# ## 2. Load Hourly Continuous Data
+# <a id="2-load-hourly-continuous-data"></a>
 #
-# We load all products and tenors from the DataBento hourly data.
+# ## 2. 读取小时频连续合约数据
+#
+# 从 Databento 小时频数据中读取全部品种与期限。
 
 # %%
 hourly = load_cme_futures(continuous=True, frequency="hourly")
@@ -188,27 +191,29 @@ hourly.filter(pl.col("product") == "ES").select(
 ).head(10)
 
 # %% [markdown]
-# ## 3. Assign Session Dates
+# <a id="3-assign-session-dates"></a>
 #
-# We add a `session_date` column using Polars expressions for efficiency.
+# ## 3. 分配交易时段日期
+#
+# 使用 Polars 表达式高效生成 `session_date` 列。
 
 
 # %%
 def add_session_date(df: pl.DataFrame) -> pl.DataFrame:
-    """Add session_date column based on CME session boundaries.
+    """根据 CME 交易时段边界添加 `session_date` 列。
 
-    Friday after 4 PM CT stays as Friday — CME has no Saturday session.
+    周五美国中部时间下午 4 点后的 bar 仍归入周五，因为 CME 没有周六交易时段。
     """
     return (
         df.with_columns(pl.col("timestamp").dt.convert_time_zone("America/Chicago").alias("ts_ct"))
         .with_columns(
             pl.col("ts_ct").dt.date().alias("_ct_date"),
             (pl.col("ts_ct").dt.hour() >= SESSION_END_HOUR_CT).alias("_after_close"),
-            # isoweekday: Mon=1 ... Fri=5, Sat=6, Sun=7
+            # isoweekday：周一=1，周五=5，周六=6，周日=7
             (pl.col("ts_ct").dt.weekday() == 5).alias("_is_friday"),
         )
         .with_columns(
-            # After 4 PM CT → next day, UNLESS it's Friday (no Saturday session)
+            # 下午 4 点后归入下一日；周五例外，因为没有周六交易时段
             pl.when(pl.col("_after_close") & ~pl.col("_is_friday"))
             .then(pl.col("_ct_date") + pl.duration(days=1))
             .otherwise(pl.col("_ct_date"))
@@ -227,9 +232,9 @@ hourly_with_sessions.filter(pl.col("product") == "ES").select(
 ).head(15)
 
 # %% [markdown]
-# Walk a single calendar day for the ES front month: bars with `timestamp <
-# 2024-01-08 22:00 UTC` carry session_date 2024-01-08; bars at or after 22:00
-# UTC (= 16:00 CT, the close) carry session_date 2024-01-09.
+# 检查 ES 近月合约的一个日历日：`timestamp < 2024-01-08 22:00 UTC` 的 bar 对应
+# session_date 2024-01-08；22:00 UTC，即 16:00 CT 收盘时刻及之后的 bar，对应
+# session_date 2024-01-09。
 
 # %%
 (
@@ -243,11 +248,9 @@ hourly_with_sessions.filter(pl.col("product") == "ES").select(
 )
 
 # %% [markdown]
-# The same point is clearer on the tape. Below, four days of ES front-month
-# hourly closes are colored by the session each bar belongs to, in Central Time.
-# The Friday session ends at 16:00 CT; there is no Saturday session; trading
-# reopens Sunday 17:00 CT — and those Sunday-evening bars carry **Monday's**
-# color, not Sunday's. Calendar day and session date part ways every weekend.
+# 从逐笔时间序列上更容易看清这一点。下图展示了 ES 近月合约连续四天的小时收盘价，并根据每根 bar 所属的
+# 美国中部时间交易时段着色。周五交易时段于 16:00 CT 结束；周六没有交易时段；周日 17:00 CT 重新开市——
+# 周日晚间的 bar 使用的是**周一**的颜色，而不是周日的颜色。每逢周末，日历日期与交易时段日期都会分开。
 
 # %%
 _boundary_window = (
@@ -292,41 +295,36 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The colours make the session boundary visible: bars that trade on Sunday evening carry
-# Monday's colour, because their CME session runs on until Monday afternoon. A calendar date
-# would have split them off into a day of their own holding a few evening hours and nothing
-# else.
+# 颜色使交易时段边界清晰可见：周日晚间交易的 bar 使用周一的颜色，因为对应的 CME 交易时段会持续到周一下午。
+# 若按日历日期划分，这些 bar 会被单独拆成一个只有几小时夜间交易、其余时间均无数据的日期。
 
 # %% [markdown]
-# ## 3b. Ratio Back-Adjustment
+# <a id="3b-ratio-back-adjustment"></a>
 #
-# Databento's continuous contracts are **unadjusted**, so the price steps at every roll and a
-# return computed across that step is the gap between two contracts rather than a market move.
-# The roll table below reports how large the steps are. We apply
-# **ratio (multiplicative)** back-adjustment using `instrument_id` to detect roll points:
+# ## 3b. 比例回溯调整
 #
-# 1. Detect where `instrument_id` changes between consecutive rows of a series
-# 2. Compute ratio = new contract close / old contract close **on the same hour**
-# 3. Accumulate ratios backward (most recent prices stay unadjusted)
-# 4. Multiply all OHLC prices by cumulative ratio
+# Databento 提供的连续合约**未经复权**，因此每次换月时价格都会跳变，跨越该跳变计算出的收益反映的是两份合约
+# 之间的价差，而非市场变动。下方的换月表会报告跳变幅度。我们使用 `instrument_id` 检测换月点，并应用
+# **比例（乘法）**回溯调整：
 #
-# Step 2 is where this goes wrong most easily. Consecutive rows are not consecutive hours: an ES
-# front month rolls from the old contract's last bar on a Friday morning to the new contract's
-# Sunday-evening open, 57 hours later. The new open over the old close would divide prices from
-# two different days, and the factor would absorb the weekend's move, so the adjusted series
-# would show no return where a holder earned one. The contract being rolled into is usually
-# quoted in the next tenor on the old contract's last hour, and `data.futures.roll` takes the
-# pair from there, falling back to the new contract's first hour, and labels any roll where
-# neither hour has both quotes instead of silently mixing times.
+# 1. 检测序列中相邻行之间 `instrument_id` 发生变化的位置。
+# 2. 在**同一小时**计算比例：新合约收盘价 / 旧合约收盘价。
+# 3. 向历史方向累乘比例（最近价格保持不变）。
+# 4. 将所有 OHLC 价格乘以累计比例。
 #
-# Ratio adjustment preserves **percentage returns** (critical for IC, momentum features,
-# and backtesting) unlike Panama (additive) which distorts returns for old data and can
-# push prices negative for commodities with large cumulative adjustments.
+# 第 2 步最容易出错。相邻行不一定代表相邻小时：ES 近月合约可能从旧合约周五上午的最后一根 bar，换到 57 小时后
+# 新合约周日晚间的开盘价。如果用新合约开盘价除以旧合约收盘价，比较的就是两个不同日期的价格；复权因子会吸收
+# 周末的价格变动，使持仓者实际获得收益的时段在调整后序列中不再显示收益。发生换月时，旧合约最后一个小时对应的
+# 下一期限通常也有报价；`data.futures.roll` 会优先使用该时点的价格对，如果不可用则退回到新合约的首小时价格，
+# 若两个时点都没有同时报价的合约对，则会明确标记该换月，而不会悄悄混用不同时间的价格。
 #
-# See [`06_futures_continuous`](06_futures_continuous.ipynb) for a teaching explanation of adjustment methods.
+# 比例复权会保留**百分比收益**（这对 IC、动量特征和回测至关重要）。Panama 加法复权则会扭曲较早历史数据的
+# 收益，并可能使累计调整幅度较大的商品价格变为负数。
+#
+# 各复权方法的教学说明见 [`06_futures_continuous`](06_futures_continuous.ipynb)。
 
 # %%
-# Sort and detect roll transitions per (product, tenor)
+# 按 `(product, tenor)` 排序并识别换月
 hourly_sorted = hourly_with_sessions.sort(["product", "tenor", "timestamp"])
 
 roll_table = roll_factors(hourly_sorted)
@@ -337,8 +335,7 @@ print(roll_table.group_by("tenor", "basis").len().sort("tenor", "basis"))
 print(f"Roll transitions detected: {len(roll_ratios)}")
 print(f"Products with rolls: {roll_ratios['product'].n_unique()}")
 
-# Front month only: deferred tenors roll far more often, because thin volume flips
-# leadership back and forth, so mixing tenors overstates the front-month count.
+# 仅看近月：远月期限换月更频繁，因为成交量较低会让成交量领先合约反复切换；混合不同期限会高估近月换月次数。
 es_rolls = roll_ratios.filter((pl.col("product") == "ES") & (pl.col("tenor") == 0)).sort(
     "timestamp"
 )
@@ -346,18 +343,19 @@ print(f"ES front-month roll ratios ({len(es_rolls)} rolls):")
 es_rolls.select("timestamp", "ratio").head(10)
 
 # %% [markdown]
-# ### Ratio Back-Adjustment Function
+# <a id="ratio-back-adjustment-function"></a>
 #
-# Walk backward through each (product, tenor) group, accumulating roll ratios to
-# build a cumulative multiplier for all OHLC prices.
+# ### 比例回溯调整函数
+#
+# 对每个 `(product, tenor)` 组向历史方向递推并累乘换月比例，得到全部 OHLC 价格的累计乘数。
 
 
 # %%
 def ratio_adjust(group: pl.DataFrame) -> pl.DataFrame:
-    """Apply ratio back-adjustment to a single (product, tenor) group."""
+    """对单个 `(product, tenor)` 组应用比例回溯调整。"""
     group = group.sort("timestamp")
 
-    # Get roll ratios for this group
+    # 取得当前组的换月比例
     group_rolls = roll_ratios.filter(
         (pl.col("product") == group["product"][0]) & (pl.col("tenor") == group["tenor"][0])
     ).select("timestamp", "ratio")
@@ -365,13 +363,13 @@ def ratio_adjust(group: pl.DataFrame) -> pl.DataFrame:
     if len(group_rolls) == 0:
         return group.with_columns(pl.lit(1.0).alias("_cumulative_ratio"))
 
-    # Join roll ratios
+    # 合并换月比例
     group = group.join(group_rolls, on="timestamp", how="left").with_columns(
         pl.col("ratio").fill_null(1.0)
     )
 
-    # Cumulative ratio: product of all FUTURE ratios (reverse cumprod)
-    # Bars BEFORE a roll get multiplied; bars ON and AFTER the roll do not
+    # 累计比例为全部未来换月比例的乘积，即反向 cumprod。
+    # 换月前的 bar 需要乘以该比例；换月当期及之后不调整。
     n = len(group)
     ratios = group["ratio"].to_numpy()
     adj = np.ones(n)
@@ -385,7 +383,7 @@ def ratio_adjust(group: pl.DataFrame) -> pl.DataFrame:
 
 
 # %%
-# Apply per group
+# 逐组应用复权
 adjusted_groups = []
 products_tenors = hourly_sorted.select("product", "tenor").unique().sort("product", "tenor")
 n_groups = len(products_tenors)
@@ -402,21 +400,21 @@ for i, row in enumerate(products_tenors.iter_rows(named=True)):
 hourly_adjusted = pl.concat(adjusted_groups)
 
 # %% [markdown]
-# ### Two price series, and no unlabelled one
+# <a id="two-price-series-and-no-unlabelled-one"></a>
 #
-# Ratio adjustment preserves returns within a tenor and moves price levels, so the two things
-# a reader might want from this frame cannot come out of one column.
+# ### 两种价格序列，不提供未标注的价格列
 #
-# - `adj_*` is roll-continuous, and is what returns, momentum, volatility and labels are built
-#   from.
-# - `raw_*` is the price as it was quoted, and is what carry, term structure, roll yield,
-#   notional and costs need, because each of those compares contracts at one moment.
+# 比例复权会保留同一期限内的收益率，但会改变价格水平。因此，读者可能希望从该数据框中获得的两类信息不能放在
+# 同一个价格列中。
 #
-# Differencing adjusted front-month and deferred levels reads accumulated roll history rather
-# than the shape of the curve, and produces a plausible-looking number while doing it. So the
-# frame ships both series, carries `cum_ratio` so they reconcile as
-# `adj_close == raw_close * cum_ratio`, and ships no bare `open`/`high`/`low`/`close` at all:
-# a consumer has to say which one it means.
+# - `adj_*` 是换月连续的价格序列，用于计算收益、动量、波动率和标签。
+# - `raw_*` 是实际报价价格，用于计算持有收益、期限结构、换月收益、名义金额和成本，因为这些量都要比较同一
+#   时点的不同合约。
+#
+# 对调整后的近月和远月价格水平求差，得到的是累积换月历史，而不是期限曲线形状；结果看起来仍然像一个合理数值，
+# 但含义已经错误。因此，该数据框同时提供两种价格序列，并保留 `cum_ratio`，使它们满足
+# `adj_close == raw_close * cum_ratio`。数据框不提供未加前缀的 `open`/`high`/`low`/`close` 列，
+# 使用者必须明确选择所需口径。
 
 # %%
 hourly_adjusted = hourly_adjusted.with_columns(
@@ -426,7 +424,7 @@ hourly_adjusted = hourly_adjusted.with_columns(
     pl.col("close").alias("raw_close"),
 )
 
-# Adjusted OHLC (multiply by cumulative ratio, not add).
+# 调整后的 OHLC（乘以累计比例，不做加法调整）。
 hourly_adjusted = hourly_adjusted.with_columns(
     (pl.col("open") * pl.col("_cumulative_ratio")).alias("adj_open"),
     (pl.col("high") * pl.col("_cumulative_ratio")).alias("adj_high"),
@@ -436,7 +434,7 @@ hourly_adjusted = hourly_adjusted.with_columns(
 
 print(f"\nRatio adjustment applied to {len(hourly_adjusted):,} hourly bars")
 
-# Show adjustment magnitude for ES front month
+# 查看 ES 近月合约的复权幅度
 es_adj = hourly_adjusted.filter((pl.col("product") == "ES") & (pl.col("tenor") == 0)).sort(
     "timestamp"
 )
@@ -446,13 +444,9 @@ print(
 )
 
 # %% [markdown]
-# The adjustment is easiest to see side by side. The top panel plots the raw
-# (unadjusted) ES front-month close against the ratio-adjusted series; the two
-# coincide at the right edge (recent prices are the anchor) and separate going
-# back in time as each roll's ratio compounds. The bottom panel is that
-# cumulative multiplier - every downward step is a roll where the new contract
-# traded below the old one on the same hour. Raw prices carry those roll gaps as spurious
-# returns; the adjusted series does not.
+# 并排比较最容易观察复权效果。上方面板绘制 ES 近月合约原始（未复权）收盘价和比例复权序列；两者在右侧重合
+# （近期价格是锚点），向历史方向回溯时则随着每次换月比例累积而逐渐分开。下面的面板显示累计乘数——每个向下
+# 的台阶都代表同一小时内新合约的交易价格低于旧合约。原始价格会将这些换月价差体现为虚假收益；调整后序列不会。
 
 # %%
 es_adj_daily = (
@@ -525,25 +519,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The adjusted frame replaces the hourly one for the aggregation below, keeping `cum_ratio`
-# so the raw and adjusted series stay reconcilable.
+# 下方聚合将使用调整后的小时数据框，并保留 `cum_ratio`，以便原始价格和调整后价格能够相互核对。
 
 # %%
 hourly_with_sessions = hourly_adjusted.rename({"_cumulative_ratio": "cum_ratio"})
 
 # %% [markdown]
-# ## 4. Aggregate to Daily OHLCV
+# <a id="4-aggregate-to-daily-ohlcv"></a>
 #
-# Aggregate hourly bars to daily using session boundaries. Both the adjusted
-# (`adj_*`) and raw (`raw_*`) series are aggregated the same way:
-# - **Open**: First bar's open
-# - **High**: Maximum high
-# - **Low**: Minimum low
-# - **Close**: Last bar's close
-# - **Volume**: Sum of all volumes
+# ## 4. 聚合为日频 OHLCV
+#
+# 按交易时段边界将小时 bar 聚合为日频。调整后序列（`adj_*`）和原始序列（`raw_*`）使用相同方法聚合：
+# - **开盘价**：第一根 bar 的开盘价。
+# - **最高价**：所有 bar 最高价的最大值。
+# - **最低价**：所有 bar 最低价的最小值。
+# - **收盘价**：最后一根 bar 的收盘价。
+# - **成交量**：所有 bar 的成交量之和。
 
 # %%
-# Aggregate to daily by session_date, product, tenor
+# 按 `session_date`、`product` 和 `tenor` 聚合为日频
 daily = (
     hourly_with_sessions.sort(["product", "tenor", "timestamp"])
     .group_by(["session_date", "product", "tenor"])
@@ -579,28 +573,28 @@ es_daily.select(
 ).head(20)
 
 # %% [markdown]
-# ## 5. Validate Aggregation
+# <a id="5-validate-aggregation"></a>
 #
-# Two things are worth measuring on the daily frame, and they establish different things.
+# ## 5. 检验聚合结果
 #
-# The **bar count per session** is genuinely informative: it is the number of hourly bars that
-# went into each daily bar, and its distribution says which sessions were short and why.
+# 日频数据框上有两项值得测量的内容，它们验证的是不同方面。
 #
-# The **OHLC invariants** are not. Every daily price here is selected from an hourly price
-# rather than computed from several: the open is the session's first open, the close its last
-# close, the high the maximum of the hourly highs and the low the minimum of the hourly lows.
-# So if each hourly bar satisfies low ≤ open, close ≤ high, the daily bar inherits it - the
-# minimum over the session is at or below the first bar's own low, which is at or below its
-# open. The check below cannot detect a bad aggregation. What it can detect is an hourly bar
-# that arrived broken, or a later edit that replaces a selection with an arithmetic. Because
-# the relation is exact rather than approximate, any breach at all is a finding.
+# **每个交易时段的 bar 数量**确实能提供有用信息：它表示生成每根日频 bar 时用了多少小时 bar，其分布可以说明
+# 哪些时段较短以及原因。
+#
+# **OHLC 不变量**则不是这样。这里的每个日频价格都是从一根小时 bar 中选出的，而不是由多根 bar 计算得出：
+# 开盘价取时段内第一根 bar 的开盘价，收盘价取最后一根 bar 的收盘价，最高价取小时最高价的最大值，最低价取小时
+# 最低价的最小值。因此，只要每根小时 bar 都满足 low ≤ open、close ≤ high，日频 bar 就会继承这一性质——
+# 时段内最低价不高于第一根 bar 的最低价，而后者不高于其开盘价。下方检查无法发现错误的聚合方式；它能发现的是
+# 输入小时 bar 已经损坏，或后续编辑将选取值改成了算术计算。由于这些关系是精确关系而非近似关系，任何越界都是
+# 一个发现。
 
 # %%
 bar_counts = daily.group_by("bar_count").len().sort("bar_count")
 typical_sessions = daily.filter(pl.col("bar_count").is_between(20, 24))
 print(f"Typical sessions (20-24 bars): {len(typical_sessions):,} / {len(daily):,}")
 
-# Highlight the modal (most common) bucket; a full 23-hour session dominates.
+# 高亮众数（最常见）分组；完整的 23 小时交易时段占主导。
 _modal_bars = bar_counts.sort("len", descending=True)["bar_count"][0]
 fig = go.Figure(
     go.Bar(
@@ -635,13 +629,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# One bucket dominates: the full-length session is the overwhelming mode, and everything to its
-# left has a reason - holidays, half days, and deferred tenors thin enough to stop printing for
-# part of the day. The tail is small in count and worth keeping visible, because a session with
-# a handful of bars produces a daily bar whose high and low mean much less than the others.
+# 一个分组占据主导：完整长度的交易时段是最常见情况，其左侧的每个较短时段都有原因——节假日、半日市，或成交
+# 太稀疏、一天中有部分时间没有成交的远月期限。尾部数量虽少，但仍值得显示，因为只有少数 bar 的时段所生成的
+# 日频 bar，其最高价和最低价信息量远低于其他时段。
 
 # %%
-# OHLC invariant check
+# 检查 OHLC 不变量
 ohlc_check = daily.with_columns(
     [
         (pl.col("adj_low") <= pl.col("adj_open")).alias("low_le_open"),
@@ -658,12 +651,14 @@ for col in ["low_le_open", "low_le_close", "high_ge_open", "high_ge_close"]:
     print(f"  {status} {col}: {breaches} breaches")
 
 # %% [markdown]
-# ## 6. Coverage Summary
+# <a id="6-coverage-summary"></a>
 #
-# Summary of daily data coverage by product.
+# ## 6. 数据覆盖概览
+#
+# 按品种汇总日频数据覆盖情况。
 
 # %%
-# Coverage by product
+# 按品种统计覆盖情况
 coverage = (
     daily.group_by("product")
     .agg(
@@ -693,15 +688,17 @@ print("Coverage by tenor:")
 tenor_coverage
 
 # %% [markdown]
-# ## 7. Save Daily Data
+# <a id="7-save-daily-data"></a>
 #
-# Save the session-aggregated daily data for downstream use.
+# ## 7. 保存日频数据
+#
+# 保存按交易时段聚合的日频数据，供后续使用。
 
 # %%
-# Create output directory
+# 创建输出目录
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Save combined daily file
+# 保存合并后的日频文件
 output_path = OUTPUT_DIR / "continuous_daily.parquet"
 daily.write_parquet(output_path)
 roll_table.write_parquet(OUTPUT_DIR / "roll_factors.parquet")
@@ -709,7 +706,7 @@ print(f"Saved: {_rel(output_path)}")
 print(f"Size: {output_path.stat().st_size / 1e6:.1f} MB")
 
 # %%
-# Also save per-product files for convenience
+# 同时按品种分别保存，便于读取
 per_product_dir = OUTPUT_DIR / "by_product"
 per_product_dir.mkdir(exist_ok=True)
 
@@ -722,10 +719,12 @@ print(f"\nSaved per-product files to: {_rel(per_product_dir)}/")
 print(f"Products: {len(products)}")
 
 # %% [markdown]
-# ## 8. Using the Daily Data
+# <a id="8-using-the-daily-data"></a>
 #
-# The daily data is now available via `load_cme_futures()` (daily is the default frequency).
-# This loader is defined in `data/__init__.py` and can be used by downstream chapters.
+# ## 8. 使用日频数据
+#
+# 日频数据现在可通过 `load_cme_futures()` 读取；`daily` 是默认频率。该 loader 定义在
+# `data/__init__.py`，后续章节可直接调用。
 
 # %%
 es_nq_2024 = (
@@ -742,31 +741,28 @@ print(f"ES + NQ front month, 2024: {len(es_nq_2024)} daily bars")
 es_nq_2024.head(10)
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **CME sessions end at 4 PM CT**, not midnight UTC. The session date is
-#    the date the session ends, so Sunday-evening trading is counted into Monday.
-# 2. **Aggregate on the session, not the calendar.** Grouping by UTC date splits one trading
-#    session across two rows and produces a daily bar whose open, high, low and close come
-#    from two different sessions. Nothing downstream can recover from that, and nothing about
-#    the resulting frame looks wrong.
-# 3. **Ratio back-adjustment is applied per product and tenor, before aggregation.** The order
-#    matters: adjusting after aggregating would compute the daily high and low from prices on
-#    two sides of a roll. The cumulative ratio stays near one over this history, which is what
-#    a series of quarterly rolls in a liquid contract looks like.
-# 4. **The session length has a mode, and everything else is a reason.** Most sessions run the
-#    full trading day; the shorter ones are holidays, partial days, and deferred tenors thin
-#    enough to stop printing. The distribution is worth drawing rather than summarising,
-#    because the tail is the part that needs explaining.
-# 5. **A check that cannot fail is not a check.** The daily OHLC invariants follow from the
-#    aggregation being four selections rather than four calculations, so they hold for any
-#    valid hourly input. Running them is still worth the line, because they catch a broken
-#    input bar or a future edit that computes where it used to select - but the section says
-#    which of those it would be finding, rather than implying the aggregation is on trial.
+# ## 要点
 #
-# ## Next Steps
+# 1. **CME 交易时段在 CT 下午 4 点结束**，而非 UTC 午夜。交易时段日期取其结束日，因此周日晚间交易会计入周一。
+# 2. **按交易时段聚合，而非按日历日期聚合。** 按 UTC 日期分组会把一个交易时段拆到两行，生成一根开盘价、
+#    最高价、最低价和收盘价来自两个不同交易时段的日频 bar。下游流程无法恢复正确结果，而生成的数据框看起来也
+#    没有异常。
+# 3. **比例回溯调整应在聚合之前按品种和期限分别应用。** 顺序很重要：若先聚合再调整，日频最高价和最低价会由换月
+#    两侧的价格共同计算。该历史中的累计比例保持在 1 附近，这正是流动性较好的合约按季度换月时的表现。
+# 4. **交易时段长度有一个众数，其余情况都有原因。** 大多数时段覆盖完整交易日；较短的时段来自节假日、部分交易日，
+#    以及成交稀疏、一天中有部分时间不再产生报价的远月期限。值得绘制分布而非只作汇总，因为尾部正是需要解释的
+#    部分。
+# 5. **不会失败的检查称不上检查。** 日频 OHLC 不变量来自聚合时对四个数值进行选取而非计算，因此任何有效的小时
+#    输入都应满足这些不变量。保留该检查仍然有价值，因为它能发现损坏的输入 bar，或未来编辑时将选取操作改成计算；
+#    但本节会说明检查究竟能发现这两类问题中的哪一种，而不会暗示聚合本身正受到检验。
 #
-# - [`06_futures_continuous`](06_futures_continuous.ipynb): Roll detection and
-#   alternative adjustment methods (Panama / calendar).
-# - **Chapter 8**: Feature engineering on daily futures data.
-# - **Chapter 16**: Backtesting with session-correct returns.
+# <a id="next-steps"></a>
+#
+# ## 后续内容
+#
+# - [`06_futures_continuous`](06_futures_continuous.ipynb)：换月识别，以及 Panama、
+#   日历等其他调整方法。
+# - **第 8 章**：基于日频期货数据进行特征工程。
+# - **第 16 章**：使用交易时段正确的收益率进行回测。

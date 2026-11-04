@@ -1,16 +1,9 @@
-"""The parquet encoding identity-defining artifacts are written under, pinned to its bytes.
+"""用于定义产物身份的 Parquet 编码必须固定，使写入字节保持稳定。
 
-Registry training identity digests these files' *bytes*: `utils/modeling.py::_sha256_file`
-feeds `computation.feature_artifacts` and `computation.input_data_spec.artifacts`, both
-inside the hashed `computation` block. Two files holding identical data hash differently
-if they were written with a different compression codec or row-group size, so a polars
-upgrade that moves a default would fork the `training_hash` of every run reading that
-artifact - cached runs stop matching, the sweep refits everything, and no number has moved
-to say why.
+Registry 中的训练身份会对这些文件的*字节*计算摘要：`utils/modeling.py::_sha256_file`
+会把结果写入 `computation.feature_artifacts` 和 `computation.input_data_spec.artifacts`，二者都位于经过哈希的 `computation` 块中。即使数据相同，若两个文件使用不同的压缩编解码器或行组大小写入，计算出的哈希也会不同；因此，若 polars 升级改变了默认设置，每个读取该产物的运行都会产生不同的 `training_hash`——缓存运行将无法匹配，参数扫描会重新拟合所有内容，却没有任何数值变化能说明原因。
 
-Repeated writes with the same settings are byte-stable, so this only bites on a settings
-change or a library upgrade. That is what these tests catch, on the day it happens rather
-than on the day a registry is found holding two identities for one piece of work.
+使用相同设置反复写入会得到稳定的字节，因此只有设置变化或库升级时才会触发问题。这些测试会在问题发生当天捕捉它，而不是等到 registry 中同一项工作出现两个身份时才发现。
 """
 
 from __future__ import annotations
@@ -22,10 +15,10 @@ import polars as pl
 
 from case_studies.utils.artifact_digest import _PARQUET_WRITE_SETTINGS, value_digest, write_artifact
 
-# Recorded 2026-09-03 against polars 1.41.1. A change here means the encoding moved: check
-# whether `_PARQUET_WRITE_SETTINGS` still names what the writer does, and if the bytes
-# genuinely changed, every feature and label artifact re-written afterwards takes a new
-# `training_hash`. Do not re-record it without deciding that.
+# 2026-09-03 基于 polars 1.41.1 记录。这里若发生变化，表示编码方式变了：检查
+# `_PARQUET_WRITE_SETTINGS` 是否仍列出了写入器实际使用的设置；若字节
+# 确实发生变化，此后重新写入的每个特征和标签产物都会获得新的
+# `training_hash`。确认编码和字节是否确实变化前，不要重新记录。
 PINNED_SHA256 = "29e7559707131249e0856c536f1152d9933e08329e532b2b886eb75ee260185a"
 
 
@@ -50,7 +43,7 @@ def test_the_bytes_a_fixed_frame_produces_are_the_recorded_ones(tmp_path: Path) 
 
 
 def test_the_settings_are_stated_rather_than_inherited(tmp_path: Path) -> None:
-    """Stating polars' own defaults moves nothing today and pins them against a change."""
+    """明确写出 polars 自身的默认设置今天不会改变任何内容，并可防止默认值日后发生变化。"""
     library_default = tmp_path / "default.parquet"
     _frame().write_parquet(library_default)
 
@@ -58,11 +51,9 @@ def test_the_settings_are_stated_rather_than_inherited(tmp_path: Path) -> None:
 
 
 def test_the_encoding_is_what_the_byte_digest_is_sensitive_to(tmp_path: Path) -> None:
-    """The failure this pins: same values, different codec, different file digest.
+    """这里固定的是这种失效：值相同，编解码器不同，文件摘要也不同。
 
-    `value_digest` answers the same for all three, which is why it is the right identity
-    for a new identity version - and why the byte digest needs the encoding pinned until
-    one exists.
+    三种文件的 `value_digest` 结果相同，因此它适合作为新版本的身份标识；在该身份版本出现之前，必须固定字节摘要所依赖的编码方式。
     """
     frame = _frame()
     paths = {}
@@ -90,14 +81,9 @@ def test_the_settings_map_names_only_parameters_the_writer_accepts() -> None:
 
 
 def test_the_chunk_layout_a_frame_arrives_in_does_not_move_the_bytes(tmp_path: Path) -> None:
-    """`row_group_size` is left at the library's own default, so this is measured not assumed.
+    """`row_group_size` 保持为库自身的默认值，因此这里是测量结果，而非假设。
 
-    Setting a concrete value would change what the writer emits today and re-key every
-    training run that reads one of these artifacts - the exact harm the pin exists to
-    prevent - so the question is whether the default is layout-sensitive. It is not: a
-    frame assembled from three chunks writes the same bytes as its rechunked self. Recorded
-    here so that if a future polars makes the layout matter, it arrives as a failing test
-    rather than as two identities for one piece of work.
+    设置一个具体值会改变写入器今天输出的内容，并为每个读取这些产物的训练运行重新生成 key——这正是该固定值要避免的影响。因此，问题在于默认设置是否受数据布局影响。答案是否定的：由三个分块组成的 frame 与重新合并分块后的自身写出相同的字节。这里记录了这一点；如果未来的 polars 使布局产生影响，问题会以测试失败的形式出现，而不是让同一项工作出现两个身份。
     """
     frame = _frame()
     chunked = pl.concat([frame[:100], frame[100:200], frame[200:]], rechunk=False)

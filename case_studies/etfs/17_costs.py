@@ -14,45 +14,36 @@
 # ---
 
 # %% [markdown]
-# # ETF costs: where the edge runs out
+# <a id="etf-costs-where-the-edge-runs-out"></a>
 #
-# Every Sharpe ratio so far was earned at one cost level - the one `config/setup.yaml` declares.
-# That single number hides the question a reader actually needs answered, which is not "what did it
-# make" but **"how much friction would it take to make nothing"**. A strategy whose Sharpe is
-# unchanged at four times the declared cost is a different proposition from one that breaks even
-# just above it, even when the two report the same number today.
+# # ETF 交易成本：收益优势会在哪里耗尽
 #
-# This notebook walks a cost grid over the leading allocation-stage combinations and registers a
-# backtest at each level, so the decay curve is a set of registered results rather than an
-# extrapolation from one point.
+# 目前为止的每个 Sharpe 比率都基于一个交易成本水平计算——即 `config/setup.yaml` 中声明的水平。这个单一数值掩盖了读者真正想知道的问题：并非“赚了多少”，
+# 而是**“成本摩擦增加到多少会让收益归零”**。某策略在成本提高到声明值的四倍时 Sharpe 仍不变，与另一个策略在略高于声明值时就达到盈亏平衡，性质完全不同；
+# 即使它们今天报告的数值相同。
 #
-# **Two cost regimes are swept, and they are not two views of one thing.** The case study's
-# declared model is per-share commission plus a half-spread in cents, which is how an ETF actually
-# trades: the cost of a share does not scale with its price. The basis-point grid is the convention
-# most of the literature uses and most other case studies here declare, and it is run alongside as
-# a comparator. The two disagree by construction - a one-cent half-spread is about one basis point
-# on a $500 fund and about five on a $20 one - so the panels are read for their slopes and their
-# breakevens, not point against point.
+# 本 notebook 会对领先的资产配置阶段组合进行成本网格搜索，并在每个成本水平登记一次回测，因此衰减曲线由一组已登记结果构成，而非从单个点外推。
 #
-# **Learning objectives**
+# **这里搜索两种成本模式，它们并非同一事物的两种视角。**本案例研究声明的成本模型是每股佣金加以美分计价的半价差，这符合 ETF 的实际交易方式：每股成本不会随股价变化。
+# 基点网格是大多数文献采用、此处多数其他案例研究也声明的惯例；本 notebook 同时运行该网格作为对照。二者本就会有不同结果——一只价值 500 美元的基金，1 美分半价差约为 1 个基点；
+# 对一只价值 20 美元的基金则约为 5 个基点——因此应比较两张图的斜率和盈亏平衡点，而非逐点对照。
 #
-# - Read a cost decay curve and locate the level at which a strategy stops paying.
-# - Say why a per-share cost model and a basis-point cost model give different answers on the same
-#   universe, and which one this universe is priced under.
-# - Say what a uniform cost sweep does and does not tell you about a strategy priced under a
-#   per-asset spread map.
+# **学习目标**
 #
-# **Book reference**: Chapter 18, Sections 18.2 to 18.5.
+# - 阅读成本衰减曲线，并找出策略不再盈利的成本水平。
+# - 说明每股成本模型与基点成本模型为何会在同一投资范围上给出不同答案，以及本投资范围采用哪一种成本定价。
+# - 说明统一成本搜索能否解释按资产价差映射定价的策略，以及它无法说明什么。
 #
-# **Prerequisites**: [`16_risk_management`](16_risk_management.ipynb), and through it
-# [`15_portfolio_management`](15_portfolio_management.ipynb) and [`14_backtest`](14_backtest.ipynb).
-# This is the last stage that selects, so it runs after all three and draws from all of them.
+# **书中参考**：第 18 章第 18.2 至 18.5 节。
 #
-# **What it writes**: one row in `backtest_runs` per combination and cost level, at
-# `stage='cost_sensitivity'`, under both regimes.
+# **前置条件**：[`16_risk_management`](16_risk_management.ipynb)，以及它所依赖的
+# [`15_portfolio_management`](15_portfolio_management.ipynb) 和 [`14_backtest`](14_backtest.ipynb)。本阶段是最后一个进行选择的阶段，
+# 因此会在这三个 notebook 之后运行，并从它们的结果中取值。
+#
+# **写入内容**：在两种成本模式下，对每个组合和成本水平都在 `stage='cost_sensitivity'` 下向 `backtest_runs` 写入一行。
 
 # %%
-"""Re-price the leading ETF allocation combinations across two cost-model grids."""
+"""在两种成本模型网格上重新评估领先的 ETF 资产配置组合。"""
 
 import json
 import sqlite3
@@ -96,41 +87,29 @@ warnings.filterwarnings("ignore")
 CASE_STUDY_ID = "etfs"
 LABEL = ""
 MAX_SYMBOLS = 0
-# None defers to the case study's configured count; an int caps it.
+# None 表示使用案例研究配置的数量；整数值用于限制数量。
 TOP_N_COMBOS = None
-# Both names stay bound here although nothing below reads them: that is what makes the harness
-# force preview and supply a workspace - `_declares_tier_and_workspace` in `tests/pm_helpers.py`
-# looks for exactly this pair. Without them the canonical
-# branch regenerates in place, which needs symlinks a CI checkout does not have.
+# 尽管下方不会读取这两个名称，此处仍保留绑定，以便测试框架强制使用预览层级并提供工作区——`tests/pm_helpers.py` 中的
+# `_declares_tier_and_workspace` 会专门查找这一对变量。若没有它们，规范分支会在原地重新生成内容，而这需要 CI 检出目录中不存在的符号链接。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 
 # %% [markdown]
-# ## 1. What is being re-priced, and under what
+# <a id="1-what-is-being-re-priced-and-under-what"></a>
 #
-# The combinations are the highest-Sharpe validation runs across every stage a selected
-# configuration can come from - the equal-weight baseline, the allocation sweep and the risk
-# overlay - not the allocation stage alone. Each later stage is an alternative to the one before it
-# rather than an improvement on it by construction: where every allocator lands below the
-# equal-weight parent it was built from, an allocation-only rule would carry forward a strategy the
-# earlier notebook measured as worse than doing nothing, and where every risk control hurts, an
-# overlay-only rule would charge costs against an overlay the sweep just found unhelpful. Which
-# stage wins is decided by measurement here and printed below, not by which stages this query
-# happens to name.
+# ## 1. 重新评估什么，以及采用什么条件
 #
-# They are re-priced rather than re-selected: the prediction, the concentration and the allocator
-# are held exactly as registered, and the only thing that moves is the cost model. That is what
-# makes the curve below a statement about cost sensitivity and not about which strategy happens to
-# do best under friction.
+# 这些组合是已选配置可能来自的所有阶段中、验证集 Sharpe 最高的运行——包括等权基线、资产配置搜索和风险覆盖，而非仅资产配置阶段。后续每个阶段从设计上都是前一阶段的
+# 替代方案，而非必然的改进：如果所有配置器的表现都低于其等权父策略，单独使用资产配置规则就会推进一个被前面 notebook 评为不如不作为的策略；如果所有风险控制都带来损害，
+# 仅考虑覆盖层就会对搜索刚刚发现无益的覆盖规则收费。哪个阶段胜出由本 notebook 的测量结果决定并在下方打印，而非由查询中恰好包含哪些阶段决定。
 #
-# The per-share commission is read from `setup.yaml` with no default. Elsewhere in the fleet that
-# key is exploratory and a missing value can fall back; here it is the headline regime, so a
-# missing key has to fail loudly rather than quietly re-price the whole sweep at somebody's
-# default.
+# 这里是重新定价，而非重新选择：预测、集中度和配置器都严格沿用登记内容，唯一变化的是成本模型。因此，下方曲线反映的是成本敏感度，而非哪种策略恰好在摩擦成本下表现最好。
+#
+# 每股佣金直接从 `setup.yaml` 读取，不设默认值。在其他案例中，该键用于探索性分析，缺失时可以回退；但这里它是主要成本模式，因此若缺失就必须明确报错，而不是静默地按某个默认值
+# 对整个搜索重新定价。
 
 # %%
-# Configuration only. Anything that reads the registry resolves the directory at call time,
-# because `Study.activate()` moves the output root for a preview run and this binding predates it.
+# 这里只读取配置。所有读取登记表的操作都会在调用时解析目录，因为预览运行时 `Study.activate()` 会更改输出根目录，而本绑定发生在它之前。
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 bt_config = get_backtest_config(CASE_STUDY_ID)
 if TOP_N_COMBOS is None:
@@ -150,11 +129,8 @@ print(f"Basis-point grid:     {COST_GRID_BPS}")
 print(f"Half-spread grid (¢): {[round(v * 100, 2) for v in COST_GRID_HALF_SPREAD_USD]}")
 
 # %% [markdown]
-# **The population the leaders are drawn from.** A refit publishes a second generation under the
-# same population name and leaves the one it replaced in the registry, backtests and all. Reading
-# the leaders without asking the population lineage lets a retired identity - or one no population
-# ever listed - be re-priced here and carried onward as though it were what the model notebook
-# publishes.
+# **领先组合所来自的模型群体。**重新拟合会在同一模型群体名称下发布新一代，同时将被替代的版本及其回测结果留在登记表中。如果不查询模型群体沿革就读取领先组合，
+# 已退役身份或从未列入任何群体的身份也可能在此被重新定价，并被当作模型 notebook 所发布的结果继续推进。
 
 # %%
 LIVE_PREDICTIONS = (
@@ -172,49 +148,31 @@ if not LIVE_PREDICTIONS:
 print(f"Live prediction sets: {len(LIVE_PREDICTIONS):,}")
 
 # %%
-# The stages the sweep may draw the configuration it overlays from. This is not a free choice: it is
-# exactly the set `resolve_canonical_rank1_lineage` selects over, and the two have to agree. Pool
-# anything narrower and they can name different configurations - the curve below would then describe
-# a strategy `20_strategy_analysis` does not report, and that notebook would find no cost rows for
-# the configuration it did select.
+# 搜索可能从以下阶段中选择需要覆盖的配置。该范围不能随意决定：它必须与 `resolve_canonical_rank1_lineage` 实际使用的阶段集合完全一致。若汇总范围更窄，二者可能选中不同配置；
+# 那么下方曲线就会描述 [`20_strategy_analysis`](20_strategy_analysis.ipynb) 未报告的策略，而那个 notebook 也会找不到其所选配置对应的成本行。
 #
-# Breadth is also what keeps the risk question empirical. The risk stage files one row per named
-# control and none for the un-overlaid strategy, so a pool of `risk_overlay` alone would force an
-# overlay onto the selected configuration even where every control hurt it - letting the shape of a
-# query decide what the sweep is supposed to measure. `signal` and `allocation` are how an
-# un-overlaid configuration wins when it deserves to.
+# 覆盖范围足够广，也能让风险问题由实证结果决定。风险阶段会为每个命名控制项写入一行，但不会为未添加覆盖的策略写入行，因此如果只汇总 `risk_overlay`，即使每种控制都带来损害，
+# 选中的配置也会被迫套上一个覆盖层——这会让查询形式决定搜索本应测量的内容。`signal` 和 `allocation` 阶段则允许未覆盖配置在合适时胜出。
 #
-# `cost_sensitivity` stays out: pooling it would let a cost-charged run re-enter the selection it
-# is a consequence of. It is also the terminal stage, which is why taking everything before it
-# is the whole pool rather than a subset of one - `STAGE_SEQUENCE` is the order the backtests
-# run and `STAGE_CARRIER_BLOCK` records that nothing is ever built on top of a cost sweep.
-# Derived from that sequence rather than written out again, so a stage added to the pipeline
-# joins this pool without anyone remembering to come here.
+# `cost_sensitivity` 不纳入汇总：否则，已计入成本的运行会重新进入它所依赖的模型选择过程。它也是流程的终端阶段，因此取它之前的所有阶段就是完整汇总，而非其中某个阶段的子集——
+# `STAGE_SEQUENCE` 决定回测运行顺序，`STAGE_CARRIER_BLOCK` 则记录成本搜索之上不会再构建其他阶段。这里根据该序列推导阶段集合，而不再次手写，因此流程中新增阶段后会自动加入
+# 此汇总，无需另外记得修改本 notebook。
 #
-# `holdout` is the one member of the resolver's list absent from both, and not by choice. That
-# resolver reads `backtest_runs` with raw SQL; this path goes through
-# `registry.store._stage_filter_clause`, whose `VALID_STAGES` raises on anything outside
-# {signal, allocation, risk_overlay, cost_sensitivity}. Naming it here would not widen the pool,
-# it would raise before the first stage was read. The two selections still agree, because the
-# resolver asks for validation-split rows and a holdout-stage backtest is not one.
+# `holdout` 是解析器阶段列表中唯一不在上述集合中的成员，而且并非出于可选性。解析器使用原始 SQL 读取 `backtest_runs`；本路径则经过
+# `registry.store._stage_filter_clause`，其 `VALID_STAGES` 遇到 {signal, allocation, risk_overlay, cost_sensitivity} 之外的值就会报错。在此命名 `holdout` 不会扩展汇总范围，
+# 而会在读取首个阶段前直接报错。两处选择仍然一致，因为解析器查询的是 validation 拆分行，而留出阶段的回测不属于 validation。
 PRE_COST_STAGES = tuple(stage for stage in STAGE_SEQUENCE if stage != "cost_sensitivity")
 
 
 def resolve_pre_cost_runs(top_n: int) -> pl.DataFrame:
-    """The highest-Sharpe validation runs across every stage the selected configuration may come from.
+    """返回已选配置可能来自的所有阶段中，验证 Sharpe 最高的运行。
 
-    Each stage is asked for its whole ranked list and the pool is sorted afterwards, rather than
-    taking `top_n` from each and merging them: truncating first lets one stage's leader hold a
-    slot that a better run in another stage should have had, and at `top_n=1` that drops a whole
-    stage from consideration instead of falling through to the next candidate.
+    对每个阶段都先获取完整排序清单，再对汇总结果排序；不应先从每个阶段截取 `top_n` 再合并。若先截断，某一阶段的领先项可能占据本应由另一阶段更佳运行获得的位置；
+    当 `top_n=1` 时，也会导致整个阶段被排除，而不是继续检查下一个候选项。
 
-    No solvency filter, unlike `us_firm_characteristics/14_costs`, which drops runs whose equity
-    reached zero before sweeping them - its long-short book has no margin call, so a run can
-    compound through zero and carry a Sharpe computed on a balance that no longer exists. That
-    boundary belongs with the stages that apply it, and this case study's backtest stages apply
-    none. Measured on this registry 2026-08-30: 1,289 backtests, none with `max_drawdown` at or
-    past -100% and none missing it, so the filter would exclude nothing here while introducing a
-    criterion the stages it draws from never used.
+    此处不使用偿付能力筛选。与 `us_firm_characteristics/14_costs` 不同，后者会在搜索前丢弃权益降至零的运行——其多空组合没有追加保证金要求，因此运行可能在权益穿过零后继续复利，
+    并产生基于已不存在余额计算的 Sharpe。应由应用该限制的阶段自行处理此边界，而本案例研究的回测阶段都未应用该限制。截至 2026-08-30，在此登记表中检查了 1,289 次回测，
+    没有任何一项 `max_drawdown` 达到或低于 -100%，也没有缺失该值的记录；因此在这里使用该筛选不会排除任何记录，却会引入上游阶段从未使用的标准。
     """
     ranked = [
         frame.with_columns(pl.lit(stage).alias("pool_stage"))
@@ -252,9 +210,8 @@ if top_combos.is_empty():
         f"{', '.join(PRE_COST_STAGES)}, so there is nothing to re-price; run 14_backtest, "
         "15_portfolio_management and 16_risk_management first"
     )
-# `resolve_best_backtest_runs` returns the stored specification and the Sharpe, and nothing
-# about the model behind it - the family and configuration are projected away. The model is
-# read from the explorer and joined on `backtest_hash`, which both carry.
+# `resolve_best_backtest_runs` 会返回已保存的规格和 Sharpe，但不会返回其对应模型信息——模型系列和配置已被投影去除。模型信息从 explorer 中读取，并通过双方都包含的
+# `backtest_hash` 字段连接。
 sources: dict[str, str] = {}
 for _stage in PRE_COST_STAGES:
     sources.update(
@@ -263,8 +220,7 @@ for _stage in PRE_COST_STAGES:
         .select("backtest_hash", "source")
         .iter_rows()
     )
-# The stage each selected run came from is printed rather than assumed, because which one wins is
-# the question the pool exists to leave open.
+# 会打印每个已选运行来自哪个阶段，而不是预先假定，因为汇总范围正是为了留出“哪个阶段胜出”这一问题。
 for row in top_combos.iter_rows(named=True):
     allocator = strategy_view(json.loads(row["spec_json"])).get("allocation", {}).get("method")
     print(
@@ -273,14 +229,10 @@ for row in top_combos.iter_rows(named=True):
         f"alloc={allocator}  backtest={row['backtest_hash'][:8]}"
     )
 
-# Whether the overlay earned its place, reported rather than assumed. The risk stage files a row
-# per named control and none for the un-overlaid strategy, so the two sides have to be read
-# separately and differenced. A negative difference is the stage saying its controls did not help,
-# which is a result and not a failure.
+# 风险覆盖是否值得保留，应通过报告得出，而非预先假定。风险阶段会为每个命名控制项写入一行，但不会为未覆盖策略写入行，因此需要分别读取两侧并计算差值。负差值说明该阶段的控制项
+# 没有带来帮助；这是结果，而非运行失败。
 #
-# Both sides are restricted to the same live population the selection ran over. Without
-# that, a retired or unpublished generation can supply either Sharpe, and the difference would
-# then compare a number the sweep would never carry against one it might.
+# 两侧都限定在模型选择实际使用的同一当前模型群体内。否则，已退役或未发布的代次可能贡献任一 Sharpe，差值比较的就会是一个搜索绝不会推进的数字与一个可能推进的数字。
 _best: dict[str, float | None] = {}
 for _stage in ("risk_overlay", "allocation"):
     _frame = resolve_best_backtest_runs(
@@ -308,31 +260,25 @@ prices = load_backtest_prices_for(CASE_STUDY_ID, LABEL, split="validation", max_
 print(f"Prices: {len(prices):,} rows, {prices['symbol'].n_unique()} tradeable funds")
 
 # %% [markdown]
-# ## 2. Sweeping both grids
+# <a id="2-sweeping-both-grids"></a>
 #
-# **The sweep applies one flat rate to every fund, which the production backtests do not.** The
-# signal, allocation and risk stages price each fund from the tiered per-asset half-spread map in
-# `setup.yaml` - a half cent on the largest funds, a cent on the sector funds, two cents by
-# default. What follows is therefore one-axis sensitivity to a universe-wide cost level, not a
-# re-pricing of the live cost structure. Read the slope and the crossing point; do not read a
-# single point as what the strategy would have earned.
+# ## 2. 搜索两种网格
+#
+# **此处对所有基金使用统一费率，而生产回测并非如此。**信号、资产配置和风险阶段会依据 `setup.yaml` 中按资产分档的半价差映射定价——最大型基金为半美分，行业基金为 1 美分，
+# 默认值为 2 美分。因此，下方结果反映的是整个投资范围统一成本水平下的单维敏感度，而非对实时成本结构的重新定价。应观察曲线斜率和盈亏平衡点；不要将单个点解读为策略的实际收益。
 
 
 # %%
-# Accumulated across both regime sweeps and read by the curve loader below.
+# 汇总两种成本模式的搜索结果，供下方曲线加载器读取。
 SWEPT_COST_HASHES: set[str] = set()
 
 
 def _stage_of(backtest_hash: str) -> str | None:
-    """The stage one backtest was actually registered under, read back from the registry.
+    """从登记表中读取某次回测实际登记的阶段。
 
-    The directory is resolved here rather than reused from `CASE_DIR`, which is bound above
-    the first `open_study` call. `Study.activate()` re-points the output root at
-    `<workspace>/.preview` for a preview run, so a preview sweep registers into a registry
-    that `CASE_DIR` does not name - and this check would then read the canonical database,
-    find none of the hashes it just wrote, and report every one of them misfiled. Resolving
-    at call time is what `resolve_best_backtest_runs` and `load_existing_backtest_hashes`
-    already do, so this reads the same database the rest of the notebook does.
+    此处会重新解析目录，而不复用在首次调用 `open_study` 前绑定的 `CASE_DIR`。预览运行时，`Study.activate()` 会将输出根目录重新指向
+    `<workspace>/.preview`，因此预览搜索会写入 `CASE_DIR` 未指向的登记表；如果沿用旧目录，此处就会读取规范数据库，找不到刚刚写入的哈希，并将其全部误报为写错阶段。
+    `resolve_best_backtest_runs` 和 `load_existing_backtest_hashes` 已采用调用时解析目录的方式，因此这里会读取 notebook 其他部分使用的同一个数据库。
     """
     registry = get_case_study_dir(CASE_STUDY_ID) / "run_log" / "registry.db"
     with sqlite3.connect(str(registry)) as conn:
@@ -343,24 +289,17 @@ def _stage_of(backtest_hash: str) -> str | None:
 
 
 def sweep_costs(regime: str, grid, apply_costs) -> tuple[int, list[dict]]:
-    """Re-price every leading combination at every level of one cost grid.
+    """按一种成本网格中的每个水平，重新评估所有领先组合。
 
-    Prints two facts a reader needs both of: what the stage held before this run, and what this
-    execution did. `run_backtest` returns a cached result and a fresh fit through the same call,
-    so a warm re-run would otherwise report a completed sweep in no time at all - a wrong number
-    that looks exactly like a right one - while reporting only what this run computed would make
-    that same re-run look like an empty stage.
+    打印读者需要同时了解的两项事实：本次运行前该阶段已有哪些结果，以及本次执行实际完成了什么。`run_backtest` 通过同一调用返回缓存结果或新拟合结果；因此如果不区分二者，
+    热启动重跑就会在瞬间报告搜索完成——一个看似正确、实则错误的数字；而如果只报告本次计算的内容，同一次重跑又会看起来像一个空阶段。
 
-    Failures carry the exception that caused them. A count on its own cannot distinguish a sweep
-    that lost one level from one that lost every level of a regime, and the two mean very
-    different things about the curve.
+    失败记录会包含触发异常的原因。只报告数量无法区分搜索是少了一个成本水平，还是某种成本模式的所有水平都失败；而这两种情况对曲线的含义截然不同。
     """
     registered, served, failures = 0, 0, []
     started = time.time()
     total = len(top_combos) * len(grid)
-    # Every row this sweep stands behind, cached ones included. The registry also holds
-    # cost-sensitivity rows from earlier sweeps whose leaders differed; averaging those into the
-    # curves below would price a combination this run never selected.
+    # 记录本次搜索负责的所有结果，包括缓存命中的结果。登记表还保存着领先组合不同的早期成本敏感度搜索结果；若将其一起纳入下方曲线，就会给本次运行从未选择的组合定价。
     swept: set[str] = SWEPT_COST_HASHES
     registered_before = load_existing_backtest_hashes(CASE_STUDY_ID, stage="cost_sensitivity")
     print(f"{regime}: {len(registered_before):,} cost-sensitivity backtests already registered")
@@ -435,12 +374,9 @@ ps_done, ps_failures = sweep_costs(
 )
 
 # %%
-# Every hash this sweep registered has to have landed at `cost_sensitivity`. It is checked rather
-# than assumed because the stage is inferred from the spec, and the spec being priced is a clone of
-# the selected configuration's - so a selection from the risk stage brings its risk block along, and
-# an inference that read that block before the chapter tag would file the whole curve as new risk
-# overlays. The readback below would then report an empty stage, which points at the sweep rather
-# than at the classification. This names it.
+# 本次搜索登记的每个哈希都必须属于 `cost_sensitivity` 阶段。这里要实际检查而非直接假定，因为阶段是从规格推断的，而当前定价的规格是已选配置的副本——如果配置来自风险阶段，
+# 其中会保留风险规则；如果阶段推断在章节标签之前读取该规则，就会将整条成本曲线登记为新的风险覆盖。下方读回结果时会显示该阶段为空，问题却实际出在搜索而非分类逻辑；
+# 这项检查可明确揭示原因。
 _misfiled = {
     _hash: _stage
     for _hash, _stage in ((_hash, _stage_of(_hash)) for _hash in sorted(SWEPT_COST_HASHES))
@@ -463,18 +399,18 @@ else:
     print("no backtest raised in either regime")
 
 # %% [markdown]
-# ## 3. The decay curves
+# <a id="3-the-decay-curves"></a>
 #
-# Read back from the registry rather than from the sweep, so a resumed run and a fresh one show the
-# same thing. Each row's cost level and allocator come out of its own registered specification,
-# which is what the backtest hash was taken over.
+# ## 3. 成本衰减曲线
+#
+# 从登记表中读回，而非读取本次搜索结果，因此恢复运行和新运行显示的内容相同。每一行的成本水平和配置器都从其自身已登记规格中读取；这些内容就是回测哈希所基于的规格。
 
 # %%
 COST_REGIMES = {"percentage": "bps per leg", "per_share": "cents of half-spread per share"}
 
 
 def load_cost_curve(commission_model: str) -> pl.DataFrame:
-    """Read the registered cost-sensitivity rows for one commission model."""
+    """读取一种佣金模型对应的已登记成本敏感度行。"""
     rows = resolve_best_backtest_runs(
         CASE_STUDY_ID,
         LABEL,
@@ -485,8 +421,7 @@ def load_cost_curve(commission_model: str) -> pl.DataFrame:
     )
     if rows.is_empty():
         return pl.DataFrame()
-    # Not every cost-sensitivity row for a live prediction belongs to this sweep: a previous
-    # leader that is still live left its own curve behind. Keep the rows this run produced.
+    # 当前有效预测对应的成本敏感度行并非都属于本次搜索：此前仍有效的领先组合留下了自己的曲线。此处只保留本次运行生成的行。
     rows = rows.filter(pl.col("backtest_hash").is_in(list(SWEPT_COST_HASHES)))
     if rows.is_empty():
         return pl.DataFrame()
@@ -529,22 +464,20 @@ print(f"basis-point regime: {bps_curve.height} allocator-level points")
 print(f"per-share regime:   {ps_curve.height} allocator-level points")
 
 # %% [markdown]
-# ### Where each regime crosses zero
+# <a id="where-each-regime-crosses-zero"></a>
 #
-# The breakeven is the cost level at which the mean Sharpe crosses zero, interpolated between the
-# two grid points that bracket it. A curve that never crosses within the grid has no breakeven to
-# report, and saying so is the answer: the grid did not reach far enough to find one.
+# ### 各成本模式在何处降至零
+#
+# 盈亏平衡点是平均 Sharpe 穿过零值时的成本水平，通过夹住该位置的两个网格点进行插值。如果曲线在网格范围内从未穿过零，就没有可报告的盈亏平衡点；如实说明这一点
+# 就是答案：网格范围不足以找到该位置。
 
 
 # %% tags=["results"]
 def breakeven(curve: pl.DataFrame) -> tuple[str, float | None]:
-    """Where the mean Sharpe first crosses zero, and which of three cases the curve is.
+    """返回平均 Sharpe 首次穿过零值的位置，以及曲线属于三种情况中的哪一种。
 
-    Returns one of "crosses" with the interpolated level, "never_positive" when the curve is
-    already at or below zero at the cheapest level on the grid, or "stays_positive" when it
-    has not crossed by the most expensive. The three are different findings and collapsing
-    them into "no breakeven" would report a strategy that never paid and one that always paid
-    with the same sentence.
+    返回值可能是 "crosses" 并附带插值后的成本水平；若曲线在网格中成本最低的水平上已不高于零，则返回 "never_positive"；若成本最高时仍未穿过零，则返回
+    "stays_positive"。这三种情况代表不同发现；若都归为 "no breakeven"，就会用同一句话报告从未盈利的策略和始终保持盈利的策略。
     """
     if curve.is_empty():
         return "empty", None
@@ -639,41 +572,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. What to notice
+# <a id="4-what-to-notice"></a>
 #
-# **The rebalancing cadence is what buys cost tolerance, and it is a design choice rather than a
-# result.** A position held for a month pays its round trip once and earns a month of return
-# against it; the same position held for a day pays it about twenty times over the same month. So
-# where the crossing falls - or whether the grid reaches one at all - was largely decided by the
-# label horizon back in [`02_labels`](02_labels.ipynb), long before any cost was charged.
+# ## 4. 观察要点
 #
-# **A grid that does not reach the crossing has still answered something.** It bounds the friction
-# the strategy tolerates from below rather than locating it, and the honest report of that is the
-# bound, not an extrapolation of the curve past its last point. Widening the grid is what would
-# locate it, and that is a decision about what friction is worth modelling rather than a defect in
-# the sweep.
+# **再平衡频率决定策略能承受多少成本，而这是设计选择，不是测量结果。**持仓一个月只需支付一次买入和卖出的往返成本，并获得一个月的收益；同一仓位若每日持有，
+# 同一个月内大约要支付 20 次成本。因此，盈亏平衡点的位置——或者网格是否能到达该点——早在 [`02_labels`](02_labels.ipynb) 中就由标签期限决定了，远早于任何成本计算。
 #
-# **The two regimes are two different questions, and the declared one is the per-share panel.** A
-# basis-point cost says friction scales with the value traded. A per-share cost says it scales with
-# the number of shares, which is what an ETF spread actually does - so the same half-spread is
-# cheap on a high-priced fund and expensive on a low-priced one, and a universe holding both is
-# mis-priced by either model applied uniformly. The gap between the panels is the size of that
-# convention's effect on this universe.
+# **网格即使没有到达盈亏平衡点，仍然提供了信息。**它给出了策略可承受摩擦成本的下界，而非精确位置；诚实的报告应当给出该界限，而非将曲线外推到最后一个点之外。
+# 若要确定具体位置，需要拓宽网格；这属于关于要建模多大成本范围的决策，而非搜索缺陷。
 #
-# **A breakeven is not a safety margin.** It is where the mean Sharpe reaches zero on a curve
-# fitted to validation folds, under a uniform cost, with no market impact and no capacity limit.
-# The distance between the declared cost and that crossing is worth knowing and is not a promise.
+# **两种成本模式回答的是不同问题，而本案例声明使用的是每股成本模式。**基点成本意味着摩擦成本随交易金额变化；每股成本则意味着成本随股份数量变化，而 ETF 价差实际正是
+# 如此——同样的半价差对高价基金成本较低，对低价基金成本较高，因此对同时持有二者的投资范围使用统一模型都会产生错误定价。两个面板之间的差异，就是该惯例对本投资范围的影响。
 #
-# **Known limitations.** The sweep applies one flat rate to every fund while the production stages
-# price each from the tiered map, so this is sensitivity to a level rather than a re-pricing.
-# Nothing here models impact, so a larger book than the declared initial cash would face costs this
-# curve does not contain. The combinations re-priced are the leaders of their pool, so the curve
-# describes how the strategies that already did well degrade, not how the whole population does.
-# And every point is measured on validation folds; the holdout is not consulted.
+# **盈亏平衡点不是安全边际。**它是基于验证折、统一成本、且未考虑市场冲击和容量限制的曲线上平均 Sharpe 降至零的位置。声明成本与该位置之间的距离值得了解，但不是承诺。
+#
+# **已知局限。**搜索对每只基金都采用统一费率，而生产阶段依据分档映射为其定价，因此这里测量的是统一成本水平的敏感度，而非对真实成本重新定价。
+# 此处不建模市场冲击，因此若资金规模超过声明的初始现金，实际成本会高于曲线所示。重新定价的组合是各自模型群体中的领先者，因此曲线描述的是已表现良好的策略如何退化，
+# 而非整个模型群体的表现。此外，每个点都在验证折上测量；不会查看留出集。
 
 # %% [markdown]
-# **Next**: [`18_holdout_predictions`](18_holdout_predictions.ipynb) refits the selected
-# configuration this sweep priced on the history before the holdout window,
-# [`19_holdout_backtest`](19_holdout_backtest.ipynb) trades it there, and
-# [`20_strategy_analysis`](20_strategy_analysis.ipynb) reports the whole progression. This is the
-# last stage that selects; nothing after it chooses anything.
+# **下一步**：[`18_holdout_predictions`](18_holdout_predictions.ipynb) 会基于留出窗口之前的历史数据，重新拟合本次搜索评估过的所选配置；
+# [`19_holdout_backtest`](19_holdout_backtest.ipynb) 会在留出期交易该配置；[`20_strategy_analysis`](20_strategy_analysis.ipynb) 会报告整个流程。这里是最后一个进行选择的阶段，
+# 此后不会再进行选择。

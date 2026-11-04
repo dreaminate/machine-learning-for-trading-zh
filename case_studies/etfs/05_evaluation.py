@@ -15,54 +15,30 @@
 # ---
 
 # %% [markdown]
-# # ETFs: which features carry information about the forward return
+# <a id="etfs-which-features-carry-information-about-the-forward-return"></a>
 #
-# Chapters 8 and 9 built two feature matrices for this case study. `financial.parquet`
-# holds arithmetic on past bars - trailing returns, volatility, oscillators. Neither
-# notebook asked whether any of it predicts anything, and `04_model_based_features` wrote
-# `model_based.parquet`, whose columns are the output of models fitted inside each
-# walk-forward window. This notebook asks the question, one feature at a time.
+# # ETF：哪些特征包含前向收益信息
 #
-# The measurement is the **information coefficient**, IC for short: on each date, rank the
-# ETFs by the feature, rank them by the return they went on to earn over the following
-# month, and correlate the two rankings. That gives one number per date and a series over
-# the development sample. Everything after it is inference on that series - how much of
-# its average is left once the overlap between consecutive monthly returns is allowed for,
-# how much is left after allowing for having asked the same question of every feature at
-# once, and whether the association holds across the walk-forward windows or came out of a
-# single favorable stretch.
+# 第 8 章和第 9 章为本案例研究构建了两个特征矩阵。`financial.parquet` 包含对历史 K 线进行计算的特征——滚动收益、波动率和振荡指标。此前两个 Notebook 都没有检验这些特征是否具有预测能力；`04_model_based_features` 还写出了 `model_based.parquet`，其中各列是在每个滚动前推窗口内拟合的模型输出。本 Notebook 将逐个特征检验其预测能力。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 评价指标为**信息系数**，简称 IC：在每个日期，根据特征对 ETF 排序，再按其随后一个月获得的收益排序，并计算两组排名之间的相关性。这样每个日期得到一个数值，开发样本上则得到一个序列。之后所有分析都针对该序列进行推断：考虑相邻月收益重叠后，平均值还剩多少信息；再考虑同时检验所有特征后，又有多少信息保留；以及这种关联是否在各个滚动前推窗口中持续存在，还是只出现在某一段有利时期。
 #
-# - Measure how well a feature ranks assets against what they went on to earn, date by
-#   date, and read the resulting series rather than only its average.
-# - Correct a t-statistic for the serial dependence that overlapping forward returns
-#   create, and say how much of the apparent significance that correction removes.
-# - Adjust a set of simultaneous tests for the number of tests in it, and report the size
-#   of the search beside the result, so a reader can judge what a p-value here is worth.
-# - Separate a feature that works in every walk-forward window from one that worked in a
-#   single period, using the sign the feature takes in each window.
-# - Find the pairs of features that are close to the same measurement, so a family's
-#   breadth is not read as independent corroboration.
+# **学习目标。** 完成本 Notebook 后，你将能够：
 #
-# **Book reference**: Chapter 7, Section 7.3 (Univariate feature-label evaluation) and
-# Section 7.4 (Search accounting and multiple testing). Section 8.6 is the secondary
-# reference for search control.
+# - 逐日衡量特征对资产排序与其后续收益排序的吻合程度，并解读整个序列，而非只看平均值。
+# - 对重叠前向收益造成的序列相关调整 t 统计量，并说明校正去除了多少表面显著性。
+# - 根据同时检验的数量调整一组检验，并在结果旁报告搜索规模，使读者能够判断此处 p 值的含义。
+# - 根据特征在各窗口中的正负号，区分在所有滚动前推窗口中均有效的特征与只在单一时期有效的特征。
+# - 找出测量内容近似相同的特征对，避免将同一特征族的广度误读为独立佐证。
 #
-# **Prerequisites**: `02_labels` has written the forward-return labels, and
-# `03_financial_features` and `04_model_based_features` have written
-# `features/financial.parquet` and `features/model_based.parquet`.
+# **书中位置**：第 7 章第 7.3 节（单变量特征—标签评估）和第 7.4 节（搜索记账与多重检验）。第 8.6 节是搜索控制的补充参考。
 #
-# **What it writes.** `evaluation/triage_ledger.parquet`, one row per candidate feature
-# carrying its statistics and a PROCEED, REVISE or STOP decision, and
-# `evaluation/ic_timeseries.parquet`, the per-date series those statistics summarize. The
-# ledger is read by `20_strategy_synthesis/02_feature_evaluation.py`, which sets the nine
-# case studies' decisions side by side. The model notebooks from `06_linear` on train on
-# the whole feature matrix: this screen is evidence about the features, not a filter
-# applied to them.
+# **前置条件**：`02_labels` 已写出前向收益标签；`03_financial_features` 和 `04_model_based_features` 已写出 `features/financial.parquet` 和 `features/model_based.parquet`。
+#
+# **写出内容。** `evaluation/triage_ledger.parquet` 每个候选特征占一行，记录其统计量及 PROCEED、REVISE 或 STOP 决策；`evaluation/ic_timeseries.parquet` 保存这些统计量所概括的逐日序列。`20_strategy_synthesis/02_feature_evaluation.py` 会读取该账本，并并列展示九个案例研究的决策。从 `06_linear` 开始的模型 Notebook 会使用整个特征矩阵训练：本筛查提供特征证据，但不会过滤特征。
 
 # %%
-"""Feature evaluation - ETFs case study."""
+"""ETF 案例研究——特征评估。"""
 
 import re
 from datetime import date
@@ -92,39 +68,25 @@ COLORS = style.COLORS
 GRAY_FILLS = style.GRAY_FILLS
 
 # %% tags=["parameters"]
-# Production defaults
+# 生产默认值
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ## Settings, and what each one decides
+# <a id="settings-and-what-each-one-decides"></a>
 #
-# Everything the screens, the triage rule and the figures depend on is bound here: from
-# `config/setup.yaml` where the case study declares it, and as a named constant where this
-# notebook is the one making the choice. A threshold retyped further down would be a
-# second source of truth for a decision already made once.
+# ## 设置及其决策作用
 #
-# Four of them come from the configuration. The **primary label** is the forward return
-# every statistic below is measured against, and its **horizon** sets two other things:
-# the width of the seal that keeps the holdout out of this notebook, and the bandwidth of
-# the standard-error correction, because a return measured over a month and sampled every
-# day overlaps its neighbours for all but one of those days. The **holdout boundary** is
-# the date from which no row may inform anything here. The **walk-forward folds** come
-# from the same configuration and are re-derived rather than stored.
+# 筛查、分诊规则和图表所依赖的所有设置都在此绑定：案例研究声明的值来自 `config/setup.yaml`；由本 Notebook 决定的值则定义为具名常量。在下文重复填写阈值，会为已作出的决策引入第二个事实来源。
 #
-# The rest are this notebook's own judgements, and each one is a place a reader working on
-# their own data would choose differently:
+# 其中四项来自配置。**主标签**是下方所有统计量的对照收益；其**预测周期**还决定两件事：防止留出集进入本 Notebook 的封存区间宽度，以及标准误校正的带宽。因为按月计算、按日采样的收益，除最后一天外都会与相邻观测重叠。**留出边界**指定从哪个日期起，任何行都不能用于此处分析。**滚动前推折**也来自同一配置，并会重新推导，而不是从文件中读取。
 #
-# - A date needs a minimum number of ETFs quoted before a rank correlation across them
-#   means anything; below that the date contributes nothing to the series.
-# - A feature has to be present on most rows to be screened at all, and it has to actually
-#   change from date to date - a column that repeats yesterday's value for half the panel
-#   is describing the feed rather than the market.
-# - The false-discovery level is the share of the promotions that are allowed to be false.
-# - The exploration arm's threshold is the smallest average rank correlation worth
-#   carrying into a monthly rebalance, and the sign-agreement bar is how much of the
-#   walk-forward history has to point the same way for that to count as stable.
-# - Two features whose ranks agree above the redundancy cut are treated as one piece of
-#   evidence rather than two.
+# 其余设置由本 Notebook 自行决定；使用自有数据的读者可能会选择不同值：
+#
+# - 每个日期必须至少有一定数量的 ETF 报价，其间的秩相关才有意义；数量不足时，该日期不会计入序列。
+# - 特征必须在大多数行上有值，才会进入筛查；而且它必须在不同日期之间实际变化——若半个面板都重复使用前一天的值，描述的就是数据源，而非市场。
+# - 错误发现率水平表示允许晋级的结果中，假阳性的占比。
+# - 探索分支的阈值是值得带入月度再平衡的最小平均秩相关；符号一致性门槛则规定滚动前推历史中需要有多大比例指向相同方向，才算稳定。
+# - 若两个特征的排名一致性超过冗余阈值，就将其视为一份证据，而非两份。
 
 # %%
 CASE_STUDY_ID = "etfs"
@@ -142,15 +104,15 @@ HAC_MAXLAGS = int(re.match(r"^(\d+)", LABEL_BUFFER).group(1))
 LABEL_HORIZON = HAC_MAXLAGS
 HOLDOUT_START = date.fromisoformat(eval_config["holdout_start"])
 
-MIN_CROSS_SECTION_TARGET = 10  # ETFs a date needs before its rank correlation is read
-IC_THRESHOLD = 0.01  # smallest average IC the exploration arm will promote on
-N_QUANTILES = 5  # buckets the shape diagnostic sorts each date into
-MIN_COVERAGE = 0.70  # non-null share the correctness gate requires
-MAX_STALENESS = 0.50  # unchanged-from-prior-date share the correctness gate allows
-FDR_ALPHA = 0.05  # share of promotions allowed to be false discoveries
-NAIVE_T = 1.96  # two-sided normal critical value, for the naive-versus-HAC comparison
-MIN_SIGN_CONSISTENCY = 0.60  # fold-sign agreement the exploration arm requires
-REDUNDANCY_CUT = 0.7  # |rho| above which two features are one piece of evidence
+MIN_CROSS_SECTION_TARGET = 10  # 计算某日期秩相关所需的最少 ETF 数量
+IC_THRESHOLD = 0.01  # 探索分支允许晋级的最小平均 IC
+N_QUANTILES = 5  # 形态诊断将每个日期的横截面分成的分组数
+MIN_COVERAGE = 0.70  # 正确性门槛要求的非空值比例下限
+MAX_STALENESS = 0.50  # 正确性门槛允许的“与前一日期相同”比例上限
+FDR_ALPHA = 0.05  # 晋级结果中允许的错误发现比例
+NAIVE_T = 1.96  # 用于朴素标准误与 HAC 标准误比较的双侧正态临界值
+MIN_SIGN_CONSISTENCY = 0.60  # 探索分支要求的折间符号一致性
+REDUNDANCY_CUT = 0.7  # 两个特征被视为同一份证据所需的最小 |rho|
 
 print(
     f"Label: {PRIMARY_LABEL}, a forward return over {LABEL_HORIZON} trading sessions.\n"
@@ -163,34 +125,17 @@ print(
 )
 
 # %% [markdown]
-# ## A. The panel this is measured on
+# <a id="a-the-panel-this-is-measured-on"></a>
 #
-# Three files come in: the two feature matrices and the forward-return label. They are
-# joined on the date and the ETF, which is the pair that identifies a row everywhere in
-# this case study.
+# ## A. 评估所用的面板
 #
-# The model-based matrix needs restricting before it can be screened. Each of its columns
-# is the output of a model - a two-state description of whether the broad market is calm or
-# stressed, a filtered version of ten reference price series, and a volatility model per
-# ETF - and `04_model_based_features` estimates every one of them on a **refit schedule**:
-# it spends a burn-in, fits on everything up to that point, lets those parameters speak for
-# the sessions until the next refit, and carries on to the end of the history. No
-# observation is ever used to estimate the parameters that describe it, so the value on a
-# date is one number, the same one whichever window a model reads it under, and the table
-# carries one row per date and ETF.
+# 输入包括三个文件：两个特征矩阵和前向收益标签。它们按日期和 ETF 连接，这一对键在整个案例研究中用于标识一行。
 #
-# A **walk-forward window**, or fold, is a pair of adjacent date ranges: a stretch of
-# history the model is fitted on, and the stretch that follows it, which the model has not
-# seen. What is screened here is the second of those. A rank correlation measured on
-# training dates would be measuring how well a description fits what it was fitted on, and
-# the model notebooks are scored on validation dates, so the screen reads the same rows
-# they do. **The evaluation panel is therefore the union of the validation ranges**, and
-# the two matrices are screened on it alike.
+# 模型特征矩阵在筛查前需要先做限制。其中每列都由模型生成：包括描述大盘平静或承压状态的双状态模型、十个参考价格序列的过滤结果，以及逐 ETF 的波动率模型。`04_model_based_features` 按**重新拟合计划**估计所有特征：先经过预热期，使用截至该时点的所有数据拟合，再用该组参数为之后的交易时段生成特征，直到下次重新拟合，并持续至历史末尾。不会使用某个观测来估计描述该观测的参数，因此同一日期的特征值只有一个，无论模型从哪个窗口读取都相同；表中每个日期、每个 ETF 只有一行。
 #
-# The cell below also reads the older shape of the artifact, in which `04` fitted inside
-# each fold and wrote the same date once per fold. That shape needs each row kept only
-# inside the validation range of the fold that produced it, rather than a date filter; the
-# comment on the branch says when it goes.
+# **滚动前推窗口**，又称折，由两个相邻日期区间组成：模型拟合所用的历史区间，以及模型未见过的后续区间。此处筛查的是后者。若在训练日期上计算秩相关，测量的就是模型对拟合数据的描述能力；而模型 Notebook 在验证日期上评分，因此本筛查读取相同的验证行。**评估面板因此是所有验证区间的并集**，两个特征矩阵都在该面板上筛查。
+#
+# 下方单元也兼容旧版产物结构：当时 `04` 在每个折内拟合，并按每个折重复写入同一日期。处理这类结构时，必须仅保留每行所属折的验证区间，而非只按日期筛选；相关分支注释说明了何时移除这一兼容逻辑。
 
 # %%
 JOIN_COLS = ["timestamp", "symbol"]
@@ -219,15 +164,11 @@ print(
 )
 
 # %% [markdown]
-# ### What is in the feature set
+# <a id="what-is-in-the-feature-set"></a>
 #
-# `config/setup.yaml` declares the case study's feature register: one row per family,
-# saying what the family reads, how far back, and whether it is meant to rank ETFs against
-# each other or to describe the environment a ranking is formed in.
-# `03_financial_features` builds the matrix from that register, and reading the same
-# register here is what keeps a feature in the same family on both sides. The model-based
-# columns are not in it - the register covers the price-derived matrix - so they are named
-# by the model that produced them.
+# ### 特征集包含什么
+#
+# `config/setup.yaml` 声明了案例研究的特征注册表：每个特征族占一行，说明其读取内容、回看长度，以及它用于在 ETF 之间排序，还是用于描述形成排序时的市场环境。`03_financial_features` 根据该注册表构建矩阵；此处也读取同一注册表，确保两边的特征族名称一致。注册表不包含模型特征列——它只描述价格衍生矩阵——因此模型特征按生成它们的模型命名。
 
 # %%
 FAMILY_REGISTER = families_from_config(SETUP)
@@ -235,7 +176,7 @@ families = assign_families(financial_cols, FAMILY_REGISTER)
 
 
 def model_based_family(column: str) -> str:
-    """Name a model-based column by the model that produced it."""
+    """以生成该模型特征列的模型为其命名。"""
     if column.startswith("regime_"):
         return "market regime (HMM)"
     if column.startswith("ffd_"):
@@ -263,18 +204,13 @@ inventory = (
 display(inventory)
 
 # %% [markdown]
-# ### The walk-forward folds
+# <a id="the-walk-forward-folds"></a>
 #
-# `generate_cv_splits` derives the folds from the dates the label frame carries and the
-# design declared in `config/setup.yaml`. It is the call `04_model_based_features` makes
-# to decide which fold each of its rows belongs to, and the one `load_modeling_dataset`
-# makes for the model notebooks, so a fold number denotes the same pair of date ranges
-# wherever it appears.
+# ### 滚动前推折
 #
-# The folds are numbered chronologically, so fold 0 is the earliest and the highest number is
-# the one that ends against the holdout boundary.
-# Each validation range stops far enough before the boundary that the forward return of
-# its last date has finished before the holdout opens.
+# `generate_cv_splits` 根据标签数据框包含的日期和 `config/setup.yaml` 中声明的设计推导各折。`04_model_based_features` 使用该函数确定每行属于哪个折；模型 Notebook 中的 `load_modeling_dataset` 也调用同一函数，因此相同折编号在各处都表示同一对日期区间。
+#
+# 各折按时间顺序编号，因此折 0 最早，编号最大的折在留出边界之前结束。每个验证区间都足够早地结束，以确保其最后日期的前向收益在留出集开始前已经结算。
 
 # %%
 splits = generate_cv_splits(
@@ -296,19 +232,13 @@ for split in splits:
     )
 
 # %% [markdown]
-# ### Restricting to validation, and sealing the holdout
+# <a id="restricting-to-validation-and-sealing-the-holdout"></a>
 #
-# Two filters build the panel. The first keeps a model-based row only where some fold
-# validates on its date, which leaves one value per date and ETF; the assertion below is
-# what proves it, since two overlapping ranges would silently give a feature two values on
-# one date.
+# ### 限制到验证集并封存留出集
 #
-# The second is the seal. The holdout must not inform which features look predictive, and
-# the date a decision is taken is the wrong place to cut: a date a week before the
-# boundary carries a forward return that finishes inside the holdout, so keeping it would
-# put holdout prices into the rank correlation, the multiple-testing adjustment and the
-# triage. The cut is therefore on the date the label **finishes**, found by stepping
-# forward one horizon along the label's own calendar of trading dates.
+# 通过两项筛选构建面板。第一项仅保留日期落在任一折验证区间内的模型特征行，从而让每个日期、每个 ETF 只保留一个值；下方断言会验证这一点，因为两个验证区间重叠时，同一日期可能会静默产生两个特征值。
+#
+# 第二项是留出封存。留出集不能影响哪些特征看起来具有预测能力；在决策日切分也是错误的：边界前一周观测到的数据，其前向收益可能在留出集内结算。若将其保留，就会把留出集价格带入秩相关、多重检验校正和分诊结果。因此应按标签**结算日期**切分，沿标签自身的交易日历向前推进一个预测周期来确定边界。
 
 # %%
 val_windows = {int(s["fold"]): (_as_date(s["val_start"]), _as_date(s["val_end"])) for s in splits}
@@ -316,12 +246,8 @@ IN_VALIDATION = pl.any_horizontal(
     [(pl.col(DATE_COL) >= start) & (pl.col(DATE_COL) <= end) for start, end in val_windows.values()]
 )
 if "fold" in model_based_artifact.columns:
-    # A fold-keyed artifact carries the same date once per fold, each copy produced by that
-    # fold's own parameters, so the date filter alone would leave several values on a date.
-    # Each row is kept only inside the validation range of the fold that produced it, which
-    # also drops the appended holdout fold. `04` now writes one row per date and ETF under a
-    # refit schedule, and this branch goes when the intermediates in the test-data repo have
-    # been regenerated from it.
+    # 按折索引的旧产物会为同一日期按每个折各写一行，每份副本由该折自身的参数生成，因此仅按日期筛选会在同一日期留下多个值。
+    # 每行只在生成它的折所对应的验证范围内保留，这也会排除附加的留出折。`04` 现在采用重新拟合计划，每个日期和 ETF 只写一行；测试数据仓库中的中间产物由此重建后，即可删除此分支。
     model_based = (
         model_based_artifact.filter(pl.col("fold").is_in(list(val_windows)))
         .filter(
@@ -359,10 +285,8 @@ n_before_seal = eval_panel.height
 eval_panel = eval_panel.filter(pl.col(DATE_COL) <= last_signal_date).filter(IN_VALIDATION)
 assert eval_panel[DATE_COL].max() <= last_signal_date
 
-# `top_entities` breaks a tie on the symbol, which a local sort did not: ETFs quoted over
-# the same span carry the same row count, and the winner then came from frame order. Two
-# callers reducing the same panel to the same size have to choose the same universe, or a
-# symbol one of them kept joins to null features in the other.
+    # `top_entities` 会在成交数据并列时按标的代码打破平局，而本地排序不会：在同一时段有报价的 ETF 行数相同，原先胜出者取决于数据框顺序。
+    # 对同一面板缩减到相同规模的两个调用方必须选择相同标的范围，否则一方保留的标的可能在另一方连接到空特征。
 if MAX_SYMBOLS > 0:
     kept = top_entities(eval_panel, MAX_SYMBOLS)
     eval_panel = eval_panel.filter(pl.col("symbol").is_in(kept))
@@ -371,9 +295,8 @@ n_rows = eval_panel.height
 n_symbols = eval_panel["symbol"].n_unique()
 n_dates = eval_panel[DATE_COL].n_unique()
 
-# A date needs enough ETFs quoted before a rank correlation across them says anything.
-# The floor tracks the universe actually loaded, so a run on a reduced universe narrows
-# the gate with it instead of screening every feature out.
+    # 只有当某个日期有足够多 ETF 报价时，横截面秩相关才有意义。
+    # 下限根据实际加载的标的范围调整，因此在缩减后的范围上运行时，门槛也会相应降低，而不会将所有特征都筛除。
 MIN_CROSS_SECTION = min(MIN_CROSS_SECTION_TARGET, n_symbols)
 
 print(
@@ -388,20 +311,13 @@ print(
 )
 
 # %% [markdown]
-# ## B. Is the artifact sound, and is each column usable?
+# <a id="b-is-the-artifact-sound-and-is-each-column-usable"></a>
 #
-# Two different questions, and they read different rows.
+# ## B. 产物是否可靠，每一列是否可用？
 #
-# The first is about the artifacts as `03` and `04` wrote them: does either contain a
-# value no amount of screening can make usable - an infinity, a negative price, a monthly
-# return so large it can only be a price-adjustment failure? The model notebooks train on
-# every fold's training range, back to the start of the panel, so a broken value outside
-# the validation ranges reaches them whether or not it is screened here. This check
-# therefore reads the whole span up to the seal, and the model-based matrix as it was
-# written rather than as the validation filter above leaves it. It stops at the seal like
-# everything else, and
-# it raises rather than warns, because a broken input makes the rest of the notebook
-# meaningless.
+# 这是两个不同的问题，需要读取不同的数据行。
+#
+# 第一个问题关乎 `03` 和 `04` 写出的产物：其中是否包含任何筛查都无法挽救的数值——例如无穷值、负价格，或大到只能由价格调整错误导致的月收益？模型 Notebook 会在每折的训练区间上训练，最早可追溯至面板开头。因此，即使某个损坏值位于验证区间外，只要此处不检查，它仍会进入模型训练。本检查会读取截至留出边界的完整区间，并使用模型特征矩阵的原始写入结果，而非使用上文筛选后保留的矩阵。与其他检查相同，它在留出边界处停止；由于损坏输入会使本 Notebook 后续内容失去意义，因此检查失败时会抛错，而非仅发出警告。
 
 # %%
 sealed_features = features.filter(pl.col(DATE_COL) <= last_signal_date)
@@ -415,7 +331,7 @@ validate_modeling_inputs(
     label_col=label_col,
     join_cols=JOIN_COLS,
     asset_col="symbol",
-    max_abs_return=1.0,  # a 21-day ETF return above this is a price-adjustment failure
+    max_abs_return=1.0,  # ETF 的 21 日收益若超过此阈值，说明价格调整存在错误
     fail_on_critical=True,
 )
 validate_modeling_inputs(
@@ -430,13 +346,7 @@ validate_modeling_inputs(
 )
 
 # %% [markdown]
-# The second question is per column. Before it can be asked, one group has to be separated
-# out: some columns describe the market as a whole rather than one ETF against another -
-# the yield-curve level, the filtered reference series, the regime probabilities. They take
-# the same value for every ETF on a date, so ranking the cross-section by them produces no
-# ordering at all and their cross-sectional rank correlation is undefined rather than zero.
-# Nothing in the screen below can decide anything about them, and they are separated here
-# rather than judged against a statistic they cannot have.
+# 第二个问题需要逐列检查。在此之前必须先分出一类特征：有些列描述整个市场，而非 ETF 之间的差异，例如收益率曲线水平、过滤后的参考序列和市场状态概率。它们在同一日期对所有 ETF 取相同值，因此按其进行横截面排序不会产生任何排序结果；其横截面秩相关是未定义，而非零。下方筛查无法对这些特征作出判断，因此此处单独列出，而不使用其无法定义的统计量进行评估。
 
 # %%
 cs_std_df = eval_panel.group_by(DATE_COL).agg([pl.col(f).std().alias(f) for f in all_feature_cols])
@@ -453,20 +363,12 @@ print(
 )
 
 # %% [markdown]
-# For the rest, the question is whether the column can be screened at all on the panel
-# above:
+# 对其余特征，问题是它们能否在上方面板上进行筛查：
 #
-# - **Coverage** is the share of rows where the feature has a value. A column present on
-#   less than `MIN_COVERAGE` of the panel is being ranked on a different, smaller
-#   cross-section than the one the strategy would trade.
-# - **Staleness** is the share of rows that repeat the same ETF's previous value. Above
-#   `MAX_STALENESS` the column changes so rarely that a daily rank correlation is mostly
-#   reading the same ordering over and over.
+# - **覆盖率**是特征有值的行所占比例。若某列在面板中不足 `MIN_COVERAGE` 的行上有值，那么它所对应的横截面就比策略实际交易的范围更小、且不同。
+# - **陈旧比例**是重复使用同一 ETF 前一个数值的行所占比例。若超过 `MAX_STALENESS`，该列变化过少，日频秩相关基本是在重复读取同一排序。
 #
-# A column failing either gate is recorded STOP in the ledger and takes no further part.
-# Both quantities are computed for the market-wide columns too, so the ledger carries them,
-# but they decide nothing there: a column that cannot be ranked across ETFs is not made
-# usable by changing more often.
+# 任一门槛未通过的列都会在账本中记为 STOP，并不再参与后续分析。市场级特征列也会计算这两项指标并写入账本，但它们不会据此作出判断：无法在 ETF 之间排序的列，不会因为变化更频繁就变得可用于排序。
 
 # %%
 coverage = {}
@@ -507,29 +409,19 @@ if failed:
     )
 
 # %% [markdown]
-# ### How much independent evidence the panel really holds
+# <a id="how-much-independent-evidence-the-panel-really-holds"></a>
 #
-# The panel has one row per ETF per date, and neither of its two dimensions contributes a
-# row's worth of evidence.
+# ### 面板实际包含多少独立证据
 #
-# Across ETFs, the observation the test is built on is not a row. Section C scores the
-# whole cross-section at one date into a single number, the information coefficient for
-# that date, and it is that series the average and its standard error are computed on. The
-# ETFs also move together, so forty rows on one date are nothing like forty independent
-# readings even before the statistic pools them.
+# 面板每只 ETF、每个日期对应一行，但两个维度都不会让每一行各自成为一份独立证据。
 #
-# Across dates, the readings overlap: a return measured over $h$ sessions and sampled every
-# session shares $h-1$ of them with the next one, so consecutive dates score almost the
-# same stretch of prices. Dividing the dates by the horizon counts the blocks that do not
-# overlap:
+# 在 ETF 维度上，检验的观测单位不是单行。C 节会将某日期的整个横截面评分为一个数值，即该日期的信息系数；其平均值和标准误都基于这条序列计算。ETF 之间也会共同变动，因此即便统计量尚未汇总，同一天的 40 行也完全不等同于 40 个独立读数。
+#
+# 在日期维度上，各次观测会重叠：跨 $h$ 个交易时段的收益若按日采样，则会与下一条收益共享其中 $h-1$ 个交易时段，所以相邻日期的评分使用的几乎是同一段价格。用日期数除以预测周期，就得到不重叠区块的数量：
 #
 # $$N_{\text{eff}} \approx \frac{N_{\text{dates}}}{h}$$
 #
-# So the evidence is measured in tens of independent blocks, not in tens of thousands of
-# rows, and that is worth knowing before reading a p-value computed from it. This is not
-# the correction the notebook applies - that is the standard-error adjustment in the next
-# section, which handles the overlap properly. It is here so the row count printed above is
-# read for what it is, which is not a sample size.
+# 因此，独立证据以数十个区块计，而非数万行数据；在解读据此计算的 p 值前，了解这一点很重要。这不是本 Notebook 实际应用的校正——下一节中的标准误调整会正确处理重叠。这里的推导是为了说明上方打印的行数代表什么：它不是样本量。
 
 # %%
 n_eff_dates = n_dates // LABEL_HORIZON
@@ -542,31 +434,19 @@ print(
 )
 
 # %% [markdown]
-# ## C. Does the feature rank the cross-section the way the return does?
+# <a id="c-does-the-feature-rank-the-cross-section-the-way-the-return-does"></a>
 #
-# On each date, the ETFs quoted that day are ranked by the feature and by the return they
-# went on to earn, and the two rankings are correlated. That is one information
-# coefficient per date. Ranks rather than levels, because what a ranking strategy acts on
-# is the order, and because a single outlying return would otherwise set the number.
+# ## C. 特征对横截面的排序是否与收益排序一致？
 #
-# Averaging that series gives the feature's association with the label. Testing whether
-# the average is distinguishable from zero needs more care than a textbook t-test, because
-# the series is serially dependent by construction: neighbouring dates score overlapping
-# return windows. The Newey-West estimator widens the standard error to allow for that,
-# given a bandwidth - how many neighbouring dates to treat as dependent. Overlap of a
-# window $h$ sessions long reaches $h-1$ sessions, so the bandwidth is set to the label
-# horizon itself, which covers it. Deriving that number from the label rather than typing
-# it is what stops the correction and the label from drifting apart.
+# 每个日期都根据特征值和后续收益分别对当日报价的 ETF 排序，再计算两种排序的相关性。每个日期由此得到一个信息系数。使用排名而非数值水平，是因为排序策略依据的是先后次序，而且这样也能避免单个异常收益决定结果。
+#
+# 对该序列求平均即可得到特征与标签之间的关联。判断均值是否与零有显著差异，需要比教科书中的 t 检验更谨慎，因为序列存在固有的时间相关性：相邻日期的评分使用了相互重叠的收益窗口。Newey-West 估计量会根据带宽（视为存在相关性的相邻日期数量）扩大标准误。长度为 $h$ 个交易时段的窗口会与后续窗口重叠 $h-1$ 个时段，因此带宽设为标签周期本身即可覆盖重叠范围。从标签推导该数值而非手动填写，可避免校正和标签周期发生偏离。
 
 # %%
 evaluable_features = [f for f in all_feature_cols if correctness[f]]
 
 # %% [markdown]
-# The series is built in one pass over the dates, computing every feature's rank
-# correlation on each date's cross-section. A feature enters a date's series only when
-# enough ETFs carry both it and the label on that date, which is what keeps a sparsely
-# covered column from contributing a correlation over a handful of pairs at the same
-# weight as one measured over the whole universe.
+# 通过一次遍历所有日期构建序列，计算每个日期横截面上每项特征的秩相关。只有当某日期有足够多 ETF 同时具有该特征和标签时，该特征才会进入该日期的序列；这样可以避免覆盖率稀疏的列仅根据少数样本对计算相关性，却获得与完整标的范围相同的权重。
 
 # %%
 cs_features = [f for f in evaluable_features if f not in date_level_features]
@@ -595,12 +475,10 @@ for i, dt in enumerate(dates_list):
 print(f"  {n_total}/{n_total} dates")
 
 # %% [markdown]
-# The series is sorted by date before the standard error is computed. The estimator reads
-# the values in the order it is given them, so a series in any other order would be
-# measuring dependence between dates that are not neighbours.
+# 计算标准误前会按日期对序列排序。估计量会按输入顺序读取数值，因此若序列未按日期排序，测量的就会是非相邻日期之间的依赖关系。
 
 # %%
-MIN_IC_DATES = 20  # dates a feature needs before its series is summarized at all
+MIN_IC_DATES = 20  # 汇总特征序列前所需的最少日期数
 
 ic_results = {}
 ic_timeseries = {}
@@ -623,27 +501,20 @@ print(
 )
 
 # %% [markdown]
-# ## D. Does it hold across the walk-forward windows, or in one of them?
+# <a id="d-does-it-hold-across-the-walk-forward-windows-or-in-one-of-them"></a>
 #
-# An average taken over eight years can be produced by eight ordinary years or by one
-# extraordinary one, and the two say different things about what a reader should expect
-# next. So the series is cut into the folds' own validation ranges - the same ranges
-# everything else in this pipeline numbers the same way - and summarized within each: the
-# mean IC per fold, its median and spread across folds, the worst fold, and how much of
-# the history agrees on a direction.
+# ## D. 关联在各个滚动前推窗口中都成立，还是只出现在其中一个？
 #
-# Agreement is measured against the feature's **own** overall sign, not against a positive
-# sign. A feature that is negative in every window is exactly as stable as one that is
-# positive in every window, and just as usable: a ranking strategy reads it upside-down
-# and is otherwise unaffected. A rule that counted positive folds would score the most
-# dependable inverse predictor in the panel at zero.
+# 跨八年求出的平均值，可能来自八个普通年份，也可能由一个异常年份产生；两种情况对读者未来应如何预期，含义不同。因此将序列切分到各折自身的验证区间——本流水线其他部分也使用相同区间——并在每折内汇总：每折平均 IC、各折的中位数与离散程度、最差折，以及历史中方向一致的比例。
+#
+# 方向一致性相对于特征整体的**自身符号**衡量，而不是一律与正号比较。每个窗口均为负值的特征，与每个窗口均为正值的特征同样稳定、同样可用：排序策略将其反向读取即可，其他部分不受影响。若规则只统计正向窗口，面板中最可靠的反向预测特征反而会得到零分。
 
 # %%
-MIN_FOLD_DATES = 5  # dates a fold must contribute before its mean IC is read
+MIN_FOLD_DATES = 5  # 读取某折平均 IC 所需的最少日期数
 
 
 def per_fold_mean_ics(feat: str) -> list[float]:
-    """Mean IC inside each fold's validation window, under the screen's own rule."""
+    """按照本筛查规则，计算每折验证窗口内的平均 IC。"""
     ts = ic_timeseries[feat]
     out = []
     for start, end in val_windows.values():
@@ -674,26 +545,15 @@ print(
 )
 
 # %% [markdown]
-# ## E. What the search costs
+# <a id="e-what-the-search-costs"></a>
 #
-# Every feature above was tested against the same label at the same level, so some of them
-# clear the bar by chance alone: at a five percent level, one test in twenty does. How
-# many depends on how many tests were run, which is why a p-value here cannot be read
-# without the size of the search that produced it. **The searched set is every feature
-# that cleared the correctness gate and produced an IC series**, and its size is printed
-# below beside the results.
+# ## E. 搜索需要付出什么代价
 #
-# The Benjamini-Hochberg procedure adjusts for that. Rather than holding down the chance of
-# any false promotion at all, it holds down the false share *on average*: run this
-# procedure over many such searches and the share of promotions that are false averages no
-# more than the level set below. That is the right question when the point is to choose a
-# set of features rather than to defend a single claim, and it is a weaker guarantee than
-# it first sounds - it says nothing about the particular set promoted here, which can carry
-# a higher false share than the level or none at all.
+# 上方每个特征都针对同一标签、按相同标准检验，因此有些特征仅凭偶然性就会越过门槛：在 5% 显著性水平下，二十次检验中平均会有一次如此。出现多少次取决于检验总数，因此阅读此处的 p 值时不能忽略产生它的搜索规模。**搜索集合包含所有通过正确性门槛并生成 IC 序列的特征**，下方会在结果旁打印集合大小。
 #
-# Three counts follow, and the gaps between them are the two prices being paid. Naive
-# significance ignores the overlap in the labels. The lag-aware count pays for the
-# overlap. The false-discovery count pays for the number of tests on top of that.
+# Benjamini-Hochberg 方法用于校正这一影响。它不控制至少出现一次错误晋级的概率，而是*平均控制*错误结果所占比例：若对许多类似搜索重复应用该方法，晋级结果中的平均错误比例不会超过下方设置的水平。当目标是选择一组特征而非验证单个主张时，这才是需要回答的问题；但这一保证并没有初听起来那么强——它不能保证本次具体晋级集合中的错误比例不超过该水平，实际比例可能更高，也可能为零。
+#
+# 下方会报告三个计数，其间差值体现为获得统计证据所付出的两项代价。朴素显著性计数忽略标签重叠；考虑滞后的计数补偿重叠；错误发现计数则在此基础上进一步考虑检验数量。
 
 # %%
 feature_names = list(ic_results.keys())
@@ -721,7 +581,7 @@ n_significant_fdr = int(fdr_result["n_rejected"])
 
 
 def survivor_share(remaining: int, started: int) -> str:
-    """How much of the naive count a correction leaves, or that it leaves none."""
+    """报告校正后保留了多少朴素计数；若没有保留项，则如实返回无结果。"""
     if remaining == 0:
         return "nothing left"
     return f"{remaining / started:.0%} of the naive count"
@@ -737,17 +597,11 @@ print(
 )
 
 # %% [markdown]
-# ### The series behind the average
+# <a id="the-series-behind-the-average"></a>
 #
-# Every statistic so far is one number standing for a series, and two things that decide
-# whether a feature is worth anything are invisible once it has been averaged: an
-# association that comes from a single episode and is absent around it, and one that
-# changes direction partway through. So the series is drawn for the three features with
-# the largest average association, before it is reduced any further. The heavy line is a
-# six-month moving average, and the dotted pair marks the overlap-aware interval around the
-# full-sample mean. That interval is narrow enough on this axis to be worth stating: the
-# swing of the daily series is an order of magnitude wider than any uncertainty about where
-# its average sits.
+# ### 平均值背后的序列
+#
+# 到目前为止，每个统计量都用一个数代表一条序列；但取平均后，会隐藏两个决定特征是否有价值的情况：一种关联只来自单一事件、周围时期并不存在；另一种关联在中途改变方向。因此，对平均关联最大的三个特征绘制其完整序列，再进行进一步简化。粗线表示六个月滚动平均，两条点线表示考虑重叠后的全样本均值区间。该区间相对于坐标轴较窄，值得明确指出：日频序列的波动幅度比其平均值位置的不确定性大一个数量级。
 
 # %%
 LEADING_FOR_SERIES = 3
@@ -806,13 +660,11 @@ style.show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Every feature, ranked by how strongly it ranks
+# <a id="every-feature-ranked-by-how-strongly-it-ranks"></a>
 #
-# The features with the largest average association, with the overlap-aware t-statistic
-# printed against each bar so the size of the association and the confidence in it are
-# read together. Blue marks a feature that clears false-discovery control; grey is
-# everything else, and that is the one colour convention every figure in this section
-# uses.
+# ### 按排序能力强弱排列所有特征
+#
+# 按平均关联从高到低排列特征，并在每根柱形旁打印考虑重叠后的 t 统计量，使关联幅度和可信度能够一起阅读。蓝色表示通过错误发现控制的特征；灰色表示其他特征。这是本节所有图表统一采用的颜色约定。
 
 # %%
 top_n = min(25, len(eval_summary))
@@ -832,7 +684,7 @@ fig = go.Figure(
     )
 )
 fig.add_vline(x=0, line=dict(color=GRAY_FILLS["border"], width=1))
-# Room for the t-statistic label past the end of the longest bar.
+# 为超出最长柱形末端的 t 统计量标签留出空间。
 ic_span = max(abs(value) for value in top["ic_mean"].to_list()) * 1.35
 fig.update_layout(
     template="ml4t",
@@ -853,12 +705,11 @@ style.show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The same association, fold by fold
+# <a id="the-same-association-fold-by-fold"></a>
 #
-# Each row is one feature and each dot is its average IC inside one fold's validation
-# range. The amber diamond is the median of those folds. A feature whose dots sit on one
-# side of zero behaved the same way in every period; one whose dots straddle zero did not,
-# whatever its overall average says.
+# ### 按折查看相同关联
+#
+# 每行对应一个特征，每个点表示该特征在某折验证区间内的平均 IC。琥珀色菱形表示各折的中位数。若某特征的所有点都在零值同一侧，说明它在每个时期表现方向一致；若点跨越零值，则表现方向并不稳定，无论其总体平均值如何。
 
 # %%
 FOLDS_SHOWN = 12
@@ -909,11 +760,11 @@ style.show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### What the overlap correction costs
+# <a id="what-the-overlap-correction-costs"></a>
 #
-# The same t-statistic computed twice: once treating each date as independent evidence,
-# once allowing for the overlap between neighbouring labels. A point on the dashed
-# diagonal would mean the overlap cost nothing.
+# ### 重叠校正带来的影响
+#
+# 对同一 t 统计量计算两次：一次将每个日期视为独立证据，另一次考虑相邻标签之间的重叠。若点落在虚线对角线上，则表示重叠没有造成损失。
 
 # %%
 fig = go.Figure(
@@ -962,33 +813,21 @@ style.show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Every point sits inside the diagonal, and the ones furthest along it lose the most: a
-# t-statistic of ten computed as if each date were fresh evidence is worth about three
-# once the overlap is allowed for. The number of simultaneous tests is charged on top of
-# that, which is what leaves the false-discovery count where it is.
+# 所有点都落在对角线内，越靠右上方的点损失越大：若将每个日期都视为全新证据，t 统计量为 10；考虑重叠后，该值约为 3。之后还要对同时检验的数量进行校正，这就是错误发现计数保持在当前水平的原因。
 
 # %% [markdown]
-# ## F. Is the relationship shaped like something a model can use?
+# <a id="f-is-the-relationship-shaped-like-something-a-model-can-use"></a>
 #
-# A rank correlation says the ordering carries information. It does not say the
-# information is spread evenly across the ordering, and that matters for what a model can
-# do with it. So on each date the ETFs are sorted by the feature and split into five equal
-# buckets, and the return of each bucket is averaged - first within the date, then across
-# dates, so that every date counts the same and a busy year does not outvote a quiet one.
+# ## F. 这种关系是否具有模型可利用的形态？
 #
-# The buckets are cut **within each date**. Cutting once over the pooled panel would sort a
-# 2016 observation against a 2023 one, so the feature's drift through time would decide
-# which bucket a row lands in, and the profile would be answering a different question
-# from the rank correlation printed beside it.
+# 秩相关说明排序中包含信息，但不说明这些信息是否均匀分布在整个排序范围内；这会影响模型能如何利用它。因此，每个日期都按特征对 ETF 排序并分成五个等量分组，然后先在日期内计算各组收益均值，再跨日期求平均，使每个日期权重相同，避免交易活跃年份压过平静年份。
 #
-# Both the mean and the median of each bucket are drawn. The mean is what a book holding
-# that bucket would earn; the median describes the typical ETF in it. Where the two are far
-# apart, a few large moves are carrying the bucket.
+# 分组在**每个日期内部**单独进行。若在合并面板上统一分组，就会把 2016 年的观测与 2023 年的观测排序；此时决定某行属于哪个分组的将是特征随时间的漂移，得到的分布形态便与旁边打印的秩相关回答不同的问题。
+#
+# 每组都绘制均值和中位数。均值表示持有该组所能获得的收益；中位数描述组内典型 ETF 的收益。若两者差距较大，说明该组收益由少数大幅变动支撑。
 
 # %% [markdown]
-# The panels show the features that clear false-discovery control first, then the largest
-# remaining associations, so the diagnostic still shows something when few features clear
-# it.
+# 各面板首先展示通过错误发现控制的特征，然后展示其余关联最大的特征，因此即使通过控制的特征很少，诊断图仍有内容可看。
 
 # %%
 fdr_shape = eval_summary.filter(pl.col("fdr_sig").fill_null(False))["feature"].to_list()
@@ -1017,9 +856,7 @@ for feat in top_features_for_shape:
         "q_medians": profile.medians,
         "spread": profile.spread,
     }
-    # The ledger's monotonicity column is the rank correlation between the bucket index
-    # and the bucket's mean return: +1 for a profile that rises all the way across, -1
-    # for one that falls all the way, and near zero for one that turns in the middle.
+    # 账本中的单调性列是分组序号与分组平均收益之间的秩相关：曲线从头到尾持续上升时为 +1，持续下降时为 -1，在中间转向时接近零。
     monotonicity_scores[feat] = profile.monotonicity
 
 print(f"Bucket profiles built for {len(quantile_spreads)} features.")
@@ -1057,8 +894,7 @@ if quantile_spreads:
             row=r + 1,
             col=c + 1,
         )
-    # One y range across the panels, so their heights are comparable. It includes zero
-    # and is otherwise taken from the values.
+    # 所有面板共用一个 y 轴范围，使柱形高度可比较。范围包含零，其余部分根据数值确定。
     profile_values = [
         value
         for feat in feats_to_show
@@ -1085,25 +921,16 @@ if quantile_spreads:
     )
 
 # %% [markdown]
-# A profile that rises or falls all the way across is the shape a linear coefficient can
-# carry on its own, which is what the ridge and elastic-net fits in `06_linear` are
-# limited to. Where a panel turns at one end instead, the information is there but a
-# single coefficient has to average the turn away, and the tree ensembles in `07_gbm` can
-# split on it rather than fit through it. Where a median marker sits far from the top of
-# its bar, that bucket's average is carried by a few large moves rather than by the ETF in
-# the middle of it.
+# 若曲线从头到尾持续上升或下降，线性系数可以单独表达这种关系，这也是 `06_linear` 中 Ridge 和 ElasticNet 拟合的能力边界。若面板在一端转向，信息仍然存在，但单个系数只能将转折平均掉；`07_gbm` 中的树集成则可以据此分裂，而非用直线拟合。若中位数标记远低于柱顶，说明该组平均收益由少数大幅变动贡献，而非组内典型 ETF。
 
 # %% [markdown]
-# ## G. Which of these are the same evidence twice?
+# <a id="g-which-of-these-are-the-same-evidence-twice"></a>
 #
-# Nothing above stops two features from measuring the same thing. Volatility at 63 and at
-# 126 sessions is one measurement at two speeds; an oscillator and the ratio of price to
-# its own moving average are two arrangements of the same recent path. Counting them
-# separately makes a family's breadth look like independent corroboration, and it is not.
+# ## G. 哪些特征是对同一证据的重复计数？
 #
-# So the ranks of every screened pair are correlated across a sample of the panel's dates,
-# and the pairs above `REDUNDANCY_CUT` are counted and ranked. The sample keeps the
-# comparison cheap; correlations this strong do not depend on the last decimal place.
+# 上述步骤无法阻止两个特征测量同一内容。63 和 126 个交易时段的波动率，是同一测量在两个速度下的结果；振荡指标和价格与其自身移动平均的比率，则是对同一近期路径的两种表达。将它们分别计数，会让一个特征族看起来像有多份独立佐证，实际上并非如此。
+#
+# 因此，对每对通过筛查的特征，在面板日期样本上计算排名相关性，并统计和排序超过 `REDUNDANCY_CUT` 的特征对。抽样可以降低比较成本；如此强的相关性不依赖小数点后最后一位。
 
 # %%
 sample_step = max(1, n_dates // 200)
@@ -1129,12 +956,11 @@ print(
 )
 
 # %% [markdown]
-# ### Where the association sits, by family
+# <a id="where-the-association-sits-by-family"></a>
 #
-# The register's families are the groups a reader would think in, so the association is
-# summarized over them: how large it is on average within the family, and whether the
-# family points one way or cancels out inside itself. A family whose features disagree in
-# direction is not a family carrying a signal, it is a label over several different ones.
+# ### 按特征族查看关联
+#
+# 注册表中的特征族正是读者理解特征的分组方式，因此按特征族汇总关联：组内平均关联有多大，以及整个特征族是指向同一方向，还是内部相互抵消。如果一个特征族中的特征方向互相矛盾，它就不是在传递单一信号，而只是将几种不同信号归在同一个标签下。
 
 # %%
 fdr_sig_set = set(eval_summary.filter(pl.col("fdr_sig").fill_null(False))["feature"].to_list())
@@ -1199,12 +1025,11 @@ style.show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The pairs that are one measurement
+# <a id="the-pairs-that-are-one-measurement"></a>
 #
-# A full correlation matrix over this many features has unreadable tick labels and is
-# mostly empty space, and the reader's question is narrower than a matrix answers: which
-# specific pairs are one measurement entered twice. So the strongest pairs are ranked
-# instead.
+# ### 实际上属于同一测量的特征对
+#
+# 对如此多的特征绘制完整相关矩阵，坐标标签会难以阅读，图中也大多是空白；而读者的问题比矩阵所能回答的范围更窄：究竟哪些具体特征对是同一项测量被重复录入。因此这里只对相关性最高的特征对进行排序。
 
 # %%
 TOP_PAIRS = 15
@@ -1240,40 +1065,25 @@ if ranked_pairs:
     )
 
 # %% [markdown]
-# The leading pairs are the same measurement at two window lengths, two arrangements of
-# the same recent price path, or two filtered series of ETFs that track overlapping
-# markets. Nothing downstream has to drop one of each pair: the ridge and elastic-net
-# penalties in `06_linear` shrink correlated coefficients together rather than letting one
-# of them absorb the pair, and the tree ensembles in `07_gbm` split on whichever member
-# happens to be available. What the pair count does change is how this section's own
-# results are read, because a family with eight members above the cut is not eight
-# independent pieces of evidence.
+# 排名靠前的特征对可能是同一测量使用两个窗口长度、同一近期价格路径的两种表示，或跟踪重叠市场的两只 ETF 经过滤波后的序列。下游无需从每对中删除一个：`06_linear` 中的 Ridge 和 ElasticNet 惩罚会共同收缩相关特征的系数，而不会让其中一个吸收这对特征的信息；`07_gbm` 中的树集成也会在可用的成员特征上进行分裂。不过，特征对数量会改变本节结果的解读方式：若一个特征族有八个成员超过冗余阈值，并不代表八份独立证据。
 
 # %% [markdown]
-# ## H. The decision each feature gets
+# <a id="h-the-decision-each-feature-gets"></a>
 #
-# | Decision | When | Arm |
+# ## H. 每个特征的决策
+#
+# | 决策 | 条件 | 分支 |
 # |----------|------|-----|
-# | **PROCEED** | clears Benjamini-Hochberg at `FDR_ALPHA` | confirmation |
-# | **PROCEED** | keeps its own sign in at least `MIN_SIGN_CONSISTENCY` of the folds, and its average IC is at least `IC_THRESHOLD` in size | exploration |
-# | **STOP** | failed the coverage or staleness gate | - |
-# | **REVISE** | everything else | - |
+# | **PROCEED** | 通过 `FDR_ALPHA` 对应的 Benjamini-Hochberg 校正 | 确认 |
+# | **PROCEED** | 至少在 `MIN_SIGN_CONSISTENCY` 比例的折中保持自身符号，且平均 IC 的绝对值至少达到 `IC_THRESHOLD` | 探索 |
+# | **STOP** | 未通过覆盖率或陈旧比例门槛 | - |
+# | **REVISE** | 其他情况 | - |
 #
-# The two promotion rules are an **or**, not an **and**, so the promoted set can be larger
-# than the set that clears false-discovery control, and the ledger's `note` column records
-# which of the two promoted each feature. Reading the count without that column would
-# credit the exploration arm's promotions to the confirmation arm.
+# 两条晋级规则采用逻辑**或**而非逻辑**与**，因此晋级集合可能大于通过错误发现控制的集合；账本的 `note` 列会记录每个特征由哪一条规则晋级。若不查看该列就只看计数，会把探索分支的晋级错误归功于确认分支。
 #
-# The second arm exists because false-discovery control over a search this wide can leave
-# nothing at all, and a screen that returns an empty menu has told the reader nothing about
-# which features to look at first. It is an exploration filter in the sense of Section 7.4
-# rather than a test: `IC_THRESHOLD` is a stated judgement about the smallest association
-# worth carrying into a monthly rebalance, not a quantity derived from the data, and a
-# feature promoted through it has not been confirmed by anything.
+# 设置第二条分支，是因为在如此广泛的搜索中进行错误发现控制后，可能一个特征都不剩；若筛查结果为空，读者就无法知道应优先查看哪些特征。依照第 7.4 节的定义，这是一种探索性筛选，而非检验：`IC_THRESHOLD` 是对值得用于月度再平衡的最小关联程度作出的明确判断，并非由数据推导的数值；通过该分支晋级的特征也尚未经过任何确认。
 #
-# The columns that take one value across the whole cross-section are recorded REVISE. They
-# cannot have a cross-sectional IC, so there is nothing here to decide them on, and they
-# stay in the feature matrix the model notebooks train on.
+# 在整个横截面上取相同值的列会记为 REVISE。它们无法计算横截面 IC，因此此处没有可用于决策的指标，但仍保留在模型 Notebook 所使用的特征矩阵中。
 
 # %%
 triage = {}
@@ -1342,13 +1152,11 @@ print(
 )
 
 # %% [markdown]
-# ### The funnel, end to end
+# <a id="the-funnel-end-to-end"></a>
 #
-# Every candidate feature ends in one of the three decisions, and the figure below is the
-# whole path: how many were offered, how many can be ranked across ETFs at all, how many
-# of those cleared the coverage and staleness gates, how many cleared false-discovery
-# control, and how many were promoted. The distance between the last two bars is the
-# exploration arm.
+# ### 完整筛查漏斗
+#
+# 每个候选特征最终都会得到三种决策之一；下图展示完整筛查流程：提交了多少特征、多少特征可以跨 ETF 排序、其中多少通过覆盖率和陈旧比例门槛、多少通过错误发现控制，以及多少最终晋级。最后两根柱形之间的差值表示探索分支晋级的特征数。
 
 # %%
 proceed_features = sorted(f for f, (d, _) in triage.items() if d == "PROCEED")
@@ -1392,61 +1200,27 @@ style.show_plotly_with_alt(
 )
 
 # %% [markdown] tags=["results"]
-# **What the triage decided, and on what.** Every candidate feature carries a decision in
-# `evaluation/triage_ledger.parquet` and a `note` recording which rule produced it. **No
-# feature on this panel clears false-discovery control**, so the confirmation arm never
-# fires and every promotion above is an exploration promotion, with `note` reading
-# `stable_and_above_threshold` throughout.
+# **分诊结论及其依据。** 每个候选特征都在 `evaluation/triage_ledger.parquet` 中记录一项决策，并通过 `note` 标明是哪条规则产生该决策。**本面板没有特征通过错误发现控制**，因此确认分支不会触发；上方所有晋级都来自探索分支，`note` 均为 `stable_and_above_threshold`。
 #
-# That is a statement about how much evidence a panel of this size holds, not a fault in
-# the screen. A monthly forward return sampled daily leaves the rough count of independent
-# observations printed in section C, and over a search this wide, false-discovery control
-# at this level rejects nothing at that amount of evidence. What the exploration arm keeps
-# on the table is the set that holds its own direction across the folds and clears the
-# threshold in size. None of it has been confirmed, and a reader who takes the promoted
-# count as a count of confirmed features will have read past the `note` column.
+# 这说明此规模的面板所含证据量如何，而非筛查本身有故障。日频采样的月度前向收益只留下 C 节打印的粗略独立观测数；在如此广泛的搜索中，此错误发现控制水平不会在当前证据量下拒绝任何特征。探索分支保留的是跨折方向稳定且关联幅度超过阈值的特征集。它们都尚未得到确认；若读者将晋级数量误当作已确认特征数量，就忽略了 `note` 列。
 #
-# This notebook does not pronounce on the case study. A screen of one feature at a time is
-# necessary and not sufficient, and whether any of this is tradable is decided by a
-# backtest several stages later.
+# 本 Notebook 不对整个案例研究作出结论。逐个特征筛查是必要条件，但并非充分条件；这些特征是否可交易，要由后续阶段的回测决定。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Report the size of the search beside the p-value.** The three counts in section E
-#    are three answers to "how many of these features carry information", and the gaps
-#    between them are what was paid for the overlap in the labels and for having asked
-#    the question of every feature at once. A significance claim without the size of the
-#    search that produced it cannot be read at all.
+# ## 要点总结
 #
-# 2. **Bind the standard-error bandwidth to the label, not to a number.** Overlapping
-#    forward returns make neighbouring dates dependent, and how far that dependence
-#    reaches is the label horizon. Passing the horizon rather than typing a lag is what
-#    stops the correction and the label from drifting apart when the horizon changes.
+# 1. **在 p 值旁边报告搜索规模。** E 节的三个计数分别回答“这些特征中有多少包含信息”；它们之间的差异反映了标签重叠和同时检验所有特征所付出的代价。不知道产生显著性结论的搜索规模，就无法解读该结论。
 #
-# 3. **Screen every feature on the rows where every feature exists.** Features fitted
-#    inside a fold are usable only inside that fold's validation range. Measured over the
-#    whole history their coverage is the share of it the folds reach, and the coverage
-#    gate reads a property of the design as a broken column; measured over the union of
-#    the validation ranges they are comparable with the price-derived features beside
-#    them.
+# 2. **将标准误带宽绑定到标签，而非某个固定数值。** 前向收益重叠会使相邻日期相关，相关跨度取决于标签周期。传入标签周期而非手动填写滞后长度，可避免预测周期变化时校正参数与标签脱节。
 #
-# 4. **A statistic a column cannot have says nothing about the column.** Anything
-#    describing the market as a whole takes one value across the cross-section, so it has
-#    no cross-sectional rank correlation. It is recorded as undecided rather than scored
-#    at zero, and it stays in the matrix the model notebooks train on.
+# 3. **在所有特征都存在的行上筛查每个特征。** 在折内拟合的特征只能在该折验证区间内使用。若在完整历史上测量，其覆盖率等于折所覆盖的历史比例，覆盖门槛会把设计属性误判为列损坏；若在所有验证区间的并集上测量，则可与旁边的价格衍生特征进行比较。
 #
-# 5. **Count evidence, not columns.** Features within a family are strongly correlated,
-#    and the ranked pairs say which ones are one measurement entered twice. A family with
-#    many members above the redundancy cut is not many independent findings.
+# 4. **某列无法定义的统计量，不能说明该列的性质。** 描述整体市场的特征在横截面中取相同值，因此没有横截面秩相关。应将其记录为未决，而非记为零；它仍保留在模型 Notebook 使用的矩阵中。
 #
-# **Known limitations.** One feature at a time says nothing about what a set of them does
-# together, which is what `06_linear` onward measures. The screen is run against the
-# primary label only, so a feature that predicts at a different horizon is not visible
-# here. And the exploration arm's threshold is a judgement about what a monthly rebalance
-# would need, not a quantity the data determined - a reader working at a different horizon
-# or cost level should set their own and say so.
+# 5. **统计证据，而非列数。** 同一特征族中的特征可能高度相关；排序后的特征对会指出哪些是同一测量的重复录入。一个特征族有多个成员超过冗余阈值，并不代表存在多个独立发现。
 #
-# **Next**: `06_linear` fits regularized linear models to the whole feature matrix, and
-# `20_strategy_synthesis/02_feature_evaluation` reads this ledger alongside the other
-# eight case studies'.
+# **已知限制。** 逐个特征分析无法说明多个特征组合后的表现，`06_linear` 及后续阶段会评估这一点。本筛查只针对主标签，因此无法展示只在其他预测周期有效的特征。此外，探索分支的阈值是针对月度再平衡所需效果作出的判断，而非由数据推导；使用不同预测周期或成本水平的读者应自行设定并明确说明。
+#
+# **下一步**：`06_linear` 会在整个特征矩阵上拟合正则化线性模型；`20_strategy_synthesis/02_feature_evaluation` 则会读取此账本，并与其他八个案例研究的账本并列比较。

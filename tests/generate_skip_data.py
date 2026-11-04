@@ -1,41 +1,31 @@
-"""Generate synthetic intermediates for notebooks that would otherwise have no inputs.
+"""为缺少输入数据的笔记本生成合成中间产物。
 
-Run once to enrich the test-data repo with minimal synthetic artifacts that let
-the remaining skipped notebooks execute their code paths.
+运行一次即可向 test-data 仓库补充最小的合成产物，让其余被跳过的笔记本能够执行代码路径。
 
-Usage:
+用法：
     uv run python tests/generate_skip_data.py --output ~/ml4t/test-data
 
-This generates, all of it under ``intermediates/``:
-1. Engine divergence predictions (Ch16/07)
-2. Signal quality synthesis data (Ch20/02)
-3. MLOps registry and stub predictions (Ch26/03, Ch26/06)
+以下内容都会生成在 ``intermediates/`` 下：
+1. 引擎差异预测（Ch16/07）
+2. 信号质量综合分析数据（Ch20/02）
+3. MLOps registry 和占位预测（Ch26/03、Ch26/06）
 
-Nothing here writes into ``data/``. Two generators used to, and both wrote where
-nothing reads:
+本脚本不会写入 ``data/``。以前有两个生成器会写入该目录，而且写入的路径都没有读取者：
 
-- ``generate_sec_10q_mda`` wrote ``alternative/text/sp500_10q_mda.parquet`` with a
-  pre-canonical ``mda_text`` column, while ``load_sp500_10q_mda`` reads
-  ``equities/fundamentals/10q/sp500/reference/all_10q_filings.parquet``. That file
-  is production-sourced and declared as ``sec_filing_references`` in
-  ``tests/create_test_data.py``, so Ch10/09 has been running against the real
-  schema and the synthetic copy reached no reader.
-- ``enrich_adv_columns`` added ``adv_21d`` to ``etfs/etf_universe.parquet`` and
-  ``equities/us_equities.parquet``. Neither path exists: the fixture carries
-  ``etfs/market/`` and ``equities/market/us_equities/``, so every run printed
-  "SKIP (not found)". No notebook reads ``adv_21d`` from either file.
+- ``generate_sec_10q_mda`` 曾将 ``alternative/text/sp500_10q_mda.parquet`` 写入磁盘，其中包含非规范列 ``mda_text``；
+  但 ``load_sp500_10q_mda`` 实际读取 ``equities/fundamentals/10q/sp500/reference/all_10q_filings.parquet``。
+  后者来自生产数据，并作为 ``sec_filing_references`` 在 ``tests/create_test_data.py`` 中声明；因此 Ch10/09 一直使用真实模式运行，
+  合成副本没有任何读取者。
+- ``enrich_adv_columns`` 曾将 ``adv_21d`` 添加到 ``etfs/etf_universe.parquet`` 和 ``equities/us_equities.parquet``。
+  这两个路径都不存在：fixture 实际包含 ``etfs/market/`` 和 ``equities/market/us_equities/``，所以每次运行都会打印 "SKIP (not found)"。
+  没有笔记本会从这两个文件读取 ``adv_21d``。
 
-Keeping this script out of ``data/`` is what makes the fixture's producers
-countable: ``tests/create_test_data.py`` derives from production and
-``tests/generate_test_microstructure.py`` is synthetic, and
-``tests/test_every_fixture_file_has_a_producer.py`` checks the fixture against
-those two.
+将本脚本排除在 ``data/`` 之外，才能明确统计 fixture 的数据生产者：``tests/create_test_data.py`` 根据生产数据生成内容，
+``tests/generate_test_microstructure.py`` 生成合成数据；``tests/test_every_fixture_file_has_a_producer.py`` 会检查 fixture 是否由这两者之一生成。
 
-The FNSPID news fixture is not here either. It is subsampled from production by
-``tests/create_test_data.py``, whose ``fnspid_news`` dataset bounds it by the
-us_equities panel's date range so 07_news_return_signals' price join has dates to
-land on; the synthetic generator that used to live here wrote 2022-2024, which is
-past the end of that panel.
+FNSPID 新闻 fixture 也不在此脚本中生成。它由 ``tests/create_test_data.py`` 从生产数据抽样；其中的 ``fnspid_news`` 数据集会按照
+us_equities 面板的日期范围限定新闻日期，确保 07_news_return_signals 的价格连接有日期可匹配。以前放在此处的合成生成器会写入 2022-2024 年的数据，
+超出了该面板的结束日期。
 """
 
 import argparse
@@ -54,7 +44,7 @@ SYMBOLS_EQ = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA", "JPM", "V
 
 
 def generate_engine_divergence_predictions(intermediates_dir: Path):
-    """Generate predictions with model column for Ch16/07 engine divergence."""
+    """生成带有 model 列的预测，供 Ch16/07 引擎差异分析使用。"""
     out = intermediates_dir / "ch16_signal_method_comparison"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -77,8 +67,8 @@ def generate_engine_divergence_predictions(intermediates_dir: Path):
 
 
 def generate_signal_quality_data(intermediates_dir: Path):
-    """Generate synthesis data for Ch20/02 signal quality notebook."""
-    # The notebook reads from Ch20/01 aggregate_synthesis outputs
+    """为 Ch20/02 信号质量笔记本生成合成数据。"""
+    # 笔记本读取 Ch20/01 aggregate_synthesis 的输出
     out = intermediates_dir / "ch20_synthesis"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -95,7 +85,7 @@ def generate_signal_quality_data(intermediates_dir: Path):
     ]
     models = ["linear/ridge", "gbm/leaves_15", "deep_learning/lstm", "tabular_dl/tabm_l"]
 
-    # IC comparison data
+    # IC 比较数据
     ic_rows = []
     for cs in case_studies:
         for model in models:
@@ -112,7 +102,7 @@ def generate_signal_quality_data(intermediates_dir: Path):
     ic_df = pl.DataFrame(ic_rows)
     ic_df.write_parquet(out / "ic_comparison.parquet")
 
-    # Synthesis JSON
+    # 合成数据 JSON
     synthesis = {
         "case_studies": {
             cs: {
@@ -133,8 +123,8 @@ def generate_signal_quality_data(intermediates_dir: Path):
 
 
 def generate_mlops_data(intermediates_dir: Path):
-    """Generate the registry and stub predictions Ch26/03 and Ch26/06 read."""
-    # Ch26/03 needs a linear/lasso validation run in registry
+    """生成 Ch26/03 和 Ch26/06 所读取的 registry 和占位预测。"""
+    # Ch26/03 需要 registry 中存在一条 linear/lasso 验证运行记录
     out = intermediates_dir / "us_equities_panel" / "run_log"
     out.mkdir(parents=True, exist_ok=True)
 
@@ -176,7 +166,7 @@ def generate_mlops_data(intermediates_dir: Path):
         )
     """)
 
-    # Insert a few synthetic runs
+    # 插入少量合成运行记录
     for i, (source, ic) in enumerate(
         [
             ("linear/ridge_a1.0", 0.025),
@@ -224,7 +214,7 @@ def generate_mlops_data(intermediates_dir: Path):
     db.close()
     print(f"  MLOps registry: 3 runs -> {db_path}")
 
-    # Generate stub predictions for the registry entries
+    # 为 registry 条目生成占位预测
     preds_dir = out.parent / "predictions"
     preds_dir.mkdir(parents=True, exist_ok=True)
     dates = pl.date_range(date(2023, 1, 2), date(2023, 12, 29), "1d", eager=True)

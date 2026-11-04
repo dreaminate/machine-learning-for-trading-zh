@@ -1,13 +1,12 @@
-"""Warning policy for notebooks that would otherwise silence every warning.
+"""为原本会屏蔽所有警告的笔记本提供警告策略。
 
-`warnings.filterwarnings("ignore")` at notebook import is a catch-all: it hides
-third-party noise, and with it every diagnostic `case_studies.*` raises to reach
-the person reading the executed notebook. `warnings.warn` is then not a channel,
-and a guard written on it reports nothing whether or not it fired.
+在笔记本导入时调用 `warnings.filterwarnings("ignore")` 会屏蔽一切：它会隐藏第三方
+噪声，也会一并屏蔽所有 `case_studies.*` 发出的诊断信息，使其无法到达执行结果的
+读者。此时 `warnings.warn` 便不是有效的信息通道，基于它编写的检查无论是否触发
+都不会报告任何内容。
 
-This module silences the third-party warnings by name and leaves everything else
-audible. Each silenced entry records what was measured when it was added, so a
-later reader can tell a measurement from a guess.
+本模块按名称屏蔽第三方警告，并让其他警告继续可见。每条屏蔽规则都会记录添加时
+实测的依据，让后续读者能够区分测量结果和猜测。
 """
 
 from __future__ import annotations
@@ -15,56 +14,51 @@ from __future__ import annotations
 import re
 import warnings
 
-# Message prefixes of third-party warnings observed in executed notebooks. The
-# regex is start-anchored and case-insensitive, which is how `filterwarnings`
-# compiles it. Category is deliberately left at `Warning`: `arch`'s
-# DataScaleWarning subclasses `Warning` directly rather than `UserWarning`, so a
-# filter narrowed to `UserWarning` would not reach it.
+# 在已执行笔记本中观测到的第三方警告消息前缀。正则表达式锚定开头且忽略大小写，
+# 这与 `filterwarnings` 编译该表达式的方式一致。类别有意保留为 `Warning`：`arch`
+# 的 DataScaleWarning 直接继承 `Warning`，而非 `UserWarning`；若将过滤范围缩小为
+# `UserWarning`，就无法捕获它。
 #
-# Counted 2026-09-12 over the rendered `.ipynb` of the three case studies that
-# install no filter (crypto_perps_funding, fx_pairs, us_equities_panel):
+# 2026-09-12 对三个未安装过滤器的案例研究渲染出的 `.ipynb` 计数
+#（crypto_perps_funding、fx_pairs、us_equities_panel）：
 #   219  arch/univariate/base.py  DataScaleWarning  "y is poorly scaled, ..."
 _THIRD_PARTY_NOISE: tuple[str, ...] = (r"y is poorly scaled",)
 
-# `filterwarnings` matches `module` against the dotted `__name__` of the module
-# that called `warnings.warn`, and anchors the regex at the start. The trailing
-# group is what keeps the pattern from reaching a sibling package whose name
-# merely begins the same way, such as `case_studies_notes`.
+# `filterwarnings` 会将 `module` 与调用 `warnings.warn` 的模块点分隔的 `__name__`
+# 匹配，并从字符串开头匹配正则。结尾分组会阻止模式误匹配名称仅以相同字符串开头的
+# 同级包，例如 `case_studies_notes`。
 _CASE_STUDIES_MODULE = r"case_studies(\.|$)"
 
 
 def apply_notebook_warning_policy() -> None:
-    """Silence known third-party noise, keep `case_studies.*` diagnostics audible.
+    """屏蔽已知的第三方噪声，同时保留 `case_studies.*` 诊断信息的可见性。
 
-    Safe to call more than once. Replaces a bare
-    ``warnings.filterwarnings("ignore")`` at the top of a notebook.
+    可重复调用。用于替换笔记本顶部直接调用的
+    ``warnings.filterwarnings("ignore")``。
     """
     for message in _THIRD_PARTY_NOISE:
         warnings.filterwarnings("ignore", message=message)
-    # Added last so it is matched first: `filterwarnings` inserts at the front
-    # of the filter list. Without this, a broader ignore added later by a
-    # notebook or a library would take precedence over it.
+    # 最后添加，以便最先匹配：`filterwarnings` 会将新规则插入过滤列表的最前面。
+    # 否则，笔记本或库之后添加的宽泛屏蔽规则会优先于此规则。
     warnings.filterwarnings("default", module=_CASE_STUDIES_MODULE)
 
 
 def is_case_studies_module(module_name: str) -> bool:
-    """Whether a warning from `module_name` is one this policy keeps audible.
+    """判断来自 `module_name` 的警告是否属于本策略要保留可见的内容。
 
-    `module_name` is a dotted import path, the same value `warnings` matches a
-    filter's `module` against. Exposed so a test can assert the pattern without
-    restating it.
+    `module_name` 是点分隔的导入路径，与 `warnings` 用来匹配过滤器 `module` 的值
+    相同。将其公开，使测试可以直接断言此模式，而无需重述。
     """
     return re.compile(_CASE_STUDIES_MODULE).match(module_name) is not None
 
 
-# Diagnostics already reported, keyed by whatever the caller passed as `key`. A sweep calls
-# one engine function once per scheme, and twelve copies of one diagnostic bury the output
-# they are printed into.
+# 已报告的诊断，以调用方传入的 `key` 为键。一次扫描会针对每种方案调用一次引擎函数；
+# 同一诊断重复十二次，会淹没所在单元的输出。
 _REPORTED: set[object] = set()
 
 
 def reset_reader_warnings() -> None:
-    """Forget what has been reported. For a test that runs the same condition twice."""
+    """清除已报告诊断的记录，供重复运行同一条件的测试使用。"""
     _REPORTED.clear()
 
 
@@ -76,32 +70,27 @@ def warn_the_reader(
     category: type[Warning] = UserWarning,
     stacklevel: int = 3,
 ) -> bool:
-    """Emit a diagnostic on both channels, and report whether the printed one fired.
+    """通过两种通道发出诊断，并返回打印通道是否实际触发。
 
-    `warnings.warn` alone does not reach the person reading the executed notebook. Most
-    backtest notebooks call `warnings.filterwarnings("ignore")` at import, so a guard
-    written on `warnings.warn` reports nothing whether or not it fired - a channel every
-    caller disables is not a channel. Printing alone does not reach a library caller or a
-    test, which is what `pytest.warns` and a downstream `catch_warnings` are written
-    against. So both, every time.
+    单独使用 `warnings.warn` 无法触达阅读笔记本执行结果的人。大多数回测笔记本会在
+    导入时调用 `warnings.filterwarnings("ignore")`，因此基于 `warnings.warn` 的检查
+    无论是否触发都不会报告；每个调用方都会关闭的通道，就不是真正的通道。单独打印
+    则无法触达库的调用方或测试；`pytest.warns` 和下游的 `catch_warnings` 都依赖
+    warning 通道。因此每次都同时使用两种方式。
 
-    The printed line is `"  WARN <source>: <message>"`. The two-space indent and the
-    `source` prefix are what let a reader scanning a long rendered cell tell an engine
-    diagnostic from the notebook's own output.
+    打印的文本行格式为 `"  WARN <source>: <message>"`。两个空格的缩进和 `source`
+    前缀，使读者浏览较长的渲染单元时能够区分引擎诊断与笔记本自身输出。
 
-    `key` deduplicates. It defaults to the message, which is right when the message already
-    carries everything that distinguishes one occurrence from another; pass something
-    coarser when it carries a value that varies per call and you want one line per
-    condition rather than one per call.
+    `key` 用于去重。默认值为消息本身；当消息已包含区分不同发生情况所需的全部信息时，
+    这正合适。如果消息中包含随每次调用而变化的值，而你只想按条件打印一行（而非每次
+    调用打印一行），就传入粒度更粗的键。
 
-    `category` is passed through, because a caller that distinguishes a `RuntimeWarning`
-    from a `UserWarning` has a test written against that distinction and a reader has a
-    different reason to care. `stacklevel` counts from this function, so a caller that had
-    `stacklevel=2` wants 3 here.
+    `category` 会原样传递，因为调用方若区分 `RuntimeWarning` 与 `UserWarning`，就有
+    测试依赖这种区别，读者也有其他理由在意它。`stacklevel` 从本函数开始计数，所以
+    原调用方若使用 `stacklevel=2`，此处应设为 3。
 
-    Returns True when the printed line was emitted, False when it was suppressed as a
-    repeat. `warnings.warn` fires either way, because `warnings` does its own
-    once-per-location bookkeeping and a test may be counting.
+    若打印了该行则返回 True，若因重复而抑制则返回 False。两种情况下都会触发
+    `warnings.warn`，因为 `warnings` 会按位置独立记录首次出现，测试也可能在统计它。
     """
     warnings.warn(message, category, stacklevel=stacklevel)
     marker = message if key is None else key

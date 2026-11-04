@@ -1,33 +1,26 @@
-"""Gate: a committed ``.ipynb`` must agree with its jupytext-paired ``.py``.
+"""检查：已提交的 ``.ipynb`` 必须与其 Jupytext 配对的 ``.py`` 一致。
 
-JupyterLab's jupytext contents manager refuses to open a paired notebook whose
-``.ipynb`` is newer than its ``.py`` and disagrees with it. The reader gets a
-``File Load Error`` dialog instead of a notebook, and the notebook looks
-corrupted even though its content is fine. Public issue #372 was exactly this:
-papermill had stamped every cell with an empty ``tags: []`` that the ``.py`` did
-not carry, across 41 shipped notebooks.
+若配对 Notebook 的 ``.ipynb`` 比 ``.py`` 新，且内容不一致，JupyterLab 的 Jupytext
+内容管理器会拒绝打开它。读者看到的是 ``File Load Error`` 对话框，而非 Notebook；
+虽然内容完好，Notebook 看起来却像已损坏。公开议题 #372 正是如此：
+Papermill 为 41 份已发布 Notebook 的每个单元格写入了空的 ``tags: []``，而 ``.py`` 中没有这些标签。
 
-The specific fossil is cleaned by ``strip_empty_cell_tags.py``. This gate guards
-the *invariant* rather than that one cause: whatever makes a pair disagree —
-empty tags, a hand-edited ``.ipynb``, a forgotten ``jupytext --sync`` — is
-caught here before it reaches a reader.
+这一特定残留由 ``strip_empty_cell_tags.py`` 清理。本检查保护的是*不变量*，而非仅一个成因：
+无论是空标签、手工编辑 ``.ipynb``，还是忘记执行 ``jupytext --sync``，
+只要使配对内容不一致，都会在到达读者之前被发现。
 
-This complements ``notebook_provenance.py``, which asks whether the ``.ipynb``
-is the current ``.py`` *executed*. This asks whether the pair can be *opened*.
-A notebook can pass that gate and still fail this one.
+本检查补充了 ``notebook_provenance.py``：后者检查 ``.ipynb`` 是否为当前 ``.py`` *执行后的结果*，
+这里则检查配对文件是否能被*打开*。Notebook 可以通过前者，却仍未通过本检查。
 
-jupytext is resolved by probing ``sys.executable -m jupytext`` first and a
-``jupytext`` on ``PATH`` second, and never by assuming either runs. A console
-script left behind by another environment points at an interpreter that may no
-longer carry the module, and the empty stdout it produces is indistinguishable
-from "in sync" - which is how this gate passed two notebooks it never compared
-on 2026-10-13, both of which CI then rejected. The gate now measures with
-something it has watched run, or reports that it could not measure.
+解析 Jupytext 时，先探测 ``sys.executable -m jupytext``，再探测 ``PATH`` 上的 ``jupytext``，
+绝不假定两者中的任何一个可用。其他环境遗留的控制台脚本所指向的解释器可能已不再安装该模块，
+而它产生的空 stdout 与“已同步”无法区分。2026-10-13，本检查就因此放过了两份从未比较的 Notebook，
+随后 CI 拒绝了两者。现在，本检查只使用已经观察到能够运行的工具进行测量，否则报告无法测量。
 
-Usage::
+用法::
 
-    uv run python .github/scripts/check_notebook_pair_sync.py          # all paired notebooks
-    uv run python .github/scripts/check_notebook_pair_sync.py a.ipynb b.py  # only these (pre-commit)
+    uv run python .github/scripts/check_notebook_pair_sync.py          # 所有配对 Notebook
+    uv run python .github/scripts/check_notebook_pair_sync.py a.ipynb b.py  # 仅这些文件（pre-commit）
 """
 
 from __future__ import annotations
@@ -52,7 +45,7 @@ def _tracked_notebooks() -> list[Path]:
 
 
 def _selected(argv: list[str]) -> list[Path]:
-    """Notebooks to check: the paired .ipynb of any given path, else the whole repo."""
+    """待检查的 Notebook：给定路径对应的配对 .ipynb；未给路径时检查整个仓库。"""
     if not argv:
         return _tracked_notebooks()
     seen: dict[Path, None] = {}
@@ -64,16 +57,15 @@ def _selected(argv: list[str]) -> list[Path]:
 
 
 class JupytextUnusable(RuntimeError):
-    """`jupytext --diff` could not be run, so the pair was never compared."""
+    """无法运行 `jupytext --diff`，因此从未比较配对文件。"""
 
 
 def _works(cmd: list[str]) -> bool:
-    """True if `cmd --version` actually runs. Probing is the whole point.
+    """`cmd --version` 确实能运行时返回 True。重点就在于实际探测。
 
-    Separate from the diff because `python -m` conflates two exit codes: "no
-    module named jupytext" and "jupytext ran and disagreed" are both non-zero,
-    so the diff's status alone cannot tell a broken environment from a desynced
-    pair.
+    与 diff 分开，是因为 `python -m` 混淆了两种退出情况：“no module named jupytext”
+    和“Jupytext 已运行但发现差异”都会返回非零，因此只凭 diff 的退出状态
+    无法区分环境损坏与配对文件不同步。
     """
     try:
         r = subprocess.run([*cmd, "--version"], capture_output=True, text=True)
@@ -83,15 +75,12 @@ def _works(cmd: list[str]) -> bool:
 
 
 def _jupytext_cmd() -> list[str]:
-    """The first jupytext invocation that runs, preferring this interpreter.
+    """返回首个能够运行的 Jupytext 调用方式，优先使用本解释器。
 
-    `sys.executable -m jupytext` comes first so the gate measures with the
-    environment it was started in. The `jupytext` console script is the
-    fallback, because the gate also runs under interpreters that do not carry
-    the module themselves. Each candidate is probed rather than assumed: a
-    script left behind by a deleted environment is on PATH on this machine and
-    raises ModuleNotFoundError on startup, and the empty stdout that produces
-    reads exactly like "in sync".
+    先尝试 `sys.executable -m jupytext`，使检查使用启动自身的环境进行测量。
+    以 `jupytext` 控制台脚本作为回退，因为本检查也会在未安装该模块的解释器下运行。
+    每个候选都经过探测，而非假定可用：本机 PATH 上有一个已删除环境遗留的脚本，
+    启动时会引发 ModuleNotFoundError；它产生的空 stdout 看起来却恰好像“已同步”。
     """
     for cmd in ([sys.executable, "-m", "jupytext"], ["jupytext"]):
         if _works(cmd):
@@ -103,15 +92,13 @@ def _jupytext_cmd() -> list[str]:
 
 
 def pair_diff(nb: Path) -> str:
-    """jupytext's own diff between the notebook and its .py. Empty == in sync.
+    """使用 Jupytext 自身比较 Notebook 与其 .py 的差异。空结果表示已同步。
 
-    An empty stdout means "in sync" only if jupytext actually ran. A missing or
-    broken `jupytext` on PATH also produces empty stdout, and reading that as
-    agreement is how this gate passes a pair it never looked at: measured
-    2026-10-13, a `~/.local/bin/jupytext` that raised on startup made both this
-    gate and its pre-commit hook green on two notebooks papermill had stamped
-    with `tags: []` on every cell, which CI then failed on. A tool that cannot
-    run is not a passing check.
+    只有 Jupytext 确实运行了，空 stdout 才意味着“已同步”。PATH 上缺失或损坏的 `jupytext`
+    也会产生空 stdout；将其视为一致，会使本检查放过从未查看的配对文件。
+    2026-10-13 的实测发现，一个启动即报错的 `~/.local/bin/jupytext` 让本检查及其 pre-commit 钩子
+    放过了两份被 Papermill 在每个单元格中写入 `tags: []` 的 Notebook，随后 CI 却判定失败。
+    工具无法运行，不等于检查通过。
     """
     py = nb.with_suffix(".py")
     if not py.exists():
@@ -125,8 +112,8 @@ def pair_diff(nb: Path) -> str:
         )
     except OSError as e:
         raise JupytextUnusable(f"could not execute jupytext: {e}") from e
-    # jupytext --diff exits 0 whether or not it printed a diff, and the command
-    # was probed above, so a non-zero exit is the tool itself failing.
+    # 无论是否打印差异，jupytext --diff 都以状态码 0 退出；上方已经探测过该命令，
+    # 因此非零退出意味着工具本身失败。
     if r.returncode != 0:
         raise JupytextUnusable(
             f"jupytext --diff exited {r.returncode} on {py.name}:\n"

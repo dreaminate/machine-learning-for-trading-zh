@@ -1,96 +1,113 @@
-# Chapter 9: Model-Based Feature Extraction
+<a id="chapter-9-model-based-feature-extraction"></a>
 
-Chapter 8 built features by aggregating observed data and applying deterministic transformations to it. This chapter builds them from **fitted procedures**: coefficients, persistence measures and latent states on one side, and filtered estimates, innovations, forecasts, conditional variances, regime probabilities and posterior uncertainty on the other. The recipe is the same throughout. Fit a procedure to the training data and use its outputs as columns.
+# 第 9 章：基于模型的特征提取
 
-The chapter is organized by extraction method rather than by economic family, because one fitted procedure generates several kinds of feature: a Kalman filter yields a level, a trend, an innovation and an uncertainty; a GARCH model yields a conditional volatility and a persistence parameter; a regime model yields probabilities, durations and a transition structure. What does not change across any of them is the point-in-time requirement. Every estimate, state, forecast and probability has to be computable from information available at the moment it is dated, re-estimated inside the walk-forward protocol, and versioned with the features it produced.
+第 8 章通过聚合观测数据和进行确定性变换来构造特征。本章则从**拟合过程**中构造特征：一类是系数、持久性度量和隐状态，另一类是滤波估计、创新项、预测值、条件方差、市场状态概率和后验不确定性。整体方法一致：在训练数据上拟合一个过程，再把它的输出用作特征列。
 
-## Learning Objectives
+本章按特征提取方法组织内容，而不是按经济类别组织，因为一个拟合过程可以生成多种特征：Kalman 滤波器可以得到水平、趋势、创新项和不确定性；GARCH 模型可以得到条件波动率和持久性参数；市场状态模型可以得到概率、持续时间和转移结构。所有这些方法都必须满足相同的时点要求：每个估计值、状态、预测值和概率，都必须能仅用其时间戳对应时点已知的信息计算；必须在滚动前推流程内部重新估计；并与其生成的特征一并记录版本。
 
-* distinguish direct features from model-based features and judge when a fitted procedure adds useful information beyond
-  direct transformations
-* use fitted procedures to extract forecasts, filtered states, residuals, conditional volatility, regime probabilities,
-  and uncertainty summaries as downstream features
-* design a compact, interpretable set of model-based features from diagnostics, signal transforms, volatility models,
-  uncertainty summaries, and regime models
-* enforce point-in-time correctness by fitting and selecting models within training windows, using filtered rather than
-  future-informed outputs, and aligning refit cadence and online updates with the walk-forward protocol
-* transform asset-level temporal outputs into cross-sectional, benchmark-adjusted, pairwise, and universe-level features
-  for multi-asset prediction tasks
-* distinguish between exploratory time-series methods that are useful for research diagnosis and deployable features
-  that are safe for live, point-in-time use
-* use uncertainty and regime outputs primarily as conditioning features, and recognize when they should not be treated
-  as stand-alone trading signals
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 9.1 Diagnostics and Stationarity Features
+* 区分直接特征与基于模型的特征，并判断拟合过程何时能在直接变换之外增加有用信息。
+* 使用拟合过程提取预测值、滤波状态、残差、条件波动率、市场状态概率和不确定性摘要，作为下游特征。
+* 从诊断、信号变换、波动率模型、不确定性摘要和市场状态模型中，设计紧凑、可解释的基于模型特征集合。
+* 通过在训练窗口内拟合和选择模型、使用滤波而非利用未来信息的输出，并让重拟合频率与在线更新符合滚动前推流程，确保时点正确。
+* 把资产级时序输出转化为横截面、基准调整后、配对和资产池级特征，用于多资产预测任务。
+* 区分适合研究诊断的探索性时间序列方法，以及适合实盘、满足时点要求的可部署特征。
+* 主要把不确定性和市场状态输出用作条件特征，并识别何时不应把它们当作独立交易信号。
 
-Model-based features often begin as diagnostics, and here the diagnostics play both roles. They decide what preprocessing a series needs, and they produce quantities that go downstream as columns: a rolling stationarity statistic as a regime indicator, a detected break date as a conditioning variable, a persistence estimate as a summary of how fast shocks decay.
+<a id="sections"></a>
 
-- [`01_visual_diagnostics`](01_visual_diagnostics.ipynb) — The diagnostic sequence for a financial series, from plotting it through stationarity tests and autocorrelation to the rolling versions of the same statistics as features. Uses etfs and macro data.
-- [`02_structural_breaks`](02_structural_breaks.ipynb) — Where a series changes regime, found by the classical tests and by a change-point search, and how a break date becomes a column. Uses etfs data.
-- [`03_fractional_differencing`](03_fractional_differencing.ipynb) — Differencing by a fractional order, which reaches stationarity while keeping more of the memory than a first difference does. Uses etfs data.
+## 章节结构
 
-### 9.2 Transforming Signals to Uncover Hidden Structure
+<a id="91-diagnostics-and-stationarity-features"></a>
 
-Rolling statistics discard most of what a sequence contains. A Kalman filter recovers latent state, spectral methods recover cycles, wavelets recover behavior local to a scale, and path signatures recover the geometry of the path. Each is a richer representation than a moving average, and each has to be made causal before it can be a feature.
+### 9.1 诊断与平稳性特征
 
-- [`04_kalman_filter`](04_kalman_filter.ipynb) — The filter as a feature extractor: level, trend, the innovation as a surprise measure, and a hedge ratio that moves. Uses etfs data.
-- [`05_spectral_features`](05_spectral_features.ipynb) — Frequency-domain features, from a wavelet decomposition through a rolling transform to a power spectral density estimate. Uses etfs data.
-- [`06_path_signatures`](06_path_signatures.ipynb) — The signature of a path as a feature set, and what its terms say that a set of moments does not. Needs the `ml4t-py312` image; see the runtime note below. Uses etfs data.
+基于模型的特征往往起步于诊断，而本节中的诊断兼有两种作用：判断序列需要哪种预处理，并生成可供下游使用的特征列，例如把滚动平稳性统计量用作状态指标、把检测到的结构突变日期用作条件变量，以及用持久性估计概括冲击衰减的速度。
 
-### 9.3 Volatility Features
+- [`01_visual_diagnostics`](01_visual_diagnostics.ipynb)：从绘图、平稳性检验和自相关分析，到把这些统计量的滚动版本作为特征，展示金融序列诊断的完整流程。使用 ETF 和宏观数据。
+- [`02_structural_breaks`](02_structural_breaks.ipynb)：通过经典检验和变点搜索识别序列发生市场状态变化的位置，并演示如何把突变日期变为一个特征列。使用 ETF 数据。
+- [`03_fractional_differencing`](03_fractional_differencing.ipynb)：使用分数阶差分使序列达到平稳，同时比一阶差分保留更多记忆。使用 ETF 数据。
 
-Volatility is the most forecastable part of the problem, and this section turns that predictability into columns. ARIMA residuals and forecast intervals, the GARCH family's conditional variance and persistence, HAR's horizon weights, and a roughness exponent are each a summary of persistence, asymmetry or horizon structure.
+<a id="92-transforming-signals-to-uncover-hidden-structure"></a>
 
-- [`07_arima_features`](07_arima_features.ipynb) — ARIMA read as a feature extractor rather than a forecaster: its residuals, its forecasts and the width of its intervals. Uses etfs data.
-- [`08_garch_volatility`](08_garch_volatility.ipynb) — Conditional volatility, the persistence parameters, and the asymmetry between a rise and a fall. Uses etfs data.
-- [`09_har_rough_volatility`](09_har_rough_volatility.ipynb) — Volatility at three horizons in one linear model, the range-based estimators it is built from, and the roughness exponent. Uses etfs and Nasdaq-100 minute data.
+### 9.2 转换信号以揭示隐藏结构
 
-### 9.4 Uncertainty Features
+滚动统计量会舍弃序列中的大部分信息。Kalman 滤波器用于恢复隐状态，谱方法用于识别周期，小波用于提取特定尺度附近的行为，路径签名则用于刻画路径几何。它们各自提供比移动平均更丰富的表示，并且都必须经过因果化处理后才能作为特征。
 
-A model's uncertainty is itself informative. A posterior width, a forecast standard error and an interval width separate a well identified estimate from a weakly identified one when the point forecast is the same, which is what a position size should depend on.
+- [`04_kalman_filter`](04_kalman_filter.ipynb)：把滤波器用作特征提取器，提取水平、趋势、作为意外程度度量的创新项，以及随时间变化的对冲比率。使用 ETF 数据。
+- [`05_spectral_features`](05_spectral_features.ipynb)：提取频域特征，包含小波分解、滚动变换和功率谱密度估计。使用 ETF 数据。
+- [`06_path_signatures`](06_path_signatures.ipynb)：把路径签名作为一组特征，并解释其中各项能提供哪些矩信息无法给出的内容。需要 `ml4t-py312` 镜像，见下方运行说明。使用 ETF 数据。
 
-- [`10_uncertainty_features`](10_uncertainty_features.ipynb) — A stochastic volatility model refit forward, the sampler diagnostics that decide whether its posterior is worth reading, and the forecast interval as a column. Uses etfs data.
+<a id="93-volatility-features"></a>
 
-### 9.5 Regime Features
+### 9.3 波动率特征
 
-A changing market environment can be encoded as a feature, by a transparent threshold rule, by a hidden Markov model, or by clustering whole distributions. The message that matters is that regime information works better as soft conditioning than as a hard switch between separate models, because the regime call is least certain exactly where it matters most.
+波动率是这个问题中最容易预测的部分，本节将这种可预测性转化为特征列。ARIMA 残差和预测区间、GARCH 系列的条件方差和持久性、HAR 的各期限权重，以及粗糙度指数，分别概括了持久性、非对称性或期限结构。
 
-- [`11_hmm_regimes`](11_hmm_regimes.ipynb) — Regime inference from first principles, filtered against smoothed, measured against two rules that estimate nothing. Uses etfs and macro data.
-- [`12_wasserstein_regimes`](12_wasserstein_regimes.ipynb) — Each window treated as a distribution and clustered under the Wasserstein distance, following Horvath et al. (2021), against a two-moment summary of the same windows. Uses S&P 500 index data.
-- [`13_regime_as_feature`](13_regime_as_feature.ipynb) — The regime probability as a column against a model per regime, with the regime model refit inside every fold. Uses etfs and macro data.
+- [`07_arima_features`](07_arima_features.ipynb)：把 ARIMA 用作特征提取器而不是预测器，提取其残差、预测值和区间宽度。使用 ETF 数据。
+- [`08_garch_volatility`](08_garch_volatility.ipynb)：提取条件波动率、持久性参数，以及上涨与下跌之间的非对称性。使用 ETF 数据。
+- [`09_har_rough_volatility`](09_har_rough_volatility.ipynb)：在一个线性模型中刻画三个期限的波动率，介绍模型使用的区间估计量以及粗糙度指数。使用 ETF 和 Nasdaq-100 分钟数据。
 
-### 9.6 Cross-Sectional and Panel Features
+<a id="94-uncertainty-features"></a>
 
-A conditional volatility of a quarter means one thing for a utility and another for a biotech. Temporal features are computed asset by asset from each series' own history, and they become more useful once ranked across a universe, measured against a benchmark, paired, or aggregated.
+### 9.4 不确定性特征
 
-- [`14_panel_features`](14_panel_features.ipynb) — Cointegration and a filtered hedge ratio on one pair, then cross-sectional ranks, benchmark-relative features and universe aggregates on a panel. Uses etfs data.
+模型的不确定性本身也包含信息。当点预测相同时，后验分布宽度、预测标准误和区间宽度仍可区分识别充分和识别较弱的估计，仓位大小应据此决定。
 
-### 9.7 Summary
+- [`10_uncertainty_features`](10_uncertainty_features.ipynb)：前向重拟合随机波动率模型，检查采样器诊断以判断其后验结果是否可信，并将预测区间作为一列特征。使用 ETF 数据。
 
-- [`case_study_temporal_summary`](case_study_temporal_summary.ipynb) — What the nine case studies' model-based feature stages wrote, read from the artifact schemas, and what a schema cannot tell you about it. Uses case study artifacts.
+<a id="95-regime-features"></a>
 
-## Running the Notebooks
+### 9.5 市场状态特征
+
+可以通过透明的阈值规则、隐马尔可夫模型或对完整分布聚类，将变化的市场环境编码为特征。关键在于，市场状态信息更适合用作软条件，而不是在不同模型之间硬切换；因为恰恰在最需要市场状态判断的时候，该判断最不确定。
+
+- [`11_hmm_regimes`](11_hmm_regimes.ipynb)：从基础原理推导市场状态，比较滤波结果与平滑结果，并与两个不需要参数估计的规则作比较。使用 ETF 和宏观数据。
+- [`12_wasserstein_regimes`](12_wasserstein_regimes.ipynb)：把每个窗口看作一个分布，依照 Horvath 等人（2021）的方法，使用 Wasserstein 距离进行聚类，并与相同窗口的双矩概括作比较。使用 S&P 500 指数数据。
+- [`13_regime_as_feature`](13_regime_as_feature.ipynb)：将市场状态概率作为特征列，与每个状态单独训练一个模型进行比较；市场状态模型在每个 fold 内重新拟合。使用 ETF 和宏观数据。
+
+<a id="96-cross-sectional-and-panel-features"></a>
+
+### 9.6 横截面与面板特征
+
+对公用事业公司和生物科技公司来说，同一季度的条件波动率含义不同。时序特征根据每项资产自身的历史逐一计算；在资产池内排序、相对基准衡量、配对或聚合后，这些特征会更有用。
+
+- [`14_panel_features`](14_panel_features.ipynb)：在一个资产对上计算协整关系和滤波后的对冲比率，再从面板中计算横截面排名、相对基准特征和资产池聚合特征。使用 ETF 数据。
+
+<a id="97-summary"></a>
+
+### 9.7 本章小结
+
+- [`case_study_temporal_summary`](case_study_temporal_summary.ipynb)：查看九个案例研究的基于模型特征阶段写入的内容，读取其产物 schema，并说明 schema 无法揭示哪些信息。使用案例研究产物。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 从仓库根目录执行
 uv run python 09_model_based_features/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "09_model_based_features"
 ```
 
-> Runtime, measured on a workstation: `10_uncertainty_features` about three minutes, which is the sampler; every other notebook in the chapter finishes in under 40 seconds.
+> 工作站实测运行时间：`10_uncertainty_features` 约三分钟，耗时主要在采样器；本章其他 Notebook 均在 40 秒内完成。
 >
-> `06_path_signatures` requires the `ml4t-py312` Docker image, because `esig` has no Python 3.14 wheel:
+> `06_path_signatures` 需要 `ml4t-py312` Docker 镜像，因为 `esig` 没有适用于 Python 3.14 的 wheel：
 >
 > ```bash
 > docker compose --profile py312 run --rm py312 \
 >     python 09_model_based_features/06_path_signatures.py
 > ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - (2025). [rlabbe/Kalman-and-Bayesian-Filters-in-Python](https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python).
 - **Alan Moreira and Tyler Muir** (2017). [Volatility-Managed Portfolios](https://doi.org/10.1111/jofi.12513). *The Journal of Finance*.

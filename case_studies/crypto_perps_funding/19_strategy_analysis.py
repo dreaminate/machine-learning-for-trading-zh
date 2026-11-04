@@ -14,40 +14,29 @@
 # ---
 
 # %% [markdown]
-# # Crypto perpetuals: what the search actually found
+# <a id="crypto-perpetuals-what-the-search-actually-found"></a>
 #
-# Four notebooks narrowed a field. [`13_backtest`](13_backtest.ipynb) ran every prediction set
-# equally weighted, [`14_portfolio_management`](14_portfolio_management.ipynb) sized the survivors
-# six ways, [`15_risk_management`](15_risk_management.ipynb) tried fourteen ways of leaving a
-# position early, and [`16_costs`](16_costs.ipynb) asked how much friction the survivor absorbs.
-# This notebook makes the one choice the case study exists to make, and then says how much
-# confidence that choice supports.
+# # 加密货币永续合约：搜索实际找到了什么
 #
-# **The second half is the part that matters.** A funnel that ranks several hundred backtests on
-# one validation period will always return a highest number. Whether that number is evidence
-# depends on how many candidates it was the highest of, how wide its own confidence interval is,
-# and how much of it is left after correcting for having been selected. Reporting the selected
-# row without those three is the failure this notebook is built to avoid.
+# 四个 notebook 逐步缩小了候选范围：[`13_backtest`](13_backtest.ipynb) 对所有预测集进行等权回测，[`14_portfolio_management`](14_portfolio_management.ipynb) 用六种方式调整保留项的仓位，[`15_risk_management`](15_risk_management.ipynb) 尝试了十四种提前退出仓位的方法，[`16_costs`](16_costs.ipynb) 则考察保留配置能够承受多少交易摩擦。本 notebook 会作出本案例研究唯一需要作出的选择，并说明该选择有多大把握。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# **后半部分才是关键。**在一个验证期间内对数百次回测排序的筛选漏斗，总会给出一个最高数值。该数值能否作为证据，取决于候选项总数、它自身置信区间的宽度，以及对选择过程进行校正后还剩下多少。只报告选中的那一行而不提供这三项信息，正是本 notebook 要避免的问题。
 #
-# - Select one configuration across labels, and say why the label is part of the configuration
-#   rather than a separate axis.
-# - Read a Sharpe ratio as an interval rather than a point, and say what the interval covers.
-# - Apply a selection-bias correction and say what the corrected number means when the raw one is
-#   already negative.
-# - Separate what a perpetual-futures strategy earns from price movement and from funding.
+# **学习目标。**完成本 notebook 后，你将能够：
 #
-# **Book reference**: Chapter 20 (Strategy Synthesis).
+# - 跨标签选出一个配置，并说明为什么标签属于配置本身，而不是独立的搜索维度。
+# - 将 Sharpe 比率理解为一个区间而非单点，并说明该区间覆盖什么。
+# - 应用选择偏差校正，并说明原始数值已经为负时，校正后数值的含义。
+# - 区分永续期货策略从价格变动和资金费率中获得的收益。
 #
-# **Prerequisites**: [`15_risk_management`](15_risk_management.ipynb) has frozen a candidate set
-# per label spanning all three selection stages.
+# **书中参考**：第 20 章（策略综合）。
 #
-# **What it writes**: one candidate set holding the whole selection pool. No backtests, no
-# training, no holdout evaluation.
+# **前置条件**：[`15_risk_management`](15_risk_management.ipynb) 已为每个标签冻结一个覆盖全部三个选择阶段的候选集。
+#
+# **写入内容**：一个包含整个选择池的候选集。不运行回测、不进行训练，也不评估留出集。
 
 # %%
-"""Select and assess one crypto perpetuals configuration from the frozen validation pool."""
+"""从冻结的验证集候选池中选择并评估一个加密货币永续合约配置。"""
 
 import sqlite3
 from contextlib import closing
@@ -78,17 +67,8 @@ from utils.style import COLORS, show_plotly_with_alt
 LABELS: list[str] = []
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
-# The generation of `crypto-final-selection` this run replaces. Its membership is the union of
-# the four final validation sets, and those moved in `15_risk_management` when the grid their
-# admission rule is applied to stopped being every row the registry holds for the label - so
-# this pool moves with them. Recorded here rather than passed at run time: `supersedes` is part
-# of what identifies the generation, so a re-run declaring nothing computes a different hash
-# from the row on record and is refused.
-# Left empty, and it stays empty. The registry was reset for the stage-04 holdout rebuild, so
-# every name below is published at generation one and there is nothing to supersede. A
-# declaration is only needed when a re-run changes an existing name's membership: the refusal
-# prints the name and the hash, and it is resolved through the shared resolver rather than
-# offered straight, because a reader's clean clone has no generation for it to replace.
+# 本次运行要替代的 `crypto-final-selection` 代次。其成员是四个最终验证集的并集；当 `15_risk_management` 中应用准入规则的网格不再覆盖登记表中该标签的所有行时，这些集合的成员发生过变化，因此此选择池也会随之变化。该值记录在此处，而非运行时传入：`supersedes` 是代次标识的一部分，因此重跑时若不声明它，计算出的哈希就会与登记行不同，并被拒绝。
+# 保持为空，不作更改。登记表已为 stage-04 留出集重建而重置，因此下方每个名称都发布为第一代，没有需要替代的代次。只有重跑改变了既有名称的成员时才需要声明：拒绝信息会打印名称和哈希；应通过共享解析器处理，而不是直接照填，因为读者的干净克隆中没有可供替代的代次。
 SUPERSEDES: str = ""
 
 # %%
@@ -96,28 +76,18 @@ study = open_study(
     "crypto_perps_funding", execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None
 )
 labels = list(LABELS) if LABELS else list(ALL_LABELS)
-# Where this run's own results are written and read back from: the released case directory on a
-# canonical run, the isolated preview directory otherwise. `study.root` is the released one in
-# both tiers, so a preview that reads it is reading somebody else's registry.
+# 本次运行自身结果的写入及回读位置：规范运行使用已发布的案例目录，预览运行则使用隔离的预览目录。两个运行档位下 `study.root` 都指向已发布目录，因此预览运行若从中读取，就是在读取他人的登记表。
 STORAGE_ROOT = study.storage_root(study.execution_tier)
 periods_per_year = periods_per_year_from_setup("crypto_perps_funding")
 
 # %% [markdown]
-# ## 1. One pool, four labels
+# <a id="1-one-pool-four-labels"></a>
 #
-# Each label has its own frozen set spanning the baseline, allocation and overlay stages. The
-# object of selection is **one configuration for the case study**, not one per label, so the four
-# sets are compared as a single pool and the label comes from the row that is selected.
+# ## 1. 一个候选池、四个标签
 #
-# The four labels are not interchangeable inputs to one experiment. `fwd_ret_8h` and
-# `fwd_ret_24h` are continuous returns over different horizons; `fwd_dir_8h` and `fwd_dir_8h_3c`
-# are the 8-hour move coded into two and three classes. Three things about the protocol move with
-# the horizon and nothing else does: the label artifact, the purge interval inside the
-# cross-validation split, and the feature artifacts, because the model-based features are fit per
-# label. A candidate set spanning the four has to declare those three as the axis it spans, which
-# is what `comparable_fields` does below, and `HORIZON_DEPENDENT_PROTOCOL_FIELDS` is the one
-# definition of that list rather than a copy of it. Everything else must still match: the set
-# refuses a member whose split or execution tier disagrees.
+# 每个标签都有自己的冻结集合，涵盖基准、仓位配置和风险覆盖阶段。选择的目标是**本案例研究的一个配置**，而非每个标签各选一个，因此四个集合会合并成一个候选池进行比较，所选配置的标签取自对应结果行。
+#
+# 四个标签不能互换着作为同一实验的输入。`fwd_ret_8h` 和 `fwd_ret_24h` 是不同预测期的连续收益；`fwd_dir_8h` 和 `fwd_dir_8h_3c` 则将 8 小时价格变动分别编码为两类和三类。协议中只有三项会随预测期变化：标签产物、交叉验证划分中的清除间隔，以及特征产物，因为基于模型的特征是按标签拟合的。涵盖四个标签的候选集必须声明这三项是其跨越的比较维度，下方的 `comparable_fields` 就负责声明这一点；`HORIZON_DEPENDENT_PROTOCOL_FIELDS` 是该列表的唯一来源，而非它的副本。其他内容仍必须一致：若成员的 split 或执行档位不同，集合会拒绝它。
 
 # %%
 pool_members = []
@@ -130,17 +100,17 @@ pool = CandidateSet.create(
     POOL_NAME,
     pool_members,
     comparison_contract={"comparable_fields": list(HORIZON_DEPENDENT_PROTOCOL_FIELDS)},
-    # Resolved rather than offered, for the reason `14` and `16` record: the declaration is
-    # committed source and a reader's clean clone has no generation for it to replace.
+    # 先解析，而非直接传入，原因与 `14` 和 `16` 中记录的一致：声明写在已提交的源码中，而读者的干净克隆里没有可供替代的代次。
     supersedes=candidate_set_supersedes(study, name=POOL_NAME, declared=SUPERSEDES),
 )
 print(f"{len(pool.members)} candidates across {len(labels)} labels")
 
 # %% [markdown]
-# ## 2. The selection
+# <a id="2-the-selection"></a>
 #
-# Highest validation Sharpe in the pool, which is the rule the whole funnel has applied at every
-# stage. It is applied here across labels for the first time.
+# ## 2. 选择结果
+#
+# 选择池中验证集 Sharpe 最高的配置；整个筛选漏斗在每个阶段都采用这一规则。这里是首次跨标签应用该规则。
 
 # %%
 selected = pool.best_validation_sharpe()
@@ -149,9 +119,7 @@ if catalog.height != len(pool.members):
     raise RuntimeError("the backtest catalog does not describe every candidate")
 
 # %% [markdown]
-# The selected configuration, and the pool it came from. The stage column says how far
-# down the funnel the selection came from: a baseline row means neither sizing nor an overlay
-# improved on equal weight for that ranking.
+# 所选配置及其来源候选池。stage 列表示该配置来自筛选漏斗的哪个阶段：若来自基准阶段，就说明对该排序而言，仓位配置和风险覆盖都没有优于等权。
 
 # %% tags=["results"]
 keyed = catalog.with_columns(
@@ -175,9 +143,7 @@ keyed.filter(pl.col("backtest_hash") == selected.hash).select(
 )
 
 # %% [markdown]
-# What it was selected from, by stage. The spread within each stage is the more useful number
-# than any single row: it says how much of the difference between candidates is available to be
-# picked up by chance.
+# 按阶段展示该配置的来源候选池。每个阶段内部的分布范围比任何一行单独数值更有参考价值：它表明候选项之间的差异有多少可能只是偶然造成的。
 
 # %% tags=["results"]
 keyed.group_by("stage").agg(
@@ -190,31 +156,19 @@ keyed.group_by("stage").agg(
 ).sort("stage")
 
 # %% [markdown]
-# ## 3. How much confidence the selection supports
+# <a id="3-how-much-confidence-the-selection-supports"></a>
 #
-# Three separate questions, and they have different answers.
+# ## 3. 该选择有多大把握
 #
-# **How precise is this one number?** A stationary block bootstrap on the selected result's
-# own daily return series gives a ninety-five percent interval, with the block length taken
-# from the label's rebalance step so that the resampling respects the holding period. That
-# interval describes sampling variation in one series and says nothing about the search.
+# 这里有三个不同的问题，答案也各不相同。
 #
-# **How much of it is selection?** The selected Sharpe is the maximum over the whole pool, and the
-# maximum of many draws is above the truth even when every draw is worthless. The **deflated
-# Sharpe ratio** subtracts what the maximum would have been under a null of no skill. Three
-# variants are computed: a raw one that treats every candidate as an independent trial, and two
-# that discount correlated candidates - which matters here, because a hundred backtests on twenty
-# prediction sets are anything but independent.
+# **这个数值有多精确？**对所选结果自身的每日收益序列进行平稳区块自助抽样，得到一个百分之九十五的区间；区块长度取自该标签的再平衡步长，使重采样尊重持仓期。该区间描述单条序列的抽样变动，不涉及搜索过程。
 #
-# **How long would it take to know?** `min_trl` is the number of periods the selected strategy
-# would need to run for its Sharpe to reach significance at the conventional five percent level.
-# Where it exceeds the data available, the honest statement is that the validation period cannot
-# settle the question.
+# **其中有多少来自选择过程？**所选 Sharpe 是整个候选池中的最大值；即使所有尝试都毫无价值，许多次抽样的最大值也会高于真实水平。**折减 Sharpe 比率**会扣除“没有能力”这一零假设下可能得到的最大值。这里计算三个变体：一个原始版本，将每个候选项都视为独立试验；另外两个会对相关候选项作折减——这在此处很重要，因为对二十个预测集进行一百次回测，候选结果绝非彼此独立。
 #
-# The alignment below intersects the candidates on timestamp. That is only safe because both
-# earlier stages admitted to their candidate sets on **folds traded** rather than on periods
-# observed - a result that sat out a fold would align perfectly here and be scored on a different
-# period, which is exactly the comparison the funnel is meant to prevent.
+# **需要运行多久才能知道？**`min_trl` 表示所选策略需要运行多少期，才能使其 Sharpe 达到常用的百分之五显著性水平。若该数量超过现有数据所能提供的期间数，准确的说法就是验证期间不足以回答这个问题。
+#
+# 下方会按时间戳对齐候选项并取交集。只有在此前两个阶段都依据**实际交易过的折**而非观测期间数准入候选项时，这种做法才安全：缺席某一折的结果也可能在此完美对齐，却会在不同期间上评分，而筛选漏斗正是要避免这种比较。
 
 # %%
 selected_returns = load_daily_returns_with_timestamp("crypto_perps_funding", selected.hash)
@@ -240,21 +194,11 @@ if not cohort:
     raise RuntimeError("cohort alignment failed across the selection pool")
 
 # %% [markdown]
-# The alignment intersects the pool on timestamp, and the intersection has to be the whole of
-# the shortest member's own series. If it is shorter than that, members disagree about *which*
-# dates they cover rather than about how many, and the corrections below would be computed on a
-# period none of them was measured over. The check is exact and carries no tolerance.
+# 对齐过程按时间戳取候选池交集；该交集必须完整覆盖最短成员自身的收益序列。若交集更短，就说明成员之间不一致的是*覆盖哪些*日期，而非覆盖多少期；下方校正就会基于它们都未经历过的期间计算。该检查是精确匹配，不设容差。
 #
-# When the intersection is clean, the ranking on it can still differ from the registered one by a
-# place, because each registered Sharpe was computed on that result's own series and these are
-# computed on the common one. That is a real difference, and it stops this notebook rather than
-# being reported alongside the result.
+# 即使交集完整，在交集期间上的排名仍可能与登记排名相差一位，因为每个已登记 Sharpe 都是基于各自的收益序列计算，而此处则基于共同期间计算。这是真实差异，因此 notebook 会停止运行，而不会将其与结果并列报告。
 #
-# The reason is that `compute_cohort_metrics` computes its Sharpe, its Rademacher bound and all
-# three deflated Sharpes for whichever member leads the common period, while the interval and
-# the PSR below are computed for the registered selection. When those are the same result the
-# table reads as one strategy, which is what it claims to be. When they are not, the same table
-# would carry two strategies' numbers under one heading, and nothing in it would say so.
+# 原因在于，`compute_cohort_metrics` 会针对共同期间中排名最高的成员计算 Sharpe、Rademacher 界限和全部三个折减 Sharpe；而下方区间和 PSR 则针对登记的选择结果计算。若二者是同一结果，表格就如其所声称的那样描述一个策略；若不是，表格就会在同一标题下混入两个策略的数值，却没有任何标记说明这一点。
 
 # %%
 aligned_periods = int(cohort["n_periods"]) if "n_periods" in cohort else None
@@ -278,9 +222,7 @@ if cohort["leader_hash"] != selected.hash:
     )
 
 # %% [markdown]
-# The selected configuration read three ways. `sharpe` is what it scored; `ras_sharpe` is a lower
-# bound that holds across the whole search; the three `dsr_*` rows are the selection-corrected
-# Sharpe under different assumptions about how independent the candidates were.
+# 从三个角度读取所选配置。`sharpe` 是其得分；`ras_sharpe` 是适用于整个搜索范围的下界；三个 `dsr_*` 行则是在候选项独立程度假设不同的情况下，经过选择校正的 Sharpe。
 
 # %% tags=["results"]
 pl.DataFrame(
@@ -308,11 +250,11 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 4. What the selected strategy did
+# <a id="4-what-the-selected-strategy-did"></a>
 #
-# The cumulative return of the selected configuration across the validation folds, against the
-# zero line. Funding is settled inside the engine at each 8-hourly timestamp on the position held
-# before that timestamp's fills, so the curve already includes it.
+# ## 4. 所选策略的表现
+#
+# 展示所选配置在验证折上的累计收益，并与零线对照。资金费率由引擎在每个 8 小时时点、该时点成交前的持仓上结算，因此曲线已经包含资金费率。
 
 # %%
 returns = returns_by_hash[selected.hash].sort("timestamp")
@@ -349,18 +291,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Where the money came from
+# <a id="where-the-money-came-from"></a>
 #
-# A perpetual-futures strategy has two sources of return that behave differently, and a total
-# return hides which one it used. Price P&L is the contract moving; funding is the periodic
-# payment between longs and shorts, settled every eight hours on whatever position is held. A
-# strategy whose return is mostly funding is a carry strategy whether or not it was built as one,
-# and it will behave completely differently when the funding rate changes sign.
+# ### 收益来自哪里
 #
-# The shared backtest catalog projects the metrics every case study has in common, and funding
-# is not among them - it exists only where the instrument settles it. Reading it from the
-# registry keeps the column available without widening a shared catalog for one case study's
-# economics.
+# 永续期货策略有两种表现不同的收益来源，而总收益会掩盖策略依赖的是哪一种。价格损益来自合约价格变动；资金费率则是多空双方之间的定期支付，每八小时按照当时持仓结算。若策略收益主要来自资金费率，那么无论它是否以套息策略为目标构建，它实质上都是套息策略；资金费率变号时，其表现也会完全不同。
+#
+# 各案例研究共用的回测目录只投影它们共有的指标，资金费率不在其中——只有结算资金费率的工具才有该数据。从登记表读取资金费率，可以让此列可用，而无需为了单个案例研究的经济特性扩展所有案例共用的目录。
 
 # %% tags=["results"]
 with closing(
@@ -388,39 +325,23 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 5. The holdout, and what it does to section 3
+# <a id="5-the-holdout-and-what-it-does-to-section-3"></a>
 #
-# `config/setup.yaml` reserves 2024 and 2025 as a holdout. Nothing above was fitted, selected or
-# measured on it: the pool is frozen and immutable, so the configuration could not be re-chosen
-# after the holdout result was seen. Every stage of the funnel exists to make that sentence true.
+# ## 5. 留出集，以及它对第 3 节结论的影响
 #
-# Measuring it takes three steps, in this order: refit the selected configuration on training
-# plus validation, predict the holdout window, and replay that one configuration through the
-# same backtest specification. That is [`17_holdout_predictions`](17_holdout_predictions.ipynb)
-# and [`18_holdout_backtest`](18_holdout_backtest.ipynb), and both have now run.
+# `config/setup.yaml` 将 2024 年和 2025 年保留为留出集。上文的任何内容都没有在其上拟合、选择或测量：候选池已冻结且不可变，因此查看留出集结果后无法重新选择配置。筛选漏斗的每个阶段，都是为了确保这一点成立。
 #
-# It is not that the window may only ever be measured once. The rule forbids selecting on the
-# holdout, not recomputing it: a result found to be wrong is deleted and produced again, and
-# what the two notebooks guard is that only one generation is readable at a time, so nobody
-# downstream can quote whichever number they prefer.
+# 测量留出集分三步，且顺序不能颠倒：在训练集和验证集上重新拟合所选配置，预测留出窗口，再使用相同回测规格重放该配置。这由 [`17_holdout_predictions`](17_holdout_predictions.ipynb) 和 [`18_holdout_backtest`](18_holdout_backtest.ipynb) 完成；二者目前都已运行。
+#
+# 这并不意味着该窗口只能测量一次。规则禁止的是在留出集上作选择，而非重新计算：若发现结果有误，就删除并重新生成。两个 notebook 所防止的是多个代次同时可读，从而避免下游引用自己偏好的数值。
 
 # %% tags=["results"]
 holdout_predictions = study.predictions.table().filter(pl.col("split") == "holdout")
-# Two different things have to be true before a holdout number belongs beside this analysis,
-# and the stage alone establishes neither.
+# 在将留出集数值与本分析并列之前，必须确认两件不同的事；仅凭阶段标记无法确认其中任何一项。
 #
-# The first is that the configuration carried into the holdout is the one analysed here. `17`
-# and `18` resolve it through `resolve_solvent_carrier`, which ranks registry candidates on the
-# period they all cover; section 2 ranks the frozen pool on each member's own periods. They
-# agree, and section 3's cohort check keeps the second from drifting off the first, but neither
-# makes them one procedure.
+# 第一，带入留出集的配置必须与此处分析的配置相同。第 17、18 个 notebook 通过 `resolve_solvent_carrier` 解析配置，该方法在所有候选结果都覆盖的期间上进行排名；第 2 节则在每个成员各自的期间上为冻结池排名。二者结果一致，第 3 节的群体检查也确保后者没有偏离前者，但这并不意味着两种方法是同一流程。
 #
-# The second is that the registered result is the replay of that configuration. `stage` says a
-# row was produced from a holdout prediction set and nothing more, so a query keyed on it would
-# also return a run of some other allocator over the same window, or one left by a superseded
-# selection. The resolver matches the holdout backtest to the selected configuration by strategy
-# specification, which is the link that actually establishes lineage, so the metrics below are
-# restricted to the hash it returns.
+# 第二，登记结果必须是该配置的重放结果。`stage` 只能说明某行由留出集预测集产生，不能说明更多；因此，仅以它作为查询条件，也会返回其他配置器在相同窗口上的运行结果，或已被替代选择留下的结果。解析器会依据策略规格，将留出集回测与所选配置匹配；这一关联才真正建立了沿袭关系，因此下方指标会限定为其返回的哈希。
 carrier_lineage = resolve_solvent_carrier("crypto_perps_funding")
 if carrier_lineage["val_backtest_hash"] != selected.hash:
     raise RuntimeError(
@@ -428,10 +349,7 @@ if carrier_lineage["val_backtest_hash"] != selected.hash:
         f"analyses {selected.hash}. The sections above and the holdout below would describe "
         "different strategies."
     )
-# The prose below this cell states a holdout result, so the cell has to establish that there
-# is one. Reporting nothing and reading as though a number had been checked is the failure
-# mode a silently empty query produces, and it is worse than a refusal because the conclusion
-# still renders.
+# 本单元下方的说明会陈述留出集结果，因此本单元必须确认确有此结果。查询若静默返回空集，就会在没有报告任何数据的情况下让读者误以为某个数值已通过检查；这比直接拒绝更糟，因为结论仍会照常显示。
 holdout_backtest_hash = carrier_lineage["holdout_backtest_hash"]
 if holdout_backtest_hash is None:
     raise RuntimeError(
@@ -465,64 +383,27 @@ for sharpe, cagr, max_drawdown, n_periods in holdout_metrics:
     )
 
 # %% [markdown]
-# The holdout Sharpe is negative, on the configuration section 3 measured at a validation
-# Sharpe of 1.57, with a bootstrap interval excluding zero and a probabilistic Sharpe p-value
-# of 0.011. Every uncorrected statistic there said the strategy worked. The deflated Sharpe, at
-# -0.15, said it did not, and the holdout agrees with the deflation.
+# 留出集 Sharpe 为负；而第 3 节中同一配置的验证集 Sharpe 为 1.57，自助抽样区间不包含零，概率 Sharpe 的 p 值为 0.011。所有未经校正的统计量都显示策略有效；折减 Sharpe 为 -0.15，表示策略无效，留出集结果也与折减结果一致。
 #
-# This is one draw and it is not proof that the deflation is right in general. What it does
-# establish is that the disagreement in section 3 was not academic: a reader who stopped at the
-# interval and the p-value, both correctly computed, would have carried a strategy into 2024
-# that lost money over two years. The correction was the only number that anticipated it.
+# 这只是一次抽样，不能证明折减方法普遍正确。但它确实说明第 3 节中的分歧并非纸上谈兵：如果读者只看到计算正确的区间和 p 值就停止，就会把一个在两年内亏损的策略带入 2024 年。只有校正后的数值提前预示了这一结果。
 #
-# The sign is what carries the lesson here, not the magnitude. A drawdown this deep on nineteen
-# perpetual contracts over two years also reflects the leverage the allocator took and the
-# absence of any position-level stop beyond the selected time exit, so the holdout should be
-# read as the direction of the edge, not as a calibrated forecast of what this configuration
-# would have returned in production.
+# 这里的教训在于正负号，而非数值大小。两年内在十九个永续合约上出现如此深的回撤，也反映了配置器使用的杠杆，以及除选定的时间退出外没有任何仓位层面止损。因此，留出集结果应被理解为策略优势方向的证据，而不是对该配置实盘收益的精确预测。
 
 # %% [markdown]
-# ## 6. What to notice
+# <a id="6-what-to-notice"></a>
 #
-# **The funnel narrows the search, it does not remove it.** Every stage ran fewer configurations
-# than the one before, which is why the pool is in the hundreds rather than the thousands. It is
-# still a search, and the correction in section 3 is the price of having run it. A case study
-# that reported only the highest Sharpe would be reporting the largest of several hundred draws
-# as though it were one measurement.
+# ## 6. 观察要点
 #
-# **Every uncorrected statistic here says the selection is real, and the correction says it is
-# not.** The selected configuration posts a validation Sharpe of 1.57. Its bootstrap interval is
-# [0.27, 2.80] and excludes zero; its probabilistic Sharpe p-value is 0.0107; it needs 374 periods
-# to reach significance and it has 729. Read on their own, all four say the strategy works. The
-# deflated Sharpe is -0.15, and under either shrunk trial count it is still below zero. The
-# disagreement is not a contradiction: the interval and the p-value are computed for one series
-# and answer whether *this* return stream differs from zero, while the deflation asks whether the
-# best of 2,807 differs from what the best of 2,807 worthless strategies would have produced. The
-# largest of 2,807 draws lands near 1.6 whether or not any of them has an edge, so 1.57 is what
-# this search returns when nothing works.
+# **筛选漏斗缩小搜索范围，但不会消除搜索。**每个阶段运行的配置都少于上一阶段，所以候选池是数百个而非数千个。但这仍然是一场搜索；第 3 节中的校正就是为此付出的代价。若案例研究只报告最高 Sharpe，就等于把数百次抽样中的最大值当作一次测量来报告。
 #
-# That is the whole reason the pool is frozen before it is read. A case study free to stop at the
-# interval would have reported a Sharpe of 1.57 significant at the 1% level, with each supporting
-# number correctly computed.
+# **此处所有未经校正的统计量都认为选择结果真实有效，而校正后的结果则不这么认为。**所选配置的验证集 Sharpe 为 1.57，自助抽样区间为 [0.27, 2.80] 且不包含零，概率 Sharpe 的 p 值为 0.0107；达到显著性需要 374 个期间，而现有数据有 729 个期间。单独看这四项，都会认为策略有效。折减 Sharpe 为 -0.15，即使采用两种折减后的试验数量，也仍低于零。这种分歧并不矛盾：区间和 p 值基于一条序列计算，回答的是*这条*收益序列是否不同于零；折减方法问的则是 2,807 个策略中最好的那个，是否优于 2,807 个无效策略所能得到的最佳值。无论这些尝试中是否存在策略优势，2,807 次抽样的最大值都会落在 1.6 附近，因此当所有策略都无效时，此搜索也会返回 1.57。
 #
-# **The interval and the correction answer different questions.** The bootstrap interval widens
-# with a shorter series; the deflation grows with more candidates. A long backtest of one strategy
-# has a tight interval and no deflation. A short backtest of five hundred has both problems, and
-# two validation folds of 8-hourly crypto data is closer to the second.
+# 这正是必须在读取前冻结候选池的全部原因。若案例研究可以只看到区间就停止，它就会报告 Sharpe 为 1.57、在 1% 水平上显著，且每项支撑数值都计算正确。
 #
-# The Rademacher-adjusted Sharpe of 1.09 stays positive where the deflated Sharpe does not, and
-# the two are not interchangeable. It penalizes the complexity of the strategy class by what the
-# same procedure achieves on permuted returns; the deflation penalizes the number of draws taken.
-# On a pool this size the count dominates, so where they disagree the deflation is the one being
-# asked the question this stage exists to ask.
+# **区间和校正回答的是不同问题。**序列越短，自助抽样区间越宽；候选项越多，折减幅度越大。对单个策略进行长时间回测，会得到较窄区间，且无需作折减。对五百个候选项进行短期回测，则两种问题都会出现；加密货币数据只有两个 8 小时验证折，更接近后一种情况。
 #
-# **Funding is a separate return stream, not a cost line.** It is reported beside commission and
-# slippage above because all three reduce or increase the same total, but it is the only one that
-# depends on holding rather than trading, and the only one that can be positive.
+# Rademacher 调整后的 Sharpe 为 1.09，仍为正值，而折减 Sharpe 已为负；二者不能互换。前者依据同一流程在置换收益上的表现，惩罚策略类别的复杂度；折减方法惩罚的则是尝试次数。在如此规模的候选池中，尝试数量影响更大；二者出现分歧时，折减方法回答的正是本阶段要问的问题。
 #
-# **Known limitations.** Everything above is measured on two validation folds spanning 2022 and
-# 2023, on nineteen perpetual contracts, at one declared cost schedule. The pool contains only
-# configurations that traded both folds, so nothing here says how a strategy that trades
-# selectively would compare - by construction it could not have been ranked against these. The
-# holdout in section 5 checks the selected configuration out of sample and nothing else: every
-# other statement above is a validation statement.
+# **资金费率是一条独立收益流，而非成本项。**上文将它与佣金和滑点并列报告，是因为三者都会降低或提高同一个总收益；但资金费率是其中唯一取决于持仓而非交易的项目，也是唯一可能为正的项目。
+#
+# **已知局限。**上文所有数据均基于覆盖 2022 和 2023 年的两个验证折、十九个永续合约以及一套已声明的成本费率测量。候选池只包含两个折都交易过的配置，因此此处没有说明选择性交易策略会如何比较——按构造，此类策略无法与这些配置一起排名。第 5 节的留出集只对所选配置进行样本外检验；上文其他所有陈述都基于验证集。

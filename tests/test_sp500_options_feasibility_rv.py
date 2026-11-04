@@ -1,4 +1,4 @@
-"""Focused invariants for the S&P 500 options feasibility RV diagnostic."""
+"""标普 500 期权可行性已实现波动率诊断的关键不变量。"""
 
 from __future__ import annotations
 

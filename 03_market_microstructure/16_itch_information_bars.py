@@ -14,45 +14,50 @@
 # ---
 
 # %% [markdown]
-# # Information-Driven Bars: Formulas and Parameter Study
+# <a id="information-driven-bars-formulas-and-parameter-study"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # 信息驱动 Bar：公式与参数研究
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Two-part validation of imbalance-bar construction: (1) verify the AFML
-# tick-imbalance formula matches the `ml4t.engineer.bars` library exactly on
-# DataBento NVDA trades, and (2) sweep $\alpha$ and the target $E[T]$ across
-# three families (alpha-based EWMA, fixed threshold, rolling window) to expose
-# the parameter-instability issue that §3.4 warns about.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
-# - State the tick-imbalance threshold formula
-#   $\theta = \sum b_t$, $E[\theta_T] = E[T] \cdot |2P[b=1] - 1|$
-#   and the volume-imbalance variant.
-# - Compare an adaptive threshold, a fixed one and a rolling-window one on the same
-#   trade stream, and recognise the two ways the adaptive scheme fails: a threshold
-#   that runs away upward, and one that falls until every trade cuts a bar.
-# - Diagnose which of those is happening from the bar count and the average bar size,
-#   before looking at any downstream statistic.
-# - Choose imbalance-bar parameters that yield well-behaved
-#   Jarque-Bera / variance-ratio diagnostics.
+# 对 imbalance bar 的构建做两部分验证：第一，在 DataBento NVDA 成交数据上，确认 AFML
+# tick-imbalance 公式与 `ml4t.engineer.bars` 库完全一致；第二，在三类方法上扫描
+# $\alpha$ 与目标 $E[T]$，包括基于 alpha 的 EWMA、固定阈值和 rolling window，
+# 展示 §3.4 警告的参数不稳定问题。
 #
-# ## Book reference
+# <a id="learning-objectives"></a>
 #
-# Section §3.4, *The Art of Sampling* — information-driven-bars subsection.
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
+# - 写出 tick 不平衡阈值公式 $\theta = \sum b_t$、$E[\theta_T] = E[T] \cdot |2P[b=1] - 1|$，并说明成交量
+#   不平衡版本；
+# - 在同一成交流上比较自适应阈值、固定阈值和滚动窗口方法，识别自适应方案的两种失败模式：阈值不断升高，或不断下降
+#   直至每笔成交都结束一个 bar；
+# - 在查看下游统计量之前，根据 bar 数量和平均 bar 规模判断发生了哪种情况；
+# - 选择能使 Jarque-Bera / 方差比诊断表现合理的不平衡 bar 参数。
 #
-# - DataBento XNAS-ITCH MBO parquets at
-#   `data/equities/market/microstructure/market_by_order/NVDA/`.
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+#
+# §3.4“采样艺术”中的 information-driven bar 小节。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - DataBento XNAS-ITCH MBO parquet 位于
+#   `data/equities/market/microstructure/market_by_order/NVDA/`。
 
 # %%
-"""Information-Driven Bars: Formulas and Parameter Study — verifying AFML imbalance bar formulas and exploring parameter sensitivity."""
+"""信息驱动 Bar：验证 AFML imbalance bar 公式并分析参数敏感性。"""
 
 import re
 from pathlib import Path
@@ -63,28 +68,30 @@ import polars as pl
 from plotly.subplots import make_subplots
 from scipy import stats
 
-# Import loader for MBO data
+# 导入 MBO 数据 loader
 from data import load_mbo_data
 from utils.style import show_plotly_with_alt
 
-# Polars display configuration
+# Polars 显示配置
 
 # %% tags=["parameters"]
 MAX_DAYS = 3
 
 # %%
-# Get file paths from the canonical loader (handles legacy/new path resolution)
+# 通过标准 loader 获取文件路径。
 data_files = load_mbo_data(symbols=["NVDA"], list_files=True)
 DATABENTO_DIR = data_files[0].parent if data_files else None
 
 # %% [markdown]
-# ### Load Trade Data
-# Extract and filter trade records from multi-day MBO parquet files.
+# <a id="load-trade-data"></a>
+#
+# ### 加载成交数据
+# 从多日 MBO Parquet 文件中提取并筛选成交记录。
 
 
 # %%
 def load_trades(data_dir: Path, max_days: int = 10) -> tuple[pl.DataFrame | None, list[str]]:
-    """Load trade data from multiple days."""
+    """加载多个交易日的成交数据。"""
     data_files = sorted(data_dir.glob("*.parquet"))[:max_days]
     if not data_files:
         return None, []
@@ -93,22 +100,20 @@ def load_trades(data_dir: Path, max_days: int = 10) -> tuple[pl.DataFrame | None
     dates = []
 
     for file_path in data_files:
-        # Derive the date from the trailing 8-digit token so both file layouts
-        # work: Download Center `xnas-itch-YYYYMMDD.mbo.dbn.parquet` and API
-        # (`mbo_download.py`) `YYYYMMDD.parquet`.
+        # 从文件名末尾提取 8 位日期，以兼容两种文件布局：Download Center 的
+        # `xnas-itch-YYYYMMDD.mbo.dbn.parquet` 和 API 下载器（`mbo_download.py`）的 `YYYYMMDD.parquet`。
         date_str = re.search(r"(\d{8})", file_path.stem).group(1)
         trade_date = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
         dates.append(trade_date)
 
         df = pl.read_parquet(file_path)
-        # Prefer exchange event time; fall back across the two file layouts.
+        # 优先使用交易所事件时间；必要时兼容两种文件布局中的时间列。
         ts_col = next(c for c in ("timestamp", "ts_event", "ts_recv") if c in df.columns)
         df = df.select([ts_col, "action", "side", "price", "size"])
         df = df.with_columns(pl.col(ts_col).cast(pl.Datetime("ns")).alias("timestamp"))
         df = df.filter(pl.col("action") == "T")
-        # Regular trading hours (09:30-16:00 America/New_York). Convert the UTC
-        # instant to exchange-local time so the window is correct in both EDT and
-        # EST rather than admitting an hour of pre-market (as a fixed UTC window does).
+        # 常规交易时段（America/New_York 时间 09:30–16:00）。将 UTC 时间点转换为交易所本地时间，确保在 EDT 和 EST
+        # 时段筛选窗口都正确，避免像固定 UTC 窗口那样多纳入一小时的盘前数据。
         _et = (
             pl.col("timestamp").dt.replace_time_zone("UTC").dt.convert_time_zone("America/New_York")
         )
@@ -116,9 +121,8 @@ def load_trades(data_dir: Path, max_days: int = 10) -> tuple[pl.DataFrame | None
             ((_et.dt.hour() > 9) | ((_et.dt.hour() == 9) & (_et.dt.minute() >= 30)))
             & (_et.dt.hour() < 16)
         )
-        # Aggressor side for Trade (T) records: DataBento sets `side` to the trade
-        # aggressor — B = buy-initiated (+1), A = sell-initiated (-1). (The
-        # resting-order interpretation applies to Fill `F` records, not `T`.)
+        # Trade（T）记录的主动方方向：DataBento 将 `side` 设为成交主动方——B = 主动买入（+1），A = 主动卖出（-1）。
+        # “簿上被动订单”的方向解释适用于 Fill（F）记录，不适用于 T。
         df = df.with_columns(
             pl.when(pl.col("side") == "B")
             .then(1)
@@ -141,7 +145,7 @@ def load_trades(data_dir: Path, max_days: int = 10) -> tuple[pl.DataFrame | None
 
 
 # %%
-# Load data
+# 加载数据
 trades, dates = load_trades(DATABENTO_DIR, max_days=MAX_DAYS)
 
 if trades is None or len(trades) == 0:
@@ -156,9 +160,11 @@ print(f"Date range: {dates[0]} to {dates[-1]}")
 print(f"Buy fraction: {(trades['side'] > 0).mean():.2%}")
 
 # %% [markdown]
-# ## 2. Formula Verification: Manual vs Library
+# <a id="2-formula-verification-manual-vs-library"></a>
 #
-# We implement tick imbalance bars manually to verify the library is correct.
+# ## 2. 公式验证：手工实现与 library
+#
+# 手工实现 tick imbalance bar，以验证工具库实现正确。
 
 
 # %%
@@ -168,15 +174,13 @@ def calculate_tick_imbalance_bars_manual(
     alpha: float = 0.1,
     min_bars_warmup: int = 10,
 ) -> tuple[list[int], list[dict]]:
-    """
-    Manual AFML tick imbalance bars.
+    """手工实现当前 library 使用的 AFML tick imbalance bar。
 
-    θ = Σ b_t (cumulative signed ticks)
-    E[θ_T] = E[T] × |2P[b=1] - 1|
+    ``θ = Σ b_t``，``E[θ_T] = E[T] × |2P[b=1] - 1|``。
     """
     n = len(sides)
 
-    # Initialize from warmup (matches library)
+    # 使用 warmup 数据初始化，与 library 保持一致。
     warmup_size = min(1000, n)
     p_buy = float(np.mean(sides[:warmup_size] > 0))
 
@@ -197,7 +201,7 @@ def calculate_tick_imbalance_bars_manual(
         if is_buy:
             bar_buy_count += 1
 
-        # AFML threshold
+        # AFML 阈值。
         threshold = expected_t * abs(2 * p_buy - 1)
 
         if abs(cumulative_theta) >= threshold:
@@ -215,13 +219,13 @@ def calculate_tick_imbalance_bars_manual(
 
             n_bars += 1
 
-            # Update EWMA after warmup
+            # 形成足够数量的 bar 后更新 EWMA 状态。
             if n_bars > min_bars_warmup:
                 expected_t = alpha * bar_tick_count + (1 - alpha) * expected_t
                 bar_p_buy = bar_buy_count / bar_tick_count
                 p_buy = alpha * bar_p_buy + (1 - alpha) * p_buy
 
-            # Reset
+            # 重置 bar 内累计量。
             cumulative_theta = 0.0
             bar_tick_count = 0
             bar_buy_count = 0
@@ -230,9 +234,7 @@ def calculate_tick_imbalance_bars_manual(
 
 
 # %% [markdown]
-# The verification below runs the sampler by hand on the trade signs, with a slow decay
-# and a long warm-up, so that the threshold sequence can be inspected step by step
-# rather than only through the bars it produced.
+# 下方会根据成交方向手动运行采样器，并采用较慢的衰减和较长的预热期，以便逐步检查阈值序列，而不只查看最终生成的 bar。
 
 # %%
 sides_arr = trades["side"].to_numpy()
@@ -246,7 +248,7 @@ manual_indices, manual_info = calculate_tick_imbalance_bars_manual(
 print(f"Manual TIB calculation: {len(manual_indices)} bars")
 
 # %%
-# Compare with library
+# 与库实现比较
 from ml4t.engineer.bars import TickImbalanceBarSampler
 
 sampler = TickImbalanceBarSampler(
@@ -257,7 +259,7 @@ sampler = TickImbalanceBarSampler(
 library_bars = sampler.sample(trades)
 print(f"Library TIB calculation: {len(library_bars)} bars")
 
-# Verify match
+# 验证结果一致
 if len(manual_indices) == len(library_bars):
     manual_thresholds = [d["threshold"] for d in manual_info]
     library_thresholds = library_bars["expected_imbalance"].to_list()
@@ -269,29 +271,31 @@ if len(manual_indices) == len(library_bars):
 else:
     print("[FAIL] Bar counts differ")
 
-# Show first few bars
+# 显示前几根 bar
 print("\nFirst 5 bars:")
 pl.DataFrame(manual_info[:5])
 
 # %% [markdown]
-# ## 3. Parameter Study Using Library
+# <a id="3-parameter-study-using-library"></a>
 #
-# Now we use the faster library implementation to study how E[T] affects properties.
+# ## 3. 使用库开展参数研究
 #
-# **Statistical Metrics Explained**:
-# - **Jarque-Bera (JB)**: Tests normality. Lower = more normal (JB=0 is perfectly normal).
-#   High JB indicates fat tails/skewness.
-# - **Autocorrelation(1)**: Correlation of returns with 1-bar-lagged returns.
-#   Should be ~0 for efficient markets.
-# - **Variance Ratio(5)**: Var(5-bar returns) / (5 × Var(1-bar returns)).
-#   Should be ~1 for random walk. >1 = momentum, <1 = mean reversion.
+# 下面使用更快的库实现，研究 E[T] 如何影响各项性质。
+#
+# **统计指标说明**：
+# - **Jarque-Bera（JB）**：检验正态性。越低表示越接近正态，JB=0 表示完全正态。
+#   较高 JB 表示厚尾或偏度。
+# - **自相关（1）**：收益与滞后 1 个 bar 的收益之间的相关性。
+#   在有效市场中应接近 0。
+# - **方差比（5）**：5-bar 收益方差 /（5 × 1-bar 收益方差）。
+#   随机游走下应接近 1；>1 表示动量，<1 表示均值回归。
 
 # %%
 from ml4t.engineer.bars import ImbalanceBarSampler, TickImbalanceBarSampler
 
 
 def compute_stats(bars: pl.DataFrame) -> dict:
-    """Compute statistical properties of bar returns."""
+    """计算 bar 收益的描述性诊断统计量。"""
     if len(bars) < 30:
         return {
             "n_bars": len(bars),
@@ -325,24 +329,19 @@ def compute_stats(bars: pl.DataFrame) -> dict:
 
 
 # %% [markdown]
-# The sweep below runs each sampler over a grid of target bar sizes. Both grids are
-# passed as an expected number of trades per bar, so they are in the same units; they
-# differ in range because the two samplers accumulate different quantities to reach
-# their stopping threshold - trade signs in one case and signed volume in the other -
-# and so need different targets to produce a comparable number of bars.
+# 下方会在一组目标 bar 规模上运行每个采样器。两组目标都按“每个 bar 的预期成交笔数”设定，单位相同；但两种采样器
+# 达到停止阈值时累计的量不同——一种累计成交方向，另一种累计带符号成交量——因此目标范围也不同，才能生成数量相近的 bar。
 #
-# Both brackets are chosen to produce a few hundred to a few thousand bars from this
-# session, which is the range where the downstream diagnostics have enough bars to be
-# meaningful and few enough that each holds real information.
+# 两组参数都选择为在本交易时段生成数百至数千个 bar；这个范围既足以支持有意义的下游诊断，也不会让每个 bar 的信息量
+# 过低。
 #
-# The decay rate is fixed at the slow end across the whole sweep, so what varies is the
-# target and not the sampler's stability.
+# 整个扫描过程中，衰减率都固定在较慢的一端，因此变化的是目标规模，而非采样器稳定性。
 
 # %%
 TIB_ET = [500, 700, 1000, 1500, 2000, 3000]
 VIB_ET = [2000, 5000, 10000, 20000, 50000]
-ALPHA = 0.001  # slow decay; the feedback loop above is what this damps
-WARMUP = 100  # Longer warmup
+ALPHA = 0.001  # 衰减较慢，用于抑制上文讨论的反馈循环。
+WARMUP = 100  # 较长的预热期。
 
 print("=" * 70)
 print("TICK IMBALANCE BARS (TIBs) - alpha=0.001, warmup=100")
@@ -377,7 +376,9 @@ for et in VIB_ET:
     )
 
 # %% [markdown]
-# ## 4. Visualize Results
+# <a id="4-visualize-results"></a>
+#
+# ## 4. 参数扫描可视化
 
 # %%
 tib_df = pl.DataFrame(tib_results)
@@ -399,7 +400,7 @@ fig = make_subplots(
 
 tib_color, vib_color = "#1e3a5f", "#c74b16"
 
-# Panel 1: bar count vs E[T]
+# Panel 1：bar 数量与 E[T]。
 for name, color, df in [("TIB", tib_color, tib_df), ("VIB", vib_color, vib_df)]:
     fig.add_trace(
         go.Scatter(
@@ -415,7 +416,7 @@ for name, color, df in [("TIB", tib_color, tib_df), ("VIB", vib_color, vib_df)]:
 fig.update_xaxes(type="log", title_text="E[T]", row=1, col=1)
 fig.update_yaxes(type="log", title_text="Number of Bars", row=1, col=1)
 
-# Panel 2: Jarque-Bera vs bar count
+# Panel 2：Jarque–Bera 与 bar 数量。
 for name, color, df in [("TIB", tib_color, tib_df), ("VIB", vib_color, vib_df)]:
     fig.add_trace(
         go.Scatter(
@@ -431,7 +432,7 @@ for name, color, df in [("TIB", tib_color, tib_df), ("VIB", vib_color, vib_df)]:
 fig.update_xaxes(type="log", title_text="Number of Bars", row=1, col=2)
 fig.update_yaxes(type="log", title_text="Jarque-Bera", row=1, col=2)
 
-# Panel 3: autocorrelation(1) vs bar count
+# Panel 3：一阶自相关与 bar 数量。
 for name, color, df in [("TIB", tib_color, tib_df), ("VIB", vib_color, vib_df)]:
     fig.add_trace(
         go.Scatter(
@@ -448,7 +449,7 @@ fig.add_hline(y=0, line_dash="dash", line_color="gray", row=2, col=1)
 fig.update_xaxes(type="log", title_text="Number of Bars", row=2, col=1)
 fig.update_yaxes(title_text="Autocorrelation(1)", row=2, col=1)
 
-# Panel 4: variance ratio(5) vs bar count
+# Panel 4：variance ratio 与 bar 数量。
 for name, color, df in [("TIB", tib_color, tib_df), ("VIB", vib_color, vib_df)]:
     fig.add_trace(
         go.Scatter(
@@ -476,68 +477,71 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Key Takeaways
+# <a id="5-key-takeaways"></a>
 #
-# | Property | Tick imbalance bars | Volume imbalance bars |
-# |----------|---------------------|-----------------------|
-# | Accumulates | Trade signs, plus or minus one | Signed volume |
-# | Threshold units | Trades | Shares |
-# | Bars at the same target size | Many more | Far fewer |
+# ## 5. 核心结论
 #
-# The threshold scales differ by orders of magnitude because they are in different
-# units, so a value calibrated for one is meaningless for the other.
+# | 属性 | Tick 不平衡 bar | 成交量不平衡 bar |
+# |------|-----------------|------------------|
+# | 累积量 | 成交方向，取值 +1 或 -1 | 带符号成交量 |
+# | 阈值单位 | 成交笔数 | 股数 |
+# | 相同目标规模下的 bar 数 | 多得多 | 少得多 |
 #
-# ### Why the adaptive threshold can run away
+# 两种阈值的单位不同，数值尺度相差多个数量级，因此为一种 bar 校准的阈值不能直接用于另一种。
 #
-# The threshold is set from a running estimate of two things: the expected bar size and
-# the expected imbalance. Both are estimated from the bars the sampler has already cut,
-# which is what makes the scheme self-referential.
+# <a id="why-the-adaptive-threshold-can-run-away"></a>
 #
-# When order flow is persistently one-sided - which real data usually is - the estimated
-# imbalance rises, the threshold rises with it, the next bar takes longer to fill, and
-# the estimate rises again. The same loop runs in the other direction: an estimate that
-# falls produces shorter bars, which lower the estimate further, until every trade cuts
-# a bar. Both are the same feedback and the decay rate is what governs it.
+# ### 为什么自适应阈值会失控
 #
-# A slower decay and a longer warm-up damp the loop, at the cost of a sampler that is
-# less adaptive. The comparison below runs three decay rates so the two failure
-# directions and the working case can be seen against each other.
+# 阈值由两项滚动估计决定：预期 bar 规模和预期不平衡度。两项估计都来自采样器已经切出的 bar，因此该方案会形成自我
+# 反馈。
 #
-# ### Choosing a target bar size
+# 当订单流持续偏向一侧（真实数据中很常见）时，估计不平衡度会上升，阈值随之提高，下一根 bar 需要更久才能完成，估计
+# 值又进一步上升。反方向也会发生同样的循环：估计值下降会缩短 bar，进而使估计值继续下降，直到每笔成交都形成一根 bar。
+# 两种情况源于同一反馈机制，其变化由衰减率控制。
 #
-# There is no optimal target. Choose it against:
-# - Desired bar frequency (more bars = better normality, but more noise)
-# - Trading horizon (intraday needs more bars than swing)
-# - Signal strength vs statistical properties tradeoff
+# 较慢的衰减和较长的预热期可以抑制反馈循环，但会降低采样器的自适应能力。下方比较三种衰减率，以并列展示阈值向两个
+# 方向失控以及正常工作的情况。
+#
+# <a id="choosing-a-target-bar-size"></a>
+#
+# ### 如何选择目标 bar 规模
+#
+# 不存在唯一最优的目标值，应结合以下因素选择：
+# - 目标 bar 频率（bar 越多，正态性可能越好，但噪声也越多）；
+# - 交易周期（日内交易需要比波段交易更多的 bar）；
+# - 信号强度与统计性质之间的取舍。
 
 # %% [markdown]
-# ## 6. Comparing Three Approaches: α-Based, Fixed, and Window-Based
+# <a id="6-comparing-three-approaches-α-based-fixed-and-window-based"></a>
 #
-# The ml4t-engineer library provides three different implementations:
+# ## 6. 比较三种方法：基于 α、固定阈值与窗口
 #
-# 1. **α-Based (AFML)**: Exponential decay for E[T] and P[b=1] - requires careful α tuning
-# 2. **Fixed Threshold**: No adaptation - simplest and most predictable
-# 3. **Window-Based**: Rolling window adaptation - bounded drift
+# ml4t-engineer 程序库提供三种不同实现：
 #
-# Let's compare them on the same data.
+# 1. **基于 α（AFML）**：对 E[T] 和 P[b=1] 进行指数衰减更新，需要谨慎调节 α；
+# 2. **固定阈值**：不作自适应调整，最简单且行为最容易预期；
+# 3. **基于窗口**：通过滚动窗口进行自适应调整，漂移有界。
+#
+# 下面在同一组数据上比较这三种方法。
 
 # %%
 from ml4t.engineer.bars import (
-    FixedTickImbalanceBarSampler,  # Fixed threshold
-    TickImbalanceBarSampler,  # α-based
-    WindowTickImbalanceBarSampler,  # Window-based
+    FixedTickImbalanceBarSampler,  # 固定阈值
+    TickImbalanceBarSampler,  # 基于 α
+    WindowTickImbalanceBarSampler,  # 基于窗口
 )
 
-# Test parameters - match the handoff comparison
+# 测试参数：与 handoff 比较保持一致
 COMPARE_ET = 1000
-COMPARE_THRESHOLD = 100  # For fixed
+COMPARE_THRESHOLD = 100  # 用于固定阈值方法
 
 
-# Track how E[T] drifts for each method
+# 跟踪各方法的 E[T] 漂移
 def measure_et_drift(bars: pl.DataFrame) -> float:
-    """Measure E[T] drift (last / first expected_t)."""
+    """计算 E[T] 漂移，即最后一个 expected_t 与第一个 expected_t 之比。"""
     if "expected_t" not in bars.columns or len(bars) == 0:
-        return 1.0  # No drift for fixed or empty bars
+        return 1.0  # 固定阈值或空 bar 不存在漂移
     first = bars["expected_t"][0]
     last = bars["expected_t"][-1]
     return last / first if first > 0 else 1.0
@@ -550,7 +554,7 @@ print("=" * 70)
 
 comparison = []
 
-# 1. α-based with different alphas
+# 1. 比较不同 alpha 的 EWMA sampler。
 for alpha in [0.001, 0.01, 0.1]:
     bars = TickImbalanceBarSampler(
         expected_ticks_per_bar=COMPARE_ET,
@@ -575,7 +579,7 @@ for alpha in [0.001, 0.01, 0.1]:
     )
 
 # %%
-# 2. Fixed threshold
+# 2. 比较不同固定阈值。
 for thresh in [50, 100, 200]:
     bars = FixedTickImbalanceBarSampler(threshold=thresh).sample(trades)
     bar_stats = compute_stats(bars)
@@ -595,7 +599,7 @@ for thresh in [50, 100, 200]:
     )
 
 # %%
-# 3. Window-based with different tick windows
+# 3. 比较不同 tick window。
 for tick_win in [2000, 5000, 10000]:
     bars = WindowTickImbalanceBarSampler(
         initial_expected_t=COMPARE_ET,
@@ -620,7 +624,7 @@ for tick_win in [2000, 5000, 10000]:
     )
 
 # %%
-# Summary table
+# 汇总比较结果。
 compare_df = pl.DataFrame(comparison)
 print("\n" + "=" * 70)
 print("COMPARISON SUMMARY")
@@ -636,36 +640,29 @@ compare_df = compare_df.with_columns(
 print(compare_df)
 
 # %% [markdown]
-# ## 7. Recommendations
+# <a id="7-recommendations"></a>
 #
-# | Use case | Sampler | Why |
-# |----------|---------|-----|
-# | Production | `FixedTickImbalanceBarSampler` | The threshold cannot drift, so bar size is predictable |
-# | Research | `TickImbalanceBarSampler` with a slow decay | Follows the textbook scheme while damping the feedback loop |
+# ## 7. 建议
 #
-# The table above carries two different things and they answer two different questions.
+# | 使用场景 | 采样器 | 原因 |
+# |----------|--------|------|
+# | 生产环境 | `FixedTickImbalanceBarSampler` | 阈值不会漂移，因此 bar 规模可预测 |
+# | 研究 | 使用较慢衰减的 `TickImbalanceBarSampler` | 遵循教材方案，同时抑制反馈循环 |
 #
-# The bar count and the average bar size say what the sampler *produced*. Both depend on
-# the trade-sign sequence as well as on the threshold, so a bar shorter than the target
-# is not on its own evidence that the threshold moved - a run of one-sided signs fills
-# any threshold quickly, and the warm-up bars are short before adaptation has begun.
+# 上表中的两项指标回答的是不同问题。
 #
-# `et_drift` gets closer, and it is worth being exact about what it is: the sampler's
-# expected bar size at the last bar over its value at the first. That is one of the two
-# factors the threshold is built from - the threshold is the expected bar size times the
-# expected imbalance, and both adapt - so `et_drift` far from one is evidence the
-# adaptation moved, while `et_drift` near one is not evidence that it did not: the two
-# factors can move against each other, and an endpoint ratio says nothing about what
-# happened in between.
+# bar 数量和平均 bar 规模描述采样器*实际生成了什么*。两者都取决于成交方向序列和阈值，因此 bar 短于目标本身并不能
+# 证明阈值发生了漂移：单边方向连续出现时，任何阈值都会很快达到；而自适应开始前的预热 bar 也会较短。
 #
-# The threshold itself is what settles it, and the sampler carries the pieces. Reading
-# its recorded expected bar size and expected imbalance bar by bar, rather than at the
-# endpoints, is what distinguishes a threshold that grew, one that fell away, and one
-# that oscillated to a similar-looking endpoint.
+# `et_drift` 更接近所需指标，但要明确它的定义：采样器在最后一个 bar 时的预期 bar 规模，除以第一个 bar 时的预期规模。
+# 这是阈值的两个组成因子之一；阈值等于预期 bar 规模乘以预期不平衡度，而且两者都会自适应。因此 `et_drift` 明显
+# 偏离 1 可作为自适应状态发生变化的证据，但接近 1 并不能证明状态未变：两个因子可能朝相反方向变化，端点比值无法说明
+# 中间发生了什么。
 #
-# None of this applies to the fixed sampler, which has no adapting threshold. What to
-# check there is whether the bar count it produced is the one its threshold was
-# calibrated for.
+# 最终应直接检查阈值本身，采样器会记录其组成量。逐个 bar 查看记录的预期 bar 规模和预期不平衡度，而不只比较端点，
+# 才能区分阈值上升、下降或先波动后回到相似终值的情况。
+#
+# 这些判断不适用于固定阈值采样器，因为它没有自适应阈值。对此应检查实际生成的 bar 数量是否符合阈值的校准目标。
 
 # %%
 print("\n" + "=" * 70)

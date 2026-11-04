@@ -1,4 +1,4 @@
-"""Compatibility loaders for case-study artifact sidecars."""
+"""案例研究产物配套文件的兼容加载器。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from utils.paths import get_case_study_dir
 
 try:
     from ml4t.backtest.spec_io import load_spec as _load_shared_spec
-except ImportError:  # pragma: no cover - depends on install state
+except ImportError:  # pragma: no cover - 取决于当前安装状态
     _load_shared_spec = None
 
 
@@ -51,11 +51,11 @@ def _load_setup_config_cached(case_study_id: str) -> dict[str, Any]:
 
 
 def load_setup_config(case_study_id: str) -> dict[str, Any]:
-    """Return the whole parsed `config/setup.yaml` for a case study.
+    """返回某案例研究解析后的完整 `config/setup.yaml`。
 
-    `load_evaluation_config` returns only the `evaluation` section. Callers that
-    also need `labels` (the buffer, the primary label, the variant buffers) read
-    the file through here rather than re-parsing the YAML themselves.
+    `load_evaluation_config` 只返回 `evaluation` 区块。
+    还需要 `labels` 信息的调用方，包括缓冲、主要标签和变体缓冲，应通过这里读取文件，
+    而不自行重新解析 YAML。
     """
     return deepcopy(_load_setup_config_cached(case_study_id))
 
@@ -131,25 +131,23 @@ def resolve_label_buffer_unit(
     label: str,
     setup: Mapping[str, Any] | None = None,
 ) -> str:
-    """Say whether a label's buffer counts sessions or calendar time.
+    """确定标签缓冲按交易时段还是日历时间计数。
 
-    A buffer is written as a duration - ``21D``, ``35D``, ``8H`` - and the duration alone
-    does not say which of the two it means. Both readings are live. On a session-gridded
-    daily panel ``21D`` means 21 sessions, and subtracting 21 calendar days from the
-    holdout boundary leaks about six sessions into it. ``sp500_options`` declares
-    ``35D`` for ``ret_to_expiry``, which is a genuine calendar horizon to option expiry,
-    and reading it as 35 sessions trims about seven weeks where five is correct - data
-    loss rather than leakage, but still a frame that ends earlier than it needs to.
+    缓冲写作时长，例如 ``21D``、``35D``、``8H``，但时长本身没有说明采用哪种口径，
+    而这两种口径都在使用。按交易时段排列的日频面板中，``21D`` 表示 21 个交易时段；
+    若从留出集边界减去 21 个日历日，会泄露约六个交易时段的数据。
+    ``sp500_options`` 为 ``ret_to_expiry`` 声明 ``35D``，
+    这是真正按日历计的期权到期期限。若读成 35 个交易时段，就会删去约七周，而正确值应为五周；
+    这造成的是数据损失而非泄露，但仍会使数据框早于必要时点结束。
 
-    Without a declaration each consumer guesses, and the guess is made independently in
-    every consumer and is wrong for one class of label wherever it is made. This is the
-    declaration; ``sessions`` is the default because it is the reading every ``D`` buffer
-    already gets wherever a calendar is configured.
+    没有声明时，各调用方都会独立猜测，而且无论在哪里猜，都有一类标签会被误解。
+    这里就是该项声明；默认值为 ``sessions``，因为只要配置了交易日历，
+    每个 ``D`` 缓冲原本就按这种口径解释。
 
-    Declared the same way and in the same order as the buffer itself
-    (:func:`resolve_label_buffer`): on the label spec under ``definition.buffer_unit``, or
-    in ``setup.yaml`` under ``labels.buffer_unit`` for the primary and
-    ``labels.variant_buffer_units[<label>]`` for a variant.
+    声明方式及优先顺序与缓冲本身（:func:`resolve_label_buffer`）一致：
+    可在标签规格的 ``definition.buffer_unit`` 下声明；
+    或在 ``setup.yaml`` 中，为主要标签使用 ``labels.buffer_unit``，
+    为变体使用 ``labels.variant_buffer_units[<label>]``。
     """
     label_spec = load_label_spec(case_study_id, label)
     declared: Any = None
@@ -179,7 +177,7 @@ def resolve_label_horizon(
     label: str,
     setup: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """Return the outcome horizon, which may be shorter than the CV buffer."""
+    """返回结果期限，该期限可能短于交叉验证缓冲。"""
     label_spec = load_label_spec(case_study_id, label)
     if label_spec is not None:
         definition = label_spec.get("definition", {})

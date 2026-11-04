@@ -1,10 +1,9 @@
-# ML4T Full Test Suite — Release Gate
+# ML4T 完整测试套件：发布检查
 #
-# Runs ALL 443 notebooks inside Docker. Manual dispatch only.
-# Expected runtime: 60-90 minutes.
+# 在 Docker 中运行全部 443 本笔记本，仅支持手动触发。
+# 预计运行时间：60–90 分钟。
 #
-# Use this before releases to verify everything works end-to-end.
-# For incremental testing on push/PR, use test.yml instead.
+# 发布前使用该流程验证端到端运行。Push/PR 的增量测试改用 test.yml。
 
 name: Full Test Suite
 
@@ -28,7 +27,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # All chapter notebooks (Ch01-Ch26)
+  # 全部章节笔记本（第 01–26 章）
   # ---------------------------------------------------------------------------
   chapters:
     if: >-
@@ -42,7 +41,7 @@ jobs:
     steps:
       - name: Install git
         run: |
-          # A transient apt mirror failure used to kill the whole job.
+          # apt 镜像源的临时故障曾导致整个作业终止。
           for attempt in 1 2 3; do
             apt-get update -qq && apt-get install -y -qq git openssh-client >/dev/null && exit 0
             echo "apt-get failed (attempt $attempt of 3); retrying in $((attempt * 15))s"
@@ -64,9 +63,8 @@ jobs:
 
       - name: Record the fixture this job read
         run: |
-          # tee, not a plain redirect: the summary is where a reader looks, and the log is
-          # where this is greppable and where a broken command would be visible at all. A
-          # step whose whole output goes somewhere no API exposes cannot be checked.
+          # 使用 tee 而非简单重定向：读者查看摘要，日志则可供搜索，也能显示命令故障。
+          # 若某步骤的全部输出都写到没有 API 暴露的位置，就无法检查该步骤。
           printf '%s\n' "test-data $(git -C test-data rev-parse HEAD)" \
             "$(git -C test-data log -1 --format='%cs %s')" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -77,18 +75,17 @@ jobs:
             cp -r test-data/intermediates/* "$ML4T_OUTPUT_DIR"/
           fi
 
-      # No --timeout. A per-test wall clock here contradicts the per-cell budgets in
-      # tests/overrides.yaml, which is where a notebook's cost is declared and measured:
-      # twelve chapter entries already exceed 600s, up to 07_hpo_comparison's 2400s, and
-      # pytest would kill those runs before their own budget ever applied. The job's
-      # timeout-minutes above bounds a hang, and test.yml runs this same file the same way.
+      # 不使用 --timeout。此处的单测试墙钟时间上限会与 tests/overrides.yaml 中的
+      # 单元级预算冲突；笔记本开销在该文件中声明和测量。十二个章节条目已超过
+      # 600 秒，最高为 07_hpo_comparison 的 2400 秒；pytest 会在这些运行自身的
+      # 预算生效前将其终止。上方作业级 timeout-minutes 限制挂起时间，test.yml
+      # 也以相同方式运行同一文件。
       - name: Run ALL chapter notebooks
         env:
           PYTHONPATH: ${{ github.workspace }}
-          # Six chapter notebooks download HuggingFace checkpoints while they run, and an
-          # anonymous download is rate limited per IP across a shared runner pool. The
-          # token is free and buys a per-account limit. test.yml has passed it since
-          # 2026-09-12 and this workflow and weekly-external.yml were both missed.
+          # 六本章节笔记本在运行时下载 HuggingFace 检查点；共享 runner 池中的匿名
+          # 下载按 IP 限速。令牌免费，可改用账户级限额。test.yml 从 2026-09-12
+          # 起已传入该令牌，而本工作流与 weekly-external.yml 当时都被遗漏。
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python -m pytest tests/test_chapter_notebooks.py \
@@ -103,7 +100,7 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
-  # All case study pipelines (9 case studies)
+  # 全部案例研究流水线（9 个案例研究）
   # ---------------------------------------------------------------------------
   case-studies:
     if: >-
@@ -132,7 +129,7 @@ jobs:
     steps:
       - name: Install git
         run: |
-          # A transient apt mirror failure used to kill the whole job.
+          # apt 镜像源的临时故障曾导致整个作业终止。
           for attempt in 1 2 3; do
             apt-get update -qq && apt-get install -y -qq git openssh-client >/dev/null && exit 0
             echo "apt-get failed (attempt $attempt of 3); retrying in $((attempt * 15))s"
@@ -154,15 +151,14 @@ jobs:
 
       - name: Record the fixture this job read
         run: |
-          # tee, not a plain redirect: the summary is where a reader looks, and the log is
-          # where this is greppable and where a broken command would be visible at all. A
-          # step whose whole output goes somewhere no API exposes cannot be checked.
+          # 使用 tee 而非简单重定向：读者查看摘要，日志则可供搜索，也能显示命令故障。
+          # 若某步骤的全部输出都写到没有 API 暴露的位置，就无法检查该步骤。
           printf '%s\n' "test-data $(git -C test-data rev-parse HEAD)" \
             "$(git -C test-data log -1 --format='%cs %s')" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # No --timeout, for the reason the chapters job gives: twenty-four case-study entries
-      # in tests/overrides.yaml declare budgets above 600s, up to sp500_options'
-      # 04_model_based_features at 2760s.
+      # 不使用 --timeout，原因与 chapters 作业所述相同：tests/overrides.yaml 中
+      # 二十四个案例研究条目声明的预算超过 600 秒，最高为 sp500_options 的
+      # 04_model_based_features，达到 2760 秒。
       - name: Run pipeline (${{ matrix.case-study }})
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -172,7 +168,7 @@ jobs:
             -k "${{ matrix.case-study }}"
 
   # ---------------------------------------------------------------------------
-  # Py312 notebooks (signatory, gensim, esig, tfcausalimpact, torch CUDA bug)
+  # Py312 笔记本（signatory、gensim、esig、tfcausalimpact、torch CUDA 缺陷）
   # ---------------------------------------------------------------------------
   py312:
     if: github.event.inputs.scope == 'all'
@@ -184,7 +180,7 @@ jobs:
     steps:
       - name: Install git
         run: |
-          # A transient apt mirror failure used to kill the whole job.
+          # apt 镜像源的临时故障曾导致整个作业终止。
           for attempt in 1 2 3; do
             apt-get update -qq && apt-get install -y -qq git openssh-client >/dev/null && exit 0
             echo "apt-get failed (attempt $attempt of 3); retrying in $((attempt * 15))s"
@@ -205,9 +201,8 @@ jobs:
 
       - name: Record the fixture this job read
         run: |
-          # tee, not a plain redirect: the summary is where a reader looks, and the log is
-          # where this is greppable and where a broken command would be visible at all. A
-          # step whose whole output goes somewhere no API exposes cannot be checked.
+          # 使用 tee 而非简单重定向：读者查看摘要，日志则可供搜索，也能显示命令故障。
+          # 若某步骤的全部输出都写到没有 API 暴露的位置，就无法检查该步骤。
           printf '%s\n' "test-data $(git -C test-data rev-parse HEAD)" \
             "$(git -C test-data log -1 --format='%cs %s')" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -224,7 +219,7 @@ jobs:
                 or 06_fed_announcement_bsts"
 
   # ---------------------------------------------------------------------------
-  # Summary
+  # 汇总
   # ---------------------------------------------------------------------------
   summary:
     runs-on: ubuntu-latest

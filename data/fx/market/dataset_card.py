@@ -14,23 +14,25 @@
 # ---
 
 # %% [markdown]
-# # FX Pairs Dataset
+# <a id="fx-pairs-dataset"></a>
 #
-# Foreign exchange OHLCV data for G10 majors and crosses.
+# # 外汇货币对数据集
 #
-# | Property | Value |
+# G10 主要货币对及交叉盘的外汇 OHLCV 数据。
+#
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Provider** | OANDA |
-# | **Asset Class** | Currency |
-# | **Frequency** | Daily, 4-hourly |
-# | **Symbols** | 20 FX pairs |
-# | **Coverage** | 2011-2025 |
-# | **Size** | ~17 MB |
-# | **API Key** | `OANDA_API_KEY` (free) |
-# | **Loader** | `load_fx_pairs()` |
+# | **数据提供方** | OANDA |
+# | **资产类别** | 外汇 |
+# | **频率** | 日频、4 小时频 |
+# | **标的** | 20 个外汇货币对 |
+# | **覆盖区间** | 2011-2025 |
+# | **数据大小** | 约 17 MB |
+# | **API 密钥** | `OANDA_API_KEY`，免费 |
+# | **加载器** | `load_fx_pairs()` |
 
 # %%
-"""FX Pairs - download, explore, and update workflow."""
+"""外汇货币对数据的下载、探索与更新流程。"""
 
 import os
 from pathlib import Path
@@ -39,17 +41,18 @@ import polars as pl
 import yaml
 from dotenv import load_dotenv
 
-# Load environment variables
+# 加载环境变量
 load_dotenv()
 
 # %% [markdown]
-# ## 1. Configuration
+# <a id="1-configuration"></a>
 #
-# The FX dataset configuration defines which pairs to download, the date range,
-# and available frequencies. All parameters are stored in `config.yaml`.
+# ## 1. 配置
+#
+# 外汇数据配置定义待下载货币对、日期区间和可用频率，全部参数保存在 `config.yaml`。
 
 # %%
-# Load and display configuration
+# 加载并显示配置
 config_path = Path("config.yaml")
 config = yaml.safe_load(config_path.read_text())
 
@@ -66,51 +69,57 @@ total_pairs = sum(len(info["pairs"]) for info in config["fx"]["pairs"].values())
 print(f"\nTotal: {total_pairs} pairs")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# <a id="2-api-key-setup"></a>
 #
-# OANDA provides free API access for historical FX data.
+# ## 2. API 密钥配置
 #
-# ### Getting an OANDA API Key
+# OANDA 免费提供历史外汇数据 API。
 #
-# 1. Create a free practice account at [OANDA](https://www.oanda.com/)
-# 2. Navigate to **Manage API Access** in your account settings
-# 3. Generate a new API token
-# 4. Add to your `.env` file in the repository root:
+# <a id="getting-an-oanda-api-key"></a>
+#
+# ### 获取 OANDA API 密钥
+#
+# 1. 在 [OANDA](https://www.oanda.com/) 创建免费模拟账户；
+# 2. 在账户设置中进入 **Manage API Access**；
+# 3. 生成新的 API 令牌；
+# 4. 将令牌写入仓库根目录的 `.env` 文件：
 #
 # ```bash
 # OANDA_API_KEY=your-api-key-here
 # ```
 #
-# The key format is typically: `xxxxxxxx-yyyyyyyy` (two parts separated by hyphen)
+# 密钥通常采用 `xxxxxxxx-yyyyyyyy` 格式，由连字符分隔为两部分。
 
 # %%
-# Verify API key is configured
+# 检查 API 密钥是否已配置
 api_key = os.getenv("OANDA_API_KEY")
 if api_key:
-    # Show partial key for verification (first 8 chars)
+    # 显示密钥前 8 个字符用于核对
     print(f"OANDA_API_KEY: {api_key[:8]}... (configured)")
 else:
     print("WARNING: OANDA_API_KEY not set in environment")
     print("Add to .env file: OANDA_API_KEY=your-key-here")
 
 # %% [markdown]
-# ## 3. Download Data
+# <a id="3-download-data"></a>
 #
-# The download uses the `ml4t-data` library which handles:
-# - Rate limiting (OANDA allows 100 requests/second)
-# - Data validation
-# - Consistent schema output
+# ## 3. 下载数据
 #
-# **Note**: First-time download takes ~30 seconds per frequency (20 pairs each).
+# 下载过程使用 `ml4t-data` 库，自动处理：
+# - 请求限流，OANDA 允许每秒 100 次请求；
+# - 数据校验；
+# - 输出一致的数据结构。
+#
+# **说明**：首次下载每种频率约需 30 秒，每种频率包含 20 个货币对。
 
 
 # %%
 def download_fx_data(frequency: str = "4h", dry_run: bool = False):
-    """Download FX data from OANDA.
+    """从 OANDA 下载外汇数据。
 
-    Args:
-        frequency: "daily" or "4h"
-        dry_run: If True, show what would be downloaded without doing it
+    参数：
+        frequency: ``"daily"`` 或 ``"4h"``。
+        dry_run: 为 True 时只显示待下载内容，不执行下载。
     """
     from ml4t.data.providers.oanda import OandaProvider
 
@@ -120,11 +129,11 @@ def download_fx_data(frequency: str = "4h", dry_run: bool = False):
     if not api_key:
         raise ValueError("OANDA_API_KEY not set. See API Key Setup section.")
 
-    # Load config
+    # 加载配置
     config = yaml.safe_load(config_path.read_text())
     fx_config = config["fx"]
 
-    # Flatten pairs list
+    # 展平货币对列表
     pairs = []
     for category_info in fx_config["pairs"].values():
         pairs.extend(category_info["pairs"])
@@ -143,16 +152,16 @@ def download_fx_data(frequency: str = "4h", dry_run: bool = False):
             print(f"  {pair}")
         return
 
-    # Initialize provider
+    # 初始化数据提供方
     provider = OandaProvider(api_key=api_key)
 
-    # Download each pair
+    # 逐个下载货币对
     all_data = []
     print(f"\nDownloading {len(pairs)} pairs...")
     for pair in pairs:
         print(f"  {pair}...", end=" ", flush=True)
         try:
-            # OANDA uses format: EUR_USD (with underscore)
+            # OANDA 使用带下划线的格式，例如 EUR_USD
             oanda_pair = f"{pair[:3]}_{pair[3:]}"
             df = provider.fetch_ohlcv(oanda_pair, fx_config["start"], fx_config["end"], frequency)
             all_data.append(df)
@@ -163,7 +172,7 @@ def download_fx_data(frequency: str = "4h", dry_run: bool = False):
     if not all_data:
         raise RuntimeError("No data downloaded!")
 
-    # Combine and save
+    # 合并并保存
     output_dir.mkdir(parents=True, exist_ok=True)
     combined = pl.concat(all_data)
     combined.write_parquet(output_path)
@@ -178,36 +187,44 @@ def download_fx_data(frequency: str = "4h", dry_run: bool = False):
 
 
 # %% [markdown]
-# ### Download Daily Data
+# <a id="download-daily-data"></a>
+#
+# ### 下载日频数据
 
 # %%
-# Uncomment to download daily data
+# 取消下一行注释即可下载日频数据
 # download_fx_data(frequency="daily")
 
 # %% [markdown]
-# ### Download 4-Hourly Data
+# <a id="download-4-hourly-data"></a>
+#
+# ### 下载 4 小时频数据
 
 # %%
-# Uncomment to download 4-hourly data
+# 取消下一行注释即可下载 4 小时频数据
 # download_fx_data(frequency="4h")
 
 # %% [markdown]
-# ### Dry Run (Preview)
+# <a id="dry-run-preview"></a>
 #
-# See what would be downloaded without actually downloading:
+# ### 试运行（预览）
+#
+# 只查看待下载内容，不实际下载：
 
 # %%
 download_fx_data(frequency="4h", dry_run=True)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# <a id="4-load-and-explore"></a>
 #
-# Once downloaded, use the loader throughout the book:
+# ## 4. 加载与探索
+#
+# 下载完成后，可在全书使用以下加载函数：
 
 # %%
 from data import load_fx_pairs
 
-# Load 4-hourly data (default)
+# 加载 4 小时频数据，默认行为
 df = load_fx_pairs()
 
 print(f"Shape: {df.shape}")
@@ -216,24 +233,26 @@ print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 print(f"Memory: {df.estimated_size('mb'):.1f} MB")
 
 # %%
-# Schema
+# 数据结构（Schema）
 df.schema
 
 # %%
-# Preview
+# 预览
 df.head(10)
 
 # %%
-# Available pairs
+# 可用货币对
 print("Available pairs:")
 for i, pair in enumerate(sorted(df["symbol"].unique().to_list()), 1):
     print(f"  {i:2}. {pair}")
 
 # %% [markdown]
-# ### Coverage by Pair
+# <a id="coverage-by-pair"></a>
+#
+# ### 逐货币对覆盖范围
 
 # %%
-# Coverage and basic stats by pair
+# 按货币对汇总覆盖范围与基础统计量
 coverage = (
     df.group_by("symbol")
     .agg(
@@ -247,25 +266,28 @@ coverage = (
 coverage
 
 # %% [markdown]
-# ### Volatility Analysis
+# <a id="volatility-analysis"></a>
+#
+# ### 波动率分析
 
 # %%
-# Annualized volatility by pair
+# 按货币对计算年化波动率
 fx_vol = (
     df.with_columns(pl.col("close").pct_change().over("symbol").alias("returns"))
     .group_by("symbol")
     .agg(
-        (pl.col("returns").std() * (252 * 6) ** 0.5).alias("annual_vol"),  # 6 bars/day for 4h
+        (pl.col("returns").std() * (252 * 6) ** 0.5).alias("annual_vol"),  # 4 小时频每日 6 根 K 线
     )
     .sort("annual_vol", descending=True)
 )
 fx_vol
 
 # %% [markdown]
-# ## 5. Data Profile
+# <a id="5-data-profile"></a>
 #
-# Profiles document the dataset structure, statistics, and quality metrics.
-# They are stored alongside the data files.
+# ## 5. 数据概况
+#
+# 数据概况记录数据集结构、统计量与质量指标，并与数据文件存放在同一位置。
 
 # %%
 from ml4t.data.storage.data_profile import load_profile
@@ -289,75 +311,85 @@ else:
     print(profile.summary())
 
 # %% [markdown]
-# ## 6. Loader Options
+# <a id="6-loader-options"></a>
 #
-# The loader supports filtering by frequency, pairs, and date range:
+# ## 6. 加载函数选项
+#
+# 加载函数支持按频率、货币对与日期区间筛选：
 
 # %%
-# Daily frequency
+# 日频数据
 daily = load_fx_pairs(frequency="daily")
 print(f"Daily data: {daily.shape}")
 
 # %%
-# Specific pairs
+# 指定货币对
 majors = load_fx_pairs(pairs=["EUR_USD", "GBP_USD", "USD_JPY"])
 print(f"Majors only: {majors.shape}")
 
 # %%
-# Date range
+# 日期区间
 recent = load_fx_pairs(start_date="2024-01-01")
 print(f"2024 onwards: {recent.shape}")
 
 # %%
-# Combined filters
+# 组合筛选
 filtered = load_fx_pairs(
     frequency="daily", pairs=["EUR_USD", "GBP_USD"], start_date="2020-01-01", end_date="2023-12-31"
 )
 print(f"EUR/GBP daily 2020-2023: {filtered.shape}")
 
 # %% [markdown]
-# ## 7. Documentation
+# <a id="7-documentation"></a>
+#
+# ## 7. 参考资料
 #
 # ### OANDA API
-# - [OANDA REST API Documentation](https://developer.oanda.com/rest-live-v20/introduction/)
-# - [Instrument List](https://developer.oanda.com/rest-live-v20/pricing-ep/)
+# - [OANDA REST API 文档](https://developer.oanda.com/rest-live-v20/introduction/)
+# - [品种列表](https://developer.oanda.com/rest-live-v20/pricing-ep/)
 #
-# ### FX Market Conventions
-# - Pairs are quoted as BASE/QUOTE (e.g., EUR/USD = euros per dollar)
-# - Major pairs include USD; crosses exclude USD
-# - Standard lot = 100,000 units of base currency
+# <a id="fx-market-conventions"></a>
 #
-# ### Data Quality Notes
-# - OANDA provides mid-prices (average of bid/ask)
-# - Volume represents OANDA's internal trading volume, not global FX volume
-# - Weekend gaps are normal (FX markets close Friday 5pm ET to Sunday 5pm ET)
+# ### 外汇市场惯例
+# - 货币对按 BASE/QUOTE 报价，例如 EUR/USD 表示每美元对应的欧元数量；
+# - 主要货币对包含 USD，交叉盘不包含 USD；
+# - 标准手为 100,000 单位基础货币。
+#
+# <a id="data-quality-notes"></a>
+#
+# ### 数据质量说明
+# - OANDA 提供中间价，即买卖报价均值；
+# - 成交量表示 OANDA 内部成交量，不代表全球外汇成交量；
+# - 周末缺口属于正常现象，外汇市场从美东时间周五 17:00 休市至周日 17:00。
 
 # %% [markdown]
-# ## 8. Updating Data
+# <a id="8-updating-data"></a>
 #
-# To update with the latest data, re-run the download:
+# ## 8. 更新数据
+#
+# 重新运行下载即可更新到最新数据：
 #
 # ```python
-# # Update to latest available data
+# # 更新到最新可用数据
 # download_fx_data(frequency="4h")
 # download_fx_data(frequency="daily")
 # ```
 #
-# The `ml4t-data` library handles incremental updates automatically when the
-# end date in the config extends beyond existing data.
+# 当配置中的 end 日期晚于已有数据时，`ml4t-data` 库会自动执行增量更新。
 #
-# **Tip**: Update the `end` date in `config.yaml` before re-downloading
-# to extend the coverage period.
+# **提示**：重新下载前先更新 `config.yaml` 中的 `end` 日期，以延长数据覆盖区间。
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# | Item | Value |
+# ## 小结
+#
+# | 项目 | 取值 |
 # |------|-------|
-# | Pairs | 20 (4 majors, 3 commodity, 13 crosses) |
-# | Frequencies | Daily, 4-hourly |
-# | Coverage | 2011-2025 |
-# | Provider | OANDA (free API key) |
-# | Config | `config.yaml` |
-# | Loader | `load_fx_pairs(frequency, pairs, start_date, end_date)` |
-# | Profile | `$ML4T_DATA_PATH/fx/market/{frequency}_profile.json` |
+# | 货币对 | 20 个，其中 4 个主要货币对、3 个商品货币对、13 个交叉盘 |
+# | 频率 | 日频、4 小时频 |
+# | 覆盖区间 | 2011-2025 |
+# | 数据提供方 | OANDA，免费 API 密钥 |
+# | 配置 | `config.yaml` |
+# | 加载函数 | `load_fx_pairs(frequency, pairs, start_date, end_date)` |
+# | 数据概况 | `$ML4T_DATA_PATH/fx/market/{frequency}_profile.json` |

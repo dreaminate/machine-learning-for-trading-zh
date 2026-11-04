@@ -14,42 +14,29 @@
 # ---
 
 # %% [markdown]
-# # Feature Drift Detection for Production ML Strategies
-# **Docker image**: `ml4t`
+# <a id="feature-drift-detection-for-production-ml-strategies"></a>
 #
-# **Purpose**: Walk through the `ml4t.diagnostic.evaluation.drift` toolkit (PSI,
-# Wasserstein distance, domain classifier, unified `analyze_drift`) on real
-# ETF momentum features split across calm and stressed market windows and a
-# real crypto perpetuals + premium-index panel across market regimes, and
-# wrap the result in a `ProductionDriftMonitor` with explicit alert thresholds.
+# # 生产机器学习策略的特征漂移检测
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
-# 1. Compute Population Stability Index (PSI) and read its bin-level breakdown.
-# 2. Compare PSI to the Wasserstein distance interpretation.
-# 3. Use a domain classifier on stacked reference + test samples for multivariate
-#    drift detection.
-# 4. Translate per-method drift scores into alert levels and a retraining
-#    recommendation via `ProductionDriftMonitor.should_retrain()`.
+# **目的**：通过真实 ETF 动量特征（按平静和压力市场窗口划分）以及真实的加密货币永续合约和溢价指数面板（跨市场状态），介绍 `ml4t.diagnostic.evaluation.drift` 工具集，包括 PSI、Wasserstein 距离、域分类器和统一的 `analyze_drift`；并将结果封装到 `ProductionDriftMonitor` 中，明确设置告警阈值。
 #
-# **Book reference**: Chapter 19, Sections 19.7 and 19.8.
+# **学习目标**：
+# 1. 计算总体稳定性指数（PSI），并解读各分箱的分解结果。
+# 2. 比较 PSI 与 Wasserstein 距离的解读方式。
+# 3. 将参考样本和测试样本堆叠后，使用域分类器检测多变量漂移。
+# 4. 通过 `ProductionDriftMonitor.should_retrain()` 将各方法的漂移分数转换为告警级别和再训练建议。
 #
-# **Prerequisites**: Feature engineering and distribution diagnostics from Chapter 8, and an
-# `ml4t-diagnostic` install.
+# **教材对应内容**：第 19 章第 19.7 和 19.8 节。
 #
-# The alert thresholds every section below compares against are declared in the parameters cell
-# and printed there with what each band means. They are the conventional rules of thumb and
-# nothing more: the right boundary depends on the feature's own distribution and on how many
-# observations each check has, and a threshold carried over untested will either alert constantly
-# or never.
+# **前置要求**：了解第 8 章的特征工程和分布诊断，并安装 `ml4t-diagnostic`。
 #
-# **Data**: Real ETF and crypto feature panels. ETF features (momentum, volatility,
-# RSI, volume ratio) come from `load_etfs` and are split by calendar window
-# (calm 2017 vs stressed 2020). Crypto features (premium index, 1h volatility,
-# volume ratio, 24h momentum) come from `load_crypto_perps` joined with
-# `load_crypto_premium`, compared in selected month-long windows over hourly rows.
+# 下文各节用于比较的告警阈值均在参数单元格中声明，并附有各阈值区间的含义。这些阈值只是常见经验规则：适当的边界取决于特征自身的分布，以及每次检测使用的观测数量。未经检验就照搬阈值，可能导致持续告警，也可能始终不告警。
+#
+# **数据**：真实 ETF 和加密货币特征面板。ETF 特征（动量、波动率、RSI、成交量比率）来自 `load_etfs`，并按日历窗口划分（平静期 2017 年与压力期 2020 年）。加密货币特征（溢价指数、1 小时波动率、成交量比率、24 小时动量）来自 `load_crypto_perps` 与 `load_crypto_premium` 的合并结果，并基于小时级数据比较选定的月度窗口。
 
 # %%
-"""Detect feature drift using PSI, Wasserstein distance, and domain classifiers."""
+"""使用 PSI、Wasserstein 距离和域分类器检测特征漂移。"""
 
 import time
 from dataclasses import dataclass
@@ -61,7 +48,7 @@ import plotly.graph_objects as go
 import polars as pl
 from IPython.display import Markdown, display
 
-# ml4t-diagnostic imports
+# ml4t-diagnostic 导入项
 from ml4t.diagnostic.evaluation.drift import (
     DomainClassifierResult,
     DriftSummaryResult,
@@ -81,7 +68,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides for CI
+# 生产环境默认值——Papermill 会为 CI 注入覆盖值
 SEED = 42
 PSI_WARNING_THRESHOLD = 0.10
 PSI_CRITICAL_THRESHOLD = 0.25
@@ -91,23 +78,14 @@ DOMAIN_CV_TIME_BLOCKS = 20
 LGB_DEVICE = "cpu"
 
 # %% [markdown]
-# What each setting decides:
+# 各项设置的作用：
 #
-# - `PSI_WARNING_THRESHOLD` and `PSI_CRITICAL_THRESHOLD` are the population stability index values
-#   at which a single feature's distribution counts as having moved enough to watch, and enough to
-#   act on.
-# - `DOMAIN_AUC_WARNING_THRESHOLD` and `DOMAIN_AUC_CRITICAL_THRESHOLD` are the same two bands for
-#   the multivariate check. Half is the no-drift point, since a classifier that cannot separate the
-#   samples scores exactly that.
-# - `DOMAIN_CV_TIME_BLOCKS` is how many contiguous time blocks the domain classifier's
-#   cross-validation splits into. Splitting by block rather than at random keeps neighbouring days
-#   out of opposite folds, which would otherwise let the classifier separate the samples by
-#   memorizing a period rather than by detecting drift.
-# - `LGB_DEVICE` is the LightGBM backend the domain classifier asks for, and the value every
-#   fitted booster is checked against.
+# - `PSI_WARNING_THRESHOLD` 和 `PSI_CRITICAL_THRESHOLD` 分别是总体稳定性指数的告警阈值和严重阈值，用于判断单个特征的分布是否变化到需要关注或采取行动的程度。
+# - `DOMAIN_AUC_WARNING_THRESHOLD` 和 `DOMAIN_AUC_CRITICAL_THRESHOLD` 是多变量检测使用的相同两级阈值。无漂移对应的分数是 0.5，因为无法区分两个样本的分类器恰好会得到这一分数。
+# - `DOMAIN_CV_TIME_BLOCKS` 是域分类器交叉验证时划分的连续时间块数量。按时间块而非随机方式划分，可以避免相邻日期落入不同折；否则分类器可能记住某一时期，而不是检测漂移，从而区分两个样本。
+# - `LGB_DEVICE` 是域分类器请求的 LightGBM 后端；每个已拟合的 booster 都会核对实际使用的设备是否与该设置一致。
 #
-# All four thresholds are the conventional rules of thumb. Calibrate them against a period where
-# you know whether drift occurred before trusting them to page anyone.
+# 这四个阈值都是常见经验规则。真正用于通知任何人之前，应先在已知是否发生漂移的时期校准这些阈值。
 
 # %%
 print(
@@ -119,8 +97,7 @@ print(
 )
 
 # %% [markdown]
-# Reader-facing labels and policy colors live outside the Papermill parameters cell because they
-# are presentation constants, not experiment controls.
+# 面向读者的标签和策略颜色放在 Papermill 参数单元格之外，因为它们是展示常量，而非实验控制项。
 
 # %%
 FEATURE_LABELS = {
@@ -142,7 +119,7 @@ ALERT_COLORS = {
 }
 
 # %% [markdown]
-# A single left-inclusive policy helper keeps equality behavior identical for PSI and domain AUC.
+# 统一使用左闭区间策略辅助函数，使 PSI 和域 AUC 在等于阈值时的处理一致。
 
 
 # %%
@@ -151,7 +128,7 @@ def policy_alert_level(
     warning_threshold: float,
     critical_threshold: float,
 ) -> str:
-    """Map a score to the shared left-inclusive alert policy."""
+    """根据分数应用统一的左闭区间告警策略。"""
     if warning_threshold >= critical_threshold:
         raise ValueError("The warning threshold must be below the critical threshold")
     if value >= critical_threshold:
@@ -162,7 +139,7 @@ def policy_alert_level(
 
 
 # %% [markdown]
-# The production monitor escalates to whichever of PSI or domain AUC has the more severe state.
+# 生产监控器会根据 PSI 或域 AUC 中较严重的状态升级告警。
 
 
 # %%
@@ -174,7 +151,7 @@ def combined_alert_level(
     domain_auc_warning_threshold: float = DOMAIN_AUC_WARNING_THRESHOLD,
     domain_auc_critical_threshold: float = DOMAIN_AUC_CRITICAL_THRESHOLD,
 ) -> str:
-    """Return the more severe PSI or domain-AUC alert level."""
+    """返回 PSI 或域 AUC 中较严重的告警级别。"""
     psi_level = policy_alert_level(
         psi_value,
         psi_warning_threshold,
@@ -189,7 +166,7 @@ def combined_alert_level(
 
 
 # %% [markdown]
-# Retraining uses counts anywhere in a declared lookback, not a consecutive-run rule.
+# 再训练判断会统计指定回看期内任意位置的告警次数，而非要求告警连续出现。
 
 
 # %%
@@ -198,7 +175,7 @@ def alert_count_condition(
     critical_required: int = 2,
     warning_required: int = 3,
 ) -> tuple[bool, str]:
-    """Evaluate any-N alert counts within the supplied lookback statuses."""
+    """根据给定回看期状态，评估任意 N 次告警计数条件。"""
     lookback = len(statuses)
     critical_count = statuses.count("CRITICAL")
     warning_count = statuses.count("WARNING")
@@ -218,10 +195,7 @@ def alert_count_condition(
 
 
 # %% [markdown]
-# The domain classifier declares the LightGBM backend it wants rather than taking whatever the
-# install happens to provide. A build without the requested tree learner raises at `fit()`, so
-# the checks below are not catching a silent fallback: each reads back the device its booster
-# kept, and a requested value that never reached it would otherwise leave no trace.
+# 域分类器会明确声明所需的 LightGBM 后端，而不是使用安装环境碰巧提供的后端。若构建版本不支持所请求的树学习器，`fit()` 会报错；因此下方检查并非在捕捉静默回退：每项检查都会读取 booster 实际保留的设备设置，否则请求值若未生效便无从发现。
 
 # %%
 print(
@@ -232,44 +206,41 @@ print(
 # %% [markdown]
 # ---
 #
-# ## Part 1: Drift Types and Scope
+# <a id="part-1-drift-types-and-scope"></a>
 #
-# ### Covariate Drift vs Concept Drift
+# ## 第 1 部分：漂移类型与范围
 #
-# **Covariate Drift**: P(X) changes but P(Y|X) stays the same
-# - Example: Volatility increases but signal-return relationship unchanged
-# - Response: Check model performance, then consider recalibration or retraining
+# <a id="covariate-drift-vs-concept-drift"></a>
 #
-# **Concept Drift**: P(Y|X) changes
-# - Example: Momentum factor stops working (regime change)
-# - Solution: New model architecture or feature set
+# ### 协变量漂移与概念漂移
 #
-# **Prior Drift**: P(Y) changes
-# - Example: Market goes from bull to bear (different return distribution)
-# - Solution: Regime-aware models
+# **协变量漂移**：P(X) 发生变化，但 P(Y|X) 保持不变
+# - 示例：波动率上升，但信号与收益之间的关系没有变化
+# - 应对：检查模型表现，再考虑重新校准或再训练
 #
-# This notebook measures **covariate drift only**. Concept drift requires labels or realized
-# strategy outcomes, neither of which is used here. A feature-distribution alert is therefore a
-# prompt to investigate, not evidence that the signal-return relationship has broken.
+# **概念漂移**：P(Y|X) 发生变化
+# - 示例：动量因子不再有效（市场状态发生变化）
+# - 解决方案：采用新的模型架构或特征集
+#
+# **先验漂移**：P(Y) 发生变化
+# - 示例：市场从牛市转为熊市（收益分布发生变化）
+# - 解决方案：采用能感知市场状态的模型
+#
+# 本笔记本只衡量**协变量漂移**。概念漂移需要标签或策略实际结果，而这里两者都未使用。因此，特征分布告警只是调查的提示，并不能证明信号与收益之间的关系已经失效。
 
 # %% [markdown]
-# We build a real ETF feature panel - one row per (symbol, trading day) carrying
-# 20- and 60-day momentum, 20-day return volatility, the 14-day RSI, and a
-# 20-day volume ratio - then split it by calendar window. The calm-vs-stress
-# contrast (2017 vs 2020) makes the metrics work on a genuine regime shift
-# rather than a fabricated one.
+# 我们构建真实 ETF 特征面板，每行对应一个（标的、交易日），包含 20 日和 60 日动量、20 日收益波动率、14 日 RSI 以及 20 日成交量比率，然后按日历窗口划分。平静期与压力期的对比（2017 年与 2020 年）使这些指标用于真实的市场状态变化，而非人为构造的变化。
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# Relative-time blocks keep all symbols at the same within-window timestamp together during
-# validation, preventing row-level leakage across domain-classifier folds.
+# 验证时，相对时间块会将窗口内同一时间戳的所有标的一并保留，避免域分类器的不同折之间发生行级泄漏。
 
 
 # %%
 def relative_time_blocks(frame: pd.DataFrame) -> np.ndarray:
-    """Assign rows to complete relative-time blocks."""
+    """将数据行分配到完整的相对时间块。"""
     timestamps = pd.to_datetime(frame["timestamp"], utc=True)
     ranks = timestamps.rank(method="dense").to_numpy(dtype=np.int64) - 1
     n_timestamps = int(ranks.max()) + 1
@@ -282,8 +253,7 @@ def relative_time_blocks(frame: pd.DataFrame) -> np.ndarray:
 
 
 # %% [markdown]
-# The fit helper performs five blocked folds and a final all-row fit. It verifies the backend
-# the booster retained before returning any result.
+# 拟合辅助函数执行五折分块交叉验证，并在最后使用全部行拟合一次。返回任何结果前，它都会核验 booster 实际保留的后端。
 
 
 # %%
@@ -292,7 +262,7 @@ def fit_domain_model(
     current: pd.DataFrame,
     features: list[str],
 ) -> tuple[pd.DataFrame, lgb.LGBMClassifier, list[float], int]:
-    """Fit blocked validation folds and the final all-row model."""
+    """拟合分块验证折和最后的全行模型。"""
     X = pd.concat([reference[features], current[features]], ignore_index=True)
     y = np.concatenate(
         [np.zeros(len(reference), dtype=np.int8), np.ones(len(current), dtype=np.int8)]
@@ -333,7 +303,7 @@ def fit_domain_model(
 
 
 # %% [markdown]
-# AUC interpretation uses the same warning and critical boundaries as the production monitor.
+# AUC 解读使用与生产监控器相同的警告和严重告警边界。
 
 
 # %%
@@ -342,7 +312,7 @@ def domain_auc_interpretation(
     warning_threshold: float,
     critical_threshold: float,
 ) -> tuple[str, str]:
-    """Return the policy state and reader-facing AUC interpretation."""
+    """返回策略状态以及面向读者的 AUC 解读。"""
     alert_level = policy_alert_level(cv_auc, warning_threshold, critical_threshold)
     if alert_level == "CRITICAL":
         interpretation = (
@@ -363,7 +333,7 @@ def domain_auc_interpretation(
 
 
 # %% [markdown]
-# Metadata records the blocked-CV design and the verified backend alongside the result.
+# 元数据会随结果一起记录分块交叉验证设计和已核验的后端。
 
 
 # %%
@@ -373,7 +343,7 @@ def domain_result_metadata(
     critical_threshold: float,
     cv_folds: int,
 ) -> dict:
-    """Build the domain-classifier audit metadata."""
+    """构建域分类器审计元数据。"""
     return {
         "auc_basis": "cross-validation mean",
         "alert_level": alert_level,
@@ -389,8 +359,7 @@ def domain_result_metadata(
 
 
 # %% [markdown]
-# The result builder preserves the toolkit schema while using held-out AUC for policy decisions and
-# the final all-row fit only for feature ranking.
+# 结果构建器保留工具集的数据结构，使用留出折 AUC 作出策略判断，并仅用最后的全行拟合结果为特征排序。
 
 
 # %%
@@ -405,7 +374,7 @@ def build_domain_classifier_result(
     critical_threshold: float,
     cv_folds: int,
 ) -> DomainClassifierResult:
-    """Assemble the audited domain-classifier result."""
+    """汇总经过审计的域分类器结果。"""
     cv_auc = float(np.mean(cv_scores))
     importance = pl.DataFrame({"feature": features, "importance": model.feature_importances_}).sort(
         "importance", descending=True
@@ -434,8 +403,7 @@ def build_domain_classifier_result(
 
 
 # %% [markdown]
-# The public adapter validates the feature schema, runs the fit, and returns a complete
-# `DomainClassifierResult` or raises.
+# 公共适配器会校验特征结构、运行拟合，并返回完整的 `DomainClassifierResult`；否则就会抛出异常。
 
 
 # %%
@@ -446,7 +414,7 @@ def domain_classifier(
     warning_threshold: float = DOMAIN_AUC_WARNING_THRESHOLD,
     critical_threshold: float = DOMAIN_AUC_CRITICAL_THRESHOLD,
 ) -> DomainClassifierResult:
-    """Fit the classifier and score folds that hold out complete relative-time blocks."""
+    """拟合分类器，并对完整留出相对时间块的交叉验证折进行评分。"""
     required = {"timestamp", *features}
     if not required.issubset(reference.columns) or not required.issubset(current.columns):
         raise ValueError("Both domains must contain timestamp and every requested feature")
@@ -466,8 +434,7 @@ def domain_classifier(
 
 
 # %% [markdown]
-# The summary finalizer attaches the validated domain result to the two univariate methods
-# without changing the library result schema.
+# 汇总终结器会将经过校验的域分类结果附加到两种单变量方法上，同时不改变库的结果结构。
 
 
 # %%
@@ -475,7 +442,7 @@ def finalize_drift_summary(
     summary: DriftSummaryResult,
     domain: DomainClassifierResult,
 ) -> DriftSummaryResult:
-    """Attach the domain result and finalize the unified drift summary."""
+    """附加域分类结果，并完成统一漂移汇总。"""
     summary.domain_classifier_result = domain
     summary.methods_used.append("domain_classifier")
     summary.multivariate_methods.append("domain_classifier")
@@ -490,10 +457,7 @@ def finalize_drift_summary(
 
 
 # %% [markdown]
-# The unified helper requires both univariate methods to complete, applies reference-only PSI
-# settings, and adds the blocked out-of-fold domain classifier. One CPU thread and a fixed seed
-# make the fit reproducible to the digit, so an AUC that lands near either cutoff is a statement
-# about this sample rather than about the arithmetic, and the way to settle it is another window.
+# 统一辅助函数要求两种单变量方法都成功完成，应用仅根据参考样本确定的 PSI 设置，并加入分块折外域分类器。单 CPU 线程和固定随机种子使拟合结果逐位可复现，因此接近任一阈值的 AUC 反映的是当前样本，而非计算误差；要进一步判断，应改用另一个时间窗口。
 
 
 # %%
@@ -506,7 +470,7 @@ def checked_drift_analysis(
     domain_auc_warning_threshold: float = DOMAIN_AUC_WARNING_THRESHOLD,
     domain_auc_critical_threshold: float = DOMAIN_AUC_CRITICAL_THRESHOLD,
 ) -> DriftSummaryResult:
-    """Run all drift methods and fail rather than return a degraded partial result."""
+    """运行所有漂移检测方法；若任一方法失败则报错，不返回降级的不完整结果。"""
 
     summary = analyze_drift(
         reference=reference,
@@ -533,13 +497,12 @@ def checked_drift_analysis(
 
 
 # %% [markdown]
-# ETF features are computed within symbol after sorting, so every rolling value uses only the
-# current and prior observations.
+# ETF 特征会在按标的排序后分别计算，因此每个滚动值只使用当前及之前的观测值。
 
 
 # %%
 def etf_feature_panel(prices: pl.DataFrame) -> pl.DataFrame:
-    """Compute per-symbol momentum, volatility, RSI, and volume-ratio features."""
+    """按标的计算动量、波动率、RSI 和成交量比率特征。"""
 
     return (
         prices.sort(["symbol", "timestamp"])
@@ -562,20 +525,19 @@ def etf_feature_panel(prices: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# The full feature panel is computed once and then reused across fixed teaching windows.
+# 完整特征面板只计算一次，然后在预先固定的教学窗口中重复使用。
 
 # %%
 ETF_FEATURES = ["momentum_20", "momentum_60", "volatility_20", "rsi_14", "volume_ratio"]
 etf_panel = etf_feature_panel(load_etfs())
 
 # %% [markdown]
-# Window selection keeps the timestamp needed for blocked validation and converts to pandas only at
-# the diagnostic boundary.
+# 选取窗口时会保留分块验证所需的时间戳，并且只在进入诊断步骤时转换为 pandas 格式。
 
 
 # %%
 def etf_window(start: str, end: str, cols: list[str] | None = None) -> pd.DataFrame:
-    """Slice the ETF panel by date window and return a pandas frame of features."""
+    """按日期窗口截取 ETF 面板，并返回包含特征的 pandas 数据框。"""
 
     cols = cols or ETF_FEATURES
     return (
@@ -590,10 +552,10 @@ def etf_window(start: str, end: str, cols: list[str] | None = None) -> pd.DataFr
 
 
 # %% [markdown]
-# Fixed calm and stressed windows create the first real-data comparison.
+# 固定的平静期和压力期窗口构成第一组真实数据比较。
 
 # %%
-# Calm 2017 baseline vs stressed 2020 (COVID) drift window
+# 平静期 2017 年基线与压力期 2020 年（COVID）漂移窗口
 baseline_features = etf_window(
     "2017-01-01", "2018-01-01", ["momentum_20", "volatility_20", "rsi_14", "volume_ratio"]
 )
@@ -605,29 +567,28 @@ print(f"Baseline (2017): {len(baseline_features):,} symbol-days")
 print(f"Drift   (2020): {len(covariate_drift_features):,} symbol-days")
 
 # %% [markdown]
-# Comparing 2017 to 2020 surfaces a real covariate shift: 20-day return volatility roughly
-# doubles, momentum widens, and RSI / volume ratio stay closer to their 2017 distributions.
-# The next sections test whether PSI, Wasserstein distance, and a domain classifier quantify
-# this regime change consistently.
+# 比较 2017 年和 2020 年可以发现真实的协变量漂移：20 日收益波动率大致翻倍，动量分布变宽，而 RSI 和成交量比率则更接近 2017 年的分布。
+# 后续各节将检验 PSI、Wasserstein 距离和域分类器能否一致地量化这一市场状态变化。
 
 # %% [markdown]
 # ---
 #
-# ## Part 2: Population Stability Index (PSI)
+# <a id="part-2-population-stability-index-psi"></a>
 #
-# PSI is the industry standard for detecting distribution shift:
+# ## 第 2 部分：总体稳定性指数（PSI）
+#
+# PSI 是检测分布变化的业界标准：
 #
 # $$PSI = \sum_{i=1}^{n} (p_i^{\text{actual}} - p_i^{\text{expected}}) \cdot \ln\left(\frac{p_i^{\text{actual}}}{p_i^{\text{expected}}}\right)$$
 #
-# ### Reading the Index
+# <a id="reading-the-index"></a>
 #
-# A PSI near zero says the two samples put the same share of their mass in every bin. It grows as
-# mass moves between bins, and because each bin contributes the movement times the log of the
-# ratio, a bin that empties or fills contributes far more than one that shifts slightly. The bands
-# the notebook alerts on are the parameters printed above.
+# ### 解读该指数
+#
+# PSI 接近零表示两个样本在每个分箱中所占的概率质量比例相同。随着概率质量在分箱之间移动，PSI 会增大；由于每个分箱的贡献等于其变化量乘以比例的对数，分箱完全清空或填满的贡献远大于轻微移动的分箱。笔记本使用的告警区间即为上面打印的参数。
 
 # %%
-# Compute PSI for each feature
+# 计算每个特征的 PSI
 features = ["momentum_20", "volatility_20", "rsi_14", "volume_ratio"]
 psi_results = {}
 
@@ -655,17 +616,15 @@ for feature in features:
     print(f"{feature:20} PSI={result.psi:.4f}  {status}")
 
 # %% [markdown]
-# PSI flags the real 2017-to-2020 distribution shift in these ETF features. The largest values should
-# appear on the features with both location and dispersion changes, which is why the next plot
-# drills into the worst offender bin by bin.
+# PSI 检测出了这些 ETF 特征在 2017 年至 2020 年间真实发生的分布变化。变化幅度最大的特征应同时出现位置和离散程度的变化，因此下图会逐箱查看漂移最严重的特征。
 
 # %% [markdown]
-# The first PSI helper creates matched reference and current bars for the same quantile bins.
+# 第一个 PSI 辅助函数为参考样本和当前样本生成分位数分箱一致的柱状图。
 
 
 # %%
 def psi_distribution_bars(result: PSIResult, bins: list[int]) -> tuple[go.Bar, go.Bar]:
-    """Build matched reference and current distribution bars."""
+    """构建分箱匹配的参考分布和当前分布柱状图。"""
     reference_bar = go.Bar(
         x=bins,
         y=result.reference_percents,
@@ -684,12 +643,12 @@ def psi_distribution_bars(result: PSIResult, bins: list[int]) -> tuple[go.Bar, g
 
 
 # %% [markdown]
-# The contribution helper highlights bins whose PSI share exceeds an equal-share benchmark.
+# 贡献度辅助函数会突出显示 PSI 贡献超过均等分摊基准的分箱。
 
 
 # %%
 def psi_contribution_bar(result: PSIResult, bins: list[int]) -> go.Bar:
-    """Build the per-bin PSI contribution bars."""
+    """构建各分箱 PSI 贡献柱状图。"""
     return go.Bar(
         x=bins,
         y=result.bin_psi,
@@ -702,12 +661,12 @@ def psi_contribution_bar(result: PSIResult, bins: list[int]) -> go.Bar:
 
 
 # %% [markdown]
-# The combined chart separates overall drift magnitude from the bins that contribute most to it.
+# 组合图将总体漂移幅度与贡献最大的分箱区分开来。
 
 
 # %%
 def plot_psi_breakdown(result: PSIResult, feature_name: str):
-    """Visualize PSI contribution by bin."""
+    """按分箱可视化 PSI 贡献。"""
     feature_label = FEATURE_LABELS.get(feature_name, feature_name)
     fig = make_subplots(
         rows=1, cols=2, subplot_titles=("Distribution Comparison", "PSI Contribution by Bin")
@@ -731,12 +690,10 @@ def plot_psi_breakdown(result: PSIResult, feature_name: str):
 
 
 # %% [markdown]
-# The highest-PSI feature should show a concentrated set of bins driving the alert rather than
-# uniform small deviations everywhere. That pattern usually points to a regime shift worth
-# investigating instead of routine sampling noise.
+# PSI 最高的特征应当表现为少数分箱集中推动告警，而非所有分箱都出现均匀的小幅偏差。这种模式通常说明值得调查市场状态变化，而不是常规抽样噪声。
 
 # %%
-# Visualize feature with highest PSI
+# 可视化 PSI 最高的特征
 worst_feature = max(psi_results, key=lambda x: psi_results[x].psi)
 fig = plot_psi_breakdown(psi_results[worst_feature], worst_feature)
 show_plotly_with_alt(
@@ -745,26 +702,28 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The bar comparison confirms where the distribution moved. In production, this is the point
-# where a risk review would check whether the drift is economically benign or likely to impair
-# signal calibration.
+# 柱状图比较确认了分布发生变化的位置。在生产环境中，风险审查会在此检查这种漂移在经济上是否无害，或是否可能损害信号校准。
 
 # %% [markdown]
 # ---
 #
-# ## Part 3: Wasserstein Distance
+# <a id="part-3-wasserstein-distance"></a>
 #
-# Also known as Earth Mover's Distance (EMD), Wasserstein distance measures the minimum "work" required to transform one distribution into another:
+# ## 第 3 部分：Wasserstein 距离
+#
+# Wasserstein 距离也称为 Earth Mover's Distance（EMD），用于衡量将一个分布转换为另一个分布所需的最小“功”：
 #
 # $$W_p(P, Q) = \left( \inf_{\gamma \in \Gamma(P,Q)} \int ||x-y||^p d\gamma(x,y) \right)^{1/p}$$
 #
-# ### Advantages over PSI
-# - **Continuous**: No binning required
-# - **Geometric intuition**: Respects feature ordering
-# - **Robust**: Less sensitive to outliers
+# <a id="advantages-over-psi"></a>
+#
+# ### 相较于 PSI 的优势
+# - **连续**：无需分箱
+# - **几何直观性**：保留特征的顺序信息
+# - **稳健**：对离群值不那么敏感
 
 # %%
-# Compute Wasserstein distance for each feature
+# 计算每个特征的 Wasserstein 距离
 wasserstein_results = {}
 
 for feature in features:
@@ -776,7 +735,7 @@ for feature in features:
     wasserstein_results[feature] = result
     normalized_distance = result.distance / result.reference_stats["std"]
 
-    # Use drifted status from API
+    # 使用 API 返回的漂移状态
     if not result.drifted:
         status = "[OK] No drift"
     else:
@@ -785,18 +744,15 @@ for feature in features:
     print(f"{feature:20} W={result.distance:.4f}  W/ref_sd={normalized_distance:.3f}  {status}")
 
 # %% [markdown]
-# Wasserstein distance gives a scale-aware cross-check without histogram bins. Here its threshold
-# is a deliberately descriptive half of the reference standard deviation. A row-wise permutation
-# p-value would treat autocorrelated symbol-days as independent and would overstate precision.
+# Wasserstein 距离无需直方图分箱，提供一个考虑尺度的交叉检验。这里将其阈值有意设为参考样本标准差的一半，作为描述性标准。按行置换得到的 p 值会将存在自相关的标的-日期观测视为相互独立，从而夸大精确度。
 
 # %% [markdown]
-# The next helper compares histograms and empirical CDFs side by side. The CDF gap is especially
-# helpful for explaining why Wasserstein distance rises when the entire distribution shifts.
+# 下一个辅助函数并排比较直方图和经验 CDF。整个分布发生移动时，CDF 的间距尤其有助于解释 Wasserstein 距离为何增大。
 
 
 # %%
 def empirical_cdf(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return sorted values and their empirical CDF."""
+    """返回排序后的取值及其经验 CDF。"""
 
     sorted_values = np.sort(values)
     cdf = np.arange(1, len(sorted_values) + 1) / len(sorted_values)
@@ -804,12 +760,12 @@ def empirical_cdf(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 # %% [markdown]
-# Matched histograms use shared bin edges so location and dispersion changes remain comparable.
+# 匹配直方图使用相同分箱边界，以便比较位置和离散程度的变化。
 
 
 # %%
 def wasserstein_histograms(reference: np.ndarray, current: np.ndarray) -> tuple[go.Histogram, ...]:
-    """Build matched probability-density histograms."""
+    """构建分箱匹配的概率密度直方图。"""
     lower = min(reference.min(), current.min())
     upper = max(reference.max(), current.max())
     bin_size = (upper - lower) / 50
@@ -834,12 +790,12 @@ def wasserstein_histograms(reference: np.ndarray, current: np.ndarray) -> tuple[
 
 
 # %% [markdown]
-# Empirical-CDF traces show where the cumulative distributions separate without imposing bins.
+# 经验 CDF 曲线展示累计分布从何处开始分离，而无需强制分箱。
 
 
 # %%
 def wasserstein_cdf_traces(reference: np.ndarray, current: np.ndarray) -> tuple[go.Scatter, ...]:
-    """Build reference and current empirical-CDF traces."""
+    """构建参考样本和当前样本的经验 CDF 曲线。"""
     ref_sorted, ref_cdf = empirical_cdf(reference)
     cur_sorted, cur_cdf = empirical_cdf(current)
     return (
@@ -859,14 +815,14 @@ def wasserstein_cdf_traces(reference: np.ndarray, current: np.ndarray) -> tuple[
 
 
 # %% [markdown]
-# The final comparison pairs shape and cumulative views under the same message-first title.
+# 最后的对比在同一结论优先的标题下并列展示分布形状和累计分布。
 
 
 # %%
 def plot_wasserstein_comparison(
     reference: np.ndarray, current: np.ndarray, result: WassersteinResult, feature_name: str
 ):
-    """Visualize Wasserstein distance with histograms and CDFs."""
+    """通过直方图和 CDF 可视化 Wasserstein 距离。"""
     feature_label = FEATURE_LABELS.get(feature_name, feature_name)
     fig = make_subplots(
         rows=1,
@@ -892,11 +848,10 @@ def plot_wasserstein_comparison(
 
 
 # %% [markdown]
-# Volatility is a useful example because both the center and the spread changed. If the density
-# and CDF panels separate cleanly, the Wasserstein signal is explaining a genuine regime move.
+# 波动率是一个合适的示例，因为其中心位置和离散程度都发生了变化。如果密度图和 CDF 子图清晰分离，Wasserstein 信号反映的就是真实的市场状态变化。
 
 # %%
-# Visualize
+# 可视化
 fig = plot_wasserstein_comparison(
     baseline_features["volatility_20"].values,
     covariate_drift_features["volatility_20"].values,
@@ -909,29 +864,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The volatility comparison shows why transport distance is intuitive for readers: the current
-# sample is not just noisier, it is shifted upward across most of the support.
+# 波动率比较说明了为什么读者容易直观理解运输距离：当前样本不只是噪声更大，在大部分取值范围内也整体向上移动。
 
 # %% [markdown]
 # ---
 #
-# ## Part 4: Domain Classifier Drift Detection
+# <a id="part-4-domain-classifier-drift-detection"></a>
 #
-# Train a classifier to distinguish reference from current data. If it cannot
-# separate them above chance, the test does not reject the null of equal joint
-# distributions at this sample size - absence of separation at this capacity
-# is not proof the distribution has not moved.
+# ## 第 4 部分：域分类器漂移检测
 #
-# ### How It Works
-# 1. Label reference data as 0, current data as 1
-# 2. Train a classifier (usually gradient boosting)
-# 3. Measure out-of-fold AUC. A classifier that cannot tell the two samples apart scores one half,
-#    which is what no drift looks like. The further above one half it scores, the more the samples
-#    differ in some combination of features - which is what makes this test able to see drift that
-#    no single feature shows.
+# 训练分类器以区分参考数据和当前数据。如果分类器无法以高于随机猜测的水平将两者分开，那么在当前样本量下，检验无法拒绝“联合分布相同”这一原假设。以当前模型容量无法区分，并不能证明分布没有发生变化。
+#
+# <a id="how-it-works"></a>
+#
+# ### 工作原理
+# 1. 将参考数据标为 0，当前数据标为 1。
+# 2. 训练分类器（通常采用梯度提升）。
+# 3. 衡量折外 AUC。无法区分两个样本的分类器会得到 0.5 分，这表示没有可见漂移。得分高于 0.5 越多，说明样本在某种特征组合上差异越大；因此，该检验能够发现单个特征指标看不到的漂移。
 
 # %%
-# Domain classifier for multivariate drift. DataFrames preserve real feature names.
+# 使用域分类器检测多变量漂移。数据框会保留真实特征名称。
 result = domain_classifier(
     reference=baseline_features,
     current=covariate_drift_features,
@@ -955,21 +907,17 @@ domain_status = {
 print(f"\n{domain_status}")
 
 # %% [markdown]
-# The domain classifier complements univariate metrics by asking whether the full feature vector
-# looks like it came from a new regime. The alert uses time-blocked cross-validation AUC; the final
-# all-row fit exists only to rank feature importance. This avoids treating training-set fit or
-# adjacent symbol-days as evidence of separation on unseen observations.
+# 域分类器通过判断完整特征向量是否看起来来自新的市场状态，来补充单变量指标。告警依据时间分块交叉验证得到的 AUC；最后对所有行进行的拟合仅用于特征重要性排序。这可以避免将训练集拟合效果或相邻标的-日期观测误当作未见数据上的区分证据。
 
 # %% [markdown]
-# Feature importance from the classifier tells us where the multivariate signal is coming from.
-# That helps convert a generic drift alert into a concrete investigation queue for the risk team.
+# 分类器的特征重要性会指出多变量信号来自哪里，有助于将笼统的漂移告警转化为风险团队可以具体调查的问题清单。
 
 
 # %%
 def plot_domain_classifier_results(result: DomainClassifierResult):
-    """Visualize domain classifier drift detection."""
+    """可视化域分类器漂移检测结果。"""
 
-    # Feature importance - from polars DataFrame
+    # 特征重要性——来自 polars 数据框
     fi_df = result.feature_importances.sort("importance").with_columns(
         pl.col("feature").replace_strict(FEATURE_LABELS, default=pl.col("feature")).alias("label")
     )
@@ -1005,8 +953,7 @@ def plot_domain_classifier_results(result: DomainClassifierResult):
 
 
 # %% [markdown]
-# We expect the top-ranked features here to overlap with the largest PSI and Wasserstein moves,
-# but not necessarily match perfectly because the classifier captures interactions too.
+# 我们预期这里排名靠前的特征会与 PSI 和 Wasserstein 变化最大的特征部分重合，但不一定完全一致，因为分类器也会捕捉特征间的交互作用。
 
 # %%
 fig = plot_domain_classifier_results(result)
@@ -1016,18 +963,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# If one feature dominates this chart, the drift response can start with that signal. A more
-# diffuse profile suggests a broader market regime shift and usually argues for a wider review.
+# 如果图中某个特征占主导地位，漂移响应可以从该信号入手。若重要性分布较为分散，则说明可能发生了更广泛的市场状态变化，通常需要更全面的审查。
 
 # %% [markdown]
 # ---
 #
-# ## Part 5: Unified Drift Analysis
+# <a id="part-5-unified-drift-analysis"></a>
 #
-# The `analyze_drift()` function provides a comprehensive analysis combining all methods.
+# ## 第 5 部分：统一漂移分析
+#
+# `analyze_drift()` 函数会综合所有方法进行全面分析。
 
 # %%
-# Comprehensive drift analysis
+# 全面漂移分析
 drift_summary = checked_drift_analysis(
     reference=baseline_features,
     current=covariate_drift_features,
@@ -1058,23 +1006,23 @@ if drift_summary.domain_classifier_result:
     print(f"Policy alert level: {domain_level}")
 
 # %% [markdown]
-# The unified report requires both univariate methods to flag a feature; the multivariate alert is
-# separate. This prevents a dependence-sensitive distance threshold from silently overriding a
-# stable PSI result.
+# 统一报告要求两种单变量方法都标记某个特征；多变量告警单独处理。这样可以避免依赖关系敏感的距离阈值悄悄推翻稳定的 PSI 结果。
 
 # %% [markdown]
 # ---
 #
-# ## Part 6: Case Study - ETF Rotational Momentum
+# <a id="part-6-case-study---etf-rotational-momentum"></a>
 #
-# Monitor feature drift across quarters for a daily equity momentum strategy.
+# ## 第 6 部分：案例研究——ETF 轮动动量
+#
+# 监控日度股票动量策略在不同季度的特征漂移。
 
 # %% [markdown]
-# ### A Real Drift Episode, Quarter by Quarter
+# <a id="a-real-drift-episode-quarter-by-quarter"></a>
 #
-# The last quarter of 2019 is the baseline: an ordinary market. The four quarters of 2020 that
-# follow it contain a crash, a rebound and a partial recovery, so the sequence shows drift
-# arriving and then partly reversing rather than a single before-and-after comparison.
+# ### 真实漂移事件逐季演变
+#
+# 以 2019 年最后一个季度作为基线，代表普通市场。随后 2020 年的四个季度经历了崩盘、反弹和部分恢复，因此这一序列展示了漂移出现并部分逆转的过程，而非简单的前后对比。
 
 # %%
 QUARTER_WINDOWS = {
@@ -1094,13 +1042,10 @@ for q, df in quarterly_data.items():
     print(f"  {q}: {len(df):,} symbol-days")
 
 # %% [markdown]
-# This sequence exposes the monitor to a real calm-to-crash-to-rebound progression. Q1 2020
-# contains the COVID volatility spike, Q2 the sharp rebound, and Q3-Q4 the partial normalization.
-# The point is to test whether the monitoring stack catches the transition and whether it remains
-# elevated while the distribution is still unlike the reference quarter.
+# 这一序列使监控器能够观察真实的平静期到崩盘再到反弹的过程。2020 年 Q1 出现 COVID 波动率飙升，Q2 急剧反弹，Q3-Q4 则部分恢复正常。我们要检验监控体系能否捕捉这一转变，以及当分布仍与参考季度不同时，告警是否持续处于较高水平。
 
 # %%
-# Track drift over time
+# 跟踪漂移随时间的变化
 etf_features = ["momentum_20", "momentum_60", "volatility_20", "rsi_14", "volume_ratio"]
 reference = quarterly_data["Q4_2019"]
 
@@ -1109,19 +1054,19 @@ drift_tracking = []
 for quarter in quarters:
     current = quarterly_data[quarter]
 
-    # Compute drift metrics
+    # 计算漂移指标
     summary = checked_drift_analysis(
         reference=reference,
         current=current,
         features=etf_features,
     )
 
-    # Extract PSI values from feature results
+    # 从特征结果中提取 PSI 值
     psi_values = [fr.psi_result.psi for fr in summary.feature_results if fr.psi_result]
     avg_psi = np.mean(psi_values) if psi_values else 0
     max_psi = max(psi_values) if psi_values else 0
 
-    # Find most drifted feature
+    # 查找漂移最严重的特征
     most_drifted = None
     if psi_values:
         max_idx = np.argmax(psi_values)
@@ -1146,9 +1091,7 @@ drift_df["quarter_label"] = drift_df["quarter"].str.replace("_", " ")
 drift_df["feature_label"] = drift_df["most_drifted"].map(FEATURE_LABELS)
 
 # %% [markdown]
-# The dashboard is the operational summary a desk would review. Average PSI, out-of-fold domain
-# AUC, the leading feature, and the alert sequence show whether the environment is moving away
-# from the reference window or merely registering a one-off anomaly.
+# 仪表板是交易团队会审阅的运行摘要。平均 PSI、折外域 AUC、排名靠前的特征以及告警序列可以显示环境是在偏离参考窗口，还是仅仅出现一次性异常。
 
 # %%
 fig = make_subplots(
@@ -1162,7 +1105,7 @@ fig = make_subplots(
     ),
 )
 
-# Average PSI
+# 平均 PSI
 _ = fig.add_trace(
     go.Scatter(
         x=drift_df["quarter_label"],
@@ -1182,10 +1125,10 @@ _ = fig.add_hline(
 )
 
 # %% [markdown]
-# The adjacent panel applies the same policy boundaries to multivariate domain separation.
+# 相邻子图将相同的策略边界应用于多变量域分离。
 
 # %%
-# Domain AUC
+# 域 AUC
 colors = [
     ALERT_COLORS[
         policy_alert_level(
@@ -1222,7 +1165,7 @@ _ = fig.add_hline(
 )
 
 # %%
-# Most drifted feature
+# 漂移最严重的特征
 _ = fig.add_trace(
     go.Scatter(
         x=drift_df["quarter_label"],
@@ -1238,7 +1181,7 @@ _ = fig.add_trace(
     col=1,
 )
 
-# Alert timeline
+# 告警时间线
 alert_colors = [COLORS["positive"] if not d else COLORS["negative"] for d in drift_df["has_drift"]]
 _ = fig.add_trace(
     go.Scatter(
@@ -1280,27 +1223,24 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The dashboard turns a raw drift table into an escalation timeline. Multiple alerts within a
-# declared lookback can trigger a risk review, while retraining still requires observed performance
-# degradation.
+# 仪表板将原始漂移表转化为告警升级时间线。指定回看期内出现多次告警时可触发风险审查，但再训练仍要求观测到模型表现恶化。
 
 # %% [markdown]
 # ---
 #
-# ## Part 7: Case Study - Crypto Perpetual Premium (Rapid Drift)
+# <a id="part-7-case-study---crypto-perpetual-premium-rapid-drift"></a>
 #
-# Crypto markets exhibit rapid regime changes. Here, each comparison is a selected month-long
-# market episode built from hourly feature rows. The example does not simulate an hourly or weekly
-# monitoring cadence.
+# ## 第 7 部分：案例研究——加密货币永续合约溢价（快速漂移）
+#
+# 加密货币市场的状态变化很快。这里的每次比较都是根据小时级特征行构建的、选定的月度市场事件。本示例并未模拟按小时或按周运行的监控频率。
 
 # %% [markdown]
-# The feature builder joins hourly OHLCV with the premium index by symbol and timestamp, then
-# computes rolling inputs without changing the observation cadence.
+# 特征构建器按标的和时间戳将小时级 OHLCV 与溢价指数合并，然后在不改变观测频率的前提下计算滚动输入。
 
 
 # %%
 def crypto_feature_panel() -> pl.DataFrame:
-    """Compute crypto perp features from real OHLCV and funding-premium data."""
+    """根据真实 OHLCV 和资金费率溢价数据计算加密货币永续合约特征。"""
 
     perp = load_crypto_perps()
     premium = load_crypto_premium().select("timestamp", "symbol", "premium_index_close")
@@ -1323,12 +1263,12 @@ crypto_features = ["premium_index_close", "volatility_1h", "volume_ratio", "mom_
 crypto_panel = crypto_feature_panel()
 
 # %% [markdown]
-# The window helper selects one declared month-long episode and returns only complete feature rows.
+# 窗口辅助函数会选取一个已声明的月度事件，并只返回特征完整的行。
 
 
 # %%
 def crypto_window(start: str, end: str) -> pd.DataFrame:
-    """Slice the crypto panel by datetime window and return a pandas feature frame."""
+    """按日期时间窗口截取加密货币面板，并返回 pandas 特征数据框。"""
 
     return (
         crypto_panel.filter(
@@ -1342,12 +1282,11 @@ def crypto_window(start: str, end: str) -> pd.DataFrame:
 
 
 # %% [markdown]
-# ### Drift That Arrives in Days Rather Than Quarters
+# <a id="drift-that-arrives-in-days-rather-than-quarters"></a>
 #
-# The ETF episode unfolded over quarters. Crypto gives a faster one: the baseline is an ordinary
-# month in early 2021, and the comparison windows walk through a second bull month, a later rally,
-# the collapse of a large stablecoin and its aftermath. A monitor calibrated to quarterly review
-# would learn about the middle window well after it mattered.
+# ### 漂移在数日内出现，而非历经数个季度
+#
+# ETF 事件历经数个季度才逐步演变；加密货币则更快：以 2021 年初的一个普通月份作为基线，比较窗口依次覆盖第二个牛市月份、之后的反弹、某大型稳定币崩盘及其后续影响。若监控器按季度审查进行校准，它可能要等到中间窗口早已过去，才发现这一变化。
 
 # %%
 baseline_crypto = crypto_window("2021-01-01", "2021-02-01")
@@ -1363,12 +1302,10 @@ for label, df in regimes.items():
     print(f"  {label}: {len(df):,} symbol-hours")
 
 # %% [markdown]
-# The crypto setup compares an early-2021 baseline with later bull-market, crisis, and post-crisis
-# windows. The labels describe market episodes; they do not assert that any window is statistically
-# stable. The monitor must establish that from the data.
+# 加密货币设置将 2021 年初的基线与之后的牛市、危机和危机后窗口进行比较。这些标签描述的是市场事件，并不表示任何窗口在统计上稳定；监控器必须根据数据判断这一点。
 
 # %%
-# Analyze drift across regimes
+# 分析不同市场状态下的漂移
 crypto_drift = []
 
 for period, current in regimes.items():
@@ -1378,7 +1315,7 @@ for period, current in regimes.items():
         features=crypto_features,
     )
 
-    # Extract PSI by feature
+    # 按特征提取 PSI
     psi_by_feature = {
         fr.feature: fr.psi_result.psi for fr in summary.feature_results if fr.psi_result
     }
@@ -1397,12 +1334,10 @@ for period, current in regimes.items():
 crypto_drift_df = pd.DataFrame(crypto_drift)
 
 # %% [markdown]
-# The colour scale is logarithmic. A crisis window produces PSI values orders of magnitude above
-# the alert bands, and on a linear scale those few cells would compress every warning-level value
-# into an indistinguishable block at the bottom.
+# 颜色刻度采用对数尺度。危机窗口的 PSI 值比告警阈值高出多个数量级；若使用线性尺度，这几个单元格会把所有警告级数值都压缩在底部，难以区分。
 
 # %%
-# Heatmap of PSI across features and periods
+# 各特征和时期的 PSI 热力图
 psi_matrix = crypto_drift_df[[f"psi_{f}" for f in crypto_features]].values
 log_psi = np.log1p(psi_matrix)
 period_labels = [period.split(" (")[0] for period in crypto_drift_df["period"]]
@@ -1440,7 +1375,7 @@ _ = fig.add_trace(
 )
 
 # %% [markdown]
-# The second panel summarizes multivariate separation for the same four windows.
+# 第二个子图汇总相同四个窗口的多变量分离程度。
 
 # %%
 _ = fig.add_trace(
@@ -1478,7 +1413,7 @@ _ = fig.add_hline(
 )
 
 # %% [markdown]
-# Shared layout choices keep the two diagnostics aligned while retaining their distinct scales.
+# 共享的布局设置使两项诊断保持对齐，同时保留各自不同的尺度。
 
 # %%
 fig.update_layout(
@@ -1497,27 +1432,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The heatmap makes cross-feature timing easy to read. Instead of asking whether drift exists in
-# the abstract, we can see which inputs moved first and which ones became unstable together.
+# 热力图便于观察不同特征的变化时序。我们无需抽象地询问是否存在漂移，而是可以直接看到哪些输入先发生变化、哪些输入同时变得不稳定。
 
 # %% [markdown]
 # ---
 #
-# ## Part 8: Production Monitoring Workflow
+# <a id="part-8-production-monitoring-workflow"></a>
 #
-# Implementing drift detection in a production pipeline.
+# ## 第 8 部分：生产监控工作流程
+#
+# 在生产流水线中实现漂移检测。
 
 
 # %% [markdown]
-# The production section packages the earlier metrics into a monitoring object with explicit alert
-# thresholds. Separating configuration from execution makes the governance logic visible and easy
-# to tune.
+# 生产部分将前面介绍的指标封装到监控对象中，并明确设置告警阈值。将配置与执行分开，使治理逻辑一目了然，也便于调整。
 
 
 # %%
 @dataclass
 class DriftMonitorConfig:
-    """Configuration for production drift monitoring."""
+    """生产环境漂移监控配置。"""
 
     feature_columns: list[str]
     psi_warning_threshold: float = PSI_WARNING_THRESHOLD
@@ -1528,8 +1462,7 @@ class DriftMonitorConfig:
 
 
 # %% [markdown]
-# This monitor keeps only the essential control loop: compare against a reference window, record
-# the most important diagnostics, and decide whether the recent alert pattern warrants retraining.
+# 该监控器只保留必要的控制循环：与参考窗口比较、记录最重要的诊断信息，并判断近期告警模式是否足以触发再训练。
 
 
 # %%
@@ -1538,7 +1471,7 @@ def summarize_drift_check(
     config: DriftMonitorConfig,
     timestamp: str,
 ) -> dict:
-    """Extract the policy-facing fields from a completed drift analysis."""
+    """从已完成的漂移分析中提取策略所需字段。"""
 
     psi_by_feature = {
         result.feature: result.psi_result.psi
@@ -1567,13 +1500,12 @@ def summarize_drift_check(
 
 
 # %% [markdown]
-# The stateful monitor owns the reference data and alert history; the helper above owns result
-# extraction so the control-loop methods stay compact.
+# 有状态监控器负责保存参考数据和告警历史；上方的辅助函数负责提取结果，因此控制循环方法保持简洁。
 
 
 # %%
 class ProductionDriftMonitor:
-    """Teaching implementation of a drift-monitoring control loop."""
+    """漂移监控控制循环的教学实现。"""
 
     def __init__(self, reference_df: pd.DataFrame, config: DriftMonitorConfig):
         self.reference_df = reference_df
@@ -1581,7 +1513,7 @@ class ProductionDriftMonitor:
         self.drift_history = []
 
     def check_drift(self, current_df: pd.DataFrame, timestamp: str) -> dict:
-        """Check for drift and return alert if detected."""
+        """检查是否存在漂移；若检测到漂移则返回告警。"""
         if len(current_df) < self.config.min_samples_for_check:
             return {"status": "insufficient_data", "samples": len(current_df)}
         summary = checked_drift_analysis(
@@ -1598,11 +1530,11 @@ class ProductionDriftMonitor:
         return result
 
     def get_dashboard_data(self) -> pd.DataFrame:
-        """Get drift history for dashboard visualization."""
+        """获取漂移历史，供仪表板可视化。"""
         return pd.DataFrame(self.drift_history)
 
     def should_retrain(self, performance_degraded: bool, lookback: int = 5) -> tuple[bool, str]:
-        """Require performance degradation and enough alerts anywhere in the lookback."""
+        """要求模型表现退化，且回看期内任意位置的告警次数达到要求。"""
         if not performance_degraded:
             return False, "No realized-performance degradation supplied"
         if len(self.drift_history) < lookback:
@@ -1612,7 +1544,7 @@ class ProductionDriftMonitor:
 
 
 # %%
-# Demo usage
+# 使用示例
 config = DriftMonitorConfig(
     feature_columns=crypto_features,
     psi_warning_threshold=PSI_WARNING_THRESHOLD,
@@ -1623,7 +1555,7 @@ config = DriftMonitorConfig(
 
 monitor = ProductionDriftMonitor(baseline_crypto, config)
 
-# Apply the monitor to the selected episode windows
+# 将监控器应用于选定的事件窗口
 print("Production Drift Monitoring Simulation:")
 print("=" * 60)
 
@@ -1643,69 +1575,70 @@ for period, data in regimes.items():
     print(f"   Domain AUC: {result['domain_auc']:.4f}")
     print(f"   Most Drifted: {result['most_drifted_feature']}")
 
-# Check if retraining needed
+# 检查是否需要再训练
 should_retrain, reason = monitor.should_retrain(performance_degraded=False, lookback=4)
 print(f"\n{'=' * 60}")
 print(f"Retraining Recommendation: {'YES [RETRAIN]' if should_retrain else 'NO [OK]'}")
 print(f"Reason: {reason}")
 
 # %% [markdown]
-# This simulation illustrates an operational decision rule rather than a production-tuned
-# threshold. Two critical or three warning observations anywhere among the last `lookback` checks
-# satisfy the alert-count condition. The selected episode windows are not consecutive calendar
-# periods, and retraining still requires labeled performance to have deteriorated.
+# 本模拟展示的是运行决策规则，而非经过生产环境调优的阈值。最近 `lookback` 次检查中，无论出现在何处，只要有两次严重告警或三次警告，就满足告警计数条件。所选事件窗口并非连续日历时期；再训练仍要求有标签的模型表现已经恶化。
 
 # %% [markdown]
 # ---
 #
-# ## Part 9: Best Practices and Recommendations
+# <a id="part-9-best-practices-and-recommendations"></a>
 #
-# ### When to Use Each Method
+# ## 第 9 部分：最佳实践与建议
 #
-# | Method | Best For | Limitations |
+# <a id="when-to-use-each-method"></a>
+#
+# ### 各方法的适用场景
+#
+# | 方法 | 最适用于 | 局限 |
 # |--------|----------|-------------|
-# | **PSI** | Regulatory compliance, quick checks | Sensitive to binning, ignores ordering |
-# | **Wasserstein** | Continuous features, interpretable | Single feature at a time |
-# | **Domain Classifier** | Multivariate drift, complex patterns | Needs more data, less interpretable |
+# | **PSI** | 监管合规、快速检查 | 对分箱敏感，忽略顺序信息 |
+# | **Wasserstein** | 连续特征、便于解释 | 每次只能分析一个特征 |
+# | **域分类器** | 多变量漂移、复杂模式 | 需要更多数据，可解释性较低 |
 #
-# ### Demonstration Workflow
+# <a id="demonstration-workflow"></a>
 #
-# 1. **Scheduled review**: Compare a current month-long window with the reference window.
-# 2. **Hourly rows**: Treat the row frequency as input granularity, not monitoring cadence.
-# 3. **Warning or critical alert**: Investigate the affected features and the operating regime.
-# 4. **Retraining decision**: Require the any-N-in-lookback alert count and performance degradation.
+# ### 演示工作流程
 #
-# ### What Goes Wrong
+# 1. **定期审查**：将当前一个月的窗口与参考窗口进行比较。
+# 2. **小时级数据行**：将行频率视为输入粒度，而非监控频率。
+# 3. **警告或严重告警**：调查受影响的特征和运行状态。
+# 4. **再训练决策**：要求回看期内的告警计数达到规定次数，并且模型表现发生退化。
 #
-# 1. **Retraining on every alert.** Each retrain fits the model to a shorter, more recent window,
-#    which raises its variance and guarantees the next alert arrives sooner. A drift alert is a
-#    reason to look, not a reason to refit.
-# 2. **Treating feature drift as failure.** Inputs moving does not mean the relationship between
-#    inputs and outcome moved. A model can be entirely healthy on a distribution it has never
-#    seen, and can be broken on one identical to its training data - the second is concept drift
-#    and none of these measures detects it.
-# 3. **Alerting on samples too small to carry the measure.** PSI computed over a few hundred rows
-#    moves substantially between adjacent windows with nothing behind it. The alert threshold and
-#    the window size have to be set together.
-# 4. **Monitoring the inputs and not the outcome.** Drift matters when it degrades performance.
-#    A monitor that never joins the two reports weather.
+# <a id="what-goes-wrong"></a>
+#
+# ### 常见问题
+#
+# 1. **每次告警都再训练。** 每次再训练都会使用更短、更新的窗口拟合模型，这会提高模型方差，并使下次告警更早到来。漂移告警是进一步检查的理由，而非立即重新拟合的理由。
+# 2. **将特征漂移视为模型失效。** 输入发生变化并不意味着输入与结果之间的关系也发生变化。模型可以在从未见过的分布上保持完全正常，也可以在与训练数据完全相同的分布上失效——后者属于概念漂移，而这些指标都检测不到。
+# 3. **在样本量不足以支撑指标时发出告警。** 只用几百行计算的 PSI 可能在相邻窗口间大幅波动，但背后并没有真实变化。告警阈值和窗口大小必须共同设定。
+# 4. **监控输入，却不监控结果。** 只有当漂移导致模型表现退化时，它才有实际意义。监控器若从不将两者关联起来，就只是在报告天气。
 
 # %% [markdown]
-# ### Drift Detection Quick Reference
+# <a id="drift-detection-quick-reference"></a>
 #
-# The alert bands for both measures are the parameters printed at the top of the notebook.
+# ### 漂移检测速查
 #
-# **Action Matrix**
+# 两种指标的告警区间均由笔记本顶部打印的参数决定。
 #
-# | Drift Status | Performance | Action |
+# **行动矩阵**
+#
+# | 漂移状态 | 模型表现 | 行动 |
 # |-------------|-------------|--------|
-# | Drift | OK | Monitor, don't retrain |
-# | Drift | Down | Apply the any-N-in-lookback retraining rule |
-# | No Drift | Down | Check for concept drift |
-# | No Drift | OK | Keep monitoring |
+# | 有漂移 | 正常 | 继续监控，不进行再训练 |
+# | 有漂移 | 下降 | 应用回看期内任意 N 次告警的再训练规则 |
+# | 无漂移 | 下降 | 检查是否存在概念漂移 |
+# | 无漂移 | 正常 | 继续监控 |
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
+#
+# ## 要点总结
 
 # %% tags=["results"]
 etf_psi_rank = sorted(psi_results.items(), key=lambda item: item[1].psi, reverse=True)
@@ -1727,48 +1660,27 @@ display(
 )
 
 # %% [markdown]
-# 1. **Measure drift against a reference window you can defend.** Every number here is a
-#    comparison, so it inherits whatever the baseline happened to contain. A baseline drawn from a
-#    calm period makes ordinary variation look like drift; one spanning a crisis absorbs the next
-#    crisis into the reference and reports nothing.
+# 1. **用站得住脚的参考窗口衡量漂移。** 这里的每个数值都是比较结果，因此都会继承基线所包含的特征。若基线取自平静时期，普通波动也会看起来像漂移；若基线涵盖一场危机，下一场危机就会被吸收到参考分布中，检测结果将毫无变化。
 #
-# 2. **Read the bin-level breakdown, not just the index.** PSI is a sum over bins, and the same
-#    total arises from a uniform shift and from one bin emptying. Only the second is usually a data
-#    problem, and only the breakdown distinguishes them.
+# 2. **查看分箱层面的分解结果，而不只看指数。** PSI 是各分箱贡献的总和；均匀移动或某个分箱被清空，都可能得到相同的总值。通常只有后一种情况属于数据问题，也只有分解结果能将两者区分开来。
 #
-# 3. **Use a multivariate check as well as per-feature ones.** Features can each stay within their
-#    own historical range while their joint distribution moves - a correlation breaking, a
-#    combination that never previously occurred. A classifier trained to tell the two samples apart
-#    sees that; a per-feature index cannot.
+# 3. **除逐特征检查外，也要进行多变量检查。** 各特征可能都仍处于自己的历史范围内，但它们的联合分布已经发生变化——例如相关性失效，或出现过去从未有过的组合。用于区分两个样本的分类器可以发现这一点，而逐特征指数做不到。
 #
-# 4. **Split the domain classifier's folds by time block, not at random.** Neighbouring rows are
-#    nearly identical, so random folds let the classifier memorize periods and score well without
-#    any drift being present. That is the difference between detecting drift and detecting
-#    autocorrelation.
+# 4. **按时间块划分域分类器的交叉验证折，而不是随机划分。** 相邻行几乎相同，因此随机划分会让分类器记住不同时间段，即使并不存在漂移，也能获得高分。这正是检测漂移与检测自相关之间的区别。
 #
-# 5. **Match the monitoring cadence to how fast the market being monitored moves.** The ETF
-#    episode here unfolds over quarters and the crypto one over days. A monitor reviewed monthly
-#    would have caught the first and learned about the second long after it mattered.
+# 5. **根据被监控市场的变化速度设置监控频率。** 这里的 ETF 事件历经数个季度，而加密货币事件只持续数日。若每月审查一次，监控器能发现前者，却要在后者已造成影响很久之后才获知。
 #
-# 6. **Require drift and degradation before retraining.** Drift alone is a reason to investigate.
-#    Retraining on drift alone shortens the training window every time and makes the next alert
-#    more likely, which is a loop rather than a control.
+# 6. **再训练前同时要求漂移和表现退化。** 仅有漂移是进一步调查的理由。只因漂移就再训练，每次都会缩短训练窗口，并使下次告警更容易出现；这会形成循环，而非控制机制。
 #
-# ### Known limitations
+# <a id="known-limitations"></a>
 #
-# - The alert thresholds are the conventional rules of thumb. Nothing here calibrates them against
-#   a period where it is known whether drift occurred, so they say where the convention puts the
-#   line and not where this data would.
-# - The windows on both panels are chosen by hand around episodes already known to contain drift.
-#   That is right for showing what the measures do and wrong for estimating how often they fire in
-#   ordinary conditions, which is what a production threshold has to be set against.
-# - No model performance is tracked alongside the drift. The retraining rule requires degradation
-#   as its second condition and the notebook supplies that flag rather than measuring it, so the
-#   loop from drift through performance to a decision is demonstrated, not closed.
-# - PSI depends on the binning. The reference quantiles fix it here, and a different bin count
-#   would move every value reported.
+# ### 已知局限
 #
-# **Next**: `08_ml_exit_signals` builds the two-model entry-and-exit architecture the exit rules in
-# `02_exit_strategies` stood in for.
+# - 告警阈值采用的是常见经验规则。这里没有用已知漂移情况的时期校准这些阈值，因此它们体现的是经验规则的界限，而非这组数据所对应的界限。
+# - 两个面板中的窗口都是围绕已知发生漂移的事件手工选择的。这适合展示各项指标的工作方式，却不适合估计普通情况下的告警频率；生产环境阈值必须根据普通情况进行设定。
+# - 漂移检测没有与模型表现同时跟踪。再训练规则将表现退化作为第二个条件，而本笔记本提供的是该标志，并未实际衡量表现；因此这里只演示从漂移到表现再到决策的流程，没有真正闭合该流程。
+# - PSI 取决于分箱方式。这里固定使用参考样本分位数分箱；若使用不同的分箱数量，每个报告值都会改变。
 #
-# **Book reference**: Chapter 19, Sections 19.7 and 19.8.
+# **下一节**：`08_ml_exit_signals` 将构建双模型入场与退出架构，以替代 `02_exit_strategies` 中介绍的退出规则。
+#
+# **教材对应内容**：第 19 章第 19.7 和 19.8 节。

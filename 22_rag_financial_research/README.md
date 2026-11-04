@@ -1,81 +1,109 @@
-# Chapter 22: RAG for Financial Research
+<a id="chapter-22-rag-for-financial-research"></a>
 
-The chapter explains why text classification is not enough once the practitioner's task becomes open-ended analysis rather than fixed-label prediction. It positions LLMs as a shift from extracting features to answering analyst-style questions, but immediately frames hallucination as the central obstacle in finance. Readers should care because it sets up the chapter's core claim: generative AI only becomes usable in high-stakes financial settings when it is grounded in verifiable evidence rather than trusted as an oracle.
+# 第 22 章：金融研究中的 RAG
 
-## Learning Objectives
+当从业者的任务从固定标签预测转向开放式分析时，仅靠文本分类已不足以完成工作。本章将 LLM 定位为一种能力转变：从提取特征转向回答分析师式问题；同时指出，幻觉是金融应用中的核心障碍。这一问题关系到本章的核心主张：只有以可核验证据为依据，而非将生成式 AI 当作无所不知的预言者，它才适用于高风险金融场景。
 
-- Explain why hallucination makes ungrounded LLM use unacceptable in finance and why retrieval-augmented generation is the core architectural response
-- Design a financial RAG pipeline from document ingestion through retrieval and grounded generation, including structure-aware parsing, chunking, metadata, embeddings, and citation support
-- Compare generic and domain-specific embedding models and evaluate retrieval quality on a target corpus using practical retrieval metrics and latency trade-offs
-- Build a retrieval stack that combines semantic search, lexical search, metadata filtering, and re-ranking to improve precision and recall on financial documents
-- Use constraint-based prompting, citation checks, and tool-verified computation to make generated answers more faithful, auditable, and numerically reliable
-- Diagnose RAG failures by separating retrieval, context, synthesis, computation, and abstention errors, and apply targeted evaluation methods to improve each component
-- Distinguish when to use RAG versus fine-tuning for financial applications, and explain how RAG functions as one tool within broader agentic workflows
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 22.1 From Feature Extraction to Generation
+- 解释为何未经证据支撑的 LLM 在金融中不可接受，以及检索增强生成为何是核心架构方案
+- 设计金融 RAG 流程，涵盖文档摄取、检索和有依据的生成，包括结构感知解析、分块、元数据、嵌入和引文支持
+- 比较通用和领域专用嵌入模型，并使用实用检索指标和延迟权衡评估其在目标语料上的检索质量
+- 构建融合语义搜索、词法搜索、元数据筛选和重排序的检索栈，以提高金融文档检索的精确率和召回率
+- 使用约束式提示、引文检查和工具核验的计算，使生成答案更忠于证据、可审计且数值可靠
+- 通过区分检索、上下文、综合、计算和拒答错误来诊断 RAG 故障，并针对性评估、改进各个组件
+- 区分金融应用何时应采用 RAG、何时应微调，并解释 RAG 如何作为更广泛智能体工作流中的一种工具
 
-This section explains why text classification is not enough once the practitioner's task becomes open-ended analysis rather than fixed-label prediction. It positions LLMs as a shift from extracting features to answering analyst-style questions, but immediately frames hallucination as the central obstacle in finance. Readers should care because it sets up the chapter's core claim: generative AI only becomes usable in high-stakes financial settings when it is grounded in verifiable evidence rather than trusted as an oracle.
+<a id="sections"></a>
 
-### 22.2 Grounding LLMs with Retrieval-Augmented Generation
+## 章节
 
-This section introduces RAG as the architectural answer to hallucination and lays out the index, retrieve, generate pipeline in clear engineering terms. It also distinguishes the appealing simplicity of the baseline design from the much harder production reality in financial documents, where naive pipelines fail quickly. Readers should care because this is the conceptual backbone of the chapter: the model is valuable not because it "knows," but because it can synthesize over retrieved evidence.
+<a id="221-from-feature-extraction-to-generation"></a>
 
-### 22.3 Intelligent Document Ingestion
+### 22.1 从特征提取到生成
 
-This section argues that RAG quality starts before retrieval, with the way filings and related documents are parsed, chunked, and annotated. It shows why fixed-size chunking breaks tables, headers, temporal context, and citation traceability, then motivates structure-aware parsing, multimodal handling, and rich metadata as non-negotiable for financial corpora. Readers should care because poor ingestion silently corrupts everything downstream: if the semantic units are wrong, neither embeddings nor prompting can recover what was lost.
+当从业者的任务从固定标签预测转向开放式分析时，仅靠文本分类已不足以完成工作。本节将 LLM 定位为一种能力转变：从提取特征转向回答分析师式问题；同时指出，幻觉是金融应用中的核心障碍。这一问题关系到本章的核心主张：只有以可核验证据为依据，而非将生成式 AI 当作无所不知的预言者，它才适用于高风险金融场景。
 
-- [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb) — - Compare two practical approaches to SEC filing ingestion for downstream RAG systems. - Add the metadata needed for point-in-time filtering and citation traceability.
+<a id="222-grounding-llms-with-retrieval-augmented-generation"></a>
 
-### 22.4 Domain-Specific Embeddings
+### 22.2 使用检索增强生成使 LLM 立足于证据
 
-This section explains why generic embeddings are often inadequate for financial retrieval and why domain-adapted models matter for jargon, entities, regulation, and quantitative concepts. It also adds practical engineering considerations such as benchmark use, corpus-specific evaluation, dimensionality, and storage trade-offs. Readers should care because retrieval quality is not a cosmetic optimization; it determines whether the system can even surface the evidence needed for a trustworthy answer.
+本节介绍 RAG 如何从架构层面应对幻觉，并以清晰的工程术语说明“建立索引、检索、生成”的流程。本节也区分了基线设计看似简单与金融文档生产环境复杂现实之间的差异：朴素流程很快就会失效。这是本章的概念主线：模型的价值不在于它“知道”什么，而在于它能够综合检索到的证据。
 
-- [`02_domain_embeddings_comparison`](02_domain_embeddings_comparison.ipynb) — This notebook compares embedding models for financial document retrieval: Uses synthetic data.
+<a id="223-intelligent-document-ingestion"></a>
 
-### 22.5 Hybrid Retrieval and Vector Databases
+### 22.3 智能文档摄取
 
-This section shows that semantic search alone is not enough for finance, where exact terms such as tickers, filing types, and codes matter. By combining vector search with lexical ranking and metadata filtering, the chapter presents hybrid retrieval as the practical default rather than an advanced extra. Readers should care because this is where the system becomes robust to the actual query mix analysts use, instead of only performing well on clean semantic paraphrases.
+本节指出，RAG 的质量在检索前就已决定，取决于如何解析、分块和标注申报文件及相关文档。固定长度分块会破坏表格、标题、时间上下文和引文可追溯性，因此金融语料必须采用结构感知解析、多模态处理和丰富的元数据。摄取质量不佳会悄然损害所有下游环节：语义单元一旦错误，嵌入和提示都无法恢复已经丢失的信息。
 
-- [`03_hybrid_retrieval`](03_hybrid_retrieval.ipynb) — This notebook demonstrates hybrid retrieval combining: Uses cross_encoder data.
+- [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb) — 比较两种面向下游 RAG 系统的 SEC 申报文件摄取方法；补充点时筛选和引文溯源所需的元数据。
 
-### 22.6 Re-ranking and Constraint-Based Prompting
+<a id="224-domain-specific-embeddings"></a>
 
-This section moves from finding candidate evidence to making grounded answers more precise and defensible. It combines cross-encoder re-ranking, context-window discipline, citation-constrained prompting, and tool-verified numeric computation to turn the LLM into a synthesis engine rather than a free-form generator. Readers should care because this is where the chapter makes financial RAG operationally credible: answers must not only sound right, but be supported, calculationally reliable, and audit-friendly.
+### 22.4 领域专用嵌入
 
-- [`05_10k_rag_assistant`](05_10k_rag_assistant.ipynb) — This notebook demonstrates a production-grade RAG (Retrieval-Augmented Generation) system for analyzing SEC 10-K filings. Key features: Uses data, documents, parquet_documents data.
+本节说明通用嵌入为何常常无法满足金融检索的需求，也说明领域适配模型对术语、实体、监管和量化概念为何重要。本节还讨论了实用工程考量，例如基准测试、语料专属评估、向量维度和存储权衡。检索质量不只是表面优化，它决定系统能否找到生成可信答案所需的证据。
 
-### 22.7 Diagnosing RAG Pipeline Bottlenecks
+- [`02_domain_embeddings_comparison`](02_domain_embeddings_comparison.ipynb) — 比较用于金融文档检索的嵌入模型，使用合成数据。
 
-This section treats RAG as a system that must be measured and debugged, not admired through demos. By separating retrieval, context, synthesis, computation, and abstention failures, it gives readers a practical framework for evaluation and iteration, including RAGAs, claim-level checks, and production observability. Readers should care because without this diagnostic lens, teams cannot tell whether a bad answer comes from retrieval, ranking, prompting, or arithmetic, and therefore cannot improve the system systematically.
+<a id="225-hybrid-retrieval-and-vector-databases"></a>
 
-- [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) — This notebook implements a finance-oriented evaluation harness that...
-- [`08_rag_security`](08_rag_security.ipynb) — This notebook demonstrates attack and defense evaluation for document-grounded finance assistants, a critical concern when RAG systems operate on untrusted or adversarial document corpora.
+### 22.5 混合检索与向量数据库
 
-### 22.8 Applications and Strategic Choices
+本节指出，在金融场景中，仅做语义搜索并不够，因为股票代码、申报类型和编码等精确术语都很重要。通过融合向量搜索、词法排序和元数据筛选，本章将混合检索作为实用默认方案，而非高级选配。这样系统才能适应分析师实际使用的各类查询，而不只是对干净的语义改写表现良好。
 
-This section anchors the architecture in concrete financial use cases, especially a 10-K due diligence assistant and an ESG analysis comparison. It also gives the clearest strategic boundary in the chapter: fine-tuning is for repeatable label-producing skills, while RAG is for evidence-grounded reasoning over changing documents. Readers should care because this section translates technical design choices into organizational decisions about what kind of AI workflow they are actually building.
+- [`03_hybrid_retrieval`](03_hybrid_retrieval.ipynb) — 演示结合交叉编码器数据的混合检索。
 
-- [`05_10k_rag_assistant`](05_10k_rag_assistant.ipynb) — This notebook demonstrates a production-grade RAG (Retrieval-Augmented Generation) system for analyzing SEC 10-K filings. Key features: Uses data, documents, parquet_documents data.
-- [`06_esg_rag_vs_finetune`](06_esg_rag_vs_finetune.ipynb) — This notebook compares two approaches to ESG (Environmental, Social, Governance) analysis: Uses finbert_pipeline data.
-- [`07_institutional_holdings_graph`](07_institutional_holdings_graph.ipynb) — Build a bipartite institution-stock graph from the 13F holdings artifact and derive co-ownership similarity, institutional momentum, and crowding signals for alpha research.
+<a id="226-re-ranking-and-constraint-based-prompting"></a>
 
-### 22.9 Introducing Agentic Frameworks
+### 22.6 重排序与约束式提示
 
-This section positions RAG not as the endpoint, but as one tool inside broader multi-step agent workflows. It introduces the controller, tool, and memory pattern, then shows how grounded document retrieval fits into a larger architecture that may also use code, APIs, and databases. Readers should care because it opens the path from cited question-answering to goal-directed analytical workflows while keeping grounding as a core control mechanism.
+本节从寻找候选证据进一步转向生成更精确、可辩护的有据回答。它结合交叉编码器重排序、上下文窗口管理、带引文约束的提示，以及经工具核验的数值计算，使 LLM 成为综合引擎，而非自由发挥的生成器。金融 RAG 的实际可信度取决于此：答案不仅要听起来合理，还要有证据支撑、计算可靠且便于审计。
 
-## Running the Notebooks
+- [`05_10k_rag_assistant`](05_10k_rag_assistant.ipynb) — 演示用于分析 SEC 10-K 申报文件的生产级 RAG（检索增强生成）系统。主要功能使用 data、documents 和 parquet_documents 数据。
+
+<a id="227-diagnosing-rag-pipeline-bottlenecks"></a>
+
+### 22.7 诊断 RAG 流程瓶颈
+
+本节将 RAG 视为必须度量和调试的系统，而非只通过演示来欣赏的效果。通过区分检索、上下文、综合、计算和拒答故障，本节为评估和迭代提供了实用框架，包括 RAGAs、主张级检查和生产环境可观测性。没有这套诊断视角，团队就无法判断错误回答来自检索、排序、提示还是计算，也就无法系统地改进。
+
+- [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) — 实现面向金融领域的评估工具……
+- [`08_rag_security`](08_rag_security.ipynb) — 演示基于文档的金融助手的攻击与防御评估。这对于在不可信或对抗性文档语料上运行的 RAG 系统至关重要。
+
+<a id="228-applications-and-strategic-choices"></a>
+
+### 22.8 应用与策略选择
+
+本节将架构落到具体金融用例上，尤其是 10-K 尽职调查助手和 ESG 分析比较。本节也给出了本章最清晰的策略边界：微调用于可重复的标签生成技能，RAG 则用于基于证据推理不断变化的文档。技术设计选择会转化为组织决策，决定实际要构建哪种 AI 工作流。
+
+- [`05_10k_rag_assistant`](05_10k_rag_assistant.ipynb) — 演示用于分析 SEC 10-K 申报文件的生产级 RAG（检索增强生成）系统。主要功能使用 data、documents 和 parquet_documents 数据。
+- [`06_esg_rag_vs_finetune`](06_esg_rag_vs_finetune.ipynb) — 比较两种 ESG（环境、社会和治理）分析方法，使用 finbert_pipeline 数据。
+- [`07_institutional_holdings_graph`](07_institutional_holdings_graph.ipynb) — 根据 13F 持仓数据构建机构—股票二部图，并推导共同持仓相似度、机构动量和拥挤度信号，用于 alpha 研究。
+
+<a id="229-introducing-agentic-frameworks"></a>
+
+### 22.9 引入智能体框架
+
+本节将 RAG 定位为更广泛、多步骤智能体工作流中的一种工具，而非最终形态。它介绍控制器、工具和记忆模式，并说明有据的文档检索如何融入更大的架构；该架构还可以使用代码、API 和数据库。这为从带引文的问答迈向目标导向的分析工作流铺路，同时保留证据落地作为核心控制机制。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 22_rag_financial_research/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 减少数据量）
 uv run pytest tests/test_chapter_notebooks.py -v -k "22_rag_financial_research"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Aditya Kusupati et al.** (2024). [Matryoshka Representation Learning](https://doi.org/10.48550/arXiv.2205.13147).
 - **Alejandro Lopez-Lira** (2023). [Risk Factors That Matter: Textual Analysis of Risk Disclosures for the Cross-Section of Returns](https://doi.org/10.2139/ssrn.3313663).

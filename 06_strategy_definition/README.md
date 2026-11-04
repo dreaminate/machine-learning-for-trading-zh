@@ -1,65 +1,91 @@
-# Chapter 6: Strategy Research Framework
+<a id="chapter-6-strategy-research-framework"></a>
 
-The chapter establishes the chapter's core claim: a trading strategy is not just a signal or model, but an executable decision process that has to be defined at decision time and evaluated as if it were live. It distinguishes the live trading loop from the research loop and shows why disciplined iteration matters if historical testing is supposed to say anything about future behavior. The case studies make the workflow concrete across asset classes, cadences, and market structures, so readers see early that the same research logic must survive very different implementation environments.
+# 第 6 章：策略研究框架
 
-## Learning Objectives
+本章确立一个核心观点：交易策略不只是信号或模型，而是一套必须按决策时点定义，并像实盘一样评估的可执行决策过程。本章区分实盘交易循环与研究循环，说明如果希望历史测试能够解释未来行为，为什么必须进行有纪律的迭代。案例研究覆盖不同资产类别、运行频率和市场结构，使读者从一开始就看到，同一套研究逻辑必须经受不同实施环境的检验。
 
-* Place a strategy idea on the strategy map by linking it to a strategy family, a plausible source of edge, and the dominant feasibility constraints and failure modes.
-* Define a versioned trading setup in decision-time terms: what is tradable, when decisions are made, what information is admissible, how scores become positions, and which constraints and costs are treated as material.
-* Define "better" economically and keep model diagnostics, signal diagnostics, and strategy outcomes in distinct roles during research and evaluation.
-* Design a time-series evaluation protocol that preserves chronology, prevents overlap leakage, and separates model selection from final performance estimation.
-* Establish a narrow baseline checkpoint with timing, coverage, and trading-intensity sanity checks before expanding the search space.
-* Keep search auditable, reproducible, and countable using a simple trial taxonomy and automatic run logging.
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 6.1 From Idea to Evidence with the ML4T Workflow
+* 把策略想法放到策略地图上，连接到策略家族、合理的超额收益来源，以及主导可行性的约束和失效模式。
+* 用决策时点语言定义版本化交易方案：交易什么、何时决策、哪些信息可用、分数如何转化为持仓，以及哪些约束和成本是实质性的。
+* 从经济意义上定义“更好”，并在研究和评估中区分模型诊断、信号诊断和策略结果各自的作用。
+* 设计保持时间顺序、防止重叠泄漏，并区分模型选择与最终表现估计的时间序列评估协议。
+* 在扩展搜索空间前，建立精简的基线检查点，包括时点、覆盖度和交易强度合理性检查。
+* 使用简洁的试验分类和自动运行记录，让搜索过程可审计、可复现、可计数。
 
-This section establishes the chapter's core claim: a trading strategy is not just a signal or model, but an executable decision process that has to be defined at decision time and evaluated as if it were live. It distinguishes the live trading loop from the research loop and shows why disciplined iteration matters if historical testing is supposed to say anything about future behavior. The case studies make the workflow concrete across asset classes, cadences, and market structures, so readers see early that the same research logic must survive very different implementation environments.
+<a id="sections"></a>
 
-### 6.2 Mapping Strategies and Sources of Edge
+## 章节结构
 
-This section gives readers a way to classify ideas before they start building models. Strategy families act as feasibility filters, while sources of edge act as durability filters: together they force the reader to ask not only whether a pattern can be backtested, but whether it is economically plausible, implementable, and likely to persist after costs, constraints, and competition. That makes this section important because it shifts strategy design away from loose narratives and toward testable economic hypotheses with explicit failure modes.
+<a id="61-from-idea-to-evidence-with-the-ml4t-workflow"></a>
 
-### 6.3 Defining the Trading Setup
+### 6.1 用 ML4T 工作流从想法走向证据
 
-Here the chapter turns the strategy map into a versioned trading setup. The key contribution is that comparability requires fixed invariants: tradability rules, decision schedule, score-to-trade mapping, constraints, and material cost components. The distinction between parameter tuning and mechanics changes is especially valuable because it gives readers a principled boundary for when they are still refining one strategy versus when they have quietly changed the structure of the strategy.
+本节确立本章的核心观点：交易策略不只是信号或模型，而是一套必须按决策时点定义，并像实盘一样评估的可执行决策过程。本节区分实盘交易循环与研究循环，说明如果希望历史测试能够解释未来行为，为什么必须进行有纪律的迭代。案例研究覆盖不同资产类别、运行频率和市场结构，使读者从一开始就看到，同一套研究逻辑必须经受不同实施环境的检验。
 
-### 6.4 Setting Objectives and Evaluation Metrics
+<a id="62-mapping-strategies-and-sources-of-edge"></a>
 
-This section clarifies what "better" means in strategy research. Its main contribution is separating model diagnostics, signal diagnostics, and strategy outcomes so readers do not use one metric to answer incompatible questions. That separation matters because it reduces the temptation to optimize every micro-decision directly on simulated portfolio outcomes, which is one of the easiest ways to overfit a backtest.
+### 6.2 映射策略与超额收益来源
 
-### 6.5 Evaluation Protocol for Time Series
+本节为读者提供一种在建模前对想法进行分类的方法。策略家族充当可行性筛选器，超额收益来源充当持久性筛选器：两者共同促使研究者不仅判断一种规律能否回测，还要判断它在经济上是否合理、能否实施，以及计入成本、约束和竞争后是否可能持续。因此，本节很重要，因为它将策略设计从宽泛叙事转向带有明确失效模式、可供检验的经济假设。
 
-This is the chapter's methodological center. It explains why standard iid validation fails for financial time series, then introduces walk-forward evaluation, label and feature buffers, sealed holdouts, nested walk-forward, and combinatorial variants. Readers should care because this is the section that turns "out-of-sample" from a slogan into an actual protocol with admissibility rules, chronology, and governance around model selection versus final performance estimation.
+<a id="63-defining-the-trading-setup"></a>
 
-### 6.6 Establishing a Baseline Checkpoint
+### 6.3 定义交易设定
 
-This section argues that a narrow baseline is not a weak start but a governance tool. By insisting on timing, coverage, and trading-intensity sanity checks before large searches, it teaches readers how to rule out brittle setups early and earn the right to broaden the feature set or model class later. That is editorially strong because it frames baseline design as a way to avoid wasting effort on invalid or economically implausible research lines.
+本节将策略地图转化为版本化交易方案。其关键在于：要保证可比性，就必须固定一组不变量，包括可交易规则、决策日程、信号到持仓的映射、约束和实质性成本项。区分参数调优与机制变更尤其有价值，因为这为“仍在改进同一策略”和“已经悄然改变策略结构”划定了有原则的边界。
 
-### 6.7 Search Accounting and Run Logging
+<a id="64-setting-objectives-and-evaluation-metrics"></a>
 
-This section makes experimentation auditable. Its value is not just reproducibility in the software-engineering sense, but countable search in the statistical sense: readers need to know what was tried, what was selected, and what was reserved for confirmation if they want performance claims to remain credible after iteration. The trial taxonomy is especially useful because it gives the book a concrete language for strategy, trial family, trial, and run.
+### 6.4 设定目标与评估指标
 
-## Notebooks
+本节说明策略研究中的“更好”究竟指什么。核心是区分模型诊断、信号诊断和策略结果，避免用一个指标回答互不相容的问题。这种区分可减少把每个局部决策都直接按模拟组合结果优化的冲动，而后者是造成回测过拟合最直接的路径之一。
 
-| Notebook                                                       | What it teaches                                                                                                          | Section |
+<a id="65-evaluation-protocol-for-time-series"></a>
+
+### 6.5 时间序列评估协议
+
+这是本章的方法中心。本节解释为什么标准独立同分布验证不适用于金融时间序列，再介绍滚动前推评估、标签缓冲区与特征缓冲区（隔离）、封存留出集、嵌套滚动前推和组合式变体。读者应重视本节，因为它把“样本外”从口号落实为一套真正的协议，包括信息可用性规则、时间顺序，以及围绕模型选择与最终表现估计的治理要求。
+
+<a id="66-establishing-a-baseline-checkpoint"></a>
+
+### 6.6 建立基线检查点
+
+本节强调，精简基线不是薄弱的起点，而是一项治理工具。在大规模搜索前先完成时点、覆盖度和交易强度合理性检查，可以尽早排除脆弱方案，并在以后有依据地扩大特征集或模型类别。这能避免在无效或经济上不合理的研究方向上浪费工作。
+
+<a id="67-search-accounting-and-run-logging"></a>
+
+### 6.7 搜索过程核算与运行记录
+
+本节使实验过程可审计。它的作用不只是软件工程意义上的可复现性，还包括统计意义上的可计数搜索。若要让迭代后的表现主张仍然可信，研究者必须知道尝试过什么、选择了什么，以及哪些内容留作确认。试验分类为策略、试验类别、试验和运行提供一套具体术语。
+
+<a id="notebooks"></a>
+
+## Notebook
+
+| Notebook | 学习内容 | 章节 |
 |----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|---------|
-| [`01_where_ideas_come_from`](01_where_ideas_come_from.ipynb)   | From a story to a measured footprint: name a strategy's source of edge (the SLOW/WRONG/RISK taxonomy), then test whether cross-asset momentum leaves a footprint via a quintile conditional-return sort, an era stress test, and a turnover check. | §6.1–§6.2 |
-| [`02_cv_foundations`](02_cv_foundations.ipynb)                 | Walk-forward CV from first principles: decision-time admissibility, label buffer (purging), feature buffer (embargo), calendar-aware splits, nested walk-forward, and CPCV. | §6.5    |
-| [`03_case_study_overview`](03_case_study_overview.ipynb)       | Cross-strategy summary of the nine case studies — asset classes, universes, cost classes, evaluation protocols, and prediction-coverage timeline (Figure 6.5). | §6.3    |
+| [`01_where_ideas_come_from`](01_where_ideas_come_from.ipynb) | 从想法到可测量的表现：说明策略超额收益的来源（SLOW/WRONG/RISK 分类），再通过五分位条件收益排序、分时期压力检验和换手率检查，检验跨资产动量是否有效。 | §6.1–§6.2 |
+| [`02_cv_foundations`](02_cv_foundations.ipynb) | 从原理出发学习滚动前推交叉验证：决策时点准入、标签缓冲区（清除）、特征缓冲区（禁运期）、日历感知切分、嵌套滚动前推和 CPCV。 | §6.5 |
+| [`03_case_study_overview`](03_case_study_overview.ipynb) | 汇总九个案例研究的策略：资产类别、资产池、成本类别、评估协议和预测覆盖时间线（图 6.5）。 | §6.3 |
 
-## Running the Notebooks
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 从仓库根目录执行
 uv run python 06_strategy_definition/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（Papermill 会缩减数据量）
 uv run pytest tests/test_chapter_notebooks.py -v -k "06_strategy_definition"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Brian Hurst et al.** A Century of Evidence on Trend-Following Investing.
 - **Christoph Bergmeir et al.** (2018). [A note on the validity of cross-validation for evaluating autoregressive time series prediction](https://doi.org/10.1016/j.csda.2017.11.003). *Computational Statistics & Data Analysis*.

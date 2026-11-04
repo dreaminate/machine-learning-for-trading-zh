@@ -15,47 +15,45 @@
 # ---
 
 # %% [markdown] tags=[]
-# # SHAP Interpretability for Linear Models
+# <a id="shap-interpretability-for-linear-models"></a>
 #
-# **Docker image**: `ml4t`
+# # 用 SHAP 解释线性模型
 #
-# **Purpose**: use SHAP (SHapley Additive exPlanations) to interpret a Ridge
-# regression model trained on the ETF panel. For linear models, SHAP values
-# decompose exactly into $\phi_j = \beta_j \cdot (x_j - \bar{x}_j)$, making
-# attributions transparent and verifiable.
+# **Docker 镜像**：`ml4t`
 #
-# We demonstrate four layers of interpretation:
+# **目的**：使用 SHAP（SHapley Additive exPlanations）解释在 ETF 面板上训练的 Ridge 回归模型。对于线性模型，SHAP 值可精确分解为 $\phi_j = \beta_j \cdot (x_j - \bar{x}_j)$，使归因结果透明且可验证。
 #
-# 1. **Global feature importance** - which features matter most across all predictions.
-# 2. **Individual forecast explanation** - how features combine for a single prediction.
-# 3. **Decision-relevant analysis** - SHAP profiles for *right* vs *wrong*
-#    high-magnitude predictions.
-# 4. **Stability** - cross-fold importance trajectories + within-fold bootstrap
-#    confidence bands on the top features' mean $|\phi_j|$.
+# 本 notebook 演示四个层次的解释：
 #
-# **Learning objectives**
+# 1. **全局特征重要性**——哪些特征对所有预测的总体影响最大。
+# 2. **单次预测解释**——各特征如何组合成一项预测。
+# 3. **决策相关分析**——高幅度预测中，*正确*与*错误*样本的 SHAP 特征分布。
+# 4. **稳定性**——跨折重要性轨迹，以及折内针对排名靠前特征平均 $|\phi_j|$ 计算的 bootstrap 置信区间。
 #
-# - Compute and verify exact linear SHAP values for Ridge
-# - Explain a single forecast via SHAP waterfall decomposition
-# - Compare feature drivers for correct vs incorrect high-conviction predictions
-# - Build a SHAP stability chart and bootstrap confidence bands within a fold
+# **学习目标**
 #
-# **Book reference**: Section 11.4 - Interpreting models with SHAP.
+# - 计算并验证 Ridge 的线性 SHAP 精确值
+# - 通过 SHAP 瀑布分解解释一次预测
+# - 比较高置信度预测中，正确与错误结果背后的特征驱动因素
+# - 绘制 SHAP 稳定性图，并为单折数据计算 bootstrap 置信区间
 #
-# **Prerequisites**
+# **书中对应内容**：第 11.4 节：使用 SHAP 解释模型。
 #
-# - Ch7 21-day forward return labels at `case_studies/etfs/labels/fwd_ret_21d.parquet`
-# - Ch8 ETF features at `case_studies/etfs/features/financial.parquet`
-# - `02_regularization_paths` (Ridge / LASSO context)
+# **预备知识**
 #
-# **Downstream**: Ch12 extends to tree-based models via `TreeExplainer`; Ch13
-# applies KernelSHAP to deep learning.
+# - 第 7 章的 21 日前瞻收益标签，位于 `case_studies/etfs/labels/fwd_ret_21d.parquet`
+# - 第 8 章的 ETF 特征，位于 `case_studies/etfs/features/financial.parquet`
+# - `02_regularization_paths`（Ridge/LASSO 背景）
+#
+# **后续内容**：第 12 章通过 `TreeExplainer` 将解释扩展到树模型；第 13 章则将 KernelSHAP 应用于深度学习。
 
 # %% [markdown] tags=[]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 配置
 
 # %% tags=[]
-"""SHAP Interpretability for Linear Models - decompose Ridge predictions into per-feature attributions."""
+"""使用 SHAP 解释线性模型：将 Ridge 预测分解为逐特征归因。"""
 
 import joblib
 import matplotlib.pyplot as plt
@@ -81,16 +79,16 @@ ARTIFACT_TAG = ""
 # %% tags=[]
 RANDOM_SEED = SEED
 LABEL_HORIZON_SESSIONS = (
-    21  # the forward window in the label, and the overlap the t-stat must absorb
+    21  # 标签的前瞻窗口长度，以及 t 统计量必须吸收的重叠期
 )
 set_global_seeds(SEED)
 
 # %% [markdown] tags=[]
-# ## Load Features and Labels
+# <a id="load-features-and-labels"></a>
 #
-# We use the same ETF features (Ch8) and 21-day forward returns (Ch7) as
-# `02_regularization_paths`, spanning momentum, volatility, volume and
-# cross-asset families.
+# ## 加载特征和标签
+#
+# 我们使用 `02_regularization_paths` 中相同的 ETF 特征（第 8 章）和 21 日前瞻收益（第 7 章），涵盖动量、波动率、成交量和跨资产类别。
 
 # %% tags=[]
 CASE_DIR = get_case_study_dir("etfs")
@@ -116,14 +114,14 @@ df = features_df.join(labels_df, on=["timestamp", ASSET_COL], how="inner")
 META_COLS = {"timestamp", ASSET_COL, TARGET_COL}
 FEATURE_COLS = sorted(c for c in df.columns if c not in META_COLS)
 
-# Drop features that are entirely null (can happen with reduced test universes)
+# 删除完全为空的特征（缩减测试资产范围时可能会出现）
 all_null = [c for c in FEATURE_COLS if df[c].null_count() == df.height]
 if all_null:
     print(f"Dropping {len(all_null)} all-null features: {all_null}")
     df = df.drop(all_null)
     FEATURE_COLS = [c for c in FEATURE_COLS if c not in all_null]
 
-# Replace inf/NaN with null, then drop all nulls
+# 将 inf/NaN 替换为空值，再删除所有空值
 df = df.with_columns(
     [
         pl.when(pl.col(c).is_nan() | pl.col(c).is_infinite())
@@ -144,12 +142,11 @@ print(f"Assets: {df[ASSET_COL].n_unique()}")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
 # %% [markdown] tags=[]
-# ## Walk-Forward CV: Select Last Fold
+# <a id="walk-forward-cv-select-last-fold"></a>
 #
-# SHAP analysis requires a single trained model and its corresponding test set.
-# We use the **last fold** of the walk-forward protocol (most recent test period),
-# which gives us the model trained on the most data and the most realistic
-# out-of-sample evaluation.
+# ## Walk-Forward CV：选择最后一折
+#
+# SHAP 分析需要一个训练好的模型及其对应的测试集。我们使用 walk-forward 协议中的**最后一折**（即最近的测试期）；对应模型使用了最多的训练数据，并且该折提供最贴近现实的样本外评估。
 
 # %% tags=[]
 splits = generate_cv_splits(df, case_study_id="etfs", label_buffer="21D", date_col="timestamp")
@@ -171,7 +168,7 @@ if MAX_CV_FOLDS > 0 and len(cv_splits) > MAX_CV_FOLDS:
     cv_splits = cv_splits[:MAX_CV_FOLDS]
     splits = splits[:MAX_CV_FOLDS]
 
-# Use last fold
+# 使用最后一折
 train_idx, test_idx = cv_splits[-1]
 last_split = splits[-1]
 
@@ -182,22 +179,14 @@ print(
 print(f"  Test:  {last_split['val_start']} to {last_split['val_end']} ({len(test_idx):,} samples)")
 
 # %% [markdown] tags=[]
-# ## Train Ridge Model and Compute SHAP Values
+# <a id="train-ridge-model-and-compute-shap-values"></a>
 #
-# We fit Ridge on the training fold and compute SHAP values on the test set. The
-# penalty is deliberately light, set in the cell below: the point here is the
-# attribution machinery, and a lightly penalized model spreads weight across
-# more features, which makes the decomposition easier to read. It is not the
-# penalty `02_regularization_paths` found best for prediction on this panel, and
-# the attributions below describe the model that was fitted rather than the one
-# that would be traded.
-# `shap.LinearExplainer` gives **exact** SHAP values for linear models - no
-# approximation, no sampling.
+# ## 训练 Ridge 模型并计算 SHAP 值
 #
-# **SHAP API pattern** (v0.50+): Create a masker to describe the background
-# distribution, pass it to the explainer, then call the explainer on the test
-# data to get an `Explanation` object containing `.values`, `.base_values`,
-# and `.data` in a single structure.
+# 我们在训练折上拟合 Ridge，并在测试集上计算 SHAP 值。下方单元将惩罚强度有意设得较低：本 notebook 关注的是归因机制，较轻的惩罚能将权重分散到更多特征，使分解结果更容易解读。这不是 `02_regularization_paths` 根据该面板预测表现选出的最佳惩罚强度；下文归因的是本 notebook 中实际拟合的模型，而非将用于交易的模型。
+# 对线性模型，`shap.LinearExplainer` 可给出**精确** SHAP 值，无需近似或抽样。
+#
+# **SHAP API 模式**（v0.50+）：创建 masker 描述背景分布，将其传给解释器，再对测试数据调用解释器，即可得到一个 `Explanation` 对象，其中在同一结构中包含 `.values`、`.base_values` 和 `.data`。
 
 # %% tags=[]
 MODELS_DIR = get_chapter_dir(11) / "models" / "05_shap_analysis"
@@ -222,13 +211,13 @@ if NEED_TRAINING:
     print(f"Ridge trained on {len(y_train):,} samples, predicting {len(y_test):,}.")
 
 # %% [markdown] tags=[]
-# ### SHAP Computation (Last Fold)
+# <a id="shap-computation-last-fold"></a>
+#
+# ### 计算 SHAP（最后一折）
 
 # %% tags=[]
 if NEED_TRAINING:
-    # The full training set as background, not the 100-row default: linear SHAP is exact
-    # given the true background expectation, and a subsample would leave the closed-form
-    # check below disagreeing in the second decimal, which is the section's whole point.
+    # 使用完整训练集作为背景，而非默认的 100 行：当背景期望值正确时，线性 SHAP 结果是精确的；若使用子样本，下面的闭式检验在小数点后第二位就会不一致，而本节的核心正是展示两者一致。
     masker = shap.maskers.Independent(X_train, max_samples=len(X_train))
     explainer = shap.LinearExplainer(model, masker)
     explanation = explainer(X_test)
@@ -237,10 +226,11 @@ if NEED_TRAINING:
     print(f"SHAP values computed: {shap_values.shape}")
 
 # %% [markdown] tags=[]
-# ### SHAP Stability: All Folds
+# <a id="shap-stability-all-folds"></a>
 #
-# Train Ridge on every fold and compute mean |SHAP| per feature. This reveals
-# whether the model learns consistent feature importance across time periods.
+# ### SHAP 稳定性：所有数据折
+#
+# 在每一折上训练 Ridge，并计算各特征的平均 |SHAP|。据此可观察模型在不同时间段中是否学到了稳定一致的特征重要性。
 
 # %% tags=[]
 if NEED_TRAINING:
@@ -251,9 +241,7 @@ if NEED_TRAINING:
         X_te_f = sc_f.transform(features_array[te_idx])
         m_f = Ridge(alpha=1.0, random_state=RANDOM_SEED)
         m_f.fit(X_tr_f, target_array[tr_idx])
-        # Same full background as the main explainer. On the default 100 rows the
-        # fold-8 point of this chart does not equal that feature's mean_abs_shap in
-        # the importance table, on the same split, model and scaling.
+        # 与主解释器使用同一完整背景。如果采用默认的 100 行，那么在同一切分、模型和缩放条件下，此图的第 8 折点位将与重要性表中的该特征 mean_abs_shap 不一致。
         exp_f = shap.LinearExplainer(m_f, shap.maskers.Independent(X_tr_f, max_samples=len(X_tr_f)))
         fold_importance[fold_i + 1] = np.mean(np.abs(exp_f(X_te_f).values), axis=0)
     print(f"Computed SHAP stability across {len(fold_importance)} folds.")
@@ -270,9 +258,7 @@ if NEED_TRAINING:
             "y_pred": y_pred,
             "shap_values": shap_values,
             "expected_value": expected_value,
-            # Which background these attributions used. The staleness tests below compare
-            # fold and row counts only, so a cache written against a subsampled background
-            # would pass them while carrying values a hundredth off the closed form.
+            # 记录这些归因所用的背景。下方的过期检测只比较折数和行数，因此使用背景子样本生成的缓存仍可能通过检测，但归因值会与闭式结果相差 0.01。
             "background": "full",
             "fold_importance": fold_importance,
         },
@@ -281,10 +267,11 @@ if NEED_TRAINING:
     print("Cached results saved.")
 
 # %% [markdown] tags=[]
-# ### Load Cached Results
+# <a id="load-cached-results"></a>
 #
-# When pre-computed artifacts exist, restore all arrays and reconstruct the
-# SHAP `Explanation` object (joblib caches raw arrays, not SHAP objects).
+# ### 加载缓存结果
+#
+# 若已存在预先计算的产物，就还原所有数组并重建 SHAP `Explanation` 对象（joblib 缓存的是原始数组，而非 SHAP 对象）。
 
 # %% tags=[]
 if not NEED_TRAINING:
@@ -299,11 +286,11 @@ if not NEED_TRAINING:
     shap_values = _cached["shap_values"]
     expected_value = _cached["expected_value"]
     fold_importance = _cached.get("fold_importance")
-    # Read before the dict goes: the staleness cell below cannot reach _cached.
+    # 在字典离开作用域前读取：下方过期检查单元无法访问 _cached。
     _cached_background = _cached.get("background")
     del _cached
 
-    # Reconstruct Explanation - joblib caches arrays, not SHAP objects
+    # 重建 Explanation 对象——joblib 缓存的是数组，而非 SHAP 对象。
     explanation = shap.Explanation(
         values=shap_values,
         base_values=np.full(len(shap_values), expected_value),
@@ -312,13 +299,11 @@ if not NEED_TRAINING:
     )
 
 # %% [markdown] tags=[]
-# ### Recompute Stale Artifacts
+# <a id="recompute-stale-artifacts"></a>
 #
-# The cache is stale if it was produced with fewer folds (e.g. a TEST run)
-# or against a different data vintage - when the feature/label tables are
-# regenerated the test fold's row count changes, so a cached `y_pred` no
-# longer aligns with the current `test_idx`. Either condition triggers a
-# refit on the full split set and a recompute of per-fold SHAP importance.
+# ### 重新计算过期产物
+#
+# 如果缓存生成时使用的数据折较少（例如 TEST 运行），或采用了不同版本的数据，则缓存会过期。重新生成特征/标签表后，测试折的行数可能变化，导致缓存中的 `y_pred` 不再与当前 `test_idx` 对齐。任一情况都会触发在完整切分集上重新拟合，并重新计算各折的 SHAP 重要性。
 
 # %% tags=[]
 _cache_fold_stale = fold_importance is not None and len(fold_importance) < len(cv_splits)
@@ -339,9 +324,7 @@ if not NEED_TRAINING and (_cache_fold_stale or _cache_data_stale or _cache_backg
     model.fit(X_train, y_train)
     y_pred = model.predict(X_test)
 
-    # Same background as the NEED_TRAINING block above: the library default of 100
-    # rows would put this branch's attributions a hundredth away from the closed form
-    # the verify cell checks, and this branch also writes shap_arrays.npz.
+    # 与上方 NEED_TRAINING 代码块使用相同背景：若使用程序库默认的 100 行，本分支的归因会与验证单元检查的闭式结果相差 0.01；此外，本分支还会写入 shap_arrays.npz。
     masker = shap.maskers.Independent(X_train, max_samples=len(X_train))
     explainer = shap.LinearExplainer(model, masker)
     explanation = explainer(X_test)
@@ -355,9 +338,7 @@ if not NEED_TRAINING and (_cache_fold_stale or _cache_data_stale or _cache_backg
         X_te_f = sc_f.transform(features_array[te_idx])
         m_f = Ridge(alpha=1.0, random_state=RANDOM_SEED)
         m_f.fit(X_tr_f, target_array[tr_idx])
-        # Same full background as the main explainer. On the default 100 rows the
-        # fold-8 point of this chart does not equal that feature's mean_abs_shap in
-        # the importance table, on the same split, model and scaling.
+        # 与主解释器使用同一完整背景。如果采用默认的 100 行，那么在同一切分、模型和缩放条件下，此图的第 8 折点位将与重要性表中的该特征 mean_abs_shap 不一致。
         exp_f = shap.LinearExplainer(m_f, shap.maskers.Independent(X_tr_f, max_samples=len(X_tr_f)))
         fold_importance[fold_i + 1] = np.mean(np.abs(exp_f(X_te_f).values), axis=0)
 
@@ -373,9 +354,7 @@ if not NEED_TRAINING and (_cache_fold_stale or _cache_data_stale or _cache_backg
             "y_pred": y_pred,
             "shap_values": shap_values,
             "expected_value": expected_value,
-            # Which background these attributions used. The staleness tests below compare
-            # fold and row counts only, so a cache written against a subsampled background
-            # would pass them while carrying values a hundredth off the closed form.
+            # 记录这些归因所用的背景。下方的过期检测只比较折数和行数，因此使用背景子样本生成的缓存仍可能通过检测，但归因值会与闭式结果相差 0.01。
             "background": "full",
             "fold_importance": fold_importance,
         },
@@ -384,14 +363,11 @@ if not NEED_TRAINING and (_cache_fold_stale or _cache_data_stale or _cache_backg
     print("Cached results updated.")
 
 # %% [markdown] tags=[]
-# ### Persist SHAP Arrays for Downstream Figures
+# <a id="persist-shap-arrays-for-downstream-figures"></a>
 #
-# Writes the arrays behind the figures above to
-# `output/05_shap_analysis/shap_arrays.npz`: the SHAP values, the test matrix,
-# predictions and outcomes, the base value, the feature names and the per-fold
-# importance matrix. The book's Figure 11.3 is generated from this file, which
-# is why it is written in a plain `.npz` a reader can open with `np.load`
-# without installing the SHAP toolchain.
+# ### 保存 SHAP 数组供后续绘图使用
+#
+# 将上方图表所用数组写入 `output/05_shap_analysis/shap_arrays.npz`：包括 SHAP 值、测试矩阵、预测值和结果、基准值、特征名称，以及逐折重要性矩阵。书中的图 11.3 由此文件生成，因此将其保存为普通 `.npz` 文件，读者无需安装 SHAP 工具链即可使用 `np.load` 打开。
 
 # %% tags=[]
 SHAP_ARRAYS_PATH = get_output_dir(11, "05_shap_analysis") / "shap_arrays.npz"
@@ -440,21 +416,15 @@ print(f"IC t-stat, naive: {ic_stats['naive_t_stat']:.2f}  (treats dates as indep
 print(f"SHAP values shape: {shap_values.shape}")
 
 # %% [markdown] tags=[]
-# ## Verify: SHAP Matches Coefficient Attribution
+# <a id="verify-shap-matches-coefficient-attribution"></a>
 #
-# For a linear model, each SHAP value is exactly the coefficient times the
-# feature's deviation from its background mean:
+# ## 验证：SHAP 与系数归因一致
+#
+# 对线性模型而言，每个 SHAP 值都精确等于相应系数乘以特征与背景均值之间的偏差：
 #
 # $$\phi_j^{(i)} = \beta_j \cdot \bigl(x_j^{(i)} - \bar{x}_j\bigr)$$
 #
-# This makes linear SHAP transparent - every attribution can be checked by hand,
-# and the cell below finds the two agree to float precision. The identity holds
-# because the background here is the whole training set, so $\bar{x}_j$ in the
-# formula is the mean the library integrates over. A subsampled background is
-# what would put a gap between them: `shap.maskers.Independent` defaults to a
-# hundred rows, and at that setting these two disagree in the second decimal.
-# Ch12 contrasts this with tree-based models where SHAP requires algorithmic
-# computation.
+# 线性模型的 SHAP 归因是透明的——每项归因都可手动核对，下方单元也确认两种计算结果在浮点精度范围内一致。本恒等式成立是因为这里将完整训练集作为背景，因此公式中的 $\bar{x}_j$ 正是程序库进行积分时所用的均值。若背景数据经过抽样，两者才会出现差距：`shap.maskers.Independent` 默认使用 100 行数据，在该默认设置下，两种计算结果会在小数点后第二位就产生差异。第 12 章将讨论 SHAP 用于树模型的情况，此时需要采用算法计算。
 
 # %% tags=[]
 coef_attribution = model.coef_ * (X_test - X_train.mean(axis=0))
@@ -469,15 +439,14 @@ print(f"Max |difference|:  {max_diff:.2e}")
 print("\nLinear SHAP is transparent: attributions match the closed-form solution.")
 
 # %% [markdown] tags=[]
-# ## Global Feature Importance
+# <a id="global-feature-importance"></a>
 #
-# The beeswarm plot ranks features by mean $|\phi_j|$ across all test samples.
-# Each dot is one prediction: its x-position shows the SHAP value (impact on
-# predicted return), and color shows the feature value (red = high, blue = low).
-# This reveals both *which* features matter and *how* they affect predictions.
+# ## 全局特征重要性
+#
+# beeswarm 图按照所有测试样本中的平均 $|\phi_j|$ 对特征排序。每个点代表一次预测：横轴位置表示 SHAP 值（对预测收益的影响），颜色表示特征值（红色较高、蓝色较低）。由此既可看出哪些特征重要，也可看出它们如何影响预测。
 
 # %% tags=[]
-# Ensure feature names are set (numpy arrays don't carry column names)
+# 确保设置了特征名称（numpy 数组不携带列名）
 explanation.feature_names = FEATURE_COLS
 
 # %% tags=[]
@@ -490,11 +459,11 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ### Mean |SHAP| by Feature
+# <a id="mean-shap-by-feature"></a>
 #
-# The bar chart provides a simpler summary - mean absolute SHAP value per
-# feature, equivalent to the average *magnitude* of each feature's contribution
-# to predictions.
+# ### 各特征的平均 |SHAP|
+#
+# 柱状图提供了更简单的汇总：各特征的平均 SHAP 绝对值，即各特征对预测贡献的平均*幅度*。
 
 # %% tags=[]
 mean_abs_shap = np.mean(np.abs(shap_values), axis=0)
@@ -504,21 +473,21 @@ importance = pl.DataFrame({"feature": FEATURE_COLS, "mean_abs_shap": mean_abs_sh
 importance.head(15)
 
 # %% [markdown] tags=[]
-# ### Sign Consistency Check
+# <a id="sign-consistency-check"></a>
 #
-# The first layer of economic narrative building: do learned coefficients have
-# the expected sign? A model where momentum has a negative coefficient or
-# volatility a positive one is likely fitting noise.
+# ### 符号一致性检查
+#
+# 这是构建经济解释的第一步：模型学习到的系数符号是否符合预期？如果模型给动量特征赋予负系数，或给波动率赋予正系数，它可能拟合了噪声。
 
 # %% tags=[]
-# Expected signs for key features (based on factor theory)
+# 根据因子理论确定主要特征的预期符号
 EXPECTED_SIGNS = {
-    "ret_21d": "+",  # short-term momentum
-    "ret_63d": "+",  # medium-term momentum
-    "ret_126d": "+",  # long-term momentum
-    "vol_21d": "-",  # short-term volatility (risk)
-    "vol_63d": "-",  # medium-term volatility
-    "obv_zscore_63d": "+",  # volume confirms trend
+    "ret_21d": "+",  # 短期动量
+    "ret_63d": "+",  # 中期动量
+    "ret_126d": "+",  # 长期动量
+    "vol_21d": "-",  # 短期波动率（风险）
+    "vol_63d": "-",  # 中期波动率
+    "obv_zscore_63d": "+",  # 成交量确认趋势
 }
 
 coefs = dict(zip(FEATURE_COLS, model.coef_, strict=False))
@@ -538,21 +507,16 @@ sign_check = pl.DataFrame(
 sign_check
 
 # %% [markdown] tags=[]
-# Sign violations are not necessarily wrong - Ridge splits credit across
-# correlated features, so a feature may flip sign if a correlated partner
-# absorbs its effect. But persistent violations across folds warrant investigation.
+# 符号不符合预期不一定就是错误。Ridge 会在相关特征之间分摊贡献，因此如果某个相关特征吸收了其影响，该特征的系数符号就可能反转。不过，如果各折中持续出现符号反转，就应进一步调查。
 
 # %% [markdown] tags=[]
-# ### Feature Dependence
+# <a id="feature-dependence"></a>
 #
-# For a linear model, the SHAP dependence plot is linear by construction
-# ($\phi_j = \beta_j \cdot (x_j - \bar{x}_j)$). We show it here to establish
-# the pattern - Ch12 extends this to tree models where dependence reveals
-# threshold effects and non-linear interactions.
+# ### 特征依赖关系
 #
-# The feature plotted is the highest-importance one that actually varies on this
-# test fold. A feature that is near-constant over the window has near-constant
-# attribution too, and its dependence plot reduces to a single point.
+# 对线性模型而言，SHAP 依赖图根据构造呈线性（$\phi_j = \beta_j \cdot (x_j - \bar{x}_j)$）。这里展示该图是为了说明这一模式；第 12 章将其扩展到树模型，在那里依赖关系可以揭示阈值效应和非线性交互。
+#
+# 图中展示的是在该测试折内确实存在变化的最高重要性特征。如果某个特征在此窗口内接近常量，其归因值也会接近常量，因此依赖图将退化为单个点。
 
 # %% tags=[]
 dep_feature = None
@@ -583,25 +547,24 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## Individual Forecast Explanation
+# <a id="individual-forecast-explanation"></a>
 #
-# SHAP waterfall plots decompose a *single* prediction into feature contributions.
-# Starting from the expected value (population mean prediction), each feature
-# pushes the prediction up (red) or down (blue) by its SHAP value.
+# ## 解释单次预测
 #
-# We show two examples: one where the model made a large positive prediction
-# that turned out correct, and one where a large prediction was wrong.
+# SHAP 瀑布图将*单次*预测分解为各特征的贡献。从期望值（总体平均预测）出发，每个特征都根据其 SHAP 值将预测推高（红色）或压低（蓝色）。
+#
+# 我们展示两个例子：一个是模型作出较大正向预测且结果正确，另一个则是模型作出较大预测但结果错误。
 
 # %% tags=[]
-# Find a high-conviction correct prediction
+# 查找一项高置信度且预测正确的样本
 signed_error = y_pred - y_test
 correct_sign = np.sign(y_pred) == np.sign(y_test)
 
-# High positive prediction that was correct
+# 正向预测值较高且预测正确
 candidates_right = np.where(correct_sign & (y_pred > np.percentile(y_pred, 95)))[0]
 example_right = candidates_right[0]
 
-# High positive prediction that was wrong
+# 正向预测值较高但预测错误
 candidates_wrong = np.where(~correct_sign & (y_pred > np.percentile(y_pred, 95)))[0]
 example_wrong = candidates_wrong[0] if len(candidates_wrong) > 0 else np.where(~correct_sign)[0][0]
 
@@ -638,29 +601,21 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# The waterfall plots show the same model making confident calls for different
-# reasons. Comparing the feature attributions gives a first hint at what
-# distinguishes correct from incorrect predictions - the systematic analysis
-# below makes this rigorous.
+# 瀑布图显示，同一模型作出高置信度预测的依据各不相同。比较特征归因可初步了解正确和错误预测之间的区别；下文将进行系统分析，以严谨检验这一发现。
 
 # %% [markdown] tags=[]
-# ## Decision-Relevant Predictions: Right vs Wrong
+# <a id="decision-relevant-predictions-right-vs-wrong"></a>
 #
-# Not all predictions are equally important. In a portfolio context, predicted
-# return magnitude maps directly to position size ($w_i \propto \hat{y}_i$), so
-# predictions with large $|\hat{y}|$ are **decision-relevant** - they drive the
-# biggest bets and have the greatest impact on PnL.
+# ## 与决策相关的预测：正确与错误
 #
-# We isolate the highest-conviction predictions, the top band by $|\hat{y}|$ set
-# in the cell below, and split them into:
+# 并非所有预测都同样重要。在投资组合中，预测收益幅度会直接映射为仓位规模（$w_i \propto \hat{y}_i$），因此 $|\hat{y}|$ 较大的预测**与决策相关**——它们对应最大的下注，对盈亏影响也最大。
 #
-# - **Right**: $\text{sign}(\hat{y}) = \text{sign}(y)$ - the model was
-#   confidently correct
-# - **Wrong**: $\text{sign}(\hat{y}) \neq \text{sign}(y)$ - the model was
-#   confidently incorrect
+# 我们按照下方单元设定的 $|\hat{y}|$ 排名前列区间，筛出置信度最高的预测，并将其分为：
 #
-# Comparing their SHAP profiles reveals which features *systematically* mislead
-# the model at the moments that matter most.
+# - **正确**：$\text{sign}(\hat{y}) = \text{sign}(y)$——模型有把握且预测正确
+# - **错误**：$\text{sign}(\hat{y}) \neq \text{sign}(y)$——模型有把握但预测错误
+#
+# 比较这些预测的 SHAP 分布，可以揭示在最重要的时刻，哪些特征*会系统性地*误导模型。
 
 # %% tags=[]
 conviction = np.abs(y_pred)
@@ -686,19 +641,14 @@ print(f"  Right: {np.mean(y_test[right_mask]):+.4f}")
 print(f"  Wrong: {np.mean(y_test[wrong_mask]):+.4f}")
 
 # %% [markdown] tags=[]
-# Read the right/wrong split before reading anything below it. If the model is
-# wrong on more than half of its largest bets, the SHAP comparison that follows
-# is a diagnosis of what misleads it, not evidence that it has skill where it is
-# most confident. Attribution explains what a model did; it says nothing about
-# whether the model was right, and a confident wrong prediction has just as
-# clean a decomposition as a confident correct one.
+# 阅读下方分析前，先看正确/错误样本的划分。如果模型在自己最大的半数以上下注中都预测错误，后续 SHAP 比较揭示的是误导模型的因素，而非模型最有信心时具备预测能力的证据。归因解释了模型做出了什么预测，却无法说明模型是否预测正确；有把握但错误的预测，与有把握且正确的预测一样，都可以被清楚分解。
 
 # %% [markdown] tags=[]
-# ### SHAP Profiles: Right vs Wrong
+# <a id="shap-profiles-right-vs-wrong"></a>
 #
-# We compute the mean |SHAP| per feature for each group. Features where the
-# "wrong" group has disproportionately high SHAP are candidates for improvement:
-# the model relied on them heavily, but they led it astray.
+# ### 正确与错误预测的 SHAP 分布
+#
+# 我们分别计算两组样本中各特征的平均 |SHAP|。“错误”组中 SHAP 值显著偏高的特征值得改进：模型在预测时高度依赖这些特征，但它们却导致了误判。
 
 # %% tags=[]
 shap_right = shap_values[right_mask]
@@ -710,7 +660,7 @@ mean_shap_wrong = np.mean(np.abs(shap_wrong), axis=0)
 comparison = pl.DataFrame(
     {
         "feature": FEATURE_COLS,
-        "shap_all": mean_abs_shap,  # Reuse from global importance above
+        "shap_all": mean_abs_shap,  # 复用上方全局重要性结果
         "shap_right": mean_shap_right,
         "shap_wrong": mean_shap_wrong,
         "wrong_vs_right": mean_shap_wrong / np.maximum(mean_shap_right, 1e-10),
@@ -723,17 +673,14 @@ print(
 comparison.head(15)
 
 # %% [markdown] tags=[]
-# A ratio above one means the feature contributed more to the mistakes than to
-# the successes: the model leaned on it hardest when it was wrong. If volume or
-# cross-asset features dominate the top of this list,
-# they may be unreliable as standalone predictors and could benefit from
-# interaction terms or non-linear modeling in Ch12.
+# 比值大于 1 表示该特征对错误预测的贡献大于对正确预测的贡献：模型预测错误时最依赖该特征。如果成交量或跨资产特征占据了列表前列，它们单独作为预测因子时可能不够可靠，可尝试在第 12 章中介绍的交互项或非线性建模。
 
 # %% [markdown] tags=[]
-# ### Visualizing the Difference
+# <a id="visualizing-the-difference"></a>
 #
-# The bar chart compares mean |SHAP| for the top features, side by side for
-# right (correct) and wrong (incorrect) high-magnitude predictions.
+# ### 将差异可视化
+#
+# 柱状图并列比较高幅度预测中正确与错误样本的前列特征平均 |SHAP|。
 
 # %% tags=[]
 top_features = comparison.head(15)["feature"].to_list()
@@ -763,19 +710,16 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **Interpretation**: Features where the "wrong" bar substantially exceeds the "right"
-# bar are the model's weak points at high conviction - it relied on them heavily when
-# making its biggest mistakes. These features are candidates for re-engineering
-# (e.g., adding interaction terms) or non-linear modeling in Ch12.
+# **解读**：“错误”柱显著高于“正确”柱的特征，是模型在高置信度预测下的弱点——模型在犯下最大错误时严重依赖这些特征。这些特征值得重新设计（例如加入交互项），或使用第 12 章中的非线性建模方法。
 
 # %% [markdown] tags=[]
-# ### Signed SHAP: Direction of Influence
+# <a id="signed-shap-direction-of-influence"></a>
 #
-# Mean |SHAP| shows *magnitude*, but the *sign* matters too. A feature that
-# consistently pushes predictions in the wrong direction is more problematic
-# than one that adds noise symmetrically.
+# ### 有符号 SHAP：影响方向
 #
-# We compute mean signed SHAP for each group to see directional bias.
+# 平均 |SHAP| 显示的是*幅度*，但*符号*同样重要。某个特征若持续将预测推向错误方向，比它对预测对称地增加噪声更值得关注。
+#
+# 我们计算两组样本各自的平均有符号 SHAP，以观察方向性偏差。
 
 # %% tags=[]
 mean_signed_right = np.mean(shap_right, axis=0)
@@ -800,18 +744,14 @@ signed_comparison.head(10)
 signed_comparison.tail(10)
 
 # %% [markdown] tags=[]
-# **Interpretation**: Large positive direction differences mean the feature pushed wrong
-# predictions upward more than right ones - a systematic directional bias at the moments
-# that matter most. Features with large negative differences show the opposite pattern.
-# Both directions suggest the feature's signal is unreliable under high conviction.
+# **解读**：较大的正向差异意味着该特征更多地推高了错误预测，而非正确预测，显示它在最关键的时刻造成了系统性方向偏差。较大的负向差异则意味着相反模式。无论方向如何，这都表明在高置信度预测中，该特征的信号并不可靠。
 
 # %% [markdown] tags=[]
-# ### Concentration Risk
+# <a id="concentration-risk"></a>
 #
-# When a single feature dominates the total SHAP attribution, the prediction
-# hinges on one input, which is a fragile basis for a trade. The cell below flags
-# any prediction where one feature accounts for more than the concentration
-# threshold it sets.
+# ### 集中度风险
+#
+# 如果单个特征主导了总 SHAP 归因，预测就会取决于单个输入，这是脆弱的交易依据。下方单元会标记某个特征占比超过所设集中度阈值的预测。
 
 # %% tags=[]
 total_abs = np.abs(shap_values).sum(axis=1)
@@ -826,30 +766,21 @@ print(f"Mean max-feature fraction: {max_frac.mean():.1%}")
 print(f"95th percentile: {np.percentile(max_frac, 95):.1%}")
 
 # %% [markdown] tags=[]
-# Read the flagged count against the mean and 95th-percentile shares printed above. A
-# threshold that flags nothing is telling you the threshold is wrong for this model, not that
-# the risk is absent: if the largest single feature's share never approaches the cut, the cut
-# cannot fire whatever the model does.
+# 阅读标记数量时，应结合上方打印的平均份额和第 95 百分位份额。若没有任何结果被标记，说明该阈值可能不适用于此模型，而非风险不存在：如果最大单项特征份额从未接近阈值，无论模型表现如何，都不会触发标记。
 #
-# That is a property of these coefficients on this data rather than something the penalty
-# guarantees. Ridge shrinks every coefficient and leaves all of them non-zero, which spreads
-# attribution, but it does not bound any one feature's share of a row - a single large
-# coefficient can still dominate a prediction.
+# 这是当前数据和系数的特性，并非正则化惩罚所能保证。Ridge 会收缩每个系数，且系数均不为零，因此归因会分散开来；但这并不能限制某一特征在单行预测中的份额——单个较大的系数仍可能主导预测。
 #
-# So where the count comes back empty, the useful moves are to raise the aggregation to the
-# top few features rather than the top one, or to compare the distribution against another
-# model rather than against a fixed cut. And check it per fold: in a fold dominated by a
-# regime change the same diagnostic can flip and flag many predictions, which makes this part
-# of a standing pipeline rather than a one-time exercise.
+# 因此，如果标记数量为空，可将汇总对象从排名第一的特征扩展到前几个特征，或与另一个模型的分布比较，而非使用固定阈值。此外还应逐折检查：在受市场状态变化主导的一折中，同一诊断可能反转，并标记大量预测。因此这应成为常规工作流的一部分，而非一次性练习。
 
 # %% [markdown] tags=[]
-# ### Example Waterfall: Typical Right vs Typical Wrong
+# <a id="example-waterfall-typical-right-vs-typical-wrong"></a>
 #
-# To make the comparison concrete, we pick the *median* high-magnitude
-# prediction from each group and show its SHAP waterfall.
+# ### 瀑布图示例：典型正确预测与典型错误预测
+#
+# 为了具体展示这一比较，我们从每组中选取幅度居中的*中位数*高幅度预测，并显示其 SHAP 瀑布图。
 
 # %% tags=[]
-# Median by |predicted return| within each group
+# 在每组内按预测收益绝对值取中位数
 right_indices = np.where(right_mask)[0]
 wrong_indices = np.where(wrong_mask)[0]
 
@@ -894,18 +825,18 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## SHAP Stability Across Folds
+# <a id="shap-stability-across-folds"></a>
 #
-# A model that learns different feature rankings in each fold is less trustworthy
-# than one with stable importance. We train Ridge on all 8 walk-forward folds
-# and track mean |SHAP| for the top features - a key validation diagnostic.
+# ## 各折间的 SHAP 稳定性
+#
+# 如果模型在每一折学到的特征排名都不同，那么它就不如重要性稳定的模型可信。我们在全部 8 个 walk-forward 折上训练 Ridge，并追踪排名靠前特征的平均 |SHAP|，将其作为一项关键验证诊断。
 
 # %% tags=[]
 if fold_importance is not None:
     top_stab = importance["feature"].head(10).to_list()
     top_stab_idx = [FEATURE_COLS.index(f) for f in top_stab]
-    # 5 distinguishable hues × 2 linestyles → 10 unique combinations,
-    # greyscale-readable via the linestyle dimension.
+    # 5 种可区分颜色 × 2 种线型 → 10 种独特组合，
+    # 通过线型维度确保灰度打印时仍清晰可读。
     stab_palette = [
         COLORS["blue"],
         COLORS["amber"],
@@ -942,28 +873,19 @@ else:
     print("Fold importance not available (run with RETRAIN=True)")
 
 # %% [markdown] tags=[]
-# **Interpretation**: Features that maintain their importance across folds represent
-# stable signals. Features that spike in one fold and vanish in the next may be
-# learning fold-specific noise rather than a persistent alpha source.
+# **解读**：在各折间保持重要性的特征代表稳定信号。如果某个特征只在一折中突然变得重要、下一折又消失，那么它可能拟合的是特定折的噪声，而非持续存在的 alpha 来源。
 #
-# > **Library note**: In production, `ml4t.diagnostic.evaluation.compute_shap_importance()`
-# > automates fold-level SHAP aggregation.
+# > **程序库说明**：在生产环境中，`ml4t.diagnostic.evaluation.compute_shap_importance()`
+# > 可自动汇总各折的 SHAP 结果。
 #
-# > **Extension**: Regime-conditional SHAP analysis - partitioning test data by
-# > volatility tercile and computing SHAP summaries within each partition - is
-# > demonstrated in the cross-dataset evaluation notebooks where regime labels
-# > from Ch7 are available. This adds the fourth layer of economic narrative
-# > building described in the chapter text.
+# > **扩展**：在第 7 章提供市场状态标签的跨数据集评估 notebook 中，演示了状态条件下的 SHAP 分析：按波动率三分位划分测试数据，并在各分区内汇总 SHAP。这补充了本章正文所述的第四层经济解释。
 
 # %% [markdown] tags=[]
-# ## Bootstrap Confidence Bands (Within-Fold)
+# <a id="bootstrap-confidence-bands-within-fold"></a>
 #
-# Cross-fold variation conflates *temporal regime shifts* (interesting) with
-# *finite-sample estimation noise* (uninteresting). Bootstrapping SHAP values
-# *within* a fold isolates the second source: we resample the test rows with
-# replacement, recompute mean $|\phi_j|$ for each top feature, and quote the
-# percentile interval. A wide band on a feature with a high cross-fold rank
-# means its mean $|\phi_j|$ for *this* fold is itself uncertain.
+# ## Bootstrap 置信区间（折内）
+#
+# 跨折变化将*时间上的市场状态转换*（具有研究意义）与*有限样本估计噪声*（非研究重点）混在一起。对 SHAP 值进行*折内* bootstrap 可以单独识别第二种来源：我们对测试集行进行有放回重采样，重新计算排名靠前特征的平均 $|\phi_j|$，并报告百分位区间。若某特征跨折排名较高，但其区间仍很宽，则表示它在*当前*这一折中的平均 $|\phi_j|$ 本身也不确定。
 
 # %% tags=[]
 N_BOOT = 200
@@ -972,9 +894,7 @@ top_boot = importance["feature"].head(TOP_K_BOOT).to_list()
 top_boot_idx = [FEATURE_COLS.index(f) for f in top_boot]
 n_test = shap_values.shape[0]
 
-# Resample dates, not rows: a date's whole cross-section moves together and adjacent dates
-# share overlapping feature windows, so drawing rows independently would count one date as
-# many observations and return an interval far too narrow.
+# 重抽样单位应为日期，而非行：同一日期的整个横截面会共同变化，且相邻日期共享重叠的特征窗口。若将各行独立抽样，就会把同一日期重复计作多个独立观测，导致区间过窄。
 boot_sessions = np.unique(dates_test)
 session_rows = [np.flatnonzero(dates_test == d) for d in boot_sessions]
 n_sessions = len(boot_sessions)
@@ -1049,47 +969,24 @@ print(
 ranking
 
 # %% [markdown] tags=[]
-# **Interpretation**: each interval says how much that feature's own mean
-# $|\phi_j|$ moves when the sessions are redrawn. It does not say whether one
-# feature outranks another. Reading one feature's interval against a second
-# feature's point estimate compares two different quantities, and the two move
-# together across replicates - a session that lifts one lifts the other - so the
-# comparison ignores exactly the correlation that decides the question.
+# **解读**：各区间表示重新抽取交易时段时，该特征自身的平均 $|\phi_j|$ 会如何变化；但它不表示某个特征是否比另一个更重要。将一个特征的区间与另一个特征的点估计比较，是在对照两个不同量；而二者在重复抽样中会共同变化——某个交易时段提升其一时也会提升另一项——因此这种比较忽略了决定该问题的相关性。
 #
-# The cell below asks it directly, by bootstrapping the *difference* between the
-# leading feature's mean $|\phi_j|$ and each other feature's, on the same redrawn
-# sessions. A ranking is claimed only where that difference interval excludes
-# zero. This is the within-fold complement to the across-fold stability chart
-# above.
+# 下方单元通过在相同的重抽样交易时段上计算排名首位特征与其他各特征平均 $|\phi_j|$ 的*差值*，直接检验这一问题。仅当差值区间不包含零时，才据此主张存在排序关系。这是对上方跨折稳定性图的折内补充。
 
 # %% [markdown] tags=[]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Linear SHAP is exact.** For Ridge regression, SHAP values equal
-#    $\beta_j \cdot (x_j - \bar{x}_j)$, with no approximation and no sampling.
-#    That makes a linear model the right place to learn the machinery, and the
-#    closed-form comparison above is the check to run whenever the toolchain,
-#    the masker or the library version changes.
+# ## 要点总结
 #
-# 2. **Read global importance as magnitude, not as evidence.** Mean $|\phi_j|$
-#    says how much a feature moved predictions, not whether moving them helped.
-#    A feature can lead the ranking while contributing nothing out of sample,
-#    which is why the sign check and the right-versus-wrong split follow it.
+# 1. **线性模型的 SHAP 值是精确的。** 对 Ridge 回归而言，SHAP 值等于
+#    $\beta_j \cdot (x_j - \bar{x}_j)$，无须近似或抽样。因此线性模型适合用来掌握这套方法；每当工具链、masker 或程序库版本变化时，都应运行上方的闭式结果比较作为检查。
 #
-# 3. **Compare attribution between the calls the model got right and the ones
-#    it got wrong.** Attribution alone cannot distinguish them: a confident
-#    wrong prediction decomposes exactly as cleanly as a confident correct one.
-#    Splitting the high-conviction band by outcome and ranking features by the
-#    wrong-to-right ratio is what turns a description into a diagnosis.
+# 2. **应将全局重要性解读为影响幅度，而非有效性的证据。** 平均 $|\phi_j|$
+#    说明一个特征在多大程度上改变了预测，却不说明这种改变是否有帮助。某特征可能排名第一，却对样本外表现毫无贡献；因此后续还要检查符号，并比较正确与错误预测。
 #
-# 4. **Distinguish the two kinds of instability, and check both per fold.**
-#    Importance that moves across folds is a regime story; importance that is
-#    uncertain within a fold is a sample-size story. The cross-fold trajectory
-#    answers the first and the within-fold bootstrap interval answers the
-#    second, and a feature can look solid on one while failing the other.
+# 3. **比较模型预测正确与错误时的归因。** 单看归因无法区分两者：有把握但错误的预测，与有把握且正确的预测一样，都可以被清楚地分解。按结果拆分高置信度预测区间，并根据错误/正确比率对特征排序，才能将描述转化为诊断。
 #
-# **Next**: `06_conformal_prediction` quantifies *how uncertain* each
-# prediction is - the natural complement to "what drives this prediction."
-# *Chapter 12* extends SHAP to gradient boosting via `TreeExplainer`, where
-# attributions capture non-linear interactions invisible to coefficient
-# tables.
+# 4. **区分两种不稳定性，并逐折检查。** 跨折变化的重要性与市场状态有关；折内不确定的重要性则与样本量有关。前者由跨折轨迹检验，后者由折内 bootstrap 区间检验；某个特征可能在一项检查中表现稳健，却未能通过另一项。
+#
+# **下一步**：`06_conformal_prediction` 将量化每次预测的*不确定程度*，自然补充“是什么驱动了这次预测”的解释。
+# 第 12 章将通过 `TreeExplainer` 把 SHAP 扩展到梯度提升模型；在该类模型中，归因可以捕捉系数表无法呈现的非线性交互。

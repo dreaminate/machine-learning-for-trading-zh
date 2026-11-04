@@ -1,18 +1,14 @@
-"""Financial-only feature pipeline for the ETFs deployment loop.
+"""ETF 部署循环中的纯金融特征流水线。
 
-Mirrors the financial-feature subset of `case_studies/etfs/03_financial_features.py`
-without the model-based path (HMM regimes, GARCH conditional volatility) and
-without the QC/EDA cells. The source pipeline produces 57 columns; this module
-intentionally drops HMM regimes and GARCH conditional volatility (expensive to
-refit per-symbol on every data update, with limited IC contribution), leaving
-the financial feature columns plus three regime indicators for the live
-deployment.
+该模块复现 `case_studies/etfs/03_financial_features.py` 中的金融特征子集，
+不包含基于模型的路径（HMM 状态、GARCH 条件波动率），也不包含 QC/EDA 单元。
+源流水线生成 57 列；此模块有意舍弃 HMM 状态和 GARCH 条件波动率（每次数据更新后都为每个标的重新拟合，
+成本较高，而 IC 贡献有限），仅保留金融特征列以及供实时部署使用的三个状态指标。
 
-Public API:
+公共 API：
     compute_financial_features(prices, yield_curve) -> pl.DataFrame
 
-The function expects the same canonical OHLCV schema produced by
-`data.load_etfs()` and yield-curve frame built from FRED `dgs10` / `dgs2`.
+函数要求使用 `data.load_etfs()` 生成的规范 OHLCV 结构，以及由 FRED `dgs10` / `dgs2` 构建的收益率曲线数据框。
 """
 
 from __future__ import annotations
@@ -43,13 +39,13 @@ EXCLUDE_COLS = {
 
 
 def build_yield_curve(macro_data: pl.DataFrame) -> pl.DataFrame:
-    """Build the yield-curve slope frame the regime indicator expects.
+    """构建状态指标所需的收益率曲线斜率数据框。
 
-    Args:
-        macro_data: FRED macro frame with `timestamp`, `dgs10`, `dgs2`.
+    参数：
+        macro_data：包含 `timestamp`、`dgs10`、`dgs2` 的 FRED 宏观数据框。
 
-    Returns:
-        DataFrame with columns: timestamp, yield_10y, yield_2y, slope.
+    返回值：
+        包含 timestamp、yield_10y、yield_2y、slope 列的数据框。
     """
     return (
         macro_data.select(["timestamp", "dgs10", "dgs2"])
@@ -208,9 +204,8 @@ def _compute_regime_volume(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def _compute_cross_asset(df: pl.DataFrame) -> pl.DataFrame:
-    # Hard-fail when either anchor symbol is missing rather than silently
-    # populating ``corr_spy_tlt_63d`` with NULLs (an empty inner-join would
-    # do exactly that, which the model has never seen during training).
+    # 任一锚定标的缺失时明确报错，而不是静默地用 NULL 填充
+    # ``corr_spy_tlt_63d``（空的 inner join 正会导致这种结果，而模型训练时从未见过这种数据）。
     available = set(df["symbol"].unique().to_list())
     missing = [s for s in ("SPY", "TLT") if s not in available]
     if missing:
@@ -254,10 +249,8 @@ def _add_cross_sectional_ranks(df: pl.DataFrame) -> pl.DataFrame:
 def _add_regime_indicators(
     df: pl.DataFrame, yield_curve: pl.DataFrame, threshold: float = REGIME_THRESHOLD
 ) -> pl.DataFrame:
-    # Sort BEFORE the rolling computation: rolling_mean / rolling_std use the
-    # incoming row order, and the trailing .sort() only orders the output —
-    # not the rolling-window inputs. A caller that hands us an unsorted frame
-    # would otherwise compute yield_curve_zscore on shuffled values.
+    # 必须先排序再执行滚动计算：rolling_mean / rolling_std 使用输入行的顺序，末尾的 .sort() 只会对输出排序，
+    # 不会对滚动窗口的输入排序。否则，调用方若传入未排序的数据框，yield_curve_zscore 就会根据打乱后的数值计算。
     regime_df = (
         yield_curve.sort("timestamp")
         .with_columns(
@@ -274,17 +267,15 @@ def _add_regime_indicators(
 
 
 def compute_financial_features(prices: pl.DataFrame, yield_curve: pl.DataFrame) -> pl.DataFrame:
-    """Compute the financial-only feature subset for the ETFs deployment loop.
+    """计算 ETF 部署循环所需的纯金融特征子集。
 
-    Args:
-        prices: OHLCV frame with columns timestamp, symbol, open, high, low, close, volume.
-        yield_curve: Yield-curve frame from `build_yield_curve(load_macro())`.
+    参数：
+        prices：包含 timestamp、symbol、open、high、low、close、volume 列的 OHLCV 数据框。
+        yield_curve：由 `build_yield_curve(load_macro())` 生成的收益率曲线数据框。
 
-    Returns:
-        DataFrame with timestamp, symbol, the financial feature columns
-        (momentum, technicals, regime-volume, cross-asset, cross-sectional ranks)
-        plus three regime indicators (regime, yield_curve_slope,
-        yield_curve_zscore). The exact count is pinned by ``feature_columns()``.
+    返回值：
+        包含 timestamp、symbol、金融特征列（动量、技术指标、状态量价、跨资产、横截面排名），
+        以及三个状态指标（regime、yield_curve_slope、yield_curve_zscore）的数据框。确切列数由 ``feature_columns()`` 固定。
     """
     features = (
         prices.pipe(_compute_momentum)
@@ -298,5 +289,5 @@ def compute_financial_features(prices: pl.DataFrame, yield_curve: pl.DataFrame) 
 
 
 def feature_columns(features: pl.DataFrame) -> list[str]:
-    """Return the deployment-model feature column list (deterministic order)."""
+    """返回部署模型的特征列列表（顺序确定）。"""
     return sorted(c for c in features.columns if c not in EXCLUDE_COLS)

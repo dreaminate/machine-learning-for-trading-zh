@@ -1,26 +1,22 @@
-"""Provider presets - the one place base URLs and default models are fixed.
+"""提供方预设：统一固定基础 URL 和默认模型的位置。
 
-Students never type a base URL. They pick a provider by name, paste one key, and
-(optionally) name a model:
+学生无需输入基础 URL，只需按名称选择提供方、粘贴密钥，并可选择指定模型：
 
     LLM_PROVIDER=deepseek          # which provider - base URL is predefined below
     LLM_API_KEY=sk-...             # your key for that provider
     LLM_MODEL=deepseek-v4-pro      # optional; omit to use the default below
 
-Everything else (the OpenAI-compatible base URL, the default model) is predefined
-here, per provider, and is not a user setting. This table is the only place in the
-chapter that names an endpoint: a notebook that hardcoded one would have to be
-edited in step with every other, which is how a chapter ends up pointing half its
-notebooks at a host that has moved.
+其他内容（兼容 OpenAI 的基础 URL 和默认模型）都在此处按提供方预先定义，不属于用户设置。本表是本章
+唯一指定端点的位置：如果 Notebook 中硬编码端点，每次变更都必须同步编辑所有 Notebook，否则就会
+导致一半 Notebook 仍指向已迁移的主机。
 
-Fields per provider:
-  - ``client``        which client class builds it. OpenAI-compatible hosts
-                      (openai, deepseek, openrouter, and any vLLM/LM-Studio/GLM
-                      endpoint) all share the one OpenAI client, differing only
-                      by ``base_url``.
-  - ``base_url``      the fixed endpoint. ``None`` means the client's native
-                      default (OpenAI's own URL, Anthropic, Google).
-  - ``default_model`` used when ``LLM_MODEL`` is unset.
+各提供方字段：
+  - ``client``        用于构建客户端的类。兼容 OpenAI 的主机（openai、deepseek、openrouter，
+                      以及任何 vLLM/LM-Studio/GLM 端点）都共用一个 OpenAI 客户端，仅
+                      ``base_url`` 不同。
+  - ``base_url``      固定端点。``None`` 表示使用客户端的原生默认值（OpenAI 自有 URL、
+                      Anthropic、Google）。
+  - ``default_model`` 未设置 ``LLM_MODEL`` 时使用的模型。
 """
 
 from __future__ import annotations
@@ -63,5 +59,5 @@ PROVIDER_PRESETS: dict[str, dict[str, str | None]] = {
     },
 }
 
-# Providers a user may name in LLM_PROVIDER, in preference order for messages.
+# 用户可以在 LLM_PROVIDER 中指定的提供方；此顺序用于组织提示消息。
 SUPPORTED_PROVIDERS: tuple[str, ...] = tuple(PROVIDER_PRESETS)

@@ -1,12 +1,6 @@
-"""Every family's prediction artifact carries the same timestamp dtype.
+"""所有模型族的预测制品都使用相同的时间戳数据类型。
 
-`gbm`, `linear` and `tabular_dl` wrote `Datetime(_, 'UTC')`; `deep_learning` reaches the
-registry through `flush_fold_predictions`, whose dates come from a numpy `datetime64`
-array and are therefore naive. Measured on crypto_perps_funding (2026-08-28): 578
-artifacts UTC-aware and 100 naive - same label, same split, same folds, same 19 symbols,
-same 2,189 decision times, identical instants. A tz-aware value never equals a naive one,
-so an exact join on (timestamp, symbol) between the two families returned nothing, and
-code assuming one dtype across a case study's artifacts dropped rows instead of failing.
+`gbm`、`linear` 和 `tabular_dl` 写入 `Datetime(_, 'UTC')`；`deep_learning` 则通过 `flush_fold_predictions` 进入注册表，其日期来自 numpy 的 `datetime64` 数组，因此不带时区信息。2026-08-28 对 crypto_perps_funding 的测量显示：578 个制品带 UTC 时区，100 个制品不带时区；它们的标签、数据拆分、折、19 个标的、2,189 个决策时点均相同，时间瞬间也一致。带时区值不会等于不带时区值，因此两类模型间按 (timestamp, symbol) 精确连接会返回空结果；假定案例研究内所有制品使用相同数据类型的代码会丢弃数据行，却不会报错。
 """
 
 from __future__ import annotations
@@ -45,16 +39,15 @@ def test_the_two_families_join_after_normalization() -> None:
 
 
 def test_normalizing_does_not_move_the_artifact_digest() -> None:
-    """value_digest is zone-insensitive, so a rewritten artifact keeps its identity.
+    """value_digest 不区分时区，因此改写后的制品仍保持原身份。
 
-    That is what lets this sit on the writer without any immutable-artifact check
-    firing on a prediction set that already exists on disk.
+    因此该转换可以放在写入端，而不会触发既有磁盘预测集的不可变制品检查。
     """
     assert value_digest(_frame(None)) == value_digest(_timestamps_as_utc(_frame(None)))
 
 
 def test_an_already_aware_frame_and_its_time_unit_are_left_alone() -> None:
-    """The unit is deliberately untouched: value_digest *is* time-unit sensitive."""
+    """有意不转换时间单位：value_digest *会*区分时间单位。"""
     aware_ms = _frame("UTC").with_columns(pl.col("timestamp").dt.cast_time_unit("ms"))
 
     assert _timestamps_as_utc(aware_ms).schema == aware_ms.schema
@@ -67,10 +60,9 @@ def test_a_frame_with_no_time_column_passes_through() -> None:
 
 
 def test_a_pandas_frame_is_localized_in_place_rather_than_skipped() -> None:
-    """The legacy branch and the pandas side of the versioned one never convert.
+    """旧版分支和版本化分支中的 pandas 输入都不会被转换。
 
-    Normalizing only Polars frames left those paths writing naive timestamps and recording
-    a naive `schema_json`, which is the mismatch this exists to remove.
+    若只标准化 Polars 数据帧，这两条路径仍会写入不带时区的时间戳，并记录不带时区的 `schema_json`；本测试正是要排除此类不一致。
     """
     import pandas as pd
 
@@ -84,13 +76,13 @@ def test_a_pandas_frame_is_localized_in_place_rather_than_skipped() -> None:
 
     localized = _timestamps_as_utc(frame)
 
-    # The unit is pandas' own and differs across versions; the zone is what this pins.
+    # 时间单位由 pandas 自身决定，且会随版本变化；本测试固定验证的是时区。
     assert localized["timestamp"].dt.tz is not None
     assert str(localized["timestamp"].dtype).endswith(", UTC]")
     assert pl.from_pandas(localized).schema["timestamp"].time_zone == "UTC"
-    # In place, not converted: the caller's frame type survives.
+    # 原地处理，不转换对象：调用方的数据帧类型保持不变。
     assert isinstance(localized, pd.DataFrame)
-    # And the instants are unchanged.
+    # 时间瞬间也保持不变。
     assert localized["timestamp"].dt.tz_localize(None).tolist() == frame["timestamp"].tolist()
 
 
@@ -109,24 +101,20 @@ def test_an_already_aware_pandas_frame_is_left_alone() -> None:
 
 
 def test_none_passes_through() -> None:
-    """`register_prediction_set` accepts predictions=None on the legacy path."""
+    """旧版路径允许 `register_prediction_set` 接受 predictions=None。"""
     assert _timestamps_as_utc(None) is None
 
 
 # ---------------------------------------------------------------------------
-# The third dtype: a `pl.Date` column has no zone for the naive branch to fix.
+# 第三种类型：`pl.Date` 列不含时区，无需由不带时区的分支修正。
 #
-# Measured on us_equities_panel (2026-09-14): 688 prediction artifacts carry
-# `Date` (gbm 600, linear 64, tabular_dl 24) and 42 carry
-# `Datetime(us, 'UTC')` (deep_learning 40, latent_factors 2), over the same
-# 4,031 decision dates, every aware value at midnight.
-# `Date` never equals `Datetime`, so anything joining across those two groups
-# fails: polars raises a SchemaError on the mixed join key, and a caller that
-# routes around it, or reaches the frames through pandas, loses the rows.
+# 2026-09-14 对 us_equities_panel 的测量显示：688 个预测制品使用
+# `Date`（gbm 600、linear 64、tabular_dl 24），42 个使用
+# `Datetime(us, 'UTC')`（deep_learning 40、latent_factors 2）；二者覆盖相同的
+# 4,031 个决策日期，且所有带时区的值都位于午夜。
+# `Date` 不等于 `Datetime`，因此跨这两种类型连接会失败：polars 会因连接键类型混杂而抛出 SchemaError；若调用方绕过此错误或通过 pandas 处理数据帧，就会丢失数据行。
 #
-# Widening is read-only. Unlike the zone relabel it moves `value_digest`, so
-# the writer must keep leaving `Date` alone or every artifact those three
-# families have registered changes identity.
+# 类型扩展只在读取时执行。与更改时区标记不同，它会改变 `value_digest`，因此写入端必须继续保留 `Date` 类型，否则这三个模型族登记的所有制品都会改变身份。
 # ---------------------------------------------------------------------------
 
 
@@ -141,12 +129,12 @@ def _date_frame() -> pl.DataFrame:
 
 
 def test_the_writer_leaves_a_date_column_alone() -> None:
-    """Default off, because widening on the write path re-keys existing artifacts."""
+    """默认关闭，因为在写入路径上扩展时间戳类型会改变已有制品的身份。"""
     assert _timestamps_as_utc(_date_frame()).schema["timestamp"] == pl.Date
 
 
 def test_widening_a_date_column_would_move_the_digest() -> None:
-    """Why the flag exists rather than the writer just doing this unconditionally."""
+    """说明为什么需要显式标记，而不是让写入端无条件执行该转换。"""
     widened = _timestamps_as_utc(_date_frame(), widen_dates=True)
 
     assert value_digest(widened) != value_digest(_date_frame())
@@ -172,12 +160,9 @@ def test_the_date_and_datetime_families_join_after_widening() -> None:
 
 
 def test_without_widening_the_join_across_the_families_raises() -> None:
-    """Polars refuses the mixed-dtype join rather than dropping the rows.
+    """Polars 会拒绝数据类型混杂的连接操作，而非直接丢弃数据行。
 
-    Worth pinning: the zone case this module was written for returns an empty frame,
-    so the two halves of the same defect fail differently. A caller that catches or
-    routes around the SchemaError, or reaches the frames through pandas, is back to
-    silent loss.
+    值得固定验证这一行为：本模块要解决的时区混用问题会返回空数据帧，因此同一缺陷的两种情况会以不同方式失败。若调用方捕获或绕过 SchemaError，或通过 pandas 处理数据帧，仍会出现静默丢失数据行的问题。
     """
     aware = (
         _date_frame()
@@ -190,11 +175,9 @@ def test_without_widening_the_join_across_the_families_raises() -> None:
 
 
 def test_widening_does_not_change_the_frame_the_backtest_engine_sees() -> None:
-    """The read-side widening cannot move a backtest result.
+    """读取端的时间戳扩展不会改变回测结果。
 
-    `normalize_prediction_columns` casts `Date` to naive `Datetime('us')` and strips the
-    zone from an aware column, so both arrive at the same engine frame. Rows registered
-    before this widening and rows registered after therefore agree.
+    `normalize_prediction_columns` 会将 `Date` 转换为不带时区的 `Datetime('us')`，并去除带时区列的时区信息，因此两者传入引擎的数据帧相同。扩展前后登记的数据行在读取时也会保持一致。
     """
     from case_studies.utils.backtest_runner import normalize_prediction_columns
 

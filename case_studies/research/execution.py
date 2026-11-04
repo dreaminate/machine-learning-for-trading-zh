@@ -41,13 +41,11 @@ class ModelExecution:
 
 @dataclass(frozen=True)
 class PreviewPopulation:
-    """What a preview run declared and then produced, verified and not registered.
+    """preview 运行声明并生成、已验证但未登记的内容。
 
-    A preview fits a reduced universe in a throwaway workspace, and
-    :class:`~case_studies.research.population.OfficialPopulation` refuses such a result as a
-    member so that nothing downstream can ever bind to one. The declaration is still worth making
-    and checking - it is what catches a run that produced a different set of predictions than it
-    said it would - so the preview gets this instead, with the same two fields a notebook reads.
+    preview 会在临时工作区中对缩小后的标的池拟合；:class:`~case_studies.research.population.OfficialPopulation` 会
+    拒绝将此类结果作为成员，以免下游绑定到它。声明仍有价值且需要检查——它可以发现运行生成的预测集合与预先声明的不一致。
+    因此，preview 使用此对象，其中包含 Notebook 读取的相同两个字段。
     """
 
     name: str
@@ -67,40 +65,33 @@ class BacktestExecution:
 
     @property
     def n_computed(self) -> int:
-        """Backtests this call actually ran.
+        """本次调用实际运行的回测数。
 
-        `len(results)` counts what the sweep resolved, not what it did: a re-run against a
-        populated registry serves every member from cache and still reports the full count.
-        A summary built on that cannot distinguish a cold sweep from a no-op, which is the
-        wrong number that reads exactly like the right one. `run_backtests` already records
-        per member whether it was computed or reused; this is that count, and `n_reused`
-        below is the rest of it.
+        `len(results)` 统计 sweep 解析出的项目数，而不是实际执行的数量：对已有注册表重新运行时，每个成员都会从缓存读取，
+        但返回的仍是完整数量。基于此数生成的摘要无法区分首次运行的 sweep 与空操作，因此会把错误数量显示得像正确结果。
+        `run_backtests` 已逐个记录成员是重新计算还是复用；此处返回前者的数量，下面的 `n_reused` 则是剩余部分。
         """
         return sum(1 for entry in self.diagnostics if entry["status"] == "completed")
 
     @property
     def n_reused(self) -> int:
-        """Backtests served from the registry without being run."""
+        """从注册表读取、没有重新运行的回测数。"""
         return sum(1 for entry in self.diagnostics if entry["status"] == "reused")
 
     def disclosure(self, n_failed: int = 0) -> str:
-        """One clause saying what this execution computed and what it reused."""
+        """用一句话说明本次执行计算和复用了什么。"""
         return reuse_disclosure(self.n_computed, self.n_reused, n_failed)
 
 
 def reuse_disclosure(n_computed: int, n_reused: int, n_failed: int = 0) -> str:
-    """What this execution computed and what the registry already held, in one clause.
+    """用一句话说明本次执行实际计算了什么，以及注册表中已有什么。
 
-    A notebook that serves results from the registry without saying so is a silent skip,
-    so the disclosure itself is required. What it must not do is open on a zero: against a
-    warm registry the count-pair phrasing rendered as ``0 computed, 262 served from the
-    registry``, and a reader of the chapter rather than of the run reads that first clause
-    as a backtest section that computed nothing. It reused 262, which is the intended
-    idempotent behaviour and the opposite of doing nothing.
+    Notebook 若使用注册表结果却不予说明，就是悄悄跳过，因此必须披露。披露不应以零开头：注册表已有结果时，
+    数量配对的表述会显示为 ``0 computed, 262 served from the registry``；阅读章节而非运行记录的读者会把
+    开头理解为回测部分什么都没计算。实际上，它复用了 262 项，这是预期的幂等行为，恰与什么都没做相反。
 
-    So the all-reused case leads with what exists and names who produced it, the all-computed
-    case leads with the work, and only the mixed case shows both counts. Failures are
-    appended rather than folded in, because a failure is not a third kind of reuse.
+    因此，全部复用时先说明已有结果，并指出由谁生成；全部重新计算时先说明执行的工作；只有混合情况才同时显示两个数量。
+    失败项另行追加，而不合并进数量，因为失败不是第三种复用方式。
     """
     total = n_computed + n_reused
     if total == 0:
@@ -345,7 +336,7 @@ def plan_backtests(
     execution_mode: str | None = None,
     decision: DecisionArtifact | None = None,
 ) -> BacktestPlan:
-    """Resolve every expected backtest identity without executing or writing one."""
+    """解析全部预期回测身份，不执行也不写入回测。"""
     plan, _ = _resolve_backtest_plan(
         study,
         predictions=predictions,
@@ -376,13 +367,11 @@ def run_backtests(
     population_name: str | None = None,
     supersedes: str | None = None,
 ) -> BacktestExecution:
-    """``supersedes`` names the generation of ``population_name`` this run replaces.
+    """``supersedes`` 指明本次运行要取代的 ``population_name`` 代次。
 
-    A name that already exists with a different member list is refused unless the caller
-    says which generation it is replacing, and the refusal prints the hash. Passing it for a
-    name whose members have not changed is a no-op: the existing population is returned
-    before the check. Passing it for a name that does not exist yet is refused, because a
-    first generation supersedes nothing.
+    若某个名称已存在但成员列表不同，除非调用方指出要取代哪个代次，否则会拒绝操作，并在拒绝信息中显示哈希。
+    若成员未改变，传入该参数不会产生操作：检查前就会返回已有总体。若名称尚不存在，也会拒绝此参数，
+    因为首个代次没有可取代的对象。
     """
     study.require_writable()
     if not isinstance(predictions, pl.DataFrame):
@@ -459,13 +448,11 @@ def run_backtests(
 
 
 def prediction_hashes_from_specs(specs: Iterable[dict[str, Any]]) -> tuple[str, ...]:
-    """Project declared checkpoints to prediction identities, from specifications alone.
+    """仅根据规格，将已声明检查点转换为预测身份。
 
-    A specification is all this needs. Taking resolved request objects instead forces every one of
-    them to exist at the same moment, and a resolved linear request holds the prepared folds it
-    was resolved against: on `us_equities_panel` one fold set measures 90 GB, so the sixteen
-    declared configurations cannot be resolved together on any machine this program runs on.
-    Planning produces the same specifications without retaining the arrays.
+    此处只需要规格。若改为接收已解析的请求对象，就必须同时持有所有对象；而已解析的线性请求会保留其解析所依据的
+    预处理折。在 `us_equities_panel` 中，一组折占用 90 GB，因此本程序运行的任何机器都无法同时解析已声明的 16 个配置。
+    规划过程能够生成相同规格，而不保留这些数组。
     """
     hashes = []
     for spec in specs:
@@ -489,11 +476,10 @@ def prediction_hashes_from_specs(specs: Iterable[dict[str, Any]]) -> tuple[str, 
 def expected_prediction_hashes(
     resolved_requests: Iterable[ResolvedModelRequest],
 ) -> tuple[str, ...]:
-    """Project declared checkpoints to the validation prediction identities they will produce.
+    """将已声明检查点转换为它们将生成的验证预测身份。
 
-    Computed from the resolved specification alone, so it can be evaluated *before* anything is
-    fitted. That is what lets a canonical run state its whole expected population up front and be
-    held to it afterwards.
+    仅根据已解析规格计算，因此可以在任何模型拟合*之前*评估。这使 canonical 运行能够预先声明完整的预期总体，
+    并在之后据此检查实际结果。
     """
     return prediction_hashes_from_specs(request.spec for request in resolved_requests)
 
@@ -502,25 +488,17 @@ def require_resolved_requests_cover_the_catalog(
     request_catalog: pl.DataFrame,
     resolved: Iterable[ResolvedModelRequest],
 ) -> None:
-    """Refuse a snapshot built from a resolved set that is not the declared catalog.
+    """若已解析集合与声明目录不同，则拒绝据此生成快照。
 
-    Supplying ``resolved_requests`` beside a ``request_catalog`` is how a caller avoids
-    resolving twice - resolving a data-dependent penalty prepares every fold, so a large
-    panel cannot afford to do it once for the plan and again for the run. It is not a way
-    to narrow what the population contains, and nothing else distinguishes the two uses:
-    the population is declared from the resolved set, so a partial one snapshots under the
-    catalog's name and reports complete.
+    将 ``resolved_requests`` 与 ``request_catalog`` 一同传入，可以避免重复解析——解析依赖数据的惩罚项会预处理每一折，
+    因此大型面板无法承担为规划和运行各解析一次的开销。这样做不是缩小总体内容的方式，也没有其他机制区分这两种用法：总体根据
+    已解析集合声明，因此不完整集合会以目录名称生成快照，并被报告为完整。
 
-    ``require_complete`` cannot catch that. It measures the population against the members
-    it just declared, which a partial set satisfies exactly. A population is the definition
-    of a comparison - selection is best validation backtest Sharpe across it - so every
-    configuration the resolved set omitted is not merely unreported, it is removed from the
-    competition, and the winner is chosen from the survivors. The result is internally
-    consistent, complete, correctly hashed, and the answer to a smaller question than its
-    name claims.
+    ``require_complete`` 无法发现这一问题。它根据刚刚声明的成员检查总体，而部分集合恰好满足这项检查。总体定义了一项
+    比较——在其中根据验证集回测 Sharpe 选择最佳结果——因此已解析集合遗漏的每个配置并非只是不予报告，而是被从竞争中移除，
+    最终胜者也会从剩余成员中选出。结果内部一致、完整且哈希正确，但回答的问题比它的名称所宣称的更窄。
 
-    Both ``family``/``label``/``config_name`` triples are compared, not counts: a catalog of
-    the same size drawn from different labels is a different comparison.
+    比较的是 ``family``/``label``/``config_name`` 三元组，而不是数量：即使目录大小相同，若来自不同标签，也属于不同的比较。
     """
     declared = set(request_catalog.select("family", "label", "config_name").unique().iter_rows())
     submitted = {
@@ -542,7 +520,7 @@ def snapshot_official_models(
     population_name: str,
     supersedes: str | None = None,
 ) -> OfficialPopulation:
-    """Record every expected canonical prediction identity before any member executes."""
+    """在任何成员执行前记录所有预期的 canonical 预测身份。"""
     resolved = tuple(resolved_requests)
     if any(request.spec["execution_tier"] != "canonical" for request in resolved):
         raise ValueError("official model populations require canonical requests")
@@ -563,12 +541,10 @@ def run_official_model_subset(
     expected: Iterable[str] | None = None,
     require_population_complete: bool = False,
 ) -> tuple[ModelExecution, OfficialPopulation]:
-    """Execute members a case-wide official population already declared.
+    """执行案例级正式总体已声明的成员。
 
-    `expected` is the declared prediction set. It is derived from the requests when they are
-    resolved, and passed in when they are not - an unresolved request cannot state its identity
-    without resolving, which is exactly what a large panel cannot afford to do for every
-    configuration at once.
+    `expected` 是已声明的预测集合。请求已解析时可由请求推导；请求尚未解析时则由调用方传入——未解析请求无法在不解析的
+    情况下声明自身身份，而大型面板恰恰无法同时解析每个配置。
     """
     resolved = tuple(resolved_requests)
     tiers = {
@@ -588,8 +564,8 @@ def run_official_model_subset(
             request for request in resolved if not isinstance(request, ResolvedModelRequest)
         ]
         if unresolved:
-            # `expected_prediction_hashes` reads `request.spec`, which only a resolved request
-            # has. Saying so beats an AttributeError from three frames down.
+            # `expected_prediction_hashes` 会读取 `request.spec`，而该属性只有已解析请求才有。直接说明这一点，
+            # 比让三层调用之后才抛出 AttributeError 更清楚。
             raise ValueError(
                 "unresolved model requests cannot state their expected predictions; "
                 "pass `expected` or resolve the requests first"
@@ -617,45 +593,32 @@ def run_official_models(
     population_name: str,
     supersedes: str | None = None,
 ) -> tuple[ModelExecution, OfficialPopulation]:
-    """Snapshot, execute and verify one complete canonical model population.
+    """为一个完整的 canonical 模型总体生成快照、执行并验证。
 
-    The population is written before the first fit, so a run that produces a different set of
-    predictions than it declared fails rather than quietly publishing the set it happened to
-    produce. This is the canonical entry point for a model-execution notebook.
+    在首次拟合之前写入总体，因此若运行生成的预测集合与声明不符，就会失败，而不是悄悄发布实际碰巧生成的集合。
+    这是模型执行 Notebook 使用的 canonical 入口。
 
-    Unresolved requests are planned rather than resolved, and then handed to the batch runner
-    still unresolved. What that is worth on a large panel is narrower than it was. Resolving
-    every request up front repeats neither the shared work nor a copy of it per configuration
-    **while the fold set fits the memo budget**: `_load_inputs` holds the panel for the label
-    being resolved (`case_studies/utils/linear.py`) and `prepare_standardized_folds` holds the
-    prepared fold set (`case_studies/utils/folds.py`), so a grid of configurations over one
-    label reads the panel once, builds each fold once, and every resolved request references
-    the same arrays. Measured on `fx_pairs/fwd_ret_5d` with a cold cache: one dataset load and
-    eight folds built, flat at one, two and six configurations, and the same fold objects
-    behind all of them.
+    未解析的请求会先经过规划而不是解析，然后仍以未解析状态交给批量运行器。在大型面板上的收益比之前描述的更有限。
+    **只要折集合大小仍在缓存预算内**，预先解析所有请求既不会重复公共工作，也不会为每个配置各保留一份：
+    `_load_inputs` 会保留正在解析标签所用的面板（`case_studies/utils/linear.py`），`prepare_standardized_folds` 会保留
+    预处理后的折集合（`case_studies/utils/folds.py`）。因此，同一标签的一组配置只读取一次面板、每折只构建一次；
+    所有已解析请求都引用相同数组。在冷缓存下对 `fx_pairs/fwd_ret_5d` 的测量结果为：读取一次数据集并构建八折，
+    配置数量为 1、2 或 6 时都相同，且它们都引用同一组折对象。
 
-    The budget is the qualification that matters at production width. `holds_in_memory` admits
-    a fold set only up to `memo_budget_bytes` (8 GB by default), so a panel whose prepared folds
-    exceed it is rebuilt per configuration and each copy stays alive as long as the resolved
-    request holding it. On such a panel the per-request path is the multiplier the batch runner
-    exists to avoid, and the plan path is not a preference.
+    生产规模下需要考虑的限定条件是预算。`holds_in_memory` 只允许折集合占用不超过 `memo_budget_bytes`（默认 8 GB）；
+    因此，预处理折超出预算的面板会针对每个配置重新构建，而且每份副本都会随持有它的已解析请求一直保留。对这类面板，
+    逐请求处理会产生额外开销；批量运行器正是为了避免它，规划路径不是一种可选偏好。
 
-    What remains is when the folds are built and how long they stay alive: planning computes the
-    identities from placeholder folds and leaves preparation to the runner, which walks folds on
-    the outside and configurations on the inside, so a fold set is live for one pass rather than
-    for as long as the resolved requests are held. The declaration is unchanged either way: the
-    same identities are written down before the same fits happen, and `pre_run_gate.py` checks
-    that the two paths agree on them.
+    剩余差别在于何时构建折、以及折在内存中保留多久：规划过程根据占位折计算身份，把预处理留给运行器；运行器以折为外层、
+    配置为内层循环，因此每组折只在一轮中存活，而不是随着已解析请求一直保留。无论采用哪条路径，声明都不变：
+    同一批身份会在相同拟合之前写入，`pre_run_gate.py` 会检查两种路径生成的身份是否一致。
 
-    A notebook that already built a :class:`ModelPlan` to show what it is about to fit passes the
-    plan itself. Passing its requests instead would plan a second time, and planning a large panel
-    is not free: resolving a data-dependent penalty prepares every fold to do it.
+    若 Notebook 已构建 :class:`ModelPlan` 来展示即将拟合的内容，就应直接传入该计划。若改为传入其中的请求，就会再次规划；
+    大型面板的规划并非没有成本，因为解析依赖数据的惩罚项需要预处理每一折。
 
-    Both paths declare the population from ``requests`` and from nothing else, so neither can tell
-    a complete submission from a partial one - there is no second statement here of what the name
-    is supposed to contain. A caller that holds one, because it loaded a declared catalog and
-    passes a separately resolved set beside it, checks the two against each other with
-    :func:`require_resolved_requests_cover_the_catalog` before the snapshot is written.
+    两条路径都只根据 ``requests`` 声明总体，除此之外没有其他依据，因此无法区分完整提交与部分提交——这里没有另一份声明指出
+    该名称应包含什么。如果调用方掌握这份目录（例如，它读取了已声明目录，并同时传入单独解析的请求集合），就在写入快照前
+    使用 :func:`require_resolved_requests_cover_the_catalog` 检查二者是否一致。
     """
     if isinstance(requests, ModelPlan):
         if requests.study != study:
@@ -701,28 +664,21 @@ def run_model_population(
     population_name: str,
     supersedes: str | None = None,
 ) -> tuple[ModelExecution, OfficialPopulation | PreviewPopulation]:
-    """Execute one model population in whichever tier its requests declare.
+    """按请求声明的层级执行一个模型总体。
 
-    Both tiers declare the whole expected set of predictions before the first fit and fail if the
-    run produces a different one, which is the check most likely to catch a mistake at the end of
-    a long canonical run and therefore the one a preview must rehearse.
+    两种层级都会在首次拟合之前声明完整的预期预测集合；若运行生成的集合不同，就会失败。这项检查最可能在漫长的 canonical
+    运行结束时发现错误，因此 preview 也必须演练这项检查。
 
-    They differ in what the declaration is worth afterwards. A canonical run registers an
-    immutable population that downstream work binds to. A preview's is a reduced result computed
-    in a throwaway workspace, and :class:`OfficialPopulation` refuses such a member by design, so
-    the preview gets a declaration that verifies and is then discarded with its workspace.
+    两者的差别在于声明之后结果的用途。canonical 运行会登记不可变总体，供下游工作绑定。preview 的总体是临时工作区中
+    计算出的缩减结果，而 :class:`OfficialPopulation` 按设计会拒绝此类成员，因此 preview 使用一份先验证再随工作区丢弃的声明。
 
-    Every model-execution notebook calls this rather than branching on the tier itself. It takes
-    either the requests or the :class:`ModelPlan` built from them; a notebook that shows its plan
-    before running passes the plan, so the panel is planned once rather than twice.
+    每个模型执行 Notebook 都调用此函数，而不是自行按层级分支。它接收请求或由这些请求构建的 :class:`ModelPlan`；
+    若 Notebook 在运行前展示计划，就应传入计划，从而只规划一次面板。
 
-    ``supersedes`` names the population hash this run replaces. A population is the set of
-    prediction identities, so anything that moves a training identity - a changed estimator
-    parameter as much as a changed configuration menu - produces a different population under the
-    same name, and :class:`OfficialPopulation` refuses to write it without being told which
-    snapshot it supersedes. Refitting the nine GBM sweeps on a corrected ``max_bin`` is exactly
-    that case: the members are the same configurations, the predictions are not, and the lineage
-    is the only record of which is which. Canonical tier only.
+    ``supersedes`` 指明本次运行要取代的总体哈希。总体是预测身份的集合，因此任何会改变训练身份的因素——无论是估计器参数
+    改变还是配置菜单改变——都会使相同名称对应不同总体；若不说明要取代哪个快照，:class:`OfficialPopulation` 就会拒绝写入。
+    用修正后的 ``max_bin`` 重新拟合九个 GBM sweep 正是这种情况：成员仍是相同配置，预测却不同，只有谱系记录能区分二者。
+    仅适用于 canonical 层级。
     """
     if isinstance(requests, ModelPlan):
         if requests.study != study:
@@ -757,16 +713,14 @@ def run_model_population(
         )
 
     if supersedes is not None:
-        # A preview population is discarded with its workspace, so it has no lineage to extend.
-        # Accepting the argument here would let a caller believe a snapshot was superseded when
-        # nothing was written down.
+    # preview 总体会随工作区一起丢弃，因此没有可延续的沿袭。若在此接受该参数，会让调用方误以为某个快照已被取代，
+    # 实际上却没有任何记录写入。
         raise ValueError("preview populations cannot supersede a snapshot")
     if study.output_root is None:
         raise ValueError("preview execution requires an isolated workspace")
     for request in submitted:
         if isinstance(request, ResolvedModelRequest):
-            # A resolved spec carries its reductions inside ``computation``, where they are part
-            # of the identity: a preview and a canonical result must never hash alike.
+    # 已解析规格将缩减设置放在 ``computation`` 中，使其成为身份的一部分：preview 和 canonical 结果绝不能得到相同哈希。
             reductions = request.spec.get("computation", {}).get("preview_reductions")
         else:
             reductions = request.preview_reductions
@@ -774,13 +728,10 @@ def run_model_population(
             raise ValueError("preview execution requires every request to declare its reductions")
 
     if plan is not None:
-        # Execute the plan, rather than the requests behind it. Resolving each request here threw
-        # the plan's payload away and reloaded the modeling dataset once per configuration -
-        # measured at ~12.5s each on the nasdaq100_microstructure minute panel, which is the whole
-        # preview budget before a single tree is grown, and it holds one prepared fold set per
-        # configuration besides. `run_official_models` documents both halves of why the canonical
-        # branch hands unresolved requests to the batch runner instead; this branch had drifted
-        # from that policy while sitting in the same function.
+        # 执行计划本身，而不是计划背后的请求。在此处解析每个请求会丢弃计划载荷，并针对每个配置重新加载建模数据集——
+        # 在 nasdaq100_microstructure 分钟面板上的测量结果约为每次 12.5 秒；在生长任何一棵树之前，这就耗尽了全部 preview
+        # 预算，而且每个配置还会各自保留一组预处理折。`run_official_models` 说明了 canonical 分支将未解析请求交给批量运行器的
+        # 两个原因；同一函数中的这个分支之前偏离了该策略。
         declared = plan.expected_prediction_hashes
         execution = plan.run()
     else:

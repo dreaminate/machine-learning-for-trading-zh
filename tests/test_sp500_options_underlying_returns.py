@@ -1,4 +1,4 @@
-"""Tests for security-identity-aware S&P 500 returns."""
+"""测试基于证券身份计算 S&P 500 收益。"""
 
 from __future__ import annotations
 
@@ -156,12 +156,10 @@ def test_fails_loudly_on_invalid_input_or_boundary_return() -> None:
 
 
 def test_a_security_returning_to_its_ticker_is_refused() -> None:
-    """The boundary check is the half that can fail on a frame this module built.
+    """边界检查是本模块构造的 frame 中可能失败的部分。
 
-    Differencing within ``(symbol, sec_id)`` nulls a changeover only while each security
-    holds the ticker once. When the first security takes it back, its first return is taken
-    against its own last price before the other's tenure, and the row carries both a return
-    and a boundary.
+    按 ``(symbol, sec_id)`` 做差分时，只有在每个证券仅持有该 ticker 一次的情况下，换手边界才会置空。当第一个证券重新获得该 ticker，
+    它的首个收益会与另一个证券任期开始前自身的最后价格比较，因此该行同时包含收益和边界标记。
     """
     start = date(2020, 1, 1)
     prices = pl.DataFrame(
@@ -177,10 +175,9 @@ def test_a_security_returning_to_its_ticker_is_refused() -> None:
         reconcile_underlying_log_returns(prices)
 
 
-# Every security-identity change in the shipped bars, by the ticker and session it
-# falls on. The file is tracked (``data/equities/market/sp500/daily_bars.parquet``,
-# redistributed by AlgoSeek's permission), so this set is fixed by construction rather
-# than by whatever the machine running the test happens to hold.
+# 已发布日线数据中每个证券身份发生变化的边界，列出其 ticker 和所在交易时段。该文件受版本控制
+#（``data/equities/market/sp500/daily_bars.parquet``，经 AlgoSeek 许可再分发），因此此集合由仓库内容确定，
+# 不会因运行测试的机器持有的数据不同而变化。
 SHIPPED_IDENTITY_BOUNDARIES = {
     ("AON", date(2020, 4, 2)),
     ("APA", date(2021, 3, 2)),
@@ -201,15 +198,11 @@ SHIPPED_IDENTITY_BOUNDARIES = {
 
 
 def _shipped_daily_bars(monkeypatch: pytest.MonkeyPatch) -> pl.DataFrame:
-    """The repository's own S&P 500 daily bars, whatever ML4T_DATA_PATH points at.
+    """读取仓库自带的 S&P 500 日线数据，不受 ML4T_DATA_PATH 指向位置影响。
 
-    ``_bundled`` prefers a copy under ``ML4T_DATA_PATH`` over the tracked one, and the
-    test-data fixture holds a reduced daily-bars file - 29 symbols against 638. So the
-    same assertion measured two different universes depending on the environment: 15
-    boundaries against the tracked file, 1 against the fixture, and a skip in
-    ``test-unit``, where the straddle dataset this test used to take its symbol list
-    from is absent. The invariant is a property of the bars this repository ships, so
-    it is those bars that get read.
+    ``_bundled`` 会优先读取 ``ML4T_DATA_PATH`` 下的副本，而非受版本控制的文件；测试数据夹具使用的是缩减版日线文件——29 个 symbol，
+    而正式文件有 638 个。因此，同一断言会因环境不同而测量不同总体：正式文件中有 15 个边界，夹具中只有 1 个；在 ``test-unit`` 中，
+    由于本测试过去用于获取 symbol 列表的 straddle 数据集不存在，测试还会被跳过。该不变量属于仓库发布的日线数据，因此本测试应读取这些数据。
     """
     monkeypatch.setattr(loader, "ML4T_DATA_PATH", REPO_ROOT / "data")
     return load_sp500_daily_bars()
@@ -218,12 +211,10 @@ def _shipped_daily_bars(monkeypatch: pytest.MonkeyPatch) -> pl.DataFrame:
 def test_real_option_universe_nulls_all_identity_boundaries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every identity change in the shipped bars is nulled; no real shock is.
+    """已发布日线数据中的每个身份变更边界都应置空；真实价格冲击不能被置空。
 
-    The straddle universe is not what this measures - it only ever supplied a symbol
-    filter, and filtering by it made the count a function of the machine. Naming the
-    boundaries rather than counting them says which reassignments are being caught, so
-    a bar file that gains or loses one reports which.
+    本测试测量的不是 straddle universe——它过去只用于提供 symbol 筛选条件，按它筛选会使数量取决于机器环境。列出具体边界而非只统计数量，
+    才能说明捕获了哪些重新分配；日线文件新增或删除边界时，也能明确指出差异。
     """
     bars = _shipped_daily_bars(monkeypatch)
 

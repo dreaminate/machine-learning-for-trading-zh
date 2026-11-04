@@ -1,24 +1,10 @@
-"""What `invocations` in tests/overrides.yaml has to be true about.
+"""tests/overrides.yaml 中的 `invocations` 必须满足的约束。
 
-Three case studies take their label as a papermill parameter and declare more than
-one, and until this grammar existed the runner could execute a notebook once. The
-chain ran the primary label and the rest were never exercised - while `17_costs` and
-`20_strategy_analysis` (`14_costs` and `17_strategy_analysis` in
-`us_firm_characteristics`) assert that every declared label carries rankable
-validation backtests. A claim tested on one label of five is not tested.
+有三个案例研究将 label 作为 papermill 参数，并且声明了多个标签。在此语法建立之前，运行器只能执行一次笔记本：整条流程只运行主要标签，其他标签从未执行；但 `17_costs` 和 `20_strategy_analysis`（在 `us_firm_characteristics` 中为 `14_costs` 和 `17_strategy_analysis`）会断言每个声明的标签都有可用于排名的验证回测。五个标签中只测试一个，并不算覆盖了该断言。
 
-Not every stage of such a chain takes the label as a free parameter. The stages after
-the selection run the one configuration the selection carried forward, and that
-configuration is on one label: `sp500_equity_option_analytics/17_costs` refuses a
-`LABEL` that disagrees with it, and `us_firm_characteristics/14_costs` overwrites the
-injected one with the carrier's. Fanning those out asks for five runs of a notebook
-that has one thing to do - four failures in the first case and two duplicates in the
-second. So the fan-out covers the stages before the selection and stops at it.
+并非流程中的每个阶段都将 label 作为自由参数。选择阶段之后的步骤会运行选择结果带出的那一个配置，而该配置只对应一个标签：`sp500_equity_option_analytics/17_costs` 会拒绝与其不一致的 `LABEL`；`us_firm_characteristics/14_costs` 则会用承载配置中的 label 覆盖传入值。对这些步骤执行展开会让本来只需运行一次的笔记本运行五次：第一种情况会失败四次，第二种情况会重复运行两次。因此，展开只覆盖选择之前的阶段，并在选择阶段停止。
 
-These checks are about the declaration, not about a run: they hold the fan-out to the
-labels the case study declares, hold the stages of one chain to the same fan-out, hold
-a stage that resolves its own label to a single run, and hold a `requires_stage` pair
-to fan-outs that line up. Only the third opens a notebook.
+这些检查针对声明，而非实际运行：它们确保展开覆盖案例研究声明的标签、同一流程中的各阶段采用相同展开方式、自行解析标签的阶段只运行一次，并确保 `requires_stage` 依赖关系两端的展开方式一致。只有第三项检查会打开笔记本。
 """
 
 from __future__ import annotations
@@ -40,17 +26,11 @@ DECLARED = sorted(
 
 
 def _resolves_its_own_label(key: str) -> bool:
-    """Does this notebook decide its own label, rather than run the one it is given?
+    """此笔记本是否会自行确定标签，而不是运行传入的标签？
 
-    Two shapes say so, and both are the notebook stating that the injected value is a
-    request rather than the answer. It binds `REQUESTED_LABEL`, keeping the parameter
-    apart from the label it resolves and comparing them; or it assigns `LABEL` from
-    something that is neither the parameter's own empty default nor the
-    `bt_config.primary_label` fallback every stage has.
+    有两种形式可以判断，且都表示笔记本将注入值视为请求，而非最终答案。一种形式会绑定 `REQUESTED_LABEL`，将参数与实际解析出的标签分开并进行比较；另一种形式会从既非参数空默认值、也非所有阶段共用的 `bt_config.primary_label` 回退值的来源赋值给 `LABEL`。
 
-    Read off the notebook because that is where the contract lives. A stage moving
-    behind the selection is exactly the change that should force this file's hand, and
-    a list here would not notice it.
+    此约定定义在笔记本中，因此应直接从笔记本读取。若某阶段被移到选择阶段之后，正是需要本文件随之调整的变化；若将阶段清单写死在这里，就无法发现这一变化。
     """
     source = (REPO_ROOT / f"{key}.py").read_text()
     tree = ast.parse(source)
@@ -82,7 +62,7 @@ RESOLVE_THEIR_OWN_LABEL = sorted(
 
 
 def _declared_labels(case_study: str) -> set[str]:
-    """The labels this case study sweeps, read from its own setup.yaml."""
+    """从案例研究自身的 setup.yaml 中读取其要扫描的标签。"""
     setup = yaml.safe_load(
         (REPO_ROOT / "case_studies" / case_study / "config" / "setup.yaml").read_text()
     )
@@ -94,12 +74,12 @@ def _case_study(key: str) -> str:
 
 
 def test_some_notebook_declares_several_invocations() -> None:
-    """Without this the checks below hold vacuously and would not say so."""
+    """若没有此项，下面的检查可能空洞地通过，也不会指出这一点。"""
     assert FANNED_OUT, "no entry declares `invocations`; the checks below test nothing"
 
 
 def test_some_notebook_resolves_its_own_label() -> None:
-    """The same premise for the check that a self-resolving stage runs once."""
+    """为检查自行解析标签的阶段只运行一次，确认相同前提。"""
     assert RESOLVE_THEIR_OWN_LABEL, (
         "no notebook resolves its own label, so `_resolves_its_own_label` recognises "
         "nothing and the check below cannot fail"
@@ -108,12 +88,9 @@ def test_some_notebook_resolves_its_own_label() -> None:
 
 @pytest.mark.parametrize("key", RESOLVE_THEIR_OWN_LABEL)
 def test_a_stage_that_resolves_its_own_label_runs_once(key: str) -> None:
-    """One selection carried forward is one configuration on one label.
+    """选择结果带出的一个配置只对应一个标签。
 
-    `17_costs` raises on a `LABEL` that is not the selection's, so five invocations are
-    four failures; `14_costs` replaces the injected label with the carrier's, so three
-    are two duplicates of the first. Neither reaches a second label, and a fan-out that
-    cannot reach one is asserting coverage it does not have.
+    `17_costs` 遇到不属于所选配置的 `LABEL` 就会抛出异常，因此五次调用中有四次失败；`14_costs` 会将注入的标签替换为承载配置的标签，因此三次调用中有两次会重复第一次。二者都不会触及第二个标签，而无法覆盖第二个标签的展开并不能声称拥有该覆盖范围。
     """
     runs = invocations_for(OVERRIDES[key], key=key)
     assert len(runs) == 1, (
@@ -128,21 +105,18 @@ def test_a_stage_that_resolves_its_own_label_runs_once(key: str) -> None:
 
 @pytest.mark.parametrize("key", FANNED_OUT)
 def test_a_fanned_out_notebook_covers_every_label_its_case_study_declares(key: str) -> None:
-    """The point of the fan-out, checked against setup.yaml rather than against itself.
+    """对照 setup.yaml 检查展开的目的，而非让其与自身比较。
 
-    Adding a label to `backtest.sweep.top_k_grid` and not to this file is how a case
-    study goes back to exercising a subset while its aggregators still claim it covers
-    everything - silently, because nothing else compares the two.
+    若只在 `backtest.sweep.top_k_grid` 中添加标签，而未在本文件中添加，案例研究就会退回到只测试部分标签，但汇总器仍声称覆盖了所有标签；由于没有其他检查会比较这两处，这一问题会悄然发生。
     """
     ids = {run.id for run in invocations_for(OVERRIDES[key], key=key)}
     assert ids == _declared_labels(_case_study(key))
 
 
 def test_every_stage_of_one_chain_fans_out_the_same_way() -> None:
-    """15 reads what 14 registered for its label; a stage covering fewer breaks the chain.
+    """15 会读取 14 为其标签登记的结果；若某阶段覆盖范围更小，就会中断流程。
 
-    Over the stages that take the label as a parameter. The ones that resolve it from the
-    selection are held to a single run instead, above.
+    此检查适用于将 label 作为参数的阶段。自行从选择结果解析标签的阶段则由上方检查限定为只运行一次。
     """
     by_case_study: dict[str, dict[str, set[str]]] = {}
     for key in FANNED_OUT:
@@ -156,12 +130,9 @@ def test_every_stage_of_one_chain_fans_out_the_same_way() -> None:
 
 
 def test_a_required_stage_offers_every_invocation_its_dependant_declares() -> None:
-    """`_STAGES_RUN_HERE` is keyed by stage, and this is what makes that sufficient.
+    """`_STAGES_RUN_HERE` 按阶段作键，因此这一条件足以保证覆盖。
 
-    `test_case_studies.py` records that a stage ran without recording which invocation
-    did, and `requires_stage` reads it the same way. That is exact only while a
-    prerequisite fans out over at least what its dependant does: otherwise a run could
-    be told its input is present because some other label's run of that stage passed.
+    `test_case_studies.py` 只记录阶段是否运行，不记录具体调用了哪个标签；`requires_stage` 也以相同方式读取该记录。只有当前置阶段的展开范围至少与依赖它的阶段相同，这种记录方式才准确；否则，某次运行可能因为该阶段在另一个标签上的运行已通过，就被误判为所需输入已存在。
     """
     for key, entry in OVERRIDES.items():
         if not isinstance(entry, dict) or not entry.get("requires_stage"):

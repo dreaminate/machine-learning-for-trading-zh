@@ -1,56 +1,53 @@
-# ML4T 3rd Edition — Docker Compose Configuration
+# ML4T 第 3 版 Docker Compose 配置
 #
-# QUICK START (pre-built images from Docker Hub):
-#   docker compose pull ml4t         # Pull pre-built image (~12 GB amd64, ~3 GB arm64)
-#   docker compose up ml4t           # Start Jupyter Lab at http://localhost:8888
+# 快速开始：使用 Docker Hub 预构建镜像
+#   docker compose pull ml4t         # 拉取预构建镜像，amd64 约 12 GB，arm64 约 3 GB
+#   docker compose up ml4t           # 在 http://localhost:8888 启动 Jupyter Lab
 #
-# To build locally instead:
-#   docker compose build ml4t        # Build from Dockerfile (slow, ~45 min)
+# 如需在本地构建：
+#   docker compose build ml4t        # 从 Dockerfile 构建，较慢，约需 45 分钟
 #
-# PLATFORM SUPPORT:
-#   - Linux x86_64:     All services work, GPU optional
-#   - Windows x86_64:   All services via Docker Desktop (WSL2), GPU via WSL2+nvidia-toolkit
-#   - macOS Intel:      All services except GPU
-#   - Apple Silicon:    ml4t + benchmark native arm64; ml4t-py312 amd64 only, runs under
-#                       Rosetta emulation (see below)
+# 平台支持：
+#   - Linux x86_64：所有服务均可用，GPU 可选。
+#   - Windows x86_64：通过 Docker Desktop（WSL2）运行所有服务，通过 WSL2+nvidia-toolkit 使用 GPU。
+#   - macOS Intel：除 GPU 外的所有服务。
+#   - Apple Silicon：ml4t + benchmark 原生支持 arm64；ml4t-py312 仅支持 amd64，
+#                    通过 Rosetta 模拟运行（见下文）。
 #
-# IMAGES ON DOCKER HUB (docker.io/ml4t/):
-#   ml4t:latest           — All chapters, Python 3.14, PyTorch CUDA 12.8 (amd64+arm64)
-#   ml4t-py312:latest     — Python 3.12: signatory, esig, gensim, tfcausalimpact (amd64 only)
-#   ml4t-benchmark:latest — Storage benchmarks: DuckDB, HDF5, DB clients (amd64+arm64)
+# Docker Hub 镜像（docker.io/ml4t/）：
+#   ml4t:latest           — 全部章节，Python 3.14、PyTorch CUDA 12.8（amd64+arm64）；
+#   ml4t-py312:latest     — Python 3.12：signatory、esig、gensim、tfcausalimpact，仅 amd64；
+#   ml4t-benchmark:latest — 存储基准：DuckDB、HDF5、数据库客户端（amd64+arm64）。
 #
-# WHICH IMAGE DO I NEED?
-#   Most readers: ml4t only (covers Ch01-Ch27 + case studies)
-#   Ch05 NB01/03/07, Ch09 NB06/12, Ch10 NB01-03, Ch12 NB10, Ch14 NB06, Ch15 NB06:
-#       ml4t-py312 (amd64; on Apple Silicon read the committed .ipynb outputs, or run it
-#       under Rosetta with DOCKER_DEFAULT_PLATFORM=linux/amd64)
-#   Ch02 storage benchmarks: benchmark + database services
-#   Ch12 GBM GPU benchmark: rapids (requires NVIDIA GPU)
+# 应选择哪个镜像？
+#   大多数读者：只需 ml4t（覆盖第 01–27 章及案例研究）。
+#   第 05 章 NB01/03/07、第 09 章 NB06/12、第 10 章 NB01–03、第 12 章 NB10、第 14 章 NB06、第 15 章 NB06：
+#       ml4t-py312（amd64；Apple Silicon 用户可阅读已提交的 .ipynb 输出，或设置
+#       DOCKER_DEFAULT_PLATFORM=linux/amd64 后通过 Rosetta 运行）。
+#   第 02 章存储基准：benchmark + 数据库服务。
+#   第 12 章 GBM GPU 基准：rapids（需要 NVIDIA GPU）。
 #
-# See docs/installation.md for detailed setup instructions
+# 详细安装说明见 docs/installation.md
 
 x-common: &common
   user: "${UID:-1000}:${GID:-1000}"
   volumes:
     - .:/app:rw
-    # Read-write so the in-container download workflow (data/download_all.py)
-    # can populate /data. ML4T_DATA_PATH=/data below points every downloader
-    # here; a read-only mount makes each write fail with "Read-only file system".
+    # 使用读写挂载，使容器内下载流程 data/download_all.py 能够写入 /data。下方
+    # ML4T_DATA_PATH=/data 会让所有下载器指向此处；只读挂载会使写入失败并报
+    # "Read-only file system"。
     - ${ML4T_DATA_PATH:-./data}:/data:rw
-    # Every notebook that pins a HuggingFace checkpoint loads it with
-    # local_files_only=True, so a container run has to see the host's cache or the
-    # load raises LocalEntryNotFoundError. Read-write, because the notebooks that do
-    # not pin a checkpoint fetch it on first use (10_text_feature_engineering/09
-    # loads FinBERT through a bare from_pretrained), and a read-only mount turns
-    # that download into a failure. What a pinned load must not do is silently
-    # substitute a different checkpoint, and `revision=` with local_files_only is
-    # what prevents that, not the mount mode.
+    # 每本固定 HuggingFace 检查点的笔记本都使用 local_files_only=True 加载，
+    # 因此容器运行时必须能访问宿主机缓存，否则加载会抛出 LocalEntryNotFoundError。
+    # 使用读写挂载，是因为未固定检查点的笔记本会在首次使用时下载它
+    #（10_text_feature_engineering/09 直接通过 from_pretrained 加载 FinBERT），
+    # 只读挂载会使下载失败。固定检查点的加载不得悄然换用另一个检查点；
+    # 防止这种替换的是 `revision=` 与 local_files_only 的组合，而非挂载模式。
     #
-    # The host directory has to exist before the first `docker compose` command.
-    # Docker creates a missing bind source as root, and the container runs as the
-    # invoking user, so an uncached download then fails on permissions despite the
-    # :rw. `mkdir -p ~/.cache/huggingface` once is the whole fix; any host that has
-    # run a HuggingFace library already has it.
+    # 首次执行 `docker compose` 命令前，宿主机目录必须已存在。Docker 会以 root
+    # 身份创建缺失的绑定挂载源，而容器以调用者身份运行，因此即使设置了 :rw，
+    # 未缓存内容的下载仍会因权限失败。执行一次 `mkdir -p ~/.cache/huggingface`
+    # 即可解决；运行过 HuggingFace 库的宿主机上已经存在该目录。
     - ${HF_HOME:-${HOME}/.cache/huggingface}:/home/ml4t/.cache/huggingface:rw
   environment:
     - ML4T_DATA_PATH=/data
@@ -75,8 +72,8 @@ x-common: &common
 
 services:
   # ============================================
-  # ML4T MAIN (All Chapters)
-  # Works on all platforms including Apple Silicon
+  # ML4T 主环境：全部章节
+  # 支持包括 Apple Silicon 在内的全部平台
   # ============================================
   ml4t:
     <<: *common
@@ -90,8 +87,8 @@ services:
     command: ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--allow-root"]
 
   # ============================================
-  # ML4T GPU (NVIDIA only — Linux/Windows x86)
-  # Same as ml4t but with GPU passthrough
+  # ML4T GPU：仅 NVIDIA，适用于 Linux/Windows x86
+  # 与 ml4t 相同，但启用 GPU 直通
   # ============================================
   ml4t-gpu:
     <<: *common
@@ -113,10 +110,10 @@ services:
               capabilities: [gpu]
 
   # ============================================
-  # BENCHMARK (ARM64 Compatible)
-  # Storage benchmarks: Parquet, DuckDB, HDF5, database clients
-  # Excludes ArcticDB (no ARM64 wheels)
-  # Works on Apple Silicon
+  # 基准测试：兼容 ARM64
+  # 存储基准包括 Parquet、DuckDB、HDF5 和数据库客户端
+  # 不包含 ArcticDB，因为没有 ARM64 wheel
+  # 支持 Apple Silicon
   # ============================================
   benchmark:
     <<: *common
@@ -128,28 +125,28 @@ services:
     ports:
       - "127.0.0.1:8887:8888"
     profiles: ["benchmark"]
-    # Re-declares the x-common volumes because a service-level `volumes:` key
-    # replaces the anchor's rather than extending it.
+    # 重新声明 x-common 的挂载卷，因为服务级 `volumes:` 键会替换锚点中的值，
+    # 而不是扩展它。
     volumes:
       - .:/app:rw
       - ${ML4T_DATA_PATH:-./data}:/data:rw
-      # kdb+/PyKX licence + q binary, mounted read-only from the host at RUNTIME.
-      # Never baked into the image: the licence is personal and must not ship in
-      # a published image. If you have no kdb+ licence these resolve to empty
-      # directories, PyKX finds no licence, and 21_storage_benchmark_database
-      # skips kdb+ and says so. Get a free personal edition from
-      # https://kx.com/kdb-personal-edition-download/ and unpack it to ~/.kx.
+      # kdb+/PyKX 许可证与 q 二进制文件在运行时从宿主机只读挂载。
+      # 绝不能将其写入镜像：许可证属于个人，不得随发布的镜像分发。
+      # 若没有 kdb+ 许可证，这些路径会解析为空目录，PyKX 找不到许可证，
+      # 21_storage_benchmark_database 会跳过 kdb+ 并说明原因。
+      # 可从 https://kx.com/kdb-personal-edition-download/ 获取免费个人版，
+      # 并解压到 ~/.kx。
       - ${KX_HOME:-${HOME}/.kx}:/home/ml4t/.kx:ro
       - ${PYKX_HOME:-${HOME}/.pykx}:/home/ml4t/.pykx:ro
     environment:
       - ML4T_DATA_PATH=/data
       - ML4T_PATH=/app
       - TEST=${TEST:-0}
-      # q resolves its licence from QLIC, not from the file's presence on disk;
-      # without this q starts and immediately fails "no license loaded".
+      # q 根据 QLIC 查找许可证，而不只看磁盘上是否存在文件；
+      # 若没有此设置，q 启动后会立即报错 "no license loaded"。
       - QLIC=/home/ml4t/.kx
       - QHOME=/home/ml4t/.kx/q
-      # Database connections (when running with database services)
+      # 数据库连接（与数据库服务一同运行时）
       - CLICKHOUSE_HOST=ml4t-clickhouse
       - CLICKHOUSE_PORT=8123
       - QUESTDB_HOST=ml4t-questdb
@@ -169,16 +166,16 @@ services:
       - POSTGRES_DB=ml4t
 
   # ============================================
-  # BENCHMARK FULL (x86 Only)
-  # All benchmarks including ArcticDB
-  # WARNING: Does not work on Apple Silicon
+  # 完整基准测试：仅 x86
+  # 包含 ArcticDB 在内的全部基准
+  # 注意：不支持 Apple Silicon
   # ============================================
   benchmark-full:
     <<: *common
     build:
       context: .
       dockerfile: envs/benchmark/Dockerfile.full
-      # Force x86 build (required for ArcticDB)
+      # 强制使用 x86 构建；ArcticDB 需要该架构
       platforms:
         - linux/amd64
     container_name: ml4t-benchmark-full
@@ -189,7 +186,7 @@ services:
       - ML4T_DATA_PATH=/data
       - ML4T_PATH=/app
       - TEST=${TEST:-0}
-      # Database connections
+      # 数据库连接
       - CLICKHOUSE_HOST=ml4t-clickhouse
       - CLICKHOUSE_PORT=8123
       - QUESTDB_HOST=ml4t-questdb
@@ -209,10 +206,10 @@ services:
       - POSTGRES_DB=ml4t
 
   # ============================================
-  # RAPIDS GBM BENCHMARK (NVIDIA GPU Required)
-  # Ch12 GBM library benchmark: RAPIDS cuML XGBoost, LightGBM CUDA,
-  # CatBoost GPU, plus CPU baselines. Single-purpose image.
-  # Start with: docker compose --profile rapids run --rm rapids python 12_gradient_boosting/02_gbm_comparison.py
+  # RAPIDS GBM 基准：需要 NVIDIA GPU
+  # 第 12 章 GBM 库基准，包括 RAPIDS cuML XGBoost、LightGBM CUDA、CatBoost GPU
+  # 与 CPU 基线。该镜像仅用于此任务。
+  # 启动命令：docker compose --profile rapids run --rm rapids python 12_gradient_boosting/02_gbm_comparison.py
   # ============================================
   rapids:
     <<: *common
@@ -234,18 +231,18 @@ services:
               capabilities: [gpu]
 
   # ============================================
-  # PY312 (Python 3.12, x86 Only)
-  # For packages without Python 3.14 support: gensim, signatory, esig,
-  # tfcausalimpact, plus notebooks hitting the Python 3.14 torch CUDA import bug.
-  # Covers: Ch05 NB01/03/07, Ch09 NB06/12, Ch10 NB01-03, Ch12 NB10, Ch14 NB06,
-  # Ch15 NB06. Ch21 deep hedging is NOT here: pfhedge is a main dependency and
-  # 0.22.0 works on Python 3.14, so that notebook runs in the default image.
-  # Start with: docker compose --profile py312 run --rm py312 python ...
-  # This service reserves no GPU, so it starts on macOS and on any machine
-  # without NVIDIA. Use the py312-gpu service below where a GPU is available.
-  # Apple Silicon: there is no native arm64 image (signatory/esig/gensim have no
-  # arm64 wheels). Either read the committed .ipynb outputs for the notebooks
-  # above, or run the amd64 image under Rosetta emulation (slow, no GPU):
+  # PY312（Python 3.12，仅 x86）
+  # 用于不支持 Python 3.14 的包：gensim、signatory、esig、tfcausalimpact，
+  # 以及遇到 Python 3.14 torch CUDA 导入缺陷的笔记本。
+  # 覆盖：第 05 章 NB01/03/07、第 09 章 NB06/12、第 10 章 NB01–03、第 12 章 NB10、
+  # 第 14 章 NB06、第 15 章 NB06。第 21 章深度对冲不在此列：pfhedge 是主依赖，
+  # 其 0.22.0 版本可用于 Python 3.14，因此该笔记本在默认镜像中运行。
+  # 启动命令：docker compose --profile py312 run --rm py312 python ...
+  # 此服务不预留 GPU，因此可在 macOS 及任何没有 NVIDIA GPU 的机器上启动。
+  # 有可用 GPU 时，使用下方的 py312-gpu 服务。
+  # Apple Silicon：没有原生 arm64 镜像（signatory/esig/gensim 没有 arm64 wheel）。
+  # 可阅读上述笔记本已提交的 .ipynb 输出，或通过 Rosetta 模拟运行 amd64 镜像
+  #（速度较慢，无 GPU）：
   #   DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose --profile py312 run --rm py312 python ...
   # ============================================
   py312:
@@ -259,10 +256,10 @@ services:
     container_name: ml4t-py312
     profiles: ["py312"]
 
-  # Same image with an NVIDIA GPU attached, for the six GPU-tagged py312 notebooks
-  # (Ch05 NB01/03/07, Ch10 NB03, Ch12 NB10, Ch14 NB06), whether they train or run
-  # inference. Linux and Windows WSL2 only, exactly like ml4t-gpu.
-  # Start with: docker compose --profile py312-gpu run --rm py312-gpu python ...
+  # 同一镜像挂接 NVIDIA GPU，供六本带 GPU 标签的 py312 笔记本使用
+  #（第 05 章 NB01/03/07、第 10 章 NB03、第 12 章 NB10、第 14 章 NB06），
+  # 无论是训练还是推理。与 ml4t-gpu 一样，仅支持 Linux 和 Windows WSL2。
+  # 启动命令：docker compose --profile py312-gpu run --rm py312-gpu python ...
   py312-gpu:
     <<: *common
     image: ml4t/ml4t-py312:latest
@@ -282,8 +279,8 @@ services:
               capabilities: [gpu]
 
   # ============================================
-  # KNOWLEDGE GRAPH (Neo4j Community Edition)
-  # Start with: docker compose --profile kg up -d neo4j
+  # 知识图谱：Neo4j Community Edition
+  # 启动命令：docker compose --profile kg up -d neo4j
   # ============================================
   neo4j:
     image: neo4j:2026.02.2
@@ -304,8 +301,8 @@ services:
       retries: 10
 
   # ============================================
-  # Database Services (for benchmarks)
-  # Start with: docker compose --profile databases up -d
+  # 用于基准测试的数据库服务
+  # 启动命令：docker compose --profile databases up -d
   # ============================================
   timescaledb:
     image: timescale/timescaledb:latest-pg16

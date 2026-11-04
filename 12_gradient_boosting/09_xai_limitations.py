@@ -14,44 +14,49 @@
 # ---
 
 # %% [markdown]
-# # XAI Limitations: Explanation Instability
+# <a id="xai-limitations-explanation-instability"></a>
 #
-# **Chapter 12, Section 12.5**: Model Explainability with SHAP
+# # XAI 的局限：解释不稳定性
 #
-# ## Purpose
-# This notebook demonstrates critical limitations of model explanations
-# that practitioners must understand before relying on SHAP for
-# downstream decisions (feature pruning, risk allocation, reporting).
+# **第 12 章，第 12.5 节**：使用 SHAP 解释模型
 #
-# ## Learning Objectives
-# - Identify explanation instability: similar predictions with different SHAP profiles
-# - Demonstrate the Rashomon effect across model families (GBM vs Random Forest)
-# - Understand when SHAP attributions reflect model-specific fitting, not data truth
+# <a id="purpose"></a>
 #
-# ## Cross-References
-# - **Section 12.5**: Rashomon effect, explanation multiplicity
-# - **Related**: `08_shap_analysis` (SHAP fundamentals), `11_conformal_gbm` (UQ)
+# ## 目的
+# 本 notebook 展示模型解释中的关键局限。若要将 SHAP 用于下游决策（特征剪枝、风险配置、报告），从业者必须先了解这些限制。
+#
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# - 识别解释不稳定性：相似预测可能对应不同的 SHAP 分布
+# - 演示不同模型家族间的 Rashomon 效应（GBM 与 Random Forest）
+# - 理解 SHAP 归因何时反映的是模型特定的拟合结果，而非数据真相
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉参考
+# - **第 12.5 节**：Rashomon 效应、解释多样性
+# - **相关内容**：`08_shap_analysis`（SHAP 基础）、`11_conformal_gbm`（不确定性量化）
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 配置
 
 # %%
-"""XAI Limitations - explanation instability across seeds and model families."""
+"""XAI 的局限：不同随机种子和模型家族下的解释不稳定性。"""
 
 import warnings
 
-# lightgbm loads before anything that pulls in scikit-learn, ml4t.diagnostic included:
-# the first OpenMP runtime loaded wins the process, and the wrong order segfaults on
-# macOS ARM64.
+# lightgbm 必须先于任何会导入 scikit-learn 的库加载，包括 ml4t.diagnostic：
+# 进程会使用最先加载的 OpenMP runtime；在 macOS ARM64 上，加载顺序错误会导致程序崩溃。
 import lightgbm as lgb
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 from ml4t.diagnostic.metrics import cross_sectional_ic_series
 
-# LightGBM records synthetic feature names when fitted on an array with an eval_set,
-# and sklearn then warns at every predict on an array that has none to compare. One
-# message, not the category: the fit and the predictions are unaffected.
+# LightGBM 在带 eval_set 的数组上拟合时会记录合成特征名；之后对不含可比较特征名的数组进行 predict 时，sklearn 会反复发出警告。仅屏蔽这条具体消息，不屏蔽整个警告类别，因为模型拟合和预测不受影响。
 warnings.filterwarnings(
     "ignore",
     message="X does not have valid feature names",
@@ -67,8 +72,8 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLOR_CYCLER, show_with_alt
 
 # %% tags=["parameters"]
-# Above the assignment: papermill drops a parameters line whose comment contains an `=`.
-MAX_SYMBOLS = 0  # the full universe
+# 将解释放在变量声明之前：如果参数行的行尾注释包含 `=`，papermill 会丢弃该参数行。
+MAX_SYMBOLS = 0  # 使用完整资产范围
 SEED = 42
 
 
@@ -76,7 +81,9 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 2. Load Data
+# <a id="2-load-data"></a>
+#
+# ## 2. 加载数据
 
 # %%
 mds = load_modeling_dataset("etfs", "fwd_ret_21d", max_symbols=MAX_SYMBOLS)
@@ -84,7 +91,7 @@ df = mds.dataset.to_pandas()
 date_col = mds.date_col
 FEATURE_COLS = mds.feature_names
 
-# Use first walk-forward fold
+# 使用第一个 walk-forward 折
 split = mds.splits[0]
 train_mask = (df[date_col] >= split["train_start"]) & (df[date_col] <= split["train_end"])
 test_mask = (df[date_col] >= split["val_start"]) & (df[date_col] <= split["val_end"])
@@ -94,13 +101,13 @@ y_train = df.loc[train_mask, mds.label_col].values
 X_test = df.loc[test_mask, FEATURE_COLS].values
 y_test = df.loc[test_mask, mds.label_col].values
 
-# Drop NaN labels
+# 删除 NaN 标签
 train_valid = np.isfinite(y_train)
 test_valid = np.isfinite(y_test)
 X_train, y_train = X_train[train_valid], y_train[train_valid]
 X_test, y_test = X_test[test_valid], y_test[test_valid]
 
-# Test dates and symbols for cross-sectional IC
+# 保留测试日期和标的，用于计算横截面 IC
 test_entity_col = mds.entity_cols[0]
 dates_test = df.loc[test_mask, date_col].values[test_valid]
 symbols_test = df.loc[test_mask, test_entity_col].values[test_valid]
@@ -124,11 +131,11 @@ def cross_sectional_ic_mean(y_true, y_pred, dates, symbols):
 print(f"ETFs: {len(X_train):,} train / {len(X_test):,} test ({len(FEATURE_COLS)} features)")
 
 # %% [markdown]
-# ## 3. Demonstration 1: Similar Predictions, Different Explanations
+# <a id="3-demonstration-1-similar-predictions-different-explanations"></a>
 #
-# Two samples with nearly identical predictions can have entirely
-# different SHAP profiles: the model arrived at the same answer
-# through different reasoning paths.
+# ## 3. 演示 1：预测相似，解释不同
+#
+# 两个预测结果几乎相同的样本，可能具有完全不同的 SHAP 分布：模型可能通过不同的推理路径得到了相同答案。
 
 # %%
 model = lgb.LGBMRegressor(n_estimators=100, max_depth=4, random_state=SEED, verbose=-1)
@@ -139,14 +146,14 @@ shap_values = explainer.shap_values(X_test)
 predictions = model.predict(X_test)
 
 # %%
-# Find pairs with similar predictions but different SHAP
+# 查找预测相似、但 SHAP 解释不同的样本对
 n_samples = min(500, len(predictions))
 prediction_diffs = np.abs(predictions[:n_samples, None] - predictions[None, :n_samples])
 shap_diffs = np.sqrt(
     ((shap_values[:n_samples, None, :] - shap_values[None, :n_samples, :]) ** 2).sum(axis=2)
 )
 
-# Use generous thresholds: prediction diff in bottom 25%, SHAP diff in top 75%
+# 使用宽松阈值：预测差异位于最低 25%，SHAP 差异位于最高 75%
 pred_threshold = np.percentile(prediction_diffs[prediction_diffs > 0], 25)
 shap_threshold = np.percentile(shap_diffs[shap_diffs > 0], 75)
 
@@ -187,22 +194,17 @@ else:
 instability_df.head(10)
 
 # %% [markdown]
-# **Interpretation**: SHAP explanations are not unique. The same prediction
-# can be reached through different feature contribution paths. When instability
-# pairs are found, the top-three SHAP contributors can differ completely even
-# when predictions agree to within fractions of a percent. For production
-# deployment, report confidence intervals on feature importance rather than
-# point estimates.
+# **解读**：SHAP 解释并非唯一。同一个预测可以通过不同的特征贡献路径得出。在不稳定样本对中，即使预测值相差不到百分之几，SHAP 贡献排名前三的特征也可能完全不同。面向生产部署时，应报告特征重要性的置信区间，而非点估计。
 
 # %% [markdown]
-# ## 4. Demonstration 2: Rashomon Effect Across Model Families
+# <a id="4-demonstration-2-rashomon-effect-across-model-families"></a>
 #
-# Models with similar predictive performance can attribute predictions
-# to different features. We compare three LightGBM seeds plus a
-# Random Forest to demonstrate cross-architecture disagreement.
+# ## 4. 演示 2：不同模型家族之间的 Rashomon 效应
+#
+# 预测表现相似的模型，可能将预测归因于不同特征。我们比较三个不同随机种子的 LightGBM 模型和一个 Random Forest，以展示不同架构间的分歧。
 
 # %%
-# Stochastic training, so different seeds give different models.
+# 训练具有随机性，因此不同随机种子会得到不同模型。
 _lgb_kw = dict(
     n_estimators=200,
     max_depth=6,
@@ -242,22 +244,17 @@ rashomon_df = pl.DataFrame(model_results)
 rashomon_df
 
 # %% [markdown]
-# Read the table by the spread rather than by any single value. The three
-# LightGBM seeds differ only in their random seed, and they span a wider range
-# than separates any of them from the Random Forest, which lands inside that
-# span. Changing the seed therefore moves validation IC by more than changing
-# the model family does here. The Rashomon point holds in either direction:
-# similar predictive performance, different feature attributions.
+# 解读表格时应关注数值分布，而非单个数值。三个 LightGBM 模型仅随机种子不同；它们之间的范围大于它们与 Random Forest 的差距，而后者的结果也落在这一范围内。因此，在本例中，仅改变随机种子造成的验证 IC 变化，大于改变模型家族造成的变化。Rashomon 效应可从两个方向表述：预测表现相似，特征归因不同。
 
 # %%
-# Show top-5 features per model
+# 显示各模型的重要性排名前 5 的特征
 for i, (name, _) in enumerate(model_configs):
     order = np.argsort(importance_arrays[i])[::-1][:5]
     top5 = [(FEATURE_COLS[idx], round(importance_arrays[i][idx], 4)) for idx in order]
     print(f"{name}: {', '.join(f'{f} ({v})' for f, v in top5)}")
 
 # %%
-# Grouped bar chart comparing SHAP importance profiles
+# 使用分组柱状图比较 SHAP 重要性分布
 fig, ax = plt.subplots(figsize=(12, 5))
 n_feat = min(10, len(FEATURE_COLS))
 top_feats_idx = np.argsort(importance_arrays[0])[::-1][:n_feat]
@@ -265,7 +262,7 @@ feat_names = [FEATURE_COLS[idx] for idx in top_feats_idx]
 
 x = np.arange(n_feat)
 width = 0.2
-colors = COLOR_CYCLER[:4]  # four distinct categorical hues (blue, amber, copper, green)
+colors = COLOR_CYCLER[:4]  # 四种可区分的类别色（蓝色、琥珀色、铜色、绿色）
 
 for i, (name, _) in enumerate(model_configs):
     vals = [importance_arrays[i][idx] for idx in top_feats_idx]
@@ -283,36 +280,29 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: Features that rank highly across all four models
-# (both GBM and Random Forest) are more likely to reflect genuine data
-# structure. Features that only one family highlights may reflect
-# architecture-specific fitting patterns. When SHAP attributions
-# drive downstream decisions, validate across model specifications.
+# **解读**：在全部四个模型（GBM 和 Random Forest）中都排名靠前的特征，更可能反映了真实的数据结构。仅被一个模型家族强调的特征，可能反映了架构特定的拟合模式。当 SHAP 归因用于下游决策时，应在不同模型设定间进行验证。
 
 # %% [markdown]
-# ## 5. Stakeholder Guidance
+# <a id="5-stakeholder-guidance"></a>
 #
-# | Audience | Recommended Explanation | Key Caveat |
+# ## 5. 面向不同利益相关方的建议
+#
+# | 对象 | 建议采用的解释 | 主要注意事项 |
 # |----------|------------------------|------------|
-# | Risk Manager | SHAP summary plot | Correlation $\neq$ causation |
-# | Trader | Feature importance rank | May vary with retraining |
-# | Regulator | Model documentation | Include confidence intervals |
-# | Quant Researcher | Full SHAP + interactions | Check stability across seeds |
+# | 风险经理 | SHAP 汇总图 | 相关 $\neq$ 因果 |
+# | 交易员 | 特征重要性排名 | 可能随重新训练而变化 |
+# | 监管者 | 模型文档 | 应包含置信区间 |
+# | 量化研究员 | 完整 SHAP 及交互分析 | 检查不同随机种子下的稳定性 |
 
 # %% [markdown]
-# ## 6. Key Takeaways
+# <a id="6-key-takeaways"></a>
 #
-# 1. **Explanation instability**: Samples with similar predictions can have
-#    different top SHAP contributors: the same output is reachable through
-#    different feature-contribution paths.
+# ## 6. 要点总结
 #
-# 2. **Rashomon effect**: Models with different architectures or random seeds
-#    attribute predictions to different features, so SHAP explanations reflect
-#    model-specific fitting patterns, not ground truth about the data.
+# 1. **解释不稳定性**：预测相似的样本可能有不同的 SHAP 主要贡献特征；同一输出可以通过不同的特征贡献路径得出。
 #
-# 3. **Best practices**: Report confidence intervals on feature importance,
-#    check stability across random seeds and model architectures, and never
-#    claim SHAP proves causation.
+# 2. **Rashomon 效应**：架构或随机种子不同的模型可能将预测归因于不同特征；因此 SHAP 解释反映的是模型特定的拟合模式，而非数据的真实规律。
 #
-# **Next**: See `08_shap_analysis` for SHAP fundamentals and drift detection,
-# or Section 12.5 in the chapter text for the theoretical framework.
+# 3. **最佳实践**：报告特征重要性的置信区间，检查不同随机种子和模型架构间的稳定性，且切勿声称 SHAP 可以证明因果关系。
+#
+# **下一步**：SHAP 基础和漂移检测见 `08_shap_analysis`；理论框架见本章正文第 12.5 节。

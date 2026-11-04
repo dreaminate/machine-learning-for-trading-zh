@@ -14,51 +14,47 @@
 # ---
 
 # %% [markdown]
-# # Panel Features
+# <a id="panel-features"></a>
 #
-# **Chapter 9 | Section 9.6**
+# # 面板特征
 #
-# **Docker image**: `ml4t`
+# **第 9 章 | 第 9.6 节**
 #
-# Every feature so far has been computed from one series. This notebook computes features that
-# need two or more, and they come in two shapes that have almost nothing to do with each other
-# beyond both requiring a panel.
+# **Docker 镜像**：`ml4t`
 #
-# A **pairwise** feature reads two price series and asks whether a combination of them is
-# stationary when neither is. That is the cointegration question, and its output is a spread, a
-# hedge ratio, and a speed of reversion.
+# 目前为止的每个特征都由一个序列计算得到。本 Notebook 则计算需要两个或更多序列的特征；这些特征分为两类，
+# 除了都需要面板数据外，几乎没有共同之处。
 #
-# A **cross-sectional** feature reads one quantity across many assets on the same date and
-# replaces its level with its position among them. An annualized volatility of a quarter means
-# one thing for a Treasury fund and another for an energy fund, and a rank says which of the
-# two a reader is looking at without needing to know.
+# **成对特征**读取两个价格序列，并检验它们的某种组合是否平稳，即便两个序列本身都不平稳。这就是协整问题，
+# 其输出包括价差、对冲比率和均值回复速度。
 #
-# **Learning objectives**
+# **横截面特征**读取同一日期多个资产的某一指标，并用该指标在资产间的相对位置替代其绝对水平。同一个季度
+# 年化波动率对国债基金和能源基金的含义不同；通过排序，读者无须知道具体数值，也能判断两者的相对位置。
 #
-# - Test a pair for cointegration two ways and read what it means when the two disagree.
-# - Estimate a hedge ratio that changes over time with a Kalman filter, and see where it
-#   differs from the single number a full-sample regression gives.
-# - Estimate a mean-reversion half-life on a first block and use it to size the window a
-#   trading signal is computed over, so the window length is not chosen with future data.
-# - Convert a temporal feature into a cross-sectional rank and a benchmark-relative value, and
-#   say which of the two a downstream model wants.
-# - Aggregate a per-asset regime measure across a universe without ranking each asset against
-#   its own future.
+# **学习目标**
 #
-# **Book reference**
+# - 用两种方法检验一对序列是否协整，并解读两种方法结果不一致的含义。
+# - 使用 Kalman 滤波器估计随时间变化的对冲比率，并比较它与全样本回归给出的单个数值。
+# - 在第一个数据块上估计均值回复半衰期，并据此确定交易信号所用窗口长度，避免利用未来数据选择窗口。
+# - 将时序特征转换为横截面排名和相对于基准的数值，并说明下游模型应采用哪一种。
+# - 在资产池内聚合各资产的市场状态指标，同时避免用每个资产自身的未来数据进行排序。
 #
-# Chapter 9, Section 9.6 (Cross-sectional and panel features).
+# **书中对应内容**
 #
-# **Prerequisites**
+# 第 9 章第 9.6 节（横截面与面板特征）。
 #
-# `04_kalman_filter` for the recursion the hedge ratio uses. `11_hmm_regimes` for the regime
-# measures the last section aggregates.
+# **前置条件**
+#
+# 先阅读 `04_kalman_filter`，了解对冲比率所用的递推方法；再阅读 `11_hmm_regimes`，了解本 Notebook 最后一节
+# 要聚合的市场状态指标。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Panel features - cointegrated pairs, cross-sectional ranks and universe aggregates."""
+"""面板特征：协整配对、横截面排名和资产池聚合指标。"""
 
 import warnings
 
@@ -81,15 +77,15 @@ from data import load_etfs
 from utils.style import COLORS, FIGSIZE, show_with_alt
 
 with warnings.catch_warnings():
-    # filterpy carries an invalid escape sequence in a docstring, which Python reports the first
-    # time it byte-compiles the module and never again. Nothing about the filter is affected.
+    # filterpy 的 docstring 中包含无效转义序列；Python 第一次将该模块编译为字节码时会报告，之后不再提示。
+    # 这一问题不会影响滤波器本身。
     warnings.simplefilter("ignore", SyntaxWarning)
     from filterpy.kalman import KalmanFilter
 
 # %% tags=["parameters"]
 START_DATE = "2015-01-01"
 END_DATE = "2024-12-31"
-MAX_SYMBOLS = 0  # zero loads every symbol in the universe
+MAX_SYMBOLS = 0  # 设为 0 时加载资产池中的所有标的
 SIGNIFICANCE = 0.05
 TRAIN_FRACTION = 0.5
 ENTRY_THRESHOLD = 2.0
@@ -102,12 +98,12 @@ REGIME_WINDOW = 252
 SESSIONS_PER_YEAR = 252
 
 # %% [markdown]
-# ## The universe
+# <a id="the-universe"></a>
 #
-# The ETF universe, because a pair needs two series whose relationship has a reason behind it
-# and exchange-traded funds come with the reason written on them. The pair used through the
-# first half is an energy sector fund against a crude oil fund, and the fallback pair for a
-# reduced fixture is two broad equity funds.
+# ## 资产池
+#
+# 此处使用 ETF 资产池，因为成对分析需要选择关系有经济依据的两个序列，而交易型基金本身就标明了其投资对象。
+# 上半部分使用能源板块基金与原油基金构成的配对；若测试数据较少，则退回使用两只广泛股票指数基金。
 
 # %%
 universe = load_etfs().filter(
@@ -122,7 +118,7 @@ DEPENDENT, INDEPENDENT = ("XLE", "USO") if {"XLE", "USO"} <= available else ("SP
 
 
 def pair_frame(dependent: str, independent: str) -> pd.DataFrame:
-    """Closing prices of two symbols on the sessions both traded, indexed by date."""
+    """返回两个标的共同交易时段的收盘价，并以日期作为索引。"""
     columns = []
     for symbol, name in ((dependent, "dependent"), (independent, "independent")):
         columns.append(
@@ -146,23 +142,19 @@ print(f"Sessions used to estimate before any signal is taken: {train_end:,}")
 display(pair.tail(3))
 
 # %% [markdown]
-# ## Two tests for one question
+# <a id="two-tests-for-one-question"></a>
 #
-# Two price series are **cointegrated** when some fixed combination of them is stationary even
-# though neither of them is. That is a stronger statement than correlation and a different one:
-# two series can move together every day and drift apart without limit over years, and it is
-# the drift that decides whether a spread between them comes back.
+# ## 用两种方法检验同一个问题
 #
-# The two standard tests reach the question differently. **Engle-Granger** regresses one series
-# on the other and tests the residual for a unit root, so it takes one of the two as the
-# dependent variable and gives a different answer if the roles are swapped. **Johansen** treats
-# the pair as a system and tests how many stationary combinations exist, which is symmetric in
-# the two series and extends past two of them.
+# 两个价格序列**协整**，是指它们的某种固定组合平稳，即使两个序列本身都不平稳。这比相关性更强，也回答了
+# 不同的问题：两个序列可以每天同步变动，却在多年中无限漂离；而决定它们之间价差是否会回复的，正是这种漂移。
 #
-# Both are run on the whole sample here, and that is the correct thing for what they are being
-# used for. Whether a pair is worth trading is a question asked before any trading, out of the
-# history available at that point; the answer is not a feature and does not enter a design
-# matrix. What must not use the whole sample is anything the signal below reads.
+# 两种标准检验采用不同方法回答这一问题。**Engle-Granger 检验**将一个序列对另一个序列进行回归，并对残差
+# 进行单位根检验；因此它将其中一个序列视为因变量，交换两个序列的角色会得到不同结果。**Johansen 检验**
+# 将这对序列视为一个系统，检验其中存在多少个平稳组合；该方法对两个序列是对称的，也可以扩展到两个以上序列。
+#
+# 此处在整个样本上运行两种检验，这对于它们当前的用途是恰当的。是否值得交易某一配对，应根据当时可得的历史
+# 数据在交易前进行判断；答案不是特征，也不会进入设计矩阵。下方信号所读取的任何内容都不得使用整个样本。
 
 # %%
 statistic, p_value, _ = coint(pair["dependent"], pair["independent"], trend="c")[:3]
@@ -206,37 +198,32 @@ print(
 )
 
 # %% [markdown]
-# This pair is the lesson rather than the demonstration. An energy sector fund and a crude oil
-# fund are related by something a reader can state in a sentence, and neither test calls them
-# cointegrated over this sample. The reason is visible in the funds: one holds equity in companies
-# whose earnings depend on the oil price, the other holds futures and pays to roll them, and a
-# roll cost accumulates as a drift that no fixed combination removes.
+# 这组配对的结果本身就是一课，而非成功示例。能源板块基金和原油基金之间的经济联系可以用一句话说明，但在
+# 此样本中，两种检验都没有判定它们协整。原因可以从基金持仓中看出：一只持有收益受油价影响的公司股权，
+# 另一只持有期货合约并需要展期；展期成本会逐步累积成漂移，没有任何固定组合能将其消除。
 #
-# The implied hedge ratio printed above is a good place to see what a rejected test means. It is
-# far from the regression's, and on a pair where no stationary combination is found the leading
-# eigenvector is not estimating one: it is the least badly behaved direction in a system that has
-# no well behaved one, and its ratio is not a number to hold a position on.
+# 上方打印的隐含对冲比率，能很好地说明检验未通过意味着什么。它与回归得到的比率相差很大；当一组序列不存在
+# 平稳组合时，主特征向量估计的并非此类组合，而是在一个不存在良好方向的系统中，找出表现最不差的方向。其
+# 比率不应作为持仓依据。
 #
-# The mechanics below are worth working through anyway, because every step still computes and
-# every step's output says something about a pair that fails.
+# 即便如此，下方的计算过程仍值得学习，因为每一步都会产生结果，且即便对于未通过检验的配对，每一步的输出
+# 仍能说明问题。
 
 # %% [markdown]
-# ## Two hedge ratios
+# <a id="two-hedge-ratios"></a>
 #
-# The spread needs a ratio: how many units of one series to hold against one unit of the other.
-# A regression over the whole sample gives one number and a filter gives a series, and the
-# difference between them is not a matter of preference.
+# ## 两种对冲比率
 #
-# The regression is fitted on everything, which makes its ratio unavailable at every date
-# except the last. It is reported because it is the number the cointegration test used, and its
-# spread is what the stationarity test below is run on.
+# 计算价差需要一个比率：持有一个序列的一个单位时，应对冲另一个序列的多少单位。全样本回归给出一个数值，
+# 而滤波器给出一个序列；两者之间的区别并非主观偏好。
 #
-# The **Kalman filter** treats the intercept and the ratio as a two-dimensional state following
-# a random walk and updates it one session at a time. Its estimate at session $t$ has seen
-# sessions up to $t$ and no more, which is what a hedge ratio has to be if a position is taken
-# on it. The two parameters that decide its behavior are the measurement noise and the process
-# noise, and their ratio is the whole tuning: a larger process noise lets the ratio move faster
-# and tracks a genuine structural change sooner, at the cost of chasing noise.
+# 回归在整个样本上拟合，因此其比率在除最后一个日期外的任何时点都不可用。此处仍报告该数值，因为协整检验
+# 使用的就是它；下方的平稳性检验也针对该回归得到的价差进行。
+#
+# **Kalman 滤波器**将截距和比率视为遵循随机游走的二维状态，并逐个交易时段更新。在时段 $t$ 得到的估计值
+# 只使用截至 $t$ 的数据，这正是据以建仓的对冲比率必须满足的条件。决定滤波器行为的两个参数是测量噪声和
+# 过程噪声，它们的比值决定整体调节方式：增大过程噪声会让比率变动更快，更早跟踪真实结构变化，但也更容易
+# 追随噪声。
 
 # %%
 MEASUREMENT_NOISE = 1e-3
@@ -252,7 +239,7 @@ adf_statistic, adf_p_value = adfuller(pair["spread_static"], autolag="AIC")[:2]
 def kalman_hedge_ratio(
     dependent: np.ndarray, independent: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Filter an intercept and a hedge ratio forward, one session at a time."""
+    """逐个交易时段向前滤波，估计截距和对冲比率。"""
     filter_ = KalmanFilter(dim_x=2, dim_z=1)
     filter_.F = np.eye(2)
     filter_.x = np.array([[0.0], [1.0]])
@@ -286,27 +273,25 @@ print(
 )
 
 # %% [markdown]
-# ## How fast the spread comes back
+# <a id="how-fast-the-spread-comes-back"></a>
 #
-# Fit an autoregression of order one to the spread and the coefficient says what fraction of a
-# deviation is still there one session later. Written as a change,
+# ## 价差回复的速度
+#
+# 对价差拟合一阶自回归模型，其系数表示一个交易时段后偏离量中仍保留的比例。以变化量表示为：
 #
 # $$\Delta s_t = \alpha + \phi\, s_{t-1} + \varepsilon_t$$
 #
-# a negative $\phi$ means the spread is pulled back toward its level, and the **half-life** is
-# the number of sessions over which half of a deviation is expected to have gone:
-# $-\ln 2 / \ln(1 + \phi)$. A non-negative $\phi$ says the spread is not being pulled anywhere
-# and there is no half-life to report.
+# $\phi$ 为负表示价差会向其水平回复；**半衰期**是预期偏离量减半所需的交易时段数：
+# $-\ln 2 / \ln(1 + \phi)$。若 $\phi$ 非负，则价差不会向任何方向回复，也就没有半衰期可报告。
 #
-# The half-life is used below to choose the window the trading signal's mean and standard
-# deviation are computed over, which is why it is estimated on the first `TRAIN_FRACTION` of the
-# sample only. A window length chosen from the whole sample is a small leak and an easy one to
-# miss, because a length does not look like a parameter.
+# 下方会根据半衰期选择计算交易信号均值和标准差的窗口，因此这里只使用样本最前面的 `TRAIN_FRACTION` 比例
+# 数据估计半衰期。使用全样本选择窗口长度会造成轻微的数据泄漏，而且容易被忽略，因为窗口长度看起来不像一个
+# 参数。
 
 
 # %%
 def estimate_half_life(spread: pd.Series) -> float:
-    """Sessions over which half a deviation decays, from an autoregression of order one."""
+    """根据一阶自回归模型，估计偏离量减半所需的交易时段数。"""
     level = spread.dropna()
     change = level.diff().dropna()
     lagged = level.shift(1).dropna().loc[change.index]
@@ -328,23 +313,20 @@ print(f"Half-life on the whole sample, for comparison only: {half_life_full:.1f}
 print(f"Signal window, twice the first block's half-life: {LOOKBACK} sessions")
 
 # %% [markdown]
-# The two half-lives differ, and the gap between them is how far the window length would have
-# moved. Neither is more correct as an estimate. The first is the only one available at the
-# moment the window has to be chosen.
+# 两个半衰期估计值并不相同，而它们之间的差异正是窗口长度会变化的幅度。作为估计值，两者都没有更正确；但
+# 只有第一个是在必须选择窗口长度时能够获得的数值。
 
 # %% [markdown]
-# ## From spread to position
+# <a id="from-spread-to-position"></a>
 #
-# The signal is the spread measured against its own recent history: subtract a rolling mean,
-# divide by a rolling standard deviation, and the result is in units of its own variability. A
-# spread `ENTRY_THRESHOLD` standard deviations below its recent mean is an entry on the long
-# side, meaning long the dependent series and short `hedge_ratio` units of the other, and the
-# position is held until the spread crosses back through the mean.
+# ## 从价差到持仓
 #
-# Both the mean and the standard deviation are rolling and both use the window chosen above, so
-# every value is available on its own session. The position is stepped forward one session at a
-# time rather than computed with a vector operation, because it depends on its own previous
-# value: an entry that has not yet reverted stays open.
+# 信号是价差相对于近期历史的度量：先减去滚动均值，再除以滚动标准差，结果以价差自身的波动为单位。若价差
+# 低于近期均值 `ENTRY_THRESHOLD` 个标准差，就建立多头方向的仓位，即做多因变量序列，并做空另一个序列的
+# `hedge_ratio` 个单位；持仓直到价差向上穿过均值为止。
+#
+# 均值和标准差都是滚动计算的，并且都使用上方选定的窗口，因此每个值在对应交易时段都已可用。持仓按交易时段
+# 逐步向前计算，而非用向量运算一次性算出，因为当前持仓取决于上一时段的持仓：尚未回复的入场信号会继续保持。
 
 # %%
 rolling_mean = pair["spread"].rolling(LOOKBACK).mean()
@@ -425,31 +407,28 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## What the position would have returned
+# <a id="what-the-position-would-have-returned"></a>
 #
-# What was held over session $t$ is one share of the dependent fund against $\beta_{t-1}$ shares
-# of the other, because $\beta_{t-1}$ is the ratio the filter had produced by the previous close.
-# Its profit in dollars is the two price changes weighted by those holdings:
+# ## 持仓收益如何计算
+#
+# 在交易时段 $t$ 持有的是一份因变量基金，以及 $\beta_{t-1}$ 份另一只基金，因为 $\beta_{t-1}$ 是滤波器
+# 截至前一交易日收盘时得到的比率。以美元计的利润，是两只基金的价格变化分别乘以相应持仓后求和：
 #
 # $$\Delta P_t - \beta_{t-1}\, \Delta Q_t$$
 #
-# and to express it as a return it is divided by what holding both legs committed, which is the
-# value of one share of the first plus $|\beta_{t-1}|$ shares of the second.
+# 若要将其表示为收益率，则需除以两条腿所占用的资金，即一份第一只基金的价值加上
+# $|\beta_{t-1}|$ 份第二只基金的价值。
 #
-# That is deliberately not the first difference of the `spread` column. The spread at $t$ is
-# defined with $\beta_t$, so differencing it mixes the session's price moves with the change in
-# the ratio itself, and a holder cannot rebalance at a ratio they only learn at that session's
-# close. The two agree only where the filtered ratio is flat.
+# 这里有意不使用 `spread` 列的一阶差分。时段 $t$ 的价差由 $\beta_t$ 定义，因此对其求差分会将该时段的价格
+# 变化与比率自身的变化混在一起；持仓者也无法在该时段收盘时才得知的比率上重新平衡。只有在滤波比率保持不变
+# 时，两种计算才会一致。
 #
-# It is also not the difference of the two funds' returns. That quantity is the profit of equal
-# dollar amounts in the two legs, which is a hedge in money rather than in shares, and it uses no
-# estimated ratio at all. Which of the two a strategy wants is a choice; reporting one while
-# having estimated the other is not.
+# 此处也不使用两只基金收益率之差。收益率之差表示两条腿投入相同金额时的利润，即按资金而非份额进行对冲，
+# 完全不使用估计比率。策略应采用哪一种是可以选择的；但估计一种却报告另一种则不可以。
 #
-# Three limits, all structural rather than fixable here. No transaction costs and no slippage are
-# charged, and a spread strategy trades often enough to be sensitive to both. The short leg is
-# assumed available at no borrowing cost. And the pair was chosen by looking at the same history,
-# which the screening section takes up.
+# 这里有三个结构性局限，无法在本节中消除。计算未计入交易成本和滑点，而价差策略的交易频率较高，因此会受
+# 两者显著影响；假设可以无借券成本地做空；此外，选择配对时使用了同一段历史数据，下方的筛选部分会进一步
+# 讨论这个问题。
 
 # %%
 evaluated = pair.index >= pair.index[train_end]
@@ -481,31 +460,25 @@ display(
 )
 
 # %% [markdown]
-# The entry count is the number to read, and it is the section's conclusion. A half-life of
-# months sets a window of about a year, a band that wide is crossed rarely, and the result is a
-# position that opens a couple of times across the evaluated years and is then held for more than
-# half of their sessions. That is not
-# a mean-reversion strategy; it is a slow directional bet on a spread, which is what the
-# cointegration tests said would happen when they declined to find a stationary combination.
+# 入场次数是值得关注的数值，也是本节的结论。以数月的半衰期为依据，会选出约一年的窗口；如此宽的区间很少
+# 被突破，因此在评估年份中只开仓数次，随后持有超过一半的交易时段。这并非均值回复策略，而是对价差进行
+# 缓慢的方向性押注；协整检验未能找到平稳组合时，结果正说明了这一点。
 #
-# The return is therefore not evidence about the method. It is one draw from as many trades as the
-# entry count reports. The
-# drawdown is the one figure here worth carrying: it is what a position of that duration exposed
-# a holder to while waiting for a reversion the spread had no mechanism to deliver.
+# 因此，这个收益并不能作为方法有效的证据；它只是与入场次数相同数量的交易中得到的一次结果。值得关注的
+# 数值是回撤：它反映了持仓者在等待价差回复期间所承受的风险，而价差本身并无机制保证会回复。
 
 # %% [markdown]
-# ## Screening, and what a screen costs
+# <a id="screening-and-what-a-screen-costs"></a>
 #
-# Six candidate pairs, each with a stated reason to be related, run through the same two tests.
-# The table is the point of the section: a reason is not evidence, and the two tests do not
-# always agree.
+# ## 筛选及其代价
 #
-# The screen also carries a cost that the table cannot show. Testing six pairs at the same
-# level and reporting whichever passes makes the reported level wrong, because the chance that
-# at least one of six independent tests rejects a true null is far above the level of any one of
-# them. What follows from that is not a correction to apply here but a rule for reading: a pair
-# that passes a screen has cleared a lower bar than a pair tested on its own, and its spread
-# needs to hold up on data the screen did not see.
+# 对六组候选配对都给出了它们可能相关的理由，并使用相同的两种检验进行评估。本节的重点在于这张表：提出
+# 理由不等于提供证据，而且两种检验的结果并不总是一致。
+#
+# 筛选还有一项表格无法展示的代价。在相同显著性水平上检验六组配对，再报告其中通过检验的配对，会导致报告
+# 的显著性水平失真：六个独立检验中至少一个错误拒绝真实零假设的概率，远高于任何单个检验的显著性水平。
+# 因此，此处不对结果进行校正，而是给出解读原则：通过筛选的配对，其通过的门槛低于单独检验的配对；还需
+# 在筛选未使用的数据上验证其价差是否稳定。
 
 # %%
 CANDIDATE_PAIRS = [
@@ -557,29 +530,25 @@ print(
 )
 
 # %% [markdown]
-# Read the two counts printed under the table first. Over this sample no pair clears the
-# Engle-Granger test at the stated level, and one pair is called cointegrated by Johansen alone.
-# Six pairs with a stated reason, one weak signal: that is the result, and it is more useful than
-# a table of successes would have been, because the reasons were not bad ones.
+# 先看表格下方打印的两个计数。在此样本中，没有任何配对在给定水平上通过 Engle-Granger 检验；有一组配对
+# 仅被 Johansen 检验判定为协整。六组有明确理由的配对中只有一个弱信号：这就是结果。相比一张报告成功配对
+# 的表格，该结果更有用，因为这些配对的选择理由本身并无明显问题。
 #
-# The half-life column decides something different from whether the relationship exists. A
-# half-life of a few sessions leaves room to enter and exit inside the reversion. Every half-life
-# here is measured in months, and the shortest of them still holds a position through a quarter in
-# which the relationship may have changed for reasons no test on past data can see. A pair needs
-# both: a spread that reverts, and reversion fast enough to trade.
+# 半衰期列回答的问题不同于关系是否存在。若半衰期只有几个交易时段，就有机会在价差回复过程中入场和离场。
+# 但此处所有半衰期都以月计，即使最短的一组，持仓也会跨越一个季度；期间关系可能已经因过去数据检验无法
+# 识别的原因而发生变化。配对需要同时满足两个条件：价差会回复，且回复速度足以进行交易。
 
 # %% [markdown]
-# ## The same features as library expressions
+# <a id="the-same-features-as-library-expressions"></a>
 #
-# The pairwise work above is written out with statsmodels and numpy, one pair at a time.
-# `ml4t-engineer` supplies the rolling versions as Polars expressions, which is the form a
-# pipeline over many pairs wants: `rolling_correlation` and `beta_to_market` read return
-# columns, `co_integration_score` reads price columns, and `correlation_regime_indicator` reads
-# a correlation column and emits flags for its level.
+# ## 程序库表达式也能生成相同特征
 #
-# What these are not is a replacement for the tests above. A rolling score computed over a
-# window is a description of that window, and cointegration is a statement about a relationship
-# holding over a long sample. The two answer different questions.
+# 上方的成对分析使用 statsmodels 和 numpy 逐对实现。`ml4t-engineer` 提供了对应的滚动 Polars 表达式，适合
+# 在多个配对上运行的流水线：`rolling_correlation` 和 `beta_to_market` 读取收益列，`co_integration_score`
+# 读取价格列，而 `correlation_regime_indicator` 读取相关性列，并根据其水平输出标记。
+#
+# 这些表达式不能替代上方的检验。基于滚动窗口计算的分数描述的是该窗口，而协整则说明一种关系是否能在较长
+# 样本中保持；两者回答的问题不同。
 
 # %%
 LIBRARY_PAIR = ("GLD", "SLV") if {"GLD", "SLV"} <= available else (DEPENDENT, INDEPENDENT)
@@ -612,24 +581,20 @@ display(
 display(library.select(pl.col("^corr_regime.*$")).mean())
 
 # %% [markdown]
-# ## A level replaced by a position
+# <a id="a-level-replaced-by-a-position"></a>
 #
-# The second half of the notebook changes what a feature is computed over. Nothing here is a
-# rolling window: the operation reads one date across many assets and returns each asset's
-# standing among them on that date.
+# ## 用相对位置替代绝对水平
 #
-# Three versions of the same idea, and they are not interchangeable. A **rank** is an integer
-# position and is bounded by the number of assets, so it says nothing about how far apart the
-# assets are. A **percentile** divides the rank by the count, which makes a universe of ten
-# comparable with one of five hundred. A **z-score** subtracts the cross-sectional mean and
-# divides by the cross-sectional standard deviation, which keeps the distances and therefore
-# keeps the outliers, and on a date when one asset moved five times as far as the rest it is the
-# only one of the three that says so.
+# 本 Notebook 的后半部分改变了特征的计算维度。这里不使用滚动窗口；运算会读取某一日期多个资产的数据，并
+# 返回各资产在该日期的相对位置。
 #
-# None of the three uses a future date. That is worth stating because the causality question
-# looks the same as everywhere else in the chapter and has a different answer: a cross-sectional
-# operation reads across assets at one date, so it cannot look forward in time whatever else it
-# does.
+# 同一思路有三种形式，彼此不可互换。**排名**是整数位置，取值受资产数量限制，因此不说明资产间相差多远。
+# **百分位数**将排名除以资产数量，使由 10 个资产组成的资产池可与由 500 个资产组成的资产池进行比较。
+# **z 分数**先减去横截面均值，再除以横截面标准差；它保留了资产间距，也保留了离群值。因此，如果某个日期
+# 有一项资产的变动幅度是其他资产的五倍，三种形式中只有 z 分数能体现这一差异。
+#
+# 这三种形式都不使用未来日期。值得明确这一点，因为因果性问题看起来与本章其他内容相同，答案却不同：横截面
+# 运算只读取同一日期不同资产的数据，因此无论其他操作如何，都不会向未来读取信息。
 
 # %%
 RANK_SYMBOLS = ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "XLE", "XLF", "XLV"]
@@ -665,11 +630,9 @@ display(
 )
 
 # %% [markdown]
-# Read the snapshot's last two columns against each other. The percentiles are evenly spaced by
-# construction, one step per asset, whatever the momentum values were. The z-scores are not, and
-# where they bunch together the percentile has manufactured a distinction between assets that
-# were nearly identical. That is the trade: a rank is robust because it discards the distances,
-# and it is misleading for the same reason.
+# 对照快照中的最后两列进行解读。无论动量值如何，百分位数都是按构造均匀分布的，每项资产占一个位置；z 分数
+# 则不是如此。当 z 分数集中在一起时，百分位数却人为地将几乎相同的资产区分开来。这就是取舍所在：排名通过
+# 丢弃资产间距而变得稳健，也正因如此可能产生误导。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=FIGSIZE["dual_v"], sharex=True)
@@ -708,25 +671,21 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The rank in the lower panel holds for long stretches and then steps, which is a different
-# statistical object from the series it was computed from: a rolling standard deviation moves
-# every session, and its rank moves only when the ordering changes. A downstream model reading
-# the rank sees a step function, and one reading the raw volatility sees a continuous series.
-# Which is wanted depends on whether the question is how volatile an asset is or which assets
-# are the volatile ones.
+# 下方面板中的排名会长时间保持不变，然后跳变；这与其来源序列属于不同的统计对象。滚动标准差每个交易时段
+# 都会变化，而排名只有在资产顺序发生改变时才会变化。下游模型读取排名时看到的是阶梯函数，读取原始波动率时
+# 看到的则是连续序列。具体需要哪一种，取决于问题是要衡量某项资产有多大波动，还是要判断哪些资产波动较大。
 
 # %% [markdown]
-# ## A level replaced by a difference from a benchmark
+# <a id="a-level-replaced-by-a-difference-from-a-benchmark"></a>
 #
-# The other way to place a feature in context is to subtract a benchmark's version of it, which
-# keeps the units. Momentum minus the market's momentum is a momentum, in the same units, with
-# the part every asset shared removed. Volatility divided by the market's volatility is a
-# ratio, and above one says the asset moved more than the market did.
+# ## 用相对于基准的差值替代绝对水平
 #
-# How the benchmark enters the feature decides which of the two operations to use. A momentum is
-# a sum of returns and the market component is additive in it, so subtraction removes it. A
-# volatility is a scale and the market's stress multiplies it, so a ratio removes it and a
-# difference does not.
+# 将特征置于背景中的另一种方法，是减去基准的对应值，并保留原有单位。资产动量减去市场动量后，得到的仍是
+# 相同单位的动量，但移除了所有资产共同具有的部分。资产波动率除以市场波动率得到一个比率，大于 1 表示该
+# 资产的变动幅度超过市场。
+#
+# 基准如何进入特征，决定了应采用哪种运算。动量是收益之和，市场成分以加法形式加入，因此通过减法即可移除。
+# 波动率是一个尺度，市场压力会对其产生乘法影响，因此应使用比率消除市场因素，而非使用差值。
 
 # %%
 BENCHMARK = "SPY" if "SPY" in selected else selected[0]
@@ -787,28 +746,24 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The lower panel is the one that changes a reading. A ratio near one during a market-wide
-# selloff says this fund was no more volatile than everything else, which the absolute
-# volatility could not have said: that number was high because every number was high.
+# 下方面板改变了对结果的解读。市场普遍下跌期间，比率接近 1 表示该基金的波动率并不高于其他资产；绝对
+# 波动率无法说明这一点，因为当时所有资产的波动率都很高。
 
 # %% [markdown]
-# ## One measure aggregated across the universe
+# <a id="one-measure-aggregated-across-the-universe"></a>
 #
-# The last construction turns a per-asset regime measure into universe-level features. Three
-# aggregates, each answering a different question about the same date:
+# ## 在资产池内聚合一项指标
 #
-# - The **mean** stress across assets, which is the level.
-# - The **breadth**, the fraction of assets above a threshold, which distinguishes a few assets
-#   in trouble from all of them.
-# - The **dispersion**, the standard deviation across assets, which is low when everything moves
-#   together and high when the universe has split.
+# 最后一种构造方法将单个资产的市场状态指标转化为资产池级特征。三个聚合量分别回答关于同一日期的不同问题：
 #
-# The per-asset measure here is each asset's volatility ranked within a trailing window of
-# `REGIME_WINDOW` sessions, a stand-in for the filtered regime probability that
-# `11_hmm_regimes` produces. `rolling_rank` is what makes it a stand-in rather than a leak:
-# ranking each asset's volatility over its whole history would place today's value against
-# values from years that had not happened, and the resulting series would look like a regime
-# indicator while being unavailable on every date but the last.
+# - 资产间压力指标的**均值**，反映整体水平。
+# - **广度**，即超过某一阈值的资产比例，可用于区分只有少数资产承压，还是所有资产都承压。
+# - **离散程度**，即资产间的标准差；当所有资产同步变动时较低，当资产池出现分化时较高。
+#
+# 此处使用的单资产指标，是每项资产在过去 `REGIME_WINDOW` 个交易时段中的波动率排名，用以近似表示
+# `11_hmm_regimes` 生成的滤波市场状态概率。使用 `rolling_rank` 可避免数据泄漏：若根据每项资产的整个历史
+# 对其波动率排序，就会将今日数值与尚未发生年份的数据进行比较；所得序列看起来像市场状态指标，但除了最后
+# 一个日期外，在其他日期都无法获得。
 
 # %%
 STRESS_THRESHOLD = 0.7
@@ -880,45 +835,35 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Breadth and dispersion move against each other at the extremes, and that is the reason to
-# carry both. When everything is stressed the breadth is near one and there is nothing left for
-# the assets to disagree about, so the dispersion falls to near zero. A high dispersion is a
-# universe where some assets are under stress and others are not, which is a different
-# environment and not a milder version of the same one.
+# 广度和离散程度在极端情况下会反向变化，因此值得同时保留。当所有资产都承压时，广度接近 1，各资产之间
+# 几乎没有分歧，因此离散程度接近零。离散程度较高时，资产池中的部分资产承压，其他资产则没有；这是另一种
+# 市场环境，并非同一环境下程度较轻的情况。
 #
-# Both are computed from a trailing rank, so both are available on the session they describe.
-# What neither is, is a regime probability: a rank says where today sits among the last
-# `REGIME_WINDOW` sessions of the same asset, and a fitted model says how likely a state is
-# given everything observed. The aggregation mechanics are the same either way, which is what
-# this section is for.
+# 两者都根据过去窗口中的排名计算，因此在描述的交易时段都已可用。但两者都不是市场状态概率：排名表示今日
+# 在该资产过去 `REGIME_WINDOW` 个交易时段中的位置，而拟合模型表示基于全部观测数据得到的状态概率。无论
+# 使用哪一种指标，聚合方式相同；这正是本节要说明的内容。
 
 # %% [markdown]
-# ## Takeaways
+# <a id="takeaways"></a>
 #
-# 1. **Cointegration is a claim about drift, not about co-movement.** Two funds can track each
-#    other daily and still fail both tests, and one of the two funds carrying a roll cost is
-#    enough to do it. A stated economic reason is where a screen starts and not evidence: six
-#    pairs with good reasons produced no Engle-Granger rejection at the level used here.
-# 2. **Engle-Granger and Johansen can disagree, and the disagreement is information.** One takes
-#    a dependent variable and one treats the pair as a system. A pair only one of them rejects
-#    for is a pair whose relationship depends on how the question was asked.
-# 3. **A hedge ratio used to hold a position has to be filtered.** A regression over the whole
-#    sample gives one number that was unavailable on every date but the last. The Kalman
-#    recursion gives a series, and its process noise is the choice between tracking a real
-#    change and chasing noise.
-# 4. **A window length is a parameter and leaks like one.** The half-life that sizes the signal
-#    window is estimated on the first block only, because a length chosen from the whole sample
-#    is a leak that does not look like one.
-# 5. **Price the position that was held, not the column that was plotted.** The profit is the two
-#    price changes weighted by the previous session's holdings. Differencing a spread whose ratio
-#    moves adds the ratio's own change to it, and differencing the two funds' returns prices equal
-#    dollar amounts in each leg, which is a hedge in money and not the share ratio estimated.
-# 6. **Rank, percentile and z-score discard different things.** Ranks and percentiles throw away
-#    the distances between assets, which is what makes them robust and what makes them invent
-#    distinctions between assets that were nearly identical.
-# 7. **A cross-sectional operation cannot look forward, and a rank over an asset's own history
-#    can.** The first reads one date across assets. The second is the same word applied along
-#    time, where it needs a trailing window like every other temporal feature.
+# ## 要点
 #
-# **Previous**: `13_regime_as_feature` puts a regime column into a downstream model.
-# **Next**: `case_study_temporal_summary` collects what this chapter's notebooks produced.
+# 1. **协整描述的是漂移，而非共同变动。** 两只基金即使每天走势相似，仍可能无法通过两种检验；其中一只基金
+#    需要支付期货展期成本，就足以造成这一结果。筛选应从明确的经济理由开始，但理由本身不是证据：这里六组
+#    理由充分的配对都未能在既定水平上通过 Engle-Granger 检验。
+# 2. **Engle-Granger 和 Johansen 检验可能不一致，而这种分歧包含信息。** 一种检验指定因变量，另一种将
+#    配对视为一个系统。如果只有其中一种检验拒绝零假设，就说明该配对的关系会因问题的提法不同而改变。
+# 3. **用于持仓的对冲比率必须经过滤波。** 全样本回归只给出一个数值，除最后一天外，在其他日期都不可用。
+#    Kalman 递推则给出一个序列；过程噪声的设置决定模型是在跟踪真实变化，还是追随噪声。
+# 4. **窗口长度也是参数，也会造成数据泄漏。** 这里只根据第一个数据块估计半衰期，并用它确定信号窗口；
+#    如果依据全样本选取窗口长度，就会造成一种不易察觉的数据泄漏。
+# 5. **计算实际持仓的收益，而非绘制出来的价差列。** 利润是两只基金的价格变化分别乘以前一交易时段持仓后
+#    得出的。对比率会变化的价差求差分，会把比率自身变化也计入其中；对两只基金的收益求差，则表示每条腿
+#    投入相同金额进行对冲，而非按照估计出的份额比率对冲。
+# 6. **排名、百分位数和 z 分数舍弃的信息不同。** 排名和百分位数都会舍弃资产间的距离；这使它们更稳健，
+#    也会人为地区分原本几乎相同的资产。
+# 7. **横截面运算不会读取未来，而基于单个资产历史计算的排名会。** 前者读取一个日期的多个资产；后者虽
+#    使用了相同的“排名”概念，却沿时间轴计算，因此与其他时序特征一样，需要使用滚动窗口。
+#
+# **上一节**：`13_regime_as_feature` 将市场状态列用于下游模型。
+# **下一节**：`case_study_temporal_summary` 汇总本章各 Notebook 生成的内容。

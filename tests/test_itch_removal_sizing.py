@@ -1,13 +1,8 @@
-"""A delete removes what is left of an order, not what the order was added with.
+"""删除消息应移除订单剩余部分，而非订单最初添加的数量。
 
-`03_market_microstructure/03_itch_lob_analysis` builds order flow imbalance by hand from
-add and removal messages. ITCH `D` messages carry no share count, so their size has to be
-derived. Deriving it as the original add double counts any order that was partially filled
-or cancelled first, which inflates both sides of the imbalance.
+`03_market_microstructure/03_itch_lob_analysis` 会根据添加和移除消息手动构建订单流失衡。ITCH 的 `D` 消息不携带股数，因此必须推导其数量。若直接使用最初添加的数量，任何先部分成交或取消、再被删除的订单都会被重复计数，从而夸大失衡指标的两侧。
 
-The CI fixture cannot exercise this: its delete, cancel and execute reference numbers are
-disjoint, so no fixture order is ever partially removed and then deleted. The function is
-therefore read out of the notebook source and driven with frames that do cover it.
+CI 夹具无法覆盖此情况：其删除、取消和执行引用编号彼此不相交，因此夹具中的订单不会先被部分移除再删除。本测试从笔记本源码中读取该函数，并使用能够覆盖此情况的数据帧驱动它。
 """
 
 from __future__ import annotations
@@ -25,7 +20,7 @@ NOTEBOOK = REPO_ROOT / "03_market_microstructure" / "03_itch_lob_analysis.py"
 
 @pytest.fixture(scope="module")
 def enrich_removals() -> Any:
-    """The notebook's own `_enrich_removals`, compiled out of the source it ships."""
+    """从笔记本实际提供的源码中编译其 `_enrich_removals` 函数。"""
     tree = ast.parse(NOTEBOOK.read_text(encoding="utf-8"))
     functions = [
         node
@@ -78,8 +73,8 @@ def test_a_partially_filled_order_does_not_remove_more_than_it_added(enrich_remo
         ),
         _registry(),
     )
-    # Order 1 was added at 500 and filled for 300, so the delete takes the remaining 200.
-    # Sizing it at the original would have removed 800 from a 500-share order.
+    # 订单 1 最初添加 500 股，成交 300 股，因此删除消息移除剩余的 200 股。
+    # 若按原始数量计算，就会从 500 股的订单中移除 800 股。
     assert _removed_per_order(enriched) == {1: 500, 2: 300, 3: 100}
     delete = enriched.filter(
         (pl.col("order_reference_number") == 1) & (pl.col("event_type") == "delete")
@@ -88,7 +83,7 @@ def test_a_partially_filled_order_does_not_remove_more_than_it_added(enrich_remo
 
 
 def test_a_delete_only_frame_is_sized_from_the_registry(enrich_removals) -> None:
-    """`shares_removed` is absent entirely when no cancel or execution was loaded."""
+    """未加载取消或执行消息时，`shares_removed` 列完全不存在。"""
     enriched = enrich_removals(
         pl.DataFrame(
             {
@@ -103,7 +98,7 @@ def test_a_delete_only_frame_is_sized_from_the_registry(enrich_removals) -> None
 
 
 def test_a_delete_sorts_after_a_partial_that_shares_its_timestamp(enrich_removals) -> None:
-    """Tied timestamps must not let the delete be sized before the fill it follows."""
+    """时间戳相同时，不能在成交之前计算删除消息的数量。"""
     enriched = enrich_removals(
         _removals([(10, 1, None, "delete"), (10, 1, 300, "execute")]),
         _registry(),

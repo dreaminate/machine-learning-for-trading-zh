@@ -14,44 +14,28 @@
 # ---
 
 # %% [markdown]
-# # Interpretable Forecasting with N-BEATS
+# <a id="interpretable-forecasting-with-n-beats"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # 使用 N-BEATS 进行可解释预测
 #
-# `01_core_architectures` ended on a cost: a network that walks a window one step at a
-# time pays for the walk and, on that data, bought nothing with it. N-BEATS is the
-# first of the chapter's answers. It never walks the window. It reads the whole thing
-# at once through stacked fully connected blocks, and it constrains what each block is
-# allowed to say, so that the forecast comes out already separated into a slow trend
-# and a repeating cycle rather than as one opaque number.
+# **Docker 镜像**：`ml4t-gpu`
 #
-# The notebook builds the architecture from parts, fits it to SPY closing prices, and
-# then does two things the architecture invites. It reads the trend and the cycle off
-# the fitted model separately, which is the payoff for constraining the blocks. And it
-# scores the forecast against the crudest rule available - repeat today's price - which
-# is the comparison a flexible architecture has to win before its structure has earned
-# anything.
+# `01_core_architectures` 最后指出了一项代价：逐步扫描窗口的网络必须为这种扫描付出计算成本，但在那组数据上并未因此获得任何收益。N-BEATS 是本章给出的第一个答案。它不逐步扫描窗口，而是通过堆叠全连接模块一次读取整个窗口，并限制每个模块可以表达的内容，因此预测结果一开始就被分解为缓慢变化的趋势和重复出现的周期，而不是一个难以解释的数值。
 #
-# **Learning objectives**:
-# - Build an N-BEATS block: a fully connected stack that emits two vectors, one
-#   reconstructing its input and one predicting ahead, and understand why subtracting
-#   the first from the input is what makes a stack of them work.
-# - Constrain a block's output to a polynomial or to a sum of sine waves, and read the
-#   resulting forecast as a trend part and a cyclical part you can plot separately.
-# - Fit the constrained and the unconstrained variants on the same data and say what
-#   the constraint costs and what it buys.
-# - Score both against repeating the last price, and measure how far outside its
-#   training range a trending price series puts the days you are asking about.
+# 本 notebook 从零件开始搭建该架构，并在 SPY 收盘价上拟合，然后展示架构本身带来的两项分析。首先，分别从拟合后的模型中读取趋势和周期，这正是约束各模块所换来的结果。其次，将预测与最简单的基准规则——重复今天的价格——进行比较。灵活架构必须先胜过这项基准，其结构才算体现出价值。
 #
-# **Book Reference**: Chapter 13, Section 13.2 (N-BEATS and explicit decomposition).
-# Based on Oreshkin et al. (2020), *N-BEATS: Neural Basis Expansion Analysis
-# for Interpretable Time Series Forecasting*.
+# **学习目标**：
+# - 构建 N-BEATS 模块：一个全连接网络堆栈输出两个向量，分别用于重构输入和预测未来；理解为何从输入中减去第一个向量是多个模块能够堆叠工作的关键。
+# - 将模块输出限制为多项式或正弦波之和，并将预测拆解为可分别绘制的趋势部分和周期部分。
+# - 在同一数据上拟合受约束与不受约束的变体，说明约束带来的代价和收益。
+# - 将两种模型都与重复最后一个价格的基准进行比较，并衡量趋势性价格序列使待预测日期落在训练范围之外多远。
 #
-# **Prerequisites**: `01_core_architectures`; ETF price data via the `load_etfs()`
-# canonical loader.
+# **书中对应内容**：第 13 章第 13.2 节（N-BEATS 与显式分解）。基于 Oreshkin 等（2020），*N-BEATS: Neural Basis Expansion Analysis for Interpretable Time Series Forecasting*。
+#
+# **预备条件**：`01_core_architectures`；通过标准加载器 `load_etfs()` 获取 ETF 价格数据。
 
 # %%
-"""Interpretable Forecasting with N-BEATS - trend and seasonality decomposition."""
+"""使用 N-BEATS 进行可解释预测：分解趋势与季节性。"""
 
 import os
 from datetime import datetime
@@ -91,27 +75,16 @@ torch.backends.cudnn.benchmark = False
 torch.backends.cudnn.deterministic = True
 
 # %% [markdown]
-# **Reproducibility.** The fixed seed controls stochastic initialization and
-# mini-batch order. Strict PyTorch kernels and a fixed cuBLAS workspace make
-# this training path reproducible on the pinned environment; other PyTorch,
-# CUDA, or hardware versions can still shift the final decimals.
+# **可复现性。** 固定随机种子控制随机初始化和小批次顺序。严格模式下的 PyTorch 内核和固定的 cuBLAS 工作区，使这条训练流程在指定环境中可复现；更换 PyTorch、CUDA 或硬件版本仍可能造成最终小数位变化。
 
 # %% [markdown]
-# ## Data preparation
+# <a id="data-preparation"></a>
 #
-# N-BEATS forecasts one series at a time, so the notebook uses one: the closing price
-# of SPY, the exchange-traded fund tracking the S&P 500. Prices rather than returns,
-# because a trend and a seasonal cycle are properties of a level and mostly vanish when
-# a series is differenced - and a trend is half of what the interpretable configuration
-# is built to expose.
+# ## 数据准备
 #
-# That choice has a cost, and the notebook measures it rather than assuming it away.
-# A network's weights are fitted to inputs on a particular numerical scale, so the
-# prices are standardised - shifted and divided so the training window has mean zero
-# and standard deviation one. The shift and the scale are computed on the training
-# window alone, so the scaling the network sees is a function of data available when
-# training starts. Statistics taken over the whole series would encode how high prices
-# eventually went into every input the network reads, including the held-back ones.
+# N-BEATS 一次预测一条序列，因此本 notebook 只使用一条序列：追踪标普 500 指数的交易所交易基金 SPY 的收盘价。这里使用价格而非收益率，因为趋势和季节性周期是价格水平的属性，序列差分后大多会消失；而趋势正是可解释配置旨在揭示的两部分之一。
+#
+# 这一选择会带来代价，notebook 会测量它，而不是假定它不存在。网络权重是针对特定数值尺度的输入拟合的，因此需要对价格进行标准化——减去均值并除以标准差，使训练窗口的均值为零、标准差为一。偏移量和尺度仅根据训练窗口计算，因此网络所见的缩放参数只依赖训练开始时可用的数据。若使用整条序列的统计量，就会把价格最终涨到多高的信息编码到网络读取的每个输入中，包括保留区间的输入。
 
 # %%
 etf_df = load_etfs()
@@ -127,14 +100,12 @@ spy_data = (
 prices = spy_data["close"].to_numpy().astype(np.float32)
 timestamps = spy_data["timestamp"].to_numpy()
 
-# Boundaries are positions in the price series, so every lookback below is scored on
-# the same calendar dates. A sequence belongs to the partition its target falls in.
+# 划分边界是价格序列中的位置，因此下方所有回看窗口都在相同的日历日期上评分。序列归入其目标值所在的数据分区。
 n_sequences = len(prices) - LOOKBACK - HORIZON + 1
 train_target_cutoff = LOOKBACK + int(n_sequences * 0.70)
 val_target_cutoff = LOOKBACK + int(n_sequences * 0.85)
 
-# Every training target lies strictly before train_target_cutoff, so that boundary is
-# also the last observation the normalization is allowed to read.
+# 每个训练目标都严格早于 train_target_cutoff，因此该边界也是标准化计算允许读取的最后一个观测值。
 price_mean = prices[:train_target_cutoff].mean()
 price_std = prices[:train_target_cutoff].std()
 prices_norm = (prices - price_mean) / price_std
@@ -146,28 +117,15 @@ print(
 )
 
 # %% [markdown]
-# ### Where the three partitions sit on the standardized scale
+# <a id="where-the-three-partitions-sit-on-the-standardized-scale"></a>
 #
-# The figure below is the one to look at before any result in this notebook. It draws
-# the standardized price with the three partitions shaded, and marks the highest value
-# the training window ever reached.
+# ### 三个数据分区在标准化尺度上的位置
 #
-# A stationary series would wander across that line in every partition. This one does
-# not: SPY trends, so the later partitions sit above the earlier one on a scale fitted
-# to the earlier one. The printed summary gives the ranges. What it says is that the
-# network is asked to forecast from inputs it has no example of - not unusual inputs,
-# but values outside the interval it saw at all - and a fully connected network given
-# an input beyond its training range extrapolates whatever its last layer's slope
-# happens to be.
+# 阅读本 notebook 中的任何结果之前，应先看下图。图中绘制了标准化价格，用不同底色标出三个数据分区，并标记训练窗口曾达到的最高值。
 #
-# This is not a flaw in N-BEATS and it does not go away with a bigger network. It is a
-# property of standardising a trending level with one shift and one scale for the whole
-# series. Two standard remedies exist and both appear elsewhere in this chapter:
-# normalise inside each window instead of globally, which is exactly what N-Linear does
-# in `03_great_debate`, or difference the series into returns, which is what every
-# other notebook in the chapter forecasts. Keep it in mind when reading the errors
-# below - and it is the reason the benchmark to beat is a rule that carries the level
-# forward rather than one that predicts it.
+# 对于平稳序列，各分区中的数值通常都会在这条线两侧波动；但这里并非如此：SPY 存在趋势，因此在根据较早区间拟合的尺度上，较晚区间整体高于较早区间。打印的汇总给出了具体范围。它说明网络需要基于从未见过的输入进行预测——并非少见的输入，而是完全超出其观察区间的数值；全连接网络遇到训练范围之外的输入时，会按照最后一层恰好具有的斜率进行外推。
+#
+# 这不是 N-BEATS 的缺陷，也不会因网络变大而消失；问题出在用一个偏移量和一个尺度对具有趋势的价格水平序列整体标准化。本章其他地方展示了两种常见补救方法：在每个窗口内部而非全局进行归一化，这正是 `03_great_debate` 中 N-Linear 的做法；或者将序列差分为收益率，这也是本章其他 notebook 预测的对象。解读下方误差时应记住这一点；它也解释了为何要用延续当前价格水平的规则作为基准，而不是直接预测价格。
 
 # %%
 partitions = {
@@ -226,18 +184,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Building the training examples
+# <a id="building-the-training-examples"></a>
 #
-# One example pairs a `LOOKBACK`-day window of standardized prices with the
-# `HORIZON` days that follow it. Unlike `01_core_architectures`, where the target was a
-# single day, the target here is the whole path: N-BEATS emits `HORIZON` numbers at
-# once rather than being applied repeatedly, which is what lets a polynomial or a sine
-# wave describe the forecast as a shape.
+# ## 构造训练样本
+#
+# 一个样本由一段 `LOOKBACK` 天的标准化价格窗口及其后 `HORIZON` 天的价格组成。与 `01_core_architectures` 中单日目标不同，这里的目标是一整段未来路径：N-BEATS 一次输出 `HORIZON` 个数值，而非重复调用模型；这样多项式或正弦波才能将预测表示为一种形状。
 
 
 # %%
 def create_univariate_sequences(data, lookback, horizon):
-    """Create (input, target) pairs for univariate forecasting."""
+    """为单变量预测构造（输入，目标）样本对。"""
     X, y = [], []
     for i in range(len(data) - lookback - horizon + 1):
         X.append(data[i : i + lookback])
@@ -269,34 +225,37 @@ print(
 
 
 # %% [markdown]
-# ## N-BEATS Block
+# <a id="n-beats-block"></a>
 #
-# Each block takes a lookback window as input and produces two outputs:
-# - **Backcast**: reconstruction of the input (for residual connections)
-# - **Forecast**: prediction of the future horizon
+# ## N-BEATS 模块
 #
-# The interpretable version uses constrained basis functions:
-# - **Trend stack**: polynomial basis (degree 2-3)
-# - **Seasonality stack**: Fourier basis
+# 每个模块以回看窗口为输入，并产生两个输出：
+# - **回溯（Backcast）**：重构输入，用于残差连接
+# - **预测（Forecast）**：对未来预测期限的预测
 #
-# ### Basis Expansion Formula
+# 可解释版本使用受约束的基函数：
+# - **趋势堆栈**：多项式基（2–3 阶）
+# - **季节性堆栈**：傅里叶基
 #
-# The forecast is generated via basis expansion (Section 13.2):
+# <a id="basis-expansion-formula"></a>
+#
+# ### 基展开公式
+#
+# 预测通过基展开生成（第 13.2 节）：
 #
 # $$\hat{y} = \sum_{i=1}^{|\theta_f|} \theta_{f,i} \cdot g_{f,i}$$
 #
-# In the code below:
-# - `theta_f` (from `self.theta_f(h)`) = learned expansion coefficients
-# - `T_fore` / `S_fore` = pre-computed basis matrices ($g_f$ vectors)
-# - `torch.einsum("bp,tp->bt", theta_f, T_fore)` = the weighted sum above
+# 在下方代码中：
+# - `theta_f`（由 `self.theta_f(h)` 生成）= 学得的展开系数
+# - `T_fore` / `S_fore` = 预计算的基矩阵（$g_f$ 向量）
+# - `torch.einsum("bp,tp->bt", theta_f, T_fore)` = 上述加权求和
 #
-# For trend, $g_f = [1, t, t^2, t^3]$ (polynomial); for seasonality,
-# $g_f = [\sin(2\pi ft), \cos(2\pi ft)]$ (Fourier harmonics).
+# 趋势项的 $g_f = [1, t, t^2, t^3]$（多项式）；季节性项的 $g_f = [\sin(2\pi ft), \cos(2\pi ft)]$（傅里叶谐波）。
 
 
 # %%
 class NBEATSBlock(nn.Module):
-    """Single N-BEATS block with shared FC stack and separate basis projections."""
+    """单个 N-BEATS 模块，共用全连接网络堆栈，并分别投影到不同基函数。"""
 
     def __init__(self, lookback, horizon, hidden_size, n_layers, basis_type="generic"):
         super().__init__()
@@ -304,18 +263,18 @@ class NBEATSBlock(nn.Module):
         self.horizon = horizon
         self.basis_type = basis_type
 
-        # Shared fully-connected stack
+        # 共用的全连接网络堆栈
         layers = [nn.Linear(lookback, hidden_size), nn.ReLU()]
         for _ in range(n_layers - 1):
             layers.extend([nn.Linear(hidden_size, hidden_size), nn.ReLU()])
         self.fc_stack = nn.Sequential(*layers)
 
         if basis_type == "trend":
-            # Polynomial basis: coefficients → polynomial evaluation
+            # 多项式基：系数 → 多项式求值
             self.poly_degree = 3
             self.theta_b = nn.Linear(hidden_size, self.poly_degree + 1)
             self.theta_f = nn.Linear(hidden_size, self.poly_degree + 1)
-            # Pre-compute time vectors
+            # 预计算时间向量
             t_back = torch.linspace(0, 1, lookback).unsqueeze(0)
             t_fore = torch.linspace(0, 1, horizon).unsqueeze(0)
             self.register_buffer(
@@ -328,25 +287,25 @@ class NBEATSBlock(nn.Module):
             )
 
         elif basis_type == "seasonality":
-            # Fourier basis: coefficients → harmonic evaluation
+            # 傅里叶基：系数 → 谐波求值
             self.n_harmonics = 5
             n_coeffs = 2 * self.n_harmonics
             self.theta_b = nn.Linear(hidden_size, n_coeffs)
             self.theta_f = nn.Linear(hidden_size, n_coeffs)
-            # Pre-compute Fourier basis
+            # 预计算傅里叶基
             t_back = torch.linspace(0, 1, lookback).unsqueeze(0)
             t_fore = torch.linspace(0, 1, horizon).unsqueeze(0)
             freqs = torch.arange(1, self.n_harmonics + 1).float()
             self.register_buffer("S_back", self._fourier_basis(t_back, freqs))
             self.register_buffer("S_fore", self._fourier_basis(t_fore, freqs))
 
-        else:  # generic
+        else:  # 通用
             self.theta_b = nn.Linear(hidden_size, lookback)
             self.theta_f = nn.Linear(hidden_size, horizon)
 
     @staticmethod
     def _fourier_basis(t, freqs):
-        """Create Fourier basis matrix [sin(2pi*f*t), cos(2pi*f*t)]."""
+        """构造傅里叶基矩阵 [sin(2pi*f*t), cos(2pi*f*t)]。"""
         # t: (1, T), freqs: (H,) → output: (T, 2H)
         t = t.squeeze(0).unsqueeze(-1)  # (T, 1)
         angles = 2 * np.pi * t * freqs.unsqueeze(0)  # (T, H)
@@ -367,7 +326,7 @@ class NBEATSBlock(nn.Module):
             backcast = torch.einsum("bh,th->bt", theta_b, self.S_back)
             forecast = torch.einsum("bh,th->bt", theta_f, self.S_fore)
 
-        else:  # generic
+        else:  # 通用
             backcast = self.theta_b(h)
             forecast = self.theta_f(h)
 
@@ -375,22 +334,23 @@ class NBEATSBlock(nn.Module):
 
 
 # %% [markdown]
-# ## N-BEATS Model
+# <a id="n-beats-model"></a>
 #
-# The full model stacks multiple blocks with **doubly-residual** connections:
-# each block processes the residual from previous blocks (input minus backcast).
+# ## N-BEATS 模型
+#
+# 完整模型通过**双重残差**连接堆叠多个模块：每个模块处理前序模块留下的残差（输入减去回溯值）。
 
 
 # %%
 class NBEATS(nn.Module):
-    """N-BEATS with configurable stacks (interpretable or generic)."""
+    """采用可配置堆栈（可解释或通用）的 N-BEATS。"""
 
     def __init__(self, lookback, horizon, hidden_size, n_blocks, n_layers, interpretable=True):
         super().__init__()
         self.blocks = nn.ModuleList()
 
         if interpretable:
-            # Trend stack + Seasonality stack (N-BEATS-I)
+            # 趋势堆栈 + 季节性堆栈（N-BEATS-I）
             for _ in range(n_blocks):
                 self.blocks.append(NBEATSBlock(lookback, horizon, hidden_size, n_layers, "trend"))
             for _ in range(n_blocks):
@@ -398,7 +358,7 @@ class NBEATS(nn.Module):
                     NBEATSBlock(lookback, horizon, hidden_size, n_layers, "seasonality")
                 )
         else:
-            # All generic blocks (N-BEATS-G)
+            # 所有模块均采用通用形式（N-BEATS-G）
             for _ in range(n_blocks * 2):
                 self.blocks.append(NBEATSBlock(lookback, horizon, hidden_size, n_layers, "generic"))
 
@@ -409,20 +369,22 @@ class NBEATS(nn.Module):
         block_forecasts = []
         for block in self.blocks:
             backcast, block_forecast = block(residual)
-            residual = residual - backcast  # Doubly-residual: update input
-            forecast = forecast + block_forecast  # Accumulate forecasts
+            residual = residual - backcast  # 双重残差：更新输入
+            forecast = forecast + block_forecast  # 累加预测结果
             block_forecasts.append(block_forecast)
 
         return forecast, block_forecasts
 
 
 # %% [markdown]
-# ## Training
+# <a id="training"></a>
+#
+# ## 训练
 
 
 # %%
 def train_nbeats(model, X_train, y_train, X_val, y_val, epochs, batch_size, lr=1e-3):
-    """Train N-BEATS with early stopping."""
+    """使用提前停止训练 N-BEATS。"""
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     criterion = nn.MSELoss()
 
@@ -449,7 +411,7 @@ def train_nbeats(model, X_train, y_train, X_val, y_val, epochs, batch_size, lr=1
 
             optimizer.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # Prevent exploding gradients
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # 防止梯度爆炸
             optimizer.step()
             epoch_loss += loss.item()
             n_batches += 1
@@ -481,22 +443,13 @@ def train_nbeats(model, X_train, y_train, X_val, y_val, epochs, batch_size, lr=1
 
 
 # %% [markdown]
-# ## Fitting the two variants
+# <a id="fitting-the-two-variants"></a>
 #
-# Both are built and trained the same way, and each is **re-seeded immediately before
-# it is constructed**. That line is easy to leave out and the reason to include it is
-# not obvious: a network's starting weights are drawn from the global random stream, so
-# a model built after another one has trained starts from wherever that training left
-# the stream. The second model's initialization would then depend on how many epochs
-# the first one happened to run before early stopping - change anything about the
-# first, and the second starts somewhere else. Re-seeding before each construction
-# breaks that coupling, so each variant's starting point depends only on `SEED`.
+# ## 拟合两个变体
 #
-# It does not give the two identical weights, which is impossible here: the
-# interpretable variant's blocks emit a handful of basis coefficients where the generic
-# variant's emit a full-length vector, so they do not even have the same number of
-# parameters. What it gives is a starting point that is a property of the seed rather
-# than of the run that preceded it.
+# 两个变体采用相同方式构建和训练，每次都在**构建前立即重新设置随机种子**。这一步容易遗漏，加入它的理由也不明显：网络初始权重来自全局随机序列，因此在另一个模型训练后再构建的模型，会从该训练结束时的序列位置开始。这样，第二个模型的初始化就取决于第一个模型在提前停止前实际训练了多少个 epoch；只要第一个模型发生变化，第二个模型的起点也会变化。每次构建前重置随机种子可以打破这种耦合，使每个变体的起点只取决于 `SEED`。
+#
+# 这样并不会让两个变体拥有相同的权重，在此也不可能做到：可解释变体的模块输出少量基系数，而通用变体输出完整长度的向量，因此两者的参数数量都不相同。重置种子所保证的是，初始状态由随机种子决定，而非由前一个运行决定。
 
 # %%
 set_global_seeds(SEED)
@@ -513,19 +466,13 @@ print(f"N-BEATS-G: {sum(p.numel() for p in nbeats_g.parameters()):,} parameters"
 nbeats_g = train_nbeats(nbeats_g, X_train, y_train, X_val, y_val, EPOCHS, BATCH_SIZE)
 
 # %% [markdown]
-# ## Scoring against the crudest rule available
+# <a id="scoring-against-the-crudest-rule-available"></a>
 #
-# **Persistence** is the forecast that says tomorrow's price, and every price out to
-# the end of the horizon, equals today's. It has no parameters and reads nothing but
-# the last observation. It is also hard to beat on a price series, because a price
-# moves little from one day to the next relative to how much it moves over a decade,
-# and it is the benchmark a flexible architecture has to clear before its structure has
-# demonstrated anything at all.
+# ## 与最简单的基准规则比较
 #
-# Two figures are reported. Root mean squared error is in training-window standard
-# deviations, the units the network works in. The second column divides each model's
-# mean absolute error by persistence's, so persistence sits at one and anything above
-# it is a model doing worse than repeating the last number it was given.
+# **持久性预测（Persistence）**假设明天以及预测期限内每一天的价格都等于今天的价格。它没有参数，只读取最后一个观测值。在价格序列上，这一基准也很难超越，因为价格单日变化远小于十年间的变化；灵活架构必须先胜过它，才能证明其结构带来了实际收益。
+#
+# 报告两项指标。均方根误差以训练窗口标准差为单位，也就是网络实际使用的尺度。第二列用每个模型的平均绝对误差除以持久性基准的误差，因此基准值为 1；高于 1 表示模型不如重复最后一个已知数值。
 
 # %%
 X_test_t = torch.FloatTensor(X_test).to(DEVICE)
@@ -592,58 +539,37 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The dashed line is persistence, and a bar above it is a model that would have done
-# better predicting no change at all. Read that against the standardized-scale figure
-# near the top: the days being forecast lie outside the range the network was fitted
-# on, so the network is extrapolating on every one of them while persistence, which
-# carries the last observed level forward, is unaffected by where that level sits.
+# 虚线表示持久性基准，高于它的柱形表示模型不如直接预测价格不变。应结合上方的标准化尺度图来解读：待预测日期落在网络拟合范围之外，因此网络对这些日期全部进行外推；而持久性基准只是延续最后观测到的价格水平，不受该水平所在位置影响。
 #
-# What this does and does not license. It does not license a statement about which
-# architecture forecasts prices better in general - it is one series, one split, one
-# horizon, and a normalization the section above already identified as unsuited to a
-# trending level. What it does license is the discipline: a benchmark that costs
-# nothing goes into every comparison, because without it a plausible-looking error is
-# uninterpretable, and the interesting property of N-BEATS here is not its accuracy but
-# what the next section can read out of it.
+# 这项结果允许得出什么结论、又不能得出什么结论。它不能说明哪种架构普遍更擅长预测价格——此处只有一条序列、一次切分、一个预测期限，而且上文已指出这种标准化方式不适用于趋势性价格水平。它所支持的是一种比较原则：每次比较都应包含无需成本的基准，因为缺少基准时，看似合理的误差值无法解释。此处 N-BEATS 有趣之处不在于准确度，而在于下一节能够从模型中读取什么。
 
 # %% [markdown]
-# ## Reading the forecast apart
+# <a id="reading-the-forecast-apart"></a>
 #
-# This is what the constrained basis was for. The model's forecast is the sum of every
-# block's forecast, and the first `N_BLOCKS` blocks can only emit polynomials while the
-# rest can only emit sums of sine waves. Adding up each group separately therefore
-# splits the prediction into a slow component and a repeating one, and both are
-# quantities you can plot rather than a layer's activations you can only stare at.
+# ## 拆解预测结果
 #
-# The generic variant has no such split. Its blocks emit arbitrary vectors, so the sum
-# is a forecast and the parts are nothing in particular. That difference, not the error
-# column above, is what the interpretable configuration is bought with.
+# 这正是使用受约束基函数的目的。模型预测是所有模块预测的总和；前 `N_BLOCKS` 个模块只能输出多项式，其余模块只能输出正弦波之和。分别累加两组结果，就能将预测拆分为缓慢变化的分量和重复出现的分量；两者都可以绘图观察，而不是只能面对网络层的激活值。
 #
-# One window is shown. Any window would do to illustrate the mechanism; the middle of
-# the held-back stretch is picked so the date is stated rather than chosen for how the
-# picture came out.
+# 通用变体无法这样拆分。它的模块会输出任意向量，因此总和构成一个预测，但各部分没有特定含义。可解释配置所换来的正是这一差异，而非上方误差列中的表现。
+#
+# 图中只展示一个窗口。任何窗口都能说明这一机制；此处选择保留区间中部的窗口，以便明确给出日期，而不是根据图形效果挑选。
 
 # %%
 sample_idx = len(X_test) // 2
 sample_date = timestamps[val_target_cutoff + sample_idx]
 block_preds = [bf[sample_idx].cpu().numpy() for bf in block_forecasts_i]
 
-# Blocks were appended trend-first, so the split matches the construction order.
+    # 模块按趋势优先的顺序添加，因此拆分顺序与构建顺序一致。
 trend_forecast = sum(block_preds[:N_BLOCKS])
 seasonal_forecast = sum(block_preds[N_BLOCKS:])
 print(f"Window forecasting the {HORIZON} days from {sample_date}")
 
 # %% [markdown]
-# Putting the components back on the dollar scale takes some care, because the two
-# halves mean different things. The trend carries the price level, so undoing the
-# standardization needs both the scale and the shift. The seasonal part is a deviation
-# around that level, already centred on zero, so it needs the scale only - adding the
-# training mean to it would move a wiggle of a few dollars up to the price of SPY and
-# make the panel unreadable.
+# 将两个分量还原到美元价格尺度时需要谨慎，因为它们含义不同。趋势分量包含价格水平，因此反标准化需要同时使用尺度和偏移量。季节性分量表示围绕该水平的偏差，其中心已是零，因此只需乘以尺度；若再加上训练均值，几美元的波动就会被抬升到 SPY 的价格水平，使面板难以辨读。
 
 # %%
 trend_denorm = trend_forecast * price_std + price_mean
-seasonal_denorm = seasonal_forecast * price_std  # Zero-centered
+seasonal_denorm = seasonal_forecast * price_std  # 以零为中心
 total_denorm = pred_i[sample_idx] * price_std + price_mean
 actual_denorm = y_test[sample_idx] * price_std + price_mean
 
@@ -709,31 +635,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## What the blocks left behind
+# <a id="what-the-blocks-left-behind"></a>
 #
-# Each block emits a backcast alongside its forecast, and the stack subtracts it before
-# handing the input to the next block. Running one window through block by block and
-# keeping the leftover shows what the chain of subtractions did to it.
+# ## 模块留下了什么
 #
-# Two things about that leftover have to be said before the picture, because the
-# picture invites two wrong readings and the reasons are visible in `forward` above.
+# 每个模块在输出预测的同时也会输出回溯值，堆栈会先将其从输入中减去，再把剩余部分交给下一个模块。逐个模块传递一个窗口并保留每步的剩余部分，可以显示这一连串减法对窗口做了什么。
 #
-# **The backcasts were never fitted to reconstruct anything.** The loss is the squared
-# error of the *forecast*; there is no reconstruction term. A backcast gets a gradient
-# only through its effect on what later blocks receive, so it is shaped to make the
-# forecast better, not to explain the input. The leftover is therefore not the part of
-# the window that a polynomial and five sine waves are unable to represent - it is
-# whatever these particular backcasts, trained for a different purpose, happened to
-# leave. Nothing guarantees it is small, and nothing makes a pattern in it evidence
-# about the basis.
+# 看图之前需要说明剩余部分的两点性质，因为图形容易引发两种误读，而其原因都能从上方的 `forward` 方法看出。
 #
-# **The last block's backcast head is not trained at all.** Follow it: block six's
-# backcast is subtracted into `residual`, and `residual` after the final iteration is
-# returned to nobody and read by nothing. No path connects it to the loss, so its
-# weights hold their initial random values for the whole of training and its
-# subtraction is arbitrary. That is a property of stacking blocks under a forecast-only
-# objective, not a bug in this implementation, and it is why the last subtraction in
-# the figure below should be read as noise rather than as the stack's final refinement.
+# **回溯值从未按重构目标进行拟合。** 损失是*预测*的平方误差，其中没有重构项。回溯值只会通过影响后续模块收到的输入来获得梯度，因此它的作用是改善预测，而非解释输入。因此，剩余部分并不代表多项式和五个正弦波无法表示的窗口内容，而是这些为其他目的训练的特定回溯值恰好留下的结果。没有任何保证能使它很小，其中的模式也不能作为基函数有效性的证据。
+#
+# **最后一个模块的回溯输出头完全没有经过训练。** 沿着数据流看：第六个模块的回溯值被减入 `residual`，但最后一次迭代后的 `residual` 不会返回给任何对象，也不会被读取。它与损失之间没有计算路径，因此该输出头的权重在整个训练过程中都保持初始随机值，所做的减法也是任意的。这是仅以预测为目标来堆叠模块所带来的性质，并非此实现中的错误。因此，下图中的最后一次减法应视为噪声，而非堆栈的最终细化结果。
 
 # %%
 sample_input = torch.FloatTensor(X_test[sample_idx : sample_idx + 1]).to(DEVICE)
@@ -747,8 +659,7 @@ with torch.no_grad():
         backcasts.append(backcast.cpu().numpy().flatten())
         residual = residual - backcast
 
-# The input goes back to dollars; the leftover stays standardized, because it is not a
-# price and adding the training mean to it would put it on the price axis.
+# 输入恢复为美元价格；剩余部分仍保留在标准化尺度上，因为它不是价格，若加上训练均值，就会被放到价格坐标轴上。
 input_denorm = X_test[sample_idx] * price_std + price_mean
 residual_z = residual.cpu().numpy().flatten()
 
@@ -786,39 +697,20 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Read the two panels for scale and shape and stop there. The vertical axes differ, so
-# the comparison the figure supports is what the subtractions did to this window, not a
-# measurement of how much of it was explained - and with the last backcast untrained,
-# part of what is drawn is a random projection of a random head.
+# 只从尺度和形状角度阅读两个面板。两者的纵轴不同，因此图形支持的比较是这些减法如何改变窗口，而非窗口有多少内容得到解释；最后一个回溯输出头未经训练，图中一部分内容还是随机输出头所产生的随机投影。
 #
-# The reason to look anyway is that it disciplines how the decomposition figure above
-# should be read. The trend panel is the model's trend, in the sense the polynomial
-# constraint gives that word: it is what a block was *allowed* to say while helping the
-# forecast. It is not a finding that SPY's price contains a cubic trend and a
-# ten-day cycle. Interpretable here means the output has named parts you can plot, and
-# that is genuinely more than a generic block offers - it is not a claim that the parts
-# are the market's.
+# 仍然查看该图，是为了约束对上方分解图的解读方式。趋势面板展示的是模型的趋势，具体含义由多项式约束限定：这是模块在帮助预测时*允许*表达的内容。它并不意味着 SPY 价格确实包含三次趋势和十日周期。这里的“可解释”是指输出由有名称且可绘制的部分组成，这是通用模块无法提供的；这并不表示这些部分就是市场本身的组成。
 
 # %% [markdown]
-# ## How much history to give it
+# <a id="how-much-history-to-give-it"></a>
 #
-# `LOOKBACK` and `HORIZON` are the two settings that decide the shape of the problem,
-# and their ratio is the one that matters: how many days of history the model is given
-# per day it has to predict. Too few and a polynomial has almost nothing to fit a
-# curvature to; too many and most of the window is history the target has no relation
-# to, which the basis will fit anyway.
+# ## 输入多少历史数据
 #
-# There is no way to reason to the right ratio, so it is measured. Four values are
-# fitted and scored **on the validation windows** - the ones held aside for exactly
-# this. The held-back stretch is not touched here, and it must not be: a ratio chosen
-# by looking at it would make every later number a report on a choice already made
-# using the same data.
+# `LOOKBACK` 和 `HORIZON` 是决定问题形态的两个设置，关键在于它们的比值：模型每预测一天能使用多少天历史数据。历史太少，多项式几乎没有足够数据拟合曲率；历史太多，窗口的大部分内容与目标无关，但基函数仍会尝试拟合它们。
 #
-# Two things are held fixed so the comparison is about the ratio. The target dates are
-# the same for every candidate, because the boundaries were fixed in the price series
-# rather than as a fraction of each candidate's own sequence count. And every candidate
-# starts its training examples on the date the longest window can first reach, so a
-# difference in error cannot be a difference in how many examples the model saw.
+# 无法仅凭推理得出正确比值，因此需要进行测量。四种取值都在**验证窗口**上拟合并评分；验证集正是为此而保留的。此处不会触及最终保留区间，也不能触及它：如果根据该区间选择比值，后续所有数值就都成了基于同一数据作出选择后的报告。
+#
+# 为确保比较针对的是这个比值，有两项内容保持固定。所有候选配置的目标日期相同，因为切分边界是在价格序列上固定的，而非根据各自的序列样本数按比例确定。所有候选配置还会从最长窗口首次能够覆盖的日期开始构造训练样本，因此误差差异不会来自模型见过的样本数量不同。
 
 # %%
 lookback_values = [20, 40, 60, 120]
@@ -904,51 +796,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The curve moves, which is the point: the ratio is a real setting and not a detail,
-# and a number picked without measuring it is a guess. What the curve is not is a
-# performance estimate. It is a comparison among candidates, scored on the windows kept
-# for comparing candidates, and every value on it will be a little optimistic for
-# exactly that reason - four models were fitted and their scores are all on the page.
-# That is what the held-back stretch is preserved for, and why nothing in this section
-# reads it.
+# 曲线确实会变化，这正说明比值是一个实质性设置，而非无关紧要的细节；不经测量就选定数值只是猜测。但这条曲线不是性能估计，而是对候选配置的比较，评分数据正是为比较候选配置而保留的窗口。由于共拟合了四个模型且所有得分都展示在图中，每个数值都会略显乐观。保留最终区间正是为了评估这种乐观程度，因此本节不会读取该区间。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A backcast is what makes a stack of blocks more than a wider network.** Each
-#    block subtracts its own account of the input before passing it on, so successive
-#    blocks work on different things rather than all re-fitting the same window. The
-#    subtraction is trained only through its effect on the forecast, though - there is
-#    no reconstruction term in the loss, and the final block's backcast reaches nothing
-#    at all, so it keeps its initial weights. Check where a component is connected to
-#    the loss before reading anything into it.
-# 2. **Constraining what a block may output is what buys interpretability.** A block
-#    that can only emit a polynomial produces something you can call a trend and defend
-#    the name of; a block that can emit any vector produces a forecast whose parts mean
-#    nothing separately. The constraint is a choice with a price, and the two variants
-#    fitted here are what let you see the price.
-# 3. **The components are the model's, not the market's.** The trend and cycle panels
-#    show what a block was allowed to say while helping the forecast, under a loss that
-#    scores the forecast and nothing else. Read them as named, plottable parts of an
-#    output - which a generic block does not give you - and not as a claim that the
-#    series is a cubic trend plus a ten-day cycle.
-# 4. **Standardizing a trending level puts the forecast outside the training range.**
-#    Every held-back day here sits above every day the network was fitted on, measured
-#    at the top of the notebook. A network asked to extrapolate does so with whatever
-#    slope its last layer happens to have. Normalize inside the window, as
-#    `03_great_debate`'s N-Linear does, or forecast returns, as the rest of the chapter
-#    does - but an error measured in a setup like this says more about the setup than
-#    about the architecture.
-# 5. **A benchmark with no parameters belongs in every comparison.** Persistence costs
-#    nothing to compute and turns an error that could mean anything into an error you
-#    can act on.
+# ## 要点总结
 #
-# **Known limitations.** One series, one horizon, one chronological split, one seed,
-# and no hyperparameter search beyond the ratio sweep. The Fourier basis is fixed at
-# five harmonics over the forecast window, which can only represent cycles that fit
-# inside it, and daily equity prices have no strong periodicity for it to find. The
-# ratio sweep is validation evidence and carries the optimism of having chosen from
-# four candidates.
+# 1. **回溯值使模块堆栈不只是更宽的网络。** 每个模块都会先减去自己对输入的回溯，再将剩余部分传递下去，因此后续模块处理的是不同内容，而非反复拟合同一窗口。不过，这个减法只会通过它对预测的影响来训练——损失中没有重构项，而且最后一个模块的回溯值根本没有后续用途，因此会保留初始权重。在解读某个组成部分之前，应先检查它是否与损失函数相连。
+# 2. **限制模块的输出形式，才能获得可解释性。** 只能输出多项式的模块产生的内容可以称为趋势，且这个名称有明确依据；可以输出任意向量的模块只会产生预测，其各部分没有独立含义。约束是一种有代价的选择，拟合此处两个变体可以看到这项代价。
+# 3. **这些组成部分属于模型，而非市场。** 趋势和周期面板展示的是模块在帮助预测时被允许表达的内容，训练损失只评价预测本身。应将它们理解为输出中有名称且可绘制的部分——这是通用模块无法提供的——而不要据此断言序列由三次趋势和十日周期组成。
+# 4. **对趋势性价格水平进行标准化，会使预测值超出训练范围。** Notebook 顶部的测量显示，这里的每个保留日期都高于网络拟合时的所有日期。网络在范围外外推时，只能依赖最后一层恰好具有的斜率。可以像 `03_great_debate` 中的 N-Linear 那样在窗口内归一化，也可以像本章其他部分那样预测收益率；若采用此处的设置，误差更多反映设置本身，而非架构。
+# 5. **每次比较都应包含无需参数的基准。** 持久性预测没有计算成本，它能让原本难以解释的误差变成可供判断的误差。
 #
-# **Next**: `03_great_debate` puts architectures of this kind against linear baselines
-# that fit in a single matrix, on the comparison that reset the field's expectations.
+# **已知局限。** 此处只有一条序列、一个预测期限、一次按时间顺序的切分和一个随机种子；除窗口比例扫描外，也未进行超参数搜索。傅里叶基在整个预测窗口中固定使用五个谐波，因此只能表示能容纳在窗口内的周期；日度股票价格也没有明显周期性可供模型发现。窗口比例扫描属于验证集证据，并带有从四个候选配置中择优所产生的乐观偏差。
+#
+# **下一步**：`03_great_debate` 将此类架构与一次矩阵运算即可拟合的线性基线进行比较，展示那场重新塑造领域预期的对比。

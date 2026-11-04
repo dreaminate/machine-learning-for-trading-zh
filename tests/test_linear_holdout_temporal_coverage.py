@@ -1,11 +1,6 @@
-"""What the linear family asks of a fold-scoped temporal artifact at the holdout.
+"""在线性模型族留出期上，对按折分区的时序制品进行何种检查。
 
-`crypto_perps_funding` and `sp500_options` both carry a linear rank-1 and both refused their
-own holdout refit here, with "custom CV is incompatible with fold-scoped temporal features".
-The check was asking whether the stage-04 artifact declares a fold with the holdout's geometry.
-It never does: the holdout fold is derived after stage 04 ran. The features are joined by
-(entity, date), so the question that can be answered - and the one that matters - is whether
-the artifact holds rows spanning the dates the run trains and evaluates on.
+`crypto_perps_funding` 和 `sp500_options` 都有线性模型排名第一项，但此前在这里重拟合留出期时，二者都会因“自定义交叉验证与按折分区的时序特征不兼容”而被拒绝。检查逻辑询问第 04 阶段制品是否声明了与留出期几何结构相同的折，但它本来就不会这样声明：留出折是在第 04 阶段运行之后才推导出来的。特征按（实体、日期）连接，因此实际能够回答且有意义的问题是：制品是否包含覆盖运行训练期和评估期日期范围的行。
 """
 
 from __future__ import annotations
@@ -23,9 +18,7 @@ TIMESTAMPS = pl.datetime_range(
     pl.datetime(2020, 1, 1), pl.datetime(2024, 12, 31), interval="1mo", eager=True
 )
 
-# The artifact's own folds are the VALIDATION folds. There is no fold whose declared boundaries
-# are the holdout's - that is the whole point - so the holdout rows are carried under a fold id
-# the artifact never declares the geometry of.
+# 制品自身的折就是验证折。它不会声明边界与留出期相同的折——这正是关键所在——因此留出期数据行会沿用一个几何结构未被该制品声明的折编号。
 HOLDOUT_FOLD_ID = 2
 
 HOLDOUT_SPLIT = {
@@ -38,7 +31,7 @@ HOLDOUT_SPLIT = {
 
 
 def _mds(temporal_dates: pl.Series) -> Any:
-    """The five fields the check reads, and nothing else."""
+    """检查仅读取这五个字段，不读取其他内容。"""
     return SimpleNamespace(
         dataset=pl.DataFrame({"timestamp": TIMESTAMPS}),
         date_col="timestamp",
@@ -50,8 +43,8 @@ def _mds(temporal_dates: pl.Series) -> Any:
         ),
         temporal_keys=("symbol", "timestamp"),
         temporal_feature_names=("kalman_trend", "arima_forecast"),
-        # Deliberately declares the validation folds only, and never the holdout's geometry.
-        # A compatibility check reads this and refuses; a coverage check does not read it.
+        # 有意只声明验证折，不声明留出期几何结构。
+        # 兼容性检查会读取此字段并拒绝；覆盖检查则不会读取。
         temporal_artifact_splits=[
             {
                 "fold": 0,
@@ -72,15 +65,14 @@ def _mds(temporal_dates: pl.Series) -> Any:
 
 
 def test_a_holdout_fold_the_artifact_never_declares_is_accepted_when_its_rows_cover_it() -> None:
-    """The refusal that blocked two lanes: geometry the artifact cannot declare, rows it has."""
+    """曾阻断两条流程的错误拒绝：要求制品声明其无法声明的几何结构，却忽略了它实际包含的行。"""
     _require_holdout_temporal_features(_mds(TIMESTAMPS), dict(HOLDOUT_SPLIT))
 
 
 def test_an_artifact_that_stops_before_the_holdout_window_is_refused() -> None:
-    """The failure direction: coverage is a real check, not a way past the previous one.
+    """验证失败方向：覆盖检查是真正的检查，而非绕过此前限制的路径。
 
-    Rows through the training window and nothing over the evaluation window is exactly the
-    state that would fit the holdout model on real features and then score it on nulls.
+    制品仅覆盖训练窗口，而没有任何评估窗口数据；这正会导致留出期模型使用真实特征拟合，却在空值上评分。
     """
     short = TIMESTAMPS.filter(TIMESTAMPS.lt(datetime(2023, 12, 1)))
     with pytest.raises(ValueError, match="not covered by the fold-scoped temporal artifact"):
@@ -88,11 +80,9 @@ def test_an_artifact_that_stops_before_the_holdout_window_is_refused() -> None:
 
 
 def test_the_refusal_does_not_tell_a_reader_to_regenerate_stage_04() -> None:
-    """The old message said to generate the holdout fold in stage 04 before locking.
+    """旧错误消息建议先在第 04 阶段生成留出折，再锁定配置。
 
-    That is the one action ml4t/agent-workspace#994 concludes is wrong: it moves a digest the
-    selection was made under, and buys a declaration this check does not read. A refusal whose
-    suggested remedy is a defect is worse than a bare refusal.
+    ml4t/agent-workspace#994 已指出此建议本身就是错误操作：它会改变选择时依据的摘要，却只得到一项本检查不会读取的声明。若拒绝消息给出的补救建议反而会引入缺陷，比单纯拒绝更糟。
     """
     short = TIMESTAMPS.filter(TIMESTAMPS.lt(datetime(2023, 12, 1)))
     with pytest.raises(ValueError) as raised:

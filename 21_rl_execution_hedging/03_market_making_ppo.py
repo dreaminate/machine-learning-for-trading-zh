@@ -14,63 +14,65 @@
 # ---
 
 # %% [markdown]
-# # Market Making with PPO
+# <a id="market-making-with-ppo"></a>
 #
-# **Chapter 21: Reinforcement Learning for Execution and Hedging**
+# # 使用 PPO 进行做市
 #
-# ## Purpose
+# **第 21 章：用于执行与对冲的强化学习**
 #
-# A market maker quotes a price to buy and a price to sell at the same time,
-# and earns the difference when both sides trade. The difficulty is that the
-# two sides do not fill evenly: a run of buyers leaves the maker short, a run of
-# sellers leaves it long, and the resulting position is exposed to the next
-# price move. Every quoting decision therefore trades expected spread income
-# against the inventory it is likely to accumulate.
+# <a id="purpose"></a>
 #
-# This notebook trains a PPO agent to make that trade-off by choosing, at each
-# step, how far to shift its quotes away from the mid price and how wide to make
-# them. It is compared against three fixed rules that already encode the
-# textbook inventory response. The environment applies that response to every
-# quote it prices, the agent's and the rules' alike, so what the comparison
-# isolates is narrow and answerable: what does a learned skew, and a spread
-# width that can change during the episode, add to an inventory response that is
-# already programmed in?
+# ## 目的
 #
-# ## Learning objectives
+# 做市商同时报出买价和卖价，买卖两边都成交时便可赚取价差。困难在于两边的成交
+# 并不均衡：买方连续成交会使做市商持有空头，卖方连续成交则会使其持有多头，
+# 由此形成的仓位会暴露于下一次价格变动。每次报价决策都要在预期价差收益和可能
+# 积累的库存之间权衡。
 #
-# After working through this notebook you will be able to:
+# 本 Notebook 训练 PPO 智能体进行这种权衡：每一步决定报价相对于中间价的偏移量，
+# 以及价差宽度。随后将其与三条已经编码了教材式库存响应的固定规则比较。环境对
+# 所有报价都应用这一响应，既包括智能体的报价，也包括固定规则的报价。因此，这项
+# 比较聚焦于一个范围明确、可回答的问题：学习得到的报价偏移和可在回合中变化的
+# 价差宽度，为已经内置的库存响应增加了什么？
 #
-# - Write a market-making environment in which fills arrive with a probability
-#   that falls as a quote sits further from the mid price, and explain how that
-#   single assumption creates the spread-versus-fill-rate trade-off.
-# - Compute a reservation price from an inventory position and a volatility
-#   estimate, and say which direction it moves a maker's quotes and why.
-# - Train a discrete-action PPO agent over a grid of quote skews and spread
-#   widths, with observation and reward normalisation, and explain what the
-#   normalisation is protecting the optimiser from.
-# - Compare a learned policy against fixed rules on paired episodes, size the
-#   difference in standard errors, and say why an unpaired comparison of the
-#   same two policies would have the wrong standard error.
-# - Read a policy's inventory response off a chart of quote offset against the
-#   inventory held when the quote was posted.
+# <a id="learning-objectives"></a>
 #
-# ## Book reference
+# ## 学习目标
 #
-# Section 21.5, *Application II - Market making*.
+# 完成本 Notebook 后，你将能够：
 #
-# ## Prerequisites
+# - 编写一个做市环境，使报价离中间价越远，成交概率越低，并解释这一项假设如何
+#   形成价差与成交率之间的权衡。
+# - 根据库存仓位和波动率估计值计算保留价格，并说明保留价格会将做市商报价推向
+#   哪个方向，以及原因。
+# - 在报价偏移和价差宽度组成的网格上训练离散动作 PPO 智能体，归一化观测和奖励，
+#   并解释归一化可以防止优化器受到什么影响。
+# - 在配对回合上将学习策略与固定规则进行比较，用标准误衡量差异，并说明为何
+#   对相同的两个策略进行非配对比较会得到错误的标准误。
+# - 根据报价偏移与报价发布时库存仓位的关系图，读出策略对库存的响应。
 #
-# - Chapter 18 on transaction costs, for the spread as a cost of immediacy.
-# - `market_making_env`, which holds the environment, the quoting geometry and
-#   the fill model.
-# - `rl_calibration.CryptoMarketCalibrator`, which fits the GARCH(1,1)
-#   volatility process to hourly `BTCUSDT` bars.
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+#
+# 第 21.5 节，*应用二：做市*。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 第 18 章关于交易成本的内容，涉及价差作为即时成交成本。
+# - `market_making_env`，包含环境、报价几何结构和成交模型。
+# - `rl_calibration.CryptoMarketCalibrator`，使用 `BTCUSDT` 小时 bar 拟合 GARCH(1,1)
+#   波动率过程。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Market making with PPO - a learned quoting policy against reservation-price rules."""
+"""使用 PPO 做市：学习报价策略，并与保留价格规则比较。"""
 
 import warnings
 
@@ -80,9 +82,8 @@ import polars as pl
 from IPython.display import Markdown, display
 from plotly.subplots import make_subplots
 
-# Deprecation notices from these dependencies repeat on every environment
-# construction and report nothing about this run. Convergence, overflow and
-# invalid-value warnings stay visible: they report conditions results depend on.
+# 这些依赖项的弃用提示会在每次构造环境时重复出现，与本次运行无关。收敛、
+# 溢出和值无效警告仍然显示，因为结果可能受这些情况影响。
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="gymnasium")
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="stable_baselines3")
 warnings.filterwarnings("ignore", category=UserWarning, module="stable_baselines3")
@@ -92,34 +93,34 @@ from rl_calibration import CryptoMarketCalibrator
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-import utils  # noqa: F401  - sets the Plotly renderer so figures carry a static PNG
+import utils  # noqa: F401  - 设置 Plotly 渲染器，使图表包含静态 PNG
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-CALIBRATION_SYMBOL = "BTCUSDT"  # symbol the volatility process is fitted to
-EPISODE_LENGTH = 500  # quoting steps in one episode
-TOTAL_TIMESTEPS = 300_000  # environment steps PPO may consume while learning
-EVAL_EPISODES = 240  # episodes every strategy is scored on
-INVENTORY_LIMIT = 100  # position at which the maker stops quoting the side that grows it
-LAMBDA_INVENTORY = 0.001  # weight on the squared normalised inventory penalty
+CALIBRATION_SYMBOL = "BTCUSDT"  # 拟合波动率过程所用的标的
+EPISODE_LENGTH = 500  # 每个回合的报价步数
+TOTAL_TIMESTEPS = 300_000  # PPO 训练时可使用的环境步数
+EVAL_EPISODES = 240  # 对各策略评分所用的回合数
+INVENTORY_LIMIT = 100  # 做市商停止增加该侧仓位报价的持仓界限
+LAMBDA_INVENTORY = 0.001  # 归一化库存平方惩罚的权重
 LEARNING_RATE = 3e-4
-EVAL_SEED_BASE = 1000  # first evaluation seed; the rest follow consecutively
-VIZ_SEED = 999  # the single episode drawn in the behaviour figures
+EVAL_SEED_BASE = 1000  # 首个评估随机种子，其余种子依次递增
+VIZ_SEED = 999  # 行为图表中抽取的单个回合所用随机种子
 SEED = 314
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### The quoting grid
+# <a id="the-quoting-grid"></a>
 #
-# The agent's action is one of nine combinations: three **skew** levels and
-# three **spread multipliers**. Skew shifts the centre of the two quotes away
-# from the reservation price - negative shifts both quotes down, which makes the
-# bid less likely to fill and the ask more likely, so it sheds a long position.
-# The spread multiplier widens or narrows both quotes around that centre, which
-# trades fill rate against income per fill.
+# ### 报价网格
+#
+# 智能体的行动由九种组合构成：三档**报价偏移**和三档**价差乘数**。报价偏移会将
+# 两个报价的中心从保留价格处移开。负向偏移会同时下调两边的报价，降低买单成交的
+# 可能性、提高卖单成交的可能性，从而减少多头仓位。价差乘数则围绕该中心扩大或
+# 缩小两边报价，在成交率和单次成交收入之间进行权衡。
 
 # %%
 SKEW_LEVELS = np.array([-1.0, 0.0, 1.0], dtype=np.float32)
@@ -147,21 +148,20 @@ display(
 )
 
 # %% [markdown]
-# ## 1. The volatility process
+# <a id="1-the-volatility-process"></a>
 #
-# The maker quotes into a simulated price path rather than a recorded one,
-# because its own fills have to depend on where it quotes. The path's volatility
-# follows a **GARCH(1,1)** process whose coefficients are fitted to hourly
-# perpetual-futures returns, so the simulated market has the clustering a real
-# one does: a large move raises the variance of the next move, and the variance
-# decays slowly.
+# ## 1. 波动率过程
+#
+# 做市商面对模拟价格路径而非记录下来的价格路径报价，因为它自身的成交必须取决于
+# 报价位置。价格路径的波动率遵循 **GARCH(1,1)** 过程，其系数根据永续合约小时
+# 收益拟合，因此模拟市场保留了真实市场的波动聚类特征：大幅变动会抬高下一次
+# 变动的方差，而方差会缓慢衰减。
 #
 # $$\sigma_t^2 = \omega + \alpha \, \varepsilon_{t-1}^2 + \beta \, \sigma_{t-1}^2$$
 #
-# Volatility matters here for two separate reasons. It sets how far the price
-# can move against an accumulated position, and it enters the quoting geometry
-# directly: the half-spread widens with volatility, so the maker charges more
-# for immediacy exactly when immediacy is worth more.
+# 波动率在这里有两方面作用。首先，它决定价格可能朝不利于累积仓位的方向变动
+# 多少。其次，它直接进入报价几何结构：半价差随波动率扩大，因此做市商恰好会在
+# 即时成交价值更高时收取更多即时成交费用。
 
 # %%
 calibrator = CryptoMarketCalibrator(CALIBRATION_SYMBOL)
@@ -196,62 +196,63 @@ Fitted on **{source_bars.height:,}** hourly `{CALIBRATION_SYMBOL}` bars,
 )
 
 # %% [markdown]
-# ## 2. The market-making environment
+# <a id="2-the-market-making-environment"></a>
 #
-# ### What the maker sees and does
+# ## 2. 做市环境
 #
-# The observation is six numbers: the inventory as a fraction of its limit, the
-# last price change, the current volatility, the **order imbalance**, the
-# fraction of the episode remaining, and the width of the maker's own current
-# quotes. Order imbalance is a mean-reverting series in $[-1, 1]$ standing in
-# for the pressure of arriving orders: it pushes the price slightly and it
-# raises the fill probability on the side that the flow is hitting.
+# <a id="what-the-maker-sees-and-does"></a>
 #
-# ### The reservation price
+# ### 做市商观察和采取的行动
 #
-# A maker holding a long position wants to be sold to less and bought from more.
-# The standard way to express that is the **reservation price**: the mid price
-# shifted against the inventory,
+# 观测包含六个数值：库存占其上限的比例、最近一次价格变动、当前波动率、
+# **订单失衡**、回合剩余比例，以及做市商当前报价的宽度。订单失衡是 $[-1, 1]$
+# 范围内的均值回复序列，用来代表到达订单带来的压力：它会小幅推动价格，并提高
+# 订单流正在冲击的一侧的成交概率。
+#
+# <a id="the-reservation-price"></a>
+#
+# ### 保留价格
+#
+# 持有多头仓位的做市商希望减少卖出成交、增加买入成交。通常用**保留价格**表达
+# 这种意图：将中间价朝不利于当前库存的方向移动，
 #
 # $$p^r_t = p_t \left(1 - \frac{q_t}{q_{\max}} \, \sigma_t \right)$$
 #
-# where $q_t$ is the inventory and $q_{\max}$ its limit. A long position pulls
-# both quotes down, so the ask is closer to the market and fills sooner while
-# the bid is further away and fills later. The three fixed baselines in this
-# notebook quote symmetrically around exactly this price, at three different
-# widths, and differ from the agent only in that they never add skew of their
-# own.
+# 其中 $q_t$ 为库存，$q_{\max}$ 为库存上限。多头仓位会同时下调两个报价，因此卖价
+# 更接近市场、较容易成交，买价则更远、较不容易成交。本 Notebook 中的三种固定
+# 基准都恰好以此价格为中心对称报价，只是价差宽度不同；它们与智能体的唯一区别是
+# 自身不会再增加额外的报价偏移。
 #
-# ### How a quote fills
+# <a id="how-a-quote-fills"></a>
 #
-# A limit order sitting a distance $d$ from the mid fills in a step with
-# probability
+# ### 报价如何成交
+#
+# 限价单与中间价相距 $d$ 时，在每一步中的成交概率为
 #
 # $$P(\text{fill}) = 1 - \exp\!\left(-\lambda \, e^{-\kappa d / s} \, m\right)$$
 #
-# where $s$ is the base spread, $\lambda$ the arrival rate, $\kappa$ the
-# sensitivity to distance and $m$ an imbalance factor above one on the side the
-# flow is hitting. This is the whole of the trade-off: quoting tighter fills
-# more often and earns less per fill, and quoting wider does the reverse. The
-# multiplier $m$ is where **adverse selection** enters - the maker is more
-# likely to be filled on the side the market is moving away from.
+# 其中，$s$ 为基础价差，$\lambda$ 为到达率，$\kappa$ 为对距离的敏感度；在订单流
+# 冲击的一侧，失衡因子 $m$ 大于 1。这就是权衡的全部内容：报价越紧，成交越频繁，
+# 但单次成交收入越低；报价越宽则相反。乘数 $m$ 体现了**逆向选择**：做市商更
+# 可能在市场价格正离其报价越来越远的一侧成交。
 #
-# ### The reward
+# <a id="the-reward"></a>
+#
+# ### 奖励
 #
 # $$r_t = \Delta W_t - \lambda_q \left(\frac{q_t}{q_{\max}}\right)^2 p_{t+1}$$
 #
-# where $W_t$ is **marked wealth**: cash plus inventory valued at the next
-# price. The penalty term charges for holding a position at all, which is what
-# stops a policy from treating an accumulating inventory as free optionality.
-# At the end of the episode the remaining inventory is liquidated at a
-# half-spread cost and that cost enters the final step's reward.
+# 其中 $W_t$ 为**盯市财富**，即现金加上按下一期价格计值的库存。惩罚项会对
+# 任何持仓施加惩罚，从而避免策略将累积库存视为免费的选择权。回合结束时，剩余库存会
+# 按半价差成本清算，该成本计入最后一步的奖励。
 
 # %% [markdown]
-# ### One episode of the market the maker quotes into
+# <a id="one-episode-of-the-market-the-maker-quotes-into"></a>
 #
-# Before any policy runs, this is the path a single seed produces: the mid
-# price, the conditional volatility that widens the quotes, and the order
-# imbalance that tilts which side fills.
+# ### 做市商面对的一个市场回合
+#
+# 任何策略运行之前，先查看单个随机种子生成的路径：中间价、使报价扩大的条件
+# 波动率，以及影响两侧成交倾向的订单失衡。
 
 # %%
 sample_env = MarketMakingEnv(
@@ -317,24 +318,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Train the PPO agent
+# <a id="3-train-the-ppo-agent"></a>
 #
-# ### Why the observations and rewards are normalised
+# ## 3. 训练 PPO 智能体
 #
-# The six observation components have very different scales, and the per-step
-# reward is dominated by a handful of large moves in inventory value. Both are
-# hard on a policy-gradient optimiser: an unnormalised observation makes the
-# first layer's gradients wildly uneven across inputs, and a heavy-tailed reward
-# makes the advantage estimates jump. `VecNormalize` maintains a running mean
-# and variance for both and clips the standardised values, so the policy sees a
-# stationary input distribution. The running statistics are part of the trained
-# policy: an evaluation that does not apply them is feeding the network inputs
-# from a distribution it never saw.
+# <a id="why-the-observations-and-rewards-are-normalised"></a>
+#
+# ### 为什么要归一化观测和奖励
+#
+# 六个观测分量的尺度差异很大，而单步奖励又受少数几次库存价值的大幅变动主导。
+# 这两点都会给策略梯度优化器带来困难：未归一化的观测会使第一层各输入的梯度
+# 极不均衡，重尾奖励则会导致优势估计剧烈波动。`VecNormalize` 为观测和奖励维护
+# 滚动均值与方差，并裁剪标准化后的数值，使策略看到平稳的输入分布。滚动统计量是
+# 训练所得策略的一部分：评估时若不应用这些统计量，就会向网络输入它从未见过的
+# 分布。
 
 
 # %%
 def make_env(seed: int):
-    """Factory returning a market-making environment with this notebook's settings."""
+    """返回一个采用本 Notebook 参数的做市环境工厂。"""
 
     def _init():
         return MarketMakingEnv(
@@ -358,13 +360,14 @@ train_env = VecNormalize(
 )
 
 # %% [markdown]
-# ### The policy
+# <a id="the-policy"></a>
 #
-# Actor and critic each use a two-layer network of 64 hidden units, which is
-# ample for a six-element observation and nine actions. The entropy bonus keeps
-# the policy from committing to one of the nine actions before it has tried the
-# others; on this environment the tempting early commitment is the widest
-# spread, which is nearly riskless and nearly income-free.
+# ### 策略
+#
+# Actor 和 critic 各自使用包含两层、每层 64 个隐藏单元的网络，足以处理六元素
+# 观测和九种行动。熵奖励可避免策略尚未尝试其他行动就过早定在九种行动之一；在
+# 此环境中，最容易诱使策略提前锁定的是最宽价差，它几乎没有风险，但也几乎没有
+# 收入。
 
 # %%
 model = PPO(
@@ -381,7 +384,7 @@ model = PPO(
     max_grad_norm=0.5,
     seed=SEED,
     policy_kwargs=dict(net_arch=dict(pi=[64, 64], vf=[64, 64]), ortho_init=True),
-    device="cpu",  # a two-layer 64-unit MLP runs faster on CPU than on GPU under SB3
+    device="cpu",  # 在 SB3 中，两层各 64 单元的 MLP 用 CPU 运行比 GPU 更快
     verbose=0,
 )
 
@@ -391,24 +394,22 @@ model.learn(total_timesteps=TOTAL_TIMESTEPS)
 print("Training complete")
 
 # %% [markdown]
-# ## 4. Evaluate against the reservation-price rules
+# <a id="4-evaluate-against-the-reservation-price-rules"></a>
 #
-# The three baselines quote symmetrically around the reservation price at the
-# three available widths. They already implement the inventory response, so a
-# difference between them and the agent is a difference in what the agent added
-# on top: a skew chosen per step from the observation, and a spread width that
-# can change during the episode.
+# ## 4. 与保留价格规则比较
 #
-# Every strategy is run on the same seed in each episode, so the four arms face
-# the same price path, the same volatility and the same imbalance series. The
-# comparison below is therefore paired, and the seed is passed into the episode
-# runner rather than set on the environment beforehand, so that the pairing is a
-# property of the call rather than of the order in which resets happen.
+# 三种基准都围绕保留价格对称报价，并使用三档可选价差宽度。它们已实现了库存响应，
+# 因此它们与智能体之间的差异体现了智能体额外增加的部分：根据观测逐步选择报价偏移，
+# 以及在回合中改变价差宽度。
+#
+# 每个回合中，所有策略都在相同随机种子下运行，因此四种策略面对相同的价格路径、
+# 波动率和订单失衡序列。下方是配对比较。随机种子会传给回合运行器，而非预先设在
+# 环境上，这样配对关系由调用本身决定，不受重置顺序影响。
 
 
 # %%
 def encode_action(skew_idx: int, spread_idx: int) -> int:
-    """Map a (skew, spread) index pair to the environment's discrete action index."""
+    """将（偏移、价差）索引对映射为环境中的离散行动索引。"""
     return skew_idx * len(SPREAD_MULTIPLIERS) + spread_idx
 
 
@@ -419,7 +420,7 @@ def run_episode(
     fixed_action: int | None = None,
     vec_normalize: VecNormalize | None = None,
 ) -> dict:
-    """Run one seeded episode, driven either by the trained policy or by a fixed action."""
+    """使用指定随机种子运行一个回合，由训练策略或固定行动驱动。"""
     obs, _ = env_instance.reset(seed=seed)
     done = False
 
@@ -445,10 +446,8 @@ def run_episode(
 
 
 # %% [markdown]
-# The normalisation statistics are frozen before evaluation, so every episode is
-# scored against the same input distribution the policy was trained on. Reward
-# normalisation is switched off at the same time, because the reported wealth
-# has to be in the environment's own units.
+# 评估前会冻结归一化统计量，因此每个回合都依据策略训练时见过的相同输入分布评分。
+# 同时关闭奖励归一化，因为报告的财富必须使用环境本身的单位。
 
 # %%
 train_env.training = False
@@ -481,11 +480,12 @@ for i in range(EVAL_EPISODES):
 print(f"Evaluated {len(results)} strategies over {EVAL_EPISODES} paired episodes")
 
 # %% [markdown]
-# ## 5. How each strategy reached its result
+# <a id="5-how-each-strategy-reached-its-result"></a>
 #
-# Terminal inventory and trade count describe the route rather than the
-# destination, so they stay as a table; the wealth comparison itself is a figure
-# below.
+# ## 5. 各策略如何取得结果
+#
+# 期末库存和交易次数描述的是达到结果的过程，而非结果本身，因此仍以表格呈现；
+# 财富比较则放在下方的图中。
 
 # %%
 summary_records = [
@@ -511,26 +511,25 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ### Sizing the comparison
+# <a id="sizing-the-comparison"></a>
 #
-# Mean wealth per episode is noisy, so the standard error goes next to it and
-# the gap between strategies is measured in standard errors. Without that scale
-# the comparison reads as a ranking when it may be a coin flip.
+# ### 衡量比较差异
 #
-# Every strategy trades the same price path within an episode, so the samples
-# are paired and the gap is taken per episode before averaging. Treating the two
-# means as independent samples would use the wrong standard error, because the
-# shared path is common to both arms and cancels in the difference.
+# 每回合平均财富的噪声较大，因此在其旁列出标准误，并以标准误为单位衡量策略间
+# 差异。若没有这一尺度，比较结果看起来像是排名，但实际差异可能只是随机波动。
 #
-# The reference baseline is fixed in advance. Picking whichever baseline happens
-# to look best in this run and then testing against it would make the interval a
-# selection artefact, so the paired gap to all three is reported and the reader
-# sees the spread rather than one chosen number.
+# 每个回合内所有策略都面对相同价格路径，因此样本是配对的；先按回合计算差异，
+# 再求平均。若将两个均值视为独立样本，会得到错误的标准误，因为共同价格路径
+# 对两组结果的影响会在差值中抵消。
+#
+# 参考基准会预先固定。若在本次运行中挑选表现最好的基准再进行检验，区间便会受到
+# 选择过程影响。因此报告相对于全部三种基准的配对差异，让读者看到完整范围，而非
+# 只看一个挑选出来的数值。
 
 
 # %%
 def paired_gap(baseline_name: str) -> tuple[float, float, float]:
-    """Mean per-episode wealth gap to one baseline, its standard error, and the arm correlation."""
+    """返回与一种基准相比的逐回合平均财富差、其标准误和两组相关系数。"""
     learned = np.array([run["final_wealth"] for run in results[RL_LABEL]])
     baseline = np.array([run["final_wealth"] for run in results[baseline_name]])
     differences = learned - baseline
@@ -542,7 +541,7 @@ def paired_gap(baseline_name: str) -> tuple[float, float, float]:
     )
 
 
-RESOLUTION_SIGMA = 3.0  # standard errors a gap must clear before it is called an ordering
+RESOLUTION_SIGMA = 3.0  # 差异须超过的标准误倍数，超过后才判定为策略排序
 
 ppo_summary = next(row for row in summary_records if row["strategy"] == RL_LABEL)
 baseline_summary = [row for row in summary_records if row["strategy"] != RL_LABEL]
@@ -552,20 +551,20 @@ gap_sigma = abs(gap) / gap_se
 direction = "above" if gap > 0 else "below"
 
 # %% [markdown]
-# ### The comparison as a figure
+# <a id="the-comparison-as-a-figure"></a>
 #
-# The left panel gives the whole distribution of episode wealth per strategy, so
-# the spread is visible next to the mean rather than hidden behind it. The right
-# panel gives the paired gap to each baseline with one standard error either
-# side, which sets the scale of the evaluation noise. Read the markers against
-# that scale rather than against the zero line: the threshold fixed above
-# resolves an ordering only at three standard errors, so a gap of one or two is
-# a gap this episode count cannot call.
+# ### 用图呈现比较结果
+#
+# 左侧面板给出每种策略在各回合财富的完整分布，因此可在均值旁直接看到离散程度，
+# 而非将其隐藏。右侧面板给出相对于每种基准的配对差异，并在两侧各标出一个标准误，
+# 以显示评估噪声的尺度。应根据这一尺度解读标记，而非只看零线：上方设定的阈值
+# 只有在达到三个标准误时才判定排序，因此一至两个标准误的差异无法由当前回合数
+# 得出结论。
 
 
 # %%
 def plot_wealth_comparison(results: dict, all_gaps: dict) -> go.Figure:
-    """Episode-wealth distributions beside the paired gap to each baseline."""
+    """返回逐回合财富分布，以及相对于各基准的配对差值。"""
 
     def short(name: str) -> str:
         return name.replace("Reservation + ", "").replace(" Spread", "")
@@ -611,7 +610,7 @@ def plot_wealth_comparison(results: dict, all_gaps: dict) -> go.Figure:
         col=2,
     )
     fig.add_hline(y=0, line=dict(color=COLORS["neutral"], width=1, dash="dash"), row=1, col=2)
-    # Keep the zero line inside the panel whichever way the gaps point.
+    # 无论差值朝哪个方向，都确保零线位于面板范围内。
     low = min([0.0] + [all_gaps[name][0] - all_gaps[name][1] for name in names])
     high = max([0.0] + [all_gaps[name][0] + all_gaps[name][1] for name in names])
     pad = 0.15 * (high - low)
@@ -668,10 +667,12 @@ The sign of that gap is a property of this trained policy at seed {SEED}, not of
 )
 
 # %% [markdown]
-# ## 6. What the learned policy does
+# <a id="6-what-the-learned-policy-does"></a>
 #
-# One episode, run under the trained policy, with the inventory it accumulates,
-# the offset it quotes at, and the wealth that results on one time axis.
+# ## 6. 学得策略的行为
+#
+# 训练好的策略在一个回合中的运行情况：在同一时间轴上展示其累积库存、报价偏移
+# 和由此产生的财富。
 
 # %%
 viz_env = MarketMakingEnv(
@@ -738,25 +739,23 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Which part of the inventory response is the policy's
+# <a id="7-which-part-of-the-inventory-response-is-the-policys"></a>
 #
-# `compute_quotes` centres every quote on the reservation price, for the agent
-# and for the three fixed rules alike, so a quote centre that moves against
-# inventory is the environment doing what the reservation price says and not
-# evidence of anything learned. The agent's own contribution is the skew it adds
-# on top,
+# ## 7. 库存响应中哪些部分来自策略
+#
+# `compute_quotes` 会将所有报价以保留价格为中心，无论是智能体还是三种固定规则。
+# 因此，报价中心随着库存而移动，是环境按照保留价格规则运作的结果，并非策略学到
+# 了什么的证据。智能体自身的贡献是额外叠加的报价偏移，
 #
 # $$\text{quote centre} - \text{reservation price}
 #   = a_{\text{skew}} \cdot \tfrac{1}{4}\, \sigma_t \, p_t$$
 #
-# which is zero whenever it picks the middle skew level. Both are plotted below:
-# the total offset, which is what the market sees, and the skew component, which
-# is the part a fixed rule would leave flat at zero.
+# 当它选择中间档偏移时，该偏移为零。下方会同时绘出两项：市场实际看到的总报价偏移，
+# 以及额外报价偏移分量；固定规则的这一分量恒为零。
 #
-# Either is read against the inventory held **when the quote was posted**, not
-# the position on the same row after the fills: the latter is that inventory
-# plus whatever the quote went on to trade, so plotting against it would build
-# part of the answer into the x-axis.
+# 解读这两项时，应将其与**报价发出时**持有的库存对照，而非同一行中成交后的仓位：
+# 后者等于该库存加上报价之后成交的数量。若以成交后仓位为横轴，就会把部分答案
+# 本身带入横轴。
 
 # %%
 policy_df = pl.DataFrame(
@@ -764,8 +763,7 @@ policy_df = pl.DataFrame(
         {
             "inventory": h["quote_inventory"],
             "quote_offset_bps": h["quote_offset_bps"],
-            # The skew the agent chose, in the same units: the quote centre
-            # measured from the reservation price the environment supplied.
+            # 智能体所选的报价偏移，单位相同：报价中心相对于环境提供的保留价格的偏移。
             "skew_bps": (h["quote_center"] - h["reservation_price"])
             / max(h["mid_price"], 1e-6)
             * 10_000,
@@ -784,8 +782,8 @@ bin_edges = (
 )
 bin_ids = np.digitize(policy_df["inventory"].to_numpy(), bin_edges[1:-1], right=False)
 
-# Inventory is whole units and each bin is [edge, next_edge), so the label names
-# the integers that bin actually holds.
+# 库存以整数单位计，每个分箱区间为 [edge, next_edge)，因此标签列出该分箱实际
+# 包含的整数。
 n_bins = len(bin_edges) - 1
 bin_labels = [
     f"{max(int(np.ceil(bin_edges[i])), inv_min)} to "
@@ -844,7 +842,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Key takeaways
+# <a id="8-key-takeaways"></a>
+#
+# ## 8. 主要结论
 
 # %%
 same_sign = sum(1 for value, _, _ in all_gaps.values() if (value > 0) == (gap > 0))

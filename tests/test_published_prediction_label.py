@@ -1,20 +1,10 @@
-"""A published prediction frame states which label it was produced under.
+"""已发布的预测数据帧必须注明其生成时使用的标签。
 
-The declared validation axis is sized by the label's own outcome horizon, because the last
-validation fold ends early enough that a decision's label is observable before the holdout
-opens. Two labels on one case study therefore declare different session counts - measured on
-`crypto_perps_funding`, `fwd_ret_8h` declares 2,189 validation sessions and `fwd_ret_24h`
-2,187 - so checking one label's artifact against another's declaration reports a small,
-plausible, entirely spurious gap.
+验证期长度依据标签自身的结果期限确定，因为最后一个验证折会提前结束，使决策标签在留出期开始前已可观测。因此，同一案例研究中的两个标签会声明不同的交易时段数：在 `crypto_perps_funding` 中，`fwd_ret_8h` 声明 2,189 个验证时段，而 `fwd_ret_24h` 声明 2,187 个。若将一个标签的制品与另一个标签的声明进行校验，就会报告一个数值较小、看似合理、但完全虚假的缺口。
 
-The mistake is invisible in one direction: a shorter declared horizon makes the observed frame
-a strict subset of the declaration, which no condition in the coverage gate can tell from a
-real gap. `case_studies/utils/coverage.py` has refused a frame whose own `label` column
-disagrees with the label it was asked to check against since that was found, and skipped the
-cross-check where the column is absent - which was everywhere. These tests pin that the column
-is now written, and that writing it costs nothing already registered.
+该错误有一个方向上不可见：声明较短期限会使观测数据帧成为声明范围的严格子集，而覆盖率门控无法将其与真实数据缺口区分。自发现该问题后，`case_studies/utils/coverage.py` 会拒绝 `label` 列与待校验标签不一致的数据帧；若该列缺失，则跳过交叉检查——而当时所有数据帧都缺少该列。本组测试固定验证现在会写入该列，且不会影响任何已登记数据。
 
-ml4t/agent-workspace#887.
+ml4t/agent-workspace#887。
 """
 
 from __future__ import annotations
@@ -100,7 +90,7 @@ def _recorded_digest(case_dir: Path, prediction_hash: str) -> str:
 
 
 def test_a_published_frame_states_its_label(tmp_path: Path) -> None:
-    """The whole fix: the artifact says which declaration applies to it."""
+    """完整修复要求：制品必须注明适用于自身的标签声明。"""
     p_hash = _publish(tmp_path, _training(tmp_path), label=LABEL)
     frame = _frame(tmp_path, p_hash)
     assert "label" in frame.columns
@@ -108,35 +98,32 @@ def test_a_published_frame_states_its_label(tmp_path: Path) -> None:
 
 
 def test_the_label_comes_from_the_training_run_when_the_caller_omits_it(tmp_path: Path) -> None:
-    """`publish_predictions` takes `label` optionally and most callers do not pass it.
+    """`publish_predictions` 中的 `label` 参数是可选的，且大多数调用方不会传入。
 
-    `training_runs.label` is authoritative and always present, so an omitted argument must
-    not mean an unlabelled artifact - that is the state the whole fleet is in.
+    `training_runs.label` 是权威字段且始终存在，因此省略该参数不能表示制品没有标签；此前整个代码库都处于这种状态。
     """
     p_hash = _publish(tmp_path, _training(tmp_path))
     assert _frame(tmp_path, p_hash).get_column("label").unique().to_list() == [LABEL]
 
 
 def test_a_frame_whose_label_disagrees_with_the_publication_is_refused(tmp_path: Path) -> None:
-    """Two statements about what was fitted, and quietly picking one is the original mistake."""
+    """两个标签分别描述所拟合的内容，静默选择其中一个正是原先的错误。"""
     mislabelled = _predictions().with_columns(pl.lit(OTHER_LABEL).alias("label"))
     with pytest.raises(ValueError, match="is being published as"):
         _publish(tmp_path, _training(tmp_path), predictions=mislabelled, label=LABEL)
 
 
 # ---------------------------------------------------------------------------
-# ...and it strands nothing, which is why #887 was deferred
+# ……并且不会使任何现有记录失效，因此 #887 暂缓处理。
 # ---------------------------------------------------------------------------
 
 
 def test_the_recorded_digest_is_the_digest_of_the_frame_without_the_label(
     tmp_path: Path,
 ) -> None:
-    """The column is data about the frame, so it is outside the frame's content identity.
+    """该列描述数据帧自身，因此不属于数据帧的内容身份。
 
-    Measured on the fleet 2026-09-07: all 4,469 `prediction_coverage.artifact_digest` rows
-    across the nine registries reproduce under this digest, so writing the column invalidates
-    none of them.
+    2026-09-07 对全代码库的测量显示：九个注册表中的 4,469 条 `prediction_coverage.artifact_digest` 记录都能使用此摘要重现，因此写入该列不会使任何记录失效。
     """
     p_hash = _publish(tmp_path, _training(tmp_path), label=LABEL)
     assert _recorded_digest(tmp_path, p_hash) == value_digest(_predictions())
@@ -144,10 +131,9 @@ def test_the_recorded_digest_is_the_digest_of_the_frame_without_the_label(
 
 
 def test_republishing_a_labelled_artifact_is_not_a_conflict(tmp_path: Path) -> None:
-    """The immutability check re-reads the file, so it has to digest it the same way.
+    """不可变性检查会重新读取文件，因此必须使用相同方式计算摘要。
 
-    Registering an identity that already exists is idempotent by design - a re-run that
-    re-registers rather than skipping must not be told its own artifact changed.
+    按设计，重复登记已有身份是幂等的。若重新运行时重复登记而非跳过，不能误报该运行自身的制品发生了变化。
     """
     training_hash = _training(tmp_path)
     first = _publish(tmp_path, training_hash, label=LABEL)
@@ -155,7 +141,7 @@ def test_republishing_a_labelled_artifact_is_not_a_conflict(tmp_path: Path) -> N
 
 
 def test_the_immutability_check_still_catches_a_changed_frame(tmp_path: Path) -> None:
-    """The control for the test above: excluding the label must not excuse a real change."""
+    """上方测试的对照：排除标签列不能掩盖真实的数据变化。"""
     training_hash = _training(tmp_path)
     _publish(tmp_path, training_hash, label=LABEL)
     moved = _predictions().with_columns(pl.Series("prediction", [9.0, 9.0, 9.0, 9.0]))
@@ -164,10 +150,9 @@ def test_the_immutability_check_still_catches_a_changed_frame(tmp_path: Path) ->
 
 
 def test_the_coverage_guard_now_has_evidence_to_refuse_on(tmp_path: Path) -> None:
-    """The reason the column is worth writing, stated as the behaviour it restores.
+    """说明写入该列的价值，具体体现为它恢复了哪项行为。
 
-    `_reject_label_mismatch` was written for this and was a no-op wherever the column was
-    absent, which was every published frame in the fleet.
+    `_reject_label_mismatch` 原本就是为此编写；但在列缺失时它会变成空操作，而当时整个代码库发布的所有数据帧都缺少该列。
     """
     from case_studies.utils.coverage import CoverageError, _reject_label_mismatch
 
@@ -183,7 +168,7 @@ def test_the_coverage_guard_now_has_evidence_to_refuse_on(tmp_path: Path) -> Non
             split="validation",
             source="predictions",
         )
-    # Without the column there is nothing to check against, which is the state this closes.
+    # 若缺少该列，就没有可供校验的标签；本测试正是为了堵住这种状态。
     _reject_label_mismatch(
         published.drop("label"),
         case_study=CASE_STUDY,
@@ -194,32 +179,24 @@ def test_the_coverage_guard_now_has_evidence_to_refuse_on(tmp_path: Path) -> Non
 
 
 def test_a_caller_label_the_training_run_contradicts_is_refused(tmp_path: Path) -> None:
-    """The parent run is authoritative, so an argument disagreeing with it is a mistake.
+    """父级运行记录为权威来源，因此与其不一致的参数就是错误值。
 
-    Believing the argument would stamp the artifact with a label its own training run was
-    not fitted under, and `_reject_label_mismatch` would then accept the wrong declaration
-    and refuse the right one - the mistake the column exists to catch, made one layer up.
-    No family runner passes `label` at all; every one of them reaches this through
-    `publish_predictions`, which leaves it None.
+    若采信该参数，就会给制品加上一个训练运行并未使用的标签；随后 `_reject_label_mismatch` 会接受错误的标签声明并拒绝正确标签。这正是该列要防范的问题，只不过发生在上游一层。没有任何模型族运行器会传入 `label`；它们都会通过 `publish_predictions` 调用此函数，并将其留为 None。
     """
     with pytest.raises(ValueError, match="is registered against label 'fwd_ret_21d'"):
         _publish(tmp_path, _training(tmp_path), label=OTHER_LABEL)
 
 
 def test_a_caller_label_agreeing_with_the_training_run_is_fine(tmp_path: Path) -> None:
-    """The control: passing the right label is not an error, it is redundant."""
+    """对照情况：传入正确标签并非错误，只是重复信息。"""
     p_hash = _publish(tmp_path, _training(tmp_path, label=OTHER_LABEL), label=OTHER_LABEL)
     assert _frame(tmp_path, p_hash).get_column("label").unique().to_list() == [OTHER_LABEL]
 
 
 def test_the_published_artifact_re_registers_as_it_was_read(tmp_path: Path) -> None:
-    """A replayed registration hands back the frame it wrote, label column and all.
+    """重复登记时返回的应是此前写入的原始数据帧，包括 label 列。
 
-    `schema_json` is recorded from the frame handed in and compared against the next
-    checkpoint's, so recording a schema without the label while writing a parquet that has
-    it made the published artifact fail against itself: reading it back and registering it
-    again raised "prediction schema differs from an existing checkpoint" on identical
-    content. Both are now taken without the column, the same way its digest is.
+    `schema_json` 会根据传入的数据帧记录，并与下一检查点的数据帧比较。因此，若写入的 parquet 包含 label 列，记录的 schema 却不包含该列，就会导致已发布制品与自身冲突：读取后再次登记相同内容时，会抛出 "prediction schema differs from an existing checkpoint"。现在这两处都会像摘要一样排除该列。
     """
     training_hash = _training(tmp_path)
     first = _publish(tmp_path, training_hash, label=LABEL)
@@ -232,7 +209,7 @@ def test_the_published_artifact_re_registers_as_it_was_read(tmp_path: Path) -> N
 def test_a_read_back_artifact_published_under_another_run_is_still_refused(
     tmp_path: Path,
 ) -> None:
-    """The control: the label travels with the frame and still has to agree."""
+    """对照情况：label 会随数据帧传递，且仍须保持一致。"""
     published = _frame(tmp_path, _publish(tmp_path, _training(tmp_path), label=LABEL))
     other = _training(tmp_path, label=OTHER_LABEL, config="ridge_other")
     with pytest.raises(ValueError, match="is being published as"):

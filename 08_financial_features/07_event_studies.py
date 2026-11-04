@@ -14,46 +14,57 @@
 # ---
 
 # %% [markdown]
-# # Event Studies
+# <a id="event-studies"></a>
 #
-# **Chapter 8: Feature Engineering**
-# **Section Reference**: 8.6 - Combining Features and Controlling Search
-# **Docker image**: `ml4t`
+# # 事件研究
 #
-# ## Purpose
+# **第 8 章：特征工程**
+# **对应正文**：第 8.6 节 - 组合特征并控制搜索
+# **Docker 镜像**：`ml4t`
 #
-# Event studies measure abnormal returns around specific events (signal triggers,
-# macro announcements, earnings) to assess their predictive power. This is a key
-# validation technique for trading signals.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# 1. Understand event study methodology (MacKinlay 1997)
-# 2. Implement correct abnormal return computation
-# 3. Calculate CAAR with proper confidence bands
-# 4. Use event studies for signal validation
-# 5. Recognize common pitfalls (clustering, overlapping windows)
+# 事件研究衡量信号触发、宏观公告和财报等特定事件附近的异常收益，
+# 用于评估预测力，是验证交易信号的关键技术。
 #
-# ## Key Concepts
+# <a id="learning-objectives"></a>
 #
-# **Event Study Workflow**:
-# 1. Define events (signal triggers, announcements)
-# 2. Estimate "normal" returns in estimation window
-# 3. Calculate abnormal returns in event window
-# 4. Aggregate across events (CAAR)
-# 5. Test statistical significance
+# ## 学习目标
 #
-# ## References
+# 1. 理解事件研究方法（MacKinlay，1997）
+# 2. 正确计算异常收益
+# 3. 计算 CAAR 及正确置信带
+# 4. 使用事件研究验证信号
+# 5. 识别事件聚集与窗口重叠等常见问题
 #
-# - MacKinlay, A.C. (1997). "Event Studies in Economics and Finance"
-# - Boehmer et al. (1991). Event-induced variance adjustments
+# <a id="key-concepts"></a>
 #
-# ## Data Policy
+# ## 核心概念
 #
-# All examples use **real ETF data**.
+# **事件研究流程**：
+# 1. 定义事件，如信号触发和公告
+# 2. 在估计窗口估计“正常”收益
+# 3. 在事件窗口计算异常收益
+# 4. 跨事件聚合为 CAAR
+# 5. 检验统计显著性
+#
+# <a id="references"></a>
+#
+# ## 参考文献
+#
+# - MacKinlay, A.C.（1997）：《Event Studies in Economics and Finance》
+# - Boehmer 等（1991）：事件诱导方差调整
+#
+# <a id="data-policy"></a>
+#
+# ## 数据使用原则
+#
+# 所有示例均使用**真实 ETF 数据**。
 
 # %%
-"""Event Studies: abnormal returns around signal triggers and macro announcements."""
+"""事件研究：围绕信号触发和宏观公告计算异常收益。"""
 
 from __future__ import annotations
 
@@ -66,7 +77,7 @@ import polars as pl
 from scipy import stats
 
 from utils.reproducibility import set_global_seeds
-from utils.style import (  # importing utils.style activates the ml4t Plotly template
+from utils.style import (  # 导入 utils.style 会启用 ml4t Plotly 模板
     COLORS,
     show_plotly_with_alt,
 )
@@ -74,17 +85,14 @@ from utils.style import (  # importing utils.style activates the ml4t Plotly tem
 # %% tags=["parameters"]
 START_DATE = "2018-01-01"
 END_DATE = "2024-01-01"
-# The two-sided normal critical value the confidence bands, the bar shading and the
-# significance verdicts all read. Declared once so a reader changing it changes all three.
+# 置信带、柱形着色和显著性判断都使用这个双侧正态临界值。在此处统一声明，修改时三处会同时更新。
 Z_CRIT = 1.96
 SEED = 42
 
 # %% [markdown]
-# `CONF_LEVEL` is derived in the next cell rather than beside `Z_CRIT` in the parameters
-# cell above, and the placement is load-bearing. Papermill injects an override as a new
-# cell *after* the tagged one, so anything computed inside the tagged cell runs against
-# the default. Deriving the level there would leave every band label reading the same
-# while an overridden critical value quietly moved the band.
+# `CONF_LEVEL` 在下一个单元格中推导，而不是与上方参数单元格里的 `Z_CRIT` 放在一起；这个位置安排至关重要。
+# Papermill 会在带标签的单元格*之后*插入新单元格来注入覆盖值，因此在带标签单元格内计算的内容仍会使用默认值。
+# 若在那个单元格中推导置信水平，所有置信带标签看起来都会相同，但被覆盖的临界值却会悄然改变置信带。
 
 # %%
 CONF_LEVEL = 2 * stats.norm.cdf(Z_CRIT) - 1
@@ -93,10 +101,12 @@ print(f"confidence bands and significance shading use z = {Z_CRIT}, a {CONF_LEVE
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Data Loading
+# <a id="data-loading"></a>
 #
-# We use ETF data to demonstrate event studies. Events will be generated from
-# momentum breakouts (trading signal) as a validation example.
+# ## 数据加载
+#
+# 使用 ETF 数据演示事件研究，并根据动量突破这一交易信号生成事件，
+# 作为验证示例。
 
 # %%
 from data import load_etfs
@@ -104,10 +114,10 @@ from data import load_etfs
 etfs = load_etfs()
 
 
-# Select liquid ETFs for event study
+# 选择高流动性 ETF 进行事件研究
 SYMBOLS = ["SPY", "QQQ", "IWM", "TLT", "GLD"]
 
-# Filter
+# 过滤
 etf_filtered = (
     etfs.filter(pl.col("symbol").is_in(SYMBOLS))
     .filter(
@@ -122,7 +132,7 @@ print(f"Symbols: {etf_filtered['symbol'].n_unique()}")
 print(f"Date range: {etf_filtered['timestamp'].min()} to {etf_filtered['timestamp'].max()}")
 
 # %%
-# Compute daily returns
+# 计算日收益率
 returns_df = (
     etf_filtered.select(["timestamp", "symbol", "close"])
     .with_columns(pl.col("close").pct_change().over("symbol").alias("return"))
@@ -131,7 +141,7 @@ returns_df = (
 
 print(f"Returns: {len(returns_df):,} observations")
 
-# Benchmark: SPY as market proxy
+# 基准：使用 SPY 作为市场代理
 benchmark_returns = (
     returns_df.filter(pl.col("symbol") == "SPY")
     .select(["timestamp", "return"])
@@ -141,14 +151,16 @@ benchmark_returns = (
 print(f"Benchmark: {len(benchmark_returns):,} days")
 
 # %% [markdown]
-# ## Generate Events
+# <a id="generate-events"></a>
 #
-# For demonstration, we generate events from **momentum breakouts** (new 20-day highs).
-# In practice, events could be:
-# - Trading signal triggers
-# - Earnings announcements
-# - FOMC meetings
-# - Index rebalances
+# ## 生成事件
+#
+# 演示根据**动量突破**，即创 20 日新高，生成事件。
+# 实际事件还可以是：
+# - 交易信号触发
+# - 财报公告
+# - FOMC 会议
+# - 指数再平衡
 
 
 # %%
@@ -158,22 +170,22 @@ def generate_momentum_breakout_events(
     min_gap_days: int = 21,
 ) -> pl.DataFrame:
     """
-    Generate events when price makes a new N-day high.
+    价格创 N 日新高时生成事件。
 
-    Parameters
+    参数
     ----------
-    prices : DataFrame with timestamp, symbol, close
-    lookback : Days to look back for high
-    min_gap_days : Minimum gap between events (avoid clustering)
+    prices：包含 timestamp、symbol、close 的 DataFrame
+    lookback：计算新高的回看天数
+    min_gap_days：事件之间的最小间隔，用于避免聚集
 
-    Returns
+    返回
     -------
-    DataFrame with timestamp, symbol, event_type
+    包含 timestamp、symbol、event_type 的 DataFrame
     """
     events = []
 
     for symbol in prices["symbol"].unique().to_list():
-        if symbol == "SPY":  # Skip benchmark
+        if symbol == "SPY":  # 跳过基准资产
             continue
 
         symbol_data = prices.filter(pl.col("symbol") == symbol).sort("timestamp")
@@ -182,10 +194,10 @@ def generate_momentum_breakout_events(
 
         last_event_idx = -min_gap_days - 1
 
-        for i in range(lookback, len(close_prices) - 30):  # Leave room for event window
-            # Check if new high
+        for i in range(lookback, len(close_prices) - 30):  # 为事件窗口预留数据
+            # 检查是否创出新高
             if close_prices[i] >= max(close_prices[i - lookback : i]):
-                # Check minimum gap
+                # 检查最小间隔
                 if i - last_event_idx >= min_gap_days:
                     events.append(
                         {
@@ -200,11 +212,11 @@ def generate_momentum_breakout_events(
 
 
 # %%
-# Generate events
+# 生成事件
 events_df = generate_momentum_breakout_events(
     etf_filtered.select(["timestamp", "symbol", "close"]),
     lookback=20,
-    min_gap_days=30,  # At least 30 days between events per symbol
+    min_gap_days=30,  # 同一标的的相邻事件至少间隔 30 天
 )
 
 print(f"Generated {len(events_df)} events")
@@ -212,26 +224,27 @@ print("\nEvents by symbol:")
 events_df.group_by("symbol").len().sort("symbol")
 
 # %% [markdown]
-# ## Event Study: Manual Implementation
+# <a id="event-study-manual-implementation"></a>
 #
-# We align every symbol and the benchmark on a single shared date index (a
-# wide-format returns table) so that event windows are located by integer
-# offset from the event row - never by a label lookup that could match
-# duplicate dates.
+# ## 事件研究：手动实现
 #
-# The manual implementation shows the mechanics:
-# 1. For each event, extract estimation and event windows
-# 2. Estimate market model (CAPM) in estimation window
-# 3. Calculate abnormal returns in event window
-# 4. Aggregate across events
+# 我们将所有标的和基准对齐到同一个日期索引（宽格式收益表），以便通过相对于事件行的整数偏移定位事件窗口，
+# 而不使用可能匹配到重复日期的标签查找。
+#
+# 手工实现展示以下机制：
+# 1. 为每个事件提取估计窗口和事件窗口
+# 2. 在估计窗口估计市场模型（CAPM）
+# 3. 在事件窗口计算异常收益
+# 4. 跨事件聚合
 
 
 # %% [markdown]
-# ### 3a. Market Model Estimation
+# <a id="3a-market-model-estimation"></a>
 #
-# For each event, estimate the CAPM parameters ($\alpha$, $\beta$) from
-# the pre-event estimation window. This establishes the "normal return"
-# baseline.
+# ### 3a. 市场模型估计
+#
+# 对每个事件，使用事件前估计窗口估计 CAPM 参数 $\alpha$、$\beta$，
+# 建立“正常收益”基准。
 
 
 # %%
@@ -242,7 +255,7 @@ def _estimate_market_model(
     estimation_window: tuple[int, int],
     min_estimation_obs: int,
 ) -> tuple[float, float] | None:
-    """Estimate market model alpha and beta from estimation window."""
+    """根据估计窗口估计市场模型 alpha 与 beta。"""
     est_start = event_idx + estimation_window[0]
     est_end = event_idx + estimation_window[1]
 
@@ -265,10 +278,12 @@ def _estimate_market_model(
 
 
 # %% [markdown]
-# ### 3b. Abnormal Return Computation
+# <a id="3b-abnormal-return-computation"></a>
 #
-# Given estimated $\alpha$ and $\beta$, compute abnormal returns in the event
-# window: $AR_t = R_{actual} - (\alpha + \beta \cdot R_{market})$.
+# ### 3b. 异常收益计算
+#
+# 给定估计的 $\alpha$ 和 $\beta$，在事件窗口计算异常收益：
+# $AR_t = R_{actual} - (\alpha + \beta \cdot R_{market})$。
 
 
 # %%
@@ -281,7 +296,7 @@ def _compute_abnormal_returns(
     beta: float,
     event_window: tuple[int, int],
 ) -> tuple[list[dict], dict | None]:
-    """Compute abnormal returns in the event window."""
+    """计算事件窗口内的异常收益。"""
     evt_start = event_idx + event_window[0]
     evt_end = event_idx + event_window[1]
 
@@ -325,10 +340,12 @@ def _compute_abnormal_returns(
 
 
 # %% [markdown]
-# ### 3c. Aggregation: AAR and CAAR
+# <a id="3c-aggregation-aar-and-caar"></a>
 #
-# Average across events to get the Average Abnormal Return (AAR) per relative
-# day, then cumulate to get the CAAR with correct standard errors:
+# ### 3c. 聚合：AAR 与 CAAR
+#
+# 跨事件取平均，得到各相对日期的平均异常收益（AAR），
+# 再累积得到 CAAR 与正确标准误：
 #
 # $$\text{SE}(\text{CAAR}_t) = \sqrt{\sum_{s=1}^{t} \frac{\sigma_s^2}{n_s}}$$
 
@@ -338,7 +355,7 @@ def _aggregate_to_caar(
     all_ars: list[dict],
     event_cars: list[dict],
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Aggregate abnormal returns to AAR and CAAR."""
+    """将异常收益聚合为 AAR 与 CAAR。"""
     ar_df = pl.DataFrame(all_ars) if all_ars else pl.DataFrame()
     car_df = pl.DataFrame(event_cars) if event_cars else pl.DataFrame()
 
@@ -355,7 +372,7 @@ def _aggregate_to_caar(
             .sort("day")
             .with_columns((pl.col("std") / pl.col("n").sqrt()).alias("se"))
         )
-        # CAAR and its standard error
+        # CAAR 及其标准误
         daily_aar = daily_aar.with_columns(pl.col("aar").cum_sum().alias("caar"))
         daily_aar = daily_aar.with_columns(
             (pl.col("std").pow(2) / pl.col("n")).cum_sum().sqrt().alias("caar_se")
@@ -373,10 +390,11 @@ def _aggregate_to_caar(
 
 
 # %% [markdown]
-# ### 3d. Event Study Wrapper
+# <a id="3d-event-study-wrapper"></a>
 #
-# The wrapper orchestrates the three stages: estimate market model, compute
-# abnormal returns, and aggregate to CAAR.
+# ### 3d. 事件研究封装
+#
+# 该封装协调三个阶段：估计市场模型、计算异常收益、聚合为 CAAR。
 
 
 # %%
@@ -389,25 +407,25 @@ def compute_event_study(
     min_estimation_obs: int = 30,
 ) -> dict:
     """
-    Compute event study using the three-stage pipeline above.
+    使用上述三阶段流水线计算事件研究。
 
-    Parameters
+    参数
     ----------
-    returns_df : Long-format returns (timestamp, symbol, return)
-    benchmark_df : Benchmark returns (timestamp, benchmark_return)
-    events_df : Events (timestamp, symbol)
-    estimation_window : (start, end) days relative to event
-    event_window : (start, end) days relative to event
-    min_estimation_obs : Minimum observations in estimation window
+    returns_df：长格式收益，包含 timestamp、symbol、return
+    benchmark_df：基准收益，包含 timestamp、benchmark_return
+    events_df：事件，包含 timestamp、symbol
+    estimation_window：相对于事件的估计窗口 `(start, end)`
+    event_window：相对于事件的事件窗口 `(start, end)`
+    min_estimation_obs：估计窗口最少观测数
 
-    Returns
+    返回
     -------
-    Dict with:
-        - abnormal_returns: DataFrame of AR by event-day
-        - event_cars: DataFrame of CAR by event
-        - daily_aar: DataFrame of AAR by relative day
+    字典包含：
+        - abnormal_returns：按事件日记录 AR 的 DataFrame
+        - event_cars：按事件记录 CAR 的 DataFrame
+        - daily_aar：按相对日期记录 AAR 的 DataFrame
     """
-    # Create wide-format returns for efficient lookup
+    # 创建宽格式收益，便于高效查找
     returns_wide = returns_df.pivot(on="symbol", index="timestamp", values="return").sort(
         "timestamp"
     )
@@ -427,11 +445,11 @@ def compute_event_study(
             continue
         event_idx = date_to_idx[event_date]
 
-        # Check event window upper bound
+        # 检查事件窗口上界
         if event_idx + event_window[1] >= len(dates):
             continue
 
-        # Stage 1: Estimate market model
+        # 阶段 1：估计市场模型
         model = _estimate_market_model(
             returns_wide, event_idx, symbol, estimation_window, min_estimation_obs
         )
@@ -439,7 +457,7 @@ def compute_event_study(
             continue
         alpha, beta = model
 
-        # Stage 2: Compute abnormal returns
+        # 阶段 2：计算异常收益
         ars, event_car = _compute_abnormal_returns(
             returns_wide, event_idx, event_date, symbol, alpha, beta, event_window
         )
@@ -447,7 +465,7 @@ def compute_event_study(
         if event_car:
             event_cars.append(event_car)
 
-    # Stage 3: Aggregate
+    # 阶段 3：聚合
     ar_df, car_df, daily_aar = _aggregate_to_caar(all_ars, event_cars)
 
     return {
@@ -459,7 +477,7 @@ def compute_event_study(
 
 
 # %%
-# Run event study
+# 运行事件研究
 result = compute_event_study(
     returns_df.select(["timestamp", "symbol", "return"]),
     benchmark_returns,
@@ -478,11 +496,11 @@ if len(result["event_cars"]) > 0:
     print(f"  Std CAR: {np.std(cars) * 100:.2f}%")
 
 # %% [markdown]
-# ## Visualize CAAR with Confidence Bands
+# <a id="visualize-caar-with-confidence-bands"></a>
 #
-# The variance of the CAAR is the **cumulative sum** of the daily AAR variances,
-# not a rolling calculation - abnormal returns accumulate day by day, so their
-# variances add:
+# ## 可视化 CAAR 与置信带
+#
+# CAAR 的方差是日度 AAR 方差的**累积和**，不是滚动计算；异常收益逐日累积，因此方差也逐日相加：
 #
 # $$\text{Var}(\text{CAAR}_t) = \sum_{s=1}^{t} \text{Var}(\text{AAR}_s)$$
 #
@@ -495,10 +513,10 @@ if len(result["daily_aar"]) > 0:
     fig = go.Figure()
 
     days = daily_aar["day"].to_list()
-    caar = daily_aar["caar"].to_numpy() * 100  # Convert to percent
+    caar = daily_aar["caar"].to_numpy() * 100  # 转为百分比
     caar_se = daily_aar["caar_se"].to_numpy() * 100
 
-    # Confidence band at CONF_LEVEL; Var(CAAR_t) is the cumulative sum of daily AAR variances
+    # 置信带使用 CONF_LEVEL；Var(CAAR_t) 是日度 AAR 方差的累积和
     upper = caar + Z_CRIT * caar_se
     lower = caar - Z_CRIT * caar_se
 
@@ -507,13 +525,13 @@ if len(result["daily_aar"]) > 0:
             x=days + days[::-1],
             y=np.concatenate([upper, lower[::-1]]).tolist(),
             fill="toself",
-            fillcolor="rgba(10, 22, 40, 0.15)",  # COLORS["blue"] at 15% opacity
+            fillcolor="rgba(10, 22, 40, 0.15)",  # COLORS["blue"] 的不透明度为 15%
             line=dict(width=0),
             name=f"{CONF_LEVEL:.0%} CI",
         )
     )
 
-    # CAAR line drawn on top of the band
+    # 在置信带上方绘制 CAAR 曲线
     fig.add_trace(
         go.Scatter(
             x=days,
@@ -524,7 +542,7 @@ if len(result["daily_aar"]) > 0:
         )
     )
 
-    # Event day marker and zero reference
+    # 事件日标记与零值参考线
     fig.add_vline(
         x=0,
         line_dash="dash",
@@ -558,24 +576,22 @@ if len(result["daily_aar"]) > 0:
     )
 
 # %% [markdown]
-# Two features of this curve are worth separating before reading it as a result.
+# 解读这条曲线时，应将下面两点分开考虑。
 #
-# The pre-event rise is not evidence of anything predictive. The event is *defined* by a
-# momentum breakout, so the days leading up to it are days on which the price rose by
-# construction; a cumulative abnormal return that climbs from day minus five to day zero
-# is that definition showing up in the chart. The quantity to read is what happens after
-# day zero, because only that part was unknown at the moment the signal fired.
+# 事件前的上升并不能证明预测能力。事件由*动量突破*定义，因此事件前的几天按定义就是价格上涨的日子；
+# 从第 -5 天到第 0 天累积异常收益上升，只是图中呈现了事件的定义。应关注第 0 天之后的变化，
+# 因为只有这部分在信号触发时是未知的。
 #
-# What happens after day zero is a flat to gently declining line inside a band that widens
-# with every additional day. Widening is mechanical, since each day adds variance to a
-# cumulative sum, and it is the reason a CAAR window has to be fixed in advance: extending
-# it until the band excludes zero is a search, and the band was chosen to make that easy.
+# 第 0 天之后的曲线基本持平并略有下降，始终位于逐日变宽的置信带内。置信带变宽是机械结果，因为每一天都会向
+# 累积和中增加方差；这也说明 CAAR 窗口必须事先固定：若不断延长窗口直到置信带排除零，就等于进行搜索，
+# 而这种选择会让置信带更容易排除零。
 #
-# ### Daily abnormal returns
+# <a id="daily-abnormal-returns"></a>
 #
-# Decomposing the CAAR into its per-day contributions shows *where* the abnormal
-# return is earned. Bars whose t-statistic clears `Z_CRIT` are drawn in the primary
-# colour, the rest are muted, and the event day is highlighted whatever its significance.
+# ### 日度异常收益
+#
+# 将 CAAR 分解为逐日贡献，可显示异常收益*在哪些日期*产生。t 统计量超过 `Z_CRIT` 的柱形使用主色，
+# 其余柱形颜色较浅；事件日无论是否显著都会突出显示。
 
 # %%
 if len(result["daily_aar"]) > 0:
@@ -585,7 +601,7 @@ if len(result["daily_aar"]) > 0:
     aar_pct = (daily_aar["aar"] * 100).to_list()
     t_stats = daily_aar["t_stat"].to_list()
 
-    # Color by significance; highlight the event day
+# 根据显著性着色；突出显示事件日
     bar_colors = [
         COLORS["amber"]
         if d == 0
@@ -621,35 +637,37 @@ if len(result["daily_aar"]) > 0:
     )
 
 # %% [markdown]
-# ## 4b. Library Alternative: EventStudyAnalysis
+# <a id="4b-library-alternative-eventstudyanalysis"></a>
 #
-# The manual implementation above teaches the MacKinlay (1997) mechanics.
-# The `ml4t-diagnostic` library adds robust variance adjustment (BMP test,
-# Boehmer et al. 1991) and non-parametric testing (Corrado rank test).
+# ## 4b. 库替代方案：EventStudyAnalysis
+#
+# 上述手工实现用于讲解 MacKinlay（1997）方法。
+# `ml4t-diagnostic` 还提供稳健方差调整，即 BMP 检验（Boehmer 等，1991），
+# 以及 Corrado 秩检验等非参数检验。
 
 # %%
 from ml4t.diagnostic.config import EventConfig
 from ml4t.diagnostic.config.event_config import WindowSettings
 from ml4t.diagnostic.evaluation import EventStudyAnalysis
 
-# Prepare data in library format
-# Returns: date, asset, return
+# 将数据整理为库所需格式
+# 收益：date、asset、return
 lib_returns = returns_df.select(
     pl.col("timestamp").alias("date"),
     pl.col("symbol").alias("asset"),
     pl.col("return"),
 )
 
-# Benchmark: date, return
+# 基准：date、return
 lib_benchmark = benchmark_returns.rename({"timestamp": "date", "benchmark_return": "return"})
 
-# Events: date, asset
+# 事件：date、asset
 lib_events = events_df.select(
     pl.col("timestamp").alias("date"),
     pl.col("symbol").alias("asset"),
 )
 
-# Configure event study
+# 配置事件研究
 config = EventConfig(
     window=WindowSettings(
         estimation_start=-60,
@@ -661,16 +679,15 @@ config = EventConfig(
     min_estimation_obs=30,
 )
 
-# Run library event study
+# 运行库版事件研究
 lib_analysis = EventStudyAnalysis(
     returns=lib_returns,
     events=lib_events,
     benchmark=lib_benchmark,
     config=config,
 )
-# The library warns when it drops events it cannot fit. That is a fact about this
-# analysis rather than a problem with it, so catch the warnings and report them as part of
-# the output; a reader needs to know how many events the numbers below actually rest on.
+# 库会对无法拟合而被丢弃的事件发出警告。这是本次分析的事实，而非实现问题，因此捕获这些警告并将其作为输出的一部分；
+# 读者需要知道下方数值实际基于多少个事件。
 with warnings.catch_warnings(record=True) as _caught:
     warnings.simplefilter("always")
     lib_result = lib_analysis.run()
@@ -683,12 +700,11 @@ if not _skips:
     print("  none skipped")
 
 # %%
-# Compare results
+# 比较结果
 print("=== Library EventStudyAnalysis Results ===\n")
 print(lib_result.summary())
 
-# The library defaults to the Boehmer et al. (1991) BMP test, which is robust to
-# event-induced variance - the manual t-test above assumes constant variance.
+# 库默认使用 Boehmer 等（1991）的 BMP 检验，该检验对事件诱导的方差变化稳健；上方手动实现的 t 检验则假设方差恒定。
 print("\n=== Robust significance test (library) ===")
 print(f"Test: {lib_result.test_name}")
 print(f"Test statistic: {lib_result.test_statistic:.2f}")
@@ -696,28 +712,30 @@ print(f"P-value: {lib_result.p_value:.4f}")
 print(f"Significant at 5%: {'Yes' if lib_result.p_value < 0.05 else 'No'}")
 
 # %% [markdown]
-# The manual implementation teaches the market model ($R_i = \alpha + \beta R_m$)
-# and CAAR computation. The library adds:
+# 手工实现讲解市场模型 $R_i = \alpha + \beta R_m$ 与 CAAR 计算。
+# 库额外提供：
 #
-# | Feature | Manual | Library |
+# | 功能 | 手工实现 | 库实现 |
 # |---------|--------|---------|
-# | Market model | Yes | Yes |
-# | Mean-adjusted model | No | Yes |
-# | BMP test (robust variance) | No | Yes |
-# | Corrado rank test | No | Yes |
-# | Event clustering handling | No | Yes |
+# | 市场模型 | 是 | 是 |
+# | 均值调整模型 | 否 | 是 |
+# | BMP 检验（稳健方差） | 否 | 是 |
+# | Corrado 秩检验 | 否 | 是 |
+# | 事件聚集处理 | 否 | 是 |
 
 # %% [markdown]
-# ## CAR Distribution
+# <a id="car-distribution"></a>
 #
-# Examining the distribution of individual event CARs reveals whether the
-# aggregate effect is driven by many small effects or few large ones.
+# ## CAR 分布
+#
+# 检查单个事件 CAR 分布，可以判断聚合效应来自大量小效应，
+# 还是少数大效应。
 
 # %%
 if len(result["event_cars"]) > 0:
     cars = result["event_cars"]["car"].to_numpy() * 100
 
-    # Two distributions, not one; the markdown below the figure says why.
+    # 显示两种分布而非一种；原因见下方说明。
     _post = (
         result["abnormal_returns"]
         .filter(pl.col("day") > 0)
@@ -747,7 +765,7 @@ if len(result["event_cars"]) > 0:
         )
     )
 
-    # Zero reference and mean (mean highlighted in amber)
+    # 零值参考线与均值（均值以琥珀色突出显示）
     fig.add_vline(
         x=0,
         line_dash="dot",
@@ -784,7 +802,7 @@ if len(result["event_cars"]) > 0:
         ),
     )
 
-    # Statistical test: Mean CAR = 0
+    # 统计检验：平均 CAR = 0
     t_stat, p_value = stats.ttest_1samp(cars, 0)
 
     print("\nStatistical Test (H0: Mean CAR = 0):")
@@ -795,70 +813,56 @@ if len(result["event_cars"]) > 0:
     print(f"  Significant at 5%: {'Yes' if p_value < 0.05 else 'No'}")
 
 # %% [markdown]
-# **Interpretation**: two rows of numbers are printed above the figure, and the histogram
-# shows the first of them.
+# **解读**：图上方打印了两行数字，直方图展示的是第一行。
 #
-# Within either row, the comparison to make is between the mean and the median, alongside
-# the skewness and the share of positive events. Together they say whether the aggregate
-# describes the typical event or is carried by a few large ones: a mean and median close
-# together, a skewness near zero and a share of positives well above half describe an
-# effect spread across the sample, while a mean well above a median near zero would say a
-# handful of events produced it. That distinction matters because a t-statistic is
-# significant either way, and only the first kind of aggregate is something to size a
-# position against.
+# 对每一行，都应结合均值、中位数、偏度和正向事件占比进行比较。这些统计量共同说明聚合结果代表的是典型事件，
+# 还是由少数大事件主导：如果均值和中位数接近、偏度接近零，且正向事件占比远高于一半，说明效应分布于整个样本；
+# 如果均值远高于接近零的中位数，则说明效应由少数事件产生。这个区别很重要，因为两种情况下 t 统计量都可能显著，
+# 但只有第一种聚合结果适合用于确定仓位规模。
 #
-# Between the rows, the comparison is what the distributions can be used for, and on this
-# sample the two rows disagree about the sign. The full-window figures cover days minus
-# five to plus ten. Those pre-event days are not arbitrary: the event was selected for a
-# price rise over exactly that stretch, so the sample is chosen partly on the quantity the
-# first row measures. That selection does not force a positive abnormal return, since an
-# abnormal return subtracts the fitted market return and a stock can rise while its
-# residual falls, and a large post-event loss could outweigh the pre-event gain in any
-# case. What it does is bias the full-window figure upward by an amount the study cannot
-# separate out, which is enough to make the first row useless as evidence about what
-# follows a breakout. The second row drops those days and keeps only what was unknown when
-# the signal fired.
+# 两行之间的对比正是使用这些分布的目的；在本样本中，两行对效应符号给出的判断并不一致。完整窗口覆盖事件前 5 天至
+# 事件后 10 天。事件前的这些日期并非随意选择：事件正是因为这一时段内价格上涨而被选中的，因此样本选择部分依据了
+# 第一行所测量的数量。这种选择不会强制异常收益为正，因为异常收益要减去拟合的市场收益，股票价格可以上涨而残差下跌；
+# 此外，事件后的大幅亏损也可能抵消事件前的涨幅。但这种选择确实会使完整窗口的图形向上偏，且研究无法分离出偏差幅度；
+# 仅这一点就足以说明，第一行不能作为突破后表现的证据。第二行剔除了这些事件前日期，只保留信号触发时尚未知的部分。
 #
-# On this sample the difference decides the sign, and the CAAR figure earlier in the
-# notebook shows the same thing in shape: most of its rise sits to the left of day zero.
-# Splitting the window is what separates the selection from the finding, and it is the
-# first thing to do to any event study whose events are chosen by a signal rather than by
-# an announcement.
+# 在本样本中，窗口划分决定了效应符号；本 notebook 前面的 CAAR 图也呈现了相同形态：大部分上升都发生在第 0 天之前。
+# 拆分窗口才能将样本选择与研究发现区分开来；对于由信号而非公告选出的事件，事件研究首先就应这样处理。
 #
-# One sample of a hundred-odd breakouts on a handful of ETFs settles nothing on its own,
-# and a single number from a single window is not the basis for a decision either way.
-# What this comparison establishes is the method: report the post-event window separately,
-# every time, and let the reader see both.
+# 仅凭少数 ETF 上约百次突破的一个样本无法得出定论，单个窗口中的一个数字也不足以支持任何决策。
+# 这项比较所确立的是方法：每次都单独报告事件后窗口，让读者同时看到两个窗口的结果。
 
 # %% [markdown]
-# ## Event Study Heatmap
+# <a id="event-study-heatmap"></a>
 #
-# Visualize abnormal returns across events and days to identify patterns.
+# ## 事件研究热图
+#
+# 展示不同事件与相对日期的异常收益，以识别形态。
 
 # %%
 if len(result["abnormal_returns"]) > 0:
     ar_df = result["abnormal_returns"]
 
-    # Create unique event identifier (date + symbol can have multiple events)
+    # 创建唯一事件标识；同一 date + symbol 可能有多个事件
     ar_df = ar_df.with_columns(
         (pl.col("event_date").dt.strftime("%Y-%m-%d") + "_" + pl.col("symbol")).alias("event_id")
     )
 
-    # Pivot to wide format (event x day)
+    # 转为宽格式：event × day
     ar_pivot = ar_df.pivot(on="day", index="event_id", values="ar").sort("event_id")
 
-    # Convert to numpy for heatmap
+    # 转换为 numpy，绘制热力图
     day_cols = sorted([c for c in ar_pivot.columns if c != "event_id"], key=lambda x: int(x))
     ar_matrix = ar_pivot.select(day_cols).to_numpy() * 100
 
-    # Limit to 30 events for readability
+    # 最多展示 30 个事件，保证可读性
     if len(ar_matrix) > 30:
         ar_matrix = ar_matrix[:30]
         event_ids = ar_pivot["event_id"].to_list()[:30]
     else:
         event_ids = ar_pivot["event_id"].to_list()
 
-    # ML4T diverging scale centered at zero (red = negative, green = positive AR)
+    # ML4T 发散色标以零为中心（红色表示负 AR，绿色表示正 AR）
     diverging_scale = [
         [0.0, COLORS["negative"]],
         [0.5, COLORS["silver_muted"]],
@@ -900,37 +904,46 @@ if len(result["abnormal_returns"]) > 0:
     )
 
 # %% [markdown]
-# ## Caveats and Best Practices
+# <a id="caveats-and-best-practices"></a>
 #
-# ### Event Clustering
+# ## 注意事项与最佳实践
 #
-# When multiple events occur on the same day (e.g., sector-wide announcements),
-# the cross-sectional correlation inflates the t-statistics. Solutions:
-# - Use portfolio-level returns
-# - Adjust standard errors for clustering
-# - Aggregate to one "event" per day
+# <a id="event-clustering"></a>
 #
-# ### Overlapping Windows
+# ### 事件聚集
 #
-# If events are close together, estimation and event windows may overlap,
-# contaminating the "normal return" estimate. Solutions:
-# - Enforce minimum gap between events (we used 30 days)
-# - Use shorter estimation windows
-# - Use calendar-time portfolio approach
+# 同一天发生多个事件时（例如板块级公告），横截面相关会抬高 t 统计量。
+# 解决办法包括：
+# - 使用组合层面收益
+# - 对标准误进行聚集调整
+# - 每日聚合为一个“事件”
 #
-# ### Confounding Events
+# <a id="overlapping-windows"></a>
 #
-# Other events in the window (earnings, macro news) can confound results.
-# Solutions:
-# - Screen for confounding events
-# - Use matched controls
-# - Analyze subsamples
+# ### 窗口重叠
+#
+# 如果事件间隔较近，估计窗口与事件窗口可能重叠，从而污染“正常收益”估计。
+# 解决办法包括：
+# - 强制事件之间保持最小间隔，本例使用 30 天
+# - 使用更短估计窗口
+# - 使用日历时间投资组合方法
+#
+# <a id="confounding-events"></a>
+#
+# ### 混杂事件
+#
+# 窗口内的财报、宏观新闻等其他事件可能造成混杂。
+# 解决办法包括：
+# - 筛查混杂事件
+# - 使用匹配对照
+# - 分析子样本
 
 # %% [markdown]
-# ## Using Event Studies for Signal Validation
+# <a id="using-event-studies-for-signal-validation"></a>
 #
-# Event studies validate trading signals by testing whether signal-generated
-# "events" produce abnormal returns.
+# ## 使用事件研究验证信号
+#
+# 事件研究通过检验由信号生成的“事件”是否产生异常收益，验证交易信号。
 
 
 # %%
@@ -943,22 +956,22 @@ def validate_signal_with_event_study(
     event_window: tuple[int, int] = (-5, 10),
 ) -> dict:
     """
-    Validate a trading signal using event study methodology.
+    使用事件研究方法验证交易信号。
 
-    Parameters
+    参数
     ----------
-    returns_df : Long-format returns
-    benchmark_df : Benchmark returns
-    signal_df : Signal values (timestamp, symbol, signal)
-    signal_column : Column name for signal
-    threshold : Z-score threshold for event trigger
-    event_window : Days around event to analyze
+    returns_df：长格式收益
+    benchmark_df：基准收益
+    signal_df：信号取值，包含 timestamp、symbol、signal
+    signal_column：信号字段名
+    threshold：触发事件的 Z-score 阈值
+    event_window：事件前后需要分析的天数
 
-    Returns
+    返回
     -------
-    Dict with long and short event study results
+    包含多头与空头事件研究结果的字典
     """
-    # Z-score signals cross-sectionally
+    # 对信号执行横截面 Z-score
     signal_zscored = signal_df.with_columns(
         (
             (pl.col(signal_column) - pl.col(signal_column).mean().over("timestamp"))
@@ -966,7 +979,7 @@ def validate_signal_with_event_study(
         ).alias("zscore")
     )
 
-    # Generate events from extreme signals
+    # 根据极端信号生成事件
     long_events = (
         signal_zscored.filter(pl.col("zscore") > threshold)
         .select(["timestamp", "symbol"])
@@ -998,8 +1011,7 @@ def validate_signal_with_event_study(
 
 
 # %% [markdown]
-# A worked example: validating a momentum signal by treating each of its triggers as an
-# event and asking whether abnormal returns follow.
+# 示例：将动量信号的每次触发都视为一个事件，检验其后是否出现异常收益，以此验证该信号。
 
 # %%
 prices_wide = (
@@ -1010,12 +1022,12 @@ prices_wide = (
 
 symbols = [c for c in prices_wide.columns if c != "timestamp"]
 
-# 21-day momentum
+# 21 日动量
 momentum = prices_wide.select(
     pl.col("timestamp"), *[(pl.col(s) / pl.col(s).shift(21) - 1).alias(s) for s in symbols]
 )
 
-# Melt to long format
+# 转换为长格式
 momentum_long = (
     momentum.unpivot(index="timestamp", variable_name="symbol", value_name="momentum")
     .drop_nulls()
@@ -1025,7 +1037,7 @@ momentum_long = (
 print(f"Momentum signal: {len(momentum_long):,} observations")
 
 # %%
-# Validate momentum signal
+# 验证动量信号
 validation = validate_signal_with_event_study(
     returns_df.select(["timestamp", "symbol", "return"]),
     benchmark_returns,
@@ -1053,57 +1065,68 @@ if "short" in validation and len(validation["short"]["daily_aar"]) > 0:
     print(f"  Significant: {'Yes' if abs(final_t) > Z_CRIT else 'No'}")
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# ### Methodology
+# ## 总结
 #
-# - **Estimation window**: 60 days before event (excluding 5-day gap)
-# - **Event window**: 5 days before to 10 days after
-# - **Model**: Market model ($R_i = \alpha + \beta \cdot R_{market}$)
+# <a id="methodology"></a>
 #
-# ### Key Formulas
+# ### 方法
 #
-# | Metric | Formula |
+# - **估计窗口**：事件前 60 天，排除 5 天间隔
+# - **事件窗口**：事件前 5 天至事件后 10 天
+# - **模型**：市场模型（$R_i = \alpha + \beta \cdot R_{market}$）
+#
+# <a id="key-formulas"></a>
+#
+# ### 核心公式
+#
+# | 指标 | 公式 |
 # |--------|---------|
-# | Abnormal Return | $AR = R_{actual} - (\alpha + \beta \cdot R_{market})$ |
-# | CAR | Cumulative sum of AR over event window |
-# | CAAR | Average CAR across events |
-# | CAAR SE | $\sqrt{\sum_{s=1}^{t} \sigma_s^2 / n_s}$ |
+# | 异常收益 | $AR = R_{actual} - (\alpha + \beta \cdot R_{market})$ |
+# | CAR | 事件窗口内 AR 的累积和 |
+# | CAAR | 跨事件的 CAR 平均值 |
+# | CAAR 标准误 | $\sqrt{\sum_{s=1}^{t} \sigma_s^2 / n_s}$ |
 #
-# ### Interpretation Guide
+# <a id="interpretation-guide"></a>
 #
-# | Pattern | Meaning | Trading Implication |
+# ### 结果解读指南
+#
+# | 形态 | 含义 | 交易含义 |
 # |---------|---------|---------------------|
-# | Pre-event drift | Information leakage | Limited post-event alpha |
-# | Event-day jump | Clean announcement | Event timing matters |
-# | Post-event drift | Underreaction | Post-event momentum |
-# | Reversal | Overreaction | Mean-reversion |
+# | 事件前漂移 | 信息泄漏 | 事件后 alpha 有限 |
+# | 事件日跳变 | 干净公告效应 | 事件时点很重要 |
+# | 事件后漂移 | 反应不足 | 事件后动量 |
+# | 反转 | 过度反应 | 均值回归 |
 #
-# ### Caveats
+# <a id="caveats"></a>
 #
-# - Event clustering inflates t-stats
-# - Overlapping windows contaminate estimates
-# - Confounding events require screening
+# ### 限制
+#
+# - 事件聚集会抬高 t 统计量
+# - 窗口重叠会污染估计
+# - 需要筛查混杂事件
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Alignment matters**: locate event windows by integer offset on a single
-#    shared date index, so duplicate or missing dates cannot misalign the windows.
+# ## 要点
 #
-# 2. **CAAR variance is cumulative**: $\text{SE}(\text{CAAR}_t) = \sqrt{\sum_s
-#    \sigma_s^2 / n_s}$ - the daily variances add, they are not propagated by a
-#    rolling formula.
+# 1. **对齐很重要**：在共享日期索引上按整数偏移定位事件窗口，避免重复或缺失日期导致窗口错位。
 #
-# 3. **Event studies validate signals**: Signal-triggered "events" should produce
-#    significant abnormal returns if the signal has predictive power.
+# 2. **CAAR 方差是累积的**：$\text{SE}(\text{CAAR}_t) = \sqrt{\sum_s
+#    \sigma_s^2 / n_s}$；每日方差相加，而不是通过滚动公式传播。
 #
-# 4. **Watch for clustering**: Events on the same day violate independence
-#    assumptions underlying the t-tests.
+# 3. **事件研究用于验证信号**：如果信号有预测力，由信号触发的“事件”
+#    应产生显著异常收益。
 #
-# 5. **Minimum gap prevents overlap**: Enforce at least 20-30 day gaps between
-#    events per symbol to keep estimation windows clean.
+# 4. **注意事件聚集**：同日事件违反 t 检验所依赖的独立性假设。
 #
-# ### Next Notebook
+# 5. **最小间隔用于防止重叠**：同一标的的事件之间至少间隔 20-30 天，
+#    以避免估计窗口重叠。
 #
-# - `case_study_feature_summary`: cross-case-study feature inventory
+# <a id="next-notebook"></a>
+#
+# ### 后续 notebook
+#
+# - `case_study_feature_summary`：跨案例研究特征清单

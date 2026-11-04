@@ -14,42 +14,38 @@
 # ---
 
 # %% [markdown]
-# # NASDAQ-100 Microstructure: Label Engineering
+# <a id="nasdaq-100-microstructure-label-engineering"></a>
 #
-# Every model in this case study predicts the label defined here, so an error in it is
-# silent where it is made and reaches every metric and every backtest after it. This
-# notebook fixes the execution convention, proves each labelled row has a complete
-# forward window inside one scheduled trading session, measures how much independent
-# information those rows carry, establishes the floor a feature has to clear, and writes the
-# label files the evaluation and modelling stages read.
+# # NASDAQ-100 微观结构：标签构造
 #
-# ## Learning objectives
+# 本案例研究中的每个模型都预测此处定义的标签，因此标签中的错误会在产生时不被察觉，并传递到之后的每一项指标和回测。
+# 本笔记本确定执行约定，证明每个带标签行的前向窗口都完整位于一个计划交易时段内，测量这些行包含多少独立信息，
+# 确定特征需要超过的基准，并写出评估和建模阶段读取的标签文件。
 #
-# - Write an intraday forward return as an execution convention - which bar the position
-#   opens on and which one it closes on - rather than as a row shift
-# - Measure the bar grid the horizon is counted on, and convert a declared duration into
-#   bars against it instead of assuming the two agree
-# - Assert, rather than describe, that every labelled window is complete inside one session
-# - Price the overlap in a per-bar label, both as decay and as an effective row count
-# - Establish the floor a feature has to clear, under a standard error that prices in that
-#   overlap
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 7, Section 7.2. Reads AlgoSeek NASDAQ-100 minute bars with NBBO quotes through
-# `load_nasdaq100_bars()`, whose coverage
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) establishes, the NYSE trading
-# calendar, and `config/setup.yaml`, which declares the universe, the label set, the
-# horizons and the holdout boundary. Writes `labels/fwd_ret_5m.parquet`,
-# `labels/fwd_ret_15m.parquet`, `labels/fwd_ret_60m.parquet` and
-# `labels/fwd_dir_15m.parquet`, each with a `.digest.json` sidecar beside it.
-# [`05_evaluation`](05_evaluation.ipynb) joins these files to the feature panel, and the
-# modelling notebooks from `06_linear` on load the primary label through
-# `utils.modeling.load_modeling_dataset`. `03_financial_features.py` reads none of them:
-# it builds features from the bars and leaves the join to `05_evaluation`.
+# - 将日内前向收益写成执行约定——持仓在哪根 bar 开仓、在哪根 bar 平仓——而不是用行偏移表示
+# - 测量计算期限所依据的 bar 网格，并据此把声明的时长换算成 bar 数，而不是假设两者一致
+# - 通过断言确认每个标签窗口都完整落在一个交易时段内，而不是只作文字说明
+# - 用衰减和有效行数两种方式，为逐 bar 标签中的重叠定价
+# - 在计入重叠影响的标准误下，确定特征必须超过的基准
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 书籍对应内容、前置要求和产物
+#
+# 第 7 章第 7.2 节。通过 `load_nasdaq100_bars()` 读取 AlgoSeek 分钟 bar 和 NBBO 报价；其数据覆盖情况由
+# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 确认；同时读取 NYSE 交易日历和
+# `config/setup.yaml`，其中声明了候选范围、标签集合、期限和留出边界。写出 `labels/fwd_ret_5m.parquet`、
+# `labels/fwd_ret_15m.parquet`、`labels/fwd_ret_60m.parquet` 和 `labels/fwd_dir_15m.parquet`，
+# 每个文件旁都附有一个 `.digest.json` 侧车文件。[`05_evaluation`](05_evaluation.ipynb) 会将这些文件与特征面板关联；
+# 从 `06_linear` 开始的建模笔记本则通过 `utils.modeling.load_modeling_dataset` 加载主标签。
+# `03_financial_features.py` 不读取这些文件：它直接从 bar 构造特征，并将关联步骤留给 `05_evaluation`。
 
 # %%
-"""NASDAQ-100 Microstructure: Label Engineering."""
+"""NASDAQ-100 微观结构：标签构造。"""
 
 import warnings
 from datetime import date, datetime, time, timedelta
@@ -76,10 +72,8 @@ CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 LABELS_DIR = CASE_DIR / "labels"
 
 # %% [markdown]
-# All three parameters are read below. `MAX_SYMBOLS` keeps a seed-deterministic subset of
-# the universe and the two dates trim the history. Any of them shortens a run at the cost
-# of a thinner panel: the rank correlation in Section G needs a wide cross-section on each
-# decision minute, and the boundary profile in Section D needs whole sessions.
+# 下方会读取这三个参数。`MAX_SYMBOLS` 会按随机种子确定性地截取候选范围子集，两个日期参数则会截短历史数据。
+# 任一参数都会缩短运行时间，但代价是面板更稀疏：G 节的秩相关需要每个决策分钟都有宽横截面，D 节的边界画像需要完整交易时段。
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = 0
@@ -87,23 +81,22 @@ START_DATE = "2020-01-01"
 END_DATE = "2021-12-31"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything that defines a label is declared in `config/setup.yaml` and bound here. A
-# horizon or a boundary typed into a cell is a second copy of a value the rest of the
-# pipeline reads from the file, and the two drift apart the first time either is edited.
+# ## 配置
 #
-# `resolve_label_horizon` returns each label's outcome horizon as a duration - `15min`
-# rather than a number of rows - which is the form the rest of the notebook keeps it in.
-# The flat band of the direction label is the friction floor the cost model declares:
-# a move smaller than it does not pay for its own spread.
+# 标签定义所需的一切都在 `config/setup.yaml` 中声明，并在此处绑定。若在代码单元中手工输入期限或边界，就会与流程其余部分
+# 从文件读取的值形成第二份副本；任一处首次修改时，两份值就可能不一致。
+#
+# `resolve_label_horizon` 以时长（如 `15min`）而不是行数返回每个标签的结果期限；本笔记本其余部分也保持这种表示方式。
+# 方向标签的平坦区间宽度取自成本模型声明的摩擦下限：小于该值的变动不足以支付自身价差。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
 
 
 def declared_horizon(label: str) -> timedelta:
-    """The outcome horizon `setup.yaml` declares for *label*, as a duration."""
+    """`setup.yaml` 为 *label* 声明的结果期限，以持续时间表示。"""
     spec = resolve_label_horizon(CASE_STUDY_ID, label, setup)
     return timedelta(minutes=int(spec.removesuffix("min")))
 
@@ -129,59 +122,42 @@ print(f"Sessions come from the {CALENDAR} calendar; holdout opens {HOLDOUT_START
 print("Each label is sealed on its own endpoint, not on the bar it was observed from")
 
 # %% [markdown]
-# ## A. The learning task
+# <a id="a-the-learning-task"></a>
 #
-# The hypothesis is that the order flow of the last few minutes says something about where
-# a NASDAQ-100 name trades over the next few, and that whatever it says is small enough to
-# be eaten by the cost of acting on it. The label therefore has to be a return an intraday
-# trader could actually have captured, measured between two prices they could have traded
-# at, and it has to be honest about the delay between seeing a signal and getting filled.
+# ## A. 学习任务
 #
-# The decision cadence comes from `setup.yaml`: a bar closes, that close is the last thing
-# observed, and the position goes on at the next bar. The primary horizon is the middle of
-# three - long enough that the move can exceed the spread, short enough to stay inside the
-# session and inside the regime the microstructure features describe. The fast and slow
-# variants ask the same question of a horizon a third as long and one four times longer,
-# which is a question about how quickly the information decays relative to what it costs
-# to trade on it. A direction variant discretises the primary label so the same hypothesis
-# can be posed as a classification task.
+# 本研究假设，最近几分钟的订单流能够说明 NASDAQ-100 成分股在接下来几分钟的交易价格，并且这项信息可能小到会被交易成本吞噬。
+# 因此，标签必须是日内交易者实际能够获得的收益，在两个可交易价格之间测量，并如实体现从观察到信号到成交之间的延迟。
+#
+# 决策频率取自 `setup.yaml`：一根 bar 收盘后，该收盘价是最后可观察到的信息，持仓从下一根 bar 开始。
+# 三个期限中，主期限居中：足够长，使价格变动可能超过价差；又足够短，能留在同一交易时段和微观结构特征所描述的状态区间内。
+# 快速和慢速变体分别将同一问题应用于三分之一和四倍长的期限，用于考察信息相对于交易成本的衰减速度。
+# 方向变体将主标签离散化，使同一假设也可以作为分类任务提出。
 
 # %% [markdown]
-# ## B. Preparation before the label
+# <a id="b-preparation-before-the-label"></a>
 #
-# Three things have to be true of the price series before a forward window means anything.
+# ## B. 构造标签前的准备
 #
-# **The price has to measure where the market is, not which side happened to trade.** Trade
-# prices alternate between bid and ask as buyers and sellers arrive, so a return taken
-# between two of them carries a bounce that has nothing to do with information (Hasbrouck,
-# 2007). The midpoint of the closing NBBO quote removes that bounce. It is not itself a
-# price anyone transacts at - a marketable order crosses at the bid or the ask - so what is
-# built from it is a midprice return, and the cost of crossing is charged against it
-# separately in Section E, out of the half-spread of the same quote.
+# 在前向窗口有意义之前，价格序列必须满足三个条件。
 #
-# **The window has to sit inside one session, and the session is the one the exchange
-# scheduled.** An overnight gap is not an intraday move, so `session_date` joins `symbol` in
-# the entity key and no label crosses either. Regular hours only: the pre-market and
-# after-hours books are thin enough that their quotes describe a different market.
+# **价格应反映市场所处水平，而不是恰好由哪一侧成交。** 买卖双方依次成交时，成交价会在 bid 和 ask 之间交替，因此用两次成交价计算收益
+# 会带入与信息无关的反弹效应（Hasbrouck，2007）。收盘时 NBBO 报价的中点可以消除这种反弹。但中点本身并非实际成交价——市价单成交时会跨越至 bid 或 ask——
+# 因此由它构造的是中点价收益，而跨越价差的成本会在 E 节中另行扣除，成本取自同一报价的一半价差。
 #
-# Where the session ends cannot be read off the clock, because the vendor emits the same
-# padded grid on every date. The half-sessions printed below close early and still carry
-# bars out to the usual hour, quoting a price carried forward from before the close. Two
-# things go wrong if those bars are kept, and only the first is visible: they get labels of
-# their own, and - the one that survives any filter applied further down the pipeline - the
-# genuine bars in the final `horizon` minutes before the close take their **exit** price
-# from a quote that postdates it. No trade could have been closed at that price, so the
-# return is not one anyone could have earned. The bound therefore comes from the exchange
-# calendar and is applied before any label is built.
+# **窗口必须位于一个交易时段内，并且该时段必须由交易所日程确定。** 隔夜间隔不是日内变动，因此 `session_date` 与 `symbol` 一同构成实体键，
+# 标签不能跨越其中任何一项。这里只使用常规交易时段：盘前和盘后盘口过薄，报价所描述的是另一个市场状态。
 #
-# **No eligibility filter runs before the label.** Once rows are dropped from inside a
-# series a shift counts survivors rather than bars, and the window silently spans whatever
-# was removed - which is the failure Section D exists to catch. The cost-feasible universe
-# `setup.yaml` declares is applied at backtest time, not here.
+# 由于供应商会为每个日期输出同样填充后的网格，不能直接按时钟确定交易时段何时结束。下方列出的半日交易时段虽然提前收盘，数据仍会延续到常规时刻，
+# 报价则沿用收盘前的价格。保留这些 bar 会造成两个问题，且只有第一个显而易见：填充 bar 自身会生成标签；另一个问题——任何后续筛选都无法消除——是收盘前最后
+# `horizon` 分钟内的真实 bar 会从收盘后的报价取得**出场**价格。没有任何交易能按该价格平仓，因此相应收益不可能实际获得。交易时段边界必须来自交易所日历，
+# 并在构造任何标签前应用。
 #
-# Only four columns are read out of the sixty the microstructure schema carries. The label
-# needs the two quote sides and the keys, and projecting at the scan keeps a full-universe
-# run inside a couple of gigabytes instead of the twenty-eight the whole schema costs.
+# **构造标签前不应用资格筛选。** 一旦从序列内部删除行，行偏移计算的就会是剩余行而不是 bar 数，窗口会静默跨过被删内容；D 节正是用于捕获这一错误。
+# `setup.yaml` 声明的成本可行候选范围会在回测阶段应用，而不是在此处应用。
+#
+# 微观结构 schema 有 60 列，此处只读取其中四列。标签需要买卖两侧报价和实体键；在扫描时就投影到这些列，可使全候选范围的运行占用控制在数 GB 左右，
+# 而不是读取完整 schema 时的 28 GB。
 
 # %%
 _exchange = TradingCalendar(CALENDAR).calendar
@@ -239,16 +215,12 @@ print(f"{bars.height - quoted.height:,} dropped for a missing or non-positive qu
 print(f"{quoted.height:,} quoted bars over {quoted['session_date'].n_unique():,} sessions")
 
 # %% [markdown]
-# The horizon is declared in minutes and applied to a frame of bars, so the spacing of
-# those bars is what converts one into the other. A 15-row shift is a 15-minute return only
-# on a one-minute grid, and the loader returns the raw partition without promising one. The
-# spacing is therefore measured, the grid is required to be uniform inside a session, and
-# every horizon is required to be a whole number of bars - at least two of them, so that the
-# entry bar and the exit bar are different bars.
+# 期限以分钟声明，并应用于 bar 数据框，因此只有先知道 bar 间隔，才能将两者换算。只有在一分钟网格上偏移 15 行才代表 15 分钟收益；
+# 加载器返回原始分区，并不保证其为一分钟网格。因此要先测量间隔、要求每个交易时段内网格均匀，并要求每个期限都能整除为 bar 数，
+# 且至少包含两根 bar，确保入场 bar 与出场 bar 不同。
 #
-# Uniformity is a weaker property than it sounds and does not subsume the bound above: a
-# padded grid is exactly uniform, so this assertion passes on an early close whether or not
-# the padding was removed. The schedule is what removes it; this only checks the spacing.
+# 网格均匀这一条件并不像听起来那么充分，也不能替代上方的交易时段边界检查：填充后的网格仍然完全均匀，
+# 因此即使提前收盘日的填充数据没有删除，此断言也会通过。删除填充行依赖交易日程；此处只检查间隔。
 
 # %%
 _gap = pl.col("timestamp") - pl.col("timestamp").shift(1).over(GROUP_COLS)
@@ -256,10 +228,8 @@ spacing = quoted.select(_gap.drop_nulls().unique().alias("gap"))["gap"].to_list(
 assert len(spacing) == 1, f"the intraday grid is not uniform: spacings {sorted(spacing)}"
 BAR = spacing[0]
 HORIZON_BARS = {name: horizon // BAR for name, horizon in HORIZONS.items()}
-# The bar the exit leg is read from: the horizon, plus the one bar the entry already spent.
-# Named rather than written as `+ 1` wherever an endpoint is needed, because the `+ 1` is
-# exactly what a later reader who trusts the label's name would drop - and because a purge
-# taken from the horizon alone leaves the last training bar inside the first held-out label.
+# 读取出场端的 bar：期限加上入场已经占用的一根 bar。需要使用端点时，将该位置命名，而不是直接写成 `+ 1`，
+    # 因为后续读者若只相信标签名称，最容易漏掉的恰恰是这个 `+ 1`；而且只按期限计算清除间隔，会让最后一根训练 bar 落入第一个留出标签。
 LABEL_HORIZON_END_BARS = {name: bars + 1 for name, bars in HORIZON_BARS.items()}
 for name, horizon in HORIZONS.items():
     assert horizon % BAR == timedelta(0), f"{name}: {horizon} is not a whole number of {BAR} bars"
@@ -271,61 +241,41 @@ for name, horizon in HORIZONS.items():
 print(f"Bar spacing {BAR}, uniform within every session; horizons in bars {HORIZON_BARS}")
 
 # %% [markdown]
-# ## C. Label construction
+# <a id="c-label-construction"></a>
 #
-# One execution convention, written once and applied at all three horizons:
+# ## C. 标签构造
+#
+# 三个期限统一使用同一个执行约定：
 #
 # $$r^{(H)}_{s,t} = \frac{V_{s,t+B+H}}{V_{s,t+B}} - 1$$
 #
-# where $V$ is symbol $s$'s volume-weighted traded price over a bar, $B$ is one bar and $H$ is
-# the declared horizon. The decision is taken on the bar closing at $t$, the earliest bar that
-# can be acted on is the one after it, and the position is held for $H$ from that fill to the
-# next one - so the span from entry to exit is exactly $H$, and the exit of one decision is
-# the entry of the next.
+# 其中，$V$ 表示 symbol $s$ 在一根 bar 内的成交量加权成交价，$B$ 表示一根 bar，$H$ 表示声明的期限。决策在 $t$ 收盘时作出，
+# 最早可执行的 bar 是紧随其后的下一根 bar；持仓从该次成交开始，持有 $H$ 后在下一次成交退出。因此，入场到出场的间隔恰为 $H$，
+# 一次决策的出场也正是下一次决策的入场。
 #
-# **Both ends are prices something actually traded at, and that is the change.** An earlier
-# version of this notebook used the quote midpoint at each end, which measures how far the
-# market moved rather than what a trade would have realised, and paired it with a backtest
-# filling on a fifteen-minute clock - so the interval the label predicted and the interval the
-# strategy held did not overlap at all. The reason it survived review is that both intervals were fifteen minutes long and nothing printed
-# distinguished them.
+# **两个端点都采用实际发生过成交的价格，这就是本次改动。** 本笔记本早期版本在两端都使用报价中点，测量的是市场变动幅度，而不是交易实际可实现的收益；
+# 同时回测按十五分钟时钟成交，因此标签预测的区间与策略持有区间完全不重叠。它之所以通过了审查，是因为两个区间都长十五分钟，且没有打印信息将它们区分开。
 #
-# A VWAP is not a price any single order is guaranteed, and it is not free of the spread: it
-# is where the minute's volume actually transacted, which sits inside the quoted spread on
-# average and reflects which side was pressing. What it is not is a midpoint, so the spread is
-# no longer an unpriced extra sitting outside the label - part of it is already inside these
-# two prices. The cost stage charges execution explicitly under two regimes, a flat basis-point
-# assumption and the half spread quoted at the time, and reports the difference rather than
-# picking one. Section G below still draws the median round trip against the label
-# distribution, and under this convention it reads as how the realised move compares with the
-# spread a round trip crosses, rather than as a cost the label ignores.
+# VWAP 不是任何单笔订单都能保证获得的成交价，也并非没有价差成本：它是该分钟内成交量实际发生的价格，平均而言处于报价价差之内，并反映哪一侧更主动。
+# 它不是中点价，因此价差不再是标签之外未计价的额外成本——价差的一部分已经包含在两个成交价中。成本阶段会明确采用两种执行成本情景：
+# 固定基点数假设，以及当时的半价差，并报告两者差异，而不是从中选一个。下方 G 节仍会将中位往返成本与标签分布对照；
+# 按照这一约定，该图表示实际价格变动与一轮往返交易跨越的价差相比如何，而不再表示标签忽略了一项成本。
 #
-# **A minute in which nothing traded has no VWAP, and therefore no fill and no label.** That is
-# not a gap to be filled: at the close of bar $t$ nothing knows whether $t+B$ will print, so
-# substituting a midpoint or carrying the last trade would put information into the label that
-# the decision could not have had. The rows drop out on both legs instead. Within the session
-# this costs 0.0211% of otherwise usable bars on the fixture and 0.2384% on production - the
-# rate is an order of magnitude higher outside regular hours, which this notebook already
-# excludes.
+# **某一分钟没有成交，就没有 VWAP，也就没有成交和标签。** 这不是应该填补的缺口：在 bar $t$ 收盘时，无法知道 $t+B$ 是否会有成交；
+# 若用中点价替代或沿用上次成交价，就会把决策时尚不可得的信息写入标签。因此，这种情况下对应记录的入场和出场两端都会为空。
+# 在交易时段内，此做法会使测试夹具中 0.0211%、生产数据中 0.2384% 的原本可用 bar 被剔除；盘前和盘后交易时段的缺失率高一个数量级，
+# 而本笔记本已将其排除。
 #
-# All four labels are computed on the **minute** grid the data arrives on, and what differs
-# between them is the horizon: five, fifteen and sixty minutes, plus a direction label cut
-# from the fifteen-minute return. $B$ is therefore one minute, and a horizon of $H$ minutes
-# is a shift of $H$ rows only where the minute grid is complete, which is what the section
-# above measures and Section D asserts. Chapter 16 rebalances this case study on a coarser
-# schedule than the one the labels are built on. Chapter 16 now decides every fifteen minutes
-# and fills on the minute after the decision, which is the same convention as this one; that
-# the two agree is the point, and it is asserted in the tests rather than assumed here.
+# 四个标签都按数据原有的**分钟**网格计算，区别仅在期限：5 分钟、15 分钟、60 分钟，以及由 15 分钟收益离散化得到的方向标签。
+# 因此 $B$ 为 1 分钟，只有在分钟网格完整时，$H$ 分钟期限才对应 $H$ 行偏移；上节会测量网格完整性，D 节会断言该条件。
+# 第 16 章在比标签更粗的调度上调仓。第 16 章现已每十五分钟决策一次，并在决策后的下一分钟成交，与本节执行约定相同；
+# 两者一致正是要点，这一点会通过测试断言，而不是在此假设。
 #
-# The entry price is the next bar's VWAP, which the uniform grid asserted above makes exactly
-# one bar of wall-clock time later. Two things carry no entry and therefore no label: the last
-# bar of a session, which has no next bar, and a bar whose successor did not trade, which has
-# no volume-weighted price to fill at. The exit is resolved by **time**, not by counting rows:
-# the library looks for a bar at exactly $H$ past the entry, and a bar that is missing
-# resolves to nothing and nulls the label instead of letting a shift reach past the hole and
-# return a longer window under a shorter name. Materialising the entry price as its own
-# column is what lets the library express this convention - it divides by the price at $t$,
-# so shifting the series forward by one bar turns "enter one bar late" into "start here".
+# 入场价是下一根 bar 的 VWAP；上方已断言网格均匀，因此它恰好比决策时点晚一根 bar，即一个 bar 的时钟时间。两种情况没有入场价，
+# 因而也没有标签：交易时段最后一根 bar 没有下一根 bar；后一根 bar 没有成交的 bar 则没有可用于成交的成交量加权价格。出场端按**时间**而非行数确定：
+# 库会查找入场后恰好经过 $H$ 的 bar；若该 bar 缺失，就将结果置空并把标签设为 null，而不是让行偏移越过空洞，
+# 以较短标签名返回一个更长的窗口。将入场价物化为单独一列，才能让库表达这一约定——分母使用 $t$ 时的价格，
+# 因此将序列向前移一根 bar，就把“晚一根 bar 入场”转换为“从此处开始计算”。
 
 # %%
 priced = quoted.with_columns(
@@ -334,12 +284,10 @@ priced = quoted.with_columns(
 
 # %%
 for name in RETURN_LABELS:
-    # The declared horizon, not the horizon minus a bar. The subtraction the previous version
-    # carried existed only because the library divides by the price at t, so materialising the
-    # entry one bar forward had already spent a bar of the span - and it made a fourteen-minute
-    # label read as fifteen to anyone who saw `HORIZONS - BAR` and rounded it in their head.
-    # That is how the mismatch stayed invisible for months. Under this convention
-    # the span from entry fill to exit fill *is* the horizon, so it is written as one.
+    # 使用声明的完整期限，而不是期限减去一根 bar。旧版本减去一根的唯一原因，是库用 t 时点的价格作分母，
+    # 因此将 entry 向后移一根 bar 后，已经在区间中消耗了一根 bar；于是看到 `HORIZONS - BAR` 的读者会把
+    # 一个十四分钟标签误以为是十五分钟。这个不一致就这样隐蔽了几个月。在当前约定下，入场成交到出场成交的跨度
+    # *就是*完整期限，因此这里使用原值。
     held = f"{HORIZONS[name] // timedelta(minutes=1)}m"
     priced = fixed_time_horizon_labels(
         priced,
@@ -354,16 +302,12 @@ for name in RETURN_LABELS:
 print(f"Constructed {', '.join(RETURN_LABELS)} on {priced.height:,} bars with a fillable entry")
 
 # %% [markdown]
-# The direction label is the primary return discretised into a band around zero: a move
-# smaller than the friction floor is called flat because it does not pay for its own
-# spread. The library's binary method cannot express it - that method splits at zero and
-# reports whether the price merely changed - so the band stays notebook-local.
+# 方向标签将主收益离散化为零附近的一个区间：小于摩擦成本下限的变动标记为 flat，因为它不足以支付自身价差。
+# 库里的二分类方法无法表达这个区间——它以零为界，只判断价格是否发生变动——因此该区间在本笔记本中定义。
 #
-# It is built by arithmetic rather than by a `when`/`otherwise` chain, because arithmetic
-# propagates nulls and that chain does not: a Polars comparison against a null is not true,
-# so an unguarded `otherwise` fires on every row with no forward window and files it as
-# "down". Here the outside-the-band test is null wherever the return is, and multiplying by
-# the sign carries that null through.
+# 该标签通过算术运算构造，而不是使用 `when`/`otherwise` 链，因为算术会传播 null，而这种链不会：Polars 中与 null 的比较不为 true，
+# 因此未加保护的 `otherwise` 会在每个没有前向窗口的行上触发，并将其标为 "down"。此处的区间外判断会在收益为 null 的位置得到 null，
+# 再乘以符号后仍会传播该 null。
 
 # %%
 _outside = (pl.col(PRIMARY_LABEL).abs() > FLAT_BAND).cast(pl.Int8)
@@ -380,8 +324,7 @@ labels_df = (
     .with_columns(
         (pl.len().over(GROUP_COLS) - 1 - _position).alias("from_end"),
         _position.alias("bar_in_session"),
-        # t+H+1, not t+H: the label reads a quote its own horizon does not name, and every
-        # gap taken from this column has to cover it.
+        # 使用 t+H+1，而不是 t+H：标签读取的报价比其名称所示期限多一根 bar；所有依据此列计算的间隔都必须涵盖这根 bar。
         pl.col("timestamp")
         .shift(-LABEL_HORIZON_END_BARS[PRIMARY_LABEL])
         .over(GROUP_COLS)
@@ -394,28 +337,23 @@ MARKET_DATA_DIGEST = value_digest(quoted, ["symbol", "timestamp", "mid_close"])
 print(f"market_data digest: {MARKET_DATA_DIGEST}")
 
 # %% [markdown]
-# ## D. Window validity
+# <a id="d-window-validity"></a>
 #
-# A shift always returns something; the question is whether what it returns is the quantity
-# the label claims. Each property below fails silently and leaves plausible numbers behind,
-# so each is asserted rather than described.
+# ## D. 窗口有效性
 #
-# The second is what separates this construction from the row shift it replaces. Every
-# labelled window is required to span exactly its declared horizon in wall-clock time - not a
-# bar count that happens to agree - so a grid that was ever coarser or gappier than it looks
-# would raise here rather than ship a longer return under a shorter name.
+# 行偏移总会返回某个值；关键在于该值是否确实代表标签所声称的量。下方每项性质若不满足都会静默失效，却留下看似合理的数值，
+# 因此每项都通过断言检查，而不只作文字说明。
 #
-# The third catches a short label masked by a longer one's null set. A session's tail is
-# short by its own horizon **plus one** - the extra bar is the entry, since the last bar of a
-# session has no bar after it to fill at - and every other missing label has to name its own
-# reason. Under the previous midpoint construction there were no other reasons: a midpoint
-# exists on every bar, so an exact count was the whole check. A VWAP does not. A minute that
-# did not trade has no volume-weighted price, so it drops the label of the bar that would
-# enter on it and the label of the bar that would exit on it, anywhere in the session.
+# 第二项性质正是当前构造与其替代的行偏移方法之间的区别。每个带标签的窗口都必须在时钟时间上恰好跨越声明的期限，
+# 而不能只要求 bar 数碰巧相同；若网格实际上比表面看起来更稀疏或有更多缺口，此处会报错，而不会把更长的收益冠以较短的名称发布。
 #
-# So the check is that every unlabelled row outside the tail has a null leg, rather than that
-# there are none. That is the stronger statement: an exact count would pass on a label gated
-# by another's nulls if the totals happened to agree, and this cannot - it asks each row why.
+# 第三项检查会捕获被较长标签的 null 集合掩盖的短标签缺失。每个交易时段的尾部按自身期限**再加一根 bar**排除：多出的一根用于入场，
+# 因为交易时段最后一根 bar 之后没有下一根 bar 可供成交。其他每个缺失标签都必须有明确原因。旧的中点价构造没有其他缺失原因：
+# 每根 bar 都有中点价，因此精确计数就是全部检查内容。VWAP 不同；若某分钟没有成交，就没有成交量加权价格，因此会同时删除以该 bar 入场和以该 bar 出场的标签，
+# 无论它出现在交易时段的哪个位置。
+#
+# 因此，检查要求尾部以外的每个未标记行至少有一条 null 腿，而不是要求此类行不存在。这是更强的断言：若某个标签受另一个标签的 null 影响，
+# 总数碰巧一致时，精确计数仍可能通过；而逐行检查会要求解释每个缺失原因。
 
 # %%
 for name, h_bars in ((n, HORIZON_BARS[n]) for n in RETURN_LABELS):
@@ -423,12 +361,11 @@ for name, h_bars in ((n, HORIZON_BARS[n]) for n in RETURN_LABELS):
     checked = labels_df.with_columns(span.alias("_span"))
     tail = checked.filter(pl.col("from_end") <= h_bars)
     labelled = checked.drop_nulls(name)
-    # 1. An incomplete forward window is null, never a value.
+    # 1. 不完整的前向窗口应为 null，而不应是一个数值。
     assert tail[name].null_count() == tail.height, name
-    # 2. Every labelled window spans exactly the declared horizon in wall-clock time.
+    # 2. 每个带标签窗口按时钟时间恰好跨越声明的期限。
     assert labelled.filter(pl.col("_span") != HORIZONS[name]).height == 0, name
-    # 3. Outside that tail, a row is unlabelled only when one of its two legs did not
-    #    trade. No label crosses a session boundary, and none is gated by another's nulls.
+    # 3. 除尾部外，只有入场腿或出场腿未成交时，行才没有标签。标签不得跨越交易时段边界，也不得受其他标签的 null 值筛选。
     exit_vwap = pl.col("vwap").shift(-LABEL_HORIZON_END_BARS[name]).over(GROUP_COLS)
     unexplained = (
         checked.with_columns(pl.col("vwap").shift(-1).over(GROUP_COLS).alias("_entry"))
@@ -450,18 +387,15 @@ for name, h_bars in ((n, HORIZON_BARS[n]) for n in RETURN_LABELS):
     )
 
 # %%
-# 4. No discrete label is derived from a null return.
+# 4. 不应根据 null 收益构造离散标签。
 _unlabelled = labels_df.filter(pl.col(PRIMARY_LABEL).is_null())[DIRECTION_LABEL]
 assert _unlabelled.null_count() == _unlabelled.len()
 print(f"{DIRECTION_LABEL}: null on all {_unlabelled.len():,} bars where {PRIMARY_LABEL} is null")
 
 # %% [markdown]
-# Position zero below is the last bar of each session. Each label's non-null rate has to
-# fall to zero over exactly the last `horizon` positions and sit flat beyond them, and the
-# three curves have to step down at three different places. A scalar count of valid rows
-# shows neither failure this catches: a tail fabricated instead of nulled, and a short
-# label carried on a longer one's null set, which draws the 5-minute curve exactly on top
-# of the 15-minute one.
+# 下方位置 0 表示每个交易时段的最后一根 bar。每个标签的非 null 比例必须恰好在最后 `horizon` 个位置内降至零，并在其外保持平坦；
+# 三条曲线也必须在三个不同位置下降。有效行的单一计数无法显示此处要捕获的两种错误：将尾部伪造为非 null，或让短标签沿用较长标签的 null 集合，
+# 从而使 5 分钟曲线与 15 分钟曲线完全重合。
 
 # %%
 profile = (
@@ -484,20 +418,18 @@ ax.legend(loc="center right", frameon=False)
 show_with_alt(fig, "Non-null label rate by bar position from the end of each trading session.")
 
 # %% [markdown]
-# ## E. Distribution and base rate
+# <a id="e-distribution-and-base-rate"></a>
 #
-# What scale is the label, and does it mean the same thing across the panel and across
-# time? Everything from here through Section G is computed on the development window only,
-# sealed on the label's **endpoint** rather than on the bar it was observed from: a
-# decision taken shortly before the holdout still resolves inside it, so a filter on the
-# observation time looks sealed and is not. The label files keep every row, because the
-# seal governs what this notebook looks at rather than what it writes.
+# ## E. 分布与基准率
 #
-# Each label is sealed on its own endpoint, because they do not resolve together: the
-# 60-minute window opened from a given bar is still running three quarters of an hour after
-# the 15-minute one opened from that same bar has closed, so one boundary applied to all
-# three would leave the slowest label reaching furthest into the holdout. The symbol-session is carried as one `entity` key,
-# because it is the entity no label may cross and Section F counts overlap within it.
+# 标签的尺度是什么？它在整个面板和不同时间段中是否含义一致？从此处到 G 节的所有计算都只使用开发窗口，
+# 并按标签的**结果端点**封存，而不是按观察到它的 bar：在留出期前不久作出的决策，其结果仍可能在留出期内实现，
+# 因此按观测时间筛选看似已封存，实际却没有。标签文件保留所有行，因为封存规则约束的是本笔记本可查看的数据，
+# 而不是文件写出哪些行。
+#
+# 每个标签都按自身结果端点封存，因为不同期限的结果不会同时实现：从同一根 bar 开始的 60 分钟窗口，
+# 在 15 分钟窗口结束后仍会持续 45 分钟；若三个标签共用同一个边界，期限最长的标签就会延伸到留出期更深处。
+# symbol-session 作为单一 `entity` 键保留，因为标签不能跨越该实体，且 F 节会在实体内部计算重叠。
 
 
 # %%
@@ -519,12 +451,9 @@ for name in LABEL_NAMES:
     print(f"{name}: {dev[name].height:,} development rows through {dev[name]['timestamp'].max()}")
 
 # %% [markdown]
-# All three horizons go on one axis with identical bins and a logarithmic count axis. The
-# claim is about shape rather than width: a longer horizon accumulates more variance, so
-# if the three are the same process observed over different spans the bodies should widen
-# in proportion to the square root of the horizon while the tails stay heavy throughout.
-# The axis is symmetric and narrower than any label's range, so rows outside it are counted
-# below rather than drawn.
+# 三个期限都放在同一坐标轴上，使用相同分箱和对数计数轴。这里比较的是分布形状，而不是宽度：期限越长，累积方差越大；
+# 如果三个标签是同一过程在不同时长上的观测，那么分布主体的宽度应与期限平方根成比例增加，同时尾部始终较厚。
+# 坐标轴以零为中心，并窄于所有标签的取值范围，因此落在轴外的行会在下方计数，而不在图中绘出。
 
 # %%
 bins = np.linspace(-0.02, 0.02, 161)
@@ -554,16 +483,11 @@ for name in RETURN_LABELS:
     )
 
 # %% [markdown]
-# The label is what a trade earns before costs, and the spread is most of what it pays.
-# Both are in the same units, so they belong on the same axis: the curves are the
-# distribution of the absolute move at each horizon, and the vertical line is the spread a
-# **round trip** crosses - twice the half-spread, because the position is opened and closed
-# - on the same bars.
+# 标签表示交易在扣除成本前的收益，价差则是交易成本的主要部分。两者单位相同，应放在同一坐标轴上比较：
+# 曲线表示各期限绝对价格变动的分布，竖线表示同一组 bar 上一次**往返交易**跨越的价差——即半价差的两倍，因为持仓既要开仓，也要平仓。
 #
-# The comparison is not the case study's answer, it is the reason the case study is worth
-# running. A move larger than the spread is necessary for the horizon to be tradable and
-# nowhere near sufficient: what a strategy earns is the move times how often it gets the
-# direction right, and Section G measures how little of that is on offer here.
+# 这个比较不是本案例研究的最终答案，却说明了为何值得运行本案例研究。价格变动大于价差，是该期限具备可交易性的必要条件，
+# 却远非充分条件：策略收益是价格变动幅度乘以方向判断正确的频率，G 节会测量此处可利用的这部分空间有多小。
 
 # %%
 round_trip = 2 * dev[PRIMARY_LABEL]["half_spread"].median() * 10_000
@@ -573,7 +497,7 @@ for name, colour in PALETTE.items():
     ax.plot(moves, np.arange(1, len(moves) + 1) / len(moves), lw=1.8, color=colour, label=name)
 ax.axvline(round_trip, color=COLORS["neutral"], ls="--", lw=1.2, label="median round trip")
 ax.set_xscale("log")
-ax.set_xlim(0.1, 1000)  # below a tenth of a bp the move is a stale quote, not a move
+ax.set_xlim(0.1, 1000)  # 低于 0.1 bps 的变动属于陈旧报价，而非真实变动
 ax.set_xlabel("Absolute forward move, basis points, log scale")
 ax.set_ylabel("Share of bars at or below")
 sub = "Absolute label against twice the median half-spread, development window"
@@ -591,11 +515,9 @@ for name in RETURN_LABELS:
     )
 
 # %% [markdown]
-# Chapter 7.2 asks for the base rate to be tracked through time. The direction label is
-# where that question has an answer: its three classes are cut at a fixed band, so their
-# proportions are free to move, and a classifier trained on one regime and scored in
-# another is only comparable if they do not move much. The flat class is the interesting
-# one - it is the share of the session where nothing happens that is worth paying for.
+# 第 7.2 节要求跟踪基准率随时间的变化。方向标签可以回答这个问题：它的三个类别按固定区间划分，因此各类别比例可以变化；
+# 若分类器在一个状态下训练、在另一个状态下评分，只有当类别比例变化不大时，两者才可比较。平坦类尤其值得关注——
+# 它表示交易时段中没有足够价格变动、值得为交易支付成本的时间占比。
 
 # %%
 monthly = (
@@ -629,41 +551,29 @@ for key, tag in classes.items():
     print(f"{tag}: {share:.3f} of labelled bars, ranging {lo:.3f} to {hi:.3f} across months")
 
 # %% [markdown] tags=["results"]
-# On the development window the primary label has a standard deviation of 0.004139, against
-# 0.002315 for the 5-minute label and 0.007887 for the 60-minute one - 0.56x and 1.91x the
-# primary, against the 0.58x and 2.00x square-root-of-horizon scaling implies, so the shorter
-# horizon scales as that rule predicts and the longer one falls a little short of it. None of
-# the three is remotely normal: kurtosis runs from 85.4 at 60 minutes to 1135.3 at 5, so the
-# shorter the horizon the more of its variance sits in rare bars.
+# 在开发窗口内，主标签的标准差为 0.004139；5 分钟标签为 0.002315，60 分钟标签为 0.007887，分别是主标签的 0.56 倍和 1.91 倍。
+# 按期限平方根缩放，预期比率应为 0.58 倍和 2.00 倍，因此短期限符合该规律，长期限略低于预期。三个标签的分布都远非正态：
+# 峰度从 60 分钟标签的 85.4 到 5 分钟标签的 1135.3 不等，期限越短，方差越集中在罕见 bar 上。
 #
-# Against cost, the median absolute move is 8.77bps at 5 minutes, 16.39bps at 15 and 32.84bps
-# at 60, while the median round trip is 4.94, 4.99 and 5.22bps on the same bars - the move
-# roughly doubles with each step up in horizon and the spread does not move at all. The share
-# of bars whose move clears that round trip climbs from 65.5% to 79.5% to 89.0%. Cut at the
-# 5bps friction floor, the direction label splits 0.415 up, 0.405 down and 0.180 flat, and
-# while up and down hold between 0.372-0.471 and 0.360-0.468 across months, the flat share
-# runs from 0.061 to 0.268.
+# 与成本相比，绝对价格变动的中位数在 5、15、60 分钟分别为 8.77、16.39、32.84 bps；同一批 bar 的往返成本中位数分别为 4.94、4.99、5.22 bps。
+# 期限每延长一个级别，变动幅度大约翻倍，而价差几乎不变。变动超过该往返成本的 bar 占比从 65.5% 增至 79.5%，再到 89.0%。
+# 以 5 bps 摩擦下限切分后，方向标签中上涨、下跌、平坦三类比例分别为 0.415、0.405、0.180；按月看，上涨比例在 0.372–0.471 之间，
+# 下跌比例在 0.360–0.468 之间，平坦类比例则在 0.061–0.268 之间。
 
 # %% [markdown]
-# ## F. Overlap and effective sample size
+# <a id="f-overlap-and-effective-sample-size"></a>
 #
-# Sampling a multi-bar label at every bar makes consecutive rows share most of their
-# forward window, so the row count overstates the evidence. Two measurements answer that in
-# different units: how fast the overlap decays, and what the rows are worth once it is
-# priced in. Both are counted on the bar position within the session, which is the grid the
-# horizon was converted into, and both treat the symbol-session as the entity, because a
-# window cannot be concurrent with one on the other side of an overnight gap.
+# ## F. 重叠与有效样本量
 #
-# What a label consumes is return intervals, and it consumes exactly its horizon in bars:
-# entering a bar after the decision and leaving H bars after that spans the H moves between
-# those two prices. Consecutive rows share all but one of them, so the decay reads as a
-# straight line falling by one interval per lag. Two rows `lag` bars apart share `H - lag` of
-# them, so the last lag that still shares an interval is `H - 1` and the first that shares
-# none is `H`. That is where the dotted lines sit.
-# The longest label does not stop at zero when it gets there but keeps going negative, and
-# that is a property of the session rather than of the label - a one-hour window is a fifth of
-# a trading day, so each session holds few independent windows, and subtracting the session's
-# own mean from so few of them forces what is left to correlate negatively at long lags.
+# 每根 bar 都采样一个多 bar 标签，会使相邻行共享大部分前向窗口，因此行数会高估证据量。这里用两种不同单位的量来衡量重叠：
+# 重叠衰减的速度，以及计入重叠后这些行相当于多少有效观测。两者都按交易时段内的 bar 位置计数，即期限换算所用的网格；
+# 两者都将 symbol-session 视为实体，因为一个窗口不可能与隔夜间隔另一侧的窗口同时存在。
+#
+# 标签覆盖的是收益区间，且恰好覆盖其期限对应的 bar 数：决策后的下一根 bar 入场，H 根 bar 后退出，两端价格之间包含 H 次价格变动。
+# 因此相邻行共享其中除一个以外的所有区间，重叠衰减曲线会随滞后阶每增加一而线性下降。相隔 `lag` 根 bar 的两行共享 `H - lag` 个区间，
+# 所以仍有重叠的最后一个滞后阶是 `H - 1`，首次完全无重叠的滞后阶是 `H`，虚线就画在这两个位置。
+# 最长标签的自相关到达零后并不会停止，而会继续变负；这是交易时段的性质，不是标签本身造成的——一小时窗口是一个交易日的五分之一，
+# 每个交易时段内可用的独立窗口很少，对如此少的窗口按交易时段均值去中心化，会迫使长滞后处的相关性变为负值。
 
 # %%
 max_lag = max(HORIZON_BARS[name] for name in RETURN_LABELS) + 4
@@ -703,45 +613,31 @@ for name in RETURN_LABELS:
     )
 
 # %% [markdown] tags=["results"]
-# The primary label's 14,474,850 development rows carry 1,069,852 effective observations, a
-# ratio of 0.0739 against the 0.0714 that fourteen fully overlapping intervals imply; the
-# 5-minute label's 14,861,830 rows carry 3,744,481 at 0.2520 against 0.2500, and the
-# 60-minute label's 12,733,440 carry 253,863 at 0.0199 against 0.0169. Each sits above its
-# reference because a session end closes an overlap early, and the longest label sits
-# furthest above it because the session ends most often relative to its window. Fourteen
-# million rows are worth about a million: the row count overstates the evidence by roughly
-# the number of intervals each label spans.
+# 主标签在开发窗口有 14,474,850 行，对应 1,069,852 个有效观测；其比率为 0.0739，而 14 个完全重叠区间对应 0.0714。
+# 5 分钟标签有 14,861,830 行、3,744,481 个有效观测，比率为 0.2520，对照值为 0.2500；60 分钟标签有 12,733,440 行、
+# 253,863 个有效观测，比率为 0.0199，对照值为 0.0169。三个比率都高于参考值，因为交易时段结束会提前截断重叠；期限最长的标签
+# 高得最多，因为相对于窗口长度，交易时段结束对它的影响更频繁。1400 万行约等于 100 万个有效观测：行数大约按每个标签覆盖的区间数
+# 高估了证据量。
 #
-# The primary label's autocorrelation falls from 0.923 at lag one to 0.032 at lag thirteen,
-# the last lag sharing an interval with it, and to -0.040 at fourteen, the first sharing
-# none; the fast label runs 0.748 to 0.233 at three and -0.020 at four. The 60-minute label
-# falls from 0.977 to -0.198 at fifty-eight and -0.218 at fifty-nine, and it crosses zero
-# near lag fifty rather than at its own boundary - each session holds only a handful of
-# hour-long windows, and centring so few of them on their own mean drives what is left
-# negative. The purge gap a fold needs is set by the forward window itself, not by any of
-# these counts.
+# 主标签自相关从滞后 1 阶的 0.923 降至滞后 13 阶的 0.032（仍有共享区间的最后一阶），并在滞后 14 阶（首次无共享区间）降至 -0.040；
+# 快速标签则从 0.748 降至滞后 3 阶的 0.233，并在滞后 4 阶为 -0.020。60 分钟标签在滞后 58 阶为 -0.198，滞后 59 阶为 -0.218，
+# 并在约滞后 50 阶时穿过零点，而不是在自身窗口边界才穿过零点。每个交易时段只有少数几个小时级窗口；用如此少的窗口各自减去本时段均值，
+# 会迫使剩余部分在长滞后处呈负相关。折所需的清除间隔由前向窗口本身决定，而不是由这些计数决定。
 
 # %% [markdown]
-# ## G. Baseline floor
+# <a id="g-baseline-floor"></a>
 #
-# One signal against the primary label on the sealed development window, with no feature
-# engineering: the trailing return over the same span as the label looks forward. If the
-# order flow of the last fifteen minutes carries information about the next fifteen, the
-# simplest form it can take is that the move continues or that it reverses, and Chapter 8's
-# features have to beat whatever that is worth before they have earned their place.
+# ## G. 基线下限
 #
-# The information coefficient is the cross-sectional rank correlation across the symbols
-# priced at each decision minute, averaged over minutes, which is the quantity a ranking
-# model is scored on. The minimum cross-section is half the median rather than a bare
-# count, so it means the same thing on a universe of another size.
+# 在封存的开发窗口内，以主标签为目标测试一个信号，不做特征工程：计算与标签相同前瞻跨度的过去收益。如果最近十五分钟的订单流包含下一十五分钟的信息，
+# 最简单的表现形式就是价格延续或反转；第 8 章的特征必须超越这一基准，才有理由纳入模型。
 #
-# The standard error is heteroskedasticity- and autocorrelation-consistent (HAC): it widens
-# the error bar by however much neighbouring observations repeat each other, instead of
-# assuming they are independent draws. That matters here because the primary label spans
-# fourteen one-minute return intervals and consecutive decision minutes share thirteen of
-# them, so a naive statistic would count each minute as fresh evidence when the outcomes are
-# almost the same outcome. The printed naive statistic is there to be compared against the
-# adjusted one; the gap between them is the size of the mistake.
+# 信息系数是在每个决策分钟内，对有报价的 symbol 计算横截面秩相关，再对所有分钟取平均；排序模型正是按这个量评分。
+# 最小横截面宽度设置为中位数的一半，而不是固定数量，因此换用不同规模的候选范围时，这一阈值仍具有相同含义。
+#
+# 标准误采用异方差与自相关稳健（HAC）估计：根据相邻观测之间的重复程度扩大误差范围，而不假设它们是独立抽样。
+# 这一点在此很重要，因为主标签跨度为 14 个一分钟收益区间，相邻决策分钟共享其中 13 个；朴素统计量会把每分钟都算作新证据，
+# 尽管对应结果几乎相同。打印朴素统计量是为了与调整后统计量对照；二者差距就是误差的大小。
 
 # %%
 _h = HORIZON_BARS[PRIMARY_LABEL]
@@ -764,7 +660,7 @@ ic = cross_sectional_ic_series(
     date_col="timestamp",
     entity_col="symbol",
     min_obs=min_obs,
-).sort("timestamp")  # HAC autocovariances are meaningless over a permutation of time
+).sort("timestamp")  # 时间顺序若被打乱，HAC 自协方差就失去意义
 stats = compute_ic_hac_stats(ic, ic_col="ic", label_horizon=_h)
 
 # %%
@@ -777,32 +673,24 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# The trailing 15-minute return earns a mean information coefficient of -0.00781 against the
-# primary label, over 135,360 scored decision minutes drawn from 13,894,380 rows on a
-# cross-section of at least 51 symbols. The sign is negative, so on this universe the recent
-# move tends to give part of itself back rather than continue.
+# 过去 15 分钟收益相对于主标签的平均信息系数为 -0.00781，样本覆盖 13,894,380 行中的 135,360 个有效决策分钟，
+# 每个横截面至少有 51 个 symbol。系数为负，说明在该候选范围内，最近的价格变动往往会部分反转，而不是延续。
 #
-# The Newey-West rule picks 19 Bartlett lags and returns a t-statistic of -5.91 against a
-# naive -16.47, so pricing in the overlap cuts the apparent evidence by nearly two thirds -
-# and what is left is still far from zero, at p 3.5e-09. That is the floor: a feature that
-# ranks the cross-section no better than the last quarter-hour of price has added nothing.
-# It is a floor on ranking, not on profit - a coefficient of this size is small next to the
-# round trip Section E priced, which is the tension the rest of the case study works through.
+# Newey-West 规则选择 19 个 Bartlett 滞后阶，调整后 t 统计量为 -5.91，朴素值为 -16.47；计入重叠后，表面证据减少近三分之二，
+# 但剩余结果仍显著偏离零，p 值为 3.5e-09。这就是基线下限：若某特征对横截面的排序不优于最近一刻钟的价格变动，它就没有带来增量信息。
+# 这只是排序能力的下限，不是盈利下限；该系数量级远小于 E 节测得的往返成本，这正是本案例研究后续要分析的矛盾。
 
 # %% [markdown]
-# ## H. Artifacts and the audit record
+# <a id="h-artifacts-and-the-audit-record"></a>
 #
-# Each label is written with a digest sidecar beside it, recording the content digest of
-# the values written, the row count, the key columns, the notebook that wrote it, and the
-# digest of the price data it was built from. That last field is what ties a label to its
-# data vintage: without it a re-run against a refreshed download is indistinguishable from
-# a re-run against this one.
+# ## H. 工件与审计记录
 #
-# Each file is written from its own null set, so the three horizons carry three different
-# row counts. The folds that train models are derived per label by
-# `case_studies/utils/cv_window.py` from `config/setup.yaml` and the timeline of the label
-# parquet written here, so which rows land in these files is what sets where the fold
-# boundaries fall.
+# 每个标签文件旁都会写入一个摘要侧车文件，记录标签值内容摘要、行数、键列、生成该文件的笔记本，以及所依据价格数据的摘要。
+# 最后一项将标签与其数据版本绑定；若没有它，无法区分使用更新下载数据的重跑与使用当前数据的重跑。
+#
+# 每个文件都根据自身的 null 集合独立写出，因此三个期限的行数各不相同。模型训练折由
+# `case_studies/utils/cv_window.py` 根据 `config/setup.yaml` 和此处写出的标签 Parquet 时间线逐标签推导；
+# 因此，哪些行被写入文件，决定了折边界的位置。
 
 # %%
 readers = {PRIMARY_LABEL: "05_evaluation.py, and every modelling notebook from 06_linear on"}
@@ -817,8 +705,7 @@ for name in LABEL_NAMES:
     print(f"{name}.parquet: {record['n_rows']:,} rows, digest {record['digest']}")
 
 # %% [markdown]
-# The record Chapter 7.2 requires to close a label definition, one row per label, built
-# from the values computed above rather than written by hand.
+# 第 7.2 节要求用该记录完整定义标签：每个标签一行，根据上方计算的值生成，而不是手工填写。
 
 # %%
 print("\nLabel audit record")
@@ -840,46 +727,28 @@ for name in LABEL_NAMES:
     )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Write the label as an execution convention, then resolve the exit by time.** Naming
-#    the two moments the position is opened and closed - one bar after the decision, and
-#    again at the horizon - fixes what the number means; finding the exit by timestamp
-#    rather than by counting rows is what keeps it meaning that when a bar is missing.
-# 2. **Measure the bar grid before converting a declared horizon into bars.** A 15-row shift
-#    is a 15-minute return only on a one-minute grid, and a loader that returns a raw
-#    partition promises no such thing. Measure the spacing, require the horizon to be a
-#    whole number of bars, and the conversion stops being an assumption.
-# 3. **Take the end of the session from the exchange, not from the data.** A vendor that pads
-#    every date to the same grid puts bars after an early close, and they are uniformly
-#    spaced, so no grid check finds them. The damage is not confined to those bars: the last
-#    `horizon` genuine bars before the close take their exit price from one of them. Bound
-#    the session by the published schedule before the forward window is built.
-# 4. **Write every label from its own null set.** Dropping rows on the primary label before
-#    saving the others silently truncates the shorter horizons at the session close, and the
-#    row counts look plausible because the file is still large.
-# 5. **Seal a diagnostic on the label's endpoint.** A decision taken before the holdout whose
-#    outcome resolves inside it is a holdout row, so the usable boundary is the boundary
-#    minus the horizon, counted within the session.
-# 6. **A row count overstates the evidence when forward windows overlap.** The effective
-#    count says by how much, and the HAC standard error is what stops that overlap from
-#    inflating a t-statistic - here by a factor of nearly three.
+# ## 要点
 #
-# **Known limitations.** The midprice is not a fill: a marketable order crosses the spread,
-# and the round trip charted in Section E is the quoted spread rather than a measured
-# execution cost - it carries no commission, no market impact and no queue position, so it
-# is a floor on what trading costs. It doubles the half-spread quoted at the decision bar,
-# which is one full spread, rather than adding the two half-spreads actually crossed at the
-# entry and the exit, so it prices the round trip at the moment the decision is taken and
-# not at the two moments it is filled. The universe is the list `setup.yaml` declares, and
-# the archive behind it is point-in-time: a name carries bars only for the sessions it was a
-# constituent, so AAL and WLTW stop in May 2020 where they left the index and the
-# cross-section is narrower at the end of the sample than at its start. What the declared
-# list fixes is membership over the whole sample, not presence in every session. The flat
-# band is a single constant across every
-# symbol and every regime, where the spread it stands for is neither. The baseline is one
-# signal at one horizon.
+# 1. **先将标签写成执行约定，再按时间确定出场。** 明确持仓在哪两个时点开仓和平仓——决策后一根 bar 入场，再经过完整期限出场——
+#    就确定了数值的含义；按时间戳而不是行数查找出场，才能在缺失 bar 时保持该含义不变。
+# 2. **将声明期限换算为 bar 数前，先测量 bar 网格。** 只有在一分钟网格上偏移 15 行才代表 15 分钟收益，而加载器返回原始分区并不保证这一点。
+#    测量间隔，并要求期限能换算为整数个 bar，才能避免把换算当作假设。
+# 3. **根据交易所日程确定交易时段结束时间，而不是根据数据。** 数据供应商可能会将每天填充到相同网格，使提前收盘后的 bar 仍均匀排列，
+#    因此网格检查无法发现它们。影响并不只限于这些填充 bar：收盘前最后 `horizon` 根真实 bar 的出场价也会取自填充 bar。
+#    构造前向窗口前，应按公布的交易日程确定交易时段边界。
+# 4. **每个标签都从各自的 null 集合生成。** 若先按主标签删行再保存其他标签，较短期限会在交易时段末尾被静默截断；由于文件仍然很大，
+#    行数看起来仍然合理。
+# 5. **按标签的结果端点封存诊断。** 若留出期之前作出的决策，其结果在留出期内实现，该行就属于留出期；因此，可用边界应在留出边界基础上
+#    减去标签期限，并按交易时段计算。
+# 6. **前向窗口重叠时，行数会高估证据量。** 有效样本数会量化高估程度；HAC 标准误则防止重叠使 t 统计量膨胀——此处近三倍。
 #
-# **Next**: `03_financial_features.py` builds the order-flow, liquidity and volatility
-# features from the same bars; `05_evaluation.py` joins them to these labels and measures
-# each feature against them.
+# **已知局限。** 中点价不是成交价：市价单需要跨越价差。E 节图中的往返成本是报价价差，而非实测执行成本——不包含佣金、市场冲击和排队位置，
+# 因此只是交易成本的下限。它把决策 bar 报价的半价差翻倍为完整价差，而不是分别累加入场和出场时实际跨越的两个半价差；因此该往返成本按
+# 决策时点定价，而不是按实际成交的两个时点定价。候选范围是 `setup.yaml` 声明的名单，归档数据具有时间点特征：股票仅在其为指数成分股的交易时段内有 bar，
+# 因此 AAL 和 WLTW 于 2020 年 5 月退出指数时数据也随之停止，样本末尾的横截面比开头更窄。声明名单固定的是整个样本期的成员身份，而非每个交易时段都有数据。
+# 平坦区间对所有 symbol 和所有市场状态都使用同一个常数，而其代表的价差并非如此。基线只使用一个信号和一个期限。
+#
+# **下一步：** `03_financial_features.py` 从同一批 bar 构造订单流、流动性和波动率特征；`05_evaluation.py` 将它们与此处的标签关联，
+# 并逐个评估特征。

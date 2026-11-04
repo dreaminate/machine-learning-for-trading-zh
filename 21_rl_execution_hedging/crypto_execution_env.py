@@ -1,4 +1,4 @@
-"""Point-in-time crypto execution environment for Chapter 21."""
+"""第 21 章的点时加密资产执行环境。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from gymnasium import spaces
 
 @dataclass
 class CryptoMarketState:
-    """Current crypto market microstructure state."""
+    """当前加密资产市场微观结构状态。"""
 
     timestamp: np.datetime64
     price: float
@@ -26,15 +26,14 @@ class CryptoMarketState:
 
 class CryptoExecutionEnv(gym.Env):
     """
-    Optimal execution environment for crypto perpetual futures.
+    加密货币永续合约的最优执行环境。
 
-    Uses real market data to simulate execution of a large order,
-    modeling market impact based on actual volume patterns.
+    使用真实市场数据模拟大额订单的执行，并根据实际成交量模式建模市场冲击。
 
-    State: [inventory_ratio, time_ratio, volatility, premium_index,
+    状态：[inventory_ratio, time_ratio, volatility, premium_index,
             volume_ratio, hour_of_day, hours_to_funding]
-    Action: Box([0, 1]) -> pace multiplier around a reference schedule
-    Reward: Negative cost-risk objective in basis points
+    行动：Box([0, 1]) -> 相对于参考计划的节奏乘数
+    奖励：以基点计的成本—风险目标的负值
     """
 
     metadata = {"render_modes": ["human"]}
@@ -65,7 +64,7 @@ class CryptoExecutionEnv(gym.Env):
         self.pace_max_multiplier = pace_max_multiplier
         self.max_participation_rate = max_participation_rate
 
-        # Extract data for this symbol
+        # 提取该标的的数据
         symbol_data = market_data.filter(pl.col("symbol") == symbol).sort("timestamp")
         self.timestamps = symbol_data["timestamp"].to_numpy()
         self.prices = symbol_data["open"].to_numpy()
@@ -79,7 +78,7 @@ class CryptoExecutionEnv(gym.Env):
         self.n_samples = len(self.prices)
         self.rng = np.random.default_rng(seed)
 
-        # State: 7 features
+        # 状态：7 个特征
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(7,), dtype=np.float32)
 
         self.action_space = spaces.Box(low=0.0, high=1.0, shape=(1,), dtype=np.float32)
@@ -87,11 +86,11 @@ class CryptoExecutionEnv(gym.Env):
         self.reset()
 
     def market_state(self) -> CryptoMarketState:
-        """The bar the next call to :meth:`step` will execute against."""
+        """下一次调用 :meth:`step` 时用于执行的 bar。"""
         return self._get_market_state(self.start_idx + self.step_idx)
 
     def _get_market_state(self, idx: int) -> CryptoMarketState:
-        """Get market state at given index."""
+        """获取给定索引处的市场状态。"""
         return CryptoMarketState(
             timestamp=self.timestamps[idx],
             price=self.prices[idx],
@@ -109,9 +108,8 @@ class CryptoExecutionEnv(gym.Env):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
 
-        # Start at a random point with enough data for the full horizon. The
-        # upper bound is exclusive, so n_samples - horizon + 1 keeps the last
-        # two otherwise-valid windows in play.
+        # 从随机位置开始，并确保其后有足够数据覆盖完整执行区间。上界不包含在内，
+        # 因此使用 n_samples - horizon + 1 可将最后两个原本有效的窗口纳入抽样。
         if self.n_samples < self.horizon:
             raise ValueError(
                 f"{self.symbol}: {self.n_samples} rows is fewer than the "
@@ -128,19 +126,19 @@ class CryptoExecutionEnv(gym.Env):
         return self._get_obs(), {}
 
     def _get_obs(self) -> np.ndarray:
-        """Construct observation vector."""
+        """构造观测向量。"""
         market = self.market_state()
 
         inventory_ratio = self.remaining_shares / self.total_shares
         time_ratio = (self.horizon - self.step_idx) / self.horizon
 
-        # Volume ratio (current vs average)
+        # 成交量比率（当前成交量相对于平均成交量）
         volume_ratio = market.volume / (market.avg_volume + 1e-8)
 
-        # Normalize premium index (typically in range -0.01 to 0.01)
+        # 归一化溢价指数（通常范围为 -0.01 至 0.01）
         premium_normalized = market.premium_index * 100
 
-        # Volatility (typically 0.01-0.05)
+        # 波动率（通常范围为 0.01 至 0.05）
         vol_normalized = market.volatility * 100 if not np.isnan(market.volatility) else 2.0
 
         return np.array(
@@ -149,9 +147,9 @@ class CryptoExecutionEnv(gym.Env):
                 time_ratio,
                 vol_normalized,
                 premium_normalized,
-                min(volume_ratio, 5.0),  # Cap outliers
-                market.hour / 24.0,  # Normalize hour
-                market.hours_to_funding / 8.0,  # Normalize to funding window
+                min(volume_ratio, 5.0),  # 截断异常值
+                market.hour / 24.0,  # 归一化小时数
+                market.hours_to_funding / 8.0,  # 按资金费结算窗口归一化
             ],
             dtype=np.float32,
         )
@@ -170,11 +168,10 @@ class CryptoExecutionEnv(gym.Env):
         return float(self.remaining_shares / self._remaining_steps())
 
     def max_trade_size(self, market: CryptoMarketState) -> float:
-        """Largest executable size, capped by both schedule and liquidity.
+        """返回可执行的最大数量，同时受执行计划和流动性约束。
 
-        The liquidity cap binds on the final step as well as every other one, so
-        a residual the policy has not sold by then cannot be unwound in one
-        trade regardless of the volume available.
+        最后一步和其他步骤一样受流动性上限约束。因此，无论可用成交量多少，策略
+        届时尚未卖出的剩余仓位都无法通过一笔交易全部平掉。
         """
         schedule_cap = self.pace_max_multiplier * self.reference_trade_size()
         liquidity_cap = self.max_participation_rate * market.volume
@@ -194,7 +191,7 @@ class CryptoExecutionEnv(gym.Env):
         )
 
     def target_shares_to_action(self, target_shares: float) -> np.ndarray:
-        """Inverse of :meth:`action_to_target_shares`, kept consistent with it."""
+        """返回 :meth:`action_to_target_shares` 的逆映射，并与其保持一致。"""
         reference = max(self.reference_trade_size(), 1e-8)
         multiplier = target_shares / reference
         normalized = (multiplier - self.pace_min_multiplier) / (
@@ -208,18 +205,16 @@ class CryptoExecutionEnv(gym.Env):
         shares_to_sell: float,
         concurrent_shares: float = 0.0,
     ) -> tuple[float, float]:
-        """Execution price and shortfall for one trade.
+        """返回一笔交易的执行价格和实施差额。
 
-        ``concurrent_shares`` are shares executed against the same bar by a
-        second trade. Impact is charged on the *combined* participation, so
-        splitting an order across two trades at one timestamp costs exactly
-        what executing it in one trade costs. Without this, concave
-        square-root impact would make splitting artificially cheap.
+        ``concurrent_shares`` 表示在同一根 bar 上由另一笔交易执行的股票数量。市场
+        冲击按照*合并后的*参与率计算，因此在同一时间戳将订单拆成两笔交易，成本
+        与一次性执行完全相同。若不这样处理，凹形平方根冲击会使拆分订单显得成本
+        更低。
         """
         participation_rate = (shares_to_sell + concurrent_shares) / (market.volume + 1e-8)
-        # Square-root plus linear: the marginal cost of trading more in one bar
-        # rises with participation, and does so without limit only in the linear
-        # term.
+        # 平方根加线性函数：单根 bar 中增加交易量的边际成本随参与率上升，且只有
+        # 线性项会无限增长。
         market_impact = self.impact_coefficient * (
             np.sqrt(max(participation_rate, 0.0)) + participation_rate
         )
@@ -241,16 +236,14 @@ class CryptoExecutionEnv(gym.Env):
 
     def step(self, action: np.ndarray | float):
         market = self.market_state()
-        # Capture both schedule quantities before inventory is reduced, so the
-        # history row describes the trade that was actually executed. Computing
-        # them after the fact could even report a cap below `shares_sold`.
+        # 在减少库存前先记录两项计划数量，使历史记录对应实际执行的交易。事后再计算
+        # 甚至可能报告低于 `shares_sold` 的上限。
         reference_shares = self.reference_trade_size()
         max_trade_shares = self.max_trade_size(market)
         shares_to_sell = self.action_to_target_shares(action, market)
 
-        # Any residual left after the final step is liquidated against this same
-        # bar, so it is known before the trade is priced and both legs are
-        # charged on their combined participation.
+        # 最后一步后留下的任何剩余仓位，都会基于同一根 bar 清算，因此在交易定价前
+        # 就能确定剩余数量，两部分交易按合并参与率计费。
         residual_tolerance = 1e-9 * max(self.total_shares, 1.0)
         forced_shares = (
             max(self.remaining_shares - shares_to_sell, 0.0)
@@ -261,25 +254,23 @@ class CryptoExecutionEnv(gym.Env):
             forced_shares = 0.0
 
         execution_price, shortfall = self._trade_metrics(market, shares_to_sell, forced_shares)
-        # Both legs are charged on the same combined participation, so they clear
-        # at one price: the bar has a single execution price regardless of how
-        # the order is split between the policy and the forced remainder.
+        # 两部分交易均按合并参与率收费，因此以同一价格成交：无论订单如何拆分给策略
+        # 和强制平仓部分，该 bar 只有一个执行价格。
         if forced_shares > 0:
             _, forced_shortfall = self._trade_metrics(market, forced_shares, shares_to_sell)
         else:
             forced_shortfall = 0.0
 
-        # Update state
+        # 更新状态
         self.remaining_shares -= shares_to_sell
         if self.remaining_shares <= residual_tolerance:
             self.remaining_shares = 0.0
         self.total_cost += shortfall + forced_shortfall
 
-        # Inventory risk prices the exposure carried past this bar. A forced
-        # remainder is liquidated against this same bar, so it is never carried
-        # and is not charged; otherwise the terminal reward would depend on how
-        # the final order splits between the two legs, which changes neither the
-        # exposure nor the execution cost.
+        # 库存风险惩罚衡量持仓穿过当前 bar 后承担的风险敞口。强制平仓的剩余部分会
+        # 基于同一根 bar 清算，因此不会继续持有，也不应计入惩罚；否则，期末奖励将
+        # 取决于最后一笔订单在两部分之间如何拆分，而拆分方式既不改变风险敞口，也不
+        # 改变执行成本。
         carried_shares = max(self.remaining_shares - forced_shares, 0.0)
         risk_penalty = (
             0.0 if carried_shares <= 0 else self._inventory_risk_penalty(market, carried_shares)
@@ -289,9 +280,8 @@ class CryptoExecutionEnv(gym.Env):
         if forced_shares > 0:
             self.remaining_shares = 0.0
 
-        # One history row per bar, with the forced quantity as its own field, so
-        # `shares_sold` always means the whole bar and no reader has to collapse
-        # two rows for the final hour.
+        # 每根 bar 记录一行，并将强制成交数量作为独立字段，因此 `shares_sold` 始终
+        # 表示该 bar 的成交总量，读者无需合并最后一小时的两行记录。
         self.execution_history.append(
             {
                 "step": self.step_idx,
@@ -322,11 +312,11 @@ class CryptoExecutionEnv(gym.Env):
             * 10_000
         )
 
-        # Terminal condition
+        # 判断是否终止
         terminated = self.step_idx >= self.horizon or self.remaining_shares <= 0
         truncated = False
 
-        # Return final observation
+        # 返回最终观测
         if terminated:
             self.step_idx = min(self.step_idx, self.horizon - 1)
 

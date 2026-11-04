@@ -13,55 +13,57 @@
 # ---
 
 # %% [markdown]
-# # Interactive Brokers Paper Trading Demo
+# <a id="interactive-brokers-paper-trading-demo"></a>
 #
-# **Chapter**: 25 - Live Trading Systems
-# **Section Reference**: 25.2 (Integrating with Interactive Brokers)
-# **Learning Outcome**: LO2 - Connect ml4t-backtest strategies to live brokers
+# # Interactive Brokers 模拟交易演示
 #
-# **Docker image**: `ml4t` (requires IB TWS/Gateway running on host port 7497)
+# **章节**：25——实盘交易系统
+# **对应小节**：25.2（接入 Interactive Brokers）
+# **学习成果**：LO2——将 ml4t-backtest 策略连接到实盘经纪商
 #
-# This notebook demonstrates:
-# 1. Connecting to IB TWS paper trading account
-# 2. Querying account information and positions
-# 3. Requesting historical data for strategy warm-up
-# 4. Real-time data feed with tick aggregation
-# 5. Safe order submission in shadow mode
+# **Docker 镜像**：`ml4t`（要求 IB TWS/Gateway 在主机端口 7497 上运行）
 #
-# **Learning Objectives**:
-# - Validate IB connectivity, account state, and warm-up data before a live engine starts.
-# - Reuse the same backtest strategy inside a shadow-mode live workflow.
-# - Exercise the loud-fail setup checklist: the notebook does not synthesize live behaviour from history when TWS/Gateway is unreachable or the market is closed.
+# 本 Notebook 演示：
+# 1. 连接到 IB TWS 模拟交易账户。
+# 2. 查询账户信息和持仓。
+# 3. 请求历史数据，为策略预热。
+# 4. 接入实时数据源并聚合 tick。
+# 5. 在影子模式下安全地提交订单。
 #
-# **Prerequisites**:
-# - IB TWS or Gateway running with API enabled
-# - Paper trading port: 7497 (TWS) or 4002 (Gateway)
-# - `IB_ACCOUNT` environment variable set to your IB paper account ID (e.g. `DU1234567`); the notebook passes `None` to `IBBroker` if unset, which lets the broker pick the default account on the session.
-# - Familiarity with the ETF momentum example used throughout the live-trading chapter
+# **学习目标**：
+# - 在实盘引擎启动前验证 IB 连接、账户状态和预热数据。
+# - 在影子模式实盘工作流中复用同一个回测策略。
+# - 演练明确失败的设置检查流程：若 TWS/Gateway 无法连接或市场已收盘，Notebook 不会用历史数据伪造
+#   实盘行为。
+#
+# **前置条件**：
+# - 启动 IB TWS 或 Gateway，并启用 API。
+# - 模拟交易端口：TWS 为 7497，Gateway 为 4002。
+# - 设置 `IB_ACCOUNT` 环境变量，值为 IB 模拟账户 ID（例如 `DU1234567`）；若未设置，Notebook 会向
+#   `IBBroker` 传入 `None`，由经纪商选择会话中的默认账户。
+# - 了解本实盘交易章节使用的 ETF 动量示例。
 
 # %%
-"""Connect ml4t strategies to IB with shadow-mode risk controls."""
+"""通过影子模式风险控制将 ml4t 策略接入 IB。"""
 
 import os
 
 # %% [markdown]
-# `MARKET_DATA_TYPE` decides which quote TWS returns. Leaving it at `None` keeps whatever the
-# session is configured for, which is the right choice when the paper account carries live
-# Level 1 subscriptions. A paper account without them rejects MARKET orders with "No market
-# data available...", so this notebook asks for delayed quotes instead. The four values TWS
-# accepts are 1 for real time, 2 for frozen, 3 for delayed and 4 for delayed frozen.
+# `MARKET_DATA_TYPE` 决定 TWS 返回哪类报价。设为 `None` 时使用会话当前配置；如果模拟账户订阅了实时
+# Level 1 行情，这是正确选择。若模拟账户没有这类订阅，它会以 "No market data available..." 拒绝市价单，
+# 因此本 Notebook 改为请求延迟报价。TWS 接受四个值：1 表示实时，2 表示冻结，3 表示延迟，4 表示延迟冻结。
 
 # %% tags=["parameters"]
-# Production defaults. Papermill may inject overrides for CI.
+# 生产默认值。Papermill 可在 CI 中注入覆盖值。
 IB_HOST = "127.0.0.1"
-IB_PORT = 7497  # Paper trading port
-CLIENT_ID = 10  # Use unique ID per notebook
+IB_PORT = 7497  # 模拟交易端口
+CLIENT_ID = 10  # 每个 Notebook 使用唯一 ID
 ACCOUNT = os.environ.get(
     "IB_ACCOUNT"
-)  # set IB_ACCOUNT=DU... before running; None picks the session default
-MARKET_DATA_TYPE: int | None = 3  # delayed quotes; see above
-SYMBOLS = ["SPY", "QQQ", "IWM"]  # ETFs to monitor
-WARMUP_DAYS = 10  # Must provide at least lookback + 1 daily closes
+)  # 运行前设置 IB_ACCOUNT=DU...；若为 None，则使用会话默认账户
+MARKET_DATA_TYPE: int | None = 3  # 延迟报价；见上方说明
+SYMBOLS = ["SPY", "QQQ", "IWM"]  # 监控的 ETF
+WARMUP_DAYS = 10  # 至少要有 lookback + 1 个日收盘价
 LIVE_DURATION_SECONDS = 75
 
 # %%
@@ -77,19 +79,19 @@ from async_utils import run_async
 from utils.paths import display_path, get_output_dir
 
 # %%
-# Set up logging
+# 设置日志
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
 
-# Reduce noise from ib_async
+# 减少 ib_async 产生的噪声
 logging.getLogger("ib_async").setLevel(logging.WARNING)
 logging.getLogger("ml4t.live.brokers.ib").setLevel(logging.WARNING)
 
 # %%
-# Import ml4t.live components
+# 导入 ml4t.live 组件
 from ml4t.backtest import OrderSide, Strategy
 from ml4t.live import LiveEngine, LiveRiskConfig
 from ml4t.live.brokers.ib import IBBroker
@@ -99,20 +101,21 @@ from ml4t.live.safety import SafeBroker
 print("[OK] ml4t.live components imported successfully")
 
 # %% [markdown]
-# The import check runs before any Interactive Brokers connection is attempted, so an environment
-# that is missing a package fails differently from a session that cannot reach TWS. Collapsing the
-# two into one opaque error is what makes a live deployment slow to debug.
+# 导入检查会先于任何 Interactive Brokers 连接尝试执行，因此缺少依赖包的环境与无法连接 TWS 的会话会
+# 产生不同错误。如果把两种情况合并成一个不透明错误，就会拖慢实盘部署的故障排查。
 
 # %% [markdown]
-# ## 1. Connect to Interactive Brokers
+# <a id="1-connect-to-interactive-brokers"></a>
 #
-# TWS/Gateway must be running with:
-# - API access enabled (Edit > Global Configuration > API > Settings)
-# - Socket port set (default: 7497 for paper)
-# - "Enable ActiveX and Socket Clients" checked
+# ## 1. 连接 Interactive Brokers
+#
+# TWS/Gateway 必须满足以下条件：
+# - 启用 API 访问（Edit > Global Configuration > API > Settings）。
+# - 设置 socket 端口（模拟交易默认值：7497）。
+# - 勾选 "Enable ActiveX and Socket Clients"。
 
 # %%
-# Create IBBroker instance
+# 创建 IBBroker 实例
 broker = IBBroker(
     host=IB_HOST,
     port=IB_PORT,
@@ -127,15 +130,14 @@ print(f"Client ID: {CLIENT_ID}")
 
 
 # %% [markdown]
-# Host, port, account and client ID are printed rather than left as constants in a cell above,
-# because an account or session mismatch is one of the most common live failures and is invisible
-# until something has already been submitted to the wrong place.
+# 主机、端口、账户和客户端 ID 会打印出来，而非只作为上方单元中的常量，因为账户或会话不匹配是最常见的
+# 实盘故障之一，且在订单已提交到错误账户前都不易察觉。
 #
 
 
 # %%
 async def connect_to_ib():
-    """Connect to IB and show account summary."""
+    """连接 IB 并显示账户摘要。"""
     print("\n" + "=" * 60)
     print("CONNECTING TO INTERACTIVE BROKERS")
     print("=" * 60)
@@ -149,14 +151,14 @@ async def connect_to_ib():
 
     print("\n[OK] Connected to IB")
     print("   Paper account identity: [OK]")
-    # Get account values
+    # 获取账户数值
     nlv = await broker.get_account_value_async()
     cash = await broker.get_cash_async()
 
     print("\nACCOUNT READINESS")
     print("   Account values received: [OK]")
 
-    # Get positions
+    # 获取持仓
     positions = await broker.get_positions_async()
     print(f"   Open positions received: {len(positions)}")
 
@@ -164,7 +166,7 @@ async def connect_to_ib():
 
 
 # %%
-# Run connection
+# 运行连接流程
 try:
     warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"nest_asyncio")
     nlv, cash, positions = run_async(connect_to_ib())
@@ -188,34 +190,34 @@ except Exception as exc:
     raise RuntimeError("IB paper session unreachable") from exc
 
 # %% [markdown]
-# When TWS is unreachable the connection block prints a checklist and stops, rather than
-# substituting placeholder data and letting the rest of the notebook read as if it had traded.
-# A disconnected broker is an operational state, which is why the check comes before the signal
-# loop rather than inside it.
+# TWS 无法连接时，连接单元会打印检查清单并停止，而不是用占位数据替代，并让 Notebook 其余部分看起来
+# 仿佛已经完成交易。经纪商断连是一种运行状态，因此应在信号循环前检查，而不是等到循环内部再处理。
 
 # %% [markdown]
-# ## 2. Request Historical Data
+# <a id="2-request-historical-data"></a>
 #
-# Before running a strategy live, we need historical data to:
-# - Calculate initial indicator values (moving averages, etc.)
-# - Establish baseline for position sizing
-# - Verify data quality
+# ## 2. 请求历史数据
 #
-# IB provides historical bars via `reqHistoricalData`.
+# 实盘运行策略前，需要历史数据来：
+# - 计算初始指标值（例如移动平均线）。
+# - 为仓位规模设定基线。
+# - 验证数据质量。
+#
+# IB 通过 `reqHistoricalData` 提供历史 K 线。
 
 # %%
 from ib_async import Stock
 
 
 async def get_historical_data(symbol: str, days: int = 5) -> list[dict]:
-    """Request historical daily bars from IB and return OHLCV records."""
+    """向 IB 请求历史日线 K 线，并返回 OHLCV 记录。"""
     contract = Stock(symbol, "SMART", "USD")
     qualified = await broker.ib.qualifyContractsAsync(contract)
     if not qualified:
         raise RuntimeError(f"IB could not qualify the {symbol} contract")
 
-    # `timeout=0` disables ib_async's internal `asyncio.wait_for` wrapper,
-    # which fails under nest_asyncio on Python 3.14.
+    # `timeout=0` 会禁用 ib_async 内部的 `asyncio.wait_for` 包装器，该包装器在 Python 3.14 的
+    # nest_asyncio 环境下会失败。
     bars = await broker.ib.reqHistoricalDataAsync(
         contract,
         endDateTime="",
@@ -245,7 +247,7 @@ async def get_historical_data(symbol: str, days: int = 5) -> list[dict]:
 
 
 # %%
-# Request historical data for our symbols
+# 请求指定代码的历史数据
 print("\n" + "=" * 60)
 print("HISTORICAL DATA (Warm-up)")
 print("=" * 60)
@@ -271,20 +273,21 @@ except Exception:
 assert set(historical_data) == set(SYMBOLS)
 
 # %% [markdown]
-# The warm-up prints the exact bars the indicators are initialized from. Without a deterministic
-# warm-up path, the first minutes after a reconnect or an open size positions from indicators that
-# are still filling.
+# 预热步骤会打印指标初始化所用的准确 K 线。若预热路径不确定，那么重连或开盘后的最初几分钟内，仓位
+# 规模就会基于尚未完成预热的指标计算。
 
 # %% [markdown]
-# ## 3. Strategy Definition
+# <a id="3-strategy-definition"></a>
 #
-# This strategy is **identical** to what we use in backtesting.
-# The `on_data` signature works with both `ml4t.backtest.Engine` and `ml4t.live.LiveEngine`.
+# ## 3. 定义策略
+#
+# 此处策略与回测中使用的策略**完全相同**。`on_data` 签名同时适用于 `ml4t.backtest.Engine` 和
+# `ml4t.live.LiveEngine`。
 
 
 # %%
 class MomentumStrategy(Strategy):
-    """Five-day ETF momentum strategy shared by backtest and live engines."""
+    """供回测和实盘引擎共用的五日 ETF 动量策略。"""
 
     def __init__(self, lookback: int = 5, threshold: float = 0.02):
         self.lookback = lookback
@@ -293,14 +296,14 @@ class MomentumStrategy(Strategy):
         self.signals: list[dict] = []
 
     def on_start(self, broker):
-        """Called when engine starts."""
+        """引擎启动时调用。"""
         logger.info(f"Strategy started: Momentum({self.lookback}, {self.threshold})")
         for symbol, bars in historical_data.items():
             self.prices[symbol] = [bar["close"] for bar in bars]
             logger.info(f"  {symbol}: Loaded {len(self.prices[symbol])} historical prices")
 
     def on_data(self, timestamp: datetime, data: dict, context: dict, broker):
-        """Update trailing momentum and route threshold crossings."""
+        """更新滚动动量，并处理穿越阈值的情况。"""
         for symbol, bar in data.items():
             prices = self.prices.setdefault(symbol, [])
             close = bar["close"]
@@ -325,31 +328,32 @@ class MomentumStrategy(Strategy):
             broker.submit_order(symbol, 100, side=side)
 
     def on_end(self, broker):
-        """Called when engine stops."""
+        """引擎停止时调用。"""
         logger.info(f"Strategy ended. Signals generated: {len(self.signals)}")
 
 
 # %% [markdown]
-# ## 4. Safe Broker Configuration
+# <a id="4-safe-broker-configuration"></a>
 #
-# Before going live, we wrap the broker with `SafeBroker` which provides:
-# - Shadow mode (virtual orders routed through `VirtualPortfolio`, never to IB)
-# - Position and order value caps, rate limiting, kill switch
-# - Persisted `RiskState`, so the daily-loss counter is read back after a restart
-# - Startup reconciliation: `safe_broker.connect()` diffs the persisted snapshot from the previous run
-#   against the broker's current positions and pending orders
+# ## 4. SafeBroker 配置
+#
+# 实盘运行前，使用 `SafeBroker` 包装经纪商，提供以下能力：
+# - 影子模式（虚拟订单由 `VirtualPortfolio` 处理，不会发送到 IB）。
+# - 仓位和订单金额上限、速率限制、熔断开关。
+# - 持久化 `RiskState`，使重启后可以恢复每日亏损计数器。
+# - 启动对账：`safe_broker.connect()` 会将已保存的上次运行快照与经纪商当前持仓和待处理订单进行比较。
 
 
 # %%
 RISK_STATE_PATH = get_output_dir(25, "ib_paper_demo") / "risk_state.json"
 risk_config = LiveRiskConfig(
-    shadow_mode=True,  # CRITICAL: Virtual orders only!
+    shadow_mode=True,  # 关键设置：仅提交虚拟订单！
     max_position_value=50_000.0,
     max_order_value=10_000.0,
     max_orders_per_minute=5,
     max_daily_loss=2_500.0,
     max_data_staleness_seconds=60,
-    dedup_window_seconds=0.0,  # Disable for demo
+    dedup_window_seconds=0.0,  # 演示时禁用
     state_file=str(RISK_STATE_PATH),
 )
 
@@ -371,18 +375,17 @@ report = safe_broker.reconciliation_report
 print(f"   Startup Reconciliation: {'clean' if report and report['clean'] else 'review report'}")
 
 # %% [markdown]
-# ## 5. Real-Time Data Feed
+# <a id="5-real-time-data-feed"></a>
 #
-# `IBDataFeed` subscribes to live tick data from IB; `BarAggregator` rolls those
-# ticks into minute bars for the strategy. A live notebook is only meaningful
-# while the market is open. If the run starts after the close, the
-# notebook fails loudly rather than substituting historical bars (a backtest
-# wearing a live disguise).
+# ## 5. 实时数据 Feed
+#
+# `IBDataFeed` 会订阅 IB 实时 tick 数据；`BarAggregator` 将其聚合为分钟 K 线供策略使用。只有市场开盘时，
+# 实盘 Notebook 才有意义。若收盘后启动，Notebook 会明确失败，而不是用历史 K 线替代（将回测伪装成实盘）。
 
 
 # %%
 def _is_rth_now(zone: str = "America/New_York") -> bool:
-    """Return True iff wall-clock now is inside US-equity regular trading hours."""
+    """当系统当前时间处于美国股票常规交易时段时返回 True。"""
     from zoneinfo import ZoneInfo
 
     now = datetime.now(ZoneInfo(zone))
@@ -394,13 +397,12 @@ def _is_rth_now(zone: str = "America/New_York") -> bool:
 
 
 # %% [markdown]
-# The feed, aggregator, and engine are assembled in one helper so the bounded
-# run below focuses only on lifecycle and cleanup.
+# 将 feed、聚合器和引擎组装在一个辅助函数中，使下方限时运行仅关注生命周期和清理。
 
 
 # %%
 def build_live_stack() -> tuple[BarAggregator, LiveEngine]:
-    """Build the IB feed, minute aggregator, and shadow execution engine."""
+    """构建 IB feed、分钟聚合器和影子执行引擎。"""
     ib_feed = IBDataFeed(ib=broker.ib, symbols=SYMBOLS, tick_throttle_ms=1000)
     feed = BarAggregator(source_feed=ib_feed, bar_size_minutes=1, assets=SYMBOLS)
     strategy = MomentumStrategy(lookback=5, threshold=0.02)
@@ -409,13 +411,12 @@ def build_live_stack() -> tuple[BarAggregator, LiveEngine]:
 
 
 # %% [markdown]
-# A fixed-duration RTH run proves connectivity without leaving an unattended
-# strategy loop behind.
+# 在常规交易时段内限时运行，可验证连接，同时避免留下无人值守的策略循环。
 
 
 # %%
 async def run_live_demo(duration_seconds: int = 30):
-    """Run strategy with live IB data for specified duration."""
+    """使用 IB 实时数据运行策略指定时长。"""
     print("\n" + "=" * 60)
     print("LIVE TRADING DEMO (Shadow Mode)")
     print("=" * 60)
@@ -435,8 +436,7 @@ async def run_live_demo(duration_seconds: int = 30):
     try:
         await engine.connect()
 
-        # Run for a fixed duration. `asyncio.wait_for` is unreliable under
-        # nest_asyncio in notebook kernels, so we drive the timeout manually.
+        # 限时运行。Notebook 内核的 nest_asyncio 环境下，`asyncio.wait_for` 不可靠，因此手动控制超时。
         engine_task = asyncio.create_task(engine.run())
         await asyncio.sleep(duration_seconds)
         print(f"\nDemo duration ({duration_seconds}s) reached")
@@ -453,24 +453,23 @@ async def run_live_demo(duration_seconds: int = 30):
             print(f"   {key}: {value}")
 
 
-# The live workflow runs after the shadow-order routine is defined so one
-# outer `finally` block can always release the IB session.
+# 影子订单流程定义后再运行实盘工作流，以确保外层 `finally` 代码块始终能够释放 IB 会话。
 
 # %% [markdown]
-# The strategy and the risk configuration are the same whether or not the live feed is active;
-# only the transport changes. Keeping that boundary is what makes the stack testable, and it means
-# a change of feed is never a change of trading rule.
+# 无论是否启用实时 feed，策略和风险配置都相同；变化的只有传输层。保持这一边界才能测试整个技术栈，
+# 也确保更换 feed 不会改变交易规则。
 
 # %% [markdown]
-# ## 6. Order Submission Demo
+# <a id="6-order-submission-demo"></a>
 #
-# Let's demonstrate order submission in shadow mode.
-# Orders are tracked virtually but never sent to IB.
+# ## 6. 订单提交演示
+#
+# 下方演示影子模式下的订单提交。订单会作为虚拟订单跟踪，但绝不会发送给 IB。
 
 
 # %%
 async def fetch_ib_snapshot(symbol: str) -> float | None:
-    """Fetch one delayed top-of-book snapshot from IB for `symbol` and return mid price."""
+    """从 IB 获取 `symbol` 的一份延迟最优报价快照，并返回中间价。"""
     contract = Stock(symbol, "SMART", "USD")
     qualified = await broker.ib.qualifyContractsAsync(contract)
     if not qualified:
@@ -493,19 +492,16 @@ async def fetch_ib_snapshot(symbol: str) -> float | None:
 
 
 # %% [markdown]
-# Every order below is preceded by a real snapshot quote pulled from IB and recorded on
-# `SafeBroker`, never a research-time price and never an in-memory mock. That ordering is the
-# operational discipline the chapter is teaching. Delayed data is enough to demonstrate it;
-# whether the account carries live subscriptions is an account-level question.
+# 下方每笔订单都会先从 IB 获取真实快照报价并记录到 `SafeBroker`；不会使用研究阶段价格或内存模拟值。
+# 这一顺序体现了本章要教授的运行纪律。延迟行情足以用于演示；账户是否订阅了实时行情则属于账户级配置。
 #
-# The two quantities are sized to fit `max_order_value` at current SPY and QQQ levels, so the
-# demo shows a virtual fill rather than the cap rejection. Every other control still applies to
-# each leg.
+# 按当前 SPY 和 QQQ 价格设置这两笔订单的数量，以符合 `max_order_value` 上限，因此演示会出现虚拟成交，
+# 而非触发金额限制拒绝。其他所有控制仍会应用于每条订单腿。
 
 
 # %%
 async def demonstrate_order_submission():
-    """Show order submission in shadow mode using live IB snapshot quotes."""
+    """使用 IB 实时快照报价演示影子模式订单提交。"""
     print("\n" + "=" * 60)
     print("ORDER SUBMISSION DEMO (Shadow Mode)")
     print("=" * 60)
@@ -540,13 +536,12 @@ async def demonstrate_order_submission():
 
 
 # %% [markdown]
-# One outer cleanup boundary covers both the live-feed demonstration and the
-# virtual-order demonstration.
+# 外层统一的清理边界覆盖实时 feed 演示和虚拟订单演示。
 
 
 # %%
 async def run_shadow_workflow() -> None:
-    """Run the live-feed and shadow-order gates with guaranteed cleanup."""
+    """运行实时 feed 和影子订单门槛，并确保执行清理。"""
     try:
         await run_live_demo(duration_seconds=LIVE_DURATION_SECONDS)
         await demonstrate_order_submission()
@@ -558,45 +553,52 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"nest_asy
 run_async(run_shadow_workflow())
 
 # %% [markdown]
-# The shadow portfolio is printed after each submission, so the path from intent to inventory is
-# visible without capital at risk. That path is where production bugs surface first, because the
-# strategy, the broker adapter and the risk guard all interact on it at once.
+# 每次提交后都会打印影子投资组合，因此无需承担资金风险即可查看从交易意图到持仓的整个过程。生产故障
+# 最早会在此流程中暴露，因为策略、经纪商适配器和风险防护会同时参与。
 
 # %% [markdown]
-# ## 7. Clean Shutdown
+# <a id="7-clean-shutdown"></a>
 #
-# Always disconnect cleanly to avoid connection issues on the next run. A disciplined shutdown sequence is
-# part of live reliability because stale sessions and dangling subscriptions are operational bugs too.
+# ## 7. 安全关闭
+#
+# 应始终正常断开连接，避免影响下一次运行。规范的关闭流程属于实盘可靠性的一部分，因为陈旧会话和未释放
+# 的订阅同样是运行故障。
 
 # %%
 print("\n[OK] Shadow workflow completed and disconnected from IB")
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# This notebook demonstrated the complete IB integration workflow:
+# ## 总结
 #
-# 1. **Connection**: Connect to TWS/Gateway paper trading
-# 2. **Account Info**: Query NLV, cash, positions
-# 3. **Historical Data**: Request bars for strategy warm-up
-# 4. **Real-Time Feed**: Subscribe to tick data, aggregate to bars
-# 5. **Safe Trading**: Use SafeBroker in shadow mode
-# 6. **Order Submission**: Virtual orders tracked in VirtualPortfolio
+# 本 Notebook 演示了完整的 IB 集成工作流：
 #
-# ### Key Takeaways
+# 1. **连接**：连接到 TWS/Gateway 模拟交易账户。
+# 2. **账户信息**：查询 NLV、现金和持仓。
+# 3. **历史数据**：请求 K 线，以便策略预热。
+# 4. **实时 Feed**：订阅 tick 数据并聚合为 K 线。
+# 5. **安全交易**：在影子模式下使用 SafeBroker。
+# 6. **订单提交**：通过 VirtualPortfolio 跟踪虚拟订单。
 #
-# - **Same Strategy class** works in backtest and live
-# - **Shadow mode first** - always test before real trading
-# - **SafeBroker** provides 8 layers of protection
-# - **IBBroker** handles all IB-specific details
+# <a id="key-takeaways"></a>
 #
-# ### Next Steps
+# ### 要点总结
 #
-# 1. Run in shadow mode for 1-2 weeks
-# 2. Verify signals match backtest expectations
-# 3. Enable paper trading (`shadow_mode=False`)
-# 4. Monitor for 2-4 weeks on paper
-# 5. Gradually transition to live with small positions
+# - 回测和实盘使用**同一个 Strategy 类**。
+# - **先使用影子模式**——真实交易前务必测试。
+# - **SafeBroker** 提供 8 层保护。
+# - **IBBroker** 处理所有 IB 特定细节。
+#
+# <a id="next-steps"></a>
+#
+# ### 后续步骤
+#
+# 1. 先在影子模式下运行 1–2 周。
+# 2. 验证信号是否符合回测预期。
+# 3. 启用模拟交易（`shadow_mode=False`）。
+# 4. 在模拟交易环境中监控 2–4 周。
+# 5. 再逐步以小仓位过渡到实盘。
 
 # %%
 print("\n" + "=" * 60)
@@ -609,12 +611,12 @@ print("\nThe same MomentumStrategy that runs in backtest")
 print("completed the IB shadow workflow without sending an order to the venue.")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways-1"></a>
 #
-# IB carries more connectivity and market-structure complexity than Alpaca, and the execution
-# architecture above absorbs all of it without the strategy knowing. Once connectivity, warm-up
-# and the shadow-mode controls are standard, moving a strategy between brokers is a configuration
-# change rather than a rewrite.
+# ## 要点总结
 #
-# **Next**: Compare the simpler REST-style path in `04_alpaca_paper_trading_demo`, then move to
-# `08_pipeline_verification` to check that research outputs and live inputs still match.
+# IB 的连接和市场结构比 Alpaca 更复杂，但上述执行架构会吸收这些差异，使策略本身无需了解。连接、预热
+# 和影子模式控制成为标准流程后，在经纪商之间迁移策略只需修改配置，而无需重写代码。
+#
+# **下一步**：先比较 `04_alpaca_paper_trading_demo` 中更简单的 REST 风格路径，再参阅
+# `08_pipeline_verification` 检查研究输出和实盘输入是否仍然一致。

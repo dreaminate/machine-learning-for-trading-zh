@@ -1,4 +1,4 @@
-"""Print exact constraints for packages owned by the RAPIDS base image."""
+"""打印 RAPIDS 基础镜像所管理包的精确版本约束。"""
 
 import importlib.metadata
 import re

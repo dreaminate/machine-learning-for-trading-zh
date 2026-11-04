@@ -14,31 +14,28 @@
 # ---
 
 # %% [markdown]
-# # Strategy Recommendations
+# <a id="strategy-recommendations"></a>
 #
-# **Docker image**: `ml4t`
+# # 策略建议
 #
-# This notebook makes the final call: which case studies survive the full
-# pipeline from signal detection through holdout validation, and which
-# fail — and why?
+# **Docker 镜像**：`ml4t`
 #
-# Every gate outcome and metric here is derived from the data produced by
-# NB01–NB05; the HTM cost-cascade figures (which reproduce
-# htm_cost_sensitivity.parquet) and the S&P 500 Options cost handling are the
-# only hardcoded elements.
+# 本笔记本作出最终判断：哪些案例研究通过了从信号检测到留出集验证的完整流程，哪些未通过——原因是什么？
 #
-# **Learning Objectives**:
-# - Trace the stage attrition funnel through the pipeline gates for each of 9 case studies
-# - Classify failures into signal, implementation, and evidence-quality buckets
-# - Identify structural features that predict pipeline survival
+# 此处每项门槛结果和指标都由 NB01–NB05 生成的数据推导；唯一硬编码的内容是 HTM 成本阶梯图（它复现了
+# htm_cost_sensitivity.parquet）和 S&P 500 期权的成本处理。
 #
-# **Book Reference**: Chapter 20, Section 20.9 (Next steps after the first
-# research iteration), whose Figure 20.18 is this attrition funnel
+# **学习目标**：
+# - 追踪九个案例研究通过各流程门槛时的阶段留存漏斗
+# - 将失败归类为信号、实现和证据质量问题
+# - 识别能够预测流程存续情况的结构性特征
 #
-# **Prerequisites**: Run [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb). The holdout rows it reads come from each case study's own holdout notebooks, not from this chapter.
+# **教材对应内容**：第 20 章第 20.9 节（首轮研究之后的下一步）；其中图 20.18 即为本节的留存漏斗
+#
+# **前置要求**：运行 [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)。本笔记本读取的留出集行来自各案例研究自己的留出集笔记本，而非本章。
 
 # %%
-"""Ch20 NB06 — Final recommendations derived from pipeline data."""
+"""第 20 章 NB06——根据流程数据得出最终建议。"""
 
 import json
 from collections import defaultdict
@@ -71,16 +68,17 @@ DISPLAY_NAMES = {
 NASDAQ_ID = "nasdaq100_microstructure"
 
 # %% [markdown]
-# ## 1. Load Pipeline Data
+# <a id="1-load-pipeline-data"></a>
 #
-# All data comes from NB01 (aggregate synthesis), which is also what writes
-# `holdout_results.parquet` read below.
-# We make no assumptions beyond what the data shows.
+# ## 1. 加载流程数据
+#
+# 所有数据都来自 NB01（综合汇总）；下方读取的 `holdout_results.parquet` 也由它写入。
+# 除数据本身所示之外，我们不作其他假设。
 
 # %%
 synthesis = json.load((OUTPUT_DIR / "all_synthesis.json").open())
 
-# Registry-based holdout results (more current than synthesis JSON)
+# 基于注册表的留出集结果（比综合汇总 JSON 更新）
 holdout_df = pl.read_parquet(OUTPUT_DIR / "holdout_results.parquet")
 holdout_map = {row["cs_id"]: row for row in holdout_df.iter_rows(named=True)}
 
@@ -97,29 +95,24 @@ if missing_holdout:
     )
 
 # %% [markdown]
-# ## 2. Stage Attrition Funnel
+# <a id="2-stage-attrition-funnel"></a>
 #
-# The centerpiece of this analysis. We start with 9 case studies and
-# trace how many survive each pipeline gate. At each stage, we name
-# which case studies drop and why.
+# ## 2. 阶段留存漏斗
 #
-# The gates are cumulative: a case study must pass all preceding gates
-# to be counted at the next stage. NB01's funnel (see the "Stage
-# Attrition Funnel" section in `01_aggregate_synthesis`) reports the
-# same gates with *independent* per-stage counts — useful for seeing
-# which gate is the largest filter, not which case studies survive end
-# to end. Per-stage independent counts in NB01 can therefore exceed the
-# cumulative count shown here.
+# 这是本分析的核心。从 9 个案例研究开始，追踪每个案例通过各流程门槛后的留存情况，并在每个阶段点明哪些案例退出及其原因。
+#
+# 这些门槛是累积的：案例研究必须通过此前的所有门槛，才计入下一阶段。NB01 的漏斗（见 `01_aggregate_synthesis` 中的“阶段留存漏斗”）
+# 报告的是相同门槛的*独立*阶段计数——适合查看哪个门槛筛除最多案例，但不能说明哪些案例最终一路存续。因此，NB01 的独立阶段计数可能高于此处的累积计数。
 
 # %%
-# Build the attrition data from pipeline evidence
+# 根据流程证据构建留存数据
 stages = []
 
-# Gate 0: All case studies start
+# 门槛 0：所有案例研究均从此开始
 all_cs = list(synthesis.keys())
 stages.append(("Start", set(all_cs)))
 
-# Gate 1: Positive IC (best model family has IC > 0)
+# 门槛 1：IC 为正（最佳模型家族的 IC > 0）
 positive_ic = set()
 for cs, data in synthesis.items():
     models = data["pipeline_summary"]["models"]
@@ -129,30 +122,24 @@ for cs, data in synthesis.items():
 stages.append(("Positive IC", positive_ic))
 
 # %% [markdown]
-# **Gate 2 - positive validation Sharpe.** The gate reads the selected configuration's
-# validation ML Sharpe rather than the risk stage's baseline Sharpe. The latter is null for
-# case studies whose risk stage does not apply - sp500_options under hold-to-maturity, the
-# vectorized us_firm_characteristics path, and nasdaq before its ensemble cost and risk pass -
-# so reading it would drop them at the validation gate on a stage that does not apply to
-# them.
+# **门槛 2——验证集 Sharpe 为正。** 此门槛读取所选配置的验证集 ML Sharpe，而非风险阶段的基线 Sharpe。对于风险阶段不适用的案例，
+# 后者为 null——包括持有到期的 sp500_options、向量化的 us_firm_characteristics 路径，以及尚未进行集成成本和风险评估的 nasdaq——
+# 因此若读取它们，就会在一个并不适用的阶段将这些案例筛除。
 
 # %%
 positive_val_sharpe = set()
 for cs in positive_ic:
     bt = synthesis[cs]["pipeline_summary"].get("backtest", {})
     val_sr = bt.get("ml_sharpe")
-    # Validation applies to every case study; drop only on a genuine
-    # non-positive selection Sharpe (FX Pairs, val −0.004).
+    # 验证集门槛适用于所有案例研究；仅当所选配置的 Sharpe 确实非正时才剔除
+    # （FX Pairs 的验证集 Sharpe 为 −0.004）。
     if val_sr is None or val_sr > 0:
         positive_val_sharpe.add(cs)
 stages.append(("Val Sharpe > 0", positive_val_sharpe))
 
 # %% [markdown]
-# **Gate 3 - transaction costs.** Net Sharpe has to stay positive at the case study's
-# actual cost level. A case study whose cost stage does not apply passes through rather than
-# being eliminated: sp500_options uses the option-native bid-ask accounting of §18.8 rather than
-# a basis-point sweep. A gate drops a case study only on a genuine negative outcome at a stage
-# that applies to it.
+# **门槛 3——交易成本。** 在案例研究的实际成本水平下，净 Sharpe 必须仍为正。成本阶段不适用的案例会直接通过，而不会被筛除：
+# sp500_options 使用 §18.8 中期权专用的买卖价差核算，而非基点成本扫描。只有在适用阶段出现确实为负的结果时，门槛才会剔除该案例。
 
 # %%
 cost_surviving = set()
@@ -166,7 +153,7 @@ for cs in positive_val_sharpe:
         cost_surviving.add(cs)
 stages.append(("Cost Survival", cost_surviving))
 
-# Gate 4: Holdout gate (holdout Sharpe > 0)
+# 门槛 4：留出集门槛（留出集 Sharpe > 0）
 holdout_passing = set()
 for cs in cost_surviving:
     ho = holdout_map.get(cs, {})
@@ -176,19 +163,15 @@ for cs in cost_surviving:
 stages.append(("Holdout SR > 0", holdout_passing))
 
 # %% [markdown]
-# **Gate 5 - the risk overlay leaves an edge, and the uncertainty evidence supports a
-# deployment-facing classification.** As with the cost gate, a case study whose risk stage does
-# not apply passes through rather than being eliminated: sp500_options because of its
-# hold-to-maturity expiration structure, and us_firm_characteristics because its vectorized path
-# has its portfolio overlays purged.
+# **门槛 5——风险覆盖后仍有优势，且不确定性证据支持面向部署的分类。** 与成本门槛一样，风险阶段不适用的案例会直接通过，而不会被筛除：
+# sp500_options 因持有到期的到期结构而不适用；us_firm_characteristics 则因其向量化路径已移除组合级风险覆盖而不适用。
 
 # %%
 all_gates_pass = set()
 for cs in holdout_passing:
     if cs == NASDAQ_ID:
-        # The fixed configuration is positive on point estimate, but both corrected
-        # validation and holdout intervals cross zero. Broad cost and risk grids
-        # are also deferred to v3.1, so it cannot clear the evidence gate.
+        # 固定配置的点估计为正，但经过修正的验证集和留出集区间都跨过零。广泛成本和风险网格也推迟到 v3.1，
+        # 因此它无法通过证据门槛。
         continue
     risk = synthesis[cs]["pipeline_summary"].get("risk", {})
     if risk.get("not_applicable_reason"):
@@ -199,7 +182,7 @@ for cs in holdout_passing:
         all_gates_pass.add(cs)
 stages.append(("Evidence ready", all_gates_pass))
 
-# Print the funnel
+# 打印留存漏斗
 print("=== Stage Attrition Funnel ===\n")
 for i, (name, passing) in enumerate(stages):
     dropped = stages[i - 1][1] - passing if i > 0 else set()
@@ -210,10 +193,11 @@ for i, (name, passing) in enumerate(stages):
     print(f"  {name:20s} {bar} {n}/9{drop_str}")
 
 # %% [markdown]
-# ### Stage Attrition Waterfall
+# <a id="stage-attrition-waterfall"></a>
 #
-# This is the single most important figure in Ch20. It shows the
-# cumulative pipeline survival rate and names every dropout.
+# ### 阶段留存瀑布图
+#
+# 这是第 20 章最重要的一张图。它展示流程的累积存续率，并列出每个退出的案例。
 
 # %%
 stage_names = [s[0] for s in stages]
@@ -221,13 +205,13 @@ stage_counts = [len(s[1]) for s in stages]
 
 fig, ax = plt.subplots(figsize=(12, 6))
 
-# Waterfall bars
+# 瀑布图柱条
 colors = plt.cm.RdYlGn(np.linspace(0.15, 0.85, len(stage_names)))
 bars = ax.bar(
     range(len(stage_names)), stage_counts, color=colors, edgecolor="white", linewidth=1.5, width=0.7
 )
 
-# Annotate counts and dropouts
+# 标注数量和退出案例
 for i, (bar, count) in enumerate(zip(bars, stage_counts, strict=False)):
     ax.text(
         bar.get_x() + bar.get_width() / 2,
@@ -244,7 +228,7 @@ for i, (bar, count) in enumerate(zip(bars, stage_counts, strict=False)):
         if dropped:
             dropped_names = [DISPLAY_NAMES.get(c, c) for c in sorted(dropped)]
             delta = stage_counts[i - 1] - count
-            # Show dropout annotation
+            # 显示退出案例标注
             ax.annotate(
                 f"−{delta}: {', '.join(dropped_names)}",
                 xy=(i - 0.5, (stage_counts[i - 1] + count) / 2),
@@ -274,26 +258,21 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The waterfall counts how many of the nine case studies remain after each
-# cumulative gate and names the ones that drop at each. The five gates ask
-# different questions of the same strategy, in pipeline order: whether the
-# prediction has a positive information coefficient, whether the selected
-# configuration's validation Sharpe is positive, whether it survives its cost
-# regime, whether its holdout Sharpe is positive, and whether the evidence
-# behind that holdout is strong enough to act on.
+# 瀑布图统计九个案例研究通过每个累积门槛后的留存数量，并列出各阶段退出的案例。五个门槛按流程顺序对同一策略提出不同问题：
+# 预测的信息系数是否为正、所选配置的验证集 Sharpe 是否为正、策略能否经受其成本机制、留出集 Sharpe 是否为正，以及该留出集背后的证据是否足以支持行动。
 
 # %% [markdown]
-# ## 3. Exclusion Taxonomy
+# <a id="3-exclusion-taxonomy"></a>
 #
-# Every case study that fails the pipeline maps to at least one exclusion
-# type. We organize these into three parent buckets and assign them
-# **from the data**, not from hardcoded labels.
+# ## 3. 排除原因分类
+#
+# 每个未能通过流程的案例研究至少对应一种排除原因。我们将其归入三个上层类别，并且**根据数据**分类，而非使用硬编码标签。
 
 
 # %%
 def classify_exclusions():
-    """Classify each case study's pipeline failures into exclusion categories."""
-    # Data-driven exclusion assignment
+    """将各案例研究的流程失败归类为排除原因。"""
+    # 根据数据分配排除原因
     exclusions: dict[str, list[dict]] = defaultdict(list)
 
     for cs, data in synthesis.items():
@@ -311,7 +290,7 @@ def classify_exclusions():
         managed_sr = risk.get("managed_sharpe")
         worst_dd = risk.get("worst_drawdown_pct", 0)
 
-        # Signal invalidity
+        # 信号无效
         if best_ic <= 0:
             exclusions["No detectable signal"].append(
                 {"cs": display, "detail": f"Best IC = {best_ic:.4f}"}
@@ -327,10 +306,10 @@ def classify_exclusions():
             and ho_sharpe is not None
             and ho_sharpe <= 0
         ):
-            # Had signal, had validation Sharpe, but holdout collapsed
-            pass  # Will be caught by holdout_collapse below
+            # 有信号且验证集 Sharpe 为正，但留出集表现崩塌
+            pass  # 将在下方由 holdout_collapse 捕获
 
-        # Holdout collapse
+        # 留出集表现崩塌
         if ho_sharpe is not None and ho_sharpe <= 0 and cs in positive_val_sharpe:
             exclusions["Holdout collapse"].append(
                 {"cs": display, "detail": f"Val SR → Holdout SR = {ho_sharpe:.2f}"}
@@ -340,7 +319,7 @@ def classify_exclusions():
                 {"cs": display, "detail": "Degenerate or missing holdout predictions"}
             )
 
-        # Implementation infeasibility
+        # 实现不可行
         if cs == "sp500_options":
             exclusions["Net-negative under realistic costs"].append(
                 {
@@ -354,9 +333,8 @@ def classify_exclusions():
                 {"cs": display, "detail": f"Max DD = {worst_dd:.0f}%"}
             )
 
-        # A holdout interval spanning zero says the window cannot tell this strategy from
-        # one with no edge, which is not the same as failing a gate. Read from the row, so it
-        # names whichever case studies it is true of rather than one fixed in advance.
+        # 留出集区间跨过零，说明该窗口无法区分此策略与毫无优势的策略；这不等同于未通过某个门槛。此处直接读取结果行，
+        # 因此会列出实际符合条件的案例，而不是预先固定名单。
         if not ho:
             exclusions["No holdout evidence"].append(
                 {"cs": display, "detail": "No holdout row in the registry"}
@@ -382,7 +360,7 @@ def classify_exclusions():
 # %%
 exclusions = classify_exclusions()
 
-# Group into parent buckets
+# 归入上层类别
 BUCKETS = {
     "Signal Invalidity": [
         "No detectable signal",
@@ -415,39 +393,29 @@ for bucket, types in BUCKETS.items():
     print()
 
 # %% [markdown]
-# The three-bucket organization makes the taxonomy easier to remember
-# and act on:
+# 三类划分让这套分类更容易记忆和应用：
 #
-# - **Signal invalidity** means the prediction problem itself doesn't
-#   work — no amount of better implementation will help.
-# - **Implementation infeasibility** means the signal exists but
-#   practical constraints (costs, drawdowns) prevent deployment.
-# - **Evidence-quality failure** means we can't trust the results —
-#   either the holdout invalidated the signal, or the evaluation
-#   infrastructure has gaps.
+# - **信号无效**表示预测问题本身不成立——再好的实现也无济于事。
+# - **实现不可行**表示信号存在，但成本、回撤等实际约束阻止了部署。
+# - **证据质量问题**表示结果不可信——要么留出集否定了信号，要么评估基础设施存在缺口。
 #
-# The taxonomy helps diagnose *why* a case study failed, not grade it.
-# Each failure mode points to a different second-iteration response.
+# 这套分类用于诊断案例研究*为何*失败，而非给它打分。不同失效模式对应第二轮研究中的不同应对方式。
 
 # %% [markdown]
-# ## 4. Pipeline Evidence Summary
+# <a id="4-pipeline-evidence-summary"></a>
 #
-# For each case study we report the factual per-gate evidence the pipeline
-# produced — positive validation IC, survival of the cost sweep, positive
-# holdout Sharpe, positive risk-managed Sharpe, and holdout decay under
-# fifty percent. These are observations rather than categorical deployment
-# labels; readers who want to weigh the evidence differently have all the
-# numbers in one place.
+# ## 4. 流程证据汇总
+#
+# 对每个案例研究，我们报告流程各门槛产生的事实证据——验证集 IC 为正、通过成本扫描、留出集 Sharpe 为正、风险管理后的 Sharpe 为正，
+# 以及留出集衰减低于 50%。这些是观察结果，而非部署类别标签；希望以不同方式权衡证据的读者，可以在此查看所有数值。
 
 
 # %%
 def build_evidence_profile():
-    """Per-case-study factual evidence across the pipeline gates.
+    """汇总各案例研究在流程门槛中的事实证据。
 
-    Reports five gate-level booleans (positive IC, survives costs, positive
-    holdout Sharpe, positive risk-managed Sharpe, holdout decay < 50%) plus
-    the underlying numbers. No categorical "outcome" label is assigned —
-    the evidence is reported as observations.
+    报告五项门槛布尔值（IC 为正、通过成本、留出集 Sharpe 为正、风险管理后 Sharpe 为正、留出集衰减 < 50%）及其底层数值。
+    不指定任何类别化的“结果”标签，只将证据作为观察结果报告。
     """
     rows = []
     for cs, data in synthesis.items():
@@ -478,9 +446,7 @@ def build_evidence_profile():
         modest_decay = holdout_decay is not None and holdout_decay < 0.50
         evidence_resolved = cs != NASDAQ_ID
 
-        # Gate tally as passed/applicable. A stage that does not apply leaves both the
-        # numerator and the denominator rather than counting as a failure, so no case study
-        # is penalized for a stage its canonical strategy never runs.
+        # 门槛统计分别记录通过数与适用数。不适用的阶段不计入分子或分母，也不算作失败，因此不会惩罚某案例研究的规范策略从未运行的阶段。
         gate_flags = [
             (True, positive_ic),
             (not cost_na, survives_costs),
@@ -544,7 +510,7 @@ for row in evidence_df.iter_rows(named=True):
         f"{_fmt(row['managed_sharpe']):>7s}  {decay:>6s}  {row['exclusions']}"
     )
 
-# Display as table
+# 以表格形式显示
 evidence_df.select(
     "case_study",
     "gates_passed",
@@ -558,14 +524,14 @@ evidence_df.select(
 )
 
 # %% [markdown]
-# ## 5. Structural Features and Gate Passage
+# <a id="5-structural-features-and-gate-passage"></a>
 #
-# The attrition funnel shows *which* gate a case study was eliminated at.
-# This section asks: what structural features correlate with passing
-# every pipeline gate?
+# ## 5. 结构性特征与门槛通过情况
+#
+# 留存漏斗显示案例研究在哪个门槛被筛除。本节考察：哪些结构性特征与通过所有流程门槛相关？
 
 # %%
-# Build structural features for each CS
+# 为每个案例研究构建结构性特征
 structural_rows = []
 for cs, data in synthesis.items():
     meta = data["meta"]
@@ -580,8 +546,8 @@ for cs, data in synthesis.items():
         ho_sharpe is not None
         and ho_sharpe > 0
         and costs.get("survives_costs", False)
-        and cs != "sp500_options"  # Known evidence issue: spread overwhelms signal
-        and cs != NASDAQ_ID  # Fixed-configuration intervals cross zero; broad grids deferred
+        and cs != "sp500_options"  # 已知证据问题：价差超过信号优势
+        and cs != NASDAQ_ID  # 固定配置的区间跨过零；宽范围网格推迟
     )
 
     structural_rows.append(
@@ -601,7 +567,7 @@ for cs, data in synthesis.items():
 struct_df = pl.DataFrame(structural_rows)
 
 # %%
-# Analysis: what structural features correlate with gate passage?
+# 分析：哪些结构性特征与通过门槛相关？
 full_pass = struct_df.filter(pl.col("passes_all_gates"))
 gate_miss = struct_df.filter(~pl.col("passes_all_gates"))
 
@@ -614,14 +580,14 @@ if full_pass.height > 0 and gate_miss.height > 0:
     miss_ic = gate_miss["best_val_ic"].mean()
     print(f"\nMean validation IC — full pass: {pass_ic:.4f}, gate miss: {miss_ic:.4f}")
 
-    # Frequency distribution
+    # 频率分布
     print("\nFrequency distribution:")
     for freq in struct_df["frequency"].unique().sort().to_list():
         n_pass = full_pass.filter(pl.col("frequency") == freq).height
         n_miss = gate_miss.filter(pl.col("frequency") == freq).height
         print(f"  {freq:12s}: {n_pass} full-pass, {n_miss} gate-miss")
 
-    # Top-family distribution
+    # 领先模型家族分布
     print("\nRank-1 model family:")
     for fam in struct_df["top_family"].unique().sort().to_list():
         n_pass = full_pass.filter(pl.col("top_family") == fam).height
@@ -631,26 +597,19 @@ if full_pass.height > 0 and gate_miss.height > 0:
             print(f"  {fam:18s}: {n_pass}/{total} full-pass ({100 * n_pass / total:.0f}%)")
 
 # %% [markdown]
-# The comparison splits the nine case studies into those that clear every gate
-# and those that miss at least one, and reports three readings of that split:
-# mean validation IC on each side, and the pass-against-miss counts broken out
-# by rebalancing frequency and by selected model family. The split is binary, so
-# a case study's position says that it missed somewhere and not how far it got;
-# the waterfall above is where the gate a case study left at is read. The
-# question the three readings ask is whether clearing every gate tracks the
-# strength of the signal, a structural property of the market, or the choice of
-# model.
+# 该比较将九个案例研究分成通过所有门槛和至少错过一个门槛两组，并从三个方面报告这种划分：两组各自的验证集 IC 均值，
+# 以及按调仓频率和所选模型家族拆分的通过数与未通过数。分组只有两类，因此案例所属组只能说明它在哪处未通过，不能说明它走到了哪一步；
+# 案例退出的具体门槛见上方瀑布图。这三个视角考察的是：通过所有门槛是否与信号强度、市场结构特征或模型选择相关。
 #
-# Where a case study's holdout confidence interval spans zero, the exclusion
-# table above prints the interval beside the point estimate. An interval that
-# wide says the holdout window cannot distinguish the strategy from one with no
-# edge, which is a different statement from having found it wanting.
+# 若某案例研究的留出集置信区间跨过零，上方排除表会在点估计旁打印该区间。如此宽的区间说明留出窗口无法区分该策略与毫无优势的策略；
+# 这与已经证明该策略表现不佳是两回事。
 
 # %% [markdown]
-# ## 6. Evidence Snapshot
+# <a id="6-evidence-snapshot"></a>
 #
-# Compact per-case-study summary of the end-of-pipeline numbers, sorted
-# by the count of gates passed (descending), then by best IC.
+# ## 6. 证据快照
+#
+# 汇总各案例研究在流程末端的数值，按通过门槛数降序排列，再按最佳 IC 排序。
 
 # %%
 print("=== Evidence Snapshot ===\n")
@@ -670,89 +629,54 @@ for row in evidence_df.iter_rows(named=True):
     )
 
 # %% [markdown]
-# ## 7. Ensembles: A Chapter-End Note
+# <a id="7-ensembles-a-chapter-end-note"></a>
 #
-# A natural follow-on question is whether equal-weight blending of the
-# top-three configurations per case study would tighten cross-fold
-# stability at the cost of a small reduction in peak Sharpe. The
-# experiment was carried out outside this notebook (on the per-fold
-# return series, not on the per-fold Sharpe summaries that the registry
-# stores for the selected configuration in most case studies this iteration).
-# The finding is documented in the chapter prose.
+# ## 7. 集成方法：章末说明
 #
-# The result is not registered, since this is not the iteration in
-# which we are scoring ensembles against single-model selected
-# configurations. The "next iteration" list at the end of this section
-# carries it.
+# 一个自然的后续问题是：对每个案例研究，将排名前三的配置等权混合，是否能以略微降低峰值 Sharpe 为代价，提高跨折稳定性？
+# 该实验在本笔记本之外进行（使用逐折收益序列，而非本轮多数案例的注册表为所选配置保存的逐折 Sharpe 汇总）。研究结果记录在本章正文中。
 #
-# NASDAQ-100 is the bounded exception in this release: its ensemble was fixed
-# before holdout scoring as diversification under overlapping validation
-# uncertainty. The corrected linear holdout is a comparator only and
-# cannot be used to reselect the selected configuration or describe the ensemble as an ex-post
-# rescue.
+# 该结果尚未登记，因为本轮并未将集成方法与单模型所选配置进行评分比较。它列在本节末尾的“下一轮”清单中。
+#
+# 本次发布中，NASDAQ-100 是有限范围内的例外：其集成方法在留出集评分前就已固定，用于应对验证不确定区间重叠带来的风险分散需求。
+# 修正后的线性模型留出结果只能作为比较对象，不能用于重新选择所选配置，也不能将集成方法描述为事后补救。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The funnel is the story**: starting from 9 case studies, the
-#    pipeline progressively narrows the set of case studies that pass
-#    each gate. Each gate drops cases for a different reason.
+# ## 要点
 #
-# 2. **Signal is necessary but not sufficient**: a positive information
-#    coefficient establishes that the prediction problem has structure.
-#    Whether that structure survives costs, the holdout window and the
-#    evidence checks is what the later gates ask, and each asks it
-#    independently.
+# 1. **漏斗本身就是结论**：流程从 9 个案例研究开始，逐步缩小通过各门槛的案例集合。每道门槛筛除案例的原因都不同。
 #
-# 3. **Costs are the great equalizer**: the cost gate a strategy has to clear
-#    is set by the instrument it trades, not by the strength of its signal.
-#    The edge-to-cost ratio, not IC alone, is what that gate tests.
+# 2. **信号是必要条件，但并非充分条件**：信息系数为正，说明预测问题具有一定结构。后续门槛会分别独立检验，这种结构能否经受成本、
+#    留出窗口和证据质量检查。
 #
-# 4. **Failure modes are distinct**: the exclusion taxonomy identifies
-#    three structural failure categories — signal invalidity,
-#    implementation infeasibility, and evidence-quality failure.
-#    Each points to a different second-iteration response.
+# 3. **成本会拉平优势差异**：策略必须通过的成本门槛由其交易的工具决定，而非信号强度。该门槛检验的是优势与成本之比，而不只是 IC。
 #
-# 5. **Evidence quality is not the headline Sharpe**: a managed Sharpe is read
-#    alongside the cost environment it was earned in and the holdout that
-#    followed it. The evidence snapshot above prints all three for every case
-#    study, so a Sharpe paired with a fatal cost cascade or with a reversing
-#    holdout is visible as a pair rather than as a single number.
+# 4. **失效模式各不相同**：排除原因分类识别出三种结构性失效：信号无效、实现不可行和证据质量问题。每一种都需要不同的第二轮应对方式。
 #
-# 6. **The pipeline matters more than any single model**: the full
-#    journey from data to holdout determines the evidence a case study
-#    produces. Rank in prediction (Ch11-15) and gates passed (Ch16-20)
-#    are reported separately above for that reason.
+# 5. **证据质量不等同于标题中的 Sharpe**：风险管理后的 Sharpe 要结合其成本环境和后续留出集结果一并解读。上方证据快照为每个案例研究列出这三项，
+#    因此 Sharpe 若伴随无法承受的成本阶梯或留出集反转，会以组合信息而非单个数字的形式呈现。
 #
-# ## What Comes Next
+# 6. **流程比任何单一模型更重要**：从数据到留出集的完整过程，决定了案例研究能产生什么证据。因此，上方分别报告预测排名（第 11–15 章）
+#    和通过门槛数（第 16–20 章）。
 #
-# These nine case studies used publicly available, low-frequency market
-# data with starter model configurations. The funnel above reports what the
-# pipeline produced at each gate. The chapter's claim is methodological: this is the
-# pipeline a practitioner should run to find out whether a candidate
-# strategy works, not a set of deployable strategies.
+# <a id="what-comes-next"></a>
 #
-# The next-iteration handles inside the same workflow:
+# ## 后续工作
 #
-# - **Label refinement**: horizon choice, winsorization and the
-#   classification-against-regression framing are the label axes the
-#   `model_analysis` notebooks compare per case study. Systematic label
-#   search across them is the natural next sweep.
-# - **Feature engineering**: the case studies share generic financial
-#   features. Domain-specific features (order flow for NQ100, carry
-#   dynamics for CME, funding structure for crypto) are the natural next
-#   addition to test against the same triage and holdout protocol.
-# - **Model tuning**: hyperparameter grids are deliberately modest in
-#   this iteration. Focused tuning with larger search budgets, on whichever
-#   families survive the holdout gate, is the next sweep.
-# - **Ensemble construction**: the `model_analysis` notebooks report
-#   inter-family prediction correlation per case study; a simple average
-#   ensemble is a candidate for variance reduction at constant mean IC.
-# - **Strategy design**: this iteration tests basic long-short with a
-#   few allocation methods. Sector constraints, regime conditioning,
-#   dynamic position sizing, and multi-horizon blending are additional
-#   axes the same pipeline can evaluate.
+# 这九个案例研究使用了公开的低频市场数据和基础模型配置。上方漏斗报告了流程在各道门槛上的结果。本章的主张在于方法论：
+# 实务人员应运行这样的流程，判断候选策略是否有效；本章并未提供一组可直接部署的策略。
 #
-# The value of the workflow is the reproducible, auditable process that
-# can be applied to new data, new markets, and new hypotheses, not the
-# specific numbers in any single selected-configuration row.
+# 下一轮可在同一工作流中继续处理：
+#
+# - **标签细化**：期限选择、缩尾处理，以及分类相对于回归的设定方式，都是 `model_analysis` 笔记本按案例比较的标签维度。
+#   下一轮可以沿这些维度系统搜索标签。
+# - **特征工程**：各案例研究共用通用金融特征。领域专属特征（NQ100 的订单流、CME 的套利收益动态、加密货币的资金费率结构）
+#   是下一步可加入并用相同筛选与留出协议检验的内容。
+# - **模型调优**：本轮有意采用较小的超参数网格。下一轮可对通过留出集门槛的模型家族投入更大的搜索预算，进行有针对性的调优。
+# - **集成构建**：`model_analysis` 笔记本报告各案例研究中模型家族之间的预测相关性；简单平均集成可用于在保持平均 IC 不变时降低方差。
+# - **策略设计**：本轮只测试了基础多空策略和少量配置方法。行业约束、市场状态条件化、动态仓位规模和多期限混合，
+#   都是同一流程可以评估的其他方向。
+#
+# 这套工作流的价值在于其可复现、可审计，并能应用于新数据、新市场和新假设，而不在于任何一行所选配置的具体数值。

@@ -1,7 +1,7 @@
-"""Macroeconomic graph prior utilities.
+"""宏观经济图先验工具。
 
-Builds an asset-level adjacency matrix from macro group labels and
-cross-group edges for adjacency-masked attention in DeePM.
+根据宏观分组标签和跨组边构建资产层面的邻接矩阵，
+用于 DeePM 中通过邻接掩码限制注意力。
 """
 
 from __future__ import annotations
@@ -14,11 +14,11 @@ import numpy as np
 
 @dataclass(frozen=True, slots=True)
 class MacroGraph:
-    """Asset-level macro graph."""
+    """资产层面的宏观图。"""
 
     assets: list[str]
     groups: list[str]
-    adjacency: np.ndarray  # Boolean (N, N)
+    adjacency: np.ndarray  # 布尔型 (N, N)
 
 
 def build_macro_adjacency(
@@ -28,14 +28,14 @@ def build_macro_adjacency(
     cross_group_edges: Iterable[tuple[str, str]] = (),
     include_self_loops: bool = True,
 ) -> MacroGraph:
-    """Build a boolean adjacency matrix from group labels and group edges.
+    """根据分组标签和组间连接构建布尔邻接矩阵。
 
-    Parameters
+    参数
     ----------
-    assets: Asset identifiers matching the price panel columns.
-    asset_to_group: Mapping from asset -> macro group label.
-    cross_group_edges: Undirected (group_a, group_b) edges.
-    include_self_loops: If True, sets A[i,i] = True.
+    assets: 与价格面板列对应的资产标识符。
+    asset_to_group: 从资产到宏观分组标签的映射。
+    cross_group_edges: 无向边 (group_a, group_b)。
+    include_self_loops: 若为 True，则设置 A[i,i] = True。
     """
     assets_list = [str(a) for a in assets]
     groups = [str(asset_to_group.get(a, "UNKNOWN")) for a in assets_list]
@@ -68,7 +68,7 @@ def build_macro_adjacency(
 
 
 def adjacency_to_attn_mask(adjacency: np.ndarray) -> np.ndarray:
-    """Convert boolean adjacency to attention mask (True = disallowed)."""
+    """将布尔邻接矩阵转换为注意力掩码（True 表示禁止注意）。"""
     if adjacency.ndim != 2 or adjacency.shape[0] != adjacency.shape[1]:
         raise ValueError("adjacency must be square (N,N)")
     return ~adjacency

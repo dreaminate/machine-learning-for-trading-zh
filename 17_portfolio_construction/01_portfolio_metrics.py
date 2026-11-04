@@ -14,36 +14,27 @@
 # ---
 
 # %% [markdown]
-# # Portfolio Performance Analysis
+# <a id="portfolio-performance-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # 组合绩效分析
 #
-# `ml4t-diagnostic` computes the risk-return metrics, drawdown episodes and
-# benchmark-relative statistics a portfolio report is built from, and replaces the
-# unmaintained pyfolio. The strategy
-# under analysis is the highest-validation-Sharpe ETF allocation backtest as recorded in
-# `case_studies/etfs/run_log/registry.db` - resolved at runtime via
-# `resolve_best_backtest_runs(...)` so the metrics always reflect the current
-# best-Sharpe allocator on validation, not a baked-in hash. Daily portfolio
-# returns are loaded from the case study's run-log, so every metric below traces
-# to a registered, cost-aware engine backtest on real ETF data. The validation
-# ranking chooses the artifact; the displayed return series is a strategy diagnostic,
-# not a fresh unbiased model-selection estimate.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Compute summary statistics (Sharpe, Sortino, Calmar, max drawdown)
-# - Analyze rolling performance metrics over configurable windows
-# - Create drawdown analysis with recovery period tracking
-# - Compare strategy performance against benchmarks (alpha, beta, IR)
-# - Perform event analysis during market stress periods
+# `ml4t-diagnostic` 用于计算组合报告所需的风险收益指标、回撤区间和基准相对统计量，并替代了已停止维护的 pyfolio。这里分析的是 `case_studies/etfs/run_log/registry.db` 中记录的验证集 Sharpe 最高的 ETF 配置回测。运行时会通过 `resolve_best_backtest_runs(...)` 查找，因此指标始终反映当前验证集 Sharpe 最高的配置器，而非某个写死的哈希值。组合日收益从案例研究的运行日志中加载，所以以下每项指标都可追溯到真实 ETF 数据上已登记且考虑成本的引擎回测。验证集排名用于选择产物；此处展示的收益序列用于诊断策略，而不是重新进行无偏的模型选择估计。
 #
-# **Book Reference**: Chapter 17, Section 17.3 (Portfolio evaluation metrics)
+# **学习目标**：
+# - 计算汇总统计量（Sharpe、Sortino、Calmar、最大回撤）。
+# - 分析可配置窗口上的滚动绩效指标。
+# - 分析回撤并跟踪恢复期。
+# - 将策略绩效与基准进行比较（alpha、beta、IR）。
+# - 分析市场压力时期的事件表现。
 #
-# **Prerequisites**: The ETF case study (`case_studies/etfs/`) must have been run
-# to produce `run_log/backtest/<hash>/daily_returns.parquet`.
+# **书中对应内容**：第17章第17.3节（组合评价指标）。
+#
+# **前置条件**：必须先运行 ETF 案例研究（`case_studies/etfs/`），生成 `run_log/backtest/<hash>/daily_returns.parquet`。
 
 # %%
-"""Compute risk-return metrics, drawdowns, and stress-period analysis for ETF portfolios."""
+"""计算 ETF 组合的风险收益指标、回撤和压力时期表现。"""
 
 import hashlib
 import json
@@ -54,7 +45,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import polars as pl
 
-# ml4t-diagnostic imports
+# 导入 ml4t-diagnostic
 from ml4t.diagnostic.evaluation import PortfolioAnalysis
 from ml4t.diagnostic.evaluation.portfolio_analysis import (
     alpha_beta,
@@ -81,17 +72,9 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# Five settings decide what is analysed. `BACKTEST_HASH` left unset means the notebook picks the
-# strategy from the case study's registry rather than naming one: it takes the allocation-stage
-# backtest with the highest validation Sharpe on the 21-session forward-return target, so the
-# analysis follows whatever that case study currently produces instead of a hash that goes stale
-# the next time it is rebuilt. Setting it to a twelve-character hash pins one instead.
+# 五项设置决定分析对象。若不设置 `BACKTEST_HASH`，本 notebook 就不会指定某个策略，而是从案例研究注册表中选择：它会选出以21个交易日远期收益为目标、验证集 Sharpe 最高的配置阶段回测。这样分析会跟随案例研究当前生成的结果，而不是使用下次重建时可能过期的哈希值。若将其设为12字符哈希，则可固定指定一个回测。
 #
-# `BENCHMARK_SYMBOL` is what alpha, beta and the capture ratios are measured against, and it has
-# to be something the strategy could plausibly have been held instead of - SPY, a broad US equity
-# fund, for a strategy allocating across US-listed ETFs. `ETF_LABEL` names the target the
-# case study's models predicted, which is what makes the registry lookup unambiguous when a case
-# study fits more than one.
+# `BENCHMARK_SYMBOL` 指定计算 alpha、beta 和捕获比率时所用的基准；它应当是该策略可能选择持有的替代对象。对于配置美国上市 ETF 的策略，SPY 是一个覆盖面广的美国股票基金。`ETF_LABEL` 指定案例研究模型预测的目标，这样即使案例研究拟合了多个目标，注册表查询也不会产生歧义。
 
 # %% tags=["parameters"]
 BACKTEST_HASH = None
@@ -107,25 +90,19 @@ OUTPUT_DIR = get_output_dir(17, "portfolio_metrics")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1. Strategy and Benchmark Returns
+# <a id="1-strategy-and-benchmark-returns"></a>
 #
-# We load the daily portfolio return series from a registered ETF case-study
-# allocation backtest and use SPY as the benchmark. Rather than hard-code a
-# `prediction_hash` or `backtest_hash`, the notebook queries
-# `registry.db` via `resolve_best_backtest_runs()` and selects the allocation-stage
-# run with the highest validation Sharpe. The strategy is therefore whatever
-# the current case-study pipeline ranks first among ETF allocators on real OOS
-# data; see `case_studies/etfs/run_log/backtest/<hash>/spec.json` for its full
-# specification. The backtest artifact already includes its registered commission,
-# slippage, and next-bar execution assumptions; this notebook does not subtract costs again.
+# ## 1. 策略收益与基准收益
+#
+# 我们从已登记的 ETF 案例研究配置回测中加载组合日收益序列，并使用 SPY 作为基准。本 notebook 不会硬编码 `prediction_hash` 或 `backtest_hash`，而是查询 `registry.db` 并调用 `resolve_best_backtest_runs()`，选择验证集 Sharpe 最高的配置阶段运行。因此，分析对象是当前案例研究流程根据真实样本外数据排名第一的 ETF 配置策略；完整规格见 `case_studies/etfs/run_log/backtest/<hash>/spec.json`。回测产物已包含登记的佣金、滑点和下一根柱成交假设；本 notebook 不会再次扣除成本。
 
 # %%
-# Record the immutable registry before selecting its registered artifact.
+# 在选择已登记产物前记录不可变的注册表。
 registry_path = get_case_study_dir(ETF_CASE_STUDY) / "run_log" / "registry.db"
 registry_sha256 = hashlib.sha256(registry_path.read_bytes()).hexdigest()
 print(f"ETF registry SHA-256: {registry_sha256}")
 
-# Resolve the backtest hash from the registry unless one was injected by Papermill.
+# 除非 Papermill 注入了哈希值，否则从注册表中解析回测哈希。
 if BACKTEST_HASH is None:
     best_runs = resolve_best_backtest_runs(
         case_study=ETF_CASE_STUDY,
@@ -161,7 +138,7 @@ else:
     print(f"Using user-pinned BACKTEST_HASH={BACKTEST_HASH}")
 
 # %%
-# Load strategy daily returns from the registered backtest
+# 从已登记的回测中加载策略日收益。
 backtest_dir = get_case_study_dir(ETF_CASE_STUDY) / "run_log" / "backtest" / BACKTEST_HASH
 returns_path = backtest_dir / "daily_returns.parquet"
 if not returns_path.exists():
@@ -176,7 +153,7 @@ strategy_df = (
     .with_columns(pl.col("timestamp").cast(pl.Date))
     .sort("timestamp")
 )
-# Trim the leading pre-trade window where daily_return == 0 (before the first rebalance)
+# 删除交易开始前 daily_return == 0 的前置时间窗（首次再平衡之前）。
 first_active = strategy_df.filter(pl.col("strategy") != 0)["timestamp"].min()
 if first_active is None:
     raise RuntimeError(f"Registered backtest {BACKTEST_HASH} contains no active strategy returns")
@@ -186,7 +163,7 @@ strategy_returns = strategy_df.to_pandas().set_index("timestamp")["strategy"].as
 strategy_returns.index = pd.to_datetime(strategy_returns.index)
 
 # %%
-# Load SPY benchmark over the same window
+# 加载相同时间窗内的 SPY 基准。
 spy_lo, spy_hi = strategy_returns.index.min(), strategy_returns.index.max()
 spy_data = (
     load_etfs()
@@ -200,7 +177,7 @@ spy_data = (
 spy_prices = spy_data.select(["timestamp", "close"]).to_pandas().set_index("timestamp")["close"]
 spy_returns = spy_prices.pct_change().dropna()
 
-# Align both series on the intersection of dates
+# 按日期交集对齐两个序列。
 common = strategy_returns.index.intersection(spy_returns.index)
 strategy_returns = strategy_returns.loc[common].rename("Strategy")
 spy_returns = spy_returns.loc[common]
@@ -211,43 +188,20 @@ print(
 print(f"Benchmark: {BENCHMARK_SYMBOL}, {len(spy_returns):,} days")
 
 # %% [markdown]
-# ## 2. Setting up the analysis
+# <a id="2-setting-up-the-analysis"></a>
 #
-# Every metric below is computed from the same three inputs - the strategy's daily returns, the
-# benchmark's, and the dates they fall on - so they are bound once here rather than passed
-# separately to each function. Two of the arguments are choices rather than data.
+# ## 2. 设置分析参数
 #
-# The **risk-free rate** is what gets subtracted before a ratio is taken. It is set to zero here,
-# which makes every Sharpe and Sortino below an excess-return-over-cash figure only to the extent
-# that cash paid nothing; over a window covering 2022-23 it did not, so these ratios are
-# marginally flattering. Applying the same rate to the benchmark does **not** leave the comparison
-# unchanged. Sharpe is $(\mu - r_f)/\sigma$, so raising the rate by $\Delta$ costs each series
-# $\Delta/\sigma$ - and that is *larger* for the series with the smaller volatility. The steadier
-# of the two loses more of its ratio, which is what can reorder them: a low-volatility series
-# ranked first at $r_f = 0$ can fall behind a more volatile one once a realistic cash rate is
-# subtracted from both. Sortino is not invariant either, and it is not a plain division:
-# `periodic_sortino_ratio` measures downside deviation on returns *after* subtracting the rate, so
-# raising the rate shrinks the numerator and grows the denominator at the same time. It still only
-# ever moves the ratio down - that holds for a strategy earning less than cash too, where the
-# numerator is negative and both effects might have been expected to fight - but by an amount that
-# is not $\Delta$ over anything, so read the two ratios' sensitivities as different in kind rather
-# than assuming Sharpe's arithmetic carries over. What a common rate does leave alone is the
-# information ratio, which is computed on
-# active returns - the difference between the two series, from which any rate applied to both
-# cancels before the ratio is taken.
+# 以下每项指标都基于相同的三个输入计算：策略日收益、基准日收益以及对应日期。因此，这里将这些输入统一绑定，而不是逐个传给各函数。另有两个参数属于设定值，而非数据。
 #
-# **Periods per year** is what an annualization multiplies by. Daily equity returns are quoted
-# against 252 trading sessions. Switching to 365 does not move every annualized number by the same
-# amount, because two different scalings are at work: volatility and the ratios built on it scale
-# with the square root of the count, so they rise by the square root of the ratio of the two
-# counts, roughly a fifth, while a compounded
-# annual return raises one plus the periodic return to the count itself and therefore moves with
-# the underlying growth rate rather than by a fixed factor.
+# **无风险利率**是在计算比率前扣除的收益率。这里将其设为零，因此以下 Sharpe 和 Sortino 仅在现金没有收益的情况下才表示超额现金收益；在覆盖2022至2023年的时间窗内，现金并非没有收益，所以这些比率略显偏高。对基准应用相同利率，**并不会**让比较结果保持不变。Sharpe 为 $(\mu - r_f)/\sigma$，所以利率提高 $\Delta$ 后，每个序列的 Sharpe 都会降低 $\Delta/\sigma$；波动率较低的序列降幅*更大*。两个序列中较稳健的一个会损失更多比率值，因此排名可能改变：在 $r_f = 0$ 时排名靠前的低波动序列，在两者都扣除现实的现金利率后，可能落后于波动更大的序列。Sortino 也不具有不变性，而且不是简单除法：`periodic_sortino_ratio` 会根据扣除利率*之后*的收益衡量下行偏差，因此利率提高时，分子缩小、分母增大。结果只会使比率下降——即使策略收益低于现金、分子为负，原本可能预期这两种影响会相互抵消，结果也仍然如此——但下降幅度并不是某个 $\Delta$ 除以一个量，所以应将两种比率的敏感度视为性质不同，而不要假设 Sharpe 的运算方式也适用于 Sortino。共同利率不会影响信息比率，因为它基于主动收益计算，也就是两个序列的差值；在计算比率前，对两个序列应用的利率会相互抵消。
+#
+# **每年期数**是年化时使用的乘数基础。日频权益收益按252个交易时段计算。改用365不会让每个年化数值以相同幅度变化，因为这里涉及两种不同的缩放方式：波动率及基于波动率构造的比率按期数平方根缩放，因此会乘以两种期数之比的平方根，大约提高五分之一；而复合年收益则将每期收益加1后乘方，指数就是期数，因此其变化取决于实际增长率，而非固定倍数。
 
 # %%
-# Create analysis object
-RISK_FREE_RATE = 0.0  # annual; set it to a cash rate to measure excess return over cash
-PERIODS_PER_YEAR = 252  # trading sessions in a year, the grid these returns are quoted on
+# 创建分析对象。
+RISK_FREE_RATE = 0.0  # 年化利率；设置为现金利率即可衡量超额现金收益
+PERIODS_PER_YEAR = 252  # 每年的交易时段数，即这些收益所采用的频率
 
 analysis = PortfolioAnalysis(
     returns=strategy_returns.values,
@@ -263,15 +217,14 @@ print(f"Annual risk-free rate subtracted before every ratio: {RISK_FREE_RATE:.2%
 print(f"Periods a year used to annualize: {PERIODS_PER_YEAR}")
 
 # %% [markdown]
-# ## 3. Summary Statistics
+# <a id="3-summary-statistics"></a>
 #
-# The headline table is the smallest set that does not mislead: a return, the volatility it was
-# earned at, two ratios of one against the other, the worst loss along the way, and three
-# benchmark-relative figures. Reporting the return alone says nothing about what was risked to
-# get it; reporting the Sharpe ratio alone hides how far the path fell before recovering.
+# ## 3. 汇总统计量
+#
+# 概览表包含避免误导所需的最少信息：收益及其对应的波动率、以波动率为分母的两个比率、过程中的最大损失，以及三个基准相对指标。只报告收益无法说明为此承担了多少风险；只报告 Sharpe 比率，则会掩盖收益恢复前路径曾跌得多深。
 
 # %%
-# Compute all metrics.
+# 计算所有指标。
 metrics = analysis.compute_summary_stats()
 
 headline_metrics = pd.DataFrame(
@@ -293,50 +246,38 @@ headline_metrics = pd.DataFrame(
 headline_metrics
 
 # %% [markdown]
-# ### What each metric is sensitive to
+# <a id="what-each-metric-is-sensitive-to"></a>
 #
-# The nine above answer different questions, and each is blind to something the next one sees.
-# What separates them is the denominator: what each one divides return by decides which kind of
-# bad outcome it can register at all.
+# ### 各指标对什么因素敏感
 #
-# | Metric | What it divides return by | What it cannot see |
+# 上述九项指标回答不同的问题，每一项都忽略了另一项能够捕捉的某些信息。它们的区别在于分母：收益除以什么，决定了指标能捕捉哪种不利结果。
+#
+# | 指标 | 收益除以什么 | 无法观察什么 |
 # |--------|---------------------------|--------------------|
-# | **Sharpe ratio** | total volatility | which side the volatility came from - an upside surprise penalises it as much as a loss |
-# | **Sortino ratio** | volatility of losses only | how long a loss lasted, or how deep the path went |
-# | **Calmar ratio** | the largest peak-to-trough loss | everything except that one episode |
-# | **Omega ratio** | the probability-weighted mass of losses | nothing about ordering: the same returns shuffled give the same number |
-# | **Tail ratio** | the size of the worst losses against the largest gains | the middle of the distribution, which is most of it |
-# | **Alpha** | nothing - it is a return, net of what the benchmark's moves explain | whether the deviations that produced it were large or small |
-# | **Information ratio** | the volatility of the deviations from the benchmark | the direction of the market the deviations were taken in |
-# | **Up capture** | the benchmark's return in its rising periods | anything about falling ones |
-# | **Down capture** | the benchmark's return in its falling periods | anything about rising ones |
+# | **Sharpe ratio** | 总波动率 | 波动来自哪一侧——上涨带来的意外收益与亏损受到同样惩罚。 |
+# | **Sortino ratio** | 仅亏损的波动率 | 亏损持续了多久，或路径跌得多深。 |
+# | **Calmar ratio** | 最大峰谷损失 | 除该次回撤之外的所有信息。 |
+# | **Omega ratio** | 按概率加权的亏损总量 | 不反映顺序：相同收益无论如何排序，结果都相同。 |
+# | **Tail ratio** | 最严重亏损的幅度与最大收益的对比 | 分布中部的大部分情况。 |
+# | **Alpha** | 不除以任何量——它是扣除基准变动所能解释部分后的收益。 | 产生该超额收益的偏离幅度是大还是小。 |
+# | **Information ratio** | 相对于基准的偏离波动率 | 发生这些偏离时市场的方向。 |
+# | **Up capture** | 基准在上涨期间的收益 | 基准下跌期间的任何情况。 |
+# | **Down capture** | 基准在下跌期间的收益 | 基准上涨期间的任何情况。 |
 #
-# There is no threshold that makes one of these good. A Sharpe of 1 is unremarkable for a
-# strategy trading at daily frequency and hard to reach for one holding positions for a quarter,
-# and the same number computed over three years and over thirty means different things because
-# the estimate's own standard error shrinks with the square root of the sample. What the table is
-# for is reading them together: a strategy that scores well on all of them is doing something
-# different from one that scores well on Sharpe alone.
+# 没有任何阈值能让其中一项指标单独变得“好”。对日频交易的策略而言，Sharpe 为1并不稀奇；对持仓一个季度的策略而言则很难达到。相同数值若分别根据三年和三十年数据计算，含义也不同，因为估计值的标准误差会随样本量平方根增大而缩小。此表用于综合解读这些指标：所有指标都表现良好的策略，与仅在 Sharpe 上得分较高的策略，表现机制并不相同。
 
 # %% [markdown]
-# ## 4. Rolling Metrics
+# <a id="4-rolling-metrics"></a>
 #
-# A single Sharpe ratio over the whole backtest is an average over every market the strategy
-# traded through. Recomputing it inside a moving window shows whether that average describes a
-# steady process or two different regimes with a crossover in the middle - which is the question
-# an investor with a finite horizon is actually asking.
+# ## 4. 滚动指标
 #
-# Three windows are used, and the choice is a trade-off between resolution and noise. Twenty-one
-# sessions is about a calendar month: it responds within weeks and its Sharpe estimate swings
-# wildly, because a ratio estimated from twenty-one observations has a standard error close to
-# the ratio itself. Sixty-three sessions is a quarter. Two hundred and fifty-two is a year, which
-# smooths through most single episodes and therefore reacts to a regime change several months
-# after it happens. Reading the three together is what separates a change in the strategy from a
-# short run of luck.
+# 整段回测的单个 Sharpe 比率，是策略经历过的所有市场环境的平均结果。在移动窗口内重新计算，可以看出该平均值描述的是稳定过程，还是中间发生切换的两种不同状态；这正是投资期限有限的投资者真正关心的问题。
+#
+# 此处使用三个窗口，在分辨率和噪声之间取舍。21个交易时段大约是一个日历月：它能在数周内反映变化，但其 Sharpe 估计会大幅波动，因为基于21个观测值计算的比率，其标准误差接近比率本身。63个时段是一个季度，252个时段是一年；年度窗口会平滑掉大多数单独事件，因此通常要在状态变化发生数月后才会有所反应。结合观察这三个窗口，才能区分策略本身的变化和短期运气。
 
 # %%
-# Compute rolling metrics
-ROLLING_WINDOWS = [21, 63, 252]  # about a month, a quarter and a year of sessions
+# 计算滚动指标。
+ROLLING_WINDOWS = [21, 63, 252]  # 大约相当于一个月、一个季度和一年的交易时段
 
 rolling = analysis.compute_rolling_metrics(
     windows=ROLLING_WINDOWS,
@@ -346,7 +287,7 @@ rolling = analysis.compute_rolling_metrics(
 print(f"Sharpe, volatility and return recomputed over windows of {rolling.windows} sessions.")
 
 # %%
-# Plot rolling Sharpe ratio
+# 绘制滚动 Sharpe 比率。
 fig = go.Figure()
 
 for window in ROLLING_WINDOWS:
@@ -382,7 +323,7 @@ show_plotly_with_alt(
 )
 
 # %%
-# Plot rolling volatility (annualized)
+# 绘制滚动波动率（年化）。
 fig = go.Figure()
 
 for window in ROLLING_WINDOWS:
@@ -409,22 +350,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Drawdown Analysis
+# <a id="5-drawdown-analysis"></a>
 #
-# A **drawdown** is the loss from a peak in cumulative value to the lowest point before that peak
-# is regained, measured as a fraction of the peak. It is the loss an investor who bought at the
-# worst moment actually lived through, which is why it drives the decision to abandon a strategy
-# in a way that volatility does not: volatility is symmetric and a drawdown is not.
+# ## 5. 回撤分析
 #
-# Three numbers describe one: how deep it went, how long it took to reach the bottom, and how
-# long it took to climb back to the old peak. The last of the three is the one usually left out,
-# and it is the one that decides whether a strategy is holdable - the same loss recovered in two
-# months and recovered in four years is the same number and not the same experience. Both
-# durations below are counted in trading sessions, not calendar days, because that is the grid
-# the return series is quoted on.
+# **回撤**是累计价值从峰值到重新达到该峰值之前最低点的损失，以峰值的一定比例表示。这代表投资者若在最不利时点买入，实际经历的损失；它会像波动率无法做到的那样影响是否放弃策略的决定，因为波动率是对称的，而回撤不是。
+#
+# 三个数值可以描述一次回撤：跌了多深、用了多久触底，以及用了多久才回到原有峰值。人们通常忽略最后一项，但它决定策略是否值得继续持有——同样的损失，若两个月后恢复和四年后恢复，数值相同，经历却不同。下面两种持续时间都按交易时段而非日历日计算，因为收益序列就是按这一时间网格记录的。
 
 # %%
-# Compute drawdown analysis
+# 计算回撤分析。
 drawdown = analysis.compute_drawdown_analysis(top_n=5)
 
 deepest = pd.DataFrame(
@@ -447,20 +382,14 @@ deepest
 
 
 # %% [markdown]
-# `compute_drawdown_analysis` above returns the episodes; the chart below needs the value on every
-# date, which is the same quantity evaluated continuously. `DrawdownResult` already carries it as
-# `underwater_curve`, and it is written out here as well because it is three lines - compound the
-# returns, carry the running maximum, take the shortfall from it - and seeing the definition once
-# is what makes every drawdown figure in this chapter readable. The benchmark needs the same
-# curve, and no analysis object was built for it, so the function earns its place twice over.
+# 上面的 `compute_drawdown_analysis` 返回回撤区间；下方图表则需要每个日期对应的回撤数值，也就是连续计算同一指标。`DrawdownResult` 已将其保存为 `underwater_curve`；这里仍然写出计算过程，因为只需三步——复合收益、记录历史最高值、计算当前值与最高值的差距——看过一次定义后，本章的所有回撤图就都容易理解了。基准也需要同样的曲线，而它没有对应的分析对象，因此这个函数有两重用途。
 #
-# Computing it both ways is also the cheapest check available that the definition above is the
-# one the library uses, so the two are asserted equal rather than assumed to agree.
+# 同时用两种方式计算，也是验证库所用定义与上文一致的最简方法，因此这里断言两者相等，而不是想当然地认为它们一致。
 
 
 # %%
 def compute_drawdown_series(returns: pd.Series) -> pd.Series:
-    """Compute drawdown time series."""
+    """计算回撤时间序列。"""
     cumulative = (1 + returns).cumprod()
     running_max = cumulative.expanding().max()
     drawdown = (cumulative - running_max) / running_max
@@ -476,7 +405,7 @@ np.testing.assert_allclose(
 print("Hand-derived underwater curve matches DrawdownResult.underwater_curve.")
 
 # %%
-# Plot underwater curve
+# 绘制水下曲线。
 fig = go.Figure()
 
 fig.add_trace(
@@ -510,7 +439,7 @@ show_plotly_with_alt(
 )
 
 # %%
-# Drawdown distribution
+# 回撤分布。
 fig = px.histogram(
     dd_series * 100,
     nbins=50,
@@ -530,17 +459,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Monthly and Annual Returns
+# <a id="6-monthly-and-annual-returns"></a>
 #
-# Daily returns compounded to month and year ends answer a question the aggregate figures do
-# not: how much of the total came from how few periods. A strategy whose annual return is
-# carried by two months is a different proposition from one earning the same amount steadily,
-# and the two are indistinguishable in a Sharpe ratio computed over the whole sample.
+# ## 6. 月收益与年收益
+#
+# 将日收益复合到月末和年末，可以回答汇总统计量无法回答的问题：总收益集中在少数几个期间的程度有多高。年度收益主要由两个月贡献的策略，与以同样速度稳步取得相同收益的策略大不相同；但根据整个样本计算的 Sharpe 比率无法区分两者。
 
 # %%
-# Compute monthly returns
+# 计算月收益。
 monthly = analysis.compute_monthly_returns()
-monthly_df = monthly.to_pandas()  # Convert Polars to pandas
+monthly_df = monthly.to_pandas()  # 将 Polars 数据转换为 pandas
 
 print("Monthly Return Statistics:")
 print(f"  Mean:   {monthly_df['monthly_return'].mean() * 100:.2f}%")
@@ -549,9 +477,7 @@ print(f"  Best:   {monthly_df['monthly_return'].max() * 100:.2f}%")
 print(f"  Worst:  {monthly_df['monthly_return'].min() * 100:.2f}%")
 
 # %% [markdown]
-# The heatmap below is the same monthly series as a year-by-month grid. Read down a column to see
-# whether a calendar month is systematically good or bad, and across a row to see how much of a
-# year's return came from how few of its months.
+# 下方热力图将同一月收益序列按“年份 × 月份”排列。纵向查看一列，可判断某个日历月份是否持续表现较好或较差；横向查看一行，则可看出某一年的收益有多少集中在少数月份。
 
 # %%
 monthly_df["year"] = monthly_df["year"].astype(int)
@@ -559,9 +485,9 @@ monthly_df["month"] = monthly_df["month"].astype(int)
 
 heatmap_data = (
     monthly_df.pivot(index="year", columns="month", values="monthly_return") * 100
-)  # Convert to percentage
+)  # 转换为百分比
 
-# Month names
+# 月份名称
 month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 fig = go.Figure(
@@ -594,14 +520,14 @@ show_plotly_with_alt(
 )
 
 # %%
-# Annual returns comparison
+# 年收益比较。
 annual = analysis.compute_annual_returns()
-annual_df = annual.to_pandas()  # Convert Polars to pandas
+annual_df = annual.to_pandas()  # 将 Polars 数据转换为 pandas
 
-# Also compute benchmark annual
+# 同时计算基准的年度收益。
 spy_annual = spy_returns.groupby(spy_returns.index.year).apply(lambda x: (1 + x).prod() - 1)
 
-# Create comparison
+# 创建对比图。
 fig = go.Figure()
 
 fig.add_trace(
@@ -635,18 +561,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Benchmark-Relative Analysis
+# <a id="7-benchmark-relative-analysis"></a>
 #
-# Regressing the strategy's daily returns on the benchmark's splits them in two. **Beta** is the
-# slope: how much the strategy moved, on average, for each unit the market moved. **Alpha** is
-# the intercept, annualized: the part of the return the market's moves do not explain.
+# ## 7. 基准相对分析
 #
-# Beta is what decides whether alpha is interesting. A strategy with a beta of one and no alpha
-# has reproduced the index; one with a beta of one half and no alpha has reproduced half of it
-# and kept half the capital idle. The two cutoffs below - a fifth below one and a fifth above -
-# are conventional labels for "materially less exposed than the market" and "materially more",
-# and there is nothing special about them beyond marking a fifth of the market's own movement
-# in each direction.
+# 将策略日收益对基准收益进行回归，可将收益拆分为两部分。**Beta** 是斜率：市场每变动一个单位，策略平均变动多少。**Alpha** 是年化截距：市场变动无法解释的那部分收益。
+#
+# Beta 决定了 alpha 是否值得关注。Beta 为1且没有 alpha 的策略复现了指数；beta 为0.5且没有 alpha 的策略只复现了一半指数表现，另一半资金处于闲置状态。下面的两个界限——低于1五分之一和高于1五分之一——是对“敞口明显低于市场”和“敞口明显高于市场”的常用标记，除此之外并无特殊意义，只是标出了市场自身变动幅度的五分之一。
 
 # %%
 alpha, beta = alpha_beta(
@@ -656,7 +577,7 @@ alpha, beta = alpha_beta(
 print(f"Alpha: {alpha * 100:.2f}% (annualized)")
 print(f"Beta:  {beta:.3f}")
 
-# Interpretation
+# 解读。
 if beta < 0.8:
     beta_interp = "Defensive (low market exposure)"
 elif beta > 1.2:
@@ -666,15 +587,9 @@ else:
 print(f"       {beta_interp}")
 
 # %% [markdown]
-# **Tracking error** is the volatility of the difference between the two return series, and the
-# **information ratio** divides the average of that difference by it. Together they ask whether
-# the deviations from the benchmark were worth taking: a strategy can exceed its benchmark by a
-# wide margin through deviations so volatile that the excess is indistinguishable from luck.
+# **跟踪误差**是两个收益序列之差的波动率，**信息比率**则以该差值的平均值除以跟踪误差。两者合起来用于判断偏离基准是否值得：策略可能大幅跑赢基准，但偏离的波动也可能太大，以至于超额收益与运气无法区分。
 #
-# Read the information ratio the way a t-statistic is read, because over $T$ years that is what
-# it is: multiplied by $\sqrt{T}$ it gives roughly the t-statistic of the average active return.
-# An information ratio of one half sustained over four years is therefore about one standard
-# error from zero, which is why the number needs a horizon attached before it means anything.
+# 信息比率应像 t 统计量一样解读，因为在 $T$ 年的时间范围内，它实际就是如此：乘以 $\sqrt{T}$ 后，约等于平均主动收益的 t 统计量。因此，信息比率为0.5并持续四年，大约只比零高一个标准误差；这就是为什么该数值必须结合时间跨度才有意义。
 
 # %%
 active_returns = strategy_returns.values - spy_returns.values
@@ -689,25 +604,11 @@ print(f"Information Ratio: {ir:.3f}  over {years:.1f} years")
 print(f"Implied t-statistic on the average active return: {ir * np.sqrt(years):.2f}")
 
 # %% [markdown]
-# **Capture ratios** split the comparison by the direction the benchmark moved. Up capture is
-# what the strategy returned across the periods the benchmark rose, as a fraction of what the
-# benchmark returned over those same periods; down capture is the same across the periods it
-# fell. A strategy capturing four fifths of the upside and half the downside is doing something
-# a single alpha number cannot express.
+# **捕获比率**按基准涨跌方向拆分比较。上行捕获率是基准上涨期间策略收益与基准收益的比值；下行捕获率则在基准下跌期间以同样方式计算。若某策略捕获了五分之四的上行收益和一半的下行幅度，那么单个 alpha 数值无法表达这种特征。
 #
-# They are conventionally quoted on monthly periods rather than daily ones, so both series are
-# compounded to month ends before the ratio is taken. The frequency is part of the definition:
-# the same strategy scores differently at daily and monthly frequency, because a month in which
-# the benchmark ends up while falling for three weeks counts as an up period at one and as a mix
-# at the other.
+# 按惯例，捕获比率采用月频而非日频，因此在计算比率前，会将两个序列都复合至月末。频率本身就是定义的一部分：同一策略按日频和月频计算时得分可能不同，因为基准一个月最终上涨、但其中下跌三周的情况，在日频是一段上行，在月频则被视为上涨。
 #
-# The ratio is taken between the two *average* returns over those periods. `ml4t.diagnostic`
-# exposes an `up_down_capture` that instead divides the two compounded wealth factors, and for
-# down periods that inverts the reading: a strategy losing half as much as the benchmark in every
-# month the benchmark falls has captured half the downside, and the compounded form reports more
-# than the whole of it, because both products are below one and the larger numerator makes the
-# ratio exceed one. A down capture above one is supposed to mean the strategy fell harder than
-# the market. Take the ratio of the means.
+# 此比率取这两类期间的*平均收益*之比。`ml4t.diagnostic` 提供的 `up_down_capture` 则是两个复合财富因子的比值；在下跌期间，这会反转解读方向：若基准下跌的每个月里，策略的跌幅都只有基准的一半，那么策略实际只承受了一半下行，但复合形式会报告超过全部下行的数值，因为两个乘积都低于1，较大的分子会使比率超过1。下行捕获率超过1，本应表示策略跌得比市场更多。因此，应使用平均值之比。
 
 # %%
 strat_monthly = strategy_returns.resample("ME").apply(lambda x: (1 + x).prod() - 1)
@@ -720,16 +621,15 @@ print("Capture ratios, on monthly periods:")
 print(f"  Up Capture:   {up_capture * 100:.1f}%")
 print(f"  Down Capture: {down_capture * 100:.1f}%")
 
-# The gap between the two is the asymmetry: positive means the strategy kept more of the
-# benchmark's up months than of its down months.
+# 两者的差值体现了不对称性：若为正，说明策略在基准上涨月份中保留的收益多于在基准下跌月份中保留的收益。
 capture_spread = up_capture - down_capture
 print(f"  Spread (up - down): {capture_spread * 100:.1f}pp")
 
 # %%
-# Rolling Beta
+# 滚动 Beta
 rolling_beta = pd.Series(index=strategy_returns.index, dtype=float)
 
-window = PERIODS_PER_YEAR  # one year of sessions
+window = PERIODS_PER_YEAR  # 一年的交易时段
 for i in range(window, len(strategy_returns)):
     strat_window = strategy_returns.iloc[i - window : i].values
     bench_window = spy_returns.iloc[i - window : i].values
@@ -764,16 +664,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Risk Metrics (VaR, CVaR)
+# <a id="8-risk-metrics-var-cvar"></a>
 #
-# **Value at Risk** at a confidence level is the loss that a stated fraction of periods exceeded.
-# Read at one day in twenty, it is the daily loss that one trading day in twenty was worse than;
-# read at one day in a hundred, it is the loss the worst day in a hundred exceeded. Both levels
-# below are empirical quantiles of the return series itself: the returns are sorted and the
-# quantile is taken, with no distribution assumed.
+# ## 8. 风险指标（VaR、CVaR）
+#
+# 给定置信水平的**风险价值（Value at Risk）**，是被一定比例时段超过的损失阈值。以二十分之一的概率解读，它表示每20个交易日中有1天的亏损会更严重；以百分之一的概率解读，它表示100个交易日中最差一天超过的损失水平。下面两个数值都是从收益序列本身计算出的经验分位数：先对收益排序，再取对应分位数，不假设其服从任何分布。
 
 # %%
-# Value at Risk
+# 风险价值。
 var_95 = value_at_risk(strategy_returns.values, confidence=0.95)
 var_99 = value_at_risk(strategy_returns.values, confidence=0.99)
 
@@ -784,14 +682,9 @@ breaches = int((strategy_returns.values < var_95).sum())
 print(f"  Days worse than the VaR: {breaches:,} of {len(strategy_returns):,}")
 
 # %% [markdown]
-# VaR says where the tail begins and nothing about what is inside it: a strategy whose worst day
-# loses a few percent and one whose worst day loses ten times that can share the same VaR.
-# **Conditional VaR**, also called expected shortfall, is the average of the losses that did
-# exceed the threshold, so it is the number that separates them. It is the reason a risk report
-# quotes both.
+# VaR 指出尾部从何处开始，却不说明尾部内部的情况：最差一天损失几个百分点的策略，与最差一天损失十倍的策略，可能具有相同的 VaR。**条件 VaR**也称预期损失，是超过该阈值的那些损失的平均值，因此可以区分这两种情况。这就是风险报告同时给出两者的原因。
 #
-# Both are read off this sample's own history. Neither is a forecast, and the one-day-in-a-hundred
-# quantile of a few thousand observations rests on a few dozen of them.
+# 两者都根据本样本自身的历史计算，都不是预测；而数千个观测值中的百分之一分位数，只依赖其中几十个观测值。
 
 # %%
 cvar_95 = conditional_var(strategy_returns.values, confidence=0.95)
@@ -802,13 +695,13 @@ print(f"  95% CVaR: {cvar_95 * 100:.2f}% (daily)")
 print(f"  99% CVaR: {cvar_99 * 100:.2f}% (daily)")
 
 # %%
-# Visualize return distribution with VaR
+# 可视化收益分布和 VaR。
 fig = go.Figure()
 
-# Histogram of returns
+# 收益直方图。
 fig.add_trace(go.Histogram(x=strategy_returns * 100, nbinsx=100, name="Daily Returns", opacity=0.7))
 
-# VaR lines - stagger annotation y-positions to prevent overlap at the top
+# VaR 参考线——错开标注的纵向位置，避免它们在顶部重叠。
 fig.add_vline(
     x=var_95 * 100,
     line_dash="dash",
@@ -845,19 +738,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 9. Event Analysis
+# <a id="9-event-analysis"></a>
 #
-# Aggregate statistics average over every market the strategy traded through, so they say
-# nothing about the episodes an investor remembers. Cumulating the strategy and the benchmark
-# over five named windows - two crashes, two recoveries and one credit event - shows whether the
-# defensive profile the beta and capture ratios suggest actually held when it was tested.
+# ## 9. 事件分析
 #
-# The five windows are chosen after the fact, which is what makes this a description rather than
-# a test. Each is bounded by the dates the episode is conventionally dated to; the strategy's
-# behaviour outside them is what every other section measures.
+# 汇总统计量会对策略经历过的所有市场环境取平均，因此无法说明投资者记得的那些具体时期。分别计算策略和基准在五个指定窗口中的累计收益——两次崩盘、两次复苏和一次信贷事件——可以检验 beta 和捕获比率所暗示的防御特征在实际考验中是否成立。
+#
+# 这五个窗口是事后选择的，因此该分析属于描述而非检验。每个窗口的边界都按该事件通常采用的日期确定；策略在窗口之外的表现由其他各节衡量。
 
 # %%
-# Define market stress periods
+# 定义市场压力时期。
 STRESS_PERIODS = {
     "COVID Crash (2020)": ("2020-02-19", "2020-03-23"),
     "COVID Recovery": ("2020-03-23", "2020-08-31"),
@@ -868,7 +758,7 @@ STRESS_PERIODS = {
 
 
 def analyze_period(returns: pd.Series, benchmark: pd.Series, start: str, end: str):
-    """Analyze returns over a specific period."""
+    """分析指定时期的收益。"""
     period_ret = returns.loc[start:end]
     period_bench = benchmark.loc[start:end]
 
@@ -900,7 +790,7 @@ for name, (start, end) in STRESS_PERIODS.items():
         print(f"  Excess:    {result['excess_return'] * 100:+.2f}%")
 
 # %%
-# Visualize stress period performance
+# 可视化压力时期的表现。
 if period_results:
     period_df = pd.DataFrame(period_results)
 
@@ -936,28 +826,24 @@ if period_results:
     )
 
 # %% [markdown]
-# ## 10. Stability Analysis
+# <a id="10-stability-analysis"></a>
 #
-# **Stability** here is the R-squared of a straight line fitted to the cumulative value curve
-# against time. A value near one means the curve looks like a line, which is what a strategy
-# compounding at a steady rate produces; a lower value means the same total return arrived in
-# bursts. It is a description of the path, not of the return: a strategy that doubles in one
-# month and flatlines for four years scores badly and still doubled.
+# ## 10. 稳定性分析
 #
-# A high R-squared does not mean the path was comfortable. A straight line fitted to eight years
-# of compounding absorbs a drawdown lasting several months without much loss of fit, so read
-# this number against the drawdown table in section 5 rather than instead of it.
+# 此处的**稳定性**指的是累计价值曲线对时间进行线性拟合后的 R²。数值接近1，表示曲线接近直线，这正是策略以稳定速度复利时的表现；数值较低，则说明相同的总收益是分阶段取得的。该指标描述的是路径，而非收益本身：策略若在一个月内翻倍、此后四年横盘，稳定性得分仍会很差，但它毕竟已经翻倍。
+#
+# R² 较高并不意味着路径平稳。对八年复利曲线拟合的直线，即使期间出现持续数月的回撤，拟合优度也可能几乎不变；因此应结合第5节的回撤表解读此数值，而不是用它取代回撤表。
 
 # %%
-# Stability of returns (R² of cumulative returns vs time)
+# 收益稳定性（累计收益对时间回归的 R²）。
 stability = stability_of_timeseries(strategy_returns.values)
 print(f"Stability (R²): {stability:.3f}")
 
 # %%
-# Cumulative returns with trend line
+# 累计收益及趋势线。
 cumulative = (1 + strategy_returns).cumprod()
 
-# Fit trend line
+# 拟合趋势线。
 x = np.arange(len(cumulative))
 coeffs = np.polyfit(x, cumulative, 1)
 trend = np.polyval(coeffs, x)
@@ -994,15 +880,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 11. Full Performance Report
+# <a id="11-full-performance-report"></a>
 #
-# The sections above computed each family of statistics next to the reasoning that motivates it.
-# Collecting them into one table grouped by what they measure - return, risk, the ratio of one
-# to the other, and the comparison against the benchmark - is the form a report takes when it
-# goes to someone who did not follow the derivation.
+# ## 11. 完整绩效报告
+#
+# 上文在介绍每类统计量的推导理由时，分别进行了计算。将它们汇总成一张表，并按衡量对象分组——收益、风险、收益与风险的比率，以及相对于基准的比较——就是向未跟随推导过程的读者提交报告时应采用的形式。
 
 # %%
-# Build the summary table
+# 构建汇总表。
 summary_data = {"Category": [], "Metric": [], "Value": []}
 
 
@@ -1064,22 +949,17 @@ summary_df = pd.DataFrame(summary_data)
 summary_df
 
 # %% [markdown]
-# The four groups answer four questions and none of them answers another's. Read alpha together
-# with beta, tracking error and the information ratio: a positive alpha earned through deviations
-# whose own volatility swamps it has not established that the active positions were worth taking.
-# The two capture ratios then say where the residual profile came from - holding on in rising
-# markets, or losing less in falling ones.
+# 四组指标回答四种不同问题，不能互相替代。应将 alpha 与 beta、跟踪误差和信息比率一并解读：若正 alpha 来自波动性远高于自身收益的偏离，就不能证明主动持仓值得采取。然后再通过两个捕获比率判断剩余表现来自哪里——是在上涨市场中跟得上，还是在下跌市场中损失较少。
 
 # %% [markdown]
-# ## 12. The same metrics, one at a time
+# <a id="12-the-same-metrics-one-at-a-time"></a>
 #
-# The class above computes everything from one binding. Each metric is also available as a plain
-# function over an array of returns, which is what to reach for when checking a single number
-# somewhere else without setting up an analysis object. The values below are the same ones the
-# table carries, computed the other way.
+# ## 12. 逐个计算相同的指标
+#
+# 上面的类通过一次绑定计算了所有指标。每项指标也可通过一个直接接收收益数组的函数单独计算；若要在其他地方核验某个数值，而不创建分析对象，就可以使用这些函数。下面的数值与表格中的相同，只是采用了另一种计算方式。
 
 # %%
-# Example: Computing metrics without PortfolioAnalysis class
+# 示例：不使用 PortfolioAnalysis 类计算指标。
 returns_arr = strategy_returns.values
 benchmark_arr = spy_returns.values
 
@@ -1093,11 +973,11 @@ print(f"  annual_return():      {annual_return(returns_arr) * 100:.2f}%")
 print(f"  annual_volatility():  {annual_volatility(returns_arr) * 100:.2f}%")
 
 # %% [markdown]
-# ## 13. Portfolio Dashboard (Pyfolio Replacement)
+# <a id="13-portfolio-dashboard-pyfolio-replacement"></a>
 #
-# The library provides `create_portfolio_dashboard()` which generates a complete
-# tear sheet in a single call. This is the production replacement for pyfolio's
-# `create_full_tear_sheet()`.
+# ## 13. 组合仪表板（替代 Pyfolio）
+#
+# 该库提供 `create_portfolio_dashboard()`，只需一次调用即可生成完整的绩效分析报告。这是生产环境中对 pyfolio 的 `create_full_tear_sheet()` 的替代实现。
 
 # %%
 tear_sheet = create_portfolio_dashboard(
@@ -1111,11 +991,11 @@ print("Tear sheet generated.")
 print(f"  Figures included: {list(tear_sheet.figures.keys())}")
 
 # %% [markdown]
-# ### Reading what the dashboard computed
+# <a id="reading-what-the-dashboard-computed"></a>
 #
-# The dashboard carries its own metrics object. The figures below come from it, so printing its
-# numbers first is what says the two are describing the same series - they are the values already
-# computed in section 3, reached by a different route.
+# ### 查看仪表板计算结果
+#
+# 仪表板携带自身的指标对象。下面的图表由该对象生成；先打印其中的数值，可以确认两者描述的是同一序列——它们就是第3节已经计算出的数值，只是通过另一条路径得到。
 
 # %%
 ts = tear_sheet.metrics
@@ -1126,10 +1006,7 @@ print(f"Annual Return: {ts.annual_return * 100:.2f}%  |  Max DD: {ts.max_drawdow
 print(f"Alpha: {ts.alpha * 100:.2f}%  |  Beta: {ts.beta:.3f}  |  IR: {ts.information_ratio:.3f}")
 
 # %% [markdown]
-# `tear_sheet.show()` renders every figure in sequence. Pulling three out by name instead is what
-# to do when a report needs a selection, and it is also where each figure's title and its alt
-# text for a screen reader are set, neither of which the dashboard can know from the returns
-# alone.
+# `tear_sheet.show()` 会按顺序渲染所有图表。如果报告只需要其中一部分，就应按名称单独取出；这也便于设置每张图的标题和供屏幕阅读器使用的替代文本，因为仅凭收益数据无法确定这些内容。
 
 # %%
 dashboard_titles = {
@@ -1161,36 +1038,35 @@ for name, title in dashboard_titles.items():
     show_plotly_with_alt(fig, dashboard_alt[name])
 
 # %% [markdown]
-# ### Saving the dashboard as a file
+# <a id="saving-the-dashboard-as-a-file"></a>
 #
-# `save_html` writes every figure and its metrics into one file that opens in a browser with no
-# Python installed. `include_plotlyjs="cdn"` keeps the file small by loading the plotting library
-# from the network when it opens, which is the right trade unless the file has to work offline.
+# ### 将仪表板保存为文件
+#
+# `save_html` 会将所有图表及指标写入一个文件，无需安装 Python 即可在浏览器中打开。`include_plotlyjs="cdn"` 会在文件打开时从网络加载绘图库，从而减小文件体积；除非文件必须离线使用，否则这是更合适的取舍。
 
 # %%
-# Export to HTML (self-contained, shareable file)
+# 导出为 HTML（可独立打开并分享的文件）。
 html_path = OUTPUT_DIR / "portfolio_dashboard.html"
 tear_sheet.save_html(html_path, include_plotlyjs="cdn")
 print(f"Dashboard saved to: {html_path.name}")
 
 # %% [markdown]
-# ## 14. Assembling a custom report
+# <a id="14-assembling-a-custom-report"></a>
 #
-# The dashboard above is fixed: it decides which figures appear and in what order. A report going
-# to someone who is not reading the notebook usually needs a different selection and a sentence
-# beside each figure saying what to look at. `combine_figures_to_html` takes the figures already
-# built here plus that narrative and writes one self-contained file.
+# ## 14. 组装自定义报告
+#
+# 上面的仪表板内容固定，图表及其顺序均由它决定。若报告面向没有阅读 notebook 的读者，通常需要重新选择图表，并在每幅图旁配上一句说明，指出应关注什么。`combine_figures_to_html` 会将此处已创建的图表和说明文字写入一个独立文件。
 
 # %%
-# Collect figures we created earlier for a custom report
+# 收集前面为自定义报告创建的图表。
 custom_figures = []
 custom_sections = []
 
 # %% [markdown]
-# The first custom section focuses on cumulative growth against the benchmark.
+# 第一个自定义部分关注组合相对于基准的累计增长。
 
 # %%
-# Add cumulative returns figure
+# 添加累计收益图。
 fig_cum = go.Figure()
 fig_cum.add_trace(
     go.Scatter(
@@ -1226,10 +1102,10 @@ custom_sections.append(
 )
 
 # %% [markdown]
-# The second section summarizes drawdown severity and recovery behavior.
+# 第二部分汇总回撤深度和恢复情况。
 
 # %%
-# Add drawdown figure
+# 添加回撤图。
 fig_dd = go.Figure()
 fig_dd.add_trace(
     go.Scatter(
@@ -1257,10 +1133,10 @@ custom_sections.append(
 )
 
 # %% [markdown]
-# Export the assembled figures and narrative as a standalone HTML report.
+# 将组装好的图表和说明文字导出为独立 HTML 报告。
 
 # %%
-# Generate the custom report
+# 生成自定义报告。
 report_path = OUTPUT_DIR / "custom_strategy_report.html"
 combine_figures_to_html(
     figures=custom_figures,
@@ -1273,57 +1149,34 @@ combine_figures_to_html(
 print(f"Custom report saved to: {report_path.name}")
 
 # %% [markdown] tags=["results"]
-# ### What this run produced
+# <a id="what-this-run-produced"></a>
 #
-# The strategy analysed is whichever allocation backtest the ETF case study currently ranks first
-# on validation Sharpe; its hash, allocator, cost model and execution convention are printed in
-# section 1, and every number in this notebook is computed from that one artifact. The summary table in
-# section 11 is the full set. Three things in it are worth reading together rather than
-# separately: the annualized return against the annual volatility it was earned at, the maximum
-# drawdown against the Calmar ratio that divides the return by it, and the alpha against the beta
-# and tracking error that say how much market exposure and how much active deviation produced it.
+# ### 本次运行的结果
 #
-# The rolling panels in section 4 are what the aggregate figures hide. Where the 252-session
-# Sharpe and the 21-session Sharpe disagree for an extended stretch, the aggregate is an average
-# over two different regimes rather than a description of one process.
+# 本次分析的策略是 ETF 案例研究当前按验证集 Sharpe 排名第一的配置回测；其哈希、配置器、成本模型和执行约定均在第1节打印，本 notebook 的每个数值都基于这一产物。第11节的汇总表列出了完整指标集合。表中的三组数值值得放在一起解读：年化收益与取得该收益时的年化波动率；最大回撤与用回撤衡量收益的 Calmar 比率；以及 alpha、beta 和跟踪误差——后两者说明收益来自多少市场敞口和主动偏离。
+#
+# 第4节的滚动图揭示了汇总数字隐藏的情况。如果252个时段的 Sharpe 与21个时段的 Sharpe 在较长时期内相互背离，那么汇总值就是两种不同状态的平均结果，而非单一过程的描述。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **One ratio cannot describe a return path.** Sharpe divides return by total volatility,
-#    so it registers neither how far the path fell nor how long it stayed down, and it treats
-#    an upside surprise as a cost. Report it alongside the maximum drawdown and the Sortino
-#    ratio, which are blind to different things.
-# 2. **Rolling metrics expose regime dependence.** Aggregate Sharpe can be positive
-#    while rolling windows show extended negative periods - a critical warning for
-#    investors with finite horizons.
-# 3. **Benchmark comparison separates alpha from beta.** Alpha, beta, tracking error,
-#    and information ratio must be read together. Up/down capture reveals asymmetric
-#    exposure that aggregate alpha misses.
-# 4. **Stress-period analysis tests robustness.** The maximum drawdown and event panels
-#    turn an aggregate performance score into the timing and recovery questions that
-#    matter to investors.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **单个比率无法描述完整的收益路径。** Sharpe 用总波动率除收益，因此既不能说明路径跌了多深，也不能说明低迷持续了多久；它还会把上涨带来的意外收益当作成本。应同时报告最大回撤和 Sortino 比率，因为它们各自忽略的信息不同。
+# 2. **滚动指标揭示状态依赖。** 汇总 Sharpe 可能为正，但滚动窗口却显示出持续的负收益期——这对投资期限有限的投资者是一个重要警示。
+# 3. **基准比较将 alpha 与 beta 区分开来。** Alpha、beta、跟踪误差和信息比率必须结合解读。上行/下行捕获率揭示了汇总 alpha 无法体现的不对称敞口。
+# 4. **压力时期分析用于检验稳健性。** 最大回撤和事件分析图将汇总绩效分数转化为投资者关心的时点和恢复情况问题。
 #
-# - **One strategy, one benchmark, one sample.** Every number here describes a single backtest
-#   over a single history. None of them carries a confidence interval, and the Sharpe ratio in
-#   particular is estimated with a standard error close to 1/sqrt(years) - so two strategies
-#   differing by a few tenths over a few years have not been separated by this evidence.
-# - **The strategy was chosen by validation Sharpe.** Ranking a set of candidates and then
-#   reporting the statistics of the one that ranked first overstates them, because the ranking itself used the same
-#   kind of noise the statistic measures. This notebook is a diagnostic of a chosen artifact, not
-#   an unbiased estimate of what that artifact would earn next.
-# - **Stress periods are named by hand.** The five windows in section 9 were chosen because they
-#   are known episodes, which means the selection is retrospective. They show how the strategy
-#   behaved in them; they do not establish how it behaves in stress generally.
-# - **VaR and CVaR are empirical quantiles.** Both are read off the sample's own distribution, so
-#   the one-day-in-a-hundred figures rest on a few dozen observations and neither extrapolates
-#   past the worst day in the history.
-# - **The risk-free rate is zero.** Ratios that subtract it are therefore excess-over-nothing
-#   rather than excess-over-cash, which flatters them over any period when cash paid a return.
+# <a id="known-limitations"></a>
 #
-# **Next**: These metrics are used throughout Ch17-19 to evaluate allocation methods,
-# transaction cost impact, and risk controls.
+# ### 已知局限
 #
-# **Book**: Section 17.3 discusses the full evaluation framework.
+# - **一个策略、一个基准、一个样本。** 此处每个数值都描述单一历史区间中的一次回测。没有任何数值附带置信区间；尤其是 Sharpe 的标准误差接近 1/sqrt(years)，因此若两个策略只在几年数据中相差零点几，这些证据并不能将它们区分开来。
+# - **策略是按验证集 Sharpe 选出的。** 对候选者排序后，再报告排名第一策略的统计量，会高估其表现，因为排序过程本身使用了与该统计量相同类型的噪声。本 notebook 是对已选产物的诊断，并非对该产物未来收益的无偏估计。
+# - **压力时期是人工指定的。** 第9节的五个窗口是因为它们属于已知事件才被选中，因此这种选择具有回顾性。它们展示策略在这些时期的表现，但不能证明策略在一般压力环境中的表现。
+# - **VaR 和 CVaR 是经验分位数。** 两者都从样本自身的分布中读取，因此千分之一的单日分位数依赖几十个观测值，也都不会外推到历史最差日之外。
+# - **无风险利率为零。** 因此，扣除无风险利率的比率表示超额于零的收益，而非超额现金收益；只要现金本可产生收益，这种处理就会使比率显得偏高。
+#
+# **下一步**：第17至19章会使用这些指标评估资产配置方法、交易成本影响和风险控制。
+#
+# **书中对应内容**：第17.3节介绍了完整的评价框架。

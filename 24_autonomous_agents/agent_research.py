@@ -1,7 +1,6 @@
-"""Research agent class and supporting utilities.
+"""研究智能体类和辅助工具。
 
-Built step-by-step in NB04; downstream notebooks (NB06–NB08) import from here
-rather than rebuilding the agent inline each time.
+在 NB04 中逐步构建；下游 Notebook（NB06–NB08）从此处导入，而非每次都在 Notebook 中重新定义智能体。
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from agent_tools import (
 )
 
 # ---------------------------------------------------------------------------
-# Prompt templates (inline for teaching visibility)
+# 提示词模板（内联展示，以便教学时查看）
 # ---------------------------------------------------------------------------
 
 AGENT_SYSTEM_PROMPT = """\
@@ -50,11 +49,10 @@ def build_step_prompt(
     market_price: float | None = None,
     max_steps: int | None = None,
 ) -> str:
-    """Format the step prompt with question context.
+    """将问题上下文格式化为步骤提示词。
 
-    When ``max_steps`` is given, the agent is told its search budget and is
-    nudged to commit once it has enough evidence - searching is not free, and an
-    agent that knows its budget stops reformulating the same query and forecasts.
+    提供 ``max_steps`` 时，会告知智能体搜索预算，并促使它在证据充分时作出预测——搜索并非免费；知道
+    预算限制的智能体会停止反复改写同一查询，并给出预测。
     """
     prompt = f"QUESTION:\n{question.question}\n\n"
     if question.description:
@@ -79,12 +77,12 @@ def build_step_prompt(
 
 
 # ---------------------------------------------------------------------------
-# JSON parsing with fallback
+# 带回退机制的 JSON 解析
 # ---------------------------------------------------------------------------
 
 
 def parse_json(raw: str) -> dict:
-    """Parse JSON from LLM output with fallback bracket extraction."""
+    """解析 LLM 输出中的 JSON，失败时回退到括号块提取。"""
     raw = raw.strip()
     try:
         parsed = json.loads(raw)
@@ -96,7 +94,7 @@ def parse_json(raw: str) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # Strip markdown code fences
+    # 移除 Markdown 代码围栏
     raw = re.sub(r"^```(?:json)?\s*", "", raw)
     raw = re.sub(r"\s*```$", "", raw)
     try:
@@ -109,7 +107,7 @@ def parse_json(raw: str) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # Extract first {...} block
+    # 提取第一个 {...} 块
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     if match:
         try:
@@ -126,12 +124,12 @@ def parse_json(raw: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Rich output extraction
+# 丰富输出提取
 # ---------------------------------------------------------------------------
 
 
 def extract_confidence(action: dict) -> float:
-    """Extract confidence from action dict or infer from probability."""
+    """从动作字典中提取置信度，或根据概率推算。"""
     if "confidence" in action:
         try:
             return max(0.0, min(1.0, float(action["confidence"])))
@@ -142,7 +140,7 @@ def extract_confidence(action: dict) -> float:
 
 
 def extract_sentiment(p_yes: float) -> Sentiment:
-    """Infer sentiment from probability."""
+    """根据概率推断情绪。"""
     if p_yes > 0.8:
         return Sentiment.STRONGLY_BULLISH
     if p_yes > 0.6:
@@ -159,12 +157,10 @@ SENTENCE_END = re.compile(r"(?<![A-Z]\.)(?<=[.!?])\s+(?=[A-Z])")
 
 
 def extract_key_findings(rationale: str) -> list[str]:
-    """Extract the items a rationale enumerates, on their own lines or inline.
+    """提取理由中单独成行或内联列举的项目。
 
-    Line-leading bullets and numbers win where they exist. Otherwise the inline
-    ``(1) ... (2) ...`` form models routinely use inside a sentence is split on its
-    markers; at least two are required so a lone parenthesised digit in ordinary
-    prose is not read as a list.
+    若存在行首项目符号或编号，则优先使用。否则按照模型常在句子中使用的 ``(1) ... (2) ...`` 行内形式，
+    根据标记切分；至少需要两个标记，以免把普通文本中单独出现的括号数字误认为列表。
     """
     findings = []
     for line in rationale.split("\n"):
@@ -178,17 +174,15 @@ def extract_key_findings(rationale: str) -> list[str]:
     items = [part.strip() for part in INLINE_ENUMERATION.split(rationale)[1:]]
     if len(items) < 2:
         return []
-    # The text after the last marker runs on into whatever the model wrote next, so the
-    # last item ends at its own sentence boundary rather than at the end of the rationale.
-    # The boundary has to survive an abbreviation: "U.S. inflation remains elevated" is one
-    # sentence, so a full stop only ends the item when the letter before it is not a capital
-    # and the next word begins with one.
+    # 最后一个标记之后的文本会延伸到模型后续内容，因此最后一项应在其自身的句子边界结束，而不是一直
+    # 延伸到整个理由的结尾。句子边界识别必须兼容缩写："U.S. inflation remains elevated" 是一个句子，
+    # 因此只有句点前的字母不是大写、且后一个词以大写字母开头时，才视为该项结束。
     items[-1] = SENTENCE_END.split(items[-1])[0]
     return [item.rstrip(";.").strip() for item in items][:10]
 
 
 def extract_uncertainties(rationale: str) -> list[str]:
-    """Identify sentences mentioning uncertainty."""
+    """识别提及不确定性的句子。"""
     uncertainty_words = {
         "uncertain",
         "unclear",
@@ -206,7 +200,7 @@ def extract_uncertainties(rationale: str) -> list[str]:
 
 
 def assess_evidence_quality(sources_consulted: int, queries_made: int) -> EvidenceQuality:
-    """Assess evidence quality from search metrics."""
+    """根据搜索指标评估证据质量。"""
     if sources_consulted >= 10 and queries_made >= 3:
         return EvidenceQuality.HIGH
     if sources_consulted >= 5 or queries_made >= 2:
@@ -220,10 +214,9 @@ def assess_evidence_quality(sources_consulted: int, queries_made: int) -> Eviden
 
 
 class ResearchAgent:
-    """ReAct research agent producing evidence-linked probability forecasts.
+    """生成带证据引用概率预测的 ReAct 研究智能体。
 
-    Implements the same loop as the AIA Forecaster's research agent:
-    search for evidence, then forecast with rich metadata.
+    实现与 AIA Forecaster 研究智能体相同的循环：搜索证据，再生成包含丰富元数据的预测。
     """
 
     def __init__(
@@ -246,7 +239,7 @@ class ResearchAgent:
         market_price: float | None = None,
         evidence: list[SearchResult] | None = None,
     ) -> AgentForecastArtifact:
-        """Research within the budget; retain unsupported attempts as abstentions."""
+        """在预算内开展研究；缺乏依据的尝试会保留为弃答结果。"""
         if self.max_steps < 1 or self.max_search_results < 1:
             raise ValueError("Research budgets must be positive")
         cutoff = date.fromisoformat(question.cutoff_date) if question.cutoff_date else None
@@ -376,12 +369,12 @@ class ResearchAgent:
 
 
 # ---------------------------------------------------------------------------
-# Agent summary formatting (for supervisor/debate prompts)
+# 智能体摘要格式化（供监督者/辩论提示词使用）
 # ---------------------------------------------------------------------------
 
 
 def format_agent_summary(a: AgentForecastArtifact) -> str:
-    """Format an agent artifact as a summary for supervisor/debate prompts."""
+    """将智能体产物格式化为供监督者/辩论提示词使用的摘要。"""
     lines = [
         f"Agent: {a.agent_id}",
         f"Probability (p_yes): {a.p_yes}",

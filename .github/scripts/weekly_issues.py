@@ -50,10 +50,9 @@ from xml.etree import ElementTree
 ID_STYLES = ("notebook", "drift")
 API = "https://api.github.com"
 
-# What the broken parser put in the title: the test class, for every failure. One
-# issue per prefix absorbed every weekly failure for weeks (#1046 for the chapter
-# job). No notebook or source id will ever match these, so the close path cannot
-# reach them and they would stay open forever beside the accurate ones.
+# 有缺陷的解析器为每个失败都将测试类放进标题。数周以来，每个前缀下的一个议题
+# 吸收了每周的所有失败（章节任务对应 #1046）。没有任何 Notebook 或来源 ID 会匹配这些标题，
+# 因此关闭路径无法触及它们，它们会一直保持打开，与准确议题并存。
 LEGACY_IDS = {
     "weekly-flake": "tests.test_chapter_notebooks",
     "external-drift": "tests.test_external_drift",
@@ -61,11 +60,11 @@ LEGACY_IDS = {
 
 
 class ReportMissing(RuntimeError):
-    """The pytest step wrote no JUnit report, so nothing is known about any notebook."""
+    """pytest 步骤未写入 JUnit 报告，因此无法获知任何 Notebook 的情况。"""
 
 
 def testcase_id(name: str, style: str) -> str:
-    """Reduce a pytest testcase name to the id the issue title is keyed on.
+    """将 pytest 测试用例名称缩减为议题标题所用的 ID。
 
     ``test_chapter_notebook[22_rag/02_x.py]`` -> ``22_rag/02_x.py``
     ``test_etf_yahoo_reachable``              -> ``etf_yahoo``
@@ -82,7 +81,7 @@ def testcase_id(name: str, style: str) -> str:
 
 
 def classify(xml: str, style: str) -> dict[str, list[str]]:
-    """Split every testcase in a JUnit report into failed, passed and skipped ids."""
+    """将 JUnit 报告中的每个测试用例划分为失败、通过或跳过的 ID。"""
     root = ElementTree.fromstring(xml)
     outcomes: dict[str, list[str]] = {"failed": [], "passed": [], "skipped": []}
     for case in root.iter("testcase"):
@@ -98,9 +97,8 @@ def classify(xml: str, style: str) -> dict[str, list[str]]:
             bucket = "passed"
         if case_id not in outcomes[bucket]:
             outcomes[bucket].append(case_id)
-    # A parametrization that failed once and passed on a rerun is still a failure to
-    # report: pytest-rerunfailures writes the failed attempt and the passing retry as
-    # separate testcases, and an id must not land in two buckets.
+    # 某个参数化用例若先失败、重运行后通过，仍应报告为失败：pytest-rerunfailures
+    # 将失败尝试与成功重试写成独立测试用例，而同一个 ID 不能落入两类。
     outcomes["passed"] = [i for i in outcomes["passed"] if i not in outcomes["failed"]]
     outcomes["skipped"] = [
         i
@@ -121,11 +119,11 @@ def read_outcomes(junit: Path, style: str) -> dict[str, list[str]]:
 
 
 def owned_issue(issues: list[dict], title: str) -> dict | None:
-    """The one issue a title owns.
+    """某个标题对应的唯一议题。
 
-    Pull requests are dropped: ``GET /issues`` returns them too. An open issue wins
-    over a closed one with the same title and the newest of two open ones wins, so a
-    historical duplicate cannot make this comment on a thread nobody reads.
+    排除拉取请求，因为 ``GET /issues`` 也会返回它们。
+    同名议题中，打开的优先于已关闭的；若有两个打开的，则较新的优先，
+    使历史重复议题不会导致评论被发到无人阅读的讨论中。
     """
     candidates = [i for i in issues if i.get("title") == title and not i.get("pull_request")]
     if not candidates:
@@ -134,15 +132,14 @@ def owned_issue(issues: list[dict], title: str) -> dict | None:
 
 
 def already_reported(comments: list[str], run_url: str) -> bool:
-    """Has this run already been commented on this issue?
+    """是否已在此议题中评论过本次运行？
 
-    A re-run of a failed job keeps the same run id, so without this a job re-run
-    posts the same "failed again" line a second time on every standing issue.
+    失败任务重新运行时保持相同运行 ID；若不检查，任务重运行就会在每个尚未关闭的议题中
+    再次发布同一条“再次失败”的消息。
 
-    The match needs a boundary. A run URL ends in the run id, and a plain substring
-    test makes `.../runs/1` match a comment about `.../runs/10`, which would suppress
-    a real notification rather than a duplicate one. Suppressing wrongly is the worse
-    error of the two, so the character after the URL has to be a non-digit.
+    匹配需要边界。运行 URL 以运行 ID 结尾，普通子串测试会让 `.../runs/1`
+    匹配讨论 `.../runs/10` 的评论，从而抑制真实通知，而非重复通知。
+    错误抑制是两种错误中更糟的一种，因此 URL 后的字符必须为非数字。
     """
     if not run_url:
         return False
@@ -164,12 +161,11 @@ def reconcile(
     intro: str = "",
     comments: dict[int, list[str]] | None = None,
 ) -> list[dict]:
-    """The writes this run should make, as data, so a test can read them.
+    """将本次运行应执行的写入表示为数据，供测试读取。
 
-    Returns a list of ``{"action", ...}`` in the order they must be applied: a reopen
-    precedes the comment that explains it, and a closing comment precedes the close.
-    ``comments`` maps an issue number to its existing comment bodies; an empty or
-    absent entry means none are known and nothing is suppressed.
+    返回 ``{"action", ...}`` 列表，顺序即必须执行的顺序：重新打开先于解释原因的评论，
+    关闭说明评论先于关闭操作。``comments`` 将议题编号映射到已有评论正文；
+    条目为空或缺失，意味着没有已知评论，不抑制任何内容。
     """
     actions: list[dict] = []
     comments = comments or {}
@@ -231,12 +227,11 @@ def reconcile(
 
 
 def retire_legacy(issues: list[dict], prefix: str, run_url: str, failed: list[str]) -> list[dict]:
-    """Close the class-name issue this parser replaces, once, preserving its thread.
+    """一次性关闭本解析器所替代的、以类名命名的议题，并保留其讨论历史。
 
-    Closed as ``not_planned``: the title was wrong, which is not the same event as a
-    notebook executing and passing, and ``completed`` is reserved for that. The issue
-    is closed rather than retitled so its comment history stays where anyone
-    following it will find it, and the comment says where the accurate issues are.
+    以 ``not_planned`` 关闭：标题有误与 Notebook 执行并通过不是同一事件，
+    ``completed`` 只用于后者。关闭而非重命名议题，使评论历史仍留在关注者能够找到的地方，
+    并在评论中说明准确议题的位置。
     """
     legacy_id = LEGACY_IDS.get(prefix)
     if legacy_id is None:
@@ -280,14 +275,14 @@ class Issues(Protocol):
 
 
 class RestIssues:
-    """The GitHub issues API over urllib, so the job needs no extra dependency."""
+    """通过 urllib 使用 GitHub 议题 API，使任务无需额外依赖。"""
 
     def __init__(self, repo: str, token: str) -> None:
         self.repo = repo
         self.token = token
 
     def _call(self, method: str, path: str, payload: dict | None = None) -> object:
-        request = urllib.request.Request(  # noqa: S310 - a fixed https API host
+        request = urllib.request.Request(  # noqa: S310 - 固定的 HTTPS API 主机
             f"{API}{path}",
             method=method,
             data=json.dumps(payload).encode() if payload is not None else None,
@@ -302,10 +297,9 @@ class RestIssues:
             return json.loads(response.read() or "null")
 
     def list_by_label(self, label: str) -> list[dict]:
-        # state=all, and listed rather than searched: the search index lags by up to a
-        # minute, so an issue a job just created can come back absent and be created a
-        # second time. Closed issues are listed because a notebook that flaps belongs
-        # in one thread that reopens, not in a new issue every Monday.
+        # 使用 state=all，并列举而非搜索：搜索索引最多滞后一分钟，因此任务刚创建的议题
+        # 可能返回为不存在，进而被重复创建。也列出已关闭议题，因为反复出现失败与恢复的 Notebook
+        # 应对应一个可重新打开的讨论，而非每个星期一都创建新议题。
         out: list[dict] = []
         page = 1
         while True:
@@ -318,12 +312,10 @@ class RestIssues:
             out.extend(batch)
             page += 1
 
-    # The comments endpoint returns oldest first and takes no sort parameter, so
-    # page 1 is the OLDEST hundred. Reading only that page would miss every recent
-    # run URL on a thread with more than a hundred comments, and a re-run of a job
-    # would post a duplicate - which is the thing this lookup exists to prevent.
-    # Paginate to the end instead, with a cap so a pathological thread cannot turn
-    # one dedup check into hundreds of requests.
+    # 评论端点按从旧到新返回，且不接受排序参数，因此第 1 页是最早的一百条评论。
+    # 对超过一百条评论的讨论，只读此页会漏掉所有近期运行 URL，任务重运行就会发布重复评论，
+    # 而此查询正是为了防止重复。应分页读取至末尾，同时设定上限，
+    # 避免异常讨论使一次去重检查变成数百次请求。
     COMMENT_PAGE_CAP = 20
 
     def comments(self, number: int) -> list[str]:
@@ -361,7 +353,7 @@ class RestIssues:
 
 
 def apply(actions: list[dict], client: Issues) -> list[str]:
-    """Perform the planned writes and return one log line each."""
+    """执行计划中的写入，并为每项返回一行日志。"""
     log = []
     for action in actions:
         kind = action["action"]
@@ -402,8 +394,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         outcomes = read_outcomes(args.junit, args.id_style)
     except ReportMissing as exc:
-        # Not a pass. Exit non-zero so the job shows it rather than reporting a clean
-        # week on a report that was never written.
+        # 不算通过。以非零状态退出，让任务显示问题，
+        # 而非依据一份从未写入的报告声称本周没有失败。
         print(f"::error::{exc}")
         return 2
     print(json.dumps(outcomes, indent=2))
@@ -422,17 +414,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         issues = client.list_by_label(args.prefix)
     except (OSError, ValueError) as exc:
-        # OSError rather than URLError alone: a socket timeout or a DNS failure from
-        # urlopen arrives as a bare OSError, and ValueError covers a body that is not
-        # the JSON the API promised. Any of them leaves the issue state unknown.
-        # Acting on "no issue exists" would open a duplicate of every standing one,
-        # so nothing is written.
+        # 捕获 OSError，而非仅 URLError：urlopen 的套接字超时或 DNS 失败会以普通 OSError 到达；
+        # ValueError 则覆盖响应正文不是 API 承诺的 JSON 的情况。任一情况都会使议题状态未知。
+        # 若按“议题不存在”采取行动，就会为每个已有议题创建重复项，因此不写入任何内容。
         print(f"::error::could not list `{args.prefix}` issues, so nothing was changed: {exc}")
         return 2
 
-    # Comments are fetched only for the issues this run could write to - the ones
-    # whose title matches a failing id, plus the legacy thread - so a quiet week
-    # costs no extra requests.
+    # 只为本次运行可能写入的议题获取评论：标题与失败 ID 匹配的议题，以及旧讨论。
+    # 因此，没有问题的一周不会产生额外请求。
     wanted = {f"{args.prefix}: {case_id}" for case_id in outcomes["failed"]}
     legacy = LEGACY_IDS.get(args.prefix)
     if legacy:
@@ -443,9 +432,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 comments[issue["number"]] = client.comments(issue["number"])
             except (OSError, ValueError) as exc:
-                # Not knowing is not the same as knowing it was not reported, but the
-                # cost of being wrong here is one duplicate comment, so the run goes
-                # on rather than failing over a notification.
+                # 不知道是否报告过，并不等于知道尚未报告；但此处判断错误的代价只是一条重复评论，
+                # 因此继续运行，而非因一条通知而失败。
                 print(f"::warning::could not read comments on #{issue['number']}: {exc}")
 
     plan = reconcile(outcomes, issues, args.prefix, args.run_url, args.intro, comments)

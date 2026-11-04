@@ -1,11 +1,8 @@
-"""A causal hash must not come back as "unknown" from a registry that holds it.
+"""注册表中已存在的 causal hash，不能被报告为“unknown”。
 
-`Result.open` consults `training_runs`, `prediction_sets` and `backtest_runs`, and then
-raises `KeyError: Unknown result hash`. Causal runs live in `causal_runs` in the same
-registry file, so a session checking whether a hash can be migrated was told the row did
-not exist - about a row sitting in the same database. That is the one answer that leads
-away from the truth, and it mattered because `migrate_equivalent_training_identity` does
-not reach causal rows either, so the honest answer is "it exists and it will refit".
+`Result.open` 会查询 `training_runs`、`prediction_sets` 和 `backtest_runs`，随后引发 `KeyError: Unknown result hash`。同一注册表文件中的
+causal 运行则存放在 `causal_runs`，因此会话在检查某哈希是否可以迁移时，被告知该行不存在——尽管它就在同一个数据库中。这个答案会让人
+偏离事实，而且后果重要：`migrate_equivalent_training_identity` 也不会查找 causal 行，所以准确答案应是“它确实存在，之后会重新拟合”。
 """
 
 from __future__ import annotations
@@ -65,14 +62,14 @@ def test_a_causal_hash_is_named_rather_than_called_unknown(tmp_path) -> None:
     message = str(excinfo.value)
     assert "Unknown result hash" not in message
     assert "causal run" in message
-    # The reader needs the call that does work, not only the news that this one does not.
+    # 读者需要知道哪个调用能够完成工作，而不只是知道当前调用做不到。
     assert "CausalResult.open" in message
-    # And the pricing consequence, which is why the wrong answer was expensive.
+    # 以及由此产生的成本；这正是错误答案代价高昂的原因。
     assert "migrate_equivalent_training_identity" in message
 
 
 def test_a_hash_in_no_table_is_still_unknown(tmp_path) -> None:
-    """The causal check must not turn every miss into a causal claim."""
+    """因果检查不能把所有查找失败都认作 causal 结果。"""
     case_dir = tmp_path / "test_case"
     _register(case_dir, "ca6a93f0d776")
 
@@ -81,8 +78,7 @@ def test_a_hash_in_no_table_is_still_unknown(tmp_path) -> None:
 
 
 def test_a_registry_with_no_causal_table_is_still_unknown(tmp_path) -> None:
-    """A release seeded before any causal run has no `causal_runs`, and naming an absent
-    table in a SELECT is an error rather than an empty result."""
+    """在任何 causal 运行产生前创建的 release 没有 `causal_runs` 表；在 SELECT 中引用不存在的表会报错，而不会返回空结果。"""
     case_dir = tmp_path / "test_case"
     (case_dir / "run_log").mkdir(parents=True)
     import sqlite3

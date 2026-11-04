@@ -1,4 +1,4 @@
-"""Build same-contract label artifacts for the S&P 500 options case study."""
+"""为标普 500 期权案例研究构建同一合约的标签制品。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def ensure_label_artifacts(
     force_rebuild: bool = False,
     save_prices: bool = False,
 ) -> dict[str, Path]:
-    """Ensure same-contract option artifacts exist for label construction."""
+    """确保用于构造标签的同一合约期权制品已存在。"""
     case_dir = get_case_study_dir(case_study_id)
     labels_dir = case_dir / "labels"
     labels_dir.mkdir(parents=True, exist_ok=True)
@@ -34,11 +34,9 @@ def ensure_label_artifacts(
     prices_path = labels_dir / "prices.parquet"
 
     required = [contract_returns_path, hedge_path_path]
-    # A cached artifact was built over whatever window the run that wrote it saw, so the
-    # scope is recorded beside it and the cache is only reused for the same request.
-    # Without that, a narrower run returns the full panel and leaves the reduction
-    # silently unapplied, and the reduced files a narrower run writes are then accepted
-    # by the next default run as if they covered everything.
+    # 缓存制品覆盖写入它的那次运行所看到的窗口，因此范围会记录在制品旁边，且只有请求相同时才复用缓存。
+    # 否则，范围更窄的运行会返回完整面板，缩减操作也会悄然未生效；而这次窄范围运行写出的缩减文件，
+    # 又会被下一次默认运行当作覆盖全部数据的文件接受。
     scope_path = labels_dir / "contract_returns.scope.json"
     scope = {"max_symbols": max_symbols, "start_date": start_date}
     cached_scope = json.loads(scope_path.read_text()) if scope_path.exists() else None
@@ -53,24 +51,19 @@ def ensure_label_artifacts(
     if start_date is not None:
         straddles = straddles.filter(pl.col("timestamp") >= pl.lit(start_date).str.to_date())
 
-    # Horizons are counted in market sessions, so the calendar comes from the whole panel
-    # and `max_symbols` thins only the entries it is applied to. Deriving the offsets from
-    # a symbol subset instead would drop every session none of those symbols was quoted
-    # on, and the exit dates would then be that many sessions further out than declared.
+    # 期限按市场交易时段计数，因此日历来自整个面板；`max_symbols` 只缩减其所应用的入场数据。
+    # 若改用标的子集推导偏移量，就会丢掉这些标的都没有报价的交易时段，退出日期便会比声明的日期
+    # 向后多出相应的交易时段数。
     trading_dates = straddles["timestamp"].unique().sort().to_list()
     entry_rows = straddles
     if max_symbols > 0:
-        # `top_entities` and not a local sort: it breaks the tie on the symbol, and this
-        # reduction has to agree with the one the feature and modelling stages make on the
-        # same panel. A symbol the labels kept and the features dropped joins to nulls.
+        # 使用 `top_entities` 而非本地排序：它会按标的符号打破并列；此处的缩减必须与特征和建模阶段在
+        # 同一面板上执行的缩减一致。若标签保留某标的但特征阶段将其删去，连接后得到的就是空值。
         entry_rows = straddles.filter(pl.col("symbol").is_in(top_entities(straddles, max_symbols)))
 
-    # A signal date qualifies once the panel has a session to enter on; how far past
-    # that the panel has to run is a property of each horizon, so every offset column
-    # runs off the end of the panel as a null rather than shortening the frame. Sizing
-    # one frame for the longest horizon instead trims the five-session labels by the
-    # ten-session one, and drops signal dates from the hold-to-expiry label, which
-    # needs only an entry price and an expiration.
+    # 只要面板中有一个可入场的交易时段，信号日期就符合条件；面板在该时段之后还需延伸多远取决于各个期限，
+    # 因此每个偏移列超出面板末尾时都以空值表示，而不是缩短数据帧。若按最长的期限统一截取数据帧，
+    # 十交易日标签就会裁掉五交易日标签的日期，也会删掉持有至到期标签的信号日期；后者只需要入场价格和到期日。
     def _shifted(step: int) -> list[object]:
         return trading_dates[step:] + [None] * step
 
@@ -254,16 +247,13 @@ def ensure_label_artifacts(
 def accrued_hedge_pnl(
     hedge_path: pl.DataFrame, horizons: tuple[int, ...] = HORIZONS
 ) -> pl.DataFrame:
-    """Hedge P&L accrued over each horizon, with the number of days it was observed on.
+    """累计各个期限内的对冲 P&L，并返回实际观测天数。
 
-    The hedge is rebalanced at each close, so the P&L on holding day ``d`` is the delta
-    set on day ``d-1`` applied to that day's move in the underlying. A day the contract
-    was not quoted on contributes nothing and is *counted*: a sum over a path with holes
-    is a partial hedge, and the count is what lets the caller null the label rather than
-    present it as fully hedged.
+    对冲在每个收盘时再平衡，因此持有日 ``d`` 的 P&L 是第 ``d-1`` 日设定的 delta 乘以标的当日变动。
+    合约未报价的日子不贡献 P&L，这种情况也会被计数：有缺口路径的求和代表部分对冲，而天数统计可让调用方将标签置空，
+    而不是将其呈现为完全对冲。
 
-    Summed in day order. An unordered parallel sum re-associates the floating point, which
-    moves the label's last bit and its content digest from one run to the next.
+    按日顺序求和。无序并行求和会改变浮点数的结合顺序，使标签的末位及其内容摘要在不同运行间发生变化。
     """
     cohort = ["symbol", "feature_date"]
     move = pl.col("underlying_price") - pl.col("underlying_price").shift(1).over(cohort)
@@ -295,7 +285,7 @@ def summarize_label_artifacts(
     *,
     case_study_id: str = "sp500_options",
 ) -> dict[str, int]:
-    """Return row counts for persisted same-contract artifacts."""
+    """返回已保存的同一合约制品的行数。"""
     case_dir = get_case_study_dir(case_study_id)
     labels_dir = case_dir / "labels"
     summary: dict[str, int] = {}

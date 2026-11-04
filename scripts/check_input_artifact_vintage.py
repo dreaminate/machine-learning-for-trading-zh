@@ -89,14 +89,14 @@ class Finding:
     case_study: str
     label: str
     artifact: str
-    # current            the runs for this label were fitted on the file that is on disk
-    # superseded         the disk vintage is pinned and every other pinned one is retired
-    # mixed              the disk vintage is pinned and another one is not retired
-    # accepted_replacement  the disk vintage is pinned by no run yet and retires every pinned one
-    # undeclared         registration would refuse this run
-    # unresolved         an artifact name this script cannot locate
-    # unchecked          a run whose inputs are recorded in a shape the rule does not read
-    # absent             pinned by a run and not on disk
+    # current            此标签的运行使用磁盘上的文件拟合
+    # superseded         磁盘版本已被固定引用，其他所有被固定引用的版本均已退役
+    # mixed              磁盘版本已被固定引用，另一个版本尚未退役
+    # accepted_replacement  磁盘版本尚未被任何运行固定引用，并使所有被固定引用的版本退役
+    # undeclared         注册过程会拒绝此运行
+    # unresolved         本脚本无法定位的产物名称
+    # unchecked          运行的输入采用规则无法读取的结构记录
+    # absent             已被某次运行固定引用，但磁盘上不存在
     status: str
     on_disk: str | None
     pinned: tuple[str, ...]
@@ -108,23 +108,23 @@ class Finding:
 
 
 def _default_artifacts_root() -> Path:
-    """Derived from a resolved ``run_log``, never a fixed path.
+    """从已解析的 ``run_log`` 推导，绝不使用固定路径。
 
-    This was a hardcoded ``~/ml4t/artifacts/case_studies`` until 2026-10-19, which the
-    2026-09-24 consolidation had deleted, so every run reported ``0 artifact/label pair(s)``
-    and exited zero whatever the registries held. :mod:`scripts.registry_store_root` has the
-    measurement and what it cost.
+    直到 2026-10-19，这里仍硬编码为 ``~/ml4t/artifacts/case_studies``，
+    而该目录已在 2026-09-24 的整合中删除。因此，无论 registry 中有什么，
+    每次运行都会报告 ``0 artifact/label pair(s)`` 并以状态码零退出。
+    :mod:`scripts.registry_store_root` 记录了实测情况及其代价。
     """
     return registry_store_root(REPO_ROOT)
 
 
 def _relative(spec: dict | None, default: str) -> str:
-    """Where the producer was told to write it, defaulting to the canonical layout.
+    """生产方被要求写入的位置，默认采用规范目录布局。
 
-    ``utils.artifact_specs.resolve_storage_path`` joins this to ``get_case_study_dir``, which
-    answers with the WORKTREE's case_studies/<id>. The artifacts are not there - a checkout
-    carries a gitignored ``run_log`` symlink and no features or labels at all - so the
-    relative half is taken from the spec and joined to the artifacts root instead.
+    ``utils.artifact_specs.resolve_storage_path`` 会将其与 ``get_case_study_dir`` 拼接，
+    后者返回工作树中的 case_studies/<id>。产物不在这里：检出目录只有被 gitignore
+    忽略的 ``run_log`` 符号链接，完全没有特征或标签。因此，从规格中获取相对路径部分，
+    再将其拼接到产物根目录。
     """
     if spec is None:
         return default
@@ -146,10 +146,9 @@ def _artifact_path(case_dir: Path, case_study: str, name: str, label: str) -> Pa
         try:
             eval_label = get_classification_eval_label(case_study, label)
         except (KeyError, ValueError, OSError):
-            # KeyError: the label is a regression target and declares no eval label, which is
-            # the common case. OSError: no setup.yaml, which is every synthetic case study.
-            # Either way the name cannot be located, and the caller reports it as unchecked
-            # rather than passing it.
+            # KeyError：标签是回归目标，未声明评估标签，这是常见情况。
+            # OSError：没有 setup.yaml，所有合成案例研究都是如此。
+            # 两种情况都无法定位名称，调用者会报告为 unchecked，而非让它通过。
             return None
         return case_dir / _relative(
             load_label_spec(case_study, eval_label), f"labels/{eval_label}.parquet"
@@ -158,16 +157,14 @@ def _artifact_path(case_dir: Path, case_study: str, name: str, label: str) -> Pa
 
 
 def _unread_input_shapes(con: sqlite3.Connection, case_study: str) -> list[Finding]:
-    """Runs whose recorded inputs ``_input_artifact_shas`` returns nothing for.
+    """已记录输入却无法由 ``_input_artifact_shas`` 读取出任何内容的运行。
 
-    Silence here would be the same defect one level up, and it was: the rule read
-    ``computation.input_data_spec.artifacts`` alone while two producers recorded somewhere
-    else, and a checker that only walks what the rule returns reports a registry of nothing
-    but those runs as entirely clean.
+    此处保持沉默会在上一层重现同样的缺陷，过去也确实如此：规则只读取
+    ``computation.input_data_spec.artifacts``，而两个生产方将输入记录在其他位置；
+    只遍历规则返回内容的检查器，会把完全由这类运行构成的 registry 报告为毫无问题。
 
-    Written against what the rule RETURNS rather than against a list of shapes, so widening
-    the rule empties this by itself and a producer that invents a fourth shape lands here
-    without anyone editing it.
+    实现针对规则的返回值，而非一份结构清单，因此扩展规则后，这里的结果会自动清空；
+    生产方若引入第四种结构，也会进入这里，无需任何人修改本函数。
     """
     try:
         rows = list(con.execute("SELECT family, label, spec_json FROM training_runs"))
@@ -302,9 +299,9 @@ def check_case_study(
                         )
                     )
                     continue
-                # Not a conflict, which leaves three distinguishable states. Lumping them
-                # under "current" claimed runs had been fitted on a file no run had touched,
-                # and --quiet then hid it.
+                # 不构成冲突，因此还存在三种可以区分的状态。将它们一概归为 "current"，
+                # 就等于声称运行使用某个从未被任何运行读取过的文件拟合，
+                # 随后 --quiet 又会将这一点隐藏。
                 retired = _declared_artifact_supersessions(con, artifact_name=name, sha256=on_disk)
                 others = tuple(sha for sha in pinned if sha != on_disk)
                 if on_disk not in pinned:

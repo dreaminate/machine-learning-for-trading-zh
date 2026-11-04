@@ -1,6 +1,6 @@
-# Model configurations for fwd_ret_1m
-# Each entry references a preset in case_studies/config/{model_type}/.
-# Comment out lines to skip configs; add new preset names to extend.
+# fwd_ret_1m 的模型配置
+# 每个条目都引用 case_studies/config/{model_type}/ 中的预设。
+# 注释掉某行即可跳过对应配置；添加新的预设名称即可扩展配置。
 
 linear:
 - ols
@@ -52,16 +52,11 @@ tabular_dl:
 - tabm_m
 - tabm_l
 latent_factors:
-# PCA is outside this case study's declared latent-factor search surface; IPCA
-# is the designated linear characteristic-sorted baseline.
+# PCA 不在本案例声明的潜在因子搜索范围内；IPCA 是指定的按特征排序线性基准。
 - ipca
 - cae
 - sdf
 - sae
 causal_dml:
-# A DML row cap is spent on whole decision months, so the history it buys is the cap
-# divided by the width of the cross-section. This panel is a monthly cross-section
-# thousands of firms wide, and the fleet default preset leaves it under two years of
-# decision months to compute a time-clustered standard error and a block permutation
-# over. dml_250k is that same design with a cap sized for a panel this wide.
+# DML 的样本行数上限按完整决策月份分配，因此该上限所能覆盖的历史长度等于上限除以横截面宽度。此面板每月包含数千家公司，而通用默认预设仅留下不足两年的决策月份，用于计算按时间聚类的标准误和区块置换检验。`dml_250k` 保持相同设计，只是将上限调整到适用于如此宽的面板。
 - dml_250k

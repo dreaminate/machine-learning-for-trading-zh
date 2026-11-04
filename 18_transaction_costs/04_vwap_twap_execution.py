@@ -14,60 +14,51 @@
 # ---
 
 # %% [markdown]
-# # VWAP and TWAP Execution Algorithms
+# <a id="vwap-and-twap-execution-algorithms"></a>
 #
-# **Docker image**: `ml4t`
+# # VWAP 与 TWAP 执行算法
 #
-# An order too large to send at once is broken into **child orders** and worked across the session.
-# The rule deciding how much to send in each interval is an execution **schedule**, and the two
-# schedules everything else is measured against are:
+# **Docker 镜像**：`ml4t`
 #
-# - **TWAP**, the time-weighted average price, which sends the same number of shares every
-#   interval. It needs no forecast of anything.
-# - **VWAP**, the volume-weighted average price, which sends shares in proportion to how much the
-#   market is expected to trade in each interval. It needs a forecast of the day's volume shape.
+# 无法一次性发送的大额订单会被拆分成多个**子订单**，并在整个交易时段内逐步执行。决定每个时间区间发送多少的规则称为执行**计划**；其他执行方式通常会与以下两种计划进行比较：
 #
-# Each is also a **benchmark**: a desk's execution is scored by how close its average fill price
-# came to the day's actual volume-weighted average price. This notebook builds both schedules,
-# estimates the volume forecast VWAP needs from real minute bars, runs both against real NASDAQ-100
-# sessions the forecast was not estimated on, and compares how tightly each tracks that benchmark.
+# - **TWAP**（时间加权平均价格）：每个区间发送相同股数，不需要任何预测。
+# - **VWAP**（成交量加权平均价格）：按市场预期在各区间的成交量比例发送股票，需要预测当天的成交量分布。
 #
-# **Learning Objectives**
-# - Turn an order size and a session into a TWAP schedule, and a volume forecast into a VWAP one
-# - Estimate an intraday volume profile from minute bars on one window and apply it on another, so
-#   the forecast is tested rather than fitted
-# - Simulate what a schedule would have paid on a real session, with impact charged against the
-#   volume actually available in each interval
-# - Compare two schedules by the distribution of their benchmark slippage across many sessions
-#   rather than by one session's outcome, and separate a schedule's bias from its dispersion
+# 两者也都是**基准**：交易台执行表现按其平均成交价与当日实际成交量加权平均价的接近程度评分。本 notebook 构建这两种计划，使用真实分钟线估计 VWAP 所需的成交量预测，在未用于估计该预测的真实 NASDAQ-100 交易时段上运行两种计划，并比较它们对基准的跟踪程度。
 #
-# **Book Reference:** Chapter 18, Section 18.5
+# **学习目标**
+# - 根据订单规模和交易时段生成 TWAP 计划，并根据成交量预测生成 VWAP 计划
+# - 在一个时间窗口的分钟线上估计日内成交量分布，再应用于另一个窗口，以检验预测而非拟合效果
+# - 在真实交易时段模拟计划的执行成本，并根据各区间实际可用成交量计收价格冲击
+# - 根据多个交易时段的基准滑点分布比较两种计划，而非只看单日结果，并区分计划的偏差和离散程度
 #
-# **Prerequisites:** Read [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) for impact assumptions
-# and [`05_almgren_chriss_optimal_execution`](05_almgren_chriss_optimal_execution.ipynb) for the transition from control
-# algorithms to explicit cost-risk optimization.
+# **书中对应内容：**第18章第18.5节
+#
+# **前置条件：**阅读 [`03_market_impact_calibration`](03_market_impact_calibration.ipynb) 了解价格冲击假设，阅读 [`05_almgren_chriss_optimal_execution`](05_almgren_chriss_optimal_execution.ipynb) 了解从控制
+# 算法过渡到显式成本-风险优化。
 
 # %% [markdown]
-# ## Why TWAP and VWAP?
+# <a id="why-twap-and-vwap"></a>
 #
-# Both exist to solve the problem the previous notebook measured: impact grows with the share of an
-# interval's volume an order takes, so the same order costs less spread over a session than sent at
-# once. Neither tries to predict where the price is going. A schedule is fixed before trading
-# starts, which is what makes it auditable - a desk can be held to it - and what makes it a
-# benchmark other execution can be scored against.
+# ## TWAP 与 VWAP 的作用
 #
-# The difference between them is what they assume:
+# 两者都用于解决上一 notebook 所测量的问题：订单占某一区间成交量的比例越高，价格冲击越大，因此将同一订单分散到整个交易时段执行，比一次性发送成本更低。两种计划都不试图预测价格走势。执行开始前便固定计划，因此它可以审计——交易台能够据此接受评估——也可作为其他执行方式的评价基准。
 #
-# | Schedule | Assumes | Fails when |
+# 两者的区别在于各自采用的假设：
+#
+# | 计划 | 假设 | 失效情形 |
 # |---|---|---|
-# | TWAP | Every interval is as good as any other | Liquidity varies through the day, so equal slices take a larger share of the quiet intervals |
-# | VWAP | Today's volume shape resembles the recent average | The day is unusual - news, an index event, an unexpected halt |
+# | TWAP | 各时间区间同样适合交易 | 日内流动性变化，等量切片在清淡时段会占更高的成交量比例 |
+# | VWAP | 当日成交量分布与近期平均形态相似 | 当日出现特殊情况，如新闻、指数事件或意外停牌 |
 
 # %% [markdown]
-# ## Imports & Settings
+# <a id="imports--settings"></a>
+#
+# ## 导入与设置
 
 # %%
-"""VWAP and TWAP Execution - Algorithm implementation and evaluation on real NASDAQ-100 sessions."""
+"""VWAP 与 TWAP 执行：在真实 NASDAQ-100 交易时段上的算法实现与评估。"""
 
 from datetime import date, datetime, time, timedelta
 
@@ -97,34 +88,24 @@ SESSION_OPEN_HOUR, SESSION_OPEN_MINUTE = 9, 30
 SESSION_CLOSE_HOUR = 16
 
 # %% [markdown]
-# What each setting decides:
+# 各项设置的作用：
 #
-# - `EXEC_SYMBOL` is the stock both schedules trade. One liquid name keeps the volume profile and
-#   the session-by-session comparison readable; the code takes a list of symbols.
-# - `TAQ_START_DATE` and `TAQ_END_DATE` bound the minute bars read, and `PROFILE_END_DATE` splits
-#   them. Sessions on or before it estimate the volume profile; sessions after it are the ones both
-#   schedules are run on. The split is a fixed calendar date rather than a fraction of the sample,
-#   so extending the data cannot move the estimation window under a result.
-# - `INTERVAL_MINUTES` is how often a child order is sent. Fifteen minutes divides the 09:30-16:00
-#   session into 26 intervals. A finer grid tracks the volume shape more closely and sends smaller,
-#   more numerous orders; a coarser one is easier to supervise and matches the profile less well.
-# - `ORDER_SHARES` is the size of the parent order. It matters only through its ratio to the
-#   volume available, which is what the impact model charges against.
-# - `IMPACT_BPS` scales the square-root impact charged in the simulation: it is the cost in basis
-#   points of a slice equal to an interval's entire volume. It is a stated figure, not one
-#   calibrated from executions, and it moves both schedules' costs together.
+# - `EXEC_SYMBOL` 是两种计划交易的股票。选取一个高流动性品种可使成交量分布和逐时段比较更易阅读；代码接受一个品种列表。
+# - `TAQ_START_DATE` 和 `TAQ_END_DATE` 界定读取分钟线的日期范围，`PROFILE_END_DATE` 则用于划分数据。该日期及之前的交易时段用于估计成交量分布，之后的交易时段用于运行两种计划。划分依据是固定日历日期，而非样本比例，因此增加数据不会悄悄改变结果所依赖的估计窗口。
+# - `INTERVAL_MINUTES` 表示发送子订单的频率。15分钟会将09:30–16:00的交易时段划分为26个区间。更细的网格能更准确地跟踪成交量分布，但会发送更多更小的订单；较粗的网格更易监控，但与分布形态的匹配度较低。
+# - `ORDER_SHARES` 是母订单规模；它只通过与可用成交量的比例影响成本，而价格冲击模型正是据此计费。
+# - `IMPACT_BPS` 用于缩放模拟中的平方根价格冲击：它表示订单切片等于整个区间成交量时的基点成本。这是预先设定的数值，并非根据执行记录校准所得；它会以相同方向影响两种计划的成本。
 
 # %% [markdown]
-# ## Part 1: TWAP Algorithm
+# <a id="part-1-twap-algorithm"></a>
 #
-# **TWAP** divides the order equally across time intervals:
+# ## Part 1：TWAP 算法
+#
+# **TWAP** 将订单均匀分配到各时间区间：
 #
 # $$\text{Trade Size}_t = \frac{\text{Total Order}}{\text{Number of Intervals}}$$
 #
-# The only inputs are the order size and the number of intervals, so nothing about the schedule can
-# be wrong in the way a forecast can be wrong. What it gives up is that an interval carrying two
-# percent of the day's volume receives the same number of shares as one carrying eight, and by the
-# square-root model the first of those slices costs twice as much per share.
+# 该计划只需要订单规模和区间数量，因此不像预测那样可能预测错误。它的不足是：占当日成交量2%的区间与占8%的区间会收到相同股数；根据平方根模型，前者的每股冲击成本是后者的两倍。
 
 
 # %%
@@ -133,11 +114,11 @@ def build_time_grid(
     end_time: datetime,
     interval_minutes: int,
 ) -> list[datetime]:
-    """Create the execution clock used by both TWAP and VWAP.
+    """创建 TWAP 和 VWAP 共用的执行时钟。
 
-    Each returned timestamp is a *decision time* - the instant a slice is
-    scheduled - not the boundary of a closed time interval. Slice volume is
-    attributed to the interval beginning at that decision time.
+    每个返回的时间戳都是*决策时点*，
+    即安排切片执行的时刻，而非已结束时间区间的边界。
+    切片成交量归入从该决策时点开始的区间。
     """
     if interval_minutes <= 0:
         raise ValueError("interval_minutes must be positive")
@@ -152,7 +133,9 @@ def build_time_grid(
 
 
 # %% [markdown]
-# ### Build the TWAP Share Schedule
+# <a id="build-the-twap-share-schedule"></a>
+#
+# ### 构建 TWAP 股数计划
 
 
 # %%
@@ -162,7 +145,7 @@ def build_twap_schedule(
     end_time: datetime,
     interval_minutes: int,
 ) -> pl.DataFrame:
-    """Allocate shares evenly across the available execution intervals."""
+    """将股数均匀分配到所有可用执行区间。"""
     if total_shares <= 0:
         raise ValueError("total_shares must be positive")
     times = build_time_grid(start_time, end_time, interval_minutes)
@@ -188,12 +171,14 @@ def build_twap_schedule(
 
 
 # %% [markdown]
-# ### Target Lookup Helper
+# <a id="target-lookup-helper"></a>
+#
+# ### 目标值查找辅助函数
 
 
 # %%
 def latest_cumulative_target(schedule: pl.DataFrame, current_time: datetime) -> int:
-    """Return the most recent cumulative target in the schedule."""
+    """返回计划中最近一个累计目标。"""
     mask = schedule["timestamp"].to_numpy() <= current_time
     if not mask.any():
         return 0
@@ -202,12 +187,14 @@ def latest_cumulative_target(schedule: pl.DataFrame, current_time: datetime) -> 
 
 
 # %% [markdown]
-# ### TWAP Summary Helper
+# <a id="twap-summary-helper"></a>
+#
+# ### TWAP 汇总辅助函数
 
 
 # %%
 def summarize_twap(algo) -> dict:
-    """Create a compact TWAP schedule summary."""
+    """生成简洁的 TWAP 计划摘要。"""
     return {
         "algorithm": "TWAP",
         "total_shares": algo.total_shares,
@@ -218,12 +205,14 @@ def summarize_twap(algo) -> dict:
 
 
 # %% [markdown]
-# ### TWAP Class Definition
+# <a id="twap-class-definition"></a>
+#
+# ### TWAP 类定义
 
 
 # %%
 class TWAPAlgorithm:
-    """Time-Weighted Average Price execution algorithm."""
+    """时间加权平均价格（TWAP）执行算法。"""
 
     def __init__(
         self, total_shares: int, start_time: datetime, end_time: datetime, interval_minutes: int = 5
@@ -247,16 +236,16 @@ class TWAPAlgorithm:
 
 
 # %% [markdown]
-# ### The Session Clock
+# <a id="the-session-clock"></a>
 #
-# Every schedule and every chart below runs on the same 09:30-16:00 grid. The helper builds it for
-# a named session, so an axis showing a day's execution carries that day's date rather than a
-# placeholder.
+# ### 交易时段时钟
+#
+# 下方所有计划和图表都使用相同的09:30–16:00时间网格。辅助函数会为指定交易时段构建网格，因此展示单日执行情况的坐标轴会标出该日日期，而非占位符。
 
 
 # %%
 def session_grid(day: date) -> tuple[datetime, datetime]:
-    """Return the regular-session open and close for one date."""
+    """返回指定日期常规交易时段的开盘和收盘时间。"""
     return (
         datetime.combine(day, time(SESSION_OPEN_HOUR, SESSION_OPEN_MINUTE)),
         datetime.combine(day, time(SESSION_CLOSE_HOUR, 0)),
@@ -281,8 +270,7 @@ if twap.schedule["shares"].sum() != twap.total_shares:
     raise ValueError("The TWAP schedule must allocate exactly the parent order")
 
 # %% [markdown]
-# **Reading the summary**: The whole schedule is described by four numbers, none of which came
-# from the market. That is the point of TWAP: there is nothing in it that can be estimated wrong.
+# **汇总解读**：整个计划由四个数值描述，它们都不是从市场数据估计得到的。TWAP 的特点正是没有需要估计、也可能估计错误的部分。
 
 # %%
 fig = make_subplots(
@@ -324,35 +312,27 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: Equal bars in the upper panel become a straight line in the lower one. The schedule
-# is fully determined before the session starts and takes no input from the market, which is what
-# makes it robust to a bad volume forecast and what guarantees it trades through the quiet part of
-# the day at the same rate as the busy part.
+# **发现**：上方面板中的等高柱会在下方面板形成直线。该计划在交易时段开始前就已完全确定，不使用任何市场输入，因此不会受到成交量预测错误的影响；但这也意味着它在日内清淡时段和繁忙时段以相同速率交易。
 
 # %% [markdown]
-# ## Part 2: VWAP Algorithm
+# <a id="part-2-vwap-algorithm"></a>
 #
-# **VWAP** matches the market's volume profile:
+# ## Part 2：VWAP 算法
+#
+# **VWAP** 与市场成交量分布相匹配：
 #
 # $$\text{Trade Size}_t = \text{Total Order} \times \frac{\text{Expected Volume}_t}{\text{Total Expected Volume}}$$
 #
-# Sending shares in proportion to expected volume holds the participation rate roughly constant
-# through the day, which is what the square-root model says minimizes total impact for a fixed
-# order worked over a fixed horizon. It also tracks the VWAP benchmark by construction, since the
-# benchmark is itself a volume-weighted average.
+# 按预期成交量比例发送股数，可以让参与率在一天内大致保持恒定；平方根模型表明，在固定时间范围内执行固定规模订单时，这样可使总价格冲击最小。由于 VWAP 基准本身就是成交量加权平均价，该计划在构造上也会跟踪这一基准。
 #
-# The cost is that the schedule is only as good as the forecast. And because the shape is
-# predictable, a large VWAP order is something other participants can anticipate and trade ahead
-# of - the schedule's predictability is a liability as well as a control.
+# 代价在于，该计划的效果取决于预测质量。此外，成交量分布具有可预测性，其他参与者可能预判大额 VWAP 订单并抢先交易；因此，计划的可预测性既是控制手段，也是一项风险。
 
 # %% [markdown]
-# ### Intraday Volume Patterns from Real Minute Bars
+# <a id="intraday-volume-patterns-from-real-minute-bars"></a>
 #
-# US equity markets exhibit a consistent **U-shaped** volume pattern - high at the
-# open, thin at midday, high into the close. Rather than assume that shape, we
-# measure it directly from AlgoSeek NASDAQ-100 minute bars and use the measured
-# profile as the VWAP volume forecast. We restrict to the regular session
-# (09:30-16:00) and aggregate minute bars onto the execution grid.
+# ### 根据真实分钟线观察日内成交量模式
+#
+# 美国股票市场的成交量通常呈稳定的**U形**：开盘时高，午间较低，临近收盘又上升。我们不预设这一形状，而是直接从 AlgoSeek NASDAQ-100 分钟线测量，并将该分布用作 VWAP 成交量预测。数据限定在常规交易时段（09:30–16:00），再将分钟线汇总到执行网格。
 
 
 # %%
@@ -362,7 +342,7 @@ def load_intraday_panel(
     end_date: str,
     interval_minutes: int,
 ) -> pl.DataFrame:
-    """Aggregate minute bars by symbol, session, and execution-grid bucket."""
+    """按品种、交易时段和执行网格区间汇总分钟线。"""
     session_start = SESSION_OPEN_HOUR * 60 + SESSION_OPEN_MINUTE
     session_end = SESSION_CLOSE_HOUR * 60
     panel = (
@@ -409,15 +389,16 @@ print(
 
 
 # %% [markdown]
-# ### Extract Per-Day Price and Volume Paths
+# <a id="extract-per-day-price-and-volume-paths"></a>
 #
-# Keep only sessions with full interval coverage so each day yields aligned
-# price and volume arrays of length `N_BUCKETS`.
+# ### 提取每日价格与成交量路径
+#
+# 只保留覆盖全部区间的交易时段，使每天都能得到长度为 `N_BUCKETS`、且彼此对齐的价格和成交量数组。
 
 
 # %%
 def day_paths(panel: pl.DataFrame, symbol: str, n_buckets: int) -> dict:
-    """Return {session_date: (price_path, volume_path)} for complete sessions."""
+    """返回完整交易时段对应的 {session_date: (price_path, volume_path)}。"""
     sym = panel.filter(pl.col("symbol") == symbol).sort("session_date", "bucket")
     out = {}
     for d in sym["session_date"].unique().to_list():
@@ -428,12 +409,11 @@ def day_paths(panel: pl.DataFrame, symbol: str, n_buckets: int) -> dict:
 
 
 # %% [markdown]
-# ### Split the Sessions Before Estimating Anything
+# <a id="split-the-sessions-before-estimating-anything"></a>
 #
-# The sessions are divided at the calendar date declared in the settings. Everything on or before
-# it estimates the volume profile; everything after it is where both schedules run. Splitting on a
-# date rather than on a fraction of the sample means that adding more data later extends the test
-# window instead of silently moving the estimation window under a result already reported.
+# ### 开始估计前先划分交易时段
+#
+# 按设置中声明的日历日期划分交易时段：该日及之前的数据用于估计成交量分布，之后的数据用于运行两种计划。按日期而非样本比例切分，意味着以后增加数据只会延长测试窗口，而不会悄悄移动已报告结果所依据的估计窗口。
 
 # %%
 profile_symbol = EXEC_SYMBOL
@@ -454,7 +434,7 @@ print(
 )
 
 # %%
-# Plot the measured average profile against the actual per-day realizations.
+# 将测得的平均分布与每日实际实现值进行对比。
 fig = go.Figure()
 profile_start, profile_end = session_grid(estimation_days[0])
 bucket_times = build_time_grid(profile_start, profile_end, INTERVAL_MINUTES)
@@ -506,23 +486,21 @@ for label, part in (
     )
 
 # %% [markdown]
-# **Finding**: The measured profile concentrates volume near the open and close
-# and thins out midday - the empirical U-shape, not an assumed one. The spread of
-# the faint per-day lines around the mean is the real day-to-day forecast
-# uncertainty a VWAP desk faces; it is wider than any smooth parametric curve
-# would suggest, which is exactly why VWAP tracking is imperfect in practice.
+# **发现**：实测分布显示成交量集中在开盘和收盘、午间较少，这是经验数据呈现的 U 形，而非预先假设的形状。每日浅色曲线围绕均值的离散程度，反映 VWAP 交易台真正面对的逐日预测不确定性；它比任何平滑参数曲线所暗示的都更大，这也正是实际 VWAP 跟踪并不完美的原因。
 
 
 # %% [markdown]
-# ### Volume-Curve Alignment Helper
+# <a id="volume-curve-alignment-helper"></a>
 #
-# Resamples any input volume curve onto the execution grid so that VWAP
-# schedules can consume forecasts at arbitrary granularity.
+# ### 成交量曲线对齐辅助函数
+#
+# 将输入成交量曲线重采样到执行网格，使 VWAP
+# 计划能够使用任意粒度的预测数据。
 
 
 # %%
 def normalize_volume_curve(volume_curve: np.ndarray, n_intervals: int) -> np.ndarray:
-    """Match any input curve to the target execution grid."""
+    """将任意输入曲线匹配到目标执行网格。"""
     curve = np.asarray(volume_curve, dtype=float)
     if curve.ndim != 1 or curve.size == 0:
         raise ValueError("volume_curve must be a non-empty one-dimensional array")
@@ -541,7 +519,9 @@ def normalize_volume_curve(volume_curve: np.ndarray, n_intervals: int) -> np.nda
 
 
 # %% [markdown]
-# ### Convert a Volume Curve into an Execution Schedule
+# <a id="convert-a-volume-curve-into-an-execution-schedule"></a>
+#
+# ### 将成交量曲线转换为执行计划
 
 
 # %%
@@ -552,7 +532,7 @@ def build_vwap_schedule(
     interval_minutes: int,
     volume_curve: np.ndarray,
 ) -> pl.DataFrame:
-    """Allocate shares in proportion to the expected intraday volume profile."""
+    """根据预期日内成交量分布按比例分配股数。"""
     if total_shares <= 0:
         raise ValueError("total_shares must be positive")
     times = build_time_grid(start_time, end_time, interval_minutes)
@@ -580,12 +560,14 @@ def build_vwap_schedule(
 
 
 # %% [markdown]
-# ### VWAP Summary Helper
+# <a id="vwap-summary-helper"></a>
+#
+# ### VWAP 汇总辅助函数
 
 
 # %%
 def summarize_vwap(algo) -> dict:
-    """Create a compact VWAP schedule summary."""
+    """生成简洁的 VWAP 计划摘要。"""
     return {
         "algorithm": "VWAP",
         "total_shares": algo.total_shares,
@@ -597,12 +579,14 @@ def summarize_vwap(algo) -> dict:
 
 
 # %% [markdown]
-# ### VWAP Class Definition
+# <a id="vwap-class-definition"></a>
+#
+# ### VWAP 类定义
 
 
 # %%
 class VWAPAlgorithm:
-    """Volume-Weighted Average Price execution algorithm."""
+    """成交量加权平均价格（VWAP）执行算法。"""
 
     def __init__(
         self,
@@ -635,7 +619,7 @@ class VWAPAlgorithm:
 
 
 # %%
-# Example VWAP schedule, driven by the measured intraday volume profile
+# 由实测日内成交量分布驱动的 VWAP 计划示例。
 vwap = VWAPAlgorithm(
     total_shares=ORDER_SHARES,
     start_time=start,
@@ -652,12 +636,10 @@ if vwap.schedule["shares"].sum() != vwap.total_shares:
     raise ValueError("The VWAP schedule must allocate exactly the parent order")
 
 # %% [markdown]
-# **Reading the summary**: The gap between the largest and smallest interval is the U-curve
-# turned into share counts. Every one of those counts came out of the forecast, so the schedule
-# inherits whatever the forecast got wrong.
+# **汇总解读**：最大区间与最小区间之间的差异，是 U 形分布换算为股数后的结果。每个股数都来自预测，因此计划也会继承预测中的错误。
 
 # %%
-# Compare TWAP vs VWAP schedules
+# 比较 TWAP 与 VWAP 计划。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -666,7 +648,7 @@ fig = make_subplots(
     vertical_spacing=0.1,
 )
 
-# TWAP provides the neutral baseline.
+# TWAP 提供中性基准。
 twap_times = twap.schedule["timestamp"].to_list()
 _ = fig.add_bar(
     x=twap_times,
@@ -687,10 +669,12 @@ _ = fig.add_scatter(
 )
 
 # %% [markdown]
-# #### Add VWAP Schedule Overlay
+# <a id="add-vwap-schedule-overlay"></a>
+#
+# #### 叠加 VWAP 计划
 
 # %%
-# VWAP is the focal schedule.
+# VWAP 是重点考察的计划。
 vwap_times = vwap.schedule["timestamp"].to_list()
 _ = fig.add_bar(
     x=vwap_times,
@@ -727,21 +711,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: VWAP reduces share count in the lunch-hour trough and shifts risk
-# toward the opening and closing intervals. Relative to TWAP, it accepts forecast risk
-# in exchange for lower expected footprint when the market is thin.
+# **发现**：VWAP 在午间低谷时段减少成交股数，将风险转移到开盘和收盘时段。与 TWAP 相比，它承担了预测风险，以期在市场流动性较弱时降低预期交易影响。
 
 # %% [markdown]
-# ## Part 3: Executing Against a Real Trading Day
+# <a id="part-3-executing-against-a-real-trading-day"></a>
 #
-# We now run the TWAP and VWAP schedules against an actual NASDAQ-100 session -
-# real interval prices and real interval volumes - and measure realized execution
-# price against that day's market VWAP.
+# ## Part 3：在真实交易日上执行
+#
+# 现在将 TWAP 和 VWAP 计划应用于一个真实的 NASDAQ-100 交易时段，使用真实的区间价格和成交量，并将实际执行价格与当日市场 VWAP 比较。
 
 
 # %%
 def shares_from_profile(profile: np.ndarray, total_shares: int) -> np.ndarray:
-    """Allocate integer shares across intervals in proportion to a profile."""
+    """按分布比例将整数股数分配到各区间。"""
     if total_shares <= 0:
         raise ValueError("total_shares must be positive")
     weights = normalize_volume_curve(profile, len(profile))
@@ -755,12 +737,11 @@ def shares_from_profile(profile: np.ndarray, total_shares: int) -> np.ndarray:
 
 
 # %% [markdown]
-# ### Execute a Schedule Against Real Interval Prices and Volumes
+# <a id="execute-a-schedule-against-real-interval-prices-and-volumes"></a>
 #
-# Impact uses the interval's **actual market volume** as the participation
-# denominator under the square-root law: a slice arriving in a high-volume
-# interval pays less impact than the same slice in the midday lull. This is the
-# participation-rate edge VWAP is designed to exploit.
+# ### 使用真实区间价格与成交量执行计划
+#
+# 平方根模型使用区间的**实际市场成交量**作为参与率分母：同一切片在成交量较大的区间执行，价格冲击低于午间低谷时段。这正是 VWAP 旨在利用的参与率优势。
 
 
 # %%
@@ -770,7 +751,7 @@ def execute_day(
     volume_path: np.ndarray,
     impact_bps: float,
 ) -> tuple[float, np.ndarray]:
-    """Return (realized VWAP, per-interval execution price) for a share schedule."""
+    """返回某个股数计划对应的 (实际成交 VWAP, 各区间执行价格)。"""
     if not (len(shares) == len(price_path) == len(volume_path)):
         raise ValueError("shares, price_path, and volume_path must have equal length")
     if shares.sum() <= 0 or (shares < 0).any():
@@ -788,15 +769,16 @@ def execute_day(
 
 
 # %% [markdown]
-# ### Market VWAP Benchmark
+# <a id="market-vwap-benchmark"></a>
 #
-# The benchmark weights each interval's observed price by its share of realized
-# market volume. It is used only after the predetermined schedules execute.
+# ### 市场 VWAP 基准
+#
+# 基准按各区间成交量占市场实际成交总量的比例，对观测价格加权。它只在预先确定的计划执行后用于评估。
 
 
 # %%
 def market_vwap_of(price_path: np.ndarray, volume_path: np.ndarray) -> float:
-    """Volume-weighted average price actually traded over the session."""
+    """整个交易时段内实际成交价格的成交量加权平均值。"""
     if len(price_path) != len(volume_path) or len(price_path) == 0:
         raise ValueError("price_path and volume_path must have equal positive length")
     if not np.isfinite(price_path).all() or not np.isfinite(volume_path).all():
@@ -807,7 +789,7 @@ def market_vwap_of(price_path: np.ndarray, volume_path: np.ndarray) -> float:
 
 
 # %%
-# Build the two schedules on the execution grid and run them against one real day.
+# 在执行网格上构建两种计划，并在一个真实交易日上运行。
 twap_shares = shares_from_profile(np.ones(N_BUCKETS), ORDER_SHARES)
 vwap_shares = shares_from_profile(base_curve, ORDER_SHARES)
 
@@ -830,13 +812,10 @@ print(f"TWAP Realized:  ${twap_realized:.4f} ({twap_vs_benchmark:+.1f} bps vs VW
 print(f"VWAP Realized:  ${vwap_realized:.4f} ({vwap_vs_benchmark:+.1f} bps vs VWAP)")
 
 # %% [markdown]
-# **Reading the comparison**: Both schedules traded the same shares on the same day, so the gap
-# between them is entirely down to when each one traded. The sign says which side of the day's
-# average each finished on, and the size says by how much - but on a single session, either could
-# land closer by chance, which is why Part 4 runs all of them.
+# **比较解读**：两种计划在同一天交易了相同股数，因此它们之间的差距完全来自交易时点。差值符号表示各计划最终处于当日均值的哪一侧，差值大小表示偏离程度；但单个交易日的结果可能只是偶然更接近基准，因此第4部分会在所有交易日上运行计划。
 
 # %%
-# Visualize execution against the real session
+# 将执行结果与真实交易时段进行对照展示。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -856,7 +835,9 @@ _ = fig.add_scatter(
 )
 
 # %% [markdown]
-# #### Realized Benchmark Comparison
+# <a id="realized-benchmark-comparison"></a>
+#
+# #### 实际执行与基准比较
 
 # %%
 for name, value, color, dash in (
@@ -875,7 +856,9 @@ for name, value, color, dash in (
     )
 
 # %% [markdown]
-# #### Cumulative Fill Comparison
+# <a id="cumulative-fill-comparison"></a>
+#
+# #### 累计成交进度比较
 
 
 # %%
@@ -913,17 +896,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Reading the chart**: The lower panel shows where each schedule chose to be exposed. VWAP
-# completes a larger share of the order early and late, so it holds less of the position through
-# the middle of the day and more of its fills happen when the benchmark itself is being set.
+# **图表解读**：下方面板展示各计划选择在哪些时段承担敞口。VWAP 在开盘和收盘时段完成更大比例的订单，因此日中持仓较少，更多成交发生在基准本身形成的时段。
 
 # %% [markdown]
-# ## Part 4: Cross-Session Distribution
+# <a id="part-4-cross-session-distribution"></a>
 #
-# A single session can favor either schedule by luck. We run both schedules across
-# every held-out execution session and compare the *distribution* of slippage
-# versus each day's market VWAP. The volume profile feeding VWAP was estimated on
-# the earlier window, so this is an out-of-sample test of the forecast.
+# ## Part 4：跨交易时段分布
+#
+# 单个交易时段的结果可能偶然有利于任一计划。我们在每个留出的执行时段上运行两种计划，并比较相对于当日市场 VWAP 的滑点*分布*。VWAP 使用的成交量分布是在更早的窗口中估计的，因此这是对预测的样本外检验。
 
 
 # %%
@@ -934,7 +914,7 @@ def run_across_days(
     vwap_shares: np.ndarray,
     impact_bps: float,
 ) -> pl.DataFrame:
-    """Execute both schedules on each real session and collect slippage vs VWAP."""
+    """在每个真实交易时段执行两种计划，并收集相对于 VWAP 的滑点。"""
     rows = []
     for d in days:
         price_path, volume_path = paths[d]
@@ -961,21 +941,20 @@ session_results = run_across_days(
 )
 
 # %% [markdown]
-# The four measures answer different questions and can disagree. The signed mean says whether a
-# schedule systematically pays above or below the benchmark. The standard deviation, the mean
-# absolute error and the worst single session say how far it strays, regardless of direction. A
-# schedule can have a mean near zero because it misses by a lot in both directions equally.
+# 四项指标回答不同问题，结果可能并不一致。有符号均值表示计划是否系统性地高于或低于基准成交；标准差、平均绝对误差和最差单日结果则衡量偏离幅度，而不考虑方向。若计划在两个方向上都经常大幅偏离，其中位偏差仍可能接近零。
 
 # %% [markdown]
-# ### Benchmark Tracking Metrics
+# <a id="benchmark-tracking-metrics"></a>
 #
-# A schedule can have a favorable signed bias while missing the benchmark widely.
-# We therefore report bias separately from distance-based tracking errors.
+# ### 基准跟踪指标
+#
+# 某个计划可能具有有利的有符号偏差，却仍大幅偏离基准。
+# 因此，我们将偏差与基于距离的跟踪误差分开报告。
 
 
 # %%
 def summarize_tracking(results: pl.DataFrame) -> pl.DataFrame:
-    """Summarize signed bias and distance from market VWAP for each schedule."""
+    """汇总各计划相对于市场 VWAP 的有符号偏差和偏离幅度。"""
     rows = []
     for algorithm in ("TWAP", "VWAP"):
         values = results[f"{algorithm.lower()}_vs_market_bps"].to_numpy()
@@ -998,7 +977,7 @@ print(f"Held-out tracking summary: {session_results.height} {profile_symbol} ses
 tracking_summary
 
 # %%
-# Visualize results
+# 可视化结果。
 fig = make_subplots(
     rows=1,
     cols=2,
@@ -1035,10 +1014,12 @@ _ = fig.add_histogram(
 )
 
 # %% [markdown]
-# #### Shared Benchmark and Bias Markers
+# <a id="shared-benchmark-and-bias-markers"></a>
+#
+# #### 共用基准与偏差标记
 
 # %%
-# Zero is exact benchmark tracking; colored dashed lines show signed bias.
+# 零表示精确跟踪基准；彩色虚线表示有符号偏差。
 twap_mean = session_results["twap_vs_market_bps"].mean()
 vwap_mean = session_results["vwap_vs_market_bps"].mean()
 for column in (1, 2):
@@ -1062,72 +1043,46 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Reading the histograms**: The two panels share an axis, so their widths are directly
-# comparable. The dotted line is exact benchmark tracking and the dashed one is each schedule's
-# own average. What separates the two distributions is their width, not their centre - and a
-# narrower distribution means a more predictable execution price, not a cheaper one.
+# **直方图解读**：两个面板共用坐标轴，因此分布宽度可直接比较。点线表示精确跟踪基准，虚线表示各计划自身的均值。两种分布的区别在宽度，而非中心位置；分布更窄意味着执行价格更可预测，而不是成本更低。
 
 # %% [markdown]
-# ## Part 5: Choosing Between Them, and What Comes After
+# <a id="part-5-choosing-between-them-and-what-comes-after"></a>
 #
-# The choice turns on one question: is there a volume forecast worth having? A liquid stock with a
-# stable daily pattern gives VWAP something to work with. A thinly traded name, a day with a
-# scheduled event, or a market whose shape shifts with the news does not, and TWAP's indifference
-# to all of it becomes an advantage rather than a limitation.
+# ## Part 5：如何选择，以及后续方法
 #
-# Three variants relax an assumption each:
+# 选择取决于一个问题：成交量预测是否足够可靠、值得使用？流动性充足且日内模式稳定的股票适合使用 VWAP；成交稀少的品种、发生预定事件的日期，或成交量形态随新闻变化的市场则未必适合。在这些情况下，TWAP 不依赖这些条件的特性反而成为优势，而非局限。
 #
-# - **Adaptive VWAP** re-estimates the remaining day's volume shape as the session unfolds, instead
-#   of committing to a forecast made before the open. `08_ml_dynamic_execution` builds one.
-# - **Percent of volume** abandons a fixed schedule and instead trades a constant fraction of
-#   whatever volume actually prints. The participation rate is then exactly controlled and the
-#   completion time is not, so an order can fail to finish on a quiet day.
-# - **Implementation shortfall** changes the benchmark rather than the schedule. It scores execution
-#   against the price when the decision was made, not against the day's average, which makes
-#   trading slowly a risk rather than a virtue - a price that moves away while an order is being
-#   worked is a cost under that benchmark and invisible under this one.
-#   `05_almgren_chriss_optimal_execution` optimizes against exactly that trade-off.
+# 以下三种方法分别放宽一个假设：
+#
+# - **自适应 VWAP** 会随交易时段推进重新估计当日剩余时间的成交量形态，而非在开盘前就固定预测。`08_ml_dynamic_execution` 实现了该方法。
+# - **成交量百分比**不采用固定计划，而是始终按实际成交量的固定比例交易。这样可以精确控制参与率，却无法确定完成时间；交易清淡时订单可能无法完成。
+# - **实施差额**改变的是基准，而非执行计划。它以做出决策时的价格评价执行，而非以当日均价评价；因此缓慢交易会成为风险，而非优点：订单执行期间价格向不利方向变动，在该基准下属于成本，在当前基准下则不可见。
+#   `05_almgren_chriss_optimal_execution` 正是针对这一取舍进行优化。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Spread an order in proportion to the liquidity available, not in proportion to time.**
-#    Impact scales with $\sqrt{\text{shares}/\text{interval volume}}$, so a slice sent into a
-#    quiet interval costs more per share than the same slice sent into a busy one. Matching the
-#    volume shape holds that ratio roughly constant across the session.
+# ## 要点总结
 #
-# 2. **Estimate the volume forecast on one window and test it on another.** A profile fitted on
-#    the same days it is evaluated on will always look good. Splitting at a fixed calendar date
-#    is what turns the comparison in this notebook into evidence about a forecast rather than a
-#    description of one.
+# 1. **应按可用流动性比例分散订单，而非按时间均匀分配。**
+#    价格冲击按 $\sqrt{\text{shares}/\text{interval volume}}$ 缩放，因此同一切片在清淡时段执行时的每股成本高于繁忙时段。匹配成交量分布可使该比例在整个交易时段内大致保持恒定。
 #
-# 3. **Judge a schedule on the distribution of its outcomes, not on one session.** Any single day
-#    can favour either schedule by chance. Report the spread across sessions and read bias
-#    separately from dispersion: a schedule can sit close to the benchmark on average while
-#    missing it widely in both directions.
+# 2. **在一个窗口估计成交量预测，再用另一个窗口检验。** 在同一批日期上拟合并评估的分布看起来总会很好。按固定日历日期划分，才能让本 notebook 的比较成为预测能力的证据，而非对拟合结果的描述。
 #
-# 4. **A tighter benchmark distribution is not a better price.** Both schedules are scored against
-#    the day's own volume-weighted average, so tracking it closely means being average, reliably.
-#    Under a benchmark set at the decision price instead, trading slowly is itself a risk.
+# 3. **应根据结果分布评价计划，而不是只看一个交易时段。** 单日结果可能偶然偏向任一计划。应报告跨时段的离散程度，并将偏差与离散程度分开解读：某计划的平均值可能接近基准，但在两个方向上都大幅偏离。
 #
-# 5. **Predictability is what makes a schedule auditable and what makes it exploitable.** The same
-#    property that lets a desk be held to a VWAP schedule lets other participants anticipate a
-#    large one.
+# 4. **更紧密地跟踪基准分布不代表价格更优。** 两种计划都以当日自身成交量加权均价为基准，因此跟踪紧密只表示稳定地接近平均价。若基准设为决策时价格，缓慢交易本身就会带来风险。
 #
-# ### Known limitations
+# 5. **可预测性让执行计划可审计，也让它可能被利用。** 交易台能够按 VWAP 计划接受评估，正是因为计划可预测；其他参与者也可能因此预判大额订单。
 #
-# - One symbol, one quarter, one order size. A less liquid name would have a noisier volume
-#   profile and a larger participation rate for the same order.
-# - The impact coefficient is stated rather than calibrated, and it applies to both schedules
-#   identically, so it moves the level of the comparison and not its direction.
-# - Impact is charged against the volume that actually traded in each interval, which includes the
-#   order's own hypothetical shares. A real order of this size would change the volume it is
-#   measured against.
-# - The simulation fills every slice at the interval's volume-weighted price. Real fills arrive at
-#   individual prints, and a slice can go unfilled.
-# - The volume profile is a single average over the estimation window, with no adjustment for
-#   weekday, index events, or expiry.
+# <a id="known-limitations"></a>
 #
-# **Next**: `05_almgren_chriss_optimal_execution` derives the schedule that optimizes cost against
-# timing risk rather than tracking a benchmark; `08_ml_dynamic_execution` re-estimates the forecast
-# as the session unfolds.
+# ### 已知局限
+#
+# - 只有一个品种、一个季度和一种订单规模。流动性较差的品种，其成交量分布会更嘈杂，同一订单对应的参与率也会更高。
+# - 价格冲击系数是设定值而非校准结果，并且对两种计划的作用相同，因此它会改变比较的成本水平，而不会改变相对方向。
+# - 价格冲击按各区间的实际成交量计算，其中也包含假设订单自身的股数。若真实订单规模如此之大，它也会改变用作计算基准的成交量。
+# - 模拟假设每个切片都按该区间的成交量加权价格成交。真实成交发生在单笔成交价上，且切片订单可能无法完全成交。
+# - 成交量分布只是估计窗口内的单一平均形态，没有针对星期、指数事件或到期日作调整。
+#
+# **下一步**：`05_almgren_chriss_optimal_execution` 将推导在成本与时机风险之间进行优化的计划，而非跟踪基准；`08_ml_dynamic_execution` 会在交易时段内逐步重新估计预测。

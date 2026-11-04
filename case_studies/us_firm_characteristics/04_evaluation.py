@@ -14,58 +14,36 @@
 # ---
 
 # %% [markdown]
-# # US Firm Characteristics: Feature Evaluation
+# <a id="us-firm-characteristics-feature-evaluation"></a>
 #
-# The panel built in the previous notebook offers fifty-odd accounting and price-based
-# characteristics as candidate predictors of next month's return. Most of them will not
-# predict it, a few will, and testing them all at once guarantees that some of the ones that
-# look convincing are convincing by accident. This notebook measures each candidate against
-# the label one at a time, records how strong and how stable that association is, charges the
-# search for the number of candidates it looked at, and writes one decision per candidate.
+# # 美国公司特征：特征评估
 #
-# It decides nothing about the strategy. A characteristic that ranks firms well may still be
-# unprofitable once it is combined with the others and traded at cost. The model and backtest
-# notebooks that follow are where that is settled.
+# 上一笔记本构建的面板包含五十多项会计和价格类特征，可作为预测下月收益的候选变量。大多数特征不会产生预测能力，少数可能会；一次性检验所有特征，必然会让一些看似有说服力的结果只是偶然。本笔记本逐项将候选特征与标签比较，记录关联强度及稳定性，根据考察的候选数量对搜索作校正，并为每项候选特征写出一项决策。
 #
-# ## Learning objectives
+# 本笔记本不决定策略取舍。一项特征即使能很好地排列公司，与其他特征合用并计入交易成本后仍可能无利可图。策略是否可行由后续模型和回测笔记本评估。
 #
-# - Measure how well one characteristic sorts firms by next month's return: rank both across
-#   the firms trading in the same month, correlate the two rankings, and average that
-#   correlation over the months of the sample
-# - Widen the error bars on that average to allow for the months being related to each
-#   other, and then again for the number of characteristics tested at once, and say what
-#   each correction is protecting against
-# - Read the same association separately inside each training-and-validation period, so that
-#   a characteristic that works throughout the sample is told apart from one that worked in a
-#   single stretch of it
-# - Decide which of two characteristics carrying the same evidence to keep, using how strong
-#   and how steady each one's association is
-# - Write one decision per characteristic to a file a later notebook can read, without
-#   deciding anything about the strategy
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 7, Section 7.3 sets out how a single feature is evaluated against a label, and
-# Section 7.4 sets out what a search over many features costs the p-values it produces.
-# Section 8.6 is the secondary reference for keeping one representative of a group of
-# near-identical features.
+# - 衡量一项特征按下月收益排序公司的能力：在每个月的交易公司中分别对特征和收益排名，计算两个排名的相关性，再对样本期内各月相关性取平均。
+# - 调整该均值的误差区间，以考虑月份之间的相关性；再针对同时检验的特征数量作调整，并说明每项调整所防范的问题。
+# - 分别在每个训练和验证期间查看相同关联，以区分贯穿整个样本有效的特征和只在某一小段时期有效的特征。
+# - 当两项特征承载相同证据时，根据各自关联的强度和稳定性决定保留哪一项。
+# - 将每项特征的决策写入后续笔记本可读取的文件，但不据此决定策略取舍。
 #
-# Reads `features/financial.parquet`, the 57 characteristics
-# [`03_financial_features`](03_financial_features.ipynb) writes;
-# `labels/fwd_ret_1m.parquet`, the monthly return
-# [`02_labels`](02_labels.ipynb) writes; and `config/setup.yaml`, which declares the label,
-# the training and validation periods and the date the held-back period starts.
+# <a id="book-reference-prerequisites-and-artifacts"></a>
 #
-# Writes `evaluation/triage_ledger.parquet`, one row per characteristic with its decision
-# and the evidence behind it. Chapter 20's `20_strategy_synthesis/02_feature_evaluation`
-# reads that file for all nine case studies and turns them into one comparison across them.
-# Also writes `evaluation/ic_timeseries.parquet`, the month-by-month correlation series every
-# summary below reduces, kept so it can be reread without recomputing it. Both files get a
-# small JSON record beside them holding a digest of their contents, their row count and the
-# digests of the two files they were built from.
+# ## 书中对应内容、前置条件和产物
+#
+# 第 7 章第 7.3 节介绍如何将单项特征与标签比较；第 7.4 节介绍对大量特征进行搜索会如何影响所得 p 值。第 8 章第 8.6 节补充说明如何从一组近乎相同的特征中保留一个代表。
+#
+# 读取 [`03_financial_features`](03_financial_features.ipynb) 写出的 57 项特征文件 `features/financial.parquet`；[`02_labels`](02_labels.ipynb) 写出的月度收益文件 `labels/fwd_ret_1m.parquet`；以及声明标签、训练和验证期间、留出期起始日期的 `config/setup.yaml`。
+#
+# 写出 `evaluation/triage_ledger.parquet`，每项特征一行，包含该特征的决策及其依据。第 20 章的 `20_strategy_synthesis/02_feature_evaluation` 会读取全部九个案例研究的该文件，并将结果汇总为跨案例比较。另写出 `evaluation/ic_timeseries.parquet`，保存逐月相关性序列，供下方汇总使用；保留此文件可在不重新计算的情况下再次读取。两个文件旁边都会生成小型 JSON 记录，包含文件内容摘要、行数以及构建它们所用两个文件的摘要。
 
 # %%
-"""US Firm Characteristics: Feature Evaluation."""
+"""美国公司特征：特征评估。"""
 
 import textwrap
 from datetime import date
@@ -92,19 +70,16 @@ from utils.paths import display_path, get_case_study_dir
 from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt, zero_line
 
 # %% tags=["parameters"]
-MAX_SYMBOLS = 0  # 0 runs the full universe; a positive value keeps that many firms
+MAX_SYMBOLS = 0  # 0 表示使用完整股票池；正数表示保留相应数量的公司
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Nine settings decide everything below, and each of them is a judgement someone has to make
-# for their own data. They are bound once here and printed as statements, because a threshold
-# retyped further down is a second place the same decision lives.
+# ## 配置
 #
-# The label, the walk-forward periods and the date the held-back period starts are not
-# judgements this notebook makes: they are read from `config/setup.yaml`, the same file the
-# model notebooks read, so that the periods scored here are the periods those notebooks train
-# and validate on.
+# 下方所有步骤由九项设置决定；对每项设置，使用者都需要结合自己的数据作出判断。它们在此处统一绑定并以说明文字打印出来，因为若在下方再次填写阈值，同一决策就会有两个来源。
+#
+# 标签、滚动前推期间以及留出期起始日期都不是由本笔记本决定的：它们从 `config/setup.yaml` 读取，与模型笔记本使用同一文件，因此此处评分所用期间与模型的训练和验证期间一致。
 
 # %%
 CASE_STUDY_ID = "us_firm_characteristics"
@@ -122,22 +97,18 @@ EVAL_CONFIG = load_evaluation_config(CASE_STUDY_ID)
 HOLDOUT_START = date.fromisoformat(str(EVAL_CONFIG["holdout_start"])[:10])
 N_SPLITS = int(EVAL_CONFIG["n_splits"])
 
-MIN_COVERAGE = 0.70  # a characteristic missing on more than 30% of firm-months is not scored
-MIN_CROSS_SECTION = 30  # firms with both values in a month, below which that month is skipped
-MIN_IC_MONTHS = 20  # months a characteristic needs before its average is reported at all
-MIN_FOLD_MONTHS = 5  # months inside one period, below which that period reports no average
-FDR_ALPHA = 0.05  # share of the promotions made on significance allowed to be false
-IC_THRESHOLD = 0.01  # association strength the second promotion route requires
-MIN_SIGN_CONSISTENCY = 0.60  # share of periods agreeing in direction that route also requires
-REDUNDANCY_CUT = 0.70  # correlation above which two characteristics are one piece of evidence
-N_QUANTILES = 5  # groups the firms are split into each month for the shape diagnostic
+MIN_COVERAGE = 0.70  # 公司月份缺失率超过 30% 的特征不评分
+MIN_CROSS_SECTION = 30  # 月内同时有两项数值的公司少于此数时，跳过该月
+MIN_IC_MONTHS = 20  # 特征至少需要有 20 个评分月份，才报告其平均值
+MIN_FOLD_MONTHS = 5  # 某期间少于 5 个月时，不报告该期间的平均值
+FDR_ALPHA = 0.05  # 基于显著性晋级的特征中，允许为假结果的比例
+IC_THRESHOLD = 0.01  # 第二条晋级路径要求的最低关联强度
+MIN_SIGN_CONSISTENCY = 0.60  # 第二条路径还要求至少 60% 的期间方向一致
+REDUNDANCY_CUT = 0.70  # 相关性高于此值时，两项特征视为同一份证据
+N_QUANTILES = 5  # 形状诊断中每月划分公司的组数
 
 # %% [markdown]
-# The declared label is a single month's return, so no two consecutive observations of it
-# share any part of their window. The Newey-West correction below is told that span rather
-# than a lag count, so the width it allows for is read from `setup.yaml` and not typed here.
-# `labels.horizons` is a different quantity and is not what the correction wants: it says how
-# far past its own timestamp an outcome is still unresolved, which on this panel is zero.
+# 已声明标签是单月收益，因此连续观测之间没有任何窗口重叠。下方 Newey-West 校正接收的是跨度，而非滞后阶数；允许的带宽从 `setup.yaml` 中读取，不在此处手工填写。`labels.horizons` 是另一项量，并非该校正所需的参数：它表示结果在自身时间戳之后还要多久才确定；此面板上的结果期限为零。
 
 # %%
 LABEL_NAME = SETUP["labels"]["primary"]
@@ -164,16 +135,13 @@ print(
 )
 
 # %% [markdown]
-# ## A. Panel and the holdout seal: which rows may be looked at
+# <a id="a-panel-and-the-holdout-seal-which-rows-may-be-looked-at"></a>
 #
-# The characteristics and the label are two files, one row per firm-month in each. They are
-# joined on the firm and the month-end, and the join is required to match every row on both
-# sides exactly once: a firm-month appearing twice on either side would multiply the panel
-# and inflate every count and every correlation computed from it afterwards.
+# ## A. 面板与留出期封存：哪些行可以查看
 #
-# Each file carries a digest of its own contents beside it. Recomputing that digest from the
-# file just read is what tells this notebook that it is reading the version of the panel the
-# previous stages wrote, rather than an older copy left in place.
+# 特征和标签分别保存在两个文件中，每个文件都是每家公司月份一行。二者按公司和月末连接，并要求两侧每行都恰好匹配一次：任一侧若重复出现某个公司月份，就会扩增面板，并抬高此后计算的所有计数和相关系数。
+#
+# 每个文件旁边都保存其内容摘要。重新计算刚读取文件的摘要，可以确认本笔记本读取的是前序阶段写出的面板版本，而不是留在原处的旧副本。
 
 # %%
 features = pl.read_parquet(FEATURES_PATH)
@@ -189,30 +157,20 @@ full_panel = features.join(label_df, on=JOIN_COLS, how="inner", validate="1:1")
 assert len(full_panel) == len(features) == len(label_df)
 
 # %% [markdown]
-# ### The held-back period
+# <a id="the-held-back-period"></a>
 #
-# A held-back period is a stretch at the end of the sample that nothing in the research is
-# allowed to look at, so that a single final measurement can be taken on data no choice was
-# made against. Every count, correlation and decision below is computed on the months before
-# it, and that is asserted rather than described.
+# ### 留出期
 #
-# What has to clear the boundary is the date the label is *known*, not the date the decision
-# is taken. Those are usually different dates, and here they are the same one: this release
-# pairs the characteristics observed at the end of one month with the return earned over the
-# following month, and dates the row by the month the return was earned in.
-# [`02_labels`](02_labels.ipynb) establishes that pairing from the data rather than assuming
-# it. So a row dated December 2015 reports a return that was already realised in December
-# 2015, and dropping rows dated on or after the boundary is the whole of the seal.
+# 留出期是样本末尾的一段时间，研究中的任何环节都不得查看，以便在从未用于选择的数据上作一次最终测量。下方的所有计数、相关系数和决策都只根据留出期之前的月份计算，并通过断言验证，而不只是在文字中说明。
+#
+# 必须跨过边界的是标签*已知*的日期，而不是作出决策的日期。通常这两个日期不同；但在此处它们相同：该数据发布将一个月末观测到的特征与随后一个月取得的收益配对，并按收益实际发生的月份标记该行日期。[`02_labels`](02_labels.ipynb) 从数据中确认了这一配对方式，而非直接假定。因此，标记为 2015 年 12 月的行报告的是已在 2015 年 12 月实现的收益；删除日期在留出边界当天或之后的行，就是全部封存操作。
 
 # %%
 eval_panel = full_panel.filter(pl.col(DATE_COL) < HOLDOUT_START)
 assert eval_panel[DATE_COL].max() < HOLDOUT_START
 
 if MAX_SYMBOLS > 0:
-    # `top_entities` is the one rule for reducing a panel's entity axis, and the reason to
-    # call it rather than write the reduction here is its second sort key. Row counts tie
-    # readily on a monthly firm panel, and a tie broken by frame order is not stable between
-    # this notebook and the model notebooks that reduce the same panel later.
+    # `top_entities` 是缩减面板实体轴时使用的统一规则；调用它而非在此重写筛选逻辑，是因为它使用第二排序键。月度公司面板的行数经常相同，若按框架顺序打破平局，当前笔记本与之后缩减同一面板的模型笔记本就可能得到不同结果。
     kept = top_entities(eval_panel, MAX_SYMBOLS, ENTITY_COL)
     eval_panel = eval_panel.filter(pl.col(ENTITY_COL).is_in(pl.Series(ENTITY_COL, kept).implode()))
     MIN_CROSS_SECTION = min(MIN_CROSS_SECTION, MAX_SYMBOLS)
@@ -222,24 +180,13 @@ n_months = eval_panel[DATE_COL].n_unique()
 n_firms = eval_panel[ENTITY_COL].n_unique()
 
 # %% [markdown]
-# ### The periods each characteristic is scored over
+# <a id="the-periods-each-characteristic-is-scored-over"></a>
 #
-# Section D reports the association separately inside each validation window of the
-# walk-forward scheme, so those windows have to be the ones the model notebooks use. They are
-# generated here by the same call `utils/modeling.py` makes on their behalf, from
-# `config/setup.yaml` and the label file's own range of dates - not read from a file some
-# other notebook happens to have written first, which would make this notebook's periods
-# depend on the order the pipeline was run in.
+# ### 各特征的评分期间
 #
-# A walk-forward scheme cuts the history into overlapping training windows, each followed by
-# a validation window it is scored on, stepping backwards from the boundary of the held-back
-# period. A month separates each training window from its validation window, the width declared
-# as `labels.buffer`. Nothing forces that gap here - the section above establishes that a row's
-# return is already realised on the row's own timestamp, so no training row's return is ever
-# still unresolved - and it is left in place as the conservative choice. The second setting the
-# generator is given, `labels.horizons`, is what would shorten the last validation window if an
-# outcome did reach past its timestamp; it is zero for the same reason, so the last window runs
-# up to the boundary.
+# 第 D 节会分别报告每个滚动前推验证窗口内的关联，因此必须使用与模型笔记本相同的窗口。这里调用 `utils/modeling.py` 使用的同一方法，根据 `config/setup.yaml` 和标签文件自身的日期范围生成窗口，而不是读取其他笔记本碰巧先写出的文件；后者会使本笔记本的期间依赖流程运行顺序。
+#
+# 滚动前推方案会将历史划分为多个相互重叠的训练窗口，每个训练窗口之后接一个用于评分的验证窗口；窗口从留出期边界向前滚动。每个训练窗口和验证窗口之间相隔一个月，该长度由 `labels.buffer` 声明。这里并非必须保留这段间隔——上节已确认，每行收益在其自身时间戳上就已实现，因此训练行的收益没有尚未确定的部分——但仍将其保留为保守做法。生成器接收的第二项设置 `labels.horizons`，若结果确实延伸到行的时间戳之后，它会缩短最后一个验证窗口；这里同样为零，因此最后一个窗口一直到达留出边界。
 
 # %%
 splits = generate_cv_splits(
@@ -266,38 +213,23 @@ print(
 )
 
 # %% [markdown]
-# ## B. Correctness screens: what is in the panel, and what can be trusted
+# <a id="b-correctness-screens-what-is-in-the-panel-and-what-can-be-trusted"></a>
 #
-# Before anything is measured, two questions: what the candidate set actually contains, and
-# which of its members are defined well enough to be worth measuring.
+# ## B. 正确性筛查：面板包含什么、哪些内容可信
 #
-# The groups are declared in `config/setup.yaml::features.families`, the same register
-# `03_financial_features` builds the matrix from, and they are read from there rather than
-# restated here: a second list would drift from the first and neither would then be the
-# answer. Six groups hold the released characteristics -
-# value, quality, investment, momentum, risk, and a residual group for the leverage, turnover
-# and cost-structure measures the five named ones leave out - and the rest hold the columns
-# the previous notebook constructed, split by whether they read annual accounting data,
-# monthly prices, or both. The grouping matters twice below: members of one group are
-# correlated with each other, and a group with many members gets many chances to produce a
-# significant result.
+# 在测量任何内容之前，先回答两个问题：候选集合实际包含什么，以及其中哪些成员定义充分、值得测量。
+#
+# 各家族在 `config/setup.yaml::features.families` 中声明，`03_financial_features` 也依据同一登记表构建矩阵；此处直接读取该声明，而不再抄写一份清单，以免两份清单彼此偏离、最终都无法作为准据。六个家族包含已发布特征：价值、质量、投资、动量、风险，以及一个汇集前五类未覆盖的杠杆、换手率和成本结构指标的剩余家族。其余家族则包含上一笔记本构造的列，并按使用年度会计数据、月度价格数据或二者分类。下方两处分析都要考虑这种分组：同组成员彼此相关，成员较多的组也有更多机会产生显著结果。
 
 # %%
 REGISTER = families_from_config(SETUP)
 FAMILIES = assign_families(CANDIDATES, REGISTER, strict=True)
-pl.Config.set_tbl_rows(len(REGISTER))  # the table below has one row per group; show them all
+pl.Config.set_tbl_rows(len(REGISTER))  # 下表每个家族占一行；全部显示
 
 # %% [markdown]
-# Coverage is the share of firm-months on which a characteristic has a value at all. A
-# characteristic below the floor is recorded with a decision and no measurement: an average
-# correlation taken over a thin and unevenly distributed subset says more about which firms
-# reported the field than about the field.
+# 覆盖率表示某项特征至少有一个值的公司月份占比。低于下限的特征会登记决策，但不作测量：在稀疏且分布不均的子样本上计算平均相关性，反映的更多是哪些公司报告了该字段，而非该特征本身。
 #
-# Staleness - a value repeating month after month - is deliberately not screened here. These
-# characteristics are released at the frequency the underlying statement is published, so an
-# annual accounting ratio repeating for eleven months is the data behaving correctly. The
-# remaining screen from Section 7.3's list is timing, and that is settled in
-# [`02_labels`](02_labels.ipynb), which establishes which month's return each row carries.
+# 此处有意不筛查陈旧值——即同一个值逐月重复。这些特征按底层报表的发布频率更新，因此年度会计比率连续 11 个月重复，正是数据的正常表现。第 7.3 节所列的其余筛查项是时点问题，该问题由 [`02_labels`](02_labels.ipynb) 解决；它确定了每行所带的是哪个月份的收益。
 
 # %%
 coverage = {feature: eval_panel[feature].drop_nulls().len() / n_rows for feature in CANDIDATES}
@@ -319,25 +251,15 @@ panel_profile = (
         pl.col("coverage").min().alias("min_coverage"),
         pl.col("coverage").median().alias("median_coverage"),
     )
-    # `group_by` does not promise an output order, so a single-key sort leaves the groups that
-    # tie on it in whatever order the grouping happened to emit, and the table reorders itself
-    # between runs. The family name breaks every remaining tie.
+    # `group_by` 不保证输出顺序，因此只按一个键排序时，同键值的家族仍会按分组操作碰巧输出的顺序排列，表格便会在不同运行间变序。家族名称用于打破剩余的平局。
     .sort(["characteristics", "family"], descending=[True, False])
 )
 panel_profile
 
 # %% [markdown]
-# Read the table for two things. Compare the minimum coverage column against the floor: where
-# a group clears it, nothing in that group is dropped before it is measured, and the search
-# the p-values below are charged for is over the whole candidate set rather than a survivor
-# of it. Then compare the released column against the count: the difference is what the
-# previous notebook built rather than what the release shipped, and it is why Section G asks
-# whether a composite says anything its own members had not already said.
+# 阅读该表时关注两点。先将最低覆盖率与下限比较：若某家族达标，该家族在测量前不会丢弃任何成员，因此下方 p 值所承担的搜索范围就是整个候选集，而非筛选后剩下的子集。再比较已发布列数和总列数：差值就是上一笔记本构造的列数，而非数据发布自带的列数；这也正是第 G 节要考察综合特征是否带来了成员尚未提供的信息。
 #
-# The panel does not hold a fixed universe: firms enter and leave, and the number quoting in a
-# month moves over the sample, as the range printed below shows. That is why every statistic
-# below is one correlation per month averaged over months, rather than one correlation over
-# the pooled rows, which would give the wider months more say than the thin ones.
+# 面板的股票池并不固定：公司会进入或退出，各月有数据报价的公司数也会随样本期间变化，下方范围会显示这一点。因此，下方统计量都是先按月计算一个相关系数，再跨月取平均；如果将所有行合并计算一个相关系数，横截面较宽的月份就会比稀疏月份更有影响力。
 
 # %%
 month_sizes = eval_panel.group_by(DATE_COL).len().sort(DATE_COL)
@@ -350,14 +272,10 @@ print(
 )
 
 # %% [markdown]
-# The last check runs over the joined panel rather than one characteristic at a time: it
-# looks for values no model can consume - infinities, and returns too large to be a real
-# monthly move. The ceiling is set above the largest monthly return the release contains,
-# because small firms genuinely do multiply in a month, and the check exists to catch a
-# broken unit or a division by a near-zero denominator rather than a fat tail.
+# 最后一项检查针对连接后的面板整体进行，而非逐项特征检查：它会查找模型无法使用的数值——无穷值，以及大到不可能是真实月度变动的收益。上限设在数据发布所含最大月度收益之上，因为小公司确实可能在一个月内数倍增长；该检查要捕获的是单位错误或除以接近零的分母，而非厚尾本身。
 
 # %%
-MAX_ABS_RETURN = 20.0  # a 2,000% month; above this the value is a defect, not a small cap
+MAX_ABS_RETURN = 20.0  # 月度收益上限 2,000%；超出此值属于异常，而非小市值公司的正常波动
 
 quality_report = validate_modeling_inputs(
     features_df=eval_panel,
@@ -372,21 +290,13 @@ quality_report = validate_modeling_inputs(
 assert quality_report["n_critical"] == 0
 
 # %% [markdown]
-# ## C. Univariate association: does a characteristic carry information
+# <a id="c-univariate-association-does-a-characteristic-carry-information"></a>
 #
-# The measurement is one number per month: rank the firms by the characteristic, rank them by
-# the return they went on to earn, and take the rank correlation between the two rankings
-# across the firms trading that month. That number is the **information coefficient**, and it
-# answers the only question a ranking strategy asks - whether the firms this characteristic
-# puts at the top are the ones that go on to do well - without caring how far apart they are.
-# Ranks also make it immune to the handful of enormous monthly returns a wide equity
-# cross-section always contains.
+# ## C. 单变量关联：特征是否承载信息
 #
-# One such correlation per month gives a series. The average of that series over the sample
-# is what gets reported, and a month with fewer than the floor of firms carrying both a value
-# and a return contributes nothing, because a correlation over a handful of pairs is mostly
-# noise. Some characteristics have no cross-sectional variation in some months - every firm
-# takes the same value - and those months produce no correlation at all and are skipped.
+# 每个月计算一个数值：按特征为公司排名，再按它们随后取得的收益排名，并计算当月交易公司中两种排名的秩相关。该数值称为**信息系数**，回答排序策略唯一关心的问题——特征排在前面的公司是否随后表现更好——而不关心收益差距有多大。排名也使其不受宽广股票横截面中少数极端月度收益的影响。
+#
+# 每月一个相关系数构成一条序列；报告的是样本期内该序列的平均值。若某月同时具有特征值和收益值的公司数低于下限，该月不计入，因为少量配对所得的相关性大多是噪声。有些特征在某些月份没有横截面变化——所有公司的数值都相同——这类月份无法计算相关性，因此会被跳过。
 
 # %%
 label_frame = eval_panel.select([DATE_COL, ENTITY_COL, LABEL_NAME])
@@ -415,16 +325,7 @@ print(
 )
 
 # %% [markdown]
-# The average of the series is not tested against zero with the usual standard error. That
-# formula assumes each month is an independent draw, and the months are not: whatever makes a
-# characteristic work in one month tends to still be true in the next. **Newey-West** standard
-# errors allow for that by widening the error bar in proportion to how much neighbouring
-# months move together. How many neighbouring months to allow for is the one choice the
-# method needs, and it is passed the label's horizon rather than a typed lag count. The
-# horizon is a floor: a label spanning h periods makes consecutive observations overlap in
-# h-1 of them, so at least that many have to be allowed for. This label spans one month and
-# overlaps in none, so the floor is zero and the bandwidth is set instead by the library's
-# rule of thumb on the length of the series.
+# 不使用普通标准误检验该序列平均值是否为零，因为普通公式假设每个月都是独立抽样；实际月份并不独立：使某项特征本月有效的因素往往下月仍然有效。**Newey-West** 标准误会依据相邻月份共同变动的程度扩大误差区间，以处理这一问题。该方法唯一需要选择的是纳入多少个相邻月份；这里传入的是标签期限，而非手工填写的滞后阶数。标签期限构成下限：若标签跨 h 个期间，连续观测会在其中 h-1 个期间重叠，因此至少要覆盖这么多期。本标签跨一个月且没有重叠，因此下限为零，带宽改由库依据序列长度的经验规则设定。
 
 # %%
 ic_stats = {
@@ -455,25 +356,18 @@ print(
 
 
 # %% [markdown]
-# ### The series behind the average
+# <a id="the-series-behind-the-average"></a>
 #
-# Everything after this point reduces the monthly series to one number or another. Two things
-# a reduction cannot show are visible only in the series itself: an average that comes from
-# one episode and is flat around it, and an association that changes direction partway through
-# the sample. So the series is drawn before it is reduced.
+# ### 平均值背后的序列
 #
-# Three are shown, and they are the strongest characteristic from each of the three strongest
-# groups rather than the strongest three overall, which would have drawn the same risk
-# characteristic three times over. Two bands are drawn around each average. The Newey-West
-# band is the one the tests below use. The bootstrap band is built by resampling whole
-# stretches of consecutive months and re-averaging, which assumes no formula for the
-# dependence between months at all; where the two agree, the formula's assumptions are not
-# doing much work.
+# 从这里开始，后续步骤都会把月度序列汇总成某个数值。汇总结果无法显示两种情况，只有直接查看序列才能发现：平均值可能来自一个短暂阶段，而其余时期几乎持平；关联也可能在样本中途改变方向。因此先绘制序列，再作汇总。
+#
+# 图中展示三个特征，分别取自关联最强的三个家族，而非总体排名最强的三个特征；否则可能重复绘制同一风险特征。每个均值都配有两类区间。下方检验使用 Newey-West 区间。Bootstrap 区间通过对连续月份的完整区段进行重抽样并重新取平均得到，不对月份间依赖关系作特定公式假设；两种区间若一致，说明公式假设在此处影响不大。
 
 
 # %%
 def leading_per_family(ranked: pl.DataFrame, n: int) -> list[str]:
-    """The strongest characteristic in each of the n groups with the strongest leader."""
+    """从排名最强的 n 个家族中，各取其关联最强的特征。"""
     leaders = ranked.group_by("family", maintain_order=True).first().head(n)
     return leaders["feature"].to_list()
 
@@ -532,21 +426,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The interval around each average is narrow enough to be hard to see beside the month-to-month
-# swings, and that gap is the point of the figure. A single month's correlation is close to
-# worthless as evidence; three hundred of them average into something measurably different
-# from zero. The rolling average crossing zero repeatedly is what a characteristic with a
-# small but persistent edge looks like, and it is also what an unreliable characteristic looks
-# like - Section D is where the two are separated.
+# 每个均值周围的区间相比月度波动很窄，图要说明的正是这种差距。单个月份的相关性几乎不能作为证据；三百个月的相关性取平均后，结果就能与零明显区分。滚动平均值反复穿过零线，既可能代表特征有微弱但持续的优势，也可能代表特征不可靠；第 D 节会区分这两种情形。
 
 # %% [markdown]
-# ### How the characteristics compare
+# <a id="how-the-characteristics-compare"></a>
 #
-# The averages are small in absolute terms, which is normal for a monthly cross-sectional
-# ranking and is not by itself a reason to discard one: a few hundredths of rank correlation
-# sustained across thousands of firms every month is a large amount of sorting power. The bars
-# are read against their intervals rather than against each other, and the interval is what
-# tells the reader whether two neighbouring bars are distinguishable at all.
+# ### 特征关联强弱比较
+#
+# 这些平均值的绝对值较小，这对月度横截面排名而言很正常，本身并非淘汰理由：若每月都在数千家公司中持续取得几个百分点的秩相关，排序能力已相当可观。应将柱形与各自区间比较，而非彼此比较；区间可以说明相邻柱形是否能够区分。
 
 # %%
 TOP_RANKED = 20
@@ -576,19 +463,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## D. Fold stability: the same association throughout, or one episode
+# <a id="d-fold-stability-the-same-association-throughout-or-one-episode"></a>
 #
-# The average over the whole development period hides when the association happened. The same
-# average can come from a characteristic that works a little every year or from one that did
-# nothing for two decades and then worked spectacularly for eighteen months, and only the
-# first is worth trading.
+# ## D. 折间稳定性：关联贯穿整个时期还是只出现一段时间
 #
-# So the monthly series is cut into the validation windows of the walk-forward scheme and
-# averaged inside each one. Three summaries of the result are reported: the middle window, the
-# spread between the middle half of the windows, and the window in which the association was
-# most negative. Agreement is then the share of windows pointing the same way as the
-# characteristic's own overall direction, which is what makes a consistently negative
-# characteristic score as high as a consistently positive one.
+# 整个开发期的平均值会掩盖关联发生的时间。同一个平均值可能来自每年都略有作用的特征，也可能来自某项特征在二十年间毫无表现、随后十八个月突然表现突出；只有前一种情况值得用于交易。
+#
+# 因此，将月度序列按滚动前推方案切分为验证窗口，并在每个窗口内分别取平均。结果报告三项汇总：中位窗口、窗口中间一半范围内的差异，以及关联最负的窗口。方向一致性则表示各窗口中方向与该特征总体方向相同的比例，因此持续为负的特征和持续为正的特征可以得到同样高的评分。
 
 # %%
 fold_stats: dict[str, dict] = {}
@@ -658,23 +539,15 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## E. Shape: is the relationship one a ranking can use
+# <a id="e-shape-is-the-relationship-one-a-ranking-can-use"></a>
 #
-# The correlation says the ranking points the right way on average; it does not say the
-# relationship is steady across the range. A characteristic whose middle firms do best and
-# whose extremes both do badly can carry almost no rank correlation while still being highly
-# informative, and it needs a model that can express that shape.
+# ## E. 关系形状：排序模型能否利用这种关系
 #
-# So the firms are sorted into five equally sized groups by the characteristic **inside each
-# month**, and the return of each group is averaged. Assigning the groups within the month is
-# what makes the diagnostic answer the same question the correlation does: a firm's group is
-# its standing against the firms trading beside it, not against a different decade's
-# distribution.
+# 相关系数说明平均来看排名方向正确，但不能说明这种关系在整个取值范围内是否稳定。一项特征可能让中间组表现最好、两端组表现都差，因此几乎没有秩相关，却仍包含重要信息；要利用这种关系，需要能够表达该形状的模型。
 #
-# Two summaries of each group are drawn. The average is what a book holding every firm in the
-# group earns; the middle firm is where the typical member of the group ends up. In a wide
-# equity cross-section these can point in opposite directions, because a handful of very
-# large positive returns move an average and cannot move a middle.
+# 因此，每个月都**在当月横截面内**按特征将公司分为五个等规模组，并计算各组平均收益。按月划组使诊断回答与相关系数相同的问题：公司所在组表示它相对于当月其他交易公司的位置，而非相对于另一个年代的分布位置。
+#
+# 每组绘制两项汇总。平均值表示持有该组所有公司的组合收益；中位公司表示该组典型成员的表现。在宽广的股票横截面中，二者可能方向相反，因为少数极高的正收益会拉动均值，却无法改变中位数。
 
 # %%
 GROUP_INDEX = (
@@ -709,7 +582,7 @@ print(f"Group profile built for {len(quantile_profiles)} characteristics")
 
 # %%
 def wrap_name(name: str, width: int = 17) -> str:
-    """Break a characteristic's name at its underscores so a panel label fits."""
+    """在特征名称的下划线处换行，使其适合面板标签显示。"""
     parts = textwrap.wrap(name.replace("_", "_ "), width, break_long_words=False)
     return "\n".join(parts).replace("_ ", "_")
 
@@ -755,42 +628,22 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Where the two series slope in opposite directions, the disagreement is worth more than
-# either alone. It says the extreme groups hold a few firms whose returns are large enough to
-# set the group's average while leaving the typical member of that group where it was. A
-# characteristic whose average climbs while its middle firm falls is one whose payoff sits in
-# a handful of names in the top group, which is a different proposition to hold and to size
-# than one that lifts the whole group.
+# 两条序列斜率方向相反时，二者的分歧比单独看任何一条都更有信息量。这表示极端组中少数公司的大幅收益足以决定该组均值，却不改变组内典型公司的表现。若某项特征的组均值上升而中位公司收益下降，则其回报集中在顶层组的少数公司中；与提升整个组的收益相比，这是不同的持有和配置命题。
 #
-# In both panels where they disagree, the direction of the rank correlation reported in
-# Section C follows the middle firm rather than the average. A rank statistic counts how many
-# firms are in the right order and cannot be moved by how far the outliers reach, which is
-# why it reads these panels the way it does.
+# 在两条序列方向不一致的两个面板中，第 C 节报告的秩相关方向都跟随中位公司，而非均值。秩统计量计数的是公司排序正确的数量，不会因离群值的幅度而改变，因此在这些面板中反映的是这一关系。
 #
-# The shape score recorded in the ledger is the rank correlation between the group number and
-# the group's average return, which is +1 for a profile that rises all the way across and -1
-# for one that falls all the way. It is a description of the shape, and no part of the
-# decision rule in Section H reads it.
+# 登记表中的形状评分是组号与组平均收益之间的秩相关：曲线一路上升时为 +1，一路下降时为 -1。它只描述关系形状，不参与第 H 节的决策规则。
 
 # %% [markdown]
-# ## F. Search accounting: what was searched, and what that costs
+# <a id="f-search-accounting-what-was-searched-and-what-that-costs"></a>
 #
-# A p-value answers "how often would noise alone produce an association this strong", and it
-# is only interpretable next to a statement of how many associations were looked at. Testing
-# the whole candidate set at the conventional level and reporting the ones that clear it
-# produces a handful of significant results from pure noise, every time.
+# ## F. 搜索核算：检验了什么，以及搜索代价
 #
-# The searched set here is the whole candidate set against one label. The label is not itself
-# a search: the other two the case study declares are a winsorized and a two-class version of
-# this same monthly return, not different horizons or different definitions. Nor is the
-# candidate set the product of a grid this notebook ran - the released characteristics come
-# with the data, and the eleven constructed ones were fixed by a rule in the previous notebook
-# before any of them was scored.
+# p 值回答“仅由噪声产生如此强关联的频率有多高”；只有同时说明检验了多少项关联，p 值才可解释。若按传统显著性水平检验整个候选集，并报告所有过线的特征，那么每次都会从纯噪声中得到一批显著结果。
 #
-# The **Benjamini-Hochberg** procedure controls the share of the results declared significant
-# that are false, rather than the chance of any false result at all. That is the right target
-# here: this is a screen whose output is a list to look at further, so a few false entries
-# cost less than discarding real ones.
+# 这里的搜索集合是所有候选特征与一个标签的组合。标签本身不构成搜索：案例声明的另外两个标签，是同一月度收益的缩尾版本和二分类版本，并非不同期限或不同定义。候选集合也不是本笔记本运行网格搜索后产生的——已发布特征随数据提供，另外十一项构造特征则由上一笔记本在评分前按固定规则确定。
+#
+# **Benjamini-Hochberg** 方法控制被判为显著的结果中假结果所占比例，而非控制出现任一假结果的概率。这里应控制前者：筛查的输出是一份供进一步查看的名单，因此保留少量假阳性的代价，小于丢弃真实信号的代价。
 
 # %%
 fdr = benjamini_hochberg_fdr(summary["hac_p"].to_list(), alpha=FDR_ALPHA, return_details=True)
@@ -837,23 +690,14 @@ show_with_alt(
 )
 
 # %% [markdown] tags=["results"]
-# 57 characteristics were screened against one label over 312 month-ends of the development
-# period, on a cross-section running from 2,032 to 2,826 firms. The largest association in
-# absolute value is -0.0613 for Resid_Var, a residual variance measure that ranks firms the
-# other way up: the more idiosyncratic risk a firm carries, the worse it does the following
-# month. Allowing for dependence between months moves almost nothing - 41 characteristics
-# reach the usual threshold assuming independent months and 39 do so under Newey-West at the
-# 5-lag bandwidth the length of the series calls for. A label whose observations do not
-# overlap asks for none of its own. Charging the search for its 57 tests removes one more and
-# leaves 38.
+# 在开发期的 312 个月末上，针对一个标签筛查了 57 项特征；横截面规模介于 2,032 至 2,826 家公司。绝对值最大的关联是 Resid_Var 的 −0.0613；这项残差方差指标给公司反向排序：公司的特质风险越高，次月表现越差。考虑月份间依赖后，结果几乎不变：假设各月独立时有 41 项特征达到通常阈值；采用序列长度所要求的 5 阶 Newey-West 带宽时，有 39 项达到阈值。标签观测之间没有重叠，因此标签自身无需设置滞后。再对 57 项检验的搜索成本作校正，结果少一项，剩下 38 项。
 
 # %% [markdown]
-# ## G. Redundancy and families: the same evidence twice
+# <a id="g-redundancy-and-families-the-same-evidence-twice"></a>
 #
-# Two characteristics that rank firms almost identically will both look significant and are
-# one piece of evidence, not two. Rank correlation between every pair of candidates is
-# computed over a sample of the months - enough to estimate the correlation, at a fraction of
-# the cost of every month - and the pairs above the redundancy cut are the ones worth naming.
+# ## G. 冗余与家族：同一证据重复出现
+#
+# 两项特征若几乎按同样方式排列公司，即使分别显著，也只算一份证据，而非两份。候选特征的两两秩相关只在一部分月份上计算：这足以估计相关性，成本却远低于使用全部月份；超过冗余阈值的特征对值得列出。
 
 # %%
 sample_step = max(1, n_months // 200)
@@ -873,17 +717,9 @@ pairs = [
 ]
 
 # %% [markdown]
-# Naming pairs is not yet a decision. Redundancy comes in groups rather than couples - three
-# risk measures can all be near-copies of one another - so the characteristics are clustered
-# on how far apart they are, one minus the size of their correlation, and cut at the same
-# threshold. Section 8.6 keeps one member of each cluster: the one whose association is
-# strongest in the middle validation window, and among those the one whose association varies
-# least from window to window. Both of those numbers came out of Section D, so the choice is
-# a sort over columns already in hand.
+# 列出特征对还不等于作出选择。冗余可能形成组，而非仅成对出现——例如三项风险指标可能彼此近乎重复——因此先按特征间距离聚类，距离定义为 1 减去相关系数绝对值，再按同一阈值切分。第 8.6 节会从每个簇中保留一个成员：优先选择中位验证窗口关联最强的特征；若仍有并列，则选择关联在各窗口间变化最小的特征。这两个数值都来自第 D 节，因此选择只需对已有列排序。
 #
-# The representative is a recommendation for a reader building a smaller feature set by hand.
-# It does not remove anything from the panel the models are trained on, and it does not excuse
-# a representative from earning its own decision below.
+# 代表特征是给希望手工构建较小特征集的读者的建议。它不会从模型训练面板中删除任何内容，也不意味着该代表特征可以免于下方独立决策。
 
 # %%
 distance = np.nan_to_num(1.0 - corr_matrix.abs().to_numpy(), nan=1.0)
@@ -900,7 +736,7 @@ for feature, cluster_id in zip(screened, cluster_ids, strict=True):
 
 
 def cluster_representative(members: list[str]) -> str:
-    """The member with the strongest middle-window association and the least variation."""
+    """中位窗口关联最强且跨窗口变化最小的成员。"""
     scored = [m for m in members if m in fold_stats]
     if not scored:
         return members[0]
@@ -955,15 +791,9 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Both members of a drawn pair are in the same cluster by construction, so at most one of them
-# can be starred. A pair with no star at all is one whose cluster has a third member that beat
-# both: the choice is made once per cluster, not once per pair.
+# 图中每一对成员按构造都属于同一簇，因此最多只有一个成员会标星。若一对成员都没有星号，说明其所在簇中还有第三个成员胜过二者：代表特征是按簇选择，而非按特征对选择。
 #
-# The same grouping supports a coarser reading. Averaging the size of the association within
-# each declared group says where the sorting power sits. It is a description and not a test:
-# the members of a group are correlated with each other by construction, so the average is
-# not an independent measurement, and the groups holding one or two constructed columns are
-# an average over that one column.
+# 同样的分组也支持更粗粒度的解读。对各声明家族内的关联强度取平均，可以说明排序能力集中在哪些家族。这只是描述，不是检验：家族成员按构造彼此相关，因此该平均值不是独立测量；若某家族只含一两项构造列，其均值也只是这些列的平均。
 
 # %%
 family_strength = (
@@ -996,34 +826,24 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## H. Triage and handoff: what decision each characteristic gets
+# <a id="h-triage-and-handoff-what-decision-each-characteristic-gets"></a>
 #
-# Every candidate gets one of three decisions and the reason it got it.
+# ## H. 分流与交接：每项特征的决策
 #
-# | Decision | Condition | Route |
+# 每项候选特征都会得到三种决策之一，并记录作出该决策的理由。
+#
+# | 决策 | 条件 | 路径 |
 # |---|---|---|
-# | PROCEED | clears Benjamini-Hochberg at `FDR_ALPHA` | confirmation |
-# | PROCEED | agrees in direction across at least `MIN_SIGN_CONSISTENCY` of the windows, and its association is at least `IC_THRESHOLD` | exploration |
-# | STOP | coverage below `MIN_COVERAGE` | - |
-# | REVISE | everything else | - |
+# | PROCEED | 通过 `FDR_ALPHA` 对应的 Benjamini-Hochberg 校正 | confirmation |
+# | PROCEED | 至少 `MIN_SIGN_CONSISTENCY` 比例的窗口方向一致，且关联强度至少为 `IC_THRESHOLD` | exploration |
+# | STOP | 覆盖率低于 `MIN_COVERAGE` | - |
+# | REVISE | 其他情况 | - |
 #
-# The two PROCEED conditions are alternatives, so the count of promotions can exceed the
-# count of significant results, and the ledger records which of the two fired for each
-# characteristic.
+# 两项 PROCEED 条件是替代关系，因此晋级数量可能多于显著结果数量；登记表会记录每项特征是通过哪一条路径晋级的。
 #
-# The second route is not a significance test and is not a correction to one. It is an
-# effect-size-and-steadiness filter, and it exists so that controlling false discoveries does
-# not empty a list whose purpose is to be looked at further. Section 7.4 calls this the
-# exploration pass, and a characteristic promoted through it has not been confirmed by
-# anything. Its threshold is a judgement rather than a derived quantity: `IC_THRESHOLD`,
-# printed in Configuration above, is roughly the association a monthly long-short book on this
-# universe needs before the round-trip cost of rebalancing it eats the spread between the top
-# and bottom group. Where that value sits in the distribution actually observed is reported
-# below, so a reader can see whether it is binding or decorative.
+# 第二条路径不是显著性检验，也不是对显著性检验的校正，而是效应量与稳定性筛选。其作用是避免控制错误发现后，供后续查看的候选名单变空。第 7.4 节将其称为探索性筛选；通过该路径晋级的特征尚未得到任何确认。阈值是人为判断，而非推导出的量：上方“配置”中打印的 `IC_THRESHOLD` 大致代表此股票池上的月度多空组合在再平衡往返成本侵蚀上下组收益差之前所需的关联强度。下方会报告该阈值在实际观测分布中的位置，使读者判断它是否真正起筛选作用，还是仅作装饰。
 #
-# REVISE is not a rejection. A characteristic that carries nothing on its own can still earn
-# its place in a model that uses it alongside others, which is the question Chapter 11 asks
-# and this notebook does not.
+# REVISE 并不代表拒绝。单独看没有信息的特征，仍可能在与其他特征结合的模型中发挥作用；这是第 11 章要回答的问题，而非本笔记本的任务。
 
 # %%
 significant = set(summary.filter(pl.col("fdr_sig"))["feature"].to_list())
@@ -1097,12 +917,7 @@ print(
 )
 
 # %% [markdown]
-# The funnel is what the search cost. Every candidate clearing coverage is scored; the
-# confirmation route keeps the ones that survive the correction for having looked at 57 of
-# them; the exploration route adds the ones whose direction holds across the windows at an
-# association worth a monthly rebalance. The two routes are drawn apart because a reader
-# seeing only the total cannot tell how much of the list was confirmed and how much was
-# carried forward on steadiness alone.
+# 该漏斗展示了搜索代价。每项覆盖率达标的候选特征都会评分；确认路径保留了经过 57 项同时检验校正后仍然显著的特征；探索路径则补入那些方向在各窗口间保持一致、关联强度足以支持月度调仓的特征。图中将两条路径分开，以便读者区分名单中有多少项已得到确认，多少项仅凭稳定性纳入。
 
 # %%
 promoted = [f for f, (decision, _) in decisions.items() if decision == "PROCEED"]
@@ -1154,51 +969,21 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# 40 of the 57 characteristics are promoted: 38 through the confirmation route and 2 through
-# the exploration route, with the remaining 17 marked for reconsideration in a model that uses
-# several at once. None is stopped, because coverage never falls below the floor. The
-# exploration threshold of 0.01 sits at the 35% point of the associations observed here, so it
-# is binding on the weakest third of the list rather than decorative - but the two
-# characteristics it promotes on its own, the two market-beta measures, are the whole of its
-# effect here. Redundancy accounts for more of the list than either route does: 7 clusters
-# hold 32 of the 57, so a reader building a smaller set by hand starts from 25 characteristics
-# that stand alone plus one representative from each cluster.
+# 57 项特征中有 40 项晋级：38 项通过确认路径，2 项通过探索路径；其余 17 项标记为需在多特征模型中重新考虑。没有特征被停止，因为覆盖率均未低于下限。探索阈值 0.01 位于此处实际观测关联强度的第 35 百分位，因此它确实筛除了名单中最弱的三分之一，并非装饰；但探索路径单独晋级的仅有两项市场贝塔指标，这就是它在此处的全部作用。冗余对名单的影响超过任一路径：7 个簇包含 57 项特征中的 32 项，因此读者若手动构建更小特征集，可从 25 项独立特征和每簇一个代表开始。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A cross-section this wide makes significance the easy part.** With thousands of firms
-#    ranked every month for three hundred months, the average correlation is measured
-#    precisely enough that small associations clear any conventional threshold. The question
-#    that separates the candidates is therefore not whether the association is distinguishable
-#    from zero but whether it is large enough to trade and steady enough to rely on, which is
-#    why effect size and window-to-window agreement both enter the decision rule.
+# ## 要点
 #
-# 2. **Report the size of the search beside every p-value.** The correction applied here
-#    depends on how many characteristics were looked at, so a reader cannot check it without
-#    that count. Adding a candidate after seeing the results changes every p-value in the
-#    table, which is why the candidate set is fixed by the previous notebook.
+# 1. **如此宽的横截面使显著性检验变得容易。** 数千家公司每月排名，持续三百个月，平均相关系数的估计足够精确，以致微弱关联也能超过传统阈值。因此，区分候选特征的关键不再是关联能否与零区分，而是它是否大到足以交易、稳到足以依赖；这就是决策规则同时考虑效应量和窗口间方向一致性的原因。
 #
-# 3. **Average one correlation per period rather than pooling the rows.** Pooling weights
-#    each period by how many entities it happened to contain, so the answer moves with the
-#    shape of the panel as well as with the signal. The same argument sets the group
-#    boundaries within each month rather than over the pooled sample.
+# 2. **每个 p 值旁都应报告搜索规模。** 此处的校正取决于被检验的特征数量；不报告该数量，读者就无法核查校正。看到结果后再添加候选特征，会改变表中每个 p 值，因此候选集由上一笔记本预先固定。
 #
-# 4. **Near-duplicates inflate how much a promoted list appears to hold.** The multiplicity
-#    correction treats every test as separate, which is the conservative choice about false
-#    discoveries and says nothing about how many distinct findings survive: three variance
-#    measures that rank firms identically clear it three times. Clustering on correlation and
-#    naming one member per cluster is what tells a reader how much of the list is repetition.
-#    Nothing above is counted over representatives, so it informs the reader rather than the
-#    rule.
+# 3. **每期先计算一个相关系数再跨期平均，不要合并所有行。** 合并行会按每期恰好包含的实体数加权，因此结果既随信号变化，也随面板形状变化。同理，分组边界应在每个月内确定，而不是在合并后的样本上确定。
 #
-# **What this evaluation cannot settle.** It measures each characteristic on its own, so it
-# says nothing about one that only works conditional on another, and nothing about what a
-# model combining them can extract. It measures the ranking, not the trade: no cost, no
-# position size and no capacity constraint enters any number here. And every measurement is
-# taken over the development period, so it describes a relationship that held in the past and
-# is not evidence that it will hold in the held-back period, which nothing here has read.
+# 4. **近乎重复的特征会夸大晋级名单所含证据的数量。** 多重检验校正将每次检验都视为独立项，这是控制错误发现的保守做法，但不会告诉读者有多少条不同发现仍然成立：三项按相同方式排列公司的方差指标，可能分别通过校正。按相关性聚类并为每簇指定一项代表，才能看出名单中有多少是重复信息。上方统计均未按代表特征重算，因此聚类结果用于告知读者，而非改变决策规则。
 #
-# **Next**: [`05_linear`](05_linear.ipynb) fits regularized linear models over the whole
-# characteristic panel, which is the first place these characteristics are used together
-# rather than one at a time.
+# **本次评估无法解决的问题。** 它逐项测量特征，因此无法说明哪些特征只在其他特征的条件下才有效，也无法说明组合模型能从中提取什么信息。它衡量的是排序，而非交易：任何数值都未计入成本、头寸规模或容量约束。所有测量也都来自开发期，因此描述的是过去成立的关系，并不能证明该关系在本次未读取的留出期仍然成立。
+#
+# **下一步**：[`05_linear`](05_linear.ipynb) 会在整个特征面板上拟合正则化线性模型，这将是首次联合使用这些特征，而非逐项使用。

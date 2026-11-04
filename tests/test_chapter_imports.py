@@ -30,15 +30,14 @@ _CHAPTER_DIR = re.compile(r"/\d\d_[^/]+/?$")
 
 
 def test_chapter_helper_imports_from_repo_root() -> None:
-    # Inherit the real environment (so PYTHONPATH=/app survives in Docker CI),
-    # but strip any pre-injected chapter directory so the test genuinely
-    # exercises the sitecustomize hook rather than a path the harness added.
+    # 继承真实环境，使 Docker CI 中的 PYTHONPATH=/app 保留；同时移除预先注入的章节
+    # 目录，确保测试真正覆盖 sitecustomize hook，而不是测试框架添加的路径。
     env = dict(os.environ)
     if pp := env.get("PYTHONPATH"):
         kept = [p for p in pp.split(os.pathsep) if not _CHAPTER_DIR.search(p)]
         env["PYTHONPATH"] = os.pathsep.join(kept)
 
-    # Representative sibling helpers from number-prefixed chapter dirs.
+    # 从数字前缀章节目录中选取具有代表性的同级辅助模块
     code = "import async_utils, limit_orderbook; print('ok')"
     result = subprocess.run(
         [sys.executable, "-c", code],

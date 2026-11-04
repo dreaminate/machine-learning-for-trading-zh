@@ -14,37 +14,30 @@
 # ---
 
 # %% [markdown]
-# # US equities panel: what the one holdout was spent on, and what it bought
+# <a id="us-equities-panel-what-the-one-holdout-was-spent-on-and-what-it-bought"></a>
 #
-# This notebook reads the immutable validation backtest set, applies the selection rule to it, and
-# resolves the holdout evaluation of whatever that rule chose. The selection rule is one sentence:
-# the configuration with the highest validation backtest Sharpe, ties broken by backtest hash.
-# Reopening every reference through the registry rather than by hand makes the assessment
-# independent of registry row order and of any experiments added later.
+# # 美股面板：唯一一次留出期检验用于什么，又带来了什么
 #
-# **Learning objectives**
+# 本笔记本读取不可变的验证回测集合，按选择规则筛选，并解析该规则选出的配置所对应的留出期评估。选择规则只有一句话：选择验证回测Sharpe最高的配置；若并列，则按回测哈希决胜。所有引用都从注册表重新读取，而不手动传递，因此评估不受注册表行顺序或之后新增实验的影响。
 #
-# - Reproduce deterministic validation selection from one immutable backtest set.
-# - Verify that the holdout evaluation is the selected configuration refitted, and nothing else.
-# - Interpret performance with uncertainty intervals and exact paired comparisons.
-# - Compare return and drawdown paths without mixing validation and holdout observations.
-# - Distinguish predictive validation evidence from the single holdout assessment.
+# **学习目标**
 #
-# **Book reference**: Chapters 16-20 for signal evaluation, allocation, trading costs, risk, and
-# strategy assessment.
+# - 根据一个不可变的回测集合复现确定性的验证集筛选。
+# - 核验留出期评估是否来自重新拟合后的选定配置，且不包含其他配置。
+# - 使用不确定性区间和精确的配对比较解读表现。
+# - 分别比较验证集和留出期的收益与回撤路径，不混合两个窗口的观测。
+# - 区分预测验证证据与唯一一次留出期评估。
 #
-# **Prerequisites**: [`18_risk_management`](18_risk_management.ipynb) has frozen the per-label
-# validation strategy set this notebook opens;
-# [`20_holdout_predictions`](20_holdout_predictions.ipynb) has registered the refit and
-# [`21_holdout_backtest`](21_holdout_backtest.ipynb) the backtest of it.
+# **本书参考**：第16至20章，涵盖信号评估、资产配置、交易成本、风险和策略评估。
 #
-# **What it writes**: `backtest_paired_metrics`, and nothing else. It refits nothing and
-# registers no backtest - the pairs are bootstrap comparisons between return series that
-# already exist. Everything else here reads the registry, applies the selection rule and
-# reports.
+# **前置内容**：[`18_risk_management`](18_risk_management.ipynb)已按标签冻结本笔记本要打开的验证策略集合；
+# [`20_holdout_predictions`](20_holdout_predictions.ipynb)已登记重新拟合结果，
+# [`21_holdout_backtest`](21_holdout_backtest.ipynb)已登记该配置的回测。
+#
+# **写入内容**：只有`backtest_paired_metrics`。这里不重新拟合，也不登记回测——这些配对结果是对已有收益序列进行自助法比较所得。除此之外，所有操作都只读取注册表、应用选择规则并报告结果。
 
 # %%
-"""Assessment of one validation and holdout lineage, and the paired evidence for it."""
+"""评估一条验证集与留出期的策略链路及其配对证据。"""
 
 import json
 
@@ -81,20 +74,18 @@ CASE_STUDY_ID = "us_equities_panel"
 VALIDATION_BACKTEST_SET_NAME = "us-equities-fwd-ret-1d-validation-strategies-v1"
 
 # %% [markdown]
-# ## Reopen the validation set
+# <a id="reopen-the-validation-set"></a>
 #
-# Candidate-set members are complete canonical validation backtests with an explicit comparison
-# protocol. Selection uses validation backtest Sharpe, with the backtest hash as the deterministic
-# tie-breaker. That rule is the whole of the selection: the configuration with the highest
-# validation Sharpe is the one the holdout ran.
+# ## 重新打开验证集
+#
+# 候选集成员必须是已完成的规范验证回测，并带有明确的比较协议。筛选依据是验证回测Sharpe；若并列，则以回测哈希作确定性决胜。整个筛选只用这一条规则：留出期运行的是验证Sharpe最高的配置。
 
 # %% tags=["results"]
 if not VALIDATION_BACKTEST_SET_NAME:
     raise ValueError("VALIDATION_BACKTEST_SET_NAME is required")
 
 study = Study.open(CASE_STUDY_ID)
-# 20 is read-only and canonical throughout, so this is `study.root`; naming it through
-# `storage_root` keeps the metric reads answering "this tier's registry" rather than assuming it.
+# 20全程只读并采用规范层级，因此这里使用`study.root`；通过`storage_root`命名它，能让指标读取明确针对“本层级的注册表”，而不是默认假设。
 metrics_case_dir = study.storage_root()
 validation_set = CandidateSet.one(study, name=VALIDATION_BACKTEST_SET_NAME)
 
@@ -102,23 +93,13 @@ if validation_set.member_kind != "backtest":
     raise ValueError("strategy selection requires a backtest candidate set")
 
 # %% [markdown]
-# ## Validate the comparison protocol
+# <a id="validate-the-comparison-protocol"></a>
 #
-# The official analysis restricts the general candidate-set abstraction to one canonical comparison
-# protocol. Each backtest must use the canonical validation price window plus its declared warmup.
+# ## 验证比较协议
 #
-# **The set must hold one label.** Selection here is the deterministic validation rule applied
-# once, and the holdout it leads to is used once - so what the ranking is taken over decides what
-# that single use buys. A set spanning `fwd_ret_1d`, `fwd_ret_5d` and `fwd_ret_21d` would rank a
-# one-day-horizon Sharpe against a twenty-one-day one and spend the holdout on a cross-horizon
-# comparison, which is not the question the funnel asks. Every case study in the book runs the
-# funnel once per label for that reason. Requiring `label_artifact` to be constant across the set
-# is how
-# that is enforced, and it is why the set this notebook opens is one of the per-label sets rather
-# than a union of them. `feature_artifacts` and `cv` are allowed to vary: within a label the funnel
-# ranks model families against each other, and they do not share a feature lineage -
-# `latent_factors` builds `feature_artifacts` from `input_lineage["files"]` and the rest from
-# `["artifacts"]`. Requiring all three constant would reject every set the funnel produces.
+# 本分析将通用候选集抽象限制为一种规范比较协议。每次回测都必须使用规范验证价格窗口，并加上其声明的预热期。
+#
+# **候选集只能包含一个标签。**这里执行一次确定性的验证集筛选规则，而筛选后进入的留出窗口也只使用一次，因此，排名所覆盖的范围决定了这一次留出评估的用途。如果集合同时包含`fwd_ret_1d`、`fwd_ret_5d`和`fwd_ret_21d`，就会把1日期限的Sharpe与21日期限的Sharpe放在一起排名，并将留出期用于跨期限比较；这不是筛选流程要回答的问题。因此，本书中的每个案例研究都会按标签分别运行一次筛选流程。要求集合中的`label_artifact`保持恒定，就是落实这一要求的方式；这也是本笔记本打开按标签划分的集合，而不是它们并集的原因。`feature_artifacts`和`cv`可以不同：在同一个标签内，筛选流程会比较不同模型系列，而它们的特征血缘并不相同——`latent_factors`构建`feature_artifacts`时使用`input_lineage["files"]`；其他系列则使用`["artifacts"]`。如果要求这三个字段都恒定，就会拒绝筛选流程生成的所有集合。
 
 # %% tags=["results"]
 CONSTANT_IDENTITY_FIELDS = {"label_artifact"}
@@ -142,8 +123,7 @@ if (
     raise ValueError("strategy analysis requires canonical validation results")
 
 # %% [markdown]
-# Every member must reproduce the canonical validation price identity for its own label and warmup
-# requirement.
+# 每个成员都必须针对自己的标签和预热期要求复现规范验证价格身份。
 
 # %% tags=["results"]
 canonical_price_digests = {}
@@ -185,11 +165,8 @@ for candidate_hash in validation_set.members:
         raise ValueError(f"{candidate_hash} does not use canonical validation prices")
 
 # %% [markdown]
-# Apply the selection rule only after every member has passed the protocol checks. The
-# candidate set says which backtests may be chosen from; `resolve_solvent_carrier` says which
-# one is chosen, and it is handed the set rather than the whole registry. It is the same
-# resolver [`20_holdout_predictions`](20_holdout_predictions.ipynb) and
-# [`21_holdout_backtest`](21_holdout_backtest.ipynb) use.
+# 只有所有成员都通过协议检查后，才应用筛选规则。候选集规定可以从哪些回测中选择；`resolve_solvent_carrier`决定最终选中哪一个，而且传给它的是候选集，而非整个注册表。[`20_holdout_predictions`](20_holdout_predictions.ipynb)和
+# [`21_holdout_backtest`](21_holdout_backtest.ipynb)也使用同一个解析器。
 
 # %% tags=["results"]
 carrier = resolve_solvent_carrier(CASE_STUDY_ID, admitted=frozenset(validation_set.members))
@@ -203,9 +180,7 @@ print(f"Validation set: {validation_set.hash} ({len(validation_set.members)} bac
 print(f"Selected validation backtest: {selected_validation.hash}")
 
 # %% [markdown]
-# The selected result is reconstructed through the catalog, so the prediction set, training run
-# and strategy specification below are the ones the registry records for it rather than values
-# carried in by hand.
+# 下方的预测集、训练运行和策略规格会通过目录重建，因此它们是注册表为该结果记录的内容，而不是手动传入的值。
 
 # %% tags=["results"]
 selected_record = selected_validation.registry_record()
@@ -220,11 +195,11 @@ selected_training_computation = selected_training_identity.get(
 )
 
 # %% [markdown]
-# ## Validation selection evidence
+# <a id="validation-selection-evidence"></a>
 #
-# Every candidate remains visible in the evidence table. Sorting by Sharpe and then hash reproduces
-# the selection rule, while all other metrics remain descriptive. Cost sensitivity is excluded from
-# the rule by the candidate set's eligibility contract.
+# ## 验证集筛选证据
+#
+# 证据表保留每个候选项。先按Sharpe排序、再按哈希排序，就能复现筛选规则；其他指标只作描述。候选集的资格协议规定，成本敏感性不参与筛选规则。
 
 # %% tags=["results"]
 required_selection_metrics = {"sharpe", "sharpe_ci95_lo", "sharpe_ci95_hi"}
@@ -254,9 +229,7 @@ selection_evidence = candidate_catalog.join(
 )
 
 # %% [markdown]
-# The joined rows must reproduce exact set membership. Canonical tier, validation split, complete
-# prediction coverage, eligible strategy stage, and finite Sharpe evidence are required for every
-# member.
+# 联接后的行必须精确复现集合成员。每个成员都必须处于规范层级、属于验证集划分、具有完整预测覆盖、来自符合资格的策略阶段，并且Sharpe值有限。
 
 # %% tags=["results"]
 if selection_evidence.height != len(validation_set.members):
@@ -279,8 +252,7 @@ if not required_selection_metrics <= set(selection_evidence.columns) or any(
 selection_evidence = selection_evidence.sort(["sharpe", "backtest_hash"], descending=[True, False])
 if selected_validation.hash not in selection_evidence["backtest_hash"].to_list():
     raise ValueError("the selected configuration is not among the candidates this table describes")
-# The stored Sharpe orders the table; the selection ordered over the shared span. Where the two
-# disagree the line below says so.
+# 表格按已存储的Sharpe排序；筛选则依据共同支持区间的Sharpe排序。两者不一致时，下方会明确指出。
 if selection_evidence["backtest_hash"][0] != selected_validation.hash:
     print(
         f"stored-Sharpe order leads with {selection_evidence['backtest_hash'][0]}; the selected configuration "
@@ -289,13 +261,11 @@ if selection_evidence["backtest_hash"][0] != selected_validation.hash:
 selection_evidence
 
 # %% [markdown]
-# ## Resolve the exact holdout evaluation
+# <a id="resolve-the-exact-holdout-evaluation"></a>
 #
-# The holdout lineage is resolved from the registry, by matching the selected validation
-# backtest's own strategy specification against the holdout backtests registered for the same
-# configuration. That is what makes this the replay of the selected strategy rather than
-# whichever holdout backtest happens to score best - reading the holdout to choose among
-# configurations is the one thing the funnel forbids.
+# ## 定位确切的留出期评估
+#
+# 留出期策略链路通过注册表解析：将选定验证回测自身的策略规格，与为同一配置登记的留出回测进行匹配。这样才能重放选定策略，而不是挑出偶然得分最高的留出回测——筛选流程唯一禁止的，就是读取留出期结果后再选择配置。
 
 # %% tags=["results"]
 holdout_backtest_hash = select_holdout_self_backtest(CASE_STUDY_ID, selected_validation.hash)
@@ -318,11 +288,7 @@ if holdout_prediction.registry_record()["training_hash"] != holdout_training.has
     raise ValueError("holdout training and prediction lineage disagree")
 
 # %% [markdown]
-# The holdout lineage must be the selected configuration refitted, differing from the validation
-# run only in its training interval and the window it predicts over. The checkpoint is part of the
-# configuration, so it has to be the same one; the strategy has to be the same specification; and
-# the training identity has to be a NEW one, because the holdout fold is not a validation fold and
-# a run that came back with the validation hash did not refit.
+# 留出期链路必须是选定配置重新拟合后的结果，与验证运行相比，只能在训练区间和预测窗口上不同。检查点属于配置的一部分，因此必须相同；策略规格也必须相同；训练身份则必须是新的，因为留出折不是验证折，而返回验证哈希的运行并未重新拟合。
 
 # %% tags=["results"]
 selected_label = selected_training.spec()["label"]
@@ -346,17 +312,9 @@ if holdout_training.hash == selected_training.hash:
     )
 
 # %% [markdown]
-# **Finding the holdout replay is not the same as proving it is the same configuration.** The
-# resolver matches on the declared configuration - family, configuration name, label, checkpoint -
-# and on the strategy specification, and a refit under changed feature artifacts or changed model
-# parameters keeps its configuration name and would match all of that.
+# **找到留出期重放结果，不等于证明它使用了同一配置。**解析器会根据已声明的配置进行匹配——模型系列、配置名称、标签、检查点——也会匹配策略规格；如果重新拟合时更换了特征工件或模型参数，配置名称仍然不变，这些字段仍会全部匹配。
 #
-# So the specification the holdout should have been fitted under is rebuilt here from the selected
-# validation specification, and its identity is compared against the one the holdout actually
-# registered under. That hash covers the feature lineage, the model parameters and the
-# cross-validation interval, so agreement is the whole claim rather than a sample of it.
-# Disagreement means the holdout on file answers a different question from the one the validation
-# selection asked.
+# 因此，这里会根据选定验证规格重建留出模型本应使用的规格，并将其身份与留出结果实际登记的身份比较。该哈希涵盖特征血缘、模型参数和交叉验证区间，因此哈希一致才能完整支持这一判断，而不是只提供部分证据。哈希不一致则表示已登记的留出结果回答了一个不同于验证筛选所提出的问题。
 
 # %% tags=["results"]
 expected_holdout_spec = build_holdout_training_spec(
@@ -386,23 +344,15 @@ if not holdout_backtest.spec().get("input_identity", {}).get("prices"):
     raise ValueError("holdout backtest lacks canonical price identity")
 
 # %% [markdown]
-# ### Two kinds of check, and why they differ
+# <a id="two-kinds-of-check-and-why-they-differ"></a>
 #
-# Everything above this point is an **identity** check and demands equality with the selected
-# validation lineage: the checkpoint, the strategy specification, the prediction lineage and the
-# canonical price identity, plus the one field that must DIFFER, the training hash. Each of those
-# can move a number, so a difference in the wrong direction means the holdout result does not
-# answer the question the validation selection asked.
+# ### 两类检查及其区别
 #
-# The two below are **operational provenance** and demand only presence. `git_commit` and
-# `runtime_json` record which commit and which machine produced a result; they cannot change one.
-# The holdout is evaluated after the validation sweep, so it legitimately runs from a later commit
-# on a differently-configured machine, and requiring them to match would forbid the sequence the
-# protocol prescribes. Requiring them to exist is what remains meaningful: a result with no
-# recorded commit or runtime cannot be traced back to anything.
+# 到目前为止，所有检查都是**身份**检查，要求与选定的验证链路完全相同：检查点、策略规格、预测血缘、规范价格身份，以及唯一一个必须不同的字段——训练哈希。这些因素都可能改变数值，因此任何不符合预期的差异，都意味着留出结果没有回答验证集筛选提出的问题。
 #
-# The distinction is not "strict versus lenient". Every field that can change the reported number
-# is checked exactly, and the two that cannot are checked for presence.
+# 下方两项检查的是**运行来源信息**，只要求字段存在。`git_commit`和`runtime_json`记录生成结果的提交和机器环境；它们不会改变结果数值。留出期在验证扫描之后评估，因此可能在较新的提交上、由配置不同的机器运行；要求这些字段一致会禁止协议规定的执行顺序。合理的要求是确保它们存在：没有提交或运行环境记录，就无法追溯结果来源。
+#
+# 这一区分不是“严格与宽松”的区别。所有可能改变报告数值的字段都会精确核对，另外两个不会改变数值的字段则检查是否存在。
 
 # %% tags=["results"]
 holdout_training_record = holdout_training.registry_record()
@@ -419,11 +369,11 @@ print(f"Holdout prediction: {holdout_prediction.hash}")
 print(f"Holdout backtest: {holdout_backtest.hash}")
 
 # %% [markdown]
-# ## Validation and holdout performance
+# <a id="validation-and-holdout-performance"></a>
 #
-# Point estimates and bootstrap intervals are read by exact backtest hash. The two windows are
-# displayed together for assessment, while their statistical difference comes from the registered
-# independent-window comparison in the next section.
+# ## 验证集与留出期表现
+#
+# 按确切的回测哈希读取点估计和自助法区间。两个窗口会并列展示以供评估；两者的统计差异则由下一节登记的独立窗口比较给出。
 
 # %% tags=["results"]
 required_performance_metrics = {
@@ -469,28 +419,16 @@ selected_performance = pl.DataFrame(performance_rows)
 selected_performance
 
 # %% [markdown]
-# ## Required paired comparisons
+# <a id="required-paired-comparisons"></a>
 #
-# Validation and holdout windows share no observations, so there is no difference series to pair
-# on and each window is resampled over its own length, registered under `val_rank1_self`. That is
-# the absence of a pairing rather than independence: the two Sharpes are the same strategy in
-# adjacent periods and stay dependent. The interval is for the gap between these two windows, and
-# a regime that lands differently on each is outside what it covers. Benchmark evidence uses the
-# equal-weight return artifact for the selected label and window. Each comparison must resolve
-# once and carry finite interval bounds.
+# ## 必需的配对比较
+#
+# 验证窗口和留出窗口没有共同观测，因此不能构造配对差值序列；每个窗口都按自身长度进行重采样，并登记为`val_rank1_self`。没有配对不等于相互独立：两个Sharpe来自相邻时期的同一策略，仍然相关。该区间衡量的是这两个窗口之间的差值；若某种市场状态在两个窗口表现不同，区间就不涵盖这种差异。基准证据使用选定标签和窗口对应的等权收益工件。每项比较都必须唯一解析，并且区间上下界都必须是有限值。
 
 # %% [markdown]
-# The pairs are built here rather than read from whatever a later chapter left behind. They used
-# to be produced by a chapter-20 notebook looping over every case study, which left this table
-# empty for a reader working the case study in order and made this notebook unreadable until a
-# chapter after it had been run. `case_studies/etfs/20_strategy_analysis.py` made the same change
-# for the same reason. Nothing is refitted and no backtest is added: each pair is a block
-# bootstrap over two return series the registry already holds.
+# 配对结果在这里构建，而不是读取后续章节留下的内容。过去，这些结果由一个遍历所有案例研究的第20章笔记本生成；按顺序学习案例的读者会因此看到一张空表，直到运行后续章节后本笔记本才可读。`case_studies/etfs/20_strategy_analysis.py`也出于相同原因作了同样修改。这里不重新拟合，也不新增回测：每组配对都是对注册表已有两条收益序列进行区块自助法比较。
 #
-# `replace_all=False` is additive, so pairs this call does not produce stay where they are, and
-# registration is an upsert keyed on the challenger and the benchmark, which means re-running
-# recomputes rather than accumulating. The population is this case study's live validation
-# prediction sets, so a retired generation cannot supply either side of a comparison.
+# `replace_all=False`表示采用增量写入，因此本次调用没有生成的配对会原样保留；登记操作按挑战策略和基准策略为键执行插入或更新，所以重跑会重新计算，而不会累积重复项。候选总体取自本案例研究当前有效的验证预测集，因此已退役版本不能作为比较的任一方。
 
 # %% tags=["results"]
 live_predictions = (
@@ -542,8 +480,7 @@ validation_to_benchmark = validation_pairs.filter(
 )
 
 # %% [markdown]
-# Each named comparison must resolve to one finite row. The equal-weight benchmark identifiers also
-# carry the label the selected configuration was fitted on.
+# 每个具名比较都必须唯一解析为一行有限值。等权基准标识也会携带选定配置所拟合的标签。
 
 # %% tags=["results"]
 benchmark_prefix = f"side_ew:{CASE_STUDY_ID}:{selected_label}"
@@ -589,10 +526,11 @@ paired_evidence = pl.DataFrame(paired_rows)
 paired_evidence
 
 # %% [markdown]
-# ## Return and drawdown paths
+# <a id="return-and-drawdown-paths"></a>
 #
-# Path diagnostics retain each window's own dates. Cumulative return compounds daily returns within
-# the named window, and drawdown measures the decline from that window's running wealth peak.
+# ## 收益与回撤路径
+#
+# 路径诊断保留每个窗口自己的日期。累计收益只复合该窗口内的日收益，回撤则衡量财富曲线相对于该窗口滚动峰值的跌幅。
 
 # %% tags=["results"]
 return_frames = {}
@@ -622,8 +560,7 @@ for period, result in (
     return_frames[period] = returns
 
 # %% [markdown]
-# The two columns below retain separate time axes for validation and holdout. The top row compounds
-# returns; the bottom row shows the decline from each window's running peak.
+# 下方两列分别保留验证集和留出期的时间轴。上排显示复合收益；下排显示各自窗口内从滚动峰值的跌幅。
 
 # %% tags=["results"]
 fig, axes = plt.subplots(2, 2, figsize=(12, 7), sharex="col")
@@ -653,8 +590,7 @@ add_message_title(
     "Cumulative return and drawdown, validation and holdout",
     subtitle="Each column keeps its own dates; drawdown is measured from that window's own peak",
 )
-# The alt text reads the two end points and the two troughs from the frames rather than describing
-# a shape, so a window described as ending ahead when it does not is a claim the data refutes.
+# 替代文本从数据框读取两个终点和两个谷值，而不描述曲线形状；因此，如果窗口实际上没有领先却被描述为期末领先，就与数据相矛盾。
 _read = "; ".join(
     f"{period} ends at {total:+.1%} cumulative return with a worst drawdown of {worst:.1%}"
     for period, (total, worst) in summary.items()
@@ -667,11 +603,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Computed assessment
+# <a id="computed-assessment"></a>
 #
-# The statements below are generated from the registered metrics themselves. An interval that lies wholly
-# above or below zero provides directional evidence at its registered confidence level; an interval
-# spanning zero leaves the direction unresolved.
+# ## 计算所得的评估
+#
+# 下方陈述直接由已登记的指标生成。如果区间整体高于或低于零，就能在其登记的置信水平上提供方向性证据；如果区间跨越零，方向就仍未确定。
 
 # %% tags=["results"]
 for row in paired_evidence.iter_rows(named=True):
@@ -690,18 +626,13 @@ for row in paired_evidence.iter_rows(named=True):
     )
 
 # %% [markdown]
-# ## What the drawdown figure does and does not say
+# <a id="what-the-drawdown-figure-does-and-does-not-say"></a>
 #
-# The selected configuration carries a deep registered `max_drawdown`, and most of the candidate
-# population it was drawn from does too. A reader is entitled to take that as meaning the capital
-# was nearly gone, so it is worth settling from the stored equity path rather than from the summary
-# statistic.
+# ## 回撤数值能说明什么、不能说明什么
 #
-# The cell below takes the validation path apart into the peak it reached and the decline from that
-# peak, reports the deepest single session and the smallest margin cushion the book held, and then
-# counts how the candidates divide between a drawdown that gave back a gain and one that consumed
-# the capital committed. Those two cases carry the same `max_drawdown` and different consequences,
-# and the selection rule reads neither.
+# 选定配置登记的`max_drawdown`很大，而且它所来自的候选总体中，大多数配置的该数值也很大。读者可能会据此认为本金几乎亏光，因此有必要查看已存储的权益曲线，而不只看汇总统计。
+#
+# 下方单元会将验证曲线拆分为达到的峰值及从峰值回落的幅度，报告单个交易时段内最深的跌幅和组合持有期间最小的保证金缓冲，并统计候选策略中哪些回撤只是回吐盈利、哪些回撤耗尽了投入本金。这两种情形的`max_drawdown`可以相同，但后果不同；筛选规则并未读取其中任何一项。
 
 # %% tags=["results"]
 validation_returns = return_frames["validation"]["daily_return"].to_numpy()
@@ -721,8 +652,7 @@ if len(state_paths) != 1:
     raise ValueError(f"{selected_validation.hash} must have one portfolio state artifact")
 state = pl.read_parquet(state_paths[0]).sort("timestamp")
 
-# The margin requirement is read from the run's own spec rather than restated here, so the
-# comparison below cannot outlive a change to the account configuration it is judging.
+# 保证金要求直接从该运行自己的规格中读取，而不在这里重复写出，因此下方比较始终与所评估的账户配置保持同步。
 spec_paths = [path for path in selected_validation.artifacts() if path.name == "spec.json"]
 if len(spec_paths) != 1:
     raise ValueError(f"{selected_validation.hash} must have one spec artifact")
@@ -730,9 +660,7 @@ account = json.loads(spec_paths[0].read_text())["backtest_config"]["account"]
 short_maintenance_margin = float(account["short_maintenance_margin"])
 equity = state["equity"].to_numpy()
 gross = state["gross_exposure"].to_numpy()
-# The book holds nothing on the first session, so gross exposure is zero there and the cushion is
-# undefined rather than infinite. Dividing only where the book exists keeps that session out of the
-# minimum instead of letting a warning stand in for it.
+# 首个交易时段组合没有持仓，因此总敞口为零，缓冲值未定义，而不是无穷大。只在组合持仓存在时才计算，这样求最小值时会排除首个交易时段，而不会让警告替代结果。
 held = gross > 0.0
 cushion = np.full(gross.shape, np.nan)
 cushion[held] = equity[held] / gross[held]
@@ -752,9 +680,7 @@ print(
     f"against a {short_maintenance_margin:.2f} short maintenance requirement"
 )
 
-# The same split across the population the selection rule ranked over. "Gave back a gain" and
-# "lost the capital" are the two readings of one deep drawdown, and the count says which is
-# typical here - so the paragraph below cannot be read as describing every candidate.
+# 在筛选规则排名的候选总体中也按同样方式分类。“回吐了盈利”和“亏掉了本金”是对大幅回撤的两种解读，计数表明哪一种在这里更常见，因此不能把下方段落理解成描述了每个候选。
 deep = selection_evidence.filter(pl.col("max_drawdown") <= -0.90)
 recovered = deep.filter(pl.col("total_return") > 0.0).height
 lost = deep.filter(pl.col("total_return") <= -0.90).height
@@ -765,14 +691,9 @@ print(
 )
 
 # %% [markdown]
-# For the selected configuration the drawdown is a give-back of a gain: equity ends far above the
-# cash committed and the margin cushion stays clear of the maintenance requirement throughout, so
-# no margin call was owed and the engine withheld none. The counts above show that reading is the
-# minority one. Most candidates at the same drawdown did lose the capital, and the rule picked one
-# that did not, which is what ranking on Sharpe across a long window does when the window contains
-# a windfall.
+# 对选定配置而言，这次回撤只是回吐了部分盈利：期末权益远高于投入现金，保证金缓冲始终高于维持保证金要求，因此无需追加保证金，撮合引擎也没有强制平仓。上方计数表明，这种情况只占少数。大多数候选在回撤幅度相同时确实亏掉了本金；而在长窗口内按Sharpe排名时，规则选中了一个没有亏掉本金、且窗口中包含意外大幅收益的候选。
 #
-# The calendar-year table below locates that windfall, and it is why the holdout result follows.
+# 下方的日历年度表会定位这笔意外收益，也能解释为何留出期结果紧随其后。
 
 # %% tags=["results"]
 for period in ("validation", "holdout"):
@@ -788,50 +709,24 @@ for period in ("validation", "holdout"):
         print(f"  {row['year']}  {row['annual_return']:+9.2%}")
 
 # %% [markdown]
-# The configuration earns its entire validation record in the 2000-2002 decline and again in 2008,
-# and loses money in every year from 2009 through 2014. A Sharpe ratio computed across the whole
-# window reports one number for two regimes, and the selection rule reads only that number. The
-# holdout window opens in the later regime and loses money in every year it covers, so its result
-# continues the 2009-2014 pattern rather than departing from it. The six consecutive losing years
-# that close the validation window are already visible in the data the selection was made from.
+# 该配置的全部验证集业绩都来自2000-2002年的下跌期以及2008年，并且在2009至2014年的每一年都亏损。跨整个窗口计算的Sharpe只用一个数值概括两个市场状态，而筛选规则只读取这个数值。留出窗口处于较晚的市场状态，覆盖的每一年都亏损，因此结果延续了2009至2014年的模式，并未脱离这一模式。验证窗口结束前连续六年的亏损，在作出筛选时已经全部可见。
 #
-# One further property is worth stating because the chapter does not otherwise measure it: the book
-# runs at roughly twice equity in gross exposure and turns over about its full notional each day,
-# and the commission and slippage registered for the validation run are large multiples of the
-# capital it ends with. The returns above are therefore a property of the signal under the declared
-# cost model, at the notional the backtest assumed.
+# 还有一项本章未作其他衡量、但值得说明的特征：组合总敞口约为权益的两倍，每天的换手金额约等于全部名义本金；验证运行登记的佣金和滑点则远超期末资本，达到其数倍。因此，上述收益反映的是该信号在已声明成本模型和回测假设名义本金下的表现。
 
 # %% [markdown]
-# ## Key takeaways and limitations
+# <a id="key-takeaways-and-limitations"></a>
 #
-# - The immutable backtest set defines the validation search population, so registry additions made
-#   after it was frozen cannot change the selection.
-# - Validation Sharpe and the backtest hash determine the choice; predictive IC, cost sensitivity,
-#   and holdout performance are excluded from that rule.
-# - The holdout assessment follows the selected configuration's checkpoint, strategy, label,
-#   feature and price identities, refitted on the history that ends before the holdout opens.
-# - Registered paired comparisons distinguish uncertainty in a difference from the uncertainty of
-#   two separate point estimates.
-# - Validation and holdout path diagnostics retain their own time windows and are interpreted
-#   alongside, rather than pooled across, the validation/holdout boundary.
-# - The selected configuration was never distinguishable from its equal-weight benchmark on
-#   validation: that Sharpe difference is positive with an interval spanning zero, as the computed
-#   assessment above reports. The selection rule ranks on a point estimate and does not consult the
-#   interval, so a configuration can top the ranking on evidence this weak.
-# - The registered drawdown for this configuration measures a decline from a peak, not a loss of the
-#   committed capital, and the margin cushion never approached the short maintenance requirement.
-#   Across the sweep the same figure usually does mean the capital was lost, so the statistic cannot
-#   be read the same way from one run to the next.
-# - Validation Sharpe is computed across two regimes the configuration behaves oppositely in. The
-#   holdout window lies wholly within the second, so holdout and validation are not measuring the
-#   same thing even before the refit is considered.
+# ## 主要结论与局限
 #
-# The holdout model is fitted on every year that precedes the holdout window, while each validation
-# model was fitted on a rolling window of about ten years. The selection was therefore made among
-# models of one shape and tested on a model of another, which is a declared property of the holdout
-# construction rather than a defect, and a reason not to read the whole validation-to-holdout gap as
-# an estimate of selection bias.
+# - 不可变回测集合定义了验证集搜索总体，因此集合冻结后再加入注册表的结果不会改变筛选结果。
+# - 配置由验证集Sharpe和回测哈希决定；预测IC、成本敏感性和留出期表现都不参与该规则。
+# - 留出期评估沿用选定配置的检查点、策略、标签、特征和价格身份，并在留出窗口开始前结束的历史数据上重新拟合。
+# - 已登记的配对比较将差值的不确定性与两个单独点估计的不确定性区分开来。
+# - 验证集和留出期的路径诊断分别保留各自时间窗口，并列解读，而不跨越验证集/留出期边界合并观测。
+# - 验证集上，选定配置的表现无法与等权基准区分：如上方计算结果所示，Sharpe差值为正，但区间跨越零。筛选规则按点估计排名，不考虑区间，因此证据如此薄弱的配置仍可能排名第一。
+# - 该配置登记的回撤衡量的是从峰值下跌的幅度，而非投入本金的损失；保证金缓冲也从未接近卖空维持保证金要求。整个扫描中，多数候选的相同回撤数值确实对应本金损失，因此不同运行的同一统计量不能用相同方式解读。
+# - 验证集Sharpe跨越了该配置表现截然相反的两个市场状态。留出窗口完全处于第二种状态内，因此即使不考虑重新拟合，验证集和留出期衡量的也不是同一件事。
 #
-# This assessment covers one selected strategy lineage and its declared equal-weight benchmark. It
-# does not estimate live market impact, borrow availability, or capacity beyond the cost and risk
-# assumptions stored in the selected strategy specification.
+# 留出模型使用留出窗口前的所有年份拟合，而每个验证模型都使用约十年的滚动窗口拟合。因此，筛选是在一种训练窗口结构的模型之间进行的，留出评估测量的则是另一种结构。这是留出期设计中已声明的属性，不是缺陷，也说明不能把验证集与留出期之间的全部差距都当作筛选偏差的估计。
+#
+# 本评估只覆盖一条选定策略链路及其声明的等权基准。它不会估计真实市场冲击、借券可得性，也不会估计超出选定策略规格所存成本和风险假设之外的容量。

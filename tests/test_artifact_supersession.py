@@ -1,10 +1,6 @@
-"""One digest per fold, and the record that says an artifact extended another rather than replacing it.
+"""每个 fold 独立计算摘要，并记录产物是扩展另一产物而非替代它。
 
-A stage-04 temporal artifact is pinned into every training identity fitted on it by
-whole-file sha256, so appending the holdout fold a holdout retrain needs moves the pin over
-folds whose every value is unchanged. Whether a new file extended the old one or rewrote it
-is exactly what a whole-file digest cannot say, and it can only be established while both
-files are still on disk. These tests fix what the answer depends on.
+某个 stage-04 时间产物会通过全文件 sha256 固定到每个基于它拟合的训练身份中，因此，为留出集重训追加所需的 holdout fold 时，即使其他 fold 的值都未改变，摘要锚点也会随之变化。全文件摘要无法说明新文件是扩展旧文件还是重写旧文件；只有在两个文件同时仍存于磁盘时，才能确定这一点。以下测试固定了判定依据。
 """
 
 from __future__ import annotations
@@ -31,7 +27,7 @@ RECORDER = REPO_ROOT / "scripts" / "record_artifact_supersession.py"
 
 
 def _frame(folds: range, *, bump: int | None = None) -> pl.DataFrame:
-    """A small fold-scoped frame; ``bump`` perturbs one fold's values and no other's."""
+    """一个按 fold 划分的小型 frame；``bump`` 只扰动一个 fold 的值，不影响其他 fold。"""
     return pl.DataFrame(
         {
             "fold": [f for f in folds for _ in range(3)],
@@ -61,7 +57,7 @@ def _record(old: Path, new: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-# --------------------------------------------------------------------------- fold digests
+# --------------------------------------------------------------------------- 各 fold 摘要
 
 
 def test_fold_digest_moves_only_for_the_fold_whose_values_moved():
@@ -86,7 +82,7 @@ def test_appending_a_fold_leaves_every_earlier_fold_digest_alone():
 
 
 def test_a_single_fold_frame_digests_to_the_frame_digest():
-    """So the per-fold and whole-frame definitions cannot drift apart."""
+    """这样可避免逐 fold 摘要与整个 frame 摘要的定义出现偏差。"""
     frame = _frame(range(1))
     assert fold_digests(frame) == {"0": value_digest(frame)}
 
@@ -103,7 +99,7 @@ def test_fold_digest_refuses_a_column_the_frame_does_not_have():
         fold_digests(_frame(range(2)), fold_column="missing_fold")
 
 
-# ------------------------------------------------------------------ recording a supersession
+# ------------------------------------------------------------------ 记录产物替代关系
 
 
 def test_an_appended_fold_is_recorded_as_a_supersession(tmp_path):
@@ -120,7 +116,7 @@ def test_an_appended_fold_is_recorded_as_a_supersession(tmp_path):
 
 
 def test_a_rewritten_fold_is_refused_and_nothing_is_written(tmp_path):
-    """Gaining fold 2 while fold 1 changes is a replacement, and no lock may treat it as one."""
+    """新增 fold 2 的同时 fold 1 发生变化，这属于替换，任何 lock 都不得将其视为扩展。"""
     old = _write(_frame(range(2)), tmp_path / "old.parquet")
     new = _write(_frame(range(3), bump=1), tmp_path / "new.parquet")
     before = read_digest(new)
@@ -142,7 +138,7 @@ def test_a_dropped_fold_is_refused(tmp_path):
 
 
 def test_the_expected_sha256_is_what_ties_the_record_to_one_pin(tmp_path):
-    """Paste the digest from the lock, and a differently-vintaged file cannot be recorded."""
+    """粘贴 lock 中的摘要后，来自不同数据版本时点的文件就无法登记。"""
     old = _write(_frame(range(2)), tmp_path / "old.parquet")
     new = _write(_frame(range(3)), tmp_path / "new.parquet")
 
@@ -170,7 +166,7 @@ def test_an_artifact_cannot_supersede_itself(tmp_path):
 
 
 def test_two_copies_of_one_artifact_are_one_artifact(tmp_path):
-    """A lock pins a digest, not a path, so identical bytes at two paths supersede nothing."""
+    """lock 固定的是摘要而非路径，因此两个路径下的相同字节不构成替代关系。"""
     frame = _frame(range(2))
     old = _write(frame, tmp_path / "archived" / "model_based.parquet")
     new = _write(frame, tmp_path / "current" / "model_based.parquet")
@@ -192,13 +188,9 @@ def test_the_recorded_block_survives_json_round_tripping(tmp_path):
 
 
 def test_a_replacement_with_no_fold_column_is_refused_and_says_what_to_do(tmp_path):
-    """The maximal replacement, and the one an author actually hits.
+    """最彻底的替换，也是作者实际会遇到的情况。
 
-    `us_equities_panel`'s stage 04 was regenerated on 2026-09-10 from per-fold rows to one row
-    per (symbol, timestamp), so the new artifact has no `fold` column at all. That is every old
-    fold missing at once, and it belongs on the refusal path this script already has. It reached
-    `fold_digests` instead, whose KeyError is right for a library function and useless as the
-    answer to an author following the documented command.
+    `us_equities_panel` 的 stage 04 于 2026-09-10 从逐 fold 行重新生成，改为每个 (symbol, timestamp) 一行，因此新产物完全没有 `fold` 列。这相当于所有旧 fold 同时缺失，应该进入此脚本已有的拒绝路径。但实际调用到了 `fold_digests`；对于库函数，这里的 KeyError 是合理的，而对于正在按文档命令操作的作者，它却没有提供有用的答案。
     """
     old = _write(_frame(range(3)), tmp_path / "old.parquet")
     new_frame = _frame(range(3)).drop("fold")
@@ -214,7 +206,7 @@ def test_a_replacement_with_no_fold_column_is_refused_and_says_what_to_do(tmp_pa
 
 
 def test_a_superseded_file_with_no_fold_column_has_nothing_to_record(tmp_path):
-    """The other side of the same check: no per-fold values existed to be carried across."""
+    """同一检查的另一面：旧产物本来就没有可沿用的逐 fold 值。"""
     old_frame = _frame(range(3)).drop("fold")
     write_artifact(old_frame, tmp_path / "old.parquet", keys=["symbol"], written_by="test")
     old = tmp_path / "old.parquet"

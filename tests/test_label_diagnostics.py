@@ -1,10 +1,6 @@
-"""Panel autocorrelation and effective sample size, against known answers.
+"""面板自相关与有效样本量，并与已知答案核对。
 
-Both statistics are cheap to compute wrongly in a way that looks plausible: an
-autocorrelation that silently pairs one entity's last row with the next entity's
-first, an effective sample size that returns the row count when the windows do not
-in fact overlap, and either one closing over a hole in the grid so that windows
-sharing nothing are counted as adjacent.
+这两项统计量都容易以低成本算错，而且错误结果看起来也合理：自相关可能会悄然将一个实体的最后一行与下一个实体的第一行配对；若窗口实际并不重叠，有效样本量却仍返回行数；二者也可能跨过网格缺口计算，导致毫无重叠的窗口被视为相邻。
 """
 
 from __future__ import annotations
@@ -45,9 +41,7 @@ def test_autocorrelation_of_a_repeating_series_is_one_at_the_period() -> None:
 
 
 def test_level_differences_between_entities_are_not_persistence() -> None:
-    """A is constant and B is constant at another level: there is no within-entity
-    variation, so there is no autocorrelation to report. Pooling raw values would
-    return 1.0 here, reading the cross-sectional level gap as persistence."""
+    """A 恒定，B 也恒定但处于另一水平：实体内部没有变化，因此没有可报告的自相关。若合并原始值，此处会返回 1.0，将横截面水平差异误读为持续性。"""
     frame = pl.DataFrame(
         {
             "symbol": ["A"] * 10 + ["B"] * 10,
@@ -61,13 +55,9 @@ def test_level_differences_between_entities_are_not_persistence() -> None:
 
 
 def test_a_one_session_horizon_loses_no_information() -> None:
-    """The case that fixes the convention.
+    """用于固定计算约定的情形。
 
-    A one-session forward return at t is built from the single return realised
-    between t and t+1, and the one at t+1 from the next. They share nothing, so
-    every label is fully unique and N_eff equals N. Treating a horizon-h label as
-    a closed bar interval [i, i+h] instead makes it span h+1 units, so consecutive
-    labels appear to share one even here, and this returns N/2.
+    t 时点的一时段前瞻收益由 t 至 t+1 之间实现的单期收益构成，而 t+1 时点的收益则取自下一期。二者没有重叠，因此每个标签完全独立，N_eff 等于 N。若将期限为 h 的标签视为闭区间 [i, i+h]，它就会覆盖 h+1 个单位；即使在此处，相邻标签看起来也会共享一个单位，计算结果便变为 N/2。
     """
     frame = _panel(n_per_symbol=50)
     rows, n_eff = effective_sample_size(frame, horizon=1, bar_col="bar")
@@ -89,21 +79,18 @@ def test_overlapping_windows_shrink_the_effective_count_toward_n_over_h() -> Non
 @pytest.mark.parametrize(
     ("n", "horizon", "expected"),
     [
-        # h=1: each label occupies one return interval and no two coincide, so every
-        # weight is 1.
+        # h=1：每个标签占用一个收益区间，且彼此不重叠，因此每个权重均为 1。
         (3, 1, 3.0),
-        # n=4, h=2: intervals [0,1], [1,2], [2,3], [3,4] over bars 0..4, so
-        # concurrency is (1, 2, 2, 2, 1) and the weights are (3/4, 1/2, 1/2, 3/4).
+        # n=4、h=2：柱 0..4 上的区间为 [0,1]、[1,2]、[2,3]、[3,4]，因此并发数为 (1, 2, 2, 2, 1)，权重为 (3/4, 1/2, 1/2, 3/4)。
         (4, 2, 2.5),
-        # n=5, h=3: weights (11/18, 7/18, 1/3, 7/18, 11/18).
+        # n=5、h=3：权重为 (11/18, 7/18, 1/3, 7/18, 11/18)。
         (5, 3, 7 / 3),
     ],
 )
 def test_effective_sample_size_matches_uniqueness_computed_by_hand(
     n: int, horizon: int, expected: float
 ) -> None:
-    """Pins both conventions at once: h intervals per label, and complete windows
-    at the boundary rather than endpoints truncated at the row count."""
+    """同时固定两项约定：每个标签覆盖 h 个区间；边界处只使用完整窗口，不将端点截断在行数范围内。"""
     frame = _panel(n_per_symbol=n, symbols=("A",))
     rows, n_eff = effective_sample_size(frame, horizon=horizon, bar_col="bar")
     assert rows == n
@@ -111,11 +98,9 @@ def test_effective_sample_size_matches_uniqueness_computed_by_hand(
 
 
 def test_the_anchor_bar_is_not_counted_as_consumed() -> None:
-    """Regression guard for the off-by-one this helper was built with.
+    """防止该辅助函数出现曾经存在的差一错误。
 
-    Counting the anchor makes a label span horizon + 1 units, which inflates the
-    apparent overlap by exactly one interval at every horizon and drives N_eff to
-    N/(h+1) instead of N/h.
+    若将锚点计入，标签就会覆盖 horizon + 1 个单位，使每个期限的表观重叠都恰好多一个区间，并将 N_eff 算成 N/(h+1)，而非 N/h。
     """
     n, horizon = 400, 4
     ev = np.arange(n)
@@ -126,10 +111,9 @@ def test_the_anchor_bar_is_not_counted_as_consumed() -> None:
 
 
 def _gapped_alternating(blocks: tuple[tuple[int, int], ...]) -> pl.DataFrame:
-    """One entity sampled on a grid with holes, valued +1/-1 by grid parity.
+    """一个实体按带缺口的网格采样，并根据网格奇偶性赋值 +1/-1。
 
-    *blocks* is a sequence of (first bar, length) runs, so the bars between two
-    runs are absent from the grid rather than absent from the data.
+    *blocks* 是由（首根柱、长度）区间组成的序列；因此两个区间之间的柱并不在网格中，而非仅仅缺失数据。
     """
     bars = [b for start, length in blocks for b in range(start, start + length)]
     return pl.DataFrame(
@@ -142,13 +126,9 @@ def _gapped_alternating(blocks: tuple[tuple[int, int], ...]) -> pl.DataFrame:
 
 
 def test_a_hole_in_the_grid_is_not_read_as_adjacency() -> None:
-    """The defect this argument exists to stop.
+    """说明本参数要阻止的缺陷。
 
-    The series alternates with grid parity, so its true lag-1 autocorrelation is
-    exactly -1. Every run here starts on an even bar, so pairing rows by their
-    position among the surviving rows joins the last row of one run to the first of
-    the next - two rows of the same parity - and reports persistence where the grid
-    says there is none.
+    序列随网格奇偶性而交替，因此真实的一阶滞后自相关恰为 -1。此处每个区间都从偶数柱开始；若按剩余行的位置配对，就会将一个区间的最后一行与下一区间的第一行连在一起——这两行奇偶性相同——于是会在网格表明不存在持续性的地方错误报告持续性。
     """
     frame = _gapped_alternating(((0, 3), (4, 3), (8, 3), (12, 3)))
     acf = panel_autocorrelation(frame, "x", max_lag=1, bar_col="bar")
@@ -156,13 +136,11 @@ def test_a_hole_in_the_grid_is_not_read_as_adjacency() -> None:
 
     positional = frame.with_columns(pl.int_range(pl.len()).over("symbol").alias("row"))
     spurious = panel_autocorrelation(positional, "x", max_lag=1, bar_col="row")[0]
-    assert spurious == pytest.approx(-4 / 7)  # three of the eleven pairs span a hole
+    assert spurious == pytest.approx(-4 / 7)  # 十一对中的三对跨越了网格缺口
 
 
 def test_labels_either_side_of_a_hole_do_not_overlap() -> None:
-    """Two runs far enough apart share no forward window, so the effective count is
-    twice one run's - not the smaller number that treating the six rows as six
-    consecutive bars returns."""
+    """两个区间相距足够远，不共享任何前瞻窗口，因此有效样本量应是单个区间的两倍；若将六行视为连续六柱，就会得到更小的数值。"""
     horizon = 3
     two_runs = _gapped_alternating(((0, 3), (10, 3)))
     one_run = _gapped_alternating(((0, 3),))
@@ -172,15 +150,15 @@ def test_labels_either_side_of_a_hole_do_not_overlap() -> None:
     assert n_eff == pytest.approx(
         2 * effective_sample_size(one_run, horizon=horizon, bar_col="bar")[1]
     )
-    assert n_eff == pytest.approx(10 / 3)  # 5/3 per run, computed by hand as above
+    assert n_eff == pytest.approx(10 / 3)  # 每个区间为 5/3，按上方方式手动计算得出
 
     positional = two_runs.with_columns(pl.int_range(pl.len()).over("symbol").alias("row"))
     contiguous = effective_sample_size(positional, horizon=horizon, bar_col="row")[1]
-    assert contiguous == pytest.approx(8 / 3)  # six consecutive bars, overlap overstated
+    assert contiguous == pytest.approx(8 / 3)  # 六根连续柱，重叠被高估
 
 
 def test_bars_are_taken_from_the_grid_regardless_of_row_order() -> None:
-    """The grid column, not the frame's order, decides what is adjacent."""
+    """由网格列而非数据帧行顺序决定哪些观测相邻。"""
     frame = _gapped_alternating(((0, 8),))
     shuffled = frame.sample(fraction=1.0, shuffle=True, seed=0)
     assert panel_autocorrelation(shuffled, "x", max_lag=2, bar_col="bar") == pytest.approx(
@@ -192,8 +170,7 @@ def test_bars_are_taken_from_the_grid_regardless_of_row_order() -> None:
 
 
 def test_effective_sample_size_is_computed_per_entity() -> None:
-    """One symbol of 2n rows carries less independent information than two of n:
-    concurrency stops at an entity boundary."""
+    """一个有 2n 行的标的所含独立信息少于两个各有 n 行的标的：并发计数不会跨越实体边界。"""
     horizon = 10
     one = _panel(n_per_symbol=200, symbols=("A",))
     two = _panel(n_per_symbol=100, symbols=("A", "B"))
@@ -206,15 +183,9 @@ def test_effective_sample_size_is_computed_per_entity() -> None:
 
 
 def test_effective_sample_size_sums_entities_in_a_fixed_order() -> None:
-    """The same frame returns the same float every call, to the last bit.
+    """相同的数据帧每次都应返回逐位相同的浮点结果。
 
-    `effective_sample_size` accumulates one float per entity, and adding floats is not
-    associative, so a total near a rounding boundary lands on either side of it depending
-    on the order the groups came back in. `sp500_options/02_labels` reported N_eff 39,746
-    on one production run and 39,747 on the next, from identical inputs and unchanged
-    label digests. Entities of deliberately unequal size make the summation order visible:
-    the exact total differs between permutations, so a run that fixes the order and a run
-    that does not cannot both satisfy the assertion below.
+    `effective_sample_size` 会为每个实体累加一个浮点数，而浮点加法不满足结合律，因此若总和接近舍入边界，结果会因分组返回顺序不同而落在边界两侧。`sp500_options/02_labels` 曾在输入完全相同、标签摘要也未变化的情况下，一次生产运行报告 N_eff 为 39,746，下一次则为 39,747。这里特意使用大小不等的实体，使求和顺序影响显现出来：不同排列的精确总和确实不同，因此固定顺序与不固定顺序的实现不可能同时满足下方断言。
     """
     sizes = [4000] + [7] * 120
     symbols = [f"S{i:03d}" for i in range(len(sizes))]
@@ -228,8 +199,7 @@ def test_effective_sample_size_sums_entities_in_a_fixed_order() -> None:
     for _ in range(4):
         assert effective_sample_size(frame, horizon=10, bar_col="bar") == first
 
-    # The fixed order is the order the entities appear in, so summing the per-entity
-    # results left to right in that order reproduces the total exactly.
+    # 固定顺序即实体出现的顺序；按该顺序从左到右累加各实体结果，就会精确复现总值。
     by_hand = 0.0
     for symbol in symbols:
         by_hand += effective_sample_size(

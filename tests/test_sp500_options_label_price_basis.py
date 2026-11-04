@@ -1,4 +1,4 @@
-"""Regression tests for the price bases used by the S&P 500 options labels."""
+"""针对标普 500 期权标签所用价格口径的回归测试。"""
 
 from __future__ import annotations
 
@@ -164,12 +164,9 @@ def test_vrp_rv_respects_splits_security_boundaries_and_segment_scale() -> None:
 
 
 def test_expiry_intrinsic_value_keeps_historical_close_basis() -> None:
-    """Settlement reads the unadjusted close, on the same basis as the listed strike.
+    """结算读取未复权收盘价，与挂牌行权价采用相同口径。
 
-    `adj_factor` is 4 here, so a label built from the split-adjusted close would price the
-    intrinsic value at a quarter of the strike's basis and report a profit where there is
-    a loss. Running the notebook's own `panel` assignments rather than a transcription of
-    them is what makes the check bind to the shipped formula.
+    此处 `adj_factor` 为 4；若用拆股复权收盘价构建标签，就会按行权价口径的四分之一计算内在价值，把亏损报告为盈利。运行笔记本自身的 `panel` 赋值语句，而非手工转写公式，才能使检查真正约束交付的公式。
     """
     expiration = date(2020, 8, 31)
     signal = date(2020, 8, 3)
@@ -218,12 +215,9 @@ def test_expiry_intrinsic_value_keeps_historical_close_basis() -> None:
 
 
 def test_rv_window_is_counted_on_the_market_calendar_not_on_quoted_rows() -> None:
-    """A session the market was open for and the stock missed must null the window.
+    """市场开市、但股票缺少报价的时段必须使窗口计算结果为空值。
 
-    Counting the window on the stock's own rows closes over the absence, so a 21-session
-    volatility spans 21 rows that cover more than 21 sessions and nothing says so. The
-    two symbols are what makes the check bind: `FULL` trades every session and keeps its
-    value on the session `GAPS` misses, so a fix that simply nulled more would fail here.
+    若按股票自身数据行计数，就会跨过缺失时段，使 21 时段波动率实际使用跨越超过 21 个时段的 21 行数据，却不说明这一点。两个标的共同约束此行为：`FULL` 每个时段都交易，在 `GAPS` 缺失的时段仍保留其数值；若只是把更多结果设为空值，这里便会失败。
     """
     dates = pl.date_range(pl.date(2020, 1, 1), pl.date(2020, 3, 20), eager=True)
     n, hole = len(dates), 30

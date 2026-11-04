@@ -14,37 +14,39 @@
 # ---
 
 # %% [markdown]
-# # Deep Learning for Portfolio Optimization
+# <a id="deep-learning-for-portfolio-optimization"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # 深度学习组合优化
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# **Docker 镜像**：`ml4t-gpu`
+#
+# > **建议使用 GPU**：本 notebook 使用 PyTorch/CUDA 训练模型。也可以在 CPU 上运行，
+# > 但训练可能会非常慢。若需使用 GPU 加速，请运行：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 17_portfolio_construction/11_dl_portfolio_allocation.py
 # > ```
 #
 #
-# This notebook implements end-to-end portfolio allocation using a neural network
-# that directly maximizes the portfolio Sharpe ratio - bypassing the predict-then-optimize
-# pipeline. The approach follows Zhang, Zohren & Roberts (2020).
+# 本 notebook 使用神经网络直接最大化组合 Sharpe 比率，实现端到端的组合配置，绕过“先预测、再优化”的流程。该方法遵循 Zhang、Zohren 和 Roberts（2020）。
 #
-# **Learning Objectives**:
-# - Build an LSTM portfolio network that outputs asset weights via softmax
-# - Implement a differentiable Sharpe ratio loss function
-# - Train on rolling windows and evaluate out-of-sample
-# - Compare against equal-weight and inverse-volatility baselines
-# - Assess cost sensitivity of the learned allocator
+# **学习目标**：
+# - 构建通过 softmax 输出资产权重的 LSTM 组合网络
+# - 实现可微的 Sharpe 比率损失函数
+# - 在滚动窗口上训练并进行样本外评估
+# - 与等权和逆波动率基线进行比较
+# - 评估学习型配置器对成本的敏感性
 #
-# **Book Reference**: Chapter 17, Section 17.8 (Deep learning for portfolio construction)
+# **书中对应内容**：第17章第17.8节（用于组合构建的深度学习）
 #
-# **Prerequisites**: `02_mean_variance_optimization`, `09_allocator_comparison`
+# **前置条件**：`02_mean_variance_optimization`、`09_allocator_comparison`
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""Deep Learning for Portfolio Optimization - train a differentiable Sharpe-maximizing neural network allocator."""
+"""使用深度学习进行组合优化，训练可微且以 Sharpe 最大化为目标的神经网络配置器。"""
 
 import os
 
@@ -61,17 +63,15 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill overrides for CI testing
-MAX_SYMBOLS = 0  # 0 = all (uses full ETF universe below)
+# 生产环境默认值；Papermill 会为 CI 测试覆盖这些值。
+MAX_SYMBOLS = 0  # 0 表示全部（使用下方完整 ETF 投资范围）
 N_EPOCHS = 200
-SEQ_LEN = 63  # ~3 months lookback
+SEQ_LEN = 63  # 回看约3个月
 HIDDEN_DIM = 64
 SEED = 42
 
 # %% [markdown]
-# One-way turnover counts half the absolute change for fully invested weights: a book that
-# sells one position entirely and buys another in its place has changed weights by two in
-# absolute terms and has traded once.
+# 对于总权重为1的组合，单边换手率按权重绝对变化总和的一半计算：如果完全卖出一个持仓并将资金全部投入另一个资产，权重绝对变化总和为2，对应一次完整交易。
 
 
 # %%
@@ -80,12 +80,11 @@ def one_way_turnover(delta):
 
 
 # %% [markdown]
-# ### Determinism
+# <a id="determinism"></a>
 #
-# Training a network twice on the same data gives the same weights only if every source of
-# randomness is pinned. `set_global_seeds` covers Python, NumPy and Torch; the two cuDNN
-# settings and the cuBLAS workspace variable below cover the GPU kernels, which otherwise
-# choose an algorithm by timing and so vary run to run.
+# ### 确定性
+#
+# 只有固定所有随机来源，在相同数据上重复训练网络才会得到相同权重。`set_global_seeds` 会固定 Python、NumPy 和 Torch 的随机状态；下方的两项 cuDNN 设置及 cuBLAS 工作区变量用于固定 GPU 内核，否则内核会按运行耗时选择算法，导致不同运行之间结果变化。
 
 # %%
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -95,17 +94,15 @@ set_global_seeds(SEED)
 torch.use_deterministic_algorithms(True, warn_only=True)
 torch.backends.cudnn.deterministic = True
 torch.backends.cudnn.benchmark = False
-os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"  # required for det. cuBLAS
+os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"  # cuBLAS 确定性设置所需。
 os.environ["PYTHONHASHSEED"] = str(SEED)
 
 # %% [markdown]
-# ## 2. Data: ETF Universe
+# <a id="2-data-etf-universe"></a>
 #
-# This notebook uses a smaller DL-friendly ETF subset (29 assets after the coverage
-# filter is applied below) rather than the 36-ETF protocol of `09_allocator_comparison`.
-# The reduced cross-section keeps the LSTM parameter count manageable and the training
-# run tractable on a single GPU while still spanning equities, fixed income, sector
-# rotation, and alternatives.
+# ## 2. 数据：ETF 投资范围
+#
+# 本 notebook 使用规模较小、适合深度学习的 ETF 子集（应用下方覆盖筛选后为29项资产），而非 `09_allocator_comparison` 中的36只 ETF 方案。缩小横截面可控制 LSTM 的参数数量，使训练在单块 GPU 上仍可完成，同时覆盖股票、固定收益、行业轮动和另类资产。
 
 # %%
 US_EQUITY = ["SPY", "QQQ", "IWM", "VTV", "VUG", "MDY"]
@@ -122,10 +119,11 @@ N_ASSETS = len(UNIVERSE)
 print(f"Universe: {N_ASSETS} ETFs")
 
 # %% [markdown]
-# ### Load the Price Panel
+# <a id="load-the-price-panel"></a>
 #
-# We keep Polars at the I/O boundary, then switch to pandas for the rolling
-# feature engineering and PyTorch tensor assembly used later in the notebook.
+# ### 加载价格面板
+#
+# 数据读写边界使用 Polars，之后切换到 pandas，完成本 notebook 后续所需的滚动特征工程和 PyTorch 张量组装。
 
 # %%
 etf_data = load_etfs()
@@ -140,7 +138,7 @@ prices = (
 )
 prices = prices[[c for c in UNIVERSE if c in prices.columns]]
 
-# Drop dates before most assets exist, then forward-fill small gaps
+# 移除大多数资产尚未上市的日期，再对较小的数据缺口向前填充。
 coverage_threshold = max(1, int(prices.shape[1] * 0.8))
 prices = prices.dropna(thresh=coverage_threshold)
 prices = prices.ffill()
@@ -152,20 +150,19 @@ print(f"Price panel: {prices.shape[0]} dates × {prices.shape[1]} assets")
 print(f"Date range: {prices.index[0]:%Y-%m-%d} to {prices.index[-1]:%Y-%m-%d}")
 
 # %% [markdown]
-# **Interpretation**: The coverage filter keeps the network in a common investable
-# panel instead of letting late-listed ETFs create spurious weight shifts.
+# **解读**：覆盖筛选使网络在共同的可投资面板上运行，避免上市较晚的 ETF 造成虚假的权重变化。
 
 # %% [markdown]
-# ## 3. Feature Engineering
+# <a id="3-feature-engineering"></a>
 #
-# Simple features: multi-horizon log returns and rolling volatility.
-# The key insight from Zhang & Zohren is that the network can learn
-# allocation directly from raw return features - no alpha prediction needed.
+# ## 3. 特征工程
+#
+# 使用简单特征：多周期对数收益和滚动波动率。Zhang 与 Zohren 的关键观点是，网络可以直接从原始收益特征中学习配置，无需预测 alpha。
 
 # %%
 returns = prices.pct_change().fillna(0.0)
 
-# Multi-horizon returns (1d, 5d, 21d, 63d)
+# 多周期收益（1日、5日、21日、63日）。
 HORIZONS = [1, 5, 21, 63]
 features_list = []
 for h in HORIZONS:
@@ -173,11 +170,11 @@ for h in HORIZONS:
     feat = feat.fillna(0.0)
     features_list.append(feat.values)
 
-# Rolling volatility (21d)
+# 滚动波动率（21日）。
 vol_21 = returns.rolling(21, min_periods=5).std().fillna(0.0)
 features_list.append(vol_21.values)
 
-# Stack: (T, N, F)
+# 堆叠后的形状：(T, N, F)。
 features = np.stack(features_list, axis=-1).astype(np.float32)
 N_FEATURES = features.shape[-1]
 
@@ -186,16 +183,17 @@ print(
 )
 
 # %% [markdown]
-# ## 4. Train/Validation/Test Split
+# <a id="4-trainvalidationtest-split"></a>
 #
-# Walk-forward: train on the first portion, validate to select best epoch,
-# test on the final unseen period.
+# ## 4. 训练/验证/测试集划分
+#
+# 采用向前滚动方式：在前段数据上训练，通过验证集选择最佳轮次，并在最后一段未见数据上测试。
 
 # %%
 dates = prices.index
 n_dates = len(dates)
 
-# 60% train, 20% val, 20% test
+# 训练集占60%，验证集占20%，测试集占20%。
 train_end = int(n_dates * 0.6)
 val_end = int(n_dates * 0.8)
 
@@ -209,27 +207,27 @@ print(
 print(f"Last realized-return date: {dates[-1]:%Y-%m-%d} (not a decision origin)")
 
 # %% [markdown]
-# **Interpretation**: The split preserves a strict walk-forward protocol: the test
-# period remains untouched during model fitting and epoch selection.
+# **解读**：该划分严格遵循向前滚动约定：模型拟合和轮次选择期间均不使用测试期数据。
 
 # %% [markdown]
-# ## 5. Dataset and DataLoader
+# <a id="5-dataset-and-dataloader"></a>
 #
-# Sliding windows of length `SEQ_LEN`. Each window produces features and
-# forward returns for the loss computation.
+# ## 5. 数据集与 DataLoader
+#
+# 每个滑动窗口的长度为 `SEQ_LEN`，并生成用于损失计算的特征和远期收益。
 
 # %%
 fwd_returns = returns.shift(-1).fillna(0.0).values.astype(np.float32)
 
 
 class PortfolioDataset(Dataset):
-    """Sliding window dataset for portfolio optimization."""
+    """用于组合优化的滑动窗口数据集。"""
 
     def __init__(self, features, fwd_returns, start_idx, end_idx, seq_len):
         self.features = features
         self.fwd_returns = fwd_returns
         self.seq_len = seq_len
-        # Valid starting positions: need seq_len days + 1 for forward return
+        # 有效起始位置：需包含 seq_len 天，并额外留出1天计算远期收益。
         self.indices = np.arange(
             max(start_idx, seq_len - 1),
             min(end_idx, len(features) - 1),
@@ -240,8 +238,8 @@ class PortfolioDataset(Dataset):
 
     def __getitem__(self, idx):
         t = self.indices[idx]
-        x = self.features[t - self.seq_len + 1 : t + 1]  # (L, N, F)
-        r = self.fwd_returns[t - self.seq_len + 1 : t + 1]  # (L, N)
+        x = self.features[t - self.seq_len + 1 : t + 1]  # 特征形状：(L, N, F)
+        r = self.fwd_returns[t - self.seq_len + 1 : t + 1]  # 收益形状：(L, N)
         return torch.from_numpy(x), torch.from_numpy(r)
 
 
@@ -260,16 +258,16 @@ val_loader = DataLoader(val_ds, batch_size=64, shuffle=False)
 test_loader = DataLoader(test_ds, batch_size=64, shuffle=False)
 
 # %% [markdown]
-# ## 6. LSTM Portfolio Network
+# <a id="6-lstm-portfolio-network"></a>
 #
-# The architecture is minimal: features pass through an LSTM, and a linear head
-# plus softmax produces long-only portfolio weights. The softmax constraint
-# ensures weights sum to 1 and are non-negative.
+# ## 6. LSTM 组合网络
+#
+# 网络结构精简：特征经过 LSTM 后，由线性输出层和 softmax 生成仅做多的组合权重。softmax 约束可确保权重非负且总和为1。
 
 
 # %%
 class LSTMPortfolioNet(nn.Module):
-    """LSTM that outputs long-only portfolio weights via softmax."""
+    """通过 softmax 输出仅做多组合权重的 LSTM。"""
 
     def __init__(self, n_features, n_assets, hidden_dim):
         super().__init__()
@@ -283,7 +281,7 @@ class LSTMPortfolioNet(nn.Module):
         self.head = nn.Linear(hidden_dim, n_assets)
 
     def forward(self, x):
-        # x: (B, T, N, F) -> flatten asset×feature dimension
+        # x: (B, T, N, F) -> 展平资产×特征维度
         b, t, n, f = x.shape
         x_flat = x.reshape(b, t, n * f)
         h, _ = self.lstm(x_flat)
@@ -297,33 +295,34 @@ n_params = sum(p.numel() for p in model.parameters())
 print(f"Model parameters: {n_params:,}")
 
 # %% [markdown]
-# ## 7. Differentiable Sharpe Ratio Loss
+# <a id="7-differentiable-sharpe-ratio-loss"></a>
 #
-# The core innovation: instead of predicting returns and then optimizing,
-# we directly maximize the portfolio Sharpe ratio through backpropagation.
+# ## 7. 可微 Sharpe 比率损失
+#
+# 核心创新在于：不再先预测收益再进行优化，而是通过反向传播直接最大化组合 Sharpe 比率。
 #
 # $$\mathcal{L} = -\frac{\sqrt{252} \cdot \bar{r}_p}{\sqrt{\text{Var}(r_p) + \epsilon}}$$
 #
-# where $r_p = \sum_i w_i \cdot r_i$ is the portfolio return at each step.
+# 其中，$r_p = \sum_i w_i \cdot r_i$ 表示每一步的组合收益。
 
 
 # %%
 def differentiable_sharpe_loss(weights, fwd_returns, annualization=252.0, eps=1e-8):
-    """Negative Sharpe ratio of the portfolio return series.
+    """组合收益序列的负 Sharpe 比率。
 
-    Parameters
+    参数
     ----------
-    weights : (B, T, N) portfolio weights (sum to 1 per timestep)
-    fwd_returns : (B, T, N) forward asset returns
+    weights : (B, T, N) 组合权重（每个时间步的权重之和为1）
+    fwd_returns : (B, T, N) 资产远期收益
 
-    Returns
+    返回值
     -------
-    Scalar loss (negative Sharpe).
+    标量损失（负 Sharpe 比率）。
     """
-    # Portfolio returns: weighted sum across assets
-    port_returns = (weights[:, -1, :] * fwd_returns[:, -1, :]).sum(dim=-1)  # one per decision date
+    # 组合收益：按权重对各资产收益加权求和。
+    port_returns = (weights[:, -1, :] * fwd_returns[:, -1, :]).sum(dim=-1)  # 每个决策日对应一个收益值
 
-    # Pool one final decision return per window across the batch
+    # 在批次中汇总每个窗口最后一个决策时点的收益。
     r = port_returns.reshape(-1)
     mu = r.mean()
     var = r.var(unbiased=False)
@@ -332,29 +331,35 @@ def differentiable_sharpe_loss(weights, fwd_returns, annualization=252.0, eps=1e
 
 
 # %% [markdown]
-# ## 8. Training Loop
+# <a id="8-training-loop"></a>
+#
+# ## 8. 训练循环
 
 # %%
 optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-5)
 scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=N_EPOCHS)
 
 # %% [markdown]
-# ### Sharpe Utility
+# <a id="sharpe-utility"></a>
+#
+# ### Sharpe 工具函数
 
 
 # %%
 def annualized_sharpe(returns_tensor, annualization=252.0):
-    """Annualized Sharpe for a 1D return tensor."""
+    """计算一维收益张量的年化 Sharpe 比率。"""
     return float((annualization**0.5) * returns_tensor.mean() / (returns_tensor.std() + 1e-8))
 
 
 # %% [markdown]
-# ### One-Epoch Update
+# <a id="one-epoch-update"></a>
+#
+# ### 单轮更新
 
 
 # %%
 def train_one_epoch(train_loader, model, optimizer):
-    """Run one training epoch and return annualized Sharpe."""
+    """运行一个训练轮次并返回年化 Sharpe 比率。"""
     model.train()
     epoch_returns = []
     for x_batch, r_batch in train_loader:
@@ -377,12 +382,14 @@ def train_one_epoch(train_loader, model, optimizer):
 
 
 # %% [markdown]
-# ### Validation Pass
+# <a id="validation-pass"></a>
+#
+# ### 验证集评估
 
 
 # %%
 def evaluate_sharpe(loader, model):
-    """Evaluate annualized Sharpe on validation or test windows."""
+    """在验证窗口或测试窗口上评估年化 Sharpe 比率。"""
     model.eval()
     eval_returns = []
     with torch.no_grad():
@@ -424,7 +431,9 @@ if best_state is None:
 print(f"Best validation Sharpe: {best_val_sharpe:.3f}")
 
 # %% [markdown]
-# ## 9. Training Diagnostics
+# <a id="9-training-diagnostics"></a>
+#
+# ## 9. 训练诊断
 
 # %%
 fig, ax = plt.subplots(figsize=(10, 5))
@@ -441,39 +450,33 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The two curves are measured differently, and the difference is worth knowing before reading a
-# gap between them. `train_one_epoch` runs the whole training window as one batch, records the
-# portfolio returns from that forward pass, and then takes the optimizer step; the training
-# Sharpe plotted for an epoch is therefore the weights *before* that epoch's update, scored on
-# the training window. `evaluate_sharpe` runs after the step, on the validation window, with the
-# weights frozen. Two things separate the curves - the window and one update - so a gap between
-# them is not a clean measure of generalization on its own.
+# 在解读两条曲线的差距前，需要了解它们的测量方式不同。`train_one_epoch` 将整个训练窗口作为一个批次运行，记录前向计算得到的组合收益，然后执行优化器更新；因此，每轮绘制的训练 Sharpe 使用的是该轮更新前的权重，并在训练窗口上计算。`evaluate_sharpe` 则在更新之后使用固定权重，在验证窗口上计算。两条曲线之间同时存在窗口和一次更新这两项差异，所以曲线差距本身并不能单独、准确地衡量泛化能力。
 #
-# What the pair is for is the shape over epochs. A training curve that keeps rising while the
-# validation curve flattens or turns down is the standard signal that further steps are fitting
-# the training window, and the checkpoint kept is the one at the validation peak rather than the
-# one at the last epoch.
+# 这两条曲线主要用于观察随训练轮次变化的形态。如果训练曲线持续上升，而验证曲线趋平或回落，通常说明后续训练仍在拟合训练窗口；此时应保留验证表现达到峰值时的检查点，而不是最后一轮的检查点。
 
 # %% [markdown]
-# ## 10. Out-of-Sample Evaluation
+# <a id="10-out-of-sample-evaluation"></a>
 #
-# Load best model and compute test-period portfolio returns.
-# Compare with equal-weight and inverse-volatility baselines.
+# ## 10. 样本外评估
+#
+# 加载最佳模型并计算测试期组合收益。
+# 与等权和逆波动率基线进行比较。
 
 # %%
 model.load_state_dict(best_state)
 model.eval()
 
 # %% [markdown]
-# ### Daily Return Extraction Helper
+# <a id="daily-return-extraction-helper"></a>
 #
-# We evaluate each method on the same test windows by extracting the final step return from
-# each sliding sequence.
+# ### 提取日收益的辅助函数
+#
+# 从每个滑动序列中提取最后一步收益，使各方法在相同测试窗口上接受评估。
 
 
 # %%
 def compute_portfolio_returns(loader, model_fn):
-    """Compute daily portfolio returns from a loader."""
+    """根据数据加载器计算每日组合收益。"""
     all_returns = []
     with torch.no_grad():
         for x_batch, r_batch in loader:
@@ -481,16 +484,18 @@ def compute_portfolio_returns(loader, model_fn):
             r_batch = r_batch.to(DEVICE)
             w = model_fn(x_batch)
             port_r = (w * r_batch).sum(dim=-1)
-            # Take last timestep per window (non-overlapping returns)
+            # 取每个窗口的最后一个时间步（收益不重叠）。
             all_returns.append(port_r[:, -1].cpu().numpy())
     return np.concatenate(all_returns)
 
 
-# LSTM portfolio
+# LSTM 组合收益。
 lstm_returns = compute_portfolio_returns(test_loader, model)
 
 # %% [markdown]
-# ### Equal-Weight Baseline
+# <a id="equal-weight-baseline"></a>
+#
+# ### 等权基线
 
 
 # %%
@@ -502,12 +507,14 @@ def equal_weight_fn(x):
 ew_returns = compute_portfolio_returns(test_loader, equal_weight_fn)
 
 # %% [markdown]
-# ### Inverse-Volatility Baseline
+# <a id="inverse-volatility-baseline"></a>
+#
+# ### 逆波动率基线
 
 
 # %%
 def inv_vol_fn(x):
-    # Use rolling vol from the last feature channel
+    # 使用最后一个特征通道中的滚动波动率。
     vol = x[:, :, :, -1].clamp(min=1e-6)  # (B, T, N)
     inv_vol = 1.0 / vol
     return inv_vol / inv_vol.sum(dim=-1, keepdim=True)
@@ -516,12 +523,14 @@ def inv_vol_fn(x):
 iv_returns = compute_portfolio_returns(test_loader, inv_vol_fn)
 
 # %% [markdown]
-# ### Performance Comparison
+# <a id="performance-comparison"></a>
+#
+# ### 表现比较
 
 
 # %%
 def compute_metrics(returns, name, ann_factor=252.0):
-    """Compute portfolio performance metrics."""
+    """计算组合表现指标。"""
     r = pd.Series(returns)
     mu = r.mean() * ann_factor
     vol = r.std() * np.sqrt(ann_factor)
@@ -547,20 +556,14 @@ results = pd.DataFrame(
 results
 
 # %% [markdown]
-# Read the four columns together rather than ranking on the Sharpe column. The loss the network
-# minimized is the negative Sharpe ratio of its own training window, so the training objective
-# and the evaluation metric are the same quantity measured on different dates - which makes the
-# gap between them a statement about generalization and nothing else.
+# 应结合四列指标一并解读，不要只按 Sharpe 列排名。网络最小化的损失是其训练窗口上的负 Sharpe 比率，因此训练目标与评估指标是同一度量在不同日期上的结果；两者之间的差距只反映泛化表现。
 #
-# The comparison that matters is against the two baselines, because of how little each has to
-# estimate. Equal weight estimates nothing at all. Inverse volatility estimates one number per
-# asset, a rolling 21-session standard deviation, and no expected return and no correlation - so
-# it is exposed to sampling error, but only in the input that is easiest to measure. A learned
-# allocator estimates a whole policy from the same history, and it has to beat both of them to
-# have earned that. The table says whether it did on these dates.
+# 更重要的比较对象是两个基线，因为它们需要估计的内容很少。等权方法不需要估计任何参数。逆波动率方法为每项资产估计一个数值，即滚动21个交易时段的标准差，不估计预期收益或相关性；因此它会受到抽样误差影响，但误差只涉及最容易测量的输入。学习型配置器则根据相同历史数据估计一整套策略；只有胜过这两个基线，才算证明这种复杂度有所回报。表格展示了它在这些日期上的结果。
 
 # %% [markdown]
-# ### Equity Curves
+# <a id="equity-curves"></a>
+#
+# ### 净值曲线
 
 # %%
 fig, ax = plt.subplots(figsize=(10, 5))
@@ -581,17 +584,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Trading implication**: If the LSTM curve only tracks heuristic baselines, a simpler allocator
-# is preferable due to lower implementation and monitoring risk.
+# **交易层面的含义**：如果 LSTM 曲线只是跟随启发式基线，更简单的配置方法更可取，因为其实现和监控风险较低。
 
 # %% [markdown]
-# ## 11. Weight Analysis
+# <a id="11-weight-analysis"></a>
 #
-# Examine the learned allocation: how concentrated are the positions,
-# and which assets dominate?
+# ## 11. 权重分析
+#
+# 检查学习得到的配置：持仓有多集中，哪些资产占主导？
 
 # %%
-# Collect weights on test set
+# 收集测试集上的权重。
 all_weights = []
 model.eval()
 with torch.no_grad():
@@ -602,7 +605,7 @@ with torch.no_grad():
 
 test_weights = np.concatenate(all_weights, axis=0)
 
-# Average allocation
+# 平均配置权重。
 avg_weights = pd.Series(test_weights.mean(axis=0), index=UNIVERSE).sort_values(ascending=False)
 
 fig, ax = plt.subplots(figsize=(12, 5))
@@ -622,14 +625,15 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: Persistent concentration in a small subset of ETFs indicates the model is learning
-# a structural allocation bias rather than purely time-varying tactical tilts.
+# **发现**：如果模型持续集中持有少数 ETF，说明它学到的是结构性的配置偏向，而不只是随时间变化的战术倾斜。
 
 # %% [markdown]
-# ### Weight Concentration Over Time
+# <a id="weight-concentration-over-time"></a>
+#
+# ### 权重集中度随时间的变化
 
 # %%
-# Herfindahl index (concentration measure)
+# 赫芬达尔指数（集中度指标）。
 hhi = (test_weights**2).sum(axis=1)
 
 fig, ax = plt.subplots(figsize=(10, 4))
@@ -650,63 +654,44 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Trading implication**: Higher concentration (HHI above equal-weight baseline) raises
-# idiosyncratic drawdown risk and should be paired with exposure constraints in production.
+# **交易层面的含义**：较高的集中度（HHI 高于等权基线）会增加特质性回撤风险，在实际部署中应配合敞口约束。
 
 # %% [markdown]
-# ## 12. Realized Turnover (Sanity Check)
+# <a id="12-realized-turnover-sanity-check"></a>
 #
-# The training objective is a pure Sharpe loss with no turnover penalty (see
-# Takeaway 3), so realized turnover is an emergent property the loss does not
-# control. A full cost-grid sensitivity is deferred to Chapter 18; this notebook
-# reports realized turnover only as a sanity check on the magnitude of trading
-# the model implies.
+# ## 12. 实际换手率（合理性检查）
+#
+# 训练目标是纯 Sharpe 损失，没有换手惩罚（参见要点3），因此实际换手率是损失函数无法控制的涌现属性。完整的成本网格敏感性分析留待第18章；本 notebook 只报告实际换手率，用于检查模型所隐含交易规模是否合理。
 
 # %%
-# Mean per-rebalance Σ|Δw| across consecutive test-period weight vectors
+# 对测试期相邻权重向量之间的每次再平衡，计算 Σ|Δw| 的平均值。
 turnover = np.abs(np.diff(test_weights, axis=0)).sum(axis=1)
 avg_turnover = float(one_way_turnover(np.diff(test_weights, axis=0)).mean())
 print(f"Realized one-way turnover (0.5 × mean Σ|Δw|): {avg_turnover:.4f}")
 print(f"Realized one-way turnover (bps-equivalent): {avg_turnover * 10_000:.1f} bps")
 
 # %% [markdown]
-# **Interpretation**: Turnover is the bridge from apparent model edge to live
-# deployability. The number above is reported in raw weight-change units and as a
-# bps-equivalent one-way trade size; Chapter 18 attaches an explicit cost model and
-# compares the deployable Sharpe of this allocator against the simpler baselines.
+# **解读**：换手率连接了表面上的模型优势与实盘可部署性。上方数值以权重变化的原始单位和等价的单边交易基点表示；第18章将加入明确的成本模型，并比较该配置器与较简单基线的可部署 Sharpe。
 
 # %% [markdown] tags=["results"]
-# ### What this run produced
+# <a id="what-this-run-produced"></a>
 #
-# Three rows, one test window, three allocators over the same dates and the same funds. The LSTM
-# row is the one the network produced; the other two need no fitting at all and are what its
-# added machinery has to beat.
+# ### 本次运行的结果
 #
-# Two numbers below the table qualify it. The concentration series says how far from equal weight
-# the network chose to sit, which is what its return and volatility are bought with, and the
-# realized turnover says how much trading the weights imply. Neither the training loss nor this
-# table charges for that trading: Chapter 18 does, and until it is charged the Sharpe column is
-# a paper figure.
+# 三行结果、一个测试窗口、三种配置方法；它们使用相同日期和相同基金。LSTM 这一行是网络产生的结果；另外两种方法完全无需拟合，网络增加的复杂机制必须胜过它们。
+#
+# 表格下方的两个数值为结果补充了背景。集中度序列显示网络选择的权重偏离等权配置的程度，这种偏离换来了相应的收益和波动率；实际换手率则显示这些权重意味着多少交易。训练损失和此表都没有计入这些交易成本，第18章会计入；在计入成本之前，Sharpe 列只是纸面结果。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **End-to-end optimization removes a step, not the estimation problem.** The network never
-#    forecasts a return, so there is no prediction to be wrong; what it estimates instead is the
-#    allocation directly, from the same noisy history, and the comparison against equal weight and
-#    inverse volatility is what says whether that trade paid on this universe.
-# 2. **The loss is the contribution, not the architecture.** An LSTM with one layer and a linear
-#    head is the smallest network that can read a sequence, and it is deliberately small: what
-#    makes the method work is that the Sharpe ratio is differentiable in the weights, so
-#    backpropagation can optimize it directly.
-# 3. **Realized turnover is computed from half the absolute weight change**: cost
-#    stress lives in Ch18, but the LSTM trained without an explicit cost-aware
-#    loss can produce substantial turnover; comparable baselines are not claimed here.
-# 4. **Interpretability tradeoff**: Unlike predict-then-optimize, you cannot
-#    separately diagnose signal failure vs allocation failure.
+# ## 要点总结
 #
-# **Next**: `12_vlstm_portfolio` introduces a TFT-style variable-selection block
-# in front of the LSTM encoder; `13_deepm_regime_robust` then adds the SoftMin
-# regime-robust loss and macro graph prior on top of that pipeline.
+# 1. **端到端优化省去一个步骤，却没有消除估计问题。** 网络不预测收益，因此不存在预测错误；它改为直接从同一段含噪历史数据中估计配置。与等权和逆波动率方法的比较，才会说明在这一投资范围中这种取舍是否值得。
+# 2. **方法的关键在损失函数，而非网络结构。** 只有一层 LSTM 和线性输出层的网络，是能够处理序列的最小结构，因此这里刻意保持精简。该方法得以成立，是因为 Sharpe 比率关于权重可微，反向传播因而可以直接对其优化。
+# 3. **实际换手率按权重绝对变化的一半计算**：成本压力测试安排在第18章；但未使用显式成本感知损失训练的 LSTM 可能产生大量换手。本节未提供与之可比的基线换手率数据。
+# 4. **可解释性方面的取舍**：与“先预测、再优化”的方法不同，这里无法分别诊断信号失效和配置失效。
 #
-# **Book**: Section 17.8 discusses the two-stage against end-to-end trade-off.
+# **下一步**：`12_vlstm_portfolio` 会在 LSTM 编码器前加入 TFT 风格的变量选择模块；随后 `13_deepm_regime_robust` 会在此流程上加入 SoftMin 状态稳健损失和宏观图先验。
+#
+# **书中对应内容**：第17.8节讨论两阶段方法与端到端方法之间的取舍。

@@ -14,44 +14,44 @@
 # ---
 
 # %% [markdown]
-# # Futures Backtesting with Contract Specifications
+# <a id="futures-backtesting-with-contract-specifications"></a>
 #
-# **Docker image**: `ml4t`
+# # 根据合约规格进行期货回测
 #
-# This notebook introduces futures-specific backtesting mechanics using the
-# **ml4t-backtest** engine. Every date it reports was also used to build the rule, so nothing
-# here is an out-of-sample estimate, and the roll handling is illustrative rather than
-# deployable.
+# **Docker 镜像**：`ml4t`
 #
-# | Aspect | Equities | Futures |
-# |--------|----------|---------|
-# | **P&L Formula** | (exit - entry) × qty | (exit - entry) × qty × **multiplier** |
-# | **Costs** | % of trade value | **$ per contract** (fixed) |
-# | **Sessions** | Market hours (9:30-4 ET) | **Overnight sessions** (e.g., 5 PM CT) |
-# | **Long-Short** | Short selling requires borrowing | No stock loan; both legs require margin |
-# | **Position Sizing** | Shares × price | Contracts × price × **multiplier** |
+# 本 notebook 使用 **ml4t-backtest** 引擎介绍期货专属的回测机制。报告中的每个日期都曾用于构建策略规则，因此这里没有样本外估计；换月处理仅作示例，并不能直接用于实盘部署。
 #
-# **Learning Objectives:**
-# 1. Define `ContractSpec` and understand how multipliers convert points to dollars
-# 2. Size positions correctly using notional value (price × multiplier)
-# 3. Implement a long-short momentum strategy (natural for futures)
-# 4. Compare per-contract vs percentage-based costs
-# 5. Analyze sector attribution across diversified asset classes
+# | 方面 | 股票 | 期货 |
+# |------|------|------|
+# | **盈亏公式** | (exit - entry) × qty | (exit - entry) × qty × **multiplier** |
+# | **成本** | 成交金额的百分比 | **每份合约固定美元费用** |
+# | **交易时段** | 市场交易时段（9:30-4 ET） | **夜盘时段**（例如 5 PM CT） |
+# | **多空交易** | 卖空需要借入股票 | 无需借入股票；多空两腿都需要保证金 |
+# | **仓位规模** | 股数 × 价格 | 合约数 × 价格 × **multiplier** |
 #
-# **Book Reference:** Chapter 16, Sections 16.2-16.3 - trading protocol and
-# event-driven validation.
+# **学习目标**：
+# 1. 定义 `ContractSpec`，并理解乘数如何将点数转换为美元盈亏。
+# 2. 使用名义金额（价格 × 乘数）正确确定仓位规模。
+# 3. 实现多空动量策略（这类策略很适合期货）。
+# 4. 比较按合约收费与按百分比收费的成本。
+# 5. 分析多元资产类别中的行业盈亏归因。
 #
-# **Prerequisites:**
-# - Ch2 NB 04 ([`04_cme_futures_eda`](../02_financial_data_universe/04_cme_futures_eda.ipynb)): CME data structure
-# - Ch2 NB 05 ([`05_futures_session_aggregation`](../02_financial_data_universe/05_futures_session_aggregation.ipynb)): Session boundaries (4 PM CT)
-# - Ch2 NB 06 ([`06_futures_continuous`](../02_financial_data_universe/06_futures_continuous.ipynb)): Continuous contract construction
-# - Ch16 NB 01-03: Backtesting first principles and ml4t-backtest basics
+# **教材参考**：第 16 章第 16.2–16.3 节，交易协议和事件驱动验证。
+#
+# **预备条件**：
+# - 第 2 章 NB 04（[`04_cme_futures_eda`](../02_financial_data_universe/04_cme_futures_eda.ipynb)）：CME 数据结构。
+# - 第 2 章 NB 05（[`05_futures_session_aggregation`](../02_financial_data_universe/05_futures_session_aggregation.ipynb)）：交易时段边界（4 PM CT）。
+# - 第 2 章 NB 06（[`06_futures_continuous`](../02_financial_data_universe/06_futures_continuous.ipynb)）：连续合约构造。
+# - 第 16 章 NB 01–03：回测基本原理和 ml4t-backtest 基础。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Futures backtesting with multiplier-aware simulation in ml4t-backtest."""
+"""使用乘数感知模拟在 ml4t-backtest 中进行期货回测。"""
 
 from pathlib import Path
 
@@ -61,8 +61,8 @@ import polars as pl
 import yaml
 from IPython.display import Markdown, display
 
-# Data loading
-# ml4t-backtest imports
+# 数据加载。
+# 导入 ml4t-backtest。
 from ml4t.backtest import (
     AssetClass,
     BacktestConfig,
@@ -80,39 +80,37 @@ from utils.paths import REPO_ROOT
 from utils.style import COLOR_CYCLER, COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides after this cell
+# 生产默认值；Papermill 会在此单元后注入覆盖参数。
 START_DATE = "2018-01-01"
 END_DATE = "2024-01-01"
 INITIAL_CASH = 10_000_000
-LOOKBACK = 63  # ~3 months momentum lookback
-REBALANCE_EVERY = 21  # ~monthly rebalance (trading days)
-LONG_N = 2  # Long top 2 by momentum
-SHORT_N = 2  # Short bottom 2 by momentum
+LOOKBACK = 63  # 动量回看期约 3 个月。
+REBALANCE_EVERY = 21  # 约每月再平衡一次（以交易日计）。
+LONG_N = 2  # 做多动量排名前 2 的产品。
+SHORT_N = 2  # 做空动量排名后 2 的产品。
 RUN_FULL_UNIVERSE = True
 
 
 # %%
 def format_usd(value: float) -> str:
-    """Format signed dollar values with the sign before the currency symbol."""
+    """格式化带符号的美元金额，使负号位于货币符号之前。"""
     sign = "-" if value < 0 else ""
     return f"{sign}${abs(value):,.0f}"
 
 
 # %%
-# Six demo products - one per sector
+# 六个演示产品，每个行业一个。
 PRODUCTS = ["ES", "CL", "GC", "ZN", "6E", "ZC"]
 
 # %% [markdown]
-# Contract specifications are current static metadata. The margin percentages in the YAML are
-# anchored to 2025-12-31 prices and a 2026-05-16 CME rates snapshot; the simulation applies them
-# across 2018-2023 and does not model historical specification or margin changes.
+# 合约规格是当前静态元数据。YAML 中的保证金比例依据 2025-12-31 的价格和 2026-05-16 的 CME 利率快照确定；模拟将其应用于 2018–2023 年，但不模拟历史合约规格或保证金变化。
 
 # %%
 SPECS_PATH = REPO_ROOT / "data" / "futures" / "market" / "futures_specs.yaml"
 
 
 def load_contract_specs_from_yaml(yaml_path: Path) -> dict[str, ContractSpec]:
-    """Load point-value multipliers and margin percentages from the futures specification."""
+    """从期货规格文件中加载点值乘数和保证金比例。"""
     with yaml_path.open() as file:
         raw = yaml.safe_load(file)
 
@@ -136,11 +134,11 @@ FULL_SPECS = load_contract_specs_from_yaml(SPECS_PATH)
 DEMO_SPECS = {product: FULL_SPECS[product] for product in PRODUCTS}
 
 # %% [markdown]
-# ## 1. Load CME Futures Data
+# <a id="1-load-cme-futures-data"></a>
 #
-# We load session-aligned daily bars via `load_cme_futures()`. These bars use
-# **4 PM CT session boundaries** (not midnight UTC) - see Ch2 NB 05 for the
-# aggregation methodology that converts hourly Databento bars to daily sessions.
+# ## 1. 加载 CME 期货数据
+#
+# 使用 `load_cme_futures()` 加载按交易时段对齐的日线数据。这些日线以**中部时间下午 4 点为交易时段边界**（而非 UTC 午夜）；将 Databento 小时线聚合为日线时段的方法见第 2 章 NB 05。
 
 # %%
 cme_data = load_cme_futures(products=PRODUCTS, tenors=[0], start_date=START_DATE, end_date=END_DATE)
@@ -160,21 +158,21 @@ print(f"Date range: {cme_data['session_date'].min()} to {cme_data['session_date'
 print(f"Products: {sorted(cme_data['product'].unique().to_list())}")
 
 # %% [markdown]
-# Sample of the loaded session-daily bars (first six rows):
+# 已加载的交易时段日线样本（前六行）：
 
 # %%
 cme_data.head(6)
 
 # %% [markdown]
-# ## 2. Contract Specifications - Why Multipliers Matter
+# <a id="2-contract-specifications---why-multipliers-matter"></a>
 #
-# Each futures contract has a **multiplier** (point value) that converts price
-# changes to dollar P&L:
+# ## 2. 合约规格——乘数为何重要
+#
+# 每份期货合约都有一个**乘数**（点值），用于将价格变化换算为美元盈亏：
 #
 # $$\text{P\&L} = (\text{exit} - \text{entry}) \times \text{qty} \times \textbf{multiplier}$$
 #
-# Omitting the multiplier understates or overstates dollar P&L whenever the point value differs
-# from one. The table below computes the effect from the current contract specifications.
+# 只要点值不等于 1，省略乘数就会低估或高估美元盈亏。下表根据当前合约规格计算其影响。
 
 # %%
 spec_rows = []
@@ -192,13 +190,13 @@ for product in PRODUCTS:
 pl.DataFrame(spec_rows)
 
 # %% [markdown]
-# Multiplier range and approximate notional value per contract:
+# 乘数范围及每份合约的近似名义金额：
 
 # %%
 notional_rows = []
 for product in PRODUCTS:
     spec = DEMO_SPECS[product]
-    # Notional uses the contemporaneous traded level, not the ratio-adjusted history.
+    # 名义金额使用同期成交价，而非比率调整后的历史价格。
     last_price = cme_data.filter(pl.col("product") == product)["raw_close"][-1]
     notional_rows.append(
         {
@@ -211,18 +209,16 @@ for product in PRODUCTS:
 pl.DataFrame(notional_rows)
 
 # %% [markdown]
-# **P&L error without contract multipliers.** A representative price move is
-# repriced as if every contract had multiplier = 1. The "correct" column shows
-# actual dollar P&L per contract; the error grows with the multiplier.
+# **未使用合约乘数时的 P&L 误差。**将一个有代表性的价格变化重新估值，假设每份合约的 multiplier = 1。“correct”列显示每份合约实际的美元盈亏；乘数越大，误差也越大。
 
 # %%
 examples = [
-    ("ES", 10.0),  # 10 S&P index points
-    ("CL", 0.50),  # 50 cents per barrel
-    ("GC", 5.0),  # $5 per ounce
-    ("ZN", 0.5),  # half a point
-    ("6E", 0.0010),  # 10 pips
-    ("ZC", 2.0),  # 2 cents per bushel
+    ("ES", 10.0),  # 10 个标普指数点。
+    ("CL", 0.50),  # 每桶 50 美分。
+    ("GC", 5.0),  # 每盎司 5 美元。
+    ("ZN", 0.5),  # 半个点。
+    ("6E", 0.0010),  # 10 pips。
+    ("ZC", 2.0),  # 每蒲式耳 2 美分。
 ]
 error_rows = []
 for product, move in examples:
@@ -239,7 +235,7 @@ for product, move in examples:
 pl.DataFrame(error_rows)
 
 # %%
-# Visualize multiplier range across products
+# 可视化各产品乘数的范围。
 fig = go.Figure()
 fig.add_trace(
     go.Bar(
@@ -270,17 +266,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Prepare Data for DataFeed
+# <a id="3-prepare-data-for-datafeed"></a>
 #
-# The ml4t-backtest `DataFeed` requires: `timestamp` (Datetime), `symbol`,
-# `open`, `high`, `low`, `close`, `volume`. CME data keeps the canonical `product` identifier; the
-# feed-boundary alias to `symbol` is required by the generic engine. The timestamp is a session
-# label for a 4 PM CT close, not a midnight observation.
+# ## 3. 为 DataFeed 准备数据
 #
-# This example uses ratio-adjusted continuous OHLC for signals and engine marks, while the raw
-# front-contract close determines contract counts. That avoids splice jumps in momentum but does
-# not represent explicit rolls. The reported dollar P&L is a continuous-series research
-# approximation that excludes roll orders, roll costs, and contract-specific fill history.
+# ml4t-backtest 的 `DataFeed` 需要以下字段：`timestamp`（Datetime）、`symbol`、`open`、`high`、`low`、`close`、`volume`。CME 数据保留规范的 `product` 标识符；在馈送边界处将其别名映射为 `symbol`，是通用引擎所需的格式。时间戳表示中部时间下午 4 点收盘对应的交易时段标签，而非午夜时点的观测。
+#
+# 本示例使用比率调整后的连续合约 OHLC 计算信号和引擎估值，同时使用原始近月合约收盘价确定合约数量。这样可以避免动量序列出现拼接跳变，但并不代表显式换月。报告的美元 P&L 是基于连续序列的研究近似值，不包含换月订单、换月成本或合约级成交历史。
 
 # %%
 feed_source = cme_data.with_columns(
@@ -313,32 +305,33 @@ print(f"Schema: {dict(prices_df.schema)}")
 print(f"Detected ratio-adjustment transitions in the demo panel: {roll_transitions:,}")
 
 # %% [markdown]
-# Sample DataFeed bar (first timestamp, all assets):
+# DataFeed 行样例（第一个时间戳，所有资产）：
 
 # %%
 first_ts = prices_df["timestamp"][0]
 prices_df.filter(pl.col("timestamp") == first_ts)
 
 # %% [markdown]
-# ## 4. Momentum Signal
+# <a id="4-momentum-signal"></a>
 #
-# We compute a 63-session trailing return for each product. This signal drives
-# cross-sectional ranking in the strategy.
+# ## 4. 动量信号
+#
+# 对每个产品计算过去 63 个交易时段的收益率。该信号用于策略中的横截面排序。
 
 # %%
-# Compute trailing momentum per product
+# 计算每个产品的回看动量。
 momentum_df = feed_source.sort(["symbol", "timestamp"]).with_columns(
     (pl.col("adj_close") / pl.col("adj_close").shift(LOOKBACK).over("symbol") - 1).alias("momentum")
 )
 
-# The raw close enters only the contemporaneous notional-sizing denominator.
+# 原始收盘价仅用于同期名义金额仓位计算的分母。
 signals_df = momentum_df.select(["timestamp", "symbol", "raw_close", "momentum"])
 
 valid_count = signals_df.filter(pl.col("momentum").is_not_null()).shape[0]
 print(f"Signal rows: {len(signals_df):,} ({valid_count:,} with valid momentum)")
 
 # %%
-# Visualize momentum by product over time
+# 按产品展示动量随时间的变化。
 fig = go.Figure()
 for product in PRODUCTS:
     prod_data = momentum_df.filter((pl.col("symbol") == product) & pl.col("momentum").is_not_null())
@@ -360,8 +353,7 @@ fig.update_layout(
     height=450,
     legend=dict(orientation="h", yanchor="bottom", y=1.02),
 )
-# The widest product is named from the data rather than asserted: START_DATE is a papermill
-# parameter, so a shorter window need not contain the 2020 crude-oil episode at all.
+# 波动范围最大的产品根据数据确定，而非预先指定：START_DATE 是 Papermill 参数，因此窗口较短时可能完全不包含 2020 年原油事件。
 _ranges = {
     product: (
         momentum_df.filter((pl.col("symbol") == product) & pl.col("momentum").is_not_null())[
@@ -387,24 +379,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Futures Momentum Strategy
+# <a id="5-futures-momentum-strategy"></a>
 #
-# Cross-sectional momentum ranks products by recent performance. We go **long**
-# the top performers and **short** the bottom performers. This long-short
-# structure is natural for futures:
+# ## 5. 期货动量策略
 #
-# - **No stock-loan step**: Short futures require margin rather than borrowed shares
-# - **Symmetric P&L**: Long and short have identical cost structure
-# - **Explicit gross exposure**: Positive and negative notionals can be budgeted together
+# 横截面动量根据近期表现为产品排序。我们**做多**表现最好的产品，**做空**表现最差的产品。这种多空结构很适合期货：
 #
-# ### Position Sizing for Futures
+# - **无需借入股票**：期货做空需要保证金，而非借入股票。
+# - **盈亏对称**：多头和空头的成本结构相同。
+# - **总敞口明确**：可以将正负名义金额放在一起进行预算。
 #
-# Each position targets equal notional exposure:
+# <a id="position-sizing-for-futures"></a>
+#
+# ### 期货仓位规模
+#
+# 每个仓位都以相等的名义敞口为目标：
 #
 # $$\text{contracts} = \left\lfloor \frac{\text{allocation}}{\text{price} \times \text{multiplier}} \right\rfloor$$
 #
-# The integer floor keeps each selected product at or below its allocation. If one contract exceeds
-# that allocation, the target is not traded rather than being forced into an oversized position.
+# 向下取整可确保每个选中产品的仓位不超过其分配金额。如果单份合约的价值超过分配金额，就不执行该目标，而不是强行建立超额仓位。
 
 
 # %%
@@ -415,7 +408,7 @@ def compute_target_contracts(
     short_n: int,
     capital_base: float,
 ) -> tuple[dict[str, int], int] | None:
-    """Rank current signals and convert equal notionals to signed integer contracts."""
+    """根据当前信号排序，并将等额名义敞口转换为带符号的整数合约数量。"""
     momentum = {
         asset: value
         for asset, bar in data.items()
@@ -444,7 +437,7 @@ def compute_target_contracts(
 
 # %%
 def submit_contract_deltas(target_quantities: dict[str, int], broker) -> None:
-    """Submit signed order deltas from current to target contract quantities."""
+    """提交从当前合约数量到目标数量的带符号订单增量。"""
     for asset in sorted(set(broker.positions) | set(target_quantities)):
         position = broker.get_position(asset)
         current_quantity = position.quantity if position is not None else 0.0
@@ -457,11 +450,10 @@ def submit_contract_deltas(target_quantities: dict[str, int], broker) -> None:
 
 # %%
 class FuturesMomentumStrategy(Strategy):
-    """Cross-sectional momentum on futures with proper contract sizing.
+    """期货横截面动量策略，使用正确的合约规模计算方法。
 
-    Rebalances every N bars: long top performers, short bottom performers.
-    Position sizing uses notional value (price x multiplier) to ensure
-    equal dollar exposure across products with different contract sizes.
+    每经过 N 根 K 线再平衡一次：做多表现最好的产品，做空表现最差的产品。
+    仓位按名义金额（价格 x 乘数）计算，以确保不同合约规模的产品具有相同的美元敞口。
     """
 
     def __init__(
@@ -498,45 +490,41 @@ class FuturesMomentumStrategy(Strategy):
 
 
 # %% [markdown]
-# ## 6. Configure and Run Backtest
+# <a id="6-configure-and-run-backtest"></a>
 #
-# The `BacktestConfig` controls all behavioral settings. For futures:
+# ## 6. 配置并运行回测
 #
-# - `CommissionType.PER_CONTRACT` charges an illustrative **two dollars per contract per fill
-#   side**, which is a round teaching number rather than a broker quote
-# - `allow_short_selling=True` enables short positions
-# - `allow_leverage=True` activates the per-product margin percentages in `ContractSpec`
-# - 5 bps percentage slippage is a simplifying common-unit assumption; a production futures
-#   simulator would use product-specific ticks, spread, liquidity, and roll costs
+# `BacktestConfig` 控制所有行为设置。期货回测中：
 #
-# Momentum and the raw sizing price are observed at session close. `ExecutionMode.NEXT_BAR` holds
-# the submitted integer quantity fixed and fills it at the following session's adjusted open, so the
-# signal does not receive the return into its own fill.
+# - `CommissionType.PER_CONTRACT` 按每份合约每个成交方向收取示例性的**两美元**费用，这是便于教学的整数金额，并非经纪商报价。
+# - `allow_short_selling=True` 启用空头仓位。
+# - `allow_leverage=True` 启用 `ContractSpec` 中按产品设定的保证金比例。
+# - 5 bps 的百分比滑点是为了简化而采用的统一单位假设；生产级期货模拟器会使用产品专属的最小跳动、价差、流动性和换月成本。
 #
-# `ContractSpec` is **product metadata** (static per instrument), not a behavioral
-# knob. Pass `contract_specs=` to the `Engine` constructor - the Engine threads
-# it through to the `Broker` automatically.
+# 动量和用于仓位规模计算的原始价格都在交易时段收盘时读取。`ExecutionMode.NEXT_BAR` 会保持已提交的整数合约数量不变，并在下一交易时段的调整后开盘价成交，因此信号不会获得进入自身成交价之前的收益。
+#
+# `ContractSpec` 是**产品元数据**（每种工具静态不变），而非行为参数。将 `contract_specs=` 传给 `Engine` 构造函数后，Engine 会自动将其传递给 `Broker`。
 
 # %%
 config = BacktestConfig(
     initial_cash=INITIAL_CASH,
     execution_mode=ExecutionMode.NEXT_BAR,
-    # Illustrative per-contract commission
+    # 示例性的按合约收取佣金。
     commission_type=CommissionType.PER_CONTRACT,
     commission_per_share=2.00,
     commission_minimum=2.00,
-    # Slippage: 5 bps of price
+    # 滑点：价格的 5 bps。
     slippage_type=SlippageType.PERCENTAGE,
     slippage_rate=0.0005,
-    # Futures require short selling and leverage
+    # 期货回测需要启用卖空和杠杆。
     allow_short_selling=True,
     allow_leverage=True,
 )
 
-# Create DataFeed with prices and momentum signals
+# 使用价格和动量信号创建 DataFeed。
 feed = DataFeed(prices_df=prices_df, signals_df=signals_df)
 
-# Create strategy
+# 创建策略。
 strategy = FuturesMomentumStrategy(
     contract_specs=DEMO_SPECS,
     long_n=LONG_N,
@@ -544,17 +532,17 @@ strategy = FuturesMomentumStrategy(
     rebalance_every=REBALANCE_EVERY,
 )
 
-# Create engine with contract specs - Engine threads them to the Broker
+# 使用合约规格创建引擎；Engine 会将规格传递给 Broker。
 engine = Engine(feed=feed, strategy=strategy, config=config, contract_specs=DEMO_SPECS)
 
-# Run backtest
+# 运行回测。
 result = engine.run()
 
 print(f"Completed target rebalances: {len(strategy.target_history):,}")
 print(f"Targets below one-contract granularity: {strategy.zero_contract_targets:,}")
 
 # %% [markdown]
-# **Futures momentum backtest - with contract specs.**
+# **期货动量回测——使用合约规格。**
 
 # %%
 pl.DataFrame(
@@ -594,10 +582,12 @@ display(
 )
 
 # %% [markdown]
-# ## 7. Analyze Trades
+# <a id="7-analyze-trades"></a>
 #
-# Verify that the broker applied the correct multiplier per product.
-# Each trade's P&L should reflect the contract multiplier.
+# ## 7. 分析交易
+#
+# 验证 Broker 是否对每种产品应用了正确的乘数。
+# 每笔交易的 P&L 都应体现合约乘数的影响。
 
 # %%
 trades_df = result.to_trades_dataframe()
@@ -606,7 +596,7 @@ closed_trades = trades_df.filter(pl.col("status") == "closed")
 print(f"Total trades: {len(trades_df)} ({len(closed_trades)} closed)")
 
 # %% [markdown]
-# Sample of closed trades with multiplier-correct P&L and cost decomposition:
+# 已平仓交易样本，包含正确计入乘数的 P&L 和成本分解：
 
 # %%
 closed_trades.select(
@@ -625,7 +615,7 @@ closed_trades.select(
 ).head(10)
 
 # %% [markdown]
-# Trade summary by product (P&L, win rate):
+# 按产品汇总交易（P&L、胜率）：
 
 # %%
 trade_summary = (
@@ -654,12 +644,11 @@ display(
 )
 
 # %% [markdown]
-# ## 8. Without Multipliers - The Error
+# <a id="8-without-multipliers---the-error"></a>
 #
-# A controlled counterfactual replaces every broker multiplier with one while replaying the exact
-# target-contract schedule produced by the multiplier-aware run. This prevents the counterfactual's
-# different equity path from feeding back into sizing. The counterfactual changes the engine's
-# position valuation, margin basis, and point-to-dollar P&L conversion, not the intended orders.
+# ## 8. 不使用乘数时的误差
+#
+# 受控反事实将 Broker 的每个乘数都替换为 1，同时重放乘数感知版本生成的完全相同目标合约数量安排。这样可防止反事实中的权益路径变化反馈到仓位规模计算中。反事实改变的是引擎的仓位估值、保证金基数和点数到美元 P&L 的转换，而非预期订单。
 
 # %%
 UNIT_MULTIPLIER_SPECS = {
@@ -675,7 +664,7 @@ UNIT_MULTIPLIER_SPECS = {
 
 
 class TargetScheduleStrategy(Strategy):
-    """Replay a precomputed signed-contract schedule without recalculating size."""
+    """重放预先计算的带符号合约数量安排，不重新计算仓位规模。"""
 
     def __init__(self, schedule):
         self.schedule = schedule
@@ -721,7 +710,7 @@ pl.DataFrame(
 )
 
 # %%
-# Overlay equity curves
+# 叠加绘制权益曲线。
 fig = go.Figure()
 ec_with = result.equity
 ec_without = result_nomult.equity
@@ -752,9 +741,7 @@ fig.update_layout(
     height=450,
     legend=dict(yanchor="top", y=0.99, xanchor="left", x=0.01),
 )
-# The description reads its numbers off the plotted series rather than naming the ones this
-# run happened to produce: INITIAL_CASH is a papermill parameter, so a test-mode run plots a
-# different capital base and any hard-coded figure here would contradict its own chart.
+# 图表描述从所绘制的序列中读取数值，而不写死本次运行碰巧得到的具体结果：INITIAL_CASH 是 Papermill 参数，因此测试模式下的运行可能使用不同的初始资金，任何硬编码在此处的数值都会与图表矛盾。
 show_plotly_with_alt(
     fig,
     (
@@ -781,13 +768,11 @@ display(
 )
 
 # %% [markdown]
-# ## 9. Sector Attribution
+# <a id="9-sector-attribution"></a>
 #
-# Futures span multiple asset classes. Each product is mapped to its sector and its realized P&L
-# summed within the sector. In this six-product demonstration every sector holds exactly one
-# product, so the chart below relabels per-product P&L rather than aggregating across a sector;
-# the grouping earns its keep only on a universe wide enough for a sector to hold several
-# products. Nothing here assumes the sectors are uncorrelated.
+# ## 9. 行业盈亏归因
+#
+# 期货涵盖多个资产类别。每个产品都会映射到所属行业，并在行业内汇总已实现 P&L。在这个包含六个产品的示例中，每个行业恰好只有一个产品，因此下方图表只是将单个产品的 P&L 标为所属行业，并没有真正进行行业汇总；只有当资产集合足够大、每个行业包含多个产品时，这种分组才真正有意义。这里并未假设各行业之间不相关。
 
 # %%
 SECTOR_MAP = {
@@ -814,7 +799,7 @@ sector_pnl = (
 sector_pnl
 
 # %%
-# Visualize sector P&L
+# 可视化行业 P&L。
 fig = go.Figure()
 fig.add_trace(
     go.Bar(
@@ -864,19 +849,17 @@ display(
 )
 
 # %% [markdown]
-# ## 10. Full Available Universe
+# <a id="10-full-available-universe"></a>
 #
-# Scale from six demo products to every product present in both the current CME data snapshot and
-# the current specifications file. This is a fixed, current teaching universe, not historical
-# membership or a survivorship-free universe estimate. Product eligibility on each bar still
-# depends on data availability at that timestamp.
+# ## 10. 扩展到全部可用资产
+#
+# 从六个演示产品扩展到当前 CME 数据快照和当前规格文件中都存在的所有产品。这是一个固定的当前教学资产集合，并非历史成分集合，也不是消除了幸存者偏差的资产集合估计。每根 K 线上的产品是否符合条件，仍取决于该时间戳的数据可用性。
 
 # %%
 print(f"Loaded {len(FULL_SPECS)} product specifications from YAML")
 
 # %% [markdown]
-# Cross-check the instantiated point values against the independent tick-value identity in the raw
-# YAML: point value equals tick value divided by tick size.
+# 根据原始 YAML 中独立的最小跳动值关系，交叉核对实例化后的点值：点值等于 tick value 除以 tick size。
 
 # %%
 with SPECS_PATH.open() as file:
@@ -960,7 +943,7 @@ if RUN_FULL_UNIVERSE:
     print(f"Full-universe targets below one contract: {strategy_full.zero_contract_targets:,}")
 
 # %% [markdown]
-# Six-product baseline vs full CME universe - same momentum rule, same costs:
+# 六个产品的基准与完整 CME 资产集合比较——动量规则和成本相同：
 
 # %%
 if RUN_FULL_UNIVERSE:
@@ -1019,17 +1002,14 @@ if RUN_FULL_UNIVERSE:
     )
 
 # %% [markdown]
-# ## 11. Cost Analysis - Per-Contract vs Percentage
+# <a id="11-cost-analysis---per-contract-vs-percentage"></a>
 #
-# A single percentage-of-notional commission cannot reproduce a constant per-contract fee across
-# products with different unit notionals. We compare the configured illustrative $2-per-contract
-# per-side fee with current notionals; this is not a broker quote.
+# ## 11. 成本分析：按合约收费与按百分比收费
+#
+# 对名义金额收取统一百分比的佣金，无法在单位名义金额不同的产品之间复现固定的按合约收费。我们将配置中的示例性每合约每边 $2 费用与当前名义金额进行比较；这不是经纪商报价。
 
 # %% [markdown]
-# Notional value per contract by product, and a flat \$2 commission expressed as
-# a percentage of notional. The cost percentage varies materially across
-# products because their multipliers and prices differ; the printed min/max
-# below quantifies the spread for the six demo contracts.
+# 按产品列出每份合约的名义金额，以及固定 \$2 佣金折算为名义金额百分比后的数值。由于乘数和价格不同，各产品的成本百分比差异明显；下方打印的最小值和最大值量化了六个演示合约的差距。
 
 # %%
 cost_rows = []
@@ -1070,35 +1050,34 @@ display(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Contract metadata is part of accounting.** Point-value multipliers convert price moves to
-#    dollars, while tick size and margin fields define execution and admissibility.
+# ## 主要结论
 #
-# 2. **Position sizing uses notional value**: $q = \lfloor \text{alloc} / (\text{price} \times \text{multiplier}) \rfloor$.
-#    This ensures equal dollar exposure across products with different multipliers.
+# 1. **合约元数据属于核算的一部分。**点值乘数将价格变动换算为美元；tick size 和保证金字段则决定成交和仓位是否合规。
 #
-# 3. **Long-short does not require a stock loan**, but both legs require margin. This notebook does
-#    not model financing, portfolio-margin offsets, or time-varying margin schedules.
+# 2. **仓位规模按名义金额计算**：$q = \lfloor \text{alloc} / (\text{price} \times \text{multiplier}) \rfloor$。这样可以确保乘数不同的产品具有相同的美元敞口。
 #
-# 4. **Cost units must match the protocol.** The example charges an illustrative $2 per contract
-#    per side and 5 bps slippage; production estimates should be product- and time-specific.
+# 3. **多空交易不需要借入股票**，但多头和空头都需要保证金。本 notebook 不模拟融资、组合保证金抵扣或随时间变化的保证金安排。
 #
-# 5. **Sector attribution exposes concentration**, not diversification by itself. Section 10
-#    computes the broader-universe comparison from the current run; Ch17-19 test risk-targeted
-#    sizing and sector constraints.
+# 4. **成本单位必须与交易协议一致。**本例按每份合约每边收取示例性的 $2 费用，并设置 5 bps 滑点；生产环境的估计应按产品和时间分别计算。
 #
-# 6. **Continuous-series output is an approximation.** Ratio-adjusted prices support stable signals,
-#    but this notebook does not execute individual contract rolls or charge roll-specific costs.
+# 5. **行业归因揭示的是集中度**，本身并不能证明分散化。第 10 节根据当前运行结果比较更广的资产集合；第 17–19 章则检验风险目标仓位规模和行业约束。
 #
-# ## Next Steps
+# 6. **连续合约序列的结果只是近似值。**比率调整价格有助于生成稳定信号，但本 notebook 不执行单份合约的换月，也不收取换月专属成本。
 #
-# - **CME case study**: `case_studies/cme_futures/strategy/backtest.py`
-# - **Ch17**: Portfolio construction with margin-based position sizing
-# - **Ch18**: Transaction cost decomposition for futures
+# <a id="next-steps"></a>
 #
-# ## Cross-References
+# ## 下一步
 #
-# - **Ch2 NB 05**: Session boundary aggregation (4 PM CT → daily bars)
-# - **Ch2 NB 06**: Continuous contract construction (Panama/ratio adjustment)
-# - `ml4t.backtest.types.ContractSpec`: Full API reference
+# - **CME 案例研究**：`case_studies/cme_futures/strategy/backtest.py`
+# - **第 17 章**：基于保证金的仓位规模与投资组合构建。
+# - **第 18 章**：期货交易成本分解。
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉引用
+#
+# - **第 2 章 NB 05**：交易时段边界聚合（中部时间下午 4 点 → 日线）。
+# - **第 2 章 NB 06**：连续合约构造（Panama/比率调整）。
+# - `ml4t.backtest.types.ContractSpec`：完整 API 参考。

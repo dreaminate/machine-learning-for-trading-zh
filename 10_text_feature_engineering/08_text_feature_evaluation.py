@@ -15,67 +15,71 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Does any of this predict anything?
+# <a id="does-any-of-this-predict-anything"></a>
 #
-# **Chapter 10: text feature engineering**
-# **Section reference**: Section 10.5
+# # 这些特征中有任何一项具备预测能力吗？
 #
-# **Docker image**: `ml4t`
+# **第 10 章：文本特征工程**
+# **书中对应内容**：第 10.5 节
 #
-# ## What this notebook is for
+# **Docker 镜像**：`ml4t`
 #
-# `07_news_return_signals` builds four signals out of news text. This notebook asks whether
-# any of them predicts a return, using the diagnostics a factor is normally judged by: the
-# daily cross-sectional information coefficient, its ratio to its own variability, and what
-# a sort into buckets earns.
+# <a id="what-this-notebook-is-for"></a>
 #
-# It is worth separating two questions that get run together. Whether the construction is
-# correct - the alignment, the lag, the universe - is `07`'s business and is not re-litigated
-# here. Whether what it produced carries information is this notebook's, and the answer it
-# reaches is no. That is a result rather than a failure of the exercise, and the order
-# matters: build, then evaluate, then decide, rather than deciding on the strength of having
-# built something.
+# ## 本 Notebook 的用途
 #
-# ## What it reads and writes
+# `07_news_return_signals` 从新闻文本中构造了四种信号。本 Notebook 使用因子通常采用的诊断方法，检验它们
+# 是否能够预测收益：日频截面信息系数、信息系数相对于自身波动的比率，以及按信号分组后的收益。
 #
-# Reads `10_text_feature_engineering/output/fnspid/news_features.parquet` from notebook 07,
-# which already carries forward
-# returns aligned to tradable dates with the lag applied - so no label is recomputed here and
-# nothing in this notebook can introduce a look-ahead that the feature notebook did not have.
-# Writes a signal summary, the daily IC series and the daily long-short series.
+# 值得将两个容易混为一谈的问题分开。特征构造是否正确——包括时间对齐、滞后和资产池——属于 `07` 的工作，
+# 此处不再重新检验。本 Notebook 要回答的是构造出的信号是否包含信息，结果是否定的。这是一个有效结果，而非
+# 练习失败；顺序很重要：先构造，再评估，最后决策，而不是因为已经构造了信号就认定它有用。
 #
-# ## Learning objectives
+# <a id="what-it-reads-and-writes"></a>
 #
-# After working through this notebook you will be able to:
+# ## 输入与输出
 #
-# - Compute a daily cross-sectional information coefficient and say why the date, not the
-#   observation, is the unit its t-statistic counts.
-# - Read an information ratio against the threshold your process uses, and recognize when a
-#   set of values is too small to rank.
-# - Check a signal for ties before sorting it into buckets, and say what ties do to the
-#   buckets' sizes and to the comparison between the extremes.
-# - Report a signal that does not work, in terms that say what was measured and on what.
+# 读取 Notebook 07 生成的 `10_text_feature_engineering/output/fnspid/news_features.parquet`；文件中已包含
+# 对齐到可交易日期、并经过滞后处理的未来收益。因此，此处不会重新计算标签，也不会引入特征 Notebook 中没有的
+# 前视偏差。输出包括信号摘要、日频 IC 序列和日频多空收益序列。
 #
-# ## Prerequisites
+# <a id="learning-objectives"></a>
 #
-# - Section 10.5 of the chapter.
-# - `news_features.parquet`, produced by `07_news_return_signals.py`.
+# ## 学习目标
 #
-# ## Related notebooks
+# 完成本 Notebook 后，你将能够：
 #
-# - `07_news_return_signals.py` - builds the features evaluated here
-# - `09_filing_text_signals.py` - the same diagnostics on signals from 10-Q filings
+# - 计算日频截面信息系数，并说明其 t 统计量以日期而非单个观测值为计数单位的原因。
+# - 根据研究流程所用的阈值解读信息比率，并识别一组数值是否过于接近、无法进行排序。
+# - 将信号分组前先检查并列值，并说明并列值如何影响各组样本量及极端组之间的比较。
+# - 报告无效信号时，准确说明衡量了什么、依据哪些数据进行衡量。
 #
-# ## Signals Evaluated
-# | Signal | Description | Expected Effect |
-# |--------|-------------|-----------------|
-# | weighted_surprise | News surprise × sentiment direction | Positive (directional information) |
-# | sentiment_mean | Average daily sentiment | Positive (bullish → positive returns) |
-# | sentiment_momentum | Change in sentiment vs baseline | Positive (improving sentiment) |
-# | coverage_count | Article frequency | Ambiguous (attention effect) |
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 先阅读本章第 10.5 节。
+# - 准备好由 `07_news_return_signals.py` 生成的 `news_features.parquet`。
+#
+# <a id="related-notebooks"></a>
+#
+# ## 相关 Notebook
+#
+# - `07_news_return_signals.py`：构造本 Notebook 要评估的特征。
+# - `09_filing_text_signals.py`：对 10-Q 申报文件信号应用相同的诊断方法。
+#
+# <a id="signals-evaluated"></a>
+#
+# ## 待评估信号
+# | 信号 | 含义 | 预期影响 |
+# |------|------|----------|
+# | weighted_surprise | 新闻意外 × 情绪方向 | 正向，包含方向信息 |
+# | sentiment_mean | 日均情绪 | 正向，看涨 → 正收益 |
+# | sentiment_momentum | 相对于基准的情绪变化 | 正向，情绪改善 |
+# | coverage_count | 文章频率 | 方向不明确，注意力效应 |
 
 # %% tags=[]
-"""Evaluate the news-derived signals from notebook 07 as alpha factors."""
+"""将 Notebook 07 生成的新闻衍生信号作为 Alpha 因子进行评估。"""
 
 import json
 from collections.abc import Iterator
@@ -95,36 +99,38 @@ SEED = 42
 MIN_ASSETS_PER_DAY = 5
 
 # %% tags=[]
-# Reproducibility — set_global_seeds covers Python random / NumPy / Torch.
+# 可复现性：`set_global_seeds` 会设置 Python random、NumPy 和 Torch 的随机种子。
 set_global_seeds(SEED)
 
 
 @dataclass(frozen=True)
 class EvalConfig:
-    """Configuration for text signal evaluation."""
+    """文本信号评估配置。"""
 
     horizons: tuple[int, ...] = (1, 5, 20)
     min_assets_per_day: int = 5
     quantiles: int = 5
 
 
-# Paths using standard utilities
+# 使用标准路径工具定义路径
 TEXT_INPUT_DIR = get_output_dir(10, "fnspid")
 OUTPUT_DIR = get_output_dir(10, "text_evaluation")
 CONFIG = EvalConfig(min_assets_per_day=MIN_ASSETS_PER_DAY)
 
 # %% [markdown] tags=[]
-# ## 1. Load Text Features from Notebook 07
+# <a id="1-load-text-features-from-notebook-07"></a>
 #
-# Notebook 07 produces a complete dataset with:
-# - Text signals (weighted_surprise, sentiment_mean, etc.)
-# - Forward returns (fwd_ret_1d, fwd_ret_5d, fwd_ret_20d) already computed
-# - Proper look-ahead bias handling (signals lag returns by 1 day)
+# ## 1. 从 Notebook 07 加载文本特征
 #
-# We do NOT recompute labels here—we use the dataset contract from notebook 07.
+# Notebook 07 生成的完整数据集包括：
+# - 文本信号，如 weighted_surprise、sentiment_mean
+# - 已计算的未来收益率：fwd_ret_1d、fwd_ret_5d、fwd_ret_20d
+# - 正确的前视偏差处理，即信号相对于收益率滞后 1 日
+#
+# 本节不重新计算标签，而是直接使用 notebook 07 的数据契约。
 
 # %% tags=[]
-# Load text-derived features
+# 加载文本衍生特征
 text_features_path = TEXT_INPUT_DIR / "news_features.parquet"
 
 if not text_features_path.exists():
@@ -146,19 +152,19 @@ print(f"Columns: {text_features.columns}")
 
 
 # %% tags=[]
-# Normalize schema from notebook 07
+# 将 Notebook 07 的数据结构标准化
 
 
 def normalize_schema(df: pl.DataFrame) -> pl.DataFrame:
     """
-    Normalize the schema produced by notebook 07 to a canonical evaluation schema.
+    将 notebook 07 生成的 schema 标准化为规范评估 schema。
 
-    Canonical requirements:
-    - symbol: str (entity identifier)
-    - timestamp: pl.Date (tradable date)
-    - forward returns: fwd_ret_1d, fwd_ret_5d, fwd_ret_20d
+    规范要求：
+    - symbol：str，实体标识
+    - timestamp：pl.Date，可交易日期
+    - 未来收益率：fwd_ret_1d、fwd_ret_5d、fwd_ret_20d
     """
-    # Normalize entity column to 'symbol'
+    # 将实体列标准化为 symbol
     if "symbol" not in df.columns:
         for alt in ("ticker", "asset"):
             if alt in df.columns:
@@ -167,7 +173,7 @@ def normalize_schema(df: pl.DataFrame) -> pl.DataFrame:
         else:
             raise ValueError("Missing entity column. Expected 'symbol', 'ticker', or 'asset'.")
 
-    # Normalize time column to 'timestamp'
+    # 将时间列标准化为 timestamp
     if "timestamp" not in df.columns:
         for alt in ("date", "trade_date"):
             if alt in df.columns:
@@ -176,11 +182,11 @@ def normalize_schema(df: pl.DataFrame) -> pl.DataFrame:
         else:
             raise ValueError("Missing time column. Expected 'timestamp', 'date', or 'trade_date'.")
 
-    # Parse date string if needed
+    # 如有需要，解析日期字符串
     if df["timestamp"].dtype == pl.Utf8:
         df = df.with_columns(pl.col("timestamp").str.to_date().alias("timestamp"))
 
-    # Verify forward return columns exist
+    # 确认未来收益率列存在
     required_return_cols = {"fwd_ret_1d", "fwd_ret_5d", "fwd_ret_20d"}
     missing = required_return_cols - set(df.columns)
     if missing:
@@ -195,14 +201,16 @@ print(f"Unique assets: {text_features['symbol'].n_unique()}")
 text_features.head(10)
 
 # %% [markdown] tags=[]
-# ## 2. Define Signal Evaluation Functions
+# <a id="2-define-signal-evaluation-functions"></a>
 #
-# We compute:
-# - **Daily IC**: Cross-sectional Spearman correlation between signal and forward return
-# - **ICIR**: IC mean / IC std (measures signal consistency)
-# - **t-stat**: Statistical significance of mean IC
-# - **Quintile returns**: Average return by signal quintile
-# - **Long-short spread**: Q5 - Q1 return
+# ## 2. 定义信号评估函数
+#
+# 计算以下指标：
+# - **日频 IC**：信号与未来收益率之间的截面 Spearman 相关
+# - **ICIR**：IC 均值 / IC 标准差，衡量信号一致性
+# - **t-stat**：平均 IC 的统计显著性
+# - **五分位收益率**：各信号五分位的平均收益率
+# - **多空价差**：Q5-Q1 收益率
 
 # %% tags=[]
 # Signal evaluation utilities
@@ -223,9 +231,8 @@ if not AVAILABLE_SIGNALS:
 print(f"Signals to evaluate: {AVAILABLE_SIGNALS}")
 
 RET_COL_BY_HORIZON = {1: "fwd_ret_1d", 5: "fwd_ret_5d", 20: "fwd_ret_20d"}
-# CONFIG.horizons and this dict are declared independently, and the evaluation loop below
-# reads RET_COL_BY_HORIZON[h] for every h in CONFIG.horizons. Adding a horizon to the
-# config without a column here surfaces as a KeyError several cells later.
+# `CONFIG.horizons` 与此字典独立声明；下方评估循环会对其中每个期限 h 读取 `RET_COL_BY_HORIZON[h]`。如果只在
+# 配置中增加期限，却没有在此处增加对应列，几格之后就会触发 KeyError。
 missing_horizons = [h for h in CONFIG.horizons if h not in RET_COL_BY_HORIZON]
 if missing_horizons:
     raise ValueError(
@@ -234,20 +241,24 @@ if missing_horizons:
     )
 
 # %% [markdown] tags=[]
-# ### Date Grouping Utility
-# Helper to iterate over per-date cross-sections for IC computation.
+# <a id="date-grouping-utility"></a>
+#
+# ### 按日期分组的辅助函数
+# 遍历各日期的横截面数据，以便计算 IC。
 
 
 # %% tags=[]
 def iter_date_groups(df: pl.DataFrame) -> Iterator[pl.DataFrame]:
-    """Yield per-date groups for cross-sectional calculations."""
+    """逐个返回日期分组，供截面计算使用。"""
     for _, g in df.partition_by("timestamp", as_dict=True).items():
         yield g
 
 
 # %% [markdown] tags=[]
-# ### Daily Information Coefficient
-# Compute daily cross-sectional Spearman IC for signal vs forward return.
+# <a id="daily-information-coefficient"></a>
+#
+# ### 日频信息系数
+# 计算信号与未来收益之间的日频截面 Spearman IC。
 
 
 # %% tags=[]
@@ -257,14 +268,13 @@ def daily_ic(
     ret_col: str,
     min_assets: int,
 ) -> pl.DataFrame:
-    """Compute daily cross-sectional Spearman IC for signal vs forward return."""
+    """计算信号与未来收益率之间的日频截面 Spearman IC。"""
     records: list[dict[str, object]] = []
     for g in iter_date_groups(df.select(["timestamp", signal_col, ret_col]).drop_nulls()):
         if len(g) < min_assets:
             continue
-        # A date whose signal takes one value across the cross-section has no rank
-        # correlation to compute. Checking that before the call is the same as dropping the
-        # NaN afterwards, and does not make scipy warn about a case already handled.
+        # 如果某日信号在整个横截面上只有一个取值，就无法计算秩相关。提前检查等同于事后删除 NaN，并避免 scipy
+#        对已处理的情况发出警告。
         if g[signal_col].n_unique() < 2 or g[ret_col].n_unique() < 2:
             continue
         ic, _ = spearmanr(g[signal_col].to_numpy(), g[ret_col].to_numpy())
@@ -275,13 +285,15 @@ def daily_ic(
 
 
 # %% [markdown] tags=[]
-# ### IC Summary Statistics
-# Compute mean, std, ICIR, and t-stat from a daily IC series.
+# <a id="ic-summary-statistics"></a>
+#
+# ### IC 汇总统计
+# 根据日频 IC 序列计算均值、标准差、ICIR 和 t 统计量。
 
 
 # %% tags=[]
 def summarize_ic(ic_df: pl.DataFrame) -> dict[str, float]:
-    """Summarize IC series with mean, std, ICIR, and t-stat."""
+    """汇总 IC 序列的均值、标准差、ICIR 与 t-stat。"""
     if len(ic_df) == 0:
         return {"ic_mean": np.nan, "ic_std": np.nan, "icir": np.nan, "t_stat": np.nan, "n": 0}
     values = ic_df["ic"].to_numpy()
@@ -293,8 +305,10 @@ def summarize_ic(ic_df: pl.DataFrame) -> dict[str, float]:
 
 
 # %% [markdown] tags=[]
-# ### Quintile Long-Short Returns
-# Compute daily long-short returns (top minus bottom quantile) for a signal.
+# <a id="quintile-long-short-returns"></a>
+#
+# ### 五分位多空收益
+# 计算信号的日频多空收益，即最高五分位减去最低五分位。
 
 
 # %% tags=[]
@@ -305,10 +319,10 @@ def quintile_long_short(
     quantiles: int,
     min_assets: int,
 ) -> pl.DataFrame:
-    """Compute daily long-short returns (top minus bottom quantile) for a signal."""
+    """计算信号的日频多空收益，即最高分位减最低分位。"""
     d = df.select(["timestamp", "symbol", signal_col, ret_col]).drop_nulls()
 
-    # Rank within date, then bin into quantiles using rank percentiles.
+    # 日期内排名，再使用排名百分位分箱
     d = d.with_columns(
         (
             (pl.col(signal_col).rank(method="average").over("timestamp") - 1)
@@ -316,14 +330,14 @@ def quintile_long_short(
         ).alias("rank_pct")
     )
 
-    # Quantile index 1..Q
+    # 分位索引 1..Q
     d = d.with_columns(
         ((pl.col("rank_pct") * quantiles).floor().clip(0, quantiles - 1) + 1)
         .cast(pl.Int64)
         .alias("q")
     )
 
-    # Filter dates with insufficient cross-section
+    # 过滤截面资产数不足的日期
     d = d.join(
         d.group_by("timestamp")
         .agg(pl.len().alias("n"))
@@ -347,10 +361,12 @@ def quintile_long_short(
 
 
 # %% [markdown] tags=[]
-# ## 3. Evaluate Signals Against Forward Returns
+# <a id="3-evaluate-signals-against-forward-returns"></a>
+#
+# ## 3. 使用未来收益评估信号
 
 # %% tags=[]
-# Run evaluation for all signals and horizons
+# 对所有信号和预测期限进行评估
 summary_rows: list[dict[str, object]] = []
 daily_ic_rows: list[pl.DataFrame] = []
 daily_ls_rows: list[pl.DataFrame] = []
@@ -386,15 +402,16 @@ print("=" * 80)
 print(summary_df)
 
 # %% [markdown] tags=[]
-# ## 4. Visualization: IC and Long-Short Analysis
+# <a id="4-visualization-ic-and-long-short-analysis"></a>
+#
+# ## 4. 可视化：IC 和多空分析
 
 # %% tags=[]
-# IC time series for the key signal (weighted_surprise, 1-day horizon)
+# 绘制核心信号（weighted_surprise，1 日期限）的 IC 时间序列
 KEY_SIGNAL = "weighted_surprise"
 KEY_HORIZON = 1
-# The three figures and the bucket table below all index RET_COL_BY_HORIZON with this
-# constant. It is declared here and the columns are declared at the top of the notebook,
-# so nothing but this line keeps them in step.
+# 下方三张图和五分位表都会使用此常量索引 `RET_COL_BY_HORIZON`。该常量在此声明，收益列则在 Notebook 顶部
+# 声明；只有此处能确保二者保持一致。
 assert KEY_HORIZON in RET_COL_BY_HORIZON, (
     f"KEY_HORIZON={KEY_HORIZON} has no forward-return column; "
     f"declared horizons are {sorted(RET_COL_BY_HORIZON)}"
@@ -448,14 +465,14 @@ if KEY_SIGNAL in AVAILABLE_SIGNALS:
         )
 
 # %% tags=[]
-# Quintile returns for key signal
+# 计算核心信号的五分位收益
 if KEY_SIGNAL in AVAILABLE_SIGNALS:
-    # Compute quintile returns
+    # 计算五分位收益
     d = text_features.select(
         ["timestamp", "symbol", KEY_SIGNAL, RET_COL_BY_HORIZON[KEY_HORIZON]]
     ).drop_nulls()
 
-    # Rank and assign quintiles
+    # 排名并分配五分位
     d = d.with_columns(
         (
             (pl.col(KEY_SIGNAL).rank(method="average").over("timestamp") - 1)
@@ -474,7 +491,7 @@ if KEY_SIGNAL in AVAILABLE_SIGNALS:
         .alias("quintile")
     )
 
-    # Average returns by quintile
+    # 各五分位平均收益率
     quintile_returns = (
         d.group_by("quintile")
         .agg(
@@ -490,33 +507,27 @@ if KEY_SIGNAL in AVAILABLE_SIGNALS:
     print(quintile_returns)
 
 # %% [markdown] tags=[]
-# ### Why the buckets are not the same size
+# <a id="why-the-buckets-are-not-the-same-size"></a>
 #
-# Five buckets cut at fixed rank percentiles should hold roughly equal numbers, and these do
-# not. Two things can produce that, and they call for different readings:
+# ### 各分位组的样本量为何不同
 #
-# - **Ties.** `rank(method="average")` gives every observation sharing a value the same rank,
-#   so a block of tied observations lands at one percentile and goes into one bucket whole.
-#   `weighted_surprise` is a surprise multiplied by the *sign* of sentiment, so it is exactly
-#   zero whenever sentiment is exactly zero, and a discrete surprise measure repeats values on
-#   its own.
-# - **Small cross-sections.** A date with a handful of covered tickers cannot be split into
-#   five equal parts at all, and the rounding goes the same way on every such date.
+# 按固定排名百分位切分出的五组本应包含大致相同数量的样本，但此处并非如此。造成这种情况的原因有两个，解读
+# 方式也不同：
 #
-# The diagnostic below reports both per date, because the ranking happens per date and a
-# pooled count over all dates would answer a different question. Whichever dominates, the
-# consequence for the chart is the same: the first and last buckets are not the bottom and
-# top fifths of the signal, and comparing them compares groups of different size and
-# composition.
+# - **并列值。** `rank(method="average")` 会为所有取值相同的观测分配相同排名，因此并列的一组观测会落在同一
+#   百分位，并整体进入同一分位组。`weighted_surprise` 是意外程度乘以情绪的*符号*，因此情绪恰好为零时，
+#   该值也为零；离散的意外度量本身也会产生重复取值。
+# - **横截面过小。** 某日只有少数股票有新闻覆盖，根本无法划分为五个等规模组；而舍入误差在这些日期上会
+#   以相同方式累积。
+#
+# 下方诊断会按日期分别报告两种原因，因为排名也是按日期计算；将所有日期的计数合并会回答另一个问题。无论哪种
+# 原因占主导，对图表的影响都相同：首尾两组并非信号最低和最高的五分之一；比较它们，实际上是在比较规模和
+# 构成不同的群体。
 
 # %% [markdown] tags=[]
-# Both causes turn out to be present, and the cross-section size is the more serious of the
-# two. A typical date carries single-digit names, which cannot be divided into five parts at
-# all, and most dates also carry at least one tie. Neither is a defect in this code: they are
-# what a signal built from news coverage looks like, because on any given day only a handful
-# of the universe was written about. What follows is that a quantile sort is the wrong
-# instrument here, and the daily information coefficient - which needs a ranking within the
-# date but not equal buckets - is the one to read.
+# 两种原因都存在，其中横截面规模过小的问题更严重。典型日期只有个位数的股票，根本无法切成五组，而且大多数
+# 日期至少还有一组并列值。这不是代码缺陷，而是新闻覆盖衍生信号的特点：任何一天，资产池中只有少数股票会被
+# 新闻报道。因此，五分位排序并不适合此处；应关注日频信息系数，它只需要在日期内对股票排序，不要求各组规模相等。
 
 # %% tags=[]
 if KEY_SIGNAL in AVAILABLE_SIGNALS:
@@ -564,8 +575,7 @@ if KEY_SIGNAL in AVAILABLE_SIGNALS:
     returns_bps = [r * 10000 for r in quintile_returns["mean_ret"].to_list()]
     counts = quintile_returns["n_obs"].to_list()
 
-    # A sequential ramp encodes the ordering of the buckets; the darkest is the highest
-    # signal value, so a reader can see the sort direction without reading the axis.
+    # 使用顺序渐变色表示分组顺序，颜色最深的组对应最高信号值；无需查看坐标轴文字，读者也能看出排序方向。
     quintile_colors = [
         COLORS["silver_muted"],
         COLORS["recede"],
@@ -600,25 +610,27 @@ if KEY_SIGNAL in AVAILABLE_SIGNALS:
     )
 
 # %% [markdown] tags=[]
-# ## 5. Save Results
+# <a id="5-save-results"></a>
+#
+# ## 5. 保存结果
 
 # %% tags=[]
-# Create output directory
+# 创建输出目录
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# Save summary
+# 保存摘要
 summary_path = OUTPUT_DIR / "text_signal_summary.parquet"
 summary_df.write_parquet(summary_path)
 print(f"Saved summary to: {summary_path}")
 
-# Save daily IC series
+# 保存日频 IC 序列
 if daily_ic_rows:
     daily_ic_df = pl.concat(daily_ic_rows, how="vertical_relaxed")
     daily_ic_path = OUTPUT_DIR / "daily_ic.parquet"
     daily_ic_df.write_parquet(daily_ic_path)
     print(f"Saved daily IC to: {daily_ic_path}")
 
-# Save daily long-short series
+# 保存日频多空序列
 if daily_ls_rows:
     daily_ls_df = pl.concat(daily_ls_rows, how="vertical_relaxed")
     daily_ls_path = OUTPUT_DIR / "daily_long_short.parquet"
@@ -626,52 +638,43 @@ if daily_ls_rows:
     print(f"Saved daily long-short to: {daily_ls_path}")
 
 # %% [markdown] tags=[]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **None of the four signals is distinguishable from zero on this sample.** The
-#    information ratios sit near zero at every horizon tested and the t-statistics are far
-#    inside any threshold that would let you rank them. What this notebook demonstrates is the
-#    construction and evaluation method; it does not produce a signal, and reporting an
-#    ordering among four values this size would be reporting noise.
-# 2. **The quintile sort does not confirm the direction the signals were built to express.**
-#    The bucket the construction calls bullish does not earn more than the bucket it calls
-#    bearish, and the pattern across buckets is not monotone in either direction.
-# 3. **Check the bucket sizes before reading a quantile sort at all.** Equal-percentile cuts
-#    do not produce equal buckets when values repeat or when a date has too few names to
-#    split five ways, and both are ordinary in a signal derived from news coverage. When the
-#    buckets come out unequal, the extremes are not the bottom and top fifths and the
-#    comparison between them is between groups of different size and composition.
-# 4. **Compute one coefficient per date and average those.** The unit of observation becomes
-#    the date, so a persistent cross-sectional tilt cannot masquerade as predictive accuracy
-#    the way it can when observations are pooled across dates.
-#    It does not fix the standard error. The t-statistics here divide the mean daily
-#    coefficient by the unadjusted standard error `std / sqrt(n)`, and at the five- and
-#    twenty-day horizons adjacent dates read overlapping returns, so those coefficients are
-#    serially correlated and
-#    the interval is narrower than it should be. Nothing in this notebook turns on that,
-#    because none of the signals is near a threshold - but a signal that was would need a
-#    Newey-West or a block bootstrap before the t-statistic could be quoted.
-# 5. **A negative result is a result, and it is what this evaluation is for.** The pipeline
-#    that produced these features works; what it produces has no measurable edge here. The
-#    order to run these in is construction, then evaluation, then a decision - not a decision
-#    justified by the construction.
+# ## 要点
 #
-# ### How this evaluation is set up
+# 1. **本样本中的四种信号都无法与零区分。** 所有测试期限下的信息比率都接近零，t 统计量也远低于任何能据此
+#    对信号排序的阈值。本 Notebook 展示的是特征构造和评估方法，并没有找到有效信号；若对这些小数值进行排序，
+#    报告的只会是噪声。
+# 2. **五分位排序并未证实信号构造时预期的方向。** 构造中被视为看涨的分组，收益并不高于看跌分组；各分组间
+#    的模式也不呈现任何方向上的单调变化。
+# 3. **解读分位排序之前，先检查各组样本量。** 当取值重复或某日资产数不足以分成五组时，等百分位切分不会产生
+#    等规模分组；新闻覆盖衍生信号中这两种情况都很常见。分组规模不等时，首尾组并非信号最低和最高的五分之一，
+#    对比的是规模和构成不同的群体。
+# 4. **按日期计算系数，再对这些系数取均值。** 这样观测单位就是日期，跨日期汇总时持续存在的横截面偏差就不会
+#    像预测能力一样显现。此方法并不能解决标准误问题。此处 t 统计量使用未调整的标准误 `std / sqrt(n)`，而
+#    五日和二十日期限上相邻日期的收益窗口存在重叠，因此系数具有序列相关性，置信区间会比应有范围更窄。本
+#    Notebook 的信号都远未达到阈值，因此这一点不会改变当前结论；若某个信号接近阈值，则需要先使用 Newey-West
+#    方法或区块自助法，再报告其 t 统计量。
+# 5. **负面结果也是结果，本评估正是为此而做。** 生成这些特征的流水线运行正常，但它们在此处没有可测量的优势。
+#    正确顺序是先构造，再评估，最后决策；不能因为构造完成就为决策寻找理由。
 #
-# The features come from `07_news_return_signals` unchanged, with no labels recomputed here.
-# Forward returns arrive already aligned to tradable dates with the lag applied, so nothing
-# in this notebook can introduce a look-ahead that the feature notebook did not have.
+# <a id="how-this-evaluation-is-set-up"></a>
 #
-# ### The scope these numbers have
+# ### 本次评估的设置
 #
-# One subset of tickers over one sample period, with news coverage that is uneven across both.
-# `07_news_return_signals` drops low-coverage tickers before this notebook sees them, so the
-# universe here is conditioned on having been covered - which is itself a selection. Nothing
-# here measures whether text signals work at horizons longer than those tested, on a wider
-# universe, or combined with price features, which is Chapter 12's subject.
+# 特征直接来自 `07_news_return_signals`，此处不会重新计算标签。未来收益已按可交易日期对齐并应用滞后，因此
+# 本 Notebook 不会引入特征 Notebook 中不存在的前视偏差。
+#
+# <a id="the-scope-these-numbers-have"></a>
+#
+# ### 这些数值的适用范围
+#
+# 此处仅使用一个样本期间内的一部分股票，而新闻覆盖在时间和股票之间都不均匀。`07_news_return_signals` 会
+# 在本 Notebook 加载数据前删除低覆盖股票，因此此处的资产池已经以新闻覆盖为条件——这本身就是一种选择。此处
+# 未评估文本信号在更长期限、更广资产池中，或与价格特征结合时是否有效；这些问题属于第 12 章的内容。
 
 # %% tags=[]
-# Save run metadata for reproducibility
+# 保存运行元数据，以便复现
 run_metadata = {
     "horizons": list(CONFIG.horizons),
     "min_assets_per_day": CONFIG.min_assets_per_day,

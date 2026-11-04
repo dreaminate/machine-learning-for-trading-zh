@@ -1,4 +1,4 @@
-"""Reader-facing model and futures-strategy workflow for CME futures."""
+"""面向读者的 CME 期货模型与期货策略工作流。"""
 
 from __future__ import annotations
 
@@ -45,20 +45,17 @@ CASE_STUDY = "cme_futures"
 
 
 def _declared_sweep_labels() -> tuple[str, ...]:
-    """The labels ``config/setup.yaml`` declares for the sweep, primary first.
+    """读取 ``config/setup.yaml`` 为扫描声明的标签，主标签排在首位。
 
-    Read from the declaration rather than restated beside it. A literal tuple here is a
-    second copy of what ``setup.yaml`` says, and nothing compares the two: adding a
-    variant to the sweep would leave every notebook fitting the old set and publishing a
-    population one label short, silently. That is the failure a ``PRIMARY_LABEL`` default
-    causes in other case studies, reached by a different route.
+    应直接从声明读取，而不要在此处重复写一份。若在此处使用字面量元组，就会重复保存
+    ``setup.yaml`` 的内容，且两者之间没有任何校验：扫描中新增一个变体后，所有笔记本
+    仍会对旧标签集拟合，并静默发布少一个标签的模型总体。这与其他案例研究中
+    ``PRIMARY_LABEL`` 默认值导致的问题相同，只是触发路径不同。
 
-    Anchored at ``REPO_ROOT`` rather than ``get_case_study_dir``, which honours
-    ``ML4T_OUTPUT_DIR``. The sweep declaration is committed source, not an output, so a
-    preview workspace or a test redirect must not be able to change which labels are
-    declared. The order is ``sweep_labels``' order - primary, then variants as written -
-    because a population hashes its members as an ordered list, and re-ordering would give
-    every published population a new identity.
+    标签列表以 ``REPO_ROOT`` 为根，而不是调用尊重 ``ML4T_OUTPUT_DIR`` 的
+    ``get_case_study_dir``。扫描声明是已提交的源文件，不是输出，因此预览工作区或测试重定向
+    不得改变已声明的标签。顺序遵循 ``sweep_labels``：先主标签，再按声明顺序排列变体；
+    因为模型总体会按有序列表计算成员哈希，重新排序会改变所有已发布模型总体的身份。
     """
     setup = yaml.safe_load(
         (REPO_ROOT / "case_studies" / CASE_STUDY / "config" / "setup.yaml").read_text()
@@ -76,15 +73,13 @@ ALL_LABELS = _declared_sweep_labels()
 FRONT_CONTRACT_POSITION = 0
 ROLL_POLICY = "volume_rolled_multiplicative_back_adjustment"
 EXPIRY_POLICY = "continuous_front_contract_rolls_before_delivery"
-# The result-protocol fields that differ between the two return horizons, and the axis the
-# final cross-horizon comparison therefore spans.
+# 两个收益期限之间不同的结果协议字段，也是最终跨期限比较所涵盖的维度。
 HORIZON_DEPENDENT_PROTOCOL_FIELDS = ("cv", "feature_artifacts", "label_artifact")
-# Every name here has to be one a notebook actually registers: `official_prediction_catalog`
-# resolves each with `OfficialPopulation.one`, which raises on a name that does not exist, so a
-# name declared and never written stops `12_model_analysis` rather than being ignored. All six now
-# read `<case study>-<what the producer publishes>-validation-v1`, which is what the other eight
-# case studies do. The first four name the training family; 10a and 10b split one family between
-# two notebooks, so they name the model instead.
+# 此处的每个名称都必须由某个笔记本实际登记：`official_prediction_catalog` 会对每个名称调用
+# `OfficialPopulation.one`；若名称不存在，该调用会抛错。因此，声明了却从未写入的名称会使
+# `12_model_analysis` 停止运行，而不是被忽略。目前六个名称都遵循
+# `<case study>-<what the producer publishes>-validation-v1` 格式，与其他八个案例研究一致。
+# 前四个名称标注训练模型族；10a 和 10b 将同一模型族拆分到两个笔记本中，因此这两个名称改为标注模型。
 MODEL_POPULATION_NAMES = (
     "cme_futures-linear-validation-v1",
     "cme_futures-gbm-validation-v1",
@@ -97,7 +92,7 @@ MODEL_POPULATION_NAMES = (
 
 @dataclass(frozen=True)
 class FuturesPricePath:
-    """Reader-facing prices and the rows that establish their roll lineage."""
+    """面向读者展示的价格数据，以及证明其展期系谱的各行。"""
 
     prices: pl.DataFrame
     audit: pl.DataFrame
@@ -109,9 +104,8 @@ class FuturesPricePath:
 class FuturesBacktestExecution:
     results: tuple[BacktestResult, ...]
     catalog_rows: pl.DataFrame
-    # None under a preview run. A population is canonical by definition and
-    # `OfficialPopulation.create` refuses a preview member outright
-    # (research/population.py:101-103), so a reduced re-execution publishes no snapshot.
+    # 预览运行时为 None。模型总体按定义只能是 canonical，而 `OfficialPopulation.create` 会直接拒绝
+    # 预览成员（research/population.py:101-103），因此缩减后的重跑不会发布快照。
     population: OfficialPopulation | None
 
 
@@ -121,21 +115,20 @@ def open_study(
     workspace: str | Path | None = None,
     entry_point: str | None = None,
 ) -> Study:
-    """Open canonical regeneration, canonical execution into a workspace, or a reader preview.
+    """以 canonical 模式原位再生成、将 canonical 计算写入工作区，或以读取者模式预览。
 
-    Canonical with no workspace regenerates the case study's artifacts in place, which is the
-    production path and needs the generated-artifact directory symlinks a maintainer worktree
-    carries. Canonical *with* a workspace is the same computation writing to that root instead,
-    which is the only form a checkout without those symlinks can run: CI seeds its fixture into
-    ``ML4T_OUTPUT_DIR`` and has no `features`, `labels` or `run_log` symlink to regenerate over,
-    so `Study.regenerate` refused there and took notebooks 13 through 17 red on every run.
+    未指定工作区时，canonical 模式会在原位置重新生成案例研究工件。这是正式运行路径，
+    需要维护者工作树中提供生成工件目录的符号链接。指定工作区时，canonical 模式执行相同的
+    计算，但将输出写入该根目录；没有这些符号链接的检出目录只能使用这种形式运行：CI 会将
+    测试夹具写入 ``ML4T_OUTPUT_DIR``，但没有指向 `features`、`labels` 或 `run_log` 的
+    符号链接可供原位重新生成，因此 `Study.regenerate` 在那里会拒绝执行，使笔记本 13 至
+    17 每次运行都失败。
 
-    ``execution_tier`` and ``entry_point`` are stamped on the returned study rather than left to
-    their defaults. Both were dropped here while the library set them, which is the hazard a
-    private wrapper carries: this one restates the library's construction and had drifted from it
-    on both fields. A study built with no tier reports ``canonical`` whatever it was opened for,
-    and `OfficialPopulation.create` refuses a preview member by reading exactly that field, so a
-    preview through this wrapper could publish a population the library would have refused.
+    返回的 study 会明确写入 ``execution_tier`` 和 ``entry_point``，而不是使用默认值。此包装器
+    曾漏掉这两个字段，而底层库会设置它们；这正是私有包装器的风险：它重复了库的对象构造，
+    两个字段都与库发生了漂移。若构建 study 时没有指定层级，它无论实际以何种模式打开，都会
+    报告 ``canonical``；而 `OfficialPopulation.create` 正是读取该字段来拒绝预览成员。因此，
+    通过此包装器进行预览，可能会发布底层库本来会拒绝的模型总体。
     """
     if execution_tier == "canonical":
         if workspace is None:
@@ -193,12 +186,11 @@ def model_request_catalog(
     labels: Iterable[str] = ALL_LABELS,
     config_names: Iterable[str] | None = None,
 ) -> pl.DataFrame:
-    """Return the declared model population as visible Polars rows."""
+    """将已声明的模型总体作为可见的 Polars 行返回。"""
     selected = set(config_names) if config_names is not None else None
     if selected is not None and not selected:
-        # An empty selection is the caller's, so say so. Falling through left every row filtered
-        # out and the function reported "no declared requests for <family>", blaming the family's
-        # menu for a list the caller passed empty.
+        # 空选择由调用方传入，应明确指出。若继续执行，所有行都会被筛掉，函数随后报告
+        # "no declared requests for <family>"，把调用方传入空列表归咎于模型族菜单。
         raise ValueError("config_names is empty; omit it to request every declared configuration")
     rows = []
     missing_by_label = {}
@@ -227,7 +219,7 @@ def resolve_model_requests(
     overrides: dict[str, Any] | None = None,
     preview_reductions: dict[str, Any] | None = None,
 ) -> tuple[ResolvedModelRequest, ...]:
-    """Resolve visible catalog rows through the shared family boundary."""
+    """通过共享的模型族边界解析可见目录行。"""
     required = {"family", "label", "config_name"}
     missing = required - set(request_catalog.columns)
     if missing:
@@ -251,7 +243,7 @@ def run_model_catalog(
     overrides: dict[str, Any] | None = None,
     preview_reductions: dict[str, Any] | None = None,
 ) -> ModelExecution:
-    """Execute every visible model request and require complete catalog output."""
+    """执行所有可见模型请求，并要求目录输出完整。"""
     resolved = resolve_model_requests(
         study,
         request_catalog,
@@ -266,7 +258,7 @@ def run_resolved_model_requests(
     study: Study,
     resolved_requests: Iterable[ResolvedModelRequest],
 ) -> ModelExecution:
-    """Execute already-resolved requests without loading their input artifacts again."""
+    """执行已解析的请求，不再重复加载其输入工件。"""
     resolved = tuple(resolved_requests)
     if not resolved:
         raise ValueError("resolved model requests cannot be empty")
@@ -287,14 +279,12 @@ def run_official_model_catalog(
     resolved_requests: Iterable[ResolvedModelRequest] | None = None,
     supersedes: str | None = None,
 ) -> tuple[ModelExecution, OfficialPopulation]:
-    """Snapshot and execute one complete canonical model population.
+    """快照并执行一个完整的正式模型总体。
 
-    ``supersedes`` names the population hash this run replaces, and it is a value a person
-    sets after reading the registry rather than one the notebook can derive. It belongs in
-    the snapshot, so passing it changes the population identity: a re-run that supplies it
-    is registering a new population that records what it replaced, not re-registering the
-    old one. Where a population already exists under this name and the membership has
-    changed, ``OfficialPopulation.create`` refuses without it and names the hash required.
+    ``supersedes`` 指定本次运行要替代的模型总体哈希。该值应由人员读取注册表后设置，而不是由笔记本推导。
+    它属于快照的一部分，因此传入该值会改变模型总体身份：提供它的重跑是在登记一个记录替代关系的新模型总体，
+    而不是重新登记旧模型总体。如果该名称对应的模型总体已存在且成员发生变化，
+    ``OfficialPopulation.create`` 会拒绝执行，并指出所需的哈希值。
     """
     resolved = tuple(resolved_requests or ())
     if not resolved:
@@ -321,7 +311,7 @@ def run_official_model_catalog(
 
 
 def resolved_model_plan(resolved_requests: Iterable[ResolvedModelRequest]) -> pl.DataFrame:
-    """Show the data, folds, checkpoints, and eligibility each request will use."""
+    """展示每个请求将使用的数据、折、检查点和适用范围。"""
     rows = []
     for request in resolved_requests:
         computation = request.spec.get("computation", request.spec)
@@ -355,7 +345,7 @@ def resolved_model_plan(resolved_requests: Iterable[ResolvedModelRequest]) -> pl
 
 
 def product_universe_table() -> pl.DataFrame:
-    """Return the configured CME product groups with expiry references."""
+    """返回配置中各 CME 品种组及其到期参考信息。"""
     setup = yaml.safe_load(
         (REPO_ROOT / "case_studies" / CASE_STUDY / "config" / "setup.yaml").read_text()
     )
@@ -376,7 +366,7 @@ def official_prediction_catalog(
     study: Study,
     population_names: Iterable[str],
 ) -> pl.DataFrame:
-    """Return the exact complete catalog rows from declared official populations."""
+    """返回已声明正式模型总体中的完整目录行。"""
     members = []
     for name in population_names:
         population = OfficialPopulation.one(study, name=name)
@@ -392,7 +382,7 @@ def official_prediction_catalog(
 
 
 def expected_prediction_hashes(resolved_requests) -> tuple[str, ...]:
-    """Project the declared checkpoint population to immutable prediction identities."""
+    """将已声明的检查点集合映射为不可变的预测身份。"""
     hashes = []
     for request in resolved_requests:
         computation = request.spec.get("computation", request.spec)
@@ -440,7 +430,7 @@ def load_futures_price_path(
     products: Iterable[str] | None = None,
     warmup_periods: int = 0,
 ) -> FuturesPricePath:
-    """Load front-contract prices while retaining the rows that prove each roll."""
+    """加载近月合约价格，同时保留用于证明每次展期的行。"""
     selected_products = sorted(set(products or ()))
     if max_products and selected_products:
         raise ValueError("select CME prices by max_products or products, not both")
@@ -561,7 +551,7 @@ def resolve_product_weights(
     risk: dict[str, Any] | None = None,
     costs: dict[str, Any] | None = None,
 ) -> pl.DataFrame:
-    """Resolve built-in research decisions and return canonical product weights."""
+    """解析内置研究决策，并返回规范的按品种权重。"""
     if "product" not in prices.columns or "symbol" in prices.columns:
         raise ValueError("reader-facing CME prices require product and cannot contain symbol")
     study = prediction.study
@@ -632,7 +622,7 @@ def publish_product_weights(
     costs: dict[str, Any] | None = None,
     canonical: bool = False,
 ) -> DecisionArtifact:
-    """Publish validated CME weights with product, roll, expiry, and fold lineage."""
+    """发布经过验证的 CME 权重，并保留品种、展期、到期及折的系谱。"""
     signal = _resolved_signal(signal)
     allocation = _resolved_allocation(allocation)
     weights = resolve_product_weights(
@@ -683,22 +673,15 @@ def publish_product_weights(
             "expiry_policy": EXPIRY_POLICY,
         },
         source_identity=source_identity,
-        # Positions carry across a fold boundary rather than being liquidated.
+        # 持仓会跨折边界延续，而不会被清算。
         #
-        # The five expanding-window folds are adjacent in calendar time and nothing
-        # happens in the market on the four dates that separate them, so flattening
-        # there would be an artifact of the evaluation index rather than a property
-        # of the strategy. Liquidating also cannot be executed here in any case: the
-        # configured weekly_friday_close -> monday_open delay means the engine has no
-        # weight row to snap the reset onto, and research/strategy.py:128-149 refuses
-        # to snap it forward because that carries the old state across the boundary
-        # and then pays a round trip for no change in exposure.
+        # 五个扩展窗口折在日历时间上相邻，分隔它们的四个日期并没有市场事件，因此在这些位置清仓会产生评估索引带来的假象，
+        # 而不是策略本身的行为。此外，这里也无法执行清算：配置的 weekly_friday_close -> monday_open 延迟意味着引擎没有
+        # 可供重置对齐的权重行；research/strategy.py:128-149 会拒绝把重置向后移动，因为那样会让旧状态跨越边界，
+        # 随后又在敞口未变时支付一轮往返交易成本。
         #
-        # What this gives up: per-fold metrics are no longer computed from a flat
-        # start, so a fold inherits at most one week of exposure from the fold before
-        # it. Four boundaries against roughly 260 weekly decisions, so about 1.5% of
-        # them. Any notebook reporting per-fold results must say so rather than claim
-        # each fold begins flat.
+        # 这样做的代价是：逐折指标不再从空仓起步计算，因此每一折最多继承前一折一周的敞口。大约 260 个每周决策中，
+        # 有四个边界，即约 1.5%。任何报告逐折结果的笔记本都必须说明这一点，不得声称每折都从空仓开始。
         state_transition_policy=StateTransitionPolicy(
             fold_boundary="continue",
             temporal_gap="continue",
@@ -708,7 +691,7 @@ def publish_product_weights(
 
 
 def selected_prediction(study: Study, catalog_row: dict[str, Any]) -> PredictionResult:
-    """Resolve one selected catalog row without exposing its hash to notebook control flow."""
+    """解析一条选中的目录行，不向笔记本控制流暴露其哈希。"""
     result = Result.open(
         study,
         str(catalog_row["prediction_hash"]),
@@ -720,7 +703,7 @@ def selected_prediction(study: Study, catalog_row: dict[str, Any]) -> Prediction
 
 
 def strategy_request_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
-    """Build visible request rows while preserving each nested strategy dictionary."""
+    """构建可见的请求行，同时保留每个嵌套策略字典。"""
     if not rows:
         raise ValueError("strategy request rows cannot be empty")
     nested = ("signal", "allocation", "risk", "costs")
@@ -732,25 +715,20 @@ def strategy_request_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
 
 
 def supersedes_declaration(execution_tier: str, declared: str) -> str | None:
-    """What `06_linear` and `07_gbm` may offer as their population's `supersedes`.
+    """`06_linear` 和 `07_gbm` 可提供的模型总体替代声明 `supersedes`。
 
-    `population_supersedes` answers a registry question - does the name's current generation
-    match this declaration - and answers it by reading `study.root`. That is the right question
-    and the wrong root for a preview in a maintainer worktree. `open_study` gives a preview its
-    own root only when the case study's generated directories are real; where they are symlinks
-    to shared artifacts, which `create_experiment` cannot copy, it reads them in place and
-    redirects only the writes. `root` stays the canonical case directory, the lookup finds the
-    canonical generation, and the helper correctly returns a hash that this run must not use:
-    `run_model_population` refuses a preview carrying one, so the preview fails before its first
-    fit. It fails only for the maintainer, because a CI checkout has no symlinks.
+    `population_supersedes` 会通过读取 `study.root` 回答一个注册表问题：该名称的当前版本是否与此声明相符。
+    对维护者工作树中的预览运行而言，问题本身正确，但读取的根目录不对。只有当案例研究的生成目录是真实目录时，
+    `open_study` 才会为预览指定独立根目录；如果这些目录是指向共享工件的符号链接（`create_experiment` 无法复制链接），
+    它就会原位读取，并只重定向写入。`root` 仍指向正式案例目录，因此查找会找到正式版本；辅助函数正确地返回了一个
+    本次运行不可使用的哈希：`run_model_population` 会拒绝携带该哈希的预览运行，所以它会在首次拟合前失败。
+    这只会在维护者工作树中失败，因为 CI 检出目录没有符号链接。
 
-    The tier is therefore decided before the registry is consulted, not after. A preview
-    population is discarded with its workspace and has no lineage to extend, so there is no tier
-    other than canonical in which the declaration means anything.
+    因此，应在查询注册表之前确定执行层级，而不是之后。预览模型总体会随工作区一起丢弃，没有可延续的系谱；
+    因此，只有 canonical 层级下的声明才有意义。
 
-    This lives here rather than inline in each notebook so that both pass the same expression and
-    a test can exercise it. It deliberately does not wrap `population_supersedes`: what that
-    function decides is the registry's business and is tested against real registries.
+    此逻辑放在这里，而不是内联到各个笔记本中，以便两者传入相同表达式，并让测试直接覆盖该函数。
+    此处刻意不包装 `population_supersedes`：它的判断属于注册表逻辑，并通过真实注册表测试。
     """
     return declared if execution_tier == "canonical" else None
 
@@ -761,21 +739,17 @@ def preview_prediction_candidates(
     labels: Iterable[str],
     limit: int,
 ) -> pl.DataFrame:
-    """The preview validation predictions to backtest, capped per label.
+    """返回供回测使用的预览验证预测，并按标签分别限制数量。
 
-    The cap is per label and not over the whole frame. A single head across a label-sorted
-    frame spends the budget on whichever label sorts first, so a later label is left with
-    fewer rows than it was allotted - or with none at all when the first label alone fills
-    the budget.
+    数量上限按标签分别应用，而不是作用于整个数据框。在按标签排序的数据框上统一取 head，预算会被排序靠前的
+    标签占用，因此后续标签会少于分配给它的行数；若第一个标签单独占满预算，后续标签甚至一行也没有。
 
-    Only the second of those is caught downstream: a label reduced to zero is refused by the
-    emptiness check below, while a label reduced merely *below* its budget is not, and that
-    one is invisible. Both are the silent narrowing the sweep contracts exist to prevent, so
-    the cap is applied per group rather than repaired afterwards.
+    下游只会捕获第二种情况中的“降为零”：空值检查会拒绝某标签没有任何行的情况，但若该标签行数只是*少于*
+    预算，则不会捕获，且缩减过程不可见。这两种情况都属于扫描约定要防止的静默缩窄，因此应按组应用上限，
+    而不是事后修补。
 
-    This lives here rather than inline in `13_backtest` so the notebook and its test call the
-    same code. A test that rebuilds the expression asserts Polars' semantics and keeps passing
-    when the notebook regresses.
+    此逻辑放在这里，而不是内联到 `13_backtest`，以便笔记本和测试调用同一段代码。测试会重新构建该表达式，
+    断言 Polars 的语义，因此即使笔记本回退，也能继续发现问题。
     """
     labels = list(labels)
     if not labels:
@@ -809,20 +783,15 @@ def run_official_backtest_requests(
     population_name: str | None,
     supersedes: str | None = None,
 ) -> FuturesBacktestExecution:
-    """Resolve, snapshot, and execute visible futures strategy requests.
+    """解析、快照并执行可见的期货策略请求。
 
-    ``population_name`` is None for a preview run, which publishes no snapshot: a backtest
-    inherits its tier from the predictions it reads (research/execution.py:364), preview
-    results are refused entry to an official population, and the workspace holding them is
-    discarded afterwards. Everything else - the expected-identity snapshot before the engine
-    runs, the order check, the per-request completeness - applies to both tiers.
+    预览运行的 ``population_name`` 为 None，因此不会发布快照：回测从所读取的预测继承执行层级
+    （research/execution.py:364），预览结果不会被纳入正式回测总体，保存它们的工作区也会在之后丢弃。
+    其余所有要求——引擎运行前保存预期身份快照、检查顺序，以及逐请求检查完整性——对两种执行层级都适用。
 
-    ``supersedes`` names the generation of ``population_name`` this run retires. Anything that
-    moves a backtest identity - a corrected label, a changed accounting field, a re-run after a
-    registry reset - produces a different member list under the same name, and
-    ``OfficialPopulation.create`` refuses to write it without being told which snapshot it
-    replaces. The notebooks declare it as a parameter, so the sweep can be re-run without
-    editing this module.
+    ``supersedes`` 指定本次运行要从 ``population_name`` 名称下退役的版本。任何改变回测身份的事项——
+    修正标签、修改核算字段，或在注册表重置后重跑——都会让同一名称对应不同的成员列表；若未指定要替代哪个快照，
+    ``OfficialPopulation.create`` 会拒绝写入。笔记本会将其声明为参数，因此重跑扫描时无需修改此模块。
     """
     required = {"request_name", "prediction_hash", "label", "signal"}
     missing = required - set(requests.columns)
@@ -863,11 +832,9 @@ def run_official_backtest_requests(
             allocation=allocation,
             risk=risk,
             costs=costs,
-            # A decision artifact is canonical when the prediction it decides on is, and not
-            # by declaration: `DecisionArtifact.publish` resolves its lineage with
-            # `include_preview=not canonical` (research/decisions.py:192), so asserting
-            # canonical over a preview prediction sends that lookup to the wrong registry and
-            # the publish fails on its own input with `Unknown result hash`.
+            # 决策工件是否为 canonical，取决于它所基于的预测，而不是声明值：`DecisionArtifact.publish` 会用
+            # `include_preview=not canonical`（research/decisions.py:192）解析系谱。因此，若对预览预测声明
+            # canonical，就会查错注册表，并在发布时因输入本身而报 `Unknown result hash`。
             canonical=prediction.execution_tier == "canonical",
         )
         plan = plan_backtests(
@@ -902,12 +869,9 @@ def run_official_backtest_requests(
     results = []
     rows = []
     for row, selected, price_path, signal, allocation, decision, expected_hash in prepared:
-        # `run_backtests` says per member whether it computed the backtest or served an
-        # identical one from the registry, and that distinction is kept rather than dropped.
-        # Without it a re-run of an already-registered sweep displays the same table of N
-        # complete rows as the run that computed them, and a reader cannot tell a cold sweep
-        # from a no-op - a wrong reading that looks exactly like a right one, and one that
-        # gets more misleading every time the sweep is re-run.
+        # `run_backtests` 会逐个成员标明回测是由本次运行计算，还是从注册表读取了相同结果；该区别会保留下来，不会丢弃。
+        # 若不保留该字段，重跑已登记的扫描会显示与实际计算时相同的 N 行完整表格，读者无法分辨一次全新扫描和一次空操作——
+        # 错误解读看起来与正确解读完全相同，并会随着扫描反复重跑而越来越具有误导性。
         executed = run_backtests(
             study,
             predictions=selected,
@@ -948,12 +912,10 @@ CANDIDATE_SET_STAGES = ("signal", "allocation", "risk", "pre-overlay", "final-va
 
 
 def candidate_set_name(stage: str, label: str) -> str:
-    """Name one per-label candidate set.
+    """为逐标签候选集生成名称。
 
-    Every writer and every reader of a per-label set goes through this function. A stage the
-    funnel does not define is refused here rather than minting a second namespace a reader
-    would then find empty: a candidate set opened under a name nothing wrote does not fail
-    loudly, it carries an absent or stale pool into the notebooks downstream.
+    逐标签集合的所有写入和读取都经过此函数。筛选流程未定义的阶段会在此被拒绝，而不会创建第二套命名空间，
+    让读者之后打开时发现内容为空：按无人写入的名称打开候选集不会明显报错，只会把缺失或过时的候选池带入下游笔记本。
     """
     if stage not in CANDIDATE_SET_STAGES:
         raise ValueError(
@@ -962,23 +924,19 @@ def candidate_set_name(stage: str, label: str) -> str:
     return f"cme_futures-{stage}-{label}-v1"
 
 
-# `setup` is the case-study configuration digest, not a feature input. The latent-factor adapter
-# records it alongside the feature artifacts and the other families do not, so it is dropped before
-# the comparison rather than being read as a difference in what the members trained on.
+# `setup` 是案例研究的配置摘要，不是特征输入。潜在因子适配器将其与特征制品一并记录，其他模型家族则不会，因此应在比较前排除它，而不是把它当成成员训练输入的差异。
 NON_FEATURE_ARTIFACT_ROLES = frozenset({"setup"})
 _NORMALIZED_FEATURE_ARTIFACT_CONTRACT = {"comparable_fields": ["feature_artifacts"]}
 
 
 def _feature_artifact_digests(result: Result) -> dict[str, str]:
-    """Return ``{role: digest}`` for the feature inputs, from any recorded shape.
+    """从任意已记录格式的特征输入中返回 ``{role: digest}``。
 
-    Three shapes reach the registry for the same information. The tabular families record
-    ``{role: {"sha256": <hex>, "size": int}}``, the latent-factor adapter records
-    ``[{"role": ..., "sha256": "sha256:<hex>"}]``, and a role may carry a bare digest string.
-    Comparing the recorded field by equality therefore refuses a mixed-family set over how the
-    same digests were written down. Normalizing first keeps the guarantee the protocol check
-    exists to give - every member of a comparable set read the same features - instead of
-    declaring the field uncomparable and giving it up.
+    注册表中同一信息有三种格式。表格模型族记录
+    ``{role: {"sha256": <hex>, "size": int}}``，潜在因子适配器记录
+    ``[{"role": ..., "sha256": "sha256:<hex>"}]``，而某个 role 也可能直接携带摘要字符串。
+    因此，若直接按字段值比较，混合模型族的候选集会因同一摘要的表示方式不同而遭拒。先将格式标准化，
+    就能保留协议检查要保证的条件——可比较集合中的每个成员都读取了相同特征——而不是放弃该字段的比较。
     """
     recorded = result.protocol()["feature_artifacts"]
     if isinstance(recorded, dict):
@@ -997,7 +955,7 @@ def _feature_artifact_digests(result: Result) -> dict[str, str]:
 
 
 def _require_agreeing_feature_artifacts(members: Iterable[Result]) -> None:
-    """Refuse a candidate set whose members did not read the same feature artifacts."""
+    """若候选集成员读取的特征工件不同，则拒绝该候选集。"""
     baseline = None
     for member in members:
         digests = _feature_artifact_digests(member)
@@ -1018,19 +976,17 @@ def _create_comparable_set(
     *,
     supersedes_by_set: Mapping[str, str] | None = None,
 ) -> CandidateSet:
-    """Create one set whose members are checked to share their feature artifacts.
+    """创建一个经过检查、确保成员共用相同特征工件的集合。
 
-    ``supersedes_by_set`` maps a set name to the generation this run retires, keyed by name
-    rather than passed as one value because a notebook freezes several sets and the checker in
-    ``scripts/check_supersedes_literals.py`` places a declaration by the name it states. The
-    declaration is resolved through :func:`case_studies.research.candidate_set_supersedes` rather
-    than offered straight, so a reader's clean clone - which has no generation to replace, and
-    often no ``candidate_sets`` table at all - publishes generation one instead of being refused.
+    ``supersedes_by_set`` 将集合名称映射到本次运行要退役的版本。它按名称映射，而不是只接收一个值，
+    因为一个笔记本可能冻结多个集合，且 ``scripts/check_supersedes_literals.py`` 会按声明中写出的名称
+    放置对应值。该声明会通过 :func:`case_studies.research.candidate_set_supersedes` 解析，而不是直接传入；
+    因此，读者从没有可替代版本、通常甚至没有 ``candidate_sets`` 表的干净副本运行时，会发布第一代，
+    而不会遭到拒绝。
 
-    Nothing reached this argument before, and a candidate set is immutable under its name, so any
-    run whose membership moved stopped here with ``a changed candidate set named '...' must
-    explicitly supersedes <hash>`` and no parameter could answer it. Widening the sweep changes
-    the members by construction, which made every wider run unreachable.
+    此前没有参数传入该函数；同时候选集以名称为键保持不可变，因此任何成员发生变化的运行都会在此停止，
+    并显示 ``a changed candidate set named '...' must explicitly supersedes <hash>``，却没有参数可作回应。
+    扩大扫描范围必然改变成员列表，因此此前所有更宽范围的运行都无法完成。
     """
     _require_agreeing_feature_artifacts(members)
     return CandidateSet.create(
@@ -1051,10 +1007,9 @@ def create_label_candidate_sets(
     stage: str,
     supersedes_by_set: Mapping[str, str] | None = None,
 ) -> dict[str, CandidateSet]:
-    """Create one immutable comparable backtest set per label.
+    """为每个标签创建一个不可变、可比较的回测集合。
 
-    ``supersedes_by_set`` is keyed by the set's own name, so one declaration covers every label
-    this stage freezes.
+    ``supersedes_by_set`` 以集合自身名称为键，因此一个声明即可覆盖本阶段冻结的所有标签。
     """
     labels = execution.catalog_rows.get_column("label").unique().sort().to_list()
     output = {}
@@ -1071,10 +1026,9 @@ def create_label_candidate_sets(
     return output
 
 
-# The candidate-set stage names and the registry's ``backtest_runs.stage`` values are two
-# vocabularies. A set is named for the funnel step it freezes; a row is named for the
-# computation that produced it. Only the three executed steps appear in both - `pre-overlay`
-# and `final-validation` name unions, and no backtest row carries either.
+# 候选集的阶段名称与注册表中的 ``backtest_runs.stage`` 值属于两套词汇。集合名称表示它冻结的筛选步骤；
+# 行名表示生成该行的计算阶段。只有三个实际执行阶段会同时出现在两套名称中；`pre-overlay` 和
+# `final-validation` 是并集名称，没有任何回测行会直接携带这两个阶段名。
 REGISTRY_STAGE_BY_SET_STAGE = {
     "signal": "signal",
     "allocation": "allocation",
@@ -1089,14 +1043,12 @@ def stage_backtest_results(
     label: str,
     execution_tier: str,
 ) -> tuple[BacktestResult, ...]:
-    """The eligible results of one funnel step for one label, at the tier that produced them.
+    """返回某标签在生成它们的执行层级中，符合条件的单个筛选步骤结果。
 
-    Canonical reads the immutable per-label candidate set, which is what makes a selection
-    reproducible from the registry alone: the pool is fixed before anything ranks it. A preview
-    has no set to read, because `CandidateSet.create` refuses a preview member outright
-    (research/comparison.py:50-51), so it reads its own workspace rows for the same step. The
-    guarantee therefore differs by tier and the notebooks say so: canonical selects from a
-    frozen pool, preview selects from whatever its reduced run produced.
+    canonical 模式会读取不可变的逐标签候选集，因此仅凭注册表就能复现选择：候选池在排序前已经固定。
+    预览模式没有集合可读，因为 `CandidateSet.create` 会直接拒绝预览成员（research/comparison.py:50-51）；
+    因此它会读取自己工作区中同一阶段的行。两种执行层级的保证不同，笔记本也会明确说明：canonical
+    从冻结候选池中选择，preview 则从自身缩减运行所生成的结果中选择。
     """
     if execution_tier == "canonical":
         members = CandidateSet.one(study, name=candidate_set_name(stage, label)).members
@@ -1123,28 +1075,25 @@ def rank_by_validation_sharpe(
     study: Study,
     results: Iterable[Result],
 ) -> tuple[BacktestResult, ...]:
-    """Order backtest results by validation Sharpe, ties broken by identity.
+    """按验证 Sharpe 对回测结果排序；并列时按身份排序。
 
-    The same rule `CandidateSet._ranked_validation_hashes` applies, so a preview ranking and a
-    canonical one differ in which rows they see and in nothing else. A member with no Sharpe is
-    refused rather than sorted to an end, which is what a null would otherwise do silently.
+    这里采用与 `CandidateSet._ranked_validation_hashes` 相同的规则，因此 preview 与 canonical 排名的区别
+    仅在于各自能看到哪些行。若成员没有 Sharpe，则拒绝该成员，而不会让 null 悄然将其排到末尾。
 
-    Unless it is bankrupt. A null Sharpe used to mean exactly one thing - the run was not
-    measured - and refusing was the whole of the right answer. It now means two, because a path whose equity reaches zero stops compounding and registers
-    `sharpe`, `sortino`, `calmar`, `omega`, `stability` and `tail_ratio` as null on purpose:
-    ranking a bankrupt path is the thing that issue exists to prevent. The `ruin` column is what
-    separates the two, so this reads it rather than testing the Sharpe alone:
+    破产路径除外。过去，Sharpe 为 null 只有一种含义——该运行未经测量——因此拒绝它就是完整且正确的处理。
+    现在 null 还可能有第二种含义：路径权益降至零后停止复利，因而有意将 `sharpe`、`sortino`、`calmar`、
+    `omega`、`stability` 和 `tail_ratio` 登记为 null。该问题正是为防止破产路径参与排序。`ruin` 列用于
+    区分这两种情况，因此此处会读取该列，而不是只检查 Sharpe：
 
-    * ``ruin = 1.0`` - bankrupt. It sorts last, ahead of nothing, and is never selected. It does
-      not disqualify the set, because a sweep that produced one bankrupt member and eleven
-      solvent ones has a perfectly good ranking of the eleven.
-    * null Sharpe, no ruin flag - not measured. Refused, as before.
+    * ``ruin = 1.0`` 表示破产。该项排在最后，永远不会入选；但它不会使整个集合失效，因为扫描中即使有一个成员破产，
+      另外十一个成员仍然具备有效排序。
+    * Sharpe 为 null 且没有 ruin 标记，表示未经测量。与之前一样，拒绝该成员。
 
-    Sorting last rather than dropping is what `strategy_analysis.rank_returns_on_common_support`
-    already does for the same condition, so a reader comparing the two sees one rule.
+    对这种情况采用排到最后而不是删除，已与 `strategy_analysis.rank_returns_on_common_support` 中的做法一致；
+    读者比较二者时看到的是同一规则。
 
-    A registry written before #920 has no `ruin` column at all, which is not the same as no
-    bankrupt member; there the check falls back to the null test that was the whole rule then.
+    #920 之前写入的注册表完全没有 `ruin` 列，但这并不意味着其中没有破产成员；对此类注册表，检查会回退到当时唯一的
+    null 判定规则。
     """
     members = {result.hash: result for result in results}
     if not members:
@@ -1174,13 +1123,12 @@ def pre_overlay_results(
     execution_tier: str,
     supersedes_by_set: Mapping[str, str] | None = None,
 ) -> tuple[BacktestResult, ...]:
-    """The signal and allocation pool for one label, at the tier that produced it.
+    """返回一个标签在生成它的执行层级下的信号与配置候选池。
 
-    ``supersedes_by_set`` is forwarded to the set this builds. Without it a caller could declare
-    a generation for `cme_futures-pre-overlay-<label>-v1` and still be refused, because the
-    canonical branch creates that set here and the declaration never arrived: measured
-    2026-09-19, when the weekend risk lane passed all six set names as ``live`` and stopped on
-    the one name this function owns.
+    ``supersedes_by_set`` 会转发给此处创建的集合。若未传入，调用方即使声明了
+    `cme_futures-pre-overlay-<label>-v1` 的替代版本，仍会被拒绝，因为创建该集合的 canonical 分支位于此处，
+    声明值此前并未传到这里。2026-09-19 的周末风险流程将六个集合名称都设为 ``live`` 后，就在本函数负责的
+    那个名称处停止了。
     """
     if execution_tier == "canonical":
         pool = pre_overlay_candidate_set(study, label=label, supersedes_by_set=supersedes_by_set)
@@ -1200,7 +1148,7 @@ def final_validation_results(
     execution_tier: str,
     supersedes_by_set: Mapping[str, str] | None = None,
 ) -> tuple[BacktestResult, ...]:
-    """The full selection pool for one label: signal, allocation and the risk overlay."""
+    """返回一个标签的完整选择候选池：信号、配置和风险覆盖结果。"""
     if execution_tier == "canonical":
         pool = final_validation_candidate_set(
             study, label=label, supersedes_by_set=supersedes_by_set
@@ -1224,15 +1172,13 @@ def shortlist_signal_configurations(
     limit: int,
     execution_tier: str = "canonical",
 ) -> tuple[BacktestResult, ...]:
-    """Select the strongest signal result for each distinct model configuration.
+    """为每个不同的模型配置选择最强信号结果。
 
-    ``limit`` is a promise, not a cap: a positive one that the population cannot fill raises,
-    because a caller that asked for 20 and got 8 is looking at a degenerate population and
-    silently ranking the 8 would hide it. ``limit=0`` asks for every distinct configuration,
-    the spelling ``top_n_predictions.signal`` already uses in every ``setup.yaml``, and is the
-    only way to ask for all of them without first knowing how many there are - which is the
-    one thing this function exists to compute. Asking with a number large enough to be sure,
-    999 against a population of 50, is indistinguishable from the degenerate case and raises.
+    ``limit`` 是数量承诺，而不是上限：若指定正数而候选池无法满足，就会抛出错误；因为请求 20 个、
+    实际只得到 8 个，说明候选池退化，若悄悄对这 8 个排序，就会掩盖问题。``limit=0`` 表示请求所有不同配置，
+    这也是每个 ``setup.yaml`` 中 ``top_n_predictions.signal`` 已使用的写法；它是在不知道配置总数时
+    请求全部配置的唯一方式，而计算总数正是此函数的用途。传入一个“足够大”的数值（例如候选池为 50 时传入 999）
+    无法与候选池退化的情形区分，因此也会抛出错误。
     """
     cap = top_n_cap(limit)
     pool = stage_backtest_results(study, stage="signal", label=label, execution_tier=execution_tier)
@@ -1259,14 +1205,12 @@ def shortlist_signal_configurations(
 
 
 def _union_members(study: Study, *pools: Iterable[str]) -> list[Result]:
-    """The distinct results across several stage pools, in first-seen order.
+    """按首次出现的顺序，返回多个阶段候选池中的不同结果。
 
-    A backtest is identified by its prediction and its strategy spec, and the funnel stage is
-    not part of either. So two stages register one row whenever the later stage changed nothing
-    about a configuration - an allocation that resolves to the same spec the signal stage
-    already ran is exactly that - and the stages' pools then overlap. `CandidateSet.create`
-    refuses a repeated member, so concatenating the pools produced a union that raised precisely
-    when two stages agreed, which is the case the union exists to describe.
+    回测由其预测和策略规格标识，筛选阶段不属于其中任何一项。因此，只要后续阶段没有改变配置，
+    两个阶段就会登记同一行——例如配置阶段解析出的规格与信号阶段已运行的规格相同；于是两个阶段的
+    候选池会重叠。`CandidateSet.create` 会拒绝重复成员，因此直接拼接候选池会恰好在两个阶段一致时
+    抛错，而集合并集正是为了处理这种情形。
     """
     seen: dict[str, None] = {}
     for pool in pools:
@@ -1278,7 +1222,7 @@ def _union_members(study: Study, *pools: Iterable[str]) -> list[Result]:
 def pre_overlay_candidate_set(
     study: Study, *, label: str, supersedes_by_set: Mapping[str, str] | None = None
 ) -> CandidateSet:
-    """Return the immutable union of signal and allocation validation results."""
+    """返回信号与配置验证结果的不可变并集。"""
     signal = CandidateSet.one(study, name=candidate_set_name("signal", label))
     allocation = CandidateSet.one(study, name=candidate_set_name("allocation", label))
     members = _union_members(study, signal.members, allocation.members)
@@ -1293,7 +1237,7 @@ def pre_overlay_candidate_set(
 def final_validation_candidate_set(
     study: Study, *, label: str, supersedes_by_set: Mapping[str, str] | None = None
 ) -> CandidateSet:
-    """Return the selection pool across signal, allocation, and risk-overlay stages."""
+    """返回信号、配置和风险覆盖阶段共同构成的选择候选池。"""
     pre_overlay = pre_overlay_candidate_set(study, label=label, supersedes_by_set=supersedes_by_set)
     risk = CandidateSet.one(study, name=candidate_set_name("risk", label))
     members = _union_members(study, pre_overlay.members, risk.members)
@@ -1308,16 +1252,13 @@ def final_validation_candidate_set(
 def final_selection_candidate_set(
     study: Study, *, supersedes_by_set: Mapping[str, str] | None = None
 ) -> CandidateSet:
-    """Return the one immutable pool the case-study configuration is selected from.
+    """返回用于选择案例研究配置的唯一不可变候选池。
 
-    The funnel runs per label through the risk overlay. The object of selection is one
-    case-study configuration, so the per-label pools are compared as a single set and the
-    label comes from the row that wins rather than being fixed in advance.
+    筛选流程按标签运行至风险覆盖阶段。选择目标是一个案例研究配置，因此会将逐标签候选池合并后作为一个集合比较；
+    最终标签来自获胜行，而不是预先固定。
 
-    The return horizon is the axis the comparison spans, and naming it is what makes the
-    comparison legible: the two pools carry different label artifacts, different derived
-    features and a different purge interval. Everything else must match, and the candidate
-    set refuses a member whose split or execution tier disagrees.
+    比较按收益期限展开，名称用于区分各项比较：两个候选池携带不同的标签工件、衍生特征和清除间隔。
+    其余内容必须相同；若成员的 split 或执行层级不一致，候选集会拒绝该成员。
     """
     members = []
     for label in ALL_LABELS:
@@ -1338,11 +1279,10 @@ def final_selection_candidate_set(
 
 
 def selection_catalog(study: Study, members: Iterable[str]) -> pl.DataFrame:
-    """Return the registered catalog rows for one selection pool, given its member hashes.
+    """根据成员哈希，返回一个选择候选池已登记的目录行。
 
-    Takes the hashes rather than a `CandidateSet` because only a canonical pool is a set: a
-    preview pool is the rows its own reduced run produced, and there is no immutable object to
-    pass. The check that every member is described by the catalog applies to both.
+    此函数接收哈希，而不是 `CandidateSet`，因为只有 canonical 候选池才是集合：preview 候选池由其缩减运行
+    生成的行构成，没有不可变对象可供传入。对所有成员都必须能在目录中查到描述的检查，两种模式都会执行。
     """
     members = list(members)
     table = study.backtests.table(include_preview=True).filter(

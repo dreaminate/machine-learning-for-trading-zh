@@ -1,12 +1,8 @@
-"""A date counts toward canonical coverage only where its cross-section is scorable.
+"""只有横截面可计分时，日期才计入 canonical 覆盖率。
 
-This count stands in for ``ic_n_days``, which is the number of days
-``cross_sectional_ic_series`` returned a coefficient for, and that function nulls a
-day unless at least ``min_obs`` entities carry a finite prediction and a finite
-realized return. Counting rows present instead let a prediction set with a row every
-day but two usable names on some of them read as full coverage while the raw path
-correctly discounted it - and the two counts are compared against each other in
-``full_coverage_prediction_sql``.
+该计数对应 ``ic_n_days``：即 ``cross_sectional_ic_series`` 返回系数的日期数；只有至少 ``min_obs`` 个实体同时具有有限预测值和有限实际收益时，
+该函数才会为该日返回系数。如果只统计有行的日期，那么即使某个 prediction set 每天都有行，只是部分日期只有两个可用名称，也会被读作完整覆盖；
+原始路径却会正确降低其覆盖率，``full_coverage_prediction_sql`` 会将这两个计数相互比较。
 """
 
 from __future__ import annotations
@@ -47,10 +43,9 @@ def _write(
 
 
 def _rows(day: int, n: int, prediction=None, actual=None) -> list[dict]:
-    """A cross-section that varies across names, because a rank correlation needs it.
+    """横截面必须在名称之间有变化，因为秩相关需要这种差异。
 
-    ``prediction`` and ``actual`` override the per-name value with a constant, which
-    is how a test asks for the undefined-correlation case.
+    ``prediction`` 和 ``actual`` 会将每个名称对应的值覆盖为常数，测试就借此构造相关性未定义的情况。
     """
     return [
         {
@@ -76,20 +71,20 @@ def _count(case_dir: Path, **kwargs) -> int | None:
 
 
 def test_a_date_whose_cross_section_is_too_thin_does_not_count(tmp_path: Path) -> None:
-    """Three names on the 2nd. The IC series returns no coefficient for that day."""
+    """2 日有三个名称。IC 序列不会为该日返回系数。"""
     rows = _rows(2, IC_MIN_OBS - 2) + _rows(3, 40) + _rows(6, 40)
     _write(tmp_path, rows)
     assert _count(tmp_path) == 2
 
 
 def test_a_date_at_exactly_min_obs_counts(tmp_path: Path) -> None:
-    """The rule is >= min_obs, so the boundary date is scored, not dropped."""
+    """规则为 >= min_obs，因此刚好达到下限的日期会参与计分，而不会被丢弃。"""
     _write(tmp_path, _rows(2, IC_MIN_OBS) + _rows(3, 40))
     assert _count(tmp_path) == 2
 
 
 def test_rows_present_but_unusable_do_not_make_a_date_scorable(tmp_path: Path) -> None:
-    """Forty rows on the 2nd, all NaN. Present is not the same as scorable."""
+    """2 日有四十行，且全部为 NaN。有数据行不等于可计分。"""
     rows = _rows(2, 40, prediction=float("nan")) + _rows(3, 40)
     _write(tmp_path, rows)
     assert _count(tmp_path) == 1
@@ -102,17 +97,16 @@ def test_an_infinite_prediction_is_not_a_value(tmp_path: Path) -> None:
 
 
 def test_a_repeated_entity_does_not_widen_the_cross_section(tmp_path: Path) -> None:
-    """The cross-section is a set of names. Four names duplicated is still four."""
+    """横截面由名称集合构成。四个名称各重复多次，仍然只算四个。"""
     duplicated = _rows(2, IC_MIN_OBS - 1) * 3
     _write(tmp_path, duplicated + _rows(3, 40))
     assert _count(tmp_path) == 1
 
 
 def test_a_constant_cross_section_has_no_correlation_to_count(tmp_path: Path) -> None:
-    """Forty names on the 2nd, every one scored the same. Spearman is undefined.
+    """2 日有四十个名称，但每个名称的得分都相同，因此 Spearman 相关性未定义。
 
-    Breadth alone would count the date, and the IC series returns null for it, so
-    the two counts this stands in for would disagree by exactly that date.
+    仅按横截面宽度统计会把该日期计入，但 IC 序列会为该日期返回 null；因此，这两个计数恰好会相差这一天。
     """
     _write(tmp_path, _rows(2, 40, prediction=0.7) + _rows(3, 40))
     assert _count(tmp_path) == 1
@@ -124,12 +118,10 @@ def test_a_constant_realized_return_is_the_same_case(tmp_path: Path) -> None:
 
 
 def test_the_continuous_return_decides_a_classification_prediction_set(tmp_path: Path) -> None:
-    """A classification label stores the class target and the return it is scored on.
+    """分类标签会同时保存类别目标以及用于评估的收益。
 
-    `registry/store.py` writes the continuous return as `eval_actual` beside the
-    class column. IC is computed against the return, so a date whose classes vary
-    while its returns do not produces no coefficient - and resolving `actual` first
-    would count it.
+    `registry/store.py` 会将连续收益作为 `eval_actual` 与类别列一起写入。IC 是根据收益计算的，因此，如果某日的类别不同而收益相同，
+    就不会产生系数；如果先解析 `actual`，则会把该日计入。
     """
     out = tmp_path / "run_log" / "predictions" / "abc"
     out.mkdir(parents=True)
@@ -139,9 +131,9 @@ def test_the_continuous_return_decides_a_classification_prediction_set(tmp_path:
             "timestamp": [r["timestamp"] for r in rows],
             "symbol": [r["entity"] for r in rows],
             "prediction": [r["prediction"] for r in rows],
-            # The class target varies on both dates ...
+            # 两个日期上的类别目标都有变化……
             "actual": [float(i % 2) for i in range(len(rows))],
-            # ... while the return the IC is taken against is flat on the 2nd.
+            # ……但 IC 所依据的收益在 2 日保持不变。
             "eval_actual": [0.0 if r["timestamp"].day == 2 else r["actual"] for r in rows],
         }
     ).write_parquet(out / "predictions.parquet")
@@ -156,7 +148,7 @@ def test_dates_outside_the_window_are_excluded(tmp_path: Path) -> None:
 
 
 def test_intraday_timestamps_collapse_to_one_decision_date(tmp_path: Path) -> None:
-    """Every minute of a session is one date, not many."""
+    """一个交易时段内的每一分钟都属于同一个日期。"""
     minutes = [
         {**r, "timestamp": dt.datetime(2020, 1, 3, 9, 30 + m)}
         for m in range(20)
@@ -167,19 +159,19 @@ def test_intraday_timestamps_collapse_to_one_decision_date(tmp_path: Path) -> No
 
 
 def test_the_eoa_column_names_resolve(tmp_path: Path) -> None:
-    """The predictions schema is not uniform: eoa writes y_score / y_true."""
+    """预测数据的 schema 并不统一：eoa 使用 y_score / y_true。"""
     _write(tmp_path, _rows(3, 40), prediction_col="y_score", actual_col="y_true")
     assert _count(tmp_path) == 1
 
 
 def test_the_cme_entity_column_resolves(tmp_path: Path) -> None:
-    """cme_futures keys on product, so a symbol-only lookup would count rows."""
+    """cme_futures 使用 product 作为键，因此只按 symbol 查找会重复计数行。"""
     _write(tmp_path, _rows(3, IC_MIN_OBS - 1) * 3, entity_col="product")
     assert _count(tmp_path) == 0
 
 
 def test_an_unrecognised_schema_is_cannot_evaluate_not_zero(tmp_path: Path) -> None:
-    """Callers distinguish None from 0; a schema we cannot read must not read as empty."""
+    """调用方需要区分 None 和 0；无法读取的 schema 不能被误判为空。"""
     out = tmp_path / "run_log" / "predictions" / "abc"
     out.mkdir(parents=True)
     pl.DataFrame({"timestamp": [dt.datetime(2020, 1, 3)], "mystery": [1.0]}).write_parquet(

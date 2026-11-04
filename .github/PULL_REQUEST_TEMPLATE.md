@@ -1,41 +1,49 @@
 <!--
-CONTRIBUTING.md has the full policy; the lines below are the ones a reviewer checks
-first. One issue, one pull request, verified both ways.
+完整规则见 CONTRIBUTING.md；下面列出审阅者首先检查的事项。
+一个问题、一个拉取请求，改动前后都要验证。
 -->
 
-## What is wrong
+<a id="what-is-wrong"></a>
+
+## 存在什么问题
 
 Closes #
 
-## The fix
+<a id="the-fix"></a>
 
-<!-- What you changed, and why this is the fix rather than a workaround. -->
+## 修复方式
 
-## How it was verified
+<!-- 修改了什么，以及为什么这能修复问题，而不是临时绕过问题。 -->
+
+<a id="how-it-was-verified"></a>
+
+## 如何验证
 
 <!--
-Name the test and say that you ran it both ways: failing before your change, passing
-after it. For a text-only change, name the line of code that establishes the correct
-reading instead.
+说明测试名称，并确认在改动前后都运行过：改动前失败，改动后通过。
+如果只修改文字，则指出能够证明正确解释的代码行。
 -->
 
-## What changes for someone on the current `main`
+<a id="what-changes-for-someone-on-the-current-main"></a>
+
+## 对当前 `main` 使用者的影响
 
 <!--
-If a computed value moves, give the old value, the new value, and what produced each,
-and say which columns, saved artifacts, or notebooks are affected. Write "nothing
-computed changes" if that is the case.
+如果计算值发生变化，给出旧值、新值及各自的来源，并说明哪些列、已保存产物或 Notebook 受到影响。
+如果计算值没有变化，请写明“计算结果没有变化”。
 -->
 
-- [ ] This pull request fixes **one** defect, described in **one** issue, and closes it.
-- [ ] A test fails before this change and passes after it, or the change computes nothing.
-- [ ] No `.ipynb` was hand-edited: the `.py` changed and it was synced (see CONTRIBUTING.md, which gives the command for a text change and the one for a code change).
-- [ ] Any change to a computed value is stated above, with both values and their source.
-- [ ] This redefines no convention without an issue agreeing the intended behavior first.
+- [ ] 此拉取请求修复**一个**缺陷，该缺陷已由**一个** issue 描述，并随本次请求关闭。
+- [ ] 测试在本次修改前失败、修改后通过，或本次改动不涉及计算。
+- [ ] 没有手动编辑 `.ipynb`：修改的是 `.py`，随后进行了同步（CONTRIBUTING.md 分别列出了文字改动和代码改动的同步命令）。
+- [ ] 任何计算值变化都已在上文说明，包含新旧值及其来源。
+- [ ] 如果重新定义了约定，已先在 issue 中就预期行为达成一致。
 
-## AI tools
+<a id="ai-tools"></a>
+
+## AI 工具
 
 <!--
-Say whether you used them and for which parts. Using them is fine. You answer for
-every line either way, and you should be able to explain it in review.
+说明是否使用了 AI 工具，以及用在哪些部分。可以使用这些工具。
+无论是否使用，你都要对每一行负责，并能在审阅时解释。
 -->

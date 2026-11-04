@@ -1,16 +1,11 @@
-"""A recorded commit has to say whether it describes the tree the run read.
+"""记录的 commit 必须说明它是否对应运行所读取的代码树。
 
-`git_commit` on a registry row, and `source_commit` inside `runtime_provenance`,
-were both HEAD at write time with nothing consulting the worktree. A run started
-from a checkout carrying uncommitted edits attested a source that could not have
-produced it, and the row read exactly like one whose source is addressable
-(ml4t/agent-workspace#1162).
+注册表行中的 `git_commit` 和 `runtime_provenance` 中的 `source_commit`，在写入时都记录为 HEAD，完全不检查 worktree。从带有未提交修改的
+checkout 启动的运行，会标注一个不可能生成该结果的源码；而该行看起来却与源码可追溯的行完全相同（ml4t/agent-workspace#1162）。
 
-Marking is only possible going forward: an unmarked historical row is not a clean
-one, because the tree it would have been compared against is gone.
+只能从现在开始添加标记：没有标记的历史行不代表代码树干净，因为用于比较的代码树已经不存在。
 
-This module imports nothing heavier than `utils.runtime`, which is stdlib-only, so
-it runs in the torch-free `test-unit` job.
+此模块仅导入 `utils.runtime` 及标准库，不依赖更重的组件，因此可在不含 torch 的 `test-unit` job 中运行。
 """
 
 from __future__ import annotations
@@ -60,12 +55,10 @@ def test_a_modified_tracked_file_marks_the_commit(repo: Path) -> None:
 
 
 def test_an_untracked_file_marks_the_commit_separately(repo: Path) -> None:
-    """An untracked module is importable, so it is part of what the run read.
+    """未跟踪模块仍可导入，因此也属于运行实际读取的内容。
 
-    This is the case a `git diff --quiet` check would miss, and the reason the
-    marker is taken from `git status --porcelain` instead. It is reported apart
-    from `+dirty` because it is the weaker failure, and because `py_vs_head` in
-    `ml4t/agents` already separates the two for the run-level marker.
+    `git diff --quiet` 检查会漏掉这种情况，因此标记改为读取 `git status --porcelain`。未跟踪文件与 `+dirty` 分开报告，因为它属于较轻的
+    失配；此外，`ml4t/agents` 中的 `py_vs_head` 已会在运行级标记中区分两者。
     """
     (repo / "scratch_model.py").write_text("VERSION = 99\n")
 
@@ -74,7 +67,7 @@ def test_an_untracked_file_marks_the_commit_separately(repo: Path) -> None:
 
 
 def test_a_tracked_change_outranks_an_untracked_file(repo: Path) -> None:
-    """With both present the row has to report the stronger failure."""
+    """两者同时存在时，注册表行必须报告更严重的失配。"""
     (repo / "model.py").write_text("VERSION = 6\n")
     (repo / "scratch_model.py").write_text("VERSION = 99\n")
 
@@ -98,7 +91,7 @@ def test_committing_the_change_clears_the_marker(repo: Path) -> None:
 
 
 def test_no_repository_is_unknown_rather_than_clean(tmp_path: Path) -> None:
-    """Absence of an answer must not read as a clean tree."""
+    """无法得出结论时，不能将代码树判为干净。"""
     outside = tmp_path / "not-a-repo"
     outside.mkdir()
 
@@ -107,7 +100,7 @@ def test_no_repository_is_unknown_rather_than_clean(tmp_path: Path) -> None:
 
 
 def test_the_registry_column_carries_the_same_marker(repo: Path, monkeypatch) -> None:
-    """`_git_hash` resolves against the working directory, which is the notebook's."""
+    """`_git_hash` 会相对于 notebook 所在的工作目录解析路径。"""
     from case_studies.utils.registry.store import _git_hash
 
     monkeypatch.chdir(repo)

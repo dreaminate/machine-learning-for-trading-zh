@@ -1,22 +1,19 @@
-# Generated prose that aggregates a series instead of reading a value the notebook bound.
+# 通过聚合序列生成、而非读取笔记本已绑定值的文字。
 #
-# `rules/notebook-standards.md` requires that every number a notebook shows equals the number
-# it just computed. A sentence built as `f"{returns.mean():.2%}"` produces a statistic nothing
-# else in the notebook holds, so the figure above it cannot be checked against the sentence
-# below it, and editing the figure's own computation moves one and not the other.
+# `rules/notebook-standards.md` 要求笔记本展示的每个数字都等于刚计算出的数字。
+# 用 `f"{returns.mean():.2%}"` 构造的句子会生成笔记本其他地方均未保存的统计量，
+# 因而无法用下方句子核对上方图表；修改图表本身的计算也只会改变其中一处。
 #
-# These sites are listed rather than fixed because the fix is a code-cell change - bind the
-# value before the `display()` - which makes the notebook stale and costs a full re-execution.
-# Listing them gates the rule against NEW ones at no re-execution cost.
+# 此处列出而不修复这些位置，是因为修复需要更改代码单元：在 `display()` 前绑定
+# 该值。这会使笔记本过时，需要完整重跑。列出已有位置，可在无需重跑的情况下
+# 用规则阻止新增此类位置。
 #
-# HOW TO USE THIS FILE: when you re-execute one of these notebooks for any reason, bind the
-# value first and delete its line here. The list may only ever shrink. The checker fails on a
-# site that is not listed, so a new one cannot arrive quietly, and it fails on a listed site
-# that is no longer there, so a stale line cannot sit here unnoticed.
+# 本文件用法：无论因何重新执行其中一本笔记本，都先绑定该值，并删除此处对应行。
+# 名单只能缩短。检查器会对未列入名单的位置报错，防止此类位置悄然新增；
+# 对已不存在但仍列在名单中的位置也会报错，防止过时行悄然保留。
 #
-# Format: the notebook source, a tab, and the expression as `ast.unparse` writes it. The
-# expression rather than a line number, so a re-executed notebook whose cells moved does not
-# invalidate every line.
+# 格式：笔记本源文件、一个制表符，以及按 `ast.unparse` 输出形式书写的表达式。
+# 使用表达式而非行号，使重跑笔记本时的单元位置变化不会导致所有行失效。
 
 01_process_is_edge/macro_regimes.py	int(np.bincount(core_labels).min())
 01_process_is_edge/macro_regimes.py	regime_stats['max_dd_pct'].max()

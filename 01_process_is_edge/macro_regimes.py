@@ -14,70 +14,65 @@
 # ---
 
 # %% [markdown]
-# # Macro-based regime detection
+# <a id="macro-based-regime-detection"></a>
 #
-# **Chapter 1 · §1.4 Keeping up with changing market regimes**
+# # 基于宏观指标识别市场状态
 #
-# **Docker image**: `ml4t`
+# **第 1 章 · §1.4 跟踪变化中的市场状态**
 #
-# `factor_regimes` estimated regimes from what the factors themselves earned. This notebook
-# asks whether the same partition can be recovered from outside the market, using
-# macroeconomic series published by the Federal Reserve Bank of St. Louis through its FRED
-# database: unemployment, the policy rate, the shape of the yield curve and inflation.
+# **Docker 镜像**：`ml4t`
 #
-# The appeal of macro inputs is that they are not returns. A regime estimated from returns
-# is at risk of restating the volatility it was fitted on; one estimated from the labour
-# market and the rate environment is a statement about conditions, which can then be
-# checked against what the equity market did. That check is the second half of this
-# notebook, and it is what separates a regime model that has found something from one that
-# has partitioned the calendar.
+# `factor_regimes` 根据因子自身的收益估计市场状态。本 Notebook 则使用圣路易斯联邦储备银行通过 FRED 数据库
+# 发布的宏观经济序列，检验能否从市场之外恢复相同的划分：失业率、政策利率、收益率曲线形态和通胀。
 #
-# ## Learning objectives
+# 宏观输入的优势在于它们不是收益。根据收益估计的市场状态可能只是在复述拟合时观察到的波动率；而根据就业
+# 市场和利率环境估计的市场状态描述的是经济状况，可以再用股票市场的实际表现进行检验。本 Notebook 后半部分
+# 就会进行这项检验，它能区分真正发现了有意义结构的市场状态模型与仅仅划分了日历时期的模型。
 #
-# By the end of this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Turn irregularly published economic series into an aligned monthly panel without
-#   letting a later release inform an earlier month.
-# - Explain why a series that trends has to enter a clustering as a rate of change rather
-#   than as a level, and recognise the failure that follows from ignoring it.
-# - Attach economic names to unnamed clusters through a stated rule, and say what the rule
-#   assumes.
-# - Check estimated regimes against realized equity volatility and drawdown - evidence the
-#   clustering never saw - and say which half of that check passed.
-# - Judge a clustering by whether it recovers recurring conditions rather than by its
-#   separation score, and show why the two can point in opposite directions.
-# - Measure how much of a partition is left after a different random start or a slightly
-#   shorter sample, and report that beside the result rather than instead of it.
+# ## 学习目标
 #
-# ## Book reference
+# 完成本 Notebook 后，你将能够：
 #
-# Chapter 1, Section 1.4, "Keeping up with changing market regimes". Figure 1.6 in the
-# chapter is the regime-and-volatility panel drawn below.
+# - 将发布频率不规则的经济序列转为对齐的月度面板，同时避免用较晚发布的信息更新较早月份的数据。
+# - 解释具有趋势的序列为何应以变化率而非水平值参与聚类，并识别忽视这一点会导致什么失效。
+# - 根据明确规则为无名称的聚类赋予经济含义，并说明规则可能对哪些情况标错名称。
+# - 将估计出的市场状态与实际股票波动率和回撤进行比较——这些是聚类从未见过的证据——并说明哪些检验通过。
+# - 根据聚类能否恢复反复出现的市场环境来评估模型，而非只看分离度；并展示两种评价为何可能得出相反结论。
+# - 衡量更换随机初始值或略微缩短样本后，划分结果有多少保持不变；并将稳定性结果与模型结果一并报告。
 #
-# ## Prerequisites
+# <a id="book-reference"></a>
 #
-# - `factor_regimes`, which introduces Gaussian mixture models, the silhouette score, and
-#   why a model fitted on the whole sample describes rather than predicts.
-# - The FRED panel, which `load_macro` reads. It needs a `FRED_API_KEY` and one run of
-#   `uv run python data/macro/download.py`; `data/macro/README.md` covers both.
-# - Daily S&P 500 index closes, which `load_sp500_index` reads. This one ships with the
-#   repository and needs no download.
+# ## 书中对应内容
 #
-# ## A caveat that applies to every number below
+# 第 1 章第 1.4 节“跟踪变化中的市场状态”。书中的图 1.6 就是下方绘制的市场状态与波动率面板。
 #
-# FRED serves the latest revision of each series. Unemployment, industrial production and
-# the price indices are all restated after their first publication, sometimes substantially,
-# so the value this notebook reads for a month in 2008 is not the value anyone could see in
-# 2008. That is acceptable here because the labels are descriptive and nothing acts on them.
-# A strategy would have to read `load_macro_initial_release`, which serves the value as it
-# stood at each date, and would also have to wait out the publication lag - the
-# unemployment rate for a month is released in the first days of the next one.
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 先阅读 `factor_regimes`，了解高斯混合模型、轮廓系数，以及全样本拟合为何只能描述而不能预测。
+# - 准备好 `load_macro` 读取的 FRED 面板。这需要 `FRED_API_KEY`，并运行一次
+#   `uv run python data/macro/download.py`；具体说明见 `data/macro/README.md`。
+# - `load_sp500_index` 读取的 S&P 500 日收盘价数据随仓库提供，无需下载。
+#
+# <a id="a-caveat-that-applies-to-every-number-below"></a>
+#
+# ## 下方所有数值都适用的注意事项
+#
+# FRED 提供的是每条序列最新修订值。失业率、工业生产和价格指数在首次发布后都会被修订，有时修订幅度很大；
+# 因此，本 Notebook 读取的 2008 年某月数值，并非当年任何人实际能够看到的数值。
+# 2008. 这一点在此处可以接受，因为标签仅用于描述，没有据此采取任何操作。策略必须读取
+# `load_macro_initial_release` 提供的各时点历史版本，并等待数据发布延迟结束——某月失业率要到次月初才会公布。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Macro-based regime detection - clustering FRED indicators and validating against the S&P 500."""
+"""基于宏观指标识别市场状态：对 FRED 指标聚类并使用 S&P 500 进行验证。"""
 
 from __future__ import annotations
 
@@ -104,29 +99,26 @@ from utils.reproducibility import set_global_seeds
 COLORS = style.COLORS
 
 # %% tags=["parameters"]
-# Production defaults (Papermill overrides these when the test suite runs the notebook)
+# 生产环境默认值（测试套件运行 Notebook 时由 Papermill 覆盖）
 SEED = 42
 
 # %% [markdown]
-# ### Settings, and what each one decides
+# <a id="settings-and-what-each-one-decides"></a>
 #
-# `SEED` fixes every estimator's random start, which is what makes the cluster numbering
-# and the figures reproduce.
+# ### 参数设置及其作用
 #
-# `N_REGIMES` is the number of clusters fitted throughout. Four is taken from the Two Sigma
-# study this notebook follows, which reports four regimes over an eighteen-factor panel. It
-# is a choice, not a result: `factor_regimes` shows how the model-selection criteria are
-# compared when the count is being decided rather than inherited.
+# `SEED` 固定所有估计器的随机初始状态，从而复现聚类编号和图表。
 #
-# `PANEL_START` is the first month the panel is allowed to contain. The FRED file begins in
-# 2000, and the series used here are all quoted from that point, so the bound is set two
-# years later for the same reason a rolling statistic drops its warm-up: the year-over-year
-# inflation rate needs twelve prior months before it exists.
+# `N_REGIMES` 是本 Notebook 始终使用的聚类数量。此处采用 4，是因为所参考的 Two Sigma 研究使用 18 个因子
+# 面板并报告了四种市场状态。这是一个选择，而非研究结果：`factor_regimes` 展示了如何在决定聚类数量时比较
+# 模型选择准则，而不是直接沿用既有选择。
 #
-# `MAX_MISSING_SHARE` is how much of a series may be unquoted before it is dropped from the
-# extended panel. `MIN_COPHENETIC` is the level above which a dendrogram is usually taken to
-# summarise its distance matrix faithfully; it is a convention, quoted here so the number
-# the notebook computes has something to be read against.
+# `PANEL_START` 是面板允许包含的首个月份。FRED 文件从 2000 年开始，而此处所用序列也都从该年开始有数据，
+# 因此将起始时间设为两年后。这与滚动统计量丢弃预热期的原因相同：同比通胀率需要此前至少 12 个月的数据。
+#
+# `MAX_MISSING_SHARE` 规定序列在扩展面板中允许的最大缺失比例，超过后会被删除。`MIN_COPHENETIC` 是通常认为
+# 树状图能够忠实概括其距离矩阵的共表型相关系数下限；这是一个惯例，在此列出以便为 Notebook 计算出的数值
+# 提供参考。
 
 # %%
 N_REGIMES = 4
@@ -143,12 +135,12 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## The FRED panel
+# <a id="the-fred-panel"></a>
 #
-# The loader returns one wide frame with a daily date index and one column per series.
-# Series that are not published daily carry their most recent value forward, so the file has
-# no gaps to interpolate and the frequency a series was actually observed at has to be read
-# from its metadata rather than from the column.
+# ## FRED 面板
+#
+# 加载器返回一个宽表，每个日期对应一行，每个序列对应一列。对于非日频发布的序列，会向前填充最近的值，因此
+# 文件中没有需要插值的缺口；序列的实际观测频率必须从元数据读取，而不能从列本身判断。
 
 # %%
 macro_raw = load_macro()
@@ -159,20 +151,18 @@ print(f"FRED panel: {macro_raw.height} rows, {macro_raw.width - 1} series")
 print(f"Covering {macro_raw[DATE_COL].min():%Y-%m-%d} to {macro_raw[DATE_COL].max():%Y-%m-%d}")
 
 # %% [markdown]
-# ### What the panel holds
+# <a id="what-the-panel-holds"></a>
 #
-# The metadata companion says what each column is, how often the source publishes it, and
-# whether it is an observed series or one this repository derives from others. Both facts
-# matter downstream: a quarterly series entering a monthly clustering repeats each value
-# three times, and a derived column can duplicate a series that is already in the panel
-# under its own name.
+# ### 面板包含什么
+#
+# 元数据文件说明各列含义、数据源的发布频率，以及该列是直接观测序列还是由仓库中的其他序列推导而来。这些信息
+# 对下游分析都很重要：按季度发布的序列进入月度聚类后，每个值会重复三个月；派生列也可能与面板中已有的序列重复。
 
 # %%
 metadata = load_macro_metadata().to_pandas().set_index("series")
 
-# Reindex rather than select: the metadata file is maintained beside the data file and can
-# fall behind it, and a column it does not describe should appear in this table saying so
-# rather than stopping the notebook or vanishing from it.
+# 使用 reindex 而非 select：元数据文件与数据文件并列维护，可能未能及时更新；若某列没有对应说明，应在表中
+# 显示这一情况，而不是终止 Notebook 或将该列悄然略过。
 inventory = (
     metadata.reindex([c for c in macro_raw.columns if c != DATE_COL])[
         ["description", "native_frequency", "formula"]
@@ -191,20 +181,20 @@ inventory.index.name = "Column"
 inventory
 
 # %% [markdown]
-# ## Four indicators that describe conditions
+# <a id="four-indicators-that-describe-conditions"></a>
 #
-# The core model uses four series, each standing for one thing a reader can name:
+# ## 描述经济状况的四项指标
 #
-# - **UNRATE**, the unemployment rate, for the state of the labour market.
-# - **DFF**, the effective federal funds rate, for the stance of monetary policy.
-# - **T10Y2Y**, the ten-year Treasury yield minus the two-year, for the shape of the yield
-#   curve. A negative value means short-dated debt yields more than long-dated debt, an
-#   inversion that has preceded most post-war US recessions.
-# - **CPIAUCSL**, the consumer price index, for inflation - entered as a rate of change,
-#   for the reason given below.
+# 核心模型使用四个序列，分别代表读者能够明确指出的经济状况：
 #
-# Four is few enough that every cluster can be described in a sentence, which is the point
-# of a regime label. The extended panel later in the notebook is the counter-experiment.
+# - **UNRATE**：失业率，反映劳动力市场状况。
+# - **DFF**：联邦基金有效利率，反映货币政策立场。
+# - **T10Y2Y**：十年期美国国债收益率减去两年期收益率，反映收益率曲线形态。负值表示短期债券收益率高于长期
+#   债券收益率，即收益率曲线倒挂；战后美国多数经济衰退之前都出现过这一现象。
+# - **CPIAUCSL**：消费者价格指数，反映通胀。按照下文说明，使用其变化率而非指数水平。
+#
+# 四个指标的数量足够少，因此每个聚类都可以用一句话描述，这正是市场状态标签的用途。Notebook 后续会使用扩展
+# 面板进行对照实验。
 
 # %%
 CORE_SERIES = ["unrate", "dff", "t10y2y", "cpiaucsl"]
@@ -217,22 +207,21 @@ if missing:
     )
 
 # %% [markdown]
-# ### From daily rows to a monthly panel
+# <a id="from-daily-rows-to-a-monthly-panel"></a>
 #
-# `group_by_dynamic` cuts the daily frame into calendar months and `last()` takes the final
-# observation inside each. Labelling each window by its right edge is what keeps the panel
-# honest: the window covering January is stamped 1 February, so the row can only contain
-# observations from January and nothing dated later reaches it.
+# ### 将日频数据整理为月度面板
 #
-# That stamp is then stepped back a day, onto the last day of the month the row actually
-# describes. Without it every date in the notebook is a month late - the row holding
-# April's unemployment rate reads as May - and a figure axis, a printed date and the arrays
-# handed to the book build would all inherit the error.
+# `group_by_dynamic` 将日频数据切分到各日历月中，`last()` 则选取每个月的最后一次观测。使用窗口右边界作为
+# 标签，才能保证面板的时点正确：覆盖 1 月的窗口会标记为 2 月 1 日，因此该行只会包含 1 月观测，不会纳入
+# 任何日期更晚的数据。
+#
+# 随后将该标签向前调整一天，使其落在该行所描述月份的最后一天。若不进行调整，Notebook 中的所有日期都会晚
+# 一个月——包含 4 月失业率的行会显示为 5 月；图表坐标轴、打印日期以及传给教材构建流程的数组都会继承此错误。
 
 
 # %%
 def to_monthly(frame: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
-    """Last observation of each calendar month, stamped on the month it describes."""
+    """返回每个日历月的最后一次观测，并标记在其描述月份的末日。"""
     return (
         frame.select([DATE_COL, *columns])
         .sort(DATE_COL)
@@ -253,20 +242,18 @@ print(f"Monthly rows: {macro_monthly.height}")
 print(f"Covering {macro_monthly[DATE_COL].min():%Y-%m} to {macro_monthly[DATE_COL].max():%Y-%m}")
 
 # %% [markdown]
-# ### Why the price index enters as a rate, not a level
+# <a id="why-the-price-index-enters-as-a-rate-not-a-level"></a>
 #
-# The consumer price index rises almost every month of the sample. Clustering on the level
-# would put every early month in one cluster and every late month in another, because that
-# is the largest source of variance in the column, and the resulting partition would be a
-# statement about the calendar rather than about inflation. The year-over-year percentage
-# change removes the trend and leaves the quantity a reader means by inflation: how much
-# prices rose over the past twelve months. Taking it costs the first twelve months of the
-# panel, which is why the panel starts a year after `PANEL_START`.
+# ### 价格指数为何以变化率而非水平值进入模型
 #
-# The other three series are already rates and need no such treatment. All four are then
-# standardized. They share a unit - percentage points - but not a range: unemployment moves
-# over several points across a cycle while the yield spread moves over a fraction of one, so
-# without standardizing, the distances would be mostly unemployment.
+# 消费者价格指数在样本中几乎每个月都在上升。若按其水平进行聚类，早期月份会被分到一类，晚期月份则被分到
+# 另一类，因为时间趋势是该列方差的最大来源；这样得到的划分描述的是日历时间，而非通胀。同比变化率会移除
+# 趋势，保留读者通常所说的通胀：过去 12 个月价格上涨了多少。计算同比变化率需要丢弃面板最初 12 个月，因此
+# 面板起始时间设为 `PANEL_START` 一年之后。
+#
+# 其余三个序列已经是变化率，无需进行上述处理。然后对四个序列统一标准化。它们虽然都以百分点为单位，取值
+# 范围却不同：失业率在一个周期中可能变化数个百分点，而收益率利差的变化不足一个百分点；若不标准化，距离
+# 计算就会主要受失业率主导。
 
 # %%
 macro_df = macro_monthly.select(CORE_SERIES).to_pandas()
@@ -281,14 +268,13 @@ PANEL_LAST_YEAR = macro_df.index.max().year
 print(f"Clustering panel: {len(macro_df)} months, {PANEL_FIRST_YEAR} to {PANEL_LAST_YEAR}")
 
 # %% [markdown]
-# ### The four series before anything is fitted
+# <a id="the-four-series-before-anything-is-fitted"></a>
 #
-# The table reports each series in its own units over the clustering panel. Read each
-# quartile spread against its own minimum and maximum: the policy rate covers the whole
-# distance from the zero bound to the peak of a tightening cycle, while the unemployment
-# rate sits tight around its median and then makes one excursion far outside it. Those
-# shapes are what the mixture is about to partition, and the second one is why a cluster
-# ends up holding very few months.
+# ### 拟合前的四个序列
+#
+# 下表以各自单位报告聚类面板中每个序列的分布。结合各序列的最小值和最大值解读四分位间距：政策利率涵盖了
+# 从零利率下限到加息周期峰值的全部范围；失业率则集中在中位数附近，随后出现一次远高于常态的跃升。混合模型
+# 即将划分的正是这些分布形态；失业率的极端变化也解释了为什么最终有一个聚类只包含很少的月份。
 
 # %%
 UNITS = {
@@ -300,10 +286,12 @@ UNITS = {
 macro_df.rename(columns=UNITS).describe().T.style.format("{:.2f}")
 
 # %% [markdown]
-# ## Fit the mixture
+# <a id="fit-the-mixture"></a>
 #
-# The same estimator as `factor_regimes`: a full-covariance Gaussian mixture, restarted ten
-# times from different initializations, keeping the fit with the highest likelihood.
+# ## 拟合混合模型
+#
+# 此处使用与 `factor_regimes` 相同的估计器：完整协方差高斯混合模型从不同初始值启动十次，并保留似然最高的
+# 拟合结果。
 
 # %%
 gmm_core = GaussianMixture(
@@ -321,10 +309,11 @@ core_silhouette = float(silhouette_score(macro_scaled, core_labels))
 print(f"Core model silhouette: {core_silhouette:.3f}")
 
 # %% [markdown]
-# ### What the clusters contain
+# <a id="what-the-clusters-contain"></a>
 #
-# The mixture returns numbers. The table below is what those numbers mean: the average of
-# each indicator over the months assigned to each cluster, in the original units.
+# ### 各聚类包含哪些月份
+#
+# 混合模型返回的是数字标签。下表解释了这些标签的含义：以原始单位统计每个聚类所含月份中各指标的平均值。
 
 # %%
 cluster_means = macro_df.groupby(core_labels).mean()
@@ -332,28 +321,25 @@ cluster_means.index.name = "Cluster"
 cluster_means.rename(columns=UNITS).style.format("{:.2f}")
 
 # %% [markdown]
-# ### Naming the clusters
+# <a id="naming-the-clusters"></a>
 #
-# A cluster number is not a regime name, and the names have to come from somewhere the model
-# cannot supply. The rule below reads each cluster's average indicators and applies the first
-# description that fits, in a fixed order. Both the ordering and the thresholds are
-# judgements about the post-2002 US economy, chosen so each name means what a reader expects:
-# unemployment above ten percent is a crisis whatever the rate environment; high unemployment
-# with the policy rate at the floor is the aftermath rather than the crisis itself; a high
-# policy rate with a flat curve is a tightening cycle.
+# ### 为聚类命名
 #
-# Not every branch has to fire. Which names come out depends on which clusters the mixture
-# found, and the table below is where to see what this fit produced rather than what the rule
-# can produce.
+# 聚类编号不等于市场状态名称；名称必须依据模型本身无法提供的信息确定。下方规则读取各聚类的指标均值，并按
+# 固定顺序匹配第一个符合条件的描述。规则顺序和阈值都是针对 2002 年后的美国经济作出的判断，旨在使每个名称
+# 符合读者预期：无论利率环境如何，失业率超过 10% 都属于危机；失业率高且政策利率处于下限时，属于危机后的
+# 恢复期，而非危机本身；政策利率较高且收益率曲线趋平时，则属于加息周期。
 #
-# The rule is written in one place so that it can be argued with. A different reader would set
-# different thresholds and get different names over the same partition, and that is the honest
-# situation: the clustering is estimated, the naming is asserted.
+# 规则中的每个分支未必都会触发。最终得到哪些名称取决于混合模型找到了哪些聚类；应查看下表了解本次拟合的
+# 实际结果，而非规则理论上可能产生的所有结果。
+#
+# 将命名规则集中写在一处，是为了便于审视和讨论。不同读者可能会设置不同阈值，并对相同划分给出不同名称；
+# 如实说明这一点很重要：聚类是估计得到的，名称则是人为赋予的。
 
 
 # %%
 def name_clusters(means: pd.DataFrame) -> dict[int, str]:
-    """Attach an economic description to each cluster from its average indicators."""
+    """根据各聚类的指标均值，为其赋予经济含义描述。"""
     names: dict[int, str] = {}
     for cluster in means.index:
         row = means.loc[cluster]
@@ -387,16 +373,15 @@ pd.DataFrame(
 )
 
 # %% [markdown]
-# ## Do the regimes correspond to anything the market did?
+# <a id="do-the-regimes-correspond-to-anything-the-market-did"></a>
 #
-# The clustering has seen no market data at all. If the four groups are picking up real
-# conditions rather than an arbitrary carve-up of a four-dimensional cloud, then equity
-# returns should behave differently inside them, and the difference should be in the
-# direction economic reasoning predicts.
+# ## 市场状态是否对应市场实际表现？
 #
-# The S&P 500 daily series is resampled to month-end closes and joined to the macro panel on
-# the date. Both are now stamped on the last day of the month they describe, so the join is
-# exact and each macro row meets the close of the month whose conditions it reports.
+# 聚类过程完全没有使用市场数据。如果这四组捕捉到的是真实经济状况，而不是对四维点云的任意切分，那么股票
+# 收益在不同组内就应表现不同，而且差异方向应符合经济推理。
+#
+# 将 S&P 500 日频序列重采样为月末收盘价，再按日期与宏观面板连接。两者现在都标记为所描述月份的最后一天，
+# 因此能够精确连接，每行宏观数据都对应其反映经济状况月份的收盘价。
 
 # %%
 sp500 = load_sp500_index().to_pandas()
@@ -413,19 +398,16 @@ if aligned["close"].isna().any():
 print(f"Aligned {len(aligned)} months of S&P 500 closes to the macro panel")
 
 # %% [markdown]
-# ### Two statistics per regime, and what each one is
+# <a id="two-statistics-per-regime-and-what-each-one-is"></a>
 #
-# **Annualized volatility** is the standard deviation of the monthly returns of the months
-# assigned to a regime, multiplied by the square root of twelve. It describes the months in
-# that regime and nothing else.
+# ### 每种市场状态的两项统计量及其含义
 #
-# **Maximum drawdown** is taken differently, and the difference matters. The running peak is
-# computed over the whole index, in calendar order, and each month's decline from that peak
-# is measured; the number reported for a regime is the deepest such decline observed in one
-# of its months. It is therefore the worst point of the index reached while conditions were
-# in that regime, not the drawdown of a portfolio held only during it. Where the deepest
-# reading lands is therefore a fact about which regime was in force when the index bottomed,
-# and that is the fact worth reading off the table.
+# **年化波动率**是某一市场状态所含月份的月收益标准差乘以 12 的平方根。它只描述该状态中的月份，不代表其他内容。
+#
+# **最大回撤**的计算方式不同，这一区别十分重要。先按照日历顺序，在完整指数序列中计算滚动历史峰值，再衡量
+# 每个月相对于该峰值的跌幅；每种市场状态报告的数值，是该状态某个月份出现的最大跌幅。因此，它表示市场处于
+# 该状态时指数曾到达的最低点，而非只在该状态期间持仓的投资组合回撤。最深回撤落在哪种状态，反映的是指数
+# 触底时所处的环境；这才是表格中值得关注的信息。
 
 # %%
 aligned["regime"] = regime_name.to_numpy()
@@ -452,12 +434,12 @@ regime_stats[["months", "annual_vol", "max_dd_pct"]].rename(
 )
 
 # %% [markdown]
-# ### The regime panel
+# <a id="the-regime-panel"></a>
 #
-# One row per regime, ordered by the volatility of the months it holds. The left panel shows
-# when each regime was in force, with three dated episodes marked; the two right panels are
-# the statistics above, so the ordering of the bars can be read against the pattern of the
-# bands. This is the panel that appears as Figure 1.6.
+# ### 市场状态面板
+#
+# 每种状态占一行，并按所含月份的波动率排序。左侧面板展示各状态的出现时间，并标出三个有明确日期的事件；
+# 右侧两个面板展示上方的统计量，因此可以结合色带模式解读柱形图顺序。本面板对应书中图 1.6。
 
 # %%
 EVENTS = {2008: "Global financial crisis", 2020: "COVID-19", 2022: "Inflation"}
@@ -466,7 +448,7 @@ REGIME_SHADES = [COLORS["recede"], COLORS["copper"], COLORS["amber"], COLORS["bl
 
 # %%
 def year_ticks(dates: pd.DatetimeIndex, every: int) -> tuple[list[int], list[str]]:
-    """Positions and labels for the first month of every *every*-th year."""
+    """返回每隔 *every* 年第一个月份的刻度位置和标签。"""
     years = dates.year.tolist()
     ticks = [j for j, y in enumerate(years) if y % every == 0 and (j == 0 or years[j - 1] != y)]
     return ticks, [str(years[j]) for j in ticks]
@@ -474,7 +456,7 @@ def year_ticks(dates: pd.DatetimeIndex, every: int) -> tuple[list[int], list[str
 
 # %%
 def draw_regime_row(ax, occupied: np.ndarray, colour: str, label: str) -> None:
-    """Shade the months a regime was in force across one full-width row."""
+    """在一整行中为市场状态生效的月份着色。"""
     for j in np.flatnonzero(occupied):
         ax.axvspan(j, j + 1, color=colour)
     ax.set_xlim(0, len(occupied))
@@ -485,7 +467,7 @@ def draw_regime_row(ax, occupied: np.ndarray, colour: str, label: str) -> None:
 
 # %%
 def draw_stat_bar(ax, value: float, colour: str, limit: float, heading: str | None) -> None:
-    """Draw one horizontal bar with its value written at the end."""
+    """绘制一根水平柱形，并在末端标注数值。"""
     ax.barh([0], [value], color=colour, height=0.6)
     ax.set_xlim(0, limit)
     ax.set_ylim(-0.5, 0.5)
@@ -497,7 +479,7 @@ def draw_stat_bar(ax, value: float, colour: str, limit: float, heading: str | No
 
 # %%
 def mark_events(ax, dates: pd.DatetimeIndex, label_them: bool) -> None:
-    """Draw a rule at the first month of each dated episode, labelling it on the top row."""
+    """在每个有日期事件对应的首月绘制参考线，并在顶行添加标签。"""
     for event_year, event_label in EVENTS.items():
         position = next((j for j, y in enumerate(dates.year) if y == event_year), None)
         if position is None:
@@ -516,7 +498,7 @@ def mark_events(ax, dates: pd.DatetimeIndex, label_them: bool) -> None:
 
 # %%
 def draw_panel_row(fig, grid, i: int, regime: str, first: bool, last: bool) -> None:
-    """Draw one regime's timeline row and its two statistic bars."""
+    """绘制一种市场状态的时间线行及其两项统计柱形。"""
     shade = REGIME_SHADES[i]
     ax_band = fig.add_subplot(grid[i, 0])
     draw_regime_row(ax_band, regime_name.to_numpy() == regime, shade, regime)
@@ -566,18 +548,19 @@ style.show_with_alt(
 )
 
 # %% [markdown]
-# ### Reading the panel honestly
+# <a id="reading-the-panel-honestly"></a>
 #
-# The volatility ordering is what the panel was sorted on, so it is monotone by
-# construction and says nothing on its own. The drawdown column is the informative one,
-# because nothing forced it to agree, and it does not.
+# ### 如实解读面板
+#
+# 面板按波动率排序，因此波动率排序本身单调是构造所致，并不能说明其他问题。真正有信息量的是回撤列，因为
+# 没有任何因素强制回撤顺序与波动率一致，而实际结果也并不一致。
 
 # %%
 ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth"]
 
 
 def rank_by_volatility(regime: str) -> str:
-    """Where a regime sits in the volatility ordering the panel is drawn in."""
+    """某个状态在面板绘图所采用的波动率排序中的位置。"""
     return ORDINALS[regime_order.index(regime)]
 
 
@@ -600,45 +583,35 @@ display(
 )
 
 # %% [markdown]
-# The volatility ordering is economically legible: a tightening cycle is a calm market with an
-# expensive policy rate, and the two regimes with an unusual price level or an unusual
-# unemployment rate are the volatile ones. That is the check passing. Nothing about the
-# clustering forced it, because the clustering never saw a return.
+# 波动率排序具有经济含义：加息周期对应市场平静、政策利率较高的环境；而物价水平或失业率异常的两种状态波动率
+# 较高。这部分检验通过了；聚类过程本身并未强制产生这种结果，因为拟合时没有读取任何收益数据。
 #
-# The drawdown column is where the check bites. It does not follow the volatility order, and
-# the regime holding the deepest decline is the one the rule names for the aftermath of a
-# crisis - high unemployment with the policy rate on the floor. That combination is what a
-# central bank produces in response to a crash, so the label arrives with the crash rather
-# than before it. The regime a risk report would most want warning of is the one this model
-# can only confirm.
+# 回撤列揭示了检验的另一面：它并未遵循波动率排序。持有最深跌幅的市场状态，被规则命名为危机后的恢复期，
+# 其特征是失业率较高、政策利率处于下限。这种组合正是央行应对市场崩盘时形成的，因此标签会在危机发生后才
+# 出现，而非提前预警。风险报告最希望得到预警的状态，恰恰是该模型只能在损失发生后才能确认的状态。
 #
-# That is the shape of what macro regimes are for, and it follows from what the inputs are.
-# Unemployment is measured over a month and published in the next; the policy rate moves in
-# response to conditions the market has already priced. A label built from them describes the
-# environment a portfolio is in. Section 1.4 argues for exactly that use - connecting an
-# identified environment to a predefined risk action - and against reading it as a forecast.
+# 这说明了宏观市场状态指标的用途，而其局限也由输入数据决定。失业率按月统计、次月发布；政策利率则会响应
+# 市场已经反映的经济状况。由这些指标构造的标签描述的是投资组合所处环境。第 1.4 节主张的正是这一用途：
+# 将已识别环境连接到预先定义的风险操作，而不是将其解读为预测。
 
 # %% [markdown]
-# ### How much of this partition would survive a small change?
+# <a id="how-much-of-this-partition-would-survive-a-small-change"></a>
 #
-# Everything above describes one fit. Before any of it is written down, it is worth asking how
-# much of it is a property of the data and how much is a property of this particular run.
+# ### 轻微改动后，这种划分还能保留多少？
 #
-# Two perturbations, neither of which changes what the data says. The first refits from a
-# different random start, which a mixture is entitled to answer differently because
-# expectation-maximization climbs to a local optimum. The second drops the first few months of
-# the panel, which is the kind of choice made once and never revisited - a start date is a
-# judgement about coverage, not a measurement.
+# 上述内容都基于一次模型拟合。在写下结论之前，应先确认其中多少来自数据本身，多少只是本次运行的特性。
 #
-# Agreement between two partitions is measured by the **adjusted Rand index**: the share of
-# month pairs that two partitions agree about - either together in both, or separated in both -
-# rescaled so that a random relabelling scores zero and an identical partition scores one. It
-# does not care how the clusters are numbered, which is what makes it usable here.
+# 这里采用两种扰动方式，均不会改变数据本身的含义。第一种是改变随机初始值重新拟合；由于期望最大化算法会
+# 收敛到局部最优解，混合模型可能因此给出不同结果。第二种是删除面板最初的几个月份。这类起始日期选择通常
+# 只会做一次、之后不再调整；它反映的是数据覆盖范围判断，而非测量结果。
+#
+# 使用**调整兰德指数**衡量两个划分的一致性：统计两种划分都将同一对月份归为一组或分开的比例，并进行缩放，
+# 使随机重新标记的分数为 0、完全一致的划分分数为 1。该指数不受聚类编号顺序影响，因此适用于此处。
 
 
 # %%
 def refit(data: np.ndarray, seed: int) -> np.ndarray:
-    """Fit the core mixture to *data* from one random start and return its labels."""
+    """从一个随机初始值开始，在 *data* 上拟合核心混合模型并返回标签。"""
     return (
         GaussianMixture(
             n_components=N_REGIMES,
@@ -689,28 +662,25 @@ display(
 )
 
 # %% [markdown]
-# None of these partitions is wrong. They are answers to the same question from starts the
-# data does not distinguish between, and they disagree about a meaningful share of the months.
-# Some of them split off a cluster small enough that the naming rule reaches a different
-# branch, so the same panel comes back with a different set of regime names.
+# 这些划分都没有错。它们是在数据无法区分的初始条件下，对同一个问题作出的回答；但它们对相当一部分月份的
+# 归属意见不同。有些划分还会拆出一个很小的聚类，导致命名规则进入不同分支；因此，同一面板会得到另一组市场
+# 状态名称。
 #
-# The response is not to pick the fit whose names read best. It is to say what was fitted, on
-# what window, from which start, and to publish the perturbation table beside the result, so
-# that a reader can see how much of the story is load-bearing. Anything downstream that would
-# break under an agreement of this size is not supported by this model, whatever the figure
-# looks like.
+# 正确做法不是挑选名称看起来最合理的拟合结果，而是说明拟合对象、样本窗口和初始条件，并将扰动表与主结果
+# 并列展示，让读者判断结论中有多少是稳健的。若下游分析对这种程度的分歧很敏感，那么无论图表看起来如何，
+# 本模型都不足以支撑该分析。
 #
-# This is the chapter's argument arriving in one table. The model is ordinary and takes four
-# lines to fit; what separates a usable result from an anecdote is the check that comes after
-# it, and the discipline to report the check when it is unflattering.
+# 本表汇总了本章的核心论点。模型本身很普通，只需几行代码即可拟合；让结果从轶事变得可用的，是后续检验，
+# 以及即使检验结果不理想，也如实报告的纪律。
 
 # %% [markdown]
-# ### Figure 1.6 inputs
+# <a id="figure-16-inputs"></a>
 #
-# The print version of Figure 1.6 is drawn by
-# `book/01_process_is_edge/figures/scripts/generate_figure_1_6_macro_regimes_volatility.py`
-# in the book repository, which reads the arrays written below rather than re-fitting the
-# clustering.
+# ### 图 1.6 的输入数据
+#
+# 书中版本的图 1.6 由教材代码库中的
+# `book/01_process_is_edge/figures/scripts/generate_figure_1_6_macro_regimes_volatility.py` 绘制。该脚本会
+# 读取下方写出的数组，而非重新拟合聚类模型。
 
 # %%
 ARTIFACT_DIR = OUTPUT_DIR / "figure_1_6"
@@ -733,14 +703,13 @@ np.savez(
 )
 
 # %% [markdown]
-# ## How the four indicators move together
+# <a id="how-the-four-indicators-move-together"></a>
 #
-# A clustering on four correlated inputs is not a clustering in four independent
-# directions, so the correlations are worth seeing before the extended panel raises the
-# question at a larger scale. Only one triangle is drawn: the matrix is symmetric and the
-# other half carries no additional information. The scale is fixed to the full range a
-# correlation can take, so the colours mean the same thing here as in any other correlation
-# figure in the book.
+# ## 四项指标如何共同变化
+#
+# 基于四个相关输入进行聚类，并不等于在四个独立方向上聚类，因此在扩展面板中进一步考察更多变量前，应先查看
+# 它们之间的相关性。图中只绘制了矩阵的一侧，因为相关矩阵对称，另一半没有额外信息。颜色范围固定为相关系数
+# 的完整取值范围，因此此处的颜色含义与其他相关性图一致。本图也收录在教材中。
 
 # %%
 correlations = macro_df.rename(columns=UNITS).corr()
@@ -776,28 +745,22 @@ style.show_with_alt(
 )
 
 # %% [markdown]
-# Unemployment and the yield spread move together, and the fed funds rate moves against the
-# spread. Both are the same mechanism seen from two sides: the Federal Reserve cuts the
-# short rate when the labour market weakens, which pulls the front of the curve down and
-# steepens the spread, and it raises the short rate when the economy runs hot, which flattens
-# or inverts it. Inflation is the least entangled of the four and is still not independent of
-# them.
+# 失业率与收益率利差同向变动，联邦基金利率则与利差反向变动。这是同一机制的两个侧面：劳动力市场走弱时，
+# 美联储会下调短期利率，压低收益率曲线前端并扩大利差；经济过热时，美联储会提高短期利率，使曲线趋平甚至倒挂。
+# 在四项指标中，通胀与其他指标的关联最弱，但仍非独立。
 #
-# That is the case for clustering jointly rather than thresholding one series at a time. Any
-# single indicator tells the same story as its neighbours plus its own noise; the joint model
-# reads all four positions at once, which is how it can separate the tightening cycle from
-# the recovery even though both involve an unusual short rate.
+# 这正是联合聚类而非逐个序列设阈值的理由。任一指标都包含与相邻指标相同的信息，并叠加自身噪声；联合模型
+# 同时读取四项指标的位置，因此能够区分加息周期与经济复苏，即使两者都伴随着异常的短期利率。
 
 # %% [markdown]
-# ## The counter-experiment: every series in the panel
+# <a id="the-counter-experiment-every-series-in-the-panel"></a>
 #
-# The core model uses four series chosen for what they mean. The obvious question is whether
-# adding the rest of the file would do better, and the obvious way to answer it is to fit the
-# same mixture to everything and compare the separation scores.
+# ## 对照实验：使用面板中的全部序列
 #
-# That comparison is the trap this section exists to spring. The extended panel is assembled
-# with no judgement at all beyond a coverage filter, which is exactly how such a panel is
-# usually built.
+# 核心模型使用了四个根据经济含义挑选的序列。一个显而易见的问题是，加入文件中的其他序列是否会更好；最直接
+# 的回答方式，就是对全部序列拟合同样的混合模型，并比较其分离度分数。
+#
+# 本节就是为了揭示这种比较中的陷阱。扩展面板除覆盖率筛选外，没有经过任何判断；这恰恰是构建此类面板的常见方式。
 
 # %%
 value_columns = [c for c in macro_raw.columns if c != DATE_COL]
@@ -813,9 +776,8 @@ extended_pl = monthly_full.select([DATE_COL, *kept_columns]).drop_nulls()
 extended_df = extended_pl.select(kept_columns).to_pandas()
 extended_df.index = pd.DatetimeIndex(extended_pl[DATE_COL].to_pandas())
 
-# Hold both models to the same months. Left alone the two panels start a month apart - the
-# core one waits twelve months for the year-over-year change, this one waits for the Fed
-# balance sheet to begin - and every comparison below would then be partly about the window.
+# 让两个模型使用相同月份。若不做对齐，两个面板的起始月份会相差一个月：核心面板因计算同比变化率而等待十二
+# 个月，扩展面板则要等待美联储资产负债表数据开始发布。这样下方所有比较都会受到样本窗口差异的影响。
 extended_df = extended_df.loc[extended_df.index.intersection(macro_df.index)].apply(scale)
 if not extended_df.index.equals(macro_df.index):
     raise ValueError("The extended panel does not cover the same months as the core panel")
@@ -829,23 +791,22 @@ display(
 )
 
 # %% [markdown]
-# ### What the filter let through
+# <a id="what-the-filter-let-through"></a>
 #
-# Nothing in that assembly asked what the columns are, and the metadata table at the top of the
-# notebook says what got in: Treasury yields at maturities from one to thirty years, which move
-# almost as one series; a derived column whose formula is the ten-year yield minus the two-year,
-# which is the definition of a series already in the panel under its own name; nominal and real
-# GDP, published quarterly, so each repeats a value for three months at a time; and three price
-# indices entering as levels, which is the treatment the core panel rejected for one of them.
+# ### 筛选后保留了什么
 #
-# Two of those are checkable without reading the metadata at all. Columns holding the same
-# series differ by nothing anywhere in the panel, and a series published quarterly and carried
-# forward to a monthly grid is unchanged from the previous month in two months out of three.
+# 这一组装过程并未检查各列的含义，而 Notebook 顶部的元数据表则说明了哪些列被保留：期限从一年到三十年的
+# 美国国债收益率，它们的走势几乎像同一条序列；一列由十年期收益率减去两年期收益率计算得到，而这正是面板
+# 中已有序列的定义；按季度发布的名义 GDP 和实际 GDP，因此各自每三个月重复一次；以及作为水平值输入的三个
+# 价格指数，而核心面板已拒绝对其中一个指数采用这种处理方式。
+#
+# 其中两项无需查看元数据即可核验。内容相同的列在整个面板中没有任何差异；按季度发布并向前填充到月度网格的
+# 序列，在三个月中的两个月与前一个月完全相同。
 
 
 # %%
 def duplicate_pairs(frame: pd.DataFrame, tolerance: float = 1e-9) -> list[tuple[str, str]]:
-    """Column pairs that hold the same standardized series to within *tolerance*."""
+    """返回标准化后差异不超过 *tolerance* 的序列列对。"""
     columns = list(frame.columns)
     return [
         (a, b)
@@ -869,10 +830,11 @@ display(
 )
 
 # %% [markdown]
-# ### The series, drawn
+# <a id="the-series-drawn"></a>
 #
-# Every kept column standardized and plotted on shared axes. The point of the small multiples
-# is the shape of each panel, not its level: how many of them are the same line.
+# ### 绘制各序列
+#
+# 将每个保留列标准化后绘制在共用坐标轴上。小图阵列关注的是各面板的形态，而非数值水平：有多少条线其实相同？
 
 # %%
 n_columns = 5
@@ -906,11 +868,12 @@ style.show_with_alt(
 )
 
 # %% [markdown]
-# ### How much independent variation is left
+# <a id="how-much-independent-variation-is-left"></a>
 #
-# Principal component analysis puts a number on the redundancy the figure shows. Each
-# component is the direction of greatest remaining variance, and the cumulative share says
-# how much of the panel's total variation the first few directions account for.
+# ### 还剩多少独立变化
+#
+# 主成分分析为图中展示的冗余提供了量化结果。每个主成分都指向剩余方差最大的方向；累计占比则说明前几个方向
+# 能解释面板总变化量的多少。
 
 # %%
 pca = PCA(n_components=min(10, extended_df.shape[1]))
@@ -935,11 +898,12 @@ display(
 )
 
 # %% [markdown]
-# ### Which columns each direction is made of
+# <a id="which-columns-each-direction-is-made-of"></a>
 #
-# The share of variance says how much a direction carries; the loadings say what it is. Each
-# column below lists the four series with the largest absolute weight in that component,
-# heaviest first.
+# ### 各个方向由哪些列构成
+#
+# 方差占比表示某个方向携带了多少变化；载荷则说明该方向具体代表什么。下方每列按绝对权重从大到小列出该主成分
+# 中权重最大的四个序列。
 
 # %%
 loadings = pd.DataFrame(pca.components_.T, index=extended_df.columns, columns=explained.index)
@@ -952,19 +916,18 @@ pd.DataFrame(
 )
 
 # %% [markdown]
-# The leading direction is the trend the small multiples showed, and the second is the level
-# of the long end of the Treasury curve. Neither is a regime. The series that move when
-# conditions break - the VIX, initial jobless claims - do not appear until the third and
-# fourth components, which between them carry a small share of the variance. A mixture fitted
-# on this panel is therefore fitted mostly on where in the sample a month sits, which is what
-# the episode count is about to show.
+# 第一主成分对应小图中展示的趋势，第二主成分对应美国国债收益率曲线长端的水平；二者都不是市场状态。经济
+# 环境发生变化时会变动的序列——VIX 和首次申请失业救济人数——直到第三和第四主成分才出现，且两者合计解释
+# 的方差比例很低。因此，在此面板上拟合的混合模型主要依据某个月在样本中的时间位置进行划分；下方的状态期
+# 计数会展示这一点。
 
 # %% [markdown]
-# ## Fit the same models to the extended panel
+# <a id="fit-the-same-models-to-the-extended-panel"></a>
 #
-# A mixture and a k-means partition, both at the same cluster count as the core model, plus a
-# mixture on the ten leading principal components to see whether reducing the redundancy
-# changes the answer.
+# ## 在扩展面板上拟合相同模型
+#
+# 在扩展面板上拟合高斯混合模型和 k-means，二者使用与核心模型相同的聚类数量；此外，还在前十个主成分上拟合
+# 一个混合模型，以检验减少冗余后结果是否改变。
 
 # %%
 gmm_extended = GaussianMixture(
@@ -999,23 +962,23 @@ comparison = pd.DataFrame(
 comparison.style.format("{:.3f}")
 
 # %% [markdown]
-# ### The score says the extended panel is better. Look at what it bought.
+# <a id="the-score-says-the-extended-panel-is-better-look-at-what-it-bought"></a>
 #
-# An **episode** is a maximal run of consecutive months carrying the same label. Counting
-# them separates a model that recovers recurring conditions from one that has cut the sample
-# into consecutive blocks: a condition that recurs produces many episodes and revisits
-# earlier labels, while a chronological cut produces exactly as many episodes as it has
-# clusters and never returns to one.
+# ### 分数显示扩展面板更好，但需要看它带来了什么
+#
+# **状态期**是连续多个具有相同标签月份所构成的最长区间。统计状态期数量，可以区分两类模型：一类恢复了
+# 反复出现的经济环境，另一类则把样本切成连续区块。若某种环境会反复出现，就会形成多个状态期，并再次回到
+# 先前的标签；按时间顺序切分的模型则只会产生与聚类数量相等的状态期，之后也不会返回任何状态。
 
 
 # %%
 def episode_count(labels: np.ndarray) -> int:
-    """Number of maximal runs of consecutive months sharing a label."""
+    """统计连续月份标签相同的最长区间数量。"""
     return int(np.sum(np.diff(labels) != 0)) + 1
 
 
 def revisited_clusters(labels: np.ndarray) -> int:
-    """How many clusters the model returns to after having left them."""
+    """统计模型离开某个聚类后又重新返回该聚类的数量。"""
     starts = [labels[0], *labels[1:][np.diff(labels) != 0]]
     return sum(1 for cluster in set(starts) if starts.count(cluster) > 1)
 
@@ -1050,30 +1013,27 @@ display(
 )
 
 # %% [markdown]
-# A model with as many episodes as clusters and none of them revisited has assigned every
-# month to the cluster of its neighbours and never returned to a condition it had left. It has
-# partitioned the calendar into consecutive eras. The core model does return, which is what
-# lets it call the 2008 aftermath and the 2020 aftermath the same thing. That is what the trending levels put into the panel - three
-# price indices, two GDP series, money stock, payrolls - and it is precisely the failure the
-# core panel avoided by taking a rate of change instead of a level. The silhouette score
-# rewards it, because consecutive eras of a trending panel are far apart in the space the
-# score measures distance in.
+# 如果某模型的状态期数量与聚类数量相同，且从未重新访问任何聚类，就说明它将每个月都分配到相邻月份所属的
+# 聚类，并且再也没有返回之前离开的环境；换言之，它按时间把日历切成了连续时期。核心模型会重新回到先前状态，
+# 因此能够将 2008 年和 2020 年的危机后时期视为相同环境。扩展面板中的趋势水平值——三个价格指数、两个 GDP
+# 序列、货币供应量和就业人数——造成了上述时间切分，这正是核心面板通过使用变化率而非水平值所避免的问题。
+# 轮廓系数却会奖励这种划分，因为趋势面板中的连续时期在用于计算距离的空间里彼此相距很远。
 #
-# The lesson generalises past this dataset. A separation score answers "are these groups far
-# apart", and a regime model has to answer "would this label have told me something the next
-# time conditions like these arrived". Nothing forces those two questions to have the same
-# answer, and a panel assembled without judgement is where they come apart.
+# 这一教训并不限于本数据集。分离度分数回答的是“这些组彼此相距多远”，而市场状态模型需要回答“下次类似
+# 环境出现时，这个标签能否提供有用信息”。两种问题的答案并不必然相同；在未经判断就组装的面板上，它们之间
+# 的差异尤其明显。
 
 # %% [markdown]
-# ### The two partitions, drawn
+# <a id="the-two-partitions-drawn"></a>
 #
-# Assignment probabilities from both mixtures over the same months. Darker means the model
-# was more confident the month belonged to that cluster.
+# ### 绘制两种划分
+#
+# 在相同月份上展示两个混合模型的聚类归属概率。颜色越深，表示模型越确信该月份属于相应聚类。
 
 
 # %%
 def plot_assignment_heatmap(probabilities: np.ndarray, dates: pd.DatetimeIndex, claim: str) -> None:
-    """Draw per-month cluster assignment probabilities as a heatmap."""
+    """以热力图展示每个月的聚类归属概率。"""
     fig, ax = plt.subplots(figsize=style.FIGSIZE["single_wide"])
     image = ax.imshow(probabilities.T, aspect="auto", cmap="Blues", vmin=0, vmax=1)
     positions, labels = year_ticks(dates, every=4)
@@ -1102,22 +1062,19 @@ plot_assignment_heatmap(
 )
 
 # %% [markdown]
-# ## Clustering the indicators rather than the months
+# <a id="clustering-the-indicators-rather-than-the-months"></a>
 #
-# Everything so far has grouped months. The same machinery can group the columns instead,
-# which answers a different question: which indicators carry the same information? Ward
-# linkage builds a tree by repeatedly merging the two groups whose merger adds least to the
-# within-group variance.
+# ## 对指标聚类，而非对月份聚类
 #
-# The **cophenetic correlation** measures how well such a tree preserves the distances it was
-# built from. For each pair of items it reads the height at which the tree first joins them,
-# and correlates those heights against the original pairwise distances. A tree that scores
-# near one is a faithful summary of the distance matrix; one that scores low has imposed a
-# hierarchy the data does not have.
+# 到目前为止，所有聚类都是按月份分组。同一套方法也可用于对列分组，从而回答另一个问题：哪些指标包含相同的
+# 信息？Ward 连接法通过反复合并两个能使组内方差增量最小的组来建立树状图。
 #
-# Two trees are built below and they answer different questions, so their cophenetic
-# correlations are not interchangeable. The first is over the columns and is what the block
-# structure in the figure refers to. The second is over the months.
+# **共表型相关系数**衡量树状图保留原始距离关系的程度。对每一对对象，它读取树中首次将二者合并时的高度，
+# 并计算这些高度与原始成对距离之间的相关性。分数接近 1，表示树状图能忠实概括距离矩阵；分数较低，则说明
+# 树状图强加了数据本身并不具有的层次结构。
+#
+# 下方会构造两棵树，分别回答不同问题，因此它们的共表型相关系数不能互换。第一棵树按列聚类，对应图中的区块
+# 结构；第二棵树则按月份聚类。
 
 # %%
 column_distances = pdist(extended_df.T)
@@ -1171,53 +1128,38 @@ display(
 )
 
 # %% [markdown]
-# A merge at zero distance is two copies of one column, and the tree finds it before it
-# considers anything else. Above that the panel resolves into groups a reader can name: the
-# series that only trend, the short and medium Treasury yields, the curve-shape series
-# alongside unemployment, and - joining last, at the greatest distance - the VIX and initial
-# jobless claims. That last pair is the only part of the panel that moves on the timescale a
-# crisis moves on, which is why the principal components leave it until third and fourth
-# place while spending the first two on trend and on the level of long rates.
+# 距离为零的合并表示两列完全相同，树状图会最先找到它。除此之外，面板还呈现出读者可以识别的分组：只有趋势
+# 的序列、短期和中期国债收益率、与失业率相邻的收益率曲线形态序列，以及最后在最大距离处才合并的 VIX 和首次
+# 申请失业救济人数。最后这对是面板中唯一能以危机发生速度变化的序列，因此主成分分析将它们排在第三和第四位；
+# 前两个主成分则被趋势和长期利率水平占据。
 #
-# What the tree does not do is choose the panel. It says which columns duplicate each other;
-# which of a duplicated pair to keep is decided on grounds the data cannot supply - what the
-# column means, and whether it is published in time to be read when a decision has to be
-# made.
+# 这棵树并不会替我们选择面板。它只能指出哪些列互相重复；重复列中该保留哪一列，需要依据数据本身无法提供
+# 的信息作出判断——列的经济含义，以及该数据是否能在决策时及时发布。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **Level or rate is the first decision, not a preprocessing detail.** A trending column
-#   entering a clustering makes elapsed time the dominant direction of variance, and the
-#   partition that comes back is a partition of the calendar wearing economic names.
-# - **A separation score is not a validation.** Silhouette answers whether the groups are far
-#   apart in the space they were fitted in. Whether the groups mean anything is a separate
-#   question, and counting episodes - does the model ever return to a cluster? - is a cheap
-#   way to ask it.
-# - **More series is not more information.** Nine Treasury maturities, a spread stored twice,
-#   and two GDP measures are one panel with a few directions in it, which principal components
-#   and the linkage tree both report directly.
-# - **Attaching names to clusters is an assertion.** The mixture supplies a partition; every
-#   economic name here comes from a threshold rule written by hand, and a different rule would
-#   rename the same partition.
-# - **Validate a regime model against something it never saw.** These regimes were fitted
-#   without any market data, so equity volatility and drawdown are an independent check. Half
-#   of it passed - the volatility ordering is economically legible - and half of it did not:
-#   the deepest drawdown sits in the regime named for a crisis already under way.
-# - **Perturb the fit before you write about it.** A different random start, or a sample three
-#   months shorter, moves this partition enough to change which names the rule assigns. Report
-#   that alongside the result; a story the perturbation table takes apart was never supported
-#   by the data.
+# ## 要点
 #
-# **Known limitations.** FRED serves revised values, so no number here was available on the
-# date it is attached to. The mixture has no transition structure and no notion of time, so
-# nothing prefers a month to keep its neighbour's label; the long episodes here come from the
-# indicators moving slowly, not from the model. The panel starts in 2002 and holds one severe
-# recession, one pandemic and one inflation episode, which is too few repetitions of any
-# condition to say how often it recurs - and it is the direct cause of the instability the
-# perturbation table reports. The naming rule's thresholds were set for the post-2002 US
-# economy and would not transfer to another country or another era.
+# - **选用水平值还是变化率是首要决策，而非预处理细节。** 将有趋势的列用于聚类，会让经过的时间成为方差的
+#   主导方向，最终得到的划分只是在日历时期上贴了经济名称。
+# - **分离度分数不等于验证。** 轮廓系数回答的是各组在拟合空间中相距多远；各组是否具有实际含义则是另一个问题。
+#   统计状态期数量——模型是否会重新返回某个聚类？——是检验这一点的简便方法。
+# - **序列更多不代表信息更多。** 九个国债期限、重复存储的利差以及两种 GDP 指标，最终只构成少数几个信息方向；
+#   主成分和连接树都会直接展示这一点。
+# - **为聚类赋予名称是一种判断。** 混合模型只提供划分；此处每个经济名称都来自手工编写的阈值规则。更换规则，
+#   同一划分就会得到不同名称。
+# - **使用模型从未见过的数据验证市场状态模型。** 这些状态未使用任何市场数据拟合，因此股票波动率和回撤构成
+#   独立检验。部分结果通过：波动率排序具有经济含义；但回撤检验未通过，最大回撤出现在已开始发生的危机所
+# 对应的状态中。
+# - **写出结论前先扰动拟合。** 更换随机初始值，或将样本缩短三个月，都可能改变划分，并使命名规则给出不同名称。
+#   应将扰动结果与主结果一并报告；若扰动表推翻了某种叙述，该叙述就没有得到数据支持。
 #
-# **Next**: Chapter 1 closes on what a research process needs to survive changes like these.
-# Walk-forward estimation, which is what turns a descriptive regime label into one a strategy
-# could act on, is introduced from Chapter 6.
+# **已知局限。** FRED 提供修订后的数据，因此此处没有任何数值是在其对应日期实际可得的。混合模型没有状态转移
+# 结构，也没有时间概念，不会倾向于让某个月保留相邻月份的标签；这里的长状态期来自指标变化缓慢，而非模型
+# 本身的机制。面板从 2002 年开始，只包含一次严重衰退、一次疫情和一次通胀事件；每种环境重复次数太少，无法
+# 判断其复发频率，这也是扰动表中不稳定性的直接原因。命名规则的阈值是针对 2002 年后的美国经济设置的，不
+# 适用于其他国家或其他时期。
+#
+# **下一节**：第 1 章最后将讨论研究流程需要具备哪些条件，才能适应此类变化。第 6 章起会介绍滚动前推估计，
+# 它能将描述性的市场状态标签转化为策略可采取行动的信号。

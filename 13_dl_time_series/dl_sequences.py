@@ -1,33 +1,33 @@
-"""Multi-asset DL utilities for Chapter 13 notebooks.
+"""第 13 章 notebook 使用的多资产深度学习工具。
 
-This module provides canonical functions for:
-- Loading case study data via load_modeling_dataset() (the shared Ch11+ API)
-- Creating sequences for RNN/Transformer/CNN models
-- Training models with early stopping (shared across notebooks)
-- Creating time-based cross-validation folds
-- Standardized prediction output
+本模块提供以下标准函数：
+- 通过 `load_modeling_dataset()` 加载案例研究数据（第 11 章及之后各章共用的 API）
+- 为 RNN/Transformer/CNN 模型构造序列
+- 训练模型并执行提前停止（供多个 notebook 共用）
+- 构造基于时间的交叉验证折
+- 生成标准化预测输出
 
-Usage:
+用法：
     from dl_sequences import (
-        # Data loading (thin wrapper around utils/modeling.py)
+        # 数据加载（对 utils/modeling.py 的轻量封装）
         load_dl_dataset,
-        # Sequence creation
+        # 序列构造
         create_sequences_multi_asset,
         create_patched_sequences_multi_asset,
-        # Training
+        # 训练
         train_model,
-        # Cross-validation
+        # 交叉验证
         create_sequence_folds,
         create_expanding_folds,
         create_train_val_split,
-        # Predictions
+        # 预测
         make_predictions_df,
         save_predictions,
     )
 
-Dataset IDs:
-    Use canonical case study IDs (etfs, crypto_perps_funding) or short aliases (crypto, etf).
-    See DATASET_ALIASES for the mapping.
+数据集 ID：
+    使用标准案例研究 ID（etfs、crypto_perps_funding）或短别名（crypto、etf）。
+    别名映射见 DATASET_ALIASES。
 """
 
 from pathlib import Path
@@ -40,10 +40,10 @@ from utils.modeling import ModelingDataset, load_modeling_dataset
 from utils.paths import get_case_study_dir
 
 # =============================================================================
-# Dataset Configuration
+# 数据集配置
 # =============================================================================
 
-# Canonical case study IDs (match directory names in case_studies/)
+# 标准案例研究 ID（与 case_studies/ 中的目录名一致）
 CANONICAL_DATASET_IDS = {
     "etfs",
     "crypto_perps_funding",
@@ -56,16 +56,16 @@ CANONICAL_DATASET_IDS = {
     "sp500_equity_option_analytics",
 }
 
-# Short aliases and backward-compatible old IDs → canonical IDs
+# 短别名和为向后兼容保留的旧 ID → 标准 ID
 DATASET_ALIASES = {
-    # Short aliases
+    # 短别名
     "crypto": "crypto_perps_funding",
     "etf": "etfs",
     "algoseek": "nasdaq100_microstructure",
     "futures": "cme_futures",
     "wiki": "us_equities_panel",
     "fx": "fx_pairs",
-    # Backward-compatible old IDs
+    # 为向后兼容保留的旧 ID
     "crypto_premium": "crypto_perps_funding",
     "etf_momentum": "etfs",
     "nasdaq100_reversal": "nasdaq100_microstructure",
@@ -74,7 +74,7 @@ DATASET_ALIASES = {
     "fx_momentum": "fx_pairs",
 }
 
-# Default primary labels per dataset
+# 各数据集的默认主标签
 DEFAULT_LABELS = {
     "etfs": "fwd_ret_21d",
     "crypto_perps_funding": "fwd_ret_8h",
@@ -89,15 +89,13 @@ DEFAULT_LABELS = {
 
 
 def resolve_dataset_id(dataset: str) -> str:
-    """Resolve a dataset name to its canonical case study ID.
+    """将数据集名称解析为标准案例研究 ID。
 
-    Args:
-        dataset: Canonical ID (e.g., 'crypto_perps_funding'),
-                 short alias (e.g., 'crypto'), or
-                 old ID (e.g., 'crypto_premium') for backward compatibility.
+    参数：
+        dataset：标准 ID（如 'crypto_perps_funding'）、短别名（如 'crypto'），或为向后兼容保留的旧 ID（如 'crypto_premium'）。
 
-    Returns:
-        Canonical case study ID
+    返回：
+        标准案例研究 ID。
     """
     if dataset in CANONICAL_DATASET_IDS:
         return dataset
@@ -111,7 +109,7 @@ def resolve_dataset_id(dataset: str) -> str:
 
 
 # =============================================================================
-# Data Loading (delegates to utils/modeling.py)
+# 数据加载（委托给 utils/modeling.py）
 # =============================================================================
 
 
@@ -120,20 +118,19 @@ def load_dl_dataset(
     label: str | None = None,
     max_symbols: int = 0,
 ) -> ModelingDataset:
-    """Load a modeling dataset for DL notebooks.
+    """为深度学习 notebook 加载建模数据集。
 
-    Thin wrapper around load_modeling_dataset() that:
-    - Resolves short aliases (e.g., 'crypto' → 'crypto_perps_funding')
-    - Defaults to the primary label if none specified
+    对 `load_modeling_dataset()` 的轻量封装，负责：
+    - 解析短别名（如 'crypto' → 'crypto_perps_funding'）
+    - 未指定标签时使用默认主标签
 
-    Args:
-        dataset: Dataset name (canonical ID or alias)
-        label: Label file stem (e.g., 'fwd_ret_8h'). None = primary label.
-        max_symbols: Universe reduction for fast development. 0 = all.
+    参数：
+        dataset：数据集名称（标准 ID 或别名）。
+        label：标签文件名（不含扩展名，如 'fwd_ret_8h'）；None 表示使用主标签。
+        max_symbols：为加速开发而缩减标的范围；0 表示全部标的。
 
-    Returns:
-        ModelingDataset with .dataset, .feature_names, .label_col,
-        .date_col, .entity_cols, .splits, etc.
+    返回：
+        包含 .dataset、.feature_names、.label_col、.date_col、.entity_cols、.splits 等字段的 ModelingDataset。
     """
     dataset_id = resolve_dataset_id(dataset)
     if label is None:
@@ -151,7 +148,7 @@ def load_dl_dataset(
 
 
 # =============================================================================
-# Sequence Creation (for RNNs, Transformers, etc.)
+# 序列构造（用于 RNN、Transformer 等）
 # =============================================================================
 
 
@@ -163,35 +160,33 @@ def create_sequences_multi_asset(
     timestamp_col: str = "timestamp",
     symbol_col: str = "symbol",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Create sequences WITH symbol tracking for multi-asset learning.
+    """为多资产学习构造带标的追踪的序列。
 
-    Creates sliding window sequences from each symbol independently,
-    then pools them together while preserving symbol identity.
+    为每个标的分别构造滑动窗口序列，再在保留标的身份的前提下将它们合并。
 
-    Args:
-        df: DataFrame with features, target, canonical time column, and asset
-        feature_cols: List of feature column names
-        target_col: Name of target column
-        lookback: Number of timesteps in each sequence
-        timestamp_col: Name of date/timestamp column
-        symbol_col: Name of asset column
+    参数：
+        df：包含特征、目标、标准时间列和资产标的数据框。
+        feature_cols：特征列名列表。
+        target_col：目标列名称。
+        lookback：每个序列中的时间步数。
+        timestamp_col：日期/时间戳列名。
+        symbol_col：资产标的列名。
 
-    Returns:
-        Tuple of (X, y, timestamps, symbols):
-        - X: np.ndarray of shape (n_samples, lookback, n_features)
-        - y: np.ndarray of shape (n_samples,)
-        - timestamps: np.ndarray of timestamps for each sample
-        - symbols: np.ndarray of symbol names for each sample
+    返回：
+        (X, y, timestamps, symbols) 元组：
+        - X：形状为 (n_samples, lookback, n_features) 的 np.ndarray。
+        - y：形状为 (n_samples,) 的 np.ndarray。
+        - timestamps：每个样本对应的时间戳数组。
+        - symbols：每个样本对应的标的名称数组。
     """
     X_list: list[np.ndarray] = []
     y_list: list[float] = []
     dates_list: list[Any] = []
     symbols_list: list[str] = []
 
-    # sorted(), not unique() alone: polars does not order the result of unique(),
-    # and it returns a different order on each run. The pooled row order would then
-    # differ between runs, which changes mini-batch composition and makes training
-    # irreproducible even with every seed fixed.
+    # 使用 sorted()，而非仅调用 unique()：polars 不会对 unique() 的结果排序，
+    # 且每次运行得到的顺序不同。若直接合并，行顺序就会随运行变化，进而改变小批次组成；
+    # 因此即使所有随机种子固定，训练结果也无法复现。
     symbols = sorted(df.select(symbol_col).unique().to_series().to_list())
 
     for symbol in symbols:
@@ -230,23 +225,23 @@ def create_patched_sequences_multi_asset(
     timestamp_col: str = "timestamp",
     symbol_col: str = "symbol",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Create patched sequences for Transformer models.
+    """为 Transformer 模型构造 patch 序列。
 
-    Patching groups consecutive timesteps into tokens for Transformer input.
+    将连续时间步分组为 token，作为 Transformer 的输入。
 
-    Args:
-        df: DataFrame with features, target, canonical time column, and asset
-        feature_cols: List of feature column names
-        target_col: Name of target column
-        lookback: Number of timesteps in each sequence
-        patch_size: Size of each patch (must divide lookback evenly)
-        timestamp_col: Name of date/timestamp column
-        symbol_col: Name of asset column
+    参数：
+        df：包含特征、目标、标准时间列和资产标的数据框。
+        feature_cols：特征列名列表。
+        target_col：目标列名称。
+        lookback：每个序列中的时间步数。
+        patch_size：每个 patch 的大小（必须能被 lookback 整除）。
+        timestamp_col：日期/时间戳列名。
+        symbol_col：资产标的列名。
 
-    Returns:
-        Tuple of (X, y, timestamps, symbols):
-        - X: np.ndarray of shape (n_samples, n_patches, patch_size * n_features)
-        - y, timestamps, symbols: as in create_sequences_multi_asset
+    返回：
+        (X, y, timestamps, symbols) 元组：
+        - X：形状为 (n_samples, n_patches, patch_size * n_features) 的 np.ndarray。
+        - y、timestamps 和 symbols：与 create_sequences_multi_asset 的返回值相同。
     """
     if lookback % patch_size != 0:
         raise ValueError(f"lookback ({lookback}) must be divisible by patch_size ({patch_size})")
@@ -289,7 +284,7 @@ def create_patched_sequences_multi_asset(
 
 
 # =============================================================================
-# Cross-Validation
+# 交叉验证
 # =============================================================================
 
 
@@ -297,18 +292,16 @@ def create_sequence_folds(
     timestamps: np.ndarray,
     mds: ModelingDataset,
 ) -> list[dict[str, Any]]:
-    """Create CV folds for sequence data using setup.yaml splits.
+    """使用 setup.yaml 中的切分为序列数据构造交叉验证折。
 
-    Maps walk-forward fold boundaries (from mds.splits) to sequence data
-    using the timestamps from create_sequences_multi_asset(). Ensures
-    Ch13 DL models use the SAME fold boundaries as Ch11/Ch12.
+    使用 `create_sequences_multi_asset()` 生成的时间戳，将 walk-forward 折边界（来自 mds.splits）映射到序列数据上。确保第 13 章深度学习模型使用与第 11、12 章完全相同的折边界。
 
-    Args:
-        timestamps: Array of timestamps from create_sequences_multi_asset()
-        mds: ModelingDataset with .splits containing fold date boundaries
+    参数：
+        timestamps：`create_sequences_multi_asset()` 返回的时间戳数组。
+        mds：包含折日期边界的 .splits 字段的 ModelingDataset。
 
-    Returns:
-        List of fold dicts with 'fold_id', 'train_indices', 'test_indices'
+    返回：
+        折字典列表，字段包括 'fold_id'、'train_indices' 和 'test_indices'。
     """
     import pandas as pd
 
@@ -322,7 +315,7 @@ def create_sequence_folds(
         train_end = pd.Timestamp(split["train_end"])
         val_start = pd.Timestamp(split["val_start"])
         val_end = pd.Timestamp(split["val_end"])
-        # Normalize timezone awareness to match sequence timestamps
+        # 统一时区信息，使其与序列时间戳一致
         if train_end.tz is not None:
             train_end = train_end.tz_localize(None)
             val_start = val_start.tz_localize(None)
@@ -356,18 +349,17 @@ def create_expanding_folds(
     n_folds: int = 5,
     min_train_size: int = 100,
 ) -> list[dict[str, Any]]:
-    """Create simple time-based expanding window folds.
+    """构造简单的基于时间的扩展窗口折。
 
-    For quick experiments where exact fold matching is not required.
-    Use create_sequence_folds() for Ch16-compatible results.
+    用于无需精确匹配折边界的快速实验。若要获得与第 16 章兼容的结果，请使用 `create_sequence_folds()`。
 
-    Args:
-        n_samples: Total number of samples
-        n_folds: Number of folds to create
-        min_train_size: Minimum training set size
+    参数：
+        n_samples：样本总数。
+        n_folds：要构造的折数。
+        min_train_size：训练集最小规模。
 
-    Returns:
-        List of fold dicts with 'fold_id', 'train_indices', 'test_indices'
+    返回：
+        折字典列表，字段包括 'fold_id'、'train_indices' 和 'test_indices'。
     """
     fold_size = n_samples // (n_folds + 1)
 
@@ -395,7 +387,7 @@ def create_train_val_split(
     train_indices: list[int],
     val_ratio: float = 0.2,
 ) -> tuple[list[int], list[int]]:
-    """Split training indices into train/validation (temporal split)."""
+    """按时间顺序将训练索引拆分为训练集和验证集。"""
     n = len(train_indices)
     val_size = int(n * val_ratio)
     train_end = n - val_size
@@ -403,7 +395,7 @@ def create_train_val_split(
 
 
 # =============================================================================
-# Prediction Output
+# 预测输出
 # =============================================================================
 
 
@@ -419,7 +411,7 @@ def make_predictions_df(
     time_col: str = "timestamp",
     asset_col: str = "symbol",
 ) -> pl.DataFrame:
-    """Create standardized predictions DataFrame."""
+    """构造标准化的预测结果 DataFrame。"""
     dataset_id = resolve_dataset_id(dataset)
 
     n = len(timestamps)
@@ -438,17 +430,17 @@ def make_predictions_df(
 
 
 def save_predictions(preds: pl.DataFrame, dataset: str, model_id: str) -> Path:
-    """Save predictions to case study models/deep_learning directory.
+    """将预测结果保存到案例研究的 models/deep_learning 目录。
 
-    Path: case_studies/{dataset_id}/models/deep_learning/{model_id}_predictions.parquet
+    路径：case_studies/{dataset_id}/models/deep_learning/{model_id}_predictions.parquet
 
-    Args:
-        preds: Predictions DataFrame
-        dataset: Dataset name (canonical ID or alias)
-        model_id: Model identifier
+    参数：
+        preds：预测结果 DataFrame。
+        dataset：数据集名称（标准 ID 或别名）。
+        model_id：模型标识符。
 
-    Returns:
-        Path to saved file
+    返回：
+        保存文件的路径。
     """
     dataset_id = resolve_dataset_id(dataset)
     case_dir = get_case_study_dir(dataset_id)
@@ -468,7 +460,7 @@ def validate_predictions(
     time_col: str = "timestamp",
     asset_col: str = "symbol",
 ) -> None:
-    """Validate prediction DataFrame schema and content."""
+    """验证预测 DataFrame 的结构和内容。"""
     required = {
         time_col,
         asset_col,
@@ -506,14 +498,14 @@ def validate_predictions(
 
 
 def get_output_path(dataset: str, model_id: str) -> Path:
-    """Get canonical output path for predictions."""
+    """获取预测结果的标准输出路径。"""
     dataset_id = resolve_dataset_id(dataset)
     case_dir = get_case_study_dir(dataset_id, create=False)
     return case_dir / "models" / "deep_learning" / f"{model_id}_predictions.parquet"
 
 
 def load_predictions(dataset: str, model_id: str) -> pl.DataFrame:
-    """Load predictions from canonical location."""
+    """从标准位置加载预测结果。"""
     path = get_output_path(dataset, model_id)
     if not path.exists():
         raise FileNotFoundError(f"Predictions not found: {path}")
@@ -521,7 +513,7 @@ def load_predictions(dataset: str, model_id: str) -> pl.DataFrame:
 
 
 # =============================================================================
-# Training
+# 训练
 # =============================================================================
 
 
@@ -539,26 +531,24 @@ def train_model(
     patience: int = 5,
     log_interval: int = 5,
 ) -> dict[str, list[float]]:
-    """Train a PyTorch model with early stopping.
+    """使用提前停止训练 PyTorch 模型。
 
-    Uses AdamW optimizer (equivalent to Adam when weight_decay=0) with
-    gradient clipping. The model is modified in-place: best weights are
-    loaded via load_state_dict before returning.
+    使用 AdamW 优化器（当 weight_decay=0 时等同于 Adam），并进行梯度裁剪。模型会被原位修改：返回前通过 `load_state_dict` 加载最佳权重。
 
-    Args:
-        model: PyTorch nn.Module to train
-        X_train, y_train: Training arrays (numpy)
-        X_val, y_val: Validation arrays (numpy)
-        epochs: Maximum training epochs
-        lr: Learning rate
-        batch_size: Mini-batch size
-        device: torch.device for computation
-        weight_decay: AdamW weight decay (default 0 = plain Adam behavior)
-        patience: Early stopping patience (epochs without improvement)
-        log_interval: Print progress every N epochs
+    参数：
+        model：待训练的 PyTorch nn.Module。
+        X_train、y_train：训练数组（NumPy）。
+        X_val、y_val：验证数组（NumPy）。
+        epochs：最大训练 epoch 数。
+        lr：学习率。
+        batch_size：小批次大小。
+        device：用于计算的 torch.device。
+        weight_decay：AdamW 权重衰减（默认 0，即采用普通 Adam 行为）。
+        patience：提前停止的耐心值（连续多少个 epoch 未改善）。
+        log_interval：每隔多少个 epoch 打印一次进度。
 
-    Returns:
-        Dict with 'train_loss' and 'val_loss' lists (per-epoch averages)
+    返回：
+        字典，包含逐 epoch 平均值列表 'train_loss' 和 'val_loss'。
     """
     import torch
     import torch.nn as nn

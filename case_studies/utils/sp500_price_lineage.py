@@ -1,16 +1,13 @@
-"""Point-in-time S&P 500 prices that respect security identity boundaries.
+"""遵守证券身份边界的 S&P 500 时点价格。
 
-``load_sp500_daily_bars`` returns the close as it printed plus ``adj_factor``, a
-cumulative price factor. ``close * adj_factor`` is the series in which a split, a
-reverse split or a cash dividend is no longer a price move, and it is what
-``sp500_equity_option_analytics/02_labels`` builds every label from.
+``load_sp500_daily_bars`` 返回实际收盘价以及累计价格因子 ``adj_factor``。``close * adj_factor``
+得到的序列中，拆股、反向拆股或现金股息不再表现为价格变动；``sp500_equity_option_analytics/02_labels``
+中的所有标签都基于该序列构建。
 
-The factor restarts at 1.0 when the exchange reassigns a ticker to a new
-security, so a series taken across that boundary carries a jump that is neither a
-price move nor a corporate action on the security being held. Both consumers of
-these bars need that boundary, and they need it in different shapes: a return
-series can leave it null, a backtest price panel cannot. Both shapes are here so
-the boundary is defined once.
+交易所将股票代码重新分配给另一只证券时，价格因子会从 1.0 重新开始。因此，跨越这一边界的序列
+会出现跳变；这既不是价格变动，也不是当前持有证券的公司行动。两个使用这些 bar 的消费者都需
+要这个边界，但需要的形式不同：收益序列可以将边界处留空，回测价格面板则不能。本模块提供这
+两种形式，使边界规则只定义一次。
 """
 
 from __future__ import annotations
@@ -21,13 +18,12 @@ PRICE_COLS = ("open", "high", "low", "close")
 
 
 def validate_reconciled_returns(frame: pl.DataFrame) -> None:
-    """Fail if a return crosses a security identity boundary.
+    """若收益跨越证券身份边界，则报错。
 
-    ``identity_boundary`` marks a row whose ``sec_id`` differs from the previous row of
-    its ticker, and ``clean_log_return`` is differenced within ``(symbol, sec_id)``. The
-    two disagree when a security returns to a ticker after another held it: the return
-    on its first row back is then taken against its last row before, across the other
-    security's tenure, and this refuses it.
+    若某行的 ``sec_id`` 与同一股票代码上一行不同，``identity_boundary`` 就会将其标记；而
+    ``clean_log_return`` 则在 ``(symbol, sec_id)`` 内计算差分。如果一只证券在另一只证券使用过
+    该代码后重新获得此代码，这两项标记就会不一致：重新出现的第一行收益会与它此前最后一行相
+    比，中间跨过了另一只证券使用该代码的期间。本函数会拒绝这种情况。
     """
     required = {"sec_id", "clean_log_return", "identity_boundary"}
     missing = required - set(frame.columns)
@@ -38,7 +34,7 @@ def validate_reconciled_returns(frame: pl.DataFrame) -> None:
 
 
 def _validated(prices: pl.DataFrame) -> pl.DataFrame:
-    """Check the bar columns both shapes depend on, and mark each identity boundary."""
+    """检查两种输出形式都依赖的 bar 列，并标记每个证券身份边界。"""
     required = {"timestamp", "symbol", "sec_id", "close", "adj_factor"}
     missing = required - set(prices.columns)
     if missing:
@@ -65,7 +61,7 @@ def _validated(prices: pl.DataFrame) -> pl.DataFrame:
 
 
 def reconcile_underlying_log_returns(prices: pl.DataFrame) -> pl.DataFrame:
-    """Compute adjusted daily log returns within stable ``sec_id`` segments."""
+    """在稳定的 ``sec_id`` 分段内计算复权日对数收益。"""
     frame = _validated(prices).with_columns(
         pl.col("adjusted_close").log().diff().over(["symbol", "sec_id"]).alias("clean_log_return")
     )
@@ -74,32 +70,24 @@ def reconcile_underlying_log_returns(prices: pl.DataFrame) -> pl.DataFrame:
 
 
 def adjustment_scale(bars: pl.DataFrame) -> pl.DataFrame:
-    """Return the per ``(symbol, timestamp)`` multiplier that back-adjusts a printed price.
+    """返回用于对实际报价进行前复权的 ``(symbol, timestamp)`` 乘数。
 
-    Two things go into it. ``adj_factor`` removes the corporate action. Then each
-    ``sec_id`` segment after a ticker's first is rescaled to meet the level the
-    previous segment closed at, so the two securities keep their own returns and
-    the changeover contributes zero rather than the jump a factor restarting at
-    1.0 would produce - the treatment ``cme_futures`` gives a contract roll,
-    applied to a ticker reassignment. A backtest feed reads a level, so unlike
-    :func:`reconcile_underlying_log_returns` it cannot say that a return does not
-    exist.
+    该乘数包含两项调整。``adj_factor`` 用于消除公司行动的影响。然后，将股票代码首个
+    ``sec_id`` 分段之后的每个分段重新缩放，使其水平与前一分段的收盘水平衔接。这样，两只证券
+    各自的收益仍保留，而代码重新分配时的收益为零，不会出现价格因子从 1.0 重新开始所造成的跳变。
+    这与 ``cme_futures`` 对合约展期的处理相同，只是此处用于股票代码重新分配。回测数据源读取
+    的是价格水平，因此与 :func:`reconcile_underlying_log_returns` 不同，它无法将边界处的收益
+    留空来表示该收益不存在。
 
-    Finally the series is anchored so each ticker's **last** row equals the close
-    that printed, which is what makes it a back-adjusted price rather than an
-    index. The level is not cosmetic: this case study sizes positions in whole
-    shares against a fixed cash budget, and on the factor's own scale AAPL sits
-    near 4000 instead of near 130, which turns integer rounding into a material
-    allocation error.
+    最后，将序列锚定到每个股票代码 **最后一行** 的实际收盘价，使其成为前复权价格，而不是指数。
+    这个价格水平不是表面细节：本案例按固定现金预算配置整股仓位；若采用因子自身的价格尺度，
+    AAPL 约为 4000，而不是约 130，整数股数的舍入就会造成实质性的配置误差。
 
-    **Pass the complete bar history.** Both halves depend on every segment a
-    ticker has and on which row is its last, so a scale derived from a
-    date-filtered frame is a function of the window as well as the session, and
-    two windows would disagree about the same date. That is not hypothetical:
-    the holdout path concatenates a validation load and a holdout load to give
-    the rolling-volatility allocators their burn-in, and a window-dependent
-    scale puts a fabricated return on the seam - 8x for GE, whose 1-for-8 falls
-    inside the holdout year.
+    **传入完整的 bar 历史。** 这两项调整都依赖某个股票代码的所有分段，以及哪一行是最后一行。
+    因此，根据日期筛选后的数据帧计算出的缩放系数会同时取决于时间窗口和交易时段，导致两个窗
+    口对同一天得到不同结果。这不是假设情形：留出集流程会拼接验证集和留出集的数据，以便滚动
+    波动率配置器获得预热数据；若缩放系数取决于窗口，拼接处就会产生虚构收益。GE 的差异达到
+    8 倍，因为 GE 的 1-for-8 反向拆股发生在留出年份内。
     """
     frame = _validated(bars).with_columns(
         pl.col("identity_boundary").cum_sum().over("symbol").alias("_seg")
@@ -113,10 +101,9 @@ def adjustment_scale(bars: pl.DataFrame) -> pl.DataFrame:
         .sort("symbol", "_seg")
         .with_columns((pl.col("_close").shift(1) / pl.col("_open")).over("symbol").alias("_step"))
     )
-    # The null `_step` belongs to a ticker's first segment, where there is nothing
-    # to splice onto. A null anywhere else means a null close reached the ratio -
-    # `_validated` tolerates those - and filling it would silently drop the splice
-    # and carry a wrong offset into every later segment, visible only as P&L.
+    # 空值 `_step` 属于股票代码的首个分段，因为没有前一段可供衔接。其他位置出现空值，表示空收盘价
+    # 进入了比值计算；`_validated` 允许此类空值。若填补该值，就会静默跳过这次衔接，并将错误偏移
+    # 传播到之后的所有分段，最终只会在 P&L 中显现。
     unspliceable = splice.filter((pl.col("_seg") > 0) & pl.col("_step").is_null())
     if not unspliceable.is_empty():
         raise ValueError(
@@ -148,18 +135,14 @@ def continuous_adjusted_panel(
     price_cols: tuple[str, ...] = PRICE_COLS,
     volume_col: str | None = "volume",
 ) -> pl.DataFrame:
-    """Apply a full-history :func:`adjustment_scale` to a panel that may be one window of it.
+    """将完整历史计算的 :func:`adjustment_scale` 应用于可能只包含其中一个时间窗口的面板。
 
-    Keeping the scale a separate argument is what makes the result a function of
-    ``(symbol, timestamp)`` alone: the caller resolves it once over the whole
-    series, and every window of that series then agrees about every date it
-    contains.
+    将缩放系数作为独立参数传入，才能使结果仅取决于 ``(symbol, timestamp)``：调用方先基于完整
+    序列计算一次缩放系数，此后该序列的每个窗口在其包含的所有日期上都会得到一致结果。
 
-    ``volume_col`` is divided by the same factor its row's price is multiplied
-    by, so ``price * volume`` stays the dollar volume that printed. Note that the
-    share **count** moves with the level, so a per-share cost schedule evaluated
-    on this panel is charged on adjusted share counts and is not comparable to a
-    live per-share commission.
+    ``volume_col`` 会除以与该行价格相乘的同一因子，因此 ``price * volume`` 保持实际记录的美元
+    成交额不变。请注意，股票 **数量** 会随价格水平变化，因此在此面板上按每股费率计算的成本会
+    按复权后的股数计费，不能与实盘的每股佣金直接比较。
     """
     columns = [column for column in price_cols if column in prices.columns]
     if "close" not in columns:

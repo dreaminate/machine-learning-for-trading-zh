@@ -14,46 +14,33 @@
 # ---
 
 # %% [markdown]
-# # Crypto Perpetuals: Label Engineering
+# <a id="crypto-perpetuals-label-engineering"></a>
 #
-# Every model in this case study is trained to predict the label defined here, so an error in
-# it is silent where it is made and reaches every metric and every backtest after it. This
-# notebook fixes the execution convention, proves each labelled row has a complete forward
-# window, measures how much independent information those rows carry, establishes what the
-# simplest signal already earns against the label, and writes the label files the rest of the
-# case study trains against.
+# # 加密货币永续合约：标签工程
 #
-# ## Learning objectives
+# 本案例研究中的每个模型都使用此处定义的标签进行训练，因此标签中的错误在产生时不会显现，却会传递到之后的每个指标和回测中。本 notebook 会固定执行约定，验证每个有标签的行都具有完整的前向窗口，衡量这些行包含多少独立信息，确定最简单的信号相对于标签已有怎样的表现，并写入本案例研究其余部分用于训练的标签文件。
 #
-# - Move a provider's bar-open timestamps onto the clock at which each bar is actually known,
-#   and express a forward return from that boundary
-# - Measure a forward window on the price series the return is taken from, so that a gap in a
-#   predictor cannot decide whether a label exists
-# - Assert, rather than describe, that every labelled row has a gap-free window inside one
-#   symbol, and account for every row that carries no label
-# - Restrict a diagnostic to the rows whose outcome is already known when the holdout begins,
-#   which is not the same as the rows observed before it
-# - Measure how much independent information overlapping forward windows carry, both as a
-#   decay curve and as an effective row count
-# - Measure what the simplest declared signal earns against the label, under a standard error
-#   that accounts for dependence between consecutive measurements
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 7, Section 7.2. Reads the Binance eight-hourly perpetual bars through
-# `load_crypto_perps()`, whose coverage
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) establishes, and
-# `config/setup.yaml`, which declares the label set, the horizons and the holdout boundary.
-# Writes `labels/fwd_ret_8h.parquet`, `labels/fwd_ret_24h.parquet`, `labels/fwd_dir_8h.parquet`
-# and `labels/fwd_dir_8h_3c.parquet`.
+# - 将数据提供方以 bar 开盘时间标记的时间戳，移到该 bar 实际已知的时点，并从这个边界定义前向收益
+# - 在计算收益所依据的价格序列上测量前向窗口，避免预测变量中的数据缺口决定标签是否存在
+# - 通过断言而非描述，确认每个有标签的行在单个 symbol 内都有无缺口的窗口，并说明所有无标签行的原因
+# - 只对留出期开始时结果已经确定的行计算诊断指标；这与留出期之前观测到的行并不相同
+# - 通过衰减曲线和有效行数两种方式，衡量有重叠的前向窗口包含多少独立信息
+# - 在能够处理相邻测量值依赖性的标准误下，衡量已声明的最简单信号相对于标签的表现
 #
-# `04_model_based_features.py` reads the primary label file directly; `05_evaluation.py` and
-# the modelling notebooks read it through `utils/modeling.py::load_modeling_dataset`. The
-# walk-forward folds every one of them trains on are derived from the timeline of that same
-# file by `case_studies/utils/cv_window.py`.
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 书中参考、前置条件与产物
+#
+# 第 7 章第 7.2 节。通过 `load_crypto_perps()` 读取 Binance 每八小时的永续合约 bar；其覆盖范围由 [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 确定。还会读取 `config/setup.yaml`，其中声明标签集合、预测期和留出边界。写入 `labels/fwd_ret_8h.parquet`、`labels/fwd_ret_24h.parquet`、`labels/fwd_dir_8h.parquet` 和 `labels/fwd_dir_8h_3c.parquet`。
+#
+# `04_model_based_features.py` 直接读取主标签文件；`05_evaluation.py` 和建模 notebook 通过 `utils/modeling.py::load_modeling_dataset` 读取。所有这些 notebook 使用的滚动前推折，都由 `case_studies/utils/cv_window.py` 根据同一文件的时间线生成。
 
 # %%
-"""Crypto Perps Funding: Label Engineering."""
+"""加密货币永续合约资金费率：标签工程。"""
 
 from datetime import UTC, datetime, timedelta
 
@@ -80,28 +67,20 @@ CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 LABELS_DIR = CASE_DIR / "labels"
 
 # %% [markdown]
-# Both parameters are unset by default, and both are read below. `START_DATE` trims the history
-# to a later start; `MAX_SYMBOLS` keeps only the first symbols in alphabetical order. Either one
-# shortens a run, at the cost of a thinner cross-section for the rank correlation in Section G.
+# 这两个参数默认都不设置，下方代码会读取二者。`START_DATE` 将历史截短为从较晚日期开始；`MAX_SYMBOLS` 只保留按字母顺序排列的前几个 symbol。任一参数都会缩短运行时间，但也会使第 G 节秩相关诊断的横截面变窄。
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = None
 START_DATE = None
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything that defines a label is declared in `config/setup.yaml` and bound here. A horizon
-# or a boundary typed into a cell is a second copy of a value the rest of the pipeline reads
-# from the file, and the two drift apart the first time either is edited.
+# ## 配置
 #
-# `resolve_label_horizon` prefers an explicit `labels.horizons` entry and falls back to the
-# cross-validation buffer. The two fields are separate, because the gap that keeps folds
-# independent need not equal the horizon an outcome resolves over; here they coincide, and both
-# are declared in hours. Dividing by the length of a bar turns each into a number of settlement
-# periods, which is the unit a shift counts in. A day is three settlement periods on this grid,
-# and Section G's two smoothing windows are counted in days for the same reason: expressed that
-# way they stay right if the exchange ever changes how often it settles.
+# 标签定义所需的全部内容都声明在 `config/setup.yaml` 中，并在此绑定到变量。在单元中手工输入预测期或边界，就等于复制一份流水线其他部分从该文件读取的值；任一处首次修改时，两份值就可能不一致。
+#
+# `resolve_label_horizon` 优先使用显式声明的 `labels.horizons`，若没有则回退到交叉验证缓冲区。这两个字段分开设置，因为保持各折相互独立所需的间隔，不一定等于结果确定所需的预测期；本例中二者相同，且均以小时声明。除以 bar 的时长后，每个值都会变成结算周期数，这也是移位操作所计数的单位。在此网格上，一天包含三个结算周期；第 G 节的两个平滑窗口也按天计数，原因相同：若交易所改变结算频率，这种表达仍然适用。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -136,69 +115,33 @@ print(
 )
 
 # %% [markdown]
-# ## A. The learning task
+# <a id="a-the-learning-task"></a>
 #
-# A perpetual future is a derivative contract with no expiry date. Nothing forces its price
-# back to the spot market the way a delivery date does, so the exchange makes one side pay the
-# other at fixed intervals instead: every eight hours, holders of the crowded side of the
-# contract pay holders of the other. That payment is called funding, and its size tracks the
-# *premium index*, the gap between what the perpetual trades at and what the underlying trades
-# at.
+# ## A. 学习任务
 #
-# The hypothesis is that this premium is a crowding measure that mean reverts. When the premium
-# index sits far above its own recent level, longs are paying to hold the contract, and the
-# perpetual price is expected to give ground relative to the rest of the universe. The label is
-# therefore a forward price return on the perpetual itself, ranked across symbols rather than
-# judged in isolation.
+# 永续期货是一种没有到期日的衍生品合约。它的价格不会像有交割日的合约那样因到期而被拉回现货价格，因此交易所改为要求一方按固定间隔向另一方支付费用：每八小时，持有拥挤一侧合约的人向另一侧持仓者付款。这笔支付称为资金费率，其大小跟随*溢价指数*变化；溢价指数表示永续合约交易价格与标的资产交易价格之间的差距。
 #
-# The decision cadence comes from the market's own settlement rhythm. Binance settles funding
-# every eight hours, the premium index is published on that grid, and a decision can be acted
-# on at each settlement, which fixes the primary horizon at one period. The variant asks
-# whether the same relationship pays over three periods. That is a question about how long the
-# crowding takes to unwind, and about how often a strategy would have to trade, rather than a
-# second hypothesis.
+# 研究假设是，溢价衡量市场拥挤程度，并会均值回归。当溢价指数远高于近期水平时，多头正在为持有该合约付费；预期永续合约价格相对于投资范围中的其他合约会走弱。因此，标签定义为永续合约本身的前向价格收益，并在不同 symbol 之间排序，而非单独评判。
 #
-# One thing the label is not: the funding payment. The premium index predicts funding without
-# being it, because the realized rate adds an interest component and exchange clamps. A
-# strategy that collects funding is a separate construction on the funding-rate series, and
-# this label cannot measure it.
+# 决策频率由市场自身的结算节奏决定。Binance 每八小时结算一次资金费率，溢价指数也按这一网格发布，策略可以在每次结算时执行决策，因此主预测期固定为一个周期。另一个标签考察同一关系在三个周期后是否仍有收益。这是在问拥挤状态需要多久才会消退、策略需要多频繁交易，而非提出第二个研究假设。
+#
+# 需要明确的是，标签并不是资金费率支付。溢价指数可以预测资金费率，但二者并不相同，因为实际费率还包含利息部分，并受到交易所设定的上下限约束。赚取资金费率的策略需要基于资金费率序列另行构建，本标签无法衡量这种策略。
 
 # %% [markdown]
-# ## B. Preparation before the label
+# <a id="b-preparation-before-the-label"></a>
 #
-# One series carries everything the label needs. `load_crypto_perps` returns the eight-hourly
-# perpetual bars with the premium index published on the same settlement grid alongside them,
-# so the price the return is measured from and the predictor Section G ranks on are columns of
-# a single frame. `03_financial_features` builds every feature from this same call.
+# ## B. 标签构建前的准备
 #
-# A forward window is meaningful only on a series whose timestamps mean what the label assumes.
-# Binance stamps each row with the time its bar **opened**, so a row stamped midnight reports a
-# close and a premium that nobody knows until eight hours later. The series is therefore
-# advanced by one bar length before anything is shifted or filtered, and the resulting
-# `timestamp` is the boundary at which the completed bar's close and premium are jointly
-# available. Building the label on the provider's clock would pair a predictor with a return
-# that had already happened.
+# 一个序列就包含标签所需的全部数据。`load_crypto_perps` 返回每八小时的永续合约 bar，并在同一结算网格上附带已发布的溢价指数，因此计算收益所需的价格和第 G 节排序所用的预测变量，都是同一数据框中的列。`03_financial_features` 也通过这一调用构建所有特征。
 #
-# No eligibility filter runs before the shift, and that ordering matters: dropping rows first
-# makes a shift count surviving rows, so the horizon stops being measured in settlement periods
-# and the window silently spans whatever was removed. The same reasoning settles which series
-# the window is measured on. This label is a forward return on the perpetual, so whether its
-# window is complete is a property of the perpetual's own bars. Measuring it on a frame the
-# premium index had been joined into would let a settlement the index skipped null a label
-# whose two prices both exist - the index is absent at some settlements where the contract
-# traded, so the two are not the same set of rows.
+# 前向窗口只有在时间戳含义符合标签假设的序列上才有意义。Binance 为每行标记的是 bar **开盘**时间，因此标记为午夜的行，记录的是八小时后才会知道的收盘价和溢价指数。因此，在执行任何移位或筛选之前，先把时间序列向前移动一个 bar 的时长；转换后得到的 `timestamp` 就是完整 bar 的收盘价和溢价指数同时可用的边界。若按数据提供方的原始时钟构建标签，就会把预测变量与已经发生过的收益配在一起。
 #
-# The universe is a fixed nineteen-symbol research panel rather than a point-in-time liquidity
-# ranking, a selection bias `01_feasibility_analysis` documents and this notebook inherits.
+# 移位前不执行资格筛选，这一顺序很重要：先删除行会使移位按剩余行数计数，预测期就不再以结算周期衡量，窗口还会在不知情的情况下跨过被删掉的数据。相同的理由也决定了窗口应在哪个序列上测量。本标签是永续合约的前向收益，因此窗口是否完整取决于永续合约自身的 bar。若在已连接溢价指数的数据框上测量，某次结算缺失的指数就会使原本两端价格都存在的标签变为空值——有些合约交易时点没有指数数据，因此两者的行集合并不相同。
+#
+# 投资范围是固定的 19 个 symbol 研究面板，而非根据时点流动性排序得到的范围；`01_feasibility_analysis` 已记录这一选择偏差，本 notebook 也继承了它。
 
 # %% [markdown]
-# The settlement grid is asserted rather than assumed. The labels below are built by comparing
-# a shifted timestamp against `t` plus a horizon, so a stamp off the grid would null a label
-# that is in fact well defined. Duplicate keys are checked as well, because a duplicated key
-# multiplies rows and every shift past it is then measured across the wrong pair of bars. The
-# third assertion is what lets Section D account for an unlabelled row by its window alone: a
-# bar the exchange published always carries a close, so no row is unlabelled for want of a
-# price at its own timestamp.
+# 结算网格通过断言确认，而非直接假定。下方标签通过比较移位后的时间戳与 `t` 加上预测期来构建，因此网格外的时间戳会把本来定义明确的标签置空。还会检查重复键，因为重复键会使行数增加，并导致后续每次移位都在错误的两根 bar 之间计算。第三项断言使第 D 节可以仅根据窗口解释无标签行：交易所发布的 bar 总是带有收盘价，因此不会有行因自身时间戳缺少价格而无标签。
 
 # %%
 available_at = (pl.col("timestamp") + pl.duration(hours=BAR_HOURS)).alias("timestamp")
@@ -227,33 +170,24 @@ print(f"Bars that quote a price with no premium index published alongside them: 
 print(f"market_data digest: {MARKET_DATA_DIGEST}")
 
 # %% [markdown]
-# ## C. Label construction
+# <a id="c-label-construction"></a>
 #
-# One execution convention, written once and applied at both horizons:
+# ## C. 标签构建
+#
+# 两种预测期都采用同一执行约定，只定义一次：
 #
 # $$r^{(h)}_{i,t} = \frac{C_{i,t+h}}{C_{i,t}} - 1$$
 #
-# where $C$ is the perpetual close of the bar that completed at the subscripted time, and
-# $t+h$ is $h$ settlement periods later for symbol $i$. That is Chapter 7.2's close-to-close
-# convention, on a grid where both ends are prices the market printed. Because the grid is
-# exact, the endpoint is required to land on `t` plus the horizon, and a row whose next stamp
-# does not is left null instead of labelled across the hole.
+# 其中，$C$ 是下标所示时点已完成 bar 的永续合约收盘价；对 symbol $i$ 而言，$t+h$ 表示向后 $h$ 个结算周期。此处采用第 7.2 章的收盘价到收盘价约定，窗口两端都是市场实际报出的价格。由于结算网格是精确的，终点必须落在 `t` 加上预测期的位置；若下一条时间戳不满足这一条件，该行就保持为空值，不跨越缺口生成标签。
 #
-# The same exactness is what makes `slot` well defined: with every stamp on the grid the
-# assertion above checks, hours since a symbol's first bar divide by the period without
-# remainder, so `slot` is the settlement the row sits on rather than its position among the
-# rows that happen to survive. Section F's overlap statistics are counted on it, and Section D
-# counts how many settlements are absent. `slot` and `from_end` are working columns; the label
-# files carry the timestamp, the symbol and the label.
+# 同样的网格精度也使 `slot` 有明确定义：上方断言已确认所有时间戳都位于网格上，因此从某个 symbol 首个 bar 开始经过的小时数可以被周期整除。这样，`slot` 表示该行所在的结算时点，而非幸存数据行中的位置。第 F 节按它统计窗口重叠，第 D 节据此统计缺失的结算时点。`slot` 和 `from_end` 是工作列；标签文件只保留时间戳、symbol 和标签。
 #
-# The digest recorded above becomes every label's `inputs` entry. It covers the keys and the one
-# price column this formula reads, so a re-run against a refreshed download is distinguishable
-# from a re-run against the same one.
+# 上方记录的数据摘要会成为每个标签 `inputs` 项的值。它覆盖键列和该公式读取的唯一价格列，因此可以区分基于更新后下载数据的重跑与基于同一数据的重跑。
 
 
 # %%
 def forward_return(df: pl.DataFrame, horizon: int, name: str) -> pl.DataFrame:
-    """Close-to-close return over `horizon` settlement periods, null across a grid hole."""
+    """计算跨越 `horizon` 个结算周期的收盘价到收盘价收益；若网格有缺口则返回空值。"""
     span = pl.col("timestamp") + pl.duration(hours=BAR_HOURS * horizon)
     return df.with_columns(
         pl.col("timestamp").shift(-horizon).over("symbol").alias("_label_end"),
@@ -277,16 +211,9 @@ labels_df = labels_df.with_columns(
 )
 
 # %% [markdown]
-# The two direction labels are the same return, discretised. A Polars comparison propagates
-# nulls, so casting `ret > 0` to an integer keeps the unlabelled rows unlabelled. The
-# `when(ret > 0).then(1).otherwise(0)` form does not: a null predicate is not true, the
-# `otherwise` branch fires, and every row with no forward window at all joins the "down" class
-# as a fabricated outcome.
+# 两个方向标签是对同一个收益进行离散化得到的。Polars 比较运算会传播空值，因此将 `ret > 0` 转为整数会使无标签行仍保持无标签。`when(ret > 0).then(1).otherwise(0)` 则不同：空值谓词不为真，因此会进入 `otherwise` 分支，完全没有前向窗口的行就会被伪造为“下跌”类别。
 #
-# The three-class label cuts at the terciles of the development sample. Two constants applied to
-# every row make the classes balanced over that sample by construction, so the balance is not
-# evidence about the label; the year-by-year figure in Section E is what shows the cut's
-# behaviour, and the known limitations record what a fold-local calibration would change.
+# 三分类标签按开发样本的三分位数切分。将两个固定阈值应用于所有行，会使整个样本中的类别按构造保持均衡，因此这种均衡不是有关标签的证据；第 E 节的逐年图会显示切分行为，已知局限部分则记录按折单独校准会带来的变化。
 
 # %%
 dev_primary = labels_df.filter(pl.col("_label_end") < HOLDOUT_START).drop_nulls(PRIMARY_LABEL)
@@ -309,17 +236,13 @@ print(f"Constructed {', '.join(ALL_LABELS)}")
 print(f"Development terciles: {p33:.6f} and {p67:.6f}")
 
 # %% [markdown]
-# ## D. Window validity
+# <a id="d-window-validity"></a>
 #
-# A shift always returns something; the question is whether what it returns is the quantity the
-# label claims. Each property below fails silently and leaves plausible numbers behind, so each
-# is asserted rather than described.
+# ## D. 窗口有效性
 #
-# The third assertion is a full reconciliation rather than a bound. Every row that carries no
-# label is attributed to exactly one cause - the tail of its symbol's series, or a settlement
-# missing from the grid inside it - and the labelled rows plus those two counts have to sum to
-# the height of the frame. A label that crossed a symbol boundary, or a short label masked by a
-# longer one's null set, would break that identity.
+# 移位操作总会返回某个结果；关键是该结果是否真的是标签所声称的量。下列每种性质一旦不满足，都可能静默地产生看似合理的数值，因此逐项使用断言核验，而不只作描述。
+#
+# 第三个断言是完整核对，而非只检查上限。每个无标签行都必须且只能归因于一个原因：该 symbol 序列的尾部，或其内部结算网格缺失。带标签的行数加上这两类计数，必须等于数据框行数。若标签跨越 symbol 边界，或较短标签被较长标签的空值集合掩盖，就会破坏这一等式。
 
 # %%
 for name, horizon in HORIZONS.items():
@@ -328,29 +251,24 @@ for name, horizon in HORIZONS.items():
     tail = pl.col("from_end") < horizon
     landed = pl.col("_label_end") == span
     causes = {"tail": tail, "grid hole": ~tail & ~landed}
-    # 1. An incomplete forward window is null, never a value.
+    # 1. 前向窗口不完整时必须为空值，不能生成数值。
     assert checked.filter(tail)["_check"].null_count() == checked.filter(tail).height
-    # 2. Every labelled window spans exactly its horizon on the settlement grid.
+    # 2. 每个有标签的窗口都必须在结算网格上恰好跨越其预测期。
     assert checked.drop_nulls("_check").filter(~landed).height == 0
-    # 3. Labelled rows plus the two causes account for every row, each cause once.
+    # 3. 有标签行加上两类缺失原因必须恰好覆盖所有行，且每个原因只计一次。
     counts = {cause: checked.filter(cond).height for cause, cond in causes.items()}
     labelled = checked["_check"].count()
     assert labelled + sum(counts.values()) == checked.height, (name, counts)
     unlabelled = ", ".join(f"{n:,} {cause}" for cause, n in counts.items())
     print(f"{name}: {labelled:,} labelled; unlabelled {unlabelled}")
 
-# 4. A null return must not reach a discrete label.
+# 4. 收益为空值时，不得生成离散标签。
 nulls = {n: labels_df[n].null_count() for n in ALL_LABELS}
 assert nulls[BINARY_LABEL] == nulls[THREE_CLASS_LABEL] == nulls[PRIMARY_LABEL], nulls
 print(f"Both direction labels null exactly where {PRIMARY_LABEL} does")
 
 # %% [markdown]
-# Position zero below is each symbol's last available bar. The non-null rate has to fall to
-# zero over exactly the last `horizon` positions and sit flat beyond them. A scalar count of
-# valid rows shows neither failure this catches: a tail fabricated instead of nulled, or a
-# short label masked by a longer one's null set. Beyond the horizon the rate is one at every
-# position drawn: the grid holes Section D counts are too rare to fall in these last few
-# positions of any symbol, so they show up in that section's counts and not here.
+# 下方位置 0 表示每个 symbol 的最后一个可用 bar。非空值比例必须恰好在最后 `horizon` 个位置降至零，并在其前保持平坦。只统计有效行数无法发现这里要捕捉的两种错误：尾部被错误地赋值，而非置空；或较短标签被较长标签的空值集合掩盖。图中预测期之外的每个位置，非空比例都为 1：第 D 节统计的网格缺口太少，不会落入任一 symbol 的这几个末尾位置，因此只会出现在该节的计数中。
 
 # %%
 profile = (
@@ -375,14 +293,11 @@ ax.legend(loc="center right", frameon=False)
 show_with_alt(fig, "Non-null label rate by position from the end of each series.")
 
 # %% [markdown]
-# ## E. Distribution and base rate
+# <a id="e-distribution-and-base-rate"></a>
 #
-# What scale is the label, and does it mean the same thing in every regime? Everything from
-# here through Section G is computed on the development window only, cut on the label's
-# **endpoint** rather than on its observation date: a row observed shortly before the holdout
-# still resolves inside it, so a filter on the observation date admits rows whose outcome was
-# not yet known. The label files keep every row, because the restriction governs what this
-# notebook looks at rather than what it writes.
+# ## E. 分布与基准比例
+#
+# 标签的尺度是什么？在不同市场状态下，它的含义是否相同？从此处到第 G 节的所有计算都只使用开发窗口，并按标签的**终点**而非观测日期截断：留出期前不久观测到的行，其结果仍可能在留出期内才确定，因此按观测日期筛选会纳入结果尚未知晓的行。标签文件保留所有行，因为这一限制约束的是本 notebook 查看哪些数据，而非写入哪些数据。
 
 # %%
 dev = {
@@ -395,12 +310,7 @@ for name, frame in dev.items():
     print(f"{name}: {frame.height:,} development rows through {frame['timestamp'].max()}")
 
 # %% [markdown]
-# Both return labels go on one axis with identical bins and a logarithmic count axis. The
-# difference that matters is not the width, which two dispersion scalars would carry, but the
-# shape: the longer horizon puts far more mass past the right edge of the axis than past the left,
-# which is the asymmetry its skew reports and no table of moments shows. The axis is symmetric and
-# narrower than either label's range, so the rows outside it are counted on each side below rather
-# than drawn.
+# 两个收益标签使用相同分箱绘制在同一坐标轴上，计数轴为对数尺度。关键差异不在宽度——两个离散程度统计量就能表达这一点——而在分布形状：较长预测期在坐标轴右侧之外的质量远多于左侧之外，这种不对称会由偏度体现，单看矩统计表则看不出来。横轴以零对称，范围窄于任一标签的取值范围，因此轴外左右两侧的行数会在下方统计，而不在图中绘制。
 
 # %%
 bins = np.linspace(-0.45, 0.45, 91)
@@ -428,9 +338,7 @@ for name in RETURN_LABELS:
     print(f"{name}: std {series.std():.5f}, skew {series.skew():.2f}, {lo} left {hi} right of axis")
 
 # %% [markdown]
-# Chapter 7.2 asks for base rates tracked through time, and for a discrete label that means the
-# class fractions period by period. The cuts here are two constants, so what moves between
-# years is the volatility of the underlying return, and the middle class absorbs it.
+# 第 7.2 章要求跟踪基准比例随时间的变化；对于离散标签，这意味着逐期查看各类别占比。这里的两个切分阈值是固定常数，因此不同年份之间变化的是底层收益的波动性，并由中间类别吸收。
 
 # %%
 annual = (
@@ -466,38 +374,20 @@ middle = annual.filter(pl.col(THREE_CLASS_LABEL) == 0)["fraction"]
 print(f"{THREE_CLASS_LABEL} middle share runs {middle.min():.3f} to {middle.max():.3f} by year")
 
 # %% [markdown] tags=["results"]
-# On the development window the eight-hour label has a standard deviation of 0.03417 and a skew
-# of 1.31. The twenty-four-hour label is 0.06424 wide, close to the square root of three its
-# horizon implies, but its skew is 8.20 and the extra mass is one-sided. The three-class label
-# is balanced over the pooled sample by construction and not within any single year: its middle
-# class runs from 0.229 of the rows to 0.448 across the four development years.
+# 在开发窗口中，八小时标签的标准差为 0.03417，偏度为 1.31。二十四小时标签的尺度为 0.06424，接近其预测期所暗示的平方根 3 倍；但偏度达到 8.20，新增质量集中在单侧。三分类标签按构造在合并样本中保持均衡，但逐年并不均衡：在四个开发年份中，中间类别占比从 0.229 变到 0.448。
 
 # %% [markdown]
-# ## F. Overlap and effective sample size
+# <a id="f-overlap-and-effective-sample-size"></a>
 #
-# Sampling a multi-period label at every period makes consecutive rows share most of their
-# forward window, so the row count overstates the evidence. Two measurements answer that in
-# different units: how fast the overlap decays, and what the rows are worth once it is counted.
-# `effective_sample_size` applies Chapter 7.2's average-uniqueness weighting per symbol,
-# because concurrency is a property of one symbol's own overlapping windows.
+# ## F. 重叠与有效样本量
 #
-# The one-period label is the case that checks the measurement rather than the data. Consecutive
-# one-period forward returns are built from disjoint return intervals, so no row shares any part
-# of its window with a neighbour, every uniqueness weight must be 1, and the effective count has
-# to come back equal to the row count. A weighting that counted the anchor bar as consumed would
-# halve it instead, and would read as a refinement.
+# 对多周期标签每个周期都取样，会使相邻行共享大部分前向窗口，因此行数会高估证据量。以下两个指标分别用不同单位回答这一问题：窗口重叠衰减得多快，以及计入重叠后这些行相当于多少有效观测。`effective_sample_size` 按 symbol 应用第 7.2 章的平均唯一性加权，因为并发性取决于单个 symbol 自身窗口的重叠情况。
 #
-# Disjoint is not independent, and the figure below is what says so: the one-period label shares
-# no part of its window with any other row, and its autocorrelation is still not zero. Average
-# uniqueness discounts shared windows, not serial dependence, so nothing measured here discounts
-# the second, and a fold gap sized from the horizon does not either.
+# 一个周期的标签用于检验测量方法，而非数据本身。相邻的一周期前向收益由互不重叠的收益区间构成，因此没有任何一行与邻行共享窗口内容；每行的唯一性权重必须为 1，有效观测数也必须等于行数。若加权时把锚点 bar 也计作已占用，结果会被减半，看上去反而像一次“改进”。
 #
-# Both statistics are counted on `slot`, the settlement each row sits on, so the holes Section D
-# counts stay holes: a pair enters the autocorrelation only where two settlements are exactly the
-# lag apart, and a window's uniqueness is weighted over the settlements it actually spans. That is
-# also why the variant's ratio sits just above 1/h rather than matching it to four decimals - a
-# hole ends an overlap early, and the rows either side of it keep evidence a fully overlapped
-# window would have shared away.
+# 区间互不重叠并不代表观测独立，下图展示了这一点：一个周期的标签与其他行没有共享窗口，但它的自相关仍不为零。平均唯一性会折减窗口重叠的影响，却不处理序列依赖，因此此处没有任何指标对后者作折减；按预测期设置的交叉验证间隔也不会处理它。
+#
+# 两项统计都按 `slot` 计数，即每行所在的结算时点，因此第 D 节统计的缺口在这里仍作为缺口处理：只有当两个结算时点恰好相隔相应滞后阶数时，才将其纳入自相关；窗口唯一性也只在窗口实际覆盖的结算时点上加权。这也解释了为何变体标签的比例略高于 1/h，而非精确到小数点后四位相等——缺口会提前结束重叠，因此缺口两侧的行保留了一些完整重叠窗口本会共享掉的证据。
 
 # %%
 max_lag = HORIZONS[VARIANT_LABEL] + 4
@@ -524,32 +414,18 @@ for name, horizon in HORIZONS.items():
     )
 
 # %% [markdown] tags=["results"]
-# The eight-hour label's 66,604 development rows carry 66,604 effective observations: at a
-# one-period horizon consecutive windows are disjoint, which is the answer that confirms the
-# weighting rather than the data. The twenty-four-hour label's 66,550 rows carry 22,201, a ratio
-# of 0.334 against the 0.333 a fully overlapped three-period window implies, and its
-# autocorrelation falls from 0.673 at lag one to -0.020 at lag three. The purge gap a fold needs
-# is set by the forward window itself, not by this count.
+# 八小时标签在开发期有 66,604 行，对应 66,604 个有效观测：一个周期的预测窗口彼此不重叠，因此这一结果验证的是加权方法，而非数据本身。二十四小时标签有 66,550 行，对应 22,201 个有效观测；比例为 0.334，接近三个周期窗口完全重叠时的理论比例 0.333；其自相关从滞后 1 阶的 0.673 降至滞后 3 阶的 -0.020。交叉验证折所需的清除间隔由前向窗口本身决定，而不是由这个计数决定。
 
 # %% [markdown]
-# ## G. Baseline floor
+# <a id="g-baseline-floor"></a>
 #
-# One signal against the primary label on the development window, with no feature engineering:
-# the rolling z-score of the premium index that `setup.yaml` names as the treatment, and that
-# `03_financial_features` recomputes under that name from the same helper called here. Measuring
-# what the simplest declared signal already earns, before building features, is what makes a
-# later improvement meaningful.
+# ## G. 基准信号底线
 #
-# The information coefficient is the cross-sectional rank correlation at each settlement,
-# averaged over settlements, which is the quantity a ranking model is scored on. The library
-# call keeps its output ordered by time, which the standard error depends on. The minimum
-# cross-section is half the median rather than a bare count, so it means the same thing on a
-# universe of another size, and a settlement below it carries no correlation at all - the count
-# printed is the number of settlements that entered the statistic, not the number in the window.
+# 在开发窗口上，用一个信号对照主标签，不做特征工程：使用 `setup.yaml` 指定为处理变量的溢价指数滚动 z-score；`03_financial_features` 也会用此处调用的同一辅助函数重新计算该指标。在构建特征之前，先测量已声明的最简单信号能够取得怎样的表现，后续改进才有参照意义。
 #
-# The standard error is Newey-West over one day of settlements. The horizon alone would set the
-# bandwidth to zero and apply no correction: the primary label does not overlap, but its IC
-# series is still serially dependent, because the premium z-score that produces it moves slowly.
+# 信息系数是在每次结算时计算横截面秩相关，再对各结算时点取平均；排序模型正是按这一指标评分。标准误计算依赖时间顺序，因此库调用会按时间排列输出。横截面最低门槛取中位数的一半，而非固定数量，所以在规模不同的投资范围中含义一致；低于门槛的结算时点不计算相关性——打印出的计数是实际纳入统计的结算数，而非窗口中的总数。
+#
+# 标准误使用一天结算周期长度的 Newey-West 修正。若仅依据预测期确定带宽，带宽会是零，也就不会进行修正：主标签窗口虽不重叠，但其 IC 序列仍有序列依赖，因为生成该序列的溢价 z-score 变化缓慢。
 
 # %%
 ZSCORE_BARS = setup["features"]["windows"]["premium_zscore"]["14d"]
@@ -574,7 +450,7 @@ ic = cross_sectional_ic_series(
     date_col="timestamp",
     entity_col="symbol",
     min_obs=median_cross_section // 2,
-).sort("timestamp")  # HAC autocovariances are meaningless over a permutation of time
+).sort("timestamp")  # 若时间顺序被打乱，HAC 自协方差就失去意义
 stats = compute_ic_hac_stats(ic, ic_col="ic", maxlags=PER_DAY)
 
 print(
@@ -592,9 +468,7 @@ print(
 )
 
 # %% [markdown]
-# A mean cannot say whether a relationship is present throughout the window or concentrated in
-# one episode, and only the second would make the baseline an artifact of a single regime. The
-# smoothing window below is thirty days of settlements.
+# 平均值无法说明这种关系是贯穿整个窗口，还是集中在某个阶段；只有后一种情况会使基准表现成为单一市场状态的产物。下方平滑窗口为 30 天的结算周期。
 
 # %%
 IC_SMOOTHING = 30 * PER_DAY
@@ -619,27 +493,16 @@ ax.legend(loc="upper right", frameon=True, framealpha=0.9)
 show_with_alt(fig, "Rolling mean of the per-settlement rank IC over the window.")
 
 # %% [markdown] tags=["results"]
-# The premium z-score earns a mean IC of -0.0352 against the eight-hour label, negative as a
-# reversal signal implies. Under the naive standard error that is a t-statistic of -7.90; with
-# three Newey-West lags it is -7.92, and the two agree because the correction is small at this
-# bandwidth. That -0.0352 is what a feature has to improve on, measured over the 3,655
-# settlements whose cross-section reached the eight-symbol minimum, on a universe whose median
-# cross-section is 16 symbols.
+# 溢价 z-score 对八小时标签的平均 IC 为 -0.0352，负值与反转信号的含义一致。使用朴素标准误时，t 统计量为 -7.90；使用三个 Newey-West 滞后阶数后为 -7.92。二者相近，是因为此带宽下修正幅度较小。特征需要在此基准上取得改进：该结果来自 3,655 个横截面达到至少 8 个 symbol 的结算时点，而投资范围的横截面中位数为 16 个 symbol。
 
 # %% [markdown]
-# ## H. Artifacts and the audit record
+# <a id="h-artifacts-and-the-audit-record"></a>
 #
-# Each label goes to its own parquet file, and beside each one the notebook writes a small JSON
-# file describing what that parquet holds. Its purpose is to make a label file identifiable
-# after the fact, so that two runs which produced different values can be told apart even when
-# the files have the same shape and size. It records a digest of the values written, so any
-# changed value changes the digest; the number of rows; the columns that identify a row; the
-# notebook that wrote it; and a digest of the price data the label was built from, which is
-# what ties a label to its data vintage.
+# ## H. 产物与审计记录
 #
-# The walk-forward folds that train models are derived per label by
-# `case_studies/utils/cv_window.py` from `config/setup.yaml` and the timeline of the parquet
-# written here, so which rows land in these files is what sets where the fold boundaries fall.
+# 每个标签写入各自的 parquet 文件，notebook 还会在旁边写入一个小型 JSON 文件，说明该 parquet 包含什么。这样事后仍能识别标签文件：即使两个运行产生的文件形状和大小相同，也能区分其中数值是否不同。记录内容包括写入值的摘要（任一数值变化都会改变摘要）、行数、标识每行的列、写入该文件的 notebook，以及标签所用价格数据的摘要；最后一项将标签与对应的数据版本关联起来。
+#
+# `case_studies/utils/cv_window.py` 会针对每个标签，根据 `config/setup.yaml` 及此处写入 parquet 的时间线生成训练模型所用的滚动前推折。因此，写入这些文件的具体行决定了各折的边界。
 
 # %%
 for name in ALL_LABELS:
@@ -653,8 +516,7 @@ for name in ALL_LABELS:
     print(f"{name}.parquet: {record['n_rows']:,} rows, digest {record['digest']}")
 
 # %% [markdown]
-# The record Chapter 7.2 requires to close a label definition, one row per label, built from the
-# values computed above rather than written by hand.
+# 第 7.2 章要求用一条审计记录闭合标签定义，每个标签一行；记录由上方计算值生成，而非手工填写。
 
 # %%
 base_rates = {
@@ -680,28 +542,15 @@ for name, base in base_rates.items():
     )
 
 # %% [markdown]
-# ## What the labels hold, and what they owe
+# <a id="what-the-labels-hold-and-what-they-owe"></a>
 #
-# Two questions about the files this stage just wrote, and the rows that are there answer only one
-# of them. The first is what is in each column - nulls, how much sits at exactly zero, how far the
-# extreme values are from the body, whether anything is constant. A threshold crossed there asks
-# for a sentence and settles nothing on its own: half the rows at zero is a defect in a return and
-# is what a balanced direction label is meant to look like.
+# ## 标签包含什么，以及还需核对什么
 #
-# The second is coverage, and it needs a denominator that is not the labels themselves. **The
-# reference is `bars`** - every settlement period a perpetual actually traded in, which is the set
-# a forward return could in principle have been computed on. Comparing one label to the other
-# three would hide any period where all four are absent together; comparing them to the bar panel
-# cannot.
+# 对本阶段刚写入的文件有两个问题，而其中的行只回答了一个。第一个问题是各列的内容：空值有多少、恰为零的值占多少、极端值离主体分布有多远，以及是否有常量列。数值越过阈值后需要作出解释，但阈值本身不能决定结论：收益中有一半为零是缺陷，而均衡的方向标签本就应有约一半为零。
 #
-# A percentage alone decides nothing, so each label declares where it is entitled to be short
-# before the number is printed. A forward return owes no value in the last `horizon` settlement
-# periods of a symbol's history, because the price that resolves it is past the end of the window.
-# The two discretised labels are functions of the primary return and inherit its horizon exactly,
-# which the table should show as identical shortfalls rather than as a coincidence. The count is
-# per symbol, so a perpetual that lists mid-sample pays on its own periods. What the sign-off then
-# answers for is the residual: keys missing inside a symbol's own span, where no horizon explains
-# them.
+# 第二个问题是覆盖率，需要一个独立于标签本身的分母。**参照集合是 `bars`**——永续合约实际交易过的每个结算时点，也就是理论上可以计算前向收益的集合。若只将某个标签与另外三个比较，四个标签同时缺失的时点就会被掩盖；与 bar 面板比较则不会。
+#
+# 单独一个百分比无法决定结论，因此在打印数值前，应先明确每个标签在哪些位置本来就应缺失。某个 symbol 历史最后 `horizon` 个结算周期不应有前向收益，因为使收益确定的价格已经超出窗口末端。两个离散标签都是主收益的函数，因此应与主标签具有完全相同的预测期；表格应显示三者缺失数相同，而非把它当作巧合。缺失行数按 symbol 统计，因此样本中途上市的永续合约只按自身结算周期计数。最终核验要确认的是剩余缺失：位于某个 symbol 自身有效区间内，无法由预测期解释的键。
 
 # %%
 LABEL_HORIZONS = {
@@ -737,63 +586,28 @@ for name in ALL_LABELS:
     print()
 
 # %% [markdown]
-# ### Sign-off
+# <a id="sign-off"></a>
 #
-# **All four labels are complete, and the two discretised ones inherit the primary's shortfall to
-# the key.** The bar panel offers 108,298 traded keys across 19 perpetuals and 6,575 eight-hour
-# settlement periods. `fwd_ret_8h` reaches 99.98% and `fwd_ret_24h` 99.93%; each of the 19
-# perpetuals loses exactly its label's horizon at the end of the window - one period and three -
-# and none spends more. `fwd_dir_8h` and `fwd_dir_8h_3c` are missing the same 27 keys as
-# `fwd_ret_8h`, which is what a function of the primary return should look like and is worth
-# reading off the table rather than assuming: a discretisation that lost rows of its own would
-# show a different number here.
+# ### 核验结论
 #
-# **The residual is 8 keys at the eight-hour horizon and 24 at the daily, in the same four
-# perpetuals both times.** They sit inside a symbol's own span at exactly twice its horizon, which
-# is two breaks in that perpetual's bar coverage, each costing one forward window. At 0.02% of the
-# panel it changes no fold and no ranking, and it is printed so that it stays that size.
+# **四个标签都完整；两个离散标签继承了主标签的尾部缺失情况。**bar 面板包含 108,298 个已交易键，覆盖 19 个永续合约和 6,575 个八小时结算周期。`fwd_ret_8h` 覆盖率为 99.98%，`fwd_ret_24h` 为 99.93%；19 个永续合约都恰好在窗口末尾各缺少其标签预测期对应的时段——分别为 1 个周期和 3 个周期，没有合约缺失更多。`fwd_dir_8h` 和 `fwd_dir_8h_3c` 与 `fwd_ret_8h` 缺少同样的 27 个键；作为主收益的函数，它们本应如此。应从表格中核对这一点，而不是想当然：如果离散化过程额外丢失了行，这里的数值就会不同。
 #
-# **No column crossed a distribution threshold in any of the four.** None is constant and none
-# carries a non-finite value. The direction labels sit near half at each value, which is what a
-# balanced indicator is supposed to do; the zero-share ceiling exists to catch a *return* that is
-# mostly zero and is deliberately loose enough not to fire on a label that is meant to be half
-# zeros. The two return labels carry the heavy tails a perpetual's eight-hour return has, and
-# nothing is winsorized here.
+# **剩余缺失在八小时预测期为 8 个键，在日频预测期为 24 个键；两次都是同样的 4 个永续合约。**这些缺失位于各 symbol 自身历史区间内，且恰好距离区间端点为预测期的两倍，意味着相应永续合约的 bar 覆盖有两处缺口，每处都损失一个前向窗口。它们仅占面板的 0.02%，不会改变交叉验证折或排序；在此打印出来，是为了持续跟踪这一比例。
+#
+# **四个标签都没有任何列越过分布阈值。**没有常量列，也没有非有限值。方向标签中正类比例接近一半，符合均衡指标的预期；零值占比上限用于捕捉主要由零值构成的*收益*，因此有意设得较宽，不会对本来就应有约一半零值的方向标签触发。两个收益标签都具有永续合约八小时收益的厚尾特征，此处没有进行 winsorize 缩尾处理。
 #
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Put the provider's timestamps on the clock at which the data is known, before anything
-#    else.** A bar stamped with its open time carries a return you could not have traded, and
-#    every shift after that inherits the error.
-# 2. **Measure the forward window on the series the return is taken from.** A label built on a
-#    frame that a predictor has been joined into inherits the predictor's gaps, so a settlement
-#    the predictor skipped nulls a label whose two prices both exist. Whether a row can be
-#    labelled is a question about prices alone; whether it can be predicted from is a question
-#    about the predictor, and the join that answers it comes later.
-# 3. **Check the forward window with assertions, and account for every row that has no label.**
-#    An incomplete window, a hole in the grid and a label crossing a symbol boundary each fail
-#    without raising an error and leave plausible numbers behind, so a reconciliation that has
-#    to balance catches what an eye passing over a row count does not.
-# 4. **Cut a diagnostic on the label's endpoint.** A row observed before the holdout whose
-#    outcome resolves inside it is a holdout row, so the usable boundary is the boundary minus
-#    the horizon, counted on the market's own grid.
-# 5. **A row count overstates the evidence when forward windows overlap, and the effective
-#    count says by how much.** Check the measurement at a horizon whose answer is known by
-#    inspection: consecutive one-period returns are disjoint, so the effective count has to come
-#    back equal to the row count, and a weighting that counts the anchor bar halves it instead.
-# 6. **Measure what the signal the hypothesis names already earns, under a standard error that
-#    accounts for the dependence in the series.** A naive t-statistic on a serially dependent IC
-#    series treats correlated settlements as independent evidence, and a period count that
-#    includes settlements the statistic never scored overstates the evidence a second way.
+# ## 要点
 #
-# **Known limitations.** The label is a price return and not a funding cash flow, so nothing
-# here measures a carry strategy. The universe is a fixed nineteen-symbol panel rather than a
-# point-in-time liquidity ranking. The three-class cuts are two constants fitted to the whole
-# development sample, which the year-by-year figure in Section E makes visible; a calibration
-# estimated inside each training fold would change which rows fall in which class, and this
-# notebook does not make that change. The baseline is one signal at one lookback.
+# 1. **首先将数据提供方的时间戳转换为数据实际可知的时点。**若 bar 使用开盘时间标记，就会包含交易时尚不可知的收益，之后的每次移位都会继承这一错误。
+# 2. **在收益所依据的序列上测量前向窗口。**若在已经连接预测变量的数据框上构建标签，标签就会继承预测变量的数据缺口；预测变量缺失的结算时点会使一个两端价格都存在的标签变为空值。某行是否能够生成标签只取决于价格；该行能否用于预测取决于预测变量，后者要在稍后连接数据时判断。
+# 3. **用断言检查前向窗口，并解释每个无标签行。**窗口不完整、网格存在缺口、标签跨越 symbol 边界，都可能不报错却留下看似合理的数值；因此，必须通过能够核平的对账，捕捉单看行数时发现不了的问题。
+# 4. **按标签终点截断诊断样本。**若某行在留出期前观测到、但其结果在留出期内才确定，它就属于留出集行。因此，可用边界应从留出边界向前减去预测期，并按市场自身的结算网格计算。
+# 5. **前向窗口重叠时，行数会高估证据量；有效样本数显示了高估程度。**先用结果可凭检查确定的预测期验证测量方法：相邻的一周期收益互不重叠，因此有效样本数必须等于行数；若加权把锚点 bar 也计为已使用，有效数则会被减半。
+# 6. **在考虑序列依赖性的标准误下，测量假设所指信号已有的表现。**对存在序列依赖的 IC 使用朴素 t 统计量，会把相关的结算时点当成独立证据；若周期数还包含该统计量从未评分的结算时点，就会再次高估证据量。
 #
-# **Next**: `03_financial_features.py` builds the feature panel from the same bar series; those
-# features and these labels are joined for the first time in `04_model_based_features.py`,
-# which adds GJR-GARCH and HMM regime features on top of them.
+# **已知局限。**标签是价格收益，不是资金费率现金流，因此此处没有衡量套息策略。投资范围是固定的 19-symbol 面板，而非基于时点流动性的排序。三分类阈值是根据整个开发样本拟合的两个常数，第 E 节的逐年图展示了这种影响；若在每个训练折内部估计阈值，行的类别归属会变化，但本 notebook 没有这样做。基准仅包含一个信号和一个回看窗口。
+#
+# **下一步**：`03_financial_features.py` 使用同一组 bar 构建特征面板；这些特征与本 notebook 的标签首次在 `04_model_based_features.py` 中连接，该文件还会在此基础上增加 GJR-GARCH 和 HMM 市场状态特征。

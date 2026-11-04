@@ -14,78 +14,42 @@
 # ---
 
 # %% [markdown]
-# # Firm characteristics: changing the objective without changing the target
+# <a id="firm-characteristics-changing-the-objective-without-changing-the-target"></a>
 #
-# [`05_linear`](05_linear.ipynb) ended on a diagnosis rather than a result. Fitting the whole
-# cross-section of firm characteristics at once produced nothing on `fwd_ret_1m`, and the
-# explanation it offered was not about the features - `04_evaluation` had already shown those
-# order the cross-section one at a time - but about the target. A monthly cross-section of
-# individual US stocks is extremely heavy-tailed: most firms move a few percent and a few of them
-# multiply. A linear model fits by **minimizing squared error**, so a firm that returned several
-# multiples of its price contributes in proportion to the square of that return, while the
-# **information coefficient** is a rank correlation that counts it as one observation among
-# thousands. The fit is steered by exactly the observations the metric is indifferent to.
+# # 公司特征：保持预测目标不变，改变优化目标
 #
-# That notebook tested the diagnosis by changing the target - refitting the same grid on the
-# winsorized variant `fwd_ret_1m_win`. This one tests it a second way, and the second way is
-# cleaner: **the target is held fixed and the objective is varied instead.** The declared grid
-# fits every capacity setting under three loss functions on the identical label, identical
-# features and identical folds:
+# [`05_linear`](05_linear.ipynb) 以诊断而非结果收尾。将整组公司特征横截面同时用于拟合，在 `fwd_ret_1m` 上没有得到有效结果；对此给出的解释并非特征所致——`04_evaluation` 已逐项显示这些特征能够排列横截面——而是目标所致。美国个股的月度横截面具有极重的尾部：多数公司的涨跌幅只有几个百分点，少数公司则会倍增。线性模型通过**最小化平方误差**进行拟合，因此，收益达到股价数倍的公司对拟合的影响按收益平方成比例增加；而**信息系数**是秩相关，将该公司只计作数千个观测中的一个。拟合恰恰受那些指标并不敏感的观测所主导。
 #
-# - **`mse`** minimizes squared error, and is what the linear models minimized.
-# - **`mae`** minimizes absolute error, so an observation contributes in proportion to how wrong
-#   it is rather than to its square.
-# - **`huber`** behaves like squared error for small residuals and like absolute error past a
-#   threshold derived from each fold's own label spread, so it is quadratic where the data is
-#   well behaved and linear where it is not.
+# 那本笔记本通过改变目标来检验这一诊断——在缩尾版本 `fwd_ret_1m_win` 上重新拟合同一参数网格。本笔记本用第二种方式检验，设计也更清楚：**固定目标，只改变优化目标。** 声明的参数网格会在同一标签、同一特征和同一折上，针对每种容量设置分别拟合三种损失函数：
 #
-# If the diagnosis in `05_linear` is right, the three objectives should separate on this label,
-# in that order, and by more than they would on a case study whose returns are better behaved.
-# Nothing about the features or the sample changes between them.
+# - **`mse`** 最小化平方误差，也是线性模型采用的目标。
+# - **`mae`** 最小化绝对误差，因此观测的贡献与误差大小成比例，而不是与误差平方成比例。
+# - **`huber`** 在残差较小时表现为平方误差，超过根据每折标签自身离散程度推导的阈值后则表现为绝对误差；因此，数据表现良好时它是二次形式，数据表现不佳时则是线性形式。
 #
-# Two other dials are in the grid, and they are not the point but they are not free either:
+# 若 `05_linear` 中的诊断成立，那么在这个标签上，三种优化目标应按上述顺序拉开差距，而且差距应大于收益分布更规整的案例研究。它们之间的特征和样本都没有变化。
 #
-# - **Capacity**, set by `num_leaves`: how many regions one tree may carve the feature space into.
-#   Trees also bring what the linear models could not represent at all - an interaction is
-#   something a tree discovers by splitting on one characteristic inside a region defined by
-#   others, rather than something someone had to multiply together and name.
-# - **When to stop**, set by the number of trees. A boosted model has a meaningful state at every
-#   iteration, so each configuration is scored at ten points along its own training run.
+# 参数网格中还有两个调节项。它们不是本次讨论的重点，但也并非无关紧要：
 #
-# That last one changes how the results must be read. **A checkpoint is part of a configuration,
-# not a detail of how it was fitted.** Each of the two regression targets declares 15
-# configurations, which is 150 candidate models apiece; `fwd_class_1m` declares 5, which is 50.
-# Treating a target's 150 as 15 while quietly keeping each one's best iteration would be
-# reporting the maximum of ten numbers as though it were one.
+# - **模型容量**由 `num_leaves` 设置，决定每棵树可以将特征空间划分成多少个区域。树模型还引入了线性模型完全无法表示的内容——交互作用可由树在其他特征定义的区域内继续按某个特征分裂而发现，而不必由人手动相乘并命名。
+# - **何时停止**由树的数量决定。提升模型在每次迭代后都有有意义的状态，因此每个配置都会在自身训练过程的十个节点上评分。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 最后这一点会改变结果的解读方式。**检查点属于配置的一部分，而非拟合过程的细节。** 两个回归目标各声明 15 个配置，因此每个目标对应 150 个候选模型；`fwd_class_1m` 声明 5 个配置，因此对应 50 个候选模型。若把一个目标的 150 个候选当作 15 个，并暗中保留每个配置的最佳迭代结果，就等于把十个数值中的最大值报告成一个单独结果。
 #
-# - Say why a squared-error fit and a rank correlation can disagree about the same model, and
-#   design a comparison that isolates the objective from the target.
-# - Explain why a boosted model produces one result per checkpoint while a linear model produces
-#   one result in total, and what that implies for counting candidates.
-# - Read a learning curve of out-of-sample information coefficient against tree count, and tell
-#   apart a model still learning from one that has begun fitting the training window.
-# - Recognise that picking each configuration's best checkpoint after seeing the results is a
-#   selection decision, and locate where selection is actually made.
+# **学习目标。** 学完本笔记本后，你将能够：
 #
-# **Book reference**: Chapter 12, Section 12.2 (GBM libraries) and Section 12.3 (how to tune a
-# boosted model). Chapter 6, Section 6.7 (Search accounting and run logging) introduces the run
-# log this notebook writes to.
+# - 说明为何平方误差拟合与秩相关会对同一模型得出不同结论，并设计能将优化目标与预测目标区分开的比较。
+# - 解释为何提升模型会在每个检查点产生一个结果，而线性模型总共只产生一个结果，以及这对候选数量统计意味着什么。
+# - 解读样本外信息系数相对于树数量的学习曲线，并区分仍在学习的模型与已开始拟合训练窗口的模型。
+# - 认识到看过结果后再选取每个配置的最佳检查点本身就是一项筛选决策，并找到实际进行筛选的位置。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) has written the
-# characteristic matrix, [`04_evaluation`](04_evaluation.ipynb) has screened the characteristics
-# individually and established the walk-forward folds, and [`05_linear`](05_linear.ipynb) fitted
-# the linear population this one is compared against.
+# **教材对应**：第 12 章第 12.2 节（GBM 库）和第 12.3 节（如何调优提升模型）。第 6 章第 6.7 节（搜索核算与运行记录）介绍本笔记本写入的运行日志。
 #
-# **What it writes**: one training run per configuration and one complete validation prediction
-# set per configuration and checkpoint, in `run_log/registry.db` and under `run_log/training/` and
-# `run_log/predictions/`, grouped under a named population.
-# [`11_backtest`](11_backtest.ipynb) reads that population and selects on validation backtest
-# Sharpe. **Selection happens there, not here.**
+# **前置材料**：[`03_financial_features`](03_financial_features.ipynb) 已写入特征矩阵；[`04_evaluation`](04_evaluation.ipynb) 已逐项检验特征并建立滚动前推折；[`05_linear`](05_linear.ipynb) 已拟合本笔记本将与之比较的线性模型总体。
+#
+# **输出产物**：每个配置对应一条训练运行记录，每个配置和检查点对应一组完整的验证集预测；它们保存在 `run_log/registry.db`、`run_log/training/` 和 `run_log/predictions/` 下，并按具名总体归组。[`11_backtest`](11_backtest.ipynb) 读取该总体，并依据验证集回测 Sharpe 进行筛选。**筛选在那本笔记本中进行，而不是在这里。**
 
 # %%
-"""Fit the declared firm-characteristics gradient boosting population on the walk-forward folds."""
+"""在滚动前推折上拟合已声明的公司特征梯度提升模型总体。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -120,27 +84,17 @@ study = open_study(
 )
 
 # %% [markdown]
-# ## 1. Which label, and which models
+# <a id="1-which-label-and-which-models"></a>
 #
-# The label is the one the linear notebook used: `fwd_ret_1m`, the total return over the month
-# after the decision date, unwinsorized. Holding it fixed is the whole design of this notebook -
-# the objectives differ, the target does not. The case study also declares `fwd_ret_1m_win`, the
-# winsorized variant `05_linear` used to make the same point by changing the target instead, and
-# `fwd_class_1m`, which turns the return into a class. This run fits all three, each against its
-# own training menu at `config/training/{label}.yaml`.
+# ## 1. 选择哪个标签与哪些模型
+#
+# 标签沿用线性模型笔记本使用的 `fwd_ret_1m`，即决策日期后一个月的未缩尾总收益。固定该标签正是本笔记本的设计——优化目标会变化，预测目标保持不变。案例还声明了 `fwd_ret_1m_win`，这是 `05_linear` 通过改变预测目标来说明同一问题时使用的缩尾版本；以及将收益转换为类别的 `fwd_class_1m`。本次运行会拟合全部三个标签，每个标签都使用自己的训练菜单 `config/training/{label}.yaml`。
 
 # %%
 declared_labels(study, "gbm")
 
 # %% [markdown]
-# Each regression target's menu lists 15 named configurations under `gbm:`, and each resolves to
-# a preset in `case_studies/config/lgb/`. That grid is a product of two axes: five capacity
-# profiles - `default` uses the library's own leaf count and the rest fix it at 7, 15, 31 and
-# 63 - crossed with the three objectives described above. Every configuration runs the same
-# number of boosting iterations at the same learning rate, so the grid isolates capacity and
-# loss rather than confounding them with training length. `fwd_class_1m` declares the same five
-# capacity profiles against a binary objective, because none of the three regression losses
-# applies to a class label; its menu is smaller by construction, not by omission.
+# 每个回归目标的菜单都在 `gbm:` 下列出 15 个具名配置，每个配置都会解析到 `case_studies/config/lgb/` 中的一个预设。该网格由两个维度构成：五种容量配置——`default` 使用库自身的叶节点数，其余固定为 7、15、31 和 63——与上述三种优化目标交叉组合。所有配置使用相同的提升迭代次数和学习率，因此网格隔离了容量与损失函数的影响，不会将它们与训练长度混为一谈。`fwd_class_1m` 在二元目标下声明相同的五种容量配置，因为三种回归损失都不适用于类别标签；它的菜单较小是由设计决定，而非有所遗漏。
 
 # %%
 configs = load_model_configs(
@@ -152,13 +106,7 @@ configs = load_model_configs(
 configs
 
 # %% [markdown]
-# `LABELS` and `CONFIG_NAMES` both narrow what is fitted, and a narrowed run declares a different
-# set of members than the canonical population does. A population is immutable once written, so
-# such a run must publish under its own name: on a fresh workspace it would otherwise register an
-# incomplete snapshot under the canonical one, and where the full population already exists the
-# registry refuses it. The comparison is over `(label, config_name)` pairs rather than row counts,
-# because a subset can match the canonical population on height while declaring different members,
-# and it says so here rather than several cells later in a message about hashes.
+# `LABELS` 和 `CONFIG_NAMES` 都会缩小拟合范围，因此缩小后的运行所声明的成员集合与标准总体不同。总体写入后不可更改，所以这类运行必须使用自己的名称发布：否则，在新工作区中会以标准名称登记为不完整快照；若完整总体已存在，注册表就会拒绝该运行。这里比较的是 `(label, config_name)` 键对，而非行数，因为子集的行数可能与标准总体相同、成员却不同；本笔记本会在此处指出这一点，而不是等到后续单元格才在哈希信息中提及。
 
 # %%
 if narrows_declared_catalog(study, "gbm", configs) and not POPULATION_NAME:
@@ -169,24 +117,18 @@ if narrows_declared_catalog(study, "gbm", configs) and not POPULATION_NAME:
 
 
 # %% [markdown]
-# ## 2. Binding the declarations to the data
+# <a id="2-binding-the-declarations-to-the-data"></a>
 #
-# Resolving reads the label and feature files, computes the fold boundaries, works out the exact
-# rows each fit must predict, and turns any data-dependent parameter into the number it will use.
-# Huber's threshold is one of those, and on this label it is the interesting one: it is a fraction
-# of the training labels' standard deviation, so it is a different number on every fold and is
-# resolved from that fold's own data rather than fixed in advance.
+# ## 2. 将声明绑定到数据
 #
-# Nothing is fitted here, so the plan can be inspected first. Four things to check:
+# 解析请求会读取标签和特征文件，计算折边界，确定每次拟合必须预测的准确行集，并将依赖数据的参数转成实际使用的数值。Huber 阈值就是这类参数之一，在此标签上尤其值得关注：它取训练标签标准差的一定比例，因此每一折的数值都不同，并且根据该折自身的数据解析，而非预先固定。
 #
-# - **`feature_count`, `eligible_entities` and `eligible_rows` agree across every row.** A row
-#   that differs is a configuration measured on a different sample from its neighbours.
-# - **`folds` is the same everywhere**, and equals the number of walk-forward splits.
-# - **`validation_start` and `validation_end` bracket the development sample**, with none of the
-#   held-out tail visible.
-# - **`checkpoints` is where this differs from the linear plan.** It is the number of training
-#   states each configuration will publish predictions for. Multiply it by the number of rows to
-#   get the number of candidate models this notebook is about to create.
+# 此处不会进行拟合，因此可以先检查计划。需核对四项内容：
+#
+# - **每行的 `feature_count`、`eligible_entities` 和 `eligible_rows` 都一致。** 若某行不同，就意味着该配置使用了与其他配置不同的样本进行测量。
+# - **各行的 `folds` 相同**，且等于滚动前推拆分的数量。
+# - **`validation_start` 和 `validation_end` 界定开发样本**，其中不能出现留出期末尾数据。
+# - **`checkpoints` 是本计划与线性模型计划的不同之处。** 它表示每个配置将在哪些训练状态下发布预测。将其乘以行数，即可得到本笔记本将要创建的候选模型数。
 
 # %%
 requests = model_requests(
@@ -211,50 +153,28 @@ plan.select(
 )
 
 # %% [markdown]
-# ## 3. Fitting the population
+# <a id="3-fitting-the-population"></a>
 #
-# `run_model_population` fits every resolved request. For one request it walks the folds, and on
-# each one:
+# ## 3. 拟合模型总体
 #
-# 1. takes the rows inside that fold's training window,
-# 2. casts the design matrix to the precision LightGBM works in and leaves missing values in
-#    place - a tree routes a missing value down its own branch, so imputing a median here would
-#    hand the model an observation nobody made, which matters on characteristics that are simply
-#    not reported for some firms in some months,
-# 3. fits the declared number of boosting iterations,
-# 4. predicts the fold's validation rows at each checkpoint, using only the trees built up to that
-#    iteration.
+# `run_model_population` 会拟合每个已解析请求。对于每个请求，它会依次遍历各折，并在每折中：
 #
-# Step 4 is what makes one fit produce many results. The fold predictions are concatenated into
-# one series per checkpoint covering the whole validation period, and each becomes its own
-# registered prediction set with its own identity.
+# 1. 取出属于该折训练窗口的行；
+# 2. 将设计矩阵转换为 LightGBM 使用的精度，并保留缺失值原样——树会将缺失值路由到自身的分支；此处若用中位数填补，就会给模型一条实际不存在的观测。对于某些公司在某些月份根本没有报告特征值的情况，这一点尤其重要；
+# 3. 按声明的提升迭代次数拟合模型；
+# 4. 在每个检查点预测该折的验证行，只使用截至该迭代已构建的树。
 #
-# **This notebook resolves its requests before running them, and that decides how the fitting is
-# ordered.** There are two paths through `run_model_population` and they are not interchangeable.
-# Handing it unresolved requests, or the plan built from them, reaches the family's batch runner,
-# which walks folds on the outside and configurations on the inside so that one prepared fold is
-# live at a time. Handing it resolved requests - what the cell above produces, and what the plan
-# table two cells up is built from - fits one configuration at a time, each preparing the folds it
-# needs.
+# 第 4 步使一次拟合能够产生多个结果。每个检查点对应的各折预测会拼接成覆盖整个验证期的一个序列；每个序列都会成为独立登记的预测集，并拥有自己的身份。
 #
-# The trade is visible in what you have already read. Resolving first is what let the plan show
-# `eligible_entities` and the real fold boundaries rather than the identities alone, because those
-# numbers exist only once the data has been read; the cost is that each configuration prepares its
-# own folds instead of sharing one prepared set. On this panel that is affordable and the plan is
-# worth seeing. On a panel where it is not, the notebook passes the plan and gives up the entity
-# count - [`07_tabular_dl`](07_tabular_dl.ipynb) is the case where that choice goes the other way,
-# and it says so there.
+# **本笔记本会在运行前解析请求，而解析方式决定了拟合顺序。** `run_model_population` 有两条执行路径，不能互换。若传入未解析请求或据此生成的计划，就会进入该模型家族的批量运行器：外层遍历折，内层遍历配置，因此同一时刻只准备一折数据。若传入已解析请求——上方单元格生成的内容，也是上方第二个单元格中计划表的来源——则一次拟合一个配置，每个配置自行准备所需各折。
 #
-# **What the call publishes is a population**: a named, immutable list of the prediction sets it
-# will produce, written down before the first fit. Afterwards every member must exist and be
-# complete, which is what makes the downstream comparison well defined.
+# 这种取舍已体现在前面读到的内容中。先解析请求，计划才能显示 `eligible_entities` 和实际折边界，而不只是身份；因为只有读取数据后才能得到这些数值。代价是每个配置都要自行准备各折，而不能共享一份已准备好的数据。在当前案例中，这一成本可以接受，而且查看计划有价值。若某个案例不适合这样做，笔记本就会传入计划，并放弃展示实体数；[`07_tabular_dl`](07_tabular_dl.ipynb) 便是作出相反取舍的案例，具体原因会在那里说明。
+#
+# **该调用发布的是一个总体**：一个有名称且不可变的预测集列表，列出它将生成的结果，并在首次拟合前写下。此后每个成员都必须存在且完整，这样下游比较才有明确定义。
 
 # %%
 population_name = POPULATION_NAME or "us_firm_characteristics-gbm-validation-v1"
-# The declared hash is only meaningful where a generation of this name already exists. A preview
-# run, a reader's first canonical run against an empty `run_log/`, and a run under a caller-chosen
-# `POPULATION_NAME` are all refused by `OfficialPopulation.create` if it is passed anyway. The
-# resolution lives in shared code so no notebook branches on the tier.
+# 声明的替代哈希只有在此名称已有一个版本时才有意义。预览运行、读者首次在空的 `run_log/` 上执行标准运行，以及使用调用方自定 `POPULATION_NAME` 的运行，都不应传入该哈希；若仍传入，`OfficialPopulation.create` 会拒绝创建。解析逻辑位于共享代码中，因此笔记本无需按执行等级分支处理。
 supersedes = supersedes_for_run(
     study,
     population_name=population_name,
@@ -265,15 +185,7 @@ execution, population = run_model_population(
     study, resolved, population_name=population_name, supersedes=supersedes
 )
 
-# The runner is shared across model families and its paths do not all record the same
-# diagnostics, so the split below is printed only when every run recorded it. Every GBM path
-# records it: a batch fit, a single request and a configuration served whole from the registry
-# each carry `fitted_folds` and `reused_folds`, so on this population the split is what prints.
-# The guard is for the runner rather than for this notebook. A TabM configuration served whole
-# from the registry records `reused` and no fold lists, and the latent-factor runner records
-# nothing at all. Indexing the keys raises `KeyError` on those, and defaulting them to zero is
-# worse: it reports every fold as served from the registry, which is the opposite of what
-# nothing-recorded means, and it does so in a number a reader cannot tell from a measurement.
+# 运行器供不同模型家族共用，但不同执行路径记录的诊断信息并不完全相同，因此只有每次运行都记录了折统计，才会打印下方的拆分。GBM 的每条路径都会记录：批量拟合、单个请求以及整项配置从注册表复用时，都会附带 `fitted_folds` 和 `reused_folds`，因此本总体会显示该拆分。这个保护针对运行器，而不是本笔记本。TabM 配置整项从注册表复用时只记录 `reused`，没有折列表；潜在因子运行器则完全不记录。对此类运行索引这些键会引发 `KeyError`；默认设为零更糟，因为这会报告每一折都从注册表复用，与“完全未记录”正相反，而且读者无法将这个数值与实际测量区分开。
 with_folds = [item for item in execution.diagnostics if "fitted_folds" in item]
 print(f"{len(execution.runs)} configurations, fitted or served from the registry")
 if with_folds and len(with_folds) == len(execution.diagnostics):
@@ -288,15 +200,13 @@ else:
 print(f"population {population.name}: {len(population.members)} prediction sets")
 
 # %% [markdown]
-# On a second run every configuration is served from the registry. Each identity is re-derived
-# from the inputs, the registry already holds the matching rows, and the runner returns the
-# stored result rather than fitting again - so re-running this notebook unchanged costs the time
-# it takes to read the data rather than the time it took to fit.
+# 第二次运行时，所有配置都会从注册表读取。每个身份都会根据输入重新推导；注册表中已有匹配行，运行器便会返回已存储的结果，而不再拟合。因此，不更改内容重新运行本笔记本，耗时取决于读取数据，而非先前拟合所需的时间。
 #
-# ### Running configurations of your own
+# <a id="running-configurations-of-your-own"></a>
 #
-# The published run log is read-only. To add runs, open the study against a workspace, which holds
-# its own registry and artifacts and reads the same labels and features:
+# ### 运行自定义配置
+#
+# 已发布的运行日志是只读的。若要添加运行记录，可针对一个工作区打开研究；该工作区使用自己的注册表和产物，但读取相同的标签和特征：
 #
 # ```python
 # study = open_study("us_firm_characteristics", workspace="~/ml4t-experiments")
@@ -308,28 +218,19 @@ print(f"population {population.name}: {len(population.members)} prediction sets"
 # execution, population = run_model_population(study, resolved, population_name="my-gbm-v1")
 # ```
 #
-# `CONFIG_NAMES` fits a subset of what the menu declares. To fit something new, add a preset at
-# `case_studies/config/lgb/leaves_127_huber.yaml` and list `leaves_127_huber` under `gbm:` in the
-# label's menu. Editing an existing preset changes that configuration's identity, so its result
-# registers as a new row beside the old one rather than replacing it.
-# [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations) covers the rest.
+# `CONFIG_NAMES` 用于拟合菜单声明模型的子集。要添加新模型，请在 `case_studies/config/lgb/leaves_127_huber.yaml` 中添加预设，并将 `leaves_127_huber` 列入标签菜单的 `gbm:` 项下。编辑已有预设会改变配置身份，因此结果会登记为旧记录旁边的新行，而非替换旧记录。
+# 其余内容见 [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations)。
 
 # %% [markdown]
-# ## 4. What came out
+# <a id="4-what-came-out"></a>
 #
-# One row per configuration, label and checkpoint. `ic_mean` is the **information coefficient**: in
-# each validation month, rank the firms by the model's prediction, rank them by the return they
-# went on to earn, correlate the two rankings, and average that monthly correlation over the
-# validation period.
+# ## 4. 运行结果
 #
-# **Every count and every aggregate below is keyed on `(label, config_name)`, not on the
-# configuration name alone.** A name is unique within one label's menu and not across them:
-# `leaves_15_mae` is declared by both regression targets here. Grouping on the name would average
-# a configuration's result across the targets it appears in, and concatenate their learning curves
-# into one line that runs from the last checkpoint of one target back to the first of the next.
+# 每个配置、标签和检查点各对应一行。`ic_mean` 是**信息系数**：在每个验证月，分别按模型预测和随后实现的收益为公司排序，计算两个排名的相关性，再对验证期内的月度相关系数取平均。
 #
-# Coverage is judged against each label's own maximum number of scorable validation months, so a
-# label with fewer of them is not marked incomplete for a reason unrelated to any model.
+# **下方所有计数和汇总都以 `(label, config_name)` 为键，而不只使用配置名称。** 名称在单个标签菜单内唯一，但跨标签并不唯一：此处两个回归目标都声明了 `leaves_15_mae`。若仅按名称分组，就会将一个配置在不同目标上的结果求平均，并把各自的学习曲线拼接成一条线，从一个目标的最后检查点接到下一个目标的第一个检查点。
+#
+# 覆盖率与每个标签自身可评分验证月数的最大值比较，因此不会因为某个标签可评分月份较少、且与模型无关的原因而将其标记为不完整。
 
 # %% tags=["results"]
 catalog = execution.catalog_rows.select(
@@ -357,8 +258,7 @@ catalog = catalog.with_columns(
 
 primary = primary_label(study)
 present = sorted(set(catalog.get_column("label")))
-# The primary label leads when it was fitted. A subset run that leaves it out orders the panels by
-# whichever label it did fit rather than by one that is not there.
+# 主标签若参与拟合，就排在首位。若子集运行将其排除，面板会按实际拟合的标签排序，而不会按一个不存在的标签排序。
 panel_labels = [label for label in [primary] if label in present] + [
     label for label in present if label != primary
 ]
@@ -377,21 +277,13 @@ catalog.select(
 ).head(15)
 
 # %% [markdown]
-# ### The same grid, on each target
+# <a id="the-same-grid-on-each-target"></a>
 #
-# The features are the same and the folds are the same throughout, and the two regression targets
-# share one menu of fifteen configurations, so between those two rows the only thing that
-# changes is what is being predicted. `fwd_class_1m` declares its own five, because a
-# squared-error objective has nothing to say about a binary outcome; read that row against the
-# other two rather than as a third member of one sweep, and read `configurations` to see which
-# is which.
+# ### 同一参数网格分别用于各目标
 #
-# `ic_mean` is defined for all three, which is what puts them on one axis. `auc_monthly` can be
-# too, and `auc_scored_against` says what it was scored against: `fwd_class_1m` scores its own
-# label and leaves that column null, while `fwd_ret_1m` has no classes of its own and is scored
-# as a ranking signal against `fwd_class_1m`, the declared direction sibling of the same forward
-# month. Those two rows are therefore comparable on that one number. `fwd_ret_1m_win` declares
-# no sibling and carries no AUC; null there means not computed, not zero.
+# 所有配置使用相同特征和相同折；两个回归目标共用含 15 个配置的菜单，因此这两行之间唯一变化的是预测目标。`fwd_class_1m` 自行声明 5 个配置，因为平方误差目标无法处理二元结果；应将该行与另外两行对照阅读，而不把它视为同一扫描中的第三个成员，并查看 `configurations` 了解各行配置数。
+#
+# 三个标签都定义了 `ic_mean`，因此可放在同一坐标轴比较。`auc_monthly` 也可用于比较，`auc_scored_against` 则说明它采用哪个目标评分：`fwd_class_1m` 以自身标签评分，但该列为空；`fwd_ret_1m` 没有自己的类别，因此作为排序信号，与同一前瞻月份中声明的方向兄弟标签 `fwd_class_1m` 比较。因此，这两行在这一指标上可比。`fwd_ret_1m_win` 没有声明兄弟标签，也没有 AUC；此处空值表示未计算，而非零。
 
 # %% tags=["results"]
 by_label = (
@@ -412,16 +304,13 @@ by_label = (
 by_label
 
 # %% [markdown]
-# ### What more trees do
+# <a id="what-more-trees-do"></a>
 #
-# Each line traces one configuration's out-of-sample IC as trees are added to it, inside its own
-# target's panel. This is the figure the checkpoint dimension exists to produce, and it separates
-# two things a single end-of-training number cannot.
+# ### 增加树的作用
 #
-# A line that rises and then flattens has learned what it is going to learn; a line still climbing
-# at the last checkpoint has not converged at the declared training length, and its final number
-# is a lower bound rather than a level. The colour is the loss function, which is the axis with a
-# mechanism behind it.
+# 每条线都在相应目标的面板内，追踪某个配置随着树数量增加而变化的样本外 IC。这正是设置检查点维度所要生成的图，它区分了单个训练结束数值无法区分的两种情况。
+#
+# 曲线上升后趋于平缓，表示模型已学到其能够学到的内容；若曲线到最后一个检查点仍在上升，则表示它在声明的训练长度内尚未收敛，最终数值是下界，而非稳定水平。颜色表示损失函数，这是具有作用机制的比较维度。
 
 # %%
 curves = catalog.filter("full_coverage").sort("label", "config_name", "checkpoint_value")
@@ -434,11 +323,9 @@ objectives = {
 
 
 def objective_of(name: str) -> str:
-    """Read the loss function out of a declared configuration name.
+    """从已声明的配置名称中读取损失函数。
 
-    Raising on an unrecognised name rather than defaulting is the point. The classification
-    target declares `*_binary` configurations, and a default of `mse` would draw them in the
-    squared-error colour under a legend saying the colour is the loss function.
+    遇到无法识别的名称时直接报错，而不采用默认值，正是此处的设计要点。分类目标声明的是 `*_binary` 配置；若默认采用 `mse`，这些配置就会被画成平方误差对应的颜色，而图例却声称颜色表示损失函数。
     """
     match = next((key for key in objectives if name.endswith(key)), None)
     if match is None:
@@ -446,9 +333,7 @@ def objective_of(name: str) -> str:
     return match
 
 
-# `shared_yaxes` matches axes across columns, so with one column it does nothing and each
-# panel would be rescaled to fill itself. Matching every row to the first is what puts the
-# targets on one vertical scale, which is what stacking them is for.
+# `shared_yaxes` 用于对齐多列子图的坐标轴；这里只有一列，因此它不起作用，各面板仍会各自缩放以填满空间。将每行坐标轴与第一行对齐，才能让所有目标使用统一纵轴，这也是将面板纵向排列的目的。
 fig_curves = make_subplots(
     rows=len(panel_labels),
     cols=1,
@@ -476,8 +361,7 @@ for row, label in enumerate(panel_labels, start=1):
                     mode="lines",
                     name=objective,
                     legendgroup=objective,
-                    # One legend entry per loss function, not per configuration: the colour is
-                    # the claim, and thirty-five named lines would bury it.
+                    # 每种损失函数只保留一个图例项，而不是每个配置各一个：颜色承载了要表达的结论，三十五条具名曲线会淹没这一点。
                     showlegend=objective not in drawn_objectives,
                     line=dict(color=color, width=1.5),
                     opacity=0.8,
@@ -500,8 +384,7 @@ fig_curves.update_layout(
     margin=dict(t=90),
     legend=dict(title_text="Loss function"),
 )
-# How many configurations are still climbing at the last checkpoint is a fact about the frame, so
-# the alt text reads it rather than asserting a shape the next run may not reproduce.
+# 仍在最后一个检查点继续上升的配置数量是数据框中的事实，因此替代文本会据此读取，而不预先断言下次运行未必重现的曲线形状。
 climbing = (
     curves.group_by("label", "config_name")
     .agg(
@@ -534,13 +417,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Whether the loss function is what separates them
+# <a id="whether-the-loss-function-is-what-separates-them"></a>
 #
-# The chart below drops the checkpoint dimension by taking each configuration's final state, so
-# every configuration is compared at the same amount of training. That is the comparison that does
-# not require choosing anything after the fact. The configurations are held in one order across
-# the panels - their ranking on the primary target - so a panel that does not descend is a target
-# that orders the grid differently.
+# ### 拉开差距的是损失函数吗
+#
+# 下图取每个配置的最终状态，从而去掉检查点维度；因此每个配置都在相同训练量下进行比较。这种比较不需要事后挑选。各面板中的配置顺序保持一致，按其在主目标上的排名排列；若某个面板不呈递减趋势，就说明该目标对参数网格的排序不同。
 
 # %%
 final = (
@@ -556,9 +437,7 @@ config_order = (
     .to_list()
 )
 
-# `shared_yaxes` matches axes across columns, so with one column it does nothing and each
-# panel would be rescaled to fill itself. Matching every row to the first is what puts the
-# targets on one vertical scale, which is what stacking them is for.
+# `shared_yaxes` 用于对齐多列子图的坐标轴；这里只有一列，因此它不起作用，各面板仍会各自缩放以填满空间。将每行坐标轴与第一行对齐，才能让所有目标使用统一纵轴，这也是将面板纵向排列的目的。
 fig_obj = make_subplots(
     rows=len(panel_labels),
     cols=1,
@@ -570,8 +449,7 @@ fig_obj = make_subplots(
 )
 for row, label in enumerate(panel_labels, start=1):
     panel = final.filter(pl.col("label") == label)
-    # The classification target declares its own configurations; they keep them and append them
-    # after the shared order rather than being dropped from the figure.
+    # 分类目标声明了自己的配置；应保留这些配置，并将它们接在共享顺序之后，而不是从图中丢弃。
     order = [name for name in config_order if name in set(panel.get_column("config_name"))]
     order += [name for name in panel.get_column("config_name").to_list() if name not in order]
     panel = panel.with_columns(
@@ -621,20 +499,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Which of the two axes moved the result
+# <a id="which-of-the-two-axes-moved-the-result"></a>
 #
-# The two frames below are the claims the charts make, computed rather than read off them, and
-# they sit together because they are read against each other.
+# ### 两个维度中哪个改变了结果
 #
-# `by_objective` gives, for each target, the range each objective covers and whether the groups
-# overlap. Complete separation is a stronger statement than a difference in means, and it is the
-# one the chart appears to show.
+# 下方两个数据框以计算方式给出图表所表达的结论，而不是从图上读取；它们并列展示，因为需要相互对照解读。
 #
-# `checkpoint_vs_grid` puts the range a configuration's IC covers across its own ten checkpoints
-# against the spread across that target's whole grid at fixed training length. That is the
-# quantity that decides whether choosing a stopping point is a decision worth making carefully or
-# one being made by noise. Both are computed inside a target, because comparing a within-run range
-# against a spread taken across targets would compare two different things.
+# `by_objective` 按目标列出每种优化目标覆盖的范围，以及各组是否重叠。完全分离比均值存在差异更有力，而图表看起来显示的正是完全分离。
+#
+# `checkpoint_vs_grid` 将某个配置在自身十个检查点间的 IC 范围，与训练长度固定时该目标整个参数网格的 IC 跨度相比较。这个数值决定了选择停止点是否值得谨慎决策，还是会被噪声左右。两者都在单个目标内部计算，因为将单次运行内的范围与跨目标的跨度比较，会把不同对象混在一起。
 
 # %% tags=["results"]
 by_objective = (
@@ -679,72 +552,25 @@ display(by_objective)
 checkpoint_vs_grid
 
 # %% [markdown]
-# ## 5. What to notice
+# <a id="5-what-to-notice"></a>
 #
-# **The objective decides the result, and `by_objective` says whether the separation is complete.**
-# Read that frame before the ranking: complete separation between the robust losses and squared
-# error is a much stronger statement than a gap between medians, and it either holds on a target
-# or it does not. That is the prediction [`05_linear`](05_linear.ipynb) made from the shape of this
-# label before anything was fitted, and this is its controlled form - the characteristics, the
-# folds and the months scored are identical across the grid, the outcome the IC is measured
-# against is the same continuous return in every case, and only what the fit was asked to minimize
-# differs.
+# ## 5. 值得关注的现象
 #
-# **Fitting both return targets is what makes it a controlled test rather than an anecdote.**
-# `fwd_ret_1m_win` is `fwd_ret_1m` with each month's cross-section clipped at its own tails, so if
-# the tails are what penalizes squared error, clipping them should lift the squared-error group
-# and leave the robust group where it was. That is a directional prediction about two rows of
-# `by_objective`, and it is available only because one run fitted both.
+# **优化目标决定结果，`by_objective` 则显示组间是否完全分离。** 先看该数据框，再看排名：稳健损失与平方误差完全分离，比均值有差距更有力；对某个目标而言，这种完全分离要么成立，要么不成立。这正是 [`05_linear`](05_linear.ipynb) 在拟合任何模型前，根据该标签的分布形状作出的预测；而这里是对该预测的受控检验——网格中各配置的特征、折和评分月份都相同，IC 所依据的结果在所有情形下都是同一连续收益，只有拟合所要最小化的目标不同。
 #
-# **What matters is robust or not, rather than which robust loss.** Absolute error and Huber
-# interleave, and the spread within that group is small next to the distance to squared error.
-# Huber exists to be quadratic where the data is well behaved and linear where it is not, and on a
-# target this heavy-tailed almost everything of consequence lies in the region where it has
-# already become absolute error. So the decision worth making carefully is whether the extremes
-# are allowed to steer the fit at all.
+# **同时拟合两个收益目标，使这成为受控检验，而非个别观察。** `fwd_ret_1m_win` 是对 `fwd_ret_1m` 的每月横截面尾部进行裁剪后的版本。因此，若尾部正是惩罚平方误差拟合的因素，裁剪尾部就应提升平方误差组的结果，并使稳健损失组保持原位。这是对 `by_objective` 中两行结果方向的预测，也只有在同一次运行拟合两个目标时才能作出。
 #
-# **The loss function is worth far more than the capacity.** Within either group, moving the leaf
-# count from 7 to 63 changes the IC by a small fraction of what changing the objective changes.
-# The dial the literature spends most of its tuning effort on is, on this data, an order of
-# magnitude less important than the one that is usually left at its default.
+# **关键在于是否采用稳健损失，而非采用哪一种稳健损失。** 绝对误差与 Huber 的配置彼此交错；该组内部的跨度相较于它与平方误差之间的距离很小。Huber 的设计是在数据表现良好时采用二次形式、表现不佳时采用线性形式；对于这个重尾目标，几乎所有重要观测都落在它已经转为绝对误差的区域。因此，值得仔细决定的是是否允许极端值影响拟合方向。
 #
-# **The learning curves say why, and this is the mechanism made visible.** The robust-loss
-# configurations arrive at their level early and stay flat; the squared-error ones start low and
-# climb, and the `climbing` frame counts how many are still at their highest point when training
-# stops. Squared error weights an observation by the square of its error, so its early trees are
-# spent on the firms that multiplied, which is effort a rank correlation is indifferent to; it
-# accumulates ranking information slowly and as a by-product. Absolute error weights an
-# observation by how wrong it is, and gets the ranking immediately. A configuration still climbing
-# at the last checkpoint has not converged at the declared training length, so its final number is
-# a lower bound on what that objective would eventually reach.
+# **损失函数的重要性远高于模型容量。** 在任一组内，将叶节点数从 7 提高到 63 对 IC 的影响都只占改变优化目标所带来影响的一小部分。就这组数据而言，文献中投入最多调优精力的参数，其重要性比通常保留默认值的参数低一个数量级。
 #
-# **How much the checkpoint matters is a property of the data, not a general fact.** Read
-# `checkpoint_dominates`: where the median within-run range exceeds the spread across the grid,
-# the leading configuration was chosen by where its training run happened to be. On this case
-# study the objective gap is large enough to dominate, so the stopping point barely moves the
-# answer - which is the opposite of what the same grid shows where the objectives do not separate.
-# Neither is the general case, and that is why the checkpoint is registered as part of a
-# configuration rather than resolved away.
+# **学习曲线说明了原因，也让这一机制显现出来。** 稳健损失配置很早就达到当前水平，之后保持平缓；平方误差配置则从较低处开始并持续上升，`climbing` 数据框统计训练停止时仍处于最高点的配置数。平方误差按误差平方对观测加权，因此早期树的拟合工作会集中在收益倍增的公司上；秩相关对此并不敏感，模型只能缓慢地、作为副产物积累排序信息。绝对误差按误差大小对观测加权，能立即得到排序。若某配置到最后一个检查点仍在上升，就说明它在声明的训练长度内尚未收敛，因此其最终数值只是该优化目标最终可能达到水平的下界。
 #
-# **None of this selects anything.** IC measures whether predictions rank firms correctly, not
-# whether a strategy trading them makes money after costs and turnover. A monthly cross-section of
-# individual stocks is also where the ranking advantage and the tradeable advantage diverge most,
-# because the firms whose returns are hardest to predict are disproportionately the small and
-# illiquid ones. Selection is on validation backtest Sharpe over the population just published,
-# and it happens in [`11_backtest`](11_backtest.ipynb), where the checkpoint is part of what is
-# selected.
+# **检查点影响有多大取决于数据，并非普遍规律。** 查看 `checkpoint_dominates`：若单次运行内 IC 范围的中位数超过整个网格的跨度，领先配置的名次就取决于训练运行恰好停在哪里。在本案例中，优化目标造成的差距足够大，因此停止点几乎不改变结论；这与同一参数网格在目标之间没有明显分离时呈现的情况相反。两种情况都不是普遍规律，因此检查点会作为配置的一部分登记，而不会被解析掉。
 #
-# **Known limitations.** The IC is an average of monthly rank correlations with no adjustment for
-# serial dependence, so it is a diagnostic rather than a test, and it carries no interval that
-# would say whether absolute error and Huber differ from each other - the reading above is that
-# they do not, and the evidence for that is the size of the within-group spread rather than a
-# test. The grid varies capacity and loss at a fixed learning rate and a fixed training length,
-# and the learning curves are the reason the last of those matters. And every number is measured
-# on validation folds that have been read many times over by the time a case study reaches this
-# notebook.
+# **这些结果本身不能用于策略筛选。** IC 衡量预测能否正确排列公司，而不衡量按该排序交易的策略扣除成本和换手影响后是否赚钱。个股月度横截面中，排名优势与可交易优势也最容易分化，因为收益最难预测的公司往往规模较小、流动性较差。筛选依据刚刚发布的总体上计算的验证集回测 Sharpe，并在 [`11_backtest`](11_backtest.ipynb) 中进行；检查点也是筛选内容的一部分。
+#
+# **已知局限。** IC 是月度秩相关的平均值，没有调整序列相关性，因此它是诊断指标，而非检验；它也没有给出用于判断绝对误差与 Huber 是否彼此不同的区间。上文的解读认为两者没有差异，依据是组内跨度大小，而非统计检验。参数网格在固定学习率和训练长度下改变模型容量与损失函数；学习曲线说明了为何训练长度这一项也很重要。此外，案例研究推进到本笔记本时，所有数值都来自已经反复查看过的验证折。
 
 # %% [markdown]
-# **Next**: [`07_tabular_dl`](07_tabular_dl.ipynb) asks the same question of a neural network built
-# for tabular data. It optimizes a loss function too, and the one it is given is a choice made the
-# same way this one was - so the thing to watch is whether the objective matters there for the
-# same reason it matters here.
+# **接下来**：[`07_tabular_dl`](07_tabular_dl.ipynb) 会针对为表格数据构建的神经网络提出同一问题。它也会优化一个损失函数，而损失函数的选择方式与本笔记本相同；因此值得关注的是，优化目标是否也会因这里所示的同一原因而影响结果。

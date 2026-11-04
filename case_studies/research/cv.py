@@ -25,7 +25,7 @@ def require_fold_scoped_temporal_compatibility(
     requested_folds: list[dict[str, Any]],
     artifact_folds: list[dict[str, Any]],
 ) -> None:
-    """Reject CV geometry that cannot reuse fold-scoped temporal features."""
+    """拒绝无法复用折级时间特征的交叉验证几何设置。"""
     fields = ("fold", "train_start", "train_end", "val_start", "val_end")
 
     def normalize(split: dict[str, Any]) -> dict[str, Any]:
@@ -56,37 +56,26 @@ def require_fold_scoped_temporal_holdout_coverage(
     date_col: str = "timestamp",
     fold_col: str = "fold",
 ) -> None:
-    """Require an existing temporal fold to cover the holdout's training and evaluation windows.
+    """要求已有时间折覆盖 holdout 的训练窗和评估窗。
 
-    ``require_fold_scoped_temporal_compatibility`` asks whether the artifact declares a fold with
-    the requested geometry. For a holdout that question has no good answer. The holdout fold is
-    derived when the lock is taken, so the artifact - built during stage 04, before any lock -
-    never declares it, and the artifact cannot be rebuilt to add it: the lock pins the feature
-    file by whole-file sha256, so writing the fold in changes the digest the selection was made
-    under. Compatibility therefore refuses every holdout lock on a case study with fold-scoped
-    model-based features.
+    ``require_fold_scoped_temporal_compatibility`` 会检查特征文件是否声明了几何设置符合要求的折。对于 holdout，
+    这个问题无法妥善回答。holdout 折是在锁定时推导出来的，而特征文件在第 04 阶段、任何锁定发生之前就已生成，
+    因此不会声明该折；也无法重建文件来补上该折：锁会按整个文件的 sha256 固定特征文件，把该折写入文件会改变
+    当初选择所依据的摘要。因此，对于包含折级模型特征的案例研究，此兼容性检查会拒绝所有 holdout 锁。
 
-    Coverage is the question that can be answered. The model-based features are joined by
-    ``(entity, date)``, so what the holdout run actually needs is not a fold labelled for it but
-    rows spanning the dates it will train and evaluate on. This checks exactly that, against the
-    fold the derived holdout CV names, and it is strictly the stronger check where both apply:
-    a fold with matching boundaries but missing rows passes compatibility and fails here.
+    可以回答的是覆盖范围问题。模型特征按 ``(entity, date)`` 连接，因此 holdout 运行真正需要的不是一个专为它
+    标记的折，而是覆盖训练和评估日期的行。此检查会针对派生的 holdout 交叉验证所指定的折，准确检查这一点；
+    在两项检查都适用时，它严格强于兼容性检查：边界相同但缺行的折会通过兼容性检查，却无法通过此检查。
 
-    ``declared_folds`` is the artifact's own ``temporal_artifact_splits``. It is required
-    rather than optional so a new caller has to decide rather than silently lose the check.
-    Where it declares a fold with the requested id - which a producer that appends its holdout
-    rows *and* declares their geometry gives it - the declared
-    ``train_end`` must fall before the requested fold's evaluation window opens, or the
-    feature estimator saw the sessions the holdout is scored on. Where it does not, coverage
-    is all that can be asked and the boundary rests on the producer's own assertion, which is
-    inside the sha256 the artifact is pinned by.
+    ``declared_folds`` 是特征文件自己的 ``temporal_artifact_splits``。它必须提供而不能省略，这样新调用方必须
+    作出选择，而不会悄悄跳过检查。如果文件声明了具有所请求 ID 的折（例如，生成方追加 holdout 行并声明其几何设置），
+    则声明的 ``train_end`` 必须早于所请求折的评估窗开始时间，否则特征估计器就看到了 holdout 评分所用的那些时段。
+    如果没有这样的声明，覆盖范围就是唯一能检查的内容；边界取决于生成方自己的断言，而该断言包含在特征文件被锁定的
+    sha256 中。
 
-    One difference that reads as a leak and is not: the model's training window ends a label
-    buffer earlier than the feature estimator's, because the buffer pulls the label cutoff
-    back. Features on the model's training rows therefore embed sessions after its label
-    cutoff and before the holdout opens - fresher than the labels beside them, and drawn
-    entirely from outside the evaluated window, so they cannot move the holdout number. The
-    check below is against the *evaluation* window for exactly that reason.
+    有一种看起来像泄漏、实际却不是的差异：由于标签缓冲区会提前标签截止点，模型训练窗会比特征估计器的训练窗提前
+    一个标签缓冲区结束。因此，模型训练行上的特征会包含标签截止点之后、holdout 开始之前的时段；这些特征比相邻标签
+    更新，而且完全来自评估窗之外，所以不会改变 holdout 数值。正因如此，下面检查的是 *评估窗*。
     """
     import polars as pl
 
@@ -147,9 +136,8 @@ def require_fold_scoped_temporal_holdout_coverage(
         date_col=date_col,
     )
 
-    # The endpoint, specifically: a temporal artifact that stops one session short of the holdout
-    # window's last observation would otherwise pass every check above, and the holdout would be
-    # evaluated on a shorter period than the one the lock declares.
+    # 特别检查结束点：如果时间特征文件比 holdout 窗口的最后一个观测值少一个时段，
+    # 它仍会通过以上所有检查，导致 holdout 的评估区间短于锁中声明的区间。
     evaluation = dates.filter(dates.is_between(val_start, val_end, closed="both"))
     if evaluation.is_empty() or not evaluation.eq(expected.max()).any():
         raise ValueError("fold-scoped temporal holdout does not cover the evaluation endpoint")

@@ -14,50 +14,32 @@
 # ---
 
 # %% [markdown]
-# # FX Pairs: Feature Evaluation
+# <a id="fx-pairs-feature-evaluation"></a>
 #
-# The two feature stages built a matrix of candidate columns for 20 currency pairs.
-# This notebook asks the one question that has to be answered before any of them is fed
-# to a model: taken on its own, does a column say anything about where the pair's price
-# goes next?
+# # 外汇货币对：特征评估
 #
-# Each column is tested alone, against the next session's return, over the walk-forward
-# validation windows - a walk-forward fold is a training window followed by the stretch of
-# later sessions that window did not see. Only those later stretches are read here, so no
-# column is judged on sessions the estimates behind it were fitted on. The last two years of the sample, from 2024 on, are the
-# holdout. The files loaded below run through it, and the panel every statistic here is
-# computed on stops before it, with a further gap so that no label settling inside the
-# holdout is read either. Nothing in this notebook measures anything on those sessions,
-# and they stay that way until one finished strategy is measured on them once.
+# 两个特征阶段为 20 个货币对构建了候选特征列矩阵。本 notebook 要回答在将任何特征交给模型之前必须先回答的问题：单独来看，一个特征列能否说明该货币对的价格接下来会如何变化？
 #
-# **Learning objectives**
+# 每列都单独针对下一交易周期收益进行检验，范围是向前滚动的验证窗口——向前滚动折由一个训练窗口和其未见过的后续交易周期区间组成。此处只读取这些后续区间，因此不会在用于估计特征的交易周期上评判该特征。样本最后两年（从 2024 年起）是留出集。下方加载的文件覆盖到留出集，而本 notebook 计算所有统计量所用的面板会在留出集之前停止，并额外留出间隔，避免读取在留出集内才确定结果的标签。本 notebook 不会测量留出集上的任何内容；只有在最终完成的一项策略上才会对留出集测量一次。
 #
-# - Check that a column is filled in often enough, and moves often enough, to carry
-#   information at all, before spending any inference on it.
-# - Measure how well a column's ranking of the 20 pairs on one day agrees with their
-#   ranking by the next day's return, and put an interval around the average of those
-#   daily agreements that allows for one day's agreement resembling the next day's.
-# - Adjust for the number of columns tested at once, so that a handful of small
-#   p-values out of sixty-odd is not read as a discovery.
-# - Separate a column that ranks the pairs against each other from one that describes
-#   the market as a whole, which cannot rank anything and has to be tested differently.
+# **学习目标**
 #
-# **Book reference**: Chapter 7, Section 7.3 (univariate feature-label evaluation) and
-# Section 7.4 (search accounting and multiple testing)
+# - 检查特征列是否经常有值、是否足够变化，从而可能承载信息；之后再花费时间进行统计推断。
+# - 衡量某特征列对 20 个货币对排序后，与这些货币对下一日收益排序的一致程度；并为日度一致程度的平均值给出一个允许相邻日期相似的区间。
+# - 根据同时检验的特征列数量进行校正，避免把六十余列中偶然出现的少数小 p 值误当作发现。
+# - 区分用于比较货币对的排序特征与描述整个市场的特征；后者无法对货币对排序，必须采用不同的检验方法。
 #
-# **Prerequisites**: `03_financial_features.py` and `04_model_based_features.py`
+# **书中参考**：第 7 章第 7.3 节（单变量特征-标签评估）和第 7.4 节（搜索结果核算与多重检验）
 #
-# **Outputs**
+# **前置条件**：`03_financial_features.py` 和 `04_model_based_features.py`
 #
-# - `evaluation/ic_timeseries.parquet`: the per-session agreement score for every
-#   column, by fold. It is written as soon as it is computed and then read back, so the
-#   figures below and every average in this notebook are drawn from the stored copy.
-# - `evaluation/triage_ledger.parquet`: one decision per column with the evidence
-#   behind it. `20_strategy_synthesis/02_feature_evaluation.py` reads this file from
-#   every case study and compares the decisions across all nine.
+# **输出**
+#
+# - `evaluation/ic_timeseries.parquet`：按折记录每个特征列逐交易周期的一致性得分。计算后立即写出并重新读取，因此下方的图和本 notebook 中的所有均值都基于磁盘上保存的副本。
+# - `evaluation/triage_ledger.parquet`：每列一项决策，并附带支持该决策的证据。`20_strategy_synthesis/02_feature_evaluation.py` 会读取所有案例的该文件，并横向比较九个案例的决策。
 
 # %%
-"""Test each FX feature column on its own against the forward return it is built for."""
+"""逐列检验每个外汇特征与其对应前向收益的关系。"""
 
 import warnings
 from datetime import date
@@ -83,37 +65,23 @@ from utils.style import COLORS, show_plotly_with_alt
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 # %% tags=["parameters"]
-# Production defaults. Papermill can reduce symbols or folds for a smoke test.
+# 生产默认设置。可用 Papermill 缩减货币对或折的数量，以运行冒烟测试。
 MAX_SYMBOLS = 0
 MAX_FOLDS = 0
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Every label, window and boundary below is read from `config/setup.yaml`, the same file
-# the label and feature stages bound their own parameters from. Nothing that file
-# declares is retyped here, so a decision changed there changes here too rather than
-# quietly disagreeing.
+# ## 配置
 #
-# Four numbers are judgments rather than measurements. They are settled once, here, so
-# that no comparison further down decides anything on a literal typed beside it. The
-# cell below prints each with the value it holds; what each one decides is:
+# 下方的标签、窗口和边界都从 `config/setup.yaml` 读取；标签和特征阶段也从同一文件读取各自参数。这里不会重新填写该文件已经声明的内容，因此在那里作出的设置变更也会在此生效，不会悄悄产生不一致。
 #
-# - **Coverage floor.** How often a column has to hold a value, counted from the first
-#   session it is ever filled in. Below the floor, whatever the column measures is
-#   absent from most of the sample, and any average over it is an average over a
-#   self-selected set of days.
-# - **Staleness ceiling.** Staleness is the share of a pair's consecutive observations
-#   of a column that are identical to the one before, and the ceiling is how much of
-#   that is tolerated. A column that mostly repeats yesterday's number cannot
-#   distinguish today from yesterday, whether because the underlying barely moves or
-#   because the feed behind it stopped updating.
-# - **Effect-size floor.** The size of average agreement the exploration route at the
-#   end promotes above. It sits an order of magnitude below what an FX ranking strategy
-#   would need to earn back the spread it pays, so clearing it means clearing a floor,
-#   not passing a test.
-# - **Direction agreement.** The share of folds a column has to point the same way in
-#   before that same route will promote it.
+# 其中四个数值属于判断而非测量。它们在此一次确定，避免后续比较依赖随手填写的常数。下方单元格会打印每个数值及其取值；各项设置的用途如下：
+#
+# - **覆盖率下限**。特征列首次有值后，至少要有多少交易周期仍包含该值。若低于下限，该列在大部分样本中都缺失，针对它求得的均值就只基于一组自行筛选出的日期。
+# - **陈旧度上限**。陈旧度是同一货币对连续两次观测中，当前特征值与前一个值完全相同的比例；该上限表示最多容忍多少重复值。若一个特征列大多重复昨天的数值，就无法区分今天和昨天；原因可能是底层指标几乎没有变化，也可能是数据源停止更新。
+# - **效应量下限**。这是末尾探索路径提升特征时要求的平均一致程度。它比外汇排序策略需要用来抵消点差的效应量低一个数量级，因此超过它只是达到门槛，不代表通过检验。
+# - **方向一致率**。若要通过同一条路径提升特征，其方向必须在多少比例的折中保持一致。
 
 # %%
 CASE_STUDY_ID = "fx_pairs"
@@ -133,12 +101,12 @@ LABEL_HORIZON = LABEL_HORIZONS[LABEL_COL]
 HOLDOUT_START = date.fromisoformat(str(evaluation_config["holdout_start"]))
 REDUNDANCY_CUT = float(setup["features"]["redundancy_cut"])
 
-N_QUANTILES = 5  # buckets the pairs are split into when the shape is read off
-MIN_FOLD_DAYS = 5  # sessions a fold needs before its own average is reported
-MIN_SESSIONS = 20  # scored sessions a column needs before it gets an average at all
-MARKET_LEVEL_SHARE = 0.90  # share of sessions constant across pairs that marks a market state
-N_LEADERS = 8  # columns carried into the series, fold and horizon figures
-N_SHAPE_PANELS = 6  # bucket profiles drawn; the score is recorded for every column
+N_QUANTILES = 5  # 绘制形状剖面时将货币对划分成的组数
+MIN_FOLD_DAYS = 5  # 计算每折自身均值前，该折至少需要的交易周期数
+MIN_SESSIONS = 20  # 每列至少需要多少个已评分交易周期才会计算均值
+MARKET_LEVEL_SHARE = 0.90  # 同一交易周期所有货币对取值相同的比例，达到该值时标记为市场状态
+N_LEADERS = 8  # 纳入序列图、逐折图和预测期图的特征列
+N_SHAPE_PANELS = 6  # 绘制的分组剖面数；每列都会记录得分
 COVERAGE_FLOOR = 0.70
 STALENESS_CEILING = 0.50
 IC_THRESHOLD = 0.005
@@ -178,26 +146,17 @@ print(
 )
 
 # %% [markdown]
-# ## 1. Build the Panel Every Statistic Runs On
+# <a id="1-build-the-panel-every-statistic-runs-on"></a>
 #
-# Three files are joined on pair and session: the price-derived columns, the
-# model-derived columns, and the label the columns are tested against.
+# ## 1. 构建所有统计量所用的面板
 #
-# The model-derived file carries one row per pair and session and no fold column. Its
-# estimators are refitted on the schedule `setup.yaml` declares - `04_model_based_features`
-# section 2 sets out why a cross-validation fold does not bound a fitted feature - so a
-# session takes one value whichever window later selects it, and there is no vintage to
-# choose between.
+# 三份文件按货币对和交易周期连接：由价格生成的特征列、由模型生成的特征列，以及用于检验这些特征的标签。
 #
-# What still has to happen is the restriction. This notebook screens columns against an
-# outcome, and a screen run over the sessions the estimates behind a column read would
-# report how well it fits history rather than whether it predicts. So the panel is cut to
-# the union of the walk-forward validation windows.
+# 模型特征文件每个货币对和交易周期仅有一行，不含折列。它的估计器按 `setup.yaml` 声明的计划重新拟合——`04_model_based_features` 第 2 节说明了为何交叉验证折不能限定拟合类特征——因此后续无论哪个窗口选取该交易周期，它都只有一个数值，不存在需要选择的参数版本。
 #
-# A `fold` column is then **stamped on** rather than read off, because the sections below
-# ask how steady a column is from one window to the next and need to know which window each
-# row fell in. It records that and nothing more: under the old artifact the same column
-# also named the fit that produced the row, and it no longer does.
+# 但仍需要限制评估数据范围。本 notebook 会根据结果筛查特征列；若筛查读取了估计器拟合这些特征所用的交易周期，得到的只是对历史数据的拟合程度，而非预测能力。因此面板只保留向前滚动验证窗口的并集。
+#
+# 之后会**补上** `fold` 列，而非从原始数据读取，因为下方章节要检查一个特征在不同窗口间是否稳定，需要知道每行属于哪个窗口。此列只记录这一信息，不再像旧产物那样标明生成该行的拟合过程。
 
 # %%
 financial = pl.read_parquet(CASE_DIR / "features" / "financial.parquet")
@@ -216,19 +175,13 @@ if model_based.select(pl.struct(JOIN_COLS).is_duplicated().sum()).item():
     raise ValueError("model_based.parquet is not one row per (timestamp, symbol)")
 
 # %% [markdown]
-# ### Derive the Fold Boundaries, and Close the Gap in Front of the Holdout
+# <a id="derive-the-fold-boundaries-and-close-the-gap-in-front-of-the-holdout"></a>
 #
-# `generate_cv_splits` reads the label calendar and the walk-forward window declared in
-# `setup.yaml`. That is the same call `04_model_based_features` makes to resolve the
-# windows it screens over, so the two notebooks cut the same eight windows out of the same
-# calendar.
+# ### 推导各折边界，并封住留出集前的间隙
 #
-# The `outcome_horizon` argument closes the gap in front of the holdout. A one-session
-# label taken on the last development session settles on the first holdout session, so
-# a statistic computed on that decision has already read a holdout price. The argument
-# drops every validation session whose label would settle on or after the holdout
-# opens, counted by position on the pairs' own trading grid rather than in calendar
-# days, so a weekend or a market closure cannot shift the boundary.
+# `generate_cv_splits` 会读取标签日历和 `setup.yaml` 中声明的向前滚动窗口。`04_model_based_features` 也调用同一函数来确定筛查窗口，因此两个 notebook 会依据同一日历切出相同的 8 个窗口。
+#
+# `outcome_horizon` 参数用于封住留出集前的间隙。在最后一个开发期交易周期作出的决策，其单期标签会在留出集第一个交易周期才确定，因此基于该决策计算的统计量已经读取了留出集价格。该参数会删除所有标签在留出集开始当日或之后才确定的验证交易周期；删除按货币对自身交易网格中的位置计算，而非按日历日计算，因此周末或休市不会改变边界。
 
 # %%
 LABEL_BUFFER = resolve_label_buffer(CASE_STUDY_ID, LABEL_COL, setup)
@@ -236,7 +189,7 @@ UNIQUE_DATES = labels.select(DATE_COL).unique().sort(DATE_COL)
 
 
 def fold_windows(outcome_horizon: str) -> list[dict]:
-    """Walk-forward folds, with the gap in front of the holdout set by one horizon."""
+    """生成向前滚动折，并按一个标签预测期在留出集前留出间隙。"""
     splits = generate_cv_splits(
         UNIQUE_DATES,
         case_study_id=CASE_STUDY_ID,
@@ -247,12 +200,11 @@ def fold_windows(outcome_horizon: str) -> list[dict]:
 
 
 def validation_rows(splits: list[dict]) -> pl.DataFrame:
-    """The sessions inside each walk-forward validation window, stamped with its id.
+    """各向前滚动验证窗口内的交易周期，并标注所属窗口编号。
 
-    The windows do not overlap, so a session belongs to at most one of them and the stamp
-    is unambiguous. A window that selects no row raises rather than being dropped: the
-    artifact is supposed to cover every validation session, and a silent gap here would
-    thin a statistic without changing its shape.
+    这些窗口互不重叠，因此每个交易周期最多属于一个窗口，标注结果明确无歧义。若某窗口没有选中任何行，
+    函数会报错而不是跳过：产物应覆盖每个验证交易周期；若此处静默留下缺口，统计量会被稀释，
+    但其形状不会改变。
     """
     frames = []
     for split in splits:
@@ -308,18 +260,13 @@ temporal_cols = [column for column in model_based.columns if column not in JOIN_
 all_feature_cols = financial_cols + temporal_cols
 
 # %% [markdown]
-# ### Check the Panel Before Measuring Anything On It
+# <a id="check-the-panel-before-measuring-anything-on-it"></a>
 #
-# The gap in front of the holdout was applied when the folds were derived. The check
-# below proves it survived the joins, on the frame every statistic in this notebook is
-# actually computed from, which is the only frame worth checking. A duplicated pair and
-# session would weight one observation twice, so the key has to stay unique as well.
+# ### 测量前先检查面板
 #
-# One number is derived rather than declared: how many pairs a session needs to be
-# quoting before its ranking is worth reading. A rank correlation over a handful of
-# pairs is mostly noise, so the floor is a quarter of the universe on the panel, five of
-# the twenty pairs. Deriving it from what is loaded rather than typing it means a run
-# reduced to fewer pairs lowers the floor with it, instead of discarding every session.
+# 推导各折时已经应用了留出集前的间隙。下方检查会验证连接后该间隙仍然保留，并直接检查本 notebook 中所有统计量实际使用的面板，因为只有该面板值得核验。若货币对与交易周期键重复，同一观测就会被重复加权，因此键也必须保持唯一。
+#
+# 还有一个数值由数据推导而非声明：每个交易周期至少要有多少个货币对报价，横截面排序才值得查看。若只基于少数几个货币对计算秩相关，大多只是噪声，因此下限设为当前面板中投资范围的四分之一，即 20 个货币对中的 5 个。根据实际加载的投资范围推导而非手动填写，意味着缩减货币对数量时下限也会随之下降，而不会把所有交易周期都丢弃。
 
 # %%
 assert eval_panel[DATE_COL].max() < HOLDOUT_START, "Evaluation panel reaches the holdout"
@@ -342,23 +289,17 @@ print(
 print(f"A session is ranked only when at least {MIN_PERIODS} pairs have both values")
 
 # %% [markdown]
-# ### What the Candidates Are
+# <a id="what-the-candidates-are"></a>
 #
-# A list of sixty column names says little about what is being tested. Grouping them by
-# the economic or modeling idea behind each one shows how concentrated the search
-# actually is: several families are one idea measured over four or five trailing
-# windows, which is why the correlations in part 6 matter and why the multiplicity
-# adjustment in part 4 is applied over the whole set rather than family by family.
+# ### 候选特征有哪些
 #
-# The grouping is by name, because the feature stages name a column after the family it
-# came from. A column that matched no family would be a column this notebook cannot
-# describe, so an unmatched name stops the run rather than landing in a bucket called
-# "other".
-
+# 六十个特征列的名称本身并不能说明具体检验了什么。按其背后的经济学或建模思路分组，可以看出实际搜索内容有多集中：一些特征族是在四、五个历史回看窗口上重复测量同一想法，这也是第 6 部分要检查相关性、并在第 4 部分对整个特征集合而非逐族进行多重检验校正的原因。
+#
+# 分组依据是特征名称，因为特征阶段会按照列所属的特征族命名。若某列无法匹配任何特征族，就表示本 notebook 无法解释该列，因此会停止运行，而不会将它归入名为“其他”的类别。
 
 # %%
 def assign_feature_family(feature_name: str) -> str:
-    """Map an FX feature column to the economic or modeling idea it comes from."""
+    """将外汇特征列映射到其所属的经济学或建模思路。"""
     family_map = [
         (["kalman_"], "trend and level"),
         (["hmm_"], "dollar regime"),
@@ -401,27 +342,22 @@ family_table = (
     )
     .group_by(["source", "family"])
     .agg(pl.len().alias("columns"), pl.col("feature").sort().str.join(", ").alias("names"))
-    # Two families holding the same number of columns would otherwise be ordered by
-    # whatever the grouping happened to emit, which differs between runs, so the table
-    # printed here would not be the table a reader re-running the notebook sees.
+    # 若有两个特征族包含相同数量的列，仅按数量排序时，它们的先后顺序就会取决于
+    # 分组操作碰巧返回的顺序，而这一顺序可能在不同运行间改变；这样读者重新运行时看到
+    # 的表格顺序就会与此处不同。
     .sort(["source", "columns", "family"], descending=[False, True, False])
 )
 with pl.Config(tbl_rows=family_table.height, tbl_width_chars=260, fmt_str_lengths=200):
     display(family_table)
 
 # %% [markdown]
-# ## 2. Two Screens That Come Before Any Inference
+# <a id="2-two-screens-that-come-before-any-inference"></a>
 #
-# Testing a column that is mostly empty, or mostly the same number repeated, produces a
-# p-value that means nothing but looks like the others. Both are cheap to detect and
-# both are settled before a single correlation is computed.
+# ## 2. 推断前先进行两项筛查
 #
-# The first screen is on the panel as a whole and asks whether the numbers in it are
-# usable at all: infinities, prices below zero, returns too large to be a return. It
-# separates a failure from a flag. A failure stops the notebook. A flag reports a column
-# whose magnitude is unusual without being wrong - `kalman_smoothness` is the reciprocal
-# of a variance the state-space model estimates, so its scale is unbounded by
-# construction and it trips an absolute-magnitude test every run.
+# 若特征列大多为空，或大多重复同一数值，针对它计算的 p 值毫无意义，却会看起来和其他 p 值一样。这两种情况都很容易检查，因此会在计算任何相关性前先处理。
+#
+# 第一项筛查针对整个面板，检查其中数值是否可用：无穷值、负价格，以及大到不像收益的收益值。它区分错误和警示。错误会停止 notebook；警示则会标出幅度异常但并非错误的特征列——`kalman_smoothness` 是状态空间模型估计方差的倒数，按构造没有有限上界，因此每次运行都会触发绝对幅度检查。
 
 # %%
 validate_modeling_inputs(
@@ -436,20 +372,11 @@ validate_modeling_inputs(
 )
 
 # %% [markdown]
-# The second screen is per column, and it is two measurements.
+# 第二项筛查逐列进行，包含两项测量。
 #
-# **Coverage** is the share of sessions on which the column holds a value, counted from
-# the first session it is ever filled in rather than from the start of the panel, so a
-# column with a long trailing window is not punished for the sessions before it could
-# possibly have one.
+# **覆盖率**是有值的交易周期占比，起点从该列首次有值的周期算起，而非从面板起点算起。因此，具有较长历史回看窗口的列不会因为无法在早期周期产生数值而受罚。
 #
-# **Staleness** is the share of a pair's consecutive observations that are identical to
-# the one before. Read it with the column's construction in mind: a percentile rank
-# over twenty pairs takes twenty values, so a pair that stays near the top of a
-# persistent ordering repeats its rank for weeks without anything being wrong with the
-# feed. The measurement is worth reading for what it can do and not more: it finds a
-# column that cannot separate today from yesterday, and it does not tell a dead feed
-# apart from a slow-moving one.
+# **陈旧度**是同一货币对连续两次观测中的特征值完全相同的比例。需要结合特征构造来解读：对 20 个货币对计算的百分位排名共有 20 个可能值，因此若某货币对在持续稳定的排序中一直接近顶部，它的排名连续数周不变，并不意味着数据源有问题。该测量只能说明它能说明的内容：识别出无法区分今天与昨天的特征列，但无法区分数据源停更和指标本身变化缓慢。
 
 # %%
 coverage = {}
@@ -495,14 +422,7 @@ if failed_features:
         display(screened_out)
 
 # %% [markdown]
-# One more group has to be set aside before any ranking is attempted. Some columns
-# describe the market rather than a pair - how far the dollar moved today, which
-# volatility regime the model believes the market is in - so every pair carries the same
-# value on a session. A column that is constant across the pairs cannot rank them, and
-# the correlation this notebook computes is undefined on it. These columns are still
-# useful: a model can read one alongside a ranking column and learn that the ranking
-# behaves differently in a turbulent week. They are separated here so that the test they
-# cannot pass is not run on them and reported as a failure.
+# 尝试任何排序前，还需单独处理一类特征。有些特征描述市场而非单个货币对——例如美元今日变动幅度、模型判断市场处于哪个波动状态——因此同一交易周期中，所有货币对取值都相同。若一个特征列在所有货币对间都是常数，就无法为它们排序，本 notebook 计算的相关性也没有定义。这些特征仍然有用：模型可以将其与排序特征一起读取，从而学习该排序在动荡周与平静周的表现是否不同。这里将其单独分出，避免对它们运行无法通过的检验，再将结果误报为失败。
 
 # %%
 date_level_features = []
@@ -524,29 +444,15 @@ for feature in date_level_features:
     print(f"  {feature} ({families[feature]})")
 
 # %% [markdown]
-# ## 3. Does the Column's Ranking Agree With Tomorrow's?
+# <a id="3-does-the-columns-ranking-agree-with-tomorrows"></a>
 #
-# The measurement at the centre of this stage is one number per session. On each
-# session, rank the pairs by the column, rank them again by the return they went on to
-# earn, and take the rank correlation between those two orderings. That correlation is
-# the **information coefficient**, and it answers exactly the question a long-short rank
-# strategy asks: not whether the column predicts a return, but whether it puts the pairs
-# in the right order. A value of 0 is no agreement, 1 is the same ordering, -1 is the
-# reverse ordering - and the reverse is as useful as the forward one, since a strategy
-# can trade it upside down.
+# ## 3. 特征列的排序与次日表现是否一致？
 #
-# One session gives one such number, so the column produces a series of them and the
-# summary is that series' average. The series is what is stored and what everything
-# below is computed from; it is never pooled into a single correlation over all
-# pair-sessions at once, which would answer a different question, and never built by
-# averaging fold averages, which weights a short fold like a long one.
+# 本阶段的核心测量是每个交易周期一个数值。对每个交易周期，先按特征列为货币对排序，再按它们之后获得的收益排序，最后计算两组排序的秩相关性。该相关性称为**信息系数**，它精确回答了多空排序策略所关心的问题：不在于特征列能否预测收益，而在于它能否把货币对排在正确的位置。取值为 0 表示没有一致性，1 表示顺序相同，-1 表示顺序相反；反向排序与正向排序同样有用，因为策略可以反向交易。
 #
-# The average needs an interval around it, and the usual formula for one assumes each
-# session's number is unrelated to the last. **Newey-West** drops that assumption: it
-# estimates how much a session's value resembles nearby sessions and rescales the
-# interval by what it finds. The number of neighbours it looks at is set from the label
-# horizon, because that is how far two decisions have to be apart before their outcomes
-# stop covering any of the same days.
+# 每个交易周期产生一个数值，因此每列都会形成一个序列，序列平均值就是该列的汇总结果。序列会被保存，且下方所有结果都从该序列计算；不会将所有“货币对-交易周期”观测合并为一个相关系数，因为那会回答不同的问题；也不会先对各折的均值再取平均，因为这样短折和长折会得到相同权重。
+#
+# 平均值需要配套区间，常规公式假设每个交易周期的数值与前一个无关。**Newey-West** 不作这一假设：它估计某交易周期的数值与相邻周期有多相似，并据此缩放区间。考察的相邻周期数量由标签预测期决定，因为只有当两个决策相隔足够久、结果窗口不再覆盖相同日期时，它们的结果才不再重叠。
 
 
 # %%
@@ -556,7 +462,7 @@ def compute_cross_sectional_ic(
     return_col: str,
     min_periods: int = 5,
 ) -> pl.DataFrame:
-    """One rank correlation per session, in date order, carrying the fold it came from."""
+    """按日期顺序为每个交易周期计算一个秩相关，并保留其所属折。"""
     rows = []
     for group in df.partition_by(DATE_COL, maintain_order=True):
         valid = group.select([feature, return_col]).drop_nulls()
@@ -596,8 +502,8 @@ IC_SERIES_SCHEMA = {
     "ic": pl.Float64,
     "n_obs": pl.Int64,
 }
-# Written before it is used, and read back below, so the figures and the averages come
-# from the stored file rather than from a copy in memory that could differ from it.
+# 该文件会在使用前写出，并在下方重新读取，因此图表和均值都来自已保存文件，
+# 而非可能与文件内容不同的内存副本。
 ic_series_frame = (
     pl.concat(computed).select(*IC_SERIES_SCHEMA).cast(IC_SERIES_SCHEMA)
     if computed
@@ -606,9 +512,7 @@ ic_series_frame = (
 ic_series_frame.write_parquet(EVAL_DIR / "ic_timeseries.parquet")
 
 # %% [markdown]
-# Everything from here reads the file just written. The averages, the intervals, the
-# fold summaries and the figures are all derived from the same stored series, so what a
-# reader loads from disk is what produced the decisions at the end.
+# 从这里开始，所有内容都读取刚刚写出的文件。均值、区间、各折汇总和图表都来自同一份已保存的序列，因此读者从磁盘加载的内容就是本阶段决策所依据的内容。
 
 # %%
 stored_ic = pl.read_parquet(EVAL_DIR / "ic_timeseries.parquet")
@@ -627,16 +531,11 @@ print(
 )
 
 # %% [markdown]
-# ### The Series Behind the Average
+# <a id="the-series-behind-the-average"></a>
 #
-# A mean IC is a summary of a series, and two things it cannot show are the patterns
-# most worth catching: an association that lives in one episode, and one that changes
-# sign from fold to fold. The daily series is the primary object at this stage, so it
-# is drawn before any scalar derived from it. Three intervals accompany the mean
-# because each makes a different assumption about how the daily ICs depend on each
-# other: the naive one treats every day as independent, Newey-West rescales it by the
-# serial correlation the series actually has, and the block bootstrap resamples
-# contiguous stretches rather than days.
+# ### 均值背后的序列
+#
+# 均值 IC 只是序列的汇总，无法显示两种最值得发现的模式：关联只出现在某个阶段，或关联方向在不同折之间发生变化。本阶段的首要对象是日度序列，因此先绘制该序列，再计算任何标量摘要。均值旁边显示三个区间，因为每个区间对日度 IC 之间的关系作出了不同假设：朴素区间将每天视为独立；Newey-West 根据序列实际具有的自相关对区间进行缩放；区块自助法重采样连续片段，而非单独抽取日期。
 
 # %%
 IC_ROLLING_WINDOW = 63
@@ -696,19 +595,12 @@ if leader:
     )
 
 # %% [markdown]
-# The companion panel puts the three intervals on one axis for the same features, with
-# the naive one as the grey band behind. The direction of the adjustment is not fixed:
-# positively autocorrelated ICs widen the Newey-West interval and negatively
-# autocorrelated ones narrow it. The primary label is a one-session forward return, so
-# consecutive ICs score disjoint windows and the correction has little overlap to
-# undo - the size of the gap is the thing to read, not its sign. It is the longer
-# labels, whose windows do overlap, where the adjustment carries weight, and the
-# horizon figure further down is where they are compared.
+# 配套面板在同一坐标轴上展示相同特征的三个区间，朴素区间作为后方的灰色带。调整方向并不固定：IC 正自相关会扩大 Newey-West 区间，负自相关则会缩小它。主要标签是单期前向收益，因此相邻 IC 评估的是互不重叠的窗口，需要校正的重叠很少——应关注区间差距有多大，而非调整方向。较长预测期的标签窗口会相互重叠，因此校正影响更大；它们会在下方的预测期图中比较。
 
 
 # %%
 def interval_arms(features: list[str], lower: str, upper: str) -> dict:
-    """Asymmetric Plotly error bars from a pair of interval bounds."""
+    """根据区间上下界生成不对称的 Plotly 误差线。"""
     return {
         "type": "data",
         "symmetric": False,
@@ -791,18 +683,13 @@ if leader:
     )
 
 # %% [markdown]
-# ### Did the Folds Agree, or Was It One Window?
+# <a id="did-the-folds-agree-or-was-it-one-window"></a>
 #
-# An average over eight years can come from eight years of the same weak effect or from
-# one year of a strong one, and only the second is a reason to be sceptical. So the same
-# average is taken again inside each fold's own validation stretch and the folds are
-# compared.
+# ### 各折一致，还是只有一个窗口在起作用？
 #
-# The summary is the share of folds pointing the same way as the column does over the
-# whole span - not the share of folds that are positive. A column that ranks the pairs
-# in reliably the reverse order is as tradable as one that ranks them the right way
-# round, so scoring it on how often it is positive would make a perfectly steady inverse
-# ranking unpromotable by construction.
+# 八年的平均值可能来自八年持续但较弱的效应，也可能来自某一年出现的强效应；只有后一种情况值得警惕。因此会在每折自身的验证区间内重新计算同一均值，并比较各折结果。
+#
+# 汇总值是特征在多少比例的折中指向其整体方向一致，而不是有多少比例的折均值为正。若某列始终以相反顺序为货币对排序，它与正向排序一样可以交易；若按正值频率打分，就会从定义上排除稳定的反向排序。
 
 # %%
 fold_stats = {}
@@ -831,16 +718,12 @@ for feature, full_stats in ic_results.items():
 print(f"Fold-by-fold summary built for {len(fold_stats)} columns")
 
 # %% [markdown]
-# Each row below carries every fold's own average, the median of them, and the fold that
-# went furthest against the column's overall direction. Reading across a row separates a
-# column whose evidence repeated from one whose evidence came from a single window - and
-# the worst fold is the one marked, rather than the lowest, because for a column that
-# ranks in reverse the lowest fold is its best one.
+# 下方每行列出各折自身的均值、这些均值的中位数，以及最偏离特征整体方向的那一折。横向阅读可以区分证据在各折重复出现的特征列与证据仅来自单一窗口的特征列。标记的是最差折，而非数值最低的折，因为对于反向排序的特征，最低折反而是它表现最好的一折。
 
 
 # %%
 def signed_direction(feature: str) -> int:
-    """+1 where the feature's overall IC is positive, -1 where it is negative."""
+    """若特征的整体 IC 为正则返回 +1，为负则返回 -1。"""
     return 1 if fold_stats[feature]["direction"] == "positive" else -1
 
 
@@ -901,25 +784,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. What Was Searched, and What That Costs
+# <a id="4-what-was-searched-and-what-that-costs"></a>
 #
-# Test sixty-odd columns at the conventional five-percent level against a label none of
-# them predicts, and about three will still come back significant, because that is what
-# the five-percent level means. A p-value is only readable against the set of tests it
-# came out of, so that set is declared first and the adjustment is applied over it.
+# ## 4. 搜索了什么，需要付出什么代价
 #
-# Nothing here was chosen after an agreement score was seen. The price-derived columns
-# come from the window register in `setup.yaml`, which fixes every trailing window
-# before any of them is built. The model-derived columns come from the three estimators
-# `04_model_based_features` fits - a local linear trend filter on each pair's price, a
-# two-state regime model on the dollar, and a return forecast per pair - each of which
-# contributes the quantities its own fit produces.
+# 对一个实际上不被任何特征预测的标签，同时检验六十余列并使用常见的 5% 显著性水平，仍会有约 3 列被判为显著，因为 5% 水平的含义正是如此。p 值必须结合产生它的检验集合才有解释，因此先声明检验集合，再对其整体进行校正。
 #
-# **Benjamini-Hochberg** is the adjustment. Rather than demanding every p-value clear a
-# far stricter bar, it sorts them and finds the largest set that can be called
-# discoveries while holding the expected share of false ones among them to the same
-# five percent. The counts before and after are reported separately, along with the
-# count under the naive interval, so the reader can see what each correction costs.
+# 此处没有任何特征是在看到一致性得分之后才挑选的。价格特征来自 `setup.yaml` 的窗口登记表，所有历史回看窗口都在特征构建前确定。模型特征来自 `04_model_based_features` 拟合的三个估计器——对每个货币对价格使用局部线性趋势滤波器、对美元使用双状态模型，以及对每个货币对预测收益——每个估计器都提供其拟合本身产生的特征量。
+#
+# **Benjamini-Hochberg** 是此处的校正方法。它不要求每个 p 值都低于一个严苛得多的阈值，而是对 p 值排序，找出能够判为发现的最大集合，同时将其中预计为假阳性的比例控制在 5%。校正前后及使用朴素区间时的数量会分别报告，让读者看到每项校正带来的代价。
 
 # %%
 searched_set = {
@@ -953,8 +826,8 @@ eval_summary = pl.DataFrame(
         "fdr_p": list(fdr_result["adjusted_p_values"]),
         "fdr_sig": list(fdr_result["rejected"]),
     },
-    # Declared, so that a reduced run with no computable IC still yields a frame the
-    # boolean filters below can read rather than an all-null one.
+    # 该阈值为预先声明的常数，因此缩减运行中即使没有可计算的 IC，也能生成一个
+    # 供下方布尔筛选使用的表，而不会得到全为空值的表。
     schema={
         "feature": pl.String,
         "source": pl.String,
@@ -984,12 +857,7 @@ if leading_row:
     )
 
 # %% [markdown] tags=["results"]
-# Of the 63 columns the feature stages produced, 59 are filled in and moving enough to
-# test and 54 can rank the pairs, so 54 were scored over 8 folds. One of them clears the
-# five-percent level once Newey-West rescales its interval, and none clears the
-# Benjamini-Hochberg adjustment over the set. The largest agreement in absolute terms is
-# accel_63_126, at a mean of -0.0178 per session and a Newey-West t of -1.85 - a column
-# that ranks the pairs in reverse, weakly, and not distinguishably from zero.
+# 特征阶段生成的 63 列中，59 列有值且变化足以进入检验，其中 54 列可以对货币对排序；因此最终在 8 个折上评估了 54 列。Newey-West 调整区间后，只有 1 列达到 5% 显著性水平；对整个集合进行 Benjamini-Hochberg 校正后，没有一列通过。绝对值最大的一致性来自 accel_63_126，每个交易周期的均值为 -0.0178，Newey-West t 值为 -1.85——它对货币对的排序方向较弱地相反，且与零无法区分。
 
 # %%
 top_n = min(20, len(eval_summary))
@@ -1024,9 +892,7 @@ for cleared, color, name in (
     )
 
 # %% [markdown]
-# The companion panel compares naive and Newey-West inference. Points near the
-# diagonal have little serial-correlation adjustment; departures show where it
-# matters for the significance screen.
+# 配套面板比较朴素推断和 Newey-West 推断。靠近对角线的点表示序列相关性调整很小；偏离对角线则显示调整对显著性筛查的影响。
 
 # %%
 fig.add_trace(
@@ -1082,24 +948,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The Same Columns Against the Longer Labels
+# <a id="the-same-columns-against-the-longer-labels"></a>
 #
-# Everything above was measured against the next session's return. The case study also
-# declares a one-week and a one-month forward return, and how long a column stays
-# informative decides how long a position built on it can be held. A column that agrees
-# with tomorrow's ranking and nothing beyond it supports a strategy that rebalances
-# daily and pays the spread every day for the privilege.
+# ### 使用较长预测期标签检验相同特征列
 #
-# Each label gets its own gap in front of the holdout, sized to its own horizon, so the
-# one-month label is evaluated over a slightly shorter stretch than the one-day label.
-# Beside the average, the second panel shows it divided by how much it varies from fold
-# to fold, which separates a small agreement that repeats from a larger one that came
-# out of one window.
+# 上方所有结果都针对下一交易周期收益。本案例还声明了一周和一个月期前向收益标签；特征能保持信息量多久，决定了根据该特征建立的仓位可以持有多久。若特征只与明日排序一致，而之后不再一致，它支持的策略就只能每日再平衡，并每天支付点差。
+#
+# 每个标签都会按自身预测期在留出集之前留出间隙，因此一个月期标签的评估区间略短于单日期标签。第二个面板还将均值除以它在各折之间的变化幅度；这样可以区分跨折重复出现的小幅一致性与仅在一个窗口中出现的较大一致性。
 
 
 # %%
 def build_horizon_panel(label_name: str) -> pl.DataFrame:
-    """Join the validation rows to one declared label, with that label's own end gap."""
+    """将验证行与一个已声明标签连接，并留出该标签自身的末端间隙。"""
     label_frame = pl.read_parquet(CASE_DIR / "labels" / f"{label_name}.parquet")
     panel = (
         validation_rows(fold_windows(LABEL_BUFFERS[label_name]))
@@ -1210,38 +1070,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Is the Relationship the Shape a Ranking Strategy Needs?
+# <a id="5-is-the-relationship-the-shape-a-ranking-strategy-needs"></a>
 #
-# A rank correlation is one number and it hides the shape behind it. A column can agree
-# with tomorrow's ordering because the top few pairs do well and the rest are noise, or
-# because the relationship reverses in the middle, and both look the same as an average.
-# A strategy that goes long the top bucket and short the bottom one needs the mean
-# return to climb across the buckets, not just to differ at the ends.
+# ## 5. 这种关系是否符合排序策略所需的形状？
 #
-# So on each session the pairs are sorted by the column and split into five buckets, and
-# the returns they went on to earn are averaged inside each bucket on that session. Those
-# session averages are then averaged across sessions, so every session counts once. That
-# is what a book rebalanced each session earns, and it is the unit the rank correlation
-# above already uses, so the two are comparable rather than merely adjacent.
+# 秩相关只是一个数值，会隐藏其背后的形状。特征列与明日排序一致，可能是因为头部几个货币对表现较好、其余都是噪声，也可能是因为关系在中间位置发生反转；这两种情况的平均值看起来都一样。一个做多最高分组、做空最低分组的策略，需要平均收益随着分组上升，而不只是两端有差异。
 #
-# The bucket edges are cut **within** each session, from that session's twenty values
-# alone. The natural instinct is to cut them once over the whole sample, and it is worth
-# naming because it fails without any sign of failing: bucket edges taken over the whole
-# sample are set by every other session's levels, so on a calm week every pair lands in
-# the low buckets and the profile then describes when the market was volatile rather than
-# which pairs ranked highest.
+# 因此，每个交易周期都会按特征列为货币对排序，并分成五组；然后计算该周期内每组所对应后续收益的平均值。最后再对交易周期取平均，使每个交易周期权重相同。这对应于每个交易周期再平衡的投资组合收益，也是上方秩相关使用的统计单位，因此二者具有可比性，而非仅仅放在一起展示。
 #
-# A session enters the profile on the same two terms it enters the correlation on: enough
-# pairs quoting both the column and the return to be worth ranking, and enough such
-# sessions behind the column to average over. Building the two on different sets would
-# leave a column whose score and whose shape describe different weeks.
+# 分组边界在**每个交易周期内**确定，只依据该周期的 20 个数值。人们很自然会想在全样本上一次性确定边界，这一点值得明确指出，因为这种做法会在毫无异常迹象的情况下失效：基于全样本水平确定的分组边界受其他所有交易周期影响，因此在平静的一周里，每个货币对都可能落入较低分组。这样得到的剖面描述的是市场何时波动，而不是哪些货币对排名更高。
 #
-# The rank correlation between bucket number and bucket mean summarizes how close the
-# profile is to a staircase. It is computed for every scored column and recorded in the
-# ledger beside that column's decision, while the panels below draw the few with the
-# largest average agreement. The triage rule does not read the score, because a shape
-# that is not a staircase is a reason to model a column differently rather than to drop
-# it.
+# 某交易周期只有满足与相关性计算相同的两项条件，才会进入剖面：有足够多的货币对同时具备特征值和收益值，值得进行排序；并且该特征列有足够多的此类交易周期可用于取平均。若两项分析使用不同的数据集合，特征得分和形状就会描述不同的周。
+#
+# 分组编号与组内平均收益之间的秩相关，概括了剖面接近阶梯形的程度。每个通过前置筛查的特征列都会计算该值，并记录到其决策对应的登记表；下方图表只绘制平均一致性最大的少数列。分组形状得分不参与分流规则，因为不呈阶梯形的特征列可能需要采用不同的建模方式，而非将其删除。
 
 # %%
 monotonicity_scores = {}
@@ -1304,7 +1145,7 @@ if quantile_spreads:
         height=280 * figure_rows,
         width=1000,
     )
-    # One shared y range, so a weak profile cannot be rescaled to look like a strong one.
+    # 共用同一纵轴范围，避免较弱的剖面被重新缩放后看起来像较强的剖面。
     span = max(abs(value) for feature in features_to_show for value in quantile_spreads[feature])
     fig.update_yaxes(range=[-1.1 * span, 1.1 * span], tickformat=".0e")
     for row in range(1, figure_rows + 1):
@@ -1320,34 +1161,17 @@ if quantile_spreads:
     )
 
 # %% [markdown]
-# ## 6. How Much of This Is the Same Evidence Counted Twice?
+# <a id="6-how-much-of-this-is-the-same-evidence-counted-twice"></a>
 #
-# The family table at the top showed several ideas measured over four or five trailing
-# windows each. Two such columns can agree so closely on how they order the pairs that a
-# model gains nothing from having both, and the multiplicity adjustment in part 4 has
-# already paid for testing both as if they were separate questions.
+# ## 6. 其中有多少是对同一证据的重复计数？
 #
-# The measurement is the rank correlation between every pair of columns, taken over a
-# sample of the validation sessions rather than all of them, which is enough for an
-# ordering this coarse. Pairs above the cut are shown ranked, which stays readable at
-# fifty-odd column names where a full matrix does not.
+# 上方的特征族表显示，有几种思路分别在四、五个历史回看窗口上测量。两列特征可能对货币对给出几乎相同的排序，使模型同时拥有它们也不会获得额外信息；第 4 部分的多重检验校正已经将它们作为两个独立问题进行了检验。
 #
-# Columns linked by such a pair form a group, following the links transitively: if A
-# agrees with B and B with C, all three are one piece of evidence even where A and C were
-# never compared directly. One column in each group stands for it, chosen by the largest
-# median fold agreement and, where those tie, the steadiest across folds. Standing for a
-# group promotes nothing - that column still has to earn its own decision below, and a
-# group whose representative fails contributed nothing.
+# 这里测量的是验证期样本中每一对特征列之间的秩相关，而非使用所有验证期交易周期。对于这种粗粒度排序，抽取部分交易周期就已足够。相关系数超过阈值的列对会按相关性排序展示；当列名达到五十余个时，完整矩阵难以阅读，这种方式仍然清楚。
 #
-# What to watch for in the group table is a single group swallowing most of the matrix.
-# Linking transitively at one threshold chains: a column sitting just above the cut
-# against its neighbour, which sits just above the cut against the next, ends up in the
-# same group as something it has almost nothing in common with. The `weakest_link` column
-# is how far that went - it is the smallest correlation holding the group together, and
-# when it sits at the cut while the group holds most of the columns, the group is an
-# artefact of chaining rather than a claim that those columns are interchangeable. That
-# is why the grouping is reported here and used to drop nothing.
-
+# 若某些列对形成关联，它们会按传递关系构成一个组：如果 A 与 B 一致、B 与 C 一致，即使没有直接比较 A 和 C，三者也会被视为同一证据。每组选择一列代表，优先选择各折一致性中位数最大者；若并列，则选择跨折最稳定的一列。代表某个组并不会自动提升该列——它仍须在下方通过自身检验，代表未通过的组也没有贡献。
+#
+# 查看分组表时，要注意是否有一个组吞并矩阵中的大多数列。在单一阈值下按传递关系分组会产生链式效应：某列仅略高于阈值而与相邻列关联，相邻列又仅略高于阈值而与下一列关联，最终它会与几乎毫无共同点的列落入同一组。`weakest_link` 列表示这一效应有多严重：它是维持组内关联的最小相关系数；若组包含大部分列，且该值就在阈值附近，则该组是链式效应造成的假象，而非这些列可以互换的证据。因此此处仅报告分组，不用它删除任何列。
 
 # %%
 sample_step = max(1, n_dates // 200)
@@ -1378,17 +1202,16 @@ print(
 )
 
 # %% [markdown]
-# ### Which Column Stands for Its Group
+# <a id="which-column-stands-for-its-group"></a>
 #
-# The pairs above are collapsed into groups first, then one column per group is chosen.
-# A column with no fold summary - one that was screened out before the folds were
-# computed - cannot be compared on the criterion, so it is ranked last within its group
-# rather than removed from it.
+# ### 哪一列代表其所在的组
+#
+# 先根据上方的特征列对将其合并为组，再为每组选择一列。没有折汇总结果的列——即在计算各折结果前就被筛除的列——无法按该标准进行比较，因此会在本组内排在最后，而不会从组中删除。
 
 
 # %%
 def cluster_key(feature: str) -> tuple[float, float]:
-    """Rank within a group: largest median fold agreement, then steadiest across folds."""
+    """组内排序：先看各折一致性中位数，再看跨折稳定性。"""
     stats = fold_stats.get(feature)
     if not stats:
         return (-1.0, 0.0)
@@ -1400,7 +1223,7 @@ component_of: dict[str, str] = {feature: feature for feature in evaluable_featur
 
 
 def root(feature: str) -> str:
-    """Label of the group a column currently sits in, following the links transitively."""
+    """沿关联关系传递追踪，返回该列当前所属组的标签。"""
     while component_of[feature] != feature:
         component_of[feature] = component_of[component_of[feature]]
         feature = component_of[feature]
@@ -1453,7 +1276,7 @@ if group_rows:
 
 # %%
 def pair_label(pair: dict) -> str:
-    """Name both members, marking whichever of them stands for their group."""
+    """命名列对中的两个成员，并标记其中代表其所在组的成员。"""
     return " / ".join(
         f"{member}*" if representative[member] == member else member
         for member in (pair["left"], pair["right"])
@@ -1501,28 +1324,17 @@ if high_correlation_pairs:
     )
 
 # %% [markdown]
-# ## 7. One Decision per Column
+# <a id="7-one-decision-per-column"></a>
 #
-# The output of this stage is not a shortlist. It is a decision per column with the
-# evidence attached, in the book's three categories.
+# ## 7. 每列一项决策
 #
-# - `PROCEED`: worth carrying into multivariate work. It is not a model-selection
-#   decision, and it says nothing about whether the column ends up in a trained model.
-# - `REVISE`: nothing usable was found by this test, and this test is narrow. A column
-#   that describes the market rather than the pairs lands here, and so does one whose
-#   effect only appears alongside another column, because a one-at-a-time rank
-#   correlation cannot see either.
-# - `STOP`: the column failed a screen in part 2. Nothing was measured on it because
-#   nothing measured on it would mean anything.
+# 本阶段的输出不是候选清单，而是对每列作出的决策及其证据，分为书中提出的三类。
 #
-# Two routes lead to `PROCEED`, and the ledger records which one a column took. The
-# first is a confirmation: the column cleared the false-discovery adjustment over the
-# declared search. The second is a search rather than a confirmation, in the sense of
-# book Section 7.4: it promotes on agreeing in most folds and on being larger than the
-# effect-size floor, and it exists so that a twenty-pair cross-section, where almost
-# nothing clears a multiplicity adjustment, does not leave the next stage with nothing
-# to model. A column promoted that way has not been confirmed by anything, and the
-# `note` column in the ledger is what lets a reader tell the two apart.
+# - `PROCEED`：值得带入多变量分析。这不是模型选择决策，也不表示该列最终会进入训练出的模型。
+# - `REVISE`：此项检验没有发现可用结果，而且检验范围有限。描述市场整体而非货币对的列会归入此类；只有与其他列共同出现时才显效的特征也会归入此类，因为逐列检验的秩相关无法发现这两种情况。
+# - `STOP`：该列未通过第 2 部分的一项筛查。没有对它进行测量，因为测量结果不具备解释意义。
+#
+# 有两种路径会得出 `PROCEED`，登记表会记录每列采用的是哪一种。第一种是确认路径：该列通过了针对已声明搜索集合的假发现校正。第二种是探索路径，而非确认路径，具体对应书中第 7.4 节：当某列在大多数折中方向一致，且效应量高于设定下限时就予以提升。采用这一路径，是为了避免 20 个货币对组成的横截面几乎没有特征能通过多重检验调整，导致下一阶段无内容可建模。以此路径提升的列并未经过任何结果确认；登记表的 `note` 列可帮助读者区分这两种路径。
 
 # %%
 fdr_significant = set(eval_summary.filter(pl.col("fdr_sig"))["feature"].to_list())
@@ -1545,13 +1357,11 @@ for feature in all_feature_cols:
         triage[feature] = ("REVISE", "weak_standalone_association")
 
 # %% [markdown]
-# ### Write the Ledger
+# <a id="write-the-ledger"></a>
 #
-# The ledger keeps every quantity the decision rested on, not just the decision: the
-# average agreement and its Newey-West t-statistic, the adjusted p-value, which way the
-# column pointed and in how many folds, the shape score, and the two part-2 screens. A
-# reader who disagrees with the rule can re-derive a different one from the same file
-# without re-running anything.
+# ### 写入登记表
+#
+# 登记表会保留作出决策所依据的全部数值，而不只保留决策本身：平均一致性及其 Newey-West t 统计量、校正后 p 值、特征列的排序方向及其在多少折中保持该方向、形状得分，以及第 2 部分的两项筛查结果。若读者不同意当前规则，可以直接基于同一文件推导另一套规则，无须重新运行。
 
 # %%
 ledger_rows = []
@@ -1592,47 +1402,24 @@ with pl.Config(tbl_rows=decision_table.height):
     display(decision_table)
 
 # %% [markdown] tags=["results"]
-# The ledger records 27 PROCEED, 32 REVISE and 4 STOP decisions over the 63 columns.
-# Every one of the 27 came through the exploration route, so nothing in this case study
-# advances on a confirmed association, and the next stage starts from a set of
-# candidates rather than from findings.
+# 63 列中有 27 列被标记为 PROCEED，32 列为 REVISE，4 列为 STOP。27 个 PROCEED 全部来自探索路径，因此本案例没有任何特征因已确认的关联而晋级；下一阶段拿到的是候选特征，而非研究发现。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# Testing a column one at a time answers whether it carries information about the label
-# on its own. It answers nothing about whether a model built on several of them trades,
-# and the two questions come apart often enough that the second is asked separately in
-# every case study in the book.
+# ## 要点总结
 #
-# What transfers to a reader's own data is the order the steps run in, and the reason
-# each one comes where it does.
+# 逐列检验回答的是某个特征本身是否包含与标签相关的信息。它不回答基于多列训练的模型是否能交易；这两个问题经常得出不同答案，因此本书的每个案例都要单独回答第二个问题。
 #
-# 1. Close the gap in front of the holdout before measuring anything, sized to the
-#    label's own horizon, so that no diagnostic has read a price the final measurement
-#    is supposed to see for the first time.
-# 2. Throw out the columns that are mostly empty or mostly unchanged first. They are
-#    cheap to detect and they produce p-values that look exactly like the others.
-# 3. Compute the agreement one decision time at a time and average the series. Let an
-#    estimator that allows for one session resembling the next put the interval around
-#    the average, rather than assuming the sessions are independent.
-# 4. Ask whether the folds agreed before believing the average, and score agreement
-#    against the column's own direction so an inverse ranking is not disqualified for
-#    being inverse.
-# 5. Declare the search before reading a p-value out of it, and adjust over the whole
-#    declared set.
-# 6. Record a decision per column with the evidence behind it, rather than a shortlist.
-#    A shortlist discards the reasons, and the reasons are what the next stage needs.
+# 对读者自身数据同样适用的是步骤的执行顺序，以及每一步安排在此处的原因。
 #
-# Three limits travel with the result. A rank correlation reads only a relationship that
-# runs one way throughout, so a column that matters through an interaction with another,
-# or only past a threshold, is invisible here and lands in `REVISE` rather than `STOP`.
-# The exploration route promotes on steadiness and size rather than on significance, so
-# a `PROCEED` that came through it is a candidate and not a finding. And with twenty
-# pairs, one session's agreement is estimated from twenty observations, so the daily
-# series is noisy by construction and its average needs the whole span to say anything -
-# which is why the fold-by-fold view is not optional here.
+# 1. 在测量前封住留出集之前的间隙，并按标签预测期设置间隙，避免任何诊断提前读取最终测量本该首次读取的价格。
+# 2. 先剔除大多为空或大多保持不变的特征列。它们容易识别，而且会产生看起来与其他 p 值完全相同的结果。
+# 3. 在每个决策时点分别计算一致性，再对序列取平均。用能够容许相邻交易周期相似的估计方法为均值构造区间，而不是假设交易周期彼此独立。
+# 4. 相信总体均值前，先检查各折是否一致；一致性方向要与特征列自身的整体方向比较，避免仅因为是反向排序而否定它。
+# 5. 先声明要搜索的集合，再查看其中的 p 值，并对整个已声明集合进行校正。
+# 6. 为每列记录一项决策及其证据，而非只给出候选清单。清单会丢掉理由，而下一阶段需要这些理由。
 #
-# **Next**: `06_linear.py` fits the first models that read several columns at once. It
-# takes the same feature matrix rather than the decisions recorded here: the ledger says
-# what a one-at-a-time test found, and it does not gate what a model may use.
+# 结果有三项局限。秩相关只能识别方向始终一致的关系，因此与另一列交互后才有效、或仅在超过某个阈值后才有效的特征在此不可见，会归入 `REVISE` 而非 `STOP`。探索路径依据稳定性和效应大小提升特征，而非显著性；经该路径获得 `PROCEED` 的列只是候选，而非研究发现。对于 20 个货币对，每个交易周期的一致性只根据 20 个观测估计，因此日度序列天然有噪声，需要使用完整样本跨度才能得出结论——这也是此处必须查看逐折表现的原因。
+#
+# **下一步**：`06_linear.py` 会拟合首批同时读取多列特征的模型。它会读取同一个特征矩阵，而非这里记录的决策：登记表说明逐列检验发现了什么，但不会限制模型可使用哪些特征。

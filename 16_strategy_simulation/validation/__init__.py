@@ -1,1 +1,1 @@
-"""Chapter 16 validation helpers for engine-parity notebooks."""
+"""第16章引擎一致性 notebook 使用的验证辅助工具。"""

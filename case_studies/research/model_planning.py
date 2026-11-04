@@ -65,7 +65,7 @@ class ModelPlan:
         name: str,
         supersedes: str | None = None,
     ) -> OfficialPopulation:
-        """Persist the complete canonical checkpoint population before execution."""
+        """在执行前持久化完整的规范检查点总体。"""
         from .population import OfficialPopulation
 
         if self.execution_tier is not ExecutionTier.CANONICAL:
@@ -171,7 +171,7 @@ def _planned_members(spec: dict[str, Any]) -> tuple[PlannedModel, ...]:
 def plan_models(
     study: Study, *, requests: tuple[ModelRequest, ...] | list[ModelRequest]
 ) -> ModelPlan:
-    """Resolve every training and checkpoint identity without fitting a model."""
+    """解析全部训练身份和检查点身份，不拟合模型。"""
     submitted = tuple(requests)
     if not submitted:
         raise ValueError("plan_models requires at least one request")
@@ -239,16 +239,14 @@ def plan_models(
 
 
 def configured_model_menu(case_study: str, *, labels: Iterable[str] | None = None) -> pl.DataFrame:
-    """Return every predictive model a case study's published YAML menus declare.
+    """返回案例研究已发布的 YAML 菜单中声明的所有预测模型。
 
-    One row per ``(family, label, config_name)``. A family counts as predictive
-    when a shared model adapter answers to its name, so a declared entry like
-    ``causal_dml`` is absent by that rule rather than by a hand-kept list that
-    goes stale as adapters are added.
+    每个 ``(family, label, config_name)`` 对应一行。若共享模型适配器能够按名称识别某个模型族，该模型族就计为
+    预测模型。因此，像 ``causal_dml`` 这样的已声明条目会按此规则排除，而不是依靠一份会随着适配器增加而过时的
+    手工维护列表。
 
-    A label whose menu omits the family is skipped, not refused: most case
-    studies declare linear and gbm on classification labels and the remaining
-    families only on the return labels.
+    若某标签的菜单未列出某个模型族，则跳过该标签，而不是拒绝它：大多数案例研究只在分类标签上声明 linear 和 gbm，
+    其他模型族则只在收益标签上声明。
     """
     from utils.artifact_specs import load_setup_config
     from utils.modeling import load_configs
@@ -257,10 +255,8 @@ def configured_model_menu(case_study: str, *, labels: Iterable[str] | None = Non
     declared = setup.get("labels") or {}
     primary = declared.get("primary")
     if not primary:
-        # load_setup_config returns {} for a path that does not resolve - an
-        # ML4T_OUTPUT_DIR redirect that was never seeded, most often - and
-        # str(None) would carry that on as the literal label "None", reporting an
-        # unreadable config as a case study that declares no models.
+        # 对无法解析的路径，load_setup_config 会返回 {}；这通常是因为 ML4T_OUTPUT_DIR 重定向从未初始化。
+        # 若将其转成字符串，str(None) 会成为字面标签 "None"，从而把无法读取的配置报告为未声明任何模型的案例研究。
         raise ValueError(f"{case_study}: setup.yaml declares no primary label, or was unreadable")
     published = (str(primary), *(str(v) for v in declared.get("variants") or []))
     selected = tuple(labels) if labels is not None else published
@@ -274,8 +270,7 @@ def configured_model_menu(case_study: str, *, labels: Iterable[str] | None = Non
     for label in selected:
         menu_path = case_dir / "config" / "training" / f"{label}.yaml"
         if not menu_path.is_file():
-            # A published label with no menu file is a broken config, not a label
-            # that declares nothing; only a family the menu omits is skipped.
+            # 已发布标签缺少菜单文件表示配置有误，并不表示该标签没有声明任何模型；只有菜单未列出的模型族才会跳过。
             raise ValueError(f"{case_study}: {label} is published but has no {menu_path.name}")
         menu = yaml.safe_load(menu_path.read_text()) or {}
         for family in menu:
@@ -292,11 +287,9 @@ def configured_model_menu(case_study: str, *, labels: Iterable[str] | None = Non
     if not rows:
         raise ValueError(f"{case_study}: no predictive model is declared for {list(selected)}")
     menu_frame = pl.DataFrame(rows)
-    # Deduplicating here would hide a menu that lists one configuration twice, and the caller
-    # cannot see it afterwards: the frame that reaches a test has already been collapsed, so an
-    # assertion about duplicates there can never fail. A repeated entry is a config defect - it
-    # says the same model twice and means the reader is told the grid is wider than it is - so it
-    # is refused where it is readable rather than smoothed over.
+    # 在这里去重会掩盖菜单重复列出同一配置的问题，调用方之后也看不到重复项：传到测试的表格已被折叠，
+    # 因此在那里检查重复项的断言永远不会失败。重复条目属于配置缺陷：同一模型被列出两次，会让读者误以为网格
+    # 比实际更大。因此，应在仍能看到重复项的位置拒绝该配置，而不是将其平滑处理掉。
     duplicates = (
         menu_frame.group_by("family", "label", "config_name")
         .len()
@@ -318,24 +311,19 @@ def require_declared_menu_coverage(
     case_study: str,
     unfitted: dict[tuple[str, str], str] | None = None,
 ) -> pl.DataFrame:
-    """Fail unless a population covers every declared model on every label declaring it.
+    """若某个总体未覆盖每个标签所声明的全部模型，则报错。
 
-    Comparing counts passes a population of the right height built on the wrong
-    labels, which is how a single-label plan of full menu length slips through, so
-    this compares ``(family, label, config_name)`` and names what is absent.
+    只比较数量，会让行数正确但标签错误的总体通过检查；单标签计划只要菜单长度相同，就可能蒙混过关。因此，
+    此处比较 ``(family, label, config_name)``，并指出缺少的条目。
 
-    Each notebook's own completeness check is scoped to the configurations it
-    requests, so it cannot see a member that no notebook requests at all. This is
-    the check that can, and it belongs wherever the families reassemble - model
-    analysis - rather than in any one execution notebook.
+    每个 Notebook 自己的完整性检查只针对它请求的配置，因此看不到任何 Notebook 都没有请求的成员。此检查能够
+    发现这类遗漏，应放在模型族重新汇总的模型分析环节，而不是某个执行 Notebook 中。
 
-    ``unfitted`` maps a ``(family, config_name)`` the case study declares but no
-    notebook fits to the reason. It applies to every label declaring that model
-    rather than enumerating triples, and an entry matching nothing raises: a stale
-    exclusion outlives the gap it describes and hides the next one.
+    ``unfitted`` 将案例研究声明但没有任何 Notebook 拟合的 ``(family, config_name)`` 映射到原因。它适用于声明了
+    该模型的每个标签，无需逐个列出三元组。若某项排除条目没有匹配任何内容，就会报错：过期的排除项会在它描述的
+    缺口消失后继续存在，并掩盖下一个缺口。
 
-    Returns the excluded rows with their reasons, so a notebook can display what it
-    is knowingly missing instead of the reader having to trust that it is nothing.
+    返回被排除的行及其原因，以便 Notebook 显示它有意缺少哪些内容，而不是让读者只能相信并无遗漏。
     """
     identity = ["family", "label", "config_name"]
     missing_columns = set(identity) - set(produced.columns)

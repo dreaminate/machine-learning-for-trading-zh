@@ -14,142 +14,140 @@
 # ---
 
 # %% [markdown]
-# # SEC XBRL Fundamentals
+# <a id="sec-xbrl-fundamentals"></a>
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
+# # SEC XBRL 基本面数据
 #
-# **Section Reference**: Section 4.1 (The Point-in-Time Pipeline)
+# **第 4 章：基本面与另类数据**
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# **对应章节**：第 4.1 节（时点数据管线）
 #
-# A fundamental value has two dates. There is the period it describes, and there is the day the
-# filing carrying it reached the SEC. Between the two, nobody in the market knew the number. A
-# backtest that keys a fundamental to its period end is therefore trading on information it did
-# not have, and the error is invisible in the results: the strategy simply looks better than it
-# was.
+# <a id="purpose"></a>
 #
-# This notebook reads the quarterly panel that `data/equities/fundamentals/xbrl_download.py`
-# assembles from the SEC's XBRL Frames API, measures how far apart those two dates actually
-# are, and builds the query that respects the gap. Chapter 8 turns the panel into features.
+# ## 目的
 #
-# ## Learning Objectives
+# 每项基本面数值都对应两个日期：它所描述的报告期，以及载有该数值的申报文件到达 SEC 的日期。在这两个日期之间，市场
+# 无法获知该数值。因此，若回测按报告期末关联基本面数据，就会使用当时尚不可得的信息；这种错误在结果中并不明显，只会
+# 让策略看起来比实际表现更好。
 #
-# After completing this notebook, you will be able to:
+# 本 Notebook 读取 `data/equities/fundamentals/xbrl_download.py` 根据 SEC 的 XBRL Frames API 整理出的季度面板，衡量这两个
+# 日期之间的实际间隔，并构建能够遵守这一时差的查询。第 8 章会将该面板转化为特征。
 #
-# - Read a quarterly fundamentals panel that carries both the period a value describes and the
-#   date every value in that row was public.
-# - Measure how completely each reported concept covers the companies and quarters in a panel,
-#   and say why a concept is missing where it is.
-# - Measure the delay between a fiscal quarter's end and the date its row became public, and
-#   explain why a Frames-sourced panel is not point-in-time safe on its own.
-# - Write an as-of query that returns only what was public on a given date, filtering on the
-#   filing date and ranking on the period.
-# - Show what the same query returns when it filters on the period instead, and count the
-#   companies for which the two answers differ.
+# <a id="learning-objectives"></a>
 #
-# ## Why Direct API vs edgartools?
+# ## 学习目标
 #
-# The `02_sec_filing_explorer.py` notebook demonstrates using the edgartools library for
-# **individual company analysis**: exploring filings, extracting financial statements,
-# and parsing 13F holdings. edgartools is excellent for deep dives into specific companies.
+# 完成本 Notebook 后，你将能够：
 #
-# This notebook takes a different approach: **bulk data retrieval** using the SEC's
-# XBRL Frames API, which provides aggregated data across all filers in a single request.
-# This is more efficient for building cross-sectional fundamental datasets.
+# - 读取同时包含数值所描述期间及该行每项数值公开日期的季度基本面面板；
+# - 衡量面板中各报告概念覆盖了多少公司和季度，并说明概念缺失的原因；
+# - 衡量财政季度末到对应行公开日期之间的延迟，并说明仅使用 Frames 数据源的面板为何不具备时点正确性；
+# - 编写 as-of 查询，按申报日期筛选、按报告期排序，只返回指定日期前已公开的信息；
+# - 展示同一查询改按报告期筛选时的结果，并统计两种结果不同的公司数量。
 #
-# | Use Case | Best Tool |
+# <a id="why-direct-api-vs-edgartools"></a>
+#
+# ## 为什么直接使用 API，而不是 edgartools？
+#
+# `02_sec_filing_explorer.py` 演示如何使用 edgartools 进行 **单公司分析**：检查申报、
+# 抽取财务报表并解析 13F 持仓。edgartools 很适合深入研究特定公司。
+#
+# 本 Notebook 采用另一种方法：使用 SEC XBRL Frames API **批量获取数据**。该 API 可在
+# 单次请求中提供全部申报人的聚合数据，更适合构建横截面基本面数据集。
+#
+# | 用途 | 最佳工具 |
 # |----------|-----------|
-# | Analyze a single company's filings | `02_sec_filing_explorer.py` |
-# | Build factor dataset for 20+ stocks | This notebook (XBRL Frames API) |
-# | Parse complex filing documents | `02_sec_filing_explorer.py` |
-# | Get quarterly aggregates across market | This notebook (XBRL Frames API) |
+# | 分析单家公司申报 | `02_sec_filing_explorer.py` |
+# | 为 20 只以上股票构建因子数据集 | 本 Notebook（XBRL Frames API） |
+# | 解析复杂申报文档 | `02_sec_filing_explorer.py` |
+# | 获取全市场季度聚合数据 | 本 Notebook（XBRL Frames API） |
 #
-# ## Point-in-Time (PIT) Correctness
+# <a id="point-in-time-pit-correctness"></a>
 #
-# **Critical**: Fundamental data for backtesting must reflect only information
-# available at each historical date. Using fiscal quarter end dates causes
-# look-ahead bias because filings are released 30-60 days later.
+# ## 时点正确性（PIT）
 #
-# The downloader joins **filing dates** from the SEC Submissions API onto the
-# XBRL frames so each row carries both `fiscal_quarter_end` (valid time) and
-# `announcement_date` (knowledge time):
+# **关键要求**：用于回测的基本面数据必须只反映每个历史日期当时可用的信息。使用财政季度末作为可用日期会造成前视偏差，
+# 因为申报要到 30–60 天后才发布。
 #
-# | Date Type | Usage |
+# 下载器将 SEC Submissions API 中的申报日期连接到 XBRL frame，使每行同时包含
+# `fiscal_quarter_end`（有效时间）和 `announcement_date`（知识时间）：
+#
+# | 日期类型 | 用途 |
 # |-----------|-------|
-# | `fiscal_quarter_end` | Period the data describes (e.g., 2024-03-31) |
-# | `announcement_date` | When SEC filing was submitted (e.g., 2024-05-02) |
+# | `fiscal_quarter_end` | 数据描述的期间，例如 2024-03-31 |
+# | `announcement_date` | SEC 申报提交日期，例如 2024-05-02 |
 #
-# For backtesting, use `announcement_date` as the point when data becomes available.
+# 回测时，应把 `announcement_date` 作为数据开始可用的时间。
 #
-# A row is filled from several Frames calls, and its facts can come from different filings, so
-# `announcement_date` is the filing date of the **last** fact the row carries - the date on
-# which everything in it was public. Dating the row any earlier would hand a backtest a number
-# before it existed.
+# 一行数据由多次 Frames 调用填充，其中的事实可能来自不同申报文件，因此 `announcement_date` 是该行所含**最后一项**
+# 事实的申报日期，也就是行内全部信息都已公开的日期。若将该行日期设得更早，就会让回测使用当时尚不存在的数值。
 #
-# ## Data Sources
+# <a id="data-sources"></a>
 #
-# The downloader uses two free, public SEC EDGAR APIs (no vendor subscription):
+# ## 数据来源
 #
-# 1. **XBRL Frames API** — aggregated financial data across all filers:
+# 下载器使用两个免费的公开 SEC EDGAR API，无需供应商订阅：
+#
+# 1. **XBRL Frames API**：跨全部申报人的聚合财务数据：
 #    `https://data.sec.gov/api/xbrl/frames/{taxonomy}/{concept}/{unit}/{period}.json`
 #
-#    **CY vs FY Frames**: The API uses **CY** (calendar year) quarters, not fiscal year.
-#    This is intentional: CY frames provide cross-sectional snapshots where all companies
-#    report the same calendar period, enabling apples-to-apples comparisons.
-#    Companies with non-calendar fiscal years (e.g., MSFT ends June 30) have their
-#    data mapped to the appropriate CY quarter.
+#    **CY 与 FY Frame**：API 使用 **CY**（日历年）季度，而不是财年。
+#    这是有意设计：CY frame 提供横截面快照，使所有公司报告同一日历期间，便于同口径比较。
+#    非日历年结算的公司，例如 6 月 30 日年结的 MSFT，其数据会映射到适当的 CY 季度。
 #
-# 2. **Submissions API** — per-company filing metadata cached per CIK on first
-#    fetch so re-runs do not re-hit the endpoint:
+# 2. **Submissions API**：按公司获取申报元数据。首次获取后按 CIK 缓存，重复运行不会再次
+#    请求该接口：
 #    `https://data.sec.gov/submissions/CIK{cik}.json`
 #
-# ## Downloader
+# <a id="downloader"></a>
+#
+# ## 下载器
 #
 # ```bash
-# # 20 large-cap US equities × 2022-2024 × 11 standard concepts (~2-3 min)
+# # 20 只美国大盘股 × 2022-2024 × 11 个标准概念，约 2-3 分钟
 # uv run python data/equities/fundamentals/xbrl_download.py
 #
-# # Custom year range or CIK list
+# # 自定义年份范围或 CIK 列表
 # uv run python data/equities/fundamentals/xbrl_download.py --years 2020,2021,2022,2023,2024
 # uv run python data/equities/fundamentals/xbrl_download.py --ciks 320193
 # ```
 #
-# The loader raises `DataNotFoundError` with the exact command if the parquet
-# is missing — no hidden HTTP calls inside the notebook.
+# 如果 Parquet 文件缺失，加载器会抛出 `DataNotFoundError` 并给出准确命令；Notebook 内没有
+# 隐藏 HTTP 请求。
 #
-# ## Cross-References
+# <a id="cross-references"></a>
 #
-# - **Related**: [`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb) (individual company SEC filings)
-# - **Downstream**: `08_financial_features/04_fundamentals_macro_calendar.py` (factor engineering)
+# ## 交叉参考
+#
+# - **相关内容**：[`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb)（单家公司 SEC 申报）
+# - **下游内容**：`08_financial_features/04_fundamentals_macro_calendar.py`（因子工程）
 
 # %%
-"""SEC XBRL Fundamentals — analyze quarterly fundamentals from the canonical xbrl_download.py output."""
+"""检查 XBRL downloader 输出的季度基本面面板和双时间字段。"""
 
 import plotly.graph_objects as go
 import polars as pl
 
 from data import load_sec_xbrl_fundamentals
 
-# Importing utils.style registers and activates the ML4T Plotly template
+# 导入 utils.style 会注册并启用 ML4T Plotly 模板。
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# The as-of demonstration in Part 4 needs a date to be run for. Any date inside the panel's
-# range works. One falling shortly after a quarter end shows the widest gap between a query
-# that respects the filing date and one that does not, because that is the moment when the most
-# recent quarter has ended and has not yet been reported.
+# 第 4 部分的 as-of 演示需要指定一个模拟日期，面板日期范围内的任一天都可以。选择季度末后不久的日期，可以最明显地看出
+# 遵守和不遵守申报日期的查询之间的差异，因为此时最近一个季度已经结束，但申报尚未提交。
 
 # %% tags=["parameters"]
-AS_OF_DATE = "2023-06-30"  # the simulated date the Part 4 queries are run for
+AS_OF_DATE = "2023-06-30"  # 第 4 部分查询所用的模拟日期。
 
 # %% [markdown]
-# ## 1. Load the fundamentals panel
+# <a id="1-load-the-fundamentals-panel"></a>
 #
-# The downloader ships a default universe of twenty large-cap US equities with eleven standard
-# us-gaap concepts. Each row is one company and one fiscal quarter, and carries the period end,
-# the filing date, the accession number of the filing it came from, and the concepts that
-# company reported for that period.
+# ## 1. 加载基本面面板
+#
+# 下载器默认提供 20 只美国大盘股和 11 个标准 us-gaap 概念。每行对应一家公司在一个财政季度的记录，包含期间末、申报日期、
+# 来源申报的 accession number，以及该公司在该期间报告的概念。
 
 # %%
 fundamentals = load_sec_xbrl_fundamentals()
@@ -162,12 +160,12 @@ print(f"Latest period end:    {fundamentals['fiscal_quarter_end'].max()}")
 print(f"Columns:              {fundamentals.columns}")
 
 # %% [markdown]
-# ### What the panel holds
+# <a id="what-the-panel-holds"></a>
 #
-# Two views of the same rows, one for the balance sheet and one for the income and cash-flow
-# concepts, are enough to see the shape. `announcement_date` sits beside `fiscal_quarter_end`
-# in both, because every question in the rest of this notebook is about the distance between
-# them.
+# ### 面板包含哪些内容
+#
+# 查看同一批行的两个视图即可了解面板结构：一个展示资产负债表概念，另一个展示利润表和现金流量概念。两者都同时列出
+# `announcement_date` 和 `fiscal_quarter_end`，因为本 Notebook 后续关注的都是这两个日期之间的间隔。
 
 # %%
 balance_cols = [
@@ -186,12 +184,10 @@ balance_cols = [
 fundamentals.select(balance_cols).head(8)
 
 # %% [markdown]
-# `revenues` is sparse, and the reason is a taxonomy change rather than a gap in the data.
-# Accounting Standards Codification Topic 606, effective for most filers from 2018, replaced
-# the general revenue concept with one that names the source of the revenue, and large filers
-# now tag their top line as `RevenueFromContractWithCustomerExcludingAssessedTax`. The
-# downloader keeps that in its own column rather than folding it into `revenues`, so a null
-# here means "reported under a different concept", not "did not report".
+# `revenues` 较为稀疏，原因是分类体系发生变化，而非数据缺失。自 2018 年起，大多数申报人开始遵循会计准则编纂专题 606；
+# 该准则用标明收入来源的概念取代了通用收入概念，大型申报人现在会将主营收入标记为
+# `RevenueFromContractWithCustomerExcludingAssessedTax`。下载器将该概念保存在独立列中，不与 `revenues` 合并，因此此处
+# 的 null 表示“按另一概念报告”，而不是“没有报告”。
 
 # %%
 flow_cols = [
@@ -209,13 +205,13 @@ flow_cols = [
 fundamentals.select(flow_cols).head(8)
 
 # %% [markdown]
-# ## 2. Coverage
+# <a id="2-coverage"></a>
 #
-# Before anything is computed from a panel, it is worth knowing which cells of it are actually
-# filled. A concept missing for one company in one quarter is a null a feature will have to
-# handle; a concept missing for a whole industry is a signal that the industry tags it
-# differently, and no amount of imputation will recover it. The grid below counts the rows
-# carrying `assets` for each company and calendar quarter.
+# ## 2. 覆盖情况
+#
+# 对面板进行计算前，应先了解其中哪些单元格实际有值。某个概念在一家公司某季度缺失，会产生特征需要处理的 null；若整个
+# 行业都缺少该概念，则说明该行业采用了不同的标记方式，再多插补也无法补回。下方网格统计每家公司每个日历季度中包含
+# `assets` 的行数。
 
 # %%
 coverage_df = (
@@ -266,22 +262,20 @@ show_plotly_with_alt(
     "Heatmap of company against calendar quarter, shaded where total assets were reported and annotated with the number of filings in each cell. Almost every cell is filled, with a scattering of blanks and a few cells holding two filings.",
 )
 
-# The grid is keyed on calendar quarter, and a filer on a 52/53-week calendar can close two
-# fiscal periods inside one of them - AAPL and AMD both do in 2023Q3 - which is where a "2"
-# comes from. Those are two distinct periods, not two versions of one, so the cell is more
-# densely covered than its neighbours rather than doubly reported.
+# 该网格按日历季度为键；采用 52/53 周财年的申报人可能在同一日历季度内结束两个财政期间（AAPL 和 AMD 在 2023Q3 都出现
+# 这种情况），因此对应单元格的“2”表示两个不同期间，而非同一期间的两个版本。这意味着该单元格覆盖更密集，并非重复报告。
 total_cells = matrix.size
 filled_cells = int((matrix > 0).sum())
 print(f"Company-quarter cells: {total_cells}")
 print(f"Cells reporting total assets: {filled_cells} ({filled_cells / total_cells:.1%})")
 
 # %% [markdown]
-# ## 3. How stale a Frames panel is
+# <a id="3-how-stale-a-frames-panel-is"></a>
 #
-# The gap between a period end and the date the row became public decides how far a fundamental
-# has to be lagged before a backtest may use it. For a panel built from original filings that
-# gap is the statutory window - forty days for a large filer's 10-Q. This panel is not built
-# from original filings, and the measurement below is what that costs.
+# ## 3. Frames 面板的数据有多滞后
+#
+# 期间末到对应行公开日期之间的间隔，决定回测使用基本面数据前必须滞后的时间。若面板直接由原始申报文件构建，该间隔应
+# 符合法定申报窗口——大型申报人的 10-Q 为 40 天。此面板并非由原始申报文件构建，下方测量结果展示了这样做的代价。
 
 # %%
 filing_lag = (
@@ -297,22 +291,16 @@ filing_lag = (
 filing_lag.select("lag_days").describe()
 
 # %% [markdown]
-# Not one row is inside the statutory window. The minimum is over a year, where a large
-# filer's 10-Q is due within forty days of quarter end.
+# 没有一行处于法定申报窗口内。这里的最小滞后超过一年；大型申报人的 10-Q 本应在季度末后 40 天内提交。
 #
-# That is not a filing delay, it is what the Frames API returns. Frames answers with each fact
-# as it appears in the *latest* filing reporting the period, and for every quarter here at
-# least one concept - normally the income statement - has since been re-reported in a
-# comparative filed a year later. The row carries that restated figure, so the row was not
-# public until that comparative was filed, and dating it by the last of its filings is the only
-# honest answer. Dating it by the earliest instead would publish a restated number under the
-# original's date, which is exactly the lookahead Figure 4.1 of the chapter illustrates.
+# 这不是申报延迟，而是 Frames API 的返回方式。Frames 对每个期间返回其*最新*申报中的事实；此处每个季度至少有一个概念
+#（通常是利润表）后来在一年后的比较报表中重新申报。该行采用的是重述后的数值，因此只有在比较报表提交后，这行数据才
+# 公开。用最后一份相关申报的日期标记该行才是正确做法；若用最早日期，就会把重述后的数值错误地放到原始日期下，这正是
+# 本章图 4.1 展示的前视偏差。
 #
-# This is the chapter's point about Frames made concrete: it is built for cross-sectional
-# snapshots and prototyping, and it is not point-in-time safe on its own. A panel that has to
-# answer "what was known on this date" has to be reconstructed from filing-level records, where
-# each fact keeps the value and the date of the filing that first reported it. The histogram
-# shows the shape of the cost: one late cluster, not a statutory window with a tail.
+# 这具体展示了本章对 Frames 的判断：它适合制作横截面快照和原型，本身并不具备时点正确性。若要回答“某日当时已知什么”，
+# 就必须从申报级记录重建面板，让每项事实保留其数值和首次报告该事实的申报日期。直方图展示了这种代价的分布形态：数据
+# 集中在一段很晚的时间，而不是围绕法定窗口形成带尾部的分布。
 
 # %%
 lags = filing_lag["lag_days"].to_list()
@@ -346,40 +334,35 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Querying two time dimensions at once
+# <a id="4-querying-two-time-dimensions-at-once"></a>
 #
-# A panel carrying both dates is **bitemporal**: each row has a *valid time*, the period the
-# fact describes, and a *knowledge time*, the date the fact became public. Here they are
-# `fiscal_quarter_end` and `announcement_date`.
+# ## 4. 同时查询两个时间维度
 #
-# The two decide different things, and the whole correctness of an as-of query is in keeping
-# them apart. Knowledge time decides **admissibility**: a row may be used only if the market
-# already knew it on the date being simulated. Valid time decides **recency**: among the rows
-# that pass, the one describing the most recent period is the one to carry forward.
+# 同时包含两个日期的面板具有**双时态**属性：每行有一个*有效时间*，表示事实所描述的期间；还有一个*知识时间*，表示事实
+# 公开的日期。这里两者分别是 `fiscal_quarter_end` 和 `announcement_date`。
 #
-# Conflating them fails in both directions. Filtering on valid time admits quarters that had
-# ended but had not been filed, which is the classic lookahead. Sorting on knowledge time
-# returns the most recently *announced* row rather than the most recent *quarter*, so a
-# quarter dated by a late comparative walks the answer backwards in fiscal time - and Part 3
-# says that is every row in this panel rather than an edge case. Filter on
-# `announcement_date`; rank on `fiscal_quarter_end`.
+# 两个时间维度决定不同事项；as-of 查询正确与否，关键在于将它们分开处理。知识时间决定**可用性**：只有模拟日期当时市场
+# 已经知道的信息才能使用。有效时间决定**新近性**：在符合条件的行中，应使用描述最近期间的那一行。
+#
+# 混用两者会在两个方向上出错。按有效时间筛选，会纳入已经结束但尚未提交的季度，这是典型的前视偏差。按知识时间排序，
+# 会返回最近*公布*的行，而不是最近的*季度*；因此，若一个季度的日期由较晚提交的比较报表确定，查询结果就会沿财务时间
+# 倒退。第 3 部分表明，这在本面板中是每一行都会遇到的问题，而非个别例外。应按 `announcement_date` 筛选，再按
+# `fiscal_quarter_end` 排序。
 
 
 # %%
 def query_fundamentals_as_of(df: pl.DataFrame, as_of_date: str) -> pl.DataFrame:
-    """Return latest known fundamentals as of a specific date (PIT-correct).
+    """返回截至指定日期已知的最新基本面数据（符合时点要求）。
 
-    Admissibility is set by `announcement_date` (what the market knew); recency is set
-    by `fiscal_quarter_end` (which period the fact describes).
+    可用性由 `announcement_date` 决定（市场当时已知什么）；新近性由
+    `fiscal_quarter_end` 决定（该事实描述哪个期间）。
     """
     query_date = pl.lit(as_of_date).str.to_date()
     return (
         df.filter(pl.col("announcement_date") <= query_date)
-        # The panel holds one row per company-quarter, so this sort makes the choice
-        # deterministic rather than breaking a tie between versions. A Frames-sourced
-        # panel carries only the latest filed value for a period and cannot show what
-        # that period said before a restatement; reconstructing the earlier version
-        # needs the companyfacts API, which returns every filing of every fact.
+        # 面板每家公司每季度只有一行，因此这次排序可以确定地选择一行，而不会在多个版本之间打破平局。Frames 面板只保留每个
+        # 期间最新申报的数值，无法还原重述前的版本；如需重建早期版本，必须使用 companyfacts API，它会返回每项事实的全部
+        # 申报记录。
         .sort(["symbol", "fiscal_quarter_end", "announcement_date"])
         .group_by("symbol", maintain_order=True)
         .last()
@@ -387,9 +370,8 @@ def query_fundamentals_as_of(df: pl.DataFrame, as_of_date: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# A row with no `announcement_date` has no knowledge time, so it can never be shown to
-# be admissible and the filter drops it. That is the right call, but a silent one: the
-# coverage it costs is worth stating out loud before relying on the panel.
+# 没有 `announcement_date` 的行没有知识时间，因此无法证明其在模拟日期前已公开，筛选时会将其排除。这一处理是正确的，
+# 但排除是静默发生的；依赖面板前应先说明它造成的覆盖损失。
 
 # %%
 n_null = fundamentals["announcement_date"].is_null().sum()
@@ -398,19 +380,19 @@ print(f"Share of the panel never admissible to an as-of query: {n_null / fundame
 
 
 # %% [markdown]
-# ### Demonstration: Correct vs Incorrect Queries
+# <a id="demonstration-correct-vs-incorrect-queries"></a>
 #
-# Both queries below run on the rows that carry a knowledge time. Restricting the
-# comparison to a single universe is what makes it a clean read on lookahead bias: if
-# the correct query dropped the null-`announcement_date` rows and the lookahead one kept
-# them, the mismatch count would mix the coverage gap into the answer.
+# ### 示例：正确与错误的查询
+#
+# 下方两个查询都只处理包含知识时间的行。将比较限定在同一股票范围内，才能单独观察前视偏差：若正确查询排除
+# `announcement_date` 为空的行，而前视查询保留它们，不匹配数量就会把覆盖缺口也混入结果。
 
 # %%
 pit_panel = fundamentals.filter(pl.col("announcement_date").is_not_null())
 print(f"As of {AS_OF_DATE}, the latest quarter known to the market for each symbol:")
 
 # %% [markdown]
-# **Correct** — filter on `announcement_date <= as_of`:
+# **正确做法**：筛选 `announcement_date <= as_of`。
 
 # %%
 known_correct = query_fundamentals_as_of(pit_panel, AS_OF_DATE)
@@ -422,8 +404,8 @@ cols = [
 known_correct.select(cols).head(5)
 
 # %% [markdown]
-# **Lookahead-biased** — filter on `fiscal_quarter_end <= as_of`. This includes
-# quarters whose filings hadn't been submitted yet on the as-of date:
+# 明显存在前视偏差的写法：只筛选 `fiscal_quarter_end <= as_of`。它可能纳入当时尚未提交的
+# 季度数据。
 
 # %%
 query_date = pl.lit(AS_OF_DATE).str.to_date()
@@ -436,14 +418,11 @@ known_wrong = (
 known_wrong.select(cols).head(5)
 
 # %% [markdown]
-# Comparing the two — every row here is a symbol the lookahead-biased approach
-# would have used a fresher quarter than was actually available.
+# 对比两种查询后可以看出：对这里的每个标的，带前视偏差的方法都会使用比当时实际可得数据更新的季度。
 #
-# The join has to start from the biased answer, not the correct one. A symbol can have
-# nothing admissible on this date at all, and an inner join from the correct side would
-# drop exactly those symbols - the ones where the bias is largest, because the biased
-# query picks a quarter for them that the market could not see any part of. Counting a
-# missing correct quarter as a mismatch is what keeps them in the total.
+# 合并必须从带偏差的查询结果开始，而不是从正确结果开始。某个标的在该日期可能没有任何符合条件的数据；若从正确结果执行
+# 内连接，就会恰好丢掉这些标的——它们的偏差最大，因为错误查询为其选取了市场当时完全看不到的季度数据。将“没有符合条件
+# 的季度”也计为不匹配，才能把这些标的保留在总数中。
 
 # %%
 correct_dates = known_correct.select(["symbol", "fiscal_quarter_end"]).rename(
@@ -464,29 +443,21 @@ print(f"  of those, {n_nothing_known} had nothing admissible on this date at all
 mismatches
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. The SEC's XBRL Frames API is enough to assemble a cross-sectional fundamentals panel with
-#    no vendor subscription. What it costs is that the panel arrives in the SEC's terms rather
-#    than a vendor's: calendar quarters, us-gaap concept names, and one row per fact as filed.
-# 2. A missing concept is usually a tagging difference rather than an absent disclosure.
-#    `revenues` is null for filers who tag their top line under the post-ASC-606 concept, so
-#    measure coverage per concept before treating a null as a gap, and read the pattern of the
-#    nulls before imputing anything.
-# 3. A Frames-sourced panel is not point-in-time safe, and measuring it says so: no row here
-#    is dated inside the statutory filing window, because Frames returns each fact as last
-#    filed and every quarter has at least one concept re-reported a year later. Frames is for
-#    cross-sectional snapshots and prototyping. A panel that must answer what was known on a
-#    date has to be reconstructed from filing-level records, where each fact keeps the value
-#    and the date of the filing that first reported it.
-# 4. An as-of query filters on knowledge time and ranks on valid time. Filtering on valid time
-#    admits quarters that had not been filed yet, which is lookahead. Ranking on knowledge time
-#    returns the most recently announced row rather than the most recent quarter, so it walks
-#    backwards in fiscal time every time a restatement lands. The comparison above counts the
-#    companies for which the two answers differ on one date.
-# 5. Knowledge time can be missing. A row with no filing date can never be shown to have been
-#    public, so an as-of query drops it - silently, unless the panel says how many rows that is.
-#    Report the gap rather than discovering it later as unexplained coverage loss.
-# 6. The downloader and the loader are the production interface. This notebook is the check
-#    that the panel is sound and the template for querying it; the feature engineering happens
-#    in `08_financial_features/04_fundamentals_macro_calendar.py`.
+# ## 小结
+#
+# 1. SEC 的 XBRL Frames API 足以构建横截面基本面面板，无需供应商订阅。代价是面板遵循 SEC 的口径，而非供应商口径：
+#    按日历季度组织，使用 us-gaap 概念名称，并且每条事实记录占一行。
+# 2. 概念缺失通常源于标记方式不同，而非没有披露。部分申报人使用 ASC 606 生效后的收入概念标记主营收入，因此
+#    `revenues` 会为空。将 null 视为缺口前，应先衡量各概念的覆盖率，并检查 null 的分布后再决定是否插补。
+# 3. Frames 数据源构建的面板不具备时点正确性；测量结果也证实了这一点：这里没有一行位于法定申报窗口内，因为 Frames
+#    返回每项事实的最新申报值，而且每个季度至少有一个概念在一年后被重新申报。Frames 适用于横截面快照和原型开发。若要
+#    回答某个日期当时已知什么，就必须从申报级记录重建面板，使每项事实都保留其数值及首次报告该事实的申报日期。
+# 4. as-of 查询按知识时间筛选，再按有效时间排序。按有效时间筛选会纳入尚未提交的季度，造成前视偏差。按知识时间排序则
+#    会返回最近公布的行，而非最新季度；每当发生重述，结果都会沿财务时间倒退。上方比较统计了在一个日期上两种查询结果
+#    不同的公司数量。
+# 5. 知识时间可能缺失。没有申报日期的行无法证明当时已公开，因此 as-of 查询会将其丢弃；若面板未报告丢弃行数，这一过程
+#    就是静默的。应明确报告缺口，避免之后把覆盖率下降误认为其他问题。
+# 6. 下载器和加载器是生产接口。本 Notebook 用于检查面板是否可靠，并提供查询模板；特征工程在
+#    `08_financial_features/04_fundamentals_macro_calendar.py` 中进行。

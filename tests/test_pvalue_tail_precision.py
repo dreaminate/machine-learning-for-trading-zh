@@ -1,23 +1,14 @@
-"""Tail p-values must stay positive and finite for extreme test statistics.
+"""对于极端检验统计量，尾部 p 值必须保持为正且有限。
 
-A two-tailed p-value written as ``2 * (1 - dist.cdf(abs(stat)))`` returns exactly
-``0.0`` once ``abs(stat)`` passes roughly 8.35, because ``cdf`` rounds to ``1.0``
-long before the tail mass underflows: the subtraction cancels every remaining
-significant digit. It is already wrong by 60% at 8.3. The survival function
-``dist.sf`` evaluates the tail directly and stays accurate to the smallest normal
-double::
+按 ``2 * (1 - dist.cdf(abs(stat)))`` 计算的双尾 p 值，在 ``abs(stat)`` 大约超过 8.35 后就会精确返回 ``0.0``，因为在尾部概率下溢之前，``cdf`` 早已舍入为 ``1.0``：相减会抵消所有剩余有效位。即使在 8.3 时，该结果也已有 60% 的误差。生存函数 ``dist.sf`` 直接计算尾部概率，在最小正规双精度数值处仍保持准确：
 
     |t| = 6.00   2 * (1 - cdf) = 2.138e-09   2 * sf = 2.138e-09
     |t| = 8.30   2 * (1 - cdf) = 2.220e-16   2 * sf = 1.385e-16
     |t| = 8.94   2 * (1 - cdf) = 0           2 * sf = 5.702e-19
 
-A notebook that teaches inference must not print ``p=0`` for a value no
-computation produced, and ``p_value_hac`` must not be stored as ``0.0``.
+讲授统计推断的笔记本不得为计算无法产生的值打印 ``p=0``，也不得将 ``p_value_hac`` 存为 ``0.0``。
 
-Both halves run in the always-on ``test-unit`` job, which installs scipy,
-statsmodels and scikit-learn for the numeric case. The ``importorskip`` calls
-keep the static scan usable from a stdlib-only environment; they are not the CI
-path, and a skip there would mean the modelling stack went missing.
+两部分测试都会在始终运行的 ``test-unit`` 作业中执行；该作业会为数值测试安装 scipy、statsmodels 和 scikit-learn。``importorskip`` 调用使静态扫描在仅含标准库的环境中也可使用；但这不是 CI 的运行路径，CI 中若跳过测试，就意味着建模依赖缺失。
 """
 
 from __future__ import annotations
@@ -29,38 +20,25 @@ import pytest
 
 REPO_ROOT = Path(__file__).parent.parent
 
-# Chapter notebooks, case studies, and shared helpers. Tests are excluded: the
-# baseline assertion below deliberately writes the broken form.
+# 章节笔记本、案例研究和共享辅助代码。不扫描测试文件：下方的基线断言会故意写入错误形式。
 SCANNED_GLOBS = ("[0-9][0-9]_*/*.py", "case_studies/**/*.py", "utils/**/*.py")
 
-# The backlog is empty, and the two assertions below are what keep it that way.
+# 待办项目前为空；正是下方两项断言确保其维持为空。
 #
-# It was 11 occurrences across 8 paired teaching notebooks, deferred because fixing
-# the `.py` makes the committed `.ipynb` stale and the provenance gate
-# (`.github/scripts/notebook_provenance.py`) then requires a production re-run.
-# Chapters 16 and 17 cleared their five in their own review passes; this change
-# clears the remaining six in Chapters 7, 9 and 15.
+# 曾有 8 个配对教学笔记本中的 11 处用法，因修复 `.py` 会使已提交的 `.ipynb` 过时，来源门控
+# （`.github/scripts/notebook_provenance.py`）随即要求生产环境重新运行，因此暂缓处理。
+# 第 16 和 17 章在各自审查期间修复了其中 5 处；本次变更修复了第 7、9 和 15 章剩余的 6 处。
 #
-# The deferral was dischargeable rather than someone else's work: three of those
-# four notebooks were already stamped `executor: local-uv`, so this environment IS
-# the canonical executor. All four were fixed, re-executed unparameterized from the
-# repo root, and re-stamped.
+# 该暂缓事项可以由本任务完成，并非需要他人处理：四个笔记本中已有三个标记为 `executor: local-uv`，因此当前环境就是标准执行环境。四个笔记本均已修复，在仓库根目录下以无参数方式重新执行，并重新加盖签名。
 #
-# A row goes back in here only to record a defect that cannot be fixed in the same
-# change, and it must come with the reason. An empty dict with a zero ceiling means a
-# new occurrence anywhere in SCANNED_GLOBS fails immediately.
+# 只有无法在同一变更中修复的缺陷才可重新加入此表，且必须附带原因。若待办字典为空且上限为零，SCANNED_GLOBS 中任何新增用法都会立即导致检查失败。
 PENDING: dict[str, int] = {}
 
-# The ceiling on the whole backlog, and the thing that makes "only shrinks" a
-# rule a test can enforce rather than a sentence in a comment.
+# 为整个待办清单设定上限，使“只能缩减”成为测试可强制执行的规则，而非注释中的一句话。
 #
-# Without it, a genuinely new occurrence in a file that already has a row can be
-# absorbed by raising that row's count: `test_no_new_...` reads the count, so the
-# edit that admits the defect is the edit that hides it. Only the ceiling makes
-# the admission visible, because raising any row without lowering another fails
-# here.
+# 若没有该上限，已有条目的文件中出现新用法时，只要提高对应条目计数就能掩盖它：`test_no_new_...` 读取的正是该计数，因此接纳缺陷的修改也会将其隐藏。只有设置上限才能暴露此类接纳，因为提高任一条目计数而不降低其他条目都会在此失败。
 #
-# Lower it whenever a fix lands. Never raise it.
+# 每次修复落地后都应降低此上限，绝不能提高。
 PENDING_CEILING = 0
 
 
@@ -77,7 +55,7 @@ def _is_literal_one(node: ast.AST) -> bool:
 
 
 def _cdf_bound_names(tree: ast.AST) -> set[str]:
-    """Names assigned an expression that calls ``.cdf`` anywhere inside it."""
+    """返回绑定到某个表达式的名称；该表达式任意位置调用了 ``.cdf``。"""
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
@@ -92,17 +70,11 @@ def _cdf_bound_names(tree: ast.AST) -> set[str]:
 
 
 def _hits(path: Path, rel: str) -> list[str]:
-    """Both spellings of the cancellation, in one file.
+    """检查同一文件中导致相消的两种写法。
 
-    Parsed rather than grepped, for two reasons. Comments and docstrings are
-    invisible to ``ast``, so prose naming the pattern - including a comment
-    explaining why a nearby line uses ``sf`` - does not trip it. And an
-    assignment spread over several lines is one node, so
-    ``probability = float(`` with the ``norm.cdf(...)`` on the next line is
-    still a CDF binding.
+    采用语法解析而非文本搜索，原因有二。注释和文档字符串对 ``ast`` 不可见，因此说明文字中提到该模式——包括解释附近代码为何使用 ``sf`` 的注释——不会触发检测。其次，跨多行的赋值仍是一个节点，因此 ``probability = float(`` 下一行的 ``norm.cdf(...)`` 仍会被识别为 CDF 绑定。
 
-    Known limit: a CDF value reached through a subscript or attribute rather
-    than a bare name (``1 - result["psr"]``) is not tracked.
+    已知限制：若通过下标或属性，而非裸名称读取 CDF 值（``1 - result["psr"]``），则不会追踪。
     """
     source = path.read_text()
     try:
@@ -153,7 +125,7 @@ def _occurrences() -> dict[str, list[str]]:
     ],
 )
 def test_detector_finds_every_layout(tmp_path: Path, label: str, source: str):
-    """Every way of writing it, including the ones no regex sees."""
+    """覆盖所有写法，包括正则表达式无法识别的形式。"""
     path = tmp_path / "sample.py"
     path.write_text(source)
 
@@ -180,7 +152,7 @@ def test_detector_does_not_fire_on_correct_code(tmp_path: Path, label: str, sour
 
 
 def test_no_new_tail_probability_is_written_as_one_minus_cdf():
-    """Static guard: the cancellation cannot appear in a file that is clean today."""
+    """静态门控：当前无问题的文件中不得出现相消写法。"""
     violations = [
         hit for rel, hits in _occurrences().items() for hit in hits[PENDING.get(rel, 0) :]
     ]
@@ -189,10 +161,9 @@ def test_no_new_tail_probability_is_written_as_one_minus_cdf():
 
 
 def test_the_backlog_never_grows():
-    """A raised row must be paid for by a lowered one, or the ceiling comes down.
+    """待办条目增加时，必须通过移除其他条目抵消，否则就要降低总上限。
 
-    `test_no_new_...` reads PENDING per file, so raising a row is enough to make a
-    new occurrence pass it. This is the assertion that notices.
+    `test_no_new_...` 会逐文件读取 PENDING，因此提高某行计数就足以让新增用法通过。此断言负责发现这一情况。
     """
     total = sum(PENDING.values())
 
@@ -208,7 +179,7 @@ def test_the_backlog_never_grows():
 
 
 def test_pending_baseline_has_no_stale_rows():
-    """A row that no longer matches must be deleted, so the baseline only shrinks."""
+    """不再匹配任何用法的条目必须删除，因此基线只能缩减。"""
     found = _occurrences()
     stale = [
         f"{rel}: baseline expects {count}, found {len(found.get(rel, []))}"
@@ -220,7 +191,7 @@ def test_pending_baseline_has_no_stale_rows():
 
 
 def test_scipy_baseline_confirms_the_cancellation():
-    """The premise: `1 - cdf` is exactly zero where `sf` is not."""
+    """验证前提：在 `sf` 仍非零的区域，`1 - cdf` 已经精确变为零。"""
     stats = pytest.importorskip("scipy.stats")
 
     assert 2 * (1 - stats.t.cdf(8.94, df=4231)) == 0.0
@@ -228,11 +199,9 @@ def test_scipy_baseline_confirms_the_cancellation():
 
 
 def test_dml_hac_pvalue_survives_extreme_t():
-    """`manual_dml_timeseries` writes `p_value_hac` into the registry.
+    """`manual_dml_timeseries` 会将 `p_value_hac` 写入注册表。
 
-    The treatment effect here is estimated almost without noise, so the HAC
-    t-statistic lands around 20 - past the point where `1 - cdf` cancels, well
-    short of where the true tail mass underflows.
+    此处的处理效应估计几乎没有噪声，因此 HAC t 统计量约为 20：已超过 `1 - cdf` 相消的阈值，但仍远未达到真实尾部概率下溢的位置。
     """
     np = pytest.importorskip("numpy")
     pytest.importorskip("statsmodels")

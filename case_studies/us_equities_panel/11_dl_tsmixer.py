@@ -14,79 +14,44 @@
 # ---
 
 # %% [markdown]
-# # US equities panel: mixing along time and across features instead of recurring
+# <a id="us-equities-panel-mixing-along-time-and-across-features-instead-of-recurring"></a>
 #
-# [`06_linear`](06_linear.ipynb), [`07_gbm`](07_gbm.ipynb) and
-# [`08_tabular_dl`](08_tabular_dl.ipynb) all read the same flat table: one row per stock per
-# session, one column per feature, and nothing in the representation saying the rows are ordered
-# in time. A model on that table sees the past only through columns somebody computed in advance -
-# a 21-session momentum, a rolling volatility. It never sees the sequence itself.
+# # 美国股票面板：沿时间和特征维度混合，而非循环
 #
-# A **sequence model** is handed the sequence. Each training example here is a **window**: the 60
-# most recent sessions of one stock's features, in order, as a matrix of sessions by features -
-# about three months. The model reads the window and emits one number, the predicted return.
+# [`06_linear`](06_linear.ipynb)、[`07_gbm`](07_gbm.ipynb) 和 [`08_tabular_dl`](08_tabular_dl.ipynb) 都读取同一张扁平表：每行对应一个股票-交易日，每列对应一个特征，表示中没有任何信息说明这些行按时间排列。模型只能通过他人预先计算好的列来读取历史，例如 21 日动量或滚动波动率；模型本身看不到序列。
 #
-# **A window has to be 60 consecutive sessions of the same stock, and on this panel that binds.**
-# A stock that lists part-way through a fold, halts, or delists leaves a gap, and a window
-# spanning a gap would treat the two sides as consecutive sessions and read the jump across it as
-# one day's move. Windows are therefore built only where the sessions are unbroken, which is why
-# the number of training examples is far smaller than the number of rows and differs between
-# folds.
+# **序列模型**直接接收序列。此处每个训练样本是一个**窗口**：同一只股票最近 60 个交易日的特征，按时间排列成“交易日×特征”矩阵，约三个月。模型读取该窗口并输出一个数值，即预测收益。
 #
-# [`10_dl_lstm`](10_dl_lstm.ipynb) walked the window one session at a time. **TSMixer** does not
-# walk it at all. The window is a matrix of sessions by features, and the model alternates two
-# operations on it: a small network applied down each feature's column, mixing **across time**,
-# and a small network applied across each session's row, mixing **across features**. Stacking a
-# few of those blocks lets information travel along both axes without any recurrence.
+# **一个窗口必须由同一只股票连续 60 个交易日构成，而在此面板上这一条件会限制样本。** 股票在某折中途上市、停牌或退市都会造成缺口；若窗口跨越缺口，模型就会把缺口两侧当作连续交易日，并将跨越缺口的价格跳变视作一天内的变动。因此，只有交易日连续的区段才会生成窗口；这也是训练样本数远少于数据行数、且各折样本数不同的原因。
 #
-# **The reason to try it is the shape of this particular panel.** Recurrence processes a window
-# sequentially, so its cost grows with the window length and its gradient has to survive the whole
-# walk; mixing touches the whole window at once.
+# [`10_dl_lstm`](10_dl_lstm.ipynb) 会逐个读取窗口中的交易日。**TSMixer** 则完全不沿时间步递归处理。窗口是一个“交易日×特征”矩阵，模型交替执行两种操作：用一个小型网络沿每个特征列处理，沿**时间维度**混合信息；再用一个小型网络沿每个交易日行处理，沿**特征维度**混合信息。将几个这样的模块堆叠起来，信息便能沿两个轴传递，而无需循环结构。
 #
-# The other two models do combine features - the LSTM's gates read the whole feature vector at
-# every step, and NLinear's final layer is a linear combination across features - but each does it
-# in one place and one way. TSMixer makes feature mixing an explicit, nonlinear operation that
-# happens once per block and alternates with mixing along time, so a combination of features can
-# itself be mixed across time and then recombined. On a feature set this dense in the
-# cross-section, that repetition is what is being tested.
+# **尝试它的理由在于这个面板的形态。** 循环结构按顺序处理窗口，因此计算成本随窗口长度增加，梯度也必须沿整个处理过程传播；混合操作则一次触及整个窗口。
 #
-# The configuration here stacks two blocks at a hidden dimension of 32, smaller than the recurrent
-# model's state for the same reason: what bounds the capacity worth fitting is the number of
-# eligible windows.
+# 另外两个模型也会组合特征——LSTM 的门在每一步都会读取完整特征向量，NLinear 的最终线性层也会跨特征组合——但它们都只在一个位置、以一种方式完成这一操作。TSMixer 将特征混合作为显式的非线性操作，每个模块执行一次，并与时间维度混合交替进行；因此，特征组合本身可以先沿时间混合，再重新组合。该面板的横截面特征如此密集，本节要检验的正是这种重复混合是否有用。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 此处的配置堆叠两个模块，隐藏维度为 32。由于合格窗口数决定了可估计的容量，因此隐藏维度小于循环模型。
 #
-# - Describe the two mixing operations, say which axis of the window each acts on, and say what
-#   information can travel where after two blocks.
-# - Say how TSMixer's feature mixing differs from the way the other two models combine features,
-#   given that both of them also do.
-# - Explain why an architecture without recurrence can be preferable on long windows, in terms of
-#   cost and of what has to survive training.
-# - Read the epoch schedule out of a declared configuration and say how many scoreable models the
-#   run publishes for it.
+# **学习目标。** 完成本笔记本后，你将能够：
 #
-# **A neural fit has a meaningful state at every epoch**, in the way a boosted model has one at
-# every iteration and a linear fit does not. An **epoch** is one pass over the training windows.
-# Each configuration here trains for 100 of them and saves its weights every 5, so it publishes
-# twenty scoreable models rather than one, each registered with its own identity. The count that
-# matters downstream is configurations times checkpoints.
+# - 描述两种混合操作，说明它们分别作用于窗口的哪个轴，以及经过两个模块后信息可以沿哪些方向传递。
+# - 说明 TSMixer 的特征混合与另外两个同样会组合特征的模型有何不同。
+# - 从计算成本以及训练期间信息需要经历什么的角度，解释为何长窗口上无循环结构的架构可能更合适。
+# - 从已声明配置中读取训练轮次安排，并计算本次运行会为该配置发布多少个可评分模型。
 #
-# **Book reference**: Chapter 13. Chapter 6, Section 6.7 (Search accounting and run logging)
-# introduces the run log this notebook writes to.
+# **神经网络在每个训练轮次都有有意义的状态**，类似提升模型在每轮迭代都有一个状态，而线性拟合没有。一个**训练轮次**是遍历全部训练窗口一次。本笔记本中的每个配置训练 100 轮，每 5 轮保存一次权重，因此会发布 20 个可评分模型，而非一个；每个模型都以独立身份登记。下游需要计数的是配置数乘以检查点数。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb) have written the feature matrices, and
-# [`05_evaluation`](05_evaluation.ipynb) has established the walk-forward folds.
+# **教材对应内容**：第 13 章。第 6 章第 6.7 节（搜索记账与运行日志）介绍本笔记本写出的运行日志。
 #
-# **What it writes**: one training run per configuration and one complete validation prediction set
-# per configuration and epoch checkpoint, in `run_log/registry.db` and under `run_log/training/`
-# and `run_log/predictions/`, grouped under a named population.
-# [`15_model_analysis`](15_model_analysis.ipynb) compares that population against the other
-# families and [`16_backtest`](16_backtest.ipynb) backtests every member and selects on validation
-# backtest Sharpe. **Selection happens there, not here.**
+# **先修要求**：[`03_financial_features`](03_financial_features.ipynb) 和
+# [`04_model_based_features`](04_model_based_features.ipynb) 已写出特征矩阵，且
+# [`05_evaluation`](05_evaluation.ipynb) 已确定走步式折。
+#
+# **写出内容**：每个配置写出一条训练运行，并为每个配置、标签和轮次检查点写出一套完整的验证预测，存放在 `run_log/registry.db`、`run_log/training/` 和 `run_log/predictions/` 下，并归入一个命名总体。
+# [`15_model_analysis`](15_model_analysis.ipynb) 会将该总体与其他模型族比较；[`16_backtest`](16_backtest.ipynb) 会回测所有成员，并根据验证集回测夏普比率进行选择。**选择在该笔记本中进行，而非本笔记本。**
 
 # %%
-"""Generate TSMixer validation predictions through the shared research interface."""
+"""通过共享研究接口生成 TSMixer 的验证预测。"""
 
 import matplotlib.pyplot as plt
 import polars as pl
@@ -120,35 +85,19 @@ PREVIEW_FOLD_IDS = []
 PREVIEW_MAX_TRAIN_SEQUENCES = 0
 
 # %% [markdown]
-# ## 1. Which configurations, and on which label
+# <a id="1-which-configurations-and-on-which-label"></a>
 #
-# The menu at `config/training/{label}.yaml` lists the sequence configurations declared for a
-# label, and this notebook takes the ones whose architecture is `tsmixer`. Each name resolves to a
-# preset holding the full parameter set - here a 60-session lookback, 100 epochs, a checkpoint
-# every 5, and dropout on the hidden units. The frame below prints the resolved values.
+# ## 1. 选择哪些配置，以及使用哪个标签
 #
-# What each setting a run may pass decides:
+# `config/training/{label}.yaml` 中的菜单列出该标签声明的序列模型配置；本笔记本从中选择架构为 `tsmixer` 的配置。每个名称都对应保存完整参数集的预设——此处包括 60 个交易日的回看窗口、100 个训练轮次、每 5 轮保存一次检查点，以及作用于隐藏单元的 dropout。下表打印解析后的配置值。
 #
-# - **`CONFIG_NAMES`** empty fits every declared `tsmixer` configuration. A named subset fits only
-#   those, which is what to do first: at panel scale a full run is hours, and the point of a first
-#   pass is to find out whether the plumbing works.
-# - **`COMMON_OVERRIDES`** changes a parameter for every selected configuration, and
-#   **`CONFIG_OVERRIDES`** changes one named configuration and takes precedence. An override moves
-#   a training identity, so an overridden run registers beside the published one rather than
-#   replacing it.
-# - **`EXECUTION_TIER`** is `canonical` or `preview`. A canonical run fits every eligible window on
-#   every fold at the published epoch schedule. A preview run has to declare at least one
-#   reduction and carries it in the identity, so its results can never be compared against
-#   canonical ones or reach a holdout decision.
+# 本次运行可传入哪些设置？各设置的作用如下：
 #
-# A shortened training schedule is not among the reductions a preview may declare, and
-# deliberately. This family's preview contract - `SEQUENCE_PREVIEW_FIELDS` in
-# `case_studies/utils/preview_fields.py` - accepts a narrower universe, a fold subset and a cap on
-# training sequences, and no epoch count, because a model trained for fewer epochs is a different
-# model rather than the same one measured sooner. To train a short schedule, pass `n_epochs` in
-# `COMMON_OVERRIDES`. It moves the training identity, so the result registers beside the published
-# one, and a run carrying any override publishes neither the canonical population nor the
-# canonical set names.
+# - **`CONFIG_NAMES`** 为空时拟合所有已声明的 `tsmixer` 配置。传入配置名子集则只拟合这些配置；建议先这样运行：面板规模下完整运行需要数小时，首次运行的目的是确认流程能够正常工作。
+# - **`COMMON_OVERRIDES`** 会修改所有选中配置的参数；**`CONFIG_OVERRIDES`** 会修改指定配置，并优先于前者。覆盖参数会改变训练身份，因此覆盖参数的运行会在已发布记录旁登记，而不会替换原记录。
+# - **`EXECUTION_TIER`** 可设为 `canonical` 或 `preview`。规范运行会在每折上对所有合格窗口按已发布的训练轮次安排进行拟合；预览运行必须声明至少一项缩减，且该缩减会写入结果身份，因此不能与规范结果比较，也不能用于留出期决策。
+#
+# 预览运行可用的缩减中刻意不包括缩短训练轮次。本模型族的预览约束由 `SEQUENCE_PREVIEW_FIELDS` 在 `case_studies/utils/preview_fields.py` 中定义：允许缩小股票池、减少折数以及限制训练序列数，但不允许减少轮次数，因为训练轮次更少的模型是另一个模型，而不是较早测量同一模型。若要缩短训练计划，应传入 `n_epochs` 参数，并通过 `COMMON_OVERRIDES` 指定。这会改变训练身份，使结果作为新记录登记在已发布结果旁；任何带覆盖参数的运行都不会发布规范总体或规范集合名称。
 
 # %%
 case_dir = get_case_study_dir(CASE_STUDY_ID)
@@ -187,11 +136,7 @@ menu = pl.DataFrame(
 menu
 
 # %% [markdown]
-# A run that narrows the selection, overrides a parameter or fits on another device produces a
-# different set of predictions from the one the canonical name stands for. Publishing it under
-# that name would leave the name meaning two different member sets at two different times, so the
-# guard below requires such a run to say what to call its own population, and the frozen set names
-# in Section 6 are withheld from it for the same reason.
+# 若缩小了配置范围、覆盖了参数，或改用其他设备运行，得到的预测就会不同于规范名称所代表的预测。若仍以该名称发布，就会导致同一名称在不同时点指代不同的成员集合。因此，下方守卫要求这类运行指定自己的总体名称；出于同样原因，第 6 节的冻结集合名称也不会发布给它。
 
 # %%
 is_published_population = (
@@ -208,10 +153,7 @@ if EXECUTION_TIER == "canonical" and not is_published_population and not POPULAT
     )
 
 # %% [markdown]
-# Both tiers resolve the study through `open_study`. It reads the labels and features in place
-# and redirects only writes, so a preview run scores the same inputs a canonical one does and
-# cannot publish over it. A preview must be given a workspace to write into; a canonical run
-# leaves `WORKSPACE` empty and regenerates the case study's own artifacts in place.
+# 两个执行层级都会通过 `open_study` 解析研究对象。该函数就地读取标签和特征，只将写入重定向到其他位置，因此预览运行与规范运行评分所用的输入相同，也无法覆盖规范结果。预览运行必须指定写入工作区；规范运行则让 `WORKSPACE` 保持为空，并在案例研究自身的路径中重新生成产物。
 
 # %%
 preview_reductions = {}
@@ -225,9 +167,11 @@ if PREVIEW_MAX_TRAIN_SEQUENCES:
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
 # %% [markdown]
-# ## 2. Binding the declarations to the data
+# <a id="2-binding-the-declarations-to-the-data"></a>
 #
-# Each selected TSMixer configuration becomes one request with the declared sequence reductions.
+# ## 2. 将声明绑定到数据
+#
+# 每个选中的 TSMixer 配置都会变为一个请求，其中包含声明的序列缩减项。
 
 # %%
 requests = []
@@ -262,14 +206,11 @@ request_table = pl.DataFrame(
 request_table
 
 # %% [markdown]
-# ## 3. Planning, then fitting
+# <a id="3-planning-then-fitting"></a>
 #
-# The planner resolves every training and epoch-checkpoint identity before fitting and writes the
-# canonical checkpoint population first. Execution builds only sequences that follow the declared
-# observation calendar and excludes
-# windows that cross missing expected periods. Each epoch checkpoint stores the fitted
-# preprocessing state, model weights, predictions, and exact eligible-key evidence. A retry reuses
-# valid candidate-fold checkpoints and recomputes incomplete work.
+# ## 3. 先规划，再拟合
+#
+# 规划器会在拟合前解析每项训练身份和轮次检查点身份，并首先写下规范检查点总体。执行阶段只构造符合声明观测日历的序列，并排除跨越缺失预期时段的窗口。每个轮次检查点都会保存拟合后的预处理状态、模型权重、预测值和精确的合格键证据。重试时会复用有效的候选折检查点，并重新计算未完成的工作。
 
 # %%
 plan = plan_models(study, requests=requests)
@@ -287,18 +228,9 @@ planned_population = pl.DataFrame(
 planned_population
 
 # %% [markdown]
-# `run_model_population` takes the plan, writes the population down, fits every member and then
-# checks that what came out is what was declared. The same call serves both tiers: a canonical run
-# registers an immutable population that the later notebooks bind to, and a preview run gets a
-# declaration that is verified and then discarded with its workspace, so no notebook here has to
-# branch on the tier to decide what to publish.
+# `run_model_population` 接收计划，先写入总体，再拟合所有成员，最后检查实际产出是否与声明一致。两个执行层级共用这次调用：规范运行会登记一个不可变总体，供后续笔记本绑定；预览运行的声明会先经核验，再随其工作区一起丢弃，因此此处无需让其他笔记本按执行层级分支决定发布什么。
 #
-# `SUPERSEDES_POPULATION` names the population hash this run replaces. A population is a set of
-# prediction identities, so anything that moves a training identity - a changed preset as much as a
-# changed menu - produces a different population under the same name, and the registry refuses to
-# write it without being told which snapshot it supersedes. Leaving it empty is right for a first
-# run and for a reader's clean clone, and `supersedes_for_run` withholds a declared hash wherever
-# offering it would be refused.
+# `SUPERSEDES_POPULATION` 指定本次运行要替代的总体哈希。总体是一组预测身份；任何训练身份变化——包括预设变化和菜单变化——都会在同一名称下产生不同总体，注册表会要求说明它替代的是哪个快照，否则拒绝写入。留空适用于首次运行和读者的干净克隆；`supersedes_for_run` 会在提供已声明的哈希会遭拒的情况下将其省略。
 
 # %%
 population_name = POPULATION_NAME or "us-equities-tsmixer-checkpoints-v1"
@@ -317,10 +249,11 @@ execution, official_population = run_model_population(
 print(f"population {official_population.name}: {len(official_population.members)} prediction sets")
 
 # %% [markdown]
-# ## 4. What was actually fitted
+# <a id="4-what-was-actually-fitted"></a>
 #
-# These rows expose the feature, fold, sequence, runtime, model, and checkpoint settings used by
-# the runner, including defaults that were not repeated in the notebook parameters.
+# ## 4. 实际拟合的内容
+#
+# 这些行列出运行器实际使用的特征、折、序列、运行环境、模型和检查点设置，包括笔记本参数中没有重述的默认值。
 
 # %%
 resolved_rows = []
@@ -347,11 +280,11 @@ resolved_table = pl.DataFrame(resolved_rows).sort("config_name")
 resolved_table
 
 # %% [markdown]
-# ## 5. What came out
+# <a id="5-what-came-out"></a>
 #
-# Each catalog row is one complete validation prediction set for one training identity and epoch.
-# Downstream notebooks filter these rows with Polars and pass the selected table directly to
-# backtesting. The hashes remain visible for exact provenance and artifact reads.
+# ## 5. 结果
+#
+# 目录中每行对应一个训练身份和轮次检查点的一套完整验证预测。下游笔记本会用 Polars 筛选这些行，并将选中的表直接传给回测。哈希会保留在表中，以便准确追溯来源并读取对应产物。
 
 # %% tags=["results"]
 catalog_columns = [
@@ -373,11 +306,7 @@ catalog_rows = execution.catalog_rows.select(
 catalog_rows
 
 # %% [markdown]
-# A prediction set can be registered complete and still have scored no dates. Cross-sectional
-# information coefficient needs a minimum number of names quoted on a date before the ranking on
-# that date means anything, so a universe whose stocks do not overlap in time yields no scorable
-# dates and a null IC at every checkpoint while every coverage check passes. That is a run which
-# reports nothing and looks successful, so it is asserted on rather than left to be noticed.
+# 一套预测集可能已登记为完整，却没有评分任何日期。计算横截面信息系数前，某个交易日必须有足够多的股票报价，否则当日排名没有意义；若股票在时间上没有重叠，就不会有可评分日期，所有检查点的 IC 都会是 null，而所有覆盖率检查仍可能通过。这种运行没有报告任何结果，却看起来成功了，因此代码会对此作断言，而不把问题留待之后发现。
 
 # %% tags=["results"]
 scored = execution.catalog_rows.select("config_name", "checkpoint_value", "ic_mean", "ic_n_days")
@@ -387,28 +316,20 @@ if not unscored.is_empty():
 scored
 
 # %% [markdown]
-# ### Where more training stopped helping
+# <a id="where-more-training-stopped-helping"></a>
 #
-# Each line traces one configuration's validation information coefficient as epochs are added to
-# it. This is the figure the checkpoint dimension exists to produce, and it separates two things a
-# single end-of-training number cannot.
+# ### 训练轮次增加何时不再带来改进
 #
-# A line that rises and then falls has an interior optimum: the model was still learning, then
-# began fitting the training windows at the expense of the validation folds. That is the evidence about whether alternating
-# time and feature mixing over two blocks has more capacity than the number of eligible
-# windows supports.
-# A line that wanders around zero without trend never had anything to learn, and its highest point
-# is wherever the noise happened to peak. Both produce a respectable-looking maximum, which is why
-# the curve rather than the maximum is what to read.
+# 每条曲线追踪一个配置增加训练轮次时，其验证集信息系数如何变化。这张图正是设置检查点维度的目的所在，它能区分单一训练结束值无法区分的两种情况。
 #
-# Nothing here selects a checkpoint. Every one of them is registered as its own candidate, and
-# which one a strategy would use is decided by validation backtest Sharpe in
-# [`16_backtest`](16_backtest.ipynb).
+# 曲线先升后降，说明存在一个内部最优点：模型起初仍在学习，之后开始以牺牲验证折表现为代价拟合训练窗口。这是判断两个模块交替进行时间维度和特征维度混合后，其容量是否超过该面板所能提供的窗口样本数的依据。曲线若只在零附近无趋势地波动，说明模型从一开始就没有可学到的规律，其最高点只是噪声偶然达到峰值的位置。两种情形都会产生看起来不错的最大值，因此应读曲线，而非只看最大值。
+#
+# 本图不作检查点选择。每个检查点都作为独立候选登记；策略实际使用哪个检查点，由 [`16_backtest`](16_backtest.ipynb) 根据验证集回测夏普比率决定。
 
 # %%
 curves = scored.sort("config_name", "checkpoint_value")
 config_names = curves.get_column("config_name").unique(maintain_order=True).to_list()
-# `ml4t_palette` returns a list of that many colours, so it is called once and indexed.
+# `ml4t_palette` 会返回指定数量的颜色，因此只调用一次并按索引取用。
 palette = ml4t_palette(len(config_names), categorical=True)
 
 fig, ax = plt.subplots(figsize=FIGSIZE["single"])
@@ -432,8 +353,8 @@ add_message_title(
     "Mean validation IC against training epoch",
     subtitle="One line per configuration, over the epochs the schedule checkpoints at",
 )
-# The alt text counts rather than asserts: whether a curve turns over is the question the figure
-# exists to answer, and a line described as peaking when it does not is a claim the data refutes.
+# 替代文本应报告数量，而不是先作断言：图表就是要回答曲线是否转折；
+# 若实际没有峰值却描述为有峰值，就会被数据推翻。
 _peaks = (
     curves.group_by("config_name")
     .agg(
@@ -487,22 +408,15 @@ execution_diagnostics = pl.DataFrame(execution.diagnostics)
 execution_diagnostics
 
 # %% [markdown]
-# ## 6. Naming the sets the later notebooks open
+# <a id="6-naming-the-sets-the-later-notebooks-open"></a>
 #
-# A canonical default CUDA run freezes what it produced under two stable names, and preview or
-# customized canonical requests publish neither.
+# ## 6. 命名后续笔记本要读取的集合
 #
-# The first name is the **full set**: every prediction row this run returned, which
-# [`16_backtest`](16_backtest.ipynb) backtests member by member.
+# 规范的默认 CUDA 运行会将结果冻结为两个稳定名称；预览运行和使用自定义设置的规范请求都不会发布这些名称。
 #
-# The second is the **bounded diagnostic set**, and it is bounded hard.
-# [`15_model_analysis`](15_model_analysis.ipynb) loads every diagnostic member's raw prediction
-# frame and holds them all while it joins them pairwise; one frame on this panel is over seven
-# million rows and about 225 MB in memory, so a set that grew with the checkpoint count would not fit
-# beside the other seven families'. The bound is the last checkpoint of each published
-# configuration - one member here, because the menu declares one TSMixer configuration. The
-# epoch dimension is still read, in the learning-curve figure above, which is drawn from registry
-# metrics rather than from raw frames.
+# 第一个名称是**完整集合**：包含本次运行返回的每一行预测结果，由 [`16_backtest`](16_backtest.ipynb) 逐成员进行回测。
+#
+# 第二个名称是**有界诊断集合**，并且有严格的成员数上限。[`15_model_analysis`](15_model_analysis.ipynb) 会载入每个诊断成员的原始预测数据框，并在两两连接时将它们全部保留；该面板上的单个数据框就有七百多万行、约 225 MB 内存。若成员随检查点数量增加，这个集合就无法与其他七个模型族的结果一起放入内存。集合仅保留每个已发布配置的最后一个检查点——本例只有一个成员，因为菜单只声明了一个 TSMixer 配置。上方学习曲线仍然展示轮次维度；曲线取自注册表指标，而非原始预测数据框。
 
 # %% tags=["results"]
 set_rows = []
@@ -517,8 +431,8 @@ if is_published_population:
         ),
     )
     diagnostic_rows = execution.catalog_rows.filter(
-        # `.fill_null(True)` covers a family that publishes no checkpoint value at all, where the
-        # comparison is null rather than false and would otherwise empty the frame.
+        # `.fill_null(True)` 也处理整个特征族都没有检查点值的情况；
+        # 此时比较结果是 null 而非 false，否则该数据框会被筛空。
         (
             pl.col("checkpoint_value") == pl.col("checkpoint_value").max().over("config_name")
         ).fill_null(True)
@@ -550,30 +464,19 @@ compatible_sets = pl.DataFrame(
 compatible_sets
 
 # %% [markdown]
-# `15_model_analysis` reopens both names: the full set to confirm the run filled every member it
-# promised, and the diagnostic set to read raw predictions. `16_backtest` passes every full-set
-# catalog row to the shared backtest runner. Neither the metrics here nor the ones there choose a
-# configuration or a checkpoint; selection is on validation backtest Sharpe in `16_backtest`.
+# `15_model_analysis` 会重新读取具名的兼容集合和诊断集合：完整集合用于确认运行填满了承诺的所有成员，诊断集合则用于读取原始预测值。`16_backtest` 会将完整集合目录中的每一行直接交给共享回测运行器。这里的模型指标和回测指标都不负责选择配置或检查点；选择依据是 `16_backtest` 中的验证集回测夏普比率。
 
 # %% [markdown]
-# ## What to notice
+# <a id="what-to-notice"></a>
 #
-# **Three architectures, one window, one set of folds.** NLinear applies a single linear map, the
-# LSTM walks the window carrying state, and this mixes along both axes. Any difference between
-# them is the architecture, because nothing else varies - which is what makes the comparison worth
-# having, and is also why none of the three chooses anything here.
+# ## 观察要点
 #
-# **What is being tested is repeated, explicit feature mixing, not feature mixing as such.** Both
-# of the other models combine features once. If alternating that with temporal mixing block after
-# block is worth anything on this panel, this is where it shows, and the place to look is against
-# the LSTM rather than against NLinear.
+# **三个架构、同一窗口、同一组折。** NLinear 对窗口应用单个线性映射，LSTM 沿窗口传递状态，而 TSMixer 沿两个轴混合。它们之间的任何差异都来自架构，因为其他条件完全相同；这正是比较有意义之处，也说明这三者都不会在此处作出选择。
 #
-# **A checkpoint is part of a configuration.** Twenty per configuration, each registered
-# separately, for the reason `09_dl_nlinear` gives.
+# **本节检验的是重复、显式的特征混合，而不是特征混合本身。** 另外两个模型都只在一个位置组合特征。若在每个模块中交替进行特征混合与时间混合对此面板有帮助，就应在这里体现出来；应与 LSTM 比较，而不是与 NLinear 比较。
 #
-# **Known limitations.** Windows are built only where sessions are unbroken. Everything measured
-# here is ranking accuracy on validation folds read many times over, and the comparison between
-# the three families is settled on validation backtest Sharpe in
-# [`16_backtest`](16_backtest.ipynb), not here.
+# **检查点属于配置本身。** 每个配置有 20 个检查点，因此会分别登记为 20 个候选；原因见 `09_dl_nlinear`。
 #
-# **Next**: [`12_dl_weekly`](12_dl_weekly.ipynb) keeps these models and changes the sampling grid.
+# **已知局限。** 只有交易日连续的区段才会生成窗口。此处衡量的都是在已被反复查看的验证折上的排序准确性；三个模型族之间的比较则应由 [`16_backtest`](16_backtest.ipynb) 根据验证集回测夏普比率决定，而非本笔记本。
+#
+# **后续**：[`12_dl_weekly`](12_dl_weekly.ipynb) 保留这些模型，但改用不同的采样网格。

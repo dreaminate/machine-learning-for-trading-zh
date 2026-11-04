@@ -1,4 +1,4 @@
-"""Loss functions for DeePM-style end-to-end portfolio learning."""
+"""用于 DeePM 风格端到端组合学习的损失函数。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import torch
 
 @dataclass(frozen=True, slots=True)
 class LossOutput:
-    """Outputs returned by the robust Sharpe loss."""
+    """稳健 Sharpe 损失返回的结果。"""
 
     loss: torch.Tensor
     sharpe_pool: torch.Tensor
@@ -27,20 +27,20 @@ def compute_net_portfolio_returns(
     costs: torch.Tensor | None,
     gamma_cost: float,
 ) -> torch.Tensor:
-    """Compute net portfolio returns (Eq. 13).
+    """计算组合净收益（式（13））。
 
-    Parameters
+    参数
     ----------
-    p: Risk weights in (-1, 1), shape (B, T, N).
-    y_fwd1: Vol-scaled forward returns, shape (B, T, N).
-    vol_scale: Volatility scaling, shape (B, T, N).
-    mask: Availability mask, shape (B, T, N).
-    costs: Per-asset cost coefficients, shape (N,) or (N, 1). None to skip.
-    gamma_cost: Global cost scaling factor.
+    p: 取值在 (-1, 1) 内的风险权重，形状为 (B, T, N)。
+    y_fwd1: 经波动率缩放的远期收益，形状为 (B, T, N)。
+    vol_scale: 波动率缩放值，形状为 (B, T, N)。
+    mask: 可用性掩码，形状为 (B, T, N)。
+    costs: 各资产的成本系数，形状为 (N,) 或 (N, 1)；设为 None 时跳过成本。
+    gamma_cost: 全局成本缩放系数。
 
-    Returns
+    返回值
     -------
-    Net portfolio return series, shape (B, T).
+    组合净收益序列，形状为 (B, T)。
     """
     b, t, n = p.shape
 
@@ -75,7 +75,7 @@ def sharpe_ratio(
     eps: float,
     dim: int | None = None,
 ) -> torch.Tensor:
-    """Compute a differentiable Sharpe ratio."""
+    """计算可微 Sharpe 比率。"""
     if dim is None:
         mu = returns.mean()
         var = returns.var(unbiased=False)
@@ -91,7 +91,7 @@ def softmin_sharpe(
     *,
     tau: float,
 ) -> torch.Tensor:
-    """Soft minimum of window-wise Sharpe ratios (Eq. 33)."""
+    """按窗口计算的 Sharpe 比率的软最小值（式（33））。"""
     return -tau * torch.log(torch.mean(torch.exp(-window_sharpes / tau)))
 
 
@@ -109,7 +109,7 @@ def robust_sharpe_loss(
     tau: float,
     lambda_soft: float,
 ) -> LossOutput:
-    """Compute DeePM robust objective loss (Eq. 31).
+    """计算 DeePM 稳健目标损失（式（31））。
 
     L(theta) = - SR_pool(R) - lambda * SoftMin_tau({SR_b}).
     """

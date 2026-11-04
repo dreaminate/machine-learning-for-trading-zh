@@ -15,69 +15,85 @@
 # ---
 
 # %% [markdown]
-# # Chapter 5: LLM-Based Tabular Data Generation (GReaT Framework)
+# <a id="chapter-5-llm-based-tabular-data-generation-great-framework"></a>
 #
-# **Chapter 5: Synthetic Data Generation**
-# **Section Reference**: Section 5.7 (LLMs for structured financial data)
+# # 第 5 章：基于 LLM 的表格数据生成（GReaT 框架）
 #
-# **Docker image**: `ml4t-gpu`
+# **第 5 章：合成数据生成**
+# **章节对应**：第 5.7 节（结构化金融数据的大语言模型）
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# **Docker 镜像**：`ml4t-gpu`
+#
+# > **建议使用 GPU**：本 Notebook 使用 PyTorch/CUDA 训练模型。CPU 也可以运行，但训练速度
+# > 可能很慢。GPU 运行命令：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 05_synthetic_data/06_llm_tabular_great.py
 # > ```
 #
 #
-# ## Purpose
+# <a id="purpose"></a>
 #
-# This notebook implements **GReaT (Generate Realistic Tabular Data)** using the
-# actual `be-great` library to generate synthetic financial tabular data with LLMs.
+# ## 研究目的
 #
-# ## Learning Objectives
+# 本 Notebook 使用 `be-great` 工具库实现 **GReaT（Generate Realistic Tabular Data）**，
+# 通过 LLM 生成合成金融表格数据。
 #
-# By completing this notebook, you will:
-# - Understand the serialization insight for applying LLMs to tabular data
-# - Fine-tune GPT-2 on serialized financial records using the GReaT framework
-# - Generate synthetic tabular data and evaluate fidelity
-# - Compare LLM-based generation to traditional methods (GANs, VAEs)
+# <a id="learning-objectives"></a>
 #
-# ## Cross-References
+# ## 学习目标
 #
-# - **Book**: Section 5.7 discusses GReaT and LLM-based tabular generation
-# - **Related**: [`02_tailgan_tail_risk`](02_tailgan_tail_risk.ipynb) (GAN for time series comparison)
+# 完成本 Notebook 后，你应能够：
+# - 理解将 LLM 应用于表格数据的序列化思路；
+# - 使用 GReaT 框架，在序列化后的金融记录上微调 GPT-2；
+# - 生成合成表格数据并评估保真度；
+# - 比较基于 LLM 的生成方法与 GAN、VAE 等传统方法。
+#
+# <a id="cross-references"></a>
+#
+# ## 前后关联
+#
+# - **书籍**：第 5.7 节讨论 GReaT 与基于 LLM 的表格数据生成
+# - **相关方法**：[`02_tailgan_tail_risk`](02_tailgan_tail_risk.ipynb)（用于时间序列对比的 GAN）
 #
 # ---
 #
-# ## Key Concepts
+# <a id="key-concepts"></a>
 #
-# 1. **Serialization**: Convert table rows to natural language sentences
-# 2. **Fine-tuning**: Train GPT-2 on serialized financial data
-# 3. **Generation**: LLM produces new "sentences" parsed back to table rows
-# 4. **Mixed Types**: Handle categorical, numerical, and text features naturally
+# ## 核心概念
 #
-# ## Why LLMs for Tabular Data?
+# 1. **序列化**：将表格中的行转换为自然语言句子；
+# 2. **微调**：在序列化后的金融数据上训练 GPT-2；
+# 3. **生成**：LLM 生成新的“句子”，再解析回表格行；
+# 4. **混合类型**：统一处理类别、数值与文本特征。
 #
-# - Captures complex feature dependencies through attention
-# - No explicit distribution assumptions
-# - Handles mixed data types naturally
-# - Pre-trained language understanding helps with feature names
+# <a id="why-llms-for-tabular-data"></a>
 #
-# ## Prerequisites
+# ## 为什么使用 LLM 生成表格数据？
 #
-# - `be-great` library (`uv add be-great`) for the GReaT framework
-# - `transformers` library (installed as a `be-great` dependency)
-# - ETF data via `load_etfs()` from Ch2
+# - 通过注意力机制捕捉复杂的特征依赖关系；
+# - 不需要显式分布假设；
+# - 能够自然处理混合数据类型；
+# - 预训练语言知识有助于理解特征名称。
 #
-# ## References
+# <a id="prerequisites"></a>
+#
+# ## 先修条件
+#
+# - GReaT 框架使用的 `be-great` 工具库，可通过 `uv add be-great` 安装；
+# - `transformers` 工具库，作为 `be-great` 的依赖安装；
+# - 第 2 章 `load_etfs()` 提供的 ETF 数据。
+#
+# <a id="references"></a>
+#
+# ## 参考资料
 #
 # - Borisov et al. (2023). "Language Models are Realistic Tabular Data Generators"
 # - https://github.com/kathrinse/be_great
 
 # %%
-"""LLM-Based Tabular Data Generation - GReaT framework for synthetic financial data."""
+"""基于 LLM 的表格数据生成：使用 GReaT 框架生成合成金融数据。"""
 
-# Note: temporal split used instead of train_test_split for financial data
+# 注意：金融数据使用时间切分，而不是 train_test_split
 import warnings
 from datetime import datetime
 
@@ -98,32 +114,31 @@ from utils.paths import get_output_dir
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, plot_fidelity_comparison, show_plotly_with_alt, show_with_alt
 
-# Suppress transformers warnings
+# 忽略 transformers 警告
 warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=UserWarning, module="transformers")
-# be_great overwrites its own checkpoint directory on every re-run, which is what we want.
+# be_great 每次重新运行都会覆盖自身的模型检查点目录，这正是我们需要的行为。
 warnings.filterwarnings("ignore", category=UserWarning, module="be_great")
-# transformers routes its notices through logging rather than warnings: the pad-token
-# alignment below is expected, since GPT-2 ships without a pad token and GReaT adds one.
+# transformers 通过 logging 而非 warnings 发送提示：下面对 pad token 的对齐是预期操作，因为 GPT-2 默认没有 pad token，而 GReaT 会添加一个。
 transformers.logging.set_verbosity_error()
 
 # %% tags=["parameters"]
-# GReaT framework parameters (Borisov et al. 2023)
-N_SAMPLES = 2000  # Training samples from ETF data
-N_GENERATE = 500  # Synthetic samples to generate
-EPOCHS = 50  # Fine-tuning epochs
-BATCH_SIZE = 16  # Training batch size
-TRAIN_FRACTION = 0.7  # Earliest share of the sample used for training; the rest is held out
-TSTR_DRAWS = 5  # Synthetic draws the TSTR spread is measured over; the fine-tune is done once
+# GReaT 框架参数（Borisov et al. 2023）
+N_SAMPLES = 2000  # ETF 数据中的训练样本数
+N_GENERATE = 500  # 要生成的合成样本数
+EPOCHS = 50  # 微调轮数
+BATCH_SIZE = 16  # 训练批次大小
+TRAIN_FRACTION = 0.7  # 用于训练的最早一段样本；其余部分留出
+TSTR_DRAWS = 5  # 用于衡量 TSTR 范围的合成抽样次数；微调只执行一次
 SEED = 42
 
 # %%
 set_global_seeds(SEED)
 
 # %%
-# Configuration
+# 配置
 CONFIG = {
-    "symbols": None,  # Load all ETFs
+    "symbols": None,  # 加载全部 ETF
     "start_date": "2015-01-01",
     "n_samples": N_SAMPLES,
     "n_generate": N_GENERATE,
@@ -131,44 +146,43 @@ CONFIG = {
     "batch_size": BATCH_SIZE,
 }
 
-# Checkpoint configuration
-RETRAIN = False  # Set True to retrain even if checkpoint exists
+# 模型检查点配置
+RETRAIN = False  # 即使检查点已存在，也可设为 True 重新训练
 CHECKPOINT_DIR = get_output_dir(5, "great") / "checkpoints" / "great_model"
 
 # %% [markdown]
-# ## 1. Load Real ETF Data
+# <a id="1-load-real-etf-data"></a>
 #
-# We use actual ETF data to create a tabular dataset suitable for GReaT.
-# The function below engineers a mix of numerical features (returns, volatility)
-# and categorical features (direction, momentum regime) to showcase GReaT's
-# ability to handle mixed-type tabular data.
+# ## 1. 加载真实 ETF 数据
+#
+# 使用真实 ETF 数据构造适合 GReaT 的表格数据集。下方函数组合收益率、波动率等数值特征，
+# 以及方向、动量状态等类别特征，用于展示 GReaT 处理混合类型表格数据的能力。
 
 # %% [markdown]
-# ### Build Tabular Feature Set
+# <a id="build-tabular-feature-set"></a>
 #
-# Each row represents a single observation: lookback features (returns, volatility,
-# volume ratio) plus a forward-return target. Categorical columns encode direction,
-# momentum strength, and volatility regime -- feature types that GANs struggle with
-# but LLMs handle naturally via serialization.
+# ### 构造表格特征集
+#
+# 每一行代表一条观测：回看特征包括收益率、波动率和成交量比率，再加上远期收益率目标。
+# 类别列编码涨跌方向、动量强度与波动率状态。这类特征对 GAN 较难处理，但 LLM 可以通过
+# 序列化自然表示。
 
 
 # %%
 def load_etf_tabular_data(
     symbols: list[str] | None, start_date: str, n_samples: int
 ) -> pd.DataFrame:
-    """
-    Load ETF data and create tabular features for GReaT.
+    """加载 ETF 数据，并构造供 GReaT 使用的表格特征。
 
-    Creates features that mix numerical (returns, volatility) and
-    categorical (direction, regime) for realistic tabular generation.
+    组合收益率、波动率等数值特征与方向、市场状态等类别特征，用于生成符合实际的表格数据。
     """
     df = load_etfs()
 
-    # Determine date column and filter by start date
+    # 确定日期列，并按起始日期过滤
     date_col = "timestamp" if "timestamp" in df.columns else "date"
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
 
-    # Cast to date for consistent comparison across schemas
+    # 转为日期，保证不同数据模式下的比较一致
     df = df.filter(pl.col(date_col).cast(pl.Date) >= start_dt.date())
 
     if symbols:
@@ -176,15 +190,12 @@ def load_etf_tabular_data(
 
     df = df.sort(["symbol", date_col])
 
-    # Create tabular features per observation
+    # 为每条观测构造表格特征
     records = []
 
-    # `Series.unique` defines no order, so the symbols came back in a different order in
-    # each process. That order reaches the row set: the timestamp sort below ties on every
-    # trading day, `head(n_samples)` cuts inside the last tied day, and the 70/30 split cuts
-    # inside another - so which symbols land in the test split changed between executions.
-    # Measured 2026-09-19 on one unchanged source parquet: the test split's positive rate
-    # came back 0.0467 in one process and 0.0533 in the next.
+    # `Series.unique` 不保证顺序，因此不同进程返回的代码顺序不同。该顺序会影响行集合：下方按时间戳排序时，每个交易日内都会出现并列；
+    # `head(n_samples)` 会在最后一个并列交易日中截断，70/30 切分也会在另一个并列日中截断。因此，不同次运行进入测试集的代码发生了变化。
+    # 2026-09-19 在同一个未改变的源 parquet 文件上测得：两个进程的测试集正类比例分别为 0.0467 和 0.0533。
     for symbol in sorted(df["symbol"].unique().to_list()):
         symbol_df = df.filter(pl.col("symbol") == symbol).sort(date_col)
 
@@ -196,34 +207,34 @@ def load_etf_tabular_data(
         dates = symbol_df[date_col].to_list()
 
         for i in range(20, len(close) - 5):
-            # Lookback features
+            # 回看窗口特征
             ret_1d = (close[i] - close[i - 1]) / close[i - 1]
             ret_5d = (close[i] - close[i - 5]) / close[i - 5]
             ret_20d = (close[i] - close[i - 20]) / close[i - 20]
-            # Volatility: std of daily returns over 20-day window
+            # 波动率：20 日窗口内日收益率的标准差
             window = close[i - 20 : i]
             daily_rets = window[1:] / window[:-1] - 1.0
             vol_20d = daily_rets.std()
             vol_ratio = volume[i] / np.mean(volume[i - 20 : i])
 
-            # Forward return (target)
+            # 远期收益率，即目标变量
             fwd_ret_5d = (close[i + 5] - close[i]) / close[i]
 
-            # Categorical features
+            # 类别特征
             direction = "up" if ret_1d > 0 else "down"
             momentum = (
                 "strong" if abs(ret_20d) > 0.05 else "weak" if abs(ret_20d) > 0.02 else "flat"
             )
             vol_regime = "high" if vol_20d > 0.02 else "normal" if vol_20d > 0.01 else "low"
 
-            # Forward return absolute value for extreme move classification
+            # 远期收益率绝对值，用于极端波动分类
             abs_fwd_ret_5d = abs(fwd_ret_5d)
 
             records.append(
                 {
-                    "timestamp": dates[i],  # For temporal split
+                    "timestamp": dates[i],  # 用于时间切分
                     "symbol": symbol,
-                    "ret_1d": round(ret_1d * 100, 2),  # Percentage
+                    "ret_1d": round(ret_1d * 100, 2),  # 百分比
                     "ret_5d": round(ret_5d * 100, 2),
                     "ret_20d": round(ret_20d * 100, 2),
                     "volatility": round(vol_20d * 100, 2),
@@ -232,25 +243,23 @@ def load_etf_tabular_data(
                     "momentum": momentum,
                     "vol_regime": vol_regime,
                     "fwd_ret_5d": round(fwd_ret_5d * 100, 2),
-                    "abs_fwd_ret_5d": round(abs_fwd_ret_5d * 100, 2),  # For extreme move
-                    "target": None,  # Will be computed after all rows
+                    "abs_fwd_ret_5d": round(abs_fwd_ret_5d * 100, 2),  # 极端波动
+                    "target": None,  # 汇总全部行后再计算
                 }
             )
 
     result_df = pd.DataFrame(records)
 
-    # Sort by date for proper temporal split (critical for financial data). Tie on the
-    # symbol and sort stably: a hundred symbols share every timestamp, and pandas'
-    # default quicksort is not stable, so "sorted by timestamp" leaves the within-day
-    # order to the input and the two cuts below land wherever that order put things.
+    # 按日期排序，以便正确进行时间切分（这对金融数据至关重要）。时间戳相同的记录再按代码稳定排序：一百个代码共用每个时间戳，而 pandas
+    # 默认的 quicksort 并不稳定，因此仅“按时间戳排序”会让日内顺序取决于输入，从而影响下方两处切分的落点。
     result_df = result_df.sort_values(["timestamp", "symbol"], kind="stable").reset_index(drop=True)
 
-    # Compute extreme move target: |fwd_ret| > 90th percentile
-    # This exploits volatility clustering which has real predictive signal
+    # 极端波动目标：|fwd_ret| > 第 90 百分位
+    # 该任务利用具有真实预测信号的波动率聚集
     threshold = result_df["abs_fwd_ret_5d"].quantile(0.90)
     result_df["target"] = (result_df["abs_fwd_ret_5d"] > threshold).astype(int)
 
-    # Truncate if too many (preserve temporal order)
+    # 样本过多时截断，并保留时间顺序
     if len(result_df) > n_samples:
         result_df = result_df.head(n_samples)
 
@@ -258,9 +267,11 @@ def load_etf_tabular_data(
 
 
 # %% [markdown]
-# ### Load and Inspect
+# <a id="load-and-inspect"></a>
 #
-# Load the ETF feature table and verify the mix of numerical and categorical columns.
+# ### 加载并检查
+#
+# 加载 ETF 特征表，并核验数值列与类别列的组合。
 
 # %%
 print("Loading real ETF data...")
@@ -271,15 +282,17 @@ print("\nSample rows:")
 print(df.head())
 
 # %% [markdown]
-# ## 2. GReaT: LLM-Based Generation
+# <a id="2-great-llm-based-generation"></a>
 #
-# Using the actual `be-great` library with distilgpt2 for fast training.
+# ## 2. GReaT：基于 LLM 的数据生成
+#
+# 使用 `be-great` 工具库与 distilgpt2 加快训练。
 
 # %%
-# Prepare training data (drop symbol and date to avoid memorization)
+# 准备训练数据；移除股票代码与日期，避免模型记忆原始记录
 train_df = df.drop(columns=["symbol", "timestamp"])
 
-# Check for existing checkpoint
+# 检查现有模型检查点
 checkpoint_exists = CHECKPOINT_DIR.exists() and (CHECKPOINT_DIR / "config.json").exists()
 
 if checkpoint_exists and not RETRAIN:
@@ -294,25 +307,24 @@ else:
 
     print("Initializing GReaT with distilgpt2...")
 
-    # Use distilgpt2 (82M parameters): smaller LLM keeps fine-tuning tractable
-    # on CPU/single-GPU. Larger backbones (GPT-2 medium/large, LLaMA) trade
-    # compute for fidelity but do not change the GReaT serialization pipeline.
+    # 使用 distilgpt2（82M 参数）：较小的 LLM 使微调在 CPU 或单 GPU 上仍可行。更大的骨干模型（GPT-2 medium/large、LLaMA）会以更多计算换取
+    # 更高保真度，但不会改变 GReaT 的序列化流程。
     great = GReaT(
         llm="distilgpt2",
         batch_size=CONFIG["batch_size"],
         epochs=CONFIG["epochs"],
         experiment_dir=str(get_output_dir(5, "great") / "trainer_great"),
-        save_steps=5000,  # Don't save intermediate checkpoints
+        save_steps=5000,  # 不保存中间检查点
         logging_steps=100,
     )
 
     print(f"Training on {len(train_df)} samples...")
     print(f"Epochs: {CONFIG['epochs']}, Batch size: {CONFIG['batch_size']}")
 
-    # Train the model
+    # 训练模型
     great.fit(train_df)
 
-    # Save checkpoint
+    # 保存模型检查点
     CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
     great.save(str(CHECKPOINT_DIR))
     print(f"\nCheckpoint saved to: {CHECKPOINT_DIR}")
@@ -320,13 +332,13 @@ else:
     print("\nTraining complete!")
 
 # %% [markdown]
-# ## 3. Generate Synthetic Data
+# <a id="3-generate-synthetic-data"></a>
+#
+# ## 3. 生成合成数据
 
 # %% [markdown]
-# Guided sampling enforces the column schema row by row. It matters most when
-# fine-tuning has been short, because the unguided sampler tends to drop columns on an
-# undertrained model - which surfaces later as unparseable rows. On a well-trained
-# checkpoint `guided_sampling=False` is faster and produces equivalent quality.
+# 引导式采样逐行强制遵守列模式。微调轮次较少时，这一点尤其重要，因为训练不足的模型在无引导采样时容易漏掉列，
+# 之后会产生无法解析的行。若检查点训练充分，设 `guided_sampling=False` 可加快采样，且生成质量相当。
 
 # %%
 print(f"\nGenerating {CONFIG['n_generate']} synthetic samples...")
@@ -341,11 +353,8 @@ print(f"Generated {len(synthetic_df)} samples")
 print("\nSample synthetic rows:")
 print(synthetic_df.head())
 
-# Check for parsing errors. A value the model wrote as prose is not null - it is a
-# string the row parser left in place - so counting nulls misses the failure this cell
-# is named for. Count how many values in each numeric column convert to a number, and
-# which schema columns the sampler did not return at all. Every section below reads
-# synthetic_df, so both counts are taken once here.
+# 检查解析错误。模型以文字形式生成的值并不是空值，而是行解析器保留的字符串；因此，只统计空值会漏掉本单元要检查的错误。统计每个数值列中
+# 可转换为数值的项数，以及采样器完全未返回的模式列。下方各节都读取 synthetic_df，因此两项计数在此处各计算一次。
 numerical_cols = ["ret_1d", "ret_5d", "ret_20d", "volatility", "volume_ratio", "fwd_ret_5d"]
 absent_cols = [c for c in numerical_cols if c not in synthetic_df.columns]
 parsed_counts = {
@@ -365,34 +374,29 @@ if parsed_counts:
         print(f"  {col:<14} {count}")
 
 # %% [markdown]
-# **Observation**: The generated rows should contain plausible feature values -- returns
-# near zero with occasional larger moves, volatility in realistic ranges, and valid
-# categorical labels. Read the per-column parse counts above as the measure of that: a
-# count below the number of generated rows means the model wrote something that does not
-# convert to a number in that column. Counting nulls alone understates it, because a cell
-# holding the words "not the case" is a string the row parser left in place, not a null.
-# This is a known limitation of autoregressive generation: the model can "hallucinate"
-# tokens that break column parsing, especially with short fine-tuning. Increasing epochs
-# and using larger base models (GPT-2 medium/large) reduces parsing errors significantly,
-# and a count of zero everywhere is what leaves the comparisons below with nothing to
-# compare.
+# **观察**：生成的行应包含合理的特征值——收益率接近零、偶尔出现较大波动、波动率处于合理范围，且类别标签有效。上方逐列解析计数
+# 可衡量这一点：某列的计数低于生成行数，表示模型生成了无法转换为数值的内容。只统计空值会低估问题，因为单元格若含有“not the case”
+# 这样的文字，行解析器会将其保留为字符串，而不是空值。这是自回归生成已知的局限：模型可能“幻觉”出破坏列解析的词元，短时微调时
+# 尤其如此。增加训练轮数并使用更大的基座模型（GPT-2 medium/large）可显著减少解析错误；若所有列的计数都为零，下方比较就没有数据可比。
 
 # %% [markdown]
-# ## 4. Fidelity: Visual Comparison with PCA and t-SNE
+# <a id="4-fidelity-visual-comparison-with-pca-and-t-sne"></a>
 #
-# We project both real and synthetic data into 2D using only numerical features
-# to assess whether the generator covers the same regions of the data manifold.
+# ## 4. 保真度：使用 PCA 与 t-SNE 做可视化比较
+#
+# 仅使用数值特征，将真实数据与合成数据投影到二维空间，判断生成器是否覆盖数据流形中的
+# 相同区域。
 
 # %%
-# Extract numerical columns for visualization
+# 提取用于可视化的数值列
 numerical_cols = ["ret_1d", "ret_5d", "ret_20d", "volatility", "volume_ratio", "fwd_ret_5d"]
 available_cols = [c for c in numerical_cols if c in df.columns and c in synthetic_df.columns]
 
-# Convert to numpy arrays (handling potential NaN from LLM parsing errors)
+# 转为 NumPy 数组，并处理 LLM 解析错误可能产生的 NaN
 real_data = df[available_cols].dropna().values
 synth_data = synthetic_df[available_cols].apply(pd.to_numeric, errors="coerce").dropna().values
 
-if len(synth_data) >= 50:  # Need enough samples for meaningful visualization
+if len(synth_data) >= 50:  # 样本量足够时，可视化才有意义
     fig = plot_fidelity_comparison(
         real_data,
         synth_data,
@@ -411,21 +415,16 @@ else:
     print(f"Insufficient valid synthetic samples ({len(synth_data)}) for fidelity visualization")
 
 # %% [markdown]
-# **Interpretation**: the two clouds do not sit on top of each other. In the PCA panel
-# the synthetic rows concentrate to one side, including a dense knot, while the real
-# rows spread further across the plane; in the t-SNE panel each set occupies a different
-# part of the area, overlapping in places rather than throughout. On this budget - a
-# short fine-tune of a small backbone - GReaT is not covering the region the real rows
-# occupy.
+# **解读**：两个点云并未重叠。PCA 图中，合成数据行集中在一侧，其中包括一个密集簇；真实数据行在平面上的分布范围更广。t-SNE 图中，
+# 两组数据各自占据不同区域，局部有重叠，但并非整体重叠。在当前预算下——小型骨干模型只经过短时间微调——GReaT 未能覆盖真实数据行所在的区域。
 #
-# Read that as a statement about this run rather than about the method. The two levers
-# it does not exercise are the ones the approach depends on: backbone size and
-# fine-tuning length. What the marginal comparisons below add is *where* the coverage
-# fails, which the projections cannot say, since a projection mixes every feature
-# together.
+# 应将其视为本次运行的结果，而不是对该方法整体的判断。本例没有考察该方法依赖的两个关键因素：骨干模型规模和微调时长。下方的边际
+# 分布比较还会补充覆盖失败的**位置**；投影图无法显示这一点，因为投影会混合所有特征。
 
 # %% [markdown]
-# ## 5. Compare Real vs Synthetic Distributions
+# <a id="5-compare-real-vs-synthetic-distributions"></a>
+#
+# ## 5. 比较真实分布与合成分布
 
 # %%
 numerical_cols = ["ret_1d", "ret_5d", "ret_20d", "volatility", "volume_ratio", "fwd_ret_5d"]
@@ -449,11 +448,8 @@ for col in numerical_cols:
 if numerical_rows:
     numerical_comparison = pd.DataFrame(numerical_rows).set_index("feature").round(3)
 else:
-    # An empty list is not a missing column. It means no numeric column survived
-    # parsing, which is a foreseeable outcome of sampling from a short fine-tune and
-    # is what the counts printed after generation describe. Setting "feature" as the
-    # index of an empty frame raises a KeyError naming the column the cell was about
-    # to write, which says nothing about the condition that produced it.
+    # 空列表不表示缺少某一列，而是没有数值列通过解析；短时间微调后出现这种情况并不意外，生成后打印的计数也会反映这一点。若将空数据框的
+    # 索引设为 "feature"，会引发 KeyError，并指出本单元原本要写入的列名；但这并不能说明导致该结果的具体条件。
     print(
         f"No numerical comparison: no parseable value in any of {numerical_cols} "
         f"across the {len(synthetic_df)} generated rows."
@@ -483,7 +479,7 @@ for col in categorical_cols:
             )
 categorical_comparison = pd.DataFrame(categorical_rows).round(1)
 if categorical_comparison.empty:
-    # This one renders as a blank table rather than raising, and says nothing either way.
+    # 这里会显示为空表而不是引发异常，因此同样不能据此作出判断。
     print(
         f"No categorical comparison: none of {categorical_cols} is present in the "
         f"{len(synthetic_df)} generated rows."
@@ -491,10 +487,12 @@ if categorical_comparison.empty:
 categorical_comparison
 
 # %% [markdown]
-# ## 6. Visualize Distributions
+# <a id="6-visualize-distributions"></a>
+#
+# ## 6. 可视化分布
 
 # %%
-# Numerical distributions
+# 数值分布
 fig = make_subplots(
     rows=2,
     cols=3,
@@ -514,7 +512,7 @@ positions = [(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3)]
 for idx, (col, (row, col_num)) in enumerate(zip(plot_cols, positions, strict=False)):
     if col in synthetic_df.columns:
         synth_vals = pd.to_numeric(synthetic_df[col], errors="coerce").dropna()
-        showlegend = idx == 0  # only one legend entry per series
+        showlegend = idx == 0  # 每组数据只显示一个图例项
         fig.add_trace(
             go.Histogram(
                 x=df[col],
@@ -564,22 +562,22 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. TSTR Evaluation: Train Synthetic, Test Real
+# <a id="7-tstr-evaluation-train-synthetic-test-real"></a>
 #
-# The key test: Can a model trained on GReaT synthetic data predict real outcomes?
+# ## 7. TSTR 评估：在合成数据上训练，在真实数据上测试
 #
-# **Task**: extreme-move classification, whether the absolute five-day forward return
-# clears a high percentile of its own distribution. The task leans on volatility
-# clustering, which carries real predictive signal, so a classifier can do meaningfully
-# better than chance on it. Direction prediction cannot, which is why it makes a poor
-# yardstick: two models both near chance are hard to tell apart.
+# 核心检验是：在 GReaT 合成数据上训练的模型，能否预测真实结果？
+#
+# **任务**：极端波动分类，判断未来五日绝对收益率是否超过其分布中的高分位数。该任务利用了具有实际预测信号的波动率聚集，
+# 因此分类器在此任务上可以显著优于随机猜测。方向预测做不到这一点，所以不适合作为衡量标准：两个模型都接近随机猜测时很难区分。
 
 # %% [markdown]
-# ### Prepare Features and Temporal Split
+# <a id="prepare-features-and-temporal-split"></a>
 #
-# We split temporally rather than at random, training on the earlier part of the sample
-# and testing on the later part (`TRAIN_FRACTION`). This avoids data leakage from future
-# observations contaminating the training set, a requirement for financial time series.
+# ### 准备特征并按时间切分
+#
+# 我们按时间顺序切分，而不是随机切分：在样本较早部分训练，在较晚部分测试（由 `TRAIN_FRACTION` 控制）。这可以避免未来观测泄漏到
+# 训练集中，这是金融时间序列评估的必要要求。
 
 # %%
 print("\n" + "=" * 70)
@@ -587,36 +585,32 @@ print("TRAIN-SYNTHETIC-TEST-REAL (TSTR) EVALUATION")
 print("Task: Extreme move classification (|fwd_ret_5d| > 90th percentile)")
 print("=" * 70)
 
-# Prepare features
+# 准备特征
 feature_cols = ["ret_1d", "ret_5d", "ret_20d", "volatility", "volume_ratio"]
 target_col = "target"
 
-# Real data - use temporal split (not random) for financial data
-# Sort by symbol to ensure temporal ordering within each group is preserved
-# Then take first 70% for training, last 30% for testing
+# 真实金融数据使用时间切分，而不是随机切分
+# 按股票代码排序，确保每组内部的时间顺序不变
+# 前 70% 用于训练，后 30% 用于测试
 X_real = df[feature_cols].values
 y_real = df[target_col].values
 
-# Temporal split: avoid mixing future and past observations in train/test
+# 时间切分：避免训练集与测试集混入未来和过去的观测
 n_train = int(len(X_real) * TRAIN_FRACTION)
 X_train_real, X_test = X_real[:n_train], X_real[n_train:]
 y_train_real, y_test = y_real[:n_train], y_real[n_train:]
 
 
-# Synthetic data - need to handle potential parsing issues. reindex rather than []: a
-# column the sampler did not return then arrives as all-null and reaches the guarded
-# branch below, instead of raising a missing-column error at this line.
+# 合成数据可能存在解析问题。这里使用 reindex，而不是 []：采样器未返回的列会变成全空值，并进入下方受保护的分支，而不是在此处引发缺少列的错误。
 def synthetic_training_set(frame):
-    """The (X, y) a TSTR classifier trains on, from one raw sample of the generator.
+    """从生成器的一次原始抽样中，构造 TSTR 分类器训练所用的 (X, y)。
 
-    One function because the spread below has to be measured over exactly the pipeline
-    the single draw above uses; a second copy of the parsing rules would make the two
-    incomparable without saying so.
+    之所以只定义一个函数，是因为下方的范围必须严格基于上方单次抽样使用的处理流程；若再复制一套解析规则，两者就会变得不可比较而不自知。
     """
     synth_frame = frame.reindex(columns=[*feature_cols, target_col])
     synth_features = synth_frame[feature_cols].apply(pd.to_numeric, errors="coerce")
     synth_target = pd.to_numeric(synth_frame[target_col], errors="coerce")
-    # Drop rows with NaN and convert target to binary
+    # 删除含 NaN 的行，并将目标转换为二元值
     valid_mask = ~(synth_features.isna().any(axis=1) | synth_target.isna())
     return (
         synth_features[valid_mask].values,
@@ -631,32 +625,25 @@ print(f"Synthetic training samples: {len(X_synth)}")
 print(f"Test samples: {len(X_test)}")
 
 # %% [markdown]
-# ### Train and Compare Models
+# <a id="train-and-compare-models"></a>
 #
-# We train two identical gradient boosting classifiers -- one on real data (TRTR
-# baseline) and one on synthetic data (TSTR), and compare how well each ranks the
-# real test rows. The label is "extreme move", `|fwd_ret_5d|` above its 90th
-# percentile **of the full sample**, so the minority class is small but the test
-# split has its own prevalence and it is not 10% - the run below measures 5%.
-# Answering "no" for every row therefore scores `1 - base_rate` accuracy, 0.95 here,
-# while ranking nothing at all. The positive base rate is printed beside the
-# accuracies for that reason, and the verdict divides AUC, which has no
-# majority-class floor whatever the prevalence turns out to be.
+# ### 训练并比较模型
+#
+# 我们训练两个完全相同的梯度提升分类器：一个用真实数据训练（TRTR 基准），另一个用合成数据训练（TSTR），然后比较它们对真实测试行的
+# 排序效果。标签为“极端波动”，即 `|fwd_ret_5d|` 超过**全样本**第 90 百分位。少数类占比虽小，但测试集自身的正类占比不一定是 10%；
+# 下方这次运行中的占比为 5%。因此，若每一行都预测为“否”，准确率会达到 `1 - base_rate`，此处为 0.95，却完全没有排序能力。所以下方会
+# 在准确率旁打印正类基准率，最终判定使用 AUC；无论正类占比如何，AUC 都没有多数类基准下限。
 
 
 # %%
 def tstr_utility_verdict(auc_trtr: float, auc_tstr: float) -> str:
-    """Score synthetic-data utility on ranking ability rather than on accuracy.
+    """依据排序能力而非准确率评估合成数据的效用。
 
-    Two accuracies on a small minority class divide to something near 1.0 most reliably
-    when the synthetic-trained model has collapsed onto the majority class, which is the
-    failure the verdict exists to catch. AUC measures the ranking the strategy would
-    actually use, and 0.5 is chance whatever the prevalence.
+    在少数类占比很小的任务中，若合成数据训练的模型坍塌到多数类，两个准确率的比值就最容易接近 1.0；判定逻辑正是要捕捉这一失败。AUC
+    衡量策略实际会用到的排序能力，无论正类占比是多少，0.5 都表示随机水平。
 
-    The refusal is at or below 0.5, not below it. A model that emits one constant
-    probability for every row scores exactly 0.5 - that is the collapse itself, not a
-    borderline case - and against a baseline barely above chance it would otherwise
-    divide to a "HIGH utility" verdict.
+    否定门槛是小于或等于 0.5，而不是仅小于 0.5。若模型对每一行都输出同一个概率，AUC 恰好为 0.5——这就是模型坍塌本身，而非临界情况；
+    若基准仅略高于随机水平，这一结果原本会得到 "HIGH utility" 判定。
     """
     level = tstr_utility_level(auc_trtr, auc_tstr)
     if level == "NONE":
@@ -677,11 +664,10 @@ def tstr_utility_verdict(auc_trtr: float, auc_tstr: float) -> str:
 
 
 def tstr_utility_level(auc_trtr: float, auc_tstr: float) -> str:
-    """The verdict word alone, so one draw's verdict can be compared against another's.
+    """只返回判定词，以便将一次抽样的判定与另一次进行比较。
 
-    Split out of the sentence because the spread below has to show that the *verdict*
-    moves between draws and not only the number under it. A reader given one sentence
-    per draw would have to re-derive the thresholds to see that.
+    将判定词从句子中拆出，是为了让下方范围图展示*判定本身*会随抽样变化，而不只是判定下面的数值变化。若每次抽样都给出完整句子，读者就
+    必须重新推导阈值才能看出这一点。
     """
     if auc_tstr <= 0.5:
         return "NONE"
@@ -696,40 +682,38 @@ def tstr_utility_level(auc_trtr: float, auc_tstr: float) -> str:
 
 
 def tstr_level_tally(levels: list[str]) -> str:
-    """Count each verdict word once, in the order the draws first earned it.
+    """按各判定词首次出现的抽样顺序计数，每种判定只计一次。
 
-    Deduplicated with ``dict.fromkeys`` rather than ``set``: a set defines no order, and
-    the point of the line is that the reader can see the verdict move from draw to draw.
-    Ordering it by count would hide a single outlying draw behind the majority word.
+    使用 ``dict.fromkeys`` 而不是 ``set`` 去重：set 不保证顺序；此行的目的是让读者看到判定如何随抽样变化。若按出现次数排序，少数不同的
+    判定会被占多数的判定遮住。
     """
     return ", ".join(f"{level} x{levels.count(level)}" for level in dict.fromkeys(levels))
 
 
 # %%
-# Check we have enough samples AND both classes in synthetic data
+# 检查合成数据是否样本充足且包含两个类别
 synth_classes = np.unique(y_synth)
 has_both_classes = len(synth_classes) >= 2
 print(f"Synthetic classes present: {synth_classes}, both classes: {has_both_classes}")
 
 # %%
-# Bound before the branch so the spread cell below can say the baseline is missing
-# rather than raise on a name that a skipped branch never created.
+# 在分支前先赋值，这样下方的范围单元可以报告基准缺失，而不会因为引用跳过的分支未创建的名称而报错。
 auc_trtr = None
 
 if len(X_synth) > 10 and has_both_classes:
-    # TRTR: Train Real, Test Real (baseline)
+    # TRTR：使用真实数据训练并测试，作为基准
     model_real = GradientBoostingClassifier(n_estimators=50, max_depth=3, random_state=42)
     model_real.fit(X_train_real, y_train_real)
     y_pred_trtr = model_real.predict(X_test)
     y_prob_trtr = model_real.predict_proba(X_test)[:, 1]
 
-    # TSTR: Train Synthetic, Test Real
+    # TSTR：使用合成数据训练，使用真实数据测试
     model_synth = GradientBoostingClassifier(n_estimators=50, max_depth=3, random_state=42)
     model_synth.fit(X_synth, y_synth)
     y_pred_tstr = model_synth.predict(X_test)
     y_prob_tstr = model_synth.predict_proba(X_test)[:, 1]
 
-    # Metrics
+    # 指标
     print(f"\n{'Metric':<20} {'TRTR (Real)':<15} {'TSTR (Synth)':<15}")
     print("-" * 50)
 
@@ -737,8 +721,7 @@ if len(X_synth) > 10 and has_both_classes:
     acc_tstr = accuracy_score(y_test, y_pred_tstr)
     print(f"{'Accuracy':<20} {acc_trtr:<15.3f} {acc_tstr:<15.3f}")
 
-    # The share of the test set that is positive, printed so the accuracies above can be
-    # read against what answering "no" everywhere would score.
+    # 打印测试集中的正类占比，以便将上方准确率与每行都回答“否”时的得分进行比较。
     base_rate = float(np.mean(y_test))
     print(f"{'(positive base rate)':<20} {base_rate:<15.3f} {base_rate:<15.3f}")
 
@@ -759,46 +742,34 @@ else:
         print("This can happen with very short training - increase epochs.")
 
 # %% [markdown]
-# ### The single AUC above is a draw, not a measurement
+# <a id="the-single-auc-above-is-a-draw-not-a-measurement"></a>
 #
-# `great.sample()` draws with temperature, so one 500-row sample is not the generator and
-# an AUC earned on it is not the method's. Earlier executions of this notebook at this
-# seed returned TSTR AUCs of 0.70, 0.30 and 0.78 - a spread wide enough to contain
-# "synthetic training data preserves downstream utility" and its negation.
+# ### 上方单次 AUC 是一次抽样结果，不是测量结果
 #
-# Those three executions were not reproducible, and the reason was not the temperature.
-# The loader iterated `Series.unique`, which defines no order, and sorted on a timestamp
-# a hundred ETFs share, so each execution was built on a different real sample. With the
-# sample determined, `set_global_seeds(SEED)` is enough: two consecutive executions of
-# this notebook on one machine now return the same five draws to the digit, and differ
-# only in the wall-clock strings the progress bars print. The variability below is a
-# property of the generator that a reader can reproduce, not an accident of the run.
+# `great.sample()` 使用温度进行抽样，因此一份 500 行的样本并不等同于生成器本身，在这份样本上得到的 AUC 也不代表方法的整体表现。此前在
+# 相同随机种子下运行本 Notebook，得到的 TSTR AUC 分别为 0.70、0.30 和 0.78；这一范围足够宽，既包含“合成训练数据保留了下游效用”的结论，
+# 也包含其相反结论。
 #
-# The cell below separates them. It holds the real sample fixed, holds the fine-tune
-# fixed, and repeats only the generator's draw `TSTR_DRAWS` times, so the spread it
-# reports is the sampling variance alone. Sampling is what it costs, not the fit: whenever
-# `RETRAIN` is False and a checkpoint is already on disk the fit cell takes under two
-# seconds and the draws are most of the notebook's runtime. On a cold checkpoint the fit
-# dominates instead and the draws are the cheap part. Cost the run by which of the two it
-# is - and by what else the machine is doing, because three executions of this notebook on
-# 2026-09-19, all warm and all producing byte-identical output, took 1,603 s, 1,658 s and
-# 3,481 s. The last ran beside several case-study notebooks. A per-pass figure quoted from
-# a quiet machine is a floor rather than a price.
+# 这三次运行无法复现，原因并非温度设置。数据加载器遍历了 `Series.unique`，而它不保证顺序；随后又按一百只 ETF 共用的时间戳排序，因此每次
+# 运行使用的真实样本都不同。确定样本后，`set_global_seeds(SEED)` 就足够了：现在，同一台机器连续运行两次本 Notebook 会得到精确到每一位都
+# 相同的五次抽样；两次运行只会在进度条打印的实际耗时字符串上有所不同。下方展示的波动是读者可以复现的生成器属性，而不是本次运行的偶然结果。
 #
-# `be_great` exposes no seed or generator argument on `sample()`, so the draws cannot be
-# pinned one by one; what pins them is the global torch seed set above, and only once
-# everything upstream of it is determined too. Five draws are reported rather than one
-# because a single number, reproducible or not, says nothing about how much of it is the
-# method and how much is one sample from it.
+# 下方单元会将结果的两种来源区分开来：固定真实样本和微调结果，只重复生成器抽样 `TSTR_DRAWS` 次，因此得到的范围仅反映抽样方差。耗时主要来自
+# 抽样，而不是拟合：只要 `RETRAIN` 为 False 且磁盘上已有模型检查点，拟合单元就会在两秒内完成，而抽样占本 Notebook 运行时间的大部分。首次
+# 训练、尚无检查点时则相反：拟合耗时占主导，抽样只占较小部分。运行成本取决于属于哪种情况，也取决于机器上的其他任务。2026-09-19 的三次
+# 运行均使用已加载的检查点，且输出逐字节一致，耗时分别为 1,603 s、1,658 s 和 3,481 s；最后一次运行同时执行了几个案例研究 Notebook。在
+# 空闲机器上报告的单次耗时只是下限，不是固定成本。
+#
+# `be_great` 的 `sample()` 不提供种子或随机数生成器参数，因此无法逐个固定抽样；固定这些结果的是上方设置的全局 torch 种子，但前提是其所有
+# 上游输入也都已确定。之所以报告五次抽样而非一次，是因为单个数值无论是否可复现，都无法说明结果有多少来自方法本身、又有多少来自其中一次抽样。
 
 
 # %%
 def tstr_auc_for_draw(frame):
-    """AUC on the real test split for a classifier trained on one synthetic draw.
+    """在真实测试切分上评估使用一次合成抽样训练的分类器 AUC。
 
-    ``None`` where the draw does not survive parsing or carries one class only. That is
-    a property of the draw and is reported as such below, not skipped: a generator that
-    returns an unusable sample two runs in five is part of the answer.
+    若抽样无法通过解析或只包含一个类别，则返回 ``None``。这是该次抽样本身的属性，下方会如实报告而不会跳过：如果生成器五次运行中有两次
+    返回不可用样本，这本身就是评估结果的一部分。
     """
     X_draw, y_draw = synthetic_training_set(frame)
     if len(X_draw) <= 10 or len(np.unique(y_draw)) < 2:
@@ -808,14 +779,12 @@ def tstr_auc_for_draw(frame):
     try:
         return float(roc_auc_score(y_test, model.predict_proba(X_test)[:, 1]))
     except ValueError:
-        # The single-draw cell above guards the identical call on the same `y_test`, so a
-        # one-class test split prints "AUC calculation error" there and must not abort the
-        # notebook here. Reachable by shrinking N_SAMPLES while N_GENERATE still clears the
-        # gate above.
+        # 上方的单次抽样单元会对同一个 `y_test` 保护完全相同的调用，因此测试集只有一个类别时，它会在那里打印 "AUC calculation error"；此处
+        # 不能因此中止 Notebook。只要缩小 N_SAMPLES，同时让 N_GENERATE 仍通过上方门槛，就可能触发此情况。
         return None
 
 
-# The first draw is the sample already generated above, so only the rest are new.
+# 第一次抽样就是上方已生成的样本，因此只有后续抽样是新生成的。
 draw_frames = [synthetic_df]
 for _ in range(max(TSTR_DRAWS - 1, 0)):
     draw_frames.append(
@@ -858,18 +827,15 @@ else:
     print("\nNo draw produced a usable training set, so the spread cannot be measured.")
 
 # %% [markdown]
-# **Observation**: read the spread, not the median. What the repeat measures is how much
-# of the TSTR result belongs to the method and how much to one sample from it. A range
-# that straddles one-half means the notebook cannot claim the synthetic data preserves
-# downstream utility on this task, however favourable the draw printed above happened to
-# be; a range that sits clear of one-half means it can. The range here does straddle it,
-# and the draws are reproducible, so that is a finding about the generator rather than
-# about this execution. Two things would narrow it: a
-# longer fine-tune, and generating more than 500 rows per draw so each downstream
-# classifier sees a larger training set.
+# **观察**：看范围，不要只看中位数。重复抽样衡量的是 TSTR 结果中有多少来自方法本身，又有多少来自其中某一次抽样。若范围跨越 0.5，
+# 则无论上方显示的那次抽样结果多么有利，本 Notebook 都不能据此声称合成数据在该任务上保留了下游效用；若范围与 0.5 明显分离，则可以这样
+# 声称。当前范围确实跨越 0.5，而且这些抽样结果可复现，因此这是关于生成器的发现，而不是本次运行的偶然现象。两项改进可以缩小这一范围：
+# 延长微调时间；每次抽样生成超过 500 行，让每个下游分类器看到更大的训练集。
 
 # %% [markdown]
-# ## 8. Statistical Tests
+# <a id="8-statistical-tests"></a>
+#
+# ## 8. 统计检验
 
 # %%
 print("\n" + "=" * 70)
@@ -882,82 +848,59 @@ for col in numerical_cols:
         synth_vals = pd.to_numeric(synthetic_df[col], errors="coerce").dropna().values
 
         if len(synth_vals) > 10:
-            # KS test
+            # KS 检验
             ks_stat, ks_pval = stats.ks_2samp(real_vals, synth_vals)
             print(f"\n{col}:")
             print(f"  KS statistic: {ks_stat:.4f} (p-value: {ks_pval:.4f})")
 
-            # Mean difference
+            # 均值差
             mean_diff = abs(real_vals.mean() - synth_vals.mean())
             print(f"  Mean difference: {mean_diff:.4f}")
 
 # %% [markdown]
-# **Interpretation**: the KS statistic is the largest gap between the real and
-# synthetic cumulative distributions, so a larger value means a worse marginal fit.
-# Read the printed table by feature group rather than by individual number.
+# **解读**：KS 统计量是实际分布与合成分布的累积分布函数之间的最大间距，因此数值越大，边际拟合越差。阅读上表时，应按特征组而非单个数值
+# 进行比较。
 #
-# The three return features score worst, and the histograms show why: the synthetic
-# returns pile up in a narrow spike at zero instead of spreading out, so the model has
-# learned roughly where returns sit and not how far they travel. The scale features do
-# better on KS, though the histograms show they are not simply matched either - the
-# synthetic volatility peaks below the real one rather than on top of it.
+# 三个收益率特征的表现最差，直方图说明了原因：合成收益率集中在零附近的窄峰中，而没有充分展开；模型大致学到了收益率的位置，却没有学到
+# 其波动幅度。尺度类特征的 KS 表现较好，但直方图显示它们也没有完全匹配：合成波动率的峰值低于真实波动率峰值，而不是与之重合。
 #
-# The categorical columns diverge in a way the KS numbers do not cover: the direction
-# label is close to one-sided in the synthetic sample while the real one is nearly
-# balanced, and the strongest momentum bucket is under-generated. Both are printed
-# above.
+# 类别列存在 KS 数值无法覆盖的差异：合成样本中的方向标签几乎只集中在一侧，而真实样本则接近平衡；最高动量类别的生成数量也不足。上方
+# 已打印这两项结果。
 #
-# The downstream scores do not show that. This draw's TSTR AUC is 0.764 against a TRTR
-# baseline of 0.736, a ratio of 103.8%, so the synthetic-trained classifier ranks the
-# real test set slightly *better* than the real-trained one does. Read that as one draw
-# rather than as a result: the spread cell above repeats the draw five times from the
-# same fine-tune and the same test split and gets 0.764, 0.720, 0.495, 0.681 and 0.750,
-# earning HIGH three times, MODERATE once and NONE once. The draw printed here is the
-# best of the five.
+# 下游得分没有体现这些差异。本次抽样的 TSTR AUC 为 0.764，TRTR 基准为 0.736，比率为 103.8%，因此合成数据训练的分类器对真实测试集的
+# 排序表现略*好于*真实数据训练的分类器。应将其视为一次抽样，而不是总体结果：上方的范围单元格在相同微调结果和相同测试切分上重复抽样五次，
+# 得到 0.764、0.720、0.495、0.681 和 0.750，分别三次为 HIGH、一次为 MODERATE、一次为 NONE。此处显示的抽样是五次中最好的。
 #
-# That is the point worth carrying, and it is the opposite of the reassuring one: a
-# downstream score can stay respectable, or beat the baseline outright, while the
-# distributions underneath it are wrong and while the next draw from the same model
-# falls to chance.
+# 值得记住的恰恰是与令人安心的结论相反的一点：下游得分可以保持不错，甚至超过基准，同时底层分布仍然错误，而且同一模型的下一次抽样可能
+# 会跌至随机猜测水平。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Serialization is the key insight**: GReaT converts table rows to natural
-#    language sentences, letting a pre-trained LLM learn the joint distribution
-#    of mixed-type features without explicit distributional assumptions.
-# 2. **Mixed-type handling is GReaT's comparative advantage**: Unlike GANs that
-#    require separate encoders for categorical columns, the LLM serialization
-#    approach treats numericals and categoricals uniformly as text tokens.
-# 3. **TSTR utility depends on training budget**: this notebook fine-tunes
-#    distilgpt2 for 50 epochs on 2,000 ETF rows; the resulting TSTR accuracy
-#    ratio is reported in the evaluation cell above. Borisov et al. (2023)
-#    report higher TSTR ratios with larger backbones and longer fine-tuning;
-#    this notebook does not sweep epoch count or model size.
-# 4. **Parsing failures are the main failure mode**: The autoregressive generator
-#    can produce tokens that break column parsing, especially with short
-#    fine-tuning. This is visible as NaN values in the generated output.
-# 5. **Marginal fidelity is mixed**: the LLM scores better on the scale features than
-#    on the return distributions, which it compresses toward zero. A TSTR evaluation is
-#    what shows whether the inter-feature dependencies survive into a downstream task,
-#    and it can look acceptable while the marginals do not.
+# ## 核心结论
 #
-# | Generator | Strength | Weakness |
+# 1. **序列化是关键思路**：GReaT 将表格行转换为自然语言句子，使预训练 LLM 无需显式分布假设，也能学习混合类型特征的联合分布。
+# 2. **混合类型处理是 GReaT 的比较优势**：GAN 需要为类别列设置单独的编码器，而 LLM 的序列化方法将数值与类别统一作为文本词元处理。
+# 3. **TSTR 效用取决于训练预算**：本 Notebook 在 2,000 条 ETF 记录上对 distilgpt2 微调 50 个轮次；得到的 TSTR 准确率比率见上方评估单元。
+#    Borisov et al.（2023）报告称，使用更大的骨干模型和更长的微调时间可以得到更高的 TSTR 比率；本 Notebook 没有对训练轮数或模型规模进行遍历。
+# 4. **解析失败是主要失败模式**：自回归生成器可能生成破坏列解析的词元，短时间微调时尤其如此。这会在生成输出中表现为 NaN 值。
+# 5. **边际保真度表现不一**：LLM 在尺度特征上的得分优于收益率分布，而后者被压缩到零附近。TSTR 评估可以检验特征间依赖是否保留到下游任务中；
+#    即使边际分布不匹配，TSTR 结果也可能看起来可以接受。
+#
+# | 生成器 | 优势 | 弱点 |
 # |-----------|----------|----------|
-# | GReaT (LLM) | Mixed types, no assumptions | Slow, expensive |
-# | TimeGAN | Temporal dynamics | Continuous only |
-# | Tail-GAN | Tail risk focus | Complex setup |
-# | Copula | Fast, simple | Distribution assumptions |
+# | GReaT (LLM) | 混合类型，无需分布假设 | 速度慢、成本高 |
+# | TimeGAN | 时间动态性 | 仅支持连续数据 |
+# | Tail-GAN | 聚焦尾部风险 | 设置复杂 |
+# | Copula | 快速、简单 | 依赖分布假设 |
 #
-# **Next**: See [`07_dp_gan`](07_dp_gan.ipynb) for adding differential privacy guarantees to
-# synthetic generation -- critical when training data contains sensitive records.
+# **下一步**：参阅 [`07_dp_gan`](07_dp_gan.ipynb)，了解如何为合成数据生成增加差分隐私保证；当训练数据包含敏感记录时，这一点至关重要。
 #
-# **Book**: Section 5.7 discusses the serialization insight in depth, including
-# how feature-name semantics from pre-training improve generation quality and
-# how GReaT compares to GAN-based tabular generators (CTGAN, TVAE).
+# **书籍**：第 5.7 节会深入讨论序列化思路，包括预训练带来的特征名称语义如何改善生成质量，以及 GReaT 与基于 GAN 的表格数据生成器
+#（CTGAN、TVAE）的比较。
 
 # %%
-# Save synthetic data (consistent with other generators)
+# 保存合成数据，与其他生成器保持一致
 output_dir = get_output_dir(5, "great")
 output_dir.mkdir(parents=True, exist_ok=True)
 

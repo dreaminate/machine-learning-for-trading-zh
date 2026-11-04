@@ -15,38 +15,40 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Logistic Regression for Return Direction Prediction
+# <a id="logistic-regression-for-return-direction-prediction"></a>
 #
-# **Docker image**: `ml4t`
+# # 使用逻辑回归预测收益方向
 #
-# **Purpose**: apply logistic regression to predict the direction of 21-day forward
-# returns on the ETF panel, using the same walk-forward folds as
-# `02_regularization_paths`.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# **目的**：使用与 `02_regularization_paths` 相同的 walk-forward 折，通过逻辑回归预测 ETF 面板的 21 日前瞻收益方向。
 #
-# - Convert a continuous return label into a binary classification target
-# - Fit L2- and L1-regularized logistic regression on walk-forward folds
-# - Evaluate with classification metrics: accuracy, AUC-ROC, precision, recall
-# - Assess probability calibration and its importance for position sizing
-# - Compare feature importance from L1 logistic coefficients
+# **学习目标**
 #
-# **Book reference**: Section 11.3 - Predicting Direction with Logistic Regression.
+# - 将连续收益标签转换为二元分类目标
+# - 在 walk-forward 折上拟合采用 L2 和 L1 正则化的逻辑回归
+# - 使用分类指标进行评估：准确率、AUC-ROC、精确率、召回率
+# - 评估概率校准及其对仓位规模的重要性
+# - 比较 L1 逻辑回归系数所反映的特征重要性
 #
-# **Prerequisites**
+# **书中对应内容**：第 11.3 节：使用逻辑回归预测方向。
 #
-# - Ch7 21-day forward return labels at `case_studies/etfs/labels/fwd_ret_21d.parquet`
-# - Ch8 ETF features at `case_studies/etfs/features/financial.parquet`
-# - Walk-forward CV configuration in `case_studies/etfs/config/setup.yaml`
+# **预备知识**
 #
-# **Downstream**: `04_nested_cv_hpo` (HPO with nested CV), `06_conformal_prediction`
-# (uncertainty quantification), Ch12 (gradient boosting on the same task).
+# - 第 7 章的 21 日前瞻收益标签，位于 `case_studies/etfs/labels/fwd_ret_21d.parquet`
+# - 第 8 章的 ETF 特征，位于 `case_studies/etfs/features/financial.parquet`
+# - `case_studies/etfs/config/setup.yaml` 中的 walk-forward CV 配置
+#
+# **后续内容**：`04_nested_cv_hpo`（使用嵌套 CV 进行 HPO）、`06_conformal_prediction`
+# （不确定性量化），以及第 12 章（针对同一任务使用梯度提升）。
 
 # %% [markdown] tags=[]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 配置
 
 # %% tags=[]
-"""Logistic Regression for Return Direction Prediction - classify direction and calibration."""
+"""使用逻辑回归预测收益方向：进行方向分类和概率校准。"""
 
 import hashlib
 import inspect
@@ -98,11 +100,11 @@ CACHE_SCHEMA_VERSION = 2
 set_global_seeds(SEED)
 
 # %% [markdown] tags=[]
-# ## Load Features and Labels
+# <a id="load-features-and-labels"></a>
 #
-# We reuse the same pre-computed features (Ch8) and 21-day forward return labels
-# (Ch7) as `02_regularization_paths`. The only difference is that we convert the
-# continuous return into a binary direction target.
+# ## 加载特征和标签
+#
+# 我们重复使用 `02_regularization_paths` 中的预先计算特征（第 8 章）和 21 日前瞻收益标签（第 7 章）。唯一的变化是将连续收益转换为二元方向目标。
 
 # %% tags=[]
 CASE_DIR = get_case_study_dir("etfs")
@@ -120,11 +122,11 @@ features_df = pl.read_parquet(FEATURES_PATH).with_columns(pl.col("timestamp").ca
 labels_df = pl.read_parquet(LABELS_PATH).with_columns(pl.col("timestamp").cast(pl.Date))
 
 # %% [markdown] tags=[]
-# ### Create Binary Direction Target
+# <a id="create-binary-direction-target"></a>
 #
-# We convert the continuous 21-day forward return into a binary label:
-# 1 if the return is positive (up), 0 otherwise (down). This transforms
-# the regression problem from NB02 into a classification problem.
+# ### 创建二元方向目标
+#
+# 我们将连续的 21 日前瞻收益转换为二元标签：收益为正（上涨）时为 1，否则（下跌）为 0。这样就将 NB02 中的回归问题转换为分类问题。
 
 # %% tags=[]
 RETURN_COL = "fwd_ret_21d"
@@ -138,14 +140,14 @@ df = features_df.join(labels_df, on=["timestamp", ASSET_COL], how="inner").with_
 META_COLS = {"timestamp", ASSET_COL, RETURN_COL, TARGET_COL}
 FEATURE_COLS = sorted(c for c in df.columns if c not in META_COLS)
 
-# Drop features that are entirely null (can happen with reduced test universes)
+# 删除完全为空的特征（缩减测试资产范围时可能会出现）
 all_null = [c for c in FEATURE_COLS if df[c].null_count() == df.height]
 if all_null:
     print(f"Dropping {len(all_null)} all-null features: {all_null}")
     df = df.drop(all_null)
     FEATURE_COLS = [c for c in FEATURE_COLS if c not in all_null]
 
-# Replace inf/NaN with null, then drop all nulls
+# 将 inf/NaN 替换为空值，再删除所有空值
 df = df.with_columns(
     [
         pl.when(pl.col(c).is_nan() | pl.col(c).is_infinite())
@@ -166,11 +168,11 @@ print(f"Assets: {df[ASSET_COL].n_unique()}")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
 # %% [markdown] tags=[]
-# ### Class Balance
+# <a id="class-balance"></a>
 #
-# A significant imbalance would require stratified sampling or reweighting.
-# With 21-day returns on diversified ETFs over a long-term bull market, we
-# expect a moderate positive skew.
+# ### 类别平衡
+#
+# 若类别严重不平衡，就需要分层抽样或重新加权。考虑到这里使用的是长期牛市中多元化 ETF 的 21 日收益，我们预期正类会适度偏多。
 
 # %% tags=[]
 up_count = df.filter(pl.col(TARGET_COL) == 1).height
@@ -179,10 +181,11 @@ print(f"Up (1):   {up_count:>8,}  ({up_count / df.height:.1%})")
 print(f"Down (0): {down_count:>8,}  ({down_count / df.height:.1%})")
 
 # %% [markdown] tags=[]
-# ## Walk-Forward Cross-Validation Setup
+# <a id="walk-forward-cross-validation-setup"></a>
 #
-# We reuse the same walk-forward splits from `setup.yaml` as
-# `02_regularization_paths`: rolling train/validation windows with purge gap.
+# ## 设置 Walk-Forward 交叉验证
+#
+# 我们沿用 `02_regularization_paths` 使用的 `setup.yaml` 中的 walk-forward 切分：滚动训练/验证窗口之间带有清理间隔。
 
 # %% tags=[]
 splits = sorted(
@@ -220,49 +223,51 @@ else:
     print("0 walk-forward folds - every candidate split failed the train/validation size gate")
 
 # %% [markdown] tags=[]
-# ## Helper Functions
+# <a id="helper-functions"></a>
 #
-# ### Solver Selection
+# ## 辅助函数
 #
-# sklearn's `LogisticRegression` offers several solvers optimized for different
-# penalty structures:
+# <a id="solver-selection"></a>
 #
-# | Solver | L1 | L2 | ElasticNet | Multinomial | Best for |
+# ### 选择求解器
+#
+# sklearn 的 `LogisticRegression` 提供了多个求解器，适用于不同的惩罚结构：
+#
+# | 求解器 | L1 | L2 | ElasticNet | 多项分类 | 适用场景 |
 # |------------|----|----|------------|-------------|----------------------------------------------|
-# | `lbfgs` | no | yes | no | yes | Default L2; fast quasi-Newton |
-# | `liblinear` | yes | yes | no | no | Pure L1 binary; coordinate descent |
-# | `saga` | yes | yes | yes | yes | ElasticNet, large $n$, `sample_weight` |
+# | `lbfgs` | 否 | 是 | 否 | 是 | 默认 L2；快速拟牛顿法 |
+# | `liblinear` | 是 | 是 | 否 | 否 | 纯 L1 二元分类；坐标下降 |
+# | `saga` | 是 | 是 | 是 | 是 | ElasticNet、大样本 $n$、`sample_weight` |
 #
-# We use `lbfgs` for L2 (fast, numerically stable), `liblinear` for pure L1
-# binary classification, and `saga` only when ElasticNet mixing is needed.
+# L2 使用 `lbfgs`（速度快、数值稳定），纯 L1 二元分类使用 `liblinear`，只有在需要 ElasticNet 混合时才用 `saga`。
 
 
 # %% tags=[]
 def evaluate_classification(y_true: np.ndarray, y_pred: np.ndarray, y_prob: np.ndarray) -> dict:
-    """Classification metrics: accuracy, precision, recall, F1, AUC-ROC, log-loss."""
+    """计算分类指标：准确率、精确率、召回率、F1、AUC-ROC 和 log-loss。"""
     return {
         "accuracy": accuracy_score(y_true, y_pred),
         "precision": precision_score(y_true, y_pred, zero_division=0),
         "recall": recall_score(y_true, y_pred, zero_division=0),
         "f1": f1_score(y_true, y_pred, zero_division=0),
-        # A fold where every label is the same class has no ROC curve and no
-        # log-loss reference. NaN says that; 0.5 would claim the model was
-        # measured and found no better than a coin.
+        # 若某折中的标签全都属于同一类别，就无法计算 ROC 曲线，也没有可参照的 log-loss。
+        # 用 NaN 表示这一情况；若填入 0.5，则会错误暗示模型已经过评估，且不比随机猜测好。
         "auc_roc": roc_auc_score(y_true, y_prob) if len(np.unique(y_true)) > 1 else np.nan,
         "log_loss": log_loss(y_true, y_prob) if len(np.unique(y_true)) > 1 else np.nan,
     }
 
 
 # %% [markdown] tags=[]
-# ### Logistic Estimator
+# <a id="logistic-estimator"></a>
 #
-# Penalty-specific solver choices live in one constructor so the cache signature
-# and every fold share the same training contract.
+# ### 逻辑回归估计器
+#
+# 不同惩罚项对应的求解器选择集中在一个构造函数中，使缓存签名和每一折共用同一套训练约定。
 
 
 # %% tags=[]
 def build_logistic_model(l1_ratio: float, C: float) -> LogisticRegression:
-    """Construct the penalty-specific logistic estimator."""
+    """构造与惩罚项对应的逻辑回归估计器。"""
     if l1_ratio == 0.0:
         penalty, solver = "l2", "lbfgs"
         model_kwargs = {}
@@ -283,9 +288,11 @@ def build_logistic_model(l1_ratio: float, C: float) -> LogisticRegression:
 
 
 # %% [markdown] tags=[]
-# ### One Walk-Forward Fold
+# <a id="one-walk-forward-fold"></a>
 #
-# Every fold learns preprocessing and model state from its training rows only.
+# ### 单个 Walk-Forward 折
+#
+# 每一折的预处理和模型状态只从该折的训练行中学习。
 
 
 # %% tags=[]
@@ -295,7 +302,7 @@ def fit_logistic_fold(
     l1_ratio: float,
     C: float,
 ) -> tuple[dict, np.ndarray, dict, dict]:
-    """Fit and evaluate one chronological fold."""
+    """拟合并评估一个按时间排列的数据折。"""
     X_tr, X_te = features_array[train_idx], features_array[test_idx]
     y_tr, y_te = target_array[train_idx], target_array[test_idx]
 
@@ -318,9 +325,11 @@ def fit_logistic_fold(
 
 
 # %% [markdown] tags=[]
-# ### Walk-Forward Logistic CV
+# <a id="walk-forward-logistic-cv"></a>
 #
-# The wrapper collects fold metrics, predictions, coefficients, and fitted state.
+# ### Walk-Forward 逻辑回归交叉验证
+#
+# 此封装收集每折指标、预测值、系数和拟合状态。
 
 
 # %% tags=[]
@@ -328,7 +337,7 @@ def cross_validate_logistic(
     l1_ratio: float = 0.0,
     C: float = 1.0,
 ) -> tuple[list[dict], list[np.ndarray], list[dict], list[dict]]:
-    """Run logistic regression on every walk-forward fold."""
+    """在所有 walk-forward 折上运行逻辑回归。"""
     results, coefficients, predictions, fold_models = [], [], [], []
 
     for i, (train_idx, test_idx) in enumerate(cv_splits):
@@ -348,32 +357,26 @@ def cross_validate_logistic(
 
 
 # %% [markdown] tags=[]
-# ## Model Cache
+# <a id="model-cache"></a>
 #
-# Training results are cached to disk so subsequent runs skip model fitting.
-# Its signature binds the cleaned arrays, split state, model configuration, source
-# implementation, and relevant library versions. Any semantic change therefore
-# triggers a genuine retrain rather than silently reusing stale predictions.
-# Set `RETRAIN = True` to force retraining even when the hashes match.
+# ## 模型缓存
+#
+# 训练结果缓存到磁盘，以便后续运行跳过模型拟合。缓存签名与清理后的数组、切分状态、模型配置、源代码实现及相关程序库版本绑定。因此，任何语义变化都会触发真正的重新训练，而非悄悄复用过时的预测结果。即使哈希相同，设置 `RETRAIN = True` 也会强制重新训练。
 
 
 # %% [markdown] tags=[]
-# The three digests the contract is built from are shared with the other notebooks
-# that cache a fit, in `utils.modeling`: a content hash of each input file, an
-# array hash that also covers filtering, symbol limits, row order, feature order
-# and cleaning semantics, and a canonical hash of the nested contract itself.
+# 该约定包含三项摘要，并与 `utils.modeling` 中其他会缓存拟合结果的 notebook 共用：每个输入文件的内容哈希；同时覆盖筛选、标的上限、行顺序、特征顺序和清理语义的数组哈希；以及嵌套约定本身的规范哈希。
 
 
 # %% tags=[]
 def assess_cache(cached: dict, expected_signature: dict) -> tuple[list[str], bool]:
-    """Return missing result keys and whether the training signature matches."""
+    """返回缺失的结果键，以及训练签名是否匹配。"""
     required = {"l2_all", "l2_summary", "best_l2_C", "l1_all", "l1_summary", "best_l1_C"}
     return sorted(required - set(cached)), cached.get("input_signature") == expected_signature
 
 
 # %% [markdown] tags=[]
-# The training contract records every choice that can change fitted predictions.
-# A canonical digest keeps the cache comparison compact and deterministic.
+# 训练约定记录了所有可能改变拟合预测的选择。使用规范摘要可使缓存比较保持精简且确定。
 
 
 # %% tags=[]
@@ -386,8 +389,7 @@ cv_indices = np.concatenate(
 
 
 # %% [markdown] tags=[]
-# The data and split contracts include both declared configuration and the resolved
-# rows. This catches changes in cleaning, symbol limits, calendar mapping, or fold order.
+# 数据和切分约定既包含声明的配置，也包含最终解析得到的行。这样可以捕获清理方式、标的上限、日历映射或折顺序的变化。
 
 
 # %% tags=[]
@@ -415,8 +417,7 @@ SPLIT_CONTRACT = {
 
 
 # %% [markdown] tags=[]
-# The model contract binds optimization, deterministic selection, implementation
-# source, and relevant dependency versions.
+# 模型约定将优化方式、确定性选择、实现源码和相关依赖版本绑定在一起。
 
 
 # %% tags=[]
@@ -461,8 +462,7 @@ TRAINING_CONTRACT = {
 
 
 # %% [markdown] tags=[]
-# Input hashes bind the contract to the exact cleaned arrays. The complete contract
-# remains inside the cache so a verifier can inspect what produced each result.
+# 输入哈希将该约定绑定到清理后的确切数组。完整约定保留在缓存中，以供核验者查看每项结果的生成依据。
 
 
 # %% tags=[]
@@ -502,13 +502,11 @@ if NEED_TRAINING:
     print("Training models (RETRAIN=True or no cache found)...")
 
 # %% [markdown] tags=[]
-# ## L2 Regularized Logistic Regression (Ridge)
+# <a id="l2-regularized-logistic-regression-ridge"></a>
 #
-# The regularization parameter $C$ is the *inverse* of penalty strength: small
-# $C$ means a strong penalty and a heavily shrunk model, large $C$ means an
-# almost unpenalized one. The sweep below spans several orders of magnitude in
-# both directions, because where the useful range sits is a property of the data
-# rather than something to carry over from another dataset.
+# ## L2 正则化逻辑回归（Ridge）
+#
+# 正则化参数 $C$ 与惩罚强度呈*反比*：$C$ 较小意味着惩罚较强、模型收缩较多；$C$ 较大则意味着惩罚较弱、模型近乎未正则化。下方扫描范围覆盖多个数量级，因为合适的取值范围取决于数据，不能直接从其他数据集沿用。
 
 # %% tags=[]
 if NEED_TRAINING:
@@ -543,12 +541,11 @@ print(
 l2_summary
 
 # %% [markdown] tags=[]
-# ### Effect of Class Weighting
+# <a id="effect-of-class-weighting"></a>
 #
-# `class_weight='balanced'` scales each class's loss contribution inversely
-# by its frequency. We evaluate the unweighted and balanced objectives on the
-# latest walk-forward fold. This comparison isolates the effect of weighting
-# while keeping the training window, regularization, and decision threshold fixed.
+# ### 类别加权的影响
+#
+# `class_weight='balanced'` 按类别频率的倒数缩放各类别对损失函数的贡献。我们在最近一折 walk-forward 数据上评估未加权和均衡加权的目标函数。该比较固定训练窗口、正则化和决策阈值，从而单独考察加权的影响。
 
 # %% tags=[]
 train_idx_cw, test_idx_cw = cv_splits[-1]
@@ -579,10 +576,7 @@ cw_df = pl.DataFrame(rows_cw)
 cw_df
 
 # %% [markdown] tags=[]
-# Read the three metrics against each other rather than one at a time. Recall and
-# F1 describe a decision rule at a fixed threshold, so reweighting the classes
-# moves them. AUC describes the ranking underneath, which reweighting leaves
-# largely alone: the same observations are still ordered the same way.
+# 应结合解读这三项指标。召回率和 F1 描述的是固定阈值下的决策规则，因此类别重新加权会改变它们。AUC 则描述底层排序，而加权通常不会明显改变排序：各观测的先后次序仍相同。
 
 # %% tags=["results"]
 cw_default, cw_balanced = cw_df.iter_rows(named=True)
@@ -598,11 +592,11 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## L1 Regularized Logistic Regression (LASSO)
+# <a id="l1-regularized-logistic-regression-lasso"></a>
 #
-# L1 regularization drives some coefficients to exactly zero, performing
-# automatic feature selection - the same sparsity effect we saw with LASSO
-# regression in NB02.
+# ## L1 正则化逻辑回归（LASSO）
+#
+# L1 正则化会将部分系数精确压到零，从而自动进行特征选择，这与 NB02 中 LASSO 回归呈现的稀疏性效果相同。
 
 # %% tags=[]
 if NEED_TRAINING:
@@ -638,7 +632,9 @@ print(
 l1_summary
 
 # %% [markdown] tags=[]
-# ### Save / Load Cache
+# <a id="save--load-cache"></a>
+#
+# ### 保存/加载缓存
 
 # %% tags=[]
 if NEED_TRAINING:
@@ -658,10 +654,11 @@ if NEED_TRAINING:
     print(f"Saved results to {display_path(RESULTS_PATH)}")
 
 # %% [markdown] tags=[]
-# ## Model Comparison
+# <a id="model-comparison"></a>
 #
-# We compare the selected L2 and L1 configurations against a naive baseline that
-# always predicts the majority class of its own training fold.
+# ## 模型比较
+#
+# 我们将选定的 L2 和 L1 配置与朴素基线比较；该基线始终预测其训练折中的多数类。
 
 # %% tags=[]
 rows = []
@@ -683,9 +680,7 @@ for label, res_df in [
 
 
 # %% [markdown] tags=[]
-# The baseline has to be fitted like a model, fold by fold. Its predicted class
-# and its predicted probability both come from the training rows of that fold
-# only, so it never sees the validation window it is scored on.
+# 必须像拟合模型一样逐折拟合基线。其预测类别和预测概率都只根据该折的训练行得出，因此不会接触用于评分的验证窗口。
 
 
 # %% tags=[]
@@ -720,9 +715,7 @@ comparison
 
 
 # %% [markdown] tags=[]
-# The dashed line in each panel is what the majority-class baseline scores on
-# that panel's metric. Only AUC has a fixed no-information value; for accuracy
-# and F1 the reference depends on how often the label is Up.
+# 每个面板中的虚线表示多数类基线在相应指标上的得分。只有 AUC 具有固定的无信息基准；准确率和 F1 的基准取决于标签为 Up 的频率。
 
 
 # %% tags=[]
@@ -770,12 +763,7 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# Two references matter here and they are different numbers. For AUC the
-# no-information reference is one half, the score of any constant ranking. For
-# accuracy it is the majority-class rate, which on a panel of ETFs over a long
-# expansion is well above one half. A model can beat the first and lose to the
-# second at the same time, which is why accuracy alone is the wrong headline for
-# a directional model.
+# 此处有两个重要参考值，且两者不同。AUC 的无信息基准是 0.5，即恒定排序的得分；准确率的基准则是多数类比率。对经历长期扩张期的 ETF 面板而言，多数类比率远高于 0.5。因此，模型可能同时高于前者、低于后者，这就是为什么不应只用准确率评价方向预测模型。
 
 # %% tags=["results"]
 l2_row, l1_row, naive_row = comparison.iter_rows(named=True)
@@ -791,12 +779,11 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## Detailed Classification Analysis
+# <a id="detailed-classification-analysis"></a>
 #
-# We pool the validation predictions of the selected L2 model across all
-# walk-forward folds to examine the confusion matrix, the ROC curve and the
-# precision-recall tradeoff. Pooling is legitimate here because every prediction
-# in it was made out of sample, on the fold that produced it.
+# ## 分类详细分析
+#
+# 我们汇总所选 L2 模型在所有 walk-forward 折上的验证预测，以分析混淆矩阵、ROC 曲线和精确率-召回率权衡。这样汇总是合理的，因为每项预测都是在其所属折的样本外数据上生成的。
 
 # %% tags=[]
 best_preds = l2_all[best_l2_C]["predictions"]
@@ -806,11 +793,13 @@ all_y_prob = np.concatenate([p["y_prob"] for p in best_preds])
 all_y_pred = (all_y_prob >= 0.5).astype(int)
 
 # %% [markdown] tags=[]
-# ### Confusion Matrix
+# <a id="confusion-matrix"></a>
+#
+# ### 混淆矩阵
 
 # %% tags=[]
 cm = confusion_matrix(all_y_true, all_y_pred)
-# sklearn returns rows = actual, cols = predicted: cm[i, j] = count(y_true=i, y_pred=j).
+# sklearn 按行表示实际类别、按列表示预测类别：cm[i, j] = count(y_true=i, y_pred=j)。
 pl.DataFrame(
     {
         "Actual": ["Down", "Up"],
@@ -846,14 +835,9 @@ show_with_alt(
     "labelled with its count and shaded by size.",
 )
 # %% [markdown] tags=[]
-# The default threshold of one half is a convention, not a decision. Applied to a model whose
-# probabilities cluster near the base rate, it sends almost everything to the majority class,
-# which is why the matrix is lopsided. A threshold is a choice about the cost of each kind of
-# error, and leaving it at the default is making that choice by not making it.
+# 默认的 0.5 阈值只是惯例，而非经过决策得出的选择。对于预测概率集中在基准类别比例附近的模型，使用该阈值几乎会将所有样本都判给多数类，因此混淆矩阵呈现不平衡。阈值体现了对不同错误成本的取舍，保持默认值其实也是一种选择，只不过没有明确作出判断。
 # %% [markdown] tags=[]
-# The confusion matrix counts one particular decision rule: predict Up whenever
-# the estimated probability clears one half. That threshold is a choice, and it
-# interacts with how often the label is Up in the first place.
+# 混淆矩阵对应一条特定决策规则：估计概率超过 0.5 时就预测 Up。阈值需要人为选择，同时还会受到标签中 Up 类频率的影响。
 
 # %% tags=["results"]
 actual_up_rate = all_y_true.mean()
@@ -868,13 +852,11 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ### ROC Curve
+# <a id="roc-curve"></a>
 #
-# The ROC curve plots the true positive rate against the false positive rate as
-# the decision threshold sweeps from one extreme to the other, so it describes
-# the ranking rather than any one threshold. The area under it is the probability
-# that a randomly chosen Up observation is scored above a randomly chosen Down
-# one; a coin flip scores one half.
+# ### ROC 曲线
+#
+# 决策阈值从一个极端变化到另一个极端时，ROC 曲线绘制真正率与假正率之间的关系，因此描述的是排序质量，而非某一个特定阈值下的表现。曲线下面积表示随机抽取的一个 Up 观测得分高于随机抽取的一个 Down 观测的概率；随机猜测的得分为 0.5。
 
 # %% tags=[]
 auc_val = roc_auc_score(all_y_true, all_y_prob)
@@ -893,15 +875,13 @@ show_with_alt(
     "the diagonal that a random ranking would trace.",
 )
 # %% [markdown] tags=[]
-# The curve sits just above the diagonal along its whole length, and the area under it is
-# barely above a half. On a two-class problem that is a model which orders the validation
-# cases hardly better than a coin, and every metric downstream of it has to be read in that
-# light.
+# 曲线全程仅略高于对角线，曲线下面积也仅略高于 0.5。对于二分类问题，这说明模型对验证样本的排序几乎不比随机猜测好；后续所有指标都应结合这一点解读。
 # %% [markdown] tags=[]
-# ### Precision-Recall Curve
+# <a id="precision-recall-curve"></a>
 #
-# For imbalanced classes or when the cost of false positives is high,
-# the precision-recall curve is more informative than ROC.
+# ### 精确率-召回率曲线
+#
+# 当类别不平衡或假正例的代价很高时，精确率-召回率曲线比 ROC 曲线更有信息量。
 
 # %% tags=[]
 prec, rec, _ = precision_recall_curve(all_y_true, all_y_prob)
@@ -921,11 +901,11 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## L1 Feature Importance
+# <a id="l1-feature-importance"></a>
 #
-# The L1 logistic model zeroes out unimportant features. Comparing the
-# surviving features with the LASSO regression results from NB02 shows
-# whether the same signals matter for direction prediction.
+# ## L1 特征重要性
+#
+# L1 逻辑回归会将不重要的特征系数压到零。将保留下来的特征与 NB02 中 LASSO 回归的结果进行比较，可以观察哪些信号对方向预测同样重要。
 
 # %% tags=[]
 l1_coeffs = l1_all[best_l1_C]["coeffs"]  # (n_folds, n_features)
@@ -971,14 +951,11 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## Probability Calibration
+# <a id="probability-calibration"></a>
 #
-# A classifier is calibrated when its stated probabilities match observed
-# frequencies: among the observations it scores at some probability of going up,
-# that share should actually go up. Discrimination and calibration are separate
-# properties. A model can rank correctly and still state probabilities that are
-# uniformly too confident, which matters as soon as the probability is used to
-# size a position rather than only to sort.
+# ## 概率校准
+#
+# 当分类器给出的概率与实测频率相符时，模型就实现了校准：在预测某些观测上涨概率为某个水平的样本中，实际上涨比例应接近该概率。区分能力与校准能力是不同的属性。模型可能排序正确，却整体过度自信；一旦使用预测概率决定仓位而非仅用于排序，这种问题就会产生影响。
 
 
 # %% tags=[]
@@ -997,35 +974,22 @@ show_with_alt(
     "probability, in ten bins, against the diagonal of perfect calibration.",
 )
 # %% [markdown] tags=[]
-# A calibrated model would track the diagonal. This one is close to flat: across the whole
-# range of predicted probabilities the observed frequency stays in a narrow band, so moving
-# the prediction from low to high barely moves what actually happens.
+# 校准良好的模型应沿着对角线变化。但此模型的曲线接近平坦：在整个预测概率区间内，实测频率都集中在很窄的范围，因此将预测从低值提高到高值，实际结果几乎没有变化。
 #
-# That is the same finding the ROC curve gave, read a different way. A flat calibration curve
-# and an area near a half are two views of a model whose probabilities do not separate the
-# classes - and it is worth seeing both, because a model can be well calibrated and
-# uninformative, or sharp and badly calibrated, and the two plots catch different failures.
+# 这是对 ROC 曲线结论的另一种解读。校准曲线平坦和 AUC 接近 0.5，都是模型概率无法区分类别的表现。两张图都值得查看，因为模型可能校准良好但没有区分信息，也可能区分能力强却校准较差；两种图分别揭示不同问题。
 # %% [markdown] tags=[]
-# **Interpretation**: A curve above the diagonal means the model is
-# under-confident (actual positive rate exceeds predicted probability),
-# while a curve below means over-confidence. The curve can still depart from the
-# diagonal even though logistic loss directly
-# optimizes probability estimates. The curve, not the model family, decides
-# whether confidence-based position sizing is defensible.
+# **解读**：曲线位于对角线上方表示模型置信度不足（实际正类比例高于预测概率），位于下方则表示过度自信。尽管 logistic loss 直接优化概率估计，校准曲线仍可能偏离对角线。是否可以依据置信度确定仓位，取决于实际曲线，而非模型家族。
 
 # %% [markdown] tags=[]
-# ### Platt Scaling Correction
+# <a id="platt-scaling-correction"></a>
 #
-# `CalibratedClassifierCV(method='sigmoid')` fits a logistic function to the
-# model's raw outputs - Platt scaling. Its internal folds must also respect
-# chronology. We therefore use expanding date blocks with a 21-session label purge,
-# then compare the original and corrected curves on the latest outer fold.
+# ### Platt Scaling 校正
+#
+# `CalibratedClassifierCV(method='sigmoid')` 会对模型原始输出拟合一个逻辑函数，这就是 Platt scaling。其内部折也必须遵守时间顺序。因此，我们使用按日期递增的分块，并设置 21 个交易时段的标签清理区，再在最新的外层折上比较原始曲线和校正后的曲线。
 
 
 # %% [markdown] tags=[]
-# The inner calibration splitter keeps complete timestamp groups together. For a
-# 21-session forward label, the last training label must mature strictly before the
-# first calibration timestamp.
+# 内层校准切分器会将相同时间戳的记录保留在同一组。对于 21 个交易时段的前瞻标签，训练集中最后一个标签必须在首个校准时间戳之前完全成熟。
 
 
 # %% tags=[]
@@ -1034,7 +998,7 @@ def expanding_calibration_splits(
     n_splits: int = 3,
     gap_sessions: int = LABEL_HORIZON_SESSIONS,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Build expanding chronological splits for Platt calibration."""
+    """为 Platt 校准构建递增的按时间切分。"""
     unique_dates = np.unique(dates)
     block_size = max(1, len(unique_dates) // 10)
     starts = np.linspace(int(0.55 * len(unique_dates)), int(0.85 * len(unique_dates)), n_splits)
@@ -1073,9 +1037,7 @@ cal_model.fit(features_array[tr_last], target_array[tr_last])
 y_prob_platt = cal_model.predict_proba(features_array[te_last])[:, 1]
 
 # %% [markdown] tags=[]
-# The uncorrected model for the comparison is fitted on exactly the same rows,
-# with the same fold-local scaler, and differs only in that no sigmoid is applied
-# to its output.
+# 比较中使用的未校准模型，完全基于相同的行和同一折内的缩放器拟合；两者的唯一差异是后者未对模型输出应用 sigmoid。
 
 
 # %% tags=[]
@@ -1095,10 +1057,7 @@ frac_orig, mean_orig = calibration_curve(y_te_platt, y_prob_orig, n_bins=10)
 frac_platt, mean_platt = calibration_curve(y_te_platt, y_prob_platt, n_bins=10)
 
 # %% [markdown] tags=[]
-# Both curves are drawn on the same fold so the comparison is like for like. A
-# calibration correction is fitted, which means it can also fit noise: the
-# question the diagram answers is whether the corrected curve sits closer to the
-# diagonal, not whether it was supposed to.
+# 两条曲线都基于同一折绘制，确保比较口径一致。校准修正参数也是通过拟合得到，因此它也可能拟合噪声。该图要回答的是校正后的曲线是否更接近对角线，而非校正后理应如此。
 
 
 # %% tags=[]
@@ -1129,17 +1088,16 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ### Hit Rate by Confidence
+# <a id="hit-rate-by-confidence"></a>
 #
-# If the classifier is informative, accuracy should increase with confidence,
-# measured as the distance of the predicted probability from the midpoint. We bin
-# the pooled validation predictions into confidence quintiles and check whether
-# accuracy rises across them.
+# ### 按置信度分组的命中率
+#
+# 如果分类器包含有效信息，准确率应随置信度提高而上升。置信度以预测概率和中点之间的距离衡量。我们将汇总后的验证集预测按置信度划分为五分位组，并检查准确率是否随之提高。
 
 # %% tags=[]
 confidence = np.abs(all_y_prob - 0.5)
 bin_edges = np.quantile(confidence, np.linspace(0, 1, 6))
-bin_edges[0] = -0.001  # include zero
+bin_edges[0] = -0.001  # 纳入零值
 bin_labels = np.clip(np.digitize(confidence, bin_edges) - 1, 0, 4)
 
 hit_rows = []
@@ -1160,9 +1118,7 @@ hit_table = pl.DataFrame(hit_rows)
 hit_table
 
 # %% [markdown] tags=[]
-# What to look for: accuracy rising monotonically from the lowest quintile to the
-# highest is the property that makes distance from one half usable as a strength
-# signal. Bumps in the middle mean the ordering is only reliable at the extremes.
+# 需要关注的是：准确率是否从最低五分位到最高五分位单调上升。只有如此，与 0.5 的距离才可用作信号强度指标。如果中间位置出现波动，则表示只有在预测值最极端时排序才可靠。
 
 # %% tags=["results"]
 hit_rows_named = list(hit_table.iter_rows(named=True))
@@ -1181,17 +1137,17 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ### From Probabilities to Trading Signals
+# <a id="from-probabilities-to-trading-signals"></a>
 #
-# The same model produces different portfolios depending on how probabilities
-# are converted to positions. We demonstrate three common approaches on the
-# last fold: threshold-based, probability-weighted, and rank-based.
+# ### 从概率到交易信号
+#
+# 同一个模型产生的概率，可因转换仓位的方式不同而形成不同投资组合。我们在最后一折演示三种常见方法：基于阈值、按概率加权，以及基于排序。
 
 # %% tags=[]
 last_prob = l2_all[best_l2_C]["predictions"][-1]["y_prob"]
 n_sig = len(last_prob)
 
-# Three conversion methods
+# 三种转换方法
 thresh_long = last_prob > 0.55
 thresh_short = last_prob < 0.45
 prob_signal = last_prob - 0.5
@@ -1211,16 +1167,14 @@ print(
 )
 
 # %% [markdown] tags=[]
-# The three methods produce substantially different portfolios from the same
-# predictions. The choice depends on strategy constraints (position limits,
-# turnover targets, liquidity). Chapter 17 develops the full framework.
+# 基于相同预测，三种方法生成的投资组合差异显著。具体选择取决于策略约束（仓位上限、换手目标、流动性）。第 17 章将完整介绍相应框架。
 
 # %% [markdown] tags=[]
-# ## Multinomial Extension: Ternary Direction
+# <a id="multinomial-extension-ternary-direction"></a>
 #
-# Binary up/down discards information about return magnitude. A multinomial
-# logistic model with three classes (bottom/middle/top tercile) retains the
-# ordinal structure and maps naturally to the softmax formulation in Section 11.3.
+# ## 多项式扩展：三分类方向预测
+#
+# 上涨/下跌二分类会丢弃收益幅度信息。包含三个类别（最低/中间/最高三分位）的多项逻辑回归保留了顺序结构，并自然对应第 11.3 节的 softmax 形式。
 
 # %% tags=[]
 tr_last, te_last = cv_splits[-1]
@@ -1228,7 +1182,7 @@ y_ret_train = return_array[tr_last]
 y_ret_test = return_array[te_last]
 
 tercile_edges = np.quantile(y_ret_train, [1 / 3, 2 / 3])
-y_tern_train = np.digitize(y_ret_train, tercile_edges)  # 0=bottom, 1=mid, 2=top
+y_tern_train = np.digitize(y_ret_train, tercile_edges)  # 0=低三分位，1=中间三分位，2=高三分位
 y_tern_test = np.digitize(y_ret_test, tercile_edges)
 
 scaler_mn = StandardScaler()
@@ -1259,10 +1213,7 @@ pl.DataFrame(
 )
 
 # %% [markdown] tags=[]
-# Compare the per-class recalls rather than the headline accuracy. Equal recall
-# across the three terciles would mean the model finds extremes as readily as it
-# finds the middle; unequal recall means it is systematically better at one end
-# of the return distribution than the other.
+# 比起总体准确率，更应比较各类别的召回率。若三个三分位类别的召回率相近，说明模型识别极端类别与中间类别的能力相当；若召回率不同，则表示模型对收益分布一端的识别系统性优于另一端。
 
 # %% tags=["results"]
 top_metrics = ternary_report["Top"]
@@ -1279,30 +1230,18 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Direction prediction** reframes the return forecasting problem as binary
-#    classification. The majority-class baseline remains a demanding accuracy
-#    reference because positive 21-day ETF returns are more common.
+# ## 要点总结
 #
-# 2. **L2 logistic regression** keeps all features and is well-suited when many
-#    correlated signals each contribute a small amount. L1 can create sparsity
-#    under stronger regularization, but the AUC-optimal fit retains most features.
+# 1. **方向预测**将收益预测问题重新设定为二元分类。由于 ETF 的 21 日收益为正更常见，多数类基线仍然是准确率方面的严格参照。
 #
-# 3. **AUC-ROC** is more informative than raw accuracy because it evaluates
-#    discrimination across all probability thresholds. Here it remains close to
-#    the constant-score reference, so the exercise demonstrates workflow rather
-#    than a deployable directional edge.
+# 2. **L2 逻辑回归**会保留所有特征，适用于许多相关信号各自贡献较小的情况。加强正则化后，L1 可以产生稀疏模型，但 AUC 最优的拟合仍会保留大多数特征。
 #
-# 4. **Probability calibration** matters for position sizing. The reliability
-#    diagrams show gaps between predicted probabilities and observed frequencies.
-#    Chronological Platt scaling reshapes those probabilities but does not guarantee
-#    improvement, so evaluate calibration on data that follows every fitted step.
+# 3. **AUC-ROC**比原始准确率提供更多信息，因为它在所有概率阈值上评估区分能力。这里 AUC 仍接近恒定评分基准，因此该练习演示的是工作流，而非可部署的方向性优势。
 #
-# 5. **Walk-forward validation is not a final holdout.** These folds support
-#    model comparison and diagnostics. A claim about what a strategy would have
-#    earned needs a stretch of data that was held back from every choice made
-#    along the way, including the choice of $C$.
+# 4. **概率校准**会影响仓位规模。可靠性图显示了预测概率与实测频率之间的差距。按时间顺序进行的 Platt scaling 会改变概率分布，但不保证校准一定改善；因此，应使用每个拟合步骤之后的数据评估校准。
 #
-# **Next**: `04_nested_cv_hpo` adds Optuna-based hyperparameter optimization
-# with proper nested cross-validation to control selection bias.
+# 5. **Walk-forward 验证并非最终留出集。** 这些数据折用于模型比较和诊断。要主张策略能够获得何种收益，需要留出一段未用于任何选择的数据，包括 $C$ 的取值选择。
+#
+# **下一步**：`04_nested_cv_hpo` 将引入基于 Optuna 的超参数优化，并使用恰当的嵌套交叉验证控制选择偏差。

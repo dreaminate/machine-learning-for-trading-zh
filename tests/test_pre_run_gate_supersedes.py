@@ -1,13 +1,6 @@
-"""The pre-run gate must check the registry the run will write, and say so when there is none.
+"""运行前门控必须检查本次运行将要写入的注册表；若注册表不存在，也须明确报告。
 
-`check_supersedes_declarations` used the checker's own default artifacts root,
-`~/ml4t/artifacts/case_studies`, which is where a standard checkout's gitignored `run_log/`
-symlink points and nowhere else. Under `ML4T_OUTPUT_DIR` - which is how the test suite and
-any redirected run resolve their outputs - that reads a different registry than the one the
-run registers into, and when the default location holds nothing it reads no registry at all.
-The second case is the expensive one: `check_case_study` records a missing registry as a
-`no-registry` finding, which is not `stale`, so the gate reported "no dead declaration" for
-a check that never ran.
+`check_supersedes_declarations` 此前使用检查器自己的默认制品根目录 `~/ml4t/artifacts/case_studies`；标准检出中的 gitignore `run_log/` 符号链接只会指向该位置。设置 `ML4T_OUTPUT_DIR` 后——测试套件和所有重定向运行都会如此设置——检查器读取的注册表就与运行实际写入的注册表不同；若默认位置没有注册表，它就完全不会检查任何注册表。后一种情况代价更大：`check_case_study` 会将注册表缺失记为 `no-registry` 发现项，而非 `stale`；因此门控对一次从未执行的检查仍报告“没有失效声明”。
 """
 
 from __future__ import annotations
@@ -41,7 +34,7 @@ NOTEBOOK = "06_linear"
 
 
 def _registry(root: Path, generations: list[tuple[str, str, str | None]]) -> None:
-    """`generations` is (hash, name, supersedes_hash), oldest first."""
+    """`generations` 为 (hash, name, supersedes_hash)，按从旧到新的顺序排列。"""
     run_log = root / CASE_STUDY / "run_log"
     run_log.mkdir(parents=True)
     db = sqlite3.connect(run_log / "registry.db")
@@ -83,8 +76,7 @@ def _run(case_study: str = CASE_STUDY, notebook: str | None = NOTEBOOK):
 
 
 def test_a_stale_literal_in_the_redirected_registry_is_found(redirected):
-    """`gen1` is two generations back, so the head no longer offers it. Only the
-    redirected registry holds that chain; the default artifacts root knows nothing of it."""
+    """`gen1` 早于当前版本两个代次，因此当前头部已不再提供它。该链仅存在于重定向后的注册表中，默认制品根目录无法看到它。"""
     repo, artifacts = redirected
     _registry(
         artifacts,
@@ -103,7 +95,7 @@ def test_a_stale_literal_in_the_redirected_registry_is_found(redirected):
 
 
 def test_a_live_literal_in_the_redirected_registry_passes(redirected):
-    """The control: the same wiring reports green when the declaration names the head."""
+    """对照情况：声明指向当前头部时，同一套连接逻辑应报告通过。"""
     repo, artifacts = redirected
     _registry(
         artifacts,
@@ -122,13 +114,9 @@ def test_a_live_literal_in_the_redirected_registry_passes(redirected):
 
 
 def test_a_literal_one_generation_behind_the_head_is_refused(redirected):
-    """The verdict this gate used to report green, and the one that cost the fit.
+    """此门控过去会错误报告通过的情况，也是曾导致重新拟合的情况。
 
-    `population_supersedes` offers a declared hash that equals `current.supersedes`, so a
-    literal one generation back resolves to something - and `create` then rejects it, because
-    it accepts the tip and nothing else. Reading only `is_stale` passed every declaration in
-    this state: 19 of the corpus's 48 on 2026-09-11, including the two in
-    `us_equities_panel/06_linear` that had just cost 78 minutes of cold fitting.
+    `population_supersedes` 会将声明的哈希与 `current.supersedes` 匹配，因此落后一个代次的哈希仍可解析；但随后 `create` 会拒绝它，因为只接受当前末端版本。此前只读取 `is_stale` 时，此状态下的所有声明都会通过：2026-09-11 的数据集中 48 项声明有 19 项属于此情况，其中包括 `us_equities_panel/06_linear` 中的两项；它们刚刚导致 78 分钟的冷启动拟合。
     """
     repo, artifacts = redirected
     _registry(
@@ -149,7 +137,7 @@ def test_a_literal_one_generation_behind_the_head_is_refused(redirected):
 
 
 def test_no_registry_is_reported_rather_than_passed(redirected):
-    """A checker with nothing to read must not report the green it did not earn."""
+    """检查器没有任何可读取内容时，不得报告未经验证的通过状态。"""
     repo, artifacts = redirected
     _notebook(repo, declared="gen1")
 

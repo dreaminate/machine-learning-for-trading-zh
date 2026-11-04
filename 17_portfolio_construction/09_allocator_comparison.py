@@ -14,29 +14,30 @@
 # ---
 
 # %% [markdown]
-# # Portfolio Allocator Comparison
+# <a id="portfolio-allocator-comparison"></a>
 #
-# **Docker image**: `ml4t`
+# # 组合配置器比较
 #
-# This capstone notebook compares allocation methods on equal footing, using identical
-# data and backtest protocols to isolate the impact of the allocation choice.
-# Equal-weight and inverse-volatility baselines run against MVO and HRP on the same signals.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Run controlled comparisons of allocation methods (EW, IV, MVO, HRP)
-# - Interpret walk-forward backtest results with regime-sliced diagnostics
-# - Evaluate methods on Sharpe, drawdown, turnover, and stability
-# - Understand when allocation choice matters vs when signal dominates
+# 本综合 notebook 使用相同数据和回测约定，在统一条件下比较不同配置方法，以隔离配置选择的影响。等权和逆波动率基线会在相同信号下与 MVO 和 HRP 进行比较。
 #
-# **Book Reference**: Chapter 17, Section 17.4 (Defining baseline allocators) and Section 17.7
-# (Comparing allocator performance)
+# **学习目标**：
+# - 对不同配置方法进行受控比较（EW、IV、MVO、HRP）。
+# - 结合分状态诊断解读向前滚动回测结果。
+# - 根据 Sharpe、回撤、换手率和稳定性评估各方法。
+# - 理解何时配置选择会产生影响，何时则主要由信号决定。
 #
-# **Prerequisites**: `02_mean_variance_optimization`, `06_hierarchical_risk_parity`
+# **书中对应内容**：第17章第17.4节（定义基线配置器）和第17.7节（比较配置器的表现）。
+#
+# **前置条件**：`02_mean_variance_optimization`、`06_hierarchical_risk_parity`。
 # %% [markdown]
-# ## 1. Setup and Imports
+# <a id="1-setup-and-imports"></a>
+#
+# ## 1. 设置与导入
 
 # %%
-"""Compare MVO, HRP, inverse volatility, and equal weight on ETF data."""
+"""使用 ETF 数据比较 MVO、HRP、逆波动率和等权配置。"""
 
 # %%
 from collections.abc import Callable
@@ -72,8 +73,8 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_diverging, ml4t_palette, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults; Papermill overrides these values for CI testing
-MAX_SYMBOLS = 0  # 0 = all
+# 生产环境默认值；Papermill 会为 CI 测试覆盖这些数值
+MAX_SYMBOLS = 0  # 0 表示全部
 START_DATE = "2016-01-01"
 END_DATE = "2024-01-01"
 SELECTION_END = "2021-12-31"
@@ -95,12 +96,14 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 2. Data Acquisition
+# <a id="2-data-acquisition"></a>
 #
-# We use a diversified ETF universe spanning equities, fixed income, alternatives, and sectors.
+# ## 2. 获取数据
+#
+# 使用涵盖股票、固定收益、另类资产和行业板块的分散化 ETF 投资范围。
 
 # %%
-# Full universe using diversified ETFs
+# 使用分散化 ETF 构建的完整投资范围。
 US_EQUITIES = ["SPY", "QQQ", "IWM", "VTV", "VUG", "MDY", "IWF", "IWD"]
 INTERNATIONAL = ["EFA", "EEM", "VEA", "VWO", "IEFA", "IEMG"]
 FIXED_INCOME = ["AGG", "TLT", "LQD", "HYG", "TIP", "SHY", "BND", "IEF", "EMB", "MBB"]
@@ -109,7 +112,7 @@ SECTORS = ["XLF", "XLE", "XLK", "XLV", "XLI", "XLU", "XLP", "XLY", "XLB", "XLRE"
 _FULL_UNIVERSE = [*US_EQUITIES, *INTERNATIONAL, *FIXED_INCOME, *ALTERNATIVES, *SECTORS]
 
 # %%
-# Configuration
+# 配置。
 UNIVERSE = _FULL_UNIVERSE[:MAX_SYMBOLS] if MAX_SYMBOLS else _FULL_UNIVERSE
 BACKTEST_START = "2018-01-01"
 
@@ -117,32 +120,27 @@ print(f"Loading data for {len(UNIVERSE)} ETFs...")
 
 
 # %% [markdown]
-# ### What the signal settings decide
+# <a id="what-the-signal-settings-decide"></a>
 #
-# The three feature windows are calendar spans in trading sessions: roughly a month, a quarter and
-# half a year. Using all three lets the model separate a move that has just started from one that
-# has been running, which a single window cannot do. The volatility window matches the shortest of
-# them, so the risk estimate is measured over the same span as the fastest signal.
+# ### 信号设置的作用
 #
-# `SIGNAL_LOOKBACK` is how much history each rebalance's model is fitted on: one trading year, so
-# the fit sees a full seasonal cycle and still forgets a regime four years gone. `REBALANCE_FREQ`
-# of 21 sessions rebalances monthly, which is what keeps turnover in a range the transaction-cost
-# comparison later in the chapter can absorb.
+# 三个特征窗口以交易时段为单位，分别约为一个月、一个季度和半年。使用这三个窗口，可让模型区分刚开始的行情与已持续一段时间的行情；单一窗口无法做到这一点。波动率窗口与其中最短的窗口相同，因此风险估计和最快的信号采用同样的时间跨度。
 #
-# `MAX_SIDE_POSITIONS` caps each side of the long-short book. It is a ceiling rather than the
-# count: the code below also refuses to put more than a quarter of the loaded universe on either
-# side, because a long book and a short book that between them name more than half the assets are
-# not selecting anything.
+# `SIGNAL_LOOKBACK` 指每次再平衡时用于拟合模型的历史长度：一个交易年，既能覆盖完整的季节周期，也不会受到四年前市场状态的长期影响。`REBALANCE_FREQ` 设为21个交易时段，即每月再平衡一次，可将换手率控制在本章后续交易成本比较所能承受的范围内。
+#
+# `MAX_SIDE_POSITIONS` 对多空组合的每一侧分别设定持仓上限。它是最高值而非固定数量：下方代码还会限制任一侧不得持有超过已加载投资范围四分之一的资产，因为若多头和空头合计涉及超过一半资产，就谈不上筛选了。
 
 # %% [markdown]
-# ### Load ETF Price Panel
+# <a id="load-etf-price-panel"></a>
 #
-# This helper enforces a consistent data source and panel shape across all allocation methods.
+# ### 加载 ETF 价格面板
+#
+# 该辅助函数确保所有配置方法使用一致的数据源和面板结构。
 
 
 # %%
 def fetch_etf_data(symbols: list[str], start: str, end: str) -> tuple[pd.DataFrame, pl.DataFrame]:
-    """Load a modeling panel and canonical OHLCV bars from the ETF dataset."""
+    """从 ETF 数据集中加载建模面板和规范 OHLCV 柱。"""
     etf_data = load_etfs()
     etf_filtered = etf_data.filter(
         (pl.col("symbol").is_in(symbols))
@@ -187,9 +185,7 @@ print(f"Missing from the complete panel: {missing_symbols or 'none'}")
 coverage
 
 # %% [markdown]
-# **Universe limitation**: This is a fixed current teaching list applied historically, not a
-# point-in-time ETF membership file. The coverage table makes missing symbols and inception dates
-# visible, but the comparison remains subject to survivorship and availability bias.
+# **投资范围的局限**：这是当前固定教学名单，并将其应用于历史时期；它不是按历史时点记录的 ETF 成分文件。覆盖表会显示缺失代码和基金成立日期，但比较仍受到幸存者偏差和可用性偏差影响。
 
 
 # %%
@@ -206,14 +202,16 @@ FEATURE_SUFFIXES = [
 print(f"Feature windows: {FEATURE_CONFIG}")
 
 # %% [markdown]
-# ## 3. Generate a Common ETF Signal
+# <a id="3-generate-a-common-etf-signal"></a>
 #
-# We use Ridge regression to predict forward returns and select the top/bottom ETFs.
+# ## 3. 生成统一 ETF 信号
+#
+# 使用 Ridge 回归预测远期收益，并选择预测值最高/最低的 ETF。
 
 
 # %%
 def compute_features(prices_df: pd.DataFrame) -> pd.DataFrame:
-    """Compute predictive features."""
+    """计算预测特征。"""
     feature_columns = {}
     momentum_windows = FEATURE_CONFIG["momentum"]
     moving_average_windows = FEATURE_CONFIG["moving_average"]
@@ -222,17 +220,17 @@ def compute_features(prices_df: pd.DataFrame) -> pd.DataFrame:
     for symbol in prices_df.columns:
         close = prices_df[symbol]
 
-        # Momentum
+        # 动量。
         for window in momentum_windows:
             feature_columns[f"{symbol}_mom_{window}d"] = close.pct_change(window)
 
-        # Mean reversion
+        # 均值回归。
         for window in moving_average_windows:
             feature_columns[f"{symbol}_ma_dist_{window}d"] = (
                 close / close.rolling(window).mean() - 1
             )
 
-        # Volatility
+        # 波动率。
         feature_columns[f"{symbol}_vol_{volatility_window}d"] = (
             close.pct_change().rolling(volatility_window).std()
         )
@@ -241,19 +239,21 @@ def compute_features(prices_df: pd.DataFrame) -> pd.DataFrame:
 
 
 # %% [markdown]
-# ### Ridge Signal Generation
+# <a id="ridge-signal-generation"></a>
 #
-# Signals are re-estimated on each rebalance date using rolling cross-sectional samples. The target
-# is the cumulative return from close `t` through close `t+5`. A row enters a fit only after its
-# label end date has been observed, so the five-observation horizon is purged at every rebalance.
+# ### 生成 Ridge 信号
+#
+# 每个再平衡日期都会使用滚动横截面样本重新估计信号。目标是从收盘价 `t` 到 `t+5` 收盘价的累计收益。只有在观测到标签结束日期之后，该行数据才会进入拟合，因此每次再平衡都剔除了五个观测值的预测期。
 
 # %% [markdown]
-# #### Feature Row Helper
+# <a id="feature-row-helper"></a>
+#
+# #### 特征行辅助函数
 
 
 # %%
 def get_feature_row(features_df, symbol, date):
-    """Fetch one symbol's feature vector for a given date."""
+    """获取指定日期和资产代码对应的特征向量。"""
     feature_cols = [f"{symbol}{suffix}" for suffix in FEATURE_SUFFIXES]
     if not all(col in features_df.columns for col in feature_cols):
         return None
@@ -262,7 +262,9 @@ def get_feature_row(features_df, symbol, date):
 
 
 # %% [markdown]
-# #### Rolling Sample Builder
+# <a id="rolling-sample-builder"></a>
+#
+# #### 构建滚动样本
 
 
 # %%
@@ -276,7 +278,7 @@ def build_training_samples(
     horizon,
     label_cutoff,
 ):
-    """Build cross-sectional rolling samples for one rebalance step."""
+    """为一次再平衡构建横截面滚动样本。"""
     x_train, y_train = [], []
     for t in range(train_start, train_end):
         target_date = dates[t + horizon] if t + horizon < len(dates) else None
@@ -298,12 +300,14 @@ def build_training_samples(
 
 
 # %% [markdown]
-# #### Cross-Section Predictor
+# <a id="cross-section-predictor"></a>
+#
+# #### 横截面预测器
 
 
 # %%
 def predict_cross_section(features_df, symbols, signal_date, scaler, model):
-    """Generate per-symbol predictions for one signal date."""
+    """为指定信号日期生成各资产的预测值。"""
     predictions = {}
     for symbol in symbols:
         features = get_feature_row(features_df, symbol, signal_date)
@@ -315,12 +319,14 @@ def predict_cross_section(features_df, symbols, signal_date, scaler, model):
 
 
 # %% [markdown]
-# #### Ridge Fit Helper
+# <a id="ridge-fit-helper"></a>
+#
+# #### 拟合 Ridge 模型的辅助函数
 
 
 # %%
 def fit_ridge_model(x_train, y_train):
-    """Fit one cross-sectional Ridge model and return scaler + model."""
+    """拟合一个横截面 Ridge 模型，并返回缩放器和模型。"""
     scaler = StandardScaler()
     x_train_scaled = scaler.fit_transform(x_train)
     model = Ridge(alpha=1.0, random_state=SEED)
@@ -329,14 +335,16 @@ def fit_ridge_model(x_train, y_train):
 
 
 # %% [markdown]
-# #### Signal Row Assembler
+# <a id="signal-row-assembler"></a>
+#
+# #### 组装信号行
 
 
 # %%
 def append_signal_rows(
     all_signals, symbols, signal_date, predictions, long_stocks, short_stocks, top_n, bottom_n
 ):
-    """Append one rebalance date's signal rows."""
+    """为一个再平衡日期添加信号行。"""
     for symbol in symbols:
         weight = 0.0
         if symbol in long_stocks:
@@ -354,9 +362,11 @@ def append_signal_rows(
 
 
 # %% [markdown]
-# #### Rebalance Step Helper
+# <a id="rebalance-step-helper"></a>
 #
-# Process one rebalance date: train model, predict, select long/short, and record signals.
+# #### 再平衡步骤辅助函数
+#
+# 处理一个再平衡日期：训练模型、生成预测、选择多头/空头资产并记录信号。
 
 
 # %%
@@ -372,7 +382,7 @@ def _process_rebalance_step(
     bottom_n,
     all_signals,
 ):
-    """Train, predict, and record signals for one rebalance date."""
+    """为一个再平衡日期执行训练、预测并记录信号。"""
     train_start = max(0, i - lookback)
     x_train, y_train = build_training_samples(
         features_df=features_df,
@@ -405,7 +415,9 @@ def _process_rebalance_step(
 
 
 # %% [markdown]
-# #### Walk-Forward Signal Loop
+# <a id="walk-forward-signal-loop"></a>
+#
+# #### 向前滚动信号循环
 
 
 # %%
@@ -417,7 +429,7 @@ def generate_ml_signals(
     bottom_n: int = 10,
     rebalance_freq: int = 21,
 ) -> pd.DataFrame:
-    """Generate long/short signal weights using walk-forward Ridge regression."""
+    """使用向前滚动 Ridge 回归生成多头/空头信号权重。"""
     forward_returns = prices.pct_change(horizon).shift(-horizon)
     symbols = prices.columns.tolist()
     features_df = compute_features(prices)
@@ -473,22 +485,28 @@ if len(ml_signals) == 0:
 print(f"Signal dates: {ml_signals['timestamp'].nunique()}")
 
 # %% [markdown]
-# ## 4. Portfolio Allocation Methods
+# <a id="4-portfolio-allocation-methods"></a>
+#
+# ## 4. 组合配置方法
 
 
 # %% [markdown]
-# ### Equal Weight
+# <a id="equal-weight"></a>
+#
+# ### 等权
 
 
 # %%
 def equal_weight_allocation(selected: list[str], n_assets: int) -> dict[str, float]:
-    """Equal weight among selected assets."""
+    """在入选资产之间等权配置。"""
     weight = 1.0 / len(selected) if selected else 0.0
     return dict.fromkeys(selected, weight)
 
 
 # %% [markdown]
-# ### Inverse Volatility
+# <a id="inverse-volatility"></a>
+#
+# ### 逆波动率
 
 
 # %%
@@ -497,7 +515,7 @@ def inverse_vol_allocation(
     selected: list[str],
     window: int = 63,
 ) -> dict[str, float]:
-    """Inverse volatility weighting."""
+    """按波动率倒数分配权重。"""
     vols = returns[selected].iloc[-window:].std()
     inv_vols = 1 / vols
     inv_vols = inv_vols.replace([np.inf, -np.inf], 0).fillna(0)
@@ -510,7 +528,9 @@ def inverse_vol_allocation(
 
 
 # %% [markdown]
-# ### Minimum-Variance (Ledoit-Wolf)
+# <a id="minimum-variance-ledoit-wolf"></a>
+#
+# ### 最小方差（Ledoit-Wolf）
 
 
 # %%
@@ -519,13 +539,13 @@ def mvo_lw_allocation(
     selected: list[str],
     window: int = 252,
 ) -> dict[str, float]:
-    """Minimum variance with Ledoit-Wolf shrinkage."""
+    """使用 Ledoit-Wolf 收缩估计计算最小方差权重。"""
     subset_returns = returns[selected].iloc[-window:].dropna(axis=1, how="any")
 
     if len(subset_returns.columns) < 2:
         return equal_weight_allocation(selected, len(selected))
 
-    # Fit Ledoit-Wolf
+    # 拟合 Ledoit-Wolf 估计器。
     lw = LedoitWolf().fit(subset_returns)
     cov_shrunk = lw.covariance_
 
@@ -556,16 +576,16 @@ def mvo_lw_allocation(
 
 
 # %% [markdown]
-# ### Hierarchical Risk Parity (HRP)
+# <a id="hierarchical-risk-parity-hrp"></a>
 #
-# HRP uses hierarchical clustering on the correlation matrix to group similar assets,
-# then allocates via recursive bisection. We split the implementation into a cluster
-# variance helper and the main allocation function.
+# ### 层次风险平价（HRP）
+#
+# HRP 根据相关矩阵进行层次聚类，将相似资产归为一组，再通过递归二分配置权重。实现分为资产簇方差辅助函数和主要配置函数。
 
 
 # %%
 def _cluster_variance(cov: np.ndarray, indices: list[int]) -> float:
-    """Inverse-variance-weighted portfolio variance for a cluster of assets."""
+    """计算资产簇中按逆方差加权的组合方差。"""
     if len(indices) == 1:
         return cov[indices[0], indices[0]]
     c = cov[np.ix_(indices, indices)]
@@ -575,12 +595,14 @@ def _cluster_variance(cov: np.ndarray, indices: list[int]) -> float:
 
 
 # %% [markdown]
-# #### Recursive Bisection Helper
+# <a id="recursive-bisection-helper"></a>
+#
+# #### 递归二分辅助函数
 
 
 # %%
 def _recursive_bisect(cov: np.ndarray, sorted_idx: list[int]) -> np.ndarray:
-    """Allocate weights via recursive bisection on clustered covariance matrix."""
+    """基于聚类后的协方差矩阵，通过递归二分配置权重。"""
     n = len(sorted_idx)
     weights = np.ones(n)
     clusters = [sorted_idx]
@@ -610,7 +632,9 @@ def _recursive_bisect(cov: np.ndarray, sorted_idx: list[int]) -> np.ndarray:
 
 
 # %% [markdown]
-# #### HRP Allocation Function
+# <a id="hrp-allocation-function"></a>
+#
+# #### HRP 配置函数
 
 
 # %%
@@ -619,40 +643,43 @@ def hrp_allocation(
     selected: list[str],
     window: int = 252,
 ) -> dict[str, float]:
-    """Hierarchical Risk Parity allocation."""
+    """执行层次风险平价配置。"""
     subset_returns = returns[selected].iloc[-window:].dropna(axis=1, how="any")
     if len(subset_returns.columns) < 2:
         return equal_weight_allocation(selected, len(selected))
 
-    # Correlation distance and clustering
+    # 计算相关性距离并进行聚类。
     corr = subset_returns.corr().values
     dist = np.sqrt(np.clip(0.5 * (1 - corr), 0.0, 1.0))
     link = linkage(squareform(dist, checks=False), method="ward")
     sorted_idx = list(leaves_list(link))
 
-    # Recursive bisection
+    # 递归二分。
     cov = subset_returns.cov().values
     final_weights = _recursive_bisect(cov, sorted_idx)
     return dict(zip(subset_returns.columns, final_weights, strict=False))
 
 
 # %% [markdown]
-# ## 5. Backtest Engine
+# <a id="5-backtest-engine"></a>
+#
+# ## 5. 回测引擎
 
 
 # %% [markdown]
-# ### Backtest Result Container
+# <a id="backtest-result-container"></a>
 #
-# Each backtest returns a plain dict with returns, dates, cumulative return,
-# turnover, positions, and a `metrics` sub-dict. Annualization assumes 252
-# trading days per year.
+# ### 回测结果容器
+#
+# 每次回测都会返回一个普通字典，其中包括收益、日期、累计收益、换手率、头寸和 `metrics` 子字典。年化计算假设每年有252个交易日。
 
 
 # %% [markdown]
-# ### Walk-Forward Backtest Helpers
+# <a id="walk-forward-backtest-helpers"></a>
 #
-# Each method receives the same signal schedule and return panel so performance differences
-# can be attributed to allocation, not data leakage or execution timing.
+# ### 向前滚动回测辅助函数
+#
+# 每种方法使用相同的信号计划和收益面板，因此绩效差异可以归因于配置方法，而非数据泄漏或执行时序。
 
 
 # %%
@@ -663,7 +690,7 @@ def _compute_signal_weights(
     allocation_fn: Callable,
     window: int,
 ) -> dict[str, float]:
-    """Compute combined long/short weights for one signal date."""
+    """计算一个信号日期对应的多头/空头组合权重。"""
     date_signals = signals_df[signals_df["timestamp"] == signal_date]
     long_stocks = date_signals[date_signals["ml_signal"] > 0]["symbol"].tolist()
     short_stocks = date_signals[date_signals["ml_signal"] < 0]["symbol"].tolist()
@@ -679,18 +706,18 @@ def _compute_signal_weights(
 
 
 # %% [markdown]
-# #### Result Packaging Helper
+# <a id="result-packaging-helper"></a>
 #
-# Convert walk-forward positions into the summary metrics used throughout the controlled
-# comparison. Turnover comes from dense transitions over the union of current and prior symbols,
-# so complete exits remain visible.
+# #### 封装回测结果的辅助函数
+#
+# 将向前滚动头寸转换为受控比较中统一使用的汇总指标。换手率根据当前和先前资产代码并集上的稠密权重变化计算，因此完全平仓也会被记录。
 
 
 # %%
 def compute_rebalance_turnover(
     weights: dict[str, float], previous_weights: dict[str, float]
 ) -> float:
-    """Compute half-turnover across the union of current and prior holdings."""
+    """根据当前和先前持仓的并集计算半换手率。"""
     symbols = set(weights) | set(previous_weights)
     return float(
         0.5
@@ -703,7 +730,7 @@ def compute_rebalance_turnover(
 def average_rebalance_turnover(
     turnover_list: list[float], include_initial: bool = TURNOVER_INCLUDE_INITIAL
 ) -> float:
-    """Average per-rebalance half-turnover, optionally excluding the initial allocation."""
+    """计算每次再平衡的平均半换手率，可选择排除初始配置。"""
     values = np.asarray(turnover_list, dtype=float)
     if not include_initial:
         values = values[1:]
@@ -716,7 +743,7 @@ def _build_backtest_result(
     turnover_list: list[float],
     positions_list: list[dict[str, float]],
 ) -> dict:
-    """Package returns, positions, and metrics into a dict."""
+    """将收益、头寸和指标封装到字典中。"""
     returns_arr = np.asarray(portfolio_returns, dtype=float)
     metrics = compute_allocator_metrics(
         pl.Series("returns", returns_arr),
@@ -725,8 +752,7 @@ def _build_backtest_result(
     metrics["avg_turnover"] = average_rebalance_turnover(turnover_list)
     annual_vol = float(np.std(returns_arr, ddof=1) * np.sqrt(252)) if len(returns_arr) > 1 else 0.0
     return {
-        # datetime64 rather than a list of pandas Timestamps: the static-image writer
-        # that renders each figure's PNG cannot serialize a Timestamp.
+        # 使用 datetime64 而非 pandas Timestamp 列表：渲染各图 PNG 的静态图像输出器无法序列化 Timestamp。
         "dates": np.asarray(dates_list, dtype="datetime64[ns]"),
         "returns": returns_arr,
         "cumulative_return": np.cumprod(1 + returns_arr),
@@ -738,7 +764,9 @@ def _build_backtest_result(
 
 
 # %% [markdown]
-# #### Backtest Loop
+# <a id="backtest-loop"></a>
+#
+# #### 回测循环
 
 
 # %%
@@ -749,7 +777,7 @@ def run_backtest(
     allocation_name: str,
     window: int = ALLOCATION_WINDOW,
 ) -> dict:
-    """Run walk-forward backtest for one allocation method."""
+    """为一种配置方法运行向前滚动回测。"""
     signal_dates = sorted(signals_df["timestamp"].unique())
     portfolio_returns, turnover_list, positions_list, dates_list = [], [], [], []
     prev_weights: dict[str, float] = {}
@@ -784,11 +812,11 @@ def run_backtest(
 
 
 # %% [markdown]
-# ## 6. Run the Allocator Comparison
+# <a id="6-run-the-allocator-comparison"></a>
 #
-# The selection region ends before 2022. It chooses one allocator exactly once. The later holdout
-# remains untouched by that choice; all four holdout rows are descriptive diagnostics, and their
-# ordering does not feed another selection decision.
+# ## 6. 运行配置器比较
+#
+# 选择区间在2022年之前结束，并且只用于选择一次配置器。之后的留出期不参与该选择；留出期中的四行结果都只是描述性诊断，其排序不会再用于选择。
 
 
 # %%
@@ -797,7 +825,7 @@ def slice_signals(
     start: str | None = None,
     end: str | None = None,
 ) -> pd.DataFrame:
-    """Select signal rows inside an inclusive chronological interval."""
+    """选择指定时间区间内的信号行，包含首尾日期。"""
     timestamps = pd.to_datetime(signals_df["timestamp"])
     mask = pd.Series(True, index=signals_df.index)
     if start is not None:
@@ -808,7 +836,7 @@ def slice_signals(
 
 
 # %%
-# Define allocation methods
+# 定义配置方法。
 allocation_methods = {
     "Equal Weight": lambda ret, sel, win: equal_weight_allocation(sel, len(sel)),
     "Inverse Volatility": inverse_vol_allocation,
@@ -816,7 +844,7 @@ allocation_methods = {
     "HRP": hrp_allocation,
 }
 
-# Freeze the chronological boundary before evaluating either region.
+# 在评估任一区间之前，先固定时间边界。
 selection_signals = slice_signals(ml_signals, end=SELECTION_END)
 holdout_signals = slice_signals(ml_signals, start=HOLDOUT_START)
 if selection_signals.empty or holdout_signals.empty:
@@ -842,19 +870,21 @@ portfolio_analyses = {
 }
 
 # %% [markdown]
-# ## 7. Performance Comparison
+# <a id="7-performance-comparison"></a>
+#
+# ## 7. 绩效比较
 
 
 # %%
 def annualized_sharpe_se(sharpe: float, n_observations: int, periods_per_year: int = 252) -> float:
-    """Approximate IID standard error of an annualized Sharpe ratio."""
+    """近似计算年化 Sharpe 比率在 IID 假设下的标准误差。"""
     if n_observations <= 0:
         return np.nan
     return float(np.sqrt((periods_per_year + 0.5 * sharpe**2) / n_observations))
 
 
 def build_comparison_table(period_results: dict[str, dict]) -> pd.DataFrame:
-    """Summarize one frozen evaluation region without selecting on it."""
+    """汇总一个冻结评估区间的表现，不根据该区间作选择。"""
     rows = []
     for name, result in period_results.items():
         metrics = result["metrics"]
@@ -883,28 +913,14 @@ comparison_df.insert(1, "Selected pre-holdout", comparison_df["Method"] == selec
 comparison_df
 
 # %% [markdown]
-# **Reading the table**: The marker identifies the allocator chosen on pre-2022 data. The holdout
-# ordering is shown to diagnose generalization, not to select a replacement. Avg Turnover is the
-# mean per-rebalance half-turnover, $\tfrac{1}{2}\sum_i|w_{i,t}-w_{i,t-1}|$, over the union of current and
-# prior ETFs. It includes the initial allocation from cash; a switches-only convention would omit
-# the first observation. These four rows remain gross of explicit commission and slippage.
+# **表格解读**：标记表示根据2022年前的数据选出的配置器。留出期排序用于诊断泛化能力，而非选出替代方法。Avg Turnover 是当前 ETF 与之前 ETF 并集上每次再平衡的平均半换手率 $\tfrac{1}{2}\sum_i|w_{i,t}-w_{i,t-1}|$。它包含从现金开始的初始配置；若只统计后续换仓，则会省略第一个观测值。这四行结果均为毛收益，未扣除显式佣金和滑点。
 #
-# The turnover column is the one to read carefully, because it measures two things at once and
-# the table does not separate them. Every rebalance replaces the selected set with whatever the
-# ridge signal now ranks first, and each allocator then sizes what it holds. Both contribute.
+# 换手率列需要仔细解读，因为它同时衡量两种因素，而表格并未将它们分开。每次再平衡都会根据 Ridge 信号当前的排名替换入选资产，然后各配置器再确定持仓规模；这两部分都会产生换手。
 #
-# It is tempting to treat the equal-weight row as the selection's share and the excess as the
-# allocator's, and that does not hold: what a replacement costs depends on the weights being
-# replaced. Dropping a name held at a fifth for another held at a fifth is a fifth of
-# half-turnover; dropping a name held at one percent for another at one percent is one percent.
-# A concentrated allocator therefore has a different selection cost from equal weight's, not the
-# same one plus a margin. Equal weight is a benchmark for what this rebalance schedule costs a
-# book that makes no sizing decision, and separating the two shares for any other row would take
-# turnover computed twice - once over the names entering and leaving, once over the weight
-# changes among the names retained.
+# 不应将等权行视为纯选择成本，再把超出的部分归因于配置器；这种拆分并不成立，因为替换成本取决于被替换资产的权重。以持仓权重为五分之一的资产替换另一项同样权重为五分之一的资产，其半换手率为五分之一；若将权重各为1%的资产相互替换，半换手率则为1%。因此，集中型配置器的选择成本与等权法不同，不能简单视为等权成本再加一个余量。等权法只是用于衡量不做定规模决策的组合执行该再平衡计划需要多少成本的基准。若要拆分其他方法的两种成本，需要分别计算两次换手：一次统计新进和退出资产，一次统计保留资产之间的权重变化。
 
 # %%
-# Same numbers, formatted for readability
+# 相同数据，仅调整格式以便阅读。
 comparison_df.style.format(
     {
         "Total Return": "{:.1%}",
@@ -919,14 +935,15 @@ comparison_df.style.format(
 ).hide(axis="index")
 
 # %% [markdown]
-# **Trading implication**: an improvement in Sharpe has to be weighed against the turnover bought
-# with it, and this table reports that turnover gross of any cost. Chapter 18 prices it.
+# **交易层面的含义**：Sharpe 的提升必须与之对应的换手量一并权衡，而该表中的换手量尚未计入任何成本。第18章会对其进行成本估算。
 
 # %% [markdown]
-# ### Practitioner Interpretation
+# <a id="practitioner-interpretation"></a>
+#
+# ### 从业者解读
 
 # %%
-CI_STANDARD_ERRORS = 1.96  # the two-sided normal multiplier at the conventional confidence level
+CI_STANDARD_ERRORS = 1.96  # 传统置信水平对应的双侧正态分位数乘数
 
 selected_holdout_row = comparison_df.loc[comparison_df["Method"] == selected_method].iloc[0]
 selected_ci_half_width = CI_STANDARD_ERRORS * float(selected_holdout_row["Sharpe SE (IID)"])
@@ -941,7 +958,9 @@ display(
 )
 
 # %% [markdown]
-# ## 8. Equity Curves
+# <a id="8-equity-curves"></a>
+#
+# ## 8. 权益曲线
 
 # %%
 fig = go.Figure()
@@ -974,11 +993,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: Sustained curve separation, not short-lived spikes, is the evidence that one
-# allocator is adding value beyond noise in the shared signal.
+# **发现**：若曲线持续分离，而非短暂尖峰，就说明某种配置方法在共同信号之外带来了超出噪声的价值。
 
 # %% [markdown]
-# ## 9. Drawdown Analysis
+# <a id="9-drawdown-analysis"></a>
+#
+# ## 9. 回撤分析
 
 
 # %%
@@ -1010,11 +1030,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Trading implication**: Lower and shallower drawdowns can dominate small Sharpe differences
-# when capital constraints are driven by investor risk tolerance.
+# **交易层面的含义**：若资金约束取决于投资者的风险承受能力，那么较低、较浅的回撤可能比小幅 Sharpe 差异更重要。
 
 # %% [markdown]
-# ## 10. Rolling Sharpe Ratio
+# <a id="10-rolling-sharpe-ratio"></a>
+#
+# ## 10. 滚动 Sharpe 比率
 
 
 # %%
@@ -1058,15 +1079,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: Rolling Sharpe is a persistence diagnostic. It does not by itself define a regime
-# classifier or authorize switching allocators after observing the holdout.
+# **发现**：滚动 Sharpe 用于诊断表现是否持续。它本身既不构成市场状态分类器，也不授权在观察留出集之后切换配置方法。
 
 # %% [markdown]
-# ### Predeclared Volatility-Regime Diagnostic
+# <a id="predeclared-volatility-regime-diagnostic"></a>
 #
-# The regime threshold is the median trailing 63-day SPY volatility estimated only through the
-# selection region. Applying that frozen threshold to holdout dates describes performance across
-# lower- and higher-volatility observations without fitting a switching rule on the holdout.
+# ### 预先设定的波动率状态诊断
+#
+# 状态阈值是仅根据选择区间估计的 SPY 过去63日波动率中位数。将这一冻结阈值应用于留出日期，可以描述较低和较高波动观测下的表现，而无需使用留出集拟合切换规则。
 
 
 # %%
@@ -1105,18 +1125,19 @@ display(
 regime_comparison
 
 # %% [markdown]
-# For $T$ daily observations and $P=252$ periods per year, the standard error of an annualized
-# Sharpe ratio under the i.i.d. approximation is:
+# 对于 $T$ 个日频观测值，且每年有 $P=252$ 个时段，在 i.i.d. 近似下，年化 Sharpe 比率的标准误差为：
 #
 # $$SE(\hat{SR}_{ann}) \approx \sqrt{\frac{P + \frac{\hat{SR}_{ann}^2}{2}}{T}}.$$
 #
-# Serial dependence and allocator shopping require stronger inference than this IID scale check.
+# 序列依赖和配置器选择效应需要比这一 IID 尺度检查更强的推断方法。
 
 # %% [markdown]
-# ## 11. Relative Performance
+# <a id="11-relative-performance"></a>
+#
+# ## 11. 相对表现
 
 # %%
-# Compute relative performance vs Equal Weight baseline
+# 计算相对于等权基线的表现。
 baseline_cum = results["Equal Weight"]["cumulative_return"]
 
 fig = go.Figure()
@@ -1125,7 +1146,7 @@ for name, result in results.items():
     if name == "Equal Weight":
         continue
 
-    # Align lengths
+    # 对齐序列长度。
     min_len = min(len(result["cumulative_return"]), len(baseline_cum))
     relative = result["cumulative_return"][:min_len] / baseline_cum[:min_len]
 
@@ -1161,18 +1182,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Reading this chart**: a curve above the parity line means that allocation compounded ahead
-# of equal weight up to that date, and a curve below it means equal weight was ahead. The level
-# at the right edge is only half of it: a ratio that crosses parity repeatedly says something
-# different from one that stays on a single side, because the first is a lead that the sample
-# could easily have reversed and the second is one that held across every stretch of it.
+# **图表解读**：曲线高于平价线，表示截至该日期该配置的复合收益领先于等权；低于平价线则表示等权领先。但右侧的最终水平只说明了一半：反复穿过平价线的比率曲线，与始终位于平价线同一侧的曲线含义不同。前者的领先很可能被样本中的后续走势逆转；后者的领先则贯穿了整个区间。
 
 # %% [markdown]
-# ## 12. Reading the Comparison Table
+# <a id="12-reading-the-comparison-table"></a>
 #
-# The pre-holdout region makes the only selection decision. The holdout table then answers whether
-# that frozen choice generalizes. Its descriptive leader is reported for diagnosis but is never fed
-# back into the tear sheet or engine.
+# ## 12. 解读比较表
+#
+# 唯一的选择决策发生在留出期之前。留出期表格用于回答这一冻结选择能否泛化。表中描述性排名第一的方法只用于诊断，不会再反馈到绩效报告或引擎中。
 
 # %%
 descriptive_leader = comparison_df.iloc[0]
@@ -1187,25 +1204,18 @@ print(f"  gap against equal weight:      {selected_gap_vs_ew:+.3f}")
 print(f"Highest holdout Sharpe:        {descriptive_leader['Method']}")
 
 # %% [markdown] tags=["results"]
-# ### What this comparison produced
+# <a id="what-this-comparison-produced"></a>
 #
-# Four allocators, one signal, one holdout. The four rows differ only in how capital is spread
-# across the same selected ETFs on the same dates, so the spread between them is the allocation
-# decision and nothing else.
+# ### 本次比较的结果
 #
-# Read the Sharpe column against three things beside it. The IID standard error says how wide the
-# Sharpe estimate is on this many observations, and it is wide enough that most of the gaps in the
-# table sit inside it. The turnover column says what each allocator would have to trade to hold
-# its weights, and this table is gross of what that trading costs. The `Selected pre-holdout`
-# marker says which allocator was chosen before any of these numbers existed - the only decision
-# the notebook makes, and the only row whose holdout figure is not selected on.
+# 四种配置方法、一个信号、一个留出期。四行结果的区别仅在于：同一日期、同一组入选 ETF 之间如何分配资金。因此它们之间的差距只反映配置决策，没有其他因素。
 #
-# The regime slice is descriptive in the same way. It splits the holdout at a volatility
-# threshold frozen before it, so the two Sharpe ratios per allocator describe conditional
-# behaviour; no allocator is re-chosen from them.
+# 解读 Sharpe 列时，应结合旁边三项信息。IID 标准误差说明在当前观测数下 Sharpe 估计区间有多宽；区间足够宽，以至于表中大部分差距都落在其中。换手率列说明各配置器需要进行多少交易才能维持权重，但表格未扣除这些交易的成本。`Selected pre-holdout` 标记指出了在这些数值尚未出现之前选出的配置器——这是本 notebook 唯一作出的选择，而且只有该行留出结果不是事后选出的。
+#
+# 状态切片同样是描述性的。它使用留出期之前冻结的波动率阈值划分留出数据，因此每种配置方法对应的两个 Sharpe 比率描述的是条件表现；不会据此重新选择配置器。
 
 # %%
-# Final descriptive holdout table, sorted for readability but not used for selection
+# 最终描述性留出期表格，仅为便于阅读排序，不用于选择。
 final_summary = (
     comparison_df[
         ["Method", "Selected pre-holdout", "Sharpe Ratio", "Annual Return", "Max Drawdown"]
@@ -1219,25 +1229,21 @@ final_summary.style.format(
 )
 
 # %% [markdown]
-# ## 13. Holdout Tear Sheet for the Preselected Allocator - `ml4t-diagnostic`
+# <a id="13-holdout-tear-sheet-for-the-preselected-allocator---ml4t-diagnostic"></a>
 #
-# `ml4t-diagnostic` packages the metrics + plots above into a reusable tear
-# sheet. We build it for the allocator selected on data through 2021, with SPY
-# as the benchmark so the alpha, beta, and information-ratio readouts have meaning.
+# ## 13. 为预先选定的配置器生成留出期报告 - `ml4t-diagnostic`
 #
-# The same `PortfolioTearSheet` object supports two delivery modes:
+# `ml4t-diagnostic` 将上述指标和图表打包成可复用的绩效报告。这里根据截至2021年的数据为选定配置器生成报告，并以 SPY 为基准，使 alpha、beta 和信息比率具有明确含义。
 #
-# - **Inline** - the metrics block, then each Plotly figure as a cell output. `tear_sheet.show()`
-#   does this in one call, and it loops `fig.show()`, which publishes every PNG with no alt text
-#   and leaves a screen reader with nothing; displaying the figures one at a time is what lets
-#   each carry a description of what it plots.
-# - **HTML** - `tear_sheet.save_html(path)` writes a self-contained file for
-#   sharing or archival; the same content, packaged for distribution.
+# 同一个 `PortfolioTearSheet` 对象支持两种交付方式：
+#
+# - **内嵌显示**：先显示指标区块，再将每张 Plotly 图作为单元格输出。`tear_sheet.show()` 可一次完成此操作，但它会循环调用 `fig.show()`，发布的 PNG 没有替代文本，屏幕阅读器也无法获取图表信息；逐张显示图表，才能为每张图附上其内容描述。
+# - **HTML**：`tear_sheet.save_html(path)` 会将相同内容写入一个可独立打开的文件，便于分享或归档。
 
 # %%
 selected_result = results[selected_method]
 
-# Align SPY benchmark to the selected allocator's holdout date index
+# 将 SPY 基准与选定配置器的留出期日期索引对齐。
 spy_aligned = (
     pd.Series(returns["SPY"].values, index=returns.index)
     .reindex(pd.to_datetime(selected_result["dates"]))
@@ -1259,7 +1265,7 @@ selected_analysis = PortfolioAnalysis(
 
 
 def style_diagnostic_figures(figures: dict[str, go.Figure]) -> None:
-    """Apply ML4T styling and readable legends to dashboard figures in place."""
+    """为仪表板图表应用 ML4T 样式，并原地设置易读图例。"""
     diverging = ml4t_diverging()
     legend_figures = {
         "Cumulative Returns",
@@ -1346,7 +1352,7 @@ for figure_name, diagnostic_figure in selected_tear_sheet.figures.items():
     show_plotly_with_alt(diagnostic_figure, DASHBOARD_ALT[figure_name])
 
 # %%
-# HTML delivery: same content packaged as a self-contained file.
+# HTML 交付：将相同内容打包为可独立打开的文件。
 output_dir = get_output_dir(17, "allocator_comparison")
 output_dir.mkdir(parents=True, exist_ok=True)
 selected_html_path = (
@@ -1358,19 +1364,20 @@ print(f"Holdout tear sheet saved under the ML4T output directory: {selected_html
 print(f"  Figures embedded: {list(selected_tear_sheet.figures.keys())}")
 
 # %% [markdown]
-# ## 14. Execution-Aware Holdout Replay with ml4t-backtest
+# <a id="14-execution-aware-holdout-replay-with-ml4t-backtest"></a>
 #
-# The gross weight-based comparison isolates allocation effects. This replay sends the allocator
-# chosen before the holdout through actual canonical OHLCV bars with NEXT_BAR execution, commission,
-# and slippage. It does not use the descriptive holdout ranking to change the selected method.
+# ## 14. 使用 ml4t-backtest 重放考虑执行过程的留出期
 #
-# The replay is an execution diagnostic rather than a claim that all four gross rankings survive
-# costs.
+# 权重向量化毛收益比较用于隔离配置效果。此处将留出期之前选出的配置器应用于规范 OHLCV 实际价格柱，并采用 NEXT_BAR 执行方式，计入佣金和滑点。不会根据留出期描述性排名更改所选方法。
+#
+# 该重放用于诊断执行过程，并不声称四种毛收益排名在扣除成本后仍然成立。
 
 # %% [markdown]
-# ### Strategy Wrapper for ml4t-backtest
+# <a id="strategy-wrapper-for-ml4t-backtest"></a>
 #
-# This class adapts the preselected allocator to the engine API.
+# ### ml4t-backtest 策略封装器
+#
+# 此类会将预先选定的配置器适配到引擎 API。
 
 
 # %%
@@ -1381,7 +1388,7 @@ def compute_target_weights(
     allocation_name: str,
     allocation_window: int,
 ) -> dict[str, float]:
-    """Build long/short target weights for one rebalance date."""
+    """为一个再平衡日期构建多头/空头目标权重。"""
     target_weights: dict[str, float] = {}
     long_stocks = date_signals[date_signals["ml_signal"] > 0]["symbol"].tolist()
     short_stocks = date_signals[date_signals["ml_signal"] < 0]["symbol"].tolist()
@@ -1403,12 +1410,14 @@ def compute_target_weights(
 
 
 # %% [markdown]
-# #### Engine Strategy Class
+# <a id="engine-strategy-class"></a>
+#
+# #### 引擎策略类
 
 
 # %%
 class AllocatorComparisonStrategy(Strategy):
-    """Apply comparison allocations through ml4t-backtest execution."""
+    """通过 ml4t-backtest 执行比较用的配置。"""
 
     def __init__(
         self,
@@ -1456,7 +1465,7 @@ class AllocatorComparisonStrategy(Strategy):
 
 
 # %%
-# Prepare canonical OHLCV data for ml4t-backtest
+# 为 ml4t-backtest 准备规范 OHLCV 数据。
 first_engine_signal = pd.Timestamp(holdout_signals["timestamp"].min()).date()
 prices_long = (
     etf_bars.filter(
@@ -1496,16 +1505,16 @@ if (
 print(f"Canonical OHLCV integrity: {bar_integrity}")
 
 # %%
-# Create DataFeed
+# 创建 DataFeed。
 feed = DataFeed(prices_df=prices_long)
 
-# Run the execution-aware backtest with the allocator frozen before the holdout
+# 使用在留出期之前冻结的配置器运行考虑执行过程的回测。
 selected_fn = allocation_methods[selected_method]
 
 print(f"\nRunning preselected {selected_method} through ml4t-backtest...")
 
 # %%
-# Convert signal dates to proper format
+# 将信号日期转换为正确格式。
 signals_with_dates = holdout_signals.copy()
 signals_with_dates["timestamp"] = signals_with_dates["timestamp"].apply(
     lambda x: pd.Timestamp(x).date()
@@ -1547,7 +1556,7 @@ print(f"Round-Trips:     {ml4t_results['num_trades']}")
 print(f"Total Commission: ${ml4t_results['total_commission']:,.2f}")
 print(f"Total Slippage:   ${ml4t_results['total_slippage']:,.2f}")
 
-# Compare with weight-based simulation
+# 与基于权重的模拟进行比较。
 weight_result = results[selected_method]
 print("\nComparison with Weight-Based Simulation:")
 weight_total_return = float(weight_result["metrics"].get("total_return", 0.0))
@@ -1560,66 +1569,46 @@ print(
 print("this notebook does not attribute the return difference to individual mechanisms.")
 
 # %% [markdown]
-# **Finding**: The execution replay is a diagnostic for the preselected allocator. Because the
-# engine applies its configured costs and fill schedule jointly, this notebook does not claim an
-# independent commission, slippage, or fill-timing attribution, nor does it rank all allocators
-# under execution costs.
+# **发现**：执行重放是对预先选定配置器的诊断。由于引擎将配置成本和成交计划共同应用，本 notebook 不会声称单独归因于佣金、滑点或成交时序，也不会对所有配置方法按计入执行成本后的表现进行排名。
 
 # %% [markdown]
-# ### When to Use Each Approach
+# <a id="when-to-use-each-approach"></a>
 #
-# | Approach | Use Case |
+# ### 各方法的适用场景
+#
+# | 方法 | 适用场景 |
 # |----------|----------|
-# | **Weight-Based Simulation** | Method selection, quick comparison, isolating allocation effects |
-# | **ml4t-backtest** | Execution cost modeling, fill diagnostics, strategy validation |
+# | **基于权重的模拟** | 方法选择、快速比较、隔离配置效果 |
+# | **ml4t-backtest** | 执行成本建模、成交诊断、策略验证 |
 #
-# For the controlled comparison, weight-based simulation is appropriate because:
-# - All methods use identical execution assumptions
-# - We're isolating the allocation method's impact
-# - It's faster for comparing multiple methods
+# 对于受控比较，适合使用基于权重的模拟，原因如下：
+# - 所有方法采用相同的执行假设。
+# - 比较的目标是隔离配置方法的影响。
+# - 比较多种方法时，运行速度更快。
 #
-# For execution-aware validation, use ml4t-backtest because:
-# - Bar-based execution modeling on actual OHLCV
-# - Commission and slippage impact
-# - Position tracking and risk management
-# - A path toward live-system integration
+# 对于考虑执行过程的验证，应使用 ml4t-backtest，原因如下：
+# - 基于实际 OHLCV 价格柱建模执行过程。
+# - 评估佣金和滑点的影响。
+# - 跟踪持仓并管理风险。
+# - 为接入实盘系统提供路径。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The same signal allocated four ways gives four results.** Selection decides what is held
-#    and allocation decides how much of each, and the second is not a detail: the spread across
-#    these four rows comes entirely from it.
-# 2. **The allocators that estimate a covariance pay for the estimate.** Minimum variance and
-#    HRP both read the second moment; equal weight and inverse volatility read little or none of
-#    it. Whether the estimate earns its error depends on the universe width and the sample, which
-#    is why the ordering here is a fact about this run rather than a ranking of methods.
-# 3. **Select once, before the evaluation window opens.** The pre-holdout region makes the choice
-#    and the holdout describes what that choice went on to do. Reading the holdout table and then
-#    picking the top row would turn the holdout into a second selection window, and there would be
-#    nothing left to test the choice against.
-# 4. **The standard error in the table bounds one estimate, not a comparison.** It says how
-#    precisely each allocator's own Sharpe ratio is measured on this many observations, and it
-#    does not say whether two of them differ. The uncertainty of a gap is
-#    $\text{Var}(S_1) + \text{Var}(S_2) - 2\,\text{Cov}(S_1, S_2)$, and these four allocators
-#    hold the same assets on the same dates from one signal, so that covariance term is not
-#    zero and the gap's uncertainty is not read off the two levels. Measuring it takes a paired
-#    block bootstrap: resample blocks of dates, recompute both Sharpe ratios on the same
-#    resampled dates, and read the distribution of their difference. Blocks rather than single
-#    days, because daily returns are serially dependent and the IID formula in the table does
-#    not carry that.
-# 5. **Turnover is the part of an allocator's cost the gross table hides.** A method that improves
-#    Sharpe while trading twice as much has not been shown to be better until the trading is
-#    priced, which Chapter 18 does.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **同一信号采用四种配置方式，会产生四种结果。** 选股决定持有什么，配置决定每种资产持有多少；后者并非细枝末节，这四行之间的差距完全来自配置方式。
+# 2. **估计协方差的配置方法也要承担估计误差。** 最小方差和 HRP 都使用二阶矩；等权和逆波动率很少或完全不使用它。估计带来的收益能否弥补误差，取决于投资范围的宽度和样本，因此这里的排序只反映本次运行结果，并不代表方法优劣的普遍排名。
+# 3. **在评估窗口开始前只做一次选择。** 留出期之前的数据用于作出选择，留出期则展示该选择之后的表现。若查看留出期表格后再挑选最高一行，就等于把留出期变成第二个选择窗口，之后也就没有数据可以检验这一选择。
+# 4. **表中的标准误差描述单个估计的精度，不代表方法间差异。** 它说明在当前观测数下，各配置器自身 Sharpe 比率的估计精度，但不能说明两个配置器是否不同。差值的不确定性为 $\text{Var}(S_1) + \text{Var}(S_2) - 2\,\text{Cov}(S_1, S_2)$。这四种配置器根据同一信号，在相同日期持有相同资产，因此协方差项不为零，不能仅从两个 Sharpe 水平读出差值的不确定性。要测量差值，可采用配对区块自助法：对日期区块进行重采样，在同一组重采样日期上重新计算两个 Sharpe 比率，再查看差值的分布。应按区块而非单日重采样，因为日收益存在序列依赖，表中的 IID 公式未考虑这种依赖。
+# 5. **毛收益表隐藏了配置器成本中的换手部分。** 如果某方法的 Sharpe 更高，但交易量是另一方法的两倍，在交易成本尚未计入之前，不能据此认定它更好；第18章将计入交易成本。
 #
-# - One universe, one signal, one selection region and one holdout. A different split date would
-#   refit the signal and could change which allocator is selected.
-# - The four-way table is gross of commission and slippage. Only the preselected allocator is
-#   replayed through the execution engine, and that replay applies costs and next-bar fills
-#   together, so it does not separate the two.
-# - The universe is a fixed list of funds that exist today, applied backwards over the sample.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`11_dl_portfolio_allocation`](11_dl_portfolio_allocation.ipynb) replaces the
-# allocation rule with a network that learns the weights directly from the return series.
+# ### 已知局限
+#
+# - 只有一个投资范围、一个信号、一个选择区间和一个留出期。若划分日期不同，信号将重新拟合，所选配置器也可能随之改变。
+# - 四种方法的比较表未扣除佣金和滑点。只有预先选定的配置器会通过执行引擎重放，且重放同时应用成本和下一根价格柱成交，因此无法将两者分开。
+# - 投资范围是当前存在的基金固定名单，并被回溯应用于整个样本。
+#
+# **下一步**：[`11_dl_portfolio_allocation`](11_dl_portfolio_allocation.ipynb) 将用一个直接从收益序列中学习权重的网络替代当前配置规则。

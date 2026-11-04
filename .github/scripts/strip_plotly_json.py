@@ -57,17 +57,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sanitize_notebook_paths import REPO_ROOT, _iter_notebooks  # noqa: E402
 
 PLOTLY_MIME = "application/vnd.plotly.v1+json"
-# A reader of the committed notebook sees one of these instead. SVG counts: it is a
-# static rendering of the same figure, not a second interactive copy.
+# 已提交 Notebook 的读者会看到以下一种替代输出。SVG 也算在内：
+# 它是同一图表的静态呈现，并非第二份交互副本。
 STATIC_FALLBACKS = frozenset({"image/png", "image/jpeg", "image/svg+xml"})
 
 
 def strip_plotly(raw: str) -> tuple[str, int, int]:
-    """Return (rewritten JSON text, outputs stripped, outputs left alone).
+    """返回（改写后的 JSON 文本、已移除内容的输出数、未改动的输出数）。
 
-    Mirrors ``sanitize_notebook``'s signature so the gate can re-derive the rewrite
-    from the committed text the same way. Reserializes rather than editing raw text,
-    because the payload is a deeply nested object and regex-matching one is fragile.
+    与 ``sanitize_notebook`` 的签名保持一致，使检查能从已提交文本中以同样方式重新推导改写结果。
+    采用重新序列化而非编辑原始文本，因为载荷是深度嵌套对象，用正则表达式匹配这种对象很脆弱。
     """
     nb = json.loads(raw)
     stripped = skipped = 0
@@ -80,7 +79,7 @@ def strip_plotly(raw: str) -> tuple[str, int, int]:
                 del data[PLOTLY_MIME]
                 stripped += 1
             else:
-                # The only copy of this figure. Removing it would delete the chart.
+                # 这是此图表的唯一副本，移除它就会删除图表。
                 skipped += 1
     if not stripped:
         return raw, 0, skipped
@@ -88,10 +87,10 @@ def strip_plotly(raw: str) -> tuple[str, int, int]:
 
 
 def _display(path: Path) -> str:
-    """Repo-relative where that is meaningful, absolute otherwise.
+    """适合时显示相对于仓库的路径，否则显示绝对路径。
 
-    A notebook outside the repository is a legitimate argument - a scratch copy, a
-    file under review - and must not crash the run just to print its name.
+    仓库外的 Notebook 也是合法参数，例如临时副本或正在审查的文件；
+    不能仅为打印其名称就使运行崩溃。
     """
     try:
         return str(path.relative_to(REPO_ROOT))
@@ -113,9 +112,9 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="report only; exit 1 if any would change")
     args = ap.parse_args()
 
-    # Resolve before anything prints a path. A relative argument - which is how anyone
-    # types one - reached `relative_to(REPO_ROOT)` unresolved and raised ValueError, but
-    # only once there was something to report, so a run over an already-clean tree hid it.
+    # 在任何路径打印前先解析路径。人们通常输入相对路径参数；未经解析就传给
+    # `relative_to(REPO_ROOT)` 会引发 ValueError，但只有出现需要报告的内容时才会触发，
+    # 因此在已经干净的目录树上运行会掩盖此问题。
     paths = [p.resolve() for p in args.notebooks] or _iter_notebooks()
     dirty: list[Path] = []
     total_stripped = total_skipped = 0

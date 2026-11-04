@@ -1,29 +1,28 @@
 #!/usr/bin/env python3
-"""
-Download FNSPID (Financial News and Stock Price Integration Dataset) from HuggingFace.
+"""从 HuggingFace 下载 FNSPID（Financial News and Stock Price Integration Dataset）。
 
-FNSPID contains 15.7M financial news records with stock tickers and dates for
-4,775 S&P 500 companies (1999-2023), enabling text-to-market signal research.
+FNSPID 收录 1999-2023 年间 4,775 家 S&P 500 成分公司的 1,570 万条金融新闻，
+每条记录带有股票代码与日期，可用于研究从文本信息提取市场信号的方法。
 
-Dataset: https://huggingface.co/datasets/Zihan1004/FNSPID
+数据集：https://huggingface.co/datasets/Zihan1004/FNSPID
 GitHub:  https://github.com/Zdong104/FNSPID_Financial_News_Dataset
 
-Usage:
-    python fnspid_download.py                    # Download 1M sample (default)
-    python fnspid_download.py --sample 500000    # Sample 500K articles
-    python fnspid_download.py --sample 0         # Full dataset (~15.7M articles)
-    python fnspid_download.py --dry-run          # Show what would be downloaded
+用法：
+    python fnspid_download.py                    # 下载 100 万条样本（默认）
+    python fnspid_download.py --sample 500000    # 抽取 50 万篇文章
+    python fnspid_download.py --sample 0         # 下载完整数据集（约 1,570 万篇）
+    python fnspid_download.py --dry-run          # 仅显示将要下载的内容
 
-Requirements:
-    - datasets library: pip install datasets
-    - Internet connection for HuggingFace download
+依赖：
+    - datasets 库：pip install datasets
+    - 可连接 HuggingFace 的网络环境
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-# Add data/ to path for imports
+# 将 data/ 加入导入路径
 from utils.downloading import atomic_write_parquet, print_section, resolve_data_dir
 
 
@@ -63,7 +62,7 @@ def main():
     output_dir = data_path / "alternative" / "news" / "fnspid"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Name file based on sample size
+    # 根据样本量确定文件名
     if args.sample == 0:
         output_file = output_dir / "fnspid_full.parquet"
     else:
@@ -93,10 +92,10 @@ def main():
     print()
 
     try:
-        # Use streaming mode - more reliable for this dataset
+        # 使用流式模式，对该数据集更可靠
         ds = load_dataset("Zihan1004/FNSPID", split="train", streaming=True)
 
-        # Collect records up to sample size (or all if sample=0)
+        # 收集指定数量的记录；sample=0 时收集全部记录
         records = []
         limit = args.sample if args.sample > 0 else float("inf")
 
@@ -109,25 +108,25 @@ def main():
 
         print(f"Downloaded {len(records):,} articles")
 
-        # Convert to Polars
+        # 转换为 Polars DataFrame
         df = pl.DataFrame(records)
 
-        # Save with atomic write
+        # 采用原子写入方式保存
         atomic_write_parquet(df, output_file)
 
         print()
         print(f"Success! Data saved to: {output_file}")
         print()
 
-        # Print stats
+        # 输出数据统计
         print(f"Total articles: {len(df):,}")
         print(f"Columns: {df.columns}")
         print(f"File size: {output_file.stat().st_size / 1024 / 1024:.1f} MB")
 
-        # Show sample
+        # 展示样本
         print("\nSample headlines:")
         for row in df.head(3).iter_rows(named=True):
-            # Find text column
+            # 查找文本列
             text_col = next(
                 (
                     c

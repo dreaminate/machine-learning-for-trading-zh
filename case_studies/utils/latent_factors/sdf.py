@@ -1,4 +1,4 @@
-"""Stochastic discount factor network on dated cross-sections."""
+"""在带日期的横截面数据上训练随机贴现因子网络。"""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from case_studies.utils.latent_factors.library_bridge import run_sdf_fold_with_l
 SDFOutputMode = Literal["weights", "expected_returns", "beta_network"]
 
 
-# Bumped when a change to this module would change a fitted SDF result. It enters
-# every sdf training identity through `adapter._source_identity`, which declares behaviour
-# rather than hashing these bytes - see that function for why.
+# 当本模块的变化会改变拟合后的 SDF 结果时递增版本号。它通过
+# `adapter._source_identity` 进入每个 SDF 训练身份；该函数声明模块行为，而不对这些
+# 字节计算哈希，原因见该函数说明。
 
 
 def run_sdf_fold(
@@ -50,7 +50,7 @@ def run_sdf_fold(
     device: str = "cpu",
     artifact_dir: Path | None = None,
 ) -> tuple[dict[int, np.ndarray], dict[str, Any]]:
-    """Train the SDF network and emit checkpoint predictions."""
+    """训练 SDF 网络并生成各检查点的预测。"""
     del n_factors, log_fn
     return run_sdf_fold_with_library(
         chars_train,

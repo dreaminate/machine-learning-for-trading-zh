@@ -1,7 +1,6 @@
-"""The reported epoch IC is the mean over decision dates, not the mean over folds."""
+"""报告的每轮 IC 是对决策日期求均值，而非对各折求均值。"""
 
-# torch loads its CUDA extension against whichever runtime is already in the process, so
-# it has to come before ml4t pulls in its own.
+# torch 会根据当前进程中的运行时加载 CUDA 扩展，因此必须在 ml4t 加载其运行时之前导入。
 # isort: off
 import torch  # noqa: F401
 
@@ -16,7 +15,7 @@ EPOCH = 50
 
 
 def _fold_predictions(*, fold_id: int, n_dates: int, start_day: int, rng: np.random.Generator):
-    """One fold of daily cross-sections, ten symbols wide."""
+    """一个折中的每日横截面，每个横截面包含十个标的。"""
     symbols = [f"S{i}" for i in range(10)]
     n_symbols = len(symbols)
     days = np.arange(
@@ -25,7 +24,7 @@ def _fold_predictions(*, fold_id: int, n_dates: int, start_day: int, rng: np.ran
         dtype="datetime64[D]",
     ).astype("datetime64[ms]")
     truth = rng.normal(size=(n_dates, n_symbols))
-    # Correlation strength differs by fold so the two averages cannot coincide.
+    # 各折的相关性强度不同，因此两种均值不会相同。
     noise = rng.normal(size=(n_dates, n_symbols)) * (0.5 if fold_id == 0 else 3.0)
     return pl.DataFrame(
         {
@@ -96,7 +95,7 @@ def test_epoch_ic_equals_the_pooled_daily_mean() -> None:
 
 
 def test_epoch_ic_is_not_the_mean_of_fold_means() -> None:
-    """Folds of unequal length make the two statistics genuinely different numbers."""
+    """各折长度不同时，这两种统计量的结果确实不同。"""
     predictions = _unequal_folds()
     metrics = _fold_metrics(predictions)
 

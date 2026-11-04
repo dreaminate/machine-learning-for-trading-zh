@@ -1,13 +1,11 @@
-"""A `Date` and a `Datetime` of the same instant have to compare equal as coverage keys.
+"""表示同一时刻的 `Date` 和 `Datetime` 必须作为 coverage key 判定相等。
 
-`_canonical_key_frame` cast every key column but `fold_id` straight to `String`, which
-renders the dtype rather than the instant: `2016-01-29` against
-`2016-01-29 00:00:00.000`. The two never join, so a registry frame meeting a dataset frame
-from another loader reported every expected row missing and every actual row extra.
+`_canonical_key_frame` 曾将除 `fold_id` 以外的所有 key 列直接转换为 `String`，保留的是 dtype 的文本表示，而不是时刻本身：
+`2016-01-29` 与 `2016-01-29 00:00:00.000` 无法匹配。因此，注册表数据帧与另一加载器生成的数据帧相遇时，
+所有预期行都会被报告为缺失，所有实际行都会被报告为额外行。
 
-A 100% mismatch in both directions is the signature. It reads as a data problem, which is
-why it is worth pinning: the number that would send someone looking at the data is produced
-entirely by the dtypes.
+两个方向都出现 100% 不匹配，就是这一问题的特征。它看起来像数据问题，因此值得固定测试：促使读者检查数据的数字，
+完全由 dtype 造成。
 """
 
 from __future__ import annotations
@@ -60,7 +58,7 @@ def test_the_two_datetime_units_of_one_instant_also_match() -> None:
 
 
 def test_a_genuinely_different_day_is_still_reported() -> None:
-    """The normalization must not make everything match."""
+    """规范化不能让所有内容都匹配。"""
     shifted = pl.Series("timestamp", [d + dt.timedelta(days=7) for d in DAYS], dtype=pl.Date)
 
     coverage = evaluate_prediction_coverage(_keys(_dates()), _predictions(shifted))

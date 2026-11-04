@@ -14,36 +14,36 @@
 # ---
 
 # %% [markdown]
-# # Factor Zoo Validation via Post-Double-Selection LASSO
+# <a id="factor-zoo-validation-via-post-double-selection-lasso"></a>
 #
-# **Chapter 15: Causal Machine Learning**
+# # 使用双重选择后 LASSO 验证因子动物园
 #
-# This notebook uses post-double-selection LASSO to ask whether managed-portfolio
-# factor returns add incremental time-series explanatory power for SPY after ten
-# principal-component controls. It is a compact factor-spanning application of the
-# Belloni-Chernozhukov-Hansen selection logic discussed in this chapter.
+# **第 15 章：因果机器学习**
 #
-# ## Learning objectives
+# 本 notebook 使用双重选择后 LASSO，考察在控制十个主成分后，管理型投资组合因子收益是否能为 SPY 提供增量时间序列解释力。这是将本章讨论的 Belloni-Chernozhukov-Hansen 选择逻辑用于因子覆盖检验的一个精简示例。
 #
-# - distinguish a naive single-factor association from a conditional factor loading;
-# - implement both LASSO selections with time-ordered cross-validation;
-# - carry the selected union into an intercept-inclusive OLS regression with HAC inference;
-# - interpret what the exercise does and does not establish about the factor zoo.
+# <a id="learning-objectives"></a>
 #
-# **Book references**: Chapter 14, Section 14.1 (Making the case for latent factors), and
-# Chapter 15, Section 15.4 (Isolating factor effects with DML).
+# ## 学习目标
 #
-# **Prerequisites**: [`01_pca_equity_sectors`](../14_latent_factors/01_pca_equity_sectors.ipynb)
-# and [`03_econml_dml`](03_econml_dml.ipynb).
+# - 区分朴素单因子关联与条件因子载荷。
+# - 使用按时间顺序划分的交叉验证执行两次 LASSO 选择。
+# - 将筛选结果的并集纳入包含截距的 OLS 回归，并进行 HAC 推断。
+# - 解读本例能够以及不能够说明的因子动物园问题。
+#
+# **教材参考**：第 14 章第 14.1 节（论证潜在因子的作用），以及第 15 章第 15.4 节（使用 DML 隔离因子效应）。
+#
+# **预备条件**：[`01_pca_equity_sectors`](../14_latent_factors/01_pca_equity_sectors.ipynb) 和 [`03_econml_dml`](03_econml_dml.ipynb)。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
 #
-# The ETF data are daily, so the cube-root Newey-West bandwidth provides a transparent
-# default for serial dependence. The bandwidth is computed after the 60-day warm-up.
+# ## 设置
+#
+# ETF 数据为日频，因此立方根 Newey-West 带宽为序列相关性提供了一个透明的默认设定。带宽在 60 日预热期之后计算。
 
 # %%
-"""Factor-spanning validation with post-double-selection LASSO."""
+"""使用双重选择后 LASSO 进行因子覆盖验证。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -67,7 +67,7 @@ N_PCA_FACTORS = 10
 N_CV_SPLITS = 5
 N_ALPHAS = 60
 SIGNIFICANCE_LEVEL = 0.05
-MAX_SYMBOLS = 0  # 0 = all eligible symbols
+MAX_SYMBOLS = 0  # 0 表示使用所有符合条件的标的。
 OUTCOME_SYMBOL = "SPY"
 WARMUP = 60
 SEED = 42
@@ -76,16 +76,13 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 1. Build a balanced, disjoint ETF panel
+# <a id="1-build-a-balanced-disjoint-etf-panel"></a>
 #
-# SPY is excluded from the factor-building universe and retained only as the outcome.
-# The source contains ETFs with different inception dates. Replacing pre-inception
-# observations with zero would manufacture returns, so the analysis retains the
-# long-history symbols observed on every date in the requested sample.
+# ## 1. 构建平衡且不重叠的 ETF 面板
 #
-# This eligibility rule uses the current curated ETF list and is not a point-in-time
-# historical universe. The result is an in-sample teaching exercise, not a
-# survivorship-free backtest, and nothing here is held out.
+# SPY 不纳入因子构建资产集合，只作为结果变量。数据源中的 ETF 上市日期各不相同。若将上市前的观测替换为零，就会凭空制造收益率，因此分析只保留所请求样本期内每个日期都有观测的长历史标的。
+#
+# 该纳入规则使用当前整理的 ETF 名单，并非历史时点对应的资产集合。此处结果是样本内教学示例，并非消除了幸存者偏差的回测，也没有留出测试数据。
 
 # %%
 etf_data = load_etfs(start_date=START_DATE, end_date=END_DATE).sort(["symbol", "timestamp"])
@@ -112,8 +109,7 @@ if MAX_SYMBOLS > 0:
         eligible_symbols.append(OUTCOME_SYMBOL)
 
 # %% [markdown]
-# Pivoting after the coverage filter produces a genuinely balanced panel. The null
-# and finite-value assertions make the no-imputation contract executable.
+# 覆盖度筛选后再进行透视，得到真正平衡的面板。空值和有限值断言使“不进行插补”的约定能够通过代码执行检查。
 
 # %%
 return_wide = (
@@ -148,12 +144,11 @@ print(f"Outcome: {OUTCOME_SYMBOL}; factor-building universe: {N} long-history ET
 print("Missing returns imputed: 0")
 
 # %% [markdown]
-# ## 2. Extract principal-component controls
+# <a id="2-extract-principal-component-controls"></a>
 #
-# Standardization prevents high-volatility ETFs from dominating the covariance
-# structure. The final basis is fitted on the full post-warm-up inference sample
-# because these are explicitly in-sample controls; uncertainty is conditional on
-# this estimated basis. Selection below refits both transformations inside each fold.
+# ## 2. 提取主成分控制变量
+#
+# 标准化可避免高波动 ETF 主导协方差结构。最终主成分基底在完整的预热期后推断样本上拟合，因为这些控制变量明确属于样本内变量；不确定性是在该估计基底条件下计算的。下方的选择过程会在每一折内重新拟合这两种变换。
 
 # %%
 pca_scaler = StandardScaler()
@@ -177,11 +172,11 @@ print(
 variance_table
 
 # %% [markdown]
-# ## 3. Construct lagged managed-portfolio factors
+# <a id="3-construct-lagged-managed-portfolio-factors"></a>
 #
-# Each portfolio uses information ending at $t-1$ to set long and short baskets,
-# then records their return at $t$. The four candidates differ only in the ranking
-# statistic and lookback window.
+# ## 3. 构建滞后管理型投资组合因子
+#
+# 每个投资组合使用截至 $t-1$ 的信息确定多头和空头篮子，再记录其在 $t$ 时点的收益。四个候选因子仅在排序统计量和回看窗口上不同。
 
 # %%
 momentum_20d = np.zeros(T)
@@ -199,8 +194,7 @@ for t in range(60, T):
     momentum_60d[t] = zoo_returns[t, top].mean() - zoo_returns[t, bottom].mean()
 
 # %% [markdown]
-# Low-volatility and mean-reversion portfolios reverse the ranking direction: they
-# buy the low-volatility or recent-loser quintile and sell the opposite quintile.
+# 低波动率和均值回归投资组合会反转排序方向：买入低波动率或近期输家五分位组合，并卖出相反的五分位组合。
 
 # %%
 low_vol = np.zeros(T)
@@ -218,8 +212,7 @@ for t in range(5, T):
     mean_reversion[t] = zoo_returns[t, losers].mean() - zoo_returns[t, winners].mean()
 
 # %% [markdown]
-# The common warm-up removes the initialized zeros before any inference. Annualized
-# Sharpe ratios here are descriptive summaries, not selection criteria.
+# 统一的预热期会在进行任何推断前移除初始化产生的零值。此处年化 Sharpe 比率仅作描述性摘要，不作为筛选标准。
 
 # %%
 candidate_names = ["Mom_20d", "Mom_60d", "LowVol", "MeanRev"]
@@ -243,17 +236,16 @@ print(f"Inference sample: {len(outcome_trimmed):,} days; Newey-West bandwidth: {
 candidate_summary
 
 # %% [markdown]
-# ## 4. Match the naive and conditional estimands
+# <a id="4-match-the-naive-and-conditional-estimands"></a>
 #
-# A factor-mean test and a regression loading answer different questions. The
-# comparison below holds the target fixed: the naive slope comes from SPY on one
-# candidate, while the post-selection slope adds selected PCA controls. Both models
-# include an intercept and use the same Newey-West covariance estimator.
+# ## 4. 对齐朴素和条件估计目标
+#
+# 因子均值检验和回归载荷回答的是不同问题。下方比较固定了目标：朴素斜率来自 SPY 对单个候选因子的回归，而选择后斜率还加入了筛选出的 PCA 控制变量。两个模型都包含截距，并使用相同的 Newey-West 协方差估计器。
 
 
 # %%
 def ols_hac_test(outcome: np.ndarray, design: np.ndarray, hac_lags: int) -> dict[str, float]:
-    """Estimate the first slope in an intercept-inclusive OLS-HAC regression."""
+    """在包含截距的 OLS-HAC 回归中估计第一个斜率系数。"""
     design_2d = design.reshape(-1, 1) if design.ndim == 1 else design
     model = sm.OLS(outcome, sm.add_constant(design_2d)).fit(
         cov_type="HAC", cov_kwds={"maxlags": hac_lags}
@@ -280,17 +272,16 @@ naive_table = pl.DataFrame(naive_results).with_columns(
 naive_table
 
 # %% [markdown]
-# ## 5. Select controls without leaking future folds
+# <a id="5-select-controls-without-leaking-future-folds"></a>
 #
-# Each LASSO uses an expanding time-series split. Its pipeline refits the input
-# scaler, PCA basis, and control scaler on each training fold, so later observations
-# cannot change an earlier validation prediction. A fixed broad alpha grid avoids
-# using the full target series to calibrate the candidate penalties.
+# ## 5. 选择控制变量，避免未来折的信息泄漏
+#
+# 每次 LASSO 都使用扩展式时间序列划分。其流程会在每个训练折上重新拟合输入缩放器、PCA 基底和控制变量缩放器，因此后续观测不会改变较早验证折的预测。固定且范围较宽的 alpha 网格可避免使用完整目标序列来校准候选惩罚参数。
 
 
 # %%
 def fit_lasso_selector(target: np.ndarray, pca_inputs: np.ndarray) -> dict:
-    """Tune a fold-local PCA-LASSO pipeline and return its full-sample support."""
+    """调节折内 PCA-LASSO 流程，并返回其全样本支持集。"""
     alpha_grid = np.geomspace(1e-8, 1e-2, N_ALPHAS)
     pipeline = make_pipeline(
         StandardScaler(),
@@ -303,8 +294,7 @@ def fit_lasso_selector(target: np.ndarray, pca_inputs: np.ndarray) -> dict:
         {"lasso__alpha": alpha_grid},
         cv=TimeSeriesSplit(n_splits=N_CV_SPLITS),
         scoring="neg_mean_squared_error",
-        # The grid is small and the design is a few thousand rows; a worker per core would
-        # take the whole machine from every other notebook executing beside this one.
+# 网格较小，设计矩阵也只有几千行；若每个核心都启动一个工作进程，会占满整台机器，使同时运行的其他 notebook 无法使用资源。
         n_jobs=1,
     )
     search.fit(pca_inputs, target)
@@ -316,9 +306,7 @@ def fit_lasso_selector(target: np.ndarray, pca_inputs: np.ndarray) -> dict:
 
 
 # %% [markdown]
-# The first selection finds PCA controls that explain SPY. The second finds PCA
-# controls related to the candidate. Their union protects the candidate slope from
-# controls that one predictive equation alone might omit.
+# 第一次选择找出能够解释 SPY 的 PCA 控制变量，第二次选择找出与候选因子相关的 PCA 控制变量。两者的并集可以避免某一个预测方程单独使用时遗漏控制变量，从而保护候选因子的斜率估计。
 
 
 # %%
@@ -330,7 +318,7 @@ def double_selection_test(
     control_names: list[str],
     hac_lags: int,
 ) -> dict:
-    """Run post-double-selection and HAC inference for one candidate slope."""
+    """对一个候选斜率执行双重选择后估计和 HAC 推断。"""
     outcome_selection = fit_lasso_selector(outcome, pca_inputs)
     candidate_selection = fit_lasso_selector(candidate, pca_inputs)
     selected_union = sorted(
@@ -354,7 +342,9 @@ def double_selection_test(
 
 
 # %% [markdown]
-# ## 6. Run post-double-selection for the four candidates
+# <a id="6-run-post-double-selection-for-the-four-candidates"></a>
+#
+# ## 6. 对四个候选因子执行双重选择后估计
 
 # %%
 post_results = []
@@ -382,14 +372,11 @@ post_table = pl.DataFrame(post_results).select(
 post_table
 
 # %% [markdown]
-# ## 7. Compare uncertainty and selection breadth
+# <a id="7-compare-uncertainty-and-selection-breadth"></a>
 #
-# The left panel compares the same SPY loading before and after PCA conditioning, with
-# Newey-West intervals at the conventional two-sided level. The right panel shows what each
-# of the two LASSO steps selected, since the union that enters the final regression is only
-# as interesting as the two selections behind it: an outcome equation that keeps the whole
-# basis makes the union the whole basis whatever the candidate equation chose, and
-# post-double-selection then reduces to controlling for everything.
+# ## 7. 比较不确定性与筛选范围
+#
+# 左侧面板比较同一 SPY 载荷在 PCA 条件化前后的结果，并给出常用双侧阈值下的 Newey-West 区间。右侧面板展示两次 LASSO 分别选中了什么，因为最终回归使用的并集是否有信息，取决于其背后的两次选择：如果结果方程保留了整个基底，那么无论候选方程选了什么，并集都会是整个基底；此时双重选择后估计就退化为控制所有变量。
 
 # %%
 factor_positions = np.arange(len(candidate_names))
@@ -405,8 +392,7 @@ figure_subtitle = (
 )
 
 # %% [markdown]
-# The coefficient panel uses position and marker shape as well as color, so the
-# comparison remains legible in grayscale. The selection bars start at zero.
+# 系数面板同时使用位置、标记形状和颜色进行编码，因此在灰度下仍然易于辨读。筛选条从零开始。
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=FIGSIZE["dual_h_tall"], sharey=True)
@@ -452,9 +438,7 @@ axes[1].barh(
 )
 axes[1].set_xlim(0, N_PCA_FACTORS)
 axes[1].set_xlabel("Selected PCA controls (count)")
-# The outcome LASSO retains all ten components for every candidate, so every navy bar spans
-# the full axis and no corner inside the panel is free. A key placed in one sits on a bar of
-# its own colour and cannot be read; it goes above the panel instead.
+# 对每个候选因子，结果变量 LASSO 都会保留全部十个主成分，因此每根藏青色柱都横跨整个坐标轴，面板内没有空角落。若将图例放在某个面板中，它会覆盖同色柱而无法辨读，因此改放在面板上方。
 axes[1].legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=2, frameon=False, fontsize=8)
 axes[1].invert_yaxis()
 
@@ -475,34 +459,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: the naive slopes mix each managed factor's association with
-# SPY and its correlation with broad co-movement. Once the PCA basis enters, the
-# coefficient magnitudes contract toward zero and their HAC intervals include zero.
-# The outcome-selection LASSO retains the full ten-component basis, so this
-# low-dimensional example effectively becomes a conservative all-PC spanning test.
+# **解读**：朴素斜率混合了各管理型因子与 SPY 的关联，以及这些因子与广泛市场共同变动的相关性。加入 PCA 基底后，系数幅度收缩至零附近，HAC 区间也包含零。结果变量选择 LASSO 保留了全部十个主成分，因此这个低维示例实际上变成了一个保守的全主成分覆盖检验。
 #
-# This is not a direct replication of Feng, Giglio, and Xiu (2020). Their target is
-# a cross-sectional SDF loading estimated from many test assets. Here the target is
-# a conditional time-series loading for one disjoint ETF, which isolates the
-# post-double-selection mechanics without claiming an SDF or causal estimand.
+# 这并非对 Feng、Giglio 和 Xiu（2020）的直接复现。他们的目标是基于许多测试资产估计的横截面 SDF 载荷。这里的目标是一个独立 ETF 的条件时间序列载荷；本例用于单独展示双重选择后估计的机制，并不声称估计了 SDF 或因果估计目标。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Compare like with like**: both columns test the SPY loading on a candidate;
-#    the conditional version differs only by the selected PCA controls.
-# 2. **Temporal validation matters inside selection**: expanding folds and
-#    fold-local scaling and PCA keep later observations out of earlier validation.
-# 3. **Serial dependence changes uncertainty**: intercept-inclusive Newey-West
-#    inference replaces both IID mean tests and a manual HC1 calculation.
-# 4. **Missing data are part of the estimand**: the analysis uses a balanced
-#    long-history panel instead of converting pre-inception observations to zeros.
-# 5. **Scope remains limited**: the coefficients are in-sample associations,
-#    conditional on estimated PCs and a current curated ETF universe. Cross-sectional
-#    SDF inference and point-in-time asset-pricing validation require a richer design.
+# ## 主要结论
 #
-# **Connection to Section 15.3**: post-double-selection protects one target
-# coefficient by taking the union of controls predictive of the outcome and of the
-# focal factor. The next step for a production study would add a point-in-time
-# universe, cross-sectional test assets, and inference designed for estimated SDF
-# loadings.
+# 1. **比较同类对象**：两列都检验候选因子的 SPY 载荷；条件版本仅多了筛选出的 PCA 控制变量。
+# 2. **筛选过程中的时序验证很重要**：扩展式折划分以及折内缩放和 PCA，可防止后续观测进入较早的验证过程。
+# 3. **序列相关会改变不确定性**：包含截距的 Newey-West 推断取代了 IID 均值检验和手动 HC1 计算。
+# 4. **缺失数据属于估计目标的一部分**：分析使用长历史平衡面板，而不是将资产上市前的观测改成零。
+# 5. **适用范围仍有限**：这些系数是样本内关联，且以估计的主成分和当前整理的 ETF 集合为条件。横截面 SDF 推断和时点可得的资产定价验证需要更丰富的设计。
+#
+# **与第 15.3 节的联系**：双重选择后方法通过取结果变量和目标因子的预测控制变量并集，保护一个目标系数。若要开展生产级研究，下一步应加入时点可得的资产集合、横截面测试资产，以及针对估计 SDF 载荷设计的推断方法。

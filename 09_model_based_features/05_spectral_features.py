@@ -14,47 +14,43 @@
 # ---
 
 # %% [markdown]
-# # Spectral and Wavelet Features
+# <a id="spectral-and-wavelet-features"></a>
 #
-# **Chapter 9 | Section 9.2**
+# # 频谱与小波特征
 #
-# **Docker image**: `ml4t`
+# **第 9 章 | 第 9.2 节**
 #
-# Every method so far has described a series by what it does over time. A **spectral**
-# method describes it by what it is made of: a sum of oscillations at different
-# frequencies, each with its own strength. The question changes from "where is the level
-# going" to "how much of the movement happens on a weekly cycle, and how much on a
-# quarterly one", and some things that are invisible in a price chart are obvious in that
-# accounting.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# 前面介绍的方法都是根据序列随时间的变化来描述它。**频谱**方法则根据序列的组成描述它：不同频率、
+# 不同强度的振荡之和。关注的问题从“水平将走向何处”，转为“有多少变动发生在周周期，有多少发生在
+# 季度周期”；一些在价格图中看不见的信息，在频谱分解中会很明显。
 #
-# - Split a return series into components at different time scales, and read off which
-#   scales carry most of its variation.
-# - Say why the standard version of that split cannot be used as a feature, and translate
-#   what it shows into a rolling calculation that can.
-# - Compute the frequency content of a moving window and turn it into columns: how much
-#   total movement there is, at what period the strongest oscillation sits, how spread out
-#   the frequency content is, and what share sits in the slowest band.
-# - Estimate the same frequency content more stably by averaging over overlapping
-#   segments, and read the result as a picture of frequency against time.
-# - Recognise when a spectral quantity is a rescaling of something you already have.
+# **学习目标**
 #
-# **Book reference**
+# - 将收益序列拆分为不同时间尺度的成分，并判断哪些尺度承载了大部分变化。
+# - 说明为何标准分解结果不能直接用作特征，并将其揭示的信息转为可因果计算的滚动统计量。
+# - 计算滚动窗口的频率组成，并将其转为特征列：总变动量、最强振荡对应的周期、频率能量的分散程度，
+#   以及最慢频带所占比例。
+# - 通过对重叠片段取平均，更稳定地估计相同频率组成，并将结果读作频率随时间变化的图像。
+# - 识别某个频谱指标何时只是已有指标的缩放形式。
 #
-# Chapter 9, Section 9.2 (Transforming signals to uncover hidden structure).
+# **书中对应内容**
 #
-# **Prerequisites**
+# 第 9 章第 9.2 节（转换信号以揭示隐藏结构）。
 #
-# `01_visual_diagnostics` for stationarity, which is what makes a spectrum meaningful:
-# the frequency content of a series whose properties change over time is an average over
-# periods that do not belong together.
+# **前置条件**
+#
+# 先阅读 `01_visual_diagnostics` 了解平稳性，因为频谱只有对平稳序列才有意义：若序列性质随时间改变，
+# 其频率组成会混合并不属于同一状态的多个时期。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Spectral and Wavelet Features - frequency-domain feature engineering."""
+"""频谱与小波特征：频域特征工程。"""
 
 import importlib
 import logging
@@ -74,12 +70,11 @@ from scipy.signal import welch
 from data import load_etfs
 from utils.style import COLORS, FIGSIZE, show_with_alt
 
-setup_logging(level=logging.ERROR)  # per-call timing notices, not results
+setup_logging(level=logging.ERROR)  # 屏蔽逐次调用的耗时提示，仅保留结果
 
 pywt = cast(Any, importlib.import_module("pywt"))
 
-# A sequential ramp for the one heatmap, built from palette entries so it runs light to
-# dark in a single direction and survives a grayscale reduction.
+# 为唯一的热图设置顺序色阶，颜色来自调色板，明度沿单一方向由浅至深变化，并能适应灰度打印。
 SPECTRUM_CMAP = LinearSegmentedColormap.from_list(
     "ml4t_spectrum", [COLORS["bg_light"], COLORS["amber"], COLORS["copper"], COLORS["blue"]]
 )
@@ -89,12 +84,12 @@ START_DATE = "2015-01-01"
 END_DATE = "2024-12-31"
 
 # %% [markdown]
-# ## The series
+# <a id="the-series"></a>
 #
-# Ten years of SPY daily returns. Returns rather than prices, because a spectrum
-# decomposes a series into oscillations around a constant level and a price has no
-# constant level to oscillate around: its spectrum is dominated by the trend and says
-# nothing else.
+# ## 序列
+#
+# 使用十年期的 SPY 日收益，而非价格。频谱会将序列分解为围绕常数水平的振荡；价格不存在可供振荡的
+# 常数水平，因此其频谱会被趋势主导，无法揭示其他信息。
 
 # %%
 etfs = load_etfs(symbols=["SPY"])
@@ -113,28 +108,25 @@ sessions = spy_pd.index
 print(f"SPY: {len(spy_pd):,} sessions ({sessions.min().date()} to {sessions.max().date()})")
 
 # %% [markdown]
-# # Part 1: wavelets, and why they stay in the research notebook
+# <a id="part-1-wavelets-and-why-they-stay-in-the-research-notebook"></a>
 #
-# A **wavelet decomposition** splits a series into components at doubling time scales. The
-# first detail component holds what changes fastest, the second holds what changes half as
-# fast, and so on; what is left at the end is the slowest movement of all. On daily data
-# with five levels the components cover roughly two to four sessions, four to eight,
-# eight to sixteen, sixteen to thirty-two, thirty-two to sixty-four, and everything slower.
+# # 第一部分：小波及其仅用于研究的原因
 #
-# The reason this is an analysis tool and not a feature is in how the components are built.
-# The discrete wavelet transform runs a filter both forward and backward over the whole
-# series, so the value of a component at any session depends on sessions after it. Every
-# component is therefore non-causal, and a model trained on one is reading its own future.
-# What the decomposition is for is deciding which scales are worth building causal features
-# at, which is what the second half of this part does.
+# **小波分解**将序列拆为时间尺度逐级翻倍的成分。第一层细节项包含变化最快的部分，第二层包含速度约
+# 慢一倍的变化，依此类推；最后剩下的是最慢的变动。对日频数据使用五层分解时，各成分大致对应 2 至 4、
+# 4 至 8、8 至 16、16 至 32、32 至 64 个交易时段，以及更慢的所有变动。
+#
+# 该分解只用于分析、不直接作为特征，原因在于它的构造方式。离散小波变换会在完整序列上正向和反向
+# 运行滤波器，因此任一交易时段的成分值都会依赖该时段之后的数据。所有分解成分均非因果；基于此训练的
+# 模型会读取自己的未来。此分解的用途是确定哪些尺度值得构造因果特征，本部分后半段将据此展开。
 
 # %% [markdown]
-# ## Three wavelet families
+# <a id="three-wavelet-families"></a>
 #
-# A **wavelet family** is the shape of the filter the transform runs. The three below
-# differ in length and in how symmetric they are, which trades localisation in time against
-# localisation in frequency: a longer filter separates frequencies more sharply and smears
-# a sudden event over more sessions.
+# ## 三种小波族
+#
+# **小波族**决定变换所使用的滤波器形状。下方三种小波在滤波器长度和对称程度上不同，因此需要权衡
+# 时间定位与频率定位：滤波器越长，频率区分越清晰，但突发事件也会被分散到更多交易时段。
 
 # %%
 WAVELET_FAMILIES = {"db6": "Daubechies-6", "sym6": "Symlet-6", "coif3": "Coiflet-3"}
@@ -159,7 +151,7 @@ display(
 
 # %%
 def wavelet_decompose(signal: np.ndarray, wavelet: str, level: int) -> dict[str, np.ndarray]:
-    """Split *signal* into one component per scale. Non-causal: reads the whole series."""
+    """将 *signal* 按尺度拆分为多个成分。该方法非因果，会读取整个序列。"""
     coefficients = pywt.wavedec(signal, wavelet, level=level)
 
     components = {
@@ -184,9 +176,8 @@ SCALE_LABELS = {
 decomposition = wavelet_decompose(returns, DEFAULT_WAVELET, DECOMPOSITION_LEVELS)
 
 # %% [markdown]
-# The panels below and the variance chart after them read fastest scale first, so the
-# scales are listed in that order explicitly. Sorting the component names alphabetically
-# would put the slowest one first, because `A` precedes `D`.
+# 下方面板及后续方差图均按尺度从快到慢排列，因此这里显式指定顺序。若按成分名称的字母顺序排列，
+# 因为 `A` 排在 `D` 之前，最慢的尺度反而会排在最前面。
 
 # %%
 ordered_scales = [f"D{level}" for level in range(1, DECOMPOSITION_LEVELS + 1)] + [
@@ -213,11 +204,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Which scales carry the movement
+# <a id="which-scales-carry-the-movement"></a>
 #
-# The components add back to the original series, so their variances say how the total
-# variation of returns is distributed across time scales. This is the number the
-# decomposition exists to produce.
+# ## 哪些尺度承载了这些变动
+#
+# 各分解成分相加后会还原原始序列，因此其方差可以表示收益总变动在不同时间尺度上的分布。这正是该
+# 分解要得到的主要结果。
 
 # %%
 scale_variance = pd.DataFrame(
@@ -251,11 +243,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Do the families disagree
+# <a id="do-the-families-disagree"></a>
 #
-# The choice of family is the first thing anyone asks about and the least consequential
-# decision here. Comparing the slowest and the fastest component under all three shows
-# where the choice can and cannot matter.
+# ## 不同小波族的结果是否有差异？
+#
+# 选择哪种小波族往往是首先会被问到、但在这里影响最小的决定。比较三种小波族的最快和最慢成分，可以
+# 看出这一选择在哪些情况下会产生影响、哪些情况下不会。
 
 # %%
 fig, axes = plt.subplots(len(WAVELET_FAMILIES), 2, figsize=FIGSIZE["grid_3x2"], sharex=True)
@@ -281,30 +274,27 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The slow components are nearly the same under all three families and the fast components
-# differ in their fine detail. That ordering is what to expect: the slow component averages
-# over hundreds of sessions, so the shape of a twelve-tap or eighteen-tap filter washes out,
-# while the fast component is a few sessions wide and the filter shape is most of it. The
-# consequential choice is the number of levels, which decides what "slow" means.
+# 三种小波族的慢成分几乎相同，而快成分在细节上有所不同。这一结果符合预期：慢成分覆盖数百个交易时段，
+# 因此十二抽头或十八抽头滤波器的形状差异会被平均掉；快成分仅跨几个交易时段，滤波器形状对其影响更大。
+# 真正重要的是分解层数，因为它决定了“慢”的含义。
 
 # %% [markdown]
-# ## From a scale to a feature that can be computed
+# <a id="from-a-scale-to-a-feature-that-can-be-computed"></a>
 #
-# Each scale corresponds to a range of periods, and a rolling window of about that length
-# is a causal quantity covering the same ground. The table below checks how well the cheap
-# causal version tracks the expensive non-causal one: for each scale, the correlation
-# between a rolling standard deviation of returns over the matching window and a rolling
-# average of the size of that scale's component.
+# ## 从尺度构造可计算的特征
 #
-# A high correlation means the rolling statistic is picking up what the decomposition sees
-# at that scale, and the rolling statistic is the one a model can read.
+# 每个尺度都对应一段周期范围，与其长度大致相同的滚动窗口能以因果方式覆盖相同范围。下表检查计算成本
+# 更低的因果版本能够在多大程度上跟踪计算成本更高的非因果版本：对每个尺度，计算对应窗口内收益滚动
+# 标准差与该尺度成分绝对值滚动均值之间的相关性。
+#
+# 高相关性表示滚动统计量捕捉到了分解结果在该尺度上的信息，而且模型可以使用这一滚动统计量。
 
 # %%
 SCALE_TO_WINDOW = {"D1": 3, "D2": 5, "D3": 10, "D4": 21, "D5": 63, "A5": 126}
 
 
 def trailing(values: np.ndarray, window: int, statistic) -> np.ndarray:
-    """*statistic* over the *window* sessions before each session; NaN until it fits."""
+    """对每个交易时段之前的 *window* 个时段计算 *statistic*；窗口未满时返回 NaN。"""
     out = np.full(len(values), np.nan)
     for t in range(window, len(values)):
         out[t] = statistic(values[t - window : t])
@@ -327,41 +317,35 @@ for scale, window in SCALE_TO_WINDOW.items():
 display(pd.DataFrame(proxy_rows))
 
 # %% [markdown]
-# # Part 2: the frequency content of a moving window
+# <a id="part-2-the-frequency-content-of-a-moving-window"></a>
 #
-# The **discrete Fourier transform** writes a finite series as a sum of sine waves at
-# frequencies that fit a whole number of times into its length, and returns how much of
-# each is present. Applied to a moving window it is causal by construction: the value at a
-# session uses that window and nothing after it.
+# # 第二部分：滚动窗口中的频率组成
 #
-# Four quantities come out of each window's **power spectrum**, the strength of each
-# frequency:
+# **离散傅里叶变换**将有限序列表示为一组正弦波之和，每个频率都能在序列长度内完整出现整数次，
+# 并计算各频率成分的含量。将其用于滚动窗口时，因果性由构造方式保证：某交易时段的值只使用该窗口内
+# 的数据，不使用之后的信息。
 #
-# - **spectral energy**, the total strength across all frequencies
-# - **dominant period**, the length of the strongest oscillation
-# - **spectral entropy**, how evenly the strength is spread across frequencies: high when
-#   every frequency contributes about equally, which is what noise looks like, and low when
-#   one oscillation dominates
-# - **low-frequency ratio**, the share of the total sitting in the two slowest oscillations
-#   the window can resolve
+# 每个窗口的**功率谱**会给出四项量，用于描述各频率的强度：
 #
-# Entropy is divided by the largest value it could take for the number of frequencies in
-# the window, so it lands between zero and one and can be compared across window lengths.
-# Without that division a longer window has more frequencies to spread across and scores
-# higher for that reason alone.
+# - **频谱能量**：所有频率的总强度。
+# - **主导周期**：最强振荡的周期长度。
+# - **频谱熵**：强度在各频率间的均匀程度。当各频率贡献大致相同时，熵值较高，类似噪声；当单一振荡
+#   占主导时，熵值较低。
+# - **低频比率**：窗口能够分辨的两个最慢振荡所占的总能量比例。
 #
-# One detail of the transform has to be handled where the power is summed. A real series
-# pairs every frequency with its negative, and `rfft` returns each pair once; the constant
-# term has no partner, and at an even window length neither does the fastest frequency. So
-# the fastest bin is half-weighted at even window lengths, which is what makes the total
-# equal the window's own energy whatever the window length is.
+# 熵值除以该窗口频率数量所能达到的最大值，使其范围处于 0 至 1，可跨窗口长度比较。若不做这一步，
+# 较长窗口中可分配能量的频率更多，熵值会仅因这一原因而更高。
+#
+# 累加功率时需要处理一个细节：实数序列的每个频率都与其负频率成对，而 `rfft` 每对只返回一次；常数项
+# 没有对应频率，在偶数窗口长度下，最高频率也没有对应频率。因此，偶数窗口要将最高频率区间的权重减半，
+# 这样总功率才会等于窗口本身的能量，与窗口长度无关。
 
 
 # %%
 def rolling_fft_features(
     signal: np.ndarray, window: int, target_periods: list[int]
 ) -> dict[str, np.ndarray]:
-    """Spectral summaries of the *window* sessions before each session."""
+    """对每个交易时段之前 *window* 个时段的频谱进行汇总。"""
     n = len(signal)
     names = ["spectral_energy", "dominant_period", "spectral_entropy", "low_freq_ratio"]
     out = {name: np.full(n, np.nan) for name in names}
@@ -369,15 +353,14 @@ def rolling_fft_features(
     out["valid"] = np.zeros(n, dtype=bool)
 
     frequencies = np.fft.rfftfreq(window)
-    # The two slowest oscillations the window resolves. Defining the band by bin count
-    # rather than by a calendar period keeps it non-empty at every window length.
+    # 窗口能够分辨的两个最慢振荡。按频率区间数量而非日历周期定义频带，可确保任意窗口长度下频带均非空。
     slow_band = (frequencies > 0) & (frequencies < 3.0 / window)
 
     for t in range(window, n):
         segment = signal[t - window : t]
         power = np.abs(np.fft.rfft(segment - segment.mean())) ** 2
         if window % 2 == 0:
-            power[-1] *= 0.5  # the unpaired fastest bin; see the note above the function
+            power[-1] *= 0.5  # 未配对的最高频率区间，详见函数上方的说明
         total = power[1:].sum()
         if total <= 0:
             continue
@@ -400,24 +383,23 @@ def rolling_fft_features(
 
 
 # %%
-FFT_WINDOW = 63  # sessions in each window: about one quarter
-TARGET_PERIODS = [5, 21, 63]  # a week, a month, a quarter of sessions
+FFT_WINDOW = 63  # 每个窗口的交易时段数：约一个季度
+TARGET_PERIODS = [5, 21, 63]  # 一周、一个月、一个季度的交易时段数
 
 fft_out = rolling_fft_features(returns, FFT_WINDOW, TARGET_PERIODS)
 covered = fft_out["valid"]
 
 # %% [markdown]
-# ## One of the four is not a new feature
+# <a id="one-of-the-four-is-not-a-new-feature"></a>
 #
-# Before reading the four columns, check what the first one is. Parseval's theorem says the
-# total power of a segment equals the sum of its squared deviations from its own mean, so
-# the spectral energy of a window is that window's variance multiplied by a constant that
-# depends only on the window length. It carries no frequency information at all.
+# ## 四项指标中有一项并非新特征
 #
-# The check is run at two window lengths, one odd and one even, because the identity is
-# where the Nyquist bin has to be handled: a real transform pairs each frequency with its
-# negative, and at an even window length the fastest frequency has no partner, so counting
-# it at full weight puts a data-dependent term into the total.
+# 阅读四列之前，先检查第一列代表什么。Parseval 定理指出，片段总功率等于该片段数值相对其均值的平方
+# 偏差之和，因此窗口的频谱能量等于该窗口方差乘以一个仅取决于窗口长度的常数。它完全不包含频率信息。
+#
+# 此处分别使用奇数和偶数两种窗口长度进行验证，因为该恒等式涉及 Nyquist 区间的处理：实数变换中，每个
+# 频率都与其负频率成对；偶数窗口下的最高频率没有对应项，因此若对其按完整权重计入，总和就会产生依赖
+# 数据的项。
 
 # %%
 parseval_rows = []
@@ -439,15 +421,12 @@ for window in [FFT_WINDOW, FFT_WINDOW + 1]:
 display(pd.DataFrame(parseval_rows))
 
 # %% [markdown]
-# The correlation is one at both window lengths and the ratio is the same constant, half
-# the squared window length, so a model given both spectral energy and rolling variance is
-# given the same column twice. Keep whichever is cheaper and reach
-# for the spectrum when the question is about *which* frequencies, which the other three
-# columns answer and this one cannot.
+# 两种窗口长度下，二者相关性均为 1，且比率是同一个常数（窗口长度平方的一半）。因此，同时将频谱能量
+# 和滚动方差作为特征，会向模型重复提供同一列信息。保留计算成本较低的一项即可；当要回答的问题是
+# *哪些*频率包含能量时，再使用频谱，因为其他三列能回答这一问题，而该特征不能。
 #
-# The general lesson is worth more than the instance: a transform that preserves total
-# energy will always hand back a rescaled variance if you ask it for a total. Check what a
-# derived feature reduces to before adding it to a model.
+# 更普遍的教训比这个例子本身更重要：保留总能量的变换，在计算总量时总会得到经过缩放的方差。在将派生
+# 特征加入模型前，应先确认它最终化简为什么量。
 
 # %%
 fig, axes = plt.subplots(3, 1, figsize=FIGSIZE["grid_3x2"], sharex=True)
@@ -480,7 +459,7 @@ ax = axes[2]
 ax.plot(
     sessions[covered], fft_out["low_freq_ratio"][covered], linewidth=0.8, color=COLORS["copper"]
 )
-SLOW_BINS = 2  # the band the low-frequency ratio reads, in frequency bins
+SLOW_BINS = 2  # 低频比率使用的频率区间数量
 white_noise_share = SLOW_BINS / (FFT_WINDOW // 2)
 ax.axhline(white_noise_share, color=COLORS["neutral"], linestyle="--", linewidth=0.6)
 ax.annotate(
@@ -509,23 +488,20 @@ show_with_alt(
 )
 
 # %% [markdown]
-# All three panels say the same thing about daily index returns, from different directions.
-# The entropy sits near its maximum, which means power is spread almost evenly across
-# frequencies; the low-frequency ratio hovers around the share white noise would put in the
-# same two bins; and the dominant period jumps around because with a nearly flat spectrum
-# the largest bin is decided by noise. That is what a spectrum of a near-white series looks
-# like, and it is the honest reading: these features are informative about *departures*
-# from that state rather than carrying a periodic structure of their own.
+# 三个面板从不同角度描述了日频指数收益的同一特征。熵值接近最大值，说明功率几乎均匀分布在各频率；
+# 低频比率在白噪声情况下的两频带占比附近波动；主导周期则不断变化，因为频谱近乎平坦时，最大频率区间
+# 由噪声决定。这就是近似白噪声序列的频谱特征。合理的解读是：这些特征可用于发现序列*偏离*该状态的
+# 情形，而序列本身并未承载固定的周期结构。
 
 # %% [markdown]
-# ## Energy at calendar periods
+# <a id="energy-at-calendar-periods"></a>
 #
-# The alternative to asking where the peak is is asking how much power sits at periods you
-# care about in advance. `energy_period_*` returns the raw power in the three frequency
-# bins around a named period, which scales with the volatility of the window like any other
-# power. The figure divides each by the window's total, which is what makes the three
-# comparable to each other and independent of the volatility level; a model reading the raw
-# columns has to do the same division or it is reading volatility three times.
+# ## 日历周期上的能量
+#
+# 与其询问峰值位于何处，不如预先指定关心的周期，再衡量这些周期附近有多少功率。`energy_period_*`
+# 返回指定周期附近三个频率区间的原始功率；与其他功率值一样，它会随窗口波动率变化。图中将各值除以
+# 窗口总功率，使三条曲线可以相互比较，且不受波动率水平影响。模型若读取原始列，也必须进行相同的除法，
+# 否则它会将波动率重复读取三次。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single"])
@@ -549,17 +525,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# # Part 3: a steadier estimate of the same thing
+# <a id="part-3-a-steadier-estimate-of-the-same-thing"></a>
 #
-# A single Fourier transform of one window is a noisy estimate of the spectrum: its
-# variance does not fall as the window gets longer, because a longer window buys more
-# frequencies rather than a better estimate of each. **Welch's method** trades resolution
-# for stability by cutting the series into overlapping segments, transforming each, and
-# averaging. Fewer frequencies, each of them estimated better.
+# # 第三部分：以更稳定的方式估计频谱
+#
+# 对单个窗口进行一次 Fourier 变换，得到的频谱估计会有噪声：窗口变长并不会降低估计方差，因为较长
+# 窗口增加的是频率数量，而非提高每个频率的估计精度。**Welch 方法**通过将序列切为重叠片段、分别
+# 进行变换并取平均，以降低频率分辨率换取稳定性。频率数更少，但每个频率的估计更精确。
 
 # %%
-WELCH_SEGMENT = 128  # sessions per segment
-WELCH_OVERLAP = 64  # sessions shared between consecutive segments
+WELCH_SEGMENT = 128  # 每个片段的交易时段数
+WELCH_OVERLAP = 64  # 相邻片段间重叠的交易时段数
 
 welch_freqs, welch_psd = welch(returns, fs=1.0, nperseg=WELCH_SEGMENT, noverlap=WELCH_OVERLAP)
 welch_periods = np.where(welch_freqs > 0, 1.0 / np.maximum(welch_freqs, 1e-12), np.inf)
@@ -609,28 +585,27 @@ show_with_alt(
 )
 
 # %% [markdown]
-# A flat spectrum is the spectrum of white noise, and that is very nearly what daily index
-# returns have. No calendar frequency stands out, which is a result rather than a failure:
-# a tradable weekly cycle in a liquid index would be arbitraged away, and finding one here
-# would be a reason to suspect the calculation. What does vary is the *level* of the whole
-# curve over time, which is volatility, and that is what the next figure shows.
+# 平坦频谱是白噪声的频谱，而日频指数收益与白噪声非常接近。没有突出的日历频率，这是一个结果，而不是
+# 失败：流动性充足的指数中若存在可交易的周周期，应该会被套利消除；若在这里发现这种周期，反而应该
+# 怀疑计算过程。随时间变化的是整条曲线的*水平*，也就是波动率；下图将展示这一点。
 
 # %% [markdown]
-# ## Frequency against time
+# <a id="frequency-against-time"></a>
 #
-# Running the same estimate on a moving window and stacking the results gives a picture
-# with time along one axis and period along the other, shaded by how much power sits at
-# each combination. A vertical band means a period when everything moved more; a horizontal
-# band would mean a period length that was persistently strong, and there are none.
+# ## 频率随时间的变化
+#
+# 在滚动窗口上重复相同估计并叠加结果，即可得到一幅图：一轴为时间，另一轴为周期，颜色表示相应组合
+# 上的功率大小。垂直色带表示某段时间内各频率的变动都更强；横向色带则表示某个周期长度持续较强，本例
+# 中没有出现这种情况。
 
 # %%
-PSD_WINDOW = 252  # sessions per estimate: about one year
-PSD_STEP = 5  # sessions between estimates: one week
-PSD_SEGMENT = 64  # sessions per segment inside each estimate; also the slowest period it resolves
+PSD_WINDOW = 252  # 每次估计使用的交易时段数：约一年
+PSD_STEP = 5  # 两次估计之间的交易时段数：一周
+PSD_SEGMENT = 64  # 每次估计中片段的交易时段数；也是其能够分辨的最慢周期
 
 
 def rolling_welch_psd(signal: np.ndarray, window: int, step: int, segment: int):
-    """Welch estimates over successive windows; returns their end indices, frequencies, power."""
+    """在连续窗口上执行 Welch 估计；返回窗口终点索引、频率和功率。"""
     ends, estimates, frequencies = [], [], None
     for end in range(window, len(signal), step):
         freqs, power = welch(
@@ -653,8 +628,7 @@ periods = 1.0 / psd_freqs[drawn]
 power = np.log10(psd_matrix[:, drawn].T)
 
 fig, ax = plt.subplots(figsize=FIGSIZE["single_tall"])
-# The colour range spans the middle of the data rather than its extremes, so the shading
-# is not compressed by a handful of cells.
+# 颜色范围覆盖数据主体，而不取极值，避免少数网格单元压缩整体色差。
 mesh = ax.pcolormesh(
     sessions[psd_ends],
     periods,
@@ -678,19 +652,18 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Two things about reading this picture. The dark band arrives after the event that caused
-# it and outlasts it: each column is an estimate over the year *ending* at that session, so
-# a volatile month darkens every window that still contains it, for a year afterwards. And
-# the slowest period drawn is set by the segment length inside each estimate rather than by
-# the window: averaging over 64-session segments is what buys the stability, and it is also
-# what makes 64 sessions the slowest oscillation any of these estimates can see.
+# 阅读此图时需注意两点。深色带出现在导致它的事件之后，而且持续时间更长：每列都是对*截至*该交易时段
+# 的一年数据做出的估计，因此一个波动剧烈的月份，会使之后一年内所有仍包含该月份的窗口都变深。其次，
+# 图中显示的最慢周期由每次估计中片段的长度决定，而非整个窗口长度：对 64 个交易时段的片段取平均，
+# 提高了估计稳定性，也使这些估计所能看到的最慢振荡周期为 64 个交易时段。
 
 # %% [markdown]
-# # Part 4: the feature table
+# <a id="part-4-the-feature-table"></a>
 #
-# The same three columns at three window lengths. A short window resolves few frequencies
-# and updates quickly; a long one resolves many and responds slowly. Keeping all three lets
-# a model use whichever timescale carries the information rather than committing in advance.
+# # 第四部分：特征表
+#
+# 将同样三项特征应用于三种窗口长度。短窗口可分辨的频率较少、更新较快；长窗口可分辨的频率较多、
+# 响应较慢。保留三种窗口可让模型根据实际信息选择时间尺度，而不必预先固定某一个。
 
 # %%
 FEATURE_WINDOWS = [21, 63, 126]
@@ -701,8 +674,7 @@ for window in FEATURE_WINDOWS:
     for name in ["spectral_entropy", "low_freq_ratio", "dominant_period"]:
         feature_columns[f"{name}_{window}d"] = computed[name]
 
-# Polars keeps NaN and null distinct and `drop_nulls` drops only the second, so the
-# warm-up rows are converted before being dropped.
+# Polars 会区分 NaN 和 null，而 `drop_nulls` 只移除后者，因此需先将预热期的 NaN 转为 null，再进行删除。
 feature_df = (
     pl.DataFrame(feature_columns).with_columns(pl.exclude("timestamp").fill_nan(None)).drop_nulls()
 )
@@ -710,13 +682,13 @@ print(f"Feature table: {feature_df.height:,} rows, {feature_df.width - 1} featur
 display(feature_df.tail(5))
 
 # %% [markdown]
-# ## What they are worth
+# <a id="what-they-are-worth"></a>
 #
-# The **information coefficient** here is the Pearson correlation between a feature and the
-# return over the following five sessions. Two cautions before reading it. The forward
-# windows overlap, so consecutive rows are not independent and no significance follows from
-# the sample size. And a correlation computed once over a decade says nothing about whether
-# the relation held throughout it.
+# ## 特征价值
+#
+# 此处的**信息系数**是某项特征与未来五个交易时段收益之间的 Pearson 相关系数。解读前需注意两点：
+# 前向窗口彼此重叠，因此相邻各行并不独立，不能仅根据样本量判断显著性；另外，对十年样本整体计算一次
+# 相关系数，也无法说明该关系是否始终成立。
 
 # %%
 FORWARD_SESSIONS = 5
@@ -749,43 +721,40 @@ ic_df = pd.DataFrame(
 display(ic_df)
 
 # %% [markdown]
-# ## The features this notebook produces
+# <a id="the-features-this-notebook-produces"></a>
 #
-# | Column | What it measures | Causal |
+# ## 本 Notebook 生成的特征
+#
+# | 列名 | 衡量内容 | 是否因果 |
 # |---|---|---|
-# | `spectral_entropy` | how evenly power is spread across frequencies, scaled to its maximum | yes |
-# | `dominant_period` | the period of the strongest oscillation in the window | yes |
-# | `low_freq_ratio` | the share of power in the two slowest oscillations the window resolves | yes |
-# | `energy_period_*` | the raw power in the bins around a named calendar period | yes |
-# | wavelet components | the series split by time scale | **no**, the transform reads the whole series |
+# | `spectral_entropy` | 功率在各频率间的均匀程度，并按最大值归一化 | 是 |
+# | `dominant_period` | 窗口内最强振荡的周期 | 是 |
+# | `low_freq_ratio` | 窗口所能分辨的两个最慢振荡所占的功率比例 | 是 |
+# | `energy_period_*` | 指定日历周期附近频率区间的原始功率 | 是 |
+# | 小波成分 | 按时间尺度拆分后的序列 | **否**，该变换会读取完整序列 |
 #
-# `spectral_energy` is deliberately absent. It is the window variance rescaled, and a
-# rolling variance is the direct way to compute it.
+# 此处有意省略 `spectral_energy`。它只是经过缩放的窗口方差，直接计算滚动方差即可。
 
 # %% [markdown]
-# ## The library's spectral helpers
+# <a id="the-librarys-spectral-helpers"></a>
 #
-# `ml4t.engineer` supplies two related expressions, and they answer different questions
-# from the ones above.
+# ## 程序库中的频谱辅助函数
 #
-# `rolling_entropy` bins the values in a window and computes the Shannon entropy of the
-# resulting histogram, in **bits**. It is an entropy of the distribution of returns, not of
-# their spectrum: the spectral entropy above asks how power is spread across frequencies,
-# this asks how the values are spread across a range. Its maximum is the base-two logarithm
-# of the bin count, which is what to read the printed mean against.
+# `ml4t.engineer` 提供了两个相关表达式，二者回答的问题与上方的特征不同。
 #
-# `fourier_features` is not a measurement of the series at all, and it is worth being clear
-# about this because the name suggests otherwise. It returns sine and cosine pairs of the
-# **row index**, at multiples of a base period the caller supplies. Nothing about the prices
-# enters them. They are a way of letting a linear model represent a smooth cycle of known
-# length, which is a legitimate and different job; the default base period is 390, the
-# number of trading minutes in a US session, so on daily data it must be given the period
-# that is meant.
+# `rolling_entropy` 将窗口内的数值分箱，并以 **bits** 为单位计算所得直方图的 Shannon 熵。它衡量的是
+# 收益分布的熵，而非频谱的熵：上方的频谱熵描述功率如何分布在各频率上，这一函数则描述数值如何分布在
+# 各个区间。其最大值为分箱数的以二为底对数，解读打印出的均值时应以此为参照。
+#
+# `fourier_features` 实际上并不测量序列，这一点值得明确，因为函数名容易让人产生误解。它会按照调用者
+# 提供的基准周期，对**行索引**计算对应的正弦和余弦值；其中不包含价格信息。该函数用于让线性模型表示
+# 已知周期的平滑波动，这是合理但不同的用途。默认基准周期为 390，即美国交易时段的分钟数，因此应用
+# 于日频数据时，必须传入实际目标周期。
 
 # %%
 ENTROPY_WINDOW = 50
 ENTROPY_BINS = 10
-SEASONAL_PERIOD = 252  # sessions in a year, the cycle the sine and cosine pairs describe
+SEASONAL_PERIOD = 252  # 一年的交易时段数，也是正弦、余弦特征所描述的周期
 SEASONAL_COMPONENTS = 3
 
 seasonal = fourier_features("close", n_components=SEASONAL_COMPONENTS, period=SEASONAL_PERIOD)
@@ -802,38 +771,28 @@ display(
 )
 
 # %% [markdown]
-# The entropy sits close to its maximum, which is the distributional counterpart of the
-# flat spectrum: the returns in a fifty-session window spread across the bins about as
-# evenly as the binning allows. A window in which they concentrate would score lower, and
-# that is the departure the feature exists to catch.
+# 熵值接近最大值，这是平坦频谱在分布上的对应表现：在 50 个交易时段的窗口中，收益在各箱内分布得
+# 接近分箱方式所允许的最均匀状态。若收益集中于少数箱，熵值就会更低，而该特征正是用于检测这种偏离。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A wavelet decomposition is a research instrument.** It reads the whole series, so no
-#    component of it may be used as a feature. Its output is a decision about which time
-#    scales are worth computing rolling features at.
-# 2. **The family matters less than the number of levels.** Three families give nearly the
-#    same slow component and differ only in the fastest detail, while the level count
-#    decides what each scale covers.
-# 3. **Check what a derived feature reduces to.** Total spectral energy is the window
-#    variance times a constant, which a correlation of one and a fixed ratio establish, and
-#    a model given both is given one column twice.
-# 4. **Scale a quantity that depends on the window length before comparing windows.**
-#    Spectral entropy grows with the number of frequencies in the window, so it is divided
-#    by its maximum here; the raw version ranks long windows above short ones for a reason
-#    that has nothing to do with the data.
-# 5. **A flat spectrum is a finding.** Daily index returns have almost no periodic
-#    structure, so the spectral columns are informative about departures from that state
-#    rather than about a cycle. What does move is the level of the whole spectrum, which is
-#    volatility, and `08_garch_volatility` models it directly.
+# ## 要点
 #
-# **Known limitations.** Every spectral quantity here assumes the window it reads comes
-# from one unchanging process, and a window containing a volatility break does not; the
-# estimate it returns is an average over two regimes. The information coefficients are
-# computed on overlapping forward windows over a single symbol and carry no significance.
-# And the wavelet scale-to-window mapping is a rule of thumb, checked here by correlation
-# rather than derived.
+# 1. **小波分解是研究工具。** 它读取完整序列，因此其分解成分均不能直接作为特征。分解结果可用于决定
+#    哪些时间尺度值得进一步构造滚动特征。
+# 2. **小波层数比小波族更重要。** 三种小波族得到的慢成分几乎相同，只有最快的细节成分不同；分解层数
+#    则决定每个尺度覆盖的时间范围。
+# 3. **检查派生特征最终化简为什么量。** 总频谱能量等于窗口方差乘以常数；相关系数为 1、比率固定均
+#    验证了这一点。若同时提供两者，模型会重复接收同一列信息。
+# 4. **比较不同窗口前，先对受窗口长度影响的量做尺度归一化。** 频谱熵会随窗口频率数量增加而增大，
+#    因此此处用其最大值进行归一化；原始熵值会无关数据地将长窗口排在短窗口之前。
+# 5. **平坦频谱也是一种发现。** 日频指数收益几乎没有周期结构，因此频谱特征揭示的是对该状态的偏离，
+#    而非某个周期。会发生变化的是整个频谱的水平，也就是波动率；`08_garch_volatility` 会直接建模它。
 #
-# **Next**: `06_path_signatures` for features of the path rather than of its frequencies,
-# and `07_arima_features` for a model fitted in the time domain.
+# **已知局限。** 本章的频谱指标都假设窗口内的数据来自不变的过程；如果窗口内包含波动率突变，估计值就
+#    会混合两个状态。此处的信息系数是针对单个标的和单一期限、在重叠的前向窗口上计算的，不能用于
+#    显著性判断。小波尺度与滚动窗口的映射是经验规则，本例通过相关性进行了检查，但并非由理论推导得出。
+#
+# **下一步**：阅读 `06_path_signatures`，提取路径而非频率特征；阅读 `07_arima_features`，了解在时域
+#    中拟合模型。

@@ -1,12 +1,8 @@
-"""The regular-hours filter in ``data/equities/loader.py`` follows the exchange calendar.
+"""``data/equities/loader.py`` 中的常规交易时段过滤会遵循交易所日历。
 
-A fixed 09:30-16:00 clock bound is right on 250 sessions a year and wrong on two:
-NYSE and NASDAQ close at 13:00 ET the day after Thanksgiving and on Christmas Eve, and
-the afternoon prints on those dates entered every downstream notebook as ordinary bars.
-`nasdaq100_microstructure` reads this loader at stages 01 through 04.
+每年有 250 个交易时段适用固定的 09:30-16:00 时钟边界，但有两个交易日不适用：感恩节次日和圣诞前夕，NYSE 与 NASDAQ 会在美国东部时间 13:00 收市；这些日期的午后成交数据却被所有下游笔记本当作常规 bar 读入。`nasdaq100_microstructure` 的第 01 至 04 阶段都会读取此加载器。
 
-The bars here are constructed rather than sampled, so the test states the shape it is
-about - a half day, a full day, a holiday - instead of depending on the archive.
+此处的 bar 是构造出来的，而非从样本中抽取，因此测试明确说明所检查的情形——半日、完整交易日和假日——而不依赖历史档案。
 """
 
 from __future__ import annotations
@@ -24,7 +20,7 @@ HOLIDAY = dt.date(2020, 11, 26)  # Thanksgiving
 
 
 def _bars(dates: list[dt.date]) -> pl.LazyFrame:
-    """One bar every 15 minutes from 09:00 to 16:45 on each date."""
+    """每天从 09:00 至 16:45，每 15 分钟生成一个 bar。"""
     rows = []
     for date in dates:
         stamp = dt.datetime.combine(date, dt.time(9, 0))
@@ -50,13 +46,13 @@ class TestSessionBounds:
         kept = _kept([half_day])
 
         assert kept["timestamp"].min().time() == dt.time(9, 30)
-        # 13:00 is the close, so the 12:45 bar is the last one inside the session.
+        # 13:00 为收市时间，因此 12:45 的 bar 是该交易时段内最后一个。
         assert kept["timestamp"].max().time() == dt.time(12, 45)
         assert kept.filter(pl.col("timestamp").dt.hour() >= 13).height == 0
 
     @pytest.mark.parametrize("half_day", HALF_DAYS)
     def test_a_clock_bound_would_keep_the_afternoon(self, half_day: dt.date):
-        """What the filter used to do, stated so a revert cannot pass quietly."""
+        """明确写出过滤器此前的行为，避免回退后悄然通过。"""
         clock_bound = (
             _bars([half_day])
             .filter(
@@ -78,7 +74,7 @@ class TestSessionBounds:
         assert _kept([FULL_DAY]).columns == ["timestamp", "symbol", "close"]
 
     def test_only_the_early_closes_are_shortened(self):
-        """The fix must not touch the 250 sessions a year that close at 16:00."""
+        """修复不得影响每年那些在 16:00 收市的 250 个交易时段。"""
         kept = _kept([FULL_DAY, *HALF_DAYS])
         last = (
             kept.group_by(pl.col("timestamp").dt.date().alias("date"))
@@ -94,11 +90,11 @@ class TestSessionBounds:
 
 
 class TestThroughTheLoader:
-    """The helper is only worth anything if `load_nasdaq100_bars` still calls it."""
+    """只有 `load_nasdaq100_bars` 仍会调用该辅助函数时，它才有实际作用。"""
 
     @pytest.fixture
     def archive(self, tmp_path, monkeypatch):
-        """A minute-bar archive in the layout the loader scans."""
+        """按照加载器扫描的布局构造的分钟 bar 档案。"""
         rows = []
         for date in [FULL_DAY, HOLIDAY, *HALF_DAYS]:
             stamp = dt.datetime.combine(date, dt.time(9, 0))
@@ -113,11 +109,8 @@ class TestThroughTheLoader:
                         "low_trade_price": 99.0,
                         "last_trade_price": 100.5,
                         "volume": 1_000.0,
-                        # The archive always carries it (AlgoSeek `VolumeWeightPrice`), and the
-                        # loader projects it, so a fixture without it no longer stands in for
-                        # one. Distinct from every other price here, so a test that confuses
-                        # the vwap with the close or a trade price fails rather than passing
-                        # on a coincidence.
+                        # 档案中始终包含该字段（AlgoSeek `VolumeWeightPrice`），且加载器会投影该字段，因此夹具若缺少它，就不能再代替真实数据。
+                        # 它与此处其他价格值均不同，因此若测试将 vwap 与收盘价或成交价混淆，就会失败，而不会因数值巧合而通过。
                         "vwap": 100.25,
                     }
                 )
@@ -166,7 +159,7 @@ class TestTheSessionTable:
         assert sessions.height == 378
 
     def test_open_and_close_are_naive_eastern(self):
-        """The archive's timestamps are naive Eastern; the bounds have to match."""
+        """档案中的时间戳是无时区的美国东部时间，因此边界也必须与之匹配。"""
         sessions = _exchange_sessions()
         full = sessions.filter(pl.col("session_date") == FULL_DAY)
 

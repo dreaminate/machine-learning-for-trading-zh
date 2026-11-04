@@ -14,25 +14,27 @@
 # ---
 
 # %% [markdown]
-# # CME Futures Dataset
+# <a id="cme-futures-dataset"></a>
 #
-# Continuous futures contracts from CME Group via Databento.
+# # CME 期货数据集
 #
-# | Property | Value |
+# 通过 Databento 获取的 CME Group 连续期货合约数据。
+#
+# | 属性 | 取值 |
 # |----------|-------|
-# | **Provider** | Databento |
-# | **Asset Class** | Futures (Equity, Rates, Energy, Metals, FX, Ags) |
-# | **Frequency** | Hourly, Daily (derived) |
-# | **Products** | 30 core + 6 extension |
-# | **Coverage** | 2011-2025 |
-# | **Size** | ~500 MB |
-# | **API Key** | `DATABENTO_API_KEY` (**PAID**) |
-# | **Loader** | `load_cme_futures()` |
+# | **数据提供方** | Databento |
+# | **资产类别** | 期货（股指、利率、能源、金属、外汇、农产品） |
+# | **频率** | 小时频、由其派生的日频 |
+# | **品种** | 30 个核心品种 + 6 个扩展品种 |
+# | **覆盖区间** | 2011-2025 |
+# | **数据大小** | 约 500 MB |
+# | **API 密钥** | `DATABENTO_API_KEY`，**付费** |
+# | **加载器** | `load_cme_futures()` |
 #
-# **WARNING**: Databento is a paid data provider. Always estimate costs before downloading.
+# **警告**：Databento 是付费数据提供方，下载前必须先估算费用。
 
 # %%
-"""CME Futures - download, explore, and update workflow."""
+"""CME 期货数据的下载、探索与更新流程。"""
 
 import json
 import os
@@ -42,18 +44,19 @@ import polars as pl
 import yaml
 from dotenv import load_dotenv
 
-# Load environment variables
+# 加载环境变量
 load_dotenv()
 
 # %% [markdown]
-# ## 1. Configuration
+# <a id="1-configuration"></a>
 #
-# The futures universe is defined in `config.yaml`. Includes 30 core
-# products across equity indices, treasuries, energy, metals, currencies, and
-# agriculture.
+# ## 1. 配置
+#
+# 期货标的池在 `config.yaml` 中定义，包含 30 个核心品种，覆盖股指、美国国债、
+# 能源、金属、外汇与农产品。
 
 # %%
-# Load and display configuration
+# 加载并显示配置
 config_path = Path("config.yaml")
 config = yaml.safe_load(config_path.read_text())
 
@@ -65,7 +68,7 @@ print(f"Tenors: {config['tenors']} (front, second, third month)")
 print(f"Date range: {config['default_start']} to {config['default_end']}")
 print("\nProduct categories:")
 
-# Count by category
+# 按类别统计品种数量
 categories = {}
 for product, info in config["products"].items():
     cat = info.get("category", "unknown")
@@ -78,36 +81,42 @@ print(f"\nTotal core products: {len(config['products'])}")
 print(f"Extension products: {len(config.get('extension_products', {}))}")
 
 # %% [markdown]
-# ## 2. API Key Setup
+# <a id="2-api-key-setup"></a>
 #
-# **Databento is a paid data provider.** New accounts receive $125 free credit.
+# ## 2. API 密钥配置
 #
-# ### Getting a Databento API Key
+# **Databento 是付费数据提供方。**新账户可获得 125 美元免费额度。
 #
-# 1. Sign up at [Databento](https://databento.com/signup) ($125 free credit)
-# 2. Navigate to **API Keys** in your dashboard
-# 3. Create a new API key
-# 4. Add to your `.env` file in the repository root:
+# <a id="getting-a-databento-api-key"></a>
+#
+# ### 获取 Databento API 密钥
+#
+# 1. 在 [Databento](https://databento.com/signup) 注册，可获 125 美元免费额度；
+# 2. 在控制面板中进入 **API Keys**；
+# 3. 创建新的 API 密钥；
+# 4. 将密钥写入仓库根目录的 `.env` 文件：
 #
 # ```bash
 # DATABENTO_API_KEY=db-your-api-key-here
 # ```
 #
-# ### Cost Reference
+# <a id="cost-reference"></a>
 #
-# | Data Type | Cost Estimate |
+# ### 费用参考
+#
+# | 数据类型 | 费用估算 |
 # |-----------|---------------|
-# | Hourly OHLCV | ~$0.50-1.00 per product per year |
-# | Daily OHLCV | ~$0.05-0.10 per product per year |
-# | Full 30 products x 15 years | ~$75-100 |
+# | 小时频 OHLCV | 每品种每年约 0.50-1.00 美元 |
+# | 日频 OHLCV | 每品种每年约 0.05-0.10 美元 |
+# | 30 个品种 x 15 年全量数据 | 约 75-100 美元 |
 #
-# **ALWAYS run cost estimation before downloading!**
+# **下载前务必先估算费用。**
 
 # %%
-# Verify API key is configured
+# 检查 API 密钥是否已配置
 api_key = os.getenv("DATABENTO_API_KEY")
 if api_key:
-    # Show partial key for verification
+    # 显示部分密钥用于核对
     print(f"DATABENTO_API_KEY: {api_key[:8]}... (configured)")
 else:
     print("WARNING: DATABENTO_API_KEY not set in environment")
@@ -115,25 +124,27 @@ else:
     print("Add to .env file: DATABENTO_API_KEY=db-your-key-here")
 
 # %% [markdown]
-# ## 3. Download Data
+# <a id="3-download-data"></a>
 #
-# **IMPORTANT**: Always run cost estimation before downloading!
+# ## 3. 下载数据
 #
-# The download:
-# - Uses Hive partitioning by product/year for efficient updates
-# - Downloads full date range per product in one API call (cost efficient)
-# - Stores V0, V1, V2 tenors (front, second, third month) stacked
+# **重要**：下载前必须先估算费用。
+#
+# 下载流程：
+# - 按品种/年份使用 Hive 分区，便于高效更新；
+# - 每个品种通过一次 API 调用下载完整日期区间，以降低费用；
+# - 纵向堆叠保存 V0、V1、V2 期限，即近月、第二近月与第三近月合约。
 
 
 # %%
 def estimate_futures_cost(products: list[str] | None = None) -> float:
-    """Estimate download cost from Databento.
+    """估算从 Databento 下载数据的费用。
 
-    Args:
-        products: Specific products to estimate (default: all from config)
+    参数：
+        products: 指定待估算品种；默认使用配置中的全部品种。
 
-    Returns:
-        Estimated cost in USD
+    返回：
+        以美元计的费用估算。
     """
     import databento as db
 
@@ -141,7 +152,7 @@ def estimate_futures_cost(products: list[str] | None = None) -> float:
     if not api_key:
         raise ValueError("DATABENTO_API_KEY not set. See API Key Setup section.")
 
-    # Load config
+    # 加载配置
     config = yaml.safe_load(config_path.read_text())
 
     if products is None:
@@ -160,7 +171,7 @@ def estimate_futures_cost(products: list[str] | None = None) -> float:
         product_info = config["products"].get(product, {})
         start = product_info.get("start", config["default_start"])
 
-        # Build symbols for continuous contracts
+        # 构建连续合约代码
         symbols = [f"{product}.{config['roll_type']}.{pos}" for pos in config["tenors"]]
 
         try:
@@ -186,15 +197,15 @@ def estimate_futures_cost(products: list[str] | None = None) -> float:
 
 def download_futures_data(
     products: list[str] | None = None,
-    dry_run: bool = True,  # Default to dry_run=True for safety!
+    dry_run: bool = True,  # 为避免误产生费用，默认只预览
     force: bool = False,
 ):
-    """Download CME futures data from Databento.
+    """从 Databento 下载 CME 期货数据。
 
-    Args:
-        products: Specific products to download (default: all from config)
-        dry_run: If True, show what would be downloaded without doing it (DEFAULT: True)
-        force: If True, re-download even if data exists
+    参数：
+        products: 指定待下载品种；默认使用配置中的全部品种。
+        dry_run: 为 True 时只显示待下载内容，不执行下载；默认 True。
+        force: 为 True 时即使数据已存在也重新下载。
     """
     import databento as db
 
@@ -204,7 +215,7 @@ def download_futures_data(
     if not api_key:
         raise ValueError("DATABENTO_API_KEY not set. See API Key Setup section.")
 
-    # Load config
+    # 加载配置
     config = yaml.safe_load(config_path.read_text())
 
     if products is None:
@@ -228,7 +239,7 @@ def download_futures_data(
         print("Set dry_run=False to actually download.")
         return
 
-    # Initialize client
+    # 初始化客户端
     client = db.Historical()
     total_rows = 0
 
@@ -237,7 +248,7 @@ def download_futures_data(
         product_info = config["products"].get(product, {})
         start = product_info.get("start", config["default_start"])
 
-        # Check existing
+        # 检查已有数据
         product_dir = output_dir / f"product={product}"
         if product_dir.exists() and not force:
             existing_years = list(product_dir.glob("year=*/data.parquet"))
@@ -247,7 +258,7 @@ def download_futures_data(
                 )
                 continue
 
-        # Build symbols for continuous contracts
+        # 构建连续合约代码
         symbols = [f"{product}.{config['roll_type']}.{pos}" for pos in config["tenors"]]
 
         print(f"  {product}...", end=" ", flush=True)
@@ -266,11 +277,11 @@ def download_futures_data(
                 print("WARNING (no data)")
                 continue
 
-            # Convert to polars and add metadata
+            # 转换为 Polars 并补充元数据
             df_pl = pl.from_pandas(df.reset_index())
             df_pl = df_pl.with_columns(pl.lit(product).alias("product"))
 
-            # Extract tenor from symbol (ES.v.0 -> 0)
+            # 从合约代码提取期限，例如 ES.v.0 转为 0
             if "symbol" in df_pl.columns:
                 df_pl = df_pl.with_columns(
                     pl.col("symbol")
@@ -279,7 +290,7 @@ def download_futures_data(
                     .alias("tenor")
                 )
 
-            # Partition by year
+            # 按年份分区
             df_pl = df_pl.with_columns(pl.col("ts_event").dt.year().alias("year"))
 
             for year in df_pl["year"].unique().sort().to_list():
@@ -300,40 +311,46 @@ def download_futures_data(
 
 
 # %% [markdown]
-# ### Estimate Cost (ALWAYS DO THIS FIRST!)
+# <a id="estimate-cost-always-do-this-first"></a>
+#
+# ### 估算费用（必须先执行）
 
 # %%
-# Uncomment to estimate cost for all products
+# 取消下一行注释即可估算全部品种费用
 # estimate_futures_cost()
 
-# Estimate for specific products
+# 估算指定品种费用
 # estimate_futures_cost(products=["ES", "NQ", "CL", "GC"])
 
 # %% [markdown]
-# ### Download Data
+# <a id="download-data"></a>
 #
-# **WARNING**: This will consume Databento credits!
+# ### 下载数据
+#
+# **警告**：实际下载会消耗 Databento 额度。
 
 # %%
-# Dry run (default) - shows what would be downloaded
+# 默认试运行，只显示待下载内容
 download_futures_data(dry_run=True)
 
 # %%
-# Uncomment to actually download (after reviewing cost estimate!)
+# 核对费用估算后，取消下一行注释执行实际下载
 # download_futures_data(dry_run=False)
 
-# Download specific products only
+# 仅下载指定品种
 # download_futures_data(products=["ES", "NQ"], dry_run=False)
 
 # %% [markdown]
-# ## 4. Load and Explore
+# <a id="4-load-and-explore"></a>
 #
-# Once downloaded, use the loader throughout the book:
+# ## 4. 加载与探索
+#
+# 下载完成后，可在全书使用以下加载函数：
 
 # %%
 from data import load_cme_futures
 
-# Load daily continuous contracts (default)
+# 加载日频连续合约，默认行为
 df = load_cme_futures(frequency="daily")
 
 print(f"Shape: {df.shape}")
@@ -342,18 +359,20 @@ print(f"Date range: {df['session_date'].min()} to {df['session_date'].max()}")
 print(f"Memory: {df.estimated_size('mb'):.1f} MB")
 
 # %%
-# Schema
+# 数据结构（Schema）
 df.schema
 
 # %%
-# Preview
+# 预览
 df.head(10)
 
 # %% [markdown]
-# ### Coverage by Product
+# <a id="coverage-by-product"></a>
+#
+# ### 逐品种覆盖范围
 
 # %%
-# Coverage and basic stats by product
+# 按品种汇总覆盖范围与基础统计量
 coverage = (
     df.group_by("product")
     .agg(
@@ -367,18 +386,22 @@ coverage = (
 coverage
 
 # %% [markdown]
-# ### Hourly Data
+# <a id="hourly-data"></a>
+#
+# ### 小时频数据
 
 # %%
-# Load hourly data for specific products
+# 加载指定品种的小时频数据
 hourly = load_cme_futures(frequency="hourly", products=["ES", "NQ"])
 print(f"Hourly ES/NQ: {hourly.shape}")
 print(f"Date range: {hourly['timestamp'].min()} to {hourly['timestamp'].max()}")
 
 # %% [markdown]
-# ## 5. Data Profile
+# <a id="5-data-profile"></a>
 #
-# Profiles document the dataset structure, statistics, and quality metrics.
+# ## 5. 数据概况
+#
+# 数据概况记录数据集结构、统计量与质量指标。
 
 # %%
 from ml4t.data.storage.data_profile import load_profile
@@ -402,32 +425,34 @@ else:
     print(profile.summary())
 
 # %% [markdown]
-# ## 6. Loader Options
+# <a id="6-loader-options"></a>
 #
-# The loader supports filtering by frequency, products, tenors, and date range:
+# ## 6. 加载函数选项
+#
+# 加载函数支持按频率、品种、期限与日期区间筛选：
 
 # %%
-# Daily frequency (default)
+# 日频数据，默认行为
 daily = load_cme_futures(frequency="daily")
 print(f"Daily data: {daily.shape}")
 
 # %%
-# Specific products
+# 指定品种
 equities = load_cme_futures(products=["ES", "NQ", "YM", "RTY"])
 print(f"Equity indices only: {equities.shape}")
 
 # %%
-# Specific tenor (front month only)
+# 指定期限，仅近月合约
 front_month = load_cme_futures(tenors=[0])
 print(f"Front month only: {front_month.shape}")
 
 # %%
-# Date range
+# 日期区间
 recent = load_cme_futures(start_date="2024-01-01")
 print(f"2024 onwards: {recent.shape}")
 
 # %%
-# Combined filters
+# 组合筛选
 filtered = load_cme_futures(
     frequency="daily",
     products=["ES", "CL", "GC"],
@@ -438,65 +463,74 @@ filtered = load_cme_futures(
 print(f"ES/CL/GC front month 2020-2023: {filtered.shape}")
 
 # %% [markdown]
-# ## 7. Documentation
+# <a id="7-documentation"></a>
+#
+# ## 7. 参考资料
 #
 # ### Databento
-# - [Databento Documentation](https://databento.com/docs/)
-# - [CME Globex Dataset](https://databento.com/docs/datasets/cme)
-# - [Continuous Contracts](https://databento.com/docs/schemas/continuous)
+# - [Databento 文档](https://databento.com/docs/)
+# - [CME Globex 数据集](https://databento.com/docs/datasets/cme)
+# - [连续合约](https://databento.com/docs/schemas/continuous)
 #
-# ### Continuous Contract Construction
+# <a id="continuous-contract-construction"></a>
 #
-# The data uses **volume-based roll** (`.v.` suffix):
-# - Roll occurs when previous day's volume shows next contract > current
-# - This is realistic for trading (you know yesterday's volume at today's open)
+# ### 连续合约构造
 #
-# Available tenors:
-# - **V0**: Front month (nearest expiry)
-# - **V1**: Second month
-# - **V2**: Third month
+# 数据采用**基于成交量的换月规则**，合约代码使用 `.v.` 后缀：
+# - 当前一交易日的成交量显示下一合约超过当前合约时执行换月；
+# - 该规则符合可交易性，因为今日开盘时已经知道昨日成交量。
 #
-# ### Product Categories
+# 可用期限：
+# - **V0**：近月合约，距离到期最近；
+# - **V1**：第二近月合约；
+# - **V2**：第三近月合约。
 #
-# | Category | Products | Description |
+# <a id="product-categories"></a>
+#
+# ### 品种类别
+#
+# | 类别 | 品种 | 说明 |
 # |----------|----------|-------------|
-# | Equity Index | ES, NQ, YM, RTY | S&P 500, NASDAQ-100, Dow, Russell 2000 |
-# | Treasury | ZN, ZB, ZF, ZT | 10Y, 30Y, 5Y, 2Y notes/bonds |
-# | Energy | CL, NG, HO, RB | Crude, natural gas, heating oil, gasoline |
-# | Metals | GC, SI, HG, PL | Gold, silver, copper, platinum |
-# | FX | 6E, 6J, 6B, 6A, 6C, 6S | EUR, JPY, GBP, AUD, CAD, CHF |
-# | Agriculture | ZC, ZS, ZW, ZM, ZL | Corn, soybeans, wheat, meal, oil |
-# | Livestock | LE, HE, GF | Live cattle, lean hogs, feeder cattle |
+# | 股指 | ES, NQ, YM, RTY | S&P 500、NASDAQ-100、Dow、Russell 2000 |
+# | 美国国债 | ZN, ZB, ZF, ZT | 10 年、30 年、5 年、2 年期国债 |
+# | 能源 | CL, NG, HO, RB | 原油、天然气、取暖油、汽油 |
+# | 金属 | GC, SI, HG, PL | 黄金、白银、铜、铂金 |
+# | 外汇 | 6E, 6J, 6B, 6A, 6C, 6S | EUR、JPY、GBP、AUD、CAD、CHF |
+# | 农产品 | ZC, ZS, ZW, ZM, ZL | 玉米、大豆、小麦、豆粕、豆油 |
+# | 畜牧 | LE, HE, GF | 活牛、瘦肉猪、育肥牛 |
 
 # %% [markdown]
-# ## 8. Updating Data
+# <a id="8-updating-data"></a>
 #
-# To update with the latest data:
+# ## 8. 更新数据
+#
+# 更新到最新数据：
 #
 # ```python
-# # Estimate cost first!
+# # 先估算费用
 # estimate_futures_cost()
 #
-# # Download updates (re-downloads full history)
+# # 下载更新；会重新下载完整历史
 # download_futures_data(dry_run=False)
 #
-# # Force re-download specific products
+# # 强制重新下载指定品种
 # download_futures_data(products=["ES", "NQ"], force=True, dry_run=False)
 # ```
 #
-# **Note**: Databento downloads replace full history (no incremental updates).
-# Plan updates strategically to minimize cost.
+# **说明**：Databento 下载会替换完整历史，不支持增量更新。应统筹安排更新，以尽量降低费用。
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# | Item | Value |
+# ## 小结
+#
+# | 项目 | 取值 |
 # |------|-------|
-# | Products | 30 core (+ 6 extension) |
-# | Frequencies | Hourly (raw), Daily (derived) |
-# | Coverage | 2011-2025 |
-# | Provider | Databento (**PAID** - $125 free credit) |
-# | Config | `config.yaml` |
-# | Loader | `load_cme_futures(frequency, products, tenors, start_date, end_date)` |
+# | 品种 | 30 个核心品种 + 6 个扩展品种 |
+# | 频率 | 原始小时频、派生日频 |
+# | 覆盖区间 | 2011-2025 |
+# | 数据提供方 | Databento，**付费**，新账户有 125 美元免费额度 |
+# | 配置 | `config.yaml` |
+# | 加载器 | `load_cme_futures(frequency, products, tenors, start_date, end_date)` |
 #
-# **CRITICAL**: Always run `estimate_futures_cost()` before downloading!
+# **必须执行**：下载前先运行 `estimate_futures_cost()`。

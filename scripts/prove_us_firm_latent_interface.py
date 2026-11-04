@@ -1,4 +1,4 @@
-"""Run the reduced real-data IPCA proof for US firm characteristics."""
+"""对美国公司特征执行缩小规模的真实数据 IPCA 验证。"""
 
 from __future__ import annotations
 

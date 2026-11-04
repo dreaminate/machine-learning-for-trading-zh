@@ -14,63 +14,64 @@
 # ---
 
 # %% [markdown]
-# # Optimal Execution with PPO
+# <a id="optimal-execution-with-ppo"></a>
 #
-# **Chapter 21: Reinforcement Learning for Execution and Hedging**
+# # 使用 PPO 进行最优执行
 #
-# ## Purpose
+# **第 21 章：用于执行与对冲的强化学习**
 #
-# A trader has to sell a fixed quantity within a fixed number of steps. Selling
-# it all at once moves the price against the order; spreading it out leaves the
-# unsold remainder exposed to whatever the price does next. A schedule that
-# resolves that tension is what an execution algorithm is. This notebook trains
-# a PPO agent to choose the schedule step by step, and compares it against two
-# fixed schedules on the same simulated market paths.
+# <a id="purpose"></a>
 #
-# The comparison is set up so that it can be read honestly. Both benchmarks are
-# run on byte-identical price paths, the analytical benchmark is given an
-# information advantage that is stated rather than hidden, and the diagnostics
-# report not only what each schedule cost but where in the horizon it chose to
-# trade.
+# ## 目的
 #
-# ## Learning objectives
+# 交易者必须在固定步数内卖出固定数量。一次性卖出会使价格向不利于订单的方向
+# 变动；分散卖出则会让尚未卖出的部分暴露于接下来的价格变化。执行算法就是
+# 用于权衡这两方面的执行计划。本 Notebook 训练 PPO 智能体逐步选择执行计划，
+# 并在相同的模拟市场路径上将其与两种固定计划进行比较。
 #
-# After working through this notebook you will be able to:
+# 比较方式应能支持诚实解读。两个基准方法都在字节级相同的价格路径上运行；解析
+# 基准具有信息优势，这一点会明确说明而非隐藏；诊断结果不仅报告各计划的成本，
+# 还报告它们在执行区间中的交易分布。
 #
-# - Measure the cost of an execution schedule as implementation shortfall in
-#   basis points of the arrival notional, and say which part of that cost comes
-#   from the spread, from impact, and from waiting.
-# - Build the discrete Almgren-Chriss schedule from a risk-aversion parameter
-#   and market statistics, and explain why it needs statistics a live trader
-#   would not have.
-# - Train a PPO agent on a continuous pacing action and evaluate it against
-#   fixed schedules on paired episodes, so that a difference between two
-#   strategies is not a difference between two market paths.
-# - Read where in the horizon a schedule concentrates its trading, and say why a
-#   low average cost achieved at the end of the horizon is a bet on liquidity
-#   rather than a saving.
-# - Separate the parts of a simulator that were estimated from market data from
-#   the parts that were assumed, and state what each one licenses you to claim.
+# <a id="learning-objectives"></a>
 #
-# ## Book reference
+# ## 学习目标
 #
-# Section 21.4, *Application I - Optimal trade execution*.
+# 完成本 Notebook 后，你将能够：
 #
-# ## Prerequisites
+# - 将执行计划的成本度量为实施差额占到达名义金额的基点数，并说明其中哪些
+#   成本来自价差、市场冲击和等待。
+# - 根据风险厌恶参数和市场统计量构造离散的 Almgren-Chriss 计划，并解释它为何
+#   需要实时交易者无法预先获知的统计量。
+# - 使用连续节奏动作训练 PPO 智能体，并在配对回合中与固定计划比较，使策略
+#   差异不受市场路径差异影响。
+# - 读出执行计划在执行区间内集中交易的位置，并说明在区间末端取得的低平均
+#   成本为何是对流动性的押注，而非成本节省。
+# - 区分仿真器中根据市场数据估计的部分与假设的部分，并说明每部分分别支持
+#   哪些结论。
 #
-# - Chapter 18 on transaction costs, for implementation shortfall and market
-#   impact.
-# - `rl_calibration.CryptoMarketCalibrator`, which fits the simulator's
-#   volatility, spread and liquidity parameters to hourly `BTCUSDT` bars read
-#   through `data.load_crypto_perps`.
-# - `rl_environments.ExecutionEnv`, the Gymnasium environment all three
-#   strategies are run in.
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+#
+# 第 21.4 节，*应用一：最优交易执行*。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 第 18 章关于交易成本的内容，涉及实施差额和市场冲击。
+# - `rl_calibration.CryptoMarketCalibrator`：使用通过 `data.load_crypto_perps` 读取
+#   的 `BTCUSDT` 小时 bar，拟合模拟器的波动率、价差和流动性参数。
+# - `rl_environments.ExecutionEnv`：三种策略运行所在的 Gymnasium 环境。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Optimal execution with PPO - a learned liquidation schedule against TWAP and Almgren-Chriss."""
+"""使用 PPO 进行最优执行：学习清仓计划，并与 TWAP 和 Almgren-Chriss 比较。"""
 
 import warnings
 
@@ -80,9 +81,8 @@ import polars as pl
 from IPython.display import Markdown, display
 from plotly.subplots import make_subplots
 
-# Deprecation notices from these dependencies repeat on every environment
-# construction and report nothing about this run. Convergence, overflow and
-# invalid-value warnings stay visible: they report conditions results depend on.
+# 这些依赖项的弃用提示会在每次构造环境时重复出现，与本次运行无关。收敛、
+# 溢出和值无效警告仍然显示，因为结果可能受这些情况影响。
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="gymnasium")
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="stable_baselines3")
 warnings.filterwarnings("ignore", category=UserWarning, module="stable_baselines3")
@@ -92,34 +92,34 @@ from rl_environments import ExecutionEnv
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-import utils  # noqa: F401  - sets the Plotly renderer so figures carry a static PNG
+import utils  # noqa: F401  - 设置 Plotly 渲染器，使图表包含静态 PNG
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-CALIBRATION_SYMBOL = "BTCUSDT"  # symbol the simulator's market parameters are fitted to
-TOTAL_SHARES = 10_000  # size of the parent order every strategy must liquidate
-EXECUTION_HORIZON = 60  # steps available to complete it
-TOTAL_TIMESTEPS = 100_000  # environment steps PPO may consume while learning
-EVAL_EPISODES = 20  # market paths every strategy is scored on
-EVAL_SEED_BASE = 1000  # first evaluation seed; the rest follow consecutively
-RISK_AVERSION = 1e-4  # weight on holding unsold inventory, per unit of price variance
-SCHEDULE_PENALTY = 5e-5  # weight on deviating from the even-pace reference schedule
+CALIBRATION_SYMBOL = "BTCUSDT"  # 拟合模拟器市场参数所用的标的
+TOTAL_SHARES = 10_000  # 各策略都必须清仓的母订单规模
+EXECUTION_HORIZON = 60  # 完成清仓的可用步数
+TOTAL_TIMESTEPS = 100_000  # PPO 训练时可使用的环境步数
+EVAL_EPISODES = 20  # 各策略用于评分的市场路径数
+EVAL_SEED_BASE = 1000  # 首个评估随机种子，其余种子依次递增
+RISK_AVERSION = 1e-4  # 持有未售库存的权重，按单位价格方差计
+SCHEDULE_PENALTY = 5e-5  # 偏离均匀节奏参考计划的惩罚权重
 SEED = 314
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### What the settings decide
+# <a id="what-the-settings-decide"></a>
 #
-# `RISK_AVERSION` and `SCHEDULE_PENALTY` are the two that shape the learned
-# policy, and they pull in opposite directions. Risk aversion charges the agent
-# for inventory it still holds, so raising it makes the agent sell earlier and
-# accept more impact. The schedule penalty charges it for departing from an even
-# pace, so raising it pulls the agent back towards TWAP whatever the market is
-# doing. Both are per-step terms in the reward, and both are zero by default in
-# `ExecutionEnv`; the values below are what this notebook chooses.
+# ### 参数设定决定什么
+#
+# `RISK_AVERSION` 和 `SCHEDULE_PENALTY` 是塑造学习策略的两个主要参数，二者作用
+# 相反。风险厌恶项会对智能体持有的剩余仓位收费，因此提高该参数会促使智能体
+# 提前卖出，并接受更高的冲击成本。计划惩罚项会对偏离均匀交易节奏收费，因此
+# 无论市场状况如何，提高该参数都会将智能体拉回 TWAP。这两项都是奖励中的
+# 单步项，在 `ExecutionEnv` 中默认均为零；下方数值为本 Notebook 选定的值。
 
 # %%
 display(
@@ -139,17 +139,17 @@ display(
 )
 
 # %% [markdown]
-# ## 1. What the simulator was fitted to, and what it assumes
+# <a id="1-what-the-simulator-was-fitted-to-and-what-it-assumes"></a>
 #
-# The agent needs a market that reacts to its own trading, which no recorded
-# price series does. The simulator therefore generates paths, and
-# `CryptoMarketCalibrator` sets its parameters from hourly perpetual-futures
-# bars so those paths are not arbitrary.
+# ## 1. 模拟器拟合了什么，又假设了什么
 #
-# Not every parameter is estimated, and the difference matters for what the
-# results can be used to claim. Two are fitted directly, two are proxies whose
-# limitations are worth knowing, and two are assumptions the calibration falls
-# back to.
+# 智能体需要一个会对自身交易作出反应的市场，而记录下来的价格序列无法做到这一点。
+# 因此，模拟器会生成市场路径；`CryptoMarketCalibrator` 根据永续合约小时 bar
+# 设置其参数，使这些路径并非随意生成。
+#
+# 并非所有参数都由数据估计，这一差异关系到结果能够支持哪些主张。其中两个参数
+# 由数据直接拟合，两个是有必要了解其局限性的代理值，另两个则是校准过程采用的
+# 备选假设。
 
 # %%
 calibrator = CryptoMarketCalibrator(CALIBRATION_SYMBOL)
@@ -157,7 +157,9 @@ source_bars = calibrator.load_data()
 cal_params = calibrator.get_execution_env_params()
 
 # %% [markdown]
-# ### The parameters the environment receives
+# <a id="the-parameters-the-environment-receives"></a>
+#
+# ### 环境接收的参数
 
 # %%
 calibration_summary = pl.DataFrame(
@@ -222,35 +224,31 @@ calibration_summary = pl.DataFrame(
 calibration_summary
 
 # %% [markdown]
-# ### Three things to notice before reading any result
+# <a id="three-things-to-notice-before-reading-any-result"></a>
 #
-# **The spread is an upper bound, not a spread.** `estimate_spread_depth` uses
-# the median hourly high-low range as a stand-in for the bid-ask spread, because
-# the hourly bars carry no quotes. The range over an hour is far wider than the
-# quoted spread on a market as liquid as BTC perpetuals, so every strategy here
-# pays a trading cost much larger than a real execution of this size would.
-# Every comparison below is conditional on that spread process: the spread
-# varies from step to step and across regimes, and the three schedules trade
-# different quantities at different steps, so their volume-weighted spread costs
-# are not the same number and a different spread process could order them
-# differently.
+# ### 解读结果前需要注意的三点
 #
-# **"Depth" is traded volume.** The same function uses median hourly volume as a
-# stand-in for the resting size on the book. That is why the stressed value is
-# the larger of the two: volume rises when markets are stressed, while resting
-# depth falls. The simulator therefore makes a stressed regime a wider, deeper
-# market rather than a wider, thinner one, and the participation cap is looser
-# there rather than tighter.
+# **这里使用的价差只是上界，并非真实价差。** 由于小时 bar 不包含报价，
+# `estimate_spread_depth` 使用每小时高低价区间的中位数代替买卖价差。对于 BTC
+# 永续合约这样流动性充裕的市场，小时区间远宽于报价价差，因此本例中每种策略
+# 支付的交易成本都远高于同等规模的真实执行成本。以下所有比较均以这一价差过程
+# 为条件：价差随步数和市场状态变化，而三种计划在不同步数交易的数量也各不相同，
+# 因此它们的成交量加权价差成本并不相等；若价差过程不同，策略排序也可能改变。
 #
-# **The impact coefficients are assumptions.** `estimate_impact` computes the
-# Amihud illiquidity ratio - the average absolute return per dollar traded - and
-# rescales it into an impact coefficient, then clamps the result into a range.
-# For a market this liquid the rescaled estimate falls well below the lower
-# clamp, so the value the environment receives is the clamp itself. Nothing in
-# the impact model below was measured.
+# **“深度”指成交量。** 同一个函数使用每小时成交量的中位数，代替订单簿上的
+# 静态挂单规模。因此，压力状态下取两个数值中较大的一个：市场承压时成交量上升，
+# 而静态深度会下降。结果是，模拟器将压力状态设定为价差更宽、深度更大的市场，
+# 而非价差更宽、深度更浅的市场；参与率上限也更宽松，而非更严格。
+#
+# **冲击系数属于假设。** `estimate_impact` 计算 Amihud 非流动性比率，即每美元
+# 成交额对应的平均绝对收益，再将其缩放为冲击系数，并将结果限制在一个区间内。
+# 对于流动性如此充裕的市场，缩放后的估计值远低于区间下限，因此环境实际使用的
+# 就是下限值。下方冲击模型中的数值均非实测所得。
 
 # %% [markdown]
-# ### What the calibration read
+# <a id="what-the-calibration-read"></a>
+#
+# ### 校准读取的内容
 
 # %%
 display(
@@ -263,55 +261,50 @@ stressed state and the rest to the normal state.
 )
 
 # %% [markdown]
-# ## 2. The execution problem
+# <a id="2-the-execution-problem"></a>
 #
-# **Implementation shortfall** is the cost of an execution measured against the
-# price that was on the screen when the decision was made. That reference price
-# is the **arrival price**. If the arrival price is $P_0$ and share $i$ of the
-# order is filled at $P_i$, the shortfall of a sale is
+# ## 2. 执行问题
+#
+# **实施差额**是以作出决策时屏幕上的价格为基准衡量的执行成本。该参考价格称为
+# **到达价格**。如果到达价格为 $P_0$，订单第 $i$ 股的成交价格为 $P_i$，那么
+# 卖出的实施差额为
 #
 # $$\text{IS} = \sum_i (P_0 - P_i)$$
 #
-# and it is reported here in **basis points** (hundredths of a percent) of the
-# arrival notional $P_0 Q$, so that orders of different sizes are comparable.
+# 本例将其报告为到达名义金额 $P_0 Q$ 的**基点数**（百分之一百分点），以便
+# 比较不同规模的订单。
 #
-# Three things push $P_i$ below $P_0$ on a sale. The **spread**: a seller
-# crosses to the bid, giving up half the quoted spread on every share.
-# **Temporary impact**: pushing a large quantity through the book in one step
-# walks down the available bids, and the size of that effect grows with the
-# **participation rate**, the fraction of the available liquidity the order
-# consumes. **Permanent impact**: the market reads the flow as information and
-# the price does not fully recover, so every share sold makes the shares after
-# it cheaper.
+# 卖出时有三种因素会使 $P_i$ 低于 $P_0$。**价差**：卖方主动成交买价，每股都
+# 要让出一半报价价差。**暂时冲击**：一步内大量成交会逐级消耗可用的买盘；这种
+# 影响的大小随**参与率**上升，参与率指订单消耗的可用流动性比例。**永久冲击**：
+# 市场将订单流解读为信息，价格无法完全恢复，因此每卖出一股，之后的成交价格
+# 都会更低。
 #
-# Against those three, waiting has its own cost. Inventory not yet sold is
-# exposed to the price moving on its own, and that exposure is what the
-# risk-aversion term in the reward charges for.
+# 除上述三种成本外，等待也有成本。尚未卖出的仓位会受到价格自行变动的影响，而
+# 奖励中的风险厌恶项正是对这种风险敞口收费。
 
 # %% [markdown]
-# ### The environment
+# <a id="the-environment"></a>
 #
-# `ExecutionEnv` is a Gymnasium environment holding one liquidation. Its
-# observation is six numbers - the fraction of the order still unsold, the
-# fraction of the horizon still available, the current spread, depth, volatility
-# and regime - and its action is a single number in $[0, 1]$ that sets the pace
-# for the step: zero trades at half the even rate, one trades at one and a half
-# times it, subject to a cap at a fixed share of the available depth.
+# ### 环境
 #
-# The action is a pace multiplier rather than a quantity so that no policy can
-# dump the whole order in one step, which would make the comparison a
-# comparison of two very different problems. The one exception is the final
-# step, which sells the entire remainder and ignores the participation cap:
-# the order must complete, so a policy that postpones pays for the postponement
-# there. That is what makes postponement measurable rather than free, and
-# section 7 measures it.
+# `ExecutionEnv` 是一个 Gymnasium 环境，每次处理一笔清仓订单。观测包含六个数值：
+# 订单未售出的比例、剩余执行区间的比例、当前价差、深度、波动率和市场状态。行动
+# 是 $[0, 1]$ 内的一个数值，用于设定本步节奏：取 0 时的交易速度为均匀节奏的一半，
+# 取 1 时为其 1.5 倍，但交易量受限于可用深度的固定比例。
+#
+# 行动是节奏乘数，而非交易数量，以确保任何策略都不能在一步内卖出全部订单；否则，
+# 比较的将是两个截然不同的问题。唯一例外是最后一步：此时会卖出全部剩余仓位，
+# 并忽略参与率上限。订单必须完成，因此拖延交易的策略会在最后一步付出代价。这使
+# 拖延变得可衡量，而非没有成本；第 7 节会对此进行衡量。
 
 # %% [markdown]
-# ### One market path the agent has to trade
+# <a id="one-market-path-the-agent-has-to-trade"></a>
 #
-# Before any strategy runs, this is what a single episode looks like: the mid
-# price the order is sold into, and the liquidity available at each step, with
-# the stressed steps shaded.
+# ### 智能体需要交易的一条市场路径
+#
+# 任何策略运行前，先查看一个回合的市场路径：订单执行时的中间价、每步可用流动性，
+# 以及以阴影标出的压力时段。
 
 # %%
 sample_env = ExecutionEnv(
@@ -375,9 +368,9 @@ fig.add_trace(
     secondary_y=True,
 )
 
-# The rectangles go on after the traces and below them: Plotly's default
-# `exclude_empty_subplots=True` drops a shape added to a subplot that holds no
-# trace yet, which silently removed the shading this figure's title promises.
+# 矩形阴影要在轨迹之后添加，并放在轨迹下方：Plotly 默认的
+# `exclude_empty_subplots=True` 会丢弃尚无轨迹的子图中的形状，因此先前会悄然
+# 移除图题所承诺的阴影区域。
 for stressed_step in sample_path.filter(pl.col("regime") == 1)["step"]:
     for panel in (1, 2):
         fig.add_vrect(
@@ -405,25 +398,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Two fixed schedules to compare against
+# <a id="3-two-fixed-schedules-to-compare-against"></a>
 #
-# A learned policy is only interesting against something. The two benchmarks
-# below bracket the range of what a schedule can know: TWAP knows nothing about
-# the market, and the Almgren-Chriss schedule used here knows more than a live
-# trader could.
+# ## 3. 两种固定计划作为比较基准
+#
+# 只有与其他方案比较，学习策略才有参考价值。下方两个基准代表执行计划可能掌握
+# 信息的两端：TWAP 对市场一无所知；而本例使用的 Almgren-Chriss 计划掌握的信息
+# 超出了实时交易者可能获得的范围。
 
 # %% [markdown]
 # ### TWAP
 #
-# **TWAP** - time-weighted average price - sells the same quantity at every
-# step. It is the schedule that minimises impact for a given horizon when
-# nothing is known about how liquidity or volatility will vary, and it is the
-# benchmark almost every execution desk reports against.
+# **TWAP**（时间加权平均价格）在每一步卖出相同数量。在不知道流动性或波动率会
+# 如何变化时，这是给定执行区间内可用的最低冲击计划，也是几乎所有执行交易台都会
+# 报告的基准。
 
 
 # %%
 def summarize_execution(env: ExecutionEnv) -> dict:
-    """Shortfall of a completed episode, in dollars and in basis points of arrival notional."""
+    """返回完整回合的实施差额，单位为美元及到达名义金额的基点数。"""
     return {
         "total_shortfall": env.total_cost,
         "shortfall_bps": env.total_cost / (env.arrival_price * env.total_shares) * 10_000,
@@ -432,7 +425,7 @@ def summarize_execution(env: ExecutionEnv) -> dict:
 
 
 def twap_execution(env: ExecutionEnv, reset_seed: int | None = None) -> dict:
-    """Sell an equal quantity at every step."""
+    """在每一步卖出相同数量。"""
     env.reset(seed=reset_seed)
     shares_per_step = env.total_shares / env.horizon
     done = False
@@ -449,27 +442,25 @@ def twap_execution(env: ExecutionEnv, reset_seed: int | None = None) -> dict:
 
 
 # %% [markdown]
-# ### The Almgren-Chriss schedule
+# <a id="the-almgren-chriss-schedule"></a>
 #
-# Almgren and Chriss derive the schedule that minimises the sum of expected
-# impact cost and a risk-aversion-weighted variance of the shortfall. Under
-# linear impact the solution is a static schedule whose remaining inventory
-# decays as a hyperbolic sine,
+# ### Almgren-Chriss 计划
+#
+# Almgren 和 Chriss 推导出一种执行计划，使预期冲击成本与由风险厌恶加权的差额
+# 方差之和最小。在冲击呈线性的假设下，解是一个静态计划，剩余仓位按双曲正弦
+# 函数衰减：
 #
 # $$q_t = Q \, \frac{\sinh\!\big(\kappa (T - t)\big)}{\sinh(\kappa T)},
 # \qquad \kappa^2 = \frac{\lambda \sigma^2}{\eta}$$
 #
-# where $Q$ is the order size, $T$ the horizon, $\lambda$ the risk aversion,
-# $\sigma$ the price volatility and $\eta$ the temporary-impact coefficient.
-# Raising $\lambda$ or $\sigma$ raises $\kappa$ and front-loads the schedule;
-# as $\kappa \to 0$ the schedule flattens into TWAP.
+# 其中，$Q$ 为订单规模，$T$ 为执行区间，$\lambda$ 为风险厌恶系数，$\sigma$ 为
+# 价格波动率，$\eta$ 为暂时冲击系数。提高 $\lambda$ 或 $\sigma$ 会增大 $\kappa$，
+# 使计划前置；当 $\kappa \to 0$ 时，计划趋于均匀执行的 TWAP。
 #
-# **This benchmark is an oracle.** Computing $\kappa$ needs $\sigma$ and $\eta$,
-# and the implementation below takes them from the average volatility and depth
-# **over the whole episode**, which is information no trader has at the start.
-# Neither TWAP nor PPO receives it. The schedule is therefore a reference point
-# for how much a perfectly informed static plan can do, not a competitor an
-# online policy can be said to have improved on.
+# **这一基准拥有预知信息。** 计算 $\kappa$ 需要 $\sigma$ 和 $\eta$；下方实现从
+# **整个回合**的平均波动率和深度中获取这两项参数，交易者在起始时并不知道这些
+# 信息。TWAP 和 PPO 均未获得这些信息。因此，该计划用于参照完全知情的静态方案
+# 能做到什么程度，而不能据此声称在线策略胜过了它。
 
 
 # %%
@@ -481,7 +472,7 @@ def discrete_almgren_chriss_schedule(
     gamma: float,
     risk_aversion: float,
 ) -> np.ndarray:
-    """Per-step share quantities of the discrete Almgren-Chriss trajectory."""
+    """返回离散 Almgren-Chriss 轨迹中每一步的股票数量。"""
     if horizon <= 0:
         return np.array([], dtype=int)
 
@@ -500,8 +491,8 @@ def discrete_almgren_chriss_schedule(
                 total_shares * np.sinh(kappa * (horizon - time_grid)) / np.sinh(kappa * horizon)
             )
 
-    # Round to whole shares, then hand the rounding remainder to the steps with
-    # the largest fractional part so the schedule still sums to the order size.
+    # 先将每步数量取整为整股，再将取整产生的余数分配给小数部分最大的步骤，确保
+    # 计划总量仍等于订单数量。
     float_trades = np.maximum(remaining_path[:-1] - remaining_path[1:], 0.0)
     trades = np.floor(float_trades).astype(int)
     remainder = total_shares - int(trades.sum())
@@ -514,7 +505,7 @@ def discrete_almgren_chriss_schedule(
 
 # %%
 def almgren_chriss_execution(env: ExecutionEnv, reset_seed: int | None = None) -> dict:
-    """Follow the static Almgren-Chriss schedule computed from whole-episode statistics."""
+    """按照根据整个回合统计量计算出的静态 Almgren-Chriss 计划执行。"""
     env.reset(seed=reset_seed)
 
     sigma_price = env.arrival_price * np.mean([state.volatility for state in env.market_path])
@@ -545,19 +536,19 @@ def almgren_chriss_execution(env: ExecutionEnv, reset_seed: int | None = None) -
 
 
 # %% [markdown]
-# ## 4. Train the PPO agent
+# <a id="4-train-the-ppo-agent"></a>
 #
-# PPO holds an explicit policy over the pacing action and improves it with a
-# policy-gradient step, clipping any update that would move the action
-# distribution far from the one that collected the data. The entropy bonus
-# `ent_coef` keeps the policy from collapsing onto a single pace early, which on
-# this environment is the usual failure: an agent that discovers TWAP quickly
-# has little incentive to explore away from it.
+# ## 4. 训练 PPO 智能体
+#
+# PPO 为节奏行动维护一个显式策略，并通过策略梯度步骤改进该策略；如果某次更新会
+# 使行动分布大幅偏离采集数据时所用的分布，更新便会受到裁剪。熵奖励 `ent_coef`
+# 可防止策略过早收敛到单一节奏。在此环境中，常见的失败模式是智能体很快发现
+# TWAP，之后便缺乏离开 TWAP 继续探索的动力。
 
 
 # %%
 def make_env(seed: int):
-    """Factory returning a calibrated execution environment with this notebook's reward weights."""
+    """返回经校准的执行环境工厂，并采用本 Notebook 设定的奖励权重。"""
 
     def _init():
         return ExecutionEnv(
@@ -572,8 +563,8 @@ def make_env(seed: int):
     return _init
 
 
-# The policy is a small MLP; on networks this size the cost of moving a batch to a
-# GPU exceeds the cost of the arithmetic, so CPU is the faster device.
+# 策略采用小型 MLP。对于这种规模的网络，将一批数据传到 GPU 的成本高于计算本身，
+# 因此 CPU 运行更快。
 model = PPO(
     "MlpPolicy",
     DummyVecEnv([make_env(seed=SEED)]),
@@ -597,7 +588,7 @@ print("Training complete")
 
 # %%
 def ppo_execution(env: ExecutionEnv, reset_seed: int | None = None) -> dict:
-    """Execute with the trained PPO policy, acting greedily on its own observation."""
+    """使用训练好的 PPO 策略执行，并根据自身观测采取贪心行动。"""
     obs, _ = env.reset(seed=reset_seed)
     done = False
 
@@ -610,18 +601,18 @@ def ppo_execution(env: ExecutionEnv, reset_seed: int | None = None) -> dict:
 
 
 # %% [markdown]
-# ## 5. Evaluate the three strategies on the same paths
+# <a id="5-evaluate-the-three-strategies-on-the-same-paths"></a>
 #
-# Every strategy is run on the same list of episode seeds, and a fresh
-# environment is constructed for each so nothing carries over between them.
-# Because a seed fixes the whole market path, a difference between two
-# strategies on the same seed is a difference between the schedules and not
-# between the markets they happened to face.
+# ## 5. 在相同路径上评估三种策略
+#
+# 所有策略都使用同一组回合随机种子运行，并为每种策略构造新的环境，避免状态在
+# 它们之间延续。由于种子固定了整条市场路径，同一种子下两种策略之间的差异来自
+# 执行计划本身，而非它们碰巧遇到的市场不同。
 
 
 # %%
 def episode_diagnostics(env: ExecutionEnv, result: dict) -> dict:
-    """Cost of one episode, plus where in the horizon the schedule put its volume."""
+    """返回一个回合的成本及执行计划在执行区间内的成交量分布。"""
     history = result["history"]
     final_quarter_cutoff = max(env.horizon - env.horizon // 4, 0)
     final_quarter_volume = sum(
@@ -636,7 +627,7 @@ def episode_diagnostics(env: ExecutionEnv, result: dict) -> dict:
 
 
 def evaluate_strategy(strategy_name: str, strategy_fn) -> tuple[dict, list[dict]]:
-    """Run one strategy over every evaluation seed and collect its per-episode diagnostics."""
+    """对每个评估随机种子运行一种策略，并收集逐回合诊断结果。"""
     diagnostics, all_paths = [], []
     for i in range(EVAL_EPISODES):
         episode_seed = EVAL_SEED_BASE + i
@@ -691,13 +682,13 @@ for name, fn in STRATEGIES.items():
     )
 
 # %% [markdown]
-# ## 6. The schedules side by side
+# <a id="6-the-schedules-side-by-side"></a>
 #
-# Averaging over the evaluation episodes step by step shows the shape of each
-# schedule. The band on the top panel is the tenth to ninetieth percentile of
-# the per-episode execution rate, which is where a state-responsive policy
-# separates from a static one: a fixed schedule trades the same quantity
-# whatever the market does, so its band is narrow by construction.
+# ## 6. 并列比较执行计划
+#
+# 逐步计算评估回合的平均值，可以看到每种执行计划的形状。上方图中的带状区域表示
+# 每回合执行速度的第 10 至第 90 百分位数。状态响应策略与静态策略的区别在此可见：
+# 固定计划无论市场如何变化，交易数量都相同，因此其带状范围自然很窄。
 
 # %%
 evaluation_df = pl.DataFrame(evaluation_paths).with_columns(
@@ -718,7 +709,7 @@ trajectory_stats = (
 
 # %%
 def add_execution_rate_band(fig, strategy_df: pl.DataFrame, name: str, color: str) -> None:
-    """Shade the tenth-to-ninetieth-percentile execution rate for one strategy."""
+    """为一种策略的第 10 至第 90 百分位执行速度添加阴影区域。"""
     steps = strategy_df["step"].to_list()
     fig.add_trace(
         go.Scatter(
@@ -822,13 +813,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Cost, and where in the horizon it was incurred
+# <a id="7-cost-and-where-in-the-horizon-it-was-incurred"></a>
 #
-# The two figures below are the ones the conclusions rest on. The first is the
-# distribution of per-episode cost, which decides whether a difference between
-# two averages is worth reading at all. The second is where each schedule put
-# its volume, which decides whether a low average cost was earned or borrowed
-# from the end of the horizon.
+# ## 7. 成本及其在执行区间中的分布
+#
+# 下方两幅图是结论所依据的主要结果。第一幅图展示每回合成本的分布，据此判断
+# 两个平均值之间的差异是否值得解读。第二幅图展示各计划的成交量分布位置，据此
+# 判断低平均成本是通过执行获得的，还是从执行区间末端“借”来的。
 
 # %%
 fig = go.Figure()
@@ -856,15 +847,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Where the volume sits
+# <a id="where-the-volume-sits"></a>
 #
-# A schedule that leaves inventory for the end must trade it at whatever the
-# book charges then, and the final step ignores the participation cap. Two
-# shares measure the exposure: the fraction of the order traded in the final
-# quarter of the horizon, and the fraction traded on the last step alone. An
-# even schedule puts a quarter of the order in the final quarter and one
-# sixtieth of it on the last step, which is the reference to read these
-# against.
+# ### 成交量分布在哪里
+#
+# 将仓位留到最后的计划，必须按当时订单簿上的价格成交；而且最后一步不受参与率
+# 上限约束。用两个占比衡量这种风险敞口：在执行区间最后四分之一中成交的订单
+# 比例，以及仅在最后一步成交的比例。均匀执行计划会在最后四分之一成交四分之一
+# 的订单，并在最后一步成交六十分之一。解读其他计划时可将此作为参照。
 
 # %%
 fig = go.Figure()
@@ -898,7 +888,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Summary
+# <a id="8-summary"></a>
+#
+# ## 8. 小结
 
 # %%
 pl.DataFrame(
@@ -917,7 +909,9 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 9. Key takeaways
+# <a id="9-key-takeaways"></a>
+#
+# ## 9. 主要结论
 
 # %%
 even_final_quarter = 100 * (EXECUTION_HORIZON // 4) / EXECUTION_HORIZON
@@ -927,11 +921,11 @@ shortfall_by_strategy = {name: r["shortfall_bps"] for name, r in results.items()
 
 
 def comparison_row(reference: str, other: str, values: dict, unit: str) -> str:
-    """One line comparing two arms, with the paired and unpaired standard errors side by side.
+    """比较两种策略分组的一行结果，并列给出配对和非配对标准误。
 
-    Pairing changes the variance of a difference by minus twice the covariance, so it narrows
-    the interval only when the two arms move together. Reporting both, with the correlation,
-    lets the reader see which of the two applies rather than take it on trust.
+    配对会使差值方差改变负两倍协方差，因此只有两组结果同向变动时，置信区间才会
+    收窄。将相关系数和两种标准误一并报告，读者便能判断适用哪一种，而不必盲目
+    相信结果。
     """
     a, b = values[reference], values[other]
     difference = a - b

@@ -14,60 +14,51 @@
 # ---
 
 # %% [markdown]
-# # Bull vs Bear Debate
+# <a id="bull-vs-bear-debate"></a>
 #
-# **Docker image**: `ml4t`
+# # 多头与空头辩论
 #
-# A panel that disagrees is more useful than a panel that agrees, and averaging it throws the
-# disagreement away. **Adversarial debate** is one way to spend it instead: assign one model
-# the strongest case for yes and another the strongest case for no, show each the other's
-# argument, and watch what happens to the distance between them over a few rounds.
+# **Docker 镜像**：`ml4t`
 #
-# The distance is the whole output. If it closes, each side had evidence the other had not
-# weighed and the debate produced something the average could not. If it stays open, both sides
-# read the same evidence and reached opposite conclusions, and the midpoint reports how wide
-# the disagreement is rather than a sharper forecast. Those two cases look identical in a single
-# blended number, which is why this notebook draws the trajectory before it computes one.
+# 存在分歧的面板比意见一致的面板更有用，而直接求均值会抹去分歧。**对抗式辩论**可以利用这种分歧：
+# 让一个模型为“是”给出最有力的论据，让另一个模型为“否”给出最有力的论据，将双方论点交给对方，
+# 并观察几轮后两者的差距如何变化。
 #
-# A gap that closes is still only a gap that closed. The two sides may have exchanged evidence,
-# one may have been talked out of a correct position, or both may share the same error. The
-# transcript and the sources are what distinguish those; the trajectory on its own cannot, and
-# neither establishes that debating beats averaging.
+# 差距本身就是全部输出。如果差距缩小，说明双方掌握了对方没有考虑的证据，辩论带来了均值无法提供的
+# 信息。如果差距没有缩小，说明双方阅读了相同证据却得出相反结论，此时中点反映的是分歧范围，而非更
+# 精确的预测。单一混合数值会让这两种情况看起来一模一样，因此本 Notebook 会先绘制变化轨迹，再计算
+# 混合值。
 #
-# **Learning Objectives**:
-# - Run a multi-round debate in which each side argues against the other's previous position
-# - Stop the debate when the two sides come within a stated distance of each other, rather than
-#   after a fixed number of rounds
-# - Read the gap trajectory to tell a debate that moved something from one that did not
-# - Fold a debate midpoint back into an aggregate under a stated weight, and say what that
-#   weight is a claim about
-# - Decide whether a debate was worth running, from the panel's disagreement and the gap, not
-#   from the movement of a blend that moves by construction
-# - State what a claim that debate improves a forecast would require: resolved outcomes and
-#   matched runs with and without it, neither of which this notebook has
+# 差距缩小，本身只说明差距缩小了。双方可能交换了证据，也可能其中一方被说服而放弃正确立场，或双方
+# 共享同一个错误。只有转录记录和来源才能区分这些情况；轨迹本身做不到，也不能证明辩论胜过求平均。
 #
-# **Book Reference**: Chapter 24, Section 24.7 (Multi-Agent Forecasting Systems -
-# Debate Pattern)
+# **学习目标**：
+# - 运行多轮辩论，让双方针对对方上一轮的立场进行回应。
+# - 当双方差距达到规定范围时停止辩论，而不是固定运行若干轮。
+# - 阅读差距轨迹，判断辩论是否产生了变化。
+# - 按明确的权重将辩论中点并入聚合结果，并说明该权重体现了什么假设。
+# - 根据面板分歧和差距判断辩论是否值得运行，而不是看必然会发生变化的混合值。
+# - 说明要证明辩论能够改善预测，需要哪些证据：已解决结果，以及有辩论和无辩论的匹配运行；本
+#   Notebook 两者都不具备。
 #
-# **Prerequisites**: [`04_research_agent`](04_research_agent.ipynb) (the agent),
-# [`05_aggregation_math`](05_aggregation_math.ipynb) (aggregation),
-# [`06_multi_agent_research`](06_multi_agent_research.ipynb) (running a panel).
+# **书中对应内容**：第 24 章第 24.7 节（多智能体预测系统——辩论模式）
 #
-# **The question, and why it is not the one used in 06.** This notebook forecasts
-# `CHAPTER_CONTESTED_QUESTION`, *"Will the Federal Reserve hike rates in 2026?"*, where credible
-# evidence points both ways and the research agents consequently spread out.
-# [`06_multi_agent_research`](06_multi_agent_research.ipynb) used `CHAPTER_CLEAR_QUESTION`, where
-# the evidence points one way and the agents landed close together. The agents are identical
-# across the two notebooks; the question is what differs, and a panel that agrees gives debate
-# nothing to work on.
+# **前置条件**：[`04_research_agent`](04_research_agent.ipynb)（智能体）、
+# [`05_aggregation_math`](05_aggregation_math.ipynb)（聚合）、
+# [`06_multi_agent_research`](06_multi_agent_research.ipynb)（运行预测面板）。
 #
-# As in 06, the numbers come from one live capture replayed by default, so the table, the
-# transcript and the figure are the same on every machine; the setup cell reports which
-# provider made it and when. `RUN_LIVE = True` with `ANTHROPIC_API_KEY` and `TAVILY_API_KEY`
-# debates a current question instead and will not reproduce these values.
+# **本例的问题，以及为什么它不同于 Notebook 06 中的问题。** 本 Notebook 对
+# `CHAPTER_CONTESTED_QUESTION` 进行预测：*“美联储会在 2026 年加息吗？”*。对此问题，可信证据指向
+# 两种可能，因此研究智能体给出了不同预测。 [`06_multi_agent_research`](06_multi_agent_research.ipynb)
+# 使用的是 `CHAPTER_CLEAR_QUESTION`，证据指向同一方向，各智能体的预测也较为接近。两个 Notebook
+# 中的智能体完全相同，区别只在问题；意见一致的面板没有可供辩论处理的分歧。
+#
+# 与 Notebook 06 相同，这些数值来自一次实时捕获，默认进行重放，因此表格、转录文本和图形在每台机器
+# 上都相同；设置单元会报告所用提供方和捕获时间。设置 `RUN_LIVE = True` 并配置 `ANTHROPIC_API_KEY`
+# 和 `TAVILY_API_KEY` 后，则会改为辩论当前问题，结果不会复现这些数值。
 
 # %%
-"""Bull vs Bear Debate - adversarial stress-testing of forecasts."""
+"""多头与空头辩论：对预测进行对抗式压力测试。"""
 
 import sys
 
@@ -97,34 +88,32 @@ from agent_tools import create_search_client
 from utils.style import show_with_alt
 
 # %% tags=["parameters"]
-# RUN_LIVE=False (the default) replays the pinned 2026-06-09 trace named below:
-# the notebook reloads that saved run and makes no API calls. Set RUN_LIVE=True
-# (with API keys) to debate a current question live; that path produces different
-# numbers.
+# 默认的 RUN_LIVE=False 会重放下方指定的 2026-06-09 固定轨迹：Notebook 重新加载已保存的运行记录，
+# 不发起 API 调用。若要实时辩论当前问题，请将 RUN_LIVE 设为 True（并配置 API 密钥）；该路径会生成
+# 不同数值。
 RUN_LIVE = False
 PINNED_TRACE = "07_adversarial_debate_20260609T141631Z_cf1ad76cf379.json"
 
-# Empty string auto-detects a provider (see NB06's note); the captured run used
-# claude-sonnet-4. LLM_PROVIDER="mock" is a CI smoke-test only (live path).
+# 留空时会自动检测提供方（参见 NB06 的说明）；捕获记录使用了 claude-sonnet-4。
+# LLM_PROVIDER="mock" 仅用于 CI 冒烟测试（实时路径）。
 LLM_PROVIDER = ""
 N_AGENTS = 3
 DEBATE_ROUNDS = 3
 CONSENSUS_THRESHOLD = 0.05
 MAX_STEPS = 5
 
-# How much of the debate midpoint the final forecast takes. Declared here rather
-# than written into the blend because it is a convention, not a fitted value, and
-# a reader changing it is the point: 0.3 keeps the aggregate of three independent
-# research runs in charge of a number the debate adjusts.
+# 最终预测采纳辩论中点的比例。将它在此处声明，而不是直接写入混合公式，因为它是一项约定，并非拟合
+# 得出的数值；读者可以修改它，这正是设计目的：0.3 使三次独立研究运行得到的聚合结果仍然占主导，
+# 辩论只对其进行调整。
 DEBATE_WEIGHT = 0.3
 
 # %% [markdown]
-# ## Debate Prompts: Bull
+# <a id="debate-prompts-bull"></a>
 #
-# The bull argues for a higher probability of YES. In round 1, `{bear_section}`
-# is empty and the bull argues without seeing the bear's position. In
-# subsequent rounds, the placeholder carries the bear's previous argument
-# and the bull must directly address it.
+# ## 辩论提示词：多头
+#
+# 多头方主张提高“是”的概率。第一轮中，`{bear_section}` 为空，多头方看不到空头立场并独立论证。
+# 后续轮次中，该占位符会包含空头方上一轮论点，多头方必须直接回应。
 
 # %%
 BULL_PROMPT_TEMPLATE = """\
@@ -148,11 +137,12 @@ Output JSON only:
 
 
 # %% [markdown]
-# ## Debate Prompts: Bear
+# <a id="debate-prompts-bear"></a>
 #
-# The bear argues for a lower probability of YES. The bull's argument and
-# probability are inserted into the template every round, so the bear is
-# always responding to the most recent bull position.
+# ## 辩论提示词：空头
+#
+# 空头方主张降低“是”的概率。每一轮都会将多头方的论点和概率插入模板，因此空头方始终回应多头方
+# 的最新立场。
 
 # %%
 BEAR_PROMPT_TEMPLATE = """\
@@ -179,11 +169,12 @@ Output JSON only:
 {{"argument": "Your strongest case for a lower probability of YES", "p_yes": 0.XX, "key_evidence": ["evidence point 1", "evidence point 2", "evidence point 3"]}}"""
 
 # %% [markdown]
-# ## Single-round driver
+# <a id="single-round-driver"></a>
 #
-# Pulling one round's bull→bear→consensus-check into its own function keeps
-# the DebateAgent class small. The driver issues two LLM calls, parses
-# both, and returns a `DebateRound` plus the round's token usage.
+# ## 单轮辩论驱动函数
+#
+# 将每轮的“多头发言→空头回应→检查共识”提取为独立函数，可以让 DebateAgent 类保持精简。驱动函数
+# 会发出两次 LLM 调用、分别解析，并返回一个 `DebateRound` 及该轮 token 用量。
 
 
 # %%
@@ -198,7 +189,7 @@ def _run_debate_round(
     consensus_threshold: float,
     artifact: DebateArtifact,
 ) -> tuple[DebateRound, TokenUsage]:
-    """Run one bull→bear round. Returns (DebateRound, round_token_usage)."""
+    """运行一轮多头—空头辩论。返回 (DebateRound, round_token_usage)。"""
     round_tokens = TokenUsage()
 
     bear_section = ""
@@ -264,16 +255,17 @@ def _run_debate_round(
 
 
 # %% [markdown]
-# ## The DebateAgent Class
+# <a id="the-debateagent-class"></a>
 #
-# Multi-round bull/bear debate. The class owns the LLM, the round budget,
-# and the consensus threshold; `run()` walks the rounds via the driver
-# above and assembles a `DebateArtifact` with the full transcript.
+# ## DebateAgent 类
+#
+# 执行多轮多头/空头辩论。此类持有 LLM、轮次预算和共识阈值；`run()` 会通过上方驱动函数逐轮运行，
+# 并汇总完整转录文本形成 `DebateArtifact`。
 
 
 # %%
 class DebateAgent:
-    """Structured adversarial debate between bull and bear positions."""
+    """围绕多头和空头立场开展结构化对抗辩论。"""
 
     def __init__(
         self,
@@ -292,7 +284,7 @@ class DebateAgent:
         agent_summaries: str,
         aggregate_p_yes: float,
     ) -> DebateArtifact:
-        """Run the debate. Returns a DebateArtifact with full transcript."""
+        """运行辩论，返回包含完整转录文本的 DebateArtifact。"""
         self.token_usage = TokenUsage()
         self.artifact = DebateArtifact()
         rounds = self.artifact.rounds
@@ -333,12 +325,12 @@ class DebateAgent:
 
 
 # %% [markdown]
-# ## Setup: Run Research Agents
+# <a id="setup-run-research-agents"></a>
 #
-# The research agents from
-# [`06_multi_agent_research`](06_multi_agent_research.ipynb) run first, to establish the
-# baseline estimates the debate stress-tests. This time they run on the pinned contested
-# question, where they are expected to disagree.
+# ## 设置：运行研究智能体
+#
+# 先运行 [`06_multi_agent_research`](06_multi_agent_research.ipynb) 中的研究智能体，建立供辩论进行
+# 压力测试的基线估计。这次会使用固定的争议问题，预计智能体之间会出现分歧。
 
 # %%
 artifacts: list[AgentForecastArtifact] = []
@@ -349,8 +341,7 @@ if RUN_LIVE:
     question = get_chapter_contested_question()
     provider_name = llm.model_name
 
-    # Run N agents, each under its own tracer so the full conversation - every
-    # prompt sent and every raw response - is captured and attributed per agent.
+    # 运行 N 个智能体，每个智能体使用独立轨迹记录器，以便捕获每条提示词和每个原始回复，并按智能体归属。
     agent_tracers = []
     for i in range(N_AGENTS):
         tracer = trace_llm(llm, label=f"agent_{i}")
@@ -358,7 +349,7 @@ if RUN_LIVE:
         artifacts.append(agent.run(question, market_price=None))
         agent_tracers.append(tracer)
 else:
-    # Replay: reload the pinned trace and rehydrate the agent panel and debate.
+    # 重放：重新加载固定轨迹，并恢复智能体面板和辩论。
     pinned_run = RunTrace.load(TRACES_DIR / PINNED_TRACE)
     question = pinned_run.question_obj()
     provider_name = pinned_run.provider
@@ -389,30 +380,29 @@ for a in artifacts:
 print(f"\nAggregate (Neyman ρ=0.3): {aggregate.extremized_probability:.2f}")
 
 # %% [markdown]
-# ### Where the agents started
+# <a id="where-the-agents-started"></a>
 #
-# Before any argument, here is each research agent's full captured run: every query, the
-# documents it retrieved, and its untruncated rationale, rendered by the same `show_agents`
-# helper used in [`06_multi_agent_research`](06_multi_agent_research.ipynb). The agents enter
-# this debate already disagreeing, and the timelines say which evidence pulled each one where.
+# ### 智能体的起始立场
+#
+# 辩论开始前，先展示每个研究智能体的完整捕获运行：每条查询、检索到的文档和未经截断的理由。这里
+# 使用与 [`06_multi_agent_research`](06_multi_agent_research.ipynb) 相同的 `show_agents` 辅助函数。
+# 各智能体带着已有分歧进入辩论，时间线会展示哪些证据使它们形成各自立场。
 
 # %%
 print(show_agents(artifacts))
 
 # %% [markdown]
-# ## Running the Debate
+# <a id="running-the-debate"></a>
 #
-# The `DebateAgent` makes real LLM calls for each round. The bull and bear
-# prompts include the agent summaries so both sides argue from the same
-# evidence base.
+# ## 运行辩论
 #
-# Both debaters are anchored on the research panel's aggregate, which the cell below reads off
-# the `AggregationResult`. That field is `None` when there was nothing to aggregate, and the
-# fallback to the plain mean is meant for exactly that case. Testing it with `or` would also
-# fall through on a probability of zero, which is a different thing entirely: `neyman_extremize`
-# cannot return one today, because it clamps just inside the unit interval, but that is a
-# property of one clamp rather than of the field. Testing against `None` says what is meant
-# whatever the clamp does next.
+# `DebateAgent` 每轮都会发起真实 LLM 调用。多头和空头提示词都包含智能体摘要，以确保双方从相同的
+# 证据基础开始论证。
+#
+# 双方辩手都以研究面板的聚合结果为参照，下方单元会从 `AggregationResult` 中读取该值。没有可聚合内容
+# 时该字段为 `None`，此时应回退到普通均值。若用 `or` 判断，概率为零时也会触发回退，这是完全不同的
+# 情况：`neyman_extremize` 目前不会返回零，因为它会将结果截断在单位区间内侧，但那是截断逻辑的
+# 属性，而非字段本身的属性。显式检查 `None` 才能准确表达意图，不受后续截断逻辑变化影响。
 
 # %%
 agg_p = aggregate.extremized_probability or aggregate.raw_probability
@@ -448,7 +438,7 @@ if RUN_LIVE:
         raise RuntimeError(f"Debate failed: {exc}. Inspect {failed_path}") from exc
     debate_tokens = debate.token_usage.total_tokens
 else:
-    # Replay: the saved debate transcript drives every cell below.
+    # 重放：下方所有单元都由已保存的辩论转录文本驱动。
     result = pinned_run.debate_obj()
     debate_tokens = result.token_usage.total_tokens
 
@@ -459,7 +449,9 @@ print(f"Bear final: {result.bear_final_probability:.2f}")
 print(f"Debate tokens: {debate_tokens:,}")
 
 # %% [markdown]
-# ## Round-by-Round Analysis
+# <a id="round-by-round-analysis"></a>
+#
+# ## 逐轮分析
 
 # %%
 rounds_df = pl.DataFrame(
@@ -477,22 +469,20 @@ rounds_df = pl.DataFrame(
 rounds_df
 
 # %% [markdown]
-# The table gives the shape of the debate and the transcript below gives its substance.
-# `show_debate_transcript` prints each round in full: both sides' complete arguments and the
-# key evidence they cited, with nothing truncated. The table says whether the gap stayed open;
-# only the transcript says what reasoning each side used to hold its ground. It is the debate
-# counterpart to the panel's per-agent timelines.
+# 表格展示辩论的轮廓，下方转录文本展示具体内容。`show_debate_transcript` 会完整打印每一轮双方的
+# 论据及引用的关键证据，不作截断。表格只说明差距是否仍然存在；只有转录文本会说明双方各自依据什么
+# 推理坚持立场。它相当于面板中的单智能体时间线。
 
 # %%
 print(show_debate_transcript(result))
 
 # %% [markdown]
-# ## The Gap Across Rounds
+# <a id="the-gap-across-rounds"></a>
 #
-# One figure answers the question the whole notebook is about: does adversarial pressure close
-# the distance between the two sides, or does it leave them where they started? The shaded band
-# is the disagreement itself, and the dotted line is the aggregate the research agents reached
-# before either debater said anything.
+# ## 各轮之间的差距
+#
+# 一张图就能回答本 Notebook 的核心问题：对抗压力会缩小双方距离，还是让它们停留在原处？阴影带表示
+# 分歧本身；点线表示任何一方发言前，研究智能体得到的聚合结果。
 
 # %%
 if len(result.rounds) >= 2:
@@ -530,41 +520,36 @@ if len(result.rounds) >= 2:
     )
 
 # %% [markdown]
-# A closing gap is the productive case: each side gives ground on the other's strongest point,
-# and the final midpoint carries a reconciliation that averaging the research agents could not
-# have produced. A gap that stays the same width means nothing was reconciled, whether or not
-# both sides moved - they can drift together, which shifts the midpoint while leaving the
-# disagreement exactly as wide as it was.
+# 差距缩小是有成果的情况：双方在对方最有力的论点上让步，最终中点体现了研究智能体求平均无法得到的
+# 调和结果。若差距宽度保持不变，就说明没有达成调和，无论双方是否都发生了移动——它们可以一同漂移，
+# 使中点改变，却让分歧范围保持原样。
 #
-# So the midpoint on its own says nothing about how much the two sides disagree. A pair of
-# forecasts far apart and a pair close together have the same midpoint whenever they are
-# centred on the same point. Disagreement is the gap, which is what the shaded band draws, and
-# a midpoint reported without it hides how much of the question is unsettled.
+# 因此，单独看中点无法说明双方分歧有多大。只要中心位置相同，一对相距很远的预测和一对彼此接近的
+# 预测就会有相同的中点。分歧体现在差距中，也就是阴影带所表示的内容；若只报告中点，就会掩盖问题
+# 中有多少内容仍未确定。
 
 # %% [markdown]
-# ## Folding the Debate Back In
+# <a id="folding-the-debate-back-in"></a>
 #
-# The debate produces a midpoint. Turning that into a forecast means deciding how much of it
-# to believe relative to the aggregate the research agents produced, and there is no fitted
-# answer to that: `DEBATE_WEIGHT` is a stated convention. It is set low because the aggregate
-# rests on three independent evidence-gathering runs while the midpoint rests on two prompts
-# arguing from summaries of them, so the debate adjusts the aggregate rather than replacing it.
+# ## 将辩论结果纳入预测
 #
-# A number produced this way is only as good as the debate behind it, which is what the next
-# section checks before anyone uses it.
+# 辩论会产生一个中点。将其转换为预测时，需要决定相对于研究智能体的聚合结果应给予多少权重，但这
+# 没有经拟合得出的答案：`DEBATE_WEIGHT` 是一项明确声明的约定。它设得较低，因为聚合结果基于三次
+# 独立证据收集运行，而中点来自基于这些运行摘要的两条提示词，因此辩论只调整聚合结果，而不替代它。
+#
+# 以这种方式生成的数值，质量取决于其背后的辩论；下一节会在使用前检查这一点。
 
 # %% [markdown]
-# **Interpretation**: The plot tracks the bull-bear gap across rounds.
-# Agreement shows convergence within this discussion; it does not establish
-# accuracy, evidence quality, or calibrated confidence. The captured run
-# keeps a wide gap across all three rounds, so no consensus update was reached.
+# **解读**：图中展示了多头与空头差距随轮次的变化。意见一致只表明本次讨论中双方趋于收敛，不能
+# 证明预测准确、证据质量可靠或置信度经过校准。捕获运行中三轮的差距都很大，因此没有达成共识更新。
 
 # %% [markdown]
-# ## Post-Debate Probability
+# <a id="post-debate-probability"></a>
 #
-# The following 70/30 blend is an illustrative aggregation choice applied to this
-# saved debate. It is not the AIA paper's rule and is not used by the repaired
-# capstone, which uses a debate consensus when one is reached.
+# ## 辩论后的概率
+#
+# 下方的 70/30 混合是针对这场已保存辩论采用的示例聚合方法。它不是 AIA 论文中的规则，也没有用于
+# 修复后的综合示例；若综合示例达成共识，则会采用辩论共识。
 
 # %%
 pre_debate = agg_p
@@ -584,11 +569,12 @@ else:
     print("\nNo consensus was reached in this run.")
 
 # %% [markdown]
-# ## Probability changes and debate cost
+# <a id="probability-changes-and-debate-cost"></a>
 #
-# The cell below reports pre-debate disagreement and the shift under our
-# chosen blend. These are descriptive diagnostics. Accuracy and incremental
-# value require resolved outcomes and comparable runs with and without debate.
+# ## 概率变化与辩论成本
+#
+# 下方单元报告辩论前的分歧程度，以及采用所选混合权重后的概率变化。这些是描述性诊断。准确性和增量
+# 价值需要已解决结果，以及有辩论和无辩论的可比运行。
 
 # %%
 agent_range = max(probs) - min(probs)
@@ -605,13 +591,14 @@ else:
     print("→ A small probability shift under this blend")
 
 # %% [markdown]
-# ## Persisting the Full Run Trace
+# <a id="persisting-the-full-run-trace"></a>
 #
-# The same record as the panel notebook keeps, now covering both stages. `RunTrace` bundles
-# the question, the research-agent artifacts, the complete debate transcript, and the raw
-# model conversation for every research and debate call (captured by the per-agent and debate
-# `TracingLLMClient`s) into one JSON record under `forecast_traces/`. Reload it to replay
-# exactly what each debater was shown and how it responded, round by round.
+# ## 持久化完整运行轨迹
+#
+# 这里保存的记录与面板 Notebook 相同，但覆盖了两个阶段。`RunTrace` 会将问题、研究智能体产物、完整
+# 辩论转录文本，以及每次研究和辩论调用的模型原始对话（由各智能体和辩论各自的 `TracingLLMClient`
+# 捕获）打包为 `forecast_traces/` 下的一个 JSON 记录。重新加载后即可逐轮准确重放每个辩手看到的
+# 内容及其回复。
 
 # %%
 if RUN_LIVE:
@@ -639,7 +626,7 @@ if RUN_LIVE:
         f"({run.total_tokens():,} tokens) → {trace_path.relative_to(trace_path.parents[1])}"
     )
 else:
-    # Replay: report the pinned trace we loaded rather than writing a new file.
+    # 重放：报告加载的固定轨迹，而不是写入新文件。
     llm_calls = pinned_run.call_log()
     run = pinned_run
     trace_path = TRACES_DIR / PINNED_TRACE
@@ -649,44 +636,39 @@ else:
     )
 
 # %% [markdown]
-# ## Replaying the Debate Calls
+# <a id="replaying-the-debate-calls"></a>
 #
-# The raw audit view for the debate: every bull and bear prompt, including the opposing
-# side's previous argument that is fed back in each round, next to the untruncated JSON each
-# debater returned. The transcript and the trajectory figure above are both derived from
-# exactly these responses.
+# ## 重放辩论调用
+#
+# 这是辩论的原始审计视图：展示每条多头和空头提示词，包括每轮反馈给对方的上一轮论点，以及辩手返回
+# 的未经截断的 JSON。上方转录文本和变化轨迹图都由这些回复直接生成。
 
 # %%
 debate_calls = [c for c in llm_calls if c.label == "debate"]
 print(replay_llm_calls(debate_calls, content_chars=700))
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Debate is a diagnostic before it is an aggregator.** Whether the gap closes tells you
-#    something the average cannot: closing means the disagreement was informational and one
-#    side had evidence the other had not weighed; holding means the two sides read the same
-#    evidence and drew different conclusions from it. Only the first is a case for updating.
-# 2. **A midpoint that does not move is a result.** Blending an unchanged midpoint into the
-#    aggregate produces a number that looks updated and is not, which is worse than reporting
-#    the aggregate and the open gap side by side.
-# 3. **Adversarial roles are a prompt, not a mechanism.** Both debaters are the same model told
-#    to argue opposite sides from the same evidence, so a narrowing gap is two prompts
-#    converging rather than two analysts persuading each other. It is a cheap stress test and
-#    not an independent second opinion.
-# 4. **Terminate on the gap, not on the round count.** Once the two sides are within the
-#    consensus threshold there is nothing left to argue, and every further round is paid for.
-# 5. **Debate only earns its cost where the panel already disagrees.** Running it on a panel
-#    that agreed spends tokens to confirm the agreement.
+# ## 要点总结
 #
-# **Known limitations of what is built here.** One capture, one question, three rounds: nothing
-# establishes that the gap would behave this way again. The bull and bear see agent summaries
-# rather than the underlying evidence, so neither can check a claim the other makes. The blend
-# weight is a stated convention rather than a fitted parameter, and no scoring anywhere
-# establishes that a blended forecast scores better than the aggregate it adjusts.
+# 1. **辩论首先是诊断工具，其次才是聚合工具。** 差距是否缩小能揭示均值无法表达的信息：差距缩小
+#    表示分歧来自信息差，一方掌握了另一方未考虑的证据；差距维持则表示双方读取相同证据却得出不同
+#    结论。只有前一种情况才支持更新预测。
+# 2. **中点不变本身也是结果。** 将未改变的中点混入聚合结果，会生成一个看似更新、实际并未更新的数值；
+#    这不如并列报告聚合结果和仍然存在的差距。
+# 3. **对抗角色是提示词，而非机制。** 两位辩手是同一个模型，只是被要求依据相同证据为相反立场辩护，
+#    因此差距缩小反映的是两条提示词的收敛，而不是两位分析师互相说服。这是一种低成本压力测试，
+#    不是独立的第二意见。
+# 4. **应根据差距而非轮次数终止。** 双方一旦进入共识阈值，就没有必要继续争论；每多运行一轮都要付费。
+# 5. **只有面板本身存在分歧时，辩论才值得付出成本。** 在意见一致的面板上运行辩论，只是在花 token
+#    确认已有共识。
 #
-# **Next**: [`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb) wires the research,
-# aggregation, debate and supervisor stages into one runnable pipeline.
+# **当前实现的已知局限。** 一次捕获、一个问题、三轮辩论：没有任何证据能证明下一次差距还会如此变化。
+# 多头和空头看到的是智能体摘要，而非底层证据，因此无法核查对方提出的主张。混合权重是声明的约定，
+# 不是拟合参数；也没有任何评分证明混合预测优于其所调整的聚合结果。
 #
-# **Book**: Section 24.7 discusses the debate pattern in the context of Bridgewater's
-# AIA system and prediction market design.
+# **下一步**：[`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb) 将研究、聚合、辩论和监督者
+# 阶段连接成一条可运行的流水线。
+#
+# **书中对应内容**：第 24.7 节结合 Bridgewater 的 AIA 系统和预测市场设计讨论辩论模式。

@@ -14,81 +14,50 @@
 # ---
 
 # %% [markdown]
-# # Safe Model Rollout: a Promotion Gate a Challenger Has to Clear
+# <a id="safe-model-rollout-a-promotion-gate-a-challenger-has-to-clear"></a>
 #
-# **Chapter 26: MLOps and Governance**
-# **Execution environment**: local `uv`, CPU-only
-# **Book Reference**: Chapter 26, Section 26.4
-# **Prerequisites**: Chapter 25 deployment verification and the monitoring workflow from
-# Sections 26.2-26.3.
+# # 安全的模型发布：候选模型必须通过晋级门槛
 #
-# **Learning Objectives**:
-# - Run a candidate model alongside the deployed one without giving it capital, and score the
-#   portfolio it would have held.
-# - Write a promotion rule down as thresholds fixed before the evaluation starts, so the
-#   decision is made by the rule rather than by whoever reads the result.
-# - Check that a candidate is still trading the same kind of book as the model it would
-#   replace, not just earning a better number.
-# - Read a gate that a candidate fails on one criterion and say what would have to change for
-#   it to pass.
+# **第 26 章：MLOps 与治理**
+# **执行环境**：本地 `uv`，仅使用 CPU
+# **书中位置**：第 26 章第 26.4 节
+# **前置条件**：第 25 章的部署验证，以及第 26.2–26.3 节的监控流程。
 #
-# **Shadow mode** runs a candidate model on live data, records the trades it produces, and
-# gives it no money. It is the cheapest evaluation available on data the model has not seen,
-# and it is paid for in time: a shadow window has to be long enough for its statistics to mean
-# something.
+# **学习目标**：
+# - 不投入资金，让候选模型与已部署模型并行运行，并评估候选模型会持有的投资组合。
+# - 将晋级规则写成评估开始前就固定的阈值，使决策由规则作出，而非由查看结果的人决定。
+# - 检查候选模型交易的投资组合是否仍与其将要替换的模型属于同一类型，而非只看它是否取得更好的数字。
+# - 阅读候选模型未通过某项标准的门槛，并指出需要改变什么才能通过。
 #
-# The deployed model here is the case study's ordinary least squares fit and the candidate is a
-# ridge fit from the same grid. Both roles are assigned before any performance number is
-# computed, and both models are read from stored prediction sets, so nothing about this
-# comparison depends on the order the notebook happens to evaluate things in.
+# **影子模式**使用实时数据运行候选模型、记录其生成的交易，但不给它投入资金。这是利用模型未见数据进行评估的最低成本方式；代价是时间：影子窗口必须足够长，统计结果才有意义。
 #
-# The gate below has five criteria and a candidate has to clear all of them. That structure is
-# the lesson: any single criterion can be met by a model that should not be deployed, and a
-# rule with one number in it is a rule that will eventually promote on noise.
+# 此处已部署模型是案例研究中的普通最小二乘拟合，候选模型是同一网格中的 Ridge 拟合。两个角色在计算任何性能数值前就已指定，且两个模型都从已保存的预测集读取，因此该比较不受 Notebook 偶然执行顺序的影响。
+#
+# 下方门槛有五项标准，候选模型必须全部通过。其结构本身就是本例的要点：不应部署的模型也可能满足任何单一标准；只有一个数字的规则最终会因噪声而晋级模型。
 
 # %%
-"""Safe Model Rollout: score a candidate model in shadow mode against a fixed promotion gate."""
+"""安全的模型发布：在固定晋级门槛下以影子模式评估候选模型。"""
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# **What is compared.** `INCUMBENT_CONFIG` and `CANDIDATE_CONFIG` name two configurations from
-# the case study's linear grid by the names the registry stores. A prediction hash is
-# content-addressed and moves whenever the case study is refitted; a configuration name does
-# not, so a notebook that pins a hash stops running the next time anything upstream changes.
+# ## 设置
 #
-# **Over what period.** `HISTORICAL_START` and `HISTORICAL_END` bound the stretch used only to
-# describe the two models before the evaluation begins. `ROLLOUT_START` and `ROLLOUT_END` bound
-# the year the shadow evaluation is drawn from, and `SHADOW_SESSIONS` is how much of it the
-# candidate gets: sixty-three sessions is a quarter, which is short enough that a desk will
-# wait for it and long enough that a Sharpe estimate is not pure noise. The case study's
-# holdout is never read here.
+# **比较对象。** `INCUMBENT_CONFIG` 和 `CANDIDATE_CONFIG` 使用注册表中保存的名称，指定案例研究线性网格中的两个配置。预测哈希按内容寻址，案例研究重新拟合后会变化；配置名称则不会。因此，若 Notebook 固定写入哈希，上游发生任何变化后它就无法继续运行。
 #
-# **What is traded.** `TOP_K` is how many names go in each leg of the long-short book each
-# session. A book of a hundred a side needs at least two hundred names ranked on every session,
-# or the two legs draw from the same assets and every spread falls to near zero; the
-# construction below raises rather than let that happen quietly.
+# **评估时段。** `HISTORICAL_START` 和 `HISTORICAL_END` 界定评估开始前仅用于描述两个模型的历史区间。`ROLLOUT_START` 和 `ROLLOUT_END` 界定影子评估所取的年份，`SHADOW_SESSIONS` 指定候选模型使用其中多少个交易时段：63 个交易时段约为一个季度，短到交易团队愿意等待，长到 Sharpe 估计不完全是噪声。本例不会读取案例研究的留出集。
 #
-# **What promotion requires.** All five thresholds are fixed here, before any of them is
-# evaluated.
+# **交易内容。** `TOP_K` 是每个交易时段多空组合每一侧持有的标的数量。两侧各持有 100 个标的的组合，每个交易时段至少需要 200 个标的参与排序；否则两条交易腿会选到相同资产，所有价差将趋近于零。下方的构建逻辑会对此报错，而不会静默继续。
 #
-# `MIN_SHARPE_IMPROVEMENT` is the smallest gain that counts. It is not zero because a
-# sixty-three-session Sharpe estimate carries a standard error of roughly `sqrt(252/63)`, near
-# 2, so a small positive difference between two models is indistinguishable from noise, and a
-# gate that promotes on any improvement promotes on noise about half the time.
+# **晋级条件。** 五项阈值都在此处固定，先于任何一项的评估。
 #
-# `MIN_OBSERVATION_SESSIONS` is the shortest window the gate will decide on, which stops a
-# candidate being promoted early on a good fortnight.
+# `MIN_SHARPE_IMPROVEMENT` 是可被视为有效的最小改善幅度。它不设为零，因为 63 个交易时段计算出的 Sharpe 估计值标准误约为 `sqrt(252/63)`，接近 2；两个模型之间较小的正向差异无法与噪声区分。凡有改善就晋级的门槛，约有一半时间会因噪声而晋级。
 #
-# `MIN_SIGNAL_CORRELATION` and `MIN_POSITION_AGREEMENT` ask whether the candidate is still the
-# same kind of model. A candidate whose scores are uncorrelated with the incumbent's, or which
-# holds a mostly different book, may be better and is a different strategy: replacing one with
-# the other is a change in what the desk is exposed to, and that is a decision for a person and
-# not for a Sharpe comparison.
+# `MIN_OBSERVATION_SESSIONS` 是门槛作出决策所需的最短窗口，从而避免候选模型仅凭表现良好的两周就提前晋级。
 #
-# `MAX_DRAWDOWN_RATIO` caps how much worse the candidate's worst peak-to-trough loss may be
-# than the incumbent's. A candidate can earn its Sharpe improvement by taking more risk, and
-# this is the criterion that sees it.
+# `MIN_SIGNAL_CORRELATION` 和 `MIN_POSITION_AGREEMENT` 用于判断候选模型是否仍属于同一类模型。如果候选模型的评分与现有模型不相关，或持有的组合大多不同，它可能表现更好，但它属于另一种策略：用它替换现有模型会改变交易团队承担的敞口，这应由人作出决定，而不应只看 Sharpe 比较。
+#
+# `MAX_DRAWDOWN_RATIO` 限定候选模型的最大峰谷回撤可比现有模型差多少。候选模型可能是通过承担更多风险来改善 Sharpe；该标准用于发现这种情况。
 
 # %% tags=["parameters"]
 CASE_STUDY_ID = "us_equities_panel"
@@ -139,18 +108,17 @@ CANDIDATE = f"linear/{CANDIDATE_CONFIG}"
 
 
 # %% [markdown]
-# ## 1. Fix who is deployed and who is applying
+# <a id="1-fix-who-is-deployed-and-who-is-applying"></a>
 #
-# The roles are assigned here, before any statistic is computed, and both are resolved to the
-# exact prediction set the registry holds for that configuration. Assigning the roles first is
-# what makes the rest of the notebook a test: a challenger picked after looking at the numbers
-# is not a challenger, it is a result.
+# ## 1. 固定已部署模型和申请晋级的候选模型
+#
+# 在计算任何统计量前先分配角色，并将两个模型都解析为注册表中该配置对应的确切预测集。先分配角色，才能使 Notebook 后续内容构成真正的检验：看到数值后才挑选的挑战者不再是候选模型，而是已经选出的结果。
 
 
 # %%
 @dataclass(frozen=True)
 class PredictionIdentity:
-    """One configuration's validation predictions, as the registry records them."""
+    """注册表中记录的某个配置的验证预测。"""
 
     config_name: str
     training_hash: str
@@ -158,38 +126,26 @@ class PredictionIdentity:
 
 
 # %% [markdown]
-# The connection is opened read-only, by `mode=ro` on the URI and `PRAGMA query_only` on the
-# connection. Reviewing a candidate reads the case study's result record and must not be able
-# to write to it, and SQLite will enforce that if it is asked to.
+# 通过 URI 中的 `mode=ro` 和连接上的 `PRAGMA query_only` 以只读方式打开数据库。评估候选模型需要读取案例研究结果记录，不应能够写入；SQLite 会按要求强制执行只读限制。
 #
-# What the URI must not add here is `immutable=1`, which promises something else: that the
-# database cannot change while it is open. The registry is what every sweep writes to, and an
-# immutable connection skips locking and ignores the write-ahead log, so it reads whatever the
-# main file held before the most recent writes - a superseded row, or a table that appears not
-# to exist. The one registry the promise does hold for is a downloaded artifact bundle, whose
-# tree `scripts/download_artifacts.py` verifies and then leaves unwritable, and there the flag
-# is also required: a WAL reader has to create the `-shm` sidecar unless it is told the file
-# cannot change. `registry_readonly_uri` decides between the two by asking whether anything can
-# still write to the directory.
+# 此处 URI 不得添加 `immutable=1`，因为它表示另一种保证：数据库在打开期间不会变化。每次参数搜索都会写入该注册表；不可变连接会跳过锁，并忽略预写日志，因此只读取最近写入之前主文件中的内容——可能是已被取代的行，也可能会将某张表误判为不存在。只有下载的产物包注册表满足这一保证：`scripts/download_artifacts.py` 会验证其目录树，之后该目录不可写；此时也必须设置该标志，因为除非明确告知文件不可变，WAL 读取器就必须创建 `-shm` 旁文件。`registry_readonly_uri` 会检查目录是否仍可写，并据此在两种模式间作出选择。
 
 
 # %%
 def open_registry_readonly(path: Path) -> sqlite3.Connection:
-    """Open a read-only, query-only SQLite connection."""
+    """以只读、仅查询模式打开 SQLite 连接。"""
     connection = sqlite3.connect(registry_readonly_uri(path), uri=True)
     connection.execute("PRAGMA query_only=ON")
     return connection
 
 
 # %% [markdown]
-# A registry row is not enough on its own: the predictions have to be on disk. A row whose
-# parquet was never written would let the notebook resolve a role and fail later, somewhere the
-# cause is no longer visible.
+# 仅有注册表行还不够：预测文件必须实际存在于磁盘上。如果某行对应的 parquet 从未写入，Notebook 会先成功解析模型角色，随后才在其他位置失败，届时问题原因已不再明显。
 
 
 # %%
 def load_prediction_identity(config_name: str) -> PredictionIdentity:
-    """Resolve one linear configuration to the validation predictions on disk."""
+    """根据线性配置解析磁盘上的验证预测文件。"""
     query = """
         SELECT tr.config_name, tr.training_hash, ps.prediction_hash
         FROM training_runs tr
@@ -238,28 +194,28 @@ identity_summary
 
 
 # %% [markdown]
-# ## 2. Reconstruct historical context and shadow streams
+# <a id="2-reconstruct-historical-context-and-shadow-streams"></a>
 #
-# Transaction cost uses the midpoint of the configured per-leg range. The same cost rule applies to
-# both models.
+# ## 2. 重建历史背景和影子模式序列
+#
+# 交易成本使用每条交易腿配置范围的中点。两个模型都应用同一成本规则。
 
 
 # %%
 def load_cost_bps(setup_path: Path) -> float:
-    """Load the midpoint transaction cost in basis points."""
+    """以基点为单位加载交易成本区间的中点。"""
     setup = yaml.safe_load(setup_path.read_text())
     low, high = setup["costs"]["per_leg_cost_bps_range"]
     return float((low + high) / 2)
 
 
 # %% [markdown]
-# Prediction loading preserves the canonical `symbol` and `timestamp` schema and labels each model
-# before concatenation.
+# 加载预测时保留规范的 `symbol` 和 `timestamp` 结构，并在拼接前标记每个模型。
 
 
 # %%
 def load_run_predictions(run_hash: str, model_label: str) -> pl.LazyFrame:
-    """Load one content-addressed prediction set."""
+    """加载一个内容寻址的预测集。"""
     from case_studies.utils.registry import read_predictions
 
     frame = read_predictions(CASE_STUDY_ID, run_hash, case_dir=CASE_DIR)
@@ -275,12 +231,12 @@ def load_run_predictions(run_hash: str, model_label: str) -> pl.LazyFrame:
 
 
 # %% [markdown]
-# A requested date interval is applied identically to both model streams.
+# 两个模型序列应用完全相同的请求日期区间。
 
 
 # %%
 def load_predictions(start: str, end: str) -> pd.DataFrame:
-    """Load both configurations' prediction streams over one interval."""
+    """加载两个配置在同一时间区间内的预测序列。"""
     date_filter = (pl.col("timestamp") >= pl.lit(pd.Timestamp(start).date())) & (
         pl.col("timestamp") <= pl.lit(pd.Timestamp(end).date())
     )
@@ -294,13 +250,12 @@ def load_predictions(start: str, end: str) -> pd.DataFrame:
 
 
 # %% [markdown]
-# Coverage checks require both models to span the same observed sessions and nearly the full
-# requested calendar interval.
+# 覆盖检查要求两个模型覆盖相同的已观察交易时段，并且覆盖请求日历区间的绝大部分。
 
 
 # %%
 def validate_coverage(frame: pd.DataFrame, start: str, end: str) -> None:
-    """Fail closed when model streams do not cover the requested interval."""
+    """当模型序列未覆盖请求区间时，以拒绝方式停止。"""
     coverage = frame.groupby("model")["timestamp"].agg(["min", "max", "nunique"])
     assert coverage["min"].nunique() == 1 and coverage["max"].nunique() == 1
 
@@ -315,28 +270,18 @@ def validate_coverage(frame: pd.DataFrame, start: str, end: str) -> None:
 
 
 # %% [markdown]
-# Both models are turned into the same kind of book: each session, the `TOP_K` highest-scored
-# names are held long at `1/TOP_K` each and the `TOP_K` lowest-scored are held short at the
-# same size, so the long and short sides are equal in dollars. Trading cost is charged on
-# turnover, computed against that model's own previous book, so each model pays for its own
-# rebalancing and neither is charged for the other's.
+# 两个模型都转换为相同类型的投资组合：每个交易时段做多评分最高的 `TOP_K` 个标的，每个权重为 `1/TOP_K`；做空评分最低的 `TOP_K` 个标的，权重相同，因此多头和空头两侧的美元金额相等。交易成本按换手率计收，换手率相对于该模型自身的上期组合计算，因此每个模型只承担自身再平衡的成本，不会为另一个模型的再平衡付费。
 #
-# Three conditions have to hold for that book to be the book it claims to be, and each of them
-# raises rather than degrading quietly:
+# 该组合必须满足以下三个条件，才能符合其定义；任一条件不满足都会明确报错，而不会静默退化：
 #
-# - **At least `2 * TOP_K` names ranked.** Below that the two legs draw from the same assets
-#   and the long side overwrites the short weights. The book stops being dollar-neutral, every
-#   spread falls to near zero, and the gate below reads that as a candidate with no edge.
-# - **No repeated name inside a leg.** Weights are accumulated into a dictionary, so a second
-#   row for the same name overwrites the first: the book holds fewer than `TOP_K` names at
-#   `1/TOP_K` each and the return counts the duplicated row twice.
-# - **No name in both legs.** A name held long and short at once nets to zero exposure while
-#   still consuming a slot on each side.
+# - **至少对 `2 * TOP_K` 个标的进行排序。** 少于该数量时，两条交易腿会选择到同一批资产，且空头权重会被多头权重覆盖。组合不再是美元中性组合，所有价差都会趋近于零，下方门槛也会将其判定为候选模型没有优势。
+# - **同一交易腿中不能重复出现标的。** 权重会累加到字典中，同一标的的第二行会覆盖第一行：组合持有的标的少于 `TOP_K` 个，每个权重仍为 `1/TOP_K`，而收益计算会将重复行计入两次。
+# - **同一标的不能同时出现在两条交易腿中。** 同时做多和做空的标的净敞口为零，却仍分别占用两侧的一个名额。
 
 
 # %%
 def build_portfolio_stream(predictions: pd.DataFrame, top_k: int, cost_bps: float) -> pd.DataFrame:
-    """Construct daily net long-short returns from ranked predictions."""
+    """根据预测排名构建日频多空净收益。"""
     rows: list[dict[str, object]] = []
     previous_weights: dict[str, dict[str, float]] = {}
 
@@ -382,17 +327,13 @@ def build_portfolio_stream(predictions: pd.DataFrame, top_k: int, cost_bps: floa
 
 
 # %% [markdown]
-# ### Describe both models before the evaluation starts
+# <a id="describe-both-models-before-the-evaluation-starts"></a>
 #
-# The information coefficient here is the rank correlation between each session's scores and
-# the returns they were predicting, computed one session at a time and then averaged over the
-# historical interval. Rank correlation rather than ordinary correlation because a long-short
-# book only uses the ordering, and per-session because the model is asked to rank the names
-# quoted on one date against each other, which is the comparison a per-session correlation
-# makes.
+# ### 在评估开始前描述两个模型
 #
-# This describes the two models. It does not decide anything: the roles were assigned above,
-# and the gate below is scored on the shadow window alone.
+# 此处的信息系数是每个交易时段的模型评分与其预测收益之间的秩相关，先逐个交易时段计算，再在历史区间内取平均。使用秩相关而非普通相关，是因为多空组合只使用排序；逐时段计算，是因为模型要在同一日期内对各标的进行排序，而逐时段相关所表达的正是这种比较。
+#
+# 这里仅描述两个模型，不作任何决策：模型角色已在上文指定，下方门槛只根据影子窗口进行评分。
 
 
 # %%
@@ -420,25 +361,15 @@ historical_ic_context[["role", "model", "mean_daily_spearman_ic"]]
 
 
 # %% [markdown]
-# ## 3. Run the candidate without capital
+# <a id="3-run-the-candidate-without-capital"></a>
 #
-# The shadow window is the first `SHADOW_SESSIONS` sessions both models cover in the rollout
-# year. A score formed after the close on session $t$ is paired with `fwd_ret_1d`, which
-# `02_labels` builds as the forward return between *adjusted closes*, so the score is scored
-# against the move from that close to the next one. Nothing is scored against the bar it was
-# formed from, which is the pairing that would credit a model with a price it could not have
-# traded at.
+# ## 3. 不投入资金运行候选模型
 #
-# The mismatch worth naming is at the other end. The case study decides at a close and enters
-# at the next open, and a close-to-close label includes the overnight move that a next-open
-# entry does not capture. So every return below is a label-based proxy for what such a book
-# earns, not a measurement of it.
+# 影子窗口是两个模型在发布年份中共同覆盖的最初 `SHADOW_SESSIONS` 个交易时段。交易时段 $t$ 收盘后生成的评分，会与 `fwd_ret_1d` 配对；`02_labels` 将其定义为*复权收盘价*之间的前向收益，因此评分对应的是该收盘价到下一次收盘价之间的变动。不会用生成预测的同一根 K 线来评分，否则就等于让模型使用它不可能实际成交的价格。
 #
-# That reaches the comparison as well as the level. The two models hold different names, so
-# they collect different overnight moves, and removing that portion from both would not shift
-# them by the same amount. The gate's Sharpe difference is therefore a difference between two
-# proxies. Measuring what it would be requires open prices and a label built from them, which
-# is a change to the case study's labelling rather than to this notebook.
+# 另一个必须说明的不匹配发生在交易执行端。案例研究在收盘时作出决策，并在下一次开盘时入场；收盘到收盘标签包含隔夜变动，而下一次开盘入场无法获得这部分收益。因此，下方所有收益都是基于标签对该组合收益的代理，而非实际测量值。
+#
+# 这一不匹配也会影响模型之间的比较，而不仅是收益水平。两个模型持有不同标的，因此承受的隔夜变动也不同；将这部分收益从两者中去除，并不会使两者的结果以相同幅度变化。因此，门槛中的 Sharpe 差异是两个代理指标之间的差异。若要测量实际结果，需要使用开盘价并据此构建标签；这属于修改案例研究标签，而非本 Notebook 的改动范围。
 
 
 # %%
@@ -457,14 +388,12 @@ shadow_pivot.head()
 
 
 # %% [markdown]
-# Annualized Sharpe scales the daily mean-over-standard-deviation ratio by the square root of
-# the sessions in a year. The standard deviation is the sample one, which is what a
-# sixty-three-observation estimate should use.
+# 年化 Sharpe 将日频均值与标准差之比乘以一年交易时段数的平方根。标准差使用样本标准差，这是基于 63 个观测值进行估计时应采用的形式。
 
 
 # %%
 def annualized_sharpe(returns: pd.Series) -> float:
-    """Compute annualized Sharpe from daily returns."""
+    """根据日频收益计算年化 Sharpe。"""
     standard_deviation = returns.std(ddof=1)
     if standard_deviation == 0:
         return 0.0
@@ -472,34 +401,26 @@ def annualized_sharpe(returns: pd.Series) -> float:
 
 
 # %% [markdown]
-# Drawdown is the largest peak-to-trough loss in compounded net returns.
+# 回撤是复合净收益从峰值到谷值的最大损失。
 
 
 # %%
 def max_drawdown(returns: pd.Series) -> float:
-    """Compute the maximum drawdown of a return stream."""
+    """计算收益序列的最大回撤。"""
     equity = (1 + returns).cumprod()
     return float((equity / equity.cummax() - 1).min())
 
 
 # %% [markdown]
-# ### Measure how far the candidate has moved from the incumbent
+# <a id="measure-how-far-the-candidate-has-moved-from-the-incumbent"></a>
 #
-# Two quantities, both used by the gate. *Signal correlation* is the rank correlation between
-# the two models' scores, computed within each session and then averaged: it says whether they
-# order the names the same way on a typical day. *Position agreement* is the share of names both
-# books hold on a session, out of the names either holds: it says whether that ordering produces
-# the same exposures once the top and bottom are taken.
+# ### 衡量候选模型相对于现有模型的变化
 #
-# Computing the correlation per session and then averaging, rather than pooling every name and
-# session into one correlation, is what makes it a statement about ranking. A pooled correlation
-# is dominated by whether the two models' score levels move together across days, and two models
-# whose daily levels track each other closely can still disagree about the ordering within every
-# session - which is the only thing a long-short book reads.
+# 门槛使用两项指标。*信号相关性*是两个模型评分的秩相关，先在每个交易时段内计算，再取平均；它说明两者在一般交易日中是否以相同方式排列标的。*持仓一致度*是某个交易时段中两个组合共同持有的标的占任一组合所持标的并集的比例；它说明选取排名最高和最低的标的后，两者是否形成相同敞口。
 #
-# The two are not the same measurement. Models can rank almost identically and still select
-# different names at the boundary of a hundred-name leg, and a modest rank correlation can still
-# produce heavily overlapping books when both agree about the extremes.
+# 逐交易时段计算相关性再取平均，而不是把所有标的和时段合并后计算单个相关性，才能使该指标描述排序情况。合并计算的相关性主要受两个模型的评分水平是否跨日同步变动影响；两个模型的每日评分水平即使高度同步，也仍可能在每个交易时段内给出不同的标的排序，而多空组合只使用这种排序。
+#
+# 这两项并非同一种测量。两个模型的排序几乎相同，仍可能在包含 100 个标的的交易腿边界处选出不同名称；秩相关性中等时，若两者在极值处意见一致，组合也仍可能高度重叠。
 
 
 # %%
@@ -531,11 +452,11 @@ for timestamp in shadow_positions.index:
 
 
 # %% [markdown]
-# ### Score the shadow books
+# <a id="score-the-shadow-books"></a>
 #
-# These are the returns each book would have earned. No capital was allocated, so nothing here
-# was realized, and the drawdown is the deepest peak-to-trough fall of the compounded net
-# return over the window.
+# ### 评估影子组合
+#
+# 这些是每个组合本应获得的收益。由于没有投入资金，此处没有实际收益；回撤则是窗口内复合净收益从峰值到谷值的最大跌幅。
 
 
 # %%
@@ -554,20 +475,17 @@ shadow_stats
 
 
 # %% [markdown]
-# ## 4. Apply the promotion gate
+# <a id="4-apply-the-promotion-gate"></a>
 #
-# The five thresholds were fixed in the settings cell, before any of the numbers above existed.
-# Promotion requires all five, and the reason it is a conjunction rather than a score is that
-# each criterion covers a way the others can be satisfied by a model that should not be
-# deployed: a Sharpe improvement bought with more risk, a Sharpe improvement inside the
-# estimate's own noise, or a genuine improvement from a strategy that is no longer the strategy
-# the desk signed off on.
+# ## 4. 应用晋级门槛
+#
+# 五项阈值都已在设置单元中固定，早于上方所有数值的计算。晋级要求五项全部满足；采用合取条件而非合成分数，是因为每项标准分别防范其他标准无法排除的不应部署情形：通过承担更多风险换来的 Sharpe 改善、落在估计自身噪声范围内的 Sharpe 改善，或者策略本身已经不同于交易团队批准的策略、但表现确有改善。
 
 
 # %%
 @dataclass(frozen=True)
 class PromotionCriteria:
-    """What a candidate has to clear to leave shadow mode."""
+    """候选模型离开影子模式必须通过的标准。"""
 
     min_sharpe_improvement: float = MIN_SHARPE_IMPROVEMENT
     min_observation_sessions: int = MIN_OBSERVATION_SESSIONS
@@ -577,9 +495,7 @@ class PromotionCriteria:
 
 
 # %% [markdown]
-# Each observed value is compared with the threshold declared for it. The decision is the
-# conjunction of the five rows, so the table below is the whole audit trail: a reader can see
-# which criterion decided the outcome and by how much.
+# 每个观测值都与预先声明的阈值比较。决策取决于五行标准是否全部满足，因此下表就是完整审计轨迹：读者可以看到哪项标准决定了结果，以及差距有多大。
 
 
 # %%
@@ -594,8 +510,7 @@ mean_position_agreement = float(np.mean(position_agreement))
 
 
 # %% [markdown]
-# The audit table preserves the observed values, fixed requirements, and row-level results that
-# explain the final decision.
+# 审计表保留了观测值、固定要求和逐行结果，用于解释最终决策。
 
 
 # %%
@@ -638,19 +553,11 @@ promotion_checks
 
 
 # %% [markdown]
-# The decision is whatever the five rows say. It is read off the table rather than written
-# down, so a rerun against a rebuilt case study reports what that case study produced.
+# 决策由五行标准的结果决定。它从表格中读取，而不是手动写入，因此针对重建后的案例研究重跑时，会报告该案例研究实际产生的结果。
 #
-# Two things in the table are worth reading before the decision line. The signal correlation
-# and position agreement both come in very high, which means this candidate is a small
-# adjustment to the incumbent rather than a different model, and criteria three and four are
-# doing no work here. That is the usual case: those two criteria exist for the candidate that
-# arrives from a different family, and they cost nothing on the candidate that does not.
+# 阅读决策行前，先留意表中的两项结果。信号相关性和持仓一致度都很高，说明候选模型只是对现有模型做了小幅调整，而非一个不同的模型；因此第三和第四项标准在这里没有发挥作用。这是常见情况：这两项标准用于筛查来自不同模型族的候选模型，而对同一模型族中的候选模型没有额外成本。
 #
-# And both books lost money over this window. A Sharpe improvement measured between two
-# negative Sharpes is still an improvement in the ratio, and it is not evidence that either
-# model is worth deploying. Nothing in this gate asks whether the incumbent should be running,
-# which is a separate question that a promotion gate is the wrong instrument for.
+# 两个组合在此窗口内都亏损。两个负 Sharpe 之间仍然可能存在 Sharpe 改善，但这并不能证明任一模型值得部署。此门槛不判断现有模型是否应该继续运行；这是另一个问题，晋级门槛并不适合回答。
 
 
 # %%
@@ -676,13 +583,11 @@ required {criteria.min_sharpe_improvement:.2f}.
 
 
 # %% [markdown]
-# ## 5. Look at what the gate decided on
+# <a id="5-look-at-what-the-gate-decided-on"></a>
 #
-# Two panels, and they answer different questions. The first shows what the two books actually
-# did over the shadow window, which is what a reader wants before accepting any summary
-# statistic computed from it. The second puts the observed Sharpe difference next to the
-# threshold it is being measured against, because which line finishes higher is not the
-# comparison the gate makes.
+# ## 5. 查看门槛所依据的结果
+#
+# 两个面板分别回答不同问题。第一个展示两个组合在影子窗口内的表现，读者应先查看它，再接受从该窗口计算出的任何汇总统计量。第二个面板将观测到的 Sharpe 差异与用于评估它的阈值并列，因为哪条曲线最终更高，并不是晋级门槛实际比较的内容。
 
 
 # %%
@@ -694,12 +599,12 @@ shadow_growth = shadow_pivot.assign(
 )
 
 # %% [markdown]
-# The first panel is the two shadow books, compounded and net of costs.
+# 第一个面板展示两个影子组合扣除成本后的复合收益。
 
 
 # %%
 def draw_shadow_panel(ax) -> None:
-    """Draw both books' cumulative net return over the shadow window."""
+    """绘制两个组合在影子窗口内的累计净收益。"""
     ax.plot(
         shadow_growth["timestamp"],
         shadow_growth[incumbent],
@@ -730,12 +635,12 @@ def draw_shadow_panel(ax) -> None:
 
 
 # %% [markdown]
-# The second panel compares the observed Sharpe improvement directly with the required hurdle.
+# 第二个面板将观测到的 Sharpe 改善幅度与要求的门槛直接比较。
 
 
 # %%
 def draw_hurdle_panel(ax) -> None:
-    """Draw observed Sharpe improvement against the fixed promotion hurdle."""
+    """将观测到的 Sharpe 改善幅度与固定晋级门槛进行比较并绘图。"""
     ax.barh(
         ["Observed lift"],
         [sharpe_improvement],
@@ -772,12 +677,11 @@ def draw_hurdle_panel(ax) -> None:
 
 
 # %% [markdown]
-# The two panels are drawn together so the performance path and the decision it feeds sit on
-# one page.
+# 将两个面板并排绘制，使表现路径及其支持的决策呈现在同一页中。
 
 
 # %%
-# One horizontal bar needs a third of the height, not half.
+# 每根横向柱形需要三分之一高度，而不是一半。
 fig, axes = plt.subplots(
     2,
     1,
@@ -798,38 +702,22 @@ show_with_alt(
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Write the promotion rule down before the evaluation runs. A threshold chosen after seeing
-#    the result is not a threshold, and the order the notebook does things in is the only thing
-#    keeping the two apart.
-# 2. Require a minimum effect, not a positive one. Over sixty-three sessions the standard error
-#    of an annualized Sharpe estimate is around two, so a gate that promotes on any improvement
-#    is promoting on sampling noise roughly half the time.
-# 3. Ask whether the candidate is still the same strategy. Scores that correlate with the
-#    incumbent's and a book that overlaps it are what make this a model upgrade; without them
-#    the same numbers describe a different exposure, and that is a decision for a person.
-# 4. Charge each model for its own turnover. A candidate that trades more can show a better
-#    gross number and a worse net one, and the gate has to see the net one.
-# 5. Holding a candidate in shadow is a complete outcome, not a deferral. When one criterion is
-#    unmet there is nothing to stage and nothing to A/B test, and the candidate keeps running
-#    with no capital until it clears or is withdrawn.
+# ## 要点总结
 #
-# **Known limitations**
+# 1. 在评估运行前写下晋级规则。查看结果后再选择的阈值就不再是真正的阈值；只有 Notebook 中先定义规则、后读取结果的执行顺序能确保二者不混淆。
+# 2. 要求达到最低效果，而非仅要求改善为正。63 个交易时段的年化 Sharpe 估计标准误约为 2，因此只要有所改善就晋级的门槛，约有一半会因抽样噪声而晋级。
+# 3. 检查候选模型是否仍属于同一策略。候选模型评分与现有模型相关、投资组合与现有组合重叠，才可称为模型升级；若不满足这些条件，即使同样的数字更好，也代表不同的风险敞口，应由人决定是否采用。
+# 4. 让每个模型承担自身的换手成本。候选模型可能通过更频繁交易取得更好的毛收益，却得到更差的净收益；晋级门槛必须评估净收益。
+# 5. 让候选模型留在影子模式本身就是一个完整结果，而非推迟决定。任何一项标准未满足，就无需进入分阶段发布或 A/B 测试；候选模型可继续无资金运行，直到满足条件或被撤回。
 #
-# - A shadow window drawn from stored validation predictions is not live shadow mode. The
-#   candidate never faced a queue, a fill or a data outage, and those are among the things
-#   shadow mode exists to find.
-# - Every return here is a close-to-close label return, and the case study enters at the next
-#   open. Both the level and the difference between the two models are proxies, because the
-#   two hold different names and so collect different overnight moves.
-# - Sixty-three sessions is one quarter of one year on one universe. The gate's thresholds are
-#   defensible in shape and are not calibrated: a desk would set them from its own history of
-#   promotions and their outcomes.
-# - The book is a simple ranked long-short at equal weights with a flat per-leg cost. It is not
-#   the strategy the case study backtests, and its returns should not be read as that strategy's.
-# - Position agreement is measured over the union of names held, which counts a name held long
-#   by one model and short by the other as agreement.
+# **已知限制**
 #
-# **Next**: See `04_circuit_breakers` for the controls that protect models which do qualify for live
-# operation.
+# - 从已存储验证预测中截取的影子窗口，并不等同于实盘影子模式。候选模型没有经历订单排队、成交或数据源中断，而影子模式正是为发现这些问题而存在。
+# - 此处所有收益都来自收盘到收盘标签，而案例研究在下一次开盘时入场。由于两个模型持有的标的不同、承受的隔夜变动也不同，因此两者的收益水平和收益差异都只是代理值。
+# - 63 个交易时段只是单一标的范围内一年的一个季度。这里给出的晋级阈值结构有合理依据，但尚未校准；交易团队应根据自身历史晋级情况及其结果设置阈值。
+# - 该投资组合是按排名等权构建的简单多空组合，并采用每条交易腿固定成本。它不是案例研究回测的策略，不能将此处收益当作该策略的收益。
+# - 持仓一致度以两个模型所持标的的并集为基准，因此一个模型做多、另一个模型做空同一标的，也会被计为持有一致。
+#
+# **下一步**：参见 `04_circuit_breakers`，了解保护通过晋级、可进入实盘运行的模型的控制措施。

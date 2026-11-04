@@ -14,56 +14,51 @@
 # ---
 
 # %% [markdown]
-# # Path Signatures for Time Series Feature Engineering
+# <a id="path-signatures-for-time-series-feature-engineering"></a>
 #
-# **Chapter 9 | Section 9.2**
+# # 用路径签名构造时间序列特征
 #
-# **Docker image**: `ml4t-py312`
+# **第 9 章 | 第 9.2 节**
 #
-# > **Docker required**: this notebook uses `esig`, an x86-only package that is not in the
-# > default environment. Run it with:
+# **Docker 镜像**：`ml4t-py312`
+#
+# > **需要 Docker**：本 Notebook 使用 `esig`，这是仅支持 x86 的程序包，默认环境中不含该依赖。请使用：
 # > ```bash
 # > docker compose --profile py312 run --rm py312 python 09_model_based_features/06_path_signatures.py
 # > ```
 #
-# A window of prices is a sequence, and most features throw the sequence away: a mean, a
-# standard deviation and a total return are the same whichever order the days arrived in.
-# The **path signature** is a way of summarising a sequence that keeps the order. It
-# produces a fixed-length vector from a window of any length, and two windows with the same
-# summary statistics but different shapes get different vectors.
+# 价格窗口是一个序列，而多数特征会丢弃序列的先后顺序：无论每日价格以何种顺序出现，均值、标准差和
+# 总收益都相同。**路径签名**是一种保留序列顺序的汇总方法。它可以将任意长度的窗口转换为固定长度
+# 向量；即使两个窗口的汇总统计量相同，只要路径形状不同，向量也会不同。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - Describe what a path signature computes and why its first level is the total change
-#   while its second level records which coordinate moved first.
-# - Build the path a signature is computed from, including the time coordinate that makes
-#   rising-then-falling distinguishable from falling-then-rising.
-# - Choose a truncation depth and a signature form, and say what each costs in the number
-#   of features it produces.
-# - Compare signature features against hand-built shape features on the same windows,
-#   across several assets, and read the comparison without over-reading one split.
+# - 说明路径签名的计算内容，以及为何第一层表示总变化、第二层记录哪个坐标先发生变化。
+# - 构建用于计算签名的路径，包括时间坐标，以区分先涨后跌和先跌后涨。
+# - 选择截断深度和签名形式，并说明每种选择会产生多少个特征。
+# - 在同一组窗口及多个资产上，将签名特征与手工构造的形状特征比较，并避免过度解读单次切分结果。
 #
-# **Book reference**
+# **书中对应内容**
 #
-# Chapter 9, Section 9.2 (Transforming signals to uncover hidden structure).
+# 第 9 章第 9.2 节（转换信号以揭示隐藏结构）。
 #
-# **Prerequisites**
+# **前置条件**
 #
-# `04_kalman_filter` and `05_spectral_features` for the other two ways this chapter
-# summarises a sequence. `06_strategy_definition/02_cv_foundations` for why a split
-# between overlapping windows needs a gap.
+# 先阅读 `04_kalman_filter` 和 `05_spectral_features`，了解本章另外两种序列汇总方法；再阅读
+# `06_strategy_definition/02_cv_foundations`，了解重叠窗口在数据切分边界上为何需要间隔。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Path Signatures - sequence features that keep the order of a window."""
+"""路径签名：保留窗口内先后顺序的序列特征。"""
 
 import warnings
 
-# The py312 image pairs kaleido 0.2.1 with plotly 6, which announces six deprecations at
-# import. They repeat every run, say nothing about the data, and would otherwise land in
-# the first cell's output; named by category and by the two modules that raise them.
+# py312 镜像将 kaleido 0.2.1 与 plotly 6 配套使用，导入时会产生六条弃用警告。它们每次运行都会出现，
+# 与数据无关，否则会写入第一个单元的输出；这里根据类别和触发警告的两个模块进行屏蔽。
 warnings.filterwarnings(
     "ignore",
     category=DeprecationWarning,
@@ -107,97 +102,88 @@ except ImportError as exc:
     ) from exc
 
 # %% [markdown]
-# ## What a signature is
+# <a id="what-a-signature-is"></a>
 #
-# Take a path $X$ with $d$ coordinates, running over an interval. Its **signature** is the
-# collection of all iterated integrals along it:
+# ## 路径签名的含义
+#
+# 设路径 $X$ 有 $d$ 个坐标，并在某一区间内变化。它的**路径签名**是沿路径计算的所有迭代积分的集合：
 #
 # $$S(X)^{i_1, \ldots, i_k} = \int_{0 < t_1 < \cdots < t_k < T} dX_{t_1}^{i_1} \cdots dX_{t_k}^{i_k}$$
 #
-# The definition is short and the first two levels are readable without it.
+# 即使不了解完整定义，也可以直观理解前两层。
 #
-# **Level one** has $d$ terms, one per coordinate, and each is the total change in that
-# coordinate over the window. For a price coordinate that is the window's return.
+# **第一层**包含 $d$ 项，每个坐标各一项，表示该坐标在窗口内的总变化。若坐标表示价格，该项就是窗口收益。
 #
-# **Level two** has $d^2$ terms. The pair $S^{i,j}$ and its mirror $S^{j,i}$ differ by twice
-# the signed area the path sweeps out in the plane of coordinates $i$ and $j$, and the sign
-# of that area is the direction the path went round that loop. This is the level that
-# carries information no summary statistic has, because a summary statistic of each
-# coordinate separately cannot see a loop at all.
+# **第二层**包含 $d^2$ 项。$S^{i,j}$ 与其镜像项 $S^{j,i}$ 的差，等于路径在坐标 $i$ 和 $j$ 平面上
+# 扫过的有符号面积的两倍；面积的正负表示路径绕环的方向。这一层包含汇总统计量无法表达的信息，因为
+# 分别计算各个坐标的统计量完全看不到路径绕行。
 #
-# **Level three and beyond** carry finer path geometry at a cost that grows as $d^k$.
+# **第三层及更高层**记录更细致的路径几何结构，但特征数量按 $d^k$ 增长。
 #
-# Two properties matter for using them as features. A signature does not change if the path
-# is traversed faster or slower, only if its shape changes, so the features do not depend on
-# how many observations the window happened to contain. And different paths give different
-# signatures, so nothing is lost by construction; what is lost is what truncation discards.
+# 将路径签名作为特征时，有两个性质值得注意。只有路径形状改变，签名才会改变；路径走得快或慢不会影响
+# 结果，因此这些特征不取决于窗口包含多少个观测。另外，不同路径会产生不同签名，构造过程本身不会丢失
+# 信息；信息损失来自截断所舍弃的部分。
 
 # %% [markdown]
-# ## Depth, and the two forms
+# <a id="depth-and-the-two-forms"></a>
 #
-# | Depth | Terms for a $d$-dimensional path | What the level adds |
+# ## 深度与两种形式
+#
+# | 深度 | $d$ 维路径的项数 | 该层新增的信息 |
 # |---|---|---|
-# | 1 | $d$ | the total change in each coordinate |
-# | 2 | $d^2$ | which coordinate moved first, and by how much |
-# | 3 | $d^3$ | the order of three movements, so reversals and acceleration |
+# | 1 | $d$ | 每个坐标的总变化 |
+# | 2 | $d^2$ | 哪个坐标先变化，以及变化幅度 |
+# | 3 | $d^3$ | 三次运动的先后次序，因此可以记录反转和加速 |
 #
-# `esig` returns the constant level-0 term as well, so a depth-$K$ signature of a
-# $d$-dimensional path has $1 + \sum_{k=1}^{K} d^k$ entries. At $d = 3$ and depth 3 that is
-# 40; at $d = 5$ it is 156.
+# `esig` 还会返回常数第 0 层，因此 $d$ 维路径的 $K$ 阶签名共有 $1 + \sum_{k=1}^{K} d^k$ 项。
+# 当 $d = 3$、深度为 3 时，共 40 项；当 $d = 5$ 时，共 156 项。
 #
-# The **log-signature** is a smaller set carrying the same information. The full signature
-# satisfies algebraic identities, so many of its terms are determined by the others; the
-# log-signature keeps one term per independent direction and drops the rest. It is the
-# form to use for a model, because the redundant terms add columns without adding anything
-# to learn from.
+# **对数签名**以更小的集合保留相同信息。完整签名满足代数恒等关系，因此许多项可由其他项确定；对数签名
+# 每个独立方向仅保留一项，并舍弃其余项。将签名作为模型输入时宜用这种形式，因为冗余项会增加特征列数，
+# 却不会带来可供学习的新信息。
 
 # %% [markdown]
-# ## Why the path needs a time coordinate
+# <a id="why-the-path-needs-a-time-coordinate"></a>
 #
-# Without time, a window that rises to a peak and falls back to where it started has the
-# same level-one signature as a window that never moved: total change zero, in every
-# coordinate. Adding a coordinate that increases steadily from zero to one over the window
-# fixes this. The two level-two terms pairing time with price differ by twice the signed
-# area between the price path and the straight line from its start to its end. That is an
-# integrated displacement from the chord, so it separates a window that spent its time
-# above the line from one that spent it below, and its size says how far and for how long.
+# ## 路径为何需要时间坐标
 #
-# It does not say when the move happened. A triangular path of a given height that starts
-# and ends where it began encloses the same area whether it peaks early or late, so the
-# term is the same for both. Timing shows up at level three, which is one reason a depth
-# past two is ever worth its columns.
+# 不包含时间坐标时，一段先涨到峰值、再跌回起点的窗口，与一段从未变化的窗口具有相同的第一层签名：
+# 所有坐标的总变化均为零。对此的修正方法是在路径中加入一个从 0 到 1 匀速递增的坐标。时间和价格组成的
+# 两个第二层项之差，等于价格路径与起点、终点连线之间的有符号面积的两倍。该面积是路径相对弦线的累计
+# 偏离量，可区分窗口内大部分时间位于直线之上或之下的情形；面积大小还表示偏离幅度及持续时间。
 #
-# The path built below has three coordinates: time, the price relative to where the window
-# opened, and the traded volume relative to where the window opened. Both of the last two
-# are normalised inside the window, so nothing outside it enters, and the level-two term
-# between them says whether volume moved ahead of price.
+# 该面积不能说明变动发生的时间。给定高度的三角形路径无论在窗口前段还是后段达到峰值，只要起点和终点
+# 相同，所围面积就相同，因此相应项也相同。变动时间的信息要到第三层才会出现，这也是深度超过二阶有时
+# 值得增加特征列的原因之一。
+#
+# 下方构造的路径有三个坐标：时间、相对窗口起点的价格，以及相对窗口起点的成交量。后两项都在窗口内
+# 归一化，因此不会引入窗口之外的信息；它们之间的第二层项则表示成交量是否先于价格变动。
 
 # %% [markdown]
-# ## Reading one term out of a signature
+# <a id="reading-one-term-out-of-a-signature"></a>
 #
-# `esig` returns a depth-two signature as a flat array: the constant one, then the $d$
-# level-one terms, then the $d^2$ level-two terms in row-major order. So the term pairing
-# coordinate $i$ then $j$ sits at position $1 + d + i\,d + j$, and `esig.sigkeys` prints
-# the same layout as labels. One helper below reads a term by its pair of coordinates, and
-# every claim about level two in this notebook goes through it.
+# ## 从路径签名中读取单个项
+#
+# `esig` 将二阶签名作为一维数组返回：先是值为 1 的常数项，再是 $d$ 个第一层项，最后按行优先顺序排列
+# $d^2$ 个第二层项。因此，表示坐标 $i$ 后接坐标 $j$ 的项位于 $1 + d + i\,d + j$ 处，而
+# `esig.sigkeys` 会按同一顺序打印标签。下方辅助函数根据坐标对读取指定项；本 Notebook 中所有对第二层
+# 的解读均通过该函数完成。
 
 # %%
-TIME, PRICE, VOLUME = 0, 1, 2  # the coordinates of the path built below
+TIME, PRICE, VOLUME = 0, 1, 2  # 下方所构造路径的坐标
 PATH_DIMENSION = 3
 
 
 def level_two(signature: np.ndarray, first: int, second: int, dimension: int) -> float:
-    """The level-two term pairing coordinate *first* then *second*."""
+    """返回第二层中坐标 *first* 后接坐标 *second* 的项。"""
     return float(signature[1 + dimension + first * dimension + second])
 
 
 def signed_area(signature: np.ndarray, first: int, second: int, dimension: int) -> float:
-    """Twice the signed area the path sweeps in the plane of the two coordinates.
+    """返回路径在两个坐标平面上所扫过的有符号面积的两倍。
 
-    The sign is the orientation of the loop the two coordinates trace together, so it
-    combines the order of their moves with their directions. Paired with a monotone time
-    coordinate as the *second* argument, that reduces to something simpler: positive when
-    the first coordinate spent the window above the straight line joining its own endpoints.
+    符号表示两个坐标共同勾勒的环路方向，结合了二者变化的次序和方向。如果 *second* 参数是单调递增的
+    时间坐标，含义会简单一些：若第一个坐标在窗口内大部分时间位于连接自身首尾的直线上方，则结果为正。
     """
     return level_two(signature, first, second, dimension) - level_two(
         signature, second, first, dimension
@@ -205,7 +191,9 @@ def signed_area(signature: np.ndarray, first: int, second: int, dimension: int) 
 
 
 # %% [markdown]
-# ## The data
+# <a id="the-data"></a>
+#
+# ## 数据
 
 # %%
 SYMBOLS = ["SPY", "QQQ", "IWM", "EFA"]
@@ -224,11 +212,10 @@ print(f"Sessions: {etfs['timestamp'].min()} to {etfs['timestamp'].max()}, {etfs.
 def build_paths(
     frame: pl.DataFrame, window_size: int, horizon: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Overlapping windows as (time, price, volume) paths, with each window's forward return.
+    """将重叠窗口构造成（时间、价格、成交量）路径，并计算每个窗口的前向收益。
 
-    Every coordinate is normalised against the first observation *inside* its own window,
-    so a path uses that window and nothing else. A statistic taken over the whole sample,
-    such as a z-score of volume, would put every later session into every earlier path.
+    每个坐标都相对于其窗口*内部*的第一个观测进行归一化，因此路径只使用窗口内数据。若对全样本计算
+    某项统计量，例如成交量的 z 分数，就会把后续所有时段的信息引入更早的各个路径。
     """
     frame = frame.sort("timestamp").with_columns(
         forward_return=pl.col("close").pct_change(horizon).shift(-horizon)
@@ -245,7 +232,7 @@ def build_paths(
     for start in range(len(frame) - window_size - horizon + 1):
         stop = start + window_size
         price = closes[start:stop]
-        volume = np.maximum(volumes[start:stop], 1.0)  # a zero-volume session would break the log
+        volume = np.maximum(volumes[start:stop], 1.0)  # 成交量为零会导致对数无法计算
 
         paths.append(
             np.hstack(
@@ -271,24 +258,24 @@ print(f"SPY: {len(spy_paths):,} windows of shape {spy_paths.shape[1:]}")
 print(f"Forward returns: mean {spy_targets.mean():.4f}, standard deviation {spy_targets.std():.4f}")
 
 # %% [markdown]
-# ## Two paths that end in the same place
+# <a id="two-paths-that-end-in-the-same-place"></a>
 #
-# The clearest way to see what the signature adds is to draw two windows whose start and
-# end agree and whose middles do not, and read their level-one and level-two terms. Both
-# are real SPY windows: among those that ended within `FLAT_RETURN` of where they opened,
-# these are the two that had travelled furthest in each direction by their midpoint.
+# ## 终点相同的两条路径
+#
+# 要直观理解路径签名增加了什么，可以绘制两段起点和终点相同、中间过程不同的窗口，并读取其第一层和
+# 第二层项。它们均为真实 SPY 窗口：在终点与起点相差不超过 `FLAT_RETURN` 的窗口中，选取截至中点分别
+# 涨幅最大和跌幅最大的两个窗口。
 
 # %%
 window_returns = np.array(
     [path[-1, 1] for path in spy_paths]
-)  # the window return, which is the level-one price term
+)  # 窗口收益，亦即价格坐标的第一层项
 midpoint_returns = np.array([path[WINDOW_SIZE // 2, 1] for path in spy_paths])
 
-FLAT_RETURN = 0.002  # how close to unchanged a window has to end to qualify
+FLAT_RETURN = 0.002  # 窗口终点与起点接近到何种程度，才算符合条件
 
 flat = np.where(np.abs(window_returns) < FLAT_RETURN)[0]
-# Among those, the two that went furthest in each direction at the midpoint, so the figure
-# shows the contrast rather than the first pair that happened to qualify.
+# 从中选取截至中点分别朝两个方向变化最远的窗口，使图中突出变化对比，而非偶然满足条件的首对窗口。
 example = {
     "Rose then fell": spy_paths[flat[np.argmax(midpoint_returns[flat])]],
     "Fell then rose": spy_paths[flat[np.argmin(midpoint_returns[flat])]],
@@ -338,19 +325,19 @@ for label, path in example.items():
 display(pd.DataFrame(comparison))
 
 # %% [markdown]
-# The level-one term is near zero for both, which is the whole point: a feature built from
-# the window's return cannot tell them apart. The two level-two terms pairing time with
-# price swap places between the windows, and their difference, twice the signed area
-# between the path and the dashed line in the figure, is positive for the window that
-# spent its time above that line and negative for the one that spent it below.
+# 两者的第一层项都接近零，这正是关键：根据窗口收益构造的特征无法将两者区分开来。时间与价格配对的
+# 两个第二层项在两个窗口之间互换位置；它们的差即路径与图中虚线之间的有符号面积的两倍。大部分时间
+# 位于直线之上的窗口为正，位于直线之下的窗口为负。
 
 # %% [markdown]
-# ## Computing the features
+# <a id="computing-the-features"></a>
+#
+# ## 计算特征
 
 
 # %%
 def signature_features(paths: np.ndarray, depth: int, log_form: bool) -> np.ndarray:
-    """Signatures, or log-signatures, one row per path."""
+    """计算路径签名或对数签名，每条路径对应一行。"""
     transform = esig.stream2logsig if log_form else esig.stream2sig
     return np.array([transform(path, depth) for path in paths])
 
@@ -362,17 +349,17 @@ print(f"Full signature at depth {SIGNATURE_DEPTH}: {spy_signatures.shape[1]} ter
 print(f"Log-signature at depth {SIGNATURE_DEPTH}: {spy_logsignatures.shape[1]} terms per window")
 
 # %% [markdown]
-# ## What to compare against
+# <a id="what-to-compare-against"></a>
 #
-# Signatures are worth something only against features a person would otherwise build from
-# the same window. The seven below are the obvious ones, and between them they cover the
-# return, the variability, the change in direction, how far the window travelled and how
-# far it moved from its extremes.
+# ## 对比基准
+#
+# 路径签名只有与人们从相同窗口构造出的特征对比才有参考价值。下方七项是直接的基准，它们共同覆盖
+# 收益、变异程度、方向变化、窗口路径长度及其相对于极值的偏离程度。
 
 
 # %%
 def shape_features(paths: np.ndarray) -> np.ndarray:
-    """Seven hand-built summaries of the same windows, for comparison."""
+    """对相同窗口构造七项手工汇总特征，作为对比基准。"""
     rows = []
     for path in paths:
         price = path[:, 1]
@@ -380,13 +367,13 @@ def shape_features(paths: np.ndarray) -> np.ndarray:
         midpoint = len(price) // 2
         rows.append(
             [
-                price[-1] - price[0],  # window return
-                np.std(steps),  # variability of the daily moves
-                (price[-1] - price[midpoint]) - (price[midpoint] - price[0]),  # change of pace
-                np.max(price) - price[-1],  # distance below the window high
-                price[-1] - np.min(price),  # distance above the window low
-                np.mean(price) - np.median(price),  # asymmetry of the visited levels
-                np.sum(np.abs(steps)),  # total distance travelled
+                price[-1] - price[0],  # 窗口收益
+                np.std(steps),  # 日度变动的波动程度
+                (price[-1] - price[midpoint]) - (price[midpoint] - price[0]),  # 变动速度的改变
+                np.max(price) - price[-1],  # 收盘价距窗口最高点的距离
+                price[-1] - np.min(price),  # 收盘价距窗口最低点的距离
+                np.mean(price) - np.median(price),  # 经过水平的非对称性
+                np.sum(np.abs(steps)),  # 累积路径长度
             ]
         )
     return np.array(rows)
@@ -396,13 +383,13 @@ spy_shape = shape_features(spy_paths)
 print(f"Hand-built features: {spy_shape.shape[1]} per window")
 
 # %% [markdown]
-# ## Splitting overlapping windows
+# <a id="splitting-overlapping-windows"></a>
 #
-# Consecutive windows share all but one of their observations, and every target reaches
-# `FORECAST_HORIZON` sessions past its own window. A split made at a single index therefore
-# puts windows on the training side whose targets are drawn from sessions on the test side.
-# The gap that removes this is the window length plus the horizon, less one, dropped at
-# every boundary.
+# ## 切分重叠窗口
+#
+# 连续窗口除了一个观测外其余均重叠，且每个目标值都覆盖到窗口结束后 `FORECAST_HORIZON` 个交易时段。
+# 因此，若只按一个索引切分，训练侧窗口的目标值可能来自测试侧交易时段。为避免这种泄漏，每个边界处
+# 都要留出“窗口长度加预测期限再减一”的间隔。
 
 # %%
 PURGE = WINDOW_SIZE + FORECAST_HORIZON - 1
@@ -410,7 +397,7 @@ TRAIN_SHARE, VALIDATION_SHARE = 0.7, 0.15
 
 
 def split_indices(n: int) -> dict[str, slice]:
-    """Training, validation and test slices with a purge gap at each boundary."""
+    """返回训练、验证和测试切片，并在各边界处加入清除间隔。"""
     train_end = int(TRAIN_SHARE * n)
     validation_start = train_end + PURGE
     validation_end = validation_start + int(VALIDATION_SHARE * n)
@@ -431,21 +418,20 @@ print(
 )
 
 # %% [markdown]
-# ## The comparison, over four symbols
+# <a id="the-comparison-over-four-symbols"></a>
 #
-# One split on one symbol produces three numbers with nothing to measure their spread
-# against, and the difference between two of them cannot be read. Running the same
-# comparison on four symbols gives four paired differences instead, which is still a small
-# number and is at least a number with a spread.
+# ## 四个标的上的比较
 #
-# The learner is a gradient-boosted tree ensemble with fixed settings, used as an
-# instrument for measuring how much the features carry rather than as a model anyone would
-# ship. Its tuning is Chapter 12's subject.
+# 一个标的上的一次切分会产生三个分数，却没有可供衡量离散程度的基准，因此无法解读两种方法之间的差异。
+# 在四个标的上执行相同比较，会得到四组配对差异。这个数量仍然较少，但至少能够衡量差异的离散程度。
+#
+# 学习器是参数固定的梯度提升树集成，在这里仅用于衡量特征所携带的信息，并非可直接交付的模型。模型
+# 调优将在第 12 章讨论。
 
 
 # %%
 def evaluate(features: np.ndarray, targets: np.ndarray, splits: dict[str, slice]) -> dict:
-    """Fit on the training slice; report fit and rank agreement on the test slice."""
+    """在训练切片上拟合，并报告测试切片上的拟合度和排序相关性。"""
     model = GradientBoostingRegressor(
         n_estimators=100, max_depth=3, learning_rate=0.1, random_state=SEED
     )
@@ -501,29 +487,25 @@ print(
 )
 
 # %% [markdown]
-# Read the last line before the mean. What the comparison establishes is how often adding
-# signature terms moved the rank agreement up, over four symbols and one split each, and
-# the spread of the differences says how far a single symbol's answer can sit from the
-# average of the four. It does not establish a general ranking: four paired observations
-# with this much spread would not separate two feature sets even if the comparison were
-# designed to, and it was not, because each symbol contributes one split rather than a
-# distribution over splits.
+# 阅读最后一行时应同时查看均值。该比较能说明，在四个标的、每个标的各进行一次切分的情况下，加入签名项
+# 后排序相关性提高的频率；差异的离散程度则显示单个标的的结果可能偏离四者的平均值多远。它无法确立
+# 普遍排序：四个配对观测及其较大离散程度，不足以区分两组特征；而且此处的比较并非为此设计，因为每个
+# 标的只贡献一次切分，而不是跨切分的结果分布。
 #
-# The fit statistics say the other half of it. Out-of-sample $R^2$ near or below zero
-# across every symbol and every feature set is the normal state of daily return
-# prediction, and it is why rank agreement rather than fit is the quantity being read.
+# 拟合统计量揭示了问题的另一面。对每个标的和每组特征而言，样本外 $R^2$ 接近零或低于零，是日收益
+# 预测中的常见情况；因此这里解读的是排序相关性，而不是拟合优度。
 
 # %%
 display(results.pivot(index="symbol", columns="features", values="test R2").round(4))
 
 # %% [markdown]
-# ## Where the model looks
+# <a id="where-the-model-looks"></a>
 #
-# Impurity importance is the total reduction in the split criterion that a column achieved,
-# weighted by how many samples reached each split. It is not a count of splits: a column
-# used once at the root can outscore one used ten times deep in the trees. It is a statement
-# about this fitted model and these windows, not about which features cause returns, and a
-# column can score low because another column carries the same information.
+# ## 模型使用了哪些特征
+#
+# 不纯度重要性是某一列带来的切分准则总降幅，并按到达各切分的样本数量加权。它不是切分次数：在根节点
+# 使用一次的特征列，得分可能高于在树深处使用十次的特征列。该度量只描述当前拟合模型及其窗口，不表示
+# 哪些特征导致了收益；如果另一列携带相同信息，该列的得分也可能较低。
 
 # %%
 combined_model = fitted[("SPY", "both")]
@@ -576,23 +558,20 @@ print(
 )
 
 # %% [markdown]
-# Read the left panel against the column counts before reading it as a ranking. The
-# log-signature family contributes twice as many columns as the hand-built one, so a larger
-# share of the total is partly a statement about how many columns it brought. The mean per
-# column above is the comparison that does not have the count in it.
+# 将左侧面板与特征列数量结合解读，再比较重要性排名。对数签名的特征列数是手工特征的两倍，因此其总
+# 重要性占比更高，部分原因是它提供了更多列。上方的每列平均重要性则不受列数影响。
 
 # %% [markdown]
-# ## Across assets, not just across time
+# <a id="across-assets-not-just-across-time"></a>
 #
-# The same construction applied to several assets at once puts each asset's cumulative
-# return in its own coordinate. Level two then pairs two assets, and the same signed area
-# describes the loop the pair traces in the plane of their two cumulative returns.
+# ## 跨资产而不只是跨时间
 #
-# Its sign is not simply which asset moved first. Orientation combines the order of the two
-# moves with their directions: a window in which the first asset falls and then the second
-# rises traces the loop the opposite way round from one in which both rise, order
-# unchanged. The four cases below make that concrete, and they are why the count reported
-# afterwards is a count of positive areas rather than a count of windows one asset led.
+# 将相同构造同时应用于多个资产时，每个资产的累计收益各占一个坐标。第二层会对两个资产进行配对，而
+# 相同的有符号面积则描述这两个累计收益在平面上共同形成的环路。
+#
+# 面积符号不能简单解读为哪个资产先变动。环路方向由两个变动的顺序及其方向共同决定：若第一个资产下跌、
+# 随后第二个上涨，环路方向就与两者都上涨但顺序不变的情况相反。下方四种情形具体展示这一点，也说明
+# 后续统计的是正面积数量，而不是一个资产领先的窗口数量。
 
 # %%
 CASE_STEPS = 40
@@ -600,7 +579,7 @@ case_time = np.linspace(0, 1, CASE_STEPS).reshape(-1, 1)
 
 
 def two_step_path(first_move: float, second_move: float) -> np.ndarray:
-    """A path where coordinate one moves over the first half and coordinate two over the second."""
+    """构造一条路径：前半段变动第一个坐标，后半段变动第二个坐标。"""
     half = CASE_STEPS // 2
     one, two = np.zeros(CASE_STEPS), np.zeros(CASE_STEPS)
     one[:half] = np.linspace(0, first_move, half)
@@ -629,7 +608,7 @@ display(
 
 # %%
 def cross_asset_paths(frame: pl.DataFrame, symbols: list[str], window_size: int):
-    """Windows whose coordinates are time and one cumulative return per symbol."""
+    """坐标由时间和每个标的一条累计收益序列组成的窗口。"""
     wide = (
         frame.pivot(on="symbol", index="timestamp", values="close").sort("timestamp").drop_nulls()
     )
@@ -649,14 +628,14 @@ def cross_asset_paths(frame: pl.DataFrame, symbols: list[str], window_size: int)
     return np.array(paths), np.array(ends)
 
 
-CROSS_ASSET_DEPTH = 2  # level two is where the lead-lag term lives, and d is larger here
+CROSS_ASSET_DEPTH = 2  # 超前-滞后项位于第二层；跨资产时坐标数 d 会更大
 
 cross_paths, cross_ends = cross_asset_paths(etfs, SYMBOLS, WINDOW_SIZE)
 print(f"Cross-asset windows: {len(cross_paths):,}, path dimension {cross_paths.shape[2]}")
 
 # %%
 cross_dimension = cross_paths.shape[2]
-# Coordinate 0 is time, so each symbol's coordinate is its position in SYMBOLS plus one.
+# 坐标 0 表示时间，因此每个标的的坐标索引等于它在 SYMBOLS 中的位置加一。
 LEADER, FOLLOWER = SYMBOLS.index("QQQ") + 1, SYMBOLS.index("SPY") + 1
 
 lead_lag = np.array(
@@ -684,76 +663,65 @@ print(f"Windows with a positive signed area: {(lead_lag > 0).sum():,} of {len(le
 print(f"Mean signed area: {lead_lag.mean():+.5f}, standard deviation {lead_lag.std():.5f}")
 
 # %% [markdown]
-# The areas split almost exactly evenly and average to nearly nothing, which is what two
-# broad equity indices that move together should produce: their paths cross and recross
-# rather than tracing a loop in one direction. The term is a conditioning input that
-# changes sign window by window, and reading a single window's sign as "QQQ led" requires
-# knowing the direction both assets moved, which the sign alone does not carry.
+# 面积几乎平均分布于正负两侧，均值也接近零，这正是两个走势相近的宽基股票指数应有的结果：其路径
+# 会反复交叉，而非持续沿同一方向围成环路。该项是一个随窗口改变符号的条件输入；若要将单个窗口的符号
+# 解读为“QQQ 领先”，还必须知道两个资产各自的变动方向，单看符号无法确定这一点。
 
 # %% [markdown]
-# ## When a signature is worth the trouble
+# <a id="when-a-signature-is-worth-the-trouble"></a>
 #
-# **The shape of the path has to matter.** Signatures separate windows by geometry, so they
-# pay where geometry is the signal: execution timing inside a session, hedging flows that
-# produce a characteristic intraday shape, the difference between a slow trend and a sharp
-# reversal that ends in the same place.
+# ## 何时值得使用路径签名
 #
-# **The window has to be long enough to have a shape and short enough to have one shape.**
-# Twenty daily sessions is at the short end. Intraday windows are where the method is
-# usually applied.
+# **路径形状必须与信号有关。** 路径签名按几何形状区分窗口，因此适用于几何结构本身就是信号的场景：
+# 例如交易时段内的执行时点、形成特征性日内形态的对冲资金流，以及终点相同但分别呈现缓慢趋势或急剧
+# 反转的两种路径。
 #
-# **The cost is in the dimension, not the length.** Signature terms grow as $d^K$ in the
-# number of coordinates, and hardly at all in the number of observations. Adding an asset
-# to a path is expensive; adding observations is nearly free, and reparameterisation
-# invariance means unevenly spaced observations are not a problem.
+# **窗口长度必须既足以体现路径形状，又能代表单一形状。** 20 个日频交易时段属于较短窗口；该方法通常
+# 应用于日内窗口。
 #
-# **Start at depth two in the log form.** Depth three multiplies the columns for terms
-# whose meaning is hard to state, and a model with more columns than it can use is the
-# usual outcome.
+# **计算成本取决于维度，而非序列长度。** 签名项数量随坐标数按 $d^K$ 增长，而观测数增加几乎不影响
+# 计算成本。向路径中加入一个资产代价较高；增加观测值的成本则近乎为零。由于签名对重新参数化保持不变，
+# 观测间隔不均匀也不会造成问题。
 #
-# **What signatures do not fix.** If the signal is in the level or the total return, a
-# signature is a longer way of writing a number you already had, and its individual terms
-# are much harder to explain to anyone than a moving average.
+# **从二阶对数签名开始。** 三阶会增加许多含义难以说明的特征列，而模型通常无法有效利用如此多的列。
+#
+# **路径签名不能解决的问题。** 如果信号存在于水平值或总收益中，路径签名只会以更复杂的方式表示已有
+# 数值；其各项也比移动平均更难解释。
 
 # %% [markdown]
-# ## The features this notebook produces
+# <a id="the-features-this-notebook-produces"></a>
 #
-# | Column group | What it holds | Causal |
+# ## 本 Notebook 生成的特征
+#
+# | 特征列组 | 所含信息 | 是否因果 |
 # |---|---|---|
-# | `log-signature` terms | the shape of the trailing window, normalised inside it | yes |
-# | level-two time-price term | how far and how long the path sat off its own chord | yes |
-# | level-two price-volume term | the orientation of the loop price and volume traced | yes |
-# | cross-asset level-two term | the orientation of the loop two assets traced together | yes |
+# | `log-signature` 项 | 在窗口内部归一化后的路径形状 | 是 |
+# | 第二层时间-价格项 | 路径相对其弦线偏离多远、持续多久 | 是 |
+# | 第二层价格-成交量项 | 价格和成交量共同形成的环路方向 | 是 |
+# | 跨资产第二层项 | 两个资产共同形成的环路方向 | 是 |
 #
-# Each is computed from a trailing window whose every coordinate is normalised against that
-# window's own first observation, so a value stamped on a session is computable from that
-# session's close.
+# 每项特征都由一个后向窗口计算，且每个坐标都相对于该窗口的首个观测值归一化，因此标记在某交易时段的
+# 数值仅需该时段收盘时可用的信息即可计算。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A signature keeps the joint geometry a summary statistic throws away.** Its first
-#    level is the total change in each coordinate, which any feature set already has; its
-#    second level is the signed area between pairs of coordinates, which nothing computed
-#    coordinate by coordinate can reach.
-# 2. **The time coordinate is not optional.** Without it, a window that rose and fell back
-#    is indistinguishable from one that never moved.
-# 3. **Use the log form.** It carries the same information in far fewer columns, because
-#    the full signature's terms satisfy identities that make most of them redundant.
-# 4. **Depth costs columns exponentially in the number of coordinates.** Two coordinates
-#    and depth three is cheap; five coordinates and depth three is 156 columns per window.
-# 5. **A single split on a single symbol cannot rank two feature sets.** Four symbols give
-#    four paired differences and a spread to read them against, which is enough to say how
-#    often one set helped and not enough to say that it does.
+# ## 要点
 #
-# **Known limitations.** The comparison uses one fixed learner with fixed settings, so it
-# measures what that learner can extract rather than what the features contain. Four
-# symbols from one asset class and one split each is a small and correlated sample. The
-# windows overlap, so neither the fit statistics nor the rank agreement carries the
-# independence a significance test would need. And no cost, turnover or capacity enters
-# any of it, so nothing here says a difference in rank agreement is worth trading.
+# 1. **路径签名保留了汇总统计量丢弃的联合几何结构。** 第一层是各坐标的总变化，任何特征集都已包含；
+#    第二层则是成对坐标之间的有符号面积，逐坐标计算的特征无法表达这项信息。
+# 2. **时间坐标不可省略。** 若不包含时间，一段先涨后跌回到原点的窗口将无法与从未变动的窗口区分。
+# 3. **使用对数形式。** 它以少得多的特征列保留同样的信息，因为完整签名的各项满足恒等关系，其中大部分
+#    存在冗余。
+# 4. **特征列数量随坐标维度呈指数增长。** 两个坐标、三阶签名的成本较低；五个坐标、三阶签名则每个
+#    窗口会生成 156 列。
+# 5. **单个标的的一次切分不足以排列两组特征。** 四个标的提供四组配对差异及其离散程度，足以描述哪组
+#    特征更常带来改善，却不足以断言这种改善普遍成立。
 #
-# **Previous**: `04_kalman_filter` and `05_spectral_features` for the other two summaries
-# of a sequence.
-# **Next**: `07_arima_features`, which fits a model to the window instead of transforming
-# it.
+# **已知局限。** 比较只使用一组参数固定的学习器，因此测得的是该学习器能提取多少信息，而不是特征实际
+# 包含多少信息。四只来自同一资产类别的标的，每只仅做一次切分，样本数量少且彼此相关。由于窗口重叠，
+# 拟合统计量和排序相关性均不满足显著性检验所需的独立性。此外，比较没有纳入成本、换手率或容量，因此
+# 无法据此判断排序相关性的差异是否值得交易。
+#
+# **前一篇**：阅读 `04_kalman_filter` 和 `05_spectral_features`，了解本章另外两种序列汇总方法。
+# **下一篇**：阅读 `07_arima_features`，了解如何对窗口拟合模型，而非对其进行变换。

@@ -14,61 +14,67 @@
 # ---
 
 # %% [markdown]
-# # Maximum Favorable/Adverse Excursion (MFE/MAE) Analysis
+# <a id="maximum-favorableadverse-excursion-mfemae-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # 最大有利/不利变动（MFE/MAE）分析
 #
-# **Chapter 7: Defining the Learning Task**
-# **Section Reference**: 7.2 - Label Engineering
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# **第 7 章：定义学习任务**
+# **对应正文**：第 7.2 节 - 标签工程
 #
-# This notebook provides **empirical justification** for triple-barrier parameter
-# choices. Rather than picking arbitrary barrier widths, we analyze actual price
-# excursions to determine appropriate thresholds.
+# <a id="purpose"></a>
 #
-# ## Key Questions Answered
+# ## 目的
 #
-# 1. How far do prices typically move in our favor before reversing?
-# 2. How far do prices move against us before recovering?
-# 3. How do these distributions differ by asset class and volatility regime?
-# 4. What barrier widths capture meaningful price moves without excessive stops?
+# 本 notebook 为三重障碍参数选择提供**经验依据**。
+# 我们通过分析实际价格变动来确定合适阈值，而不是随意指定障碍宽度。
 #
-# ## MFE/MAE Definitions
+# <a id="key-questions-answered"></a>
 #
-# Maximum Favorable Excursion (MFE) and Maximum Adverse Excursion (MAE) were
-# introduced by John Sweeney in *Campaign Trading* (1996) to analyze trade
-# management. For a **long** entry at time $t$ with holding period $H$:
+# ## 要回答的问题
+#
+# 1. 价格反转前，通常会沿有利方向移动多远？
+# 2. 价格恢复前，通常会沿不利方向移动多远？
+# 3. 不同资产类别和波动状态下，这些分布有何差异？
+# 4. 怎样的障碍宽度既能捕捉有意义的价格变动，又不会频繁止损？
+#
+# <a id="mfemae-definitions"></a>
+#
+# ## MFE/MAE 定义
+#
+# 最大有利变动（MFE）和最大不利变动（MAE）由 John Sweeney 在 *Campaign Trading*（1996）中提出，
+# 用于分析交易管理。对于在时点 $t$ 入场、持有期为 $H$ 的**多头**交易：
 #
 # $$\text{MFE}(t) = \max_{u \in [t+1, t+H]} \left( \frac{\text{high}(u)}{\text{entry}(t)} - 1 \right)$$
 #
 # $$\text{MAE}(t) = \max_{u \in [t+1, t+H]} \left( 1 - \frac{\text{low}(u)}{\text{entry}(t)} \right)$$
 #
-# **Note**: Both MFE and MAE are non-negative by definition. For **short** positions,
-# the definitions reverse: MFE uses lows (favorable moves down) and MAE uses highs
-# (adverse moves up).
+# **注意**：按定义，MFE 和 MAE 均为非负值。对**空头**持仓，定义方向相反：
+# MFE 使用最低价表示有利的下跌，MAE 使用最高价表示不利的上涨。
 #
-# The window opens at $t+1$. The entry fills at bar $t$'s close, so bar $t$'s own
-# high and low have already happened: counting them measures movement the position
-# was never exposed to, and stretches an $H$-bar holding period over $H+1$ bars.
-# Both excursions are inflated, and unevenly, since where the close sits inside bar
-# $t$'s range decides which side gains more.
+# 窗口从 $t+1$ 开始。入场在第 $t$ 根 K 线的收盘价成交，因此第 $t$ 根 K 线自身的最高价和最低价已经出现：
+# 计入它们会把持仓未经历过的价格变动也算进去，并使 $H$ 根 K 线的持有期覆盖 $H+1$ 根 K 线。
+# 这样算出的两种极值都会偏大，且偏差并不对称，因为收盘价在第 $t$ 根 K 线区间中的位置决定哪一侧偏大。
 #
-# ## Data Coverage
+# <a id="data-coverage"></a>
 #
-# - **ETF Universe** (daily): SPY as representative equity exposure
-# - **Crypto Premium** (hourly): BTC for high-volatility comparison
-# - **CME Futures** (daily): ES for institutional context
+# ## 数据覆盖范围
 #
-# ## Prerequisites
+# - **ETF 资产池**（日频）：使用 SPY 代表股票市场风险暴露
+# - **Crypto Premium**（小时频）：使用 BTC 进行高波动资产比较
+# - **CME 期货**（日频）：使用 ES 代表机构交易场景
 #
-# - `03_label_methods` - defines the triple-barrier label whose parameters
-#   this notebook empirically justifies.
-# - Familiarity with OHLCV bar data and ATR (true range with Wilder smoothing).
-# - Polars `max_horizontal` / `min_horizontal` and forward-shifted columns.
+# <a id="prerequisites"></a>
+#
+# ## 前置知识
+#
+# - `03_label_methods`：其中定义的三重障碍标签，其参数由本 notebook 通过实证分析加以论证。
+# - 熟悉 OHLCV K 线数据和 ATR（采用 Wilder 平滑的真实波幅）。
+# - 熟悉 Polars 的 `max_horizontal` / `min_horizontal` 操作以及向前移位得到的列。
 
 # %%
-"""Maximum Favorable and Adverse Excursion - ATR-normalized trade path analysis for barrier calibration."""
+"""最大有利与不利变动：用于障碍校准的 ATR 标准化交易路径分析。"""
 
 from __future__ import annotations
 
@@ -89,7 +95,7 @@ from plotly.subplots import make_subplots
 from data import load_cme_futures, load_crypto_perps, load_etfs
 from utils.paths import get_chapter_dir
 from utils.reproducibility import set_global_seeds
-from utils.style import (  # activates the ml4t Plotly template + house palette
+from utils.style import (  # 导入时激活 ml4t 的 Plotly 模板和项目调色板
     COLORS,
     show_plotly_with_alt,
 )
@@ -99,14 +105,14 @@ SEED = 42
 ETF_START_DATE = "2015-01-01"
 CRYPTO_START_DATE = "2021-01-01"
 FUTURES_START_DATE = "2015-01-01"
-ETF_HORIZON = 21  # trading days
-CRYPTO_HORIZON = 8  # hours, one funding cycle
-FUTURES_HORIZON = 21  # trading days
-HIST_CLIP_Q = 0.995  # upper quantile that fixes the shared histogram range
+ETF_HORIZON = 21  # 交易日
+CRYPTO_HORIZON = 8  # 小时；对应一个资金费率周期
+FUTURES_HORIZON = 21  # 交易日
+HIST_CLIP_Q = 0.995  # 用于确定共享直方图范围的上分位数
 SAVE_OUTPUT = True
 
 # %%
-# Output directory for JSON export
+# JSON 导出目录
 CHAPTER_DIR = get_chapter_dir(7)
 set_global_seeds(SEED)
 OUTPUT_DIR = CHAPTER_DIR / "output"
@@ -114,15 +120,16 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 
 
 # %% [markdown]
-# ## Vectorized MFE/MAE Computation
+# <a id="vectorized-mfemae-computation"></a>
 #
-# We use Polars' `max_horizontal` and `min_horizontal` functions to compute
-# forward-looking extremes without Python loops. This approach builds $H$ shifted
-# columns - shifts $-1$ through $-H$, so the entry bar is excluded - resulting in
-# $O(n \times H)$ work and memory. While vectorized (no Python loops), memory scales
-# with horizon. For very large horizons the equivalent reverse-rolling form is
-# `high.shift(-1).reverse().rolling_max(H).reverse()`; note the `shift(-1)`, without
-# which the window reopens at bar $t$ and reintroduces the pre-entry extremes.
+# ## 向量化计算 MFE/MAE
+#
+# 我们使用 Polars 的 `max_horizontal` 和 `min_horizontal` 函数，无需 Python 循环即可计算
+# 前瞻极值。该方法会构造 $H$ 个移位列，移位量从 $-1$ 到 $-H$，从而排除入场 K 线；计算和内存
+# 复杂度为 $O(n \times H)$。虽然采用向量化操作（没有 Python 循环），内存占用仍会随持有期增长。
+# 对于很长的持有期，可使用等价的反向滚动形式
+# `high.shift(-1).reverse().rolling_max(H).reverse()`；注意必须保留 `shift(-1)`，否则窗口会重新
+# 从第 $t$ 根 K 线开始，并再次纳入入场前的极值。
 
 
 # %%
@@ -137,45 +144,44 @@ def compute_mfe_mae(
     unit: Literal["pct", "decimal"] = "pct",
 ) -> pl.DataFrame:
     """
-    Compute maximum favorable excursion (MFE) and maximum adverse excursion (MAE).
+    计算最大有利变动（MFE）和最大不利变动（MAE）。
 
-    Definitions are for a long position when side=1, entering at close(t):
+    以下定义适用于 side=1、在 close(t) 入场的多头持仓：
     - MFE(t) = max_{u in [t+1, t+h]} (high(u)/entry(t) - 1)
     - MAE(t) = max_{u in [t+1, t+h]} (1 - low(u)/entry(t))
 
-    The window opens at ``t+1``, not ``t``. Bar ``t``'s own high and low are
-    already in the past when the entry fills at bar ``t``'s close, so including
-    them measures movement the position never had the chance to experience and
-    inflates both excursions. It also makes the window ``h+1`` bars long while the
-    caller asked for ``h``.
+    窗口从 ``t+1`` 而非 ``t`` 开始。入场在第 ``t`` 根 K 线的收盘价成交时，该 K 线自身的
+    最高价和最低价已经成为过去；计入它们会把持仓不可能经历的价格变动计算在内，并放大两种变动幅度。
+    这样还会使窗口长度变为 ``h+1`` 根 K 线，而调用方要求的长度是 ``h``。
 
-    For short positions (side=-1), favorable and adverse are swapped.
+    对空头持仓（side=-1），有利与不利方向互换。
 
-    Results are clipped at 0 to reflect the standard non-negative excursion notion.
+    结果下限截为 0，以符合变动幅度非负的标准定义。
 
-    Parameters
+    参数
     ----------
     prices : pl.DataFrame
-        OHLCV data with timestamp, high, low, close columns
+        包含 timestamp、high、low、close 字段的 OHLCV 数据
     timestamp_col : str
-        Name of timestamp column
+        时间戳字段名称
     close_col : str
-        Name of close price column (used as entry price)
+        收盘价字段名称，用作入场价格
     horizon_bars : int
-        Number of bars in the forward window
+        前瞻窗口包含的 K 线根数
     high_col : str
-        Name of high price column (default: "high")
+        最高价字段名称，默认值："high"
     low_col : str
-        Name of low price column (default: "low")
+        最低价字段名称，默认值："low"
     side : {1, -1}
-        Trade direction: 1 for long, -1 for short
+        交易方向：1 表示多头，-1 表示空头
     unit : {"pct", "decimal"}
-        Output format: "pct" for percentage, "decimal" for raw
+        输出格式："pct" 表示百分数，"decimal" 表示原始小数
 
-    Returns
+    返回
     -------
     pl.DataFrame
-        Columns: timestamp, mfe_pct (or mfe), mae_pct (or mae), final_return_pct (or final_return)
+        字段包括 timestamp、mfe_pct（或 mfe）、mae_pct（或 mae）、
+        final_return_pct（或 final_return）
     """
     if horizon_bars <= 0:
         raise ValueError("horizon_bars must be positive")
@@ -184,15 +190,15 @@ def compute_mfe_mae(
 
     df = prices.sort(timestamp_col)
 
-    # Use close if high/low not available
+    # 若没有 high/low 字段，则使用 close 字段
     effective_high_col = high_col if high_col in df.columns else close_col
     effective_low_col = low_col if low_col in df.columns else close_col
 
-    # Compute forward-looking max high and min low using horizontal operations.
-    # This is vectorized and efficient for reasonable horizon sizes.
+    # 使用横向运算计算前瞻窗口内的最高价和最低价。
+    # 对于适中的持有期，这种向量化方法效率较高。
     #
-    # k runs from 1, not 0: the entry price is bar t's close, so bar t's own high
-    # and low are pre-entry. See the docstring.
+    # k 从 1 开始，而非 0：入场价是第 t 根 K 线的收盘价，因此该 K 线自身的最高价
+    # 和最低价都发生在入场前。详见文档字符串。
     forward_high = pl.max_horizontal(
         [pl.col(effective_high_col).shift(-k) for k in range(1, horizon_bars + 1)]
     )
@@ -203,24 +209,24 @@ def compute_mfe_mae(
     entry = pl.col(close_col)
     exit_ = pl.col(close_col).shift(-horizon_bars)
 
-    # Long position formulas
+    # 多头公式
     long_mfe = (forward_high / entry - 1.0).clip(lower_bound=0.0)
     long_mae = (1.0 - forward_low / entry).clip(lower_bound=0.0)
     long_final = exit_ / entry - 1.0
 
-    # Short position formulas (swap favorable/adverse)
+    # 空头公式，有利与不利方向互换
     short_mfe = (1.0 - forward_low / entry).clip(lower_bound=0.0)
     short_mae = (forward_high / entry - 1.0).clip(lower_bound=0.0)
     short_final = 1.0 - exit_ / entry
 
-    # Select based on side
+    # 根据 side 参数选择公式
     mfe = pl.when(pl.lit(side) == 1).then(long_mfe).otherwise(short_mfe)
     mae = pl.when(pl.lit(side) == 1).then(long_mae).otherwise(short_mae)
     final_ret = pl.when(pl.lit(side) == 1).then(long_final).otherwise(short_final)
 
     scale = 100.0 if unit == "pct" else 1.0
 
-    # Output column names based on unit
+    # 根据 unit 参数确定输出字段名
     mfe_name = "mfe_pct" if unit == "pct" else "mfe"
     mae_name = "mae_pct" if unit == "pct" else "mae"
     final_name = "final_return_pct" if unit == "pct" else "final_return"
@@ -238,15 +244,17 @@ def compute_mfe_mae(
 
 
 # %% [markdown]
-# ## ATR Computation
+# <a id="atr-computation"></a>
 #
-# **True Range** (accounts for gaps) with Wilder's smoothing:
+# ## ATR 计算
+#
+# 使用 Wilder 平滑的**真实波幅**，并计入跳空：
 #
 # $$TR_t = \max\left( H_t - L_t, |H_t - C_{t-1}|, |L_t - C_{t-1}| \right)$$
 #
 # $$ATR_t = \frac{n-1}{n} ATR_{t-1} + \frac{1}{n} TR_t$$
 #
-# The Wilder smoothing is equivalent to an EMA with $\alpha = 1/n$.
+# Wilder 平滑等价于 $\alpha = 1/n$ 的 EMA。
 
 
 # %%
@@ -260,32 +268,32 @@ def compute_atr(
     unit: Literal["price", "pct"] = "pct",
 ) -> pl.DataFrame:
     """
-    Compute ATR using true range with Wilder-style smoothing.
+    使用真实波幅和 Wilder 平滑计算 ATR。
 
-    Parameters
+    参数
     ----------
     prices : pl.DataFrame
-        OHLCV data
+        OHLCV 数据
     timestamp_col : str
-        Name of timestamp column
+        时间戳字段名称
     high_col, low_col, close_col : str
-        Column names for OHLC data
+        OHLC 数据字段名称
     period : int
-        Smoothing period (default: 14, Wilder's original)
+        平滑期，默认 14，即 Wilder 原始设定
     unit : {"price", "pct"}
-        Output format: "price" for absolute ATR, "pct" for ATR/close * 100
+        输出格式："price" 表示绝对 ATR，"pct" 表示 ATR/close * 100
 
-    Returns
+    返回
     -------
     pl.DataFrame
-        Columns: timestamp, atr, and optionally atr_pct
+        字段包括 timestamp、atr，以及可选的 atr_pct
     """
     if period <= 0:
         raise ValueError("period must be positive")
 
     df = prices.sort(timestamp_col)
 
-    # True Range: max of (H-L, |H-prev_close|, |L-prev_close|)
+    # 真实波幅：取 H-L、|H-prev_close|、|L-prev_close| 三者的最大值
     prev_close = pl.col(close_col).shift(1)
     tr = pl.max_horizontal(
         [
@@ -295,7 +303,7 @@ def compute_atr(
         ]
     ).alias("true_range")
 
-    # Wilder smoothing: EMA with alpha = 1/period
+    # Wilder 平滑：等价于 alpha = 1/period 的 EMA
     atr = tr.ewm_mean(alpha=1.0 / period, adjust=False).alias("atr")
 
     out = df.with_columns([tr, atr]).select(
@@ -310,30 +318,33 @@ def compute_atr(
 
 # %%
 def compute_percentiles(series: pl.Series, percentiles: list[float]) -> dict[float, float]:
-    """Compute percentiles for a series."""
+    """计算序列分位数。"""
     return {p: float(series.quantile(p / 100)) for p in percentiles}
 
 
 # %% [markdown]
-# ### Library ATR: ml4t-engineer
+# <a id="library-atr-ml4t-engineer"></a>
 #
-# The manual `compute_atr()` above teaches Wilder's smoothing. `ml4t-engineer`
-# provides the same algorithm with edge-case handling and panel data support -
-# a modern Python alternative to TA-Lib's `ATR()` function.
+# ### 库中的 ATR：ml4t-engineer
+#
+# 上方的手工 `compute_atr()` 实现用于讲解 Wilder 平滑。`ml4t-engineer`
+# 提供了相同的算法，并处理边界情况、支持面板数据，是 TA-Lib `ATR()` 函数的一种现代 Python 替代实现。
 
 # %% [markdown]
-# ## ETF Analysis (Daily)
+# <a id="etf-analysis-daily"></a>
 #
-# We start with SPY as the representative low-volatility daily asset.
+# ## ETF 分析（日频）
+#
+# 首先使用 SPY 代表低波动的日频资产。
 
 # %%
 try:
     etfs = load_etfs()
 
-    # Focus on SPY
+    # 重点分析 SPY
     spy = etfs.filter(pl.col("symbol") == "SPY").sort("timestamp")
 
-    # Filter date range
+    # 筛选日期范围
     spy = spy.filter(
         pl.col("timestamp")
         >= pl.lit(datetime.strptime(ETF_START_DATE, "%Y-%m-%d")).cast(spy["timestamp"].dtype)
@@ -347,7 +358,9 @@ except Exception as e:
     spy = None
 
 # %% [markdown]
-# ### MFE/MAE computation over the ETF horizon
+# <a id="mfemae-computation-over-the-etf-horizon"></a>
+#
+# ### ETF 持有期内的 MFE/MAE 计算
 
 # %%
 spy_mfe_mae = None
@@ -364,7 +377,7 @@ if spy is not None:
         f"  MAE mean: {spy_mfe_mae['mae_pct'].mean():.2f}%  median: {spy_mfe_mae['mae_pct'].median():.2f}%"
     )
 
-    # Percentiles for barrier selection
+    # 用于选择障碍宽度的分位数
     mfe_pctls = compute_percentiles(spy_mfe_mae["mfe_pct"], [25, 50, 75, 90, 95])
     mae_pctls = compute_percentiles(spy_mfe_mae["mae_pct"], [25, 50, 75, 90, 95])
 
@@ -372,12 +385,12 @@ if spy is not None:
     print(f"MAE Percentiles: {mae_pctls}")
 
 # %% [markdown]
-# ### ATR comparison: manual vs library
+# <a id="atr-comparison-manual-vs-library"></a>
 #
-# The conventional "TP=2xATR, SL=1xATR" is printed below **for comparison only** and is
-# deliberately not a recommendation. Read it against what the recommendations table
-# derives from the measured excursions, where the stop this panel supports is over three
-# times ATR rather than one.
+# ### ATR 对比：手工实现与库实现
+#
+# 下方打印常见的 "TP=2xATR, SL=1xATR"，**仅供比较**，并非建议。请结合建议表根据实测变动幅度推导出的结果来看：
+# 本图支持的止损宽度超过 3 倍 ATR，而不是 1 倍。
 
 # %%
 if spy is not None:
@@ -389,7 +402,7 @@ if spy is not None:
         f"TP=2xATR ({avg_atr * 2:.2f}%), SL=1xATR ({avg_atr:.2f}%)"
     )
 
-    # Library ATR comparison
+    # 比较库实现的 ATR
     lib_atr_values = library_atr(
         spy["high"].to_numpy(),
         spy["low"].to_numpy(),
@@ -401,15 +414,14 @@ if spy is not None:
     print(f"  Difference: {abs(avg_atr - lib_atr_avg):.4f}pp")
 
 # %% [markdown]
-# ### ETF MFE/MAE Distribution
+# <a id="etf-mfemae-distribution"></a>
+#
+# ### ETF 的 MFE/MAE 分布
 
 # %% [markdown]
-# The two panels share their x and y ranges. The point of the figure is a comparison
-# between them, and panels on independent axes cannot support one: plotly's default fits
-# each histogram to its own extent, so the narrower distribution is drawn as wide as the
-# broader one. The shared limit is the `HIST_CLIP_Q` quantile of whichever series runs
-# further, which keeps the bulk legible without letting a handful of crisis observations
-# set the scale.
+# 两个面板共用 x 轴和 y 轴范围。该图旨在比较两者，若各面板使用独立坐标轴，就无法进行有效比较：Plotly 默认会分别按每个直方图自身的范围缩放，
+# 因此较窄的分布会被画得和较宽的分布一样宽。共享范围的上限取延伸更远的序列对应的 `HIST_CLIP_Q` 分位数，这样既能清楚显示主体分布，
+# 也不会让少数危机时期的观测值决定坐标尺度。
 
 # %%
 if spy_mfe_mae is not None:
@@ -425,7 +437,7 @@ if spy_mfe_mae is not None:
         shared_yaxes=True,
     )
 
-    # MFE histogram
+    # MFE 直方图
     fig.add_trace(
         go.Histogram(
             x=spy_mfe_mae["mfe_pct"].to_numpy(),
@@ -437,7 +449,7 @@ if spy_mfe_mae is not None:
         col=1,
     )
 
-    # MAE histogram
+    # MAE 直方图
     fig.add_trace(
         go.Histogram(
             x=spy_mfe_mae["mae_pct"].to_numpy(),
@@ -449,7 +461,7 @@ if spy_mfe_mae is not None:
         col=2,
     )
 
-    # Median markers, so the comparison the section makes is readable off the chart.
+    # 添加中位数标记，使读者能直接从图中看出本节所比较的内容。
     for col, median in ((1, mfe_pctls[50]), (2, mae_pctls[50])):
         fig.add_vline(
             x=median,
@@ -485,28 +497,25 @@ if spy_mfe_mae is not None:
     )
 
 # %% [markdown]
-# The two shapes differ in a way the medians only half describe. The typical favorable
-# move is the larger one: SPY's median MFE runs above its median MAE, printed above. But
-# the adverse panel is the more concentrated near zero *and* carries the heavier tail, so
-# the ordering reverses further out - the p90 adverse excursion exceeds the p90 favorable
-# one. A take-profit set from the MFE distribution and a stop set from the MAE
-# distribution therefore do not keep a fixed ratio as the percentile moves, which is why
-# the recommendations table reports both at more than one quantile rather than a single
-# reward-to-risk number.
+# 两种分布的差异并非仅看中位数就能说明。典型的有利变动更大：上方打印的 SPY MFE 中位数高于 MAE 中位数。但不利变动在零附近更加集中，
+# 同时尾部更厚，因此在分布更远端，顺序会反过来——不利变动的 p90 高于有利变动的 p90。因此，按 MFE 分布设定止盈、按 MAE 分布设定止损时，
+# 两者的比率会随分位数变化；这就是建议表在多个分位数上分别报告两者，而不是只给出一个盈亏比的原因。
 
 # %% [markdown]
-# ## Crypto Analysis (Hourly)
+# <a id="crypto-analysis-hourly"></a>
 #
-# Crypto exhibits higher volatility, requiring wider barriers.
+# ## 加密货币分析（小时频）
+#
+# 加密货币波动率更高，因此需要更宽的障碍。
 
 # %%
 try:
     crypto = load_crypto_perps()
 
-    # Focus on BTC for analysis
+    # 重点分析 BTC
     btc = crypto.filter(pl.col("symbol") == "BTCUSDT").sort("timestamp")
 
-    # Filter to recent data (cast literal to match column dtype)
+    # 筛选近期数据，并转换字面量以匹配字段数据类型
     btc = btc.filter(
         pl.col("timestamp")
         >= pl.lit(datetime.strptime(CRYPTO_START_DATE, "%Y-%m-%d").replace(tzinfo=UTC)).cast(
@@ -519,14 +528,14 @@ try:
 
     btc_mfe_mae = compute_mfe_mae(btc, "timestamp", "close", CRYPTO_HORIZON, unit="pct", side=1)
 
-    # Summary statistics
+    # 汇总统计量
     print(f"\nBTC MFE/MAE Statistics ({CRYPTO_HORIZON}h horizon, n={len(btc_mfe_mae):,}):")
     print(f"  MFE mean: {btc_mfe_mae['mfe_pct'].mean():.2f}%")
     print(f"  MFE median: {btc_mfe_mae['mfe_pct'].median():.2f}%")
     print(f"  MAE mean: {btc_mfe_mae['mae_pct'].mean():.2f}%")
     print(f"  MAE median: {btc_mfe_mae['mae_pct'].median():.2f}%")
 
-    # Percentiles for barrier selection
+    # 用于选择障碍宽度的分位数
     btc_mfe_pctls = compute_percentiles(btc_mfe_mae["mfe_pct"], [25, 50, 75, 90, 95])
     btc_mae_pctls = compute_percentiles(btc_mfe_mae["mae_pct"], [25, 50, 75, 90, 95])
 
@@ -538,11 +547,13 @@ except Exception as e:
     btc_mfe_mae = None
 
 # %% [markdown]
-# ### Crypto MFE/MAE Distribution
+# <a id="crypto-mfemae-distribution"></a>
+#
+# ### 加密货币的 MFE/MAE 分布
 
 # %%
 if btc_mfe_mae is not None:
-    # Shared limits, for the same reason as the SPY panels above.
+    # 与上方 SPY 面板使用相同范围，原因相同。
     BTC_HIST_MAX = max(
         float(btc_mfe_mae["mfe_pct"].quantile(HIST_CLIP_Q)),
         float(btc_mfe_mae["mae_pct"].quantile(HIST_CLIP_Q)),
@@ -555,7 +566,7 @@ if btc_mfe_mae is not None:
         shared_yaxes=True,
     )
 
-    # MFE histogram
+    # MFE 直方图
     fig.add_trace(
         go.Histogram(
             x=btc_mfe_mae["mfe_pct"].to_numpy(),
@@ -567,7 +578,7 @@ if btc_mfe_mae is not None:
         col=1,
     )
 
-    # MAE histogram
+    # MAE 直方图
     fig.add_trace(
         go.Histogram(
             x=btc_mfe_mae["mae_pct"].to_numpy(),
@@ -580,12 +591,9 @@ if btc_mfe_mae is not None:
     )
 
 # %% [markdown]
-# Each panel gets a reference line at its own 75th percentile. That line used to sit at a
-# flat two percent "from typical crypto settings" - a round number asserted as typical, in
-# the notebook whose argument is that barrier widths should be measured rather than
-# assumed.
-# The measured p75 is what the rest of the notebook calibrates against, and drawing each
-# panel's own value is what makes the symmetry between them checkable.
+# 每个面板都标出各自的第 75 百分位参考线。此前，这条线固定在 2%，理由是“来自加密货币常见设置”——在这个主张应测量而非假定障碍宽度的
+# notebook 里，2%只是一个被断言为典型值的整数百分数。
+# 后续校准以实测的 p75 为准；分别绘制每个面板对应的数值，才能检验两者是否对称。
 
 # %%
 if btc_mfe_mae is not None:
@@ -623,39 +631,33 @@ if btc_mfe_mae is not None:
     )
 
 # %% [markdown]
-# The two BTC panels are close to interchangeable: the median favorable and adverse
-# excursions printed above agree to the second decimal, and so do the 75th percentiles.
-# Over an eight-hour window a perpetual future goes as far one way as the other, which is
-# what a symmetric barrier pair assumes and what the daily equity panels above do not
-# deliver. Note that this is a statement about this horizon, not about crypto: the
-# asymmetry in the SPY and ES panels is built over twenty-one sessions, and drift needs
-# time to accumulate against dispersion.
+# 上方打印的两个 BTC 面板几乎可以互换：有利和不利变动的中位数精确到小数点后两位都一致，第 75 百分位也一样。在八小时窗口内，
+# 永续合约向任一方向的变动幅度相近，这正是对称障碍组合所假定的情形；上方的日频股票面板则并非如此。请注意，这一结论针对的是当前期限，
+# 而不是加密货币本身：SPY 和 ES 面板中的不对称是在二十一个交易日内形成的，漂移需要时间才能相对于离散程度累积起来。
 
 # %% [markdown]
-# ## Futures Analysis (Daily)
+# <a id="futures-analysis-daily"></a>
 #
-# Futures have institutional flow and roll considerations.
+# ## 期货分析（日频）
 #
-# `load_cme_futures` returns one row per session *and tenor*, three rows per session
-# across tenors 0, 1 and 2. `compute_mfe_mae` walks a forward window with `shift(-k)` over
-# whatever row order it is handed, so on the unfiltered frame the excursion window
-# steps across three different contracts instead of forward in time on one, and every
-# excursion statistic comes out inflated. Those statistics are exported to
-# `mfe_mae_summary.json` as the source for the chapter's barrier-width references, so the
-# filter below runs before the sort rather than after it.
+# 期货涉及机构资金流和换月因素。
+#
+# `load_cme_futures` 对每个交易时段和期限各返回一行；期限 0、1、2 会使每个交易时段有三行。`compute_mfe_mae` 会按照传入的行顺序，
+# 使用 `shift(-k)` 遍历前瞻窗口。因此，若不先过滤，窗口会跨越三个不同合约，而不是沿时间向前遍历同一个合约，所有变动幅度统计都会偏大。
+# 这些统计结果会导出到 `mfe_mae_summary.json`，作为章节中障碍宽度参考值的来源，所以必须先执行下方过滤，再排序。
 
 # %%
 try:
     es = load_cme_futures(products=["ES"])
 
-    # Normalize timestamp column (daily data uses session_date)
+    # 统一时间戳字段；日频数据使用 session_date
     if "session_date" in es.columns:
         es = es.rename({"session_date": "timestamp"})
     elif "ts_event" in es.columns:
         es = es.rename({"ts_event": "timestamp"})
     elif "date" in es.columns:
         es = es.rename({"date": "timestamp"})
-    # Front contract only, and before sorting - see the markdown above this cell.
+    # 仅保留近月合约，并在排序前过滤——参见此单元上方的说明。
     if "tenor" in es.columns:
         n_before = len(es)
         es = es.filter(pl.col("tenor") == 0)
@@ -663,7 +665,7 @@ try:
 
     es = es.sort("timestamp")
 
-    # Filter date range (cast literal to match column dtype)
+    # 筛选日期范围，并转换字面量以匹配字段数据类型
     es = es.filter(
         pl.col("timestamp")
         >= pl.lit(datetime.strptime(FUTURES_START_DATE, "%Y-%m-%d").replace(tzinfo=UTC)).cast(
@@ -674,8 +676,7 @@ try:
     print(f"ES futures data: {len(es):,} bars")
     print(f"Date range: {es['timestamp'].min()} to {es['timestamp'].max()}")
 
-    # Excursions ride the roll-adjusted series (adj_*) so roll gaps do not register as
-    # favorable or adverse moves.
+    # 使用经过换月调整的价格序列（adj_*）计算变动幅度，避免把换月跳空记为有利或不利变动。
     es_mfe_mae = compute_mfe_mae(
         es,
         "timestamp",
@@ -687,7 +688,7 @@ try:
         side=1,
     )
 
-    # Summary statistics
+    # 汇总统计量
     print(f"\nES MFE/MAE Statistics ({FUTURES_HORIZON}d horizon, n={len(es_mfe_mae):,}):")
     print(f"  MFE mean: {es_mfe_mae['mfe_pct'].mean():.2f}%")
     print(f"  MFE median: {es_mfe_mae['mfe_pct'].median():.2f}%")
@@ -712,24 +713,25 @@ except Exception as e:
     es_avg_atr = None
 
 # %% [markdown]
-# ## MFE/MAE Scatter Plot
+# <a id="mfemae-scatter-plot"></a>
 #
-# A scatter plot reveals the joint distribution and helps identify
-# candidate barrier rectangles.
+# ## MFE/MAE 散点图
+#
+# 散点图用于观察联合分布，并帮助识别候选障碍矩形区域。
 
 # %%
 if spy_mfe_mae is not None:
-    # Sample for performance: a scatter of 10k+ points renders slowly and overplots.
+    # 为保证绘图性能进行抽样：散点超过 10k+ 时渲染较慢且会相互遮挡。
     sample_size = min(2000, len(spy_mfe_mae))
     sample = spy_mfe_mae.sample(sample_size, seed=SEED)
 
-    # Fixed axis range for reproducibility
+    # 固定坐标轴范围，保证结果可复现
     x_max = float(spy_mfe_mae["mae_pct"].quantile(0.99))
     y_max = float(spy_mfe_mae["mfe_pct"].quantile(0.99))
 
     fig = go.Figure()
 
-    # Scatter plot - larger markers, lower opacity for print clarity
+    # 绘制散点图：增大标记并降低不透明度，使打印效果更清晰。
     fig.add_trace(
         go.Scatter(
             x=sample["mae_pct"].to_numpy(),
@@ -742,8 +744,8 @@ if spy_mfe_mae is not None:
 
 # %%
 if spy_mfe_mae is not None:
-    # Distinct line styles per percentile level; the yshift staggers the three vertical
-    # MAE labels so they do not collide along the top axis.
+    # 为每个分位数层级使用不同线型；通过 yshift 错开三个竖直的 MAE 标签，
+    # 避免它们在顶部坐标轴处重叠。
     pctl_styles = [
         (50, COLORS["blue"], "solid", "p50", 0),
         (75, COLORS["copper"], "dash", "p75", -16),
@@ -754,7 +756,7 @@ if spy_mfe_mae is not None:
         mae_val = float(spy_mfe_mae["mae_pct"].quantile(pctl / 100))
         mfe_val = float(spy_mfe_mae["mfe_pct"].quantile(pctl / 100))
 
-        # Horizontal line for MFE threshold (take profit)
+        # MFE 阈值水平线，即止盈线
         fig.add_hline(
             y=mfe_val,
             line_dash=dash,
@@ -764,7 +766,7 @@ if spy_mfe_mae is not None:
             annotation_font_size=10,
         )
 
-        # Vertical line for MAE threshold (stop loss)
+        # MAE 阈值竖线，即止损线
         fig.add_vline(
             x=mae_val,
             line_dash=dash,
@@ -802,35 +804,30 @@ if spy_mfe_mae is not None:
     )
 
 # %% [markdown]
-# The cloud has no diagonal in it, which is the figure's point. Entries are not sorted
-# into "good" trades that ran up without drawing down and "bad" ones that did the reverse:
-# most bars that travel far in one direction also travel some way in the other, and the
-# joint distribution offers no barrier rectangle that keeps the favorable excursions while
-# excluding the adverse ones. Barrier choice is a decision about which of the two to cut
-# off first, not a partition of the sample into trades that only rose and trades that
-# only fell.
+# 散点云中没有对角线，这正是该图要说明的。样本并未被分成一路上涨而没有回撤的“好”交易，以及反过来的“坏”交易：大多数 K 线在一个方向上
+# 走得较远时，也会在另一个方向上移动一段距离；联合分布中不存在一个障碍矩形，既保留有利变动又排除不利变动。障碍选择决定的是先截断两种
+# 变动中的哪一侧，而不是把样本划分为只上涨和只下跌的交易。
 #
-# The spacing of the reference lines carries the other half. The favorable percentiles sit
-# close together while the adverse ones spread out, so moving a stop from the median to
-# the 90th percentile buys far more room than moving a take-profit by the same quantile
-# step. That is the shape behind the recommendations table below.
+# 参考线的间距体现了另一层信息。有利变动的分位数彼此接近，而不利变动的分位数更分散。因此，将止损从中位数提高到第 90 百分位，
+# 比将止盈按相同的分位数跨度提高能留出更多空间。这正是下方建议表所依据的分布形态。
 
 # %% [markdown]
-# ## Regime-Conditional Analysis
+# <a id="regime-conditional-analysis"></a>
 #
-# Barrier effectiveness varies by market regime. High volatility periods
-# require wider barriers to avoid premature stops.
+# ## 按市场状态分组分析
+#
+# 障碍的有效性会随市场状态变化。高波动时期需要更宽的障碍，以避免过早止损。
 
 # %%
 if spy_mfe_mae is not None and spy_atr is not None:
-    # Join MFE/MAE with ATR for regime conditioning
+    # 将 MFE/MAE 与 ATR 合并，用于按市场状态分组
     spy_regime = spy_mfe_mae.join(
         spy_atr.select(["timestamp", "atr_pct"]),
         on="timestamp",
         how="left",
     ).drop_nulls()
 
-    # Define regimes based on ATR percentiles
+    # 根据 ATR 分位数定义市场状态分组
     low_vol_thresh = spy_regime["atr_pct"].quantile(0.33)
     high_vol_thresh = spy_regime["atr_pct"].quantile(0.67)
 
@@ -855,17 +852,16 @@ if spy_mfe_mae is not None and spy_atr is not None:
             print(f"  ATR avg: {regime_data['atr_pct'].mean():.2f}%")
 
 # %% [markdown]
-# ## Barrier Validation via Hit-Type Analysis
+# <a id="barrier-validation-via-hit-type-analysis"></a>
 #
-# MFE/MAE alone doesn't tell us which barrier hits first.
-# We validate by running triple-barrier and inspecting hit distributions.
+# ## 通过触发类型分析验证障碍设置
+#
+# 仅凭 MFE/MAE 无法判断哪条障碍最先触发。
+# 这里运行三重障碍标签，并检查触发类型分布进行验证。
 
 # %% [markdown]
-# The barrier widths below are taken from the measured excursion percentiles rather than
-# from round numbers, which is the notebook's stated purpose: *rather than picking
-# arbitrary barrier widths, we analyze actual price excursions*. Take-profit comes from
-# the MFE distribution and stop-loss from the MAE distribution, at the same percentile, so
-# each label names the quantity it is derived from.
+# 下方障碍宽度取自实测变动幅度的分位数，而不是整数值，这正是本 notebook 的目的：*不随意指定障碍宽度，而是分析实际价格变动幅度*。
+# 止盈取自 MFE 分布，止损取自 MAE 分布，且使用相同分位数，因此每个标签都能指出其参数所依据的量。
 
 # %%
 if spy is not None:
@@ -880,7 +876,7 @@ if spy is not None:
 
     print(f"\n=== Barrier Hit Validation (SPY {ETF_HORIZON}d) ===")
 
-    # triple_barrier_labels requires Datetime timestamps (numpy conversion)
+    # triple_barrier_labels 要求 Datetime 类型的时间戳，因此先转换为 numpy 格式
     spy_dt = spy.with_columns(pl.col("timestamp").cast(pl.Datetime("ms")))
 
     for name, tp, sl in configs:
@@ -893,10 +889,10 @@ if spy is not None:
 
         labels = triple_barrier_labels(spy_dt, config=config, price_col="close")
 
-        # Hit type distribution
+        # 触发类型分布
         hit_dist = labels.group_by("barrier_hit").len().sort("barrier_hit")
 
-        # Resolution time statistics
+        # 结算时间统计
         if "resolution_time" in labels.columns:
             avg_res_time = labels["resolution_time"].mean()
         else:
@@ -911,31 +907,24 @@ if spy is not None:
             print(f"  Avg resolution: {avg_res_time:.1f} bars")
 
 # %% [markdown]
-# ## Recommendations Summary
+# <a id="recommendations-summary"></a>
 #
-# Each instrument's barriers come from its own excursion distribution, at the same
-# percentile, so the take-profit is read off the MFE and the stop off the MAE. The
-# table below is built from the measured quantiles rather than typed, which is the
-# whole point of the exercise: a barrier width is a claim about how far price
-# travels, and this notebook measured how far it travels.
+# ## 建议汇总
 #
-# For the two daily instruments the table also reports the ATR multiple a
-# volatility-scaled stop would use. That multiple is the 75th percentile of the
-# per-entry ratio `MAE(t) / ATR(t)`, **not** the p75 excursion divided by the mean
-# ATR. The two are different numbers and only the first answers the question an
-# ATR-scaled stop asks. A stop placed at `k x ATR(t)` is re-sized every day, so
-# what has to hold at the 75th percentile is the *ratio*; dividing one aggregate by
-# another gives the ratio of typical values, which ignores that ATR and the
-# excursion it scales move together. It is a *consequence* of the measured
-# distribution rather than an input to it, which is why the multiple differs by
-# instrument instead of being a round number chosen in advance.
+# 每种工具的障碍宽度都取自其自身变动幅度分布的同一分位数，因此止盈值从 MFE 中读取，止损值从 MAE 中读取。下表由实测分位数生成，
+# 而非手工填入；这正是本练习的意义：障碍宽度是对价格移动距离的判断，而本 notebook 实际测量了价格移动的距离。
+#
+# 对两种日频工具，下表还报告波动率缩放止损所用的 ATR 倍数。该倍数是逐笔比值 `MAE(t) / ATR(t)` 的第 75 百分位，**不是** p75 变动幅度除以平均
+# ATR。两者数值不同，只有前者回答了 ATR 缩放止损所提出的问题。止损设为 `k x ATR(t)` 时，每天都会重新调整；因此，第 75 百分位上需要满足的是
+# 这个*比值*。将一个汇总值除以另一个汇总值，得到的只是典型值之比，没有考虑 ATR 与其缩放的变动幅度会共同变化。这个倍数是实测分布的*结果*，
+# 而不是输入参数；因此它会因工具而异，而不是预先选定一个整数倍数。
 
 
 # %%
 def atr_scaled_stop_multiple(
     mfe_mae: pl.DataFrame, atr: pl.DataFrame, quantile: float = 0.75
 ) -> float | None:
-    """p75 of MAE(t) / ATR(t), the multiple a volatility-scaled stop needs."""
+    """MAE(t) / ATR(t) 的 p75，即波动率缩放止损所需的倍数。"""
     joined = mfe_mae.join(atr.select(["timestamp", "atr_pct"]), on="timestamp", how="inner")
     ratio = (
         joined.filter(pl.col("atr_pct") > 0)
@@ -999,41 +988,30 @@ if spy_mfe_mae is not None and es_mfe_mae is not None:
         )
 
 # %% [markdown]
-# **What the table says.** BTC's excursions over one funding cycle are an order of
-# magnitude smaller than the daily instruments' over a trading month, which is horizon
-# rather than asset:
-# a fixed percentage barrier is workable there because the funding cycle fixes the
-# holding period. For SPY and ES the stop that the p75 adverse excursion implies is
-# *wider* than one ATR, so an implementation that reaches for a round `1xATR` stop
-# will be stopped out by ordinary movement.
+# **表格说明了什么。** BTC 在一个资金费率周期内的变动幅度，比日频工具在一个交易月内的幅度小一个数量级；差异来自持有期限，而非资产类别：
+# 资金费率周期固定了持有期，因此在那里使用固定百分比障碍是可行的。对 SPY 和 ES，第 75 百分位的不利变动所对应的止损宽度比 1 倍 ATR **更宽**；
+# 因此，若实现时直接采用整数值 `1xATR` 止损，普通价格波动就会触发止损。
 #
-# Note the ES-versus-SPY comparison printed above, which holds only while the two
-# instruments carry the same horizon - the print says so when they do not. At the shipped
-# horizons ES adverse excursions are wider than SPY's at both quantiles, so the intuition
-# that an index future deserves a *tighter* stop than the matching ETF is contradicted by
-# the measurement. This is
-# the same trap as the take-profit/stop-loss ordering under **Barrier Validation via
-# Hit-Type Analysis**: a plausible-sounding
-# asymmetry, asserted rather than measured, pointing the wrong way.
+# 请注意上方打印的 ES 与 SPY 比较：只有两种工具使用相同持有期时，这一比较才成立；持有期不同时，打印结果会予以说明。在当前设定的持有期下，
+# ES 在两个分位数上的不利变动都比 SPY 更宽，因此“股指期货应比对应 ETF 设置*更紧*的止损”这一直觉与实测结果相矛盾。这与**通过触发类型分析
+# 验证障碍设置**一节中止盈与止损的顺序问题属于同一类陷阱：看似合理的不对称是凭直觉断言出来的，而非测量得出，结果方向恰好相反。
 
 # %% [markdown]
-# **Key findings:**
+# **主要发现：**
 #
-# 1. A barrier width is a property of one instrument at one horizon, not of an asset
-#    class - the printed table is the calibration, recomputed whenever the data is.
-# 2. Regime conditioning matters more than the choice of instrument: the
-#    regime-conditional table shows the high-volatility tercile carrying roughly twice
-#    the excursion of the low one, a ratio larger than any gap between SPY and ES.
-# 3. ATR-scaled barriers adapt to that regime shift; fixed percentage barriers are
-#    defensible only where the holding period is short and externally fixed.
+# 1. 障碍宽度取决于具体工具和持有期，而非资产类别；打印出的表格就是校准结果，并会随数据重新计算。
+# 2. 按市场状态分组比选择工具更重要：分组表显示，高波动率三分位组的变动幅度约为低波动率组的两倍，这一比率大于 SPY 与 ES 之间的任何差距。
+# 3. ATR 缩放障碍能够适应这种市场状态变化；只有在持有期较短且由外部固定的情况下，固定百分比障碍才有充分依据。
 
 # %% [markdown]
-# ## Export Statistics for Documentation
+# <a id="export-statistics-for-documentation"></a>
 #
-# Save summary statistics for chapter reference.
+# ## 导出统计量供正文引用
+#
+# 保存汇总统计，供章节正文引用。
 
 # %%
-# Compile summary statistics
+# 汇编汇总统计
 summary = {
     "generated_at": datetime.now(UTC).isoformat(),
     "horizons": {
@@ -1060,7 +1038,7 @@ if spy_mfe_mae is not None:
         )
 
 # %%
-# BTC and ES summary statistics
+# BTC 与 ES 汇总统计
 if btc_mfe_mae is not None:
     summary["datasets"][f"crypto_btc_{CRYPTO_HORIZON}h"] = {
         "n_observations": len(btc_mfe_mae),
@@ -1084,7 +1062,7 @@ if es_mfe_mae is not None:
     }
 
 # %%
-# Print summary
+# 输出摘要
 print("\n=== Summary Statistics for Chapter Reference ===")
 for dataset, stats in summary.get("datasets", {}).items():
     print(f"\n{dataset}:")
@@ -1094,7 +1072,7 @@ for dataset, stats in summary.get("datasets", {}).items():
         else:
             print(f"  {k}: {v}")
 
-# Save to JSON for chapter reference
+# 保存为 JSON，供章节正文引用
 if SAVE_OUTPUT:
     output_path = OUTPUT_DIR / "mfe_mae_summary.json"
     with open(output_path, "w") as f:
@@ -1102,16 +1080,17 @@ if SAVE_OUTPUT:
     print(f"\nSaved summary to: {output_path}")
 
 # %% [markdown]
-# ## Multi-Horizon Excursion Analysis
+# <a id="multi-horizon-excursion-analysis"></a>
 #
-# The manual implementation above analyzes one horizon at a time.
-# `ml4t-diagnostic` provides `analyze_excursions()` for multi-horizon analysis
-# in a single call - useful for comparing barrier widths across holding periods.
+# ## 多期限变动幅度分析
+#
+# 上方的手工实现一次只分析一个持有期。`ml4t-diagnostic` 提供 `analyze_excursions()`，可在一次调用中分析多个持有期，
+# 便于比较不同持有期下的障碍宽度。
 
 # %%
 if spy is not None:
     spy_close = spy["close"]
-    # The declared ETF horizon always appears, so the comparison below has a row to read.
+    # 已声明的 ETF 持有期始终会出现在结果中，因此下方比较表一定有对应行可读。
     horizons = sorted({5, 10, ETF_HORIZON, 2 * ETF_HORIZON})
     result = analyze_excursions(
         spy_close,
@@ -1135,19 +1114,12 @@ if spy is not None:
     display(multi_horizon_df)
 
 # %% [markdown]
-# Two conventions appear in the table above. The manual MFE/MAE block under **ETF
-# Analysis**
-# clips both excursions to be non-negative - adverse moves report as positive
-# percentages. The `analyze_excursions` library reports adverse excursions as
-# *signed* deviations (negative when the price drops below entry), which is why
-# `mae_p50_pct` shows negative values. Both conventions are valid; barrier
-# calibration only needs the magnitude. The two are close but not identical: the
-# library measures excursions on close prices, while the manual block uses
-# intraday high/low, so the manual magnitudes run wider (quantified in the
-# comparison below).
+# 上表采用了两种口径。**ETF 分析**中的手工 MFE/MAE 部分会将两种变动幅度都截为非负值，因此不利变动以正百分比表示。`analyze_excursions` 库则将不利
+# 变动报告为*带符号*的偏差（价格低于入场价时为负），因此 `mae_p50_pct` 会显示负值。两种口径都有效；障碍校准只需要变动幅度的绝对值。两种结果
+# 接近但并不完全相同：库使用收盘价测量变动幅度，而手工部分使用日内最高价/最低价，因此手工计算的幅度更宽（下方对比会量化差异）。
 
 # %%
-# Compare manual single-horizon vs library multi-horizon
+# 比较手工单期限实现与库的多期限实现
 if spy_mfe_mae is not None:
     print(f"--- Manual vs Library ({ETF_HORIZON}d horizon) ---")
     manual_mfe_50 = spy_mfe_mae["mfe_pct"].quantile(0.5)
@@ -1165,28 +1137,29 @@ if spy_mfe_mae is not None:
     )
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# This notebook provides empirical justification for triple-barrier parameters:
+# ## 总结
 #
-# 1. **Vectorized MFE/MAE**: Efficient computation using Polars horizontal operations
-# 2. **ATR**: True range with Wilder smoothing
-# 3. **Non-negative excursions**: MFE/MAE clipped at 0 by definition
-# 4. **Regime conditioning**: High-vol periods require wider barriers
-# 5. **Validation via hit-types**: Barrier widths validated by hit distribution
+# 本 notebook 为三重障碍参数提供了经验依据：
 #
-# ### Key Results
+# 1. **向量化 MFE/MAE**：使用 Polars 横向运算高效计算
+# 2. **ATR**：使用 Wilder 平滑的真实波幅
+# 3. **非负变动幅度**：按定义将 MFE/MAE 下限截为 0
+# 4. **按市场状态分析**：高波动时期需要更宽的障碍
+# 5. **通过触发类型验证**：使用触发分布检验障碍宽度
 #
-# - **Barriers are measured, not chosen**: the hit-type validation takes its widths
-#   from the MFE and MAE quantiles and the recommendations table reports them per
-#   instrument, so a re-run recalibrates them rather than confirming a number typed here.
-# - **The asymmetry is not the one intuition offers**: at the 90th percentile SPY's
-#   stop belongs wider than its take-profit, and ES's adverse excursions are wider
-#   than SPY's - both the reverse of the conventional framing.
-# - **Volatility scaling**: required for daily strategies; less critical where the
-#   holding period is short and externally fixed, as with the crypto funding cycle.
+# <a id="key-results"></a>
 #
-# ### Production Usage
+# ### 主要结果
 #
-# Use the exported `mfe_mae_summary.json` for chapter references.
-# For custom calibration, run this notebook with your specific asset and horizon.
+# - **障碍宽度由测量得出，而非主观选定**：触发类型验证使用 MFE 和 MAE 分位数确定宽度，建议表按工具分别报告；重新运行会重新校准，而不是确认手工填入的数值。
+# - **实际不对称方向与直觉相反**：在第 90 百分位处，SPY 的止损宽于止盈；ES 的不利变动也比 SPY 更宽，两者都与常见说法相反。
+# - **波动率缩放**：日频策略需要采用；若持有期较短且由外部固定（例如加密货币的资金费率周期），其重要性较低。
+#
+# <a id="production-usage"></a>
+#
+# ### 生产环境用法
+#
+# 章节引用使用导出的 `mfe_mae_summary.json`。
+# 自定义校准时，使用目标资产和期限重新运行本 notebook。

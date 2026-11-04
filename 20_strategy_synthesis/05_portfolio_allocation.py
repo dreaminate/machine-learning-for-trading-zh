@@ -14,39 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Portfolio Allocation Across the Case Studies
+# <a id="portfolio-allocation-across-the-case-studies"></a>
 #
-# **Docker image**: `ml4t`
+# # 各案例研究的投资组合配置
 #
-# The previous notebook traced the journey from signals to strategies. Here we
-# isolate the allocator layer: the same forecasts are routed through equal
-# weight, inverse-vol, MVO, risk parity and score-weighted allocators, and the
-# resulting Sharpe spread says how much room the allocator has to add or subtract
-# value once the signal is fixed.
+# **Docker 镜像**：`ml4t`
 #
-# A case study can only take part if it has a signal to hold fixed, meaning a
-# resolved spine prediction with allocation-stage backtests behind it. How many
-# do is a property of the current registry rather than a fixed number, so the
-# notebook reports it below instead of stating it here.
+# 上一本笔记本追踪了从信号到策略的过程。这里单独考察配置器这一层：将相同的预测分别交给等权、逆波动率、MVO、风险平价和得分加权配置器，
+# 比较得到的 Sharpe 差距，从而了解在信号固定后，配置器还有多大空间可以增加或减少价值。
 #
-# **Learning Objectives**:
-# - Compare allocator performance across diverse asset classes and frequencies
-# - Identify when allocation amplifies signal vs when signal is too weak to matter
-# - Examine the spread between best and worst allocators per case study
+# 只有具备可固定信号的案例研究才能参与比较，也就是说，它必须有已解析的主干预测及其配置阶段回测。符合条件的案例数量取决于当前注册表，
+# 并非固定值，因此本笔记本会在下方报告数量，而不在此写死。
 #
-# **Book Reference**: Chapter 20, Section 20.5 (Portfolio Allocation Across the Case Studies)
+# **学习目标**：
+# - 比较不同资产类别和频率下的配置器表现
+# - 判断配置何时会放大信号，以及何时信号弱到不足以产生影响
+# - 考察各案例研究中最佳与最差配置器之间的差距
 #
-# **Prerequisites**: Run [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb) first.
-# Each case study's registry must contain Ch17 allocation-stage backtests.
+# **教材对应内容**：第 20 章第 20.5 节（各案例研究的投资组合配置）
+#
+# **前置要求**：先运行 [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)。每个案例研究的注册表都必须包含第 17 章配置阶段的回测。
 
 # %%
-"""Ch20 Portfolio Allocation — spine-pinned allocator comparison across 8 case studies.
+"""第 20 章投资组合配置——固定主干的配置器比较，涵盖 8 个案例研究。
 
-The Table 20.6 / Figure 20.14 semantics are: hold the highest-validation-Sharpe
-signal carrier fixed per case study, then compare allocators at the allocation
-stage only, so the best-minus-worst spread measures what the allocator alone
-contributes (risk overlays are a downstream layer covered in §20.7). This
-matches the caption "rank-1 signal held fixed" and the spine-pinning logic in
+表 20.6 和图 20.14 的含义是：每个案例研究都固定其验证集 Sharpe 最高的信号主干，然后只在配置阶段比较配置器，
+这样最高与最低 Sharpe 的差距衡量的就是配置器本身的贡献（风险覆盖是下游层，在 §20.7 中讨论）。这与图注 "rank-1 signal held fixed" 以及
 ``case_studies.utils.strategy_analysis.build_all_synthesis``.
 """
 
@@ -68,7 +61,7 @@ from utils.paths import get_chapter_dir
 from utils.style import show_with_alt
 
 # %% tags=["parameters"]
-# 0 = all
+# 0 = 全部案例
 MAX_CASE_STUDIES = 0
 
 # %%
@@ -76,36 +69,29 @@ CS_LIST = CASE_STUDY_IDS[:MAX_CASE_STUDIES] if MAX_CASE_STUDIES else CASE_STUDY_
 
 
 def extract_top_k(spec_json: str) -> int:
-    """Extract top_k from backtest spec."""
+    """从回测规格中提取 top_k。"""
     spec = json.loads(spec_json)
     return spec.get("allocation", {}).get("top_k", 0) or spec.get("signal", {}).get("top_k", 0)
 
 
 # %% [markdown]
-# ## Load Allocation Results from Registry
+# <a id="load-allocation-results-from-registry"></a>
 #
-# Ch17 backtests compare different allocation methods (equal weight, inverse
-# vol, MVO, risk parity, score-weighted, HRP) while holding the signal
-# constant. We load the `stage: "allocation"` runs and restrict to the spine
-# prediction_hash per case study so the comparison reads as
-# "best within the highest-validation-Sharpe signal configuration".
+# ## 从注册表加载配置结果
 #
-# A case study absent from the selected configuration file is an error: `01_aggregate_synthesis`
-# writes a row for every case study it iterates, so a missing key means the file
-# is stale. A case study present with a *null* spine is different: its registry
-# holds no backtests to resolve one from. It is named and excluded. The check
-# below used to test only that the key existed, so a null passed it and then
-# dropped out silently at the filter, the outcome the check exists to prevent.
+# 第 17 章的回测在信号固定的情况下比较不同配置方法（等权、逆波动率、MVO、风险平价、得分加权、HRP）。我们加载 `stage: "allocation"` 的运行结果，
+# 并将每个案例研究限制在主干 prediction_hash 上，使比较表示“在验证集 Sharpe 最高的信号配置下，各配置器的最佳表现”。
 #
-# Universe size, used to size the bubbles much further down, comes from
-# `overview.parquet` rather than from a dict typed into this notebook. Every one
-# of that dict's nine entries had drifted from the shipped artifact - etfs 64
-# against 100, sp500_options 480 against 627, us_equities_panel 311 against 3199.
+# 某个案例研究若未出现在配置文件中，属于错误：`01_aggregate_synthesis` 会为它遍历的每个案例研究写入一行，因此缺少键意味着文件已过期。
+# 但案例研究存在而主干值为 *null* 是另一种情况：它的注册表中没有可用于解析主干的回测。此时会点名并排除该案例。
+# 下方的检查过去只核对键是否存在，因此 null 也会通过，之后却在筛选时静默消失；这正是该检查要避免的结果。
+#
+# 下文用于设置气泡大小的资产池规模来自 `overview.parquet`，而不是在本笔记本中手工填写的字典。那份字典的九个条目全都与已发布产物不一致：
+# etfs 为 64，而非 100；sp500_options 为 480，而非 627；us_equities_panel 为 311，而非 3199。
 
 # %% [markdown]
-# The spine prediction hash for each case study is read from the synthesis selection that
-# `01_aggregate_synthesis` writes. `backtest_comparison.parquet` is the canonical Chapter 20
-# artifact recording one spine prediction hash per case study.
+# 每个案例研究的主干 prediction_hash 都从 `01_aggregate_synthesis` 写入的综合选择结果中读取。`backtest_comparison.parquet` 是第 20 章的规范产物，
+# 其中每个案例研究记录一个主干预测哈希。
 
 # %%
 _spine_df = pl.read_parquet(get_chapter_dir(20) / "output" / "backtest_comparison.parquet").select(
@@ -132,12 +118,9 @@ if NO_SPINE:
     print(f"No resolved spine, excluded from the allocator comparison: {NO_SPINE}")
 
 # %% [markdown]
-# This section isolates the allocator layer: the signal is held fixed and only the allocation
-# method varies. It loads the allocation stage and nothing downstream of it. A trailing stop or
-# any other Chapter 19 risk overlay is a later layer, and including its Sharpe here would credit
-# the allocator with work the overlay did, which is not the measurement this section claims to
-# make. The "max across rebalance and top-K variants" in Table 20.6 is taken over
-# allocation-stage variants for the same reason.
+# 本节单独考察配置器层：信号固定，只改变配置方法。这里只加载配置阶段，不包含其后的阶段。移动止损或其他第 19 章的风险覆盖都属于后续层；
+# 若将其 Sharpe 纳入此处，就会把覆盖规则所做的工作归功于配置器，这并非本节声称要进行的度量。出于同样原因，表 20.6 中“在调仓和 top-K 变体间取最大值”
+# 仅针对配置阶段的变体。
 
 # %%
 combined_raw = load_chapter_backtests(
@@ -159,14 +142,14 @@ if combined_raw.is_empty():
     msg = "No allocation-stage backtest results found across case studies"
     raise RuntimeError(msg)
 
-# Pin to spine prediction_hash per case study.
+# 将每个案例研究固定到其主干 prediction_hash。
 spine_filter = pl.struct(["case_study", "prediction_hash"]).map_elements(
     lambda row: row["prediction_hash"] == SPINE_BY_CS.get(row["case_study"]),
     return_dtype=pl.Boolean,
 )
 combined = combined_raw.filter(spine_filter)
 
-# Extract allocator method and top_k from spec_json
+# 从 spec_json 中提取配置方法和 top_k
 comparison = (
     combined.with_columns(
         allocator=pl.col("spec_json").map_elements(extract_allocator, return_dtype=pl.Utf8),
@@ -201,14 +184,11 @@ comparison = (
     )
 )
 
-# Collapse to one row per (case_study, allocator) — keep the configuration
-# (rebalance / top_k / overlay) that posts the highest Sharpe. Table 20.6
-# entries are the "best for that allocator" within the spine configuration.
+# 将结果压缩为每个（case_study、allocator）一行——保留 Sharpe 最高的配置（调仓 / top_k / 覆盖规则）。表 20.6 中的条目表示在主干配置下
+# “该配置器的最佳表现”。
 #
-# A backtest with no Sharpe is dropped rather than ranked. It is not a worse result, it is an
-# unmeasured one, and polars sorts nulls FIRST under `descending=True` unless told otherwise -
-# so `keep="first"` would hand every table below the row that has no number. `nulls_last=True`
-# on each ranking says the same thing a second time, for a column this filter does not cover.
+# 没有 Sharpe 的回测会被丢弃，而不是参与排序。它并非表现更差，而是尚未测量；polars 在 `descending=True` 时会默认将 null 排在最前，
+# 因此 `keep="first"` 会把没有数值的行交给下方所有表格。每次排序再指定 `nulls_last=True`，是为了对本筛选未覆盖的列再次表达同一规则。
 comparison = comparison.filter(pl.col("sharpe").is_not_null())
 comparison = comparison.sort("sharpe", descending=True, nulls_last=True).unique(
     subset=["case_study", "allocator"], keep="first"
@@ -221,9 +201,11 @@ print(
 comparison.head(10)
 
 # %% [markdown]
-# ## Highest-Sharpe Allocator by Case Study
+# <a id="highest-sharpe-allocator-by-case-study"></a>
 #
-# Which allocation method achieves the highest Sharpe for each dataset?
+# ## 各案例研究中 Sharpe 最高的配置器
+#
+# 每个数据集的哪种配置方法取得了最高 Sharpe？
 
 # %%
 best_per_cs = (
@@ -245,9 +227,11 @@ print("Best allocator per case study (sorted by Sharpe):\n")
 best_per_cs
 
 # %% [markdown]
-# ## Sharpe by Allocator (Bar Chart)
+# <a id="sharpe-by-allocator-bar-chart"></a>
 #
-# A direct visual comparison of each allocator's best Sharpe across case studies.
+# ## 按配置器比较 Sharpe（柱状图）
+#
+# 直接比较各案例研究中每种配置器所取得的最佳 Sharpe。
 
 # %%
 best_data = best_per_cs.to_pandas()
@@ -285,26 +269,21 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Reading the chart**: one horizontal bar per case study, whose length is the Sharpe of that
-# case study's best allocator and whose label and colour name which allocator that was. Bars
-# are sorted by Sharpe, with a reference line at zero. Because each bar is already a maximum
-# over allocators, the chart compares case studies and says nothing about how much the
-# allocator choice was worth within one; the heatmap below reports every allocator per case
-# study and is where that comparison is read.
+# **图表解读**：每个案例研究对应一条水平柱，其长度表示该案例中最佳配置器的 Sharpe，标签和颜色标明配置器名称。柱条按 Sharpe 排序，
+# 并以零值为参考线。由于每条柱已经是多个配置器中的最大值，这张图只能比较案例研究，不能说明单个案例中配置器选择带来了多大价值；
+# 下方热图列出每个案例研究的所有配置器，可用于比较它们的差异。
 
 # %% [markdown]
-# ## Equal-Weight Baseline vs Best Allocator
+# <a id="equal-weight-baseline-vs-best-allocator"></a>
 #
-# How much does allocation choice improve over the simplest baseline?
+# ## 等权基线与最佳配置器
 #
-# The baseline is read from the **signal** stage, not from an `equal_weight` allocator.
-# `equal_weight` left every case study's allocator menu on the ruling that equal weight IS the
-# baseline and listing it as an alternative re-runs the baseline as its own competitor
-# (`reference/CASE_STUDY_PIPELINE.md` section 4). Measured 2026-09-18, all nine registries hold
-# zero `equal_weight` rows at `stage='allocation'`, so the filter this section used to apply
-# matched nothing and every case study's `ew_sharpe`, `sharpe_diff` and `pct_improvement` came
-# out null - the section reported no number at all. Doing no allocation work is recorded one
-# stage earlier, on the same spine prediction, which is what `is_unallocated` selects.
+# 配置器选择比最简单的基线提升了多少？
+#
+# 基线从**信号**阶段读取，而不是来自 `equal_weight` 配置器。`equal_weight` 从各案例研究的配置器菜单中移除，原因是等权本身就是基线；
+# 若再把它列为一种备选，就会把基线作为竞争者重新运行（见 `reference/CASE_STUDY_PIPELINE.md` 第 4 节）。截至 2026-09-18，九个注册表中
+# `equal_weight` 在 `stage='allocation'` 下都没有记录，因此本节过去使用的筛选匹配不到任何内容，所有案例研究的 `ew_sharpe`、`sharpe_diff` 和
+# `pct_improvement` 都是 null——这一节完全没有报告数值。不进行任何配置的情况记录在前一个阶段，且使用同一个主干预测；`is_unallocated` 会选出这类结果。
 
 # %%
 _signal_spine = load_chapter_backtests("ch16", case_studies=CS_LIST, metrics=["sharpe"]).filter(
@@ -332,9 +311,8 @@ improvement = (
         sharpe_diff=pl.col("best_sharpe") - pl.col("ew_sharpe"),
     )
     .with_columns(
-        # Null, not zero, where there is no equal-weight run to improve on. A
-        # zero reads as "the allocator changed nothing", which is a measurement;
-        # a missing baseline is the absence of one.
+        # 没有等权运行可供比较时，结果应为 null，而不是零。零表示“配置器没有带来变化”，这是一种测量结果；
+        # 基线缺失则表示没有测量。
         pct_improvement=pl.when(pl.col("ew_sharpe").abs() > 0.001)
         .then((pl.col("sharpe_diff") / pl.col("ew_sharpe").abs()) * 100)
         .otherwise(None),
@@ -378,12 +356,14 @@ display(
 )
 
 # %% [markdown]
-# ## Allocator Performance Heatmap
+# <a id="allocator-performance-heatmap"></a>
 #
-# Visualize which allocators appear across case studies and their relative performance.
+# ## 配置器表现热图
+#
+# 展示各案例研究中出现了哪些配置器，以及它们的相对表现。
 
 # %%
-# Find the most common allocators
+# 找出最常见的配置器
 alloc_counts = comparison.group_by("allocator").agg(n=pl.len()).sort("n", descending=True)
 common_allocators = alloc_counts.head(5)["allocator"].to_list()
 
@@ -431,18 +411,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Reading the heatmap**: one row per case study, one column per allocator, coloured by
-# Sharpe. A missing cell (N/A) means that allocator was not tested on that dataset -
-# strategy-specific constraints such as long-only or no-shorting exclude certain methods - and
-# is a different thing from a cell whose Sharpe is near zero. Read across a row for how much
-# the allocator choice moved that case study, and down a column for whether one allocator
-# behaves consistently across markets.
+# **热图解读**：每行对应一个案例研究，每列对应一种配置器，颜色表示 Sharpe。单元格缺失（N/A）意味着该数据集没有测试这种配置器——
+# 例如只做多或禁止卖空等策略约束会排除某些方法——这与 Sharpe 接近零的单元格不同。横向查看一行，可了解配置器选择对该案例的影响；
+# 纵向查看一列，则可判断某种配置器在不同市场中的表现是否一致。
 
 # %% [markdown]
-# ## Signal Strength vs Allocation Impact
+# <a id="signal-strength-vs-allocation-impact"></a>
 #
-# Does allocation choice matter more when the underlying signal is strong?
-# We compare the spread between best and worst allocator Sharpe per case study.
+# ## 信号强度与配置影响
+#
+# 底层信号越强，配置器选择的影响就越大吗？我们比较各案例研究中最佳与最差配置器 Sharpe 之间的差距。
 
 # %%
 spread_df = (
@@ -460,13 +438,13 @@ print("Allocator Sharpe spread (best - worst) per case study:\n")
 spread_df.select("display_name", "best_sharpe", "worst_sharpe", "spread", "n_allocators")
 
 # %% [markdown]
-# **Interpretation**: The highest-minus-lowest spread is the cleanest summary of
-# allocator sensitivity. Wide spreads indicate that portfolio construction is
-# load-bearing for that dataset, while tight spreads indicate that upstream
-# signal quality dominates method choice.
+# **解读**：最高值与最低值之差，是概括配置器敏感性的最直接指标。差距大，表示投资组合构建对该数据集的结果至关重要；
+# 差距小，则表示上游信号质量的影响超过了方法选择。
 
 # %% [markdown]
-# ## Summary Statistics
+# <a id="summary-statistics"></a>
+#
+# ## 汇总统计
 
 # %%
 positive = spread_df.filter(pl.col("best_sharpe") > 0).height
@@ -500,20 +478,19 @@ if spread_df.height > 0:
 print("- No single allocator has the highest Sharpe in every case study")
 
 # %% [markdown]
-# ## Uplift Breadth: Is Allocation Improvement Broad or Narrow?
+# <a id="uplift-breadth-is-allocation-improvement-broad-or-narrow"></a>
 #
-# A practitioner needs to know: is the allocation improvement driven by
-# one lucky combination, or do most allocators improve over the baseline?
-# Narrow uplift (only one allocator helps) is less reliable than broad
-# uplift (most allocators improve).
+# ## 提升广度：配置带来的改善是普遍还是局部？
+#
+# 实务中需要知道：配置带来的改善是由一个幸运组合驱动，还是大多数配置器都优于基线？局部提升（只有一种配置器带来改善）
+# 不如广泛提升（大多数配置器都有改善）可靠。
 
 # %%
 breadth_rows = []
 _EW_BY_CS = dict(zip(ew_sharpes["case_study"], ew_sharpes["ew_sharpe"], strict=True))
 for cs_id in comparison["case_study"].unique().sort().to_list():
-    # The baseline comes from `ew_sharpes` (signal stage) for the same reason as above: no
-    # case study runs `equal_weight` as an allocator, so reading it out of `comparison` left
-    # every case study skipped and the breadth table empty.
+    # 出于同样的原因，基线从 `ew_sharpes`（信号阶段）读取：没有案例研究将 `equal_weight` 作为配置器运行，
+    # 因此从 `comparison` 中读取会跳过所有案例，导致广度表为空。
     ew_sr = _EW_BY_CS.get(cs_id)
     if ew_sr is None:
         continue
@@ -530,8 +507,7 @@ for cs_id in comparison["case_study"].unique().sort().to_list():
             "n_allocators_tested": n_total,
             "n_beat_ew": n_better,
             "pct_beat_ew": round(100 * n_better / n_total, 0) if n_total > 0 else 0,
-            # "narrow" used to absorb the zero case, labelling "one or two
-            # allocators beat the baseline" and "none did" identically.
+            # 过去 "narrow" 会把零改善的情况也纳入其中，导致“一两个配置器胜过基线”和“没有配置器胜过基线”被标成同一类。
             "breadth": "none"
             if n_better == 0
             else "broad"
@@ -578,39 +554,27 @@ else:
     print("No case study has both an equal-weight run and an alternative to compare it with.")
 
 # %% [markdown]
-# **Interpretation**: "Broad" means most non-EW allocators improve over
-# equal weight, so the uplift does not depend on which one was chosen. "Narrow"
-# means only one or two exceed the baseline, so the improvement is the choice.
-# "None" means no alternative beat equal weight at all, which is a different
-# result again and not a narrow one. This matters for Ch20:
-# broad uplift
-# is more trustworthy as a real improvement; narrow uplift could be
-# selection bias.
+# **解读**："Broad" 表示大多数非等权配置器都优于等权基线，因此提升不依赖具体选择了哪一个。"Narrow" 表示只有一两个配置器超过基线，
+# 因而改善取决于配置器选择。"None" 表示没有任何备选方法胜过等权，这是另一种结果，不能归为局部提升。这一点对第 20 章很重要：
+# 广泛提升更可信，可能是真实改善；局部提升则可能来自选择偏差。
 
 # %% [markdown]
-# ## When Does Allocation Optimization Help?
+# <a id="when-does-allocation-optimization-help"></a>
 #
-# The previous sections report allocation uplift per dataset. Here we ask the
-# structural question: **what predicts whether optimization helps?** We
-# hypothesize two factors:
+# ## 何时配置优化有帮助？
 #
-# - **Signal strength** (EW baseline Sharpe): When the signal is strong,
-#   most allocators produce positive returns — optimization adds little.
-# - **Universe size**: In broad universes, allocation determines
-#   concentration; in narrow ones, top-$k$ selection dominates.
+# 前几节报告了各数据集上的配置提升。这里我们提出一个结构性问题：**什么因素能预测优化是否有帮助？**我们假设有两个因素：
 #
-# The scatter below tests this hypothesis, wherever enough case studies have both an
-# allocation uplift and a signal-stage equal-weight baseline on the spine prediction to place a
-# point. When they do not, the cell says which ones qualified instead of drawing it.
+# - **信号强度**（等权基线 Sharpe）：信号强时，大多数配置器都会获得正收益，优化能增加的价值就不多。
+# - **资产池规模**：在宽泛的资产池中，配置决定持仓集中度；在较窄的资产池中，top-$k$ 选择占主导。
+#
+# 只要有足够多的案例研究同时具备配置提升和主干预测上的信号阶段等权基线，下方散点图就会据此检验这一假设。
+# 不满足条件时，单元格会列出符合条件的案例，而不是绘制散点图。
 
 # %% [markdown]
-# The structural features for the "when MVO helps" question come next. The equal-weight
-# baseline they measure uplift against is the signal stage on the spine prediction - the same
-# `ew_sharpes` the comparison above uses - so the uplift is over doing no allocation work at
-# all on the configuration the case study reports. Taking the best baseline across every
-# prediction instead would let the uplift absorb a change of model or label, because
-# `best_alloc` below is pinned to the spine and the difference of the two would no longer be
-# the allocator's contribution.
+# 接下来分析“何时 MVO 有帮助”这一问题的结构性特征。用于衡量提升的等权基线，是主干预测在信号阶段的结果——也就是上方比较使用的
+# 同一个 `ew_sharpes`——因此该提升反映的是在案例研究所报告的配置上进行配置，相较于完全不做配置所带来的变化。若改为在所有预测中
+# 选取最佳基线，提升就会混入模型或标签变化的影响；下方的 `best_alloc` 固定在主干上，两者之差才是配置器的贡献。
 
 # %%
 UNIVERSE_SIZES = dict(
@@ -621,7 +585,7 @@ UNIVERSE_SIZES = dict(
 
 # %%
 # %%
-# Best allocator Sharpe per CS from Ch17
+# 来自第 17 章的各案例最佳配置器 Sharpe
 best_alloc = (
     comparison.sort("sharpe", descending=True, nulls_last=True)
     .unique(subset=["case_study"], keep="first")
@@ -646,9 +610,8 @@ for row in mvo_data.iter_rows(named=True):
         }
     )
 
-# The schema is declared so an empty result is still a frame with these columns: a bare
-# `pl.DataFrame([])` has none, and the cells below then raise ColumnNotFoundError on
-# `ew_sharpe` instead of reporting that nothing qualified.
+# 显式声明 schema，使空结果也保留这些列：直接构造 `pl.DataFrame([])` 时没有列，下面的单元格就会因找不到 `ew_sharpe` 而抛出
+# ColumnNotFoundError，而不是报告没有案例符合条件。
 mvo_df = pl.DataFrame(
     mvo_rows,
     schema={
@@ -662,7 +625,7 @@ mvo_df = pl.DataFrame(
 )
 
 # %%
-# Scatter plot: signal strength vs allocation uplift
+# 散点图：信号强度与配置提升
 if mvo_df.height >= 3:
     fig, ax = plt.subplots(figsize=(10, 7))
 
@@ -671,7 +634,7 @@ if mvo_df.height >= 3:
     sizes = [max(30, n / 8) for n in mvo_df["universe_size"].to_list()]
     names = mvo_df["display_name"].to_list()
 
-    # Color by whether uplift is positive
+    # 按提升是否为正着色
     colors = ["#2ecc71" if u > 0 else "#e74c3c" for u in uplift_vals]
 
     ax.scatter(ew_vals, uplift_vals, s=sizes, c=colors, alpha=0.7, edgecolors="white", zorder=5)
@@ -753,23 +716,16 @@ else:
 #
 # %%
 def uplift_interpretation(mvo_df: pl.DataFrame) -> str:
-    """What the scatter shows, read off the frame rather than asserted.
+    """根据数据框中的结果解读散点图，而非预先断言结论。
 
-    An earlier version said every point sat in one region, that no weak-signal case study
-    reached the comparison, and that the chart was a template awaiting a rebuild. That
-    described the single point the broken equal-weight filter used to leave, and the cell went
-    on printing it once there were eight. Each sentence here is therefore conditioned on the
-    frame that produced it, and `MAX_CASE_STUDIES` makes the awkward frames reachable rather
-    than hypothetical:
+    早期版本声称所有点都落在同一区域、没有弱信号案例进入比较，并把图称作等待重建的模板。这描述的是错误的等权筛选器留下的唯一一个点；
+    即使后来有八个案例，该单元格仍继续打印这一结论。因此，下文每句话都以实际生成它的数据框为依据，`MAX_CASE_STUDIES` 也使这些边界情况
+    能够被实际检验，而不只是设想：
 
-    * the extremes come from the helped and hurt subsets separately, so one observation is
-      never both the largest gain and the largest loss;
-    * an uplift of exactly zero is in neither subset, so it is counted and named rather than
-      folded into one of them, and "every" is used only where a subset covers the whole frame;
-    * the closing claim needs both signs present, and where the two subsets' baselines are
-      disjoint it reports which way round the separation runs, because the mechanism below
-      predicts one direction - allocation harmful where the ranking is weak - and the reverse
-      would contradict it.
+    * 最大值分别来自改善和受损的子集，因此同一观测不会既是最大收益，也是最大损失；
+    * 提升恰为零的观测不属于任一子集，因此会被单独计数并点名，而不会并入其中一类；只有子集覆盖整个数据框时才使用“全部”一词；
+    * 结尾结论要求正负两种情况同时存在。若两个子集的基线互不重叠，就会报告高低方向，因为下文的机制预测了一个方向——排序较弱时配置会造成损害——
+      反向结果则会与之矛盾。
     """
     if not mvo_df.height:
         return "None qualified, so there is no range to report and the plane is empty."
@@ -852,19 +808,17 @@ display(
 )
 
 # %% [markdown]
-# The mechanism the chart is meant to test: an allocator can only redistribute capital across
-# whatever the signal ranked, so when the ranking carries little information the allocator is
-# redistributing noise, and a method with more free parameters has more ways to fit that
-# noise. The scatter above is the evidence for it, and `uplift_interpretation` reads off what
-# these points can and cannot say about it rather than asserting either.
+# 这张图试图检验的机制是：配置器只能在信号已排序的标的间重新分配资金；若排序所含信息很少，配置器重新分配的就是噪声，
+# 而自由参数更多的方法也有更多方式拟合这些噪声。上方散点图提供了相关证据；`uplift_interpretation` 会根据数据点说明哪些结论可以得出、
+# 哪些不能，而不是预先断言任何一方。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# The allocator that wins in each case study, and by how much over equal weight,
-# are properties of this registry. They are computed below. An earlier version of
-# this section typed them out, and named a leading allocator for six case studies
-# that have no allocation-stage backtests at all.
+# ## 要点
+#
+# 各案例研究中获胜的配置器及其相对于等权基线的提升幅度，都是这份注册表所呈现的结果，下面会据此计算。早期版本曾将这些结果手工写在本节，
+# 还为六个根本没有配置阶段回测的案例研究指定了领先配置器。
 
 # %% tags=["results"]
 _wins = best_sharpes.group_by("best_allocator").len().sort("len", descending=True)
@@ -892,31 +846,19 @@ display(
 )
 
 # %% [markdown]
-# What holds independently of the registry:
+# 不依赖于当前注册表的结论：
 #
-# - **Allocation cannot manufacture a signal.** Every allocator reads the same
-#   ranking; if the ranking is uninformative, redistributing capital across it
-#   changes the variance of the result and not its expectation.
-# - **The spread between allocators is itself the useful number.** A case study
-#   where every allocator lands in the same place is one where this decision can
-#   be made on grounds other than backtested Sharpe - turnover, capacity,
-#   explicability. A case study with a wide spread is one where the decision was
-#   made by looking at validation results, and should be treated accordingly.
-# - **Equal weight is the baseline worth beating**, because it has no parameters
-#   to fit and therefore nothing to overfit. An allocator that does not clear it
-#   has bought estimation risk for nothing.
+# - **配置不能凭空制造信号。** 所有配置器读取相同的排序；若排序没有信息，基于它重新分配资金只会改变结果的方差，而不会改变期望。
+# - **配置器之间的差距本身就是有用指标。** 若某案例研究中所有配置器的结果都差不多，选择时就可以依据回测 Sharpe 以外的因素，
+#   例如换手率、容量和可解释性。若差距很大，则该选择是根据验证集结果作出的，应按此对待。
+# - **等权是值得超越的基线**，因为它没有可拟合的参数，也就没有过拟合空间。若某配置器无法超过等权，就等于白白承担了估计风险。
 #
-# ## Known Limitations
+# <a id="known-limitations"></a>
 #
-# - Only case studies with a resolved spine prediction take part, and the count
-#   is printed at the top of the notebook. The rest are mid-rebuild.
-# - Every Sharpe here is measured on validation folds. The allocator was chosen
-#   by looking at these numbers, so the spread between allocators overstates what
-#   the choice is worth out of sample by an amount this notebook does not
-#   estimate.
-# - Each allocator is represented by its own highest-Sharpe configuration across
-#   rebalance and top-k variants, so the comparison is between maxima and each is
-#   inflated by however many variants stood behind it.
+# ## 已知局限
 #
-# **Next**: [`06_cost_survival`](06_cost_survival.ipynb) translates the same
-# allocator choices into cost-adjusted performance.
+# - 只有已解析出主干预测的案例研究会参与比较，数量在笔记本顶部打印；其余案例仍在重建中。
+# - 这里所有 Sharpe 都在验证折上衡量。配置器也是根据这些数值选出的，因此配置器之间的差距会高估其样本外价值；高估幅度未在本笔记本中估计。
+# - 每个配置器都以其在不同调仓和 top-k 变体中的最高 Sharpe 表示，因此比较的是多个最大值，而每个最大值又会受到其背后变体数量的影响。
+#
+# **下一步**：[`06_cost_survival`](06_cost_survival.ipynb) 将用成本调整后的表现来评估相同的配置器选择。

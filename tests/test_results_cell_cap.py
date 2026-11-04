@@ -1,15 +1,10 @@
-"""N7: results discussion belongs to two notebooks per case study, and nowhere else.
+"""N7：每个案例研究只有两本笔记本可以撰写结果讨论，其他笔记本都不应包含。
 
-`rules/notebook-standards.md` N1 and N7 say where a number may appear in a notebook:
-in a figure, or in a markdown cell tagged `results`. Every case study has one
-model-analysis notebook and one strategy-analysis notebook that may carry as many
-tagged cells as the argument needs; every other notebook is capped at three and
-usually wants one.
+`rules/notebook-standards.md` 的 N1 和 N7 规定了数值可以出现的位置：图形中，或标记为 `results` 的 markdown 单元格中。每个案例研究都有一本
+模型分析笔记本和一本策略分析笔记本，可根据论述需要使用任意数量的带标签单元格；其他笔记本最多只能有三个，通常只需一个。
 
-Nothing checked this, so it drifted. Sixteen notebooks were over the cap when the
-check was written on 2026-08-25, and each is recorded below with its count. The list
-is a ratchet, not an exemption: a notebook that is not on it may not exceed the cap,
-and a notebook on it may not get worse. Removing an entry is how the debt is paid.
+此前没有检查这项要求，因此内容逐渐偏离。2026-08-25 编写检查时，有 16 本笔记本超过上限；下方逐一列出并记录数量。此清单是逐步收紧的约束，
+不是豁免：未列出的笔记本不得超过上限，已列出的笔记本也不能变得更差。移除条目表示这项欠账已还清。
 """
 
 from __future__ import annotations
@@ -21,37 +16,30 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
-# A cell whose `# %%` line carries the `results` tag. jupytext writes the tag list on
-# the cell marker in the .py, which is why the .py is what is read here - the tag lives
-# in .ipynb cell metadata, where it is invisible to a reader and awkward to grep.
+# `# %%` 行上带有 `results` 标签的单元格。jupytext 会将标签列表写在 .py 的单元格标记中，因此此处读取 .py；标签本身存储在 .ipynb
+# 的单元格元数据中，读者不可见，也很难用 grep 搜索。
 RESULTS_CELL = re.compile(r'^# %%.*tags=\[[^\]]*"results"', re.MULTILINE)
 
 CAP = 3
 
-# Where a result is interpreted, compared and argued about. Exempt by N7.
+# 用于解释、比较和论证结果的位置。根据 N7 豁免。
 EXEMPT_SUFFIXES = ("model_analysis", "strategy_analysis")
 
-# Over the cap on 2026-08-25, with the count on that day. Each entry is a notebook whose
-# results discussion needs consolidating into at most three tagged cells. Fixing one costs
-# a re-run, because any change to the .py makes the executed .ipynb stale, so these are
-# paid off as each notebook is next re-run for another reason rather than in one sweep.
+# 截至 2026-08-25 超过上限的笔记本及当日数量。每个条目都需要将结果讨论合并到至多三个带标签的单元格中。修复需要重新运行一次，因为任何 .py
+# 改动都会使已执行的 .ipynb 过期；因此应在笔记本因其他原因下次重跑时一并修复，而非集中安排一次 sweep。
 KNOWN_OVER_CAP = {
     "case_studies/cme_futures/06_linear.py": 4,
     "case_studies/cme_futures/07_gbm.py": 6,
     "case_studies/crypto_perps_funding/07_gbm.py": 6,
-    # Written 2026-08-23 and over the cap on the day this list was measured, but on an
-    # unmerged branch, so the sweep could not see it. Same debt as the entries above
-    # rather than new drift. The four cells are the prediction catalog, the decision
-    # clock, the coverage check and the sweep result; the first three fold into one
-    # cell about what is being backtested. Paid off on the notebook's next canonical
-    # run, which waits on #636 - crypto_perps_funding cannot re-execute 13 until the
-    # 196 moved deep-learning prediction identities are migrated.
+# 该笔记本于 2026-08-23 编写，在测量清单时也超过上限，但当时位于未合并分支，因此 sweep 无法发现它。这与上方条目属于同一欠账，而非新偏差。
+# 四个单元格分别是 prediction catalog、决策时钟、覆盖率检查和 sweep 结果；前三项可合并为一个介绍回测对象的单元格。待该笔记本下次 canonical
+# 运行时一并修复；该运行依赖 #636，因为 crypto_perps_funding 在 196 个已迁移的 deep-learning prediction identity 完成迁移前，无法重新运行第 13 步。
     "case_studies/crypto_perps_funding/13_backtest.py": 4,
     "case_studies/etfs/06_linear.py": 4,
     "case_studies/etfs/07_gbm.py": 8,
     "case_studies/fx_pairs/06_linear.py": 4,
     "case_studies/fx_pairs/07_gbm.py": 6,
-    # Arrived with #612, after this list was first measured. nasdaq100_microstructure owns it.
+# 随 #612 引入，时间晚于首次测量此清单。该条目属于 nasdaq100_microstructure。
     "case_studies/nasdaq100_microstructure/07_gbm.py": 4,
     "case_studies/us_equities_panel/16_backtest.py": 5,
     "case_studies/us_equities_panel/17_portfolio_management.py": 5,
@@ -89,10 +77,9 @@ def test_results_cells_within_cap(path: Path) -> None:
 
 
 def test_known_over_cap_list_has_no_stale_entries() -> None:
-    """A notebook that has been brought back under the cap comes off the list.
+    """笔记本回到上限以内后，应从清单中移除。
 
-    Without this the list only ever grows stale, and a later reader cannot tell which
-    entries are real debt and which are notebooks somebody already fixed.
+    若没有此测试，清单会不断累积过期条目，后续读者将无法判断哪些条目仍待处理、哪些笔记本已经修复。
     """
     fixed = {
         rel: _count(REPO / rel)

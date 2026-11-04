@@ -1,9 +1,8 @@
-"""Contract tests for data/exceptions.py.
+"""测试 ``data/exceptions.py`` 的公共契约。
 
-Every loader in data/ raises DataNotFoundError with a specific combination
-of keyword arguments (download_script vs instructions vs download_url, plus
-readme). The tests below pin the message shape so a reformat of _build_message
-does not silently drop the reader-facing download instructions.
+``data/`` 下各 loader 会以特定关键字参数组合抛出 ``DataNotFoundError``，包括
+``download_script``、``instructions``、``download_url`` 与 ``readme``。以下测试
+固定消息结构，防止重排 ``_build_message`` 时静默丢失面向读者的下载说明。
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ def test_data_not_found_with_download_script_shows_command() -> None:
     assert "DATA NOT FOUND: ETF Universe" in msg
     assert "/data/etfs/market/etf_universe.parquet" in msg
     assert "uv run python data/etfs/market/download.py" in msg
-    assert "data/README.md" in msg  # Default readme fallback
+    assert "data/README.md" in msg  # 默认 README 回退
 
 
 def test_data_not_found_with_custom_readme_overrides_default() -> None:
@@ -39,7 +38,7 @@ def test_data_not_found_with_custom_readme_overrides_default() -> None:
     msg = str(err)
 
     assert "data/equities/fundamentals/README.md" in msg
-    # Default readme should not appear when custom is set
+    # 设置自定义 README 后，不应再出现默认 README
     assert msg.count("README.md") == 1
 
 
@@ -48,13 +47,13 @@ def test_data_not_found_with_download_url_prefers_url_over_script() -> None:
         dataset_name="AlgoSeek Options",
         path=Path("/data/options/sp500_options.parquet"),
         download_url="https://example.com/algoseek.zip",
-        download_script="data/ignored/download.py",  # Should be ignored
+        download_script="data/ignored/download.py",  # 应被忽略
         requires_api_key="ALGOSEEK_KEY",
     )
     msg = str(err)
 
     assert "https://example.com/algoseek.zip" in msg
-    # download_script is shadowed by download_url in the elif chain
+    # elif 分支中 download_url 的优先级高于 download_script
     assert "uv run python data/ignored/download.py" not in msg
     assert "Extract to:" in msg
     assert "ALGOSEEK_KEY" in msg
@@ -86,7 +85,7 @@ def test_data_not_found_with_derivation_notebook_adds_pointer() -> None:
 
 
 def test_data_not_found_is_filenotfounderror() -> None:
-    """Callers catch FileNotFoundError generically; guard the inheritance."""
+    """调用方会统一捕获 ``FileNotFoundError``，因此固定该继承关系。"""
     err = DataNotFoundError(
         dataset_name="x",
         path=Path("/tmp/x"),
@@ -99,7 +98,7 @@ def test_data_not_found_is_filenotfounderror() -> None:
 
 
 def test_data_not_found_accepts_str_path() -> None:
-    """Some callers pass str paths; the class must normalize to Path."""
+    """部分调用方传入字符串路径，异常类必须将其标准化为 ``Path``。"""
     err = DataNotFoundError(
         dataset_name="x",
         path="/tmp/string_path.parquet",
@@ -158,7 +157,7 @@ def test_missing_dependency_error_custom_install_and_purpose() -> None:
 
 
 def test_missing_dependency_is_import_error() -> None:
-    """Callers catch ImportError to gate optional backends."""
+    """调用方通过捕获 ``ImportError`` 对可选后端进行门控。"""
     err = MissingDependencyError(package="x")
     assert isinstance(err, ImportError)
 

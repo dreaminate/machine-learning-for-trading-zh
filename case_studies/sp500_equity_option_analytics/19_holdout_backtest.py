@@ -14,35 +14,24 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Options: Holdout Backtest
+# <a id="sp-500-equityoptions-holdout-backtest"></a>
 #
-# [`18_holdout_predictions`](18_holdout_predictions.ipynb) refit the selected
-# configuration and predicted 2021. This notebook runs the selected *strategy*
-# on those predictions - the same allocator, the same concentration, the same
-# risk overlay, the same costs - and reports what the portfolio would have
-# earned. It is the first number in this case study that was not produced on
-# data the selection could see.
+# # 标普 500 股票与期权：留出集回测
 #
-# **Learning objectives**
+# [`18_holdout_predictions`](18_holdout_predictions.ipynb) 重拟合了选中的配置，并预测了 2021 年。本 notebook 在这些预测上运行选中的*策略*——使用相同的配置器、相同的集中度、相同的风险叠加规则和相同的成本——并报告组合本可获得的收益。这是本案例研究中第一个基于选择阶段看不到的数据产生的数值。
 #
-# 1. Hold a strategy specification fixed across two windows and change only the
-#    predictions it consumes.
-# 2. Read a holdout result against the validation figure that selected it, and
-#    know what the gap between them does and does not establish.
-# 3. Recognise which parts of a degradation are attributable to selection and
-#    which to the period.
+# **学习目标**
 #
-# **Book reference:** Chapter 20, Section 20.3.
+# 1. 在两个窗口中保持策略规格不变，只替换其使用的预测。
+# 2. 将留出集结果与用于选出该策略的验证集图表对照，并理解二者差距能说明什么、不能说明什么。
+# 3. 识别表现下降中哪些部分可归因于选择，哪些部分来自所处时期。
 #
-# **Prerequisites:** [`18_holdout_predictions`](18_holdout_predictions.ipynb).
-# Signals form after Friday's close and execute at the next available open. The
-# current-constituent universe retains survivorship bias, and it does so more
-# consequentially here than anywhere else in the case study: a 2021 window
-# evaluated on today's membership excludes every company that left the index,
-# so this number is optimistic by an amount this case study does not measure.
+# **书中参考：**第 20 章，第 20.3 节。
+#
+# **前置条件：**[`18_holdout_predictions`](18_holdout_predictions.ipynb)。信号在周五收盘后形成，并在下一个可用开盘时执行。当前成分股股票池存在幸存者偏差；与案例研究的其他阶段相比，这里的影响更大：以今天的成分股名单评估 2021 年窗口，会排除所有已离开指数的公司，因此该数值存在乐观偏差，但本案例研究无法测量其大小。
 
 # %%
-"""S&P 500 Equity+Options: run the selected strategy on the holdout predictions."""
+"""标普 500 股票与期权：在留出集预测上运行选中的策略。"""
 
 import json
 import sqlite3
@@ -82,20 +71,17 @@ LABEL = ""
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ### What is asked for, and what it resolves to
+# <a id="what-is-asked-for-and-what-it-resolves-to"></a>
 #
-# The parameters above are the request; the values this notebook runs on are resolved here under
-# different names, so a resolved value cannot overwrite the request that produced it. An injected
-# parameter wins; otherwise the case study's own declaration does.
+# ### 请求的参数及其解析结果
+#
+# 上方参数表示请求值；本 notebook 实际使用的值在此解析，并采用不同名称，因此解析值不会覆盖产生它的请求值。注入的参数优先；否则使用案例研究自身的声明。
 
 # %%
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 REGISTRY_DB = CASE_DIR / "run_log" / "registry.db"
 bt_config = get_backtest_config(CASE_STUDY_ID)
-# The label this stage runs under is a property of what the selection chose, so it is resolved
-# below rather than here. `labels.primary` was the winner's label only by coincidence: the field
-# spans every declared label, and the stages after the selection - price windows, schedule
-# thinning, the return contract - have to be keyed to the label that won.
+# 本阶段使用的标签取决于选择结果，因此会在下方解析，而不是在此处解析。`labels.primary` 只是碰巧等于胜出配置的标签：候选集合涵盖所有已声明标签，而选择后的阶段——价格窗口、交易频率稀疏化和收益约定——都必须使用胜出标签作为键。
 REQUESTED_LABEL = LABEL
 print(f"Case study: {CASE_STUDY_ID}")
 
@@ -106,31 +92,26 @@ for _note in _population_notes:
     print(_note)
 
 # %% [markdown]
-# ## 1. The strategy, read out of the frozen candidate set
+# <a id="1-the-strategy-read-out-of-the-frozen-candidate-set"></a>
 #
-# [`16_risk_management`](16_risk_management.ipynb) freezes the field it ranked
-# over, and both this notebook and
-# [`18_holdout_predictions`](18_holdout_predictions.ipynb) read the selection out
-# of that set rather than re-deriving it. The set is immutable, so the two
-# resolve the same configuration without either being told what it is; handing
-# it over in a parameter or a file would add a way for them to disagree.
+# ## 1. 从冻结的候选集合中读取策略
 #
-# A holdout run that could be pointed at a strategy of the reader's choosing
-# would be a way to search the holdout. This one cannot be.
+# [`16_risk_management`](16_risk_management.ipynb) 会冻结其排名所依据的候选集合；本 notebook 和
+# [`18_holdout_predictions`](18_holdout_predictions.ipynb) 都从该集合中读取选择结果，而不重新推导。集合不可变，因此两个 notebook 无需互相告知，也会解析到同一配置；若通过参数或文件传递配置，反而会增加二者不一致的可能。
+#
+# 如果留出集运行可以由读者自行指定策略，就等于可以在留出集上搜索。本 notebook 不允许这样做。
 
 # %%
 CANDIDATE_SET_NAME = f"{CASE_STUDY_ID}:holdout-candidates"
-# The frozen set where it exists, and the same construction applied live where it does not.
-# 16_risk_management writes it by opening the study, which canonical regeneration refuses
-# wherever the generated directories are not symlinks - a reader's clean clone and the test
-# fixtures both - so the set is in the published run log and absent everywhere else. Reading it
-# is the stronger path: it is immutable, so it cannot follow an upstream change. Re-deriving is
-# the same rule applied live, and cannot notice that something moved. Which one ran is printed.
+# 有冻结集合时读取冻结集合；没有时则实时应用相同的构造方式。
+# 第 16 章会通过打开 study 写入冻结集合；若生成目录不是符号链接，canonical regeneration 会拒绝——
+# 读者的干净克隆和测试夹具都属于这种情况——因此冻结集合只存在于已发布的 run log 中，其他地方都没有。
+# 读取冻结集合是更可靠的路径：它不可变，因此不会随上游变化。重新推导则是在实时应用相同规则，
+# 无法察觉已有变化。程序会打印本次运行采用的是哪条路径。
 #
-# Both paths go through `open_selection_field`, which is also what 16 freezes with. They used to
-# be separate copies and they disagreed: the freeze spanned every declared label and this
-# fallback spanned one, so which configuration a reader selected depended on whether their
-# registry held a `candidate_sets` table.
+# 两条路径都会调用 `open_selection_field`，第 16 章冻结集合时也使用它。过去它们是两份独立实现，结果并不一致：
+# 冻结集合涵盖所有已声明标签，而此处备用逻辑只涵盖一个标签，因此读者选中的配置取决于其注册表中是否有
+# `candidate_sets` 表。
 FIELD = open_selection_field(
     _study,
     case_study=CASE_STUDY_ID,
@@ -142,16 +123,10 @@ CANDIDATES = FIELD.candidate_set
 FIELD_HASHES = list(FIELD.members)
 FIELD_NAME = f"frozen candidate set {CANDIDATES.hash}" if CANDIDATES is not None else "live ranking"
 SELECTION_SOURCE = FIELD.source
-# The field says which backtests may be chosen from; the resolver says which one is chosen,
-# and it is handed the field rather than the whole registry. `SelectionField.selected` is
-# `CandidateSet.best_validation_sharpe`, which ranks the stored Sharpe column with a hash
-# tie-break and applies nothing else - no re-ranking onto the timestamps every candidate
-# prices, no label or universe restriction, no refusal of a run whose equity reached zero.
-# This case study's field holds a conformal allocator that sits out its warm-up and books it
-# as returns of exactly zero, so the two rankings read two different samples: they name the
-# same backtest on this registry and value it at 2.6087 stored against 2.6329 over the shared
-# sessions. `20_strategy_analysis` resolves the same way, so all three notebooks describe one
-# configuration.
+# 候选集合规定可从哪些回测中选择；resolver 负责决定选哪一个，传入的是该集合而非整个注册表。`SelectionField.selected` 即
+# `CandidateSet.best_validation_sharpe`：它依据存储的 Sharpe 列排名，并以哈希打破平局；除此之外不作处理——不重新按每个候选定价所用的时间戳排名，不限制标签或股票池，也不拒绝净值降至零的运行。
+# 本案例的候选集合中有一个 conformal 配置器，它在预热期不交易并将收益精确记为零，因此两种排名使用的样本不同：在此注册表中，它们选中同一回测，但存储值为 2.6087，按共同交易时段计算则为 2.6329。
+# `20_strategy_analysis` 使用相同解析方式，因此三个 notebook 描述的是同一配置。
 CARRIER = resolve_solvent_carrier(CASE_STUDY_ID, admitted=frozenset(FIELD_HASHES))
 SELECTED = _study.results.open(CARRIER["val_backtest_hash"])
 print(
@@ -159,9 +134,7 @@ print(
     f"stored-Sharpe pick {FIELD.selected.hash}"
 )
 
-# The label the stages after the selection run under is the winner's, not the case study's
-# primary. An injected LABEL is a request to run a different one, and it has to agree with what
-# was selected or the holdout backtest would be keyed to a contract the selection does not name.
+# 选择后的阶段使用胜出配置所属的标签，而非案例研究的主要标签。注入 LABEL 表示请求运行另一个标签；它必须与已选标签一致，否则留出集回测会使用选择结果未指定的约定。
 HOLDOUT_LABEL = CARRIER["label"]
 if REQUESTED_LABEL and REQUESTED_LABEL != HOLDOUT_LABEL:
     raise RuntimeError(
@@ -202,22 +175,13 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Which holdout prediction set belongs to this configuration
+# <a id="2-which-holdout-prediction-set-belongs-to-this-configuration"></a>
 #
-# The holdout fit is a different training run from the validation fit by
-# construction - a different interval is a different computation - so the two
-# cannot be matched on a training hash, and matching on a family and
-# configuration name would accept a fit of the same model over the wrong window.
+# ## 2. 哪个留出集预测集属于此配置
 #
-# Rather than compare fields and hope the list is complete, this derives the
-# identity the selected configuration *should* have on the holdout, by the same
-# `build_holdout_training_spec` [`18_holdout_predictions`](18_holdout_predictions.ipynb)
-# fits, and requires a registered prediction under exactly that hash. The
-# derivation is deterministic and costs a dataset read rather than a fit, so the
-# two notebooks agree by construction: every boundary, the label buffer, the
-# feature floor, the fold identifier and the request metadata are all inside the
-# hash, and any of them differing makes it a different identity that this will
-# not accept.
+# 留出集拟合在构造上就是与验证集拟合不同的训练运行——区间不同，计算就不同——因此二者不能按训练哈希匹配；若按模型族和配置名称匹配，就可能接受同一模型在错误窗口上的拟合。
+#
+# 与其逐项比较字段并寄希望于列表完整，不如使用 `build_holdout_training_spec`——[`18_holdout_predictions`](18_holdout_predictions.ipynb) 所采用的同一规格——推导所选配置在留出集上*应有*的身份，并要求注册表中存在恰好对应这一哈希的预测。推导过程是确定性的，成本只是读取数据集而非重新拟合，因此两个 notebook 的结果由构造保证一致：所有区间边界、标签缓冲期、特征数据下界、折标识和请求元数据都包含在哈希中，其中任何一项不同，身份就不同，本 notebook 也不会接受它。
 
 # %%
 with sqlite3.connect(REGISTRY_DB) as db:
@@ -291,10 +255,7 @@ print(
 )
 
 # %% [markdown]
-# The two windows the two fits saw, side by side. The gap between the training
-# end and the holdout open is one label buffer, which is what stops the last
-# training label's five-day outcome from resolving inside the window being
-# judged.
+# 将两次拟合所用的窗口并列展示。训练结束点与留出窗口开始之间隔着一个标签缓冲期；这可以避免最后一个训练标签的五日结果在被评估的窗口内兑现。
 
 # %%
 with sqlite3.connect(REGISTRY_DB) as db:
@@ -329,17 +290,13 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 3. Run the selected strategy on the holdout window
+# <a id="3-run-the-selected-strategy-on-the-holdout-window"></a>
 #
-# The specification is the selected configuration's own, cloned and re-pointed at the holdout
-# predictions. Nothing about the strategy is re-derived here: re-deriving it
-# would let a change anywhere upstream alter what the holdout evaluates without
-# the change being visible as a different selection.
+# ## 3. 在留出窗口上运行选中的策略
 #
-# Prices are loaded for the holdout window with the allocator's warmup prefix.
-# The covariance estimator this configuration uses needs history before its first
-# rebalance, and without the prefix it would fall back to an imputed warmup on
-# exactly the dates the result is read from.
+# 规格取自选中配置自身，并克隆后改为指向留出集预测。这里不会重新推导策略：否则上游任何变化都可能改变留出集评估的内容，却不显现为选择结果发生了变化。
+#
+# 加载留出窗口价格时会带上配置器的预热前缀。该配置使用的协方差估计器需要首次调仓前的历史数据；若没有此前缀，它就会在结果实际读取的那些日期上退回到插补的预热数据。
 
 # %%
 prices = load_backtest_prices_for(
@@ -371,12 +328,7 @@ holdout_strategy_spec = clone_backtest_spec(
 )
 HOLDOUT_BACKTEST_HASH = backtest_hash_from_parts(HOLDOUT_PREDICTION_HASH, holdout_strategy_spec)
 
-# The whole backtest specification, not the strategy block. `strategy_view` returns signal,
-# allocation and risk and stops there, so a check built on it would pass a holdout run at
-# different commissions, slippage, fill timing or stop behaviour - and holding those fixed is
-# most of what makes the holdout number comparable to the validation one. What legitimately
-# differs between the two runs is the predictions consumed and the price panel sliced to, so
-# only those are projected out.
+# 比较整个回测规格，而非只比较策略区块。`strategy_view` 只返回信号、配置和风险区块，然后就结束；若基于它检查规格，就可能放过佣金、滑点、成交时点或止损行为不同的留出回测——而固定这些条件，正是留出结果能够与验证结果比较的主要前提。两次运行之间合理的差异是所用预测和切片后的价格面板，因此只从比较对象中剔除这两项。
 BACKTEST_VARYING_PATHS = (
     ("_runtime_backtest_config",),
     ("input_identity",),
@@ -386,7 +338,7 @@ BACKTEST_VARYING_PATHS = (
 
 
 def _without(value, path: tuple[str, ...]):
-    """``value`` with ``path`` removed, leaving every sibling in place."""
+    """将 ``value`` 移除 ``path`` 后返回，并保留所有同级项。"""
     if not isinstance(value, dict) or path[0] not in value:
         return value
     pruned = dict(value)
@@ -452,30 +404,18 @@ if registered_stage[0] != "holdout":
     )
 
 # %% [markdown]
-# ## 4. What the holdout says
+# <a id="4-what-the-holdout-says"></a>
 #
-# The two rows below are the same strategy on two windows. Both are read from
-# `backtest_metrics`, so each is measured over the span its own run priced. The
-# validation row is therefore the registered run's own figure and not the number the
-# selection was decided on: the field here holds a conformal allocator that sits out
-# its warm-up and books it as returns of exactly zero, so the ranking re-measures every
-# candidate over the sessions they all price. That figure is printed above the table,
-# and on this registry the two differ - 2.6329 over the shared sessions against 2.6087
-# stored.
+# ## 4. 留出集结果说明了什么
 #
-# Either way the validation figure is optimistic by construction: it is the maximum of
-# a search, and the maximum of a search is a biased estimate of the thing searched over.
-# The holdout figure has no such bias from *this* case study's selection.
+# 下方两行展示同一策略在两个窗口上的结果。两者都来自 `backtest_metrics`，因此各自在对应运行实际定价的时段内测量。验证集行是已登记运行自身的数值，而不是当初用于选择的数值：此处的候选集合中有一个 conformal 配置器，它在预热期不交易并将收益精确记为零，因此排名会在所有候选共同定价的时段内重新测量每个候选。该数值已在表格上方打印；在此注册表中，两者不同——共同交易时段上的数值为 2.6329，存储值为 2.6087。
 #
-# It carries a different one. The window is a single year, and 2021 was a
-# particular year - a broad advance in US equities - so a result this good in a
-# year like that is weaker evidence than the same result across a decade. One
-# window cannot separate a strategy that works from a strategy that suits the
-# window it was tested on, and nothing downstream of here can either.
+# 无论如何，验证集数值在构造上都偏乐观：它是一次搜索的最大值，而搜索最大值是被搜索对象的有偏估计。留出集数值不受*本*案例研究这一轮选择的此类偏差影响。
+#
+# 但留出集结果存在另一类偏差：窗口只有一年，而 2021 年是一个特殊年份——美国股票普遍上涨——因此，在这样的年份取得好结果，证据弱于在十年间取得同样的结果。一个窗口无法区分策略本身有效，还是策略恰好适合被测试的窗口；此后的 notebook 也无法做到这一点。
 
 # %%
-# The metric the configuration was actually selected on, stated before the table so the
-# validation row below is read as what it is - the registered run over its own span.
+# 在表格前说明配置实际依据的选择指标，以便将下方验证集行理解为它真实的含义——该注册运行自身时间范围内的结果。
 print(
     f"selected on Sharpe={CARRIER['val_sharpe']:.4f} over the "
     f"{CARRIER['comparison_n_periods'] or 'full'} sessions every candidate prices"
@@ -515,25 +455,11 @@ comparison.select(
 )
 
 # %% [markdown]
-# The Sharpe intervals are the part to read first, and what they support is
-# narrower than it looks.
+# 应先读 Sharpe 区间；它们所能支持的结论比表面看起来更有限。
 #
-# Each interval describes uncertainty in *its own* estimate. The holdout's says
-# how much a single year of this strategy's weekly rebalances pins down its
-# Sharpe; where it spans zero, that year does not establish that the strategy
-# earns anything at all. The validation interval says the same for the
-# development window, and carries the additional problem that its point estimate
-# is the maximum of a search and is optimistic by an amount neither interval
-# measures.
+# 每个区间描述的都是*各自*估计值的不确定性。留出集区间说明该策略仅一年的每周调仓能够将 Sharpe 确定到什么程度；若区间跨越零，这一年并不能证明策略获得了任何收益。验证集区间对开发窗口也有相同含义，此外还有一个问题：其点估计是搜索中的最大值，因此存在两种区间都未衡量的乐观偏差。
 #
-# What neither interval gives is a test of the *difference* between the two
-# windows. That would need an interval for the gap itself, and the two are
-# measured over disjoint periods on different numbers of observations, so it
-# cannot be read off by asking whether one point estimate falls inside the
-# other's interval. The cells below therefore report both intervals and the
-# arithmetic difference, and stop there. Attributing the difference - to
-# selection bias, to a different market, or to both - is not something one
-# holdout year can do, and no notebook downstream of this one can either.
+# 两个区间都没有检验两个窗口之间的*差异*。要检验差距本身，需要为差值计算区间；而两个窗口时期不重叠、观测数量也不同，不能通过查看一个点估计是否落入另一个区间来推断差距。所以下方单元格只报告两个区间和算术差值，到此为止。仅凭一年的留出数据，无法把差异归因于选择偏差、市场不同或两者兼有；此后的 notebook 也无法做到这一点。
 
 # %%
 _holdout = comparison.filter(pl.col("window") == "holdout (2021)").row(0, named=True)
@@ -562,10 +488,7 @@ print(
 )
 
 # %% [markdown]
-# The holdout equity path, drawn on its own axis. It is one year at weekly
-# rebalances, so the shape carries far less information than the same picture
-# over the validation window and is shown to make the drawdown legible rather
-# than to support a claim.
+# 留出集净值路径单独使用一个坐标轴绘制。它只涵盖一年的每周调仓，曲线形状所包含的信息远少于验证窗口中的同类图；绘制它是为了清楚展示回撤，而非支持某种结论。
 
 # %%
 holdout_returns = load_daily_returns_with_timestamp(CASE_STUDY_ID, HOLDOUT_BACKTEST_HASH)
@@ -601,26 +524,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. The strategy run here is the selected configuration's own specification, cloned and
-#    re-pointed at the holdout predictions. Nothing about it was re-derived, so
-#    a change upstream would show up as a different selection rather than as a
-#    quietly different holdout.
-# 2. The holdout prediction set is matched to the selected configuration by comparing the two
-#    training specifications field by field, because a holdout refit is a
-#    different training identity and cannot be matched on a hash.
-# 3. A validation figure is the maximum of a search and is optimistic. A single
-#    holdout year is unbiased with respect to that search and is noisy, and the
-#    registered Sharpe interval is what says how noisy. Neither interval is a
-#    test of the difference between the two, which is why none is reported.
-# 4. A drop from validation to holdout has at least two sufficient explanations
-#    - selection bias and a different market - and one window cannot separate
-#    them. Neither can any notebook downstream of this one.
-# 5. Survivorship bias bites hardest here. The universe is today's S&P 500
-#    membership, so the 2021 window is evaluated on companies known to have
-#    stayed in the index.
+# ## 要点
 #
-# **Next:** [`20_strategy_analysis`](20_strategy_analysis.ipynb) assembles what
-# the case study has established across all of its stages, and states which of
-# its claims this window supports.
+# 1. 此处运行的策略使用选中配置自身的规格，克隆后改为指向留出集预测。策略本身没有重新推导，因此上游发生变化时会体现为选择结果不同，而不是悄然运行另一个留出策略。
+# 2. 通过逐字段比较训练规格，将留出集预测集与选中配置匹配；因为留出集重拟合对应不同的训练身份，不能仅靠哈希匹配。
+# 3. 验证集数值是搜索最大值，因此偏乐观。单个留出年份相对于该搜索是无偏的，但结果噪声较大；注册的 Sharpe 区间说明噪声有多大。两个区间都不是对二者差异的检验，因此此处没有报告这类检验。
+# 4. 从验证集到留出集的表现下降，至少有两种充分解释——选择偏差和市场不同——单个窗口无法将二者分开。此后的 notebook 也无法做到这一点。
+# 5. 幸存者偏差在此影响最大。股票池使用今天的标普 500 成分，因此 2021 年窗口只在已知仍留在指数中的公司上评估。
+#
+# **下一步：**[`20_strategy_analysis`](20_strategy_analysis.ipynb) 汇总本案例研究各阶段所得，并说明留出窗口能够支持哪些结论。

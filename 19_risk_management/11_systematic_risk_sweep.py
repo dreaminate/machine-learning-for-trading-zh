@@ -14,32 +14,39 @@
 # ---
 
 # %% [markdown]
-# # Systematic Risk Parameter Sweep
-# **Chapter 19: Risk Management**
+# <a id="systematic-risk-parameter-sweep"></a>
 #
-# ## Purpose
-# Calibrate position-level exit rules on a chronological calibration window, then compare the
-# selected rules once on a later evaluation window. One-dimensional sweeps show sensitivity to
-# each rule width, joint grids expose interactions, and MAE/MFE percentiles provide a second
-# calibration method.
+# # 系统性风险参数扫描
+# **第 19 章：风险管理**
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - separate exit-rule calibration from chronological evaluation;
-# - run one-dimensional and joint StopLoss, TakeProfit, and TrailingStop sweeps;
-# - derive stop and target priors from closed-trade MAE/MFE paths;
-# - compare preselected configurations with CAGR-based Calmar ratios.
+# <a id="purpose"></a>
 #
-# ## Book reference
-# Section 19.7, "Adaptive Risk Controls Without Leakage," and Figures 19.6-19.7.
+# ## 目的
+# 在按时间顺序划分的校准窗口中校准仓位级退出规则，然后在后续评估窗口中对选定规则进行一次比较。一维扫描展示对各规则宽度的敏感性，联合网格揭示规则间的交互作用，MAE/MFE 分位数则提供第二种校准方法。
 #
-# ## Prerequisites
-# Complete [`02_exit_strategies`](02_exit_strategies.ipynb),
-# [`03_position_sizing_mae_mfe`](03_position_sizing_mae_mfe.ipynb), and
-# [`10_ml4t_backtest_risk_demo`](10_ml4t_backtest_risk_demo.ipynb) first.
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# 完成本笔记本后，你将能够：
+# - 将退出规则校准与按时间顺序进行的评估分开；
+# - 对 StopLoss、TakeProfit 和 TrailingStop 进行一维及联合扫描；
+# - 根据已平仓交易的 MAE/MFE 路径推导止损和目标位先验；
+# - 使用基于 CAGR 的 Calmar 比率比较预先选定的配置。
+#
+# <a id="book-reference"></a>
+#
+# ## 教材对应内容
+# 第 19.7 节“无泄漏的自适应风险控制”，以及图 19.6–19.7。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置要求
+# 请先完成 [`02_exit_strategies`](02_exit_strategies.ipynb)、
+# [`03_position_sizing_mae_mfe`](03_position_sizing_mae_mfe.ipynb) 和
+# [`10_ml4t_backtest_risk_demo`](10_ml4t_backtest_risk_demo.ipynb)。
 
 # %%
-"""Calibrate and evaluate systematic position-exit rules without sample reuse."""
+"""在不重复使用样本的前提下，校准并评估系统性仓位退出规则。"""
 
 from datetime import date
 
@@ -73,12 +80,11 @@ SYMBOLS = ["SPY", "QQQ", "IWM", "XLF", "EEM"]
 calibration_end = date.fromisoformat(CALIBRATION_END)
 
 # %% [markdown]
-# ## 1. Point-in-Time ETF Panel and Split
+# <a id="1-point-in-time-etf-panel-and-split"></a>
 #
-# The fixed five-ETF panel is an illustrative, present-day universe rather than a
-# point-in-time membership reconstruction. It therefore supports a rule-calibration lesson, not
-# an unbiased claim about historical ETF selection. Momentum uses each close at time *t*, and the
-# engine executes resulting targets on the next bar.
+# ## 1. ETF 时点面板与数据划分
+#
+# 固定的五只 ETF 面板是用于说明的当前时点资产池，并非对历史时点成分的重建。因此，它适合讲解规则校准，不适合支持有关历史 ETF 选择的无偏结论。动量特征使用时间 *t* 的收盘价，回测引擎在下一根 K 线上执行生成的目标仓位。
 
 # %%
 prices_df = load_etfs(
@@ -93,9 +99,7 @@ prices_df = (
 )
 
 # %% [markdown]
-# Before any backtest, fail closed on schema, duplicate keys, null OHLC data, and incomplete daily
-# snapshots. This makes a missing asset an input error instead of an exception to suppress inside
-# the executor.
+# 运行任何回测前，都会严格检查数据结构、重复键、空值 OHLC 数据和不完整的日度快照。这样一来，缺少资产会被作为输入错误处理，而不是在执行器中捕获并抑制的异常。
 
 # %%
 required_columns = {"symbol", "timestamp", "open", "high", "low", "close", "volume"}
@@ -131,9 +135,7 @@ display(
 )
 
 # %% [markdown]
-# The weight builder computes trailing returns independently within each symbol. Passing an
-# explicit schedule prevents the strategy from mixing trading-bar schedules with calendar-day
-# comparisons.
+# 权重构建器会在每个标的内独立计算滚动收益。显式传入交易计划，可避免策略将交易 K 线计划与日历日期比较混用。
 
 
 # %%
@@ -143,7 +145,7 @@ def build_momentum_weights(
     lookback: int,
     top_n: int = 3,
 ) -> dict[date, dict[str, float]]:
-    """Return top-N equal weights for explicit decision timestamps."""
+    """为明确指定的决策时间戳返回前 N 个资产的等权重。"""
     momentum = (
         prices.sort(["symbol", "timestamp"])
         .with_columns(
@@ -178,16 +180,16 @@ assert list(calibration_weights) == calibration_schedule
 assert list(evaluation_weights) == evaluation_schedule
 
 # %% [markdown]
-# ## 2. Backtest Contract
+# <a id="2-backtest-contract"></a>
 #
-# A target is submitted only on its scheduled trading bar. `NEXT_BAR` execution means the signal
-# formed from the current close cannot fill on that same close. The complete-panel assertion above
-# makes missing-symbol recovery unnecessary.
+# ## 2. 回测约定
+#
+# 只有到达预定交易 K 线时才会提交目标仓位。`NEXT_BAR` 执行方式意味着根据当前收盘价生成的信号不能在同一收盘时点成交。上方完整面板断言确保无需为缺少标的设置恢复逻辑。
 
 
 # %%
 class SweepStrategy(Strategy):
-    """Apply a fixed rule chain and rebalance on explicit decision timestamps."""
+    """应用固定规则链，并在明确指定的决策时间戳进行再平衡。"""
 
     def __init__(self, weights: dict[date, dict[str, float]], rules=None):
         self.rules = rules
@@ -213,15 +215,9 @@ class SweepStrategy(Strategy):
 
 
 # %% [markdown]
-# The runner delegates annualization to `ml4t.backtest`: Calmar is the library's CAGR divided by
-# absolute maximum drawdown.
+# 运行器将年化计算委托给 `ml4t.backtest`：库中的 Calmar 比率等于 CAGR 除以最大回撤的绝对值。
 #
-# Trade statistics are a separate matter. A backtest that ends while positions are open produces
-# trades in three states - closed, partly unwound, and still open - and the last two carry a PnL
-# that is a mark-to-market rather than a result. The library's `num_trades` and `win_rate` count
-# all three, which inflates the win rate with positions that have not finished losing. Everything
-# trade-level below is therefore computed over the closed trades only, which is also the population
-# the MAE/MFE analysis reads.
+# 交易统计则是另一回事。回测结束时仍有未平仓仓位，因此交易可能处于三种状态——已平仓、部分平仓和仍然持仓；后两种状态的 PnL 是按市值计价，而非最终结果。库中的 `num_trades` 和 `win_rate` 会统计这三类交易，因此未完成亏损的仓位也会抬高胜率。下方所有交易级指标都只根据已平仓交易计算，MAE/MFE 分析也使用同一总体。
 
 
 # %%
@@ -231,7 +227,7 @@ def run_risk_sweep(
     rules=None,
     initial_cash: float = 100_000,
 ) -> dict:
-    """Run one exit-rule configuration and return closed-trade metrics."""
+    """运行一组退出规则配置，并返回已平仓交易指标。"""
     config = BacktestConfig(
         initial_cash=initial_cash,
         commission_rate=0.001,
@@ -246,15 +242,15 @@ def run_risk_sweep(
     closed_trades = [trade for trade in result.trades if trade.status == "closed"]
     closed_wins = sum(1 for trade in closed_trades if trade.pnl > 0)
     return {
-        # Equity-curve metrics come from the library and are unaffected by trade bookkeeping.
+        # 权益曲线指标来自库本身，不受交易统计方式影响。
         "sharpe": float(result.metrics["sharpe"]),
         "max_dd": float(result.equity.max_dd),
         "calmar": float(result.metrics["calmar"]),
         "cagr": float(result.metrics["cagr"]),
         "total_return": float(result.metrics["total_return"]),
-        # Trade-level statistics are computed over the closed trades only, matching the population
-        # the MAE/MFE analysis reads. The library's own num_trades and win_rate count every trade
-        # including the ones still open at the final bar, whose PnL is a mark rather than a result.
+        # 交易级统计仅根据已平仓交易计算，与 MAE/MFE 分析使用的样本总体一致。
+        # 库自身的 num_trades 和 win_rate 会统计所有交易，包括最后一根 K 线上仍未平仓的交易；
+        # 这些交易的 PnL 是盯市值，而非最终结果。
         "n_trades_all": int(result.metrics["num_trades"]),
         "n_trades": len(closed_trades),
         "win_rate": closed_wins / len(closed_trades) if closed_trades else float("nan"),
@@ -285,14 +281,14 @@ display(
 )
 
 # %% [markdown]
-# ## 3. Calibration Sweeps
+# <a id="3-calibration-sweeps"></a>
 #
-# Every candidate below is fit and ranked on the calibration window only. The evaluation window is
-# not consulted until one candidate from each calibration method has been frozen.
+# ## 3. 校准扫描
+#
+# 下方每个候选配置都只在校准窗口中拟合和排序。每种校准方法选出的一个候选配置固定下来之前，不会查看评估窗口。
 
 # %% [markdown]
-# This helper runs a one-dimensional rule family while retaining the raw metrics needed for the
-# diagnostic and publication-data outputs.
+# 该辅助函数扫描一类一维规则，同时保留诊断和发布数据输出所需的原始指标。
 
 
 # %%
@@ -301,7 +297,7 @@ def run_1d_sweep(
     levels: list[float],
     name: str,
 ) -> list[dict]:
-    """Evaluate one rule family on the calibration window."""
+    """在校准窗口中评估一类规则。"""
     results = []
     for level in levels:
         metrics = run_risk_sweep(
@@ -324,9 +320,7 @@ tp_results = run_1d_sweep(TakeProfit, tp_levels, "TakeProfit")
 trail_results = run_1d_sweep(TrailingStop, trail_levels, "TrailingStop")
 
 # %% [markdown]
-# The solid line reports calibration Sharpe; the dotted line reports closed-trade count. Their
-# different axes make turnover changes visible without treating trade count as a performance
-# metric.
+# 实线表示校准期 Sharpe，点线表示已平仓交易数量。通过使用不同坐标轴，可以展示换手变化，而不会把交易数误当成表现指标。
 
 
 # %%
@@ -337,7 +331,7 @@ def add_sweep_panel(
     name: str,
     color: str,
 ) -> None:
-    """Add one calibrated sweep panel with a secondary trade-count axis."""
+    """添加一个校准扫描面板，并设置次坐标轴显示交易数量。"""
     fig.add_trace(
         go.Scatter(
             x=[row["param"] for row in sweep],
@@ -423,8 +417,7 @@ sweep_rows = [
 pl.DataFrame(sweep_rows).write_parquet(OUTPUT_DIR / "risk_rule_1d_sweeps.parquet")
 
 # %% [markdown]
-# Joint grids ask whether one rule's useful width depends on the other. The selection score is
-# calibration Calmar, but the later evaluation reports all candidates under one untouched window.
+# 联合网格用于检验一条规则的有效宽度是否取决于另一条规则。配置选择依据校准期 Calmar，但之后会在一个未触碰的评估窗口中报告所有候选配置。
 
 
 # %%
@@ -433,7 +426,7 @@ def run_rule_grid(
     right_levels: list[float],
     right_rule,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return calibration Sharpe and Calmar matrices for a two-rule grid."""
+    """返回双规则网格在校准期的 Sharpe 和 Calmar 矩阵。"""
     sharpe = np.zeros((len(left_levels), len(right_levels)))
     calmar = np.zeros_like(sharpe)
     for row, stop in enumerate(left_levels):
@@ -471,8 +464,7 @@ calmar_limit = float(
 )
 
 # %% [markdown]
-# Each metric uses one pooled, symmetric scale across both rule pairs. Colors therefore encode the
-# change from the same no-rule baseline instead of re-normalizing every panel independently.
+# 两组规则的各项指标都使用合并计算的统一对称尺度。因此，颜色表示相对于同一个无规则基准的变化，而非对每个面板分别重新归一化。
 
 
 # %%
@@ -486,7 +478,7 @@ def add_surface(
     limit: float,
     colorbar_title: str,
 ) -> None:
-    """Add one baseline-relative heatmap with an explicit pooled range."""
+    """添加一个相对基准的热力图，并显式设置合并后的数值范围。"""
     fig.add_trace(
         go.Heatmap(
             z=data,
@@ -513,7 +505,7 @@ def add_surface(
 
 
 # %% [markdown]
-# Explicit categorical ticks prevent Plotly's static renderer from dropping percentage signs.
+# 显式设置分类刻度，避免 Plotly 静态渲染器漏掉百分号。
 
 
 # %%
@@ -523,7 +515,7 @@ def apply_surface_axes(
     take_profit_labels: list[str],
     trailing_labels: list[str],
 ) -> None:
-    """Apply explicit percentage categories and units to every grid axis."""
+    """为网格的每个坐标轴显式设置百分比类别和单位。"""
     panels = [(1, 1, take_profit_labels), (1, 2, take_profit_labels)]
     panels += [(2, 1, trailing_labels), (2, 2, trailing_labels)]
     for row, column, labels in panels:
@@ -613,10 +605,11 @@ grid_rows = [
 pl.DataFrame(grid_rows).write_parquet(OUTPUT_DIR / "stoploss_takeprofit_grid.parquet")
 
 # %% [markdown]
-# ## 4. MAE/MFE Calibration on Closed Trades
+# <a id="4-maemfe-calibration-on-closed-trades"></a>
 #
-# MAE/MFE percentiles are another fitted rule. They use only closed calibration trades, so neither
-# an end-of-window mark nor any evaluation path can influence the selected stop and target.
+# ## 4. 根据已平仓交易进行 MAE/MFE 校准
+#
+# MAE/MFE 分位数是另一种拟合规则。它们只使用已平仓的校准交易，因此窗口末端的盯市结果或任何评估路径都不会影响选定的止损和目标位。
 
 # %% tags=["results"]
 calibration_trades = baseline_calibration["trades"]
@@ -674,11 +667,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. One-Time Chronological Evaluation
+# <a id="5-one-time-chronological-evaluation"></a>
 #
-# Only the no-rule baseline and the three configurations frozen above enter the 2022-2023 window.
-# This comparison estimates one realized-window outcome; it does not provide multiple-testing-
-# adjusted inference or establish that any rule is universally optimal.
+# ## 5. 按时间顺序进行一次性评估
+#
+# 只有无规则基准和上文固定的三个配置会进入 2022–2023 年窗口。本次比较估计的是一个已实现窗口的结果；它既没有提供经过多重检验校正的推断，也不能证明任何规则普遍最优。
 
 # %%
 evaluation_configs = {
@@ -723,10 +716,7 @@ baseline_evaluation = evaluation_results["No rules"]
 comparison
 
 # %% [markdown]
-# The trade columns count closed trades and the win rate is computed over those same trades, so
-# both describe the positions that actually finished. Read them alongside the equity-curve columns
-# rather than instead of them: a configuration can close few trades and still shape the curve,
-# because the rules act on positions that remain open as well.
+# 交易相关列统计已平仓交易，胜率也根据同一批交易计算，因此两者描述的都是已经结束的仓位。应将它们与权益曲线指标一并查看，而不是用其取代权益曲线：某个配置即使平仓交易很少，仍会影响曲线，因为规则也会作用于尚未平仓的仓位。
 
 # %%
 plot_rows = comparison.sort("calmar", descending=True)
@@ -783,7 +773,9 @@ pl.DataFrame(
 ).write_parquet(OUTPUT_DIR / "risk_rule_baseline.parquet")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
+#
+# ## 要点总结
 
 # %% tags=["results"]
 display(

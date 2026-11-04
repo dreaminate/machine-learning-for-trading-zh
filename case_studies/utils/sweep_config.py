@@ -1,13 +1,11 @@
-"""Central sweep configuration for Ch16-20 parametric backtesting.
+"""用于 Ch16–20 参数化回测的集中式扫描配置。
 
-The Ch16-19 sweep grid (entry schemes, allocators, cost grid, risk controls)
-is declared per-case-study under ``backtest.sweep`` in each case study's
-``config/setup.yaml``. ``load_sweep(case_study)`` and the ``*_for`` / ``get_*``
-helpers read that block and synthesize dispatcher-shaped config dicts. No
-implicit fallback — the block is required, and ``KeyError`` is raised when
-missing.
+Ch16–19 的扫描网格（入场方案、配置器、成本网格和风险控制）在每个案例研究的
+``config/setup.yaml`` 中通过 ``backtest.sweep`` 声明。``load_sweep(case_study)`` 以及
+``*_for`` / ``get_*`` 辅助函数会读取该区块，并生成分派器所需格式的配置字典。没有隐式回退：
+此区块为必需项，缺失时会抛出 ``KeyError``。
 
-Usage:
+用法:
     from case_studies.utils.sweep_config import (
         get_entry_schemes_for, get_top_k_values_for,
         get_allocators, get_cost_grid_bps,
@@ -28,7 +26,7 @@ import yaml
 from case_studies.utils.warning_policy import warn_the_reader
 
 # ---------------------------------------------------------------------------
-# MAE/MFE-calibrated risk controls (Ch19)
+# MAE/MFE 校准风险控制（Ch19）
 # ---------------------------------------------------------------------------
 
 
@@ -40,26 +38,22 @@ def calibrate_trailing_stops(
     time_col: str = "timestamp",
     price_col: str = "close",
 ) -> list[dict]:
-    """Compute case-study-specific trailing stop thresholds from MAE percentiles.
+    """根据 MAE 分位数计算案例研究专属的移动止损阈值。
 
-    Uses the ml4t-diagnostic excursion module to analyze how far prices
-    typically draw down over various holding horizons, then converts
-    MAE percentiles into trailing stop thresholds.
+    使用 ml4t-diagnostic 的 excursion 模块分析不同持有期限内价格通常回撤的幅度，再将 MAE 分位数
+    转换为移动止损阈值。
 
-    Args:
-        prices: Long-format DataFrame with [timestamp, symbol, close] (at minimum).
-        horizons: Bar horizons to analyze. Default uses [10, 20, 40] for daily data.
-        percentiles: MAE percentiles to convert to stops. Default (10, 25) gives
-            tight and moderate thresholds.
-        asset_col: Name of the asset identifier column.
-        time_col: Name of the timestamp column.
-        price_col: Name of the close price column.
+    参数:
+        prices: 长格式 DataFrame，至少包含 [timestamp, symbol, close]。
+        horizons: 要分析的 bar 跨度。日频数据默认使用 [10, 20, 40]。
+        percentiles: 用于换算止损的 MAE 分位数。默认值 (10, 25) 对应较紧和中等的阈值。
+        asset_col: 资产标识列名。
+        time_col: 时间戳列名。
+        price_col: 收盘价列名。
 
-    Returns:
-        List of risk control dicts in the same shape as the declared
-        ``backtest.sweep.risk_controls.position`` entries in setup.yaml,
-        with names like ``trailing_mae_p10_h20`` (10th percentile MAE at
-        20-bar horizon).
+    返回值:
+        风险控制字典列表，结构与 setup.yaml 中已声明的 ``backtest.sweep.risk_controls.position`` 条目
+        相同；名称类似 ``trailing_mae_p10_h20``（20-bar 跨度下 MAE 的第 10 分位数）。
     """
     import numpy as np
     from ml4t.diagnostic.evaluation.excursion import analyze_excursions
@@ -67,8 +61,8 @@ def calibrate_trailing_stops(
     if horizons is None:
         horizons = [10, 20, 40]
 
-    # Aggregate across all assets for a universe-level excursion profile
-    # Key: (horizon, percentile) → list of per-asset MAE values
+    # 汇总所有资产，得到资产池级的 excursion 轮廓
+    # 键：(horizon, percentile) → 各资产 MAE 值列表
     symbols = prices[asset_col].unique().to_list()
     mae_by_hp: dict[tuple[int, float], list[float]] = {
         (h, p): [] for h in horizons for p in percentiles
@@ -99,7 +93,7 @@ def calibrate_trailing_stops(
                 if val is not None and not np.isnan(val):
                     mae_by_hp[(h, p)].append(abs(val))
 
-    # Build calibrated trailing stop configs from aggregated MAE percentiles
+    # 根据汇总后的 MAE 分位数构建校准后的移动止损配置
     controls: list[dict] = []
     seen_thresholds: set[float] = set()
 
@@ -108,7 +102,7 @@ def calibrate_trailing_stops(
             vals = mae_by_hp[(h, p)]
             if not vals:
                 continue
-            # Median across all assets gives a robust universe-level threshold
+            # 所有资产的中位数可形成稳健的资产池级阈值
             threshold = float(np.median(vals))
             threshold = round(threshold, 3)
             if threshold <= 0 or threshold in seen_thresholds:
@@ -124,23 +118,22 @@ def calibrate_trailing_stops(
                 }
             )
 
-    # Sort by threshold for readable sweep ordering
+    # 按阈值排序，使扫描顺序更易阅读
     controls.sort(key=lambda c: c["threshold"])
     return controls
 
 
 # ---------------------------------------------------------------------------
-# setup.yaml-driven sweep loader (Ch16-19)
+# setup.yaml 驱动的扫描加载器（Ch16–19）
 # ---------------------------------------------------------------------------
 
 
 def load_sweep(case_study: str) -> dict:
-    """Return the ``backtest.sweep`` block from a case study's setup.yaml.
+    """返回案例研究 setup.yaml 中的 ``backtest.sweep`` 区块。
 
-    The block declares the Ch16-19 sweep grid (signal selection, allocators,
-    cost grid, risk controls) per-case-study. Raises ``KeyError`` if missing —
-    there is no fallback to module-level constants. See
-    ``case_studies/us_firm_characteristics/config/setup.yaml`` for the schema.
+    该区块按案例研究声明 Ch16–19 的扫描网格（信号选择、配置器、成本网格和风险控制）。若区块缺失，
+    则抛出 ``KeyError``，不会回退到模块级常量。配置结构示例见
+    ``case_studies/us_firm_characteristics/config/setup.yaml``。
     """
     setup_path = _setup_path(case_study)
     setup = yaml.safe_load(setup_path.read_text())
@@ -156,15 +149,13 @@ def load_sweep(case_study: str) -> dict:
 
 
 def _setup_path(case_study: str):
-    # Resolve through get_case_study_dir so setup.yaml is read from the same place
-    # the model stages read it: the source tree in production, or ML4T_OUTPUT_DIR
-    # when set (tests, and the create_experiment workflow where the reader edits
-    # backtest.sweep/costs/execution in their isolated experiment copy).
+    # 通过 get_case_study_dir 解析，确保 setup.yaml 与模型阶段从同一位置读取：生产环境的源代码树，
+    # 或设置 ML4T_OUTPUT_DIR 时的对应位置（测试以及 create_experiment 流程中，读者会在隔离的实验副本内
+    # 修改 backtest.sweep/costs/execution）。
     from utils.paths import get_case_study_dir
 
-    # create=False: reading config must never materialize the case-study dir. A
-    # side-effect mkdir under ML4T_OUTPUT_DIR would make create_experiment think
-    # the experiment already exists.
+    # create=False：读取配置绝不能创建案例研究目录。在 ML4T_OUTPUT_DIR 下意外执行 mkdir，
+    # 会让 create_experiment 误以为实验已经存在。
     return get_case_study_dir(case_study, create=False) / "config" / "setup.yaml"
 
 
@@ -173,16 +164,13 @@ def _load_setup(case_study: str) -> dict:
 
 
 def get_declared_long_short(case_study: str) -> bool:
-    """Whether a case study's declared selection mode is cross-sectional long-short.
+    """判断案例研究声明的选取模式是否为横截面多空。
 
-    Delegates to ``get_backtest_config``, which reads it off
-    ``mapping.position_state_space``. That is the selection mode, not
-    ``account.allow_short_selling``: the account flag is an execution permission, and
-    the two come apart. ``sp500_options`` sets the permission because it sells
-    straddles, but its state space is ``short_straddle_hedged`` - a one-sided short
-    that builds no cross-sectional short sleeve, and its backtest passes
-    ``long_short: False`` accordingly. Sizing its concentration grid off the account
-    flag would halve a ceiling that nothing halves at run time.
+    委托给 ``get_backtest_config``，由该函数从 ``mapping.position_state_space`` 读取。这里表示的是
+    选取模式，而非 ``account.allow_short_selling``：账户标志代表执行权限，两者可能不同。
+    ``sp500_options`` 因卖出跨式期权而启用该权限，但它的状态空间是 ``short_straddle_hedged``，
+    属于单边做空，不会构建横截面空头腿，因此其回测相应设置 ``long_short: False``。若按账户权限
+    标志设定集中度网格，就会将运行时并未缩小的上限减半。
     """
     from case_studies.utils.backtest_loaders import get_backtest_config
 
@@ -190,11 +178,10 @@ def get_declared_long_short(case_study: str) -> bool:
 
 
 def get_execution_defaults(case_study: str) -> dict:
-    """Return the ``execution:`` block from setup.yaml.
+    """返回 setup.yaml 中的 ``execution:`` 区块。
 
-    Single source of truth for engine-level defaults — ``initial_cash``,
-    ``share_type``, ``allocator_lookback``. Raises ``KeyError`` if missing;
-    the Ch16-19 notebooks must not declare local INITIAL_CASH constants.
+    引擎级默认值的唯一来源，包括 ``initial_cash``、``share_type`` 和 ``allocator_lookback``。缺失时抛出
+    ``KeyError``；Ch16–19 笔记本不得自行声明 INITIAL_CASH 常量。
     """
     setup = _load_setup(case_study)
     block = setup.get("execution")
@@ -207,12 +194,11 @@ def get_execution_defaults(case_study: str) -> dict:
 
 
 def get_allocator_lookback(case_study: str) -> int:
-    """Return the CS-level lookback (bars-of-underlying) for moment-based allocators.
+    """返回基于矩估计的配置器所用案例级回看长度（标的价格 bar 数）。
 
-    Read from ``setup.yaml::execution.allocator_lookback``. Applied uniformly
-    to inverse_vol, risk_parity, hrp, mvo_ledoit_wolf so allocators compete
-    on method, not on window choice. Bars count on the price DataFrame the
-    allocator consumes (typically daily even when rebalance is monthly).
+    从 ``setup.yaml::execution.allocator_lookback`` 读取，并统一应用于 inverse_vol、risk_parity、hrp、
+    mvo_ledoit_wolf，使配置器按方法而非窗口长度进行比较。bar 数按配置器读取的价格 DataFrame 计算；
+    即使按月再平衡，频率通常仍为日频。
     """
     exec_block = get_execution_defaults(case_study)
     lb = exec_block.get("allocator_lookback")
@@ -225,26 +211,25 @@ def get_allocator_lookback(case_study: str) -> int:
 
 
 _STAGE_DEFAULTS = {
-    "signal": 0,  # 0 = all predictions (equal-weight baseline)
-    "allocation": 10,  # top-10 model configs by baseline Sharpe
-    "cost_sensitivity": 1,  # top-1 of {signal+allocation} per label
-    "risk_overlay": 1,  # top-1 of {signal+allocation} per label
+    "signal": 0,  # 0 = 全部预测（等权基准）
+    "allocation": 10,  # 基准 Sharpe 最高的 top-10 个模型配置
+    "cost_sensitivity": 1,  # 每个 label 的 {signal+allocation} 中 top-1
+    "risk_overlay": 1,  # 每个 label 的 {signal+allocation} 中 top-1
 }
 
 _DEFAULT_CHECKPOINTS_PER_CONFIG = 1
 
 
 def get_top_n_predictions(case_study: str, stage: str) -> int:
-    """Return the top-N predictions to feed into ``stage`` from the upstream stage.
+    """返回从上游阶段传入 ``stage`` 的 top-N 个预测。
 
-    Reads ``backtest.sweep.top_n_predictions[stage]`` with safe fallbacks.
-    ``stage`` is one of ``signal | allocation | cost_sensitivity | risk_overlay``.
-    Unknown stage names raise ``ValueError`` rather than ``KeyError`` so the stack
-    trace clearly distinguishes a typo'd lookup from a missing key in the YAML.
+    从 ``backtest.sweep.top_n_predictions[stage]`` 读取，并采用安全的回退规则。``stage`` 只能是
+    ``signal | allocation | cost_sensitivity | risk_overlay`` 之一。未知阶段名称会抛出 ``ValueError``，
+    而不是 ``KeyError``，使堆栈信息能明确区分阶段拼写错误与 YAML 缺键。
 
-    For ``allocation`` the unit counted is a *model config* — one ``(family,
-    config_name)`` pair — not a prediction. See ``get_checkpoints_per_config``
-    for how many checkpoints each advancing config contributes.
+    对于 ``allocation``，计数单位是*模型配置*——一个 ``(family,
+    config_name)`` 组合——而不是单条预测。每个推进到下游的配置会贡献多少个检查点，见
+    ``get_checkpoints_per_config``。
     """
     if stage not in _STAGE_DEFAULTS:
         raise ValueError(f"unknown stage {stage!r}; expected one of {sorted(_STAGE_DEFAULTS)}")
@@ -253,18 +238,16 @@ def get_top_n_predictions(case_study: str, stage: str) -> int:
 
 
 def top_n_cap(top_n: int) -> int | None:
-    """Return the cap ``top_n`` asks for, or ``None`` when it asks for every candidate.
+    """返回 ``top_n`` 指定的上限；若其表示全部候选项，则返回 ``None``。
 
-    ``0`` is how ``top_n_predictions`` spells "all of them". ``_STAGE_DEFAULTS["signal"]``
-    is 0, every shipped ``setup.yaml`` declares ``signal: 0`` under the comment "all signal
-    predictions", and the four signal-stage notebooks read it that way, each guarding its
-    truncation with ``if TOP_N_PREDICTIONS > 0``.
+    ``top_n_predictions`` 使用 ``0`` 表示“全部”。``_STAGE_DEFAULTS["signal"]`` 也为 0；所有随包发布
+    的 ``setup.yaml`` 都在 "all signal predictions" 注释下声明 ``signal: 0``。四个信号阶段笔记本
+    都按此解释，并通过 ``if TOP_N_PREDICTIONS > 0`` 决定是否截断。
 
-    The allocation stage had no such reading, so the same number meant the opposite one stage
-    later: ``0`` reached a SQL ``LIMIT 0`` and a ``.head(0)`` and selected nothing. Taking the
-    cap from here keeps one number meaning one thing at every stage. A negative width is a
-    caller error rather than a second spelling of "all", because SQLite's ``LIMIT -1`` means
-    no limit and a width arithmetic produced would otherwise pass through as one.
+    allocation 阶段此前没有这一解释，因此同一个数值到了下一阶段含义相反：``0`` 会传入 SQL
+    ``LIMIT 0`` 和 ``.head(0)``，结果为空。从此处统一读取上限，确保各阶段对同一数值含义一致。
+    负值属于调用方错误，不是“全部”的另一种写法；SQLite 的 ``LIMIT -1`` 表示不限制，宽度计算中的
+    负值若未经处理，还可能按“一”继续传递。
     """
     width = int(top_n)
     if width < 0:
@@ -273,11 +256,10 @@ def top_n_cap(top_n: int) -> int | None:
 
 
 def get_checkpoints_per_config(case_study: str) -> int:
-    """Return how many checkpoints each advancing model config contributes.
+    """返回每个进入下游的模型配置会贡献多少个检查点。
 
-    Reads ``backtest.sweep.checkpoints_per_config``. The default of 1 means a
-    config enters the allocation sweep through its single best checkpoint, so
-    a long checkpoint sweep of one model cannot crowd out other model families.
+    从 ``backtest.sweep.checkpoints_per_config`` 读取。默认值为 1，表示配置以其单个最佳检查点进入资
+    产配置扫描，避免同一模型大量检查点挤占其他模型家族的名额。
     """
     value = load_sweep(case_study).get("checkpoints_per_config")
     if value is None:
@@ -286,17 +268,15 @@ def get_checkpoints_per_config(case_study: str) -> int:
 
 
 def get_expensive_allocators_skip(case_study: str) -> bool:
-    """Return whether MVO/HRP should be skipped at Ch17 (intraday escape hatch)."""
+    """返回 Ch17 是否应跳过 MVO/HRP（为日内案例提供的特殊处理开关）。"""
     return bool(load_sweep(case_study).get("expensive_allocators_skip", False))
 
 
 def get_cost_grid_half_spread_usd(case_study: str) -> list[float]:
-    """Return the half-spread (USD per share) grid for per-share cost-regime sweep.
+    """返回按股成本情景扫描所用的半点差网格（美元/股）。
 
-    Used by Ch18 cost sensitivity for CSes whose declared cost model is
-    ``per_share_plus_spread`` (etfs, nasdaq100_microstructure). Returns an
-    empty list when the key is absent — the bps grid is the only cost
-    dimension for that CS.
+    Ch18 成本敏感性分析会对声明成本模型为 ``per_share_plus_spread`` 的案例研究使用此网格
+    （etfs、nasdaq100_microstructure）。键缺失时返回空列表；此时该案例研究只使用 bps 成本网格。
     """
     block = load_sweep(case_study).get("cost_grid_half_spread_usd")
     if block is None:
@@ -305,26 +285,23 @@ def get_cost_grid_half_spread_usd(case_study: str) -> list[float]:
 
 
 def get_per_share_commission(case_study: str, default: float = 0.0035) -> float:
-    """Return the per-share commission (USD/share) from ``costs.per_share``.
+    """返回 ``costs.per_share`` 中的按股佣金（美元/股）。
 
-    Single source of truth for the per-share companion cost regime in Ch18.
-    For CSes whose headline cost model is bps (e.g. sp500_equity_option_analytics)
-    the ``costs.per_share`` key may be absent; ``default`` (IBKR Pro Tiered top
-    tier, $0.0035/share) is returned in that case. Replaces ad-hoc
-    ``open(setup.yaml)["costs"]["per_share"]`` reads in cost notebooks.
+    这是 Ch18 按股成本配套方案的唯一来源。主要成本模型采用 bps 的案例研究（例如
+    sp500_equity_option_analytics）可能没有 ``costs.per_share`` 键；此时返回 ``default``，即 IBKR
+    Pro Tiered 顶层费率 $0.0035/股。此函数替代成本笔记本中临时读取
+    ``open(setup.yaml)["costs"]["per_share"]`` 的做法。
     """
     costs = _load_setup(case_study).get("costs") or {}
     return float(costs.get("per_share", default))
 
 
 def get_cadence_sweep(case_study: str) -> list[str]:
-    """Return the alternative-cadence list for the Ch18 cadence × cost heatmap.
+    """返回 Ch18 频率 × 成本热力图使用的备选再平衡频率列表。
 
-    Read from ``backtest.sweep.cadence_sweep`` in setup.yaml. Used by CSes
-    that explore rebalance-cadence sensitivity (nasdaq100_microstructure).
-    Returns an empty list when the key is absent — the CS does not run a
-    cadence sweep. Tokens are the engine's cadence vocabulary (e.g.
-    ``15_minute``, ``1_hour``).
+    从 setup.yaml 的 ``backtest.sweep.cadence_sweep`` 读取。供分析再平衡频率敏感性的案例研究使用
+    （nasdaq100_microstructure）。键缺失时返回空列表，表示该案例研究不扫描频率。这些取值属于引擎
+    的频率词汇，例如 ``15_minute``、``1_hour``。
     """
     block = load_sweep(case_study).get("cadence_sweep")
     if block is None:
@@ -332,37 +309,31 @@ def get_cadence_sweep(case_study: str) -> list[str]:
     return [str(c) for c in block]
 
 
-# --- Calendar-aware allocator lookback resolution ---------------------------
+# --- 按日历解析配置器回看窗口 -----------------------------------------------
 
-# Calendar tokens we recognize in setup.yaml allocator entries. The numeric
-# multiplier is read from the token prefix (e.g., ``3M`` → 3 × month).
+# setup.yaml 配置器条目中可识别的日历标记。数值乘数从标记前缀读取（例如 ``3M`` → 3 × month）。
 _CALENDAR_UNITS_PER_YEAR = {
     "Y": 1,
     "M": 12,
     "W": 52,
-    "D": None,  # special-cased to periods_per_year (handles intraday cadences)
+    "D": None,  # 对 D 特殊处理，直接使用 periods_per_year（适用于日内频率）
 }
 
 
 def _resolve_calendar_lookback(value, periods_per_year: float) -> int:
-    """Translate a ``"3M"``/``"6M"``/``"1Y"`` token into bars-of-underlying.
+    """将 ``"3M"`` / ``"6M"`` / ``"1Y"`` 标记转换为标的价格 bar 数。
 
-    ``periods_per_year`` is interpreted as the **price-data bars per year**
-    (not the Sharpe-annualization factor — for most CSes the two coincide
-    because both equal 252 when underlying prices are daily). The allocator
-    consumes the raw ``prices`` DataFrame whose row cadence is the price
-    cadence, not the rebalance cadence; rolling-vol windows are measured in
-    those rows.
+    ``periods_per_year`` 表示每年的**价格数据 bar 数**，而不是 Sharpe 年化系数；对于大多数案例研究，
+    标的价格为日频时二者都为 252，因而数值相同。配置器读取原始 ``prices`` DataFrame，其行频率是
+    价格数据频率，而非再平衡频率；滚动波动率窗口也按这些行计数。
 
-    Cases where the two definitions diverge:
-      - crypto_perps_funding: ``evaluation.periods_per_year=365`` is the
-        daily-equivalent annualization factor, but the underlying data is
-        8-hourly (1095 bars/yr). Override per-CS via a future
-        ``evaluation.bars_per_year`` field; until then prefer literal bars
-        in setup.yaml for non-daily-underlying CSes.
-      - nasdaq100_microstructure: same situation (intraday underlying).
+    二者定义不一致的情形：
+      - crypto_perps_funding：``evaluation.periods_per_year=365`` 是日频等价年化系数，但底层数据为
+        8 小时频率（每年 1095 根 bar）。未来可通过每个案例研究的 ``evaluation.bars_per_year`` 字段覆盖；
+        在该字段加入之前，非日频底层数据的案例研究应在 setup.yaml 中直接声明 bar 数。
+      - nasdaq100_microstructure：同样是年化频率与底层数据频率不一致（底层数据为日内频率）。
 
-    Integer values pass through unchanged (legacy ``vol_window: 63``).
+    整数值保持不变并直接传递（兼容旧版 ``vol_window: 63``）。
     """
     if isinstance(value, (int, float)):
         return int(value)
@@ -384,8 +355,8 @@ def _resolve_calendar_lookback(value, periods_per_year: float) -> int:
         raise ValueError(f"cannot parse lookback prefix in {value!r}") from exc
     units_per_year = _CALENDAR_UNITS_PER_YEAR[unit]
     if units_per_year is None:
-        # D → use periods_per_year directly (assumes ppy counts daily bars;
-        # intraday CSes that nonetheless evaluate at daily MTM keep ppy=252)
+        # D → 直接使用 periods_per_year（假定 ppy 按日频 bar 计数；
+        # 底层数据为日内频率、但仍按日度 MTM 评估的案例研究继续使用 ppy=252）
         bars_per_unit = periods_per_year / 252.0
         return max(1, int(round(n * bars_per_unit)))
     bars_per_unit = periods_per_year / units_per_year
@@ -403,43 +374,34 @@ def _periods_per_year_for(case_study: str) -> float:
     return float(ppy)
 
 
-# How many registered prediction sets the width resolver reads before it decides.
-# One is enough where they agree and cannot detect it where they do not.
+# 宽度解析器在作出判断前读取多少个已注册预测集合。
+# 集合宽度一致时，一个就足够；不一致时，一个也无法发现。
 _RANKED_WIDTH_SAMPLE = 8
 
 
 def ranked_cross_section_width(
     case_study: str, label: str, *, split: str = "validation"
 ) -> int | None:
-    """Distinct symbols in the predictions an entry-scheme sweep will rank.
+    """返回入场方案扫描要排名的预测集合中的不同标的数。
 
-    ``None`` when nothing is registered yet for ``(label, split)``, when the
-    artifacts behind the registered sets are missing, or when the sampled sets do
-    not agree on a width. A case study whose model stages have not run has no
-    ranked cross-section, and inventing one would refuse a sweep that has not
-    been set up wrong.
+    以下情形返回 ``None``：对于 ``(label, split)`` 尚无注册记录、已注册集合对应的产物缺失，
+    或抽样集合的宽度不一致。
+    模型阶段尚未运行的案例研究还没有可排名的横截面；若此时虚构一个值，就会拒绝一个本身配置正确的扫描。
 
-    The registry is sampled rather than asked about the population a particular
-    caller is sweeping, and those are different questions: `cme_futures/13_backtest`
-    selects official or preview candidates, and a width taken from an unrelated
-    set could remove a concentration that is feasible for the ones actually being
-    swept. So the resolver only speaks when the sample is unanimous - up to eight
-    registered sets, all reporting the same width - and otherwise returns ``None``
-    and leaves the caller's own number standing. A caller that knows its
-    population passes ``ranked_width`` and skips this entirely.
+    此处从注册表抽样，而不是查询调用方正在扫描的实际资产集合；二者并非同一问题。例如，
+    `cme_futures/13_backtest` 会选择正式或预览候选项，若从不相关集合读取宽度，就可能排除对实际扫描
+    集合可行的集中度值。因此，只有在样本结果完全一致时，解析器才返回宽度——最多八组已注册集合
+    均报告相同宽度；否则返回 ``None``，保留调用方自己的值。若调用方知道实际范围，可传入
+    ``ranked_width`` 并完全跳过此解析器。
 
-    Unanimity is the common case, not a hope: measured 2026-09-07 over six
-    registered sets per label in etfs, us_firm_characteristics,
-    sp500_equity_option_analytics and us_equities_panel, every label had exactly
-    one width - 99, 3,708, 549 and 3,147 respectively.
+    一致性是常见情况，而非仅仅期望：2026-09-07 对 etfs、us_firm_characteristics、
+    sp500_equity_option_analytics 和 us_equities_panel 中每个标签的六组注册集合进行测量，每个标签
+    都只有一个宽度，分别为 99、3,708、549 和 3,147。
 
-    Distinct symbols over the window, which is the same count the callers take
-    off the price panel, so the comparison in ``get_entry_schemes_for`` is between
-    two measurements of the same kind. The number that literally bounds a ranking
-    is the per-date cross-section, which is smaller - 88 against 99 for etfs,
-    2,032 against 3,708 for us_firm_characteristics - and moving the rule onto it
-    would change which concentrations are feasible today. That is a separate
-    decision about the rule; this function is about which set the rule reads.
+    这里统计窗口内不同标的数，与调用方从价格面板取得的数量相同，因此 ``get_entry_schemes_for`` 比较
+    的是同类指标。实际限制排名范围的是逐日期横截面，其数量更少：etfs 为 88，对比总计 99；
+    us_firm_characteristics 为 2,032，对比总计 3,708。若改用该数值，会改变当前可行的集中度；那是
+    规则本身的另一项决策。本函数只负责确定规则读取哪一组数据。
     """
     import sqlite3
 
@@ -498,36 +460,26 @@ def get_entry_schemes_for(
     *,
     ranked_width: int | None = None,
 ) -> list[dict]:
-    """Synthesize Ch16 entry schemes for ``(case_study, label)`` from setup.yaml.
+    """从 setup.yaml 为 ``(case_study, label)`` 生成 Ch16 入场方案。
 
-     Reads ``backtest.sweep.{top_k_grid, percentile_grid, quantile_grid}``
-     keyed by label, produces one scheme dict per (axis × value), filtered for
-     feasibility against ``n_assets``. Output dicts match the shape consumed
-     by ``Ch16 backtest notebooks`` (one scheme per (axis, value)).
+    读取按标签配置的 ``backtest.sweep.{top_k_grid, percentile_grid, quantile_grid}``，为每个
+    (axis × value) 组合生成一个方案字典，并根据 ``n_assets`` 筛选可行项。输出字典符合
+    Ch16 回测笔记本使用的结构（每个 (axis, value) 一项）。
 
-     Quantile schemes (``quintile_long_short`` / ``decile_long_short``) carry
-     ``long_short=True`` regardless of the ``long_short`` argument — they are
-     inherently long-short by construction. ``long_short`` controls only the
-     sign of top-k / percentile schemes.
+    分位数方案（``quintile_long_short`` / ``decile_long_short``）无论 ``long_short`` 参数如何，都会
+    设置 ``long_short=True``，因为其定义本身就是多空。``long_short`` 仅控制 top-k / percentile
+    方案的方向。
 
-     When the case study declares a ``backtest.sweep.signal_nasdaq100`` block
-     (the nasdaq100 v4 slot-mechanism sweep), schemes from that block are
-     appended — see ``get_signal_nasdaq100_schemes_for`` for the cross-product.
+    若案例研究声明了 ``backtest.sweep.signal_nasdaq100`` 区块（nasdaq100 v4 槽位机制扫描），则将
+    该区块生成的方案追加进来。笛卡尔组合规则见 ``get_signal_nasdaq100_schemes_for``。
 
-     ``n_assets`` is the width of the price panel. What bounds a ranked selection
-     is the prediction cross-section, and the two are not the same number: every
-     caller measures ``n_assets`` off the panel it loaded, while the ranking runs
-     over whatever the fitting stages scored. ``ranked_width`` is that second
-     number, resolved from the registry when the caller does not supply it, and
-     the feasibility rule below applies to the narrower of the two.
+    ``n_assets`` 是价格面板宽度，而排名选择的边界由预测横截面决定；二者数值可能不同。每个调用方
+    都根据已加载面板得到 ``n_assets``，但排名范围由拟合阶段实际评分的预测决定。``ranked_width``
+    表示后者；调用方未提供时会从注册表解析。下方的可行性规则按二者中较窄的范围执行。
 
-     They agree on `main` today, which is why nothing is currently wrong and why
-     the check could not fire on the condition it exists to catch
-    . Any change that narrows the fitting stages
-     without narrowing the panel - a new preview tier, a per-notebook
-     ``max_symbols``, a family that scores a subset - reproduces the same
-     failure: twelve backtests with a Sharpe, zero trades, and
-     four notebooks failing several stages downstream of the cause.
+    当前在 `main` 分支上二者一致，因此问题尚未出现，也无法触发原本要捕获的条件。若以后拟合阶段
+    缩小范围但面板不变（例如增加预览层级、按笔记本设置 ``max_symbols``，或某家族只对部分标的评分），
+    就会重现故障：十二次回测有 Sharpe 却没有交易，四个笔记本在下游若干阶段失败。
     """
     sweep = load_sweep(case_study)
     schemes: list[dict] = []
@@ -539,14 +491,13 @@ def get_entry_schemes_for(
     pct_by_label = sweep.get("percentile_grid") or {}
     qnt_by_label = sweep.get("quantile_grid") or {}
 
-    # Strict label gate. If any of the three grids is declared in the YAML
-    # but the label appears in none of them, raise — silently returning an
-    # empty scheme list lets a typo'd LABEL papermill parameter register
-    # zero backtests with no warning (Ch16/13 loops over schemes have no
-    # else-clause). The legacy "no backtest.sweep block at all" path is
-    # preserved: when all three grids are empty/absent, we fall through and
-    # return [] (callers that explicitly opt into the legacy
-    # ``get_entry_schemes(...)`` helper keep working).
+    # 严格标签门禁。若 YAML 声明了三个网格中的任意一个，
+    # 但标签未出现在其中任何网格里，就抛出异常——静默返回空方案列表，会让拼写错误的 LABEL papermill
+    # 参数在没有警告的情况下注册零次回测（Ch16/13 对方案的循环没有
+    # else-clause）。保留“完全没有 backtest.sweep 区块”的旧路径：
+    # 三个网格都为空或缺失时，继续执行并返回 []
+    # （明确选择旧版 ``get_entry_schemes(...)`` 辅助函数的调用方
+    # 仍可正常使用）。
     any_grid_declared = (
         "top_k_grid" in sweep or "percentile_grid" in sweep or "quantile_grid" in sweep
     )
@@ -562,12 +513,12 @@ def get_entry_schemes_for(
     declared_top_k = [int(k) for k in top_k_by_label.get(label, [])]
     top_k_schemes: list[dict] = []
     for k in declared_top_k:
-        # k == tradeable holds the whole cross-section = equal-weight benchmark, not
-        # a prediction-based portfolio; exclude it to match get_top_k_values_for.
+        # k == tradeable 表示持有整个横截面，即等权基准，而非基于预测的组合；
+        # 将其排除，以与 get_top_k_values_for 保持一致。
         if k >= tradeable:
             continue
-        # Long and short selections must be disjoint. Keep the declared grid and
-        # exclude only members that the available cross-section cannot realize.
+        # 多头与空头的选取必须互不重叠。保留声明的网格，
+        # 只排除可用横截面无法实现的成员。
         if long_short and 2 * k > tradeable:
             continue
         top_k_schemes.append(
@@ -578,11 +529,9 @@ def get_entry_schemes_for(
                 "long_short": long_short,
             }
         )
-    # Raised here rather than left to the caller's empty-list guard, because only
-    # this scope holds both numbers. A caller that reports `n_assets` back is
-    # reporting the number the check did not use, which is how the original
-    # failure presented. The panel-too-narrow case (`tradeable == n_assets`) is
-    # left to that guard, which names the right number for it.
+    # 在此处抛出异常，而不是交给调用方的空列表保护，因为只有当前作用域同时持有这两个数值。
+    # 若调用方再报告 `n_assets`，报告的正是检查未使用的数值；原始故障就是这样表现出来的。
+    # 面板过窄的情形（`tradeable == n_assets`）仍交给该保护处理，因为它会指出正确的数值。
     if declared_top_k and not top_k_schemes and tradeable < n_assets:
         raise ValueError(
             f"no concentration declared for {case_study}/{label} can be realized: "
@@ -631,7 +580,7 @@ def get_entry_schemes_for(
             }
         )
 
-    # nasdaq100 v4 slot mechanism — appended when the block is present.
+    # nasdaq100 v4 槽位机制——区块存在时追加。
     if "signal_nasdaq100" in sweep:
         schemes.extend(get_signal_nasdaq100_schemes_for(case_study, label, n_assets))
 
@@ -643,9 +592,9 @@ def get_signal_nasdaq100_schemes_for(
     label: str,
     n_assets: int,
 ) -> list[dict]:
-    """Expand the ``backtest.sweep.signal_nasdaq100`` block into entry schemes.
+    """将 ``backtest.sweep.signal_nasdaq100`` 区块展开为入场方案。
 
-    Block shape (all keys required unless noted)::
+    区块结构（除特别注明外，所有键均为必填）：:
 
         signal_nasdaq100:
           selection_method: [slot_persistent_signal_exit, eq_w_topk]
@@ -659,14 +608,11 @@ def get_signal_nasdaq100_schemes_for(
           top_k_grid: [5, 10, 20]          # eq_w_topk only — top-k holdings
           lookback_days: 21                # slot only — rolling window depth
 
-    Slot mechanism is single-direction (the slot book cannot be both long
-    and short simultaneously); slot × long_short combinations are dropped.
-    eq_w_topk supports both directions via the canonical long_short axis.
+    槽位机制只支持单一方向（槽位账簿不能同时持有多头和空头）；因此会丢弃 slot × long_short 组合。
+    eq_w_topk 则通过规范的 long_short 维度支持两个方向。
 
-    Schemes carry a ``name`` derived from the cross-product coordinates so
-    the registry rows are distinguishable. ``selection_method_config`` keys
-    are flattened into the scheme dict so the existing 14_backtest.py loop
-    passes them through to ``run_backtest`` unchanged.
+    每个方案的 ``name`` 根据笛卡尔组合坐标生成，以便区分注册表记录。``selection_method_config``
+    中的键会被平铺到方案字典中，现有的 14_backtest.py 循环可将其原样传给 ``run_backtest``。
     """
     sweep = load_sweep(case_study)
     block = sweep.get("signal_nasdaq100")
@@ -688,8 +634,8 @@ def get_signal_nasdaq100_schemes_for(
     directions = list(block.get("direction", []))
     max_slots_grid = [int(v) for v in block.get("max_slots", [])]
     hold_bars_grid = [int(v) for v in block.get("hold_bars", [])]
-    # Tolerate a scalar/`null` exit_signal_q (e.g. ``exit_signal_q: null``)
-    # instead of raising an opaque ``list(None)`` TypeError far from the config.
+    # 接受标量或 `null` 类型的 exit_signal_q（例如 ``exit_signal_q: null``），
+    # 避免在远离配置的位置抛出含义不明的 ``list(None)`` TypeError。
     raw_exit = block.get("exit_signal_q", [None])
     exit_qs = list(raw_exit) if isinstance(raw_exit, list) else [raw_exit]
     pred_freshness = block.get("pred_freshness_max_min")
@@ -697,11 +643,9 @@ def get_signal_nasdaq100_schemes_for(
     top_k_grid = [int(v) for v in block.get("top_k_grid", [])]
     lookback_days = int(block.get("lookback_days", 21))
 
-    # Fail loudly on unknown directions and on missing/typo'd required keys: a
-    # YAML typo (e.g. ``max_slot:`` or ``bars_per_day:``) would otherwise leave
-    # the corresponding grid empty, silently collapse the cross-product to zero
-    # schemes, and register zero backtests — the failure mode the strict-label
-    # gate exists to prevent.
+    # 对未知方向、缺失的必填键或拼写错误直接抛出异常：否则 YAML 拼写错误（例如 ``max_slot:`` 或
+    # ``bars_per_day:``）会让对应网格为空，静默地将笛卡尔积缩减为零个方案，
+    # 并注册零次回测——这正是严格标签门禁要防止的故障模式。
     _allowed_dirs = {"long_only", "short_only", "long_short"}
     bad_dirs = [d for d in directions if d not in _allowed_dirs]
     if bad_dirs:
@@ -735,8 +679,8 @@ def get_signal_nasdaq100_schemes_for(
         if method == "slot_persistent_signal_exit":
             for long_q in long_qs:
                 for direction in directions:
-                    # slot books are single-direction by construction:
-                    # long_only/short_only are supported, long_short is dropped.
+                    # 槽位账簿按构造只能采用单一方向：
+                    # 支持 long_only/short_only，丢弃 long_short。
                     if direction not in ("long_only", "short_only"):
                         continue
                     for max_slots in max_slots_grid:
@@ -776,12 +720,10 @@ def get_signal_nasdaq100_schemes_for(
             for direction in directions:
                 ls = direction == "long_short"
                 for top_k in top_k_grid:
-                    # Same ceiling as `get_top_k_values_for`, and it has to be
-                    # applied here too: this branch sets `long_short` off its own
-                    # `direction` axis, so a `k` in `(n_assets // 2, n_assets)`
-                    # would register as `ewtopk_ls_k<k>` and run at the clamped
-                    # half. `direction` is per-scheme, so use it rather than the
-                    # case study's declared mode.
+                    # 与 `get_top_k_values_for` 使用相同的上限，这里也必须应用：此分支根据自身的
+                    # `direction` 轴设置 `long_short`，因此 `(n_assets // 2, n_assets)` 中的 `k`
+                    # 会以 `ewtopk_ls_k<k>` 注册，却按截断后的一半运行。`direction` 属于单个方案，
+                    # 因此应使用它，而非案例研究的声明模式。
                     if top_k >= n_assets or (ls and 2 * top_k > n_assets):
                         continue
                     dtag = "ls" if ls else direction[0]
@@ -801,10 +743,9 @@ def get_signal_nasdaq100_schemes_for(
                 f"slot_persistent_signal_exit, eq_w_topk"
             )
             raise ValueError(msg)
-        # A requested method that expands to zero schemes is the silent-zero
-        # failure the validation exists to catch (e.g. a slot-only block with
-        # direction=[long_short], which slot drops, or every grid value filtered
-        # out by max_slots/top_k >= n_assets). Fail loudly instead.
+        # 请求的方法展开后若得到零个方案，就会造成验证要捕捉的静默零结果
+        # （例如仅含槽位的区块将 direction=[long_short] 作为方向，随后被槽位逻辑丢弃；
+        # 或所有网格值都因 max_slots/top_k >= n_assets 而被筛掉）。应直接抛出异常。
         if len(schemes) == n_before:
             msg = (
                 f"signal_nasdaq100 method {method!r} produced zero schemes for "
@@ -823,43 +764,30 @@ def get_top_k_values_for(
     long_short: bool | None = None,
     ranked_width: int | None = None,
 ) -> list[int]:
-    """Return the top-K grid for ``(case_study, label)`` used by Ch17.
+    """返回 Ch17 使用的 ``(case_study, label)`` Top-K 网格。
 
-     Filters out k >= n_assets (holding everything is the equal-weight
-     benchmark, not a prediction-based portfolio). Raises ``KeyError`` if
-     ``backtest.sweep.top_k_grid[label]`` is not declared, and ``ValueError``
-     when the filter empties the grid.
+     排除 k >= n_assets 的值（持有全部资产等同于等权基准，不是基于预测的组合）。若未声明
+     ``backtest.sweep.top_k_grid[label]``，则抛出 ``KeyError``；筛选后网格为空时抛出 ``ValueError``。
 
-     A long-short strategy takes ``k`` names on each side, so its ceiling is half
-     the universe, not all of it. ``signals.py`` clamps ``eff_k`` to
-     ``n_assets // 2`` when ``long_short`` is set, and ``top_k`` is identity-bearing
-     through ``plan_backtests(signal=...)`` - so a ``k`` in the half-open interval
-     ``(n_assets // 2, n_assets)`` passes this filter, registers under the declared
-     ``k``, and runs at the clamped one. Two such values register distinct identities
-     over a byte-identical weight series. ``get_entry_schemes_for`` has excluded that
-     interval since it took a ``long_short`` argument; this function is the other half
-     of the same grid and has to agree with it.
+     多空策略在多头和空头各选 ``k`` 个标的，因此上限为资产池的一半，而不是整个资产池。``long_short``
+     启用时，``signals.py`` 会将 ``eff_k`` 限制到 ``n_assets // 2``；同时 ``top_k`` 会通过
+     ``plan_backtests(signal=...)`` 纳入运行身份。因此，落在半开区间 ``(n_assets // 2, n_assets)`` 的
+     ``k`` 会通过本筛选、按声明的 ``k`` 注册，却会按截断值运行。两个此类值会注册为不同身份，却产
+     生逐字节相同的权重序列。``get_entry_schemes_for`` 因接受 ``long_short`` 参数，已排除这一区间；
+     本函数是同一网格的另一半，必须采用相同规则。
 
-     ``long_short`` defaults to the case study's declared selection mode - the same
-     ``mapping.position_state_space`` that ``get_backtest_config`` reads, which is what
-     every caller already passes to ``get_entry_schemes_for`` as ``bt_config.long_short``.
-     Not ``account.allow_short_selling``: that is an execution permission, and
-     ``sp500_options`` holds it while selecting long-only. Pass it explicitly to override.
+     ``long_short`` 默认使用案例研究声明的选取模式，即 ``get_backtest_config`` 读取的同一个
+     ``mapping.position_state_space``。现有调用方也都将其作为 ``bt_config.long_short`` 传给
+     ``get_entry_schemes_for``。不能改用 ``account.allow_short_selling``：那是执行权限；
+     ``sp500_options`` 虽启用了该权限，实际选取模式仍为仅做多。若需覆盖，显式传入 long_short。
 
-     An empty grid is never a legitimate result: the caller multiplies it into
-     a sweep size, so zero concentrations means zero backtests, and the sweep
-     loop then completes without registering anything while still reporting
-     itself done. The downstream risk-overlay notebook is the only thing that
-     notices, and it blames the operator for not having run this stage. Raise
-     here instead, where the cause - a universe cap smaller than the smallest
-     declared k - is still visible.
+     空网格绝不是合法结果：调用方会将其乘入扫描规模，因此零个集中度参数会产生零次回测，扫描循环
+     仍会结束并报告完成，却没有注册任何记录。只有下游风险覆盖笔记本会发现问题，并误认为操作员
+     漏跑了本阶段。应在此处抛出异常，因为此时仍能看到真正原因——资产池上限小于最小声明 k。
 
-     ``ranked_width`` is the prediction cross-section, resolved from the registry
-     when not supplied, and the filter runs against the narrower of it and
-     ``n_assets`` for the reason given under ``get_entry_schemes_for``
-    . The two functions are halves of one grid and
-     have to filter it the same way or a sweep and its plumbing test disagree
-     about which concentrations exist.
+     ``ranked_width`` 表示预测横截面；未提供时从注册表解析。按 ``get_entry_schemes_for`` 中相同的
+     原因，筛选采用 ranked_width 与 ``n_assets`` 中较小者。这两个函数共同定义同一网格，必须
+     使用相同筛选规则，否则扫描流程和配套测试会对哪些集中度可行得出不同结论。
     """
     sweep = load_sweep(case_study)
     grid = (sweep.get("top_k_grid") or {}).get(label)
@@ -879,10 +807,9 @@ def get_top_k_values_for(
     ]
     if not values:
         smallest = min(int(k) for k in grid)
-        # What the universe has to hold, which is not the same number in the two
-        # cases. Long-short takes `k` names on each side, so it needs `2k`, and
-        # saying "raise MAX_SYMBOLS above k" there sends the reader to a cap that
-        # cannot fix it - or worse, to a cap the fixture cannot reach at all.
+        # 资产池必须容纳的数量，两种情形并不相同。多空策略的两侧各选 `k` 个标的，因此需要 `2k`；
+        # 此时提示 "raise MAX_SYMBOLS above k" 会让读者去调一个无法解决问题的上限，
+        # 更糟时，测试夹具根本无法达到该上限。
         needed = (
             f"at least {2 * smallest} names for the smallest declared k of {smallest} "
             f"({smallest} long and {smallest} short)"
@@ -906,23 +833,18 @@ _LOOKBACK_KEYS = ("vol_window", "lookback")
 
 
 def get_allocators(case_study: str) -> list[dict]:
-    """Return the Ch17 allocator configs (lookback-injected from setup.yaml).
+    """返回 Ch17 的配置器配置（从 setup.yaml 注入回看窗口）。
 
-    Each dict matches the shape consumed by
-    ``case_studies.utils.backtest_runner._apply_allocation``:
-    ``{"method": str, ...kwargs}``. Common kwargs: ``vol_window``,
-    ``lookback``, ``max_weight``.
+    每个字典都符合 ``case_studies.utils.backtest_runner._apply_allocation`` 使用的结构：
+    ``{"method": str, ...kwargs}``。常见参数包括 ``vol_window``、``lookback``、``max_weight``。
 
-    Moment-based allocators (inverse_vol, risk_parity, hrp, mvo_ledoit_wolf)
-    receive ``vol_window``/``lookback`` from the CS-level
-    ``execution.allocator_lookback`` — a single window keeps allocators
-    comparable. Calendar-string fallback (``"3M"``/``"6M"``) is still
-    supported on individual entries when an override is needed, but the
-    standard path is the CS-level lookback.
+    基于矩的配置器（inverse_vol、risk_parity、hrp、mvo_ledoit_wolf）从案例级
+    ``execution.allocator_lookback`` 接收 ``vol_window`` / ``lookback``；统一窗口使配置器之间
+    可比较。仍支持在单个条目上使用日历字符串回退值（``"3M"`` / ``"6M"``）进行覆盖，但标准路径
+    使用案例级回看窗口。
 
-    The ``name`` key in setup.yaml is human-readable metadata only; it is
-    stripped here so the dispatcher sees a stable spec shape and the
-    allocation-stage registry hash is reproducible.
+    setup.yaml 中的 ``name`` 键仅是便于阅读的元数据；此处会将其移除，使分派器接收稳定的配置结构，
+    并确保资产配置阶段的注册表哈希可复现。
     """
     raw = load_sweep(case_study).get("allocators") or []
     cs_lookback = None
@@ -932,14 +854,13 @@ def get_allocators(case_study: str) -> list[dict]:
     resolved = []
     for entry in raw:
         out = {k: v for k, v in entry.items() if k != "name"}
-        # CS-level lookback injection for moment-based allocators that don't
-        # carry an explicit per-entry override.
+        # 为未显式覆盖单条配置的基于矩估计的配置器注入案例级回看窗口。
         if out.get("method") in _MOMENT_ALLOCATORS and cs_lookback is not None:
             if out["method"] in {"mvo", "mvo_ledoit_wolf"}:
                 out.setdefault("lookback", cs_lookback)
             else:
                 out.setdefault("vol_window", cs_lookback)
-        # Calendar-string overrides (``"3M"`` etc.) resolved against ppy.
+        # 根据 ppy 解析日历字符串覆盖值（如 ``"3M"`` 等）。
         for key in _LOOKBACK_KEYS:
             if key in out and isinstance(out[key], str):
                 if ppy is None:
@@ -954,23 +875,21 @@ def _needs_calendar_resolve(allocators: list[dict]) -> bool:
 
 
 def get_allocator_label(alloc: dict) -> str:
-    """Return a human-readable label for an allocator dict (``alloc['method']``)."""
+    """返回配置器字典的可读名称（``alloc['method']``）。"""
     return str(alloc.get("method", "unknown"))
 
 
 def get_cost_grid_bps(case_study: str) -> list[float]:
-    """Return the Ch18 cost-sweep grid (bps; commission + slippage combined)."""
+    """返回 Ch18 成本扫描网格，单位为 bps（合并佣金和滑点）。"""
     return [float(c) for c in (load_sweep(case_study).get("cost_grid_bps") or [])]
 
 
 def get_htm_cost_cascade(case_study: str) -> dict:
-    """Return the Ch18 HTM cost-cascade block (sp500_options only).
+    """返回 Ch18 的 HTM 成本级联区块（仅用于 sp500_options）。
 
-    The cascade dispatches the O'Donovan & Yu (2025) hold-to-expiry cost
-    analysis: entry-only half-spread fractions, optionally restricted to a
-    liquid-universe subset (rung-3). Raises ``KeyError`` if the block is
-    missing — case studies that use the standard bps regime should call
-    :func:`get_cost_grid_bps` instead.
+    该级联用于执行 O'Donovan & Yu (2025) 持有至到期的成本分析：只计算入场时半点差所占比例，并可
+    选限制到流动性较好的资产池子集（第 3 级）。区块缺失时抛出 ``KeyError``；采用标准 bps 成本
+    模式的案例研究应改用 :func:`get_cost_grid_bps`。
     """
     block = load_sweep(case_study).get("htm_cost_cascade")
     if block is None:
@@ -983,29 +902,22 @@ def get_htm_cost_cascade(case_study: str) -> dict:
 
 
 def get_universe_filters_for(case_study: str) -> list[str | None]:
-    """Return the list of ``strategy.signal.universe_filter`` axis values to sweep.
+    """返回 ``strategy.signal.universe_filter`` 轴需要扫描的取值列表。
 
-    ``None`` represents the full universe (no filter applied, equivalent to
-    ``apply_universe_filter`` returning predictions unchanged). Other values
-    are passed through to ``apply_universe_filter`` in ``backtest_runner.py``
-    where they drive a spec-declared universe restriction at the
-    rebalance-date grain. Two names are supported there: ``"liquid"`` (the
-    sp500_options bottom-quantile half-spread subset) and ``"cost_feasible"``
-    (the nasdaq100_microstructure frozen per-split symbol list under
-    ``setup.yaml::universe.cost_feasible``); anything else raises.
+    ``None`` 表示完整资产池（不应用过滤，相当于 ``apply_universe_filter`` 原样返回预测）。其他取值会
+    传给 ``backtest_runner.py`` 中的 ``apply_universe_filter``，按再平衡日期粒度实施配置规格声明的资
+    产池限制。该函数支持两个名称：``"liquid"``（sp500_options 半点差处于较低分位数的资产子集）和
+    ``"cost_feasible"``（nasdaq100_microstructure 按拆分冻结的标的列表，位于
+    ``setup.yaml::universe.cost_feasible``）；其他取值会抛出异常。
 
-    Sourced from ``backtest.sweep.universe_filter`` in ``setup.yaml``: a
-    single scalar value pinning the canonical sweep to one universe. For
-    sp500_options this is ``"liquid"`` (the only economic universe for the
-    HTM straddle strategy after costs); absent everywhere else, which
-    yields ``[None]``. ``"full"`` and ``"none"`` are normalized to ``None``
-    so pre-universe-axis registry rows (which carry no
-    ``signal.universe_filter`` in their spec) remain hash-stable.
+    值来自 ``setup.yaml`` 的 ``backtest.sweep.universe_filter``：单个标量值，用于将规范扫描固定到一个
+    资产池。sp500_options 使用 ``"liquid"``（考虑成本后，HTM 跨式期权策略唯一具备经济可行性的资
+    产池）；其他案例均未设置，因此返回 ``[None]``。``"full"`` 和 ``"none"`` 会规范化为 ``None``，
+    使资产池轴引入之前注册的记录（配置规格中不含 ``signal.universe_filter``）继续保持哈希稳定。
 
-    Note: ``backtest.sweep.htm_cost_cascade.universes`` is a separate
-    Ch18-only block consumed directly by ``15_costs.py`` via
-    ``get_htm_cost_cascade``; it is the cost-comparison axis (full vs
-    liquid) and does NOT participate in the canonical rank-1 sweep.
+    注意：``backtest.sweep.htm_cost_cascade.universes`` 是单独的、仅供 Ch18 使用的区块，由
+    ``15_costs.py`` 通过 ``get_htm_cost_cascade`` 直接读取；它提供成本比较轴（完整池与流动性池），
+    不参与规范 rank-1 扫描。
     """
     sweep = load_sweep(case_study)
     uf = sweep.get("universe_filter")
@@ -1015,21 +927,21 @@ def get_universe_filters_for(case_study: str) -> list[str | None]:
 
 
 def get_position_risk_controls(case_study: str) -> list[dict]:
-    """Return the Ch19 position-level risk controls (engine case studies only)."""
+    """返回 Ch19 的仓位级风险控制（仅适用于使用引擎的案例研究）。"""
     risk = load_sweep(case_study).get("risk_controls") or {}
     return list(risk.get("position") or [])
 
 
 def get_portfolio_risk_controls(case_study: str) -> list[dict]:
-    """Return the Ch19 portfolio-level risk controls (all case studies)."""
+    """返回 Ch19 的投资组合级风险控制（适用于所有案例研究）。"""
     risk = load_sweep(case_study).get("risk_controls") or {}
     return list(risk.get("portfolio") or [])
 
 
 def get_signal_passes_for(case_study: str) -> dict | None:
-    """Return the declared two-pass plan for the signal stage, or ``None``.
+    """返回信号阶段声明的两阶段计划；若未声明则返回 ``None``。
 
-    Shape, from ``backtest.sweep.signal_passes`` in ``setup.yaml``::
+    结构来自 ``setup.yaml`` 中的 ``backtest.sweep.signal_passes``::
 
         signal_passes:
           baseline_schemes: [ew_top5, ew_top10, ew_top20]
@@ -1038,24 +950,20 @@ def get_signal_passes_for(case_study: str) -> dict | None:
           reference_schemes: [ew_top5, ew_top10, ew_top20]
           reference_universe: full
 
-    Pass 1 runs ``baseline_schemes`` on ``baseline_universe`` over every
-    admissible prediction. Pass 2 runs every remaining entry scheme on
-    ``baseline_universe``, plus ``reference_schemes`` on ``reference_universe``,
-    over the ``mechanism_top_n`` predictions with the highest pass-1 Sharpe.
+    第 1 阶段在 ``baseline_universe`` 上，对所有符合条件的预测运行 ``baseline_schemes``。第 2 阶段对
+    ``baseline_universe`` 运行其余所有入场方案，并对 ``reference_universe`` 运行
+    ``reference_schemes``；输入为 pass-1 Sharpe 最高的 ``mechanism_top_n`` 个预测。
 
-    A case study that declares no block gets ``None`` and its sweep is the
-    single pass over the full cross-product, which is what every case study
-    other than ``nasdaq100_microstructure`` runs.
+    未声明该区块的案例研究返回 ``None``，其扫描仍是覆盖完整笛卡尔积的单阶段流程；除
+    ``nasdaq100_microstructure`` 外，其余案例研究均如此运行。
 
-    Universe names are normalized the way ``get_universe_filters_for``
-    normalizes them: ``full`` and ``none`` become ``None``, because a ``None``
-    written into a spec is not the same thing as an absent key and every row
-    registered before the universe axis existed carries the absent one.
+    资产池名称会按 ``get_universe_filters_for`` 的规则规范化：``full`` 和 ``none`` 都转为
+    ``None``。因为将 ``None`` 写入配置规格与完全不含该键并不相同，而资产池轴引入前注册的每行都不
+    含该键。
 
-    Raises on a block that is present but unusable, rather than returning a
-    plan that quietly sweeps nothing: an empty ``baseline_schemes`` would run
-    pass 1 over zero arms, rank nothing, and hand pass 2 an empty selection,
-    which reports a completed sweep and registers no rows.
+    区块已声明但不可用时会抛出异常，而不是返回一个静默扫描零项的计划：若 ``baseline_schemes``
+    为空，第 1 阶段就会遍历零条方案、无法排名，并将空选择交给第 2 阶段；扫描仍会报告完成，却不会
+    注册任何结果。
     """
     sweep = load_sweep(case_study)
     block = sweep.get("signal_passes")

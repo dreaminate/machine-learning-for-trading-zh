@@ -14,31 +14,28 @@
 # ---
 
 # %% [markdown]
-# # Translation to Strategy: The Central Conversion Story
+# <a id="translation-to-strategy-the-central-conversion-story"></a>
 #
-# **Docker image**: `ml4t`
+# # 从信号到策略：核心转化叙事
 #
-# The IC-to-Sharpe gap is the central narrative of Ch16-20. Ch16 introduced
-# the concept with individual examples; this notebook shows the **full 9-CS
-# picture including holdout**. It also covers entry/cadence/horizon effects
-# and selectivity — the IC-to-Sharpe translation story (allocator choice
-# is taken up in §05).
+# **Docker 镜像**：`ml4t`
 #
-# This is one of the few analyses that appears in both Ch16 (introduction)
-# and Ch20 (full picture with holdout). The framing: **IC translates into
-# Sharpe only through implementation.**
+# IC 与 Sharpe 之间的差距是第 16–20 章的核心叙事。第 16 章通过单独案例引入这一概念；本笔记本展示**涵盖全部九个案例研究及留出集的完整图景**。
+# 本笔记本还讨论入场方式、调仓频率、持有期限及选择性带来的影响——也就是 IC 如何转化为 Sharpe 的过程（配置器选择留到 §05 讨论）。
 #
-# **Learning Objectives**:
-# - See the full IC-to-Sharpe translation across 9 case studies
-# - Compare validation and holdout Sharpe (does the translation persist?)
-# - Understand which implementation factors mediate conversion
+# 这是少数同时出现在第 16 章（引入）和第 20 章（包含留出集的完整图景）中的分析之一。核心观点是：**IC 只有经过实际实现，才能转化为 Sharpe。**
 #
-# **Book Reference**: Chapter 20, Section 20.4 (From signals to strategies)
+# **学习目标**：
+# - 查看九个案例研究中 IC 到 Sharpe 的完整转化情况
+# - 比较验证集与留出集 Sharpe（这种转化能否持续？）
+# - 理解哪些实现因素会影响这种转化
 #
-# **Prerequisites**: Run [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb) first.
+# **教材对应内容**：第 20 章第 20.4 节（从信号到策略）
+#
+# **前置要求**：先运行 [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)。
 
 # %%
-"""Ch20 Translation to Strategy — IC-to-Sharpe gap with holdout closure."""
+"""第 20 章从信号到策略——结合留出集考察 IC 与 Sharpe 之间的差距。"""
 
 import json
 import warnings
@@ -74,7 +71,9 @@ DISPLAY_NAMES = {
 }
 
 # %% [markdown]
-# ## Load Data
+# <a id="load-data"></a>
+#
+# ## 加载数据
 
 # %%
 variant_df = pl.read_parquet(OUTPUT_DIR / "variant_analysis.parquet")
@@ -88,24 +87,18 @@ print(f"Variants: {len(variant_df)} across {variant_df['case_study'].n_unique()}
 print(f"Holdout configurations: {holdout_df.height}")
 
 # %% [markdown]
-# ## IC vs Sharpe: What the Holdout Shows
+# <a id="ic-vs-sharpe-what-the-holdout-shows"></a>
 #
-# Ch16 shows the IC-to-Sharpe translation on validation data. What this notebook
-# adds is the holdout, and the comparison has to be made carefully.
+# ## IC 与 Sharpe：留出集揭示了什么
 #
-# An earlier version of this figure put a validation IC and a holdout IC on the
-# same axis. They are not the same measurement. The validation number available
-# in the artifacts is the maximum IC over a whole hyperparameter sweep; the
-# holdout number is the IC of the one prediction that was selected. A
-# maximum over dozens of draws sits above the typical draw by construction, so
-# every arrow drawn between the two pointed left whether or not anything decayed.
-# The figure manufactured the decay it was meant to measure.
+# 第 16 章展示了验证集数据中的 IC 到 Sharpe 转化情况。本笔记本补充了留出集结果，但比较时必须谨慎。
 #
-# Two panels instead, each comparing like with like. The left panel is the
-# IC-to-Sharpe translation measured entirely on the holdout, with the intervals
-# the registry stores for both quantities. The right panel is validation Sharpe
-# against holdout Sharpe for the same selected configuration, which is where a
-# decay claim can be made.
+# 该图的早期版本把验证集 IC 和留出集 IC 放在同一坐标轴上。两者并非同一种度量。产物中可用的验证集数值，是整个超参数扫描中的最大 IC；
+# 留出集数值则是所选单个预测的 IC。由数十次抽样得到的最大值必然高于典型抽样值，因此无论是否发生衰减，图中每个箭头都指向左侧。
+# 这张图人为制造了它原本试图衡量的衰减。
+#
+# 因此改为两个面板，各自比较同类度量。左图完全基于留出集衡量 IC 到 Sharpe 的转化，并使用注册表中存储的两项指标区间。
+# 右图比较同一所选配置的验证集 Sharpe 与留出集 Sharpe，只有在这里才可以讨论是否衰减。
 
 # %%
 selected = holdout_df.join(
@@ -206,19 +199,16 @@ display(
 )
 
 # %% [markdown]
-# ## Where the IC-leading and Sharpe-leading families diverge
+# <a id="where-the-ic-leading-and-sharpe-leading-families-diverge"></a>
 #
-# The family with the highest mean IC need not be the family whose backtest
-# posts the highest Sharpe. IC scores the ordering of predictions; Sharpe scores
-# what a portfolio built from that ordering actually earned after the entry
-# scheme, the position sizing, the rebalancing cadence and the costs had their
-# say. The comparison below asks how often the two agree.
+# ## IC 领先与 Sharpe 领先的模型家族为何不同
 #
-# It can only be asked where both exist. Four case studies have registered
-# predictions but no backtests, so they have an IC leader and no Sharpe leader.
-# They are shown, and excluded from the count, rather than being scored as
-# disagreements - an earlier version compared the IC leader against an empty
-# string and recorded four "No" rows on that basis.
+# 平均 IC 最高的模型家族，不一定也是回测 Sharpe 最高的家族。IC 衡量预测的排序；Sharpe 衡量依据该排序构建的投资组合，
+# 在入场机制、仓位规模、调仓频率和成本共同作用后实际取得的收益。下方比较考察两者有多常一致。
+#
+# 只有两项指标都存在时，才能进行比较。四个案例研究登记了预测，却没有回测，因此有 IC 领先家族，却没有 Sharpe 领先家族。
+# 图中仍展示这些案例，但不将其计入一致性统计；它们不会被记为不一致——早期版本把 IC 领先家族与空字符串比较，
+# 因而据此记录了四行 "No"。
 
 # %%
 _ic_leaders = (
@@ -275,27 +265,19 @@ display(
 )
 
 # %% [markdown]
-# With this many comparable case studies, the count settles nothing on its own.
-# What it does show is that agreement is not automatic: the ordering a model
-# produces and the return a portfolio built on that ordering earns are separated
-# by everything the implementation does in between. That is the reason the
-# pipeline runs the backtest stage at all rather than selecting on IC and
-# stopping, and it is why a model comparison reported only in IC leaves the
-# question of what to trade open.
+# 可比较的案例研究只有这么多，因此这个计数本身不能得出定论。但它确实表明，两者并非天然一致：模型生成的排序与基于该排序构建的投资组合所获收益，
+# 中间隔着实现过程中的所有环节。这正是流程要运行回测阶段、而不是依据 IC 选完就停止的原因，也说明只报告 IC 的模型比较仍未回答应该交易什么。
 
 # %% [markdown]
-# ## Cadence
+# <a id="cadence"></a>
 #
-# Rebalancing cadence sets how much friction a signal has to overcome. A
-# 15-minute strategy turns its book over orders of magnitude more often than a
-# daily one, and a daily one many times more than a monthly one, so the same
-# per-period edge nets out very differently depending on how long a position is
-# held.
+# ## 调仓频率
 #
-# That is the mechanism. Whether the numbers below demonstrate it is a separate
-# question, and they do not: each cadence in this panel is carried by a different
-# set of case studies, so a cadence difference and a case-study difference are
-# the same difference. The table is a description of what was run.
+# 调仓频率决定信号需要克服多大的摩擦。15 分钟策略的组合换手频率比日频策略高几个数量级，日频又比月频高很多倍；
+# 因此，即使每期优势相同，持仓时间不同也会导致净表现大不相同。
+#
+# 这就是背后的作用机制。下方数字是否证明了这一点，是另一个问题；答案是否定的：面板中的每种调仓频率都由不同的案例研究构成，
+# 因此频率差异与案例差异完全混杂。这张表只是在描述实际运行过的内容。
 
 # %%
 cadence_stats = (
@@ -312,7 +294,9 @@ cadence_stats = (
 )
 
 # %% [markdown]
-# ### Signal Sharpe by rebalancing cadence
+# <a id="signal-sharpe-by-rebalancing-cadence"></a>
+#
+# ### 不同调仓频率下的信号 Sharpe
 
 # %%
 cadence_stats
@@ -348,18 +332,15 @@ display(
 )
 
 # %% [markdown]
-# ## Signal Sharpe Distribution per Case Study
+# <a id="signal-sharpe-distribution-per-case-study"></a>
 #
-# The highest Sharpe per case study says nothing about what the rest of the sweep
-# did. A configuration selected as the maximum of a large sample is drawn from
-# the upper tail of that sample, and how far into the tail it sits depends on how
-# many configurations were tried and how dispersed they were. The box plot below
-# shows the distribution each maximum was drawn from.
+# ## 各案例研究的信号 Sharpe 分布
 #
-# This is the multiple-testing problem the Deflated Sharpe Ratio addresses by
-# discounting a maximum for the number of trials behind it. This notebook does
-# not compute a DSR; it shows the distribution that a DSR would be computed
-# against. Only case studies with registered backtests appear.
+# 每个案例研究的最高 Sharpe 并不能说明扫描中其他配置的表现。若从大样本中选出最大值，该配置按定义就来自样本的上尾；
+# 它在上尾中有多极端，取决于尝试的配置数量和结果的离散程度。下方箱线图展示了这些最大值所来自的分布。
+#
+# 这正是 Deflated Sharpe Ratio（DSR）要处理的多重检验问题：根据产生最大值的试验次数对最大值进行折减。本笔记本不计算 DSR，
+# 而是展示计算 DSR 所依据的分布。图中只包含已登记回测的案例研究。
 
 # %%
 cadence_colors = {
@@ -473,15 +454,14 @@ display(
 )
 
 # %% [markdown]
-# ## Variant Analysis: Positive Sharpe Rate
+# <a id="variant-analysis-positive-sharpe-rate"></a>
 #
-# What fraction of backtested variants produce positive signal-stage Sharpe?
+# ## 模型变体分析：Sharpe 为正的比例
 #
-# The denominator is the number of variants that were actually backtested, not
-# the number registered. Dividing by every registered variant reported four case
-# studies at zero percent positive when none of their variants had been
-# backtested at all - a rate of zero and an absence of measurement rendered
-# identically, on the same bar chart, in the same colour.
+# 已回测的变体中，有多大比例的信号阶段 Sharpe 为正？
+#
+# 分母是实际进行过回测的变体数量，而不是登记的变体总数。若以所有登记变体为分母，四个完全没有回测过任何变体的案例研究就会被报告为正值比例为零，
+# 从而把“测得比例为零”和“没有测量”这两种情况用同一张柱状图、同一种颜色画成一样。
 
 # %%
 variant_stats = (
@@ -502,7 +482,9 @@ variant_stats = (
 )
 
 # %% [markdown]
-# ### Positive Sharpe Rate by Case Study
+# <a id="positive-sharpe-rate-by-case-study"></a>
+#
+# ### 各案例研究 Sharpe 为正的比例
 
 # %%
 variant_stats
@@ -542,37 +524,28 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **IC does not map onto Sharpe by itself.** What sits between them is the
-#   implementation: the entry scheme, the sizing, the cadence, and the costs. A
-#   model comparison reported only in IC has not answered what to trade.
-# - **The IC leader and the Sharpe leader need not be the same family**, and in
-#   this registry they often are not. The computed count is above; it is small
-#   enough that it describes these case studies rather than establishing a rule.
-# - **The selected configuration's Sharpe is the maximum of a sample.** The box plots show the
-#   distributions those maxima were drawn from, and within one case study the
-#   spread is wider than the spread of medians across case studies. The Deflated
-#   Sharpe Ratio exists to discount a maximum for the number of trials behind it.
-# - **Absence of a measurement is not a measurement of zero.** Four case studies
-#   have registered predictions and no backtests. They are excluded from the
-#   rates and named, rather than plotted at zero percent alongside case studies
-#   that were measured and found wanting.
+# ## 要点
 #
-# ## Known Limitations
+# - **IC 本身不能直接映射为 Sharpe。** 两者之间隔着实际实现：入场机制、仓位规模、调仓频率和成本。只报告 IC 的模型比较，
+#   并未回答应该交易什么。
+# - **IC 领先家族与 Sharpe 领先家族不一定相同**，在这份注册表中也经常不同。上方给出了计算结果；样本数很少，
+#   这个结果只能描述这些案例研究，不能据此建立一般规则。
+# - **所选配置的 Sharpe 是样本中的最大值。** 箱线图展示了产生这些最大值的分布；在单个案例研究中，配置间的差距
+#   大于各案例研究中位数之间的差距。Deflated Sharpe Ratio 用于根据最大值背后的试验次数折减该最大值。
+# - **没有测量不等于测量结果为零。** 四个案例研究登记了预测，却没有回测。它们被排除在比例统计之外并单独列出，
+#   而不是与实际测量后表现不佳的案例一起被画成 0%。
 #
-# - Five of nine case studies reach the holdout, so every count here is over a
-#   handful of cases and none of them supports a general claim.
-# - Cadence is confounded with case study: each cadence in this panel is carried
-#   by a different set of markets, so the two cannot be separated.
-# - Validation Sharpe is the selected configuration's own validation number, the
-#   one it was selected on. Comparing it to the holdout measures selection
-#   optimism together with whatever genuine decay occurred, and the two are not
-#   separated here.
-# - The holdout intervals come from the registry as stored; this notebook does
-#   not recompute them and inherits whatever bootstrap was used.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`05_portfolio_allocation`](05_portfolio_allocation.ipynb)
-# compares allocator choices across the case studies;
-# [`06_cost_survival`](06_cost_survival.ipynb) then analyzes which
-# strategies survive realistic costs.
+# ## 已知局限
+#
+# - 九个案例研究中只有五个有留出集结果，因此这里的每个计数都基于少数案例，无法支持一般性结论。
+# - 调仓频率与案例研究相混杂：面板中每种频率对应不同的市场，二者无法分离。
+# - 验证集 Sharpe 是所选配置自己的验证集数值，也正是用于选择它的数值。与留出集比较时，选择乐观偏差和实际发生的衰减
+#   会同时体现，无法在此处分开。
+# - 留出集区间直接取自注册表中的现存值；本笔记本不会重新计算，因此沿用其使用的自助法。
+#
+# **下一步**：[`05_portfolio_allocation`](05_portfolio_allocation.ipynb) 比较各案例研究的配置器选择；随后由
+# [`06_cost_survival`](06_cost_survival.ipynb) 分析哪些策略能够经受现实成本。

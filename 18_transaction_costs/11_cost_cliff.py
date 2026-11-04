@@ -14,39 +14,39 @@
 # ---
 
 # %% [markdown]
-# # The Cost Cliff: Intraday Strategy Reality Check
+# <a id="the-cost-cliff-intraday-strategy-reality-check"></a>
 #
-# **Docker image**: `ml4t`
+# # 成本悬崖：日内策略现实检验
 #
-# This notebook demonstrates how transaction costs can overwhelm an intraday
-# strategy. A strategy that posts a high gross Sharpe can become unprofitable or
-# marginal once its turnover is charged an explicit execution-cost stack.
+# **Docker 镜像**：`ml4t`
 #
-# **Key Insight**: The "cost cliff" is the turnover level at which execution-cost
-# drag consumes the gross return. Cost must be charged to traded notional, so the
-# relevant activity measure is portfolio NAV turnover rather than a raw trade count.
+# 本 notebook 展示交易成本如何压垮日内策略。即使策略毛 Sharpe 很高，在将明确的执行成本构成计入换手率后，也可能变得无利可图或仅有微薄利润。
 #
-# **Why This Matters**:
-# - Intraday viability depends on the execution stack a strategy can actually achieve
-# - Cost assumptions must be separated from measured market inputs
-# - The same hypothetical gross return can survive or fail under different execution stacks
+# **核心观点**：“成本悬崖”是执行成本拖累耗尽毛收益时对应的换手率水平。成本应按成交名义金额计收，因此相关的交易活动指标是组合 NAV 换手率，而非原始交易笔数。
 #
-# **Learning Objectives**
-# - Quantify the gross-to-net effect of explicit intraday cost stacks
-# - Compare crossing, worked-order, and passive execution assumptions on the same profile
-# - Estimate the turnover ceiling implied by a target net Sharpe
-# - Use the cost cliff as a publication-quality sanity check for intraday claims
+# **重要性：**
+# - 日内策略是否可行取决于它实际能够实现的执行成本构成
+# - 必须将成本假设与市场实测输入分开
+# - 同一假设毛收益在不同执行成本构成下可能存活，也可能失效
 #
-# **Book Reference:** Chapter 18: Section 18.8 (Designing practical cost guardrails)
+# **学习目标**
+# - 量化明确的日内成本构成对毛收益到净收益的影响
+# - 在同一收益序列上比较跨价成交、分拆执行和被动成交假设
+# - 估计目标净 Sharpe 所隐含的换手率上限
+# - 将成本悬崖作为检验日内策略主张是否合理的发布前检查
 #
-# **Prerequisites:** Read [`02_spread_estimation`](02_spread_estimation.ipynb) for spread realism and
-# [`09_frequency_tradeoff`](09_frequency_tradeoff.ipynb) for the slower-frequency guardrail framing.
+# **书中对应内容：**第18章第18.8节（设计实用的成本护栏）
+#
+# **前置条件：**阅读 [`02_spread_estimation`](02_spread_estimation.ipynb) 了解真实点差，并阅读
+# [`09_frequency_tradeoff`](09_frequency_tradeoff.ipynb) 了解较低频率下的护栏分析框架。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""The Cost Cliff - Intraday Sharpe collapse and break-even turnover analysis."""
+"""成本悬崖——日内 Sharpe 衰减与盈亏平衡换手率分析。"""
 
 import math
 from dataclasses import dataclass
@@ -61,26 +61,24 @@ from data import load_nasdaq100_bars
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# The retail half-spread that anchors the cost stacks is measured from real AlgoSeek
-# NASDAQ-100 minute-bar quotes over the window set below.
+# 成本构成所依据的散户半点差，是根据下方设定窗口内真实 AlgoSeek
+# NASDAQ-100 分钟报价测得的。
 
 # %% tags=["parameters"]
 SPREAD_START_DATE = "2021-12-01"
 SPREAD_END_DATE = "2021-12-31"
 
 # %% [markdown]
-# ## 1. Anchoring the Spread to Real NASDAQ-100 Quotes
+# <a id="1-anchoring-the-spread-to-real-nasdaq-100-quotes"></a>
 #
-# The cost cliff is only credible if the spread that drives it is real. We load
-# AlgoSeek NASDAQ-100 minute bars, compute each interval's relative quoted spread,
-# and take the **cross-sectional** distribution of per-symbol volume-weighted
-# spreads. The median name, not the most liquid mega-cap, is the right anchor
-# for a strategy that trades the whole index.
+# ## 1. 使用真实 NASDAQ-100 报价确定点差锚点
+#
+# 只有驱动成本悬崖的点差来自真实数据，分析才可信。我们加载 AlgoSeek NASDAQ-100 分钟线，计算各区间的相对报价点差，再取各品种成交量加权点差的**横截面**分布。对于交易整个指数的策略，应以中位数品种而非流动性最高的超大盘股作为锚点。
 
 
 # %%
 def measure_nasdaq100_spreads(start_date: str, end_date: str) -> pl.DataFrame:
-    """Per-symbol volume-weighted relative quoted spread (bps) over the regular session."""
+    """计算常规交易时段内各品种成交量加权的相对报价点差（基点）。"""
     return (
         load_nasdaq100_bars(
             start_date=start_date,
@@ -115,7 +113,9 @@ def measure_nasdaq100_spreads(start_date: str, end_date: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Measure the Empirical Spread Anchor
+# <a id="measure-the-empirical-spread-anchor"></a>
+#
+# ### 测量实证点差锚点
 
 # %%
 spread_df = measure_nasdaq100_spreads(SPREAD_START_DATE, SPREAD_END_DATE)
@@ -124,7 +124,7 @@ if spread_df.is_empty():
 median_rel_spread_bps = float(spread_df["vw_rel_spread_bps"].median())
 if not math.isfinite(median_rel_spread_bps) or median_rel_spread_bps <= 0:
     raise ValueError("the measured median relative spread must be finite and positive")
-# The cost of crossing once is half the quoted spread.
+# 跨价成交一次的成本是报价点差的一半。
 MEASURED_HALF_SPREAD_BPS = median_rel_spread_bps / 2.0
 
 print(f"NASDAQ-100 symbols measured: {spread_df.height}")
@@ -134,7 +134,9 @@ print(f"Most liquid name:  {spread_df['vw_rel_spread_bps'][0]:.2f} bps")
 print(f"Least liquid name: {spread_df['vw_rel_spread_bps'][-1]:.2f} bps")
 
 # %% [markdown]
-# ### Inspect the Cross-Sectional Distribution
+# <a id="inspect-the-cross-sectional-distribution"></a>
+#
+# ### 检查横截面分布
 
 # %%
 fig = go.Figure()
@@ -162,25 +164,20 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: The cross-sectional distribution shows why a mega-cap quote is not
-# a representative execution anchor for a broad-universe strategy. The median
-# per-symbol spread supplies the empirical crossing-cost input used below. This
-# volume-weighted estimate is most relevant when participation follows market volume.
-# The sample is the set of symbols present in the licensed data window; the notebook
-# makes no point-in-time index-membership or return-selection claim.
+# **发现**：横截面分布说明，为覆盖广泛投资范围的策略采用超大盘股报价作为执行锚点并不具有代表性。下方使用的实证跨价成本输入来自各品种点差的中位数。当参与率随市场成交量变化时，这一成交量加权估计最具参考价值。样本仅包含授权数据窗口内出现的品种；本 notebook 不对历史时点的指数成分或收益筛选作任何主张。
 
 # %% [markdown]
-# ## 2. Intraday Cost Components
+# <a id="2-intraday-cost-components"></a>
 #
-# Intraday trading incurs costs at multiple levels. The spread term is the
-# measured half-spread above; market impact, slippage, and fees are institutional
-# cost assumptions layered on top.
+# ## 2. 日内成本组成
+#
+# 日内交易会产生多层成本。点差项采用上方实测的半点差；市场冲击、滑点和费用则是在此基础上叠加的机构成本假设。
 
 
 # %%
 @dataclass
 class IntradayCostStack:
-    """Illustrative execution costs in bps of traded notional, per side."""
+    """按单边计、以基点表示的每单位成交名义金额执行成本假设。"""
 
     spread_half: float = 3.0
     market_impact: float = 2.0
@@ -191,7 +188,7 @@ class IntradayCostStack:
 
     @property
     def one_way_bps(self) -> float:
-        """Total one-way cost in bps of traded notional."""
+        """每单位成交名义金额的单边总成本（基点）。"""
         return (
             self.spread_half
             + self.market_impact
@@ -203,30 +200,29 @@ class IntradayCostStack:
 
     @property
     def round_trip_bps(self) -> float:
-        """Total round-trip cost in bps of round-trip notional."""
+        """每单位往返成交名义金额的往返总成本（基点）。"""
         return 2 * self.one_way_bps
 
 
 # %% [markdown]
-# ### Cost Scenario Presets
+# <a id="cost-scenario-presets"></a>
 #
-# Only the crossing spread is measured. The worked-order spread fraction,
-# passive spread cost, impact, slippage, and fees are illustrative assumptions.
-# They isolate sensitivity to execution quality; they are not estimates of a
-# particular broker, institution, or HFT strategy.
+# ### 成本场景预设
+#
+# 只有跨价点差经过实测。分拆执行的点差比例、被动成交点差成本、价格冲击、滑点和费用均为示例假设，用于单独考察执行质量敏感性，并非对某个经纪商、机构或 HFT 策略的估计。
 
 # %%
 CROSSING = IntradayCostStack(
-    spread_half=MEASURED_HALF_SPREAD_BPS,  # crosses and pays the full measured half-spread
+    spread_half=MEASURED_HALF_SPREAD_BPS,  # 跨价成交并支付全部实测半点差
     market_impact=3.0,
     slippage=2.0,
-    commission=0.0,  # Commission-free broker
+    commission=0.0,  # 免佣经纪商
     exchange_fee=0.3,
     clearing_fee=0.1,
 )
 
 WORKED_ORDER = IntradayCostStack(
-    spread_half=0.375 * MEASURED_HALF_SPREAD_BPS,  # works orders to cross only partway
+    spread_half=0.375 * MEASURED_HALF_SPREAD_BPS,  # 分拆执行仅跨越部分点差
     market_impact=2.5,
     slippage=1.0,
     commission=0.3,
@@ -235,16 +231,18 @@ WORKED_ORDER = IntradayCostStack(
 )
 
 PASSIVE_LOW_COST = IntradayCostStack(
-    spread_half=0.0,  # Assumes passive fills without adverse-selection spread drag
+    spread_half=0.0,  # 假设被动成交，不承担逆向选择导致的点差拖累
     market_impact=0.5,
     slippage=0.2,
     commission=0.05,
-    exchange_fee=-0.2,  # Illustrative maker rebate
+    exchange_fee=-0.2,  # 示例做市返佣
     clearing_fee=0.02,
 )
 
 # %% [markdown]
-# ### Compare Scenario Inputs
+# <a id="compare-scenario-inputs"></a>
+#
+# ### 比较场景输入
 
 # %%
 print("Intraday Cost Comparison (bps):")
@@ -284,27 +282,23 @@ cost_rows.append(
 pl.DataFrame(cost_rows)
 
 # %% [markdown]
-# **Finding**: The round-trip stack sets the baseline hurdle. The crossing
-# scenario starts several bps behind before alpha enters the picture. The two
-# lower-cost stacks are sensitivity cases whose assumptions must be validated
-# against an actual execution process before deployment.
+# **发现**：往返成本构成设定了基准收益门槛。在计入 alpha 之前，跨价场景就已经落后几个基点。两个较低成本构成仅用于敏感性分析；部署前必须通过实际执行流程验证其假设。
 
 # %% [markdown]
-# ## 3. Hypothetical Intraday Strategy Profiles
+# <a id="3-hypothetical-intraday-strategy-profiles"></a>
 #
-# These profiles are deliberately hypothetical. They specify gross Sharpe,
-# annual volatility, and round-trip portfolio NAV turnover. No signal is fit or
-# tested here. Daily round-trip turnover measures opened-and-closed notional in
-# units of NAV, regardless of how many child orders implement that turnover.
+# ## 3. 假设的日内策略范型
+#
+# 这些范型有意设为假设场景。它们指定毛 Sharpe、年化波动率和组合 NAV 的往返换手率。本节不拟合也不测试任何信号。日往返换手率按 NAV 的单位衡量已开仓并平仓的名义金额，与实现该换手率需要多少笔子订单无关。
 
 
 # %%
 class IntradayStrategy(NamedTuple):
-    """Hypothetical gross performance and portfolio-turnover assumptions."""
+    """假设的毛收益表现和组合换手率。"""
 
     name: str
-    gross_sharpe: float  # Gross Sharpe ratio
-    annual_vol: float  # Annual volatility
+    gross_sharpe: float  # 毛 Sharpe
+    annual_vol: float  # 年化波动率
     round_trip_nav_turnover_per_day: float
 
 
@@ -331,16 +325,16 @@ LOW_TURNOVER = IntradayStrategy(
 
 
 # %% [markdown]
-# ### Net Performance Calculator
+# <a id="net-performance-calculator"></a>
 #
-# Let $\tau$ denote daily round-trip NAV turnover, $c_{rt}$ the round-trip
-# execution cost in basis points, $S_g$ gross Sharpe, and $\sigma$ annual
-# volatility. With $D$ trading days and deterministic cost drag,
+# ### 净收益计算器
+#
+# 令 $\tau$ 表示日往返 NAV 换手率，$c_{rt}$ 表示以基点计的往返执行成本，$S_g$ 表示毛 Sharpe，$\sigma$ 表示年化波动率。若每年有 $D$ 个交易日，且成本拖累为确定值，则：
 #
 # $$C_{ann} = D\tau\frac{c_{rt}}{10^4}, \qquad
 # S_n = \frac{S_g\sigma - C_{ann}}{\sigma}.$$
 #
-# This approximation changes annual return but not annual volatility.
+# 该近似会改变年化收益，但不会改变年化波动率。
 
 
 # %%
@@ -349,7 +343,7 @@ def calculate_intraday_net_performance(
     costs: IntradayCostStack,
     trading_days: int = 252,
 ) -> dict[str, float | str]:
-    """Apply deterministic execution-cost drag to a hypothetical gross profile."""
+    """对假设的毛收益范型应用确定性执行成本拖累。"""
     if strategy.annual_vol <= 0:
         raise ValueError("annual_vol must be positive")
     if strategy.round_trip_nav_turnover_per_day < 0:
@@ -381,13 +375,11 @@ def calculate_intraday_net_performance(
 
 
 # %% [markdown]
-# ## 4. The Cost Cliff Demonstration
+# <a id="4-the-cost-cliff-demonstration"></a>
 #
-# We now apply each illustrative execution stack to every hypothetical strategy
-# profile. The calculation treats cost as a deterministic return drag and holds
-# annual volatility fixed. It excludes financing, taxes, passive-fill risk, and
-# uncertainty in realized impact, so this is a sensitivity analysis rather than
-# a backtest or capacity estimate.
+# ## 4. 成本悬崖示例
+#
+# 现在将每种示例执行成本构成应用于所有假设策略范型。计算中将成本视为确定性收益拖累，并固定年化波动率。分析不含融资、税费、被动成交风险和实际价格冲击的不确定性，因此这是敏感性分析，而非回测或容量估计。
 
 # %%
 strategies = [HIGH_TURNOVER, MODERATE_TURNOVER, LOW_TURNOVER]
@@ -407,7 +399,9 @@ for strategy in strategies:
 results_df = pl.DataFrame(results)
 
 # %% [markdown]
-# ## 5. Visualizing the Cost Cliff
+# <a id="5-visualizing-the-cost-cliff"></a>
+#
+# ## 5. 成本悬崖可视化
 
 # %%
 colors = {
@@ -444,7 +438,9 @@ for cost_name, _costs in cost_scenarios:
     )
 
 # %% [markdown]
-# ### Add the Scenario Threshold
+# <a id="add-the-scenario-threshold"></a>
+#
+# ### 添加场景阈值
 
 # %%
 fig.add_hline(
@@ -476,7 +472,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Quantitative Reading
+# <a id="quantitative-reading"></a>
+#
+# ### 定量解读
 
 # %%
 high_crossing = results_df.filter(
@@ -492,15 +490,16 @@ display(
 )
 
 # %% [markdown]
-# The comparison isolates cost assumptions; it does not establish that passive
-# fills or worked-order execution are available to the strategy.
+# 该比较仅隔离不同成本假设，并不能证明策略实际能够获得被动成交
+# 或分拆执行的条件。
 
 # %% [markdown]
-# ## 6. Annual Cost as Percentage of Gross Return
+# <a id="6-annual-cost-as-percentage-of-gross-return"></a>
+#
+# ## 6. 年成本占毛收益的比例
 
 # %% [markdown]
-# The ratio below is also the percentage reduction in Sharpe under the fixed-volatility
-# approximation, so a separate Sharpe-degradation chart would repeat the same information.
+# 在波动率固定的近似下，下方比值也等于 Sharpe 的降低比例；因此单独绘制 Sharpe 衰减图会重复呈现相同信息。
 
 # %%
 cost_share_df = results_df.with_columns(
@@ -508,7 +507,9 @@ cost_share_df = results_df.with_columns(
 )
 
 # %% [markdown]
-# ### Compare Return-Budget Consumption
+# <a id="compare-return-budget-consumption"></a>
+#
+# ### 比较收益预算消耗
 
 # %%
 fig = go.Figure()
@@ -560,12 +561,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: Cost as a share of gross return is the clearest sanity check for
-# intraday claims. Once annual cost approaches the whole of gross return, the strategy
-# has no margin for model error, slippage misses, or live degradation.
+# **发现**：成本占毛收益的比例，是检验日内策略主张是否合理的最清晰指标。一旦年度成本接近全部毛收益，策略就没有余量承受模型误差、滑点偏差或实盘表现退化。
 
 # %% [markdown]
-# ## 7. Break-Even Turnover Analysis
+# <a id="7-break-even-turnover-analysis"></a>
+#
+# ## 7. 盈亏平衡换手率分析
 
 
 # %%
@@ -576,7 +577,7 @@ def calculate_break_even_turnover(
     costs: IntradayCostStack,
     trading_days: int = 252,
 ) -> float:
-    """Maximum daily round-trip NAV turnover for a target net Sharpe."""
+    """达到目标净 Sharpe 时允许的最大日往返 NAV 换手率。"""
     if annual_vol <= 0:
         raise ValueError("annual_vol must be positive")
     if trading_days <= 0:
@@ -596,7 +597,9 @@ def calculate_break_even_turnover(
 
 
 # %% [markdown]
-# ### Compute the Turnover Ceilings
+# <a id="compute-the-turnover-ceilings"></a>
+#
+# ### 计算换手率上限
 
 # %%
 be_rows = []
@@ -614,10 +617,11 @@ for gs in [1.5, 2.0, 2.5, 3.0]:
 break_even_df = pl.DataFrame(be_rows)
 
 # %% [markdown]
-# ### Compare the Cost Scenarios
+# <a id="compare-the-cost-scenarios"></a>
 #
-# The low-cost case permits much more turnover than the crossing case, so the
-# vertical axis uses a log scale to keep all three curves legible.
+# ### 比较成本场景
+#
+# 低成本场景允许的换手率远高于跨价场景，因此纵轴使用对数刻度以便清晰显示三条曲线。
 
 # %%
 line_dashes = {
@@ -663,50 +667,40 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: The break-even curves convert cost assumptions into a
-# portfolio-turnover ceiling. A trade-count ceiling would be invalid without the
-# notional size of each trade.
+# **解读**：盈亏平衡曲线将成本假设转换为组合换手率上限。若不知道每笔交易的名义金额，就无法有效地按交易笔数设定上限。
 
 # %% [markdown]
-# ## 8. Cost-Structure Comparison
+# <a id="8-cost-structure-comparison"></a>
+#
+# ## 8. 成本结构比较
 
 # %% [markdown]
-# ### Key Insights
+# <a id="key-insights"></a>
 #
-# 1. **Crossing at high turnover is fragile**: the high-turnover profile can fall
-#    below the scenario threshold once spread, impact, and fees are applied.
+# ### 关键洞见
 #
-# 2. **Execution quality matters**: lower costs per unit of traded notional
-#    materially expand viable turnover capacity relative to crossing.
+# 1. **高换手下跨价执行容易失效**：计入点差、冲击和费用后，高换手率范型可能跌破场景门槛。
 #
-# 3. **Viability threshold**: the selected net-Sharpe threshold is a scenario
-#    diagnostic, not a universal deployment rule.
+# 2. **执行质量很重要**：相较跨价执行，降低单位成交名义金额的成本可显著扩大可行换手率容量。
 #
-# 4. **Why backtests overstate intraday edge**: optimistic slippage and
-#    incomplete spread/impact modeling can hide the true cost cliff.
+# 3. **可行性门槛**：所选净 Sharpe 门槛是场景诊断指标，并非普遍适用的部署规则。
 #
-# 5. **Practical policy**: reject an intraday proposal when conservative cost
-#    assumptions consume its return budget at the intended NAV turnover.
+# 4. **回测为何会高估日内优势**：过于乐观的滑点假设以及不完整的点差/冲击建模，可能掩盖真实的成本悬崖。
+#
+# 5. **实用规则**：若在预期 NAV 换手率下，保守成本假设会耗尽收益预算，就应拒绝该日内策略方案。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **The cost cliff is a turnover phenomenon**: annualized round-trip cost
-#   scales linearly with portfolio NAV turnover, not with an unscaled trade count.
-# - **Crossing is the demanding case**: with the spread anchored to the measured
-#   median NASDAQ-100 half-spread, the crossing stack supplies the largest return drag.
-# - **Cost as a share of gross return is the cleanest diagnostic**: once annual cost
-#   exceeds gross return outright, the strategy has no margin for model error,
-#   live degradation, or slippage misses.
-# - **Break-even turnover is a deployment guardrail**: solving for the maximum
-#   daily round-trip NAV turnover under a target net Sharpe gives a limit that can
-#   be compared directly with a proposed portfolio.
-# - **What is measured vs assumed**: the half-spread is measured from real
-#   NASDAQ-100 quotes; market impact, slippage, and fees are illustrative cost
-#   assumptions, and the gross Sharpe / turnover profiles are hypothetical
-#   sensitivity cases. The notebook does not estimate an OFI signal or HFT fills.
+# ## 要点总结
 #
-# **Next**: See [`12_commission_slippage_comparison`](12_commission_slippage_comparison.ipynb)
-# for explicit fee decomposition.
+# - **成本悬崖由换手率决定**：年化往返成本与组合 NAV 换手率呈线性关系，而非与未缩放的交易笔数成比例。
+# - **跨价执行是成本最高的情形**：以实测 NASDAQ-100 半点差中位数为锚点时，跨价成本构成造成的收益拖累最大。
+# - **成本占毛收益的比例是最清晰的诊断指标**：一旦年成本超过毛收益，策略就没有余量承受模型误差、实盘退化或滑点偏差。
+# - **盈亏平衡换手率是部署护栏**：在目标净 Sharpe 下求出每日往返 NAV 换手率上限，就能将其与拟议组合直接比较。
+# - **实测量与假设量**：半点差来自真实 NASDAQ-100 报价；市场冲击、滑点和费用是示例成本假设，毛 Sharpe/换手率范型是假设的敏感性场景。本 notebook 不估计 OFI 信号，也不模拟 HFT 成交。
 #
-# **Book**: Chapter 18, Section 18.8 discusses practical guardrails for costs.
+# **下一步**：参见 [`12_commission_slippage_comparison`](12_commission_slippage_comparison.ipynb)，
+# 了解明确的费用分解。
+#
+# **书中对应内容**：第18章第18.8节讨论成本的实用护栏。

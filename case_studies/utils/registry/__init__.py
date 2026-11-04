@@ -1,12 +1,11 @@
-"""Unified experiment registry with content-addressed storage.
+"""统一的实验注册表，使用内容寻址存储。
 
 Three-level entity model::
 
     training_run → prediction_set → backtest_run
 
-Each level is identified by a deterministic hash of its spec (the
-identity-defining configuration).  The DB is a lean queryable index;
-the filesystem ``spec.json`` is the source of truth.
+每个层级都由其规格（定义身份的配置）的确定性哈希标识。数据库是精简、可查询的索引；
+文件系统中的 ``spec.json`` 是事实来源。
 
 Usage::
 
@@ -44,7 +43,7 @@ Usage::
     })
 """
 
-# --- completeness ---
+# --- 完整性 ---
 from .completeness import (
     BacktestRunStatus,
     PredictionCoverage,
@@ -56,10 +55,10 @@ from .completeness import (
     training_run_status,
 )
 
-# --- lineage ---
+# --- 血缘 ---
 from .lineage import modeling_input_fingerprint
 
-# --- maintenance ---
+# --- 维护 ---
 from .maintenance import (
     DuplicateBacktest,
     TrainingIdentityMigration,
@@ -68,7 +67,7 @@ from .maintenance import (
     migrate_equivalent_training_identity,
 )
 
-# --- metrics ---
+# --- 指标 ---
 from .metrics import (
     compute_backtest_fold_metrics,
     compute_classification_metrics_from_predictions,
@@ -77,7 +76,7 @@ from .metrics import (
     compute_prediction_fold_metrics,
 )
 
-# --- queries ---
+# --- 查询 ---
 from .queries import (
     backfill_stages,
     backtest_dir,
@@ -102,7 +101,7 @@ from .queries import (
     training_dir,
 )
 
-# --- registration ---
+# --- 注册 ---
 from .registration import (
     clear_prediction_sets,
     register_backtest_fold_metrics,
@@ -117,7 +116,7 @@ from .registration import (
     register_training_run,
 )
 
-# --- specs ---
+# --- 规格 ---
 from .specs import (
     DEFAULT_SEED,
     HASH_LENGTH,
@@ -135,7 +134,7 @@ from .specs import (
     training_hash_from_spec,
 )
 
-# --- store ---
+# --- 存储 ---
 from .store import (
     REGISTRY_SCHEMA_SQL,
     VALID_STAGES,
@@ -144,13 +143,12 @@ from .store import (
 )
 
 __all__ = [
-    # causal identity. Exported because a reader that resolves "which causal row is current"
-    # by hand gets a narrower rule: supersession alone, without the identity version or the
-    # execution tier. `current_causal_identities` is the one derivation, and its own docstring
-    # records the first draft's copies disagreeing within the hour. Importing `.store` to reach
-    # it was the friction that made the hand-rolled version attractive.
+    # 因果身份。将此函数导出，是因为手动判断“哪条因果记录当前有效”会采用更窄的规则：只看
+    # supersession，而忽略身份版本和执行层级。`current_causal_identities` 是唯一的推导逻辑；
+    # 其文档字符串也记录了首版中两份逻辑在一小时内就出现分歧的情况。此前必须导入 `.store`
+    # 才能访问该函数，这种不便促使调用方自行编写逻辑。
     "current_causal_identities",
-    # specs
+    # 规格
     "DEFAULT_SEED",
     "HASH_LENGTH",
     "IDENTITY_VERSION",
@@ -166,11 +164,11 @@ __all__ = [
     "load_preset",
     "build_training_spec",
     "modeling_input_fingerprint",
-    # store
+    # 存储
     "REGISTRY_SCHEMA_SQL",
     "VALID_STAGES",
     "get_training_dir",
-    # registration
+    # 注册
     "register_training_run",
     "clear_prediction_sets",
     "register_epoch_checkpoint",
@@ -182,7 +180,7 @@ __all__ = [
     "register_backtest_fold_metrics",
     "register_paired_metrics",
     "register_cohort_metrics",
-    # completeness
+    # 完整性
     "TrainingRunStatus",
     "BacktestRunStatus",
     "PredictionCoverage",
@@ -191,19 +189,19 @@ __all__ = [
     "backtest_run_status",
     "skip_training_if_complete",
     "skip_backtest_if_complete",
-    # metrics
+    # 指标
     "compute_prediction_fold_metrics",
     "compute_backtest_fold_metrics",
     "compute_fold_metrics_from_predictions",
     "compute_classification_metrics_from_predictions",
     "compute_cross_sectional_direction_auc",
-    # maintenance
+    # 维护
     "DuplicateBacktest",
     "TrainingIdentityMigration",
     "find_semantic_backtest_duplicates",
     "deduplicate_semantic_backtests",
     "migrate_equivalent_training_identity",
-    # queries
+    # 查询
     "load_training_runs",
     "load_prediction_sets",
     "load_prediction_metrics",

@@ -1,16 +1,8 @@
-"""An unreadable ``labels.buffer`` must raise, not become an embargo of zero.
+"""无法读取 ``labels.buffer`` 时必须抛出异常，不能将隔离期默认为零。
 
-Two defects, one shipped and one latent. ``load_protocol`` sliced one character
-off the end of the buffer string, so ``nasdaq100_microstructure``'s ``16min``
-matched no branch; the chain then returned an empty guard dict and
-``_label_horizon_to_iso`` turned that into ``"P0D"``. The case study ran its
-walk-forward with NO embargo between train and test, and nothing raised, logged
-or recorded that it had happened. The crash the first report described would
-have been the better outcome.
+这里涉及两个缺陷，一个已发布，另一个潜伏未显。``load_protocol`` 会将缓冲字符串末尾截掉一个字符，因此 ``nasdaq100_microstructure`` 的 ``16min`` 无法匹配任何分支；随后流程返回空的保护字典，``_label_horizon_to_iso`` 又将其转换为 ``"P0D"``。该案例研究在训练集与测试集之间完全没有隔离期的情况下运行了滚动前推流程，但没有抛出异常、记录日志或留下其他记录。最初报告中提到的崩溃其实会是更好的结果。
 
-So these tests pin two things: every buffer the nine case studies actually
-declare keeps the horizon it has always had, and anything the parser cannot read
-raises with a message that names the value, the accepted formats and the file.
+因此，本测试固定两项行为：九个案例研究实际声明的每个缓冲期都保持原有期限；解析器无法读取的任何值都会抛出异常，且错误消息会指出该值、可接受格式和文件。
 """
 
 from __future__ import annotations
@@ -27,8 +19,8 @@ from utils.modeling import (
     load_protocol,
 )
 
-# The buffer each case study declares, and the embargo it has to keep producing.
-# Read off config/setup.yaml; a change here is a change to a published protocol.
+# 每个案例研究声明的缓冲期，以及必须继续生成的隔离期。
+# 从 config/setup.yaml 读取；此处若发生变化，就意味着已发布协议变更。
 DECLARED = {
     "cme_futures": "P5D",
     "crypto_perps_funding": "PT8H",
@@ -43,7 +35,7 @@ DECLARED = {
 
 
 def _setup(tmp_path: Path, buffer: str) -> Path:
-    """Write a minimal case study setup.yaml the real loader will read."""
+    """写入真实加载器会读取的最小案例研究 setup.yaml。"""
     case = tmp_path / "probe" / "config"
     case.mkdir(parents=True)
     (case / "setup.yaml").write_text(
@@ -76,12 +68,12 @@ def test_single_character_units_keep_their_readings() -> None:
     assert _label_horizon_guards("8h") == {"label_horizon_hours": 8}
     assert _label_horizon_guards("60m") == {"label_horizon_minutes": 60}
     assert _label_horizon_guards("15T") == {"label_horizon_minutes": 15}
-    # A month is carried as 30 days; pd.Timedelta rejects "M" as ambiguous.
+    # 按 30 天处理一个月；pd.Timedelta 会因 "M" 存在歧义而拒绝该值。
     assert _label_horizon_guards("1M") == {"label_horizon_days": 30}
 
 
 def test_iso_and_compound_durations_parse_instead_of_vanishing() -> None:
-    """None of these matched the old chain, so each one meant no embargo."""
+    """这些值在旧解析链中都无法匹配，因此都会导致没有隔离期。"""
     assert _label_horizon_guards("P21D") == {"label_horizon_days": 21}
     assert _label_horizon_guards("PT16M") == {"label_horizon_minutes": 16}
     assert _label_horizon_guards("5W") == {"label_horizon_days": 35}
@@ -111,11 +103,9 @@ def test_a_sub_minute_buffer_raises_rather_than_rounding_to_zero() -> None:
 
 @pytest.mark.parametrize("buffer", ["0.5s", "0.9s", "100ms", "1us"])
 def test_a_sub_second_buffer_raises_rather_than_truncating_to_no_embargo(buffer: str) -> None:
-    """The silent zero, reached the other way: int() truncates to 0 seconds.
+    """通过另一条路径产生的静默零值：int() 会将其截断为 0 秒。
 
-    0 seconds is a whole number of days, so it passed the day test and came back as
-    ``P0D`` - the same no-embargo this parser exists to refuse, under a value that
-    looks like a declared buffer.
+    0 秒是整日，因此通过了整日检查并返回 ``P0D``。这与解析器应拒绝的“无隔离期”相同，只是输入值看起来像一个已声明的缓冲期。
     """
     with pytest.raises(ValueError, match="fraction of a second"):
         _label_horizon_guards(buffer)
@@ -127,7 +117,7 @@ def test_a_fractional_duration_that_lands_on_a_whole_unit_still_parses() -> None
 
 
 def test_guards_with_no_horizon_raise_instead_of_returning_a_zero_embargo() -> None:
-    """The silent fallback itself: an empty dict used to read as ``"P0D"``."""
+    """直接测试静默回退：空字典此前会被解析为 ``"P0D"``。"""
     with pytest.raises(ValueError, match="no label horizon"):
         _label_horizon_to_iso({})
 
@@ -135,10 +125,9 @@ def test_guards_with_no_horizon_raise_instead_of_returning_a_zero_embargo() -> N
 def test_the_end_user_path_raises_and_names_the_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """How this actually arrives: a setup.yaml declares a buffer nothing reads.
+    """展示实际触发方式：setup.yaml 中声明了一个没有任何代码读取的缓冲期。
 
-    Before the fix this returned a config with ``embargo_td="P0D"`` and no
-    warning, which is the state nasdaq100_microstructure was in.
+    修复前，此流程会返回包含 ``embargo_td="P0D"`` 的配置，且没有任何警告；nasdaq100_microstructure 当时正是这种状态。
     """
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(_setup(tmp_path, "5 fortnights")))
     with pytest.raises(ValueError) as raised:

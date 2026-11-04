@@ -1,32 +1,29 @@
-# ML4T Docker Image Build & Publish
+# ML4T Docker 镜像构建与发布
 #
-# Builds, smoke-tests, and pushes all ML4T Docker images to Docker Hub.
-# Multi-arch for ml4t and benchmark (amd64 + arm64 on NATIVE runners).
-# Single-arch for py312 (amd64 only — signatory/esig/gensim/tfcausalimpact).
+# 构建全部 ML4T Docker 镜像，进行冒烟测试，并推送到 Docker Hub。
+# ml4t 和 benchmark 支持多架构（在原生 runner 上构建 amd64 + arm64）。
+# py312 为单架构（仅 amd64：signatory/esig/gensim/tfcausalimpact）。
 #
-# Images published:
-#   ml4t/ml4t:latest            — Main (Python 3.14, PyTorch CUDA 12.8)
+# 发布的镜像：
+#   ml4t/ml4t:latest            — 主环境（Python 3.14、PyTorch CUDA 12.8）
 #   ml4t/ml4t-py312:latest      — Python 3.12 (signatory/esig/gensim/tfcausalimpact)
-#   ml4t/ml4t-benchmark:latest  — Storage benchmarks (DuckDB, HDF5, DB clients)
+#   ml4t/ml4t-benchmark:latest  — 存储基准（DuckDB、HDF5、数据库客户端）
 
 name: Docker Publish
 
 on:
   push:
     tags: ["v3.*"]
-    # A lock bump stales every published image the moment it lands, and until
-    # 2026-09-05 nothing rebuilt them: this workflow ran on a `v3.*` tag or a manual
-    # dispatch and on nothing else. All three Dockerfiles derive their pinned
-    # constraint from the root `uv.lock`, so #740 moved five distributions
-    # (econml, causalml, scikit-learn, shap, statsforecast) and `ml4t/ml4t:latest`
-    # kept the old five. `test-unit-image` is required and correctly refused the
-    # mismatch, so `main` and every open pull request went red and nothing could
-    # merge until someone dispatched a rebuild by hand.
+    # 锁文件版本更新一经合入，所有已发布镜像都会过时；但在 2026-09-05 之前，
+    # 没有机制重建它们：本工作流只由 `v3.*` 标签或手动操作触发。三个 Dockerfile
+    # 都从根目录 `uv.lock` 派生固定版本约束，因此 #740 更新五个发行包
+    #（econml、causalml、scikit-learn、shap、statsforecast）后，`ml4t/ml4t:latest`
+    # 仍保留旧版本。`test-unit-image` 是必需检查，正确拒绝了这一不匹配，导致
+    # `main` 和所有打开的拉取请求都失败，直到有人手动触发重建，才恢复合并。
     #
-    # No `paths:` filter here: a `paths:` under `push` applies to the tag trigger
-    # too, which would make a release tag whose commit touched none of these files
-    # build nothing at all. The `changes` job below does the filtering instead,
-    # which is also what test.yml does.
+    # 此处不使用 `paths:` 过滤：`push` 下的 `paths:` 也会应用于标签触发，
+    # 使未修改这些文件的提交所对应的发布标签完全不触发构建。
+    # 改由下方 `changes` 作业过滤，test.yml 也采用相同方式。
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -46,11 +43,11 @@ env:
   BENCHMARK_IMAGE: ml4t/ml4t-benchmark
 
 # ============================================================================
-# ML4T MAIN — Multi-arch (amd64 + arm64 native runners)
+# ML4T 主环境：多架构（amd64 + arm64 原生 runner）
 # ============================================================================
 jobs:
-  # Which images a push to `main` staled. A tag or a manual dispatch skips this and
-  # builds whatever it was asked for; only a branch push is filtered.
+  # 确定推送到 `main` 后哪些镜像过时。标签触发或手动触发会跳过此筛选，
+  # 按请求构建镜像；只有分支推送接受过滤。
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -65,9 +62,9 @@ jobs:
         id: filter
         with:
           filters: |
-            # The root lock and manifest are the resolve every image is built
-            # from, so they stale all three. Each image then adds its own
-            # Dockerfile and, where it has one, its own dependency manifest.
+            # 每个镜像都基于根目录锁文件和依赖清单的解析结果构建，因此它们的
+            # 改动会使三个镜像全部过时。每个镜像再加入自身的 Dockerfile，
+            # 若有独立依赖清单，也一并加入。
             ml4t:
               - 'uv.lock'
               - 'pyproject.toml'
@@ -135,10 +132,10 @@ jobs:
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ env.ML4T_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           no-cache: ${{ github.event.inputs.no_cache == 'true' }}
-          # Registry cache (Docker Hub auth, long-lived) instead of type=gha:
-          # the amd64 CUDA build runs ~22 min and outlives the ~10-min GHA cache
-          # SAS token, which 403s mid-import and fails the build. ignore-error
-          # keeps a cache hiccup from ever failing the build.
+          # 使用镜像仓库缓存（Docker Hub 认证，有效期长），而非 type=gha：
+          # amd64 CUDA 构建约需 22 分钟，超过 GHA 缓存 SAS 令牌约 10 分钟的
+          # 有效期；令牌会在导入中途返回 403，使构建失败。ignore-error
+          # 防止缓存临时故障导致构建失败。
           cache-from: type=registry,ref=${{ env.ML4T_IMAGE }}:buildcache-${{ steps.slug.outputs.pair }}
           cache-to: type=registry,ref=${{ env.ML4T_IMAGE }}:buildcache-${{ steps.slug.outputs.pair }},mode=max,ignore-error=true
 
@@ -156,31 +153,27 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The reader install gate, and it runs BEFORE the public tags move.
+  # 读者安装检查，在公开标签更新之前运行。
   #
-  # `build-ml4t` pushes each arch by digest with no tag, so nothing a reader can
-  # pull has changed yet; `merge-ml4t` below is what points `:latest` at those
-  # digests. Verifying between the two is what makes this a gate rather than a
-  # detector - a failure here leaves `:latest` on the last image that passed.
+  # `build-ml4t` 按摘要推送各架构镜像，不添加标签，因此读者可拉取的内容尚未改变；
+  # 下方 `merge-ml4t` 才将 `:latest` 指向这些摘要。在二者之间验证，才能形成
+  # 发布前检查，而非事后检测：此处失败时，`:latest` 仍指向上一个通过检查的镜像。
   #
-  # This exists because `smoke-ml4t` could not have prevented the outage it was
-  # meant to catch, twice over. It ran `envs/test_all_imports.py --scan`, which
-  # reduces every import to its top-level name (`envs/scan_imports.py:135,138`),
-  # so `from ml4t.live.brokers.ib import IBBroker` reached it as `ml4t` and
-  # importing `ml4t` never executed `ml4t/live/__init__.py`. And it runs after
-  # `merge-ml4t`, so even a check that saw the break would only have reported it
-  # once readers could already pull it. The image published on 2026-09-04 carried
-  # an `import ml4t.live` that raised on Python 3.14; every Chapter 25 notebook
-  # failed before its first cell, and this workflow was green on both arches.
+  # 增加此检查，是因为 `smoke-ml4t` 从两个方面都无法阻止本应发现的故障。
+  # 它运行 `envs/test_all_imports.py --scan`，将每项导入缩减为顶层名称
+  #（`envs/scan_imports.py:135,138`），因此 `from ml4t.live.brokers.ib import IBBroker`
+  # 到它那里变成了 `ml4t`，而导入 `ml4t` 根本不会执行 `ml4t/live/__init__.py`。
+  # 此外，它在 `merge-ml4t` 之后运行，即使发现故障，也只能在读者已能拉取镜像后
+  # 报告。2026-09-04 发布的镜像中，`import ml4t.live` 在 Python 3.14 上会报错，
+  # 每本第 25 章笔记本都在首个单元之前失败，而本工作流在两个架构上均显示通过。
   #
-  # `scripts/verify_installation.py` is the same command `docs/installation.md`
-  # tells a Docker reader to run, so a published image is one that passed the
-  # reader's own check. `tests/test_publish_gate_sees_subpackages.py` fails if the
-  # two ever diverge, if this stops being a prerequisite of `merge-ml4t`, or if a
-  # new `ml4t.<sub>` enters the repository without entering the gate.
+  # `scripts/verify_installation.py` 正是 `docs/installation.md` 要求 Docker 读者
+  # 运行的命令，因此发布的镜像已通过读者使用的同一检查。若两者偏离、此检查
+  # 不再是 `merge-ml4t` 的前置条件，或新的 `ml4t.<sub>` 进入仓库却未纳入检查，
+  # `tests/test_publish_gate_sees_subpackages.py` 都会失败。
   #
-  # Measured 2026-09-08 by reinstalling the defect into the published image:
-  # `--scan` exits 0, `verify_installation.py` exits 1 and names ml4t-live.
+  # 2026-09-08 将该缺陷重新装入已发布镜像后测得：`--scan` 以 0 退出，
+  # `verify_installation.py` 以 1 退出，并指出 ml4t-live。
   verify-ml4t:
     needs: build-ml4t
     strategy:
@@ -195,7 +188,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
 
     steps:
-      # The candidate is ~13 GB and a default runner has nowhere near that free.
+      # 候选镜像约 13 GB，默认 runner 的可用空间远不足此数。
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
@@ -204,7 +197,7 @@ jobs:
           df -h /
 
       - uses: actions/checkout@v6
-      # buildx for `imagetools inspect` in the resolution step below.
+      # 下方解析步骤中的 `imagetools inspect` 需要 buildx。
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -223,15 +216,13 @@ jobs:
           name: ml4t-digest-${{ steps.slug.outputs.pair }}
           path: /tmp/digest
 
-      # `build-ml4t` records the digest as an empty file named after it.
+      # `build-ml4t` 用以摘要命名的空文件记录该摘要。
       #
-      # What that digest points at depends on whether buildx attached a provenance
-      # attestation: with one, a push-by-digest build publishes an index holding the
-      # platform image plus an `unknown/unknown` attestation manifest; without, it is
-      # the image manifest itself. Resolving explicitly covers both, and turns "the
-      # reference did not resolve" into a failure here with a readable message
-      # instead of `unsupported media type application/vnd.oci.empty.v1+json` from
-      # `docker run` two steps later.
+      # 该摘要指向什么，取决于 buildx 是否附带来源证明：附带时，按摘要推送的
+      # 构建会发布一个索引，其中包含平台镜像和 `unknown/unknown` 证明清单；
+      # 未附带时，摘要指向镜像清单本身。显式解析可覆盖两种情况，并让“引用无法
+      # 解析”在此处以可读消息报错，而不是两个步骤后的 `docker run` 才报出
+      # `unsupported media type application/vnd.oci.empty.v1+json`。
       - name: Resolve the candidate
         id: candidate
         run: |
@@ -255,9 +246,8 @@ jobs:
           echo "verifying $ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      # ML4T_DATA_PATH points inside the checkout rather than at /data, which is
-      # not mounted: the gate checks that the data root resolves, and the whole
-      # `utils` and `data` import surface fails behind it when it does not.
+      # ML4T_DATA_PATH 指向检出目录内部，而非未挂载的 /data：检查会验证数据
+      # 根目录能否解析，若不能，后续整个 `utils` 和 `data` 导入都会失败。
       - name: Reader install gate (${{ matrix.platform }})
         run: |
           docker run --rm \
@@ -327,16 +317,14 @@ jobs:
             ${{ env.ML4T_IMAGE }}:latest \
             python /app/envs/test_all_imports.py --scan
 
-      # The same command as the `verify-ml4t` gate above, and it is not the gate.
-      # That one runs on the candidate digest before the tags move and can stop a
-      # publish; this one runs on the manifest afterwards and can only report. It
-      # is here because the two answer different questions: `verify-ml4t` says the
-      # image is good, this says `:latest` resolves to it on this arch. A manifest
-      # assembled from the wrong digests would pass the first and fail this.
+      # 与上方 `verify-ml4t` 检查使用相同命令，但此处不是发布门槛。前者在标签
+      # 更新前针对候选摘要运行，可以阻止发布；此处在更新后针对清单运行，只能
+      # 报告结果。二者回答不同问题：`verify-ml4t` 确认镜像正常，此处确认在该
+      # 架构上 `:latest` 会解析到该镜像。由错误摘要组装的清单会通过前者，却在
+      # 此处失败。
       #
-      # ML4T_DATA_PATH points inside the checkout rather than at /data, which is not
-      # mounted here: the gate checks that the data root resolves, and the whole
-      # `utils` and `data` import surface fails behind it when it does not.
+      # ML4T_DATA_PATH 指向检出目录内部，而非此处未挂载的 /data：检查会验证
+      # 数据根目录能否解析，若不能，后续整个 `utils` 和 `data` 导入都会失败。
       - name: Published manifest runs the reader gate (${{ matrix.arch }})
         run: |
           docker run --rm \
@@ -356,7 +344,7 @@ jobs:
           print(f'torch {torch.__version__}, CUDA: {torch.cuda.is_available()}')
           print(f'lightgbm {lightgbm.__version__}')
           print(f'sklearn {sklearn.__version__}')
-          # Quick computation test
+          # 快速计算测试
           X = np.random.randn(100, 5)
           model = sklearn.linear_model.Ridge(alpha=1.0).fit(X, np.random.randn(100))
           print(f'Ridge fit OK, coefs shape: {model.coef_.shape}')
@@ -364,7 +352,7 @@ jobs:
           "
 
   # ============================================================================
-  # PY312 — Single-arch (amd64 only)
+  # PY312：单架构（仅 amd64）
   # ============================================================================
   build-py312:
     runs-on: ubuntu-latest
@@ -433,7 +421,7 @@ jobs:
           "
 
   # ============================================================================
-  # BENCHMARK — Multi-arch (amd64 + arm64 on NATIVE runners)
+  # 基准测试：多架构（在原生 runner 上构建 amd64 + arm64）
   # ============================================================================
   build-benchmark:
     needs: changes

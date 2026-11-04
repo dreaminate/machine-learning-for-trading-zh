@@ -14,44 +14,51 @@
 # ---
 
 # %% [markdown]
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 
 # %% [markdown]
-# # Label Engineering Methods
+# <a id="label-engineering-methods"></a>
 #
-# **Chapter 7: Defining the Learning Task**
-# **Section Reference**: 7.2 - Label Engineering
+# # 标签工程方法
 #
-# ## Purpose
+# **第 7 章：定义学习任务**
+# **对应正文**：第 7.2 节 - 标签工程
 #
-# This notebook demonstrates **all major labeling methods** for ML-based trading
-# strategies, with practical examples on real ETF data. It serves as the canonical
-# reference for choosing and configuring labels across all modeling chapters.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# 1. Understand fixed-horizon vs path-dependent labels
-# 2. Compare time-series vs **cross-sectional** percentile approaches
-# 3. Implement triple-barrier with fixed and ATR-based thresholds
-# 4. Visualize barrier mechanics with price path examples
-# 5. Understand anchor alignment (close-to-close vs next-open)
+# 本 notebook 使用真实 ETF 数据，为基于机器学习的交易策略演示**全部主要标签方法**，
+# 并作为后续建模章节选择和配置标签的统一参考。
 #
-# ## Prerequisites
+# <a id="learning-objectives"></a>
 #
-# - `01_data_quality_diagnostics` - establishes the ETF coverage assumptions used here.
-# - Familiarity with leakage-aware splitting (Chapter 6, *Data leakage and estimation bias*)
-#   and forward-return semantics.
-# - Polars DataFrame manipulation; basic statistics (t-statistics, percentiles).
+# ## 学习目标
 #
-# ## Data Contract
+# 1. 理解固定期限标签与路径依赖标签的区别
+# 2. 比较时间序列分位数方法与**横截面**分位数方法
+# 3. 使用固定阈值和 ATR 阈值实现三重障碍标签
+# 4. 通过价格路径实例观察障碍的触发机制
+# 5. 理解锚点对齐，即 close-to-close 与 next-open 的区别
 #
-# - **Input**: Real ETF OHLCV from data loaders (SPY for single-asset, full universe for cross-sectional)
-# - **Output**: Example labels for teaching. Each case study builds its production labels in its
-#   own `02_labels` notebook, reading the horizon from that case study's `config/setup.yaml`
-#   through `utils.artifact_specs.resolve_label_horizon`.
+# <a id="prerequisites"></a>
+#
+# ## 前置知识
+#
+# - `01_data_quality_diagnostics`：建立本 notebook 使用的 ETF 覆盖率基准。
+# - 熟悉避免数据泄漏的数据切分（第 6 章，*数据泄漏与估计偏差*）以及前瞻收益的定义。
+# - 掌握 Polars DataFrame 操作和基础统计方法（t 统计量、分位数）。
+#
+# <a id="data-contract"></a>
+#
+# ## 数据契约
+#
+# - **输入**：数据加载器提供的真实 ETF OHLCV 数据（单资产示例使用 SPY，横截面示例使用完整资产池）
+# - **输出**：仅供教学演示的标签示例。各案例研究会在自己的 `02_labels` notebook 中生成正式标签，并从该案例的
+#   `config/setup.yaml` 读取期限，再通过 `utils.artifact_specs.resolve_label_horizon` 获取。
 
 # %%
-"""Label Methods - fixed-horizon, cross-sectional, and event-driven labeling for supervised learning."""
+"""标签方法：用于监督学习的固定期限、横截面和事件驱动标签。"""
 
 from __future__ import annotations
 
@@ -80,7 +87,7 @@ from scipy import stats as sp_stats
 
 from data import load_etfs
 from utils.reproducibility import set_global_seeds
-from utils.style import (  # importing also registers the ML4T Plotly template
+from utils.style import (  # 导入时也会注册 ML4T 的 Plotly 模板
     COLORS,
     show_plotly_with_alt,
 )
@@ -95,16 +102,18 @@ set_global_seeds(SEED)
 
 
 # %% [markdown]
-# ## Helper Functions
+# <a id="helper-functions"></a>
 #
-# Robust label column discovery to avoid brittle hardcoded column names.
+# ## 辅助函数
+#
+# 稳健识别标签字段，避免依赖脆弱的硬编码字段名。
 
 
 # %%
 def first_col_matching_any(df: pl.DataFrame, needles: Sequence[str]) -> str:
     """
-    Return the first column whose name contains any of the substrings in needles.
-    Raises ValueError if no match is found.
+    返回名称中包含 needles 任一子字符串的首个字段。
+    如果没有匹配字段，则抛出 ValueError。
     """
     lowered = [(c, c.lower()) for c in df.columns]
     for c, c_low in lowered:
@@ -115,16 +124,17 @@ def first_col_matching_any(df: pl.DataFrame, needles: Sequence[str]) -> str:
 
 
 # %% [markdown]
-# ## Load Sample Data
+# <a id="load-sample-data"></a>
 #
-# We use the ETF universe for demonstrations. SPY serves as the single-asset
-# example; the full universe enables cross-sectional analysis.
+# ## 加载示例数据
+#
+# 示例使用 ETF 资产池。单资产示例使用 SPY，横截面分析使用完整资产池。
 
 # %%
-# Load ETF universe
+# 加载 ETF 资产池
 etf = load_etfs()
 
-# Filter date range
+# 筛选日期范围
 date_filter = (pl.col("timestamp") >= datetime.strptime(START_DATE, "%Y-%m-%d")) & (
     pl.col("timestamp") <= datetime.strptime(END_DATE, "%Y-%m-%d")
 )
@@ -135,7 +145,7 @@ etf_filtered = (
     .with_columns(pl.col("timestamp").cast(pl.Datetime("us")))
 )
 
-# SPY for single-asset demos
+# 单资产示例使用 SPY
 spy = etf_filtered.filter(pl.col("symbol") == "SPY").sort("timestamp")
 
 print(f"ETF universe: {etf_filtered['symbol'].n_unique()} symbols")
@@ -143,21 +153,25 @@ print(f"SPY data: {len(spy):,} days from {spy['timestamp'].min()} to {spy['times
 spy.head()
 
 # %% [markdown]
-# ## Fixed Time Horizon Labels
+# <a id="fixed-time-horizon-labels"></a>
 #
-# The simplest approach: compute forward returns over a fixed window.
-# This is the workhorse of factor-based ML strategies.
+# ## 固定期限标签
 #
-# ### Methods
+# 最简单的方法是在固定窗口上计算前瞻收益，
+# 也是基于因子的 ML 策略最常使用的标签形式。
 #
-# | Method | Description | Use Case |
+# <a id="methods"></a>
+#
+# ### 方法
+#
+# | 方法 | 含义 | 适用任务 |
 # |--------|-------------|----------|
-# | `"returns"` | Raw percentage return | Regression targets |
-# | `"binary"` | +1 if return > 0, else -1 | Classification |
-# | `"log_returns"` | Log return | Regression with better properties |
+# | `"returns"` | 原始百分比收益率 | 回归目标 |
+# | `"binary"` | 收益率 > 0 时为 +1，否则为 -1 | 分类目标 |
+# | `"log_returns"` | 对数收益率 | 统计性质更适合回归的目标 |
 
 # %%
-# 21 trading days is a common "one month" convention in daily data
+# 在日频数据中，21 个交易日通常作为“一个月”的近似期限
 HORIZON = 21
 
 labels_returns = fixed_time_horizon_labels(
@@ -167,17 +181,19 @@ labels_returns = fixed_time_horizon_labels(
     price_col="close",
 )
 
-# Discover the produced label column robustly
+# 稳健地识别生成的标签列
 fh_label_col = first_col_matching_any(labels_returns, ["label_return", "label"])
 print(f"Fixed Horizon Labels (horizon={HORIZON}):")
 print(f"  Column added: {fh_label_col}")
 labels_returns.select(["timestamp", "close", fh_label_col]).head(10)
 
 # %% [markdown]
-# ### Return vs binary comparison
+# <a id="return-vs-binary-comparison"></a>
 #
-# Both methods use the same forward window but produce different target types:
-# continuous returns for regression, binary direction for classification.
+# ### 收益率标签与二元标签比较
+#
+# 两种方法使用相同的前瞻窗口，但目标类型不同：
+# 连续收益率用于回归，二元方向用于分类。
 
 # %%
 labels_binary = fixed_time_horizon_labels(
@@ -195,31 +211,32 @@ print("Binary label distribution:")
 display(labels_binary.group_by(binary_label_col).len().sort(binary_label_col))
 
 # %% [markdown]
-# ## Anchor Alignment
+# <a id="anchor-alignment"></a>
 #
-# **Critical concept**: The anchor point determines when returns are measured.
-# Different anchors produce different labels even with the same horizon.
+# ## 锚点对齐
 #
-# - **Close-to-close**: Decision at close, measure return from close to H-day close
-# - **Next-open-to-open**: Decision at close, execute at next open, measure from there
+# **关键概念**：锚点决定从哪个时点开始计量收益率。即使期限相同，不同锚点也会生成不同标签。
 #
-# This is one of the most common sources of subtle lookahead bias.
+# - **Close-to-close**：收盘时决策，计量从当日收盘到第 H 日收盘的收益
+# - **Next-open-to-open**：收盘时决策，下一开盘价执行，并从该价格开始计量收益
+#
+# 锚点错位是隐蔽前视偏差最常见的来源之一。
 
 # %%
-# Compute both anchor alignments
+# 计算两种锚点对齐方式
 spy_anchors = spy.with_columns(
     [
-        # Close-to-close: standard approach
+        # Close-to-close：标准做法
         (pl.col("close").shift(-HORIZON) / pl.col("close") - 1).alias("ret_close_to_close"),
-        # Next-open-to-open: decision at close(t), execute at open(t+1), exit at open(t+horizon+1)
-        # Holding for `horizon` trading days means exit is horizon+1 bars from decision
+        # Next-open-to-open：在 close(t) 时决策，在 open(t+1) 执行，并在 open(t+horizon+1) 退出
+        # 持有 `horizon` 个交易日意味着从决策时点到退出点相隔 horizon+1 根 K 线
         (pl.col("open").shift(-(HORIZON + 1)) / pl.col("open").shift(-1) - 1).alias(
             "ret_next_open_to_open"
         ),
     ]
 ).drop_nulls()
 
-# Compute the difference
+# 计算两种标签的差值
 spy_anchors = spy_anchors.with_columns(
     [(pl.col("ret_close_to_close") - pl.col("ret_next_open_to_open")).alias("anchor_diff")]
 )
@@ -241,7 +258,7 @@ fig = make_subplots(
     vertical_spacing=0.22,
 )
 
-# Raw daily differences (light) with 63-day rolling mean overlay
+# 浅色线为原始日度差值，叠加 63 日滚动均值
 fig.add_trace(
     go.Scatter(
         x=spy_anchors["timestamp"].to_list(),
@@ -254,7 +271,7 @@ fig.add_trace(
     col=1,
 )
 
-# Rolling mean to show structural pattern
+# 使用滚动均值观察结构性形态
 rolling_mean = spy_anchors["anchor_diff"].rolling_mean(63)
 fig.add_trace(
     go.Scatter(
@@ -269,7 +286,7 @@ fig.add_trace(
 )
 fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"], line_width=0.8, row=1, col=1)
 
-# Histogram of differences
+# 差值直方图
 fig.add_trace(
     go.Histogram(
         x=spy_anchors["anchor_diff"].to_numpy(),
@@ -309,43 +326,41 @@ show_plotly_with_alt(
 )
 
 # %%
-# Example timestamps showing anchor shift
+# 展示锚点偏移的时间戳示例
 spy_anchors.select(
     ["timestamp", "close", "open", "ret_close_to_close", "ret_next_open_to_open", "anchor_diff"]
 ).head(10)
 
 # %% [markdown]
-# The two anchors agree on average and disagree on every individual trade. The mean
-# difference printed above is indistinguishable from zero, while its standard deviation
-# is of the same order as a typical daily move - so the choice of anchor is invisible in
-# a summary statistic and decisive for any single label. A model trained on close-to-close
-# labels is being scored on a price its strategy could not have transacted at.
+# 两种锚点的平均结果一致，但每笔交易的结果都不同。上方打印的平均差异与零无法区分，而其标准差与典型的日度变动同量级。因此，锚点选择在
+# 汇总统计中不可见，却会决定每个单独标签。使用 close-to-close 标签训练的模型，会在策略无法实际成交的价格上接受评估。
 #
-# For an end-of-day signal executed at the next open, anchor the label at the next open.
+# 如果日终信号在下一交易日开盘执行，标签锚点就应设为下一交易日开盘。
 
 # %% [markdown]
-# ## Time-Series Percentile Labels
+# <a id="time-series-percentile-labels"></a>
 #
-# Labels are relative to recent history for a **single instrument**,
-# making them adaptive to volatility regimes.
+# ## 时间序列分位数标签
+#
+# 标签相对于**单一标的**的近期历史确定，因此能够适应不同波动率状态。
 
 # %%
-# Binary percentile: Is return in top 25%?
+# 二元分位数标签：收益率是否位于前 25%？
 labels_ts_pct = rolling_percentile_binary_labels(
     spy,
     horizon=HORIZON,
-    percentile=75,  # Top 25%
+    percentile=75,  # 前 25%
     direction="long",
-    lookback_window=252,  # 1 year rolling window
+    lookback_window=252,  # 1 年滚动窗口
     price_col="close",
 )
 
-# Find the label column robustly
+# 稳健识别标签字段
 ts_pct_label_col = first_col_matching_any(labels_ts_pct, ["label"])
 print("Time-Series Percentile Labels (p75):")
 print(f"  Column added: {ts_pct_label_col}")
 
-# Show distribution
+# 展示分布
 print("Label Distribution:")
 display(labels_ts_pct.group_by(ts_pct_label_col).len().sort(ts_pct_label_col))
 
@@ -372,9 +387,8 @@ if threshold_col:
     )
 
 # %% [markdown]
-# The cell below correlates the threshold the labeler actually produced - not a
-# re-derivation of it - against two quantities measured strictly backwards from each date,
-# so nothing in the comparison sees the future the threshold is trying to anticipate.
+# 下方单元将标签器实际生成的阈值（而非重新推导出的阈值）与两个只根据各日期之前的数据计算的量进行相关性比较，因此比较过程不会看到该阈值
+# 试图预测的未来信息。
 
 # %% tags=["results"]
 if threshold_col:
@@ -401,23 +415,21 @@ if threshold_col:
     )
 
 # %% [markdown]
-# The threshold is not a fixed return; it is whatever the top quartile of the last year
-# looked like. It moves mostly with trailing volatility, which is the property the method
-# is usually sold on, but the correlation above is well short of one because it also moves
-# with trailing drift: a year of steady gains raises the bar for "top quartile" without
-# any change in dispersion. Both effects raise the threshold, and a reader cannot tell
-# them apart from the line alone.
+# 阈值不是固定收益率，而是过去一年收益率的最高四分位值。它主要随历史窗口内的波动率变化，这是该方法通常强调的性质；但上方相关系数明显低于 1，
+# 因为阈值也会随历史窗口内的漂移变化：即使离散程度不变，一年持续上涨也会抬高“最高四分位”的门槛。两种效应都会抬高阈值，仅凭曲线无法将它们区分。
 
 # %% [markdown]
-# ## Cross-Sectional Percentile Labels
+# <a id="cross-sectional-percentile-labels"></a>
 #
-# **The most natural use of percentile labels**: rank assets within the universe
-# at each decision time, then label top/bottom quantiles.
+# ## 横截面分位数标签
 #
-# This is the standard approach for equity and ETF rotation strategies.
+# **分位数标签最自然的用法**：在每个决策时点对资产池内的资产排序，
+# 再标记最高和最低分位组。
+#
+# 这是股票和 ETF 轮动策略的标准做法。
 
 # %%
-# Compute forward returns and cross-sectional rank for the entire ETF universe
+# 为完整 ETF 资产池计算前瞻收益与横截面排名
 etf_with_fwd = etf_filtered.with_columns(
     [(pl.col("close").shift(-HORIZON) / pl.col("close") - 1).over("symbol").alias("fwd_return")]
 ).drop_nulls(subset=["fwd_return"])
@@ -429,7 +441,7 @@ etf_cs = etf_with_fwd.with_columns(
     ]
 ).with_columns(
     [
-        # Percentile rank: 0-100 scale (guard against single-symbol dates)
+        # 分位数排名使用 0-100 标度，并处理单标的日期
         pl.when(pl.col("n_symbols") > 1)
         .then((pl.col("rank") - 1) / (pl.col("n_symbols") - 1) * 100)
         .otherwise(None)
@@ -440,13 +452,13 @@ etf_cs = etf_with_fwd.with_columns(
 print(f"Cross-sectional ranking: {len(etf_cs):,} asset-date observations")
 
 # %% [markdown]
-# Cross-sectional percentile labels rank assets at each decision time $t$.
-# This is inherently point-in-time: the ranking at $t$ uses only returns
-# realized at $t$, so no future information leaks into label construction.
+# 横截面分位数标签在每个决策时点 $t$ 对资产排序。
+# 该过程天然符合时点正确性：时点 $t$ 的排名只使用截至时点 $t$ 已实现的收益，
+# 不会把未来信息泄漏到标签构造中。
 
 # %%
-# Assign labels: top quintile = +1, bottom quintile = -1, else 0
-QUINTILE_THRESHOLD = 20  # Top/bottom quintile
+# 分配标签：最高五分位为 +1，最低五分位为 -1，其余为 0
+QUINTILE_THRESHOLD = 20  # 最高/最低五分位
 etf_cs = etf_cs.with_columns(
     [
         pl.when(pl.col("pct_rank") >= (100 - QUINTILE_THRESHOLD))
@@ -463,9 +475,7 @@ print(f"  Total observations: {len(etf_cs):,}")
 display(etf_cs.group_by("cs_label").len().sort("cs_label"))
 
 # %% [markdown]
-# Counts per class move with the size of the universe on each date; proportions do not,
-# because the cut is a rank. Converting to proportions before plotting is what makes the
-# construction visible rather than the coverage.
+# 每个类别的计数会随每日资产池规模而变化；比例不会，因为切分依据是排名。绘图前将计数转换为比例，才能看清标签的构造方式，而不是数据覆盖情况。
 
 # %%
 label_by_date = (
@@ -475,7 +485,7 @@ label_by_date = (
     .sort("timestamp")
 )
 
-# Convert counts to proportions
+# 将样本数转换为占比
 count_cols = [c for c in label_by_date.columns if c != "timestamp"]
 if count_cols:
     label_by_date = label_by_date.with_columns([pl.col(c).fill_null(0) for c in count_cols])
@@ -493,7 +503,7 @@ if count_cols:
     )
 
 # %%
-# Show class proportions over time
+# 展示类别占比随时间的变化
 fig = go.Figure()
 for label in [-1, 0, 1]:
     col_name = str(label)
@@ -526,7 +536,7 @@ show_plotly_with_alt(
 )
 
 # %%
-# Show cross-sectional threshold values over time
+# 展示横截面阈值随时间的变化
 cs_thresholds = (
     etf_with_fwd.group_by("timestamp")
     .agg(
@@ -577,39 +587,33 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two figures make the same point from opposite sides. Class proportions are fixed by
-# construction, so the first figure is flat by design and carries no information about the
-# market; the small steps in it are changes in the number of ETFs, not changes in returns.
-# Everything that varies has been pushed into the second figure: the return a fund needs
-# to reach the top quintile is a few percent in a quiet month and tens of percent in a
-# dislocation. A model trained on these labels sees a constant class balance and a target
-# whose economic meaning changes underneath it.
+# 两幅图从相反角度表达同一点。各类别比例由构造方式固定，因此第一幅图按设计呈平坦状态，且不包含市场信息；其中的小台阶反映 ETF 数量变化，
+# 而非收益率变化。所有波动都体现在第二幅图中：在平静月份，基金进入最高五分位所需的收益率只有几个百分点；在市场失序时则达到数十个百分点。
+# 使用这些标签训练的模型会看到类别比例恒定，但目标的经济含义却在不断变化。
 
 # %% [markdown]
-# ## Triple-Barrier Labels
+# <a id="triple-barrier-labels"></a>
 #
-# Path-dependent labeling that captures realistic trade outcomes:
-# - **Upper barrier**: Take profit hit → +1
-# - **Lower barrier**: Stop loss hit → -1
-# - **Time barrier**: Neither hit → label based on final return
+# ## 三重障碍标签
 #
-# This method is from De Prado's *Advances in Financial Machine Learning*.
+# 三重障碍法是一种路径依赖标签方法，用于描述更真实的交易结果：
+# - **上界**：触及止盈，标签为 +1
+# - **下界**：触及止损，标签为 -1
+# - **时间障碍**：止盈和止损均未触及，按最终收益分配标签
 #
-# **What the barriers are tested against.** `triple_barrier_labels` takes `high_col`,
-# `low_col` and `open_col` alongside `price_col`. Supplied, it detects a touch on the bar's
-# range and executes a gap-through at the open. Omitted - as here, to keep the mechanics
-# visible on a single series - the bar reduces to its close: a barrier is touched only if
-# a *close* crosses it, and the trade is then booked at the barrier price rather than at the
-# close that crossed it. Both simplifications flatter the label set, and the section below
-# measures by how much.
+# 该方法出自 De Prado 的 *Advances in Financial Machine Learning*。
+#
+# **障碍与什么价格比较。** `triple_barrier_labels` 接受 `high_col`、`low_col` 和 `open_col`，并与 `price_col` 一同使用。提供这些字段时，它会检测价格
+# 是否触及 K 线范围，并在开盘价处处理跳空穿越。像这里这样省略它们、只为清楚展示机制时，K 线就简化为收盘价：只有收盘价越过障碍时才算
+# 触及，成交价记为障碍价格，而不是越过障碍的收盘价。这两种简化都会使标签结果更有利，下文将量化其影响。
 
 # %%
-# Fixed percentage barriers: 2% take profit, 1% stop loss
+# 固定百分比障碍：止盈 2%，止损 1%
 config = LabelingConfig.triple_barrier(
-    upper_barrier=0.02,  # 2% take profit
-    lower_barrier=0.01,  # 1% stop loss
-    max_holding_period=20,  # 20 days max
-    side=1,  # Long positions only
+    upper_barrier=0.02,  # 2% 止盈
+    lower_barrier=0.01,  # 1% 止损
+    max_holding_period=20,  # 最长持有 20 天
+    side=1,  # 仅限多头头寸
 )
 
 labels_tb = triple_barrier_labels(
@@ -617,7 +621,7 @@ labels_tb = triple_barrier_labels(
     config=config,
     price_col="close",
     timestamp_col="timestamp",
-    calculate_uniqueness=True,  # Compute sample weights
+    calculate_uniqueness=True,  # 计算样本权重
 )
 
 print("Triple-Barrier Labels (Fixed %):")
@@ -628,18 +632,16 @@ print("Barrier Hit Distribution:")
 display(labels_tb.group_by("barrier_hit").len().sort("barrier_hit"))
 
 # %% [markdown]
-# ### Triple-Barrier Path Visualization
+# <a id="triple-barrier-path-visualization"></a>
 #
-# Each figure below is one trade. The navy segment is the window in which the position was
-# open, the copper cross is the bar the label resolves on and the price it books, and the
-# dotted grey continuation is the rest of the twenty-day window - drawn because a reader
-# needs to see what the label deliberately ignores. The lower-barrier example is the one to
-# study: the label records a one percent loss on a path that went on to fall twenty-eight
-# percent, which is the whole point of a stop and the whole risk of trusting the label as a
-# description of the market rather than of the trade.
+# ### 三重障碍路径可视化
+#
+# 下方每幅图都表示一笔交易。深蓝线段是持仓窗口，铜色叉号表示标签判定时所在的 K 线及其成交价格，灰色虚线表示 20 日窗口剩余部分——画出它是
+# 为了让读者看到标签刻意忽略了哪些信息。最值得查看的是触及下界的例子：标签记录了 1% 的亏损，但这条路径随后又下跌了 28%。这正是止损的
+# 意义，也说明若把标签当成市场走势的描述，而不是交易结果的描述，会带来怎样的风险。
 
 # %%
-# Find examples of each barrier hit type
+# 查找各类障碍触发示例
 tb_with_price = labels_tb.join(
     spy.select(["timestamp", "close"]), on="timestamp", how="left"
 ).with_row_index("row_idx")
@@ -648,25 +650,25 @@ tb_with_price = labels_tb.join(
 def plot_triple_barrier_example(
     df: pl.DataFrame, entry_idx: int, config: LabelingConfig, title: str
 ) -> go.Figure:
-    """Plot a single triple-barrier trade example with barriers and the exit overlaid."""
-    # Get entry point
+    """绘制一笔三重障碍交易示例，并叠加障碍位和退出点。"""
+    # 获取入场点
     entry_row = df.row(entry_idx, named=True)
     entry_price = entry_row["close"]
     entry_time = entry_row["timestamp"]
     exit_bars = entry_row["label_bars"]
 
-    # Calculate barrier levels
+    # 计算障碍水平
     upper_level = entry_price * (1 + config.upper_barrier)
     lower_level = entry_price * (1 - config.lower_barrier)
 
-    # Get the forward price path
+    # 获取前瞻价格路径
     forward_rows = df.filter(pl.col("timestamp") >= entry_time).head(config.max_holding_period + 1)
     times = forward_rows["timestamp"].to_list()
     prices = forward_rows["close"].to_numpy()
 
     fig = go.Figure()
 
-    # Bars after the exit are not part of the trade; draw them as context, not as price.
+    # 退出后的 K 线不属于该笔交易；只作为背景绘制，而非价格路径的一部分。
     if exit_bars is not None and exit_bars < len(times) - 1:
         fig.add_trace(
             go.Scatter(
@@ -680,7 +682,7 @@ def plot_triple_barrier_example(
         )
     held = int(exit_bars) + 1 if exit_bars is not None else len(times)
 
-    # Price path while the position is open
+    # 持仓期间的价格路径
     fig.add_trace(
         go.Scatter(
             x=times[:held],
@@ -692,7 +694,7 @@ def plot_triple_barrier_example(
         )
     )
 
-    # Exit point
+    # 退出点
     if exit_bars is not None and int(exit_bars) < len(times):
         fig.add_trace(
             go.Scatter(
@@ -704,7 +706,7 @@ def plot_triple_barrier_example(
             )
         )
 
-    # Entry point
+    # 入场点
     fig.add_trace(
         go.Scatter(
             x=[entry_time],
@@ -715,7 +717,7 @@ def plot_triple_barrier_example(
         )
     )
 
-    # Upper barrier (horizontal line) - label on the left to clear the time-barrier text
+    # 上界水平线：标签放在左侧，避免与时间障碍文字重叠
     fig.add_hline(
         y=upper_level,
         line_dash="dash",
@@ -724,7 +726,7 @@ def plot_triple_barrier_example(
         annotation_position="top left",
     )
 
-    # Lower barrier (horizontal line)
+    # 下界水平线
     fig.add_hline(
         y=lower_level,
         line_dash="dash",
@@ -733,8 +735,8 @@ def plot_triple_barrier_example(
         annotation_position="bottom left",
     )
 
-    # Time barrier (vertical line at end)
-    # Note: Use add_shape instead of add_vline with annotation to avoid Plotly datetime bug
+    # 时间障碍：期限末端的垂直线
+    # 注意：使用 add_shape 而不是带 annotation 的 add_vline，以规避 Plotly 日期时间问题
     time_barrier = forward_rows["timestamp"].to_list()[-1] if len(forward_rows) > 0 else entry_time
     fig.add_shape(
         type="line",
@@ -764,9 +766,9 @@ def plot_triple_barrier_example(
     return fig
 
 
-# Find examples of each barrier type
+# 查找各类障碍的示例
 if "barrier_hit" in labels_tb.columns:
-    # Get indices for different barrier hits
+    # 获取不同障碍触发类型的索引
     examples = []
 
     for barrier_type in ["upper", "lower", "time"]:
@@ -774,7 +776,7 @@ if "barrier_hit" in labels_tb.columns:
             (pl.col("barrier_hit") == barrier_type) & (pl.col("close").is_not_null())
         )
         if len(matches) > 10:
-            # Pick an example from the middle of the dataset
+            # 从数据集的中部选择示例
             idx = len(matches) // 2
             row_idx = matches["row_idx"][idx]
             examples.append((barrier_type, row_idx))
@@ -807,8 +809,8 @@ if "barrier_hit" in labels_tb.columns:
         ),
     }
 
-    # Plot examples
-    for barrier_type, idx in examples[:3]:  # Limit to 3 examples
+# 绘制示例
+    for barrier_type, idx in examples[:3]:  # 最多显示 3 个示例
         if idx < len(tb_with_price):
             fig = plot_triple_barrier_example(
                 tb_with_price,
@@ -819,17 +821,19 @@ if "barrier_hit" in labels_tb.columns:
             show_plotly_with_alt(fig, alt=alts[barrier_type])
 
 # %% [markdown]
-# ### ATR-Based Barriers
+# <a id="atr-based-barriers"></a>
 #
-# Volatility-adjusted barriers adapt to market conditions:
-# - Low volatility → Tighter barriers (capture smaller moves)
-# - High volatility → Wider barriers (avoid whipsaws)
+# ### 基于 ATR 的障碍
+#
+# 经波动率调整的障碍可适应市场状态：
+# - 低波动时缩窄障碍，以捕捉较小的价格变动；
+# - 高波动时加宽障碍，以减少反复触发。
 
 # %%
-# Compute ATR and convert to percentage-of-price barriers
+# 计算 ATR，并转换为相对于价格的百分比障碍
 atr_period = 14
-atr_tp_multiple = 1.0  # 1x ATR take profit
-atr_sl_multiple = 0.5  # 0.5x ATR stop loss (tighter asymmetric)
+atr_tp_multiple = 1.0  # 1 倍 ATR 止盈
+atr_sl_multiple = 0.5  # 0.5 倍 ATR 止损（非对称且更严格）
 
 spy_atr = (
     spy.with_columns(
@@ -841,7 +845,7 @@ spy_atr = (
     )
     .with_columns(pl.col("true_range").rolling_mean(atr_period).alias("atr_dollar"))
     .with_columns(
-        # Express barriers as fraction of entry price so they match the return-based engine
+        # 将障碍表示为入场价格的比例，使其与基于收益率的引擎一致
         (atr_tp_multiple * pl.col("atr_dollar") / pl.col("close")).alias("upper_barrier_pct"),
         (atr_sl_multiple * pl.col("atr_dollar") / pl.col("close")).alias("lower_barrier_pct"),
     )
@@ -849,7 +853,7 @@ spy_atr = (
 )
 
 # %%
-# Use triple_barrier_labels with dynamic per-row percentage barriers
+# 调用 triple_barrier_labels，并为每条记录传入动态百分比障碍
 atr_config = LabelingConfig.triple_barrier(
     upper_barrier="upper_barrier_pct",
     lower_barrier="lower_barrier_pct",
@@ -876,12 +880,12 @@ print("ATR as % of Close:")
 display(spy_atr["upper_barrier_pct"].describe())
 
 # %% [markdown]
-# ### Sample Weights from Uniqueness
+# <a id="sample-weights-from-uniqueness"></a>
 #
-# Overlapping labels create mechanical dependence: high-concurrency periods
-# dominate training loss. Weighting by uniqueness prevents these periods
-# from overwhelming the model. De Prado introduces **uniqueness-based
-# sample weights** where more unique samples (less overlap) get higher weights.
+# ### 基于唯一性的样本权重
+#
+# 标签重叠会产生机械依赖，使并发度高的时期主导训练损失。按样本唯一性加权可防止这些时期压制模型。De Prado 提出的**基于唯一性的样本权重**，
+# 会给重叠较少、唯一性较高的样本更大权重。
 
 # %%
 if "sample_weight" in labels_tb.columns:
@@ -907,14 +911,15 @@ if "sample_weight" in labels_tb.columns:
     )
 
 # %% [markdown]
-# ### Rich Triple-Barrier Output
+# <a id="rich-triple-barrier-output"></a>
 #
-# Unlike simple forward-return labels, triple-barrier output includes the **full
-# trade outcome**. This is critical for MFE/MAE analysis (NB04) and position
-# sizing (Ch20).
+# ### 丰富的三重障碍输出
+#
+# 与简单的前瞻收益标签不同，三重障碍法的输出包含**完整交易结果**。
+# 这些信息是 MFE/MAE 分析（NB04）和持仓规模确定（第 20 章）的基础。
 
 # %%
-# Display all output columns from triple_barrier_labels
+# 展示 triple_barrier_labels 的全部输出字段
 output_cols = [
     c for c in labels_tb.columns if c.startswith("label") or c in ("barrier_hit", "sample_weight")
 ]
@@ -924,7 +929,7 @@ for col in output_cols:
     print(f"  {col:<20} {str(dtype):<12} - {labels_tb[col].drop_nulls().head(1).to_list()}")
 
 # %%
-# Summary table: mean return and median holding period by barrier type
+# 汇总表：按障碍类型统计平均收益率和持有期限中位数
 barrier_summary = (
     labels_tb.filter(pl.col("barrier_hit").is_not_null())
     .group_by("barrier_hit")
@@ -962,10 +967,8 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two spikes sit exactly on the barriers because a close-only test books the barrier
-# price, not the close that crossed it. That is an assumption, and it is measurable: the
-# cell below compares what each trade was booked at against the close that actually
-# triggered it.
+# 两个尖峰恰好落在障碍价上，因为仅用收盘价判断时，成交价按障碍价记录，而不是越界收盘价。这是一项可量化的假设：下方单元会比较每笔交易的
+# 记录成交价与实际触发它的收盘价。
 
 # %% tags=["results"]
 _triggered = (
@@ -991,47 +994,41 @@ print(
 )
 
 # %% [markdown]
-# The gap runs the wrong way on both sides, and further on the lower side than the upper
-# one. An upper-barrier exit is booked at the take-profit when the close that triggered it
-# was already above it, so the label gives away part of the gain; a lower-barrier exit is
-# booked at the stop when the close that triggered it was well below, so the label hides
-# part of the loss. Averaged over every barrier exit the label set is better than what
-# those closes would have paid, and the bias is asymmetric rather than a wash.
+# 两侧的差异方向都相反，而且下界一侧的差异比上界更大。上界退出时，触发它的收盘价已经高于止盈价，却按止盈价成交，因此标签少记了一部分
+# 收益；下界退出时，触发它的收盘价已远低于止损价，却按止损价成交，因此标签少记了一部分亏损。对所有障碍退出取平均后，标签记录的结果比按
+# 实际收盘价成交更好；这种偏差是不对称的，不会相互抵消。
 #
-# Read that as barrier-price against trigger-close accounting on a fixed set of exits, and
-# nothing more. It is **not** a measurement of what OHLC detection is worth: supplying
-# `high_col`, `low_col` and `open_col` changes which bar exits and which barrier is hit, not
-# only the price each exit is booked at, and an intrabar touch that does not gap still
-# executes at the barrier there too. Sizing that setting needs a second labeling run to
-# compare against, not a repricing of this one.
+# 应将其解读为：在固定退出集合下，对比障碍价与触发收盘价的记账结果，仅此而已。这**不是** OHLC 检测价值的测量：提供 `high_col`、`low_col` 和
+# `open_col` 会改变哪根 K 线触发退出以及触及哪个障碍，而不只是改变退出成交价；即使盘中触及但未跳空，成交价仍是障碍价。要评估这一设置，
+# 需要再运行一遍标签生成并与当前结果比较，而不是对本次结果重新定价。
 
 # %% [markdown]
-# ### Sequential Bootstrap
+# <a id="sequential-bootstrap"></a>
 #
-# Overlapping labels create sample dependence. The **sequential bootstrap**
-# (De Prado, AFML Ch4) generates bootstrap indices that respect label
-# uniqueness - favoring samples with less concurrent overlap.
+# ### 序贯自助法
+#
+# 标签重叠会导致样本依赖。**序贯自助法**（De Prado，《AFML》第 4 章）会生成尊重标签唯一性的自助抽样索引，偏向并发重叠较少的样本。
 
 # %%
-# Extract label lifetimes as index ranges for the uniqueness calculation
+# 将标签存续期提取为索引区间，用于计算唯一性
 tb_valid = labels_tb.filter(pl.col("label_bars").is_not_null()).with_row_index("idx")
 
 starts = tb_valid["idx"].to_numpy().astype(np.int64)
 ends = (starts + tb_valid["label_bars"].to_numpy().astype(np.int64)).clip(max=len(tb_valid) - 1)
 
-# Compute uniqueness from indices
+# 根据索引计算唯一性
 uniqueness = calculate_label_uniqueness(starts, ends, n_bars=len(tb_valid))
 
 print(f"Label Uniqueness: mean={uniqueness.mean():.3f}, std={uniqueness.std():.3f}")
 print(f"  Range: [{uniqueness.min():.3f}, {uniqueness.max():.3f}]")
 
 # %%
-# Sequential bootstrap vs naive random sampling
+# 比较序贯自助法与朴素随机抽样
 n_draws = min(len(starts), 500)
 seq_indices = sequential_bootstrap(starts, ends, n_draws=n_draws, random_state=SEED)
 naive_indices = np.random.default_rng(SEED).choice(len(starts), size=n_draws, replace=True)
 
-# Compare uniqueness of selected samples
+# 比较所选样本的唯一性
 seq_uniqueness = uniqueness[seq_indices]
 naive_uniqueness = uniqueness[naive_indices]
 
@@ -1041,8 +1038,7 @@ print(f"  Naive mean uniqueness:      {naive_uniqueness.mean():.3f}")
 print(f"  Improvement:                {(seq_uniqueness.mean() / naive_uniqueness.mean() - 1):.1%}")
 
 # %% [markdown]
-# Overlaid on one axis with one binning. Side-by-side panels rescale independently, which
-# would let two nearly identical distributions look like a finding.
+# 将两种分布叠加在同一坐标轴和分箱上。并排面板会独立缩放，可能让两种几乎相同的分布看起来像是存在差异。
 
 # %%
 bins = dict(start=0.0, end=float(uniqueness.max()), size=float(uniqueness.max()) / 30)
@@ -1089,54 +1085,46 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two histograms are nearly the same shape, and the printed comparison above says how
-# far apart their means are. The shift is real and it is small: the sequential draw tilts
-# toward less-overlapped labels, it does not select them. What it cannot do is manufacture
-# independent observations that the sampling scheme never generated - the overlap is a
-# property of labelling every bar over a horizon of many bars, and the next section
-# measures what that leaves.
+# 两个直方图的形状几乎相同，上方打印的比较结果则显示它们的均值相差多少。这个偏移确实存在，但幅度很小：序贯抽样只是偏向重叠较少的标签，
+# 并不会只选择这些标签。它无法凭空生成原抽样方案中不存在的独立观测——对跨度较长的每根 K 线都生成标签，本身就会产生重叠；下一节将衡量
+# 重叠带来的影响。
 
 # %% [markdown]
-# ### Effective Sample Size
+# <a id="effective-sample-size"></a>
 #
-# The section text defines $N_{\text{eff}} = \sum_{t,a} w_{t,a}$ and notes that
-# for fixed-horizon labels sampled at every bar, $N_{\text{eff}} \approx N / H$.
+# ### 有效样本量
 #
-# That is an approximation. Below we *measure* $N_{\text{eff}}$ by computing each
-# label's average uniqueness $w_{t,a}$ directly - per symbol, since concurrency
-# accumulates along the time axis, not across the cross-section - and compare it
-# to the $N/H$ shortcut. We report both the single-asset (SPY) and the full-panel
-# figures, because they answer different questions: how many independent
-# observations does *one* series carry, and how many does the *panel* carry.
+# 本节定义 $N_{\text{eff}} = \sum_{t,a} w_{t,a}$，并指出对每根 K 线都采样的固定期限标签，$N_{\text{eff}} \approx N / H$。
+#
+# 这只是近似值。下方会直接*测量* $N_{\text{eff}}$：计算每个标签的平均唯一性 $w_{t,a}$。由于并发性沿时间轴累积，而非横截面累积，因此按标的
+# 分别计算，并与 $N/H$ 近似值比较。这里同时报告单资产（SPY）和完整面板的结果，因为它们回答的是不同问题：*单条*序列包含多少独立观测，整个
+# *面板*又包含多少独立观测。
 
 # %% [markdown]
-# Uniqueness depends only on the index geometry of the labels, not on prices: label $i$ is
-# alive over bars $[i, i+H]$, and $w_i$ averages $1/c(u)$ over that span. Concurrency is a
-# per-symbol quantity, because two different ETFs' labels do not overlap each other in the
-# sense the weight measures, so the panel figure is a sum over symbols rather than one
-# calculation on the stacked frame.
+# 唯一性只取决于标签索引的几何关系，与价格无关：标签 $i$ 在 K 线区间 $[i, i+H]$ 内有效，$w_i$ 是该区间内 $1/c(u)$ 的平均值。并发度按标的计算，
+# 因为不同 ETF 的标签不会按该权重定义的方式相互重叠；因此，面板结果是各标的结果之和，而不是在堆叠后的数据框上一次性计算。
 
 # %%
 N_nominal = len(etf_with_fwd)
 n_symbols = etf_with_fwd["symbol"].n_unique()
 
-# For fixed-horizon labels sampled at every bar, uniqueness ≈ 1/H so N_eff ≈ N/H.
-# This is what the section text quotes; we keep it to compare against the measurement.
+# 对每根 K 线都采样的固定期限标签，唯一性约为 1/H，因此 N_eff 约为 N/H。
+# 本节正文引用的就是这个近似值；保留它是为了与实测结果比较。
 N_eff_approx = N_nominal / HORIZON
 
 
 def measure_n_eff(n_labels: int, h: int) -> tuple[float, float]:
-    """Return (mean average-uniqueness, N_eff) for n_labels contiguous H-bar labels."""
+    """返回 (平均标签唯一性, N_eff)，对应 n_labels 个连续且期限为 H 根 K 线的标签。"""
     starts = np.arange(n_labels)
     w = calculate_label_uniqueness(starts, starts + h, n_bars=n_labels + h)
     return float(w.mean()), float(w.sum())
 
 
-# Single asset: SPY. This is the number quoted for a one-series study.
+# 单资产：SPY。这是单序列研究中引用的数值。
 spy_labels = etf_with_fwd.filter(pl.col("symbol") == "SPY").height
 spy_mean_u, spy_n_eff = measure_n_eff(spy_labels, HORIZON)
 
-# Full panel: sum N_eff across symbols (each symbol has its own length).
+# 完整面板：将各标的的 N_eff 相加（每个标的的序列长度不同）。
 panel_n_eff = 0.0
 for (_sym,), grp in etf_with_fwd.group_by("symbol"):
     if grp.height > HORIZON:
@@ -1169,18 +1157,19 @@ print(f"  overlap gives w = 1/(H+1) = {1 / (HORIZON + 1):.4f}, not 1/H = {1 / HO
 print("  That is why the measured N_eff sits slightly below the N/H shortcut.")
 
 # %% [markdown]
-# ## Trend Scanning Labels
+# <a id="trend-scanning-labels"></a>
 #
-# De Prado's adaptive approach that identifies trends using t-statistics.
-# The method scans forward with varying windows and selects the one
-# with the highest statistical significance.
+# ## 趋势扫描标签
+#
+# 这是 De Prado 提出的自适应趋势识别方法，使用 t 统计量衡量趋势。
+# 方法向前扫描多个不同长度的窗口，并选择统计显著性最高的窗口。
 
 # %%
 labels_trend = trend_scanning_labels(
     spy,
-    min_window=5,  # Minimum 5 days
-    max_window=20,  # Maximum 20 days
-    step=1,  # Check every window size
+    min_window=5,  # 最少 5 天
+    max_window=20,  # 最多 20 天
+    step=1,  # 检查每个窗口长度
     price_col="close",
 )
 
@@ -1193,21 +1182,18 @@ if "t_value" in labels_trend.columns:
     display(labels_trend["t_value"].describe())
 
 # %% [markdown]
-# ### What the Trend-Scanning t-statistic Measures
+# <a id="what-the-trend-scanning-t-statistic-measures"></a>
 #
-# For each bar the method regresses the **price level** on a time index over every window
-# from five to twenty bars and keeps the window with the largest absolute t-statistic. Two
-# separate things inflate that number, and only one of them is a multiple-comparisons
-# problem:
+# ### 趋势扫描 t 统计量的含义
 #
-# 1. **Selection.** The reported t is a maximum over sixteen candidates, not a single draw.
-# 2. **Dependence.** Prices are close to a random walk, so the residuals of a regression on
-#    their levels are strongly autocorrelated. The ordinary least-squares standard error
-#    assumes they are not, and is therefore far too small.
+# 对每根 K 线，方法会在 5 到 20 根 K 线构成的每个窗口内，将**价格水平**对时间索引回归，并保留绝对 t 统计量最大的窗口。该统计量会被两种
+# 因素抬高，其中只有一种属于多重比较问题：
 #
-# The usual answer addresses the first: raise the critical value to $\alpha/k$. The cells
-# below apply it, and then test whether it was the binding problem by running the identical
-# scan on a price path with no trend structure left in it at all.
+# 1. **选择偏差**：报告的 t 统计量是 16 个候选值中的最大值，而不是一次独立抽取的结果。
+# 2. **依赖性**：价格接近随机游走，因此对价格水平回归后的残差具有很强的自相关。普通最小二乘法的标准误假设残差不相关，因而远远偏小。
+#
+# 常见的修正针对第一种问题：将临界值提高到 $\alpha/k$。下方单元会应用这一修正，然后在完全不含趋势结构的价格路径上执行同样的扫描，以检验
+# 多重比较是否是限制因素。
 
 # %%
 if "optimal_window" in labels_trend.columns:
@@ -1222,13 +1208,9 @@ ALPHA = 0.05
 bonferroni_crit = sp_stats.norm.ppf(1 - ALPHA / (2 * N_CANDIDATES))
 
 # %% [markdown]
-# The null the t-statistic is compared against says: no trend. Rather than assume its
-# shape, build it. Subtract the sample mean from SPY's daily log returns and shuffle what
-# is left: the result has SPY's own return dispersion and shape, no drift, and no temporal
-# ordering, so no window of it contains a trend to find. Demeaning matters - a plain
-# shuffle would keep the decade's compounded gain and leave a real slope in every window.
-# Whatever the scan reports on this path is what the method reports when there is nothing
-# there.
+# t 统计量所比较的原假设是“不存在趋势”。与其假定原假设分布的形状，不如直接构造它：从 SPY 日对数收益率中减去样本均值，再打乱剩余值。结果
+# 保留 SPY 自身收益率的离散程度和分布形状，但没有漂移，也没有时间顺序，因此任一窗口都不包含可供检测的趋势。去均值很重要——如果只打乱数据，
+# 十年累计涨幅仍会保留，每个窗口中都会出现真实斜率。该路径上的扫描结果，就是方法在实际不存在趋势时会报告的结果。
 
 # %%
 _log_returns = np.diff(np.log(spy["close"].to_numpy()))
@@ -1268,7 +1250,7 @@ if horizon_col is not None:
         col=1,
     )
 
-    T_AXIS_MAX = 45  # a handful of near-perfect fits run far past this; disclosed on the axis
+    T_AXIS_MAX = 45  # 少数近乎完美的拟合值会远超此上限，并在坐标轴上单独说明
     t_bins = dict(start=0, end=T_AXIS_MAX, size=1)
     n_clipped = int((raw_t.abs() > T_AXIS_MAX).sum() + (null_t.abs() > T_AXIS_MAX).sum())
     fig.add_trace(
@@ -1364,59 +1346,49 @@ print(f"Median |t|, SPY:                     {float(raw_t.abs().median()):.2f}")
 print(f"Median |t|, driftless path:          {float(null_t.abs().median()):.2f}")
 
 # %% [markdown]
-# The driftless path has no trend in it anywhere, by construction, and the scan calls
-# almost every bar significant anyway - at a rate indistinguishable from SPY's, with a
-# median absolute t-statistic of the same size and a matching distribution out into the
-# tail. A test that rejects this often under a null it was built to accept is not measuring
-# whether a trend exists; it is measuring that the residuals of a regression on price levels
-# are autocorrelated, which they are whatever the prices do.
+# 按构造，这条无漂移路径完全没有趋势，但扫描仍将几乎每根 K 线判为显著：拒绝率与 SPY 无法区分，绝对 t 统计量的中位数大小相近，尾部分布也
+# 一致。若一个检验在它本应接受的原假设下仍频繁拒绝，它衡量的就不是趋势是否存在，而是价格水平回归残差存在自相关；无论价格如何变化，这种自相关
+# 都会出现。
 #
-# Against that, the Bonferroni correction moves the rejection rate by a few percentage
-# points. It is doing what it claims - the reported t really is a maximum over sixteen
-# candidates - and the correction is not where the problem is. The selected-window panel
-# shows the same thing from the other side: the scan lands on the longest window far more
-# often than on any other, because a longer window buys more observations and a larger t
-# under drift of any sign, so the sixteen candidates are neither independent nor exchangeable.
+# 与此相对，Bonferroni 修正只让拒绝率变动了几个百分点。修正本身按预期工作——报告的 t 确实是 16 个候选值中的最大值——因此问题不在这里。
+# 选中窗口的面板从另一侧展示了同一现象：扫描落在最长窗口的频率远高于其他窗口，因为窗口越长，观测值越多，在任意方向的漂移下 t 值也会越大；
+# 因此这 16 个候选值既不独立，也不可交换。
 #
-# Trend scanning still produces a usable label: the **sign** of the fitted slope is a
-# statement about the path, and that is what `label` records. It is the accompanying
-# t-statistic that should not be read as significance, before or after correction. To use
-# one, calibrate it against a permutation null like the one above rather than against a
-# Student-t table.
+# 趋势扫描仍能生成有用标签：拟合斜率的**符号**描述价格路径，`label` 记录的就是这一点。但无论修正前后，都不应把伴随的 t 统计量解读为显著性。
+# 若要使用该统计量，应像上方那样通过置换原假设进行校准，而不是查 Student-t 表。
 
 # %% [markdown]
-# ## Meta-Labeling
+# <a id="meta-labeling"></a>
 #
-# **Meta-labeling** separates the signal from the sizing decision:
+# ## 元标签法
 #
-# 1. A primary model generates directional signals (+1 long, -1 short)
-# 2. Triple-barrier labels determine whether each signal was profitable
-# 3. A secondary (meta) model learns *when to act* and *how much to bet*
+# **Meta-labeling** 将方向信号与仓位规模决策分开：
 #
-# This decomposes the problem: the primary model handles *direction*,
-# the meta-model handles *confidence*. The cells below illustrate the
-# construction on SPY; the case studies in this book do not adopt
-# meta-labeling (each case study trains a single model on one label
-# horizon and sizes positions through an allocator), but the pattern
-# transfers directly to any directional model already in place.
+# 1. 主模型生成方向信号，+1 表示做多，-1 表示做空
+# 2. 三重障碍标签判断每个信号是否盈利
+# 3. 次级（meta）模型学习*何时交易*以及*配置多大仓位*
+#
+# 这样可把问题拆为两部分：主模型负责*方向*，次级模型负责*置信度*。
+# 下文用 SPY 演示具体构造。全书案例并未采用 Meta-labeling，
+# 而是在单一标签期限上训练一个模型，再通过仓位分配器确定仓位；
+# 但该方法可直接应用于已有的任意方向模型。
 
 # %%
-# Simple primary signal: buy when 20-day momentum is positive
+# 简单主信号：20 日动量为正时买入
 spy_meta = spy.with_columns(
     signal=pl.when(pl.col("close") > pl.col("close").shift(20)).then(1).otherwise(-1),
     fwd_return=(pl.col("close").shift(-HORIZON) / pl.col("close") - 1),
 ).drop_nulls()
 
-# Create meta-labels: was the signal profitable?
+# 创建 meta-label：该信号是否盈利？
 spy_meta = meta_labels(spy_meta, signal_col="signal", return_col="fwd_return")
 
 print("Meta-Label Distribution:")
 display(spy_meta.group_by("meta_label").len().sort("meta_label"))
 
 # %% [markdown]
-# The second half of meta-labeling is turning the meta-model's probability into a position
-# size. `compute_bet_size` offers three mappings; the figure below is the mapping itself,
-# plotted over the whole probability range, which is the part that transfers to any model.
+# Meta-labeling 的后半部分是将次级模型给出的概率转换为仓位规模。`compute_bet_size` 提供三种映射方式；下图展示整个概率区间上的映射曲线，
+# 这一部分可迁移到任何模型。
 
 # %%
 BET_SCALE = 5.0
@@ -1465,7 +1437,7 @@ show_plotly_with_alt(
 
 # %%
 spy_meta = spy_meta.with_columns(
-    # Stand in for a trained meta-model: two confidence levels, not a calibrated score.
+    # 用两个置信度水平模拟训练好的次级模型；这些数值不是校准后的得分。
     pseudo_prob=pl.col("meta_label").cast(pl.Float64) * 0.3 + 0.5,
 ).with_columns(
     bet_size=compute_bet_size("pseudo_prob", method="sigmoid", scale=BET_SCALE),
@@ -1475,22 +1447,18 @@ print("Bet Size Statistics (sigmoid method):")
 display(spy_meta["bet_size"].describe())
 
 # %% [markdown]
-# The statistics above have a minimum, a maximum and no spread worth the name, because the
-# stand-in probability takes two values and therefore touches the curve in two places. That
-# is a property of the placeholder, not of meta-labeling: a trained classifier emits a
-# continuous score and the whole curve comes into play.
+# 上方统计量只有最小值和最大值，没有明显的中间分布，因为占位概率只有两个取值，因此只会落在曲线的两个位置。这是占位值造成的，并非
+# Meta-labeling 本身的性质：训练好的分类器会输出连续得分，曲线上的所有位置都会发挥作用。
 #
-# It is also where meta-labeling earns its keep and where it can mislead. Sizing on a
-# probability is only as good as the calibration of that probability, and a classifier
-# optimised for accuracy or AUC is not calibrated by default. Ranking well and being right
-# about *how often* are different properties, and only the second one sizes a position.
+# 这也是 Meta-labeling 发挥作用、同时可能误导人的地方。按概率配置仓位的效果取决于概率是否经过校准；默认情况下，以准确率或 AUC 为目标优化的
+# 分类器并未校准。排序能力强与概率频率预测准确是不同性质，而只有后者适合用于确定仓位。
 
 # %% [markdown]
-# ## Label Diagnostics
+# <a id="label-diagnostics"></a>
 #
-# The function below provides a reusable diagnostic template. Run it on any
-# label column to check distribution stability and class balance-the two
-# properties that determine whether a label is learnable.
+# ## 标签诊断
+#
+# 下方函数提供可复用的诊断模板。对任意标签列运行它，都可检查分布稳定性和类别均衡情况；这两项性质决定标签是否可学习。
 
 
 # %%
@@ -1501,22 +1469,22 @@ def label_diagnostics(
     title_prefix: str = "",
 ) -> None:
     """
-    Generate diagnostic plots for any label column.
+    为任意标签字段生成诊断图。
 
-    Works with both continuous (returns) and discrete (classification) labels.
+    同时支持连续收益率标签和离散分类标签。
     """
     labels = df[label_col].drop_nulls()
     n_unique = labels.n_unique()
-    is_discrete = n_unique <= 10  # Heuristic: discrete if few unique values
+    is_discrete = n_unique <= 10  # 启发式规则：唯一值较少时视为离散标签
 
     if is_discrete:
-        # Discrete label diagnostics
+        # 离散标签诊断
         print(f"\n{'=' * 60}")
         print(f"{title_prefix} Discrete Label Diagnostics")
         print(f"{'=' * 60}")
         print(f"Unique values: {labels.unique().sort().to_list()}")
 
-        # Exclude nulls from value counts
+        # 统计取值数量时排除空值
         df_non_null = df.drop_nulls(subset=[label_col])
         print("Value Counts:")
         display(df_non_null.group_by(label_col).len().sort(label_col))
@@ -1549,7 +1517,7 @@ def label_diagnostics(
             ),
         )
 
-        # Class balance over time
+        # 类别平衡随时间的变化
         if timestamp_col in df.columns:
             by_date = (
                 df.group_by([timestamp_col, label_col])
@@ -1557,7 +1525,7 @@ def label_diagnostics(
                 .pivot(on=label_col, index=timestamp_col, values="len")
                 .sort(timestamp_col)
             )
-            # Compute class proportions (robust to missing classes on a date)
+            # 计算类别占比，并处理某日期缺少特定类别的情况
             count_cols = [c for c in by_date.columns if c != timestamp_col]
             if count_cols:
                 by_date = by_date.with_columns([pl.col(c).fill_null(0) for c in count_cols])
@@ -1574,7 +1542,7 @@ def label_diagnostics(
                     ]
                 )
 
-            # Plot proportions
+            # 绘制类别占比
             fig = go.Figure()
             for col in by_date.columns:
                 if col.endswith("_pct"):
@@ -1608,7 +1576,7 @@ def label_diagnostics(
                 ),
             )
     else:
-        # Continuous label diagnostics
+        # 连续标签诊断
         print(f"\n{'=' * 60}")
         print(f"{title_prefix} Continuous Label Diagnostics")
         print(f"{'=' * 60}")
@@ -1632,7 +1600,7 @@ def label_diagnostics(
             ),
         )
 
-        # Time series if available
+        # 如果存在时间字段，则绘制时间序列
         if timestamp_col in df.columns:
             fig = px.line(
                 df.select([timestamp_col, label_col]).drop_nulls().to_pandas(),
@@ -1653,16 +1621,16 @@ def label_diagnostics(
             )
 
 
-# Example: run diagnostics on fixed horizon labels
+# 示例：对固定期限标签运行诊断
 label_diagnostics(labels_returns, fh_label_col, title_prefix=f"Fixed Horizon ({HORIZON}d)")
 
 # %% [markdown]
-# ## Label Method Comparison
+# <a id="label-method-comparison"></a>
 #
-# Continuous and discrete targets go on separate axes: they are different quantities and
-# putting them on one would be a category error. Within each figure the panels share their
-# axes, so a difference in spread is a difference in the labels rather than an artefact of
-# letting each panel pick its own range.
+# ## 标签方法比较
+#
+# 连续目标和离散目标使用不同坐标轴：二者是不同量纲，放在同一坐标轴上属于类别错误。每张图中的面板共用坐标轴，因此分布范围的差异来自标签
+# 本身，而不是各面板分别选择坐标范围造成的假象。
 
 # %%
 fig = make_subplots(
@@ -1721,14 +1689,10 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# On a shared axis the barriers stop looking like a variation on the forward return and
-# start looking like what they are: a target whose mass is pinned to two values a few
-# percent apart, with only the trades that reach the time barrier keeping a return of
-# their own.
-# Everything the fixed-horizon label says about the size of a move has been discarded, in
-# exchange for a statement about which of two thresholds arrived first. That is the right
-# trade when the strategy really does exit at those thresholds and the wrong one when the
-# model is meant to forecast magnitude.
+# 在同一坐标轴上，障碍标签不再像前瞻收益的变体，而显出其本来面目：大部分标签结果集中在两个相隔几个百分点的取值上，只有触及时间障碍的交易
+# 保留了自身的最终收益。
+# 固定期限标签所包含的变动幅度信息在此被舍弃，换来的是“哪个阈值先触发”的判断。如果策略确实会在这些阈值退出，这种取舍是合理的；若模型
+# 的目标是预测变动幅度，这种做法就不合适。
 
 # %%
 discrete_sets = [
@@ -1776,65 +1740,61 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The three targets disagree about what a positive month is. The fixed-horizon binary label
-# inherits the drift of the sample - over a decade in which SPY mostly rose, "up" is simply
-# more common - so a classifier that predicts the majority class scores well above half
-# without learning anything. Both barrier variants are near balanced instead, because the
-# stop is set tighter than the take-profit and is therefore hit more often; that balance is
-# a property of the barrier geometry, not evidence that the barrier label is more
-# informative. The ATR variant almost never reaches the time barrier, since barriers scaled
-# to recent volatility sit inside the range the price covers in twenty days.
+# 三种标签对“正收益月份”的定义并不一致。固定期限二元标签继承了样本的漂移：在 SPY 大多上涨的十年里，“上涨”本就更常见，因此只预测多数类
+# 的分类器也能在完全没有学习的情况下取得远高于 0.5 的得分。两种障碍标签则接近平衡，因为止损设得比止盈更近，因此更容易触发；这种平衡来自
+# 障碍的几何结构，并不说明障碍标签包含更多信息。ATR 版本几乎不会触及时间障碍，因为按近期波动率缩放的障碍位于价格 20 个交易日内的活动范围内。
 
 # %% [markdown]
-# ## Choosing a Method
+# <a id="choosing-a-method"></a>
 #
-# | Strategy Type | Recommended Method | Rationale |
+# ## 选择标签方法
+#
+# | 策略类型 | 推荐方法 | 理由 |
 # |--------------|-------------------|-----------|
-# | Factor timing (monthly) | Fixed horizon | Simple, stationary targets |
-# | Stat arb (intraday) | Fixed horizon binary | Speed matters |
-# | Cross-sectional ranking | **Cross-sectional percentile** | Stable class balance |
-# | Active trading | Triple barrier (ATR) | Matches trade mechanics |
-# | Trend following | Trend scanning, sign only | Adaptive horizon; ignore its t-statistic |
+# | 因子择时（月度） | 固定期限 | 目标简单且平稳 |
+# | 统计套利（日内） | 固定期限二元标签 | 速度至关重要 |
+# | 横截面排序 | **横截面分位数** | 类别比例稳定 |
+# | 主动交易 | 三重障碍（ATR） | 与交易机制相符 |
+# | 趋势跟踪 | 趋势扫描，仅使用符号 | 期限自适应；忽略其 t 统计量 |
 #
-# **Key Considerations**:
+# **主要考虑因素**：
 #
-# 1. **Anchor alignment**: Match label computation to execution timing
-# 2. **Cross-sectional vs time-series**: Most equity/ETF strategies need cross-sectional
-# 3. **Path-dependence**: Use triple-barrier when stop losses are part of the strategy
-# 4. **Bar resolution**: Give the barrier engine `high_col`, `low_col` and `open_col` in
-#    production; a close-only test books every exit at the barrier price
-# 5. **Volatility adaptation**: ATR-based barriers for changing market conditions
+# 1. **锚点对齐**：标签计算时点应与执行时点一致。
+# 2. **横截面与时间序列**：多数股票和 ETF 策略需要横截面标签。
+# 3. **路径依赖**：策略包含止损时使用三重障碍法。
+# 4. **K 线分辨率**：生产环境应向障碍引擎提供 `high_col`、`low_col` 和 `open_col`；仅用收盘价的测试会把每次退出都记在障碍价格上。
+# 5. **波动率适应**：市场条件变化时采用基于 ATR 的障碍。
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# ### Key Takeaways
+# ## 总结
 #
-# 1. **Fixed horizon** for simple regression and classification targets.
-# 2. **Rolling percentile** thresholds adapt to the recent return distribution, which moves
-#    with trailing volatility and with trailing drift together.
-# 3. **Cross-sectional percentile** fixes the class balance by construction and pushes all
-#    the variation into the cut point, where it is easy to stop looking at it.
-# 4. **Triple barrier** describes the trade, not the market. A trade that touches a
-#    barrier is booked at that barrier, so most of the target lands on one of two values;
-#    only the minority that run to the time barrier carry a terminal return. Either way
-#    the rest of the path is discarded.
-# 5. **Trend scanning** gives a useful adaptive horizon and a sign. Its t-statistic is a
-#    regression on price levels and rejects at almost any threshold under its own null.
-# 6. **Anchor alignment** nets to zero on average and changes every individual label.
-# 7. **Overlapping labels** cut the effective sample size by roughly the horizon; sample
-#    weights and the sequential bootstrap tilt against the overlap without removing it.
+# <a id="key-takeaways"></a>
 #
-# ### Production Usage
+# ### 要点
 #
-# Each case study computes its labels in its own `02_labels` notebook, which reads the
-# horizon and the label set from that case study's `config/setup.yaml` rather than from
-# constants typed into a cell. `utils.artifact_specs.resolve_label_horizon` is the accessor.
+# 1. **固定期限**适用于简单的回归和分类目标。
+# 2. **滚动分位数**阈值会适应近期收益分布；该分布同时随历史窗口内的波动率和漂移变化。
+# 3. **横截面分位数**通过构造固定类别比例，将变化集中到切分点上；因此切分点本身容易被忽略。
+# 4. **三重障碍**描述交易而非市场。交易触及障碍后按障碍价格成交，因此大多数目标集中在两个取值上；只有少数触及时间障碍的交易保留最终收益，
+#    其余路径都会被舍弃。
+# 5. **趋势扫描**提供有用的自适应期限和方向符号。其 t 统计量来自对价格水平的回归，即使在自身原假设下也几乎会在任意阈值被判为显著。
+# 6. **锚点对齐**的平均影响为零，却会改变每一个单独标签。
+# 7. **标签重叠**会使有效样本量大约按标签期限缩减；样本权重和序贯自助法会降低重叠影响，但不会消除重叠。
 #
-# ### References
+# <a id="production-usage"></a>
+#
+# ### 生产环境用法
+#
+# 每个案例研究都在自己的 `02_labels` notebook 中计算标签，从该案例的 `config/setup.yaml` 读取期限和标签集合，而不是使用写在单元格中的常量。
+# 读取期限的函数是 `utils.artifact_specs.resolve_label_horizon`。
+#
+# <a id="references"></a>
+#
+# ### 参考文献
 #
 # - Lopez de Prado, M. (2018). *Advances in Financial Machine Learning*. Wiley.
-#   - Chapter 3: Labeling (Triple-Barrier, Meta-Labeling)
-#   - Chapter 4: Sample Weights (Uniqueness)
-# - See [`04_maximum_favorable_adverse_excursion`](04_maximum_favorable_adverse_excursion.ipynb)
-#   for empirical barrier calibration
+#   - 第 3 章：标签方法（三重障碍、Meta-Labeling）
+#   - 第 4 章：样本权重（唯一性）
+# - 经验性障碍校准见 [`04_maximum_favorable_adverse_excursion`](04_maximum_favorable_adverse_excursion.ipynb)

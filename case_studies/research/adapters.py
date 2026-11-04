@@ -53,9 +53,8 @@ def registered_adapters(kind: str) -> tuple[AdapterBinding, ...]:
 
 for _name, _module in {
     "deep_learning": "case_studies.utils.deep_learning",
-    # Registered so the holdout path refuses for the ensemble by name rather than as an
-    # unsupported adapter. The module implements `rekey_holdout_spec` only, because an
-    # ensemble is not fitted and the other hooks describe a fit.
+    # 注册此适配器后，holdout 流程会按名称拒绝 ensemble，而不会将其视为不受支持的适配器。
+    # 该模块只实现 `rekey_holdout_spec`，因为 ensemble 不经过拟合；其他钩子描述的都是拟合过程。
     "ensemble": "case_studies.utils.ensemble",
     "gbm": "case_studies.utils.gbm",
     "latent_factors": "case_studies.utils.latent_factors",

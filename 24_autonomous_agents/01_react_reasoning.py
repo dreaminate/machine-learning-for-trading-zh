@@ -14,34 +14,30 @@
 # ---
 
 # %% [markdown]
-# # LLM Providers and the ReAct Loop
+# <a id="llm-providers-and-the-react-loop"></a>
 #
-# **Docker image**: `ml4t`
+# # LLM 提供方与 ReAct 循环
 #
-# A **forecasting agent** answers a question by choosing what to look up, reading what comes
-# back, and then committing to a number. That is a different shape of program from the models
-# in earlier chapters, which are handed a prepared feature matrix and produce a prediction from
-# it. This notebook builds the smallest useful version: a loop that alternates between
-# reasoning about what it still needs and acting to get it, backed by a language model that can
-# be swapped without touching the loop.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Call any of five language-model backends through one two-method interface, so the same
-#   agent code runs against a free local model or a commercial API
-# - Write a loop that alternates reasoning and tool calls (the **ReAct** pattern) and stops
-#   either on a forecast or on a step budget you set
-# - Validate a model's reply against a declared action schema before acting on it, and return
-#   a malformed reply to the model for correction
-# - Read a saved run record to see which searches were issued, what came back, and what the
-#   loop did with each result
+# **预测智能体**通过决定要查询什么、阅读返回结果并最终给出数值来回答问题。这与前面章节中的
+# 模型属于不同的程序形态：后者接收准备好的特征矩阵，并据此生成预测。本 Notebook 构建一个
+# 最小但实用的版本：循环交替执行推理（判断还缺少什么）和行动（获取所需信息），并由可随时替换、
+# 而无需改动循环的语言模型提供支持。
 #
-# **Book Reference**: Chapter 24, Sections 24.1-24.2 (From Prediction Functions to Agentic
-# Workflows; Cognitive Architectures)
+# **学习目标**：
+# - 通过包含两个方法的统一接口调用五种语言模型后端，使相同的智能体代码既能使用免费的本地模型，
+#   也能使用商业 API。
+# - 编写交替进行推理和工具调用的循环（**ReAct** 模式），并使其在生成预测或达到设定的步数预算时停止。
+# - 根据声明的动作模式验证模型回复后再执行，并将格式错误的回复交还模型修正。
+# - 阅读已保存的运行记录，查看发起了哪些搜索、返回了什么结果，以及循环如何处理每项结果。
 #
-# **Prerequisites**: None. This is the first notebook in the Chapter 24 workshop.
+# **书中对应内容**：第 24 章第 24.1–24.2 节（从预测函数到智能体工作流；认知架构）
+#
+# **前置条件**：无。这是第 24 章实践部分的第一个 Notebook。
 
 # %%
-"""LLM Providers and the ReAct Loop - multi-provider agent reasoning."""
+"""LLM 提供方与 ReAct 循环：支持多提供方的智能体推理。"""
 
 import sys
 
@@ -60,41 +56,36 @@ from agent_schemas import AgentForecastArtifact, AgentTrace, ForecastQuestion
 from agent_tools import ToolExecutor, create_search_client, format_search_results
 
 # %% tags=["parameters"]
-# RUN_LIVE=False (the default) replays a pinned claude-sonnet + Tavily run: the
-# notebook reloads the saved trace named below, makes no API calls, and
-# reproduces the captured ReAct session, so the outputs are stable and match the
-# narrative. Set RUN_LIVE=True (with LLM_PROVIDER + LLM_API_KEY + TAVILY_API_KEY in .env) to
-# fetch a fresh live question and run the agent against it; that path makes real
-# calls and is not reproducible.
+# 默认的 RUN_LIVE=False 会重放一个固定的 claude-sonnet + Tavily 运行记录：Notebook 重新加载
+# 下方命名的已保存轨迹，不发起 API 调用，并复现捕获的 ReAct 会话，因此输出稳定且与说明一致。若要
+# 获取新的实时问题并让智能体回答，请将 RUN_LIVE 设为 True（并在 .env 中设置 LLM_PROVIDER、
+# LLM_API_KEY 和 TAVILY_API_KEY）；该路径会发起真实调用，无法复现。
 RUN_LIVE = False
 PINNED_TRACE = "01_react_reasoning_20260615T191047Z_04eb6e7c603d.json"
 
-LLM_PROVIDER = ""  # Blank reads .env; "mock" selects a synthetic fixture
+LLM_PROVIDER = ""  # 留空时读取 .env；设为 "mock" 时选择合成夹具
 MAX_STEPS = 6
 
 # %% [markdown]
-# ## The LLM Provider Protocol
+# <a id="the-llm-provider-protocol"></a>
 #
-# Every notebook in this chapter reaches its language model through the same `LLMClient`
-# **protocol**: a pair of method signatures that any provider class must offer, with no shared
-# base class and no vendor SDK visible to the caller.
+# ## LLM 提供方协议
 #
-# - `complete(messages) → str` returns the reply text
-# - `complete_with_usage(messages) → (str, TokenUsage)` returns the text and the prompt and
-#   completion token counts, which is what makes a run's cost measurable
+# 本章的每个 Notebook 都通过相同的 `LLMClient` **协议**访问语言模型：任何提供方类都必须实现
+# 一对方法签名，不依赖共用基类，也不会让调用者接触供应商 SDK。
 #
-# Two methods is a deliberate floor. Everything a provider offers beyond them, such as
-# streaming, native tool calling or thinking budgets, varies across vendors, and an agent that
-# reaches for any of it is an agent that can no longer be moved.
+# - `complete(messages) → str` 返回回复文本。
+# - `complete_with_usage(messages) → (str, TokenUsage)` 返回文本及提示词和生成部分的 token
+#   数量，据此可以衡量一次运行的成本。
 #
-# The cell below sends one arithmetic question. Its answer is worthless; what it establishes is
-# that a client was constructed, a key was accepted, and a reply came back, before the loop
-# starts spending money on real prompts. On the replay path there is no client, so the reply
-# comes out of the saved record.
+# 这两个方法构成了有意设定的最小接口。提供方的其他能力，例如流式输出、原生工具调用或推理预算，
+# 在不同供应商之间各不相同；如果智能体依赖其中任何一项，就无法再轻易切换提供方。
+#
+# 下方单元会发送一道算术题。答案本身没有价值；它只是用来确认客户端已创建、密钥已被接受且收到
+# 了回复，然后循环才会开始为真实提示词付费。重放路径不会创建客户端，因此回复来自已保存的记录。
 
 # %% [markdown]
-# **Optional dependencies** (for a real LLM and web search - the chapter runs in
-# offline replay mode without them):
+# **可选依赖**（用于真实 LLM 和网页搜索；本章无需这些依赖也可以离线重放）：
 #
 # ```bash
 # uv pip install anthropic openai httpx        # cloud providers
@@ -102,17 +93,16 @@ MAX_STEPS = 6
 # #   ollama serve && ollama pull qwen3:8b
 # ```
 #
-# Then set your provider in the repo-root `.env` (copy it first:
-# `cp .env.example .env`). You set three things - **never a base URL**:
+# 然后在仓库根目录的 `.env` 中设置提供方（先复制配置文件：`cp .env.example .env`）。需要设置
+# 以下三项——**不要设置 base URL**：
 #
 # - `LLM_PROVIDER` - `deepseek` | `openrouter` | `openai` | `anthropic` | `google` | `ollama` | `mock`
-# - `LLM_API_KEY` - your key for that provider
-# - `LLM_MODEL` - *optional*; blank uses the provider default
-# - `TAVILY_API_KEY` - web search ([tavily.com](https://tavily.com))
+# - `LLM_API_KEY` - 该提供方的密钥
+# - `LLM_MODEL` - *可选*；留空时使用提供方默认模型
+# - `TAVILY_API_KEY` - 网页搜索（[tavily.com](https://tavily.com)）
 #
-# Live mode auto-loads `.env`. Missing live credentials raise an explicit error;
-# select `mock` only for a labeled synthetic test fixture. Run `uv run python check_env.py` to confirm which
-# model will be used.
+# 实时模式会自动加载 `.env`。若缺少实时凭据，会明确报错；只有用于带标签的合成测试夹具时才选择
+# `mock`。运行 `uv run python check_env.py` 可确认将使用哪个模型。
 
 # %%
 if RUN_LIVE:
@@ -122,8 +112,7 @@ if RUN_LIVE:
         [ChatMessage(role="user", content="What is 2 + 2? Reply with just the number.")]
     )
 else:
-    # Replay: reload the pinned trace; the provider name and warm-up response
-    # come from the saved run, and no live client is created.
+    # 重放：重新加载固定轨迹；提供方名称和预热回复来自已保存的运行记录，不会创建实时客户端。
     pinned_run = RunTrace.load(TRACES_DIR / PINNED_TRACE)
     llm = None
     provider_name = pinned_run.provider
@@ -134,18 +123,17 @@ print(f"Provider: {provider_name}")
 print(f"Response: {response[:200]}")
 
 # %% [markdown]
-# ## The Forecasting Question
+# <a id="the-forecasting-question"></a>
 #
-# The agent is pointed at a **prediction market** question: a contract that pays out if a
-# stated event happens by a stated date, so its price is the market's probability that it will.
-# Polymarket publishes these openly, and an unresolved one is useful here for a reason that
-# matters when evaluating any language model on forecasting. A question whose answer is already
-# in the model's training data tests recall, not forecasting. An open question does not exist in
-# the training data at all, so the only way to say anything about it is to go and look.
+# ## 预测问题
 #
-# On the replay path the question comes out of the saved record. On the live path
-# `get_live_question` calls the Polymarket API and falls back to a fixed demonstration question
-# when that call fails, so the notebook still runs with no network.
+# 智能体面对的是一个**预测市场**问题：若某项事件在指定日期前发生，合约就会兑付，因此合约价格
+# 代表市场认为事件会发生的概率。Polymarket 会公开这些问题；这里使用尚未解决的问题很有帮助，
+# 因为它关系到如何评估语言模型的预测能力。如果问题答案已包含在模型训练数据中，测试的就是回忆能力，
+# 而不是预测能力。开放问题根本不在训练数据中，若要对此作出判断，唯一办法就是去搜集信息。
+#
+# 重放路径中的问题来自已保存的记录。实时路径会由 `get_live_question` 调用 Polymarket API；
+# 若调用失败，则回退到固定的演示问题，因此即使没有网络，Notebook 仍可运行。
 
 # %%
 question = get_live_question() if RUN_LIVE else pinned_run.question_obj()
@@ -160,18 +148,18 @@ else:
     print("Status:   OPEN (unresolved)")
 
 # %% [markdown]
-# ## Building the ReAct Agent
+# <a id="building-the-react-agent"></a>
 #
-# The ReAct pattern interleaves **reasoning** (thinking about what to do) with **action**
-# (calling tools) in a loop. The agent here has exactly two actions:
+# ## 构建 ReAct 智能体
 #
-# - `{"action": "search", "query": "..."}`: search the web for evidence
-# - `{"action": "forecast", "p_yes": 0.XX, "rationale": "..."}`: produce a probability
+# ReAct 模式在循环中交替执行**推理**（思考接下来该做什么）和**行动**（调用工具）。这里的智能体
+# 恰好有两种动作：
 #
-# The prompts appear in full below rather than hidden behind a helper, because what the model
-# is told is as much a part of this program as the loop that calls it. The same two-action
-# schema is used by the AIA Forecaster (Alur et al., 2025), the system the rest of this chapter
-# reconstructs.
+# - `{"action": "search", "query": "..."}`：搜索网页证据。
+# - `{"action": "forecast", "p_yes": 0.XX, "rationale": "..."}`：给出概率。
+#
+# 下方会完整展示提示词，而不是将其隐藏在辅助函数中，因为告知模型的内容与调用模型的循环同样属于
+# 程序的一部分。本章其余部分重建的系统 AIA Forecaster（Alur 等人，2025）也采用相同的双动作模式。
 
 # %%
 SYSTEM_PROMPT = """\
@@ -188,15 +176,16 @@ SYSTEM_PROMPT += (
 )
 
 # %% [markdown]
-# ### Step prompt
+# <a id="step-prompt"></a>
 #
-# The step prompt provides the question, optional market context, and the action
-# schema. The agent must output exactly one JSON action per step.
+# ### 步骤提示词
+#
+# 步骤提示词包含问题、可选的市场背景和动作模式。智能体每一步必须恰好输出一个 JSON 动作。
 
 
 # %%
 def build_step_prompt(q: ForecastQuestion, market_price: float | None = None) -> str:
-    """Format the step prompt with question context."""
+    """将问题上下文格式化为步骤提示词。"""
     prompt = f"QUESTION:\n{q.question}\n\n"
     if q.description:
         prompt += f"MARKET CONTEXT:\n{q.description}\n\n"
@@ -218,13 +207,13 @@ def build_step_prompt(q: ForecastQuestion, market_price: float | None = None) ->
 
 
 # %% [markdown]
-# ### Session setup
+# <a id="session-setup"></a>
 #
-# A session opens with three pieces of state. The **cutoff date** is the last date the search
-# tool may return documents from, which is what keeps an agent forecasting a past question from
-# reading the answer. The tool executor holds the search client and is the only route the loop
-# has to the outside world. The message list starts with the system prompt and the first step
-# prompt, and grows by two entries per turn: what the model said, and what the tool returned.
+# ### 会话设置
+#
+# 会话开始时有三项状态。**截止日期**是搜索工具可以返回文档的最晚日期，这可以防止智能体预测
+# 过去的问题时读到答案。工具执行器持有搜索客户端，是循环访问外部世界的唯一通道。消息列表从系统
+# 提示词和第一条步骤提示词开始，每轮增加两项：模型的回复以及工具的返回结果。
 
 
 # %%
@@ -233,7 +222,7 @@ def _init_react_session(
     search_client,
     market_price: float | None,
 ) -> tuple[date | None, ToolExecutor, list[ChatMessage]]:
-    """Build the cutoff date, tool executor, and initial messages for a ReAct run."""
+    """为一次 ReAct 运行构造截止日期、工具执行器和初始消息。"""
     cutoff = date.fromisoformat(question.cutoff_date) if question.cutoff_date else None
     executor = ToolExecutor(search=search_client)
     messages = [
@@ -244,14 +233,13 @@ def _init_react_session(
 
 
 # %% [markdown]
-# ### The ReAct loop
+# <a id="the-react-loop"></a>
 #
-# Each iteration: the LLM decides what to do (search or forecast), we
-# execute it, and feed the observation back. The loop terminates when the
-# agent issues a `forecast` action or hits the step limit. The `p_yes`
-# value must be a finite number in [0, 1], with a rationale identifying
-# retained evidence. Invalid or unsupported output is rejected. The budget
-# can end with abstention rather than a probability.
+# ### ReAct 循环
+#
+# 每次迭代中，LLM 决定要做什么（搜索或预测），我们执行该动作，再将观察结果反馈给模型。智能体
+# 发出 `forecast` 动作或达到步数上限时，循环终止。`p_yes` 必须是 [0, 1] 范围内的有限数值，并附有
+# 指明保留证据的理由。无效或缺乏支持的输出会被拒绝。预算耗尽时可以弃答，而不必强行给出概率。
 
 
 # %%
@@ -330,24 +318,22 @@ def run_react_agent(
 
 
 # %% [markdown]
-# ## Running the Agent
+# <a id="running-the-agent"></a>
 #
-# The agent chooses each turn: search again, or commit to a probability. What follows is the
-# recorded session, one line per turn.
+# ## 运行智能体
 #
-# On the default replay path the run does not reach a forecast. The model kept searching for
-# evidence that the 2026 rate path had already been settled, found reporting that argued both
-# ways, and used every turn doing so. That is the ordinary failure of an agent under a budget,
-# and it is why `run_react_agent` returns an explicit no-answer value instead of a probability:
-# a caller that reads that value as a forecast would record a confident coin-flip where the
-# agent said nothing. The mock run at the end of the notebook takes the other branch and
-# commits.
+# 智能体每轮都会选择继续搜索，或给出一个概率。下方按每轮一行展示记录的会话。
+#
+# 默认重放路径中的运行没有生成预测。模型不断搜索有关 2026 年利率路径是否已经确定的证据，找到
+# 了支持相反观点的报道，并耗尽了所有轮次。这是智能体在预算限制下常见的失败，因此
+# `run_react_agent` 会返回明确的无答案值，而非概率：若调用方把该值当作预测，就会将智能体未作
+# 判断的情况记录成自信的五五开。本 Notebook 末尾的模拟客户端则走另一条路径并给出预测。
 
 # %%
 if RUN_LIVE:
     search_client = create_search_client()
     search_name = type(search_client).__name__
-    # Wrap the client so every prompt/response is captured for the run trace.
+    # 包装客户端，以便将每条提示词和回复都记录到运行轨迹中。
     tracer = trace_llm(llm, label="react_agent")
     print(f"Search: {search_name}\n")
     print(f"Question: {question.question}\n")
@@ -355,8 +341,7 @@ if RUN_LIVE:
         tracer, search_client, question, max_steps=MAX_STEPS
     )
 else:
-    # Replay: rehydrate the pinned agent and reconstruct the step-by-step log
-    # that run_react_agent prints during a live run.
+    # 重放：恢复固定的智能体记录，并重建实时运行时 run_react_agent 逐步打印的日志。
     artifact = pinned_run.agent_artifacts()[0]
     p_yes, rationale, traces, tokens = (
         artifact.p_yes,
@@ -383,11 +368,12 @@ print(f"Rationale: {rationale}")
 print(f"Tokens: {tokens.total_tokens:,}")
 
 # %% [markdown]
-# ## Inspecting the Execution Trace
+# <a id="inspecting-the-execution-trace"></a>
 #
-# Every step is captured as an `AgentTrace`. This is critical for **auditability**:
-# in production, you need to know which queries were issued, what results came back,
-# and how the LLM arrived at its forecast.
+# ## 检查执行轨迹
+#
+# 每一步都会记录为 `AgentTrace`。这对于**可审计性**至关重要：在生产环境中，需要知道发出了哪些
+# 查询、返回了什么结果，以及 LLM 如何得出预测。
 
 # %%
 print(f"Total steps: {len(traces)}")
@@ -404,14 +390,14 @@ for t in traces:
     print()
 
 # %% [markdown]
-# ## Persisting the Run
+# <a id="persisting-the-run"></a>
 #
-# A live run depends on three things that will not exist tomorrow: an open market question, the
-# documents a search API returned that day, and a specific model version. Writing the question,
-# the agent's steps, and the full prompt-and-reply conversation into one JSON file under
-# `forecast_traces/` fixes all three. That file is what `RUN_LIVE = False` reads, which is why
-# the printed session above is the same for every reader regardless of which provider or search
-# backend they have configured, and why a run can be re-examined months later.
+# ## 持久化运行记录
+#
+# 实时运行依赖三项明天可能不复存在的内容：尚未解决的市场问题、搜索 API 当天返回的文档，以及
+# 特定版本的模型。将问题、智能体步骤和完整提示词—回复对话写入 `forecast_traces/` 下的同一个
+# JSON 文件，就能固定这三项内容。`RUN_LIVE = False` 时会读取该文件，因此无论读者配置了哪个
+# 提供方或搜索后端，上方打印的会话都相同；数月后也可以重新检查这次运行。
 
 # %%
 if RUN_LIVE:
@@ -451,33 +437,30 @@ else:
     )
 
 # %% [markdown]
-# ## Swapping the Backend
+# <a id="swapping-the-backend"></a>
 #
-# Nothing in `run_react_agent` names a provider. It calls `complete_with_usage` on whatever
-# object it was handed, so any class satisfying the two-method protocol can be substituted:
-# `MockLLMClient` here, a local Ollama model, or a commercial API. The cell below runs the same
-# loop against the mock client, whose replies are canned, and gives it three turns rather than
-# five because the mock searches once and then commits.
+# ## 更换后端
 #
-# On the live path, `create_llm_client("")` picks the first provider whose key is present, and
-# reading `LLM_PROVIDER` from the environment overrides that. So a continuous-integration run
-# forces deterministic replies without editing the notebook:
+# `run_react_agent` 中没有指定任何提供方。它会对传入的对象调用 `complete_with_usage`，因此
+# 任何满足双方法协议的类都可以替换进来：这里使用 `MockLLMClient`，也可以使用本地 Ollama 模型或
+# 商业 API。下方单元用回复预设好的模拟客户端运行相同循环；它只运行三轮，而非五轮，因为模拟客户
+# 端搜索一次后就会给出预测。
+#
+# 在实时路径中，`create_llm_client("")` 会选择首个已配置密钥的提供方；若环境中设置了
+# `LLM_PROVIDER`，则以该值为准。因此，持续集成运行无需编辑 Notebook 就可以强制使用确定性回复：
 #
 # ```bash
 # LLM_PROVIDER=mock uv run python 24_autonomous_agents/01_react_reasoning.py
 # ```
 #
-# That variable only takes effect when `RUN_LIVE = True`; on the replay path no client is
-# constructed at all.
+# 只有在 `RUN_LIVE = True` 时该变量才生效；重放路径根本不会创建客户端。
 
 # %% [markdown]
-# The June capture retains actual searches and model messages. It predates the new
-# acceptance check; inspect its rationale and sources rather than assuming a
-# validated status. The current loop rejects malformed or unsupported probabilities
-# and permits one final synthesis turn only when evidence was retained. It can
-# abstain. A citation makes support inspectable, not automatically correct.
+# 六月捕获记录保留了真实搜索和模型消息。它早于新的接受检查；请检查其理由和来源，不要假设它已经
+# 通过验证。当前循环会拒绝格式错误或缺乏支持的概率；只有保留了证据时，才允许再进行一次最终综合。
+# 智能体可以弃答。有引用使依据可供检查，但不意味着内容自动正确。
 #
-# The mock example below is an explicitly synthetic flow test, not a model evaluation.
+# 下方的模拟示例明确是合成流程测试，不是模型评估。
 
 # %%
 mock_llm = MockLLMClient()
@@ -491,29 +474,25 @@ print(f"Mock tokens: {mock_tokens.total_tokens:,}")
 print(f"Synthetic p(YES): {p_mock}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **One interface, any backend.** An agent that calls `complete_with_usage` and nothing else
-#    can be moved between a free local model and a commercial API without an edit. Write the
-#    loop against the protocol, not against a vendor's SDK.
-# 2. **A small action space is what makes a loop auditable.** With two actions, every turn is
-#    either a query you can re-issue or a probability you can score. Adding actions adds ways
-#    for a run to go wrong that the record cannot explain.
-# 3. **Model output is untrusted input.** Parse it against the declared schema, and hand a
-#    malformed reply back for correction rather than letting it reach a tool.
-# 4. **A budget needs a distinguishable exhaustion value.** A loop that returns a probability on
-#    both success and failure gives the caller no way to tell a judgement from a timeout. Return
-#    a value the caller must branch on, and say so in the type or the record.
-# 5. **Record the conversation, not just the answer.** Prompts, replies and tool results in one
-#    file are what make a run reproducible after the market has closed and the model has been
-#    retired.
+# ## 要点总结
 #
-# **Known limitations of what is built here.** The loop keeps every message in the context
-# window, so a long session eventually exceeds it and there is no summarisation or eviction. The
-# search results carry no publication dates, so a run cannot be shown to be free of hindsight.
-# There is one agent and one sample, so the probability has no dispersion around it. And nothing
-# scores the forecast: an agent is only as good as the record of how its past probabilities
-# resolved, which needs resolved questions and a proper scoring rule.
+# 1. **一个接口适配任意后端。** 只调用 `complete_with_usage` 的智能体无需修改即可在免费本地模型
+#    和商业 API 之间切换。应按协议编写循环，而非依赖某家供应商的 SDK。
+# 2. **动作空间小，循环才可审计。** 只有两个动作时，每轮不是可重新发起的查询，就是可评分的
+#    概率。增加动作，也会增加运行中可能出错但记录无法解释的情况。
+# 3. **模型输出是不可信输入。** 应根据声明的模式解析输出，并将格式错误的回复交还模型修正，
+#    而不是直接交给工具。
+# 4. **预算耗尽必须有可区分的返回值。** 若循环在成功和失败时都返回概率，调用方就无法区分判断
+#    结果和超时。应返回一个调用方必须分支处理的值，并在类型或记录中说明。
+# 5. **记录完整对话，而不只是答案。** 将提示词、回复和工具结果放在同一文件中，才能在市场问题
+#    结束、模型退役之后复现运行。
 #
-# **Next**: [`02_tool_contracts`](02_tool_contracts.ipynb) gives the search tool a typed
-# contract, a publication-date filter, and a source policy.
+# **当前实现的已知局限。** 循环会将所有消息保留在上下文窗口中，因此长会话最终会超出窗口，且没有
+# 摘要或淘汰机制。搜索结果没有发布日期，因此无法证明运行没有使用事后信息。这里只有一个智能体和
+# 一个样本，概率周围没有离散度信息。此外，本实现不会给预测评分：智能体的能力取决于其历史概率
+# 最终如何兑现，这需要已解决的问题和适当的评分规则。
+#
+# **下一步**：[`02_tool_contracts`](02_tool_contracts.ipynb) 为搜索工具增加类型化契约、
+# 发布日期筛选和来源政策。

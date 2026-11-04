@@ -14,48 +14,57 @@
 # ---
 
 # %% [markdown]
-# # Data Management: From Download to Production Pipeline
+# <a id="data-management-from-download-to-production-pipeline"></a>
 #
-# **Docker image**: `ml4t`
+# # 数据管理：从下载到生产流程
 #
-# **Chapter 2: The Financial Data Universe**
+# **Docker 镜像**：`ml4t`
 #
-# Previous notebooks fetched and validated data. This notebook shows how to
-# **manage** it at scale using ml4t-data's production features:
+# **第 2 章：金融数据宇宙**
 #
-# - **DataManager**: Unified entry point for fetching, storing, and updating
-# - **Universe**: Predefined symbol lists (S&P 500, NASDAQ 100, etc.)
-# - **HiveStorage**: Partitioned Parquet for fast queries and incremental writes
-# - **Incremental Updates**: Keep data fresh without re-downloading history
-# - **CLI**: Command-line interface for scripted workflows
+# 前面的 notebook 已完成数据获取与验证。本 notebook 介绍如何使用 `ml4t-data` 的生产功能
+# 对数据进行规模化**管理**：
 #
-# ## Learning Objectives
+# - **DataManager**：获取、存储和更新的统一入口；
+# - **Universe**：预定义证券代码列表，例如 S&P 500、NASDAQ 100；
+# - **HiveStorage**：使用分区 Parquet 支持快速查询和增量写入；
+# - **增量更新**：无需重新下载全部历史即可保持数据新鲜；
+# - **CLI**：用于脚本化流程的命令行接口。
 #
-# By completing this notebook, you will:
-# 1. Use `DataManager` as a single entry point for all data operations
-# 2. Load predefined universes with the `Universe` class
-# 3. Store and query data with Hive-partitioned Parquet
-# 4. Perform incremental updates and detect gaps
-# 5. Use the `ml4t-data` CLI for scripted workflows
+# <a id="learning-objectives"></a>
 #
-# ## Why This Matters
+# ## 学习目标
 #
-# A one-time download is fine for a tutorial. A trading system needs:
-# - **Daily updates** that only fetch new data (10x faster than full refresh)
-# - **Partitioned storage** that supports fast date-range queries
-# - **Gap detection** to ensure completeness before backtesting
-# - **Metadata tracking** so you know what you have and when it was updated
+# 完成本 notebook 后，你将能够：
+# 1. 使用 `DataManager` 作为全部数据操作的统一入口；
+# 2. 使用 `Universe` 类读取预定义股票池；
+# 3. 使用 Hive 分区 Parquet 存储和查询数据；
+# 4. 执行增量更新并检测缺口；
+# 5. 使用 `ml4t-data` CLI 构造脚本化流程。
 #
-# > **ml4t-data docs**: See the [Incremental Updates Guide](https://ml4trading.io/docs/data/user-guide/incremental-updates/)
-# > and [Storage Guide](https://ml4trading.io/docs/data/user-guide/storage/) for full reference.
+# <a id="why-this-matters"></a>
 #
-# **Prerequisites**: ml4t-data installed; live network access for Yahoo Finance.
+# ## 为什么需要数据管理层
+#
+# 教学示例可以只下载一次，但交易系统需要：
+# - **每日更新**：只获取新增数据，速度可达到全量刷新的约 10 倍；
+# - **分区存储**：支持快速日期范围查询；
+# - **缺口检测**：在回测前确认数据完整；
+# - **元数据跟踪**：明确已有数据及其更新时间。
+#
+# > **ml4t-data 文档**：完整参考见
+# > [增量更新指南](https://ml4trading.io/docs/data/user-guide/incremental-updates/)
+# > 与[存储指南](https://ml4trading.io/docs/data/user-guide/storage/)。
+#
+# **前置条件**：已安装 `ml4t-data`，并可联网访问 Yahoo Finance。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境设置
 
 # %%
-"""Data Management — DataManager, Universe, HiveStorage, and incremental updates."""
+"""数据管理：DataManager、Universe、HiveStorage 与增量更新。"""
 
 import logging
 import shutil
@@ -66,14 +75,13 @@ import plotly.graph_objects as go
 import polars as pl
 import structlog
 
-# ml4t-data emits structured debug logs on every fetch/store; route them
-# through stdlib logging at WARNING so the notebook output stays focused on
-# the demonstration.
+# `ml4t-data` 在每次读取和存储时输出结构化 debug 日志。通过标准库 logging 将级别设为
+# WARNING，使 notebook 输出聚焦于示例结果。
 structlog.configure(
     wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING),
 )
 
-# ml4t-data core imports
+# 导入 `ml4t-data` 核心组件
 from ml4t.data import DataManager
 from ml4t.data.storage import HiveStorage
 from ml4t.data.storage.backend import StorageConfig
@@ -85,15 +93,14 @@ from utils.style import COLORS, show_plotly_with_alt
 
 
 def _rel(path):
-    """Repo-relative display path (keeps absolute machine paths out of outputs)."""
+    """相对于仓库的显示路径，避免在输出中出现机器的绝对路径。"""
     try:
         return path.relative_to(REPO_ROOT)
     except ValueError:
         return path
 
 
-# Working directory for this notebook's storage examples. Wipe any artifacts
-# from a previous run so the demo is fully reproducible.
+# 本 notebook 存储示例的工作目录。运行前清理上次生成的内容，保证示例完全可复现。
 STORAGE_DIR = get_output_dir(2, "data_management")
 if STORAGE_DIR.exists():
     shutil.rmtree(STORAGE_DIR)
@@ -103,12 +110,12 @@ print(f"Storage directory: {_rel(STORAGE_DIR)}")
 
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# The demo universe, its window and the batch worker count are the three things a CI run
-# would want to narrow, so they are declared rather than written into the call that uses
-# them. `REBASE_LEVEL` is the value each series is rebased to in the figure below, and it
-# appears in the axis label as well as the arithmetic.
+# ### 已声明参数
+#
+# CI 运行时可能需要缩小示例资产池、时间窗口或批处理工作线程数，因此这些参数会单独声明，而不是直接写进调用语句。
+# `REBASE_LEVEL` 是下方图表中各序列重新定基后的数值，既用于计算，也会显示在坐标轴标签中。
 
 # %% tags=["parameters"]
 ETF_SYMBOLS = ["SPY", "QQQ", "IWM", "TLT", "GLD"]
@@ -117,11 +124,10 @@ DEMO_END = "2024-12-31"
 DEMO_PROVIDER = "yahoo"
 MAX_WORKERS = 4
 STORAGE_SYMBOLS = ["AAPL", "MSFT", "GOOGL"]
-DEMO_SYMBOL = STORAGE_SYMBOLS[0]  # the symbol the partition walkthrough follows
+DEMO_SYMBOL = STORAGE_SYMBOLS[0]  # 用于演示分区存储的代码
 STORAGE_START = "2023-01-01"
 STORAGE_END = "2024-12-31"
-# The read-back below demonstrates partition pruning, so it asks for a window inside what
-# was stored rather than the whole of it.
+# 下方读取操作用于演示分区裁剪，因此只读取已存数据中的一个时间窗口，而不是读取全部数据。
 READBACK_START = "2024-01-01"
 READBACK_END = "2024-12-31"
 PIPELINE_UNIVERSE = "etf_momentum"
@@ -130,30 +136,34 @@ REBASE_LEVEL = 100.0
 # %% [markdown]
 # ---
 #
-# ## 1. DataManager: The Unified Entry Point
+# <a id="1-datamanager-the-unified-entry-point"></a>
 #
-# `DataManager` puts provider selection, storage and updates behind one interface. Compare:
+# ## 1. DataManager：统一入口
+#
+# `DataManager` 通过一个统一接口封装数据源选择、存储和更新操作。对比如下：
 #
 # ```python
-# # Without DataManager (manual)
+# # 不使用 DataManager，手工调用
 # provider = YahooFinanceProvider()
 # df = provider.fetch_ohlcv("AAPL", "2024-01-01", "2024-12-31", "daily")
 #
-# # With DataManager (unified)
+# # 使用 DataManager，统一调用
 # dm = DataManager()
 # df = dm.fetch("AAPL", "2024-01-01", "2024-12-31")
 # ```
 #
-# The real power shows with batch operations, storage integration, and updates.
+# DataManager 的主要价值体现在批量操作、存储集成与更新流程中。
 
 # %% [markdown]
-# ### Fetch: Single Symbol
+# <a id="fetch-single-symbol"></a>
+#
+# ### 读取单个代码
 
 # %%
-# DataManager without storage — pure fetch mode
+# 不配置存储的 DataManager，只执行读取
 dm = DataManager()
 
-# Fetch a single symbol (defaults to Yahoo Finance for equities)
+# 获取单个代码（股票数据默认使用 Yahoo Finance）
 aapl = dm.fetch(DEMO_SYMBOL, DEMO_START, DEMO_END, provider=DEMO_PROVIDER)
 
 print(f"AAPL: {aapl.shape[0]} rows, {aapl.shape[1]} columns")
@@ -162,13 +172,15 @@ print(f"Columns: {aapl.columns}")
 aapl.head(3)
 
 # %% [markdown]
-# ### Batch Fetch: Multiple Symbols
+# <a id="batch-fetch-multiple-symbols"></a>
 #
-# `batch_load` fetches multiple symbols in parallel and returns a single
-# stacked DataFrame — the standard multi-asset format used throughout the book.
+# ### 批量读取多个代码
+#
+# `batch_load` 并行读取多个代码，并返回纵向堆叠的单一 DataFrame。这是全书采用的标准
+# 多资产格式。
 
 # %%
-# Fetch 5 ETFs in parallel
+# 并行获取 5 只 ETF
 etf_symbols = ETF_SYMBOLS
 etf_data = dm.batch_load(
     symbols=etf_symbols,
@@ -181,11 +193,9 @@ etf_data = dm.batch_load(
 print(f"Combined: {etf_data.shape[0]:,} rows across {etf_data['symbol'].n_unique()} symbols")
 
 # %% [markdown]
-# A row count says the call returned something; it does not say what. Rebasing each series to
-# a common level at the first session makes the frame legible, and colouring by asset class
-# rather than by ticker makes the point of a multi-asset loader visible: the three equity
-# lines travel together and the bond and gold lines do not, which is the dispersion a batch
-# spanning three asset classes exists to capture and a single-asset loader cannot show.
+# 行数只能说明调用返回了数据，却不能说明返回的内容是什么。将每条序列都重新定基到首个交易时段的共同水平，可使
+# 数据框更易解读；按资产类别而非 ticker 着色，则能体现多资产加载器的价值：三条股票曲线走势接近，而债券和黄金
+# 并非如此。跨三个资产类别的批量加载能够展示这种分散情况，单资产加载器则做不到。
 
 # %%
 etf_rebased = etf_data.sort("timestamp").with_columns(
@@ -242,10 +252,11 @@ show_plotly_with_alt(
 # %% [markdown]
 # ---
 #
-# ## 2. Universe: Predefined Symbol Lists
+# <a id="2-universe-predefined-symbol-lists"></a>
 #
-# Instead of maintaining symbol lists in YAML or hardcoding them, ml4t-data
-# ships curated universes that stay current with index rebalances.
+# ## 2. Universe：预定义证券代码列表
+#
+# `ml4t-data` 提供经过维护、会随指数调仓更新的股票池，无需在 YAML 中维护或硬编码列表。
 
 # %%
 print("Available universes:")
@@ -254,15 +265,14 @@ for name in Universe.list_universes():
     print(f"  {name}: {len(symbols)} symbols")
 
 # %%
-# Access a universe directly
+# 直接访问股票池
 sp500 = Universe.SP500
 print(f"\nS&P 500: {len(sp500)} symbols")
 print(f"First 10: {sp500[:10]}")
 print(f"Last 10:  {sp500[-10:]}")
 
 # %% [markdown]
-# A universe feeds straight into `batch_load`. The full list is the whole index, which is
-# more fetching than a demonstration needs, so this takes a slice of it.
+# 资产池可以直接传给 `batch_load`。完整列表包含整个指数，超出示例所需，因此这里只取其中一个切片。
 
 # %%
 sp500_sample = dm.batch_load(
@@ -276,7 +286,7 @@ print(
 )
 
 # %%
-# Custom universes for your strategy
+# 为策略注册自定义股票池
 Universe.add_custom("etf_momentum", ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD"])
 Universe.add_custom("crypto_arb", ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"])
 
@@ -287,12 +297,12 @@ for name in ["etf_momentum", "crypto_arb"]:
 # %% [markdown]
 # ---
 #
-# ## 3. HiveStorage: Partitioned Parquet
+# <a id="3-hivestorage-partitioned-parquet"></a>
 #
-# For data you'll query repeatedly, Hive-partitioned Parquet is the storage
-# layer used throughout ml4t-data. The HiveStorage backend encodes a logical key such as
-# `equities/daily/AAPL` as a filesystem-safe directory name and nests Hive-style year and
-# month partitions underneath:
+# ## 3. HiveStorage：分区 Parquet
+#
+# 对于需要反复查询的数据，`ml4t-data` 全程使用 Hive 分区 Parquet 作为存储层。HiveStorage 后端会将
+# `equities/daily/AAPL` 这样的逻辑键编码为文件系统安全的目录名，并在其下创建 Hive 风格的年、月分区：
 #
 # ```
 # hive_demo/
@@ -304,16 +314,18 @@ for name in ["etf_momentum", "crypto_arb"]:
 #     └── ...
 # ```
 #
-# **Benefits over flat files**:
-# - **Partition pruning**: Query "last 30 days" reads 1 file, not all of history
-# - **Incremental writes**: New data appends without rewriting existing partitions
-# - **Metadata tracking**: Know when each symbol was last updated
+# **相比平面文件的优点**：
+# - **分区裁剪**：查询最近 30 天时只读取一个文件，而不是全部历史；
+# - **增量写入**：新增数据可直接追加，无需重写现有分区；
+# - **元数据跟踪**：可以知道每个代码的最后更新时间。
 
 # %% [markdown]
-# ### DataManager with Storage
+# <a id="datamanager-with-storage"></a>
+#
+# ### 配置存储的 DataManager
 
 # %%
-# Initialize storage
+# 初始化存储
 storage_config = StorageConfig(
     base_path=STORAGE_DIR / "hive_demo",
     compression="zstd",
@@ -321,15 +333,16 @@ storage_config = StorageConfig(
 )
 storage = HiveStorage(config=storage_config)
 
-# Given a storage backend, the same manager gains load, update and metadata operations.
+# 为同一个 DataManager 提供存储后端后，即可使用加载、更新和元数据操作。
 dm_stored = DataManager(storage=storage)
 
 # %% [markdown]
-# ### Load and Store
+# <a id="load-and-store"></a>
 #
-# `DataManager.load()` fetches from the provider and writes to Hive
-# partitions in one call. The storage key encodes the asset class, frequency,
-# and symbol.
+# ### 读取并存储
+#
+# `DataManager.load()` 在一次调用中从数据供应商获取数据并写入 Hive 分区。存储键编码
+# 资产类别、频率与证券代码。
 
 # %%
 symbols = STORAGE_SYMBOLS
@@ -340,14 +353,15 @@ for symbol in symbols:
     print(f"  Stored {symbol} → key: {key}")
 
 # %% [markdown]
-# ### Query Stored Data
+# <a id="query-stored-data"></a>
+#
+# ### 查询已存储数据
 
 # %% [markdown]
-# `storage.list_keys()` walks the on-disk layout rather than reading a manifest, so it
-# reports what is actually there even if a metadata file is missing or stale.
+# `storage.list_keys()` 会遍历磁盘上的目录结构，而不是读取清单文件，因此即使元数据文件缺失或过时，也能报告实际
+# 存储的内容。
 #
-# The read below carries a date range, and only the partitions overlapping that range are
-# opened. Reading one year out of a two-year archive touches about half the files.
+# 下方读取请求指定了日期范围，只有与该范围重叠的分区才会打开。从两年数据中读取一年，大约只会访问一半文件。
 
 # %%
 stored_symbols = sorted(storage.list_keys())
@@ -364,7 +378,9 @@ print(
 print(f"Date range: {aapl_2024['timestamp'].min().date()} to {aapl_2024['timestamp'].max().date()}")
 
 # %% [markdown]
-# ### Metadata
+# <a id="metadata"></a>
+#
+# ### 元数据
 
 # %%
 for symbol in symbols:
@@ -375,13 +391,14 @@ for symbol in symbols:
             print(f"  {k}: {v}")
 
 # %% [markdown]
-# ### Inspect Partition Structure
+# <a id="inspect-partition-structure"></a>
+#
+# ### 检查分区结构
 
 # %% [markdown]
-# The directory names are not addressable from outside: the key is encoded for filesystem
-# safety, and each write commits into a new generation directory so a failed write cannot
-# leave a half-written partition visible. `partitions()` is therefore how a caller asks what
-# the store wrote, rather than listing a path it guessed.
+# 目录名无法从外部直接推算：逻辑键经过编码以确保文件系统安全，每次写入都会提交到新的版本目录，因此写入失败时
+# 不会留下可见的半成品分区。因此，调用方应使用 `partitions()` 查询存储实际写入了什么，而不是自行猜测路径并列出
+# 目录。
 
 # %%
 for symbol in symbols:
@@ -393,15 +410,11 @@ for part in storage.partitions(stored_keys[DEMO_SYMBOL])[:8]:
     print(f"  {part.label}  ({part.size_bytes / 1024:.1f} KB)")
 
 # %% [markdown]
-# The two-year load lands as one Parquet file per calendar month, which is the
-# `partition_granularity="month"` setting above. Two things follow from that and the
-# chart below shows both. A date-range query reads only the months it overlaps, so the
-# partition-pruned read printed earlier touched a fraction of the files. And an
-# incremental update writes one new file rather than rewriting anything, because a month
-# that has closed never changes.
+# 两年数据会按日历月分别保存为 Parquet 文件，这由上方的 `partition_granularity="month"` 设置决定。由此有两点
+# 特性，下图会同时展示。日期范围查询只读取与其重叠的月份，因此上方打印的分区裁剪读取只访问了部分文件。增量更新
+# 只需写入一个新文件，无需重写任何已有文件，因为已经结束的月份不会再变化。
 #
-# The near-uniform file sizes are the visible consequence: every month holds about the
-# same number of trading days, so no partition is large enough to dominate a read.
+# 文件大小近乎均匀，这是上述设计的直接结果：每个月的交易日数量大致相同，因此没有任何分区大到会主导读取操作。
 
 # %%
 aapl_sizes = pl.DataFrame(
@@ -435,69 +448,67 @@ show_plotly_with_alt(
 # %% [markdown]
 # ---
 #
-# ## 4. Incremental Updates
+# <a id="4-incremental-updates"></a>
 #
-# The key workflow: download history once, then **update daily** with only new data.
+# ## 4. 增量更新
+#
+# 核心流程是一次下载历史，此后每天只用新增数据进行**增量更新**。
 
 # %% [markdown]
-# ### Update a Symbol
+# <a id="update-a-symbol"></a>
 #
-# The delta is everything since the last stored bar, up to the newest bar the
-# vendor has actually published. That bound is not optional: Yahoo returns the
-# current exchange date as a row with accumulating volume and no
-# open/high/low/close, and the provider rejects a bar whose prices are null.
-# `DataManager.update()` fetches to `datetime.now()`, so it asks for that row on
-# every trading day. `update_through_last_complete_bar` asks for the same delta
-# and finds the end of the window instead of computing it - it steps back a day
-# at a time while the provider refuses the window, because the placeholder row
-# usually resolves a few hours after the close and sometimes does not. A refused
-# window is logged at error level, so an error line followed by a row count is
-# the retreat working rather than a failure.
+# ### 更新单个代码
+#
+# 增量数据是从最后一个已存储 bar 之后到供应商实际发布的最新 bar 为止的所有内容。这个上界不可省略：Yahoo 会返回
+# 当前交易日的一行数据，成交量仍在累计，而 open/high/low/close 尚未生成；供应商会拒绝价格为空的 bar。
+# `DataManager.update()` 会获取到 `datetime.now()`，所以每个交易日都会请求这行数据。`update_through_last_complete_bar`
+# 也会请求相同增量，但会逐日向前回退以寻找可用窗口，而不是直接计算结束日期，因为供应商有时会拒绝尚未完成的窗口。
+# 这一占位行通常会在收盘后数小时内变为完整数据，有时则不会。窗口被拒绝时会记录 error 级别日志，因此出现错误日志
+# 后又打印行数，说明回退机制正在工作，而非更新失败。
 
 # %%
-# Fetch every bar since the last stored one, up to the last complete session.
+# 获取最后一个已存储 bar 之后、直至最近完整交易时段的所有 bar。
 for symbol in symbols:
     rows = update_through_last_complete_bar(
         dm_stored, storage, symbol, provider=DEMO_PROVIDER, lookback_days=7
     )
     print(f"  Updated {symbol} → {rows} rows")
 
-# Verify data is current
+# 验证数据是否已更新到当前状态
 for symbol in symbols:
     meta = dm_stored.get_metadata(symbol)
     if meta and "last_updated" in meta:
         print(f"  {symbol} last updated: {meta['last_updated']}")
 
 # %% [markdown]
-# ### Understanding Update Strategies
+# <a id="understanding-update-strategies"></a>
 #
-# ml4t-data supports four update strategies:
+# ### 理解更新策略
 #
-# | Strategy | Behavior | Use Case |
+# `ml4t-data` 支持四种更新策略：
+#
+# | 策略 | 行为 | 用途 |
 # |----------|----------|----------|
-# | `INCREMENTAL` | Only fetch data after last stored timestamp | Daily updates (default) |
-# | `APPEND_ONLY` | Never modify existing rows | Audit-safe archives |
-# | `FULL_REFRESH` | Replace all data for the symbol | Recovery after corruption |
-# | `BACKFILL` | Fill gaps in historical data | Fix missing periods |
+# | `INCREMENTAL` | 只获取最后存储时间戳之后的数据 | 每日更新，默认策略 |
+# | `APPEND_ONLY` | 从不修改已有行 | 审计安全归档 |
+# | `FULL_REFRESH` | 替换该代码全部数据 | 数据损坏后恢复 |
+# | `BACKFILL` | 填补历史数据缺口 | 修复缺失区间 |
 #
-# The default `INCREMENTAL` strategy is correct for most workflows.
-# `DataManager.update()` uses it automatically.
+# 默认 `INCREMENTAL` 适合多数流程，`DataManager.update()` 会自动使用。
 
 # %% [markdown]
-# ### Gap Detection
+# <a id="gap-detection"></a>
 #
-# `exclude_weekends=True` stops Saturdays and Sundays counting as gaps, which is the only
-# part of the trading calendar a detector can infer without being handed one.
+# ### 缺口检测
 #
-# What it reports therefore depends on the shape of the series it is given, and the two
-# shapes give opposite answers. The cached series here is calendar-dense: every non-trading
-# day carries the prior close forward, so there is nothing missing to find and the detector
-# reports none. A sparse feed carrying only trading days would have the detector flag every
-# holiday, because a holiday and an outage are the same absence to anything without an
-# exchange calendar. Neither answer is wrong and neither is a coverage check on its own.
+# `exclude_weekends=True` 会将周六和周日排除在缺口之外；如果未显式提供交易日历，这是检测器唯一能推断的日历信息。
 #
-# Before backtesting, verify data completeness. The IncrementalUpdater
-# can detect missing trading days.
+# 因此，检测结果取决于输入序列的形式，而两种形式会得到相反答案。这里的缓存序列按日历日期密集存储：每个非交易日
+# 都沿用前一日收盘价，因此没有缺失值可检测，检测器也不会报告缺口。如果数据流只保留交易日，检测器就会把每个假日
+# 都标记为缺口，因为没有交易所日历时，假日休市和数据中断表现为相同的缺失。两种检测结果都不一定错误，但单独任何
+# 一种都不能证明覆盖范围完整。
+#
+# 回测前应验证数据完整性。IncrementalUpdater 可以检测缺失的交易日。
 
 # %%
 from ml4t.data.update_manager import GapDetector
@@ -517,57 +528,69 @@ for symbol, key in stored_keys.items():
 # %% [markdown]
 # ---
 #
-# ## 5. Command-Line Interface
+# <a id="5-command-line-interface"></a>
 #
-# ml4t-data includes a CLI for scripted workflows and cron jobs.
-# Here are the key commands:
+# ## 5. 命令行接口
 #
-# ### Fetch Data
+# `ml4t-data` 提供用于脚本化流程与 cron 任务的 CLI。主要命令如下：
+#
+# <a id="fetch-data"></a>
+#
+# ### 获取数据
 # ```bash
-# # Single symbol
+# # 单个代码
 # ml4t-data fetch AAPL --start 2024-01-01 --end 2024-12-31
 #
-# # Multiple symbols
+# # 多个代码
 # ml4t-data fetch SPY QQQ IWM TLT --provider yahoo --output data/etfs.parquet
 # ```
 #
-# ### Update Stored Data
+# <a id="update-stored-data"></a>
+#
+# ### 更新已存储数据
 # ```bash
-# # Update a symbol (incremental — only fetches new data)
+# # 增量更新单个代码，只获取新增数据
 # ml4t-data update AAPL --storage-path ./data
 #
-# # Update all stored symbols
+# # 更新全部已存储代码
 # ml4t-data update --all --storage-path ./data
 # ```
 #
-# ### Validate Data Quality
+# <a id="validate-data-quality"></a>
+#
+# ### 验证数据质量
 # ```bash
-# # Run OHLCV validation on stored data
+# # 对已存储数据运行 OHLCV 验证
 # ml4t-data validate ./data/etfs.parquet
 # ```
 #
-# ### List Available Data
+# <a id="list-available-data"></a>
+#
+# ### 列出可用数据
 # ```bash
-# # List symbols in storage
+# # 列出存储中的代码
 # ml4t-data list --storage-path ./data
 #
-# # List available providers
+# # 列出可用 provider
 # ml4t-data info --providers
 # ```
 #
-# ### Automated Daily Updates (Cron)
+# <a id="automated-daily-updates-cron"></a>
+#
+# ### 自动每日更新（Cron）
 # ```bash
-# # Daily at 6 PM EST (after US market close), Monday-Friday
+# # 周一至周五，美东时间下午 6 点，即美国市场收盘后执行
 # 0 18 * * 1-5 cd ~/ml4t && ml4t-data update --all --storage-path ./data >> logs/update.log 2>&1
 # ```
 
 # %% [markdown]
 # ---
 #
-# ## 6. Putting It Together: Production Data Pipeline
+# <a id="6-putting-it-together-production-data-pipeline"></a>
 #
-# Here's the complete workflow combining everything above — the pattern
-# used by the book's `data/download_all.py` orchestrator.
+# ## 6. 组合为生产数据流程
+#
+# 下方组合前述内容，形成完整流程；本书 `data/download_all.py` 编排器采用相同模式。
 
 
 # %%
@@ -577,10 +600,9 @@ def production_pipeline(
     end: str,
     storage_path: Path,
 ) -> pl.DataFrame:
-    """Fetch, store, validate, and assemble a stacked DataFrame for a universe.
+    """为指定股票池获取、存储并验证数据，再组装为纵向堆叠的 DataFrame。
 
-    The same pattern drives `data/download_all.py` for every asset class —
-    only the universe and provider differ.
+    `data/download_all.py` 对每个资产类别都采用相同模式，只有股票池和 provider 不同。
     """
     from ml4t.data.validation import OHLCVValidator
 
@@ -626,61 +648,61 @@ pipeline_output = production_pipeline(
 pipeline_output.head()
 
 # %% [markdown]
-# The issue count printed above is the extreme-return check firing, not corrupt data. The
-# validator is configured with a maximum daily move, and on a one-year ETF panel the largest
-# move in each series is the one it flags. That is the check working: it surfaces candidates
-# and says nothing about which of them are defects.
+# 上方打印的问题数来自极端收益检查触发，并不意味着数据损坏。验证器设置了最大日变动阈值；对一年期 ETF 面板而言，
+# 每条序列的最大变动都会被标记。这说明检查正常工作：它提供待调查候选项，但不会判断其中哪些是真正缺陷。
 #
-# Deciding what to do with a candidate is a separate step, and it belongs downstream where
-# the context is. `13_data_quality_framework` scores exactly this kind of flag against the
-# corporate-action columns of the same file, which is the difference between a candidate
-# list and a defect list.
+# 如何处理候选项是另一个步骤，应放在拥有足够上下文的下游环节。`13_data_quality_framework` 会将这类标记与同一
+# 文件中的公司行动列进行对照评估；这正是候选列表与缺陷列表之间的区别。
 
 # %% [markdown]
 # ---
 #
-# ## Summary
+# <a id="summary"></a>
 #
-# | Component | Purpose | Key Method |
+# ## 总结
+#
+# | 组件 | 用途 | 主要方法 |
 # |-----------|---------|------------|
-# | **DataManager** | Unified entry point | `fetch()`, `batch_load()`, `load()`, `update()` |
-# | **Universe** | Predefined symbol lists | `Universe.SP500`, `Universe.get("nasdaq100")` |
-# | **HiveStorage** | Partitioned Parquet | `read()`, `write()`, partition pruning |
-# | **GapDetector** | Gap detection in time series | `detect_gaps()`, `detect_gaps_in_storage()` |
-# | **CLI** | Scripted workflows & cron | `ml4t-data fetch`, `ml4t-data update` |
+# | **DataManager** | 统一入口 | `fetch()`、`batch_load()`、`load()`、`update()` |
+# | **Universe** | 预定义证券代码列表 | `Universe.SP500`、`Universe.get("nasdaq100")` |
+# | **HiveStorage** | 分区 Parquet | `read()`、`write()`、分区裁剪 |
+# | **GapDetector** | 检测时间序列缺口 | `detect_gaps()`、`detect_gaps_in_storage()` |
+# | **CLI** | 脚本化流程与 cron | `ml4t-data fetch`、`ml4t-data update` |
 #
-# ### The ml4t-data Workflow
+# <a id="the-ml4t-data-workflow"></a>
+#
+# ### ml4t-data 工作流
 #
 # ```
-# 1. Initial load:    dm.load("AAPL", "2020-01-01", "2024-12-31")
-# 2. Daily update:    dm.update("AAPL", lookback_days=7)
-# 3. Gap check:       gap_detector.detect_gaps(df, frequency="daily")
-# 4. Batch load:      dm.batch_load_universe("sp500", start, end)
-# 5. Automate:        cron + ml4t-data update --all
+# 1. 首次读取：dm.load("AAPL", "2020-01-01", "2024-12-31")
+# 2. 每日更新：dm.update("AAPL", lookback_days=7)
+# 3. 缺口检查：gap_detector.detect_gaps(df, frequency="daily")
+# 4. 批量读取：dm.batch_load_universe("sp500", start, end)
+# 5. 自动化：cron + ml4t-data update --all
 # ```
 #
-# ### Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **One entry point, many providers.** `DataManager.fetch()` hides whether the
-#   bytes come from Yahoo, Binance, AlgoSeek, or local Hive parquet; the user
-#   code does not change when providers do.
-# - **`load()` is cache-first, `fetch()` is provider-first.** Use `load()` for
-#   research / backtesting (fast, offline, deterministic); use `fetch()` only
-#   when the cache must be refreshed.
-# - **Universes are first-class.** `Universe.SP500` and friends keep symbol
-#   lists out of notebook code and version-controlled in the library.
-# - **Gap detection is a separate concern.** `GapDetector` runs against
-#   already-stored data; missing trading days surface as findings, not silent
-#   nulls.
-# - **The CLI is the production surface.** Cron-driven `ml4t-data update --all`
-#   is the same code path the notebook exercises.
+# ### 要点
 #
-# ### Further Reading
+# - **一个入口对接多个数据供应商。** `DataManager.fetch()` 屏蔽数据来自 Yahoo、Binance、
+#   AlgoSeek 还是本地 Hive Parquet；切换数据供应商时，用户代码无需改变。
+# - **`load()` 缓存优先，`fetch()` 供应商优先。** 研究和回测应使用 `load()`，因为它快、
+#   可离线、结果确定；只有必须刷新缓存时才使用 `fetch()`。
+# - **Universe 是一等对象。** `Universe.SP500` 等对象把代码列表移出 Notebook，
+#   并在库中进行版本控制。
+# - **缺口检测是独立职责。** `GapDetector` 检查已存储数据；缺失交易日会作为明确发现返回，
+#   而不是静默变成 null。
+# - **CLI 是生产操作入口。** Cron 调用的 `ml4t-data update --all` 与 Notebook 演示的是
+#   同一条代码路径。
 #
-# - **Incremental updates**: `19_incremental_updates` walks the update strategies
-#   from this notebook in detail and shows how to schedule them.
-# - **Storage formats**: `20_storage_benchmark_file` compares Parquet, CSV, and HDF5;
-#   `21_storage_benchmark_database` benchmarks Postgres-backed alternatives.
-# - **Data quality**: `13_data_quality_framework` covers validation and anomaly detection.
-# - **Provider comparison**: `16_provider_comparison` demonstrates multi-source acquisition.
-# - **ml4t-data docs**: [ml4trading.io/docs/data/](https://ml4trading.io/docs/data/)
+# <a id="further-reading"></a>
+#
+# ### 延伸阅读
+#
+# - **增量更新**：`19_incremental_updates` 详细介绍本 notebook 中的更新策略及调度方法。
+# - **存储格式**：`20_storage_benchmark_file` 比较 Parquet、CSV 与 HDF5；
+#   `21_storage_benchmark_database` 评测基于 Postgres 的替代方案。
+# - **数据质量**：`13_data_quality_framework` 介绍验证与异常检测。
+# - **Provider 比较**：`16_provider_comparison` 演示多源获取。
+# - **ml4t-data 文档**：[ml4trading.io/docs/data/](https://ml4trading.io/docs/data/)

@@ -14,82 +14,92 @@
 # ---
 
 # %% [markdown]
-# # NASDAQ TotalView-ITCH: Order Book Data Parsing
+# <a id="nasdaq-totalview-itch-order-book-data-parsing"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # NASDAQ TotalView-ITCH：订单簿数据解析
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates how to parse NASDAQ's TotalView-ITCH binary protocol.
-# Understanding MBO (message-by-order) data is foundational for microstructure-based ML features.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
-# - Read one ITCH v5.0 message out of a binary file: find where it starts, how long it is,
-#   and which of the twenty-odd message types it is.
-# - Unpack a message's fields with Python's `struct` module, and convert the two encodings
-#   ITCH uses - a nanosecond offset from midnight, and a price held as an integer with four
-#   implied decimal places.
-# - Run the parse over a full trading day, writing each message type to its own Parquet
-#   partition so that a day that does not fit in memory still lands on disk.
-# - Load an already-parsed day and check that every message type reads back.
-# - Say when the Python parser is the right tool and when the Rust one is.
+# 本 Notebook 演示如何解析 NASDAQ TotalView-ITCH 二进制协议。理解 MBO
+# （message-by-order，逐笔委托）数据，是构建市场微观结构机器学习特征的基础。
 #
-# ## Book reference
+# <a id="learning-objectives"></a>
 #
-# Section §3.3, *From raw messages to the limit order book* - the binary-parsing-at-scale
-# subsection and Table 3.1. §3.2 places ITCH among the other feeds.
+# ## 学习目标
 #
-# ## Cross-References
+# 完成本 Notebook 后，你将能够：
+# - 从二进制文件中读取一条 ITCH v5.0 消息，确定它的起始位置、长度，以及它属于二十余种消息类型中的哪一种；
+# - 使用 Python 的 `struct` 模块拆解消息字段，并转换 ITCH 使用的两种编码：从午夜起算的纳秒偏移量，以及隐含四位
+#   小数位、以整数存储的价格；
+# - 对完整交易日执行解析，并将每种消息类型写入各自的 Parquet 分区，使无法装入内存的交易日也能写入磁盘；
+# - 加载已解析的交易日，并检查所有消息类型是否都能读回；
+# - 判断何时适合使用 Python 解析器，何时应使用 Rust 解析器。
 #
-# - **Downstream**: `02_itch_lob_reconstruction` (builds order book from these messages)
-# - **Related**: `09_databento_mbo_analysis` (alternative MBO data source)
+# <a id="book-reference"></a>
 #
-# ## Data Requirements
+# ## 书中对应内容
 #
-# ITCH sample data can be downloaded using:
+# 第 §3.3 节“从原始消息到限价订单簿”中的大规模二进制解析小节及表 3.1；§3.2 将 ITCH 放在其他数据 feed 中介绍。
+#
+# <a id="cross-references"></a>
+#
+# ## 相关内容
+#
+# - **后续内容**：`02_itch_lob_reconstruction`，使用这些消息重建订单簿。
+# - **相关内容**：`09_databento_mbo_analysis`，介绍另一种 MBO 数据源。
+#
+# <a id="data-requirements"></a>
+#
+# ## 数据要求
+#
+# 可使用以下命令下载 ITCH 样例数据：
 # ```bash
-# python data/equities/market/microstructure/nasdaq_itch_download.py --list   # List available files
-# python data/equities/market/microstructure/nasdaq_itch_download.py          # Download default sample
+# python data/equities/market/microstructure/nasdaq_itch_download.py --list   # 列出可用文件
+# python data/equities/market/microstructure/nasdaq_itch_download.py          # 下载默认样例
 # ```
 #
-# Files are ~5GB compressed from: https://emi.nasdaq.com/ITCH/
+# 压缩文件约 5 GB，来源：https://emi.nasdaq.com/ITCH/
 
 # %% [markdown]
-# ## ITCH Message Types
+# <a id="itch-message-types"></a>
 #
-# The [ITCH v5.0 specification](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification.pdf) defines 20+ message types:
+# ## ITCH 消息类型
 #
-# | Type | Name | Description |
-# |------|------|-------------|
-# | **S** | System Event | Market open/close events |
-# | **R** | Stock Directory | Ticker information and characteristics |
-# | **H** | Trading Action | Trading halts, pauses, and resumptions |
-# | **Y** | Reg SHO Restriction | Short sale price test restrictions |
-# | **L** | Market Participant | Market maker positions |
-# | **V** | MWCB Decline Level | Market-wide circuit breaker levels |
-# | **W** | MWCB Status | Circuit breaker breach status |
-# | **A** | Add Order | New limit order enters the book |
-# | **F** | Add Order (MPID) | Same as A, with market participant ID |
-# | **E** | Order Executed | Partial/full execution against standing order |
-# | **C** | Order Executed w/Price | Execution at different price (hidden orders) |
-# | **X** | Order Cancel | Partial cancellation |
-# | **D** | Order Delete | Full removal from book |
-# | **U** | Order Replace | Modify price/size (cancel + add) |
-# | **P** | Trade | Non-displayed execution |
-# | **Q** | Cross Trade | Opening/closing cross |
-# | **B** | Broken Trade | Trade cancellation |
-# | **I** | NOII | Net Order Imbalance Indicator (auction) |
-# | **J** | LULD Auction Collar | Limit up-limit down price bands |
-# | **K** | IPO Quoting Period | IPO quotation timing |
+# [ITCH v5.0 规范](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification.pdf)定义了 20 余种消息类型：
 #
-# By combining these messages chronologically, we can reconstruct the order book at any point in time.
+# | 类型 | 名称 | 含义 |
+# |------|------|------|
+# | **S** | System Event | 市场开市、闭市事件 |
+# | **R** | Stock Directory | 证券代码信息与属性 |
+# | **H** | Trading Action | 停牌、暂停交易与恢复交易 |
+# | **Y** | Reg SHO Restriction | 卖空价格测试限制 |
+# | **L** | Market Participant | 做市商的市场参与者身份 |
+# | **V** | MWCB Decline Level | 全市场熔断阈值 |
+# | **W** | MWCB Status | 熔断阈值触发状态 |
+# | **A** | Add Order | 新限价委托进入订单簿 |
+# | **F** | Add Order (MPID) | 与 A 相同，并包含市场参与者 ID |
+# | **E** | Order Executed | 与簿上已有订单部分或全部成交 |
+# | **C** | Order Executed w/Price | 以不同价格成交，常涉及隐藏订单 |
+# | **X** | Order Cancel | 部分撤单 |
+# | **D** | Order Delete | 从订单簿中完全删除订单 |
+# | **U** | Order Replace | 修改价格或数量，语义等同撤单后重报 |
+# | **P** | Trade | 非展示成交 |
+# | **Q** | Cross Trade | 开盘或收盘集合竞价成交 |
+# | **B** | Broken Trade | 取消已报告成交 |
+# | **I** | NOII | 集合竞价净委托失衡指标 |
+# | **J** | LULD Auction Collar | 涨跌停机制的集合竞价价格区间 |
+# | **K** | IPO Quoting Period | IPO 报价时段信息 |
+#
+# 按时间顺序组合这些消息，即可重建任意时点的订单簿状态。
 
 # %%
-"""NASDAQ TotalView-ITCH: Order Book Data Parsing — parse ITCH binary protocol into structured messages."""
+"""解析 NASDAQ TotalView-ITCH 二进制协议，生成结构化订单消息。"""
 
 import gzip
 import os
@@ -117,23 +127,18 @@ from utils.paths import display_path
 
 # %% tags=["parameters"]
 SKIP_PARSING = False
-# Messages to read before stopping. None parses the whole session, which is what the
-# shipped output is built from; a small number is how you try the parser out first.
+# 停止前要读取的消息数量。设为 None 会解析完整交易时段，这也是随仓库提供的结果所依据的方式；设置较小的数量可先试用解析器。
 MAX_MESSAGES = None
 
 # %% [markdown]
-# The parse reads one directory and writes another. `load_nasdaq_itch(get_base_path=True)`
-# resolves the parsed-message root from the repository's data configuration rather than a
-# path typed here, so the same notebook runs against a local checkout and inside the Docker
-# image. The raw binary sits in a `raw/` directory beside it, which is where the download
-# script puts it.
+# 解析过程从一个目录读取数据，并写入另一个目录。`load_nasdaq_itch(get_base_path=True)` 会从仓库的数据配置中解析
+# 已解析消息的根目录，而不是使用这里手写的路径，因此同一个 Notebook 可以在本地检出目录和 Docker 镜像中运行。原始
+# 二进制文件位于旁边的 `raw/` 目录中，下载脚本会将其放在那里。
 #
-# `must_exist=False` is what makes a clean start work. For every other notebook in this
-# chapter an absent `messages/` directory is the download instruction and the loader is
-# right to refuse; this notebook is the one that creates it, and it has to be told where
-# before there is anything there. The directory itself is created in Section 4, where the
-# parse is about to write: creating it here would leave an empty one behind on a machine
-# with no raw feed, and an empty directory is exactly what stops the loader refusing.
+# `must_exist=False` 使首次运行能够正常启动。对于本章其他 Notebook，缺少 `messages/` 目录就表示需要下载数据，
+# 加载器拒绝继续是正确行为；而本 Notebook 负责创建该目录，因此在其中尚无数据时也必须知道目录路径。目录本身会在
+# 第 4 节、即解析即将写入时创建：若在这里创建，那么没有原始 feed 的机器上就会留下一个空目录；而空目录恰好会使
+# 加载器不再拒绝继续运行。
 
 # %%
 MESSAGE_DIR = load_nasdaq_itch(get_base_path=True, must_exist=False)
@@ -151,10 +156,10 @@ if not raw_present:
 
 
 def message_type_dirs() -> list[Path]:
-    """Parsed message-type subdirectories, one uppercase letter each.
+    """返回按消息类型划分的子目录，每个目录名是一个大写字母。
 
-    Empty before Section 4 has run: `messages/` itself does not exist on a machine that
-    has never parsed, so every cell that lists message types goes through here.
+    第 4 节运行前该列表为空：从未执行过解析的机器上连 `messages/` 目录都不存在，因此所有列出消息类型的单元都通过
+    此函数获取目录。
     """
     if not MESSAGE_DIR.exists():
         return []
@@ -166,49 +171,52 @@ def message_type_dirs() -> list[Path]:
 
 
 # %% [markdown]
-# ## 1. Message Specifications
+# <a id="1-message-specifications"></a>
 #
-# Each ITCH message has a fixed binary structure. The format is defined in `itch_message_specs.py`
-# using Python's `struct` module. Format codes:
-# - `H` = unsigned short (2 bytes)
-# - `I` = unsigned int (4 bytes)
-# - `Q` = unsigned long long (8 bytes)
-# - `s` = char (1 byte), `Ns` = N chars
-# - `>` = big-endian byte order
+# ## 1. 消息规范
+#
+# 每类 ITCH 消息都有固定的二进制结构。`itch_message_specs.py` 使用 Python
+# `struct` 模块定义格式，主要格式代码如下：
+# - `H`：unsigned short（无符号短整数，2 字节）；
+# - `I`：unsigned int（无符号整数，4 字节）；
+# - `Q`：unsigned long long（无符号长整数，8 字节）；
+# - `s`：char（1 字节）；`Ns`：N 个字符；
+# - `>`：大端字节序。
 
 # %%
-# Show message formats (loaded from utils/itch_message_specs.py)
+# 显示从 `itch_message_specs.py` 加载的消息格式。
 print_message_formats()
 
 # %% [markdown]
-# ## 2. Binary Parsing Example
+# <a id="2-binary-parsing-example"></a>
 #
-# Let's demonstrate how binary parsing works by creating and parsing a sample Add Order message.
+# ## 2. 二进制解析示例
+#
+# 手动构造并解析一条 Add Order 消息，演示二进制解析的过程。
 
 # %% [markdown]
-# Packing a message by hand is the quickest way to see the layout. An Add Order carries the
-# format `>HH6sQsI8sI`: big-endian, two unsigned shorts, a six-byte timestamp, an eight-byte
-# order reference, a one-character side, the share count, an eight-character padded ticker
-# and the price. Unpacking it below returns exactly these fields.
+# 手动打包一条消息，可以最快看清它的布局。Add Order 消息使用格式 `>HH6sQsI8sI`：大端字节序、两个 unsigned
+# short、一个 6 字节时间戳、一个 8 字节订单编号、一个字符的买卖方向、股数、补齐到 8 个字符的证券代码，以及价格。
+# 下方解包后会得到这些字段。
 
 # %%
 sample_add_order = struct.pack(
     ">HH6sQsI8sI",
     1234,  # stock_locate
     5678,  # tracking_number
-    b"\x00\x00\x00\x00\x00\x01",  # timestamp (1 nanosecond)
+    b"\x00\x00\x00\x00\x00\x01",  # timestamp：午夜后 1 纳秒
     9876543210,  # order_reference_number
     b"B",  # buy_sell_indicator
     100,  # shares
-    b"AAPL    ",  # stock (padded to 8 chars)
-    1500000,  # price: four implied decimals, so this is $150
+    b"AAPL    ",  # stock（补齐到 8 个字符）
+    1500000,  # price：隐含四位小数，因此数值代表 $150。
 )
 
 print(f"Raw Add Order message ({len(sample_add_order)} bytes):")
 print(f"  Hex: {sample_add_order.hex()}")
 
 # %%
-# Parse the binary data using our struct format
+# 使用已定义的 `struct` 格式解析二进制数据。
 parsed = struct.unpack(FMT_DICT["A"], sample_add_order)
 add_order = NT_DICT["A"]._make(parsed)
 
@@ -220,7 +228,7 @@ for field, value in add_order._asdict().items():
     print(f"  {field:25}: {value}")
 
 # %%
-# Apply conversions using helper functions from utils.itch_message_specs
+# 使用 `itch_message_specs` 中的辅助函数转换字段。
 ts_ns = parse_timestamp(add_order.timestamp)
 price = parse_price4(add_order.price)
 
@@ -228,19 +236,19 @@ print(f"Timestamp: {ts_ns:,} nanoseconds = {ts_ns / 1e9:.9f} seconds after midni
 print(f"Price: ${price:.4f}")
 
 # %% [markdown]
-# ## 3. What the Pipeline Holds Right Now
+# <a id="3-what-the-pipeline-holds-right-now"></a>
 #
-# Before parsing anything, take stock: the raw binary is the input, the per-message-type
-# Parquet directories are the output, and either can be absent. On a first run the parsed
-# side is empty, and it stays empty until Section 4 writes it. The parsed messages are
-# loaded in Section 5, after there is something to load.
+# ## 3. 当前流程中的数据
+#
+# 开始解析前，先确认数据状态：输入是原始二进制文件，输出是按消息类型划分的 Parquet 目录，两者都可能不存在。首次
+# 运行时，已解析的数据为空；直到第 4 节写入后才会有数据。第 5 节会在有数据可读之后加载解析结果。
 
 # %%
-# Check what data is available locally
+# 检查本地已有数据。
 print("ITCH Data Pipeline Status:")
 print("-" * 50)
 
-# Step 1: Raw binary from download
+# 第 1 步：检查下载所得的原始二进制文件。
 raw_files = []
 if ITCH_RAW_DIR.exists():
     raw_files = list(ITCH_RAW_DIR.glob("*.gz")) + list(ITCH_RAW_DIR.glob("*.bin"))
@@ -248,7 +256,7 @@ print(f"Raw binary files: {len(raw_files)}")
 for f in raw_files:
     print(f"  {f.name} ({f.stat().st_size / 1e9:.2f} GB)")
 
-# Step 2: Parsed messages (single uppercase letter = message type)
+# 第 2 步：检查已解析的消息（一个大写字母表示一种消息类型）。
 parsed_types = message_type_dirs()
 parsed_with_data = [d for d in parsed_types if list(d.glob("*.parquet"))]
 print(f"Parsed message types: {len(parsed_with_data)}")
@@ -258,30 +266,30 @@ for msg_dir in parsed_with_data:
     print(f"  {msg_dir.name} ({name}): {n_files} files")
 
 # %% [markdown]
-# ## 4. Full Parser Implementation
+# <a id="4-full-parser-implementation"></a>
 #
-# The parser below is written to be read. It processes one message at a time in Python, which
-# is what makes each step visible and also what makes a full trading day take about twenty
-# minutes. Section 6 covers the Rust parser, which emits the same Parquet schema and is what
-# you would run over many days.
+# ## 4. 完整解析器实现
+#
+# 下方解析器的实现侧重清晰易读。它在 Python 中逐条处理消息，因此每个步骤都一目了然；但解析完整交易日也需要约
+# 20 分钟。第 6 节介绍 Rust 解析器，它输出相同的 Parquet 模式，更适合处理多个交易日。
 
 
 # %% [markdown]
-# ### Parser Helpers
+# <a id="parser-helpers"></a>
 #
-# The parse splits into three functions. `read_frame` takes the next message off the file
-# and hands back its type and its raw bytes; `decode_message` turns those bytes into a
-# dictionary of Python values; and `parse_itch_file` runs the loop, buffering decoded
-# messages and writing them out in batches.
+# ### 解析辅助函数
+#
+# 解析过程拆分为三个函数。`read_frame` 从文件中读取下一条消息，并返回其类型和原始字节；`decode_message` 将
+# 这些字节转换为由 Python 值组成的字典；`parse_itch_file` 则执行循环、缓冲已解码的消息，并分批写出。
 
 
 # %%
 def read_frame(f, pbar) -> tuple[str, bytes] | None:
-    """Read one ITCH message frame: 2-byte length + 1-byte type + payload.
+    """读取一帧 ITCH 消息：2 字节长度 + 1 字节类型 + 消息负载。
 
-    Returns (msg_type, payload) on success, or None on EOF/truncation.
+    成功时返回 `(msg_type, payload)`；遇到文件结束或消息截断时返回 `None`。
     """
-    # 2-byte big-endian length prefix (message size including type byte)
+    # 2 字节大端长度前缀；消息长度包含类型字节。
     length_bytes = f.read(2)
     if len(length_bytes) < 2:
         return None
@@ -289,7 +297,7 @@ def read_frame(f, pbar) -> tuple[str, bytes] | None:
 
     msg_size = int.from_bytes(length_bytes, "big")
 
-    # 1-byte message type
+    # 1 字节消息类型。
     msg_type_byte = f.read(1)
     if len(msg_type_byte) < 1:
         print(f"\nWarning: Truncated message at byte {f.tell()}, expected type byte")
@@ -298,7 +306,7 @@ def read_frame(f, pbar) -> tuple[str, bytes] | None:
 
     msg_type = msg_type_byte.decode("ascii")
 
-    # Payload (msg_size includes type byte, so payload is msg_size - 1)
+    # payload 长度为 `msg_size - 1`，因为 `msg_size` 包含类型字节。
     payload = f.read(msg_size - 1)
     if len(payload) < msg_size - 1:
         print(f"\nWarning: Truncated payload for message type {msg_type}")
@@ -309,15 +317,15 @@ def read_frame(f, pbar) -> tuple[str, bytes] | None:
 
 
 # %% [markdown]
-# Decode binary payload into a Python dict, converting raw timestamp bytes
-# to nanosecond integers and byte strings to stripped ASCII.
+# 将二进制 payload 解码为 Python 字典：原始时间戳字节转换为纳秒整数，字节字符串
+# 解码为 ASCII 并去除两端空格。
 
 
 # %%
 def decode_message(msg_type: str, payload: bytes) -> dict | None:
-    """Unpack binary payload into a dict, converting timestamps and strings.
+    """将二进制消息负载解包为 Python 字典，并转换其中的时间戳和字符串。
 
-    Returns parsed message dict, or None on struct error.
+    成功时返回解析后的消息字典；`struct` 解包失败时返回 `None`。
     """
     try:
         parsed = struct.unpack(FMT_DICT[msg_type], payload)
@@ -325,11 +333,11 @@ def decode_message(msg_type: str, payload: bytes) -> dict | None:
     except struct.error:
         return None
 
-    # Convert timestamp: nanoseconds since midnight
+    # 将时间戳转换为午夜以来的纳秒数。
     if "timestamp" in msg:
         msg["timestamp"] = int.from_bytes(msg["timestamp"], "big")
 
-    # Decode string fields
+    # 解码字符串字段。
     for field, value in msg.items():
         if isinstance(value, bytes):
             msg[field] = value.decode("ascii").strip()
@@ -338,8 +346,7 @@ def decode_message(msg_type: str, payload: bytes) -> dict | None:
 
 
 # %% [markdown]
-# The main parser reads the binary file sequentially, buffering decoded messages
-# and flushing to Parquet periodically to bound memory usage.
+# 主解析器顺序读取二进制文件，缓冲解码后的消息，并定期写入 Parquet，以限制内存占用。
 
 
 # %%
@@ -350,19 +357,19 @@ def parse_itch_file(
     max_buffered_messages: int = 10_000_000,
     max_messages: int | None = None,
 ) -> dict[str, int]:
-    """Parse ITCH binary file and store messages as Parquet.
+    """解析 ITCH 二进制文件，并将消息保存为 Parquet。
 
-    Args:
-        itch_file: Path to binary ITCH file (.bin, not .gz).
-        trading_day: Trading date for timestamp construction.
-        output_dir: Directory for Parquet output (one subdir per message type).
-        max_buffered_messages: Flush threshold (total buffered messages).
-        max_messages: Optional limit for testing.
+    参数：
+        itch_file：ITCH 二进制文件路径，仅支持 `.bin`，不直接读取 `.gz`。
+        trading_day：用于构造完整时间戳的交易日期。
+        output_dir：Parquet 输出目录，每种消息类型使用一个子目录。
+        max_buffered_messages：缓冲消息总数达到该阈值时写盘。
+        max_messages：测试时可选的消息数量上限。
 
-    Returns:
-        Dictionary with message type counts.
+    返回：
+        各消息类型对应数量的字典。
     """
-    # Midnight timestamp for the trading day (ITCH timestamps are nanoseconds offset)
+    # 交易日午夜时间；ITCH 时间戳表示相对午夜的纳秒偏移。
     base_ts = datetime(trading_day.year, trading_day.month, trading_day.day)
     file_counters: dict[str, int] = defaultdict(int)
 
@@ -393,7 +400,7 @@ def parse_itch_file(
             if msg is None:
                 continue
 
-            # Check for end of messages
+            # 检查消息流结束标志。
             if msg_type == "S" and msg.get("event_code") == "C":
                 print("\nEnd of Messages")
                 flush_to_parquet(buffers, output_dir, base_ts, file_counters)
@@ -401,11 +408,11 @@ def parse_itch_file(
 
             buffers[msg_type].append(msg)
 
-            # Periodic flush
+            # 定期写盘。
             if sum(len(v) for v in buffers.values()) >= max_buffered_messages:
                 flush_to_parquet(buffers, output_dir, base_ts, file_counters)
 
-    # Final flush
+    # 将剩余缓冲消息全部写盘。
     if any(buffers.values()):
         flush_to_parquet(buffers, output_dir, base_ts, file_counters)
 
@@ -417,15 +424,14 @@ def parse_itch_file(
 
 
 # %%
-# Locate ITCH data file (skip if SKIP_PARSING is set)
+# 定位 ITCH 数据文件；设置 `SKIP_PARSING` 时跳过解析。
 if SKIP_PARSING:
     print("SKIP_PARSING=True: skipping ITCH binary parsing (uses pre-parsed data)")
     itch_file = None
     counts = {}
 else:
-    # Clear any existing parsed data to avoid schema conflicts
-    # (Different parser versions may produce different schemas)
-    # Set ITCH_KEEP_EXISTING=1 to skip cleanup and use existing data
+    # 清理已有解析结果，避免不同解析器版本生成的 schema 相互冲突。
+    # 设置 `ITCH_KEEP_EXISTING=1` 可跳过清理并继续使用现有数据。
     clear_existing = os.environ.get("ITCH_KEEP_EXISTING", "0") != "1"
     if clear_existing and MESSAGE_DIR.exists() and list(MESSAGE_DIR.glob("*/part-*.parquet")):
         print(f"Clearing existing parsed data in {MESSAGE_DIR}")
@@ -433,7 +439,7 @@ else:
         shutil.rmtree(MESSAGE_DIR)
         MESSAGE_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Find ITCH file (compressed or uncompressed)
+    # 查找压缩或未压缩的 ITCH 文件。
     gz_files = list(ITCH_RAW_DIR.glob("*.gz")) if ITCH_RAW_DIR.exists() else []
     bin_files = list(ITCH_RAW_DIR.glob("*.bin")) if ITCH_RAW_DIR.exists() else []
 
@@ -445,9 +451,9 @@ else:
         )
 
 # %%
-# Decompress if needed and extract trading date
+# 必要时解压文件，并提取交易日期。
 if not SKIP_PARSING and (gz_files or bin_files):
-    # Prefer uncompressed, otherwise decompress
+    # 优先使用未压缩文件，否则先执行解压。
     if bin_files:
         itch_file = bin_files[0]
         print(f"Found uncompressed: {itch_file.name}")
@@ -463,20 +469,19 @@ if not SKIP_PARSING and (gz_files or bin_files):
         else:
             print(f"Found: {itch_file.name}")
 
-    # Extract trading date from filename (format: MMDDYYYY.NASDAQ_ITCH50.bin)
+    # 从文件名提取交易日期，格式为 `MMDDYYYY.NASDAQ_ITCH50.bin`。
     date_str = itch_file.stem.split(".")[0]
     if len(date_str) == 8 and date_str.isdigit():
         trading_day = date(int(date_str[4:8]), int(date_str[:2]), int(date_str[2:4]))
     else:
-        trading_day = date(2020, 1, 30)  # Fallback
+        trading_day = date(2020, 1, 30)  # 无法解析文件名时使用备用日期。
 
     print(f"Trading day: {trading_day}")
 
-    # Parse ITCH file (full-day parse: ~22 min on the reference machine)
+    # 解析 ITCH 文件；参考机器处理完整交易日约需 22 分钟。
     if itch_file and itch_file.exists():
-        # Created here, not where the path is resolved: an empty messages/ directory
-        # left behind by a run that found no raw binary would stop load_nasdaq_itch
-        # raising for every later notebook in the chapter.
+        # 在这里创建目录，而不是在解析路径时创建：若一次运行没有找到原始二进制文件，却留下空的 messages/ 目录，
+        # 后续 Notebook 调用 load_nasdaq_itch 时就不会报错。
         MESSAGE_DIR.mkdir(parents=True, exist_ok=True)
         counts = parse_itch_file(
             itch_file=itch_file,
@@ -491,15 +496,14 @@ if not SKIP_PARSING and (gz_files or bin_files):
             print(f"  {msg_type} ({name:25}): {count:>10,}")
 
 # %% [markdown]
-# ## 5. Message Type Analysis
+# <a id="5-message-type-analysis"></a>
 #
-# The parse has written one Parquet directory per message type, so the store can now be
-# read back. The cell below asserts on trade messages (`P`) because that is the type it
-# goes on to load. A full session always contains them, so an empty `P` directory means
-# the parse did not finish rather than that this day happened to have no trades. That
-# reasoning holds only for a full parse: a run with `MAX_MESSAGES` set can stop before
-# the first trade prints, so there the absence is reported and the remaining cells work
-# with whichever types the trial did write.
+# ## 5. 消息类型分析
+#
+# 解析过程已为每种消息类型写出一个 Parquet 目录，因此现在可以读回数据。下方单元会检查成交消息（`P`），因为后续
+# 单元将加载这种消息。完整交易时段一定包含成交，因此空的 `P` 目录意味着解析未完成，而不是当天恰好没有成交。这个
+# 判断只适用于完整解析：若设置了 `MAX_MESSAGES`，运行可能在第一笔成交出现前就停止；遇到这种情况会报告缺少 `P`，
+# 其余单元则使用本次试运行实际写出的消息类型继续处理。
 
 # %%
 trade_dir = MESSAGE_DIR / "P"
@@ -525,7 +529,7 @@ else:
     print(f"Columns: {trades.columns}")
 
 # %%
-# Message type distribution — use lazy scan to count without loading all data
+# 消息类型分布：使用惰性扫描计数，无需载入全部数据。
 written = [d for d in message_type_dirs() if list(d.glob("*.parquet"))]
 print("Parsed Message Types:")
 print("-" * 50)
@@ -537,7 +541,7 @@ for msg_dir in written:
     print(f"  {msg_dir.name} ({name:25}): {count:>12,} messages")
 
 # %%
-# Schema compatibility check — verify we can read each message type
+# 模式兼容性检查：验证每种消息类型都可以读取。
 written = [d for d in message_type_dirs() if list(d.glob("*.parquet"))]
 print("Schema Compatibility Check:")
 print("-" * 50)
@@ -552,94 +556,97 @@ for msg_dir in written:
         print(f"  [FAIL] {msg_dir.name}: {e}")
 
 # %% [markdown]
-# ## 6. Production Parsing with Rust
+# <a id="6-production-parsing-with-rust"></a>
 #
-# The Python parser above decodes one message per loop iteration, and a trading day holds a
-# few hundred million of them. The same protocol parsed in Rust reads the file through a
-# memory map and unpacks each message without copying it first, so it neither pays the
-# per-message interpreter overhead nor holds the decoded messages in memory.
+# ## 6. 使用 Rust 进行生产级解析
 #
-# **Repository**: [github.com/ml4t/itch-parser](https://github.com/ml4t/itch-parser)
+# 上方的 Python 解析器每次循环解码一条消息，而一个交易日包含数亿条消息。Rust 解析器使用内存映射读取同一协议文件，
+# 并在不预先复制消息的情况下解包，因此既省去了逐条消息的解释器开销，也无需将解码后的消息全部保存在内存中。
 #
-# The figures in the book's Table 3.1, for the same 13 GB file on one machine, are about
-# twenty-three minutes and roughly 8 GB of memory in Python against under five minutes and
-# under 500 MB in Rust. Wall-clock timings move with disk and CPU, so read them as an order
-# of magnitude rather than a ratio: the gap is large enough that it decides which parser you
-# reach for, and not stable enough to quote to a decimal place. The throughput this notebook
-# printed above is the Python side of the same comparison, measured on the machine that ran
-# it.
+# **代码仓库**：[github.com/ml4t/itch-parser](https://github.com/ml4t/itch-parser)
 #
-# ### Installation
+# 书中表 3.1 对同一台机器、同一个 13 GB 文件的测量结果约为：Python 用时 23 分钟、内存约 8 GB；Rust 用时不到
+# 5 分钟、内存不到 500 MB。墙钟时间会随磁盘和 CPU 而变化，因此应将其视为数量级对比，而不是精确比率：差距大到足以
+# 影响解析器的选择，但又不稳定到可以精确到小数位引用。本 Notebook 上方打印的吞吐量，是在当前运行机器上测得的同一
+# 比较中 Python 解析器的结果。
+#
+# <a id="installation"></a>
+#
+# ### 安装
 #
 # ```bash
-# # Clone the repository
+# # 克隆仓库
 # git clone https://github.com/ml4t/itch-parser.git
 # cd itch-parser
 #
-# # Build release binary
+# # 构建 release 二进制文件
 # cargo build --release
 # ```
 #
-# ### Usage
+# <a id="usage"></a>
+#
+# ### 使用方法
 #
 # ```bash
-# # Parse ITCH file (works with .gz or uncompressed)
+# # 解析 ITCH 文件，支持 .gz 或未压缩文件
 # ./target/release/itch_parser <input_file> <output_dir> <MMDDYYYY>
 #
-# # Example
+# # 示例
 # ./target/release/itch_parser data/01302020.NASDAQ_ITCH50.gz ./messages 01302020
 # ```
 #
-# Output is identical Parquet files partitioned by message type, compatible with
-# the Python code in this notebook and downstream analysis.
+# 输出为按消息类型分区的 Parquet 文件，与本 Notebook 的 Python 代码及后续分析兼容。
 #
-# ### When to Use Which
+# <a id="when-to-use-which"></a>
 #
-# | Use Case | Recommendation |
-# |----------|---------------|
-# | Learning the protocol | Python (this notebook) |
-# | Debugging parse issues | Python |
-# | Processing a single day | Either |
-# | Multi-day backtesting | **Rust** |
-# | Production pipeline | **Rust** |
+# ### 解析器选择
 #
-# Both parsers write the same Parquet schema, so a day parsed either way feeds every
-# notebook that follows without change.
+# | 使用场景 | 建议 |
+# |----------|------|
+# | 学习协议 | Python（本 Notebook） |
+# | 调试解析问题 | Python |
+# | 处理单个交易日 | 两者均可 |
+# | 多日回测 | **Rust** |
+# | 生产流程 | **Rust** |
+#
+# 两种解析器写出的 Parquet 模式相同，因此无论使用哪种解析器处理交易日，后续 Notebook 都无需改动即可读取。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The protocol is message-by-order.** Every message that changes the book names the
-#    individual order it acts on, stamped to the nanosecond, which is what makes book
-#    reconstruction possible at all. Session-level messages - `S` for market events, `R`
-#    for the stock directory, `Q` for the auction crosses - carry no order reference and
-#    describe the venue rather than a single order.
-# 2. **Seven message types carry the book.** `A` and `F` add an order, `E` and `C` execute
-#    against one, `X` cancels part of one, `D` deletes one, `U` replaces one.
-# 3. **Numbers arrive encoded.** Prices are integers with four implied decimal places, and
-#    timestamps are nanoseconds since midnight, so both need converting before use.
-# 4. **Parse in batches, not in one pass.** Buffering by message type and flushing to
-#    Parquet is what keeps a day that does not fit in memory from having to.
-# 5. **Which parser depends on how many days you need.** Python reads clearly and takes
-#    about twenty minutes per day; Rust emits the same schema in a fraction of that.
+# ## 要点
 #
-# ### Known limitations
+# 1. **该协议按订单逐条发送消息（message-by-order）。** 每条会改变订单簿的消息都会指出它作用于哪一笔具体订单，
+#    并带有纳秒级时间戳，因此才能重建订单簿。时段级消息——市场事件 `S`、证券目录 `R`、集合竞价交叉成交 `Q`——
+#    不带订单编号，描述的是交易场所，而非单笔订单。
+# 2. **七种消息类型构成订单簿。** `A` 和 `F` 添加订单，`E` 和 `C` 执行订单，`X` 撤销部分订单，`D` 删除订单，
+#    `U` 替换订单。
+# 3. **数值采用编码格式。** 价格以隐含四位小数的整数表示，时间戳则是从午夜起算的纳秒数，使用前都需要转换。
+# 4. **分批解析，不要一次性读入。** 按消息类型缓冲，并分批写入 Parquet，才能避免因交易日数据超出内存容量而无法处理。
+# 5. **解析器的选择取决于需要处理多少个交易日。** Python 解析器易读，每天约需 20 分钟；Rust 解析器输出相同模式，
+#    耗时只是其中一小部分。
 #
-# - The parse covers one venue. NASDAQ ITCH sees NASDAQ-routed activity, not the
-#   consolidated tape, so counts here are a venue's share of a symbol's trading rather than
-#   all of it.
-# - Message types outside `FMT_DICT` are counted and skipped rather than decoded.
-# - The Rust timings quoted above were measured elsewhere, on one machine; this notebook
-#   times only its own Python parse.
+# <a id="known-limitations"></a>
 #
-# ### Next Steps
+# ### 已知局限
 #
-# - **Order Book Reconstruction**: `02_itch_lob_reconstruction`
-# - **Trading Activity Overview**: `05_itch_trading_activity` (includes E/C enrichment)
+# - 解析范围仅覆盖一个交易场所。NASDAQ ITCH 记录的是路由到 NASDAQ 的活动，而非综合行情，因此这里统计的是某一场所
+#   在某标的交易中的份额，不是该标的的全部交易。
+# - `FMT_DICT` 之外的消息类型只计数并跳过，不会解码。
+# - 上方引用的 Rust 耗时来自其他机器上的测量；本 Notebook 只计时自身的 Python 解析过程。
+#
+# <a id="next-steps"></a>
+#
+# ### 后续内容
+#
+# - **订单簿重建**：`02_itch_lob_reconstruction`。
+# - **交易活动概览**：`05_itch_trading_activity`，包含 E/C 成交消息补全。
 #
 # ---
 #
-# ## Reference
+# <a id="reference"></a>
+#
+# ## 参考文献
 #
 # Bouchaud, J.-P., Bonart, J., Donier, J., & Gould, M. (2018).
 # *Trades, Quotes and Prices: Financial Markets Under the Microscope*.

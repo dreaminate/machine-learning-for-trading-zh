@@ -34,20 +34,19 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# A jupytext percent notebook is ordinary Python: the cell markers are comments, so the
-# whole file parses and cell boundaries are irrelevant to this rule. Module level here
-# means the module body, which is where every notebook constant lives.
+# Jupytext percent Notebook 就是普通 Python：单元格标记属于注释，因此整个文件都可解析，
+# 单元格边界与本规则无关。这里的模块级指模块主体，每个 Notebook 常量都位于其中。
 
 
 @dataclass
 class Container:
-    """A module-level name whose admissible subscripts this module fixes."""
+    """其合法下标由所属模块确定的模块级名称。"""
 
     name: str
     line: int
     keys: frozenset[int]
     kind: str  # "mapping" | "sequence"
-    built_from: str | None = None  # the second constant, when built in a loop
+    built_from: str | None = None  # 在循环中构建时所用的第二个常量
 
     def admits(self, key: int) -> bool:
         if self.kind == "sequence":
@@ -90,14 +89,14 @@ class Module:
 
 
 def _int_literal(node: ast.expr) -> int | None:
-    """The int a node evaluates to, or None. Booleans are not integers here."""
+    """节点求值得到的 int，或 None。此处布尔值不算整数。"""
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, int)
         and not isinstance(node.value, bool)
     ):
         return node.value
-    # `-1` parses as UnaryOp(USub, Constant(1)).
+    # `-1` 解析为 UnaryOp(USub, Constant(1))。
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         inner = _int_literal(node.operand)
         return None if inner is None else -inner
@@ -105,7 +104,7 @@ def _int_literal(node: ast.expr) -> int | None:
 
 
 def _int_elements(node: ast.expr) -> list[int] | None:
-    """The int list a display evaluates to, or None if any element is not an int literal."""
+    """字面容器表达式求值得到的 int 列表；若任一元素不是 int 字面量，则返回 None。"""
     if not isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         return None
     out = []
@@ -124,10 +123,10 @@ def _single_name(targets: list[ast.expr]) -> str | None:
 
 
 def _collect_bindings(body: list[ast.stmt], mod: Module) -> None:
-    """Module-level constants and the containers built from them, in source order.
+    """按源代码顺序收集模块级常量及由它们构造的容器。
 
-    Order matters: a container filled by a loop is only recognised once the list it loops
-    over has been seen, which is the same order the interpreter runs them in.
+    顺序很重要：由循环填充的容器，只有在已看到循环遍历的列表后才能识别；
+    这与解释器执行它们的顺序相同。
     """
     for stmt in body:
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
@@ -141,7 +140,7 @@ def _collect_bindings(body: list[ast.stmt], mod: Module) -> None:
                 mod.int_consts[name] = (literal, stmt.lineno)
                 continue
             elements = _int_elements(value)
-            if elements:  # an empty display declares nothing; it is a container awaiting a fill
+            if elements:  # 空的字面容器表达式未声明任何元素；它是等待填充的容器
                 mod.int_seqs[name] = (elements, stmt.lineno)
                 mod.containers[name] = Container(
                     name, stmt.lineno, frozenset(range(len(elements))), "sequence"
@@ -173,7 +172,7 @@ def _collect_bindings(body: list[ast.stmt], mod: Module) -> None:
                         "mapping",  # type: ignore[arg-type]
                     )
                 elif not value.keys:
-                    # An empty dict is a container waiting for a loop to fill it.
+                    # 空字典是等待循环填充的容器。
                     mod.containers[name] = Container(name, stmt.lineno, frozenset(), "mapping")
             elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
                 if value.func.id == "dict" and not value.args and not value.keywords:
@@ -186,12 +185,11 @@ def _collect_bindings(body: list[ast.stmt], mod: Module) -> None:
 
 
 def _learn_keyed_factory(func: ast.FunctionDef, mod: Module) -> None:
-    """A function that fills a dict in a loop over one of its parameters and returns it.
+    """在某个参数上循环、填充字典并返回该字典的函数。
 
-    `fit_gmm_grid(x, n_components_list)` does exactly that, so `gmm_grid`'s keys are the
-    list handed to it and `gmm_grid[N_REGIMES_SELECTED]` is the same coupling as the
-    in-line loop, with the fill one call away. The sweep that filed this class missed that
-    instance for precisely this reason, so the indirection is worth resolving.
+    `fit_gmm_grid(x, n_components_list)` 正是如此，因此 `gmm_grid` 的键就是传入的列表，
+    `gmm_grid[N_REGIMES_SELECTED]` 与内联循环存在相同耦合，只是填充操作隔了一次调用。
+    发现此类问题的扫描恰好因此漏掉了这个实例，所以值得解析这一层间接关系。
     """
     returned = {
         stmt.value.id
@@ -223,7 +221,7 @@ def _learn_keyed_factory(func: ast.FunctionDef, mod: Module) -> None:
 
 
 def _keyed_call(value: ast.expr, mod: Module) -> tuple[list[int], str] | None:
-    """`gmm_grid = fit_gmm_grid(x, N_REGIMES_GRID)` -> the keys of `N_REGIMES_GRID`."""
+    """`gmm_grid = fit_gmm_grid(x, N_REGIMES_GRID)` -> `N_REGIMES_GRID` 的键。"""
     if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name):
         return None
     spec = mod.keyed_by.get(value.func.id)
@@ -242,12 +240,11 @@ def _keyed_call(value: ast.expr, mod: Module) -> tuple[list[int], str] | None:
 
 
 def _indexed_frame(value: ast.expr, mod: Module) -> tuple[list[int], str] | None:
-    """`pd.DataFrame(rows).set_index("block_size")` where `rows` carried the loop variable.
+    """`pd.DataFrame(rows).set_index("block_size")`，其中 `rows` 携带循环变量。
 
-    The index of the frame is then exactly the constant list the loop ran over, so
-    `frame.loc[CONST]` is the same coupling as `dict[CONST]` with a pandas spelling. This
-    is the shape the reader-reachable instance takes, so a rule that only matches
-    `Name[Name]` reports the two mild cases and misses the severe one.
+    此时数据框索引恰好就是循环遍历的常量列表，因此 `frame.loc[CONST]`
+    是 `dict[CONST]` 耦合的 pandas 写法。读者会遇到的实例正采用这种形式，
+    所以只匹配 `Name[Name]` 的规则会报告两个较轻的情况，却漏掉严重的那个。
     """
     column = None
     for node in ast.walk(value):
@@ -272,7 +269,7 @@ def _indexed_frame(value: ast.expr, mod: Module) -> tuple[list[int], str] | None
 
 
 def _learn_row_append(loop: ast.For, mod: Module) -> None:
-    """`for n in SIZES: rows.append({"block_size": n, ...})` records which column carries n."""
+    """`for n in SIZES: rows.append({"block_size": n, ...})` 记录哪个列携带 n。"""
     if not isinstance(loop.target, ast.Name):
         return
     if not isinstance(loop.iter, ast.Name) or loop.iter.id not in mod.int_seqs:
@@ -302,7 +299,7 @@ def _learn_row_append(loop: ast.For, mod: Module) -> None:
 
 
 def _learn_loop_fill(loop: ast.For, mod: Module) -> None:
-    """`for n in STATE_COUNTS: fitted[n] = ...` gives `fitted` the keys of STATE_COUNTS."""
+    """`for n in STATE_COUNTS: fitted[n] = ...` 使 `fitted` 获得 STATE_COUNTS 的键。"""
     if not isinstance(loop.target, ast.Name):
         return
     if not isinstance(loop.iter, ast.Name) or loop.iter.id not in mod.int_seqs:
@@ -331,11 +328,10 @@ def _learn_loop_fill(loop: ast.For, mod: Module) -> None:
 
 
 def _collect_guards(tree: ast.Module, mod: Module) -> None:
-    """A guard is a statement the interpreter runs that fails loudly on disagreement.
+    """保护语句会被解释器执行，并在不一致时明确报错。
 
-    Two shapes, and only these two: `assert CONST in CONTAINER` and
-    `if CONST not in CONTAINER: raise ...`. Membership in the *source* list counts as
-    much as membership in the container it fills, because that is the same assertion.
+    只识别两种形式：`assert CONST in CONTAINER` 和 `if CONST not in CONTAINER: raise ...`。
+    检查是否属于*源*列表，与检查是否属于由它填充的容器同样有效，因为两者是同一个断言。
     """
     aliases: dict[str, set[str]] = {}
     for name, container in mod.containers.items():
@@ -348,7 +344,7 @@ def _collect_guards(tree: ast.Module, mod: Module) -> None:
             return
         left, right = comparison.left, comparison.comparators[0]
         if isinstance(right, ast.Attribute) and right.attr == "index":
-            right = right.value  # `CONST in frame.index` guards `frame.loc[CONST]`
+            right = right.value  # `CONST in frame.index` 为 `frame.loc[CONST]` 提供保护
         if not isinstance(left, ast.Name) or not isinstance(right, ast.Name):
             return
         for container_name, names in aliases.items():
@@ -365,12 +361,10 @@ def _collect_guards(tree: ast.Module, mod: Module) -> None:
 
 
 def parameters_cell_span(src: str) -> tuple[int, int] | None:
-    """The 1-based line range of the papermill `parameters` cell, if the file has one.
+    """若文件中存在 Papermill 的 `parameters` 单元格，返回其从 1 开始的行范围。
 
-    Cell markers are comments, so this is a scan over lines rather than anything the AST
-    can answer. The span decides severity, not whether a site is reported: a derived
-    binding inside the injection point is silent, the same binding below it is merely
-    redundant.
+    单元格标记属于注释，因此需要逐行扫描，AST 无法回答。范围决定严重程度，而非是否报告该位置：
+    注入点内的派生绑定会静默产生错误，位于其下方的同一绑定则只是冗余。
     """
     lines = src.splitlines()
     start = None
@@ -387,13 +381,12 @@ def parameters_cell_span(src: str) -> tuple[int, int] | None:
 def _derived_parameters(
     body: list[ast.stmt], mod: Module, span: tuple[int, int] | None
 ) -> list[ast.stmt]:
-    """Module-level `NAME = SEQ[<int literal>]` where SEQ is a constant list this module declares.
+    """模块级 `NAME = SEQ[<int literal>]`，其中 SEQ 是本模块声明的常量列表。
 
-    This is the fix a reader reaches for after reading an `unchecked-subscript` finding,
-    and in a papermill notebook it is worse than the coupling it replaces. Injection
-    happens AFTER the tagged cell, so a headline derived inside that cell keeps the
-    default when the list is overridden: the `KeyError` that would have stopped the run
-    becomes a number quietly drawn from a configuration that never executed.
+    读者看到 `unchecked-subscript` 发现后，很可能采用这种修复；但在 Papermill Notebook 中，
+    它比原来的耦合更糟。注入发生在带标签单元格*之后*，因此若主参数在该单元格内派生，
+    列表被覆盖时它仍保留默认值：原本会终止运行的 `KeyError`，
+    就变成了从一个从未执行过的配置中悄悄取出的数值。
     """
     hits = []
     for stmt in body:
@@ -418,7 +411,7 @@ def _derived_parameters(
 def check_source(path: Path, src: str) -> list[Finding]:
     try:
         tree = ast.parse(src)
-    except SyntaxError as exc:  # a file that will not parse is a different problem
+    except SyntaxError as exc:  # 文件无法解析属于另一类问题
         return [Finding(path, exc.lineno or 0, "?", 0, "?", f"does not parse: {exc.msg}")]
 
     mod = Module()
@@ -808,8 +801,8 @@ row = TABLE[PICK]
 
 
 def selftest() -> int:
-    """Every rule must be shown firing AND not firing. A check with only no-hit evidence
-    cannot fail, which is evidence of nothing."""
+    """每条规则都必须证明既能触发，也能不触发。
+    只有未命中证据的检查无法失败，因而什么也证明不了。"""
     failures = 0
     for label, src, expected in CASES:
         got = check_source(Path("<selftest>"), src)
@@ -827,10 +820,10 @@ def selftest() -> int:
 
 
 def notebook_sources(roots: list[Path]) -> list[Path]:
-    """Every paired notebook source, and nothing else.
+    """每个配对 Notebook 的源文件，仅此而已。
 
-    A jupytext header is what makes a `.py` a notebook. Dot-directories are skipped:
-    `.venv` alone is tens of thousands of files and none of them is a notebook.
+    Jupytext header 才使 `.py` 成为 Notebook。跳过点开头的目录：
+    仅 `.venv` 就有数万个文件，而其中没有一个是 Notebook。
     """
     out: list[Path] = []
     for root in roots:
@@ -868,7 +861,7 @@ def main() -> int:
         findings += check(path)
 
     for finding in findings:
-        try:  # a path under the repo reads better relative; one outside it stays absolute
+        try:  # 仓库内路径显示为相对路径更易读；仓库外路径保持绝对形式
             finding.path = finding.path.resolve().relative_to(repo)
         except ValueError:
             pass

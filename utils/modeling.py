@@ -1,18 +1,16 @@
-"""Shared modeling infrastructure for Ch11+ notebooks.
+"""第 11 章及后续 Notebook 共用的建模基础设施。
 
-Provides:
-- load_modeling_dataset(): Load features + temporal + labels, join, detect schema
-- load_configs(): Load model configs for a label from label YAML + presets
-- prepare_cv_folds(): Preprocess data into train/val folds (impute, scale)
-- ModelingDataset: Container for joined data with detected schema
+主要接口：
+- ``load_modeling_dataset()``：加载并连接金融特征、时序特征与标签，识别数据结构；
+- ``load_configs()``：根据标签 YAML 与预设 加载模型配置；
+- ``prepare_cv_folds()``：将数据预处理为训练/验证各折，包括插补和标准化；
+- ``ModelingDataset``：保存连接后数据及已识别数据结构 的容器。
 
-The cross-sectional IC itself is the library's: call
-``ml4t.diagnostic.metrics.cross_sectional_ic`` against a polars frame of
-(date, symbol, y_true, y_pred) directly. ``cross_sectional_ic_mean()`` below is
-the adapter for callers holding aligned numpy arrays instead, which is what a
-scikit-learn or Optuna objective has in hand inside a fold.
+横截面 IC 本身由库计算：直接对包含 (date, symbol, y_true, y_pred) 的 Polars 数据框调用
+``ml4t.diagnostic.metrics.cross_sectional_ic``。下方的 ``cross_sectional_ic_mean()``
+为持有对齐 NumPy 数组的调用方提供适配；scikit-learn 或 Optuna 目标函数在折内拿到的就是这种数据。
 
-Usage:
+用法：
     from utils.modeling import load_modeling_dataset, load_configs, prepare_cv_folds
 
     mds = load_modeling_dataset("etfs", "fwd_ret_21d")
@@ -51,26 +49,25 @@ from utils.artifact_specs import (
 from utils.cv_splits import generate_cv_splits, make_wf_config
 
 RANDOM_SEED = 42
-MIN_TEMPORAL_DATE_COVERAGE = 0.95  # Allow short calendar-edge gaps, not missing windows.
-# Burn-in a temporal model cannot emit through, excused only at the start of a
-# train window. Measured on crypto_perps_funding, whose GARCH and HMM features
-# carry a 90-bar rolling z-score: 97/2024 dates (4.8%) for fold 0 and 119/1935
-# (6.1%) for fold 1. A stale artifact whose fold IDs have shifted presents as a
-# leading gap of roughly half the window, so this bound still rejects it.
+MIN_TEMPORAL_DATE_COVERAGE = 0.95  # 允许日历边缘的短缺口，不允许缺失整个窗口。
+# 时序模型在预热期无法输出数值，只在训练窗口开头允许这类缺口。
+# 对 crypto_perps_funding 实测，其 GARCH 和 HMM 特征采用 90 根 K 线的滚动 z-score：
+# 第 0 折为 97/2024 个日期（4.8%），第 1 折为 119/1935（6.1%）。
+# 折 ID 已错位的过时产物会呈现约占窗口一半的开头缺口，因此此上限仍会拒绝它。
 MAX_TEMPORAL_WARMUP_FRACTION = 0.10
 
 
 def file_sha256(path: Path) -> str:
-    """The SHA-256 digest of an input artifact, for a cache key that names its inputs."""
+    """输入产物的 SHA-256 摘要，用于将输入纳入缓存键。"""
     with Path(path).open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def array_sha256(array: np.ndarray) -> str:
-    """Hash an array's shape, dtype and contiguous values.
+    """对数组形状、数据类型和连续存储的数值计算哈希。
 
-    Covers what a file digest cannot: filtering, symbol limits, row order, feature
-    order and cleaning semantics, all applied after the source files were read.
+    覆盖文件摘要无法反映的内容：读取源文件后进行的筛选、标的数量限制、
+    行顺序、特征顺序及清理规则。
     """
     contiguous = np.ascontiguousarray(array)
     digest = hashlib.sha256()
@@ -81,7 +78,7 @@ def array_sha256(array: np.ndarray) -> str:
 
 
 def canonical_sha256(payload: Mapping) -> str:
-    """Hash a nested contract with stable key ordering and date serialization."""
+    """以稳定的键顺序和日期序列化方式，对嵌套约定计算哈希。"""
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -91,18 +88,16 @@ def notebook_cache_signature(
     inputs: Mapping[str, str],
     settings: Mapping[str, object],
 ) -> dict:
-    """The signature a notebook stores beside cached fit results, so a stale one is caught.
+    """Notebook 与缓存拟合结果一同保存的签名，用于发现过时结果。
 
-    A cache keyed on nothing but the file's existence is a correctness hazard, not a
-    convenience: change the code that produced it and the notebook silently republishes
-    the previous run's numbers under the new source. The published page then claims
-    results its own code did not compute, and nothing in the provenance stamp catches
-    it - that stamp binds the .py to the .ipynb, and both are the new ones.
+    仅以文件是否存在来判断缓存，是正确性隐患，而非便利：
+    修改生成结果的代码后，Notebook 会在新源码下无提示地重新发布上次运行的数值。
+    发布页面便声称这些结果由自身代码计算而来，溯源记录也捕捉不到这一问题，
+    因为它绑定的是 .py 与 .ipynb，而两者都是新的。
 
-    So the signature carries the notebook's own source digest alongside the input
-    digests and the settings that change a fit. Any edit to the notebook invalidates
-    it, which is deliberately coarser than tracking the functions that matter: a
-    needless re-run costs time, and a missed one costs a wrong number in the book.
+    因此，签名除输入摘要和影响拟合的设置外，还包含 Notebook 自身的源码摘要。
+    对 Notebook 的任何编辑都会使缓存失效；这有意比跟踪关键函数更粗：
+    不必要的重跑只消耗时间，漏掉一次必要重跑却会让书中出现错误数值。
     """
     return {
         "notebook_source_sha256": file_sha256(notebook_py),
@@ -112,37 +107,33 @@ def notebook_cache_signature(
 
 
 def conformal_quantile(scores: np.ndarray, coverage: float) -> float:
-    """The split-conformal interval half-width for ``coverage``, from calibration scores.
+    """根据校准分数，计算覆盖率为 ``coverage`` 的拆分共形区间半宽。
 
-    Split conformal prediction earns its finite-sample coverage guarantee by taking
-    the ``ceil((n + 1) * coverage)``-th smallest calibration score, and the ceiling
-    has to be taken literally. The value must be a score that is actually in the
-    calibration set, at that rank.
+    拆分共形预测通过取第 ``ceil((n + 1) * coverage)`` 小的校准分数，
+    获得有限样本覆盖保证；这里必须真正向上取整。
+    该值必须是校准集中确实存在、且位于该名次的分数。
 
-    ``np.quantile`` cannot express this, at either of its two obvious spellings.
-    Its default interpolates between the two neighbouring scores, returning
-    something narrower than the rank by exactly the finite-sample margin the
-    ceiling exists to supply. ``method="higher"`` rounds up to a real score but
-    still maps the level onto ``n - 1`` intervals rather than ``n`` ranks, so
-    passing ``k / n`` selects rank ``k + 1`` for every ``k < n`` - measured on
-    n=100 (rank 92 for k=91) and n=1000 (rank 902 for k=901). That errs wide
-    rather than narrow, so it does not break the guarantee, but it is not the
-    interval the method defines and it is not what the surrounding prose claims.
+    ``np.quantile`` 的两种直观写法都无法表达这一点。
+    默认方法在相邻两个分数之间插值，得到的区间比该名次对应的区间更窄，
+    缺少的恰好是向上取整要提供的有限样本余量。
+    ``method="higher"`` 虽向上取到真实分数，但仍把分位水平映射到
+    ``n - 1`` 个间隔，而非 ``n`` 个名次。
+    因此对所有 ``k < n``，传入 ``k / n`` 会选中名次 ``k + 1``：
+    实测 n=100、k=91 时选中第 92 名；n=1000、k=901 时选中第 902 名。
+    这使区间偏宽而非偏窄，不破坏覆盖保证，
+    但它不是该方法定义的区间，也不是周围文字所声称的区间。
 
-    When ``k > n`` no calibration score attains the requested coverage - a
-    calibration set of 5 cannot certify 90% - and the interval is unbounded.
-    ``method="higher"`` silently returns the largest score there, which asserts a
-    guarantee the data cannot support.
+    当 ``k > n`` 时，没有校准分数能达到请求的覆盖率；
+    五个校准样本无法保证 90% 覆盖，此时区间无界。
+    ``method="higher"`` 却无提示地返回最大分数，声称了数据无法支持的保证。
 
-    Returns ``inf`` in that case, so the interval it produces is unbounded and
-    obviously so.
+    这种情况下返回 ``inf``，使生成的区间无界，而且明确体现这一点。
 
-    An infinite score is kept and ranked, not filtered: it is a real
-    nonconformity score, it orders above every finite one, and dropping it would
-    shrink ``n`` and hand back a *narrower* interval than the calibration set
-    supports. A NaN score has no rank at all, so it is refused rather than
-    dropped, for the same reason: silently removing it changes the denominator
-    the guarantee is computed from.
+    无穷分数保留并参与排序，不会被过滤：它是真实的不一致性分数，
+    排在所有有限值之上。删除它会缩小 ``n``，
+    返回比校准集所支持的范围*更窄*的区间。
+    NaN 分数则完全没有名次，因此应拒绝而非删除；
+    原因相同：无提示地删除它，会改变计算覆盖保证时的分母。
     """
     if not 0 < coverage < 1:
         raise ValueError(f"coverage must lie strictly between 0 and 1, got {coverage}")
@@ -164,10 +155,9 @@ def conformal_quantile(scores: np.ndarray, coverage: float) -> float:
 
 
 def seed_everything(seed: int = RANDOM_SEED) -> None:
-    """Set all random seeds for full reproducibility (CPU + GPU).
+    """设置全部随机种子，保证 CPU 与 GPU 计算可复现。
 
-    Must be called before any stochastic operation. For per-fold
-    reproducibility, call again at the start of each fold with
+    必须在任何随机操作之前调用。若要求逐折可复现，应在每折开始时再次调用：
     ``seed_everything(RANDOM_SEED + fold_id)``.
     """
     random.seed(seed)
@@ -184,12 +174,12 @@ def seed_everything(seed: int = RANDOM_SEED) -> None:
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
     except ImportError:
-        pass  # torch not needed for sklearn/numpy-only models (PCA, IPCA)
+        pass  # 仅使用 sklearn/NumPy 的模型（PCA、IPCA）不需要 torch
 
 
 from utils.paths import get_case_study_dir
 
-# Columns that are identifiers, not features
+# 标识字段，不作为特征
 ID_COLS = {
     "date",
     "timestamp",
@@ -201,7 +191,7 @@ ID_COLS = {
     "instrument_id",
 }
 
-# Meta columns that may leak or are composites (not independent features)
+# 可能造成泄漏或由其他字段合成的元数据字段，不作为独立特征
 META_LEAK = {
     "underlying_price",
     "instr_mid",
@@ -214,7 +204,7 @@ META_LEAK = {
 
 @dataclass
 class ModelingDataset:
-    """Container for a fully-joined modeling dataset with detected schema."""
+    """保存完整连接后的建模数据及已识别数据结构。"""
 
     dataset: pl.DataFrame
     feature_names: list[str]
@@ -224,51 +214,48 @@ class ModelingDataset:
     join_cols: list[str]
     splits: list[dict[str, Any]]
     label_buffer: str
-    # Which case study this was loaded from. Callers that persist or cache anything derived from
-    # the dataset need it, and it is not otherwise recoverable from the frame.
+    # 数据加载自哪个案例。持久化或缓存由该数据集派生的任何结果时，调用方都需要它，
+    # 否则无法从数据框中恢复案例身份。
     case_study_id: str = ""
-    cv_config: Any = None  # WalkForwardConfig (optional, avoids hard import dep)
-    task_type: str = "regression"  # "regression" or "classification"
-    num_classes: int = 0  # 0 for regression, 2+ for classification
-    class_values: list = field(default_factory=list)  # sorted unique values for classification
-    # Per-fold temporal features, carrying a 'fold' column. Held lazily where the loader
-    # can: on us_equities_panel this artifact is 68.7M rows, and materialising it cost
-    # 8.7 GB for the whole run when every consumer wants one fold. Reach it through
-    # ``fold_temporal_frame``, never by indexing it directly.
+    cv_config: Any = None  # WalkForwardConfig，可选，避免强制导入依赖
+    task_type: str = "regression"  # "regression" 或 "classification"
+    num_classes: int = 0  # 回归为 0，分类为 2 或更大
+    class_values: list = field(default_factory=list)  # 分类任务中已排序的不同类别值
+    # 带 'fold' 列的逐折时序特征，加载函数尽可能延迟读取。
+    # us_equities_panel 的该产物有 6,870 万行，完整物化曾使整次运行占用 8.7 GB，
+    # 而各调用方都只需要一折。必须通过 ``fold_temporal_frame`` 访问，绝不直接按下标读取。
     temporal_by_fold: pl.LazyFrame | pl.DataFrame | pd.DataFrame | None = None
-    temporal_keys: list[str] = field(default_factory=list)  # Join keys for temporal features
-    temporal_feature_names: list[str] = field(default_factory=list)  # Temporal feature column names
+    temporal_keys: list[str] = field(default_factory=list)  # 时序特征的连接键
+    temporal_feature_names: list[str] = field(default_factory=list)  # 时序特征列名
     temporal_artifact_splits: list[dict[str, Any]] = field(default_factory=list)
-    # The float type the design matrices are built in. Read from the case study's
-    # ``features.storage_dtype``; fold preparation honours it rather than pinning float64.
+    # 构建设计矩阵所用的浮点类型，读取自案例的 ``features.storage_dtype``；
+    # 各折预处理遵守这一声明，不固定为 float64。
     feature_dtype: str = "float64"
-    # Continuous-return label that classification predictions are scored against.
-    # None for regression labels. When set, the column lives in ``dataset`` and
-    # downstream IC computation must use it instead of the binary ``label_col``.
+    # 分类预测评分所依据的连续收益标签。回归标签对应 None。
+    # 设置后，该列位于 ``dataset`` 中，下游 IC 计算必须使用它，而非二元 ``label_col``。
     eval_label_col: str | None = None
-    # The feature list the panel carries, independent of any ``columns`` projection the load
-    # was asked for. ``feature_names`` describes the frame in ``dataset`` and narrows with the
-    # projection; this one describes the artifacts and does not, which is what the recorded
-    # identity has to read so a caller narrowing its own load does not re-key runs it never
-    # touched. Equal to ``feature_names`` whenever nothing was projected. Empty only on a
-    # ``ModelingDataset`` built by hand rather than by ``load_modeling_dataset``, where
-    # ``input_lineage`` falls back to ``feature_names`` and behaves exactly as it did before.
+    # 面板自带的特征列表，不受加载请求中 ``columns`` 投影影响。
+    # ``feature_names`` 描述 ``dataset`` 中的数据框，随投影缩减；此列表描述产物本身，不随之缩减。
+    # 登记的身份标识必须读取此列表，避免调用方缩减自己的加载范围时，
+    # 重新生成从未改动的运行的键。未作投影时，它与 ``feature_names`` 相同。
+    # 只有手动构建、而非由 ``load_modeling_dataset`` 构建的 ``ModelingDataset`` 才会为空；
+    # 此时 ``input_lineage`` 回退到 ``feature_names``，行为与原来完全一致。
     panel_feature_names: list[str] = field(default_factory=list)
-    # Inputs ``input_lineage`` is derived from: the artifact paths and the
-    # universe reduction, which are not otherwise recoverable from this object.
+    # 推导 ``input_lineage`` 所需的输入：产物路径与标的池缩减信息，
+    # 否则无法从此对象恢复这些信息。
     lineage_inputs: dict[str, Any] = field(default_factory=dict, repr=False)
     _input_lineage: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
     @property
     def input_lineage(self) -> dict[str, Any]:
-        """Identity-defining input lineage, computed on first use.
+        """定义身份标识的输入沿袭信息，在首次使用时计算。
 
-        A training spec that persists results includes this payload so changed
-        artifacts or CV windows cannot reuse an old training hash. It digests
-        every input artifact, and those run to gigabytes - nasdaq100's feature
-        parquet alone is 7 GB and takes ~12 s to hash - while only the notebooks
-        that pass it to ``build_training_spec`` need it. Computing it here rather
-        than in ``load_modeling_dataset`` keeps that cost off every other caller.
+        持久化结果的训练规格包含这份载荷，防止已变化的产物或交叉验证窗口复用旧训练哈希。
+        它为每份输入产物计算摘要，这些产物可达 GB 级：
+        仅 nasdaq100 的特征 parquet 就有 7 GB，计算哈希约需 12 秒。
+        但只有将其传给 ``build_training_spec`` 的 Notebook 才需要它。
+        在这里计算，而不在 ``load_modeling_dataset`` 中计算，
+        可让其他所有调用方免于承担这项开销。
         """
         if self._input_lineage is None:
             if not self.lineage_inputs:
@@ -291,23 +278,22 @@ class ModelingDataset:
 
 
 def _sha256_file(path: Path) -> str:
-    """Digest an identity-defining input artifact's bytes.
+    """对定义身份标识的输入产物字节计算摘要。
 
-    Stable across repeated writes, not across encodings. Two parquet files holding
-    identical data hash differently if they were written with a different compression
-    codec or row-group size, and this digest is inside `computation.feature_artifacts` and
-    `computation.input_data_spec.artifacts`, which are inside the hashed `computation`
-    block - so a codec change forks the `training_hash` of every run reading that artifact.
+    相同编码下重复写入的摘要稳定，不同编码则不保证相同。
+    两份保存相同数据的 parquet 若采用不同压缩编解码器或行组大小，哈希就不同。
+    此摘要位于 `computation.feature_artifacts` 和 `computation.input_data_spec.artifacts` 中，
+    两者又位于参与哈希的 `computation` 区块内，
+    因此改变编码会为每个读取该产物的运行生成不同的 `training_hash`。
 
-    Two things hold that shut. `artifact_digest._PARQUET_WRITE_SETTINGS` states the
-    encoding these artifacts are written under rather than inheriting a library default,
-    and `tests/test_artifact_digest_encoding.py` records the bytes a fixed frame produces
-    under it, so a change arrives as a failing test rather than as a registry that has
-    grown two identities for one piece of work.
+    两项措施限制这种变化。`artifact_digest._PARQUET_WRITE_SETTINGS`
+    明确声明产物的写入编码，不继承库默认值；
+    `tests/test_artifact_digest_encoding.py` 记录固定数据框在该设置下生成的字节。
+    因此变化会先表现为测试失败，而不是让注册表为同一次工作产生两个身份。
 
-    `artifact_digest.value_digest` digests column *values* and is what a new identity
-    version should use here; changing it now would re-key all 1,305 registered training
-    runs across the nine live registries, which is a re-derivation rather than a fix.
+    `artifact_digest.value_digest` 对列*值*计算摘要，是新身份版本应在此采用的方法；
+    但现在改用它，会重新生成九个在用注册表中全部 1,305 次训练运行的键，
+    这属于重新推导，而非修复。
     """
     digest = hashlib.sha256()
     with path.open("rb") as src:
@@ -328,25 +314,24 @@ def build_modeling_input_lineage(
     symbols: list[str] | None,
     feature_dtype: str = "float64",
 ) -> dict[str, Any]:
-    """Build the portable input identity carried by persisted training runs.
+    """构建持久化训练运行所携带的可移植输入身份标识。
 
-    ``feature_dtype`` is part of the identity because the artifacts are not. The parquet files
-    a case study reads are unchanged by a precision declaration, so without this a result fitted
-    in double precision and one fitted in single resolve to the same training identity, and the
-    registry serves the older one for a spec that asked for the other.
+    ``feature_dtype`` 参与身份标识，因为精度声明不会反映在产物文件中。
+    案例读取的 parquet 不随精度声明变化；若不记录该项，
+    双精度与单精度拟合结果就会解析为相同训练身份，
+    注册表会向请求另一种精度的规格返回旧结果。
 
-    It is written into the payload only when it is not ``float64``. A key added unconditionally
-    changes the fingerprint of every case study, including the eight that declared nothing, and
-    would invalidate every training run already registered against them. Omitting the default
-    keeps those fingerprints exactly as they were and gives only the declaring case study a new
-    one. Any future default must be added the same way, for the same reason.
+    只有该值不是 ``float64`` 时才写入载荷。
+    无条件添加一个键会改变每个案例的指纹，包括未作任何声明的另外八个案例，
+    并使它们所有已登记训练运行失效。
+    省略默认值可使既有指纹逐字保持原样，只为作出声明的案例生成新指纹。
+    今后的任何默认项也必须以相同方式添加，原因相同。
     """
     split_fields = ("fold", "train_start", "train_end", "val_start", "val_end")
 
     def _normalize(key: str, value: Any) -> str:
-        # str() on a pd.Timestamp renders "2019-01-07 00:00:00" or "...+00:00"
-        # depending on whether the caller's boundaries are tz-aware, so the same
-        # window read two ways would fingerprint differently.
+        # 对 pd.Timestamp 使用 str() 会根据调用方边界是否含时区，生成
+        # "2019-01-07 00:00:00" 或 "...+00:00"，使同一窗口因读取方式不同而产生不同指纹。
         if key == "fold":
             return str(value)
         return pd.Timestamp(value).tz_localize(None).isoformat()
@@ -377,15 +362,15 @@ def build_modeling_input_lineage(
 
 
 # ---------------------------------------------------------------------------
-# CV / Protocol Configuration
+# CV 与评估协议配置
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class WalkForwardConfig:
-    """Config for walk-forward cross-validation.
+    """滚动前推交叉验证配置。
 
-    Compatible with ml4t.diagnostic.splitters.WalkForwardCV.
+    与 ``ml4t.diagnostic.splitters.WalkForwardCV`` 兼容。
     """
 
     n_splits: int
@@ -399,13 +384,13 @@ class WalkForwardConfig:
     test_end: str | None = None
 
     def model_dump(self) -> dict:
-        """Return fields as a dict (Pydantic-compatible API)."""
+        """以字典形式返回字段，接口兼容 Pydantic。"""
         from dataclasses import asdict
 
         return asdict(self)
 
     def to_json(self, path: str | Path) -> None:
-        """Serialize config to a JSON file (Pydantic-compatible API)."""
+        """将配置序列化为 JSON 文件，接口兼容 Pydantic。"""
         import json
 
         path = Path(path)
@@ -415,7 +400,7 @@ class WalkForwardConfig:
 
     @classmethod
     def from_json(cls, path: str | Path) -> WalkForwardConfig:
-        """Deserialize config from a JSON file."""
+        """从 JSON 文件反序列化配置。"""
         import json
 
         with open(path) as f:
@@ -423,11 +408,10 @@ class WalkForwardConfig:
         return cls(**data)
 
 
-# `labels.buffer` names one duration, and the unit it names decides which guard
-# field carries it. The aliases are kept rather than normalized through pandas
-# because `8H` and `15T` are both deprecated spellings that pandas 2.3 still
-# accepts with a FutureWarning and pandas 3 drops, and `crypto_perps_funding`
-# declares `8H`.
+# `labels.buffer` 指定一个时长，其单位决定由哪个防护字段承载。
+# 保留这些别名，不交给 pandas 规范化：`8H` 和 `15T` 都是已弃用写法，
+# pandas 2.3 仍接受但会发出 FutureWarning，pandas 3 则移除支持，
+# 而 `crypto_perps_funding` 声明的正是 `8H`。
 _BUFFER_UNITS = {
     "d": "days",
     "day": "days",
@@ -445,10 +429,9 @@ _BUFFER_UNITS = {
     "week": "weeks",
     "weeks": "weeks",
 }
-# A month is not a fixed duration. The splitter takes a Timedelta, so a declared
-# month is carried as 30 days; `us_firm_characteristics` declares `1M` and this is
-# the value it has always used. `M` is matched case-sensitively, before the table
-# above, because lowercase `m` is minutes.
+# 一个月并非固定时长。划分器接受 Timedelta，因此声明的一个月按 30 天处理；
+# `us_firm_characteristics` 声明 `1M`，一直使用这一数值。
+# `M` 区分大小写，且在上方映射表之前匹配，因为小写 `m` 表示分钟。
 _CALENDAR_MONTH_DAYS = 30
 _BUFFER_RE = re.compile(r"^(\d+)\s*([A-Za-z]+)$")
 _BUFFER_ACCEPTED = (
@@ -458,13 +441,13 @@ _BUFFER_ACCEPTED = (
 
 
 def _label_horizon_guards(buffer: str) -> dict[str, int]:
-    """Turn a ``labels.buffer`` string into the leakage-guard fields.
+    """将 ``labels.buffer`` 字符串转换为防止泄露的字段。
 
-    Raises ``ValueError`` on anything it cannot read. It must never fall through
-    to an empty dict: ``_label_horizon_to_iso`` turned that into ``"P0D"``, so a
-    buffer this function did not recognize became *no embargo at all* with
-    nothing raised and nothing logged. ``nasdaq100_microstructure`` sat in that
-    state, because ``16min`` matched none of the single-character branches.
+    无法解析的内容一律抛出 ``ValueError``，绝不能继续返回空字典：
+    ``_label_horizon_to_iso`` 曾将空字典转为 ``"P0D"``，
+    使本函数不认识的缓冲变成*完全没有隔离期*，既不抛出异常，也不记录日志。
+    ``nasdaq100_microstructure`` 曾处于这种状态，
+    因为 ``16min`` 不匹配任何单字符分支。
     """
     text = str(buffer).strip()
     if not text:
@@ -480,8 +463,8 @@ def _label_horizon_guards(buffer: str) -> dict[str, int]:
             return {"label_horizon_days": value * 7}
         return {f"label_horizon_{unit}": value}
 
-    # Anything else - an ISO 8601 duration, a compound like `2h30min` - is handed
-    # to pandas, which is also what the splitter's own config does.
+    # 其他写法，例如 ISO 8601 时长或 `2h30min` 这样的组合，交给 pandas 处理，
+    # 与划分器自身配置的做法一致。
     try:
         delta = pd.Timedelta(text)
     except ValueError as exc:
@@ -492,9 +475,8 @@ def _label_horizon_guards(buffer: str) -> dict[str, int]:
         raise ValueError(msg)
     total = delta.total_seconds()
     if total != int(total):
-        # int() truncates, so a sub-second buffer would become 0 seconds, pass the
-        # whole-days test below and read as `P0D` - the silent no-embargo this
-        # function exists to rule out, reached by a different route.
+        # int() 会截断，亚秒级缓冲会变成 0 秒，通过下方的整日检查并被读为 `P0D`，
+        # 于是从另一条路径产生本函数本应阻止的、无提示的零隔离期。
         msg = (
             f"labels.buffer {text!r} is {delta}, which carries a fraction of a second; "
             f"the leakage guards carry whole days, hours or minutes"
@@ -515,10 +497,10 @@ def _label_horizon_guards(buffer: str) -> dict[str, int]:
 
 
 def _buffer_guards(buffer: str, setup_path: Path) -> dict[str, int]:
-    """``_label_horizon_guards``, with the file that declared the value in the error.
+    """``_label_horizon_guards`` 的封装，在错误信息中加入声明该值的文件。
 
-    An end user reading `Cannot read labels.buffer '5 weeks'` has to find which of
-    the nine setups said it; the parser alone does not know.
+    用户读到 `Cannot read labels.buffer '5 weeks'` 时，
+    需要知道九份设置中哪一份声明了该值；仅靠解析器无法获知。
     """
     try:
         return _label_horizon_guards(buffer)
@@ -528,10 +510,10 @@ def _buffer_guards(buffer: str, setup_path: Path) -> dict[str, int]:
 
 
 def load_protocol(case_study_id: str) -> dict:
-    """Load evaluation protocol from config/setup.yaml.
+    """从 ``config/setup.yaml`` 加载评估协议。
 
-    Returns dict with n_splits, train_size, test_size, holdout,
-    leakage_guards, calendar.
+    返回包含 n_splits、train_size、test_size、holdout、leakage_guards、
+    calendar 的字典。
     """
     path = get_case_study_dir(case_study_id) / "config" / "setup.yaml"
     if not path.exists():
@@ -555,7 +537,7 @@ def load_protocol(case_study_id: str) -> dict:
             "start": ev.get("holdout_start"),
             "end": ev.get("holdout_end"),
         },
-        # "21D", "8h", "15T", "60m", "16min", "1M" - see _label_horizon_guards.
+        # "21D"、"8h"、"15T"、"60m"、"16min"、"1M"，见 _label_horizon_guards。
         "leakage_guards": _buffer_guards(labels.get("buffer", "21D"), path),
     }
 
@@ -563,12 +545,11 @@ def load_protocol(case_study_id: str) -> dict:
 
 
 def _label_horizon_to_iso(leakage_guards: dict) -> str:
-    """Convert label horizon to ISO 8601 duration string.
+    """将标签期限转换为 ISO 8601 时长字符串。
 
-    Raises on guards that carry no horizon. The ``"P0D"`` this used to return is
-    a valid embargo of zero, so an unreadable buffer and a deliberate
-    no-embargo declaration produced the same config and nothing distinguished
-    them. Declare no embargo as ``0D`` to get it.
+    防泄露配置没有期限时抛出异常。此前返回的 ``"P0D"`` 是合法的零隔离期，
+    因此无法解析的缓冲与刻意声明的无隔离期会产生相同配置，两者无法区分。
+    若要不设隔离期，应显式声明 ``0D``。
     """
     if "label_horizon_days" in leakage_guards:
         return f"P{leakage_guards['label_horizon_days']}D"
@@ -584,10 +565,10 @@ def _label_horizon_to_iso(leakage_guards: dict) -> str:
 
 
 def get_cv_config(case_study_id: str) -> WalkForwardConfig:
-    """Load walk-forward CV config from case study setup.yaml.
+    """从案例 ``setup.yaml`` 加载滚动前推交叉验证配置。
 
-    This is the single entry point for CV configuration. Reads
-    from ``case_studies/{id}/config/setup.yaml``.
+    这是 CV 配置的统一入口，读取
+    ``case_studies/{id}/config/setup.yaml``。
     """
     protocol = load_protocol(case_study_id)
     embargo = _label_horizon_to_iso(protocol.get("leakage_guards", {}))
@@ -605,21 +586,21 @@ def get_cv_config(case_study_id: str) -> WalkForwardConfig:
     )
 
 
-# Classification label prefixes
+# 分类标签前缀
 _CLASSIFICATION_PREFIXES = ("fwd_dir_", "fwd_class_", "fwd_tb_", "fwd_carry_")
 
 
 def detect_label_type(label_col: str, label_series: pl.Series) -> tuple[str, int, list]:
-    """Detect regression vs classification from label name and values.
+    """根据标签名称与取值识别回归或分类任务。
 
-    Returns (task_type, num_classes, class_values).
-    - task_type: "regression" or "classification"
-    - num_classes: 0 for regression, 2+ for classification
-    - class_values: sorted unique values for classification, [] for regression
+    返回 ``(task_type, num_classes, class_values)``：
+    - task_type：``"regression"`` 或 ``"classification"``；
+    - num_classes：回归任务为 0，分类任务为 2 或更大；
+    - class_values：分类标签的已排序唯一值；回归任务为空列表。
     """
     is_classification = any(label_col.startswith(p) for p in _CLASSIFICATION_PREFIXES)
 
-    # Also classify if integer dtype with few unique values
+    # 整数类型且唯一值较少时也识别为分类任务
     if not is_classification and label_series.dtype in (pl.Int8, pl.Int16, pl.Int32, pl.Int64):
         if label_series.drop_nulls().n_unique() <= 10:
             is_classification = True
@@ -632,35 +613,33 @@ def detect_label_type(label_col: str, label_series: pl.Series) -> tuple[str, int
 
 
 def get_classification_eval_label(case_study_id: str, label: str) -> str:
-    """Return the continuous return that a classification label is derived from.
+    """返回分类标签所依据的连续收益标签。
 
-    Classification predictions (probabilities or class-expected-values) must be
-    scored against the underlying continuous return, not the binary/categorical
-    label itself: ``Spearman(score, fwd_continuous_return)`` is the proper IC,
-    while ``Spearman(score, binary_label)`` collapses to ``2·(AUC − 0.5)``.
+    分类预测可以是概率或类别期望值，评分时必须与底层连续收益比较，不能直接与
+    二元或多类别标签比较。正确的 IC 为
+    ``Spearman(score, fwd_continuous_return)``；若计算
+    ``Spearman(score, binary_label)``，结果会退化为 ``2·(AUC − 0.5)``。
 
-    The mapping is declared per-case-study under
-    ``labels.classification_eval_label`` in ``config/setup.yaml``. There is no
-    runtime inference — every classification label must be registered
-    explicitly.
+    映射按案例声明在 ``config/setup.yaml`` 的
+    ``labels.classification_eval_label`` 下。运行时不进行推断，每个分类标签必须
+    显式登记。
 
-    Parameters
+    参数
     ----------
     case_study_id : str
-        Case study identifier (e.g., ``"us_firm_characteristics"``).
+        案例标识，例如 ``"us_firm_characteristics"``。
     label : str
-        Classification label name (e.g., ``"fwd_class_1m"``).
+        分类标签名称，例如 ``"fwd_class_1m"``。
 
-    Returns
+    返回
     -------
     str
-        Continuous-return label name (e.g., ``"fwd_ret_1m"``).
+        连续收益标签名称，例如 ``"fwd_ret_1m"``。
 
-    Raises
+    异常
     ------
     KeyError
-        If ``labels.classification_eval_label[label]`` is missing from
-        ``setup.yaml``.
+        ``setup.yaml`` 中缺少 ``labels.classification_eval_label[label]`` 时抛出。
     """
     from utils import CASE_STUDIES_DIR
 
@@ -679,15 +658,14 @@ def get_classification_eval_label(case_study_id: str, label: str) -> str:
 
 
 def get_direction_labels(case_study_id: str, label: str) -> tuple[str, ...]:
-    """Return the classification labels cut from a given continuous-return label.
+    """返回由给定连续收益标签划分得到的分类标签。
 
-    ``labels.classification_eval_label`` read backwards. It declares which continuous return
-    each classification label was derived from; inverting it says which direction labels exist
-    for a return, which is what scoring a regression model by AUC needs. No separate
-    declaration is added for the inverse - one mapping cannot disagree with itself.
+    反向读取 ``labels.classification_eval_label``。
+    它声明每个分类标签派生自哪个连续收益；反转后便可得知某项收益有哪些方向标签，
+    这正是用 AUC 评估回归模型所需的信息。
+    不为反向映射增加独立声明，同一份映射不会与自身矛盾。
 
-    Returns an empty tuple when the case study declares no classification label for this
-    return, which is the case for five of the nine.
+    案例未为该收益声明分类标签时返回空元组；九个案例中有五个如此。
     """
     from utils import CASE_STUDIES_DIR
 
@@ -703,55 +681,45 @@ def verify_artifact_sidecars(
     require_sidecar: bool = True,
     values: bool = True,
 ) -> dict[str, str]:
-    """Check each input artifact against the digest sidecar its producer wrote.
+    """逐项对照生成方写入的配套摘要文件，校验输入产物。
 
-    ``case_studies/utils/artifact_digest.py`` writes ``<artifact>.digest.json``
-    beside every artifact, recording the content hash, the row count and the key
-    columns. Until this function existed nothing read one: stage 02 and stage 03
-    wrote them and the chain stopped, so an upstream value change could not reach
-    a downstream identity. What it closes is narrow and worth stating exactly - the
-    registry records feature-set *names* and no digest of feature *values*, so a
-    model trained on corrected features and one trained on the leaky version it
-    replaced produce the identical training_hash unless something reads the values.
+    ``case_studies/utils/artifact_digest.py`` 在每份产物旁写入 ``<artifact>.digest.json``，
+    记录内容哈希、行数和键列。本函数出现之前，没有代码读取这些记录：
+    第 02、03 阶段写完后，传递链便中止，上游数值变化无法传入下游身份标识。
+    这里弥补的范围很窄，需要说清楚：注册表记录特征集*名称*，却不记录特征*数值*摘要，
+    因此若没有代码读取数值，在修正后的特征上训练的模型，
+    与在被替换的泄露版本上训练的模型，会产生相同的 training_hash。
 
-    Raises on a digest that disagrees with the file. Whether a *missing* sidecar
-    also raises is the caller's to choose, because the two carry different
-    evidence. A disagreeing sidecar is a value that moved without its record
-    moving with it, which is the defect itself, and it is never acceptable. A
-    missing sidecar means the producer recorded nothing, which cannot be told
-    apart from a silent change but is also the state of every artifact written
-    before the sidecar existed.
+    摘要与文件不一致时抛出异常。配套文件*缺失*是否也抛出异常，由调用方选择，
+    因为两者代表不同证据。不一致表示数值变化而记录未同步变化，这本身就是缺陷，绝不能接受。
+    缺失则表示生成方没有记录，虽无法与无提示的变化区分，
+    但配套文件机制出现之前写入的所有产物也都是这种状态。
 
-    Returns the verified digest per artifact, so the caller can carry it into the
-    training spec. Artifacts skipped under ``require_sidecar=False``, and every
-    artifact under ``values=False``, are absent from the mapping rather than
-    present with a null.
+    返回各产物已核验的摘要，供调用方写入训练规格。
+    在 ``require_sidecar=False`` 下跳过的产物，以及 ``values=False`` 下的全部产物，
+    不会出现在映射中，而非以空值出现。
 
-    ``values`` chooses what the check costs, and the two settings answer different
-    questions. With it, the parquet is read and every row hashed, which is what the
-    recorded content digest is - order-independent, so it moves when and only when
-    a value moves. Without it, only the row count is compared, which parquet
-    metadata answers without reading a column. The cheap check cannot see a value
-    change that preserves the row count, and it does see the case that a crash
-    creates: ``write_artifact`` writes the parquet before its sidecar, so an
-    interrupted regeneration leaves new data beside the previous record, and new
-    data almost always has a different number of rows.
+    ``values`` 决定检查成本，两种设置回答不同问题。
+    启用时，读取 parquet 并为每行计算哈希，这才对应记录的内容摘要；
+    摘要与行顺序无关，当且仅当数值变化时才改变。
+    未启用时，只比较行数，读取 parquet 元数据即可，无需读取任何列。
+    轻量检查无法发现保持行数不变的数值变化，却能发现崩溃造成的情况：
+    ``write_artifact`` 先写 parquet，再写配套文件，
+    因此重新生成被中断时，新数据旁会保留旧记录，而新数据的行数几乎总会不同。
 
-    ``load_modeling_dataset`` runs the cheap check on every load and the full one
-    under ``verify_input_digests``; ``scripts/verify_artifact_sidecars.py`` runs the
-    full one over every case study, once, after a regeneration. That split is about
-    cost: hashing us_equities_panel's feature matrix is a multi-GB read plus a sort
-    over 68M row hashes.
+    ``load_modeling_dataset`` 每次加载都运行轻量检查，
+    启用 ``verify_input_digests`` 时运行完整检查；
+    ``scripts/verify_artifact_sidecars.py`` 则在重新生成后，对每个案例运行一次完整检查。
+    这种划分是出于成本考虑：对 us_equities_panel 特征矩阵计算哈希，
+    需要读取数 GB 数据，并排序 6,800 万个行哈希。
 
-    Whether a *missing* sidecar raises is the caller's to choose, because presence
-    and disagreement carry different evidence. A missing sidecar means the producer
-    recorded nothing, which is the state of every artifact written before the
-    sidecar existed, and requiring presence before those are regenerated fails for
-    absence rather than for a changed value. Measured rather than assumed: on
-    2026-08-09 the production artifacts carried 49 sidecars out of 51, both gaps in
-    sp500_options, while the CI fixtures under
-    ``ml4t/third-edition-test-data/intermediates`` carried **none** - 0 of 7 for
-    cme_futures, 0 of 5 for etfs, 0 of 6 for fx_pairs, 0 of 6 for us_equities_panel.
+    配套文件*缺失*是否抛出异常，由调用方选择，因为存在与不一致代表不同证据。
+    缺失表示生成方没有记录，这也是配套机制出现之前写入的所有产物的状态；
+    在这些产物重新生成之前强制要求配套文件存在，失败原因会是缺失，而非数值变化。
+    这有实测依据，并非假设：2026-08-09，51 份生产产物中有 49 份配套文件，
+    两处缺口都在 sp500_options；而 ``ml4t/third-edition-test-data/intermediates``
+    下的 CI 测试数据**一份也没有**：cme_futures 为 0/7，etfs 为 0/5，
+    fx_pairs 为 0/6，us_equities_panel 为 0/6。
     """
     from case_studies.utils.artifact_digest import read_digest, sidecar_path, value_digest
 
@@ -817,18 +785,19 @@ def verify_artifact_sidecars(
 
 
 def feature_storage_dtype(case_study_id: str) -> pl.DataType:
-    """The float type a case study stores and fits its feature matrices in.
+    """案例存储与拟合特征矩阵时采用的浮点类型。
 
-    ``float64`` unless ``features.storage_dtype`` in the case study's ``setup.yaml`` says
-    otherwise. Declared per case study because only the large panels need the narrower type:
-    ``nasdaq100_microstructure`` is 16,098,877 rows x 88 features, which is 10.9 GB of modeling
-    dataset in double precision against 5.6 GB in single, while the small case studies fit
-    comfortably either way and narrowing them would move their numbers for no gain.
+    默认 ``float64``，除非案例的 ``setup.yaml`` 中通过
+    ``features.storage_dtype`` 另行声明。
+    按案例声明，是因为只有大型面板需要较窄类型：
+    ``nasdaq100_microstructure`` 有 16,098,877 行 × 88 个特征，
+    双精度建模数据集为 10.9 GB，单精度为 5.6 GB。
+    小型案例用哪种精度都能轻松拟合，缩窄类型只会改变数值，却没有收益。
     """
-    # Read from the repository, not through ``get_case_study_dir``, which redirects to
-    # ``ML4T_OUTPUT_DIR``. Every CI job points that at a scratch directory holding no
-    # ``config/``, so going through the redirect would resolve every case study to the default
-    # and silently answer a question about what a case study declares with "nothing".
+    # 从仓库读取，不经过会重定向到 ``ML4T_OUTPUT_DIR`` 的 ``get_case_study_dir``。
+    # 每个 CI 任务都将该变量指向没有 ``config/`` 的临时目录，
+    # 因此经过重定向会使每个案例都落到默认值，
+    # 对“案例声明了什么”的问题，无提示地回答“什么也没有”。
     from utils import CASE_STUDIES_DIR
 
     setup_path = CASE_STUDIES_DIR / case_study_id / "config" / "setup.yaml"
@@ -851,48 +820,45 @@ def load_modeling_dataset(
     verify_input_digests: bool = False,
     columns: Sequence[str] | None = None,
 ) -> ModelingDataset:
-    """Load and join features + temporal + labels for a case study.
+    """加载并连接案例的金融特征、时序特征与标签。
 
-    This is the canonical data loading function for ALL Ch11+ modeling
-    notebooks. It handles schema detection (date vs timestamp, asset vs
-    stock_id vs product), temporal join-key casting, and universe reduction.
+    这是第 11 章及之后所有建模 Notebook 的规范数据加载函数。
+    它处理数据结构识别，包括 date 与 timestamp、asset 与 stock_id 或 product，
+    以及时序连接键的类型转换和标的池缩减。
 
-    Parameters
+    参数
     ----------
     case_study_id : str
-        Case study identifier (e.g., "etfs", "crypto_perps_funding").
+        案例标识，例如 "etfs"、"crypto_perps_funding"。
     primary_label : str
-        Label file stem (e.g., "fwd_ret_21d").
+        标签文件名主体，例如 "fwd_ret_21d"。
     max_symbols : int, default 0
-        Universe reduction for fast development. 0 = all symbols.
+        为快速开发缩减标的池，0 表示全部标的。
     symbols : list of str, optional
-        Explicit symbol whitelist. When given, the universe is restricted to
-        exactly these symbols (intersected with what is available) and
-        ``max_symbols`` is ignored. Used by tests to pin a small universe that
-        is guaranteed to exist in the reduced test-data (e.g. the Darts base
-        return series), rather than the top-by-history selection ``max_symbols``
-        makes — which can pick symbols absent from a sampled data set.
+        显式标的白名单。提供后，标的池严格限制为这些标的与实际可用标的的交集，
+        并忽略 ``max_symbols``。
+        测试用它固定一个保证存在于缩减测试数据中的小标的池，例如 Darts 基础收益序列，
+        而不采用 ``max_symbols`` 按历史观测数量选择的方式，
+        因为后者可能选中抽样数据集中不存在的标的。
     columns : sequence of str, optional
-        Feature columns to keep, projected into the scans so the panel is never
-        materialized at full width. ``max_symbols`` narrows the row axis and this
-        narrows the column axis; a caller that needs the whole universe can still
-        use this one. The join keys, the detected date and entity columns and the
-        label are always added, so the returned frame is the requested columns
-        plus what the join and the fold geometry need. A name that is in none of
-        the three artifacts raises rather than being dropped silently. Passing
-        nothing keeps the full width.
+        要保留的特征列，直接投影到扫描中，使面板从不按完整宽度物化。
+        ``max_symbols`` 缩减行轴，本参数缩减列轴；即使调用方需要完整标的池，也可使用它。
+        连接键、识别出的日期列和实体列、标签始终加入，
+        因此返回数据框包含请求列，以及连接和各折边界所需的列。
+        某名称若不在三个产物中的任何一个内，就抛出异常，不会无提示地删除。
+        不传入则保留完整宽度。
 
-    Returns
+    返回
     -------
     ModelingDataset
-        Container with joined dataset, detected schema, and CV splits.
+        包含连接后数据集、识别出的数据结构和交叉验证划分的容器。
     """
     case_dir = get_case_study_dir(case_study_id)
     financial_spec = load_feature_spec(case_study_id, "financial")
     temporal_spec = load_feature_spec(case_study_id, "model_based")
     label_spec = load_label_spec(case_study_id, primary_label)
 
-    # Check prerequisites exist before loading
+    # 加载前检查所需文件
     features_path = resolve_storage_path(
         case_study_id, financial_spec, "features/financial.parquet"
     )
@@ -921,8 +887,8 @@ def load_modeling_dataset(
             f"Missing prerequisites for '{case_study_id}': " + ", ".join(p for p, _ in missing)
         )
 
-    # Load artifacts. The declared storage type is applied in the scan, so a case study that
-    # fits in single precision never materialises the double-precision form on the way.
+    # 加载产物。声明的存储类型在扫描阶段应用，
+    # 因此采用单精度拟合的案例，过程中不会先物化双精度数据。
     storage_dtype = feature_storage_dtype(case_study_id)
 
     def _narrow(frame: pl.LazyFrame) -> pl.LazyFrame:
@@ -932,17 +898,16 @@ def load_modeling_dataset(
                 frame = frame.with_columns([pl.col(c).cast(storage_dtype) for c in narrow])
         return frame
 
-    # Scanned, not read. A reduced run has to narrow the entity axis *before* the panel is
-    # materialised, and it cannot choose which entities to keep until the join keys are known,
-    # so the collect waits until both are settled - see "Universe reduction" below.
+    # 使用扫描而非立即读取。缩减运行必须在面板物化*之前*缩减实体轴，
+    # 而知道连接键后才能选择保留哪些实体，因此 collect 等到两者都确定后执行，见下方“标的池缩减”。
     features_lazy = _narrow(pl.scan_parquet(features_path))
 
     temporal_path = resolve_storage_path(
         case_study_id, temporal_spec, "features/model_based.parquet"
     )
-    # Scanned, not read. This artifact is per-fold, so it is a multiple of the feature table:
-    # 68.7M rows on us_equities_panel against the panel's 9.9M. Every consumer wants one fold,
-    # so the fold predicate is pushed into the scan instead of the whole thing being held.
+    # 使用扫描而非立即读取。该产物按折组织，大小是特征表的数倍：
+    # us_equities_panel 为 6,870 万行，而面板为 990 万行。
+    # 每个调用方只需要一折，因此将折筛选谓词下推到扫描，而不持有整份产物。
     temporal = pl.scan_parquet(temporal_path) if temporal_path.exists() else None
     if temporal is not None and storage_dtype != pl.Float64:
         narrow = [n for n, t in temporal.collect_schema().items() if t == pl.Float64]
@@ -950,23 +915,23 @@ def load_modeling_dataset(
             temporal = temporal.with_columns([pl.col(c).cast(storage_dtype) for c in narrow])
     temporal_columns = temporal.collect_schema().names() if temporal is not None else []
 
-    # Labels are deliberately not narrowed. ``features.storage_dtype`` covers the design
-    # matrix; the label is the target IC and every metric are measured against, and
-    # ``gbm_fold`` states that it stays float64 whatever the design matrix is cast to.
+    # 标签有意不降低精度。``features.storage_dtype`` 只适用于设计矩阵，
+    # 标签是 IC 和所有指标的评估目标；``gbm_fold`` 规定，
+    # 无论设计矩阵转换成何种类型，标签始终保持 float64。
     labels_lazy = pl.scan_parquet(label_path)
 
     label_columns = labels_lazy.collect_schema().names()
     feature_columns = features_lazy.collect_schema().names()
 
-    # Auto-detect label column (the non-ID column in the label file)
+    # 自动识别标签列，即标签文件中的非 ID 列
     label_col = [c for c in label_columns if c not in ID_COLS][0]
 
-    # Detect date column from features
+    # 从特征中识别日期列
     feature_keys = sorted(set(feature_columns) & ID_COLS)
     date_col = "timestamp" if "timestamp" in feature_keys else "date"
     alt_date = "timestamp" if date_col == "date" else "date"
 
-    # Normalize date column names across DataFrames
+    # 统一各 DataFrame 的日期列名称
     if alt_date in label_columns and date_col not in label_columns:
         labels_lazy = labels_lazy.rename({alt_date: date_col})
         label_columns = [date_col if c == alt_date else c for c in label_columns]
@@ -974,13 +939,13 @@ def load_modeling_dataset(
         temporal = temporal.rename({alt_date: date_col})
         temporal_columns = [date_col if c == alt_date else c for c in temporal_columns]
 
-    # Detect join columns
+    # 识别连接列
     label_keys = sorted(set(label_columns) & ID_COLS)
     join_cols = sorted(set(feature_keys) & set(label_keys))
     entity_cols = [c for c in join_cols if c != date_col]
 
-    # One pass for both uses below. The sort used to call ``n_unique`` from its key function,
-    # which re-counts the column on every comparison.
+    # 一次计算供下方两处使用。此前排序的键函数会调用 ``n_unique``，
+    # 每次比较都重新统计该列。
     cardinality: dict[str, int] = {}
     if entity_cols:
         cardinality = (
@@ -989,37 +954,33 @@ def load_modeling_dataset(
             .row(0, named=True)
         )
 
-    # Filter out constant entity columns (e.g. instrument_id='straddle_30d_atm')
-    # that break cross-sectional IC computation by collapsing all entities into one group.
-    # NOTE: join_cols retains ALL shared ID columns for data integrity during joins;
-    # entity_cols is filtered separately for IC computation only.
+    # 排除值恒定的实体列，例如 instrument_id='straddle_30d_atm'；
+    # 它们会将全部实体合并成一组，破坏横截面 IC 计算。
+    # 注意：join_cols 保留全部共有 ID 列，以保证连接时的数据完整性；
+    # entity_cols 单独筛选，仅用于 IC 计算。
     entity_cols = [c for c in entity_cols if cardinality[c] > 1]
 
-    # Sort by cardinality descending so the primary entity (most unique values)
-    # comes first. Important when downstream code uses entity_cols[0] for IC
-    # (e.g., CME futures: 'product' has 30 values vs 'position' has 3).
+    # 按基数降序排列，使不同取值最多的主要实体列位于第一项。
+    # 下游用 entity_cols[0] 计算 IC 时这一点很重要，
+    # 例如 CME 期货的 'product' 有 30 个值，'position' 只有 3 个。
     entity_cols = sorted(entity_cols, key=lambda c: cardinality[c], reverse=True)
 
-    # Column projection, pushed into the SCANS for the reason the universe reduction below is:
-    # a caller that projects the frame it is handed has already paid the full width.
-    # ``us_equities_panel``'s DML estimand reads 7 of the 74 columns the join returns and
-    # peaked at 17.6 GiB doing it, against 0.47 GB for the seven.
+    # 列投影下推到扫描，原因与下方标的池缩减相同：
+    # 若调用方拿到数据框后才选列，完整宽度的开销已经发生。
+    # ``us_equities_panel`` 的 DML 估计目标只读取连接结果 74 列中的 7 列，
+    # 之前峰值却达 17.6 GiB，而这七列只需 0.47 GB。
     #
-    # The request is unioned with what the join and the fold geometry need rather than taken
-    # literally: without the join keys the frames cannot be joined, without the label there is
-    # nothing to model, and without ``fold`` the per-fold substitution has no key to select on.
-    # That union is why the parameter belongs here instead of in each caller.
+    # 将请求列与连接及各折边界所需的列取并集，而非只保留字面请求：
+    # 没有连接键就无法连接数据框，没有标签就无法建模，没有 ``fold`` 就无法按折替换。
+    # 正因需要这个并集，参数应在这里处理，而不是分散到各调用方。
     #
-    # The projection must not reach the recorded identity. ``feature_names`` below is derived
-    # from the joined frame, and it is hashed twice into every registered run - directly as
-    # ``computation.feature_names`` and again inside ``input_data_spec`` - so narrowing the load
-    # would re-key every run whose caller passed ``columns``, while the artifacts read and the
-    # values retained are identical. ``build_modeling_input_lineage`` already states the rule for
-    # the same event in the other direction, about adding ``feature_dtype``: a change that moves
-    # the fingerprint of a case study whose declaration did not change invalidates every run
-    # registered against it. So the panel's own feature list is recorded here, before the
-    # projection narrows the column lists, and ``panel_feature_names`` below is what the identity
-    # reads. What the caller asked for narrows the load and nothing else.
+    # 投影不得影响登记的身份标识。下方 ``feature_names`` 从连接后的数据框推导，
+    # 在每次登记运行中参与两次哈希：直接作为 ``computation.feature_names``，以及在 ``input_data_spec`` 内。
+    # 因此缩减加载列会为传入 ``columns`` 的调用方重新生成运行键，尽管读取的产物和保留的数值完全相同。
+    # ``build_modeling_input_lineage`` 在讨论添加 ``feature_dtype`` 时，已从另一方向说明同一规则：
+    # 案例声明未变却改变指纹，会使其全部已登记运行失效。
+    # 因此在投影缩减列列表之前，先记录面板自身的特征列表，
+    # 身份标识读取的是下方的 ``panel_feature_names``。调用方的请求只缩减加载范围，不影响其他内容。
     panel_feature_columns = list(feature_columns)
     panel_temporal_columns = list(temporal_columns)
 
@@ -1041,34 +1002,30 @@ def load_modeling_dataset(
             temporal_columns = [c for c in temporal_columns if c in keep_cols | {"fold"}]
             temporal = temporal.select(temporal_columns)
 
-    # Universe reduction, pushed into the SCANS instead of applied to the finished panel.
+    # 标的池缩减下推到扫描，而不作用于已生成的面板。
     #
-    # It used to run at the bottom of this function, after features and labels had both been
-    # read whole and joined, which left a reduction with almost nothing to save: five of
-    # nasdaq100_microstructure's 115 symbols - 4.3% of the universe - still peaked at 39.98 GB
-    # against the full run's 51.5 GB. A preview that costs 78% of production is not a preview,
-    # and it is what stopped the smoke-then-full loop from running on the two largest case
-    # studies at all.
+    # 此前缩减位于本函数底部，特征和标签已完整读取并连接，几乎无从节省内存：
+    # nasdaq100_microstructure 的 115 个标的只取五个，即标的池的 4.3%，
+    # 峰值仍达 39.98 GB，而完整运行是 51.5 GB。
+    # 消耗生产运行 78% 资源的预览算不上预览，
+    # 这曾使两个最大案例完全无法完成先冒烟测试、再完整运行的循环。
     #
-    # The universe it selects is unchanged. ``top_entities`` ranks entities by their row count
-    # in the finished panel, so the count is taken here on the key-only inner join of the two
-    # scans, which carries exactly the rows the panel carries: the temporal join is a left join
-    # against a frame made unique on its keys, and neither it nor the META_LEAK drop moves a row.
+    # 选出的标的池不变。``top_entities`` 按完整面板中的行数给实体排序，
+    # 因此这里对两个扫描的仅含键列的内连接统计行数，它与面板包含的行完全一致：
+    # 时序连接是对键已去重的数据框作左连接，它和删除 META_LEAK 列的操作都不改变行。
     #
-    # Production runs pass ``max_symbols=0`` and no ``symbols``, so neither branch fires.
+    # 生产运行传入 ``max_symbols=0``，且不提供 ``symbols``，因此两个分支都不触发。
     #
-    # Bound before the filter because the fold geometry below is derived from the label frame,
-    # and a reduced universe is a different timeline: ``generate_cv_splits`` reads the unique
-    # timestamps of whatever frame it is handed, so dropping 25 of cme_futures' 30 products
-    # removes four sessions and moves every fold boundary two sessions earlier. Measured
-    # 2026-09-06: the same call over the full universe puts fold 0's validation window at
-    # 2019-01-03..2020-01-02 and over a five-product preview at 2018-12-31..2019-12-30. Nothing
-    # downstream follows that shift - ``canonical_window`` always reads the whole label parquet -
-    # so the backtest loads prices for the canonical window, the preview's predictions carry two
-    # sessions that window does not, and ``Strategy._decision_weights`` refuses the decision
-    # artifact for keys outside the price grid. Before #780 the reduction ran after both frames
-    # were read whole, so this call already saw the full timeline; pushing it into the scans is
-    # what put a reduced frame here.
+    # 在筛选前确定边界，因为下方各折边界从标签数据框推导，而缩减标的池会改变时间线：
+    # ``generate_cv_splits`` 读取传入数据框的唯一时间戳，从 cme_futures 的 30 个品种中删去 25 个，
+    # 会移除四个交易时段，使每个折边界提前两个交易时段。
+    # 2026-09-06 实测，同一次调用在完整标的池上，第 0 折验证窗口为 2019-01-03..2020-01-02，
+    # 五品种预览上却为 2018-12-31..2019-12-30。
+    # 下游没有随之移动，因为 ``canonical_window`` 始终读取完整标签 parquet。
+    # 回测因此加载规范窗口的价格，预览预测却带有该窗口之外的两个交易时段，
+    # ``Strategy._decision_weights`` 会因键位于价格网格之外而拒绝决策产物。
+    # #780 之前，缩减发生在两个数据框完整读取之后，此调用本来已看到完整时间线；
+    # 将缩减下推到扫描，才使这里变成了缩减后的数据框。
     unreduced_labels_lazy = labels_lazy
     if entity_cols:
         primary_entity = entity_cols[0]
@@ -1086,8 +1043,8 @@ def load_modeling_dataset(
                 primary_entity,
             )
         if keep is not None:
-            # implode: is_in against a bare Series of the same dtype is deprecated in polars
-            # as ambiguous, and membership in the value set is what is meant.
+            # implode：直接对相同数据类型的 Series 使用 is_in 会产生歧义，Polars 已弃用这种方式；
+            # 这里要表达的是某值是否属于该值集合。
             keep_values = pl.Series(primary_entity, keep).implode()
             features_lazy = features_lazy.filter(pl.col(primary_entity).is_in(keep_values))
             labels_lazy = labels_lazy.filter(pl.col(primary_entity).is_in(keep_values))
@@ -1097,7 +1054,7 @@ def load_modeling_dataset(
     features = features_lazy.collect()
     labels = labels_lazy.collect()
 
-    # Join features + temporal (left join to keep all feature rows)
+    # 以左连接合并金融特征与时序特征，保留全部金融特征行
     temporal_by_fold_pd = None
     _temporal_keys = []
     _temporal_feature_names = []
@@ -1114,9 +1071,9 @@ def load_modeling_dataset(
             temporal = temporal.cast(casts)
 
         if "fold" in temporal_columns:
-            # Per-fold temporal features. The dataset carries one fold as a placeholder so the
-            # schema is complete; the per-fold values are substituted at fold preparation time
-            # by ``fold_temporal_frame``, which reads the fold it is asked for and no more.
+            # 逐折时序特征。数据集用一折作为占位，以保持数据结构完整；
+            # 各折的真实值在折预处理时由 ``fold_temporal_frame`` 替换，
+            # 该函数只读取请求的那一折。
             _temporal_feature_names = [
                 c for c in temporal_columns if c not in set(_temporal_keys) | {"fold"}
             ]
@@ -1130,19 +1087,17 @@ def load_modeling_dataset(
             dataset = features.join(placeholder_dedup, on=_temporal_keys, how="left", suffix="_t")
             del placeholder_dedup
 
-            # Kept lazy. Materialising it here is what made a run hold every fold at once.
+            # 保持延迟读取。此前在这里物化，才使一次运行同时持有全部折。
             temporal_by_fold_pd = temporal
         else:
-            # Fold-free: one value per key, joined straight on. A refit schedule produces this
-            # shape, and so does any stage that fits nothing per fold.
+            # 不按折组织：每个键一个值，直接连接。
+            # 定期重拟合会产生这种形式，任何不按折拟合的阶段也一样。
             #
-            # The names are recorded here for the same reason the fold branch records them:
-            # they say which of the panel's columns came from the model-based artifact. They
-            # were not recorded before, so a fold-free artifact reported no model-based
-            # features at all while its columns sat in `dataset` regardless - the features
-            # were used, and nothing that asks which ones they are could answer. Every
-            # consumer of this list also requires `temporal_by_fold`, which stays None here,
-            # so filling it in changes no fold substitution.
+            # 这里记录名称，原因与按折分支相同：指出面板哪些列来自基于模型的产物。
+            # 此前未记录，导致不按折组织的产物报告完全没有模型特征，
+            # 尽管相应列实际存在于 `dataset` 中并被使用，却无法回答具体使用了哪些。
+            # 此列表的每个调用方也都要求 `temporal_by_fold`，而它在这里仍为 None，
+            # 因此补充列表不会改变任何逐折替换。
             _temporal_feature_names = [c for c in temporal_columns if c not in set(_temporal_keys)]
             temporal_dedup = temporal.unique(subset=_temporal_keys, keep="last").collect()
             dataset = features.join(temporal_dedup, on=_temporal_keys, how="left", suffix="_t")
@@ -1150,32 +1105,29 @@ def load_modeling_dataset(
     else:
         dataset = features
 
-    # Inner-join with labels (drops rows without labels)
+    # 与标签内连接，删除没有标签的行
     dataset = dataset.join(labels, on=join_cols, how="inner")
-    # Neither operand is read again, and until they were dropped here the function returned
-    # holding three panels: the joined dataset, the feature panel it was built from, and the
-    # labels. On the full nasdaq100_microstructure panel the feature panel alone is 5.6 GB.
+    # 两个连接输入之后都不会再读取。此前未在这里释放时，函数返回后仍持有三份面板：
+    # 连接后的数据集、构建它的特征面板和标签。
+    # 在完整 nasdaq100_microstructure 面板上，仅特征面板就有 5.6 GB。
     del features, labels
 
-    # Drop any meta columns that leaked in
+    # 删除意外进入结果的元数据字段
     drop_cols = [c for c in dataset.columns if c in META_LEAK]
     if drop_cols:
         dataset = dataset.drop(drop_cols)
 
-    # Feature columns = everything except IDs and label
+    # 特征列 = 除 ID 和标签之外的所有列
     feature_names = [c for c in dataset.columns if c not in ID_COLS and c != label_col]
 
-    # The same list the unprojected load would have produced, reconstructed from the column
-    # lists captured before the projection. The joins concatenate left columns then the right
-    # frame's non-key columns, in source order, so the unprojected order is the three source
-    # lists in sequence under the same filters applied to ``feature_names`` above.
+    # 从投影前记录的列列表，重建未投影加载时本应生成的同一列表。
+    # 连接按来源顺序先拼左侧列，再拼右侧非键列，因此未投影时的顺序就是三个来源列表依次拼接，
+    # 再采用与上方 ``feature_names`` 相同的筛选。
     #
-    # The one case this reconstruction cannot express is a name carried by both the financial
-    # and the model-based artifact: polars would suffix the second ``_t`` and the position of
-    # the suffixed name is not recoverable from the source lists. No case study has one -
-    # checked across all eight on 2026-09-11 - so it is refused rather than guessed, and only
-    # when a projection is actually in play, because the unprojected path takes ``feature_names``
-    # itself and is exact by construction.
+    # 唯一无法重建的情况，是金融特征和模型产物含有同名列：Polars 会给后者加 ``_t`` 后缀，
+    # 而带后缀名称的位置无法从来源列表中恢复。
+    # 2026-09-11 检查全部八个案例后，未发现这种情况，因此遇到时拒绝，不猜测。
+    # 这只在实际进行投影时适用，因为未投影路径直接采用 ``feature_names``，按构造就是精确的。
     if columns is None:
         panel_feature_names = list(feature_names)
     else:
@@ -1205,12 +1157,12 @@ def load_modeling_dataset(
             and not (c in seen or seen.add(c))
         ]
 
-    # CV splits — read buffer from setup.yaml (explicit, handles non-standard labels)
+    # 交叉验证划分：从 setup.yaml 显式读取缓冲，支持非标准标签
     setup = yaml.safe_load((case_dir / "config" / "setup.yaml").read_text())
     label_buffer = resolve_label_buffer(case_study_id, primary_label, setup)
-    # Whether that duration counts sessions or calendar time is the label's to declare,
-    # not each consumer's to guess: `35D` to option expiry is calendar, `21D` on a daily
-    # equity panel is 21 sessions, and the duration alone cannot tell them apart.
+    # 时长按交易时段还是日历时间计数，由标签声明，不由各调用方猜测：
+    # 距期权到期的 `35D` 是日历时间，日频股票面板的 `21D` 则是 21 个交易时段，
+    # 时长本身无法区分两者。
     buffer_unit = resolve_label_buffer_unit(case_study_id, primary_label, setup)
     if not label_buffer:
         raise ValueError(
@@ -1218,9 +1170,8 @@ def load_modeling_dataset(
             f"case_studies/{case_study_id}/config/setup.yaml. "
             f"Add buffer to labels.buffer (primary) or labels.variant_buffers (variants)."
         )
-    # Fold identity belongs to the label contract. Deriving boundaries from the
-    # feature-joined frame lets warm-up nulls or feature availability shift the
-    # calendar and makes model selection disagree with canonical_window().
+    # 折身份属于标签约定。若从连接特征后的数据框推导边界，
+    # 预热空值或特征可用性会移动日历，使模型选择与 canonical_window() 不一致。
     splits = generate_cv_splits(
         unreduced_labels_lazy.select(date_col).unique().collect(),
         case_study_id=case_study_id,
@@ -1238,15 +1189,12 @@ def load_modeling_dataset(
             splits,
             date_col=date_col,
         )
-        # The artifact carries one fold set, built on the primary label's geometry, and
-        # the rows above were selected from it by ``fold`` id. So the values this load
-        # returns for fold F were fit on data through the *primary* label's train_end,
-        # and a label whose own validation opens earlier than that is scored on sessions
-        # its features already saw. Coverage does not see this: an artifact can cover
-        # every date a variant is scored on and still have been fit past the start of
-        # that window. Checked here rather than in a notebook because every model
-        # notebook reaches its data through this call, and only the label being loaded
-        # is checked, so the cost is one label timeline rather than all of them.
+        # 产物携带一组按主要标签边界构建的折，上方按 ``fold`` ID 从中选行。
+        # 因此，本次加载为第 F 折返回的数值，是使用截至*主要*标签 train_end 的数据拟合的。
+        # 若某标签自身的验证开始时间更早，评分所用交易时段就已被其特征见过。
+        # 覆盖检查发现不了这一点：产物可以覆盖变体评分的每个日期，却仍在该窗口开始之后的数据上拟合过。
+        # 在这里检查，而不放在 Notebook 中，是因为所有模型 Notebook 都通过此调用获取数据；
+        # 只检查当前加载的标签，因此开销是一条标签时间线，而非全部时间线。
         from case_studies.utils.cv_window import (
             assert_variant_folds_are_out_of_sample,
             configured_labels,
@@ -1265,8 +1213,8 @@ def load_modeling_dataset(
                 case_study_id, configured[0], variants=[primary_label]
             )
 
-    # WalkForwardConfig for library integration
-    # Normalize month-based buffers to days (pd.Timedelta rejects 'M' as ambiguous)
+    # 供库集成使用的 WalkForwardConfig。将以月计的缓冲换算为天，
+    # 因为 pd.Timedelta 将 'M' 视为含义不明确。
     wf_horizon = label_buffer
     if wf_horizon and wf_horizon.endswith("M") and wf_horizon[:-1].isdigit():
         wf_horizon = f"{int(wf_horizon[:-1]) * 30}D"
@@ -1281,11 +1229,10 @@ def load_modeling_dataset(
         warnings.warn(f"WalkForwardConfig creation failed for {case_study_id}: {exc}", stacklevel=2)
         cv_config = None
 
-    # Detect label type (regression vs classification)
+    # 识别标签任务类型：回归或分类
     task_type, num_classes, class_values = detect_label_type(label_col, dataset[label_col])
 
-    # Classification labels: load the continuous-return label they were derived
-    # from so IC can be computed against returns rather than the binary target.
+    # 分类标签需同时加载其来源连续收益标签，使 IC 相对于收益而非二元目标计算。
     eval_label_col: str | None = None
     eval_label_path: Path | None = None
     if task_type == "classification":
@@ -1302,14 +1249,14 @@ def load_modeling_dataset(
                 f"labels.classification_eval_label[{label_col}] in setup.yaml."
             )
         eval_labels = pl.read_parquet(eval_label_path)
-        # Normalize date column name if needed
+        # 按需统一日期字段名
         if alt_date in eval_labels.columns and date_col not in eval_labels.columns:
             eval_labels = eval_labels.rename({alt_date: date_col})
-        # Inner-join eval column on the same join_cols (drops rows missing eval)
+        # 按相同 join_cols 对评估列内连接，删除缺少评估值的行
         eval_join_cols = sorted(set(eval_labels.columns) & set(dataset.columns) & ID_COLS)
         eval_labels = eval_labels.select([*eval_join_cols, eval_label_col])
         dataset = dataset.join(eval_labels, on=eval_join_cols, how="left")
-        # Refresh feature_names so the eval label column is not used as a feature
+        # 刷新 feature_names，避免将评估标签字段作为特征
         feature_names = [
             c for c in dataset.columns if c not in ID_COLS and c not in {label_col, eval_label_col}
         ]
@@ -1323,16 +1270,13 @@ def load_modeling_dataset(
         input_artifacts["model_based"] = temporal_path
     if eval_label_path is not None:
         input_artifacts["eval_label"] = eval_label_path
-    # Two depths, and the flag chooses between them rather than between checking
-    # and not. The row-count comparison reads parquet metadata and no column, so it
-    # runs always: write_artifact writes the parquet before its sidecar, and an
-    # interrupted regeneration therefore leaves new data beside the previous
-    # record, which almost always has a different number of rows. Comparing the
-    # content digest is what catches a value change that keeps the row count, and
-    # that means hashing every row - a multi-GB read plus a sort over 68M row
-    # hashes on us_equities_panel, paid per load. It is the same work
-    # scripts/verify_artifact_sidecars.py does once over everything after a
-    # regeneration, which is where a sweep should pay it.
+    # 检查有两种深度，标志选择的是深度，而不是检查与否。
+    # 行数比较只读 parquet 元数据，不读任何列，因此始终运行：write_artifact 先写 parquet，
+    # 再写配套文件，重新生成被中断时，新数据旁会保留旧记录，行数几乎总会不同。
+    # 内容摘要比较才能捕捉行数不变的数值变化，但需要为每行计算哈希；
+    # 对 us_equities_panel，每次加载都要读取数 GB 数据并排序 6,800 万个行哈希。
+    # scripts/verify_artifact_sidecars.py 在重新生成后对所有产物执行一次同样的工作，
+    # 遍历任务应在那个环节承担这项开销。
     verify_artifact_sidecars(
         input_artifacts,
         require_sidecar=verify_input_digests,
@@ -1372,42 +1316,40 @@ def reduce_to_top_entities(
     primary_entity: str,
     max_symbols: int,
 ) -> pl.DataFrame:
-    """Keep the ``max_symbols`` entities with the most rows, ties broken by name.
+    """保留行数最多的 ``max_symbols`` 个实体，并列时按名称排序。
 
-    The modelling-side entry point to :func:`utils.data_quality.top_entities`, which
-    is the one rule; the loaders reach the same one through ``apply_max_symbols``.
-    Two callers reducing the same dataset to the same size have to get the same
-    universe, or the ones only a single side chose carry null temporal features - a
-    wrong answer that runs clean rather than a failure.
+    这是建模端调用 :func:`utils.data_quality.top_entities` 的入口。
+    该函数是唯一规则，加载函数通过 ``apply_max_symbols`` 使用同一规则。
+    两个调用方将相同数据集缩减到相同大小时，必须得到相同标的池，
+    否则只有一方选中的标的会缺失时序特征，代码虽正常运行，答案却错误。
 
-    Production runs set ``max_symbols=0`` and never reach this.
+    生产运行设置 ``max_symbols=0``，不会执行到这里。
     """
     from utils.data_quality import top_entities
 
     selected = top_entities(dataset, max_symbols, primary_entity)
-    # implode: is_in against a bare Series of the same dtype is deprecated in
-    # polars as ambiguous, and membership in the value set is what is meant.
+    # implode：直接对同类型 Series 使用 is_in 会产生歧义，Polars 已弃用这种方式；
+    # 此处要表达的是某值是否属于该值集合。
     return dataset.filter(
         pl.col(primary_entity).is_in(pl.Series(primary_entity, selected).implode())
     )
 
 
 def _inclusive_end_of(boundary: str) -> pd.Timestamp:
-    """Widen a configured end *date* to cover every bar of that session.
+    """扩展配置中的结束*日期*，使其包含该交易时段的全部 K 线。
 
-    ``setup.yaml`` configures ``holdout_end`` as a date. Parsed, it is that date
-    at midnight, and every fold filter in this module is ``timestamp <= val_end``.
-    On a daily panel the bar already sits at midnight and the two agree. On an
-    intraday panel every bar of the final session sorts *after* midnight, so the
-    whole session is excluded from every modeling path: nasdaq100_microstructure
-    writes 2021-12-31 into its holdout fold - 38,610 rows added when the producer
-    side was fixed - and no consumer scores one of them.
+    ``setup.yaml`` 将 ``holdout_end`` 配置为日期，解析后是该日零点，
+    而本模块所有折筛选条件都是 ``timestamp <= val_end``。
+    日频面板的 K 线本就在零点，两者一致；日内面板最后一天的每根 K 线却都位于零点*之后*，
+    因此整个交易时段会被所有建模路径排除：
+    nasdaq100_microstructure 已将 2021-12-31 写入留出折，
+    生成端修复时加入了 38,610 行，却没有调用方对其中任何一行评分。
 
-    A boundary that already carries a time of day is meant literally and is
-    returned unchanged, so a config can still name an instant inside a session -
-    including an explicit midnight. That is why this reads the configured *string*
-    rather than the parsed Timestamp: "2021-12-31" and "2021-12-31 00:00:00" parse
-    to the same instant, and only the first one means the whole day.
+    已包含具体时间的边界按字面含义使用，原样返回，
+    因此配置仍可指定交易时段中的某个时刻，包括显式零点。
+    这也是读取配置*字符串*而非解析后 Timestamp 的原因：
+    "2021-12-31" 与 "2021-12-31 00:00:00" 会解析为同一时刻，
+    但只有前者表示整个日期。
     """
     parsed = pd.Timestamp(boundary)
     names_a_time = any(sep in str(boundary) for sep in (" ", "T"))
@@ -1421,35 +1363,32 @@ def append_holdout_fold_if_needed(
     prediction_split: str,
     case_study_id: str,
 ) -> None:
-    """Append a holdout fold to ``mds.splits`` when ``prediction_split=='holdout'``.
+    """``prediction_split=='holdout'`` 时，向 ``mds.splits`` 追加留出折。
 
-    The boundaries come from :func:`case_studies.research.holdout.build_holdout_cv`, which is
-    the one derivation of them. This function used to compute its own, and computed them
-    wrongly: it set ``train_end = val_start = holdout_start``, where ``build_holdout_cv`` stops
-    one label buffer short. Two things were wrong with that. The last training label's outcome
-    window reached into the holdout, which is the leak the buffer exists to prevent; and the
-    training mask in this module is inclusive at both ends, so the boundary session sat in the
-    training set *and* the evaluation set of the same fold - a holdout model fitted on a session
-    it is scored on, independent of any label horizon.
+    边界来自 :func:`case_studies.research.holdout.build_holdout_cv`，这是唯一的边界推导方式。
+    本函数曾自行计算，而且计算错误：它设置 ``train_end = val_start = holdout_start``，
+    而 ``build_holdout_cv`` 会提前一个标签缓冲停止训练。
+    这有两个问题：最后一个训练标签的结果窗口伸入留出集，造成缓冲本应防止的泄露；
+    本模块训练掩码的两端又都包含边界，使边界交易时段同时位于同一折的训练集*和*评估集中。
+    这样，留出模型在用于评分的交易时段上也进行了拟合，与标签期限多长无关。
 
-    The fold becomes fold N+1, so downstream code iterating ``mds.splits`` produces one holdout
-    prediction set per (training run, config) pair without any other change to the training loop.
+    新增折成为第 N+1 折，因此下游遍历 ``mds.splits`` 时，
+    每个 (training run, config) 组合会产生一个留出预测集，无需再改训练循环。
 
-    "Everything available" is ``min(train_start)`` across the CV folds, which
-    :func:`utils.cv_splits.earliest_train_start` reads from the windows. Indexing the
-    list is what this function used to do, and it silently discarded three years on
-    etfs - 2008-01-02 against an earliest fold start of 2005-01-03 - because fold 0
-    was then the most recent fold. Under ml4t-diagnostic 0.1.4 fold 0 is the earliest
-    and ``splits[0]["train_start"]`` happens to agree, which is exactly why the read
-    stays on the boundaries: it was right before the order changed and is right after.
+    “全部可用历史”是交叉验证各折的 ``min(train_start)``，
+    由 :func:`utils.cv_splits.earliest_train_start` 从窗口边界读取。
+    本函数此前按列表下标读取，曾在 etfs 中无提示地丢弃三年历史：
+    取到 2008-01-02，而最早折的起点是 2005-01-03，因为当时第 0 折是最新一折。
+    在 ml4t-diagnostic 0.1.4 下，第 0 折是最早一折，
+    ``splits[0]["train_start"]`` 恰好一致。
+    这正说明应始终读取边界：顺序变化前正确，变化后也正确。
 
-    Idempotent — if the trailing fold already covers the holdout window
-    (val_end matches setup.yaml's holdout_end), no fold is appended.
+    具有幂等性：若末尾折已覆盖留出窗口，
+    即 val_end 与 setup.yaml 的 holdout_end 一致，则不再追加。
 
-    Use case: nasdaq100 v4 winner-only holdout regeneration in Session 4
-    of the v4 sweep program. The val sweep keeps ``prediction_split=
-    'validation'`` (no holdout fold); the single retrain at the end uses
-    ``prediction_split='holdout'``.
+    使用场景：v4 遍历程序第 4 次会话中，nasdaq100 v4 只为胜出配置重新生成留出结果。
+    验证遍历保持 ``prediction_split=
+    'validation'``，不添加留出折；最后一次重训使用 ``prediction_split='holdout'``。
     """
     if prediction_split != "holdout":
         return
@@ -1474,15 +1413,14 @@ def append_holdout_fold_if_needed(
             f"case_studies/{case_study_id}; cannot append holdout fold."
         )
         raise KeyError(msg)
-    # Use pd.Timestamp boundaries to match generate_cv_splits (which stores
-    # train/val_start/end as Timestamps). Mixing raw strings with Timestamps
-    # made the idempotency check below never match (str(Timestamp) != YAML
-    # string) and risked a tz-naive/aware comparison on the pandas filter path.
+    # 使用 pd.Timestamp 边界，以匹配 generate_cv_splits 保存的 train/val
+    # start/end 类型。混用原始字符串与 Timestamp 会使下方幂等性检查始终不匹配，
+    # 因为 str(Timestamp) 不等于 YAML 字符串，并可能在 pandas 筛选路径触发
+    # tz-naive 与 tz-aware 比较。
     ho_start_ts = pd.Timestamp(holdout_start)
     ho_end_ts = _inclusive_end_of(holdout_end)
-    # Any fold covering the holdout window, not just the trailing one: reading a
-    # single position is a second place the ordering would have to be right, and
-    # the appended holdout fold is not the only thing that can land at the end.
+    # 检查覆盖留出窗口的任何一折，不限于最后一折：
+    # 读取单一位置会增加一处对顺序正确性的依赖，而追加的留出折并非唯一可能出现在末尾的折。
     already_covered = any(
         s.get("val_end") is not None
         and pd.Timestamp(s["val_end"]) == ho_end_ts
@@ -1491,8 +1429,8 @@ def append_holdout_fold_if_needed(
     )
     if already_covered:
         return
-    # The label is only read for the outcome-horizon check: `build_holdout_cv` takes the gap
-    # from the case study's widest declared buffer, because one fold serves every label.
+    # 读取标签只为检查结果期限；`build_holdout_cv` 按案例声明的最宽缓冲确定间隔，
+    # 因为同一折服务于全部标签。
     derived = build_holdout_cv(
         {"label": str(setup["labels"]["primary"]), "computation": {"cv": {"folds": mds.splits}}},
         case_study=case_study_id,
@@ -1507,22 +1445,22 @@ def append_holdout_fold_if_needed(
         "val_end": ho_end_ts,
     }
     mds.splits.append(holdout_fold)
-    # input_lineage digests the fold set and memoizes on first access, so a caller
-    # that read it before this append would otherwise persist a spec whose lineage
-    # describes a fold set that no longer exists.
-    mds._input_lineage = None  # noqa: SLF001 — same module, and the cache is this call's to invalidate
+    # input_lineage 为各折集合计算摘要，并在首次访问时缓存。
+    # 若调用方在追加之前已读取它，不使缓存失效就会保存一份沿袭信息描述旧折集合的规格，
+    # 而该集合已不再存在。
+    mds._input_lineage = None  # noqa: SLF001 — 同一模块，此调用负责使该缓存失效
 
 
 # ---------------------------------------------------------------------------
-# Config loading
+# 配置加载
 # ---------------------------------------------------------------------------
 
 
 class ConfigError(Exception):
-    """Raised when model config loading or instantiation fails."""
+    """模型配置加载或实例化失败时抛出。"""
 
 
-# Model type directory → family mapping
+# 模型类型目录到 family 的映射
 _MODEL_TYPE_TO_FAMILY: dict[str, str] = {
     "ols": "linear",
     "ridge": "linear",
@@ -1545,7 +1483,7 @@ _MODEL_TYPE_TO_FAMILY: dict[str, str] = {
     "dml": "causal_dml",
 }
 
-# Model type directory → library mapping
+# 模型类型目录到 library 的映射
 _MODEL_TYPE_TO_LIBRARY: dict[str, str] = {
     "ols": "sklearn",
     "ridge": "sklearn",
@@ -1568,7 +1506,7 @@ _MODEL_TYPE_TO_LIBRARY: dict[str, str] = {
     "dml": "causal_ml",
 }
 
-# Config names that override the directory-default library
+# 覆盖目录默认 library 的配置名称
 _CONFIG_LIBRARY_OVERRIDES: dict[str, str] = {
     "tabpfn": "tabpfn",
     "tsmixer": "darts",
@@ -1576,10 +1514,10 @@ _CONFIG_LIBRARY_OVERRIDES: dict[str, str] = {
 
 
 def _enrich_config(preset: dict, preset_path: Path) -> dict:
-    """Inject config_name, family, library from the file path.
+    """根据文件路径补充 config_name、family 与 library。
 
-    These were previously stored in the YAML but are derivable from the
-    file system location: ``config/{model_type}/{config_name}.yaml``.
+    这些字段过去写在 YAML 中，现在可直接从文件位置
+    ``config/{model_type}/{config_name}.yaml`` 推导。
     """
     config_name = preset_path.stem
     model_type = preset_path.parent.name
@@ -1593,7 +1531,7 @@ def _enrich_config(preset: dict, preset_path: Path) -> dict:
 
 
 def _find_preset(config_root: Path, name: str) -> Path | None:
-    """Search all config/{model_type}/ subdirs for a preset YAML."""
+    """在所有 config/{model_type}/ 子目录中查找预设 YAML。"""
     matches = list(config_root.glob(f"*/{name}.yaml"))
     return matches[0] if matches else None
 
@@ -1605,39 +1543,36 @@ def load_configs(
     *,
     case_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Load model configurations for a label and family.
+    """加载指定标签和模型族的模型配置。
 
-    Reads the training menu file (e.g., ``config/training/fwd_ret_21d.yaml``) to
-    get the list of config names for the given family, then loads each
-    referenced preset from ``case_studies/config/{model_type}/{config_name}.yaml``.
+    读取训练清单文件，例如 ``config/training/fwd_ret_21d.yaml``，
+    获取该模型族的配置名称列表，然后从
+    ``case_studies/config/{model_type}/{config_name}.yaml`` 加载引用的各份预设。
 
-    Parameters
+    参数
     ----------
     case_study_id : str
-        Case study identifier (e.g., "etfs").
+        案例标识，例如 "etfs"。
     label : str
-        Label name (e.g., "fwd_ret_21d"). Must match a YAML file in
-        ``config/training/``.
+        标签名称，例如 "fwd_ret_21d"，必须对应 ``config/training/`` 中的 YAML 文件。
     family : str
-        Model family (e.g., "linear", "gbm", "deep_learning").
+        模型族，例如 "linear"、"gbm"、"deep_learning"。
     case_dir : Path, optional
-        The case study directory to read the menu and presets from. Callers
-        holding a ``Study`` pass ``study.root``, which the study resolved when it
-        was opened. Without it the directory comes from ``ML4T_OUTPUT_DIR``, which
-        is process-global and can be changed after the study was opened - a
-        read-only release study clears the variable on activation, so anything
-        that re-installs it afterwards silently redirects these reads to a
-        different, possibly reduced, set of menus.
+        读取清单与预设的案例目录。持有 ``Study`` 的调用方传入 ``study.root``，
+        该路径在研究打开时就已解析。未传入时，目录来自 ``ML4T_OUTPUT_DIR``。
+        这是进程级全局变量，研究打开后仍可能改变：
+        只读发布研究在激活时会清除该变量，此后若有操作重新设置它，
+        这些读取就会无提示地转向另一组、可能已缩减的清单。
 
-    Returns
+    返回
     -------
     list[dict]
-        Each dict has keys: config_name, family, library, model_class, params.
+        每个字典包含 config_name、family、library、model_class、params。
 
-    Raises
+    异常
     ------
     ConfigError
-        If the training menu file or a referenced preset is missing.
+        训练清单文件或引用的预设缺失时抛出。
     """
     case_dir = Path(case_dir) if case_dir is not None else get_case_study_dir(case_study_id)
     label_config_path = case_dir / "config" / "training" / f"{label}.yaml"
@@ -1679,32 +1614,31 @@ def resolve_linear_params(
     X_train: np.ndarray,
     y_train: np.ndarray,
 ) -> dict[str, Any]:
-    """Resolve a linear preset's constructor params for one training fold.
+    """为一个训练折解析线性预设的构造参数。
 
-    Most presets carry an absolute ``alpha`` and are returned unchanged. L1
-    presets (Lasso, ElasticNet) may instead specify ``alpha_frac`` — a fraction
-    of the data-derived degeneracy boundary ``alpha_max`` (the smallest alpha
-    that drives every coefficient to zero). Because ``alpha_max`` is computed
-    per fold from the standardized design, ``alpha_frac`` auto-calibrates the
-    regularization grid to each case study and fold, so a fraction < 1 always
-    yields at least one non-zero coefficient. This avoids hardcoding absolute
-    alphas that land above ``alpha_max`` for low-signal case studies (which
-    would silently drop the entire L1 family as degenerate).
+    多数预设给出绝对 ``alpha``，原样返回。
+    L1 预设（Lasso、ElasticNet）也可指定 ``alpha_frac``，
+    即数据推导的退化边界 ``alpha_max`` 的比例；
+    ``alpha_max`` 是使全部系数变为零的最小 alpha。
+    它根据每折标准化设计矩阵计算，因此 ``alpha_frac`` 会针对各案例、各折
+    自动校准正则化网格，使小于 1 的比例总能产生至少一个非零系数。
+    这避免低信号案例中硬编码的绝对 alpha 落在 ``alpha_max`` 之上，
+    从而使整个 L1 模型族因退化被无提示地丢弃。
 
-    For Lasso the degeneracy boundary is ``max|Xᵀ(y − ȳ)| / n``; for ElasticNet
-    it is that quantity divided by ``l1_ratio`` (only the L1 term gates entry).
+    Lasso 的退化边界为 ``max|Xᵀ(y − ȳ)| / n``；
+    ElasticNet 则将该量再除以 ``l1_ratio``，因为只有 L1 项控制变量进入模型。
 
-    Parameters
+    参数
     ----------
     cfg : dict
-        Preset config with a ``params`` dict (e.g. from :func:`load_configs`).
+        含 ``params`` 字典的预设配置，例如 :func:`load_configs` 的结果。
     X_train, y_train : np.ndarray
-        Standardized training design and target for the current fold.
+        当前折标准化后的训练设计矩阵与目标值。
 
-    Returns
+    返回
     -------
     dict
-        Constructor params with ``alpha`` resolved and ``alpha_frac`` removed.
+        已解析 ``alpha``、移除 ``alpha_frac`` 的构造参数。
     """
     params = dict(cfg["params"])
     frac = params.pop("alpha_frac", None)
@@ -1720,7 +1654,7 @@ def resolve_linear_params(
 
 
 # ---------------------------------------------------------------------------
-# CV fold preparation
+# 交叉验证折预处理
 # ---------------------------------------------------------------------------
 
 
@@ -1733,21 +1667,18 @@ def validate_temporal_fold_coverage(
     min_date_coverage: float = MIN_TEMPORAL_DATE_COVERAGE,
     max_warmup_fraction: float = MAX_TEMPORAL_WARMUP_FRACTION,
 ) -> None:
-    """Fail when a fold-specific temporal artifact does not cover a CV window.
+    """某折专属的时序产物未覆盖交叉验证窗口时，使检查失败。
 
-    Coverage is measured on unique decision timestamps rather than entity keys.
-    Temporal model fitting may legitimately skip individual symbols, whose
-    missing values are imputed downstream, but a missing date range indicates
-    that artifact fold IDs or windows do not match the canonical CV splits.
+    覆盖范围按不同决策时间戳衡量，而非按实体键衡量。
+    时序模型拟合可以合理跳过个别标的，其缺失值由下游填补；
+    但缺失整段日期，意味着产物的折 ID 或窗口与规范交叉验证划分不一致。
 
-    A temporal model cannot emit a value before it has been fitted, so the start
-    of a *training* window carries a burn-in prefix that no regeneration removes.
-    A leading run of uncovered dates in a train window is therefore excused up to
-    ``max_warmup_fraction`` of that window and coverage is measured on the
-    remainder. Validation windows get no such allowance: every date a model is
-    scored on must carry a temporal value. The excused prefix is bounded because
-    a stale artifact whose fold IDs have shifted also presents as a leading gap,
-    one that spans a large share of the window rather than a burn-in.
+    时序模型在拟合之前无法输出数值，因此*训练*窗口开头会有预热前缀，
+    重新生成也无法消除。训练窗口开头连续未覆盖的日期，
+    在不超过窗口 ``max_warmup_fraction`` 比例时可以豁免，并在剩余部分衡量覆盖范围。
+    验证窗口没有这种豁免，模型参与评分的每个日期都必须有时序值。
+    限制豁免前缀长度，是因为折 ID 已错位的过时产物也会表现为开头缺口，
+    但它会占窗口很大一部分，而非正常预热区间。
     """
     if not 0 < min_date_coverage <= 1:
         raise ValueError("min_date_coverage must be in (0, 1]")
@@ -1816,7 +1747,7 @@ def validate_temporal_split_geometry(
     canonical_splits: list[dict[str, Any]],
     temporal_by_fold: pl.DataFrame | pd.DataFrame | None,
 ) -> None:
-    """Require requests to use the fold geometry that fitted temporal features."""
+    """要求请求采用拟合时序特征时所用的各折边界。"""
     if temporal_by_fold is None:
         return
     fields = ("train_start", "train_end", "val_start", "val_end")
@@ -1851,18 +1782,16 @@ def fold_temporal_frame(
     temporal_keys: Sequence[str] | None = None,
     schema: Any = None,
 ) -> pl.DataFrame:
-    """The temporal feature rows of one fold, as polars, whatever form the artifact is held in.
+    """返回某折的时序特征行，以 Polars 形式表示，不受产物当前保存形式影响。
 
-    One definition, because selecting a fold out of the temporal artifact was written four
-    separate times - twice against pandas and twice against polars - and copies of a selection
-    rule agree only by luck. It is also the only place that decides how much of the artifact is
-    read: given a :class:`polars.LazyFrame` the fold predicate reaches the scan, so a run holds
-    one fold's rows rather than every fold's.
+    只保留一处定义，因为从时序产物中选取某折的逻辑曾写过四遍，
+    两遍针对 pandas，两遍针对 Polars；多个选择规则副本只能碰巧一致。
+    这里也统一决定读取多少产物：传入 :class:`polars.LazyFrame` 时，
+    折筛选谓词会下推到扫描，因此一次运行只持有一折的行，而非全部折。
 
-    ``temporal_keys`` deduplicates, keeping the last row per key as the artifact writer intends.
-    ``schema`` is the frame the result will be joined to; the join keys are cast to match it,
-    because an artifact written with a different integer width joins to nothing and reports
-    itself as missing values rather than as an error.
+    ``temporal_keys`` 用于去重，按产物写入方的意图保留每个键的最后一行。
+    ``schema`` 对应结果要连接到的数据框，连接键会转换为与其匹配的类型；
+    否则以不同整数位宽写入的产物将无法匹配任何行，并表现为缺失值，而非错误。
     """
     if temporal_by_fold is None:
         raise ValueError("no temporal artifact to select a fold from")
@@ -1871,7 +1800,7 @@ def fold_temporal_frame(
         frame = temporal_by_fold.filter(pl.col("fold") == fold_id).drop("fold").collect()
     elif isinstance(temporal_by_fold, pl.DataFrame):
         frame = temporal_by_fold.filter(pl.col("fold") == fold_id).drop("fold")
-    else:  # pandas, for artifacts and tests that still build one eagerly
+    else:  # pandas，供仍立即构建 DataFrame 的产物与测试使用
         frame = pl.from_pandas(
             temporal_by_fold[temporal_by_fold["fold"] == fold_id].drop(columns=["fold"])
         )
@@ -1890,10 +1819,10 @@ def fold_temporal_frame(
 
 
 def temporal_fold_index(temporal_by_fold: Any, date_col: str) -> pl.DataFrame:
-    """The distinct ``(date, fold)`` pairs an artifact carries, without reading its features.
+    """返回产物中不同的 ``(date, fold)`` 组合，不读取特征。
 
-    What every coverage check needs, and all it needs. Against a lazy artifact the projection
-    reaches the scan, so this costs two columns rather than the whole table.
+    这就是每项覆盖检查所需的全部内容。
+    对延迟加载的产物，列投影会下推到扫描，因此只读取两列，而非整张表。
     """
     columns = [date_col, "fold"]
     if isinstance(temporal_by_fold, pl.LazyFrame):
@@ -1911,16 +1840,16 @@ def replace_temporal_columns(
     temporal_feature_names: list[str],
     fold_id: int,
 ) -> pd.DataFrame:
-    """Replace temporal feature columns in a dataset slice with fold-specific values.
+    """用各折专属值替换数据集切片中的时序特征列。
 
-    Returns a copy of the masked rows with temporal columns overwritten.
+    返回掩码选中行的副本，其中时序列已被覆盖。
     """
     rows = dataset_pd.loc[mask].copy()
     fold_temp = fold_temporal_frame(
         temporal_by_fold, fold_id, temporal_keys=temporal_keys
     ).to_pandas()
 
-    # Drop old temporal columns and merge fold-specific ones
+    # 删除旧时序列，再合并当前折的时序特征
     rows = rows.drop(columns=temporal_feature_names, errors="ignore")
     rows = rows.merge(fold_temp, on=temporal_keys, how="left")
     return rows
@@ -1939,40 +1868,38 @@ def prepare_cv_folds(
     train_sample_frac: float = 1.0,
     eval_label_col: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Preprocess data into train/val folds with imputation and scaling.
+    """通过填补缺失值和缩放，将数据预处理为训练/验证各折。
 
-    For each CV split: filter by date range, drop NaN labels, impute missing
-    features (median), and standardize. Returns a list of fold dicts ready for
-    model fitting.
+    对每个交叉验证划分：按日期范围筛选，删除标签为 NaN 的行，
+    用中位数填补缺失特征，然后标准化。返回可用于模型拟合的各折字典列表。
 
-    Parameters
+    参数
     ----------
     dataset_pd : pd.DataFrame
-        Full dataset (pandas) with features, label, date, entity columns.
+        包含特征、标签、日期、实体列的完整 pandas 数据集。
     splits : list[dict]
-        Walk-forward splits with fold, train_start, train_end, val_start, val_end.
+        滚动前推划分，含 fold、train_start、train_end、val_start、val_end。
     feature_names : list[str]
-        Feature column names.
+        特征列名。
     label_col : str
-        Target column name.
+        目标列名。
     date_col : str
-        Date/timestamp column name.
+        日期/时间戳列名。
     entity_col : str or None
-        Entity column for cross-sectional IC. None for single-entity data.
+        用于横截面 IC 的实体列，单实体数据为 None。
     temporal_by_fold : pd.DataFrame, optional
-        Per-fold temporal features with a 'fold' column. When provided, each
-        fold's temporal feature columns are replaced with fold-specific values
-        (fit on that fold's training data only — no look-ahead).
+        带有 'fold' 列的逐折时序特征。提供后，各折的时序特征列
+        会被替换为该折专属值，这些值只在该折训练数据上拟合，不含前视信息。
     temporal_keys : list[str], optional
-        Join keys for temporal features (e.g., ['timestamp', 'symbol']).
+        时序特征的连接键，例如 ['timestamp', 'symbol']。
     temporal_feature_names : list[str], optional
-        Temporal feature column names to replace per fold.
+        每折要替换的时序特征列名。
 
-    Returns
+    返回
     -------
     list[dict]
-        Each dict has keys: fold, X_train, X_val, y_train, y_val,
-        meta (val metadata DataFrame), dates, entities, n_train, n_val.
+        每个字典包含 fold、X_train、X_val、y_train、y_val、
+        meta（验证元数据 DataFrame）、dates、entities、n_train、n_val。
     """
     from sklearn.impute import SimpleImputer
     from sklearn.pipeline import make_pipeline
@@ -2028,7 +1955,7 @@ def prepare_cv_folds(
             print(f"  Fold {fold_id}: SKIP (empty train={len(X_train)}, val={len(X_val)})")
             continue
 
-        # Drop rows where label is NaN
+        # 删除标签为 NaN 的记录
         train_valid = ~np.isnan(y_train)
         val_valid = ~np.isnan(y_val)
         X_train, y_train = X_train[train_valid], y_train[train_valid]
@@ -2036,9 +1963,9 @@ def prepare_cv_folds(
         if y_eval is not None:
             y_eval = y_eval[val_valid]
 
-        # Optional train subsample (never touch val — OOS IC uses full val slice).
-        # Walk-forward CV structure is preserved; only within-fold row density
-        # is reduced. Seed tied to fold_id for reproducibility.
+        # 按需对训练集抽样；验证集不抽样，样本外 IC 使用完整验证切片。
+        # 滚动前推交叉验证结构保持不变，只降低折内训练行密度；随机种子与
+        # fold_id 绑定，以保证可复现。
         if 0.0 < train_sample_frac < 1.0 and len(X_train) > 0:
             n_keep = max(1, int(len(X_train) * train_sample_frac))
             rng = np.random.default_rng(RANDOM_SEED + fold_id)
@@ -2047,7 +1974,7 @@ def prepare_cv_folds(
             X_train = X_train[keep_idx]
             y_train = y_train[keep_idx]
 
-        # Preprocessing: median imputation + standard scaling
+        # 预处理：中位数插补与标准化
         preprocessor = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
         X_train_s = preprocessor.fit_transform(X_train)
         X_val_s = preprocessor.transform(X_val)
@@ -2090,24 +2017,23 @@ def prepare_single_fold(
     train_sample_frac: float = 1.0,
     eval_label_col: str | None = None,
 ) -> dict[str, Any] | None:
-    """Preprocess a single CV fold — impute, scale, return arrays.
+    """预处理单个交叉验证折，填补、缩放并返回数组。
 
-    Same logic as ``prepare_cv_folds`` but for ONE split at a time.
-    Use this for large datasets where materializing all folds at once
-    would exceed available memory.
+    逻辑与 ``prepare_cv_folds`` 相同，但每次只处理一个划分。
+    对一次物化全部折会超出可用内存的大型数据集，应使用本函数。
 
-    Accepts either Polars or pandas DataFrames. When given Polars, only
-    the fold's rows are converted to numpy — avoiding a full-dataset
-    pandas copy (~5GB for us_equities_panel).
+    接受 Polars 或 pandas DataFrame。传入 Polars 时，
+    只将当前折的行转换为 NumPy，避免创建整份数据集的 pandas 副本；
+    对 us_equities_panel，该副本约为 5 GB。
 
-    Parameters
+    参数
     ----------
     train_sample_frac : float, optional
-        Fraction of training rows to keep (1.0 = all). Same semantics
-        as ``folds.iter_raw_folds``: validation is
-        never sampled, seed is tied to fold_id for reproducibility.
+        保留训练行的比例，1.0 表示全部。
+        与 ``folds.iter_raw_folds`` 含义相同：
+        验证集绝不抽样，种子与 fold_id 绑定以保证复现。
 
-    Returns None if the fold is empty (no train or val rows).
+    若该折为空，即没有训练行或验证行，则返回 None。
     """
     from sklearn.impute import SimpleImputer
     from sklearn.pipeline import make_pipeline
@@ -2120,10 +2046,10 @@ def prepare_single_fold(
     _has_fold_temporal = temporal_by_fold is not None and temporal_keys and temporal_feature_names
 
     if isinstance(dataset, pl.DataFrame):
-        # Polars path — slice directly to numpy, no pandas intermediate
-        # Cast string split boundaries to match the column's temporal dtype
+        # Polars 路径：直接切片并转换为 NumPy，不经过 pandas。先将字符串划分
+        # 边界转换为日期字段对应的时间类型。
         col_dtype = dataset.schema[date_col]
-        _cast = pl.lit  # default: pass through
+        _cast = pl.lit  # 默认直接传递
         if col_dtype == pl.Date:
             import datetime
 
@@ -2133,8 +2059,8 @@ def prepare_single_fold(
             import datetime
 
             def _cast(s, _dt=col_dtype):
-                # Cast to the column's exact dtype to preserve resolution + timezone
-                # (e.g. crypto's timestamps are Datetime('ms', 'UTC'))
+                # 转换为字段的精确类型，保留时间分辨率与时区，例如 crypto 的
+                # timestamp 为 Datetime('ms', 'UTC')。
                 try:
                     d = datetime.datetime.fromisoformat(str(s))
                 except ValueError:
@@ -2153,7 +2079,7 @@ def prepare_single_fold(
             print(f"  Fold {fold_id}: SKIP (empty train={len(train_df)}, val={len(val_df)})")
             return None
 
-        # Replace temporal columns with fold-specific values if available
+        # 若有逐折时序特征，则替换相应列
         if _has_fold_temporal:
             assert temporal_by_fold is not None
             assert temporal_keys is not None
@@ -2174,7 +2100,7 @@ def prepare_single_fold(
                 else:
                     val_df = df
 
-        # Drop rows where label is null
+        # 删除标签为空的记录
         train_df = train_df.filter(pl.col(label_col).is_not_null() & pl.col(label_col).is_not_nan())
         val_df = val_df.filter(pl.col(label_col).is_not_null() & pl.col(label_col).is_not_nan())
 
@@ -2184,7 +2110,7 @@ def prepare_single_fold(
         y_val = val_df[label_col].to_numpy()
         y_eval = val_df[eval_label_col].to_numpy() if eval_label_col else None
 
-        # Keep ID columns for val metadata (needed for IC computation + prediction assembly)
+        # 验证元数据保留 ID 列，供 IC 计算与预测结果组装使用
         id_cols = [c for c in dataset.columns if c in ID_COLS]
         val_meta_pl = val_df.select(id_cols)
         dates = val_df[date_col].to_numpy()
@@ -2192,7 +2118,7 @@ def prepare_single_fold(
 
         del train_df, val_df
     else:
-        # Pandas path (used by prepare_cv_folds callers)
+        # pandas 路径，供 prepare_cv_folds 的调用方使用
         dates_series = dataset[date_col]
         train_mask = (dates_series >= split["train_start"]) & (dates_series <= split["train_end"])
         val_mask = (dates_series >= val_start) & (dates_series <= val_end)
@@ -2246,10 +2172,10 @@ def prepare_single_fold(
             val_meta_pd = dataset.loc[val_mask].iloc[val_valid.nonzero()[0]]
         dates = val_meta_pd[date_col].values
         entities = val_meta_pd[entity_col].values if entity_col else None
-        val_meta_pl = None  # Will use val_meta_pd below
+        val_meta_pl = None  # 下方使用 val_meta_pd
 
-    # Optional train subsample (never touch val — OOS IC uses full val slice).
-    # Seed tied to fold_id for reproducibility.
+    # 按需对训练集抽样；验证集不抽样，样本外 IC 使用完整验证切片。
+    # 随机种子与 fold_id 绑定，以保证可复现。
     if 0.0 < train_sample_frac < 1.0 and len(X_train) > 0:
         n_keep = max(1, int(len(X_train) * train_sample_frac))
         rng = np.random.default_rng(RANDOM_SEED + fold_id)
@@ -2258,7 +2184,7 @@ def prepare_single_fold(
         X_train = X_train[keep_idx]
         y_train = y_train[keep_idx]
 
-    # Preprocessing: median imputation + standard scaling
+    # 预处理：中位数插补与标准化
     preprocessor = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
     X_train_s = preprocessor.fit_transform(X_train)
     X_val_s = preprocessor.transform(X_val)
@@ -2266,7 +2192,7 @@ def prepare_single_fold(
     X_val_s = np.nan_to_num(X_val_s, nan=0.0, posinf=0.0, neginf=0.0)
 
     n_train, n_val = len(X_train), len(X_val)
-    del X_train, X_val  # Free unscaled arrays
+    del X_train, X_val  # 释放未标准化数组
 
     return {
         "fold": fold_id,
@@ -2275,8 +2201,8 @@ def prepare_single_fold(
         "y_train": y_train,
         "y_val": y_val,
         "y_eval": y_eval,
-        "meta_pl": val_meta_pl,  # Polars DataFrame (if Polars input)
-        "meta": val_meta_pd if val_meta_pl is None else None,  # pandas (if pandas input)
+        "meta_pl": val_meta_pl,  # 输入为 Polars 时返回 Polars DataFrame
+        "meta": val_meta_pd if val_meta_pl is None else None,  # 输入为 pandas 时返回
         "dates": dates,
         "entities": entities,
         "n_train": n_train,
@@ -2286,12 +2212,12 @@ def prepare_single_fold(
 
 
 # ---------------------------------------------------------------------------
-# IC computation
+# IC 计算
 # ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
-# Classification metrics
+# 分类指标
 # ---------------------------------------------------------------------------
 
 
@@ -2300,29 +2226,28 @@ def compute_classification_metrics(
     y_score: np.ndarray,
     class_values: list,
 ) -> dict[str, float]:
-    """Compute classification metrics from predictions.
+    """根据预测计算分类指标。
 
-    Handles both binary and multiclass ordinal labels. The ``y_score``
-    array is the expected value of class probabilities (``proba @ class_values``),
-    which is how classification predictions are stored in this project.
+    支持二分类和有序多分类标签。``y_score`` 数组是按类别概率计算的期望值，
+    即 ``proba @ class_values``，本项目以这种形式保存分类预测。
 
-    For binary {0, 1}: y_score IS p(class=1).
-    For binary with other values: y_score is linearly transformed from probabilities.
-    For multiclass ordinal: y_score is a weighted ranking score.
+    二分类 {0, 1}：y_score 就是 p(class=1)。
+    取其他类别值的二分类：y_score 由概率线性变换得到。
+    有序多分类：y_score 是加权排序分数。
 
-    Parameters
+    参数
     ----------
     y_true : np.ndarray
-        True class labels (integer values matching ``class_values``).
+        真实类别标签，整数值与 ``class_values`` 一致。
     y_score : np.ndarray
-        Predicted scores (expected value of class probabilities).
+        预测分数，按类别概率计算的期望值。
     class_values : list
-        Sorted unique class values (e.g. [0, 1] or [-1, 0, 1]).
+        排序后的不同类别值，例如 [0, 1] 或 [-1, 0, 1]。
 
-    Returns
+    返回
     -------
     dict[str, float]
-        Metric name → value. Keys depend on binary vs multiclass.
+        指标名称 → 数值。键取决于二分类或多分类任务。
     """
     from sklearn.metrics import (
         accuracy_score,
@@ -2344,10 +2269,9 @@ def compute_classification_metrics(
     metrics: dict[str, float] = {}
 
     if n_classes == 2:
-        # Binary classification
-        # Convert expected value back to p(positive_class)
+        # 二元分类：将期望值还原为 p(positive_class)
         c0, c1 = cv[0], cv[1]
-        # expected_value = p * c1 + (1 - p) * c0  =>  p = (ev - c0) / (c1 - c0)
+        # expected_value = p * c1 + (1 - p) * c0，因此 p = (ev - c0) / (c1 - c0)
         span = c1 - c0
         if span > 0:
             p1 = (ys - c0) / span
@@ -2364,7 +2288,7 @@ def compute_classification_metrics(
         metrics["accuracy"] = float(accuracy_score(y_binary, y_pred_class))
         metrics["balanced_accuracy"] = float(balanced_accuracy_score(y_binary, y_pred_class))
 
-        # AUC-PR (average precision) — import separately since it can fail
+        # AUC-PR（平均精确率）单独导入，因为导入可能失败
         try:
             from sklearn.metrics import average_precision_score
 
@@ -2373,19 +2297,18 @@ def compute_classification_metrics(
             warnings.warn(f"AUC-PR computation failed: {exc}", stacklevel=2)
 
     else:
-        # Multiclass ordinal: assign to nearest class value
+        # 有序多类别：分配到最近的类别值
         y_pred_class_vals = np.array([cv[np.argmin(np.abs(np.array(cv) - s))] for s in ys])
         y_pred_class = y_pred_class_vals
         metrics["accuracy"] = float(accuracy_score(yt, y_pred_class))
         metrics["balanced_accuracy"] = float(balanced_accuracy_score(yt, y_pred_class))
 
-        # AUC via ranking score against each binary split
-        # For ordinal {-1,0,1}: treat expected value as ranking score
-        # One-vs-rest AUC using the score as ordinal ranking
+        # 针对各二元切分使用排序分数计算 AUC。对有序 {-1,0,1} 标签，将期望值视为
+        # 排序分数，并按一类对其余类的方式计算 AUC。
         for c in cv:
             y_bin = (yt == c).astype(int)
             if y_bin.sum() > 0 and y_bin.sum() < len(y_bin):
-                # Higher score → more likely to be higher class
+                # 分数越高，属于更高类别的可能性越大
                 score = ys if c == max(cv) else -ys if c == min(cv) else np.abs(ys)
                 auc = float(roc_auc_score(y_bin, score))
                 metrics[f"auc_class_{c}"] = auc
@@ -2401,26 +2324,24 @@ def cross_sectional_ic_mean(
     *,
     min_obs: int = 10,
 ) -> float:
-    """Mean cross-sectional Spearman IC over the dates where it is defined.
+    """在横截面 Spearman IC 有定义的日期上取均值。
 
-    The library computes the per-date series from two polars frames. Model
-    evaluation reaches it holding four aligned numpy arrays instead - what a
-    scikit-learn or Optuna objective has in hand inside a fold - so this adapts
-    the one to the other. It is the only thing this function does: the
-    correlation itself is `ml4t.diagnostic`'s.
+    库根据两个 Polars 数据框计算逐日期序列。
+    模型评估调用时持有的却是四个对齐的 NumPy 数组，
+    这正是 scikit-learn 或 Optuna 目标函数在折内使用的形式，因此这里进行适配。
+    这也是本函数的唯一功能，相关系数本身由 `ml4t.diagnostic` 计算。
 
-    A date carries no coefficient when fewer than `min_obs` entities are priced,
-    or when every prediction or every return ties. The library reports those as
-    null; the `is_finite` filter is belt-and-braces against an environment
-    resolving an ml4t-diagnostic older than the 0.1.2 floor, which returned NaN
-    and would poison the mean (#493).
+    某日有价格的实体少于 `min_obs`，或所有预测值相同、所有收益值相同时，
+    相关系数无定义。库将其报告为空值；
+    `is_finite` 筛选是额外防护，针对环境解析到低于最低要求 0.1.2 的 ml4t-diagnostic：
+    旧版本返回 NaN，会污染均值（#493）。
 
-    Returns NaN when no date has a defined coefficient - a real answer to "what
-    was the average IC", unlike 0.0, which reads as "measured, and it was zero".
+    没有日期的相关系数有定义时，返回 NaN。
+    这是对“平均 IC 是多少”的真实回答，区别于表示“已经测量，结果为零”的 0.0。
     """
-    # Local import: `ml4t.diagnostic` brings scikit-learn's OpenMP runtime up
-    # transitively, and this module is imported by notebooks that must load a
-    # gradient-boosting library first. See .github/scripts/check_openmp_import_order.py.
+    # 局部导入：`ml4t.diagnostic` 会间接加载 scikit-learn 的 OpenMP 运行时，
+    # 而导入本模块的某些 Notebook 必须先加载梯度提升库。
+    # 见 .github/scripts/check_openmp_import_order.py。
     from ml4t.diagnostic.metrics import cross_sectional_ic_series
 
     ic_per_date = cross_sectional_ic_series(
@@ -2437,8 +2358,8 @@ def cross_sectional_ic_mean(
     return float(defined["ic"].mean()) if defined.height else float("nan")
 
 
-# Deprecated private aliases. Thirty notebook cells import these names with their leading
-# underscore, which is what made them look private in the first place; each is a
-# cross-module interface and is now public. The aliases keep those callers working until
-# each notebook is re-executed with the public name, and go when the last one moves.
+# 已弃用的私有别名。三十个 Notebook 单元仍导入这些带前导下划线的名称，
+# 下划线使它们看似私有，但各自都是跨模块接口，现在已公开。
+# 别名会保留到所有 Notebook 都用公开名称重新执行，确保现有调用方仍可运行；
+# 最后一个迁移后再移除。
 _replace_temporal_columns = replace_temporal_columns

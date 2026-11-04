@@ -14,31 +14,31 @@
 # ---
 
 # %% [markdown]
-# # Hierarchical Risk Parity (HRP)
+# <a id="hierarchical-risk-parity-hrp"></a>
 #
-# **Docker image**: `ml4t`
+# # 层次风险平价（HRP）
 #
-# This notebook demonstrates Hierarchical Risk Parity, a modern portfolio construction
-# method developed by Marcos López de Prado that reduces sensitivity to noisy covariance
-# estimates through clustering, quasi-diagonalization, and recursive bisection.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Understand why classical MVO can be fragile in practice (the "Markowitz Curse")
-# - Implement the three steps of HRP: clustering, quasi-diagonalization, recursive bisection
-# - Visualize the asset hierarchy with dendrograms
-# - Run walk-forward backtests comparing HRP to shrinkage MVO and to heuristic allocators, and
-#   read the ranking against the assets-to-observations ratio that decides when HRP helps
+# 本 notebook 演示层次风险平价。这是一种由 Marcos López de Prado 提出的现代组合构建方法，通过聚类、准对角化和递归二分降低对噪声协方差估计的敏感性。
 #
-# **Book Reference**: Chapter 17, Section 17.6 (Optimizing for stability with Hierarchical
-# Risk Parity)
+# **学习目标**：
+# - 理解经典 MVO 在实践中为何可能不稳定（“Markowitz 魔咒”）。
+# - 实现 HRP 的三个步骤：聚类、准对角化和递归二分。
+# - 使用树状图可视化资产层次结构。
+# - 运行向前滚动回测，将 HRP 与收缩 MVO 及启发式配置器进行比较，并结合资产数与观测数之比解读排名；该比例会影响 HRP 在何种情况下更有帮助。
 #
-# **Prerequisites**: `02_mean_variance_optimization`, ETF price data
+# **书中对应内容**：第17章第17.6节（使用层次风险平价优化稳定性）。
+#
+# **前置条件**：`02_mean_variance_optimization`、ETF 价格数据。
 
 # %% [markdown]
-# ## 1. Setup and Imports
+# <a id="1-setup-and-imports"></a>
+#
+# ## 1. 设置与导入
 
 # %%
-"""Hierarchical Risk Parity: cluster assets and allocate using inverse variance."""
+"""层次风险平价：对资产进行聚类，并按方差倒数配置。"""
 
 import hashlib
 import warnings
@@ -75,59 +75,51 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, add_message_title, show_plotly_with_alt, show_with_alt
 
 # %% tags=["parameters"]
-# Production defaults; Papermill overrides these values for CI testing
+# 生产环境默认值；Papermill 会为 CI 测试覆盖这些数值
 START_DATE = "2010-01-01"
 SEED = 42
 
 # %%
 set_global_seeds(SEED)
 
-# Track allocator fallbacks across the walk-forward backtest.
+# 在向前滚动回测中跟踪配置器回退次数。
 fallback_count: dict[str, int] = {}
 
 # %% [markdown]
-# ## 2. Where Mean-Variance Optimization Is Fragile
+# <a id="2-where-mean-variance-optimization-is-fragile"></a>
 #
-# Mean-variance optimization inverts an estimated covariance matrix. Inversion amplifies the
-# smallest eigenvalues, which are the ones the sample estimates worst, so small errors in the
-# inputs can move the weights a long way. The fragility grows with the ratio of assets to
-# observations: with $N$ assets and $T$ periods the sample covariance is singular once $N > T$
-# and poorly conditioned well before that.
+# ## 2. 均值-方差优化为何不稳定
 #
-# HRP is one response - never invert. Shrinkage is another - keep inverting, but pull the
-# estimate toward a well-conditioned target first. This notebook runs both, and section 12 reads
-# the comparison against the ratio $N/T$. That ratio is one contributor to how hard the estimate
-# is, not the thing that decides which response to use: conditioning also depends on how the assets
-# co-move, and a low $N/T$ over highly correlated assets can be worse conditioned than a higher one
-# over independent ones. A single window over one universe cannot establish when either allocator
-# helps in general; what section 12 shows is which did better here. See Section 17.6.
+# 均值-方差优化需要对估计协方差矩阵求逆。求逆会放大最小的特征值，而样本对这些特征值的估计最差，因此输入的微小误差都可能引起权重的巨大变化。资产数与观测数之比越大，不稳定性越严重：有 $N$ 项资产、$T$ 个时期时，只要 $N > T$，样本协方差矩阵就会奇异；而在此之前，矩阵条件数往往已经很差。
+#
+# HRP 是一种应对方法——完全不求逆。收缩估计是另一种——继续求逆，但先将估计矩阵向条件较好的目标矩阵拉近。本 notebook 会运行两种方法，并在第12节结合 $N/T$ 比率进行比较。该比率只是影响估计难度的因素之一，并不能单独决定应使用哪种方法：条件数还取决于资产如何共同变动；在高度相关资产上，较低的 $N/T$ 也可能比独立资产下较高时具有更差的条件数。单一投资范围上的一个窗口无法确定哪种配置器普遍更有效；第12节展示的是它们在此处的表现。参见第17.6节。
 
 # %% [markdown]
-# ## 3. Data Acquisition
+# <a id="3-data-acquisition"></a>
 #
-# The 15 named ETFs form a fixed teaching universe. It is not a point-in-time
-# membership reconstruction, so the static examples and walk-forward comparison are
-# conditional on this ex-post universe and must not be read as an unbiased universe-selection test.
+# ## 3. 获取数据
+#
+# 这15只指定 ETF 构成一个固定的教学范围。该范围并非按历史时点重建成分，因此静态示例和向前滚动比较都以这个事后确定的投资范围为条件，不能视为无偏的投资范围选择检验。
 
 # %%
-# Diversified ETF universe
+# 分散化 ETF 投资范围
 ETF_UNIVERSE = {
-    # US Equity
+    # 美国股票
     "SPY": "S&P 500",
     "QQQ": "NASDAQ 100",
     "IWM": "Russell 2000",
-    # International Equity
+    # 国际股票
     "EFA": "EAFE Developed",
     "EEM": "Emerging Markets",
-    # Fixed Income
+    # 固定收益
     "AGG": "US Aggregate Bond",
     "TLT": "Long Treasury",
     "HYG": "High Yield",
-    # Alternatives
+    # 另类资产
     "GLD": "Gold",
     "VNQ": "Real Estate",
     "DBC": "Commodities",
-    # Sectors
+    # 行业板块
     "XLF": "Financials",
     "XLE": "Energy",
     "XLK": "Technology",
@@ -138,7 +130,7 @@ SYMBOLS = list(ETF_UNIVERSE.keys())
 END_DATE = "2024-01-01"
 
 # %%
-# Load data from canonical ETFs
+# 从规范 ETF 数据中加载。
 print("Loading ETF data...")
 etf_data = load_etfs()
 etf_filtered = etf_data.filter(
@@ -160,76 +152,84 @@ returns = close_prices.pct_change().dropna()
 print(f"Loaded {len(returns):,} days for {close_prices.shape[1]} ETFs")
 
 # %% [markdown]
-# ## 4. The HRP Algorithm
+# <a id="4-the-hrp-algorithm"></a>
 #
-# HRP works in three steps:
+# ## 4. HRP 算法
 #
-# ### Step 1: Tree Clustering
-# Build a hierarchy of assets based on their correlation structure using
-# agglomerative clustering.
+# HRP 分为三个步骤：
+#
+# <a id="step-1-tree-clustering"></a>
+#
+# ### 步骤1：树状聚类
+# 使用凝聚型聚类，根据资产间的相关结构构建层次关系。
 #
 # $$d_{ij} = \sqrt{\frac{1-\rho_{ij}}{2}}$$
 #
-# ### Step 2: Quasi-Diagonalization
-# Reorder the covariance matrix according to the clustering hierarchy
-# to group similar assets together.
+# <a id="step-2-quasi-diagonalization"></a>
 #
-# ### Step 3: Recursive Bisection
-# Allocate risk by recursively splitting the portfolio in half,
-# with weights inversely proportional to the cluster variance.
+# ### 步骤2：准对角化
+# 根据聚类层次重新排列协方差矩阵，将相似资产分组到一起。
+#
+# <a id="step-3-recursive-bisection"></a>
+#
+# ### 步骤3：递归二分
+# 通过递归地将组合对半拆分来配置风险，权重与聚类方差成反比。
 
 
 # %%
 def correlation_distance(corr_matrix: np.ndarray) -> np.ndarray:
-    """Convert a correlation matrix to a bounded distance matrix."""
+    """将相关矩阵转换为有界距离矩阵。"""
     return np.sqrt(np.clip(0.5 * (1 - corr_matrix), 0.0, 1.0))
 
 
 # %% [markdown]
-# #### Step 1: Hierarchical Clustering
+# <a id="step-1-hierarchical-clustering"></a>
+#
+# #### 步骤1：层次聚类
 
 
 # %%
 def cluster_assets(returns: pd.DataFrame, method: str = "ward") -> np.ndarray:
     """
-    Perform hierarchical clustering on assets based on correlation distance.
+    根据相关距离对资产进行层次聚类。
 
-    Args:
-        returns: DataFrame of asset returns
-        method: Linkage method ('ward', 'single', 'complete', 'average')
+    参数：
+        returns：资产收益 DataFrame。
+        method：连接方法（'ward'、'single'、'complete'、'average'）。
 
-    Returns:
-        linkage matrix
+    返回：
+        连接矩阵。
     """
     corr = returns.corr().values
     dist = correlation_distance(corr)
-    # Convert to condensed distance matrix (upper triangle)
+    # 转换为压缩距离矩阵（上三角）。
     dist_condensed = squareform(dist, checks=False)
     return linkage(dist_condensed, method=method)
 
 
 # %% [markdown]
-# #### Step 2: Leaf Ordering
+# <a id="step-2-leaf-ordering"></a>
+#
+# #### 步骤2：叶节点排序
 
 
 # %%
 def get_quasi_diagonal_order(link: np.ndarray) -> list[int]:
     """
-    Get the quasi-diagonal ordering from linkage matrix.
+    根据连接矩阵获取准对角排序。
 
-    This reorders assets so that similar ones are adjacent.
+    该排序会重新排列资产，使相似资产彼此相邻。
     """
     return list(leaves_list(link))
 
 
 # %% [markdown]
-# The variance of a sub-portfolio held at inverse-variance weights, which is the number each
-# split compares its two halves on.
+# 以方差倒数为权重构成的子组合方差；每次二分都会比较左右两部分的这个数值。
 
 
 # %%
 def cluster_variance(cov: np.ndarray, indices: list[int]) -> float:
-    """Compute cluster variance using inverse-variance weights within a subset."""
+    """在给定子集中使用方差倒数权重计算聚类方差。"""
     if len(indices) == 1:
         return float(cov[indices[0], indices[0]])
     c = cov[np.ix_(indices, indices)]
@@ -239,7 +239,9 @@ def cluster_variance(cov: np.ndarray, indices: list[int]) -> float:
 
 
 # %% [markdown]
-# #### Step 3: Recursive Bisection Allocation
+# <a id="step-3-recursive-bisection-allocation"></a>
+#
+# #### 步骤3：递归二分配置
 
 
 # %%
@@ -247,7 +249,7 @@ def recursive_bisection(
     cov: np.ndarray,
     sorted_idx: list[int],
 ) -> np.ndarray:
-    """Allocate weights by recursively splitting ordered clusters."""
+    """通过递归拆分已排序的聚类来分配权重。"""
     n = len(sorted_idx)
     weights = np.ones(n)
     sorted_position = {original: position for position, original in enumerate(sorted_idx)}
@@ -284,27 +286,27 @@ def recursive_bisection(
 
 
 # %% [markdown]
-# The three steps in order, from a covariance matrix to a weight vector.
+# 依次执行上述三个步骤，从协方差矩阵得到权重向量。
 
 
 # %%
 def hrp_portfolio(returns: pd.DataFrame) -> np.ndarray:
     """
-    Compute HRP portfolio weights.
+    计算 HRP 组合权重。
 
-    Args:
-        returns: DataFrame of asset returns
+    参数：
+        returns：资产收益 DataFrame。
 
-    Returns:
-        Array of portfolio weights
+    返回：
+        组合权重数组。
     """
-    # Step 1: Cluster
+    # 步骤1：聚类。
     link = cluster_assets(returns)
 
-    # Step 2: Quasi-diagonalize
+    # 步骤2：准对角化。
     sorted_idx = get_quasi_diagonal_order(link)
 
-    # Step 3: Recursive bisection
+    # 步骤3：递归二分。
     cov = returns.cov().values
     weights = recursive_bisection(cov, sorted_idx)
 
@@ -312,14 +314,16 @@ def hrp_portfolio(returns: pd.DataFrame) -> np.ndarray:
 
 
 # %% [markdown]
-# ## 5. Visualizing the Asset Hierarchy
+# <a id="5-visualizing-the-asset-hierarchy"></a>
+#
+# ## 5. 可视化资产层次结构
 
 # %%
-# Compute linkage for visualization
+# 计算用于可视化的连接矩阵。
 link = cluster_assets(returns)
 branch_colors = [COLORS["blue"], COLORS["copper"], COLORS["positive"], COLORS["neutral"]]
 
-# Create dendrogram
+# 创建树状图。
 fig, ax = plt.subplots(figsize=(14, 8))
 dendrogram(
     link,
@@ -342,30 +346,24 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Read the tree from the leaves upward. Two ETFs joined low down moved together over this
-# history. The height of a merge is SciPy's Ward distance, which is a monotone transformation of
-# the increase in within-cluster sum of squares the merge costs, so it rises as the two groups
-# being joined become less alike. It is not the correlation distance between them, which is what
-# the leaves were measured on.
+# 从叶节点向上阅读树状图。在较低位置合并的两只 ETF 在这段历史中走势相近。合并高度是 SciPy 的 Ward 距离，它是合并造成的簇内平方和增量的单调变换，因此待合并的两组越不相似，高度就越高。合并高度并不是两组之间的相关距离；叶节点才是按相关距离衡量的。
 #
-# Only the leaf order reaches the allocation. Step 2 takes the left-to-right sequence this
-# tree implies and reorders the covariance matrix by it; step 3 then halves that sequence by
-# count at every level, without consulting the heights again. The halves it forms therefore need
-# not be the clusters the tree draws, which is what section 7 traces through the first two
-# splits.
+# 只有叶节点顺序会传递到资产配置中。步骤2按树状图从左到右隐含的顺序重新排列协方差矩阵；步骤3之后在每一层都按数量对半拆分这一序列，不再参考树高。因此，拆出的两半未必与树状图中的聚类一致；第7节会追踪前两次拆分来说明这一点。
 
 # %% [markdown]
-# ## 6. Quasi-Diagonal Covariance Matrix
+# <a id="6-quasi-diagonal-covariance-matrix"></a>
 #
-# After clustering, we reorder the covariance matrix to reveal the block structure.
+# ## 6. 准对角化协方差矩阵
+#
+# 聚类后，我们重新排列协方差矩阵，以显示其中的块结构。
 
 # %%
-# Get quasi-diagonal ordering
+# 获取准对角顺序。
 sorted_idx = get_quasi_diagonal_order(link)
 sorted_symbols = [returns.columns[i] for i in sorted_idx]
 sorted_labels = [ETF_UNIVERSE.get(s, s) for s in sorted_symbols]
 
-# Reorder covariance matrix
+# 重新排列协方差矩阵。
 cov_original = returns.cov()
 cov_reordered = cov_original.iloc[sorted_idx, sorted_idx]
 cov_colorscale = [
@@ -419,13 +417,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Compute HRP Weights
+# <a id="7-compute-hrp-weights"></a>
+#
+# ## 7. 计算 HRP 权重
 
 # %%
-# Compute HRP weights
+# 计算 HRP 权重。
 hrp_weights = hrp_portfolio(returns)
 
-# Create weights DataFrame
+# 创建权重 DataFrame。
 weights_df = pd.DataFrame(
     {
         "Symbol": returns.columns,
@@ -436,7 +436,7 @@ weights_df = pd.DataFrame(
 weights_df = weights_df.sort_values("HRP Weight", ascending=False)
 
 # %%
-# Visualization
+# 可视化。
 fig = px.bar(
     weights_df,
     x="Name",
@@ -458,21 +458,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Where That Concentration Comes From
+# <a id="where-that-concentration-comes-from"></a>
 #
-# HRP is introduced as the answer to the concentrated portfolios that mean-variance optimization
-# produces, so a single dominant weight deserves an explanation rather than a shrug. It follows
-# from the algorithm as specified.
+# ### 集中现象从何而来
 #
-# Recursive bisection splits the *ordered list* in half by count at every level. It does not cut
-# the tree at the linkage's own cluster boundaries, so the halves it forms need not be the
-# clusters the dendrogram shows. Each half then receives capital inversely to its cluster
-# variance. Two splits are enough to see the effect.
+# HRP 被提出是为了解决均值-方差优化产生的组合集中问题，因此出现单个占主导地位的权重时，应当解释原因，而非简单归因于偶然。该现象是算法按定义运行所得。
+#
+# 递归二分会在每一层将*已排序列表*按数量对半拆分。它不会沿连接关系所形成的聚类边界切分树状图，因此拆分出的两半未必就是图中显示的聚类。然后，两个部分按各自聚类方差的倒数配置资金。只需观察两次拆分就能看出这一影响。
 
 
 # %%
 def trace_bisection(cov: np.ndarray, sorted_idx: list[int], columns, levels: int = 2) -> None:
-    """Print the halves, their annualized cluster variances, and the resulting split share."""
+    """打印各拆分部分、年化聚类方差，以及由此得到的权重份额。"""
     clusters, depth = [sorted_idx], 0
     while clusters and depth < levels:
         next_clusters = []
@@ -507,50 +504,49 @@ print(f"Weight in the single largest holding: {weights_df['HRP Weight'].max():.1
 print(f"Weight in the three largest: {weights_df['HRP Weight'].nlargest(3).sum():.1%}")
 
 # %% [markdown]
-# The low-variance half takes most of the capital at both splits, and the shares multiply. Bonds and gold
-# end up holding most of the portfolio, and within them the lowest-volatility holding takes most
-# of what is left.
+# 在两次拆分中，方差较低的一半都获得了大部分资金，而且各层份额会相乘。最终组合的大部分资金由债券和黄金持有；在这些资产中，波动率最低的资产又获得了剩余资金的大部分。
 #
-# This is inverse-variance allocation doing exactly what it is defined to do, not a bug. But it
-# means HRP is not concentration-free: it concentrates on the *low-variance* assets rather than on
-# whichever assets the covariance inverse happens to favor. Whether that is an improvement depends
-# on whether low realized variance in the estimation window is a better guide to the future than
-# the inverse covariance is - a question the walk-forward comparison below can address and this
-# static example cannot.
+# 这正是按方差倒数进行配置的预期结果，并非程序错误。但这说明 HRP 并非没有集中现象：它集中配置于*低方差*资产，而非协方差逆矩阵偶然偏好的资产。它是否有所改进，取决于估计窗口中较低的已实现方差能否比逆协方差更好地预测未来——下方的向前滚动比较可以回答这一问题，而本静态示例不能。
 
 # %% [markdown]
-# ## 8. Comparison: HRP vs Other Methods
+# <a id="8-comparison-hrp-vs-other-methods"></a>
+#
+# ## 8. 比较：HRP 与其他方法
 
 
 # %%
 def inverse_volatility_weights(returns: pd.DataFrame) -> np.ndarray:
-    """Inverse volatility (risk parity) weights."""
+    """计算逆波动率（风险平价）权重。"""
     vols = returns.std().values
     inv_vols = 1 / vols
     return inv_vols / inv_vols.sum()
 
 
 # %% [markdown]
-# #### Equal-Weight Baseline
+# <a id="equal-weight-baseline"></a>
+#
+# #### 等权基线
 
 
 # %%
 def equal_weights(n: int) -> np.ndarray:
-    """Equal weights."""
+    """计算等权重。"""
     return np.ones(n) / n
 
 
 # %% [markdown]
-# #### Minimum-Variance Baseline
+# <a id="minimum-variance-baseline"></a>
 #
-# The long-only projection starts from
+# #### 最小方差基线
+#
+# 仅做多投影从下式开始：
 # $w = \Sigma^{-1}\mathbf{1}/(\mathbf{1}^{\top}\Sigma^{-1}\mathbf{1})$,
-# clips negative weights, and renormalizes the remaining capital.
+# 将负权重截为零，并重新归一化剩余资金。
 
 
 # %%
 def minimum_variance_weights(returns: pd.DataFrame) -> np.ndarray:
-    """Minimum variance portfolio (no expected returns input)."""
+    """计算最小方差组合（不需要预期收益输入）。"""
     cov = returns.cov().values
     n = len(returns.columns)
 
@@ -559,7 +555,7 @@ def minimum_variance_weights(returns: pd.DataFrame) -> np.ndarray:
         ones = np.ones(n)
         weights = cov_inv @ ones
         weights /= weights.sum()
-        # Long-only projection: clip negatives, then renormalize so weights sum to 1
+        # 仅做多投影：将负权重截为零，再归一化至权重总和为1。
         weights = np.clip(weights, 0, None)
         total = weights.sum()
         return weights / total if total > 0 else equal_weights(n)
@@ -568,24 +564,26 @@ def minimum_variance_weights(returns: pd.DataFrame) -> np.ndarray:
 
 
 # %% [markdown]
-# #### Ledoit-Wolf Shrinkage Baseline
+# <a id="ledoit-wolf-shrinkage-baseline"></a>
+#
+# #### Ledoit-Wolf 收缩基线
 
 
 # %%
 def mvo_shrinkage_weights(returns: pd.DataFrame) -> np.ndarray:
-    """MVO with Ledoit-Wolf shrinkage."""
-    # Use Ledoit-Wolf for robust covariance
+    """使用 Ledoit-Wolf 收缩估计的 MVO。"""
+    # 使用 Ledoit-Wolf 估计稳健协方差。
     lw = LedoitWolf().fit(returns)
     cov_shrunk = lw.covariance_
 
-    # Minimum variance with shrunk covariance
+    # 使用收缩协方差求解最小方差组合。
     n = len(returns.columns)
     try:
         cov_inv = np.linalg.inv(cov_shrunk)
         ones = np.ones(n)
         weights = cov_inv @ ones
         weights /= weights.sum()
-        # Long-only projection: clip negatives, then renormalize so weights sum to 1
+        # 仅做多投影：将负权重截为零，再归一化至权重总和为1。
         weights = np.clip(weights, 0, None)
         total = weights.sum()
         return weights / total if total > 0 else equal_weights(n)
@@ -594,7 +592,7 @@ def mvo_shrinkage_weights(returns: pd.DataFrame) -> np.ndarray:
 
 
 # %%
-# Compute all weights
+# 计算所有权重。
 n_assets = len(returns.columns)
 
 all_weights = pd.DataFrame(
@@ -609,12 +607,10 @@ all_weights = pd.DataFrame(
 )
 
 # %%
-# Visualization: Weight comparison
+# 可视化：权重比较。
 fig = go.Figure()
 
-# One colour per allocator, in the order the four are always listed. Equal weight is the
-# benchmark, so it takes the neutral grey; HRP is the subject of the notebook and takes the
-# primary colour. The same four are reused for the equity curves in section 9.
+# 每个配置器使用一种颜色，并保持四种配置器始终采用相同顺序。等权法作为基准使用中性灰；HRP 是本 notebook 的主题，使用主色。第9节的权益曲线也复用这四种颜色。
 methods = ["Equal", "Inv Vol", "Min Var (LW)", "HRP"]
 ALLOCATOR_COLORS = [COLORS["neutral"], COLORS["amber"], COLORS["copper"], COLORS["blue"]]
 
@@ -647,32 +643,24 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 9. Walk-Forward Backtest with ML Predictions
+# <a id="9-walk-forward-backtest-with-ml-predictions"></a>
 #
-# The previous sections demonstrated *how* HRP allocates capital given a
-# covariance matrix. We now apply it inside a realistic trading strategy:
+# ## 9. 使用 ML 预测的向前滚动回测
 #
-# 1. Load the ETF case-study GBM walk-forward predictions (Chapter 12).
-# 2. At each rebalance date, use the latest available prediction to *select* the
-#    top-$N$ assets.
-# 3. Apply HRP (and the other methods) to the selected subset using only
-#    historical returns for covariance estimation.
+# 前几节演示了给定协方差矩阵时 HRP *如何*配置资金。现在我们将其应用于更贴近实际的交易策略：
 #
-# Asset selection is driven by a walk-forward validation signal, while the
-# allocator only sees information available at the rebalance date. The target
-# becomes effective on the following bar.
+# 1. 加载 ETF 案例研究中的 GBM 向前滚动预测（第12章）。
+# 2. 每个再平衡日期都使用最新可用预测来*选择*排名前 $N$ 的资产。
+# 3. 在所选资产子集上应用 HRP（以及其他方法），并且只使用历史收益估计协方差。
+#
+# 资产选择由向前滚动验证信号驱动，而配置器只使用再平衡日期可获得的信息。目标权重在下一根柱生效。
 
 # %% [markdown]
-# Asset selection uses the ETF case study's best-IC GBM walk-forward validation predictions. HRP
-# itself needs only a covariance matrix, so the predictions are not part of the allocator; they
-# decide *which* assets each allocator sizes, and every allocator sees the same selection.
+# 资产选择使用 ETF 案例研究中 IC 最高的 GBM 向前滚动验证预测。HRP 本身只需要协方差矩阵，因此预测并非配置器的输入；预测决定每个配置器对*哪些*资产配置权重，而所有配置器看到相同的选择结果。
 #
-# The highest-validation-IC GBM checkpoint is resolved at runtime from
-# `case_studies/etfs/run_log/registry.db`. No `prediction_hash` is baked in, so re-running the
-# GBM sweep changes which predictions feed the comparison without an edit here.
+# 运行时从 `case_studies/etfs/run_log/registry.db` 解析验证集 IC 最高的 GBM 检查点。这里没有写死 `prediction_hash`，因此重新运行 GBM 扫描后，输入比较的预测结果会随之变化，无需修改本 notebook。
 #
-# The registry ranks and evaluates on validation, so what follows demonstrates allocation
-# behavior on a sample the selection step has already seen. It is not an out-of-sample estimate.
+# 注册表使用验证集进行排名和评估，因此下文展示的是在选择步骤已经见过的样本上的配置行为，并非样本外估计。
 
 # %%
 etf_case_dir = get_case_study_dir("etfs")
@@ -698,7 +686,7 @@ best_gbm = leaders.row(0, named=True)
 ETF_GBM_PRED_HASH = best_gbm["prediction_hash"]
 
 # %% [markdown]
-# Validate the selected prediction parquet and record immutable input hashes.
+# 验证所选预测 parquet 文件，并记录不可变的输入哈希。
 
 # %%
 PRED_PATH = etf_case_dir / "run_log" / "predictions" / ETF_GBM_PRED_HASH / "predictions.parquet"
@@ -723,13 +711,11 @@ print(
 
 
 # %% [markdown]
-# ### Asset Selection Rule
+# <a id="asset-selection-rule"></a>
 #
-# At each rebalance date we take the most recent prediction available for each
-# symbol (as-of join), restrict the ranking to the fixed teaching universe, and
-# select the top $N$. If no prediction is available
-# yet for the date (e.g., before the first walk-forward fold), the rebalance
-# is skipped by returning an empty list.
+# ### 资产选择规则
+#
+# 每个再平衡日期都为每个资产代码获取最新可用预测（as-of 连接），将排序范围限制在固定教学样本中，然后选择前 $N$ 项。如果该日期尚无可用预测（例如，早于首个向前滚动折），就返回空列表并跳过本次再平衡。
 
 
 # %%
@@ -739,11 +725,9 @@ def select_top_assets(
     predictions: pl.DataFrame,
     top_n: int,
 ) -> list[str]:
-    """Select top-N assets by latest available GBM prediction at `date`.
+    """根据 `date` 当时最新可用的 GBM 预测选择前 N 项资产。
 
-    Polars `group_by` does not guarantee row order, and ties at the top-N
-    cutoff would otherwise produce non-deterministic selections across runs.
-    We secondary-sort by symbol so the selection is reproducible.
+    Polars `group_by` 不保证行顺序，因此若前 N 名的分界处出现并列，不同运行中的选择可能不确定。我们再按资产代码进行排序，以确保结果可复现。
     """
     as_of = predictions.filter(pl.col("timestamp") <= date)
     if as_of.is_empty():
@@ -760,11 +744,11 @@ def select_top_assets(
 
 
 # %% [markdown]
-# ### Guarding against a covariance the allocator cannot use
+# <a id="guarding-against-a-covariance-the-allocator-cannot-use"></a>
 #
-# Validate each allocator's long-only weights before mapping them to the full universe. A singular
-# covariance or invalid weight vector triggers a visible equal-weight fallback and increments the
-# method's fallback counter.
+# ### 防止配置器遇到无法使用的协方差矩阵
+#
+# 在将权重映射到完整资产范围前，先验证各配置器生成的仅做多权重。若协方差矩阵奇异或权重向量无效，就显式回退到等权配置，并增加该方法的回退计数。
 
 
 # %%
@@ -776,7 +760,7 @@ def allocate_selected_assets(
     method: str = "allocator",
     date: pd.Timestamp | None = None,
 ) -> pd.Series:
-    """Map valid selected weights to the full universe, with a reported equal-weight fallback."""
+    """将有效的入选资产权重映射到完整投资范围；回退到等权时会明确报告。"""
     weights = pd.Series(0.0, index=full_columns)
     try:
         alloc_weights = np.asarray(allocation_fn(selected_returns), dtype=float)
@@ -805,10 +789,11 @@ def allocate_selected_assets(
 
 
 # %% [markdown]
-# ### Rebalance Decision
+# <a id="rebalance-decision"></a>
 #
-# Build a target from trailing returns and the latest registered prediction. Returning
-# `None` leaves the prior target unchanged and prevents a pre-signal baseline from entering results.
+# ### 再平衡决策
+#
+# 根据过去收益和最新的已登记预测构建目标权重。返回 `None` 表示保持之前的目标不变，并避免在产生信号前让基线权重进入结果。
 
 
 # %%
@@ -822,7 +807,7 @@ def rebalance_target(
     method: str,
     min_history: int,
 ) -> pd.Series | None:
-    """Return the target decided at `date`, or None when history/signal is unavailable."""
+    """返回 `date` 对应的目标；若历史数据或信号不可用，则返回 None。"""
     loc = returns.index.get_loc(date)
     hist_returns = returns.iloc[max(0, loc - lookback) : loc]
     if len(hist_returns) < min_history:
@@ -841,7 +826,9 @@ def rebalance_target(
 
 
 # %% [markdown]
-# ### Walk-Forward Backtest Engine
+# <a id="walk-forward-backtest-engine"></a>
+#
+# ### 向前滚动回测引擎
 
 
 # %%
@@ -855,12 +842,12 @@ def walk_forward_backtest(
     min_history: int,
     method: str = "allocator",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Hold positions between month-end decisions and let weights drift with returns."""
+    """在月末决策之间持有头寸，并让权重随收益自然漂移。"""
     rebalance_dates = set(returns.groupby(returns.index.to_period(rebalance_freq)).tail(1).index)
     portfolio_returns, target_history = [], []
     current_weights = pending_target = None
     for date in returns.index:
-        # A target decided at the prior close becomes the next session's opening allocation.
+        # 前一日收盘后决定的目标权重，在下一交易时段开盘时生效。
         if pending_target is not None:
             current_weights = pending_target
             pending_target = None
@@ -887,15 +874,7 @@ def walk_forward_backtest(
 
 
 # %% [markdown]
-# Four settings decide what the backtest does, and every allocator gets the same four.
-# `LOOKBACK` is how much trailing history each covariance is estimated on - one year of
-# sessions, which with five selected names leaves the sample covariance comfortably
-# over-determined. `TOP_N` is how many of the fifteen the prediction picks each month, and it is
-# the number that decides whether the ratio of assets to observations is anywhere near the
-# regime HRP is designed for. `REBALANCE_FREQ` is month-end, so the targets are decided twelve
-# times a year and held in between. `MIN_HISTORY` is the shortest trailing window an allocator
-# is allowed to size from at all; below it the rebalance is skipped rather than estimated on too
-# few rows.
+# 四项设置决定回测行为，所有配置方法使用相同设置。`LOOKBACK` 是估计每个协方差矩阵时使用的回溯历史长度，即一年的交易时段；在每月选择五只资产的情况下，这能让样本协方差拥有充足观测值。`TOP_N` 是预测每月从15只资产中选出的数量，也决定了资产数与观测数之比是否接近 HRP 所针对的情形。`REBALANCE_FREQ` 设为月末，因此每年决定目标权重12次，并在两次决定之间持有。`MIN_HISTORY` 是配置器获准用于确定头寸的最短回溯窗口；若历史数据少于该值，就跳过再平衡，而不是基于过少的行数进行估计。
 
 # %%
 LOOKBACK = 252
@@ -931,21 +910,21 @@ for name, alloc_fn in allocation_methods.items():
 
 print("All backtests complete")
 
-# Combine into DataFrame
+# 合并为 DataFrame。
 portfolio_returns = pd.DataFrame(results)
 
 
 # %% [markdown]
-# ### Gross Backtest Metrics
+# <a id="gross-backtest-metrics"></a>
 #
-# The vectorized comparison isolates allocation effects and is gross of implementation costs.
-# Turnover is reported beside performance. The execution-aware bridge below applies its declared
-# commission and slippage assumptions and uses next-bar fills.
+# ### 毛收益回测指标
+#
+# 向量化比较用于隔离配置效果，未扣除实施成本。绩效指标旁边还会报告换手率。下方考虑执行过程的对照桥则会按照声明的佣金和滑点假设，并使用下一根柱成交。
 
 
 # %%
 def _weights_wide_to_long(weights_df: pd.DataFrame) -> pl.DataFrame:
-    """Convert dense target weights to canonical timestamp/symbol/weight format."""
+    """将稠密目标权重转换为规范的 timestamp/symbol/weight 格式。"""
     wide = weights_df.reset_index()
     ts_col = wide.columns[0]
     wide = wide.rename(columns={ts_col: "timestamp"})
@@ -955,8 +934,7 @@ def _weights_wide_to_long(weights_df: pd.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# Compute allocator metrics for each method. The dense month-end target state preserves both new
-# positions and explicit zero-weight liquidations before the per-symbol turnover difference.
+# 计算每种方法的配置指标。稠密的月末目标状态会保留新建头寸和显式的零权重平仓目标，再计算各资产代码的换手差异。
 
 # %%
 allocator_metrics: dict[str, dict] = {}
@@ -1001,10 +979,11 @@ metrics_df = metrics_df[
 metrics_df.round(4)
 
 # %% [markdown]
-# ### Scheduled Weight Strategy
+# <a id="scheduled-weight-strategy"></a>
 #
-# This adapter converts the notebook's target-weight schedule into the
-# event-driven strategy interface expected by `ml4t-backtest`.
+# ### 计划权重策略
+#
+# 此适配器会将 notebook 的目标权重计划转换为 `ml4t-backtest` 所需的事件驱动策略接口。
 
 
 # %%
@@ -1035,10 +1014,11 @@ class ScheduledWeightStrategy(Strategy):
 
 
 # %% [markdown]
-# ### Restating the schedule in the form the engine reads
+# <a id="restating-the-schedule-in-the-form-the-engine-reads"></a>
 #
-# Convert the wide monthly target schedule into the long-form price and target tables required by
-# the execution engine. Zero targets remain present so liquidations are explicit.
+# ### 将计划转换为引擎读取的形式
+#
+# 将宽格式的月度目标权重计划转换为执行引擎所需的长格式价格表和目标表。零权重目标仍予以保留，以便明确表示平仓操作。
 
 # %%
 bridge_method = "HRP" if "HRP" in weights_all else next(iter(weights_all))
@@ -1068,11 +1048,11 @@ prices_long = (
 )
 
 # %% [markdown]
-# ### Run the Execution-Aware Backtest
+# <a id="run-the-execution-aware-backtest"></a>
 #
-# Replay the same target weights with commissions, slippage, and next-bar fills. Synthetic
-# OHLC fields equal the daily close, so this is an accounting and timing bridge rather than an
-# intraday fill-quality model.
+# ### 运行考虑执行过程的回测
+#
+# 使用相同目标权重重放回测，并计入佣金、滑点和下一根柱成交。合成 OHLC 字段均等于日收盘价，因此这是用于对账和核对时序的桥接测试，而非日内成交质量模型。
 
 # %%
 engine = Engine(
@@ -1090,10 +1070,11 @@ engine = Engine(
 )
 
 # %% [markdown]
-# ### Compare Engine and Vectorized Returns
+# <a id="compare-engine-and-vectorized-returns"></a>
 #
-# The bridge checks whether the event-driven backtest preserves the ranking and
-# risk shape implied by the vectorized walk-forward simulation.
+# ### 比较引擎收益与向量化收益
+#
+# 对照桥用于检查事件驱动回测能否保留向前滚动向量化模拟所体现的排名和风险特征。
 
 # %%
 engine_daily = (
@@ -1129,7 +1110,7 @@ print(
 print(f"  Vectorized MaxDD={vec_stats.max_drawdown:.2%}, Engine MaxDD={eng_stats.max_drawdown:.2%}")
 
 # %%
-# Equity curves
+# 权益曲线。
 cumulative = (1 + portfolio_returns).cumprod()
 
 fig = go.Figure()
@@ -1162,12 +1143,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 10. The HRP series on its own terms
+# <a id="10-the-hrp-series-on-its-own-terms"></a>
 #
-# The table above compares allocators to each other. The dashboard below looks at one of them -
-# HRP - the way an investor would: cumulative growth against SPY, the underwater curve, rolling
-# Sharpe, and the monthly return grid. Its metrics come from the same return series as the table,
-# so the two agree to rounding; what it adds is the path behind the summary statistics.
+# ## 10. 单独考察 HRP 序列
+#
+# 上表比较的是各配置方法之间的表现。下方仪表板则从投资者的视角单独考察其中一种——HRP：包括相对于 SPY 的累计增长、水下曲线、滚动 Sharpe 和月收益网格。仪表板指标与表格采用同一收益序列，因此四舍五入后两者一致；仪表板额外展示的是汇总统计量背后的路径。
 
 # %%
 hrp_returns_series = portfolio_returns["HRP"].dropna()
@@ -1196,10 +1176,7 @@ rolling_beta_figure.update_layout(margin=dict(l=60, r=90, t=40, b=40))
 _ = rolling_beta_figure.update_annotations(x=0.995, xanchor="right")
 
 # %% [markdown]
-# `hrp_tear_sheet.show()` would render the metrics block and then loop `fig.show()` over the
-# nine figures, which publishes each PNG with no alt text and leaves a screen reader with
-# nothing. Displaying the same content a figure at a time is what lets each one carry a
-# description of what it plots.
+# `hrp_tear_sheet.show()` 会先渲染指标区块，再对九张图循环调用 `fig.show()`；这样发布的每张 PNG 都没有替代文本，屏幕阅读器也无法获取图表信息。逐张显示相同内容，才能为每张图添加相应的图表描述。
 
 # %%
 DASHBOARD_ALT = {
@@ -1247,7 +1224,7 @@ for figure_name, dashboard_figure in hrp_tear_sheet.figures.items():
     show_plotly_with_alt(dashboard_figure, DASHBOARD_ALT[figure_name])
 
 # %%
-# HTML delivery: the same content as a single self-contained file.
+# HTML 交付：将相同内容保存为一个可独立打开的文件。
 output_dir = get_output_dir(17, "hrp")
 output_dir.mkdir(parents=True, exist_ok=True)
 hrp_tear_sheet_path = output_dir / "hrp_tear_sheet.html"
@@ -1256,22 +1233,23 @@ print(f"HRP tear sheet saved: {output_dir.name}/{hrp_tear_sheet_path.name}")
 print(f"  Figures embedded: {list(hrp_tear_sheet.figures.keys())}")
 
 # %% [markdown]
-# ## 11. Weight Evolution in Strategy Context
+# <a id="11-weight-evolution-in-strategy-context"></a>
 #
-# Analyze how the submitted HRP targets change over the walk-forward backtest. The portfolio holds
-# each allocation until the next month-end decision, so realized weights drift between targets.
+# ## 11. 策略中的权重演变
+#
+# 分析 HRP 提交的目标权重在向前滚动回测中的变化情况。组合会一直持有每次配置结果，直至下一个月末决策，因此实际权重会在两个目标之间漂移。
 
 # %%
-# Plot HRP weight evolution from actual backtest
+# 绘制实际回测中的 HRP 权重演变。
 hrp_weights_hist = weights_all.get("HRP", pd.DataFrame())
 
 if not hrp_weights_hist.empty:
-    # Get weight columns
+    # 获取权重列。
     weight_cols = [c for c in hrp_weights_hist.columns if c.startswith("w_")]
 
     fig = go.Figure()
 
-    # Show top assets by average weight
+    # 显示平均权重最高的资产。
     avg_weights = hrp_weights_hist[weight_cols].mean().sort_values(ascending=False)
     top_cols = avg_weights.head(6).index.tolist()
 
@@ -1301,16 +1279,14 @@ else:
     print("No HRP weights available")
 
 # %% [markdown]
-# The step lines show submitted targets only. Actual portfolio weights drift with asset returns
-# between month-end decisions; neither the vectorized path nor the execution engine resets them
-# during the month.
+# 阶梯线只显示已提交的目标权重。月末决策之间，实际组合权重会随资产收益漂移；向量化路径和执行引擎都不会在月内将权重重置为目标。
 
 # %% [markdown]
-# ## 12. Reading the Result
+# <a id="12-reading-the-result"></a>
 #
-# The comparison above is the notebook's evidence. What follows reads it rather than restating
-# what HRP is supposed to achieve, and it reads two columns rather than one: the Sharpe ratio the
-# allocators are ranked on, and the turnover each of them needed to get there.
+# ## 12. 解读结果
+#
+# 上面的比较就是本 notebook 的证据。下文将据此进行解读，而非重复 HRP 理论上应该达到什么效果；解读时会同时查看两列，而不是只看一列：配置方法排名所依据的 Sharpe 比率，以及各方法为获得该比率而付出的换手率。
 
 # %%
 ranked = metrics_df.sort_values("Sharpe Ratio", ascending=False).reset_index(drop=True)
@@ -1322,59 +1298,37 @@ print(f"Assets selected each month: {TOP_N}")
 ranked[["Method", "Sharpe Ratio", "Annual Vol", "Avg Turnover"]].round(4)
 
 # %% [markdown] tags=["results"]
-# Read the ranking against what each allocator had to estimate, because that is the axis the four
-# differ on. Equal weight estimates nothing. Inverse volatility estimates one variance per asset.
-# HRP reads the correlations to build the tree and order the assets, and each split then compares
-# its two halves on their cluster variances, which `cluster_variance` computes as
-# $w^\top \Sigma w$ over the block - so the off-diagonal entries reach the weights. Minimum
-# variance with Ledoit-Wolf shrinkage reads and inverts the whole matrix.
+# 解读排名时，应结合每种配置方法需要估计的输入，因为这是四种方法的主要区别。等权法不估计任何参数；逆波动率法为每项资产估计一个方差。HRP 根据相关性构建树并排列资产，然后在每次拆分时比较两部分的聚类方差；`cluster_variance` 根据每个数据块内的 $w^\top \Sigma w$ 计算聚类方差，因此协方差矩阵的非对角元素会影响权重。采用 Ledoit-Wolf 收缩的最小方差方法则读取整个协方差矩阵并对其求逆。
 #
-# Whether estimating more pays depends on how good the estimate is, and the ratio that decides
-# that is not favourable to the elaborate methods here. The argument for HRP is that inverting a
-# noisy covariance matrix amplifies estimation error, and it has force when the estimate is badly
-# under-determined - when the number of assets approaches or exceeds the number of observations.
-# This comparison is the opposite case: five selected assets estimated over 252 daily
-# observations, where the sample covariance is well conditioned and its inverse is not dominated
-# by noise. The regime HRP was designed for is not the regime tested here, so wherever it lands
-# in this table, the table is not evidence about that regime.
+# 多估计一些参数是否有收益，取决于估计值的质量；而决定这一点的资产数/观测数比例，在此处并不利于复杂方法。HRP 的论据是：对有噪声的协方差矩阵求逆会放大估计误差；当估计严重欠定——资产数量接近或超过观测数——这一论据才有力。此处的比较正好相反：根据252个日观测值估计5项入选资产的协方差矩阵，其条件数良好，逆矩阵也不受噪声主导。HRP 旨在解决的情形并非本次测试的情形，因此不论它在此表中的排名如何，该表都不能作为有关那种情形的证据。
 #
-# What HRP never does is invert the matrix, and that is the property it is chosen for: it returns
-# weights whatever the conditioning, where inversion has no unique solution at all once the
-# assets outnumber the observations.
+# HRP 从不对矩阵求逆，这正是选择它的原因之一：无论矩阵条件如何，它都能返回权重；而当资产数超过观测数时，矩阵求逆根本不存在唯一解。
 #
-# The turnover column carries a second reading, and it is the one that survives a different
-# sample. Clustering is often described as producing more stable allocations, and the column is
-# where that claim would be tested - but it measures two things at once. Every row pays for the
-# monthly re-selection of five names out of fifteen, and every row then pays for whatever its
-# own sizing rule does with the names it keeps. The equal-weight row shows what the schedule
-# costs an allocator that makes no sizing decision at all, which is a reference point and not a
-# quantity the other three sit above: what a replacement costs depends on the weights being
-# replaced, so a concentrated allocator's re-selection cost is a different number rather than
-# the equal-weight one plus a margin.
+# 换手率列还提供了第二种解读，并且这是更换样本后仍然适用的解读。聚类常被认为能产生更稳定的配置，这一说法可以通过该列检验，但该列同时衡量两种因素。每种方法都要承担每月从15项资产中重新选择5项的成本，还要承担其自身定规模规则对保留资产进行配置的成本。等权一行展示了完全不决定头寸规模的配置方法仅因月度选择计划而产生的成本，它是一个参照值，而不是其他三种方法所处的下限或上限：替换资产的成本取决于被替换资产的权重，因此集中型配置器的重新选择成本与等权配置不同，不能简单视为等权成本加上一个余量。
 #
-# ### What is true regardless of the ranking
+# <a id="what-is-true-regardless-of-the-ranking"></a>
 #
-# These are properties of the algorithm, and they hold wherever it lands in a given sample:
+# ### 无论排名如何都成立的结论
 #
-# - It never inverts a covariance matrix, so it returns weights for any $N$ and $T$, including
-#   $N > T$ where minimum-variance optimization has no unique solution at all.
-# - It needs no expected-return forecast. Every input is second-moment.
-# - Its weights are determined by the correlation hierarchy and the variances, so they can be
-#   traced back to a specific split, as section 7 traced them.
+# 以下是该算法的固有属性，无论它在特定样本中排名如何都成立：
 #
-# ### What this notebook cannot tell you
+# - 它从不对协方差矩阵求逆，因此对任意 $N$ 和 $T$ 都能返回权重，包括 $N > T$ 的情形；此时最小方差优化甚至没有唯一解。
+# - 它不需要预期收益预测，所有输入都属于二阶矩。
+# - 权重由相关性层次结构和方差决定，因此可以追溯到具体的拆分过程，正如第7节所展示的那样。
 #
-# One universe, one sample, one estimation window, and a selection step evaluated on validation
-# data. A ranking under those conditions is a fact about this run. The regime where HRP was
-# designed to help - many assets relative to observations - is not the regime tested here, so this
-# result is not evidence against HRP in that regime either.
+# <a id="what-this-notebook-cannot-tell-you"></a>
+#
+# ### 本 notebook 无法说明什么
+#
+# 一个投资范围、一个样本、一个估计窗口，且策略选择步骤使用验证集数据进行评估。这些条件下的排名只是本次运行的结果。HRP 原本用于处理资产数相对于观测数较多的情况，而该情形并未在此处测试，因此本结果同样不能作为反对 HRP 在该情形下使用的证据。
 
 
 # %% [markdown]
-# ### How often an allocator had to fall back
+# <a id="how-often-an-allocator-had-to-fall-back"></a>
 #
-# When the allocation function raises (e.g., singular covariance), the
-# walk-forward backtest falls back to equal weights and increments a counter.
+# ### 配置器回退的频率
+#
+# 如果配置函数引发错误（例如协方差矩阵奇异），向前滚动回测就会回退到等权配置，并将回退次数加一。
 
 # %%
 print(f"Assets in universe: {n_assets}")
@@ -1391,31 +1345,15 @@ else:
     print("Allocator fallbacks: none triggered")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **HRP replaces inversion with ordering and recursive splits.** It still depends on estimated
-#    correlations and variances, so it reduces the exposure to estimation error rather than
-#    removing it.
-# 2. **Avoiding inversion pays off when the estimate is under-determined.** With five assets and
-#    252 observations it is not, so nothing in this comparison exercises the property HRP is
-#    chosen for. The case for it is strongest when the number of assets approaches or exceeds the
-#    sample length, and that regime is not tested here.
-# 3. **HRP concentrates too, on the low-variance assets.** Section 7 traces a majority weight in a
-#    single bond fund to two successive inverse-variance splits. Risk-based is not the same thing
-#    as diversified.
-# 4. **Turnover measures re-selection and sizing together, and no column separates them.** Every
-#    allocator pays for replacing names the monthly signal drops, and then pays again for
-#    whatever its own sizing rule does with the names it keeps. Equal weight shows what the
-#    schedule costs an allocator that makes no sizing decision, which is a reference point and
-#    not a quantity the others sit above: what a replacement costs depends on the weights being
-#    replaced. So HRP's turnover against equal weight's is suggestive about stability and is not
-#    a measurement of it.
-# 5. **The comparison is conditional in three ways.** A fixed 15-ETF ex-post universe, gross of
-#    costs in the vectorized path, and a selection signal ranked on validation data. It shows
-#    allocation behavior, not an out-of-sample estimate.
-# 6. **Timing and costs need separate evidence.** Targets use returns through each decision date
-#    and become effective on the next bar; the execution bridge shows what commissions and
-#    slippage do to the vectorized result.
+# ## 要点总结
 #
-# **Next**: [`07_conformal_position_sizing`](07_conformal_position_sizing.ipynb) sizes positions
-# from the width of a prediction interval rather than from a covariance matrix.
+# 1. **HRP 用排序和递归拆分代替矩阵求逆。** 但它仍依赖估计的相关性和方差，因此只能降低、不能消除估计误差的影响。
+# 2. **在估计问题欠定时，避免求逆才有优势。** 此处使用5项资产和252个观测值，估计并不欠定，因此本次比较没有检验 HRP 被选用时所依赖的这一特性。当资产数接近或超过样本长度时，HRP 的优势才最明显；该情形并未在此处测试。
+# 3. **HRP 也会集中配置，只是集中在低方差资产上。** 第7节追踪了单只债券基金的多数权重，显示它来自连续两次方差倒数拆分。基于风险配置不等同于分散化。
+# 4. **换手率同时衡量重新选择和定规模，表中没有将二者分开。** 每种配置方法都要支付月度信号剔除资产时的替换成本，还要支付其自身定规模规则对保留资产产生的成本。等权法展示了不执行任何定规模决策时该计划的成本，这是一个参照值，但并非其他方法的上限或下限：替换成本取决于被替换资产的权重。因此，HRP 与等权法的换手率对比只能提示稳定性差异，而不能直接测量稳定性。
+# 5. **本次比较受三个条件限制。** 固定的15只 ETF 是事后确定的投资范围；向量化路径未计成本；资产选择信号按验证集排名。结果展示的是配置行为，而非样本外估计。
+# 6. **时序影响和成本需要分别提供证据。** 目标权重使用各决策日及之前的收益，并在下一根柱生效；执行对照桥会展示佣金和滑点如何改变向量化结果。
+#
+# **下一步**：[`07_conformal_position_sizing`](07_conformal_position_sizing.ipynb) 将根据预测区间的宽度，而非协方差矩阵，确定头寸规模。

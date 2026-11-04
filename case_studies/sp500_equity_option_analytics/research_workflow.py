@@ -1,13 +1,11 @@
-"""Model workflow helpers for S&P 500 equity-option analytics.
+"""标普 500 股票与期权分析的模型工作流辅助函数。
 
-**No notebook in this case study imports this module.** The model notebooks call
-``case_studies.research`` directly and the latent-factor notebooks go through
-``case_studies.utils.latent_factors.case_study``; the only importer is
-``tests/test_sp500_equity_option_analytics_research.py``. It is kept because the shape it
-wraps - one place per case study where the label set, the menu and the population name are
-resolved together - is the shape ``cme_futures`` wires its notebooks through, and either
-this case study follows or the module goes. Until that is decided, nothing here describes
-itself as a path a notebook takes.
+**本案例研究没有任何 notebook 导入此模块。**模型 notebook 直接调用
+``case_studies.research``；潜在因子 notebook 则通过
+``case_studies.utils.latent_factors.case_study``；唯一的导入方是
+``tests/test_sp500_equity_option_analytics_research.py``。保留该模块，是因为它封装的结构——每个案例研究各有一处同时解析标签集合、模型菜单和总体名称——
+正是 ``cme_futures`` 为其 notebook 接入的结构；本案例研究要么也沿用这种结构，要么就移除该模块。在此决定作出之前，这里不会声称
+notebook 会使用这条路径。
 """
 
 from __future__ import annotations
@@ -39,7 +37,7 @@ CASE_STUDY = "sp500_equity_option_analytics"
 
 
 def published_labels() -> tuple[str, ...]:
-    """Return the primary label followed by the configured variants."""
+    """返回主要标签，后接已配置的变体。"""
     setup = yaml.safe_load(
         (REPO_ROOT / "case_studies" / CASE_STUDY / "config" / "setup.yaml").read_text()
     )
@@ -48,11 +46,10 @@ def published_labels() -> tuple[str, ...]:
 
 
 def open_study(*, execution_tier: str, workspace: str | Path | None = None) -> Study:
-    """Open canonical regeneration, canonical execution into a workspace, or a reader preview.
+    """打开 canonical 重新生成、在 workspace 中执行 canonical 流程，或为读者提供预览。
 
-    The canonical branch read ``workspace`` nowhere, so a canonical run that passed one read from
-    it and wrote to the released case directory, silently. See the same correction in
-    ``sp500_options``, where a rehearsal run registered 60 rows in the published store.
+    canonical 分支此前完全没有读取 ``workspace``，因此传入该路径的 canonical 运行会从那里读取，却静默写入已发布的案例目录。参见
+    ``sp500_options`` 中的同一修正；在那里一次演练运行曾在已发布存储中登记 60 行。
     """
     tier = ExecutionTier(execution_tier)
     if tier is ExecutionTier.CANONICAL:
@@ -73,19 +70,16 @@ def model_request_catalog(
     labels: Iterable[str] | None = None,
     config_names: Iterable[str] | None = None,
 ) -> pl.DataFrame:
-    """Return every configured label and model requested by one notebook.
+    """返回一个 notebook 所请求的所有已配置标签和模型。
 
-    The two selection arguments treat an empty collection differently, on purpose.
-    This case study's model notebooks leave `LABELS = []` in the parameters cell to mean
-    every published label and convert it with `LABELS or None` before calling
-    ``load_model_configs``, so widening an empty list here matches that convention.
-    ``config_names`` is a literal in notebook code rather than a reader parameter, so an
-    empty list there cannot be the same convention and is refused instead of silently
-    widened to the whole menu.
+    有意让两个选择参数对空集合采取不同的处理方式。
+    本案例研究的模型 notebook 会在参数单元格中保留 `LABELS = []`，表示使用所有已发布标签，并通过 `LABELS or None` 将其转换后再调用
+    ``load_model_configs``，因此在此将空列表扩展为全部标签与该约定一致。
+    ``config_names`` 是 notebook 代码中的字面量，而不是供读者设置的参数，因此空列表不能沿用相同约定；遇到这种情况会拒绝，而不是静默扩展为整个菜单。
 
-    The convention is this case study's, not the corpus's: `cme_futures` and
-    `crypto_perps_funding` are the only siblings with this function and both declare
-    `labels: Iterable[str] = ALL_LABELS` with no empty-means-all behaviour.
+    这是本案例研究自己的约定，不是整个代码库的通用约定：只有 `cme_futures` 和
+    `crypto_perps_funding` 这两个同类案例包含此函数；两者都声明
+    `labels: Iterable[str] = ALL_LABELS`，并不将空值视作全部标签。
     """
     selected_labels = tuple(labels or published_labels())
     unknown = sorted(set(selected_labels) - set(published_labels()))
@@ -111,14 +105,9 @@ def model_request_catalog(
             declared_names.add(name)
             if selected_names is None or name in selected_names:
                 rows.append({"family": family, "label": label, "config_name": name})
-    # Two reachable ways this comes back empty, and each names its own cause: no
-    # selected label declares the family, or some do and the caller named a
-    # configuration none of them declares. Reporting either as the other sends a
-    # reader to the wrong place - the first version of this function blamed the
-    # family for a misnamed configuration, and the fix for that blamed the
-    # configuration for a label declaring no such family. A label whose menu lists
-    # the family is skipped rather than refused when it lists a different family,
-    # which is what lets the latent-factor notebooks pass every published label.
+    # 该结果为空有两种实际可达的原因，且每种情况各有其对应原因：没有任何所选标签声明该模型系列；或者其中一些标签声明了它，但调用方指定的配置没有任何一个这类标签声明。
+    # 若将一种情况报告成另一种，读者就会被引向错误之处——该函数的第一个版本将配置名称写错归咎于模型系列，而修复版本又将标签未声明该模型系列归咎于配置。
+    # 若某个标签的菜单列出的是其他模型系列，就跳过该标签而不是拒绝；这使潜在因子 notebook 可以传入所有已发布标签。
     if not declaring_labels:
         raise ValueError(f"no declared requests for {family!r}")
     if selected_names is not None:
@@ -129,8 +118,7 @@ def model_request_catalog(
                 f"{declaring_labels}: {missing}"
             )
     if not rows:
-        # Unreachable while load_configs raises on an empty menu entry rather than
-        # returning one. Kept as a consistency check, with its own cause named.
+        # 当 load_configs 在空菜单项上抛错、而不是返回空菜单时，此处不可达。保留它作为一致性检查，并明确说明对应原因。
         raise ValueError(
             f"{family!r} is declared for {declaring_labels} but resolved no configurations"
         )
@@ -138,10 +126,9 @@ def model_request_catalog(
 
 
 def configured_model_menu() -> pl.DataFrame:
-    """Return every predictive model the published YAML menus declare, across every label.
+    """返回已发布的 YAML 菜单在每个标签下声明的所有预测模型。
 
-    Thin wrapper over the shared implementation, which is case-study generic and
-    used by every model-analysis notebook; see
+    此处是共享实现的轻量封装；该实现适用于各案例研究，并由每个模型分析 notebook 使用；参见
     `case_studies.research.configured_model_menu`.
     """
     return _configured_model_menu(CASE_STUDY)
@@ -152,11 +139,10 @@ def require_declared_menu_coverage(
     *,
     unfitted: dict[tuple[str, str], str],
 ) -> pl.DataFrame:
-    """Fail unless the population covers every declared model on every label declaring it.
+    """若总体未覆盖每个标签所声明的全部模型，则失败。
 
-    Thin wrapper over `case_studies.research.require_declared_menu_coverage`, which
-    holds the contract and its tests. Kept so this case study's notebooks name the
-    case study once, at import, rather than at every call.
+    此处是 `case_studies.research.require_declared_menu_coverage` 的轻量封装；该共享实现维护这项约定及其测试。
+    保留此封装，使本案例研究的 notebook 在导入时只需指定一次案例研究，而不用在每次调用时重复指定。
     """
     return _require_declared_menu_coverage(catalog, case_study=CASE_STUDY, unfitted=unfitted)
 
@@ -169,7 +155,7 @@ def resolve_model_requests(
     overrides: dict[str, Any] | None = None,
     preview_reductions: dict[str, Any] | None = None,
 ) -> tuple[ResolvedModelRequest, ...]:
-    """Resolve visible catalog rows through the shared family boundary."""
+    """通过共享的模型系列边界解析可见目录行。"""
     required = {"family", "label", "config_name"}
     missing = required - set(request_catalog.columns)
     if missing:
@@ -192,7 +178,7 @@ def require_complete_canonical_requests(
     execution_tier: str,
     config_names: Iterable[str] | None = None,
 ) -> None:
-    """Reject a partial declared request surface from canonical execution."""
+    """canonical 执行时，拒绝不完整的已声明请求集。"""
     if ExecutionTier(execution_tier) is ExecutionTier.PREVIEW:
         return
     complete = model_request_catalog(family, config_names=config_names)
@@ -211,7 +197,7 @@ def require_complete_canonical_requests(
 def expected_prediction_hashes(
     resolved_requests: Iterable[ResolvedModelRequest],
 ) -> tuple[str, ...]:
-    """Project the resolved checkpoint population to immutable prediction identities."""
+    """将已解析的检查点总体映射为不可变的预测标识。"""
     hashes = []
     for request in resolved_requests:
         computation = request.spec.get("computation", request.spec)
@@ -231,7 +217,7 @@ def expected_prediction_hashes(
 
 
 def resolved_model_plan(requests: Iterable[ResolvedModelRequest]) -> pl.DataFrame:
-    """Show the data, folds, checkpoints, and eligibility of each resolved request."""
+    """展示每个已解析请求对应的数据、折、检查点和资格信息。"""
     rows = []
     for request in requests:
         computation = request.spec.get("computation", request.spec)
@@ -266,12 +252,10 @@ def run_model_population(
     population_name: str,
     supersedes: str | None = None,
 ) -> tuple[ModelExecution, OfficialPopulation | None]:
-    """Snapshot a canonical population before fitting, then require exact completion.
+    """在拟合前为 canonical 总体创建快照，并随后要求精确完成。
 
-    ``supersedes`` names the generation of ``population_name`` this run retires. A population is
-    the set of prediction identities, so anything that moves a training identity produces a
-    different member list under the same name, and ``OfficialPopulation.create`` refuses to write
-    it without being told which snapshot it replaces. Canonical tier only.
+    ``supersedes`` 指定本次运行要取代的 ``population_name`` 代际。总体由预测标识组成，因此只要训练标识发生变化，同名总体下的成员列表就会不同；
+    若未告知 ``OfficialPopulation.create`` 要替换哪个快照，它会拒绝写入。仅适用于 canonical 层级。
     """
     resolved = tuple(requests)
     if not resolved:

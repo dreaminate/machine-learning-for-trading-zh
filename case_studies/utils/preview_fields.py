@@ -1,14 +1,12 @@
-"""Which reduction keys each model family accepts under the preview tier.
+"""各模型族在 preview 层级下接受哪些缩减参数键。
 
-These sets are a contract between a notebook's ``PREVIEW_REDUCTIONS`` block and the family
-resolver that reads it, so they are checked before anything runs: ``tests/test_pm_helpers.py``
-reads them to reject a misspelled key at collection time rather than as a per-cell timeout
-forty minutes into a smoke run.
+这些集合是笔记本的 ``PREVIEW_REDUCTIONS`` 参数块与读取它的模型族解析器之间的约定，
+因此会在运行开始前检查：``tests/test_pm_helpers.py`` 会读取这些集合，在测试收集阶段
+就拒绝拼写错误的键，而不是等到冒烟运行四十分钟后才在单元超时时发现。
 
-They live here, apart from the resolvers that enforce them, because four of the five family
-modules import ``torch`` at module scope and the job that runs that check has no torch
-installed. Each resolver imports its own set from here, so the guard and the resolver read the
-same object and neither can drift from the other.
+这些集合独立于执行约束的解析器保存在此处，因为五个模型族模块中有四个会在模块级
+导入 ``torch``，而运行该检查的作业并未安装 torch。每个解析器都会从此处导入对应集合，
+因此防护检查和解析器读取的是同一对象，彼此不会偏离。
 """
 
 from __future__ import annotations

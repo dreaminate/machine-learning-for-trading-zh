@@ -1,67 +1,52 @@
-"""Test-only model preset overrides.
+"""仅供测试使用的模型 preset 覆盖项。
 
-Deliberately free of a pytest import: tests/generate_intermediates.py runs
-standalone (`uv run python tests/generate_intermediates.py`, no dev extra
-required) and imports this module, as does tests/conftest.py under pytest.
-Two copies of this table previously drifted - a fix landing in one left the
-other on stale values with no error to signal it.
+有意不导入 pytest：tests/generate_intermediates.py 会作为独立脚本运行
+（`uv run python tests/generate_intermediates.py`，无需安装 dev extra）并导入此模块；pytest 下的 tests/conftest.py 也会导入它。
+此前这张表有两个副本，后来出现了偏差——一处修复后，另一处仍保留旧值，且没有任何错误提示。
 """
 
 from pathlib import Path
 
 import yaml
 
-# Per-model-type overrides applied to copied preset YAMLs.
-# Goal: minimal workload that still exercises the training loop + registry.
+# 应用于复制后 preset YAML 的逐模型类型 overrides。
+# 目标：尽量缩小工作负载，同时仍能运行训练循环并写入 registry。
 _TEST_PRESET_PATCHES: dict[str, dict] = {
     "lgb": {"max_iterations": 2, "checkpoint_interval": 1},
-    # DL families: 2 epochs, checkpoint every epoch
+    # DL 模型族：2 个 epoch，每个 epoch 都生成 checkpoint。
     "lstm": {"n_epochs": 2, "checkpoint_interval": 1},
     "tsmixer": {"n_epochs": 2, "checkpoint_interval": 1},
     "tcn": {"n_epochs": 2, "checkpoint_interval": 1},
     "nlinear": {"n_epochs": 2, "checkpoint_interval": 1},
-    # PatchTST additionally has its window cut. It is channel-independent, so the encoder
-    # sees `batch_size x n_features` sequences - 2048 x 88 on this fixture's nasdaq panel -
-    # and the cost of each is set by the window. At the preset's 60 it does not finish a
-    # two-fold fit inside a 600s cell budget on a CPU runner. 24 holds two patches at the
-    # preset's patch_size 16 and stride 8, which is the smallest window that still exercises
-    # patching rather than degenerating to one patch. This is the reduction the research-
-    # boundary conversion dropped: `tests/overrides.yaml` carried `LOOKBACK: 24` for this
-    # notebook before it stopped binding the name, and no preview reduction can set it -
-    # `_SEQUENCE_PREVIEW_FIELDS` is {folds, max_symbols, max_train_sequences}.
+    # PatchTST 还需要缩短窗口。它采用 channel-independent 结构，因此 encoder
+    # 处理的是 `batch_size x n_features` 序列——在此 fixture 的 nasdaq 面板中为 2048 x 88；
+    # 每条序列的计算开销由窗口长度决定。preset 默认窗口长度为 60，CPU runner 无法在 600s 单元格预算内完成两折拟合。
+    # 窗口长度 24 可容纳两个 patch（preset 的 patch_size 为 16、stride 为 8），这是仍能实际执行 patching、而不退化为单个 patch 的最小窗口。
+    # 这项精简在 research-boundary 转换中被遗漏：在该笔记本不再绑定此名称前，`tests/overrides.yaml` 为它配置了 `LOOKBACK: 24`；
+    # 而 preview 精简无法设置此值——`_SEQUENCE_PREVIEW_FIELDS` 为 {folds, max_symbols, max_train_sequences}。
     "patchtst": {"n_epochs": 2, "checkpoint_interval": 1, "params": {"lookback": 24}},
-    # TabDL: 2 epochs
+    # TabDL：2 个 epoch。
     "tabm": {"n_epochs": 2, "checkpoint_interval": 1},
-    # Latent factors: 2 epochs
+    # Latent factors：2 个 epoch。
     "cae": {"n_epochs": 2, "checkpoint_interval": 1},
     "sdf": {"n_epochs": 2, "checkpoint_interval": 1},
     "sae": {"n_epochs": 2, "checkpoint_interval": 1},
-    # IPCA's ALS needs far more sweeps on a fixture cross-section than on the
-    # production one - 259-693 per fold on sp500_equity_option_analytics's
-    # 21-asset panel at K=2 - but no max_iter patch is needed for that: the
-    # pinned ml4t-models build defaults max_iter to 10,000 and nothing on
-    # this path narrows it. factor_ridge/gamma_ridge are raised instead: the
-    # fixture sits right at the K=2/K=3 identification boundary, where
-    # convergence is sensitive enough to floating-point path that it
-    # deterministically diverged between two machines on the unregularized
-    # 1e-6 default (see tests/overrides.yaml's 11b_ipca entry for the
-    # measured before/after). Regularizing is a conditioning fix, not a
-    # bigger budget.
+    # IPCA 的 ALS 在 fixture 横截面上需要比生产数据多得多的迭代——sp500_equity_option_analytics 的
+    # 21 个资产面板在 K=2 时每折需 259-693 次——但无需为此修改 max_iter：固定版本的 ml4t-models 构建默认将 max_iter 设为 10,000，
+    # 此路径也不会缩小该值。这里提高 factor_ridge/gamma_ridge：fixture 正好处于 K=2/K=3 的识别边界，
+    # 在未正则化的 1e-6 默认值下，收敛对浮点运算路径非常敏感，导致两台机器上的结果稳定地发生分歧
+    #（测量前后对比见 tests/overrides.yaml 中的 11b_ipca 条目）。正则化是改善条件数的修正，而不是增加计算预算。
     #
-    # It carries no n_epochs or checkpoint_interval, and that asymmetry with the eight entries
-    # above is deliberate. IPCA is fitted by ALS once per fold and publishes a final checkpoint
-    # only, so it has no epochs to shorten and no interval to checkpoint on; `pca`, the other
-    # model of that shape, has no entry here at all. The two keys were present verbatim from the
-    # epoch-based neighbours and set checkpoint_interval to 1, which the latent-factor adapter
-    # rejects outright (latent_factors/adapter.py:236-239) because the value means nothing for
-    # these models - so every ipca run through that adapter failed at resolution. Do not restore
-    # them for symmetry with the block above.
+    # 该项不包含 n_epochs 或 checkpoint_interval，与上方八个条目不对称，这是有意为之。IPCA 每折通过 ALS 拟合一次，且只发布最终 checkpoint，
+    # 因此没有可缩短的 epoch，也没有可设置 checkpoint 的间隔；同属这一类型的另一个模型 `pca` 则完全没有此处条目。
+    # 这两个键曾从基于 epoch 的相邻配置中原样复制过来，并将 checkpoint_interval 设为 1；latent-factor adapter 会直接拒绝该值
+    #（latent_factors/adapter.py:236-239），因为它对这些模型没有意义——经该 adapter 解析的每次 ipca 运行都会失败。不要为了与上方代码块对称而恢复它们。
     "ipca": {"factor_ridge": 1e-2, "gamma_ridge": 1e-2},
 }
 
 
 def _patch_presets_for_testing(config_dir: Path) -> None:
-    """Patch copied preset YAMLs with reduced-workload values for testing."""
+    """将精简工作负载的值写入复制后的 preset YAML，供测试使用。"""
     for model_type, overrides in _TEST_PRESET_PATCHES.items():
         model_dir = config_dir / model_type
         if not model_dir.exists():
@@ -70,8 +55,7 @@ def _patch_presets_for_testing(config_dir: Path) -> None:
             preset = yaml.safe_load(preset_path.read_text())
             if preset is None:
                 continue
-            # `params` is merged rather than replaced: an entry that reduces one architecture
-            # parameter must not drop the rest of the block with it.
+            # 对 `params` 执行合并而不是替换：某个条目只精简一个架构参数时，不应连同该代码块中的其他配置一起丢弃。
             nested = overrides.get("params")
             preset.update({k: v for k, v in overrides.items() if k != "params"})
             if nested:
@@ -80,30 +64,24 @@ def _patch_presets_for_testing(config_dir: Path) -> None:
                 yaml.dump(preset, f, default_flow_style=False)
 
 
-# Max configs per family in training menu YAMLs (keep tests fast but comprehensive).
-# Only applied to families with homogeneous sweep configs (linear, gbm).
-# DL/TabDL/latent/causal families are NOT trimmed because each config often
-# maps to a dedicated notebook (e.g., 09_dl_lstm, 10_dl_tsmixer).
+# training menu YAML 中每个 family 的最大 config 数（兼顾测试速度和覆盖完整性）。
+# 仅应用于 sweep config 同质的模型族（linear、gbm）。
+# DL、TabDL、latent 和 causal 模型族不做裁剪，因为每个 config 往往对应一本专用笔记本
+#（例如 09_dl_lstm、10_dl_tsmixer）。
 _MAX_CONFIGS_PER_FAMILY = 2
 _TRIM_FAMILIES = {"linear", "gbm"}
 
 
 def _spread(configs: list, keep: int) -> list:
-    """The ``keep`` configs that span the menu, in menu order.
+    """按菜单顺序返回覆盖整个菜单的 ``keep`` 个 config。
 
-    Not ``configs[:keep]``. A training menu is written as a path - ``ols``,
-    ``ridge_a0.001``, ``ridge_a0.01``, ... out to ``enet_f0.85`` - so its first two
-    entries are the two whose penalty differs least, and the head is the one slice
-    guaranteed to keep configurations that cannot be told apart. crypto's
-    ``fwd_ret_8h`` menu is 28 long and the head-two trim left ``ols`` and
-    ``ridge_a0.001``, which agree on every statistic the registry records: rank IC
-    reads the ordering of the predictions, and a penalty of 0.001 does not reorder
-    them. The fixture then had a model comparison with no distinguishable outcome,
-    and ``11_ml_pipeline/07_case_study_insights`` was correct to refuse a rank one
-    it could not resolve: that refusal is what failed ch11-12 on main.
+    不是 ``configs[:keep]``。training menu 按一条路径排列——从 ``ols``、``ridge_a0.001``、``ridge_a0.01``，……一直到 ``enet_f0.85``——
+    因此，最前面的两个条目惩罚强度差异最小；只保留菜单开头这部分，就必然保留无法区分的配置组合。crypto 的 ``fwd_ret_8h`` 菜单有 28 项，
+    取前两项会留下 ``ols`` 和 ``ridge_a0.001``；两者在 registry 记录的所有统计量上都一致：rank IC 依据预测值排序，0.001 的惩罚强度不会改变排序。
+    于是 fixture 中的模型比较没有可区分的结果，``11_ml_pipeline/07_case_study_insights`` 拒绝一个无法判定的第一名是正确的；
+    正是这一拒绝导致 main 上的 ch11-12 失败。
 
-    Spanning the menu keeps ``ols`` and ``enet_f0.85`` instead: the same two-config
-    budget, spent on configurations a selection rule can separate.
+    改为跨越整个菜单取样，则会保留 ``ols`` 和 ``enet_f0.85``：仍是两个 config 的预算，但用于选择规则能够区分的配置。
     """
     if keep >= len(configs):
         return list(configs)
@@ -114,11 +92,10 @@ def _spread(configs: list, keep: int) -> list:
 
 
 def _trim_label_configs(cs_config_dir: Path) -> None:
-    """Trim training menu YAMLs to at most _MAX_CONFIGS_PER_FAMILY for sweep families.
+    """将 sweep 模型族的 training menu YAML 裁剪至最多 _MAX_CONFIGS_PER_FAMILY 项。
 
-    The menus live at ``config/training/fwd_*.yaml``. An earlier copy of this
-    function globbed ``config/fwd_*.yaml``, matched nothing, and silently left
-    every sweep family at full width.
+    菜单位于 ``config/training/fwd_*.yaml``。此函数的早期副本使用 ``config/fwd_*.yaml`` 进行 glob，
+    没有匹配到任何文件，却静默地让所有 sweep 模型族继续保留完整配置。
     """
     training_dir = cs_config_dir / "training"
     label_root = training_dir if training_dir.exists() else cs_config_dir

@@ -14,57 +14,47 @@
 # ---
 
 # %% [markdown]
-# # NASDAQ-100 microstructure: features a model has to be fitted to produce
+# <a id="nasdaq-100-microstructure-features-a-model-has-to-be-fitted-to-produce"></a>
 #
-# **Chapter 9: Model-Based Feature Extraction**
+# # NASDAQ-100 微观结构：必须通过拟合模型生成的特征
 #
-# The previous stage built features that are arithmetic on past bars - a spread, a realized
-# variance, a share of volume. This one builds features that only exist once a model has been
-# estimated: the number a reader gets depends on parameters fitted from data, so the window
-# those parameters came from is part of what the feature knows. That is the whole subject of
-# this notebook, and Section A is where it is argued.
+# **第 9 章：基于模型的特征提取**
 #
-# Three procedures run on the minute panel, in increasing distance from ordinary arithmetic:
+# 上一阶段从过去的 bar 中通过算术运算构造特征——如价差、已实现方差和成交量占比。本阶段构造的特征只有在模型完成估计后才存在：
+# 读者得到的数值取决于由数据拟合出的参数，因此这些参数所用的数据窗口也属于该特征的信息集。本笔记本讨论的就是这一点，A 节会对此展开论证。
 #
-# | Procedure | What it produces | What is estimated |
+# 分钟面板上运行三种方法，它们与普通算术运算的距离依次增加：
+#
+# | 方法 | 生成内容 | 估计内容 |
 # |---|---|---|
-# | HAR regression | a forecast of the next few minutes' variance, and the error in the last one | three regression coefficients, refitted every bar |
-# | Rolling Fourier transform | how much of the recent activity sits at which frequency | nothing; a fixed transform of the window |
-# | Depth-2 path signature | the order in which price, order flow and trade intensity moved | nothing; a fixed transform of the window |
+# | HAR 回归 | 未来几分钟方差的预测，以及上一期预测的误差 | 三个回归系数，每根 bar 都重新拟合 |
+# | 滚动傅里叶变换 | 近期活动在各频率上的占比 | 无；对窗口进行固定变换 |
+# | 深度为 2 的路径签名 | 价格、订单流和交易强度的变动先后顺序 | 无；对窗口进行固定变换 |
 #
-# **What you will be able to do after working through it**
+# **完成本节后，你将能够**
 #
-# - Split a volatility forecast into components measured over different lengths of history, and
-#   refit it as time passes so that no coefficient is ever estimated from a bar the forecast is
-#   supposed to precede.
-# - Turn a rolling window of volume into a small set of numbers describing how repetitive the
-#   recent activity has been, and read those numbers back.
-# - Summarise a short stretch of price and order flow by which one moved first, in a form a
-#   model can use as a column.
-# - Write out a feature table keyed by bar rather than by fold, and check that it covers every
-#   window every configured prediction target will ask for.
-# - Measure whether any of it ranks the cross-section, with a standard error that accounts for
-#   the dependence between neighbouring observations of a time series.
+# - 将波动率预测拆成按不同历史长度计算的分量，并随时间推进重新拟合，确保系数只使用早于其预测目标 bar 的数据估计。
+# - 将成交量的滚动窗口转换为一组简洁数值，描述近期活动的重复程度，并据此解读活动特征。
+# - 根据价格和订单流在一段短窗口内的变动先后关系进行汇总，形成模型可用的特征列。
+# - 写出按 bar 而非按折索引的特征表，并检查它覆盖所有已配置预测目标会用到的窗口。
+# - 衡量这些特征能否对横截面排序，并使用考虑时间序列相邻观测依赖关系的标准误。
 #
-# **What it reads and what it writes**
+# **读取与写入内容**
 #
-# - Reads the AlgoSeek minute archive through `load_nasdaq100_bars`, and the label files under
-#   `labels/` for their timestamps alone - those decide the walk-forward windows.
-# - Writes `features/model_based.parquet`, one row per (`timestamp`, `symbol`) and no `fold`
-#   column - Section E says why - with a `.digest.json` sidecar beside it recording what was
-#   written and what it was built from.
+# - 通过 `load_nasdaq100_bars` 读取 AlgoSeek 分钟数据归档；从 `labels/` 下的标签文件中只读取时间戳，用它们确定逐步向前验证窗口。
+# - 写出 `features/model_based.parquet`，每个 (`timestamp`, `symbol`) 一行，不含 `fold` 列——E 节会说明原因；文件旁附有 `.digest.json` 侧车文件，
+#   记录写出了什么以及数据来源。
 #
-# **Prerequisites**: [`02_labels`](02_labels.ipynb) must have run, because its output defines the
-# windows here. [`03_financial_features`](03_financial_features.ipynb) need not have run; its
-# output is joined against for a coverage count and is never read for a value.
+# **前置要求**：必须先运行 [`02_labels`](02_labels.ipynb)，因为其输出定义了此处使用的窗口。无需运行
+# [`03_financial_features`](03_financial_features.ipynb)；其输出仅用于关联并统计覆盖行数，不会读取其中的特征值。
 #
-# **The same methods, taught one at a time**:
-# [`09_har_rough_volatility`](../../09_model_based_features/09_har_rough_volatility.ipynb),
-# [`05_spectral_features`](../../09_model_based_features/05_spectral_features.ipynb),
-# [`06_path_signatures`](../../09_model_based_features/06_path_signatures.ipynb).
+# **相同方法的分步讲解**：
+# [`09_har_rough_volatility`](../../09_model_based_features/09_har_rough_volatility.ipynb)、
+# [`05_spectral_features`](../../09_model_based_features/05_spectral_features.ipynb)、
+# [`06_path_signatures`](../../09_model_based_features/06_path_signatures.ipynb)。
 
 # %%
-"""NASDAQ-100 Microstructure: Model-Based Features (Ch9)."""
+"""NASDAQ-100 微观结构：基于模型的特征（第 9 章）。"""
 
 import warnings
 from pathlib import Path
@@ -95,21 +85,17 @@ CASE_STUDY_ID = "nasdaq100_microstructure"
 START_DATE = "2020-01-01"
 END_DATE = "2021-12-31"
 MAX_SYMBOLS = 0
-# Where the artifact is written. Empty is the production path: beside the case study's other
-# features. A reduced run sets it to a throwaway directory so that a five-symbol preview cannot
-# replace the 115-symbol artifact every registered training run is pinned to by file hash.
-# Reads are never redirected - a preview resolves its labels and its panel from the committed
-# artifacts, so it is a run of this notebook rather than of a smaller case study.
+# 产物写入位置。为空时使用生产路径，即与案例研究的其他特征并列。缩减运行会将其设为临时目录，避免五个标的的预览版覆盖每个已登记训练运行都通过文件哈希固定指向的
+# 115 标的产物。读取路径不会重定向——预览版仍从已提交产物中解析标签和面板，因此运行的仍是本笔记本，而非一个缩小的案例研究。
 WORKSPACE = ""
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything the run depends on is bound from `config/setup.yaml` rather than typed here, so a
-# change to the case study's declared window or label set reaches this notebook without an edit.
-# The estimation windows below are this notebook's own model specification and come from the same
-# file, under `model_based`: a window typed at a call site is a number a reader has to find in the
-# code to know what was fitted.
+# ## 配置
+#
+# 运行所需的所有设置都从 `config/setup.yaml` 绑定，而不是在此处手动填写，因此案例研究中声明的窗口或标签集合变化后，本笔记本无需修改即可使用新设置。
+# 下方的估计窗口是本笔记本自身的模型规格，也来自同一文件中的 `model_based` 配置：若在调用位置直接填写窗口，读者就必须在代码中查找该数值才能知道拟合使用了什么。
 
 # %%
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
@@ -126,41 +112,35 @@ UNIVERSE = sorted(SETUP["universe"]["symbols"])
 CALENDAR = EVAL_CFG["calendar"]
 HOLDOUT_START = pd.Timestamp(EVAL_CFG["holdout_start"])
 HOLDOUT_END = pd.Timestamp(EVAL_CFG["holdout_end"])
-# The config states the holdout's last date; parsed as a timestamp it is that date at midnight,
-# which is before every intraday bar of the session it names. Anything comparing a bar against the
-# end of the holdout uses the exclusive bound instead.
+# 配置给出留出期的最后日期；将其解析为时间戳后，它是该日的午夜，早于所指交易时段内的所有日内 bar。凡是将 bar 与留出期结束时间比较的地方，
+# 都改用不包含结束点的边界。
 HOLDOUT_END_EXCLUSIVE = HOLDOUT_END + pd.Timedelta(days=1)
 
-# The bar is one minute, so a horizon written as a duration converts to a bar count exactly.
+# bar 为一分钟，因此以时长表示的期限可以精确换算成 bar 数。
 BAR = pd.Timedelta(minutes=1)
-# The horizon the label measures, not the buffer that purges it. The buffer is one bar
-# wider, because the label reads a quote one bar past its own horizon, and sampling IC
-# on the buffer would space observations by an interval no label spans.
+# 这是标签实际衡量的期限，而非用于清除重叠的缓冲长度。缓冲比期限多一根 bar，因为标签读取的报价比其自身期限多一根 bar；
+# 若按缓冲长度对 IC 抽样，观测之间的间隔就会大于任何标签实际覆盖的区间。
 LABEL_HORIZON = SETUP["labels"]["horizons"][PRIMARY_LABEL]
 LABEL_HORIZON_BARS = int(pd.Timedelta(LABEL_HORIZON) // BAR)
 IC_SAMPLE_STEP = LABEL_HORIZON_BARS
 
-# The model specification, read from `setup.yaml::model_based`. The three lengths of history the
-# HAR regression averages squared returns over, the history each of its refits reads, how often it
-# refits, the floor on a refit's usable observations, and the window each spectrum and each
-# signature path spans.
+# 从 `setup.yaml::model_based` 读取的模型规格。包括 HAR 回归对收益平方取平均的三种历史长度、每次重拟合读取的历史长度、重拟合频率、
+# 每次重拟合所需的最少可用观测数，以及频谱和每条签名路径所覆盖的窗口。
 MODEL_BASED = SETUP["model_based"]
 HAR_COMPONENTS = tuple(MODEL_BASED["har"]["components"])
 HAR_FIT_WINDOW = MODEL_BASED["har"]["fit_window"]
 HAR_REFIT_EVERY = MODEL_BASED["har"]["refit_every"]
 HAR_MIN_TRAIN_OBS = MODEL_BASED["har"]["min_train_obs"]
-# The refit window is the burn-in: the walk's first estimate reads `HAR_FIT_WINDOW` bars and the
-# bar after them is the first one any parameters speak for.
+# 重拟合窗口就是预热期：逐步运行中的第一次估计读取 `HAR_FIT_WINDOW` 根 bar，其后的第一根 bar 才是参数开始适用的对象。
 HAR_BURNIN = HAR_FIT_WINDOW + 1
 FFT_WINDOW = MODEL_BASED["spectrum"]["window"]
 FFT_LOW_FREQ_PERIOD = MODEL_BASED["spectrum"]["low_frequency_period"]
 SIG_WINDOW = MODEL_BASED["signature"]["window"]
 
-# The exchange's regular session. Bars outside it are not part of any decision.
+# 交易所的常规交易时段。区间之外的 bar 不属于任何决策。
 OPEN_HOUR, OPEN_MINUTE, CLOSE_HOUR = 9, 30, 16
 
-# Every table below is short enough to read whole, and a frame shown as ten rows and an
-# ellipsis is a table the reader has to take on trust.
+# 下方每张表都足够短，可以完整阅读；若只展示十行并用省略号代替其余内容，就会变成要求读者盲目信任的数据表。
 pl.Config.set_tbl_rows(40)
 
 # %%
@@ -191,13 +171,12 @@ if MAX_SYMBOLS:
     print(f"Universe limited to the {MAX_SYMBOLS} symbols with the most bars.")
 
 # %% [markdown]
-# ## The panel this notebook reads
+# <a id="the-panel-this-notebook-reads"></a>
 #
-# The archive is one row per symbol and minute, carrying the closing quote on each side, the
-# traded volume split by where each trade printed against the prevailing quote, and the volume
-# reported away from the exchanges. Only the columns the three procedures consume are kept; the
-# rest of the archive's sixty-odd columns would triple the memory this notebook holds and
-# nothing here reads them.
+# ## 本笔记本读取的面板
+#
+# 归档数据每行对应一个标的的一分钟记录，包含买卖两侧的收盘报价、按每笔成交相对于当时有效报价的位置拆分的成交量，以及在交易所之外报告的成交量。
+# 本笔记本只保留三种方法实际使用的列；归档中其余六十多列会使本笔记本的内存占用增加到三倍，而此处并不读取它们。
 
 # %%
 READ = [
@@ -214,11 +193,9 @@ READ = [
     "trade_at_ask",
 ]
 
-# `lazy=True` is what makes the projection above worth writing. `include_microstructure`
-# returns the raw archive schema with no projection of its own, so collecting first and
-# selecting afterwards reads all sixty columns into memory to keep eleven. Deferring the
-# collect pushes the projection, the universe filter and the session-hours filter into the
-# parquet scan, so only the columns and rows this notebook reads are ever materialized.
+# 设置 `lazy=True` 后，上方的列投影才有意义。`include_microstructure` 返回的是未做列投影的原始归档 schema，因此若先收集、再筛选，
+# 就会将全部六十列读入内存，最后只保留其中十一列。延后收集会将列投影、候选范围筛选和交易时段筛选下推到 Parquet 扫描中，
+# 因此只会物化本笔记本读取的列和行。
 _lf = load_nasdaq100_bars(
     start_date=START_DATE,
     end_date=str(END_DATE),
@@ -228,14 +205,10 @@ _lf = load_nasdaq100_bars(
 ).select(READ)
 
 if MAX_SYMBOLS:
-    # `top_entities` and not a local sort. Every symbol on this panel quotes on the same
-    # padded minute grid, so the row counts a reduction sorts on are equal for every name
-    # that traded the whole window - and a descending sort over a group of equal counts
-    # returns whatever order the group-by produced, which polars does not fix and which is
-    # not stable between two runs of this notebook. Two runs of the same reduced
-    # configuration measured here on 2026-09-05 chose {AAPL, MSFT, TSLA} and {AMZN, FB,
-    # GOOG}. The shared rule breaks the tie on the symbol name, which is what makes a
-    # reduced 04 read the same universe that the reduced 02, 03 and 05 wrote.
+    # 使用 `top_entities`，而不是本地排序。面板中的每个标的都按相同的填充分钟网格提供报价，因此在整个窗口内都有交易的标的具有相同的行数；
+    # 对相同行数排序时，降序结果会沿用 group-by 产生的任意顺序。Polars 不会固定这一顺序，因此本笔记本两次运行之间也可能变化。
+    # 此处在 2026-09-05 对同一缩减配置的两次测量分别选出了 {AAPL, MSFT, TSLA} 和 {AMZN, FB, GOOG}。
+    # 共享规则会按标的名称打破平局，从而让缩减版 04 读取与缩减版 02、03、05 写出的同一候选范围。
     top_syms = top_entities(_lf, MAX_SYMBOLS)
     _lf = _lf.filter(pl.col("symbol").is_in(pl.Series("symbol", top_syms).implode()))
     print(f"Restricted to {MAX_SYMBOLS} symbols: {top_syms}")
@@ -252,12 +225,8 @@ df = (
 del _lf
 
 # %% [markdown]
-# The vendor emits a padded 390-bar grid on every date, including the afternoons the exchange
-# closes early. A bar after the close carries the last quote forward and no
-# position could have been taken on it, so a feature computed for that minute is a feature for
-# a time at which no decision existed. The session's real length comes from the exchange
-# calendar, and the padding is dropped before anything is built, so nothing below describes a
-# minute at which the exchange was not open.
+# 供应商每天都输出填充到 390 根 bar 的网格，包括交易所提前收盘的下午时段。收盘后的 bar 会沿用最后一笔报价，也不可能在其上开仓，
+# 因此为该分钟计算的特征对应的是一个不存在决策的时点。交易时段的实际长度取自交易所日历；构造任何内容前先删除填充数据，因此下方不会描述交易所未开盘时的分钟。
 
 # %%
 _schedule = TradingCalendar(CALENDAR).calendar.schedule(start_date=START_DATE, end_date=END_DATE)
@@ -289,8 +258,7 @@ print(f"{sessions.height} scheduled sessions, {SHORT.height} of them early close
 print(f"{_padded - df.height:,} padded bars dropped past the scheduled close")
 
 # %% [markdown]
-# What is in the panel, before anything is computed from it: how many names, how much history,
-# and how much of a session an average name actually trades through.
+# 面板在进行任何计算前的概况：标的数量、历史跨度，以及一个普通标的实际参与交易的时段长度。
 
 # %%
 sessions_seen = df.group_by("session_date").agg(pl.col("symbol").n_unique().alias("symbols"))
@@ -321,25 +289,19 @@ display(
 )
 
 # %% [markdown]
-# ### The series the three procedures read
+# <a id="the-series-the-three-procedures-read"></a>
 #
-# The **mid price** is the average of the two sides of the quote, which is the price neither
-# side of the market has paid a spread to reach. Its one-minute log change is the return series
-# every volatility quantity below is built from, and it restarts at each session open so that
-# the overnight move never enters a one-minute return.
+# ### 三种方法读取的序列
 #
-# **Signed volume** is the volume that printed on the ask side minus the volume that printed on
-# the bid side: positive when buyers were the ones crossing the spread. Divided by the volume it
-# is counted over it becomes a share between -1 and 1, comparable across a heavily traded name
-# and a thin one. That denominator has to be the traded volume on **both** venues, because the
-# trade-location buckets the numerator comes from count every trade in the bar, including the
-# ones reported to the FINRA trade reporting facility rather than to an exchange; `volume` alone
-# counts the exchange prints and would make the share exceed one whenever off-exchange activity
-# was heavy. The assertion below is what keeps that true rather than assumed.
+# **中间价**是买卖两侧报价的平均值，市场任一方都无需支付价差即可到达该价格。其一分钟对数变化是下方所有波动率指标所依据的收益序列；
+# 每个交易时段开盘时都会重置，因此隔夜变动不会进入一分钟收益。
 #
-# The **trade count** is the third dimension of the signature path in Section C.3, taken from
-# the archive unchanged: how many separate trades made up the bar's volume, which distinguishes
-# one large print from a hundred small ones.
+# **带符号成交量**是 ask 侧成交量减去 bid 侧成交量：买方主动跨越价差时为正。再除以其统计范围内的总成交量，就得到介于 -1 和 1 之间的占比，
+# 可在成交活跃的标的和成交稀疏的标的之间比较。分母必须使用**两个市场**的成交量，因为计算分子的成交位置分桶涵盖 bar 内的所有交易，
+# 包括报告给 FINRA 成交报告设施而非交易所的交易；单独使用 `volume` 只统计交易所成交，在场外交易活跃时会使该占比超过 1。
+# 下方断言会确保这一性质成立，而不是仅作假设。
+#
+# **成交笔数**是 C.3 节路径签名的第三个维度，直接沿用归档中的原始值：构成该 bar 成交量的独立交易笔数，可区分一笔大额成交和一百笔小额成交。
 
 # %%
 TRADED_VOLUME = (pl.col("volume") + pl.col("finra_volume")).clip(lower_bound=1)
@@ -365,65 +327,44 @@ assert _worst <= 1.0 + 1e-9, (
 )
 print(f"Signed volume share stays inside [-1, 1]; the largest magnitude is {_worst:.3f}.")
 
-# The digest of the panel as consumed, taken here so that it describes exactly the rows the
-# three procedures read. It goes into the artifact's sidecar at the end of Section E.
+# 在此处计算已读取面板的摘要，确保它精确对应三种方法实际读取的行。摘要会在 E 节末写入产物侧车文件。
 RAW_DIGEST = value_digest(df.select(READ))
 print(f"Minute panel digest: {RAW_DIGEST}")
 
 # %% [markdown]
-# ## A. Why a fitted feature is different
+# <a id="a-why-a-fitted-feature-is-different"></a>
 #
-# A financial feature is a function of past bars. Written down, it is arithmetic: take the last
-# thirty midpoints, take their standard deviation, that is the number. Two people with the same
-# thirty bars get the same answer, and the answer for 10:45 does not change when 10:46 arrives.
+# ## A. 拟合特征为何不同
 #
-# A model-based feature is a function of *parameters that were estimated from* bars. The HAR
-# forecast for 10:45 is a weighted sum of three realized variances, and the weights came from a
-# regression on some stretch of history. Change that stretch and the forecast changes, even
-# though the three variances did not. So the feature's information set is not just the window it
-# reads - it is that window **plus** every bar the parameters were estimated from.
+# 金融特征是过去 bar 的函数。写出来就是算术运算：取最近 30 个中点价，计算其标准差，结果就是这个数。两个人使用相同的 30 根 bar 会得到相同答案；
+# 10:45 的数值不会因 10:46 的数据到来而变化。
 #
-# This is where look-ahead gets into a feature block without anyone writing anything obviously
-# wrong. Fit the regression once on the whole sample and the weights carry information from the
-# end of the sample into a forecast made at the beginning; every forecast is then partly a
-# summary of what happened afterwards. The forecast will look good, and the backtest built on it
-# will look better, and neither result was available to anyone at the time.
+# 基于模型的特征是关于从 bar 数据中*估计出的参数*的函数。10:45 的 HAR 预测是三个已实现方差的加权和，这些权重来自对一段历史数据的回归。
+# 若更换这段历史数据，即使三个方差本身不变，预测值也会变化。因此，特征的信息集不只是它读取的窗口，还包括参数估计所用的每根 bar。
 #
-# The discipline that removes it is to make the estimation window part of the feature's
-# definition and then keep that window behind the bar being described. Here it is kept behind by
-# construction: the HAR is refitted at every bar on the immediately preceding stretch, so its
-# weights at 10:45 were estimated from bars ending at 10:44 and the question of which fold the
-# fit belonged to does not arise. The Fourier transform and the path signature estimate nothing
-# at all - they are fixed transforms of a trailing window, and they are here because a reader
-# who has met the hazard on the HAR should see what the same discipline costs when there is no
-# parameter to place.
+# 这正是前视信息悄然进入特征块的方式，代码看起来却没有明显错误。若只在全样本上拟合一次回归，权重就会把样本末尾的信息带入样本开头作出的预测；
+# 于是每个预测都部分总结了之后发生的事情。预测结果会显得很好，基于它的回测会显得更好，但在当时没人能够得到这两个结果。
 #
-# Two consequences run through the rest of the notebook. First, the feature values do not depend
-# on the walk-forward split at all, which is why the artifact written in Section E carries no
-# fold column: there is nothing for a fold tag to distinguish, and the label being fitted selects
-# its own rows by its own boundaries. A case study whose model is fitted once per fold cannot do
-# that, and Section E says what changes there. Second, nothing protects a *diagnostic* the same
-# way:
-# a number printed about the features is as capable of reading the holdout as a fitted parameter
-# is. That is why the folds are resolved next, before anything is computed or printed.
+# 消除这类问题的做法，是将估计窗口纳入特征定义，并确保窗口结束于所描述的 bar 之前。这里通过构造方式保证这一点：HAR 每根 bar 都使用紧邻其前的一段数据重新拟合，
+# 因此 10:45 对应的权重由截至 10:44 的 bar 估计，不存在该拟合属于哪个折的问题。傅里叶变换和路径签名完全不估计参数——它们是对截至当前的过去窗口进行固定变换；
+# 将它们列在此处，是为了让已经见识过 HAR 风险的读者看到，在没有参数需要限定时间范围时，遵守同一纪律要付出什么。
+#
+# 这会带来贯穿本笔记本的两个结果。第一，特征值完全不依赖逐步向前验证的划分，因此 E 节写出的产物不含折列：折标签没有需要区分的数值，
+# 拟合中的标签会按自身边界选择所需行。若案例研究模型按折拟合，就不能这样处理；E 节会说明那时需要怎样改变。第二，同样的方式无法保护*诊断统计量*：
+# 打印出来描述特征的数值，同样可能读取留出期信息。因此下文会先确定各折，再进行任何计算或打印。
 
 # %% [markdown]
-# ## B. The fold contract
+# <a id="b-the-fold-contract"></a>
 #
-# A walk-forward split cuts the history into a training window and the validation window that
-# follows it, with a gap between them wide enough that the outcome of the last training decision
-# has already been realized before the validation window opens. The width of that gap is the
-# horizon of the thing being predicted, so **each prediction target gets its own split**: a
-# five-minute return seals five minutes and a sixty-minute return seals an hour, and the two
-# disagree about where the training window ends and where validation runs to.
+# ## B. 折划分约定
 #
-# This case study configures more than one target and their horizons differ, so this notebook
-# resolves one split per target rather than one for the notebook. Each is derived from that
-# target's own label file, which is the same
-# frame `load_modeling_dataset` uses downstream: fold boundaries are positions in a timestamp
-# index, so deriving them from a different frame - the price panel, say, or a feature frame with
-# its warm-up rows removed - moves every boundary by however many timestamps the two indexes
-# differ by, and the artifact then answers a question about folds nobody downstream is asking.
+# 逐步向前验证将历史数据切分为训练窗口和其后的验证窗口，并在两者之间留出足够长的间隔，确保最后一个训练决策的结果在验证窗口开始前已经实现。
+# 该间隔宽度等于预测目标的期限，因此**每个预测目标都要有各自的切分**：五分钟收益需要封存五分钟，六十分钟收益需要封存一小时，
+# 两种期限对应的训练窗口结束位置和验证窗口结束位置并不相同。
+#
+# 本案例研究配置了多个期限不同的预测目标，因此本笔记本按目标分别解析切分，而不是只解析一份供整个笔记本使用的切分。每份切分都依据对应目标自己的标签文件生成，
+# 该文件与下游 `load_modeling_dataset` 使用的帧相同：折边界是时间戳索引中的位置，因此若改用其他数据帧——例如价格面板，或删除过预热行的特征帧——
+# 每个边界都会根据两个索引之间的时间戳数量差异而移动，最终产物回答的便是下游使用方并未提出的折划分问题。
 
 # %%
 label_splits: dict[str, list[dict]] = {}
@@ -467,12 +408,9 @@ display(
 )
 
 # %% [markdown]
-# The next cell executes the contract rather than describing it. The first check is that no
-# training window runs into the validation window it is scored against. The second is the one
-# that binds a supervised quantity: a validation bar at $t$ carries an outcome that resolves at
-# $t + h$, so the last validation bar a target may use is $h$ before the holdout opens, not the
-# bar before it. Both are checked for every configured target, because a split that holds for
-# the fifteen-minute return can fail for the sixty-minute one.
+# 下一个代码单元会实际检查这项约定，而不只作说明。第一项检查确保训练窗口不会延伸到用于评估它的验证窗口。第二项约束监督目标：
+# 验证 bar 在 $t$ 时对应的结果于 $t + h$ 实现，因此目标可使用的最后一根验证 bar 必须比留出期开始时点早 $h$，而不能只早一根 bar。
+# 每个已配置目标都会接受这两项检查，因为适用于十五分钟收益的切分可能不适用于六十分钟收益。
 
 # %%
 for label, label_split in label_splits.items():
@@ -487,15 +425,11 @@ for label, label_split in label_splits.items():
 print(f"The contract holds for {N_FOLDS} folds on each of {len(label_splits)} targets.")
 
 # %% [markdown]
-# The four targets disagree about where each fold starts and ends, by minutes, because their
-# horizons differ by minutes. The span a fold needs covered therefore runs from the earliest
-# training start to the latest validation end across the targets, and minutes are exactly what
-# a coverage check downstream is counting.
+# 四个目标的期限相差数分钟，因此各自的每个折在起止位置上也会相差数分钟。于是，每个折所需覆盖的区间从所有目标中最早的训练起点延伸到最晚的验证终点；
+# 下游覆盖检查统计的也正是分钟数。
 #
-# These spans are what the artifact has to reach, not a tag it carries. Section E writes one row
-# per bar with no fold column, so nothing here decides which rows a model reads - the boundaries
-# of the label being fitted do. What the spans are used for is the coverage check in Section E
-# and the figure below.
+# 产物需要覆盖这些时间区间，而不是携带一个折标签。E 节按每根 bar 写一行且不带折列，因此此处的折并不决定模型读取哪些行——决定行范围的是正在拟合的标签边界。
+# 这些区间用于 E 节的覆盖检查和下方的图。
 
 # %%
 fold_window = {
@@ -525,12 +459,10 @@ print(
 
 # %%
 def validation_rows(frame: pl.DataFrame) -> pl.DataFrame:
-    """Restrict a frame to the validation windows of the primary target's folds.
+    """将数据帧限制在主目标各折的验证窗口内。
 
-    Every diagnostic in this notebook goes through this function. The feature frame carries no
-    fold column of its own, so a readout built straight from it spans whatever the frame spans,
-    holdout included. The primary target's windows are the right ones here because that is the
-    target the readouts in Sections C, D and F are about.
+    本笔记本的每项诊断都会经过此函数。特征帧本身不带折列，因此直接从该帧生成的统计会覆盖它包含的全部范围，包括留出期。
+    此处采用主目标的窗口，因为 C、D 和 F 节的统计都针对该目标。
     """
     return pl.concat(
         [
@@ -544,22 +476,14 @@ def validation_rows(frame: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# **Figure F1** draws the geometry the artifact has to cover. Each fold is a training span and
-# the validation span that follows it; the top row is the holdout, whose training bars all lie
-# before the holdout opens so that a model scored on the holdout has features for it without any
-# of them having been built from it. The point to read off the figure is that no bar of any
-# training span lies to the right of the rule.
+# **图 F1** 展示产物必须覆盖的区间结构。每个折包含一段训练区间及其后的验证区间；最上方一行是留出期，它的训练 bar 全部位于留出期开始之前，
+# 因此在留出期上评分的模型有对应特征，且这些特征都不是基于留出期数据构造的。图中需要确认的是，任何训练区间都没有 bar 落在竖线右侧。
 #
-# The artifact spans the union of everything drawn here, in one row per bar. The figure is a
-# picture of what will be asked of it, not of how it is laid out.
+# 产物按每根 bar 一行覆盖图中所有区间的并集。这张图展示的是产物需要满足的覆盖范围，而不是产物的存储布局。
 
 # %%
-# Sorted by fold id, so the row order is a property of this cell rather than of the order
-# `generate_cv_splits` happens to return. Plotly lays a categorical axis out in order of first
-# appearance, bottom upwards, so without the sort the bottom row is whichever fold the splits
-# list puts first - and that is exactly what the fold renumbering changes. The rendered figure
-# is unchanged today; what changes is that the description below stays true when the numbering
-# moves.
+# 按折编号排序，使行顺序由此代码单元决定，而不是取决于 `generate_cv_splits` 恰好返回的顺序。Plotly 按类别首次出现的顺序从下向上排列坐标轴；
+# 若不排序，最下方一行就由 splits 列表中第一个折决定，而折重新编号恰好会改变这一顺序。今天渲染出的图不会变化；这样做是为了让下方说明在编号变化后仍然准确。
 spans = [
     (f"Fold {s['fold']}", kind, pd.Timestamp(s[f"{key}_start"]), pd.Timestamp(s[f"{key}_end"]))
     for s in sorted(splits, key=lambda s: s["fold"])
@@ -632,21 +556,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## C. One section per model: what it infers, and why it cannot see ahead
+# <a id="c-one-section-per-model-what-it-infers-and-why-it-cannot-see-ahead"></a>
 #
-# Each of the three procedures reads a trailing window and writes a value for the bar at the end
-# of it. Those windows are counted in bars within a symbol, and a symbol's bars are the
-# sessions laid end to end, so a window that is longer than the distance back to the session
-# open reaches across the overnight gap. The return series itself does not - `r1m` is null at
-# each open and enters the windows below as a zero - but the aggregation is not restarted, so a
-# bar early in the session is described partly by yesterday afternoon.
+# ## C. 每种模型方法各一节：它推断什么，以及为何无法看到未来
 #
-# The share of rows this affects is the window length over the session length, which is worth
-# measuring rather than asserting: `bar_of_day` is a row's position in its own session, so a row
-# with `bar_of_day` below the window is one whose window crosses the gap. A production system
-# would bound each window by the session. The approximation is kept here because it makes the cost of the shortcut visible and because it is the cost that
-# grows with the window - which is the reason the fit window is the shortest one that identifies
-# the regression rather than the longest one available.
+# 三种方法都读取截至当前的过去窗口，并为窗口末尾的 bar 写出一个数值。窗口按单个标的的 bar 数计量，而该标的的各交易时段首尾相接；
+# 因此，如果窗口长度超过当前时段开盘至今的 bar 数，窗口就会跨越隔夜间隔。收益序列本身不会跨夜——`r1m` 在每次开盘时为 null，并在下方窗口中按零处理——
+# 但聚合过程不会重启，因此时段早期的 bar 描述中会部分包含前一日下午的数据。
+#
+# 受影响行的占比为窗口长度除以交易时段长度，值得实际测量而不是直接断言：`bar_of_day` 是一行在其交易时段内的位置，因此 `bar_of_day` 小于窗口长度的行，
+# 该行的窗口就跨越了隔夜间隔。生产系统应将每个窗口限制在单个交易时段内。此处保留这一近似，是为了显示采用捷径的代价；而代价会随窗口增长，
+# 因此 HAR 拟合窗口选择的是足以识别回归的最短长度，而不是可用的最长长度。
 
 # %%
 _bod = validation_rows(df.select("timestamp", "bar_of_day"))
@@ -665,38 +585,30 @@ display(
 del _bod
 
 # %% [markdown]
-# ### C.1 HAR: a variance forecast built from three lengths of history
+# <a id="c1-har-a-variance-forecast-built-from-three-lengths-of-history"></a>
 #
-# Realized volatility is persistent, and it is persistent at more than one time scale at once:
-# what happened in the last five minutes, the last quarter of an hour and the last hour all say
-# something, and they do not say the same thing. The heterogeneous autoregressive model (Corsi,
-# 2009) is the simplest way to use all three - a linear regression of the next period's realized
-# variance on the realized variance measured over each of those three lengths:
+# ### C.1 HAR：基于三种历史长度预测方差
+#
+# 已实现波动率具有持续性，而且会同时体现于不止一种时间尺度：最近五分钟、十五分钟和一小时内的情况都有信息，但各自表达的内容并不相同。
+# 异质自回归模型（HAR，Corsi，2009）是同时利用这三种信息最简单的方法：将下一期已实现方差对按这三种长度计算的已实现方差进行线性回归：
 #
 # $$RV_{t+1}^{(5)} = c + \beta_5 \, RV_t^{(5)} + \beta_{15} \, RV_t^{(15)} + \beta_{60} \, RV_t^{(60)} + \varepsilon_{t+1}$$
 #
-# Corsi's original components are a day, a week and a month, on the argument that different
-# participants look at different lengths of history. On a minute grid the same argument gives
-# minutes, quarter hours and hours, which is what the three components here are.
+# Corsi 原始模型的三个分量对应日、周和月，依据是不同参与者会关注不同长度的历史数据。在分钟网格上，同一依据对应分钟、刻钟和小时，也就是此处的三个分量。
 #
-# Two features come out. The **forecast** is the fitted right-hand side, the model's statement
-# about the variance of the next few minutes. The **residual** is what the last such statement
-# got wrong - realized variance minus the forecast made for it - and it is the more interesting
-# of the two, because a large positive residual is variance that arrived without the recent past
-# implying it: a news arrival, a liquidity event, something the persistence did not contain.
+# 由此得到两个特征。**预测值**是拟合后方程右侧的结果，代表模型对接下来几分钟方差的判断。**残差**表示上一项判断错了多少——实际已实现方差减去针对该时段作出的预测；
+# 两者中残差更有意思，因为较大的正残差意味着近期历史并未预示的方差突然出现，例如新闻发布、流动性事件，或其他持续性信息没有包含的变化。
 #
-# Realized variance at horizon $w$ is the average squared one-minute return over the $w$ bars
-# **before** $t$, so the value at $t$ never includes the bar at $t$.
+# 期限 $w$ 的已实现方差，是对 $w$ 根位于 $t$ **之前**的 bar 的一分钟收益平方取平均，因此 $t$ 时点的数值不包含 $t$ 这根 bar。
 
 
 # %%
 def build_har_features_intraday(
     r1m: np.ndarray, components: tuple[int, int, int] = HAR_COMPONENTS
 ) -> dict[str, np.ndarray]:
-    """Realized variance at each of the three HAR horizons.
+    """计算 HAR 三种期限各自的已实现方差。
 
-    Every window ends at ``t`` exclusive, so the value at ``t`` is a function of bars strictly
-    before ``t``.
+    每个窗口都以 ``t`` 为不包含在内的结束端点，因此 ``t`` 时点的数值只依赖严格早于 ``t`` 的 bar。
     """
     n = len(r1m)
     r2 = r1m**2
@@ -715,37 +627,25 @@ def build_har_features_intraday(
 
 
 # %% [markdown]
-# The regression is refitted at every bar on the immediately preceding stretch of history. That
-# is the discipline Section A described, applied at the finest cadence available: the
-# coefficients used to describe bar $t$ come from a regression whose last observation is bar
-# $t-1$, so there is no window in which a parameter and the bar it describes share information.
-# A refit that reads fewer than `HAR_MIN_TRAIN_OBS` usable observations is skipped rather than
-# fitted on whatever survived, and the bar keeps a null.
+# 每根 bar 都会用紧邻其前的一段历史数据重新拟合回归。这正是 A 节所述纪律在当前最细频率上的应用：用于描述 bar $t$ 的系数来自一项最后观测为 bar
+# $t-1$ 的回归，因此参数与其所描述的 bar 不会共享信息。若一次重拟合可用观测少于 `HAR_MIN_TRAIN_OBS`，就跳过该次拟合，不会使用剩余数据勉强拟合，
+# 对应 bar 保留为 null。
 #
-# The schedule that walks the fit forward is not written here. `walk_forward_feature` in
-# `case_studies/utils/temporal.py` owns it for every case study that fits anything, and it is
-# what makes the two channels a fitted feature carries - which bars a value is computed from,
-# and which bars its parameters came from - end at or before the bar being described. What this
-# notebook supplies is the two halves that are specific to a HAR: how one refit window is
-# turned into coefficients, and how those coefficients produce a bar's forecast.
+# 此处没有编写逐步向前移动拟合窗口的调度逻辑。所有需要拟合模型的案例研究都由 `walk_forward_feature`（位于 `case_studies/utils/temporal.py`）负责调度；
+# 它确保拟合特征的两条信息路径——数值由哪些 bar 计算得到，以及参数由哪些 bar 估计得到——
+# 都在所描述的 bar 当时或之前结束。本笔记本提供的是 HAR 专属的两部分：如何将一次拟合窗口转换为系数，以及如何用这些系数生成某根 bar 的预测值。
 #
-# `apply_scope="block"` is the second half of that. A GARCH or a Kalman filter has to be run
-# from the start of the series to reach the bar it is describing, so the harness hands it every
-# row up to the block. A HAR forecast is a dot product of the bar's own three regressors with
-# the coefficients, and nothing earlier enters it - so the harness hands it the block alone.
-# At one refit per bar over 174,000 bars the difference is not stylistic: the prefix form would
-# ask for 1.5e10 rows per symbol to keep 174,000 of them.
+# `apply_scope="block"` 负责其中第二部分。GARCH 或 Kalman 滤波器必须从序列起点运行到所描述的 bar，因此执行框架会将从序列起点到当前区块的所有行交给它。
+# HAR 预测则是该 bar 自身三个回归变量与系数的点积，不需要任何更早的数据，因此执行框架只会传入当前区块。
+# 若在 174,000 根 bar 上每根都重拟合一次，两种范围的差异就不是风格问题：前缀方式每个标的需要处理 1.5e10 行，最后却只保留其中 174,000 行。
 
 
 # %%
 def fit_har_window(block: np.ndarray) -> np.ndarray:
-    """Least squares of the next bar's short-horizon variance on the three components.
+    """用三个分量对下一根 bar 的短期方差进行最小二乘回归。
 
-    ``block`` is one refit window, ``(fit_window, 4)``: the three regressors at each bar,
-    followed by the value being regressed on them, which is the short-horizon variance of the
-    bar after. Carrying the target as a column of the same array is what keeps the fit inside
-    the window the schedule handed over - a target read from outside it would be an
-    observation the schedule never sanctioned.
+    ``block`` 是一次重拟合窗口，形状为 ``(fit_window, 4)``：前三列是每根 bar 的三个回归变量，第四列是回归目标，即下一根 bar 的短期方差。
+    将目标作为同一数组中的一列传入，才能把拟合限制在调度交给它的窗口内；读取窗口之外的目标，就是使用调度从未授权的观测。
     """
     regressors = np.column_stack([np.ones(len(block)), block[:, :3]])
     target = block[:, 3]
@@ -759,11 +659,9 @@ def fit_har_window(block: np.ndarray) -> np.ndarray:
 
 
 def apply_har(beta: np.ndarray, block: np.ndarray) -> np.ndarray:
-    """The forecast for each bar of the block, and the coefficients that produced it.
+    """返回区块中每根 bar 的预测值及生成该预测的系数。
 
-    The coefficients travel with the forecast because Section D reads them: they are what says
-    which of the three horizons the fit is leaning on, and they exist per bar for the same
-    reason the forecast does.
+    系数与预测值一并保留，因为 D 节会读取系数，以判断拟合倚重三个期限中的哪一个；每根 bar 都有对应系数，原因与每根 bar 都有预测值相同。
     """
     regressors = np.column_stack([np.ones(len(block)), block[:, :3]])
     forecast = np.where(np.all(np.isfinite(regressors), axis=1), regressors @ beta, np.nan)
@@ -771,33 +669,29 @@ def apply_har(beta: np.ndarray, block: np.ndarray) -> np.ndarray:
 
 
 # %% [markdown]
-# One symbol at a time: build the three regressors, roll the fit across them, and keep the
-# coefficients as well as the features. The coefficients are thinned to one per symbol-session
-# before they leave the function, because Section D asks how the fit moves over months and
-# twenty million rows of it would answer that no better than fifty thousand.
+# 每次处理一个标的：构造三个回归变量，沿时间滚动拟合，并同时保留系数与特征。函数返回前，系数会压缩为每个标的-交易时段一条记录，
+# 因为 D 节考察拟合在数月内如何变化；两千万行系数并不会比五万行提供更多信息。
 
 
 # %%
 def compute_har_per_symbol(
     symbol_df: pl.DataFrame,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """HAR features and rolling coefficients for one symbol's sessions."""
+    """计算单个标的各交易时段的 HAR 特征和滚动系数。"""
     r1m = symbol_df["r1m"].to_numpy().copy()
     r1m = np.nan_to_num(r1m, nan=0.0)
 
     har_regs = build_har_features_intraday(r1m)
     rv_5 = har_regs["rv_5m"]
-    # The fourth column is the target: the short-horizon variance of the bar after this one.
-    # It is a column of the same array rather than a second argument because the walk hands
-    # `fit_har_window` a slice and nothing else, which is what bounds the fit.
+    # 第四列是回归目标：当前 bar 之后那根 bar 的短期方差。它作为同一数组中的一列传入，而非单独作为第二个参数，
+    # 因为逐步拟合只会将一个切片传给 `fit_har_window`，没有其他输入；这正是限制拟合范围的方式。
     series = np.column_stack(
         [rv_5, har_regs["rv_15m"], har_regs["rv_60m"], np.append(rv_5[1:], np.nan)]
     )
 
     emitted = walk_forward_feature(
         series,
-        # One symbol's bars, already sorted: the caller below partitions by symbol and sorts by
-        # timestamp, and this is what makes the harness refuse the call rather than trust it.
+        # 这是单个标的且已排序的 bar：下方调用方会按标的分区并按时间戳排序，这样执行框架才能自行检查并拒绝不符合要求的调用，而不必盲目信任调用方。
         timestamps=symbol_df["timestamp"],
         burnin=HAR_BURNIN,
         refit_every=HAR_REFIT_EVERY,
@@ -806,17 +700,13 @@ def compute_har_per_symbol(
         apply=apply_har,
         apply_scope="block",
         n_features=4,
-        # A window too thin to identify the regression is a statement about that stretch of the
-        # symbol's history, not a failure of the notebook. The bar keeps a null and the walk
-        # carries on to the next refit.
+        # 窗口太短、无法识别回归，说明该标的这段历史数据不足，而非笔记本运行失败。对应 bar 保留 null，逐步拟合继续执行下一次重拟合。
         on_fit_error="skip",
     )
     har_forecast, har_betas = emitted[:, 0], emitted[:, 1:]
 
-    # The residual is what the PREVIOUS bar's forecast got wrong, so it is read off the emitted
-    # column rather than computed inside the walk: `har_residual[t] = rv_5[t] - forecast[t-1]`.
-    # It exists only where both forecasts do - a bar whose own refit was skipped has no
-    # coefficients to be judged against, which is the rule the loop this replaces applied.
+    # 残差表示前一根 bar 的预测错了多少，因此从输出列中读取，而不是在逐步拟合过程中计算：`har_residual[t] = rv_5[t] - forecast[t-1]`。
+    # 只有当前和前一根 bar 都有预测值时，残差才存在——若当前 bar 跳过了自身拟合，就没有可用于评判的系数；被替换的循环也采用这条规则。
     previous_forecast = np.concatenate([[np.nan], har_forecast[:-1]])
     har_residual = np.where(
         np.isfinite(har_forecast) & np.isfinite(previous_forecast),
@@ -880,11 +770,8 @@ print(
 )
 
 # %% [markdown]
-# There is no single representative set of coefficients to quote: the model is refitted every
-# bar, so the object is the distribution of those fits. The medians below say which of the three
-# horizons the fit leans on, and their sum says how much of a variance shock the model expects
-# to still be there next period. They are taken over validation rows, like every other readout
-# here.
+# 没有一组系数可以代表整个模型：模型每根 bar 都会重新拟合，因此应查看这些拟合结果的分布。下方的中位数显示拟合倚重三个期限中的哪一个，
+# 系数之和表示模型预期下一期还能保留多少方差冲击。与此处其他统计结果一样，它们都在验证行上计算。
 
 # %%
 display(
@@ -899,14 +786,10 @@ display(
 )
 
 # %% [markdown]
-# **The forecast is an unconstrained linear extrapolation, and it shows.** The HAR is a
-# regression on a variance with nothing in it that keeps a prediction non-negative. When a
-# symbol's realized variance jumps well outside the range the trailing window was fitted on -
-# a single-name event, an earnings gap, a halt - the fit extrapolates and the forecast can land
-# below zero. The distribution below is reported as quantiles rather than as a mean and a
-# standard deviation, because those two are set by a handful of such rows and describe nothing
-# a reader can use. Modelling the logarithm of the variance is the standard remedy; leaving the
-# forecast unconstrained here is what makes the failure mode visible instead of quietly clipped.
+# **该预测是无约束的线性外推，结果也体现了这一点。** HAR 对方差进行回归，模型中没有任何约束可确保预测非负。
+# 当某个标的的已实现方差大幅超出拟合所用的过去窗口范围——例如个股事件、财报跳空或停牌——回归就会进行外推，预测值可能低于零。
+# 下方以分位数而非均值和标准差汇报分布，因为少量这类观测会主导后两者，使其无法提供可用描述。对方差取对数建模是常见的解决办法；
+# 此处保留无约束预测，是为了让这种失效方式显现出来，而不是被静默裁剪。
 
 # %%
 _fc = validation_rows(har_df.select("timestamp", "har_rv5_pred"))["har_rv5_pred"].drop_nulls()
@@ -935,16 +818,11 @@ display(
 del _fc
 
 # %% [markdown]
-# **Figure F2** shows what the fitted model actually inferred. The forecast is drawn against the
-# realized variance it was forecasting, on validation rows only, with the boundaries between
-# consecutive validation windows marked. Both series are the cross-sectional median across symbols
-# within a session, because one symbol's minute-level realized variance is far too noisy to read
-# over a year.
+# **图 F2** 展示拟合模型实际推断出的内容。图中仅使用验证行，将预测值与其预测的已实现方差对照，并标出相邻验证窗口之间的边界。
+# 两条序列都是每个交易时段内跨标的计算的中位数，因为单个标的一分钟已实现方差噪声过大，无法直接观察长达一年的变化。
 #
-# The realized series is not fetched from anywhere: it is reconstructed from what this notebook
-# emits, since `har_residual[t] = rv_5[t] - har_forecast[t-1]` rearranges to
-# `rv_5[t] = har_forecast[t-1] + har_residual[t]`. Reading the two columns back that way is also
-# a check that they mean what the docstring says they mean.
+# 已实现序列不是从其他地方读取的，而是由本笔记本的输出重构得到，因为 `har_residual[t] = rv_5[t] - har_forecast[t-1]` 可改写为
+# `rv_5[t] = har_forecast[t-1] + har_residual[t]`。按这种方式还原两列，也能检查它们是否符合 docstring 所述含义。
 
 # %%
 har_view = (
@@ -1009,23 +887,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### C.2 A rolling spectrum of volume and of variance
+# <a id="c2-a-rolling-spectrum-of-volume-and-of-variance"></a>
 #
-# Intraday activity is repetitive. Volume is heavy at the open, thins through the middle of the
-# day and picks up into the close, and that shape repeats every session; volatility clusters at
-# its own frequencies. A Fourier transform of a trailing window is a way of asking how much of
-# the recent activity sits at which repetition rate, and it produces conditioning features - not
-# a prediction of direction, but a description of what kind of hour this is.
+# ### C.2 成交量与方差的滚动频谱
 #
-# Four numbers come out of each window. **Spectral energy** is how much variation there is in
-# total once the level is removed. The **dominant period** is the repetition length carrying the
-# most of it, in bars. **Spectral entropy** is how evenly the variation is spread across
-# frequencies: low when one rhythm dominates, high when the window is closer to noise. The
-# **low-frequency ratio** is the share sitting at periods longer than `FFT_LOW_FREQ_PERIOD`
-# bars, which separates a slow drift in activity from minute-to-minute churn.
+# 日内活动具有重复性：开盘时成交量较大，日间逐渐减少，临近收盘时又增加，这种形状在每个交易时段重复；波动率也会聚集在其自身的频率上。
+# 对截至当前的过去窗口进行傅里叶变换，可以衡量近期活动在不同重复频率上的分布，由此得到条件特征——它们不是方向预测，而是描述当前属于哪种市场时段。
 #
-# Each window ends at $t$ exclusive, so nothing at or after the bar being described enters its
-# own spectrum.
+# 每个窗口会生成四个数值。**频谱能量**表示去掉水平值后整体变化的强度。**主导周期**是承载最多变化能量的重复长度，以 bar 数表示。
+# **频谱熵**表示变化在不同频率间分布得有多均匀：某一种节奏占主导时熵较低，窗口接近噪声时熵较高。**低频占比**是周期长于
+# `FFT_LOW_FREQ_PERIOD` 根 bar 的部分，用于区分活动缓慢漂移与分钟级的频繁波动。
+#
+# 每个窗口都以 $t$ 为不包含在内的结束端点，因此所描述的 bar 本身及其之后的数据都不会进入该 bar 的频谱。
 
 
 # %%
@@ -1034,7 +907,7 @@ def rolling_fft_features(
     window: int = FFT_WINDOW,
     low_frequency_period: int = FFT_LOW_FREQ_PERIOD,
 ) -> dict[str, np.ndarray]:
-    """Four descriptions of the power spectrum of each trailing window of *signal*."""
+    """计算 *signal* 每个截至当前的过去窗口的功率谱，并提取四项描述量。"""
     n = len(signal)
     spectral_energy = np.full(n, np.nan)
     dominant_period = np.full(n, np.nan)
@@ -1081,10 +954,8 @@ def rolling_fft_features(
 
 
 # %% [markdown]
-# The transform is run twice per symbol, on two different signals. Volume answers how structured
-# the recent activity pattern was; squared returns answer the same question about volatility.
-# Volume is passed through a logarithm first, because raw share counts span several orders of
-# magnitude within a session and a spectrum of them is dominated by the largest few bars.
+# 每个标的上会针对两种不同信号分别运行该变换。成交量回答近期活动模式有多规律；收益平方则以相同方式描述波动率。
+# 原始股数在一个交易时段内可能相差数个数量级，因此先对成交量取对数，否则频谱会被少数成交量最大的 bar 主导。
 
 
 # %%
@@ -1092,7 +963,7 @@ def compute_fft_per_symbol(
     symbol_df: pl.DataFrame,
     window: int = FFT_WINDOW,
 ) -> pl.DataFrame:
-    """Spectral descriptions of trailing volume and squared-return windows for one symbol."""
+    """计算单个标的成交量和收益平方的截至当前过去窗口的频谱特征。"""
     vol_raw = symbol_df["volume"].to_numpy().astype(float)
     vol_signal = np.log1p(np.clip(vol_raw, 0, None))
 
@@ -1137,42 +1008,34 @@ for c in fft_feature_cols:
 print(f"FFT: {fft_df['vol_spectral_energy'].drop_nulls().len():,} of {fft_df.height:,} bars.")
 
 # %% [markdown]
-# ### C.3 Path signatures: which moved first, price or flow
+# <a id="c3-path-signatures-which-moved-first-price-or-flow"></a>
 #
-# The microstructure question this case study is built around is whether order flow leads price
-# or price leads order flow. The distinction matters: flow arriving before a move is what an
-# informed trade looks like, and a move arriving before flow is what liquidity chasing a price
-# looks like, and they imply opposite things about whether the next minute continues.
+# ### C.3 路径签名：价格和订单流谁先变动
 #
-# A **path signature** is a way of summarising a multi-dimensional path so that the order in
-# which its dimensions moved is still readable off the summary. Take the three series - price,
-# signed volume share, trade count - over a trailing window and treat them as one path through
-# three dimensions. The signature is a sequence of iterated integrals of that path. Truncated at
-# depth two it is $d + d^2$ numbers for a $d$-dimensional path: $d$ net displacements, one per
-# dimension, and $d^2$ cross terms.
+# 本案例研究关注的微观结构问题是订单流领先价格，还是价格领先订单流。这个区别很重要：价格变动前先出现订单流，符合知情交易的表现；
+# 价格变动先于订单流，则更像流动性在追逐价格；这两种情况对下一分钟是否延续有相反含义。
 #
-# The cross terms are the point. The term $S^{i,j}$ accumulates movement in dimension $j$
-# weighted by how far dimension $i$ has already travelled, so it is large when $i$ moved first.
-# `sig2_svs_ret` large means flow moved before price; `sig2_ret_svs` large means price moved
-# first. Their difference is the asymmetry the question is about, and neither a correlation nor
-# a lagged regression puts it in one number this way.
+# **路径签名**用于概括多维路径，同时保留各维度的变动先后顺序。对截至当前的过去窗口，取价格、带符号成交量占比和成交笔数三个序列，
+# 并将其视为在三个维度上运行的一条路径。签名由该路径的一系列迭代积分构成。深度 2 截断后的 $d + d^2$ 个数值对应一条 $d$ 维路径：
+# $d$ 个净位移，每个维度一个，另有 $d^2$ 个交叉项。
 #
-# Depth two has a closed form, so no library is needed.
+# 关键在交叉项。$S^{i,j}$ 累积维度 $j$ 的变动，并按维度 $i$ 已经走过的距离加权，因此当 $i$ 先变动时该项会较大。
+# `sig2_svs_ret` 较大表示订单流先于价格变动；`sig2_ret_svs` 较大则表示价格先动。二者之差表达了该问题所关注的不对称性；
+# 相关系数或滞后回归都无法以这种方式将其汇总为一个数值。
+#
+# 深度为 2 时存在闭式形式，因此无需依赖库。
 
 
 # %%
 def compute_depth2_signature(path: np.ndarray) -> np.ndarray:
-    """The depth-2 truncated signature of a path of shape ``(T, d)``.
+    """计算形状为 ``(T, d)`` 的路径的深度 2 截断签名。
 
-    Returns ``d`` net displacements followed by the ``d * d`` iterated integrals
-    ``S^{i,j} = int int_{s<t} dX^i_s dX^j_t``, flattened row-major.
+    返回 ``d`` 个净位移，后接 ``d * d`` 个迭代积分
+    ``S^{i,j} = int int_{s<t} dX^i_s dX^j_t``，并按行优先顺序展平。
 
-    The path is piecewise linear between samples, so a pair of increments contributes to
-    ``S^{i,j}`` in two ways: whole earlier segments, ``dX^i_s dX^j_t`` for ``s < t``, and the
-    half of each segment that lies below its own diagonal, ``0.5 dX^i_t dX^j_t``. Dropping the
-    second is the difference between the signature and a strictly-lagged double sum, and it is
-    visible in the diagonal: the identity below fails without it, and ``S^{i,i}`` goes negative
-    whenever the increments partly cancel.
+    采样点之间的路径是分段线性的，因此一对增量会以两种方式贡献给 ``S^{i,j}``：此前完整区间上的 ``dX^i_s dX^j_t``（``s < t``），
+    以及每个区间位于自身对角线下方的半段，即 ``0.5 dX^i_t dX^j_t``。若删除第二部分，得到的就是严格滞后双重求和，而非路径签名；
+    这也能从对角项看出：没有第二部分时，下方恒等式不成立，且当增量部分抵消时 ``S^{i,i}`` 会变为负值。
     """
     T, d = path.shape
     increments = np.diff(path, axis=0)
@@ -1189,12 +1052,9 @@ def compute_depth2_signature(path: np.ndarray) -> np.ndarray:
 
 
 # %% [markdown]
-# Two identities hold for the depth-2 signature of any path, whatever the path is, so they are
-# what says the implementation computes a signature rather than something that resembles one.
-# The diagonal is fixed by the net displacement alone, $S^{i,i} = \frac{1}{2}(\Delta X^i)^2$,
-# which also makes it non-negative; and the shuffle relation
-# $S^{i,j} + S^{j,i} = \Delta X^i \Delta X^j$ says the symmetric part carries no information
-# beyond depth one, which is why the *antisymmetric* part is the feature worth reading.
+# 任意路径的深度 2 签名都满足两个恒等式；正是它们能够说明实现计算的是真正的路径签名，而非相似的其他量。对角项只由净位移决定：
+# $S^{i,i} = \frac{1}{2}(\Delta X^i)^2$，因此非负；而 shuffle 关系
+# $S^{i,j} + S^{j,i} = \Delta X^i \Delta X^j$ 表明对称部分不包含超出深度 1 的信息，因此值得读取的是*反对称*部分。
 
 # %%
 _rng = np.random.default_rng(0)
@@ -1211,7 +1071,7 @@ print("Depth-2 signature identities hold on 20 random 3-dimensional paths.")
 
 # %%
 def _window_normalize(x: np.ndarray) -> np.ndarray:
-    """Centre and scale a window by its own mean and standard deviation."""
+    """使用窗口自身的均值和标准差进行中心化与缩放。"""
     s = np.std(x)
     if s < 1e-12:
         return x - np.mean(x)
@@ -1219,13 +1079,9 @@ def _window_normalize(x: np.ndarray) -> np.ndarray:
 
 
 # %% [markdown]
-# The three dimensions arrive on wildly different scales - a log return near $10^{-4}$, a share
-# between minus one and one, a trade count in the hundreds - and a signature of the raw path
-# would be a description of those scales rather than of the path's shape. Each window is
-# therefore standardised by its **own** mean and standard deviation before the path is built.
-# That is what keeps the signature free of any quantity computed over the whole sample: the
-# scale each window is put on comes from the window, never from a constant estimated across the
-# symbol's history, which would be exactly the leak Section A is about.
+# 三个维度的尺度相差很大：对数收益约为 $10^{-4}$，成交量占比介于 -1 和 1 之间，成交笔数则达到数百。直接对原始路径计算签名，
+# 得到的会是这些尺度的描述，而非路径形状。因此，构造路径前先使用每个窗口**自身**的均值和标准差进行标准化。
+# 这样签名就不会依赖任何全样本统计量：每个窗口的尺度来自它自身，而不是来自按标的历史数据估计出的常数；后者正是 A 节讨论的泄漏方式。
 
 
 # %%
@@ -1233,7 +1089,7 @@ def compute_signatures_per_symbol(
     symbol_df: pl.DataFrame,
     window: int = SIG_WINDOW,
 ) -> pl.DataFrame:
-    """Rolling depth-2 signatures of the (return, signed volume share, trades) path."""
+    """计算（收益、带符号成交量占比、成交笔数）路径的滚动深度 2 签名。"""
     r1m = symbol_df["r1m"].to_numpy().copy()
     svs = symbol_df["signed_vol_share"].to_numpy().copy()
     trades = symbol_df["total_trades"].to_numpy().astype(float).copy()
@@ -1293,18 +1149,16 @@ for c in sig_feature_cols:
 print(f"Signatures: {sig_df['sig1_ret'].drop_nulls().len():,} of {sig_df.height:,} bars.")
 
 # %% [markdown]
-# ### C.4 Withholding the future changes nothing
+# <a id="c4-withholding-the-future-changes-nothing"></a>
 #
-# Every claim made so far about these three procedures is a claim that a value at $t$ is a
-# function of bars before $t$. A notebook cannot establish that by agreeing with itself, so the
-# check below computes the features a second time from a different input: the same code on a
-# panel that stops at the holdout boundary. If any window, any fit or any normalisation reached
-# forward, truncating the panel would move the values on the rows the two runs share.
+# ### C.4 截去未来数据后结果不变
 #
-# It runs on three symbols rather than the whole universe because the property is a property of
-# the code, not of the sample, and three symbols is enough for a difference to appear. Exact
-# equality is the bar - not a tolerance - because these are the same arithmetic on the same
-# bars.
+# 到目前为止，关于这三种方法的所有论述都声称：$t$ 时点的数值仅是 $t$ 之前 bar 的函数。笔记本不能只靠与自身一致来证明这一点，
+# 因此下方检查会使用不同输入重新计算特征：用同一段代码处理一个在留出边界处截止的面板。若任何窗口、拟合或标准化读取了未来数据，
+# 截短面板就会改变两次运行共有行上的数值。
+#
+# 检查只使用三个标的，而非整个候选范围，因为该性质取决于代码，而非样本；三个标的足以暴露差异。此处要求精确相等，不设容差，
+# 因为两次计算使用的是相同 bar 上的相同算术运算。
 
 # %%
 _check_symbols = symbols[:3]
@@ -1340,33 +1194,24 @@ print(
     f"{_full.height:,} rows on {len(_check_symbols)} symbols recomputed from a panel ending "
     f"{HOLDOUT_START.date()}; every value identical."
 )
-# The minute panel's own decision times, kept because the coverage check in Section E is a
-# comparison between what the panel offered and what the artifact carries. Taken from `df`
-# rather than from the feature frame, which is the point: the two differ by exactly the
-# warm-up rows, and a check that read the feature frame on both sides would be comparing a
-# frame against itself.
+# 保留分钟面板自身的决策时点，因为 E 节的覆盖检查要比较面板提供了什么以及产物实际包含什么。此处从 `df` 提取，而不是从特征帧提取，
+# 正是为了保留二者的区别：差异恰好是预热行；若检查两侧都读取特征帧，就是在拿同一帧和自身比较。
 PANEL_TS = set(df["timestamp"].unique().to_list())
 del _full, _truncated, _truncated_parts, df
 
 # %% [markdown]
-# ## D. Fit stability across folds
+# <a id="d-fit-stability-across-folds"></a>
 #
-# Only one of the three procedures has parameters, and it is refitted every bar, so the question
-# "do the parameters move as the window rolls" is a question about a distribution rather than
-# about three numbers per fold. **Figure F3** shows that distribution, one box per component per
-# fold, on validation rows.
+# ## D. 跨折拟合稳定性
 #
-# What to look for: a component whose coefficient sits away from zero in every fold is carrying
-# the forecast, and a component centred on zero is telling you that the horizon it represents
-# adds nothing at this frequency - which is a statement about the *sampling frequency*, not
-# about the HAR, and would come out differently on daily bars. If the boxes moved sharply
-# between folds, that would be an argument for refitting more often than the folds do; here the
-# refit is already per bar, so what the figure decides is whether the three horizons are worth
-# keeping as separate columns at all.
+# 三种方法中只有一种包含需要估计的参数，而且它每根 bar 都会重新拟合，因此“窗口滚动时参数如何变化”需要看参数分布，而非每折各三个数值。
+# **图 F3** 在验证行上展示该分布，每个折的每个分量对应一个箱形图。
 #
-# The rolling regression is unconstrained on a variance, so a small number of fits run to three
-# figures and the distribution has tails far beyond anything readable. The whiskers are drawn at
-# the 5th and 95th percentiles for that reason, and the subtitle says so.
+# 需要关注的是：若某个分量在每个折中的系数都明显偏离零，它就在承载预测；若某个分量以零为中心，说明它代表的期限在当前频率下没有增加信息——
+# 这是关于*采样频率*的判断，而不是关于 HAR 模型本身的结论；若使用日线 bar，结果可能不同。若各折的箱形图变化剧烈，就说明需要比逐折拟合更频繁地重拟合；
+# 但此处已经每根 bar 都重拟合，因此该图要回答的是：三个期限是否值得继续作为不同特征列保留。
+#
+# 滚动回归对方差没有约束，因此少数拟合系数会达到三位数，分布尾部远超可读范围。为此，须线画在第 5 和第 95 百分位处，副标题也会注明这一点。
 
 # %%
 beta_long = validation_rows(
@@ -1440,23 +1285,20 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=["results"]
-# ### What the coefficient distributions say
+# <a id="what-the-coefficient-distributions-say"></a>
 #
-# The figure above reports, per fold, where the middle half of the fits for each component
-# sits. Read the three medians against each other rather than as levels: what decides
-# whether the three-horizon decomposition earns its columns is whether the two longer horizons
-# are distinguishable from zero once the shortest one is in the regression, and whether that
-# answer is the same in both folds. Read the persistence figure - the three medians added
-# together - as how much of a variance shock the model expects to survive into the next period;
-# a value near one is a near-random-walk variance and a value well below one is a variance the
-# model expects to decay within minutes.
+# ### 系数分布说明了什么
+#
+# 上图按折展示了每个分量拟合结果中间一半的范围。应比较三个中位数，而不把它们视为孤立水平值：三期限分解是否值得保留为特征列，
+# 取决于在回归已经包含最短期限后，两个较长期限是否仍能与零区分，以及两个折的结论是否一致。持续性指标——三个中位数之和——表示模型预期下一期还能保留多少方差冲击；
+# 数值接近 1 表示方差近似随机游走，明显低于 1 则表示模型预期方差会在数分钟内衰减。
 
 # %% [markdown]
-# ## E. Combine and emit
+# <a id="e-combine-and-emit"></a>
 #
-# The three feature sets are joined on the panel key, the warm-up rows that no procedure could
-# produce a value for are dropped, and the result is tagged with the folds resolved in Section
-# B and written once.
+# ## E. 汇总并输出
+#
+# 将三组特征按面板键关联，删除所有方法都无法生成数值的预热行，为结果标记 B 节解析出的折，并一次性写出。
 
 # %%
 temporal_df = har_df.join(fft_df, on=["timestamp", "symbol"], how="inner")
@@ -1483,11 +1325,8 @@ for col in temporal_feature_cols:
     )
 
 # %% [markdown]
-# What is in the feature block, measured on validation rows so that nothing here is a
-# description of the holdout. The spread of each column is worth a look before it goes
-# downstream: the signature terms are on a common scale by construction, the spectral energies
-# are not, and a model that is sensitive to scale will need the standardisation that the
-# modelling stage applies rather than this one.
+# 下方统计特征块的内容时只使用验证行，因此不会描述留出期。传给下游之前，值得先检查各列的取值范围：签名项按构造使用共同尺度，频谱能量则没有；
+# 对尺度敏感的模型需要由建模阶段进行标准化，而不是在此处处理。
 
 # %%
 _n = len(temporal_feature_cols)
@@ -1516,10 +1355,8 @@ display(
 del _stats
 
 # %% [markdown]
-# The features are keyed the same way the labels and the Chapter 8 feature block are, so the
-# three join without a rename. The intersection below is what a model is actually handed, and it
-# is the number to carry forward: where it falls short of this notebook's own row count, the
-# shortfall is rows one of the other two does not carry.
+# 这些特征与标签以及第 8 章特征块使用相同的键，因此三者无需重命名即可关联。下方的交集就是模型实际收到的行数，也是后续应采用的行数：
+# 若该值低于本笔记本自身的行数，差额就是另外两者中至少有一者未包含的行。
 
 # %%
 labels_path = LABELS_DIR / f"{PRIMARY_LABEL}.parquet"
@@ -1546,41 +1383,29 @@ display(
 del labels_keys, temporal_keys, joined
 
 # %% [markdown]
-# ### The artifact carries no fold column, and why that is the correct shape here
+# <a id="the-artifact-carries-no-fold-column-and-why-that-is-the-correct-shape-here"></a>
 #
-# The obvious thing to write is one row per (bar, fold): tag each row with every walk-forward
-# window that contains it, so a downstream reader can ask for fold 1 and get fold 1's rows. That
-# is the only correct shape for a model fitted once per fold, because there the same bar
-# genuinely holds a different value under each fold's parameters - and it is what every case
-# study wrote before the refit schedule replaced the fold as the thing that bounds an estimate.
+# ### 产物不含折列，为何这种形状才正确
 #
-# It is the wrong shape here, and Section A said why before anything was computed: **these three
-# procedures estimate nothing per fold.** The HAR is refitted at every bar on the immediately
-# preceding stretch, and the Fourier transform and the path signature estimate no parameters at
-# all. A bar's twenty-two feature values are what they are whichever fold reads them.
+# 看起来最直接的写法，是每个（bar，fold）占一行：为每行标记包含它的所有逐步向前验证窗口，使下游读取方可以请求折 1 并得到折 1 的行。
+# 对每折只拟合一次的模型而言，这确实是唯一正确的形状，因为同一根 bar 在不同折的参数下确实会有不同取值——在重拟合调度取代折划分成为估计边界之前，
+# 所有案例研究都采用这种写法。
 #
-# So a fold column would be a row selector and nothing else - and the reader downstream already
-# has a better one. `split_frames` filters the dataset to `train_start .. train_end` and
-# `val_start .. val_end` **of the label being fitted** before it looks at temporal features at
-# all, so the dates do the selecting either way. Writing the tag as well would replicate every
-# row once per fold to say something the dates already say.
+# 但这不适用于此处；在任何计算开始前，A 节已经说明原因：**这三种方法都不按折估计参数。** HAR 每根 bar 都使用紧邻其前的一段数据重新拟合，
+# 傅里叶变换和路径签名则完全不估计参数。无论哪个折读取，同一根 bar 的 22 个特征值都相同。
 #
-# Two things follow, and the second is the one worth the paragraph.
+# 因此，折列只会成为行筛选标记，而下游读取方已有更合适的筛选方式。`split_frames` 会先按**当前拟合标签**的 `train_start .. train_end` 和
+# `val_start .. val_end` 筛选数据集，然后才读取时间特征；无论如何都是由日期边界筛选。再写入折标签，只会让每一行按折重复，以重复表达日期已经确定的内容。
 #
-# 1. **The artifact halves.** 40,110,414 rows over 20,010,985 keys becomes 20,010,985 rows;
-#    6.2 GB becomes 1.5 GB once the columns are narrowed below. That is what every stage from
-#    here on loads, and `06_linear` holds it while it fits.
-# 2. **A fold tag baked in at this stage can only be one label's.** The window a row is tagged
-#    under has to come from some label's split, and this case study configures four whose
-#    horizons differ, so their splits disagree about where training ends. Emitting the union of
-#    the four keeps every label covered, but it also means the tag is not any single label's
-#    geometry. Leaving the tag out entirely is what makes each label's own boundaries the only
-#    thing that selects its rows.
+# 由此得到两点；第二点更值得展开说明。
 #
-# The features are stored as `Float32`. They are stored values, not accumulators: every one was
-# computed in double precision and is written once, so the only error is representation, bounded
-# by the format at a relative 6e-08. The labels stay `Float64`. What is measured here is a rank
-# correlation of order 1e-03, and 6e-08 does not reach it.
+# 1. **产物行数减半。** 20,010,985 个键对应的 40,110,414 行变为 20,010,985 行；下方收窄列后，存储空间从 6.2 GB 降为 1.5 GB。
+#    从此处开始的每个阶段都会加载该产物，`06_linear` 拟合时也会持有它。
+# 2. **此阶段写入的折标签只能对应一个标签。** 一行所标记的折必须来自某个标签的切分；本案例研究配置了四个期限不同的标签，因此它们对训练窗口结束位置的定义并不一致。
+#    输出四者的并集可以覆盖所有标签，但相应标签就不再符合任何单一标签的区间几何。完全不写折标签，才能让各标签自身的边界成为选择其所需行的唯一依据。
+#
+# 特征以 `Float32` 存储。它们是最终存储值，而非累加器：每个特征都以双精度计算后只写出一次，因此误差仅来自表示精度，格式的相对误差上限为 6e-08。
+# 标签仍使用 `Float64`。此处测量的秩相关量级为 1e-03，6e-08 不会影响到该量级。
 
 # %%
 FEATURE_COLS = [c for c in temporal_clean.columns if c not in ("timestamp", "symbol")]
@@ -1593,28 +1418,16 @@ print(
 )
 
 # %% [markdown]
-# The check that this artifact answers what the downstream reader will ask it. For every
-# configured target and every fold, take the decision times that target asks about inside the
-# training and the validation window, and ask two separate questions of them. **Is it in the
-# panel at all** - a bar with no quote produced no features and never will, and the count is
-# reported rather than asserted on. **Is it in the artifact** - and that one has to be every
-# single one, because a decision time the target asks for and this artifact does not carry is
-# precisely the defect that shows up three stages downstream as a coverage failure with no
-# visible cause.
+# 下方检查这个产物是否能回答下游读取方会提出的问题。对每个已配置目标和每个折，取出目标在训练窗口和验证窗口中要求的决策时点，并分别询问两个问题。
+# **它是否存在于面板中**——没有报价的 bar 不会产生特征，也永远无法产生；这里报告数量，而不将其作为断言。
+# **它是否存在于产物中**——每一个存在于面板中的所需时点都必须出现在产物中，因为目标要求但产物未包含的决策时点，正是三阶段之后出现覆盖失败却找不到明显原因的缺陷。
 #
-# Dropping the fold column is what makes the second column the whole question. Under a tagged
-# artifact this cell had to check the tag as well, and a row present but tagged under another
-# fold read as missing to the fold that wanted it. There is no tag left to disagree with the
-# dates, so what is checked is coverage and nothing else.
+# 删除折列后，第二个问题就完整表达了检查目标。若产物带有标签，此单元还必须检查折标签；一行虽然存在，但若标记为其他折，对所需折而言仍算缺失。
+# 现在没有标签与日期边界发生冲突，因此此处只检查覆盖情况。
 #
-# The panel side of the comparison is the minute panel, not the feature frame. Reading the
-# feature frame on both sides makes the two columns the same number by construction and the
-# assertion below unfailable - which is what this cell used to do. The difference between them
-# is the warm-up: the first `HAR_BURNIN` bars of the earliest symbols carry no fit and are
-# dropped, so the decision times on them are asked for, present in the panel and absent from the
-# artifact. That is a leading prefix and nothing else, which is what is asserted: every decision
-# time the artifact does not carry lies before the first bar it carries at all. A hole opening
-# anywhere later is the failure this exists to catch.
+# 对照中的面板一侧使用分钟面板，而非特征帧。若两侧都读取特征帧，两个数量会按构造必然相同，下方断言也就不可能失败——这正是该单元过去的做法。
+# 两者之间的差异来自预热：最早几个标的的前 `HAR_BURNIN` 根 bar 尚无拟合结果，因此会被删除；这些时点虽然被目标要求且存在于面板中，却不在产物里。
+# 缺失行应当只构成一个前缀，因此此处断言：产物未携带的每个决策时点都早于产物中的第一根 bar。若之后任意位置出现缺口，就是此检查要捕获的失败。
 
 # %%
 written_ts = set(temporal_out["timestamp"].unique().to_list())
@@ -1665,25 +1478,16 @@ print(
 del written_ts, PANEL_TS, uncarried
 
 # %% [markdown]
-# The write goes through `write_model_based`, which is where the guards every stage-04 notebook
-# needs live: that the keys are present and not null, that no key is carried twice, that every
-# declared feature column has a value somewhere, and that the frame's geometry - where each
-# column's values start and stop - is recorded in the sidecar. The duplicate-key check this
-# notebook used to make for itself is one of them, so it is not repeated below.
+# 写出操作通过 `write_model_based` 完成，所有第 04 阶段笔记本都需要的防护检查集中在这里：键列存在且非 null、没有重复键、每个声明的特征列至少有一个值，
+# 以及将面板几何结构——各列从何处开始有值、到何处结束——记录在侧车文件中。本笔记本过去自行执行的重复键检查已包含在其中，因此下方不再重复。
 #
-# The sidecar records the digest of the artifact's values, its row count and its key columns,
-# and the digests of what it was built from. The digest is over content rather than file bytes,
-# so row order and parquet metadata leave it alone and any feature value moves it. Two things go
-# in `inputs` here. The minute panel is the obvious one: every feature value
-# came out of it. The second is the set of decision times each configured target carries - not
-# its label values, none of which enters a feature, but its timeline, because that is what
-# decided the fold boundaries. Move a target's decision times and the `fold` column this
-# artifact ships moves with them.
+# 侧车文件记录产物数值的摘要、行数、键列，以及其来源数据的摘要。摘要基于内容而非文件字节，因此行顺序和 Parquet 元数据不会改变摘要，
+# 任何特征值变化都会改变摘要。此处有两类输入写入 `inputs`。第一类是分钟面板，这是显而易见的来源：每个特征值都由它计算得出。
+# 第二类是每个已配置目标所对应的决策时点集合——不是标签值，标签值不会进入任何特征；写入的是时间线，因为它决定了折边界。
+# 若某目标的决策时点发生变化，该产物随之写出的 `fold` 列也会变化。
 #
-# The timeline digests stay in `inputs` even though no fold column is written any more. They are
-# still what decided which bars had to be covered - the coverage check above is run against
-# them - so a target whose decision times move is a target this artifact may no longer answer,
-# and the sidecar has to say so.
+# 尽管现在不再写入折列，时间线摘要仍保留在 `inputs` 中。它们仍决定哪些 bar 必须被覆盖——上方的覆盖检查正是依据它们运行——
+# 因此若某目标的决策时点变化，该产物可能不再能满足该目标的需求，侧车文件必须记录这一点。
 
 # %%
 record = write_model_based(
@@ -1692,9 +1496,7 @@ record = write_model_based(
     keys=["timestamp", "symbol"],
     feature_columns=FEATURE_COLS,
     time_column="timestamp",
-    # No fold column, for the reason argued above. `write_model_based` refuses
-    # `expected_folds` alongside this rather than ignoring it, so the two statements cannot
-    # drift apart.
+    # 不写折列，原因见上文。`write_model_based` 会拒绝同时传入 `expected_folds`，而不是忽略该参数，确保这两项约定不会相互偏离。
     fold_column=None,
     written_by="case_studies/nasdaq100_microstructure/04_model_based_features.py",
     inputs={
@@ -1721,35 +1523,23 @@ print(
 )
 
 # %% [markdown]
-# ## F. Incremental evaluation: does a temporal feature rank the cross-section on its own?
+# <a id="f-incremental-evaluation-does-a-temporal-feature-rank-the-cross-section-on-its-own"></a>
 #
-# The question this stage has to answer before its output goes anywhere is whether the block
-# adds anything. Answering it fully means comparing against the Chapter 8 features on the same
-# rows, and that comparison is run in [`05_evaluation`](05_evaluation.ipynb), which loads both
-# blocks. What is measured here is the half that needs no second block: whether each temporal
-# feature ranks the cross-section against the outcome at all.
+# ## F. 增量评估：时间特征本身能否对横截面排序？
 #
-# The measurement is the information coefficient - the cross-sectional Spearman rank correlation
-# between the feature and the realized return, computed at each decision time and then averaged
-# over the series. **It selects nothing.** No feature is dropped on the strength of it and no
-# decision downstream reads it; it is a screen that says which columns are worth looking at
-# twice.
+# 本阶段的输出交付下游前，必须回答的问题是：这组特征是否带来了增量信息。完整回答需要在相同行上与第 8 章特征进行比较，这项比较由同时加载两组特征的
+# [`05_evaluation`](05_evaluation.ipynb) 完成。此处只测量无需另一组特征即可回答的部分：每个时间特征是否能按结果对横截面排序。
 #
-# Three things make the number mean what it says.
+# 衡量指标是信息系数——每个决策时点上，特征与已实现收益的横截面 Spearman 秩相关，再沿时间序列取平均。**它不用于筛选。**
+# 不会据此删除任何特征，下游决策也不会读取它；这项筛查只指出哪些列值得再次检查。
 #
-# 1. **Validation rows only.** The features carry no fold column of their own, so the frame goes
-#    through `validation_rows` and the holdout is never scored. The assertion below is what
-#    enforces it.
-# 2. **The series is in date order.** A Newey-West correction treats row order as time order and
-#    does not sort, while grouping a Polars frame returns groups in whatever order the operation
-#    produced. A correction computed over a permutation of time reports no autocorrelation where
-#    there is plenty. `cross_sectional_ic_series` sorts its dates, which is why the series comes
-#    from it rather than from a loop.
-# 3. **The observations do not overlap.** Timestamps are thinned to one per label horizon, so
-#    consecutive observations are correlations of returns over disjoint windows. That removes
-#    the mechanical floor overlapping windows would put under the bandwidth. Non-overlapping is
-#    not the same as independent, so the bandwidth is still left to the Newey-West rule of thumb
-#    rather than pinned, and the lag it chose is reported.
+# 有三项要求确保该数值具有其所声称的含义。
+#
+# 1. **只用验证行。** 特征自身不带折列，因此数据帧要经过 `validation_rows`，留出期不会参与评分。下方断言会强制执行这一点。
+# 2. **序列按日期排序。** Newey-West 修正将行顺序视为时间顺序，但不会主动排序；而 Polars 数据帧分组后，各组顺序取决于操作结果。
+#    若在时间置换后的序列上计算修正，就会在实际存在明显自相关时报告没有自相关。`cross_sectional_ic_series` 会按日期排序，因此这里使用该函数生成序列，而不是通过循环计算。
+# 3. **观测窗口互不重叠。** 时间戳按每个标签期限抽稀，因此相邻观测对应收益的互不重叠区间。这移除了窗口重叠给带宽带来的机械下限。
+#    互不重叠并不等于相互独立，因此带宽仍由 Newey-West 经验规则自动决定，而不是固定指定；所选滞后阶也会报告。
 
 # %%
 labels_primary = pl.read_parquet(labels_path)
@@ -1769,9 +1559,8 @@ print(
 del eval_df
 
 # %% [markdown]
-# A cross-section is only worth ranking if there is something to rank, so a decision time with
-# fewer than ten names carrying both the feature and the outcome is skipped, and a feature whose
-# series comes back shorter than twenty observations is not tested at all.
+# 只有横截面中存在足够差异时，排序才有意义。因此，同时具有特征和结果的标的少于 10 个时，会跳过该决策时点；
+# 若某特征的序列少于 20 个观测，则完全不进行检验。
 
 # %%
 n_symbols = eval_sample["symbol"].n_unique()
@@ -1798,13 +1587,13 @@ for feat in temporal_feature_cols:
 print(f"IC series computed for {len(ic_data)}/{len(temporal_feature_cols)} features")
 
 # %% [markdown]
-# ### A standard error that allows for dependence, and a correction for testing many columns
+# <a id="a-standard-error-that-allows-for-dependence-and-a-correction-for-testing-many-columns"></a>
 #
-# Two adjustments stand between an average IC and a claim about it. Newey-West widens the
-# standard error to account for the correlation between neighbouring observations of the series.
-# Benjamini-Hochberg then controls the share of false discoveries among however many features
-# are declared significant, which matters because testing this many columns at the five percent
-# level would be expected to turn up a significant result or two from noise alone.
+# ### 允许存在依赖关系的标准误，以及对多列检验的校正
+#
+# 从平均 IC 到对其作出判断，需要两项校正。Newey-West 会扩大标准误，以考虑序列相邻观测之间的相关性。
+# 随后，Benjamini-Hochberg 方法控制被判为显著的特征中假发现所占比例；这很重要，因为对这么多列分别按 5% 显著性水平检验，
+# 即使只有噪声，也预计会出现一两个显著结果。
 
 # %%
 IC_LABEL_HORIZON = max(1, -(-LABEL_HORIZON_BARS // IC_SAMPLE_STEP))
@@ -1862,11 +1651,8 @@ print(f"Newey-West lags chosen by the automatic rule: {hac_lags}")
 print(f"Ratio of uncorrected to corrected |t|: {inflation:.1f}x")
 
 # %% [markdown]
-# **Figure F4** draws the screen. Each bar is a feature's mean validation IC with its
-# Newey-West interval; a bar is coloured when Benjamini-Hochberg retains the feature and left
-# neutral when it does not. The interval is what stops the ordering from being read as a
-# result: the features are sorted by point estimate, and most of those estimates cannot be told
-# apart from zero.
+# **图 F4** 展示这项筛查。每根条形表示一个特征在验证行上的平均 IC 及其 Newey-West 区间；Benjamini-Hochberg 保留的特征会着色，
+# 未保留的则显示为中性色。区间可以避免把排序直接解读成结果：特征按点估计排序，而其中大多数估计值都无法与零区分。
 
 # %%
 if n_tested > 0:
@@ -1925,78 +1711,56 @@ else:
     print("Validation IC chart omitted: too few symbols per timestamp to rank a cross-section.")
 
 # %% [markdown] tags=["results"]
-# ### What the validation screen found
+# <a id="what-the-validation-screen-found"></a>
 #
-# The count retained by Benjamini-Hochberg is printed above and drawn in F4. Read it against
-# two other printed numbers rather than on its own.
+# ### 验证集筛查结果
 #
-# The first is the lag the correction ran at. Thinning to one decision per label horizon removed
-# the overlap that would otherwise have forced a wide bandwidth, but non-overlapping returns are
-# not independent returns, so the bandwidth was left to the automatic rule. A ratio of
-# uncorrected to corrected $t$ near one then means something: the correction looked out over
-# that many lags and found little left to widen the standard error by. Pinning the lag to one
-# would have produced the same ratio while establishing nothing.
+# Benjamini-Hochberg 保留的特征数会在上方打印并绘于 F4 中。解读时应将它与另外两个打印的数值对照，而不是单独看这一数字。
 #
-# The second is the number significant before any correction. The gap between that count and the
-# count Benjamini-Hochberg retains is the price of having tested every column at once,
-# and it is the reason a screen like this is reported as a count with a correction attached
-# rather than as a ranked list.
+# 第一个是校正采用的滞后阶数。按每个标签期限保留一个决策时点，去除了原本会迫使带宽变宽的窗口重叠；但互不重叠的收益并不独立，
+# 因此带宽仍由自动规则确定。未校正与校正后 $t$ 统计量之比若接近 1，就有其含义：校正在这些滞后阶上检查后，发现没有多少相关性需要额外扩大标准误。
+# 将滞后阶固定为 1 也会得到相同比值，却无法证明任何事情。
 #
-# The reading to be careful about is a ratio near one on returns that **do** overlap. That is
-# what a per-date series assembled by grouping produces, because the series reaches the
-# correction in arbitrary order and reports no autocorrelation where there is plenty. It is a
-# tell for a broken pipeline rather than for a clean one, and telling the two cases apart is
-# what the thinning and the sorted series are for.
+# 第二个是校正前显著的特征数。该数量与 Benjamini-Hochberg 保留数量之间的差距，就是同时检验所有列所付出的代价；
+# 因此这类筛查应报告附带校正结果的数量，而不是按排名列出特征。
 #
-# **This screen selects nothing.** Whether this block adds anything over the Chapter 8 features
-# is decided in `05_evaluation`, on the same validation rows.
+# 需要谨慎解读的是：如果收益**确实**重叠，而上述比值仍接近 1。按日期分组后构造的序列可能会导致这种结果，因为序列顺序不确定，
+# 送入校正时会处于任意顺序，从而在自相关实际很强时报告没有自相关。这是流程有缺陷的信号，而非流程正确的证据；
+# 对观测抽稀并对序列排序，正是为了区分这两种情况。
+#
+# **这项筛查不进行任何选择。** 该特征块是否比第 8 章特征多提供信息，由 `05_evaluation` 在相同验证行上判断。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# **The estimation window is part of the feature.** A feature computed from fitted parameters
-# knows everything those parameters were estimated from. Keeping that window behind the bar the
-# feature describes is the whole discipline of this stage, and the cheapest way to keep it is to
-# refit at the cadence of the data rather than once per fold - which also removes the question
-# of which fold a value belongs to.
+# ## 要点
 #
-# **Prove causality against a second computation, not against yourself.** A notebook whose
-# features read forward runs clean and agrees with itself. Recomputing on a panel that stops
-# early and requiring exact agreement on the shared rows is a check that cannot pass by
-# accident, and it costs three symbols' worth of runtime.
+# **估计窗口是特征的一部分。** 由拟合参数计算的特征包含了这些参数的全部估计数据。将该窗口限制在特征所描述 bar 之前，
+# 是本阶段遵守的核心纪律；成本最低的做法是按数据频率重新拟合，而不是每折拟合一次——这也消除了数值应归属于哪个折的问题。
 #
-# **Resolve the walk-forward windows before anything is computed or printed.** These features
-# carry no fold column of their own, so any readout built from the feature frame spans whatever
-# the frame spans - the holdout included. Resolving folds first and routing every readout
-# through one validation-only slice removes the whole class of accident, and it is a class that
-# no test catches, because a diagnostic that reads the holdout emits nothing.
+# **用第二次计算验证因果性，而不是靠自身前后一致。** 向前读取数据的特征也可以让笔记本运行正常，并与自身结果一致。
+# 在较早截止的面板上重新计算，并要求两次运行共有行完全相等，是一项不会意外通过的检查，成本相当于运行三个标的。
 #
-# **One target's walk-forward split is not another's.** The gap a split seals is the horizon of
-# the thing being predicted, so a case study with several horizons has several splits. A feature
-# artifact built for one of them silently under-covers the others, and the way that surfaces
-# downstream is a coverage failure in a notebook three stages away rather than an error here.
-# Derive the splits from the same frame the consumer derives them from, and check the coverage
-# where the artifact is written.
+# **计算或打印任何内容前，先解析逐步向前验证窗口。** 这些特征本身不带折列，因此基于特征帧生成的任何统计都会覆盖该帧包含的全部数据，
+# 留出期也可能在其中。先解析各折，再让所有统计都经过同一个仅含验证行的切片，就能消除整类意外；这类问题不会被测试捕获，
+# 因为读取留出期的诊断统计仍会正常输出数值。
 #
-# **A per-date IC series has to be in date order.** Newey-West treats row order as time order
-# and does not sort; a Polars `group_by` returns groups in arbitrary order. Together they report
-# a standard error computed over a permutation of time, and it looks like good news.
+# **一个目标的逐步向前验证切分不等于另一个目标的切分。** 切分中的封存间隔取决于预测目标的期限，因此含有多个期限的案例研究需要多套切分。
+# 若特征产物只按其中一套构建，就会静默地覆盖不足；问题最终可能在三阶段之后的笔记本中表现为覆盖失败，而非在此处报错。
+# 应从使用方所用的同一个数据帧推导切分，并在写出产物时检查覆盖情况。
 #
-# ### Known limitations
+# **按日期计算的 IC 序列必须按日期排列。** Newey-West 将行顺序视为时间顺序，但不会排序；Polars 的 `group_by` 则会以任意顺序返回分组。
+# 二者结合，会让标准误基于被置换的时间序列计算，结果看起来反而很好。
 #
-# 1. **The variance forecast is unconstrained.** It is a linear regression on a variance with
-#    nothing holding it above zero, so a shock outside the trailing window's range extrapolates
-#    to a negative forecast. The share is small and measured in Section C.1, but the column's
-#    mean and standard deviation are set by those rows and are not a description of the feature.
-#    Modelling log-variance is the standard remedy.
-# 2. **The aggregation windows cross session boundaries.** The one-minute returns are bounded by
-#    the session, but the trailing windows the three procedures read are not, so a bar early in
-#    a session is described partly by the previous afternoon. The affected share is measured at
-#    the top of Section C and grows with the window.
-# 3. **The signature is truncated at depth two.** Depth three would carry the order of three
-#    dimensions rather than two, at $d^3$ further terms per path; whether that is worth
-#    twenty-seven more columns on a three-dimensional path is a question this notebook does not
-#    settle.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`05_evaluation`](05_evaluation.ipynb) puts this block beside the Chapter 8 features
-# on the same validation rows and screens both together.
+# ### 已知局限
+#
+# 1. **方差预测没有约束。** 这是对方差进行的线性回归，没有任何机制确保预测值高于零；因此，若冲击超出截至当前的过去窗口范围，外推结果可能为负。
+#    此类行占比较小，C.1 节会测量其占比；但它们会主导该列的均值和标准差，使这两项统计无法描述该特征本身。对数方差建模是常见的解决办法。
+# 2. **聚合窗口会跨越交易时段边界。** 一分钟收益按交易时段截断，但三种方法读取的过去窗口没有截断，因此交易时段早期的 bar 会部分反映前一日下午的数据。
+#    C 节开头会测量受影响比例；窗口越长，比例越高。
+# 3. **路径签名截断在深度 2。** 深度 3 能额外携带三个维度的先后顺序，每条路径还要增加 $d^3$ 项；对三维路径而言是否值得增加 27 列，
+#    本笔记本不作判断。
+#
+# **下一步：** [`05_evaluation`](05_evaluation.ipynb) 会在相同验证行上将此特征块与第 8 章特征并列，并对两组特征进行联合筛查。

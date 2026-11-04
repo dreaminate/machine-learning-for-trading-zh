@@ -14,37 +14,46 @@
 # ---
 
 # %% [markdown]
-# # Crypto Perps: Exploratory Data Analysis
+# <a id="crypto-perps-exploratory-data-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # 加密货币永续合约：探索性数据分析
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Profile the Binance Futures hourly OHLCV dataset for 19 perpetual contracts
-# alongside the 8-hourly Premium Index that captures the perpetual–spot
-# basis. The notebook anchors data shape, units, coverage, and OHLC integrity
-# before the strategy work begins in Chapter 6.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 研究目的
 #
-# - Load hourly OHLCV and 8-hourly premium index data via the canonical loaders.
-# - Document premium-index units (decimal, multiply by 100 for percent).
-# - Quantify cross-frequency join coverage between OHLCV and premium data.
-# - Run OHLC invariant checks and inspect for time-stamp gaps.
+# 分析 Binance Futures 的 19 个永续合约小时频 OHLCV 数据，以及反映永续合约与现货基差的
+# 8 小时 Premium Index。在第 6 章开始策略研究前，先明确数据形状、单位、覆盖范围与
+# OHLC 完整性。
 #
-# ## Book Reference
+# <a id="learning-objectives"></a>
 #
-# §2.2, "The asset-class market data landscape" - the digital-asset part of it.
+# ## 学习目标
 #
-# ## Prerequisites
+# - 使用标准 loader 读取小时频 OHLCV 和 8 小时 Premium Index。
+# - 明确 Premium Index 的单位：以小数存储，显示百分比时乘以 100。
+# - 量化 OHLCV 与 Premium 数据跨频率关联后的覆盖率。
+# - 检查 OHLC 不变量与时间戳缺口。
 #
-# - Familiarity with daily OHLCV equity data (`01_us_equities_eda`).
-# - The Binance Futures parquet at `$ML4T_DATA_PATH/crypto/` (OHLCV + premium).
-# - Methodology continues in `11_crypto_premium_analysis`; the case-study
-#   pipeline lives under `case_studies/crypto_perps_funding/`.
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+#
+# §2.2，“The asset-class market data landscape”中的数字资产部分。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置知识与数据
+#
+# - 熟悉股票日频 OHLCV 数据，见 `01_us_equities_eda`。
+# - `$ML4T_DATA_PATH/crypto/` 中已有 Binance Futures OHLCV 与 Premium Parquet。
+# - 方法分析将在 `11_crypto_premium_analysis` 中继续；案例研究流程位于
+#   `case_studies/crypto_perps_funding/`。
 
 # %%
-"""Crypto perps EDA: hourly OHLCV and premium index exploration."""
+"""加密货币永续合约探索性数据分析：小时级 OHLCV 与溢价指数。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -54,24 +63,27 @@ from utils.data_quality import check_ohlc_invariants, per_asset_stats
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# `MAX_SYMBOLS` of zero loads every symbol. CI overrides it to reduce the notebook, so it has
-# to be passed to the loaders rather than sit beside them unused.
+# ### 已声明参数
+#
+# `MAX_SYMBOLS` 为 0 时会加载全部代码。CI 会覆盖该参数以缩小 Notebook 数据规模，因此必须将其传给数据加载器，
+# 不能只声明在旁边而不实际使用。
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = 0
 
-# Half-width, in percent, of the premium histogram's x-axis. The distribution's standard
-# deviation is around a tenth of a percent, so this is several standard deviations either way
-# and still a small fraction of the range the tail reaches.
+# 溢价直方图横轴的半宽，单位为百分比。分布的标准差约为 0.1%，因此该区间向两侧各延伸数个标准差，但仍远小于
+# 尾部的完整范围。
 PREMIUM_AXIS_PCT = 0.5
 
 # %% [markdown]
-# ## 1. Load and Inspect OHLCV
+# <a id="1-load-and-inspect-ohlcv"></a>
 #
-# Hourly OHLCV data from Binance Futures for 19 cryptocurrencies.
-# Trading is 24/7 (8,760 hours/year vs 252 days for equities).
+# ## 1. 读取并检查 OHLCV
+#
+# Binance Futures 19 种加密资产的小时频 OHLCV。市场全年无休，每年约 8,760 小时，
+# 而股票市场通常只有 252 个交易日。
 
 # %%
 ohlcv = load_crypto_perps(frequency="1h", max_symbols=MAX_SYMBOLS)
@@ -81,23 +93,25 @@ print(f"Shape: {ohlcv.shape}")
 print(f"Columns: {ohlcv.columns}")
 
 # %%
-# Schema overview
+# 数据结构概览
 print("\nSchema:")
 for col, dtype in ohlcv.schema.items():
     print(f"  {col}: {dtype}")
 
 # %% [markdown]
-# ## 2. Coverage Summary
+# <a id="2-coverage-summary"></a>
+#
+# ## 2. 数据覆盖概览
 
 # %%
-# Symbols and date range
+# 合约代码与日期范围
 symbols = ohlcv["symbol"].unique().sort().to_list()
 print("=== Coverage ===")
 print(f"Number of symbols: {len(symbols)}")
 print(f"\nSymbols: {', '.join(symbols)}")
 
 # %%
-# Overall date range
+# 整体日期范围
 date_range = ohlcv.select(
     [
         pl.col("timestamp").min().alias("start"),
@@ -110,7 +124,7 @@ print(f"\nDate range: {date_range['start'][0]} to {date_range['end'][0]}")
 print(f"Unique hours: {date_range['unique_hours'][0]:,}")
 
 # %%
-# Per-symbol statistics
+# 按合约汇总统计量
 symbol_stats = per_asset_stats(
     ohlcv,
     time_col="timestamp",
@@ -123,12 +137,12 @@ print("\nSymbol Statistics (top 5 by volume):")
 symbol_stats.sort("avg_volume", descending=True).head(5)
 
 # %% [markdown]
-# ### Contracts list at different dates
+# <a id="contracts-list-at-different-dates"></a>
 #
-# The universe is not fixed: BTC and a handful of majors are present from 2020,
-# and newer contracts (SUI lists in 2023) switch on later. Counting distinct
-# symbols per month makes the staggered onboarding explicit, and it is coverage that any
-# cross-sectional signal has to account for.
+# ### 不同日期的合约数量
+#
+# 资产池并非固定：从 2020 年起就有 BTC 和少数主要币种，较新的合约（例如 2023 年上线的 SUI）则在之后才开始
+# 出现。按月统计不同代码数量，可以明确显示合约分批加入的过程；任何横截面信号都必须考虑这一覆盖情况。
 
 # %%
 active_by_month = (
@@ -161,29 +175,27 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Premium Index Data
+# <a id="3-premium-index-data"></a>
 #
-# The premium index measures how far the perpetual is trading from the underlying index. It is
-# often described as the simple relative difference between the two prices, and that
-# description is close enough to build intuition on but wrong in a way that matters later:
-# Binance computes it from the *impact bid and ask* against the price index, with a term that
-# is zero whenever the index sits between them. The exact definition and its consequence are in
-# the data-quality section below.
+# ## 3. Premium Index 数据
 #
-# - Positive premium: the perpetual's executable bid sits above the index
-# - Negative premium: its executable ask sits below the index
+# Premium Index 用于衡量永续合约价格相对标的指数的偏离程度。人们常把它描述为两种价格之间的简单相对差；这种
+# 说法有助于建立直觉，但在后续分析中存在关键误差：Binance 根据相对于价格指数的*影响买价和卖价*计算该值；
+# 当指数落在这两个报价之间时，其中一项会归零。下方数据质量部分会给出精确定义及其后果。
 #
-# Which side pays does not follow from that sign. Funding is the premium passed through a
-# clamp against a positive interest rate, and the clamp pins a whole band of premiums -
-# including zero and mildly negative ones - to the interest rate itself, which longs pay.
-# `11_crypto_premium_analysis` derives the formula and measures how often each case occurs.
+# - 正溢价：永续合约可执行买价高于指数。
+# - 负溢价：永续合约可执行卖价低于指数。
 #
-# ### Units
+# 仅凭正负号无法判断哪一方支付资金费率。资金费率是溢价经过正利率下限约束后的结果；该下限会将一整段溢价范围——
+# 包括零和轻微负值——钉在利率本身，而利率由多头支付。`11_crypto_premium_analysis` 会推导该公式，并测量各种
+# 情况出现的频率。
 #
-# Premium values are stored as **decimals**, not percentages: a value of one thousandth means
-# a tenth of one percent. Multiply by a hundred before displaying. Nothing in the column name
-# records the convention, so the printed range below is what settles it - the magnitudes are
-# only plausible under one reading.
+# <a id="units"></a>
+#
+# ### 单位
+#
+# Premium 值以**小数**而非百分比存储：数值 0.001 表示 0.1%。显示前需乘以 100。列名没有记录采用哪种口径，
+# 因此下方打印的取值范围可以帮助判断——只有按其中一种口径解读，数值才合理。
 
 # %%
 premium = load_crypto_premium(frequency="8h", max_symbols=MAX_SYMBOLS)
@@ -209,17 +221,16 @@ print(f"  Min:  {premium_range['min'][0]:.6f} ({premium_range['min'][0] * 100:.4
 print(f"  Max:  {premium_range['max'][0]:.6f} ({premium_range['max'][0] * 100:.4f}%)")
 
 # %% [markdown]
-# ### The basis is small, until it is not
+# <a id="the-basis-is-small-until-it-is-not"></a>
 #
-# The premium sits within a fraction of a percent almost all the time, and the printed range
-# above shows how far the extremes reach. The distribution is not symmetric around that central
-# mass, and the asymmetry is what the funding strategy in the case study is built on, so it is
-# worth drawing rather than tabulating.
+# ### 基差通常很小，但并非总是如此
 #
-# The axis is clipped so the central mass is legible at all. Unclipped, a single dislocation
-# sets the range and the observations the strategy actually trades collapse into one bar. The
-# clip half-width is declared as a parameter rather than typed into the figure, and the
-# annotation carries the number the clipping hides, so the choice conceals nothing.
+# Premium 几乎总是在不到百分之一的范围内波动，上方打印的范围则展示了极端值会达到多远。分布并不围绕中心质量
+# 对称；案例研究中的资金费率策略正是基于这种不对称性，因此值得绘图展示，而非只列成表格。
+#
+# 为了让中心主体清晰可读，图表对坐标轴进行了截断。若不截断，一个极端偏离值就会决定坐标范围，策略实际交易的
+# 观测值会被压缩在一根柱子中。截断半宽在参数中声明，而非直接写进图表；注释还会显示被截断区间之外的数值，因此
+# 这一选择并未隐瞒信息。
 
 # %%
 premium_pct = (premium["premium_index_close"] * 100).to_list()
@@ -262,22 +273,20 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Data Quality
+# <a id="4-data-quality"></a>
 #
-# These are raw exchange bars, not an adjusted panel, so the OHLC relations here are exact
-# rather than approximate: the high is a maximum of prices that were printed and the low a
-# minimum of the same. Nothing has been multiplied by an adjustment ratio, so there is no
-# arithmetic that could leave a high and a close a bit apart when they are the same price.
+# ## 4. 数据质量
 #
-# `check_ohlc_invariants` compares against a relative tolerance, which is what an adjusted
-# panel needs and what `03_etfs_eda` shows the reason for. On this file that tolerance has
-# nothing to forgive, so the cell converts the percentage back into a count of bars: any
-# breach at all, of any size, would be a defect in the capture rather than a rounding
-# artifact, and a count of zero says that more plainly than a percentage that rounds to a
-# hundred.
+# 这里的数据是交易所原始 bar，而非调整后面板，因此 OHLC 关系是精确的，而不是近似的：high 是已成交价格中的
+# 最大值，low 则是同一组价格中的最小值。数据没有乘以任何调整比例，因此不会出现两个实际相同的价格经不同算术
+# 运算后，在 high 和 close 之间留下微小差异的情况。
+#
+# `check_ohlc_invariants` 使用相对容差进行比较；调整后面板需要这一容差，`03_etfs_eda` 也说明了原因。但对当前
+# 文件而言，容差没有需要容忍的误差，因此该单元会将通过率换算回越界 bar 数量：无论偏差多大，只要出现越界，就
+# 代表数据采集存在缺陷，而非舍入伪影。与四舍五入为 100% 的百分比相比，越界计数为零能更清楚地表达这一点。
 
 # %%
-# OHLC invariants
+# 检查 OHLC 不变量
 invariants = check_ohlc_invariants(ohlcv)
 print(f"OHLC invariants over {len(ohlcv):,} raw hourly bars:")
 for row in invariants.iter_rows(named=True):
@@ -291,16 +300,15 @@ premium_nulls = premium.null_count().sum_horizontal()[0]
 print(f"Null values: OHLCV={ohlcv_nulls}, Premium={premium_nulls}")
 
 # %% [markdown]
-# ### A point mass, and how to tell what makes one
+# <a id="a-point-mass-and-how-to-tell-what-makes-one"></a>
 #
-# Neither file has a null in it. That is worth exactly as much as the encoding behind it,
-# because absence recorded as a null is visible to a null check and absence recorded as a
-# valid-looking number is not. So it is worth looking for the second kind.
+# ### 点质量，以及如何判断其成因
 #
-# The premium index has an obvious candidate. It is a continuous quantity stored to eight
-# decimal places with a standard deviation around a thousandth, and yet a large share of its
-# closes are exactly zero - a value that a continuous distribution at that resolution should
-# essentially never produce.
+# 两个文件中都没有 null。这一结果的意义取决于缺失值的编码方式：记录为 null 的缺失会被空值检查发现，而记录为
+# 看似有效数值的缺失则不会。因此，值得检查第二种情况。
+#
+# Premium Index 中存在一个明显的候选情况。它是一个连续量，精确存储到小数点后八位，标准差约为 0.001；但其中
+# 很大比例的收盘值恰好等于零——以这种精度表示连续分布时，基本不应出现这样的数值。
 
 # %%
 _close = pl.col("premium_index_close")
@@ -319,28 +327,24 @@ print(
 )
 
 # %% [markdown]
-# One observation in seven sits on a value the rest of the distribution never visits. The
-# tempting reading is that these are missing values written as zero - a placeholder the schema
-# accepts, which is why the null count sees nothing.
+# 七分之一的观测值落在分布中其他部分从未取到的数值上。一个诱人的解释是：这些其实是缺失值，只是被写成零——
+# 这种占位符符合数据结构，因此空值计数不会发现它们。
 #
-# **That reading is wrong, and the way it goes wrong is the point of this section.** Before
-# treating a point mass as a data defect, read the definition of the quantity. Binance computes
-# the premium index as
+# **这种解释是错误的，本节要说明的正是它错在哪里。** 将点质量视为数据缺陷之前，应先阅读该指标的定义。Binance
+# 按如下公式计算 Premium Index：
 #
 # $$\frac{\max(0,\ \text{Impact Bid} - \text{Price Index}) - \max(0,\ \text{Price Index} - \text{Impact Ask})}{\text{Price Index}}$$
 #
-# Both numerator terms are zero whenever the price index lies between the impact bid and the
-# impact ask. The formula has a **dead zone** exactly the width of the impact spread, and
-# inside it the output is not approximately zero but exactly zero. A point mass there is
-# what the definition predicts, and it means "no premium is owed", which is a measurement
-# rather than the absence of one.
+# 当价格指数位于 Impact Bid 和 Impact Ask 之间时，分子中的两项都为零。该公式包含一个宽度恰好等于影响价差的
+# **死区**；在死区内，输出不是近似为零，而是精确为零。指标定义本身就会产生这个点质量，其含义是“无需支付溢价”，
+# 这是一次测量结果，而不是缺失值。
 #
-# ### Distinguishing a dead zone from missing data
+# <a id="distinguishing-a-dead-zone-from-missing-data"></a>
 #
-# Both produce a point mass, so the count cannot separate them. What separates them is what the
-# rate correlates with. Non-publication is an operational failure and has no reason to sort
-# itself by market structure. A dead zone whose width is the impact spread has every reason to:
-# the spread is wide where liquidity is thin, so the zone is easier to sit inside.
+# ### 区分死区与缺失数据
+#
+# 两者都会形成点质量，因此仅凭计数无法区分。可以根据该比例与什么因素相关来判断。未发布属于运维故障，没有理由
+# 随市场结构呈现规律排序；而宽度等于影响价差的死区则有明确机制：流动性稀薄时价差较宽，指标也就更容易落入死区内。
 
 # %%
 zero_rate_by_symbol = (
@@ -359,21 +363,14 @@ print("Share of premium closes at exactly zero, against a liquidity proxy:")
 zero_rate_by_symbol
 
 # %% [markdown]
-# The ordering is close to monotone across the whole universe, from the most liquid contract to
-# the thinnest, and it spans a factor of more than fifty. That is what the dead zone predicts:
-# its width is the impact spread, the spread is wide where liquidity is thin, so the zone is
-# easier to sit inside on a thin contract. An outage has no comparable mechanism - nothing
-# about a publication failure sorts it by liquidity - but the association is evidence for the
-# dead zone rather than proof against an outage. It rules nothing out on its own; what settles
-# the question is that the definition produces exact zeros by construction, so a point mass
-# needs no defect to explain it.
+# 从流动性最好的合约到最稀薄的合约，零值比例大致单调变化，且相差超过 50 倍。这正是死区机制的预测：死区宽度
+# 由影响价差决定；流动性稀薄时价差较宽，因此稀薄合约更容易落入死区。发布故障没有类似机制——发布故障不会按
+# 流动性排序——但这种关联只是支持死区解释的证据，并不能排除故障。该关联本身无法排除任何情况；真正能回答问题
+# 的是，指标定义会构造性地产生精确零值，因此无需借助数据缺陷来解释点质量。
 #
-# One further count is worth having and one further reading is worth refusing. Fewer than one
-# percent of the affected rows have all four premium fields at zero, so these are not blank
-# records. The yearly table below shows the rate declining, and that decline is where the
-# temptation to over-read sits: annual frequencies cannot separate tightening spreads from a
-# fault being repaired from a universe whose composition changes as contracts list. It is
-# reported because the shape is worth seeing, not because it identifies a cause.
+# 还有一项值得统计，同时也有一种解读应当避免：受影响的行中，不到 1% 的记录四个 Premium 字段全为零，因此这些
+# 并非空白记录。下方年度表格显示零值比例有所下降，但不应过度解读：年度频率无法区分价差收窄、故障得到修复，
+# 还是合约上市使资产池构成变化。展示这一结果是因为其变化形态值得观察，而不是因为它能识别原因。
 
 # %%
 _all_four_zero = premium.filter(
@@ -394,38 +391,33 @@ print(f"Symbols affected: {_zero_rows['symbol'].n_unique()} of {premium['symbol'
 zero_by_year
 
 # %% [markdown]
-# ### What to carry forward
+# <a id="what-to-carry-forward"></a>
 #
-# Do not filter on the value zero. The definition produces exact zeros from ordinary market
-# conditions, so a zero is not evidence of anything wrong, and discarding every one of them
-# costs one observation in seven and a third of the thinnest contracts' history.
+# ### 后续分析应保留的结论
 #
-# That is a statement about the rule, not about any individual row. Whether a particular zero
-# is a dead-zone reading or a publication that failed and was written as zero cannot be
-# settled from this file: both produce the same value, and nothing here distinguishes them.
-# Settling it would take the exchange's own record of what it published. What the definition
-# does settle is that the point mass needs no defect to explain it, which is what removes the
-# reason to filter.
+# 不要根据数值是否为零进行筛选。指标定义会在正常市场条件下产生精确零值，因此零值并不能说明数据有问题；如果将
+# 这些值全部丢弃，就会损失七分之一的观测值，以及最稀薄合约三分之一的历史记录。
 #
-# What does follow is that `premium_index_close` carries a large tie group at exactly zero,
-# reaching a third of the observations for the least liquid contracts. Any feature built by
-# ranking or standardising this column - a trailing percentile, a z-score - is operating on a
-# distribution with a third of its mass on a single point for those symbols, and rank-based
-# transforms handle ties in ways that are worth choosing deliberately rather than inheriting.
+# 这是关于规则的结论，而非针对任何单独行的结论。某个零值究竟来自死区，还是来自发布失败后被写成零，无法从该文件
+# 判断：两种情况都会产生相同数值，文件中没有信息能够区分。要确定原因，需要交易所自身的发布记录。指标定义能确定
+# 的是，点质量无需依赖数据缺陷即可解释，因此没有理由过滤零值。
 #
-# And the general lesson, which outlives this dataset: **a point mass in a derived quantity is
-# a property of its formula before it is a defect in its data.** Reading the definition costs
-# minutes. Every count computed above is compatible with both explanations - the frequency,
-# the non-zero extremes, the yearly decline and the null count would look the same either
-# way - so no amount of counting on this file would have decided which one to act on. The
-# definition decides it, by removing the need for a defect to be present at all.
+# 可以确定的是，`premium_index_close` 在精确零值处有大量并列观测；对流动性最差的合约而言，零值可占观测总量的
+# 三分之一。任何基于该列排序或标准化的特征——例如滚动分位数或 z-score——在这些标的上的分布都有三分之一的质量
+# 集中在同一个点上。基于排名的变换如何处理并列值，值得主动选择，而不应无意中继承默认行为。
+#
+# 还有一个适用于其他数据集的普遍教训：**派生指标中的点质量，首先是公式的性质，然后才可能是数据缺陷。** 阅读
+# 指标定义只需几分钟。上方计算的所有计数都与两种解释相容——零值频率、非零极值、年度下降趋势和空值计数，在两种
+# 情况下看起来都一样——因此，无论如何统计，都无法仅凭该文件决定应采信哪种解释。指标定义给出了答案：完全无需
+# 假定存在数据缺陷。
 
-# ### Gaps in the hourly grid
+# <a id="gaps-in-the-hourly-grid"></a>
 #
-# The check runs over every symbol rather than a reference one. Checking BTC alone would sample
-# the single contract least likely to have gaps - it is the most liquid and the longest-listed -
-# and report its cleanliness as the dataset's. The thin and recently listed contracts are where
-# a gap is plausible, so they are the reason to run the check at all.
+# ### 小时网格中的缺口
+#
+# 检查覆盖所有代码，而非只选一个参考品种。若只检查 BTC，就只抽查最不可能有缺口的合约——它流动性最好、上市时间
+# 最长——并将其数据完整性当作整个数据集的情况。流动性稀薄或近期才上市的合约才更可能出现缺口，这正是执行检查的
+# 原因。
 
 # %%
 gaps = (
@@ -452,15 +444,15 @@ if gaps_by_symbol.height:
 gaps_by_symbol.head(10)
 
 # %% [markdown]
-# ## 5. Joining OHLCV and Premium
+# <a id="5-joining-ohlcv-and-premium"></a>
 #
-# The two frames are published on different clocks: OHLCV every hour, the premium index every
-# eight. Joining them on an exact timestamp match therefore lands a premium on one hourly bar
-# in eight and leaves the rest null.
+# ## 5. 关联 OHLCV 与 Premium
 #
-# That is worth doing once, because the number it produces looks like a coverage statistic and
-# is not one. It measures the ratio of the two publication frequencies. Nothing is missing from
-# the premium file, and no amount of better data would raise it.
+# 两个数据框的发布频率不同：OHLCV 每小时发布一次，Premium Index 每八小时发布一次。因此按完全相同的时间戳
+# 连接，只会为八根小时 bar 中的一根匹配到溢价值，其余都会是 null。
+#
+# 这个结果值得计算一次，因为它看起来像覆盖率指标，实际却不是。它测量的是两种发布频率之比。Premium 文件中并无
+# 数据缺失，因此无论数据质量提升多少，这个比例都不会提高。
 
 # %%
 exact = ohlcv.join(premium, on=["timestamp", "symbol"], how="left")
@@ -472,27 +464,21 @@ print(f"Exact-timestamp match: {_matched:,} of {len(exact):,} ({100 * _matched /
 print(f"Ratio of the two publication frequencies: 1 in {len(ohlcv) / len(premium):.1f}")
 
 # %% [markdown]
-# The match rate and the frequency ratio are the same number, which is the tell. Reporting the
-# first as a data-quality finding would describe the calendar rather than the data.
+# 匹配率与频率之比是同一个数值，这正是识别依据。如果将匹配率报告为数据质量问题，描述的其实是日历，而非数据。
 #
-# **What downstream work needs is the premium in force at each hour**, which is the most recent
-# one that was actually available at that hour. Those are different things, and the difference
-# is a look-ahead bug waiting to happen.
+# **下游分析需要的是每个小时有效的溢价值**，也就是在该小时已经实际可用的最新值。这与按同一时间戳进行精确匹配
+# 不同；若未意识到这一差异，就可能引入前视错误。
 #
-# Binance stamps each bar with the time it **opened**. A premium bar stamped midnight covers
-# midnight to eight, so its close is not known until eight - and joining it to hourly rows from
-# midnight onward hands the notebook eight hours of the future. The case study states the same
-# convention and corrects for it the same way
-# (`case_studies/crypto_perps_funding/02_labels.py`, section B).
+# Binance 用 bar 的**开盘时间**作为时间戳。时间戳为午夜的溢价 bar 覆盖午夜到 8 点，因此其收盘值要到 8 点才可知；
+# 若将其连接到午夜之后的小时数据，就会给 Notebook 提供未来八小时的信息。案例研究也说明了相同约定，并采用相同
+# 方式进行修正（`case_studies/crypto_perps_funding/02_labels.py`，B 节）。
 #
-# So the premium timestamps are advanced by one bar length first. After that shift a row's
-# timestamp is the moment its close became available, and an as-of join on it is point-in-time
-# correct rather than merely looking it.
+# 因此，首先将 Premium 时间戳向前移动一个 bar 周期。移动后，行时间戳表示其收盘值可用的时刻；基于该时间执行
+# as-of join 才满足时点正确性，而不只是看起来合理。
 #
-# Both frames are sorted by symbol and then timestamp, which is what an as-of join within
-# groups requires. `check_sortedness=False` asserts that rather than asking polars to verify
-# it, which it cannot do once `by` groups are involved; left at its default it warns to that
-# effect on every run and the warning lands in the rendered notebook.
+# 两个数据框都按 symbol 和 timestamp 排序，这是分组 as-of join 的要求。`check_sortedness=False` 表示由调用方
+# 保证排序，而不是要求 Polars 验证；涉及 `by` 分组后，Polars 无法完成这种验证。若保留默认值，每次运行都会发出
+# 相关警告，并将警告写入渲染后的 Notebook。
 
 # %%
 PREMIUM_BAR_HOURS = 8
@@ -519,18 +505,13 @@ print(
 )
 
 # %% [markdown]
-# That count alone would be a poor coverage check, and it is worth saying why rather than
-# quoting it as a result. A backward as-of join with no tolerance matches every hour after a
-# symbol's first publication to *something*. If the exchange skipped a settlement, the join
-# does not report a gap; it silently carries the previous value across it. Zero unmatched rows
-# is therefore consistent with complete data and with a file full of holes.
+# 仅凭该计数无法有效检查覆盖范围，因此有必要解释原因，而非直接把它当作结果引用。没有容差限制的向后 as-of join
+# 会为每个标的首次发布之后的所有小时匹配到*某个*值。如果交易所漏发一次结算值，连接并不会报告缺口，而会静默地
+# 将先前的值延续过去。因此，未匹配行数为零，既可能表示数据完整，也可能与文件中存在大量空洞相容。
 #
-# What distinguishes them is staleness, measured from the moment the value became available
-# rather than from the moment its bar opened - the two differ by a full settlement period,
-# and using the wrong one shifts every age by that much. A value published on an eight-hour
-# grid is replaced eight hours later, so its age at the moment it is read should always be
-# under one period. An age of exactly one period is already a publication that did not
-# arrive, which is why the test is not a strict inequality.
+# 区分这两种情况要看数据陈旧程度，并从数值实际可用时刻计算，而不是从 bar 开盘时刻计算——两者相差完整一个结算
+# 周期；如果使用错误的时刻，所有数据年龄都会偏差这么多。按八小时网格发布的值会在八小时后被替换，因此读取时其
+# 数据年龄应始终小于一个周期。若年龄恰好等于一个周期，就表示新发布值尚未到达，因此检查使用的是大于等于条件。
 
 # %%
 staleness = combined.drop_nulls("premium_index_close").with_columns(
@@ -556,29 +537,22 @@ if _stale.height:
     )
 
 # %% [markdown]
-# The staleness check finds what the match count could not. Almost every hourly bar matched
-# something, and a half of one percent of them matched a value the exchange should already
-# have replaced. The worst are not marginally late: one symbol reads a premium more than two
-# months old, and a shorter outage runs several days across most of the universe on the same
-# dates.
+# 陈旧度检查发现了匹配计数无法发现的问题。几乎每根小时 bar 都匹配到了某个值，但其中半个百分点匹配到的值本应
+# 已被交易所替换。最严重的情况并非稍微延迟：一个标的读取到了两个月以上的旧溢价值；另有一次较短中断在同一日期
+# 影响了资产池中的大多数标的，持续数天。
 #
-# Both are interior gaps in the premium file: settlements the index skipped while the contract
-# went on trading. The case study's `02_labels.py` names the same property from the other side,
-# noting that the index is absent at some settlements where the contract traded and that the
-# two are therefore not the same set of rows.
+# 两者都是 Premium 文件内部的缺口：指数漏掉了部分结算值，但合约仍继续交易。案例研究的 `02_labels.py` 从另一
+# 侧描述了同一问题：合约交易期间有些结算时点缺少指数数据，因此二者并非由相同的行组成。
 #
-# The lesson generalises past this file. An as-of join never fails, so it never reports a gap;
-# it reports the last thing it found. Any coverage claim built on its null count is a claim
-# about whether the series ever started, not about whether it kept going. What detects a gap is
-# comparing the age of the match against the schedule the source publishes on.
+# 这一教训并不限于当前文件。as-of join 不会失败，因此不会报告缺口；它只会返回最近一次找到的值。若根据连接后的
+# null 数量宣称覆盖完整，所说明的只是序列是否曾开始发布，而非是否持续发布。要检测缺口，应将匹配值的年龄与数据源
+# 的发布计划进行比较。
 
 # %% [markdown]
-# What remains unmatched is a different kind of absence from the one the exact join reported,
-# and the next cell checks which kind. If these are hours before a symbol's first premium
-# publication, the gap is a start-of-history edge and closes on its own. If they are scattered
-# through the middle of a symbol's life, the premium file has holes. The comparison has to use
-# the publication clock, the same one the join used: measured against bar openings instead,
-# the first period of every symbol's history would be reported as an interior hole.
+# 剩余未匹配行与精确时间戳连接报告的缺失类型不同，下一个单元会检查具体类型。如果这些行位于某标的首次发布 Premium
+# 之前，那么这是历史起始边界，随时间自然消失；如果它们散布在某标的历史中间，则说明 Premium 文件存在缺口。比较时
+# 必须使用连接所采用的发布时间轴：若改为按 bar 开盘时刻衡量，每个标的历史起始处的第一个周期都会被错误报告为内部
+# 缺口。
 
 # %%
 _first_premium = premium_available.group_by("symbol").agg(
@@ -605,55 +579,42 @@ else:
     print("Every hourly bar carries a premium.")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Crypto trades continuously**, so an hourly grid has roughly 8,760 rows per symbol-year
-#    against 252 daily rows for equities. Every count above follows from that, and none of them
-#    is quoted here, because they move whenever the snapshot is extended.
+# ## 要点总结
 #
-# 2. **The universe is not fixed.** Contracts list at different dates and the count only ever
-#    rises, so any cross-sectional signal is computed over a membership that changes underneath
-#    it. The monthly chart makes the staggering explicit rather than leaving it to be
-#    discovered downstream.
+# 1. **加密货币市场连续交易**，因此每个标的每年约有 8,760 行小时数据，而股票约有 252 行日频数据。上方所有
+#    数量统计都基于这一差异，因此此处不再引用具体数字，因为快照扩展后数量会变化。
 #
-# 3. **The premium index is stored as a decimal, not a percentage.** Getting that backwards
-#    scales every basis figure by a hundred, and nothing in the column name records which
-#    convention the file uses. The printed range is what settles it.
+# 2. **资产池并非固定。** 合约在不同日期上市，数量只增不减，因此横截面信号是在成员不断变化的资产池上计算的。
+#    月度图表明确展示了分批上市过程，而不是把这一问题留给下游分析发现。
 #
-# 4. **A cross-frequency exact join reports the calendar, not the data.** OHLCV is hourly and
-#    the premium index is eight-hourly, so an exact-timestamp join matches one bar in eight -
-#    and that fraction is the ratio of the publication frequencies, not a coverage problem.
+# 3. **Premium Index 以小数而非百分比存储。** 如果误解这一点，所有基差数值都会放大或缩小 100 倍；列名并未标明
+#    文件采用的口径。应根据打印出的取值范围判断。
 #
-# 5. **An as-of join needs two corrections before it means anything.** Binance stamps a bar
-#    with the time it *opened*, so joining on the raw timestamp hands each hour a premium that
-#    was not known for another eight; the premium clock is advanced by one bar length first.
-#    And an as-of join never fails - it returns the last value it found - so its null count
-#    says only whether the series ever started. Measuring the age of each match against the
-#    publication grid is what finds the interior gaps, and it finds one symbol reading a
-#    premium more than two months stale.
+# 4. **跨频率精确连接反映的是日历频率，而非数据覆盖情况。** OHLCV 为小时频，Premium Index 为八小时频，因此按
+#    精确时间戳连接只会匹配八分之一的 bar；这一比例来自两种数据的发布频率，而非覆盖问题。
 #
-# 6. **The gap check covers every symbol**, because the thin and recently listed contracts are
-#    the reason it exists. BTC is the most liquid and longest-listed of the nineteen, so a
-#    check confined to it samples the contract with least to find and reports that as the
-#    dataset's condition.
+# 5. **as-of join 要经过两项修正才有意义。** Binance 用 bar 的*开盘时刻*作为时间戳，因此若按原始时间戳连接，
+#    每个小时都会匹配到一条还需八小时才会可知的溢价；应先将溢价时间轴向后移动一个 bar 周期。其次，as-of join
+#    不会失败——它只返回最近一次找到的值——因此 null 数量只能说明序列是否曾经开始发布。只有根据发布网格计算每条
+#    匹配记录的年龄，才能发现内部缺口；该检查发现一个标的读取了两个月以上的陈旧溢价值。
 #
-# 7. **A point mass is a property of a formula before it is a defect in data.** One premium
-#    close in seven is exactly zero, which looks like a placeholder and is not. Binance's
-#    definition has a dead zone the width of the impact spread, and inside it the index is
-#    exactly zero by construction. The measurement that settles it is the one the formula
-#    predicts: the zero rate tracks liquidity across the universe, from well under one percent
-#    on the most traded contract to a third on the thinnest. Frequency, non-zero extremes and
-#    a yearly decline are all equally consistent with a placeholder, so none of them could have
-#    settled it. Read the definition first.
+# 6. **缺口检查覆盖所有代码**，因为流动性稀薄和近期上市的合约才是执行检查的原因。BTC 是 19 个合约中流动性最好、
+#    上市时间最长的一个；若只检查 BTC，就等于抽查最不容易发现问题的合约，并将其结果当作整个数据集的状况。
 #
-# 8. **These are raw exchange bars, so the OHLC relations are exact.** The check reports the
-#    number of bars outside each bound rather than a percentage against a tolerance, because on
-#    unadjusted data there is no rounding for a tolerance to absorb.
+# 7. **点质量首先是公式的性质，其次才可能是数据缺陷。** 七分之一的 Premium 收盘值精确为零，看起来像占位符，
+#    实际并非如此。Binance 的定义中存在一个宽度等于影响价差的死区；在该区间内，指数按定义精确为零。能够验证
+#    这一解释的测量也符合公式预测：全资产池的零值比例随流动性变化，最活跃合约远低于 1%，最稀薄合约则达到三分之一。
+#    频率、非零极值和年度下降趋势都同样符合占位符解释，因此单独依靠这些统计无法得出结论。应先阅读指标定义。
 #
-# ## Next Steps
+# 8. **这些是交易所原始 bar，因此 OHLC 关系是精确的。** 检查报告越界 bar 数量，而不是根据容差计算百分比，
+#    因为未复权数据不存在需要容差吸收的舍入误差。
 #
-# - `11_crypto_premium_analysis`: Premium dynamics, basis seasonality, and
-#   alignment to the 8-hourly funding cadence.
-# - Chapter 8: Feature engineering for premium signals
-#   (`case_studies/crypto_perps_funding/03_financial_features.py`).
-# - Chapter 16: Backtests for the funding-arbitrage case study.
+# <a id="next-steps"></a>
+#
+# ## 后续步骤
+#
+# - `11_crypto_premium_analysis`：Premium 动态、基差季节性，以及与 8 小时资金费率周期对齐。
+# - 第 8 章：为溢价信号进行特征工程（`case_studies/crypto_perps_funding/03_financial_features.py`）。
+# - 第 16 章：资金费率套利案例研究的回测。

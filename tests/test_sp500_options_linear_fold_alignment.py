@@ -1,10 +1,7 @@
-"""Notebook-level checks on the S&P 500 options linear notebook.
+"""对 S&P 500 options linear 笔记本进行 notebook 层面的检查。
 
-This file used to load seventeen private helper functions out of the notebook by parsing its
-source, and exercise each one: fold alignment, holdout sealing, prediction-key contracts, IC
-uncertainty, cache validation and workspace isolation. Those helpers were copies living inside
-one notebook. `06_linear` now goes through the shared research API, the copies are gone, and the
-behaviours are tested against the implementation that actually runs:
+此文件过去会解析笔记本源码，提取 17 个私有辅助函数并逐一测试：fold 对齐、holdout 封存、prediction-key 约定、IC 不确定性、缓存校验及
+workspace 隔离。这些辅助函数是笔记本内部的副本。`06_linear` 现在使用共享 research API，副本已移除，测试也改为针对实际运行的实现：
 
     workspace isolation, symlink and regeneration rules  tests/test_research_workspace.py
     fold geometry, ordering, embargo, holdout sealing    tests/test_cv_splits.py
@@ -14,12 +11,10 @@ behaviours are tested against the implementation that actually runs:
     training and prediction identity                     tests/test_fold_resolution.py
     IC, AUC and their uncertainty                        tests/test_registry_metrics.py
 
-Testing a notebook's private copy of a rule cannot fail when the shared implementation breaks,
-which is the reason those tests are not reproduced here.
+若只测试笔记本中的私有规则副本，共享实现损坏时测试不会失败；因此这些测试不在此重复。
 
-What remains is the part that is about this notebook as an artifact and has no shared home: it
-must stay inside the cell-length limit clause T6 of the notebook standard sets, and it must not
-carry result claims in its prose that a re-run can falsify.
+剩下的是针对笔记本这一制品本身、没有共享实现可以覆盖的部分：它必须遵守 notebook standard 第 T6 条的单元格长度限制，且 prose 中不能包含
+可被重跑结果推翻的结论性陈述。
 """
 
 from __future__ import annotations
@@ -28,11 +23,10 @@ from pathlib import Path
 
 NOTEBOOK = Path("case_studies/sp500_options/06_linear.py")
 
-# T6: "Target 15-30 lines, hard max 40." A cell past that is split at its natural seam.
+# T6 原文：“Target 15-30 lines, hard max 40.”超出该值的单元格应在自然衔接处拆分。
 MAX_CELL_LINES = 40
 
-# Prose that asserted an outcome rather than a method. Every number in this case study moves on a
-# re-run, so a sentence naming one is wrong the moment it is re-executed.
+# 这些 prose 断言了结果，而非方法。本案例研究中的数值每次重跑都会变化，因此一旦重新执行，点名具体数值的句子就会过时。
 STALE_CLAIMS = (
     "linear signal here is faint",
     "best config barely clears zero",
@@ -42,7 +36,7 @@ STALE_CLAIMS = (
 
 
 def _code_cells() -> list[tuple[int, int]]:
-    """(1-based start line, body line count) for every code cell in the paired script."""
+    """返回配对脚本中每个代码单元格的 (1-based 起始行号, 正文行数)。"""
     lines = NOTEBOOK.read_text().splitlines()
     markers = [index for index, line in enumerate(lines) if line.startswith("# %%")]
     markers.append(len(lines))

@@ -14,35 +14,25 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Options: Risk Controls
+# <a id="sp-500-equityoptions-risk-controls"></a>
 #
-# This notebook applies predeclared position-level risk rules to the allocation
-# lineage that ranks first on validation Sharpe among the full-coverage
-# candidates. It asks whether stop losses, trailing stops, or time exits improve
-# validation Sharpe and drawdown relative to the same no-overlay baseline. Every
-# measurement here comes from validation; the 2021 holdout is not read until
-# [`18_holdout_predictions`](18_holdout_predictions.ipynb).
+# # 标普 500 股票与期权：风险控制
 #
-# **Learning objectives**
+# 本 notebook 将预先声明的仓位级风险规则应用于覆盖度完整的候选项中验证 Sharpe 排名第一的配置谱系。它考察相对于相同的无叠加基准，止损、跟踪止损或时间退出能否改善验证 Sharpe 和回撤。此处所有测量均来自验证集；直到[`18_holdout_predictions`](18_holdout_predictions.ipynb)才会读取 2021 年留出集。
 #
-# 1. Carry the highest-ranked full-coverage allocation lineage into a
-#    controlled risk sweep.
-# 2. Compare fixed stop-loss, trailing-stop, and time-exit rules.
-# 3. Evaluate each overlay with a paired block-bootstrap Sharpe-difference
-#    interval against its exact no-overlay baseline.
-# 4. Separate validation tuning from evidence of out-of-sample efficacy.
+# **学习目标**
 #
-# **Book reference:** Chapter 19, Sections 19.3-19.6.
+# 1. 将排名最高且覆盖度完整的配置谱系带入受控风险扫描。
+# 2. 比较固定止损、跟踪止损和时间退出规则。
+# 3. 使用成对区块 bootstrap Sharpe 差值区间，将每种叠加规则与其准确的无叠加基准进行比较。
+# 4. 区分验证集调优与样本外有效性的证据。
 #
-# **Prerequisites:** `15_portfolio_management` and the cost diagnostics in
-# `17_costs`. Signals form after Friday's close and execute at the next
-# available open, normally Monday. The current-constituent universe retains
-# survivorship bias. Results describe this retrospective roster during the
-# development window, not the historical index-membership process or a
-# prospective S&P 500 population.
+# **书中参考：**第 19 章，第 19.3–19.6 节。
+#
+# **前置条件：**`15_portfolio_management` 和 `17_costs` 中的成本诊断。信号在周五收盘后形成，并在下一个可用开盘时执行，通常是周一。当前成分股股票池存在幸存者偏差。结果描述的是开发窗口内的回溯性名单，而非历史指数成分调整过程或未来的标普 500 股票总体。
 
 # %%
-"""S&P 500 Equity+Options: position-level risk-control sweep."""
+"""标普 500 股票与期权：仓位级风险控制扫描。"""
 
 import json
 import sqlite3
@@ -52,8 +42,7 @@ import matplotlib.pyplot as plt
 import polars as pl
 
 # %% [markdown]
-# Shared helpers keep strategy construction, execution, registry access, and
-# paired uncertainty consistent with the preceding pipeline stages.
+# 共用辅助函数使策略构建、执行、注册表访问和成对不确定性分析与前序流程阶段保持一致。
 # %%
 from case_studies.research import (
     PLAN_STAGE_KEYS,
@@ -116,26 +105,25 @@ MAX_RISK_VARIANTS = 0
 TOP_N_COMBOS = None
 
 # %% [markdown]
-# ### What is asked for, and what it resolves to
+# <a id="what-is-asked-for-and-what-it-resolves-to"></a>
 #
-# The parameters above are the request; the values this notebook runs on are resolved here under
-# different names, so a resolved value cannot overwrite the request that produced it. An injected
-# parameter wins; otherwise the case study's own declaration does.
+# ### 请求的参数及其解析结果
+#
+# 上方参数表示请求值；本 notebook 实际使用的值在此解析，并采用不同名称，因此解析值不会覆盖产生它的请求值。注入的参数优先；否则使用案例研究自身的声明。
 
 # %%
-# A run given a workspace reads and registers there rather than in the released case
-# directory, and `open_study` is what activates that root. Activation rewrites
-# `ML4T_OUTPUT_DIR` for the rest of the process, so it has to happen before the first
-# `get_case_study_dir` rather than beside the registry read further down: `CASE_DIR` has to
-# already answer for the workspace.
+# 指定 workspace 的运行会从该位置读取并登记结果，而非写入已发布案例目录；
+# `open_study` 用于激活该根目录。激活会在当前进程剩余期间重写
+# `ML4T_OUTPUT_DIR`，所以必须在第一次调用 `get_case_study_dir` 时就完成，
+# 而不能等到下方读取注册表时再激活：`CASE_DIR` 必须
+# 已经解析为 workspace 对应的目录。
 #
-# `WORKSPACE` is read at both tiers. Reading it on the preview branch only would answer a
-# canonical run that passed one with `Study.regenerate`, registering its backtests in the
-# published store while its caller read from the workspace it asked for - no exception, no
-# warning, and an exit status saying the run had refused. A canonical run with a workspace is
-# the same full-fidelity sweep writing to that root, which is what a rehearsal against a
-# private registry needs. A preview still requires one, because a preview with no workspace
-# has nowhere of its own to write.
+# 两种层级都会读取 `WORKSPACE`。若只在 preview 分支读取，就会让一个传入 workspace 的
+# canonical 运行走 `Study.regenerate`，并把回测登记到已发布存储中；调用者却以为
+# 读取的是它指定的 workspace——不会抛出异常或发出警告，但退出状态却显示运行已拒绝。
+# 指定 workspace 的 canonical 运行与全量扫描相同，只是写入该根目录；这正是
+# 对私有注册表进行演练所需的行为。preview 仍需 workspace，因为没有 workspace 时，
+# preview 没有自己的写入位置。
 _workspace_study = None
 if EXECUTION_TIER == "preview" and not WORKSPACE:
     raise ValueError("preview execution requires WORKSPACE")
@@ -161,34 +149,25 @@ if CASE_STUDY_ID in VECTORIZED_CASE_STUDIES:
 print(f"Case study: {CASE_STUDY_ID}; label: {RISK_LABEL}; selected lineages: {TOP_N}; mode: engine")
 
 # %% [markdown]
-# ## 1. Advance the highest-ranked eligible strategy
+# <a id="1-advance-the-highest-ranked-eligible-strategy"></a>
 #
-# Selection compares the equal-weight baseline with active alternative
-# allocators using validation Sharpe and maximum prediction coverage.
-# Historical rows from removed allocators cannot enter the corrected risk stage.
+# ## 1. 推进排名最高的合格策略
+#
+# 选择时依据验证集 Sharpe 和最大预测覆盖度，将等权基准与当前有效的其他配置器进行比较。已移除配置器的历史行不能进入修正后的风险阶段。
 
 # %% [markdown]
-# **The selected configuration is whichever strategy row ranks highest, so the pool it is drawn from
-# decides what is being overlaid.** A population is immutable and the registry keeps every
-# generation of it, so a pool built straight from `backtest_runs` counts retired members beside
-# current ones - nothing in the read path filters on supersession
-# (`case_studies/utils/registry/queries.py` contains no occurrence of `supersed`). A retired
-# generation that outranks its own replacement would carry the risk comparison, and the notebook
-# would report an overlay on a strategy the case study no longer publishes. `prediction_hashes` is
-# passed rather than applied afterwards because it also scopes the full-coverage bar the query ranks
-# against: a retired row with a longer in-window count would otherwise set a bar its live
-# replacement cannot meet.
+# **最终选中的配置，就是策略行中排名最高的那一个；因此，抽取这些行的候选池决定了要叠加风险规则的是哪个策略。**模型群组不可变，注册表会保留其每一代，因此若直接从 `backtest_runs` 构造候选池，就会把已退役成员与当前成员一起计入——读取路径不会按代际取代关系筛选（`case_studies/utils/registry/queries.py` 中没有出现 `supersed`）。如果某个已退役代际的排名高于它的替代代际，风险比较就会基于它进行，notebook 也会报告对一个案例研究已不再发布的策略叠加风险规则。传入 `prediction_hashes` 而非事后再筛选，是因为它还会限定查询排名时使用的最大覆盖度门槛：否则，已退役行较长的窗口内计数会抬高门槛，使仍生效的替代代际无法达到。
 
 # %%
-# `Study.at` is the read-only form: one root, no activation. These notebooks only read the
-# populations - their backtests reach the registry by their own paths - and every other way in
-# ends in `activate()`, which rewrites `ML4T_OUTPUT_DIR` process-wide. `open_study` at the
-# canonical tier with no workspace routes to `Study.regenerate`, which refuses unless
-# `features`, `labels` and `run_log` are symlinks: true in a maintainer worktree, false in
-# every clean clone and CI run. Given a workspace it routes to `Study.open` instead, which is
-# why the branch above opens one whenever `WORKSPACE` is set rather than only for a preview.
-# `CASE_DIR` is already the directory this notebook resolved, including under a workspace, so
-# asking it directly answers for the registry the rest of the notebook reads.
+# `Study.at` 是只读形式：单一根目录，不执行激活。这些 notebook 只读取
+# 模型群组——它们的回测通过各自路径访问注册表——而其他入口都会调用
+# `activate()`，在整个进程范围内重写 `ML4T_OUTPUT_DIR`。在没有 workspace 的
+# canonical 层级上，`open_study` 会路由到 `Study.regenerate`；除非
+# `features`、`labels` 和 `run_log` 都是符号链接，否则它会拒绝执行：维护者工作树中
+# 符合这一条件，而所有干净克隆和 CI 运行都不符合。指定 workspace 后，它会路由到
+# `Study.open`；因此上方分支会在任何层级设置了 `WORKSPACE` 时打开 workspace，而非只在 preview 时打开。
+# `CASE_DIR` 已经是本 notebook 解析出的目录，在 workspace 下也一样；直接访问它即可得到
+# 其他单元格读取的同一注册表。
 _study = (
     _workspace_study
     if _workspace_study is not None
@@ -203,11 +182,9 @@ if CURRENT_MEMBERS is not None:
 
 # %%
 active_allocators = {item["method"] for item in get_allocators(CASE_STUDY_ID)}
-# The selected configuration is chosen out of the baseline and allocation grids, so both are
-# required before either is ranked: their plans say which backtests the current grids contain, and
-# their attestations say the runs that filled them finished. Ranking the registry unrestricted picks
-# the selected configuration out of whatever historical rows survive, which is not the same
-# question.
+    # 最终配置从基准网格和配置网格中选择，因此排名前两者都必须完成：其计划列出当前网格所含的回测，
+    # attestation 确认填充这些网格的运行已完成。若不加限制地对注册表排名，
+    # 就会从残留历史行中选取配置，回答的则是另一个问题。
 UPSTREAM_PLANS = upstream_plan_hashes(
     _study,
     case_study=CASE_STUDY_ID,
@@ -228,7 +205,7 @@ _stage_grids = {
 
 
 def _within_plan(rows: pl.DataFrame, stage: str) -> pl.DataFrame:
-    """The rows the current plan for this stage admits, or all of them where none is recorded."""
+    """返回当前阶段计划纳入的行；若没有记录计划，则返回全部行。"""
     grid = _stage_grids[stage]
     if grid is None:
         return rows
@@ -265,8 +242,7 @@ if not candidate_hashes:
     raise RuntimeError("No full-coverage baseline or allocation candidates found")
 
 # %% [markdown]
-# Resolve model labels from prediction provenance, then filter the strategy
-# rows against the active allocator configuration.
+# 根据预测来源解析模型标签，然后依据当前有效的配置器配置筛选策略行。
 
 # %%
 with sqlite3.connect(REGISTRY_DB) as db:
@@ -308,9 +284,7 @@ print(
 )
 
 # %% [markdown]
-# The cell above names the lineage this run resolved to. The baseline stays
-# fixed while the risk rule changes, so every comparison is a paired strategy
-# perturbation rather than a new model-selection contest.
+# 上方单元格列出了本次运行解析出的谱系。风险规则变化时，基准保持不变，因此每次比较都是成对的策略扰动，而不是一场新的模型选择竞赛。
 
 # %%
 prices = load_backtest_prices_for(
@@ -325,12 +299,11 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Build the risk-control surface
+# <a id="2-build-the-risk-control-surface"></a>
 #
-# The sweep uses only the rules declared in `setup.yaml`. A prior version
-# derived additional MAE thresholds from the full validation price panel and
-# evaluated them on that same panel. Those tuned-on-validation rules are not
-# eligible for corrected v3.1 selection.
+# ## 2. 构建风险控制范围
+#
+# 扫描只使用 `setup.yaml` 中声明的规则。此前版本曾根据完整验证价格面板推导额外的 MAE 阈值，并在同一面板上评估这些阈值。由于这些规则是在验证集上调优的，因此不符合修正后 v3.1 筛选的资格。
 
 # %%
 position_controls = get_position_risk_controls(CASE_STUDY_ID)
@@ -353,8 +326,7 @@ for combo in top_combos.iter_rows(named=True):
     base_specs.append((combo, prediction_hash, base_spec))
 
 # %% [markdown]
-# Each declared rule changes only the position-risk block of the overlaid configuration's
-# strategy specification.
+# 每项已声明规则只会改变叠加配置中策略规格的仓位风险区块。
 
 # %%
 plans = []
@@ -391,11 +363,9 @@ cached = sum(plan["backtest_hash"] in existing_hashes for plan in plans)
 print(f"Planned {len(plans)} risk backtests; {cached} already complete")
 
 # %% [markdown]
-# Rules execute inside the event-driven engine on one precomputed allocation
-# path. Missing rows fail the production run; cached hashes are reused.
+# 规则会在事件驱动引擎中沿一条预计算的配置路径执行。若行缺失，生产运行会失败；已有哈希会复用。
 #
-# A shared weight path isolates the position rule as the only difference among
-# a selected configuration's risk variants.
+# 所有风险变体共用一条权重路径，从而确保仓位规则是同一配置各风险变体之间唯一的差异。
 
 
 # %%
@@ -437,42 +407,33 @@ def execute_risk_plans(combo: dict, combo_plans: list[dict]) -> list[str]:
 
 
 # %% [markdown]
-# ### Record the grid before running it
+# <a id="record-the-grid-before-running-it"></a>
 #
-# `plans` is every overlay backtest this sweep intends to register, identified before any of
-# them executes, and the loop below raises rather than dropping one. Publishing it as an
-# official population is what lets the freeze below tell an interrupted sweep from a finished
-# one. No reading of the registered rows can: an interruption leaves rows that look exactly
-# like a smaller finished grid, whether they are counted as rows, as model configurations, or
-# as stages present.
+# ### 运行前记录网格
 #
-# Published before the sweep and checked with `require_complete` after, for the reason
-# `15_portfolio_management` gives: written at the end, a changed sweep stays represented by the
-# previous generation, which is complete, so an interrupted re-run under a widened grid reports
-# as finished on a plan it has already replaced.
+# `plans` 列出本次扫描计划登记的所有叠加回测，并在其中任何一项执行前确定；下方循环遇到失败会抛出异常，而不会丢弃该项。将其作为正式模型群组发布，才能让下方 freeze 区分扫描中断与完成；查看已登记行无法做到这一点，因为中断留下的记录与更小但已完成的网格完全相同，无论按行数、模型配置数还是已出现的阶段计数都如此。
+#
+# 该计划会在扫描前发布，并在扫描后通过 `require_complete` 检查，原因与 `15_portfolio_management` 所述相同：若在最后才写入，发生变化的扫描仍会由上一代代表；上一代是完整的，因此扩大网格后重新运行即使中断，也会依据已被取代的计划报告为完成。
 
 # %%
-# The name carries which prediction sets the sweep planned against, for the reason
-# `15_portfolio_management` gives at its own plan.
+# 名称包含扫描计划所针对的预测集；原因见 `15_portfolio_management` 自身的计划说明。
 RISK_POPULATION = sweep_plan_name(
     CASE_STUDY_ID, RISK_LABEL, "risk_overlay", predictions_identity(CURRENT_MEMBERS)
 )
-# The generation this run retires, per population name. A plan that has grown - a new
-# configuration advancing, another risk control declared - is a changed population under a live
-# name and has
-# to say which one it replaces; the refusal prints the current hash.
-# All five moved with the allocation plans above them: the risk grid is built over the strategy
-# 15_portfolio_management selects, and that selection changed for the labels whose top-ten was
-# ranked before the baseline sweep finished.
-# Empty, for the reason `SUPERSEDES_ALLOCATION_POPULATIONS` is: a declaration naming the
-# generation in force pre-authorizes a membership change under that name instead of recording
-# one that happened. Add an entry when a run is refused, with the hash the refusal prints.
+# 分别记录每个模型群组名称下，本次运行要退役的代际。计划扩大——有新的配置推进，
+# 或声明了另一个风险控制——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
+# 拒绝信息会打印当前哈希。
+# 这五个模型群组都随其上游配置计划一并发生变化：风险网格建立在
+# `15_portfolio_management` 选出的策略之上；对于基准扫描完成前就排出前十的标签，
+# 该策略选择也发生了变化。
+# 留空，原因与 `SUPERSEDES_ALLOCATION_POPULATIONS` 相同：声明当前生效的代际，
+# 会预先授权在该名称下更改成员，而不是记录已发生的退役。若运行遭到拒绝，应添加一项，
+# 并填写拒绝信息打印的哈希。
 SUPERSEDES_RISK_POPULATIONS: dict[str, str] = {
-    # Re-published 2026-09-19 after the twin-row drop deleted the plans of the 2026-09-18 sweep.
-    # The generation these retire predates that sweep and survived the drop, so the members moved
-    # under a name that already had a tip. `live` rather than the hash the refusal printed: the
-    # hash names the tip, the tip moves whenever these three re-run, and a quoted one is wrong
-    # from the next run onward.
+    # 在双行删除操作移除了 2026-09-18 扫描的计划后，于 2026-09-19 重新发布。
+    # 被这些计划取代的代际早于该扫描，并在删除操作后保留下来，因此成员是在已有最新代的名称下变更的。
+    # 使用 `live`，而非拒绝信息打印的哈希：该哈希指向最新代，而每当这三个标签重新运行时，
+    # 最新代都会变化；从下一次运行开始，引用旧哈希就会出错。
     "sp500_equity_option_analytics-risk-fwd_ret_5d-fe0f6ceeb71c": SUPERSEDES_LIVE,
     "sp500_equity_option_analytics-risk-fwd_ret_10d-fe0f6ceeb71c": SUPERSEDES_LIVE,
     "sp500_equity_option_analytics-risk-fwd_ret_risk_adj_5d-fe0f6ceeb71c": SUPERSEDES_LIVE,
@@ -488,11 +449,11 @@ try:
 except PermissionError as exc:
     print(f"Not recording the risk plan here: {exc}")
 else:
-    # `storage_root` is the registry this run writes, which is not always `root`: a preview's
-    # `root` stays the case directory while its writes go to `<workspace>/.preview/<case>`. A
-    # canonical run, with or without a workspace, writes its own root. Either way the guard
-    # compares it against the directory the sweep above read, so a run that reads one registry
-    # and records its plan in another is refused rather than recorded.
+    # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
+    # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
+    # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
+    # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
+    # 记录到另一个注册表，就会拒绝而非登记。
     if _risk_writable.storage_root(EXECUTION_TIER) != CASE_DIR:
         raise RuntimeError(
             f"16 ran its sweep against {CASE_DIR} but opened a study rooted at "
@@ -500,10 +461,9 @@ else:
             "run did not write."
         )
     if EXECUTION_TIER != "canonical":
-        # `OfficialPopulation.create` refuses a preview, and rightly: a published population is
-        # a durable claim about what this case study publishes, and a preview is discarded with
-        # its workspace. The risk sweep still executes and still registers. `_risk_plan` stays
-        # None, which the attestation below already tests for.
+    # `OfficialPopulation.create` 会拒绝 preview，这是合理的：已发布的模型群组
+    # 是对案例研究所发布内容的持久声明，而 preview 会随 workspace 一并丢弃。
+    # 风险扫描仍会执行并登记回测。`_risk_plan` 保持为 None，下方 attestation 会检查这一点。
         print(
             f"{EXECUTION_TIER} tier: the risk sweep executes and registers, and publishes no "
             f"official population under {RISK_POPULATION}."
@@ -520,7 +480,7 @@ else:
                 declared=SUPERSEDES_RISK_POPULATIONS.get(RISK_POPULATION),
             ),
         )
-        # Before any member executes; see `sweep_attestation_name`.
+    # 在任何成员执行前打开；原因见 `sweep_attestation_name`。
         _attempt = open_sweep_attempt(_risk_writable, _risk_plan, UPSTREAM_PLANS)
         print(
             f"Risk plan {RISK_POPULATION}: {_risk_plan.hash}, {len(plans)} planned, attempt {_attempt}"
@@ -545,17 +505,17 @@ if failures:
 print(f"Risk surface complete in {(time.monotonic() - started):.1f}s")
 if _risk_plan is not None:
     _risk_plan.require_complete()
-    # Only a run that raised on nothing reaches this. See `sweep_attestation_name`.
+    # 只有上方没有抛出任何异常的运行才能到达此处。原因见 `sweep_attestation_name`。
     _attestation = attest_sweep(_risk_writable, _risk_plan, _attempt, UPSTREAM_PLANS)
     print(f"Risk plan {RISK_POPULATION} complete: {len(plans)} backtests")
     print(f"Sweep attested as {_attestation.name}")
 
 # %% [markdown]
-# ## 3. Measure paired overlay effects
+# <a id="3-measure-paired-overlay-effects"></a>
 #
-# The registry query is keyed by the hashes planned above. Each overlay's
-# return series is aligned by timestamp with its exact allocation baseline,
-# then the same stationary-bootstrap indices are applied to both paths.
+# ## 3. 衡量成对叠加效应
+#
+# 注册表查询使用上方计划中的哈希作为键。每个叠加方案的收益序列都按时间戳与其准确的配置基准对齐，然后将相同的 stationary bootstrap 索引应用于两条路径。
 
 # %%
 plan_meta = pl.DataFrame(
@@ -591,8 +551,7 @@ if risk_results.filter(pl.col("stage") != "risk_overlay").height:
     raise RuntimeError("A planned risk hash was registered under the wrong stage")
 
 # %% [markdown]
-# A paired comparison aligns each overlay with its exact no-overlay parent,
-# drops their shared inactive prefix, and resamples both paths together.
+# 成对比较会将每个叠加方案与其准确的无叠加父策略对齐，剔除二者共同的不活跃前缀，并对两条路径一起重采样。
 
 
 # %%
@@ -608,17 +567,14 @@ def paired_overlay_metrics(row: dict) -> dict:
     )
     if aligned.is_empty():
         raise RuntimeError(f"Degenerate return pair for {row['risk_name']}")
-    # The leading inactive sessions are dropped inside `compute_paired_uncertainty`, over both
-    # series at once. Trimming per series is what broke this cell: an overlay sits out sessions
-    # the configuration it overlays trades, so the two sides arrived at different lengths and the paired bootstrap
-    # refused every one of them.
+    # 共同的开头不活跃交易时段由 `compute_paired_uncertainty` 在两条序列上一次性剔除。
+    # 若逐条序列分别裁剪，就会破坏配对：叠加规则会在被叠加配置开始交易的某些时段不执行，
+    # 两侧长度因而不一致，成对 bootstrap 会拒绝每一项比较。
     #
-    # `challenger_overlays_baseline` says which pair this is, and here it is an overlay running
-    # on top of the configuration it overlays: both are live from that configuration's first
-    # traded session, so a session
-    # the overlay sits out is a position it chose to hold and stays in. It is the effect being
-    # measured. The default would drop those rows, which is right for a strategy that has a
-    # warmup before its first signal and wrong for every rule below.
+    # `challenger_overlays_baseline` 标识正在比较的配对；这里是叠加规则作用于被叠加配置之上：
+    # 两条路径都从该配置首次交易的时段开始生效，因此规则没有覆盖的时段，
+    # 是它自行选择继续持有仓位的时期。被测量的正是这种影响。默认行为会剔除这些行；
+    # 对第一个信号出现前有预热期的策略，这样做是正确的，但对下方每条规则都不正确。
     paired = compute_paired_uncertainty(
         aligned["challenger_ret"],
         aligned["baseline_ret"],
@@ -652,12 +608,7 @@ risk_results = risk_results.join(pl.DataFrame(paired_rows), on="backtest_hash").
 )
 
 # %% [markdown]
-# The chart below ranks every overlay by its paired Sharpe difference against
-# its own no-overlay parent. What separates an overlay worth carrying forward
-# from one that is not is whether its bootstrap interval clears zero, not the
-# size of the point difference. With every declared rule scored on a single
-# validation path, a large point difference whose interval spans zero is what
-# selection noise looks like.
+# 下图按每个叠加方案相对于自身无叠加父策略的成对 Sharpe 差值进行排名。叠加方案是否值得推进，取决于 bootstrap 区间是否排除零，而非点差值有多大。所有已声明规则都在同一条验证路径上评分；若点差值很大但区间跨越零，这就是选择噪声的表现。
 
 # %%
 plot_risk = risk_results.sort("sharpe_diff")
@@ -736,76 +687,42 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Freeze the field the holdout will choose from
+# <a id="4-freeze-the-field-the-holdout-will-choose-from"></a>
 #
-# This is the last stage that ranks. Everything after it - the cost surface, the
-# holdout refit, the holdout backtest - acts on one configuration, and which one
-# that is has to be decided here rather than re-derived four times from a
-# registry that keeps moving underneath. So the field is written down as an
-# immutable candidate set, and `18_holdout_predictions`, `19_holdout_backtest`
-# and `20_strategy_analysis` read the selection out of it instead of each
-# applying the ranking rule again and hoping the four agree.
+# ## 4. 冻结留出集将从中选择的候选集合
 #
-# The members are the three stages that competed: the equal-weight baselines,
-# the allocation variants, and the risk overlays laid over them, restricted to
-# the prediction sets currently in force. All three matter. A pool of overlays
-# alone would force an overlay onto the selected configuration even where every control hurt
-# it, because this stage registers a row per named control and none for the
-# strategy it was overlaid on. A pool without the baselines would make a bare
-# equal-weight top-k unreachable, which is a legitimate answer whenever neither
-# allocation nor risk earned its complexity.
+# 这是最后一个进行排名的阶段。此后的成本曲面、留出集重拟合和留出集回测都作用于单个配置；必须在此确定具体配置，而不是从不断变化的注册表中反复推导四次。因此，这里将候选集合写成不可变集合，后续 `18_holdout_predictions`、`19_holdout_backtest` 和 `20_strategy_analysis` 都从中读取选择结果，而不各自重新应用排名规则并寄望于四者一致。
 #
-# The comparison contract names what every member must agree on, so a backtest
-# fitted against different labels, features or folds cannot quietly join a set
-# the holdout will pick from.
+# 集合成员涵盖相互竞争的三个阶段：等权基准、配置变体，以及叠加在其上的风险控制；范围限于当前生效的预测集。这三个阶段都不可缺少。如果集合只有风险叠加项，那么即使所有控制都使选中配置变差，也会强行选择一项叠加规则，因为本阶段为每个命名控制登记一行，却不为被叠加的父策略登记一行。如果集合不含基准，那么纯等权 top-k 策略便无法入选；当配置或风险控制都不值得增加其复杂度时，这也是一个合理答案。
 #
-# **The field spans every declared label, not the one this run overlaid.** The risk sweep above is
-# per label - it perturbs one configuration, drawn from one label's strategies - but the selection
-# this set exists to make is not: the holdout picks the single highest validation backtest Sharpe
-# the case study produced, and a label that never entered the set cannot be picked no matter how it
-# scored. Resolving the field against `RISK_LABEL` made the membership depend on which label
-# happened to run last, which is both the wrong field and a set that changes under a fixed name on
-# every label - so the second label's run could not publish at all.
+# 比较契约明确规定每个成员必须在哪些方面一致，因此使用不同标签、特征或折拟合的回测不能悄然加入留出集将要选择的集合。
+#
+# **该集合涵盖每个已声明标签，而不只是本次运行叠加风险规则的标签。**上方风险扫描按标签分别进行——它扰动的是从某一个标签的策略中抽取的一个配置——但本集合要支持的选择并非如此：留出集会选择本案例研究产生的验证回测 Sharpe 最高的单个配置；如果某个标签从未进入集合，无论其得分如何都无法入选。若依据 `RISK_LABEL` 解析集合，成员就会取决于最后运行的是哪个标签；这既使用了错误的集合范围，也会使同一固定名称下的集合随每个标签运行而变化，因此第二个标签的运行根本无法发布。
 
 # %%
-# A candidate set is immutable under its name, so a field whose membership has moved has to name
-# the generation it replaces. Keyed by the full set name because that is what the refusal prints.
-# Resolved through `candidate_set_supersedes` rather than passed straight to `create`: a
-# reader's clean clone has no generation to supersede, and `create` refuses a first version that
-# claims to replace one.
+# 候选集合在其名称下不可变，因此成员发生变更的字段必须注明取代的是哪一代。使用完整集合名称作为键，因为拒绝信息会打印该名称。
+# 通过 `candidate_set_supersedes` 解析，而非直接传给 `create`：读者的干净克隆没有可取代的代际，而 `create` 会拒绝声称要取代某一代的首个版本。
 #
-# `"live"` names the lineage rather than a generation of it. `create` accepts the head and
-# nothing else, and the head moves on every publish, so a pasted hash is correct only until the
-# next run of whatever freezes this set - the value it replaces here, `57cb9eb3133c`, was in no
-# lineage the registry holds by the time this notebook next ran. Every earlier generation stays
-# readable by its own hash, which is what keeps a holdout registered against any of them
-# traceable to the field it saw. See `case_studies.research.population.SUPERSEDES_LIVE`.
+# `"live"` 指代整个谱系，而非其中某一代。`create` 只接受当前 head；
+# 每次发布后 head 都会变化，因此粘贴的哈希只在冻结该集合的下一次运行前有效——
+# 此处被取代的值 `57cb9eb3133c`，等到本 notebook 下次运行时已不属于注册表中的任何谱系。
+# 每个早期代际仍可通过自己的哈希读取，因此，针对其中任一代登记的留出集都能追溯到它所看到的字段。
+# 见 `case_studies.research.population.SUPERSEDES_LIVE`。
 SUPERSEDES_CANDIDATE_SETS: dict[str, str] = {
     "sp500_equity_option_analytics:holdout-candidates": "live",
 }
 
 # %% [markdown]
-# Freezing writes to the registry, which needs the study opened rather than read.
-# That is a maintainer path: a reader's clean clone has no `run_log/` to freeze
-# from, so the cell reports why it did nothing instead of failing.
+# 冻结操作会写入注册表，因此需要以可写方式打开 study，而非只读打开。这是维护者路径：读者的干净克隆没有可供冻结的 `run_log/`，所以该单元格会说明为何未执行，而不是直接失败。
 
 # %%
 CANDIDATE_SET_NAME = f"{CASE_STUDY_ID}:holdout-candidates"
 candidate_stages = ("signal", "allocation", "risk_overlay")
 CANDIDATE_LABELS = sweep_labels(_study)
-# The plans are asked for first, before the field is built rather than after it.
-# `resolve_field_members` builds each downstream stage from the plan recorded for the
-# predictions in force and raises where one is absent, because a stage whose sweep has not run
-# against them holds rows from another generation and there is no correct field to return. That
-# is what a reader rebuilding this field live needs. Here it would turn the ordinary sequential
-# case into a failure: 15 and 16 run for each label in turn, and every run but the last finds
-# some other label's plan missing. Asking first keeps that a decline.
+    # 先读取各阶段计划，再构建候选集合，而不是反过来。
+    # `resolve_field_members` 会根据当前生效预测集对应的已记录计划构建每个下游阶段；若缺少计划便会抛出异常，因为尚未针对这些预测运行扫描的阶段仍保留其他代际的行，无法返回正确的集合。这正是读者实时重建该集合时所需的行为。但在这里会让常规的顺序运行失败：第 15 和第 16 章会逐标签运行，除最后一次外，每次都会发现其他某个标签的计划缺失。先查询计划状态，才能让缺项时按拒绝冻结处理。
 #
-# Every declared label is asked, not the ones the rows suggest advanced. A label that has not
-# started and a label deliberately stopped at its baseline leave the registry in the same state,
-# so inferring the wait-set from the rows lets whichever label ran first seal the field and lock
-# the rest out. There is no funnel to accommodate here: 15 raises rather than advancing fewer
-# configurations than declared, so no label stops at its baseline.
+    # 查询范围是每个已声明标签，而不是从行中推断哪些标签已经推进。尚未开始的标签与有意停在基准阶段的标签，会让注册表呈现相同状态；若从现有行推断等待集合，就会让最先运行的标签封存候选集合并把其余标签排除在外。这里无需适配筛选流程：第 15 章会在推进配置数少于声明数时抛出异常，因此没有标签会停在基准阶段。
 unfinished = unfinished_sweep_plans(
     _study,
     case_study=CASE_STUDY_ID,
@@ -813,10 +730,8 @@ unfinished = unfinished_sweep_plans(
     prediction_hashes=CURRENT_MEMBERS,
 )
 if unfinished:
-    # The denominator is derived, not written down. There is one plan per (label, planned
-    # stage), and the baseline became a planned stage after this message was first written -
-    # so a hardcoded two per label reports a fraction whose numerator can exceed it, and
-    # names the wrong notebooks to run.
+    # 分母是推导得出的，而非手工写定。每个（标签，计划阶段）对应一份计划；本注释首次编写后，基准阶段也加入了计划列表——
+    # 因此若硬编码为每个标签两个阶段，分子可能超过分母，提示应运行的 notebook 名称也会错误。
     print(
         f"Not freezing a candidate set here: {len(unfinished)} of "
         f"{len(PLAN_STAGE_KEYS) * len(CANDIDATE_LABELS)} recorded sweep plans are absent or "
@@ -826,9 +741,7 @@ if unfinished:
         "once.\n  " + "\n  ".join(unfinished)
     )
 
-# One construction, shared with the four stages that read this field. It requires every
-# declared label to have rankable baseline rows, because every label is backtested equal-weight
-# and an absent one means the baseline sweep is unfinished.
+    # 该构造过程由读取此候选集合的四个后续阶段共享。它要求每个已声明标签都有可排名的基准行，因为每个标签都会进行等权回测，缺少基准行就表示基准扫描尚未完成。
 frozen_pool = (
     None
     if unfinished
@@ -864,17 +777,14 @@ except PermissionError as exc:
         "holdout notebooks name it when they cannot find it."
     )
 else:
-    # `open_study` activates, and activation decides which case directory this process reads and
-    # writes. If that is not the directory the pool above was resolved from, the set would be
-    # written where 17 through 20 will not look for it, and its members would be opened from a
-    # root other than the one they will be read back from - which is how a member that is
-    # complete at freeze time is incomplete at read time. Refusing is better than writing a set
-    # nobody reads.
-    # `storage_root` is the registry this run writes, which is not always `root`: a preview's
-    # `root` stays the case directory while its writes go to `<workspace>/.preview/<case>`. A
-    # canonical run, with or without a workspace, writes its own root. Either way the guard
-    # compares it against the directory the sweep above read, so a run that reads one registry
-    # and records its plan in another is refused rather than recorded.
+        # `open_study` 会激活 study，而激活过程决定本进程读取和写入哪个案例目录。若该目录与上方解析策略池时使用的目录不同，候选集合
+        # 就会写入第 17–20 章不会查找的位置，成员也会从不同于后续读取位置的根目录打开——
+        # 这会导致成员在冻结时完整、读取时却不完整。拒绝执行比写出无人读取的集合更好。
+        # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
+        # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
+        # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
+        # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
+        # 记录到另一个注册表，就会拒绝而非登记。
     if writable.storage_root(EXECUTION_TIER) != CASE_DIR:
         raise RuntimeError(
             f"16 resolved its candidate field from {CASE_DIR} but opened a study rooted at "
@@ -886,9 +796,8 @@ else:
         writable.results.open(backtest_hash)
         for backtest_hash in frozen_pool["backtest_hash"].to_list()
     ]
-    # Named here rather than left to `create`, which reports the first partial member and stops.
-    # A field that cannot be frozen is a field the holdout stage cannot select from, so what a
-    # reader needs is how many members are unusable and why, not the first one alphabetically.
+        # 在此处明确命名，而不是留给 `create` 处理；否则它遇到第一个不完整成员就会停止。
+        # 无法冻结的候选集合意味着留出阶段无法从中选择，因此读者需要知道有多少成员不可用及其原因，而非按字母顺序排列的首个问题。
     incomplete = [
         (member.hash, reason) for member in members if (reason := member.completeness()) is not None
     ]
@@ -917,29 +826,16 @@ else:
     print(f"Validation-selected backtest: {frozen_selection.hash}")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Risk selection is validation-only. It carries the eligible lineage that
-#    ranks first on validation Sharpe forward without consulting the holdout.
-# 2. Every overlay is scored against its own parent's no-overlay path, so the
-#    position rule is the only difference inside a pair.
-# 3. An overlay earns a claim only where its paired bootstrap interval excludes
-#    zero. The ordering of point differences on its own establishes nothing.
-# 4. Full-validation MAE-calibrated thresholds are excluded from corrected
-#    v3.1 because their thresholds were learned from the same validation paths
-#    used to score them.
-# 5. The predeclared overlays are a selection cohort, and the winner of one is a
-#    validation result. The holdout is what says whether it survives, and it is
-#    read on the final configuration rather than used to choose among these.
-# 6. The field is frozen here as an immutable candidate set. That is what stops
-#    the four stages after this one from each re-deriving a selection, and what
-#    makes the configuration the holdout was run on a matter of record rather
-#    than a rule four notebooks apply consistently until one of them does not.
-# 7. The overlay sweep is per label; the field it feeds is not. Each label gets
-#    its own configuration and its own controls, and every label's strategies then
-#    compete in one set, because the holdout picks one configuration for the
-#    case study rather than one per label.
+# ## 要点
 #
-# **Next:** [`17_costs`](17_costs.ipynb) stresses whichever configuration this stage
-# advances - the best overlay, or the un-overlaid parent where no overlay helped -
-# across the cost surface. See Chapter 20 for the strategy synthesis framework.
+# 1. 风险选择只使用验证集。它会推进验证 Sharpe 排名第一的合格谱系，而不查看留出集。
+# 2. 每个叠加方案都与其自身的无叠加父路径比较，因此一对结果之间只有仓位规则不同。
+# 3. 只有当成对 bootstrap 区间排除零时，叠加方案的效果才有依据。单看点差值排序不能说明任何问题。
+# 4. 基于完整验证集 MAE 校准的阈值不纳入修正后的 v3.1，因为其阈值是从同一批用于评分的验证路径中学习得到的。
+# 5. 预先声明的叠加方案构成一个候选组，其中胜出的方案只是验证集结果。留出集用于判断它是否经受住检验；留出集只在最终配置上读取，不用于从这些方案中作选择。
+# 6. 此处将候选集合冻结为不可变集合。这会阻止其后的四个阶段各自重新推导选择结果，并使留出集实际运行所用的配置成为可追溯记录，而非依赖四个 notebook 各自应用同一规则，直到某个阶段得出不一致的结果。
+# 7. 叠加扫描按标签分别进行；它所提供的候选集合则不是。每个标签都有自己的配置和风险控制，但所有标签的策略会在一个集合中竞争，因为留出集为整个案例研究选择一个配置，而不是每个标签各选一个。
+#
+# **下一步：**[`17_costs`](17_costs.ipynb) 会在成本范围内检验本阶段推进的配置——最佳叠加方案，或在没有叠加方案带来改善时的未叠加父策略。策略综合框架见第 20 章。

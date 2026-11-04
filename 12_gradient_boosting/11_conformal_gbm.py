@@ -14,48 +14,53 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Conformal Prediction for Gradient Boosting Models
+# <a id="conformal-prediction-for-gradient-boosting-models"></a>
 #
-# **Docker image**: `ml4t`
+# # 梯度提升模型的保形预测
 #
-# **Chapter 12, Section 12.5**: From Explanation to Uncertainty and Robustness
+# **Docker 镜像**：`ml4t`
 #
-# > **Execution profile**: `ml4t` on CPU. The LightGBM models use deterministic CPU
-# > settings with a fixed thread count. GPU training can be faster, but parallel histogram
-# > accumulation is not bitwise reproducible even with fixed seeds.
+# **第 12 章，第 12.5 节**：从解释扩展到不确定性与稳健性
+#
+# > **运行配置**：在 CPU 上使用 `ml4t`。LightGBM 模型采用固定线程数的确定性 CPU 设置。GPU 训练可能更快，但并行直方图累加即使使用固定种子也无法逐位复现。
 #
 #
-# ## Purpose
-# This notebook demonstrates **conformal prediction** for uncertainty
-# quantification with GBMs. It also tests where the finite-sample coverage
-# guarantee weakens when financial observations are temporally dependent.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
-# - Implement split conformal prediction from scratch for GBM regression
-# - Evaluate coverage properties across ETF, crypto, and futures asset classes
-# - Implement CQR and ACI extensions for non-stationary settings
-# - Compare split conformal, QR, CQR, and ACI interval behavior
-# - Apply conformal interval width as a position sizing signal
+# ## 目的
+# 本 Notebook 演示如何使用**保形预测（conformal prediction）**量化 GBM 的预测不确定性。还会检验金融观测存在时间依赖时，有限样本覆盖保证会在哪些方面减弱。
 #
-# **Prerequisites**: Requires feature datasets from `case_studies/{etfs,crypto_perps_funding,cme_futures}/features/`.
+# <a id="learning-objectives"></a>
 #
-# ## Cross-References
-# - **Section 12.5**: Conformal prediction for UQ, SHAP drift + conformal feedback
-# - **Chapter 8**: Feature engineering (input data)
-# - **Chapter 19**: Position sizing with uncertainty
-# - **Related**: `08_shap_analysis` (drift detection), `09_xai_limitations` (explanation limits)
+# ## 学习目标
+# - 从头为 GBM 回归实现切分保形预测（split conformal prediction）
+# - 评估 ETF、加密资产和期货类别上的覆盖特性
+# - 针对非平稳场景实现 CQR 和 ACI 扩展
+# - 比较切分保形预测、QR、CQR 和 ACI 的区间表现
+# - 将保形区间宽度用作仓位规模信号
+#
+# **预备条件**：需要来自 `case_studies/{etfs,crypto_perps_funding,cme_futures}/features/` 的特征数据集。
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉参考
+# - **第 12.5 节**：使用保形预测量化不确定性，结合 SHAP 漂移检测与保形反馈
+# - **第 8 章**：特征工程（输入数据）
+# - **第 19 章**：考虑不确定性的仓位规模
+# - **相关内容**：`08_shap_analysis`（漂移检测）、`09_xai_limitations`（解释局限）
 
 # %% [markdown] tags=[]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 配置
 
 # %% tags=[]
-"""Conformal Prediction for GBMs - construct prediction intervals for financial forecasts."""
+"""用于 GBM 的 Conformal Prediction：为金融预测构建预测区间。"""
 
 import warnings
 
-# lightgbm loads before anything that pulls in scikit-learn, ml4t.diagnostic included:
-# the first OpenMP runtime loaded wins the whole process, and the wrong order segfaults
-# LightGBM's next threaded fit on macOS ARM64.
+# lightgbm 必须在任何会导入 scikit-learn 的库（包括 ml4t.diagnostic）之前加载：
+# 进程会使用最先加载的 OpenMP runtime；在 macOS ARM64 上，加载顺序错误会导致 LightGBM 后续的多线程拟合崩溃。
 import lightgbm as lgb
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
@@ -63,9 +68,7 @@ import numpy as np
 import polars as pl
 from ml4t.diagnostic.metrics import cross_sectional_ic_series
 
-# LightGBM records synthetic feature names when fitted on an array with an eval_set,
-# and sklearn then warns at every predict on an array that has none to compare. One
-# message, not the category: the fit and the predictions are unaffected.
+# LightGBM 在带 eval_set 的数组上拟合时会记录合成特征名；之后对不含可比较特征名的数组进行 predict 时，sklearn 会反复发出警告。仅屏蔽这条具体消息，不屏蔽整个警告类别，因为模型拟合和预测不受影响。
 warnings.filterwarnings(
     "ignore",
     message="X does not have valid feature names",
@@ -78,37 +81,39 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, add_message_title, format_pct_axis, show_with_alt
 
 # %% tags=["parameters"]
-MAX_SYMBOLS = 0  # 0 = all symbols
-CONFORMAL_ALPHA = 0.10  # 90% prediction intervals
+MAX_SYMBOLS = 0  # 0 = 全部标的
+CONFORMAL_ALPHA = 0.10  # 预测区间覆盖率为 90%
 SEED = 42
 NUM_THREADS = 4
-REFERENCE_INTERVAL_WIDTH = 0.20  # fixed ex-ante uncertainty budget
+REFERENCE_INTERVAL_WIDTH = 0.20  # 固定的事前不确定性预算
 
 
 # %% tags=[]
 set_global_seeds(SEED)
-CAL_FRACTION = 0.2  # 20% calibration set
+CAL_FRACTION = 0.2  # 20% 校准集
 
 # %% [markdown] tags=[]
-# ## 2. Conformal Prediction Framework
+# <a id="2-conformal-prediction-framework"></a>
 #
-# **Split Conformal Prediction** (Vovk et al., 2005; Lei et al., 2018):
+# ## 2. 保形预测框架
 #
-# Given training data $(X_1, Y_1), \ldots, (X_n, Y_n)$:
+# **切分保形预测（Split Conformal Prediction）**（Vovk et al., 2005; Lei et al., 2018）：
 #
-# 1. **Split** into proper training $D_{\text{train}}$ and calibration $D_{\text{cal}}$
-# 2. **Train** model $\hat{f}$ on $D_{\text{train}}$
-# 3. **Compute** residuals $R_i = |Y_i - \hat{f}(X_i)|$ for $(X_i, Y_i) \in D_{\text{cal}}$
-# 4. **Order statistic**: $k = \min\{\lceil (n_{\text{cal}} + 1)(1 - \alpha) \rceil,
-#    n_{\text{cal}}\}$ and $\hat{q} = R_{(k)}$
-# 5. **Interval**: $C(X_{\text{new}}) = [\hat{f}(X_{\text{new}}) - \hat{q}, \hat{f}(X_{\text{new}}) + \hat{q}]$
+# 给定训练数据 $(X_1, Y_1), \ldots, (X_n, Y_n)$：
 #
-# **Guarantee**: For exchangeable data, $P(Y_{\text{new}} \in C(X_{\text{new}})) \geq 1 - \alpha$
+# 1. **切分**为正式训练集 $D_{\text{train}}$ 和校准集 $D_{\text{cal}}$
+# 2. **训练**模型 $\hat{f}$，使用数据集 $D_{\text{train}}$
+# 3. **计算**校准集 $(X_i, Y_i) \in D_{\text{cal}}$ 的残差 $R_i = |Y_i - \hat{f}(X_i)|$
+# 4. **次序统计量**：$k = \min\{\lceil (n_{\text{cal}} + 1)(1 - \alpha) \rceil,
+#    n_{\text{cal}}\}$，且 $\hat{q} = R_{(k)}$
+# 5. **区间**：$C(X_{\text{new}}) = [\hat{f}(X_{\text{new}}) - \hat{q}, \hat{f}(X_{\text{new}}) + \hat{q}]$
+#
+# **保证**：对于可交换数据，$P(Y_{\text{new}} \in C(X_{\text{new}})) \geq 1 - \alpha$
 
 
 # %% tags=[]
 def embargo_steps_from_buffer(label_buffer: str, dates: np.ndarray) -> int:
-    """Convert a label horizon to decision-time steps on the observed calendar."""
+    """将标签期限转换为观测日历上的决策时间步数。"""
     unit = label_buffer[-1].upper()
     value = int(label_buffer[:-1])
     unit_ns = {"D": 86_400_000_000_000, "H": 3_600_000_000_000}
@@ -123,20 +128,18 @@ def embargo_steps_from_buffer(label_buffer: str, dates: np.ndarray) -> int:
 
 
 # %% [markdown] tags=[]
-# ### Purged Calibration Split
+# <a id="purged-calibration-split"></a>
 #
-# Calibration is the final `CAL_FRACTION` of unique training timestamps. The observations
-# immediately
-# before it are removed for at least one full label horizon, so no forward label can cross
-# from proper training into calibration. Grouping on timestamps also keeps a panel date wholly
-# on one side of every boundary.
+# ### 清理后的校准集切分
+#
+# 校准集为训练时间戳去重后的最后 `CAL_FRACTION` 部分。其前面的观测会至少清理一个完整的标签期限，避免任何前瞻标签从正式训练集跨入校准集。按时间戳分组还能确保面板中的每个日期完整地位于边界的一侧。
 
 
 # %% tags=[]
 def chronological_calibration_masks(
     dates: np.ndarray, cal_frac: float, embargo_steps: int
 ) -> tuple[np.ndarray, np.ndarray, np.datetime64, np.datetime64]:
-    """Return proper-training and calibration masks separated by an embargo."""
+    """返回正式训练集和校准集的掩码，并在两者之间设置隔离期。"""
     normalized_dates = dates.astype("datetime64[ns]")
     unique_dates = np.unique(normalized_dates)
     n_cal_dates = max(1, int(np.ceil(len(unique_dates) * cal_frac)))
@@ -151,15 +154,16 @@ def chronological_calibration_masks(
 
 
 # %% [markdown] tags=[]
-# ### Exact Finite-Sample Order Statistic
+# <a id="exact-finite-sample-order-statistic"></a>
 #
-# The conformal correction selects the $k$th sorted score directly. Passing the
-# finite-sample fraction to an interpolating quantile API can select the next rank.
+# ### 精确的有限样本次序统计量
+#
+# 保形修正会直接选择排序后的第 $k$ 个分数。若将有限样本比例传给会进行插值的分位数 API，则可能选到下一个排名。
 
 
 # %% tags=[]
 def conformal_order_statistic(scores: np.ndarray, alpha: float) -> float:
-    """Return the exact finite-sample conformal score at one-based rank k."""
+    """返回一基索引排名 k 对应的精确有限样本 conformal 分数。"""
     values = np.asarray(scores)
     if values.size == 0:
         raise ValueError("Conformal calibration requires at least one score")
@@ -168,12 +172,14 @@ def conformal_order_statistic(scores: np.ndarray, alpha: float) -> float:
 
 
 # %% [markdown] tags=[]
-# ### Split Conformal Estimator
+# <a id="split-conformal-estimator"></a>
+#
+# ### 切分保形估计器
 
 
 # %% tags=[]
 class ConformalRegressor:
-    """Split conformal prediction wrapper for any regression model."""
+    """为任意回归模型提供 split conformal prediction 封装。"""
 
     def __init__(self, model_factory, alpha: float = 0.10, cal_frac: float = 0.2):
         self.model_factory = model_factory
@@ -209,14 +215,16 @@ class ConformalRegressor:
 
 
 # %% [markdown] tags=[]
-# ### Deterministic LightGBM Parameters
+# <a id="deterministic-lightgbm-parameters"></a>
+#
+# ### 确定性 LightGBM 参数
 
 # %% tags=[]
 from sklearn.base import BaseEstimator, RegressorMixin
 
 
 def deterministic_lgb_parameters(objective: str, alpha: float | None = None) -> dict:
-    """Build the fixed CPU configuration used by every model in this notebook."""
+    """构建本 notebook 所有模型共用的固定 CPU 配置。"""
     params = {
         "objective": objective,
         "boosting_type": "gbdt",
@@ -239,7 +247,9 @@ def deterministic_lgb_parameters(objective: str, alpha: float | None = None) -> 
 
 
 # %% [markdown] tags=[]
-# ### LightGBM Estimator Wrapper
+# <a id="lightgbm-estimator-wrapper"></a>
+#
+# ### LightGBM 估计器封装
 
 
 # %% tags=[]
@@ -259,7 +269,9 @@ class LGBWrapper(BaseEstimator, RegressorMixin):
 
 
 # %% [markdown] tags=[]
-# ### Wrapper Factory
+# <a id="wrapper-factory"></a>
+#
+# ### 封装工厂
 
 
 # %% tags=[]
@@ -268,10 +280,11 @@ def lgb_model_factory():
 
 
 # %% [markdown] tags=[]
-# ## 3. Load Multi-Asset Data
+# <a id="3-load-multi-asset-data"></a>
 #
-# We compare conformal coverage across three asset classes with
-# different return distributions and signal-to-noise ratios.
+# ## 3. 加载多资产数据
+#
+# 我们比较三个资产类别上的保形覆盖率；它们的收益分布和信噪比各不相同。
 
 # %% tags=[]
 ASSET_CONFIGS = [
@@ -282,18 +295,16 @@ ASSET_CONFIGS = [
 
 
 # %% [markdown] tags=[]
-# ### Resolve Canonical Modeling Inputs
+# <a id="resolve-canonical-modeling-inputs"></a>
 #
-# The loader joins each case study's financial, model-based, and label artifacts. The
-# composite entity key preserves all panel dimensions, including CME product and position,
-# when cross-sectional IC is computed later. Because the loader's combined frame carries
-# fold 0 temporal columns only as a schema placeholder, each fold below drops those columns
-# and joins the temporal state fitted specifically for that fold.
+# ### 解析标准模型输入
+#
+# 加载器会连接各案例研究的金融类、模型类和标签产物。之后计算横截面 IC 时，组合实体键会保留面板的所有维度，包括 CME 的 product 和 position。由于加载器生成的合并框架只将折 0 的时间列用作 schema 占位符，下文会删除这些列，再连接专为该折拟合的时间状态。
 
 
 # %% tags=[]
 def replace_temporal_state(mds, temporal, fold_id: int) -> pl.DataFrame:
-    """Replace the loader's schema placeholder with one fold's temporal state."""
+    """将加载器中的 schema 占位列替换为某一折的时间状态。"""
     frame = mds.dataset
     if temporal is None:
         return frame
@@ -308,39 +319,32 @@ def replace_temporal_state(mds, temporal, fold_id: int) -> pl.DataFrame:
 
 
 # %% [markdown] tags=[]
-# ### Checking the Outer Purge
+# <a id="checking-the-outer-purge"></a>
 #
-# The calibration split above builds its own embargo, so that boundary is purged by
-# construction. The outer train-validation boundary is not. It arrives from the case study's
-# canonical splits and this notebook only consumes it, so the sentence "every boundary carries
-# the label horizon" is a claim about an input artifact rather than about anything here.
+# ### 检查外层清理区
 #
-# It is worth checking rather than repeating, because a split file that stopped carrying the
-# horizon would let a forward label from training resolve inside validation, and every coverage
-# number below would still look reasonable. The check counts the panel's own timestamps between
-# the two boundaries, which is the unit the horizon has to be expressed in once a calendar has
-# gaps in it.
+# 上方的校准集切分自行设置隔离期，因此该边界根据构造已完成清理。外层训练/验证边界则不然。它来自案例研究的标准切分，本 notebook 只使用它，因此“每个边界都包含标签期限隔离”的说法，是关于输入产物的主张，而非本 notebook 执行的操作。
+#
+# 值得对其进行检查，而非照搬原来的说法：若切分文件不再包含期限间隔，训练期的前瞻标签就可能在验证期内确定，但下方的所有覆盖率数字仍可能看似合理。检查会统计面板本身在两个边界之间的时间戳数量；当日历中存在缺口时，标签期限应以这些时间戳为单位表示。
 
 
 # %% tags=[]
 def outer_purge_steps(unique_dates: np.ndarray, train_end, val_start) -> int:
-    """Observed timestamps strictly between the end of training and the start of validation."""
+    """计算训练结束与验证开始之间严格位于两者之间的观测时间戳数量。"""
     return int(((unique_dates > train_end) & (unique_dates < val_start)).sum())
 
 
 # %% [markdown] tags=[]
-# ### Fold-Specific Arrays
+# <a id="fold-specific-arrays"></a>
 #
-# The joined frame is sorted before conversion so row order, feature order, and complete
-# timestamp groups remain stable across deterministic CPU fits. Masking on dates rather than
-# row offsets is what keeps a panel timestamp wholly on one side of the boundary: a row-offset
-# cut on a multi-asset panel splits one decision date between training and validation, which
-# leaks the same timestamp rather than a short gap.
+# ### 各折专用数组
+#
+# 合并后的框架会在转换前排序，以便在确定性的 CPU 拟合中保持行顺序、特征顺序和完整时间戳组稳定。按日期而非行偏移量创建掩码，可确保一个面板时间戳完全落在边界的一侧：若在多资产面板上按行偏移量切分，同一个决策日期会被拆到训练和验证两侧，造成时间戳泄漏，而非只产生较短的间隔。
 
 
 # %% tags=[]
 def build_fold_arrays(mds, split: dict, temporal: pl.DataFrame | None) -> dict:
-    """Build one canonical fold with its own temporal learned state."""
+    """构建包含自身已学习时间状态的标准数据折。"""
     frame = replace_temporal_state(mds, temporal, int(split["fold"]))
 
     entity = pl.concat_str(
@@ -381,8 +385,7 @@ def build_fold_arrays(mds, split: dict, temporal: pl.DataFrame | None) -> dict:
 
 
 # %% [markdown] tags=[]
-# Each temporal artifact must contain every requested canonical fold ID. This explicit
-# mapping is the provenance link between the split record and its learned feature state.
+# 每项时间产物都必须包含请求的所有标准折 ID。此显式映射记录了切分记录与其学得的特征状态之间的来源关系。
 
 
 # %% tags=[]
@@ -417,7 +420,7 @@ for cs_id, label, display_name in ASSET_CONFIGS:
             f"required"
         )
     except FileNotFoundError as missing:
-        # The only tolerable absence: a reader who has not built this case study's inputs.
+        # 唯一可以接受的缺失情形：读者尚未构建此案例研究所需的输入。
         print(f"  {display_name}: skipped, inputs not built ({missing})")
 
 if not processed_datasets:
@@ -428,18 +431,15 @@ if not processed_datasets:
 print(f"\nLoaded {len(processed_datasets)} asset classes")
 
 # %% [markdown] tags=[]
-# ## 4. Conformal Prediction Evaluation
+# <a id="4-conformal-prediction-evaluation"></a>
 #
-# We use each case study's canonical pre-holdout walk-forward folds. Every outer
-# train-validation boundary is checked above against the label horizon configured in
-# `setup.yaml` rather than assumed to carry it, and the calibration split inside each training
-# fold applies the same embargo to its own boundary. The declared holdouts play no role in
-# model fitting, calibration, method comparison, or interpretation.
+# ## 4. 保形预测评估
+#
+# 我们使用各案例研究在留出集之前的标准 walk-forward 折。上方根据 `setup.yaml` 中配置的标签期限检查了每个外层训练/验证边界，而非假定其已包含该期限间隔；每个训练折内的校准切分也会在边界上应用相同的隔离期。声明的留出集不会用于模型拟合、校准、方法比较或结果解读。
 
 
 # %% [markdown] tags=[]
-# Each fold fits on the canonical training window, calibrates inside that window after a
-# second purge, and evaluates once on the corresponding validation dates.
+# 每一折都在标准训练窗口中拟合模型，在该窗口内再次清理后执行校准，并在对应的验证日期上评估一次。
 
 
 # %% tags=[]
@@ -475,12 +475,14 @@ def run_conformal_splits(
 
 
 # %% [markdown] tags=[]
-# ### Cross-Sectional Information Coefficient
+# <a id="cross-sectional-information-coefficient"></a>
+#
+# ### 横截面信息系数
 
 
 # %% tags=[]
 def mean_cross_sectional_ic(dates, symbols, predictions, returns) -> float:
-    """Compute mean per-date Spearman IC on unique timestamp-entity keys."""
+    """基于唯一的时间戳—实体键，计算逐日 Spearman IC 的均值。"""
     pred_df = pl.DataFrame({"timestamp": dates, "symbol": symbols, "prediction": predictions})
     ret_df = pl.DataFrame({"timestamp": dates, "symbol": symbols, "forward_return": returns})
     ic_per_date = cross_sectional_ic_series(
@@ -496,7 +498,9 @@ def mean_cross_sectional_ic(dates, symbols, predictions, returns) -> float:
 
 
 # %% [markdown] tags=[]
-# ### Metric Aggregation
+# <a id="metric-aggregation"></a>
+#
+# ### 汇总指标
 
 
 # %% tags=[]
@@ -527,7 +531,9 @@ def summarize_conformal_results(results: list[dict], alpha: float) -> dict | Non
 
 
 # %% [markdown] tags=[]
-# ### Conformal Evaluation Wrapper
+# <a id="conformal-evaluation-wrapper"></a>
+#
+# ### 保形评估封装
 
 
 # %% tags=[]
@@ -577,22 +583,17 @@ eval_df = pl.DataFrame(
 eval_df
 
 # %% [markdown] tags=[]
-# **Interpretation**: With complete timestamp groups and horizon-sized embargoes,
-# the coverage column in the table above does not land on its nominal target: one
-# asset class overshoots it and the others fall short. The finite-sample guarantee
-# assumes exchangeability between calibration and validation residuals, and these
-# walk-forward results are why empirical coverage still has to be checked when
-# financial residuals shift over time. Read the two columns separately: the asset
-# class whose coverage is closest to target is not the one whose IC is highest, and
-# neither column implies the other.
+# **解读**：即使完整保留时间戳组并使用与标签期限相同的隔离期，上表覆盖率也未达到名义目标：一个资产类别覆盖过度，其他类别则覆盖不足。有限样本保证假设校准残差与验证残差可交换；金融残差会随时间变化，因此 walk-forward 结果说明仍需检查实际覆盖率。应分别解读两列：覆盖率最接近目标的资产类别并非 IC 最高的类别，而且任何一列都不能推导另一列。
 
 # %% [markdown] tags=[]
-# ## 5. Coverage Visualization
+# <a id="5-coverage-visualization"></a>
+#
+# ## 5. 覆盖率可视化
 
 
 # %% tags=[]
 def label_coverage_bars(ax, bars, values) -> None:
-    """Place percentage labels immediately above coverage bars."""
+    """将百分比标签放在覆盖率柱形上方。"""
     for bar, value in zip(bars, values, strict=True):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
@@ -608,8 +609,7 @@ ics = [all_metrics[a]["ic"] for a in assets]
 
 
 # %% [markdown] tags=[]
-# The paired view separates calibration from predictive ordering: empirical coverage is
-# judged against its nominal target, while IC is judged against a zero-information baseline.
+# 并列视图将校准与预测排序区分开来：实际覆盖率与名义目标比较，IC 则与无信息基线零值比较。
 
 
 # %% tags=[]
@@ -652,19 +652,19 @@ if all_metrics:
     )
 
 # %% [markdown] tags=[]
-# ## 6. Conformal Variants: Split, CQR, and Adaptive
+# <a id="6-conformal-variants-split-cqr-and-adaptive"></a>
 #
-# | Method | Core Idea | Strength | Limitation |
+# ## 6. 保形预测变体：切分保形、CQR 与自适应方法
+#
+# | 方法 | 核心思路 | 优势 | 局限 |
 # |--------|-----------|----------|------------|
-# | **Split Conformal** | Calibrate absolute residuals | Finite-sample coverage under exchangeability | Symmetric intervals |
-# | **Quantile Regression (QR)** | Learn lower/upper quantiles directly | Asymmetric intervals | No finite-sample guarantee |
-# | **Conformalized QR (CQR)** | Quantile models + conformal calibration | Asymmetric + calibrated | Needs 2 models + calibration split |
-# | **Adaptive Conformal (ACI)** | Update miscoverage target online | Tracks regime shifts | Online update hyperparameter sensitivity |
+# | **切分保形预测（Split Conformal）** | 校准绝对残差 | 数据可交换时提供有限样本覆盖保证 | 对称区间 |
+# | **分位数回归（QR）** | 直接学习上下分位数 | 非对称区间 | 不提供有限样本保证 |
+# | **保形化分位数回归（CQR）** | 分位数模型 + 保形校准 | 非对称且经过校准 | 需要两个模型和校准切分 |
+# | **自适应保形推断（ACI）** | 在线更新失覆盖目标 | 跟踪市场状态变化 | 对在线更新超参数敏感 |
 
 # %% [markdown] tags=[]
-# The section below reads the ETF validation fold specifically - the figure titles, the
-# interpretation under the coverage table and the takeaways all describe it - so the asset
-# class is named here rather than taken from whichever one happened to load first.
+# 下文专门分析 ETF 验证折；图表标题、覆盖率表下的解读及要点总结均与之对应。因此这里明确指定资产类别，而不沿用最先加载的类别。
 
 # %% tags=[]
 COMPARISON_ASSET = "ETF"
@@ -697,12 +697,14 @@ if processed_datasets:
     width_conf = np.mean(upper_conf - lower_conf)
 
 # %% [markdown] tags=[]
-# ### Train Quantile Regression Models
+# <a id="train-quantile-regression-models"></a>
+#
+# ### 训练分位数回归模型
 
 
 # %% tags=[]
 def train_quantile_model(X: np.ndarray, y: np.ndarray, alpha: float, n_rounds: int = 200):
-    """Fit a deterministic CPU LightGBM quantile model."""
+    """拟合确定性的 CPU LightGBM 分位数模型。"""
     train_data = lgb.Dataset(X, label=y)
     return lgb.train(
         deterministic_lgb_parameters("quantile", alpha),
@@ -712,9 +714,7 @@ def train_quantile_model(X: np.ndarray, y: np.ndarray, alpha: float, n_rounds: i
 
 
 # %% [markdown] tags=[]
-# The uncalibrated baseline fits both quantiles on the complete outer training window. It
-# never sees the validation fold, which remains a method-comparison set rather than a final
-# holdout estimate.
+# 未校准基线在完整的外层训练窗口上拟合两个分位数。它不会接触验证折；该折用于方法比较，而非最终留出集估计。
 
 
 # %% tags=[]
@@ -733,7 +733,9 @@ if processed_datasets:
     width_qr = np.mean(upper_qr - lower_qr)
 
 # %% [markdown] tags=[]
-# ### Conformalized Quantile Regression (CQR)
+# <a id="conformalized-quantile-regression-cqr"></a>
+#
+# ### 保形化分位数回归（CQR）
 #
 # $$s_i = \max\left(\hat{q}_{\ell}(x_i) - y_i,\ y_i - \hat{q}_{u}(x_i)\right), \quad
 # \hat{q}_{\mathrm{cqr}} = Q_{1-\alpha}(s)$$
@@ -768,12 +770,11 @@ if processed_datasets:
 
 
 # %% [markdown] tags=[]
-# ### Adaptive Conformal Inference (ACI)
+# <a id="adaptive-conformal-inference-aci"></a>
 #
-# ACI updates the effective miscoverage target online and recomputes interval
-# width from a rolling residual buffer. A forward label enters that buffer only
-# after its full horizon has elapsed.
-
+# ### 自适应保形推断（ACI）
+#
+# ACI 会在线更新实际失覆盖目标，并根据滚动残差缓冲区重新计算区间宽度。前瞻标签只有在完整预测期限过去后，才会进入该缓冲区。
 
 # %% tags=[]
 def compute_adaptive_intervals(
@@ -863,7 +864,7 @@ comparison_df = (
 comparison_df
 
 # %% tags=[]
-# Visualization indices on a shared subsample
+# 共享子样本中的可视化索引
 if processed_datasets:
     unique_symbols, symbol_counts = np.unique(symbols_te, return_counts=True)
     display_symbol = unique_symbols[np.argmax(symbol_counts)]
@@ -923,36 +924,30 @@ if processed_datasets:
     )
 
 # %% [markdown] tags=[]
-# **Interpretation** (purged 2023 ETF validation fold), reading the table above:
-# - Split conformal undercovers the most, showing that a fixed calibration
-#   quantile can fail when the next residual regime changes sharply.
-# - Quantile regression buys the narrowest intervals and still undercovers, and
-#   it carries no conformal coverage guarantee at all.
-# - CQR is the only one of the four to reach the nominal target, by calibrating
-#   asymmetric quantile models rather than a single symmetric width.
-# - ACI uses the widest intervals of the four and still misses, because each
-#   update waits for its forward outcome to mature.
-# Width and coverage do not move together here: the widest intervals are not the
-# ones closest to target, which is the point of the comparison.
+# **解读**（经过清理的 2023 年 ETF 验证折），根据上表：
+# - 切分保形预测的覆盖不足最严重，说明当后续残差市场状态急剧变化时，固定校准分位数可能失效。
+# - 分位数回归得到的区间最窄，但仍覆盖不足；而且它本身不提供保形覆盖保证。
+# - 四种方法中只有 CQR 达到了名义目标，因为它校准的是非对称分位数模型，而非一个对称宽度。
+# - ACI 使用了四种方法中最宽的区间，但仍未达到目标，因为每次更新都必须等待前瞻结果确定。
+# 在这里，区间宽度与覆盖率并不同步：区间最宽的方法并非最接近目标者，这正是比较要揭示的重点。
 
 # %% [markdown] tags=[]
-# ## 7. Position Sizing Application
+# <a id="7-position-sizing-application"></a>
 #
-# Wider intervals signal higher uncertainty, naturally reducing position
-# size. A fixed ex-ante budget, `REFERENCE_INTERVAL_WIDTH`, sets the scale, so no
-# fold depends on widths observed in another period:
+# ## 7. 仓位规模应用
+#
+# 区间较宽表示不确定性较高，因此仓位应相应减小。固定的事前预算 `REFERENCE_INTERVAL_WIDTH` 用于确定缩放比例，避免各折依赖其他时期观测到的区间宽度：
 #
 # $$\text{Relative Exposure} = \frac{B}{\text{Interval Width}}$$
 
 
 # %% [markdown] tags=[]
-# The scaling function depends only on each fold's calibration width and the fixed budget.
-# Changing another fold therefore cannot alter an earlier displayed exposure.
+# 缩放函数仅依赖各折的校准宽度和固定预算。因此，改变其他折不会影响已展示的敞口。
 
 
 # %% tags=[]
 def fixed_budget_exposure(widths: list[float], budget: float) -> np.ndarray:
-    """Scale interval widths by an ex-ante fixed uncertainty budget."""
+    """按照事前固定的不确定性预算缩放区间宽度。"""
     width_array = np.asarray(widths)
     if np.any(width_array <= 0):
         raise ValueError("Interval widths must be positive")
@@ -977,37 +972,21 @@ else:
 sizing_df
 
 # %% [markdown] tags=[]
-# Narrow intervals (high confidence) scale up exposure; wide intervals
-# (high uncertainty) scale it down. The budget is illustrative rather than an
-# estimated optimum. Chapter 19 integrates uncertainty into a complete
-# position-sizing rule with return forecasts and risk constraints.
+# 区间较窄（置信度较高）时增加敞口；区间较宽（不确定性较高）时降低敞口。此处预算仅用于示例，并非估计得出的最优值。第 19 章将不确定性与收益预测、风险约束结合起来，形成完整的仓位规模规则。
 #
-# Static split conformal widths remain fixed until recalibration. Adaptive conformal
-# methods can instead update their residual buffer after forward outcomes mature,
-# widening or narrowing later intervals without using unavailable labels.
-# Section 12.5 connects that update cycle to SHAP-based drift monitoring.
+# 静态切分保形预测的区间宽度在重新校准前保持不变。自适应保形方法则可在前瞻结果确定后更新残差缓冲区，在不使用尚不可用标签的前提下，调整后续区间宽度。第 12.5 节将该更新周期与基于 SHAP 的漂移监控联系起来。
 
 # %% [markdown] tags=[]
-# ## 8. Key Takeaways
+# <a id="8-key-takeaways"></a>
 #
-# 1. **Always verify empirical coverage**: across purged walk-forward folds no
-#    asset class lands on its nominal target, one overshooting and the rest falling
-#    short. The exchangeability condition is not exact for financial
-#    panels, so the theoretical guarantee does not replace a time-ordered
-#    empirical check.
+# ## 8. 要点总结
 #
-# 2. **Adaptivity can matter more than width**: on the 2023 ETF validation fold,
-#    CQR is the only method to reach the target while ACI uses the widest
-#    intervals of the four and still misses, because the residual regime changes
-#    underneath it. Wider is not better covered.
+# 1. **始终验证实际覆盖率**：经过清理的 walk-forward 折中，没有任何资产类别达到名义目标；其中一个覆盖过度，其余均覆盖不足。金融面板数据并不严格满足可交换性，因此理论保证不能取代按时间顺序进行的实证检查。
 #
-# 3. **Match the wrapper to the estimator**: Split conformal and ACI can wrap
-#    a point-prediction model without an error-distribution assumption. QR and
-#    CQR instead require an estimator that learns conditional quantiles.
+# 2. **自适应性可能比区间宽度更重要**：在 2023 年 ETF 验证折上，只有 CQR 达到目标；ACI 的区间在四种方法中最宽，却仍未达标，因为残差市场状态在其下方发生了变化。区间更宽不代表覆盖更好。
 #
-# 4. **Risk management**: Interval width is a natural uncertainty signal
-#    for position sizing. Wider intervals automatically scale positions
-#    down. Chapter 19 integrates conformal widths into Kelly sizing.
+# 3. **封装方式应与估计器匹配**：切分保形预测和 ACI 可封装点预测模型，且无需假设误差分布。QR 和 CQR 则需要能够学习条件分位数的估计器。
 #
-# **Next**: See `08_shap_analysis` for SHAP-based drift detection that
-# complements conformal uncertainty, or Chapter 19 for position sizing.
+# 4. **风险管理**：区间宽度可自然地作为仓位规模的不确定性信号。区间越宽，仓位自动缩小。第 19 章会将保形区间宽度纳入 Kelly 仓位管理。
+#
+# **下一步**：与保形不确定性互补的 SHAP 漂移检测见 `08_shap_analysis`；仓位规模方法见第 19 章。

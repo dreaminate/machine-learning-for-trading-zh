@@ -14,39 +14,34 @@
 # ---
 
 # %% [markdown]
-# # Holdout Predictions - FX Pairs
+# <a id="holdout-predictions---fx-pairs"></a>
 #
-# This notebook refits the one configuration validation selected, on the holdout interval, and
-# registers its predictions. It writes predictions and nothing else: the backtest is
-# `18_holdout_backtest`, and what any of it is worth is `19_strategy_analysis`.
+# # 留出集预测：外汇货币对
 #
-# Selection is not a parameter and is not made here. `resolve_solvent_carrier` reads the
-# highest-Sharpe registered validation backtest across the baseline, allocation and risk-overlay
-# stages, restricted to runs that stayed solvent, so this notebook cannot select a configuration
-# the validation stages did not already rank first.
+# 本 notebook 会在留出区间内重新拟合验证集选出的配置，并登记其预测结果。它只写入预测，其他内容均不写入：
+# 回测由 `18_holdout_backtest` 执行，结果价值则由 `19_strategy_analysis` 评估。
 #
-# The holdout is not a one-shot transaction and nothing here pre-registers it. There is no lock,
-# no seal and no gate: the whole rule is retrain the selected configuration on everything up to
-# the holdout window, predict, and backtest that same configuration on the result. Re-running is
-# therefore ordinary. A reader who runs it five hundred times and quotes the best number has
-# produced something uninterpretable, and that is a property of what they did rather than
-# something the software can prevent - the earlier design tried to, and bought
-# unfixability: a holdout found to be wrong after a bug fix could not be corrected, because the
-# lock was by construction the one artifact that could not be revised.
+# 选择既不是参数，也不会在此处作出。`resolve_solvent_carrier` 会从基线、配置和风险覆盖阶段已登记的验证回测中，
+# 选出未破产运行中 Sharpe 最高者；因此本 notebook 不可能选择验证阶段未排在首位的配置。
 #
-# **Learning objectives**
+# 留出集不是一次性事务，此处也不会预先登记它。这里没有锁、封存或门禁：唯一规则是用留出窗口之前的全部数据重新
+# 拟合选中的配置，生成预测，再对同一配置的预测进行回测。因此重跑是正常操作。读者若运行 500 次并引用最高数值，
+# 就会得到无法解读的结果；这是运行者行为造成的问题，而非软件能够阻止的事情。早期设计曾试图阻止这种情况，却
+# 带来了无法修正的问题：若在修复 bug 后发现留出结果错误，也无法重新计算，因为锁定机制会将唯一不能修订的产物
+# 固定下来。
 #
-# - Derive a holdout interval from the panel's observation grid rather than the calendar.
-# - Reconstruct one training identity from an immutable validation specification.
-# - Register holdout predictions without giving them any influence over selection.
+# **学习目标**
 #
-# **Book reference**: Chapters 16-20
+# - 根据面板观测网格而非日历推导留出区间。
+# - 根据不可变的验证规格重建一个训练身份。
+# - 登记留出预测，同时不让它们影响选择。
 #
-# **Prerequisite**: `16_costs`. The selected configuration is resolved from the registered
-# validation backtests, so every stage that registers one must have run.
+# **书中参考**：第 16–20 章
+#
+# **前置条件**：`16_costs`。选中配置从已登记的验证回测中解析，因此所有负责登记回测的阶段都必须先运行。
 
 # %%
-"""Refit the validation-selected FX configuration on the holdout interval."""
+"""在留出区间内重新拟合验证集选出的外汇配置。"""
 
 import polars as pl
 
@@ -66,32 +61,26 @@ WORKSPACE: str = ""
 CANDIDATE_SET_NAME = "fx_pairs:holdout-candidates"
 
 # %% [markdown]
-# ## Resolve the selection and the holdout interval it determines
+# <a id="resolve-the-selection-and-the-holdout-interval-it-determines"></a>
 #
-# The label the selection was made on decides which observation grid the holdout interval is
-# stepped back along, so it is read from the selected lineage rather than assumed. FX carries
-# three labels on one daily grid, which is exactly the coincidence that would let an assumption
-# here survive untested.
+# ## 解析所选配置及其对应的留出区间
 #
-# The training window ends a whole label buffer, counted in observations, before the holdout
-# opens, so the last training label's outcome cannot resolve inside the holdout. The buffer is
-# the widest this case study configures rather than the primary label's: a 21-day forward return
-# resolves three weeks after the session it is stamped on, and a 1-day buffer would leave three
-# weeks of holdout outcomes reachable from the training window.
+# 作出选择时所用的标签决定留出区间沿哪个观测网格倒推，因此需从所选血缘中读取，而不能自行假定。外汇案例的三个
+# 标签恰好共用一个日频网格，这正是容易让错误假设未经检查就通过的情况。
+#
+# 训练窗口会在留出集开始前整整一个标签缓冲区处结束，缓冲区按观测数量计算，因此最后一个训练标签的结果不会在留出
+# 集内才确定。这里使用本案例配置的最大缓冲区，而非主要标签的缓冲区：21 日前向收益会在标签所标记的交易周期之后
+# 三周才确定；若仅使用 1 日缓冲区，训练窗口就仍能触及留出集内三周的结果。
 
 # %% tags=["results"]
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
-# The selected configuration is the highest-Sharpe registered VALIDATION backtest across the
-# baseline, allocation and risk-overlay stages, restricted to runs that stayed solvent. It is
-# resolved from the registry rather than named here, so this notebook cannot select a configuration
-# that the validation stages did not rank first. `15_risk_management` froze the set the holdout is
-# allowed to choose from, and that set is passed into the resolution rather than checked against its
-# answer. The two are different tests: when a conformal candidate is in the field the resolver
-# re-ranks every candidate on the timestamps they all share, so a row that was never admitted still
-# decides how far that intersection reaches and therefore which admitted row wins. fx has 194
-# conformal backtests, so this is a live path here rather than a hypothetical one. Checking
-# membership afterwards would pass while the answer had already been changed by an ineligible row.
+# 所选配置是基线、仓位配置和风险覆盖阶段中 Sharpe 最高的已登记验证回测，并且仅考虑保持偿付能力的运行。配置会从
+# 注册表解析，而非在此指定，因此本 notebook 不能选择验证阶段未排在首位的配置。`15_risk_management` 已冻结
+# 留出集可从中选择的集合，并将该集合传入解析过程，而不是事后检查解析结果。二者是不同的检查：若候选集中有保形
+# 方法，resolver 会在所有候选共有的时间戳上重新排名；因此，即使某行从未获准进入，仍可能决定该交集有多大，进而
+# 改变获准候选中的胜者。FX 有 194 个保形回测，因此这里确实会经过这一分支，并非假设情形。事后检查成员资格时，
+# 非法行可能已经改变了答案，但检查仍会通过。
 holdout_candidates = CandidateSet.one(study, name=CANDIDATE_SET_NAME)
 carrier = resolve_solvent_carrier(CASE_STUDY_ID, admitted=frozenset(holdout_candidates.members))
 print(
@@ -105,10 +94,8 @@ prediction_record = validation_prediction.registry_record()
 CHECKPOINT_KIND = prediction_record["checkpoint_kind"]
 CHECKPOINT_VALUE = prediction_record["checkpoint_value"]
 
-# The label the selected configuration was fitted on decides which observation grid the holdout
-# interval is stepped back along, so it is read from the selected configuration rather than assumed.
-# FX carries three labels on one daily grid, which is exactly the coincidence that would let an
-# assumption here survive untested.
+# 所选配置拟合所用的标签决定留出区间应沿哪个观测网格倒推，因此要从所选配置读取，而非自行假定。
+# FX 的三个标签共用同一个日频网格；恰恰是这种巧合可能让此处的假设未经检查就通过。
 observation_timeline = (
     pl.read_parquet(study.root / "labels" / f"{carrier['label']}.parquet")
     .get_column("timestamp")
@@ -157,18 +144,17 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## Refit the selected configuration on the holdout fold
+# <a id="refit-the-selected-configuration-on-the-holdout-fold"></a>
 #
-# The request is reconstructed from the immutable validation specification with only the fold
-# geometry re-keyed, so the holdout model differs from the validation model in what it was
-# fitted on and in nothing else. It publishes the selected checkpoint alone: a holdout refit
-# that published its whole checkpoint schedule would hand the next notebook a choice, and
-# choosing among holdout checkpoints is selection on the holdout under another name.
+# ## 在留出折上重新拟合所选配置
 #
-# The one thing checked afterwards that a specification cannot state about itself is that this
-# is a refit at all. A holdout training identity equal to the validation one means the fold
-# re-keying changed nothing, and the model is a validation fit predicting forward over a later
-# window rather than a model trained up to it.
+# 请求根据不可变的验证规格重建，只重新设定折结构，因此留出模型与验证模型唯一的区别是拟合数据不同。它只发布所选
+# 检查点：若留出重拟合发布整个检查点计划，就会让下一个 notebook 拥有选择空间；在留出检查点之间选择只是换一种
+# 说法在留出集上进行选择。
+#
+# 后续有一项内容无法从规格本身得知，因此需要单独检查：这是否确实是一次重新拟合。若留出训练身份与验证身份相同，
+# 就表示折结构的重新设定没有改变任何内容；模型实际上仍是在验证集上拟合，然后向前预测较晚窗口，而非训练到该
+# 留出区间之前。
 
 # %% tags=["results"]
 request = reconstruct_locked_model_request(
@@ -201,11 +187,9 @@ if record["checkpoint_kind"] != CHECKPOINT_KIND or record["checkpoint_value"] !=
 if not prediction.complete:
     raise RuntimeError("the holdout prediction is incomplete")
 
-# Completeness verifies the published prediction artifact, not that the persisted fitted state
-# reproduces it. A cached run whose model state is missing or inconsistent passes the check
-# above and fails only where someone tries to use the model again. The family's own validator
-# reads that state and returns its digest, which is the one thing about this run that the
-# specification cannot state about itself.
+# 完整性检查验证已发布的预测产物，不验证持久化的拟合状态是否能复现它。若缓存运行缺少模型状态或状态不一致，上方
+# 检查仍会通过，只有后续有人再次使用该模型时才会失败。该模型族自身的验证器会读取拟合状态并返回摘要；这是规格
+# 本身无法说明、但本次运行需要验证的一项内容。
 fitted_state_digest = validate_locked_model_run(request, model_run)
 
 print(f"Holdout training run:   {model_run.training.hash}")
@@ -213,11 +197,12 @@ print(f"Fitted-state digest:    {fitted_state_digest}")
 print(f"Holdout prediction set: {prediction.hash}")
 
 # %% [markdown]
-# ## What the holdout refit covers
+# <a id="what-the-holdout-refit-covers"></a>
 #
-# The coverage is printed rather than assumed: a holdout prediction set that silently covers a
-# shorter window than the fold declares would make every number downstream a measurement of a
-# different interval than the one this notebook says it measured.
+# ## 留出重拟合覆盖范围
+#
+# 覆盖范围会直接打印，而非假定：若留出预测集静默覆盖了比折声明更短的窗口，下游所有数值衡量的区间就会与本
+# notebook 声称的区间不同。
 
 # %% tags=["results"]
 frame = prediction.load()
@@ -237,10 +222,10 @@ coverage = pl.DataFrame(
 coverage
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - The configuration refitted here was selected on validation, from an immutable set, upstream.
-# - The holdout training window stops a full label buffer short of the holdout, counted in
-#   observations rather than calendar days.
-# - Only the selected checkpoint is published, so no choice among holdout results remains to be
-#   made downstream.
+# ## 要点总结
+#
+# - 此处重新拟合的配置是在上游依据验证数据、从不可变集合中选出的。
+# - 留出训练窗口会在留出集之前留出完整的标签缓冲区，按观测而非日历日计数。
+# - 只发布选中的检查点，因此下游无需再从留出结果中作选择。

@@ -14,37 +14,38 @@
 # ---
 
 # %% [markdown]
-# # Graph RAG: Safe Text-to-Cypher Question Answering
+# <a id="graph-rag-safe-text-to-cypher-question-answering"></a>
 #
-# **Chapter 23: Knowledge Graphs for Financial AI**
+# # Graph RAG：安全的文本转 Cypher 问答
 #
-# **Docker image**: `ml4t`
+# **第 23 章：金融 AI 知识图谱**
 #
-# > **Neo4j required**: This notebook queries a Neo4j graph database.
-# > Start Neo4j first, then run the notebook:
+# **Docker 镜像**：`ml4t`
+#
+# > **需要 Neo4j**：本 Notebook 需要查询 Neo4j 图数据库。
+# > 请先启动 Neo4j，再运行本 Notebook：
 # > ```bash
 # > docker compose --profile kg up -d neo4j
 # > docker compose run --rm ml4t python 23_knowledge_graphs/03_graph_rag_qa.py
 # > ```
 #
 #
-# This notebook demonstrates a safe Graph RAG workflow over the real 13F
-# institutional holdings graph loaded into Neo4j by `05_institutional_holdings_kg`.
+# 本 Notebook 演示如何在真实的 13F 机构持仓图上运行安全的 Graph RAG 流程；该图由
+# `05_institutional_holdings_kg` 加载到 Neo4j。
 #
-# **Learning Objectives**:
-# - Route a question to a pre-written Cypher template instead of generating Cypher
-# - Validate Cypher against a read-only schema policy, and see what such a policy misses
-# - Enforce dated queries and row limits against queries written to defeat them
-# - Audit the validator with a hostile control set, not only with queries built to pass
+# **学习目标**：
+# - 将问题路由到预先编写的 Cypher 模板，而非动态生成 Cypher。
+# - 根据只读模式策略校验 Cypher，并了解此类策略会漏掉什么。
+# - 针对试图绕过规则的查询，强制执行日期约束和行数限制。
+# - 使用对抗性对照集审计校验器，而非仅使用符合规则的查询进行测试。
 #
-# **Book Reference**: Chapter 23, Section 23.3 (Deterministic relational reasoning with graph RAG)
+# **书中对应内容**：第 23 章第 23.3 节（使用 Graph RAG 进行确定性关系推理）
 #
-# **Prerequisites**: Run `05_institutional_holdings_kg` to load the 13F graph into
-# Neo4j. This notebook requires a live Neo4j connection and does not use canned
-# query results.
+# **前置条件**：运行 `05_institutional_holdings_kg` 将 13F 图加载到 Neo4j。本 Notebook
+# 需要连接正在运行的 Neo4j 实例，不会使用预先准备的查询结果。
 
 # %%
-"""Run controlled read-only Cypher queries over institutional holdings."""
+"""在机构持仓图上运行受控的只读 Cypher 查询。"""
 
 from __future__ import annotations
 
@@ -66,16 +67,16 @@ logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 # %% tags=["parameters"]
 ROW_LIMIT = 25
 TIMEOUT_SECONDS = 2.0
-# Point-in-time as-of date: holdings that became public after it are invisible to
-# the queries. Left empty, it is read from the producer's GraphSnapshot node, so
-# the notebook does not restate a date the artifact owns. An earlier date passed
-# here is honoured; a later one is refused, because the graph cannot answer for a
-# date it has no filings for. This field held the literal "2026-02-17" and broke
-# the first time the 13F artifact rolled a quarter forward.
+# 点时截止日期：此日期之后才公开的持仓不应被查询到。若留空，则从数据生成器创建的
+# GraphSnapshot 节点读取，因此 Notebook 无需重复声明数据文件所记录的日期。若传入更
+# 早日期，则按其筛选；若传入更晚日期，则拒绝运行，因为图中不存在该日期对应的申报文件。
+# 此字段曾写死为 "2026-02-17"，13F 数据文件更新一个季度后便失效。
 CUTOFF_DATE = ""
 
 # %% [markdown]
-# ## 1. Neo4j Connection and Safety Policy
+# <a id="1-neo4j-connection-and-safety-policy"></a>
+#
+# ## 1. Neo4j 连接与安全策略
 
 # %%
 NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
@@ -120,9 +121,11 @@ print("Schema labels:", sorted(GRAPH_SCHEMA["labels"]))
 print("Schema relationships:", sorted(GRAPH_SCHEMA["relationships"]))
 
 # %% [markdown]
-# ### Producer Snapshot Contract
+# <a id="producer-snapshot-contract"></a>
 #
-# The query layer accepts only the fixed-cohort graph produced from the current 13F bytes.
+# ### 数据生成器快照约定
+#
+# 查询层仅接受根据当前 13F 文件内容生成的固定样本图。
 
 
 # %%
@@ -163,10 +166,9 @@ assert graph_counts == {
     "sector_edges": GRAPH_SNAPSHOT["stock_count"],
 }
 
-# The producer owns the as-of date; this notebook reads it rather than restating
-# it. An override earlier than the graph's latest availability is a legitimate
-# question ("what did we know in November?"); a later one asks the graph about
-# filings it does not have, and would silently answer as though it did.
+# 截止日期由数据生成器负责记录；本 Notebook 读取该日期，而非重复声明。若指定的日期
+# 早于图中最新数据可用日期，这是合理问题（“截至 11 月我们知道什么？”）；若指定更晚
+# 日期，则是在查询图中不存在的申报文件，系统可能静默作答，仿佛该数据确实存在。
 LATEST_AVAILABLE = GRAPH_SNAPSHOT["latest_available_from"]
 CUTOFF_DATE = CUTOFF_DATE or LATEST_AVAILABLE
 assert CUTOFF_DATE <= LATEST_AVAILABLE, (
@@ -177,25 +179,21 @@ print(f"Validated graph snapshot: {GRAPH_SNAPSHOT}")
 print(f"Answering as of {CUTOFF_DATE} (graph is complete through {LATEST_AVAILABLE})")
 
 # %% [markdown]
-# ## 2. Question Routing, Not Cypher Generation
+# <a id="2-question-routing-not-cypher-generation"></a>
 #
-# Nothing below writes Cypher. Three templates are written by hand with their
-# parameters fixed, and a question is matched to one of them; the entity named
-# in the question is never read out of it. That is a defensible design for a
-# system that must not be talked into a query, and it is worth being plain about
-# what it is, because "text-to-Cypher" suggests the question shapes the query and
-# here it only chooses between three that already exist. A generated-Cypher
-# system needs the validator in section 3 to be sound. This one needs it only as
-# a second line.
+# ## 2. 问题路由，而非生成 Cypher
 #
-# Each template restricts HOLDS edges to those already public at the cutoff,
-# `h.available_from <= $cutoff_date`, and then keeps the latest report period
-# among those (`collect(h)[0]` after `ORDER BY h.report_date DESC`). Both dates
-# do work here and neither can stand in for the other: the cutoff is about what
-# was knowable, and the ordering is about which quarter the position describes.
-# Filtering on the report period would admit a filing that had not been made
-# yet, and ordering by availability would break the moment a manager filed two
-# quarters on the same day.
+# 下方不会动态生成任何 Cypher。三个模板均为手工编写并固定参数；查询问题只会匹配到
+# 其中一个，系统不会从问题中提取实体名称。这对于不能被诱导生成查询的系统而言是一种
+# 可辩护的设计。对此应明确说明，因为“文本转 Cypher”容易让人以为问题会决定查询内容，
+# 而本例只是从三个既有模板中作选择。动态生成 Cypher 的系统必须依赖第 3 节的校验器
+# 保障安全；本例中的校验器只是第二道防线。
+#
+# 每个模板都会限制 HOLDS 边只包含截止日期时已公开的信息：`h.available_from <=
+# $cutoff_date`，然后从中保留最新报告期（使用 `ORDER BY h.report_date DESC` 排序后取
+# `collect(h)[0]`）。两个日期都发挥作用，不能互相替代：截止日期决定哪些信息当时
+# 已知，排序日期则决定持仓对应哪个季度。若按报告期筛选，就会纳入当时尚未提交的
+# 申报文件；若按可用时间排序，则在管理机构同一天提交两个季度的报告时会出错。
 
 # %%
 HOLDERS_SPEC = {
@@ -260,7 +258,9 @@ LIMIT 10
 }
 
 # %% [markdown]
-# ### Supported Question Router
+# <a id="supported-question-router"></a>
+#
+# ### 受支持的问题路由器
 
 # %%
 QUESTION_SPECS = {
@@ -271,7 +271,7 @@ QUESTION_SPECS = {
 
 
 def route_question(question: str) -> tuple[str, dict[str, Any], str]:
-    """Match a question to one of the three pre-written templates.
+    """将问题匹配到三个预先编写的模板之一。
 
     The match is on the whole normalized question. Substring matching sent
     "who holds apple pie?" to the Apple holders template and answered it with a
@@ -286,16 +286,16 @@ def route_question(question: str) -> tuple[str, dict[str, Any], str]:
 
 
 # %% [markdown]
-# ## 3. Safety Validation
+# <a id="3-safety-validation"></a>
 #
-# The validator is a text policy over Cypher, and section 6 runs a set of
-# queries written to get past it. Four of the checks below exist because an
-# earlier version of this validator accepted something it should not have, and
-# each carries the query that got through.
+# ## 3. 安全校验
+#
+# 校验器根据文本规则检查 Cypher；第 6 节会运行一组专门编写、试图绕过校验器的查询。
+# 下方四项检查均用于堵住校验器早期版本曾放行的漏洞，每项都附有成功绕过校验的查询。
 
 # %%
-# `(?<![A-Za-z0-9_])` keeps function calls out: `replace(s.issuer, " ", "")` and
-# `collect(h)[0]` are parenthesised expressions, not node patterns.
+# `(?<![A-Za-z0-9_])` 用于排除函数调用：`replace(s.issuer, " ", "")` 和
+# `collect(h)[0]` 是带括号的表达式，而非节点模式。
 NODE_PATTERN = re.compile(r"(?<![A-Za-z0-9_])\(([^()]*)\)")
 BOUND_VARIABLE_PATTERN = re.compile(r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*:")
 LABEL_PATTERN = re.compile(r"\([^\)]*:\s*([A-Za-z_][A-Za-z0-9_]*)")
@@ -308,27 +308,25 @@ STRING_LITERAL = re.compile(r"'[^']*'|\"[^\"]*\"")
 
 
 def strip_noise(cypher: str) -> str:
-    """Remove comments and string literals before applying text checks.
+    """在执行文本检查前，移除注释和字符串字面量。
 
-    Both hid things from the checks below. `MATCH (n) RETURN n LIMIT 1000
-    // $cutoff_date` passed the cutoff check on the strength of a comment, and
-    a query selecting an issuer whose name contains "CALL" was refused as if it
-    were the procedure keyword.
+    下方检查曾被这两类内容绕过。`MATCH (n) RETURN n LIMIT 1000
+    // $cutoff_date` 曾凭注释通过截止日期检查；而名称中包含 "CALL" 的发行方查询则
+    被误当作过程关键词而拒绝。
     """
     without_comments = LINE_COMMENT.sub(" ", BLOCK_COMMENT.sub(" ", cypher))
     return STRING_LITERAL.sub(" '' ", without_comments)
 
 
 def validate_cypher(cypher: str) -> tuple[bool, list[str]]:
-    """Validate Cypher against a read-only, labelled, bounded, dated policy."""
+    """根据只读、标签、范围和日期策略校验 Cypher。"""
     issues: list[str] = []
     code = strip_noise(cypher)
     uppercase = code.upper()
 
     for keyword in BLOCKED_KEYWORDS:
-        # Word boundaries. A substring test refused `s.issuer = 'RECALL
-        # HOLDINGS'` for containing CALL, and would refuse any query mentioning
-        # ASSETS for containing SET.
+        # 按词边界匹配。子串检查曾因 `s.issuer = 'RECALL HOLDINGS'` 中包含 CALL 而拒绝
+        # 该查询，也会因 ASSETS 中包含 SET 而拒绝任意提及该词的查询。
         if re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", uppercase):
             issues.append(f"Blocked keyword detected: {keyword}")
 
@@ -343,12 +341,11 @@ def validate_cypher(cypher: str) -> tuple[bool, list[str]]:
     for prop in sorted(props - GRAPH_SCHEMA["properties"]):
         issues.append(f"Unknown property: {prop}")
 
-    # Every node pattern must be bound to a label. Checking only that the labels
-    # used are known says nothing about a pattern that uses none: `MATCH (n)
-    # RETURN n LIMIT 1000` passed the label check by having nothing to check,
-    # and matched every node in the database. Re-binding a variable that carries
-    # a label elsewhere in the query is fine - `MATCH (i)-[:HOLDS]->(m:Stock)`
-    # after `(i:Institution)` is how a second pattern joins the first.
+    # 每个节点模式都必须绑定到标签。只检查已使用的标签是否为已知标签还不够，因为无标签
+    # 模式根本没有标签可查：`MATCH (n) RETURN n LIMIT 1000` 曾因没有检查项而通过标签
+    # 检查，并匹配数据库中的所有节点。若同一变量已在查询其他位置绑定标签，则可以重
+    # 新绑定：例如先匹配 `(i:Institution)`，再用 `MATCH (i)-[:HOLDS]->(m:Stock)` 连接
+    # 第二个模式。
     bound = set(BOUND_VARIABLE_PATTERN.findall(code))
     for node in NODE_PATTERN.findall(code):
         inner = node.strip()
@@ -360,11 +357,11 @@ def validate_cypher(cypher: str) -> tuple[bool, list[str]]:
     if not limits:
         issues.append("Missing LIMIT clause")
     elif max(limits) > ROW_LIMIT:
-        # Presence was the whole test, so `LIMIT 100000` satisfied it and
-        # ROW_LIMIT never bound on any query that brought its own.
+        # 旧检查仅确认 LIMIT 是否存在，因此 `LIMIT 100000` 也会通过；任何自带 LIMIT 的
+        # 查询都不会受 ROW_LIMIT 限制。
         issues.append(f"LIMIT {max(limits)} exceeds ROW_LIMIT {ROW_LIMIT}")
 
-    # The parameter has to be compared against something, not merely mentioned.
+    # 必须将该参数用于比较，而非只在查询中提及。
     if not re.search(r"(available_from|report_date)\s*<=?\s*\$cutoff_date", code):
         issues.append("No date comparison against $cutoff_date")
 
@@ -372,29 +369,32 @@ def validate_cypher(cypher: str) -> tuple[bool, list[str]]:
 
 
 # %% [markdown]
-# ### Row-Limit Guard
+# <a id="row-limit-guard"></a>
 #
-# Append a `LIMIT` when a query carries none. This is a fallback for a template
-# that forgot one; it is not the bound, because a query that brings its own
-# `LIMIT` keeps it. The validator is what refuses a limit larger than
-# `ROW_LIMIT`, and it has to, since this function cannot lower one.
+# ### 行数上限防护
+#
+# 若查询未包含 `LIMIT`，则为其追加该子句。这是为模板遗漏该子句准备的后备措施；它并非上限
+# 本身，因为查询自带的 `LIMIT` 不会被覆盖。若查询限制超过 `ROW_LIMIT`，必须由校验器
+# 拒绝，因为本函数无法降低该值。
 
 
 # %%
 def enforce_query_limits(cypher: str) -> str:
-    """Append a LIMIT when the query has none."""
+    """若查询未设置 LIMIT，则为其追加该子句。"""
     if LIMIT_PATTERN.search(strip_noise(cypher)):
         return cypher
     return f"{cypher}\nLIMIT {ROW_LIMIT}"
 
 
 # %% [markdown]
-# ## 4. Read-Only Query Execution
+# <a id="4-read-only-query-execution"></a>
+#
+# ## 4. 执行只读查询
 
 
 # %%
 def execute_read_only(cypher: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Execute a validated read-only Cypher query against Neo4j."""
+    """在 Neo4j 上执行已通过校验的只读 Cypher 查询。"""
     query = Query(cypher, timeout=TIMEOUT_SECONDS)
     with NEO4J_DRIVER.session(default_access_mode="READ") as session:
         result = session.run(query, params)
@@ -402,22 +402,22 @@ def execute_read_only(cypher: str, params: dict[str, Any]) -> list[dict[str, Any
 
 
 # %% [markdown]
-# ### Answer Synthesis
+# <a id="answer-synthesis"></a>
 #
-# Turn the returned rows into a one-line natural-language answer. The summary only
-# restates values present in the result set. It never adds facts outside the
-# graph, so the answer stays auditable against the query provenance.
+# ### 生成答案摘要
+#
+# 将返回行转换为一行自然语言回答。摘要只重述结果集中的数值，不会添加图中没有的
+# 事实，因此答案可根据查询来源进行审计。
 
 
 # %%
 def synthesize_answer(kind: str, rows: list[dict[str, Any]]) -> str:
-    """Summarize returned rows without inventing facts outside the graph."""
+    """概括返回行，不虚构图中不存在的事实。"""
     if not rows:
         return "No supported evidence found before the requested cutoff date."
 
-    # The staged value_thousands field is already dollar-valued despite its
-    # legacy name, and notebook 05 preserves it without rescaling. Display the
-    # graph value in $billions to keep the suffix unambiguous.
+    # 准备数据中的 value_thousands 字段虽然名称沿用旧版，但数值已按美元计；第 05 号
+    # Notebook 保留原值，没有缩放。此处将图中的金额以十亿美元表示，避免单位后缀歧义。
     if kind == "holders":
         top_rows = rows[:5]
         summary = ", ".join(
@@ -437,7 +437,9 @@ def synthesize_answer(kind: str, rows: list[dict[str, Any]]) -> str:
 
 
 # %% [markdown]
-# ## 5. End-to-End Example and Diagnostics
+# <a id="5-end-to-end-example-and-diagnostics"></a>
+#
+# ## 5. 端到端示例与诊断
 
 # %%
 QUESTIONS = [
@@ -472,10 +474,9 @@ for question in QUESTIONS:
     print(answer)
 
     metrics["templates_accepted"] += 1
-    # Check the returned evidence, not the query text: every row must have been
-    # public on or before CUTOFF_DATE. `provenance_coverage` used to be a third
-    # metric here, testing that the same field was truthy - which a date passing
-    # the comparison above always is, so the two bars could never differ.
+    # 检查返回的证据，而非查询文本：每行数据必须在 CUTOFF_DATE 当天或之前公开。此处
+    # 曾将 provenance_coverage 作为第三项指标，检查同一字段是否为真值；但能通过上方
+    # 日期比较的值必然为真，因此两个柱状值永远不会不同。
     date_fields = (
         ("issuer_1_available_from", "issuer_2_available_from")
         if kind == "co_owners"
@@ -486,12 +487,13 @@ for question in QUESTIONS:
     )
 
 # %% [markdown]
-# ### Diagnostics
+# <a id="diagnostics"></a>
 #
-# Both counts below are over queries this notebook wrote to pass its own
-# validator, so both are N/N and would be whatever the templates were. They say
-# the pipeline runs; they say nothing about the policy. Section 6 is where the
-# validator is asked a question it can fail.
+# ### 诊断
+#
+# 下方两项计数针对的是本 Notebook 编写并通过其自身校验器的查询，因此结果均为 N/N，
+# 无论模板内容如何都必然如此。它们只能说明流程可运行，不能说明策略本身有效。第 6 节
+# 才会用可能令校验器失败的查询对其进行检验。
 
 # %%
 n = len(QUESTIONS)
@@ -500,11 +502,12 @@ print(f"Rows within the cutoff:  {metrics['rows_within_cutoff']}/{n}")
 assert all(value == n for value in metrics.values()), f"Safety diagnostics failed: {metrics}"
 
 # %% [markdown]
-# ### Negative Control: the Cutoff Actually Constrains Evidence
+# <a id="negative-control-the-cutoff-actually-constrains-evidence"></a>
 #
-# A point-in-time parameter is only meaningful if moving it changes the result.
-# Re-run one question at an earlier cutoff and confirm it returns no future rows
-# and never more rows than the as-of date.
+# ### 负向对照：截止日期确实限制了证据范围
+#
+# 只有在改变点时参数会改变结果时，该参数才有实际意义。将一个问题的截止日期调早后
+# 重新运行，确认结果不含未来记录，且记录时间不会晚于该截止日期。
 
 # %%
 control_question = "Who holds Apple?"
@@ -514,22 +517,18 @@ control_cypher = enforce_query_limits(control_cypher)
 rows_asof = execute_read_only(control_cypher, control_params)
 
 
-# Read the earlier cutoff out of the graph rather than pinning a date. The
-# previous version named four vintage labels in a comment and set the control to
-# a date between two of them; the artifact has since rolled forward and both the
-# list and the date were wrong.
+# 从图中读取较早的截止日期，而非固定写死。此前版本在注释中列出四个历史版本标签，
+# 并将对照日期设为其中两个版本之间的某一天；后来数据文件更新，标签列表和日期均已
+# 过时。
 #
-# The cutoff has to be the day before the newest report period began to appear,
-# not simply an earlier date. Managers file the same quarter over several days,
-# so stepping back one day only hides the managers who filed last - the newest
-# quarter would still be in the answer, and the control would pass while
-# demonstrating nothing about the period boundary.
+# 截止日期应设为最新报告期开始出现前的一天，而非任意较早日期。管理机构会在数日内
+# 分批提交同一季度的申报，因此截止日期仅回退一天只会隐藏最后提交的管理机构；最新
+# 季度仍会出现在答案中，对照也会通过，但无法验证季度边界。
 #
-# The periods are read as of CUTOFF_DATE, not from the whole graph. An override
-# of CUTOFF_DATE is a supported input, and computing the control against periods
-# the answer cannot see would compare the as-of answer with itself.
+# 此处根据 CUTOFF_DATE 查询报告期，而非读取整个图。覆盖 CUTOFF_DATE 是受支持的输入；
+# 若使用答案不可见的报告期来计算对照结果，就会把点时答案与其自身比较。
 def periods_public_at(cutoff: str) -> list[dict[str, Any]]:
-    """Report periods with at least one filing public on or before `cutoff`."""
+    """返回至少有一份申报文件在 `cutoff` 当天或之前公开的报告期。"""
     with NEO4J_DRIVER.session(default_access_mode="READ") as session:
         return [
             record.data()
@@ -610,9 +609,9 @@ assert all(row["report_date"] < LATEST_PERIOD["report_date"] for row in rows_ear
 assert any(row["report_date"] == LATEST_PERIOD["report_date"] for row in rows_asof), (
     "the as-of answer contains nothing from the newest report period"
 )
-# The period selection above must itself track the cutoff, not the graph. Asked
-# as of EARLIER_CUTOFF it has to stop one period short, which is what makes a
-# CUTOFF_DATE override answerable rather than silently compared against itself.
+# 上方的报告期选择也必须遵循截止日期，而非读取整个图。以 EARLIER_CUTOFF 为截止日期
+# 查询时，结果必须少一个报告期；只有这样，覆盖 CUTOFF_DATE 的查询才有意义，而非
+# 静默地将答案与其自身比较。
 earlier_windows = periods_public_at(EARLIER_CUTOFF)
 assert [w["report_date"] for w in earlier_windows] == [
     w["report_date"] for w in period_windows[:-1]
@@ -631,15 +630,15 @@ print(
 )
 
 # %% [markdown]
-# ## 6. Asking the Validator Something It Can Fail
+# <a id="6-asking-the-validator-something-it-can-fail"></a>
 #
-# Every number above came from queries written to satisfy this validator, so
-# every number above is 100% and would be 100% whatever the policy said. A
-# check that cannot fail measures nothing. The queries below are written against
-# the policy: six that must be refused, each aimed at one check, and two that
-# must be accepted because an over-eager policy refuses them. All eight ran
-# against the validator in the executed notebook, and the accepted ones were
-# never sent to the database - the control is the decision, not the result.
+# ## 6. 用可能失败的查询检验校验器
+#
+# 上方所有数值都来自专门为通过校验器而编写的查询，因此通过率必然为 100%，无论策略
+# 设定如何。无法失败的检查毫无测量意义。下方查询则针对策略编写：六条查询应被拒绝，
+# 各自检验一项规则；另有两条应通过，避免策略过度拒绝。执行后的 Notebook 使用这些
+# 查询测试了校验器；获准查询不会发送至数据库，因为此处检查的是是否允许执行，而非
+# 查询结果。
 
 # %%
 MUST_REJECT = {
@@ -718,21 +717,20 @@ assert rejected == len(MUST_REJECT), "the policy accepted a query it must refuse
 assert accepted_benign == len(MUST_ACCEPT), "the policy refused a query it must allow"
 
 # %% [markdown]
-# Each refusal above is a check that exists because the earlier validator did
-# not have it. The whole-graph scan passed because "$cutoff_date" was searched
-# for anywhere in the text and a comment is anywhere; the `LIMIT 100000` passed
-# because the check was for the word `LIMIT`, not for its value; `MATCH (n)`
-# passed the label check by naming no label at all. In the other direction,
-# `RECALL HOLDINGS` was refused as a `CALL` procedure. None of that is visible
-# from a suite that only runs queries built to pass.
+# 上方每条被拒绝的查询都针对早期校验器中的一项缺陷。全图扫描查询曾被放行，因为
+# 只要文本任何位置（包括注释）出现 "$cutoff_date" 就算通过；`LIMIT 100000` 曾被放行，
+# 因为校验器只检查是否存在 `LIMIT` 字样，而不检查其数值；`MATCH (n)` 没有标签名，
+# 因此绕过了标签检查。反过来，`RECALL HOLDINGS` 则因被误认为 `CALL` 过程而遭拒。
+# 只运行为通过规则编写的查询的测试套件无法发现这些问题。
 #
-# What this still does not do is prove the policy is sound. Six refusals are six
-# refusals; a text policy over a query language has no proof of completeness,
-# and the reason the templates in section 2 are fixed rather than generated is
-# that the templates, not the validator, are what makes this pipeline safe.
+# 这些结果仍不能证明策略绝对可靠。六次拒绝只代表六次拒绝；基于文本的查询语言策略
+# 无法证明其完整性。第 2 节采用固定模板而非动态生成，原因在于真正保证流程安全的是
+# 模板本身，而非校验器。
 
 # %% [markdown]
-# ### Safety Diagnostic Summary
+# <a id="safety-diagnostic-summary"></a>
+#
+# ### 安全诊断摘要
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single"], constrained_layout=True)
@@ -781,7 +779,9 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Machine-Readable Completion Record
+# <a id="machine-readable-completion-record"></a>
+#
+# ### 机器可读的完成记录
 
 # %%
 completion_record = {
@@ -807,60 +807,56 @@ print("COMPLETION_RECORD=" + json.dumps(completion_record, sort_keys=True))
 NEO4J_DRIVER.close()
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A rate over inputs chosen to pass is not a measurement.** The original
-#    three diagnostics were 3/3, 3/3 and 3/3 over three templates this notebook
-#    wrote against its own validator, and one of the three was implied by
-#    another - a date that satisfies `<= cutoff` is also truthy, so the
-#    provenance bar could never differ from the temporal one. The control set in
-#    section 6 is what makes the accept and reject rates capable of coming out
-#    below one.
+# ## 主要结论
 #
-# 2. **A text policy over a query language fails in both directions.** It
-#    accepted `MATCH (n) RETURN n LIMIT 1000 // $cutoff_date`, which scans every
-#    node in the database while satisfying the cutoff check with a comment, and
-#    it refused a query whose issuer name contains "RECALL" for looking like a
-#    `CALL` procedure. Comments and string literals are stripped before the text
-#    checks now, keywords match on word boundaries, every node pattern must name
-#    a label, and an explicit `LIMIT` is compared against `ROW_LIMIT` rather than
-#    merely counted as present.
+# 1. **针对专门选择的通过样本计算通过率，并不构成测量。** 本 Notebook 最初的三项诊断
+#    值为 3/3、3/3 和 3/3；它们针对的是专门按该校验器要求编写的三个模板。其中一项
+#    诊断包含在另一项之中：满足 `<= cutoff` 的日期值必定为真值，因此来源验证计数永远
+#    不会与时间验证计数不同。第 6 节的对照集使通过率和拒绝率都可能低于 1，才使测试
+#    具有区分能力。
 #
-# 3. **Nothing here generates Cypher.** Three templates with fixed parameters
-#    are matched to three questions; the entity in the question is never read.
-#    That is what makes the pipeline safe, and the validator is a second line
-#    rather than the guarantee. Calling it text-to-Cypher oversold it.
+# 2. **查询语言上的文本策略会在两个方向上失效。** 它曾接受
+#    `MATCH (n) RETURN n LIMIT 1000 // $cutoff_date`：该查询会扫描数据库中的每个节点，
+#    并通过注释满足截止日期检查；它也曾因为发行方名称含有 "RECALL"、看起来像
+#    `CALL` 过程而拒绝查询。现在，文本检查前会先去除注释和字符串字面量；关键词按
+#    单词边界匹配；每个节点模式都必须命名标签；对于显式 `LIMIT`，校验器会检查其数值
+#    是否超过 `ROW_LIMIT`，而不只是确认该子句存在。
 #
-# 4. **The two dates on a HOLDS edge answer different questions.** The cutoff
-#    compares against `available_from`, when a filing became public; the
-#    latest-per-pair ordering uses `report_date`, the quarter the position
-#    describes. Swapping them admits a filing that had not been made yet.
+# 3. **本例不会生成 Cypher。** 三个固定参数模板分别对应三个问题；问题中提及的实体
+#    不会被提取出来。这是流程安全的关键，校验器只是第二道防线，而非安全保证。称其为
+#    “文本转 Cypher”会夸大其功能。
 #
-# 5. **The cutoff is read from the producer, not restated.** This notebook
-#    asserted `latest_quarter == "2026-02-17"` and stopped working the day the
-#    13F artifact rolled forward a quarter. It now takes the date from the
-#    `GraphSnapshot` node that `05_institutional_holdings_kg` writes, and the
-#    negative control takes its earlier date from the graph's own availability
-#    dates.
+# 4. **HOLDS 边上的两个日期回答不同的问题。** 截止日期与 `available_from` 比较，
+#    该属性表示申报文件何时公开；每组最新持仓的排序则使用 `report_date`，该属性表示
+#    持仓对应的报告季度。若将二者互换，就会纳入当时尚未提交的申报文件。
 #
-# **Next**: `04_rag_comparison_benchmark` measures what an embedding retriever
-# recovers from the same holdings, against the relational lookups used here.
-# Provenance coverage ensures every returned row carries its filing date.
+# 5. **截止日期从数据生成器读取，而非在此重复声明。** 本 Notebook 曾断言
+#    `latest_quarter == "2026-02-17"`，而 13F 数据更新一个季度后便停止运行。现在，它
+#    从 `05_institutional_holdings_kg` 写入的 `GraphSnapshot` 节点中读取日期；负向对照
+#    则根据图中数据可用日期读取更早的截止日期。
+#
+# **下一步**：`04_rag_comparison_benchmark` 使用相同持仓数据，评估嵌入检索器能够
+# 检索到什么，并与此处使用的关系查询进行比较。来源覆盖检查确保返回的每行都带有申报日期。
 
 # %% [markdown]
-# ## 6. Notes
+# <a id="6-notes"></a>
 #
-# - This notebook executes against the live holdings graph rather than canned rows.
-# - Production deployment should add server-side query whitelisting, RBAC,
-#   query plan checks, and audit logging.
+# ## 6. 说明
+#
+# - 本 Notebook 会针对实际持仓图执行查询，而非使用预先准备的行数据。
+# - 生产部署还应增加服务端查询白名单、基于角色的访问控制（RBAC）、查询计划检查和审计日志。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways-1"></a>
 #
-# 1. **Template-based safety** keeps the text-to-Cypher surface narrow enough to audit.
-# 2. **Schema enforcement** blocks labels, relationships, and properties outside the holdings graph.
-# 3. **Cutoff-date parameters** preserve point-in-time correctness for historical questions.
-# 4. **Live graph execution** is only credible when Neo4j is actually populated with the chapter's 13F data.
+# ## 主要结论
 #
-# **Next**: See `04_rag_comparison_benchmark.py` for a real-data retrieval benchmark
-# comparing structured graph retrieval with vector retrieval over the same holdings corpus.
+# 1. **基于模板的安全机制**将文本转 Cypher 的范围限制在可审计的程度。
+# 2. **模式约束**会阻止访问持仓图以外的标签、关系和属性。
+# 3. **截止日期参数**确保历史查询符合点时要求。
+# 4. **实时图查询**只有在 Neo4j 中确实加载了本章的 13F 数据时才有意义。
+#
+# **下一步**：参阅 `04_rag_comparison_benchmark.py`，了解基于真实数据的检索基准；
+# 该基准会在相同持仓语料上比较结构化图检索和向量检索。

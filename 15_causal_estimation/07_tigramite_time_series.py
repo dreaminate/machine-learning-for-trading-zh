@@ -14,60 +14,68 @@
 # ---
 
 # %% [markdown]
-# # Time Series Causal Discovery with PCMCI
+# <a id="time-series-causal-discovery-with-pcmci"></a>
 #
-# **Chapter 15: Causal Machine Learning**
-# **Docker image**: `ml4t`
-# **Section Reference**: See Section 15.6 for PCMCI theory and ADIA Lab insights
+# # 使用 PCMCI 发现时间序列因果关系
 #
-# ## Purpose
-# This notebook demonstrates **causal discovery** - learning the causal structure
-# from time series data without specifying a DAG a priori. We compare PCMCI with
-# traditional Granger causality and show how to discover lead-lag relationships
-# in multi-asset financial time series.
+# **第 15 章：因果机器学习**
+# **Docker 镜像**：`ml4t`
+# **章节参考**：PCMCI 理论和 ADIA Lab 的研究见第 15.6 节。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - LO1: Apply PCMCI algorithm for time series causal discovery
-# - LO2: Compare Granger causality limitations with PCMCI advantages
-# - LO3: Interpret discovered causal graphs with time lags
-# - LO4: Assess edge stability via bootstrap analysis
+# <a id="purpose"></a>
 #
-# ## Methodology Reference
-# Runge et al. (2019) "Detecting and quantifying causal associations in large
-# nonlinear time series datasets" Science Advances
+# ## 目的
+# 本 notebook 展示**因果发现**：不预先指定 DAG，而是从时间序列数据中学习因果结构。我们将 PCMCI 与传统 Granger 因果检验进行比较，并展示如何在多资产金融时间序列中发现领先-滞后关系。
 #
-# ## Key Concepts
-# 1. **Causal discovery**: Infer DAG from data (vs specifying it)
-# 2. **PCMCI algorithm**: PC skeleton + Momentary Conditional Independence
-# 3. **Time lags**: Causal relationships can have delays
-# 4. **Stability analysis**: Bootstrap to assess edge reliability
+# <a id="learning-objectives"></a>
 #
-# **Prerequisites**: [`01_library_overview`](01_library_overview.ipynb) for library context;
-# ETF OHLCV data from Ch2 data pipeline
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - LO1：应用 PCMCI 算法发现时间序列中的因果关系。
+# - LO2：比较 Granger 因果检验的局限与 PCMCI 的优势。
+# - LO3：解读带时间滞后的因果图。
+# - LO4：通过 bootstrap 分析评估边的稳定性。
+#
+# <a id="methodology-reference"></a>
+#
+# ## 方法参考
+# Runge 等（2019），“Detecting and quantifying causal associations in large
+# nonlinear time series datasets”，发表于 Science Advances。
+#
+# <a id="key-concepts"></a>
+#
+# ## 关键概念
+# 1. **因果发现**：从数据中推断 DAG，而非预先指定 DAG。
+# 2. **PCMCI 算法**：PC 骨架 + 瞬时条件独立性检验。
+# 3. **时间滞后**：因果关系可能存在延迟。
+# 4. **稳定性分析**：通过 bootstrap 评估边的可靠性。
+#
+# **预备条件**：通过 [`01_library_overview`](01_library_overview.ipynb) 了解相关软件库；准备第 2 章数据流程生成的 ETF OHLCV 数据。
 
 # %% [markdown]
-# ## Important Methodological Notes
+# <a id="important-methodological-notes"></a>
 #
-# ### Multiple Testing Correction
+# ## 重要方法说明
 #
-# PCMCI separates two statistical decisions. `pc_alpha` regularizes parent
-# selection in PC1; it is not a multiple-testing correction for the final MCI
-# tests. This notebook lets Tigramite select `pc_alpha` and applies its explicit
-# Benjamini-Hochberg false-discovery-rate correction to the MCI p-values.
+# <a id="multiple-testing-correction"></a>
 #
-# ### Lag Selection
+# ### 多重检验校正
 #
-# `MAX_LAG` defines which delayed causal effects can be discovered. We predeclare
-# a five-trading-day horizon based on the weekly financial response window. The
-# ACF is descriptive evidence about serial dependence, not a rule for excluding
-# cross-variable causal delays.
+# PCMCI 将两种统计决策分开处理。`pc_alpha` 用于正则化 PC1 中的父节点选择，并不是对最终 MCI 检验进行的多重检验校正。本 notebook 让 Tigramite 选择 `pc_alpha`，并对 MCI 的 p 值明确应用 Benjamini-Hochberg 错误发现率校正。
+#
+# <a id="lag-selection"></a>
+#
+# ### 滞后阶数选择
+#
+# `MAX_LAG` 决定可以发现哪些延迟因果效应。根据金融市场每周响应窗口，我们预先设定五个交易日的范围。ACF 是描述序列相关性的证据，并不是排除变量间因果滞后的规则。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Time Series Causal Discovery with PCMCI - discover lead-lag causal relationships in financial time series."""
+"""使用 PCMCI 发现时间序列因果关系：在金融时间序列中识别领先-滞后因果关系。"""
 
 from collections import defaultdict
 
@@ -86,9 +94,9 @@ ALPHA_LEVEL = 0.05
 N_BOOTSTRAP = 100
 N_SAMPLES = 500
 SEED = 42
-BLOCK_SIZE = 20  # Block size for bootstrap (preserves autocorrelation)
-STABILITY_THRESHOLD = 0.5  # Edge must appear in at least this share of bootstraps
-# The pairwise comparison tests lag orders 1..GRANGER_MAX_LAG for each pair.
+BLOCK_SIZE = 20  # Bootstrap 的区块长度（保留自相关）
+STABILITY_THRESHOLD = 0.5  # 边至少要在这么多比例的 bootstrap 重采样中出现
+# 成对比较会针对每一对变量检验从 1 到 GRANGER_MAX_LAG 的滞后阶数。
 GRANGER_MAX_LAG = 3
 
 set_global_seeds(SEED)
@@ -96,7 +104,7 @@ apply_ml4t_style()
 plt.rcParams["axes.titleweight"] = "bold"
 
 # %%
-# Tigramite imports
+# 导入 Tigramite。
 import tigramite
 from tigramite import data_processing as pp
 from tigramite.independence_tests.parcorr import ParCorr
@@ -108,14 +116,15 @@ print(f"Tigramite version: {version}")
 print(f"Bootstrap replications: {N_BOOTSTRAP}")
 
 # %% [markdown]
-# ## 1. Load Multi-Asset Time Series
+# <a id="1-load-multi-asset-time-series"></a>
+#
+# ## 1. 加载多资产时间序列
 
 # %%
 import polars as pl
 
 # %% [markdown]
-# Real data only. A load failure is a fatal error here, so neither CI nor a fresh reader
-# environment without `ML4T_DATA_PATH` can publish synthetic numbers under a real heading.
+# 仅使用真实数据。此处加载失败即为致命错误，因此 CI 或缺少 `ML4T_DATA_PATH` 的新读者环境都不能在真实数据标题下发布合成数值。
 
 # %%
 etf_tickers = ["SPY", "IEF", "GLD"]
@@ -142,17 +151,17 @@ var_names = list(returns.columns)
 print(f"Loaded returns: {returns.shape}, {var_names}")
 
 # %% [markdown]
-# ## 2. Inspect Serial Dependence Within the Causal Horizon
+# <a id="2-inspect-serial-dependence-within-the-causal-horizon"></a>
 #
-# The search horizon remains the predeclared five trading days. A rapid decline
-# in each series' own autocorrelation does not rule out a delayed effect from a
-# different series, so the ACF does not overwrite `MAX_LAG`.
+# ## 2. 检查因果范围内的序列相关性
+#
+# 搜索范围仍为预先声明的五个交易日。即使某条序列自身的自相关快速下降，也不能排除其他序列产生延迟效应，因此 ACF 不会覆盖 `MAX_LAG`。
 
 # %%
 
 
 def compute_acf(series, max_lag=20):
-    """Compute autocorrelation function up to max_lag."""
+    """计算直到 max_lag 阶的自相关函数。"""
     acf_values = []
     series = np.asarray(series)
     for lag in range(max_lag + 1):
@@ -166,13 +175,13 @@ def compute_acf(series, max_lag=20):
 
 print("\n=== SERIAL-DEPENDENCE DIAGNOSTIC ===\n")
 
-# Compute ACF for each variable
+# 为每个变量计算 ACF。
 acf_results = {}
 for var in var_names:
     acf = compute_acf(returns[var].values, max_lag=10)
     acf_results[var] = acf
 
-    # Find lag where ACF drops below 0.1
+# 查找 ACF 降至 0.1 以下时对应的滞后阶数。
     decay_lag = next((i for i, a in enumerate(acf) if abs(a) < 0.1), 10)
     print(f"{var}: ACF decays to <0.1 at lag {decay_lag}")
 
@@ -180,9 +189,7 @@ print(f"\nPredeclared causal horizon: MAX_LAG = {MAX_LAG} trading days")
 print("The ACF describes own-series persistence; it does not select the causal horizon.")
 
 # %% [markdown]
-# The chart shows that daily returns have limited own-series persistence. PCMCI
-# still tests the full weekly horizon because cross-series effects can arrive
-# after a series' own ACF has decayed.
+# 图表显示日收益率的自身序列持续性有限。PCMCI 仍会检验完整的一周范围，因为跨序列效应可能在某条序列自身的 ACF 衰减后才出现。
 
 # %%
 _lags = np.arange(len(next(iter(acf_results.values()))))
@@ -210,10 +217,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Prepare Data for Tigramite
+# <a id="3-prepare-data-for-tigramite"></a>
+#
+# ## 3. 为 Tigramite 准备数据
 
 # %%
-# Convert to Tigramite format
+# 转换为 Tigramite 格式。
 data_array = returns.values
 dataframe = pp.DataFrame(data_array, var_names=var_names)
 
@@ -225,14 +234,14 @@ print(f"Tigramite dataframe shape: {shape}")
 print(f"Variable names: {dataframe.var_names}")
 
 # %% [markdown]
-# ## 4. PCMCI with Explicit False-Discovery-Rate Control
+# <a id="4-pcmci-with-explicit-false-discovery-rate-control"></a>
 #
-# `pc_alpha=None` asks Tigramite to select the PC1 regularization parameter.
-# `fdr_method="fdr_bh"` then adjusts the final MCI p-values across the tested
-# links. The returned `p_matrix` therefore contains BH-adjusted p-values.
+# ## 4. 使用 PCMCI 并明确控制错误发现率
+#
+# `pc_alpha=None` 会让 Tigramite 选择 PC1 正则化参数。随后，`fdr_method="fdr_bh"` 会对已检验连边的最终 MCI p 值进行校正。因此返回的 `p_matrix` 中包含 BH 校正后的 p 值。
 
 # %%
-# Initialize PCMCI with partial correlation test
+# 使用偏相关检验初始化 PCMCI。
 parcorr = ParCorr(significance="analytic")
 pcmci = PCMCI(dataframe=dataframe, cond_ind_test=parcorr, verbosity=1)
 
@@ -251,9 +260,11 @@ results = pcmci.run_pcmci(
 print("\nPCMCI completed!")
 
 # %% [markdown]
-# ## 5. Interpret Discovered Causal Graph
+# <a id="5-interpret-discovered-causal-graph"></a>
 #
-# We threshold Tigramite's BH-adjusted MCI p-values at `ALPHA_LEVEL`.
+# ## 5. 解读发现的因果图
+#
+# 我们使用 `ALPHA_LEVEL` 对 Tigramite 经 BH 校正的 MCI p 值进行阈值筛选。
 
 # %%
 p_matrix = results["p_matrix"]
@@ -265,10 +276,10 @@ print("=" * 60)
 significant_links = []
 n_vars = len(var_names)
 
-# Tigramite matrix indexing: p_matrix[source, target, lag]
-# p_matrix[i, j, tau] tests: does source i at lag tau cause target j?
-for i in range(n_vars):  # source variable
-    for j in range(n_vars):  # target variable
+# Tigramite 矩阵索引：p_matrix[source, target, lag]
+# p_matrix[i, j, tau] 检验：滞后 tau 时刻的 source i 是否导致 target j？
+for i in range(n_vars):  # 源变量
+    for j in range(n_vars):  # 目标变量
         for tau in range(1, MAX_LAG + 1):
             if p_matrix[i, j, tau] < ALPHA_LEVEL:
                 val = results["val_matrix"][i, j, tau]
@@ -291,35 +302,23 @@ else:
     print(f"\nTotal significant links: {len(significant_links)}")
 
 # %% [markdown]
-# ## 6. Bootstrap Stability Analysis
+# <a id="6-bootstrap-stability-analysis"></a>
 #
-# Discovered edges may be unstable. We use block bootstrap to assess which
-# edges are consistently found across resamples. This is essential for
-# robustness in financial applications.
+# ## 6. Bootstrap 稳定性分析
+#
+# 发现的边可能不稳定。我们使用区块 bootstrap，评估哪些边能在重复抽样中持续被发现。这对金融应用中的稳健性至关重要。
 
 
 # %%
-LAG_CONTEXT = 2 * MAX_LAG  # tigramite's per-dataset cut; see the docstring below
+LAG_CONTEXT = 2 * MAX_LAG  # tigramite 对每个数据集执行的截断；见下方 docstring。
 
 
 def block_bootstrap_blocks(values, block_size, rng, context=LAG_CONTEXT):
-    """Draw blocks with replacement, stacked as separate datasets with lag context.
+    """有放回地抽取区块，并附带滞后上下文，将各区块作为独立数据集堆叠。
 
-    The blocks are returned as an array of shape (blocks, context + block_size, variables)
-    rather than concatenated into one series. Concatenating them would put the last row of
-    one block next to the first row of another, and every lagged test PCMCI runs would then
-    read that adjacency as time: with a block of twenty and a maximum lag of five, a quarter
-    of the lagged pairs at each seam join rows that are not consecutive. Those pairs carry no
-    dependence, so the contamination biases every edge toward the null - the same direction
-    as the conclusion the chart is used to draw. Passed as separate datasets to
-    `analysis_mode="multiple"`, tigramite pools the blocks without ever forming a pair across
-    two of them.
+    返回的区块是形状为 (blocks, context + block_size, variables) 的数组，而不是拼接成一个序列。若将区块拼接在一起，一个区块的最后一行就会紧挨着另一个区块的第一行，PCMCI 运行的每个滞后检验都会把这种相邻关系当成时间相邻：区块长度为 20、最大滞后为 5 时，每个接缝处四分之一的滞后样本对会连接并不连续的行。这些样本对并不具有依赖关系，因此这种污染会将每条边的估计都推向零假设方向——也就是图表所要支持的结论方向。作为独立数据集传入 `analysis_mode="multiple"` 后，tigramite 会汇总各区块，但不会跨区块构造样本对。
 
-    Each dataset carries `context` rows of real history before its block. Without them
-    tigramite's `2 * tau_max` cut takes the first ten rows of every twenty-row block at the
-    defaults here, half of it, and the resample runs on 250 usable observations against the
-    490 of the fit whose stability it is measuring - which also reads as instability on the
-    chart.
+    每个数据集在区块之前都带有 `context` 行真实历史数据。若不提供这些数据，按此处默认值，tigramite 的 `2 * tau_max` 截断会删去每个 20 行区块开头的 10 行，也就是一半数据；重采样后只剩 250 个可用观测，而被评估稳定性的原始拟合使用了 490 个观测，这也会在图表中表现为不稳定。
     """
     n = len(values)
     n_blocks = n // block_size
@@ -354,7 +353,7 @@ for b in range(N_BOOTSTRAP):
         print(f"  Completed {b + 1}/{N_BOOTSTRAP} bootstraps...")
 
 # %%
-# Report edge stability
+# 报告边的稳定性。
 edge_stability = {edge: count / N_BOOTSTRAP for edge, count in edge_counts.items()}
 
 print(f"\n--- Edge Stability (threshold: {STABILITY_THRESHOLD:.0%}) ---\n")
@@ -369,11 +368,7 @@ for edge, stability in sorted(edge_stability.items(), key=lambda x: -x[1]):
 print(f"\nTotal edges: {len(edge_stability)}, Stable: {len(stable_edges)}")
 
 # %% [markdown]
-# The stability chart is what turns a single PCMCI fit into a statement about the sample.
-# Each bar is the share of block-bootstrap resamples that recovered that edge, and the dashed
-# line is the threshold `STABILITY_THRESHOLD` sets. An edge the point estimate found but the
-# resamples rarely recover is a property of this particular sample; an edge recovered in most
-# of them survived being asked the question again.
+# 稳定性图将单次 PCMCI 拟合结果转化为对样本的判断。每根柱表示在区块 bootstrap 重采样中重新发现该边的比例，虚线表示 `STABILITY_THRESHOLD` 所设定的阈值。点估计发现、但重采样很少重新发现的边，反映的是这个特定样本的性质；若大多数重采样都能发现该边，说明再次检验时它仍然存在。
 
 # %%
 if edge_stability:
@@ -413,9 +408,11 @@ else:
     print("No edges recovered in any bootstrap resample - the null is unanimous.")
 
 # %% [markdown]
-# ## 7. Balanced Interpretation of Null Results
+# <a id="7-balanced-interpretation-of-null-results"></a>
 #
-# If no significant lagged links are found, this does NOT prove market efficiency.
+# ## 7. 平衡解读零结果
+#
+# 没有发现显著的滞后连边，并不能证明市场有效。
 
 # %%
 print("\n" + "=" * 60)
@@ -442,22 +439,23 @@ else:
     print("Unstable edges are weak evidence and should not drive trading decisions.")
 
 # %% [markdown]
-# ## 8. Comparison with Granger Causality
+# <a id="8-comparison-with-granger-causality"></a>
 #
-# **Granger causality limitations**:
-# 1. Pairwise only - ignores multivariate confounding
-# 2. Assumes linearity
-# 3. Sensitive to lag selection
-# 4. Can find spurious relationships due to common causes
+# ## 8. 与 Granger 因果检验比较
 #
-# **PCMCI advantages**:
-# 1. Multivariate - conditions on all other variables
-# 2. Conditions on selected observed parents under causal-sufficiency assumptions
-# 3. Tests at multiple lags simultaneously
-# 4. Explicit FDR control for the multivariate MCI tests
+# **Granger 因果检验的局限**：
+# 1. 仅检验成对关系，忽略多变量混杂。
+# 2. 假设关系是线性的。
+# 3. 对滞后阶数选择敏感。
+# 4. 共同原因可能导致检出伪关系。
 #
-# PCMCI can reduce bias from observed common drivers included in the panel. It
-# cannot eliminate hidden confounding, so discovered links remain hypotheses.
+# **PCMCI 的优势**：
+# 1. 多变量分析，可对其他所有变量进行条件化。
+# 2. 在因果充分性假设下，对筛选出的可观测父节点进行条件化。
+# 3. 同时检验多个滞后阶数。
+# 4. 对多变量 MCI 检验明确控制 FDR。
+#
+# PCMCI 可以减少由面板中已观测共同驱动因素导致的偏差，但不能消除隐藏混杂，因此发现的连边仍是假设，而非定论。
 
 # %%
 from scipy import stats as sp_stats
@@ -467,19 +465,19 @@ from statsmodels.stats.multitest import multipletests
 
 
 def simple_granger_test(X, Y, max_lag=5):
-    """Pairwise Granger F test of X on Y at each lag order, with its p-value."""
+    """对每个滞后阶数执行 X 对 Y 的成对 Granger F 检验，并返回相应 p 值。"""
     n = len(X)
     results = []
 
     for lag in range(1, max_lag + 1):
-        # Restricted model: Y_t ~ Y_{t-1}, ..., Y_{t-lag}
+        # 受限模型：Y_t ~ Y_{t-1}, ..., Y_{t-lag}
         Y_lags = np.column_stack([Y[lag - i - 1 : n - i - 1] for i in range(lag)])
         Y_target = Y[lag:]
 
         model_r = LinearRegression().fit(Y_lags, Y_target)
         mse_r = mean_squared_error(Y_target, model_r.predict(Y_lags))
 
-        # Unrestricted model: Y_t ~ Y_{t-1}, ..., Y_{t-lag}, X_{t-1}, ..., X_{t-lag}
+        # 非受限模型：Y_t ~ Y_{t-1}, ..., Y_{t-lag}, X_{t-1}, ..., X_{t-lag}
         X_lags = np.column_stack([X[lag - i - 1 : n - i - 1] for i in range(lag)])
         XY_lags = np.column_stack([Y_lags, X_lags])
 
@@ -501,11 +499,7 @@ def simple_granger_test(X, Y, max_lag=5):
 
 
 # %% [markdown]
-# Every pair and every lag order is a separate test, so the comparison is only fair if the
-# Granger side is corrected the way the PCMCI side is. The F statistics below carry their own
-# p-values, and Benjamini-Hochberg is applied across the whole set at once. Reporting the
-# largest F over the lag orders without a correction is the lag-selection sensitivity this
-# section lists as a Granger weakness, performed rather than described.
+# 每一对变量和每一个滞后阶数都是一项独立检验，因此只有对 Granger 检验也像 PCMCI 一样进行校正，比较才公平。下方的 F 统计量各自带有 p 值，并对整个检验集合统一应用 Benjamini-Hochberg 校正。不经校正便报告各滞后阶数中最大的 F 统计量，正是本节所列的 Granger 滞后选择敏感性问题；这里实际演示了这一点。
 
 # %%
 print("\n" + "=" * 60)
@@ -538,7 +532,9 @@ if granger_rows:
     )
 
 # %% [markdown]
-# ## 9. Results Summary
+# <a id="9-results-summary"></a>
+#
+# ## 9. 结果总结
 
 # %%
 print("\n" + "=" * 60)
@@ -568,25 +564,27 @@ for key, value in results_summary.items():
         print(f"{key}: {value}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# ### What the Evidence Supports
+# ## 主要结论
 #
-# 1. **Explicit Multiplicity Control**: Let Tigramite tune `pc_alpha` for parent
-#    selection, then use BH-FDR-adjusted MCI p-values for discovery.
+# <a id="what-the-evidence-supports"></a>
 #
-# 2. **Predeclared Causal Horizon**: Test five trading days based on the weekly
-#    response window; use the ACF only to describe serial dependence.
+# ### 证据支持什么
 #
-# 3. **Bootstrap Stability**: an edge recovered in a majority of block-bootstrap resamples
-#    is the one worth reporting; `STABILITY_THRESHOLD` sets where the majority starts.
+# 1. **明确控制多重检验**：让 Tigramite 为父节点选择调节 `pc_alpha`，再使用经 BH-FDR 校正的 MCI p 值进行发现。
 #
-# 4. **Balanced Interpretation**: Null results have multiple possible explanations,
-#    not just "market efficiency".
+# 2. **预先设定因果范围**：根据每周响应窗口检验五个交易日；ACF 仅用于描述序列相关性。
 #
-# ### Practical Interpretation
+# 3. **Bootstrap 稳定性**：值得报告的是在多数区块 bootstrap 重采样中重新发现的边；`STABILITY_THRESHOLD` 决定“多数”的起点。
 #
-# - Granger tests pairs, while PCMCI conditions on selected variables from the panel.
-# - Bootstrap stability separates recurring edges from sample-specific discoveries.
-# - Discovered structure is statistical evidence, not proof of causality.
-# - A null result is compatible with low power, aggregation, nonlinearity, or regime change.
+# 4. **平衡解读**：零结果可能有多种解释，而不只是“市场有效”。
+#
+# <a id="practical-interpretation"></a>
+#
+# ### 实际解读
+#
+# - Granger 检验成对关系，PCMCI 则对面板中筛选出的变量进行条件化。
+# - Bootstrap 稳定性可区分反复出现的边与样本特有的发现。
+# - 发现的结构是统计证据，不是因果关系的证明。
+# - 零结果可能源于检验功效不足、数据聚合、非线性或市场状态变化。

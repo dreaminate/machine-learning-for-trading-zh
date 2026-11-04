@@ -1,19 +1,10 @@
-"""A prediction set that covers a fraction of the cross-section is dropped from the pool.
+"""仅覆盖横截面部分样本的预测集会从候选池中剔除。
 
-Selection already refuses one class of unrankable result - `degenerate_prediction_sql`
-drops a set whose fold shrank every coefficient to zero, because a pooled IC over the
-surviving folds is not a model result. A set that scored two thirds of the symbols is the
-same kind of thing: it competes against families scored on the whole universe, and the
-leaderboard then compares two experiments.
+选择逻辑已经会拒绝一类无法排名的结果：`degenerate_prediction_sql` 会剔除某个 fold 中所有系数都降为零的预测集，因为基于剩余 folds 汇总得到的 IC 不代表模型结果。只给三分之二的 symbol 打分也属于同类情况：它会与覆盖整个 universe 的模型族竞争，排行榜最终比较的是两种不同的实验。
 
-The measurement is charged against what the feature panels offered, so a family that
-delivered everything it was handed is never refused for a shortfall it inherited. That
-distinction is what the two fixtures below differ in.
+覆盖率的分母按特征面板提供的内容计算，因此，某个模型族若完整交付了分配给它的数据，就不会因继承而来的缺口被拒绝。下面两个 fixture 的区别就在于此。
 
-These tests used to run against `load_backtest_predictions`, which applied the same rule at
-load time and had no caller anywhere in the repository, so they proved a property of code
-nothing ran. They now exercise `undercovered_prediction_members`, which
-`prediction_members_in_force` calls to build the candidate pool.
+这些测试过去会检查 `load_backtest_predictions`：它在加载时应用同一规则，但仓库中没有任何调用方，因此测试只证明了一段从未运行过的代码的性质。现在它们检查 `undercovered_prediction_members`；`prediction_members_in_force` 会调用该函数来构建候选池。
 """
 
 from __future__ import annotations
@@ -83,7 +74,7 @@ def case_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def wide_panel(case_dir: Path) -> Path:
-    """Features for the whole universe, so a narrow result lost rows it was handed."""
+    """覆盖整个 universe 的特征，因此范围较窄的结果丢失了分配给它的行。"""
     features = case_dir / "features"
     features.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(
@@ -117,10 +108,9 @@ def test_the_reason_names_the_entity_that_was_never_scored(wide_panel):
 
 
 def test_a_shortfall_the_feature_panel_caused_withholds_nothing(case_dir):
-    """Same two prediction sets, but the panel only ever offered AAA and BBB.
+    """仍是相同的两个预测集，但面板始终只提供 AAA 和 BBB。
 
-    `deep_learning` is then complete on what it was handed and `gbm`'s third symbol is
-    surplus, so a gate charged against the label would refuse the wrong result.
+    此时，`deep_learning` 已完整覆盖分配给它的样本，而 `gbm` 的第三个 symbol 属于额外数据；因此，若门槛按标签面板计量，就会拒绝错误的结果。
     """
     features = case_dir / "features"
     features.mkdir(parents=True, exist_ok=True)
@@ -132,7 +122,7 @@ def test_a_shortfall_the_feature_panel_caused_withholds_nothing(case_dir):
 
 
 def test_a_set_whose_coverage_cannot_be_evaluated_is_withheld_not_admitted(wide_panel):
-    """A check that cannot run must not read as a pass - the module's own rule."""
+    """检查无法运行时不得被视为通过，这是本模块自身的规则。"""
     bad = wide_panel / "run_log" / "predictions" / "narrow" / "predictions.parquet"
     pl.read_parquet(bad).drop("y_score").write_parquet(bad)
 
@@ -142,18 +132,12 @@ def test_a_set_whose_coverage_cannot_be_evaluated_is_withheld_not_admitted(wide_
 
 
 def test_a_key_only_the_financial_panel_offers_is_still_achievable(case_dir):
-    """The denominator is the financial panel, because that is the side the join keeps.
+    """分母使用 financial 面板，因为连接操作会保留这一侧。
 
-    `load_modeling_dataset` LEFT-joins the model-based panel onto financial
-    (`utils/modeling.py:969` and `:987`) and only then inner-joins labels, so a key present
-    in `financial` and absent from `model_based` survives into the design matrix carrying
-    nulls in the model-based columns. Every family has a missing-value policy for those -
-    gbm passes them through, linear medians, the sequence families mean-fill - so the row is
-    handed to the model rather than dropped, and a family that never scores it lost a key it
-    was given.
+    `load_modeling_dataset` 会将 model-based 面板 LEFT-join 到 financial 面板上
+    （见 `utils/modeling.py:969` 和 `:987`），然后才与标签做 inner-join。因此，存在于 `financial`、缺失于 `model_based` 的键仍会进入设计矩阵，而 model-based 列中对应的值为空。每个模型族都有缺失值处理策略：gbm 会原样传递，linear 使用中位数填充，序列模型族使用均值填充。因此，这一行会交给模型，而不是被删除；若某个模型族从未为它打分，就等于丢失了分配给它的键。
 
-    Intersecting the panels instead would make that key unachievable and report the family
-    whole. `CCC` here is exactly that key: `deep_learning` never scores it and reads 66.7%.
+    如果改为取两个面板的交集，该键就会变得不可达，并使该模型族看起来覆盖完整。这里的 `CCC` 正是这个键：`deep_learning` 从未为它打分，覆盖率因此只有 66.7%。
     """
     features = case_dir / "features"
     features.mkdir(parents=True, exist_ok=True)
@@ -170,11 +154,9 @@ def test_a_key_only_the_financial_panel_offers_is_still_achievable(case_dir):
 
 
 def test_a_model_based_panel_narrower_than_financial_does_not_shrink_the_denominator(case_dir):
-    """The same fixture read as a measurement rather than as an exclusion.
+    """对同一 fixture 做计量，而不是执行排除。
 
-    Pinning the count separately from the exclusion is what makes the previous test say
-    which rule produced it: an intersected denominator is 2 entities and a financial one is
-    3, and only the second charges `deep_learning` for `CCC`.
+    将计数与排除结果分别固定，才能说明上一项测试采用了哪条规则：按面板交集计算的分母包含 2 个实体，按 financial 面板计算的分母包含 3 个；只有后一种会把 `deep_learning` 未覆盖的 `CCC` 计入缺失。
     """
     from case_studies.utils.coverage import feature_panel_keys
 

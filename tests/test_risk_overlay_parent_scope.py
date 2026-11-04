@@ -1,9 +1,7 @@
-"""A risk overlay belongs to one allocation, not to every allocation of its prediction.
+"""risk overlay 属于一个 allocation，而非其 prediction 对应的所有 allocation。
 
-`etfs/16_risk_management` sweeps the top allocation *combinations* - a prediction appears once per
-allocator and `top_k` - and then reads the overlays back. Scoping that read on the prediction
-hash alone pulls in overlays sitting on combinations the sweep did not advance, and those rank
-beside the ones it did.
+`etfs/16_risk_management` 会遍历排名靠前的 allocation *组合*——每个 allocator 和 `top_k` 都会对应一个 prediction——然后读取 risk overlay。
+若仅按 prediction hash 限定读取范围，就会带入那些 sweep 未选中的组合上的 overlay，并将它们与已选中的组合并列排名。
 """
 
 from __future__ import annotations
@@ -50,7 +48,7 @@ def _registry(case_dir):
         db.execute("INSERT INTO training_runs VALUES ('t','gbm','cfg','fwd_ret_21d')")
         db.execute("INSERT INTO prediction_sets VALUES ('p','t','validation')")
         rows = [
-            # (hash, spec, stage, sharpe)
+            # （hash、spec、stage、sharpe）
             ("alloc_advanced", _spec("mean_variance", 20, None), "allocation", 1.0),
             ("alloc_other", _spec("equal_weight", 50, None), "allocation", 1.0),
             ("ovl_advanced", _spec("mean_variance", 20, "advanced_rule"), "risk_overlay", 1.2),
@@ -80,7 +78,7 @@ def test_scoping_on_the_allocation_parent_keeps_only_its_own_overlays(tmp_path) 
 
 
 def test_a_parent_matched_on_two_of_three_fields_is_not_a_match(tmp_path) -> None:
-    """Same prediction and allocator, different `top_k`: a different combination."""
+    """prediction 和 allocator 相同，但 `top_k` 不同：这就是不同组合。"""
     explorer = _registry(tmp_path / "case")
 
     assert explorer.risk_impact(parents=[("p", "mean_variance", 50)]).is_empty()

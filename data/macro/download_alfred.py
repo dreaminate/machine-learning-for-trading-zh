@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Materialize ALFRED initial-release market-state observations."""
+"""生成并保存 ALFRED 首次发布版本的市场状态观测。"""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _json_request(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def fetch_vintage_dates(series_id: str, api_key: str) -> list[str]:
-    """Return every ALFRED vintage date for a series."""
+    """返回某序列在 ALFRED 中的全部数据版本日期。"""
     dates: list[str] = []
     offset = 0
     while True:
@@ -62,7 +62,7 @@ def fetch_vintage_dates(series_id: str, api_key: str) -> list[str]:
 
 
 def fetch_initial_release_series(series_id: str, api_key: str) -> pl.DataFrame:
-    """Fetch the first value ALFRED recorded for each observation date."""
+    """获取 ALFRED 为每个观测日期记录的首个数值。"""
     vintage_dates = fetch_vintage_dates(series_id, api_key)
     if not vintage_dates:
         raise RuntimeError(f"ALFRED returned no vintage dates for {series_id}")
@@ -123,7 +123,7 @@ def build_aligned_panel(
     series_ids: list[str],
     derived: list[dict[str, str]],
 ) -> pl.DataFrame:
-    """Build a complete daily panel without backfilling before source coverage."""
+    """构建完整日频面板，不在来源数据覆盖范围之前回填。"""
     source_columns = [series_id.lower() for series_id in series_ids]
     wide = raw.pivot(
         on="series",

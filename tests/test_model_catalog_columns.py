@@ -1,18 +1,10 @@
-"""Every configuration catalog names the model it fits.
+"""每个配置目录都要说明其所拟合的模型。
 
-`model_class` was blank on every GBM and every TabM row of every published catalog, in
-every case study: 0 of 25 LightGBM presets and 0 of 4 TabM presets declared it, against
-11 of 11 for ridge. `CATALOG_COLUMNS` asks for the column, so a notebook rendering the
-catalog printed an empty field to the reader.
+所有案例研究发布的配置目录中，每个 GBM 和 TabM 行的 `model_class` 都为空：25 个 LightGBM 预设中有 0 个、4 个 TabM 预设中有 0 个声明该字段，而 ridge 为 11 个中声明了 11 个。`CATALOG_COLUMNS` 包含该列，因此笔记本渲染目录时，读者看到的是空字段。
 
-The value each preset declares is the string the run records as
-`computation.model.class`, read off the runner rather than repeated here, so the catalog
-and the registry name the same object and a change to what a runner records fails until
-the presets follow it.
+每个预设声明的值，就是运行登记在 `computation.model.class` 中的字符串。该值从运行器中读取，而非在此重复填写，因此目录和注册表会指向同一个对象；若运行器登记的值发生变化，而预设尚未同步，本测试就会失败。
 
-These live apart from `test_research_configs.py` because they import
-`case_studies.utils.gbm` and `case_studies.utils.tabular_dl` for those constants, and both
-reach torch and lightgbm at module scope. That file runs in `test-unit`, which has neither.
+这些测试与 `test_research_configs.py` 分开，因为它们需要从 `case_studies.utils.gbm` 和 `case_studies.utils.tabular_dl` 导入常量，而这两个模块都会在模块级导入 torch 和 lightgbm。该文件则运行于不包含这两个依赖的 `test-unit` 作业。
 """
 
 from __future__ import annotations
@@ -42,13 +34,9 @@ _TABULAR_DL_CASE_STUDIES = tuple(
 
 @pytest.mark.parametrize("case_study", _GBM_CASE_STUDIES)
 def test_every_gbm_configuration_names_the_model_the_run_records(case_study: str) -> None:
-    """The catalog and the registry must name the same object.
+    """目录与注册表必须为同一个对象使用相同名称。
 
-    `model_class` was blank on every GBM row in every case study, so a published configuration
-    table printed an empty column while `computation.model.class` recorded
-    ``lightgbm.Booster`` for the run that table describes. Reading the constant off the runner
-    rather than repeating the string here is what makes this couple: a change to what the
-    runner records fails this until the presets follow it.
+    所有案例研究中的 GBM 行，其 `model_class` 都为空。因此，发布的配置表中该列为空，而它描述的运行却在 `computation.model.class` 中登记了 ``lightgbm.Booster``。从运行器中读取常量而非在此重复填写字符串，才会让两者保持关联：若运行器记录的值改变，而预设尚未同步，本测试就会失败。
     """
     from case_studies.utils.gbm import GBM_MODEL_CLASS
 
@@ -67,13 +55,9 @@ def test_every_tabm_configuration_names_the_model_the_run_records(case_study: st
 
 
 def test_the_tabular_dl_family_fits_two_models_and_the_catalog_separates_them() -> None:
-    """`model_class` carries a real distinction inside `tabular_dl`, which is why declaring it
-    is the fix and dropping the column is not.
+    """`model_class` 在 `tabular_dl` 内区分了真实的模型差异，因此正确做法是声明该字段，而非删除该列。
 
-    `tabpfn` is a preset in the same family fitted by a different model - `_run_tabpfn_fold`
-    builds a `TabPFNRegressor`, and `_resolve_tabm_config` refuses it on the canonical path
-    precisely because it is not TabM. No training menu declares it today, so a blank column
-    hid a difference nothing else in the catalog shows.
+    `tabpfn` 是同一家族中使用另一种模型拟合的预设：`_run_tabpfn_fold` 会构建 `TabPFNRegressor`，而 `_resolve_tabm_config` 会在标准路径拒绝它，正是因为它并非 TabM。目前没有训练菜单声明该预设，因此空列掩盖了配置目录中其他位置都未体现的差异。
     """
     from case_studies.utils.tabular_dl import TABM_MODEL_CLASS, TABPFN_MODEL_CLASS
 
@@ -88,18 +72,11 @@ def test_the_tabular_dl_family_fits_two_models_and_the_catalog_separates_them() 
 
 
 def test_declaring_the_model_class_moves_no_training_identity() -> None:
-    """A catalog column is a statement to the reader, not a declaration of what was fitted.
+    """目录中的列是面向读者的说明，不是拟合内容的声明。
 
-    `computation` is hashed whole, so a key that reached it would reprice every registered GBM
-    and TabM row in every registry - 268 and 54 runs across the fleet. Both runners read a
-    fixed set of fields off the preset, and `model_class` is on neither list, so the 268 and
-    the 54 keep their identities.
+    `computation` 会整体参与哈希，因此若将键加入其中，就会改变所有注册表中的已登记 GBM 和 TabM 行的身份，全域共涉及 268 次和 54 次运行。两个运行器都只会从预设读取固定字段，而 `model_class` 不在任一字段列表中，因此这 268 和 54 次运行的身份保持不变。
 
-    The failure mode this pins is the placement, not the value. Everything under a preset's
-    `params` reaches the estimator - `gbm.py` takes `dict(config["params"])` straight to
-    `lgb.train`, and `tabular_dl.py` spreads it into `computation.model.params` - so
-    `model_class` declared one level lower would both change the identity and be handed to
-    LightGBM as an unknown parameter.
+    本测试固定的是字段位置，而非字段值。预设中 `params` 下的所有内容都会传递给估计器：`gbm.py` 会将 `dict(config["params"])` 直接传给 `lgb.train`，`tabular_dl.py` 则会将其展开到 `computation.model.params`。因此，若将 `model_class` 声明在更低一层，既会改变身份，也会作为未知参数传给 LightGBM。
     """
     from case_studies.utils.tabular_dl import _build_tabm_training_spec
 

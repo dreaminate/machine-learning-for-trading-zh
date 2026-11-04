@@ -1,13 +1,12 @@
-"""Alternative data loaders: cross-asset third-party datasets.
+"""另类数据加载器：跨资产第三方数据集。
 
-Narrowed scope — SEC filings (10-K/10-Q/8-K/XBRL) and 13F moved to
-`data/equities/loader.py`; on-chain datasets moved to
-`data/crypto/loader.py`; CFTC Commitment of Traders moved to
-`data/futures/loader.py`. This module now hosts only datasets that
-are genuinely cross-asset or not tied to a single asset class:
+本模块已收窄职责范围：SEC 申报文件（10-K/10-Q/8-K/XBRL）与 13F 已迁移到
+``data/equities/loader.py``；链上数据迁移到 ``data/crypto/loader.py``；
+CFTC 交易者持仓报告迁移到 ``data/futures/loader.py``。当前只保留真正
+跨资产或不属于单一资产类别的数据集：
 
-- news/       — Bloomberg archive, FNSPID financial headlines
-- text/       — Financial Phrasebank and other sentiment/NLP corpora
+- news/       - Bloomberg 档案、FNSPID 金融新闻标题；
+- text/       - Financial Phrasebank 及其他情绪/NLP 语料。
 """
 
 from typing import Literal
@@ -23,25 +22,24 @@ def load_fnspid(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load FNSPID (Financial News and Stock Price Integration Dataset).
+    """加载 FNSPID（Financial News and Stock Price Integration Dataset）。
 
-    Financial news headlines linked to stock tickers for text-to-market
-    signal research. Dataset contains 15.7M news records for 4,775 S&P 500
-    companies from 1999-2023.
+    数据将金融新闻标题与股票代码关联，用于从文本构建市场信号的研究。数据集覆盖
+    1999-2023 年 4,775 家 S&P 500 公司，共 1,570 万条新闻记录。
 
-    Args:
-        symbols: Optional list of stock symbols to filter (e.g., ["AAPL", "MSFT"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
+    参数：
+        symbols: 可选股票代码列表，例如 ``["AAPL", "MSFT"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns including: ticker, date, title/headline, source
+    返回：
+        包含 ticker、date、title/headline、source 等字段的 DataFrame。
 
-    Source:
+    来源：
         HuggingFace: Zihan1004/FNSPID
         GitHub: https://github.com/Zdong104/FNSPID_Financial_News_Dataset
 
-    Coverage: 1999-2023, 4,775 S&P 500 companies, 15.7M news records
+    覆盖范围：1999-2023 年，4,775 家 S&P 500 公司，1,570 万条新闻记录。
     """
     base_path = ML4T_DATA_PATH / "alternative" / "news" / "fnspid"
 
@@ -90,23 +88,22 @@ def load_bloomberg_news(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load the Bloomberg news archive (~470k headlines + article bodies).
+    """加载 Bloomberg 新闻档案，约 47 万条标题及正文。
 
-    Produced by ``data/alternative/news/bloomberg_download.py`` from the
-    HuggingFace-mirrored archive. Used by Chapter 22 as a secondary news
-    corpus for ESG retrieval experiments.
+    数据由 ``data/alternative/news/bloomberg_download.py`` 从 HuggingFace 镜像
+    生成，第 22 章将其作为 ESG 检索实验的辅助新闻语料。
 
-    Args:
-        start_date: Optional ``timestamp`` filter (YYYY-MM-DD), inclusive.
-        end_date: Optional ``timestamp`` filter (YYYY-MM-DD), inclusive of the
-            whole day, so intraday articles on that date are kept.
+    参数：
+        start_date: 可选的 ``timestamp`` 筛选起点（YYYY-MM-DD），包含当日。
+        end_date: 可选的 ``timestamp`` 筛选终点（YYYY-MM-DD），包含整个结束日，
+            因此保留该日内的全部文章。
 
-    Returns:
-        DataFrame with columns: headline, journalists, timestamp, link, article.
+    返回：
+        包含 headline、journalists、timestamp、link、article 列的 DataFrame。
 
-    Note:
-        Bloomberg owns the underlying text; the HuggingFace mirror is
-        distributed for research use only. Do not redistribute commercially.
+    说明：
+        底层文本版权归 Bloomberg 所有；HuggingFace 镜像仅供研究使用，禁止商业性
+        再分发。
     """
     path = ML4T_DATA_PATH / "alternative" / "news" / "bloomberg" / "bloomberg_news.parquet"
     if not path.exists():
@@ -129,8 +126,8 @@ def load_bloomberg_news(
     return data
 
 
-# Which file holds each agreement level. The corpus ships one file per level rather than
-# one file with a level column, which is what the old filter assumed.
+# 每个标注一致性等级对应的文件。语料库按等级分别提供文件，
+# 而非旧筛选逻辑所假设的、带等级列的单个文件。
 _PHRASEBANK_FILES: dict[str, str] = {
     "100": "sentences_allagree.parquet",
     "75": "sentences_75agree.parquet",
@@ -142,29 +139,28 @@ _PHRASEBANK_FILES: dict[str, str] = {
 def load_financial_phrasebank(
     agreement: Literal["all", "50", "66", "75", "100"] = "100",
 ) -> pl.DataFrame:
-    """Load Financial Phrasebank sentiment dataset.
+    """加载 Financial Phrasebank 情绪数据集。
 
-    Academic dataset of financial sentences labeled with sentiment (positive,
-    negative, neutral) by human annotators. Standard benchmark for financial
-    sentiment analysis.
+    由人工标注者为金融句子标注情绪（positive、negative、neutral）的学术数据集，
+    是金融情绪分析的标准基准。
 
-    Args:
-        agreement: Annotator agreement level, selecting one distributed file:
-            - "100": all annotators agree (most reliable, 2,264 sentences)
-            - "75": 75%+ agreement (3,453 sentences)
-            - "66": 66%+ agreement (4,217 sentences)
-            - "50": 50%+ agreement (4,846 sentences)
-            - "all": every level present on disk, tagged with `agreement_level`
+    参数：
+        agreement: 标注者一致性等级，用于选择一个已发布文件：
+            - "100"：所有标注者一致，最可靠，2,264 个句子
+            - "75"：一致率至少 75%，3,453 个句子
+            - "66"：一致率至少 66%，4,217 个句子
+            - "50"：一致率至少 50%，4,846 个句子
+            - "all"：磁盘上已有的所有等级，以 `agreement_level` 标记
 
-    Returns:
-        DataFrame with columns: sentence, label, and `agreement_level` when
-        `agreement="all"`.
+    返回：
+        包含 sentence、label 列的 DataFrame；
+        `agreement="all"` 时还包含 `agreement_level`。
 
-    The levels nest - the 50% file contains every sentence the 100% file does - so
-    `agreement="all"` repeats sentences across levels by construction. It exists to
-    show which level a sentence survives at, not as a larger corpus.
+    各等级的句子集合相互嵌套，50% 文件包含 100% 文件中的每个句子。
+    因此 `agreement="all"` 按设计会在不同等级间重复句子，用于展示某句在哪些等级中仍被保留，
+    并非用来构造更大的语料库。
 
-    Source: Malo et al. (2014) "Good debt or bad debt: Detecting semantic
+    来源：Malo 等（2014）"Good debt or bad debt: Detecting semantic
             orientations in economic texts"
     """
     base_path = ML4T_DATA_PATH / "alternative" / "text" / "financial_phrasebank"
@@ -197,10 +193,9 @@ def load_financial_phrasebank(
             how="vertical_relaxed",
         )
 
-    # One file per level, so the level is chosen by which file is read. The previous
-    # implementation globbed every parquet in the directory and filtered an `agreement`
-    # column, which no distributed file carries - so the argument selected nothing and a
-    # second file in the directory would have been concatenated into the result.
+    # 每个等级对应一个文件，因此通过读取哪个文件来选择等级。
+    # 旧实现匹配目录中的所有 parquet，再筛选 `agreement` 列，但发布的文件都没有该列；
+    # 因而该参数没有实际筛选作用，目录中的第二个文件也会被拼接到结果中。
     name = _PHRASEBANK_FILES[agreement]
     path = base_path / name
     if not path.exists():

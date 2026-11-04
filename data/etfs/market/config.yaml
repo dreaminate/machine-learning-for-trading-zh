@@ -1,20 +1,19 @@
-# ML4T ETF Data Configuration
+# ML4T ETF 数据配置
 # ============================
-# 100 diversified ETFs as CANDIDATE POOL across 9 categories
-# Yahoo Finance data source (free, no API key required)
+# 候选池包含 9 个类别、100 只分散化 ETF
+# 数据源为 Yahoo Finance，免费且无需 API 密钥
 #
-# IMPORTANT: This is the CANDIDATE universe. The strategy definition
-# process (Chapter 6) filters this down based on:
-# - Liquidity ($50M/day minimum)
-# - History (10+ years preferred)
-# - Correlation clustering (distinct return drivers)
-# - Effective bets analysis
+# 重要：这是候选标的池。第 6 章的策略定义流程会按以下条件进一步筛选：
+# - 流动性：每日至少 5,000 万美元；
+# - 历史长度：优先选择 10 年以上；
+# - 相关性聚类：区分不同收益驱动因素；
+# - 有效押注分析。
 #
-# Products: 100 curated ETFs
-# Date range: 2006-01-01 to 2025-12-31 (20 years)
-# Estimated cost: Free
+# 品种：100 只精选 ETF
+# 日期范围：2006-01-01 至 2025-12-31，共 20 年
+# 预计成本：免费
 #
-# Usage:
+# 用法：
 #   from data.loaders import load_etfs
 #   etf_data = load_etfs()
 
@@ -25,13 +24,13 @@ etfs:
   frequency: daily
   storage_path: etfs/market
 
-  # 100 ETF Candidate Universe across 9 categories
-  # Design rationale:
-  # - Comprehensive coverage for universe engineering demonstration
-  # - Includes overlapping exposures to show correlation clustering
-  # - Final strategy universe will be ~80 ETFs after filtering
-  # - No leveraged/inverse ETFs
-  # - No crypto ETFs (separate case study)
+  # 跨 9 个类别的 100 只 ETF 候选标的池
+  # 设计依据：
+  # - 全面覆盖标的池构建示例；
+  # - 保留部分重叠敞口，用于展示相关性聚类；
+  # - 筛选后最终策略标的池约为 80 只 ETF；
+  # - 不含杠杆或反向 ETF；
+  # - 不含加密资产 ETF，后者由独立案例研究处理。
 
   tickers:
     us_equity_broad:
@@ -65,17 +64,17 @@ etfs:
     us_sectors:
       description: "SPDR sector ETFs plus real estate"
       symbols:
-        - XLB   # Materials
-        - XLC   # Communication Services
-        - XLE   # Energy
-        - XLF   # Financials
-        - XLI   # Industrials
-        - XLK   # Technology
-        - XLP   # Consumer Staples
-        - XLU   # Utilities
-        - XLV   # Health Care
-        - XLY   # Consumer Discretionary
-        - XLRE  # Real Estate (sector SPDR)
+        - XLB   # 材料
+        - XLC   # 通信服务
+        - XLE   # 能源
+        - XLF   # 金融
+        - XLI   # 工业
+        - XLK   # 科技
+        - XLP   # 必需消费
+        - XLU   # 公用事业
+        - XLV   # 医疗保健
+        - XLY   # 非必需消费
+        - XLRE  # 房地产（SPDR 行业 ETF）
         - VNQ   # Vanguard Real Estate
         - IYR   # iShares US Real Estate
 

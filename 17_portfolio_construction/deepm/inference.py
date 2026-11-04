@@ -1,4 +1,4 @@
-"""Inference helpers for DeePM-style policies."""
+"""DeePM 风格策略的推断辅助函数。"""
 
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ def infer_risk_weights_rolling(
     device: str = "cpu",
     start_t: int | None = None,
 ) -> pd.DataFrame:
-    """Run rolling-window inference and return a (dates x assets) DataFrame.
+    """运行滚动窗口推断，并返回一个 (dates x assets) DataFrame。
 
-    Takes the last step's p_{t} from each window as the portfolio decision.
+    将每个窗口最后一步的 p_{t} 作为组合决策。
     """
     dev = torch.device(device)
     model.to(dev)

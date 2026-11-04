@@ -1,14 +1,13 @@
 {% extends 'lab/index.html.j2' %}
 
 {#
-  The `lab` template reads width, height and the background hints out of an output's
-  `image/png` metadata and never reads `alt`, so the description
-  `utils.style.show_with_alt` stores there is dropped on export. `HTMLExporter` then
-  fills every `<img>` that has no alt with "No description has been provided for this
-  image", which is what the rendered page has been saying for every figure in the book.
+  `lab` 模板从输出的 `image/png` 元数据中读取宽度、高度和背景提示，却不读取 `alt`，
+  因此 `utils.style.show_with_alt` 存放在其中的描述会在导出时丢失。
+  随后，`HTMLExporter` 为每个没有 alt 的 `<img>` 填入
+  "No description has been provided for this image"，呈现页面于是一直为本书每幅图显示这句话。
 
-  These two blocks are `lab/base.html.j2`'s, with the alt attribute added. Nothing else
-  differs, so a figure with no alt text renders exactly as it did before.
+  这两个区块来自 `lab/base.html.j2`，仅增加了 alt 属性，没有其他差别，
+  因此没有替代文本的图表仍与此前完全一样地呈现。
 #}
 
 {% block data_png scoped %}

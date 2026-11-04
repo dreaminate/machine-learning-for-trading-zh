@@ -1,22 +1,19 @@
-"""Where a GBM training run's saved LightGBM boosters are on disk.
+"""GBM 训练运行保存的 LightGBM booster 所在路径。
 
-Path logic only, so it imports nothing beyond the standard library. That is the
-point rather than tidiness: `case_studies/utils/model_analysis.py` and
-`case_studies/utils/insight_chapter.py` both resolve these paths, and both import
-lightgbm and torch at module scope for an OpenMP and CUDA load-order race that
-has nothing to do with locating a directory. A test over the layout table had to
-install gigabytes to reach three `joinpath` calls, and on `test-unit`, which
-installs neither, it failed at collection.
+本模块只处理路径，因此除标准库外不导入任何依赖。这样做并非为了代码整洁：
+`case_studies/utils/model_analysis.py` 和 `case_studies/utils/insight_chapter.py`
+都会解析这些路径，也都会在模块顶层导入 lightgbm 和 torch，涉及与目录定位毫无关系的
+OpenMP 和 CUDA 加载顺序竞态。曾有一个布局表测试，为了调用三次
+`joinpath` 必须安装数 GB 依赖；而 `test-unit` 未安装这两个库，因此测试在收集阶段失败。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-# Ordered most recent first. The first is what the training stage writes today
-# (`case_studies/utils/gbm.py:2334`); the other two are kept because run logs
-# predating that move still carry them. Each entry is (first path segment under
-# run_log, then the segments that follow the training hash).
+# 按新到旧排序。第一种是训练阶段当前写入的路径
+#（`case_studies/utils/gbm.py:2334`）；另外两种仍予保留，因为迁移前的运行日志中
+# 仍使用它们。每项依次包含 run_log 下的首个路径片段，以及 training hash 之后的片段。
 BOOSTER_LAYOUTS: tuple[tuple[str, ...], ...] = (
     ("training", "models", "boosters"),
     ("training", "boosters"),
@@ -25,18 +22,17 @@ BOOSTER_LAYOUTS: tuple[tuple[str, ...], ...] = (
 
 
 def booster_dir(case_dir: Path, training_hash: str) -> Path | None:
-    """The first layout in `BOOSTER_LAYOUTS` that exists for this run, else None.
+    """返回本次运行实际存在的首个 `BOOSTER_LAYOUTS` 布局；否则返回 None。
 
-    Checked rather than declared, so a case study on an older layout is
-    unaffected: a directory that is not there cannot match. The order decides
-    only where both exist, which is what a migration looks like half way through.
+    通过检查文件系统而不是读取声明，因此使用旧布局的案例研究不会受影响：
+    不存在的目录不可能匹配。只有多个目录同时存在时，顺序才会决定优先项；
+    迁移到一半时就可能出现这种情况。
 
-    None means "this run saved no boosters", and the callers read it that way -
-    as "this family emits no importances". It is also what a wrong path returns,
-    which is why the table is tested: the loader checked only the two older
-    layouts and so found nothing on `nasdaq100_microstructure`, where all 50 gbm
-    runs carry the first, and `13_model_analysis` drew its feature figure from
-    the correlation fallback while its prose described gain-based importance.
+    None 表示“本次运行未保存 booster”，调用方据此理解为“该模型族不生成重要性
+    指标”。路径错误时也会返回 None，因此需要测试该布局表：加载器此前只检查了
+    两种较旧的布局，所以在 `nasdaq100_microstructure` 中什么也没找到；该案例的
+    50 次 GBM 运行均使用第一种布局，导致 `13_model_analysis` 根据相关系数回退值
+    绘制特征图，而正文却在描述基于增益的重要性。
     """
     for parts in BOOSTER_LAYOUTS:
         candidate = case_dir.joinpath("run_log", parts[0], training_hash, *parts[1:])

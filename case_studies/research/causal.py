@@ -22,11 +22,10 @@ if TYPE_CHECKING:
 
 
 def _has_causal_runs(db: sqlite3.Connection) -> bool:
-    """Whether this registry has the table at all.
+    """判断此注册表中是否存在该表。
 
-    A release seeded before any causal run holds a registry with no ``causal_runs`` in it, and
-    naming an absent table in a SELECT is an error rather than an empty result. Reaching those
-    registries is the point of the fallback below, so the check belongs with it.
+    在任何因果运行产生之前播种的发布版注册表中没有 ``causal_runs`` 表；在 SELECT 中引用不存在的表会报错，
+    而不会返回空结果。下方的回退逻辑正是为了处理此类注册表，因此检查也应放在这里。
     """
     return (
         db.execute(
@@ -37,10 +36,10 @@ def _has_causal_runs(db: sqlite3.Connection) -> bool:
 
 
 def _registry_paths(study: Study, tier: ExecutionTier) -> list[Path]:
-    """Registries a causal lookup at this tier reads, nearest first.
+    """按从近到远的顺序，返回此层级下因果查询会读取的注册表。
 
-    Canonical includes the release: a workspace opened over one holds an empty ``run_log`` until
-    something is written into it, so a released canonical result is only ever found there.
+    canonical 层级包含发布版注册表：基于发布版打开的工作区在写入内容之前，其 ``run_log`` 为空，因此已发布的
+    canonical 结果只能在发布版注册表中找到。
     """
     roots = [study.storage_root(tier)]
     if tier is ExecutionTier.CANONICAL and study.release_case_root != study.root:
@@ -64,24 +63,20 @@ class CausalResult:
         label: str,
         execution_tier: str = "canonical",
     ) -> CausalResult:
-        """Resolve one causal result by declared label and execution tier."""
+        """按声明的标签和执行层级解析唯一的因果结果。"""
         tier = ExecutionTier(execution_tier)
 
         def _current(db_path: Path) -> list[str]:
             with sqlite3.connect(db_path) as db:
                 if not _has_causal_runs(db):
                     return []
-                # One derivation, shared with register_causal_run's write-time check. Two
-                # copies of this disagreed within an hour of being written, and the shape
-                # of that disagreement is a refusal to register for an ambiguity the
-                # reader never sees.
+                # 此派生逻辑与 register_causal_run 写入时的检查共用。两个副本写出不到一小时就出现了分歧；
+                # 这种分歧会因为读者无法看到的歧义而拒绝登记。
                 return current_causal_identities(db, label=label, tier=tier.value)
 
-        # Nearest registry holding a result at the requested identity and tier wins outright.
-        # Merging them would make a workspace that has re-derived the result under a corrected
-        # input read as two current identities against the release's prior one, and refuse; and
-        # stopping on any row for the label would let a stale workspace row at an older identity
-        # hide a current released one.
+        # 直接采用最靠近且持有请求身份和层级结果的注册表。若合并注册表，在修正输入后重新推导结果的工作区会把
+        # 自身读成两个当前身份，并与发布版中的旧身份冲突，从而拒绝操作；若只要发现该标签的任意行就停止，
+        # 旧身份的过时工作区行又会遮住当前的已发布结果。
         current: list[str] = []
         for db_path in _registry_paths(study, tier):
             current = _current(db_path)
@@ -113,10 +108,9 @@ class CausalResult:
         include_preview: bool = False,
     ) -> CausalResult:
         roots = [(study.root, ExecutionTier.CANONICAL.value)]
-        # A workspace opened over a release starts with an empty `run_log`, so a canonical
-        # artifact registered by the release lives only there. The prediction and backtest
-        # catalogs already overlay it; without the same fallback here, a preview run asking for
-        # the canonical causal result finds nothing.
+        # 基于发布版打开的工作区会从空的 `run_log` 开始，因此发布版登记的 canonical 制品只存在于发布版注册表中。
+        # 预测目录和回测目录已经会叠加读取发布版；若此处没有相同的回退逻辑，要求 canonical 因果结果的 preview 运行
+        # 就会什么也找不到。
         release_root = study.release_case_root
         if release_root != study.root:
             roots.append((release_root, ExecutionTier.CANONICAL.value))
@@ -135,14 +129,10 @@ class CausalResult:
             with sqlite3.connect(db_path) as db:
                 if not _has_causal_runs(db):
                     continue
-                # `refutation_n_successful` arrived with a migration, and this read does
-                # not go through the migrating opener - deliberately, because a read that
-                # rewrites the schema of a registry it was only asked to look at is a
-                # write. Naming the column unconditionally instead raises
-                # OperationalError on any registry written before it existed, and the
-                # cache probe in `run_resolved_causal_request` catches only KeyError, so
-                # the error escapes, the registering write that would have migrated the
-                # database never happens, and re-running the notebook fails identically.
+                # `refutation_n_successful` 是通过一次迁移加入的；此读取不会经过会执行迁移的 opener。这是刻意的，
+                # 因为被要求查看注册表的读取若重写其 schema，就变成了写入。若无条件指定该列，在它出现之前写入的注册表上
+                # 会抛出 OperationalError；而 `run_resolved_causal_request` 的缓存探测只捕获 KeyError，因此错误会继续抛出，
+                # 本应迁移数据库的登记写入也不会发生，重新运行 Notebook 仍会以同样方式失败。
                 columns = {
                     row[1] for row in db.execute("PRAGMA table_info(causal_runs)").fetchall()
                 }
@@ -194,42 +184,24 @@ class CausalResult:
                     "confounding_bias_pct": row[5],
                     "refutation_p": row[6],
                     "refutation_n_successful": row[7],
-                    # The draws behind refutation_p, so a reader can render the
-                    # permutation distribution rather than describing a figure that is
-                    # not there. An empty list rather than None when the column exists
-                    # but the run predates it, so callers need one check, not two.
+                    # 提供计算 `refutation_p` 的抽样结果，使读者可以绘制置换分布，而不用描述一个并不存在的图。
+                    # 若该列存在但运行早于此字段，则返回空列表而不是 None，调用方只需进行一次检查。
                     "placebo_effects": json.loads(row[9]) if row[9] else [],
-                    # The draws refutation_p is actually computed on since the
-                    # t-statistic correction. Empty means the p-value on this row was
-                    # computed the old way, on raw thetas, and is anti-conservative: a
-                    # permuted treatment is no longer predictable from the controls, so
-                    # its residual keeps its variance, the second stage divides by a
-                    # larger number, and every placebo theta is shrunk toward zero
-                    # whether or not there is anything to find. A caller that wants to
-                    # render the distribution behind the verdict must use these and not
-                    # `placebo_effects`, and must say so when they are missing.
+                    # t 统计量修正后，`refutation_p` 实际基于这些抽样结果计算。若列表为空，表示该行的 p 值仍按旧方法基于原始
+                    # theta 计算，因此偏于拒绝原假设：置换后的处理变量不再能由控制变量预测，其残差仍保留原方差；第二阶段因此
+                    # 除以更大的数值，每个安慰剂 theta 都会被压向零，无论数据中是否存在值得发现的效应。若调用方要绘制支撑判定的
+                    # 分布，必须使用这些值而非 `placebo_effects`，并在这些值缺失时明确说明。
                     "placebo_t_stats": json.loads(row[10]) if row[10] else [],
-                    # The diagnostic the refutation's own warning tells the reader to
-                    # weigh the p-value against. It reaches a reader only from here: the
-                    # warning fires while the fit runs, and a re-run that hits the cache
-                    # performs no fit. None rather than 0.0 when the column is absent or
-                    # the refutation recorded none - zero asserts that permutation moved
-                    # every row, which is the opposite of not knowing.
+                    # 因果反驳自身的警告会提醒读者结合此诊断项判断 p 值，而读者只能从这里取得该项：警告在拟合时触发，
+                    # 命中缓存的重新运行不会执行拟合。若该列不存在或反驳过程没有记录此项，应返回 None 而非 0.0；
+                    # 零表示置换改变了每一行，这与“不知道”恰好相反。
                     "placebo_frozen_fraction": row[11],
-                    # Which estimator produced dml_se_hac: "driscoll_kraay",
-                    # "newey_west", or "failed". None means the row was written before
-                    # anything recorded it, and that is not recoverable after the fact -
-                    # the fallback returned an HC0 value under the robust name, bit for
-                    # bit, so no stored field distinguishes it from a robust result.
+                    # 生成 dml_se_hac 的估计器："driscoll_kraay"、"newey_west" 或 "failed"。None 表示该行写入时尚无记录此项的
+                    # 机制，事后无法恢复——回退逻辑以稳健估计器的名称返回 HC0 数值，且数值完全一致，因此没有存储字段能将它与稳健结果区分。
                     "covariance_type": row[12],
-                    # Derived here so every reader gets the same verdict from the same
-                    # rule. A p-value alone cannot say whether the draws could have
-                    # rejected at all, so a caller that re-applies a bare threshold
-                    # publishes "Fails" for runs that were merely underpowered. An
-                    # unknown draw count is the same problem one step back: a row written
-                    # before the column existed carries NULL there, and classifying it on
-                    # the p-value alone reports exactly the verdict this derivation is
-                    # here to prevent. No count, no verdict.
+                    # 在此处派生该结论，使所有读取方都按同一规则得出相同判断。仅凭 p 值无法知道抽样是否足以拒绝原假设，
+                    # 因此调用方若只重新应用阈值，就会把仅仅统计功效不足的运行报告为 "Fails"。抽样次数未知也会造成同一问题：
+                    # 在该列出现之前写入的行，其值为 NULL；若只根据 p 值分类，就会得出此派生逻辑正要避免的结论。没有次数，就没有判断。
                     "refutation_class": (
                         classify_refutation(row[6], row[7])
                         if row[6] is not None and row[7] is not None
@@ -242,29 +214,21 @@ class CausalResult:
 
     @property
     def complete(self) -> bool:
-        """Whether this row holds everything the run it records was asked to produce.
+        """判断此行是否包含其所记录运行被要求生成的全部内容。
 
-        The refutation is part of that whenever one was asked for. A run whose placebo
-        refits mostly failed registers with a null ``refutation_p`` and a null draw
-        count, and calling that complete has two consequences, neither visible at the
-        row: a reader formats and divides nulls, and - worse - the runner's cache probe
-        serves this row to every later run, so the first failure is also the last fit.
-        Nothing after it ever recomputes the refutation that went missing.
+        若运行要求进行因果反驳，反驳结果也属于完整性要求。若安慰剂重新拟合大多失败，该运行会以 null
+        ``refutation_p`` 和 null 抽样次数登记。若仍将其视为完整，会产生两个行本身无法显示的后果：读者会对 null
+        做格式化和除法；更糟的是，运行器的缓存探测会将此行提供给所有后续运行，因此第一次失败也成了最后一次拟合，
+        缺失的反驳结果此后再也不会重新计算。
 
-        ``n_placebo`` is read from the spec rather than inferred from the metrics,
-        because "no refutation was asked for" and "one was asked for and did not arrive"
-        are different states that look identical in the columns. A configuration
-        declaring no placebos is complete without a p-value; one declaring a hundred is
-        not.
+        ``n_placebo`` 从规格读取，而不是根据指标推断，因为“没有要求进行反驳”和“要求了反驳但结果未生成”是两种不同状态，
+        但在这些列中看起来相同。配置未声明安慰剂时，即使没有 p 值也算完整；若声明了一百个安慰剂，则不完整。
 
-        The p-value is the test, and ``refutation_n_successful`` deliberately is not.
-        That column arrived with a migration and is listed in
-        ``MIGRATION_BACKFILLED_COLUMNS``, so a row written before it existed carries NULL
-        there whatever its run did. Requiring it would read a schema fact as a missing
-        refutation and declare every pre-migration row incomplete, which is the opposite
-        error: it would send runs back to refit results that are already on record. A
-        reader that needs the count - to derive the p-value's floor, or a verdict - has
-        to handle its absence itself, which is what ``refutation_class`` already does.
+        检查依据是 p 值，特意不依据 ``refutation_n_successful``。该列由一次迁移加入，并列在
+        ``MIGRATION_BACKFILLED_COLUMNS`` 中，因此在该列出现之前写入的行都会在此处保留 NULL，无论运行实际情况如何。
+        如果要求该列，就会把 schema 信息缺失误当作因果反驳缺失，将所有迁移前的行都判为不完整，造成相反的错误：
+        要求重新拟合已有记录的结果。读取方若需要抽样次数（例如计算 p 值下限或得出结论），必须自行处理该列缺失；
+        ``refutation_class`` 已采用这种做法。
         """
         refutation = (self.spec.get("computation") or {}).get("refutation") or {}
         requested = int(refutation.get("n_placebo") or 0)
@@ -283,10 +247,8 @@ class ResolvedCausalRequest:
     method: str
     spec: dict[str, Any]
     _context: Any
-    # Alongside the spec and deliberately not in it: the identity is what was fitted,
-    # and which earlier identity this run retires is a statement about the registry.
-    # Putting it in the spec would change the hash of every run that declares one, so
-    # a refit would supersede a row and then not be the row it claimed to be.
+    # 与规格并列保存，但刻意不放入规格：身份描述拟合的内容，而本次运行要取代哪个早期身份是关于注册表的声明。
+    # 若把它放进规格，所有声明该字段的运行都会改变哈希；重新拟合后虽会取代一行，却不再是它声称的那一行。
     supersedes: str | None = None
 
     @property
@@ -316,11 +278,10 @@ class CausalRequest:
     execution_tier: ExecutionTier
     preview_reductions: dict[str, Any]
     supersedes: str | None = None
-    # The notebook that submitted this request, for `runtime_provenance["notebook_path"]`.
-    # Provenance only - `registry/specs.py:_V2_PROVENANCE_FIELDS` excludes it from the causal
-    # identity, so two notebooks submitting the same analysis still collide on one hash. It
-    # answers the separate question of which notebook produced a row, and `entry_point` cannot:
-    # that names the module (`case_studies.utils.causal`), which every causal notebook shares.
+    # 提交此请求的 Notebook，用于填写 `runtime_provenance["notebook_path"]`。
+    # 这只是溯源信息——`registry/specs.py:_V2_PROVENANCE_FIELDS` 会将其排除在因果身份之外，因此两个 Notebook
+    # 提交相同分析时仍会得到同一个哈希。它回答的是哪个 Notebook 生成了该行；`entry_point` 无法回答这个问题，
+    # 因为它记录的是模块（`case_studies.utils.causal`），而所有因果 Notebook 都共用该模块。
     notebook: str | None = None
 
     @classmethod
@@ -360,9 +321,8 @@ class CausalRequest:
             execution_tier=tier,
             preview_reductions=reductions,
             supersedes=(str(request["supersedes"]) if request.get("supersedes") else None),
-            # Defaulted from the study for the same reason as `model_requests`: `entry_point`
-            # and `notebook_path` answer one question, and a notebook that passed both said the
-            # same string twice.
+            # 与 `model_requests` 相同，此值默认取自 study：`entry_point` 与 `notebook_path` 回答同一个问题，
+            # 同时传入这两个值的 Notebook 会把同一字符串重复传两次。
             notebook=(str(request["notebook"]) if request.get("notebook") else study.entry_point),
         )
 
@@ -376,11 +336,9 @@ class CausalRequest:
             "preview_reductions": dict(self.preview_reductions),
             "notebook": self.notebook,
         }
-        # `supersedes` is absent on purpose: this dict is what the resolver turns into
-        # the spec, and the spec is hashed. `notebook` is present and safe for the same
-        # reason `supersedes` is not: the resolver reads every field by name and builds
-        # `computation` from a literal set of keys, so a request key it does not name
-        # cannot reach the hash. It lands in `provenance`, which the identity excludes.
+        # 此处有意省略 `supersedes`：解析器会将此字典转换为规格，并对规格计算哈希。`notebook` 则可以安全保留，
+        # 原因与不传入 `supersedes` 相同：解析器按名称读取字段，并根据一组明确列出的键构建 `computation`，
+        # 因此未被读取的请求键不会进入哈希。它会进入 `provenance`，而身份计算会排除该字段。
 
     def resolve(self) -> ResolvedCausalRequest:
         module = get_adapter("causal", self.method)
@@ -408,28 +366,22 @@ def causal_supersedes(
     labels: list[str] | None = None,
     execution_tier: str = "canonical",
 ) -> str | None:
-    """The declared predecessor, offered only where this registry holds it.
+    """仅当此注册表持有该前序身份时，才提供已声明的前序身份。
 
-    A notebook that has refit under a changed causal identity must name the identity it
-    retires, or ``_enforce_causal_supersedes`` refuses the write - after the DML fit and every
-    placebo refit have been paid for. So the hash is committed source, and then it is wrong for
-    everyone who is not the author: ``run_log/`` is gitignored, a reader's clone holds no causal
-    rows at all, and naming a predecessor that does not exist fails at exactly the same place,
-    after exactly the same computation. The author's fix becomes the reader's bug.
+    因果身份改变后重新拟合的 Notebook 必须命名它要取代的身份，否则 ``_enforce_causal_supersedes`` 会拒绝写入；
+    此时 DML 拟合及每一次安慰剂重新拟合都已经耗费完毕。若将该哈希提交到源码中，对作者以外的所有人都会出错：
+    ``run_log/`` 被 git 忽略，读者的克隆根本不含因果行；若命名一个不存在的前序身份，也会在同一位置、完成同样的
+    计算后失败。作者的修复会变成读者的问题。
 
-    Passing the mapping as a run-time parameter instead does not work here, because
-    ``run-production-notebook.sh`` executes with no parameter overrides - the provenance gate
-    requires the committed notebook to be the current source executed clean - so a value that
-    only ever arrives as an override can never be stamped.
+    在这里改为将映射作为运行时参数传入也不可行，因为 ``run-production-notebook.sh`` 不会执行参数覆盖；溯源检查
+    要求提交的 Notebook 对应当前源码的一次干净执行，因此只通过参数覆盖传入的值永远无法纳入执行戳。
 
-    Resolving it against the registry is what makes one committed declaration right for both.
-    The hash is offered when this registry holds a current identity for the label, and withheld
-    when it does not, which is the clean clone. It is the same rule
-    :func:`case_studies.research.population.population_supersedes` applies to a population hash,
-    for the same reason.
+    根据注册表解析该值，才能让同一份已提交声明对双方都正确。当此注册表持有该标签的当前身份时，提供该哈希；
+    若不持有（即干净克隆），则不提供。原因相同，规则也与
+    :func:`case_studies.research.population.population_supersedes` 为总体哈希采用的规则一致。
 
-    Parsing is still :func:`supersedes_for`: this only decides whether the parsed value applies.
-    A declaration naming a label the notebook does not fit still raises there, before the fit.
+    解析仍由 :func:`supersedes_for` 执行；此处只判断解析后的值是否适用。若声明中提到 Notebook 未拟合的标签，
+    仍会在那里、拟合之前报错。
     """
     declared = supersedes_for(declaration, label, labels=labels)
     if not declared:
@@ -438,8 +390,8 @@ def causal_supersedes(
     db_path = study.storage_root(tier) / "run_log" / "registry.db"
     if not db_path.is_file():
         return None
-    # The registry's own timeouts, as `population_supersedes` uses: five seconds is short
-    # enough that ordinary contention with a concurrent writer raises `database is locked`.
+    # 与 `population_supersedes` 相同，使用注册表自身的超时设置：并发写入时，即使普通争用也可能在五秒后抛出
+    # `database is locked`。
     db = sqlite3.connect(str(db_path), timeout=120.0)
     try:
         db.execute("PRAGMA busy_timeout = 60000")
@@ -447,13 +399,11 @@ def causal_supersedes(
             current = current_causal_identities(db, label=label, tier=tier.value)
         except sqlite3.OperationalError as error:
             if "no such table" not in str(error):
-                # A lock timeout, an I/O error and a half-migrated schema are not evidence that
-                # this registry holds no causal identity. Reading them as a clean clone withholds
-                # the predecessor, and the notebook then pays for the DML fit and every placebo
-                # refit before registration refuses the write for naming none.
+                # 锁超时、I/O 错误和只完成一部分迁移的 schema，都不能证明此注册表没有因果身份。若把这些情况当作干净克隆，
+                # 就会不提供前序身份；随后 Notebook 会先花费资源完成 DML 拟合和每次安慰剂重新拟合，直到登记时因没有命名
+                # 前序身份而拒绝写入。
                 raise
-            # No causal table at all, which is the ordinary state of a reader's clone rather than
-            # the exotic one. Same reasoning as `population_supersedes`.
+            # 完全没有因果表，这是读者克隆中常见的状态，而非罕见情况。理由与 `population_supersedes` 相同。
             return None
     finally:
         db.close()
@@ -463,18 +413,16 @@ def causal_supersedes(
 def supersedes_for(
     declaration: str | None, label: str, *, labels: list[str] | None = None
 ) -> str | None:
-    """Read one label's superseded causal identity out of a notebook parameter.
+    """从笔记本参数中读取某个标签被取代的因果身份。
 
-    A refit produces a second canonical identity for the same label and
-    ``CausalResult.one`` resolves a label to exactly one, so the run has to say which
-    identity it retires. Papermill passes parameters as strings, so the declaration is
-    one of three things: empty, meaning nothing is being retired and the fit must leave
-    a single current identity on its own; a bare causal hash, for a notebook that fits
-    one label; or a JSON object mapping label to hash, for one that fits several.
+    重新拟合会为同一标签生成第二个规范身份，而 ``CausalResult.one`` 必须将标签
+    解析为唯一身份，因此运行必须说明它停用哪个身份。Papermill 将参数作为字符串
+    传入，所以声明有三种形式：空值，表示不撤销任何身份，拟合本身必须只留下一个
+    当前身份；单独的因果哈希，适用于只拟合一个标签的笔记本；或将标签映射到哈希的
+    JSON 对象，适用于拟合多个标签的笔记本。
 
-    A hash declared for a label the notebook does not fit is a typo rather than a
-    no-op - the run would proceed, retire nothing, and fail at registration - so it
-    raises here, before the fit is paid for.
+    为笔记本并未拟合的标签声明哈希，是输入错误，而非无效果的操作：运行会继续，
+    却不撤销任何身份，最终在注册时失败。因此在此处、付出拟合开销之前就报错。
     """
     text = (declaration or "").strip()
     if not text:

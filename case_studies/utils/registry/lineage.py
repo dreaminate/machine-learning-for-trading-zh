@@ -1,4 +1,4 @@
-"""Content identities for model-training inputs."""
+"""模型训练输入的内容身份。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def modeling_input_fingerprint(
     feature_names: list[str],
     max_symbols: int,
 ) -> str:
-    """Hash the artifacts and assembled contract that determine a model fit."""
+    """对决定模型拟合结果的制品和汇总约定计算哈希。"""
     digest = hashlib.sha256()
     relative_paths = (
         "features/financial.parquet",

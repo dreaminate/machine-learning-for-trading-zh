@@ -1,13 +1,13 @@
-"""Data quality and filtering utilities for data loading.
+"""数据加载使用的数据质量与筛选工具。
 
-This module provides centralized functions for:
-- Coverage summaries (rows, symbols, date range)
-- OHLC invariant checks
-- Null rate analysis
-- Gap detection in time series
-- Symbol subsetting for test-mode execution
+本模块集中提供以下功能：
+- 覆盖范围汇总，包括记录数、标的数与日期区间；
+- OHLC 不变量检查；
+- 空值率分析；
+- 时间序列缺口识别；
+- 测试模式下的标的子集抽取。
 
-Usage:
+用法：
     >>> from utils.data_quality import describe_coverage, check_ohlc_invariants
     >>> coverage = describe_coverage(df, time_col="timestamp", asset_col="symbol")
     >>> invariants = check_ohlc_invariants(df)
@@ -29,27 +29,25 @@ def top_entities(
     max_entities: int,
     entity_col: str = "symbol",
 ) -> list:
-    """The ``max_entities`` entities with the most rows, ties broken by name.
+    """取行数最多的 ``max_entities`` 个实体，并列时按名称排序。
 
-    **This is the one rule for reducing a panel's entity axis**, and every reduction
-    in the test and fixture path has to reach it, whether from a loader or from a
-    modelling helper. Two callers reducing the same panel to the same size have to
-    get the same universe or they are not measuring the same study: a symbol only
-    one side chose carries null features on the other, which runs clean and answers
-    wrongly.
+    **这是缩减面板实体轴的唯一规则**。测试和测试数据路径中的所有缩减，
+    无论来自加载函数还是建模辅助函数，都必须使用它。两个调用方将相同面板缩减到相同大小时，
+    必须得到相同标的池，否则衡量的就不是同一项研究：
+    只有一方选中的标的在另一方没有特征，代码虽然正常运行，结果却是错误的。
 
-    Measured on nasdaq100_microstructure's CI fixture before the rules were unified:
-    ``02_labels`` and ``03_financial_features`` reduced through the loader to
-    {AAPL, AMD, CMCSA, CSCO, SIRI} - a seeded random sample - while
-    ``04_model_based_features`` took the five most-observed symbols,
-    {AAPL, AMD, AMZN, FB, TSLA}. Three of the five symbols the labels and financial
-    features covered therefore had no temporal features at all.
+    规则统一之前，对 nasdaq100_microstructure 的 CI 测试数据实测发现：
+    ``02_labels`` 和 ``03_financial_features`` 经加载函数缩减为
+    {AAPL, AMD, CMCSA, CSCO, SIRI}，这是固定种子的随机样本；
+    ``04_model_based_features`` 却选取观测最多的五个标的，
+    得到 {AAPL, AMD, AMZN, FB, TSLA}。
+    因此，标签和金融特征覆盖的五个标的中，有三个完全没有时序特征。
 
-    Row counts tie readily on these panels - five of the twelve fixture symbols sit
-    at exactly 136,140 bars - and a tie broken by frame order is not stable across
-    runs or across callers, so the entity name is the secondary key.
+    这些面板的行数很容易并列：十二个测试标的中，有五个恰好都是 136,140 根 K 线。
+    按数据框原有顺序打破并列，在不同运行或调用方之间并不稳定，
+    因此以实体名称作为第二排序键。
 
-    Production runs pass 0 and never reach this.
+    生产运行传入 0，永远不会执行到这里。
     """
     counts = (
         data.lazy()
@@ -67,21 +65,20 @@ def apply_max_symbols(
     max_symbols: int,
     symbol_col: str = "symbol",
 ) -> pl.DataFrame | pl.LazyFrame:
-    """Limit data to the ``max_symbols`` most-observed symbols, for fast-path testing.
+    """将数据限制为观测最多的 ``max_symbols`` 个标的，用于快速测试。
 
-    The loader-side entry point to :func:`top_entities`; ``utils.modeling`` reaches
-    the same rule from the modelling side. It used to be a seeded random sample of
-    the sorted symbol list, which disagreed with every consumer that reduced by
-    observation count and moved whenever the underlying symbol set changed.
+    这是加载端调用 :func:`top_entities` 的入口；``utils.modeling``
+    从建模端调用同一规则。此前的做法是对排序后的标的列表进行固定种子的随机抽样，
+    与按观测数缩减的其他调用方不一致，而且底层标的集合变化时，抽样结果也会变化。
 
-    Returns data unchanged if max_symbols <= 0.
+    max_symbols <= 0 时原样返回数据。
     """
     if max_symbols <= 0:
         return data
 
     selected = top_entities(data, max_symbols, symbol_col)
-    # implode: is_in against a bare Series of the same dtype is deprecated in polars
-    # as ambiguous, and membership in the value set is what is meant.
+    # implode：直接对相同数据类型的 Series 使用 is_in 会产生歧义，Polars 已弃用这种方式；
+    # 此处要表达的是某值是否属于该值集合。
     return data.filter(pl.col(symbol_col).is_in(pl.Series(symbol_col, selected).implode()))
 
 
@@ -90,15 +87,15 @@ def describe_coverage(
     time_col: str = "timestamp",
     asset_col: str = "symbol",
 ) -> dict:
-    """Return coverage summary for a dataset.
+    """返回数据集覆盖范围汇总。
 
-    Args:
-        df: DataFrame with time and asset columns
-        time_col: Name of the timestamp/date column
-        asset_col: Name of the asset identifier column
+    参数：
+        df: 包含时间与资产字段的 DataFrame。
+        time_col: timestamp 或日期字段名。
+        asset_col: 资产标识字段名。
 
-    Returns:
-        Dictionary with rows, assets, time_min, time_max, unique_times
+    返回：
+        包含 rows、assets、time_min、time_max、unique_times 的字典。
     """
     return {
         "rows": df.height,
@@ -115,7 +112,7 @@ def print_coverage(
     asset_col: str = "symbol",
     dataset_name: str = "Dataset",
 ) -> None:
-    """Print formatted coverage summary."""
+    """按格式输出覆盖范围汇总。"""
     cov = describe_coverage(df, time_col, asset_col)
     print(f"=== {dataset_name} Coverage ===")
     print(f"  Rows: {cov['rows']:,}")
@@ -124,18 +121,17 @@ def print_coverage(
     print(f"  Unique times: {cov['unique_times']:,}")
 
 
-# An adjusted price panel applies one cumulative ratio to each OHLC field separately, and
-# the four multiplications do not round identically. A bar whose high IS its close then
-# stores two float64 values a bit or two apart, and a strict `high >= close` reports it as
-# a violation of an invariant the data does not actually break. Measured on the ETF panel
-# in 02_financial_data_universe/03_etfs_eda: 760 of 470,662 rows, largest breach 2.01e-16
-# of the close against a float64 epsilon of 2.22e-16.
+# 复权价格面板对每个 OHLC 字段分别应用同一累积比例，四次乘法的舍入结果并不相同。
+# 因此，最高价确实等于收盘价的 K 线会保存为两个相差一两个低位的 float64 值；
+# 严格的 `high >= close` 会将其误报为违反不变量。
+# 在 02_financial_data_universe/03_etfs_eda 的 ETF 面板中实测，470,662 行中有 760 行出现这一情况，
+# 最大偏差为收盘价的 2.01e-16，而 float64 的 epsilon 为 2.22e-16。
 #
-# The tolerance is relative because the same panel spans closes from 5.60 to 862.50, so a
-# fixed absolute epsilon is two orders of magnitude too coarse at one end and too fine at
-# the other. Four epsilons covers the ~1 ulp that two independently rounded products can
-# differ by, with headroom, and is still ~11 orders of magnitude below the smallest
-# violation a real data defect produces: one cent on a $100 bar is 1e-4 relative.
+# 采用相对容差，是因为同一面板的收盘价从 5.60 到 862.50 不等：
+# 固定绝对 epsilon 在一端会粗两个数量级，在另一端又过细。
+# 四倍 epsilon 可覆盖两个独立舍入乘积约 1 ulp 的差异，并留有余量；
+# 它仍比真实数据缺陷造成的最小偏差低约 11 个数量级：
+# 一根价格为 100 美元的 K 线若差一美分，相对偏差就是 1e-4。
 OHLC_RELATIVE_TOLERANCE = 4 * 2.220446049250313e-16
 
 
@@ -148,57 +144,54 @@ def check_ohlc_invariants(
     volume_col: str = "volume",
     rtol: float = OHLC_RELATIVE_TOLERANCE,
 ) -> pl.DataFrame:
-    """Check OHLC data quality invariants.
+    """检查 OHLC 数据质量不变量。
 
-    Validates:
+    校验项目：
     - high >= low
     - high >= open
     - high >= close
     - low <= open
     - low <= close
-    - volume >= 0 (if volume column exists)
+    - volume >= 0，如果存在 volume 列
 
-    The ordering comparisons are inexact. Each is evaluated against a tolerance
-    proportional to the magnitudes being compared, because an adjusted price panel
-    stores a bar whose high IS its close as two float64 values a bit apart - the
-    cumulative adjustment ratio is applied to each field separately and the products
-    do not round identically. A strict comparison reports those bars as violations of
-    an invariant the data does not break. ``volume >= 0`` stays exact: zero has no
-    rounding neighbourhood to allow for.
+    大小关系比较并非精确比较，每一项都允许与比较量大小成比例的容差。
+    这是因为复权价格面板可能将最高价确实等于收盘价的 K 线，存为两个略有差异的 float64 值：
+    累积复权比例分别应用于各字段，所得乘积的舍入结果并不相同。
+    严格比较会把这些实际上没有违反不变量的 K 线报告为违规。
+    ``volume >= 0`` 仍保持精确比较，因为零不需要允许舍入邻域。
 
-    For each check, only rows where all relevant columns are non-null are
-    considered. This prevents null comparisons from distorting percentages
-    (important for TAQ data where trade columns may be null for no-trade bars).
+    每项检查只考虑所有相关列均非空的行，避免空值比较扭曲百分比。
+    对没有成交的 K 线可能具有空成交列的 TAQ 数据，这一点很重要。
 
-    Args:
-        df: DataFrame with OHLC columns
-        open_col, high_col, low_col, close_col: Column names for OHLC
-        volume_col: Column name for volume (optional)
-        rtol: Relative tolerance for the ordering comparisons. The default,
-            ``OHLC_RELATIVE_TOLERANCE``, admits float64 adjustment noise and nothing
-            a real data defect would produce. Pass 0.0 for exact comparisons.
+    参数：
+        df: 包含 OHLC 列的 DataFrame。
+        open_col, high_col, low_col, close_col: OHLC 列名。
+        volume_col: 成交量列名，可选。
+        rtol: 大小关系比较的相对容差。默认值 ``OHLC_RELATIVE_TOLERANCE``
+            只容许 float64 复权噪声，不容许真实数据缺陷产生的差异。
+            传入 0.0 可进行精确比较。
 
-    Returns:
-        DataFrame with check names and valid_pct columns
+    返回：
+        包含检查名称和 valid_pct 列的 DataFrame。
     """
     results = []
     total_rows = df.height
     cols = set(df.columns)
 
     def _at_least(greater: str, lesser: str) -> pl.Expr:
-        """``greater >= lesser`` allowing ``rtol`` scaled to the pair's magnitude."""
+        """判断 ``greater >= lesser``，允许按二者数量级缩放的 ``rtol`` 容差。"""
         slack = rtol * pl.max_horizontal(pl.col(greater).abs(), pl.col(lesser).abs())
         return pl.col(greater) >= pl.col(lesser) - slack
 
     def _check_invariant(name: str, condition: pl.Expr, required_cols: list[str]) -> None:
-        """Check an invariant on rows where all required columns are non-null."""
-        # Filter to rows where all required columns are non-null
+        """在所有必需字段均非空的记录上检查一项不变量。"""
+        # 仅保留全部必需字段均非空的记录
         not_null_filter = pl.all_horizontal([pl.col(c).is_not_null() for c in required_cols])
         applicable = df.filter(not_null_filter)
         n_applicable = applicable.height
 
         if n_applicable == 0:
-            return  # Skip if no applicable rows
+            return  # 没有适用记录时跳过
 
         valid_pct = applicable.select(condition.mean()).item() * 100
         results.append(
@@ -210,7 +203,7 @@ def check_ohlc_invariants(
             }
         )
 
-    # Define checks with their required columns
+    # 定义各项检查及其必需字段
     if {high_col, low_col}.issubset(cols):
         _check_invariant(
             "high_gte_low",
@@ -268,10 +261,10 @@ def print_ohlc_invariants(
     volume_col: str = "volume",
     show_coverage: bool = False,
 ) -> None:
-    """Print OHLC invariant check results.
+    """输出 OHLC 不变量检查结果。
 
-    Args:
-        show_coverage: If True, show how many rows each check applies to
+    参数：
+        show_coverage: 为 True 时显示各项检查覆盖的记录数。
     """
     result = check_ohlc_invariants(df, open_col, high_col, low_col, close_col, volume_col)
     print("=== OHLC Invariants ===")
@@ -287,14 +280,14 @@ def null_rate(
     df: pl.DataFrame,
     cols: Sequence[str] | None = None,
 ) -> pl.DataFrame:
-    """Calculate null rates for specified columns.
+    """计算指定字段的空值率。
 
-    Args:
-        df: DataFrame to analyze
-        cols: Columns to check (default: all columns)
+    参数：
+        df: 待分析 DataFrame。
+        cols: 待检查字段；默认检查全部字段。
 
-    Returns:
-        DataFrame with column names and null_pct
+    返回：
+        包含字段名与 null_pct 的 DataFrame。
     """
     if cols is None:
         cols = df.columns
@@ -319,12 +312,12 @@ def print_null_rates(
     cols: Sequence[str] | None = None,
     threshold: float = 0.0,
 ) -> None:
-    """Print null rates for columns exceeding threshold.
+    """输出空值率超过阈值的字段。
 
-    Args:
-        df: DataFrame to analyze
-        cols: Columns to check (default: all columns)
-        threshold: Only print columns with null_pct > threshold
+    参数：
+        df: 待分析 DataFrame。
+        cols: 待检查字段；默认检查全部字段。
+        threshold: 仅输出 ``null_pct > threshold`` 的字段。
     """
     result = null_rate(df, cols)
     result = result.filter(pl.col("null_pct") > threshold)
@@ -342,32 +335,32 @@ def gap_summary(
     group_col: str | None = "symbol",
     expected_delta: timedelta | None = None,
 ) -> pl.DataFrame:
-    """Identify gaps in time series data.
+    """识别时间序列数据中的时间缺口。
 
-    Args:
-        df: DataFrame with time series data
-        time_col: Name of timestamp column
-        group_col: Column to group by (e.g., symbol). None for ungrouped.
-        expected_delta: Expected time between rows (e.g., timedelta(hours=1))
+    参数：
+        df: 时间序列 DataFrame。
+        time_col: timestamp 字段名。
+        group_col: 分组字段，例如 symbol；None 表示不分组。
+        expected_delta: 相邻记录的预期时间间隔，例如 ``timedelta(hours=1)``。
 
-    Returns:
-        DataFrame with gap statistics per group (if grouped) or overall
+    返回：
+        分组时返回逐组缺口统计，否则返回整体统计。
     """
     df_sorted = df.sort([group_col, time_col] if group_col else [time_col])
 
-    # Calculate time differences
+    # 计算时间差
     if group_col:
         df_gaps = df_sorted.with_columns(pl.col(time_col).diff().over(group_col).alias("time_diff"))
     else:
         df_gaps = df_sorted.with_columns(pl.col(time_col).diff().alias("time_diff"))
 
-    # If expected_delta provided, filter to gaps exceeding it
+    # 提供 expected_delta 时，只保留超过预期间隔的缺口
     if expected_delta is not None:
         df_gaps = df_gaps.filter(
             (pl.col("time_diff") > expected_delta) | pl.col("time_diff").is_null()
         )
 
-    # Aggregate
+    # 聚合统计
     if group_col:
         return (
             df_gaps.filter(pl.col("time_diff").is_not_null())
@@ -397,17 +390,17 @@ def per_asset_stats(
     price_col: str = "close",
     volume_col: str | None = "volume",
 ) -> pl.DataFrame:
-    """Calculate per-asset summary statistics.
+    """计算逐资产汇总统计量。
 
-    Args:
-        df: DataFrame with time series data
-        time_col: Timestamp column name
-        asset_col: Asset identifier column name
-        price_col: Price column for mean calculation
-        volume_col: Volume column (optional)
+    参数：
+        df: 时间序列 DataFrame。
+        time_col: timestamp 字段名。
+        asset_col: 资产标识字段名。
+        price_col: 用于计算均值的价格字段。
+        volume_col: 可选成交量字段。
 
-    Returns:
-        DataFrame with rows, start, end, avg_price per asset
+    返回：
+        包含各资产 rows、start、end、avg_price 的 DataFrame。
     """
     aggs = [
         pl.len().alias("rows"),
@@ -423,7 +416,7 @@ def per_asset_stats(
 
 
 # ---------------------------------------------------------------------------
-# Modeling pipeline quality gates
+# 建模流水线质量闸门
 # ---------------------------------------------------------------------------
 
 
@@ -433,9 +426,9 @@ def validate_prices(
     asset_col: str = "symbol",
     time_col: str = "timestamp",
 ) -> list[str]:
-    """Check price columns for negative values, infinities, and NaN.
+    """检查价格字段中的负值、无穷值与 NaN。
 
-    Returns a list of warning/error strings. Empty list = all clean.
+    返回警告/错误字符串列表；空列表表示全部通过。
     """
     issues: list[str] = []
     cols_present = [c for c in price_cols if c in df.columns]
@@ -446,7 +439,7 @@ def validate_prices(
         n_nan = df.filter(pl.col(col).is_nan()).height
 
         if n_neg > 0:
-            # Show which assets have negative prices
+            # 显示存在负价格的资产
             neg_assets = df.filter(pl.col(col) < 0).select(asset_col).unique().to_series().to_list()
             issues.append(
                 f"CRITICAL: {col} has {n_neg} negative values "
@@ -465,14 +458,14 @@ def validate_labels(
     label_col: str,
     max_abs_return: float = 0.5,
 ) -> list[str]:
-    """Check forward return labels for data quality issues.
+    """检查前瞻收益标签的数据质量问题。
 
-    Args:
-        df: DataFrame containing the label column
-        label_col: Name of the forward return column
-        max_abs_return: Maximum plausible absolute return (e.g., 0.5 = 50%)
+    参数：
+        df: 包含标签字段的 DataFrame。
+        label_col: 前瞻收益字段名。
+        max_abs_return: 合理的最大绝对收益，例如 0.5 表示 50%。
 
-    Returns list of warning/error strings.
+    返回警告/错误字符串列表。
     """
     issues: list[str] = []
     vals = df[label_col].drop_nulls()
@@ -502,37 +495,32 @@ def validate_features(
     max_abs_value: float = 1e6,
     allow_missing: bool = False,
 ) -> list[str]:
-    """Check feature columns for infinities, absent values, and extreme values.
+    """检查特征列中的无穷值、缺失值和极端值。
 
-    A NaN counts as absent here, not as a number. Polars evaluates ``NaN > x`` as
-    True, so a feature carrying the warm-up head every rolling window leaves would
-    otherwise be reported as holding values above ``max_abs_value``: a 252-session
-    warm-up over 30 products reported 7,560 extreme values for a Shannon entropy
-    bounded well below ten. Reading it the other way round also matters - a column
-    that is entirely NaN carries no value at all, and was previously reported as
-    neither absent nor extreme.
+    这里将 NaN 视为缺失，而非数字。Polars 将 ``NaN > x`` 计算为 True；
+    因此，若特征开头保留了各滚动窗口的预热区间，就会被误报为包含超过
+    ``max_abs_value`` 的值：30 个品种、每个 252 个交易时段的预热区间，
+    曾使上界远低于十的 Shannon 熵被报告为包含 7,560 个极端值。
+    反过来也一样重要：整列都是 NaN 时完全没有有效值，却曾被报告为既不缺失，也不极端。
 
-    A column named in ``feature_cols`` that ``df`` does not carry raises. A check
-    that cannot find what it is checking has not passed, and reporting success is
-    the one thing it must not do: called with one frame's column names against a
-    different frame, this skipped all 22 columns it was given and reported the
-    panel clean. An empty ``feature_cols`` fails for the same reason. Where a
-    caller genuinely holds a superset - a column list spanning several artifacts,
-    checked one artifact at a time - pass ``allow_missing=True`` and the absent
-    names are reported as a warning instead.
+    ``feature_cols`` 指定的列若不在 ``df`` 中，就会抛出异常。
+    检查找不到要检查的对象，并不代表通过，绝不能报告成功：
+    曾有调用用一个数据框的列名检查另一个数据框，跳过了传入的全部 22 列，
+    却报告面板没有问题。``feature_cols`` 为空时也因同样原因失败。
+    若调用方确实持有超集，例如列列表跨越多个产物、逐个产物检查，
+    可传入 ``allow_missing=True``，此时缺失列名会作为警告报告。
 
-    Args:
-        df: DataFrame containing feature columns
-        feature_cols: List of feature column names to validate
-        max_abs_value: Threshold for flagging extreme values
-        allow_missing: Report columns absent from ``df`` as a warning rather than
-            raising. The default refuses them.
+    参数：
+        df: 包含特征列的 DataFrame。
+        feature_cols: 待校验的特征列名列表。
+        max_abs_value: 标记极端值的阈值。
+        allow_missing: 对 ``df`` 中不存在的列报告警告，而不抛出异常；默认拒绝此类列。
 
-    Returns list of warning/error strings.
+    返回警告/错误字符串列表。
 
-    Raises:
-        ValueError: If ``feature_cols`` is empty, or names a column ``df`` does
-            not carry and ``allow_missing`` is False.
+    异常：
+        ValueError: ``feature_cols`` 为空时，或 ``allow_missing`` 为 False
+            且指定了 ``df`` 中不存在的列时抛出。
     """
     issues: list[str] = []
 
@@ -579,8 +567,7 @@ def validate_features(
             n_inf = present.filter(present.is_infinite()).len()
             if n_inf > 0:
                 inf_cols.append((col, n_inf))
-            # The three conditions are reported separately, so an infinity is not
-            # also counted among the finite values that ran large.
+            # 三种情况分别报告，因此无穷值不会同时计入数值过大的有限值中。
             present = present.filter(present.is_finite())
 
         n_extreme = present.filter(present.abs() > max_abs_value).len()
@@ -619,43 +606,43 @@ def validate_modeling_inputs(
     fail_on_critical: bool = True,
     allow_missing_features: bool = False,
 ) -> dict:
-    """Run all data quality checks before modeling.
+    """在建模之前运行全部数据质量检查。
 
-    This is the gate between data preparation (labels + features) and
-    model training. Call this at the start of evaluation notebooks.
+    这是数据准备（标签与特征）到模型训练之间的检查关口。
+    应在评估 Notebook 开始时调用。
 
-    Args:
-        features_df: Feature DataFrame
-        label_df: Label DataFrame with forward returns
-        feature_cols: Feature column names to validate
-        label_col: Forward return column name
-        join_cols: Columns used to join features and labels
-        price_cols: Price columns to check (if present in features_df)
-        asset_col: Asset identifier column name
-        max_abs_return: Max plausible absolute return for labels
-        max_abs_feature: Max plausible absolute feature value
-        fail_on_critical: If True, raise ValueError on CRITICAL issues
-        allow_missing_features: Passed to ``validate_features``. The default
-            refuses a feature column ``features_df`` does not carry, because the
-            gate would otherwise skip it and still report the panel clean.
+    参数：
+        features_df: 特征 DataFrame。
+        label_df: 包含前瞻收益的标签 DataFrame。
+        feature_cols: 待校验的特征列名。
+        label_col: 前瞻收益列名。
+        join_cols: 连接特征与标签所用的列。
+        price_cols: 待检查的价格列，如果 features_df 包含这些列。
+        asset_col: 资产标识列名。
+        max_abs_return: 标签合理的最大绝对收益。
+        max_abs_feature: 合理的最大特征绝对值。
+        fail_on_critical: 为 True 时，遇到 CRITICAL 问题抛出 ValueError。
+        allow_missing_features: 传给 ``validate_features``。
+            默认拒绝 ``features_df`` 中不存在的特征列，
+            否则检查会跳过该列，却仍报告面板没有问题。
 
-    Returns:
-        Dict with 'issues' (list of strings), 'n_critical', 'n_warning'
+    返回：
+        包含 'issues'（字符串列表）、'n_critical' 和 'n_warning' 的字典。
 
-    Raises:
-        ValueError: If fail_on_critical=True and any CRITICAL issues found, or if
-            ``feature_cols`` names a column ``features_df`` does not carry
+    异常：
+        ValueError: fail_on_critical=True 且发现任何 CRITICAL 问题时，
+            或 ``feature_cols`` 指定了 ``features_df`` 中不存在的列时抛出。
     """
     all_issues: list[str] = []
 
-    # 1. Price checks (if price columns present)
+    # 1. 若存在价格字段，则执行价格检查
     if price_cols:
         all_issues.extend(validate_prices(features_df, price_cols, asset_col=asset_col))
 
-    # 2. Label checks
+    # 2. 标签检查
     all_issues.extend(validate_labels(label_df, label_col, max_abs_return))
 
-    # 3. Feature checks
+    # 3. 特征检查
     all_issues.extend(
         validate_features(
             features_df,
@@ -665,11 +652,11 @@ def validate_modeling_inputs(
         )
     )
 
-    # Summarize
+    # 汇总结果
     n_critical = sum(1 for i in all_issues if i.startswith("CRITICAL"))
     n_warning = sum(1 for i in all_issues if i.startswith("WARNING"))
 
-    # Print results
+    # 输出结果
     if all_issues:
         print(f"Data Quality Gate: {n_critical} CRITICAL, {n_warning} WARNING")
         for issue in all_issues:

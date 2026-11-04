@@ -1,13 +1,12 @@
-"""Canonical (cs, label, split) windows for backtest slicing.
+"""回测切片所用的 (cs, label, split) 规范时间窗口。
 
-Single source of truth for the date range a backtest's daily-returns parquet
-should cover.
+本模块是回测日收益 parquet 应覆盖日期范围的唯一来源。
 
-Validation window = union of CV fold val_starts/val_ends → (min start, max end).
-Holdout window    = setup.yaml.evaluation.{holdout_start, holdout_end}.
+验证窗口 = CV 各折 val_starts/val_ends 的并集 → (最早开始日期, 最晚结束日期)。
+留出窗口 = setup.yaml.evaluation.{holdout_start, holdout_end}。
 
-Same window for every strategy on the same (cs, label, split). Idempotent —
-re-running ``run_backtest`` on a sliced parquet is a no-op.
+同一 (cs, label, split) 下的每个策略使用相同窗口。操作具有幂等性——对已切片的 parquet 再次运行
+``run_backtest`` 不会产生变化。
 """
 
 from __future__ import annotations
@@ -49,30 +48,27 @@ def _to_date(x) -> date:
 
 
 class IntradayFoldBoundaryError(ValueError):
-    """A fold boundary carries a time of day, so it has no daily calendar date.
+    """折边界含有具体时刻，因此不能视作日历日期。
 
-    A `ValueError` subclass, so anything already catching `ValueError` around
-    :func:`modeling_fold_boundaries` is unchanged. It exists so a caller can tell this
-    apart from the other `ValueError` that path raises: `_derive_modeling_splits`
-    refuses a label that has a parquet but no declared buffer, and that one is
-    misconfiguration a caller must not swallow.
+    这是 `ValueError` 的子类，因此现有在 :func:`modeling_fold_boundaries` 外捕获
+    `ValueError` 的调用方行为不变。设置此类是为了让调用方能将此错误与该调用路径上另一种
+    `ValueError` 区分开来：若标签已有 parquet 却没有声明 buffer，`_derive_modeling_splits`
+    会拒绝继续处理；这种配置错误必须暴露，不能被调用方吞掉。
     """
 
 
 def fold_boundary_date(boundary: Any) -> date:
-    """One fold boundary as the calendar date a daily span is written in.
+    """将折边界转换为日跨度所用的日历日期。
 
-    :func:`generate_cv_splits` indexes the label timeline with a pandas ``DatetimeIndex``, so
-    every boundary it returns - and therefore every boundary :func:`modeling_fold_boundaries`
-    passes through - is a ``Timestamp`` whatever dtype the label parquet stored. ``str()`` on one
-    reads ``2020-01-06 00:00:00``, which no date parser accepts, so a consumer that carries the
-    boundary as text and rebuilds a filter from it gets an error instead of rows. Converting once,
-    here, is what keeps a span comparable to the date column it filters.
+    :func:`generate_cv_splits` 使用 pandas ``DatetimeIndex`` 为标签时间轴建立索引，因此它返回
+    的每个边界——也就是 :func:`modeling_fold_boundaries` 传递的每个边界——都是 ``Timestamp``，
+    与标签 parquet 中存储的 dtype 无关。``str()`` 将其转换为 ``2020-01-06 00:00:00``，而日期解析器
+    无法接受该格式；若调用方将边界保存为文本，再用它重建筛选条件，就会报错而不是得到数据行。
+    在这里一次性转换，才能保证时间跨度与其筛选的日期列可比较。
 
-    A boundary with a clock reading is refused rather than truncated. The case studies that call
-    :func:`modeling_fold_boundaries` use daily calendars, so their spans cannot represent a time
-    of day. Intraday artifacts use :func:`temporal_artifact_fold_boundaries`, which preserves the
-    producer's boundary resolution.
+    边界若包含时刻，则直接拒绝，而不是截断。调用 :func:`modeling_fold_boundaries` 的案例研究都使
+    用日频日历，因此其时间跨度无法表示一天中的具体时刻。日内产物使用
+    :func:`temporal_artifact_fold_boundaries`，该函数保留生产方给出的边界精度。
     """
     if isinstance(boundary, datetime):
         clock = boundary.time()
@@ -90,12 +86,11 @@ def fold_boundary_date(boundary: Any) -> date:
 
 @lru_cache(maxsize=32)
 def _load_setup_yaml(case_study: str) -> dict | None:
-    """Cached parse of ``case_studies/<cs>/config/setup.yaml``.
+    """缓存解析 ``case_studies/<cs>/config/setup.yaml`` 的结果。
 
-    Called from both ``_fold_splits`` and ``_holdout_window`` (and
-    transitively from ``generate_cv_splits → load_evaluation_config``);
-    the file is small but the parse repeated O(K_labels × N_runs) times
-    is wasted work. Returns ``None`` when the file is absent.
+    ``_fold_splits`` 和 ``_holdout_window`` 都会调用本函数（也会经由
+    ``generate_cv_splits → load_evaluation_config`` 间接调用）；文件虽小，但重复解析
+    O(K_labels × N_runs) 次是无谓开销。文件不存在时返回 ``None``。
     """
     setup_path = get_case_study_dir(case_study) / "config" / "setup.yaml"
     if not setup_path.exists():
@@ -104,21 +99,16 @@ def _load_setup_yaml(case_study: str) -> dict | None:
 
 
 def _derive_modeling_splits(case_study: str, label: str) -> list[dict] | None:
-    """Derive complete canonical modeling folds from the label timeline.
+    """根据标签时间轴推导完整的规范建模折。
 
-    Returns ``None`` when the label artifact itself is missing (no folds derivable).
-    Misconfiguration - missing ``label_buffer`` for a label that *does*
-    have a parquet - raises ``ValueError`` with the same actionable hint
-    as :func:`utils.modeling.load_modeling_dataset` (loud-fail contract:
-    config drift must surface as an error, not silently degrade to a
-    predictions-min/max fallback downstream).
+    若标签产物本身缺失（无法推导折），则返回 ``None``。若标签已有 parquet 却缺少
+    ``label_buffer``，则视为配置错误，并抛出 ``ValueError``，提供与
+    :func:`utils.modeling.load_modeling_dataset` 相同的可操作提示（明确报错的约定：配置漂移必须
+    显示为错误，不能在下游静默退化为基于预测时间范围最小值/最大值的回退方案）。
 
-    Reads only the label parquet's time column to derive folds.
-    ``generate_cv_splits`` is calendar-aware and uses only unique
-    timestamps (see its docstring). Schema is introspected to pick
-    ``timestamp`` else ``date`` (matching ``load_us_equities`` /
-    ``load_sp500_daily_bars``); the full feature/label/temporal join
-    is not needed.
+    只读取标签 parquet 的时间列来推导折。``generate_cv_splits`` 能识别日历，只使用唯一时间戳
+    （见其文档）。函数会检查 schema，优先选择 ``timestamp``，否则选择 ``date``（与
+    ``load_us_equities`` / ``load_sp500_daily_bars`` 一致）；无需执行特征、标签和时序数据之间的完整连接。
     """
     import logging
 
@@ -182,9 +172,8 @@ def _derive_modeling_splits(case_study: str, label: str) -> list[dict] | None:
         label_buffer=label_buffer,
         outcome_horizon=resolve_label_horizon(case_study, label, setup),
         date_col=date_col,
-        # The declared boundaries have to be derived the same way the fitted ones are, or
-        # `utils/modeling.py` and this resolver disagree about what the buffer counts and
-        # the register describes folds no model was fitted on.
+    # 已声明的边界必须与拟合时采用相同方式推导，否则 `utils/modeling.py` 和此解析器对 buffer 的计数口径
+    # 就会不一致，注册表就会记录没有任何模型实际拟合过的折。
         buffer_unit=resolve_label_buffer_unit(case_study, label, setup),
     )
     return splits or None
@@ -192,7 +181,7 @@ def _derive_modeling_splits(case_study: str, label: str) -> list[dict] | None:
 
 @lru_cache(maxsize=128)
 def _fold_splits(case_study: str, label: str) -> tuple[tuple[int, date, date], ...] | None:
-    """All CV folds as ``((fold_id, val_start, val_end), ...)``."""
+    """按 ``((fold_id, val_start, val_end), ...)`` 形式返回所有 CV 折。"""
     splits = _derive_modeling_splits(case_study, label)
     if splits is None:
         return None
@@ -203,7 +192,7 @@ def _fold_splits(case_study: str, label: str) -> tuple[tuple[int, date, date], .
 
 
 def modeling_fold_boundaries(case_study: str, label: str) -> list[dict] | None:
-    """Return complete train and validation boundaries for feature producers."""
+    """返回特征生产方所需的完整训练集和验证集边界。"""
     splits = _derive_modeling_splits(case_study, label)
     if splits is None:
         return None
@@ -220,12 +209,11 @@ def modeling_fold_boundaries(case_study: str, label: str) -> list[dict] | None:
 
 
 def validated_temporal_folds(raw_folds: Any, *, source: str) -> list[dict[str, Any]]:
-    """The declared fold geometry, or a refusal naming where the bad declaration came from.
+    """返回已声明的折几何结构；若拒绝，则指出错误声明的来源。
 
-    Public because the producer validates the declaration it is about to write with the same
-    rule the consumer reads it back under (:func:`write_model_based`). A geometry that only
-    fails on the read side fails in a notebook hours later, on a machine that no longer has
-    the frame that produced it.
+    将其设为公开函数，是为了让生产方在写入声明前，使用消费者读取时同一套规则进行校验
+    （见 :func:`write_model_based`）。若几何结构只在读取端校验失败，问题就会在数小时后的笔记本中
+    暴露，而届时机器上已没有生成该结构的数据帧。
     """
     if not isinstance(raw_folds, list) or not raw_folds:
         raise ValueError(f"{source} has no temporal fold geometry")
@@ -249,7 +237,7 @@ def temporal_artifact_fold_boundaries(
     primary_label: str,
     artifact_path: str | Path,
 ) -> list[dict[str, Any]]:
-    """Load producer fold metadata or mirror the locked Stage 04 producer route."""
+    """读取生产方的折元数据，或复现锁定的 Stage 04 生产流程。"""
     from case_studies.utils.artifact_digest import sidecar_path
     from utils.artifact_specs import (
         load_feature_spec,
@@ -316,7 +304,7 @@ def temporal_artifact_fold_boundaries(
 
 
 def configured_labels(case_study: str) -> list[str]:
-    """Every label the case study configures, primary first."""
+    """返回案例研究配置的所有标签，并将主标签放在首位。"""
     setup = _load_setup_yaml(case_study) or {}
     labels = setup.get("labels", {}) or {}
     primary = labels.get("primary")
@@ -330,32 +318,27 @@ def assert_variant_folds_are_out_of_sample(
     *,
     variants: Sequence[str] | None = None,
 ) -> list[dict]:
-    """Every variant label's fold F must validate after the primary's fold F stops training.
+    """主标签的第 F 折停止训练后，每个变体标签的第 F 折都必须开始验证。
 
-    A stage-04 artifact carries one fold set, built on the primary label's geometry,
-    and a model trained on a variant label reads that artifact by ``fold`` id. So the
-    values it reads for fold F were fit on data through the **primary** label's
-    ``train_end``. The variant's own validation window has to start after that, or the
-    model is scored on sessions the features already saw:
+    Stage 04 产物包含一组折，按主标签的几何结构构建；使用变体标签训练的模型会按 ``fold`` id
+    读取该产物。因此，它读取的第 F 折数值是使用截至主标签 ``train_end`` 的数据拟合的。变体标签
+    自身的验证窗口必须在那之后开始，否则模型评分时会使用特征已经见过的交易时段：
 
         variant.val_start > primary.train_end,  per fold, per configured variant
 
-    Nothing checked this. Measured across the eight stage-04 case studies on
-    2026-08-09, 20 variant labels, zero violations, so no artifact leaks today; what
-    was missing is anything that would notice if a label's buffer changed. Of the
-    two notebooks that assert something, only sp500_equity_option_analytics tests
-    this property; fx_pairs compares the outer span
-    (``variant.train_start >= primary.train_start and variant.val_end <= primary.val_end``),
-    which never reads ``val_start`` and would pass on a geometry that leaks.
+    此前没有任何检查验证这一条件。2026-08-09 对八个 Stage 04 案例研究进行测量，共有
+    20 个变体标签，未发现违反条件的情况，因此当前没有产物泄漏；缺少的是在标签 buffer 变化时
+    能够发现问题的检查。在会执行断言的两个笔记本中，只有 sp500_equity_option_analytics 测试此
+    性质；fx_pairs 比较的是外层范围
+    （``variant.train_start >= primary.train_start and variant.val_end <= primary.val_end``），没有读取
+    ``val_start``，即使几何结构泄漏也会通过。
 
-    **Compares timestamps, never dates.** At date granularity
-    a nasdaq100_microstructure fold reads as a violation, 2020-12-29 against
-    2020-12-29; the bars are minutes, the fit closes at 15:22 and the variant's
-    validation opens at 15:38.
+    **比较时间戳，而不是日期。** 若按日期精度比较，nasdaq100_microstructure 的某一折会被误判为
+    违反条件：变体折日期为 2020-12-29，主标签折日期也是 2020-12-29；但 bar 的频率是分钟级，拟合
+    在 15:22 结束，变体的验证在 15:38 开始。
 
-    Returns one row per (label, fold) with the gap, so a notebook can display what it
-    just asserted. A variant with no label parquet is skipped, which is what the
-    producers do with it too.
+    每个 (label, fold) 返回一行并记录间隔，因此笔记本可以展示刚刚检查的内容。若变体标签没有
+    parquet，则跳过该标签，生产方也是这样处理的。
     """
     primary = _derive_modeling_splits(case_study, primary_label)
     if primary is None:
@@ -406,7 +389,7 @@ def assert_variant_folds_are_out_of_sample(
 
 
 def _validation_window_for_label(case_study: str, label: str) -> tuple[date, date] | None:
-    """Validation window from CV folds: min(val_start) → max(val_end)."""
+    """CV 折的验证窗口：min(val_start) → max(val_end)。"""
     splits = _fold_splits(case_study, label)
     if splits is None:
         return None
@@ -416,13 +399,12 @@ def _validation_window_for_label(case_study: str, label: str) -> tuple[date, dat
 
 
 def fold_boundaries(case_study: str, label: str) -> list[dict] | None:
-    """Public accessor for fold boundaries: ``[{fold, val_start, val_end}, ...]``.
+    """折边界的公开访问函数，返回 ``[{fold, val_start, val_end}, ...]``。
 
-    Use this instead of calling ``generate_cv_splits(daily_returns, ...)`` when
-    daily_returns is val-only — that path fails for case studies whose CV config
-    requires a train_size larger than the val window (e.g., ``train_size=10Y``
-    on an 8-year validation period). Same source as the canonical_window
-    helper, so fold IDs are stable.
+    当 daily_returns 只有验证集数据时，请使用本函数，而不是调用
+    ``generate_cv_splits(daily_returns, ...)``。对于 CV 配置中 train_size 大于验证窗口的案例研究，
+    后一种路径会失败（例如在 8 年验证期上要求 ``train_size=10Y``）。本函数与 canonical_window
+    辅助函数使用相同数据源，因此 fold ID 保持稳定。
     """
     splits = _fold_splits(case_study, label)
     if splits is None:
@@ -448,10 +430,10 @@ def canonical_window(
     *,
     split: Split = "validation",
 ) -> tuple[date, date] | None:
-    """Per-(cs, label, split) date range for the daily_returns parquet.
+    """daily_returns parquet 对应的每个 (cs, label, split) 日期范围。
 
-    Returns None if not derivable (no CV folds for the label, no holdout
-    configured, etc.). Callers must handle None as "skip the slice".
+    若无法推导（例如标签没有 CV 折、未配置留出窗口等），则返回 None。调用方必须将 None 处理为
+    “跳过切片”。
     """
     if split == "holdout":
         return _holdout_window(case_study)
@@ -459,14 +441,14 @@ def canonical_window(
 
 
 def lookup_split(case_study: str, prediction_hash: str) -> Split | None:
-    """Resolve the split a prediction_hash belongs to from the registry.
+    """根据注册表确定 prediction_hash 对应的拆分。
 
-    Returns None when:
-      - the registry DB doesn't exist
-      - the prediction_hash isn't found
-      - the stored split value isn't one of {"validation", "holdout"}
-        (NULL, empty string, or schema-drift values like "oos") — caller must
-        decide how to handle, never assume "validation".
+    以下情况返回 None：
+      - 注册表数据库不存在
+      - 找不到该 prediction_hash
+      - 存储的拆分值不属于 {"validation", "holdout"}
+        （NULL、空字符串或 "oos" 等 schema 漂移值）。调用方必须自行决定如何处理，不能默认是
+        "validation"。
     """
     db = get_case_study_dir(case_study) / "run_log" / "registry.db"
     if not db.exists():

@@ -1,9 +1,9 @@
-"""Shared GBM pipeline infrastructure for Ch12 notebooks and case study templates.
+"""第 12 章笔记本及案例研究模板共用的 GBM 流水线基础设施。
 
-Provides:
-- load_gbm_config(): Canonical params for a named capacity preset
-- make_model_params(): Transparent library-specific parameter mapping
-- create_model(): Factory for unfitted sklearn-compatible GBM regressors
+提供：
+- load_gbm_config()：指定容量预设的标准参数
+- make_model_params()：清晰的、面向各库的参数映射
+- create_model()：创建未拟合的 sklearn 兼容 GBM 回归模型
 
 Usage:
     from case_studies.utils.gbm import load_gbm_config, make_model_params, create_model
@@ -28,24 +28,17 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-# Import lightgbm before ml4t.diagnostic, which transitively loads
-# scikit-learn. Both scikit-learn and LightGBM ship their own OpenMP runtime
-# and the first one loaded wins for the whole process; on macOS ARM64 the
-# loser's first multithreaded fit dies inside
-# `__kmp_suspend_initialize_thread`, taking the kernel with it and printing no
-# traceback. Every function below re-imports lightgbm locally for reading;
-# this one exists only to lose no race, for every case study that imports this
-# module. `import x` sorts ahead of `from x import y`, so isort keeps it here.
+# 应在 ml4t.diagnostic 之前导入 lightgbm，因为后者会间接加载 scikit-learn。scikit-learn 和 LightGBM 各自携带 OpenMP 运行时，先加载者会被整个
+# 进程采用；在 macOS ARM64 上，后加载者的首次多线程拟合会在 `__kmp_suspend_initialize_thread` 内崩溃，连带终止内核且不打印 traceback。下方各函数
+# 会在读取时局部重新导入 lightgbm；此处顶层导入的作用只是避免加载顺序竞争，适用于每个导入本模块的案例研究。`import x` 在排序中位于
+# `from x import y` 之前，因此 isort 会将它保留在此处。
 import lightgbm  # noqa: F401
 import numpy as np
 import polars as pl
 
-# Import torch before ml4t.diagnostic. ml4t.diagnostic transitively loads the
-# `cuda` Python package, which dlopens the older system `libcudart.so.12`
-# (12.0.146) and wins the symbol resolution; subsequent torch imports then
-# fail with `undefined symbol: cudaGetDriverEntryPointByVersion`. Loading
-# torch first ensures its bundled CUDA runtime wins. Same pattern as in
-# `case_studies/utils/latent_factors/__init__.py` and `model_analysis.py`.
+# 应在 ml4t.diagnostic 之前导入 torch。ml4t.diagnostic 会间接加载 `cuda` Python 包，后者会 dlopen 较旧的系统版 `libcudart.so.12`
+# (12.0.146) 并优先解析符号；随后导入 torch 时会报 `undefined symbol: cudaGetDriverEntryPointByVersion`。先加载 torch 可确保使用其捆绑的 CUDA
+# 运行时。`case_studies/utils/latent_factors/__init__.py` 和 `model_analysis.py` 采用相同方式。
 import torch  # noqa: F401
 import yaml
 from ml4t.diagnostic.metrics import cross_sectional_ic
@@ -63,11 +56,9 @@ from case_studies.utils.artifact_digest import value_digest
 from case_studies.utils.derived_params import quantize_derived
 from case_studies.utils.folds import (
     FOLD_PREPARATION_VERSION,
-    # Unreferenced here and load-bearing. `tests/test_fold_seed_coupling.py` asserts
-    # `gbm.fold_seed is fold_seed` for each of the six modules that seed a fold, so this
-    # import IS this module's declared address for the shared definition. gbm reaches the
-    # derivation through `_subsample_index` rather than calling it at a seeding line, so
-    # nothing in this file references the name and F401 reports it.
+    # 此导入在本文件中没有直接引用，但不可删除。`tests/test_fold_seed_coupling.py` 会对 6 个折随机种子模块逐一断言
+    # `gbm.fold_seed is fold_seed`，因此该导入就是本模块对共享定义的显式引用。gbm 通过 `_subsample_index` 使用该推导，而非在设置随机种子的行直接
+    # 调用它，所以文件中没有名称引用，F401 会报告未使用。
     fold_seed,  # noqa: F401
     prepare_gbm_folds_from_mds,
     training_labels_for_split,
@@ -137,13 +128,11 @@ class _GBMBatchCandidate:
 
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 
-# Capacity presets for the Ch12 cross-library benchmark. These are library-neutral
-# canonical names (see PARAM_NAMES below), deliberately separate from the case-study
-# LightGBM presets in `case_studies/config/lgb/`, which are LightGBM-native and drive
-# the registered sweep.
+# 第 12 章跨库基准测试使用的容量预设。这些是与库无关的标准名称（见下方 PARAM_NAMES），并刻意与案例研究的 LightGBM 预设分开；后者位于
+# `case_studies/config/lgb/`，采用 LightGBM 原生参数并用于已登记的参数扫描。
 PRESETS: dict[str, dict[str, Any]] = {
     "light": {
         "n_trees": 200,
@@ -179,17 +168,17 @@ PRESETS: dict[str, dict[str, Any]] = {
 
 
 def load_gbm_config(preset: str = "medium") -> dict[str, Any]:
-    """Load canonical GBM parameters for a capacity preset.
+    """加载某个容量预设的标准 GBM 参数。
 
     Parameters
     ----------
     preset : str
-        Preset name ("light", "medium", "heavy", "default").
+        预设名称（"light"、"medium"、"heavy"、"default"）。
 
     Returns
     -------
     dict
-        Canonical parameters (n_trees, max_depth, lr, l2, ...).
+        标准参数（n_trees、max_depth、lr、l2 等）。
     """
     if preset in PRESETS:
         return dict(PRESETS[preset])
@@ -198,7 +187,7 @@ def load_gbm_config(preset: str = "medium") -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Parameter Translation (transparent name mapping)
+# 参数映射（名称透明对应）
 # ---------------------------------------------------------------------------
 
 PARAM_NAMES: dict[str, dict[str, str]] = {
@@ -235,46 +224,38 @@ PARAM_NAMES: dict[str, dict[str, str]] = {
     },
 }
 
-# Canonical params that have no equivalent in certain libraries
+# 部分库中没有对应项的标准参数
 _SKIP_PARAMS: dict[str, set[str]] = {
     "sklearn_hgb": {"subsample"},
     "catboost": {"colsample"},
 }
 
-# Cached GPU device per library: "cuda" or None (CPU only)
-# OpenCL ("gpu") is NEVER used — it is slower and produces misleading benchmarks.
+# 按库缓存 GPU 设备："cuda" 或 None（仅 CPU）。
+# 绝不使用 OpenCL（"gpu"）——其速度较慢，会产生误导性的基准测试结果。
 _BEST_GPU: dict[str, str | None] = {}
 
 DEFAULT_GBM_CPU_THREADS = 8
-# What every case study's setup.yaml declares under modeling.gbm.max_bin. It is LightGBM's own
-# default; the 63 that preceded it was inherited from a device branch rather than declared, and
-# the populations fitted under it are superseded.
+# 这是每个案例研究在 setup.yaml 的 modeling.gbm.max_bin 中声明的值，也是 LightGBM 自身的默认值。此前的 63 来自设备分支继承，并非显式声明；
+# 在该值下拟合的样本群体均已退役。
 GBM_DEFAULT_MAX_BIN = 255
 
-# Declared behaviour of this runner. Bump when a change here would change a fitted result: the
-# libraries it dispatches to, how a parameter is derived, the fitting procedure, the checkpoint
-# schedule, or what is predicted. Do not bump for logging, comments, refactoring or anything a run
-# merely records.
+# 声明此运行器的行为版本。当此处改动会改变拟合结果时应提升版本，包括分派的库、参数推导方式、拟合流程、检查点计划或预测内容。日志、注释、重构或
+# 运行仅作记录的内容发生变化时，不要提升版本。
 GBM_RUNNER_VERSION = 1
 
-# What a fold is cast to before it reaches the booster. No imputation and no scaling: a tree splits
-# on the ordering of a feature and routes a missing value down its own branch, so both would only
-# fabricate observations. Bump when that casting changes.
+# 规定每折数据传给 booster 前转换为何种类型。不做填补，也不做缩放：树根据特征排序进行分裂，并将缺失值导向专属分支，因此这些处理只会伪造观测。
+# 若转换规则变化，应提升版本。
 GBM_PREPROCESSING_ID = "lightgbm-native-float32/v1"
 
-# The object a registered GBM run fits, recorded as `computation.model.class` and declared by
-# every `config/lgb/*.yaml` preset so the configuration catalog a notebook prints names the same
-# thing the registry does. It is the native Booster, not the `LGBMRegressor` that `create_model`
-# builds for callers outside the registered path - a distinction the catalog's blank `model_class`
-# column used to hide from the reader.
+# 已登记的 GBM 运行实际拟合的对象，记录在 `computation.model.class` 中，并由每个 `config/lgb/*.yaml` 预设声明，使笔记本打印的配置目录与注册表
+# 表示同一对象。它是原生 Booster，而不是 `create_model` 为登记路径之外的调用方构建的 `LGBMRegressor`；目录曾用空白 `model_class` 列掩盖了这一差别。
 GBM_MODEL_CLASS = "lightgbm.Booster"
 
 
 def _best_gpu_device(library: str) -> str | None:
-    """Return "cuda" if library supports CUDA on this system, else None.
+    """若该库在当前系统上支持 CUDA，则返回 "cuda"，否则返回 None。
 
-    Only CUDA is accepted. OpenCL (device="gpu") is explicitly excluded —
-    it is orders of magnitude slower and produces misleading benchmark results.
+    仅接受 CUDA。明确不支持 OpenCL（device="gpu"）——其速度慢几个数量级，会产生误导性的基准测试结果。
     """
     if library not in _BEST_GPU:
         import numpy as _np
@@ -305,12 +286,10 @@ def lightgbm_runtime_params(
     num_threads: int = DEFAULT_GBM_CPU_THREADS,
     seed: int = RANDOM_SEED,
 ) -> dict[str, Any]:
-    """Return explicit LightGBM execution provenance.
+    """返回明确的 LightGBM 执行来源信息。
 
-    CPU is the reproducible reader default. A GPU request fails when the
-    installed LightGBM build cannot provide CUDA instead of silently training
-    a different CPU model. These values configure execution and are recorded
-    next to the portable training identity; they do not enter its hash.
+    CPU 是便于读者复现的默认值。若已安装的 LightGBM 构建不支持 CUDA，GPU 请求会直接失败，而不会静默地改为训练另一个 CPU 模型。这些值用于
+    配置执行，并记录在可移植训练身份旁；不会纳入身份哈希。
     """
     normalized = device.lower()
     if num_threads < 1:
@@ -351,7 +330,7 @@ def lightgbm_runtime_params(
 
 
 def resolve_gbm_device(requested: str | None, configured: str = "cpu") -> str:
-    """Use an explicit runtime override when supplied, otherwise use the configured backend."""
+    """若提供运行时覆盖值，则优先使用；否则采用配置声明的后端。"""
     device = str(requested or configured).lower()
     if device == "gpu":
         device = "cuda"
@@ -361,7 +340,7 @@ def resolve_gbm_device(requested: str | None, configured: str = "cpu") -> str:
 
 
 def resolve_gbm_execution_config(config: dict[str, Any]) -> tuple[str, int, int]:
-    """Resolve a declared GBM backend without deriving model parameters from hardware."""
+    """解析声明的 GBM 后端，不根据硬件推导模型参数。"""
     device = resolve_gbm_device(None, str(config.get("device", "cpu")))
 
     if "max_bin" not in config:
@@ -377,7 +356,7 @@ def resolve_gbm_execution_config(config: dict[str, Any]) -> tuple[str, int, int]
 
 
 def gbm_checkpoint_iterations(config: dict[str, Any]) -> tuple[int, ...]:
-    """Return the exact checkpoint surface implied by one GBM config."""
+    """返回某项 GBM 配置所对应的精确检查点集合。"""
     n_iterations = int(config.get("max_iterations", 500))
     checkpoint_interval = int(config.get("checkpoint_interval", 50))
     if n_iterations < 1 or checkpoint_interval < 1:
@@ -402,7 +381,7 @@ def build_gbm_training_spec(
     seed: int,
     train_sample_frac: float = 1.0,
 ) -> dict[str, Any]:
-    """Build the portable declared identity used for GBM lookup and registration."""
+    """构建用于 GBM 查询和登记的可移植声明身份。"""
     from case_studies.utils.registry import build_training_spec
 
     identity_params = {
@@ -431,7 +410,7 @@ def build_gbm_training_spec(
     )
 
 
-# Library-specific defaults (not in canonical config)
+# 库专属默认值（不属于标准配置）
 _LIB_DEFAULTS: dict[str, dict[str, Any]] = {
     "xgboost": {"tree_method": "hist", "random_state": RANDOM_SEED, "verbosity": 0, "n_jobs": -1},
     "lightgbm": {"random_state": RANDOM_SEED, "verbose": -1, "n_jobs": -1},
@@ -445,7 +424,7 @@ _LIB_DEFAULTS: dict[str, dict[str, Any]] = {
     "sklearn_hgb": {"random_state": RANDOM_SEED},
 }
 
-# Canonical objective → library-specific mapping
+# 标准目标函数 → 库专属映射
 _OBJECTIVE_MAP: dict[str, dict[str, str]] = {
     "lightgbm": {
         "mse": "regression",
@@ -476,24 +455,23 @@ def make_model_params(
     library: str,
     device: str = "cpu",
 ) -> dict[str, Any]:
-    """Map canonical params to library-specific kwargs.
+    """将标准参数映射为各库专用的关键字参数。
 
-    GPU overrides come from the config's ``gpu`` section (visible in YAML),
-    not from hidden internal logic.
+    GPU 覆盖参数来自配置中可见的 ``gpu`` 部分（YAML），而非隐藏的内部逻辑。
 
     Parameters
     ----------
     canonical : dict
-        Canonical params (n_trees, max_depth, lr, ...).
+        标准参数（n_trees、max_depth、lr 等）。
     library : str
-        One of "xgboost", "lightgbm", "catboost", "sklearn_hgb".
+        "xgboost"、"lightgbm"、"catboost"、"sklearn_hgb" 之一。
     device : str
-        "cpu" or "gpu".
+        "cpu" 或 "gpu"。
 
     Returns
     -------
     dict
-        Library-specific kwargs ready for model constructor.
+        可直接传给模型构造函数的库专用关键字参数。
     """
     if library not in PARAM_NAMES:
         raise ValueError(f"Unknown library: {library}. Use xgboost/lightgbm/catboost/sklearn_hgb.")
@@ -501,34 +479,34 @@ def make_model_params(
     name_map = PARAM_NAMES[library]
     lib_params: dict[str, Any] = {}
 
-    # Map canonical names to library names
+    # 将标准名称映射为库内名称
     skip = _SKIP_PARAMS.get(library, set())
     for k, v in canonical.items():
         if k in ("gpu", "objective"):
-            continue  # Handled separately
+            continue  # 单独处理
         if k in skip:
-            continue  # No equivalent in this library
+            continue  # 该库没有对应项
         lib_name = name_map.get(k, k)
         lib_params[lib_name] = v
 
-    # LightGBM: num_leaves — explicit value wins over max_depth derivation
+    # LightGBM：若显式指定 num_leaves，则优先于根据 max_depth 推导
     if library == "lightgbm":
         if "num_leaves" in canonical:
             lib_params["num_leaves"] = canonical["num_leaves"]
         elif "max_depth" in canonical:
             lib_params["num_leaves"] = 2 ** canonical["max_depth"] - 1
 
-    # Objective mapping (canonical → library-specific)
+    # 目标函数映射（标准形式 → 库专属形式）
     if "objective" in canonical and library in _OBJECTIVE_MAP:
         lib_params["objective"] = _OBJECTIVE_MAP[library].get(
             canonical["objective"], canonical["objective"]
         )
 
-    # Library defaults
+    # 库默认值
     lib_params.update(_LIB_DEFAULTS.get(library, {}))
 
-    # GPU: device params + config overrides (visible in YAML)
-    # Accept both "gpu" and "cuda" — both mean "use CUDA" (OpenCL is never used)
+    # GPU：设备参数 + 配置覆盖项（可在 YAML 中查看）
+    # 同时接受 "gpu" 和 "cuda"——二者均表示“使用 CUDA”（从不使用 OpenCL）
     if device in ("gpu", "cuda"):
         if library in ("xgboost", "lightgbm"):
             gpu_dev = _best_gpu_device(library)
@@ -550,7 +528,7 @@ def make_model_params(
 
 
 # ---------------------------------------------------------------------------
-# Model Factory
+# 模型工厂
 # ---------------------------------------------------------------------------
 
 
@@ -561,24 +539,24 @@ def create_model(
     gpu_adjustments: bool = True,
     task_type: str = "regression",
 ):
-    """Create an unfitted sklearn-compatible GBM model.
+    """创建一个尚未拟合的 sklearn 兼容 GBM 模型。
 
     Parameters
     ----------
     library : str
-        One of "xgboost", "lightgbm", "catboost", "sklearn_hgb".
+        "xgboost"、"lightgbm"、"catboost"、"sklearn_hgb" 之一。
     params : dict, optional
-        Canonical params. Defaults to "medium" preset.
+        标准参数。默认采用 "medium" 预设。
     device : str
-        "cpu" or "gpu".
+        "cpu" 或 "gpu"。
     gpu_adjustments : bool
-        If True and device="gpu", applies GPU-specific params from config.
+        若为 True 且 device="gpu"，则应用配置中的 GPU 专用参数。
     task_type : str
-        "regression" or "classification".
+        "regression" 或 "classification"。
 
     Returns
     -------
-    Unfitted sklearn-compatible model (regressor or classifier).
+        未拟合的 sklearn 兼容模型（回归器或分类器）。
     """
     import catboost as cb
     import lightgbm as lgb
@@ -615,15 +593,14 @@ def create_model(
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
-# Checkpoint Prediction
+# 检查点预测
 # ---------------------------------------------------------------------------
 
 
 def _predict_at_checkpoint(model, X: np.ndarray, n_trees: int, library: str) -> np.ndarray:
-    """Predict using only the first `n_trees` trees from a trained model.
+    """仅使用已训练模型的前 `n_trees` 棵树进行预测。
 
-    Supports partial-iteration prediction for LightGBM, XGBoost, and CatBoost.
-    For sklearn HistGradientBoosting, returns full prediction (no checkpoint support).
+    LightGBM、XGBoost 和 CatBoost 支持按部分迭代轮数预测。对于 sklearn HistGradientBoosting，则返回完整预测（不支持检查点）。
     """
     if library == "lightgbm":
         return model.predict(X, num_iteration=n_trees)
@@ -631,14 +608,14 @@ def _predict_at_checkpoint(model, X: np.ndarray, n_trees: int, library: str) -> 
         return model.predict(X, iteration_range=(0, n_trees))
     elif library == "catboost":
         return model.predict(X, ntree_end=n_trees)
-    else:  # sklearn_hgb — no checkpoint support
+    else:  # sklearn_hgb 不支持检查点
         return model.predict(X)
 
 
 def _extract_feature_importance(
     model, feature_names: list[str], library: str, top_n: int = 10
 ) -> list[tuple[str, float]]:
-    """Extract top-N feature importances from a fitted model."""
+    """从已拟合模型中提取前 N 个重要特征。"""
     try:
         importances = model.feature_importances_
         if importances is None or len(importances) == 0:
@@ -652,7 +629,7 @@ def _extract_feature_importance(
 
 
 # ---------------------------------------------------------------------------
-# Config-driven GBM training (public API for notebooks)
+# 配置驱动的 GBM 训练（供笔记本使用的公开 API）
 # ---------------------------------------------------------------------------
 
 
@@ -660,7 +637,7 @@ def _checkpoint_metrics_from_predictions(
     predictions: list[dict[str, Any]],
     checkpoints: list[int] | tuple[int, ...],
 ) -> dict[int, dict[str, float]]:
-    """Score each checkpoint on one complete per-decision-time IC series."""
+    """基于完整的逐决策时点 IC 序列评估每个检查点。"""
     metrics: dict[int, dict[str, float]] = {}
     for checkpoint in checkpoints:
         frames = []
@@ -726,7 +703,7 @@ def load_cached_gbm_config(
     expected_iterations: tuple[int, ...],
     expected_keys: pl.DataFrame,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Replay one complete GBM config or reject an incomplete cache."""
+    """重放完整的 GBM 配置，或拒绝不完整的缓存。"""
     from case_studies.utils.registry import (
         get_training_dir,
         load_prediction_metrics,
@@ -862,39 +839,38 @@ def train_gbm_config(
     save_dir: Path | None = None,
     effective_params_by_fold: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Train a single GBM config across all CV folds.
+    """在所有交叉验证折上训练单个 GBM 配置。
 
-    Trains to max_iterations, evaluates cross-sectional IC at checkpoints,
-    and returns the best checkpoint along with predictions and learning curves.
+    训练至 max_iterations，在各检查点计算横截面 IC，并返回最佳检查点及预测和学习曲线。
 
     Parameters
     ----------
     config : dict
-        Preset dict with config_name, params, max_iterations, checkpoint_interval.
+        预设字典，包含 config_name、params、max_iterations、checkpoint_interval。
     fold_data : list[dict]
-        From prepare_gbm_folds_from_mds().
+        由 prepare_gbm_folds_from_mds() 生成。
     feature_names : list[str]
-        For feature importance extraction.
+        用于提取特征重要性。
     device : str
-        "cpu" or "cuda"/"gpu". GPU requests fail when CUDA is unavailable.
+        "cpu" 或 "cuda"/"gpu"。若 CUDA 不可用，GPU 请求会失败。
     num_threads : int
-        Fixed LightGBM CPU thread count. Included in deterministic execution.
+        固定的 LightGBM CPU 线程数，属于确定性执行设置。
     seed : int
-        Seed applied to every LightGBM stochastic mechanism.
+        应用于 LightGBM 所有随机机制的种子。
     max_bin : int, optional
-        Override max_bin (GPU typically needs 63).
+        覆盖 max_bin（GPU 通常需要 63）。
     entity_col, date_col : str
-        For IC computation.
+        用于 IC 计算。
     task_type : str
-        "regression" or "classification".
+        "regression" 或 "classification"。
     class_values : list, optional
-        For classification score extraction.
+        用于提取分类得分。
     save_dir : Path, optional
-        Save booster files here.
+        将 booster 文件保存至此。
 
     Returns
     -------
-    dict with keys:
+    包含以下键的 dict：
         config_name, best_iter, best_ic, elapsed_s, fold_ics (dict[int, list]),
         learning_curves (list[dict]), predictions (list[dict]), top_features.
     """
@@ -904,14 +880,12 @@ def train_gbm_config(
     num_boost_round = config.get("max_iterations", 500)
     is_classification = task_type == "classification" and class_values
 
-    # Build LightGBM params from preset
+    # 根据预设构建 LightGBM 参数
     base_params = dict(config["params"])
     base_params["metric"] = "None"
     base_params["verbosity"] = base_params.get("verbosity", -1)
 
-    # Runtime settings are recorded as provenance by the caller. Numerical
-    # model parameters such as max_bin are declared separately in the hashed
-    # training spec and never inferred from this runtime backend.
+    # 运行时设置由调用方作为来源信息记录。max_bin 等数值模型参数在参与哈希的训练 spec 中单独声明，不会根据此运行时后端推导。
     base_params.update(lightgbm_runtime_params(device, num_threads=num_threads, seed=seed))
     if max_bin is not None:
         base_params["max_bin"] = max_bin
@@ -929,7 +903,7 @@ def train_gbm_config(
             params["alpha"] = _scaled_huber_alpha(float(scale), fold["y_train"])
             effective_params_by_fold[str(int(fold["fold"]))] = params
 
-    # Classification: ensure num_class for multiclass
+    # 分类：多分类时确保设置 num_class
     if is_classification and class_values and len(class_values) > 2:
         base_params["num_class"] = len(class_values)
 
@@ -961,9 +935,8 @@ def train_gbm_config(
                 feature_name=feature_names,
                 free_raw_data=False,
             )
-            # Print progress every 50 iterations so long runs aren't silent.
-            # Also print per-fold heartbeat so we see which fold is active
-            # on large datasets.
+            # 每 50 次迭代打印一次进度，避免长时间运行没有输出。
+            # 大型数据集还需逐折打印心跳信息，以便了解当前正在处理哪一折。
             print(
                 f"      fold {fd['fold']}: training "
                 f"n_train={fd['n_train']:,} n_val={fd['n_val']:,} "
@@ -986,13 +959,13 @@ def train_gbm_config(
         if booster_dir:
             model.save_model(str(booster_dir / f"fold_{fd['fold']}.txt"))
 
-        # Feature importance (first fold only)
+        # 特征重要性（仅首折）
         if not top_features:
             imp = model.feature_importance(importance_type="gain")
             pairs = sorted(zip(feature_names, imp, strict=False), key=lambda x: x[1], reverse=True)
             top_features = pairs[:10]
 
-        # Predict at all checkpoints
+        # 在所有检查点上预测
         for cp in checkpoints:
             raw_preds = model.predict(fd["X_val"], num_iteration=cp)
             if is_classification:
@@ -1032,15 +1005,14 @@ def train_gbm_config(
 
         del dtrain, model
 
-    # Select on the complete per-decision-time IC series. Averaging fold means
-    # would give folds equal weight even when they contain different month counts.
+    # 根据完整的逐决策时点 IC 序列选择。若对各折均值再求平均，即使各折包含的月份数不同，也会赋予各折相同权重。
     checkpoint_metrics = _checkpoint_metrics_from_predictions(all_preds, checkpoints)
     best_cp = max(checkpoints, key=lambda cp: checkpoint_metrics[cp]["ic_mean"])
     best_ic = float(checkpoint_metrics[best_cp]["ic_mean"])
     best_ic_std = float(checkpoint_metrics[best_cp]["ic_std"])
     elapsed = time.perf_counter() - t0
 
-    # Learning curves
+    # 学习曲线
     curves = [
         {
             "config": config_name,
@@ -1051,7 +1023,7 @@ def train_gbm_config(
         for cp in checkpoints
     ]
 
-    # Per-fold metrics at best checkpoint
+    # 最佳检查点的逐折指标
     def _fold_ic(e: dict[str, Any]) -> float:
         ic_target = e["y_eval"] if e.get("y_eval") is not None else e["y_true"]
         frame = pl.DataFrame(
@@ -1102,25 +1074,25 @@ def train_gbm_config(
 
 
 def _make_lgb_native_params(canonical: dict[str, Any], device: str) -> dict[str, Any]:
-    """Convert canonical config to native lgb.train() params dict.
+    """将标准配置转换为原生 lgb.train() 参数字典。
 
-    Strips sklearn-only keys (n_estimators) and disables built-in metrics.
+    移除仅供 sklearn 使用的键（n_estimators），并关闭内置指标。
     """
     params = make_model_params(canonical, "lightgbm", device)
     params.pop("n_estimators", None)
     params.pop("n_jobs", None)
     params["metric"] = "None"
     params["seed"] = params.pop("random_state", RANDOM_SEED)
-    # Subsampling requires bagging_freq in native API
+    # 在原生 API 中进行子采样时必须设置 bagging_freq
     if params.get("subsample", 1.0) < 1.0:
         params["bagging_freq"] = 1
     return params
 
 
 def _remap_labels_for_lgb(y: np.ndarray, class_values: list) -> tuple[np.ndarray, dict]:
-    """Remap class labels to 0-indexed for LightGBM native API.
+    """为 LightGBM 原生 API 将类别标签重新映射为从 0 开始的索引。
 
-    E.g., {-1, 0, 1} -> {0, 1, 2}. Returns (remapped_y, mapping_dict).
+    例如，{-1, 0, 1} -> {0, 1, 2}。返回 (remapped_y, mapping_dict)。
     """
     sorted_vals = sorted(class_values)
     mapping = {v: i for i, v in enumerate(sorted_vals)}
@@ -1129,16 +1101,16 @@ def _remap_labels_for_lgb(y: np.ndarray, class_values: list) -> tuple[np.ndarray
 
 
 def _extract_gbm_score(raw_preds: np.ndarray, class_values: list, n_samples: int) -> np.ndarray:
-    """Extract continuous score from GBM classification output for IC computation.
+    """从 GBM 分类输出中提取连续得分，用于计算 IC。
 
-    Binary: raw_preds is P(class=1) directly.
-    Multiclass: raw_preds shape = (n_samples, n_classes) -> expected value.
+    二分类：raw_preds 直接表示 P(class=1)。
+    多分类：raw_preds 形状为 (n_samples, n_classes)，取期望值。
     """
     sorted_vals = sorted(class_values)
     if len(sorted_vals) == 2:
-        # Binary: LightGBM native returns P(class=1) directly
+        # 二分类：LightGBM 原生接口直接返回 P(class=1)
         return raw_preds.ravel()
-    # Multiclass: raw_preds shape = (n_samples, n_classes)
+    # 多分类：raw_preds 形状为 (n_samples, n_classes)
     proba = raw_preds.reshape(n_samples, len(sorted_vals))
     return proba @ np.array(sorted_vals, dtype=np.float64)
 
@@ -1165,20 +1137,17 @@ def register_gbm_result(
     extra_params: dict[str, Any] | None = None,
     replace_existing: bool = False,
 ) -> str:
-    """Register a single GBM config's result to the registry.
+    """将单个 GBM 配置的结果登记到注册表。
 
-    Called INSIDE the training loop (per-config) so each config is persisted
-    immediately after it trains. This protects against interruption losing
-    all completed configs — a failure rule enforced by the memory file
-    ``feedback_incremental_save_violation.md``.
+    在训练循环内部按配置调用，使每个配置训练完成后立即持久化。这样可防止运行中断时丢失所有已完成配置——该故障规则记录于记忆文件
+    ``feedback_incremental_save_violation.md``。
 
-    Writes training_run, prediction_set (best-iter predictions),
-    learning_curves.parquet, and fold_metrics.parquet.
+    写入 training_run、prediction_set（最佳迭代预测）、learning_curves.parquet 和 fold_metrics.parquet。
 
     Returns
     -------
     str
-        The training_hash for the registered run.
+        已登记运行的 training_hash。
     """
     import polars as pl
 
@@ -1241,7 +1210,7 @@ def register_gbm_result(
     if t_hash != expected_hash:
         raise RuntimeError(f"registered GBM hash drifted: expected {expected_hash}, got {t_hash}")
 
-    # Best-checkpoint predictions as a DataFrame
+    # 将最佳检查点的预测整理为 DataFrame
     best_preds = [e for e in result["predictions"] if e["n_trees"] == result["best_iter"]]
     if best_preds:
         pred_rows = []
@@ -1276,7 +1245,7 @@ def register_gbm_result(
             checkpoint_kind="iteration",
         )
 
-    # Save learning curves and fold metrics to registry training dir
+    # 将学习曲线和逐折指标保存到注册表训练目录
     reg_dir = get_training_dir(case_study_id, spec)
     cfg_curves = list(result.get("learning_curves", []))
     if cfg_curves:
@@ -1301,18 +1270,14 @@ def _gbm_sha256(path: Path) -> str:
 
 
 def _gbm_source_identity() -> dict[str, int | str]:
-    """The behaviour of this runner, declared rather than fingerprinted.
+    """以声明版本标识运行器行为，而非对其进行指纹计算。
 
-    This used to be the SHA-256 of ``gbm.py`` and ``utils/modeling.py``. ``gbm.py`` is nearly three
-    thousand lines, so every edit to any part of it - a comment, a log line, a fix to a function no
-    boosted tree ever calls - invalidated every GBM result ever registered. That is unworkable
-    against the rule that a fix which does not change a result must not force a refit.
+    过去该值是 ``gbm.py`` 和 ``utils/modeling.py`` 的 SHA-256。``gbm.py`` 接近 3,000 行，因此对其任何部分的改动——注释、日志行，或修复一个
+    boosted tree 从未调用的函数——都会使所有已登记 GBM 结果失效。这与“不会改变结果的修复不得强制重新拟合”这一规则相冲突。
 
-    What replaces it is a declaration. ``GBM_RUNNER_VERSION`` is bumped when a change to this module
-    would change a fitted result, ``FOLD_PREPARATION_VERSION`` covers the shared fold preparation
-    the same way, and ``GBM_PREPROCESSING_ID`` names the cast applied to a fold.
-    ``tests/test_gbm_identity.py`` pins the predictions these versions claim to describe and fails
-    when they move without a bump, so the declaration is checked rather than trusted.
+    现在改为版本声明。当本模块的改动会改变拟合结果时，提高 ``GBM_RUNNER_VERSION``；共享折准备逻辑由 ``FOLD_PREPARATION_VERSION`` 以相同
+    方式标识；``GBM_PREPROCESSING_ID`` 则命名应用于每折的转换。``tests/test_gbm_identity.py`` 会固定检验这些版本所描述的预测；若预测改变而版本
+    未提升，测试就会失败，因此声明会经过检查，而非被盲目信任。
     """
     return {
         "gbm_runner": GBM_RUNNER_VERSION,
@@ -1345,12 +1310,10 @@ def _gbm_runtime_provenance(
     if device == "cuda":
         record["cuda_runtime"] = torch.version.cuda
         record["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
-    # `notebook_path` says which notebook produced a row; `entry_point` says which module ran.
-    # Different questions, and the module is legitimately shared - several notebooks call this one,
-    # so `entry_point` cannot name a notebook and should not try. Both sit in
-    # `registry/specs.py:_V2_PROVENANCE_FIELDS`, so neither reaches the training identity. Absent
-    # when the caller names no notebook: a holdout reconstruction is not a notebook run, and a
-    # wrong notebook name would be worse than none.
+    # `notebook_path` 表示生成该行的笔记本；`entry_point` 表示运行的模块。
+    # 两者回答不同问题，且此模块由多个笔记本共用，因此 `entry_point` 不能、也不应标识笔记本。二者都属于
+    # `registry/specs.py:_V2_PROVENANCE_FIELDS`，不会进入训练身份。调用方未指定笔记本时留空：holdout 重建并非笔记本运行，错误的笔记本名称比
+    # 不提供名称更糟。
     if notebook:
         record["notebook_path"] = notebook
     return record
@@ -1427,11 +1390,10 @@ def _validate_lightgbm_params(params: dict[str, Any]) -> None:
 
 
 def _scaled_huber_alpha(scale: float, labels: np.ndarray) -> float:
-    """Resolve LightGBM's residual-unit Huber delta from one training fold.
+    """根据一个训练折解析 LightGBM 的残差单位 Huber delta。
 
-    Quantized for the reason in :mod:`case_studies.utils.derived_params`: the delta is computed
-    from the training labels, so its last digits carry the reduction order rather than
-    information, and an unrounded value gives one declared configuration two training identities.
+    按 :mod:`case_studies.utils.derived_params` 所述原因进行量化：delta 根据训练标签计算，因此末尾数位反映的是归约顺序，而非实际信息；若不进行舍入，
+    同一个声明配置会产生两个训练身份。
     """
     delta = max(scale * float(np.nanstd(labels)), float(np.finfo(np.float32).eps))
     return quantize_derived(delta)
@@ -1760,16 +1722,13 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
 def _gbm_fold_invariant_params(
     recorded: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any], bool]:
-    """The parameters every recorded fold agreed on, and whether the Huber delta varied.
+    """汇总所有已记录折共同采用的参数，并判断 Huber delta 是否变化。
 
-    Almost every LightGBM parameter comes from the preset and is the same on every fold.
-    The one exception is ``alpha`` under a ``huber`` objective without a declared alpha:
-    :func:`_scaled_huber_alpha` resolves it from the fold's own training labels, so it is a
-    different number on every fold and cannot be carried across one.
+    几乎所有 LightGBM 参数都来自预设，并且在各折间保持相同。唯一例外是 ``huber`` 目标下未显式声明 alpha 时的 ``alpha``：
+    :func:`_scaled_huber_alpha` 会根据各折自己的训练标签解析该值，因此每折的数值都不同，不能跨折沿用。
 
-    Anything else differing between folds means the recorded parameters were not produced by
-    the rule this understands, and re-keying them would invent a configuration nobody ran. So
-    it refuses and names the parameters, rather than picking one fold's values.
+    若其他任何参数在各折间不同，就说明登记参数并非由此函数了解的规则生成；对其重键控会凭空构造一个无人实际运行过的配置。因此函数会拒绝并指出
+    哪些参数不同，而不是挑选某一折的参数。
     """
     if not isinstance(recorded, dict) or not recorded:
         raise ValueError("GBM training spec records no effective parameters to re-key")
@@ -1797,23 +1756,16 @@ def rekey_holdout_spec(
     *,
     validation_spec: dict[str, Any],
 ) -> None:
-    """Recompute the fold-derived fields against the holdout fold, in place.
+    """基于 holdout 折原位重算由折推导的字段。
 
-    ``spec`` arrives with its CV already replaced by the single derived holdout fold, and with
-    ``expected_prediction_keys`` and ``effective_params_by_fold`` still describing the
-    VALIDATION folds. :func:`reconstruct_locked_request` checks both against the holdout fold
-    before it will build a request, so carrying them forward produces a spec that fails at
-    execution. They have to be recomputed.
+    ``spec`` 传入时，CV 已替换为单个推导出的 holdout 折，但 ``expected_prediction_keys`` 和 ``effective_params_by_fold`` 仍描述
+    VALIDATION 折。:func:`reconstruct_locked_request` 会在构建请求前按 holdout 折检查这两个字段，因此沿用旧值会使 spec 在执行时失败；必须重新计算。
 
-    The eligibility manifest is recomputed from the dataset over the holdout window, by the
-    same call the validation request used.
+    资格清单根据 holdout 窗口上的数据重新计算，使用与验证请求相同的调用。
 
-    The parameters are re-keyed rather than re-derived from the preset, which is the same
-    choice :func:`reconstruct_locked_request` makes and for the same reason: a request can
-    carry overrides the spec does not record separately, so a preset reloaded by name is not
-    guaranteed to be the configuration that ran. What the spec does record is every fold's
-    resolved parameters, and those are enough - see :func:`_gbm_fold_invariant_params` for
-    what varies across folds and what refuses.
+    参数通过重键控迁移，而不从预设重新推导；:func:`reconstruct_locked_request` 出于同样原因也采用这一做法：请求可能包含未在 spec 中单独记录的
+    覆盖值，因此按名称重新加载的预设不一定是原先运行时使用的配置。spec 记录了每折解析后的全部参数，这些信息已足够——参见
+    :func:`_gbm_fold_invariant_params`，了解哪些参数会跨折变化、哪些情况会被拒绝。
     """
     from case_studies.research.models import locked_holdout_split
     from utils.modeling import load_modeling_dataset
@@ -1858,12 +1810,8 @@ def rekey_holdout_spec(
                 "huber_alpha_scale to re-derive it from, so the holdout delta cannot be "
                 "computed by the rule that produced the validation ones"
             )
-        # The same selection the request planner derives its own thresholds from
-        # (`_gbm_sampled_training_labels`), and for the reason recorded there: reading the
-        # labels through fold preparation casts them to LightGBM's float32, which quantizes
-        # to a different delta than the float64 labels validation resolved its alpha from,
-        # and one declared configuration would then carry two identities. It also reads the
-        # labels without materializing the fold's feature matrix.
+        # 与请求规划器推导阈值时使用相同的标签选择（`_gbm_sampled_training_labels`）；原因也见该函数文档：通过折准备流程读取标签会将其转换为 LightGBM
+        # 的 float32，从而量化出不同的 delta，而验证阶段是根据 float64 标签解析 alpha；同一声明配置因此会产生两个身份。该路径也不会实例化本折的特征矩阵。
         labels = training_labels_for_split(mds, split, train_sample_frac=1.0, seed=RANDOM_SEED)
         if not len(labels):
             raise ValueError("GBM holdout fold has no training labels to re-derive the Huber delta")
@@ -1880,7 +1828,7 @@ def reconstruct_locked_request(
     checkpoint_kind: str,
     checkpoint_value: int | None,
 ):
-    """Reconstruct a GBM holdout fit without loading the named preset."""
+    """在不加载指定预设的情况下重建 GBM holdout 拟合。"""
     from case_studies.research.models import (
         ResolvedModelRequest,
         locked_holdout_split,
@@ -1948,37 +1896,22 @@ def reconstruct_locked_request(
 
     split = locked_holdout_split(spec, mds.dataset, mds.date_col, study.case_study)
     if mds.temporal_by_fold is not None and mds.temporal_keys and mds.temporal_feature_names:
-        # Coverage, not fold-boundary compatibility - the same branch
-        # `latent_factors/adapter.py` takes on this path, and for the same reason.
-        # Compatibility asks whether the stage-04 artifact declares a fold with this geometry.
-        # For a holdout that question has no good answer: the holdout fold is derived after
-        # stage 04 ran, so the artifact never declares it, and it cannot be rebuilt to declare
-        # it without changing the sha256 the selection was made under. Asking it here refused
-        # every holdout refit on a gbm-carried case study with fold-scoped model-based
-        # features - measured on etfs, whose carrier is `gbm/default_mae`, with
-        # "custom CV is incompatible with fold-scoped temporal features".
+        # 检查覆盖范围，而非折边界兼容性；`latent_factors/adapter.py` 在此路径采用相同分支，原因也一致。
+        # 兼容性检查会询问 stage-04 产物是否声明了具有该几何结构的折。对 holdout 而言，这个问题没有合适答案：holdout 折是在 stage 04 运行后
+        # 才推导的，产物并未声明它；重建产物以补充声明又会改变选择时依据的 sha256。此前在此进行兼容性检查，导致所有由 GBM 载体选择且带有按折限定
+        # 模型特征的案例研究都无法重拟合 holdout。以载体为 `gbm/default_mae` 的 etfs 为例，报错为 "custom CV is incompatible with fold-scoped temporal features"。
         #
-        # The features are joined by (entity, date), so what the run needs is rows spanning
-        # the dates it trains and evaluates on, not a fold labelled for it. That is what
-        # `require_fold_scoped_temporal_holdout_coverage` asks, and its docstring already said
-        # this was the question to ask - it just had no caller on this family.
+        # 特征按 (entity, date) 连接，因此运行需要的是覆盖训练与评估日期的行，而不是为其标记一个折。`require_fold_scoped_temporal_holdout_coverage` 检查的
+        # 正是这一点；其 docstring 已说明应检查覆盖范围，只是此前 GBM 模型族没有调用方。
         #
-        # What coverage cannot check, and where the guarantee actually comes from. A producer
-        # declares its rolling folds 0..N-1 in `temporal_artifact_splits` and appends the
-        # holdout rows as fold N without declaring that fold's geometry, so the boundary its
-        # holdout rows were fitted under is not in the artifact for anything here to verify.
-        # It is enforced upstream instead: `case_studies/etfs/04_model_based_features.py:345`
-        # asserts `train_end <= HOLDOUT_START` over `all_folds`, the holdout fold included, with
-        # the message "fold N estimates parameters from sessions inside the holdout". That
-        # source is inside the sha256 the artifact is pinned by, so the property is pinned even
-        # though the declaration is missing. Filed as a gap in what the artifact can attest.
+        # 覆盖检查无法校验的部分，以及真正提供保证的位置。生成方在 `temporal_artifact_splits` 中声明滚动折 0..N-1，再以第 N 折追加 holdout 行，
+        # 却没有声明该折的几何结构；因此，产物没有记录 holdout 行拟合所依据的边界，无法在此验证。
+        # 该约束在上游强制执行：`case_studies/etfs/04_model_based_features.py:345` 会在包含 holdout 折的 `all_folds` 上断言
+        # `train_end <= HOLDOUT_START`，失败消息为 "fold N estimates parameters from sessions inside the holdout"。该代码位于产物锁定的
+        # sha256 源码中，因此即使声明缺失，此属性仍受固定版本约束。这里记录的是产物可证明信息中的缺口。
         #
-        # One difference that is not a leak and is easy to read as one: the model's training
-        # window ends a label buffer earlier than the feature estimator's, because the buffer
-        # pulls the label cutoff back. So features on the model's training rows embed sessions
-        # after its label cutoff and before the holdout opens - fresher than the labels beside
-        # them, and drawn entirely from outside the evaluated window, so they cannot move the
-        # holdout number.
+        # 有一种差异很容易被误读为泄漏，但并非泄漏：由于标签缓冲区会提前标签截止点，模型训练窗口会比特征估计窗口更早结束。因此模型训练行中的特征包含
+        # 标签截止后、holdout 开始前的交易时段信息；这些特征比相邻标签更新，但完全来自评估窗口之外，无法改变 holdout 结果。
         require_fold_scoped_temporal_holdout_coverage(
             split,
             mds.temporal_by_fold,
@@ -2215,12 +2148,10 @@ def _write_learning_curves(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def _gbm_sampled_training_labels(base: dict[str, Any], split: dict[str, Any]) -> np.ndarray:
-    """The training labels Huber's threshold is derived from, as the fold will actually see them.
+    """返回该折实际使用、并用于推导 Huber 阈值的训练标签。
 
-    This used to re-select the rows itself, in pandas, casting to float32. It agreed with fold
-    preparation until preparation stopped casting labels, and then the planner and the resolver
-    derived two different thresholds for one declared configuration and gave it two identities.
-    Both now come from the one selection, so they cannot drift apart again.
+    过去此函数会在 pandas 中重新筛选这些行并转换为 float32。在折准备流程停止转换标签后，规划器和解析器便会为同一声明配置推导出两个不同阈值，
+    并生成两个身份。现在两者共用同一次筛选，因此不会再出现偏差。
     """
     labels = training_labels_for_split(
         base["mds"], split, train_sample_frac=base["train_sample_frac"], seed=RANDOM_SEED
@@ -2312,14 +2243,11 @@ def _fit_or_reuse_gbm_fold(
     candidate: _GBMBatchCandidate,
     fold: dict[str, Any],
 ) -> tuple[Path, bool, float]:
-    """Fit one fold of one configuration, and return the shard it is persisted in.
+    """拟合一个配置的一折，并返回其持久化分片路径。
 
-    Returning the path rather than the frame is what bounds the group. Fold-major execution
-    holds one prepared fold and fits every configuration in the compatibility group against it,
-    so a returned frame is retained until that configuration finishes - which is after the last
-    fold, for every configuration at once. A nasdaq fold shard is 1.75 GB in memory, and a
-    fifteen-configuration group over two folds accumulated 52 GB of frames that were already
-    on disk.
+    返回路径而非数据帧，才能限制兼容组的内存占用。折优先执行会保留一份预处理折，并让兼容组内所有配置都基于此折拟合；因此，若返回数据帧，
+    每个配置都会一直保留到该配置最后一折完成为止，所有配置的帧会同时驻留。nasdaq 单折分片在内存中占 1.75 GB，一个含 15 个配置、跨两折的组
+    曾累积了 52 GB 已经写入磁盘的帧副本。
     """
     assert candidate.spec is not None
     assert candidate.context is not None
@@ -2414,10 +2342,9 @@ def _gbm_checkpoint_curve(
     checkpoint: int,
     frame: pl.DataFrame,
 ) -> dict[str, Any]:
-    """One learning-curve point, from that checkpoint's predictions alone.
+    """仅根据该检查点的预测计算一个学习曲线点。
 
-    Taking one checkpoint's frame rather than the whole prediction set is what lets the caller
-    publish and score a checkpoint, release it, and move to the next.
+    一次只读取一个检查点的数据帧，而非整个预测集，使调用方能够发布并评分后释放该检查点，再继续处理下一个。
     """
     target = "eval_actual" if "eval_actual" in frame.columns else "actual"
     metric = cross_sectional_ic(
@@ -2545,12 +2472,10 @@ def _record_gbm_runtime(
     cpu_s: float | None = None,
     fit_s: float | None = None,
 ) -> None:
-    """Record what this training run cost, against its registry row.
+    """将本次训练运行的成本记录到对应注册表行。
 
-    Wall time on its own cannot tell a run that saturated the machine from one that spent the
-    time waiting, so CPU seconds and the ratio between them go with it, and peak resident memory
-    decides whether two notebooks can share the machine. Every GBM row had these NULL, which is
-    what made the boosting families unschedulable from recorded cost.
+    仅凭壁钟时间无法区分运行是在占满机器计算还是在等待，因此还需记录 CPU 秒数及二者之比；峰值常驻内存则用于判断两个笔记本能否共用机器。此前所有
+    GBM 记录的这些字段均为 NULL，因此无法根据已记录成本安排 boosting 模型族的运行。
     """
     from case_studies.utils.registry.registration import record_training_runtime
 
@@ -2581,9 +2506,8 @@ def _finish_gbm_batch_candidate(study: Study, candidate: _GBMBatchCandidate) -> 
         checkpoints = tuple(
             int(item["value"]) for item in candidate.spec["computation"]["checkpoint_schedule"]
         )
-        # One checkpoint at a time, read back from the fold shards this configuration already
-        # persisted. Concatenating every fold and then filtering held the whole prediction set
-        # plus a copy of the slice; a nasdaq configuration is 3.5 GB whole and 0.35 GB a slice.
+        # 每次从该配置已持久化的折分片中读取一个检查点。过去会先拼接所有折再筛选，内存中同时保留整个预测集和切片副本；nasdaq 单个配置的完整预测集为
+        # 3.5 GB，一个切片为 0.35 GB。
         for checkpoint in checkpoints:
             frame = (
                 pl.scan_parquet(candidate.shards)
@@ -2748,7 +2672,7 @@ def plan_model_requests(
     study: Study,
     requests: list[dict[str, Any]],
 ) -> tuple[tuple[dict[str, Any], ...], tuple[Any, ...]]:
-    """Resolve a request batch once without fitting or writing result rows."""
+    """一次性解析一批请求，不进行拟合或写入结果行。"""
     if not requests:
         raise ValueError("GBM batch planner requires at least one request")
     groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
@@ -2757,17 +2681,15 @@ def plan_model_requests(
 
     ordered: list[dict[str, Any] | None] = [None] * len(requests)
     planned_groups = []
-    # One entry, not a growing dict. The cache is here so two compatibility groups over the same
-    # inputs read the panel once; keeping every group's panel instead is what made a multi-label
-    # plan carry one modeling dataset per label to the end of the run. Measured 2026-09-10 on
-    # nasdaq100_microstructure, one `load_modeling_dataset` per label with nothing released:
-    # 6.71, 12.65, 18.41, 22.53 GiB resident and a 35.79 GiB peak, before a single fit.
+    # 缓存只保留一个条目，不会不断增长。这样共享相同输入的两个兼容组只需读取一次面板；若保留所有组的面板，多标签计划就会将每个标签的建模数据集留到
+    # 运行结束。2026-09-10 在 nasdaq100_microstructure 上实测，每个标签调用一次 `load_modeling_dataset` 且未释放：任何拟合开始前，常驻内存
+    # 依次达到 6.71、12.65、18.41、22.53 GiB，峰值为 35.79 GiB。
     cached_input_key: tuple[str, str, int] | None = None
     cached_inputs: tuple[Any, Any] | None = None
     for key, indexed_requests in groups.items():
         input_key = _gbm_input_compatibility_key(indexed_requests[0][1])
         if cached_input_key != input_key:
-            # Released before the next panel is read, so the two are never alive together.
+            # 在读取下一面板之前释放，因此两者不会同时驻留。
             cached_input_key, cached_inputs = None, None
         base = _load_gbm_batch_base(
             study,
@@ -2808,11 +2730,8 @@ def plan_model_requests(
             ordered[index] = spec
             planned_candidates[index] = (config, effective, device, max_bin, num_threads)
         planned_groups.append((key, indexed_requests, base, planned_candidates))
-        # The payload outlives planning by the whole length of the run, and `mds` is by far the
-        # largest thing in `base`. `run_model_plan` reloads this group's panel when it reaches
-        # the group and drops it again afterwards, so one is alive at a time instead of one per
-        # group. Nothing else planning derived is rebuilt - the splits, the expected keys and
-        # the provenance in `base` are the planned ones - so no identity can move.
+        # payload 会在整个运行期间保留，而 `mds` 远大于 `base` 中的其他内容。`run_model_plan` 到达本组时重新加载其面板，结束后再释放，因此任一时刻
+        # 只保留一个面板，而不是每个组各留一个。规划阶段的其他结果不会重建——切分、预期键和 `base` 中的来源信息仍采用原规划值——因此身份不会改变。
         mds = None
         base["mds"] = None
     cached_input_key, cached_inputs = None, None
@@ -2828,9 +2747,8 @@ def run_model_plan(study: Study, payload: tuple[Any, ...]) -> tuple[ModelRun, ..
     failures = []
     for key, indexed_requests, base, planned_candidates in payload:
         if base.get("mds") is None:
-            # Planning dropped it rather than carry every group's panel to the end of the run.
-            # One reload per group - a scan - against one modeling dataset per label held for
-            # the length of a multi-label call.
+            # 规划阶段释放了面板，而不是将每组面板都保留到运行结束。
+            # 每组只需重新扫描并加载一次；相比之下，旧方案会在整个多标签调用期间为每个标签都保留一份建模数据集。
             from utils.modeling import load_modeling_dataset
 
             request = indexed_requests[0][1]
@@ -2855,7 +2773,7 @@ def run_model_plan(study: Study, payload: tuple[Any, ...]) -> tuple[ModelRun, ..
             failures.append(error)
             continue
         finally:
-            # Whatever the group did, its panel goes now: the next group loads its own.
+            # 无论该组执行了什么操作，现在都释放其面板，下一组会加载自己的面板。
             base["mds"] = None
         for candidate in candidates:
             if candidate.error is not None:
@@ -2878,9 +2796,8 @@ def run_model_requests(study: Study, requests: list[dict[str, Any]]) -> tuple[Mo
 
     ordered: list[ModelRun | None] = [None] * len(requests)
     failures = []
-    # One entry, not a growing dict - see `plan_model_requests`. A dict keyed by input holds
-    # every label's panel to the end of the call; measured at 22.53 GiB over four labels on
-    # nasdaq100_microstructure, before a single fit.
+    # 缓存只保留一个条目，而非不断增长的字典——见 `plan_model_requests`。以输入为键的字典会将每个标签的面板都保留到调用结束；在
+    # nasdaq100_microstructure 上，4 个标签在任何拟合开始前就会占用 22.53 GiB。
     cached_input_key: tuple[str, str, int] | None = None
     cached_inputs: tuple[Any, Any] | None = None
     for key, indexed_requests in groups.items():
@@ -2996,14 +2913,11 @@ def run_resolved_request(study: Study, spec: dict[str, Any], context: GBMContext
         temporary = runtime_path.with_name(f".{runtime_path.name}.{uuid.uuid4().hex}.tmp")
         temporary.write_text(json.dumps(runtime, indent=2, sort_keys=True) + "\n")
         os.replace(temporary, runtime_path)
-    # The artifact above is not queryable, and the schedule reads the column. Both are written:
-    # a resolved request runs through here rather than through the batch path, so recording it
-    # only there left every row this path produced with a NULL elapsed_s.
+    # 上方的产物无法供查询读取，而调度逻辑读取的是该列；两处都必须写入。已解析请求会走此路径而非批处理路径，若只在批处理路径记录，此路径产生的每行
+    # elapsed_s 都会是 NULL。
     _record_gbm_runtime(study, training, elapsed_s=elapsed_s, cpu_s=cpu_seconds() - started_cpu)
-    # Every other GBM path reports which folds it fitted and which it reused, and so does the
-    # linear runner's single-request path (linear.py:1498-1502). This one returned no diagnostics
-    # at all, so `execution.diagnostics` came back as {"status", "training_hash"} and a notebook
-    # reading `item["fitted_folds"]` raised KeyError rather than reporting the run.
+    # 其他所有 GBM 路径都会报告拟合了哪些折、复用了哪些折；线性运行器的单请求路径也如此（linear.py:1498-1502）。此路径过去完全没有返回诊断信息，
+    # 因此 `execution.diagnostics` 只有 {"status", "training_hash"}，笔记本读取 `item["fitted_folds"]` 时会抛出 KeyError，而不是报告运行状态。
     return ModelRun(
         training=training,
         predictions=tuple(prediction_results),
@@ -3021,7 +2935,7 @@ def validate_locked_run(
     context: GBMContext,
     run: ModelRun,
 ) -> str:
-    """Validate the selected prediction and every persisted GBM booster digest."""
+    """校验选中的预测以及每个已持久化 GBM booster 的摘要。"""
     if run.training.hash != training_hash_from_spec(spec) or len(run.predictions) != 1:
         raise ValueError("locked GBM run has the wrong training or prediction identity")
     prediction = run.predictions[0]
@@ -3039,7 +2953,6 @@ def validate_locked_run(
     model_dir = run.training.root / "run_log" / "training" / run.training.hash / "models"
     if not _valid_gbm_model_dir(model_dir, context):
         raise ValueError("locked GBM fitted-state manifest does not validate")
-    # See the same removal in deep_learning.validate_locked_run. Removed here too so the three
-    # families record their locked runs the same way: booster digests, not a re-scored panel.
+    # 参见 deep_learning.validate_locked_run 中的相同移除。此处也移除该步骤，使三个模型族以相同方式记录锁定运行：记录 booster 摘要，而非重新评分面板。
     manifest = json.loads((model_dir / "manifest.json").read_text())
     return hashlib.sha256(canonical_json(manifest).encode()).hexdigest()

@@ -1,9 +1,6 @@
-"""The ITCH loader resolves a path the parser notebook has not written yet.
+"""ITCH 加载器需要解析一个解析器笔记本尚未写入的路径。
 
-`03_market_microstructure/01_itch_parser` is the notebook that creates the parsed
-`messages/` directory, so on a clean start - raw binary downloaded, nothing parsed -
-it has to be told where to write before anything is there. Every other Chapter 3
-notebook reads that directory, and for them its absence is the download instruction.
+`03_market_microstructure/01_itch_parser` 会创建已解析的 `messages/` 目录。因此在初次运行时——已下载原始二进制文件，但尚未解析——必须在目录内容生成前指定写入位置。第 3 章其他笔记本都会读取该目录；若目录不存在，它们就会提示下载数据。
 """
 
 import pytest
@@ -13,7 +10,7 @@ from data.exceptions import DataNotFoundError
 
 
 def _clean_start(tmp_path):
-    """A data root as the download script leaves it: raw present, messages absent."""
+    """模拟下载脚本完成后的数据根目录：原始文件存在，messages 目录缺失。"""
     raw = tmp_path / "equities" / "market" / "microstructure" / "nasdaq_itch" / "raw"
     raw.mkdir(parents=True)
     (raw / "S013020-v50.txt.gz").write_bytes(b"")
@@ -50,13 +47,9 @@ def test_must_exist_false_without_get_base_path_is_refused(tmp_path, monkeypatch
 
 
 def test_an_empty_messages_directory_still_refuses(tmp_path, monkeypatch) -> None:
-    """A parse that wrote nothing must not silence the instruction for later notebooks.
+    """若解析未写入任何内容，就不能因此隐藏后续笔记本的数据下载提示。
 
-    `01_itch_parser` used to create `messages/` where it resolved the path, before it
-    checked for the raw binary, so a reader without the feed left an empty directory
-    behind. Notebooks 02 to 07 ask only for the path, and an existence check alone
-    handed it to them; they then failed on empty frames instead of being told to
-    download. An empty directory is not parsed data.
+    `01_itch_parser` 此前会在解析路径时创建 `messages/`，而不是先检查原始二进制文件是否存在，因此没有数据源的读者会留下一个空目录。笔记本 02 至 07 只会请求路径；单独检查目录是否存在就会将空目录交给它们，随后因数据帧为空而失败，无法提示下载数据。空目录并不代表已经解析的数据。
     """
     messages = _clean_start(tmp_path)
     messages.mkdir(parents=True)
@@ -67,12 +60,12 @@ def test_an_empty_messages_directory_still_refuses(tmp_path, monkeypatch) -> Non
     with pytest.raises(DataNotFoundError):
         loader.load_nasdaq_itch(message_types=["A"])
 
-    # The parser still has to be able to resolve it in order to write into it.
+    # 解析器仍须能够解析该路径，才能向其中写入文件。
     assert loader.load_nasdaq_itch(get_base_path=True, must_exist=False) == messages
 
 
 def test_a_directory_holding_message_types_is_accepted(tmp_path, monkeypatch) -> None:
-    """The empty-directory rule must not reject a real store."""
+    """空目录规则不得拒绝真实存在的数据集目录。"""
     messages = _clean_start(tmp_path)
     (messages / "A").mkdir(parents=True)
     monkeypatch.setattr(loader, "ML4T_DATA_PATH", tmp_path)

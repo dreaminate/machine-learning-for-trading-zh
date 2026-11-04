@@ -1,8 +1,7 @@
-"""The fixture seed has to leave the output dir holding the fixture and nothing else.
+"""夹具 seed 必须确保输出目录中只留下夹具本身。
 
-CI checks the test-data repo out into a clean container on every run. A lane re-runs
-into an existing ML4T_OUTPUT_DIR, so anything the seed leaves behind is a difference
-between what CI measures and what the lane measures, on identical code.
+CI 每次都会将测试数据仓库检出到干净容器中。某条流水线会在已有的 ML4T_OUTPUT_DIR 中重新运行，因此 seed 遗留的任何内容都会导致
+相同代码在 CI 与该流水线中测得不同结果。
 """
 
 from pathlib import Path
@@ -21,9 +20,8 @@ def _fixture(root: Path, **subdirs: str) -> Path:
 
 
 def test_seed_replaces_a_registry_left_by_a_previous_run(tmp_path: Path) -> None:
-    """run_log/registry.db is the one that matters: a previous run's registry carries
-    every training run, prediction set and backtest that run registered, and the
-    notebooks then resolve identities the fixture does not carry."""
+    """关键文件是 run_log/registry.db：上一次运行的注册表包含它登记的所有 training run、prediction set 和 backtest，
+    笔记本随后会解析夹具中不存在的身份。"""
     src = _fixture(tmp_path / "intermediates", run_log="fixture registry")
     dst = tmp_path / "out" / "etfs"
     (dst / "run_log").mkdir(parents=True)
@@ -35,8 +33,7 @@ def test_seed_replaces_a_registry_left_by_a_previous_run(tmp_path: Path) -> None
 
 
 def test_seed_removes_a_subdir_the_fixture_no_longer_ships(tmp_path: Path) -> None:
-    """Nothing overwrites a subdir with no source, so a leftover there survives every
-    later run while reading as fixture data."""
+    """没有源目录可供覆盖，因此其中的残留会在后续每次运行中继续存在，并被当作夹具数据读取。"""
     src = _fixture(tmp_path / "intermediates", labels="fixture labels")
     dst = tmp_path / "out" / "etfs"
     (dst / "results").mkdir(parents=True)
@@ -72,7 +69,7 @@ def test_seed_is_idempotent(tmp_path: Path) -> None:
 
 
 def test_every_seeded_subdir_is_reset(tmp_path: Path) -> None:
-    """Whatever the list is, a stale copy of each entry does not survive the seed."""
+    """无论清单包含哪些目录，seed 后都不能残留其中任何目录的旧副本。"""
     src = _fixture(tmp_path / "intermediates")
     dst = tmp_path / "out" / "etfs"
     for name in SEEDED_SUBDIRS:

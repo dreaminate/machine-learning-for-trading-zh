@@ -14,33 +14,40 @@
 # ---
 
 # %% [markdown]
-# # FX Pairs: Exploratory Data Analysis
+# <a id="fx-pairs-exploratory-data-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # 外汇货币对：探索性数据分析
 #
-# ## Purpose
-# Profile the OANDA 20-pair, 4-hour FX dataset that anchors the FX case study. FX is OTC:
-# there is no central tape, so quotes and reported volumes are venue-specific, and the trading
-# day is a convention rather than an event. The notebook surveys coverage, quote conventions,
-# OHLC integrity, the gap structure of a 24/5 calendar, and the daily aggregation downstream
-# chapters use.
+# **Docker 镜像**：`ml4t`
 #
-# ## Learning Objectives
-# - Load and inspect the 4-hour OHLC and indicative-volume panel for 20 pairs.
-# - Distinguish direct (USD-quoted), indirect (USD-base) and cross pairs.
-# - Read FX volume as an OANDA indicator rather than an authoritative tape.
-# - Recover the session grid the file is stamped on, and aggregate to daily bars on it.
+# <a id="purpose"></a>
 #
-# ## Book reference
-# Chapter 2, §2.2 (asset-class market data, foreign exchange). The FX case study built on this
-# dataset lives in `case_studies/fx_pairs/`.
+# ## 研究目的
+# 概览支撑外汇案例研究的 OANDA 20 组货币对、4 小时频率数据集。外汇市场属于 OTC 场外市场：没有集中行情记录，
+# 因此报价和报告成交量都具有交易场所特定性；交易日也只是约定，而非自然发生的事件。本 Notebook 会检查数据覆盖
+# 范围、报价惯例、OHLC 完整性、24/5 交易日历的间隔结构，以及下游章节使用的日频聚合方式。
 #
-# ## Prerequisites
-# - OANDA 4h FX parquet files materialized under `ML4T_DATA_PATH`.
-# - Loader `data.load_fx_pairs`.
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# - 加载并检查 20 组货币对的 4 小时 OHLC 与指示性成交量面板。
+# - 区分直接报价（USD 为计价货币）、间接报价（USD 为基准货币）和交叉盘。
+# - 将外汇成交量视为 OANDA 的指示性指标，而非权威行情记录。
+# - 还原文件时间戳所依据的交易时段网格，并据此聚合为日频 bar。
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# 第 2 章 §2.2（资产类别市场数据：外汇）。基于该数据集的外汇案例研究位于 `case_studies/fx_pairs/`。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+# - `ML4T_DATA_PATH` 下已有 OANDA 4 小时外汇 Parquet 文件。
+# - 可使用数据加载器 `data.load_fx_pairs`。
 
 # %%
-"""FX Pairs: exploratory data analysis of OANDA currency pair data."""
+"""外汇货币对：OANDA 货币对数据探索性分析。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -50,31 +57,32 @@ from utils.data_quality import check_ohlc_invariants, per_asset_stats
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# `SESSION_TIMEZONE` and `SESSION_ROLLOVER_HOUR` are the two that carry an argument rather than
-# a preference. Section 5 shows that this file's bars are stamped on a grid anchored to 5PM in
-# New York, which is the rollover the interbank market treats as the start of a new value date,
-# and the daily aggregation is built on that boundary rather than on UTC midnight. Both are
-# declared here so the whole convention is visible in one place and CI can override it.
+# ### 已声明参数
 #
-# `MAX_PAIRS` passes straight to the loader, so a CI run can narrow the universe without any
-# cell downstream knowing the difference.
+# `SESSION_TIMEZONE` 和 `SESSION_ROLLOVER_HOUR` 是有实际依据的设置，而非个人偏好。第 5 节会说明，该文件的 bar
+# 时间戳以纽约时间下午 5 点为边界；银行间市场将该时刻视为新起息日的开始。日频聚合也以这一边界为准，而非 UTC
+# 午夜。两项参数在此处统一声明，使完整惯例一目了然，也便于 CI 覆盖。
+#
+# `MAX_PAIRS` 会直接传给加载器，因此 CI 运行可以缩小资产池，而无需修改下游单元。
 
 # %% tags=["parameters"]
 FREQUENCY = "4h"
-MAX_PAIRS = 0  # 0 loads the full 20-pair universe
+MAX_PAIRS = 0  # 0 表示加载全部 20 组货币对
 
 SESSION_TIMEZONE = "America/New_York"
-SESSION_ROLLOVER_HOUR = 17  # 5PM New York starts the next value date
+SESSION_ROLLOVER_HOUR = 17  # 纽约时间下午 5 点开启新的起息日
 
 DEMO_PAIR = "EURUSD"
-LONG_GAP_HOURS = 24  # a gap this long or longer is not an ordinary bar-to-bar step
+LONG_GAP_HOURS = 24  # 达到此时长的间隔并非普通的相邻 bar 间隔
 GAP_HIST_MAX_HOURS = 80
 GAP_HIST_BIN_HOURS = 2
 
 # %% [markdown]
-# ## 1. Load and Inspect
+# <a id="1-load-and-inspect"></a>
+#
+# ## 1. 读取并检查数据
 
 # %%
 fx_4h = load_fx_pairs(frequency=FREQUENCY, max_symbols=MAX_PAIRS)
@@ -85,24 +93,26 @@ print(f"Columns: {fx_4h.columns}")
 print(f"Date range: {fx_4h['timestamp'].min()} to {fx_4h['timestamp'].max()}")
 
 # %% [markdown]
-# ### The volume column is not traded volume
+# <a id="the-volume-column-is-not-traded-volume"></a>
 #
-# FX is an OTC market with no consolidated tape, so nothing in this file can report what a
-# currency traded. What the column does report is narrower than that and worth naming
-# exactly: `data/fx/README.md` records it as **tick volume**, a count of how many times the
-# venue updated its quote inside the bar. It is a count of updates, not a sum of sizes.
+# ### 成交量列并非实际成交量
 #
-# That makes it useless for anything sized in currency and still informative about activity,
-# because a venue reprices when something moves. Section 2 shows how far the two come apart.
+# 外汇是没有集中行情记录的 OTC 市场，因此该文件无法报告某种货币的实际成交量。该列记录的含义更窄，需要准确说明：
+# `data/fx/README.md` 将其定义为**tick 成交量**，即交易场所在一个 bar 内更新报价的次数。它统计的是报价更新次数，
+# 而非成交规模总和。
+#
+# 因此，它不适用于任何按货币金额计量的分析，但仍能反映市场活跃度，因为市场出现变化时，交易场所会重新报价。第 2 节
+# 会展示实际成交量与报价更新活动之间可能存在的差距。
 
 # %%
 fx_4h.head()
 
 # %% [markdown]
-# ### Symbol normalization
+# <a id="symbol-normalization"></a>
 #
-# The file writes pairs with an underscore (`EUR_USD`). The canonical form used everywhere
-# downstream is concatenated (`EURUSD`), so the join keys line up.
+# ### 代码规范化
+#
+# 文件中的货币对代码使用下划线（`EUR_USD`），下游统一使用无分隔符的规范形式（`EURUSD`），以确保连接键一致。
 
 # %%
 fx = fx_4h.with_columns(pl.col("symbol").str.replace_all("_", "").alias("symbol"))
@@ -111,7 +121,9 @@ pairs = fx["symbol"].unique().sort().to_list()
 print(f"Currency pairs ({len(pairs)}): {', '.join(pairs)}")
 
 # %% [markdown]
-# ## 2. Coverage Summary
+# <a id="2-coverage-summary"></a>
+#
+# ## 2. 数据覆盖概览
 
 # %%
 pair_stats = per_asset_stats(
@@ -125,18 +137,17 @@ pair_stats = per_asset_stats(
 pair_stats.sort("avg_volume", descending=True)
 
 # %% [markdown]
-# ### The ranking is a ranking of quote updates
+# <a id="the-ranking-is-a-ranking-of-quote-updates"></a>
 #
-# Ranking pairs by average tick volume puts the global majors well down the table, and the
-# next cell prints exactly where they land rather than leaving that as an impression.
+# ### 排名反映的是报价更新次数
 #
-# It is tempting to read this as a liquidity ranking and it is not one. The column counts one
-# venue's quote updates, so the ordering reflects how often that venue repriced each pair,
-# and a pair can be repriced often for reasons that have nothing to do with how much of it
-# trades anywhere. What this file supports is the negative claim, which is the useful one: a
-# ranking built from this column is not a ranking of market size, and the majors sitting mid
-# table is the proof. Explaining *why* the ordering comes out as it does would need trade
-# data this file does not carry.
+# 按平均 tick 成交量对货币对排序，会使全球主要货币对排在表格较下方；下一个单元会打印它们的具体名次，而不只是
+# 留下一个印象。
+#
+# 这容易被误读为流动性排名，但它并不是。该列统计的是单个交易场所的报价更新次数，因此排序反映的是该场所为各货币对
+# 重新报价的频率；某货币对报价频繁的原因，可能与其在所有市场中的实际成交量无关。该文件能够支持、且有用的结论是：
+# 根据此列构造的排名并不代表市场规模，主要货币对位于表格中部就是证据。若要解释*为何*出现这种排序，需要该文件
+# 不包含的实际交易数据。
 
 # %%
 vol_rank = (
@@ -175,21 +186,22 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Quote Conventions
+# <a id="3-quote-conventions"></a>
 #
-# FX pairs follow a **BASE/QUOTE** convention: the price is the number of QUOTE units that buy
-# one unit of BASE. EURUSD is dollars per euro, so it falls when the dollar strengthens. USDJPY
-# is yen per dollar, so it rises when the dollar strengthens. EURGBP names no dollar at all.
+# ## 3. 报价惯例
 #
-# The direction of the dollar therefore depends on where the dollar sits in the symbol, and any
-# composite built across pairs has to invert one group before averaging. Rather than hand-label
-# a subset, classify every pair by rule: *Direct* if USD is the quote currency, *Indirect* if
-# USD is the base, *Cross* if USD does not appear.
+# 外汇货币对采用 **BASE/QUOTE** 惯例：价格表示购买一单位 BASE 需要多少单位 QUOTE。EURUSD 表示每欧元兑换多少
+# 美元，因此美元走强时该汇率下跌。USDJPY 表示每美元兑换多少日元，因此美元走强时该汇率上升。EURGBP 则完全不
+# 包含美元。
+#
+# 因此，美元方向取决于美元在货币对代码中的位置；对多个货币对构造综合指标时，必须先对其中一组取倒数再求平均。与其
+# 手工标记一部分，不如按规则对全部货币对分类：USD 是计价货币时为*直接报价*，USD 是基准货币时为*间接报价*，
+# 不含 USD 时为*交叉盘*。
 
 
 # %%
 def classify_pair(sym: str) -> tuple[str, str]:
-    """Classify a canonical FX symbol (e.g. 'EURUSD') by the role the dollar plays in it."""
+    """根据美元在规范外汇货币对代码（例如 `EURUSD`）中的角色进行分类。"""
     base, quote = sym[:3], sym[3:]
     if quote == "USD":
         return "Direct", "invert for USD strength"
@@ -215,15 +227,17 @@ print(quote_conventions["convention"].value_counts().sort("convention"))
 quote_conventions
 
 # %% [markdown]
-# ## 4. Data Quality
+# <a id="4-data-quality"></a>
 #
-# ### A percentage cannot show you one bad bar
+# ## 4. 数据质量
 #
-# `check_ohlc_invariants` reports the share of rows satisfying each invariant. On a panel this
-# size a single violation moves that share by less than the display rounds away, so a column
-# of hundreds is consistent with a clean file and with a handful of broken bars. The count is
-# printed beside it, because a count of zero is a different statement from a percentage that
-# rounds to a hundred.
+# <a id="a-percentage-cannot-show-you-one-bad-bar"></a>
+#
+# ### 百分比看不出单个错误 bar
+#
+# `check_ohlc_invariants` 会报告每项不变量的通过行比例。在如此大的面板中，单个违规对比例的影响小于显示精度，
+# 会被四舍五入掉；因此显示为百分之百，既可能对应干净文件，也可能对应少数损坏 bar。旁边还会打印具体数量，
+# 因为“违规数量为零”和“百分比四舍五入为百分之百”是不同的结论。
 
 # %%
 invariants = check_ohlc_invariants(fx)
@@ -246,16 +260,16 @@ print(f"Rows checked: {fx.height:,}")
 invariants.join(breaches, on="check", how="left")
 
 # %% [markdown]
-# ### The gap between bars is the calendar
+# <a id="the-gap-between-bars-is-the-calendar"></a>
 #
-# FX trades continuously from Sunday evening to Friday evening, so the interval between
-# consecutive bars is not always the bar length. The check runs over every pair rather than a
-# reference one: a gap is a property of the file, and picking the most liquid pair to test it
-# on samples the row least likely to show it.
+# ### bar 间隔反映交易日历
 #
-# Three cases are separated rather than two. A step of exactly one bar length is the ordinary
-# case. A Friday-to-Sunday step is the weekend close, which is the calendar working as intended
-# and not a hole. Everything else is neither, and the next cell shows what those turn out to be.
+# 外汇市场从周日晚间持续交易到周五晚间，因此相邻 bar 之间的间隔并不总是等于 bar 周期。检查会覆盖所有货币对，
+# 而非仅使用一个参考品种：缺口是文件自身的特征；如果选择流动性最高的货币对进行检查，就会抽到最不可能出现缺口
+# 的样本。
+#
+# 这里将情况分为三类，而非两类。间隔恰好等于一个 bar 周期属于正常情况。周五到周日的间隔是周末休市，属于正常
+# 日历安排，并非数据缺口。其余情况既不是正常间隔，也不是周末休市；下一个单元会展示这些间隔实际对应什么情况。
 
 # %%
 BAR_HOURS = int(FREQUENCY.rstrip("h"))
@@ -311,19 +325,16 @@ print(
 )
 
 # %% [markdown]
-# The third group is the holiday calendar. Christmas Eve and New Year's Eve dominate it, each
-# recurring across most years of the sample, and the days around them fill in much of the rest.
+# 第三类间隔来自节假日日历，其中圣诞前夕和新年前夕占主导，在样本中大多数年份都会出现；这两天前后的日期也构成了
+# 其余大部分间隔。
 #
-# The distinction that matters is between a closure and a fault, and the pair count makes it.
-# Roughly half these dates take the entire universe out at once, and because those are the
-# recurring ones they carry the large majority of the steps. A download failure would have to
-# knock out twenty independently quoted instruments simultaneously and pick December 24th to
-# do it on. The remaining dates hit a subset of pairs and are the residue worth treating as
-# possible faults, which is a far smaller thing to investigate than every long gap in the file.
+# 关键是区分市场休市和数据故障，受影响的货币对数量可以帮助判断。约有一半日期会同时影响整个资产池；由于这些
+# 日期反复出现，它们构成了绝大多数间隔。若是下载故障，就意味着 20 个独立报价的货币对同时中断，而且故障恰好
+# 发生在 12 月 24 日。其余日期只影响部分货币对，才是值得作为潜在故障调查的对象；相比检查文件中的每个长间隔，
+# 调查范围要小得多。
 #
-# This is why "weekends only" is the wrong summary even though it is nearly right by count. The
-# leftover is small, systematic, and predictable from a calendar, and a pipeline that treats
-# every long gap as a weekend will read the year-end holidays as missing data every year.
+# 因此，尽管按数量看大致如此，“只有周末间隔”仍是错误的总结。剩余间隔数量不多，具有系统性，并且可以根据日历
+# 预测；若流水线把每个长间隔都视为周末，就会年复一年地将年末节假日误判为数据缺失。
 
 # %%
 gap_hours = stepped.filter(pl.col("gap_hours") <= GAP_HIST_MAX_HOURS)["gap_hours"].to_list()
@@ -367,11 +378,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. The Session Grid, and Daily Aggregation On It
+# <a id="5-the-session-grid-and-daily-aggregation-on-it"></a>
 #
-# Aggregating to daily bars needs a day boundary, and the obvious one is UTC midnight. Before
-# taking it, it is worth asking what grid the timestamps are already on, because the file
-# answers that question directly.
+# ## 5. 交易时段网格及其日频聚合
+#
+# 聚合为日频 bar 需要设定日界线，最直观的选择是 UTC 午夜。但在采用这一边界前，应先检查时间戳当前依据什么网格；
+# 文件本身就能直接回答这个问题。
 
 # %%
 _stamps = fx.select("timestamp").unique().sort("timestamp")
@@ -388,18 +400,15 @@ print(f"Distinct hours-of-day the bars are stamped on, in UTC: {_utc_hours}")
 print(f"Same timestamps in {SESSION_TIMEZONE}:                  {_local_hours}")
 
 # %% [markdown]
-# Twelve hours in UTC, six in New York. The bars are not on a UTC grid at all: they are on a
-# six-slot local grid that includes 5PM New York, and daylight saving moves the whole grid by
-# an hour twice a year, which is what splits each slot into two UTC hours.
+# UTC 时间有 12 个小时取值，纽约时间只有 6 个。bar 根本不在 UTC 网格上，而是在纽约时间的 6 个时段网格上，其中
+# 包含下午 5 点；夏令时每年两次将整个网格移动一小时，因此每个本地时段会对应两种 UTC 小时。
 #
-# That settles the day boundary. The file is already stamped against the rollover the interbank
-# market uses, so a session runs from one 5PM New York to the next, and a bar printed after 5PM
-# counts toward the following trading day. The case study's
-# [`01_feasibility_analysis`](../case_studies/fx_pairs/01_feasibility_analysis.ipynb) uses a
-# session calendar for exactly this, declared in its `setup.yaml` as
-# `decision.session_calendar`.
+# 这就确定了日界线。文件时间戳已经按银行间市场采用的换日时点记录，因此一个交易时段从纽约时间下午 5 点持续到
+# 次日下午 5 点，下午 5 点后记录的 bar 计入下一个交易日。案例研究的
+# [`01_feasibility_analysis`](../case_studies/fx_pairs/01_feasibility_analysis.ipynb) 正是使用这样的交易时段日历，
+# 并在其 `setup.yaml` 中通过 `decision.session_calendar` 声明。
 #
-# Both aggregations are built below, because the cost of the convenient one is worth seeing.
+# 下方会构建两种聚合结果，因为便捷方案造成的影响值得观察。
 
 # %%
 sessioned = fx.with_columns(
@@ -444,12 +453,11 @@ for label, frame in [("UTC calendar day", utc_daily), ("5PM New York session", s
     )
 
 # %% [markdown]
-# The UTC day manufactures thousands of one-bar days. The session opens on Sunday evening in
-# New York, which is already Sunday night or Monday morning in UTC depending on the season, so
-# the UTC Sunday collects one bar and the UTC Monday collects the rest. Nothing is missing;
-# the boundary is simply in the wrong place, and it cuts the same session twice a week.
+# 按 UTC 日历日聚合会制造出数千个只有一根 bar 的“日”。纽约时间周日晚间开盘，根据季节不同，对应 UTC 周日夜间
+# 或周一早晨；因此，UTC 周日只收集到一根 bar，周一则收集其余 bar。数据并没有缺失；只是日界线设错了位置，每周
+# 会将同一交易时段切开两次。
 #
-# The two conventions also disagree about what the day closed at, on days both of them cover.
+# 即便在两种口径都覆盖的日期，它们对当日收盘价的定义也不一致。
 
 # %%
 _compare = utc_daily.with_columns(pl.col("timestamp").dt.date().alias("day")).join(
@@ -471,42 +479,35 @@ print(
 session_daily.filter(pl.col("symbol") == DEMO_PAIR).tail(5)
 
 # %% [markdown]
-# A daily close that is wrong by a handful of basis points on most days is not a rounding
-# concern. It is the whole size of a daily FX move on a quiet pair, so a label built on the UTC
-# close and a label built on the session close are different labels, not two estimates of one.
+# 如果大多数日期的日收盘价都相差几个基点，这就不是舍入问题。在波动平静的货币对上，几个基点相当于一整日的
+# 汇率变动；因此，基于 UTC 收盘价构造的标签与基于交易时段收盘价构造的标签是两个不同标签，而非同一标签的两种估计。
 #
-# The general form: **an aggregation boundary is a modelling choice, and the data usually tells
-# you which one it was built for.** Twelve UTC hours and six local ones is the file saying so.
+# 一般性结论是：**聚合边界是一种建模选择，而数据通常会告诉你它是按哪种边界构建的。** 文件中的 12 个 UTC 小时
+# 和 6 个本地小时取值正说明了这一点。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The volume column counts quote updates, not traded size.** The repository's own schema
-#    calls it tick volume, and the ranking it produces puts the global majors mid table. That
-#    is enough to establish what the column is not - a measure of market size - and not
-#    enough to explain the ordering, which would take trade data this file does not carry.
+# ## 要点总结
 #
-# 2. **The dollar's direction depends on where the dollar sits in the symbol.** Direct pairs
-#    quote dollars per unit and have to be inverted before entering a dollar-strength
-#    composite; indirect pairs already read that way; crosses have no dollar leg. Every pair is
-#    classified by rule above rather than a subset by hand.
+# 1. **成交量列统计的是报价更新次数，而非实际成交规模。** 仓库自身的数据结构将其定义为 tick 成交量；按此列排序后，
+#    全球主要货币对位于表格中部。这足以说明该列不代表市场规模，却不足以解释具体排序；解释排序需要该文件不包含的
+#    实际交易数据。
 #
-# 3. **A share of rows passing is not a count of rows failing.** On a panel of this size one
-#    broken bar cannot move the reported percentage far enough to see, so the invariant table
-#    carries breach counts beside it.
+# 2. **美元方向取决于美元在货币对代码中的位置。** 直接报价表示每单位外币可兑换多少美元，构造美元强度综合指标前
+#    必须取倒数；间接报价本身就表示美元强度；交叉盘不含美元。上方使用规则对所有货币对进行分类，而非手工标记部分
+#    货币对。
 #
-# 4. **Long gaps are the calendar, and the calendar has three parts, not two.** Almost every
-#    step is one bar; most of the rest is the Friday-to-Sunday close; what remains is the
-#    holiday calendar, concentrated on the days around Christmas and New Year and hitting the
-#    whole universe on the same dates. Treating every long gap as a weekend misreads the
-#    year-end holidays as missing data, every year.
+# 3. **通过率不等于违规行数。** 对于如此大的面板，单根损坏 bar 不会让通过率出现可见变化，因此不变量表旁边还
+#    列出了违规计数。
 #
-# 5. **The file is stamped on a New York session grid, not a UTC one.** The timestamps occupy
-#    twelve hours-of-day in UTC and six in New York, because daylight saving moves the grid.
-#    Aggregating on UTC midnight cuts each session in the wrong place, produces thousands of
-#    one-bar days, and disagrees with the session close on most days by an amount comparable to
-#    a day's move. The daily bars above are built on the 5PM New York rollover the file already
-#    uses and the case study declares.
+# 4. **长间隔来自交易日历，而日历间隔分为三类，不是两类。** 几乎所有相邻 bar 间隔都等于一个 bar 周期；其余
+#    大多数是周五至周日的周末休市；剩下的属于节假日，主要集中在圣诞节和新年前后，并在相同日期影响整个资产池。
+#    若将所有长间隔都当成周末，就会年复一年地把年末节假日误判为数据缺失。
 #
-# **Next**: `13_data_quality_framework` profiles the cross-asset data-quality checks that
-# consume this panel and the others built up so far.
+# 5. **文件时间戳依据纽约交易时段网格，而非 UTC 网格。** 时间戳覆盖 UTC 的 12 个小时取值和纽约时间的 6 个小时
+#    取值，因为夏令时会移动网格。按 UTC 午夜聚合会在错误位置切分每个交易时段，产生数千个单 bar 日；在大多数日期，
+#    聚合收盘价与交易时段收盘价的差异可达到一整日汇率变动的幅度。上方日频 bar 按文件采用且案例研究声明的纽约时间
+#    下午 5 点换日边界构建。
+#
+# **下一步**：`13_data_quality_framework` 将概览适用于该面板及前面各数据集的跨资产数据质量检查。

@@ -14,48 +14,44 @@
 # ---
 
 # %% [markdown]
-# # Anatomy of engine divergence
+# <a id="anatomy-of-engine-divergence"></a>
 #
-# **Docker image**: `ml4t`
+# # 引擎差异剖析
 #
-# ## Purpose
-# Two backtesting engines handed the same signals will not return the same track record, and the
-# reasons are rarely in the signal. They are decisions about execution - which side of a rebalance
-# is processed first, whether a position can be a fraction of a share, whether cash is reserved to
-# pay the commission - that most libraries make for you and few of them announce.
+# **Docker 镜像**：`ml4t`
 #
-# `BacktestConfig` exposes each of those as a named field, so this notebook can hold one strategy
-# fixed and change exactly one of them at a time. That turns "the two engines disagree" into a
-# measurement: this much came from share rounding, this much from the cash buffer, this much from
-# how the two interact, and this much is not explained by any of them.
+# <a id="purpose"></a>
 #
-# One of the four is a null result, and it is worth as much as the other three: a setting the
-# configuration lets you change can still be unreachable, because something upstream of the broker
-# has already decided the thing it controls.
+# ## 目的
+# 将相同信号交给两个回测引擎，得到的业绩记录不会相同，而差异往往不在信号本身。它们来自执行方面的决策——再平衡时先处理哪一边、是否允许持有小数股、是否预留现金支付佣金——多数库会替你作出这些决策，却很少明确说明。
 #
-# ## Learning objectives
+# `BacktestConfig` 将每项决策都作为具名字段公开，因此本 notebook 可以固定一个策略，每次只改变其中一项。这样，“两个引擎结果不一致”就变成了可衡量的差异：多少来自股数取整、多少来自现金缓冲、多少来自两者的交互，又有多少无法由这些因素解释。
 #
-# - Build one controlled reference configuration in which every execution field is named, so that a
-#   later change to a library default cannot move the experiment without you noticing.
-# - Change one execution field at a time and measure what it is worth, in dollars of ending value
-#   and in the number of trades that actually filled.
-# - Check whether a setting reached the code path you think it reached, before crediting a result
-#   to it.
-# - Read a decomposition that does not add up: measure the effects together as well as separately,
-#   and treat the residual as a quantity rather than an error.
+# 四项结果中有一项是零效应，它与其他三项同样重要：配置中允许修改的设置可能根本无法生效，因为 Broker 上游的组件已经替它决定了相关行为。
 #
-# ## Book reference
-# Chapter 16, Section 16.3 (backtesting engine comparison).
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# - [`06_linear`](../case_studies/etfs/06_linear.ipynb), which produces the ETF prediction
-#   artifacts this notebook reads. Nothing here re-fits a model; the signals arrive precomputed and
-#   are held fixed throughout.
-# - `06_framework_parity`, which shows the same two-implementation gap without decomposing it.
+# - 构建一套受控的参考配置，明确指定每项执行字段，避免库的默认设置以后变化、实验却在不知情的情况下跟着改变。
+# - 每次只改变一项执行字段，并以期末价值金额和实际成交笔数衡量其影响。
+# - 在将结果归因于某项设置之前，先检查它是否到达了预期的代码路径。
+# - 解读无法直接相加的分解结果：既单独衡量各项影响，也衡量其联合影响，并将残差视为一个数值，而非错误。
+#
+# <a id="book-reference"></a>
+#
+# ## 教材参考
+# 第 16 章第 16.3 节（回测引擎比较）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 预备条件
+#
+# - [`06_linear`](../case_studies/etfs/06_linear.ipynb)：生成供本 notebook 读取的 ETF 预测产物。这里不会重新拟合模型；信号预先计算好，并在整个过程中保持不变。
+# - `06_framework_parity`：展示同一实现差异，但不进行分解。
 
 # %%
-"""Anatomy of Engine Divergence - how execution mechanics change backtest results."""
+"""引擎差异剖析：执行机制如何改变回测结果。"""
 
 import copy
 from datetime import datetime
@@ -90,21 +86,17 @@ LABEL = "fwd_ret_21d"
 INITIAL_CASH = 1_000_000
 
 # %% [markdown]
-# ## 1. Load the shared signal
+# <a id="1-load-the-shared-signal"></a>
 #
-# The predictions come from the ETF linear-model pipeline's validation window and are read, never
-# recomputed. Before any portfolio is formed, the tradable universe is fixed to the assets that
-# already had price history on the first signal date, so that no configuration below gains or loses
-# an asset partway through and no difference between runs can be traced to the universe.
+# ## 1. 加载共用信号
 #
-# The settings this notebook binds:
+# 预测来自 ETF 线性模型流程的验证窗口；这里读取预测，不重新计算。构建投资组合之前，先将可交易资产集合固定为首个信号日已有价格历史的资产，确保下方任何配置都不会在中途增加或减少资产，也就不会让运行差异来自资产集合。
 #
-# **Case study and label.** Which prediction artifact to read. The choice affects the level of
-# every number below and none of the comparisons, because every configuration reads the same one.
+# 本 notebook 固定以下设置：
 #
-# **Starting capital.** The one setting that changes what the comparisons conclude. Whole-share
-# rounding is a fixed number of dollars per trade and a shrinking fraction of a growing account, so
-# the size of the account decides whether integer sizing is a rounding detail or a real constraint.
+# **案例研究和标签。**决定读取哪个预测产物。该选择会影响下方所有数值的水平，但不会影响各配置间的比较，因为它们读取的是同一份产物。
+#
+# **初始资金。**这是会改变比较结论的一项设置。整数股取整对每笔交易造成固定金额的误差，但该误差占不断增长账户的比例会逐渐缩小，因此账户规模决定了整数股限制究竟只是取整细节，还是实际约束。
 
 # %%
 prices, signals, initial_weights, meta = load_case_study_data(CASE_STUDY, LABEL)
@@ -123,24 +115,20 @@ print(f"Cost: {meta['cost_bps']} bps ({cost_rate:.4f})")
 print(f"Period: {initial_weights.index[0].date()} to {initial_weights.index[-1].date()}")
 
 # %% [markdown]
-# ### Turn predictions into target weights
+# <a id="turn-predictions-into-target-weights"></a>
 #
-# Ranking a cross-section needs a rule for what to do when the ranking does not separate the
-# assets, and leaving that rule implicit is how two runs of the same code end up holding different
-# portfolios. Two cases have to be decided.
+# ### 将预测转换为目标权重
 #
-# A cross-section in which every prediction is identical carries no ranking at all. Sorting it
-# returns whatever order the rows happened to arrive in, so any top slice taken from it is an
-# artifact of the file. This notebook holds the whole tradable universe equally weighted on those
-# dates instead, and counts them, so the reader can see how much of the sample they are.
+# 横截面排名需要规定当排名无法区分资产时该如何处理。若不明确规定，即使运行同一代码，也可能得到不同持仓组合。这里需要处理两种情况。
 #
-# A cross-section with a tie straddling the quintile cutoff has a genuine ranking and an ambiguous
-# boundary. Sorting by `symbol` ascending as the second key resolves it the same way every run.
+# 如果一个横截面中的所有预测值都相同，就不存在任何排名信息。排序结果只会取决于数据行的原始顺序，因此从中取前几名只是文件顺序造成的假象。本 notebook 在这些日期改为对整个可交易资产集合等权持有，并统计这类日期，方便读者了解它们占样本的比例。
+#
+# 若并列值跨越五分位截点，则排名信息本身有效，但边界不明确。将 `symbol` 升序作为第二排序键，就能确保每次运行都以相同方式处理边界。
 
 
 # %%
 def select_cross_section(cross_section, tradable_assets):
-    """Select one cross-section using the disclosed deterministic tie policy."""
+    """使用已说明的确定性并列处理规则筛选一个横截面。"""
     ranked = cross_section.sort(["prediction", "symbol"], descending=[True, False])
     top_n = max(1, ranked.height // 5)
     if ranked["prediction"].n_unique() == 1:
@@ -155,7 +143,7 @@ def select_cross_section(cross_section, tradable_assets):
 
 # %%
 def form_tie_aware_weights(signals, tradable_assets, min_assets):
-    """Apply a permutation-invariant cross-sectional selection policy."""
+    """应用不受排列顺序影响的横截面筛选规则。"""
     selections = []
     all_equal_dates = 0
     cutoff_tie_dates = 0
@@ -181,17 +169,12 @@ def form_tie_aware_weights(signals, tradable_assets, min_assets):
 
 
 # %% [markdown]
-# `build_tradable_weights` fixes that universe before the policy is applied, then removes the
-# floating-point residue left by dividing one by an asset count. The residue is a few parts in
-# 10^16 and would be irrelevant anywhere else, but a row that sums to slightly under one is a row
-# where the engine holds slightly less than the target, and comparing engines on differences of a
-# few basis points means that residue has to go. It is pushed onto one held asset, chosen by sorted
-# symbol so the choice is the same on every run.
+# `build_tradable_weights` 会在应用策略前固定资产集合，然后消除将 1 除以资产数量后产生的浮点余数。该余数只有几个 10^-16，在其他情形中可以忽略；但若某行权重之和略低于 1，引擎持有的总权重也会略低于目标。比较引擎时，差异可能只有几个基点，因此必须去掉该余数。余数会加到一只已持有资产上，并按 symbol 排序后确定该资产，确保每次运行选择一致。
 
 
 # %%
 def build_tradable_weights(prices, signals, seed_weights, min_assets):
-    """Fix the tradable universe before portfolio formation and normalize each row."""
+    """在构建投资组合前固定可交易资产集合，并对每行权重进行归一化。"""
     prices_f, seed_weights_f = _filter_late_assets(prices, seed_weights)
     tradable_assets = sorted(prices_f["symbol"].unique().to_list())
     signals_f = signals.filter(pl.col("symbol").is_in(tradable_assets))
@@ -212,11 +195,7 @@ def build_tradable_weights(prices, signals, seed_weights, min_assets):
 
 
 # %% [markdown]
-# The check below is executable rather than asserted in prose: every baseline row has to sum to
-# exactly one, and the run stops if any does not. Read the printed all-equal count as well - those
-# are dates on which the model separated nothing and the portfolio is the whole universe, so a
-# large share of them would mean the comparisons below are partly a comparison of equal-weight
-# rebalancing.
+# 下方检查通过可执行断言实现，而非只在文字中说明：每个基准权重行都必须恰好加总为 1，否则运行就会停止。还要查看打印的“全体预测相同”日期数——这些日期上模型无法区分资产，投资组合会持有整个资产集合；如果这类日期占比很高，下方的比较就有一部分是在比较等权再平衡。
 
 # %%
 prices_f, weights_f, removed_assets, tie_policy = build_tradable_weights(
@@ -238,14 +217,12 @@ print(
 
 
 # %% [markdown]
-# `run_with_config` wires a `BacktestConfig` through the precomputed-weights
-# strategy and returns a standardized result; downstream cells call it with
-# different configs to isolate one execution mechanic at a time.
+# `run_with_config` 会将 `BacktestConfig` 传给使用预先计算权重的策略，并返回标准化结果；下游单元通过传入不同配置，每次隔离一种执行机制。
 
 
 # %%
 def run_with_config(config, target_weights=weights_f):
-    """Run ml4t-backtest with explicit BacktestConfig and return BacktestResult."""
+    """使用明确指定的 BacktestConfig 运行 ml4t-backtest，并返回 BacktestResult。"""
     allow_frac = config.share_type == ShareType.FRACTIONAL
     rebalance_cfg = RebalanceConfig(
         allow_fractional=allow_frac,
@@ -271,13 +248,12 @@ def run_with_config(config, target_weights=weights_f):
 
 
 # %% [markdown]
-# `metrics_row` extracts the comparable fields from a `BacktestResult` for the
-# DataFrame summaries that appear after each comparison.
+# `metrics_row` 会从 `BacktestResult` 中提取可比较字段，供每次比较后显示的 DataFrame 摘要使用。
 
 
 # %%
 def metrics_row(r):
-    """Extract key metrics from a BacktestResult."""
+    """从 BacktestResult 中提取关键指标。"""
     return {
         "final_value": round(r.final_value),
         "return_pct": round(r.total_return * 100, 2),
@@ -289,21 +265,18 @@ def metrics_row(r):
 
 
 # %% [markdown]
-# ## 2. The controlled reference
+# <a id="2-the-controlled-reference"></a>
 #
-# Everything below is measured against one configuration, and every field of it is set explicitly
-# even where the value matches the library's own default. That is the point: a preset is a moving
-# target, and an experiment that inherits one silently changes when the library does.
+# ## 2. 受控参考配置
 #
-# The reference fills at the next bar's open, allows fractional shares, processes exits before
-# entries, computes rebalance targets from a single pre-trade snapshot, and charges a percentage
-# commission. Slippage is switched off, so that the cost side of every comparison is the commission
-# alone and a variant cannot move for two reasons at once.
+# 下方所有结果都与同一配置比较；即便某个字段取值恰好等于库的默认值，也会显式设置。这样做是因为预设会变化，而继承默认值的实验会在库默认值改变时悄然变化。
+#
+# 参考配置在下一根 K 线开盘成交，允许分数股，先处理出场再处理入场，根据同一份交易前快照计算再平衡目标，并按百分比收取佣金。滑点关闭，因此每项比较中的成本只有佣金，不会让某个变体同时受到两个因素影响。
 
 
 # %%
 def make_reference():
-    """Create the explicit controlled-reference configuration."""
+    """创建明确指定参数的受控参考配置。"""
     config = BacktestConfig.from_preset("default")
     config.initial_cash = INITIAL_CASH
     config.commission_type = CommissionType.PERCENTAGE
@@ -330,21 +303,15 @@ print(f"  Max Drawdown: {r_baseline.metrics.get('max_drawdown', 0):.2%}")
 print(f"  Trades:       {r_baseline.n_trades:,}")
 
 # %% [markdown]
-# ## 3. Share type: fractional or whole shares
+# <a id="3-share-type-fractional-or-whole-shares"></a>
 #
-# A fractional-share account can sit exactly on its target weight, because any dollar amount
-# divides into a position. A whole-share account cannot, and what it is left with is not symmetric
-# noise. Two separate things happen.
+# ## 3. 股份类型：分数股还是整数股
 #
-# The first is rounding. Each order is rounded to a whole number of shares, so the position lands a
-# little above or below its target. The miss is at most one share: a fixed number of dollars, and
-# therefore a shrinking fraction of a growing account.
+# 分数股账户可以精确达到目标权重，因为任意金额都能换算为对应持仓。整数股账户则不能，产生的偏差也不是对称噪声，而是由两种不同效应造成。
 #
-# The second is disappearance, and it does not shrink. When the move a target implies is smaller
-# than half a share, the rounded order is zero shares and nothing is submitted. The position does
-# not edge towards its target; it stays where it is until the target moves far enough to be worth a
-# whole share. Watch the trade count as well as the value: the two effects show up in different
-# columns.
+# 第一种效应是取整。每笔订单都会取整为整数股，因此持仓会略高于或低于目标。偏差最多为一股，是固定的美元金额；随着账户增长，它所占比例会逐渐缩小。
+#
+# 第二种效应是订单消失，而且不会随着账户增长而缩小。当目标变化对应的数量小于半股时，取整后订单数量为零，不会提交订单。持仓不会逐步靠近目标，而会维持原状，直到目标变化足够大、值得交易一整股。应同时查看交易笔数和投资组合价值，因为这两种效应会体现在不同列中。
 
 # %%
 integer_config = make_reference()
@@ -369,8 +336,7 @@ val_diff_int = r_baseline.final_value - r_integer.final_value
 integer_gap_bps = val_diff_int / r_baseline.final_value * 10_000
 
 # %% [markdown]
-# Both value paths go on one axis, and the panel beneath magnifies the gap between them, which is
-# far too small to see at the scale of the portfolio.
+# 两条价值路径绘制在同一坐标轴上，下方面板放大显示两者之间的差距；在投资组合价值的尺度上，该差距太小，难以直接观察。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=FIGSIZE["dual_v"], height_ratios=[2, 1], sharex=True)
@@ -423,17 +389,13 @@ print(
 )
 
 # %% [markdown]
-# ## 4. Fill ordering, and a setting that never takes effect
+# <a id="4-fill-ordering-and-a-setting-that-never-takes-effect"></a>
 #
-# A rebalance that both sells and buys has to process one side first, and a long-only account with
-# no margin cares which. `FillOrdering.EXIT_FIRST` tells the broker to fill sells before buys, so
-# the proceeds are on hand to spend. `FillOrdering.FIFO` tells it to fill in submission order, so
-# an early buy can consume cash a later buy needed and the later one is rejected for want of funds.
+# ## 4. 成交顺序，以及一个从未生效的设置
 #
-# That is what the setting means. Whether it does anything is a different question, and it has to
-# be asked before any result is credited to it. Both share types are tested here, because the
-# obvious reason a fractional run would not care - it never runs out of cash - makes a prediction
-# about the whole-share run that can be checked.
+# 同一次再平衡既包含卖出也包含买入，因此必须先处理其中一方；对没有保证金的仅做多账户而言，先后顺序很重要。`FillOrdering.EXIT_FIRST` 要求 Broker 先成交卖单，使所得资金可用于买入。`FillOrdering.FIFO` 则按提交顺序成交，因此较早提交的买单可能耗尽后续买单所需的现金，导致后续订单因资金不足被拒绝。
+#
+# 这就是该设置的含义。但它是否真正产生影响是另一个问题；将结果归因于该设置之前，必须先验证这一点。这里同时测试两种股份类型：分数股运行不会受影响的显而易见原因是它从未耗尽现金；这一原因可以用于预测整数股运行，并通过实验检验。
 
 # %%
 fifo_config = make_reference()
@@ -470,38 +432,20 @@ print(f"Trades, fractional:   {r_baseline.n_trades:,} vs {r_fifo.n_trades:,}")
 print(f"Trades, whole shares: {r_integer.n_trades:,} vs {r_integer_fifo.n_trades:,}")
 
 # %% [markdown]
-# Both differences are zero, and the second one is what makes this worth a section rather than a
-# footnote. If the fractional run were unaffected because it never runs out of cash, the
-# whole-share run - which does have to fit its buys into a finite balance - would differ. It does
-# not.
+# 两项差异都为零。第二项结果正是值得单独讨论、而非仅放在脚注中的原因：如果分数股运行不受影响只是因为它从不耗尽现金，那么必须在有限余额内完成买入的整数股运行理应出现差异；但实际上并没有。
 #
-# The reason sits upstream of the broker. `TargetWeightExecutor` sorts the rebalance itself before
-# submitting anything: it collects the assets whose exposure is being reduced, submits those, and
-# only then submits the increases. The comment in `ml4t/backtest/execution/rebalancer.py` calls it
-# building a deterministic execution order. By the time the broker's queue policy is consulted, the
-# orders have already arrived sells-first, so both settings describe the same sequence and produce
-# the same fills.
+# 原因位于 Broker 上游。`TargetWeightExecutor` 会在提交订单前先对再平衡本身排序：它收集敞口将减少的资产，先提交这些订单，再提交敞口增加的订单。`ml4t/backtest/execution/rebalancer.py` 中的注释将此称为构建确定性的执行顺序。等 Broker 开始应用队列策略时，卖单已经先行到达，因此两个设置描述的是同一顺序，并产生相同成交。
 #
-# `FillOrdering` is not dead code. It decides the sequence for a strategy that submits its own
-# orders in its own order, which is most strategies that are not driven by a target-weight
-# executor. It is unreachable through this one, and that is the transferable part: a configuration
-# field is a request, and whether the request reaches the code path you have in mind is a question
-# with an answer. Change the field, check that something moved, and only then attribute a result to
-# it. Section 7 shows what a decomposition does when one of its factors is inert.
+# `FillOrdering` 并非无效代码。对于按自身顺序提交订单的策略（多数并非由目标权重执行器驱动的策略都如此），它会决定成交顺序。此设置在当前策略中无法生效，这才是可迁移的经验：配置字段表达的是一个请求，而该请求是否到达预期代码路径，是可以验证的问题。改变字段后先检查是否有行为变化，再将结果归因于该字段。第 7 节会展示分解中某个因素不起作用时会出现什么情况。
 
 # %% [markdown]
-# ## 5. The cash a fully invested portfolio does not have
+# <a id="5-the-cash-a-fully-invested-portfolio-does-not-have"></a>
 #
-# A target row that sums to one asks the account to spend every dollar it holds. The commission is
-# then due on top, and there is nothing left to pay it with. Some engines - Backtrader among them -
-# reject the order rather than let the balance go negative, and a rejected order is worse than a
-# smaller one: the position simply does not move.
+# ## 5. 满仓投资组合缺少的现金
 #
-# The usual workaround scales every target row down by a small factor, so a sliver of cash is
-# always held back. It is a real fix and it has a real price, because the sliver is not invested.
-# The multiplier is applied to the whole row, so every held weight keeps its share of the portfolio
-# and only the total moves; the check that follows confirms the ratio is exact on every active
-# weight rather than asserting it in prose.
+# 权重和为 1 的目标行要求账户花掉所有现有现金，但之后还要支付佣金，而账户已无余额。包括 Backtrader 在内的一些引擎会拒绝订单，而不是允许余额为负；订单被拒比仓位较小更糟，因为持仓根本不会变化。
+#
+# 常见的解决办法是将每行目标权重乘以一个略小于 1 的因子，从而始终留下一小部分现金。这确实能解决问题，但也有实际代价，因为这部分现金没有投入。缩放因子作用于整行，因此各持仓仍保持在投资组合中的相对比例不变，只有总敞口发生变化；下方的检查会逐项确认所有有效权重的比例完全一致，而非仅以文字声称如此。
 
 # %%
 HEADROOM = 0.998
@@ -546,8 +490,7 @@ add_message_title(
     "Equity gap from holding cash back for fees",
     subtitle="Reference equity minus headroom equity, in basis points of reference equity",
 )
-# Dropping the zeros is right for counting reversals and wrong for locating them: position
-# in the zero-free subset is not position in the plotted series. Map back through the index.
+# 删除零值有助于统计反转次数，却不适合定位反转：无零子集中的位置并不等于绘图序列中的位置。需要通过索引映射回原序列。
 show_with_alt(
     fig,
     (
@@ -561,35 +504,28 @@ show_with_alt(
 print(f"\nFinal value difference: ${val_diff_hd:,.0f} ({val_diff_hd / r_baseline.final_value:.3%})")
 
 # %% [markdown]
-# The drag is not the size of the buffer. A portfolio permanently short a fraction of its exposure
-# gives up that fraction of every subsequent return, and those givings-up compound, so the cost over
-# eight years is larger than the buffer and depends on what the market did in between. Reading the
-# gap as "the buffer costs the buffer" understates it.
+# 拖累并不等于缓冲现金的比例。若投资组合永久少持有一部分敞口，就会放弃之后每期相应比例的收益；这些损失还会复利累积，因此八年间的成本会大于缓冲比例本身，并取决于期间市场表现。将差距理解为“缓冲资金的成本就是缓冲资金本身”会低估其影响。
 #
-# The buffer is also not optional for the engines that need it. What it is, is a cost that belongs
-# on the engine's side of a comparison rather than the strategy's.
+# 对需要现金缓冲的引擎而言，缓冲也不是可选项。它是一项应归于引擎侧、而非策略侧的比较成本。
 
 # %% [markdown]
-# ## 6. The same choices, bundled the way real engines bundle them
+# <a id="6-the-same-choices-bundled-the-way-real-engines-bundle-them"></a>
 #
-# The sections above changed one field at a time, which is how you learn what a field does and not
-# how anyone actually runs a backtest. A library ships a bundle: Backtrader gives you whole shares,
-# submission-order fills and a cash constraint that forces a buffer; a vectorized library gives you
-# fractional positions and, unless told otherwise, fills at the same close it read.
+# ## 6. 将相同选项按真实引擎的方式打包
 #
-# `BacktestConfig` has presets for both bundles, which means the same engine can be asked to
-# imitate either. The fourth row runs the real VectorBT on identical filtered prices and weights,
-# which is the check that the imitation is worth anything.
+# 上述各节每次只改变一个字段，这样能了解字段的作用，但不是人们实际运行回测的方式。库通常提供一组打包设置：Backtrader 使用整数股、按提交顺序成交，并通过现金约束强制预留缓冲；向量化库允许分数股，而且除非另行指定，否则会按读取信号的同一收盘价成交。
 #
-# | Profile | Fill timing | Shares | Fill order | Cash buffer |
-# |---|---|---|---|---|
-# | Controlled reference | Next bar's open | Fractional | Exits first | None |
-# | `backtrader` preset | Next bar's open | Whole | Submission order | Yes |
-# | `vectorbt` preset | Same bar's close | Fractional | Exits first | None |
-# | VectorBT itself | Same bar's close | Fractional | Its own | None |
+# `BacktestConfig` 为这两组设置提供预设，因此可以要求同一个引擎模仿任意一种协议。第四行是在完全相同的筛选后价格和权重上运行真正的 VectorBT，用以检查这种模仿是否有效。
+#
+# | 配置 | 成交时点 | 股数类型 | 成交顺序 | 现金缓冲 |
+# |------|----------|----------|----------|----------|
+# | 受控参考配置 | 下一根 K 线开盘 | 分数股 | 先出场 | 无 |
+# | `backtrader` 预设 | 下一根 K 线开盘 | 整数股 | 按提交顺序 | 有 |
+# | `vectorbt` 预设 | 同一根 K 线收盘 | 分数股 | 先出场 | 无 |
+# | VectorBT 本身 | 同一根 K 线收盘 | 分数股 | 由其自身决定 | 无 |
 #
 # %%
-# Backtrader preset
+# Backtrader 预设。
 bt_config = BacktestConfig.from_preset("backtrader")
 bt_config.initial_cash = INITIAL_CASH
 bt_config.commission_rate = cost_rate
@@ -598,7 +534,7 @@ bt_config.slippage_rate = 0.0
 
 r_bt = run_with_config(bt_config, target_weights=weights_headroom)
 
-# VectorBT preset (ml4t engine matching VBT behavior)
+# VectorBT 预设（由 ml4t 引擎匹配 VBT 行为）。
 vbt_config = BacktestConfig.from_preset("vectorbt")
 vbt_config.initial_cash = INITIAL_CASH
 vbt_config.commission_type = CommissionType.PERCENTAGE
@@ -609,7 +545,7 @@ vbt_config.slippage_rate = 0.0
 r_vbt_preset = run_with_config(vbt_config)
 
 # %%
-# Actual VectorBT engine
+# 实际的 VectorBT 引擎。
 r_vbt = run_vectorbt(prices_f, weights_f, initial_cash=INITIAL_CASH, commission_rate=cost_rate)
 all_results = [r_baseline, r_bt, r_vbt_preset, r_vbt]
 all_labels = ["controlled reference", "backtrader profile", "vectorbt profile", "VectorBT"]
@@ -656,31 +592,21 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Two of these four fill at the same close the signal was read from, which is not a chronology any
-# account can trade: the closing price is not known until after the order would have had to exist.
-# Their curves are higher for that reason and are not comparable with the two that fill at the next
-# open. Read them as a measurement of what same-bar filling is worth, which is the number a reader
-# needs in order to reject a backtest that does it.
+# 这四种配置中有两种在读取信号的同一收盘价成交，这不是任何账户能够执行的时间顺序：订单必须先于收盘价确定而存在。这两种配置的曲线因此更高，不能与下一根 K 线开盘成交的另外两种比较。应将其视为同一根 K 线成交所带来影响的衡量值；读者需要该数值，才能拒绝采用这种做法的回测。
 #
-# The gap between the `vectorbt` preset and VectorBT itself is the honest residual of this exercise:
-# two engines configured to agree, still not agreeing, because a preset can only name the
-# assumptions somebody thought to expose.
+# `vectorbt` 预设与 VectorBT 本身之间的差距，是本练习中真实存在的残差：两个引擎已按相同设置配置，结果仍不一致，因为预设只能指定开发者选择公开的假设。
 
 # %% [markdown]
-# ## 7. A decomposition that does not add up
+# <a id="7-a-decomposition-that-does-not-add-up"></a>
 #
-# The Backtrader profile differs from the reference in three named ways at once. Each of those was
-# measured on its own above, so the obvious move is to add the three and check the total against
-# the profile-versus-reference gap.
+# ## 7. 无法直接相加的效应分解
 #
-# It will not match, and the mismatch is the useful part. Two of the three change what the account
-# holds, which changes what the next rebalance has to trade, which changes what the third one does.
-# Effects that alter each other's inputs do not add. The residual is not an error term to apologise
-# for; it is the size of the interaction, and reporting it is what stops a reader from taking any
-# single bar as that lever's contribution to the bundle.
+# Backtrader 配置与参考配置同时存在三个明确差异。上方已分别测量每项影响，因此直观做法是将三项相加，再与两种配置之间的总差距比较。
+#
+# 两者不会相等，而这个差额正是有用的信息。三项差异中的两项会改变账户持仓，从而改变下一次再平衡需要交易的内容，进而影响第三项。相互改变输入的效应不能直接相加。残差不是需要解释的误差项，而是交互作用的大小；报告它可以避免读者将任一单因素柱值误认为它对组合配置的实际贡献。
 
 # %%
-# Compute individual effects as percentage of baseline final value
+# 将各个单因素效应计算为基准期末价值的百分比。
 baseline_val = r_baseline.final_value
 effects = {
     "Fill ordering\n(EXIT_FIRST → FIFO)": (r_baseline.final_value - r_fifo.final_value)
@@ -694,7 +620,7 @@ effects = {
     * 100,
 }
 
-# Combined: controlled reference vs Backtrader profile
+# 联合比较：受控参考配置与 Backtrader 配置。
 combined = (r_baseline.final_value - r_bt.final_value) / baseline_val * 100
 
 labels = list(effects.keys()) + ["Combined\n(reference to Backtrader)"]
@@ -702,14 +628,13 @@ values = list(effects.values()) + [combined]
 colors = [COLORS["blue"]] * 3 + [COLORS["slate"]]
 
 # %% [markdown]
-# A horizontal bar chart separates the three one-factor effects from their
-# combined profile; the interaction is computed immediately afterward.
+# 水平柱状图将三个单因素效应与组合配置的总效应分开显示；随后立即计算交互项。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single_tall"])
 bars = ax.barh(labels, values, color=colors, edgecolor=COLORS["silver_muted"], linewidth=0.5)
 
-# Value labels on bars
+# 在柱形上标注数值。
 for bar, val in zip(bars, values, strict=True):
     x = bar.get_width()
     ax.text(
@@ -747,42 +672,32 @@ print(f"Combined effect:        {combined:+.2f}%")
 print(f"Interaction term:       {interaction:+.2f}%")
 
 # %% [markdown]
-# One of the three bars is exactly zero, and section 4 established why: the executor sorts the
-# rebalance before the broker's queue policy sees it, so changing that policy changes nothing. A
-# decomposition with an inert factor still adds up correctly - zero adds to anything - but it
-# invites a reader to conclude that fill ordering was tested and found small. It was not tested. It
-# was unreachable. The difference matters for anyone porting this strategy to an engine whose
-# executor does not sort, where the same field is live.
+# 三个柱中有一个恰好为零，第 4 节已经说明原因：执行器在 Broker 队列策略处理之前就将再平衡排序，因此改变该策略不会有任何影响。包含无效因素的分解依然可以正确相加——零加任何数都不改变结果——但读者可能会误以为成交顺序已被检验且影响很小。实际上它没有被检验，而是根本无法触达。对于将该策略移植到不进行排序、因此该字段会实际生效的引擎的人来说，这一区别很重要。
 
 # %% [markdown]
-# ## 8. Rebalance mode: what a multi-asset rebalance knows while it runs
+# <a id="8-rebalance-mode-what-a-multi-asset-rebalance-knows-while-it-runs"></a>
 #
-# Rebalancing a hundred positions is not one decision, it is a hundred orders, and the engine has
-# to say what each one knows. Does order fifty size itself against the portfolio value as it stood
-# before any of this started, or against the value after the first forty-nine have filled and moved
-# the cash balance?
+# ## 8. 再平衡模式：多资产再平衡执行时能获取什么信息
 #
-# The two answers correspond to real broker behaviour rather than to implementation taste, and a
-# third splits the difference:
+# 对一百个仓位进行再平衡并非一项决策，而是要提交一百笔订单；引擎需要明确每笔订单能读取哪些信息。第五十笔订单应根据全部操作开始前的投资组合价值来计算仓位，还是根据前四十九笔成交并改变现金余额后的价值来计算？
 #
-# | Mode | Target value | Fills | Resembles |
-# |---|---|---|---|
-# | Snapshot | Computed once, before anything fills | All submitted, then processed | Backtrader, Zipline |
-# | Incremental | Recomputed after every fill | One at a time | A broker that re-checks the account each time |
-# | Hybrid | Computed once | One at a time, cash checked live | VectorBT |
+# 这两种答案对应现实中的 Broker 行为，而不是实现者的个人偏好；第三种模式则介于两者之间：
 #
-# `BacktestConfig.rebalance_mode` names the choice instead of burying it.
+# | 模式 | 目标价值 | 成交方式 | 类似于 |
+# |------|----------|----------|--------|
+# | Snapshot | 在任何成交之前计算一次 | 全部提交后再统一处理 | Backtrader、Zipline |
+# | Incremental | 每次成交后重新计算 | 逐笔成交 | 每次都会重新检查账户的 Broker |
+# | Hybrid | 计算一次 | 逐笔成交，并实时检查现金 | VectorBT |
+#
+# `BacktestConfig.rebalance_mode` 将该选择显式命名，而不是隐藏在实现中。
 
 # %% [markdown]
-# The three runs below share a configuration that is deliberately not the reference: whole shares,
-# submission-order fills, same-bar close execution and the cash buffer. That combination is the one
-# in which rebalance mode has anything to bite on, because a fractional account with next-open
-# fills never runs low on cash mid-rebalance. Only the mode changes between the three.
+# 下方三次运行共用一套特意设置为不同于参考配置的参数：整数股、按提交顺序成交、同一根 K 线收盘成交以及现金缓冲。只有在这种组合下，再平衡模式才会产生影响；因为分数股账户采用下一根 K 线开盘成交时，在一次再平衡过程中现金永远不会耗尽。三次运行之间只改变再平衡模式。
 
 
 # %%
 def run_rebalance_mode(mode: RebalanceMode):
-    """Run one rebalance mode under a fixed whole-share, same-bar-close, buffered profile."""
+    """在固定的整数股、同一根 K 线收盘成交和现金缓冲配置下运行一种再平衡模式。"""
     config = make_reference()
     config.share_type = ShareType.INTEGER
     config.fill_ordering = FillOrdering.FIFO
@@ -839,8 +754,7 @@ rebalance_spread_bps = (
 print(f"Spread across the three rebalance modes: {rebalance_spread_bps:.1f} bps of final value")
 
 # %% [markdown]
-# The upper panel compares the three value paths. The lower panel magnifies the
-# incremental-minus-snapshot gap on the same dates.
+# 上方面板比较三条价值曲线；下方面板放大显示相同日期上的 Incremental 与 Snapshot 之差。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=FIGSIZE["dual_v"], height_ratios=[2, 1], sharex=True)
@@ -869,7 +783,7 @@ add_message_title(
     subtitle="Same-bar close fills throughout, which is not a tradable chronology",
 )
 
-# Show incremental vs snapshot divergence
+# 展示 Incremental 与 Snapshot 模式的差异。
 diff_is = (eq_incr.loc[common_rb] - eq_snap.loc[common_rb]) / eq_snap.loc[common_rb] * 100
 axes[1].fill_between(
     common_rb, diff_is.values, alpha=0.5, color=COLORS["copper"], label="Incremental − Snapshot"
@@ -893,56 +807,30 @@ show_with_alt(
 
 
 # %% [markdown]
-# The three curves are close together and all three are wrong in the same way. The weights were
-# computed from day $t$'s close and filled at day $t$'s close, which no account can do: the price
-# is not known until after the order would have had to be placed. Nothing in this section is
-# strategy performance, and the highest of the three curves does not identify a better mode.
+# 三条曲线十分接近，但它们都犯了同一种错误：权重根据第 $t$ 日的收盘价计算，并在第 $t$ 日收盘成交，这种时序任何账户都无法实现，因为下单时还不知道收盘价格。本节的结果都不是策略表现，三条曲线中最高的一条也不代表再平衡模式更好。
 #
-# What holding an untradable chronology fixed does buy is a clean read on the modes themselves,
-# because whatever the same-bar fill is worth, it is worth the same to all three. The answer is
-# that this choice is worth far less than the ones in sections 3 and 5 - which is itself the
-# finding, and the reason to spend attention on fill timing and sizing first.
+# 固定这种不可交易的时间顺序，确实可以清晰比较模式本身，因为同一根 K 线成交带来的影响对三种模式相同。结果表明，这项选择的影响远小于第 3、5 节中的选择；这本身就是一个发现，也说明应优先关注成交时点和仓位规模。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Validity comes before size.** A signal read from the close cannot be filled at that close,
-#    and no rebalance mode, cost model or sizing rule repairs that. Settle the order of decision,
-#    submission and fill first; only then is it meaningful to ask what anything is worth.
-# 2. **Check that a setting is reachable before you credit it.** Fill ordering measured exactly zero
-#    here, in both share regimes, because the target-weight executor sorts the rebalance before the
-#    broker's queue policy is consulted. A field you can set is not necessarily a field that acts.
-#    Change it, confirm something moved, then attribute.
-# 3. **Whole-share rounding shows up in the trade count first.** An order that rounds to zero shares
-#    is never submitted, so the position stops tracking its target. That effect does not shrink with
-#    account size the way the rounding error does.
-# 4. **Cash held back to pay fees is exposure given up on every subsequent day.** The drag
-#    compounds and is larger than the buffer itself. Charge it against the engine that requires the
-#    buffer, not against the strategy.
-# 5. **One-factor effects do not add.** When two levers change what the account holds, each changes
-#    what the other has to trade. Measure the bundle as well as the parts, and report the residual
-#    as a quantity.
-# 6. **Set every execution field explicitly, including the ones that match the default.** A preset
-#    is a moving target. An experiment that inherits one silently changes when the library does, and
-#    nothing in the notebook records that it happened.
-# 7. **Publish the assumptions with the result.** Fill timing, share type, fill ordering, rebalance
-#    mode and cost model. A backtest without them is not reproducible by anyone, including its
-#    author six months later.
+# ## 主要结论
 #
-# ### Known limitations
+# 1. **先保证有效性，再讨论规模。**收盘时读取的信号不能按同一收盘价成交；任何再平衡模式、成本模型或仓位规则都无法修复这一点。先确定决策、下单和成交的顺序，之后再讨论策略的价值才有意义。
+# 2. **将结果归因于某项设置之前，先确认该设置确实能够生效。**这里两种股数模式下的成交顺序效应都恰好为零，因为目标权重执行器会在 Broker 队列策略生效前先排序再平衡订单。可设置的字段不一定会产生作用。改变设置后先确认行为发生变化，再进行归因。
+# 3. **整数股取整首先体现在交易笔数上。**订单若被取整为零股，就不会提交，持仓也会停止跟踪目标。账户越大，金额取整误差占比会缩小；但这种订单消失效应不会随之减小。
+# 4. **为支付费用预留现金，意味着之后每一天都会放弃一部分敞口。**这种拖累会复利累积，最终超过缓冲现金本身。应将这项成本归于要求保留缓冲的引擎，而非策略。
+# 5. **单因素效应不能直接相加。**当两个因素都会改变账户持仓时，每个因素都会改变另一个因素需要交易的内容。既要衡量整体配置，也要衡量各个组成因素，并将残差报告为一个量。
+# 6. **明确设置每个执行字段，包括与默认值相同的字段。**预设可能变化；若实验继承预设，库默认值变化时实验也会悄然改变，而 notebook 不会记录这种变化。
+# 7. **发布结果时一并说明假设。**包括成交时点、股份类型、成交顺序、再平衡模式和成本模型。缺少这些信息，任何人都无法复现回测，包括作者本人在六个月后也无法复现。
 #
-# - The signals come from one case study's linear model over one validation window. The size of
-#   every effect here depends on that strategy's turnover, and a slower strategy would trade fewer
-#   times and pay less for all of it.
-# - Effects are measured one at a time against a single reference. That answers "what does this
-#   field do to this configuration", not "what is this field worth in general", and the interaction
-#   term in section 7 is how much the difference matters here.
-# - Slippage is switched off throughout, so nothing below measures how execution choices interact
-#   with a price that moves against the order. Chapter 18 puts a cost model behind the fill.
-# - Section 8 runs on an untradable chronology by design, and its numbers are not returns.
+# <a id="known-limitations"></a>
 #
-# **Next:** the external-engine parity notebooks put the same fields against real engines on the
-# canonical benchmark: [`15_lean_engine_parity`](15_lean_engine_parity.ipynb),
-# [`17_backtrader_zipline_engine_parity`](17_backtrader_zipline_engine_parity.ipynb) and
-# [`18_vectorbt_engine_parity`](18_vectorbt_engine_parity.ipynb). Section 16.3 covers configurable
-# parity and framework validation.
+# ### 已知局限
+#
+# - 信号来自一个案例研究线性模型的单个验证窗口。这里每项效应的大小都取决于该策略的换手率；交易更慢的策略会减少交易次数，也会相应减少这些影响。
+# - 各项效应都是相对于单一参考配置逐一测量的。这回答的是“该字段对这套配置有什么影响”，而不是“该字段通常有多大价值”；第 7 节的交互项则衡量了因素之间的差异在此处有多重要。
+# - 全程关闭滑点，因此下方内容没有衡量执行选择与不利价格变动之间的交互。第 18 章会为成交加入成本模型。
+# - 第 8 节刻意采用不可交易的时间顺序，其数值不是收益率。
+#
+# **下一步**：外部引擎对等 notebook 会在规范基准上使用相同字段与真实引擎进行比较：[`15_lean_engine_parity`](15_lean_engine_parity.ipynb)、[`17_backtrader_zipline_engine_parity`](17_backtrader_zipline_engine_parity.ipynb) 和 [`18_vectorbt_engine_parity`](18_vectorbt_engine_parity.ipynb)。可配置对等比较和框架验证见第 16.3 节。

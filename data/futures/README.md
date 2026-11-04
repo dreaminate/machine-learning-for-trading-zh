@@ -1,125 +1,127 @@
-# CME Futures (Databento)
+<a id="cme-futures-databento"></a>
 
-30 CME futures products — continuous front-month contracts plus the next
-two tenors — for term-structure analysis, carry strategies, and the
-`cme_futures` case study. Daily and hourly bars available.
+# CME 期货（Databento）
 
-## Dataset
+30 个 CME 期货品种，包含连续近月合约及其后两个期限，用于期限结构分析、持有收益（carry）策略
+和 `cme_futures` 案例研究。数据同时提供日频与小时 K 线。
 
-- **Source**: Databento via the `GLBX.MDP3` CME dataset.
-- **Coverage**: 2011-01-01 → present, hourly OHLCV with daily aggregation.
-- **Products**: 30 (equity index, energy, metals, grains, softs, rates,
-  currencies).
-- **Tenors**: V0 (front month), V1, V2 for each product.
-- **Size on disk**: ~400 MB total (hourly hive partitions + daily
-  aggregate).
-- **Runtime**: ~20-40 minutes for a full refresh (Databento API is fast;
-  the bottleneck is download volume, not rate limiting).
-- **API key**: `DATABENTO_API_KEY` required.
-- **Cost**: ~$0.05-0.10 per product per year. A full 30-product × 15-year
-  refresh runs ~$20-50. **Always** run `--estimate-only` first — new
-  Databento accounts receive $125 free credit which is enough for the
-  default ES + NQ + CL demo slice but not for a full fetch.
-- **License / attribution**: Databento's standard license permits
-  personal research and analytics. Redistribution of the raw time
-  series as a product is prohibited; derived analytics are fine. See
-  https://databento.com/terms.
+<a id="dataset"></a>
 
-## Products
+## 数据集
 
-| Group         | Symbols (30)                                              |
-| ------------- | --------------------------------------------------------- |
-| Equity Index  | ES, NQ, RTY, YM                                           |
-| Energy        | CL, NG, RB, HO, BZ                                        |
-| Metals        | GC, SI, HG, PL                                            |
-| Grains        | ZC, ZW, ZS, ZM, ZL, ZO                                    |
-| Softs         | KC, CT, SB, CC, OJ                                        |
-| Interest Rates| ZB, ZN, ZF, ZT                                            |
-| Currencies    | 6E, 6J                                                    |
+- **来源**：Databento 的 CME `GLBX.MDP3` 数据集。
+- **覆盖区间**：2011-01-01 至今，提供小时频 OHLCV 与日频聚合数据。
+- **品种**：30 个，覆盖股指、能源、金属、谷物、软商品、利率和货币。
+- **期限**：每个品种包含 V0（front month，近月）、V1 和 V2。
+- **磁盘占用**：总计约 400 MB，包括小时频 Hive 分区和日频汇总数据。
+- **运行时间**：完整刷新约 20-40 分钟。Databento API 响应较快，主要耗时来自下载量，而非请求限流。
+- **API 密钥**：需要 `DATABENTO_API_KEY`。
+- **成本**：每个品种每年约 0.05-0.10 美元。30 个品种、15 年历史的完整刷新约需 20-50 美元。**务必**先运行 `--estimate-only`；新 Databento 账号提供 125 美元免费额度，足以下载默认的 ES、NQ、CL 演示切片，但不足以覆盖完整拉取。
+- **许可与署名**：Databento 标准许可允许个人研究与分析；不得将原始时间序列作为产品再分发，可以发布派生分析。详见 https://databento.com/terms。
 
-## Download
+<a id="products"></a>
+
+## 品种列表
+
+| 分组 | 品种代码（30 个） |
+| --- | --- |
+| 股指 | ES, NQ, RTY, YM |
+| 能源 | CL, NG, RB, HO, BZ |
+| 金属 | GC, SI, HG, PL |
+| 谷物 | ZC, ZW, ZS, ZM, ZL, ZO |
+| 软商品 | KC, CT, SB, CC, OJ |
+| 利率 | ZB, ZN, ZF, ZT |
+| 货币 | 6E, 6J |
+
+<a id="download"></a>
+
+## 下载
 
 ```bash
-# === Market (Databento — paid, always estimate cost first) ===
+# === 市场数据（Databento，付费；务必先估算成本）===
 
 uv run python data/futures/market/download.py --estimate-only
 
-uv run python data/futures/market/download.py                        # full
+uv run python data/futures/market/download.py                        # 完整下载
 uv run python data/futures/market/download.py --product ES --product NQ
 uv run python data/futures/market/download.py --start-date 2020-01-01 --end-date 2023-12-31
 
-# Individual contracts (ES and CL), needed by 02_futures_continuous to
-# reconstruct the roll. download.py fetches only the continuous series, which
-# have already been rolled, so the roll cannot be taught from them.
+# 单个合约（ES 和 CL），02_futures_continuous 需要这些数据重建移仓过程。
+# download.py 只获取已经完成移仓拼接的连续序列，
+# 因此无法用这些连续序列讲解移仓过程。
 
 uv run python data/futures/market/databento_individual.py --estimate
-uv run python data/futures/market/databento_individual.py              # ES and CL
+uv run python data/futures/market/databento_individual.py              # ES 与 CL
 uv run python data/futures/market/databento_individual.py --product ES
 
-# === Positioning (CFTC CoT — free, weekly) ===
+# === 持仓数据（CFTC CoT，免费，周频）===
 
-uv run python data/futures/positioning/cot_download.py               # all products, 2020-current
+uv run python data/futures/positioning/cot_download.py               # 全部品种，2020 年至今
 uv run python data/futures/positioning/cot_download.py --products ES,NQ,CL,GC --start-year 2010
 ```
 
-Output layout under `$ML4T_DATA_PATH/futures/`:
+`$ML4T_DATA_PATH/futures/` 下的输出布局：
 
 ```
 market/
 ├── continuous/
-│   ├── hourly/product=<PROD>/year=<YYYY>/data.parquet   # raw from Databento
-│   └── daily/continuous_daily.parquet                   # session-aligned daily
-├── individual/{PRODUCT}/data.parquet                    # individual contract roll demo
-└── config.yaml                                          # product list, tenors, Databento codes
+│   ├── hourly/product=<PROD>/year=<YYYY>/data.parquet   # Databento 原始小时频数据
+│   └── daily/continuous_daily.parquet                   # 按交易时段对齐的日频数据
+├── individual/{PRODUCT}/data.parquet                    # 单份合约移仓演示数据
+└── config.yaml                                          # 品种列表、期限与 Databento 代码
 positioning/
-└── cot/{PRODUCT}.parquet                                # CFTC Commitment of Traders
+└── cot/{PRODUCT}.parquet                                # CFTC 交易者持仓报告
 ```
 
-## CFTC Commitment of Traders (free)
+<a id="cftc-commitment-of-traders-free"></a>
 
-Weekly positioning snapshots (Tuesday; released Friday) broken down by
-trader category. Used in Ch4 NB 10 for sentiment/positioning features.
+## CFTC Commitment of Traders（免费）
+
+周度持仓快照取自周二并在周五发布，按交易者类别拆分。第 4 章 NB10 使用该数据构造
+市场情绪与持仓特征。
 
 ```python
 from data.futures.loader import load_cot
 
 df = load_cot(products=["ES"], start_date="2020-01-01", end_date="2024-12-31")
-df = load_cot()  # everything available locally
+df = load_cot()  # 加载本地全部可用数据
 ```
 
-Schema includes `product`, `report_type`, `report_date`, `open_interest`,
-and per-trader long/short/net columns (financial: `dealer_*`, `asset_mgr_*`,
-`lev_money_*`; commodity: `commercial_*`, `managed_money_*`, `swap_*`).
+数据结构包含 `product`、`report_type`、`report_date`、`open_interest`，以及各类交易者的
+long/short/net 字段。金融期货使用 `dealer_*`、`asset_mgr_*`、`lev_money_*`；商品期货
+使用 `commercial_*`、`managed_money_*`、`swap_*`。
 
-## Loading
+<a id="loading"></a>
+
+## 加载
 
 ```python
 from data import load_cme_futures
 
-df = load_cme_futures()                              # daily, all products, front + 2 tenors
-df = load_cme_futures(frequency="hourly")            # hourly panel
+df = load_cme_futures()                              # 日频、全部品种、近月及后两个期限
+df = load_cme_futures(frequency="hourly")            # 小时频面板
 df = load_cme_futures(products=["ES", "NQ", "CL"])
-df = load_cme_futures(tenors=[0])                    # front month only
+df = load_cme_futures(tenors=[0])                    # 仅近月合约
 ```
 
-Schema (canonical — note `product` instead of `symbol` for CME per the
-book's naming convention):
+标准数据结构（Schema）：按全书命名约定，CME 使用 `product` 而不是 `symbol`。
 
-| Column      | Type     | Description                           |
-| ----------- | -------- | ------------------------------------- |
-| `product`   | String   | CME product code (e.g., ES)           |
-| `tenor`     | Int      | 0 = front month, 1 = next, 2 = after  |
-| `timestamp` | Datetime | Bar timestamp (daily or hourly)       |
-| `open`      | Float    | Opening price                         |
-| `high`      | Float    | High price                            |
-| `low`       | Float    | Low price                             |
-| `close`     | Float    | Closing price                         |
-| `volume`    | Int      | Trading volume                        |
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `product` | String | CME 品种代码，例如 ES |
+| `tenor` | Int | 0 为近月，1 为下一期限，2 为再下一期限 |
+| `timestamp` | Datetime | K 线时间戳，日频或小时频 |
+| `open` | Float | 开盘价 |
+| `high` | Float | 最高价 |
+| `low` | Float | 最低价 |
+| `close` | Float | 收盘价 |
+| `volume` | Int | 成交量 |
 
-## Consumers
+<a id="consumers"></a>
 
-- **Ch2**: `05_futures_session_aggregation.py`, `06_cme_futures_eda.py`.
-- **Ch6**: `03_cme_futures_setup.py` (carry strategy definition).
-- **Ch12-17**: modelling and backtesting.
-- **`case_studies/cme_futures/`**: full pipeline from `01_feasibility_analysis.py`
-  through `17_strategy_analysis.py`.
+## 使用方
+
+- **第 2 章**：`05_futures_session_aggregation.py`、`06_cme_futures_eda.py`。
+- **第 6 章**：`03_cme_futures_setup.py`，定义持有收益（carry）策略。
+- **第 12-17 章**：建模与回测。
+- **`case_studies/cme_futures/`**：从 `01_feasibility_analysis.py` 到 `17_strategy_analysis.py` 的完整研究流程。

@@ -1,10 +1,6 @@
-"""A label's identity is its values, with or without a digest sidecar beside it.
+"""无论是否附带摘要 sidecar，标签身份都由其取值决定。
 
-`LabelCatalog.get` digested the artifact's *bytes* when no sidecar was present and its
-*values* when one was. Every production label carries a sidecar; the CI fixtures, written
-before sidecars existed, do not - so the two answered differently for the same data, and
-the sidecar-less answer additionally forked whenever a parquet default moved. A whole-file
-digest of a container is not an identity of its contents.
+没有 sidecar 时，`LabelCatalog.get` 会对制品的*字节*计算摘要；有 sidecar 时则对其*取值*计算摘要。所有生产标签都附带 sidecar；而在 sidecar 引入之前编写的 CI 夹具没有。因此，同一数据会得到不同身份；没有 sidecar 时，parquet 默认设置一旦变化还会进一步造成身份分叉。容器文件的整体摘要并不等同于其内容的身份。
 """
 
 from __future__ import annotations
@@ -55,11 +51,9 @@ def _frame() -> pl.DataFrame:
 
 @pytest.fixture(autouse=True)
 def _no_output_redirect(monkeypatch):
-    """This file writes into its own ``tmp_path``, so the seeded output root must not apply.
+    """此文件写入自己的 ``tmp_path``，因此不得使用已设定的输出根目录。
 
-    ``monkeypatch.delenv`` removes it for the test and puts back whatever was there
-    afterwards. Popping it in teardown instead would remove it for the rest of the worker,
-    because ``seeded_output_dir`` is session-scoped and writes the variable exactly once.
+    ``monkeypatch.delenv`` 会在测试期间移除该环境变量，并在之后恢复原值。若改为在 teardown 时弹出该变量，就会导致工作进程的后续部分也无法使用它，因为 ``seeded_output_dir`` 的作用域为 session，且只会设置一次该变量。
     """
     monkeypatch.delenv("ML4T_OUTPUT_DIR", raising=False)
     yield
@@ -72,7 +66,7 @@ def _digest_for(case_dir: Path, **write_kwargs) -> str:
 
 
 def test_the_same_values_under_two_codecs_have_one_identity(tmp_path: Path) -> None:
-    """Repeated writes are byte-stable, so only a settings change or an upgrade bites."""
+    """重复写入会产生相同字节，因此只有设置变化或升级才会造成差异。"""
     default = _digest_for(_case_dir(tmp_path / "a"))
     lz4 = _digest_for(_case_dir(tmp_path / "b"), compression="lz4")
     row_groups = _digest_for(_case_dir(tmp_path / "c"), row_group_size=10)

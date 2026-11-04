@@ -41,7 +41,7 @@ from utils.paths import get_case_study_dir  # noqa: E402
 
 
 def artifacts_for(case_dir: Path) -> list[Path]:
-    """Every label and feature parquet the case study has written."""
+    """案例研究已写入的每个标签和特征 parquet。"""
     return sorted(
         p
         for sub in ("labels", "features")
@@ -51,7 +51,7 @@ def artifacts_for(case_dir: Path) -> list[Path]:
 
 
 def check(path: Path, *, require_sidecar: bool) -> tuple[str, str]:
-    """Return (status, detail) for one artifact. Status is ok, absent or a failure."""
+    """为一个产物返回 (status, detail)。status 为 ok、absent 或失败状态。"""
     if not sidecar_path(path).exists():
         return ("missing" if require_sidecar else "absent", "no digest sidecar")
     try:
@@ -65,9 +65,8 @@ def check(path: Path, *, require_sidecar: bool) -> tuple[str, str]:
         frame = pl.read_parquet(path)
         actual = value_digest(frame)
     except (OSError, KeyError, pl.exceptions.PolarsError) as exc:
-        # Reported and carried on rather than raised: the point of this script is
-        # that one run tells you about every artifact, and a truncated parquet is
-        # exactly the kind of thing you want listed beside the others.
+        # 报告后继续，而非抛出异常：本脚本的目的就是一次运行报告所有产物，
+        # 被截断的 parquet 正是应与其他问题一起列出的情况。
         return "unreadable", f"{type(exc).__name__}: {exc}"
     if actual != recorded:
         return "changed", f"hashes {actual}, sidecar records {recorded}"
@@ -97,9 +96,8 @@ def main() -> int:
     verified = 0
     checked_any = False
     for name in names:
-        # Resolved the way the notebooks resolve it, so a --case-study worktree
-        # reads the canonical artifacts through its symlink rather than an empty
-        # directory beside the checkout.
+        # 按 Notebook 的方式解析，使 --case-study 工作树通过符号链接读取规范产物，
+        # 而非检出目录旁的空目录。
         for path in artifacts_for(get_case_study_dir(name, create=False)):
             checked_any = True
             rel = path

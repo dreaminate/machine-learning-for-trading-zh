@@ -1,25 +1,20 @@
-"""A preview run cannot write a candidate set into the canonical registry.
+"""预览运行不得向 canonical registry 写入候选集。
 
-`OfficialPopulation.create` refuses to activate a preview study. `CandidateSet.create`
-performed the same activation and did not, so a preview run could write a canonical
-candidate set with nothing raising.
+`OfficialPopulation.create` 会拒绝激活 preview study。`CandidateSet.create` 执行了相同的激活操作，却没有拒绝预览，
+因此预览运行能够写入 canonical candidate set，且不会触发任何异常。
 
-The tier check `create` does carry refuses preview *members*, and that is a different
-question. A `Study`'s `root` is the canonical case directory whatever tier is active, so a
-preview resolved *canonical* members: every member's `execution_tier` read `canonical`, the
-member check passed, and the write went to the shared registry. Nothing downstream
-distinguishes that row from one a canonical run wrote.
+`create` 所携带的 tier 检查会拒绝 preview *members*，但这是另一个问题。无论当前激活哪个 tier，`Study` 的 `root` 都是
+canonical case 目录，因此 preview 解析出了 *canonical* members：每个成员的 `execution_tier` 都是 `canonical`，成员检查通过，
+写入也进入共享 registry。下游没有任何机制能区分该行是由 canonical 运行写入，还是由 preview 写入。
 
-What made it visible is the case where it is safe. A preview of
-`crypto_perps_funding/19_strategy_analysis` failed with
+在安全场景中，这个问题才显现出来。对
+`crypto_perps_funding/19_strategy_analysis` 进行 preview 时，出现了以下错误：
 
     ValueError: a changed candidate set named 'crypto-final-selection'
                 must explicitly supersedes a840029e01ed
 
-and `a840029e01ed` is not in the preview workspace - it is in the canonical crypto registry.
-It raised only because the name was already bound. With the name unbound, which is the state
-five of six case studies were in on the morning of 2026-09-06, the same call reaches the
-write and says nothing.
+而 `a840029e01ed` 不在 preview workspace 中，而在 canonical crypto registry 中。只有因为该名称已被占用才触发了异常。
+2026-09-06 早上，六个案例研究中有五个的名称尚未绑定；在这种情况下，同一调用会直接写入且不作任何提示。
 """
 
 from __future__ import annotations
@@ -51,12 +46,10 @@ def _study(tmp_path: Path, tier: ExecutionTier) -> Study:
 
 
 def test_a_preview_run_cannot_create_a_candidate_set(tmp_path: Path) -> None:
-    """The refusal, and it has to fire before anything is resolved.
+    """必须先触发拒绝，然后才能解析任何内容。
 
-    `create` is given no members here on purpose: it must refuse for being a preview rather
-    than for the argument being empty, so the check has to sit ahead of the member
-    validation it used to sit behind. A preview reaching that validation is a preview that
-    has already resolved canonical results.
+    此处故意不给 `create` 传入 members：它必须因为当前是 preview 而拒绝，而非因为参数为空；因此检查必须放在成员校验之前，
+    而不能像原先那样位于其后。若 preview 到达该成员校验，就说明它已经解析了 canonical 结果。
     """
     study = _study(tmp_path, ExecutionTier.PREVIEW)
 
@@ -65,7 +58,7 @@ def test_a_preview_run_cannot_create_a_candidate_set(tmp_path: Path) -> None:
 
 
 def test_an_empty_member_list_is_still_refused_for_a_canonical_run(tmp_path: Path) -> None:
-    """The other side of the ordering, so the preview check has not swallowed a real one."""
+    """这是检查顺序的另一面，确保 preview 检查没有吞掉真实的校验错误。"""
     study = _study(tmp_path, ExecutionTier.CANONICAL)
 
     with pytest.raises(ValueError, match="at least one member"):
@@ -75,11 +68,9 @@ def test_an_empty_member_list_is_still_refused_for_a_canonical_run(tmp_path: Pat
 def test_a_canonical_run_resolves_to_exactly_the_path_it_resolved_before(
     tmp_path: Path,
 ) -> None:
-    """`CandidateSet` has far more callers than the coverage gate did.
+    """`CandidateSet` 的调用方比覆盖率门禁多得多。
 
-    Routing its reads and writes through the tier's storage root is only safe if the
-    canonical tier still lands on the case directory itself, which is the one property every
-    existing caller depends on.
+    只有当 canonical tier 仍将路径指向案例目录本身时，按 tier 的存储根目录路由读写才是安全的；所有现有调用方都依赖这一属性。
     """
     from case_studies.research.comparison import _candidate_set_root
 
@@ -91,16 +82,13 @@ def test_a_canonical_run_resolves_to_exactly_the_path_it_resolved_before(
 def test_a_preview_reads_its_own_workspace_rather_than_the_canonical_registry(
     tmp_path: Path,
 ) -> None:
-    """The visible symptom: a preview resolving a hash out of the shared registry.
+    """可见症状：preview 从共享 registry 中解析到了一个 hash。
 
-    The canonical registry holds a set under this name and the preview workspace does not,
-    so a lookup that addresses the canonical root finds it and one that addresses the
-    preview root does not. `one` raising for an unbound name is the correct preview answer:
-    the preview has published nothing.
+    canonical registry 中存在此名称对应的 set，而 preview workspace 中没有；因此，指向 canonical 根目录的查询会找到它，
+    指向 preview 根目录的查询则找不到。对于尚未绑定的名称，`one` 抛出异常才是正确的 preview 结果：preview 尚未发布任何内容。
 
-    The root helper is imported inside the test rather than at module scope, so that a build
-    without it fails the refusal above on its behaviour instead of failing the whole file at
-    collection.
+    root helper 在测试内部导入，而不是在模块级导入；这样，如果构建中缺少该 helper，失败的是上面的拒绝行为测试，
+    而不是整个文件在收集阶段就失败。
     """
     from case_studies.research.comparison import _candidate_set_root
 

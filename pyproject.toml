@@ -9,37 +9,36 @@ authors = [{ name = "Stefan Jansen" }]
 
 dependencies = [
     # ===================
-    # Core Data Science
+    # 核心数据科学工具
     # ===================
     "numpy>=1.26",
-    # scipy<1.18: 1.18 removed the private scipy.cluster.hierarchy._LINKAGE_METHODS
-    # that PyPortfolioOpt 1.6.0 (latest) still references for HRP linkage validation
-    # (Ch17 08_library_comparison). Lift once pypfopt ships a scipy>=1.18 fix.
+    # scipy<1.18：1.18 移除了私有接口 scipy.cluster.hierarchy._LINKAGE_METHODS，
+    # 而最新的 PyPortfolioOpt 1.6.0 在第 17 章 08_library_comparison 的 HRP 连接方式
+    # 验证中仍引用该接口。pypfopt 发布兼容 scipy>=1.18 的修复后再解除上限。
     "scipy>=1.12,<1.18",
     "pandas>=2.2",
     "polars>=1.0",
     "pyarrow>=15.0",
     # ===================
-    # Visualization
+    # 可视化
     # ===================
     "plotly>=5.20",
     "matplotlib>=3.8",
     "seaborn>=0.13",
-    # kaleido>=1.0: 0.2.1 bundled its own Chromium but drives the deprecated
-    # plotly.io.kaleido.scope.* API, which plotly 6.x emits DeprecationWarnings for
-    # (support removed after Sept 2025). 1.x drives a system/self-provisioned Chrome
-    # (kaleido_get_chrome) and is warning-clean. The default renderer is
-    # `plotly_mimetype+png`, so every `fig.show()` is a kaleido call and PNG export is a
-    # reader-runtime path, not only a figure-production one. Two things carry that:
-    # `utils/__init__` drops the `+png` half where no Chrome is resolvable, and
-    # `envs/ml4t/Dockerfile` installs Chrome for Testing so the image does resolve one.
+    # kaleido>=1.0：0.2.1 自带 Chromium，却调用已弃用的 plotly.io.kaleido.scope.* API，
+    # plotly 6.x 会为其发出 DeprecationWarnings，且 2025 年 9 月后已移除支持。
+    # 1.x 使用系统或自行安装的 Chrome（kaleido_get_chrome），不会产生这类警告。
+    # 默认渲染器是 `plotly_mimetype+png`，因此每次 `fig.show()` 都调用 Kaleido；
+    # PNG 导出也是读者运行时会经过的路径，不只是制作图表时使用。
+    # 两项设置支持这一点：找不到 Chrome 时，`utils/__init__` 去掉 `+png` 部分；
+    # `envs/ml4t/Dockerfile` 则安装 Chrome for Testing，使镜像中能够找到它。
     "kaleido>=1.3",
     # ===================
-    # Machine Learning
+    # 机器学习
     # ===================
     "scikit-learn>=1.4",
-    # Imported directly by case_studies/utils/temporal.py to pin the BLAS thread count
-    # around HMM fits, so it is declared rather than relied on through scikit-learn.
+    # case_studies/utils/temporal.py 直接导入它，以固定 HMM 拟合期间的 BLAS 线程数，
+    # 因此显式声明此依赖，而非依赖 scikit-learn 间接引入。
     "threadpoolctl>=3.1",
     "xgboost>=3.1",
     "lightgbm>=4.6",
@@ -51,31 +50,29 @@ dependencies = [
     "gymnasium>=1.2",
     "stable-baselines3>=2.7",
     # ===================
-    # ML4T Libraries (PyPI)
+    # ML4T 库（PyPI）
     # ===================
-    # ml4t-data 0.1.6: an empty yf.download frame is no longer read as "symbol not
-    # found". Yahoo returns that one shape for a rate limit, a network error and a
-    # delisted ticker alike, so a throttled reader was told AAPL does not exist. The
-    # empty branch now refetches through Ticker.history(raise_errors=True) and reports
-    # what the vendor said. 0.1.4 also drops the current session's placeholder bar
-    # instead of raising on it, which is the behaviour chapter 2 documents.
+    # ml4t-data 0.1.6：不再将空的 yf.download 数据框理解为 "symbol not found"。
+    # Yahoo 在限流、网络错误和股票已退市时都会返回同一种空结果，
+    # 因此受到限流的读者曾被告知 AAPL 不存在。空结果分支现在通过
+    # Ticker.history(raise_errors=True) 重新获取，并报告供应商的原始消息。
+    # 0.1.4 还会丢弃当前交易时段的占位 bar，而非为此抛出错误，这与第 2 章记录的行为一致。
     "ml4t-data>=0.1.6",
-    # ml4t-diagnostic 0.1.2: cross_sectional_ic_series() reports an undefined date
-    # (all predictions or all returns tied) as null rather than NaN, so a
-    # drop_nulls("ic") followed by .mean() can no longer come back nan.
+    # ml4t-diagnostic 0.1.2：cross_sectional_ic_series() 将 IC 未定义的日期
+    # （全部预测值或全部收益值相同）报告为 null，而非 NaN，
+    # 因此 drop_nulls("ic") 后再调用 .mean() 不会再返回 nan。
     "ml4t-diagnostic>=0.1.4",
     "ml4t-engineer>=0.1.3",
     "ml4t-backtest>=0.1.3",
     "ml4t-live>=0.1.0",
     # ===================
-    # Deep Learning
+    # 深度学习
     # ===================
     "torch>=2.2",
     "pytorch-lightning>=2.2",
     "torchdiffeq>=0.2",
-    # torchode (Lienen & Günnemann 2022) would offer per-sample adaptive
-    # integration in Ch5 NB04 but its torchtyping dependency is incompatible
-    # with torch>=2.10, so the notebook uses torchdiffeq instead.
+    # torchode（Lienen & Günnemann，2022）可在第 5 章 NB04 中提供逐样本自适应积分，
+    # 但其 torchtyping 依赖与 torch>=2.10 不兼容，因此 notebook 改用 torchdiffeq。
     "transformers>=4.40,<5",
     "sentencepiece>=0.2",
     "sentence-transformers>=2.6",
@@ -83,7 +80,7 @@ dependencies = [
     "granite-tsfm>=0.3",
     "chronos-forecasting>=1.4",
     # ===================
-    # Time Series
+    # 时间序列
     # ===================
     "statsmodels>=0.14",
     "arch>=8.0",
@@ -97,37 +94,38 @@ dependencies = [
     "pywavelets>=1.6",
     "ruptures>=1.1",
     # ===================
-    # Causal Inference
+    # 因果推断
     # ===================
     "dowhy>=0.11",
     "econml>=0.15",
     "causalml>=0.15",
     "tigramite>=5.2",
-    # tfcausalimpact (BSTS, Ch15 NB06): py312 image only — requires Python <3.13.
-    # See envs/py312/pyproject.toml; pycausalimpact (ARIMA, 2020-dead) removed.
+    # tfcausalimpact（BSTS，第 15 章 NB06）只在 py312 镜像中提供，因为它要求
+    # Python <3.13。详见 envs/py312/pyproject.toml；已移除 2020 年后停止维护的
+    # pycausalimpact（ARIMA）。
     "causal-learn>=0.1",
     "linearmodels>=6.0",
     # ===================
-    # NLP / Text
+    # NLP / 文本
     # ===================
-    # gensim: word2vec/Doc2Vec only (Ch10 NB01-02). No Python 3.14 support.
-    # Use Docker: docker compose --profile word2vec run --rm word2vec python ...
+    # gensim 只用于第 10 章 NB01-02 的 word2vec/Doc2Vec，不支持 Python 3.14。
+    # 使用 Docker：docker compose --profile word2vec run --rm word2vec python ...
     "datasets>=2.19",
     "evaluate>=0.4",
     # ===================
-    # Portfolio / Finance
+    # 组合与金融
     # ===================
     "PyPortfolioOpt>=1.5",
     "riskfolio-lib>=6.0",
     "skfolio>=0.3",
     "vectorbt>=0.26",
     # ===================
-    # Data Sources
+    # 数据源
     # ===================
     "yfinance>=0.2",
     "edgartools>=5.61.1",
-    # sec-edgar-api: removed — no notebook imports it (they use edgartools).
-    # sec-edgar-api 1.1.0 is broken with pyrate-limiter 4.x anyway.
+    # sec-edgar-api 已移除，没有 Notebook 导入它，它们使用 edgartools。
+    # 此外，sec-edgar-api 1.1.0 与 pyrate-limiter 4.x 配合时也无法正常工作。
     "secedgar>=0.6",
     "iex-parser>=1.7",
     "beautifulsoup4>=4.12",
@@ -136,22 +134,22 @@ dependencies = [
     "gdown>=5.1",
     "oandapyV20>=0.7",
     # ===================
-    # Technical Analysis
+    # 技术分析
     # ===================
     "ta-lib>=0.6.8",
     "ta>=0.11",
     # ===================
-    # Synthetic Data
+    # 合成数据
     # ===================
     "be-great>=0.0.5",
     "opacus>=1.4",
-    # signatory/esig: separate env (envs/py312/). Only Ch5 NB03, Ch9 NB06/12.
+    # signatory/esig 使用独立环境 envs/py312/，仅用于第 5 章 NB03 与第 9 章 NB06/12。
     # ===================
-    # Strategy
+    # 策略
     # ===================
     "exchange-calendars>=4.5",
     # ===================
-    # Utilities
+    # 工具
     # ===================
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
@@ -179,7 +177,7 @@ dependencies = [
     "nbconvert>=7.16",
     "nbformat>=5.10",
     # ===================
-    # File Formats
+    # 文件格式
     # ===================
     "tables>=3.10",
     "duckdb>=1.0",
@@ -195,26 +193,25 @@ dependencies = [
     "ml4t-models>=0.1.2",
     "llama-index-vector-stores-chroma>=0.5.5",
     "llama-index-llms-openai>=0.7.7",
-    # Ch24 Autonomous Agents (required at notebook runtime; Docker installs
-    # main deps only, so these must not live in an optional-dependencies group)
+    # 第 24 章自主智能体：Notebook 运行时必需。Docker 只安装主依赖，
+    # 因此这些包不能放入可选依赖组。
     "crewai>=0.86",
-    # litellm enters transitively via crewai. Pin the security floor directly:
-    # crewai's newest 0.x (0.118) caps litellm <1.83, which carries proxy-server
-    # CVEs (GHSA OIDC bypass / proxy-config priv-esc). The book only uses litellm
-    # as a client lib, but we keep the patched line anyway; this floor holds
-    # crewai at 0.95 (last 0.x allowing litellm>=1.83). crewai 1.x needs
-    # chromadb<1.2, which conflicts with the Ch22 RAG stack.
+    # litellm 经 crewai 间接引入。这里直接固定安全版本下限：crewai 最新 0.x 版本 0.118
+    # 将 litellm 限制为 <1.83，该版本范围有代理服务器 CVE，涉及 GHSA 所述的 OIDC 绕过和代理配置提权。
+    # 本书仅将 litellm 用作客户端库，仍保留已修复的版本系列；此下限会将 crewai 固定在 0.95，
+    # 它是最后一个允许 litellm>=1.83 的 0.x 版本。
+    # crewai 1.x 要求 chromadb<1.2，与第 22 章 RAG 软件栈冲突。
     "litellm>=1.83.0",
     "langgraph>=0.2",
     "google-genai>=0.3",
-    # Anthropic is the first provider in the Ch24 agent auto-detect cascade
-    # (agent_providers.create_llm_client). It is a runtime dependency, not a
-    # dev tool — readers with ANTHROPIC_API_KEY set need it in the Docker image.
+    # Anthropic 是第 24 章智能体自动检测顺序中的第一个供应商
+    # （agent_providers.create_llm_client）。它是运行时依赖，而非开发工具；
+    # 设置了 ANTHROPIC_API_KEY 的读者需要 Docker 镜像包含此包。
     "anthropic>=0.89.0",
 ]
 
 [project.optional-dependencies]
-# Database benchmark extras (requires Docker for servers)
+# 数据库基准测试的附加依赖，服务器需要 Docker
 db-benchmark = [
     "arcticdb>=4.5",
     "clickhouse-connect>=0.7",
@@ -222,65 +219,61 @@ db-benchmark = [
     "influxdb-client>=1.45",
     "questdb>=2.0",
 ]
-# Bayesian modeling
+# 贝叶斯建模
 bayesian = [
     "pymc>=5.14",
     "arviz>=0.18,<1.0",
 ]
-# MLOps (Ch26)
+# MLOps（第 26 章）
 mlops = [
     "feast>=0.61",
     "mlflow>=2.16",
 ]
-# Live Trading (Ch25)
-# ib_async, not ib_insync. Both ship a top-level `eventkit` package to the same
-# site-packages path, and ib_insync's copy runs `main_event_loop = get_event_loop()`
-# at import time, which raises on Python 3.14. Installing both makes `import
-# ib_async` - and therefore `import ml4t.live` and every Ch25 notebook - fail with
-# "There is no current event loop in thread 'MainThread'". ib_insync is
-# unmaintained and nothing here imports it; ib_async is its maintained successor
-# and the name the notebooks and ml4t-live use.
+# 实盘交易（第 25 章）
+# 使用 ib_async，而非 ib_insync。两者会将顶层 `eventkit` 包安装到同一 site-packages 路径；
+# ib_insync 的副本在导入时执行 `main_event_loop = get_event_loop()`，在 Python 3.14 上会报错。
+# 同时安装两者会使 `import ib_async`，进而使 `import ml4t.live` 和第 25 章每份 Notebook
+# 都以 "There is no current event loop in thread 'MainThread'" 失败。
+# ib_insync 已无人维护，此处也没有代码导入它；ib_async 是仍在维护的后继项目，
+# 也是 Notebook 和 ml4t-live 使用的名称。
 live = [
     "ib_async>=2.0",
     "python-okx>=0.3",
     "alpaca-py>=0.33",
 ]
-# Retrieval / embeddings (Ch22). Voyage AI is a paid API; the notebook guards
-# the import and skips when VOYAGE_API_KEY is unset.
+# 检索与嵌入（第 22 章）。Voyage AI 是付费 API；Notebook 会保护导入操作，
+# 未设置 VOYAGE_API_KEY 时跳过。
 rag = [
     "voyageai>=0.3",
 ]
-# Development tools
+# 开发工具
 dev = [
     "pytest>=8.0",
     "pytest-rerunfailures>=15.0",
     "pytest-timeout>=2.3",
     "jupytext>=1.16",
     "pre-commit>=3.6",
-    # Pinned exactly, and the same version .pre-commit-config.yaml pins. Two
-    # ruff versions format the same code differently, so a notebook formatted by
-    # one and reformatted by the other is a stale render of its own source and
-    # the notebook-sync gate rejects the commit. tests/test_toolchain_pins.py
-    # holds the two together.
+    # 精确固定版本，并与 .pre-commit-config.yaml 固定的版本相同。
+    # 两个 Ruff 版本会以不同方式格式化同一代码，因此先经一个版本格式化、再经另一个重新格式化的
+    # Notebook，会成为其自身源代码的过时呈现结果，Notebook 同步检查会拒绝提交。
+    # tests/test_toolchain_pins.py 确保两处版本一致。
     "ruff==0.15.14",
 ]
 
 [tool.uv]
-# Permit a pre-release only when a transitive dependency has no stable release.
+# 仅当某个传递依赖没有稳定版时，才允许预发布版。
 prerelease = "if-necessary"
 
-# Download CPython rather than reusing whatever the machine already has. uv reuses
-# the system interpreter whenever it satisfies requires-python, so on a distro that
-# ships 3.14 (Ubuntu 26.04 does) a reader inherits Debian's interpreter behaviour:
-# missing Python.h unless python3-dev is installed, and a distro sitecustomize.py in
-# the stdlib directory that shadows this repo's and silently disables chapter imports
-# and the data-root anchor. Pinning the interpreter gives every reader the environment
-# the book was validated on.
+# 下载 CPython，而非复用机器已有的解释器。只要系统解释器满足 requires-python，uv 就会复用它，
+# 因此在提供 3.14 的发行版上（如 Ubuntu 26.04），读者会继承 Debian 的解释器行为：
+# 未安装 python3-dev 时缺少 Python.h；标准库目录中的发行版 sitecustomize.py
+# 会遮蔽本仓库的同名文件，静默禁用章节导入和数据根目录锚定。
+# 固定解释器，才能让每个读者获得本书验证时使用的环境。
 python-preference = "only-managed"
 
-# Force protobuf >= 5.0 for Python 3.14 compatibility.
-# protobuf 4.x has a C extension metaclass bug on Python 3.14.
-# opentelemetry-proto 1.27.0 pins protobuf<5; override until it upgrades.
+# 强制使用 protobuf >= 5.0，以兼容 Python 3.14。
+# protobuf 4.x 在 Python 3.14 上有 C 扩展元类缺陷。
+# opentelemetry-proto 1.27.0 固定 protobuf<5；在其升级前使用覆盖设置。
 override-dependencies = [
     "protobuf>=5.0",
 ]
@@ -298,53 +291,50 @@ dev = [
 include = ["utils", "data", "case_studies", "scripts"]
 namespaces = false
 
-# Auto-loaded at interpreter startup to put numbered chapter dirs on sys.path
-# (see sitecustomize.py). Shipped as a top-level module so both the editable
-# install (local) and a wheel install resolve it.
+# 解释器启动时自动加载，将编号章节目录加入 sys.path，详见 sitecustomize.py。
+# 作为顶层模块发布，使本地可编辑安装与 wheel 安装 都能解析。
 [tool.setuptools]
 py-modules = ["sitecustomize"]
 
 [tool.ruff]
 line-length = 100
-# Vendored upstream code (MIT-licensed PatchTST reference) — don't lint/modify.
+# 随仓库内置的上游代码，即 MIT 许可的 PatchTST 参考实现，不进行代码检查或修改。
 extend-exclude = ["**/_reference/**"]
-# Keep at py312 even though requires-python is >=3.14. With
-# target-version = "py314", ruff/pyupgrade rewrites `except (A, B):`
-# to PEP 758's unparenthesized `except A | B:` form. Until our minimum
-# runtime support and reader tooling catches up to py314, we pin py312
-# so ruff preserves the parenthesized tuple-catch form.
+# 尽管 requires-python 为 >=3.14，仍将 目标版本保持在 py312。若设置为 py314，
+# ruff/pyupgrade 会把 `except (A, B):` 改写为 PEP 758 的无括号
+# `except A | B:`。在最低运行时支持和读者工具链完全跟进 py314 前，固定 py312，
+# 使 ruff 保留带括号的元组异常捕获形式。
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = [
-    "E501",  # Line length handled by formatter
-    "E402",  # Module level import not at top - OK for notebooks
-    "F811",  # Redefinition of unused variable - OK in notebook cells
-    "B006",  # Mutable argument defaults - common pattern in notebooks
-    "B007",  # Loop variable not used - intentional in some cases
-    "B018",  # Useless expression - intentional in notebooks to display output
-    "B905",  # zip without strict= - bare zip reads cleaner in teaching code
-    "F822",  # Undefined in __all__ - forward declarations
-    "E741",  # Ambiguous variable names (l, I, O) - common in math/ML code
-    "F841",  # Local variable assigned but never used - common in exploratory notebooks
-    "SIM102", # Use single if statement - readability preference
-    "SIM105", # contextlib.suppress over try/except/pass - explicit form clearer
-    "SIM108", # Use ternary operator - readability preference
-    "SIM113", # Use enumerate - readability preference
-    "SIM118", # Use `key in dict` - both forms acceptable
+    "E501",  # 行长度由格式化器处理
+    "E402",  # 模块级导入不在顶部：Notebook 中允许
+    "F811",  # 重定义未使用变量：Notebook 单元格中允许
+    "B006",  # 可变参数默认值：Notebook 中常见
+    "B007",  # 循环变量未使用：某些情况下有意如此
+    "B018",  # 无用表达式：Notebook 中有意用于显示输出
+    "B905",  # zip 未指定 strict=：教学代码中普通 zip 更易读
+    "F822",  # __all__ 中未定义：前向声明
+    "E741",  # 易混淆的变量名（l、I、O）：数学/机器学习代码中常见
+    "F841",  # 局部变量赋值后未使用：探索性 Notebook 中常见
+    "SIM102", # 使用单个 if 语句：可读性偏好
+    "SIM105", # 用 contextlib.suppress 替代 try/except/pass：显式形式更清楚
+    "SIM108", # 使用三元运算符：可读性偏好
+    "SIM113", # 使用 enumerate：可读性偏好
+    "SIM118", # 使用 `key in dict`：两种形式均可接受
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# F401 is ON. It was ignored repo-wide, commented "OK for conditional imports in
-# notebooks", and that reasoning did not hold: the genuinely conditional imports already
-# carry `# noqa: F401`, so the global ignore only hid the dead ones - 134 under
-# `case_studies/` alone on 2026-09-15, including figure helpers imported and never called.
+# F401 已启用。过去在全仓库忽略，理由是“Notebook 中的条件导入允许如此”，
+# 但这一理由不成立：真正的条件导入已经带有 `# noqa: F401`，因此全局忽略只会隐藏无用导入。
+# 2026-09-15，仅 `case_studies/` 下就有 134 处，包括导入后从未调用的绘图辅助函数。
 #
-# These two paths are the ones not cleaned yet, 112 findings between them. They are listed
-# rather than left under a global ignore so the debt has a name and shrinks: delete an entry
-# when its tree is clear. A dead import in a notebook that carries a render does NOT cost a
-# re-run - see `sync-imports` in .github/scripts/notebook_provenance.py.
+# 这两个路径尚未清理，合计 112 项发现。将它们列出，而非继续全局忽略，
+# 才能明确记录待处理项并逐步减少：目录树清理完成后就删除对应条目。
+# 已带有呈现结果的 Notebook 中，无用导入也无须付出重运行成本；
+# 参见 .github/scripts/notebook_provenance.py 中的 `sync-imports`。
 "[0-9][0-9]_*/**" = ["F401"]
 "data/**" = ["F401"]
 

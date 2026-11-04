@@ -1,21 +1,10 @@
-"""The nasdaq HAR walk emits exactly what the hand-rolled refit loop emitted.
+"""nasdaq HAR 滚动流程的输出必须与手写重拟合循环完全一致。
 
-`04_model_based_features` used to carry its own loop over refit boundaries: for every bar,
-slice the trailing window, drop the rows with a null in them, least-squares, forecast the bar,
-and difference against the forecast made for it one bar earlier. That loop is gone and the
-schedule is `walk_forward_feature`'s, which is what criterion 4 of the standardization spec
-asks for.
+`04_model_based_features` 此前会自行遍历重拟合边界：对每根 bar 切片尾随窗口、删除含空值的行、执行最小二乘、预测该 bar，并与提前一根 bar 所作的预测相减。该循环现已移除，改用 `walk_forward_feature` 的日程，这正是标准化规格第 4 项要求的内容。
 
-The reason this is a test and not a claim is criterion 7b. `model_based.parquet` is pinned by
-whole-file sha256 inside `computation.feature_artifacts`, so every registered training run on
-this case study stays valid if and only if the conversion moves no value. The loop below is the
-one that was removed, kept here verbatim as the thing the new path has to reproduce - exactly,
-not within a tolerance, because both are the same arithmetic on the same bars.
+此处提供测试而非主观结论，依据的是标准化规格第 7b 项。`model_based.parquet` 会在 `computation.feature_artifacts` 中以整个文件的 sha256 固定；因此，只有转换后不改变任何数值，此案例研究中已登记的训练运行才继续有效。下方保留了被移除循环的原样实现，作为新路径必须复现的参照：要求完全一致，而非仅落在容差范围内，因为两者是在相同 bar 上执行相同运算。
 
-The series are built to exercise the three branches that made the old loop's null pattern what
-it is: a leading warm-up where the widest component has no value yet, a stretch too thin to
-identify the regression so the refit is skipped, and a constant stretch whose design matrix is
-rank deficient.
+这些序列旨在覆盖导致旧循环产生相应空值模式的三个分支：开头的预热期中最宽组件尚无取值；某一段数据过少，无法识别回归模型，因此跳过重拟合；以及设计矩阵秩不足的常数区间。
 """
 
 from __future__ import annotations
@@ -40,7 +29,7 @@ def har_loop(
     rv_60: np.ndarray,
     fit_window: int = FIT_WINDOW,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The refit loop `04_model_based_features` carried before it adopted the harness."""
+    """`04_model_based_features` 接入测试框架之前使用的重拟合循环。"""
     n = len(rv_5)
     har_forecast = np.full(n, np.nan)
     har_residual = np.full(n, np.nan)
@@ -82,14 +71,9 @@ NOTEBOOK = (
 
 
 def _notebook_har_functions() -> tuple[Callable, Callable]:
-    """`fit_har_window` and `apply_har` as the notebook defines them.
+    """按笔记本定义提取 `fit_har_window` 和 `apply_har`。
 
-    Lifted out of the source rather than reimplemented here. A local copy would make this
-    file agree with itself while the notebook drifted, which is the one way an equivalence
-    test can pass and mean nothing. Importing the module is not an option - it reads a
-    3.6 GB panel at import time - so the two function definitions are compiled on their own,
-    with the module-level constants they close over supplied from the same `setup.yaml` the
-    notebook reads.
+    直接从源码提取，而非在此重新实现。若使用本地副本，笔记本发生变化后，本文件仍会与自身一致；等价性测试就可能在毫无意义的情况下通过。不能导入该模块，因为它会在导入时读取 3.6 GB 的面板。因此，仅单独编译这两个函数定义，并从笔记本读取的同一 `setup.yaml` 中提供其引用的模块级常量。
     """
     tree = ast.parse(NOTEBOOK.read_text())
     wanted = {"fit_har_window", "apply_har"}
@@ -116,7 +100,7 @@ fit_har_window, apply_har = _notebook_har_functions()
 
 
 def har_walk(rv_5: np.ndarray, rv_15: np.ndarray, rv_60: np.ndarray):
-    """The path the notebook now takes."""
+    """笔记本当前采用的执行路径。"""
     series = np.column_stack([rv_5, rv_15, rv_60, np.append(rv_5[1:], np.nan)])
     emitted = walk_forward_feature(
         series,
@@ -137,11 +121,10 @@ def har_walk(rv_5: np.ndarray, rv_15: np.ndarray, rv_60: np.ndarray):
 
 
 def _components(n: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Realized-variance components with the null and rank shapes the real panel has."""
+    """构造具有真实面板中空值与秩结构的已实现方差组件。"""
     rng = np.random.default_rng(seed)
     r2 = np.abs(rng.standard_normal(n)) ** 2 * 1e-8
-    # A constant stretch: the three components stop varying, so the design matrix over a
-    # window inside it is rank deficient and lstsq's answer is not the loop's business.
+    # 在常数区间中，三个组件均不再变化，因此其中的窗口会形成秩不足的设计矩阵；lstsq 的解与本测试的循环行为无关。
     r2[400:560] = 4e-9
     rv_5 = np.full(n, np.nan)
     rv_15 = np.full(n, np.nan)
@@ -150,8 +133,7 @@ def _components(n: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         rv_5[t] = r2[t - 5 : t].mean()
         rv_15[t] = r2[t - 15 : t].mean()
         rv_60[t] = r2[t - 60 : t].mean()
-    # A stretch the refit cannot use: fewer than MIN_TRAIN_OBS usable rows in the window that
-    # ends just past it, so the old loop skipped and left a null.
+    # 这一段无法用于重拟合：刚好越过该段末尾的窗口中，可用行少于 MIN_TRAIN_OBS，因此旧循环会跳过拟合并留下空值。
     rv_15[130:245] = np.nan
     return rv_5, rv_15, rv_60
 
@@ -163,15 +145,14 @@ def test_the_walk_reproduces_the_loop_it_replaced(seed: int) -> None:
     want_forecast, want_residual, want_betas = har_loop(rv_5, rv_15, rv_60)
     got_forecast, got_residual, got_betas = har_walk(rv_5, rv_15, rv_60)
 
-    # The loop kept an intercept it never emitted; the walk emits the three slopes the
-    # notebook reads. Compare what both produced.
+    # 旧循环保留了一个从未输出的截距；滚动流程会输出笔记本实际读取的三个斜率。比较两者的输出即可。
     np.testing.assert_array_equal(got_forecast, want_forecast)
     np.testing.assert_array_equal(got_residual, want_residual)
     np.testing.assert_array_equal(got_betas, want_betas[:, 1:])
 
 
 def test_the_series_exercises_the_skip_and_the_warmup() -> None:
-    """A comparison of two all-null arrays would pass and prove nothing."""
+    """仅比较两个全空数组会直接通过，却不能证明任何行为。"""
     rv_5, rv_15, rv_60 = _components(900, 0)
     forecast, residual, betas = har_walk(rv_5, rv_15, rv_60)
 
@@ -183,11 +164,9 @@ def test_the_series_exercises_the_skip_and_the_warmup() -> None:
 
 
 def test_the_declared_floor_is_the_one_this_file_exercises() -> None:
-    """The notebook's functions close over `HAR_MIN_TRAIN_OBS`, supplied from setup.yaml.
+    """笔记本函数会引用从 setup.yaml 传入的 `HAR_MIN_TRAIN_OBS`。
 
-    The equivalence above is against a loop that hard-codes the floor, so the two agree only
-    while the declared value is the one the loop was written for. If the declaration moves,
-    this fails here rather than silently comparing two different models.
+    上方的等价性比较对象是一个将该下限写死的循环，因此只有声明值与循环编写时使用的值相同，两者才会一致。若声明值改变，本测试会在此失败，而不是悄然比较两个不同模型。
     """
     setup = yaml.safe_load(
         (

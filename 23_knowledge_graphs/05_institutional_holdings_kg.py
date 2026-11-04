@@ -14,39 +14,38 @@
 # ---
 
 # %% [markdown]
-# # Institutional Holdings Knowledge Graph from SEC 13F Filings
+# <a id="institutional-holdings-knowledge-graph-from-sec-13f-filings"></a>
 #
-# **Chapter 23: Knowledge Graphs for Financial AI**
+# # 基于 SEC 13F 申报文件构建机构持仓知识图谱
 #
-# **Docker image**: `ml4t`
+# **第 23 章：金融 AI 知识图谱**
 #
-# > **Neo4j required**: This notebook queries a Neo4j graph database.
-# > Start Neo4j first, then run the notebook:
+# **Docker 镜像**：`ml4t`
+#
+# > **需要 Neo4j**：本 Notebook 会查询 Neo4j 图数据库。
+# > 请先启动 Neo4j，再运行本 Notebook：
 # > ```bash
 # > docker compose --profile kg up -d neo4j
 # > docker compose run --rm ml4t python 23_knowledge_graphs/05_institutional_holdings_kg.py
 # > ```
 #
 #
-# This notebook demonstrates building a Knowledge Graph from structured SEC 13F
-# filings, where multi-hop ownership queries are far more cumbersome with flat
-# tabular analysis (they require repeated self-joins). 13F filings disclose
-# quarterly equity holdings for institutional managers with over $100M AUM,
-# creating a natural bipartite graph connecting institutions to stocks.
+# 本 Notebook 演示如何根据结构化 SEC 13F 申报文件构建知识图谱。若使用平面表格进行分析，
+# 多跳持仓查询会繁琐得多（需要反复自连接）。13F 申报文件披露管理资产超过 1 亿美元的机构
+# 管理人每季度持有的股票，因此自然形成连接机构与股票的二部图。
 #
-# **Learning Objectives**:
-# - Design a property graph schema for institutional ownership data
-# - Build an in-memory graph and translate ownership questions into Cypher queries
-# - Compute co-ownership similarity (Jaccard) to detect crowded positions
-# - Load the holdings graph into Neo4j for persistent querying
+# **学习目标**：
+# - 为机构持仓数据设计属性图模式。
+# - 构建内存图，并将持仓问题转换为 Cypher 查询。
+# - 计算共同持仓相似度（Jaccard），识别拥挤持仓。
+# - 将持仓图加载到 Neo4j，以便持久化查询。
 #
-# **Book Reference**: Chapter 23, Section 23.4 (From Graphs to Machine Learning Features)
+# **书中对应内容**：第 23 章第 23.4 节（从图到机器学习特征）
 #
-# **Prerequisites**: Familiarity with graph data models (Section 23.2).
-# A live Neo4j instance is required for the graph loading step.
+# **前置条件**：了解图数据模型（第 23.2 节）。加载图数据时需要可用的 Neo4j 实例。
 
 # %%
-"""Build an institutional-ownership graph from structured SEC 13F data."""
+"""根据结构化 SEC 13F 数据构建机构持仓图。"""
 
 from __future__ import annotations
 
@@ -69,20 +68,21 @@ from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
 # %% tags=["parameters"]
-# Production defaults. Papermill overrides them for testing.
-# The stock cap is what shapes the graph: 50 names out of the several thousand
-# the cohort discloses. The institution cap is a formality - the artifact holds
-# ten managers in total and all ten file in every period - and the run prints
-# both caps against the population they were applied to.
+# 生产环境默认值。测试时由 Papermill 覆盖。
+# 股票数量上限决定图的规模：从该群体披露的数千只股票中选取 50 只。机构数量上限只是形式上
+# 保留——数据文件总共只有 10 位管理人，且每位管理人在每个报告期都有申报——运行时会打印两个
+# 上限及其所应用的总体规模。
 N_INSTITUTIONS = 10
 
 # %% [markdown]
-# ## Infrastructure Detection
+# <a id="infrastructure-detection"></a>
 #
-# Detect Neo4j availability for graph loading.
+# ## 基础设施检测
+#
+# 检测 Neo4j 是否可用，以便加载图数据。
 
 # %%
-# Neo4j connection settings (from environment or defaults)
+# Neo4j 连接设置（从环境变量读取，或使用默认值）
 NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "password")
@@ -93,26 +93,24 @@ NEO4J_DRIVER = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASSWORD)
 NEO4J_DRIVER.verify_connectivity()
 print(f"Neo4j connected: {NEO4J_URI}")
 
-# 13F data loads via `load_institutional_holdings_13f()`; the loader raises
-# `DataNotFoundError` with download-script + README pointers when the parquet
-# produced by `data/equities/positioning/13f_download.py` is missing.
+# 13F 数据通过 `load_institutional_holdings_13f()` 加载；如果缺少由
+# `data/equities/positioning/13f_download.py` 生成的 Parquet 文件，加载器会抛出
+# `DataNotFoundError`，并给出下载脚本和 README 的提示。
 
 # %% [markdown]
-# ## 1. Schema Design
+# <a id="1-schema-design"></a>
 #
-# The 13F Knowledge Graph uses a property graph model with three node types
-# and three relationship types. A HOLDS edge is keyed on `(institution, stock,
-# report_date)` and carries two dates, because a 13F position has two and they
-# answer different questions. `report_date` is the quarter-end the position was
-# held on, which is what a quarter-over-quarter comparison needs.
-# `available_from` is the filing date on which the position became public,
-# roughly six weeks later, which is what a point-in-time query needs:
-# `03_graph_rag_qa` constrains on `h.available_from <= $cutoff_date`. Using
-# either date for the other question is a look-ahead in one direction and a
-# misaligned quarter in the other.
+# ## 1. 模式设计
+#
+# 13F 知识图谱采用属性图模型，包含三种节点类型和三种关系类型。HOLDS 边以
+# `(institution, stock, report_date)` 为键，并携带两个日期，因为 13F 持仓有两个日期，
+# 分别回答不同问题。`report_date` 是持仓所对应季度的期末日期，适用于环比比较。
+# `available_from` 是该持仓公开的申报日期，通常晚约六周，适用于时点查询：
+# `03_graph_rag_qa` 会限制 `h.available_from <= $cutoff_date`。用其中一个日期回答另一个
+# 问题，会分别导致向前看或季度错位。
 
 # %%
-# Schema definition
+# 模式定义
 SCHEMA = {
     "nodes": {
         "Institution": ["cik", "name", "equity_13f_value"],
@@ -134,42 +132,35 @@ print(f"  Node Types: {list(SCHEMA['nodes'].keys())}")
 print(f"  Relationship Types: {list(SCHEMA['relationships'].keys())}")
 
 # %% [markdown]
-# Two schema names say what they hold rather than what they resemble.
-# `Institution.equity_13f_value` is the manager's total long US equity value in
-# the formation quarter; it was called `aum`, which it is not - a 13F covers
-# US-listed equity and says nothing about the fund's cash, debt, foreign or
-# private books. `Stock.label` is a shortened issuer name for display; it was
-# called `ticker`, and it is not one either, because the 13F artifact keys
-# securities by CUSIP and carries no ticker at all. There is no `strategy`
-# property: the old one was the constant string "Unknown" on every node.
+# 两个模式字段直接说明其含义，而不是描述它们看起来像什么。
+# `Institution.equity_13f_value` 是管理人在形成期持有的美国股票多头总市值；旧字段名
+# `aum` 并不准确——13F 覆盖的是美国上市股票，不包含基金的现金、债务、海外或私募资产。
+# `Stock.label` 是用于显示的发行人简称；旧字段名 `ticker` 也不准确，因为 13F 数据文件以
+# CUSIP 标识证券，完全不包含股票代码。这里没有 `strategy` 属性：旧字段曾在每个节点上都
+# 存放常量字符串 "Unknown"。
 
 # %% [markdown]
-# ## 2. Real 13F Data
+# <a id="2-real-13f-data"></a>
 #
-# Load the Chapter 4 13F artifact and shrink it to a universe small enough to
-# print and reason about by hand.
+# ## 2. 真实 13F 数据
 #
-# Every position in the artifact carries both of the dates the graph needs.
-# `report_date` is the SEC report period, the quarter-end the holdings are as
-# of, and it partitions the rows exactly - each report period has its own
-# filing window six weeks later. `filing_date` is when the manager filed, and
-# the latest filing date within a report period is when that period became
-# public. The calendar below prints both so the gap is visible rather than
-# assumed.
+# 加载第 4 章的 13F 数据文件，并将其缩减到适合打印和手工分析的范围。
 #
-# The input field retains the legacy name `value_thousands`, but these post-2023
-# filings report position values in dollars. The graph preserves those dollar
-# values without rescaling; displays divide by $1$ billion exactly once.
+# 数据文件中的每条持仓都包含图所需的两个日期。`report_date` 是 SEC 报告期，即持仓所对应
+# 季度的期末日期，并据此精确划分记录——每个报告期都有各自约六周后的申报窗口。
+# `filing_date` 是管理人提交文件的日期；同一报告期内最晚的申报日期，就是该期信息全部公开的
+# 时间。下方的日历会同时打印这两个日期，直接展示时间差，而不是把它当作理所当然。
+#
+# 输入字段沿用了旧名称 `value_thousands`，但 2023 年之后的这些申报文件以美元报告持仓市值。
+# 图中保留这些美元数值，不进行缩放；显示时只除以 10 亿美元一次。
 
 
 # %%
 def report_period_calendar(holdings_df: pl.DataFrame) -> pl.DataFrame:
-    """One row per SEC report period: its filing window and when it went public.
+    """每个 SEC 报告期一行：其申报窗口及信息公开时间。
 
-    `available_from` is the last filing date in the period's window. A position
-    disclosed for a quarter-end is not public on that quarter-end, so a
-    point-in-time query has to compare against this column, not against
-    `report_date`.
+    `available_from` 是该报告期申报窗口内最晚的申报日期。某个季度末对应的持仓并不会在
+    该季度末当天公开，因此时点查询必须与此列比较，而不是与 `report_date` 比较。
     """
     return (
         holdings_df.group_by("report_date")
@@ -186,21 +177,21 @@ def report_period_calendar(holdings_df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Ownership Rows and Derivative Rows
+# <a id="ownership-rows-and-derivative-rows"></a>
 #
-# A 13F reports three kinds of row and only one of them is ownership.
+# ### 持仓记录与衍生品记录
+#
+# 13F 会报告三类记录，其中只有一类代表实际持仓。
 
 
 # %%
 def split_derivatives(holdings_df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Separate long equity positions from the reported option positions.
+    """将股票多头持仓与申报的期权持仓分开。
 
-    `put_call` is null for a share position and carries "CALL" or "PUT" for an
-    option. Summing all three into one value makes a put indistinguishable from
-    ownership, which is a sign error rather than a rounding one: the manager
-    holding the put profits when the issuer falls. Only the long rows go into
-    the graph; the option rows come back so the notebook can report what it
-    excluded instead of dropping it silently.
+    股票持仓的 `put_call` 为空，期权则为 "CALL" 或 "PUT"。若将三类记录合并成一个数值，
+    看跌期权就会与持仓混为一谈；这不是舍入误差，而是方向性错误：发行人下跌时，持有看跌期权的
+    管理人会获利。只有股票多头记录会进入图中；函数同时返回期权记录，以便 Notebook 报告被排除
+    的内容，而不是悄悄将其丢弃。
     """
     long_rows = holdings_df.filter(pl.col("put_call").is_null())
     option_rows = holdings_df.filter(pl.col("put_call").is_not_null())
@@ -208,10 +199,11 @@ def split_derivatives(holdings_df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataF
 
 
 # %% [markdown]
-# ### Formation-Cohort Selector
+# <a id="formation-cohort-selector"></a>
 #
-# Rank the cohort once at the first report period so later filings cannot change
-# earlier membership.
+# ### 形成期队列选择器
+#
+# 只在最早的报告期对队列排名一次，避免后续申报改变此前的成员资格。
 
 
 # %%
@@ -220,17 +212,14 @@ def select_real_13f_universe(
     max_institutions: int,
     max_stocks: int,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """Filter long-equity 13F holdings to a cohort of institutions and stocks.
+    """筛选股票多头 13F 持仓，形成由机构和股票组成的队列。
 
-    Form the institution and stock cohort at the earliest report period, then
-    carry those entities forward through every later one. For stocks this
-    prevents future membership from leaking into earlier point-in-time queries:
-    ranking on all periods would put a name in the graph before anyone in the
-    cohort had disclosed it.
+    在最早的报告期确定机构和股票队列，再将这些实体延续到之后的所有报告期。对于股票，这可以
+    避免未来成员身份泄漏到更早的时点查询中：若基于所有报告期排名，某只股票可能会在队列中的
+    任何管理人披露它之前就进入图中。
 
-    Both caps are reported against the population they were applied to, because
-    a cap that does not bind selects nothing and should not be described as
-    selection.
+    两个数量上限都会与其所作用的总体规模一同报告；如果上限没有实际约束选择，就不应将结果
+    描述为经过了筛选。
     """
     formation_period = holdings_df["report_date"].min()
     formation_slice = holdings_df.filter(pl.col("report_date") == formation_period)
@@ -244,12 +233,10 @@ def select_real_13f_universe(
     filtered = holdings_df.filter(pl.col("cik").is_in(top_institutions["cik"].implode()))
     formation_cohort_slice = filtered.filter(pl.col("report_date") == formation_period)
     stock_population = formation_cohort_slice["cusip"].n_unique()
-    # Group on CUSIP alone. Managers spell the same issuer differently -
-    # "MASTERCARD INC" and "MASTERCARD INCORPORATED" are one security under one
-    # CUSIP - and grouping on (cusip, issuer) puts both spellings in the cohort
-    # as separate stocks. Neo4j MERGEs on cusip and would collapse them back to
-    # one node, so the cohort would claim a size the graph does not have.
-    # `canonical_issuer` is the spelling carrying the most disclosed value.
+    # 仅按 CUSIP 分组。管理人可能用不同写法表示同一发行人——"MASTERCARD INC" 和
+    # "MASTERCARD INCORPORATED" 在同一个 CUSIP 下属于同一证券——按 (cusip, issuer) 分组
+    # 会把两种写法当作队列中的不同股票。Neo4j 会按 cusip 合并它们，因此队列声称的规模会大于
+    # 图的实际规模。`canonical_issuer` 是披露市值最高的那种写法。
     per_security = formation_cohort_slice.group_by("cusip", "issuer").agg(
         pl.sum("value_thousands").alias("issuer_value")
     )
@@ -288,17 +275,19 @@ def select_real_13f_universe(
 
 
 # %% [markdown]
-# ### Load Real 13F Data
+# <a id="load-real-13f-data"></a>
 #
-# Reduce the production dataset to a tractable universe while preserving the
-# largest institutions and most crowded names.
+# ### 加载真实 13F 数据
+#
+# 将生产数据集缩减到可处理的范围，同时保留规模最大的机构和持仓最拥挤的股票。
 
 
 # %% [markdown]
-# ### Real Data Record Builders
+# <a id="real-data-record-builders"></a>
 #
-# Convert the filtered Polars tables into the institution, stock, and holding
-# payloads used by the in-memory graph and Neo4j loader.
+# ### 真实数据记录构造器
+#
+# 将筛选后的 Polars 表转换为机构、股票和持仓数据载荷，供内存图和 Neo4j 加载器使用。
 
 
 # %%
@@ -314,29 +303,27 @@ SECTOR_TERMS = {
 
 
 def normalize_label(value: str) -> str:
-    """Collapse repeated whitespace in graph labels."""
+    """合并图标签中的连续空白字符。"""
     return " ".join(value.split())
 
 
 # %% [markdown]
-# ### Sector Classifier
+# <a id="sector-classifier"></a>
 #
-# A name screen, not a classification. The 13F artifact carries no sector
-# field, so this map exists to give the sector panel something to group by, and
-# it can only recognise names that were written into it. Anything else is
-# "Other", and the cohort's share of "Other" is printed before the panel is
-# drawn so the reader can see how much of it the screen actually covers.
+# ### 行业分类器
+#
+# 这是名称筛查规则，而非正式分类。13F 数据文件不含行业字段，因此此映射只是为了让行业面板
+# 有可分组的类别，而且只能识别已明确列出的名称。其余名称都归为 "Other"；绘制面板前会先打印
+# 队列中 "Other" 所占比例，让读者了解该筛查规则实际覆盖了多少内容。
 
 
 # %%
 def classify_sector(issuer: str) -> str:
-    """Assign a broad sector from explicit issuer-name terms.
+    """根据明确列出的发行人名称词项分配大类行业。
 
-    Matching is on whole words. Substring matching put "RANGE RESOURCES",
-    "STORAGE" and "BRIDGE" into Industrials, because the term list carried
-    "GE " for General Electric and every one of those names contains it. A
-    screen that cannot be argued with because its hits are accidents is worse
-    than no screen.
+    按完整词项匹配。子串匹配会把 "RANGE RESOURCES"、"STORAGE" 和 "BRIDGE" 误分到
+    工业行业，因为词项表用 "GE " 表示通用电气，而这些名称都包含它。若筛查规则只能得到
+    偶然命中的结果，且无法据此解释分类理由，那还不如不做筛查。
     """
     upper = issuer.upper()
     for sector, terms in SECTOR_TERMS.items():
@@ -347,16 +334,18 @@ def classify_sector(issuer: str) -> str:
 
 
 # %% [markdown]
-# ### Entity Payload Builder
+# <a id="entity-payload-builder"></a>
 #
-# Convert the fixed formation cohort into parameterized Neo4j node records.
+# ### 实体载荷构造器
+#
+# 将固定的形成期队列转换为参数化的 Neo4j 节点记录。
 
 
 # %%
 def build_entity_payloads(
     top_institutions: pl.DataFrame, top_stocks: pl.DataFrame
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Convert cohort tables into institution and stock node payloads."""
+    """将队列表转换为机构和股票节点载荷。"""
     institutions = [
         {
             "cik": row["cik"],
@@ -378,22 +367,22 @@ def build_entity_payloads(
 
 
 # %% [markdown]
-# ### Holding Payload Builder
+# <a id="holding-payload-builder"></a>
 #
-# Aggregate each institution-stock position within a report period before graph
-# loading, and carry the date it became public alongside the period it is as of.
+# ### 持仓载荷构造器
+#
+# 加载图之前，按报告期汇总每个机构—股票持仓，并同时保留其对应报告期和信息公开日期。
 
 
 # %%
 def build_holding_payloads(
     filtered: pl.DataFrame,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Aggregate positions within each cohort member, stock, and report period.
+    """按队列成员、股票和报告期汇总持仓。
 
-    A manager can file several rows for one security in one period (separate
-    sub-portfolios or managers with shared discretion), so the rows are summed
-    within `(cik, cusip, report_date)`. `available_from` is the last filing date
-    among the rows that were summed.
+    管理人在一个报告期内可能为同一证券提交多条记录（例如不同子投资组合，或共享投资决策权的
+    多位管理人），因此会按 `(cik, cusip, report_date)` 汇总这些记录。`available_from` 是
+    被汇总记录中的最晚申报日期。
     """
     period_holdings = (
         filtered.group_by("cik", "cusip", "report_date")
@@ -418,10 +407,11 @@ def build_holding_payloads(
 
 
 # %% [markdown]
-# ### Payload Orchestrator
+# <a id="payload-orchestrator"></a>
 #
-# Keep the latest period for teaching queries and every period for point-in-time retrieval.
-
+# ### 数据载荷编排器
+#
+# 保留最新报告期供教学查询，并保留所有报告期供时点检索。
 
 # %%
 def build_real_13f_payloads(
@@ -432,12 +422,11 @@ def build_real_13f_payloads(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
-    """Convert filtered 13F tables into notebook graph records.
+    """将筛选后的 13F 表转换为 Notebook 图记录。
 
-    Returns four payloads: institutions, stocks, the latest-period holdings list
-    used by the in-memory graph demos in §4-6, and the full multi-period
-    holdings list loaded to Neo4j so `03_graph_rag_qa` can demonstrate
-    point-in-time queries with `h.available_from <= $cutoff_date`.
+    返回四个数据载荷：机构、股票、供第 4–6 节内存图示例使用的最新期持仓列表，以及加载到
+    Neo4j 的全多期持仓列表，供 `03_graph_rag_qa` 演示使用
+    `h.available_from <= $cutoff_date` 进行时点查询。
     """
 
     institutions, stocks = build_entity_payloads(top_institutions, top_stocks)
@@ -446,17 +435,18 @@ def build_real_13f_payloads(
 
 
 # %% [markdown]
-# ### Load Real 13F Data
+# <a id="load-real-13f-data-1"></a>
 #
-# Read the Chapter 4 artifact, shrink it to a manageable universe, and return
-# graph-ready institution, stock, and holding records.
+# ### 加载真实 13F 数据
+#
+# 读取第 4 章数据文件，将其缩减到适当范围，并返回可用于构图的机构、股票和持仓记录。
 
 
 # %%
 def load_real_13f_data(
     max_institutions: int = 20, max_stocks: int = 100
 ) -> tuple[list, list, list, list, pl.DataFrame]:
-    """Load real 13F data from Chapter 4's downloaded files."""
+    """从第 4 章下载的数据文件中加载真实 13F 数据。"""
     holdings_df = load_institutional_holdings_13f()
     required_columns = {
         "cik",
@@ -543,30 +533,33 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Build Graph Data Structures
+# <a id="3-build-graph-data-structures"></a>
 #
-# Create in-memory graph representation for analysis.
+# ## 3. 构建图数据结构
+#
+# 创建内存图表示，用于分析。
 
 
 # %% [markdown]
-# ### Node and Edge Data Classes
+# <a id="node-and-edge-data-classes"></a>
 #
-# Lightweight data classes represent graph nodes (Institution, Stock, Sector) and
-# edges (HOLDS, IN_SECTOR). Each node type uses a different primary key: CIK for
-# institutions, CUSIP for stocks, and name for sectors.
+# ### 节点和边的数据类
+#
+# 轻量数据类用于表示图节点（Institution、Stock、Sector）和边（HOLDS、IN_SECTOR）。每种
+# 节点类型使用不同的主键：机构使用 CIK，股票使用 CUSIP，行业使用名称。
 
 
 # %%
 @dataclass
 class Node:
-    """Graph node with label and properties."""
+    """带有标签和属性的图节点。"""
 
     label: str
     properties: dict[str, Any]
 
     @property
     def id(self) -> str:
-        """Primary identifier based on label."""
+        """根据标签返回主标识符。"""
         if self.label == "Institution":
             return self.properties["cik"]
         elif self.label == "Stock":
@@ -576,16 +569,17 @@ class Node:
 
 
 # %% [markdown]
-# ### Edge Dataclass
+# <a id="edge-dataclass"></a>
 #
-# Store directed ownership and sector relationships with their edge-level
-# properties such as the report period, share count, and market value.
+# ### 边数据类
+#
+# 存储有向持仓关系和行业关系，以及报告期、股数和市值等边属性。
 
 
 # %%
 @dataclass
 class Edge:
-    """Graph edge with type and properties."""
+    """带有类型和属性的图边。"""
 
     edge_type: str
     source_id: str
@@ -594,15 +588,16 @@ class Edge:
 
 
 # %% [markdown]
-# ### In-Memory Graph
+# <a id="in-memory-graph"></a>
 #
-# A minimal graph implementation for running ownership queries without requiring
-# Neo4j. Supports node/edge insertion and adjacency lookups by edge type.
+# ### 内存图
+#
+# 一个轻量图实现，无需 Neo4j 即可运行持仓查询。支持插入节点和边，并可按边类型查询邻接关系。
 
 
 # %%
 class InMemoryGraph:
-    """Simple in-memory graph for demonstration."""
+    """用于演示的简单内存图。"""
 
     def __init__(self):
         self.nodes: dict[str, Node] = {}
@@ -631,32 +626,32 @@ class InMemoryGraph:
 
 
 # %% [markdown]
-# ### Populate the Graph
+# <a id="populate-the-graph"></a>
 #
-# Instantiate the graph and add all nodes (institutions, stocks, sectors) and
-# edges (HOLDS, IN_SECTOR) from the loaded data. The in-memory graph carries
-# only the latest report period so the §4-6 ownership demos work on a clean
-# point-in-time snapshot; Neo4j separately receives every report period for
-# point-in-time querying in `03_graph_rag_qa`.
+# ### 填充图
+#
+# 实例化图，并根据加载的数据添加所有节点（机构、股票、行业）和边（HOLDS、IN_SECTOR）。内存图
+# 只保留最新报告期，使第 4–6 节的持仓示例使用干净的时点快照；Neo4j 则会另外接收所有报告期的
+# 数据，以供 `03_graph_rag_qa` 进行时点查询。
 
 # %%
-# Build the graph
+# 构建图
 graph = InMemoryGraph()
 
-# Add institution nodes
+# 添加机构节点
 for inst in data_institutions:
     graph.add_node(Node("Institution", inst))
 
-# Add stock nodes
+# 添加股票节点
 for stock in data_stocks:
     graph.add_node(Node("Stock", stock))
 
-# Add sector nodes
+# 添加行业节点
 sectors = set(s["sector"] for s in data_stocks)
 for sector in sectors:
     graph.add_node(Node("Sector", {"name": sector}))
 
-# Add HOLDS edges
+# 添加 HOLDS 边
 for row in data_holdings:
     graph.add_edge(
         Edge(
@@ -672,19 +667,21 @@ for row in data_holdings:
         )
     )
 
-# Add IN_SECTOR edges
+# 添加 IN_SECTOR 边
 for stock in data_stocks:
     graph.add_edge(Edge("IN_SECTOR", stock["cusip"], stock["sector"], {}))
 
 print(f"Graph built: {len(graph.nodes)} nodes, {len(graph.edges)} edges")
 
 # %% [markdown]
-# ## 4. Ownership Queries
+# <a id="4-ownership-queries"></a>
 #
-# Demonstrate the Cypher queries from Section 23.3 using our in-memory graph.
+# ## 4. 持仓查询
+#
+# 使用内存图演示第 23.3 节中的 Cypher 查询。
 
 # %%
-# Find two institutions with most holdings to compare
+# 找出持仓数量最多的两家机构进行比较
 inst_holding_counts = {}
 for edge in graph.edges:
     if edge.edge_type == "HOLDS":
@@ -710,13 +707,13 @@ RETURN s.label, s.issuer
 """)
 
 # %%
-# Execute query on in-memory graph
+# 在内存图上执行查询
 inst1_stocks = {e.target_id for e in graph.get_outgoing_edges(inst1_cik, "HOLDS")}
 inst2_stocks = {e.target_id for e in graph.get_outgoing_edges(inst2_cik, "HOLDS")}
 
 shared_stocks = inst1_stocks & inst2_stocks
 print(f"Result ({len(shared_stocks)} shared holdings):")
-for cusip in sorted(shared_stocks)[:10]:  # Limit to 10 for display
+for cusip in sorted(shared_stocks)[:10]:  # 显示时最多列出 10 项
     node = graph.get_node(cusip)
     if node:
         print(f"  {cusip}  {node.properties.get('issuer', cusip)}")
@@ -724,10 +721,8 @@ if len(shared_stocks) > 10:
     print(f"  ... and {len(shared_stocks) - 10} more")
 
 # %% [markdown]
-# **Finding**: Shared holdings reveal latent connections between institutions that
-# pursue different strategies. In a tabular database, answering "which stocks do
-# these two funds both own?" requires a self-join on holdings -- in a graph, it is
-# a single two-hop traversal.
+# **发现**：共同持仓揭示了采用不同策略的机构之间潜在的联系。在表格数据库中，回答“这两只基金
+# 共同持有哪些股票？”需要对持仓表进行自连接；而在图中只需一次两跳遍历。
 
 # %%
 print("QUERY 2: Crowding Analysis (Most Widely Held Stocks)")
@@ -741,7 +736,7 @@ RETURN s.label, holder_count, total_value
 ORDER BY holder_count DESC
 """)
 
-# Execute query on in-memory graph
+# 在内存图上执行查询
 stock_holders: dict[str, list[tuple[str, int]]] = {}
 for edge in graph.edges:
     if edge.edge_type == "HOLDS":
@@ -775,17 +770,14 @@ crowding_df = pl.DataFrame(crowding_data).sort(["holder_count", "stock"], descen
 crowding_df
 
 # %% [markdown]
-# **Interpretation**: the `WHERE holder_count > 2` clause is what a crowding
-# query looks like against the full 13F universe, where most names are held by
-# nobody in the cohort. Against this cohort it selects almost everything, and the
-# printed counts above say by how much: the 50 stocks were chosen for being the
-# largest positions of the ten managers, so being widely held is the selection
-# criterion rather than a finding. Whether crowding of this kind amplifies price
-# impact when several holders unwind together is the hypothesis behind the
-# features in Section 23.4; nothing here tests it.
+# **解读**：对于完整的 13F 股票范围（队列中的管理人通常不会持有其中大多数股票），
+# `WHERE holder_count > 2` 是拥挤度查询的一种写法。对于当前队列，这个条件几乎会选中所有股票；
+# 上方打印的计数展示了具体程度：这 50 只股票是因为属于十位管理人的最大持仓而被选中的，因此
+# 持仓广泛是筛选标准，而非分析发现。多位持有人同时平仓时，这种拥挤是否会放大价格冲击，是
+# 第 23.4 节相关特征背后的假设；本节并未对其进行检验。
 
 # %%
-# Find two stocks with multiple holders for network path query
+# 找出持有人较多的两只股票，用于查询网络路径
 stock_holder_counts = {}
 for edge in graph.edges:
     if edge.edge_type == "HOLDS":
@@ -817,7 +809,7 @@ RETURN i.name, SIZE([r IN relationships(path) | r]) AS path_length
 """)
 
 # %%
-# Find institutions that hold both stocks
+# 找出同时持有这两只股票的机构
 stock1_holders = {e.source_id for e in graph.get_incoming_edges(stock1_cusip, "HOLDS")}
 stock2_holders = {e.source_id for e in graph.get_incoming_edges(stock2_cusip, "HOLDS")}
 
@@ -831,33 +823,33 @@ if len(connecting_institutions) > 10:
     print(f"  ... and {len(connecting_institutions) - 10} more")
 
 # %% [markdown]
-# **Finding**: Network paths through shared institutional holders surface
-# indirect exposure channels between stocks. Whether two stocks with many
-# connecting institutions actually exhibit elevated return correlation, or
-# correlated drawdowns during liquidation events, is not measured in this
-# notebook.
+# **发现**：通过共同机构持有人连接起来的网络路径，揭示了股票之间的间接风险敞口渠道。本
+# Notebook 并未衡量由许多共同机构连接的两只股票是否确实具有更高的收益相关性，或在清算事件中
+# 是否出现相关回撤。
 
 # %% [markdown]
-# ## 5. Co-Ownership Similarity
+# <a id="5-co-ownership-similarity"></a>
 #
-# Project the bipartite graph into a stock-stock similarity graph using the
-# Jaccard similarity of institutional holder sets:
+# ## 5. 共同持仓相似度
+#
+# 使用机构持有人集合的 Jaccard 相似度，将二部图投影为股票间相似度图：
 # $$J(s_i, s_j) = \frac{|\,\text{Holders}(s_i) \cap \text{Holders}(s_j)\,|}{|\,\text{Holders}(s_i) \cup \text{Holders}(s_j)\,|}$$
 
 # %%
 print("CO-OWNERSHIP SIMILARITY (Jaccard)")
 
 # %% [markdown]
-# ### Jaccard Similarity Function
+# <a id="jaccard-similarity-function"></a>
 #
-# The Jaccard index measures overlap between holder sets: 1.0 means identical
-# institutional ownership, 0.0 means no overlap. This projects the bipartite
-# institution-stock graph into a stock-stock similarity graph.
+# ### Jaccard 相似度函数
+#
+# Jaccard 指数衡量持有人集合的重叠程度：1.0 表示集合完全相同，
+# 机构持有人完全相同，0.0 表示没有重叠。该指标将机构—股票二部图投影为股票间相似度图。
 
 
 # %%
 def jaccard_similarity(set_a: set, set_b: set) -> float:
-    """Compute Jaccard similarity between two sets."""
+    """计算两个集合之间的 Jaccard 相似度。"""
     if not set_a and not set_b:
         return 0.0
     intersection = len(set_a & set_b)
@@ -866,7 +858,7 @@ def jaccard_similarity(set_a: set, set_b: set) -> float:
 
 
 # %%
-# Get holders for each stock
+# 获取每只股票的持有人
 stock_holder_sets: dict[str, set] = {}
 for edge in graph.edges:
     if edge.edge_type == "HOLDS":
@@ -874,7 +866,7 @@ for edge in graph.edges:
             stock_holder_sets[edge.target_id] = set()
         stock_holder_sets[edge.target_id].add(edge.source_id)
 
-# Compute pairwise Jaccard similarities
+# 计算股票两两之间的 Jaccard 相似度
 stock_ids = sorted(stock_holder_sets)
 similarities = []
 
@@ -899,13 +891,13 @@ sim_df = pl.DataFrame(similarities).sort(
 )
 
 # %% [markdown]
-# ### How Many Values This Similarity Can Take
+# <a id="how-many-values-this-similarity-can-take"></a>
 #
-# Every holder set here is a subset of the cohort's institutions, so a Jaccard
-# score is one of a small number of ratios of small integers. Sorting the pairs
-# and printing the head asks the reader to read an ordering that mostly does not
-# exist: the rows at the top are tied, and which of them appear is decided by
-# the alphabetical tiebreak. Report the tie instead.
+# ### 该相似度可能取多少种值
+#
+# 这里的每个持有人集合都是机构队列的子集，因此 Jaccard 得分只可能是少数几种小整数之比。对
+# 股票对排序并打印前几项，会让读者误以为存在实际上大多不存在的排名：顶部记录得分并列，出现
+# 哪些记录由字母顺序打破平局。应该报告并列情况本身。
 
 
 # %%
@@ -927,27 +919,24 @@ print(
 top_group.head(10)
 
 # %% [markdown]
-# **Interpretation**: Jaccard similarity measures the overlap in institutional
-# holders between two stocks, and with this few possible holders it is a coarse
-# measure - a single holder moving in or out steps the score by a visible
-# amount rather than nudging it. Whether holder overlap drives co-movement in
-# prices is the downstream hypothesis that the crowding features in §23.5 are
-# designed to test. This notebook does not measure the price-co-movement
-# relationship, and at this cohort size it could not resolve one.
+# **解读**：Jaccard 相似度衡量两只股票的机构持有人重叠程度；可选持有人如此有限，使该指标
+# 较为粗糙——一位持有人进出就会让得分明显跳变，而非轻微变化。持有人重叠是否会推动价格共同
+# 变动，是第 23.5 节拥挤度特征旨在检验的下游假设。本 Notebook 没有衡量价格共同变动关系；
+# 在当前队列规模下，也无法识别这种关系。
 
 # %% [markdown]
-# ### Institutional Crowding Visualization
+# <a id="institutional-crowding-visualization"></a>
 #
-# Holder counts are drawn against the full range they could take, 0 to the size
-# of the cohort. A bar chart scaled to its own data would make a band running
-# from most of the cohort to all of it look like a spread, and the width of that
-# band is the thing worth seeing: within ten managers who each file thousands of
-# positions, the 50 largest names are held by nearly all of them.
+# ### 机构持仓拥挤度可视化
+#
+# 持有人数量以其完整取值范围作图，即从 0 到队列规模。若条形图按自身数据范围缩放，就会把
+# 从队列中大多数机构到全部机构持有的窄幅区间画成明显分散的分布；而值得观察的恰恰是该区间
+# 有多窄：在每人申报数千项持仓的十位管理人中，规模最大的 50 只股票几乎都由所有人持有。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=FIGSIZE["dual_v"], constrained_layout=True)
 
-# Panel (a): most widely held names, against the cohort size
+# 面板 (a)：持有人最多的股票，并以队列规模为参照
 stock_holders = {}
 for edge in graph.edges:
     if edge.edge_type == "HOLDS":
@@ -968,7 +957,7 @@ axes[0].set_xlim(0, len(data_institutions))
 axes[0].set_xticks(range(0, len(data_institutions) + 1, 2))
 axes[0].invert_yaxis()
 
-# Panel (b): what the sector name screen matched
+# 面板 (b)：行业名称筛查规则的匹配结果
 sector_counts = {}
 for stock in data_stocks:
     sector_counts[stock["sector"]] = sector_counts.get(stock["sector"], 0) + 1
@@ -1000,18 +989,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The top panel describes holder overlap inside a fixed ten-institution cohort;
-# it does not measure the price impact of an unwind. The bottom panel describes
-# the name screen, not the market: "Other" is where an issuer whose name nobody
-# wrote into `SECTOR_TERMS` lands, so its length is a property of the term list.
+# 上方面板描述固定的十家机构队列中的持有人重叠情况，并不衡量平仓的价格冲击。下方面板描述
+# 名称筛查规则，而非市场本身：发行人名称若未列入 `SECTOR_TERMS`，就会归为 "Other"，因此
+# 该类别的规模取决于词项列表。
 
 # %% [markdown]
-# ## 6. Top Holdings by Sector
+# <a id="6-top-holdings-by-sector"></a>
 #
-# Query combining holdings with sector information (or overall if no sectors).
+# ## 6. 按行业查看最大持仓
+#
+# 将持仓与行业信息结合起来查询（若无行业信息，则查询整体持仓）。
 
 # %%
-# Get unique sectors
+# 获取不重复的行业
 unique_sectors = set(s.get("sector", "Unknown") for s in data_stocks)
 sector_to_analyze = "Technology" if "Technology" in unique_sectors else sorted(unique_sectors)[0]
 
@@ -1027,7 +1017,7 @@ LIMIT 10
 """)
 
 # %%
-# Find stocks in sector and sum institutional ownership
+# 找出该行业的股票，并汇总机构持仓
 sector_cusips = {s["cusip"] for s in data_stocks if s.get("sector") == sector_to_analyze}
 print(f"\nStocks in {sector_to_analyze}: {len(sector_cusips)}")
 
@@ -1039,7 +1029,7 @@ for edge in graph.edges:
         sector_ownership[edge.target_id] += edge.properties["value"]
 
 # %%
-# Format and display results
+# 格式化并显示结果
 print(f"Top Holdings in {sector_to_analyze}:")
 sector_data = []
 for cusip, value in sector_ownership.items():
@@ -1059,16 +1049,19 @@ sector_df = pl.DataFrame(sector_data).sort(
 sector_df.head(10)
 
 # %% [markdown]
-# ## 7. Neo4j Loading
+# <a id="7-neo4j-loading"></a>
 #
-# Load to Neo4j.
+# ## 7. 加载到 Neo4j
+#
+# 加载到 Neo4j。
 
 
 # %% [markdown]
-# ### Neo4j Loading Function
+# <a id="neo4j-loading-function"></a>
 #
-# Load institutions, stocks, and holdings into Neo4j with idempotent `MERGE`
-# statements.
+# ### Neo4j 加载函数
+#
+# 使用幂等的 `MERGE` 语句将机构、股票和持仓加载到 Neo4j。
 
 
 # %%
@@ -1096,22 +1089,24 @@ SET h.shares = row.shares, h.value = row.value, h.available_from = row.available
 
 
 # %% [markdown]
-# ### Neo4j Loading Function
+# <a id="neo4j-loading-function-1"></a>
 #
-# Load institutions, stocks, and holdings into Neo4j with idempotent `MERGE`
-# statements.
+# ### Neo4j 加载函数
+#
+# 使用幂等的 `MERGE` 语句将机构、股票和持仓加载到 Neo4j。
 
 
 # %% [markdown]
-# ### Neo4j Constraints
+# <a id="neo4j-constraints"></a>
 #
-# Create uniqueness constraints before loading records so repeated runs remain
-# idempotent and the graph enforces one node per institution or stock key.
+# ### Neo4j 约束
+#
+# 在加载记录前创建唯一性约束，确保重复运行仍具幂等性，并由图保证每个机构或股票键只对应一个节点。
 
 
 # %%
 def ensure_neo4j_constraints(session) -> None:
-    """Create the constraints required by the holdings graph."""
+    """创建持仓图所需的约束。"""
     constraints = [
         "CREATE CONSTRAINT IF NOT EXISTS FOR (i:Institution) REQUIRE i.cik IS UNIQUE",
         "CREATE CONSTRAINT IF NOT EXISTS FOR (s:Stock) REQUIRE s.cusip IS UNIQUE",
@@ -1123,25 +1118,26 @@ def ensure_neo4j_constraints(session) -> None:
 
 
 # %% [markdown]
-# ### Holdings-Subgraph Reset
+# <a id="holdings-subgraph-reset"></a>
 #
-# Replace only the labels owned by this producer so unrelated chapter graphs remain intact.
+# ### 重置持仓子图
+#
+# 只替换此数据生成器负责的标签，保留本章其他无关图数据。
 
 
 # %%
 def clear_holdings_subgraph(session) -> None:
-    """Clear only node labels owned by the 13F producer."""
+    """只清除 13F 数据生成器负责的节点标签。"""
     session.run("MATCH (n) WHERE n:Institution OR n:Stock OR n:Sector DETACH DELETE n").consume()
 
 
 # %%
 def build_graph_snapshot(holding_rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Record the source bytes, cohort policy, report periods, and graph counts.
+    """记录源文件字节、队列策略、报告期和图计数。
 
-    A consumer reads its own cutoff from this node instead of restating one.
-    `03_graph_rag_qa` pinned the literal "2026-02-17" and broke the first time
-    the artifact rolled a quarter forward; `latest_available_from` is the same
-    fact, written once by the producer.
+    下游使用者从该节点读取自己的截止日期，无需重复写入。`03_graph_rag_qa` 曾固定使用字面值
+    "2026-02-17"，数据文件一旦更新到下一季度就会失效；`latest_available_from` 由生产者
+    只写入一次，记录的就是这一事实。
     """
     periods = sorted({row["report_date"] for row in holding_rows})
     return {
@@ -1162,7 +1158,7 @@ def build_graph_snapshot(holding_rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 # %%
 def read_graph_counts(session) -> dict[str, int]:
-    """Read the exact holdings-subgraph counts after loading."""
+    """加载后读取持仓子图的准确计数。"""
     return (
         session.run(
             """
@@ -1180,17 +1176,18 @@ def read_graph_counts(session) -> dict[str, int]:
 
 
 # %% [markdown]
-# ### Neo4j Loading Function
+# <a id="neo4j-loading-function-2"></a>
 #
-# Load institutions, stocks, and holdings into Neo4j with idempotent `MERGE`
-# statements.
+# ### Neo4j 加载函数
+#
+# 使用幂等的 `MERGE` 语句将机构、股票和持仓加载到 Neo4j。
 
 
 # %%
 def load_13f_to_neo4j() -> dict:
-    """Load 13F data to Neo4j database.
+    """将 13F 数据加载到 Neo4j 数据库。
 
-    Returns stats dict with counts of loaded entities/relationships.
+    返回包含已加载实体和关系数量的统计字典。
     """
     holding_rows = data_holdings_all_periods
     snapshot = build_graph_snapshot(holding_rows)
@@ -1219,19 +1216,19 @@ def load_13f_to_neo4j() -> dict:
 
 
 # %%
-# Load to Neo4j
+# 加载到 Neo4j
 neo4j_stats = load_13f_to_neo4j()
 
 # %% [markdown]
-# ## 8. Summary Statistics
+# <a id="8-summary-statistics"></a>
 #
-# Two graphs were built here and they are different sizes. The in-memory graph
-# carries the latest report period only, which is what §4-6 queried; Neo4j
-# carries every period, which is what `03_graph_rag_qa` needs to answer an
-# as-of question. Each row below says which one it counts.
+# ## 8. 汇总统计
+#
+# 这里构建了两个规模不同的图。内存图只保留最新报告期，对应第 4–6 节的查询；Neo4j 包含
+# 所有报告期，以便 `03_graph_rag_qa` 回答时点问题。下方每一行都会说明统计的是哪一个图。
 
 # %%
-# Compute statistics
+# 计算统计量
 n_institutions = len(data_institutions)
 n_stocks = len(data_stocks)
 n_holdings = len(data_holdings)
@@ -1288,15 +1285,15 @@ summary_df = pl.DataFrame(
 summary_df
 
 # %% [markdown]
-# Every count above comes from the executed graph, and every one of them is
-# reachable from the flat 13F table with a groupby. What the graph buys is the
-# multi-hop question: "stocks connected to this manager's holdings through any
-# other holder" is one traversal here and a chain of self-joins there. Nothing
-# in this table is a market measurement - the cohort is ten managers and fifty
-# names, chosen by size.
+# 上述所有计数均来自实际运行的图，而且都可以通过对平面 13F 表执行 groupby 得到。图的优势
+# 在于多跳查询：要查询“通过其他任意持有人与这位管理人的持仓相连的股票”，在图中只需一次遍历，
+# 在表格中则需要一连串自连接。表中的内容都不是市场测量——队列由按规模选出的十位管理人和
+# 五十只股票组成。
 
 # %% [markdown]
-# ## 9. Verification
+# <a id="9-verification"></a>
+#
+# ## 9. 验证
 
 # %%
 print(f"Data source: {data_source}")
@@ -1332,52 +1329,38 @@ print("COMPLETION_RECORD=" + json.dumps(completion_record, sort_keys=True))
 NEO4J_DRIVER.close()
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **13F filings form a bipartite graph**: institutions connected to stocks
-#    through HOLDS edges carrying value, share count, the report period the
-#    position is as of, and the filing date it became public. Two dates, because
-#    a quarter-over-quarter comparison and a point-in-time query need different
-#    ones, and using either for the other question is a look-ahead in one
-#    direction and a misaligned quarter in the other.
+# ## 要点总结
 #
-# 2. **A 13F is not a portfolio, and its option rows are not ownership.** A put
-#    disclosed on an issuer profits when the issuer falls, and summing it into
-#    the same `value` as the shares makes a short view indistinguishable from a
-#    long one. The run prints how much was excluded on that basis; it is not a
-#    rounding-sized share of the reported total, and it reorders the managers by
-#    size when you put it back in. `22_rag_financial_research/07` makes the same
-#    exclusion for the same reason.
+# 1. **13F 申报文件构成二部图**：机构通过 HOLDS 边与股票相连，边上携带市值、股数、持仓
+#    所属报告期以及信息公开的申报日期。这里保留两个日期，因为环比比较和时点查询所需日期不同；
+#    若用其中一个日期回答另一个问题，就会分别导致向前看或季度错位。
 #
-# 3. **Graph queries express ownership patterns directly**: shared holdings,
-#    network paths, and multi-hop sector aggregations are single Cypher
-#    traversals; the equivalent SQL requires self-joins on the holdings table.
-#    This notebook does not benchmark Cypher against SQL execution time.
+# 2. **13F 不是完整投资组合，其中的期权记录也不代表持仓。** 申报的发行人看跌期权会在发行人
+#    下跌时获利；若把期权与股票合并到同一个 `value` 中，就会使看空观点与看多持仓无法区分。
+#    运行结果会打印据此排除的金额；它在申报总额中占比不小，重新纳入后还会改变管理人的规模
+#    排名。`22_rag_financial_research/07` 出于同样原因也会排除这些记录。
 #
-# 4. **A similarity over ten possible holders is coarse.** Jaccard scores here
-#    are ratios of small integers, so the pairs bunch onto a handful of values
-#    and the top of a sorted list is a tie broken alphabetically. The run reports
-#    how many pairs sit on the top value instead of printing ten of them as a
-#    ranking. Whether co-ownership structure relates to return correlation is
-#    not measured here, and a cohort this size could not resolve it.
+# 3. **图查询可以直接表达持仓关系**：共同持仓、网络路径和多跳行业汇总都可通过单个 Cypher
+#    遍历完成；等价的 SQL 则需要对持仓表进行自连接。本 Notebook 不比较 Cypher 与 SQL 的执行时间。
 #
-# 5. **The security is the CUSIP, not the name.** Managers spell the same
-#    issuer differently in the same quarter, and grouping positions on
-#    `(cusip, issuer)` puts both spellings into the cohort as separate stocks.
-#    Neo4j `MERGE`s on the CUSIP and collapses them back, so the cohort would
-#    have claimed a size the graph did not have - the load-count assertion is
-#    what caught it. The run prints which CUSIPs were merged.
+# 4. **在最多十位持有人范围内计算的相似度较为粗糙。** 这里的 Jaccard 得分是小整数之比，因此
+#    股票对集中在少数几个取值上，排序列表顶部会出现按字母顺序打破的并列。运行结果会报告取得
+#    最高值的股票对数量，而不是将其中十对打印成排名。本节没有衡量共同持仓结构是否与收益相关性
+#    有关；当前队列规模也不足以识别这种关系。
 #
-# 6. **Two counts of "the graph" are two graphs.** The in-memory graph holds the
-#    latest report period, which is what §4-6 query; Neo4j holds every period,
-#    which is what `03_graph_rag_qa` needs. The summary table names which one
-#    each row counts, and `GraphSnapshot` records the same facts for consumers
-#    so they read the cutoff rather than restate it.
+# 5. **证券由 CUSIP 标识，而不是名称。** 管理人在同一季度可能用不同写法表示同一发行人；按
+#    `(cusip, issuer)` 对持仓分组会把两种写法作为不同股票纳入队列。Neo4j 会按 CUSIP 执行
+#    `MERGE` 并将其合并，因此队列声称的规模会大于图的实际规模；加载数量断言会捕捉这个问题。
+#    运行结果会打印发生合并的 CUSIP。
 #
-# **Next**: See `07_dynamic_kg_temporal` for how this ownership graph evolves over
-# time, enabling trend detection in institutional positioning.
+# 6. **“图”的两种计数对应两个不同的图。** 内存图保存最新报告期的数据，供第 4–6 节查询；
+#    Neo4j 保存所有报告期的数据，供 `03_graph_rag_qa` 使用。汇总表会注明每行统计的是哪个图；
+#    `GraphSnapshot` 也会记录相同信息，供下游读取截止日期，而无需重复写入。
 #
-# **Book**: Section 23.4 discusses ownership-graph features (crowding, smart-
-# money concentration, ownership HHI, co-ownership Jaccard); Section 23.7
-# covers the production engineering decisions for KG schema and incremental
-# quarterly updates from EDGAR.
+# **下一步**：参阅 `07_dynamic_kg_temporal`，了解该持仓图如何随时间演变，以及如何据此检测
+# 机构持仓变化趋势。
+#
+# **书中对应内容**：第 23.4 节讨论持仓图特征（拥挤度、聪明钱集中度、持仓 HHI、共同持仓
+# Jaccard）；第 23.7 节讨论知识图谱模式的生产工程设计决策，以及从 EDGAR 增量更新季度数据。

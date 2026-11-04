@@ -14,54 +14,45 @@
 # ---
 
 # %% [markdown]
-# # Risk-Premium PCA: Pricing Information in Latent Factors
+# <a id="risk-premium-pca-pricing-information-in-latent-factors"></a>
 #
-# **Docker image**: `ml4t`
+# # 风险溢价 PCA：潜在因子中的定价信息
 #
-# **Chapter 14: Latent Factor Models**
+# **Docker 镜像**：`ml4t`
 #
-# Principal component analysis favors directions with high return variance.
-# Risk-Premium PCA (RP-PCA; Lettau and Pelger, 2020) also rewards directions
-# that explain the cross-section of mean returns:
+# **第 14 章：潜在因子模型**
+#
+# 主成分分析倾向于选择收益方差较大的方向。风险溢价 PCA（RP-PCA；Lettau 和 Pelger，2020）还会奖励能够解释平均收益横截面的方向：
 #
 # $$M_\kappa=\Sigma+\kappa\,\bar r\bar r^{\top}.$$
 #
-# The top eigenvectors of $M_\kappa$ define static factor portfolios. At
-# $\kappa=0$, the estimator is ordinary covariance PCA. Positive values tilt
-# Stage 1 toward priced directions that may have modest variance.
+# $M_\kappa$ 的前几个特征向量定义静态因子投资组合。当 $\kappa=0$ 时，该估计器就是普通协方差 PCA。正的 $\kappa$ 值会使阶段 1 偏向已定价的方向，即使这些方向的方差可能不大。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - implement RP-PCA from the modified covariance matrix;
-# - separate training mean fit from evaluation covariance reconstruction;
-# - compare loading spaces without relying on arbitrary factor signs; and
-# - produce one-day-ahead factor and asset forecasts with walk-forward updates.
+# - 根据修正后的协方差矩阵实现 RP-PCA；
+# - 将训练均值拟合与评估协方差重构区分开；
+# - 不依赖任意的因子符号来比较载荷空间；以及
+# - 通过 walk-forward 更新生成一步后的因子和资产预测。
 #
-# **Evaluation contract**: the loading map is fit before the temporal split.
-# At each evaluation decision, the current return and its projected factor are
-# observable; only then is the next factor premium forecast. The evaluation window is a
-# teaching demonstration: it is neither a holdout kept untouched for a final measurement
-# nor a set used to choose between models. The pre-specified forecast model uses
-# $\kappa=10$.
+# **评估约定**：载荷映射在时间切分之前拟合。每个评估决策时点上，当前收益率及其投影因子都已可观测；之后才预测下一个因子溢价。该评估窗口仅用于教学演示：它既不是最终测量时完全未触碰的留出集，也不用于模型选择。预先指定的预测模型使用 $\kappa=10$。
 #
-# **Universe limitation**: the source is a curated present-day ETF set, so the
-# panel is suitable for method exposition but not a survivorship-free historical
-# strategy claim. Eligibility is determined from the training window only, and
-# no missing return is imputed.
+# **股票范围限制**：数据来源是经过筛选的当前 ETF 集合，因此该面板适合说明方法，但不能用于提出无生存偏差的历史策略结论。股票是否纳入仅根据训练窗口确定，缺失收益率不会插补。
 #
-# **Prerequisites**: [`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb) and
-# [`04_ipca`](04_ipca.ipynb)
+# **预备条件**：[`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb) 和
+# [`04_ipca`](04_ipca.ipynb)。
 #
-# **Book section**: Section 14.5, "Bridging economics and statistics with advanced models"
+# **书中对应内容**：第 14.5 节“使用高级模型连接经济学与统计学”。
 #
-# **Next**: [`06_conditional_autoencoder`](06_conditional_autoencoder.ipynb)
-# replaces the static linear loading map with a neural network.
+# **下一步**：[`06_conditional_autoencoder`](06_conditional_autoencoder.ipynb) 将使用神经网络替代静态线性载荷映射。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""Estimate RP-PCA factors and evaluate correctly aligned walk-forward forecasts."""
+"""估计 RP-PCA 因子，并评估时序对齐正确的 walk-forward 预测。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -96,11 +87,11 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 2. Build a balanced, training-defined panel
+# <a id="2-build-a-balanced-training-defined-panel"></a>
 #
-# Computing returns before the pivot avoids treating a missing price as a zero
-# return. The initial wide panel retains nulls so eligibility can distinguish
-# a real zero from a pre-inception observation.
+# ## 2. 构造均衡且由训练数据定义的面板
+#
+# 在透视转换前先计算收益率，避免把缺失价格当作零收益。初始宽面板会保留 null，以便纳入筛选时区分真实零收益和资产上市前的观测。
 
 # %%
 etf_data = load_etfs(start_date=START_DATE, end_date=END_DATE)
@@ -116,9 +107,7 @@ return_wide = etf_returns.pivot(
 ).sort("timestamp")
 
 # %% [markdown]
-# A symbol is eligible only if it has an observed return on every training
-# date. The rule is fixed before evaluation. The resulting 59 ETFs also happen
-# to have complete evaluation histories, which we verify rather than assume.
+# 只有在每个训练日期上都有观测收益的标的才符合纳入条件。该规则在评估前固定。筛选后得到的 59 只 ETF 也恰好具有完整的评估期历史数据；我们会验证这一点，而非预先假定。
 
 
 # %%
@@ -127,7 +116,7 @@ def training_complete_symbols(
     train_end: int,
     max_symbols: int = 0,
 ) -> list[str]:
-    """Select alphabetically stable symbols with complete training histories."""
+    """筛选训练历史完整且按字母顺序稳定排列的标的。"""
     candidates = [column for column in wide_returns.columns if column != "timestamp"]
     null_counts = wide_returns[:train_end].select(candidates).null_count().row(0, named=True)
     eligible = sorted(symbol for symbol, count in null_counts.items() if count == 0)
@@ -158,21 +147,18 @@ print(
 print(f"Date range: {dates[0]} to {dates[-1]}")
 
 # %% [markdown]
-# The one-day target alignment is explicit: the current return at each decision
-# becomes Stage 2 history, while the following row is the evaluation target.
-# The current row therefore provides the one-period gap between the Stage 1 fit
-# and the first target.
+# 一日目标的对齐方式是明确的：每个决策时点的当前收益率都会加入阶段 2 历史，下一行则是评估目标。因此，当前行构成阶段 1 拟合与第一个预测目标之间的一个周期间隔。
 
 # %%
 assert len(decision_returns) == len(target_returns) == len(decision_timestamps)
 assert np.isfinite(returns).all()
 
 # %% [markdown]
-# ## 3. Stage 1: fit RP-PCA
+# <a id="3-stage-1-fit-rp-pca"></a>
 #
-# The covariance and mean vector are estimated on the training window only.
-# Eigenvector signs are anchored deterministically because neither signs nor
-# rotations within a tied eigenspace change the fitted subspace.
+# ## 3. 阶段 1：拟合 RP-PCA
+#
+# 协方差和均值向量仅根据训练窗口估计。我们以确定性方式固定特征向量的符号，因为符号变化以及相同特征值对应子空间内的旋转都不会改变拟合子空间。
 
 
 # %%
@@ -181,7 +167,7 @@ def fit_rppca(
     n_factors: int,
     kappa: float,
 ) -> dict[str, np.ndarray | float]:
-    """Fit RP-PCA from a centered covariance plus a weighted mean outer product."""
+    """根据中心化协方差矩阵加权均值向量的外积拟合 RP-PCA。"""
     mean_returns = training_returns.mean(axis=0)
     covariance = np.cov(training_returns, rowvar=False)
     pricing_matrix = covariance + kappa * np.outer(mean_returns, mean_returns)
@@ -205,14 +191,12 @@ def fit_rppca(
 
 
 # %% [markdown]
-# Pricing fit measures how well the loading subspace spans the training mean
-# vector. Reconstruction share measures how much raw evaluation return energy
-# the same subspace retains relative to a zero-return reconstruction.
+# 定价拟合度衡量载荷子空间对训练均值向量的覆盖程度。重构占比则衡量相对于零收益重构，同一子空间在原始评估收益率中保留了多少能量。
 
 
 # %%
 def projection_share(values: np.ndarray, loadings: np.ndarray) -> float:
-    """Return the fraction of squared magnitude retained by a projection."""
+    """返回投影保留的平方幅度占比。"""
     projected = values @ loadings @ loadings.T
     denominator = np.mean(values**2)
     return 1.0 - float(np.mean((values - projected) ** 2)) / denominator
@@ -220,7 +204,7 @@ def projection_share(values: np.ndarray, loadings: np.ndarray) -> float:
 
 # %%
 def loading_space_distance(reference: np.ndarray, candidate: np.ndarray) -> tuple[float, float]:
-    """Return minimum principal cosine and Frobenius projector distance."""
+    """返回最小主角余弦值和投影矩阵的 Frobenius 距离。"""
     principal_cosines = np.linalg.svd(reference.T @ candidate, compute_uv=False)
     reference_projection = reference @ reference.T
     candidate_projection = candidate @ candidate.T
@@ -257,9 +241,7 @@ for kappa, model in stage1_models.items():
     )
 
 # %% [markdown]
-# The three panels expose the intended tradeoff directly. Increasing $\kappa$
-# can improve representation of the training mean only by rotating away from
-# the variance-dominant PCA space, which may sacrifice evaluation reconstruction.
+# 三个面板直接展示了预期的权衡。增大 $\kappa$ 只有在载荷空间偏离方差主导的 PCA 空间时，才能提高对训练均值的表示能力；这可能会牺牲评估期的重构效果。
 
 # %%
 kappa_labels = [f"{result['kappa']:g}" for result in stage1_results]
@@ -306,23 +288,22 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Stage 2: update before forecasting
+# <a id="4-stage-2-update-before-forecasting"></a>
 #
-# RP-PCA supplies a fixed loading map and a training factor history. At each
-# evaluation decision, projecting the current observed return produces the
-# latest realized factor. Stage 2 appends that factor and forecasts the next
-# one. No forecaster generates an unattended multi-step path.
+# ## 4. 阶段 2：预测前先更新
+#
+# RP-PCA 提供固定的载荷映射和训练期因子历史。在每个评估决策时点，将当前观测收益率投影为最新已实现因子；阶段 2 将其加入历史，再预测下一个因子。任何预测器都不会生成未经逐步更新的多步预测路径。
 
 
 # %%
 def expanding_mean_forecast(history: np.ndarray) -> np.ndarray:
-    """Forecast the next factor vector with its expanding historical mean."""
+    """使用不断扩展的历史均值预测下一个因子向量。"""
     return history.mean(axis=0)
 
 
 # %%
 def ar1_forecast(history: np.ndarray) -> np.ndarray:
-    """Refit one AR(1) per factor and forecast from the current realization."""
+    """为每个因子分别重新拟合 AR(1)，并根据当前实现值进行预测。"""
     forecasts = np.empty(history.shape[1])
     for factor in range(history.shape[1]):
         design = np.column_stack([np.ones(len(history) - 1), history[:-1, factor]])
@@ -336,7 +317,7 @@ def ewma_forecast(
     history: np.ndarray,
     half_life: int = EWMA_HALF_LIFE,
 ) -> np.ndarray:
-    """Forecast with an exponentially weighted mean of available factors."""
+    """使用可用因子的指数加权均值进行预测。"""
     ages = np.arange(len(history) - 1, -1, -1)
     weights = np.exp(-np.log(2) * ages / half_life)
     weights /= weights.sum()
@@ -348,7 +329,7 @@ def walk_forward_factor_forecasts(
     training_history: np.ndarray,
     current_factors: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """Append each observable current factor, then forecast the following factor."""
+    """追加每个已观测的当前因子，再预测下一个因子。"""
     forecasters = {
         "Expanding mean": expanding_mean_forecast,
         "AR(1)": ar1_forecast,
@@ -374,17 +355,17 @@ for name, values in factor_forecasts.items():
     print(f"{name}: shape={values.shape}, first forecast={np.round(values[0], 6).tolist()}")
 
 # %% [markdown]
-# ## 5. Stage 3: map and evaluate next-day returns
+# <a id="5-stage-3-map-and-evaluate-next-day-returns"></a>
 #
-# The static loadings map each factor-premium forecast back to 59 ETF return
-# forecasts. MSE uses the zero-return forecast as the benchmark. Rank IC is
-# computed within each decision-time cross-section and averaged over time;
-# Newey-West inference allows for serial dependence in the daily IC series.
+# ## 5. 阶段 3：映射并评估下一日收益率
+#
+# 静态载荷将每个因子溢价预测映射回 59 只 ETF 的收益率预测。
+# MSE 以零收益预测为基准；秩 IC 则在每个决策时点的横截面内计算，并对时间取平均。Newey-West 推断允许日 IC 序列存在序列相关性。
 
 
 # %%
 def map_asset_forecasts(factor_predictions: np.ndarray, loadings: np.ndarray) -> np.ndarray:
-    """Map factor-premium forecasts through the fixed loading matrix."""
+    """通过固定载荷矩阵将因子溢价预测映射为资产预测。"""
     return factor_predictions @ loadings.T
 
 
@@ -394,7 +375,7 @@ def as_long_panel(
     realized_returns: np.ndarray,
     timestamps: np.ndarray,
 ) -> pl.DataFrame:
-    """Create a canonical decision-time panel for cross-sectional metrics."""
+    """构造用于横截面指标的标准决策时点面板。"""
     n_periods, n_assets = predictions.shape
     return pl.DataFrame(
         {
@@ -414,7 +395,7 @@ def evaluate_forecast(
     timestamps: np.ndarray,
     seed: int,
 ) -> dict[str, float | str]:
-    """Compute zero-benchmark MSE and HAC uncertainty for per-time rank IC."""
+    """计算相对于零预测基准的 MSE，以及逐时秩 IC 的 HAC 不确定性。"""
     panel = as_long_panel(predictions, realized_returns, timestamps)
     ic_frame = cross_sectional_ic_series(
         panel,
@@ -465,13 +446,7 @@ for index, (name, factor_prediction) in enumerate(factor_forecasts.items()):
     )
 
 # %% [markdown]
-# Each interval is around that one forecaster's mean IC, and what it settles is whether
-# that forecaster's mean is distinguishable from zero. It says nothing about the gap
-# between two of them: the three IC series run over the same evaluation dates and the
-# same returns, so the uncertainty in a difference depends on how the two series covary,
-# which needs the paired daily difference and is not computed here. An IC can also be
-# statistically nonzero while the squared-error forecast remains economically
-# indistinguishable from zero at a daily horizon.
+# 每个区间都围绕单个预测器的平均 IC，说明该均值是否可与零区分，但不能说明两个预测器之间的差距：三个 IC 序列使用相同评估日期和收益率，因此差值的不确定性取决于两个序列的协方差，需要根据配对的日度差值计算，而此处并未计算。此外，IC 即使在统计上显著非零，其平方误差预测在日频期限下仍可能在经济意义上与零预测无异。
 
 # %%
 names = [result["name"] for result in forecast_results]
@@ -503,23 +478,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Takeaways
+# <a id="6-takeaways"></a>
 #
-# 1. **RP-PCA changes Stage 1.** It rotates the PCA loading space toward the
-#    training mean vector while leaving the forecasting and mapping interfaces
-#    unchanged.
-# 2. **Pricing fit and covariance fit are different objectives.** Here the
-#    training mean fit rises with $\kappa$ while evaluation reconstruction stays
-#    nearly flat; the sweep does not choose a weight on evaluation results.
-# 3. **Missing is not zero.** Restricting eligibility to the 59 ETFs with
-#    complete training histories removes thousands of pre-inception pseudo-zeros.
-# 4. **Walk-forward timing uses current information once.** Each observed factor
-#    updates history before the following day's premium is forecast.
-# 5. **The figure says which forecasters clear zero, not which one is best.** The MSE
-#    panel is on an axis spanning a couple of percentage points either side of the
-#    benchmark, so a visible gap there is a small effect. The IC panel's intervals each
-#    ask whether that forecaster's mean IC is distinguishable from zero, and reading a
-#    ranking off them is the mistake the panel invites: separating two forecasters needs
-#    the interval on their paired daily difference, and overlapping individual intervals
-#    do not settle it either way. Whatever the run shows, this universe is curated and
-#    cannot support a survivorship-free strategy claim.
+# ## 6. 要点总结
+#
+# 1. **RP-PCA 改变了阶段 1。** 它将 PCA 载荷空间转向训练均值向量，同时不改变预测和映射接口。
+# 2. **定价拟合与协方差拟合是不同目标。** 此处训练均值拟合随 $\kappa$ 增大而改善，而评估期重构效果基本不变；扫描过程不会根据评估结果选择权重。
+# 3. **缺失不等于零。** 仅纳入训练历史完整的 59 只 ETF，可去除数千个上市前的伪零值。
+# 4. **Walk-forward 时序只使用当前信息一次。** 每个已观测因子都会先更新历史，再预测下一日的溢价。
+# 5. **图表说明哪些预测器的结果高于零，并未说明哪个最好。** MSE 面板的坐标轴在基准上下各延伸数个百分点，因此可见差距实际很小。IC 面板中的各个区间分别检验该预测器的平均 IC 是否可与零区分；根据这些区间给预测器排名正是该面板容易诱发的误读。要比较两个预测器，需要计算其配对日差值的区间；单独的区间是否重叠也无法定论。无论本次运行结果如何，经过筛选的股票范围都无法支持无生存偏差的策略结论。

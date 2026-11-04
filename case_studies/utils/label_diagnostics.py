@@ -1,20 +1,15 @@
-"""Panel diagnostics for overlapping labels, shared across the case studies.
+"""案例研究共用的面板诊断，用于分析相互重叠的标签。
 
-Both statistics here answer the same question - how much independent information a
-per-bar label with a multi-bar horizon actually carries - and both are wrong in the
-same three ways when computed carelessly: on one entity rather than the panel, with
-the concurrency of overlapping windows ignored, or with the frame's row order
-mistaken for the grid the horizon is counted in.
+这里的两项统计回答同一个问题：按每根 bar 生成、跨度为多根 bar 的标签，实际包含多少独立
+信息。若计算不谨慎，两项统计都会因同样三种错误而失真：只看一个实体而不是整个面板；忽略
+重叠窗口的并发；或把数据帧的行顺序误当成计算标签跨度所用的网格。
 
-The third is why both take `bar_col`. A diagnostics frame usually holds only rows
-with a non-null label, and where a bar is missing - an outage, a settlement an
-exchange skipped, a symbol that had not listed - the surviving rows close over the
-hole. Counting positions among survivors then makes the two rows either side of a
-hole adjacent, so windows that share nothing appear to overlap and windows `lag`
-apart on the grid are pooled with windows further apart. `bar_col` names each row's
-position on the grid the label's horizon is measured in, which the caller builds
-from the frame the label was built on, before any row was dropped. Only differences
-within an entity are read, so any affine origin will do.
+这就是两项统计都要求传入 `bar_col` 的原因。诊断数据帧通常只保留标签非空的行；若某根 bar
+缺失——例如数据中断、交易所未安排结算，或某个标的当时尚未上市——剩余行就会跨过这个缺口。
+若按剩余行的位置计数，缺口两侧的行就会被视为相邻，原本毫无重叠的窗口会被误判为重叠；在网
+格上相隔 `lag` 根 bar 的窗口，也会和相隔更多 bar 的窗口混在一起。`bar_col` 标记每行在标签
+跨度所对应网格中的位置；调用方从构造标签所用的数据帧生成该列，并在删除任何行之前完成这
+一步。这里只读取实体内部的位置差，因此起始位置可以任意偏移。
 """
 
 from __future__ import annotations
@@ -32,20 +27,16 @@ def panel_autocorrelation(
     bar_col: str,
     entity_col: str = "symbol",
 ) -> np.ndarray:
-    """Autocorrelation of *column* at lags 1..max_lag, pooled across entities.
+    """汇总各实体后，计算 *column* 在 1 至 max_lag 阶滞后上的自相关。
 
-    A pair is kept only if both rows belong to the same entity and their `bar_col`
-    positions differ by exactly the lag, so no pair spans two entities and none
-    spans a hole in the grid. The column is demeaned within its entity before
-    pooling: without the demeaning a panel whose entities sit at different levels
-    reports that level dispersion as persistence, and a series that is constant
-    inside every entity - so with no autocorrelation to speak of - would come back
-    at 1.0.
+    仅当一对行属于同一实体，且它们的 `bar_col` 位置恰好相差该滞后阶数时，才保留这对观测。
+    因此，任何一对都不会跨越不同实体或网格缺口。汇总前，先在每个实体内部对该列去均值：若不
+    去均值，实体间水平差异会被误报为持续性；若每个实体内的序列都是常数——也就谈不上自相关
+    ——结果仍会被算成 1.0。
 
-    A single-entity estimate is a claim about that entity, and the two disagree
-    most at the lag that matters - the label horizon. A lag with no surviving pair
-    is reported as NaN rather than dropped, so the returned array always has
-    `max_lag` entries and the lag axis of a figure drawn from it stays honest.
+    单实体估计反映的是该实体的情况，而两种估计差异最大的地方，正是最重要的滞后阶数——标签
+    跨度。若某阶没有剩余观测对，就将结果记为 NaN，而不是删除该阶。因此返回数组始终有
+    `max_lag` 个值，基于它绘制图表时，滞后轴也能如实对应。
     """
     centred = frame.select(
         entity_col,
@@ -73,50 +64,38 @@ def effective_sample_size(
     horizon_col: str | None = None,
     entity_col: str = "symbol",
 ) -> tuple[int, float]:
-    """Return (rows, N_eff) for a label sampled every bar over *horizon* bars.
+    """返回每根 bar 采样、跨度为 *horizon* 根 bar 的标签所对应的 (rows, N_eff)。
 
-    Pass ``horizon_col`` instead of ``horizon`` where the window is not the same length
-    for every row - an event label that resolves when a barrier is hit or when a contract
-    expires. The column holds each row's window in the same units as ``bar_col``, and a
-    single ``horizon`` is the special case where every row carries the same value. A
-    median window standing in for a variable one prices the overlap of a label none of
-    the rows has.
+    若每行窗口长度不同，请传入 ``horizon_col``，而不是 ``horizon``，例如屏障触发或合约到期
+    时才结束的事件标签。该列记录每行窗口长度，单位与 ``bar_col`` 相同；若所有行的窗口长度相
+    同，则可用单个 ``horizon`` 表示。用中位数替代可变窗口长度，等于估算一个不存在于任何一
+    行标签中的重叠范围。
 
-    ``N_eff`` is Chapter 7.2's average-uniqueness sum: each row is weighted by the
-    share of its forward window no concurrent label also spans. Concurrency is a
-    property of one entity's overlapping windows, so the weights are computed per
-    entity and summed, over the entity's own grid positions - a window that starts
-    on the far side of a hole is concurrent with nothing on the near side.
+    ``N_eff`` 是第 7.2 节的平均唯一性加总：按标签前向窗口中没有与其他并发标签重叠的部分
+    加权每一行。并发重叠属于单个实体，因此权重根据各实体自己的网格位置分别计算，再求和。
+    从缺口另一侧开始的窗口，与缺口这一侧的窗口没有并发重叠。
 
-    **What a label occupies is ``horizon`` return intervals, not ``horizon + 1``
-    bars.** The label at bar *i* is $P_{i+h}/P_i - 1$, so it consumes the returns
-    realised over bars $i{+}1 \\ldots i{+}h$ - *h* of them - and the label at *i+1*
-    shares $h-1$ of those, which is the overlap the audit record prints. Passing a
-    closed bar interval ``[i, i+h]`` instead counts the anchor bar as consumed and
-    makes every label span ``h+1`` units, so consecutive labels appear to share one
-    interval even when they share none.
+    **一个标签占用 ``horizon`` 个收益区间，而不是 ``horizon + 1`` 根 bar。** 第 *i* 根 bar
+    上的标签为 $P_{i+h}/P_i - 1$，因此它包含第 $i{+}1 \\ldots i{+}h$ 根 bar 上实现的收益，
+    共 *h* 个区间；第 *i+1* 根 bar 上的标签与它共享其中 $h-1$ 个区间，这正是审计记录显示的
+    重叠数。若改用闭合 bar 区间 ``[i, i+h]``，锚点 bar 也会被算作已占用，使每个标签跨度成
+    为 ``h+1`` 个单位。这样一来，即使相邻标签并未共享任何收益区间，也会被误判为共享一个。
 
-    The one-session horizon is the case that settles it: consecutive one-day
-    forward returns are built from disjoint returns and are fully independent, so
-    every weight must be 1 and ``N_eff`` must equal ``N``. The closed-bar form
-    returns ``N/2`` there. On a gapless grid average uniqueness converges to
-    ``1/h``, so ``N_eff`` tends to ``N/h`` - the reference value the stage standard
-    cites - and a grid with holes sits above it, because a hole ends an overlap
-    early.
+    单交易日跨度最能说明这一点：相邻的一日远期收益基于互不重叠的收益区间构造，彼此完全独立，
+    因此每个权重都应为 1，且 ``N_eff`` 必须等于 ``N``。闭合 bar 区间的算法在这种情况下会返
+    回 ``N/2``。在没有缺口的网格上，平均唯一性趋近于 ``1/h``，因此 ``N_eff`` 趋近于
+    ``N/h``——阶段标准引用的基准值。含缺口的网格会高于该值，因为缺口会提前终止重叠。
 
-    *frame* is expected to hold only rows with a non-null label, so every row has a
-    complete forward window even though the bars closing the last few are not
-    themselves rows of *frame*; the endpoints are left uncapped and the concurrency
-    array extended past the last window's end rather than truncated, which would
-    shorten exactly those windows.
+    预期 *frame* 只包含标签非空的行，因此每行都有完整的前向窗口，尽管最后几行窗口结束所需的
+    bar 不在 *frame* 中。窗口端点不设上限，并将并发数组延长到最后一个窗口结束之后；若截断数组，
+    恰好会缩短这些窗口。
     """
     if (horizon is None) == (horizon_col is None):
         raise ValueError("pass exactly one of horizon and horizon_col")
-    # `maintain_order=True` is what makes the total reproducible. Summing floats is not
-    # associative, and polars does not fix the order groups come back in, so the same frame
-    # summed twice differs in the last bits. Printed as an integer that lands on either side
-    # of a rounding boundary: sp500_options' fwd_ret_10d reported N_eff 39,746 on one run and
-    # 39,747 on the next, from identical inputs and an unchanged label digest.
+    # `maintain_order=True` 让总和可复现。浮点数求和不满足结合律，而 polars 不会固定各组返回的顺序，
+    # 因此对同一数据帧求和两次，末尾几位也可能不同。将结果打印为整数时，差异可能落在舍入边界两侧：
+    # 输入完全相同且标签摘要未变，sp500_options 的 fwd_ret_10d 在一次运行中得到 N_eff 39,746，
+    # 下一次却得到 39,747。
     rows, weight = 0, 0.0
     for _, group in frame.group_by([entity_col], maintain_order=True):
         bars = group[bar_col].to_numpy()

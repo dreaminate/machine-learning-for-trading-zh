@@ -61,17 +61,15 @@ def combine_existing(output_path: Path, new_df: pl.DataFrame) -> pl.DataFrame:
 def missing_symbols(
     df: pl.DataFrame, symbols: list[str], failed: list[str], *, updating: bool
 ) -> list[str]:
-    """Which requested symbols this run did not deliver.
+    """找出本次运行未交付的请求标的。
 
-    On a plain run the answer comes from the merged dataset, not from the symbols
-    that failed in this request: combine_existing() folds a retry into what a
-    previous run already wrote, so a symbol that fails on the retry is still
-    present, and reporting the request's failures would fail a download that is in
-    fact complete.
+    普通运行应根据合并后的数据集判断，而非根据本次请求失败的标的判断：
+    combine_existing() 会将重试结果合并到此前运行已经写入的数据中，
+    因此某标的即使重试失败，也可能仍然存在；若按本次请求失败项报告，
+    就会把实际完整的下载判为失败。
 
-    --update inverts that. Every symbol is already on disk by construction, so
-    presence proves nothing about whether the window was extended - there the
-    request's failures are exactly what did not arrive.
+    --update 则相反。按设计，每个标的都已在磁盘上，因此存在与否并不能证明时间窗口是否已延伸；
+    此时，请求失败项才恰好对应未到达的数据。
     """
     present = set() if df.is_empty() else set(df["symbol"].unique().to_list())
     absent = {s for s in symbols if s not in present}
@@ -81,7 +79,7 @@ def missing_symbols(
 
 
 def _empty_response_note(output_path: Path, force: bool) -> str:
-    """What happens next when nothing arrived."""
+    """说明没有获取到任何数据时接下来如何处理。"""
     if force:
         return "--force replaces rather than merges, so there is nothing to fall back to."
     if not output_path.exists():
@@ -96,18 +94,15 @@ def get_update_start(
     symbols: list[str] | None = None,
     configured_start: str | None = None,
 ) -> str | None:
-    """Where an incremental update has to start so no symbol is left short.
+    """确定增量更新的起点，使每个标的的数据都能补齐。
 
-    The *earliest* per-symbol last timestamp, not the dataset-wide maximum. Those
-    differ exactly when an earlier update was partial: the symbols that succeeded
-    carry the dataset maximum, so starting there would step over the gap left by
-    the ones that failed and never fill it, while the run reported success. The
-    cost of starting earlier is refetching rows for symbols that are already
-    current, which combine_existing() dedups on (symbol, timestamp).
+    取各标的最后时间戳中的*最早值*，而非整个数据集的最大时间戳。
+    先前更新只完成一部分时，两者就会不同：成功标的拥有数据集最大时间戳，
+    从那里开始会跳过失败标的留下的缺口，永远无法补齐，却仍报告成功。
+    提前开始的代价是重新获取已更新标的的部分行，combine_existing() 会按 (symbol, timestamp) 去重。
 
-    A symbol missing from the file entirely has no history at all, not a recent
-    gap, so the window has to reopen at *configured_start* — otherwise the symbol
-    arrives with only the tail, and its presence then reads as success.
+    文件中完全缺失的标的没有任何历史，而不只是近期有缺口，因此窗口必须从
+    *configured_start* 重新开始；否则只会获取尾部数据，却因该标的已出现而报告成功。
     """
     if not output_path.exists():
         return None
@@ -143,7 +138,7 @@ def download_perps(
     start_date: str,
     end_date: str,
 ) -> tuple[pl.DataFrame, list[str]]:
-    # Use parallel download if available (3-10x faster)
+    # provider 支持时采用并行下载，速度快 3-10 倍
     if hasattr(provider, "fetch_ohlcv_multi_parallel"):
         print(f"  Fetching {len(symbols)} symbols in parallel...", flush=True)
         df = provider.fetch_ohlcv_multi_parallel(
@@ -160,7 +155,7 @@ def download_perps(
         print(f"  OK ({len(df):,} rows, {len(fetched)} symbols, {len(failed)} failed)")
         return df, failed
 
-    # Fallback: sequential download
+    # 不支持并行接口时回退到串行下载
     frames: list[pl.DataFrame] = []
     failed: list[str] = []
     for symbol in symbols:
@@ -188,7 +183,7 @@ def download_premium(
     end_date: str,
     interval: str,
 ) -> tuple[pl.DataFrame, list[str]]:
-    # Use parallel multi-symbol download (3-10x faster)
+    # 多标的并行下载，速度快 3-10 倍
     print(f"  Fetching {len(symbols)} symbols in parallel...", flush=True)
     df = provider.fetch_premium_index_multi_parallel(
         symbols=symbols,
@@ -281,8 +276,8 @@ def main() -> None:
     storage_path.mkdir(parents=True, exist_ok=True)
     dictionary_path = write_dictionary(storage_path, symbol_groups)
     summary: dict[str, object] = {"dictionary_file": str(dictionary_path)}
-    # What is absent from the merged dataset, which is what the exit status is
-    # about. Not the same as the failed lists below, which are per-request.
+    # 合并数据集中缺失的内容决定退出状态，
+    # 与下方按单次请求记录的失败列表不同。
     perps_missing: list[str] = []
     premium_missing: list[str] = []
     perps_failed: list[str] = []
@@ -308,19 +303,17 @@ def main() -> None:
                     combine_existing(perps_output, new_df)
                     if not new_df.is_empty()
                     else pl.read_parquet(perps_output)
-                )  # the update branch only runs with an existing file
+                )  # 更新分支只在文件已存在时运行
         else:
             print("\nDownloading perpetual OHLCV...")
             new_df, perps_failed = download_perps(provider, symbols, start_date, perps_end)
             if new_df.is_empty():
-                # Not necessarily a failure: a fully rate-limited retry against a
-                # complete dataset arrives here. Fall through to the merged-dataset
-                # check rather than exiting, so the status reflects what is on disk
-                # and --allow-partial still applies. The provider returns a frame
-                # with no columns at all, so it can be neither combined nor sorted.
-                # --force means replace, not merge, so there is nothing to fall
-                # back to: a forced refresh that returned nothing has failed, and
-                # keeping the old rows would report stale data as the result.
+                # 这不一定是失败：对已完整数据集的重试若全部遭到限流，也会到达此处。
+                # 继续检查合并后的数据集，不直接退出，使状态反映磁盘上的实际内容，
+                # 且 --allow-partial 仍然适用。提供方返回完全没有列的数据框，
+                # 因此既不能合并，也不能排序。
+                # --force 表示替换而非合并，因此没有可以回退的数据：
+                # 强制刷新却未返回任何数据，就是失败；保留旧行会将过时数据报告为本次结果。
                 print(
                     f"No perpetual OHLCV rows returned. {_empty_response_note(perps_output, args.force)}"
                 )
@@ -422,11 +415,10 @@ def main() -> None:
 
     print_download_summary(summary)
 
-    # Exit non-zero when a requested symbol is absent from what is now on disk.
-    # Binance rate-limits this download — roughly 700 calls over 10-15 minutes —
-    # so coming back short is the expected failure, and exiting 0 makes it
-    # indistinguishable from a complete download to download_all.py, to CI, and to
-    # a reader who checks the status rather than reading the summary.
+    # 请求的标的在当前磁盘数据中缺失时，以非零状态退出。
+    # Binance 会限制这次下载的请求频率：10-15 分钟内约有 700 次调用，
+    # 因此返回数据不全是预期会发生的失败。若以 0 退出，download_all.py、CI，
+    # 以及只检查状态而不读摘要的读者，就无法区分部分下载与完整下载。
     if perps_missing or premium_missing:
         for label, missing in (
             ("perpetual OHLCV", perps_missing),
@@ -434,10 +426,9 @@ def main() -> None:
         ):
             if missing:
                 print(f"\n{len(missing)} {label} symbol(s) missing: {', '.join(sorted(missing))}")
-        # Re-running fetches every configured symbol again and merges the result
-        # into what is already on disk, so a symbol that failed once can arrive on
-        # the second run. It is a retry, not a resume; --update is the incremental
-        # path, and it extends the window rather than filling gaps in it.
+        # 重新运行会再次获取所有已配置标的，并将结果合并到磁盘已有数据中，
+        # 因此前一次失败的标的可能在第二次运行时获取成功。
+        # 这是重试，不是断点续传；--update 才是增量方式，用于延伸窗口，而非填补其中的缺口。
         if args.allow_partial:
             print("\nPartial download accepted (--allow-partial). Re-run to try the rest.")
         else:

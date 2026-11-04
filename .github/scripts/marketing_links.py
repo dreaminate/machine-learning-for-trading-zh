@@ -1,4 +1,4 @@
-# Generated from content-marketing/scripts/utm.py; regenerate, do not edit.
+# 由 content-marketing/scripts/utm.py 生成；请重新生成，不要直接编辑。
 #!/usr/bin/env python3
 """Build four-field marketing links without changing their direct destinations."""
 
@@ -101,7 +101,7 @@ def identify(url: str) -> dict:
 
 
 def campaign_for_url(url: str, starts_at: date | datetime | None = None) -> str:
-    """Use an event campaign only for a placement promoting that particular event."""
+    """仅在推广某个特定活动的投放位置使用该活动的 campaign。"""
     identity = identify(url)
     if "lesson_id" in identity:
         return identity.get("campaign", "lesson_" + identity["lesson_id"])

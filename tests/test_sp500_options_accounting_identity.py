@@ -1,9 +1,6 @@
-"""The specialized option accounting identity covers the settlement regime guard.
+"""专用期权核算身份包含结算制度保护条件。
 
-The guard decides whether a position held past a corporate action settles the listed strike
-against a restated underlying or falls to the liquidation path, and the two book different
-returns. A hashed spec that does not name it lets a run completed before the guard be served
-from the registry afterwards, returning pre-fix numbers under a corrected engine.
+该保护条件决定跨越公司行动持有的头寸，是按重述后的标的价格结算挂牌行权价，还是转入清算路径；两者记账的收益不同。若哈希规格未记录此条件，保护条件加入前完成的运行就可能在之后从注册表中返回，导致修正后的引擎仍提供修正前的数值。
 """
 
 from __future__ import annotations

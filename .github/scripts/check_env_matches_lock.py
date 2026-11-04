@@ -47,10 +47,9 @@ from packaging.version import Version
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Distributions the image deliberately installs off-lock, and why. A name here is
-# a statement that the lock's version is not the one this environment is supposed
-# to have - see envs/ml4t/Dockerfile, which installs the cu128 build of torch from
-# download.pytorch.org and lets that wheel's own strict pins choose the rest.
+# 镜像有意不按锁文件安装的分发包及其原因。在此列出名称，表示本环境预期使用的版本
+# 并非锁文件中的版本。参见 envs/ml4t/Dockerfile：它从 download.pytorch.org
+# 安装 torch 的 cu128 构建，并让该 wheel 自身的严格版本固定约束决定其余依赖。
 DECLARED_OFF_LOCK = {
     "torch": "built from the cu128 index, newer than the lock's generic build",
     "torchvision": "pinned by the cu128 torch wheel",
@@ -59,22 +58,20 @@ DECLARED_OFF_LOCK = {
     "setuptools": "held below 82 by the cu128 torch wheel",
     "pip": "the environment's own installer, from the interpreter, not resolved by the project",
 }
-# The CUDA runtime wheels the torch build pins strictly, by prefix.
+# torch 构建严格固定版本的 CUDA 运行时 wheel，按前缀识别。
 DECLARED_OFF_LOCK_PREFIXES = ("nvidia-",)
 
 
 def overridden_dependencies(pyproject_path: Path) -> dict[str, Requirement]:
-    """Distributions `[tool.uv] override-dependencies` forces the lock to resolve.
+    """由 `[tool.uv] override-dependencies` 强制锁文件解析的分发包。
 
-    An override is uv asserting a version against what the dependency graph asks
-    for, and pip has no equivalent: `protobuf>=5.0` is overridden here because
-    protobuf 4.x has a C-extension metaclass bug on Python 3.14, and the lock then
-    resolves protobuf 7.35.0 while `opentelemetry-proto` requires `<7.0`. A pip
-    install into the image resolves 6.33.6 and is right to.
+    override 表示 uv 强制使用某个版本，覆盖依赖图提出的要求，而 pip 没有对应机制：
+    此处覆盖为 `protobuf>=5.0`，是因为 protobuf 4.x 在 Python 3.14 上存在 C 扩展元类缺陷。
+    随后锁文件解析为 protobuf 7.35.0，而 `opentelemetry-proto` 要求 `<7.0`。
+    在镜像中用 pip 安装会解析为 6.33.6，这样做是正确的。
 
-    So an overridden distribution is held to the override rather than to the lock.
-    It is not exempt from checking: exempting it outright would let protobuf 4.x
-    through, which is the version the override exists to keep out.
+    因此，被覆盖的分发包应满足 override，而非锁文件。它并非免于检查：
+    完全豁免会放过 protobuf 4.x，而 override 正是为了排除这个版本。
     """
     if not pyproject_path.is_file():
         return {}
@@ -85,12 +82,12 @@ def overridden_dependencies(pyproject_path: Path) -> dict[str, Requirement]:
 
 
 def canonical(name: str) -> str:
-    """PEP 503 normalization: distribution names compare case- and separator-insensitively."""
+    """PEP 503 规范化：比较分发包名称时不区分大小写及分隔符形式。"""
     return name.lower().replace("_", "-").replace(".", "-")
 
 
 def locked_versions(lock_path: Path) -> dict[str, str]:
-    """{canonical name: version} for every package uv.lock resolves."""
+    """为 uv.lock 解析的每个包返回 {canonical name: version}。"""
     lock = tomllib.loads(lock_path.read_text())
     return {
         canonical(package["name"]): package["version"]
@@ -100,7 +97,7 @@ def locked_versions(lock_path: Path) -> dict[str, str]:
 
 
 def installed_versions() -> dict[str, str]:
-    """{canonical name: version} for every distribution importable here."""
+    """为此处可导入的每个分发包返回 {canonical name: version}。"""
     found: dict[str, str] = {}
     for dist in distributions():
         name = dist.metadata["Name"]
@@ -110,7 +107,7 @@ def installed_versions() -> dict[str, str]:
 
 
 def is_declared_off_lock(name: str, overridden: dict[str, Requirement] | None = None) -> bool:
-    """Whether this distribution is compared against something other than the lock."""
+    """是否使用锁文件以外的约定来比较此分发包。"""
     return (
         name in DECLARED_OFF_LOCK
         or name in (overridden or {})
@@ -123,17 +120,14 @@ def drift(
     installed: dict[str, str],
     overridden: dict[str, Requirement] | None = None,
 ) -> list[tuple[str, str, str]]:
-    """(name, what is required, installed version) for every distribution that disagrees.
+    """为每个不一致的分发包返回（名称、要求、已安装版本）。
 
-    Only distributions that are both required and installed are compared. The lock
-    resolves platform- and extra-specific packages this environment is not meant to
-    carry, and an image that deliberately installs less than the lock is a size
-    decision rather than drift; installing a *different version* of something that
-    is pinned is what makes a CI result unattributable.
+    只比较既为必需依赖又已安装的分发包。锁文件会解析本环境并不需要的平台专用包和 extra 专用包；
+    镜像有意少装一些锁文件中的包，是镜像大小方面的选择，而非漂移。
+    对固定版本的包安装*不同版本*，才会使 CI 结果无法归因。
 
-    An overridden distribution is compared against the override's specifier instead
-    of the lock's version, because that is what the repository actually declares
-    for it - see :func:`overridden_dependencies`.
+    被覆盖的分发包应与 override 的版本约束比较，而非锁文件中的版本，
+    因为前者才是仓库对它实际声明的要求；见 :func:`overridden_dependencies`。
     """
     overridden = overridden or {}
     mismatched = [

@@ -1,18 +1,13 @@
-# Three fields below are inert on the path this case study runs: `execution.execution_price`,
-# `commission.rate` and `slippage.rate`. Every registered backtest here is `ret_to_expiry`,
-# which `case_studies/utils/backtest_runner.py` routes to `_run_htm_daily_mtm`, and that call
-# is not passed `cost_spec` - the only thing that carries these rates into a run. The
-# `quote_side` fill is read by the event-driven broker, which a `rebalance.mode: vectorized`
-# case study never constructs. They still reach the registered `backtest_config` and so the
-# hashed identity, which is why they stay: removing them would re-key 879 backtests to delete
-# values nothing reads.
+# 下方三个字段在本案例实际运行的路径中不起作用：`execution.execution_price`、`commission.rate` 和 `slippage.rate`。
+# 此处登记的每个回测都是 `ret_to_expiry`，`case_studies/utils/backtest_runner.py` 会将其路由到 `_run_htm_daily_mtm`，
+# 且该调用不会接收 `cost_spec`——只有这个参数会将这些费率带入运行。事件驱动经纪商会读取 `quote_side` 成交价，
+# 但采用 `rebalance.mode: vectorized` 的案例研究不会构造该经纪商。尽管如此，这些字段仍会进入已登记的
+# `backtest_config` 及其哈希身份，因此予以保留：删除它们会为 879 个回测重新生成哈希，只为删掉从未读取的值。
 #
-# The costs this case study actually pays come from `_htm_backtest.py`, which reads
-# `config/setup.yaml::costs.components` directly - per-leg entry spread from the real option
-# quotes, `hedge_spread.estimate_bps_of_notional` on every hedge rebalance,
-# `commission.option_per_contract` and `commission.equity_per_share`, plus an exit spread on
-# liquidation. Verified 2026-09-12; `total_slippage` is NULL on all 879 rows because the
-# vectorized path records no cost totals, not because nothing was charged.
+# 本案例实际支付的成本来自 `_htm_backtest.py`，该文件直接读取 `config/setup.yaml::costs.components`：根据真实期权报价
+# 计算每条腿的入场价差；每次对冲再平衡都应用 `hedge_spread.estimate_bps_of_notional`；并收取
+# `commission.option_per_contract` 和 `commission.equity_per_share`，清算时另加退出价差。已于 2026-09-12 核实：
+# 879 行中的 `total_slippage` 均为 NULL，因为向量化路径不会记录总成本，而非因为没有收取任何费用。
 account:
   allow_short_selling: true
 execution:

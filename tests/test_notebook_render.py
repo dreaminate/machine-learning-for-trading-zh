@@ -1,4 +1,4 @@
-"""Regression tests for notebook rendering diagnostics."""
+"""笔记本渲染诊断的回归测试。"""
 
 import sqlite3
 
@@ -16,7 +16,7 @@ from case_studies.utils.registry.store import _open_registry
 def test_conformal_diagnostic_excludes_partial_and_orders_folds_chronologically(
     tmp_path, monkeypatch
 ):
-    """The row describes the family's full-history IC leader, not a partial-history config."""
+    """该行描述的是模型族全历史 IC 最高的配置，而非仅覆盖部分历史的配置。"""
     run_log = tmp_path / "run_log"
     pred_dir = run_log / "predictions"
     pred_dir.mkdir(parents=True)
@@ -68,13 +68,13 @@ def test_conformal_diagnostic_excludes_partial_and_orders_folds_chronologically(
 
     assert result["config_name"].unique().to_list() == ["full"]
     assert result["nominal_level"].to_list() == [0.80, 0.90, 0.95]
-    # A wider nominal level cannot cover fewer decisions on the same panel.
+    # 在同一 panel 上，名义水平更宽时覆盖的决策不能更少。
     coverage = result["empirical_coverage"].to_list()
     assert coverage == sorted(coverage)
 
 
 def _single_config_registry(tmp_path):
-    """A registry with one full-history validation config, ready for predictions."""
+    """包含一个全历史验证配置、可供预测使用的注册表。"""
     run_log = tmp_path / "run_log"
     pred_dir = run_log / "predictions" / "pred_only"
     pred_dir.mkdir(parents=True)
@@ -100,18 +100,18 @@ def _single_config_registry(tmp_path):
 
 
 def _write_panel(pred_dir, panel: dict[str, list[float]]):
-    """One row per (day, symbol), with `y_true - y_score` taken from `panel`.
+    """每个 (day, symbol) 一行，`y_true - y_score` 取自 `panel`。
 
-    Every symbol supplies the same number of residuals, so the day grid is the row index and
-    an embargo of h steps is h days back. `fold_id` labels the later half 0 and the earlier
-    half 1, so a reader that treats fold ids as chronological gets the panel backwards.
+    每个实体提供相同数量的残差，因此日期网格就是行索引，h 步 embargo 即回退 h 天。
+    `fold_id` 将较晚的一半标为 0、较早的一半标为 1；若读者将折编号视作时间顺序，
+    就会把 panel 的顺序弄反。
     """
     lengths = {len(values) for values in panel.values()}
     assert len(lengths) == 1, "every symbol supplies the same number of steps"
     steps = lengths.pop()
     days = [f"2020-{1 + step // 28:02d}-{1 + step % 28:02d}" for step in range(steps)]
-    # `y_score` ramps so the outcomes have a spread to normalize the width against; the
-    # residual is still exactly what `panel` says, because `y_true` is built from it.
+    # `y_score` 逐步上升，使结果存在一定分布范围，可据此对宽度进行归一化；残差仍完全符合 `panel`，
+    # 因为 `y_true` 是据此构造的。
     scores = [float(step) / steps for step in range(steps)]
     pl.DataFrame(
         {
@@ -127,12 +127,11 @@ def _write_panel(pred_dir, panel: dict[str, list[float]]):
 
 
 def test_the_diagnostic_reports_the_walk_forward_estimator(tmp_path, monkeypatch):
-    """The numbers a notebook prints are the ones the sizing widths produce.
+    """笔记本打印出的数值应与 sizing widths 产生的数值一致。
 
-    Asserted against `walk_forward_conformal_coverage` on the same artifact rather than
-    against constants, because what this pins is that the two are the same measurement: the
-    diagnostic used to run a second estimator - pooled, earliest-fold, unembargoed - and print
-    its coverage as the strategy's.
+    使用同一制品上的 `walk_forward_conformal_coverage` 结果进行断言，而不是与常数比较，因为要固定的
+    正是两者采用同一测量方法：诊断此前会另跑一个估计器——合并数据、只用最早折、不做 embargo——
+    并将它的覆盖率当作策略的覆盖率打印出来。
     """
     db_path, pred_dir = _single_config_registry(tmp_path)
     panel = {"CALM": [0.1] * 80, "WILD": [10.0] * 80}
@@ -151,10 +150,10 @@ def test_the_diagnostic_reports_the_walk_forward_estimator(tmp_path, monkeypatch
 
 
 def test_the_embargo_defaults_to_the_reviewed_horizon_for_the_label(tmp_path, monkeypatch):
-    """A caller that names no embargo gets the label's own horizon, not zero.
+    """调用方未指定 embargo 时，应使用该标签自身的 horizon，而非 0。
 
-    The reviewed table is the one `compute_conformal_widths` reads, so a coverage figure and
-    the widths it describes cannot drift apart over which horizon they embargoed.
+    `compute_conformal_widths` 读取的就是经过审阅的表，因此覆盖率图及其描述的宽度不会因 embargo
+    使用了哪个 horizon 而彼此不一致。
     """
     db_path, pred_dir = _single_config_registry(tmp_path)
     _write_panel(pred_dir, {"CALM": [0.1] * 80, "WILD": [10.0] * 80})
@@ -177,21 +176,20 @@ def test_the_embargo_defaults_to_the_reviewed_horizon_for_the_label(tmp_path, mo
 
 
 def _empty_registry(tmp_path):
-    """A registry carrying the production schema and no rows in any of it.
+    """具有生产环境 schema 且所有表都没有行的注册表。
 
-    Built by the production opener rather than by a hand-written subset or by
-    `REGISTRY_SCHEMA_SQL` alone: several columns these readers name - `ic_mean_daily` and its
-    HAC interval among them - are added by `_declare_uncertainty_columns` rather than by the
-    CREATE TABLE statements. A reader naming one of those against a partial fixture fails with
-    OperationalError, which is a fixture defect wearing the costume of the contract under test.
+    通过生产环境的 opener 创建，而非手写一个子集，也不只执行 `REGISTRY_SCHEMA_SQL`：这些 reader
+    使用的若干列——包括 `ic_mean_daily` 及其 HAC 区间——由 `_declare_uncertainty_columns` 添加，
+    而非 CREATE TABLE 语句添加。若 reader 在不完整夹具中访问其中某列，就会出现 OperationalError；
+    这其实是夹具有缺陷，却伪装成被测约定有问题。
     """
     _open_registry(tmp_path).close()
     return tmp_path / "run_log" / "registry.db"
 
 
-# Each registry reader, the columns a notebook selects off it, and the arguments to reach it.
-# The three are covered together because they fail the same way and a reader meets all three
-# in one notebook, before the stage that fills any of them has run.
+# 各注册表 reader、笔记本会从中选择的列，以及调用 reader 所需的参数。
+# 三者放在一起测试，因为它们以相同方式失败；读者会在填充这些内容的阶段运行前，
+# 于同一本笔记本中遇到这三者。
 EMPTY_FRAME_READERS = [
     (
         "selection_adjusted_leader_table",
@@ -222,13 +220,11 @@ EMPTY_FRAME_READERS = [
 def test_a_registry_reader_keeps_its_columns_when_it_has_no_rows(
     tmp_path, monkeypatch, reader, kwargs, columns
 ):
-    """A caller selects columns off these frames, so an empty result has to carry them.
+    """调用方会从这些数据帧中选择列，因此即使结果为空，也必须保留列名。
 
-    Every case study's model-analysis notebook reads all three before its backtesting stage
-    has been run, because that is the order a reader works through the notebooks in.
-    Returning a bare `pl.DataFrame()` made the next line - `.select("family", ...)` - raise
-    ColumnNotFoundError, which reads as a defect in the notebook rather than as a stage that
-    has not run yet, and is what broke `etfs/13_model_analysis` against a fresh registry.
+    每个案例研究的模型分析笔记本都会在回测阶段运行前读取这三项，因为这是读者依次学习笔记本的顺序。
+    若只返回空的 `pl.DataFrame()`，下一行 `.select("family", ...)` 就会触发 ColumnNotFoundError；
+    读者会以为是笔记本有缺陷，而非尚未运行该阶段。这正是 `etfs/13_model_analysis` 在全新注册表上出错的原因。
     """
     db_path = _empty_registry(tmp_path)
     monkeypatch.setattr(notebook_render, "registry_path", lambda _case_study: db_path)
@@ -243,10 +239,10 @@ def test_a_registry_reader_keeps_its_columns_when_it_has_no_rows(
 def test_a_registry_reader_keeps_its_columns_when_there_is_no_registry(
     tmp_path, monkeypatch, reader, kwargs, columns
 ):
-    """The same contract on the other empty path, so the two cannot disagree.
+    """另一个空结果路径也必须遵守相同约定，不能出现不一致。
 
-    A function returning columns when the query is empty and no columns when the file is
-    absent hands its caller a frame whose shape depends on which kind of nothing it found.
+    查询结果为空时返回带列的数据帧，而文件缺失时却不返回列，这会使调用方得到的数据帧形状取决于
+    找到的是哪一种“空”。
     """
     monkeypatch.setattr(
         notebook_render, "registry_path", lambda _case_study: tmp_path / "absent" / "registry.db"

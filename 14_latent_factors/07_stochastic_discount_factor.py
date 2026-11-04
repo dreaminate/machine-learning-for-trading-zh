@@ -14,59 +14,46 @@
 # ---
 
 # %% [markdown]
-# # Adversarial Stochastic Discount Factors
+# <a id="adversarial-stochastic-discount-factors"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # 对抗式随机贴现因子
 #
-# **Chapter 14: Latent Factor Models**
+# **Docker 镜像**：`ml4t-gpu`
 #
-# Chen, Pelger, and Zhu learn a stochastic discount factor (SDF) by making a
-# portfolio-weight network compete with an adversarial moment network. This
-# notebook implements a daily educational adaptation of that design:
+# **第 14 章：潜在因子模型**
+#
+# Chen、Pelger 和 Zhu 通过让投资组合权重网络与对抗式矩网络竞争，来学习随机贴现因子（SDF）。本 notebook 实现了该设计的日频教学版：
 #
 # $$M_{t+1}=1-\omega_t^{\top}R^e_{t+1}, \qquad
 # F_{t+1}=\omega_t^{\top}R^e_{t+1}.$$
 #
-# Information through close $t$ determines weights and instruments; the next
-# trading day's excess return realizes the factor. A separate beta network
-# estimates $E_t[R^e_{i,t+1}F_{t+1}]$, the paper's asset-level predictive head.
-# This SDF is the chapter's exception: it does not expose a swappable Stage 2
-# factor-premium forecaster.
+# 截至 $t$ 收盘的信息决定权重和工具变量；下一交易日的超额收益实现该因子。单独的 Beta 网络会估计 $E_t[R^e_{i,t+1}F_{t+1}]$，即论文中的资产级预测头。本 SDF 是本章的例外：它不提供可替换的阶段 2 因子溢价预测器。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - align characteristics and macro state at $t$ with excess returns at $t+1$;
-# - implement the unconditional, adversarial, and conditional training phases;
-# - separate validation-selected SDF training from a once-only test evaluation;
-# - distinguish factor Sharpe and pricing errors from asset-level rank IC; and
-# - interpret beta-network predictions without confusing them with SDF weights.
+# - 将时点 $t$ 的特征和宏观状态与 $t+1$ 的超额收益对齐；
+# - 实现无条件、对抗式和条件式三个训练阶段；
+# - 将由验证集选择的 SDF 训练与仅进行一次的测试集评估分开；
+# - 区分因子 Sharpe、定价误差和资产级秩 IC；以及
+# - 解读 Beta 网络预测，避免将其与 SDF 权重混淆。
 #
-# **Evaluation contract**: the universe, return clipping, macro normalization,
-# and model checkpoints use training or validation data only. One return date is
-# embargoed at each boundary for the one-trading-day label. Test metrics are
-# computed only after the SDF and beta checkpoints are frozen.
+# **评估约定**：股票范围、收益截尾、宏观变量归一化和模型检查点选择仅使用训练或验证数据。对于一日标签，每个边界都隔离一个收益日期。只有在 SDF 和 Beta 模型检查点冻结后，才会计算测试指标。
 #
-# **Data limitation**: this is not a reproduction of the paper's monthly CRSP
-# panel. It uses a training-defined 200-stock daily universe and a small set of
-# market-observed FRED series. FRED values come from the current snapshot, not a
-# vintage database; every series is delayed by one calendar day, and revised
-# lower-frequency releases are excluded.
+# **数据限制**：本实验并未复现论文中的月频 CRSP 面板，而是使用一个由训练期定义的 200 只股票日频股票池和少量可观测的 FRED 市场序列。FRED 数值来自当前快照，而非历史版本数据库；每个序列都延迟一个日历日，修订后的低频数据发布值也会排除。
 #
-# **Attribution**: Chen, Pelger, and Zhu (2024), "Deep Learning in Asset
-# Pricing," *Management Science* 70(2), 714-750. See the
-# [paper](https://pubsonline.informs.com/doi/10.1287/mnsc.2023.4695) and the
-# [authors' empirical page](https://web.stanford.edu/~lych/demo-dlap.html).
+# **文献来源**：Chen、Pelger 和 Zhu（2024），《Deep Learning in Asset Pricing》，*Management Science* 70(2), 714–750。参见[论文](https://pubsonline.informs.com/doi/10.1287/mnsc.2023.4695)及[作者的实证页面](https://web.stanford.edu/~lych/demo-dlap.html)。
 #
-# **Prerequisite**: [`06_conditional_autoencoder`](06_conditional_autoencoder.ipynb)
+# **预备条件**：[`06_conditional_autoencoder`](06_conditional_autoencoder.ipynb)。
 #
-# **Book reference**: Section 14.7 (The stochastic discount factor and the
-# supervised autoencoder models)
+# **书中对应内容**：第 14.7 节（随机贴现因子和监督式自编码器模型）。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""Estimate an adversarial SDF and its asset-level beta-network signal."""
+"""估计对抗式 SDF 及其资产级 Beta 网络信号。"""
 
 from copy import deepcopy
 from time import perf_counter
@@ -126,11 +113,11 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Point-in-time panel
+# <a id="2-point-in-time-panel"></a>
 #
-# Split dates are fixed from the equity calendar before any universe or model
-# decision. The boundary return date is omitted at each split, providing a
-# one-period embargo for the next-day label.
+# ## 2. 点时面板
+#
+# 在作出任何股票范围或模型决策前，先根据股票交易日历固定切分日期。每个切分边界都会剔除边界收益日，为次日标签留出一个周期的隔离期。
 
 # %%
 equities_raw = load_us_equities(start_date=START_DATE, end_date=END_DATE)
@@ -144,9 +131,7 @@ print(
 )
 
 # %% [markdown]
-# The universe uses average dollar volume observed strictly before the first
-# boundary. This avoids using future trading activity to decide which stocks
-# appear in the historical training panel.
+# 股票范围仅使用第一个边界之前观测到的平均成交金额。这可避免依据未来交易活动来决定哪些股票进入历史训练面板。
 
 # %%
 liquidity = (
@@ -164,10 +149,7 @@ equities = equities_raw.filter(pl.col("symbol").is_in(symbols)).sort(["symbol", 
 print(f"Training-defined universe: {len(symbols)} stocks")
 
 # %% [markdown]
-# Eight trailing characteristics use information available at the decision
-# close. Each is ranked within that date and mapped to $[-0.5,0.5]$, matching
-# the paper's robust cross-sectional normalization idea without fitting a
-# full-sample scaler.
+# 八个历史特征都使用决策日收盘时可获得的信息。每个特征都在当日横截面内排序，并映射至 $[-0.5,0.5]$，以实现与论文稳健横截面归一化相同的思路，而无需拟合全样本缩放器。
 
 # %%
 feature_names = [
@@ -211,9 +193,7 @@ feature_panel = feature_panel.drop_nulls(subset=["return", *feature_names]).with
 )
 
 # %% [markdown]
-# A global trading-date map pairs decision date $t$ with return date $t+1$.
-# Joining again on `symbol` drops a stock-specific gap instead of carrying a
-# stale characteristic into a later return.
+# 全局交易日期映射将决策日期 $t$ 与收益日期 $t+1$ 配对。再次按 `symbol` 连接可剔除个股层面的缺口，而非将过时特征带入后续收益率。
 
 # %%
 decision_dates = feature_panel["timestamp"].unique().sort().to_list()
@@ -231,10 +211,7 @@ panel = (
 )
 
 # %% [markdown]
-# The macro state uses only daily market series. Forward fill operates in
-# source-time order, then every observation receives a one-calendar-day
-# availability delay. No backward fill is used. The lagged federal funds rate
-# supplies a simple daily risk-free proxy for excess returns.
+# 宏观状态只使用日频市场序列。向前填充按源数据的时间顺序进行，之后每个观测值再统一延迟一个日历日以反映其可得时间。不进行向后填充。滞后的联邦基金利率用于构造日频超额收益率的简易无风险利率代理。
 
 # %%
 macro_names = ["dff", "dgs1", "dgs2", "dgs5", "dgs10", "dgs30", "t10y2y", "vixcls"]
@@ -254,9 +231,7 @@ macro_panel = macro_dates.join_asof(
 ).drop_nulls(subset=macro_names)
 
 # %% [markdown]
-# Macro means and scales, and the return clipping thresholds, are learned from
-# training rows only. Date-local coverage filtering removes thin early
-# cross-sections without consulting later outcomes.
+# 宏观变量的均值和尺度，以及收益截尾阈值，都仅根据训练行估计。按日期进行覆盖率筛选可以剔除早期较稀疏的横截面，而无需查看后续结果。
 
 # %%
 macro_train = macro_panel.filter(pl.col("decision_timestamp") < train_boundary)
@@ -283,14 +258,12 @@ panel = panel.with_columns(pl.col("excess_return").clip(clip_low, clip_high))
 print(f"Training excess-return clip: [{clip_low:.4f}, {clip_high:.4f}]")
 
 # %% [markdown]
-# Dense tensors retain a Boolean observation mask. Missing asset-days are zero
-# only after the mask is constructed, so zeros cannot be mistaken for observed
-# returns in losses or metrics.
+# 稠密张量会保留布尔型观测掩码。只有在构造掩码之后，缺失的“资产—日期”才填为零，因此损失和指标不会将这些零误认为实际收益。
 
 
 # %%
 class DataSplit(NamedTuple):
-    """One chronological panel segment."""
+    """按时间顺序排列的一个面板分区。"""
 
     returns: torch.Tensor
     features: torch.Tensor
@@ -300,12 +273,12 @@ class DataSplit(NamedTuple):
 
 
 # %% [markdown]
-# The pivot helper preserves the training-defined symbol order for every split.
+# 透视转换辅助函数会在每个数据分区中保留训练期定义的标的顺序。
 
 
 # %%
 def pivot_value(frame: pl.DataFrame, value: str, dates: list) -> np.ndarray:
-    """Pivot one long panel column to the fixed date-by-symbol grid."""
+    """将长格式面板中的一列透视到固定的日期 × 标的网格。"""
     wide = frame.select("timestamp", "symbol", value).pivot(
         on="symbol", index="timestamp", values=value
     )
@@ -317,8 +290,7 @@ def pivot_value(frame: pl.DataFrame, value: str, dates: list) -> np.ndarray:
 
 
 # %% [markdown]
-# Boundary dates are excluded. Validation and test therefore begin after a
-# one-return-date embargo, equal to the one-period label horizon.
+# 边界日期会被排除。因此，验证集和测试集都从一个收益日期的隔离期之后开始，其长度与一期标签期限相同。
 
 # %%
 split_frames = {
@@ -331,7 +303,7 @@ split_frames = {
 
 
 def make_split(name: str, frame: pl.DataFrame) -> DataSplit:
-    """Convert one long split to masked tensors."""
+    """将一个长格式数据分区转换为带掩码的张量。"""
     dates = frame["timestamp"].unique().sort().to_list()
     returns = pivot_value(frame, "excess_return", dates)
     mask = np.isfinite(returns)
@@ -363,17 +335,16 @@ for name, split in data.items():
     )
 
 # %% [markdown]
-# ## 3. Adversarial networks
+# <a id="3-adversarial-networks"></a>
 #
-# The SDF network combines an LSTM macro state with each asset's ranked
-# characteristics. A bounded output and per-date gross normalization prevent a
-# few observations from creating an unstable factor while retaining both long
-# and short weights.
+# ## 3. 对抗网络
+#
+# SDF 网络将 LSTM 宏观状态与每项资产的排名特征结合。输出有界，并按日期进行总敞口归一化，以免少数观测导致因子不稳定，同时保留多头和空头权重。
 
 
 # %%
 class SDFNetwork(nn.Module):
-    """Map current information to normalized SDF portfolio weights."""
+    """将当前信息映射为归一化的 SDF 投资组合权重。"""
 
     def __init__(self, n_features: int, n_macro: int, state_dim: int = 8):
         super().__init__()
@@ -398,13 +369,12 @@ class SDFNetwork(nn.Module):
 
 
 # %% [markdown]
-# The adversary has its own macro state and emits bounded test instruments. It
-# searches for conditional portfolios with large pricing errors.
+# 对抗网络使用独立的宏观状态，并生成有界的检验工具。它会寻找定价误差较大的条件投资组合。
 
 
 # %%
 class MomentNetwork(nn.Module):
-    """Map current information to adversarial test instruments."""
+    """将当前信息映射为对抗式检验工具变量。"""
 
     def __init__(self, n_features: int, n_macro: int, n_instruments: int):
         super().__init__()
@@ -424,26 +394,23 @@ class MomentNetwork(nn.Module):
 
 
 # %% [markdown]
-# With the paper's sign convention, the factor is the portfolio return and the
-# pricing kernel is one minus that return.
+# 按照论文的符号约定，因子是投资组合收益率，定价核则为 1 减去该收益率。
 
 
 # %%
 def construct_sdf(weights: torch.Tensor, returns: torch.Tensor) -> tuple:
-    """Return the factor and pricing kernel for each date."""
+    """返回每个日期对应的因子和定价核。"""
     factor = (weights * returns).sum(dim=1)
     return factor, 1.0 - factor
 
 
 # %% [markdown]
-# Pricing moments are averaged through time for each asset and instrument.
-# Availability weights keep short-lived assets from receiving equal influence
-# to those observed throughout the segment.
+# 针对每项资产和工具，对定价矩沿时间取平均。可得性权重会降低短期存在资产的影响，避免它们与整个区间都可观测的资产具有相同权重。
 
 
 # %%
 def pricing_loss(weights, instruments, split: DataSplit) -> tuple:
-    """Compute unconditional or conditional squared pricing moments."""
+    """计算无条件或条件平方定价矩。"""
     factor, sdf = construct_sdf(weights, split.returns)
     if instruments is None:
         instruments = torch.ones((*split.returns.shape, 1), device=device)
@@ -457,13 +424,12 @@ def pricing_loss(weights, instruments, split: DataSplit) -> tuple:
 
 
 # %% [markdown]
-# Validation carries both LSTM states forward from training. Test is deliberately
-# absent from this helper, so it cannot influence adversarial checkpoints.
+# 验证集会承接训练阶段的两个 LSTM 状态。该辅助函数有意不接收测试集，因此测试数据不会影响对抗式训练的检查点。
 
 
 # %%
 def evaluate_train_valid(conditional: bool) -> dict[str, float]:
-    """Evaluate training and validation while preserving temporal state."""
+    """在保留时间状态的同时评估训练集和验证集。"""
     sdf_net.eval()
     moment_net.eval()
     result = {}
@@ -486,11 +452,11 @@ def evaluate_train_valid(conditional: bool) -> dict[str, float]:
 
 
 # %% [markdown]
-# ## 4. Three-phase estimation
+# <a id="4-three-phase-estimation"></a>
 #
-# Phase 1 warm-starts the SDF against constant instruments. Losses are shown in
-# scientific notation because squared pricing moments are naturally small; a
-# fixed scale is used only for gradient magnitude.
+# ## 4. 三阶段估计
+#
+# 阶段 1 使用常数工具变量对 SDF 进行预热。由于定价矩的平方通常较小，损失会以科学计数法显示；固定尺度仅用于调整梯度幅度。
 
 # %%
 sdf_net = SDFNetwork(len(feature_names), len(macro_names)).to(device)
@@ -516,13 +482,12 @@ for epoch in range(UNCONDITIONAL_EPOCHS):
         )
 
 # %% [markdown]
-# Each adversarial round first freezes the SDF and maximizes conditional pricing
-# errors with respect to the instruments.
+# 每轮对抗训练首先冻结 SDF，然后通过优化工具变量来最大化条件定价误差。
 
 
 # %%
 def train_instruments() -> None:
-    """Fit the adversary against the current frozen SDF."""
+    """针对当前冻结的 SDF 拟合对抗网络。"""
     sdf_net.eval()
     moment_net.train()
     for parameter in sdf_net.parameters():
@@ -542,13 +507,12 @@ def train_instruments() -> None:
 
 
 # %% [markdown]
-# The conditional phase freezes the instruments and updates SDF weights.
-# Validation factor Sharpe selects a deep-copied checkpoint.
+# 在条件阶段，冻结工具变量并更新 SDF 权重。根据验证集因子 Sharpe 选择并保存模型状态副本。
 
 
 # %%
 def train_conditional(adversarial_round, best_score, best_parameters):
-    """Fit one conditional phase and return its best validation checkpoint."""
+    """拟合一个条件训练阶段，并返回验证结果最佳的检查点。"""
     selected_epoch = 0
     improved = False
 
@@ -610,8 +574,7 @@ print(
 )
 
 # %% [markdown]
-# The training display contains only training and validation information. Test
-# has not yet been passed through either network.
+# 训练曲线只包含训练集和验证集信息。此时测试数据尚未输入任一网络。
 
 # %%
 history_frame = pl.DataFrame(history).with_row_index("evaluation")
@@ -647,15 +610,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Frozen SDF evaluation
+# <a id="5-frozen-sdf-evaluation"></a>
 #
-# The selected SDF now runs sequentially through train, validation, and test.
-# This is the first test access. The factor is $1-M$, not $M-1$.
+# ## 5. 冻结后的 SDF 评估
+#
+# 将选定的 SDF 依次应用于训练集、验证集和测试集。此处是首次读取测试数据。因子定义为 $1-M$，而非 $M-1$。
 
 
 # %%
 def frozen_factor_paths() -> dict[str, np.ndarray]:
-    """Run the frozen SDF sequentially through all three segments."""
+    """按时间顺序将冻结的 SDF 应用于三个数据分区。"""
     sdf_net.eval()
     state = None
     paths = {}
@@ -676,11 +640,7 @@ for name, values in factor_paths.items():
     print(f"{name}: daily Sharpe={daily_sharpe:.3f}, annualized={daily_sharpe * np.sqrt(252):.2f}")
 
 # %% [markdown]
-# Test pricing errors summarize $E[M R^e_i]$ for each asset. The figure below
-# plots the mean signed error inside each decile of the per-asset distribution.
-# Whether a small subset carries the residual moment violations is a question
-# about magnitude, so it is answered by the printed concentration share rather
-# than by the signed deciles.
+# 测试集定价误差汇总了各资产的 $E[M R^e_i]$。下方图表按资产分布的十分位数，绘制各组的平均带符号误差。少数资产是否承担了残余矩违背，取决于误差大小，因此应通过打印的集中度占比回答，而非看带符号的十分位数组。
 
 # %%
 sdf_net.eval()
@@ -708,16 +668,16 @@ print(
 )
 
 # %% [markdown]
-# ## 6. Beta-network predictive head
+# <a id="6-beta-network-predictive-head"></a>
 #
-# The beta target is the contemporaneously aligned product
-# $R^e_{i,t+1}F_{t+1}$. Scaling by the training factor volatility improves
-# optimization but does not change asset ranks.
+# ## 6. Beta 网络预测头
+#
+# Beta 网络的目标是按时间对齐的乘积 $R^e_{i,t+1}F_{t+1}$。按训练期因子波动率进行缩放可改善优化，但不会改变资产排名。
 
 
 # %%
 class BetaNetwork(nn.Module):
-    """Predict conditional return-factor covariance from current information."""
+    """根据当前信息预测条件收益率—因子协方差。"""
 
     def __init__(self, n_features: int, n_macro: int):
         super().__init__()
@@ -738,24 +698,22 @@ class BetaNetwork(nn.Module):
 
 
 # %% [markdown]
-# Beta checkpoints minimize validation MSE with the LSTM state carried from the
-# training segment. Test is not read during this second selection step.
+# Beta 网络检查点会在承接训练区间 LSTM 状态的前提下，根据验证 MSE 选择。第二次选择模型时不会读取测试数据。
 
 
 # %%
 def beta_loss(prediction, target, mask) -> torch.Tensor:
-    """Masked mean squared error for the beta target."""
+    """计算 Beta 目标的掩码均方误差。"""
     return (prediction[mask] - target[mask]).square().mean()
 
 
 # %% [markdown]
-# This validation helper runs only the training and validation segments and
-# preserves their chronological LSTM state.
+# 此验证辅助函数仅运行训练区间和验证区间，并保留 LSTM 状态的时间顺序。
 
 
 # %%
 def evaluate_beta_train_valid() -> tuple[float, float]:
-    """Return beta-target MSE on train and validation without test access."""
+    """计算训练集和验证集上的 Beta 目标 MSE，不读取测试集。"""
     beta_net.eval()
     with torch.no_grad():
         train_prediction, train_state = beta_net(data["train"].features, data["train"].macro)
@@ -806,8 +764,7 @@ beta_net.load_state_dict(best_beta_state)
 print(f"Selected beta checkpoint: epoch={best_beta_epoch}, validation MSE={best_beta_valid:.6e}")
 
 # %% [markdown]
-# The frozen beta network now reaches test for the first time. Rank IC is
-# computed separately for each return date and summarized with a HAC interval.
+# 冻结后的 Beta 网络在此首次读取测试数据。分别计算每个收益日期上的秩 IC，并以 HAC 区间汇总。
 
 # %%
 beta_net.eval()
@@ -852,11 +809,11 @@ print(
 )
 
 # %% [markdown]
-# ## 7. Test diagnostics
+# <a id="7-test-diagnostics"></a>
 #
-# Factor Sharpe and pricing errors assess the learned pricing object. Beta rank
-# IC asks the separate forecasting question. Neither diagnostic substitutes for
-# the other.
+# ## 7. 测试集诊断
+#
+# 因子 Sharpe 和定价误差用于评估学得的定价对象；Beta 秩 IC 回答的是另一个预测问题。两种诊断不能相互替代。
 
 # %%
 colors = ml4t_palette(3, categorical=True)
@@ -924,27 +881,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Validation MSE below train MSE in the upper panel does not mean the network
-# generalizes better than it fits. The two curves measure the same loss on
-# different samples of the beta target, the return-factor product, whose scale
-# is not constant across windows. Only movement along the validation curve
-# supports the checkpoint comparison.
+# 上方面板中的验证 MSE 低于训练 MSE，并不意味着网络的泛化能力优于拟合能力。两条曲线是在不同样本上计算同一 Beta 目标的损失；该目标是收益率与因子的乘积，其尺度会随窗口变化。只有验证曲线的变化能够支持检查点比较。
 
 # %% [markdown]
-# ## 8. Takeaways
+# <a id="8-takeaways"></a>
 #
-# 1. **Timing defines the SDF.** Current ranked characteristics and delayed
-#    market state determine weights for the next trading day's excess returns.
-# 2. **The sign matters.** The paper's factor is $F=1-M=\omega^\top R^e$;
-#    reversing it would reverse the economic interpretation of beta signals.
-# 3. **Selection stops before test.** Validation chooses the SDF and beta
-#    checkpoints. Test enters only after both networks are frozen.
-# 4. **Pricing and prediction differ.** Factor Sharpe and pricing errors assess
-#    the kernel; daily rank IC assesses the beta network's asset ordering.
-# 5. **This remains an adaptation.** Daily data, a fixed training-defined liquid
-#    universe, current-snapshot FRED data, and gross-normalized weights make the
-#    mechanics inspectable but do not reproduce the paper's monthly experiment.
+# ## 8. 要点总结
 #
-# The next notebook,
-# [`08_supervised_autoencoder`](08_supervised_autoencoder.ipynb), returns to a
-# supervised representation whose bottleneck is trained directly for prediction.
+# 1. **时序定义了 SDF。** 当前的排名特征和延迟的市场状态决定下一交易日超额收益的权重。
+# 2. **符号方向很重要。** 论文中的因子为 $F=1-M=\omega^\top R^e$；若反转符号，Beta 信号的经济解释也会反转。
+# 3. **模型选择在测试前结束。** 验证集用于选择 SDF 和 Beta 检查点；只有两个网络都冻结后，才会使用测试集。
+# 4. **定价与预测是不同问题。** 因子 Sharpe 和定价误差评估定价核；日秩 IC 则评估 Beta 网络对资产的排序。
+# 5. **本实现仍是改编版本。** 日频数据、由训练集定义的固定流动性股票范围、当前快照 FRED 数据和总敞口归一化权重，使模型机制更易检查，但并未复现论文的月度实验。
+#
+# 下一个 notebook [`08_supervised_autoencoder`](08_supervised_autoencoder.ipynb) 将转向监督式表示学习，其瓶颈层直接针对预测目标训练。

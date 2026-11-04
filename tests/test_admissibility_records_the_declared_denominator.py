@@ -1,17 +1,12 @@
-"""`prediction_admissibility` records the denominator `prediction_coverage` cannot hold.
+"""`prediction_admissibility` 记录 `prediction_coverage` 无法保存的分母。
 
-`prediction_coverage.status` reads `complete` in all 6,480 rows across all nine registries.
-Two mechanisms produce that. Registration raises when coverage is partial and `allow_partial`
-defaults to False everywhere in production, so a non-complete evaluation is refused before the
-row is written. And `evaluate_prediction_coverage` compares a prediction against
-`expected_keys`, which the model family's own adapter builds from its own prepared fold inputs
-after its own eligibility filtering - so `complete` means "the model produced what it set out
-to produce" and never "the model covered the declared universe".
-
-The declared-universe comparison is measured by `measure_prediction_cross_sections` and now
-stored as numbers beside the verdict. On `sp500_equity_option_analytics` all 140 members ruled
-inadmissible carry a `prediction_coverage` row reading `complete` with `n_missing = 0`, whose
-`n_expected` (126,458) is exactly the narrowed numerator against a declared 248,460.
+`prediction_coverage.status` 在九个 registry 共 6,480 行中都显示为 `complete`。这由两种机制共同保证：coverage 不完整时，registration 会抛出异常；
+生产环境中 `allow_partial` 均默认为 False，因此不完整的 evaluation 会在写入行之前被拒绝。
+此外，`evaluate_prediction_coverage` 会将 prediction 与 `expected_keys` 比较；该列表由模型族自身的 adapter 根据其准备好的 fold 输入，
+在应用自身的 eligibility 过滤后生成。因此，`complete` 表示“模型完成了自身计划的产出”，而不是“模型覆盖了声明的 universe”。
+声明 universe 的比较由 `measure_prediction_cross_sections` 测量，现在与判定结果一并存储为数值。
+在 `sp500_equity_option_analytics` 中，所有 140 个被判为 inadmissible 的成员都有一条 `prediction_coverage` 记录，显示 `complete` 且 `n_missing = 0`；
+其中 `n_expected` 为 126,458，正好是相对于已声明 248,460 而缩小后的分子。
 """
 
 from __future__ import annotations
@@ -27,7 +22,7 @@ from case_studies.utils.notebook_contracts import (
     record_prediction_admissibility,
 )
 
-# The narrowed sequence-model member from the issue, and a whole one beside it.
+# issue 中被缩小的序列模型成员，以及旁边一个完整成员。
 NARROWED = CrossSectionReport(
     case_study="sp500_equity_option_analytics",
     label="fwd_ret_risk_adj_5d",
@@ -96,7 +91,7 @@ def test_a_refused_member_stores_both_numerator_and_denominator(case_dir):
 
 
 def test_an_admitted_member_stores_its_numbers_too(case_dir):
-    """A reader comparing the two needs the row for the member that passed as well."""
+    """读取方要比较两者，因此也需要为通过检查的成员保存相应记录。"""
     record_prediction_admissibility(
         case_dir, admitted=["pred_whole"], short={}, measured={"pred_whole": WHOLE}
     )
@@ -106,7 +101,7 @@ def test_an_admitted_member_stores_its_numbers_too(case_dir):
 
 
 def test_an_unmeasured_member_stores_nulls_not_zeros(case_dir):
-    """Zero of zero is a measurement; "never measured" is not."""
+    """零除以零仍是一种测量结果；“从未测量”则不是。"""
     record_prediction_admissibility(case_dir, admitted=["pred_unmeasured"], short={}, measured={})
     row = _row(case_dir, "pred_unmeasured")
     assert row["admitted"] == 1
@@ -164,7 +159,7 @@ def _coverage_registry(case_dir: Path, **columns) -> None:
 
 
 def test_a_row_claiming_complete_while_carrying_a_gap_is_caught(case_dir):
-    """The gate reads the counts, not only the verdict the counts were drawn from."""
+    """检查门槛会读取计数本身，而不只读取由这些计数得出的判定结果。"""
     _coverage_registry(case_dir, status="complete", n_missing=7)
     short = incompletely_registered_predictions(case_dir, ["pred"])
     assert "missing" in short["pred"]

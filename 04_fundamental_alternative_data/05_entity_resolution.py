@@ -14,66 +14,65 @@
 # ---
 
 # %% [markdown]
-# # Entity Resolution: Matching Company Names to Identifiers
+# <a id="entity-resolution-matching-company-names-to-identifiers"></a>
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: Section 4.2 (Entity Resolution and Mapping)
+# # 实体解析：将公司名称匹配到标识符
 #
-# ## Purpose
+# **第 4 章：基本面与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.2 节（实体解析与映射）
 #
-# Every dataset that is not a price feed arrives keyed on a company name someone typed. A job
-# postings vendor writes "Microsoft Corporation - Redmond"; a news feed writes "Microsoft
-# Corp."; the SEC writes "MICROSOFT CORP". Joining any of them to a price series means deciding
-# that these are one company, and deciding wrongly in either direction is expensive: a missed
-# match drops the row and biases the sample toward companies with tidy names, while a wrong
-# match attaches one company's data to another's returns and produces a signal that is pure
-# noise wearing a name.
+# <a id="purpose"></a>
 #
-# This notebook builds the three stages that a production mapping uses, and scores each of them
-# on the same labelled set so that "each stage handles what the previous one cannot" is a
-# measurement rather than a slogan.
+# ## 目的
 #
-# ## Learning Objectives
+# 除价格行情外，其他数据集通常都以人工录入的公司名称作为键。招聘数据供应商写作 "Microsoft Corporation - Redmond"，新闻
+# 源写作 "Microsoft Corp."，SEC 则写作 "MICROSOFT CORP"。将它们与价格序列连接，意味着要判断这些名称是否指向同一家公司；
+# 任一方向判断错误都会造成高昂代价：漏匹配会丢掉该行，使样本偏向名称规范的公司；错匹配则会把一家公司的数据接到另一家
+# 公司的收益上，产生一个披着名称外衣的纯噪声信号。
 #
-# After completing this notebook, you will be able to:
+# 本 Notebook 展示生产级映射所用的三个阶段，并在同一组标注数据上评估每一阶段，从而用测量结果检验“每个阶段处理前一阶段
+# 无法解决的问题”这一说法。
 #
-# - Name the standard identifiers a security master links, and say which population each covers.
-# - Join two sources on an identifier when one is present, and fall back in a stated order when
-#   it is not.
-# - Normalize a company name so that legal suffixes and punctuation stop dominating a string
-#   comparison.
-# - Score a name against a reference list with a fuzzy string metric, and choose the acceptance
-#   threshold from a measured precision and recall rather than from a rule of thumb.
-# - Score the same names with a sentence embedding, and show which failures it recovers and
-#   which it does not.
-# - Explain why a curated alias table is the only thing that resolves a rename or a subsidiary,
-#   and build one.
+# <a id="learning-objectives"></a>
 #
-# ## Cross-References
+# ## 学习目标
 #
-# - **Related**: [`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb) (CIK lookup on live filings)
-# - **Downstream**: `08_financial_features/04_fundamentals_macro_calendar.py` (joins fundamentals onto a price panel)
+# 完成本 Notebook 后，你将能够：
 #
-# ## Key Concepts
+# - 列出证券主数据表要关联的标准标识符，并说明每种标识符覆盖的对象范围；
+# - 有标识符时按标识符连接两个数据源；缺少标识符时，按明确的顺序回退匹配；
+# - 规范化公司名称，避免法定后缀和标点主导字符串比较；
+# - 使用模糊字符串指标为名称与参考列表打分，并依据实测精确率和召回率选择接受阈值，而不是凭经验设定；
+# - 使用句子嵌入为同一组名称打分，并说明它能解决和无法解决哪些匹配失败；
+# - 说明为什么重命名或子公司关系只能通过人工维护的别名表解析，并构建该表。
 #
-# - **Deterministic matching**: joining on an identifier that is equal or not, with no score.
-# - **Probabilistic matching**: scoring the similarity of two names and accepting above a
-#   threshold.
-# - **Security master**: the table that holds one canonical record per entity, every identifier
-#   that points at it, and every name it has been known by.
-# - **Precision and recall**: of the matches made, the share that are right; and of the matches
-#   that exist, the share that were made. Raising a threshold trades the second for the first.
+# <a id="cross-references"></a>
+#
+# ## 交叉参考
+#
+# - **相关内容**：[`02_sec_filing_explorer`](02_sec_filing_explorer.ipynb)（在实时申报中查找 CIK）
+# - **下游内容**：`08_financial_features/04_fundamentals_macro_calendar.py`（将基本面数据连接到价格面板）
+#
+# <a id="key-concepts"></a>
+#
+# ## 核心概念
+#
+# - **确定性匹配**：按标识符是否相同进行连接，不计算匹配分数；
+# - **概率式匹配**：评估两个名称的相似度，并接受分数高于阈值的匹配；
+# - **证券主数据表**：为每个实体保存一条规范记录、指向该实体的所有标识符，以及该实体曾使用过的名称；
+# - **精确率与召回率**：前者表示已匹配结果中正确匹配所占比例，后者表示所有真实匹配中成功匹配所占比例。提高阈值会
+#   以牺牲召回率为代价提高精确率。
 
 # %%
-"""Entity Resolution - match company names to identifiers using deterministic, fuzzy and embedding stages."""
+"""实体解析：通过确定性匹配、模糊匹配和嵌入阶段，将公司名称匹配到标识符。"""
 
 import os
 import warnings
 
-# `multiprocess`, pulled in by the sentence-transformers stack, has a `return` inside a
-# `finally` block that Python 3.14 warns about while compiling the module. It is one warning,
-# raised once at import, about code this notebook does not call.
+# sentence-transformers 依赖栈引入的 `multiprocess` 包含一个位于 `finally` 块中的 `return`，
+# Python 3.14 在编译模块时会对此发出警告。
+# 导入时只会针对 Notebook 不调用的这段代码发出一次警告。
 warnings.filterwarnings("ignore", category=SyntaxWarning, module="multiprocess")
 
 import numpy as np
@@ -84,27 +83,25 @@ from IPython.display import display
 from rapidfuzz import fuzz as rfuzz
 from rapidfuzz import process as rprocess
 
-# Importing utils.style registers and activates the ML4T Plotly template
-# (palette, gridlines, fonts) repo-wide; the figures below inherit its colorway.
+# 导入 utils.style 会在整个仓库中注册并启用 ML4T Plotly 模板
+#（调色板、网格线和字体）；下方图表会继承其配色方案。
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# The acceptance threshold is the one setting in this notebook that decides an outcome. Part 5
-# measures what it costs at every value, so the number below is where that measurement lands
-# rather than a default carried in from somewhere else. The sweep grid is the set of values
-# that measurement is taken at.
+# 接受阈值是本 Notebook 中唯一直接决定匹配结果的设置。第 5 部分会衡量不同阈值的代价，因此下方数值来自测量结果，而非
+# 沿用其他地方的默认值。扫描网格列出了参与测量的所有阈值。
 
 # %% tags=["parameters"]
-FUZZY_THRESHOLD = 70  # a fuzzy score at or above this is accepted as a match
-THRESHOLD_GRID = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]  # values the sweep is taken at
-EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # small enough to run on a CPU in a second
+FUZZY_THRESHOLD = 70  # 模糊得分达到或超过此值时，接受为匹配
+THRESHOLD_GRID = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]  # 扫描所用的阈值
+EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # 模型足够小，可在 CPU 上于一秒内运行
 
 # %% [markdown]
-# ## 1. Why names do not join
+# <a id="1-why-names-do-not-join"></a>
 #
-# The same company reaches five different tables under five different strings. None of the
-# differences below is an error in the source: each one is what that source's own convention
-# produces.
+# ## 1. 名称为何无法直接连接
+#
+# 同一家公司可能以五种不同字符串出现在五张表中。下列差异都不是数据源错误，而是各数据源自身命名惯例的结果。
 
 # %%
 messy_company_names = pl.DataFrame(
@@ -123,46 +120,41 @@ messy_company_names = pl.DataFrame(
 messy_company_names
 
 # %% [markdown]
-# Four kinds of difficulty sit behind those strings, and they are not equally hard. Casing,
-# punctuation and legal suffixes are cosmetic and a normalizer removes them. A ticker used as a
-# name shares no characters with the company's name. A rename means today's name and yesterday's
-# name are both correct for the same entity. And a subsidiary's name is correct for a legal
-# entity that is not the one whose stock trades.
+# 这些名称差异可分为四种，处理难度并不相同。大小写、标点和法定后缀只是形式差异，可由规范化器移除。用股票代码代替名称
+# 时，二者没有共同字符。公司更名意味着新旧名称在各自时期都正确地指向同一实体。子公司的名称则正确指向另一个法律实体，
+# 而不是其股票实际交易的上市主体。
 #
-# | Source A | Source B | Same traded entity? | Why it is hard |
+# | 来源 A | 来源 B | 是否为同一交易主体？ | 难点 |
 # |----------|----------|---------------------|----------------|
-# | "Apple Inc." | "APPLE INC" | Yes | Casing and punctuation |
-# | "Microsoft Corporation" | "MSFT" | Yes | A ticker is not a name |
-# | "Meta Platforms Inc." | "Facebook Inc." | Yes | The company was renamed |
-# | "Alphabet Inc." | "Google LLC" | Yes | A subsidiary of the listed parent |
-# | "Zoom Video Communications" | "Zoom Technologies Inc" | No | Two companies, similar names |
+# | "Apple Inc." | "APPLE INC" | 是 | 大小写和标点不同 |
+# | "Microsoft Corporation" | "MSFT" | 是 | 股票代码不是名称 |
+# | "Meta Platforms Inc." | "Facebook Inc." | 是 | 公司更名 |
+# | "Alphabet Inc." | "Google LLC" | 是 | 上市母公司的子公司 |
+# | "Zoom Video Communications" | "Zoom Technologies Inc" | 否 | 两家公司名称相似 |
 #
-# The last row is the one that costs money. In 2020 the ticker ZOOM belonged to Zoom
-# Technologies, a small unrelated company, while the video conferencing firm traded as ZM.
-# Retail flow chasing the wrong ticker moved it by a multiple of its own value before trading
-# was suspended. A name matcher that scores on spelling ranks those two names as near
-# identical.
+# 最后一行对应的错误会造成实际损失。2020 年，股票代码 ZOOM 属于一家规模较小、与视频会议公司无关的 Zoom Technologies，
+# 而视频会议公司使用 ZM 交易。追错代码的散户交易曾在停牌前把前者推高到其原有市值的数倍。按拼写打分的名称匹配器会
+# 将这两个名称判为几乎相同。
 
 # %% [markdown]
-# ## 2. The identifiers a security master links
+# <a id="2-the-identifiers-a-security-master-links"></a>
 #
-# Where an identifier is present, matching stops being a similarity problem and becomes a join.
-# The identifiers differ in what they name and in who is covered, which is why a master holds
-# several rather than picking one.
+# ## 2. 证券主数据表关联的标识符
 #
-# | Identifier | Names | Covers | Example |
+# 存在标识符时，匹配就不再是相似度问题，而是连接问题。不同标识符指向的对象和覆盖范围不同，因此主数据表需要同时保存
+# 多种标识符，而不是只选一种。
+#
+# | 标识符 | 标识对象 | 覆盖范围 | 示例 |
 # |------------|-------|--------|---------|
-# | **CIK** | The filer, as an entity | Companies that file with the SEC | 0000789019 |
-# | **LEI** | The legal entity | Global, any party to a financial transaction | INR2EJN1ERAN0W5ZP974 |
-# | **FIGI** | The instrument on an exchange | Global securities, open licence | BBG000BPH459 |
-# | **CUSIP** | The security | US and Canada, licensed | 594918104 |
-# | **ISIN** | The security | Global, built from a national number | US5949181045 |
-# | **Ticker** | The listing | One exchange at a time, and reused over time | MSFT |
+# | **CIK** | 作为实体的申报人 | 向 SEC 申报的公司 | 0000789019 |
+# | **LEI** | 法律实体 | 全球范围内任何金融交易参与方 | INR2EJN1ERAN0W5ZP974 |
+# | **FIGI** | 交易所中的金融工具 | 全球证券，开放许可 | BBG000BPH459 |
+# | **CUSIP** | 证券 | 美国和加拿大，需授权 | 594918104 |
+# | **ISIN** | 证券 | 全球范围，由国家编号构成 | US5949181045 |
+# | **Ticker** | 上市标的 | 同一时点对应一个交易所，且可能随时间重新分配 | MSFT |
 #
-# The ordering matters. A CIK and an LEI name a company; a CUSIP, an ISIN and a FIGI name a
-# security, and one company can issue several. A ticker names neither durably: it is unique on
-# an exchange on a date and is reassigned after a delisting, which is what the ZOOM case above
-# turned on.
+# 标识符的使用顺序很重要。CIK 和 LEI 标识公司；CUSIP、ISIN 和 FIGI 标识证券，而一家公司可以发行多种证券。股票代码
+# 不能稳定标识任何一方：它只在某个日期的某个交易所内唯一，并可能在退市后重新分配，前述 ZOOM 案例正是如此。
 
 # %%
 reference_securities = pl.DataFrame(
@@ -198,23 +190,22 @@ reference_securities = pl.DataFrame(
 reference_securities
 
 # %% [markdown]
-# ## 3. Stage 1: join on an identifier
+# <a id="3-stage-1-join-on-an-identifier"></a>
 #
-# The first stage tries each identifier in turn and stops at the first one that resolves. The
-# order is a statement about which identifier is trusted more, and it is written into the call
-# rather than left to a reader to infer: a CIK is assigned once and never reused, so it is tried
-# before a ticker, which is.
+# ## 3. 阶段一：按标识符连接
 #
-# Two things have to be true of the reference side for this to be a join rather than a row
-# multiplier. The key has to be unique in the reference, and a row that fails to match has to
-# survive as an unmatched row rather than disappear. Both are asserted below.
+# 第一阶段按顺序尝试每个标识符，并在首次成功解析时停止。顺序体现了对标识符的信任程度，因此会明确写在调用中，而不是
+# 留给读者推断：CIK 只分配一次且不会重复使用，所以优先于可能被重新分配的股票代码。
+#
+# 要让连接不导致行数意外膨胀，参考表必须满足两个条件：键唯一；匹配失败的行应保留为未匹配状态，而不是直接消失。下方会
+# 对这两项条件进行断言。
 
 
 # %%
 def deterministic_match(
     source: pl.DataFrame, reference: pl.DataFrame, identifiers: list[str]
 ) -> pl.DataFrame:
-    """Attach `ticker` and the identifier that found it, trying `identifiers` in order."""
+    """按 `identifiers` 中的顺序尝试匹配，并附上 `ticker` 及找到它的标识符。"""
     result = source.with_columns(
         matched_ticker=pl.lit(None, dtype=pl.Utf8),
         match_method=pl.lit(None, dtype=pl.Utf8),
@@ -231,7 +222,7 @@ def deterministic_match(
         assert len(result) == before, f"the join on {identifier!r} changed the row count"
 
         result = result.with_columns(
-            # coalesce keeps whatever an earlier, more trusted identifier already found.
+            # coalesce 会保留此前更可信的标识符已找到的结果。
             matched_ticker=pl.coalesce("matched_ticker", "_found"),
             match_method=pl.coalesce(
                 "match_method",
@@ -242,9 +233,8 @@ def deterministic_match(
 
 
 # %% [markdown]
-# Three filings, two of which carry a CIK the reference knows and one of which carries a CIK
-# that does not exist. The third row is the case the assertion above protects: it must come back
-# unmatched, not missing.
+# 三份申报中，两份带有参考表可识别的 CIK，另一份的 CIK 不存在。第三行正是上方断言要保护的情形：它应以未匹配状态返回，
+# 而不是消失。
 
 # %%
 filings = pl.DataFrame(
@@ -257,18 +247,20 @@ filings = pl.DataFrame(
 deterministic_match(filings, reference_securities, identifiers=["cik", "ticker"])
 
 # %% [markdown]
-# ## 4. Stage 2: score the names
+# <a id="4-stage-2-score-the-names"></a>
 #
-# Most alternative data carries no identifier at all, and then the name is what there is. Two
-# steps make a name comparable: normalization, which removes the differences that carry no
-# information, and a similarity score over what is left.
+# ## 4. 阶段二：对名称打分
 #
-# ### Normalizing
+# 多数另类数据不带标识符，此时只能依赖名称。需要两步使名称可比较：先做规范化，去掉不含信息的差异；再对剩余部分计算
+# 相似度。
 #
-# A legal suffix is not part of a company's identity for matching purposes: "Inc.", "Corp." and
-# "plc" say how the entity is incorporated, and every entry in a reference list has one. Left in
-# place they inflate every score toward every candidate. The normalizer upper-cases, strips
-# suffixes until none remains, and removes punctuation.
+# <a id="normalizing"></a>
+#
+# ### 名称规范化
+#
+# 为了匹配，公司名称中的法定后缀并非身份的一部分："Inc."、"Corp." 和 "plc" 说明实体的注册形式，而参考列表中的每个
+# 名称都带有此类后缀。保留这些后缀会抬高名称与各个候选项的匹配分数。规范化器会将名称转为大写、逐层移除后缀，直到
+# 不再有后缀，并删除标点。
 
 
 # %%
@@ -298,12 +290,12 @@ LEGAL_SUFFIXES = (
 
 
 def normalize_company_name(name: str) -> str:
-    """Upper-case a company name and strip legal suffixes and punctuation from it."""
+    """将公司名称转为大写，并移除法定后缀和标点。"""
     if not name:
         return ""
     normalized = name.upper().strip()
-    # Repeat until nothing is stripped: "ACME HOLDINGS LTD" carries two suffixes, and a
-    # single pass over the tuple removes only whichever it reaches last.
+    # 持续处理，直到无法再移除后缀："ACME HOLDINGS LTD" 含有两个后缀；
+    # 只遍历一次元组只能移除最后遇到的那个。
     stripped = True
     while stripped:
         stripped = False
@@ -316,8 +308,7 @@ def normalize_company_name(name: str) -> str:
 
 
 # %% [markdown]
-# Running the normalizer over the reference list shows what each stage of matching is actually
-# comparing, which is worth seeing before any score is interpreted.
+# 对参考列表运行规范化器，可以看到各匹配阶段实际比较的内容；解读分数前先了解这一点很重要。
 
 # %%
 reference_names = reference_securities["company_name"].to_list()
@@ -325,20 +316,21 @@ reference_norm = [normalize_company_name(name) for name in reference_names]
 pl.DataFrame({"company_name": reference_names, "normalized": reference_norm})
 
 # %% [markdown]
-# ### Scoring
+# <a id="scoring"></a>
 #
-# `rapidfuzz` implements several string metrics, and they differ in what they forgive:
+# ### 计算相似度
 #
-# | Scorer | Compares | Forgives |
+# `rapidfuzz` 实现了多种字符串相似度指标，它们容忍的差异各不相同：
+#
+# | 指标 | 比较内容 | 容忍的差异 |
 # |--------|----------|----------|
-# | `ratio` | The two strings as sequences of characters | Small typos |
-# | `partial_ratio` | The shorter string against its closest-scoring window of the longer | One name being contained in the other |
-# | `token_sort_ratio` | The words, alphabetically ordered | Word order |
-# | `token_set_ratio` | The set of words, ignoring extras on either side | Word order and extra words |
+# | `ratio` | 将两个字符串作为字符序列比较 | 少量拼写错误 |
+# | `partial_ratio` | 将较短字符串与较长字符串中得分最高的子串比较 | 一个名称被另一个名称包含 |
+# | `token_sort_ratio` | 将词语按字母顺序排列后比较 | 词序不同 |
+# | `token_set_ratio` | 忽略两侧多余词语，比较词语集合 | 词序不同和多余词语 |
 #
-# `token_set_ratio` is the default here because the differences that survive normalization are
-# usually extra words: a location appended by the vendor, a share class, a division. It scores
-# out of one hundred.
+# 此处默认使用 `token_set_ratio`，因为规范化后剩下的差异通常是多出的词语，例如供应商添加的地点、股份类别或部门名称。
+# 该指标的分数范围为 0 至 100。
 
 
 # %%
@@ -348,7 +340,7 @@ def fuzzy_match(
     candidates_norm: list[str],
     scorer=rfuzz.token_set_ratio,
 ) -> tuple[str | None, float]:
-    """Return the best-scoring candidate for `query` and its score, without any cutoff."""
+    """返回 `query` 的得分最高候选项及其得分，不应用任何截断值。"""
     result = rprocess.extractOne(normalize_company_name(query), candidates_norm, scorer=scorer)
     if result is None:
         return None, 0.0
@@ -356,21 +348,19 @@ def fuzzy_match(
 
 
 # %% [markdown]
-# ### The labelled set everything is scored on
+# <a id="the-labelled-set-everything-is-scored-on"></a>
 #
-# The three stages are compared on one set of names with the right answer written down beside
-# each. Twelve rows: ten name a company in the reference list, and two name companies that are
-# not in it at all.
+# ### 所有方法共用的标注集
 #
-# Both kinds of row are needed, and they measure different failures. A wrong match on one of the
-# ten costs precision, because an accepted match that names the wrong company is a false positive
-# whatever the query was. What the two unmatchable rows add is the only test of whether the
-# matcher can decline: every scorer here returns its nearest candidate for any input, so a name
-# with no answer will still come back with one, and nothing but a labelled non-match shows how
-# far the threshold has to sit above that.
+# 三个阶段都在同一组名称上比较，每个名称旁边都标有正确答案。共 12 行：10 行对应参考列表中的公司，另 2 行对应列表中
+# 根本不存在的公司。
 #
-# The `job_postings` column stands in for whatever the alternative data actually carries. It is
-# the reason the join is being attempted.
+# 两类样本都需要，因为它们测量不同的失效情况。10 个可匹配样本中若有错配，就会降低精确率：无论查询来自哪里，已接受
+# 但指向错误公司的结果都是假阳性。两条不可匹配样本则用于检验匹配器能否拒绝匹配：此处每个打分器都会为任意输入返回最近
+# 候选，因此即使名称没有正确答案，也会返回一个候选。只有标注为“不匹配”的样本才能测出阈值需要提高到什么程度，才能
+# 拒绝该名称。
+#
+# `job_postings` 列代表另类数据实际携带的名称，也是发起此次连接的依据。
 
 # %%
 labelled = pl.DataFrame(
@@ -441,21 +431,20 @@ fuzzy_scored.select(
 )
 
 # %% [markdown]
-# ## 5. Choosing the threshold by measuring it
+# <a id="5-choosing-the-threshold-by-measuring-it"></a>
 #
-# The threshold decides which scores become matches, and it trades two errors against each
-# other. **Precision** is the share of accepted matches that are right; lowering the threshold
-# admits more wrong ones and precision falls. **Recall** is the share of the true matches that
-# were made; raising the threshold rejects borderline right ones and recall falls. **F1** is
-# their harmonic mean, which is one number to compare settings by when both errors matter.
+# ## 5. 通过测量选择阈值
 #
-# A name with no true match counts against precision whenever it is accepted, and never against
-# recall. That is what the two unmatchable rows in the labelled set are for.
+# 阈值决定哪些分数被接受为匹配，它在两种错误之间进行权衡。**精确率**是已接受匹配中正确匹配所占的比例；降低阈值会
+# 接受更多错误匹配，因此精确率下降。**召回率**是所有真实匹配中成功匹配所占的比例；提高阈值会拒绝一些临界的正确匹配，
+# 因此召回率下降。**F1** 是两者的调和平均数，在两种错误都重要时可用一个数值比较不同设置。
+#
+# 没有真实匹配的名称一旦被接受，就会降低精确率，但不会影响召回率。这正是标注集中两条不可匹配样本的作用。
 
 
 # %%
 def score_at_threshold(scored: pl.DataFrame, name_col: str, score_col: str, threshold: float):
-    """Precision, recall and F1 for accepting `score_col >= threshold` as a match."""
+    """将 `score_col >= threshold` 视为匹配时的精确率、召回率和 F1。"""
     accepted = scored.filter(pl.col(score_col) >= threshold)
     true_positives = int((accepted[name_col] == accepted["true_company_name"]).sum())
     false_positives = len(accepted) - true_positives
@@ -519,15 +508,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Two features of that curve are worth naming, because they are what a threshold can and cannot
-# do. Over most of its range precision is flat and recall is a staircase: each step is one name
-# whose right answer scores just below where the cutoff was. Those are the names a lower
-# threshold recovers. Below the point where precision breaks, the accepted set starts filling
-# with names whose nearest candidate is merely the closest of ten, and no cutoff separates them
-# from a genuine weak match.
+# 这条曲线有两个值得指出的特征，因为它们体现了阈值能做什么、不能做什么。大部分范围内，精确率保持平坦，召回率呈阶梯状：
+# 每一级对应一个正确答案得分略低于当前截点的名称。降低阈值即可找回这些名称。低于精确率开始下降的位置后，被接受集合中
+# 开始出现这样的名称：它们的最近候选只是十个候选中最接近的那个；阈值无法将它们与得分偏低但真实的匹配区分开。
 #
-# The names that never appear in the accepted set at any threshold are the interesting ones,
-# because they are not a threshold problem at all.
+# 在任何阈值下都不会出现在接受集合中的那些名称才值得关注，因为它们的问题根本不在阈值。
 
 # %%
 fuzzy_scored.filter(~pl.col("correct") & pl.col("true_company_name").is_not_null()).select(
@@ -535,18 +520,17 @@ fuzzy_scored.filter(~pl.col("correct") & pl.col("true_company_name").is_not_null
 )
 
 # %% [markdown]
-# ## 6. Stage 3: score the meaning instead of the spelling
+# <a id="6-stage-3-score-the-meaning-instead-of-the-spelling"></a>
 #
-# A fuzzy scorer compares surface forms. It has no way to know that a ticker stands for a
-# company, that a brand is a division of a listed parent, or that a company changed its name,
-# because none of those facts is visible in the characters.
+# ## 6. 阶段三：按含义而非拼写打分
 #
-# A sentence embedding maps a string to a vector positioned by what the model saw the words used
-# for during training, so two strings that name the same thing land near each other even when
-# they share no characters. Cosine similarity between the vectors is the score. The model used
-# here is small enough to run on a CPU in about a second on this data; it loads from the local
-# Hugging Face cache, and `HF_HUB_OFFLINE` keeps it from reaching the network. Where it is not
-# cached, this stage is skipped and the two stages above stand on their own.
+# 模糊匹配器比较表面形式。它无法知道某个股票代码代表一家公司、某个品牌是上市母公司的一个部门，或某家公司更改过名称，
+# 因为这些事实都无法从字符中看出来。
+#
+# 句子嵌入会把字符串映射为一个向量，其位置取决于模型在训练中看到这些词如何被使用；因此，即便两个字符串没有共享字符，
+# 只要指向同一事物，它们也会彼此接近。向量间的余弦相似度就是得分。这里使用的模型足够小，在这些数据上用 CPU 大约一秒
+# 即可运行；它从本地 Hugging Face 缓存加载，`HF_HUB_OFFLINE` 可确保它不会访问网络。如果本地没有缓存，就跳过这一阶段，
+# 前两个阶段仍可独立运行。
 
 # %%
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -558,13 +542,12 @@ try:
 
     embedding_model = SentenceTransformer(EMBED_MODEL)
     print(f"Loaded {EMBED_MODEL}")
-except Exception as exc:  # noqa: BLE001 - offline and uncached, or the optional dep is absent
+except Exception as exc:  # noqa: BLE001 - 离线且未缓存，或缺少可选依赖
     print(f"Stage 3 skipped: {EMBED_MODEL} is unavailable ({type(exc).__name__}).")
 
 # %% [markdown]
-# The names are normalized before they are embedded, for the same reason they were before being
-# scored: the suffixes are shared by every reference name and add nothing to distinguish them.
-# The embeddings are unit length, so their dot product is the cosine of the angle between them.
+# 名称在嵌入前也要先规范化，原因与打分前相同：后缀在每个参考名称中都一样，不提供区分信息。嵌入向量是单位向量，因此其
+# 点积就是它们夹角的余弦值。
 
 # %%
 if embedding_model is not None:
@@ -596,17 +579,16 @@ if embedding_model is not None:
     display(embedding_scored.select(display_cols))
 
 # %% [markdown]
-# ### Where the embedding helps, and why its score cannot be thresholded
+# <a id="where-the-embedding-helps-and-why-its-score-cannot-be-thresholded"></a>
 #
-# The comparison above splits into three groups. On the names fuzzy already matched, the
-# embedding agrees, which is the least interesting result and the one that has to hold before
-# anything else is worth reading. On abbreviations and paraphrases it recovers matches the
-# fuzzy scorer had no route to, because the relationship is in the meaning rather than the
-# spelling. And on renames and subsidiaries it produces answers of both kinds.
+# ### 嵌入方法能解决什么，以及为什么它的得分无法用阈值区分
 #
-# That last group is where the method has to stop being trusted, and the reason is visible in
-# the scores rather than in an argument about them. The figure plots every query's cosine
-# similarity against whether the match it produced was right.
+# 上述比较分为三组。对于模糊匹配器已经匹配成功的名称，嵌入方法给出了相同结果；这是最不值得关注的结果，但也是继续阅读
+# 其他结果之前必须成立的一点。对于缩写和释义表达，它能找回模糊匹配器无法匹配的结果，因为两者的联系体现在含义而非拼写
+# 上。对于更名和子公司名称，它则会同时给出正确与错误的结果。
+#
+# 最后一组表明，这种方法不能再被信任；原因可以从得分中直接看出，不必靠论证。图中绘出了每个查询的余弦相似度，以及它产生
+# 的匹配是否正确。
 
 # %%
 if embedding_model is not None:
@@ -645,34 +627,28 @@ if embedding_model is not None:
     )
 
 # %% [markdown]
-# The correct matches and the wrong ones overlap on the horizontal axis. Any cutoff that admits
-# the correct low-scoring matches also admits at least one wrong one, and any cutoff that
-# excludes the wrong ones also excludes correct matches the stage exists to recover. A wrong
-# match is not a missing row: it attaches one company's alternative data to another company's
-# returns, and every statistic computed afterwards is contaminated in a way that nothing
-# downstream will flag.
+# 正确匹配和错误匹配在横轴上相互重叠。任何能纳入低分正确匹配的截点，也会纳入至少一个错误匹配；而能排除错误匹配的截点，
+# 也会排除该阶段本来要找回的正确匹配。错误匹配并非少了一行：它会把一家公司的另类数据接到另一家公司的收益上，之后计算
+# 的每项统计量都会受到污染，而且下游没有任何环节会发出提示。
 #
-# So the embedding extends the probabilistic stage and does not close it. What resolves a rename
-# or a subsidiary is a fact about corporate history, which no property of the strings can supply
-# and no model can infer. It has to be written down.
+# 因此，嵌入方法扩展了概率式匹配阶段，却不能让它彻底完成。要解析公司更名或子公司关系，需要的是公司历史事实；字符串的
+# 任何属性都无法提供这些事实，模型也无法推断出来。必须将它们明确记录下来。
 
 # %% [markdown]
-# ## 7. The security master, and the alias table
+# <a id="7-the-security-master-and-the-alias-table"></a>
 #
-# The table that holds those written-down facts is the security master. It carries one canonical
-# record per entity, the identifiers that point at it, and every name the entity has been known
-# by, each with the dates over which that name was current. Matching then becomes: try the
-# identifiers, then try the alias list, and only then fall back to scoring.
+# ## 7. 证券主数据表与别名表
 #
-# The dates matter as much as the names. "Facebook Inc." was the right name until October 2021
-# and the wrong one after, so an alias without a validity window will resolve a 2023 document
-# to a name that no longer existed, and will silently accept a document that predates a rename
-# as if it postdated it.
+# 保存这些已记录事实的表就是证券主数据表。每个实体在表中都有一条规范记录，记录指向该实体的标识符，以及该实体曾使用过的
+# 所有名称，并注明每个名称有效的日期范围。匹配顺序因此变为：先尝试标识符，再尝试别名列表，最后才回退到打分。
+#
+# 日期和名称同样重要。"Facebook Inc." 在 2021 年 10 月以前是正确名称，此后就不再正确。因此，没有有效期的别名会把一份
+# 2023 年的文件解析到一个早已不再使用的名称上；它也会悄无声息地接受更名前的文件，把它当作更名后发布的文件。
 
 
 # %%
 class SecurityMaster:
-    """One canonical record per entity, plus every name it has been filed under."""
+    """为每个实体保存一条规范记录，以及它曾用过的所有申报名称。"""
 
     def __init__(self) -> None:
         self._entities: list[dict] = []
@@ -686,7 +662,7 @@ class SecurityMaster:
         aliases: list[str] | None = None,
         parent_ticker: str | None = None,
     ) -> None:
-        """Register an entity and the names it is also known by."""
+        """登记一个实体及其别名。"""
         self._entities.append(
             {
                 "canonical_name": canonical_name,
@@ -707,7 +683,7 @@ class SecurityMaster:
         return pl.DataFrame(self._aliases)
 
     def resolve(self, query: str, cik: str | None = None) -> dict:
-        """Resolve a name or CIK to a ticker, reporting which stage answered."""
+        """将名称或 CIK 解析为股票代码，并报告由哪个阶段完成了解析。"""
         if cik is not None:
             hit = self.entities.filter(pl.col("cik") == cik)
             if len(hit):
@@ -731,9 +707,8 @@ class SecurityMaster:
 
 
 # %% [markdown]
-# The four entities below carry exactly the aliases that the two previous stages could not
-# reach: the former names, the subsidiary brands, and the tickers. Each one is a decision
-# somebody made and recorded, which is what makes it auditable and what makes it correct.
+# 下方四个实体恰好包含前两个阶段无法匹配的别名：旧名称、子公司品牌和股票代码。每个别名都是某人作出并记录的一项决定，
+# 这使该决定可审计，也构成其正确性的依据。
 
 # %%
 master = SecurityMaster()
@@ -764,33 +739,24 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# The two names that no amount of string or embedding similarity resolved - a former name and a
-# subsidiary brand - are answered by the alias stage at full confidence, and the name that no
-# entity in the master accounts for comes back unresolved rather than attached to its nearest
-# candidate. That is the whole argument for the alias table: it turns two of the three failure
-# modes from a scoring problem into a lookup, and it makes the third one visible.
+# 无论怎样比较字符串或嵌入相似度都无法解析的两个名称——一个旧名称和一个子公司品牌——通过别名阶段以完全置信度得到匹配；
+# 主数据表中没有对应实体的名称则保持未解析，而不会被接到最接近的候选项上。这就是使用别名表的全部理由：它把三种失败模式
+# 中的两种从打分问题变为查表，并让第三种失败清晰可见。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Match on an identifier wherever one exists, and choose the order deliberately. A CIK or an
-#    LEI names an entity permanently; a ticker names a listing at a point in time and is
-#    reassigned, so a pipeline that joins on tickers will eventually join two companies together.
-# 2. Normalize before scoring. Legal suffixes and punctuation are shared by every name in a
-#    reference list, so leaving them in raises every score toward every candidate and compresses
-#    the difference the score is supposed to measure.
-# 3. Pick the acceptance threshold from a measurement on labelled examples, and include examples
-#    that have no correct answer. Every scorer returns its nearest candidate for any input, so
-#    those are what measure whether the threshold sits high enough to decline a name the
-#    reference list does not contain.
-# 4. A fuzzy score compares spelling and an embedding compares meaning, so the embedding recovers
-#    abbreviations and paraphrases that the fuzzy scorer cannot reach. It does not recover
-#    renames or subsidiaries, and its scores on those cases sit among the scores of its outright
-#    errors, so no threshold separates them.
-# 5. A rename and a parent-subsidiary link are facts about corporate history rather than
-#    properties of a string. They are recorded in an alias table with validity dates, or they are
-#    wrong. Every stage above exists to reduce how much has to be recorded, not to replace the
-#    record.
-# 6. A wrong match is worse than no match. An unmatched row is a visible gap; a wrongly matched
-#    row joins one company's data to another's returns and every statistic computed from it is
-#    contaminated with nothing to indicate it.
+# ## 小结
+#
+# 1. 只要存在标识符，就按标识符匹配，并审慎选择匹配顺序。CIK 或 LEI 永久标识一个实体；股票代码只标识某一时点的上市标的，
+#    而且会被重新分配，因此按股票代码连接的流程迟早会把两家公司接在一起。
+# 2. 先规范化，再打分。参考列表中的每个名称都有相同的法定后缀和标点；保留它们会抬高名称与每个候选项之间的得分，并压缩
+#    得分原本要衡量的差异。
+# 3. 根据对带有标注的样本所做的测量来选择接受阈值，并纳入没有正确答案的样本。每个打分器都会为任意输入返回最近的候选项，
+#    因此只有这类样本能够衡量阈值是否足够高，能否拒绝参考列表中不存在的名称。
+# 4. 模糊得分比较拼写，嵌入比较含义。因此，嵌入能找回模糊匹配器无法匹配的缩写和释义表达。它无法解析更名或子公司关系；
+#    这些情形的得分与明显错误的得分混在一起，所以没有任何阈值能将它们区分开。
+# 5. 公司更名和母子公司关系是公司历史事实，而不是字符串的属性。必须将它们连同有效日期记录在别名表中，否则匹配结果就是
+#    错的。上述每个阶段都是为了减少需要记录的内容，而不是取代这些记录。
+# 6. 错误匹配比没有匹配更糟。未匹配的行是一个可见缺口；错误匹配的行会把一家公司的数据接到另一家公司的收益上，由此计算的
+#    每项统计量都会受到污染，却没有任何提示。

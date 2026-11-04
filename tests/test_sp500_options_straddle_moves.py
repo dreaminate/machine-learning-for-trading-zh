@@ -1,4 +1,4 @@
-"""Tests for contract-following straddle premium moves."""
+"""测试按合约跟踪的 straddle 权利金变动。"""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ EXPIRY = date(2020, 2, 21)
 
 
 def _legs(rows: list[dict]) -> pl.LazyFrame:
-    """One row per leg, session and contract, in the raw chain's column names."""
+    """沿用原始链表的列名，每条记录对应一个 leg、一个交易时段和一个合约。"""
     return pl.DataFrame(rows).lazy()
 
 
 def _contract(symbol: str, strike: float, prices: dict[date, float]) -> list[dict]:
-    """Two legs a session, each priced at half the straddle premium, one tick wide."""
+    """每个交易时段包含两条腿，每条腿的定价为 straddle 权利金的一半，价差宽度为一个 tick。"""
     return [
         {
             "symbol": symbol,
@@ -42,7 +42,7 @@ def _entries(*keys: tuple[str, float, date]) -> pl.DataFrame:
 
 
 def test_move_is_measured_within_one_contract() -> None:
-    """A second strike quoting different prices must not enter the first strike's move."""
+    """第二个 strike 的报价不同，不能影响第一个 strike 的变动幅度。"""
     prices = dict(zip(SESSIONS, [10.0, 11.0, 12.0, 13.0, 14.0], strict=True))
     decoy = dict(zip(SESSIONS, [99.0, 1.0, 99.0, 1.0, 99.0], strict=True))
     moves = straddle_premium_moves(
@@ -54,9 +54,9 @@ def test_move_is_measured_within_one_contract() -> None:
 
 
 def test_a_gap_yields_no_move_rather_than_a_mistimed_one() -> None:
-    """Skipping a session must null the horizon, not silently shorten it."""
+    """跳过一个交易时段后，目标 horizon 应为空，不能静默缩短。"""
     quoted = {SESSIONS[0]: 10.0, SESSIONS[1]: 11.0, SESSIONS[3]: 20.0, SESSIONS[4]: 21.0}
-    # A second symbol keeps SESSIONS[2] in the chains, so the offset still counts it.
+    # 第二个 symbol 使 SESSIONS[2] 仍保留在链表中，因此偏移量仍会将它计入。
     other = _contract("CCC", 50.0, dict(zip(SESSIONS, [5.0] * 5, strict=True)))
     moves = straddle_premium_moves(
         _legs(_contract("BBB", 100.0, quoted) + other),
@@ -67,7 +67,7 @@ def test_a_gap_yields_no_move_rather_than_a_mistimed_one() -> None:
 
 
 def test_only_the_supplied_entries_are_followed() -> None:
-    """A contract's whole life is read, but only selected entries come back."""
+    """读取合约的完整生命周期，但只返回选中的 entry。"""
     prices = dict(zip(SESSIONS, [10.0, 11.0, 12.0, 13.0, 14.0], strict=True))
     moves = straddle_premium_moves(
         _legs(_contract("AAA", 100.0, prices)),
@@ -79,7 +79,7 @@ def test_only_the_supplied_entries_are_followed() -> None:
 
 
 def test_an_unpaired_leg_is_dropped() -> None:
-    """A session quoting only the call is not a straddle."""
+    """某个交易时段只有 call 报价时，不构成 straddle。"""
     prices = dict(zip(SESSIONS, [10.0, 11.0, 12.0, 13.0, 14.0], strict=True))
     rows = [leg for leg in _contract("AAA", 100.0, prices) if leg["timestamp"] != SESSIONS[1]]
     rows.append(
@@ -98,5 +98,5 @@ def test_an_unpaired_leg_is_dropped() -> None:
         _entries(("AAA", 100.0, SESSIONS[0]), ("AAA", 100.0, SESSIONS[1])),
         horizons=[1],
     )
-    assert moves["timestamp"].to_list() == [SESSIONS[0]]  # the unpaired session is not an entry
-    assert moves["h1"].item() is None  # and SESSIONS[1] is not a destination either
+    assert moves["timestamp"].to_list() == [SESSIONS[0]]  # 未配对的交易时段不属于 entry
+    assert moves["h1"].item() is None  # SESSIONS[1] 也不是目标交易时段

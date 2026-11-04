@@ -1,50 +1,39 @@
-"""Daily mark-to-market backtest for the hold-to-expiry short-straddle strategy.
+"""对持有至到期的卖出跨式组合策略执行每日按市值计价回测。
 
-The production backtest path for ``ret_to_expiry`` in sp500_options. The
-``backtest_runner.run_backtest`` dispatcher routes seven case studies through
-``_run_engine`` (the ml4t-backtest ``Engine`` path), one through ``_run_vectorized``
-(``us_firm_characteristics``, weights × y_true on rebalance dates), and this
-single specialization through ``_run_htm_daily_mtm``. Neither generic path can
-express an overlapping-cohort book with daily delta hedging: ``_run_vectorized``
-has one P&L per rebalance date per symbol, and ``_run_engine`` has no notion
-of an option-chain instrument with a fixed expiry and pre-computed delta path.
+这是 sp500_options 中 ``ret_to_expiry`` 的正式回测路径。``backtest_runner.run_backtest``
+分派器将七个案例研究路由到 ``_run_engine``（ml4t-backtest 的 ``Engine`` 路径），一个路由到
+``_run_vectorized``（``us_firm_characteristics``，在再平衡日期上计算 weights × y_true），
+本模块的唯一专用实现则路由到 ``_run_htm_daily_mtm``。两个通用路径都无法表达带每日 delta
+对冲的重叠批次组合：``_run_vectorized`` 对每个标的在每个再平衡日期仅有一个 P&L，
+而 ``_run_engine`` 不具备固定到期日、且预先计算好 delta 路径的期权链工具概念。
 
-Strategy as declared in ``config/setup.yaml``:
+``config/setup.yaml`` 中声明的策略：
 
-- At the final available session of each Friday week, rank S&P 500 constituents
-  by ``y_score`` (from the model trained on ``ret_to_expiry``) and pick the
-  top-K = 20.
-- For each of the 20, sell one ATM straddle (~30-day DTE, strike ≈ spot).
-- Every subsequent trading day until expiry, delta-hedge using the underlying
-  stock: if the straddle's |net delta| exceeds ``delta_threshold``, trade shares
-  to push net delta back toward zero.
-- Let the straddle cash-settle at expiry (no market exit → no exit bid-ask).
-  A contract whose quote history ends before its expiration date never reaches
-  that settlement and is bought back at its last quoted ask instead.
-- Transaction costs applied: entry option bid-ask on both legs, per-contract
-  option commission on both legs, per-hedge spread and per-share commission on
-  every hedge rebalance, and an exit option bid-ask plus commission on the
-  contracts that are bought back rather than settled.
+- 在每个周五周的最后一个可用交易时段，按 ``y_score``（由 ``ret_to_expiry`` 训练的模型给出）
+  对标普 500 成分股排序，并选取 top-K = 20。
+- 对这 20 个标的分别卖出一个 ATM 跨式组合（约 30 天 DTE，行权价 ≈ 现货价格）。
+- 此后每个交易日直到到期，都使用标的股票进行 delta 对冲：若跨式组合的 |net delta| 超过
+  ``delta_threshold``，则交易股票份额，将 net delta 推回至零附近。
+- 让跨式组合在到期时以现金结算（不在市场中退出 → 无退出侧买卖价差）。若某合约的报价历史
+  在到期日之前结束，它就无法到达该结算环节，而会按最后一次报价的卖价买回。
+- 所计交易成本包括：两条期权腿的入场买卖价差、两条期权腿按合约收取的佣金、每次对冲再平衡时的
+  对冲价差和每股佣金，以及对买回而非结算的合约收取的退出期权买卖价差和佣金。
 
-Capital model: the entry cadence is weekly Friday but each cohort holds ~30 days,
-so at steady state 5 cohorts are open simultaneously. Each cohort is sized at
-``1/n_roll`` of capital so the book is fully invested.
+资本模型：入场频率为每周五一次，但每个批次持有约 30 天，因此稳定状态下同时有 5 个批次处于开放状态。
+每个批次按 ``1/n_roll`` 的资本比例配置，使整个组合保持满仓。
 
-Inputs:
-- ``labels/contract_returns.parquet`` - one row per (feature_date, symbol, strike,
-  expiration) with entry call/put mid, bid, ask and expiration date.
-- Raw daily option chain at ``data/equities/market/sp500/options_straddles_raw/year=YYYY.parquet``
-  for tracking same-contract quotes, deltas, underlying prices, and settlement
-  inputs through expiration. This is the reader-distributed slim dataset, a
-  lifecycle-preserving superset of every contract
-  the ATM-band candidate filter (DTE 25-35, |delta| 0.35-0.65, converged IV,
-  bid >= 0.01, relative spread <= 0.30) ever picks, with every daily observation
-  from first listing through expiration. Backtest results are byte-identical
-  to a run against the full unsliced AlgoSeek delivery.
+输入：
+- ``labels/contract_returns.parquet``：每个 (feature_date, symbol, strike,
+  expiration) 对应一行，包含入场时的 call/put 中间价、买价、卖价和到期日。
+- 原始每日期权链位于 ``data/equities/market/sp500/options_straddles_raw/year=YYYY.parquet``，
+  用于跟踪至到期的同一合约报价、delta、标的价格和结算输入。这是随读者版分发的精简数据集，
+  是保留生命周期的超集，包含 ATM 区间候选筛选器
+  （DTE 25-35、|delta| 0.35-0.65、IV 已收敛、bid >= 0.01、相对价差 <= 0.30）选中的所有合约，
+  并保留每份合约从首次挂牌到到期的每个每日观测值。回测结果与使用完整、未切片的 AlgoSeek
+  交付数据运行所得结果逐字节一致。
 
-Outputs: a daily portfolio-return Series and a metrics dict, returned to
-``backtest_runner`` which handles registry writes identically to any other
-backtest.
+输出：每日组合收益 Series 和指标 dict，返回给 ``backtest_runner``；它以与其他回测完全相同的方式
+处理注册表写入。
 """
 
 from __future__ import annotations
@@ -61,31 +50,28 @@ import polars as pl
 
 CASE_STUDY_ID = "sp500_options"
 TOP_K_DEFAULT = 20
-N_ROLL_DEFAULT = 5  # 5 concurrent cohorts (weekly entry × ~30-day DTE)
-DELTA_THRESHOLD_DEFAULT = 0.10  # setup.yaml hedging_protocol.delta_threshold
+N_ROLL_DEFAULT = 5  # 5 个并行批次（每周入场 × 约 30 天 DTE）
+DELTA_THRESHOLD_DEFAULT = 0.10  # setup.yaml 中的 hedging_protocol.delta_threshold
 
-# Cost defaults from setup.yaml.costs. Per-leg entry spread uses the actual
-# bid-ask from contract_returns; these are fallback values only. A forthcoming
-# broker-selector API will let readers opt into a specific broker plan when
-# they want a realistic per-trade floor; not enforced as a default here.
-HEDGE_SPREAD_BPS_DEFAULT = 0.5  # 0.5 bps of hedge-trade notional
-EQUITY_COMMISSION_PER_SHARE_DEFAULT = 0.0035  # USD / share, IBKR Pro Tiered top
-OPTION_COMMISSION_PER_CONTRACT_DEFAULT = 1.00  # USD / contract incl. exchange/clearing/regulatory
+# 成本默认值来自 setup.yaml.costs。每条期权腿的入场价差使用 contract_returns 中的实际买卖价；
+# 这里只提供备用值。未来的经纪商选择 API 将允许读者在需要真实的单笔交易成本下限时，选择具体经纪商方案；
+# 此处不会将该方案作为默认值强制启用。
+HEDGE_SPREAD_BPS_DEFAULT = 0.5  # 对冲交易名义金额的 0.5 bps
+EQUITY_COMMISSION_PER_SHARE_DEFAULT = 0.0035  # 美元/股，IBKR Pro Tiered 最高档
+OPTION_COMMISSION_PER_CONTRACT_DEFAULT = 1.00  # 美元/合约，含交易所、清算和监管费用
 OPTION_CONTRACT_MULTIPLIER_DEFAULT = 100
 
 
-#: How far a borrowed expiration close may sit from the underlying at a contract's own last
-#: marked session before the two are taken to be different quoting regimes. A split moves the
-#: underlying by the split ratio while the listed strike does not follow, so two-for-one lands at
-#: 0.50 and four-for-one at 0.25 - well outside this - while an ordinary move over the fortnight
-#: these gaps typically run stays well inside it. The band is deliberately wide: its job is to
-#: separate a corporate action from a market move, not to bound a market move.
+#: 借用的到期收盘价与合约自身最后一次计价时段的标的价格相差多远时，才将两者视为属于不同报价机制。
+#: 拆股会按拆股比例改变标的价格，而挂牌行权价不会随之调整，因此一拆二会得到 0.50，一拆四会得到 0.25——
+#: 都远在此范围之外；这些缺口通常跨越两周，其间普通市场变动则会远在范围之内。此区间有意设得较宽：
+#: 用途是区分公司行动和市场变动，而不是为市场变动设定上限。
 SPLIT_GUARD_LOW: float = 0.7
 SPLIT_GUARD_HIGH: float = 1.4
 
 
 def option_accounting_parameters(signal: dict[str, Any]) -> dict[str, Any]:
-    """Resolve every identity-bearing input used by the specialized option engine."""
+    """解析专用期权引擎中所有会影响身份标识的输入。"""
     import yaml
 
     from utils.paths import get_case_study_dir
@@ -108,12 +94,10 @@ def option_accounting_parameters(signal: dict[str, Any]) -> dict[str, Any]:
     if delta_threshold < 0:
         raise ValueError("delta_threshold cannot be negative")
     return {
-        # 2, not 1. A settlement whose borrowed expiration close belongs to a different quoting
-        # regime now falls to the liquidation path instead of settling the listed strike against
-        # a restated underlying, and that changes booked returns. Under version 1 the change was
-        # invisible to the identity: a run completed before the guard hashed the same and was
-        # served from the registry, so the corrected engine returned the pre-fix numbers. The
-        # band is part of the identity for the same reason - moving it moves the results.
+        # 版本 2，而非 1。若借用的到期收盘价属于不同报价机制，现在会走清算路径，而不是用修订后的标的价格
+        # 按挂牌行权价结算；这会改变入账收益。在版本 1 中，该变化不会反映在身份标识中：保护条件加入前完成的
+        # 运行会得到相同哈希并从注册表返回，因此修正后的引擎仍返回修正前的数值。出于同一原因，阈值区间也
+        # 纳入身份标识——移动区间就会改变结果。
         "schema_version": 2,
         "settlement_regime_guard": "borrowed_expiration_close_within_split_guard_band",
         "settlement_regime_guard_low": SPLIT_GUARD_LOW,
@@ -130,10 +114,9 @@ def option_accounting_parameters(signal: dict[str, Any]) -> dict[str, Any]:
         "exit_at_max_days": exit_at_max_days,
         "entry_quote": "bid_for_short_call_and_put",
         "daily_mark": "paired_midpoint",
-        # Two behaviours, so two names. A position held to expiry settles in cash at intrinsic;
-        # one whose contract a corporate action removes from the chain is bought back against
-        # the last mark the chain carried. Declaring only the first would put two behaviours
-        # under one identity, which is what makes a backtest hash stop meaning anything.
+        # 两种行为，因此使用两个名称。持有至到期的头寸按内在价值现金结算；若公司行动导致合约从报价链中移除，
+        # 则按链上最后一次记录的标记价格买回。若只声明第一种行为，就会把两种行为放在同一身份标识下，
+        # 使回测哈希失去含义。
         "settlement": (
             "cash_intrinsic_at_expiration"
             if exit_at_max_days is None
@@ -145,7 +128,7 @@ def option_accounting_parameters(signal: dict[str, Any]) -> dict[str, Any]:
 
 
 def option_data_paths() -> tuple[Path, Path]:
-    """Resolve the canonical option artifact and raw lifecycle roots."""
+    """解析规范期权制品和原始生命周期数据根目录。"""
     from utils import ML4T_DATA_PATH
     from utils.paths import get_case_study_dir
 
@@ -174,7 +157,7 @@ def _digest_file(path: Path) -> str:
 
 
 def option_contract_source_identity(labels_dir: Path) -> str:
-    """Return the exact contract-selection artifact identity."""
+    """返回准确的合约选择制品身份标识。"""
     contract_returns = labels_dir / "contract_returns.parquet"
     if not contract_returns.is_file():
         raise FileNotFoundError(f"option contract artifact is missing: {contract_returns}")
@@ -182,7 +165,7 @@ def option_contract_source_identity(labels_dir: Path) -> str:
 
 
 def option_source_identity(labels_dir: Path, raw_options_dir: Path) -> dict[str, Any]:
-    """Bind the specialized engine to exact contract and lifecycle files."""
+    """将专用引擎绑定到准确的合约文件和生命周期文件。"""
     raw_files = sorted(raw_options_dir.glob("year=*.parquet"))
     if not raw_files:
         raise FileNotFoundError(f"raw option lifecycle directory is empty: {raw_options_dir}")
@@ -193,7 +176,7 @@ def option_source_identity(labels_dir: Path, raw_options_dir: Path) -> dict[str,
 
 
 def raw_lifecycle_identity(raw_options_dir: Path) -> str:
-    """Digest the raw lifecycle files exactly as a backtest identity records them."""
+    """按回测身份记录方式，为原始生命周期文件生成摘要。"""
     from case_studies.utils.registry import canonical_json, compute_hash
 
     raw_files = sorted(raw_options_dir.glob("year=*.parquet"))
@@ -206,22 +189,18 @@ _PRIMED_LIFECYCLE: dict[str, pl.DataFrame] = {}
 
 
 def prime_option_lifecycle(cohorts: pl.DataFrame, raw_options_dir: Path) -> str:
-    """Load the lifecycle once for a run of many requests, keyed by the files it was read from.
+    """为一次包含多个请求的运行加载一次生命周期数据，并以读取它的文件为键。
 
-    A run that backtests hundreds of variants over one decision set should read the option
-    chain once. The obvious way to arrange that is to load the frame and hand it to each
-    request, and it is the wrong way: the request then has to trust a frame it did not
-    produce. No check inside the request closes that. Comparing the frame against a source
-    dictionary the same caller supplies checks the label on the box. Comparing it against the
-    decision catches an unrelated frame but not a stale one, whose entry quotes are unchanged
-    and whose later quotes, deltas and settlement rows are not. The frame's own digest cannot
-    go into the identity either, because the identity is fixed when the request is planned,
-    before any frame exists.
+    若一次运行要针对同一决策集回测数百种变体，就应只读取一次期权链。显而易见的做法是先加载数据帧，
+    再将它传给每个请求，但这并不可取：请求必须信任一个自己没有生成的数据帧。请求内部没有任何检查
+    能弥补这一点。将数据帧与同一调用方提供的源字典比较，只是在核对盒子上的标签。与决策进行比较，
+    能发现不相关的数据帧，却发现不了过期的数据帧；过期帧的入场报价不变，但后续报价、delta 和
+    结算行已经变化。数据帧自身的摘要也不能纳入身份标识，因为请求规划时就已固定身份标识，
+    而此时数据帧尚不存在。
 
-    So no frame is handed over. The loader reads the raw files, digests exactly those files,
-    and stores what it built under that digest. A request looks up its own declared digest and
-    gets either the frame those files produce or nothing at all, and nothing a caller passes
-    can make it get anything else.
+    因此，不传递数据帧。加载器读取原始文件，只对这些文件生成摘要，并将据此构造的数据存放在该摘要下。
+    请求查找自己声明的摘要，只能获得这些文件对应的数据帧，或什么都得不到；调用方传入任何内容，
+    都不能让它得到其他数据。
     """
     key = raw_lifecycle_identity(raw_options_dir)
     frame = _load_option_lifecycle(cohorts, raw_options_dir)
@@ -233,62 +212,49 @@ def prime_option_lifecycle(cohorts: pl.DataFrame, raw_options_dir: Path) -> str:
 
 
 def primed_option_lifecycle(identity: str | None) -> pl.DataFrame | None:
-    """Return the primed lifecycle for these exact raw files, or None to load canonically."""
+    """返回这些确切原始文件的预加载生命周期数据；若未预加载则返回 None，由规范加载器读取。"""
     if identity is None:
         return None
     return _PRIMED_LIFECYCLE.get(identity)
 
 
 def _quote_is_ordered() -> pl.Expr:
-    """An ask at or above its bid, everywhere the quote is used to mark the straddle.
+    """在所有用于跨式组合计价的报价中，卖价都必须大于或等于买价。
 
-    The expiration session is exempt. The straddle settles there in cash at the intrinsic
-    value of its legs, computed from the underlying and the strike, and
-    :func:`_load_option_lifecycle` overwrites both mids with that value - so the vendor's
-    end-of-session bid and ask on that date are read by nothing. Requiring them to be
-    ordered rejects a decision over a quote that cannot reach a single accounted number.
+    到期交易时段例外。跨式组合会在该时段按其两条腿的内在价值现金结算，内在价值根据标的价格和行权价计算；
+    :func:`_load_option_lifecycle` 会将两条腿的中间价都覆盖为该数值，因此不会读取供应商当日收盘时的买价和卖价。
+    若要求这些买卖报价也保持有序，就会因一个不影响任何核算数值的报价而拒绝该决策。
 
-    This is the same exemption ``_defective_lifecycle_contracts`` already makes when it
-    counts half-quoted sessions, and it is drawn for the same reason. It was missing here,
-    so COST 295 expiring 2020-01-03 - whose call closed its last session bid 0.02 / ask 0.01,
-    a crossed quote in one of 20.5 million rows - failed the paired-session count and halted
-    the whole backtest at "1 of 1711 selected option decisions have no complete paired
-    lifecycle". Every session whose prices the accounting does read is still checked.
+    ``_defective_lifecycle_contracts`` 在统计仅有一条腿报价的时段时也采用相同例外，原因相同。此处原先
+    漏掉了该例外，因此 COST 295（到期日为 2020-01-03；其看涨期权最后一个时段收盘时买价为 0.02、卖价为 0.01）
+    这一交叉报价出现在 2050 万行中的一行，导致配对时段计数未通过，并使整个回测在以下错误处中止：
+    "1 of 1711 selected option decisions have no complete paired lifecycle"。核算实际读取价格的每个时段仍会接受检查。
     """
     return (pl.col("ask") >= pl.col("bid")) | (pl.col("date") == pl.col("expiration"))
 
 
 def _price_end_of_session_quotes(chain: pl.DataFrame) -> pl.DataFrame:
-    """Read a null bid beside a quoted ask as a bid of zero.
+    """当卖价有报价而买价为空时，将买价视为零。
 
-    The chain carries AlgoSeek's end-of-session quote: ``LastBidPrice``, ``LastAskPrice`` and
-    ``LastMidPrice``. A null bid beside a positive ask is not a missing observation. It is a
-    session that ended with an offer and no bid, which is what happens to an option nobody will
-    pay for, and the vendor writes no mid because it has no two-sided quote to take the midpoint
-    of. There are 9,140 such rows in the 20.5 million the validation window holds, and they
-    cluster in the last sessions before expiry.
+    报价链包含 AlgoSeek 的收盘报价：``LastBidPrice``、``LastAskPrice`` 和 ``LastMidPrice``。卖价为正而买价为空，
+    并非缺少观测值，而是该交易时段结束时有卖盘、没有买盘；这会发生在没有人愿意支付的期权上。由于没有双边报价
+    可计算中间价，供应商不会填写中间价。验证窗口的 2050 万行中有 9,140 行属于这种情况，且集中在到期前的最后几
+    个交易时段。
 
-    Reading them as missing is not a neutral simplification for this strategy. A leg of a short
-    straddle loses its bid exactly when the underlying has moved far enough from the strike to
-    leave it worthless, which is the same move that makes the other leg expensive. A screen that
-    discards those sessions discards the decisions that lost money, and every performance number
-    computed afterwards would be measured on the survivors.
+    将它们视为缺失值，并非对本策略无影响的简化。卖出跨式组合的一条腿恰好会在标的价格相对行权价移动到足以使其
+    一文不值时失去买价；同一变动会让另一条腿变得昂贵。筛掉这些时段，就会剔除亏损决策，之后计算的每项表现数字
+    都只基于幸存样本。
 
-    The bid is therefore zero and the mid is half the ask, which is the same midpoint convention
-    applied to the interval the quote actually spans.
+    因此，买价设为零，中间价设为卖价的一半；这与对报价实际覆盖区间采用的中点惯例一致。
 
-    A leg the vendor did not quote at all is left alone. It is tempting to call it worthless
-    when it is out of the money, but nothing here establishes that: the chain writes a delta of
-    exactly 0.0 on every one of the 1,705 fully unquoted rows in the window, including ones that
-    are not remotely worthless, so the delta is a filler rather than a measurement and cannot
-    carry the argument. An unquoted leg makes its session one the position cannot be marked at,
-    which :func:`_load_option_lifecycle` handles by not remarking the position that day, rather
-    than by inventing a price for it. Where no quote ever returns, it books the exit on the
-    first unquoted session against the mark the previous one carried.
+    供应商完全没有报价的期权腿保持原样。它价外时，很容易把它称为一文不值，但这里没有证据支持这一判断：窗口内
+    1,705 行完全没有报价的记录中，链对每一行都填写了恰好 0.0 的 delta，其中也包括明显并非一文不值的记录。因此，
+    delta 是填充值而非测量值，不能作为论据。某条腿没有报价时，该时段就无法为头寸计价；:func:`_load_option_lifecycle`
+    会在当天不重新计价，而不是为它编造价格。如果之后始终没有报价，则在首次无报价时段按照前一时段沿用的标记价格
+    记账平仓。
 
-    ``_source_quoted`` records what the vendor wrote, before this rule rewrites it. Whether a
-    session can be marked at all is a fact about the source, and reading it back off the priced
-    frame would make it a fact about this function instead.
+    ``_source_quoted`` 记录供应商原始写入的内容，之后才由此规则改写。某个时段能否计价是源数据本身的事实；若从已
+    定价的数据帧中读取这一信息，就会使它变成此函数处理结果的事实。
     """
     unquoted = pl.col("bid").is_null() & pl.col("ask").is_null() & pl.col("mid_price").is_null()
     return chain.with_columns(
@@ -308,19 +274,14 @@ def _defective_lifecycle_contracts(
     contract_returns: pl.DataFrame,
     raw_options_dir: Path,
 ) -> pl.DataFrame:
-    """Return the entry contracts whose paired lifecycle the chain contradicts itself about.
+    """返回其配对生命周期与报价链自身记录相矛盾的入场合约。
 
-    Reads quotes from entry through expiration, so every input date is later than the decision
-    it belongs to. Apply it to a selection to check the data the engine is about to account
-    with; applying it to the candidate universe would decide the decision-time universe from
-    data that does not exist yet.
+    此函数读取从入场到到期的报价，因此每个输入日期都晚于它所属的决策日期。应将它用于已选样本，检查引擎即将
+    用于核算的数据；若将它应用于候选总体，就会使用当时尚不存在的数据来决定决策时的股票池。
 
-    It reports a defect and never a shortfall. A contract the vendor stops quoting is not a
-    defect and must not remove anything from a selection: doing so would condition the realized
-    portfolio on a corporate action nobody knew about at entry, throw away the P&L the position
-    earned before it, and hand the missing weight to the names that happened to survive.
-    :func:`_load_option_lifecycle` books a liquidation on the first unquoted session instead,
-    against the previous session's mark.
+    它只报告数据缺陷，不报告样本不足。供应商停止报价的合约不属于缺陷，不能因此从选择中删除：否则就会让实际
+    组合取决于入场时无人知晓的公司行动，丢弃该头寸此前获得的损益，并把缺失权重分给恰好存续下来的标的。
+    :func:`_load_option_lifecycle` 会改为在首次无报价时段，按照前一时段的标记价格记账清算。
     """
     if contract_returns.is_empty():
         return contract_returns
@@ -411,12 +372,10 @@ def _defective_lifecycle_contracts(
     )
 
     contract_join = ["symbol", "strike", "expiration"]
-    # How many of a session's two legs the vendor quoted. A session it quoted neither leg on is
-    # one the position cannot be marked at, whether the legs are absent from the chain or
-    # present with every price null. A session it quoted one leg on is a chain that holds the
-    # contract and lost a leg, which is a defect. The distinction is drawn on what the source
-    # carried, not on what survives validation, so that the pricing rules above cannot turn a
-    # session nobody quoted into a session that looks half quoted.
+    # 供应商在一个时段为两条腿中的几条提供了报价。若两条腿都未报价，无论是链中没有这两条腿，还是两条腿的
+    # 所有价格都为空，该时段都无法为头寸计价。若只有一条腿有报价，说明报价链仍保留该合约，但缺失了一条腿，
+    # 这属于缺陷。这个区分依据源数据中记录的内容，而非通过验证后保留下来的内容，这样上面的定价规则就不会把
+    # 一个无人报价的时段变成看似只有一条腿有报价的时段。
     quoted_legs = (
         bounds.select("_candidate_id", "entry_date", *contract_join)
         .join(
@@ -432,11 +391,9 @@ def _defective_lifecycle_contracts(
         )
         .group_by("_candidate_id")
         .agg(
-            # The expiration session is left out of the one-leg count. The straddle settles
-            # there in cash at the intrinsic value of its legs, computed from the underlying and
-            # the strike, and the quoted mids are discarded rather than used - so a leg the
-            # chain stops carrying on that session is the worthless one, and its absence says
-            # nothing about whether the contract is intact.
+            # 到期时段不计入单腿报价次数。跨式组合会在该时段按两条腿的内在价值进行现金结算，内在价值由标的价格和
+            # 行权价计算；报价中间价会被丢弃而不会使用。因此，若报价链在该时段停止记录某条腿，该腿就是一文不值的
+            # 那条腿；缺少这条报价并不能说明合约是否仍然有效。
             ((pl.col("_legs_on_date") == 1) & (pl.col("date") < pl.col("expiration")))
             .sum()
             .alias("_one_leg_dates"),
@@ -471,21 +428,16 @@ def _defective_lifecycle_contracts(
         .join(observed_pairs, on="_candidate_id", how="left")
         .filter(pl.col("_expected_dates").is_not_null() & (pl.col("_expected_dates") > 0))
     )
-    # Every session the vendor quoted both legs on must yield a valid pair. A session where
-    # both legs are quoted but the pair fails validation - a nonfinite price, an ask below its
-    # bid, the two legs disagreeing on the underlying - is a defect in the data and raises. So
-    # is a session where the chain carries a row for one leg and no row at all for the other:
-    # that is a chain that still holds the contract and lost a leg.
+    # 供应商对两条腿都有报价的每个时段，都必须得到有效配对。若两条腿都有报价但配对未通过验证——价格不是有限值、
+    # 卖价低于买价、两条腿对应的标的价格不同——这属于数据缺陷并会引发异常。若报价链为其中一条腿保留了行，
+    # 而另一条腿完全没有行，也同样如此：这说明链中仍保留该合约，但缺失了一条腿。
     #
-    # A leg whose row is PRESENT with no bid and no ask is a different thing, and not a defect.
-    # It is a leg nobody would trade that session, which is what happens to the far side of a
-    # straddle once the underlying has moved away from the strike - KEYS 67.5 expiring
-    # 2019-02-15 held a call at 9.45 and a put with a null bid, a null ask and a delta of zero
-    # for one session, and quoted that put at 0.05 on the sessions either side. Marking the
-    # straddle needs both legs, so such a session is one the position cannot be marked at, the
-    # same as a session the chain quoted neither leg on. Neither rejects anything:
-    # `_load_option_lifecycle` leaves the position unmarked where quotes resume, and liquidates
-    # it on that session where the name has left the chain for good.
+    # 若某条腿的行确实存在，但买价和卖价都没有，则属于另一种情况，并非缺陷。
+    # 这是某个时段没有人愿意交易的腿：标的离执行价较远后，跨式组合另一侧会出现这种情况。示例：KEYS 67.5、到期日
+    # 2019-02-15 的合约有一时段 call 报价为 9.45，而 put 的买价、卖价均为空，delta 为零；在前后两个时段，
+    # 该 put 都有 0.05 的报价。跨式组合需要两条腿才能计价，因此该时段无法为头寸计价，与报价链两条腿都没有报价的
+    # 时段相同。这两种情况都不会触发拒绝：
+    # 若报价之后恢复，`_load_option_lifecycle` 会在该无报价时段不为头寸重新计价；若标的永久离开报价链，则在该时段清算头寸。
     defective = (
         (pl.col("_one_leg_dates").fill_null(0) > 0)
         | (pl.col("_observed_dates").fill_null(0) != pl.col("_fully_quoted_dates").fill_null(0))
@@ -512,21 +464,16 @@ def _select_cohorts(
     percentile: float = 90.0,
     raw_options_dir: Path | None = None,
 ) -> pl.DataFrame:
-    """For each weekly decision date, select symbols by the entry method and
-    attach strike, expiration, entry quotes, and within-cohort weight.
+    """在每个每周决策日按入场方式选择标的，并附上行权价、到期日、入场报价和批次内权重。
 
-    Supported methods mirror the vectorized signal dispatcher
-    (``case_studies.utils.signals.build_target_weights_from_config``):
+    支持的方法与向量化信号分派器（``case_studies.utils.signals.build_target_weights_from_config``）一致：
 
-    - ``equal_weight_top_k``: top-K by y_score, equal weight within cohort.
-    - ``score_weighted_top_k``: top-K by y_score, positive-score-proportional
-      weight within cohort (negative scores clipped to 0; all-non-positive
-      falls back to equal weight).
-    - ``cross_sectional_percentile``: keep names above the p-th percentile of
-      y_score per date, equal weight within cohort.
+    - ``equal_weight_top_k``：按 y_score 选取 top-K，批次内等权。
+    - ``score_weighted_top_k``：按 y_score 选取 top-K，批次内按正分数比例分配权重（负分数截为 0；若全为非正数，
+      则退回等权）。
+    - ``cross_sectional_percentile``：逐日保留 y_score 高于第 p 个百分位数的标的，批次内等权。
 
-    Returns one row per (cohort, symbol) with a ``weight`` column summing to
-    1.0 per ``timestamp`` (cohort).
+    返回的每个 (cohort, symbol) 对应一行，其中 ``weight`` 列在每个 ``timestamp``（批次）内合计为 1.0。
     """
     from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
@@ -553,11 +500,9 @@ def _select_cohorts(
     )
     if cr.n_unique(["timestamp", "symbol"]) != cr.height:
         raise ValueError("contract-return rows are not unique by decision timestamp and symbol")
-    # What the decision date knows: the chain names a contract for this symbol. `entry_date` is
-    # the session after the decision and the entry quotes are read on it, so a missing quote
-    # cannot be allowed to decide what was rankable - it would drop the higher-scored name and
-    # hand its place to the runner-up with nothing said. Those columns are checked on the
-    # selection instead, below.
+    # 决策日已知的信息：链中会为该标的列出一个合约。`entry_date` 是决策日之后的交易时段，入场报价在该时段读取，
+    # 因此不能让缺失报价决定哪些标的可参与排序——否则会剔除得分较高的标的，并在没有任何说明的情况下将名额
+    # 转给次高者。下面改为在选中的样本上检查这些列。
     decision_time_keys = ("strike", "expiration")
     entry_values = (
         "entry_date",
@@ -601,8 +546,7 @@ def _select_cohorts(
             f"equal_weight_top_k, score_weighted_top_k, cross_sectional_percentile."
         )
 
-    # `pred` was already restricted to symbols `cr` carries a contract for, and `cr` holds one
-    # row per (timestamp, symbol), so this join keeps every ranked row.
+    # `pred` 已限制为 `cr` 中有合约的标的；`cr` 对每个 (timestamp, symbol) 只有一行，因此此连接会保留每个排序行。
     cohorts = ranked.join(cr, on=["timestamp", "symbol"], how="inner")
     incomplete = cohorts.filter(
         pl.any_horizontal([pl.col(column).is_null() for column in entry_values])
@@ -614,10 +558,8 @@ def _select_cohorts(
             f"(first: {incomplete.select('timestamp', 'symbol').head(5).to_dicts()})"
         )
     if raw_options_dir is not None:
-        # Completeness is checked on what was selected, never on what could be selected. The
-        # screen reads quotes from entry through expiration, so applying it to the candidate
-        # universe would let a data gap that opens after the decision date decide what the model
-        # was allowed to rank on that date.
+    # 完整性只在已选样本上检查，不在可选总体上检查。筛选会读取从入场到到期的报价；若将其应用于候选总体，
+    # 决策日之后才出现的数据缺口就会决定模型当日可以对哪些标的排序。
         defective = _defective_lifecycle_contracts(
             cohorts.rename({"timestamp": "feature_date"}), raw_options_dir
         )
@@ -647,7 +589,7 @@ def _load_option_lifecycle(
     cohorts: pl.DataFrame,
     raw_options_dir: Path,
 ) -> pl.DataFrame:
-    """Load paired option quotes, deltas, and explicit cash settlement through expiry."""
+    """加载配对期权报价、delta，以及直至到期的明确现金结算数据。"""
     contracts = cohorts.select(["symbol", "strike", "expiration"]).unique()
     entry_min = cohorts["entry_date"].min()
     exp_max = cohorts["expiration"].max()
@@ -689,11 +631,9 @@ def _load_option_lifecycle(
             .unique()
             .collect()
         )
-        # The underlying close per (date, symbol), read across every contract on the name
-        # rather than only the selected ones. A liquidation session is by definition one where
-        # the selected contract carries no quote, so its own rows cannot supply the stock price
-        # the retained hedge is unwound at - but any other contract on the same underlying
-        # still can, and the chain writes the same underlying_price on all of them.
+    # 按 (date, symbol) 读取标的收盘价，遍历该标的的所有合约，而不只读取已选合约。清算时段按定义就是所选合约
+    # 没有报价的时段，因此无法从该合约的行中取得平掉保留对冲头寸所需的股票价格；但同一标的的其他合约仍可能有
+    # 该价格，而且报价链会为这些合约写入相同的 underlying_price。
         underlyings.append(
             raw.select(["date", "symbol", "underlying_price"])
             .filter(pl.col("symbol").is_in(symbols))
@@ -710,16 +650,12 @@ def _load_option_lifecycle(
     key_columns = ["date", "symbol", "strike", "expiration", "call_put"]
     if raw_lookup.n_unique(key_columns) != raw_lookup.height:
         raise ValueError("raw option lifecycle contains duplicate contract-leg dates")
-    # Validate the rows the vendor actually quoted, and only those.
+    # 只验证供应商实际提供报价的行。
     #
-    # `_price_end_of_session_quotes` leaves a fully unquoted leg null on purpose: its bid, ask
-    # and mid are all absent because the chain carried no quote, not because a quote went
-    # missing. Checking those rows for nulls therefore rejects the very representation the rest
-    # of this function is built to handle - an unmarked session, or the trigger for a
-    # liquidation - and it rejects it before any of that logic runs. The chain carries 1,705
-    # such rows in the validation window, so this is what a canonical run meets, not an edge
-    # case. The tests missed it because they delete rows to simulate a vendor stopping, and an
-    # absent row and a null row travel different paths from here.
+    # `_price_end_of_session_quotes` 有意将完全未报价的腿留为空值：它的 bid、ask 和 mid 都缺失，因为链上原本没有报价，
+    # 而非报价后来丢失。若检查这些行的空值，就会拒绝本函数其余逻辑专门处理的情形——该时段不为头寸标记价格，
+    # 或该时段触发清算——并会在运行那些逻辑前就拒绝。验证窗口中有 1,705 行此类记录，因此规范运行会遇到它，
+    # 并非边缘案例。测试没有发现此问题，因为它们通过删除行来模拟供应商停止报价；缺失行和空值行从这里开始会走不同路径。
     quoted = raw_lookup.filter(pl.col("_source_quoted"))
     required_values = ["mid_price", "bid", "ask", "delta", "underlying_price"]
     invalid = quoted.filter(
@@ -768,46 +704,33 @@ def _load_option_lifecycle(
     ).height:
         raise ValueError("call and put rows disagree on the underlying settlement price")
 
-    # Where the position ends, and the two ways it can end are not the same event.
+    # 头寸何时结束，以及它结束的两种方式，并不是同一件事。
     #
-    # It normally ends at expiration, where the straddle settles in cash at the intrinsic value
-    # of its legs. Intrinsic needs only the underlying price and the strike, and either leg
-    # carries the underlying, so the settlement row is built from whichever leg the chain still
-    # quotes rather than from a pair. Expiration is a known date, so marking intrinsic there
-    # reads no future - and it is the only place intrinsic is the correct mark.
+    # 通常头寸在到期时结束，跨式组合按两条腿的内在价值现金结算。内在价值只需要标的价格和行权价，而且任一条腿
+    # 都带有标的价格，因此结算行取自报价链仍有报价的任一条腿，而非要求两条腿配对。到期日是已知日期，因此此时
+    # 按内在价值计价不涉及未来信息——而且只有在这个时点，内在价值才是正确的标记价格。
     #
-    # A contract a corporate action adjusts stops being quoted before then, and the adjusted
-    # strike the position continues under is not in this chain. The holder cannot know which
-    # session was the last one on the day it happens; they discover it on the first session no
-    # quote arrives. So the exit is booked on that session, against the mark the previous
-    # session carried, crossed to the side the trade executes on. Booking it on the last quoted
-    # session instead dates the exit by hindsight, whether it is marked at the mid there (an
-    # exit that crosses no spread) or at the ask there (a fill at a price the holder had no
-    # reason to take while the contract was still quoting).
+    # 公司行动调整了合约后，合约会在到期前停止报价；头寸继续持有的调整后行权价不在此报价链中。持有人无法在
+    # 当天判断哪个时段是最后一个有报价的时段；只有在首个没有报价的时段到来时才能发现。因此，退出会记在该时段，
+    # 以之前时段沿用的标记价格为基础，并按实际交易方向穿越到对应一侧。若改记在最后一个有报价的时段，退出日期就
+    # 是事后确定的：无论按当时中间价计价（完全不穿越价差），还是按当时卖价成交（合约仍有报价时，持有人没有理由
+    # 以该价格成交），都是如此。
     #
-    # After that session the proceeds are cash. `_aggregate_portfolio` divides by a fixed
-    # `n_roll` rather than by a count of surviving positions, so a contract that stops appearing
-    # contributes zero on its own weight for the rest of the holding period, which is what
-    # holding cash is. Emitting rows to say so would state it twice, and reweighting the
-    # survivors would say something else entirely.
-    # A session where the chain carries a row for one leg and no row at all for the other,
-    # before expiration, is a defect rather than an end. It looks downstream like a session the
-    # chain quoted nothing on - neither yields a paired row - but it is a different claim about
-    # the data: a chain that carries nothing has stopped carrying the contract, while a chain
-    # that carries one leg's row still holds it and lost the other. Reading the second as a
-    # termination would let a half-written session end a position early and book a liquidation
-    # against it.
+    # 此后，所得款项成为现金。`_aggregate_portfolio` 按固定的 `n_roll` 作除数，而不是按仍存续的头寸数量计算，
+    # 因此，某合约停止出现后，在持有期剩余时间内，它所占权重的收益贡献为零——这就是持有现金的含义。再输出行
+    # 说明这一点会重复表达；重新分配存续头寸的权重则完全是另一回事。
+    # 到期前，如果报价链为一条腿保留了行、另一条腿完全没有行，这属于缺陷而不是头寸结束。下游看起来会像一个链上
+    # 两条腿都没有报价的时段——两种情况都不会生成配对行——但它们对数据的含义不同：链上什么都没有，表示合约已
+    # 不再被追踪；链上仍有一条腿的行，则表示合约仍在链中、但缺少另一条腿。若将后一种情况读作终止，就会让只记
+    # 了一半的时段提前结束头寸，并据此记账清算。
     #
-    # The count is over rows the chain carries, not over rows it quoted. A leg present with a
-    # null bid and a null ask is a leg nobody would trade that session, not a leg the chain
-    # dropped, and the straddle simply goes unmarked there because marking it needs both legs.
-    # Counting quoted legs instead halted a 1,923-decision run on KEYS 67.5 expiring
-    # 2019-02-15, whose deep out-of-the-money put lost its market for a single session and was
-    # quoted at 0.05 on the sessions either side.
+    # 计数依据是报价链保留的行，而不是有报价的行。某条腿的行存在，但买价和卖价都为空，表示该腿在该时段无人愿意
+    # 交易，而非该腿已从报价链中删除；由于跨式组合需要两条腿才能计价，该时段只是不为它标记价格。若改为统计有报
+    # 价的腿数，就会使一项包含 1,923 个决策的运行中止：标的为 KEYS 67.5、到期日为 2019-02-15 的合约，其深度
+    # 价外看跌期权只在一个时段失去市场，并在前后时段均报出 0.05。
     #
-    # Expiration is exempt for the reason rule 2 gives: the settlement is intrinsic, so a leg
-    # the chain drops there is the worthless one and its absence says nothing about the
-    # contract.
+    # 到期时段按规则 2 所述原因予以豁免：结算依据是内在价值，因此报价链在该时段移除的腿就是一文不值的那条腿，
+    # 它的缺失不能说明合约本身的状态。
     entry_window = cohorts.group_by(["symbol", "strike", "expiration"]).agg(
         pl.col("entry_date").min().alias("_held_from")
     )
@@ -872,48 +795,34 @@ def _load_option_lifecycle(
         (pl.col("_underlying_high") - pl.col("_underlying_low")).abs() > 1e-10
     ).height:
         raise ValueError("option legs disagree on the underlying settlement price at expiration")
-    # How a position ends, and why the two endings divide where they do.
+    # 头寸如何结束，以及两种结束方式为何如此区分。
     #
-    # A straddle held to expiry settles at the intrinsic value of its legs, which is a
-    # function of the underlying close and the strike. Neither leg has to be quoted for that
-    # number to exist, so the settlement price is taken from whichever contract on the name
-    # carries the expiration close - the held one if it is still quoted, any other contract on
-    # the same underlying otherwise. The alternative for an unquoted expiration session is the
-    # liquidation below, which books the exit at the previous session's option mark: a mark
-    # taken before the move the position was held through, at a price nobody could have
-    # traded, and it is the worse of the two wherever a close exists.
+    # 持有至到期的跨式组合按两条腿的内在价值结算，该价值取决于标的收盘价和行权价。计算该数值不需要任何一条腿
+    # 有报价，因此结算价格取自该标的上能够提供到期收盘价的任一合约——若持有合约仍有报价就用它，否则使用同一
+    # 标的的其他合约。若到期时段没有报价，另一种方式是下面的清算：按前一时段的期权标记价格记账退出。该标记在
+    # 头寸经历价格变动之前确定，而且是无法成交的价格；只要存在收盘价，它在两种结果中都是较差者。
     #
-    # The two endings divide on whether the NAME is still in the chain, not on whether the
-    # CONTRACT is still quoted:
+    # 区分两种结束方式的依据是标的是否仍在链中，而非合约是否仍有报价：
     #
-    #   - The name closed on the expiration session. The position is held to expiry and
-    #     settles at intrinsic. This is the interior-gap reading - a session nobody quoted is
-    #     a session the position cannot be marked at, not the end of it - extended to a gap
-    #     that runs to expiry. A short straddle whose legs stop being quoted cannot be bought
-    #     back, because there is no market to buy it back in. It is held.
-    #   - The name is gone by the expiration session. Nothing observable prices the position
-    #     there, so rule 3 of the straddle-lifecycle rule liquidates it on the first unquoted
-    #     session against the last mark the chain carried. That mark is not executable either,
-    #     which is why this branch is narrow: it is the delisting case, where the alternative
-    #     is not a worse price but no price at all.
+    #   - 该标的在到期时段仍有收盘价。头寸持有至到期，并按内在价值结算。这是对“内部缺口”的解释——无人报价的时段
+    #     表示头寸无法在该时段计价，而非头寸结束——并将该解释延伸到持续至到期的缺口。若卖出跨式组合的两条腿都停
+    #     止报价，就无法买回，因为没有市场可供买回。因此头寸继续持有。
+    #   - 到期时段前，该标的已从链中消失。没有任何可观测数据能为该头寸定价，因此按照跨式组合生命周期规则第 3 条，
+    #     在首次无报价的时段按报价链保留的最后标记价格清算。该标记价格同样不可执行，所以此分支范围很窄：只处理
+    #     退市情况；其替代选项不是更差的价格，而是根本没有价格。
     #
-    # Only contracts the chain actually priced are settled. A contract with no marked session
-    # has no position to end, and a settlement row for it would put a holding in the lifecycle
-    # that the entry check below would then have to reject.
+    # 只有报价链实际计价过的合约才会结算。没有任何标记时段的合约没有待结束的头寸；若为它生成结算行，就会在生命
+    # 周期中写入一个持仓，随后还得被下方的入场检查拒绝。
     held = marked.select(contract_keys).unique()
-    # Borrowing a sibling's expiration close assumes the strike and that close are quoted in the
-    # same regime, and a stock split is exactly when they are not. ISRG split three-for-one on
-    # 2021-10-05: the chain reprices the underlying from 970.75 to 330.23 that session, lists the
-    # pre-split strikes one last time with no bid, ask or mid, and drops them the next day. A
-    # position held at K=1080 then settles against 328.44 for an intrinsic of 751.56, against a
-    # last real straddle mark of 110.68 four sessions earlier. It is not a settlement rule
-    # choosing badly between two defensible prices - it is |S - K| computed across a corporate
-    # action, and 180 of the 322 holdable contracts on this path show it.
+    # 借用同一标的其他合约的到期收盘价，隐含假设行权价和收盘价采用相同报价机制；股票拆分恰好会打破这一假设。
+    # ISRG 于 2021-10-05 进行一拆三：报价链在当日将标的价格从 970.75 重新定价为 330.23，最后一次列出拆股前行权价
+    # 时没有买价、卖价或中间价，并在次日将其移除。此时持有 K=1080 的头寸会按 328.44 结算，内在价值为 751.56；
+    # 而四个交易时段前的最后一个真实跨式组合标记价格是 110.68。这不是在两个都说得通的价格之间选错结算规则——
+    # 这是跨越公司行动计算 |S - K| 的结果；该路径上 322 个可持有合约中有 180 个会出现这种情况。
     #
-    # The contract's own last marked session is what says which regime its strike belongs to.
-    # Where the settlement close is not a market move away from the underlying that session, the
-    # borrowed close prices a different security and the position falls to the liquidation path
-    # below, which marks it at the last price the chain actually carried for THIS contract.
+    # 合约自身最后一个有标记价格的时段，决定其行权价属于哪种报价机制。若结算收盘价与该时段标的价格的差异不是
+    # 市场变动造成的，借来的收盘价就属于另一种证券，头寸会进入下方的清算路径，并按报价链实际记录的这份合约的
+    # 最后一个价格标记。
     last_marked_underlying = (
         marked.sort("date")
         .group_by(contract_keys)
@@ -958,10 +867,8 @@ def _load_option_lifecycle(
             put_mid=(pl.col("strike") - pl.col("underlying_price")).clip(lower_bound=0.0),
         )
         .with_columns(
-            # Cash settlement is not a trade, so the settlement row carries no executable
-            # sides to cross and no delta to hedge. Writing the intrinsic mid into the bid and
-            # ask says that directly; leaving the quoted ones there would let a later cost rule
-            # find a spread on a session where there is no market to pay one to.
+            # 现金结算不是交易，因此结算行没有可供穿越的可执行买卖两侧，也没有需要对冲的 delta。将内在价值中间价
+            # 写入买价和卖价，直接表达了这一点；若保留原报价，后续成本规则就会在没有市场可支付价差的时段发现价差。
             call_bid=pl.col("call_mid"),
             call_ask=pl.col("call_mid"),
             call_delta=pl.lit(0.0),
@@ -1014,18 +921,14 @@ def _load_option_lifecycle(
         )
         .with_columns(
             date=pl.col("_liquidation_date"),
-            # The stock is marked at its own close on this session, not at the previous one's.
-            # The option cannot be: rule 3 exits it against the last mark the chain carried,
-            # because there is no quote here to trade against. The stock has no such problem -
-            # it is still trading, the retained hedge is unwound into it at that day's price,
-            # and copying the previous close would silently zero the hedge's P&L on a session
-            # the underlying may well have moved. Where the whole name has left the chain there
-            # is no close to read, and the previous one is carried forward as a stated
-            # assumption rather than a measurement.
+            # 股票按该时段自身的收盘价标记，而非使用前一时段收盘价。期权不能这样处理：规则 3 要求按报价链保留的
+            # 最后标记价格退出，因为此处没有可供交易的报价。股票则没有这个问题——它仍在交易，保留的对冲头寸会按
+            # 当日价格平掉；若复制前一收盘价，就会在标的可能已经变动的时段中悄然将对冲损益归零。若整个标的已从链
+            # 中消失，就无收盘价可读；此时沿用前一收盘价是明确声明的假设，而非测量值。
             underlying_price=pl.coalesce(
                 pl.col("_liquidation_underlying"), pl.col("underlying_price")
             ),
-            # The straddle is bought back here, so it holds no delta into the next session.
+            # 此处买回跨式组合，因此下一时段不再持有其 delta。
             call_delta=pl.lit(0.0),
             put_delta=pl.lit(0.0),
             cash_settled=pl.lit(False),
@@ -1034,9 +937,8 @@ def _load_option_lifecycle(
         .select(*quote_columns, "cash_settled", "liquidated")
     )
 
-    # Rule 4 of the straddle-lifecycle rule: a position that can be neither settled nor
-    # liquidated is not dropped, it stops the run. Dropping it would report a portfolio that
-    # silently excluded a position the strategy held.
+    # 跨式组合生命周期规则第 4 条：既无法结算也无法清算的头寸不能丢弃，应停止运行。若将其丢弃，报告的组合就会
+    # 悄然排除策略实际持有的头寸。
     unendable = contracts.join(
         pl.concat([settled.select(contract_keys), liquidation_rows.select(contract_keys)]).unique(),
         on=contract_keys,
@@ -1086,16 +988,13 @@ def _load_option_lifecycle(
         "entry_call_mid",
         "entry_put_mid",
     ).unique()
-    # No session-by-session completeness check between entry and the end of the position.
+    # 不再要求从入场到头寸结束的每个时段都完整。
     #
-    # It used to require a row on every calendar session in that window, which made a single
-    # unquoted session mid-life reject a run that `_select_cohorts` had already accepted - the
-    # two disagreed about the same contract, and the lifecycle was the one that raised. A
-    # session the vendor quoted neither leg on is not a defect; it is a session the position
-    # cannot be marked at. Where quotes resume, the position simply is not remarked that day
-    # and the move is recognised when they do. Where they never resume, the session after the
-    # last marked one is the liquidation booked above. What still has to hold is that the
-    # position is marked on its entry date and that it ends, and both are checked below.
+    # 过去要求该窗口中的每个日历时段都必须有一行，这会让生命周期中单个无报价时段就拒绝一项已被
+    # `_select_cohorts` 接受的运行——两个步骤对同一合约的判断不一致，最终由生命周期检查抛出异常。
+    # 供应商对两条腿都没有报价的时段不是缺陷，而是头寸无法计价的时段。若报价之后恢复，该日就不为头寸重新计价，
+    # 待报价恢复时再确认价格变动。若报价始终未恢复，则在前述清算逻辑中将最后一个已标记时段之后的时段记为清算。
+    # 仍必须保证头寸在入场日被计价，并且最终结束；下方会检查这两项。
     endpoints = cohort_keys.join(
         lifecycle, on=["symbol", "strike", "expiration"], how="inner"
     ).filter(pl.col("date") == pl.col("entry_date"))
@@ -1134,7 +1033,7 @@ def _compute_cohort_daily_pnl(
     exit_at_max_days: int | None = None,
     option_spread_fraction: float = 1.0,
 ) -> pl.DataFrame:
-    """Compute daily option and retained-hedge P&L for every selected contract."""
+    """计算每份所选合约每日的期权损益和保留对冲损益。"""
     if not 0 <= option_spread_fraction <= 1:
         raise ValueError("option_spread_fraction must be between zero and one")
     if delta_threshold < 0:
@@ -1180,16 +1079,14 @@ def _compute_cohort_daily_pnl(
             pl.col("cash_settled").last().alias("cash_settled"),
             pl.col("liquidated").last().alias("liquidated"),
         )
-        # Every position ends, and the check is that its last session says how. Expiration for
-        # all but the ones a corporate action ended early, a liquidation for those. What is
-        # refused is a position that simply stops with neither - a lifecycle that runs out of
-        # rows is a position nothing valued, and rule 4 of the straddle-lifecycle rule says a
-        # run that cannot be valued honestly does not publish.
+        # 每个头寸都必须结束，检查的是其最后一个时段能否说明结束方式。除公司行动导致提前结束的头寸外，其余都在
+        # 到期时结束；前者则通过清算结束。若头寸没有以这两种方式中的任一种结束，运行就会被拒绝——生命周期行耗尽
+    # 意味着头寸没有得到估值，而跨式组合生命周期规则第 4 条规定，无法诚实估值的运行不得发布结果。
         if settlement_coverage.filter(~(pl.col("cash_settled") | pl.col("liquidated"))).height:
             raise ValueError("option lifecycle does not end every selected contract")
 
-    # Round-trip mode: cap the holding window at entry + exit_at_max_days
-    # trading days (day 1 = entry, so we keep ranks 1 .. exit_at_max_days+1).
+    # 往返交易模式：将持有窗口上限设为入场日 + exit_at_max_days 个交易日
+    # （第 1 天即入场日，因此保留的序号为 1 .. exit_at_max_days+1）。
     if exit_at_max_days is not None:
         partition_pre = ["cohort_feature_date", "symbol", "strike", "expiration"]
         daily = daily.with_columns(
@@ -1264,11 +1161,9 @@ def _compute_cohort_daily_pnl(
         ).fill_null(0.0),
     )
 
-    # A liquidation pays the spread in every mode, not only the round-trip one. The liquidation
-    # row sits on the first session the chain quoted nothing and carries the previous session's
-    # quote, so this crosses that mark to the ask a buy-to-close executes at, plus commission -
-    # the same price a round-trip exit pays, because it is the same trade. Only the expiration
-    # session is free, and only because cash settlement is not a trade.
+    # 无论何种模式，清算都要支付价差，不只是在往返交易模式下才支付。清算行位于报价链首次没有报价的时段，并携带
+    # 前一时段的报价，因此这里会从该标记价格穿越到买回平仓时实际成交的卖价，并加上佣金——它与往返交易退出支付
+    # 的价格相同，因为这是同一笔交易。只有到期时段无需支付，而且仅因为现金结算不是交易。
     if exit_at_max_days is None:
         daily = daily.with_columns(
             exit_cost_norm=(
@@ -1290,10 +1185,8 @@ def _compute_cohort_daily_pnl(
     else:
         daily = daily.with_columns(
             exit_cost_norm=(
-                # No exit bid-ask on the expiration session: the straddle cash-settles
-                # there, so there is no market exit to cross a spread on. Charging one
-                # would also read the expiration quote, which _quote_is_ordered exempts
-                # from the crossed-quote check precisely because nothing reads it.
+                # 到期时段不收取退出买卖价差：跨式组合在此现金结算，因此没有市场退出交易，也就无需穿越价差。
+                # 收取价差还会读取到期报价；_quote_is_ordered 正是因为没有任何逻辑会读取它，才将其排除在交叉报价检查之外。
                 pl.when(
                     (pl.col("_day_rank") == pl.col("_last_rank"))
                     & (pl.col("date") != pl.col("expiration"))
@@ -1340,16 +1233,13 @@ def _aggregate_portfolio(
     *,
     n_roll: int,
 ) -> pl.DataFrame:
-    """Daily portfolio return = (1 / n_roll) × sum over open cohorts of
-    (weighted cohort return after costs).
+    """每日组合收益 = (1 / n_roll) × 各未平仓批次的（扣除成本后的加权批次收益）之和。
 
-    Per-cohort per-day return = sum_i weight_i × (premium_pnl_norm +
-    hedge_pnl_norm − hedge_cost_norm − entry_cost_norm)_i, where weight_i is
-    the within-cohort weight set by the entry method (equal or
-    score-proportional) and weights sum to 1.0 per cohort.
+    每个批次的每日收益 = sum_i weight_i × (premium_pnl_norm +
+    hedge_pnl_norm − hedge_cost_norm − entry_cost_norm)_i，其中 weight_i 是
+    入场方式设定的批次内权重（等权或按分数比例加权），每个批次内的权重之和为 1.0。
 
-    Portfolio daily return = (1 / n_roll) × sum over open cohorts of
-    per-cohort return.
+    组合每日收益 = (1 / n_roll) × 对开放批次的批次收益求和。
     """
     has_exit_cost = "exit_cost_norm" in daily_cohort.columns
     if not has_exit_cost:
@@ -1391,7 +1281,7 @@ def _aggregate_portfolio(
 
 
 def _compute_metrics(port: pl.DataFrame) -> dict:
-    """Sharpe / CAGR / MaxDD / win-rate from the daily portfolio return series."""
+    """根据每日组合收益序列计算 Sharpe / CAGR / MaxDD / win-rate。"""
     ret = port["portfolio_ret"].to_numpy()
     if len(ret) < 2:
         return {"sharpe": float("nan")}
@@ -1420,10 +1310,8 @@ def _compute_metrics(port: pl.DataFrame) -> dict:
 def _load_underlying_price_panel(
     raw_options_dir: Path, symbols: list[str], date_min, date_max
 ) -> pl.DataFrame:
-    """Build a deduplicated [date, symbol, close] panel of underlying-stock
-    prices over [date_min, date_max] for the given symbols, by reading
-    underlying_price out of the raw options chain (where the same
-    underlying_price appears for every contract on the same (date, symbol)).
+    """读取原始期权链中的 underlying_price，为给定标的构建覆盖 [date_min, date_max] 的去重标的股票价格面板
+    [date, symbol, close]（对同一 (date, symbol)，每份合约的 underlying_price 都相同）。
     """
     years = list(range(date_min.year, date_max.year + 1))
     parts = []
@@ -1449,12 +1337,10 @@ def _load_underlying_price_panel(
 
 
 def _score_proportional_weights(frame: pl.DataFrame) -> pl.DataFrame:
-    """Add a positive-score-proportional `weight` within each entry date.
+    """在每个入场日期内，按正分数比例添加 `weight`。
 
-    A date whose scores are all non-positive has no proportion to size by, so
-    it falls back to equal weight for that date alone. Shared by the entry
-    method `score_weighted_top_k` and the allocator `score_weighted`, which
-    have to agree on what score-proportional means.
+    若某日的分数全都非正，就没有可用于按比例配置的分数，因此仅该日退回等权。入场方法 `score_weighted_top_k` 和
+    配置器 `score_weighted` 共用此函数，两者必须对按分数比例加权有相同定义。
     """
     return (
         frame.with_columns(
@@ -1481,29 +1367,23 @@ def _apply_cohort_allocator(
     prediction_hash: str | None = None,
     label: str | None = None,
 ) -> pl.DataFrame:
-    """Replace cohort `weight` column with allocator-derived weights.
+    """用配置器计算的权重替换批次的 `weight` 列。
 
-    For each cohort entry date, treats the cohort's symbols as the asset
-    selection and computes per-symbol weights: from the predicted score
-    (`score_weighted`), from the width of each conformal prediction interval
-    (`conformal_weighted`), or from a rolling window of underlying-stock
-    returns (`inverse_vol`, `risk_parity`, `mvo_ledoit_wolf`, `hrp`).
+    对每个批次的入场日期，将该批次的标的视为资产选择，并计算各标的权重：根据预测分数（`score_weighted`）、
+    根据 conformal 预测区间宽度（`conformal_weighted`），或根据标的股票收益的滚动窗口（`inverse_vol`、
+    `risk_parity`、`mvo_ledoit_wolf`、`hrp`）。
 
-    Returns `cohorts` unchanged only for `equal_weight`, which is the weighting
-    `_select_cohorts` has already applied. Raises for `long_short=True`, an
-    empty underlying price panel, an empty allocator output, or any
-    unrecognized method - never falls through silently to equal-weight under
-    an allocator-named run.
+    只有在 `equal_weight` 下才原样返回 `cohorts`，因为 `_select_cohorts` 已经应用了该权重。若
+    `long_short=True`、标的价格面板为空、配置器输出为空或方法无法识别，则抛出异常；绝不会在名为某种配置器方法的
+    运行中悄悄退回等权。
     """
     method = allocation_spec.get("method", "equal_weight")
     if method == "equal_weight":
         return cohorts
 
     if bool(allocation_spec.get("long_short", False)):
-        # HTM cohort accounting models holding a basket to expiry - a single
-        # cohort's weights must be non-negative and sum to 1. The downstream
-        # `.abs()` + renorm would silently strip a short leg and persist the
-        # run as `long_short=True` while realizing a long-only series. Refuse.
+        # HTM 批次核算按持有至到期的篮子建模——单个批次的权重必须非负且合计为 1。下游的 `.abs()` 加重新归一化
+        # 会悄悄剥掉空头腿，却仍把运行登记为 `long_short=True`，实际得到的却是纯多头序列。此处拒绝运行。
         raise ValueError(
             "HTM dispatch does not support long_short=True (would silently "
             "strip the short leg in cohort weight normalization). Use the "
@@ -1512,13 +1392,12 @@ def _apply_cohort_allocator(
 
     max_weight = float(allocation_spec.get("max_weight", 0.0))
 
-    # Build predictions df from cohorts (already filtered to top-K per Friday).
-    # Sorted, because `unique` returns rows in whatever order the hash pass produced and
-    # every allocator below turns that order into numbers: `score_weighted` sums floats
-    # within a date, and the covariance allocators take their column order from
-    # `preds["symbol"].unique()`. Both are stable to the last bits only if the row order
-    # is. Without the sort the same request resolved twice digests differently, which is
-    # exactly what the clean-process decision replay refuses.
+    # 从批次构建预测数据帧（此前已筛选为每个周五的 top-K）。
+    # 必须排序，因为 `unique` 返回行的顺序取决于哈希过程，
+    # 而下方每个配置器都会将该顺序转化为数值：`score_weighted` 会在日期内累加浮点数，
+    # 协方差配置器则使用 `preds["symbol"].unique()` 的列顺序。只有行顺序保持稳定时，
+    # 两者的结果才能稳定到最后几位。若不排序，相同请求解析两次会生成不同摘要，
+    # 这正是独立进程中的决策重放会拒绝的情况。
     preds = (
         cohorts.select(
             pl.col("timestamp"),
@@ -1533,10 +1412,9 @@ def _apply_cohort_allocator(
     top_k_for_alloc = max(int(allocation_spec.get("top_k", 0)), max_cohort_size)
 
     if method == "score_weighted":
-        # The signal stage may have selected the cohort under any entry method,
-        # so the weighting has to be computed here rather than assumed. Reading
-        # it off the signal is what let a `score_weighted` run realize equal
-        # weight whenever the signal was `equal_weight_top_k`.
+        # 信号阶段可能用任何入场方式选出该批次，
+        # 因此必须在此计算权重，不能假设已有。直接从信号读取权重，
+        # 会让 `score_weighted` 运行在信号为 `equal_weight_top_k` 时错误地采用等权。
         weights = _score_proportional_weights(preds).select("timestamp", "symbol", "weight")
     elif method == "conformal_weighted":
         from case_studies.utils.allocation import compute_conformal_weights
@@ -1553,12 +1431,11 @@ def _apply_cohort_allocator(
                 "prediction interval, which is calibrated per prediction set; the caller "
                 "must pass prediction_hash."
             )
-        # The label goes with the request. Where no widths artifact exists yet,
-        # `load_conformal_widths` generates one, and the generation needs an embargo - which
-        # it looks up from the label when it is not given a number. Omitting the label here
-        # made every first conformal request on a prediction set fail with "conformal
-        # calibration needs the label horizon as an embargo" instead of calibrating, which is
-        # what stopped 13_portfolio_management. The generic runner has always passed it.
+        # 标签随请求传入。如果尚无区间宽度制品，
+        # `load_conformal_widths` 会生成一个；生成时需要 embargo——若未给出数值，
+        # 就会从标签查找。此处漏传标签，
+        # 会使预测集上的每个首次 conformal 请求都报出 "conformal calibration needs the label horizon as an embargo"，
+        # 而不进行校准；这正是停止 13_portfolio_management 的原因。通用 runner 一直都会传入标签。
         widths = load_conformal_widths(
             CASE_STUDY_ID,
             prediction_hash,
@@ -1573,10 +1450,9 @@ def _apply_cohort_allocator(
         )
         if widths["timestamp"].dtype != preds["timestamp"].dtype:
             widths = widths.cast({"timestamp": preds["timestamp"].dtype})
-        # An entry date earlier than the first calibration window has no
-        # prior-only width, so it cannot be sized this way. Drop those cohorts
-        # rather than filling them with the equal weights this allocator exists
-        # to replace; the vectorized path drops the same decision dates.
+        # 若入场日早于首个校准窗口，就没有仅使用过去数据计算的区间宽度，
+        # 因此无法按这种方式配置权重。应丢弃这些批次，
+        # 而非用该配置器本欲替代的等权填充；向量化路径会丢弃相同的决策日期。
         calibrated = widths.select("timestamp").unique()
         cohorts = cohorts.join(calibrated, on="timestamp", how="inner")
         preds = preds.join(calibrated, on="timestamp", how="inner")
@@ -1600,37 +1476,36 @@ def _apply_cohort_allocator(
             compute_risk_parity_weights,
         )
 
-        # Independent defaults preserve the prior numerics: `vol_window=63`
-        # (used by inverse_vol/risk_parity/hrp's rolling-stdev window) and
-        # `lookback=126` (covariance window for MVO). The panel-backfill formula
-        # below uses max(vol_window, lookback) so it covers the larger of the two.
+        # 独立默认值用于保持此前数值不变：`vol_window=63`
+        # （inverse_vol/risk_parity/hrp 使用的滚动标准差窗口），以及
+        # `lookback=126`（MVO 的协方差窗口）。下方的面板回填公式
+        # 使用 max(vol_window, lookback)，以覆盖两者中较大的窗口。
         vol_window = int(allocation_spec.get("vol_window", 63))
         lookback = int(allocation_spec.get("lookback", 126))
 
         symbols = sorted(preds["symbol"].unique().to_list())
         date_min = preds["timestamp"].min()
         date_max = preds["timestamp"].max()
-        # Backfill window for covariance estimation: 2x the longest lookback used.
+        # 协方差估计的回填窗口：所用最长回溯窗口的 2 倍。
         if not isinstance(date_min, (date, datetime)) or not isinstance(date_max, (date, datetime)):
             raise TypeError("option allocation timestamps must contain dates")
-        # Pull ~1 year prior to earliest cohort to ensure rolling-window coverage.
+        # 向最早批次之前回溯约 1 年，以确保滚动窗口覆盖。
         backfill_days = max(vol_window, lookback) * 2
         panel_start = date_min - timedelta(days=backfill_days + 30)
 
         prices = _load_underlying_price_panel(raw_options_dir, symbols, panel_start, date_max)
         if prices.is_empty():
-            # Refuse to silently fall through to equal-weight under a non-EW
-            # allocator label - that would persist a run record claiming
-            # `method=hrp/mvo/etc.` while realizing equal_weight, breaking
-            # downstream allocator-comparison analysis.
+            # 若配置器标签不是等权，就不能悄悄退回等权——
+            # 否则运行记录会声称使用了 `method=hrp/mvo/etc.`，实际却得到 equal_weight，
+            # 从而破坏下游配置器比较分析。
             raise RuntimeError(
                 f"HTM allocator '{method}' requires an underlying price panel; "
                 f"none available for {len(symbols)} symbols in [{panel_start}, "
                 f"{date_max}]. Refuse to silently fall back to equal-weight."
             )
 
-        # Dtype harmonization: predictions/cohorts use Date for timestamp; allocators
-        # do internal pct_change which needs sortable timestamps - Date works.
+        # 类型协调：预测和批次的 timestamp 使用 Date 类型；配置器
+        # 内部计算 pct_change，需要可排序的时间戳，而 Date 可以满足。
         if prices["timestamp"].dtype != preds["timestamp"].dtype:
             prices = prices.cast({"timestamp": preds["timestamp"].dtype})
 
@@ -1669,52 +1544,48 @@ def _apply_cohort_allocator(
             "fall back to equal-weight."
         )
 
-    # Apply max_weight cap (consistent with vectorized path). Both MVO variants
-    # cap internally inside compute_mvo_weights - skip the external cap so we
-    # don't double-cap (which would produce different tails vs. equal max_weight).
+    # 应用 max_weight 上限（与向量化路径一致）。两种 MVO 变体
+    # 已在 compute_mvo_weights 内部设上限，因此跳过外部上限，避免
+    # 重复封顶（否则与相同 max_weight 下的结果相比，尾部分布会不同）。
     if max_weight > 0 and method not in ("mvo", "mvo_ledoit_wolf"):
         from case_studies.utils.allocation import _cap_weights
 
         weights = _cap_weights(weights, max_weight)
 
-    # Re-normalize to 1.0 per timestamp (allocators may produce signed weights;
-    # cohort weights must be non-negative and sum to 1 within a cohort).
+    # 将每个 timestamp 的权重重新归一化为 1.0（配置器可能产生带符号的权重；
+    # 批次权重必须非负，且批次内合计为 1）。
     weights = weights.with_columns(pl.col("weight").abs().alias("weight"))
     weights = weights.with_columns(
         (pl.col("weight") / pl.col("weight").sum().over("timestamp")).alias("weight")
     )
 
-    # Replace cohorts.weight column with allocator weights via a left join.
+    # 通过左连接，用配置器权重替换 cohorts.weight 列。
     out = cohorts.drop("weight").join(
         weights.select(["timestamp", "symbol", "weight"]),
         on=["timestamp", "symbol"],
         how="left",
     )
-    # Symbols missing from the allocator (insufficient history etc.) get
-    # backfilled to equal-weight per cohort to avoid dropping selections.
+    # 配置器未返回权重的标的（例如历史数据不足）会按批次回填为等权，
+    # 以免丢弃已选标的。
     out = out.with_columns(
         pl.when(pl.col("weight").is_null())
         .then(1.0 / pl.len().over("timestamp").cast(pl.Float64))
         .otherwise(pl.col("weight"))
         .alias("weight")
     )
-    # Final renormalization in case some null fills broke sum-to-1.
+    # 最后重新归一化，防止空值填充破坏权重和为 1 的约束。
     out = out.with_columns(
         (pl.col("weight") / pl.col("weight").sum().over("timestamp")).alias("weight")
     )
-    # A zero weight is a name the allocator declined to hold, so it leaves the cohort.
+    # 权重为零表示配置器拒绝持有该标的，因此它会离开批次。
     #
-    # `_select_cohorts` picks top-k by score and every allocator here is free to put none of
-    # the book on one of them: `conformal_weighted` zeroes a name whose interval is too wide to
-    # size, and a corner solution from `mvo_ledoit_wolf` does the same. Carrying that name at
-    # weight zero publishes a decision to trade a contract at no size, and the decision
-    # validator refuses it - correctly, because a decision artifact records what was traded.
-    # Dropping the row leaves the remaining weights summing to one already, since removing
-    # zeros cannot change a sum.
+    # `_select_cohorts` 按得分选取 top-k，但此处每个配置器都可以不给其中某个标的分配任何组合权重：
+    # `conformal_weighted` 会将区间过宽、无法配置的标的权重置零，`mvo_ledoit_wolf` 的角点解也会如此。
+    # 若保留该零权重标的，就等于发布了一个以零规模交易合约的决策；决策验证器会拒绝它——这是正确的，
+    # 因为决策制品记录的就是实际交易内容。移除该行后，剩余权重仍已合计为 1，因为移除零不会改变总和。
     #
-    # An entry date the allocator zeroed out entirely is a different matter: nothing was
-    # traded that day and the renormalization above has already produced nulls or NaN from the
-    # zero divisor, so it is raised rather than silently dropped.
+    # 若配置器将某个入场日期的权重全部置零，则情况不同：当天没有任何交易，且上方归一化已因除数为零产生空值或 NaN；
+    # 因此这里会抛出异常，而不是悄悄丢弃该日期。
     held = out.filter(pl.col("weight") > 0)
     emptied = set(out["timestamp"].unique().to_list()) - set(held["timestamp"].unique().to_list())
     if emptied:
@@ -1726,10 +1597,8 @@ def _apply_cohort_allocator(
     return held
 
 
-#: What a typed short-straddle decision frame has to carry beyond a weight. A caller that
-#: derived its weights from predictions alone - the holdout retrain does - has none of these,
-#: and passing that frame here as if it were typed is what the check below catches. The set is
-#: named so the caller can ask the same question before deciding what to pass.
+#: 类型化卖出跨式组合决策帧除权重外还必须包含的字段。仅根据预测计算权重的调用方（例如留出期重训）并不具备这些字段；
+#: 若将该数据帧当作类型化帧传入，下方检查就会捕捉到。为此集合命名后，调用方可在决定传入什么之前执行同一检查。
 OPTION_DECISION_COLUMNS: frozenset[str] = frozenset(
     {
         "timestamp",
@@ -1773,19 +1642,17 @@ def run_htm_daily_mtm(
     prediction_hash: str | None = None,
     label: str | None = None,
 ) -> dict:
-    """Run the HTM daily-MTM short-straddle backtest and return a result dict.
+    """运行 HTM 每日按市值计价的卖出跨式组合回测，并返回结果 dict。
 
-    ``method`` selects the entry-and-weighting scheme (mirrors the vectorized
-    signal dispatcher): ``equal_weight_top_k`` picks top-K by y_score with
-    equal weight; ``score_weighted_top_k`` picks top-K with positive-score-
-    proportional weight; ``cross_sectional_percentile`` picks names above the
-    p-th y_score percentile with equal weight.
+    ``method`` 选择入场和加权方案（与向量化信号分派器一致）：``equal_weight_top_k`` 按 y_score 选择 top-K，
+    并赋予等权；``score_weighted_top_k`` 按 y_score 选择 top-K，并按正分数比例赋权；
+    ``cross_sectional_percentile`` 保留 y_score 高于第 p 个百分位数的标的，并赋予等权。
 
-    Returns a dict with:
-      - ``daily_returns``: pl.DataFrame [date, portfolio_ret, gross_ret, n_open,
+    返回 dict 包含：
+      - ``daily_returns``：pl.DataFrame [date, portfolio_ret, gross_ret, n_open,
         entry_cost_day, hedge_cost_day]
-      - ``metrics``: dict with sharpe, cagr, max_drawdown, volatility, total_return,
-        n_periods, win_rate, mean_daily_return
+      - ``metrics``：含 sharpe、cagr、max_drawdown、volatility、total_return、
+        n_periods、win_rate、mean_daily_return 的 dict
     """
     assert case_study == CASE_STUDY_ID, f"htm_daily_mtm is sp500_options only, got {case_study!r}"
     if n_roll < 1:
@@ -1809,13 +1676,10 @@ def run_htm_daily_mtm(
     if cohorts.is_empty():
         raise ValueError("No cohorts selected from predictions")
 
-    # Apply allocator (Ch17). When `allocation_spec.method` is one of
-    # inverse_vol/risk_parity/mvo_ledoit_wolf/hrp, override the per-symbol
-    # weight set by `_select_cohorts` (equal or score-weighted) with weights
-    # computed from a rolling underlying-stock returns window. Each cohort
-    # entry date is a separate allocation problem — we delegate to the
-    # standard `case_studies.utils.allocation` helpers, which already
-    # implement covariance-shrinkage MVO, hierarchical risk parity, etc.
+    # 应用配置器（第 17 章）。若 `allocation_spec.method` 是
+    # inverse_vol/risk_parity/mvo_ledoit_wolf/hrp 之一，就用基于标的股票收益滚动窗口计算的权重，
+    # 覆盖 `_select_cohorts` 设置的每标的权重（等权或按分数加权）。每个批次的入场日都是独立的配置问题，
+    # 因此这里委托给标准的 `case_studies.utils.allocation` 辅助函数；它们已实现协方差收缩 MVO、分层风险平价等方法。
     if allocation_spec and decisions is None:
         cohorts = _apply_cohort_allocator(
             cohorts,

@@ -14,55 +14,33 @@
 # ---
 
 # %% [markdown]
-# # US equities panel: how much friction the strategy can absorb
+# <a id="us-equities-panel-how-much-friction-the-strategy-can-absorb"></a>
 #
-# Three notebooks have now built strategies on this panel and measured them without charging
-# anything to trade: [`16_backtest`](16_backtest.ipynb) took each model's predictions and held the
-# top names against the bottom ones at equal weight, [`17_portfolio_management`](17_portfolio_management.ipynb)
-# varied how the money is spread across those names, and
-# [`18_risk_management`](18_risk_management.ipynb) laid stops and exits over the result. This
-# notebook takes what those produced and asks the question none of them could: at what level of
-# trading cost does it stop being worth doing?
+# # 美股面板：策略能够承受多少交易摩擦
 #
-# **This is a sensitivity analysis, not another round of selection.** One configuration per label
-# is fixed first - the highest validation Sharpe among the strategies the three earlier stages
-# produced - and then every declared cost value is applied to that same fixed strategy. Nothing
-# here may replace the configuration that was chosen; a cost sweep that reordered the field would
-# be choosing a strategy on the cost assumption rather than measuring one against it.
+# 前三个笔记本已经在这个面板上构建并评估策略，但没有计入交易成本：[`16_backtest`](16_backtest.ipynb)使用各模型的预测，以等权方式做多排名靠前的股票、做空排名靠后的股票；[`17_portfolio_management`](17_portfolio_management.ipynb)改变这些股票之间的资金分配方式；[`18_risk_management`](18_risk_management.ipynb)则在结果上叠加止损和退出规则。本笔记本基于这些结果，提出它们都无法回答的问题：交易成本达到什么水平时，这项策略就不值得继续实施？
 #
-# **Two ways of charging for a trade, because they are not the same claim.** A cost in **basis
-# points** is a fraction of the value traded, so a hundred dollars of a five-dollar stock and a
-# hundred dollars of a five-hundred-dollar stock cost the same. A cost **per share** is a fixed
-# amount on each share, so the cheap stock costs a hundred times more to trade. On a panel that
-# spans both, those two assumptions disagree most exactly where this strategy holds most of its
-# names, which is why both grids are swept and reported side by side rather than one being picked.
+# **这里做的是敏感性分析，而不是新一轮筛选。**先为每个标签固定一个配置——从前三个阶段产出的策略中选择验证集Sharpe最高者——然后对同一个固定策略应用每个声明的成本值。这里的分析不能替换已选配置；如果成本扫描改变了策略排名，筛选的依据就会变成成本假设，而不是在该假设下衡量既定策略。
 #
-# **On this panel the per-share regime is exploratory and the basis-point regime is the headline.**
-# The reason is in the prices: the universe runs from a five-dollar floor to several hundred
-# dollars, and the price a historical bar carries has been adjusted for splits and dividends, so a
-# fixed per-share charge applied to an adjusted price is not the charge that would have been paid.
-# `config/setup.yaml` records that division.
+# **交易费用有两种计价方式，因为它们表达的假设不同。**按**基点**计价时，成本是交易金额的一定比例，因此买卖100美元的5美元股票和100美元的500美元股票，成本相同。按**每股**计价时，每股收取固定金额，因此交易低价股的成本会高出100倍。这个面板同时包含两类股票，而策略持仓最集中的地方恰好也是两种假设差异最大的地方，因此要并列扫描并报告两套网格，而不是只选其中一种。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# **在这个面板上，每股计价仅作探索，基点计价才是主要结果。**原因在于价格范围：股票池的最低价为5美元，最高达到数百美元；历史bar中的价格经过拆股和股息调整，因此对调整后价格套用固定的每股费用，并不等于当时实际支付的费用。`config/setup.yaml`记录了这一区分。
 #
-# - Say why a cost sweep has to fix its strategy before it varies anything, and what a sweep that
-#   reordered the field would actually be selecting on.
-# - Derive which stages a re-priced strategy may be drawn from, rather than listing them, and say
-#   what a listed set of stages silently drops.
-# - State the difference between a proportional and a per-share cost, and identify the kind of
-#   universe on which the two disagree most.
-# - Read a curve of net performance against cost level and say what the level where it crosses
-#   zero does and does not tell you about tradability.
+# **学习目标。**完成本笔记本后，你将能够：
 #
-# **Book reference**: Chapter 18, Sections 18.2-18.5
+# - 说明为什么成本扫描必须先固定策略再改变其他因素，以及改变策略排名的扫描实际会以什么为筛选依据。
+# - 推导重新计价的策略可以来自哪些阶段，而不是直接列出阶段；并说明静态列出的阶段集合会悄然漏掉什么。
+# - 说明按比例计价和按每股计价的成本有何区别，并指出哪类股票池中两者差异最大。
+# - 阅读净表现随成本水平变化的曲线，并说明曲线穿过零的成本水平能说明、不能说明策略是否可交易。
 #
-# **Prerequisites**: [`16_backtest`](16_backtest.ipynb),
-# [`17_portfolio_management`](17_portfolio_management.ipynb) and
-# [`18_risk_management`](18_risk_management.ipynb) publish the three stages of strategy this
-# notebook re-prices.
+# **本书参考**：第18章第18.2至18.5节。
+#
+# **前置内容**：[`16_backtest`](16_backtest.ipynb)、
+# [`17_portfolio_management`](17_portfolio_management.ipynb)和
+# [`18_risk_management`](18_risk_management.ipynb)发布了本笔记本重新计价的三个策略阶段。
 
 # %%
-"""Generate the US-equities cost-sensitivity validation population."""
+"""生成美股成本敏感性验证总体。"""
 
 import json
 import os
@@ -106,10 +84,7 @@ EXECUTION_TIER = "canonical"
 POPULATION_NAME = ""
 SUPERSEDES_POPULATION = ""
 SUPERSEDES_SETS: dict = {}
-# Empty means this run writes to the case study's own store, which is what canonical
-# production execution wants. Any other value routes the run's writes there instead, at
-# either tier, and is how a rehearsal at full scale is compared against the published
-# result without being able to damage it.
+# 空值表示本次运行写入案例研究自己的存储，这是规范生产执行所需的行为。其他任何值都会将本次运行的写入重定向到指定位置，无论执行层级如何；这样可以在完整规模下进行预演并与已发布结果比较，同时不会损坏后者。
 WORKSPACE = ""
 PREVIEW_LABELS = []
 PREVIEW_MAX_SOURCE_ROWS = 0
@@ -117,26 +92,17 @@ PREVIEW_MAX_COST_VALUES = 0
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ## 1. Which strategies get re-priced
+# <a id="1-which-strategies-get-re-priced"></a>
 #
-# A cost sweep takes a strategy that has already been chosen and asks what it is worth at a range
-# of trading costs. So the pool it draws from is every stage that can produce the configuration a
-# reader would carry forward - and that pool is derived here rather than listed, because a listed
-# one goes stale the moment a stage is added.
+# ## 1. 哪些策略会重新计价
 #
-# `STAGE_SEQUENCE` is the order the backtest stages run in: signal, allocation, risk overlay, then
-# cost sensitivity. Everything before the last one is a stage a strategy can come from, so the pool
-# is the sequence minus the terminal stage.
+# 成本扫描针对已经选定的策略，考察它在不同交易成本下的价值。因此，候选池应包含所有可能产出读者会继续采用的策略配置的阶段。这里通过推导来构造候选池，而不直接列出阶段，因为一旦新增阶段，静态列表就会过时。
 #
-# **A stage left out of that pool does not raise.** A risk overlay shares its allocation parent's
-# prediction hash, so a pool missing `risk_overlay` still resolves a source for every label - the
-# un-overlaid one - and the cost curve it draws is then a curve for a different strategy from the
-# one it is named after. Deriving the pool is what makes a stage added later reach it without
-# anyone remembering to come here.
+# `STAGE_SEQUENCE`规定回测阶段的运行顺序：信号、资产配置、风险覆盖，最后是成本敏感性。最后一个阶段之前的所有阶段都可能产出策略，因此候选池就是该序列去掉末尾阶段后的部分。
 #
-# Both tiers resolve the study through `open_study`. It reads the labels, features and earlier
-# results in place and redirects only writes, so a preview run sweeps the same inputs a canonical
-# one does and cannot publish over it.
+# **漏掉某个阶段不会触发报错。**风险覆盖策略与其资产配置父策略共享预测哈希，因此候选池即使漏掉`risk_overlay`，仍能为每个标签找到来源——只是找到未叠加风险规则的策略——于是绘出的成本曲线对应另一种策略，与其名称所指的策略不同。通过推导构造候选池，之后新增的阶段也会自动纳入，无需有人记得回来修改这里。
+#
+# 两种执行层级都通过`open_study`解析研究对象。它原位读取标签、特征和此前结果，只重定向写入，因此预览运行与规范运行使用相同输入进行扫描，同时不会覆盖规范运行的数据。
 
 # %%
 PRE_COST_STAGES = tuple(stage for stage in STAGE_SEQUENCE if stage != "cost_sensitivity")
@@ -172,11 +138,11 @@ else:
     raise ValueError(f"Unsupported execution tier: {EXECUTION_TIER!r}")
 
 # %% [markdown]
-# ## 2. The rows this run will sweep
+# <a id="2-the-rows-this-run-will-sweep"></a>
 #
-# A canonical run takes the frozen sets by name. A preview run takes the highest-Sharpe rows of
-# the declared labels up to its declared limit, which is what makes a reduced proof cheap without
-# letting it publish anything.
+# ## 2. 本次运行将扫描哪些行
+#
+# 规范运行按名称读取已冻结的集合。预览运行则在声明的标签中，选取截至所声明上限的最高Sharpe行；这样缩小验证规模的成本较低，同时不会发布任何结果。
 
 # %%
 backtest_catalog = study.backtests.table(include_preview=True)
@@ -213,36 +179,20 @@ if eligible.is_empty() or not ineligible.is_empty():
     raise ValueError("Cost analysis requires complete finite selection-eligible validation rows")
 
 # %% [markdown]
-# ## 3. Fixing the strategy that will be re-priced
+# <a id="3-fixing-the-strategy-that-will-be-re-priced"></a>
 #
-# One configuration per label, taken by validation Sharpe from the pool above. `setup.yaml`
-# declares how many to keep - `cost_sensitivity: 1` - and that number is the whole design of this
-# section: a sweep over several strategies at several costs produces a table in which a reader
-# cannot tell a cost effect from a strategy difference.
+# ## 3. 固定重新计价的策略
 #
-# Everything that identifies the strategy is now held: which model produced the predictions, which
-# checkpoint of it, how the signal turned those predictions into positions, how the money was
-# spread across them, and any overlay laid on top. Only the cost varies from here.
+# 每个标签保留一个配置，依据上方候选池中的验证Sharpe确定。`setup.yaml`声明保留数量——`cost_sensitivity: 1`——这个数量就是本节设计的核心：如果对多个策略分别扫描多种成本，生成的表格就会让读者无法区分成本效应和策略差异。
 #
-# **"Any overlay laid on top" is the part that has to be carried deliberately.** A strategy drawn
-# from the signal or allocation stage has no overlay, and the backtest runner treats an absent
-# overlay as none - so a risk-overlay strategy re-priced without its risk block runs clean and
-# produces a cost curve for the un-overlaid strategy under the overlaid one's name. That is the
-# same failure as leaving `risk_overlay` out of the pool, reached from the other side. Section 4
-# carries the block through and refuses a risk-overlay source whose spec does not hold one.
+# 现在固定所有用于识别策略的因素：生成预测的模型及其检查点、信号如何将预测转化为持仓、资金如何分配，以及叠加的任何覆盖规则。从这里开始，只有成本发生变化。
 #
-# **Because one configuration is kept per label, some summaries have no width.** A median, a range
-# or a confidence band across configurations is computed over a single row, so all three coincide.
-# That is a property of the shortlist size rather than a finding about stability.
+# **“叠加的任何覆盖规则”必须有意识地保留下来。**从信号阶段或资产配置阶段取出的策略没有覆盖规则，回测运行器会将缺失的覆盖规则视为无；因此，风险覆盖策略如果在重新计价时丢失风险配置块，就会正常运行，但会把未覆盖策略的成本曲线挂在有覆盖策略的名称下。这与候选池漏掉`risk_overlay`是同一个故障，只是从另一侧造成的。第4节会传递该配置块，并拒绝规格中没有风险配置块的风险覆盖策略来源。
+#
+# **每个标签只保留一个配置，因此某些汇总统计没有宽度。**配置间的中位数、范围或置信带都只基于一行计算，所以三者会重合。这反映的是候选名单的规模，而不是稳定性方面的发现。
 #
 #
-# **Prices are cached per label and per warmup, not once per label.** A strategy records the digest
-# of exactly the price frame it was handed, and allocators need different amounts of history before
-# their first decision: none for the simple weighting methods, a volatility window for
-# inverse-volatility and risk parity, a longer lookback for the mean-variance ones. A single frame
-# long enough for the greediest of them would record a digest that nothing recomputing at a
-# member's own warmup can reproduce, and the later notebooks and the holdout evaluation both check
-# exactly that.
+# **价格按标签和预热期分别缓存，而不是每个标签只缓存一次。**策略会记录传给它的确切价格数据框的摘要；不同配置器在首次决策前需要的历史长度不同：简单加权方法不需要额外历史，逆波动率和风险平价方法需要一个波动率窗口，均值—方差方法则需要更长的回看期。如果只准备一个足够满足历史需求最多的配置器的数据框，它记录的摘要就无法由使用各自预热期重新计算的成员复现；后续笔记本和留出期评估都会检查这一点。
 
 # %% tags=["results"]
 _price_cache: dict[tuple[str, int], object] = {}
@@ -286,25 +236,18 @@ selected_sources.select(
 )
 
 # %% [markdown]
-# ## 4. The two cost grids
+# <a id="4-the-two-cost-grids"></a>
 #
-# **The basis-point grid** charges a fraction of the value traded and splits it evenly between two
-# things a trade pays for: the commission, and the slippage from crossing the spread. Splitting it
-# evenly is a declaration rather than a measurement; what the sweep varies is the total.
+# ## 4. 两种成本网格
 #
-# **The per-share grid** charges the configured commission per share plus a uniform half-spread in
-# cents. A **half-spread** is what one side of a round trip pays to cross the quoted bid-ask gap,
-# so a round trip pays it twice.
+# **基点网格**按交易金额的一定比例收费，并将其平均分为交易要支付的两部分：佣金，以及跨越价差产生的滑点。平均拆分是预先设定的假设，而非测量结果；扫描改变的是总成本。
 #
-# Every identity is written down before the first backtest runs, for the same reason the model
-# populations were: a sweep that came out short would otherwise look like a smaller sweep rather
-# than a failed one.
+# **每股成本网格**按配置的每股佣金收费，并加上统一的半价差（以美分计）。**半价差**是往返交易中单边跨越报价买卖价差所支付的成本，因此往返交易要支付两次。
 #
-# `SUPERSEDES_POPULATION` and `SUPERSEDES_SETS` name the generation this run replaces. A population
-# and a candidate set are both immutable, so a re-run that admits different members has to say
-# which snapshot it supersedes or the registry refuses the write. Both default to empty, which is
-# right for a first run and for a reader's clean clone; `population_supersedes` and
-# `candidate_set_supersedes` withhold a declared hash wherever offering it would be refused.
+# 首次回测运行前就会记录每个回测身份，原因与记录模型总体相同：否则扫描如果少跑了若干项，看起来就像规模较小的扫描，而不是一次失败的扫描。
+#
+# `SUPERSEDES_POPULATION`和`SUPERSEDES_SETS`标明本次运行要替代的版本。总体和候选集都是不可变的，因此重跑时如果纳入了不同成员，就必须说明要替代哪个快照，否则注册表会拒绝写入。两者默认都为空，适用于首次运行和读者的干净克隆；`population_supersedes`和
+# `candidate_set_supersedes`会在注册表拒绝已声明的哈希时将其留空。
 
 # %%
 bps_values = get_cost_grid_bps(CASE_STUDY_ID)
@@ -389,8 +332,7 @@ def plan_cost_member(label, prices, cost_request, source_row):
     source_spec = json.loads(source_row["spec_json"])
     signal = dict(source_spec["strategy"]["signal"])
     allocation = source_spec["strategy"].get("allocation")
-    # A risk block is absent from a signal- or allocation-stage source and defaults to None in
-    # both planners, so a re-priced overlay could silently lose it. Asserted below.
+    # 信号阶段或资产配置阶段的来源没有风险配置块，两个规划器也都会将其默认设为None，因此重新计价时风险覆盖策略可能会静默丢失该配置块。下方会对此作断言。
     risk = source_spec["strategy"].get("risk")
     if source_row["stage"] == "risk_overlay" and not risk:
         raise ValueError(
@@ -427,9 +369,7 @@ for label in selected_sources.get_column("label").unique().sort().to_list():
         for cost_request in cost_requests:
             prices = prices_for(
                 label,
-                # The source's allocation lives in its spec_json, not as a catalog column, so
-                # source_row.get("allocation") is always None and would silently warm up 0 bars
-                # for every allocation-stage source.
+                # 来源策略的资产配置项保存在其spec_json中，而不是目录列中，因此source_row.get("allocation")始终为None；这会让每个资产配置阶段的来源都被静默地按0根bar进行预热。
                 strategy_warmup_periods(json.loads(source_row["spec_json"])),
             )
             request, row = plan_cost_member(label, prices, cost_request, source_row)
@@ -459,11 +399,11 @@ if EXECUTION_TIER == "canonical":
 planned_population
 
 # %% [markdown]
-# ## 5. Running the sweep
+# <a id="5-running-the-sweep"></a>
 #
-# Each cost value becomes its own backtest of the same fixed strategy. They are independent, so a
-# failure costs that one point on the curve and leaves the rest reusable, and the declared
-# membership stays intact for a re-run to fill.
+# ## 5. 运行扫描
+#
+# 每个成本值都会对同一个固定策略单独运行一次回测。各项彼此独立，因此一次失败只会影响曲线上的那个点，其余结果仍可复用；声明的成员列表也会保持不变，供重跑补齐失败项。
 
 # %%
 execution_rows = []
@@ -548,17 +488,14 @@ if official_population is not None:
 execution_diagnostics
 
 # %% [markdown]
-# ## 6. Naming the curves
+# <a id="6-naming-the-curves"></a>
 #
-# One set per label, holding both regimes, under a name
-# [`22_strategy_analysis`](22_strategy_analysis.ipynb) opens. These rows describe a strategy that
-# was already chosen, so they stay out of the pool anything selects from - a cost row winning a
-# selection would mean the cost assumption picked the strategy.
+# ## 6. 为曲线集合命名
 #
-# **The freeze is also the comparability check.** No comparison contract is declared, which makes
-# every field of the protocol required-constant: two members that disagree on their
-# cross-validation design measured their Sharpe on different folds, so ranking them is not a
-# comparison, and this is the only thing that checks it.
+# 每个标签生成一个包含两种成本机制的集合，名称由
+# [`22_strategy_analysis`](22_strategy_analysis.ipynb)读取。这些行描述的是已经选定的策略，因此不进入任何筛选所使用的候选池——如果成本行赢得筛选，就意味着策略是由成本假设选出来的。
+#
+# **冻结操作也会检查可比性。**没有声明比较契约，因此协议中的每个字段都必须保持恒定：如果两个成员的交叉验证设计不同，它们就是在不同折上测量Sharpe，对它们排序就不构成比较；这是唯一检查该问题的步骤。
 
 # %% tags=["results"]
 set_rows = []
@@ -595,15 +532,13 @@ compatible_sets = pl.DataFrame(
 compatible_sets
 
 # %% [markdown]
-# ## 7. Reading the curves
+# <a id="7-reading-the-curves"></a>
 #
-# One line per label per regime. Everything identifying the strategy is fixed along a line and
-# only the cost changes, so the slope is what friction does to this strategy and the crossing point
-# is the level at which it stops paying.
+# ## 7. 解读曲线
 #
-# Read the two regimes as two assumptions rather than as two measurements of one thing. They order
-# the universe differently, and where they disagree most is the low-price end of the panel, where a
-# broad long-short book holds a large share of its names.
+# 每种成本机制下每个标签各有一条线。沿着一条线，所有用于识别策略的因素都固定不变，只有成本变化，因此斜率反映交易摩擦对该策略的影响，交点则是策略不再产生回报的成本水平。
+#
+# 应把两种成本机制视为两种假设，而不是对同一事物的两次测量。它们对股票池的排序不同，差异最大的是面板中的低价股部分；广泛分散的多空组合有很大一部分持仓来自这里。
 
 # %% tags=["results"]
 cost_results = planned_population.select("label", "regime", "cost_value", "backtest_hash").join(
@@ -621,7 +556,7 @@ regime_labels = {
     "per_share": "Per-share half-spread (USD)",
 }
 curve_labels = cost_results.get_column("label").unique().sort().to_list()
-# `ml4t_palette` returns a list of that many colours, so it is called once and indexed.
+# `ml4t_palette`会返回指定数量的颜色，因此只调用一次，再按索引取用。
 palette = ml4t_palette(len(curve_labels), categorical=True)
 for ax, regime in zip(axes, ("bps", "per_share"), strict=True):
     regime_rows = cost_results.filter(pl.col("regime") == regime)
@@ -645,9 +580,7 @@ add_message_title(
     "Validation Sharpe against trading cost, by cost regime",
     subtitle="Validation Sharpe against cost, under a proportional and a per-share schedule",
 )
-# The alt text reads the crossing from the frame rather than asserting one: a curve described as
-# crossing zero when it never does is a claim the data refutes, and where it crosses is the whole
-# question this notebook asks.
+# 替代文本从数据框读取曲线的零点交叉，而不是直接断言：如果曲线实际没有穿过零，却被描述为穿过零，就与数据相矛盾；而交叉位置正是本笔记本要回答的问题。
 _crossings = []
 for regime in ("bps", "per_share"):
     for label in curve_labels:
@@ -676,30 +609,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## What to notice
+# <a id="what-to-notice"></a>
 #
-# **A sweep has to fix its strategy before it varies anything.** Every row above is the same
-# model, the same checkpoint, the same names on the same dates, re-priced. If the sweep were
-# allowed to reorder the field, the strategy carried forward would be whichever one happened to
-# suit the cost assumption, which is choosing a strategy on an assumption rather than testing one
-# against it. That is why these rows are registered outside the population selection is made over.
+# ## 需要注意的现象
 #
-# **The two regimes are two assumptions, not two measurements of one thing.** A proportional cost
-# charges the same fraction whatever the share price; a per-share cost charges the same cents on a
-# five-dollar stock as on a five-hundred-dollar one. They disagree most on the cheap end of the
-# panel, which is where a broad long-short book holds a large share of its names, so an ordering
-# that holds under one is not thereby established under the other.
+# **扫描必须先固定策略，再改变其他因素。**上方每一行都是同一个模型、同一个检查点、相同日期上的同一批股票，只是重新计价。如果扫描可以改变策略排名，最终延续使用的策略就会是恰好适合该成本假设的那一个；这等于按假设来选择策略，而不是用假设检验策略。因此，这些行会登记在总体筛选所用候选池之外。
 #
-# **Where a curve crosses zero is a break-even, and it does not say the strategy is tradable.**
-# It says what
-# uniform friction this strategy could absorb before the validation Sharpe went negative. Real
-# friction is not uniform: it varies by name, by size, by time of day, and it grows with the
-# position relative to what the stock trades. A strategy whose break-even sits far above any
-# plausible schedule has cleared a floor, not proved it can be traded.
+# **两种成本机制代表两种假设，而不是对同一事物的两次测量。**按比例计价时，无论股价多少，成本比例都相同；按每股计价时，5美元股票和500美元股票每股承担相同的美分成本。两者在面板低价股一端差异最大，而广泛分散的多空组合有很大一部分持仓来自这里，因此某种成本假设下成立的排序，不能据此认为在另一种假设下也成立。
 #
-# **Known limitations.** One configuration per label is re-priced, so nothing here says how the
-# cost curve would look for a strategy that traded differently. The schedules are flat and applied
-# to every name equally, and on this panel the per-share regime is exploratory for the reason the
-# preamble gives - the prices are split- and dividend-adjusted, so a fixed charge per share is not
-# the charge that would have been paid. And the Sharpe being charged is a validation Sharpe, on
-# folds read many times over by the time a case study reaches this notebook.
+# **曲线穿过零的位置是盈亏平衡点，但它不能说明策略可交易。**它说明在验证集Sharpe变为负值之前，该策略能够承受多少统一交易摩擦。实际交易摩擦并不统一：它会随股票、交易规模和时段变化，并随持仓规模相对于该股票成交量的比例增大。若策略的盈亏平衡成本远高于任何合理的费用安排，它只是越过了一道最低门槛，并未证明可以实际交易。
+#
+# **已知局限。**每个标签只重新计价一个配置，因此这里无法说明交易方式不同的策略会呈现怎样的成本曲线。费用安排是固定的，并且对所有股票一视同仁；如前言所述，这个面板上的每股计价仅作探索，因为价格经过拆股和股息调整，固定的每股收费并非实际会支付的费用。此外，这里计入成本的Sharpe是验证集Sharpe；一个案例研究走到本笔记本时，相关折的数据已经被反复查看多次。

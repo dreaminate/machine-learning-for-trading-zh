@@ -14,25 +14,24 @@
 # ---
 
 # %% [markdown]
-# # Tabular Deep Learning - FX Pairs
+# <a id="tabular-deep-learning---fx-pairs"></a>
 #
-# TabM applies a small neural network to each decision row without turning the history into a
-# sequence. This notebook submits the published capacity choices to the shared TabM runner. The
-# runner fits preprocessing inside each training fold, saves every declared weight checkpoint, and
-# publishes a separate complete validation prediction set for every checkpoint.
+# # 外汇货币对：表格深度学习
 #
-# **Learning objectives**
+# TabM 在每个决策行上应用一个小型神经网络，而不将历史数据转换为序列。本 notebook 将已发布的容量设置提交给共享的 TabM 运行器。运行器在每个训练折内拟合预处理步骤，保存每个已声明的权重检查点，并为每个检查点分别发布一套完整的验证预测。
 #
-# - Express neural-network capacity and checkpoint schedules as visible requests.
-# - Verify that every fold and epoch checkpoint has reloadable fitted state.
-# - Continue from complete prediction rows without selecting a checkpoint by rank correlation.
+# **学习目标**
 #
-# **Book reference**: Chapter 12, Section 12.3
+# - 将神经网络容量和检查点计划表示为清晰可见的请求。
+# - 验证每个折和每个训练轮次检查点都保存了可重新加载的拟合状态。
+# - 从完整的预测行继续后续流程，而不按秩相关选择检查点。
 #
-# **Prerequisites**: `02_labels`, `03_financial_features`, and `04_model_based_features`.
+# **书中参考**：第 12 章第 12.3 节
+#
+# **前置条件**：`02_labels`、`03_financial_features` 和 `04_model_based_features`。
 
 # %%
-"""Fit and catalog the published TabM FX configurations."""
+"""拟合并登记已发布的 TabM 外汇配置。"""
 
 import polars as pl
 import torch
@@ -63,24 +62,22 @@ DEVICE = ""
 SEED = 42
 POPULATION_NAME = ""
 SUPERSEDES_POPULATION: str = SUPERSEDES_LIVE
-# The tier is a parameter, not something inferred from whether a reduction happens to be set.
-# Inferring it meant a run could be reduced and still open the case study's own artifacts in
-# place, which is the production path; a reader under test then wrote where the published run
-# writes. WORKSPACE is the other half: a preview has nowhere else to put its results.
+# 执行层级是显式参数，不根据是否设置了某项缩减来推断。
+# 推断层级会使缩减运行仍可能就地打开案例自身的产物目录——这正是正式运行路径；测试中的读者
+# 因而可能把结果写到已发布运行所用的位置。WORKSPACE 是另一项必要设置：预览运行需要独立的结果目录。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 
 # %% [markdown]
-# ## Select the task and execution tier
+# <a id="select-the-task-and-execution-tier"></a>
 #
-# Canonical execution uses every configured fold, symbol, epoch, and batch setting. A preview
-# declares its reductions, takes an isolated workspace, and creates a preview identity there. A
-# preview proves the path but cannot join the official model population.
+# ## 选择任务和执行层级
 #
-# The reductions are read before the study is opened, because which study to open is decided by
-# the tier and the two have to agree: a preview that reduces nothing is a canonical run wearing
-# the wrong tier, and a canonical run carrying reductions would publish a narrowed population
-# under the canonical name.
+# 规范执行使用所有已配置的折、货币对、训练轮次和批次设置。预览运行会声明缩减项，使用隔离的工作区，
+# 并在其中创建预览身份。预览可以验证运行路径，但不能加入正式模型总体。
+#
+# 在打开研究对象之前读取缩减设置，因为执行层级决定要打开哪项研究，二者必须一致：没有任何缩减项的预览
+# 实际上是标错层级的规范运行；带有缩减项的规范运行则会以规范名称发布一个缩减后的总体。
 
 # %%
 set_global_seeds(SEED)
@@ -97,14 +94,12 @@ if tier is ExecutionTier.CANONICAL and reductions:
     raise ValueError(f"canonical execution cannot carry reductions: {sorted(reductions)}")
 study = open_study(CASE_STUDY_ID, execution_tier=tier, workspace=WORKSPACE or None)
 
-# Which labels this notebook fits is a question for the training menus, not for the sweep list:
-# `setup.yaml` says which labels the case study carries, a menu says what to fit for one of them,
-# and a label in the sweep whose menu declares no `tabular_dl:` section owes nothing here. The two
-# agree in this case study today, so restating the sweep list produced the right answer by
-# coincidence and would have kept producing it silently after a menu changed. The order stays
-# `setup.yaml`'s rather than `declared_labels`' menu-file order because the population is named
-# after its labels and hashed over its members as an ordered list, so re-ordering would give the
-# published population a new identity and demand a supersedes for a run that fits the same models.
+# 本 notebook 拟合哪些标签应由训练菜单决定，而非由 sweep 列表决定：
+# `setup.yaml` 声明案例包含哪些标签，菜单则说明要为某个标签拟合什么；若 sweep 中某个标签的菜单没有
+# `tabular_dl:` 段，本 notebook 就无需为它拟合任何内容。当前案例中两者恰好一致，因此重复声明 sweep
+# 列表只是碰巧得到正确答案；菜单改变后，它仍会悄悄沿用旧答案。标签顺序保持为 `setup.yaml` 中的顺序，
+# 而非采用 `declared_labels` 返回的菜单文件顺序，因为总体按标签命名，且成员按有序列表计算哈希。
+# 重新排序会给已发布总体分配新身份，并要求同一批模型的运行声明 supersedes。
 fits_tabm = set(declared_labels(study, "tabular_dl"))
 labels = (
     [PRIMARY_LABEL]
@@ -120,19 +115,20 @@ if FORCE_RETRAIN:
 
 print(f"Labels: {', '.join(labels)}")
 print(f"Execution tier: {tier.value}")
-# An empty DEVICE resolves to what the machine has. The runners refuse "cuda" on a host without
-# it rather than falling back silently - which is the right contract for a run whose results get
-# registered - so a hardcoded "cuda" default made the notebook unrunnable for any reader without
-# an NVIDIA card, and unrunnable on a CPU CI runner. Resolving here keeps the refusal for anyone
-# who asks for "cuda" explicitly, and prints what was chosen so a run never leaves it implicit.
+# 空的 DEVICE 会解析为机器实际可用的设备。主机不支持 "cuda" 时，运行器会直接拒绝，而不会静默回退；
+# 对于结果会登记的运行，这才是正确约定。因此，将 "cuda" 硬编码为默认值会使没有 NVIDIA 显卡的读者及
+# CPU CI 运行器都无法运行 notebook。此处解析设备后，显式请求 "cuda" 仍会被拒绝；同时会打印选择结果，
+# 使运行设备不再处于隐含状态。
 device = DEVICE or ("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Device: {device}")
 
 # %% [markdown]
-# ## Build the published requests
+# <a id="build-the-published-requests"></a>
 #
-# The YAML menu supplies the architecture settings and production checkpoint schedules. The
-# parameter cell can reduce epochs or change batch size for a preview without changing the menu.
+# ## 构建已发布的请求
+#
+# YAML 菜单提供架构设置和正式检查点计划。参数单元格可以为预览运行减少训练轮次或更改批次大小，
+# 而不改动菜单。
 
 # %%
 overrides = {
@@ -145,10 +141,9 @@ menu = [
     for config in load_configs(CASE_STUDY_ID, label, family="tabular_dl")
 ]
 
-# `PRIMARY_LABEL` narrows what is fitted, and a narrowed run declares a different set of members
-# than the canonical population does. A population is immutable once written, so such a run must
-# publish under its own name. The comparison is over `(label, config_name)` pairs rather than a
-# row count, and it says so here rather than several cells later in a message about hashes.
+# `PRIMARY_LABEL` 会缩小拟合范围，缩小后的运行所声明的总体成员与规范总体不同。总体一经写入便不可变，
+# 因此此类运行必须使用自己的名称发布。这里按 `(label, config_name)` 配置对比较，而非只比较行数；
+# 原因也在此说明，而不是等到后续单元格出现哈希错误信息时再解释。
 if (
     narrows_declared_catalog(
         study,
@@ -189,11 +184,12 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## Declare every epoch checkpoint before training
+# <a id="declare-every-epoch-checkpoint-before-training"></a>
 #
-# The declared epoch schedule, not the run that follows, decides how many downstream configurations
-# this notebook owes. Planning resolves each one without training, so a failed member is visible as
-# a gap in the population rather than a shorter catalog.
+# ## 训练前声明每个轮次检查点
+#
+# 下游配置数量由已声明的训练轮次计划决定，而非由随后运行的结果决定。规划阶段会在不训练的情况下解析每个
+# 成员，因此成员失败会表现为总体中的缺口，而不是目录变短。
 
 # %% tags=["results"]
 plan = plan_models(study, requests=requests)
@@ -219,25 +215,22 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## Record the official population, then fit or reload every capacity choice
+# <a id="record-the-official-population-then-fit-or-reload-every-capacity-choice"></a>
 #
-# Compatible TabM requests share base-fold materialization. Candidate-specific scaling, random
-# state, weights, and prediction identities remain separate. Any failed member stops the cell.
+# ## 记录正式总体，然后拟合或重新加载每种容量设置
 #
-# `SUPERSEDES_POPULATION` declares that this run intends to extend the lineage published under
-# this name. A population is the set of prediction identities it publishes, so anything that moves
-# a training identity produces a different population under the same name, and the registry
-# refuses to write it without being told which snapshot it supersedes. That lineage is the only
-# record of which generation is which, and what moved the identities here was a change to the
-# family's own source file rather than to anything the notebook declares.
+# 兼容的 TabM 请求会共享基础折数据的物化结果。候选项各自的缩放、随机状态、权重和预测身份仍然分开。
+# 任一成员失败都会停止该单元格。
 #
-# `SUPERSEDES_LIVE` states the intent without quoting a hash. A quoted hash has to equal a value
-# the registry moves on every publish, which is why most committed ones name a generation the
-# registry has already replaced. `population_supersedes` resolves the declaration against the
-# name: a re-run resolves to the population it published, and a refit publishes the next
-# generation over the one in force. It is withheld everywhere else - on a reader's clean clone, where
-# `run_log/` is gitignored and the registry has no generation at all; under a caller's own
-# `POPULATION_NAME`; and in a preview, whose isolated registry holds nothing under this name.
+# `SUPERSEDES_POPULATION` 声明本次运行要延续以该名称发布的血缘。总体由其发布的预测身份构成，因此任何改变
+# 训练身份的因素都会使同名总体发生变化；若未说明要取代哪个快照，注册表就会拒绝写入。该血缘是区分各代
+# 总体的唯一记录；此处身份发生变化，是因为该特征族自身的源文件发生了变化，而非 notebook 声明内容改变。
+#
+# `SUPERSEDES_LIVE` 声明这一意图，但不引用哈希。若直接引用哈希，该值必须与注册表每次发布时替换的值相同，
+# 因此多数已提交的哈希都指向注册表已经替换掉的版本。`population_supersedes` 会结合名称解析该声明：
+# 重跑会解析为本 notebook 已发布的总体，重新拟合则会在当前生效版本上发布下一代。其他情形均不会提供该值：
+# 读者在干净克隆中运行时，`run_log/` 被 Git 忽略，注册表尚无任何代次；调用者使用自己的 `POPULATION_NAME`；
+# 或者在预览运行中，其隔离注册表不会在此名称下保存任何内容。
 
 # %% tags=["results"]
 population_name = POPULATION_NAME or f"{CASE_STUDY_ID}:{'+'.join(labels)}:tabular_dl"
@@ -279,10 +272,11 @@ catalog.select(
 )
 
 # %% [markdown]
-# ## Reload the checkpoint population
+# <a id="reload-the-checkpoint-population"></a>
 #
-# Repeating the same request validates the saved checkpoint manifests and returns the same catalog
-# identities. No empty cached summary or single IC-chosen checkpoint is substituted.
+# ## 重新加载检查点总体
+#
+# 重复相同请求会验证已保存的检查点清单，并返回相同的目录身份。不会以空缓存摘要或按 IC 选出的单一检查点替代。
 
 # %% tags=["results"]
 replayed = plan.run()
@@ -298,8 +292,10 @@ else:
     print("Preview checkpoints remain outside official comparison and holdout selection.")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - Train-only preprocessing and checkpoint persistence belong to the shared TabM computation.
-# - Every declared epoch remains available to the backtest stage.
-# - Rank correlation is a diagnostic field in the catalog, not a checkpoint-selection rule.
+# ## 要点总结
+#
+# - 仅在训练数据上拟合的预处理和检查点持久化属于共享的 TabM 计算流程。
+# - 每个已声明的训练轮次都保留给回测阶段使用。
+# - 秩相关是目录中的诊断字段，不是选择检查点的规则。

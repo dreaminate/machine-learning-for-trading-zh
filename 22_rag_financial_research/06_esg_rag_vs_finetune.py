@@ -14,50 +14,45 @@
 # ---
 
 # %% [markdown]
-# # ESG Screening and RAG: Implemented Classifier vs Interface Contract
+# <a id="esg-screening-and-rag-implemented-classifier-vs-interface-contract"></a>
+#
+# # ESG 筛选与 RAG：已实现的分类器与接口约定
 #
 # **Docker image**: `ml4t-gpu`
 #
-# **Book Reference**: Chapter 22, Section 22.8 (Applications and Strategic Choices)
+# **书中对应内容**：第 22 章第 22.8 节（应用与策略选择）
 #
-# Two ways to do ESG analysis, and only one of them is implemented here.
+# ESG 分析的两种方法，本例只实现其中一种。
 #
-# 1. **Keyword screening plus a pretrained sentiment model.** Built and run:
-#    headlines are selected by an ESG keyword list, labelled E, S or G by a
-#    second keyword list, and scored by FinBERT. It produces a row per headline
-#    that a factor model can consume.
-# 2. **A RAG assistant.** Not built here. What is recorded instead is the
-#    contract such an assistant would have to satisfy - narrative answers,
-#    cited spans, abstention - so that the comparison stays a comparison of
-#    output types rather than an invented benchmark.
+# 1. **关键词筛选加预训练情感模型。** 本例已构建并运行：使用 ESG 关键词列表筛选
+#    新闻标题，再用另一组关键词将其标为 E、S 或 G，并通过 FinBERT 评分。每个标题
+#    输出一行结果，可供因子模型使用。
+# 2. **RAG 助手。** 本例未构建。这里只记录此类助手需要满足的约定——叙述性回答、
+#    引文片段和拒答——以便比较输出类型，而非与虚构基准比较。
 #
-# The screening path turns out to demonstrate its own principal limitation
-# without being asked to. Section 2 measures it: over the Bloomberg archive,
-# the keyword screen that selects "ESG-relevant" headlines selects almost
-# nothing but environmental ones, and two properties of the screen itself
-# account for a good deal of that - its selection terms and the order its
-# categoriser tests them in.
+# 筛选流程本身便展示了其主要局限。第 2 节对此进行了测量：在 Bloomberg 新闻档案中，
+# 用于筛选“ESG 相关”标题的关键词几乎只选出了环境类标题。这在很大程度上由筛选器
+# 自身的两项属性造成：筛选词语，以及分类器测试这些词语的顺序。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# After working through this notebook you will be able to:
+# 完成本 Notebook 后，你将能够：
 #
-# - Say what a fixed taxonomy costs, from a measurement rather than an
-#   assertion.
-# - Measure what a keyword screen actually selected, and name the properties of
-#   the screen that account for the composition it returned.
-# - Separate a model's inference cost from the one-off cost of loading it.
-# - State the evidence contract a RAG producer has to meet before its output
-#   can be compared with a classifier's.
+# - 根据测量结果而非断言，说明固定分类体系所付出的代价。
+# - 测量关键词筛选实际选出了什么，并指出哪些筛选器属性造成了当前类别组成。
+# - 区分模型推理成本和一次性的模型加载成本。
+# - 说明 RAG 系统必须满足什么证据约定，其输出才可与分类器输出比较。
 #
-# **Prerequisites**: the Bloomberg financial news archive
-# (`data/alternative/news/bloomberg/`). No RAG answers are generated here.
+# **前置条件**：Bloomberg 金融新闻档案
+# （`data/alternative/news/bloomberg/`）。本例不会生成 RAG 答案。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""ESG Analysis: RAG vs Fine-Tuning - Comparing classification and retrieval approaches."""
+"""ESG 分析：RAG 与微调——比较分类和检索方法。"""
 
 import hashlib
 import json
@@ -65,14 +60,14 @@ import time
 
 import plotly.graph_objects as go
 
-# Core imports
+# 核心导入
 import polars as pl
 import torch
 from plotly.subplots import make_subplots
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, pipeline
 from transformers.utils import logging as transformers_logging
 
-# ML4T configuration
+# ML4T 配置
 from data import load_bloomberg_news
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
@@ -80,9 +75,9 @@ from utils.style import COLORS, show_plotly_with_alt
 transformers_logging.set_verbosity_error()
 
 # %% tags=["parameters"]
-MAX_HEADLINES = 0  # total headlines to classify; 0 means 3 * PER_CATEGORY
+MAX_HEADLINES = 0  # 待分类标题总数；0 表示 PER_CATEGORY * 3
 MAX_QUESTIONS = 0
-PER_CATEGORY = 7  # per-category default when MAX_HEADLINES is 0
+PER_CATEGORY = 7  # MAX_HEADLINES 为 0 时，各类别的默认数量
 SEED = 42
 REQUIRE_GPU = True
 FINBERT_MODEL = "ProsusAI/finbert"
@@ -96,13 +91,13 @@ INFERENCE_DEVICE = 0 if torch.cuda.is_available() else -1
 print(f"FinBERT device: {'cuda:0' if INFERENCE_DEVICE == 0 else 'cpu'}")
 
 # %% [markdown]
-# ## 2. What the keyword screen actually selects
+# <a id="2-what-the-keyword-screen-actually-selects"></a>
 #
-# The screen is two keyword lists. The first decides which headlines are
-# ESG-relevant at all; the second sorts those into Environmental, Social and
-# Governance. Both are below, and the second is applied to the whole selected
-# pool before any sampling, because what the pool contains decides what a
-# sample can show.
+# ## 2. 关键词筛选实际选出了什么
+#
+# 筛选器由两组关键词列表构成。第一组决定哪些标题属于 ESG 相关内容；第二组将这些
+# 标题归入环境、社会或治理类别。下方会展示这两组词，并先将第二组应用到整个筛选结果
+# 池，再进行抽样，因为样本能够展示什么，取决于该结果池包含什么内容。
 
 # %%
 news_df = load_bloomberg_news()
@@ -129,12 +124,13 @@ print(f"Headlines the ESG screen selects: {esg_news.height:,}")
 
 
 # %% [markdown]
-# ### The E, S and G taxonomy
+# <a id="the-e-s-and-g-taxonomy"></a>
 #
-# A second keyword list sorts a selected headline into one category. The terms
-# are the ones an analyst would reach for first, and the order matters:
-# environmental is tested before social and social before governance, so a
-# headline about a board's climate policy counts as environmental.
+# ### E、S、G 分类体系
+#
+# 第二组关键词列表将已筛选的标题归入一个类别。这些词是分析师最先想到的词，且其
+# 顺序会影响结果：先测试环境类，再测试社会类，最后测试治理类。因此，关于董事会
+# 气候政策的标题会被归为环境类。
 
 
 # %%
@@ -183,7 +179,7 @@ ESG_CATEGORY_TERMS = {
 
 
 def categorize_esg(text: str) -> str:
-    """Assign one ESG category by keyword, or Other when no term matches."""
+    """根据关键词分配 ESG 类别；若无匹配词项，则归为其他。"""
     lowered = text.lower()
     for category, terms in ESG_CATEGORY_TERMS.items():
         if any(term in lowered for term in terms):
@@ -192,9 +188,11 @@ def categorize_esg(text: str) -> str:
 
 
 # %% [markdown]
-# ### What the pool contains
+# <a id="what-the-pool-contains"></a>
 #
-# Apply the taxonomy to every selected headline before sampling any of them.
+# ### 池中包含哪些内容
+#
+# 抽样前先将分类体系应用到所有已筛选标题。
 
 
 # %%
@@ -205,48 +203,38 @@ pool_counts = esg_news.group_by("category").len().sort("len", descending=True)
 pool_counts
 
 # %% [markdown]
-# This screen is called an ESG screen and what it returns is environmental
-# news. The counts are not close: social and governance headlines together are
-# a rounding error against the environmental ones.
+# 该筛选器名为 ESG 筛选器，但其返回结果却是环境类新闻。数量差异极大：与环境类
+# 新闻相比，社会类和治理类标题的总数几乎可以忽略。
 #
-# Two properties of the screen itself account for a good deal of that, and both
-# are visible in the code above rather than inferred.
+# 筛选器自身的两个属性在很大程度上造成了这一结果，而且它们都能直接从上方代码看出，
+# 而非通过推断得出。
 #
-# **The selection list is lopsided.** Its environmental terms are common single
-# words - *climate*, *carbon*, *solar*, *renewable*, *emission* - and a
-# headline needs only one of them. Its social and governance terms are mostly
-# compound phrases that a headline has to contain intact: *social
-# responsibility*, *labor rights*, *board independence*, *executive
-# compensation*. The ordinary words those topics are actually written in -
-# *board*, *pay*, *workers*, *safety* - appear in the categoriser's lists and
-# not in the selection pattern, so a headline about a workforce dispute is
-# never selected to be categorised in the first place.
+# **筛选词列表不均衡。** 环境类词项是常见的单词——*climate*、*carbon*、*solar*、
+# *renewable*、*emission*——标题只需包含其中一个即可。社会类和治理类词项则大多是
+# 必须完整出现在标题中的复合短语：*social responsibility*、*labor rights*、
+# *board independence*、*executive compensation*。这些主题实际使用的普通词语——
+# *board*、*pay*、*workers*、*safety*——只出现在分类器列表中，并未进入筛选模式；
+# 因此，涉及劳资纠纷的标题一开始就不会入选，后续也无从分类。
 #
-# **The categoriser resolves ties towards environmental.** It tests
-# environmental terms first, so a headline about a board's climate policy is
-# environmental and not governance.
+# **分类器打破平局时偏向环境类。** 它首先测试环境类词项，因此关于董事会气候政策
+# 的标题会归为环境类，而非治理类。
 #
-# What that does *not* establish is that keyword screening is intrinsically
-# environmental. Deciding that would need alternative selection lists and a set
-# of headlines labelled by someone other than this notebook, and neither is
-# here. What it does establish is the thing worth carrying: a keyword screen's
-# output composition is a property of the list, the imbalance can be large
-# enough to make the label wrong, and it costs one group-by to check.
+# 这些结果*不能*证明关键词筛选本质上偏向环境类。要得出这一结论，需要替代筛选词表
+# 和由本 Notebook 之外的人标注的标题集，而本例两者都没有。它能够证明且值得保留的
+# 结论是：关键词筛选的结果组成取决于词表；失衡程度可能大到导致标签错误；而检查
+# 这些失衡只需一次 group-by。
 #
-# `MAX_HEADLINES` is a budget for the whole sample, split evenly across the
-# three categories, so a cap set for a fast test caps what a fast test runs.
+# `MAX_HEADLINES` 是整个样本的数量预算，平均分配到三个类别中。因此，快速测试设置
+# 的上限会决定快速测试实际运行的样本量。
 #
-# It also decides how to sample. On these proportions a uniform draw of twenty
-# would be overwhelmingly environmental and would more likely than not contain
-# no social or governance headline at all. The sample below is stratified
-# instead, taking the same number from each category so all three are present -
-# which is itself the admission that the screen could not supply them.
+# 它还决定抽样方式。按当前比例随机抽取 20 个标题，样本将几乎全是环境类，且很可能
+# 一个社会类或治理类标题都没有。因此下方采用分层抽样，从每类抽取相同数量，确保三类
+# 都在样本中；这本身也承认筛选器无法按原比例提供这三类内容。
 
 # %%
 esg_categories = ("Environmental", "Social", "Governance")
 if MAX_HEADLINES > 0:
-    # Quotient and remainder, so a cap below the category count yields that many
-    # headlines rather than one per category.
+    # 使用商和余数分配数量，因此上限小于类别数时，样本数量按上限确定，而非每类各取一条。
     quota, extra = divmod(MAX_HEADLINES, len(esg_categories))
     quotas = [quota + (1 if index < extra else 0) for index in range(len(esg_categories))]
 else:
@@ -272,24 +260,27 @@ print(f"Selected-row SHA-256: {selection_sha256}")
 
 
 # %% [markdown]
-# ### Sentiment-based headline classification
+# <a id="sentiment-based-headline-classification"></a>
 #
-# Uses FinBERT as a sentiment proxy. In production, a dedicated ESG
-# classifier (e.g., FinBERT-ESG) would replace this with a fine-grained
-# taxonomy output.
+# ### 基于情感的标题分类
+#
+# 将 FinBERT 用作情感代理模型。在生产环境中，应以专门的 ESG 分类器（例如 FinBERT-ESG）
+# 替代此方法，生成细粒度分类体系的输出。
 
 
 # %% [markdown]
-# ### Load the sentiment classifier
+# <a id="load-the-sentiment-classifier"></a>
 #
-# Production requires the pinned FinBERT snapshot. A missing dependency fails
-# closed instead of silently changing the model behind the reported results.
+# ### 加载情感分类器
+#
+# 生产运行要求使用固定版本的 FinBERT 快照。若缺少依赖，程序会停止，而非静默更换
+# 生成报告结果所用的模型。
 #
 
 
 # %%
 def load_finbert_pipeline():
-    """Return the pinned FinBERT sentiment pipeline."""
+    """返回固定版本的 FinBERT 情感分析流程。"""
     tokenizer = AutoTokenizer.from_pretrained(
         FINBERT_MODEL,
         revision=FINBERT_REVISION,
@@ -310,18 +301,18 @@ def load_finbert_pipeline():
 
 
 # %% [markdown]
-# ### Classify the sample
+# <a id="classify-the-sample"></a>
 #
-# Apply FinBERT, attach the E/S/G label, and time the load separately from the
-# inference. A throughput figure that includes the one-off cost of loading the
-# weights is a statement about the batch size it happened to be measured at,
-# not about the model - at twenty headlines the load dominates, and a reader
-# sizing a nightly job off it would be out by an order of magnitude.
+# ### 对样本分类
+#
+# 使用 FinBERT 分类并添加 E/S/G 标签，分别计量模型加载和推理耗时。若吞吐量计算包含
+# 一次性的权重加载成本，它反映的只是当时测量的批量大小，而非模型性能：处理 20 个
+# 标题时，加载成本占主导；若据此估算夜间任务，吞吐量可能会相差一个数量级。
 
 
 # %%
 def classify_esg_headlines(headlines: list) -> pl.DataFrame:
-    """Classify headlines with FinBERT, timing the load and the inference apart."""
+    """使用 FinBERT 对标题分类，并分别计量加载和推理耗时。"""
     load_start = time.time()
     classifier, model_used = load_finbert_pipeline()
     load_seconds = time.time() - load_start
@@ -334,7 +325,7 @@ def classify_esg_headlines(headlines: list) -> pl.DataFrame:
     inference_start = time.time()
     results = []
     for headline in headlines:
-        result = classifier(headline[:512])[0]  # truncate to the model's maximum
+        result = classifier(headline[:512])[0]  # 截断到模型允许的最大长度
         results.append(
             {
                 "headline": headline,
@@ -364,11 +355,10 @@ def classify_esg_headlines(headlines: list) -> pl.DataFrame:
 
 
 # %% [markdown]
-# One row per headline, with a category, a label and a confidence. That shape
-# is what a factor pipeline can consume, and it is the structural advantage
-# classification holds over a narrative answer however good the narrative is.
+# 每个标题对应一行，包含类别、标签和置信度。因子流程可以直接使用这种结构化输出；
+# 这正是分类相对于叙述式答案的结构优势，无论叙述式答案质量如何。
 # %%
-# Run classification
+# 运行分类
 print("=== Approach A: Pretrained FinBERT Inference ===\n")
 
 classification_results = classify_esg_headlines(ESG_HEADLINES)
@@ -376,20 +366,20 @@ print("\nClassification Results:")
 classification_results
 
 # %% [markdown]
-# The `confidence` column is FinBERT's softmax over three sentiment classes. It
-# is not a probability that the label is right, and it says nothing at all
-# about the ESG category beside it, which came from a keyword match with no
-# uncertainty attached.
+# `confidence` 列是 FinBERT 对三个情感类别输出的 softmax 分数。它不是标签正确的
+# 概率，也完全不代表旁边 ESG 类别的置信度；该类别来自关键词匹配，未带任何不确定性
+# 度量。
 
 # %% [markdown]
-# ## Approach B: RAG Interface Contract
+# <a id="approach-b-rag-interface-contract"></a>
 #
-# A RAG implementation must answer open-ended questions with retrieved evidence,
-# citations, and explicit abstention. This notebook records that contract without
-# inventing answers, citations, confidence, or latency.
+# ## 方案 B：RAG 接口约定
+#
+# RAG 实现必须使用检索到的证据、引文和明确拒答来回答开放式问题。本 Notebook 记录
+# 这项约定，不会虚构答案、引文、置信度或延迟。
 
 # %%
-# Sample ESG questions for RAG
+# RAG 示例 ESG 问题
 ESG_QUESTIONS = [
     "Summarize the company's strategy for reducing Scope 2 emissions and list any stated targets.",
     "What key performance indicators does the company use to track progress on sustainability?",
@@ -401,15 +391,16 @@ if MAX_QUESTIONS > 0:
 
 
 # %% [markdown]
-# ### Declare the evidence contract
+# <a id="declare-the-evidence-contract"></a>
 #
-# Each question defines the evidence a live assistant must return before its
-# output can enter a comparison.
+# ### 声明证据约定
+#
+# 每个问题都定义了实时助手在其输出可纳入比较前必须返回的证据。
 
 
 # %%
 def build_rag_contract(questions: list[str]) -> pl.DataFrame:
-    """Return validation fields required from a future live RAG run."""
+    """返回未来实时 RAG 运行所需的验证字段。"""
     return pl.DataFrame(
         {
             "question": questions,
@@ -422,12 +413,10 @@ def build_rag_contract(questions: list[str]) -> pl.DataFrame:
 
 
 # %% [markdown]
-# This is a specification and not a result. `05_10k_rag_assistant` implements
-# the retrieval half; a live generation run would still have to be scored for
-# citation support and abstention before either could be set against the
-# classifier above.
+# 这是规格说明，而非运行结果。`05_10k_rag_assistant` 实现了检索部分；在与上方分类器
+# 比较之前，仍需对实时生成结果的引文支持和拒答行为进行评分。
 # %%
-# Run RAG analysis
+# 运行 RAG 分析
 print("\n=== Approach B: RAG Interface Contract ===\n")
 
 rag_contract = build_rag_contract(ESG_QUESTIONS)
@@ -435,17 +424,17 @@ print("\nRequired RAG evidence:")
 rag_contract
 
 # %% [markdown]
-# `measured_here` is false in every row, and that column exists so the table
-# cannot be read as a result.
+# 每行的 `measured_here` 均为 false；设置该列是为了明确此表不能被误读为运行结果。
 
 # %% [markdown]
-# ## Comparison: Classification vs RAG
+# <a id="comparison-classification-vs-rag"></a>
 #
-# This table separates the implemented screen from requirements that a future
-# RAG producer must satisfy.
+# ## 对比：分类与 RAG
+#
+# 此表将已实现的筛选器与未来 RAG 系统必须满足的要求区分开来。
 
 # %%
-# Build comparison table
+# 构建比较表
 comparison = pl.DataFrame(
     {
         "Dimension": [
@@ -482,30 +471,30 @@ print("\n=== Approach Comparison ===\n")
 comparison
 
 # %% [markdown]
-# The Flexibility row is the one this run puts a number behind. A fixed
-# taxonomy is low-flexibility in the sense measured in section 2: the screen
-# could not supply social or governance headlines in proportion, and no
-# reordering of the keyword list would have made it.
+# 本次运行能够为“灵活性”一行提供数值依据。根据第 2 节的测量结果，固定分类体系的
+# 灵活性较低：筛选器无法按比例提供社会类或治理类标题，调整关键词列表顺序也无法解决。
 
 # %% [markdown]
-# ## Decision Framework
+# <a id="decision-framework"></a>
 #
-# Use this framework to select the appropriate approach:
+# ## 决策框架
 #
-# | Question | Choose Classification | Choose RAG |
+# 使用以下框架选择适当的方法：
+#
+# | 问题 | 选择分类 | 选择 RAG |
 # |----------|----------------------|------------|
-# | Need to process 1000s of documents? | **Yes** | No |
-# | Need numeric time series? | **Yes** | No |
-# | Need to explain the reasoning? | No | **Yes** |
-# | Need to ask follow-up questions? | No | **Yes** |
-# | Need real-time processing? | **Yes** | Maybe |
-# | Knowledge changes frequently? | No | **Yes** |
+# | 需要处理数千份文档？ | **是** | 否 |
+# | 需要数值时间序列？ | **是** | 否 |
+# | 需要解释推理过程？ | 否 | **是** |
+# | 需要提出后续问题？ | 否 | **是** |
+# | 需要实时处理？ | **是** | 视情况而定 |
+# | 知识频繁变化？ | 否 | **是** |
 
 # %%
-# Performance comparison
+# 性能比较
 print("\n=== Performance Statistics ===\n")
 
-# Classification stats
+# 分类统计
 if classification_results.height > 0:
     print("Classification Approach:")
     print(f"  Headlines processed: {classification_results.height}")
@@ -514,24 +503,23 @@ if classification_results.height > 0:
     if avg_confidence is not None:
         print(f"  Average confidence: {avg_confidence:.2%}")
 
-# RAG contract status
+# RAG 约定状态
 print("\nRAG Contract:")
 print(f"  Questions specified: {rag_contract.height}")
 print("  Answers generated: 0")
 print("  Latency measured: No")
 
 # %% [markdown]
-# Two of the three ESG categories are present in the sample only because the
-# sample was stratified to include them.
+# 样本中出现三种 ESG 类别中的两种，仅仅是因为抽样时采用了分层方法，以确保纳入这些类别。
 
 # %% [markdown]
-# ## 4. The screen, in two pictures
+# <a id="4-the-screen-in-two-pictures"></a>
 #
-# The sample's own category counts are equal by construction, so charting them
-# would draw the stratification rather than anything about the data. The left
-# panel shows the pool those categories were drawn from, on a log axis because
-# the counts span three orders of magnitude. The right panel is FinBERT's
-# sentiment over the stratified sample.
+# ## 4. 用两幅图展示筛选结果
+#
+# 根据构造方式，样本中的各类别数量相等，因此绘制样本计数只会展示分层抽样，而非数据
+# 本身。左侧面板展示这些类别所抽取自的完整池，计数跨越三个数量级，因此使用对数坐标。
+# 右侧面板展示分层样本的 FinBERT 情感分类结果。
 
 # %%
 category_counts = classification_results.group_by("category").len().sort("len", descending=True)
@@ -602,42 +590,33 @@ completion_record = {
 print(f"COMPLETION_RECORD={json.dumps(completion_record, sort_keys=True)}")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Check what a keyword screen actually selected before naming it.**
-#    Section 2 applies the categoriser to the whole selected pool, and this
-#    screen returns environmental news by a margin that makes the label "ESG"
-#    misleading. Two causes are visible in the screen itself: its environmental
-#    terms are common single words while its social and governance terms are
-#    compound phrases a headline must contain intact, and its categoriser
-#    breaks ties towards environmental. Whether that generalises to keyword
-#    screening as such is a question this notebook does not answer - it would
-#    need other lists and independent labels. The check that catches it is one
-#    group-by.
+# ## 主要结论
 #
-# 2. **A sample cannot show what its pool does not contain.** A uniform draw
-#    of twenty from this pool would be overwhelmingly environmental and would
-#    more likely than not contain no social or governance headline at all. The
-#    stratified draw is what puts all three categories in front of the
-#    classifier, and stratifying is an intervention that has to be declared,
-#    because the resulting category counts are then a property of the sampling
-#    rather than of the news.
+# 1. **命名关键词筛选器前，先检查它实际选出了什么。** 第 2 节将分类器应用于整个筛选
+#    结果池；该筛选器返回的环境类新闻占比极高，因此称其为“ESG 筛选器”会造成误导。
+#    筛选器本身有两个可见原因：环境类词项是常见单词，而社会类和治理类词项是必须完整
+#    出现在标题中的复合短语；分类器打破平局时也偏向环境类。此结果是否适用于其他关键
+#    词筛选器，本 Notebook 无法回答；需要其他词表和独立标注。只需一次 group-by 就能
+#    发现该问题。
 #
-# 3. **Time the load separately from the inference.** At this batch size the
-#    one-off cost of loading the weights is a large share of the wall clock, so
-#    a throughput figure computed over both describes the batch size rather
-#    than the model.
+# 2. **样本无法展示样本池中不存在的内容。** 从该样本池中随机抽取 20 个标题，结果会
+#    以环境类为主，而且很可能完全没有社会类或治理类标题。正是分层抽样将三种类别都
+#    放进了分类器；这种抽样干预必须明确说明，因为抽样后的类别数量反映的是抽样方法，
+#    而非新闻内容。
 #
-# 4. **Classification produces portfolio-ready outputs**, which is the reason
-#    to keep it: a row per document with a label and a score feeds a factor
-#    model directly, and a narrative answer does not, however well cited.
+# 3. **单独计量模型加载和推理时间。** 在此批量规模下，一次性加载权重的成本占总用时
+#    很大一部分，因此将两者合并计算的吞吐量反映的是批量规模，而非模型本身。
 #
-# 5. **The RAG side of this notebook is a contract, not a result.** No answers
-#    were generated, so no latency, no quality and no comparison is reported
-#    for it. `05_10k_rag_assistant` implements the retrieval half;
-#    `04_ragas_evaluation` is where the citation and abstention checks live.
+# 4. **分类可直接生成投资组合建模所需的输出**，这是保留分类方法的理由：每份文档一行、
+#    每行带有标签和分数，可直接输入因子模型。叙述式答案即使引文充分，也不能直接做到这一点。
 #
-# **Next**: [`07_institutional_holdings_graph`](07_institutional_holdings_graph.ipynb)
-# builds graph-structured features from 13F filings.
+# 5. **本 Notebook 的 RAG 部分是约定，不是结果。** 本例没有生成答案，因此没有报告其延迟、
+#    质量或比较结果。`05_10k_rag_assistant` 实现了检索部分；引文和拒答检查见
+#    `04_ragas_evaluation`。
 #
-# **Book reference**: Section 22.8, on choosing between RAG and fine-tuning.
+# **下一步**：[`07_institutional_holdings_graph`](07_institutional_holdings_graph.ipynb)
+# 根据 13F 申报文件构建图结构特征。
+#
+# **书中对应内容**：第 22.8 节，讨论如何在 RAG 和微调之间选择。

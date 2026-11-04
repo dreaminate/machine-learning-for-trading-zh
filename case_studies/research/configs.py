@@ -1,13 +1,10 @@
-"""The declared model population, as a visible catalog.
+"""以可见目录呈现已声明的模型总体。
 
-A case study declares which models it fits in its training menus,
-``config/training/<label>.yaml``. This module turns those menus into a Polars frame so a notebook
-can *show* the population it is about to fit rather than describe it in prose, and build the
-requests from the same frame the reader just saw.
+案例研究通过训练菜单 ``config/training/<label>.yaml`` 声明要拟合的模型。本模块将这些菜单转换为 Polars 表，
+让 Notebook 可以直接*展示*即将拟合的总体，而不是用文字描述；模型请求也由读者刚看过的同一张表构建。
 
-Three case studies had each written a private copy of this before it existed here, and the copies
-had drifted: two of the three silently shrank the population when a configuration name was
-mistyped. Selection is strict here for that reason.
+在此模块建立之前，有三个案例研究各自编写了一个私有副本，后来这些副本出现了偏差：其中两个在配置名称拼错时
+会悄悄缩小总体。因此，这里的筛选采用严格匹配。
 """
 
 from __future__ import annotations
@@ -42,11 +39,10 @@ def _setup_labels(study: Study) -> dict:
 
 
 def primary_label(study: Study) -> str:
-    """The label the case study trades, as ``config/setup.yaml`` declares it.
+    """返回案例研究根据 ``config/setup.yaml`` 声明的交易标签。
 
-    Notebooks that fit every declared label need one of them to order a comparison by, and the
-    primary is the horizon the strategy chapters trade. Reading it here rather than re-parsing
-    ``setup.yaml`` in each notebook keeps the answer the same everywhere it is asked.
+    对所有已声明标签进行拟合的 Notebook，需要一个标签来确定比较顺序；主标签就是策略章节交易所用的期限。
+    在此处读取该值，而不让每个 Notebook 分别解析 ``setup.yaml``，可以确保所有调用得到相同答案。
     """
     name = _setup_labels(study).get("primary")
     if not name:
@@ -55,7 +51,7 @@ def primary_label(study: Study) -> str:
 
 
 def sweep_labels(study: Study) -> tuple[str, ...]:
-    """The labels the sweep fits: ``labels.primary`` then ``labels.variants``, in that order."""
+    """返回 sweep 拟合的标签，顺序为 ``labels.primary``，然后是 ``labels.variants``。"""
     labels = _setup_labels(study)
     primary = labels.get("primary")
     if not primary:
@@ -66,22 +62,18 @@ def sweep_labels(study: Study) -> tuple[str, ...]:
 
 
 def declared_labels(study: Study, family: str) -> tuple[str, ...]:
-    """The sweep labels whose training menu declares ``family``, in menu-file order.
+    """按训练菜单文件中的顺序，返回 sweep 标签中声明了 ``family`` 的那些标签。
 
-    Two files have a say and they mean different things. ``config/setup.yaml`` says which labels
-    the sweep fits; a training menu says what to fit *for* a label. Reading the menu directory
-    alone conflated them: ``sp500_options`` keeps full menus for four fixed-horizon labels that
-    ``02_labels`` writes for ``03_financial_features``, ``05_evaluation`` and ``90_ic_diagnostic``
-    to read, and that ``setup.yaml`` dropped from the sweep on 2026-05-17. A notebook fitting
-    every declared label would have fitted 140 linear configurations instead of 28, and published
-    four out-of-sweep labels' predictions into the population ``12_backtest`` selects over.
+    两个文件都参与定义，但含义不同。``config/setup.yaml`` 声明 sweep 要拟合哪些标签；训练菜单声明每个标签要拟合
+    *什么*。如果只读取菜单目录，就会混淆二者：``sp500_options`` 保留了四个固定期限标签的完整菜单；
+    这些标签由 ``02_labels`` 写入，供 ``03_financial_features``、``05_evaluation`` 和 ``90_ic_diagnostic`` 读取；
+    但 ``setup.yaml`` 已在 2026-05-17 将这四个标签从 sweep 中移除。若 Notebook 对所有已声明标签进行拟合，
+    就会拟合 140 个线性配置而非 28 个，并把四个 sweep 外标签的预测发布到 ``12_backtest`` 所选用的总体中。
 
-    The other eight case studies declare exactly the labels their menus do, so the membership is
-    unchanged there. The order stays menu-file order rather than moving to ``setup.yaml`` order:
-    a population's hash is computed over its members as an ordered list, so re-ordering would
-    give every already-published population a new identity and make its next run demand a
-    ``supersedes``. A sweep label whose menu does not declare ``family`` is skipped rather than
-    raising - not every label declares every family.
+    其他八个案例研究声明的标签与菜单中的标签完全一致，因此其成员不变。顺序仍采用菜单文件中的顺序，而不是
+    改为 ``setup.yaml`` 顺序：总体哈希按有序成员列表计算，重新排序会使每个已发布总体都获得新身份，并使下一次运行
+    必须声明 ``supersedes``。若某个 sweep 标签的菜单未声明 ``family``，则跳过而不报错，因为并非每个标签都声明
+    了每个模型族。
     """
     menu_dir = study.root / "config" / "training"
     if not menu_dir.is_dir():
@@ -100,13 +92,11 @@ def declared_labels(study: Study, family: str) -> tuple[str, ...]:
 
 
 def narrows_declared_catalog(study: Study, family: str, configs: pl.DataFrame) -> bool:
-    """Whether ``configs`` is less than the complete declared ``family`` catalog.
+    """判断 ``configs`` 是否少于 ``family`` 完整声明目录中的配置。
 
-    A run that narrows the member set declares a different population from the canonical one and
-    must publish under its own name. Comparing row counts is not enough: ``sp500_options`` keeps
-    four out-of-sweep menus with exactly the 28 linear and 15 GBM configurations the canonical
-    menu has, so ``LABELS=["fwd_ret_5d"]`` would match on count while declaring an entirely
-    different set of members. The comparison is therefore over ``(label, config_name)`` pairs.
+    缩小成员集合的运行声明的是不同于规范总体的另一个总体，必须使用自己的名称发布。仅比较行数并不足够：
+    ``sp500_options`` 保留的四个 sweep 外菜单，恰好与规范菜单包含相同数量的配置：28 个线性配置和 15 个 GBM 配置。
+    因此，``LABELS=["fwd_ret_5d"]`` 虽然数量相同，成员集合却完全不同。比较对象应为 ``(label, config_name)`` 对。
     """
     declared = load_model_configs(study, family)
     return set(zip(configs["label"], configs["config_name"], strict=True)) != set(
@@ -121,13 +111,12 @@ def load_model_configs(
     labels: Iterable[str] | None = None,
     config_names: Iterable[str] | None = None,
 ) -> pl.DataFrame:
-    """Return the declared ``family`` population for ``study`` as visible Polars rows.
+    """以可见的 Polars 行返回 ``study`` 中已声明的 ``family`` 总体。
 
-    ``labels`` defaults to every label whose training menu declares the family, so the population
-    follows the menus instead of a constant that has to be kept in step with them.
+    ``labels`` 默认包含训练菜单中声明了该模型族的所有标签，因此总体跟随菜单变化，无需维护一个必须同步更新的常量。
 
-    ``config_names`` selects a subset and raises on any name the requested labels do not declare.
-    A mistyped configuration must fail rather than quietly fit a smaller population.
+    ``config_names`` 用于选择子集；若请求的标签未声明其中任何名称，就会报错。配置名称拼错时必须失败，
+    而不能悄悄拟合一个更小的总体。
     """
     requested = tuple(labels) if labels is not None else declared_labels(study, family)
     selected = set(config_names) if config_names is not None else None
@@ -170,19 +159,17 @@ def model_requests(
     preview_reductions: dict | None = None,
     notebook: str | None = None,
 ) -> tuple[ModelRequest, ...]:
-    """Build one unresolved request per catalog row.
+    """为目录中的每一行构建一个尚未解析的请求。
 
-    Only the identity columns reach the request; the display columns exist for the reader.
+    只有身份列会传入请求；展示列供读者查看。
 
-    ``notebook`` is the stem of the notebook submitting these requests, recorded as
-    ``runtime_provenance["notebook_path"]`` so a registered row says which notebook produced it.
-    It is provenance rather than identity, so passing it moves no hash.
+    ``notebook`` 是提交这些请求的 Notebook 文件名主干，并记录在 ``runtime_provenance["notebook_path"]`` 中，
+    让已登记的行能够指出由哪个 Notebook 生成。它属于溯源信息而非身份信息，因此传入它不会改变任何哈希。
 
-    Defaulted from ``study.entry_point`` by :meth:`ModelRequest.from_request`, which is the same
-    answer to the same question: that field fills ``training_runs.entry_point`` and this one
-    fills ``notebook_path``, and a notebook that passed both said the same string twice. Passing
-    ``notebook=`` still wins, and a study with no entry point still records nothing - a wrong
-    notebook name is worse than an absent one.
+    :meth:`ModelRequest.from_request` 会将其默认设为 ``study.entry_point``，因为这两个字段回答的是同一个问题：
+    前者填入 ``training_runs.entry_point``，此处则填入 ``notebook_path``。同时传入两个字段的 Notebook 会把同一
+    字符串重复传两次。显式传入 ``notebook=`` 时仍以它为准；若 study 没有入口点，就不记录任何内容，因为错误的
+    Notebook 名称比缺失名称更糟。
     """
     missing = set(REQUEST_COLUMNS) - set(catalog.columns)
     if missing:
@@ -201,17 +188,13 @@ def model_requests(
 
 
 def planned_model_plan(plan: ModelPlan) -> pl.DataFrame:
-    """Show what each planned request will compute, without holding what it will compute it from.
+    """展示每个规划请求将要计算什么，而不持有这些计算所依据的数据。
 
-    This is :func:`resolved_model_plan` for a notebook that plans rather than resolves, which is
-    what a large panel must do: resolving every request to build the table holds every
-    configuration's prepared folds at once. Everything here is read out of the planned
-    specification, so the table costs one JSON parse per configuration.
+    这是供 Notebook 规划而非解析时使用的 :func:`resolved_model_plan`。大型面板必须采用此方式：解析每个请求以构建
+    表格，会同时持有每个配置准备好的折。此处所有信息都从规划规格中读取，因此每个配置只需解析一次 JSON。
 
-    It has no `eligible_entities` column, and that is the one difference. An entity count needs the
-    eligibility keys themselves, which is exactly the memory the planning path avoids. The check
-    that column existed for - a request that silently narrowed its universe - is carried by
-    `eligible_rows` and the eligibility digest, which move whenever the universe does.
+    唯一差别是此表没有 ``eligible_entities`` 列。实体数量需要读取资格键本身，而规划路径正是为了避免占用这部分内存。
+    检查该列的目的，是发现请求悄悄缩小了总体；这项检查由 ``eligible_rows`` 和资格摘要承担，二者会随总体变化而变化。
     """
     rows = []
     for spec_json in dict.fromkeys(member.spec_json for member in plan.members):
@@ -239,11 +222,10 @@ def planned_model_plan(plan: ModelPlan) -> pl.DataFrame:
 
 
 def resolved_model_plan(resolved_requests: Iterable[ResolvedModelRequest]) -> pl.DataFrame:
-    """Show what each resolved request will actually compute, before it computes it.
+    """在实际计算之前，展示每个已解析请求将计算的内容。
 
-    The declared catalog says which models were asked for; this says which data, folds,
-    checkpoints and validation window each one resolved to. A request that silently narrowed its
-    universe or its folds is visible here and nowhere else.
+    已声明目录列出请求了哪些模型；此处则展示每个模型最终对应的数据、折、检查点和验证窗。若某个请求悄悄缩小了
+    总体或折的范围，只能在此处看到。
     """
     rows = []
     for request in resolved_requests:

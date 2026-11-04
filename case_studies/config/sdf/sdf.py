@@ -1,14 +1,14 @@
-"""Stochastic Discount Factor Network (Chen, Pelger, Zhu 2024).
+"""随机贴现因子网络（Chen、Pelger、Zhu，2024）。
 
-Adversarial architecture:
-- SDFNetwork: learns portfolio weights from characteristics (+ optional macro LSTM)
-- MomentNetwork: adversary learns instrument portfolios to expose pricing failures
-- 3-phase training: unconditional warmup -> adversarial rounds
+对抗式架构：
+- SDFNetwork：根据特征学习投资组合权重（可选宏观 LSTM）
+- MomentNetwork：对抗网络学习工具投资组合，以揭示定价失败
+- 三阶段训练：无条件预热 -> 对抗训练轮次
 
-When n_macro_features=0, the LSTM branch is omitted (case study usage).
-When n_macro_features>0, full LSTM processes macro indicators (teaching notebook).
+当 n_macro_features=0 时，不启用 LSTM 分支（案例研究中的用法）。
+当 n_macro_features>0 时，由完整 LSTM 处理宏观指标（教学 Notebook 中的用法）。
 
-Reference: Chen, Pelger, Zhu (2024) "Deep Learning in Asset Pricing"
+参考文献：Chen、Pelger、Zhu（2024）"Deep Learning in Asset Pricing"
 """
 
 from __future__ import annotations
@@ -18,19 +18,19 @@ import torch.nn as nn
 
 
 class SDFNetwork(nn.Module):
-    """SDF Network: learns portfolio weights from asset characteristics + optional macro state.
+    """SDF 网络：根据资产特征和可选宏观状态学习投资组合权重。
 
-    Architecture:
-    - Optional MacroLSTM processes macro features to extract economic regime state
-    - FFN combines asset features (+ macro state) to produce per-stock weights
+    架构：
+    - 可选 MacroLSTM 处理宏观特征，提取经济状态
+    - FFN 组合资产特征（和可选宏观状态），生成个股权重
     - SDF = 1 + sum(weights * returns)
 
-    Args:
-        n_asset_features: Number of asset characteristics
-        n_macro_features: Number of macro features (0 to disable LSTM)
-        state_dim: LSTM hidden state dimension
-        hidden_dim: FFN hidden layer size
-        dropout: Dropout rate
+    参数：
+        n_asset_features：资产特征数量
+        n_macro_features：宏观特征数量（设为 0 可禁用 LSTM）
+        state_dim：LSTM 隐藏状态维度
+        hidden_dim：FFN 隐藏层大小
+        dropout：Dropout 比例
     """
 
     def __init__(
@@ -46,10 +46,8 @@ class SDFNetwork(nn.Module):
         self.use_macro = n_macro_features > 0
 
         if self.use_macro:
-            # Paper-faithful CPZ uses dropout only inside the SDF FFN — the
-            # macro LSTM input is fed raw. The previous implementation added
-            # `nn.Dropout` on the macro path which is not in the published
-            # spec; removed to match the reference.
+            # 按 CPZ 论文实现，dropout 仅用于 SDF 的 FFN——宏观 LSTM 接收原始输入。此前的实现曾在宏观分支加入
+            # `nn.Dropout`，但已发表规格中没有这一设置；为与参考实现一致，现已移除。
             self.lstm = nn.LSTM(
                 input_size=n_macro_features,
                 hidden_size=state_dim,
@@ -75,11 +73,11 @@ class SDFNetwork(nn.Module):
         h0: torch.Tensor | None = None,
         c0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor | None, torch.Tensor | None]]:
-        """Forward pass producing SDF weights.
+        """前向传播并生成 SDF 权重。
 
-        Returns:
-            weights: (n_valid,) weight per valid observation
-            (h_n, c_n): LSTM states (None if no macro)
+        返回：
+            weights：(n_valid,)每个有效观测对应的权重
+            (h_n, c_n)：LSTM 状态（未使用宏观特征时为 None）
         """
         if self.use_macro and macro_features is None:
             raise ValueError(
@@ -117,16 +115,16 @@ class SDFNetwork(nn.Module):
 
 
 class MomentNetwork(nn.Module):
-    """Moment Network (adversary): learns instruments for adversarial moment conditions.
+    """矩条件网络（对抗网络）：为对抗矩条件学习工具组合。
 
-    Finds test asset portfolios where E[M * R * Z] != 0, exposing SDF pricing failures.
+    寻找满足 E[M * R * Z] != 0 的测试资产组合，以揭示 SDF 定价失败。
 
-    Args:
-        n_asset_features: Number of asset characteristics
-        n_macro_features: Number of macro features (0 to disable LSTM)
-        n_instruments: Number of learned instruments
-        state_dim: LSTM hidden state dimension
-        dropout: Dropout rate
+    参数：
+        n_asset_features：资产特征数量
+        n_macro_features：宏观特征数量（设为 0 可禁用 LSTM）
+        n_instruments：学习得到的工具数量
+        state_dim：LSTM 隐藏状态维度
+        dropout：Dropout 比例
     """
 
     def __init__(
@@ -143,8 +141,7 @@ class MomentNetwork(nn.Module):
         self.use_macro = n_macro_features > 0
 
         if self.use_macro:
-            # Paper-faithful CPZ moment net has no FFN hidden layers and no
-            # macro-input dropout; LSTM input is fed raw.
+            # 按 CPZ 论文实现，矩条件网络没有 FFN 隐藏层，也不对宏观输入执行 dropout；LSTM 接收原始输入。
             self.lstm = nn.LSTM(
                 input_size=n_macro_features,
                 hidden_size=state_dim,
@@ -164,11 +161,11 @@ class MomentNetwork(nn.Module):
         h0: torch.Tensor | None = None,
         c0: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor | None, torch.Tensor | None]]:
-        """Forward pass producing instruments.
+        """前向传播并生成工具。
 
-        Returns:
-            instruments: (n_instruments, T, N)
-            (h_n, c_n): LSTM states (None if no macro)
+        返回：
+            instruments：(n_instruments, T, N)
+            (h_n, c_n)：LSTM 状态（未使用宏观特征时为 None）
         """
         if self.use_macro and macro_features is None:
             raise ValueError(
@@ -201,18 +198,18 @@ class MomentNetwork(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# SDF construction and loss functions
+# SDF 构造与损失函数
 # ---------------------------------------------------------------------------
 
 
 def get_segment_ids(mask: torch.Tensor) -> torch.Tensor:
-    """Create segment IDs mapping valid observations to time steps.
+    """创建分段 ID，将有效观测映射到时间步。
 
-    Args:
-        mask: (T, N) boolean mask
+    参数：
+        mask：(T, N)布尔掩码
 
-    Returns:
-        segment_ids: (n_valid,) time step index per valid observation
+    返回：
+        segment_ids：(n_valid,)每个有效观测对应的时间步索引
     """
     T, N = mask.shape
     time_ids = torch.arange(T, device=mask.device).unsqueeze(1).expand(-1, N)
@@ -220,17 +217,17 @@ def get_segment_ids(mask: torch.Tensor) -> torch.Tensor:
 
 
 def construct_sdf(weights: torch.Tensor, returns: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """Construct SDF from weights and returns.
+    """根据权重和收益构造 SDF。
 
-    SDF_t = 1 + sum_i(w_i * r_i) for each time step.
+    每个时间步的 SDF_t = 1 + sum_i(w_i * r_i)。
 
-    Args:
-        weights: (n_valid,) SDF weights
-        returns: (T, N) asset returns
-        mask: (T, N) valid observations
+    参数：
+        weights：(n_valid,)SDF 权重
+        returns：(T, N)资产收益
+        mask：(T, N)有效观测掩码
 
-    Returns:
-        sdf: (T,) SDF value per time step
+    返回：
+        sdf：(T,)各时间步的 SDF 值
     """
     T, N = returns.shape
     returns_flat = returns[mask]
@@ -249,11 +246,11 @@ def unconditional_loss(
     mask: torch.Tensor,
     n_obs_per_asset: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Unconditional pricing loss: E[M * R * 1]^2 with constant instrument Z=1.
+    """无条件定价损失：使用常数工具 Z=1，计算 E[M * R * 1]^2。
 
-    Returns:
-        loss: scalar MSE
-        sdf: (T,)
+    返回：
+        loss：标量 MSE
+        sdf：(T,)
     """
     T, N = returns.shape
     mask_float = mask.float()
@@ -278,18 +275,18 @@ def conditional_loss(
     mask: torch.Tensor,
     n_obs_per_asset: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Conditional pricing loss: E[M * R * Z]^2 with learned instruments.
+    """条件定价损失：使用学习得到的工具，计算 E[M * R * Z]^2。
 
-    Args:
-        weights: (n_valid,)
-        instruments: (n_instruments, T, N)
-        returns: (T, N)
-        mask: (T, N)
-        n_obs_per_asset: (N,)
+    参数：
+        weights：(n_valid,)
+        instruments：(n_instruments, T, N)
+        returns：(T, N)
+        mask：(T, N)
+        n_obs_per_asset：(N,)
 
-    Returns:
-        loss: scalar MSE
-        sdf: (T,)
+    返回：
+        loss：标量 MSE
+        sdf：(T,)
     """
     T, N = returns.shape
     n_instruments = instruments.shape[0]
@@ -309,12 +306,10 @@ def conditional_loss(
 
 
 def compute_sharpe(sdf: torch.Tensor) -> torch.Tensor:
-    """Sharpe ratio of SDF portfolio (1 - M).
+    """SDF 投资组合(1 - M)的 Sharpe 比率。
 
-    Uses population standard deviation (``unbiased=False``) for a fixed-
-    convention validation metric across folds. Empty / constant SDF series
-    return 0 rather than NaN so the trainer's checkpoint comparison stays
-    deterministic.
+    使用总体标准差（``unbiased=False``），确保各折之间的验证指标遵循固定约定。若 SDF 序列为空或为常数，则返回 0 而非 NaN，
+    使训练器比较检查点时保持确定性。
     """
     portfolio_return = 1 - sdf
     if portfolio_return.numel() == 0:

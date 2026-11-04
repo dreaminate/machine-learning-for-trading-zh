@@ -1,4 +1,4 @@
-"""Helpers for running async demos inside notebook kernels."""
+"""在 Notebook 内核中运行异步演示的辅助函数。"""
 
 from __future__ import annotations
 
@@ -10,15 +10,14 @@ import nest_asyncio
 
 
 def run_async[T](awaitable: Awaitable[T]) -> T:
-    """Run an awaitable in both scripts and notebook kernels."""
+    """在脚本和 Notebook 内核中运行可等待对象。"""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(awaitable)
 
-    # nest_asyncio.apply reaches an asyncio accessor deprecated in 3.14. The filter belongs
-    # here rather than in each notebook: it has to be in force at the call, and installing it
-    # in a cell does not survive to the cell that calls this. Narrow to the one message.
+    # nest_asyncio.apply 会调用一个在 3.14 中弃用的 asyncio 访问器。过滤器应放在这里，而不是各个 Notebook 中：
+    # 调用时必须启用该过滤器；在某个单元中安装过滤器，无法保证执行到调用单元时仍然有效。过滤范围仅限这条消息。
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",

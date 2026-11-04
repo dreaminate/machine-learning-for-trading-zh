@@ -14,49 +14,46 @@
 # ---
 
 # %% [markdown]
-# # NASDAQ-100 Microstructure: Feasibility Analysis
+# <a id="nasdaq-100-microstructure-feasibility-analysis"></a>
 #
-# Before building a trading strategy it is worth asking whether the data can support one at all.
-# This notebook does that and nothing else: it fits no model and makes no forecast.
+# # NASDAQ-100 微观结构：可行性分析
 #
-# The strategy being checked is described in `config/setup.yaml`. It trades the constituents of the
-# NASDAQ-100 index, sorts them every fifteen minutes, and holds the ones at each end of that
-# ordering until the next sort. That file says which names it trades, which of them are cheap enough
-# to be worth holding, how often it changes positions, what a trade costs, and how the history is
-# divided between designing the strategy and testing it. This notebook checks each of those
-# assumptions against the data and reports what it finds.
+# 构建交易策略之前，值得先问一问数据是否足以支撑策略。本笔记本只做这件事：不拟合模型，也不作预测。
 #
-# The difficulty here is cost. At a fifteen-minute horizon a price move and the cost of capturing
-# it are the same order of magnitude, so a cost figure that is wrong by a factor of two changes the
-# answer. That is why more of this notebook is spent measuring cost than on anything else.
+# 本笔记本检查的策略在 `config/setup.yaml` 中定义。它交易 NASDAQ-100 指数成分股，每十五分钟对它们排序，
+# 并持有排序两端的股票，直到下一次排序。该文件声明了交易哪些股票、哪些股票成本足够低而值得持有、调仓频率、
+# 每笔交易的成本，以及如何将历史数据划分为策略设计期和测试期。本笔记本会逐项用数据检查这些假设，并报告结果。
 #
-# ## Learning objectives
+# 此处的难点在于成本。在十五分钟期限上，价格变动与捕捉该变动的成本处于同一数量级，因此成本数值若偏差一倍，
+# 结论就会改变。这就是本笔记本花更多篇幅测量成本，而不是做其他事情的原因。
 #
-# By the end of this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Turn a quoted bid-ask spread into a round-trip cost per symbol, and see why one average cost
-#   describes neither end of a cross-section
-# - Count how many names a strategy is allowed to hold at each moment it rebalances, and compare
-#   that against the number its portfolio grid asks for
-# - Compare price moves against cost when cost differs by symbol, by scaling each move by the cost
-#   of the symbol it happened in
-# - Measure whether the last price move says anything about the next one, computing the correlation
-#   inside each symbol rather than across symbols stacked into one series
-# - Check that a walk-forward split of the history fits the sample available and leaves the test
-#   period unread
+# ## 学习目标
 #
-# ## Book reference
+# 完成本笔记本后，你将能够：
 #
-# Chapter 6, Sections 6.2-6.6. This notebook reads AlgoSeek minute bars and `config/setup.yaml`,
-# and writes the per-symbol cost profile that the backtest later charges itself.
+# - 将报价中的买卖价差换算为每个 symbol 的往返成本，并理解为什么单一平均成本不能描述横截面的两端
+# - 计算策略每次调仓时允许持有多少个标的，并与投资组合网格要求的数量比较
+# - 当不同 symbol 的成本不同时，按发生价格变动的 symbol 成本对该变动缩放，再比较价格变动与成本
+# - 判断最近一次价格变动是否能说明下一次变动；在每个 symbol 内计算相关性，而不是把多个 symbol 堆叠成一个序列
+# - 检查滚动前推切分是否适合现有样本，并确认测试期未被读取
 #
-# ## Prerequisites
+# <a id="book-reference"></a>
 #
-# None beyond what the sections below define. A reader who has not worked with quote data or split
-# a sample for walk-forward evaluation will find both explained where they are first used.
+# ## 书籍对应内容
+#
+# 第 6 章第 6.2–6.6 节。本笔记本读取 AlgoSeek 分钟 bar 和 `config/setup.yaml`，并写出逐 symbol 成本画像，
+# 供后续回测计算成本。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# 除下文各节定义的内容外，没有其他前置条件。未接触过报价数据或滚动前推评估样本切分的读者，可在这些概念首次出现处查看解释。
 
 # %%
-"""NASDAQ-100 Microstructure Case Study - Feasibility Analysis."""
+"""NASDAQ-100 微观结构案例研究——可行性分析。"""
 
 import warnings
 
@@ -78,45 +75,36 @@ warnings.filterwarnings("ignore")
 # %% tags=["parameters"]
 CASE_STUDY_ID = "nasdaq100_microstructure"
 START_DATE = "2020-01-01"
-MAX_SYMBOLS = 0  # 0 loads the declared universe; a positive value takes a deterministic subset
+MAX_SYMBOLS = 0  # 0 表示加载已声明的股票池；正值表示取一个确定性子集。
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything the strategy assumes is declared in `config/setup.yaml`, and this notebook reads those
-# values rather than repeating them, so the two can never disagree. Four groups of settings matter
-# here, and each one decides something the sections below test.
+# ## 配置
 #
-# **How the history is divided.** The sample runs from the start of 2020 to the end of 2021. The
-# last six months are the *holdout*: a stretch of history that is not looked at while the strategy
-# is being designed, so that when it is finally evaluated there, the result is not a rehearsal of
-# choices already tuned on the same data. `load_bars` below stops every frame short of
-# `holdout_start`, so no measurement in this notebook can see it.
+# 策略所依赖的所有设置都在 `config/setup.yaml` 中声明，本笔记本直接读取而不重复定义，因此两处不会出现不一致。
+# 此处有四组关键设置，下文各节会逐一检验。
 #
-# **What the strategy trades.** `setup.yaml` names the index constituents, and then names a smaller
-# set again under `universe.cost_feasible`: the subset cheap enough to trade at this cadence,
-# frozen separately for the validation period and for the holdout. That second list is the
-# eligibility rule of this case study, and Sections B.2 and B.5 are drawn on it rather than on the
-# full roster. The strategy holds both ends of its ranking, up to 20 names per side, so at least 40
-# eligible names have to be quoting whenever it rebalances.
+# **历史数据如何划分。** 样本覆盖 2020 年初至 2021 年末。最后六个月是*留出期*：设计策略时不查看这段历史，
+# 这样最终在该时期评估时，结果才不是对同一数据上已调优选择的复演。下方的 `load_bars` 会让每个数据框都在
+# `holdout_start` 前停止，因此本笔记本中的测量都无法看到留出期。
 #
-# The roster itself follows one rule: **a symbol enters the universe only if it contributes at
-# least one session before `holdout_start`.** The archive carries more names than that. Some first
-# quote inside the holdout, and a name that appears only there cannot be fit on, has no spread in
-# the pre-holdout liquidity profile this notebook writes, and would therefore be traded in a
-# holdout backtest at a cost that was never measured for it. Section B.1 asserts the declared list
-# against the archive in both directions, so a delivery that adds or drops a name stops the
-# notebook rather than quietly changing every cross-sectional statistic below.
+# **策略交易哪些股票。** `setup.yaml` 列出指数成分股，并在 `universe.cost_feasible` 下再列出一个较小集合：
+# 即在该调仓频率下成本足够低的股票子集，并分别针对验证期和留出期冻结。第二个列表是本案例研究的资格规则；
+# B.2 和 B.5 节都基于该集合绘图，而不是完整成分名单。策略会持有排序两端的股票，每侧最多 20 个，因此每次
+# 调仓时至少要有 40 个符合资格的股票在报价。
 #
-# **When it is allowed to act.** `decision.bar_frequency` places a decision at the close of every
-# fifteen-minute bar, and `execution_delay` puts the resulting trade in the following bar. Scoring
-# a bar and trading at that same bar's close would let the strategy trade on a price it has already
-# used, which is why the delay is declared rather than assumed.
+# 成分名单遵循一条规则：**只有在 `holdout_start` 之前至少出现一个交易时段的 symbol 才进入 universe。**
+# 归档数据中包含更多股票；有些股票首次报价就在留出期内。只在留出期出现的股票无法用于拟合，也没有本笔记本写出的
+# 留出前流动性画像中的价差，因此若在留出回测中交易，就会面对从未测量过的成本。B.1 节会双向核对声明名单和归档数据；
+# 若交付数据增删了股票，笔记本会停止，而不是悄悄改变下文所有横截面统计量。
 #
-# **What a trade is assumed to cost.** Two charges: a commission per share, and half the quoted gap
-# between the highest bid and the lowest offer, paid on each side of a round trip. Both are quoted in
-# dollars, so Section B.3 converts them into basis points, which is the only form in which they can
-# be compared against a price move.
+# **策略何时可以操作。** `decision.bar_frequency` 将决策安排在每根十五分钟 bar 收盘时，`execution_delay` 则让
+# 由此产生的交易在下一根 bar 执行。若对某根 bar 评分并在同一根 bar 收盘时交易，策略就会使用已经看过的价格成交；
+# 因此执行延迟必须明确声明，不能依赖默认假设。
+#
+# **假设一笔交易的成本是多少。** 两项费用：每股佣金，以及最高买价与最低卖价之间报价差的一半；往返交易的两边都要支付。
+# 两项费用均以美元计，因此 B.3 节会将它们换算为基点，这是与价格变动比较的唯一可用形式。
 
 # %%
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
@@ -132,9 +120,8 @@ FRICTION_FLOOR_BPS = float(SETUP["costs"]["friction_floor_bps"])
 COST_FEASIBLE = SETUP["universe"]["cost_feasible"]["validation"]
 CADENCE = f"{SETUP['decision']['bar_frequency'].split('_')[0]}m"
 LABEL_BUFFER = SETUP["labels"]["buffer"]
-# The outcome horizons, not the purge buffers. They differ by one bar here - the label
-# reads a quote one bar past the horizon it names - and reading the buffers would put
-# 6, 16 and 61 minutes on this figure's axis under labels called 5, 15 and 60.
+# 此处标注的是结果期限，而不是 purge buffer。两者相差一根 bar，因为标签读取的是所命名期限之后一根 bar 的报价；
+# 若误读为 buffer，图轴上就会以 5、15、60 为标签，却分别显示 6、16、61 分钟。
 HORIZONS = sorted({int(h.rstrip("min")) for h in SETUP["labels"]["horizons"].values()})
 WINDOW = {
     "start_date": START_DATE,
@@ -166,7 +153,7 @@ print(
 
 # %%
 def load_bars(frequency: str = "1m") -> pl.DataFrame:
-    """Quoted bars over the development window, with the quote midpoint attached."""
+    """开发窗口内有报价的 bar，并附加买卖报价的中点。"""
     return (
         load_nasdaq100_bars(frequency=frequency, include_quotes=True, **WINDOW)
         .filter(
@@ -187,60 +174,56 @@ def load_bars(frequency: str = "1m") -> pl.DataFrame:
 
 
 # %% [markdown]
-# ## A. Orientation
+# <a id="a-orientation"></a>
 #
-# ### What the data is, and the two prices in it
+# ## A. 概述
 #
-# At any moment a listed stock has two prices, not one. The *bid* is the highest price anyone has
-# publicly offered to buy at; the *offer*, or ask, is the lowest price anyone has offered to sell
-# at. Together they are the *quote*, and the feed that consolidates them across US exchanges is
-# called the NBBO, for national best bid and offer. Anyone buying immediately pays the offer and
-# anyone selling immediately receives the bid, so the gap between them - the *spread* - is what it
-# costs to change your mind straight away, and half of it is the charge attributable to one side of
-# a trade.
+# <a id="what-the-data-is-and-the-two-prices-in-it"></a>
 #
-# The *midpoint* of the two is the closest thing to a single price the market has. It matters here
-# because the last traded price is not one: a print at the bid followed by a print at the offer
-# looks like a price move and is not, so a series of traded prices carries a sawtooth that the
-# midpoint does not. Every return below is a midpoint return, and every cost comes off the quote.
+# ### 数据是什么，以及其中的两种价格
 #
-# ### Why ranking names every fifteen minutes is a strategy at all
+# 任意时刻，上市股票都有两个价格，而不是一个。*bid* 是市场参与者公开给出的最高买价；*offer*（也称 ask）是
+# 市场参与者愿意卖出的最低价。二者合称 *quote*（报价）；美国交易所的报价汇总数据源称为 NBBO，即 national best
+# bid and offer（全国最佳买卖报价）。立即买入要支付 offer，立即卖出则只能按 bid 收款，因此二者之间的差额——
+# *spread*（价差）——就是立即反向交易的成本，其中一半归属于单边交易。
 #
-# The strategy does not take a view on the market. Every fifteen minutes it sorts the names it is
-# allowed to hold by some measure of their recent behaviour, buys the top of the ordering and sells
-# the bottom, and unwinds at the next sort. Holding both ends means the move common to the whole
-# market cancels, which is what makes the bet about the ordering rather than about direction.
+# 两者的*中点价*是市场中最接近单一价格的量。这里使用中点价很重要，因为最新成交价并非单一价格：一笔成交在 bid，
+# 下一笔在 offer，看起来像价格变动，实际却不是；因此成交价序列会呈现中点价没有的锯齿形。下文所有收益都按中点价
+# 计算，所有成本都从报价中得出。
 #
-# What makes this hard is the arithmetic of the horizon. Over fifteen minutes a typical NASDAQ-100
-# name moves a few tens of basis points, and a round trip costs a few basis points. Those are close
-# enough that whether the strategy is viable at all depends on which names it trades, and that is
-# what Section B.3 measures.
+# <a id="why-ranking-names-every-fifteen-minutes-is-a-strategy-at-all"></a>
 #
-# ### The three questions this notebook asks
+# ### 为什么每十五分钟对股票排序也构成一种策略
 #
-# 1. **Does the universe exist when the strategy trades?** Positions change every fifteen minutes,
-#    so enough eligible names have to be quoting at each of those bars to fill both sides.
-# 2. **Is a typical price move worth more than the cost of capturing it?** Cost here is measured per
-#    symbol rather than assumed, because a penny of spread is a very different charge on a $25 share
-#    than on a $500 one.
-# 3. **Is there enough history to evaluate this honestly?** Enough to split into training and
-#    validation periods more than once, with the holdout left untouched.
+# 该策略不押注市场方向。每十五分钟，它会按某种近期表现指标对允许持有的股票排序，买入排序靠前的股票、卖出靠后的股票，
+# 并在下一次排序时平仓。多空两端同时持有，可以抵消整个市场的共同变动；因此押注的是排序，而不是涨跌方向。
+#
+# 难点在于期限上的数值关系。十五分钟内，典型的 NASDAQ-100 股票会变动几十个基点，而一次往返交易会花费几个基点。
+# 两者相差不大，因此策略是否可行取决于交易哪些股票；B.3 节会对此进行测量。
+#
+# <a id="the-three-questions-this-notebook-asks"></a>
+#
+# ### 本笔记本要回答的三个问题
+#
+# 1. **策略交易时，候选范围是否充足？** 持仓每十五分钟变化一次，因此每根 bar 都必须有足够的合格股票在报价，才能填满多空两侧。
+# 2. **典型价格变动是否大于捕捉它的成本？** 这里按 symbol 测量成本，而不是直接假设，因为一美分价差对于 $25 的股票和 $500 的股票，代表的成本截然不同。
+# 3. **历史数据是否足以进行诚实评估？** 需要能将数据多次划分为训练期和验证期，并且留出期保持未查看状态。
 
 # %% [markdown]
-# ## B. Universe and cost feasibility
+# <a id="b-universe-and-cost-feasibility"></a>
 #
-# ### B.1 Load the data and look at the universe
+# ## B. 候选范围与成本可行性
 #
-# The loader returns one row per symbol and minute, carrying the traded close and the bid and
-# offer quoted at the end of that minute. Two properties are checked before anything is computed:
-# that the declared roster is exactly the set of names the rule admits, and that no quote is
-# inverted or non-positive, since the midpoint of a crossed quote is not a price.
+# <a id="b1-load-the-data-and-look-at-the-universe"></a>
 #
-# The first check runs in both directions. A declared name the archive never quotes would leave the
-# panel one column short of what every section below assumes; an archived name that quotes before
-# the holdout and is *not* declared would silently join every cross-section, every rank and the
-# liquidity profile without ever having been decided on. Comparing only the first direction is what
-# let a delivery of 123 symbols be read through a roster of 114.
+# ### B.1 加载数据并查看候选范围
+#
+# 加载器为每个 symbol 的每分钟返回一行，包含成交收盘价，以及该分钟结束时的 bid 和 offer 报价。计算任何指标前会检查两项：
+# 声明名单是否与规则允许的股票集合完全一致；以及报价是否均未倒挂且大于零，因为交叉报价的中点不是有效价格。
+#
+# 第一项检查会双向进行。若声明名单中的股票从未在归档数据中报价，面板就会比下文各节假定的列数少一列；若归档数据中有股票
+# 在留出期前报价，却*未被声明*，它就会悄然进入每个横截面、每个排序和流动性画像，尽管策略从未选择过它。只检查第一个方向，
+# 曾导致包含 123 个 symbol 的交付数据被按 114 个 symbol 的名单读取。
 
 # %%
 eligible = (
@@ -266,18 +249,13 @@ print(
 )
 
 # %% [markdown]
-# A hundred-odd tickers are a list, not a description. What separates them for this strategy is
-# price level, because the spread is quoted in cents: the same one-cent gap is four basis points on
-# a $25 share and half a basis point on a $200 one. The table below groups the universe into price
-# bands and shows, for each, how wide the quote typically is in cents, what that comes to in basis
-# points, and how many of the band's names survived into the frozen eligible list.
+# 一百多个 ticker 只是名单，不是特征描述。对该策略而言，区分它们的是价格水平，因为价差以美分报价：同样是一美分的差额，
+# 对 $25 的股票相当于 4 个基点，对 $200 的股票则相当于半个基点。下表按价格区间对候选范围分组，并分别展示每组报价的典型美分宽度、
+# 折算后的基点数，以及有多少股票进入冻结的合格名单。
 #
-# Read the two spread columns against each other. The one in cents rises steeply with price, which
-# is what a fixed tick size and a wider absolute quote on an expensive share produce. The one in
-# basis points - the only one comparable against a return - does not simply fall to compensate: it
-# is lowest in the middle of the price range and higher at both ends. Price level is therefore part
-# of what makes a name expensive to trade and not the whole of it, which is why Section B.3
-# measures each symbol separately instead of scaling one average by price.
+# 应将两个价差列对照阅读。以美分计的价差会随股价上升而明显变宽，这是固定最小变动价位和高价股票绝对报价更宽所致。以基点计的价差——
+# 唯一可直接与收益比较的指标——并不会简单下降来抵消这一影响：它在价格区间中部最低，在两端较高。因此，价格水平会影响股票的交易成本，
+# 但并不能完全解释它；这就是 B.3 节逐 symbol 测量成本，而不是按价格缩放平均成本的原因。
 
 # %%
 PRICE_BANDS = [50.0, 100.0, 250.0]
@@ -311,18 +289,15 @@ with pl.Config(tbl_rows=bands.height, tbl_cols=bands.width, tbl_width_chars=200)
     display(bands)
 
 # %% [markdown]
-# ### B.2 How many names the strategy is allowed to hold when it rebalances
+# <a id="b2-how-many-names-the-strategy-is-allowed-to-hold-when-it-rebalances"></a>
 #
-# A single count over the whole sample would hide the question a strategy of this shape has to
-# answer, which is how many names it can choose between *at the moment it has to choose*. Two
-# counts are drawn: the declared universe, and the eligible subset `universe.cost_feasible` freezes
-# for the validation period. The second is the one that binds, because the strategy may only hold
-# those names. The reference line is what the largest entry in `backtest.sweep.top_k_grid` needs:
-# twenty positions on each side, so forty eligible names quoting at once.
+# ### B.2 策略调仓时允许持有多少只股票
 #
-# Where the eligible count dips below that line the strategy could not have filled the book it
-# declares. The printout after the figure names the dates on which that happens, so a reader can
-# check whether they are a real thinning of the market or an artefact of how the bars are cut.
+# 对整个样本只计数一次，会掩盖这类策略必须回答的问题：*在需要决策的那个时刻*，有多少股票可供选择。图中展示两个计数：
+# 声明的候选范围，以及 `universe.cost_feasible` 为验证期冻结的合格子集。后者才是约束，因为策略只能持有这些股票。
+# 参考线表示 `backtest.sweep.top_k_grid` 中最大值的要求：多空两侧各 20 个持仓，因此同一时刻至少要有 40 只合格股票报价。
+#
+# 若合格股票数量降到该线以下，策略就无法构建其声明的组合。图后的输出会列出这些日期，供读者检查这是市场真实变薄，还是 bar 切分方式造成的假象。
 
 # %%
 decision_bars = load_bars(CADENCE)
@@ -361,23 +336,19 @@ print(
 )
 
 # %% [markdown]
-# ### B.3 What a round trip costs, symbol by symbol
+# <a id="b3-what-a-round-trip-costs-symbol-by-symbol"></a>
 #
-# `setup.yaml::costs` charges a per-share commission plus half the quoted spread on each side of a
-# trade. Both are dollar amounts, and a dollar amount cannot be compared against a return until it
-# is divided by a price: that is what the table in B.1 showed, and this section carries it through
-# to a single number per symbol. A *round trip* is buying and later selling, so both charges are
-# paid twice, and the result is expressed in basis points of the price traded.
+# ### B.3 逐 symbol 计算往返交易成本
 #
-# The chart draws one bar per symbol, ordered from cheapest to dearest, so the shape of the
-# distribution is visible rather than summarized. Two reference lines are drawn on it: the median
-# across the universe, and `costs.friction_floor_bps`, the level `setup.yaml` declares as the
-# optimistic case. The names shaded dark are the eligible list frozen in `universe.cost_feasible`.
-# That list was selected on the same quantity but over a window ending before validation begins, so
-# the dark bars should sit at the cheap end without being exactly the leftmost fifty.
+# `setup.yaml::costs` 收取每股佣金，并在交易的每一侧收取报价价差的一半。两项成本均以美元计，必须除以价格后才能与收益比较；
+# B.1 节的表格展示了这一换算，本节则将其应用于每个 symbol，得到单个成本值。*往返交易*指先买入再卖出，因此两项费用都要支付两次；
+# 最终结果以交易价格的基点数表示。
 #
-# The whole universe is drawn here, unlike Sections B.2 and B.5, because the point of this figure is
-# to show where the eligibility rule cuts - which requires seeing what it cut away.
+# 图中为每个 symbol 绘制一根柱，并按成本从低到高排列，以展示分布形状，而非只给出汇总值。图上有两条参考线：整个候选范围的中位数，
+# 以及 `costs.friction_floor_bps`（`setup.yaml` 声明的乐观成本水平）。深色柱对应 `universe.cost_feasible` 中冻结的合格名单。
+# 该名单按相同成本指标选择，但使用的是验证期开始前结束的窗口，因此深色柱应位于较低成本一端，却不一定恰好是最左边的 50 根。
+#
+# 与 B.2 和 B.5 节不同，此处绘制完整候选范围，因为该图要展示资格规则在哪个位置截断名单；这需要同时看到被排除的股票。
 
 # %%
 spread_bps = pl.col("half_spread_usd") / pl.col("mid") * 1e4
@@ -419,22 +390,18 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### B.4 Whether the last move says anything about the next
+# <a id="b4-whether-the-last-move-says-anything-about-the-next"></a>
 #
-# Rebalancing every fifteen minutes is only worth the trading it causes if something observed at one
-# decision bar still says something at the next. The cheapest thing to check is whether the most
-# recent move itself carries, and the statistic that answers it is *autocorrelation*: the
-# correlation between a series and the same series shifted back by a fixed number of bars, called
-# the lag.
+# ### B.4 最近一次变动能否说明下一次变动
 #
-# Two choices about how it is computed change the answer. It is computed inside each symbol and then
-# averaged, because stacking every symbol into one series and correlating that would mostly measure
-# the points where one symbol's history ends and the next begins. And it is computed within a
-# session, over four lags only: further out most pairs would join the end of one trading day to the
-# start of the next, across a gap of seventeen hours the lag count does not know about.
+# 每十五分钟调仓一次，只有在某个决策 bar 上观察到的信息对下一根 bar 仍有解释力时，才值得为此交易。最简单的检查是判断最近一次变动本身是否具有持续性；
+# 回答这一问题的统计量是*自相关*：一个序列与其自身向后平移固定 bar 数后的序列之间的相关性，平移的 bar 数称为滞后阶。
 #
-# The shaded band shows how much symbols differ from one another, and the horizontal strip is the
-# range within which a correlation is indistinguishable from zero at this sample size.
+# 两项计算选择会改变结果。首先，在每个 symbol 内计算后再取平均；若将所有 symbol 堆叠成一个序列再算相关性，测到的多数是一个 symbol 的历史结束、
+# 下一个 symbol 的历史开始之处。其次，只在一个交易时段内计算，且最多计算四个滞后阶：更远的滞后多数会把一个交易日末尾与下个交易日开头配对，
+# 这中间相隔十七小时，而滞后阶数并不知道这一间隔。
+#
+# 阴影带表示不同 symbol 之间的差异程度，横向带状区域表示在当前样本量下与零无法区分的相关系数范围。
 
 # %%
 decision_returns = decision_bars.with_columns(
@@ -475,29 +442,21 @@ show_with_alt(
 )
 
 # %% [markdown]
-# That is a useful negative result rather than a discouraging one. It rules out the simplest
-# possible signal - buy what just went up - and says that anything predictive here has to come from
-# the fields the return summarises away, which is what the order-flow and quote features of
-# Chapter 8 are built from.
+# 这是有用的否定性结果，而不是令人气馁的结果。它排除了最简单的信号——买入刚刚上涨的股票——并说明此处任何有预测力的信息都必须来自收益率汇总时丢弃的字段，
+# 这正是第 8 章订单流和报价特征所利用的内容。
 
 # %% [markdown]
-# ### B.5 Move scale against cost
+# <a id="b5-move-scale-against-cost"></a>
 #
-# The last question of this section is what fraction of price moves are larger than the cost of
-# capturing them. Costs differ across this universe by more than a factor of twenty, so a single
-# cost line drawn against raw returns would answer the question for no symbol in particular. Each
-# move is divided by the round trip of the symbol it happened in instead, which puts break-even at
-# one for every symbol at once and makes the horizons comparable.
+# ### B.5 价格变动幅度与成本的比较
 #
-# The chart is an *exceedance curve*: at each multiple on the horizontal axis it shows the fraction
-# of moves at least that large. Reading up from the line at one gives the share of moves that would
-# have covered their own cost. The moves are unsigned, so this measures how far prices travel and
-# not how much of that travel a strategy could capture - the second is a forecasting question and
-# Chapter 7 is where it starts.
+# 本节最后一个问题是：价格变动中有多大比例超过了捕捉这些变动的成本。该候选范围内的成本相差超过 20 倍，因此若在原始收益图上画一条统一成本线，
+# 就无法具体回答任何一个 symbol 的情况。这里将每次变动除以其所属 symbol 的往返成本，使所有 symbol 的盈亏平衡值都为 1，并能比较不同期限。
 #
-# The population is the eligible list, the names `universe.cost_feasible` allows the strategy to
-# hold in validation. A move in a name the strategy may not hold is not an opportunity, and counting
-# it would overstate how often cost is cleared.
+# 图中绘制的是*超越曲线*：在横轴的每个倍数位置，显示幅度至少达到该倍数的价格变动比例。从横轴数值为 1 的位置向上读，
+# 就能得到足以覆盖各自成本的价格变动比例。这里的变动没有方向，因此测量的是价格走了多远，而不是策略能捕捉其中多少；后者属于预测问题，将在第 7 章开始讨论。
+#
+# 这里使用的是合格名单，即验证期策略获准持有的 `universe.cost_feasible` 中的 symbol。策略不能持有的股票，其价格变动就不是机会；将其计入会夸大价格变动覆盖成本的频率。
 
 # %%
 moves = (
@@ -541,53 +500,51 @@ for h in HORIZONS:
     print(f"  {h:>2}-minute move: median {med:.1f} bps, clears its own round trip {share:.3f}")
 
 # %% [markdown] tags=["results"]
-# Measured round-trip cost across the 115 declared names runs from 1.16 bps on the tightest-quoted
-# to 28.17 bps on the widest, with a median of 6.16 bps - a spread of more than a factor of twenty,
-# which is why one cost level would not do. Over the 50 names the strategy is allowed to hold, the
-# median absolute midpoint move is 9.1 bps at 5 minutes, 15.8 bps at 15 and 30.6 bps at 60, and the
-# fraction of moves clearing the symbol's own round trip is 0.757, 0.856 and 0.926 at those
-# horizons. At the traded cadence a typical move is under three times the round trip, and a strategy
-# keeps only the part of it whose direction it called correctly.
+# 115 个已声明股票的实测往返成本从报价最紧股票的 1.16 bps 到价差最大的 28.17 bps，中位数为 6.16 bps；相差超过 20 倍，因此不能只用一个成本水平。
+# 在策略允许持有的 50 只股票中，中点价绝对变动的中位数在 5 分钟、15 分钟和 60 分钟期限下分别为 9.1、15.8 和 30.6 bps；
+# 超过各自 symbol 往返成本的价格变动比例分别为 0.757、0.856 和 0.926。在实际交易频率下，典型价格变动不到往返成本的三倍，
+# 而策略只能保留其中方向预测正确的部分。
 
 # %% [markdown]
-# ## C. Design decisions
+# <a id="c-design-decisions"></a>
 #
-# ### C.1 Cadence
+# ## C. 设计决策
 #
-# `setup.yaml::decision.bar_frequency` rebalances on the fifteen-minute bar and
-# `execution_delay` puts the trade in the following one. B.5 prices that from both sides: a
-# shorter horizon clears the round trip less often, a longer one spends fewer decisions on the
-# same sample. Scoring a bar with its own close and trading there would restate the signal's
-# own price, so the delay is declared once here.
+# <a id="c1-cadence"></a>
 #
-# ### C.2 Kill conditions
+# ### C.1 调仓频率
 #
-# Three conditions would send this strategy back to the drawing board rather than forward. Each is
-# stated here and tested where its evidence exists, not in this notebook: no feature reaches a
-# correlation with future returns distinguishable from zero across the folds, which Chapter 8
-# measures; the expected gross edge stays below the round trip B.3 measured, which Chapter 17
-# prices; and the signal decays inside the one-bar execution delay, which Chapter 7 tests. They are
-# written down in advance so that the decision to abandon is made against a threshold rather than
-# against a disappointing result.
+# `setup.yaml::decision.bar_frequency` 在每根十五分钟 bar 上调仓，`execution_delay` 则将交易安排在下一根 bar。
+# B.5 从两方面评估这一设定：期限越短，价格变动覆盖往返成本的比例越低；期限越长，同一段样本中可作出的决策越少。
+# 若用某根 bar 的收盘价给该 bar 评分并在其收盘时交易，就会以信号本身使用的价格成交，因此执行延迟必须在此明确声明。
 #
-# ### C.3 Mapping class
+# <a id="c2-kill-conditions"></a>
 #
-# `setup.yaml::mapping.class` ranks symbols at each decision bar and holds both ends of the
-# ordering. Two things make that possible here. These are large, heavily traded names, so the short
-# leg can be borrowed about as cheaply as the long leg can be bought, and holding both cancels the
-# move common to the whole market - which a score built from the cross-section has no claim to
-# predict in the first place.
+# ### C.2 终止条件
+#
+# 有三项条件会让策略推倒重来，而不是继续推进。此处先列出条件，并在有相应证据的章节检验，而不是在本笔记本检验：
+# 第一，所有特征在各折上与未来收益的相关性都无法与零区分，由第 8 章测量；第二，预期毛优势低于 B.3 节测得的往返成本，
+# 由第 17 章计入成本；第三，信号在一根 bar 的执行延迟内衰减，由第 7 章检验。提前写明这些条件，才能依据阈值而不是失望的结果作出放弃决定。
+#
+# <a id="c3-mapping-class"></a>
+#
+# ### C.3 映射类别
+#
+# `setup.yaml::mapping.class` 在每个决策 bar 上对 symbol 排序，并同时持有排序两端的股票。两点使这种做法在此可行：
+# 这些股票规模大、交易活跃，因此做空借券成本与买入成本大致相当；同时持有多空两端可以抵消整个市场的共同变动，
+# 而基于横截面构建的分数本来也无法声称能预测市场整体方向。
 
 # %% [markdown]
-# ## D. Walk-forward structure
+# <a id="d-walk-forward-structure"></a>
 #
-# ### D.1 Effective sample size
+# ## D. 滚动前推结构
 #
-# A panel this size looks enormous - millions of rows - and that number is misleading. What
-# evaluation actually spends is decision bars, because a hundred symbols observed at the same
-# instant share whatever moved the market at that instant: the common part is one observation, not
-# a hundred. The count below is therefore the honest denominator for anything measured across the
-# cross-section, and it is three orders of magnitude smaller than the row count.
+# <a id="d1-effective-sample-size"></a>
+#
+# ### D.1 有效样本量
+#
+# 这样的面板看起来极其庞大，有数百万行，但这个数字具有误导性。评估真正消耗的是决策 bar 数，因为在同一时刻观察到的一百个 symbol
+# 共享该时刻的市场变动：共同部分只算一个观测，而不是一百个。因此，下方的数量才是横截面测量的合理分母，并且比数据行数小三个数量级。
 
 # %%
 print(
@@ -596,40 +553,29 @@ print(
 )
 
 # %% [markdown]
-# ### D.2 Fold demonstration
+# <a id="d2-fold-demonstration"></a>
 #
-# A walk-forward split cuts the development period into consecutive blocks: a *training* window the
-# model is fitted on, then a *validation* window it is scored on, with the pair sliding forward to
-# make the next fold. Between the two sits a *purge gap*, a stretch dropped from both. It is needed
-# because a label is a statement about the future: a target computed at the last bar of training
-# resolves fifteen minutes later, and without the gap that resolution falls inside validation and
-# the score is partly a score on data the model was fitted on.
+# ### D.2 折划分示例
 #
-# `generate_cv_splits` places those boundaries from the widths in `setup.yaml::evaluation` and the
-# gap from the label buffer, and the figure draws the boundaries it returned rather than recomputing
-# them, so the picture and the folds cannot disagree. It numbers folds chronologically, so fold 0 is
-# the earliest and the highest number ends against the holdout. The figure and the printout below
-# label each fold with that number, which is why the labels count up as the folds move forward;
-# every later stage prints the same ones.
+# 滚动前推切分会将开发期划分为连续区块：先用*训练窗口*拟合模型，再用*验证窗口*评分；随后将这对窗口向前滑动，形成下一折。
+# 两者之间留有*清除间隔*，该区间会从训练和验证两侧都剔除。由于标签描述未来，这一间隔不可少：在训练期最后一根 bar 上计算的目标会在十五分钟后实现；
+# 若没有间隔，该结果就会落入验证期，评分也就部分基于模型曾拟合过的数据。
 #
-# The splitter is given the whole sample, holdout included, and applies the holdout boundary itself
-# from `evaluation.holdout_start`, which is what every later stage does - `02_labels` writes labels
-# across the full range and `05_evaluation` derives its folds from that frame. Handing the splitter
-# a frame that stops at the holdout instead shifts the first training bar of both folds by four
-# sessions, and the figure would then show a training window the pipeline never trains on. This is
-# the one place in the notebook that reads a timestamp from the holdout period; no price, quote or
-# return from it is loaded.
+# `generate_cv_splits` 根据 `setup.yaml::evaluation` 中的窗口宽度和标签缓冲区确定这些边界；图中直接绘制函数返回的边界，
+# 而不是重新计算，因此图示与各折不会不一致。折按时间顺序编号，fold 0 最早，编号最大的折紧邻留出期。下方图表与输出都会使用该编号，
+# 因此折向前推进时编号递增；后续阶段也会打印相同编号。
 #
-# The gap drawn is the buffer for the primary label, `labels.buffer`. The longest declared variant,
-# `fwd_ret_60m`, resolves an hour out and carries its own wider buffer in `labels.variant_buffers`;
-# a fold built for that variant purges four bars rather than one.
+# 切分器接收包括留出期在内的完整样本，并自行根据 `evaluation.holdout_start` 应用留出边界；后续阶段也都这样做：
+# `02_labels` 在完整日期范围内生成标签，`05_evaluation` 再从该数据框推导各折。若传给切分器的数据框在留出期前截断，
+# 两折的首个训练 bar 会向后移动四个交易时段，图中就会显示一段流程实际从未用于训练的窗口。这是本笔记本唯一读取留出期时间戳的位置；
+# 不会加载该期间的价格、报价或收益。
 #
-# One fold boundary here falls where a session ends, and the check below allows for it. A label in
-# this case study never crosses a session boundary - `02_labels` keys every window on the
-# symbol-session, so the last bars of a day carry no label at all. Where training stops on the final
-# bar of a session there is consequently nothing to purge: the bar has no forward window to leak.
-# The assertion tests the property that matters, which is that no labelled training bar resolves at
-# or after the first validation bar, rather than testing that a fixed number of bars was removed.
+# 图中绘制的间隔是主标签的缓冲区 `labels.buffer`。已声明的最长变体 `fwd_ret_60m` 向前计算一小时，
+# 并在 `labels.variant_buffers` 中设置了更宽的缓冲区；针对该变体构造的折会清除四根 bar，而不是一根。
+#
+# 其中一折的边界恰好落在交易时段末尾，下方检查会对此作相应处理。本案例研究的标签不会跨交易时段边界：`02_labels` 以
+# symbol-session 为每个窗口建立键，因此一天的最后几根 bar 都没有标签。若训练期在某交易时段最后一根 bar 结束，就没有需要清除的内容，
+# 也没有前向窗口会造成泄漏。断言检查的是关键性质——带标签的训练 bar 不会在第一个验证 bar 当日或之后才实现——而不是机械检查清除了固定数量的 bar。
 
 # %%
 full_timeline = (
@@ -688,13 +634,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## E. Derived artifacts
+# <a id="e-derived-artifacts"></a>
 #
-# This notebook writes one file, and it is written because two later steps read it.
-# `setup.yaml::costs.asset_spreads_source` names `liquidity_profile.parquet`, from which the cost
-# model joins `median_half_spread_usd` per symbol so that the backtest charges each name its own
-# measured spread rather than one average; and `_build_cost_feasible_universe.py` ranks on the same
-# column to freeze the eligible list that Sections B.2 and B.5 used.
+# ## E. 派生工件
+#
+# 本笔记本写出一个文件，供后续两个步骤读取。`setup.yaml::costs.asset_spreads_source` 指定
+# `liquidity_profile.parquet`；成本模型会从中按 symbol 关联 `median_half_spread_usd`，使回测按每只股票的实测价差收费，
+# 而不是使用平均值。`_build_cost_feasible_universe.py` 也会按同一列排序，以冻结 B.2 和 B.5 节使用的合格名单。
 
 # %%
 profile_path = CASE_DIR / "liquidity_profile.parquet"
@@ -702,18 +648,19 @@ liquidity_profile.write_parquet(profile_path)
 print(f"Written: {profile_path.name} ({len(liquidity_profile)} symbols)")
 
 # %% [markdown]
-# ## F. Findings vs `setup.yaml`
+# <a id="f-findings-vs-setupyaml"></a>
 #
-# Each declared setting is paired below with the evidence in this notebook that motivates it, and
-# with the condition under which a reader working on their own data would revise it.
+# ## F. 对照 `setup.yaml` 的结论
 #
-# | Knob | Evidence | Revise it when |
+# 下表将每项已声明设置与本笔记本中的依据相对应，并给出读者在自己的数据上应何时调整该设置。
+#
+# | 参数 | 证据 | 调整条件 |
 # |---|---|---|
-# | `universe.symbols` | B.2 breadth per decision bar | breadth falls under the positions the sweep asks for on either leg |
-# | `universe.cost_feasible` | B.3 cost ordering and where the eligible list cuts | the eligible names stop being the cheap end of the ordering |
-# | `costs.model` | B.3 measured per-symbol half-spread | one level fits the cross-section, or the vendor stops supplying quotes |
-# | `decision.bar_frequency` | B.4 persistence, B.5 clearance by horizon | a longer horizon clears cost often enough to pay for the decisions it gives up |
-# | `evaluation.n_splits` | D.1 decision bars, D.2 fold boundaries | the folds no longer fit the development window |
+# | `universe.symbols` | B.2 每个决策 bar 的股票数 | 股票数少于扫描要求的任一侧持仓数 |
+# | `universe.cost_feasible` | B.3 成本排序及合格名单的截断位置 | 合格股票不再位于成本排序较低端 |
+# | `costs.model` | B.3 逐 symbol 实测半价差 | 单一成本水平已能适用于整个横截面，或数据供应商不再提供报价 |
+# | `decision.bar_frequency` | B.4 持续性、B.5 各期限的成本覆盖率 | 更长期限覆盖成本的频率足以弥补减少的决策次数 |
+# | `evaluation.n_splits` | D.1 决策 bar 数量、D.2 折边界 | 开发窗口已无法容纳这些折 |
 
 # %%
 print(
@@ -727,37 +674,28 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# The declared universe carries 101 to 103 symbols per decision bar and the eligible book 46 to 50,
-# so the 40 the largest declared portfolio needs is available at every one of the 9,778 decision
-# bars. The measured round-trip median of 6.16 bps sits above the friction floor of 5 bps
-# `setup.yaml` declares, so that floor is the optimistic end of what this universe charges rather
-# than a typical case. Two folds are generated over 13,094 decision bars, training from 2020-01-02
-# and ending its last validation on 2021-06-30, with the holdout untouched.
+# 声明候选范围在每个决策 bar 上有 101 至 103 个 symbol，合格组合有 46 至 50 个；因此，在全部 9,778 个决策 bar 上，
+# 都能满足最大配置要求的 40 个持仓。实测往返成本中位数为 6.16 bps，高于 `setup.yaml` 声明的 5 bps 摩擦下限；
+# 因此该下限代表本候选范围成本的乐观端，而非典型情况。对 13,094 个决策 bar 生成了两折，训练数据从 2020-01-02 开始，
+# 最后一折验证于 2021-06-30 结束，留出期未触及。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Measure cost per symbol wherever quotes exist.** A spread is a price in cents, so converting
-#    the universe at one average price misstates both ends of the ordering - and at an intraday
-#    horizon that error is the same size as the thing being measured.
-# 2. **Scale each move by its own symbol's cost before comparing horizons**, which puts break-even
-#    at one for every symbol and makes a single curve readable across a cross-section.
-# 3. **Take midpoint returns rather than traded closes.** A traded price alternates between the bid
-#    and the offer, which adds a move that is an artefact of which side traded.
-# 4. **Compute a panel autocorrelation inside one entity and within one session.** Pooling across
-#    entities measures where their histories join; crossing a session boundary measures an overnight
-#    gap the lag count does not know about.
-# 5. **Count decision bars, not rows.** A wide panel observed at one instant carries one common
-#    observation, not one per name.
+# ## 要点
 #
-# ### Known limitations
+# 1. **有报价时，应按 symbol 测量成本。** 价差以美分计，因此按一个平均价格折算整个候选范围会误述排序两端；在日内期限上，这种误差与被测量的对象本身同量级。
+# 2. **比较期限前，先用每个 symbol 自身的成本缩放价格变动。** 这样所有 symbol 的盈亏平衡点都为 1，一条曲线即可横向比较整个横截面。
+# 3. **使用中点价收益，而不是成交收盘价。** 成交价会在 bid 和 offer 之间交替，因此会额外产生一段由成交方向造成的假变动。
+# 4. **在单个实体内部、单个交易时段内计算面板自相关。** 跨实体合并会测到各自历史序列的连接处；跨交易时段则会测到滞后阶数没有考虑的隔夜间隔。
+# 5. **统计决策 bar，而不是数据行。** 在同一时刻观察到的宽面板包含一个共同观测，而不是每个 symbol 各贡献一个。
 #
-# - Cost is the quoted spread plus commission at a size one bar can absorb. Market impact - the
-#   price moving against an order because of the order - is not in it, and enters at the cost stage.
-# - A horizon counted in bars equals the clock interval it names only where every bar in between is
-#   quoted. Where quoting is interrupted, the realised horizon is longer than the label says.
-# - The eligible list is frozen from a window ending before validation begins, which is what makes
-#   it usable in real time, but it also means the strategy holds a set chosen on slightly stale
-#   liquidity.
+# <a id="known-limitations"></a>
 #
-# **Next**: labels at the declared horizons, built on midpoint prices over this same window.
+# ### 已知局限
+#
+# - 成本包含报价价差和单根 bar 可承接规模下的佣金，不包含市场冲击——即订单本身导致价格向不利方向移动的部分；市场冲击将在成本阶段处理。
+# - 只有当中间每根 bar 都有报价时，按 bar 数计算的期限才等于其对应的实际时钟时间。若报价中断，实际实现的期限会长于标签所示。
+# - 合格名单在验证期开始前的窗口上冻结，因此可用于实时交易；但这也意味着策略持有的是基于略显陈旧的流动性数据选出的名单。
+#
+# **下一步：** 使用同一窗口内的中点价，构造已声明期限的标签。

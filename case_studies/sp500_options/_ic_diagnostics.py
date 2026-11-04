@@ -1,10 +1,8 @@
-"""The daily IC series `90_ic_diagnostic` measures every feature against.
+"""`90_ic_diagnostic` 用于衡量各个特征的每日 IC 序列。
 
-Extracted from the notebook so the two ways an IC series comes back empty can be tested
-directly. They need different answers and the distinction is invisible in the result:
-`cross_sectional_ic_series` writes a null `ic` both for a date that carried fewer than
-`min_obs` valid observations and for a date that carried enough with every prediction or
-every return tied, and dropping the nulls collapses the two into one empty frame.
+此逻辑从 notebook 中提取，使 IC 序列变空的两种情况可以直接测试。这两种情况需要不同的处理方式，
+但结果中无法直接看出区别：`cross_sectional_ic_series` 会在两种情况下都为 `ic` 写入空值——一种是某日有效观测
+少于 `min_obs`，另一种是某日观测数足够，但所有预测值或所有收益值都相同。删除空值会把这两种情况合并成同一个空数据帧。
 """
 
 from __future__ import annotations
@@ -21,11 +19,10 @@ def daily_ic(
     min_symbols_per_date: int,
     described_as: str,
 ) -> pl.DataFrame:
-    """The scored daily IC series, or a refusal naming which of the two causes emptied it.
+    """返回已评分的每日 IC 序列；若为空，则拒绝并指出导致序列为空的两种原因中的哪一种。
 
-    Attributing an undefined correlation to insufficient breadth sends a reader to widen a
-    panel that is already wide enough, and the panel then stays wrong for a reason nobody is
-    looking at. `n_obs` separates the two, so this reports the one that actually happened.
+    若将未定义的相关性归因于样本广度不足，就会让读者扩大一个本已足够宽的面板，之后面板仍会因无人检查的原因而
+    保持错误。`n_obs` 能区分这两种情况，因此此处报告实际发生的原因。
     """
     series = cross_sectional_ic_series(
         panel,
@@ -57,12 +54,11 @@ def daily_ic(
 def lagged_by_sessions(
     panel: pl.DataFrame, column: str, lag: int, *, alias: str, sessions: pl.Series
 ) -> pl.DataFrame:
-    """``panel`` with ``alias`` holding each symbol's ``column`` from ``lag`` sessions earlier.
+    """返回 ``panel``，其中 ``alias`` 保存每个标的在 ``sessions`` 列表上恰好早 ``lag`` 个交易时段的 ``column`` 值。
 
-    ``sessions`` is the market's session list. The value is joined from the row dated exactly
-    ``lag`` entries earlier on that list, so a symbol that did not quote there gets a null rather
-    than whatever row it last carried: the options panel is sparse per symbol, and a shift over
-    its rows would reach back an unknown number of sessions.
+    ``sessions`` 是市场交易时段列表。数值通过连接该列表上恰好早 ``lag`` 项的日期行获得；若某标的在该时段没有报价，
+    则返回空值，而不是该标的最近一次有值的行。期权面板中每个标的的数据都较稀疏，若按行偏移，回溯的交易时段数就会
+    未知。
     """
     number = sessions.sort().unique(maintain_order=True).to_frame("timestamp").with_row_index("_n")
     numbered = panel.join(number, on="timestamp", how="left")

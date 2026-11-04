@@ -14,64 +14,56 @@
 # ---
 
 # %% [markdown]
-# # ETFs: what the latent-factor family is, and who publishes what
+# <a id="etfs-what-the-latent-factor-family-is-and-who-publishes-what"></a>
 #
-# The three modelling notebooks before this one predicted the return from the feature row
-# directly. [`06_linear`](06_linear.ipynb) gave each column a coefficient,
-# [`07_gbm`](07_gbm.ipynb) split on them, [`08_tabular_dl`](08_tabular_dl.ipynb) mixed them in a
-# hidden layer, and they differ only in the shape of the function they may write down.
+# # ETF：潜在因子模型系列是什么，以及各 notebook 发布什么
 #
-# The latent-factor family starts somewhere else. It supposes the hundred funds move together
-# along a handful of common directions, and treats a feature as evidence about **how exposed a
-# fund is to them** rather than about its return. What gets estimated is a map from features to
-# exposures, shared by every fund and every date, so it is fitted on the whole panel instead of one
-# cross-section at a time.
+# 前面的三个建模 notebook 都直接根据特征行预测收益。 [`06_linear`](06_linear.ipynb) 为每一列分配系数，
+# [`07_gbm`](07_gbm.ipynb) 根据这些列进行分裂，[`08_tabular_dl`](08_tabular_dl.ipynb) 在隐藏层中混合这些列；
+# 它们的区别仅在于可拟合函数的形式。
 #
-# Five members are declared, and they are **one baseline and two pairs, not five points on one
-# axis**:
+# 潜在因子模型系列从另一处出发。它假设一百只基金沿着少数几个共同方向一起变动，并将特征视为基金**对这些方向
+# 的暴露程度**的证据，而非基金收益的证据。它估计的是从特征到暴露的映射，并由所有基金和所有日期共享，因此在整个
+# 面板上拟合，而非一次只拟合一个横截面。
 #
-# | notebook | model | what it assumes |
+# 这里声明了五个成员，它们是**一个基线加两组配对模型，而非同一条轴上的五个点**：
+#
+# | notebook | 模型 | 假设 |
 # |---|---|---|
-# | [`11a_pca`](11a_pca.ipynb) | principal components | the return panel alone; reads no features |
-# | [`11b_ipca`](11b_ipca.ipynb) | instrumented PCA | exposures are a **linear** function of the features |
-# | [`11c_conditional_autoencoder`](11c_conditional_autoencoder.ipynb) | conditional autoencoder | same structure, the map is a **network** |
-# | [`11d_stochastic_discount_factor`](11d_stochastic_discount_factor.ipynb) | stochastic discount factor | no two-stage split: prices the cross-section directly |
-# | [`11e_supervised_autoencoder`](11e_supervised_autoencoder.ipynb) | supervised autoencoder | no two-stage split: predicts the return directly, keeping only the bottleneck |
+# | [`11a_pca`](11a_pca.ipynb) | 主成分 | 只使用收益面板；不读取特征 |
+# | [`11b_ipca`](11b_ipca.ipynb) | 工具变量 PCA | 暴露是特征的**线性**函数 |
+# | [`11c_conditional_autoencoder`](11c_conditional_autoencoder.ipynb) | 条件自编码器 | 结构相同，但映射由**神经网络**实现 |
+# | [`11d_stochastic_discount_factor`](11d_stochastic_discount_factor.ipynb) | 随机贴现因子 | 不作两阶段拆分：直接为横截面定价 |
+# | [`11e_supervised_autoencoder`](11e_supervised_autoencoder.ipynb) | 监督式自编码器 | 不作两阶段拆分：直接预测收益，只保留瓶颈层 |
 #
-# `11a` is the bar rather than a rung: it conditions on nothing, so what the four conditioned
-# members beat it by is what conditioning bought. It is available here only because an ETF is the
-# same fund throughout the sample, which [`11a_pca`](11a_pca.ipynb) sets out - a panel whose
-# members enter and leave cannot support it, and the runner refuses it there.
+# `11a` 是比较基准，而不是一个阶梯位置：它不以任何条件变量为条件，因此其余四个条件模型超过它的部分，就是加入
+# 条件信息所带来的收益。这里可以使用它，仅因为 ETF 在整个样本期内代表同一只基金，正如 [`11a_pca`](11a_pca.ipynb)
+# 所说明的那样——如果面板中的成员不断进入和退出，就无法使用该模型，运行器会拒绝执行。
 #
-# The first pair differs in the shape of one function, which is what makes those two worth reading
-# against each other. The second pair breaks the two-stage shape from opposite ends - one because
-# it prices, one because it predicts - and `11e` is the only member fitted without the family's
-# central assumption at all: it keeps a low-dimensional bottleneck and drops the factor
-# interpretation. It is not a controlled comparison with `11c`, whose network it does not share.
+# 第一组配对模型只在一个函数的形式上有所不同，因此值得相互比较。第二组则从两个相反方向打破两阶段结构——一个
+# 直接定价，一个直接预测——而 `11e` 是唯一完全不采用该系列核心假设拟合的成员：它保留低维瓶颈层，但不作因子解释。
+# 它与 `11c` 并非受控比较，因为两者没有共用网络。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - Say what the family asserts that the direct predictors do not.
-# - Read a family whose members are split across notebooks as one declared population.
-# - Check that the notebooks that exist cover the menu that is declared.
-# - Say why five members that share a menu cannot share a population.
+# - 说明该模型系列提出了什么、而直接预测模型没有提出什么。
+# - 将分散在多个 notebook 中的模型成员作为一个已声明模型群体来理解。
+# - 检查现有 notebook 是否覆盖已声明的菜单。
+# - 说明为何共用一个菜单的五个成员不能共用一个模型群体。
 #
-# **Book reference**: Chapter 14, Sections 14.5 to 14.7 (bridging economics and statistics,
-# the conditional autoencoder, and the stochastic discount factor and supervised autoencoder).
-# Chapter 13, Section 13.3 covers the return-panel PCA that `11a` publishes.
+# **书中参考**：第 14 章第 14.5 至 14.7 节（连接经济学与统计学、条件自编码器、随机贴现因子和监督式自编码器）。
+# 第 13 章第 13.3 节介绍 `11a` 发布的收益面板 PCA。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb) for the feature matrix, and
-# [`05_evaluation`](05_evaluation.ipynb) for the walk-forward folds.
+# **前置条件**：[`03_financial_features`](03_financial_features.ipynb) 和
+# [`04_model_based_features`](04_model_based_features.ipynb) 提供特征矩阵，
+# [`05_evaluation`](05_evaluation.ipynb) 提供滚动前推各折。
 #
-# **What it writes**: nothing. This notebook fits no model, registers no run and opens no holdout.
-# All five notebooks it points at are on the research boundary and each publishes its own
-# population, which section 3 reads out of the sources rather than asserting here.
-# [`13_model_analysis`](13_model_analysis.ipynb) is where they are compared against the other
-# families.
+# **写入内容**：无。本 notebook 不拟合模型、不登记运行，也不打开留出集。它所指向的五个 notebook 都位于研究边界上，
+# 并且各自发布独立的模型群体；第 3 节会从源码中读取这些信息，而不是在此处直接声明。
+# [`13_model_analysis`](13_model_analysis.ipynb) 会将它们与其他模型系列进行比较。
 
 # %%
-"""Index and coverage check for the ETF latent-factor family."""
+"""ETF 潜在因子模型系列的索引与覆盖检查。"""
 
 import ast
 import re
@@ -91,11 +83,12 @@ WORKSPACE: str = ""
 study = open_study("etfs", execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
 # %% [markdown]
-# ## 1. The declared menu
+# <a id="1-the-declared-menu"></a>
 #
-# `config/training/{label}.yaml` lists the family's members for each label, and every declared
-# label declares the same five. That is the population the five execution notebooks are between
-# them responsible for.
+# ## 1. 已声明的菜单
+#
+# `config/training/{label}.yaml` 列出该模型系列在每个标签下的成员，每个已声明标签都包含相同的五个成员。五个执行
+# notebook 共同负责拟合并发布这一模型群体。
 
 # %%
 declared_labels(study, "latent_factors")
@@ -105,31 +98,28 @@ menu = load_model_configs(study, "latent_factors")
 menu
 
 # %% [markdown]
-# ## 2. Which notebook claims which member
+# <a id="2-which-notebook-claims-which-member"></a>
 #
-# The menu says what must be produced; it does not say by whom. The family is split across five
-# notebooks, each publishing one model under its own population name, so the mapping between the
-# two lives in the notebooks and is read back here rather than restated.
+# ## 2. 各 notebook 声明负责哪个成员
 #
-# **A member the menu declares and no notebook claims publishes nothing, and nothing else would
-# catch it**: each execution notebook checks the labels it covers against its own declared rows, so
-# none of them can see a model that no notebook requests at all. That is what this cell is for.
+# 菜单说明需要产出什么，但不说明由谁产出。该模型系列分散在五个 notebook 中，每个 notebook 都以自己的模型群体名称
+# 发布一个模型，因此二者之间的对应关系保存在各 notebook 中，并在这里读取，而非重新声明。
+#
+# **若菜单声明了某个成员，却没有 notebook 负责，它就不会发布任何内容，也没有其他检查能发现它**：每个执行 notebook
+# 都会将其覆盖的标签与自身声明的行核对，因此没有任何一个能发现从未被 notebook 请求的模型。本单元就是用于检查这种情况。
 
 # %%
-# The repository, not `get_case_study_dir`. That helper answers "where does this case study read
-# and write its data", which `ML4T_OUTPUT_DIR` redirects to an isolated root - correct for labels,
-# features and the run log, and wrong here: the notebooks are source, they live where the source
-# lives, and under a redirect the glob below would find none of them and report every declared
-# member as unclaimed.
+# 查找仓库，而不是调用 `get_case_study_dir`。该辅助函数回答“本案例研究从哪里读写数据”，而 `ML4T_OUTPUT_DIR` 会将其
+# 重定向到一个隔离根目录——这对标签、特征和运行日志是正确的，但不适用于这里：notebook 属于源码，存放在源码所在位置；
+# 如果被重定向，下面的 glob 就找不到任何 notebook，并会报告所有已声明成员都无人负责。
 NOTEBOOK_DIR = REPO_ROOT / "case_studies" / "etfs"
 
 
 def claimed_model(path: Path) -> str:
-    """Return the model a latent-factor execution notebook publishes.
+    """返回潜在因子执行 notebook 发布的模型。
 
-    Read from the notebook's own `MODEL_NAME` binding rather than from a list kept here. A list
-    would be a second declaration of the same fact, and the failure it invites is the one this
-    cell exists to detect: it would keep agreeing with itself after a notebook changed.
+    从 notebook 自身的 `MODEL_NAME` 绑定中读取，而不是使用保存在这里的列表。列表会成为对同一事实的第二次声明，也会
+    引入本单元要发现的那类错误：notebook 发生更改后，列表仍会与自身保持一致。
     """
     tree = ast.parse(path.read_text())
     for node in ast.walk(tree):
@@ -165,17 +155,16 @@ if set(claimed) != declared_models:
 print(f"{len(declared_models)} declared members, each claimed by exactly one notebook")
 
 # %% [markdown]
-# ## 3. What each one costs to publish
+# <a id="3-what-each-one-costs-to-publish"></a>
 #
-# The number of prediction sets a member contributes is its labels times its checkpoints, and the
-# checkpoints come from how the estimator is trained rather than from a shared setting. PCA and
-# IPCA solve to completion and have one state per fold; the two autoencoders train for a declared
-# epoch budget and save at a declared interval; the stochastic discount factor trains in phases and
-# saves at a declared list of cumulative epochs.
+# ## 3. 发布每个模型的成本
 #
-# The schedule below is read out of each estimator's own configuration, so it is the declaration
-# and not a copy of one. The authoritative count is the `checkpoints` column in each notebook's own
-# resolved plan, which is derived from these fields and printed before that notebook fits anything.
+# 一个成员贡献的预测集数量等于它的标签数乘以检查点数；检查点取决于估计器的训练方式，而非一个共享设置。PCA 和 IPCA
+# 会求解至收敛，每折只有一个状态；两种自编码器按声明的训练轮次预算训练，并按声明的间隔保存；随机贴现因子分阶段训练，
+# 并在声明的累计轮次列表处保存。
+#
+# 下方的训练安排从每个估计器自身的配置中读取，因此它就是声明本身，而非其副本。权威计数是每个 notebook 已解析计划中的
+# `checkpoints` 列；该值由这些配置字段推导，并在 notebook 开始拟合前打印。
 
 # %%
 CONFIG_DIR = REPO_ROOT / "case_studies" / "config"
@@ -183,7 +172,7 @@ SCHEDULE_KEYS = ("n_epochs", "checkpoint_interval", "checkpoint_epochs")
 
 
 def declared_schedule(name: str) -> str:
-    """Summarise the checkpoint schedule an estimator's configuration declares."""
+    """概括估计器配置中声明的检查点安排。"""
     config = yaml.safe_load((CONFIG_DIR / name / f"{name}.yaml").read_text())
     declared = {key: config[key] for key in SCHEDULE_KEYS if key in config}
     return ", ".join(f"{key}={value}" for key, value in declared.items()) or "none declared"
@@ -194,13 +183,11 @@ notebook_for = dict(zip(claims.get_column("config_name"), claims.get_column("not
 
 
 def publishes_population(tree: ast.Module) -> bool:
-    """Whether a notebook calls `run_model_population`, and so publishes a population.
+    """判断 notebook 是否调用 `run_model_population`，从而发布模型群体。
 
-    Walked out of the parsed source for the same reason `claimed_model` above parses rather than
-    pattern-matches: four of these five notebooks carry the call inside the commented "Running
-    configurations of your own" block, so a substring test over the text answers yes for a
-    notebook that never executes it. That the classification is right today is an accident of
-    which notebook happens to lack that comment.
+    和上面的 `claimed_model` 一样，这里从解析后的源码中遍历判断，而不是按文本模式匹配：这五个 notebook 中有四个在
+    注释掉的“运行自定义配置”代码块中包含该调用，因此对文本作子串检查，会把一个实际没有执行该调用的 notebook 判断为是。
+    今天得到正确分类，只是因为恰好有一个 notebook 没有那段注释。
     """
     return any(
         isinstance(node, ast.Call)
@@ -211,11 +198,10 @@ def publishes_population(tree: ast.Module) -> bool:
 
 
 def published_population(source: str, tree: ast.Module, name: str) -> str:
-    """Return the population name a member's notebook publishes, read from that notebook.
+    """从 notebook 中读取某个成员所发布的模型群体名称。
 
-    Assembling `etfs-{name}-validation-v1` here would name a population for every declared member,
-    including one whose notebook publishes none - a name the reader would look for in the registry
-    and not find. The default is read from the assignment that produces it instead.
+    若在此处拼接 `etfs-{name}-validation-v1`，就会为每个已声明成员都生成一个模型群体名称，包括其 notebook 根本没有
+    发布模型群体的成员——读者会在登记表中查找这个名称，却找不到。这里改为从生成默认名称的赋值语句中读取。
     """
     if not publishes_population(tree):
         return "none - publishes no population"
@@ -226,13 +212,11 @@ def published_population(source: str, tree: ast.Module, name: str) -> str:
 
 
 def label_coverage(tree: ast.Module) -> str:
-    """How many of the declared labels the member's notebook fits.
+    """成员所在 notebook 拟合了多少个已声明标签。
 
-    A migrated notebook resolves the declared menu and raises if a label it declared is missing, so
-    it fits all of them. A notebook that publishes no population is on a runner that takes one
-    primary label and a variant cap instead, so the count is not the menu's and is reported as
-    what it is rather than as a number. No member is on that path today; the branch stays because
-    the classification is read from the sources rather than declared here.
+    迁移后的 notebook 会解析已声明菜单，如果缺少其声明的标签就会报错，因此会拟合所有这些标签。未发布模型群体的
+    notebook 则使用另一种运行器，只接受一个主标签和一个变体上限；因此它拟合的标签数并非菜单所列，报告时应如实描述，
+    而不是给出一个数字。目前没有成员走这条路径；保留这个分支，是因为分类结果从源码读取，而不是在此处声明。
     """
     return str(len(labels)) if publishes_population(tree) else "primary only"
 
@@ -250,39 +234,30 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# This is why the family cannot publish one population. A population is an immutable list of
-# prediction identities, and the five members are fitted by five notebooks at different times, so
-# one shared name would mean the first to run either blocks the others or publishes a snapshot
-# missing them.
+# 这就是该模型系列无法发布一个共同模型群体的原因。模型群体是预测身份的不可变列表，而五个成员由五个 notebook 在不同
+# 时间拟合；若共用一个名称，先运行的 notebook 要么阻止其他 notebook 发布，要么会先发布一个缺少其他成员的快照。
 
 # %% [markdown]
-# ## 4. What to notice
+# <a id="4-what-to-notice"></a>
 #
-# **A family split across notebooks needs its coverage checked somewhere, and this is that place.**
-# Each execution notebook can tell that it fitted every label it declared; none of them can tell
-# that a sixth member exists in the menu with no notebook behind it. The check in section 2 reads
-# the claim out of each notebook's source rather than from a list maintained here, so adding a
-# member to the menu without adding a notebook fails, and so does adding a notebook that duplicates
-# another's model.
+# ## 4. 观察要点
 #
-# **The five members are not a ranking.** They are a baseline and two pairs, and the interesting
-# comparisons are within a pair - linear map against network map in the first, pricing against
-# predicting in the second. Every one of those is also read against `11a`, which conditions on
-# nothing. A single ordering over all five would hide all of it.
+# **分散在多个 notebook 中的模型系列必须有一个地方检查覆盖情况，这里就是那个地方。**每个执行 notebook 都能判断自己
+# 是否拟合了所声明的每个标签；但没有一个能发现菜单中有第六个成员却没有 notebook 负责。第 2 节的检查会从各 notebook
+# 源码读取负责关系，而不是从这里维护的列表中读取，因此只在菜单中增加成员而未增加 notebook 会检查失败，增加一个重复声明
+# 其他模型的 notebook 也会检查失败。
 #
-# **`11c` and `11e` are not a third pair, although they look like one.** Both are networks and one
-# imposes the factor structure while the other does not, but they differ in depth, width,
-# regularisation and learning rate as well, so the difference between their results is not
-# attributable to the structure. Reading them as a controlled comparison is the mistake this
-# paragraph exists to prevent.
+# **五个成员不是一个排名序列。**它们包括一个基线和两组配对模型，值得关注的是每一对内部的比较——第一对比较线性映射
+# 与网络映射，第二对比较定价与预测。每个模型还都要与不以任何内容为条件的 `11a` 比较。把五个模型排成一个总顺序会
+# 掩盖所有这些信息。
 #
-# **Nothing here compares results, and that is deliberate.** Reading the five populations against
-# each other, and against the linear, boosted and tabular families, is
-# [`13_model_analysis`](13_model_analysis.ipynb)'s job, with the whole population in front of it
-# and the selection rule stated. A comparison made here would be made before
-# [`12_causal_dml`](12_causal_dml.ipynb) has run, and selection on validation backtest Sharpe
-# happens in [`14_backtest`](14_backtest.ipynb) rather than on any ranking shown earlier.
+# **`11c` 和 `11e` 看起来像第三组配对模型，但并不是。**两者都是神经网络，其中一个施加因子结构，另一个则不施加；
+# 但它们在深度、宽度、正则化和学习率上也有差异，因此结果差别无法归因于结构本身。本段就是为了避免把它们误读为受控比较。
+#
+# **这里不比较模型结果，这是有意为之。**[`13_model_analysis`](13_model_analysis.ipynb) 会在完整模型群体和明确选择规则
+# 的基础上，比较五个模型群体彼此之间以及它们与线性、提升和表格模型系列之间的表现。如果在这里进行比较，就会早于
+# [`12_causal_dml`](12_causal_dml.ipynb) 的运行；而根据验证集回测 Sharpe 进行选择的步骤位于
+# [`14_backtest`](14_backtest.ipynb)，不是依据前面展示的任何排序。
 
 # %% [markdown]
-# **Next**: [`11a_pca`](11a_pca.ipynb) publishes the unconditional baseline and is the one to read
-# first, because the four that follow are all described by what they add to it.
+# **下一步**：[`11a_pca`](11a_pca.ipynb) 发布无条件基线，应先阅读它，因为后续四个模型都可用它们新增的内容来描述。

@@ -14,49 +14,44 @@
 # ---
 
 # %% [markdown]
-# # Value at Risk and Conditional Value at Risk
-# **Docker image**: `ml4t`
+# <a id="value-at-risk-and-conditional-value-at-risk"></a>
 #
-# ## Purpose
-# **Value at Risk** answers one question: over the next day, how much could a position lose if the
-# day turns out badly but not catastrophically? Pick a confidence level - say the worst one day in
-# twenty - and VaR is the loss that is not exceeded on the other nineteen. It is a quantile of the
-# loss distribution and nothing more.
+# # 风险价值与条件风险价值
+# **Docker 镜像**：`ml4t`
 #
-# That is also its weakness, and **conditional value at risk** is the answer to it. VaR says how far
-# down the threshold sits; it says nothing about what happens past it. CVaR, also called expected
-# shortfall, is the average loss *given* that the threshold was breached, so it reads the whole tail
-# rather than one point on it.
+# <a id="purpose"></a>
 #
-# This notebook computes both four different ways on nineteen years of real ETF returns, tests
-# whether the numbers hold up against what actually happened, and then asks two questions a
-# published VaR figure usually leaves unanswered: how much of it a diversified portfolio removes,
-# and how much worse it gets in the market states where it matters.
+# ## 目的
+# **风险价值（VaR）**回答一个问题：接下来的一天若情况不佳但未达到灾难程度，持仓可能损失多少？选定一个置信水平，例如以二十天里最差的那一天为界，VaR 就是其余十九天不会超过的损失值。它只是损失分布的一个分位数，仅此而已。
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Estimate a loss quantile four ways - from the observed returns, from a fitted normal, from a
-#   normal corrected for the shape of the observed distribution, and by simulation - and say what
-#   each one assumes
-# - Test whether a risk estimate was right, by counting how often losses exceeded it and asking
-#   whether that count is consistent with the confidence level it claimed
-# - Measure how much of a portfolio's tail risk diversification removes, and why the answer is an
-#   observation for VaR and a guarantee for CVaR
-# - Condition a risk estimate on the market state, using a label that was already known when the
-#   return it classifies arrived
-# - Score competing volatility forecasts with a loss function that penalizes under-prediction more
-#   than over-prediction, which is the asymmetry risk management actually faces
+# 这也是 VaR 的弱点，而**条件风险价值（CVaR）**正是对此的补充。VaR 只说明阈值有多低，却不描述超过阈值后会发生什么。CVaR 又称预期短缺（expected shortfall），是阈值被突破*条件下*的平均损失，因此反映的是整个尾部，而非尾部上的一个点。
 #
-# ## Book reference
-# - Section 19.3 - Measuring the Tail: VaR and CVaR
-# - Section 19.4 - Drawdowns, Path Risk, and Time-to-Recovery
+# 本 notebook 使用19年的真实 ETF 收益，以四种方法计算 VaR 和 CVaR，并检验这些数值是否经得起实际结果的核验。随后还会回答已发布 VaR 数值通常没有回答的两个问题：分散化投资组合能降低多少风险，以及在关键市场状态下风险会恶化多少。
 #
-# ## Prerequisites
-# - Familiarity with daily return series and rolling volatility estimates
-# - Comfort reading quantile-based loss metrics and backtest exception counts
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 用四种方法估计损失分位数：根据观测收益、拟合正态分布、对正态分位数按观测分布形态进行校正，以及通过模拟估计；并说明各自的假设
+# - 通过统计损失超过风险估计值的次数，并检查该次数是否与所声称的置信水平一致，来检验风险估计是否准确
+# - 衡量分散化能降低多少组合尾部风险，并说明为何对 VaR 而言这是观测结果、对 CVaR 而言则是理论保证
+# - 根据市场状态对风险估计进行条件分析，并确保用于分类的状态标签在对应收益出现时已经可知
+# - 使用一种对低估惩罚大于高估的损失函数，对比波动率预测；这反映了风险管理实际面对的不对称性
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# - 第19.3节：衡量尾部风险：VaR 与 CVaR
+# - 第19.4节：回撤、路径风险与恢复时间
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+# - 熟悉日收益序列和滚动波动率估计
+# - 能够解读基于分位数的损失指标和回测超限次数
 
 # %%
-"""Value at Risk and Conditional Value at Risk on real ETF returns."""
+"""基于真实 ETF 收益计算风险价值与条件风险价值。"""
 
 import logging
 
@@ -99,36 +94,23 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 set_global_seeds(SEED)
 
 # %% [markdown]
-# What each setting decides:
+# 各项设置的作用：
 #
-# - `SYMBOL` carries the single-asset analysis and `PORTFOLIO_SYMBOLS` the diversification one. The
-#   five span US equities, US bonds, gold, developed international and emerging markets, so they
-#   are the kind of basket whose components do not all fall together.
-# - `START_DATE` and `END_DATE` bound the sample. It deliberately opens before 2008, because a
-#   tail-risk notebook whose sample contains no crisis measures the wrong thing.
-# - `ROLLING_WINDOW` is the trailing window each rolling VaR estimate is computed from, about a
-#   trading year. Shorter windows react to a change in volatility sooner and estimate the far tail
-#   from fewer observations: the deepest confidence level reported here rests on roughly the two or
-#   three worst days in the window.
-# - `REGIME_WINDOW` is the window the volatility state is read from, about a quarter, and
-#   `REGIME_MIN_HISTORY` is how much history must accumulate before the notebook is willing to
-#   split that volatility into terciles at all.
-# - `FORECAST_EVALUATION_START` is the date the volatility forecast comparison begins. The GARCH
-#   model is estimated strictly before it, so the comparison is out of sample for every method.
-# - `CONFIDENCE_LEVELS` are the coverage levels reported side by side, and `BACKTEST_CONFIDENCE`
-#   is the one carried into the backtest.
-# - `ROLLING_VAR_WINDOW` and `EWMA_LAMBDA` parameterize two of the three volatility forecasts. The
-#   lambda is the RiskMetrics convention: each day's variance keeps that share of yesterday's
-#   estimate and gives the rest to yesterday's squared return.
-# - `N_MC_SIMULATIONS` is how many paths the simulated VaR draws. It affects only the precision of
-#   that one estimate.
+# - `SYMBOL` 用于单资产分析，`PORTFOLIO_SYMBOLS` 用于分散化分析。五项资产分别覆盖美国股票、美国债券、黄金、发达市场和新兴市场，因此组成资产不太可能同时下跌。
+# - `START_DATE` 和 `END_DATE` 界定样本范围。起始日期特意设在2008年之前，因为不包含危机时期的尾部风险样本无法衡量正确的问题。
+# - `ROLLING_WINDOW` 是计算滚动 VaR 所使用的回溯窗口，约为一个交易年。窗口越短，对波动率变化反应越快，但用于估计极端尾部的观测也越少：本节报告的最高置信水平，大约只依赖窗口内最差的两三个交易日。
+# - `REGIME_WINDOW` 是计算波动率状态的窗口，约为一个季度；`REGIME_MIN_HISTORY` 则规定必须积累多少历史数据后，notebook 才会将波动率划分为三分位状态。
+# - `FORECAST_EVALUATION_START` 是波动率预测比较的起始日期。GARCH 模型严格使用该日期之前的数据估计，因此所有方法的比较均为样本外评估。
+# - `CONFIDENCE_LEVELS` 是并列报告的覆盖水平；`BACKTEST_CONFIDENCE` 则是回测所采用的置信水平。
+# - `ROLLING_VAR_WINDOW` 和 `EWMA_LAMBDA` 是三种波动率预测方法中两种方法的参数。lambda 按 RiskMetrics 约定设置：每日方差估计保留昨天估计值的一定比例，其余部分由昨天的平方收益补足。
+# - `N_MC_SIMULATIONS` 是模拟 VaR 抽取的路径数，仅影响该项估计的精度。
 
 # %% [markdown]
-# ## 1. Load ETF returns
+# <a id="1-load-etf-returns"></a>
 #
-# We use SPY for the single-asset VaR analysis and a diversified five-ETF basket
-# (US equities, US aggregate bonds, gold, developed international, emerging markets)
-# for the portfolio-level diversification benefit.
+# ## 1. 加载 ETF 收益
+#
+# 单资产 VaR 分析使用 SPY；组合层面的分散化效应则使用五只 ETF 组成的多元化组合，涵盖美国股票、美国综合债券、黄金、发达市场和新兴市场。
 
 # %%
 etf_panel = (
@@ -147,8 +129,8 @@ returns_panel = (
     .select(["timestamp", "symbol", "ret"])
 )
 
-# Single-asset path uses the full SPY history. The portfolio-VaR section below
-# uses returns_wide, which intersects calendars across all five ETFs.
+# 单资产分析使用 SPY 的完整历史数据。下方组合 VaR 部分使用 returns_wide，
+# 其中只保留五只 ETF 日期日历的交集。
 returns_spy = (
     returns_panel.filter(pl.col("symbol") == SYMBOL).sort("timestamp").select(["timestamp", "ret"])
 )
@@ -182,35 +164,38 @@ summary_stats = pl.DataFrame(
 summary_stats
 
 # %% [markdown]
-# ## 2. VaR Computation Methods
+# <a id="2-var-computation-methods"></a>
 #
-# Each method recovers the same loss quantile from a different distributional lens.
-# Historical VaR is non-parametric, parametric VaR assumes Gaussian returns,
-# Cornish-Fisher adjusts the Gaussian quantile for skewness and kurtosis, and Monte
-# Carlo VaR samples from a fitted Student-t distribution to capture heavy tails.
+# ## 2. VaR 计算方法
+#
+# 每种方法都从不同的分布视角估计同一个损失分位数。历史 VaR 是非参数方法；参数 VaR 假设收益服从高斯分布；Cornish-Fisher 方法根据偏度和峰度调整高斯分位数；蒙特卡洛 VaR 则从拟合的 Student-t 分布中抽样，以体现厚尾特征。
 
 # %% [markdown]
-# ### Historical VaR
+# <a id="historical-var"></a>
 #
-# Historical VaR uses the empirical return distribution without imposing a parametric shape.
+# ### 历史 VaR
+#
+# 历史 VaR 使用经验收益分布，不施加参数化分布形状假设。
 
 
 # %%
 def historical_var(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """Historical (non-parametric) VaR: $\\text{VaR}_\\alpha = -q_{1-\\alpha}(r)$."""
+    """历史（非参数）VaR：$\\text{VaR}_\\alpha = -q_{1-\\alpha}(r)$。"""
     alpha = 1 - confidence
     return -np.percentile(returns, alpha * 100)
 
 
 # %% [markdown]
-# ### Parametric VaR
+# <a id="parametric-var"></a>
 #
-# Gaussian VaR provides a compact benchmark when we assume returns are approximately normal.
+# ### 参数 VaR
+#
+# 假设收益近似服从正态分布时，高斯 VaR 可作为简洁的基准。
 
 
 # %%
 def parametric_var(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """Parametric (Gaussian) VaR: $-\\mu + \\sigma\\,\\Phi^{-1}(1-\\alpha)$."""
+    """参数（高斯）VaR：$-\\mu + \\sigma\\,\\Phi^{-1}(1-\\alpha)$。"""
     mu = np.mean(returns)
     sigma = np.std(returns)
     alpha = 1 - confidence
@@ -221,12 +206,12 @@ def parametric_var(returns: np.ndarray, confidence: float = 0.95) -> float:
 # %% [markdown]
 # ### Cornish-Fisher VaR
 #
-# Cornish-Fisher VaR adjusts the Gaussian quantile for skewness and kurtosis.
+# Cornish-Fisher VaR 根据偏度和峰度调整高斯分位数。
 
 
 # %%
 def cornish_fisher_var(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """Cornish-Fisher VaR with a skew/kurtosis adjustment to the Gaussian quantile."""
+    """使用偏度/峰度修正高斯分位数的 Cornish-Fisher VaR。"""
     mu = np.mean(returns)
     sigma = np.std(returns)
     s = stats.skew(returns)
@@ -239,10 +224,11 @@ def cornish_fisher_var(returns: np.ndarray, confidence: float = 0.95) -> float:
 
 
 # %% [markdown]
-# ### Monte Carlo VaR
+# <a id="monte-carlo-var"></a>
 #
-# Monte Carlo VaR estimates the loss threshold by simulating future paths from a fitted
-# Student-t distribution.
+# ### 蒙特卡洛 VaR
+#
+# 蒙特卡洛 VaR 通过从拟合的 Student-t 分布中模拟未来路径来估计损失阈值。
 
 
 # %%
@@ -253,7 +239,7 @@ def monte_carlo_var(
     horizon: int = 1,
     seed: int = SEED,
 ) -> float:
-    """Monte Carlo VaR by sampling from a fitted Student-t."""
+    """通过从拟合的 Student-t 分布中抽样计算蒙特卡洛 VaR。"""
     df, loc, scale = stats.t.fit(returns)
     rng = np.random.default_rng(seed)
     simulated = rng.standard_t(df, size=(n_simulations, horizon)) * scale + loc
@@ -263,11 +249,11 @@ def monte_carlo_var(
 
 
 # %% [markdown]
-# ### Method comparison
+# <a id="method-comparison"></a>
 #
-# The methods diverge where tail-shape assumptions matter most. In particular, a truncated
-# Cornish-Fisher expansion can become unstable when empirical excess kurtosis is large, so
-# the estimate needs a coverage backtest rather than automatic preference over simpler methods.
+# ### 方法比较
+#
+# 当尾部分布形状假设最重要时，各方法会产生分歧。尤其当经验超额峰度较大时，截断的 Cornish-Fisher 展开可能不稳定，因此需要通过覆盖率回测检验该估计，而不能自动认为它优于更简单的方法。
 
 # %%
 var_results = []
@@ -304,21 +290,23 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Conditional Value at Risk (CVaR / Expected Shortfall)
+# <a id="3-conditional-value-at-risk-cvar--expected-shortfall"></a>
 #
-# CVaR is the average loss conditional on a VaR breach. Unlike VaR, CVaR is subadditive
-# and provides full-tail information - both properties that make it the preferred
-# coherent risk measure when tail severity matters more than tail frequency.
+# ## 3. 条件风险价值（CVaR / 预期短缺）
+#
+# CVaR 是 VaR 被突破条件下的平均损失。与 VaR 不同，CVaR 具有次可加性，并提供完整尾部信息；当尾部严重程度比发生频率更重要时，这两项性质使其成为更合适的一致性风险度量。
 
 # %% [markdown]
-# ### Historical CVaR
+# <a id="historical-cvar"></a>
 #
-# Historical CVaR averages the realized losses that fall beyond the VaR threshold.
+# ### 历史 CVaR
+#
+# 历史 CVaR 对超过 VaR 阈值的实际损失取平均。
 
 
 # %%
 def historical_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """Historical CVaR (Expected Shortfall): $\\mathbb{E}[L \\mid L \\geq \\text{VaR}_\\alpha]$."""
+    """历史 CVaR（预期短缺）：$\\mathbb{E}[L \\mid L \\geq \\text{VaR}_\\alpha]$。"""
     alpha = 1 - confidence
     var_q = np.percentile(returns, alpha * 100)
     tail_losses = returns[returns <= var_q]
@@ -326,14 +314,16 @@ def historical_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
 
 
 # %% [markdown]
-# ### Parametric CVaR
+# <a id="parametric-cvar"></a>
 #
-# Parametric CVaR extends the Gaussian assumption to estimate expected tail losses analytically.
+# ### 参数 CVaR
+#
+# 参数 CVaR 在高斯分布假设下进一步解析估计预期尾部损失。
 
 
 # %%
 def parametric_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """Parametric (Gaussian) CVaR: $-\\mu + \\sigma \\frac{\\phi(\\Phi^{-1}(1-\\alpha))}{\\alpha}$."""
+    """参数（高斯）CVaR：$-\\mu + \\sigma \\frac{\\phi(\\Phi^{-1}(1-\\alpha))}{\\alpha}$。"""
     mu = np.mean(returns)
     sigma = np.std(returns)
     alpha = 1 - confidence
@@ -345,12 +335,12 @@ def parametric_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
 # %% [markdown]
 # ### Student-t CVaR
 #
-# Student-t CVaR captures heavier tails than the Gaussian alternative.
+# Student-t CVaR 可以描述比高斯分布更厚的尾部。
 
 
 # %%
 def student_t_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """CVaR under a fitted Student-t distribution (closed-form expression)."""
+    """基于拟合 Student-t 分布计算 CVaR（闭式表达）。"""
     df, loc, scale = stats.t.fit(returns)
     alpha = 1 - confidence
     t_val = stats.t.ppf(alpha, df)
@@ -359,7 +349,9 @@ def student_t_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
 
 
 # %% [markdown]
-# ### Comparing VaR with CVaR
+# <a id="comparing-var-with-cvar"></a>
+#
+# ### 比较 VaR 与 CVaR
 
 # %%
 risk_measures = []
@@ -411,21 +403,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# CVaR exceeds VaR at every confidence level, and the gap widens as the confidence level deepens.
-# That is the whole point of the measure: the further into the tail the threshold sits, the more
-# the losses beyond it differ from the threshold itself. The Student-t estimate sits above the
-# Gaussian one at the deepest level, which is what a heavier-tailed fit does.
+# 在所有置信水平下，CVaR 都高于 VaR，且置信水平越高，二者差距越大。这正是该度量的意义：阈值越深入尾部，超过阈值后的损失就越可能显著大于阈值本身。在最深的尾部水平下，Student-t 估计高于高斯估计，这正是厚尾分布拟合所产生的结果。
 
 # %% [markdown]
-# ## 4. A Bound That Assumes Nothing About the Distribution
+# <a id="4-a-bound-that-assumes-nothing-about-the-distribution"></a>
 #
-# The Cantelli (one-sided Chebyshev) inequality provides a worst-case tail probability
-# requiring only finite mean and variance - no distributional assumptions:
+# ## 4. 不依赖分布假设的上界
+#
+# Cantelli（单边 Chebyshev）不等式仅要求均值和方差有限，不依赖分布假设，即可给出最坏情形的尾部概率上界：
 #
 # $$P(X - \mu \geq k\sigma) \leq \frac{1}{1 + k^2}$$
 #
-# This is much weaker than Gaussian bounds but applies to *any* distribution, making it
-# useful as a conservative stress benchmark when distribution assumptions are suspect.
+# 该上界远弱于高斯上界，但适用于*任意*分布；当分布假设存疑时，可将其用作保守的压力测试基准。
 
 # %%
 k_values = [1.0, 1.5, 2.0, 3.0]
@@ -470,11 +459,11 @@ display(
 )
 
 # %% [markdown]
-# ## 5. What Shape Is the Return Distribution
+# <a id="5-what-shape-is-the-return-distribution"></a>
 #
-# `analyze_distribution` and `analyze_tails` from `ml4t.diagnostic` package together the
-# moments, normality tests, Hill estimator, and QQ-plot diagnostics. This puts the
-# parametric / Cornish-Fisher / Student-t choice on an empirical footing.
+# ## 5. 收益分布是什么形状
+#
+# `analyze_distribution` 和 `analyze_tails` 来自 `ml4t.diagnostic`，它们汇总了矩、正态性检验、Hill 估计器和 QQ 图诊断。这为参数方法、Cornish-Fisher 方法和 Student-t 方法的选择提供了实证依据。
 
 # %%
 dist_result = analyze_distribution(returns)
@@ -502,20 +491,22 @@ distribution_summary = pl.DataFrame(
 distribution_summary
 
 # %% [markdown]
-# ## 6. Did the Estimates Hold Up
+# <a id="6-did-the-estimates-hold-up"></a>
 #
-# A VaR estimate is only as good as its empirical exception rate. The Kupiec
-# proportion-of-failures test compares the realized exception rate to the configured
-# coverage level under a binomial null.
+# ## 6. 风险估计经得起检验吗？
+#
+# VaR 估计的可靠性取决于其经验超限率。Kupiec 失败比例检验在二项分布零假设下，将实际超限率与设定的覆盖水平进行比较。
 
 
 # %% [markdown]
-# ### Kupiec proportion-of-failures test
+# <a id="kupiec-proportion-of-failures-test"></a>
+#
+# ### Kupiec 失败比例检验
 
 
 # %%
 def kupiec_test(exceptions: np.ndarray, expected_rate: float) -> tuple[float, float]:
-    """Return the Kupiec likelihood-ratio statistic and its p-value."""
+    """返回 Kupiec 似然比统计量及其 p 值。"""
     n = len(exceptions)
     x = int(np.sum(exceptions))
     p = expected_rate
@@ -529,7 +520,9 @@ def kupiec_test(exceptions: np.ndarray, expected_rate: float) -> tuple[float, fl
 
 
 # %% [markdown]
-# ### Rolling VaR backtest helper
+# <a id="rolling-var-backtest-helper"></a>
+#
+# ### 滚动 VaR 回测辅助函数
 
 
 # %%
@@ -539,7 +532,7 @@ def backtest_var(
     confidence: float = 0.95,
     method: str = "historical",
 ) -> dict:
-    """Backtest rolling VaR estimates against realized one-step losses."""
+    """使用实际一步损失回测滚动 VaR 估计值。"""
     var_func = {
         "historical": historical_var,
         "parametric": parametric_var,
@@ -600,9 +593,7 @@ backtest_summary = pl.DataFrame(
 backtest_summary
 
 # %% [markdown]
-# The exception ratio measures distance from the configured coverage target; the Kupiec test
-# asks whether that distance is statistically distinguishable from correct unconditional
-# coverage. Failure to reject is evidence about coverage, not proof that a model is valid.
+# 超限率衡量其与设定覆盖目标之间的距离；Kupiec 检验则判断该差异在统计上是否显著偏离正确的无条件覆盖率。无法拒绝原假设只能提供覆盖率方面的证据，并不能证明模型有效。
 
 # %% tags=["results"]
 best_result = min(backtest_results, key=lambda r: abs(r["exception_ratio"] - 1))
@@ -666,7 +657,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Rolling VaR and CVaR
+# <a id="7-rolling-var-and-cvar"></a>
+#
+# ## 7. 滚动 VaR 与 CVaR
 
 # %%
 rolling_var, rolling_cvar = [], []
@@ -708,9 +701,7 @@ fig.add_trace(
 _ = fig
 
 # %% [markdown]
-# Both series use a trailing 252-trading-day window of daily, unannualized returns. The lower
-# panel normalizes expected shortfall by VaR to show changes in tail severity that are not
-# explained by a larger loss threshold alone.
+# 两条序列都使用过去 252 个交易日的日收益，且不进行年化。下方面板将预期短缺除以 VaR 进行归一化，以展示无法单靠损失阈值增大来解释的尾部严重程度变化。
 
 # %%
 fig.add_trace(
@@ -750,12 +741,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Tail Risk Conditioned on the Volatility State
+# <a id="8-tail-risk-conditioned-on-the-volatility-state"></a>
 #
-# Unconditional VaR averages over regimes and masks the tail amplification that occurs
-# during high-volatility periods. Each day uses prior-close 63-trading-day daily volatility
-# and expanding point-in-time tercile thresholds available at that time. The same-day return
-# never defines its own regime.
+# ## 8. 按波动率状态分析尾部风险
+#
+# 无条件 VaR 对不同状态取平均，会掩盖高波动期出现的尾部放大。每天使用截至前一收盘的63个交易日日波动率，并使用当时可得的扩展式时点三分位阈值。当天收益绝不会用于定义自身所属状态。
 
 # %%
 regime_frame = returns_spy.with_columns(
@@ -767,8 +757,7 @@ high_threshold = np.full(len(rolling_vol), np.nan)
 regimes = np.full(len(rolling_vol), None, dtype=object)
 
 # %% [markdown]
-# At each date, the expanding thresholds use only lagged volatility observations already
-# available by that morning. The minimum history avoids unstable early-sample terciles.
+# 每个日期的扩展阈值只使用截至当日上午已可获得的滞后波动率观测。最低历史长度要求可避免样本早期三分位划分不稳定。
 
 # %%
 for i, current_vol in enumerate(rolling_vol):
@@ -846,16 +835,16 @@ display(
 )
 
 # %% [markdown]
-# ## 9. How Deep the Losses Went, and How Long Recovery Took
+# <a id="9-how-deep-the-losses-went-and-how-long-recovery-took"></a>
 #
-# VaR and CVaR are point-loss measures; drawdowns capture *path* risk - how deep the
-# losses go and how long the recovery takes. For the same underlying return series,
-# drawdowns and tail measures stress different aspects of the same distribution.
+# ## 9. 损失有多深，以及恢复用了多久
+#
+# VaR 和 CVaR 是单点损失度量；回撤则刻画*路径*风险——损失有多深、恢复需要多久。对于同一底层收益序列，回撤指标与尾部指标强调的是同一分布的不同方面。
 
 
 # %%
 def drawdown_path(returns: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return cumulative wealth, running peak, and drawdown (negative %) series."""
+    """返回累计财富、滚动峰值和回撤（负百分比）序列。"""
     wealth = np.cumprod(1 + returns)
     peak = np.maximum.accumulate(wealth)
     dd = wealth / peak - 1
@@ -928,9 +917,7 @@ fig.add_trace(
 _ = fig
 
 # %% [markdown]
-# The lower panel plots drawdown as a negative percentage with zero at the top, which is the
-# convention: the line sits at zero whenever the series is at a new high and falls away from it
-# during a decline, so the depth of each trough is read directly off the axis.
+# 下方面板按负百分比绘制回撤，并将零值置于顶部，这是常用约定：序列创出新高时曲线处于零位，发生下跌时曲线向下，因此可直接从坐标轴读取各个谷底的深度。
 
 # %%
 fig.update_yaxes(title_text="Wealth ($1 → x)", row=1, col=1)
@@ -946,18 +933,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Maximum drawdown is the worst-case path loss in the sample; the trough-to-recovery
-# duration is the operational pain that allocators and risk officers actually live
-# through. Tail metrics (CVaR) and path metrics (max drawdown) tend to move together
-# but the path metric responds to the *sequence* of losses - two distributions with
-# identical CVaR can produce very different drawdown experiences.
+# 最大回撤是样本中的最差路径损失；从谷底到恢复所需的时间则是配置者和风险管理人员实际承受的操作压力。尾部指标（CVaR）与路径指标（最大回撤）通常会同步变化，但路径指标还会响应损失的*先后顺序*——即使两个分布的 CVaR 相同，其回撤过程也可能截然不同。
 
 # %% [markdown]
-# ## 10. How Much Diversification Removes
+# <a id="10-how-much-diversification-removes"></a>
 #
-# The gap between this portfolio's tail risk and the weighted stand-alone estimates measures
-# its empirical diversification benefit. Unlike CVaR, VaR is not generally subadditive, so a
-# positive VaR benefit in this sample is an observation rather than a mathematical guarantee.
+# ## 10. 分散化能降低多少风险
+#
+# 组合尾部风险与单项风险加权估计之间的差距，衡量其经验分散化收益。与 CVaR 不同，VaR 通常不满足次可加性，因此本样本中观察到的正 VaR 分散化收益只是经验结果，而非数学保证。
 
 
 # %%
@@ -966,7 +949,7 @@ def portfolio_tail_risk(
     weights: np.ndarray,
     confidence: float = 0.95,
 ) -> dict:
-    """Compute empirical portfolio VaR and CVaR against weighted stand-alone estimates."""
+    """计算组合的经验 VaR 和 CVaR，并与单项风险的加权估计比较。"""
     portfolio_returns = returns_matrix @ weights
     individual_var = np.array(
         [historical_var(returns_matrix[:, i], confidence) for i in range(returns_matrix.shape[1])]
@@ -1050,13 +1033,11 @@ display(
 )
 
 # %% [markdown]
-# ### Does the Benefit Hold When It Is Needed
+# <a id="does-the-benefit-hold-when-it-is-needed"></a>
 #
-# A diversification benefit measured over the whole sample is close to useless if it disappears in
-# the states where losses actually happen - correlations between asset classes are famously higher
-# in a crisis than in a calm market. Applying the same volatility labels to the aligned ETF panel
-# splits the benefit by state. Each label was known before the return it classifies, so a portfolio
-# could have been positioned on it.
+# ### 风险发生时分散化收益是否仍然存在
+#
+# 如果在实际发生损失的状态下分散化收益消失，那么全样本范围内测得的收益几乎毫无用处——资产类别间的相关性众所周知在危机期高于平稳期。将相同的波动率标签应用于对齐后的 ETF 面板，可按状态拆分分散化收益。每个标签在其分类的收益出现前已经可知，因此组合当时可以据此调整。
 
 # %%
 regime_labels = pl.DataFrame({"timestamp": vol_dates, "regime": regimes})
@@ -1120,44 +1101,47 @@ display(
 )
 
 # %% [markdown]
-# ## 11. Scoring Volatility Forecasts
+# <a id="11-scoring-volatility-forecasts"></a>
 #
-# Risk management depends on accurate volatility forecasts. Two complementary loss
-# functions evaluate forecast quality:
+# ## 11. 评估波动率预测
+#
+# 风险管理依赖准确的波动率预测。我们使用两种互补的损失函数评估预测质量：
 #
 # $$\text{MSE} = \frac{1}{T}\sum_{t=1}^T (\hat{\sigma}_t^2 - \sigma_t^2)^2$$
 #
 # $$\text{QLIKE} = \frac{1}{T}\sum_{t=1}^T \left[\log(\hat{\sigma}_t^2) + \frac{\sigma_t^2}{\hat{\sigma}_t^2}\right]$$
 #
-# QLIKE's asymmetric penalty makes it more appropriate for risk: under-predicting
-# volatility (dangerous for risk management) is penalized more than over-predicting.
-# We use squared daily returns as the volatility proxy $\sigma_t^2$. See Chapter 9 for
-# deeper GARCH treatment; here we use a compact GARCH(1,1) fit solely for comparison.
+# QLIKE 的非对称惩罚使其更适用于风险管理：低估波动率（对风险管理有害）会比高估波动率受到更重的惩罚。
+# 我们使用日收益平方作为波动率代理值 $\sigma_t^2$。更深入的 GARCH 处理见第9章；此处仅用一个简化的 GARCH(1,1) 拟合进行比较。
 
 
 # %% [markdown]
-# ### QLIKE Loss
+# <a id="qlike-loss"></a>
 #
-# QLIKE penalizes under-forecasting volatility more sharply than over-forecasting it.
+# ### QLIKE 损失
+#
+# QLIKE 对低估波动率的惩罚强于高估波动率。
 
 
 # %%
 def qlike_loss(forecast_var: np.ndarray, proxy_var: np.ndarray) -> float:
-    """QLIKE loss: $\\log(\\hat{\\sigma}^2) + \\sigma^2_{\\text{proxy}} / \\hat{\\sigma}^2$."""
+    """QLIKE 损失：$\\log(\\hat{\\sigma}^2) + \\sigma^2_{\\text{proxy}} / \\hat{\\sigma}^2$。"""
     mask = (forecast_var > 0) & np.isfinite(forecast_var) & np.isfinite(proxy_var)
     f, p = forecast_var[mask], proxy_var[mask]
     return float(np.mean(np.log(f) + p / f))
 
 
 # %% [markdown]
-# ### Variance MSE
+# <a id="variance-mse"></a>
 #
-# MSE provides a symmetric baseline loss for volatility forecast comparison.
+# ### 方差 MSE
+#
+# MSE 为比较波动率预测提供对称的基准损失。
 
 
 # %%
 def variance_mse(forecast_var: np.ndarray, proxy_var: np.ndarray) -> float:
-    """Variance MSE: $(\\hat{\\sigma}^2 - \\sigma^2_{\\text{proxy}})^2$."""
+    """方差 MSE：$(\\hat{\\sigma}^2 - \\sigma^2_{\\text{proxy}})^2$。"""
     return float(np.mean((forecast_var - proxy_var) ** 2))
 
 
@@ -1165,13 +1149,13 @@ def variance_mse(forecast_var: np.ndarray, proxy_var: np.ndarray) -> float:
 ret_series = pd.Series(returns, index=pd.DatetimeIndex(dates))
 proxy_var = ret_series**2
 
-# Rolling and EWMA variance for day t use returns only through t-1. GARCH parameters are
-# estimated once on observations before the evaluation boundary; the fixed model then updates
-# conditional variance recursively as evaluation-period returns arrive.
+# 对于日期 t，滚动方差和 EWMA 方差只使用截至 t-1 的收益。GARCH 参数
+# 仅在评估边界之前的观测值上估计一次；随后固定模型，并随评估期收益到达
+# 递归更新条件方差。
 rolling_var_21 = ret_series.rolling(ROLLING_VAR_WINDOW).var().shift(1).dropna()
-# RiskMetrics EWMA: sigma^2_t = lambda * sigma^2_{t-1} + (1 - lambda) * r^2_{t-1}, which is an
-# exponentially weighted mean of SQUARED RETURNS. pandas' .ewm().var() is a different estimator -
-# a debiased weighted variance about the weighted mean - so it is not what the lambda names.
+# RiskMetrics EWMA：sigma^2_t = lambda * sigma^2_{t-1} + (1 - lambda) * r^2_{t-1}，即对收益平方进行
+# 指数加权平均。pandas 的 .ewm().var() 是另一种估计量——以加权均值为中心计算的
+# 去偏加权方差——因此它不是这里 lambda 公式所表示的量。
 ewma_var = (ret_series**2).ewm(alpha=1 - EWMA_LAMBDA).mean().shift(1).dropna()
 garch_model = arch_model(ret_series * 100, vol="Garch", p=1, q=1, dist="normal")
 garch_fit = garch_model.fit(last_obs=FORECAST_EVALUATION_START, disp="off")
@@ -1260,11 +1244,11 @@ display(
 )
 
 # %% [markdown]
-# ## 12. Persist the Two Artifacts the Book's Figures Read
+# <a id="12-persist-the-two-artifacts-the-books-figures-read"></a>
 #
-# Two figures in the printed chapter are generated from this notebook's output rather than from the
-# notebook's own charts, so those two tables are written to disk. Nothing else here is written:
-# an artifact no named consumer reads is one more thing that can go stale without anyone noticing.
+# ## 12. 持久化书中图表所读取的两个产物
+#
+# 印刷版书中的两张图由本 notebook 的输出生成，而非 notebook 自带的图表，因此会将对应的两张表写入磁盘。除此之外不会写入其他内容：若某个产物没有明确的读取方，就会多出一项可能悄然过时的内容。
 
 # %%
 var_comparison_df = pl.DataFrame(
@@ -1305,52 +1289,31 @@ display(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A risk number is a claim about frequency, so test it against how often it was wrong.** VaR
-#    at a stated confidence level predicts an exception rate. Count the exceptions, compare the
-#    count to what the level implies, and use a test that says whether the difference is more than
-#    sampling noise. An estimate that has never been backtested is an assertion.
+# ## 要点总结
 #
-# 2. **Report severity as well as frequency.** VaR locates a threshold and stops. CVaR averages
-#    what happens past it, and the two diverge more the deeper into the tail you go - which is
-#    exactly where a risk limit is supposed to bind.
+# 1. **风险数值本质上是对超限频率的主张，因此应检验它实际出错的频率。** 给定置信水平的 VaR 会预测一个超限率。统计超限次数，将其与该水平所隐含的次数比较，并使用检验判断差异是否超出抽样噪声。未经回测的估计只是一个断言。
 #
-# 3. **Correcting a normal distribution for skew and kurtosis is not free.** The Cornish-Fisher
-#    expansion is a truncated polynomial, and on returns with heavy tails it can move the quantile
-#    in ways that do not improve coverage. Its backtest here does no better than the plain normal.
+# 2. **既要报告发生频率，也要报告损失严重程度。** VaR 给出阈值便止步；CVaR 则对超过阈值的损失取平均。越深入尾部，两者差距越大；而风险限额恰恰应在此处发挥作用。
 #
-# 4. **Estimate the market state from information that predates the return it labels.** The
-#    volatility used to classify each day ends at the previous close, and the thresholds splitting
-#    those volatilities expand through time rather than being fitted on the whole sample. A state
-#    label that peeks makes any conditional risk number unusable for the control it is meant to
-#    drive.
+# 3. **根据偏度和峰度修正正态分布并非没有代价。** Cornish-Fisher 展开是截断多项式；面对厚尾收益时，它可能以无法改善覆盖率的方式移动分位数。此处其回测表现并不优于普通正态模型。
 #
-# 5. **Check that a diversification benefit is there when it is needed.** A benefit averaged over a
-#    long sample can be dominated by the calm periods that make up most of it. Splitting it by
-#    volatility state asks the question a portfolio actually faces.
+# 4. **应使用早于被分类收益的信息来估计市场状态。** 用于分类某日的波动率数据截至前一日收盘；划分这些波动率的阈值会随时间扩展，而非在全样本上拟合。若状态标签包含前视信息，任何条件风险数值都无法用于其原本要驱动的控制。
 #
-# 6. **Choose the loss function that matches the asymmetry of the decision.** Squared error treats
-#    an over-forecast and an under-forecast of volatility as equally bad. For risk they are not:
-#    under-forecasting is what leaves a position too large going into a bad day, and QLIKE
-#    penalizes it more heavily. The two can rank the same three forecasts differently.
+# 5. **检查分散化收益在真正需要时是否仍然存在。** 长样本平均收益可能主要由占多数的平稳时期主导。按波动率状态拆分，才能回答组合实际面临的问题。
 #
-# ### Known limitations
+# 6. **应选择与决策非对称性相匹配的损失函数。** 平方误差将高估和低估波动率视为同样严重，但风险管理中二者并不等价：低估会使持仓在坏行情到来时过大，因此 QLIKE 会给予更重惩罚。两种损失函数可能对同一组三个预测得出不同排名。
 #
-# - Every estimate is unconditional on anything but the volatility state, and one-day-ahead. A
-#   ten-day regulatory horizon does not follow from scaling a one-day figure by the square root of
-#   ten unless returns are independent, which the exception clustering visible in Section 6 argues
-#   against.
-# - The Kupiec test checks only how many exceptions occurred, not when. A model that produces the
-#   right count but concentrates every exception in one month passes it and is badly wrong.
-# - Historical VaR cannot produce a loss larger than the worst one in its window, so it understates
-#   risk precisely when the recent past has been calm.
-# - The volatility proxy for the forecast comparison is the squared daily return, which is unbiased
-#   but extremely noisy. Small differences in either loss function are not decisive.
-# - The regime terciles are computed on this sample's own volatility distribution, so the states
-#   are relative to what this period contained rather than to any absolute level.
-# - The diversification results use five ETFs at equal weights over one sample. They describe this
-#   basket over this period.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`06_stress_testing`](06_stress_testing.ipynb) asks what these estimates would have
-# said about crises they were not fitted on.
+# ### 已知局限
+#
+# - 除波动率状态外，所有估计均为无条件的一日预测。除非收益相互独立，否则不能将一日数值乘以十的平方根来推得十日监管期限；第6节中可见的超限聚集现象并不支持收益独立这一假设。
+# - Kupiec 检验只检查超限次数，不检查发生时点。某模型即使次数正确，但若所有超限都集中在一个月，也可能通过检验，却显然存在严重问题。
+# - 历史 VaR 无法给出超过窗口内最差观测值的损失，因此在近期市场平静时，恰恰会低估风险。
+# - 预测比较使用的波动率代理是日收益平方；它虽然无偏，但噪声极大。因此，两种损失函数之间的小幅差异并不具有决定性。
+# - 状态三分位按本样本自身的波动率分布计算，因此这些状态是相对于本时段的波动率分布定义的，而非绝对水平。
+# - 分散化结果基于一个样本期内五只 ETF 的等权组合，只描述该组合在这一时期的情况。
+#
+# **下一步**：[`06_stress_testing`](06_stress_testing.ipynb) 将探讨这些估计应用于未参与拟合的危机时期时会给出什么结果。

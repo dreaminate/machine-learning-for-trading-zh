@@ -55,11 +55,11 @@ def sha256_of(path: Path) -> str:
 
 
 def registered_artifacts(spec_json: str) -> list[tuple[str, str, int | None]]:
-    """``(role, sha256, size)`` for one spec, across both shapes the registry holds.
+    """解析 registry 所保存的两种结构，为一个规格返回 ``(role, sha256, size)``。
 
-    A dict keyed by role, and a list of ``{role, sha256}`` whose hashes may carry a
-    ``sha256:`` prefix. Matching on the hash alone reaches both, but the role and size are
-    what make a report readable, so both shapes are parsed rather than regex-scraped.
+    一种是以角色为键的字典，另一种是 ``{role, sha256}`` 列表，其中的哈希可能带有
+    ``sha256:`` 前缀。只匹配哈希即可覆盖两种结构，但角色和大小能让报告易于阅读，
+    因此这里解析两种结构，而非用正则表达式提取。
     """
     artifacts = json.loads(spec_json).get("computation", {}).get("feature_artifacts")
     out: list[tuple[str, str, int | None]] = []
@@ -83,12 +83,11 @@ def registered_artifacts(spec_json: str) -> list[tuple[str, str, int | None]]:
 def walk(
     case_study: str, artifacts_root: Path | None
 ) -> tuple[dict[str, Path], list[str], list[str]]:
-    """Hash every parquet the case study's artifact directories hold, after resolving them.
+    """解析案例研究的产物目录后，计算其中每个 parquet 的哈希。
 
-    The third return is the directories that were not there. An absent one is not a small
-    gap in an otherwise good answer: every hash it would have contributed is absent from
-    ``on_disk``, so every fit that read it is counted as naming a missing artifact. The
-    caller has to know, because the two readings are opposite and the output is identical.
+    第三个返回值列出不存在的目录。这不是一个总体正确的答案中的小缺口：
+    该目录原本会提供的所有哈希都不在 ``on_disk`` 中，因此每个读取过它的拟合
+    都会被计为引用了缺失产物。调用者必须知道这一点，因为两种解读截然相反，输出却相同。
     """
     case_dir = get_case_study_dir(case_study)
     on_disk: dict[str, Path] = {}
@@ -115,11 +114,11 @@ def walk(
 
 
 def default_artifacts_root(case_studies: tuple[str, ...]) -> Path | None:
-    """The tree the artifact directories actually live in, taken from the first that exists.
+    """从第一个存在的产物目录推导出产物目录实际所在的目录树。
 
-    Derived from a RESOLVED artifact directory, never from the case-study directory: in a
-    checkout those are two different trees, because ``case_studies/<cs>/features`` is a
-    symlink into the artifacts root and its unresolved parent is the repository.
+    从已解析的产物目录推导，绝不从案例研究目录推导：在检出目录中，两者属于不同目录树，
+    因为 ``case_studies/<cs>/features`` 是指向产物根目录的符号链接，
+    而它未经解析的父目录位于仓库中。
     """
     for case_study in case_studies:
         case_dir = get_case_study_dir(case_study)
@@ -134,21 +133,18 @@ def default_artifacts_root(case_studies: tuple[str, ...]) -> Path | None:
 def audit(
     case_studies: tuple[str, ...], artifacts_root: Path | None
 ) -> tuple[int, list[str], list[str]]:
-    """Returns the missing-fit count, the case studies skipped, and the directories unseen.
+    """返回输入产物缺失的拟合数量、跳过的案例研究，以及未能查看的目录。
 
-    The second and third are not details. A partial audit that prints "0 fits name an
-    artifact that is not on disk" is indistinguishable from a clean one, and a checkout is
-    missing a registry whenever its gitignored ``run_log`` symlink was never created -
-    which is the normal state of most worktrees, not an exception.
+    第二项和第三项并非细节。一次不完整的审计若打印 "0 fits name an
+    artifact that is not on disk"，就与无问题的审计无法区分；只要从未创建被 gitignore
+    忽略的 ``run_log`` 符号链接，检出目录就会缺少 registry，这正是大多数工作树的常态。
 
-    The third exists because the second was not enough. An absent *artifact directory*
-    inside an audited case study used to print one ABSENT line in the middle of the scope
-    block and then contribute every one of that case study's fits to a confident total.
-    Measured 2026-09-14 on a checkout whose ``us_equities_panel`` had ``run_log`` but no
-    ``features/``: the audit reported 393 fits naming missing artifacts and exited 1, with
-    no PARTIAL, while ``financial.parquet`` sat on disk at exactly the 4,478,156,899 bytes
-    the MISSING line quoted. A case study that could not be fully seen is now not counted
-    at all, because there is no way to tell its real findings from its blind ones.
+    增加第三项是因为只有第二项还不够。过去，被审计案例研究中的一个缺失的*产物目录*
+    只会在范围区块中间打印一行 ABSENT，随后该案例研究的每个拟合都会计入一个看似确定的总数。
+    2026-09-14，在 ``us_equities_panel`` 有 ``run_log`` 却没有 ``features/`` 的检出目录中，
+    实测审计报告 393 个拟合引用了缺失产物，并以状态码 1 退出，没有标记 PARTIAL；
+    而 ``financial.parquet`` 当时就在磁盘上，大小恰好是 MISSING 行列出的 4,478,156,899 字节。
+    现在，无法完整查看的案例研究完全不计入统计，因为无法区分其中哪些是真实发现，哪些由视野缺失造成。
     """
     total_missing = 0
     unaudited: list[str] = []
@@ -225,8 +221,8 @@ def main() -> int:
     print(f"artifacts root: {artifacts_root if artifacts_root else 'UNCHECKED'}")
     total, unaudited, unseen = audit(selected, artifacts_root)
     if unaudited or unseen:
-        # Deliberately no total. A number printed here is read as the answer however it is
-        # qualified, and over an incomplete scope it is not one.
+        # 有意不报告总数。无论加上什么限定，读者都会将此处打印的数字视为答案，
+        # 而基于不完整范围的数字不能作为答案。
         print("\nPARTIAL: this audit did not see the whole tree, so it reports no count.")
         if unaudited:
             print(

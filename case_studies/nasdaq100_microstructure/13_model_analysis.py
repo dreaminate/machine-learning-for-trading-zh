@@ -14,53 +14,34 @@
 # ---
 
 # %% [markdown]
-# # Model Analysis: NASDAQ-100 Microstructure
+# <a id="model-analysis-nasdaq-100-microstructure"></a>
 #
-# This notebook evaluates all predictive models trained on the NASDAQ-100
-# microstructure case study and answers a single question: **which learned
-# signals are real, stable, and worth taking into a backtest?**
+# # 模型分析：NASDAQ-100 微观结构
 #
-# This is the highest-frequency case study in the book. The declared universe
-# is 115 NASDAQ-100 constituents and 113 of them carry prices and predictions,
-# at 15-minute decision frequency, where the
-# prediction target (`fwd_ret_15m`) is the next 15-minute return. The
-# fundamental question here is different from daily case studies: at
-# intraday horizons, does microstructure information - order flow
-# imbalances, spread dynamics, volume patterns - contain any predictive
-# content, or is it just noise?
+# 本笔记本评估在 NASDAQ-100 微观结构案例研究中训练的所有预测模型，回答一个问题：**哪些学到的信号真实、稳定，值得带入回测？**
 #
-# Two things make the evidence here thinner than the row count suggests.
-# There are only two walk-forward folds over 2020-2021, so two independent
-# windows stand behind every stability statement. And the rank correlations
-# reported below are small - which is a measurement, not a property of the
-# horizon. A Spearman correlation is scale-free, so a fifteen-minute return
-# being a fraction of a basis point does not bound it: an ordering that ranked
-# those returns perfectly would score 1.0. What the small per-bar return does
-# bound is what a given correlation is worth, because the edge it captures per
-# trade is the same order as the bid-ask spread a trade has to cross. That is a
-# question about costs and rebalancing frequency, settled in the backtest and
-# cost notebooks rather than here.
+# 这是本书中频率最高的案例研究。声明的股票池包含 115 只 NASDAQ-100 成分股，其中 113 只有价格和预测值，
+# 决策频率为 15 分钟，预测目标（`fwd_ret_15m`）是未来 15 分钟收益。这里要回答的根本问题不同于日频案例研究：
+# 在日内期限下，微观结构信息——订单流失衡、价差变化、成交量模式——是否包含预测内容，还是只有噪声？
 #
-# **Learning Objectives**:
-# - Choose one representative prediction set per model family on a condition that
-#   makes the representatives comparable to each other
-# - Read a rank correlation together with its interval, and say when two families
-#   are not separated by the evidence
-# - Check whether a model's prediction intervals hold their stated coverage on a
-#   later period, which is a different question from whether it ranks well
-# - Keep estimated treatment effects out of a ranking of predictive scores
+# 有两点使这里的证据比行数看上去更薄弱。2020—2021 年只有两个逐步向前验证折，因此每项稳定性结论都只基于两个独立窗口。
+# 下文报告的秩相关很小——这是测量结果，不是期限本身的属性。Spearman 相关不受尺度影响，因此十五分钟收益即使只有一个基点的一小部分，也不会限制相关系数；
+# 若排序能完美排出这些收益，相关系数仍会是 1.0。每 bar 收益小所限制的是相关系数的价值，因为它捕捉到的每笔交易优势与交易需要跨越的买卖价差处于同一量级。
+# 这是一个关于成本和调仓频率的问题，应由回测和成本笔记本解决，而非在此处回答。
 #
-# **Prerequisites**: Model training notebooks Ch11–15 must have run for this
-# case study. Linear and GBM results come from the registry; DL results come
-# from the training pipeline.
+# **学习目标**：
+# - 为每个模型族选择一套代表性预测集，并确保这些代表项彼此可比
+# - 将秩相关与其区间一同解读，并判断证据何时无法区分两个模型族
+# - 检查模型的预测区间在后续时期是否达到所声明的覆盖率；这与模型排序能力是两个不同问题
+# - 将处理效应估计排除在预测得分排名之外
 #
-# **Book Reference**: This notebook bridges Part III (Models, Ch11–15) and
-# Part IV (Strategy Implementation, Ch16–20). The chapter insights notebooks
-# in Ch11–15 compare each model family *across* case studies; here we compare
-# all families *within* a single dataset.
+# **前置要求**：本案例研究的第 11—15 章模型训练笔记本必须已运行。线性模型和 GBM 结果来自注册表；DL 结果来自训练流水线。
+#
+# **书籍对应内容**：本笔记本连接第三部分（模型，第 11—15 章）与第四部分（策略实现，第 16—20 章）。
+# 第 11—15 章的模型洞察笔记本会在不同案例研究*之间*比较各个模型族；这里则在*单一数据集内*比较所有模型族。
 
 # %%
-"""Compare every declared model family on one registered, complete population."""
+"""在一个已注册且完整的模型总体上比较所有已声明的模型族。"""
 
 import numpy as np
 import polars as pl
@@ -111,44 +92,32 @@ ENTITY_COL = "symbol"
 N_BUCKETS = 10
 TOP_N_FEATURES = 15
 REGIME_WINDOW = 252
-# The populations the execution notebooks publish. Named rather than hashed: a name resolves to
-# the generation in force, so a refit that supersedes its predecessor is picked up without
-# editing this notebook, while every superseded snapshot stays readable by hash.
+# 执行笔记本发布的模型总体。采用名称而非哈希：名称解析到当前生效的代次，因此重拟合并取代前代后，本笔记本无需修改即可读取新代；
+# 被取代的每个快照仍可按哈希读取。
 #
-# The four sequence architectures publish four populations rather than one, because each has its
-# own notebook and a population is what one run declares before it fits. So a population key is
-# not always a family: `linear` and `gbm` name a whole family, and the four sequence names each
-# name one slice of `deep_learning`. `POPULATION_SLICES` carries that distinction, because the
-# membership check below has to compare each declared population against the rows that belong to
-# it rather than against everything its family registered.
+# 四种序列架构分别发布四个模型总体，因为它们各有一个笔记本，而一个模型总体就是单次运行在拟合前声明的成员集合。
+# 因此，模型总体键不总是模型族：`linear` 和 `gbm` 指代整个模型族，四个序列模型名称分别指代 `deep_learning` 的一个切片。
+# `POPULATION_SLICES` 会保留这一区别，因为下方成员检查必须将每个已声明总体与属于它的行比较，而不是与该模型族注册的所有行比较。
 LINEAR_POPULATION = "nasdaq100_microstructure-linear-validation-v1"
 GBM_POPULATION = "nasdaq100_microstructure-gbm-validation-v1"
 NLINEAR_POPULATION = "nasdaq100_microstructure-nlinear-validation-v1"
 LSTM_POPULATION = "nasdaq100_microstructure-lstm_h64-validation-v1"
 TCN_POPULATION = "nasdaq100_microstructure-tcn-validation-v1"
 PATCHTST_POPULATION = "nasdaq100_microstructure-patchtst-validation-v1"
-# Where this notebook reads. Empty means the canonical registry; a smoke run passes the
-# workspace it wrote to, and the population names above with it, because a reduced run
-# publishes under its own names and the canonical ones resolve to nothing there.
+# 本笔记本的读取位置。留空表示使用规范注册表；冒烟运行会传入它写入的工作区及上方模型总体名称，
+# 因为缩减运行会以自己的名称发布，在该工作区中规范名称不会解析到任何结果。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 
 # %% [markdown]
-# This notebook reads; it registers nothing. That decides how it opens the registry, and the
-# distinction is not cosmetic. Every route through `open_study` ends in `Study.activate()`,
-# which rewrites `ML4T_OUTPUT_DIR` for the rest of the process and clears the caches keyed on
-# it, so every later `get_case_study_dir` answers for a different directory than the one
-# resolved here. On the canonical tier with no workspace that route is `Study.regenerate`,
-# which refuses outright unless `features`, `labels` and `run_log` are symlinks - true in a
-# maintainer worktree, false in every clean clone. On the preview tier it repoints the notebook
-# at `.preview/<case>`, whose registry `activate()` creates *empty*: measured here, the catalog
-# went from 30 registered prediction sets to 0 and the comparison below reported on nothing
-# while reporting success.
+# 本笔记本只读取，不注册任何内容。这决定了它打开注册表的方式，而这种区别并非表面形式。所有经过 `open_study` 的路径最终都会调用 `Study.activate()`，
+# 它会为进程余下部分重写 `ML4T_OUTPUT_DIR`，并清除以该变量为键的缓存；因此，之后每次调用 `get_case_study_dir` 返回的目录都不同于此处解析的目录。
+# 在规范层级且未指定工作区时，该路径会调用 `Study.regenerate`；除非 `features`、`labels` 和 `run_log` 都是符号链接，否则它会直接拒绝。
+# 维护者工作树中这些链接存在，而每个干净克隆中都不存在。在预览层级中，它会将笔记本重定向到 `.preview/<case>`；
+# 该路径上的注册表经 `activate()` 创建后是*空的*：本处实测目录中的注册预测集从 30 套变成 0 套，下方比较也会在报告成功的同时对空集进行比较。
 #
-# `read_only_study` is the form that does not activate: it resolves the root for the tier and
-# workspace it is given and hands back a `Study.at` over it. `CASE_DIR` is that root, and every
-# question this notebook asks - the catalog, the lineage, the populations, the artifacts - is
-# answered from it.
+# `read_only_study` 不会激活目录：它根据给定层级和工作区解析根目录，并返回基于该目录的 `Study.at`。
+# `CASE_DIR` 就是这个根目录，本笔记本提出的每个问题——目录内容、沿袭关系、模型总体和产物——都从该目录中读取。
 
 # %%
 study = read_only_study(
@@ -168,7 +137,7 @@ val_size = setup["evaluation"]["val_size"]
 holdout_start = setup["evaluation"].get("holdout_start")
 n_assets = setup["universe"]["n_assets"]
 
-# Cost structure: nasdaq100 uses friction_floor_bps + spread_assumptions
+# 成本结构：nasdaq100 使用 friction_floor_bps + spread_assumptions
 cost_range = setup["costs"].get(
     "per_leg_cost_bps_range",
     [
@@ -178,11 +147,9 @@ cost_range = setup["costs"].get(
 )
 
 print(f"Case Study: {CASE_STUDY}")
-# The panel is one-minute (`config/backtest/base.yaml::calendar.data_frequency`) and
-# the decision grid is fifteen (`decision.cadence_by_label`). Naming the bars as
-# fifteen-minute conflates the two, and the gap between them is this case study's
-# subject: the model is scored on every minute it can score and the strategy acts on
-# one bar in fifteen.
+# 面板数据频率为一分钟（`config/backtest/base.yaml::calendar.data_frequency`），决策网格为十五分钟
+# （`decision.cadence_by_label`）。将 bar 称作十五分钟会混淆二者；本案例研究讨论的正是它们之间的差异：
+# 模型在每个可评分的分钟上评分，而策略每十五根 bar 才行动一次。
 print(f"  Universe: {n_assets} NASDAQ-100 stocks, decisions every 15 minutes")
 print(f"  Label: {PRIMARY_LABEL} (next 15-min return)")
 print(f"  CV: {n_splits} walk-forward folds, train={train_size}, val={val_size}")
@@ -195,86 +162,58 @@ if excluded_families(CASE_STUDY):
     )
 
 # %% [markdown]
-# ## 1. What Is the Prediction Problem?
+# <a id="1-what-is-the-prediction-problem"></a>
 #
-# **Primary target tuple**: `fwd_ret_15m` | regression | IC | 15-minute rebalancing
+# ## 1. 预测问题是什么？
 #
-# We predict the next 15-minute return for each NASDAQ-100 constituent, ranking
-# them against each other at each decision time. What the model has to produce is
-# an ordering across the cross-section at one moment, repeated through the
-# trading day.
+# **主要目标组合**：`fwd_ret_15m` | 回归 | IC | 15 分钟调仓
 #
-# The feature set is entirely microstructure-based:
-# relative spread, depth imbalance, quote arrival rate, microprice
-# deviation, signed volume share, tick imbalance, trade-to-mid
-# distance, realized volatility at multiple horizons (5m, 15m, 30m),
-# Kyle's lambda (price impact), FINRA off-exchange share, and
-# time-of-day indicators. Each raw feature also has a cross-sectional
-# z-score variant, named with an `xs` suffix, capturing how extreme a stock's
-# microstructure state is relative to the rest of the universe at that
-# moment.
+# 我们预测每只 NASDAQ-100 成分股未来 15 分钟的收益，并在每个决策时点对它们进行横截面排序。
+# 模型需要生成的是某一时点的横截面排序，并在整个交易日不断重复这一过程。
 #
-# This is fundamentally different from the daily momentum-based case
-# studies. Here the signal, if any, comes from order flow pressure,
-# liquidity imbalances, and short-lived mispricings - not from
-# multi-week price trends or carry. The universe is homogeneous
-# (large-cap US tech stocks), so cross-sectional dispersion is lower
-# than in multi-asset or size-diverse universes.
+# 特征集完全基于微观结构：
+# 相对价差、深度失衡、报价到达率、微价偏离、带符号成交量占比、tick 失衡、交易价与中间价的距离、
+# 多个期限（5m、15m、30m）的实现波动率、Kyle lambda（价格冲击）、FINRA 场外交易占比，以及时段指标。
+# 每项原始特征还有一个横截面 z 分数版本，以 `xs` 为后缀，用于表示某只股票在该时点的微观结构状态相对于股票池其他股票有多极端。
 #
-# With only 2 walk-forward folds (6 months training, 6 months
-# validation each) over 2020–2021, the statistical evidence is
-# inherently limited. Any finding must be interpreted with extreme
-# caution.
+# 这与日频动量型案例研究有本质区别。此处若存在信号，它来自订单流压力、流动性失衡和短暂错价，
+# 而不是数周的价格趋势或持有收益。股票池较为同质（美国大型科技股），因此其横截面离散程度低于多资产或规模差异较大的股票池。
+#
+# 2020—2021 年只有两个逐步向前验证折（每折 6 个月训练、6 个月验证），因此统计证据先天有限。任何发现都必须极为谨慎地解读。
 
 # %% [markdown]
-# Every row below is one registered prediction set, and one condition decides which are
-# admissible: `complete`. It is applied here rather than at the point each figure is drawn, so
-# that no chart can be built from a row the comparison would not accept.
+# 下方每一行都是一套已注册的预测集，只有一个条件决定它是否可纳入比较：`complete`。
+# 此处统一应用该条件，而不是在绘制每张图时分别应用，因此不会有图表使用比较本身不接受的记录。
 #
-# `complete` is more than "the run finished". A run that failed partway still leaves rows in the
-# registry, and its score is an average over the folds that finished, which is not the quantity
-# every other row reports. The catalog builds `complete` as a conjunction, and a current identity
-# is one of its terms: a row registered before the identity scheme carries no digest of the labels
-# and features it was fitted on, so nothing can establish what it was trained against. It stays
-# inspectable and cannot enter a comparison.
+# `complete` 不只是“运行已经结束”。运行中途失败仍会在注册表留下记录，其得分是已完成验证折的平均值，与其他行报告的量并不相同。
+# 目录将 `complete` 定义为多个条件的合取，其中一项是当前身份：在身份方案建立前注册的记录不含拟合所用标签和特征的摘要，
+# 因此无法确认其训练数据。此类记录仍可检查，但不能进入比较。
 #
-# Execution tier is deliberately not tested. A preview is a reduced computation in a throwaway
-# workspace, so whether preview rows are in front of this notebook at all is settled by which
-# registry `study` opened, not by a column. Re-asserting it as a filter would reject a preview
-# run's own rows unconditionally, which is why the registry path does not test it either.
+# 此处有意不检查执行层级。预览是在临时工作区进行的缩减计算，因此本笔记本能否看到预览记录，取决于 `study` 打开了哪个注册表，而非某一列的取值。
+# 若再次将执行层级作为筛选条件，就会无条件拒绝预览运行自身的记录；这也是注册表路径不检查该条件的原因。
 #
-# This is the correction that unfroze this notebook. Selection used to run over whatever the
-# registry held, filtered only by which families the case study excludes - so the representative
-# of a family could be a legacy or partial row, and the table gave no sign of it.
+# 这一修正让本笔记本重新可用。此前选择会对注册表中的所有内容运行，只排除案例研究明确排除的模型族；
+# 因此某个模型族的代表项可能是旧身份或未完成记录，而表格对此毫无提示。
 
 # %%
-# Admissibility is decided on the catalog and applied to the metrics frame by a join on
-# prediction_hash. The catalog is the authority on whether a row may be compared; the metrics
-# loader carries the richer per-row detail the figures below read - ic_mean_daily, the HAC
-# interval, the t statistic - which the catalog's metric projection does not expose. Reading
-# admissibility off one and detail off the other keeps both, where swapping wholesale to the
-# catalog would have narrowed the columns and silently emptied the interval on every forest tile.
-# `complete` is about the row; supersession is about the name that published it. A refit
-# leaves the retired generation complete and current - the schema version it was written under
-# has not moved - so a comparison selecting on the catalog alone puts two generations of the
-# same name in one table, and the family representative below can be drawn from either. The
-# table would not look wrong; it would just be answering two questions at once.
+# 通过 `prediction_hash` 将目录中的可纳入状态连接到指标框架。目录决定某一行能否参与比较；指标加载器则包含下方图表读取的更丰富逐行细节，
+# 例如 `ic_mean_daily`、HAC 区间和 t 统计量，这些信息不会由目录的指标投影提供。分别从目录读取纳入状态、从指标表读取细节，才能同时保留二者；
+# 若全部改为读取目录，列会减少，每个森林图分块中的区间也会被悄然清空。
+# `complete` 描述的是行是否完整；代际替换描述的是发布该行的名称。重拟合不会使退役代次变成不完整或过时——它写入时使用的 schema 版本并未改变——
+# 因此若只根据目录选择进行比较，同一名称的两个代次会同时出现在一张表中，下方的模型族代表项也可能来自任意一代。
+# 表格看起来并没有错误，但实际上同时回答了两个不同问题。
 #
-# Both calls take the study, and on a `Study.at` handle that is the same thing as naming the
-# directory: `root` and `release_case_root` are both `CASE_DIR`, and `PredictionCatalog.table`
-# short-circuits on a read-only study to read that one registry. The sibling calls in
-# `14_backtest` are `prediction_rows_at` and `superseded_members_at`, which take the directory
-# directly, because that notebook registers backtests and so holds no study at all.
+# 两个调用都接收 study；对于 `Study.at` 句柄，这等同于指定目录：`root` 和 `release_case_root` 都是 `CASE_DIR`，
+# 而 `PredictionCatalog.table` 会在只读 study 上直接读取该注册表。`14_backtest` 中对应的调用是 `prediction_rows_at` 和
+# `superseded_members_at`，它们直接接收目录，因为该笔记本会注册回测结果，因此完全不持有 study。
 _catalog = study.predictions.table()
 _retired = superseded_members(study)
 _admissible = pl.col("complete") & ~pl.col("prediction_hash").is_in(list(_retired))
 _ok = _catalog.filter(_admissible).select("prediction_hash")
 _rejected = _catalog.filter(~_admissible)
 
-# `load_all_metrics` returns a bare frame with no columns when the registry holds no scored
-# rows, so every expression below it fails on a missing column instead of on the absence that
-# caused it. The distinction is worth one branch: "nothing has been fitted into this registry"
-# is a state a reader can act on, and `unable to find column "label"; valid columns: []` is not.
+# 若注册表中没有已评分记录，`load_all_metrics` 会返回不含列的空框架；因此下方表达式会因缺少列而报错，而不是因原始空状态报错。
+# 值得用一个分支区分二者：“该注册表中尚未拟合任何模型”是读者可以采取行动的状态；`unable to find column "label"; valid columns: []` 则不是。
 _raw_metrics = load_all_metrics(CASE_STUDY, label=None)
 if _raw_metrics.is_empty():
     msg = (
@@ -290,14 +229,11 @@ all_labels_metrics = filter_active_model_rows(
 )
 all_metrics = all_labels_metrics.filter(pl.col("label") == PRIMARY_LABEL)
 
-# Say what was set aside and why, rather than letting the row count speak for itself.
+# 说明哪些记录被搁置以及原因，而不是只让行数说明情况。
 if _rejected.height:
-    # Two conditions were tested, so two counts are reported. A superseded row is complete and
-    # was correct when it was written; reporting it as incomplete sends a reader looking for a
-    # fit that never failed. Supersession is named first because it decides the row on its own:
-    # a retired generation is not brought back by completing it. A legacy identity is named
-    # separately for the opposite reason - it is the one cause of incompleteness that no re-run
-    # of the same code will clear, because the row has to be refitted under the current scheme.
+    # 检查了两个条件，因此报告两个计数。被后续代次取代的行仍然完整，且写入时是正确的；若将它报告为不完整，会让读者误以为某次拟合失败。
+    # 首先报告代次替换，因为它本身就决定该行是否可用：完成拟合也不会让退役代次重新生效。
+    # 旧身份则单独报告，原因相反——这是唯一无法通过重跑相同代码消除的不完整状态，因为该行必须按照当前身份方案重新拟合。
     _superseded = _rejected.filter(pl.col("prediction_hash").is_in(list(_retired)))
     _incomplete = _rejected.filter(~pl.col("prediction_hash").is_in(list(_retired)))
     _legacy = _incomplete.filter(pl.col("identity_status") == "legacy").height
@@ -309,15 +245,12 @@ if _rejected.height:
 else:
     print(f"all {_catalog.height} registered prediction sets are admissible")
 
-# The two populations 06_linear and 07_gbm published. This is not a fourth filter - admissibility
-# above already holds - it is the check that the rows compared here are the ones those notebooks
-# declared before they fitted anything. A family whose cohort has not run yet resolves to no
-# population and is reported rather than silently omitted.
-# Which registry states this has to tell apart, and why the decision is a contract rather
-# than an exception handler, is stated at `declared_population_members`. In short: a registry
-# that publishes no population is not broken, and `OfficialPopulation.one` reports that state
-# and a broken lineage in the same words.
-# Population key -> (family, the config names it covers, or None for the whole family).
+# `06_linear` 和 `07_gbm` 发布了两个模型总体。这不是第四项筛选——上方已经执行可纳入性检查——
+# 而是确认此处比较的行与这两个笔记本在拟合前声明的成员一致。若某模型族对应的批次尚未运行，就不会解析出模型总体；
+# 此处会报告这一情况，而不是静默省略。
+# 需要区分哪些注册表状态，以及为何这项判断属于契约而非异常处理，见 `declared_population_members`。
+# 简言之：注册表没有发布任何模型总体并不代表它已损坏；`OfficialPopulation.one` 会用同样的措辞报告这一状态和沿袭关系损坏。
+# 模型总体键 ->（模型族、覆盖的配置名称；若为整个模型族，则为 None）。
 POPULATION_SLICES = {
     "linear": ("linear", None),
     "gbm": ("gbm", None),
@@ -337,7 +270,7 @@ POPULATIONS = {
 
 
 def _slice_rows(frame: pl.DataFrame, key: str) -> pl.DataFrame:
-    """The rows belonging to one declared population."""
+    """属于一个已声明模型总体的行。"""
     family, config_names = POPULATION_SLICES[key]
     rows = frame.filter(pl.col("family") == family)
     if config_names is not None:
@@ -345,9 +278,8 @@ def _slice_rows(frame: pl.DataFrame, key: str) -> pl.DataFrame:
     return rows
 
 
-# `produced` is per family rather than per population, because which registered row belongs to
-# which of a family's populations is what the population itself declares. A family with rows and
-# an unresolvable declared name is the refusing case whichever of its names failed.
+# `produced` 按模型族统计，而非按模型总体统计，因为某个已注册行属于该模型族的哪个总体，由总体声明本身决定。
+# 若模型族已有记录但某个已声明名称无法解析，无论失败的是该族哪个名称，都应拒绝继续。
 _family_produced = {
     _family: _catalog.filter(pl.col("family") == _family).height
     for _family in {_family for _family, _ in POPULATION_SLICES.values()}
@@ -363,29 +295,23 @@ _population_members, _population_notes = declared_population_members(
 for _note in _population_notes:
     print(_note)
 
-# A population is declared before anything is fitted; degeneracy is only visible afterwards.
-# `load_all_metrics` drops any prediction set with a constant-prediction fold, because its
-# pooled IC is computed over the surviving folds only and is not a model result. Those rows are
-# declared members that correctly never reach a leaderboard, so the comparison allows for them
-# and says how many rather than reporting a correct exclusion as a missing member.
+# 模型总体在拟合任何内容之前声明；退化情况只能在拟合后发现。`load_all_metrics` 会丢弃存在预测值恒定验证折的预测集，
+# 因为其汇总 IC 只在剩余验证折上计算，不代表完整模型结果。这些记录仍是已声明成员，正确做法是不将其纳入排行榜；
+# 因此比较会明确处理并报告其数量，而不会把合理排除误报为成员缺失。
 _degenerate = degenerate_prediction_hashes(study.root)
 _registered = set(_catalog.get_column("prediction_hash"))
 
 for _family, _members in _population_members.items():
-    # Scoped to the population's own slice, not to its whole family. Four sequence populations
-    # share the `deep_learning` family, so filtering on family alone would report every one of
-    # them as holding three undeclared rows for every one it declares.
+    # 范围限定在该模型总体自己的切片，而非整个模型族。四个序列模型总体共用 `deep_learning` 模型族；
+    # 若只按模型族筛选，就会对每个已声明成员都误报另外三个未声明成员。
     _have = set(_slice_rows(all_labels_metrics, _family).get_column("prediction_hash"))
     _dropped = _members & _degenerate
     _missing, _extra = _members - _degenerate - _have, _have - _members
-    # Both halves of the sentence this prints have to be true before it is printed. "None of
-    # the declared members has been produced" is a question for the registry, not for `_have`:
-    # that set is the *admissible* rows, so a cohort that ran and whose every member is
-    # incomplete, legacy or superseded reaches here empty too, and reading it as "not run yet"
-    # would skip the check below in exactly the case the check exists for. "This family is
-    # absent from every comparison" is the other half, and it is a question for `_have`: a
-    # family can have no declared member registered and still contribute rows, which are
-    # undeclared by construction and are what `_extra` below exists to reject.
+    # 只有打印的两部分都成立时，才能打印这句话。“尚未生成任何已声明成员”要查注册表，而不是查 `_have`：
+    # 该集合只包含*可纳入比较*的行，因此即使某批次已经运行、但所有成员都不完整、身份过旧或已被取代，`_have` 也会为空；
+    # 若将此误读为“尚未运行”，就会在本检查正要覆盖的情形下跳过下方检查。
+    # 另一部分是“该模型族不出现在任何比较中”，这要看 `_have`：某模型族可能尚未注册任何已声明成员，但仍贡献了其他行；
+    # 这些行按定义均未声明，下方的 `_extra` 正是用于拒绝它们。
     if not (_members & _registered) and not _have:
         print(
             f"{_family}: none of the {len(_members)} declared members has been produced yet - "
@@ -418,7 +344,7 @@ for fam in families_present:
         f"  {fam:20s}  {configs:3d} configs  {checkpoints:3d} checkpoints  best IC={best_ic_text}"
     )
 
-# Coverage completeness check
+# 覆盖完整性检查
 EXPECTED_FAMILIES = {
     "linear",
     "gbm",
@@ -438,22 +364,19 @@ else:
     print(f"\n[OK] All {len(EXPECTED_FAMILIES)} expected model families present.")
 
 # %% [markdown]
-# ### How much of the period each prediction set was scored on
+# <a id="how-much-of-the-period-each-prediction-set-was-scored-on"></a>
 #
-# A family's representative stands in for it in every comparison below, so it has
-# to have been scored over the same period as the sets it is compared against. A
-# run that failed partway still leaves rows in the registry, and its score is an
-# average over the days it managed rather than the days it was asked for - which
-# is frequently the higher number, because a shorter window is an easier window.
+# ### 每套预测集覆盖了多少评分时段
 #
-# `ic_n_days` counts the decision days behind a set's score. The restriction is
-# applied within each family and label, because families legitimately differ: a
-# sequence model cannot score the first observations of a fold, since no window
-# ends there yet, so it covers fewer days than a model that scores every row.
-# Comparing each family against its own peers is what keeps such a family in the
-# comparison at all.
+# 每个模型族的代表项会用于下方所有比较，因此它必须与比较对象覆盖相同的评分时段。
+# 中途失败的运行仍会在注册表留下记录，其得分是已完成日期的平均值，而不是原本要求评分日期的平均值；
+# 这个得分往往更高，因为较短的窗口更容易得到好结果。
 #
-# The table below shows where each family stands before that restriction runs.
+# `ic_n_days` 统计一套预测集得分所依据的决策日数。覆盖限制在每个模型族和标签内分别应用，因为不同模型族确实会有差异：
+# 序列模型无法为验证折最初的一些观测评分，因为此时尚无窗口在该处结束，因此其覆盖天数会少于逐行评分的模型。
+# 各模型族只与自身同类比较，才能将序列模型族保留在比较中。
+#
+# 下表展示的是应用该限制之前各模型族的情况。
 
 # %%
 coverage_by_family = (
@@ -469,9 +392,7 @@ print(f"Scored-day coverage per family for {PRIMARY_LABEL}:")
 print(coverage_by_family)
 
 # %% [markdown]
-# `best_model_per_family_fast` applies the full-coverage restriction itself,
-# within each family and label, and raises rather than dropping a group whose
-# coverage cannot be established.
+# `best_model_per_family_fast` 会在每个模型族和标签内自行应用完整覆盖限制；若某组覆盖情况无法确定，它会报错，而不是丢弃该组。
 
 # %%
 best_per_family = best_model_per_family_fast(all_metrics)
@@ -480,7 +401,7 @@ print("\nRepresentative model per family:")
 print(best_per_family.select(["family", "config_name", "checkpoint_value", "ic_mean", "ic_std"]))
 
 # %%
-# Phase 2a: Load per-fold IC from registry (fast path - no prediction files needed)
+# 阶段 2a：从注册表加载逐折 IC（快速路径，无需预测文件）
 fold_metrics = load_fold_metrics_from_registry(CASE_STUDY, label=PRIMARY_LABEL)
 fold_metrics = filter_active_model_rows(fold_metrics, CASE_STUDY)
 if fold_metrics.height > 0:
@@ -489,50 +410,38 @@ else:
     print("No fold_metrics in registry - will compute from raw predictions")
 
 # %% [markdown]
-# ### Load the representative predictions on a thinned timestamp grid
+# <a id="load-the-representative-predictions-on-a-thinned-timestamp-grid"></a>
 #
-# The diagnostics that follow read the prediction rows themselves rather than
-# stored summaries, and on a minute panel that is millions of rows per family.
-# They are all cross-sectional: each one scores one decision time across the
-# symbols quoting at it, then looks at how those scores behave over time. Keeping
-# every `SAMPLE_EVERY_N`-th decision time therefore preserves what each statistic
-# measures - whole cross-sections, in order - while reducing what has to be held
-# in memory.
+# ### 在稀疏时间戳网格上加载代表性预测
 #
-# What it does change is precision. Every figure and statistic below rests on
-# this thinned grid, not on all decision times, so their standard errors are
-# wider than the full panel would give. The registered scores above are computed
-# on the full grid and are unaffected.
+# 下方诊断直接读取预测行，而不是已存储的汇总值；在分钟面板上，每个模型族就有数百万行。
+# 这些诊断都是横截面的：每次对一个决策时点的所有报价标的评分，再观察这些得分如何随时间变化。
+# 因此，每隔 `SAMPLE_EVERY_N` 个决策时点保留一个，仍能按顺序保留完整横截面，从而保持每项统计量所衡量的内容，同时减少内存占用。
+#
+# 这种做法会改变精度。下方每张图和每项统计量都基于稀疏网格，而非所有决策时点，因此其标准误会宽于使用完整面板时的结果。
+# 上方已注册的得分是在完整网格上计算的，不受影响。
 
 # %%
-SAMPLE_EVERY_N = 4  # keep every 4th decision time
-# The registered artifact's names, and the names the analysis helpers read.
+SAMPLE_EVERY_N = 4  # 每隔 4 个决策时点保留一个
+# 已注册产物的字段名称，以及分析辅助函数读取的字段名称。
 _RAW_TO_ANALYSIS = {"fold": "fold_id", "prediction": "y_score", "actual": "y_true"}
 representative_preds = []
 
-# The representative rows came from the catalog, so each already carries the identity of the
-# prediction set it names. Re-deriving that with a hand-written join against registry.db - which
-# is what stood here - reached past the interface to ask a question the row had already answered,
-# and did it with no admissibility condition of its own. `Result.open` resolves the same identity
-# through the study, so a hash that does not resolve fails here instead of silently contributing
-# no rows.
+# 代表行来自目录，因此每行都已带有其指代预测集的身份。此前使用手写的 registry.db 联接重新推导身份，这超出了接口边界，
+# 重复查询了行本身已回答的问题，而且没有附带任何可纳入条件。`Result.open` 会通过 study 解析同一身份；
+# 若哈希无法解析，就会在此处报错，而不会静默地贡献零行。
 for row in best_per_family.filter(pl.col("family") != "causal_dml").iter_rows(named=True):
     family, config = row["family"], row["config_name"]
     prediction = Result.open(study, row["prediction_hash"])
     df = prediction.load()
-    # `Result.load` returns the registered artifact, whose columns are `fold`, `prediction` and
-    # `actual`. Every helper this notebook feeds the frame to - `fold_performance_matrix`,
-    # `select_best_checkpoint`, `cross_sectional_ic` - reads `fold_id`, `y_score` and `y_true`,
-    # which is the vocabulary `case_studies/utils/backtest_loaders.py` normalises raw prediction
-    # artifacts into (:278). This notebook used to reach the same rows through a loader that had
-    # already done that rename; going through the study resolves the identity properly but hands
-    # back the raw names, so do the rename here rather than teaching each call site a second
-    # vocabulary. Conditional because a family that already registered normalised names must not
-    # be renamed twice.
+    # `Result.load` 返回已注册产物，其列名为 `fold`、`prediction` 和 `actual`。
+    # 本笔记本将该框架传给的每个辅助函数——`fold_performance_matrix`、`select_best_checkpoint`、`cross_sectional_ic`——
+    # 都读取 `fold_id`、`y_score` 和 `y_true`；`case_studies/utils/backtest_loaders.py` 会将原始预测产物转换为这套字段名（:278）。
+    # 本笔记本此前通过一个已完成重命名的加载器读取同一批行；现在经由 study 正确解析身份，但返回的是原始字段名。
+    # 因此在此处重命名，而不是让每个调用点都额外支持一套字段名。此操作仅在字段尚未标准化时执行，避免重复重命名。
     df = df.rename({old: new for old, new in _RAW_TO_ANALYSIS.items() if old in df.columns})
-    # Keep every Nth decision time, preserving the whole cross-section at each one it keeps. This
-    # reduces only what the correlation and bucket displays below read; every registered score is
-    # computed on the full grid and is unaffected.
+    # 每隔 N 个决策时点保留一个，并保留所选时点的完整横截面。这只会缩减下方相关性和分桶图表读取的数据；
+    # 所有已注册得分仍基于完整网格计算，不受影响。
     if SAMPLE_EVERY_N > 1 and "timestamp" in df.columns:
         keep_ts = df["timestamp"].unique().sort().gather_every(SAMPLE_EVERY_N)
         df = df.filter(pl.col("timestamp").is_in(keep_ts))
@@ -553,7 +462,7 @@ else:
     print("WARNING: No raw predictions could be loaded")
 
 # %%
-# Fold date ranges for timeline
+# 时间线上的验证折日期范围
 if best_preds.height > 0:
     _date_dtype = best_preds[DATE_COL].dtype
     if _date_dtype == pl.String:
@@ -572,51 +481,40 @@ if best_preds.height > 0:
     )
 
 # %% [markdown]
-# ### Figure 1: Cross-Validation Timeline
+# <a id="figure-1-cross-validation-timeline"></a>
+#
+# ### 图 1：交叉验证时间线
 
 # %%
 if best_preds.height > 0 and fold_ranges.height > 0:
     plot_cv_timeline(fold_ranges, n_splits, holdout_start)
 
 # %% [markdown]
-# Two walk-forward folds - `evaluation.n_splits` in `config/setup.yaml`, each
-# given `val_size: 6M` - and the evidence they carry is thin along one axis and
-# not the other. Reading either number as the other is the mistake this cell
-# exists to prevent.
+# 这里有两个逐步向前验证折——`evaluation.n_splits` 在 `config/setup.yaml` 中设置，每折的 `val_size: 6M`——
+# 它们在一个维度上的证据很薄弱，在另一个维度上却并非如此。本单元就是为了防止把这两个数字混为一谈。
 #
-# **Scored rows are plentiful.** A prediction set is scored on the minute panel,
-# so a fold holds on the order of a hundred trading days at a few hundred scored
-# minutes each, across 113 symbols: millions of rows. How far each family got
-# across those days is what the scored-day coverage table above prints, per
-# family, and it is the number that decides whether two families are comparable -
-# not a row count, which a family can inflate by covering fewer days of a wider
-# cross-section.
+# **评分行数很多。** 预测集在分钟面板上评分，因此每折包含约一百个交易日，每天有数百个评分分钟，覆盖 113 只股票：总计数百万行。
+# 上方按模型族列出的评分日覆盖表显示各模型族覆盖了多少天；决定两个模型族是否可比的是这个天数，
+# 而非行数——模型族可能只覆盖较少天数，却因横截面更宽而增加行数。
 #
-# **Decisions are far fewer than scored rows, and fewer than the row count
-# suggests.** `resolve_decision_schedule` thins the panel to the cadence
-# `decision.cadence_by_label` declares for this label - fifteen minutes, resolved
-# on the clock rather than by counting rows - so a day carries about twenty
-# decisions and not a few hundred. A model is scored on every minute it can
-# score; the strategy acts on one bar in fifteen.
+# **决策数远少于评分行数，也少于行数给人的印象。** `resolve_decision_schedule` 会按
+# `decision.cadence_by_label` 为此标签声明的频率对面板抽稀——即每十五分钟一次，并根据时钟而非行数确定——
+# 因此每天约有 20 个决策，而不是几百个。模型会在每个可评分的分钟上评分；策略则每十五个 bar 才行动一次。
 #
-# **Regimes are what two folds cannot buy, and no sample size substitutes.** Both
-# folds fall inside 2020-2021, ending where `evaluation.holdout_start` begins on
-# 2021-07-01: COVID recovery, meme-stock volatility and an unprecedented retail
-# trading surge. The rows inside a fold are not independent draws from the
-# regimes this strategy will meet, so millions of them buy precision within this
-# period and say nothing about the next one.
+# **两个验证折无法提供不同市场状态的证据，增加样本量也不能替代。** 两个验证折都位于 2020—2021 年，并在
+# `evaluation.holdout_start` 所设的 2021-07-01 留出起点处结束：这段时期经历了 COVID 后复苏、迷因股波动和前所未有的散户交易浪潮。
+# 一个验证折中的行并非来自策略未来会遇到的不同市场状态的独立抽样，因此数百万行只能提高对这一时期的估计精度，对下一个时期却没有说明力。
 
 # %% [markdown]
-# ## 2. What Was Actually Run?
+# <a id="2-what-was-actually-run"></a>
 #
-# Before comparing results, map what is comparable. Not every model family was
-# trained on every label, and the modelling chapters produce different kinds of
-# evidence: predictive forecasts, latent structure, and estimated causal effects.
-# Each kind is ranked against its own kind, and the map below records which is
-# which.
+# ## 2. 实际运行了什么？
+#
+# 比较结果之前，先梳理哪些内容可以比较。并非每个模型族都在每个标签上训练过，模型章节产生的证据类型也不同：
+# 预测、潜在结构和因果效应估计。每种证据只与同类比较，下方的覆盖图记录了各自类型。
 
 # %%
-# Coverage map: family × label × evidence type
+# 覆盖图：模型族 × 标签 × 证据类型
 EVIDENCE_TYPE = {
     "linear": "predictive",
     "gbm": "predictive",
@@ -651,7 +549,7 @@ print("Coverage Map: Families × Labels")
 print(coverage.select(["chapter", "family", "label", "evidence", "n_configs", "best_ic"]))
 
 # %%
-# Primary label coverage summary
+# 主标签覆盖情况汇总
 primary_coverage = coverage.filter(pl.col("label") == PRIMARY_LABEL)
 predictive_families = primary_coverage.filter(pl.col("evidence") == "predictive")[
     "family"
@@ -669,36 +567,27 @@ print(f"  Causal families: {causal_families or 'none'}")
 print(f"\nAll labels trained: {all_labels}")
 
 # %% [markdown]
-# Three predictive families were trained on the primary label - `linear`, `gbm`
-# and `deep_learning` - alongside the synthetic `ensemble` built from them, and
-# the causal estimate `12_causal_dml` registers separately because it is an
-# effect rather than an ordering. The coverage map above is the authority on
-# which families and labels a given run holds; this paragraph says what the
-# design intended, and the two are worth comparing rather than assuming equal.
+# 三个预测模型族在主标签上完成了训练——`linear`、`gbm` 和 `deep_learning`——此外还有由它们构成的合成
+# `ensemble`。因果估计 `12_causal_dml` 单独注册，因为它表示效应而非排序。上方覆盖图是某次运行实际包含哪些模型族和标签的权威记录；
+# 本段说明设计原本的预期，值得将两者对照，而不是假定它们相同。
 #
-# Two of the expected families are absent by design. Latent factor models (Ch14)
-# were not trained: microstructure features at fifteen-minute frequency do not
-# carry the cross-sectional variation in fundamentals that factor models are
-# built to decompose. `tabular_dl` was not trained either, and the coverage
-# warning names both.
+# 预期中的两个模型族按设计未出现。潜在因子模型（第 14 章）没有训练：十五分钟频率的微观结构特征不包含因子模型要分解的基本面横截面变化。
+# `tabular_dl` 也没有训练，覆盖警告会同时标明这两者。
 #
-# Four labels were explored: the primary `fwd_ret_15m`, a directional variant
-# (`fwd_dir_15m`), a shorter horizon (`fwd_ret_5m`) and a longer one
-# (`fwd_ret_60m`). The two return variants carry the same families as the primary
-# label; `fwd_dir_15m` carries only `linear` and `gbm`, which is what a
-# classification variant of the primary label needs to answer the question it is
-# asked. All cross-family comparisons use the primary label.
+# 本研究考察了四个标签：主标签 `fwd_ret_15m`、方向变体（`fwd_dir_15m`）、较短期限（`fwd_ret_5m`）和较长期限
+# （`fwd_ret_60m`）。两个收益变体包含与主标签相同的模型族；`fwd_dir_15m` 只包含 `linear` 和 `gbm`，
+# 这足以回答主标签分类变体所提出的问题。所有跨模型族比较都使用主标签。
 
 # %% [markdown]
-# ## 3. Headline Comparative View
+# <a id="3-headline-comparative-view"></a>
 #
-# Before comparing model families, we establish a baseline. If the
-# simplest possible model - linear regression on 66 microstructure
-# features - produces zero or negative IC, the prediction problem
-# is fundamentally too noisy at this frequency.
+# ## 3. 主要比较结果
+#
+# 比较模型族之前，先建立基线。如果最简单的模型——对 66 个微观结构特征进行线性回归——得到的 IC 为零或负值，
+# 就说明在这一频率下，预测问题本身噪声过大。
 
 # %%
-# Linear baseline
+# 线性基线
 linear_metrics = all_metrics.filter(pl.col("family") == "linear")
 if linear_metrics.height > 0:
     for name in ["ols", "ridge_a0.001", "ridge_a0.01", "ridge", "linear"]:
@@ -718,51 +607,38 @@ if linear_metrics.height > 0:
             break
 
 # %%
-# Full ranking (top 15)
+# 完整排名（前 15 名）
 print(f"\nFull ranking ({all_metrics.height} model × checkpoint variants):")
 print(
     all_metrics.head(15).select(["family", "config_name", "checkpoint_value", "ic_mean", "ic_std"])
 )
 
 # %% [markdown]
-# **How to read a rank correlation this small.** A cross-sectional rank
-# correlation is the correlation between the predicted ordering of stocks at one
-# decision time and their realised ordering. A value near zero means the model
-# gets barely more pairwise comparisons right than chance would.
+# **如何解读这么小的秩相关。** 横截面秩相关是某一决策时点股票预测排序与实际排序之间的相关性。
+# 接近零表示模型正确排序的股票对只比随机猜测略多。
 #
-# The reason such a value is reported at all rather than dismissed is that the
-# ordering is acted on repeatedly. Under the Fundamental Law of Active
-# Management, an information ratio scales as the correlation times the square
-# root of the number of independent bets, so a correlation that is negligible on
-# one bar can accumulate over a year of bars. The condition in that sentence is
-# where the difficulty lies: consecutive 15-minute decisions on the same names
-# are not independent bets, so the square-root term overstates what is available,
-# and the multiplication says nothing about whether the trades survive their
-# costs.
+# 之所以报告这种数值，而不是直接忽略它，是因为排序会被反复用于交易。根据主动管理基本定律，信息比率与相关性乘以独立下注次数的平方根成比例，
+# 因此某一个 bar 上可忽略的相关性，可能在一年交易过程中累积起来。困难就在这个公式的前提上：同一标的连续的 15 分钟决策并非独立下注，
+# 所以平方根项会高估可获得的收益；而这一乘积也无法说明交易扣除成本后是否仍有收益。
 #
-# Read each family's interval alongside its point estimate. Where two intervals
-# overlap, the evidence does not separate those families, whatever the ordering
-# of the point estimates.
+# 阅读各模型族的点估计时，也要一并阅读其区间。两个区间重叠时，无论点估计排序如何，证据都无法区分这两个模型族。
 #
-# With two folds, a statistic computed across fold-level scores has almost no
-# degrees of freedom. The intervals here use the per-day score as the unit of
-# analysis instead, which is why they are the reading to rely on.
+# 只有两个验证折时，基于折级得分计算的统计量几乎没有自由度。因此这里以每日得分作为分析单位来计算区间，应以这些区间作为主要依据。
 #
-# Causal DML is not in this ranking. It lives in the `causal_runs` table and
-# reports an average treatment effect rather than a correlation.
+# 因果 DML 不在此排名中。它记录在 `causal_runs` 表里，报告的是平均处理效应，而非相关系数。
 
 # %% [markdown]
-# ### How much signal does each family extract?
+# <a id="how-much-signal-does-each-family-extract"></a>
 #
-# The comparison uses each family's representative and looks at consistency
-# across folds as well as the average. With two folds that is a weak check, but
-# it catches the case that matters most: a representative whose score changes
-# sign between folds has not established a stable relationship at all.
+# ### 各模型族提取了多少信号？
+#
+# 比较使用各模型族的代表项，同时考察跨验证折的一致性和平均表现。只有两个验证折时，这项检查较弱，
+# 但它能发现最重要的问题：代表项的得分在两个验证折之间变号，说明它根本没有建立稳定关系。
 
 # %%
-# Build fold × family IC matrix - prefer registry fast path
+# 构建验证折 × 模型族 IC 矩阵——优先使用注册表快速路径
 if fold_metrics.height > 0:
-    # Fast path: use per-fold IC from registry (no raw predictions needed)
+    # 快速路径：使用注册表中的逐折 IC（无需原始预测）
     best_keys = best_per_family.select(["family", "config_name", "checkpoint_value"])
     fold_ic_parts = []
     for row in best_keys.iter_rows(named=True):
@@ -785,7 +661,7 @@ if fold_metrics.height > 0:
             )
     fold_ic = pl.concat(fold_ic_parts) if fold_ic_parts else pl.DataFrame()
 else:
-    # Slow path: compute from raw predictions
+    # 慢速路径：从原始预测计算
     fold_ic = (
         fold_performance_matrix(best_preds, date_col=DATE_COL)
         if best_preds.height > 0
@@ -793,13 +669,15 @@ else:
     )
 
 # %% [markdown]
-# ### Figure 2: Fold-by-Model Performance Heatmap
+# <a id="figure-2-fold-by-model-performance-heatmap"></a>
+#
+# ### 图 2：按验证折和模型排列的表现热图
 
 # %%
 model_labels, fold_cols, matrix = plot_fold_heatmap(fold_ic)
 
 # %%
-# Summary statistics per family
+# 各模型族的汇总统计量
 if fold_ic.height > 0:
     family_stats = (
         fold_ic.group_by("model_label")
@@ -818,75 +696,55 @@ if fold_ic.height > 0:
     print(family_stats)
 
 # %% [markdown]
-# **How to read the heatmap.** Each row is a model family, each column a fold,
-# and the shading is that family's representative's score on that fold. Three
-# things are worth checking in it, in order.
+# **如何阅读热图。** 每行代表一个模型族，每列代表一个验证折，颜色深浅表示该模型族代表项在该折上的得分。按以下顺序检查三点。
 #
-# First, sign consistency across folds. A representative that is positive on one
-# fold and negative on the other has not shown a stable relationship, whatever
-# its average.
+# 第一，检查各验证折间的符号是否一致。代表项在一个验证折上为正、另一个上为负，就没有显示出稳定关系，无论其平均值如何。
 #
-# Second, the spread within a row against the spread between rows. When the
-# variation across folds is as large as the variation across families, the
-# ranking between families is being read off noise.
+# 第二，比较同一行内的变化幅度与不同行间的变化幅度。如果跨验证折的变化与跨模型族的变化一样大，模型族排名就可能是从噪声中读出来的。
 #
-# Third, which families are absent. A family with no tile was not trained for
-# this case study rather than trained and found wanting, and the two are not the
-# same conclusion. The coverage map above records which is which.
+# 第三，查看哪些模型族缺失。没有色块表示该模型族未在本案例研究中训练，而不是训练后表现不佳；这两者不是同一结论。上方覆盖图会标明具体情况。
 #
-# With two folds, none of this supports a fold-level stability claim. It is a
-# check for the obvious failure - a representative that does not hold its sign -
-# rather than a measurement of consistency.
+# 只有两个验证折，这些信息不足以支持折级稳定性结论。它们只能检查明显失败的情况——代表项未能保持符号——而非衡量一致性。
 
 # %% [markdown]
-# ## 4. Stability Over Time
+# <a id="4-stability-over-time"></a>
 #
-# With only 2 walk-forward folds, the stability analysis is inherently
-# limited. We cannot compute meaningful interquartile ranges or detect
-# bimodal distributions. Instead, we focus on whether the two folds
-# agree on the family ranking and whether either fold is negative.
+# ## 4. 时间稳定性
+#
+# 只有两个逐步向前验证折，因此稳定性分析先天受限。我们无法计算有意义的四分位距，也无法识别双峰分布。
+# 因此，我们关注两个验证折的模型族排名是否一致，以及其中是否有任何一个验证折得分为负。
 
 # %% [markdown]
-# ### Figure 3: Fold Performance Distribution by Model Family
+# <a id="figure-3-fold-performance-distribution-by-model-family"></a>
+#
+# ### 图 3：各模型族的验证折表现分布
 
 # %%
 plot_fold_boxplot(fold_ic)
 
 # %% [markdown]
-# With only 2 data points per family, the box plots reduce to line segments connecting
-# the two fold ICs. Which configuration stands for each family is printed by the
-# representative table in section 1 and is not named here: it is the family's
-# highest-IC config on this label, so it moves when the models are refitted.
+# 每个模型族只有两个数据点，因此箱线图退化为连接两个验证折 IC 的线段。第 1 节的代表项表已经列出各模型族对应的配置，此处不再重复：
+# 它是该模型族在此标签上 IC 最高的配置，因此模型重新拟合后代表项也会变化。
 #
-# What to read off the segments is the sign, not the magnitude. A family positive in
-# both folds has at least not contradicted itself; one that crosses zero has, and two
-# folds cannot say which side is the accident. The **HAC-based per-day CIs in §3 and
-# §6** are the stronger evidence either way, because they pool over many days rather
-# than two blocks - and where those CIs overlap across families, the ordering of the
-# segments is not evidence that one family beat another.
+# 线段应主要看符号，而非幅度。模型族在两个验证折上都为正，至少没有自相矛盾；若线段跨过零，则存在符号变化，但两个验证折无法判断哪一侧是偶然结果。
+# **第 3 节和第 6 节基于 HAC 的逐日置信区间**提供了更强证据，因为它们汇总了许多天，而非两个区块；
+# 若不同模型族的区间重叠，线段排序不能作为某个模型族胜过另一个的证据。
 #
-# **The 2-fold limitation is severe.** With 8 folds (as in the ETF
-# case study), we could distinguish "reliable but modest" from "noisy
-# but occasionally brilliant." With 2 folds, fold-level conclusions
-# about stability are descriptive only. All downstream judgments rely
-# on per-day HAC CIs (§3, §6), conformal calibration (§7), and the
-# causal robustness check (§7).
+# **两个验证折带来的限制很严重。** 如果有 8 个验证折（如 ETF 案例研究），我们或许能区分“稳定但幅度一般”与“噪声很大但偶尔表现突出”。
+# 只有两个验证折时，折级稳定性结论只能用于描述。后续判断均依据逐日 HAC 置信区间（第 3、6 节）、保形校准（第 7 节）和因果稳健性检查（第 7 节）。
 
 # %% [markdown]
-# ## 5. What Are the Models Learning?
+# <a id="5-what-are-the-models-learning"></a>
 #
-# Beyond aggregate IC, we examine the *structure* of predictions. Two
-# diagnostic questions matter:
+# ## 5. 模型学到了什么？
 #
-# 1. **Monotonicity**: do higher predicted scores correspond to higher
-#    realized 15-minute returns? A monotonic relationship confirms
-#    ranking ability.
-# 2. **Diversity**: do different model families produce similar or
-#    different rankings? At 15-minute frequency, where signal is weak,
-#    ensemble diversity is especially valuable.
+# 除了汇总 IC，我们还会检查预测的*结构*。有两个诊断问题值得关注：
+#
+# 1. **单调性**：更高的预测得分是否对应更高的实际 15 分钟收益？单调关系说明模型具备排序能力。
+# 2. **多样性**：不同模型族产生的排名是相似还是不同？在信号较弱的 15 分钟频率下，集成模型的多样性尤其有价值。
 
 # %%
-# Compute prediction bucket monotonicity for best model per family
+# 计算各模型族最佳模型的预测分桶单调性
 bucket_results = {}
 for row in best_per_family.iter_rows(named=True):
     family = row["family"]
@@ -906,7 +764,9 @@ for row in best_per_family.iter_rows(named=True):
         bucket_results[family] = buckets
 
 # %% [markdown]
-# ### Figure 4: Prediction Bucket Monotonicity
+# <a id="figure-4-prediction-bucket-monotonicity"></a>
+#
+# ### 图 4：预测分桶单调性
 
 # %%
 unconditional_mean = float(best_preds["y_true"].mean()) if best_preds.height > 0 else None
@@ -915,34 +775,22 @@ plot_bucket_monotonicity(
 )
 
 # %% [markdown]
-# Read the monotonicity plot for whether the buckets are ordered at all, and the spreads
-# beneath it for whether that ordering is worth trading. The two are separate questions:
-# a signal can rank correctly and still move prices less per bar than a round trip costs,
-# which on this case study is the ordinary case rather than the failure case.
+# 通过单调性图检查各分桶是否按序排列，通过下方的价差检查这种排序是否值得交易。这是两个不同问题：
+# 信号可以正确排序，但每个 bar 带来的价格变动仍小于一次往返交易的成本；在本案例中，这属于常见情况，而非例外。
 #
-# The bars show each family's representative at the primary label - the same
-# configurations section 1 printed - and their magnitudes come from the helper rather
-# than from this cell, so the prose cannot drift from the figure.
+# 柱形图展示各模型族在主标签上的代表项，即第 1 节列出的同一配置；其幅度来自辅助函数，而非此单元中的计算，因此文字不会与图表脱节。
 #
-# **The edge-to-cost ratios are all below 1.** The per-bar decile spread cannot
-# survive a single round-trip at any reasonable cost assumption: a round trip of
-# 2 to 10 bps swamps it.
+# **优势与成本之比均低于 1。** 在任何合理的成本假设下，每 bar 的十分位组价差都无法覆盖一次往返交易成本：2 至 10 个基点的往返成本会将其淹没。
 #
-# The annualized view is what keeps the question open, because the spread
-# compounds over the decision grid and the cost is charged per trade. A full
-# session carries 20 decision slots, not the 26 a 9:30-to-16:00 grid would give -
-# `resolve_decision_schedule` puts the label's fifteen-minute cadence on the
-# clock, and the scored window runs 10:31 to 15:43 - over about 253 sessions a
-# year. A selective strategy, trading only the most extreme signals and only in
-# the regime that favours them, can compound the spread while paying the cost on
-# a fraction of those slots.
+# 年化后的视角使这个问题仍有讨论空间，因为价差会在决策网格上累积，而成本按每笔交易收取。一个完整交易时段有 20 个决策槽位，而非按 9:30 至 16:00 网格计算出的 26 个——
+# `resolve_decision_schedule` 会按时钟应用标签的十五分钟频率，评分窗口为 10:31 至 15:43——每年约有 253 个交易时段。
+# 只交易最极端信号、且只在有利状态下交易的选择性策略，可以累积价差，同时只需在其中一部分槽位上支付成本。
 #
-# The requirement this puts on the strategy is a rule for declining slots. The
-# edge per slot is what it is; what a design can change is how many slots it pays
-# for. Chapter 16's slot mechanism is where this case study makes that concrete.
+# 因此，策略需要一套跳过槽位的规则。每个槽位的优势已由信号决定；策略设计能改变的是需要为多少个槽位支付成本。
+# 第 16 章的槽位机制会具体展示本案例如何实现这一点。
 
 # %%
-# Pairwise prediction correlations
+# 两两预测相关性
 corr_matrix, corr_labels = (
     prediction_correlation_matrix(best_preds, date_col=DATE_COL, entity_col=ENTITY_COL)
     if best_preds.height > 0
@@ -950,42 +798,35 @@ corr_matrix, corr_labels = (
 )
 
 # %% [markdown]
-# ### Figure 5: Prediction Correlation Across Models
+# <a id="figure-5-prediction-correlation-across-models"></a>
+#
+# ### 图 5：模型间预测相关性
 
 # %%
 plot_correlation_matrix(corr_matrix, corr_labels)
 
 # %% [markdown]
-# **How to read the correlation matrix.** Each cell is the correlation between
-# two families' representative predictions over the same rows. It answers a
-# question the scores cannot: whether two models that rank comparably well are
-# ranking the same way.
+# **如何阅读相关性矩阵。** 每个单元格表示两个模型族的代表预测在相同行上的相关性。它回答了得分无法回答的问题：
+# 两个排序表现相近的模型是否给出了相同排序。
 #
-# High correlation between families means they have found the same structure,
-# and combining them adds little. Low correlation means they are reading
-# different things from the same features, and a combination could be steadier
-# than either alone even when neither is stronger.
+# 模型族之间高度相关，表示它们发现了相同结构，组合后增益有限。低相关表示它们从相同特征中读出了不同信息；
+# 即便任何一个模型都不更强，组合也可能比单独使用其中一个更稳定。
 #
-# Low correlation is not by itself good news. Two models can disagree because
-# each is fitting a different part of the noise, which looks identical in this
-# matrix to two models capturing genuinely different structure. What separates
-# the cases is whether both hold their ordering out of sample, which is what the
-# fold view and the intervals address.
+# 低相关本身不代表好消息。两个模型可能因为各自拟合了不同噪声而产生分歧；在矩阵中，这与它们捕捉到真正不同的结构看起来一样。
+# 区分二者要看它们是否都能在样本外保持排序，这正是验证折视图和置信区间所要回答的问题。
 #
-# Causal DML is absent here by construction: it produces an effect estimate, not
-# a per-row prediction to correlate.
+# 因果 DML 按设计不出现在此处：它产生的是效应估计，而非可计算相关性的逐行预测。
 
 # %% [markdown]
-# ### How much does additional model complexity help?
+# <a id="how-much-does-additional-model-complexity-help"></a>
 #
-# For models that recorded checkpoints, the curve shows how the validation score
-# evolves as training proceeds. A curve that rises and then falls locates the
-# point past which the extra capacity is fitting noise. Row count is no
-# protection here: many rows of a weak, heavily overlapping signal still let a
-# flexible model memorise the noise.
+# ### 增加模型复杂度能带来多少帮助？
+#
+# 对记录了检查点的模型，曲线展示验证得分如何随训练推进而变化。曲线先升后降，标示出额外容量开始拟合噪声的阶段。
+# 行数在此并不能提供保护：即使信号很弱且高度重叠，大量行仍会让灵活模型记住噪声。
 
 # %%
-# Learning curves from pre-computed metrics (fast path)
+# 使用预计算指标绘制学习曲线（快速路径）
 cp_data = all_metrics.filter(pl.col("checkpoint_value").is_not_null())
 cp_families = (
     cp_data.group_by("family")
@@ -999,20 +840,18 @@ cp_families = (
 print(f"Families with checkpoint data: {cp_families}")
 
 # %% [markdown]
-# ### Figure 6: Learning Curves
+# <a id="figure-6-learning-curves"></a>
+#
+# ### 图 6：学习曲线
 
 # %%
 plot_learning_curves(cp_data, cp_families)
 
 # %%
-# Capacity against accuracy, computed rather than asserted. The GBM grid sweeps
-# `num_leaves` over 7, 15, 31 and 63 crossed with three losses, so the question "does
-# more capacity help on this panel" has an answer in the registry and does not need to
-# be argued from the winner's name. Both columns are reported because they can
-# disagree: the maximum is the best draw from a sample and grows with the number of
-# scored candidates at that leaf count, while the mean describes the setting. Each row
-# of `all_metrics` is one config-checkpoint pair, so `n_scored` - not `n_configs` - is
-# the sample the maximum is drawn from.
+# 用数据计算模型容量与精度的关系，而非凭推断。GBM 网格将 `num_leaves` 设为 7、15、31、63，并与三种损失函数交叉组合，
+# 因此“更大容量是否有助于此面板”可在注册表中得到答案，无需根据胜出配置的名称争论。均值和最大值都要报告，因为二者可能不一致：
+# 最大值是从样本中抽到的最好结果，叶子数对应的可评分候选项越多，最大值通常越大；均值则描述该设置的整体表现。`all_metrics` 每行代表一个配置—检查点组合，
+# 因此决定最大值抽样范围的是 `n_scored`，而非 `n_configs`。
 _gbm = all_metrics.filter(pl.col("family") == "gbm")
 _leaf_summary = (
     _gbm.with_columns(
@@ -1036,65 +875,43 @@ else:
     print("No GBM configs carrying a leaf count in their name; capacity read skipped.")
 
 # %% [markdown]
-# The learning curves trace IC across training checkpoints for the families that emit
-# them, and the table above asks the question the curves cannot: whether capacity helps
-# at all on this panel.
+# 学习曲线展示会输出检查点的模型族，其 IC 如何跨训练检查点变化；上表则回答曲线无法回答的问题：在此面板上，模型容量是否有帮助。
 #
-# **Read the mean column and the best column against each other.** They answer different
-# questions. If mean IC rises with leaf count, more capacity helps the setting; if only
-# the maximum rises, the wider leaf counts may simply have had more scored candidates to
-# draw a maximum from. Where they disagree, the mean is the one to believe, because the
-# maximum of a larger sample is larger whether or not the family has an edge - the same
-# argument §3 makes about family maxima. `n_scored` is the count that governs that
-# comparison; when it is equal across leaf counts, the maxima are drawn from samples of
-# the same size and the column is comparable on that axis.
+# **应将均值列和最优值列对照阅读。** 它们回答不同问题。如果平均 IC 随叶子数增加而上升，说明该设置受益于更大容量；
+# 如果只有最大值上升，叶子数更多的配置可能只是因为可评分候选项更多，更容易抽到较大的最大值。
+# 两者不一致时，应相信均值，因为更大的样本通常会有更大的最大值，无论模型族是否具有优势——第 3 节讨论模型族最大值时也是同一逻辑。
+# `n_scored` 是影响该比较的计数；若不同叶子数对应的计数相同，最大值来自同样大小的样本，这一列才可在该维度上直接比较。
 #
-# Do not read either column as the binding principle for boosting in general. It is one
-# label, two folds and one panel, and each row pools twice over: the grid crosses leaf
-# count with a loss function, and every config contributes one row per training
-# checkpoint. A leaf-count cell therefore mixes losses that may not respond the same way
-# with checkpoints taken at different points in the same fit. `n_scored` is therefore
-# `n_configs` multiplied by the checkpoints each config emits, and the search behind the
-# maximum is that many times wider than the configuration count alone suggests.
+# 不应将任一列视为普遍适用的提升模型原则。这只涉及一个标签、两个验证折和一个面板；而且每行都经过两层汇总：
+# 网格将叶子数与损失函数交叉组合，每个配置又在每个训练检查点贡献一行。因此，同一个叶子数单元格会混合对容量反应不同的损失函数，
+# 以及同一拟合过程不同阶段的检查点。`n_scored` 等于 `n_configs` 乘以每个配置输出的检查点数；因此，产生最大值的搜索范围远大于配置数量本身所显示的范围。
 #
-# **The ensemble this case study features does not take the winner of this table.**
-# `ensemble.max_num_leaves` in `config/setup.yaml` is 31, so the featured mean forecast
-# averages the 7-, 15- and 31-leaf members and leaves out the 63-leaf ones entirely. That
-# is not an oversight competing with the table above: the table ranks single
-# configurations on one validation sample, and an average of regularized members is a bet
-# that the family generalizes where the individual maximum does not. Chapter 16 is where
-# the two are compared on the same footing, out of sample.
+# **本案例重点展示的集成模型并未采用上表的赢家。** `ensemble.max_num_leaves` 在 `config/setup.yaml` 中为 31，
+# 因此展示的均值预测会对叶子数为 7、15 和 31 的成员取平均，并完全排除 63 叶子的成员。
+# 这并非与上表竞争时的疏漏：上表是在一个验证样本上给单个配置排名，而对正则化成员取平均，是押注模型族能在样本外推广，而单个最大值不能。
+# 第 16 章会在相同条件下、使用样本外数据比较二者。
 #
-# `deep_learning/nlinear` is an architecturally near-linear sequence model rather than a
-# deep recurrent one, and its highest IC is a single-config result with no meaningful
-# epoch-versus-IC progression to compare across architectures.
+# `deep_learning/nlinear` 是架构上近似线性的序列模型，而非深层循环模型；它最高的 IC 来自单个配置，没有有意义的“轮次—IC”变化过程可用于跨架构比较。
 #
-# What the curves themselves show - a monotone rise then a plateau, or a peak followed
-# by decline - is the overfitting question, and it is the shape rather than the level
-# that answers it.
+# 曲线本身显示的形态——单调上升后趋于平台，或达到峰值后回落——回答了是否过拟合的问题；答案取决于曲线形状，而非得分水平。
 
 # %% [markdown]
-# ### Which Features Drive the Forecasts?
+# <a id="which-features-drive-the-forecasts"></a>
 #
-# Feature importance from a single model fit is anecdotal. With only
-# 2 walk-forward folds, even "recurring" importance is a low bar.
-# We examine which of the 66 microstructure features consistently
-# drive predictions, looking for features that appear in the top 5
-# in both folds.
+# ### 哪些特征驱动预测？
+#
+# 单次拟合得到的特征重要性只是个例。只有两个逐步向前验证折时，即便某特征“反复出现”，证据门槛仍很低。
+# 我们检查 66 个微观结构特征中哪些会持续驱动预测，重点寻找在两个验证折中都进入前 5 名的特征。
 
 # %%
-# Booster-based gain first; feature-prediction correlation only if the boosters are
-# unreadable. The two are different quantities and the fallback is not a degraded
-# version of the first: gain is how much a feature reduced the loss inside the fitted
-# GBM trees, while the fallback is the rank correlation between a feature and the
-# LINEAR model's score. They can disagree completely, and one variable holding either
-# is how a figure captioned "feature importance" came to show the other. `IMPORTANCE_
-# SOURCE` is carried into the figure title so the render says which one it drew.
+# 优先使用基于提升树的增益；只有提升器无法读取时，才使用特征与预测的相关性。二者是不同指标，后备方案并非前者的弱化版本：
+# 增益表示特征在已拟合 GBM 树中减少了多少损失，后备指标则是特征与 LINEAR 模型得分之间的秩相关。两者可能完全不同；
+# 将二者都放入同一变量，就会让标题写着“特征重要性”的图实际展示另一种指标。`IMPORTANCE_SOURCE` 会写入图标题，说明最终绘制的是哪一种。
 gbm_importance = load_gbm_feature_importance(CASE_STUDY, label=PRIMARY_LABEL, top_n=TOP_N_FEATURES)
 IMPORTANCE_SOURCE = "gbm_gain" if gbm_importance is not None else None
 
 if gbm_importance is None:
-    # Fallback: compute feature-prediction IC (correlation between each feature and y_score)
+    # 后备方案：计算特征—预测 IC（每个特征与 y_score 之间的相关性）
     print(
         "No readable GBM boosters. Falling back to feature-prediction correlation, which is a "
         "different quantity - see the note above and read the figure title."
@@ -1105,21 +922,19 @@ if gbm_importance is None:
         features_df = pl.read_parquet(features_path)
         feat_cols = [c for c in features_df.columns if c not in [DATE_COL, ENTITY_COL]]
 
-        # Join best linear model predictions with features
+        # 将最佳线性模型预测与特征合并
         linear_preds = best_preds.filter(pl.col("family") == "linear")
         if linear_preds.height > 0:
-            # Put both sides of the join on the predictions' own clock. The previous alignment
-            # handled only a `Date` feature column, so it missed the two ways these frames
-            # actually differ: the sequence path returns `us` where the panel is written at
-            # another unit, and a pandas round-trip can drop the zone. Measured 2026-09-09 on
-            # the smoke chain - predictions `datetime[us, UTC]`, features `datetime[us]` naive,
-            # and the join raised rather than matching nothing, which was the good case.
+            # 将联接双方对齐到预测所用的时钟。此前的对齐逻辑只处理了 Date 类型的特征列，因此漏掉了这两种实际差异：
+            # 序列路径返回的时间单位为 us，而面板以另一单位存储；此外，经过 pandas 往返转换可能会丢失时区。
+            # 2026-09-09 在冒烟链路中测得：预测为 `datetime[us, UTC]`，特征为无时区的 `datetime[us]`；
+            # 联接因此报错，而不是匹配为空——报错反而是较好的情况。
             if features_df[DATE_COL].dtype == pl.Date:
                 features_df = features_df.with_columns(pl.col(DATE_COL).cast(pl.Datetime("us")))
             features_df = align_join_clock(features_df, linear_preds.schema[DATE_COL], DATE_COL)
             merged = linear_preds.join(features_df, on=[DATE_COL, ENTITY_COL], how="inner")
 
-            # Compute correlation of each feature with y_score per fold
+            # 逐折计算每个特征与 y_score 的相关性
             importance_rows = []
             for fold in sorted(merged["fold_id"].unique().drop_nulls().to_list()):
                 fold_data = merged.filter(pl.col("fold_id") == fold)
@@ -1140,14 +955,14 @@ if gbm_importance is None:
 
             if importance_rows:
                 gbm_importance = pl.DataFrame(importance_rows)
-                # Normalize per fold
+                # 在每个验证折内归一化
                 gbm_importance = gbm_importance.with_columns(
                     (
                         pl.col("importance")
                         / pl.col("importance").max().over(["config_name", "fold_id"])
                     ).alias("importance_norm")
                 )
-                # Filter to top features
+                # 筛选排名靠前的特征
                 top_features = (
                     gbm_importance.group_by("feature")
                     .agg(pl.col("importance_norm").mean().alias("mean_imp"))
@@ -1177,7 +992,9 @@ else:
     print("Feature importance data not available.")
 
 # %% [markdown]
-# ### Figure 7: Feature Importance Stability Heatmap
+# <a id="figure-7-feature-importance-stability-heatmap"></a>
+#
+# ### 图 7：特征重要性稳定性热图
 
 # %%
 plot_feature_importance_heatmap(
@@ -1187,51 +1004,35 @@ plot_feature_importance_heatmap(
 )
 
 # %% [markdown]
-# **What the heatmap is showing, and what it is not.** Gain-based importance says how
-# much a feature reduced the loss inside the fitted trees. It is not a causal statement
-# and it is not a ranking of forecasting power: two correlated features split the gain
-# between them, so a feature can matter and still read low because a near-copy of it
-# absorbed the credit. Read it for which features the models leaned on, and read
-# persistence across folds rather than the level in either one.
+# **热图展示什么、不展示什么。** 基于增益的重要性表示某个特征在已拟合树中减少了多少损失。它既不是因果结论，也不是预测能力排名：
+# 两个相关特征会分摊增益，因此某特征可能确实重要，却因近似副本吸收了贡献而得分偏低。应据此查看模型依赖哪些特征，并关注它们是否跨验证折持续出现，而非某一折中的数值高低。
 #
-# **Time of day dominates, and the form it takes is the finding.** The panel offers both
-# a continuous position in the session (`time_since_open`, `time_to_close`) and binary
-# bucket indicators (`is_first_30m`, `is_last_30m`). The models use the continuous pair
-# heavily and the indicators barely at all. A bucket says only whether the bar is inside
-# a named window; a continuous position lets a tree place a split anywhere in the
-# session and keep refining, which is what a boosted ensemble is built to exploit.
+# **时段信息占主导，且其表达形式本身就是发现。** 面板同时提供连续时段位置（`time_since_open`、`time_to_close`）和二元分桶指标
+# （`is_first_30m`、`is_last_30m`）。模型大量使用连续变量，几乎不使用指示变量。分桶只能说明 bar 是否位于某个命名时段内；
+# 连续位置则允许树在时段内任意位置分裂并继续细分，这正是提升集成模型擅长利用的形式。
 #
-# That the opening and closing minutes have their own microstructure is well established
-# - overnight information being incorporated into wider spreads and concentrated volume
-# at the open, rebalancing and MOC flow at the close. What this figure adds is that the
-# models did not need the buckets to use it.
+# 开盘和收盘时段具有各自的微观结构，这一点已有充分证据——隔夜信息会在开盘时反映为更宽价差和集中的成交量；收盘时则有再平衡和 MOC 交易流。
+# 这张图补充说明，模型无需依赖分桶指标也能利用这些信息。
 #
-# The order-flow and liquidity features appear in the heatmap without persisting across
-# both folds, which is the diffuse-signal reading: no single microstructure feature
-# carries the bulk of the gain, and which of them surfaces shifts with the window.
-# This suggests the signal is diffuse: no single microstructure
-# feature carries the bulk of the signal, but the time-of-day context conditions which
-# features matter. The models may be implicitly learning "at the
-# open, order flow imbalance matters; at the close, spread dynamics
-# matter" - but with only 2 folds, we cannot confirm this.
+# 订单流和流动性特征会出现在热图中，但未能跨两个验证折持续出现；这说明信号较为分散：没有单一微观结构特征贡献大部分增益，
+# 而具体浮现哪些特征会随窗口变化。这意味着信号是分散的：没有单一微观结构特征承载大部分信号，但时段背景会改变哪些特征重要。
+# 模型可能隐式学到了“开盘时订单流失衡更重要；收盘时价差变化更重要”，但只有两个验证折，无法确认这一点。
 
 # %% [markdown]
-# ## 6. Heterogeneity: Labels, Horizons, and Regimes
+# <a id="6-heterogeneity-labels-horizons-and-regimes"></a>
 #
-# This section answers two questions: does the signal change across
-# prediction horizons? And does model ranking depend on the intraday
-# volatility regime? Both matter for strategy design at 15-minute
-# frequency.
+# ## 6. 异质性：标签、期限和市场状态
+#
+# 本节回答两个问题：信号是否随预测期限变化？模型排名是否取决于日内波动状态？这两点对 15 分钟频率下的策略设计都很重要。
 
 # %% [markdown]
-# ### Multi-Label Comparison
+# <a id="multi-label-comparison"></a>
 #
-# Three regression labels span the horizon: a shorter horizon
-# (`fwd_ret_5m`), the primary `fwd_ret_15m`, and a longer horizon
-# (`fwd_ret_60m`). The classification variant `fwd_dir_15m` is scored on
-# different measures and is excluded from the forest below, which reports each
-# family's representative and its interval per label. Tiles marked as having no
-# run make coverage gaps visible rather than leaving them as absences.
+# ### 多标签比较
+#
+# 三个回归标签覆盖不同期限：较短期限（`fwd_ret_5m`）、主标签 `fwd_ret_15m` 和较长期限（`fwd_ret_60m`）。
+# 分类变体 `fwd_dir_15m` 使用不同指标评分，因此不纳入下方森林图；图中按标签展示各模型族代表项及其区间。
+# 对未运行的情况，图中会明确标记，而非留为空白，从而显示覆盖缺口。
 
 # %%
 multi_rows = []
@@ -1274,53 +1075,37 @@ plot_label_horizon_forest(
 )
 
 # %% [markdown]
-# **How to read the horizon forest.** Each row is one family at one label
-# horizon, the marker is its representative's score and the bar is that score's
-# confidence interval. Three readings, in order of what they can support.
+# **如何阅读期限森林图。** 每行代表一个模型族在一个标签期限上的表现；标记表示代表项得分，横线表示该得分的置信区间。
+# 按证据支持力度从强到弱，可作以下三种解读。
 #
-# A bar that crosses zero means the sign of the relationship is not established
-# at that horizon. That is a stronger statement than a small point estimate, and
-# it is the first thing to check on every row.
+# 区间跨过零，意味着该期限下关系的符号尚未确定。这比点估计较小更有解释力，应先检查每一行是否如此。
 #
-# Comparing rows *down* a family shows how the horizon changes what is
-# detectable. A shorter horizon puts less time between the prediction and the
-# outcome, so less unrelated movement accumulates in between, and the
-# relationship is usually easier to detect. That says nothing about whether it is
-# easier to *trade*: a shorter horizon means more rebalances and more crossings
-# of the spread, which is exactly the tension the cost notebook resolves.
+# 沿同一模型族*向下*比较，可以看到期限如何改变可检测到的内容。较短期限缩短了预测与结果之间的间隔，
+# 因而期间累积的无关波动较少，通常更容易检测到这种关系。但这并不意味着更容易*交易*：
+# 期限越短，调仓越频繁，跨越价差的次数越多；成本笔记本正是要解决这一矛盾。
 #
-# Comparing rows *across* families at one horizon is the weakest of the three.
-# Where the intervals overlap, the families are not separated, and the ordering
-# of their markers should not be reported as a ranking.
+# 在同一期限上*跨模型族*比较，是三种解读中证据最弱的一种。区间重叠时，证据无法区分这些模型族，不应将标记的先后顺序报告为排名。
 #
-# A missing tile means the family was not trained at that horizon, which is not
-# the same as a family that was trained and scored poorly. The coverage map
-# records which families ran; `causal_dml` is absent by construction, since it
-# estimates an effect rather than an ordering.
+# 缺失色块表示该模型族没有在该期限上训练，这与训练后得分较低不同。覆盖图记录了哪些模型族运行过；
+# `causal_dml` 按设计不在图中，因为它估计的是效应，而非排序。
 
 # %% [markdown]
-# ### Regime Conditioning
+# <a id="regime-conditioning"></a>
 #
-# The conditioning variable is cross-sectional dispersion: when the
-# cross-section spreads out, a ranking has more to rank and a microstructure
-# signal has more room to be right or wrong. `regime_conditional_ic` computes it
-# for each decision time as the standard deviation of realized returns across
-# the symbols quoting at that time, then splits the decision times at the median
-# into `high_vol` and `low_vol` and scores the rank IC within each half.
+# ### 市场状态条件分析
 #
-# Two things follow from it being a median split of per-timestamp dispersion, and
-# both bound what the figure below can say. The halves are equal by construction,
-# so "half the decision times are high-volatility" is arithmetic and not a
-# finding. And the classification is per decision time rather than per day or per
-# episode, so adjacent bars can fall in opposite halves - this separates
-# dispersed cross-sections from tight ones, and does not identify a volatile
-# period that a strategy could recognise while it was in one.
+# 条件变量是横截面离散程度：横截面差异越大，可供排序的空间越大，微观结构信号出错或正确的余地也越大。
+# `regime_conditional_ic` 会在每个决策时点计算当时有报价的标的之间实际收益的标准差，
+# 再按中位数将决策时点分为 `high_vol` 和 `low_vol`，并分别计算两组中的秩 IC。
 #
-# The split is taken over the sampled grid loaded above, so it is the median of
-# the timestamps kept rather than of every timestamp scored.
+# 每个时间戳的离散程度按中位数切分，会带来两点限制，决定下图能说明什么。两组按构造大小相等，
+# 因此“半数决策时点属于高波动状态”只是算术结果，不是发现。分类单位是单个决策时点，而非日期或市场状态区间，
+# 所以相邻 bar 可能被分入不同组——这种划分区分的是离散和紧密的横截面，不能识别策略身处其中时可判断的波动时期。
+#
+# 切分基于上方加载的抽样网格，因此中位数是保留时间戳的中位数，而非所有已评分时间戳的中位数。
 
 # %%
-# Compute regime-conditional IC
+# 计算不同市场状态下的 IC
 regime_results = []
 
 for row in best_per_family.iter_rows(named=True):
@@ -1344,76 +1129,58 @@ for row in best_per_family.iter_rows(named=True):
 regime_df = pl.concat(regime_results) if regime_results else pl.DataFrame()
 
 # %% [markdown]
-# ### Figure 8: Conditional Performance by Volatility Regime
+# <a id="figure-8-conditional-performance-by-volatility-regime"></a>
+#
+# ### 图 8：不同波动状态下的条件表现
 
 # %%
 plot_regime_bars(regime_df)
 
 # %% [markdown]
-# Regime sensitivity is critical for intraday microstructure strategies.
-# During high-volatility periods (large cross-sectional dispersion),
-# microstructure signals are typically stronger: spreads widen, order
-# flow imbalances become more informative, and the cross-section
-# separates more sharply. During low-volatility periods, all stocks
-# move together and microstructure features provide less differentiation.
+# 市场状态敏感性对日内微观结构策略至关重要。在高波动时期（横截面离散程度较大），微观结构信号通常更强：
+# 价差变宽、订单流失衡的信息量增加，横截面也会更明显地分化。在低波动时期，所有股票走势趋于一致，微观结构特征提供的区分度更低。
 #
-# If the high-vol IC is significantly higher than low-vol IC for all
-# families, the strategy has a natural "when to trade" filter: reduce
-# positions during calm markets when the signal-to-noise ratio is
-# poorest. This regime conditioning could meaningfully improve the
-# net edge after costs by avoiding trades where the expected return
-# per bar is too low to cover the spread.
+# 如果所有模型族的高波动 IC 都显著高于低波动 IC，策略就有了天然的“何时交易”筛选条件：在信噪比最低的平静市场中减少仓位。
+# 通过避开每 bar 预期收益不足以覆盖价差的交易，这种状态条件分析可能显著改善扣除成本后的净优势。
 
 # %% [markdown]
-# ## 7. Structural and Causal Evidence
+# <a id="7-structural-and-causal-evidence"></a>
 #
-# Not all model chapters produce comparable predictive scores. Ch14
-# (latent factors) extracts structure; Ch15 (causal DML) estimates
-# treatment effects. These require separate evidence blocks.
+# ## 7. 结构与因果证据
+#
+# 并非所有模型章节都会产生可比较的预测得分。第 14 章（潜在因子）提取结构；第 15 章（因果 DML）估计处理效应。
+# 这两类结果需要单独呈现证据。
 
 # %% [markdown]
-# ### Latent Factors (Ch14)
+# <a id="latent-factors-ch14"></a>
 #
-# Latent factor models were **not trained** for the NASDAQ-100
-# microstructure case study. At 15-minute frequency, the cross-section
-# of 113 stocks lacks the fundamental heterogeneity that factor models
-# require - these are all large-cap US tech stocks with highly
-# correlated microstructure dynamics. PCA or CAE applied to intraday
-# microstructure features would extract market-wide volatility modes,
-# not tradeable cross-sectional factors.
+# ### 潜在因子（第 14 章）
 #
-# This contrasts with the broader panels elsewhere in the book. US Firm
-# Characteristics declares `universe.n_assets: 2500` and SP500 Equity+Options
-# declares 633, against the 115 this case study declares and the 113 that carry
-# prices and predictions. Those are declarations from each case study's
-# `config/setup.yaml` and not counts realized by a run, which is the reason to
-# read them as an order of magnitude: a cross-section twenty times wider is what
-# gives a latent factor something to vary across.
+# NASDAQ-100 微观结构案例研究**没有训练**潜在因子模型。在 15 分钟频率下，113 只股票的横截面缺少因子模型所需的基本面异质性——
+# 它们都是美国大型科技股，微观结构变化高度相关。对日内微观结构特征应用 PCA 或 CAE，提取到的会是全市场波动模式，而非可交易的横截面因子。
+#
+# 这与本书中其他更广泛的面板形成对比。US Firm Characteristics 声明 `universe.n_assets: 2500`，
+# SP500 Equity+Options 声明 633，而本案例声明 115 只股票，其中 113 只有价格和预测值。
+# 这些数字来自各案例研究的 `config/setup.yaml` 声明，并非某次运行实际实现的数量，因此应将其视为数量级比较：
+# 横截面扩大约 20 倍，才足以让潜在因子具有可变化的空间。
 
 # %% [markdown]
-# ### Causal DML (Ch15)
+# <a id="causal-dml-ch15"></a>
 #
-# Causal results live in a dedicated `causal_runs` table (separate
-# from `prediction_metrics`). Causal DML estimates an **average
-# treatment effect** of a microstructure treatment on next-bar
-# returns, with HAC-robust standard errors and a refutation test.
-# It does not produce a per-asset cross-sectional score, so it is
-# reported as ATE/SE/p_HAC rather than IC.
+# ### 因果 DML（第 15 章）
 #
-# Treatment: `signed_vol_share` (signed volume share at the bar); confounders:
-# `rel_spread_close`, `rv_5m`, `r1m`. The embargo is **16 periods**, which on this
-# one-minute panel is sixteen minutes: it follows `labels.buffer` (`16min`) and not the
-# treatment's own construction window, which is one bar. `causal_runs.embargo` records
-# what the run used, and `12_causal_dml` is where the choice is argued.
+# 因果结果存放在专用的 `causal_runs` 表中，与 `prediction_metrics` 分开。因果 DML 估计微观结构处理变量对下一根 bar 收益的
+# **平均处理效应**，并提供 HAC 稳健标准误和反证检验。它不产生逐资产的横截面得分，因此报告 ATE/SE/p_HAC，而非 IC。
+#
+# 处理变量：`signed_vol_share`（bar 上的带符号成交量占比）；混杂因素：`rel_spread_close`、`rv_5m`、`r1m`。
+# embargo 为 **16 个 period**，在这个一分钟面板上即十六分钟：它依据 `labels.buffer`（`16min`），而非处理变量自身一个 bar 长的构造窗口。
+# `causal_runs.embargo` 记录运行实际使用的值，`12_causal_dml` 解释了这一选择。
 
 # %%
-# `causal_runs` is keyed on `causal_hash`, and that identity covers the fold and placebo
-# geometry, the seed, the horizon, the row cap and the development cutoff - not the label.
-# Re-running the causal notebook under any different design therefore writes a *second* row
-# for the same label rather than replacing the first, so `ORDER BY label` over the whole table
-# lists two estimates with nothing to tell them apart. `CausalResult.one` resolves the single
-# identity currently in force for a label and refuses on an ambiguous registry rather than
-# picking, which is the read this section is about; the superseded rows are counted, not shown.
+# `causal_runs` 以 `causal_hash` 为键；该身份覆盖验证折与安慰剂的时间结构、随机种子、预测期限、行数上限和开发期截止时间，而不覆盖标签。
+# 因此，在任何不同设计下重跑因果笔记本，都会为同一标签写入第二行，而不是替换第一行；对整张表执行 `ORDER BY label` 会列出两项无法区分的估计。
+# `CausalResult.one` 会解析某标签当前生效的唯一身份；若注册表存在歧义，它会拒绝选择，而不是任意挑一项。
+# 本节读取的就是这个当前身份；被取代的行只计数，不展示。
 import sqlite3 as _sqlite3
 
 DECLARED_LABELS = [PRIMARY_LABEL, *[lbl for lbl in REGRESSION_LABELS if lbl != PRIMARY_LABEL]]
@@ -1453,81 +1220,48 @@ for _label, _why in _unresolved.items():
     print(f"unresolved: {_label}: {_why}")
 
 # %% [markdown]
-# **How to read the causal rows.** Each row is an estimated average treatment
-# effect: how much the outcome moves per unit change in `signed_vol_share`, after
-# adjusting for the confounders. Four columns decide what the row supports.
+# **如何阅读因果结果行。** 每行都是平均处理效应估计：控制混杂因素后，`signed_vol_share` 每变化一个单位，结果会变化多少。
+# 有四列决定了该行能够支持什么结论。
 #
-# The naive and adjusted effects together say what the adjustment did. If the
-# adjusted effect is smaller, the confounders were carrying part of the raw
-# association. If it is larger, they were masking it. Either direction is
-# informative; a large gap in either direction is a reason to look at the
-# nuisance models before trusting the result.
+# 朴素效应和调整后效应共同说明调整产生了什么影响。调整后效应更小时，混杂因素解释了部分原始关联；
+# 调整后效应更大时，混杂因素掩盖了部分关联。两个方向都有信息；差距较大时，应先检查干扰项模型，再决定是否相信结果。
 #
-# The Newey-West p-value and the permutation p-value answer different questions
-# and frequently disagree, as `12_causal_dml` explains in full. When they do,
-# the parametric one is the one to distrust.
+# Newey-West p 值和置换 p 值回答不同问题，而且经常不一致，`12_causal_dml` 对此有完整说明。若二者不一致，应对参数检验的结果保持怀疑。
 #
-# **`refutation_p` is not yet a test this estimate can fail, and should not be read as a passing
-# check.** The permutation refutation shuffles the treatment within blocks, and the block has to be
-# at least as long as the autocorrelation the estimate rests on, or the shuffle destroys exactly
-# the structure the placebo is supposed to preserve. The block length is currently taken from the
-# label buffer rather than from the treatment's own window, and `signed_vol_share` declares no
-# window, so the block is not derived from the quantity it has to bound. A refutation built that
-# way passes by construction. `us_firm_characteristics` measured what that looks like on its own
-# treatment: the placebo distribution sat wholly above the observed effect, many standard
-# deviations away, so the refutation returned a p-value of one - a placebo distribution that
-# cannot contain the truth is not evidence about it.
-# Read the column as unresolved until the treatment declares its window.
+# **`refutation_p` 目前还不是一个能否定此估计的检验，不应被读作检验通过。** 置换反证会在区块内打乱处理变量；
+# 区块至少要覆盖估计所依赖的自相关长度，否则置换会破坏安慰剂本应保留的结构。目前区块长度取自标签缓冲区，而非处理变量自身的窗口；
+# `signed_vol_share` 没有声明窗口，因此区块长度并非由它需要界定的量推导而来。按此方式构造的反证会必然通过。
+# `us_firm_characteristics` 曾在其处理变量上测得这种情况：安慰剂分布完全位于观测效应之上，相差多个标准差，因此反证检验返回 p 值 1。
+# 无法包含真实值的安慰剂分布并不能提供有关真实值的证据。
+# 在处理变量声明自身窗口之前，应将该列视为尚无定论。
 #
-# The effect is measured per unit of the treatment, and treatment units are not
-# comparable across labels or case studies. An effect that looks microscopic in
-# absolute terms may or may not matter once multiplied by the spread of
-# `signed_vol_share` actually observed across stocks. The strategy notebooks
-# carry out that multiplication and add the costs of acting on it.
+# 效应按处理变量单位测量，而不同标签或案例研究中的处理变量单位不可直接比较。绝对值看起来极小的效应，
+# 乘以股票间实际观测到的 `signed_vol_share` 离散程度后，可能重要，也可能不重要。策略笔记本会完成这一乘法，并计入据此交易的成本。
 #
-# These rows are not comparable to the correlations above. They estimate the
-# effect of intervening on one feature; a rank correlation measures how well an
-# ordering of all features anticipates an ordering of returns.
+# 这些结果行不能与上方的相关系数比较。它们估计的是干预某一特征的效应；秩相关衡量的是所有特征构成的排序对收益排序的预测能力。
 
 # %% [markdown]
-# ### Calibration: Are Prediction Intervals Honest?
+# <a id="calibration-are-prediction-intervals-honest"></a>
 #
-# Point IC tells us whether the ranking is correct on average; it says
-# nothing about whether the model's *uncertainty* is well calibrated. The
-# width measured here is the one the `conformal_weighted` allocator sizes
-# positions with in the eight case studies that declare it. This one does not:
-# `backtest.sweep.allocators` here is `equal_weight`, `score_weighted` and
-# `inverse_vol`, so the diagnostic below describes the model and nothing
-# downstream consumes it. It is calibrated per symbol on every absolute
-# residual known at
-# `t - h`, where `h` is this label's horizon in data steps, falling back to a
-# quantile pooled over every symbol where one has too few residuals of its
-# own. A decision is covered when its absolute residual falls inside that
-# half-width, and `n_uncalibrated` counts the decisions that cleared no
-# warm-up and that no coverage figure describes.
+# ### 校准：预测区间是否可信？
 #
-# Empirical coverage materially below the nominal level signals overconfident
-# residual scaling - the model is more wrong, more often, than its
-# training-time spread suggests. Width is reported as a fraction of the
-# standard deviation of the outcomes it was measured against, so families with
-# different return scales are comparable; smaller width at matched coverage
-# means tighter, more useful intervals.
+# 点 IC 说明平均而言排序是否正确，却无法说明模型的*不确定性*是否校准良好。此处测量的宽度，是八个声明使用
+# `conformal_weighted` 分配器的案例研究用于确定仓位的区间宽度。本案例并未使用该分配器：
+# 此处 `backtest.sweep.allocators` 配置为 `equal_weight`、`score_weighted` 和 `inverse_vol`，
+# 因此下方诊断只描述模型，下游没有组件会使用它。校准按标的进行，使用在 `t - h` 时已知的每个绝对残差；
+# 其中 `h` 是该标签以数据步数计的预测期限。如果某标的自身的残差太少，则回退到合并所有标的计算的分位数。
+# 当某次决策的绝对残差落在该半宽以内时，该决策即被覆盖；`n_uncalibrated` 统计未经过预热、且不由任何覆盖率图表描述的决策。
 #
-# Read it as a diagnostic of residual dispersion rather than a guarantee.
-# Split conformal's finite-sample coverage guarantee (Vovk et al., 2005; Lei et
-# al., 2018) requires the calibration and evaluation scores to be exchangeable,
-# and return residuals are not: they are serially dependent and their dispersion
-# moves with the regime, so the nominal level is a target the procedure aims at
-# here rather than one it attains. Where the allocator is swept, it reads the
-# width as a volatility estimate and never reads the coverage level, so a
-# miscalibrated interval reaches position sizing as a scale and not as a
-# probability. See Ch12 §12.6 / `12_gradient_boosting/11_conformal_gbm` for the
-# full conformal toolkit (CQR, ACI).
+# 实际覆盖率明显低于名义水平，说明残差尺度估计过度自信——模型出错的频率高于训练期区间所暗示的频率。
+# 区间宽度以其所评估结果标准差的比例报告，因此收益尺度不同的模型族仍可比较；在覆盖率相同的情况下，宽度更小意味着区间更紧、更有用。
 #
-# Each row is the family's highest-IC configuration for the primary label.
-# That is a model-level ranking and not the funnel's - every selection stage
-# ranks on validation backtest Sharpe - and it is used here because this
-# diagnostic runs before any backtest exists to rank.
+# 应将其视为残差离散程度的诊断，而非保证。Split conformal 的有限样本覆盖保证（Vovk 等，2005；Lei 等，2018）要求校准分数与评估分数可交换，
+# 而收益残差并不可交换：它们存在序列相关，离散程度也会随市场状态变化。因此，此处名义水平只是方法试图达到的目标，并非实际保证。
+# 在使用该分配器的案例中，分配器将区间宽度作为波动率估计值，而不会使用覆盖率水平；因此，校准不佳的区间会作为尺度而非概率进入仓位计算。
+# 完整的保形预测工具集（CQR、ACI）见第 12 章第 12.6 节 / `12_gradient_boosting/11_conformal_gbm`。
+#
+# 每行是该模型族在主标签上 IC 最高的配置。这是模型层面的排名，而非筛选流程的排名——每个选择阶段都按验证集回测 Sharpe 排名——
+# 此处使用它，是因为该诊断运行时还没有任何回测结果可供排序。
 
 # %%
 conformal_df = conformal_coverage_diagnostic(CASE_STUDY, label=PRIMARY_LABEL)
@@ -1544,48 +1278,31 @@ if conformal_df.height > 0:
     print(pivot)
 
 # %% [markdown]
-# **How to read the coverage table.** Two columns matter, and they fail
-# independently.
+# **如何阅读覆盖率表。** 有两列值得关注，而且它们可能分别不达标。
 #
-# Empirical coverage against nominal is the calibration check. A width advertised
-# at a given confidence level should contain the realised residual about that often
-# across the decisions it sized. Coverage materially below nominal means the model is
-# confident more often than it is right; above nominal means the widths are wider
-# than they need to be.
+# 实际覆盖率与名义覆盖率的对照是校准检查。声明为某一置信水平的区间宽度，理应在仓位所对应的决策中以相应频率包含实际残差。
+# 实际覆盖率明显低于名义值，表示模型过度自信、出错频率偏高；高于名义值则表示区间比所需范围更宽。
 #
-# **What that does and does not say about position sizes.** `conformal_weighted`
-# normalises `1/width` within each side at each timestamp, so a width scale that is
-# uniformly too small leaves every weight unchanged - the error divides out. Coverage
-# is a statement about the scale of the residuals, and only the *differences* between
-# symbols' widths reach the portfolio. A systematic shortfall therefore says the
-# uncertainty estimate is optimistic, not that any particular position was too large,
-# and nothing in this table tests whether the widths rank one symbol's risk against
-# another correctly. Read it as a residual-scale diagnostic.
+# **这些结果对仓位大小说明了什么，又没有说明什么。** `conformal_weighted` 会在每个时间戳、每一侧内部将 `1/width` 归一化，
+# 因此若所有区间宽度都等比例过小，每个权重仍保持不变——误差会在归一化中抵消。覆盖率说明残差尺度，只有标的区间宽度之间的*差异*会进入投资组合。
+# 因此，系统性覆盖不足表示不确定性估计偏乐观，而非某个具体仓位过大；此表也没有检验区间宽度能否正确排列不同标的的风险。
+# 应将其视为残差尺度诊断。
 #
-# Width per standard deviation says what that coverage cost. A width that reaches
-# nominal coverage only by spanning several standard deviations of the return
-# distribution is honest and says little. Read the two together as a description
-# of the residual scale: covered at what width. Neither column measures how the
-# widths differ across symbols, which is the only thing the allocator reads, so
-# neither settles whether a family can be sized on them.
+# 每标准差区间宽度说明达到该覆盖率付出了什么代价。若区间只有跨越收益分布的数个标准差才能达到名义覆盖率，
+# 它虽然诚实，但信息有限。应将两列结合起来，描述残差尺度：用多宽的区间实现了多少覆盖率。
+# 两列都不衡量不同标的之间区间宽度的差异，而这正是分配器所读取的唯一内容，因此它们都不能判断某模型族是否适合据此确定仓位。
 #
-# A family can rank well and fail this badly. Ranking depends only on the order
-# of the predictions; coverage depends on the scale of a symbol's past residuals
-# carrying forward to the decision they size. A shortfall is consistent with
-# residual scale that does not hold out of time, and also with finite-sample
-# variation, with residuals that are not independent, and with symbols sized from
-# the pooled fallback rather than their own history - this table does not separate
-# them. It is a reason to look at the widths' cross-section before trusting them to
-# size, and it says nothing about the ordering, which is unaffected.
+# 一个模型族可以排序良好，却在覆盖率上严重不达标。排序只取决于预测次序；覆盖率取决于标的过去残差的尺度能否延续到当前仓位所对应的决策。
+# 覆盖不足可能是因为残差尺度无法在样本外保持，也可能来自有限样本波动、残差不独立，或某些标的使用合并回退值而非自身历史记录来确定仓位——此表无法区分这些原因。
+# 在信任区间宽度用于仓位管理之前，应先检查其横截面差异；这与预测排序无关，排序不受影响。
 
 # %% [markdown]
-# ## 8. Pre-Backtest Judgment and Handoff
+# <a id="8-pre-backtest-judgment-and-handoff"></a>
 #
-# The synthesis below collects, per family, the evidence a backtest depends on:
-# the representative's score with its interval, its behaviour across folds, and
-# whether its intervals are calibrated. Two folds is little temporal evidence, so
-# the summary is a description of what was measured rather than a
-# recommendation.
+# ## 8. 回测前判断与交接
+#
+# 下方汇总了回测所依赖的各模型族证据：代表项得分及其区间、跨验证折表现，以及预测区间是否校准。
+# 两个验证折提供的时间证据有限，因此汇总描述的是测量结果，而非建议。
 
 # %%
 synthesis_rows = []
@@ -1650,83 +1367,60 @@ print("Synthesis Table:")
 print(synthesis)
 
 # %% [markdown]
-# ### How to read the synthesis table
+# <a id="how-to-read-the-synthesis-table"></a>
 #
-# One row per family, collecting what the sections above measured separately:
-# the representative's score with its interval, its per-fold behaviour, its
-# decile bucket spread, and its interval calibration. Read across a row rather
-# than down a column, because a family is only usable when several of these hold
-# at once, and they fail independently.
+# ### 如何阅读综合表
 #
-# Where intervals overlap between rows, those families are not separated by this
-# evidence, and the ordering of their point estimates should not be reported as a
-# ranking. With two folds, the per-fold columns are weak evidence about stability
-# and are there to expose a sign change rather than to measure consistency.
+# 每个模型族占一行，汇总上文分别测量的内容：代表项得分及其区间、逐折表现、十分位分桶价差和预测区间校准情况。
+# 应横向阅读每一行，而非纵向阅读某一列，因为模型族只有在多项条件同时满足时才可用，而且这些条件可能分别失败。
 #
-# The calibration columns qualify a family that looks fine on score alone rather
-# than disqualifying it. A model whose widths do not hold their nominal coverage
-# can still be traded on its ordering; whether it can be sized on those widths is
-# a question the coverage columns do not answer, because `conformal_weighted`
-# consumes the cross-section of widths and coverage measures their scale. Measure
-# the cross-section before sizing on it.
+# 不同行的区间重叠时，这些证据无法区分相应模型族，不应将点估计次序报告为排名。只有两个验证折时，
+# 逐折列只能作为稳定性的弱证据，其作用是暴露符号变化，而非衡量一致性。
 #
-# Causal rows are reported separately and are never inserted into this table.
-# They estimate the effect of a feature rather than forecast a return.
+# 校准列用于补充说明仅看得分表现良好的模型族，而非将其排除。即使模型的区间没有达到名义覆盖率，仍可以依据其排序进行交易；
+# 但能否按这些区间宽度确定仓位，不是覆盖率列所能回答的问题，因为 `conformal_weighted` 使用的是宽度横截面，而覆盖率衡量的是其尺度。
+# 应先测量横截面差异，再据此确定仓位。
 #
-# ### The decay question this table cannot answer
+# 因果结果行单独报告，不会插入此表。它们估计的是某个特征的效应，而不是预测收益。
 #
-# Every score here assumes the prediction made at one decision time is acted on
-# at the next. Between those two moments sit signal computation, portfolio
-# construction and order routing. If the relationship weakens over that interval,
-# the achievable version is smaller than the measured one, and at this horizon
-# there is little room for it to shrink before trading costs exceed it. Nothing
-# in a validation score measures that gap; a backtest that fills at the intended
-# time and one that fills a minute later do.
+# <a id="the-decay-question-this-table-cannot-answer"></a>
 #
-# ### Forecast Representation
+# ### 此表无法回答的衰减问题
 #
-# For backtesting, predictions are used as:
+# 此处每项得分都假设在一个决策时点生成的预测会在下一个时点执行。信号计算、组合构建和订单路由都发生在这两个时点之间。
+# 若关系在这段时间内减弱，实际可实现的表现就会低于测量值；在此期限下，优势几乎没有空间继续衰减，否则交易成本就会超过它。
+# 验证得分无法衡量这一差距；按预定时点成交的回测与延迟一分钟成交的回测会给出不同结果。
 #
-# - **Rank-based selection**: sort by score, take the top and bottom names at
-#   each decision time in equal measure, so the position is on the ordering
-#   rather than on the market's direction.
-# - **Regime filter**: trade only when the cross-section is dispersed enough for
-#   the ordering to be worth acting on. When predicted differences between names
-#   are smaller than the cost of switching between them, trading on the ordering
-#   loses money however correct it is.
-# - **Ensemble**: averaging families that disagree reduces the variance of the
-#   combined ordering. It adds nothing to the ordering's strength, and it is
-#   worth most as protection against one family being miscalibrated rather than
-#   as a source of edge.
+# <a id="forecast-representation"></a>
 #
-# ### What This Analysis Does Not Tell Us
+# ### 预测的使用方式
 #
-# - **Execution feasibility**: 15-minute rebalancing across 113
-#   stocks requires institutional-grade execution infrastructure.
-#   The market impact of simultaneously trading the top and bottom
-#   deciles may exceed the predicted edge.
-# - **Signal decay**: we assumed next-bar execution. Any delay
-#   degrades performance geometrically.
-# - **Capacity**: even NASDAQ-100 stocks have limited intraday
-#   liquidity at the bar level. A \$10M strategy may face meaningful
-#   market impact; a \$100M strategy almost certainly would.
-# - **Survivorship bias**: the 115-stock universe was selected based
-#   on NASDAQ-100 membership, which is backward-looking.
-# - **2-fold limitation**: the strongest caveat. 2020--2021 was an
-#   extraordinary period (COVID, retail trading boom, meme stocks).
-#   Whether these patterns persist in normal markets is unknown.
+# 回测中，预测值会用于：
 #
-# **Next**: `14_backtest.py` for strategy simulation,
-# `15_portfolio_management.py` for position sizing, and
-# `20_strategy_analysis.py` for end-to-end results.
+# - **按排名选择**：按得分排序，在每个决策时点以相同规模选取排名最高和最低的标的，使仓位取决于排序而非市场方向。
+# - **市场状态过滤**：仅在横截面足够分散、值得依据排序交易时入场。如果标的间的预测差异小于切换标的的成本，
+#   那么无论排序多正确，按此交易都会亏损。
+# - **集成**：对排序不同的模型族取平均，可以降低组合排序的方差。它不会增强排序本身；其主要价值是防止某个模型族校准不佳，而非创造优势。
+#
+# <a id="what-this-analysis-does-not-tell-us"></a>
+#
+# ### 本分析未能说明什么
+#
+# - **执行可行性**：在 113 只股票上每 15 分钟调仓，需要机构级执行基础设施。同时交易排名最高和最低十分位股票的市场冲击可能超过预测优势。
+# - **信号衰减**：我们假设在下一根 bar 执行。任何延迟都会使表现按几何级数下降。
+# - **容量**：即使 NASDAQ-100 股票，在 bar 级别的日内流动性也有限。\$10M 策略可能面临显著市场冲击；\$100M 策略几乎肯定会。
+# - **幸存者偏差**：115 只股票的股票池依据 NASDAQ-100 成分资格选取，而该资格是回看式确定的。
+# - **两个验证折的限制**：这是最重要的保留意见。2020—2021 年是异常时期（COVID、散户交易热潮、迷因股）。这些模式能否在正常市场中持续，尚不清楚。
+#
+# **下一步**：使用 `14_backtest.py` 进行策略模拟，使用 `15_portfolio_management.py` 确定仓位规模，使用 `20_strategy_analysis.py` 查看端到端结果。
 
 # %% [markdown] tags=["results"]
-# ### What the comparison found on this run
+# <a id="what-the-comparison-found-on-this-run"></a>
 #
-# The representative of each family at full coverage, on the primary label, with
-# its HAC interval; the same measure across the label horizons; and the causal
-# rows, which are effects rather than correlations and are not comparable to the
-# rows above.
+# ### 本次运行的比较结果
+#
+# 每个模型族在完整覆盖下、主标签上的代表项及其 HAC 区间；相同指标在不同标签期限上的表现；以及因果结果行。
+# 因果结果表示效应而非相关性，不能与上方各行比较。
 
 # %%
 _ci_cols = [c for c in ("ic_ci_lo", "ic_ci_hi") if c in best_per_family.columns]
@@ -1750,43 +1444,27 @@ if causal_df.height > 0:
     print(causal_df)
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Compare only what was measured over the same period.** A prediction set
-#    scored on fewer decision days than its neighbours is not a weaker version of
-#    the same number, it is a different number. Restricting representatives to
-#    full coverage before any comparison is what makes the ranking mean
-#    something, and it is the check most likely to change which configuration
-#    appears in front.
+# ## 要点
 #
-# 2. **A family's representative carries its checkpoint.** Two checkpoints of one
-#    configuration are two models. Collapsing them into a single row by
-#    configuration name doubles the folds behind a statistic and reports an
-#    average across two different fits.
+# 1. **只比较在相同时段内测量的结果。** 一套预测集的评分决策日数若少于相邻项，它并非同一数值的较弱版本，而是不同的数值。
+#    在任何比较前，将代表项限制为完整覆盖，排名才有意义；这项检查也最可能改变排在首位的配置。
 #
-# 3. **Correlation strength and interval width answer different questions.** A
-#    point estimate says which ordering was better on this sample; the interval
-#    says how much of that ordering the sample can actually support. On two
-#    walk-forward folds the intervals are wide enough that overlapping ones
-#    should be read as not separated, not as a close ranking.
+# 2. **模型族的代表项包含其检查点信息。** 同一配置的两个检查点就是两个模型。若按配置名称将它们合并成一行，
+#    某项统计量背后的验证折数量会翻倍，并报告两个不同拟合结果的平均值。
 #
-# 4. **Conformal coverage is a property of transport, not of accuracy.** A model
-#    can rank well and still produce intervals that do not hold their nominal
-#    coverage out of sample, because the residual scale it learned in training
-#    does not carry to a later window. The two diagnostics are independent and a
-#    model has to pass the one you intend to rely on.
+# 3. **相关性强度和区间宽度回答不同问题。** 点估计说明在此样本上哪种排序更好；区间说明样本实际支持这一排序的程度。
+#    只有两个逐步向前验证折时，区间足够宽；区间重叠应解读为证据无法区分，而非排名接近。
 #
-# 5. **Causal effects are not predictive scores.** The rows from `causal_runs`
-#    estimate what a change in one feature does to the outcome. They share no
-#    scale with a rank correlation, they answer a different question, and they
-#    never enter a predictive ranking or count toward family coverage.
+# 4. **保形覆盖率反映的是跨期迁移能力，而非排序准确度。** 模型可以排序良好，但样本外预测区间仍可能无法达到名义覆盖率，
+#    因为训练期间学到的残差尺度未必能延续到后续窗口。两项诊断彼此独立，模型必须通过你打算依赖的那项。
 #
-# **Known limitations**: Two walk-forward folds over 2020-2021 is a small number
-# of independent windows, and that period included unusual market conditions, so
-# fold-level stability statements here are provisional. The row-level diagnostics
-# read a thinned decision-time grid, which widens their standard errors relative
-# to the registered scores. The universe is point-in-time NASDAQ-100 membership,
-# which is a large-cap technology cross-section rather than a broad one.
+# 5. **因果效应不是预测得分。** `causal_runs` 中的结果行估计单个特征变化对结果的影响。它们与秩相关没有共同尺度，
+#    回答的问题也不同，因此不会进入预测排名，也不会计入模型族覆盖率。
 #
-# **Next**: `14_backtest.py` applies these predictions to simulated
-# intraday trading.
+# **已知局限**：2020—2021 年只有两个逐步向前验证折，即两个独立窗口；而该时期的市场状况异常，因此此处折级稳定性结论仍属初步判断。
+# 行级诊断使用抽稀的决策时点网格，其标准误会宽于已注册得分对应的标准误。股票池使用时点上的 NASDAQ-100 成分股，
+# 这是一个大型科技股横截面，而非广泛分散的股票池。
+#
+# **下一步**：使用 `14_backtest.py` 将这些预测用于模拟日内交易。

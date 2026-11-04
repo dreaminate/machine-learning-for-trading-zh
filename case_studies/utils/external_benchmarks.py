@@ -1,13 +1,11 @@
-"""External benchmark loaders for strategy-analysis notebooks.
+"""供策略分析笔记本使用的外部基准收益加载器。
 
-Provides SPY (broad-equity ETF) and FF-market (Ken French Mkt-RF + RF)
-return series on the canonical schema (`timestamp`, `benchmark_return`).
-Both flavors return polars DataFrames; alignment with strategy returns
-is the caller's responsibility.
+提供 SPY（宽基股票 ETF）和 FF 市场（Ken French 的 Mkt-RF + RF）收益序列，
+结果遵循规范 schema：(`timestamp`, `benchmark_return`)。两种数据都返回 Polars DataFrame；
+策略收益的对齐由调用方负责。
 
-The diagnostic helper `compute_benchmark_diagnostics` returns the
-information ratio, beta, correlation, and tracking error of a strategy
-return series against a benchmark return series.
+诊断函数 `compute_benchmark_diagnostics` 返回策略收益序列相对于基准收益序列的
+信息比率、beta、相关系数和跟踪误差。
 """
 
 from __future__ import annotations
@@ -34,9 +32,9 @@ def load_spy_returns(
     start: str | _dt.date | None = None,
     end: str | _dt.date | None = None,
 ) -> pl.DataFrame:
-    """SPY daily total returns (close-to-close pct change).
+    """返回 SPY 的日频总收益率（收盘价至收盘价的百分比变化）。
 
-    Returns columns: `timestamp` (Date), `benchmark_return` (Float64).
+    返回列：`timestamp`（Date）、`benchmark_return`（Float64）。
     """
     df = load_etfs(symbols=["SPY"]).sort("timestamp").select("timestamp", "close")
     df = (
@@ -59,10 +57,10 @@ def load_ff_market_returns(
     end: str | _dt.date | None = None,
     frequency: str = "daily",
 ) -> pl.DataFrame:
-    """Fama-French market return (Mkt-RF + RF, i.e. nominal market).
+    """返回 Fama-French 市场收益（Mkt-RF + RF，即名义市场收益）。
 
-    `frequency` is `"daily"` or `"monthly"`. Returns columns:
-    `timestamp` (Date), `benchmark_return` (Float64).
+    `frequency` 为 `"daily"` 或 `"monthly"`。返回列：
+    `timestamp`（Date）、`benchmark_return`（Float64）。
     """
     df = load_ff_factors(dataset="ff5", frequency=frequency).sort("timestamp")
     df = df.with_columns(
@@ -83,11 +81,11 @@ def align_to_strategy(
     strategy_col: str = "strategy",
     benchmark_col: str = "benchmark_return",
 ) -> pl.DataFrame:
-    """Inner-join a benchmark series onto strategy returns.
+    """将基准序列以内连接方式合并到策略收益上。
 
-    Both inputs must carry the canonical timestamp column (Date). The
-    result has columns `[timestamp_col, strategy_col, benchmark_col]`.
-    Caller-side alignment for monthly cadences should resample first.
+    两个输入都必须包含规范时间戳列（Date）。结果包含
+    `[timestamp_col, strategy_col, benchmark_col]` 列。对于月频数据，调用方应先重采样，
+    再进行对齐。
     """
     bench = benchmark_df.with_columns(
         pl.col("timestamp").cast(pl.Date).alias(timestamp_col)
@@ -102,8 +100,8 @@ def align_to_strategy_monthly(
     strategy_col: str = "strategy",
     benchmark_col: str = "benchmark_return",
 ) -> pl.DataFrame:
-    """Month-anchored inner join (FF monthly is first-of-month; benchmark
-    series often end-of-month). Joins on (year, month) key.
+    """按月锚定的内连接（FF 月频数据以月初为日期；基准序列往往以月末为日期）。
+    使用 (year, month) 键进行连接。
     """
     s = strategy_df.with_columns(
         _y=pl.col(timestamp_col).dt.year(),
@@ -125,14 +123,12 @@ def compute_subperiod_diagnostics(
     benchmark_col: str | None = "benchmark",
     periods_per_year: int = 252,
 ) -> pl.DataFrame:
-    """Per-bucket diagnostics for sub-period decomposition tables.
+    """返回供子时期拆分表使用的分桶诊断结果。
 
-    `df` must carry an aligned `(timestamp, strategy[, benchmark])` triple.
-    `buckets` is a list of `(label, start_date, end_date)` triples; date
-    bounds are inclusive at both ends. Per-bucket metrics: `n`,
-    `cum_return`, `ann_return`, `sharpe`, `max_drawdown`. When
-    `benchmark_col` is provided, the table also includes `beta_vs_bm` and
-    `info_ratio_vs_bm`.
+    `df` 必须包含已对齐的 `(timestamp, strategy[, benchmark])`。
+    `buckets` 是 `(label, start_date, end_date)` 三元组列表；起止日期边界均包含在内。
+    每个分桶的指标包括：`n`、`cum_return`、`ann_return`、`sharpe`、`max_drawdown`。
+    若提供 `benchmark_col`，结果表还会包括 `beta_vs_bm` 和 `info_ratio_vs_bm`。
     """
     rows: list[dict[str, object]] = []
     for label, start, end in buckets:
@@ -178,11 +174,10 @@ def compute_benchmark_diagnostics(
     benchmark: np.ndarray,
     periods_per_year: int = 252,
 ) -> dict[str, float | int]:
-    """Information ratio, beta, correlation, tracking error vs benchmark.
+    """计算相对于基准的信息比率、beta、相关系数和跟踪误差。
 
-    Inputs are aligned period returns; lengths must match. NaNs are
-    dropped pairwise. Returns NaN for any metric whose inputs are
-    degenerate (all-NaN or zero variance).
+    输入是已对齐的时期收益，长度必须一致。NaN 按成对方式删除。若某项指标的输入
+    退化（全为 NaN 或方差为零），则该指标返回 NaN。
     """
     s = np.asarray(strategy, dtype=float)
     b = np.asarray(benchmark, dtype=float)

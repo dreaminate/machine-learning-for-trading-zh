@@ -1,21 +1,10 @@
-"""An entry in ``tests/overrides.yaml`` may carry only keys the harness reads.
+"""``tests/overrides.yaml`` 中的条目只能包含执行框架实际读取的键。
 
-``invocations_for`` already rejects an unknown key *inside* an invocation. The entry
-itself had no such check, so ``env:`` was accepted and reached nothing:
-``test_chapter_notebook`` calls ``run_notebook`` without ``extra_env``, and the only
-parameters papermill sees come from ``sole_invocation(...).parameters``.
+``invocations_for`` 已会拒绝某个 invocation *内部*的未知键，但对条目本身没有此类检查，因此 ``env:`` 会被接受，却没有任何地方读取它：``test_chapter_notebook`` 调用 ``run_notebook`` 时没有传入 ``extra_env``，papermill 所能看到的参数仅来自 ``sole_invocation(...).parameters``。
 
-What made it survive is that a reduction arriving nowhere does not present as a broken
-reduction. ``12_gradient_boosting/08_shap_analysis`` declared ``MAX_SYMBOLS: 10`` under
-``env:`` against a 300 s per-cell timeout and trained on the full universe; the cost read
-as the notebook being slow, which is a true statement about a full-universe run and is not
-the defect. The same mistake on ``12_gradient_boosting/07_hpo_comparison`` spent a 900 s
-timed run before the missing injection was visible.
+该问题长期未被发现，是因为一个没有作用的缩减设置不会表现为缩减失效。``12_gradient_boosting/08_shap_analysis`` 曾将 ``MAX_SYMBOLS: 10`` 放在 ``env:`` 下，而每个单元格超时为 300 秒；实际却使用完整总体进行训练。成本表现为笔记本运行缓慢，而完整总体运行确实会比较慢，这并非真正缺陷。在 ``12_gradient_boosting/07_hpo_comparison`` 中也犯过同样错误，耗费了 900 秒的限时运行后才发现注入参数缺失。
 
-Two checks, because either alone can be walked around. The first is a list, so it catches
-a typo of an existing key and costs an explicit edit to defeat. The second reads the file's
-own shape - a mapping of SCREAMING_SNAKE names is a reduction wherever it is written - so a
-newly invented key of this class fails without anyone remembering to update the list.
+此处采用两项检查，因为任何一项单独使用都可绕过。第一项是显式清单，能捕获现有键的拼写错误，绕过它必须显式修改清单。第二项则依据文件自身结构进行判断：无论位置如何，名称为 SCREAMING_SNAKE 的映射都属于缩减参数；因此新编造的此类键也会失败，无需有人记得更新清单。
 """
 
 from __future__ import annotations
@@ -33,7 +22,7 @@ def _entries(raw: dict) -> dict[str, dict]:
 
 
 def unknown_keys(raw: dict) -> dict[str, list[str]]:
-    """Every entry's keys that no reader looks at, keyed by notebook."""
+    """按笔记本列出每个条目中没有读取方使用的键。"""
     found = {}
     for key, entry in _entries(raw).items():
         unknown = sorted(set(entry) - KNOWN_OVERRIDE_KEYS)
@@ -43,7 +32,7 @@ def unknown_keys(raw: dict) -> dict[str, list[str]]:
 
 
 def _looks_like_a_reduction(value: object) -> bool:
-    """A mapping whose every name is SCREAMING_SNAKE, i.e. papermill parameter names."""
+    """所有键名均为 SCREAMING_SNAKE 格式的映射，即 papermill 参数名。"""
     if not isinstance(value, dict) or not value:
         return False
     return all(
@@ -52,7 +41,7 @@ def _looks_like_a_reduction(value: object) -> bool:
 
 
 def reductions_papermill_never_sees(raw: dict) -> dict[str, list[str]]:
-    """Parameter names an entry declares somewhere papermill does not read."""
+    """条目中声明、但 papermill 不会读取的参数名。"""
     found = {}
     for key, entry in _entries(raw).items():
         injected = set()
@@ -92,7 +81,7 @@ def test_every_declared_reduction_reaches_papermill(overrides) -> None:
 
 
 class TestTheChecksCanFail:
-    """The negative half. Without these two the assertions above are unfalsifiable."""
+    """负向检查。若没有这两项，上述断言就无法被证伪。"""
 
     ENV_SHAPED = {"12_gradient_boosting/08_shap_analysis": {"env": {"MAX_SYMBOLS": 10}}}
     CORRECT = {"12_gradient_boosting/08_shap_analysis": {"parameters": {"MAX_SYMBOLS": 10}}}
@@ -122,6 +111,6 @@ class TestTheChecksCanFail:
         assert reductions_papermill_never_sees(entry) == {}
 
     def test_a_non_parameter_mapping_is_not_read_as_a_reduction(self) -> None:
-        """`skip_reason`-style prose and lowercase mappings are not parameter names."""
+        """`skip_reason` 一类说明文字和小写映射并非参数名。"""
         assert reductions_papermill_never_sees({"nb": {"docker_env": {"image": "benchmark"}}}) == {}
         assert unknown_keys({"nb": {"docker_env": "benchmark"}}) == {}

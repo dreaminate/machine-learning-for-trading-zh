@@ -1,10 +1,10 @@
-"""Feature engineering for DeePM-style systematic macro models.
+"""面向 DeePM 风格系统化宏观模型的特征工程。
 
-Constructs a compact feature set from daily closes:
-1. Volatility-normalized returns for horizons h in {1, 21, 63, 252}
-2. Multi-scale MACD signals at (8,24), (16,48), (32,96) plus re-normalization
-3. Log-price z-scores over windows l in {21, 252}
-4. Robust clipping using rolling median and MAD over 252 days
+根据每日收盘价构建紧凑的特征集：
+1. 周期 h in {1, 21, 63, 252} 的波动率标准化收益
+2. 多尺度 MACD 信号，参数为 (8,24)、(16,48)、(32,96)，并进行重新标准化
+3. 窗口 l in {21, 252} 的对数价格 z 分数
+4. 使用252日滚动中位数和 MAD 进行稳健截尾
 """
 
 from __future__ import annotations
@@ -20,17 +20,17 @@ from .configs import FeatureConfig
 
 @dataclass(frozen=True, slots=True)
 class FeaturePanel:
-    """A fully-aligned feature panel for end-to-end portfolio learning."""
+    """用于端到端组合学习、完全对齐的特征面板。"""
 
     dates: pd.DatetimeIndex
     assets: list[str]
 
     x: np.ndarray  # (T, N, F)
-    r_fwd1: np.ndarray  # (T, N) forward raw returns
-    sigma_hat: np.ndarray  # (T, N) ex-ante volatility
+    r_fwd1: np.ndarray  # (T, N) 原始远期收益
+    sigma_hat: np.ndarray  # (T, N) 事前波动率
     vol_scale: np.ndarray  # (T, N) = 1 / (sigma_hat + eps)
-    y_fwd1: np.ndarray  # (T, N) vol-scaled forward return
-    mask: np.ndarray  # (T, N) availability mask
+    y_fwd1: np.ndarray  # (T, N) 经波动率缩放的远期收益
+    mask: np.ndarray  # (T, N) 可用性掩码
 
     feature_names: list[str]
 
@@ -42,7 +42,7 @@ def _robust_clip(
     k: float,
     mad_scale: float,
 ) -> pd.DataFrame:
-    """Robust, no-lookahead clipping using rolling median and MAD."""
+    """使用滚动中位数和 MAD 进行稳健截尾，且不使用未来信息。"""
     median = df.rolling(window=window, min_periods=window).median()
     mad = (df - median).abs().rolling(window=window, min_periods=window).median()
     bound = k * mad_scale * mad
@@ -55,7 +55,7 @@ def compute_ex_ante_volatility(
     span: int,
     min_periods: int | None = None,
 ) -> pd.DataFrame:
-    """EWMA volatility estimate (sigma_hat) from daily returns."""
+    """根据日收益计算 EWMA 波动率估计（sigma_hat）。"""
     mp = span if min_periods is None else min_periods
     return daily_returns.ewm(span=span, adjust=False, min_periods=mp).std(bias=False)
 
@@ -64,15 +64,15 @@ def build_feature_panel(
     prices: pd.DataFrame,
     cfg: FeatureConfig,
 ) -> FeaturePanel:
-    """Compute DeePM-style features, returns, vol scaling, and masks.
+    """计算 DeePM 风格的特征、收益、波动率缩放值和掩码。
 
-    Parameters
+    参数
     ----------
     prices:
-        Wide DataFrame of close prices (dates x assets). NaNs for missing.
+        宽格式收盘价 DataFrame（日期 x 资产）；缺失值以 NaN 表示。
 
     cfg:
-        Feature engineering configuration.
+        特征工程配置。
     """
     if not isinstance(prices.index, pd.DatetimeIndex):
         raise TypeError("prices index must be a pandas.DatetimeIndex")
@@ -95,7 +95,7 @@ def build_feature_panel(
 
     y_fwd1 = vol_scale * r_fwd1
 
-    # Build feature blocks
+    # 构建特征块。
     feature_dfs: list[tuple[str, pd.DataFrame]] = []
 
     if cfg.feature_set == "signal":
@@ -128,7 +128,7 @@ def build_feature_panel(
         z = (log_prices - mu) / (sd + cfg.vol_eps)
         feature_dfs.append((f"zscore_{w}", z))
 
-    # Robust clipping
+    # 稳健截尾。
     clipped_features: list[np.ndarray] = []
     feature_names: list[str] = []
 

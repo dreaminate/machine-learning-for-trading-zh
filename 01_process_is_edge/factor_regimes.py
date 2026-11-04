@@ -14,73 +14,67 @@
 # ---
 
 # %% [markdown]
-# # Factor-based regime detection
+# <a id="factor-based-regime-detection"></a>
 #
-# **Chapter 1 · §1.4 Keeping up with changing market regimes**
+# # 基于因子的市场状态识别
 #
-# **Docker image**: `ml4t`
+# **第 1 章 · §1.4 跟踪变化中的市场状态**
 #
-# Markets do not behave the same way in every year. The same value strategy that earns a
-# steady premium through a long expansion can lose money for a decade, and the same
-# momentum strategy can give back years of gains in a single quarter. A **regime** is a
-# stretch of time over which the joint behaviour of returns is stable enough to be treated
-# as one environment: the averages, the volatilities and the correlations hold roughly
-# still inside it and shift when it ends.
+# **Docker 镜像**：`ml4t`
 #
-# Nobody publishes a regime label. This notebook estimates one from the data with a
-# **Gaussian mixture model** (GMM), which treats each month's vector of factor returns as
-# a draw from one of a small number of multivariate normal distributions and infers both
-# the distributions and which one each month most likely came from. The inputs are monthly
-# returns to nine factor strategies from AQR's Century of Factor Premia dataset, which
-# starts in 1927.
+# 市场并非每年都以相同方式运行。同一种价值策略在长期扩张期可能持续获得溢价，却也可能连续十年亏损；同一种
+# 动量策略也可能在一个季度内吐回多年的收益。**市场状态**是指收益的联合行为相对稳定、可视为同一环境的一段
+# 时期：均值、波动率和相关性在该时期内大致保持不变，并在其结束时发生变化。
 #
-# ## Learning objectives
+# 没有人会发布市场状态标签。本 Notebook 使用**高斯混合模型**（GMM）从数据中估计状态。该模型将每个月的
+# 因子收益向量视为从少数几个多元正态分布之一抽取的样本，同时推断这些分布本身，以及每个月最可能来自哪个
+# 分布。输入数据来自 AQR Century of Factor Premia 数据集，包含九种因子策略的月收益，时间始于 1927 年。
 #
-# By the end of this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Fit a Gaussian mixture model to a panel of monthly factor returns and read off the
-#   cluster it assigns to each month.
-# - Choose how many clusters to keep by comparing three criteria that measure different
-#   things, and say what each one rewards.
-# - Read a regime timeline against dated market events and judge whether the clusters
-#   correspond to periods a reader would recognise.
-# - Measure what each factor earned inside each cluster, and say what that implies about
-#   which factors diversify each other when conditions deteriorate.
-# - Explain why a label fitted on the whole sample cannot be used as a trading signal.
+# ## 学习目标
 #
-# ## Book reference
+# 完成本 Notebook 后，你将能够：
 #
-# Chapter 1, Section 1.4, "Keeping up with changing market regimes". `macro_regimes` is the
-# companion notebook and estimates regimes from macroeconomic indicators instead.
+# - 在月度因子收益面板上拟合高斯混合模型，并查看模型为每个月分配的聚类。
+# - 比较衡量不同属性的三种准则，选择保留多少个聚类，并说明每种准则奖励什么。
+# - 将市场状态时间线与有明确日期的市场事件对照，判断聚类是否对应读者熟悉的时期。
+# - 衡量各因子在每个聚类中的收益，并说明市场环境恶化时哪些因子能够相互分散风险。
+# - 解释为什么在全样本上拟合得到的标签不能用作交易信号。
 #
-# ## Prerequisites
+# <a id="book-reference"></a>
 #
-# - Monthly return series and standardization (subtracting a mean, dividing by a standard
-#   deviation) so that series with different scales contribute comparably to a distance.
-# - The AQR Century of Factor Premia dataset, which `AQRFactorProvider` reads from
-#   `data/factors/aqr` under `ML4T_DATA_PATH`. Fetch it with
-#   `uv run python data/factors/aqr_download.py` if it is missing.
+# ## 书中对应内容
 #
-# ## What this notebook establishes, and what it does not
+# 第 1 章第 1.4 节“跟踪变化中的市场状态”。配套 Notebook `macro_regimes` 则根据宏观经济指标估计市场状态。
 #
-# The model is fitted on the whole history and the labels are assigned back over that same
-# history. What comes out is a description of how the factor space partitions, and a way
-# of seeing where dated events fall inside that partition. Every month's label is informed
-# by every other month, including later ones, so the labels describe the sample rather than
-# forecast it. Building regime labels a strategy could have acted on requires walk-forward
-# fitting on information available at each date; Chapter 6 onward introduces that machinery
-# and the case-study chapters apply it.
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 了解月度收益序列和标准化，即减去均值、除以标准差，使尺度不同的序列对距离的贡献具有可比性。
+# - 准备好 AQR Century of Factor Premia 数据集；`AQRFactorProvider` 会从 `ML4T_DATA_PATH` 下的
+#   `data/factors/aqr` 目录读取数据。若文件缺失，可运行 `uv run python data/factors/aqr_download.py` 下载。
+#
+# <a id="what-this-notebook-establishes-and-what-it-does-not"></a>
+#
+# ## 本 Notebook 能说明什么、不能说明什么
+#
+# 模型在全部历史数据上拟合，随后将标签分配回同一段历史。得到的结果描述因子空间如何划分，并显示带日期的事件
+# 落在何种市场状态中。每个月的标签都会受到其他所有月份（包括未来月份）的影响，因此这些标签描述的是样本，
+# 并非预测结果。若要构造策略当时能够使用的市场状态标签，就必须基于各日期可得的信息进行滚动前推拟合；第 6 章
+# 起会介绍相关方法，案例研究章节则会加以应用。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
 #
-# The AQR provider logs its download and cache decisions through `structlog`, which writes
-# to the notebook rather than through the standard library's logging module. Raising its
-# threshold to `WARNING` keeps the data-loading cells readable while leaving anything that
-# reports a problem visible.
+# ## 设置
+#
+# AQR 数据提供器通过 `structlog` 记录下载和缓存决策，并将日志写入 Notebook，而非 Python 标准 logging 模块。
+# 将日志级别提高到 `WARNING`，可以使数据加载单元格保持简洁，同时仍显示问题提示。
 
 # %%
-"""Factor-based regime detection - Gaussian mixture regimes over AQR factor returns."""
+"""基于因子的市场状态识别：对 AQR 因子收益拟合高斯混合模型。"""
 
 from __future__ import annotations
 
@@ -113,28 +107,24 @@ structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.
 COLORS = style.COLORS
 
 # %% tags=["parameters"]
-# Production defaults (Papermill overrides these when the test suite runs the notebook)
+# 生产环境默认值（测试套件运行 Notebook 时由 Papermill 覆盖）
 SEED = 42
 
 # %% [markdown]
-# ### Settings, and what each one decides
+# <a id="settings-and-what-each-one-decides"></a>
 #
-# `SEED` fixes the initialization of every estimator below. A Gaussian mixture is fitted by
-# expectation-maximization from a random start, so two runs from different starts can land
-# on different local optima and swap which cluster is numbered 0; fixing the seed is what
-# makes the figures in this notebook reproduce.
+# ### 参数设置及其作用
 #
-# `N_REGIMES_GRID` is the set of cluster counts to fit and compare. Two is the smallest
-# number that partitions anything. Six is where the search stops: the point of the sweep is
-# to show how the criteria move as clusters are added, and by six they have already
-# separated.
+# `SEED` 固定下方所有估计器的初始化状态。高斯混合模型通过期望最大化算法从随机初始值开始拟合，因此不同的
+# 初始值可能收敛到不同局部最优解，还可能交换聚类编号 0 所代表的状态；固定随机种子才能复现本 Notebook 的图表。
 #
-# `MONTHS_PER_YEAR` annualizes monthly statistics. Multiply a mean monthly return by it and
-# a monthly standard deviation by its square root.
+# `N_REGIMES_GRID` 是要拟合和比较的聚类数量集合。两个聚类是形成划分的最小数量；搜索在六个聚类处结束，因为
+# 扫描的目的是观察增加聚类数量时各项准则如何变化，而到六个时这些准则已经出现分化。
 #
-# `ROLLING_VOL_MONTHS` is the width of the moving window used to draw a volatility series.
-# Twelve months is short enough to move inside a regime and long enough that a single month
-# does not dominate the estimate.
+# `MONTHS_PER_YEAR` 用于将月度统计量年化：月平均收益乘以该值，月标准差则乘以其平方根。
+#
+# `ROLLING_VOL_MONTHS` 是绘制波动率序列时使用的滚动窗口宽度。十二个月既足够短，可以呈现某个市场状态内部的
+# 变化；也足够长，不会让单个月份主导估计结果。
 
 # %%
 N_REGIMES_GRID = [2, 3, 4, 5, 6]
@@ -147,11 +137,12 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load the factor panel
+# <a id="load-the-factor-panel"></a>
 #
-# The AQR Century of Factor Premia dataset holds monthly returns to long-short factor
-# strategies built inside several asset classes, plus the returns to holding each asset
-# class outright. The provider returns one row per month and one column per strategy.
+# ## 加载因子面板
+#
+# AQR Century of Factor Premia 数据集包含多个资产类别内构造的多空因子策略月收益，以及直接持有各资产类别的
+# 月收益。数据提供器按月返回一行，每种策略对应一列。
 
 # %%
 aqr_raw = AQRFactorProvider().fetch("century_premia")
@@ -163,21 +154,19 @@ print(f"AQR Century of Factor Premia: {aqr_raw.height} months, {aqr_raw.width - 
 print(f"Covering {date_range['first'][0]:%Y-%m} to {date_range['last'][0]:%Y-%m}")
 
 # %% [markdown]
-# ### The nine series used here
+# <a id="the-nine-series-used-here"></a>
 #
-# Four of them are cross-asset long-short strategies, applied across equity indices, bonds,
-# currencies and commodities at once:
+# ### 此处使用的九个序列
 #
-# - **Value** buys what is cheap relative to a fundamental anchor and sells what is
-#   expensive.
-# - **Momentum** buys what has risen over the past year and sells what has fallen.
-# - **Carry** buys what pays a high yield and sells what pays a low one.
-# - **Defensive** buys low-risk assets and sells high-risk ones.
+# 其中四个是跨资产多空策略，同时应用于股票指数、债券、货币和商品：
 #
-# Two apply the value and momentum definitions inside the US stock market alone. The last
-# three are the returns to simply holding each asset class - equity indices, fixed income,
-# commodities - rather than a long-short strategy, and they are what places a month in a
-# risk environment rather than a style environment.
+# - **价值**：买入相对于基本面基准价格偏低的资产，卖出偏高的资产。
+# - **动量**：买入过去一年上涨的资产，卖出下跌的资产。
+# - **套利收益**：买入收益率较高的资产，卖出收益率较低的资产。
+# - **防御**：买入低风险资产，卖出高风险资产。
+#
+# 另有两个序列只在美国股票市场内部应用价值和动量定义。最后三个序列则分别代表直接持有股票指数、固定收益和
+# 商品资产类别的收益，而非多空策略；它们有助于将月份划入风险环境，而非投资风格环境。
 
 # %%
 FACTOR_COLUMNS = [
@@ -200,8 +189,7 @@ if missing:
         "`uv run python data/factors/aqr_download.py`."
     )
 
-# Short names for the figures and tables below; the full AQR column names do not fit on an
-# axis.
+# 下方图表使用的简称；完整的 AQR 列名太长，无法放入坐标轴。
 SHORT_NAMES = {
     "All asset classes Value": "Value",
     "All asset classes Momentum": "Momentum",
@@ -215,14 +203,13 @@ SHORT_NAMES = {
 }
 
 # %% [markdown]
-# ### What is actually in the panel
+# <a id="what-is-actually-in-the-panel"></a>
 #
-# Clustering treats every month as a point in nine dimensions, so a month is usable only
-# when all nine series are quoted. The table below reports, for each series, the month it
-# starts, how many observations it has, and its mean and standard deviation over the raw
-# file. Read it before anything computed from the panel: it says which series shortens the
-# usable history and how far apart the series are in scale, which is why they are
-# standardized before the distance is taken.
+# ### 面板中实际包含的内容
+#
+# 聚类将每个月视为九维空间中的一个点，因此只有九个序列均有数值的月份才可使用。下表报告各序列开始记录的
+# 月份、观测数量，以及原始文件中的均值和标准差。应先查看此表，再分析面板中的其他计算结果：它说明哪个序列
+# 缩短了可用历史，以及各序列的尺度差异有多大；这也是计算距离前需要标准化的原因。
 
 # %%
 coverage = pd.DataFrame(
@@ -241,19 +228,16 @@ coverage["First month"] = pd.to_datetime(coverage["First month"]).dt.strftime("%
 coverage.style.format({"Mean (% / month)": "{:.2f}", "Std (% / month)": "{:.2f}"})
 
 # %% [markdown]
-# ## Prepare the panel for clustering
+# <a id="prepare-the-panel-for-clustering"></a>
 #
-# Months in which any of the nine series is unquoted are dropped rather than filled. A
-# forward fill would repeat the previous month's return, and repeating a return is not a
-# missing observation recovered - it is an invented one, and a mixture model would treat it
-# as evidence for a cluster.
+# ## 准备聚类面板
 #
-# The nine series are then standardized to zero mean and unit variance. The coverage table
-# above shows why: the widest series in the panel has several times the monthly standard
-# deviation of the narrowest, and a Euclidean distance is dominated by whichever coordinate
-# moves furthest. Standardizing puts every series on the same footing, so the partition
-# reflects the direction the panel moved in rather than which column happened to be measured
-# on the largest scale.
+# 九个序列中任何一个缺失的月份都会被删除，而不是填补。向前填充会重复上个月的收益；这不是找回了缺失观测，
+# 而是捏造了一个观测，混合模型会将其当成支持某个聚类的证据。
+#
+# 随后将九个序列标准化为均值为 0、方差为 1。上方覆盖情况表解释了原因：面板中波动最大的序列，其月标准差
+# 是波动最小序列的数倍；欧氏距离会被变化幅度最大的维度主导。标准化让所有序列处于相同尺度，因此聚类反映
+# 面板的变化方向，而非某一列恰好以更大尺度进行度量。
 
 # %%
 factors_pl = aqr_raw.select(["timestamp", *FACTOR_COLUMNS]).sort("timestamp").drop_nulls()
@@ -268,42 +252,34 @@ end_year = factors_df.index.max().year
 print(f"Complete months: {len(factors_df)} ({start_year} to {end_year})")
 
 # %% [markdown]
-# ## Fit a grid of mixture models
+# <a id="fit-a-grid-of-mixture-models"></a>
 #
-# There is no test that returns the true number of regimes, so the count is a modelling
-# choice made by comparing candidates. The helper below fits one mixture per candidate
-# count and records three quantities for each.
+# ## 拟合一组混合模型
 #
-# **BIC**, the Bayesian information criterion, is the fitted log-likelihood penalised by the
-# number of free parameters times the log of the sample size. **AIC**, the Akaike
-# information criterion, applies the same idea with a constant penalty of two per parameter.
-# Both are better when lower, and BIC's penalty grows with the sample, so on a long panel it
-# is far more reluctant than AIC to buy an extra cluster. A full-covariance mixture spends
-# parameters quickly - each additional cluster costs a mean vector and a covariance matrix
-# over nine dimensions - which is what the two criteria are pricing differently.
+# 没有任何检验能够给出真实的市场状态数量，因此需要通过比较候选模型来选择聚类数。下方辅助函数会针对每个
+# 候选数量拟合一个混合模型，并记录三个指标。
 #
-# The **silhouette score** measures something else entirely. For each month it compares the
-# average distance to the other months in its own cluster against the average distance to
-# the months of the nearest other cluster, and reports the normalized difference; the score
-# is the average over months. It runs from -1 to 1, it is better when higher, and a negative
-# value means the typical month sits closer to a different cluster than to its own. It is a
-# geometric statement about separation and knows nothing about likelihood.
+# **BIC**（贝叶斯信息准则）是在拟合对数似然上，根据自由参数数量乘以样本量的对数进行惩罚。**AIC**（赤池
+# 信息准则）思路相同，但对每个参数施加固定的 2 分惩罚。两者的数值都越低越好；BIC 的惩罚随样本量增长，
+# 因此在长面板上，相比 AIC，它更不愿意增加聚类。完整协方差混合模型会快速增加参数数量——每增加一个聚类，
+# 就要为九个维度各拟合一个均值向量和协方差矩阵——这正是两种准则对复杂度成本的定价不同之处。
 #
-# K-means is fitted alongside for the same counts. It partitions on distance to a centroid
-# with no covariance and no probabilities, so putting its silhouette beside the mixture's
-# says how much of the separation is coming from the shape the mixture is allowed to fit.
+# **轮廓系数**衡量的是完全不同的性质。对每个月，它会比较该月到同聚类其他月份的平均距离，与到最近其他聚类
+# 月份的平均距离，并报告标准化差异；最终分数为所有月份的平均值。取值范围为 -1 到 1，越高越好；负值说明
+# 典型月份离其他聚类更近，而非本聚类。它描述的是几何分离程度，与似然无关。
 #
-# The last two columns count things none of the three criteria look at: how often consecutive
-# months carry different labels, and how many months the emptiest cluster holds. A criterion
-# can only say how well a partition fits. Whether the partition holds still long enough to be
-# called a regime, and whether every cluster in it has enough months to say anything about,
-# are separate questions, and these two counts are the cheapest way to ask them.
+# 同时对相同聚类数量拟合 k-means。它依据到质心的距离进行划分，不使用协方差或概率，因此将它的轮廓系数与
+# 混合模型的结果并列，可以了解分离效果有多少来自混合模型能够拟合的聚类形状。
+#
+# 最后两列统计的是上述三种准则都不考察的内容：相邻月份标签发生变化的次数，以及最小聚类包含的月份数量。
+# 准则只能说明某种划分拟合得如何；该划分是否足够稳定，能够称为市场状态，以及每个聚类是否包含足够月份、
+# 可供进一步分析，都是另外的问题。这两项计数是检验它们的最简便方式。
 
 
 # %%
 @dataclass(frozen=True)
 class GmmFitResult:
-    """One fitted mixture and the three quantities used to compare it against the others."""
+    """一个已拟合的混合模型，以及用于与其他模型比较的三项指标。"""
 
     model: GaussianMixture
     labels: np.ndarray
@@ -319,7 +295,7 @@ def fit_gmm_grid(
     n_components_list: Iterable[int],
     random_state: int = SEED,
 ) -> dict[int, GmmFitResult]:
-    """Fit one full-covariance mixture per requested cluster count."""
+    """对指定的每个聚类数量拟合一个完整协方差混合模型。"""
     results: dict[int, GmmFitResult] = {}
     for n in n_components_list:
         model = GaussianMixture(
@@ -352,7 +328,7 @@ kmeans_labels = {
 
 
 def switch_count(labels: np.ndarray) -> int:
-    """How many times consecutive months carry different labels."""
+    """统计相邻月份标签不同的次数。"""
     return int(np.sum(np.diff(labels) != 0))
 
 
@@ -381,17 +357,17 @@ selection.style.format(
 )
 
 # %% [markdown]
-# ### Reading the three criteria against each other
+# <a id="reading-the-three-criteria-against-each-other"></a>
 #
-# The bars below draw three of the table's columns. Both information criteria are drawn on a
-# zoomed vertical axis, because the differences between candidate models are small relative
-# to their level and would be invisible on a scale that started at zero; the silhouette
-# panel is drawn on its natural scale, which includes zero.
+# ### 对照解读三种准则
+#
+# 下方柱状图展示表格中的三列。两种信息准则使用放大的纵轴，因为候选模型之间的差异相对于其数值水平很小；
+# 若纵轴从零开始，这些差异就难以看清。轮廓系数面板则使用其自然尺度，其中包括零。
 
 
 # %%
 def plot_selection_criterion(ax: Axes, values: list[float], label: str, best: str) -> None:
-    """Draw one criterion as bars, highlighting the count it favours."""
+    """将一个准则绘制成柱状图，并突出该准则偏好的数量。"""
     bars = ax.bar(N_REGIMES_GRID, values, color=COLORS["recede"])
     chosen = int(np.argmin(values)) if best == "min" else int(np.argmax(values))
     bars[chosen].set_color(COLORS["amber"])
@@ -437,40 +413,36 @@ display(
 )
 
 # %% [markdown]
-# When the criteria disagree, the choice is made on what the model is for. AIC targets
-# predictive likelihood and keeps buying clusters as long as they raise it, and the last two
-# columns say what it is buying at the larger counts: a partition that changes label more
-# often, containing at least one cluster with too few months to describe. A sliver of the
-# sample with its own covariance improves the fit and is not a regime anyone can name.
+# 当准则结果不一致时，应根据模型用途作出选择。AIC 旨在提高预测似然，只要增加聚类能提高似然，它就会继续
+# 增加聚类数。最后两列展示了更大聚类数所换来的结果：标签切换更加频繁的划分，并且至少有一个聚类所含月份
+# 太少，无法进行描述。某个极小样本片段拥有自己的协方差矩阵，虽然能提升拟合效果，却不能称为任何人能够识别的
+# 市场状态。
 #
-# BIC's sample-scaled penalty and the silhouette's separation test both ask for clusters
-# distinct enough to survive being described, which is what a regime has to be if it is going
-# to appear in a risk report. The rest of this notebook works with the two-cluster model on
-# that basis, and the timelines in the next section show what the larger counts do with the
-# clusters they add.
+# BIC 会根据样本量调整惩罚项，轮廓系数则检验聚类分离程度；二者都要求聚类足够明确，能够经得起解释，而这也
+# 是市场状态进入风险报告时必须满足的条件。基于此，Notebook 后续采用两类模型；下一节的时间线会展示更高聚类
+# 数量所增加的类别产生了什么结果。
 
 # %%
 N_REGIMES_SELECTED = 2
-# fit_gmm_grid fitted exactly the counts in N_REGIMES_GRID, and the swimlane and label
-# cells below read gmm_grid[N_REGIMES_SELECTED]. Narrowing the grid without moving this
-# constant reaches them as a KeyError.
+# `fit_gmm_grid` 仅拟合 `N_REGIMES_GRID` 中列出的聚类数量，下方时间线和标签单元格会读取
+# `gmm_grid[N_REGIMES_SELECTED]`。若缩小网格却不修改此常量，就会在后续代码中触发 KeyError。
 assert N_REGIMES_SELECTED in N_REGIMES_GRID, (
     f"N_REGIMES_SELECTED={N_REGIMES_SELECTED} was never fitted; N_REGIMES_GRID={N_REGIMES_GRID}"
 )
 
 # %% [markdown]
-# ## What each cluster count partitions
+# <a id="what-each-cluster-count-partitions"></a>
 #
-# Each band below is one fitted model. A month is shaded in the row of the cluster it was
-# assigned to, so a solid horizontal stretch is a period the model held in one regime and a
-# speckled stretch is one it switched through repeatedly. Comparing the bands shows what the
-# extra clusters buy: whether an added cluster carves out a recognisable era, or whether it
-# scatters across the whole century.
+# ## 不同聚类数量如何划分样本
+#
+# 下方每条色带对应一个拟合模型。某个月会在其所属聚类对应的行中着色；连续水平色带表示模型在一段时期内保持
+# 同一状态，斑点状色带则表示标签频繁切换。对比各条色带，可以看出增加聚类带来了什么：新增聚类究竟勾勒出一个
+# 可识别的时期，还是散布在整个世纪中。
 
 
 # %%
 def decade_ticks(dates: pd.DatetimeIndex) -> tuple[list[int], list[str]]:
-    """Positions and labels for the first month of each decade in a monthly index."""
+    """为月度索引中每十年的首月生成刻度位置和标签。"""
     years = dates.year.tolist()
     ticks = [
         j for j, year in enumerate(years) if year % 10 == 0 and (j == 0 or years[j - 1] != year)
@@ -480,7 +452,7 @@ def decade_ticks(dates: pd.DatetimeIndex) -> tuple[list[int], list[str]]:
 
 # %%
 def draw_swimlanes(ax: Axes, rows: np.ndarray, n_rows: int, cmap: ListedColormap) -> None:
-    """Shade each month in the row given by *rows*, one row per regime."""
+    """按 *rows* 指定的行对每个月着色，每行代表一个市场状态。"""
     matrix = np.zeros((n_rows, len(rows)))
     matrix[rows, np.arange(len(rows))] = 1
     ax.imshow(
@@ -529,28 +501,22 @@ style.show_with_alt(
 )
 
 # %% [markdown]
-# No band settles down as clusters are added. An added cluster does not carve out an era the
-# earlier models had merged; it takes months from across the whole century, so each panel is
-# more finely speckled than the one above it. A mixture has no notion of time and nothing in
-# it prefers a month to keep its neighbour's label, so there is no mechanism by which more
-# clusters could produce longer stretches. That absence is the reason the last section of
-# the section on how long the regimes last points at a hidden Markov model, which supplies
-# exactly the mechanism this one lacks.
+# 增加聚类数量后，没有任何色带变得稳定。新增聚类并未从先前模型合并的时期中勾勒出某个时代，而是从整个世纪
+# 各处抽取月份，因此每个面板都比上方的面板更加零碎。混合模型没有时间概念，也不会倾向于让某个月保留前一个
+# 月份的标签，因此它没有机制让更多聚类形成更长的连续时期。正因为缺少这一机制，本章关于市场状态持续时间的
+# 最后一节才会引出隐马尔可夫模型；该模型恰好具备混合模型缺少的机制。
 
 # %% [markdown]
-# ## The two-cluster model: risk-on and risk-off
+# <a id="the-two-cluster-model-risk-on-and-risk-off"></a>
 #
-# The mixture returns cluster numbers, not names, and the numbering carries no meaning - a
-# different seed can swap it. To describe the two clusters they have to be identified by
-# something outside the model, and the natural choice is the series that says what the
-# market as a whole was doing: the average return to holding equity indices inside each
-# cluster. **Risk-on** and **risk-off** are the market's ordinary terms for the environments
-# that result, meaning periods when investors were adding exposure to risky assets and
-# periods when they were shedding it.
+# ## 两类模型：风险偏好与风险规避
 #
-# Naming the clusters this way uses the whole sample, exactly as fitting them did. It is a
-# description of what the partition turned out to be, not a rule that could have been
-# applied in 1929.
+# 混合模型返回的是聚类编号，而非名称；编号本身没有含义，不同随机种子可能会交换编号。要描述这两个聚类，必须
+# 根据模型外部的信息进行识别。最自然的依据是能反映整体市场表现的序列：各聚类中持有股票指数的平均收益。
+# **风险偏好**和**风险规避**是描述所得环境的常用术语，分别指投资者增加或减少风险资产敞口的时期。
+#
+# 以这种方式命名聚类使用了全样本，与拟合模型时相同。这是在描述最终得到的划分，而不是一条能够在 1929 年
+# 实际应用的规则。
 
 # %%
 labels_2 = gmm_grid[N_REGIMES_SELECTED].labels
@@ -567,14 +533,14 @@ regime_name = pd.Series(
 )
 
 # %% [markdown]
-# ### The timeline against dated events
+# <a id="the-timeline-against-dated-events"></a>
 #
-# The upper panel is the same swim-lane band as above, restricted to the two-cluster model,
-# with seven dated episodes marked. The lower panel is the cumulative product of the equity
-# index returns on a logarithmic scale, drawn in the colour of the regime each month was
-# assigned to. A logarithmic scale is what makes the 1930s comparable to the 2010s: equal
-# vertical distances are equal percentage moves, so a fall of a given percentage takes up the
-# same space on the axis wherever in the century it happens.
+# ### 将时间线与有日期的事件对照
+#
+# 上方面板与前文的泳道图相同，但仅显示两类模型，并标出七个有明确日期的事件。下方面板以对数尺度绘制股票
+# 指数收益的累积乘积，并根据每个月所属的市场状态着色。对数尺度使 20 世纪 30 年代和 2010 年代可以比较：
+# 相同的垂直距离表示相同百分比变化，因此无论发生在世纪中的哪个时期，同等幅度的下跌在坐标轴上都会占据
+# 相同空间。
 
 # %%
 HISTORICAL_EVENTS = {
@@ -590,7 +556,7 @@ HISTORICAL_EVENTS = {
 
 # %%
 def mark_events(ax: Axes, years: list[int]) -> None:
-    """Draw a rule and a label at the first month of each dated episode."""
+    """在每个有日期事件对应的首月绘制参考线和标签。"""
     for event_year, (event_label, side) in HISTORICAL_EVENTS.items():
         position = next((j for j, year in enumerate(years) if year == event_year), None)
         if position is None:
@@ -608,12 +574,11 @@ def mark_events(ax: Axes, years: list[int]) -> None:
 
 # %%
 def plot_by_regime(ax: Axes, values: np.ndarray, in_risk_on: np.ndarray) -> None:
-    """Draw one line whose every segment takes the colour of the month it ends in.
+    """绘制一条折线，并按每段终点月份所属的状态着色。
 
-    The segment from month t-1 to month t is the move month t produced, so month t's regime
-    is the one that colours it. Masking each regime into its own line instead would drop
-    every segment that spans a transition, and would draw nothing at all for a one-month
-    episode, which is most of them here.
+    从月份 t-1 到月份 t 的线段表示月份 t 的变动，因此应使用月份 t 所属的市场状态着色。如果改为将各状态
+    分别掩码后绘制成单独曲线，就会丢掉所有跨越状态转换的线段；而此处大部分状态都只持续一个月，这种方法会
+    完全无法显示这些短暂状态。
     """
     y = np.asarray(values, dtype=float)
     points = np.column_stack([np.arange(len(y)), y]).reshape(-1, 1, 2)
@@ -661,14 +626,13 @@ style.show_with_alt(
 )
 
 # %% [markdown]
-# ## Volatility inside each regime
+# <a id="volatility-inside-each-regime"></a>
 #
-# A regime label is only worth carrying if it corresponds to something a risk manager would
-# act on, and the first thing to check is whether the two environments differ in how much
-# the market moves. The series below is the standard deviation of the equity index return
-# over a trailing twelve-month window, annualized by multiplying by the square root of
-# twelve, drawn in the colour of the regime assigned to each month. The dashed rules are the
-# average of that rolling series within each regime.
+# ## 各市场状态内的波动率
+#
+# 只有当市场状态标签对应风险管理者会采取行动的差异时，保留它才有价值；首先要检查的是两种环境下的市场变动
+# 幅度是否不同。下方序列为股票指数收益过去 12 个月窗口内的标准差，乘以 12 的平方根进行年化，并按照各月
+# 所属状态着色。虚线表示各状态下该滚动序列的平均值。
 
 # %%
 rolling_vol = equity_returns.rolling(ROLLING_VOL_MONTHS).std() * np.sqrt(MONTHS_PER_YEAR)
@@ -723,12 +687,13 @@ style.show_with_alt(
 )
 
 # %% [markdown]
-# ### Figure 1.5 inputs
+# <a id="figure-15-inputs"></a>
 #
-# The print version of Figure 1.5 is drawn by
-# `book/01_process_is_edge/figures/scripts/generate_figure_1_5_factor_regimes_volatility.py`
-# in the book repository. It reads the arrays written below, so the book build renders the
-# figure from this notebook's fit rather than re-estimating the mixture.
+# ### 图 1.5 的输入数据
+#
+# 书中版本的图 1.5 由教材代码库中的
+# `book/01_process_is_edge/figures/scripts/generate_figure_1_5_factor_regimes_volatility.py` 绘制。
+# 该脚本读取下方写出的数组，因此教材构建会直接使用本 Notebook 的拟合结果生成图形，而不会重新估计混合模型。
 
 # %%
 ARTIFACT_DIR = OUTPUT_DIR / "figure_1_5"
@@ -746,17 +711,16 @@ np.savez(
 )
 
 # %% [markdown]
-# ## What each factor earned in each regime
+# <a id="what-each-factor-earned-in-each-regime"></a>
 #
-# The volatility check says the two environments differ in how much the market moved. The
-# more useful question for portfolio construction is whether the strategies behave
-# differently in them, because a strategy that earns its premium in both is a diversifier
-# and one that only earns it in the calm environment is leverage on the market in disguise.
+# ## 各因子在不同市场状态下的收益
 #
-# Each bar below is the mean monthly return of one series over the months assigned to one
-# regime, multiplied by twelve. This is an average within a set of months, not the return of
-# a strategy that switched between them - no rule available in real time would have produced
-# this partition.
+# 波动率检查说明两种环境中的市场变动幅度不同。对投资组合构建来说，更有用的问题是各策略在这两种环境中是否
+# 表现不同：在两种环境下都能获得溢价的策略具有分散化作用，而只在平静环境中获得溢价的策略实际上是伪装成
+# 独立策略的市场杠杆。
+#
+# 下方每根柱表示某个序列在一个市场状态所含月份中的平均月收益，再乘以 12 进行年化。这是某组月份内部的平均值，
+# 并非在两个市场状态间切换的策略收益——在实时交易中不存在能够生成这一划分的规则。
 
 # %%
 annualized_by_regime = (
@@ -805,35 +769,29 @@ style.show_with_alt(
 annualized_by_regime.T.style.format("{:+.1f}")
 
 # %% [markdown]
-# The two strategies a calm market reads as safe income - carry, which collects a yield
-# spread, and defensive, which is long low-risk assets - are the ones that stop paying when
-# conditions deteriorate. Value and bonds go the other way and earn more.
+# 在平静市场中被视为安全收益来源的两种策略——获取收益率利差的套利收益策略，以及做多低风险资产的防御策略——
+# 恰恰在环境恶化时停止提供收益。价值和债券则相反，在风险规避状态下收益更高。
 #
-# A strategy's average return over a full sample therefore says nothing about whether it
-# will be there in the environment a portfolio needs it in. Finding out means conditioning
-# on the environment and looking, which is what makes a regime label worth estimating even
-# when nothing can act on it.
+# 因此，策略的全样本平均收益并不能说明它能否在投资组合需要时发挥作用。要回答这一问题，必须按市场环境进行
+# 条件化分析；这正是即使无法据此直接交易，估计市场状态标签仍有价值的原因。
 
 # %% [markdown]
-# ## Regime statistics
+# <a id="regime-statistics"></a>
 #
-# The table below characterises each regime through the equity index alone. Every statistic
-# is computed on one stream: the monthly returns of the months the model assigned to that
-# regime, concatenated in date order with the months in the other regime removed.
+# ## 市场状态统计量
 #
-# For the mean, the standard deviation and the Sharpe ratio that is an ordinary conditional
-# statistic - the average of a set of months does not depend on their order. **Maximum
-# drawdown** is different, because it is a path statistic: it compounds the stream, tracks
-# its running high-water mark, and reports the largest percentage fall from that mark to a
-# later point. Compounding a stream whose gaps have been closed up is not the same as
-# compounding the index, so the number below describes an investor who held equities during
-# one regime and held nothing during the other. The section after the table shows how far
-# apart the two readings are.
+# 下表仅根据股票指数对各市场状态进行描述。所有统计量都基于同一类序列计算：按日期排序后，将模型分配到某一
+# 状态的月份收益连接起来，同时去掉另一种状态下的月份。
+#
+# 均值、标准差和 Sharpe 比率都是普通的条件统计量——一组月份的均值不受其顺序影响。**最大回撤**则是路径统计量：
+# 它对序列进行复利，跟踪滚动历史峰值，并报告从峰值到后续某时点的最大百分比跌幅。将月份间的空档删除后再
+# 对序列复利，不等同于对股票指数进行复利；因此，下方数值描述的是只在某一市场状态中持有股票、其他状态下
+# 不持仓的投资者。下表之后的小节会展示这两种读数相差多远。
 
 
 # %%
 def drawdown_path(returns: pd.Series) -> pd.Series:
-    """Fractional decline from the running high-water mark of the compounded stream."""
+    """计算复利序列相对于滚动历史峰值的跌幅比例。"""
     wealth = (1 + returns).cumprod()
     return wealth / wealth.cummax() - 1
 
@@ -883,21 +841,18 @@ display(
 )
 
 # %% [markdown]
-# The two ratios answer different questions and a reader should expect them to differ. The
-# rolling series smooths each month against the eleven around it, so a single extreme month
-# raises twelve windows a little; the pooled standard deviation lets it enter once, at full
-# size. The pooled figure is the one that describes what a portfolio holding through the
-# regime experiences, and the rolling figure is the one a monitoring dashboard would show.
-# Reporting either alone would be defensible; reporting one and calling it "the" volatility
-# ratio would not.
+# 这两个比率回答的问题不同，理应有所差异。滚动序列会用前后月份平滑每个月的数值，因此单个极端月份会使 12 个
+# 窗口都略微上升；合并样本标准差则只让该月份以完整幅度计入一次。合并后的数值描述的是投资组合在该市场状态
+# 持仓时的体验，而滚动波动率则是监控面板会显示的指标。单独报告其中任一项都可以，但将其称为唯一的“波动率
+# 比率”则不恰当。
 
 # %% [markdown]
-# ### What the restricted drawdown actually measures
+# <a id="what-the-restricted-drawdown-actually-measures"></a>
 #
-# The drawdown reported for the risk-off regime is large, and it is worth reading where it
-# came from before quoting it. The cell below finds the high-water mark of the restricted
-# stream and the month it fell furthest below it, and puts the drawdown of the index itself
-# over the same span beside it.
+# ### 限定状态内回撤的实际含义
+#
+# 风险规避状态下报告的回撤很大；引用之前，应先了解它是如何产生的。下方单元格会找出限定状态序列的历史峰值
+# 及其后跌幅最大的月份，并同时列出股票指数在同一时期的回撤。
 
 # %%
 risk_off_returns = equity_returns[regime_name == "Risk-off"]
@@ -920,29 +875,25 @@ display(
 )
 
 # %% [markdown]
-# Nobody lived through the first of those two numbers. The risk-off months are selected by
-# the mixture's assignment, not by the sign of the equity return, so the stream holds gains
-# as well as losses - its average monthly return is positive. What it does not hold is the
-# months in between, and closing those gaps puts a loss from one decade immediately beside a
-# loss from the next, with none of the recovery that separated them. Compounded, decades of
-# separate episodes read as one uninterrupted decline.
+# 没有投资者实际经历过这两个数值中的第一个。风险规避月份由混合模型的分类结果选出，而非根据股票收益的正负
+# 选择，因此该序列中既有盈利也有亏损，平均月收益为正。它删除了两段状态之间的月份；连接这些空档后，一个
+# 十年的亏损会紧接着下一个十年的亏损，而中间的恢复过程完全消失。复利计算后，几十年中彼此分离的事件看起来
+# 像一次连续下跌。
 #
-# The statistic is not wrong; it is the correct drawdown of the object it was computed on.
-# But the object is a construction of this notebook, and a reader who takes it for a crash
-# has been misled by a table that never said which object it meant.
+# 这一统计量并没有算错；对于它所基于的对象来说，回撤计算是正确的。但这个对象是本 Notebook 构造出来的，
+# 如果读者将它当作真实市场崩盘经历，就会被一张没有说明统计对象的表格误导。
 #
-# That is the general form: a conditional statistic inherits the assumptions of the
-# conditioning. Averages survive it, because a mean does not care in what order its terms
-# arrive. Anything that reads a path - a drawdown, a run length, a time to recovery, a
-# stop-loss - is a different statistic once the path has been cut up, and reporting it
-# without saying so is how a number that means one thing gets read as another.
+# 这揭示了一般规律：条件统计量会继承其条件划分所作的假设。均值不受顺序影响，因此仍然成立；但凡是依赖路径
+# 的统计量——回撤、连续时期长度、恢复时间或止损——在路径被切分后都会变成不同的统计量。若报告时不说明这一点，
+# 一个数值就会被误解为另一种含义。
 
 # %% [markdown]
-# ## How long the regimes last
+# <a id="how-long-the-regimes-last"></a>
 #
-# A regime label is useful to a strategy only if it persists long enough to act on. An
-# **episode** below is a maximal run of consecutive months carrying the same label, and the
-# table reports how many episodes each regime had and how long they ran.
+# ## 市场状态持续多久
+#
+# 只有当市场状态持续足够长、策略能够据此采取行动时，该标签才有用。下方的**状态期**指连续多个具有相同标签
+# 月份所构成的最长区间；表格报告每种状态出现了多少个状态期及其持续时间。
 
 # %%
 episode_id = (labels_2 != np.roll(labels_2, 1)).cumsum()
@@ -977,45 +928,34 @@ display(
 )
 
 # %% [markdown]
-# That is the finding that decides what this model is for. A label that changes several
-# times a year cannot drive a reallocation: the turnover would be paid on every switch,
-# including the ones the model reverses a month later, and the transaction costs would
-# arrive whether or not the regime call was right. The same label is useful as a lens on
-# history and as one input to a risk report, which is the use Section 1.4 argues for.
+# 这一发现决定了模型的用途。标签一年变化数次，无法用来驱动资产重新配置：每次切换都要承担换手成本，包括
+# 模型在一个月后又反向切换的情况；无论状态判断是否正确，交易成本都会产生。相同标签可用于回顾历史，也可作为
+# 风险报告的输入，这正是第 1.4 节所主张的用途。
 #
-# A model built to be acted on would be built differently. It would carry a transition
-# structure that makes staying in a regime more likely than leaving it - a hidden Markov
-# model is the standard choice - and it would be fitted forward in time so that each
-# month's label used only the months before it. `09_model_based_features/11_hmm_regimes`
-# builds the first, and `09_model_based_features/13_regime_as_feature` turns the result into
-# a feature a model downstream can read.
+# 若要构造可供策略采取行动的模型，方法就应有所不同。模型需要包含状态转移结构，使留在当前状态的概率高于
+# 离开状态的概率；隐马尔可夫模型是常用选择。模型还应按时间向前拟合，确保每个月的标签只使用此前月份的信息。
+# `09_model_based_features/11_hmm_regimes` 实现了第一步，而 `09_model_based_features/13_regime_as_feature`
+# 则将结果转化为下游模型可读取的特征。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **The number of clusters is a decision, not an estimate.** BIC, AIC and the silhouette
-#   score reward different things, so they will disagree; pick the one whose objective
-#   matches what the labels are for, and say which you picked and why.
-# - **Cluster numbers carry no meaning until something outside the model names them.** Here
-#   the average equity return within each cluster does the naming, and a different seed can
-#   renumber the clusters without changing the partition.
-# - **Condition on the environment before trusting a factor's average.** A strategy's
-#   full-sample premium can be entirely earned in one environment, which is invisible in the
-#   pooled number and decisive for whether it diversifies anything.
-# - **State how a conditional statistic was built.** Restricting a return stream to the
-#   months in a regime and concatenating them produces a drawdown no investor experienced
-#   unless they held only during that regime; the same number is either informative or
-#   misleading depending on whether that construction is stated.
-# - **Fitting on the whole sample buys description, not prediction.** Every label here is
-#   informed by the months after it, so the labels cannot be used as features. Walk-forward
-#   fitting is what makes them usable, and Chapter 6 onward introduces it.
+# ## 要点
 #
-# **Known limitations.** The mixture has no notion of time: it can assign January 1932 and
-# January 2019 to the same cluster and has no mechanism preferring a month to keep the
-# previous month's label, which is why the episodes are short. The AQR series are monthly, so
-# nothing here resolves anything faster than a month. And the panel is a century long, over
-# which the composition of the asset classes and the microstructure of the markets changed
-# considerably; the model treats 1927 and 2024 as draws from the same set of distributions.
+# - **聚类数量是决策，不是估计结果。** BIC、AIC 和轮廓系数各自奖励不同属性，因此结果可能不一致；应选择目标
+#   与标签用途相符的准则，并说明选择了哪一种及其原因。
+# - **聚类编号在模型之外赋予含义之前没有意义。** 此处依据各聚类中的平均股票收益命名；改变随机种子可能改变
+#   编号，但不会改变划分本身。
+# - **解读因子均值前，先按市场环境进行条件化分析。** 某项策略的全样本溢价可能完全来自某一种环境，这一点在
+#   合并后的数值中不可见，却决定了它能否分散投资组合风险。
+# - **说明条件统计量的构造方式。** 将收益序列限制在某个状态中的月份并连接起来，会产生一个没有投资者真正
+#   经历过的回撤，除非投资者只在该状态下持仓。是否说明这一构造方式，决定了同一数值是有信息价值还是会造成误导。
+# - **在全样本上拟合得到的是描述，而非预测。** 此处每个标签都使用了其后的月份信息，因此不能直接作为特征。
+#   按时间滚动前推拟合才能使其可用，第 6 章起会介绍这一方法。
 #
-# **Next**: `macro_regimes` asks the same question of macroeconomic indicators rather than
-# factor returns, and checks the resulting clusters against realized equity volatility.
+# **已知局限。** 混合模型没有时间概念：它可以将 1932 年 1 月与 2019 年 1 月分到同一聚类，也没有任何机制
+# 倾向于保留上个月的标签，因此状态期较短。AQR 数据是月度频率，因此此处无法识别短于一个月的变化。此外，
+# 面板覆盖一个世纪，其间资产类别构成和市场微观结构发生了显著变化；模型却将 1927 年和 2024 年视为来自同一
+# 组分布的样本。
+#
+# **下一节**：`macro_regimes` 将同一问题应用于宏观经济指标，而非因子收益，并根据实际股票波动率检验聚类结果。

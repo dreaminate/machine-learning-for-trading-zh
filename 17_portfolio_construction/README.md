@@ -1,82 +1,108 @@
-# Chapter 17: Portfolio Construction
+<a id="chapter-17-portfolio-construction"></a>
 
-The chapter explains why good forecasts are not yet portfolios. It frames allocation as the step that combines expected returns, risk estimates, and admissible-risk constraints into actual weights, leverage, and rebalancing choices. It matters because small modeling decisions at this stage can amplify a weak edge or destroy a strong one through concentration, unstable sizing, or excess turnover.
+# 第 17 章：投资组合构建
 
-## Learning Objectives
+本章解释了为什么好的预测结果还不是投资组合。配置需要将预期收益、风险估计和可接受的风险约束结合起来，进而形成实际权重、杠杆和再平衡方案。这一步非常关键，因为细小的建模选择都可能通过集中持仓、不稳定的仓位规模或过度换手放大微弱优势，也可能毁掉强劲优势。
 
-- Formalize portfolio construction in terms of expected returns, covariance, constraints, leverage, and rebalancing choices
-- Identify the allocator-specific evaluation metrics that complement the Chapter 16 backtest report, especially benchmark-relative performance, concentration, diversification, and implementation stability
-- Explain why simple baselines such as equal weight, inverse volatility, and related heuristic allocators remain demanding benchmarks
-- Apply mean-variance optimization with shrinkage, realistic constraints, and turnover-aware regularization
-- Interpret Kelly sizing, especially fractional Kelly, as a log-growth principle for translating signal strength into position size
-- Build and evaluate hierarchical allocations that prioritize diversification stability over direct covariance-matrix inversion
-- Compare allocators under a common research protocol while limiting allocator-selection bias and other forms of overfitting
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 17.1 Defining the Allocation Problem
+- 从预期收益、协方差、约束、杠杆和再平衡方案角度，形式化定义投资组合构建
+- 识别可补充第 16 章回测报告的配置器专属评估指标，特别是相对基准表现、集中度、分散度和实施稳定性
+- 解释等权、逆波动率及相关启发式配置器等简单基线为何依然是有力的评估基准
+- 运用带收缩、现实约束和考虑换手率正则化的均值-方差优化
+- 将 Kelly 仓位规模法（尤其是 fractional Kelly）理解为对数增长原则，用于将信号强度转化为仓位规模
+- 构建和评估分层配置方法，使分散化结构保持稳定，而非直接求逆协方差矩阵
+- 在统一研究协议下比较各配置器，同时减少配置器选择偏差和其他形式的过拟合
 
-This section explains why good forecasts are not yet portfolios. It frames allocation as the step that combines expected returns, risk estimates, and admissible-risk constraints into actual weights, leverage, and rebalancing choices. It matters because small modeling decisions at this stage can amplify a weak edge or destroy a strong one through concentration, unstable sizing, or excess turnover.
+<a id="sections"></a>
 
-### 17.2 A Portfolio Construction Workflow
+## 各节内容
 
-This section turns portfolio construction into a documented research workflow rather than an optimizer call hidden in notebook code. The allocator term sheet, leakage controls, matched estimation windows, and separation of prediction from sizing make the allocation layer auditable and easier to diagnose. Readers should care because this is the section that keeps portfolio design from becoming a new source of hidden overfitting.
+<a id="171-defining-the-allocation-problem"></a>
 
-### 17.3 Portfolio Evaluation Metrics
+### 17.1 定义配置问题
 
-This section extends the Chapter 16 backtest report with the metrics that actually distinguish allocators from one another: benchmark-relative performance, concentration, diversification, and implementation stability. It clarifies why Sharpe alone is not enough once the task is allocator comparison and why information ratio, active share, HHI, risk contributions, and leverage stability belong in the report. This matters because allocator quality shows up as much in portfolio shape and stability as in headline returns.
+本节解释了为什么好的预测结果还不是投资组合。配置需要将预期收益、风险估计和可接受的风险约束结合起来，进而形成实际权重、杠杆和再平衡方案。这一步非常关键，因为细小的建模选择都可能通过集中持仓、不稳定的仓位规模或过度换手放大微弱优势，也可能毁掉强劲优势。
 
-- [`01_portfolio_metrics`](01_portfolio_metrics.ipynb) — Computes the risk-return, drawdown and benchmark-relative statistics of a registered ETF allocation backtest with `ml4t-diagnostic`, which replaces the unmaintained pyfolio. Covers what each metric is blind to, how to read rolling versions of them, and how to assemble the results into a shareable report. Uses etfs data.
+<a id="172-a-portfolio-construction-workflow"></a>
 
-### 17.4 Defining Baseline Allocators
+### 17.2 投资组合构建工作流
 
-This section establishes robust baselines before moving to heavier optimization. Equal weight, inverse volatility, volatility targeting, score weighting, risk parity, conformal sizing, and Kelly-style sizing are presented as serious competitors, not straw men. Readers should care because the chapter makes a strong practical claim: if a sophisticated allocator cannot reliably beat these simpler rules, its extra estimation burden is hard to justify.
+本节将投资组合构建变成有文档记录的研究工作流，而不是隐藏在 notebook 代码中的优化器调用。配置器定义表、数据泄漏控制、匹配的估计窗口，以及预测与仓位设定的分离，使配置环节可审计、更易诊断。读者应关注这一节，因为它能防止投资组合设计成为新的隐性过拟合来源。
 
-- [`04_kelly_criterion`](04_kelly_criterion.ipynb) — Derives the Kelly criterion from a binary wager, extends it to continuous returns and to a multi-asset portfolio, and shows what the resulting leverage would take to hold. Uses etfs data.
-- [`05_factor_allocation_evidence`](05_factor_allocation_evidence.ipynb) — Works through the published evidence on which return sources diversify each other, using close to a century of AQR and Fama-French factor returns. Covers the significance threshold appropriate to a literature that has tested hundreds of candidates, the value-momentum correlation across eight asset classes, and what a crisis window chosen after the fact can and cannot establish.
-- [`07_conformal_position_sizing`](07_conformal_position_sizing.ipynb) — Sizes positions from the width of a per-entity conformal prediction interval rather than from a covariance matrix, and compares that rule against equal weight and score weighting on registered ETF and CME futures predictions. Uses etfs and cme_futures data.
+<a id="173-portfolio-evaluation-metrics"></a>
 
-### 17.5 Mean-Variance Optimization and the Markowitz Curse
+### 17.3 投资组合评估指标
 
-This section presents MVO as the canonical but fragile optimization framework. It shows why noisy expected returns and unstable covariance inversion create extreme weights, then explains how shrinkage, factor structure, and explicit constraints act as regularizers rather than cosmetic fixes. This matters because MVO remains central in finance, but the chapter teaches readers how to use it with realism instead of textbook naivete.
+本节在第 16 章的回测报告中加入区分不同配置器所需的指标：相对基准表现、集中度、分散度和实施稳定性。它解释了在比较配置器时，为什么仅凭 Sharpe 不够，以及报告为何应包括信息比率、主动份额、HHI、风险贡献和杠杆稳定性。这些指标很重要，因为配置器的质量不仅体现在总体收益上，也体现在投资组合的形态和稳定性上。
 
-- [`02_mean_variance_optimization`](02_mean_variance_optimization.ipynb) — Builds the efficient frontier and the maximum-Sharpe and minimum-variance solutions from scratch, then freezes weights estimated on one window and scores them on a later one against three heuristics that need no expected-return estimate. Uses etfs data.
-- [`03_robust_optimization`](03_robust_optimization.ipynb) — Runs the two families of response to the estimation problem: Ledoit-Wolf shrinkage improves the estimate, while risk parity, minimum variance and minimum conditional drawdown change the objective so it needs less. Uses etfs data.
+- [`01_portfolio_metrics`](01_portfolio_metrics.ipynb) — 使用 `ml4t-diagnostic` 计算已登记 ETF 配置回测的风险收益、回撤和相对基准统计指标；该程序库取代了已停止维护的 pyfolio。本 notebook 介绍每项指标无法揭示的内容、如何解读其滚动值，以及如何将结果汇总为可分享的报告。使用 etfs 数据。
 
-### 17.6 Optimizing for Stability with Hierarchical Risk Parity
+<a id="174-defining-baseline-allocators"></a>
 
-This section introduces HRP as a stability-first alternative to matrix-inversion-based optimization. By clustering related assets and allocating hierarchically, it emphasizes diversification structure and avoids some of MVO's worst estimation pathologies. Readers should care because the section gives a concrete, modern answer to a recurring practical problem: how to build diversified portfolios when covariance estimates are noisy and optimizer instability is costly.
+### 17.4 定义配置器基线
 
-- [`06_hierarchical_risk_parity`](06_hierarchical_risk_parity.ipynb) — Builds HRP from its three steps (clustering, quasi-diagonalization, recursive bisection), traces where its weight concentration comes from, and runs a walk-forward comparison against shrinkage MVO and two heuristics. Uses etfs data.
+本节先建立稳健的基线，再转向计算量更大的优化方法。等权、逆波动率、波动率目标、分数加权、风险平价、conformal 仓位规模和 Kelly 式仓位规模，都作为有竞争力的方案进行比较，而非轻易击败的弱对手。读者应关注这一点，因为本章提出了一个重要的实践主张：如果复杂配置器无法稳定胜过这些简单规则，那么额外的估计负担便很难证明是合理的。
 
-### 17.7 Comparing Allocator Performance
+- [`04_kelly_criterion`](04_kelly_criterion.ipynb) — 从二元投注推导 Kelly criterion，并将其扩展到连续收益和多资产投资组合，展示持有相应的杠杆头寸需要承受什么。使用 etfs 数据。
+- [`05_factor_allocation_evidence`](05_factor_allocation_evidence.ipynb) — 使用近一个世纪的 AQR 和 Fama-French 因子收益数据，分析不同收益来源之间是否互为分散工具。本 notebook 涵盖适用于数百个候选因子的文献显著性阈值、八类资产中的价值-动量相关性，以及事后选取的危机区间能够与不能够证明什么。
+- [`07_conformal_position_sizing`](07_conformal_position_sizing.ipynb) — 根据每个实体的 conformal 预测区间宽度而非协方差矩阵确定仓位规模，并使用已登记的 ETF 和 CME 期货预测，与等权和分数加权规则进行比较。使用 etfs 和 cme_futures 数据。
 
-A fair comparison of the allocators introduced so far requires identical inputs, identical backtest protocols, and attention to the degrees of freedom each method consumes, while guarding against the overfitting that arises from trying allocators until one works. This section holds everything constant except the allocation method.
+<a id="175-mean-variance-optimization-and-the-markowitz-curse"></a>
 
-- [`08_library_comparison`](08_library_comparison.ipynb) — Fits comparable allocations through PyPortfolioOpt, Riskfolio-Lib and skfolio from one set of estimated moments, checks that matched objectives agree to solver tolerance, and scores every frozen allocation on the same later window. Uses etfs data.
-- [`09_allocator_comparison`](09_allocator_comparison.ipynb) — _Runtime ~6 min_. Compares equal weight, inverse volatility, shrinkage MVO and HRP on one shared ridge signal, selecting an allocator before the holdout opens and using the holdout only to describe what that choice went on to do. Uses etfs data.
+### 17.5 均值-方差优化与 Markowitz 困境
 
-### 17.8 Deep Learning for Portfolio Construction
+本节介绍 MVO 这一经典但脆弱的优化框架。它说明噪声较大的预期收益和不稳定的协方差求逆为何会产生极端权重，随后解释收缩、因子结构和明确约束如何发挥正则化作用，而非只是表面修饰。这一点很重要，因为 MVO 在金融领域仍居核心地位，但本章强调应现实地使用它，而非照搬教科书。
 
-End-to-end portfolio learning replaces the modular predict-then-optimize pipeline with a policy that maps features directly to positions and trains on a portfolio-level objective. The gain is that gradients reward the model for portfolio returns after risk scaling and costs; the cost is that prediction error, sizing, turnover and exposure control become entangled in one loss surface. These allocators do not consume the same forecast stream as the classical ones, so they are evaluated against simple heuristics rather than head-to-head against MVO.
+- [`02_mean_variance_optimization`](02_mean_variance_optimization.ipynb) — 从头构建有效前沿，以及最大 Sharpe 和最小方差解；随后冻结一个窗口估计出的权重，在较后的窗口进行评分，并与三种无需预期收益估计的启发式方法比较。使用 etfs 数据。
+- [`03_robust_optimization`](03_robust_optimization.ipynb) — 实现应对估计问题的两类方法：Ledoit-Wolf 收缩可改进估计，而风险平价、最小方差和最小条件回撤则通过改变目标函数来减少估计需求。使用 etfs 数据。
 
-- [`11_dl_portfolio_allocation`](11_dl_portfolio_allocation.ipynb) — Trains an LSTM whose softmax head emits long-only weights directly, against a differentiable Sharpe-ratio loss, and compares it with equal weight and inverse volatility. Follows Zhang, Zohren & Roberts (2020). Uses etfs data.
-- [`12_vlstm_portfolio`](12_vlstm_portfolio.ipynb) — Puts a TFT-style variable-selection network in front of the LSTM encoder, emits a scalar signal that a volatility-targeting layer converts into long-short positions, and charges turnover inside the training loss. Uses etfs data.
-- [`13_deepm_regime_robust`](13_deepm_regime_robust.ipynb) — Implements the DeePM framework (Wood, Roberts & Zohren 2026), whose SoftMin objective penalizes the worst rolling window rather than the average, and ablates that penalty against the same architecture trained without it. Uses etfs data.
+<a id="176-optimizing-for-stability-with-hierarchical-risk-parity"></a>
 
-The cross-case-study allocator comparison lives in Chapter 20: see [`20_strategy_synthesis/05_portfolio_allocation`](../20_strategy_synthesis/05_portfolio_allocation.ipynb).
+### 17.6 使用层次风险平价优化稳定性
 
-## Running the Notebooks
+本节介绍 HRP，将其作为优先考虑稳定性、不同于基于矩阵求逆优化的替代方法。它通过对相关资产聚类并按层次进行配置，强调分散化结构，避免了 MVO 的一些严重估计问题。读者应关注本节，因为它为一个反复出现的实践问题提供了具体且现代的答案：当协方差估计含噪、优化器不稳定代价较高时，如何构建分散化投资组合？
+
+- [`06_hierarchical_risk_parity`](06_hierarchical_risk_parity.ipynb) — 按三个步骤（聚类、准对角化、递归二分）构建 HRP，追踪权重集中出现的原因，并通过 walk-forward 比较 shrinkage MVO 和两种启发式方法。使用 etfs 数据。
+
+<a id="177-comparing-allocator-performance"></a>
+
+### 17.7 比较配置器表现
+
+要公平比较前面介绍的配置器，需要使用完全相同的输入和回测协议，并考虑各方法所消耗的自由度，同时避免反复尝试配置器、直到某个方法奏效而造成的过拟合。本节固定所有其他条件，只改变配置方法。
+
+- [`08_library_comparison`](08_library_comparison.ipynb) — 使用同一组估计矩，通过 PyPortfolioOpt、Riskfolio-Lib 和 skfolio 拟合可比较的配置方案；检验目标相同时各解是否在求解器容差范围内一致，并在相同的后续窗口对所有冻结配置进行评分。使用 etfs 数据。
+- [`09_allocator_comparison`](09_allocator_comparison.ipynb) — _运行时间约 6 分钟。_ 使用同一个 Ridge 信号比较等权、逆波动率、shrinkage MVO 和 HRP；在打开留出集前选定配置器，留出集仅用于描述该选择后续产生的表现。使用 etfs 数据。
+
+<a id="178-deep-learning-for-portfolio-construction"></a>
+
+### 17.8 用于投资组合构建的深度学习
+
+端到端投资组合学习将模块化的“先预测、再优化”流程，替换为直接将特征映射到仓位，并以投资组合层面目标训练的策略。这样做的优势是，梯度会根据经过风险缩放并计入成本后的投资组合收益来调整模型；代价是预测误差、仓位规模、换手率和敞口控制会纠缠在同一个损失面上。这些配置器使用的预测流与经典方法不同，因此它们与简单启发式方法比较，而不直接与 MVO 对战。
+
+- [`11_dl_portfolio_allocation`](11_dl_portfolio_allocation.ipynb) — 训练一个 LSTM，通过 softmax 头直接输出仅做多的权重，并使用可微 Sharpe 比率损失；再与等权和逆波动率比较。方法遵循 Zhang、Zohren 和 Roberts（2020）。使用 etfs 数据。
+- [`12_vlstm_portfolio`](12_vlstm_portfolio.ipynb) — 在 LSTM 编码器前加入 TFT 风格的变量选择网络，并输出一个由波动率目标层转换为多空仓位的标量信号；换手率成本直接计入训练损失。使用 etfs 数据。
+- [`13_deepm_regime_robust`](13_deepm_regime_robust.ipynb) — 实现 DeePM 框架（Wood、Roberts 和 Zohren，2026）。其 SoftMin 目标会惩罚表现最差的滚动窗口，而非平均表现；本 notebook 还将这一惩罚与不含此项惩罚、但使用相同架构训练的结果进行消融比较。使用 etfs 数据。
+
+跨案例研究的配置器比较见第 20 章：[`20_strategy_synthesis/05_portfolio_allocation`](../20_strategy_synthesis/05_portfolio_allocation.ipynb)。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 17_portfolio_construction/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "17_portfolio_construction"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Adir Saly-Kaufmann et al.** (2026). [Deep Learning for Financial Time Series: A Large-Scale Benchmark of Risk-Adjusted Performance](https://doi.org/10.48550/arXiv.2603.01820).
 - **Alexandre Antonov et al.** (2024). [Overcoming Markowitz's Instability with the Help of the Hierarchical Risk Parity (HRP): Theoretical Evidence](https://doi.org/10.2139/ssrn.4748151).

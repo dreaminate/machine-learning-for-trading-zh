@@ -98,7 +98,7 @@ def _package_version(name: str) -> str | None:
 
 
 def _source_identity(model_name: str) -> dict[str, int | str]:
-    """Return the shared adapter version and the requested factor model version."""
+    """返回共享适配器版本和所请求的因子模型版本。"""
     try:
         version = LATENT_MODEL_VERSIONS[model_name]
     except KeyError as exc:
@@ -135,12 +135,11 @@ def _runtime_provenance(
     if device == "cuda":
         record["cuda_runtime"] = torch.version.cuda
         record["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
-    # `notebook_path` says which notebook produced a row; `entry_point` says which module ran.
-    # Different questions, and the module is legitimately shared - several notebooks call this one,
-    # so `entry_point` cannot name a notebook and should not try. Both sit in
-    # `registry/specs.py:_V2_PROVENANCE_FIELDS`, so neither reaches the training identity. Absent
-    # when the caller names no notebook: a holdout reconstruction is not a notebook run, and a
-    # wrong notebook name would be worse than none.
+    # `notebook_path` 说明哪本 notebook 生成了该行；`entry_point` 说明运行了哪个模块。
+    # 二者回答不同问题，而且本模块确实由多本 notebook 共用，因此 `entry_point` 不能、也
+    # 不应指向某一本 notebook。二者都列在 `registry/specs.py:_V2_PROVENANCE_FIELDS` 中，
+    # 因而都不参与训练身份。调用方未提供 notebook 名称时，该字段为空：留出期重建并非
+    # notebook 运行，错误的 notebook 名称还不如不填。
     if notebook:
         record["notebook_path"] = notebook
     return record
@@ -525,7 +524,7 @@ def reconstruct_locked_request(
     checkpoint_kind: str,
     checkpoint_value: int | None,
 ):
-    """Reconstruct a latent-factor holdout fit without loading model defaults."""
+    """重建潜在因子留出期拟合，不加载模型默认值。"""
     from case_studies.research.contracts import ExecutionTier
     from case_studies.research.models import (
         ResolvedModelRequest,
@@ -578,11 +577,10 @@ def reconstruct_locked_request(
             )
     split = locked_holdout_split(spec, case.dataset, case.date_col, study.case_study)
     if case.temporal_by_fold is not None and case.temporal_keys and case.temporal_feature_names:
-        # Coverage, not fold-boundary compatibility. The holdout fold is derived when the lock is
-        # taken, so a stage-04 artifact built before any lock never declares it, and it cannot be
-        # rebuilt to declare it without changing the sha256 the lock pins. What the run needs is
-        # rows spanning the dates it trains and evaluates on; that is what this asserts, and it
-        # is the same check `rekey_holdout_spec` ran before the lock was taken.
+        # 此处检查覆盖范围，而非折边界兼容性。留出折是在锁定时推导的，因此任何锁定前构建的
+        # 第 04 阶段制品都不会声明该折；若重建制品以声明该折，锁固定的 sha256 就会改变。运行
+        # 需要的是覆盖训练和评估日期的行；此处正是检查这一点，与锁定前 `rekey_holdout_spec`
+        # 执行的检查相同。
         require_fold_scoped_temporal_holdout_coverage(
             split,
             case.temporal_by_fold,
@@ -709,18 +707,16 @@ def _valid_model_dir(model_dir: Path, context: LatentFactorContext) -> bool:
 
 
 def _normalize_prediction_frame(frame: pl.DataFrame) -> pl.DataFrame:
-    """One representation for both sides of the persisted-vs-reconstructed comparison.
+    """为持久化状态与重建状态的比较统一表示形式。
 
-    The zone is part of that. `register_prediction_set` writes a naive decision-time column
-    as UTC-aware, while a frame rebuilt from the fitted state carries whatever the context
-    holds, so comparing them as they arrive reports two identical checkpoints as
-    disagreeing. Both sides come through here, so normalizing once is enough.
+    时区也是表示形式的一部分。`register_prediction_set` 会将无时区的决策时间列写为带
+    UTC 时区的值，而根据拟合状态重建的数据框则保留上下文中的时区。因此直接比较两者时，
+    同一个检查点会被误报为不一致。两边都会经过此处，所以统一规范化一次即可。
     """
     from case_studies.utils.registry.store import _timestamps_as_utc
 
-    # `widen_dates` for the same reason the zone is normalized: the persisted side comes
-    # back through `PredictionResult.load`, which widens a `Date` column, and the
-    # reconstructed side carries whatever the context holds.
+    # 与时区规范化原因相同，日期也需调用 `widen_dates`：持久化一侧经
+    # `PredictionResult.load` 读回时会扩展 `Date` 列；重建一侧则保留上下文中的类型。
     frame = _timestamps_as_utc(frame, widen_dates=True)
     rename = {
         old: new
@@ -1048,16 +1044,14 @@ def run_resolved_request(study: Study, spec: dict[str, Any], context: LatentFact
         temporary = runtime_path.with_name(f".{runtime_path.name}.{uuid.uuid4().hex}.tmp")
         temporary.write_text(json.dumps(runtime, indent=2, sort_keys=True) + "\n")
         os.replace(temporary, runtime_path)
-    # The same seconds also go to the registry column. runtime.json is the artifact compared byte
-    # for byte when the same identity is registered again, and no query reads it;
-    # `training_runs.elapsed_s` is what `reference/case-study-runtimes.md` is built from. Only
-    # this fitting path records - `_cached_run` above returns without a fit cost, and
-    # writing one there would overwrite what the original fit measured.
+    # 同一耗时也会写入注册表字段。再次登记同一身份时，runtime.json 制品会逐字节比较，
+    # 且没有查询会读取它；`reference/case-study-runtimes.md` 使用的是
+    # `training_runs.elapsed_s`。只有此拟合路径记录耗时——上方的 `_cached_run` 不会
+    # 执行拟合，因而没有拟合成本；若在该处写入耗时，就会覆盖原始拟合的测量值。
     #
-    # `reused_fitted_state` is the second half of that rule and was missing: reconstructing
-    # from a persisted `models/` directory reaches here too, and it costs seconds where the
-    # fit cost hours. Recording that would price every later CAE and SDF run off the cost of
-    # reading the answer back. `deep_learning.py` already gates on the same condition.
+    # `reused_fitted_state` 是这条规则的另一半，过去曾被遗漏：从持久化的 `models/` 目录
+    # 重建也会到达此处，但这只耗时数秒，而拟合本身耗时数小时。若记录这段耗时，后续每次
+    # CAE 和 SDF 运行都会按读取已完成结果的成本计价。`deep_learning.py` 已按同一条件控制。
     if not reused_fitted_state:
         from case_studies.utils.registry.registration import record_training_runtime
         from case_studies.utils.runtime import resource_measurement
@@ -1080,7 +1074,7 @@ def validate_locked_run(
     context: LatentFactorContext,
     run: ModelRun,
 ) -> str:
-    """Validate selected predictions against persisted latent fitted state."""
+    """根据持久化的潜在因子拟合状态校验选中的预测。"""
     if run.training.hash != training_hash_from_spec(spec) or len(run.predictions) != 1:
         raise ValueError("locked latent-factor run has the wrong identity")
     selected = context.published_checkpoints

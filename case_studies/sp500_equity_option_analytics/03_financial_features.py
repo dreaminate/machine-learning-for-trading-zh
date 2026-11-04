@@ -14,53 +14,32 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity + Option Analytics: Feature Engineering
+# <a id="sp-500-equity--option-analytics-feature-engineering"></a>
 #
-# Most feature matrices in this book are built from one market's history. This one is built from
-# two. Every session, the options listed on a name are quoted at a range of strikes and expiry
-# dates, and the **implied volatility** of any one of them is the volatility that would justify
-# the price it trades at. Summarized across strike and expiry, that is the name's **implied
-# volatility surface**: what the option market charges today for the size of the move it expects
-# over the coming weeks. The share price says what the equity market pays for the same name. The
-# claim under test is that the disagreement between the two ranks names against each other.
+# # 标普 500 股票与期权分析：特征工程
 #
-# The two sources do not become knowable at the same moment, so *when* each may be read is as
-# much of the work here as what is computed from it. This notebook builds the feature families,
-# writes that timing difference down once as a per-family delay, shows that withholding later
-# dates leaves every value unchanged, and writes the matrix stage 04 and stage 05 read.
+# 本书多数特征矩阵由一个市场的历史数据构成；本案例则由两个市场的数据构成。每个交易时段，一只股票上市的期权会按不同的行权价和到期日报价；任一合约的**隐含波动率**，是能够解释其实际成交价格的波动率。按行权价和到期日汇总后，形成该股票的**隐含波动率曲面**：它反映期权市场今天为未来数周预期的价格变动幅度收取多少权利金。股价则反映股票市场今天为同一家公司支付多少。本案例检验的主张是，两个市场之间的分歧可以将股票彼此排序。
 #
-# ## Learning objectives
+# 两个数据源在不同时间才变得可知，因此每个数据源*何时*可读取，与从中计算什么同样重要。本 notebook 构建各特征族，为每一族统一记录其延迟，检验屏蔽较晚日期后所有共同取值都保持不变，并写出第 04 和第 05 阶段读取的矩阵。
 #
-# - Turn an implied volatility level, which is not comparable between a utility quoted at twenty
-#   percent and a semiconductor quoted at fifty, into a z-score and a percentile against each
-#   name's own recent history, which are comparable across names
-# - Delay every option-derived column by the one session it takes for a day's option quotes to
-#   become readable, leave the share-price columns undelayed, and take that delay from one
-#   declared number rather than from a list of columns someone has to keep up to date
-# - Count a delay and a window in trading sessions when the input they run over is quoted only
-#   on some of those sessions, by putting the sparse input on the security's own session calendar
-#   before anything reads it
-# - Rebuild the matrix with the later dates withheld and compare every value on the rows the two
-#   builds share, which is how a transform fitted across the whole sample is caught without
-#   anyone having flagged it
-# - Read a feature matrix before modelling it: the scale each column arrives on, how far the
-#   names disagree on a date, how much of the set is one ordering under several names, and how
-#   long a value lasts
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 8, Sections 8.1-8.6. Reads the daily share bars and the daily option-surface summary
-# through `load_sp500_daily_bars()` and `load_sp500_options_surface()`, whose coverage
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) establishes, and `config/setup.yaml`,
-# which declares the register, every window, the ranked columns and the holdout boundary. Writes
-# `features/financial.parquet` with a `.digest.json` sidecar, read by
-# [`04_model_based_features`](04_model_based_features.ipynb), which adds a fitted conditional
-# volatility beside these columns, and by [`05_evaluation`](05_evaluation.ipynb), which tests fold
-# by fold whether any of it predicts. No screen for predictive content runs here: `05_evaluation`
-# owns it and runs it fold-aware.
+# - 将隐含波动率水平转换为 z 分数和相对于各股票自身近期历史的百分位：公用事业股的隐含波动率可能为 20%，半导体股为 50%，两者水平不可直接比较；而这两种变换可用于跨股票比较
+# - 将每个期权衍生列滞后一时段，使当日期权报价到可读取时再使用；股价列不滞后，并从一个声明值读取该延迟，而非维护一份需持续更新的列清单
+# - 当输入只在部分交易时段有报价时，先将稀疏输入放到证券自身的交易时段日历上，再读取并按交易时段计算延迟和窗口
+# - 屏蔽较晚日期后重建矩阵，并逐值比较两个版本共有的行；这样即使无人事先指出某项变换曾在全样本上拟合，也能将其发现
+# - 建模前先阅读特征矩阵：各列的数值尺度、股票间在某日的分歧程度、多个列中有多少其实重复同一排序，以及数值能持续多久
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 书中参考、前置条件与产物
+#
+# 第 8 章第 8.1–8.6 节。通过 `load_sp500_daily_bars()` 和 `load_sp500_options_surface()` 读取每日股票 bar 和每日期权曲面汇总；[`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 已确定这两个加载器的覆盖范围。`config/setup.yaml` 声明特征登记表、每个窗口、参与排序的列和留出集边界。本 notebook 写出 `features/financial.parquet` 及其 `.digest.json` sidecar，由 [`04_model_based_features`](04_model_based_features.ipynb) 读取并在这些列旁增加拟合得到的条件波动率，也由 [`05_evaluation`](05_evaluation.ipynb) 读取并逐折检验这些特征是否具有预测能力。此处不筛选预测内容：该工作由 `05_evaluation` 负责，并按折执行。
 
 # %%
-"""S&P 500 Equity + Option Analytics: Feature Engineering."""
+"""标普 500 股票与期权分析：特征工程。"""
 
 from datetime import date
 
@@ -101,26 +80,20 @@ CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 FEATURES_DIR = CASE_DIR / "features"
 
 # %% [markdown]
-# Both parameters bound the sample and both are read below. The share bars and the surface
-# summary are licensed extracts covering these five years, so the defaults span the data.
-# Trimming either end shortens a run at the cost of a shorter history for the trailing windows
-# in Section C, and every cross-sectional rank is taken within a date across whatever names are
-# quoted on it, so a trimmed run computes a different quantity rather than a smaller one.
+# 下方会读取并用两个参数限定样本。股票 bar 和期权曲面都是覆盖这五年的授权数据摘录，因此默认参数覆盖全部数据。裁掉任一端都会缩短运行时间，但也会缩短 C 节滚动窗口可用的历史；而且每个横截面排序都是在每个日期对当日有报价的股票计算，所以缩短窗口会得到不同的量，而非同一量的较小样本。
 
 # %% tags=["parameters"]
 START_DATE = "2017-01-01"
 END_DATE = "2021-12-31"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# The register, every window, the ranked-column mapping, the contract selection and the holdout
-# boundary are declared in `config/setup.yaml` and bound here. A window retyped into a cell is a
-# second source of truth for a decision the register, the warmup assertion and the timing figure
-# all have to agree on, and the two copies drift apart the first time either is edited.
+# ## 配置
 #
-# Each setting below is printed as the decision it makes rather than as the number it holds. The
-# windows themselves appear beside the family that uses them.
+# 特征登记表、每个窗口、参与排序的列映射、合约选择规则和留出集边界，都在 `config/setup.yaml` 中声明并在此绑定。若在单元格中重新输入窗口，就会为登记表、预热断言和时序图共同依赖的设置创建第二个事实来源；任一处修改后，两份设置就会不一致。
+#
+# 下方打印每项设置所作出的决策，而非只打印其数值。各窗口本身会与使用它的特征族并列展示。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -133,11 +106,10 @@ HOLDOUT_START = date.fromisoformat(setup["evaluation"]["holdout_start"])
 IV_LAG = int(setup["decision"]["iv_feature_lag"].split("_")[0])
 DECISION_CYCLE = int(setup["labels"]["horizons"][setup["labels"]["primary"]].rstrip("Dd"))
 
-# The panel key, the entity every trailing window is bounded by, and the partition every
-# cross-sectional statistic is taken over.
+# 面板键、每个回看窗口所限定的实体，以及每个横截面统计所使用的分组键。
 PANEL_KEY = ["symbol", "timestamp"]
 SECURITY = "sec_id"
-# Every trailing window runs within one security and one unbroken stretch of its sessions.
+# 每个回看窗口都在单个证券的一段连续交易时段内计算。
 SERIES = [SECURITY, "_run"]
 WITHIN_DATE = "timestamp"
 
@@ -176,34 +148,19 @@ print(
 )
 
 # %% [markdown]
-# ## A. What the thesis says should carry information
+# <a id="a-what-the-thesis-says-should-carry-information"></a>
 #
-# The hypothesis is cross-sectional and it is about a disagreement between two markets. The
-# option market prices a distribution of outcomes for a name over the coming month; the share
-# price says what the equity market pays for it today. The claim is that names whose options are
-# priced richly against what their shares go on to do can be ranked against each other, and that
-# the ranking pays over the following week.
+# ## A. 假设认为哪些信息应当具有预测能力
 #
-# The family the hypothesis rests on is the **variance risk premium**: the level of implied
-# volatility against the volatility the share has actually realized, in volatility points. It is
-# the one number here that reads both markets, and `config/setup.yaml` names it as the treatment
-# the causal stage estimates an effect for. The families around it say where that premium is
-# coming from - the level of implied volatility itself, how the level moves, and the shape of the
-# surface across strike and across horizon.
+# 这一假设是横截面的，讨论两个市场之间的分歧。期权市场为某家公司未来一个月的结果分布定价；股价则反映股票市场今天为它支付多少。主张是，可以根据期权相对于股票随后表现是否定价偏高，对公司进行排序，而且该排序在接下来一周能够带来收益。
 #
-# The **conditioning** is realized volatility, which is a state variable rather than a signal:
-# it describes the dispersion a ranking has to be earned against and is not expected to rank
-# names on its own. Equity momentum is in the matrix for a different reason. It is the signal an
-# option-derived feature would have to replace, so carrying it is what makes a later comparison
-# mean anything.
+# 该假设依赖的特征族是**方差风险溢价（variance risk premium）**：隐含波动率与股票实际实现波动率之差，以波动率点数表示。这是此处唯一同时读取两个市场的数值；`config/setup.yaml` 将其列为因果阶段估计效应的处理变量。围绕它的其他特征族描述溢价来自何处：隐含波动率水平本身、水平如何变化，以及曲面在行权价和预测期维度上的形状。
 #
-# The **frame** is the single decision date for every cross-sectional statistic and the security
-# for every trailing one. A level of implied volatility is not comparable between a utility and a
-# semiconductor, so eight of the columns are carried again as their percentile within the date.
+# **条件变量**是实现波动率，它是状态变量而非信号：它描述排序必须在何种离散程度下获得收益，并不预期它本身能给公司排序。股票动量加入矩阵则是出于另一原因：它是期权衍生特征需要替代的信号，因此保留动量，后续比较才有意义。
 #
-# The register is declared in `config/setup.yaml`, one row per family, and it is split by
-# **observability**: everything read off the option surface carries a one-session lag and
-# everything read off the share price does not, for the reason Section B gives.
+# **计算框架**对每个横截面统计采用单个决策日期，对每个滚动统计采用单个证券。公用事业股与半导体股的隐含波动率水平不可直接比较，因此八列还会按各决策日的横截面转换为百分位。
+#
+# 特征登记表在 `config/setup.yaml` 中声明，每个特征族一行，并按**可观测性**划分：读取期权曲面的所有特征滞后一时段，读取股价的特征则不滞后，原因见 B 节。
 
 # %%
 register_frame(FAMILIES).select(
@@ -211,77 +168,30 @@ register_frame(FAMILIES).select(
 )
 
 # %% [markdown]
-# ## B. Inputs and their observability
+# <a id="b-inputs-and-their-observability"></a>
 #
-# Each row is one security and one session. Two frames arrive and they are not observable on the
-# same schedule.
+# ## B. 输入与可观测性
 #
-# The **share bars** arrive as printed prices beside `adj_factor`, the cumulative factor that puts
-# a price on a comparable footing with the rest of that security's history. A return taken on the
-# printed close is not a return: a four-for-one split reads as a three-quarter loss. Multiplying
-# gives the series every window below is taken over. A close is final at the close, so a statistic
-# of the closes through session $t$ is knowable at $t$ and carries no lag.
+# 每行对应一个证券和一个交易时段。两个数据表的到达时间不同，因此它们不能按同一时点读取。
 #
-# The entity every trailing window is bounded by is the **security**, `sec_id`, not the ticker. A
-# ticker is reassigned after a merger or a spin-off and `adj_factor` restarts with the new security,
-# so a window that steps across the change reads a price from one company against a price from
-# another. `02_labels` counts the changeovers in this extract and builds its labels the same way,
-# which is what makes a feature and the label it is scored against the same kind of quantity.
+# **股票 bar**提供的是原始报价，同时附有 `adj_factor`，即将价格调整到与该证券其他历史时期可比口径的累计因子。直接用原始收盘价计算收益并不正确：一拆四会看起来像亏损四分之三。将收盘价乘以该因子，才得到下方所有窗口所用的价格序列。收盘价在收盘时即已确定，因此截至交易时段 $t$ 的收盘价统计量在 $t$ 时已可知，不需滞后。
 #
-# The **surface summary** reduces the option chain to one row per name and session, selecting the
-# contract closest to each delta target inside each fixed maturity bucket. Selecting by delta
-# rather than by strike is what makes the same column mean the same thing for a name whose strike
-# ladder is coarse and one whose ladder is fine. Those buckets and targets are declared in
-# `config/setup.yaml` and printed above; the selection itself runs in
-# `data/equities/market/sp500/materialize_options.py`, upstream of this notebook.
+# 每个回看窗口都按**证券**界定，即使用 `sec_id`，而非股票代码。合并或分拆后股票代码可能重新分配，`adj_factor` 也会随新证券重新开始；若窗口跨过这次更替，就会拿一家公司的价格和另一家公司的价格比较。`02_labels` 会统计该数据摘录中的代码更替，并以同样方式构建标签，因此特征与其所评分的标签采用相同口径。
 #
-# **A name has a surface row only on sessions its options quoted, and even then the value can be
-# missing.** An implied volatility is *solved for* rather than quoted: the option's price is
-# observed and the volatility that reproduces it is found numerically. That solve fails when the
-# quote is too wide or the contract too far from the money to pin a volatility down, and the
-# loader returns a failed solve as a null rather than as the vendor's placeholder. It also nulls
-# every measure computed from a failed point, so a slope between the 30-day and the 90-day
-# maturities is missing whenever either of them is. The table below is what that leaves, and the
-# coverage column is the one to read first.
+# **期权曲面汇总**将期权链压缩为每只股票每个交易时段一行，在每个固定到期期限分组内，选取最接近各 delta 目标的合约。按 delta 而非行权价选择，才能让行权价档位稀疏和密集的股票在同一列上具有相同含义。到期期限分组和目标值在 `config/setup.yaml` 中声明，并在上文打印；合约选择由本 notebook 上游的 `data/equities/market/sp500/materialize_options.py` 执行。
 #
-# **The surface is not knowable at the session it is dated.** End-of-day implied volatility is
-# solved and published after the close, so every surface column is shifted by the session
-# `setup.yaml::decision.iv_feature_lag` declares before anything is computed from it. The
-# dynamics in C.1 are then built on the lagged series rather than lagged after the fact, so a
-# z-score never mixes a lagged level with an unlagged history.
+# **只有在股票期权有报价的交易时段，才会有曲面行；即使如此，数值仍可能缺失**。隐含波动率是通过*数值求解*得到的，而非直接报价：观测到期权价格后，数值求解出能够复现该价格的波动率。若买卖报价价差过宽，或合约离平值过远而无法确定波动率，求解就会失败；加载器会将失败结果转为空值，而非保留供应商的占位值。它也会将所有基于失败曲面点计算的指标置为空值，因此 30 日与 90 日期限之间的斜率在任一端缺失时都会缺失。下表展示处理后的结果，应首先查看覆盖率列。
 #
-# **The lag is counted in sessions, which is why the surface is reindexed before anything reads
-# it.** A name is not quoted on every session, so a shift over the surface's own rows would reach
-# back to whenever that name was last quoted and hand the model a fortnight-old level under the
-# name of yesterday's. Joining the surface onto the sessions the security traded makes the missing
-# ones visible as nulls, and every window after it - the lag, the fill, the momentum, the z-scores
-# and the trailing percentile - then counts sessions and means what the register says it means. The
-# forward fill carries a level over at most the number of sessions `features.windows.iv_forward_fill`
-# declares, which is a stated tolerance for a thin quote rather than a claim that the level is
-# current.
+# **曲面数值在其标注的交易时段内尚不可知**。日终隐含波动率要在收盘后才能求解并发布，因此在基于任何曲面数据进行计算前，所有曲面列都会先按 `setup.yaml::decision.iv_feature_lag` 声明的时段数移位。随后 C.1 节的动态特征直接基于滞后序列构建，而非事后才滞后，因此 z 分数不会将滞后水平与未滞后的历史混在一起。
 #
-# **The same holds for the security's own trading calendar.** A security occasionally has no bar
-# on a session the market held, so the row before a row is not always the session before it, and
-# a 252-row window would then reach back 253 sessions. `with_runs` numbers the panel's sessions and
-# splits each security's history wherever one is skipped, and every trailing window below is
-# taken over `SERIES`, the security and that stretch: a window that would span a skipped session
-# returns nothing, and it warms up again after it. The session list is the panel's own dates, so
-# the cell below first checks that it holds every exchange session in the window.
+# **滞后按交易时段计数，因此读取曲面前必须先重索引**。股票并非每个交易时段都有报价；若直接按曲面的行移位，就会回溯到该股票上次有报价的时点，让模型把两周前的水平误当成昨天的值。将曲面并入该证券实际交易的各时段后，缺失时段会显式成为空值；之后每个窗口——滞后、前向填充、动量、z 分数和滚动百分位——都按交易时段计数，含义也与登记表声明一致。前向填充最多延续 `features.windows.iv_forward_fill` 声明的交易时段数；这是对稀疏报价的明确容忍范围，并不表示该值仍是当前值。
 #
-# **The universe is bounded before either frame is read, and the bound is the one
-# `setup.yaml::universe` declares.** `eligibility_rule` is `sp500_with_options`, and what makes a
-# name satisfy it is carrying an option surface, because the surface is what the ranking is read
-# off. The share-bar extract is wider than that and the loader takes a `symbols=` argument nothing
-# was passing. The keep-or-drop in Section C would have removed the surplus names from the matrix
-# anyway, so bounding here moves no emitted value; what it changes is that the universe becomes a
-# stated bound rather than a by-product of a later filter. The roster is derived from the surface
-# rather than typed out, and every roster name is checked against the share bars.
+# **证券自身的交易日历也有同样问题**。市场开市的某个交易时段，个别证券可能没有 bar，因此某行之前的一行不一定是前一个交易时段，按行数计算的 252 行窗口可能会回溯 253 个交易时段。`with_runs` 为面板交易时段编号，并在每个证券历史缺少交易时段处切分连续区间；下方所有回看窗口都按 `SERIES`（证券及其连续时段区间）计算：若窗口跨过缺失时段就不产生值，跨过缺口后还要重新预热。交易时段列表取自该面板的日期，因此下方单元格会先检查窗口内是否包含交易所的每个交易时段。
 #
-# The roster is read off the **whole** extract rather than off the requested window, because which
-# names have listed options is a property of the dataset rather than of a run. How many that comes
-# to is reported rather than asserted: `n_assets` describes the production extract, and the reduced
-# one CI runs on carries a handful of names by design.
-# `tests/test_eoa_universe_roster.py` holds the declaration to the production data.
+# **读取任一数据表前，先按 `setup.yaml::universe` 声明的边界限定投资范围。**`eligibility_rule` 为 `sp500_with_options`，满足条件的标准是股票带有期权曲面，因为策略从曲面读取排序信号。股票 bar 摘录的范围更广，且加载器提供了 `symbols=` 参数，但此前没有调用方传入。C 节的保留/剔除步骤本来也会从矩阵中移除多出的股票，因此在此限定不会改变输出值；它改变的是投资范围成为明确声明的边界，而非后续筛选的副产物。股票名单从曲面派生，不手工列出；随后逐个确认名单中的股票都有对应的股票 bar。
+#
+# 名单取自**整个**数据摘录，而非所请求的时间窗口，因为哪些股票有上市期权是数据集属性，而非一次运行的属性。名单数量会报告而不作断言：`n_assets` 描述生产数据摘录，而 CI 使用的缩减版摘录按设计只保留少量股票。
+# `tests/test_eoa_universe_roster.py` 会在生产数据上核对该声明。
 
 # %%
 full_surface = load_sp500_options_surface()
@@ -331,8 +241,7 @@ SURFACE_DESCRIPTIONS = {
     "spread_atm_30": "bid-ask spread of the selected 30-day at-the-money call, over its mid",
     "qc_converged_share": "share of the two 30-day at-the-money legs whose solve converged",
 }
-# Polars shows ten rows of a longer frame and elides the rest. This is the longest table the
-# notebook displays and the reader is asked to read all of it, so it has to arrive whole.
+# Polars 默认只显示较长数据框中的十行，其余行会省略。这是本 notebook 展示的最长表格，要求读者查看全部内容，因此必须完整显示。
 pl.Config.set_tbl_rows(max(len(SURFACE_COLS), 12))
 
 pl.DataFrame(
@@ -348,17 +257,12 @@ pl.DataFrame(
 ).sort("coverage", descending=True)
 
 # %% [markdown]
-# Coverage falls away with distance from the 30-day maturity: a 90-day option on a mid-cap name
-# is often too thinly quoted to price at all. A measure taken between two maturities is then
-# missing whenever either of them is, which is why the columns spanning the widest part of the
-# curve sit at the bottom of the table. Nothing downstream repairs this beyond the short carry
-# forward C.1 applies; the families built on these columns inherit it, and F1 is where it becomes
-# visible family by family.
+# 随期限离 30 日期限越远，覆盖率越低：中盘股的 90 日期权报价往往过于稀疏，以至于无法定价。只要两个期限中任一项缺失，基于两者计算的指标就会缺失，因此跨越曲面范围最广的列在表格中的覆盖率最低。下游不会修复 C.1 节短暂前向填充之外的缺失；依赖这些列的特征族会继承该缺口，F1 节会逐个特征族展示这一点。
 
 
 # %%
 def with_runs(bars: pl.DataFrame) -> pl.DataFrame:
-    """Number the panel's sessions, and each security's unbroken stretches of them."""
+    """为面板交易时段编号，并标记每个证券内部连续的交易时段区间。"""
     sessions = (
         bars.select("timestamp")
         .unique()
@@ -374,13 +278,13 @@ def with_runs(bars: pl.DataFrame) -> pl.DataFrame:
 
 
 def on_session_grid(bars: pl.DataFrame, surface: pl.DataFrame) -> pl.DataFrame:
-    """The surface, reindexed onto the sessions each security actually traded."""
+    """将期权曲面重索引到每个证券实际交易的时段。"""
     grid = bars.select(["symbol", *SERIES, "timestamp"])
     return grid.join(surface, on=PANEL_KEY, how="left").sort([SECURITY, "timestamp"])
 
 
 def lag_surface(surface: pl.DataFrame) -> pl.DataFrame:
-    """Shift every surface column by the declared lag, then carry it over a thin quote."""
+    """按声明的滞后时段移位所有曲面列，再对稀疏报价做有限前向填充。"""
     lagged = surface.with_columns(
         pl.col(c).shift(IV_LAG).over(SERIES).alias(c) for c in SURFACE_COLS
     )
@@ -402,45 +306,33 @@ print(
 
 
 # %% [markdown]
-# ## C. Feature construction, one subsection per family
+# <a id="c-feature-construction-one-subsection-per-family"></a>
 #
-# ### C.1 Implied volatility level, dynamics, skew and term structure
+# ## C. 特征构造：每个小节对应一个特征族
 #
-# The level columns arrive from the surface summary and need no construction. What is built here
-# is how the level sits against its own recent history, because the level on its own is not
-# comparable across names: the session-over-session change, the change over the two momentum
-# windows, the rolling z-scores, and where the level stands inside its own trailing range. That
-# last one is the options market's own convention, sometimes called implied volatility rank: nought
-# means the level is the lowest it has been over the window and one means the highest. Every one
-# of them is a trailing statistic of one security's own series, and every window comes from
-# `features.windows`.
+# <a id="c1-implied-volatility-level-dynamics-skew-and-term-structure"></a>
 #
-# The lag and the carry forward were applied above, before any of this reads the level, so a
-# z-score never mixes a lagged value with an unlagged history. The gaps the carry forward covers
-# are of two kinds - a session on which the name's options did not quote at all, and one on which
-# they quoted and the volatility solve failed - and it treats them the same way, because from the
-# feature's point of view both leave the same thing missing. Because the panel it runs over is the
-# security's own trading calendar, the limit is a number of trading sessions, so a carried value is
-# at most that many sessions old rather than that many quotes old.
+# ### C.1 隐含波动率水平、动态、偏度与期限结构
 #
-# A z-score divides by a trailing standard deviation, which approaches zero for a name whose
-# implied volatility barely moves. The denominator is floored so that a near-constant series
-# returns a bounded number rather than an unbounded one, and the floor is a fixed constant rather
-# than a quantity fitted to the sample.
+# 水平列直接来自曲面汇总，无需再构造。此处构造的是该水平相对于自身近期历史的位置，因为仅看水平值无法跨股票比较：包括逐时段变化、两个动量窗口上的变化、滚动 z 分数，以及该水平在自身滚动区间中的位置。最后一项是期权市场自己的惯例，有时称为隐含波动率历史排名：0 表示该窗口内最低水平，1 表示最高水平。所有这些都是单个证券自身序列上的滚动统计量，每个窗口均来自 `features.windows`。
+#
+# 滞后与前向填充已在上文应用，然后才读取水平值，因此 z 分数不会把滞后值与未滞后的历史混在一起。前向填充覆盖两类缺口：某时段该股票期权完全没有报价；或有报价但波动率求解失败。对特征而言，两者同样意味着数值缺失，因此以相同方式处理。由于输入面板使用证券自身的交易日历，填充上限按交易时段计，所以填充值最多滞后该数量的交易时段，而非该数量的报价记录。
+#
+# z 分数的分母是滚动标准差；对于隐含波动率几乎不变的股票，该值会趋近于零。为避免近似常量的序列产生无界数值，分母设有下限；该下限是固定常数，而非根据样本拟合得到的量。
 
 # %%
 ZERO_FLOOR = 0.001
 
 
 def _zscore(column: str, window: int) -> pl.Expr:
-    """Trailing z-score of *column* over *window* sessions within one stretch of a security."""
+    """在单个证券的一段连续交易时段内，计算 *column* 在 *window* 个时段上的滚动 z 分数。"""
     mean = pl.col(column).rolling_mean(window).over(SERIES)
     std = pl.col(column).rolling_std(window).over(SERIES).clip(lower_bound=ZERO_FLOOR)
     return (pl.col(column) - mean) / std
 
 
 def surface_dynamics(surface: pl.DataFrame) -> pl.DataFrame:
-    """Changes, momentum, z-scores and the trailing percentile of the lagged surface."""
+    """计算滞后曲面的变化量、动量、z 分数和滚动百分位。"""
     pct_window = W["iv_percentile"]
     low = pl.col("iv_30_atm").rolling_min(pct_window).over(SERIES)
     high = pl.col("iv_30_atm").rolling_max(pct_window).over(SERIES)
@@ -463,36 +355,17 @@ def surface_dynamics(surface: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.2 Realized volatility
+# <a id="c2-realized-volatility"></a>
 #
-# What the share actually did, on four estimators that disagree in ways worth carrying, each taken
-# inside one security for the reason Section B gives.
+# ### C.2 实现波动率
 #
-# The **close-to-close** standard deviation is the plain one, computed at two windows on the
-# adjusted close. It reads one price per session and throws the rest of the bar away, so it needs
-# a long window to settle down, and by construction it spans the move between one close and the
-# next.
+# 股票实际发生了什么：用四种彼此不同、各有保留价值的估计方法衡量，并按 B 节所述在单个证券内部计算。
 #
-# **Garman-Klass** reads four prices per session instead of one - the high against the low, and
-# the close against the open - so it extracts far more of what the session did and settles on a
-# much shorter window. What it cannot see is exactly what close-to-close spans: every term in it
-# is a ratio taken within the session, so a move that happened overnight is invisible to it. Those
-# same within-session ratios are why it is computed on the printed prices rather than the adjusted
-# ones: the adjustment factor is one number per session, so it cancels out of both ratios and
-# adjusting first would change nothing. The per-session term can go negative on a bar whose open
-# and close sit far apart inside a narrow range, so the average is floored at zero before the
-# square root rather than after it.
+# **收盘到收盘**标准差是最简单的估计量，使用复权收盘价计算两个窗口。它每个交易时段只读取一个价格，丢弃 bar 中的其他价格，因此需要较长窗口才能稳定；按定义，它涵盖相邻两个收盘价之间的变动。
 #
-# The **volatility of volatility** is the dispersion of the short close-to-close estimator itself.
-# The **asymmetry** column is the average cube of a return divided by the dispersion of the
-# returns trailing it, which says whether the dispersion came from moves in one direction. It
-# differs from the textbook sample skewness in two deliberate ways: each return is standardized by
-# the dispersion trailing that return rather than by one figure estimated across the whole window,
-# which keeps every term computable at the time it applies, and the returns are not centred first,
-# because a daily mean estimated on twenty observations is mostly noise and subtracting it adds
-# more error than the bias it removes at this horizon. The two agree where volatility is flat
-# across the window and the mean return is near zero, which is where a daily equity series usually
-# sits.
+# **Garman-Klass** 每个交易时段读取四个价格而非一个——最高价对最低价，收盘价对开盘价——因此能提取更多当日信息，并在短得多的窗口内稳定。它看不到的恰好是收盘到收盘法涵盖的部分：其中每一项都是同一交易时段内的价格比，因此看不到隔夜变动。也正因为这些比率都在时段内计算，所以使用打印的原始价格而非复权价格：每个时段的调整因子是同一个数，在两个比率中会相消，先调整价格不会改变结果。若某个 bar 的开盘价和收盘价相差较大而区间较窄，单时段项可能为负，因此先将均值下限设为零，再开平方，而非开平方后才截断。
+#
+# **波动率的波动**衡量的是短窗口收盘到收盘估计量本身的离散程度。**非对称性**列等于收益立方的均值除以这些收益所对应的滚动离散程度，用来说明离散程度是否来自单一方向的变动。它与教科书中的样本偏度有两处刻意区别：每个收益都用该收益之前的滚动离散程度标准化，而非使用整窗估计出的单一数值，因此每项在其适用时点都可计算；此外，收益不先去均值，因为用 20 个观测估计日均值大多是噪声，在该预测期内减去它增加的误差大于消除的偏差。当窗口内波动率平稳且平均收益接近零时，两种方法结果相近，而日频股票序列通常正处于这种情形。
 
 # %%
 ANNUALIZE = setup["evaluation"]["periods_per_year"] ** 0.5
@@ -500,7 +373,7 @@ GK_COEFFICIENT = 2 * np.log(2) - 1
 
 
 def realized_volatility(bars: pl.DataFrame) -> pl.DataFrame:
-    """Close-to-close, range-based and higher-moment volatility from the share bars."""
+    """从股票 bar 计算收盘到收盘、区间型及高阶矩波动率。"""
     short, long_ = W["realized_vol"]
     gk_window, vv_window, skew_window = W["garman_klass"], W["vol_of_vol"], W["realized_skew"]
     df = bars.with_columns(
@@ -545,23 +418,18 @@ def realized_volatility(bars: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.3 Equity momentum
+# <a id="c3-equity-momentum"></a>
 #
-# The simple return at five horizons, its skip-month form, and its volatility-scaled twin, all on
-# the adjusted close within one security. Skip-
-# month momentum runs from the start window to the recent window and divides prices rather than
-# subtracting returns, because returns compound and the difference of two window returns is not
-# the return over the gap between them (Jegadeesh and Titman, 1993). The risk-adjusted form
-# divides the medium-horizon return by the annualized volatility realized over the same span,
-# with the denominator floored at the level `features.windows.risk_adjusted_vol_floor` declares
-# so that a name that barely moved does not return an unbounded ratio.
+# ### C.3 股票动量
+#
+# 在单个证券内基于复权收盘价计算五种预测期的简单收益、跳月动量，以及经波动率缩放的对应形式。跳月动量用起始窗口与近期窗口的价格相除，而非相减两个区间收益，因为收益会复利累积，两个窗口收益之差并不等于中间区间的收益（Jegadeesh and Titman, 1993）。风险调整形式将中等预测期收益除以同一区间内实现的年化波动率，分母下限采用 `features.windows.risk_adjusted_vol_floor` 声明的值，以免变动极小的股票产生无界比率。
 
 # %%
 PRICE_FLOOR = 1e-8
 
 
 def equity_momentum(bars: pl.DataFrame) -> pl.DataFrame:
-    """Multi-horizon returns, skip-month momentum and its volatility-scaled form."""
+    """计算多个预测期收益、跳月动量及其波动率缩放形式。"""
     ra_window = W["risk_adjusted"]
     df = bars.select([*PANEL_KEY, *SERIES, "adj_close"]).with_columns(
         pl.col("adj_close").pct_change().over(SERIES).alias("_ret")
@@ -598,28 +466,24 @@ def equity_momentum(bars: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.4 The variance risk premium
+# <a id="c4-the-variance-risk-premium"></a>
 #
-# The quantity the hypothesis names: what the option market charges for the coming month against
-# what the share has realized over the past one. It is a difference of two volatilities in the
-# same units, so it needs no scaling, and its trailing z-score says whether today's spread is
-# unusual for this name rather than wide in absolute terms.
+# ### C.4 方差风险溢价
 #
-# It is the one family that reads both frames, which is why it is built after the join rather
-# than inside either input's own subsection.
+# 这是该假设所指的量：期权市场对未来一个月定价的波动率，相对于股票过去一个月实际实现的波动率。它是两个同单位波动率之差，因此无需缩放；其滚动 z 分数表示今天的溢价对该股票而言是否异常，而非绝对值是否偏高。
 #
-# ### C.5 Cross-sectional position
+# 这是唯一同时读取两个数据表的特征族，因此要在二者连接后构建，而非放在任一输入各自的小节中。
 #
-# A long-short book acts on relative standing, so the eight columns
-# `features.ranked` names are carried again as their percentile within the decision date. The
-# percentile is taken over the names quoted on that date, which is the cross-section a decision
-# is taken over, and over nothing else: a rank pooled across dates would mix a cross-sectional
-# claim with a time-series one.
+# <a id="c5-cross-sectional-position"></a>
+#
+# ### C.5 横截面位置
+#
+# 多空组合依据相对位置行动，因此 `features.ranked` 指定的八列还会转换为各股票在决策日横截面中的百分位。百分位只在该日期有报价的股票中计算，因为这就是决策所面对的横截面；不跨日期合并，否则会把横截面主张与时间序列主张混为一谈。
 
 
 # %%
 def variance_premium(df: pl.DataFrame) -> pl.DataFrame:
-    """Implied minus realized volatility, and how unusual that spread is for this name."""
+    """计算隐含波动率减去实现波动率，并衡量该差额对这只股票而言有多异常。"""
     short = W["realized_vol"][0]
     with_spread = df.with_columns(
         (pl.col("iv_30_atm") - pl.col(f"rv_{short}")).alias("ivrv_spread")
@@ -631,7 +495,7 @@ def variance_premium(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def cross_sectional_position(df: pl.DataFrame) -> pl.DataFrame:
-    """Percentile within the decision date for each column the register ranks."""
+    """计算登记表中每个排序列在决策日横截面中的百分位。"""
     return df.with_columns(
         (
             pl.col(source).rank().over(WITHIN_DATE) / pl.col(source).count().over(WITHIN_DATE) * 100
@@ -641,21 +505,11 @@ def cross_sectional_position(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# The five subsections compose into one function, which is what lets D.3 re-run the whole
-# construction on a shorter panel and compare. The surface goes on the session grid and is lagged
-# before anything reads it, and the share-derived families are joined onto that grid, so a session
-# on which a name's options went unquoted still carries its momentum and its realized volatility.
+# 前五个小节组合成一个函数，因此 D.3 可以在较短面板上重新运行整个构造并作比较。期权曲面先重索引到交易时段网格并完成滞后，然后才读取；由股票价格构造的特征族也连接到该网格。因此，在某个交易时段股票期权没有报价，它仍保有动量和实现波动率。
 #
-# One row is kept when both quantities the hypothesis is stated in are present: the implied
-# volatility of the coming month, and the volatility the share has realized. A row missing either
-# cannot carry the premium the strategy ranks on, and every family built around it would be
-# describing a name the ranking cannot include.
+# 只有在假设涉及的两个量都存在时才保留该行：未来一个月的隐含波动率，以及股票实际实现的波动率。任一缺失，该行就无法承载策略据以排序的溢价，围绕它构建的每个特征族也就会描述一个无法进入排序的公司。
 #
-# **Where that keep-or-drop runs matters twice over.** It runs after every trailing window,
-# because a window computed on the surviving rows alone would count survivors rather than
-# sessions and would silently span whatever had been removed. And it runs before every
-# within-date percentile, because a percentile taken first would rank a row against names the
-# matrix does not carry, so the ordering a model reads would not be the ordering it can act on.
+# **保留或剔除步骤的执行时点有两方面影响**。它必须在所有滚动窗口计算之后执行，因为若只在保留行上计算窗口，计数的就会是剩余行而非交易时段，并会悄悄跨过已删除的部分。它也必须在所有按日期计算的百分位之前执行，因为若先计算百分位，某行会相对于矩阵并未保留的股票排序，模型读取到的排序就不是它实际能交易的排序。
 
 
 # %%
@@ -663,7 +517,7 @@ KEEP_IF_PRESENT = ["iv_30_atm", f"rv_{W['realized_vol'][0]}"]
 
 
 def assemble(bars: pl.DataFrame, surface: pl.DataFrame) -> pl.DataFrame:
-    """Every trailing and contemporaneous family, on the security's session grid."""
+    """在证券自身交易时段网格上计算所有滚动及同期特征族。"""
     bars = with_runs(bars)
     lagged = surface_dynamics(lag_surface(on_session_grid(bars, surface)))
     return (
@@ -675,7 +529,7 @@ def assemble(bars: pl.DataFrame, surface: pl.DataFrame) -> pl.DataFrame:
 
 
 def build_features(bars: pl.DataFrame, surface: pl.DataFrame) -> pl.DataFrame:
-    """The whole matrix, from the two input panels, in dependency order."""
+    """按依赖顺序，从两个输入面板构建完整矩阵。"""
     return (
         assemble(bars, surface)
         .drop_nulls(subset=KEEP_IF_PRESENT)
@@ -691,44 +545,27 @@ assignment = assign_families(feature_cols, FAMILIES)
 print(f"{built.height:,} rows carrying {len(feature_cols)} features in {len(FAMILIES)} families")
 
 # %% [markdown]
-# ## D. The timing contract
+# <a id="d-the-timing-contract"></a>
 #
-# ### D.1 What each construction reads
+# ## D. 时序约定
 #
-# Four kinds of operation appear above. A **shift** reads one earlier row of the same security's
-# series, and it is what the surface lag is. A **rolling** window - every z-score, every realized
-# volatility, every trailing range and every return - ends at its own row and reads a fixed number
-# of that security's earlier rows, inside one unbroken stretch of its sessions, so the number of
-# rows is the number of sessions. A **contemporaneous** difference - the variance premium - reads
-# two columns of the same row. A **cross-sectional** statistic - the eight percentiles - is taken
-# with `.over("timestamp")`, so it reads every name quoted on that date and nothing dated before
-# or after it.
+# <a id="d1-what-each-construction-reads"></a>
 #
-# None of the four is fitted: no bound, scaler or encoder here has parameters estimated once over
-# the sample and applied to every row. The two floors in Section C are fixed constants, which is
-# a different thing. D.2 checks the windows; D.3 checks all four at once.
+# ### D.1 每种构造读取什么
 #
-# ### D.2 Warmup
+# 上述构造涉及四类操作。**移位**读取同一证券序列的前一行，曲面滞后即属此类。**滚动窗口**——包括每个 z 分数、每种实现波动率、每个滚动区间和每项收益——以当前行结束，并在该证券的一段连续交易时段内读取固定数量的较早行，因此行数就是交易时段数。**同期差值**——方差风险溢价——读取同一行中的两列。**横截面统计**——八个百分位——通过 `.over("timestamp")` 计算，因此只读取该日期有报价的所有股票，不读取之前或之后日期。
 #
-# A trailing window cannot produce a value until it has enough sessions to fill. The audit checks
-# that length rather than describing it: a column carrying a value before its window could have
-# filled is reading rows that do not exist, and that is the failure it raises on. A column that is
-# late still passes, so an understated declaration passes vacuously and the audit only earns its
-# place if every declaration is the real floor.
+# 这四类操作都不是拟合：此处没有边界、缩放器或编码器在全样本上估计参数后再应用于每行。C 节的两个下限是固定常数，这是另一回事。D.2 检查窗口，D.3 则同时检查这四类操作。
 #
-# **A column built on another column has to clear both windows, so it is declared at their sum
-# less the row they share.** Three columns here are of that kind. The variance premium's z-score
-# spans 63 sessions of a spread whose realized-volatility input already needed 20. The
-# volatility-of-volatility takes the dispersion of the 20-session realized volatility over 21
-# sessions. The asymmetry column averages, over 21 sessions, a return divided by the dispersion of
-# the 21 sessions before it. Declaring only the outer window in any of the three would let the
-# audit pass a column that filled twenty sessions too early.
+# <a id="d2-warmup"></a>
 #
-# It runs on the assembled panel rather than on the matrix that ships, because the keep-or-drop in
-# Section C removes rows from the middle of a series and counting sessions after it would
-# understate the history every column consumed. One audit covers both halves of the matrix, which
-# is a consequence of Section B: the surface goes on the sessions a security traded before
-# anything reads it, so a surface window and a share window are counted in the same unit.
+# ### D.2 预热期
+#
+# 滚动窗口必须积累足够交易时段才能产生数值。审计会检查窗口长度，而非只作文字描述：若窗口尚未填满就出现数值，说明计算读取了不存在的行；这正是断言要捕获的失败。列值出现得更晚仍会通过，因此低估预热长度的声明可能空洞地通过；只有每项声明都是真正下限时，审计才有意义。
+#
+# **由另一列构建的特征必须越过两个窗口，因此预热期应为两者之和减去共享的一行**。这里有三列属于这种情况。方差风险溢价的 z 分数回看 63 个时段；它所用的实现波动率已需要 20 个时段。波动率的波动计算 20 时段实现波动率在 21 个时段内的离散程度。非对称性列则在 21 个时段上取平均，每个收益除以它之前 21 个时段的离散程度。对这三列中的任一列，若只声明外层窗口，审计就会让实际提前 20 个时段填充的列通过。
+#
+# 审计在组装后的面板上运行，而非在最终写出的矩阵上运行，因为 C 节的保留/剔除步骤会删除序列中间的行；在此之后计数会低估每列实际消耗的历史。一次审计覆盖矩阵的两部分，这也源于 B 节的处理：读取任何曲面数据前，先将曲面映射到证券实际交易的时段，因此曲面窗口和股票窗口都按同一单位计数。
 
 # %%
 warmup_audit(
@@ -751,14 +588,11 @@ warmup_audit(
 )
 
 # %% [markdown]
-# ### D.3 Withholding the holdout changes nothing
+# <a id="d3-withholding-the-holdout-changes-nothing"></a>
 #
-# Trailing, contemporaneous and within-date statistics share a property worth checking directly:
-# recomputed on inputs that stop before the holdout, they reproduce the same values on the rows
-# the two builds share. A parameter fitted over a whole column does not, because truncating the
-# column moves the parameter and with it every row it was applied to. Comparing two builds tests
-# every emitted column at once and does not depend on anyone having flagged the transform that
-# fits. A value on one side against a null on the other counts as a difference.
+# ### D.3 屏蔽留出集不改变任何结果
+#
+# 滚动窗口统计、同期差值和日期内统计有一项值得直接核验的性质：仅使用留出集之前的输入重新计算后，两个版本共有行上的值应完全一致。若参数是在整列上拟合的，就不具备该性质，因为截断数据列会改变参数，也会改变参数所应用的每一行。比较两个版本能一次性检查所有输出列，不需要事先指出哪些变换会拟合。一个版本有值而另一个版本为空值，也计作差异。
 
 # %%
 before = pl.col("timestamp") < HOLDOUT_START
@@ -771,20 +605,13 @@ seal = assert_values_agree(
 seal.filter(pl.col("column").is_in([f"iv_30_atm_z_{W['iv_zscore'][1]}", "iv_rank", "vrp_z_63"]))
 
 # %% [markdown]
-# ## E. Matrix assembly and coverage
+# <a id="e-matrix-assembly-and-coverage"></a>
 #
-# The panel key is `symbol` + `timestamp`. Nothing the equity loader supplied ever reached this
-# frame: C.2 and C.3 each select their computed columns off the bar panel and join those alone, so
-# the prices, the volume and the adjustment factor were left behind at the join and no model can
-# be handed a contemporaneous close beside a label derived from the same price series. Exactly one
-# column is dropped here, `sec_id` - the security every trailing window was taken inside - because
-# the key downstream stages join on is the ticker and the session. The assertion below pins that,
-# so a column added upstream cannot arrive in the matrix unnoticed.
+# ## E. 矩阵组装与覆盖率
 #
-# The keep-or-drop C stated is the only place a row is removed, and nothing else is imputed beyond
-# the bounded carry forward in C.1, so a family that is thin on a date reads as missing rather than
-# as a fabricated level. Every window longer than the two columns the keep-or-drop tests fills in
-# above the warmup boundary, which is what F1 shows.
+# 面板键是 `symbol` + `timestamp`。股票价格加载器提供的其他列都不会进入此数据框：C.2 和 C.3 分别从 bar 面板选出计算后的特征列，并且只连接这些列，因此价格、成交量和调整因子在连接时都被舍弃；模型不会同时收到同期收盘价和由同一价格序列计算出的标签。此处只删除一列：`sec_id`，即所有回看窗口据以计算的证券标识；因为下游阶段按股票代码和交易时段连接。下方断言会锁定这点，确保上游新增列不会悄悄进入矩阵。
+#
+# C 节声明的保留/剔除步骤是唯一会删除行的地方；除 C.1 节有界的前向填充外，不做其他填补，因此某特征族在某日数据稀少时会显示为缺失，而非虚构一个水平值。凡是窗口长度超过保留/剔除步骤所检查的两个窗口的特征，都会在预热边界之前保持空值；F1 展示的正是这一点。
 
 # %%
 features = built.select([*PANEL_KEY, *feature_cols]).sort(PANEL_KEY)
@@ -811,35 +638,18 @@ print(
 register_frame(FAMILIES, feature_cols).select(["family", "columns", "role", "representation"])
 
 # %% [markdown] tags=["results"]
-# The matrix carries **45 features** on **481,087 rows** across **626 names**, from **2017-02-01**
-# to **2021-12-31**. Keeping only the rows that carry both an implied and a realized volatility
-# dropped **151,515 name-sessions**, **24.0%** of the sessions the shares traded. Those are the
-# sessions on which a name had no readable implied volatility even after the one-session delay and
-# the five-session carry forward, plus the month of warmup the realized-volatility window costs at
-# the start of each security's series. Past the warmup boundary at **2018-02-01** the thinnest
-# family in any month is **0.570** covered, and it is the skew and term structure family: a
-# measure taken between two maturities needs both quoted on the same session, so a name whose
-# 90-day options go unpriced loses the whole family for that date rather than one column of it.
+# 矩阵包含 **45 个特征**，覆盖 **626 个名称**、共 **481,087 行**，时间范围为 **2017-02-01** 至 **2021-12-31**。仅保留隐含波动率与实现波动率同时存在的行后，剔除了 **151,515 个“名称-交易时段”**，占股票交易时段的 **24.0%**。这些时段中，股票要么在应用一时段滞后和五时段前向填充后仍没有可读取的隐含波动率，要么位于证券序列开头、承担实现波动率窗口的一个月预热成本。在 **2018-02-01** 的预热边界之后，任一月份覆盖率最低的特征族为偏度与期限结构，覆盖率 **0.570**：期限之间的指标要求两个期限在同一时段都有报价，因此若某股票的 90 日期权无法定价，该日期整个特征族都会缺失，而非仅少一列。
 
 # %% [markdown]
-# ### F1. Coverage through time
+# <a id="f1-coverage-through-time"></a>
 #
-# Two things are visible and they have different causes. Below the marked boundary the
-# long-window families are empty by construction: a statistic reaching back a year cannot exist
-# until a year of history does, so each family climbs as its own longest window fills and the last
-# of them levels off at the boundary.
+# ### F1. 随时间变化的覆盖率
 #
-# After it, the gap that stays open needs reading carefully, because the rows with no readable
-# 30-day at-the-money volatility are not in this chart at all - the keep-or-drop removed them
-# before coverage was computed, so every row plotted here has that level. The two share-price
-# families run at one for the same reason: a row is only in the matrix if the share traded.
+# 图中有两种现象，原因各不相同。标记边界之前，长窗口特征族按构造必然为空：回看一年的统计量必须在积累满一年历史后才可能出现，因此各特征族会随着自身最长窗口逐渐填满而上升，最后一个特征族在边界处趋于平稳。
 #
-# What is left below one is the *other* members of each family. A family's coverage is the average
-# over its columns, so a family loses ground whenever a column that is not the 30-day level is
-# missing: the 7-day and 90-day maturities, which solve on far fewer name-sessions than the 30-day
-# does, and the longer rolling windows, which stay empty until a name has quoted long enough to
-# fill them. Skew and term structure sits lowest because both effects hit it hardest - a measure
-# taken between two maturities is missing whenever either one is.
+# 边界之后仍存在的缺口需要仔细解读：没有可读取 30 日平值隐含波动率的行根本没有画在图中，因为覆盖率计算前，保留/剔除步骤已将其删除；因此图上每一行都有该水平值。两个由股价构造的特征族覆盖率为 1，原因相同：股票只有在实际交易时才会有对应行进入矩阵。
+#
+# 覆盖率低于 1 的部分来自每个特征族中的*其他*成员。特征族覆盖率是其各列覆盖率的平均值，因此只要除 30 日水平值之外的列有缺失，整个特征族的覆盖率就会下降：7 日和 90 日期限的求解覆盖远低于 30 日；较长滚动窗口则要等股票报价历史足够长才能填满。偏度和期限结构覆盖率最低，因为两种影响都作用于它们——两个期限之间的指标只要任一端缺失就会缺失。
 
 # %%
 plot_coverage_through_time(
@@ -862,22 +672,13 @@ plot_coverage_through_time(
 )
 
 # %% [markdown]
-# ### F4. The timing contract
+# <a id="f4-the-timing-contract"></a>
 #
-# The bars are the register's declaration, one per family, and a family's declaration is a single
-# bound rather than a per-column statement. For six of the eight it is the longest reach of any
-# member. For the cross-sectional ranks it is not: that family is declared at a year with a
-# one-session delay, while the longest-reaching of the eight columns it ranks is the 63-session
-# return and three of them are share-price columns carrying no delay at all. The declaration
-# overstates on both counts, so the bar is wider and later than the family reads and nothing
-# leaks. The audit in D.2 is stated per column for that reason, though it covers the emitted
-# levels rather than the percentiles taken from them; a percentile inherits whatever warmup its
-# source had, because a null source takes a null rank.
+# ### F4. 时序约定
 #
-# The delay is the other half of the contract and it is the half this figure cannot resolve: one
-# session against a lookback of up to a year is thinner than the line that draws the bar, so six
-# of the eight bars appear to touch the decision line when only two of them do. The register
-# printed in Section A is where the delay is legible.
+# 图中的条形对应登记表声明，每个特征族一条；特征族声明的是一个整体边界，而非逐列声明。八个特征族中有六个的边界等于其成员的最长回看范围。横截面排序族则不是：登记表为它声明了一年回看期和一时段延迟；但它所排序的八列中，最长回看期是 63 时段收益，另有三列来自股价且完全不延迟。该声明在回看范围和延迟两方面都偏保守，因此图条比特征族实际读取的范围更宽、时间更晚，不会造成泄漏。D.2 节按列进行审计，正是因为这一点；尽管如此，审计检查的是输出水平列，而非由它们转换出的百分位：百分位继承其来源列的预热期，因为空值来源会产生空值排序。
+#
+# 延迟是这项约定的另一半，但图中无法解析它：与最长一年的回看范围相比，一时段延迟太短，条形线难以显示，所以图上八个特征族中有六个看起来都触及决策线，实际只有两个如此。A 节打印的登记表才清楚列出了延迟。
 
 # %%
 plot_timing_contract(
@@ -898,20 +699,17 @@ plot_timing_contract(
 )
 
 # %% [markdown]
-# ## F. What the features look like
+# <a id="f-what-the-features-look-like"></a>
 #
-# Four properties decide whether this matrix can be used at all: the scale each feature arrives
-# on, whether the cross-section disagrees enough to rank on, how much of the set is one ordering
-# under several names, and how long a value lasts. Whether any of it predicts is
-# `05_evaluation`'s question, and it is asked there fold by fold rather than here on the whole
-# sample.
+# ## F. 特征概况
 #
-# ### F2. Feature distributions
+# 四项属性决定该矩阵是否可用：特征值的尺度、横截面是否有足够分歧以供排序、有多少列只是同一排序的不同名称，以及数值能持续多久。它们是否具有预测能力是 `05_evaluation` 要回答的问题，该阶段会逐折检验，而非在此对全样本作判断。
 #
-# The implied volatility family is shown on the scales a reader would judge it: the level, its
-# session-over-session change, its two z-scores, where it stands in its own trailing range, and
-# its standing among the names quoted that session. The same quantity looks completely different
-# in level, in z-score and in percentile form, which is the point of carrying all three.
+# <a id="f2-feature-distributions"></a>
+#
+# ### F2. 特征分布
+#
+# 隐含波动率特征族按读者判断所需的尺度展示：水平值、逐时段变化、两个 z 分数、水平值在自身滚动区间中的位置，以及它在当日有报价股票中的排序。同一个量以水平、z 分数和百分位表示时看起来完全不同，保留这三种形式正是为了比较这些差异。
 
 # %%
 plot_feature_distributions(
@@ -938,14 +736,11 @@ plot_feature_distributions(
 )
 
 # %% [markdown]
-# ### F3. Cross-sectional dispersion through time
+# <a id="f3-cross-sectional-dispersion-through-time"></a>
 #
-# A cross-sectional strategy needs the cross-section to disagree. On a date where the band
-# narrows to nothing there is nothing to rank, whatever the average level of implied volatility.
-# The band drawn here is taken across the names quoted within each single session, and only the
-# monthly summary of those daily bands is plotted, so what it measures is how far the names stood
-# apart on a session - which is the only spread a ranking model is scored on. The column shown is
-# the variance risk premium, because that is the quantity the hypothesis ranks on.
+# ### F3. 随时间变化的横截面离散程度
+#
+# 横截面策略需要股票之间存在差异。若某日的带宽缩至零，就没有可供排序的差异，无论隐含波动率平均水平是多少。这里的带宽按每个交易时段内有报价的股票计算，只绘制这些日度带宽的月度汇总；因此它衡量的是某一时段股票之间相差多大——这也是排序模型接受评分时所依据的唯一离散程度。图中展示方差风险溢价，因为假设要按该量排序。
 
 # %%
 plot_cross_sectional_dispersion(
@@ -966,16 +761,11 @@ plot_cross_sectional_dispersion(
 )
 
 # %% [markdown]
-# ### F5. Redundancy structure
+# <a id="f5-redundancy-structure"></a>
 #
-# Clustering on the distance $1 - |\rho|$ groups features that carry the same ordering, whatever
-# the sign. Above the cut two features are close enough that a linear model cannot separate their
-# contributions. This states the clusters and stops there. `05_evaluation` reports the pairs above
-# the same cut beside its own fold-aware screen, and **nothing downstream then drops one member of
-# a pair**: the model notebooks read the whole matrix and the correlated columns reach the
-# estimators together. What the clustering is for is the reader's judgement of a fitted model - a
-# linear coefficient split across four columns carrying one ordering says less about that ordering
-# than its size suggests, and a tree-based importance divides the same way.
+# ### F5. 冗余结构
+#
+# 以距离 $1 - |\rho|$ 聚类，可以将承载相同排序的特征分到一组，无论符号如何。若两项特征位于截断线以上，它们足够相似，线性模型无法区分各自的贡献。此处报告聚类结果，不做进一步处理。`05_evaluation` 会在其逐折筛查旁报告同一截断线以上的特征对，**下游不会因此删除任何一对中的某个成员**：模型 notebook 会读取整个矩阵，相关特征列会一起进入估计器。聚类的用途是帮助读者判断拟合模型：若一个线性系数分摊到四个承载同一排序的特征列上，其数值大小对该排序的说明力就低于表面所示；基于树模型的重要性也会以相同方式分摊。
 
 # %%
 CUT = 0.7
@@ -1001,20 +791,13 @@ clusters = plot_redundancy_clusters(
 )
 
 # %% [markdown]
-# ### F6. Persistence and rank stability
+# <a id="f6-persistence-and-rank-stability"></a>
 #
-# The right-hand panel compares the ordering across consecutive **rebalances**, which
-# `config/setup.yaml` declares as a Friday close. The autocorrelation on the left is of the
-# feature, not of the return, and it runs to four decision cycles. A feature whose value has
-# decayed before the next rebalance cannot support that cadence, however well it predicts on the
-# day it is computed. It is estimated per security on pairs of dates exactly one lag apart and
-# summarized by the median over securities, with a bootstrap interval over them, so that it
-# measures whether a name holds its own value rather than whether names sit at different levels.
+# ### F6. 持续性与排序稳定性
 #
-# The entity here is the security rather than the ticker, for the reason Section B gave, which is
-# why the figure is drawn from the panel before `sec_id` was dropped rather than from the emitted
-# matrix. A ticker reassigned to a new company would otherwise let this measurement read one
-# company's value against another's and report the result as persistence.
+# 右侧面板比较连续**再平衡**时点的排序；`config/setup.yaml` 将再平衡规定为星期五收盘。左图是特征而非收益的自相关，延伸至四个决策周期。若某特征的数值在下次再平衡前已经衰减，即使它在计算当日预测很好，也无法支持这一决策频率。自相关按每个证券分别在相隔一个滞后单位的日期对上估计，再对证券取中位数并给出证券间的 bootstrap 区间；因此它衡量单个名称能否维持自身数值，而非各名称之间是否处于不同水平。
+#
+# 基于 B 节所述原因，此处实体采用证券而非股票代码；因此图取自丢弃 `sec_id` 之前的面板，而非已输出的矩阵。否则，股票代码若转给新公司，这项测量就会把一家公司的数值与另一家公司比较，并将结果误报为持续性。
 
 # %%
 DECISION_DATES = (
@@ -1053,30 +836,19 @@ plot_persistence(
 )
 
 # %% [markdown] tags=["results"]
-# Cutting the redundancy tree at $|\rho_s| = 0.7$ leaves **24 clusters** across the **45**
-# columns, so nearly half the matrix repeats an ordering another column already carries.
+# 冗余树在 $|\rho_s| = 0.7$ 处截断后，留下 **24 个簇**，覆盖 **45 列**；因此，矩阵中近一半的列都重复了其他列已经承载的排序。
 
 # %%
 print(f"{len(set(clusters.values()))} clusters over {len(feature_cols)} features at cut {CUT}")
 
 # %% [markdown]
-# ## G. Emit
+# <a id="g-emit"></a>
 #
-# The matrix goes to `features/financial.parquet`, and it is read twice.
-# [`04_model_based_features`](04_model_based_features.ipynb) reads the implied volatility level
-# out of it and subtracts a conditional volatility it estimates from prices, which gives a second
-# version of the premium built here; it reads this notebook's premium column too, to compare the
-# two. [`05_evaluation`](05_evaluation.ipynb) reads the whole matrix and tests fold by fold
-# whether any of it predicts.
+# ## G. 写出
 #
-# Beside the parquet goes a small JSON file called a **digest sidecar**. It records a hash of the
-# values in the matrix, its row count, its key columns, and a hash of each panel the matrix was
-# built from. The hash is taken over the content rather than over the file's bytes, so writing the
-# same values again in a different row order leaves it alone and changing any one value moves it.
-# That is what makes it useful to a later stage: a stage that recorded which matrix it trained on
-# can tell whether the matrix has since changed, which a file name and a modification time cannot.
-# This stage reads no upstream case-study artifact, so the panels it records are the two loaded
-# ones, each restricted to the columns and window actually consumed.
+# 矩阵写入 `features/financial.parquet`，并被读取两次。[`04_model_based_features`](04_model_based_features.ipynb) 从中读取隐含波动率水平，并减去其根据价格估计的条件波动率，以得到此处构建的溢价的第二种版本；它也会读取本 notebook 的溢价列进行比较。[`05_evaluation`](05_evaluation.ipynb) 读取整个矩阵，并逐折检验其中是否有任何特征具有预测能力。
+#
+# parquet 旁边会写一个较小的 JSON 文件，称为**摘要 sidecar**。它记录矩阵数值的哈希、行数、键列，以及构建矩阵所用每个面板的哈希。哈希针对内容而非文件字节计算，因此相同数值即使按不同的行顺序重新写入，哈希仍不变；任一数值变化都会改变哈希。这使后续阶段能够判断矩阵是否改变：若某阶段记录了训练时使用的矩阵，就可以识别矩阵此后是否发生变化，而文件名和修改时间做不到这一点。本阶段不读取上游案例研究产物，因此 sidecar 记录的是两个已加载的面板，且各自只保留实际使用的列和时间窗口。
 
 # %%
 record = write_artifact(
@@ -1095,35 +867,18 @@ print(f"Wrote {display_path(FEATURES_DIR / 'financial.parquet')}, digest {record
 print(f"Read by 04_model_based_features.py and 05_evaluation.py, on {PANEL_KEY}")
 
 # %% [markdown]
-# ## What the matrix holds, and what it owes
+# <a id="what-the-matrix-holds-and-what-it-owes"></a>
 #
-# Everything above describes what was built. This last section describes what came out, and it
-# asks two questions rather than one.
+# ## 矩阵包含什么，以及它应覆盖什么
 #
-# The first is the usual one: what is in each column - how much is null, how much is exactly
-# zero, how far the extreme values sit from the body, whether a column is constant. A threshold
-# crossed here is a request for a sentence of explanation, not a verdict. A 45% null share is a
-# defect in a closing price and expected in a measure taken between two expiries; half the rows
-# at zero is a defect in a return and correct in a direction indicator. Only the column's own
-# meaning settles it, so the check reports and this notebook signs off.
+# 以上各节描述构建了什么。本节转而说明实际产出了什么，并提出两个问题。
 #
-# The second question is the one a null count cannot reach. **Coverage is measured against the
-# keys the labels declare, not against the rows this matrix happens to hold.** A matrix that
-# emits a thousand rows where a million were owed carries no nulls at all and is wrong; nothing
-# inside it can say so, because the missing rows are not there to be counted. The labels are the
-# right reference because a `(symbol, timestamp)` carrying a label and no feature row is one no
-# model can be asked to score - it is lost to every family at once, before any of them is fitted.
+# 第一个是常规问题：每列包含什么——空值占多少、恰为零的值有多少、极端值距分布主体多远、该列是否为常量。超过某个阈值意味着需要作出解释，而非直接判定对错。收盘价有 45% 空值属于缺陷；计算两个到期日之间的指标时，45% 空值则可能是预期情况。收益有一半为零是缺陷；方向指示变量有一半为零则是正确的。只有结合列本身的含义才能判定，因此检查负责报告，本 notebook 负责签核。
+#
+# 第二个问题无法靠空值计数回答。**覆盖率以标签声明的键为参照，而非以矩阵当前包含的行为参照**。若应有一百万行而矩阵只输出一千行，矩阵即使没有空值也仍然错误；由于缺失行不存在，矩阵内部无法指出这一点。标签是正确的参照，因为某个带标签的 `(symbol, timestamp)` 若没有特征行，就无法交给任何模型评分；在任何特征族拟合前，它已从所有特征族中同时丢失。
 #
 #
-# A shortfall against that reference is not by itself a defect, so the matrix declares where it is
-# entitled to be short before the number is printed. Two mechanisms decide it, and both are
-# already stated above rather than invented here. `KEEP_IF_PRESENT` keeps a key only where the
-# lagged ATM implied volatility and the trailing realized volatility both exist, so a security
-# owes nothing until `realized_vol` has filled and the surface has been quoted `IV_LAG` sessions
-# earlier - and the extract's first quoted session is itself later than the price panel's open,
-# which shifts every security's first usable row by the same amount. The budget below is that sum,
-# derived from the windows and the inputs rather than typed in. What the sign-off answers for is
-# the residual: keys inside a security's own span, and securities that spend more than the sum.
+# 相对于该参照出现缺口本身并不一定是缺陷，因此矩阵会在打印数量前声明哪些键允许缺失。缺失预算由两个机制决定，且上文已说明。`KEEP_IF_PRESENT` 只保留滞后 ATM 隐含波动率和滚动实现波动率都存在的键；因此，在 `realized_vol` 预热完成、且曲面报价已滞后 `IV_LAG` 个交易时段之前，证券不承担输出值的义务。此外，数据摘录中每只证券的首个期权报价晚于价格面板起点，所以每只证券的首个可用行都会相应后移同样的时间。下方预算由这些窗口和输入推导相加，而非手工填写。最终签核针对的是残差：证券自身历史跨度内的缺失键，以及缺失量超过预算机制的证券。
 
 # %%
 LEADING_BUDGET = W["realized_vol"][0] + IV_LAG
@@ -1148,11 +903,7 @@ report = quality_report(
 render_quality_report(report)
 
 # %% [markdown]
-# Two of those four rows are declared, and a declaration is only worth having if the notebook then
-# shows it holds. Both checks below ask the same question in the same way: for the keys a
-# mechanism is supposed to account for, did the input carry a row this stage dropped, or did it
-# never carry one? Measured at the lag the matrix actually reads - a surface row on the day of a
-# hole is irrelevant when the row the feature needs is the one before it.
+# 四种情况中有两种由声明的机制解释；只有 notebook 验证声明确实成立，声明才有意义。下方两项检查以相同方式回答同一个问题：对于某种机制应解释的键，输入中是否原本有一行却被本阶段丢弃，还是输入从未包含这一行？检查按矩阵实际读取时应用的滞后进行——缺口当天的曲面行并不相关，特征所需的是前一个交易时段的行。
 
 # %%
 sessions = daily.select("timestamp").unique().sort("timestamp").with_row_index("i")
@@ -1160,7 +911,7 @@ usable = surface_raw.filter(pl.col(KEEP_IF_PRESENT[0]).is_not_null()).select(PAN
 
 
 def carried_at_lag(keys: pl.DataFrame) -> int:
-    """How many of ``keys`` the surface could have been built from, one lag earlier."""
+    """统计 ``keys`` 中有多少键在滞后一个交易时段的位置存在曲面输入。"""
     return (
         keys.join(sessions, on="timestamp")
         .with_columns((pl.col("i") - IV_LAG).alias("i"))
@@ -1205,96 +956,44 @@ if over.height:
     )
 
 # %% [markdown]
-# ### Sign-off
+# <a id="sign-off"></a>
 #
-# **Coverage is 76.0% - 481,087 of the 629,444 keys the five labels declare - and it is the
-# number a declaration was needed for.** A quarter of the universe absent is either the extract
-# or a defect, and the percentage cannot say which. The classification does. 136,472 of the
-# 151,303 missing keys are interior, inside a security's own quoted range, which no window length
-# explains; the check above then asks the only question that settles them, and asks it at the lag
-# the matrix reads rather than at the session itself. **The surface carries a usable
-# `iv_30_atm` one session earlier for 150 of the 136,472.** Every other interior key has no
-# source row to build a feature from.
+# ### 核对确认
 #
-# So the shortfall is the licensed extract, not this stage: a forward return needs a price and
-# survives any session the security traded, while every column here needs a quoted surface that
-# resolved, and the surface is quoted for a name on far fewer sessions than the tape is. Stating
-# it here matters because a reader otherwise meets it downstream as an unexplained gap in a
-# leaderboard, with no way to tell a narrow universe from a weak model - and because it is lost to
-# every family at once, before any of them is fitted, so no model stage can recover one of them.
+# **覆盖率为 76.0%：五个标签声明的 629,444 个键中，矩阵覆盖 481,087 个。这正是需要提前声明预算的原因**。约四分之一的投资范围缺失，原因可能是数据摘录本身，也可能是缺陷，百分比无法判断是哪一种；分类结果可以。在 151,303 个缺失键中，有 136,472 个位于证券自身有报价的区间内，无法由任何窗口长度解释。上方检查再以唯一能判定原因的方式核查它们，并按矩阵实际读取的滞后时点，而非按该交易时段本身核查。**曲面在一个交易时段之前为 136,472 个内部缺失键中的 150 个提供了可用的 `iv_30_atm` 值**。其他所有内部缺失键都没有可用于构建特征的源数据行。
 #
-# **At the front, 613 securities pay the 21-session budget and 314 pay more, 2,180 sessions
-# between them.** The budget is the 20-session realized volatility plus the one-session surface
-# lag, and for 312 of those 314 the surface's first quote arrives after the price panel opens for
-# that name, which no window length was ever going to cover. **The residual is 139 keys** - 16
-# where the security has no feature row at all and 123 after its last - or 0.02% of the universe.
+# 因此短缺来自授权数据摘录，而非本阶段：只要证券在某个时段交易过，就可以计算前向股价收益；而这里每一列都需要已成功求解的期权曲面报价，且股票的曲面报价时段远少于股价记录。若不在此说明，读者会在下游排行榜中遇到无法解释的缺口，也无法区分投资范围较窄与模型较弱；这些键在所有特征族拟合前就同时缺失，任何模型阶段都无法补回。
 #
-# **2,946 keys carry a feature row and no label**, across 588 symbols and the whole sample. These
-# are the mirror case - a surface quoted on a session the label file does not cover - and at 0.6%
-# of the matrix they are carried rather than dropped, because a feature row with no label is
-# simply never joined.
+# **序列开头有 613 个证券恰好达到 21 个交易时段的预算，另有 314 个超过预算，超额合计 2,180 个交易时段**。预算由 20 个交易时段的实现波动率窗口加一个交易时段的曲面滞后构成；这 314 个证券中，有 312 个的首个曲面报价晚于其价格面板开始日期，任何窗口长度都无法覆盖这一段。**残差为 139 个键**：其中 16 个证券完全没有特征行，123 个位于各自历史末尾；占投资范围的 0.02%。
 #
-# **`term_ratio_z_63` is null on 96.2% of rows, and that is worse than it looks.** Of the 207,526
-# rows where its input `term_ratio_atm` is present, 189,398 carry no z-score. The window is the
-# reason: a 63-session standardization needs 63 observations of a column that is itself 56.9%
-# null, and a rolling window over a sparse series almost never fills. The column is kept because
-# where it does resolve it is the standardized quantity the model stages want, but a reader should
-# know it speaks for one row in twenty-six and treat any importance it earns accordingly. The
-# other term-structure z-scores below it inherit a milder form of the same arithmetic.
+# **有 2,946 个键带有特征行但没有标签**，分布于整个样本的 588 个股票代码。这是相反的一类情况——曲面在某个交易时段有报价，而标签文件没有覆盖该时段；它们占矩阵的 0.6%，并且保留而不删除，因为没有标签的特征行不会参与后续连接。
 #
-# **The remaining null flags are the option-derived columns, and they are expected.** A measure
-# taken between two expiries needs both to solve, so `term_ratio_atm`, `term_convexity` and
-# `term_slope_far_atm` sit near half. `mom_252d` and `mom_skip_recent` are at 21.1% because a
-# 252-session window cannot fill for a name with less than a year of unbroken history in the
-# sample. How a
-# model treats a missing value is a modelling choice, made in the model stages and not here.
+# **`term_ratio_z_63` 在 96.2% 的行中为空值，情况比表面看起来更糟**。在输入 `term_ratio_atm` 有值的 207,526 行中，189,398 行仍没有 z 分数。原因在于窗口：63 时段标准化需要该列连续 63 个观测，而输入列本身有 56.9% 为空；稀疏序列上的滚动窗口几乎无法填满。保留该列是因为它一旦有值，就是模型阶段需要的标准化指标；但读者应知道它只代表每 26 行中的 1 行，并据此解读它获得的任何重要性。下方其他期限结构 z 分数也以较轻程度继承了同样的计算限制。
 #
-# **Tails.** The four heavy-tail flags are all on *changes*: `d_iv_30_atm`, `d_skew_rr_30_25d`,
-# `iv_mom_5d` and `iv_mom_21d`. A daily change in implied volatility is near zero most days and
-# occasionally very large, so a ratio of the 99.9th percentile to the 75th of 30 to 95 is the
-# distribution behaving, not an outlier to winsorize. The cross-sectional percentile columns
-# beside them are bounded by construction, and those are what the model stages rank on.
+# **其余标记为空值的列都是期权衍生列，属于预期情况**。期限之间的指标需要两端都成功求解，因此 `term_ratio_atm`、`term_convexity` 和 `term_slope_far_atm` 的空值比例接近一半。`mom_252d` 和 `mom_skip_recent` 的空值比例为 21.1%，因为连续历史不足一年的股票无法填满 252 时段窗口。如何处理缺失值是建模选择，由模型阶段决定，而不是在此确定。
 #
-# **No column is constant and none carries a non-finite value.** Both would be flagged
-# unconditionally above, and neither is.
+# **尾部**。四个重尾标记都落在*变化量*上：`d_iv_30_atm`、`d_skew_rr_30_25d`、`iv_mom_5d` 和 `iv_mom_21d`。隐含波动率的日度变化大多数时候接近零，偶尔会非常大，因此 99.9 百分位与 75 百分位之比在 30 至 95 之间属于这种分布的正常表现，并非需要缩尾处理的异常值。其旁边的横截面百分位列按构造有界，模型阶段正是按这些列排序。
 #
+# **没有任何列是常量，也没有列包含非有限值**。上方对两者都作了无条件检查，而五类特征中均未出现。
+
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **State the timing contract before writing the feature.** The register fixes each family's
-#   lookback and lag in the configuration, and the warmup assertion, the timing figure and the
-#   review a reader can run all read those numbers rather than re-deriving them from the code.
-# - **Put a sparse input on a dense calendar before you shift it.** A shift over a panel's own
-#   rows moves back one *row*, which is one trading session only where the panel has a row on
-#   every session. Reindexing the surface onto the security's own sessions first is what makes the
-#   one-session lag, the carry-forward limit and every window after them mean sessions.
-# - **Rank inside the frame a decision is taken over.** A percentile within the decision date is
-#   the ordering a long-short book acts on; a rank pooled across dates answers a different
-#   question with the same arithmetic.
-# - **Test the seal by construction, not by inspection.** Rebuilding the matrix from inputs that
-#   stop at the boundary and comparing values catches any transform that fits across the sample,
-#   including the ones nobody thought to flag.
-# - **Read the matrix before modelling it.** Distribution, dispersion, redundancy and decay each
-#   rule out a use: a feature with no cross-sectional spread cannot rank, and one whose ordering
-#   decays inside the rebalance cycle cannot be traded at that cadence.
+# ## 要点总结
 #
-# ### Known limitations
+# - **写特征前先声明时序约定**。登记表在配置中固定各特征族的回看窗口和滞后；预热断言、时序图以及读者可运行的审查都会读取这些数值，而不是从代码中重新推导。
+# - **移位前先把稀疏输入放到稠密日历上**。在面板自身的行上移位只会回退一*行*；只有面板每个交易时段都有一行时，才等于回退一个交易时段。先将曲面重索引到证券自身的交易时段，才能确保一时段滞后、前向填充上限及后续所有窗口都按交易时段计数。
+# - **在决策所面对的范围内排序**。在决策日期内计算的百分位就是多空组合实际使用的排序；跨日期合并后再排名，虽然算式相同，却回答了另一个问题。
+# - **通过构造检验封存约束，而非只作检查**。用截至边界的输入重建矩阵，再比较共同数值，可以捕获任何跨全样本拟合的变换，包括此前无人想到需要检查的变换。
+# - **建模前先阅读矩阵**。分布、离散程度、冗余和衰减都会限制特征用途：横截面无离散度的特征无法排序；排序在再平衡周期内衰减的特征，也无法按该频率交易。
 #
-# - The carry forward makes a value stale rather than missing. It reaches backward only, so it
-#   cannot leak, but a carried level is indistinguishable from one that was quoted and did not
-#   move, and nothing emitted here records how old a value is. The two surface quality columns do
-#   not fill that gap: they describe the last solve, not its age.
-# - A failed volatility solve leaves a gap the carry forward only partly closes, so the
-#   option-derived columns never reach the coverage of the price columns and the measures taken
-#   between two maturities reach it least. A model trained on this matrix therefore sees a
-#   different number of rows per feature, and how it handles a missing value is a modelling choice
-#   rather than something settled here.
-# - Garman-Klass is taken entirely within the session, so it cannot see the overnight move at all;
-#   close-to-close spans that move but reads one price per session and needs a long window to
-#   settle. Carrying both is what covers the two, and neither one on its own does.
-# - The cross-sectional percentiles are taken over every name quoted on a date rather than over a
-#   liquidity-screened subset, so a thinly quoted name occupies a rank position it may not be
-#   tradable at. `setup.yaml` declares that screen and a later stage applies it.
+# <a id="known-limitations"></a>
 #
-# **Next**: `04_model_based_features.py` adds the features that are themselves model outputs,
-# where the rule is estimated from the data rather than written in advance.
+# ### 已知局限
+#
+# - 前向填充会把缺失变成陈旧值，而非让它继续为空。它只向后延续，因此不会造成泄漏；但填充值与实际报价后保持不变的值无法区分，当前产物也不记录数值有多旧。两个曲面质量列无法补上这一信息：它们描述最近一次求解，而非数值的时间。
+# - 波动率求解失败会留下缺口，前向填充只能部分弥合。因此期权衍生列的覆盖率始终低于价格列，而跨两个到期期限计算的指标覆盖率最低。基于该矩阵训练的模型会因特征不同而看到不同数量的行；缺失值如何处理是建模选择，本阶段不作决定。
+# - Garman–Klass 完全在单个交易时段内计算，因此看不到任何隔夜变动；收盘到收盘收益包含隔夜变动，但每个时段只读取一个价格，需要较长窗口才能稳定。两者同时保留才能覆盖这两种信息，任何一种单独使用都不行。
+# - 横截面百分位基于每个日期所有有报价的股票计算，而非经过流动性筛选的子集，因此报价稀疏的股票也会占据一个可能无法交易的排序位置。`setup.yaml` 声明了该筛选规则，后续阶段会应用。
+#
+# **下一步**：`04_model_based_features.py` 会增加由模型输出本身构成的特征，其规则从数据中估计，而非事先写定。

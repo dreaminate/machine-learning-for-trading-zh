@@ -1,4 +1,4 @@
-"""Run the reduced real-data proof for US-equities fold-major execution."""
+"""对美国股票按折优先执行的流程进行缩小规模的真实数据验证。"""
 
 from __future__ import annotations
 

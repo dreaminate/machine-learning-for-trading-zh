@@ -1,4 +1,4 @@
-"""Regression tests for validation-only temporal alignment in options evaluation."""
+"""针对期权评估中仅限验证集的时间对齐进行回归测试。"""
 
 from __future__ import annotations
 
@@ -62,11 +62,9 @@ def _synthetic_splits() -> list[dict]:
 
 
 def test_validation_alignment_keeps_only_dates_inside_a_validation_window() -> None:
-    """One value per date and symbol, and only the dates some fold scores.
+    """每个日期和标的只保留一个值，而且只保留至少被某一折评分的日期。
 
-    `04_model_based_features` fits on a refit schedule, so there is no per-fold estimate to
-    pick between and no holdout pass to exclude - what is left to get wrong is letting a
-    training date or a holdout date into the panel.
+    `04_model_based_features` 按重新拟合日程拟合，因此没有逐折估计需要择一，也没有留出运行需要排除；剩下可能出错的，是让训练日期或留出日期进入面板。
     """
     temporal = pl.DataFrame(
         {
@@ -91,13 +89,9 @@ def test_validation_alignment_keeps_only_dates_inside_a_validation_window() -> N
 
 
 def test_a_date_two_folds_both_score_is_kept_once() -> None:
-    """Overlapping validation windows contribute one row, not one row per fold.
+    """验证窗口重叠时只贡献一行，而非每折一行。
 
-    The case studies' own folds do not currently overlap, so the overlap is constructed:
-    under the per-fold artifact it produced two rows for one date and symbol, which is why
-    this function used to check for multiply assigned keys. Selecting by window makes it a
-    union, and the check is no longer needed - this pins that it is genuinely not needed
-    rather than merely absent.
+    案例研究当前的折并不重叠，因此这里构造了重叠情形。旧逐折制品会为同一日期和标的产生两行，这正是此前检查键被多次分配的原因。按窗口选择相当于取并集，该检查不再需要；这里固定的是它确实不再需要，而不只是被删掉了。
     """
     overlapping = [
         {
@@ -131,7 +125,7 @@ def test_a_date_two_folds_both_score_is_kept_once() -> None:
 
 
 def test_validation_alignment_fails_closed_on_a_fold_column() -> None:
-    """A fold column means the artifact came from the design this change replaced."""
+    """出现 fold 列，说明制品来自本次改动已替代的旧设计。"""
     temporal = pl.DataFrame(
         {
             "timestamp": [date(2019, 6, 3), date(2019, 6, 3), date(2020, 6, 3)],
@@ -175,7 +169,7 @@ def test_primary_label_purge_uses_each_rows_actual_expiry() -> None:
 
 
 def test_real_artifact_alignment_is_safe_after_regeneration() -> None:
-    """Exercise the alignment contract against the available production artifact."""
+    """使用现有生产制品检查时间对齐约定。"""
     # Features come from the artifact store and the config from the repo, because they
     # stopped living under one root on 2026-08-21 when the store moved out of ~/ml4t/code
     # so that repo could be archived. This test kept the old single root and every path
@@ -243,11 +237,9 @@ def test_real_artifact_alignment_is_safe_after_regeneration() -> None:
 
 
 def test_notebook_reads_the_temporal_panel_through_the_alignment_function() -> None:
-    """The panel is selected by validation window, never collapsed by dropping a key.
+    """面板应按验证窗口选择，而不是靠删除一个键后去重来合并。
 
-    `drop("fold").unique` was the collapse this guarded against when the artifact carried a
-    fold; the artifact has none now, so the equivalent mistake is `unique` on the join keys
-    with no window filter at all, which would silently admit training and holdout dates.
+    制品仍有 fold 时，`drop("fold").unique` 正是此测试要防止的做法。如今制品没有该列，等价错误变成不作窗口筛选，直接按连接键执行 `unique`；这会悄悄纳入训练和留出日期。
     """
     source = NOTEBOOK.read_text()
     assert 'drop("fold").unique' not in source

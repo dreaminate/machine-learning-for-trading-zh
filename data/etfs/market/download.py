@@ -22,23 +22,21 @@ from utils.downloading import (
 
 
 def undo_splits(panel: pl.DataFrame) -> pl.DataFrame:
-    """Restate a split-adjusted panel as the price and share count that reached the tape.
+    """将拆股调整后的面板还原为实际成交记录中的价格和股数。
 
-    A split on date ``d`` restates every price strictly before ``d``, so the factor that
-    undoes it at ``t`` is the product of every split after ``t``. The split date's own
-    price is already post-split and keeps whatever later splits apply to it. Yahoo writes
-    ``0`` in the split column where nothing split.
+    日期 ``d`` 的拆股会重述所有严格早于 ``d`` 的价格，因此在 ``t`` 时点
+    撤销这一调整所需的因子，是所有晚于 ``t`` 的拆股比例之积。
+    拆股当日价格本身已是拆股后的价格，只受之后拆股的影响。没有拆股时，Yahoo 在拆股列中写入 ``0``。
 
-    Turnover is invariant under this: price is multiplied and volume divided by the same
-    factor, which is why a split distorts a per-share commission but not a dollar-volume
-    screen.
+    成交额在这一操作下不变：价格乘以该因子，而成交量除以同一因子。
+    因此拆股会使每股佣金失真，却不会影响成交额筛选。
 
-    Args:
-        panel: ``timestamp``, ``symbol``, ``close``, ``volume``, ``split``, sorted within
-            symbol by timestamp.
+    参数：
+        panel: 包含 ``timestamp``、``symbol``、``close``、``volume``、``split``，
+            在每个标的内部按时间戳排序。
 
-    Returns:
-        ``timestamp``, ``symbol``, ``close``, ``volume``, with the splits removed.
+    返回：
+        撤销拆股调整后的 ``timestamp``、``symbol``、``close``、``volume``。
     """
     ratio = pl.when(pl.col("split") > 0).then(pl.col("split")).otherwise(1.0)
     return (
@@ -63,35 +61,31 @@ def undo_splits(panel: pl.DataFrame) -> pl.DataFrame:
 
 
 def write_unadjusted(manager) -> Path:
-    """Download the price a share actually traded at, and the number of shares that traded.
+    """下载实际每股成交价格与成交股数。
 
-    `etf_universe.parquet` is split- and dividend-adjusted throughout, which is what a
-    return needs and what a dollar amount must not use. An adjusted close is the traded
-    price divided by every distribution that followed it, so on SPY's first session here
-    it reads $87.23 against the $126.70 the fund actually changed hands at. Anything
-    denominated in dollars or in shares - a turnover screen, a commission quoted per share
-    - is wrong by that factor, and wrong by more the further back it looks.
+    `etf_universe.parquet` 已对全部数据进行拆股和分红复权，适合计算收益，却不能用于美元金额计算。
+    复权收盘价是在实际成交价上，按此后每次分配作除法调整得到的；
+    因此，这里 SPY 首个交易日的价格为 87.23 美元，而基金实际成交价是 126.70 美元。
+    以美元或股数计量的计算，例如成交额筛选、每股佣金，都会因该因子产生偏差，回溯越远偏差越大。
 
-    Two adjustments have to come off, and Yahoo removes only one of them for you.
-    ``auto_adjust=False`` gives a close still carrying every **split**: after IVW's 4:1 in
-    2020 its whole earlier history reads a quarter of what it traded at, and after OIH's
-    1:20 twenty times. Splits leave turnover alone, because the share count is scaled the
-    opposite way and the product is unchanged, but a commission quoted per share is wrong
-    by the split factor. So the cumulative future split is multiplied back out here and
-    the share count divided by it, which is what the two columns then mean: the price on
-    the tape that day, and the shares that changed hands that day.
+    两种调整都需要撤销，但 Yahoo 只帮你撤销其中一种。``auto_adjust=False`` 得到的收盘价
+    仍包含所有**拆股**调整：IVW 在 2020 年进行 4:1 拆股后，此前全部历史价格变为实际成交价的四分之一；
+    OIH 进行 1:20 合股后，此前价格则变为实际成交价的二十倍。
+    拆股不改变成交额，因为股数反向缩放，二者乘积不变；但每股佣金会因拆股因子而失真。
+    因此这里将价格乘回未来拆股的累积因子，将股数除以该因子。
+    这才是两列应表达的含义：当天实际记录的成交价格，以及当天实际成交的股数。
 
-    Splits are read to the present rather than to the end of the sample, because a split
-    restates the history behind it: VUG's 6:1 in April 2026 and PPLT's 10:1 in May 2026
-    both moved every price in this window.
+    拆股记录读取到当前日期，而非样本结束日期，因为拆股会重述此前的历史：
+    VUG 在 2026 年 4 月的 6:1 拆股，以及 PPLT 在 2026 年 5 月的 10:1 拆股，
+    都改变了这个窗口内的每个价格。
     """
     import yfinance as yf
 
     symbols = sorted(manager.config.get_all_symbols())
     frames: list[pl.DataFrame] = []
 
-    # Read to today, not to the configured end: a split after the sample still restates
-    # every price inside it, so the factor is only complete if the window reaches it.
+    # 读取到今天，而非配置的结束日期：样本结束后的拆股仍会重述样本内全部价格，
+    # 因此只有窗口涵盖该次拆股，调整因子才完整。
     today = (date.today() + timedelta(days=1)).isoformat()
     sample_end = date.fromisoformat(str(manager.config.end))
 
@@ -117,9 +111,8 @@ def write_unadjusted(manager) -> Path:
                     f"yfinance returned a 1-D {field} for {len(chunk)} symbols; "
                     "expected one column per ticker"
                 )
-            # yfinance names the column axis "Ticker" and leaves the index unnamed once a
-            # field is selected out of the multi-index, so name both here rather than
-            # depending on what reset_index() invents.
+            # 从多级索引选出一个字段后，yfinance 将列轴命名为 "Ticker"，索引则没有名称，
+            # 因此在此明确命名两者，不依赖 reset_index() 自动生成的名称。
             tidy = panel.rename_axis(index="timestamp", columns=None).reset_index()
             long = pl.from_pandas(tidy).unpivot(
                 index="timestamp", variable_name="symbol", value_name=name
@@ -189,14 +182,12 @@ def main() -> None:
     from ml4t.data.etfs import ETFDataManager
 
     data_root = resolve_data_dir(args.data_path)
-    config_path = args.config.expanduser()  # honor --config ~/... like other helpers
+    config_path = args.config.expanduser()  # 与其他工具一致，支持 --config ~/... 写法
     manager = ETFDataManager.from_config(config_path)
-    # ETFDataManager.from_config() absolutizes storage_path against the repo
-    # directory, which ignores ML4T_DATA_PATH; passing that absolute path back
-    # through resolve_storage_path is a no-op (it preserves absolute paths). Read
-    # the raw (relative) config value and re-resolve under the selected data root
-    # so ETF data lands alongside every other dataset — $ML4T_DATA_PATH/etfs/market
-    # — the same pattern the crypto/fx downloaders use.
+    # ETFDataManager.from_config() 会以仓库目录为基准，将 storage_path 转为绝对路径，
+    # 因而忽略 ML4T_DATA_PATH；将该绝对路径再传给 resolve_storage_path 也不会改变结果，因为它保留绝对路径。
+    # 这里读取配置中的原始相对路径，再以选定的数据根目录重新解析，使 ETF 数据与其他
+    # 数据集一同写入 $ML4T_DATA_PATH/etfs/market。crypto 与 FX 下载脚本采用相同做法。
     configured_storage = load_section(config_path, "etfs").get("storage_path")
     manager.config.storage_path = resolve_storage_path(data_root, configured_storage, "etfs")
 

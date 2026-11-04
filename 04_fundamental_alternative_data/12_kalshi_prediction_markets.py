@@ -14,54 +14,55 @@
 # ---
 
 # %% [markdown]
-# # Kalshi Prediction Markets: Regulated Event Contracts
+# <a id="kalshi-prediction-markets-regulated-event-contracts"></a>
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: Section 4.4 (Understanding Alternative Data)
+# # Kalshi 预测市场：受监管的事件合约
 #
-# ## Purpose
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.4 节（理解另类数据）
 #
-# A prediction market contract pays one dollar if a stated event happens and nothing if it does
-# not. Its price is therefore a probability, quoted directly, with no model in between: a contract
-# on "the federal funds rate is above four and a quarter percent at the April 2027 meeting"
-# trading at fourteen cents is a fourteen percent chance, priced by people with money at stake.
+# <a id="purpose"></a>
 #
-# Kalshi is the first such exchange the Commodity Futures Trading Commission has designated in the
-# United States, which makes it a legal venue rather than an offshore one and puts its data in
-# reach of an institutional research pipeline. This notebook reads its Federal Reserve rate
-# contracts, repairs the ingestion artifacts a thinly traded feed produces, checks the one
-# arbitrage relation the contracts have to satisfy, and measures whether there is enough trading
-# behind the prices to build a feature on.
+# ## 目的
 #
-# ## Learning Objectives
+# 如果约定事件发生，预测市场合约支付 1 美元；如果没有发生，则不支付。因此合约价格直接报价为概率，中间不需要模型：一份关于
+# "the federal funds rate is above four and a quarter percent at the April 2027 meeting" 的合约若以 14 美分交易，就表示市场给出
+# 14% 的概率，由投入资金承担风险的交易者共同定价。
 #
-# After completing this notebook, you will be able to:
+# Kalshi 是美国商品期货交易委员会认定的首家此类交易所，因此它是合法交易场所，而非离岸平台；其数据也可用于机构研究流程。本
+# Notebook 读取其中的美联储利率合约，修复低交易量数据源产生的摄取伪影，检查合约必须满足的套利关系，并衡量价格背后是否有
+# 足够的交易活动来支持特征构建。
 #
-# - Read a binary event contract's price as a probability, and decode a ticker into the event it
-#   settles on.
-# - Detect the ingestion artifacts a carry-forward feed produces, and repair them without letting
-#   a repair introduce information from the future.
-# - Read a family of contracts on the same event at different thresholds as a distribution, and
-#   check the monotonicity that distribution has to satisfy.
-# - Measure the trading behind a quoted price, and distinguish a price that moved from a price
-#   that was carried.
-# - Build the probability features a rate-sensitive strategy would use, and say what the sample
-#   supports.
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
+#
+# 完成本 Notebook 后，你将能够：
+#
+# - 将二元事件合约的价格解读为概率，并解析代码所对应的结算事件。
+# - 识别前向填充数据源产生的摄取伪影并修复它们，同时避免在修复中引入未来信息。
+# - 将同一事件不同阈值的合约视为一个概率分布，并检查该分布必须满足的单调性。
+# - 衡量报价背后的交易活动，并区分实际变动的价格与向前承接的价格。
+# - 构建利率敏感策略会使用的概率特征，并说明样本能够支持什么结论。
+#
+# <a id="prerequisites"></a>
+#
+# ## 先决条件
 #
 # ```bash
 # python data/prediction_markets/download.py
 # ```
 #
-# ## Cross-References
+# <a id="cross-references"></a>
 #
-# - **Upstream**: `data/prediction_markets/download.py`
-# - **Related**: [`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb) (the unregulated, higher-volume alternative)
+# ## 交叉参考
+#
+# - **上游**：`data/prediction_markets/download.py`
+# - **相关内容**：[`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb)（未受监管、交易量更高的替代平台）
 
 # %%
-"""Kalshi Prediction Markets - build event probability indicators from regulated binary contracts."""
+"""Kalshi 预测市场：从受监管的二元事件合约构建概率指标。"""
 
 import plotly.express as px
 import plotly.graph_objects as go
@@ -73,51 +74,50 @@ from utils.paths import get_output_dir
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-MOMENTUM_DAYS = 5  # window the change in implied probability is measured over
-VOLATILITY_DAYS = 10  # window its standard deviation and z-score are measured over
-CONFIDENT_PROBABILITY = 0.2  # a contract within this of zero or one is treated as settled
+MOMENTUM_DAYS = 5  # 衡量隐含概率变化的窗口
+VOLATILITY_DAYS = 10  # 计算标准差和 z-score 所用的窗口
+CONFIDENT_PROBABILITY = 0.2  # 合约概率距离 0 或 1 不超过此值时视为已确定
 
 # %%
 OUTPUT_DIR = get_output_dir(4, "kalshi")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1. What a contract is
+# <a id="1-what-a-contract-is"></a>
 #
-# A Kalshi contract settles at one dollar or nothing, so its price sits between the two and is
-# read as the probability of the event. The tick is a cent, which sets the resolution of that
-# probability at one percentage point.
+# ## 1. 合约是什么
 #
-# **What this feed carries is the bid, not a mid or a trade.** The downloader takes
-# `yes_bid` - the highest price anyone is currently offering to pay for the YES side - so every
-# price below is a lower bound on what the market thinks, short by whatever the spread is. On a
-# liquid contract that is a cent; on the contracts here, where days pass without a trade, it can
-# be a great deal more, and nothing in the file says how much.
+# Kalshi 合约的结算结果为 1 美元或零，因此价格介于两者之间，可解读为事件发生的概率。最小变动单位为 1 美分，对应的概率
+# 分辨率为 1 个百分点。
 #
-# | Property | Value |
+# **该数据源记录的是买价，而非中间价或成交价。**下载器读取 `yes_bid`——当前有人愿意为 YES 方支付的最高价格——因此
+# 下方所有价格都是市场观点的下界，低估幅度等于买卖价差。流动性好的合约价差约为 1 美分；这里的合约可能连续数日没有成交，
+# 价差会大得多，而文件没有记录其具体大小。
+#
+# | 属性 | 内容 |
 # |----------|-------|
-# | Regulator | Commodity Futures Trading Commission |
-# | Settlement | US dollars |
-# | Position limit | Twenty-five thousand dollars per contract |
-# | Trading hours | Continuous |
-# | Minimum tick | One cent |
+# | 监管机构 | 美国商品期货交易委员会 |
+# | 结算货币 | 美元 |
+# | 持仓限额 | 每份合约 25,000 美元 |
+# | 交易时段 | 全天连续交易 |
+# | 最小变动单位 | 1 美分 |
 #
-# ### Reading a ticker
+# <a id="reading-a-ticker"></a>
 #
-# `KXFED-27APR-T4.25` names three things: `KXFED` is the federal funds rate series, `27APR` is the
-# April 2027 meeting of the Federal Open Market Committee, and `T4.25` is the threshold. The
-# contract pays if the rate is **above** four and a quarter percent after that meeting, so its
-# price is the market's probability of that.
+# ### 解析代码
 #
-# The threshold is what makes the series interesting. One contract gives one probability; a
-# ladder of thresholds on the same meeting gives the whole distribution, which Part 4 draws.
+# `KXFED-27APR-T4.25` 包含三个信息：`KXFED` 表示联邦基金利率序列，`27APR` 表示 2027 年 4 月的联邦公开市场委员会会议，
+# `T4.25` 表示阈值。若会议结束后利率**高于** 4.25%，该合约就会支付，因此其价格就是市场对这一结果的概率判断。
+#
+# 阈值使这组序列具有研究价值。一份合约给出一个概率；同一会议的一组阶梯阈值合约则能给出完整分布，第 4 部分会将其绘出。
 
 # %% [markdown]
-# ## 2. The data, and how much trading is behind it
+# <a id="2-the-data-and-how-much-trading-is-behind-it"></a>
 #
-# The first three numbers to establish are how many bars there are, how many of them recorded a
-# trade, and how many recorded a change in price. On a market this young those are very different
-# numbers, and everything after depends on which one a statistic is really counting.
+# ## 2. 数据及其背后的交易量
+#
+# 首先要确认三个数：共有多少根 K 线，其中多少根记录了成交，又有多少根记录了价格变化。在这样年轻的市场中，这些数量相差
+# 很大；后续分析都取决于统计量实际计算的是哪一个。
 
 # %%
 raw = load_kalshi()
@@ -128,24 +128,21 @@ print(f"Contracts traded in the whole sample: {raw['volume'].sum():,.0f}")
 raw.head(5)
 
 # %% [markdown]
-# Five traded bars out of several hundred is the fact that governs the rest of the notebook. The
-# price on every other bar is a quote carried forward, which is a real number - somebody is
-# willing to trade there - and is not a transaction.
+# 数百根 K 线中只有 5 根发生了成交，这一事实决定了本 Notebook 后续分析的解释方式。其他 K 线上的价格都是向前承接的报价，
+# 这是一个真实价格——有人愿意按此交易——但并不代表发生了交易。
 
 # %% [markdown]
-# ### The artifacts a carry-forward feed produces
+# <a id="the-artifacts-a-carry-forward-feed-produces"></a>
 #
-# Two problems follow from the thinness, and both have to be dealt with before anything is
-# computed.
+# ### 前向填充数据源产生的伪影
 #
-# A price field of exactly zero alongside a positive high is an ingestion artifact. A live
-# contract trades strictly inside zero and one, and one that closes near ninety cents cannot have
-# printed a true zero the same day. Left in, a single such bar makes a pinned contract look like
-# the widest-ranging one in the universe.
+# 低交易量会带来两个问题，计算任何指标前都必须先处理。
 #
-# On a bar with no volume there is also no intraday range: the high and the low are carried from
-# whenever the contract last traded, so the distance between them measures the age of the quote
-# rather than the day's uncertainty. The close is the only field worth keeping on such a bar.
+# 若最高价为正而价格字段恰好为零，这就是数据摄取伪影。有效合约的交易价格严格介于 0 和 1 之间；若收盘价接近 90 美分，
+# 同一天就不可能真实成交为零。若不处理，一根这样的 K 线就会让价格几乎不动的合约看起来像全市场波动范围最大的合约。
+#
+# 成交量为零的 K 线也没有日内区间：最高价和最低价沿用合约上次成交时的数值，因此两者的差距衡量的是报价有多久，而非当天
+# 的不确定性。在这样的 K 线上，只有收盘价值得保留。
 
 # %%
 suspect = (pl.col("high") > 0.0) & (
@@ -162,9 +159,9 @@ traded = pl.col("volume") > 0
 kalshi = (
     raw.sort("symbol", "timestamp")
     .with_columns(
-        # Null the impossible closes, then carry the last real one forward. Only forward:
-        # a backward fill would put a later price on an earlier date, which is the exact
-        # look-ahead this chapter exists to prevent, and it is invisible once done.
+        # 将不可能的收盘价置空，再向前填充最近一次真实价格。只允许向前填充：
+        # 反向填充会把较晚的价格放到较早日期上，这正是本章要避免的前视偏差，
+        # 而且填完后无法看出曾经发生过这种错误。
         pl.when((pl.col("close") == 0.0) & (pl.col("high") > 0.0))
         .then(None)
         .otherwise(pl.col("close"))
@@ -172,7 +169,7 @@ kalshi = (
     )
     .with_columns(pl.col("close").forward_fill().over("symbol"))
     .with_columns(
-        # A bar that did not trade is a flat snapshot at its close, not a range.
+        # 没有成交的 K 线是以收盘价为准的平坦快照，不代表价格区间。
         pl.when(traded).then(pl.col("open")).otherwise(pl.col("close")).alias("open"),
         pl.when(traded).then(pl.col("high")).otherwise(pl.col("close")).alias("high"),
         pl.when(traded).then(pl.col("low")).otherwise(pl.col("close")).alias("low"),
@@ -184,11 +181,11 @@ print(
 )
 
 # %% [markdown]
-# ## 3. The contract universe
+# <a id="3-the-contract-universe"></a>
 #
-# With the artifacts out, each contract can be summarized by where its probability started and
-# ended, how often that probability changed at all, and how often it changed because somebody
-# traded.
+# ## 3. 合约范围
+#
+# 移除伪影后，可以从三个方面概括每份合约：概率起点和终点、概率发生变化的次数，以及因有人成交而发生变化的次数。
 
 # %%
 summary = (
@@ -207,45 +204,35 @@ summary = (
 summary
 
 # %% [markdown]
-# The gap between the last two columns is the whole story of this dataset. Prices move far more
-# often than trades happen, because the quote is revised whether or not anyone crosses it. That
-# is not a defect - a revised quote carries information - but it fixes what a statistic computed
-# on this series is measuring, which is quote revisions and not trading.
+# 最后两列之间的差距就是这份数据的核心。价格变动远比成交频繁，因为无论是否有人主动成交，报价都可能更新。这并非缺陷——更新
+# 后的报价仍然包含信息——但它决定了基于该序列计算的统计量衡量的是报价修订，而非交易。
 
 # %% [markdown]
-# ## 4. A threshold ladder is a distribution
+# <a id="4-a-threshold-ladder-is-a-distribution"></a>
 #
-# All the contracts here are on the federal funds rate, and several share a meeting at different
-# thresholds. Since each pays if the rate is *above* its threshold, reading a meeting's contracts
-# in threshold order gives the market's implied survival function for the rate: the probability of
-# exceeding each level.
+# ## 4. 阈值阶梯构成一个分布
 #
-# That structure carries an ordering. A higher threshold is harder to exceed, so the market's
-# probability for it cannot exceed a lower threshold's.
+# 这里的合约均围绕联邦基金利率，其中多份合约对应同一次会议、但设有不同阈值。每份合约都在利率*高于*自身阈值时支付，因此
+# 按阈值顺序读取某次会议的合约，就能得到市场隐含的利率生存函数：利率超过每个水平的概率。
 #
-# Checking that ordering on these prices is a **diagnostic and not an arbitrage test**, because
-# the prices are bids. Two contracts with different spreads can show a higher threshold's bid
-# above a lower one while their midpoints are correctly ordered, and nothing is tradeable: an
-# arbitrage needs the higher threshold's bid against the lower threshold's ask, net of fees.
+# 这一结构必须满足排序关系。更高的阈值更难超过，因此市场给出的概率不能高于较低阈值对应的概率。
 #
-# So a violation here says the bid ordering is broken and does not say why. Two spreads of
-# different widths and two quotes of different ages both produce it, and separating them needs
-# the ask side, which this feed does not carry. It is still worth running, because a feed that
-# never violates the ordering is one whose quotes move together, and that is a property to know
-# about before either price is used.
+# 检查这些价格的排序是**诊断，而非套利检验**，因为价格是买价。若两份合约的价差不同，较高阈值的买价可能高于较低阈值的
+# 买价，但二者中间价仍然排序正确，且没有可交易的套利机会：套利需要比较较高阈值的买价与较低阈值的卖价，并计入费用。
+#
+# 因此，违反排序只能说明买价顺序被打破，并不能说明原因。价差宽度不同或报价新旧不同都可能导致这种情况；要区分原因需要卖价，
+# 而该数据源没有提供卖价。这个检查仍然有价值，因为从不违反排序的数据源，其报价变化是协同的；使用任何一个价格前都应了解
+# 这一特性。
 
 # %% [markdown]
-# The downloader is configured for six Kalshi series and only the rate series uses the
-# meeting-and-threshold ticker shape, so the ladder is built from the contracts whose ticker
-# matches that shape rather than from everything loaded. A contract from another series reaches
-# the notebook as an unparsed row rather than as a crash or, worse, as a threshold read off the
-# wrong part of its name.
+# 下载器配置了六个 Kalshi 序列，只有利率序列的代码包含会议和阈值信息，因此阈值阶梯只从代码符合该结构的合约构建，而不是
+# 使用所有已加载数据。其他序列的合约会作为未解析行保留在 Notebook 中，不会导致崩溃，更不会从错误的代码片段中误读阈值。
 
 # %%
 THRESHOLD_TICKER = r"^KXFED-(?<meeting>[0-9]{2}[A-Z]{3})-T(?<threshold>[0-9]+(?:\.[0-9]+)?)$"
 
-# Select the threshold contracts first, then take their own latest date: taking the panel's
-# latest date first would return nothing whenever another series traded more recently.
+# 先筛出阈值合约，再取它们自身的最新日期：若先取整个面板的最新日期，
+# 只要其他序列的成交时间更晚，结果就会为空。
 threshold_contracts = (
     kalshi.with_columns(parsed=pl.col("symbol").str.extract_groups(THRESHOLD_TICKER))
     .unnest("parsed")
@@ -269,7 +256,7 @@ print(f"Places where a higher threshold's bid exceeds a lower threshold's: {len(
 ladder
 
 # %%
-# Ties on contract count are broken by meeting label so the same meeting is drawn on every run.
+# 合约数量相同时按会议标签打破平局，确保每次运行都绘制同一场会议。
 widest_meeting = (
     ladder.group_by("meeting").len().sort(["len", "meeting"], descending=[True, False])["meeting"]
 )
@@ -296,17 +283,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The curve falls fastest between the thresholds the market thinks are live, which is where the
-# distribution has its mass. The difference between two adjacent points is roughly the
-# probability the rate lands between those two levels - roughly, because each point is a bid and
-# the difference of two bids carries both spreads.
+# 曲线在市场认为可能发生的阈值之间下降最快，概率质量也集中在那里。相邻两点之差大致等于利率落在这两个水平之间的概率；这
+# 只是近似，因为每个点都是买价，两买价之差包含两边的价差。
 
 # %% [markdown]
-# ## 5. How the probabilities moved
+# <a id="5-how-the-probabilities-moved"></a>
 #
-# Over time, each contract's price traces the market's changing view. The contracts whose
-# thresholds sit near the expected rate move; the ones far above or below it stay pinned, because
-# no news plausibly changes their answer.
+# ## 5. 概率如何变化
+#
+# 随时间推移，每份合约的价格都会反映市场观点的变化。阈值接近预期利率的合约会发生变动；远高于或低于预期利率的合约则维持
+# 在原位，因为没有什么消息会合理地改变其结算结果。
 
 # %%
 most_movement = summary.head(3)["symbol"].to_list()
@@ -334,9 +320,8 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Every path is a staircase rather than a curve, and that shape is the sample rather than the
-# market: with a handful of price revisions per contract over three months, the series is flat
-# between them by construction.
+# 每条路径都呈阶梯状而非曲线；这是样本的形状，不是市场本身的形状：三个月里每份合约只有少数几次价格修订，因此各次修订之间
+# 的序列按构造就是平坦的。
 
 # %%
 meetings = sorted(
@@ -376,22 +361,22 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Features, and what this sample supports
+# <a id="6-features-and-what-this-sample-supports"></a>
 #
-# The features a rate-sensitive strategy would take from this feed are the ones any probability
-# path suggests: how far it has moved recently, how variable those moves are, where it sits
-# against its own recent range, and whether it has settled near certainty.
+# ## 6. 特征以及样本能够支持什么
 #
-# The intraday range is deliberately not among them. After the repair, a non-traded bar has a high
-# and a low equal to its close, so a range feature would be zero on every bar except the five that
-# traded, and would be measuring the repair rather than the market.
+# 利率敏感策略从该数据源中提取的特征，与任何概率路径所提示的相同：近期变动幅度、变动的波动程度、相对于近期范围的位置，
+# 以及概率是否已接近确定。
+#
+# 我们有意不使用日内区间。修复后，未成交 K 线的最高价和最低价都等于收盘价，因此除 5 根有成交的 K 线外，区间特征均为零；
+# 它衡量的将是修复方式，而非市场。
 
 # %%
 features = kalshi.sort("symbol", "timestamp").with_columns(
     probability_change=(pl.col("close") - pl.col("close").shift(MOMENTUM_DAYS)).over("symbol"),
     probability_volatility=pl.col("close").diff().rolling_std(VOLATILITY_DAYS).over("symbol"),
-    # A window in which the price never moved has no scale to standardize against, so the
-    # z-score is undefined there. Substituting zero would read as "exactly at its average".
+    # 若价格在整个窗口内都未变化，就没有可用于标准化的尺度，因此该处 z-score 未定义。
+    # 若用零替代，就会被理解为“恰好等于均值”。
     probability_zscore=(
         pl.when(pl.col("close").rolling_std(VOLATILITY_DAYS) > 0)
         .then(
@@ -414,14 +399,11 @@ defined = features.select(
 defined
 
 # %% [markdown]
-# The last two columns are the measurement this section exists for. The momentum feature is
-# defined on most bars and non-zero on few of them, and the z-score is undefined wherever the
-# price held still for the whole window. A model fitted on these columns would be fitting a
-# handful of events dressed as a daily panel.
+# 最后两列正是本节要测量的内容。动量特征在大多数 K 线上都有定义，但只有少数非零；只要价格在整个窗口内保持不变，z-score
+# 就未定义。用这些列拟合模型，相当于把少数事件伪装成日面板来拟合。
 #
-# That is a statement about this snapshot and not about the method. The construction is the right
-# one and the feed will support it once the market is older; what a reader should take from the
-# table is the habit of counting how many of a feature's values are real before using it.
+# 这说明的是当前快照的情况，而不是方法本身的问题。这里的构造是正确的；等市场历史变长后，数据源就能支持它。读者应从表格中
+# 记住的是：使用特征前，先统计它有多少个真实有效的取值。
 
 # %%
 features.select(
@@ -435,7 +417,9 @@ features.select(
 ).tail(8)
 
 # %% [markdown]
-# ## 7. Saving the feature panel
+# <a id="7-saving-the-feature-panel"></a>
+#
+# ## 7. 保存特征面板
 
 # %%
 output_file = OUTPUT_DIR / "kalshi_features.parquet"
@@ -443,25 +427,19 @@ features.write_parquet(output_file)
 print(f"Wrote {len(features):,} rows to {output_file}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. A binary contract's price is a probability with no model between the two, which is what makes
-#    a prediction market worth reading: every other forecast in a pipeline has to be calibrated,
-#    and this one is quoted. Check which price the feed carries, though. This one is the highest
-#    standing bid for the YES side, so it is short of the market's view by a spread that a thin
-#    book can make large.
-# 2. A ladder of thresholds on the same event is a distribution, and its ordering is worth
-#    checking: a higher threshold's probability cannot exceed a lower one's. On bid prices that is
-#    a staleness diagnostic rather than an arbitrage test, since an arbitrage compares a bid
-#    against an ask.
-# 3. Separate the bars that traded from the bars that were carried. A carried quote still holds
-#    information, but a statistic computed over both is measuring quote revisions, and a feature
-#    named for volume or for intraday range is measuring the carry.
-# 4. Repair forward, never backward. Filling a leading gap from a later value puts tomorrow's
-#    price on today's date, and nothing downstream will show that it happened.
-# 5. Count how many of a feature's values are real before fitting anything on it. A column that is
-#    defined on every row and non-zero on a handful is a panel in shape only.
+# ## 核心要点
 #
-# **Next**: [`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb) reads the
-# unregulated venue, where the volume is orders of magnitude larger and the trade-offs are
-# different.
+# 1. 二元合约的价格就是概率，两者之间不需要模型；这正是预测市场值得关注的原因：其他预测进入流程前都要校准，而这里直接给出
+#    报价。不过要先确认数据源记录的是什么价格。这里记录的是 YES 方当前最高挂单买价，因此相对于市场观点低了一个价差；
+#    流动性差的订单簿会让价差变得很大。
+# 2. 同一事件的一组阈值合约构成一个分布，值得检查其顺序：较高阈值的概率不能超过较低阈值。在仅有买价的数据中，这项检查
+#    是报价陈旧程度的诊断，而非套利检验，因为套利需要比较买价与卖价。
+# 3. 区分发生过成交的 K 线与向前承接报价的 K 线。承接的报价仍包含信息，但对二者一起计算的统计量衡量的是报价修订；名称
+#    指向成交量或日内区间的特征，实际衡量的则是承接报价。
+# 4. 只向前修复，绝不向后填充。用未来值填补开头的缺口，会把明天的价格放到今天的日期上，而下游不会显示这一错误。
+# 5. 对特征建模前，先统计有多少取值是真实有效的。如果一列每行都有定义，却只有少数行非零，那它只是形式上的面板。
+#
+# **下一步**：[`13_polymarket_prediction_markets`](13_polymarket_prediction_markets.ipynb) 将介绍未受监管的交易平台，其交易量高出
+# 数个数量级，权衡因素也有所不同。

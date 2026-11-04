@@ -1,49 +1,39 @@
-"""Anchor the repo's chapter imports and data root to the repo, not to ``cwd``.
+"""将仓库章节导入路径和数据根目录锚定到仓库，而非 ``cwd``。
 
-Python imports ``sitecustomize`` automatically at interpreter startup whenever
-it is found on the path. This module is loaded in both supported environments:
+Python 启动解释器时，只要在路径中找到 ``sitecustomize``，就会自动导入它。
+本模块会在两种受支持的环境中加载：
 
-* Docker — the repo is bind-mounted at ``/app`` with ``PYTHONPATH=/app``, so
-  ``/app/sitecustomize.py`` is on the startup path.
-* Local ``uv`` install — declared as a top-level ``py-module`` in
-  ``pyproject.toml``, so the editable finder resolves ``sitecustomize`` to this
-  file and ``site`` imports it at startup.
+* Docker：仓库绑定挂载到 ``/app``，并设置 ``PYTHONPATH=/app``，
+  因此 ``/app/sitecustomize.py`` 位于启动路径中。
+* 本地 ``uv`` 安装：在 ``pyproject.toml`` 中声明为顶层 ``py-module``，
+  因此可编辑安装查找器会将 ``sitecustomize`` 解析到本文件，``site`` 在启动时导入它。
 
-Debian and Ubuntu ship their own ``/usr/lib/pythonX.Y/sitecustomize.py``, which
-shadows this file whenever the venv is built on the system interpreter — the
-stdlib directory precedes the editable finder. ``pyproject.toml`` therefore
-pins ``python-preference = "only-managed"`` so ``uv`` downloads its own CPython
-rather than reusing the distro's. ``scripts/verify_installation.py`` checks that
-this module actually loaded, because nothing else reports that it did not.
+Debian 和 Ubuntu 自带 ``/usr/lib/pythonX.Y/sitecustomize.py``。当 venv 基于系统解释器构建时，
+标准库目录先于可编辑安装查找器，因此它会遮蔽本文件。为此，``pyproject.toml``
+固定设置 ``python-preference = "only-managed"``，使 ``uv`` 下载自己的 CPython，
+而非复用发行版的解释器。``scripts/verify_installation.py`` 会检查本模块是否实际加载，
+因为其他地方不会报告它未加载。
 
-Two things are set up here, both anchored to this file's directory so they do
-not depend on the working directory:
+这里设置两项内容，均锚定到本文件所在目录，因此不依赖工作目录：
 
-**Chapter imports.** Chapter directories (e.g. ``25_live_trading``) are
-number-prefixed so the repo lists them in reading order, which makes them
-invalid Python package names, so their helper modules (``async_utils``,
-``limit_orderbook``, ``rl_environments`` …) are importable only when the chapter
-directory is on ``sys.path``. Every ``NN_*`` directory is appended (append, not
-insert, so nothing shadows stdlib or installed packages). Chapter helper module
-names do not collide, so a flat append is unambiguous.
+**章节导入。**章节目录（如 ``25_live_trading``）带有数字前缀，以便仓库按阅读顺序排列它们，
+但这使它们无法作为合法的 Python 包名。因此，只有章节目录位于 ``sys.path`` 时，
+才能导入其中的辅助模块（``async_utils``、``limit_orderbook``、``rl_environments`` 等）。
+每个 ``NN_*`` 目录都会追加到路径末尾，而非插入前部，从而不遮蔽标准库或已安装的包。
+章节辅助模块名称互不冲突，因此平铺追加不会产生歧义。
 
-**The data root.** ``resolve_data_root()`` falls back to ``cwd/data`` when
-``ML4T_DATA_PATH`` is unset, so the answer depends on where the process started.
-Jupyter Lab starts each kernel in the notebook's own chapter directory, which
-made every data-loading notebook fail on the local ``uv`` path. Setting the
-variable here gives every entry point the same answer: an explicit value in the
-environment wins, then ``.env``, then ``<repo>/data``. Reading ``.env`` here is
-what makes the two groups of notebooks agree — those that import
-``utils.config`` (which calls ``load_dotenv``) and those that do not. When the
-value is the ``<repo>/data`` default rather than anyone's choice,
-``ML4T_DATA_PATH_IS_DEFAULT`` says so, which is what lets ``tests/conftest.py``
-still prefer a populated test-data checkout over the tracked source tree.
+**数据根目录。**未设置 ``ML4T_DATA_PATH`` 时，``resolve_data_root()`` 会回退到 ``cwd/data``，
+因此结果取决于进程从哪里启动。Jupyter Lab 在 Notebook 所属章节目录中启动各个内核，
+这曾使本地 ``uv`` 路径下所有加载数据的 Notebook 都失败。在这里设置变量，能让每个入口得到同一结果：
+优先使用环境中显式设置的值，其次读取 ``.env``，最后使用 ``<repo>/data``。
+在此读取 ``.env``，使两组 Notebook 的行为一致：一组导入 ``utils.config``，从而调用 ``load_dotenv``，
+另一组不导入。当值来自 ``<repo>/data`` 默认位置，而非任何人的选择时，
+``ML4T_DATA_PATH_IS_DEFAULT`` 会标明这一点，使 ``tests/conftest.py`` 仍能优先使用
+已填充数据的测试数据检出目录，而不是受版本控制的源文件树。
 
-Nothing here may raise: this module runs at the startup of every interpreter in
-the environment, so a failure would break the whole install rather than one
-notebook. Failing means leaving the variable unset, never setting a guess —
-``utils.config`` calls ``load_dotenv(override=False)``, so a wrong value set
-here is one nothing downstream can correct.
+这里的任何操作都不得抛出异常：本模块在环境中每个解释器启动时运行，
+失败会破坏整套安装，而非仅一个 Notebook。失败时应让变量保持未设置，绝不能设一个猜测值：
+``utils.config`` 调用的是 ``load_dotenv(override=False)``，因此在此设置的错误值无法被下游纠正。
 """
 
 import os
@@ -55,19 +45,16 @@ _REPO_ROOT = Path(__file__).resolve().parent
 
 
 def _force_utf8_console() -> None:
-    """Make stdout and stderr UTF-8 on Windows, where they default to the ANSI code page.
+    """在 Windows 上将 stdout 和 stderr 改为 UTF-8；它们默认采用 ANSI 代码页。
 
-    A Windows console interpreter encodes ``print`` through ``cp1252``, so the first
-    non-ASCII character in a progress line raises ``UnicodeEncodeError`` and takes the
-    process with it. ``data/futures/positioning/cot_download.py:135`` prints
-    ``f" {len(df):,} rows -> {out_path.name}"`` with a real arrow, and on the Reader
-    install walk that killed the CFTC download *after* all seven years had been fetched
-    and written - the data was on disk and the script died reporting it. Twenty-odd other
-    scripts under ``data/`` print non-ASCII too, so this belongs at the interpreter, not
-    at each print.
+    Windows 控制台解释器通过 ``cp1252`` 编码 ``print`` 输出，因此进度行中的首个非 ASCII 字符
+    就会引发 ``UnicodeEncodeError``，并使进程终止。``data/futures/positioning/cot_download.py:135``
+    使用真正的箭头打印 ``f" {len(df):,} rows -> {out_path.name}"``；在读者安装流程走查中，
+    这使 CFTC 下载在七年数据全部获取并写入*之后*失败：数据已经在磁盘上，脚本却在报告时终止。
+    ``data/`` 下另有二十多个脚本也会打印非 ASCII 字符，因此应在解释器层面处理，而非逐处修改 print。
 
-    Not ``PYTHONUTF8=1``: that only helps a reader who sets it before every command, and
-    ``.env`` is read too late - the streams already exist by then.
+    不采用 ``PYTHONUTF8=1``：它只能帮助每次运行命令前都设置该变量的读者，
+    而 ``.env`` 读取得太晚，届时这些流已经创建。
     """
     if sys.platform != "win32":
         return
@@ -79,7 +66,7 @@ def _force_utf8_console() -> None:
 
 try:
     _force_utf8_console()
-except Exception:  # noqa: BLE001 - startup hook: never break the interpreter
+except Exception:  # noqa: BLE001 - 启动钩子：绝不能破坏解释器
     pass
 
 for _chapter_dir in sorted(_REPO_ROOT.glob("[0-9][0-9]_*")):
@@ -90,19 +77,17 @@ for _chapter_dir in sorted(_REPO_ROOT.glob("[0-9][0-9]_*")):
 
 
 def _data_root_from_dotenv(repo_root: Path) -> str | None:
-    """Read ``ML4T_DATA_PATH`` out of ``<repo>/.env``, or report that it cannot.
+    """从 ``<repo>/.env`` 读取 ``ML4T_DATA_PATH``，或报告无法读取。
 
-    Returns the configured value, or ``None`` when the file does not exist or
-    does not set the variable. Raises when there is a ``.env`` whose value cannot
-    be read the way ``load_dotenv`` would read it — the caller must then leave the
-    environment alone, because ``utils.config`` calls ``load_dotenv(override=False)``
-    and so cannot correct a wrong value set here.
+    返回配置的值；文件不存在或未设置该变量时，返回 ``None``。
+    若存在 ``.env``，但无法按 ``load_dotenv`` 的方式读取其值，则抛出异常。
+    此时调用者必须保持环境不变，因为 ``utils.config`` 调用 ``load_dotenv(override=False)``，
+    无法纠正在此设置的错误值。
 
-    ``python-dotenv`` is imported lazily and only when there is a file to parse.
-    Importing it unconditionally costs ~15 ms on every interpreter start in the
-    environment, which roughly doubles bare startup; hand-rolling the parse
-    instead gets ``export KEY=``, inline comments and ``${VAR}`` interpolation
-    wrong, and each of those is a value a reader may legitimately write.
+    ``python-dotenv`` 采用惰性导入，且只在存在待解析文件时导入。
+    无条件导入会在环境中每次解释器启动时增加约 15 ms，几乎使空启动时间翻倍；
+    手写解析器则会错误处理 ``export KEY=``、行内注释和 ``${VAR}`` 插值，
+    而这些都是读者可能合理使用的写法。
     """
     env_file = repo_root / ".env"
     if not env_file.is_file():
@@ -113,28 +98,25 @@ def _data_root_from_dotenv(repo_root: Path) -> str | None:
 
 
 def _has_datasets(data_root: Path) -> bool:
-    """True where a data directory holds datasets and not just the tracked skeleton.
+    """数据目录包含数据集，而非仅有受版本控制的目录骨架时，返回 True。
 
-    ``data/`` is committed for ``download.py``, each dataset's ``config.yaml`` and the dataset
-    cards, while every parquet under it is gitignored. So the directory existing proves nothing,
-    and neither does a subdirectory: ``data/etfs/market/`` is tracked and arrives empty. Datasets
-    land at ``data/<domain>/*.parquet`` or ``data/<domain>/<source>/*.parquet``; both globs stop
-    at the first match and neither descends into the full tree.
+    ``data/`` 因 ``download.py``、各数据集的 ``config.yaml`` 和数据集说明卡而纳入版本控制，
+    其下每个 parquet 却都被 gitignore 忽略。因此目录存在不能证明有数据，子目录存在也不能：
+    ``data/etfs/market/`` 受版本控制，检出后为空。数据集位于 ``data/<domain>/*.parquet``
+    或 ``data/<domain>/<source>/*.parquet``；两个 glob 都在首次匹配时停止，均不会遍历完整目录树。
     """
     return any(next(data_root.glob(p), None) for p in ("*/*.parquet", "*/*/*.parquet"))
 
 
 def _main_worktree(repo_root: Path) -> Path | None:
-    """The repository's main working tree, or ``None`` if ``repo_root`` is not a linked worktree.
+    """仓库的主工作树；若 ``repo_root`` 不是链接工作树，则返回 ``None``。
 
-    ``--git-dir`` and ``--git-common-dir`` are equal in the main working tree and differ in a
-    linked one, and the common dir's parent IS the main working tree. Both are plumbing commands
-    with a stable contract.
+    在主工作树中，``--git-dir`` 与 ``--git-common-dir`` 相同，在链接工作树中则不同；
+    共享目录的父目录就是主工作树。两者都是具有稳定约定的 Git 底层命令。
 
-    Every failure returns ``None`` rather than propagating, and that is load-bearing: this runs
-    before ``ML4T_DATA_PATH`` is assigned, so an escaping error would reach the module-level
-    guard and leave the variable unset entirely - worse than the default it was refining. No
-    git, no git on PATH, a tarball install and a hung invocation all fall back to the default.
+    所有失败都返回 ``None``，而非向外传播，这一点至关重要：此函数在 ``ML4T_DATA_PATH``
+    赋值前运行，若错误逸出，就会进入模块级保护分支，使变量完全未设置，比原本要改进的默认值更差。
+    没有 Git、PATH 中没有 Git、以 tarball 安装，或调用挂起时，都会回退到默认值。
     """
     try:
         out = subprocess.run(
@@ -144,11 +126,11 @@ def _main_worktree(repo_root: Path) -> Path | None:
             text=True,
             timeout=10,
         )
-    except Exception:  # noqa: BLE001 - startup hook: a missing or hung git is not an error here
+    except Exception:  # noqa: BLE001 - 启动钩子：此处 Git 缺失或挂起不算错误
         return None
-    # One path per line, and splitting on whitespace instead would break on any checkout whose
-    # path contains a space: the two paths would arrive as three or more parts, fail the length
-    # test, and silently disable the fallback for exactly the reader who cannot tell why.
+    # 每行一个路径。若按空白分隔，路径含空格的检出目录就会出错：
+    # 两个路径会被拆成三个或更多部分，无法通过长度检查，
+    # 从而对最难知道原因的读者静默禁用回退。
     parts = [line.strip() for line in out.stdout.splitlines() if line.strip()]
     if out.returncode != 0 or len(parts) != 2 or parts[0] == parts[1]:
         return None
@@ -159,37 +141,34 @@ def _anchor_data_root(repo_root: Path) -> None:
     if os.environ.get("ML4T_DATA_PATH"):
         return
     configured = _data_root_from_dotenv(repo_root)
-    # A relative path in .env is relative to the repo, not to the process cwd —
-    # otherwise the setting reintroduces the defect it is being used to avoid.
+    # .env 中的相对路径以仓库为基准，而非进程 cwd；
+    # 否则这一设置会重新引入它本要避免的缺陷。
     data_root = Path(configured).expanduser() if configured else repo_root / "data"
     if not data_root.is_absolute():
         data_root = repo_root / data_root
     if configured is None and not _has_datasets(data_root):
-        # A reader has one clone, downloads into <repo>/data, and never reaches this branch.
-        # A linked `git worktree` does: it is a second working directory of one repository, so
-        # it gets the tracked skeleton of data/ and none of the gitignored datasets, which live
-        # only in the main working tree. Defaulting to the worktree's own data/ therefore names
-        # a directory that exists and holds nothing, and the reader is told to download tens of
-        # gigabytes already on the disk.
+        # 读者只有一份克隆，将数据下载到 <repo>/data，就永远不会进入此分支。
+        # 链接的 `git worktree` 则会：它是同一仓库的第二个工作目录，只获得受版本控制的 data/ 骨架，
+        # 不包含被 gitignore 忽略的数据集；这些数据集只存在于主工作树中。因此，默认使用工作树自身的 data/，
+        # 就会指向一个存在却没有数据的目录，进而要求读者重新下载磁盘上已有的数十 GB 数据。
         #
-        # Symlinking the datasets into the worktree is the other obvious fix and is worse: a
-        # directory symlink under data/ is not gitignored, so a `git add -A` commits an absolute
-        # machine-specific path into the repository.
+        # 另一个显而易见的修复是将数据集通过符号链接接入工作树，但这样更糟：
+        # data/ 下的目录符号链接不会被 gitignore 忽略，因此 `git add -A` 会将机器专属的绝对路径提交进仓库。
         main_tree = _main_worktree(repo_root)
         if main_tree is not None and _has_datasets(main_tree / "data"):
             data_root = main_tree / "data"
     os.environ["ML4T_DATA_PATH"] = str(data_root)
     if configured is None:
-        # This value is the repo-anchored default, not something anyone asked for.
-        # tests/conftest.py needs the difference: the tracked data/ tree is never
-        # empty, so an unmarked default would hide the populated test-data
-        # checkout and silently skip every data-dependent notebook test.
+        # 此值是锚定到仓库的默认值，并非任何人显式选择的值。
+        # tests/conftest.py 需要区分两者：受版本控制的 data/ 树永远不为空，
+        # 因此未标记的默认值会遮蔽已填充数据的测试数据检出目录，
+        # 并静默跳过所有依赖数据的 Notebook 测试。
         os.environ["ML4T_DATA_PATH_IS_DEFAULT"] = "1"
 
 
 try:
     _anchor_data_root(_REPO_ROOT)
-except Exception:  # noqa: BLE001 - startup hook: never break the interpreter
-    # Leaving ML4T_DATA_PATH unset is the safe failure: load_dotenv still applies
-    # the reader's .env later, which a wrong value set here would have blocked.
+except Exception:  # noqa: BLE001 - 启动钩子：绝不能破坏解释器
+    # 让 ML4T_DATA_PATH 保持未设置是安全的失败方式：load_dotenv 稍后仍可应用读者的 .env，
+    # 而此处若设置错误值，就会阻止它生效。
     pass

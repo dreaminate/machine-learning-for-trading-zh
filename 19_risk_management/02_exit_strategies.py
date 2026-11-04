@@ -14,38 +14,47 @@
 # ---
 
 # %% [markdown]
-# # Exit Strategies for Risk Management
-# **Docker image**: `ml4t`
+# <a id="exit-strategies-for-risk-management"></a>
 #
-# ## Purpose
-# Compare exit strategies that protect profits and limit losses on real ETF data:
-# fixed stops, trailing stops, ATR-scaled volatility exits, an ML exit signal, and
-# hybrid combinations. We measure stop-out frequency, win rate, and the trade-off
-# between loss control and avoidable churn.
+# # 风险管理的退出策略
+# **Docker 镜像**：`ml4t`
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Implement fixed and trailing stop-loss rules
-# - Design ATR-scaled volatility-adjusted exits
-# - Calibrate stops to a strategy's realized MAE/MFE excursion profile
-# - Compare rule-based, ML-driven, and hybrid exit policies on the same trades
+# <a id="purpose"></a>
 #
-# ## Book reference
-# - Section 19.4 - Drawdowns, Path Risk, and Time-to-Recovery
-# - Section 19.7 - Adaptive Risk Controls Without Leakage
+# ## 目的
+# 使用真实 ETF 数据，比较用于保护利润和限制损失的退出策略：固定止损、移动止损、ATR 缩放波动率退出、机器学习退出信号及混合组合。我们衡量止损触发频率、胜率，以及损失控制与可避免频繁交易之间的权衡。
 #
-# ## Prerequisites
-# - Familiarity with OHLCV bars, ATR, and simple classification metrics
-# - Comfort interpreting stop-loss tradeoffs in terms of win rate and whipsaw risk
+# <a id="learning-objectives"></a>
 #
-# **Companion**: For the ML two-model entry/exit architecture, see
-# [`08_ml_exit_signals`](08_ml_exit_signals.ipynb).
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - 实现固定止损和移动止损规则
+# - 设计按 ATR 缩放的波动率自适应退出规则
+# - 根据策略实际 MAE/MFE 走势校准止损
+# - 在同一组交易上比较规则型、机器学习驱动型和混合退出策略
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# - 第19.4节：回撤、路径风险与恢复时间
+# - 第19.7节：不产生泄漏的自适应风险控制
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+# - 熟悉 OHLCV 价格柱、ATR 和简单分类指标
+# - 能够从胜率和反复止损风险的角度解读止损权衡
+#
+# **配套内容**：机器学习双模型入场/退出架构见
+# [`08_ml_exit_signals`](08_ml_exit_signals.ipynb)。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Compare fixed, trailing, and volatility-adjusted exit rules."""
+"""比较固定止损、移动止损和波动率调整退出规则。"""
 
 from dataclasses import dataclass
 
@@ -85,31 +94,25 @@ ADVERSE_MOVE_THRESHOLD = -0.02
 TEST_FRACTION = 0.30
 
 # %% [markdown]
-# What each setting decides:
+# 各项设置的作用：
 #
-# - `SYMBOL`, `START_DATE` and `END_DATE` fix the price series every exit rule is simulated on.
-#   The window spans the 2020 drawdown, which is where stop rules earn or lose their keep.
-# - `LABEL_HORIZON` is how many sessions ahead the ML section looks when deciding whether a bar
-#   preceded an adverse move. It also sets the purge: that many rows are dropped before the test
-#   boundary, because each training label reads that far forward and would otherwise overlap the
-#   first test features.
-# - `ADVERSE_MOVE_THRESHOLD` is the move over that horizon that counts as adverse and defines the
-#   classifier's positive class. A less extreme threshold gives a more balanced problem and a
-#   signal worth less.
-# - `TEST_FRACTION` is the share of the sample held back for the chronological test.
-# - `N_TRADES` is how many entry dates are drawn. It sets the precision of every mean return
-#   reported: the standard errors in the tables shrink with its square root, and at this count
-#   they are large relative to the differences between policies.
-# - `SEED` fixes the entry dates and the model fit, so re-running reproduces the same trades.
+# - `SYMBOL`、`START_DATE` 和 `END_DATE` 固定所有退出规则使用的价格序列。时间窗口覆盖2020年回撤阶段，这是止损规则发挥作用或造成损失的关键时期。
+# - `LABEL_HORIZON` 指机器学习部分向前查看多少个交易时段，以判断某根价格柱之后是否出现不利变动。它也决定清除窗口：测试边界前会删除相同数量的行，因为每个训练标签都向前读取这么多期，否则会与首个测试特征重叠。
+# - `ADVERSE_MOVE_THRESHOLD` 是该预测区间内被视为不利变动的幅度，并定义分类器的正类。阈值越不极端，类别分布越均衡，但信号价值也越低。
+# - `TEST_FRACTION` 是按时间顺序留作测试的样本比例。
+# - `N_TRADES` 是抽取的入场日期数量，决定所有已报告平均收益的精度：表中标准误差随其平方根增大而缩小，但按当前数量计算，标准误差仍大于策略间的差异。
+# - `SEED` 固定入场日期和模型拟合结果，使重复运行能够复现同一组交易。
 
 # %% [markdown]
-# ## 1. Data Preparation
+# <a id="1-data-preparation"></a>
+#
+# ## 1. 数据准备
 
 # %%
 print(f"Loading {SYMBOL} data from canonical source...")
 etf_data = load_etfs()
 
-# Filter for SPY and date range
+# 筛选 SPY 和日期范围
 df = etf_data.filter(
     (pl.col("symbol") == SYMBOL)
     & (pl.col("timestamp") >= pl.lit(START_DATE).str.to_date())
@@ -126,16 +129,13 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### Price and Volatility Features
+# <a id="price-and-volatility-features"></a>
 #
-# The exit rules need three things from the price series: a measure of how far the price typically
-# travels in a day, for scaling stops to volatility; trend context, for the ML features; and the
-# raw returns everything else is built from.
+# ### 价格与波动率特征
 #
-# **Average true range** is the volatility measure the stop rules use. Rather than the plain
-# high-minus-low range, it takes the largest of three distances - today's range, and each of
-# today's extremes measured from yesterday's close - so that a gap between sessions counts as
-# movement rather than being missed entirely.
+# 退出规则需要从价格序列中获得三类信息：价格通常每日波动多大，用于按波动率缩放止损；用于机器学习特征的趋势背景；以及其他所有计算所依赖的原始收益。
+#
+# **平均真实波幅（ATR）**是止损规则使用的波动率指标。它不只计算最高价减最低价，而是在三种距离中取最大值：当日最高价与最低价的区间，以及当日最高价、最低价分别相对昨日收盘价的距离。这样，跨交易时段的跳空会被视为价格变动，而不会完全遗漏。
 
 # %%
 df = df.with_columns(
@@ -156,11 +156,11 @@ df = df.with_columns(
 )
 
 # %% [markdown]
-# ### Relative Strength Index
+# <a id="relative-strength-index"></a>
 #
-# The last feature is the relative strength index, which compares the average size of recent up
-# moves with the average size of recent down moves and maps the ratio onto a nought-to-hundred
-# scale. It enters the ML section as a measure of how one-sided recent trading has been.
+# ### 相对强弱指数
+#
+# 最后一项特征是相对强弱指数（RSI），它比较近期上涨幅度的平均值与近期下跌幅度的平均值，并将比值映射到0至100的区间。在机器学习部分，它用于衡量近期交易方向的偏向程度。
 
 # %%
 df = df.with_columns(
@@ -187,8 +187,7 @@ df = df.drop_nulls()
 print(f"After indicators: {len(df):,} bars")
 
 # %% [markdown]
-# A single helper keeps the manual simulations consistent about how they record
-# trade-level exit information.
+# 一个共用辅助函数确保手工模拟记录交易级退出信息时口径一致。
 
 
 # %%
@@ -200,7 +199,7 @@ def build_exit_result(
     exit_type: str,
     extra: dict | None = None,
 ) -> dict:
-    """Create a standard exit record for the simulation sections."""
+    """为模拟部分创建标准退出记录。"""
     result = {
         "entry_idx": entry_idx,
         "exit_idx": exit_idx,
@@ -216,8 +215,7 @@ def build_exit_result(
 
 
 # %% [markdown]
-# A shared OHLC oracle makes gap handling and same-bar ordering explicit for
-# every fixed barrier simulation.
+# 共用的 OHLC 判定逻辑明确规定了跳空处理方式和同一价格柱内的触发顺序，适用于所有固定障碍模拟。
 
 
 # %%
@@ -228,7 +226,7 @@ def long_barrier_fill(
     stop_price: float,
     take_profit_price: float,
 ) -> tuple[float, str] | None:
-    """Return a gap-aware long-position barrier fill for one OHLC bar."""
+    """返回单根 OHLC 价格柱上考虑跳空的多头障碍成交结果。"""
     if open_price <= stop_price:
         return open_price, "stop_loss"
     if open_price >= take_profit_price:
@@ -237,8 +235,8 @@ def long_barrier_fill(
     stop_hit = low_price <= stop_price
     take_profit_hit = high_price >= take_profit_price
     if stop_hit:
-        # Daily bars do not reveal whether the high or low occurred first.
-        # Use the conservative stop-first convention when both are touched.
+        # 日线无法显示最高价和最低价哪个先出现。
+        # 两者同时触及时采用保守的止损优先约定。
         return stop_price, "stop_loss"
     if take_profit_hit:
         return take_profit_price, "take_profit"
@@ -246,18 +244,16 @@ def long_barrier_fill(
 
 
 # %% [markdown]
-# ### Reading a Set of Trade Outcomes
+# <a id="reading-a-set-of-trade-outcomes"></a>
 #
-# Every comparison below is a mean over a finite number of trades, and trade returns are dispersed
-# enough that two policies can differ by a large-looking amount purely by chance. The helper
-# reports the standard error of each mean alongside it - the sample standard deviation divided by
-# the square root of the trade count - so a difference between two rows can be read against the
-# precision of the rows themselves. A gap smaller than a couple of standard errors is not a result.
+# ### 解读一组交易结果
+#
+# 下方每项比较都是有限笔交易的均值，且交易收益存在足够大的离散度，因此两种策略看似显著的差异可能纯属偶然。辅助函数同时报告各均值的标准误——样本标准差除以交易笔数的平方根——以便根据各行自身的估计精度解读差异。若差距小于几个标准误，就不能视为有结论的结果。
 
 
 # %%
 def summarize_trades(results: list[dict]) -> dict:
-    """Mean trade return with its standard error, the win rate, and the trade count."""
+    """返回平均交易收益及其标准误、胜率和交易次数。"""
     returns = np.array([r["return"] for r in results], dtype=float)
     n = len(returns)
     return {
@@ -269,28 +265,28 @@ def summarize_trades(results: list[dict]) -> dict:
 
 
 # %% [markdown]
-# ## 2. Fixed Take Profit / Stop Loss
+# <a id="2-fixed-take-profit--stop-loss"></a>
 #
-# The simplest exit strategy: exit when price hits a fixed percentage target or stop.
+# ## 2. 固定止盈/止损
+#
+# 最简单的退出策略：当价格触及固定百分比目标位或止损位时退出。
 
 
 # %% [markdown]
-# The fixed-stop configuration exposes the two policy parameters: the acceptable loss and the take-profit target.
+# 固定止损配置包含两个策略参数：可接受的损失幅度和止盈目标。
 
 
 # %%
 @dataclass
 class FixedExitConfig:
-    """Configuration for fixed take profit / stop loss."""
+    """固定止盈/止损配置。"""
 
-    take_profit_pct: float = 0.05  # 5% take profit
-    stop_loss_pct: float = 0.02  # 2% stop loss
+    take_profit_pct: float = 0.05  # 5% 止盈
+    stop_loss_pct: float = 0.02  # 2% 止损
 
 
 # %% [markdown]
-# The simulator treats the stop and target as resting orders from the entry close. Overnight gaps
-# fill at the next open; intraday touches fill at the barrier. When a daily bar touches both, the
-# conservative stop-first convention resolves the unknown ordering.
+# 模拟器将止损和止盈目标视为从入场收盘起就挂出的订单。隔夜跳空在下一次开盘时成交；日内触及障碍价时按该价成交。若同一日线同时触及止损和止盈，则采用保守的“止损优先”约定，处理无法观察的先后顺序。
 
 
 # %%
@@ -303,7 +299,7 @@ def simulate_fixed_exits(
     config: FixedExitConfig,
     max_holding_days: int = 20,
 ) -> list[dict]:
-    """Simulate fixed take-profit and stop-loss exits."""
+    """模拟固定止盈和止损退出。"""
     results = []
 
     for entry_idx in entry_indices:
@@ -328,15 +324,13 @@ def simulate_fixed_exits(
 
 
 # %% [markdown]
-# ### Entry Dates Chosen at Random, on Purpose
+# <a id="entry-dates-chosen-at-random-on-purpose"></a>
 #
-# The entries below are drawn uniformly from the sample rather than produced by a signal. That is
-# the control this comparison needs: an exit rule's job is to manage a position after it exists,
-# and entries carrying an edge would let a rule look good by accident of when it happened to close.
-# Random entries have no edge in either direction, so any difference between rules is the rules.
+# ### 有意随机选择入场日期
 #
-# What random entries cannot do is make the comparison precise. Each rule is measured over the same
-# finite set of trades, and the tables report the standard error of every mean for that reason.
+# 下方入场日期从样本中均匀随机抽取，而非由信号生成。这正是该比较所需的控制条件：退出规则的任务是在持仓建立后管理它；若入场本身带有优势，规则可能只是碰巧在有利时点退出，从而显得表现良好。随机入场在两个方向上都没有优势，因此规则间的差异才来自规则本身。
+
+# 但随机入场无法提高比较精度。每条规则都在同一组有限交易上评估，因此表格会报告每个均值的标准误。
 
 # %%
 entry_indices = np.sort(np.random.choice(range(50, len(df) - 50), size=N_TRADES, replace=False))
@@ -345,14 +339,14 @@ prices = df["close"].to_numpy()
 opens = df["open"].to_numpy()
 highs = df["high"].to_numpy()
 lows = df["low"].to_numpy()
-# Cast to a single resolution: two datetime64 values of different units compare equal but hash
-# differently, and these timestamps are used as dictionary keys in the ML section.
+# 将时间戳统一到同一精度：不同单位的两个 datetime64 值可能比较相等但哈希值不同；
+# 机器学习部分会将这些时间戳用作字典键。
 bar_timestamps = df["timestamp"].to_numpy().astype("datetime64[ns]")
 
 configs = [
-    FixedExitConfig(take_profit_pct=0.05, stop_loss_pct=0.01),  # Tight stop
-    FixedExitConfig(take_profit_pct=0.05, stop_loss_pct=0.02),  # Medium stop
-    FixedExitConfig(take_profit_pct=0.05, stop_loss_pct=0.03),  # Wide stop
+    FixedExitConfig(take_profit_pct=0.05, stop_loss_pct=0.01),  # 紧止损
+    FixedExitConfig(take_profit_pct=0.05, stop_loss_pct=0.02),  # 中等止损
+    FixedExitConfig(take_profit_pct=0.05, stop_loss_pct=0.03),  # 宽止损
 ]
 
 results_by_config = {}
@@ -361,11 +355,7 @@ for config in configs:
     results_by_config[f"SL={config.stop_loss_pct:.0%}"] = results
 
 # %% [markdown]
-# The summary separates stop-outs, targets and timeouts, because that is where the effect of
-# tightening the stop is actually legible. The exit-type counts are close to deterministic given
-# the price path: a tighter stop is touched more often, and that shows up as a large, reliable
-# shift between the three columns. The mean return is not legible in the same way, which is why
-# its standard error sits next to it.
+# 汇总表将止损、止盈和超时退出分开统计，因为收紧止损的影响最清楚地体现在这里。给定价格路径后，退出类型的计数近乎确定：止损越紧，触发越频繁，三列之间便会出现明显且可靠的变化。平均收益则没有同样清晰的规律，因此旁边同时列出其标准误。
 
 # %%
 fixed_summary_rows = []
@@ -384,7 +374,7 @@ fixed_summary_df = pl.DataFrame(fixed_summary_rows).with_columns(pl.exclude("con
 fixed_summary_df
 
 # %%
-# Persist trade-return distribution by stop-loss config for the figure-19.4 publication script.
+# 按止损配置保存交易收益分布，供图19.4的发布脚本使用。
 fixed_returns_rows = []
 for name, results in results_by_config.items():
     for r in results:
@@ -392,8 +382,7 @@ for name, results in results_by_config.items():
 pl.DataFrame(fixed_returns_rows).write_parquet(OUTPUT_DIR / "fixed_stop_loss_returns.parquet")
 
 # %% [markdown]
-# All three panels use bins derived once from the pooled returns. Identical bin
-# edges and axis limits make differences in shape and tail mass comparable.
+# 三个面板均使用基于合并收益一次性确定的分箱。统一分箱边界和坐标轴范围，使分布形状和尾部质量可以比较。
 
 # %%
 pooled_fixed_returns = np.concatenate(
@@ -417,8 +406,7 @@ fig = make_subplots(
 )
 
 # %% [markdown]
-# The aligned panels now isolate distributional differences rather than changes
-# introduced by Plotly's panel-specific automatic binning.
+# 对齐后的面板反映的是分布差异，而非 Plotly 为各面板自动分箱所引入的变化。
 
 # %%
 stop_colors = [COLORS["blue"], COLORS["amber"], COLORS["copper"]]
@@ -455,26 +443,28 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Trailing Stop Loss
+# <a id="3-trailing-stop-loss"></a>
 #
-# Trailing stops follow price upward, locking in profits as the position moves favorably.
+# ## 3. 移动止损
+#
+# 移动止损会随价格上涨而上移，在持仓朝有利方向变化时锁定利润。
 
 
 # %% [markdown]
-# Trailing-stop settings separate the initial protection level from the distance that trails the high-water mark.
+# 移动止损设置将初始保护水平与相对于最高水位的跟踪距离分开。
 
 
 # %%
 @dataclass
 class TrailingStopConfig:
-    """Configuration for trailing stop loss."""
+    """移动止损配置。"""
 
-    initial_stop_pct: float = 0.02  # Initial stop distance
-    trail_pct: float = 0.015  # Trailing distance
+    initial_stop_pct: float = 0.02  # 初始止损距离
+    trail_pct: float = 0.015  # 跟踪距离
 
 
 def trailing_stop_fill(open_price: float, low_price: float, stop_price: float) -> float | None:
-    """Return a gap-aware trailing-stop fill, if the resting stop is touched."""
+    """若触及挂出的移动止损价，则返回考虑跳空的成交结果。"""
     if open_price <= stop_price:
         return open_price
     if low_price <= stop_price:
@@ -483,9 +473,7 @@ def trailing_stop_fill(open_price: float, low_price: float, stop_price: float) -
 
 
 # %% [markdown]
-# The trailing-stop simulator applies today's resting stop before using a new
-# high to tighten tomorrow's stop. This avoids assuming the unknown order of a
-# daily bar's high and low.
+# 移动止损模拟器先应用当日已挂出的止损，再使用当日新高收紧次日止损。这避免了假定日线中的最高价和最低价孰先孰后的未知顺序。
 
 
 # %%
@@ -498,7 +486,7 @@ def simulate_trailing_stops(
     config: TrailingStopConfig,
     max_holding_days: int = 50,
 ) -> list:
-    """Simulate a trailing stop that ratchets upward with the high-water mark."""
+    """模拟随最高水位逐步上移的移动止损。"""
     results = []
 
     for entry_idx in entry_indices:
@@ -532,9 +520,9 @@ def simulate_trailing_stops(
 
 # %%
 trailing_configs = [
-    TrailingStopConfig(initial_stop_pct=0.02, trail_pct=0.01),  # Tight trail
-    TrailingStopConfig(initial_stop_pct=0.02, trail_pct=0.02),  # Medium trail
-    TrailingStopConfig(initial_stop_pct=0.02, trail_pct=0.03),  # Wide trail
+    TrailingStopConfig(initial_stop_pct=0.02, trail_pct=0.01),  # 紧跟踪
+    TrailingStopConfig(initial_stop_pct=0.02, trail_pct=0.02),  # 中等跟踪
+    TrailingStopConfig(initial_stop_pct=0.02, trail_pct=0.03),  # 宽跟踪
 ]
 
 trailing_results = {}
@@ -542,7 +530,7 @@ for config in trailing_configs:
     results = simulate_trailing_stops(prices, opens, highs, lows, entry_indices, config)
     trailing_results[f"Trail={config.trail_pct:.0%}"] = results
 
-# Compare to fixed stop
+# 与固定止损比较。
 fixed_results = simulate_fixed_exits(
     prices,
     opens,
@@ -553,8 +541,7 @@ fixed_results = simulate_fixed_exits(
 )
 
 # %% [markdown]
-# Trailing stops ratchet upward after favorable moves. The comparison shows how
-# tighter and wider trails exchange quicker protection for more room to recover.
+# 价格朝有利方向变动后，移动止损会逐步上移。比较结果展示了较紧和较宽的跟踪距离如何在更快保护利润与留出更多回撤恢复空间之间取舍。
 
 # %%
 trailing_rows = []
@@ -570,27 +557,28 @@ trailing_summary_df = pl.DataFrame(trailing_rows).with_columns(pl.exclude("confi
 trailing_summary_df
 
 # %% [markdown]
-# ## 4. Volatility-Adjusted Stops (ATR-Based)
+# <a id="4-volatility-adjusted-stops-atr-based"></a>
 #
-# ATR-based stops adapt to market volatility, using wider stops in volatile markets
-# and tighter stops in calm markets.
+# ## 4. 波动率调整止损（基于 ATR）
+#
+# 基于 ATR 的止损会适应市场波动：在高波动市场使用较宽止损，在平静市场使用较紧止损。
 
 
 # %% [markdown]
-# ATR configuration determines how many volatility units to allow on the downside and upside.
+# ATR 配置决定在下行和上行方向分别允许多少个波动率单位。
 
 
 # %%
 @dataclass
 class ATRStopConfig:
-    """Configuration for ATR-based stops."""
+    """基于 ATR 的止损配置。"""
 
-    atr_multiplier: float = 2.0  # Stop = entry - N * ATR
-    take_profit_multiplier: float = 3.0  # TP = entry + N * ATR
+    atr_multiplier: float = 2.0  # 止损 = 入场价 - N * ATR
+    take_profit_multiplier: float = 3.0  # 止盈 = 入场价 + N * ATR
 
 
 # %% [markdown]
-# ATR exits reuse the same barrier logic as fixed stops, but rescale both barriers by current volatility.
+# ATR 退出沿用固定止损的同一障碍判定逻辑，但会根据当前波动率重新缩放两个障碍位。
 
 
 # %%
@@ -604,7 +592,7 @@ def simulate_atr_exits(
     config: ATRStopConfig,
     max_holding_days: int = 30,
 ) -> list:
-    """Simulate ATR-based exits with volatility-scaled barriers."""
+    """使用按波动率缩放的障碍位模拟 ATR 退出。"""
     results = []
 
     for entry_idx in entry_indices:
@@ -636,13 +624,13 @@ def simulate_atr_exits(
 
 
 # %%
-# Simulate ATR-based exits
+# 模拟基于 ATR 的退出。
 atr = df["atr_14"].to_numpy()
 
 atr_configs = [
-    ATRStopConfig(atr_multiplier=1.5, take_profit_multiplier=2.0),  # Tight
-    ATRStopConfig(atr_multiplier=2.0, take_profit_multiplier=3.0),  # Medium
-    ATRStopConfig(atr_multiplier=3.0, take_profit_multiplier=4.0),  # Wide
+    ATRStopConfig(atr_multiplier=1.5, take_profit_multiplier=2.0),  # 紧
+    ATRStopConfig(atr_multiplier=2.0, take_profit_multiplier=3.0),  # 中等
+    ATRStopConfig(atr_multiplier=3.0, take_profit_multiplier=4.0),  # 宽
 ]
 
 atr_results = {}
@@ -651,9 +639,7 @@ for config in atr_configs:
     atr_results[f"ATR×{config.atr_multiplier}"] = results
 
 # %% [markdown]
-# ATR-scaled stops widen automatically when realized volatility is high and tighten
-# when it's calm; the standard deviation of stop distance shows how much the rule
-# adapts within a single configuration.
+# 实现波动率升高时，ATR 缩放止损会自动放宽；市场平静时则会收紧。止损距离的标准差显示了在同一配置内该规则的自适应程度。
 
 # %%
 atr_rows = []
@@ -671,7 +657,7 @@ atr_summary_df = pl.DataFrame(atr_rows).with_columns(pl.exclude("config").round(
 atr_summary_df
 
 # %%
-# Visualize how stop distance varies with volatility
+# 可视化止损距离随波动率的变化。
 fig = go.Figure()
 
 for (name, results), color in zip(atr_results.items(), stop_colors, strict=True):
@@ -690,28 +676,24 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. ML-Based Exit Signals
+# <a id="5-ml-based-exit-signals"></a>
 #
-# The rules so far react to price: the stop fires once the loss has happened. A model can in
-# principle fire earlier, by recognizing conditions that have preceded adverse moves before. That
-# is the claim to test here.
+# ## 5. 基于机器学习的退出信号
 #
-# The classifier is asked one question per bar: did the close fall by more than
-# `ADVERSE_MOVE_THRESHOLD` over the next `LABEL_HORIZON` sessions? Its inputs are the technical
-# features built above. Its output is a probability, and the exit rule is a threshold on it.
+# 到目前为止的规则都是对价格作出反应：损失发生后止损才会触发。理论上，模型可以识别此前预示不利变动的条件，从而更早发出信号。本节将检验这一主张。
 #
-# Three things about the setup matter more than the model choice, and each is handled explicitly
-# below: the split is chronological, the training rows that overlap the test window are purged, and
-# every probability is delayed to the session on which it could first be traded.
+# 分类器对每根价格柱回答一个问题：未来的收盘价跌幅是否超过 `ADVERSE_MOVE_THRESHOLD`，并在接下来的 `LABEL_HORIZON` 个交易时段内发生？其输入为上方构建的技术特征，输出为概率，退出规则则对该概率设置阈值。
+#
+# 设置中有三点比模型选择更重要，下文会逐一明确处理：按时间顺序划分数据，剔除与测试窗口重叠的训练行，并将每个概率信号延迟到最早可实际交易的时段。
 
 # %%
 df_ml = df.with_columns(
     [
-        # Target: price drops >2% in next 5 days
+        # 目标：未来5日内价格下跌超过2%
         (pl.col("close").shift(-LABEL_HORIZON) / pl.col("close") - 1 < ADVERSE_MOVE_THRESHOLD)
         .cast(pl.Int32)
         .alias("target"),
-        # Features
+        # 特征
         pl.col("returns").alias("ret_1d"),
         pl.col("returns_5d").alias("ret_5d"),
         (pl.col("close").pct_change(10)).alias("ret_10d"),
@@ -725,10 +707,7 @@ df_ml = df.with_columns(
 ).drop_nulls()
 
 # %% [markdown]
-# The nine features are returns over four horizons, realized volatility, the relative strength
-# index, the distance from two moving averages, and volume relative to its own recent average.
-# `08_ml_exit_signals` builds the two-model entry-and-exit architecture; the model here predicts
-# only the exit side.
+# 九个特征包括四种周期的收益、实现波动率、相对强弱指数、价格与两条移动平均线的距离，以及成交量相对于近期均值的比例。`08_ml_exit_signals` 构建了入场和退出双模型架构；此处的模型只预测退出信号。
 
 # %%
 FEATURES = [
@@ -747,13 +726,11 @@ print(f"ML dataset: {len(df_ml):,} samples")
 print(f"Target rate: {df_ml['target'].mean() * 100:.1f}% (adverse moves)")
 
 # %% [markdown]
-# ### Split Chronologically, and Purge the Overlap
+# <a id="split-chronologically-and-purge-the-overlap"></a>
 #
-# The split is by date, never at random, because a model that has seen tomorrow cannot be evaluated
-# on it. That alone is not enough: the label on the last training bar is read from closes several
-# sessions ahead, which fall inside the test period. Those training rows would carry information
-# from the test window. Dropping `LABEL_HORIZON` rows before the boundary - purging them - is what
-# makes every training outcome strictly earlier than the first test feature.
+# ### 按时间顺序划分，并清除重叠标签
+#
+# 数据按日期划分，绝不随机切分，因为看过明天数据的模型不能再用明天来评估。但仅此还不够：最后一根训练价格柱的标签需要读取未来若干个交易时段的收盘价，而这些日期可能落入测试期，使训练行携带测试窗口信息。在边界前删除 `LABEL_HORIZON` 行（即清除重叠）后，所有训练结果才会严格早于首个测试特征。
 
 # %%
 df_pd = df_ml.to_pandas()
@@ -781,21 +758,19 @@ model = GradientBoostingClassifier(
 )
 model.fit(X_train_scaled, y_train)
 
-# Predictions
+# 预测值
 y_pred_proba = model.predict_proba(X_test_scaled)[:, 1]
 y_pred = (y_pred_proba > 0.5).astype(int)
 test_auc = roc_auc_score(y_test, y_pred_proba)
 
-# Evaluation
+# 评估
 print("\nModel Performance (Test Set):")
 print(f"AUC-ROC: {test_auc:.3f}")
 print("\nClassification Report:")
 print(classification_report(y_test, y_pred, target_names=["Hold", "Exit Signal"]))
 
 # %% [markdown]
-# Mean decrease in impurity is recomputed on expanding chronological training
-# folds. The test period remains untouched, and fold dispersion shows how stable
-# each feature's attribution is across training vintages.
+# 在按时间扩展的训练折上重新计算平均不纯度下降。测试期保持不动；不同训练折上的离散程度显示各特征归因在不同训练样本中的稳定性。
 
 # %%
 importance_rows = []
@@ -860,9 +835,7 @@ show_plotly_with_alt(
 
 
 # %% [markdown]
-# The exit probabilities are keyed by timestamp, not by row position. The
-# mapping delays each close-based probability until the next session's open.
-# Bars without an out-of-sample execution signal never trigger an ML exit.
+# 退出概率按时间戳而非行号索引。映射会将基于收盘数据计算的概率延迟到下一交易时段开盘。没有样本外执行信号的价格柱不会触发机器学习退出。
 
 
 # %%
@@ -872,13 +845,13 @@ def ml_exit_triggered(
     exit_threshold: float,
     bar_timestamps: np.ndarray,
 ) -> bool:
-    """Return True when the bar has a prior-close exit signal above the threshold."""
+    """若价格柱包含基于前一收盘计算且超过阈值的退出信号，则返回 True。"""
     proba = proba_by_ts.get(bar_timestamps[idx])
     return proba is not None and proba > exit_threshold
 
 
 # %% [markdown]
-# The ML exit simulator treats a high adverse-move probability as an early exit signal.
+# 机器学习退出模拟器将较高的不利变动概率视为提前退出信号。
 
 
 # %%
@@ -892,11 +865,11 @@ def simulate_ml_exits(
     max_holding_days: int = 30,
 ) -> list:
     """
-    Simulate exits based on ML predictions.
+    根据机器学习预测模拟退出。
 
-    Exit at the next session's open when the prior close's adverse-move
-    probability exceeds the threshold. Only entries in the test period are
-    simulated.
+    若前一收盘时计算的不利变动概率超过阈值，
+    则在下一交易时段开盘退出。
+    仅模拟测试期内的入场。
     """
     results = []
 
@@ -921,13 +894,11 @@ def simulate_ml_exits(
 
 
 # %% [markdown]
-# ### Delay Each Signal to the Session It Could First Be Traded On
+# <a id="delay-each-signal-to-the-session-it-could-first-be-traded-on"></a>
 #
-# A probability computed from today's close cannot be acted on until tomorrow's open, so every
-# probability is shifted forward one session before any simulation reads it. The mapping is keyed
-# by timestamp rather than by row number, because `df_ml` dropped warm-up and forward-label rows
-# and no longer shares an index with `df`; a positional mapping would silently attribute each
-# signal to the wrong date.
+# ### 将每个信号延迟到最早可交易的时段
+#
+# 根据今日收盘价计算的概率只能在明日开盘后用于交易，因此在任何模拟读取前，每个概率都会向前延迟一个交易时段。映射按时间戳而非行号建立，因为 `df_ml` 删除了预热期和远期标签行，索引已不再与 `df` 一致；若按位置映射，就会悄悄将信号归到错误日期。
 
 # %%
 bar_index_by_timestamp = {timestamp: i for i, timestamp in enumerate(bar_timestamps)}
@@ -948,23 +919,21 @@ for threshold in [0.3, 0.5, 0.7]:
     if results:
         ml_results[f"ML (p>{threshold})"] = results
 
-# Baseline: no ML exit (just timeout)
+# 基线：不使用机器学习退出（仅按时限退出）
 baseline_results = simulate_ml_exits(
     prices,
     opens,
-    {},  # Empty map means no bar ever triggers an ML exit
+    {},  # 空映射表示没有价格柱会触发机器学习退出
     test_entries,
     bar_timestamps,
-    exit_threshold=2.0,  # Never triggers
+    exit_threshold=2.0,  # 永不触发
 )
 
 if baseline_results:
     ml_results["No Exit Signal"] = baseline_results
 
 # %% [markdown]
-# At each probability threshold the ML rule fires more often when the threshold is low
-# and falls back to time-exit when the threshold is high. The threshold is the lever
-# that trades off coverage against signal quality.
+# 概率阈值越低，机器学习规则触发越频繁；阈值越高，则更容易退回到时间退出。阈值是用于权衡覆盖率与信号质量的调节旋钮。
 
 # %%
 ml_rows = []
@@ -992,38 +961,40 @@ display(
 )
 
 # %% [markdown]
-# ## 6. Combining Exit Strategies
+# <a id="6-combining-exit-strategies"></a>
 #
-# In practice, combine multiple exit signals:
-# - Stop loss for downside protection
-# - Take profit for upside capture
-# - Trailing stop to lock in gains
-# - ML signal for regime detection
+# ## 6. 组合退出策略
+#
+# 实际中可组合多种退出信号：
+# - 止损以保护下行
+# - 止盈以锁定上行收益
+# - 移动止损以锁定利润
+# - 机器学习信号以识别市场状态
 
 # %% [markdown]
-# The hybrid policy exposes which mix of fixed, trailing, and ML exits drives the final path.
+# 混合策略展示了固定止损、移动止损和机器学习退出如何共同决定最终路径。
 
 
 # %%
 @dataclass
 class HybridExitConfig:
-    """Combined exit strategy configuration."""
+    """组合退出策略配置。"""
 
-    # Fixed stops
+    # 固定止损
     initial_stop_pct: float = 0.02
     take_profit_pct: float = 0.06
 
-    # Trailing
+    # 移动止损
     enable_trailing: bool = True
     trail_pct: float = 0.015
 
-    # ML
+    # 机器学习
     enable_ml: bool = True
     ml_threshold: float = 0.5
 
 
 # %% [markdown]
-# The simulator evaluates the barriers in priority order so we can attribute each exit to a specific trigger.
+# 模拟器按优先级顺序评估各障碍条件，因此可以将每次退出归因于具体触发项。
 
 
 # %%
@@ -1036,7 +1007,7 @@ def hybrid_bar_fill(
     ml_exit: bool,
     stop_type: str,
 ) -> tuple[float, str] | None:
-    """Return the first executable hybrid exit under the documented priority."""
+    """按照文档规定的优先级，返回第一个可执行的混合退出结果。"""
     if open_price <= stop_price:
         return open_price, stop_type
     if open_price >= take_profit_price:
@@ -1051,8 +1022,7 @@ def hybrid_bar_fill(
 
 
 # %% [markdown]
-# A single-trade helper owns the event ordering. Keeping it separate makes the
-# portfolio-level simulator a transparent application over entry timestamps.
+# 单笔交易辅助函数负责处理事件顺序。将其单独实现后，组合层面的模拟器就能以清晰方式遍历入场时间戳。
 
 
 # %%
@@ -1067,7 +1037,7 @@ def simulate_one_hybrid_exit(
     bar_timestamps: np.ndarray,
     max_holding_days: int,
 ) -> dict:
-    """Simulate one trade under the hybrid event-ordering contract."""
+    """按照混合事件顺序约定模拟一笔交易。"""
     window_end = min(entry_idx + max_holding_days, len(prices) - 1)
     entry_price = prices[entry_idx]
     highest_since_entry = entry_price
@@ -1098,8 +1068,7 @@ def simulate_one_hybrid_exit(
 
 
 # %% [markdown]
-# The outer simulator applies the single-trade contract to each entry without
-# adding any alternative timing or fill behavior.
+# 外层模拟器对每个入场应用单笔交易约定，不会额外引入其他时点或成交方式。
 
 
 # %%
@@ -1114,7 +1083,7 @@ def simulate_hybrid_exits(
     bar_timestamps: np.ndarray,
     max_holding_days: int = 30,
 ) -> list:
-    """Simulate hybrid exit strategy combining multiple signals."""
+    """模拟组合多种信号的混合退出策略。"""
     results = []
     for entry_idx in entry_indices:
         result = simulate_one_hybrid_exit(
@@ -1134,7 +1103,7 @@ def simulate_hybrid_exits(
 
 
 # %%
-# Compare hybrid strategies
+# 比较混合策略。
 hybrid_configs = {
     "Fixed Only": HybridExitConfig(enable_trailing=False, enable_ml=False),
     "Fixed + Trailing": HybridExitConfig(enable_trailing=True, enable_ml=False),
@@ -1225,38 +1194,39 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. ml4t-backtest Risk Rules
+# <a id="7-ml4t-backtest-risk-rules"></a>
 #
-# The manual simulations above teach how exit rules work internally. For production,
-# use **ml4t.backtest.risk** - a composable library of position-level exit rules.
+# ## 7. ml4t-backtest 风险规则
 #
-# **Key Concepts:**
-# - **PositionRule**: Base class for rules that act on individual positions
-# - **RuleChain**: Compose multiple rules (evaluated in order)
-# - **AllOf/AnyOf**: Logical AND/OR composition of rules
+# 上方手工模拟用于讲解退出规则的内部机制。生产环境中应使用 **ml4t.backtest.risk**，这是一个可组合的持仓级退出规则库。
 #
-# **Available Rules:**
-# | Rule | Description |
+# **关键概念：**
+# - **PositionRule**：作用于单个持仓的规则基类
+# - **RuleChain**：按顺序评估并组合多个规则
+# - **AllOf/AnyOf**：以逻辑 AND/OR 方式组合规则
+#
+# **可用规则：**
+# | 规则 | 说明 |
 # |------|-------------|
-# | `StopLoss` | Exit when position loses N% |
-# | `TakeProfit` | Exit when position gains N% |
-# | `TrailingStop` | Trail price with fixed percentage |
-# | `TighteningTrailingStop` | Trail tightens as profit grows |
-# | `VolatilityStop` | ATR-based stop loss |
-# | `VolatilityTrailingStop` | ATR-based trailing stop |
-# | `TimeExit` | Exit after N bars |
-# | `SignalExit` | Exit on external signal |
+# | `StopLoss` | 持仓亏损达到 N% 时退出 |
+# | `TakeProfit` | 持仓盈利达到 N% 时退出 |
+# | `TrailingStop` | 按固定百分比跟踪价格 |
+# | `TighteningTrailingStop` | 随盈利增加收紧跟踪距离 |
+# | `VolatilityStop` | 基于 ATR 的止损 |
+# | `VolatilityTrailingStop` | 基于 ATR 的移动止损 |
+# | `TimeExit` | 持有 N 根价格柱后退出 |
+# | `SignalExit` | 根据外部信号退出 |
 
 # %%
-# Example 1: Basic StopLoss / TakeProfit composition
+# 示例1：基本 StopLoss / TakeProfit 组合
 #
-# RuleChain evaluates rules in order, first to trigger wins
+# RuleChain 按顺序评估规则，第一个触发的规则生效
 
 basic_exit = risk.RuleChain(
     rules=[
-        risk.StopLoss(pct=0.02),  # 2% stop loss
-        risk.TakeProfit(pct=0.05),  # 5% take profit
-        risk.TimeExit(max_bars=20),  # Exit after 20 bars if neither triggered
+        risk.StopLoss(pct=0.02),  # 2% 止损
+        risk.TakeProfit(pct=0.05),  # 5% 止盈
+        risk.TimeExit(max_bars=20),  # 若均未触发，则持有20根价格柱后退出
     ]
 )
 
@@ -1264,16 +1234,16 @@ print("Basic Exit RuleChain:")
 print(f"  Rules: {[type(r).__name__ for r in basic_exit.rules]}")
 
 # %%
-# Example 2: Trailing stop with take profit
+# 示例2：移动止损与止盈
 #
-# Trailing stop locks in profits as position moves favorably
+# 持仓朝有利方向移动时，移动止损会锁定利润
 
 trailing_exit = risk.RuleChain(
     rules=[
-        risk.StopLoss(pct=0.03),  # Initial 3% stop (safety net)
-        risk.TrailingStop(pct=0.015),  # Trail 1.5% below peak
-        risk.TakeProfit(pct=0.10),  # Take 10% profit
-        risk.TimeExit(max_bars=50),  # Max 50 bar hold
+        risk.StopLoss(pct=0.03),  # 初始3%止损（安全网）
+        risk.TrailingStop(pct=0.015),  # 在峰值下方1.5%跟踪
+        risk.TakeProfit(pct=0.10),  # 获利10%时止盈
+        risk.TimeExit(max_bars=50),  # 最多持有50根价格柱
     ]
 )
 
@@ -1281,12 +1251,12 @@ print("\nTrailing Exit RuleChain:")
 print(f"  Rules: {[type(r).__name__ for r in trailing_exit.rules]}")
 
 # %%
-# Example 3: AllOf / AnyOf composition
+# 示例3：AllOf / AnyOf 组合
 #
-# AnyOf: Exit if ANY condition is true (OR logic)
-# AllOf: Exit if ALL conditions are true (AND logic)
+# AnyOf：任一条件为真时退出（逻辑或）
+# AllOf：所有条件均为真时退出（逻辑与）
 
-# AnyOf example: Exit if stop OR profit target hit
+# AnyOf 示例：触及止损或止盈目标时退出
 any_of_exit = risk.AnyOf(
     rules=[
         risk.StopLoss(pct=0.02),
@@ -1294,12 +1264,12 @@ any_of_exit = risk.AnyOf(
     ]
 )
 
-# AllOf example: Exit only if BOTH time exceeded AND trailing triggered
-# (Useful for: "after 10 bars, start trailing")
+# AllOf 示例：仅当持有时间超限且移动止损触发时退出
+# （适用于“持有10根价格柱后开始移动止损”的规则）
 all_of_exit = risk.AllOf(
     rules=[
-        risk.TimeExit(max_bars=10),  # Must be past 10 bars
-        risk.TrailingStop(pct=0.02),  # AND trailing triggered
+        risk.TimeExit(max_bars=10),  # 必须超过10根价格柱
+        risk.TrailingStop(pct=0.02),  # 且移动止损已触发
     ]
 )
 
@@ -1308,14 +1278,14 @@ print(f"  AnyOf (OR): {[type(r).__name__ for r in any_of_exit.rules]}")
 print(f"  AllOf (AND): {[type(r).__name__ for r in all_of_exit.rules]}")
 
 # %%
-# Example 4: Volatility-adjusted exit rules
+# 示例4：波动率调整退出规则
 #
-# VolatilityStop uses ATR for adaptive stop levels
+# VolatilityStop 使用 ATR 自适应设置止损水平
 
 vol_exit = risk.RuleChain(
     rules=[
-        risk.VolatilityStop(multiplier=2.0),  # Stop = entry - 2*ATR
-        risk.TakeProfit(pct=0.08),  # 8% take profit
+        risk.VolatilityStop(multiplier=2.0),  # 止损 = 入场价 - 2*ATR
+        risk.TakeProfit(pct=0.08),  # 8% 止盈
         risk.TimeExit(max_bars=30),
     ]
 )
@@ -1324,22 +1294,22 @@ print("\nVolatility-Adjusted Exit:")
 print(f"  Rules: {[type(r).__name__ for r in vol_exit.rules]}")
 
 # %%
-# Example 5: TighteningTrailingStop - trail tightens as profit grows
+# 示例5：TighteningTrailingStop——盈利增加时收紧跟踪止损
 #
-# This rule uses a schedule: list of (return_threshold, trail_pct) tuples.
-# The trail percentage decreases at higher profit levels, locking in more gains.
+# 此规则使用一个计划：由 (return_threshold, trail_pct) 元组构成的列表。
+# 盈利水平越高，跟踪百分比越低，从而锁定更多收益。
 
 tightening_exit = risk.RuleChain(
     rules=[
-        risk.StopLoss(pct=0.03),  # 3% initial stop
+        risk.StopLoss(pct=0.03),  # 初始3%止损
         risk.TighteningTrailingStop(
             schedule=[
-                (0.00, 0.03),  # At 0% profit: 3% trail
-                (0.05, 0.02),  # At 5%+ profit: 2% trail
-                (0.10, 0.01),  # At 10%+ profit: 1% trail
+                (0.00, 0.03),  # 盈利0%时：跟踪距离3%
+                (0.05, 0.02),  # 盈利达到5%及以上时：跟踪距离2%
+                (0.10, 0.01),  # 盈利达到10%及以上时：跟踪距离1%
             ]
         ),
-        risk.TakeProfit(pct=0.15),  # 15% take profit
+        risk.TakeProfit(pct=0.15),  # 15% 止盈
     ]
 )
 
@@ -1347,16 +1317,16 @@ print("\nTightening Trailing Stop:")
 print(f"  Rules: {[type(r).__name__ for r in tightening_exit.rules]}")
 
 # %% [markdown]
-# ### Evaluating Rules with PositionState
+# <a id="evaluating-rules-with-positionstate"></a>
 #
-# The examples above show rule *creation*. Now let's *evaluate* them against
-# concrete position states. All rules accept a `PositionState` and return a
-# `PositionAction` with `action`, `stop_price`, and `reason` fields.
-# Context data (ATR, signals) is passed via `PositionState.context`.
+# ### 使用 PositionState 评估规则
+#
+# 上方示例展示了规则的*创建*；现在我们使用具体持仓状态对其进行*评估*。所有规则都接收 `PositionState`，并返回 `PositionAction`，其中包含 `action`、`stop_price` 和 `reason` 字段。
+# 上下文数据（ATR、信号）通过 `PositionState.context` 传入。
 
 
 # %% [markdown]
-# This helper fabricates a minimal `PositionState` so we can test one rule at a time without a full engine run.
+# 此辅助函数构造最小 `PositionState`，使我们无需运行完整引擎即可逐个测试规则。
 
 
 # %%
@@ -1368,7 +1338,7 @@ def create_position_state(
     bars_held: int = 10,
     context: dict | None = None,
 ) -> risk.PositionState:
-    """Create a PositionState for rule evaluation."""
+    """创建用于评估规则的 PositionState。"""
     hwm = high_water_mark or max(entry_price, current_price)
     lwm = min(entry_price, current_price)
     return risk.PositionState(
@@ -1391,25 +1361,20 @@ def create_position_state(
 
 
 # %% [markdown]
-# A tiny predicate keeps the rule-evaluation examples readable.
+# 简单的谓词让规则评估示例更易读。
 
 
 # %%
 def should_exit(result) -> bool:
-    """Check if result indicates an exit action."""
+    """检查结果是否表示应执行退出操作。"""
     return result.action != risk.ActionType.HOLD
 
 
 # %% [markdown]
-# `VolatilityStop` widens its fixed stop as ATR rises. The same current price can
-# therefore trigger an exit in a calm regime but remain inside the risk budget in
-# a volatile regime.
+# 随着 ATR 升高，`VolatilityStop` 会放宽固定止损。因此，同一当前价格在平静状态下可能触发退出，在波动状态下却仍处于风险预算范围内。
 
 # %% [markdown]
-# The rule is built in current-ATR mode so that each scenario below is evaluated against the ATR it
-# displays. A live position would instead hold one rule instance that remembers the ATR at entry,
-# which keeps the stop distance fixed for the life of the trade rather than letting it breathe with
-# the market.
+# 此处规则采用当前 ATR 模式，因此下方各场景均按照图示 ATR 进行评估。实盘持仓则会使用一个在入场时记录 ATR 的规则实例，使止损距离在整个交易期间保持固定，而非随市场变化伸缩。
 
 # %%
 stop_2x = risk.VolatilityStop(multiplier=2.0, atr_key="atr", use_entry_atr=False)
@@ -1438,8 +1403,7 @@ for name, atr_val, current_price in scenarios:
 pl.DataFrame(volatility_stop_rows)
 
 # %% [markdown]
-# `VolatilityTrailingStop` follows the high-water mark while preserving an
-# ATR-scaled cushion. The path display makes the ratchet and eventual exit visible.
+# `VolatilityTrailingStop` 跟踪最高水位，同时保留按 ATR 缩放的缓冲区间。路径图会显示止损逐步上移以及最终退出的过程。
 
 # %%
 trail_rule = risk.VolatilityTrailingStop(multiplier=2.0, atr_key="atr")
@@ -1470,8 +1434,7 @@ for i, price in enumerate(sim_prices):
 pl.DataFrame(trailing_stop_rows)
 
 # %% [markdown]
-# `SignalExit` maps the signed model signal to a discrete exit decision. Values
-# below the negative threshold trigger an exit for the long position.
+# `SignalExit` 将带符号的模型信号映射为离散退出决策。对于多头持仓，低于负阈值的信号会触发退出。
 
 # %%
 signal_rule = risk.SignalExit(signal_name="exit_signal", threshold=0.3)
@@ -1489,11 +1452,11 @@ for signal_value in [0.5, 0.0, -0.2, -0.4, -0.8]:
 pl.DataFrame(signal_exit_rows)
 
 # %% [markdown]
-# ### MAE/MFE-Calibrated Exit Rules
+# <a id="maemfe-calibrated-exit-rules"></a>
 #
-# Use the realized SPY paths from the representative ATR x2.0 trades to set
-# data-driven stop and target levels. The `MAEMFEAnalyzer` from
-# ml4t-backtest computes thresholds from the resulting `Trade` objects.
+# ### 根据 MAE/MFE 校准退出规则
+#
+# 使用代表性 ATR × 2.0 交易的 SPY 实际路径，设置数据驱动的止损和止盈水平。`MAEMFEAnalyzer` 来自 ml4t-backtest，会根据生成的 `Trade` 对象计算阈值。
 
 # %%
 trades_list = []
@@ -1503,8 +1466,8 @@ for result in atr_results["ATR×2.0"]:
     exit_idx = result["exit_idx"]
     entry_price = result["entry_price"]
     exit_price = result["exit_price"]
-    # A barrier exit can occur before the exit bar's later high or low. Include
-    # full OHLC only through the preceding bar, then add the observed fill.
+    # 障碍退出可能发生在退出价格柱后续的最高价或最低价之前。因此，只纳入前一根价格柱的
+    # 完整 OHLC，再加入实际观察到的成交价。
     full_bar_end = exit_idx + 1 if result["exit_type"] == "timeout" else exit_idx
     path_lows = lows[entry_idx + 1 : full_bar_end]
     path_highs = highs[entry_idx + 1 : full_bar_end]
@@ -1532,7 +1495,7 @@ mae_df = pl.DataFrame(trades_data)
 print(f"Trades: {len(mae_df)}, Win rate: {(mae_df['pnl_pct'] > 0).mean():.1%}")
 
 # %%
-# Compute optimal exit levels
+# 计算最优退出水平。
 analyzer = MAEMFEAnalyzer(trades_list)
 levels = analyzer.optimal_exit_levels(stop_percentile=90, target_percentile=75)
 stop_val = levels["stop_loss"]
@@ -1542,7 +1505,7 @@ print(f"Edge Ratio: {analyzer.edge_ratio:.2f}")
 print(f"90th percentile |MAE| (stop): {abs(stop_val):.2%}")
 print(f"75th percentile MFE (target): {target_val:.2%}")
 
-# Assemble calibrated exit strategy
+# 组装校准后的退出策略。
 calibrated_exit = risk.RuleChain(
     rules=[
         risk.StopLoss(pct=abs(stop_val)),
@@ -1553,14 +1516,14 @@ calibrated_exit = risk.RuleChain(
 print(f"\nCalibrated rules: SL={abs(stop_val):.2%}, TP={target_val:.2%}, max 30 bars")
 
 # %% [markdown]
-# These thresholds are in-sample calibration candidates, not an out-of-sample
-# performance claim. A strategy would freeze them on a training interval before
-# evaluating the resulting exit policy on later trades.
+# 这些阈值只是样本内校准候选值，并非样本外表现结论。策略应在训练区间内确定并固定阈值，然后再用后续交易评估退出规则。
 
 # %% [markdown]
-# ### Integrating with ml4t-backtest Engine
+# <a id="integrating-with-ml4t-backtest-engine"></a>
 #
-# Pass exit rules to the Engine via `position_rules` or use in Strategy.on_data():
+# ### 集成到 ml4t-backtest Engine
+#
+# 通过 `position_rules` 向 Engine 传入退出规则，或在 Strategy.on_data() 中使用：
 #
 # ```python
 # from ml4t.backtest import Engine, Strategy
@@ -1575,7 +1538,7 @@ print(f"\nCalibrated rules: SL={abs(stop_val):.2%}, TP={target_val:.2%}, max 30 
 #         ])
 #
 #     def on_data(self, timestamp, data, context, broker):
-#         # Check existing positions for exit signals
+#         # 检查现有持仓是否出现退出信号
 #         for position in broker.positions.values():
 #             state = PositionState(
 #                 entry_price=position.avg_price,
@@ -1589,53 +1552,58 @@ print(f"\nCalibrated rules: SL={abs(stop_val):.2%}, TP={target_val:.2%}, max 30 
 #             if action.should_exit:
 #                 broker.close_position(position.asset)
 #
-#         # Entry logic here...
+#         # 此处编写入场逻辑...
 # ```
 
 # %% [markdown]
-# ### Rule Selection Guide
+# <a id="rule-selection-guide"></a>
 #
-# | Scenario | Recommended Rules |
+# ### 规则选择指南
+#
+# | 场景 | 推荐规则 |
 # |----------|-------------------|
-# | **Trend following** | TrailingStop + TimeExit |
-# | **Mean reversion** | StopLoss + TakeProfit (symmetric) |
-# | **High volatility** | VolatilityStop + TighteningTrailingStop |
-# | **Time-sensitive** | StopLoss + TimeExit (short max_bars) |
-# | **Conservative** | AllOf(TimeExit, TrailingStop) - only trail after N bars |
-# | **Aggressive profits** | TighteningTrailingStop (locks in gains) |
+# | **趋势跟踪** | TrailingStop + TimeExit |
+# | **均值回归** | StopLoss + TakeProfit（对称） |
+# | **高波动** | VolatilityStop + TighteningTrailingStop |
+# | **时间敏感** | StopLoss + TimeExit（较小 max_bars） |
+# | **保守型** | AllOf(TimeExit, TrailingStop) - 持有 N 根价格柱后才启动移动止损 |
+# | **积极锁利** | TighteningTrailingStop（锁定收益） |
 
 # %% [markdown]
-# ### When to Use Each Approach
+# <a id="when-to-use-each-approach"></a>
 #
-# | Approach | Use Case |
+# ### 各方法的适用场景
+#
+# | 方法 | 适用场景 |
 # |----------|----------|
-# | **Manual simulation (Sections 2-6)** | Understanding mechanics, custom logic |
-# | **ml4t.backtest.risk (Section 7)** | Production backtesting, composable rules |
+# | **手工模拟（第2–6节）** | 理解机制、自定义逻辑 |
+# | **ml4t.backtest.risk（第7节）** | 生产回测、可组合规则 |
 #
-# The manual simulations above are valuable for:
-# - Understanding how exit rules work internally
-# - Implementing custom logic not covered by built-in rules
-# - Rapid prototyping with numpy arrays
+# 上方手工模拟适用于：
+# - 理解退出规则的内部机制
+# - 实现内置规则未涵盖的自定义逻辑
+# - 使用 numpy 数组快速构建原型
 #
-# For production backtesting, prefer ml4t.backtest.risk because:
-# - The library implementations are exercised by the case-study pipelines
-# - Composable rule chains
-# - Integration with ml4t-backtest Engine
-# - Consistent behavior across strategies
+# 生产回测建议优先使用 ml4t.backtest.risk，原因如下：
+# - 案例研究流程会实际调用库中的实现
+# - 可组合的规则链
+# - 可集成到 ml4t-backtest Engine
+# - 各策略之间的行为一致
 
 # %% [markdown]
-# ## 8. Signal Quality with BarrierAnalysis
+# <a id="8-signal-quality-with-barrieranalysis"></a>
 #
-# The ml4t-diagnostic library provides `BarrierAnalysis` to evaluate signal quality
-# using triple barrier outcomes (TP hit, SL hit, timeout) instead of simple returns.
+# ## 8. 使用 BarrierAnalysis 评估信号质量
 #
-# **Why Barrier Analysis?**
-# - Raw returns don't distinguish *how* profits/losses occurred
-# - Barrier outcomes reveal if your signal predicts TP hits vs SL hits
-# - Helps identify if strong signals actually lead to better barrier outcomes
+# ml4t-diagnostic 库提供 `BarrierAnalysis`，使用三重障碍结果（触及止盈 TP、触及止损 SL、超时）而非简单收益来评估信号质量。
+#
+# **为何进行障碍分析？**
+# - 原始收益无法区分盈亏是*如何*发生的
+# - 障碍结果可显示信号预测的是触及 TP 还是触及 SL
+# - 有助于判断强信号是否真的带来更好的障碍结果
 
 # %%
-# Convert the ATR exit simulation into barrier labels.
+# 将 ATR 退出模拟结果转换为障碍标签。
 barrier_data = []
 for i, (entry_idx, result) in enumerate(zip(entry_indices, atr_results["ATR×2.0"], strict=False)):
     label_map = {"take_profit": 1, "stop_loss": -1, "timeout": 0}
@@ -1652,7 +1620,7 @@ for i, (entry_idx, result) in enumerate(zip(entry_indices, atr_results["ATR×2.0
 barrier_labels_df = pl.DataFrame(barrier_data)
 
 # %%
-# Use simple momentum as a stand-in signal so we can illustrate the barrier-analysis workflow.
+# 使用简单动量作为替代信号，以展示障碍分析流程。
 signal_data = []
 for entry_idx in entry_indices:
     if entry_idx >= 5:
@@ -1674,7 +1642,7 @@ print(f"Barrier labels: {len(barrier_labels_df)} trades")
 print(f"Signal data: {len(signal_df)} observations")
 
 # %%
-# Run BarrierAnalysis
+# 运行 BarrierAnalysis。
 config = BarrierConfig(
     analysis=BarrierAnalysisSettings(n_quantiles=5),
     columns=BarrierColumnSettings(
@@ -1692,30 +1660,30 @@ analysis = BarrierAnalysis(
     config=config,
 )
 
-# Compute hit rates by signal quintile
+# 按信号五分位计算触发率。
 hit_rates = analysis.compute_hit_rates()
 print("\nHit Rate Analysis by Signal Quintile")
 print("=" * 60)
 print(hit_rates.summary())
 
-# Compute profit factor by quintile
+# 按五分位计算盈利因子。
 profit_factor = analysis.compute_profit_factor()
 print("\nProfit Factor by Signal Quintile")
 print("=" * 60)
 print(profit_factor.summary())
 
 # %%
-# Manual visualization of barrier outcomes (works with any sample size)
+# 手动可视化障碍结果（适用于任意样本量）。
 barrier_df = barrier_labels_df.to_pandas()
 signal_pd = signal_df.to_pandas()
 merged = barrier_df.merge(signal_pd, on=["timestamp", "symbol"])
 
-# Create quintiles
+# 创建五分位。
 merged["signal_quintile"] = pd.qcut(
     merged["signal"], q=5, labels=["Q1 (Weak)", "Q2", "Q3", "Q4", "Q5 (Strong)"]
 )
 
-# Hit rate by quintile - compute stats directly
+# 按五分位计算触发率——直接计算统计量。
 print("\nBarrier Outcome by Signal Quintile")
 print("=" * 60)
 for quintile in merged["signal_quintile"].unique():
@@ -1731,7 +1699,7 @@ for quintile in merged["signal_quintile"].unique():
         print(f"  Timeout:  {timeout_rate:.1f}%")
 
 # %%
-# Visualize barrier outcomes
+# 可视化障碍结果。
 outcome_summary = (
     merged.groupby(["signal_quintile", "label"], observed=True).size().unstack(fill_value=0)
 )
@@ -1768,68 +1736,41 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpreting BarrierAnalysis Results**:
+# **解读 BarrierAnalysis 结果：**
 #
-# | Pattern | Interpretation | Action |
+# | 模式 | 解读 | 行动 |
 # |---------|----------------|--------|
-# | Q5 has higher TP rate | Strong signals work | Scale up on strong signals |
-# | Q1 has higher SL rate | Weak signals fail | Avoid/reduce weak signals |
-# | No quintile difference | Signal doesn't predict outcomes | Improve signal or features |
-# | High timeout rate | Exits too tight or signal too slow | Adjust barrier parameters |
+# | Q5 的 TP 率更高 | 强信号有效 | 加大强信号仓位 |
+# | Q1 的 SL 率更高 | 弱信号失效 | 避免或降低弱信号仓位 |
+# | 五分位间无差异 | 信号无法预测结果 | 改进信号或特征 |
+# | 超时率较高 | 退出条件过紧或信号反应太慢 | 调整障碍参数 |
 #
 
 # %% [markdown]
-# ## 9. Key Takeaways
+# <a id="9-key-takeaways"></a>
 #
-# 1. **Separate the part of an exit rule's behaviour that is reliable from the part that is a
-#    sample.** How often each rule fires, and which barrier it fires on, is close to deterministic
-#    given the price path and shows a clear, repeatable pattern as the stop width changes. The mean
-#    return each rule produced is a mean over a finite number of trades, and its standard error
-#    here is comparable to the differences between the rules. Read the exit-type composition as
-#    evidence and the return column as an estimate.
+# ## 9. 要点总结
 #
-# 2. **Test exit rules on entries that carry no edge.** An exit rule's job starts once a position
-#    exists. Feeding it entries from a signal lets the signal's timing flatter or damn the rule for
-#    reasons that have nothing to do with the rule.
+# 1. **区分退出规则中可重复的行为与受样本影响的部分。** 给定价格路径后，各规则的触发次数和触发的障碍类型近乎确定；止损宽度变化时，也会呈现清晰且可重复的模式。各规则产生的平均收益基于有限笔交易，其标准误与规则间差异相当。因此，应将退出类型构成视为证据，将收益列视为估计值。
 #
-# 3. **Scale the stop to what the instrument actually does.** A fixed percentage stop is a
-#    different rule in a calm month than in a violent one, because the same distance is a different
-#    number of daily ranges. An ATR-scaled stop holds the distance constant in units of the
-#    instrument's own movement, which is what makes it portable across assets and periods without
-#    re-tuning.
+# 2. **使用不带优势的入场来测试退出规则。** 退出规则只在持仓建立后发挥作用。若入场由信号产生，信号的时机可能会让退出规则看起来更好或更差，而这些差异与退出规则本身无关。
 #
-# 4. **Decide the same-bar ordering convention explicitly, and state it.** A daily bar that touches
-#    both the stop and the target does not say which came first. Assuming the target settles first
-#    manufactures winning trades. Every simulation here assumes the stop settles first, which is
-#    conservative and is why the results are believable in the direction they are believable.
+# 3. **根据品种的实际波动幅度缩放止损。** 固定百分比止损在平静月份和剧烈波动月份中代表不同规则，因为相同距离对应的日波幅数量不同。ATR 缩放止损以品种自身的波动单位固定距离，因此无需重新调参即可应用于不同资产和时期。
 #
-# 5. **A model-driven exit needs a stricter timing contract than a rule-driven one.** The forward
-#    label forces a purge at the split boundary; the probability has to be delayed to the session it
-#    could first be traded on; and the mapping from signal to bar has to survive the two frames
-#    having different row indices. Any one of those done positionally rather than by timestamp
-#    evaluates exits on the wrong date and does so silently.
+# 4. **明确并说明同一价格柱内的触发顺序约定。** 若日线同时触及止损和止盈，数据并未说明哪一个先发生。假设止盈先成交会人为制造盈利交易。此处所有模拟均假设止损先成交，这一保守约定使结果在相应方向上更可信。
 #
-# 6. **Combining rules inherits the tightest one.** A hybrid policy exits the first time any of its
-#    components says to, so adding an overlay can only shorten trades. That shows up in the exit
-#    composition immediately and in the return only through noise.
+# 5. **模型驱动的退出需要比规则驱动退出更严格的时序约定。** 远期标签要求在数据划分边界清除重叠行；概率信号必须延迟到最早可交易的时段；信号与价格柱的映射也必须处理两个数据框行索引不同的问题。若其中任何一步按行号而非时间戳处理，退出日期就会悄悄错位。
 #
-# ### Known limitations
+# 6. **组合规则会继承其中最紧的一条。** 混合策略会在任一组成规则触发时退出，因此增加一项覆盖规则只会缩短交易。其影响会立即体现在退出类型构成上，而收益变化可能被噪声掩盖。
 #
-# - One symbol, one six-year window, one set of randomly drawn entries. Every mean return here is
-#   an estimate with a standard error printed beside it, and none of the differences between
-#   policies is large relative to those errors. The exit-type composition is what this sample
-#   supports; the ranking by return is not.
-# - The fixed, trailing and ATR sections run on all the drawn entries; the ML and hybrid sections
-#   run only on the ones falling in the chronological test period. Their tables are therefore not
-#   comparable across sections, only within one.
-# - Fills assume a resting order executes at the barrier price, or at the open after a gap. There
-#   is no slippage, no partial fill, and no spread, all of which `18_transaction_costs` shows are
-#   material for a rule that trades this often.
-# - The classifier reaches an out-of-sample AUC only slightly above chance, so the ML exit sections
-#   demonstrate the timing contract rather than a signal worth trading.
-# - Volatility stops use current ATR rather than ATR at entry, so a scenario's stop distance moves
-#   with the market during the trade.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`03_position_sizing_mae_mfe`](03_position_sizing_mae_mfe.ipynb) calibrates the stop
-# distance from how far trades actually travel against you before they recover, rather than from a
-# grid of round numbers.
+# ### 已知局限
+#
+# - 只有一个品种、一个六年窗口和一组随机抽取的入场日期。此处每个平均收益都是附带标准误的估计值，策略间差异相对于标准误并不大。该样本支持对退出类型构成作出判断，但不支持按收益对策略排名。
+# - 固定止损、移动止损和 ATR 部分使用所有抽取的入场日期；机器学习和混合策略部分只使用按时间划分后落入测试期的日期。因此，不同章节的表格不可直接比较，只能在各自章节内比较。
+# - 假设挂出的订单会在障碍价成交，若跳空则在开盘价成交。模型未计滑点、部分成交或点差；`18_transaction_costs` 表明，对于如此频繁交易的规则，这些因素都很重要。
+# - 分类器的样本外 AUC 仅略高于随机水平，因此机器学习退出部分展示的是时序约定，而非值得交易的信号。
+# - 波动率止损使用当前 ATR 而非入场时的 ATR，因此场景中的止损距离会在交易期间随市场变化。
+#
+# **下一步**：[`03_position_sizing_mae_mfe`](03_position_sizing_mae_mfe.ipynb) 将根据交易恢复前价格实际朝不利方向移动的距离校准止损距离，而不是使用一组取整网格值。

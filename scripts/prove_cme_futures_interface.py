@@ -1,4 +1,4 @@
-"""Run the reduced real-data proof for the CME futures research interface."""
+"""对 CME 期货研究接口执行缩小规模的真实数据验证。"""
 
 from __future__ import annotations
 

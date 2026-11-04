@@ -164,29 +164,26 @@ INJECTED_TAG = "injected-parameters"
 
 
 class _ValidatedByConsumer:
-    """An override whose value this gate deliberately does not check.
+    """本检查有意不核验其取值的覆盖参数。
 
-    The allowlist otherwise pins each name to the one value that preserves the
-    production surface, because nothing downstream would catch the other one -
-    ``FORCE_RETRAIN=False`` silently reuses a cached fit and no later check notices.
+    允许列表通常会将每个名称固定到唯一能保留完整生产执行范围的值，
+    因为下游不会发现另一个值带来的问题：``FORCE_RETRAIN=False`` 会静默复用缓存拟合，
+    后续检查也不会察觉。
 
-    This is a second kind of allowlist entry, not a second entry. Adding a name with a
-    pinned value says "this override is harmless at this value"; marking one with this
-    says "this gate is the wrong place to check this override at all". A parameter
-    earns the marker only when BOTH hold:
+    这是第二类允许列表条目，而非第二个条目。添加名称并固定取值，表示“此覆盖参数取该值时无害”；
+    用此标记则表示“本检查根本不适合核验此覆盖参数”。参数只有同时满足以下两项才能获得标记：
 
-    1. No value of it can reduce the execution surface. It adds a declaration rather
-       than removing work, which is what separates it from ``FORCE_RETRAIN=False``.
-    2. The code that consumes it rejects a wrong value outright, so nothing is left
-       unchecked - merely moved to where the check can actually be made. For an
-       identity-bearing value the gate could not make it anyway: the correct one
-       depends on registry state at run time, which a commit hook does not have.
+    1. 无论取何值，都不能缩减执行范围。它添加的是声明，而非减少工作，
+       这使它区别于 ``FORCE_RETRAIN=False``。
+    2. 消费此参数的代码会直接拒绝错误值，因此没有遗漏检查，
+       只是将检查移到真正能够完成的位置。对于承载身份的值，本检查本来也无法判定：
+       正确值取决于运行时 registry 状态，提交钩子无法取得该状态。
 
-    Both conditions, not either. A future exemption citing this precedent has to show
-    both, and a name that fails the first is a reduced run wearing a declaration.
+    必须两项都满足，而非任一项。今后以此为先例的豁免必须证明两项都成立；
+    不满足第一项的名称，只是给缩减运行披上了声明的外衣。
     """
 
-    def __repr__(self) -> str:  # pragma: no cover - diagnostic only
+    def __repr__(self) -> str:  # pragma: no cover - 仅用于诊断
         return "<validated by the consumer>"
 
 
@@ -196,50 +193,39 @@ PRODUCTION_SAFE_PARAMETERS: dict[str, object] = {
     "FORCE_REBACKTEST": True,
     "FORCE_RETRAIN": True,
     "USE_CACHE": False,
-    # Names the population this run supersedes, which research/population.py requires
-    # on a re-run into a changed population and which a person sets deliberately. It
-    # adds a declaration rather than removing work, so it cannot reduce the run, and
-    # population.py raises unless it equals the current population hash exactly.
+    # 指定本次运行替代的模型总体；重新运行并改变总体时，research/population.py 要求此声明，由人显式设置。
+    # 它增加声明，而非减少工作，因此不能缩减运行；除非它与当前总体哈希精确相等，否则 population.py 抛出错误。
     "SUPERSEDES_POPULATION": VALIDATED_BY_CONSUMER,
-    # The causal identity this run retires. Same shape as SUPERSEDES_POPULATION and
-    # for the same reason: it adds a declaration rather than removing work, so it
-    # cannot reduce the run, and register_causal_run refuses a hash that is not a
-    # current canonical identity for the same label.
+    # 本次运行使其退役的因果身份。形式与 SUPERSEDES_POPULATION 相同，理由也相同：
+    # 它增加声明，而非减少工作，因此不能缩减运行；若哈希不是同一标签的当前规范身份，
+    # register_causal_run 就会拒绝。
     "SUPERSEDES_CAUSAL": VALIDATED_BY_CONSUMER,
-    # The candidate-set generations this run retires, as a mapping of set name to the
-    # generation it supersedes. Same shape as the two above and admitted for the same
-    # reason: it adds declarations rather than removing work, so it cannot reduce the run,
-    # and `candidate_set_supersedes` withholds anything that does not resolve to the tip
-    # while `CandidateSet.create` refuses a hash it did not require and names the one it
-    # did. Its absence was the expensive kind of omission. The supersedes gate tells a
-    # reader to declare an undeclared generation before launching, every freezing notebook
-    # that has already run is stamped, and a source edit therefore returns STALE and owes a
-    # full re-render - costed at 44.15 h across the five `us_equities_panel` notebooks that
-    # freeze the twelve live generations (ml4t/agent-workspace#1175). Without this entry the
-    # launch-time route was not an escape from that: the run would take the scratch-copy
-    # path and the reader-facing notebook would still show the run this one replaced, which
-    # is the failure the `SUPERSEDES_POPULATION` comment in `nb-run.sh` describes.
+    # 本次运行使其退役的候选集代次，以集合名称到被替代代次的映射表示。形式与上方两项相同，
+    # 允许的理由也相同：增加声明而非减少工作，因此不能缩减运行。
+    # `candidate_set_supersedes` 会扣下无法解析到最新代次的值，`CandidateSet.create` 则会拒绝
+    # 并非所需的哈希，并指出真正需要的哈希。缺少此项曾造成代价高昂的遗漏：替代关系检查要求读者
+    # 在启动前声明尚未声明的代次，而每份已运行的冻结 Notebook 都带有来源记录，
+    # 因此编辑源文件会返回 STALE，并需要完整重新生成。冻结十二个当前有效代次的五份
+    # `us_equities_panel` Notebook，测得总成本为 44.15 小时（ml4t/agent-workspace#1175）。
+    # 没有此项，启动时传参也无法避免这个代价：运行会走临时副本路径，读者看到的 Notebook
+    # 仍显示被此次运行替代的旧运行结果，这正是 `nb-run.sh` 中 `SUPERSEDES_POPULATION` 注释描述的问题。
     "SUPERSEDES_SETS": VALIDATED_BY_CONSUMER,
-    # Replaces a holdout evaluation the window already carries instead of adding a second
-    # one. It deletes rows, which is why it is worth saying why it belongs here: it cannot
-    # reduce what the run computes - the refit, the registration and every check still
-    # happen - and the row it removes is one the notebook has already established is a
-    # superseded generation of the same window. Without it a correction that moves every
-    # training identity could be computed but never carried through to the holdout, because
-    # the only route would be editing the notebook's source for one run and editing it back.
+    # 替换窗口已有的留出集评估，而非再添加一个。它会删除行，因此需要说明为何应列在这里：
+    # 它不能减少运行的计算，重新拟合、注册和每项检查仍会发生；删除的行也已经由 Notebook 确认为
+    # 同一窗口中被替代的代次。没有它，改变所有训练身份的修正虽然可以计算，
+    # 却永远无法延续到留出集，因为唯一途径只能是为一次运行修改 Notebook 源码，随后再改回去。
     "REPLACE_HOLDOUT": True,
 }
 
 
 def _coerce_bool(value: object) -> bool | None:
-    """Return a boolean for Papermill's bool-like CLI values.
+    """将 Papermill CLI 中类似布尔值的输入转换为布尔值。
 
-    The same override reaches this module as ``True`` through a YAML parameter file,
-    ``"true"`` through ``papermill -p`` (which stringifies everything), and ``1``
-    through a JSON declaration. All three name the same run, so ``1`` and ``"1"``
-    have to coerce alike — otherwise one form is read as a boolean and the other as
-    the string ``"1"``, and comparing the two reports a contradiction that is not
-    there.
+    同一覆盖参数可以通过 YAML 参数文件以 ``True`` 传入本模块，
+    通过 ``papermill -p`` 以 ``"true"`` 传入（它会将所有内容转成字符串），
+    或通过 JSON 声明以 ``1`` 传入。三者表示同一次运行，
+    因此 ``1`` 和 ``"1"`` 必须以相同方式转换；否则一个会被视为布尔值，
+    另一个却被视为字符串 ``"1"``，比较时就会报告并不存在的矛盾。
     """
     if isinstance(value, bool):
         return value
@@ -255,11 +241,11 @@ def _coerce_bool(value: object) -> bool | None:
 
 
 def production_parameters(parameters: dict[str, object]) -> bool:
-    """Whether overrides preserve the full production execution surface.
+    """覆盖参数是否保留完整的生产执行范围。
 
-    Note that this is not "carries no overrides". A canonical run may legitimately be
-    parameterized; what makes it production is that every override is one the surface
-    survives. An unlisted name is never production, whatever its value.
+    这并不等于“没有覆盖参数”。规范运行可以合理地参数化；
+    之所以仍是生产运行，是因为每个覆盖参数都保留了完整执行范围。
+    未列出的名称无论取何值，都不属于生产运行。
     """
     for name, value in parameters.items():
         if name not in PRODUCTION_SAFE_PARAMETERS:
@@ -273,17 +259,15 @@ def production_parameters(parameters: dict[str, object]) -> bool:
 
 
 def _normalize_value(value: object) -> tuple[str, object]:
-    """Tagged scalar form: ``("bool", …)``, ``("num", …)`` or ``("str", …)``.
+    """带标签的标量形式：``("bool", …)``、``("num", …)`` 或 ``("str", …)``。
 
-    The tag is what keeps ``True`` distinct from the number 1. Python treats them as
-    equal — ``bool`` subclasses ``int`` — so an untagged form would let a numeric
-    override match a boolean one.
+    标签用于区分 ``True`` 和数字 1。Python 认为它们相等，因为 ``bool`` 是 ``int`` 的子类；
+    因此不带标签的形式会让数字覆盖参数匹配布尔覆盖参数。
 
-    Numbers compare as ``Decimal`` rather than ``float``, so two integers that differ
-    above 2**53 stay different. Floats route through ``str`` first, so the literal
-    ``0.1`` matches the string ``"0.1"`` instead of its binary expansion. NaN and the
-    infinities compare as lowercased text, because a Decimal NaN does not equal
-    itself and every form of a non-finite value has to reach the same normal form.
+    数字按 ``Decimal`` 而非 ``float`` 比较，使大于 2**53 的两个不同整数仍能区分。
+    浮点数先经过 ``str``，因此字面量 ``0.1`` 会匹配字符串 ``"0.1"``，而非其二进制展开值。
+    NaN 和正负无穷按小写文本比较，因为 Decimal NaN 不等于自身，
+    而非有限值的每种形式都必须归一到同一形式。
     """
     if isinstance(value, bool):
         return ("bool", value)
@@ -292,26 +276,25 @@ def _normalize_value(value: object) -> tuple[str, object]:
         try:
             number = Decimal(value if isinstance(value, int) else text)
         except (InvalidOperation, ValueError):
-            return ("str", text)  # not a number at all
+            return ("str", text)  # 根本不是数字
         if number.is_finite():
             return ("num", number)
-        # Decimal's own spelling is the normal form that makes `inf`, `Infinity`
-        # and `float("inf")` agree, and NaN compare equal to itself at all.
+        # Decimal 自身的写法提供了规范形式，使 `inf`、`Infinity` 和 `float("inf")`
+        # 一致，也使 NaN 能与自身比较为相等。
         return ("str", str(number).lower())
     return ("str", str(value))
 
 
 def _normalize_parameters(parameters: dict[str, object]) -> dict[str, object]:
-    """Comparable form of a parameter set.
+    """参数集的可比较形式。
 
-    Papermill's ``-p`` stringifies every value, so one override arrives as ``True``
-    through a YAML file and ``"true"`` through the CLI. Normalizing lets the two
-    compare equal, so a declaration is not reported as contradicting the injected
-    cell that recorded the same run.
+    Papermill 的 ``-p`` 会将每个值转成字符串，因此同一覆盖参数通过 YAML 文件传入时为 ``True``，
+    通过 CLI 传入时则为 ``"true"``。规范化后两者可以相等，
+    从而不会将声明误报为与记录同一次运行的注入单元格矛盾。
 
-    Only the parameters in ``PRODUCTION_SAFE_PARAMETERS`` are read as booleans.
-    Every other name keeps its type, so ``MAX_SYMBOLS = 1`` still contradicts a
-    declared ``{"MAX_SYMBOLS": true}`` while matching ``{"MAX_SYMBOLS": "1"}``.
+    只有 ``PRODUCTION_SAFE_PARAMETERS`` 中的参数按布尔值读取。
+    其他名称都保留自身类型，因此 ``MAX_SYMBOLS = 1`` 仍与声明的
+    ``{"MAX_SYMBOLS": true}`` 矛盾，却匹配 ``{"MAX_SYMBOLS": "1"}``。
     """
     out: dict[str, object] = {}
     for name, value in parameters.items():
@@ -325,19 +308,16 @@ def _normalize_parameters(parameters: dict[str, object]) -> dict[str, object]:
 
 
 def injected_parameters(nb: dict) -> dict[str, object] | None:
-    """Parameters papermill injected into *this* execution, or None if it did not.
+    """Papermill 注入*本次*执行的参数；未注入时返回 None。
 
-    Papermill writes an ``injected-parameters``-tagged cell holding one literal
-    assignment per override. Unlike ``metadata.papermill.parameters`` this lives in
-    the cell list, so it cannot outlive the run it belongs to: a parameterized run
-    rewrites it, and ``jupytext --sync`` drops it with every other cell that is not
-    in the paired ``.py``. A cell that is merely left over from an earlier run was
-    still executed by the later one — its values were in force either way — so it
-    is evidence about the committed outputs, which the metadata block is not.
+    Papermill 会写入带 ``injected-parameters`` 标签的单元格，每个覆盖参数对应一条字面赋值。
+    与 ``metadata.papermill.parameters`` 不同，它存在于单元格列表中，因此不会脱离所属运行而残留：
+    参数化运行会重写它，``jupytext --sync`` 则会连同其他不在配对 ``.py`` 中的单元格一起丢弃它。
+    即使某个单元格只是上次运行遗留的，它仍会在后续运行中执行，值无论如何都已生效；
+    因此它是关于已提交输出的证据，而元数据块不是。
 
-    Returns None when there is no such cell, which is the ordinary shape of an
-    unparameterized run *and* of any notebook synced since. Absence is therefore
-    not proof of a production run; that is why the executor must declare.
+    没有此类单元格时返回 None，这是未参数化运行*以及*任何之后同步过的 Notebook 的常见形式。
+    因此，缺失不能证明是生产运行，这也正是执行者必须作出声明的原因。
     """
     cells = [
         c for c in nb.get("cells", []) if INJECTED_TAG in (c.get("metadata", {}).get("tags") or [])
@@ -366,11 +346,10 @@ def injected_parameters(nb: dict) -> dict[str, object] | None:
 
 
 def _non_literal_value(node: ast.expr) -> object:
-    """Value for an injected assignment that ``literal_eval`` will not take.
+    """为 ``literal_eval`` 不接受的注入赋值确定取值。
 
-    Papermill spells a non-finite float as a call, ``float('nan')``, so that form
-    has to come back as the number to compare against a declared ``float("nan")``.
-    Anything else compares as its own source text.
+    Papermill 将非有限浮点数写成调用 ``float('nan')``，因此必须将该形式还原为数字，
+    才能与声明的 ``float("nan")`` 比较。其他内容均按其自身源文本比较。
     """
     if (
         isinstance(node, ast.Call)
@@ -399,16 +378,15 @@ def iter_notebooks() -> list[Path]:
 
 
 def _changed_paths(ref: str, merge_base: bool, diff_filter: str | None = None) -> list[str]:
-    """Repo-relative paths changed relative to ``ref``, optionally by change type.
+    """相对于 ``ref`` 发生变化的仓库相对路径，可按变化类型筛选。
 
-    ``-z``, because the gate must not lose a notebook for having a space in its name.
-    Plain ``--name-only`` quotes such a path and ``.split()`` then tears it into
-    fragments that match no suffix, so the notebook drops out of scope and passes
-    unchecked - the one thing a gate must never do.
+    使用 ``-z``，因为检查不能仅因 Notebook 名称含空格就漏掉它。
+    普通 ``--name-only`` 会为此类路径加引号，``.split()`` 又会将其拆成无法匹配任何后缀的片段，
+    使 Notebook 掉出范围、未经检查就通过；这是检查绝不能发生的情况。
 
-    ``--no-renames`` for the same reason from the other side: rename detection reports
-    only the destination, so moving a ``.py`` would hide the source path whose notebook
-    is now stale, and a rename arrives here as a delete plus an add instead.
+    出于另一方向上的同一原因，使用 ``--no-renames``：重命名检测只报告目标路径，
+    因此移动 ``.py`` 会隐藏原路径，而原路径对应的 Notebook 此时已经过时。
+    所以在此将重命名表现为一次删除加一次新增。
     """
     spec = f"{ref}...HEAD" if merge_base else f"{ref}..HEAD"
     cmd = ["git", "diff", "--name-only", "-z", "--no-renames"]
@@ -420,13 +398,12 @@ def _changed_paths(ref: str, merge_base: bool, diff_filter: str | None = None) -
 
 
 def notebooks_orphaned_since(ref: str, merge_base: bool = True) -> list[str]:
-    """Notebooks this change left with no source: the ``.py`` deleted, the ``.ipynb`` kept.
+    """本次改动使其失去源文件的 Notebook：``.py`` 被删除，``.ipynb`` 却保留。
 
-    This is the strongest form of the staleness the gate exists to catch - a render whose
-    source is gone can never be re-derived - and :func:`check_all` cannot see it, because
-    its ``paired_py() is None`` branch cannot tell a notebook that was just orphaned from
-    one that was never paired. Tracked notebooks are deliberately unpaired, so the
-    distinction has to come from the diff rather than from the tree.
+    这是本检查要捕捉的最严重的过时形式：源文件已不存在的呈现结果永远无法重新生成。
+    :func:`check_all` 却看不到，因为其 ``paired_py() is None`` 分支无法区分
+    刚失去配对源文件的 Notebook 与从未配对的 Notebook。
+    仓库中有意保留了未配对的 Notebook，因此必须从差异而非目录树中作出区分。
     """
     orphaned: list[str] = []
     for name in _changed_paths(ref, merge_base, diff_filter="D"):
@@ -439,18 +416,16 @@ def notebooks_orphaned_since(ref: str, merge_base: bool = True) -> list[str]:
 
 
 def notebooks_changed_since(ref: str, merge_base: bool = True) -> list[Path]:
-    """Notebooks this change is answerable for, relative to ``ref``.
+    """相对于 ``ref``，本次改动需要负责的 Notebook。
 
-    A change owns a notebook if it edited the notebook OR edited the paired ``.py``,
-    since changing the ``.py`` is exactly what makes the rendered notebook stale.
-    Notebooks nobody touched are somebody else's.
+    若改动编辑了 Notebook 或其配对 ``.py``，就需要对该 Notebook 负责，
+    因为改动 ``.py`` 正是使已呈现 Notebook 过时的原因。
+    未被触碰的 Notebook 属于其他人的责任范围。
 
-    ``merge_base`` picks which question is being asked. For a pull request it is "what
-    does this branch add on top of the base", so the diff runs from the merge base
-    (``ref...HEAD``) and commits that landed on the base meanwhile are not this branch's
-    problem. For a push it is "what does the published tree become", so the diff must run
-    against the previous tip itself (``ref..HEAD``) - a force-push can revert a notebook
-    relative to that tip without the merge base ever seeing it.
+    ``merge_base`` 决定要回答哪个问题。对拉取请求，问题是“本分支在基线之上增加了什么”，
+    因此差异从共同祖先开始（``ref...HEAD``），期间已进入基线的提交不属于本分支的问题。
+    对推送，问题是“已发布的目录树将变成什么”，因此必须与前一个分支顶端本身比较（``ref..HEAD``）：
+    强制推送可能相对该顶端回退一个 Notebook，而从共同祖先比较却完全看不到。
     """
     owned: set[Path] = set()
     for name in _changed_paths(ref, merge_base):
@@ -465,31 +440,28 @@ def notebooks_changed_since(ref: str, merge_base: bool = True) -> list[Path]:
 
 
 def paired_py(nb_path: Path) -> Path | None:
-    """The .py jupytext-paired to this notebook (same dir + stem). None if absent."""
+    """与本 Notebook 按 Jupytext 配对的 .py（同目录、同主名）；不存在时返回 None。"""
     cand = nb_path.with_suffix(".py")
     return cand if cand.exists() else None
 
 
 def git_blob(path: Path, *, write: bool = False) -> str:
-    """git blob SHA-1 of the file's current content (working tree).
+    """文件当前内容（工作树）的 Git blob SHA-1。
 
-    ``write=True`` also puts the object in the store, and every caller that records the hash
-    **in a stamp** passes it. A stamp names a blob so that a later command can fetch it and
-    compare code cells; hashing without storing writes down the name of something that does
-    not exist yet, and the object only appears when the ``.py`` is staged or committed.
+    ``write=True`` 还会将对象写入存储；每个将哈希记录到**来源记录中**的调用者都会传入此值。
+    来源记录指定 blob，是为了让后续命令可以获取它并比较代码单元格；
+    只哈希而不存储，就会记下一个尚不存在的对象名称，直到 ``.py`` 被暂存或提交时对象才会出现。
 
-    Until then every command that resolves the stamp fails, and the message it fails with says
-    "Re-run it" - which is the most expensive possible answer to a missing loose object. Two
-    bands hit it the same day on 2026-09-11, and the second form is the one that bites twice:
-    a successful ``sync-prose`` re-stamps to the new blob, so the next sync in the same session
-    refuses on the sha the previous one just wrote. ``nb-run`` executes the working tree, so an
-    executed ``.py`` that was never committed at the version that ran is the normal mid-task
-    state, not an error.
+    在此之前，每条解析来源记录的命令都会失败，且错误消息会说“Re-run it”，
+    这是面对缺失松散对象时成本最高的答复。2026-09-11，同一天有两批工作遇到此问题，
+    而第二种形式会连续触发：成功的 ``sync-prose`` 将来源记录更新到新 blob，
+    同一会话中的下次同步却会拒绝上一次刚写入的 SHA。
+    ``nb-run`` 执行的是工作树，因此已执行的 ``.py`` 从未以当时执行版本提交，
+    是任务进行中的正常状态，而非错误。
 
-    A comparison does not need the object stored, so ``check`` and ``library_digest`` leave it
-    off rather than writing a loose object per source file on every sweep. An unreferenced blob
-    is pruned by ``git gc`` after its grace period, which is long after the ``.py`` it describes
-    has been committed and made it reachable.
+    比较不需要存储对象，因此 ``check`` 和 ``library_digest`` 不启用写入，
+    避免每轮扫描都为每个源文件写入一个松散对象。未被引用的 blob 会在宽限期后被 ``git gc`` 清理，
+    而到那时，它描述的 ``.py`` 早已提交并使其可达。
     """
     return subprocess.run(
         ["git", "hash-object", *(["-w"] if write else []), str(path)],
@@ -500,38 +472,30 @@ def git_blob(path: Path, *, write: bool = False) -> str:
     ).stdout.strip()
 
 
-# Papermill's own cell, and it never survives to a commit: `nb-run.sh` stamps first, because
-# the stamper cross-checks its parameter declaration against this cell, and drops the cell
-# second, before `jupytext --sync` can bake the argument values into the paired `.py`. Both
-# orderings are deliberate and neither can move. What that leaves is a digest computed over
-# one more code cell than the committed notebook has, so every parameterized production run
-# reported OUTPUTS CHANGED on a notebook nothing had touched - etfs/18_holdout_predictions
-# on 2026-09-07, whose only override was the production-safe REPLACE_HOLDOUT. Excluding the
-# cell here means the digest describes the notebook as it is committed, which is the only
-# form anything ever reads it in.
+# Papermill 自身的单元格不会保留到提交中：`nb-run.sh` 先写入来源记录，因为写入器需要将
+# 参数声明与此单元格交叉核对；随后才删除单元格，并赶在 `jupytext --sync` 将参数值写进配对 `.py` 之前。
+# 两处顺序都有意如此，都不能移动。但这会使摘要比已提交 Notebook 多包含一个代码单元格，
+# 因而每次参数化生产运行都会对从未被改动的 Notebook 报告 OUTPUTS CHANGED。
+# 2026-09-07 的 etfs/18_holdout_predictions 就曾如此，唯一覆盖参数是生产安全的 REPLACE_HOLDOUT。
+# 此处排除该单元格，才能让摘要描述提交时的 Notebook，而这也是其他地方实际读取的唯一形式。
 INJECTED_PARAMETERS_TAG = "injected-parameters"
 
 
 def outputs_digest(nb: dict) -> str:
-    """A digest over the outputs this notebook stores, in cell order.
+    """按单元格顺序，对本 Notebook 保存的输出计算摘要。
 
-    ``source_py_blob`` answers "has the ``.py`` changed since somebody stamped
-    this", which is not the same question as "did these outputs come from that
-    run". A notebook whose ``.py`` is untouched passes the stale check carrying
-    outputs from any earlier run - including a superseded one - and that is a real
-    path a stale result took to ``main``: ``nbconvert --execute --inplace`` under
-    ``nohup ... &`` exits 0 without rewriting the notebook, so the agent stamps a
-    file that still holds the previous run's outputs.
+    ``source_py_blob`` 回答“自有人写入来源记录后，``.py`` 是否发生变化”，
+    这与“这些输出是否来自那次运行”不是同一个问题。``.py`` 未改动的 Notebook
+    可以带着任何更早运行的输出通过过时检查，包括已被替代的运行；过时结果确实曾这样进入 ``main``：
+    在 ``nohup ... &`` 下运行 ``nbconvert --execute --inplace``，以状态码 0 退出却未重写 Notebook，
+    随后智能体为仍保留上次运行输出的文件写入了来源记录。
 
-    Computed over the parsed structure rather than the file's bytes, so
-    reformatting, a re-indent or a different ``json.dumps`` cannot move it. Every
-    ``execution_count`` is dropped: the kernel renumbers those on each run and
-    ``strip_papermill_cell_metadata`` and friends may clear them, and neither
-    changes a single value the notebook reports.
+    对解析后的结构而非文件字节计算，因此重新排版、调整缩进或采用不同的 ``json.dumps`` 都不会改变摘要。
+    去除每个 ``execution_count``：内核会在每次运行时重新编号，
+    ``strip_papermill_cell_metadata`` 等工具也可能清除它们，两者都不会改变 Notebook 报告的任何数值。
 
-    Markdown cells are excluded for the same reason ``sync-prose`` exists: prose
-    carries no output, so folding a prose edit into an executed notebook must not
-    invalidate the record of the run.
+    排除 Markdown 单元格，原因与 ``sync-prose`` 存在的原因相同：讲解文本不承载输出，
+    因此将讲解修改合入已执行 Notebook，不得使运行记录失效。
     """
     payload = [
         _normalized_outputs(c.get("outputs") or [])
@@ -547,14 +511,11 @@ def _code_cells(nb: dict) -> list[dict]:
     return [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
 
 
-# Dropped before hashing. `execution_count` is the kernel's counter, renumbered by
-# every run and cleared by the metadata strippers, and it names no value the
-# notebook reports. `alt` is figure alt text, which `alt_text_only_drift` already
-# forgives in the `.py` on the proven grounds that re-executing cannot change the
-# image - and the workflow it forgives requires the matching output metadata to be
-# corrected too. Hashing the alt would make that documented correction read as a
-# changed result and price four rewritten sentences at a 90-minute re-run, which is
-# the cost the exception exists to remove.
+# 在哈希前去除。`execution_count` 是内核计数，每次运行重新编号，元数据清理器也会清除它，
+# 它不代表 Notebook 报告的任何数值。`alt` 是图表替代文本；由于已证明重新执行不会改变图像，
+# `alt_text_only_drift` 已允许 `.py` 中的此类修改，而且所允许的流程也要求同时修正对应输出元数据。
+# 若对替代文本计算哈希，文档规定的修正就会被视为结果变化，重写四句话也要付出 90 分钟重运行成本，
+# 而本例外正是为了消除这个成本。
 VOLATILE_OUTPUT_KEYS = frozenset({"execution_count", "alt"})
 
 
@@ -569,19 +530,17 @@ def _normalized_outputs(value: object) -> object:
 
 
 def _module_candidates(module: str, from_dir: Path) -> list[Path]:
-    """Where a repo-local ``module`` could live, most specific first.
+    """仓库本地 ``module`` 可能所在的位置，最具体的位置优先。
 
-    Two roots, because the repository has two import mechanisms. Dotted names
-    resolve from the repo root (``case_studies.utils.causal``). A bare name also
-    resolves from the importing file's own directory, because ``sitecustomize``
-    appends every ``NN_*`` chapter directory to ``sys.path`` - which is the only
-    reason a chapter's ``async_utils`` is importable at all.
+    有两个根目录，因为仓库采用两种导入机制。点分名称从仓库根目录解析
+    （``case_studies.utils.causal``）。不带前缀的名称也从发起导入文件自身的目录解析，
+    因为 ``sitecustomize`` 会将每个 ``NN_*`` 章节目录追加到 ``sys.path``；
+    这正是章节中的 ``async_utils`` 能够被导入的唯一原因。
     """
     parts = module.split(".")
-    # Both roots for a dotted name too. `17_portfolio_construction/deepm/` is a real
-    # package inside a chapter directory, so `import deepm.model` resolves against
-    # the chapter, not the repo root - and searching only the root left the code
-    # that computes that chapter's allocations out of the digest entirely.
+    # 点分名称也要检查两个根目录。`17_portfolio_construction/deepm/` 是章节目录中的真实包，
+    # 因此 `import deepm.model` 相对于章节目录而非仓库根目录解析。
+    # 只搜索根目录，曾使计算该章配置结果的代码完全未被纳入摘要。
     roots = [from_dir, REPO_ROOT]
     out: list[Path] = []
     for root in roots:
@@ -591,14 +550,14 @@ def _module_candidates(module: str, from_dir: Path) -> list[Path]:
 
 
 def _imported_modules(tree: ast.AST, py: Path) -> set[str]:
-    """Module names *py* imports, with relative imports resolved to dotted names."""
+    """*py* 导入的模块名称，将相对导入解析为点分名称。"""
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                # `from . import x` inside case_studies/utils/ is case_studies.utils.x
+                # case_studies/utils/ 内的 `from . import x` 对应 case_studies.utils.x
                 package = py.resolve().parent
                 for _ in range(node.level - 1):
                     package = package.parent
@@ -612,25 +571,22 @@ def _imported_modules(tree: ast.AST, py: Path) -> set[str]:
             if not base:
                 continue
             names.add(base)
-            # `from case_studies.utils import causal` names the module in the alias,
-            # not in `node.module`, and that alias is the file that changed.
+            # `from case_studies.utils import causal` 在别名中而非 `node.module` 中指定模块，
+            # 该别名正对应发生变化的文件。
             names.update(f"{base}.{a.name}" for a in node.names if a.name != "*")
     return names
 
 
 def repo_local_sources(py: Path) -> list[Path]:
-    """Every repository file *py* imports, transitively, sorted repo-relative.
+    """*py* 直接或间接导入的每个仓库文件，按仓库相对路径排序。
 
-    The numbers in a case-study notebook are computed in ``case_studies/utils/*.py``,
-    which ``source_py_blob`` does not cover. #606 changed ``causal.py`` under all
-    nine case studies at once, and the committed stamps went on claiming runs whose
-    outputs described code no longer in the tree - ``analysis_rows`` 88695 -> 88633
-    among them. Nothing in the repository could answer "did this run use the code
-    that is here now", and that absence was the finding.
+    案例研究 Notebook 中的数值由 ``case_studies/utils/*.py`` 计算，而 ``source_py_blob`` 不覆盖这些文件。
+    #606 一次修改了九个案例研究共用的 ``causal.py``，已提交来源记录却仍声称对应原来的运行，
+    而其输出描述的代码已不在目录树中，其中就有 ``analysis_rows`` 从 88695 变为 88633 的情况。
+    仓库中没有任何机制能回答“本次运行是否使用了当前这里的代码”，缺少这种机制本身就是发现。
 
-    Best effort by construction: a module reached through ``importlib``, a plugin
-    registry or a string name is invisible to ``ast``. It covers the import graph,
-    which is where the case-study helpers are.
+    按设计只能尽力覆盖：通过 ``importlib``、插件 registry 或字符串名称到达的模块对 ``ast`` 不可见。
+    它覆盖导入图，而案例研究辅助模块就在导入图中。
     """
     seen: set[Path] = set()
     queue = [py.resolve()]
@@ -660,11 +616,10 @@ def _within_repo(path: Path) -> bool:
 
 
 def library_digest(py: Path) -> str:
-    """A digest over the repository code *py* imports, transitively.
+    """对 *py* 直接或间接导入的仓库代码计算摘要。
 
-    Keyed by path as well as content, so moving a module is drift too. An empty
-    import graph still has a digest, which keeps "no repo-local imports" distinct
-    from "not recorded".
+    键同时包含路径与内容，因此移动模块也算漂移。空的导入图仍有摘要，
+    从而区分“没有仓库本地导入”和“未记录”。
     """
     lines = [f"{p.relative_to(REPO_ROOT).as_posix()}:{git_blob(p)}" for p in repo_local_sources(py)]
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
@@ -672,19 +627,18 @@ def library_digest(py: Path) -> str:
 
 ALT_FUNCS = frozenset({"show_with_alt", "show_plotly_with_alt"})
 
-# What `_blank_alts` reports for one alt call. A plain literal is its text; a computed
-# alt is its prose segments in source order, because the rendered string is not knowable
-# from the source; anything else is unknowable and stays in the AST dump.
+# `_blank_alts` 为一次替代文本调用报告的内容。普通字面量返回其文本；
+# 计算生成的替代文本返回按源顺序排列的文字片段，因为无法从源代码确定呈现后的字符串；
+# 其他形式均不可确定，保留在 AST 转储中。
 _AltText = str | tuple[str, ...] | None
 
 
 def _alt_call_name(func: ast.expr) -> str | None:
-    """The called name for a bare ``f(...)`` or a qualified ``mod.f(...)``, else None.
+    """普通 ``f(...)`` 或限定形式 ``mod.f(...)`` 中被调用的名称；其他情况返回 None。
 
-    Both forms occur in the corpus: ``from utils.style import show_plotly_with_alt``
-    gives the bare call, and ``import utils.style as style`` gives the qualified one.
-    Matching only ``ast.Name`` left the qualified form outside the exception, so a
-    corrected caption there was still read as a stale run.
+    语料中两种形式都存在：``from utils.style import show_plotly_with_alt`` 产生普通调用，
+    ``import utils.style as style`` 则产生限定调用。只匹配 ``ast.Name`` 会使限定形式不在例外范围内，
+    因此即使修正了那里的图像说明，仍会被视为过时运行。
     """
     if isinstance(func, ast.Name):
         return func.id
@@ -694,14 +648,12 @@ def _alt_call_name(func: ast.expr) -> str | None:
 
 
 def _percent_cells(src: str) -> list[tuple[str, str, str]]:
-    """(marker line, kind, body) per jupytext percent cell.
+    """为每个 Jupytext percent 单元格返回（标记行、类型、正文）。
 
-    Comparing cell structure and raw source, rather than an AST, is deliberate. An AST
-    is blind to three things that change a notebook's outputs: a trailing semicolon,
-    which suppresses a cell's automatic display; a moved ``# %%``, which changes which
-    code shares a cell and therefore which value is the cell's last expression; and a
-    changed cell tag, which changes how the cell is treated. All three leave the AST
-    identical, so an AST comparison would forgive them.
+    有意比较单元格结构和原始源文本，而非 AST。AST 看不到三种会改变 Notebook 输出的情况：
+    行末分号会抑制单元格自动显示；移动 ``# %%`` 会改变哪些代码共处一个单元格，
+    从而改变单元格的最后一个表达式；修改单元格标签会改变其处理方式。
+    三者都不会改变 AST，因此只比较 AST 会放过它们。
     """
     cells: list[tuple[str, str, list[str]]] = []
     marker, kind, buf = "", "code", []
@@ -718,22 +670,19 @@ def _percent_cells(src: str) -> list[tuple[str, str, str]]:
 
 
 def _code_bodies(src: str) -> list[str]:
-    """Code-cell bodies of *src*, aligned one-to-one with a notebook's code cells.
+    """*src* 的代码单元格正文，与 Notebook 的代码单元格一一对齐。
 
-    ``_percent_cells`` always emits a leading entry for whatever precedes the first
-    ``# %%`` marker - in a jupytext percent file that is the YAML header comment - and
-    labels it ``code`` because no marker said otherwise. It is not a cell and the notebook
-    has no counterpart for it, so anything zipping source bodies against notebook cells is
-    off by one and rejects every notebook. Dropping it is the only difference from
-    ``_percent_cells``, and it is the difference between a working alignment and one that
-    silently declines to do its job.
+    ``_percent_cells`` 总会为首个 ``# %%`` 标记之前的内容生成一个开头条目；
+    在 Jupytext percent 文件中，这部分是 YAML 头部注释。因为没有标记指定其他类型，
+    它被标为 ``code``。它并非单元格，Notebook 中也没有对应项，因此将源正文与 Notebook 单元格
+    配对遍历时会错位一项，并拒绝所有 Notebook。丢弃它是与 ``_percent_cells`` 的唯一区别，
+    也决定了对齐能正常工作，还是静默拒绝履行职责。
     """
     cells = _percent_cells(src)
-    # Marker-less AND codeless. A jupytext percent file opens with the YAML header comment
-    # before its first `# %%`, which is what this drops. A bare snippet with no markers at
-    # all also has an empty marker, and its body IS the first cell - dropping that one
-    # misaligns every later cell by one, which does not produce a wrong answer so much as
-    # a blanket refusal, and a blanket refusal here reads as "no notebook qualifies".
+    # 必须既无标记，也无代码。Jupytext percent 文件在首个 `# %%` 前以 YAML 头部注释开头，
+    # 此处丢弃的正是这部分。完全没有标记的独立代码片段也有空标记，但其正文就是第一个单元格；
+    # 丢弃它会使后续每个单元格都错位一项，结果与其说是错误答案，不如说是全面拒绝，
+    # 而在此全面拒绝会被理解为“没有 Notebook 符合条件”。
     if cells and cells[0][0] == "":
         body = cells[0][2]
         if all(not ln.strip() or ln.lstrip().startswith("#") for ln in body.splitlines()):
@@ -742,18 +691,15 @@ def _code_bodies(src: str) -> list[str]:
 
 
 def _alt_literal_spans(arg: ast.expr) -> list[ast.Constant] | None:
-    """The string constants of an alt argument, each flagged standalone or in-f-string.
+    """替代文本参数中的字符串常量，分别标记为独立常量或 f-string 内常量。
 
-    A plain literal is one constant that is the whole argument. An f-string - including
-    an implicit concatenation where any part is one - is an ``ast.JoinedStr`` whose
-    ``values`` interleave ``Constant`` prose with ``FormattedValue`` expressions, and
-    only the prose is safe to edit without re-executing. Changing
-    ``{leader['ic_mean']:+.3f}`` to ``{leader['ic_std']:+.3f}`` changes what the alt
-    asserts about the data, so the expression parts stay in the AST dump and moving one
-    is stale, exactly as it should be.
+    普通字面量是一个构成整个参数的常量。f-string——包括任一部分为 f-string 的隐式拼接——
+    是 ``ast.JoinedStr``，其 ``values`` 将 ``Constant`` 文字与 ``FormattedValue`` 表达式交错存放；
+    只有文字可以在不重新执行的情况下安全编辑。将 ``{leader['ic_mean']:+.3f}``
+    改为 ``{leader['ic_std']:+.3f}`` 会改变替代文本对数据的陈述，因此表达式部分保留在 AST 转储中，
+    改动表达式就会被判为过时，这正是应有的行为。
 
-    None for anything else - an alt passed as a variable, say - which the caller reports
-    as unknowable rather than guessing at.
+    其他形式返回 None，例如通过变量传入的替代文本；调用者应报告为无法确定，而非猜测。
     """
     if isinstance(arg, ast.Constant):
         return [arg] if isinstance(arg.value, str) else None
@@ -769,18 +715,15 @@ def _alt_literal_spans(arg: ast.expr) -> list[ast.Constant] | None:
 
 
 def _alt_argument(node: ast.Call) -> ast.expr | None:
-    """The alt argument of an ``ALT_FUNCS`` call, whether positional or by keyword.
+    """``ALT_FUNCS`` 调用的替代文本参数，无论按位置还是关键字传入。
 
-    Reading ``node.args[1]`` alone made ``sync-alt`` unreachable for
-    ``show_plotly_with_alt(fig, alt=...)``: one positional argument, so the call was
-    skipped, its alt was never blanked, and a corrected wording compared as ordinary
-    source drift. What the author saw was "code cell N differs for something other
-    than an alt literal ... Re-run the notebook" - a plausible wrong answer rather
-    than a visible failure, which is the expensive kind, because the documented cheap
-    path for the correction is the one it closes.
+    只读取 ``node.args[1]``，曾使 ``show_plotly_with_alt(fig, alt=...)`` 无法使用 ``sync-alt``：
+    该调用只有一个位置参数，因此被跳过，替代文本未被置空，修正措辞就被当作普通源码漂移比较。
+    作者看到的是 "code cell N differs for something other
+    than an alt literal ... Re-run the notebook"，这是一条看似合理的错误答复，而非明显故障。
+    这种错误代价高昂，因为它封住的正是文档规定的低成本修正路径。
 
-    Returns ``None`` when the call names no alt at all, which is left in the AST dump
-    the way an unknowable alt is.
+    调用完全没有指定替代文本时返回 ``None``，并像无法确定的替代文本一样保留在 AST 转储中。
     """
     if len(node.args) >= 2:
         return node.args[1]
@@ -791,36 +734,28 @@ def _alt_argument(node: ast.Call) -> ast.expr | None:
 
 
 def _blank_alts(code: str) -> tuple[ast.Module, list[_AltText]] | None:
-    """(*code* parsed with every alt's prose neutralised, the alts in source order).
+    """（将每条替代文本的文字部分消去后解析得到的 *code*，按源顺序排列的替代文本）。
 
-    None if *code* does not parse. The blanking is done on the tree rather than on the
-    source: a prose segment inside an f-string and a quoted piece of an implicit
-    concatenation are the same kind of AST node in the same argument, and only their
-    source text tells them apart. Writing a placeholder over either one textually means
-    guessing which, and getting it wrong produces source that does not parse -
-    ``show_plotly_with_alt(fig, <alt> f"...")`` - which makes the whole exception
-    unavailable for that notebook. Setting the constant's value leaves the question
-    unasked, and it is what the caller wanted anyway: the tree is what gets dumped and
-    compared.
+    *code* 无法解析时返回 None。置空发生在语法树上，而非源文本上：
+    f-string 中的文字片段与隐式拼接中带引号的部分，是同一参数中的同类 AST 节点，
+    只有源文本能区分它们。直接在文本上用占位符覆盖任一种形式，都需要猜测；
+    猜错就会产生无法解析的源码，例如 ``show_plotly_with_alt(fig, <alt> f"...")``，
+    使整个例外无法用于该 Notebook。设置常量的值可绕开这一问题，而且正是调用者所需：
+    最终转储和比较的是语法树。
 
-    Both shapes of alt are blanked, and the difference is in what is reported back. A
-    plain literal reports its text, which the caller can require the outputs to carry
-    exactly. A computed alt reports its prose segments in order, because its rendered
-    text is not knowable from the source - the caller can only require that those
-    segments still appear, in order, inside whatever the outputs carry.
+    两种替代文本都会置空，区别在于返回什么。普通字面量返回其文本，
+    调用者可以要求输出完整、精确地保留它。计算生成的替代文本则按顺序返回文字片段，
+    因为无法仅凭源代码知道呈现后的文本；调用者只能要求这些片段仍按顺序出现在输出内容中。
 
-    Blanking the computed ones is the point of this change. Writing alt text against
-    computed values is the right thing to do: it is what stops a description drifting
-    from its figure, and several push reviews have asked for it. Leaving those spans in
-    the compared dump priced a wording fix to `case_studies/fx_pairs/06_linear` or
-    `cme_futures/07_gbm` at a full re-execution, while the same fix to a plain-literal
-    alt next door was accepted as a diff - the opposite of what the exception exists
-    for, applied to exactly the notebooks that read their figures off the frame.
+    置空计算生成的替代文本，正是此次改动的目的。根据计算值编写替代文本是正确做法，
+    它能防止描述偏离图表，多次推送审查也要求这样做。若将这些片段留在比较用的转储中，
+    修正 `case_studies/fx_pairs/06_linear` 或 `cme_futures/07_gbm` 的措辞就需要完整重新执行；
+    而旁边普通字面量替代文本的同类修正却可作为差异接受。这与设立例外的目的恰好相反，
+    且偏偏影响了那些依据数据框解读图表的 Notebook。
 
-    An alt that is neither shape - a variable, say - is reported as ``None`` and left
-    untouched in the tree, so any edit to it is caught as ordinary source drift. It is
-    reported rather than dropped because dropping it would misalign every later
-    position against the carried alts.
+    不属于这两种形式的替代文本，例如变量，报告为 ``None``，并在语法树中保持不变，
+    因此任何改动都会被当作普通源码漂移捕获。报告而非丢弃它，
+    是因为丢弃会使后续每个位置都与输出携带的替代文本错位。
     """
     try:
         tree = ast.parse(code)
@@ -845,19 +780,17 @@ def _blank_alts(code: str) -> tuple[ast.Module, list[_AltText]] | None:
         for const in parts:
             const.value = "<alt>"
         found.append((position, alt))
-    # ast.walk is breadth-first, not source order; the outputs it is compared against
-    # are in source order.
+    # ast.walk 按广度优先遍历，而非源代码顺序；与之比较的输出却按源代码顺序排列。
     found.sort(key=lambda item: item[0])
     return tree, [alt for _, alt in found]
 
 
 def _semicolon_flags(code: str, tree: ast.Module) -> tuple[bool, ...]:
-    """Whether each top-level statement is terminated by ``;``, in source order.
+    """按源代码顺序，标明每个顶层语句是否以 ``;`` 结束。
 
-    An AST cannot see this and it changes the outputs: Jupyter suppresses the automatic
-    display of a cell's last expression when it ends with a semicolon, so ``summary``
-    and ``summary;`` produce identical ASTs and different notebooks. Only top-level
-    statements matter, because only the last of them is auto-displayed.
+    AST 看不到这一点，但它会改变输出：单元格最后一个表达式以分号结尾时，
+    Jupyter 会抑制自动显示，因此 ``summary`` 和 ``summary;`` 产生相同 AST，却产生不同 Notebook。
+    只有顶层语句重要，因为只有它们之中的最后一个会自动显示。
     """
     lines = code.encode("utf-8").splitlines()
     flags = []
@@ -877,37 +810,33 @@ _PAPERMILL_MARKER = re.compile(r"\s+papermill=\{.*\}(?=(?:\s+[A-Za-z_][A-Za-z0-9
 def _comparable(
     src: str, *, strip_papermill: bool = False, blank_alts: bool = True
 ) -> list[tuple] | None:
-    """Cells of *src* reduced to what an alt-text edit is allowed to leave alone.
+    """将 *src* 的单元格缩减为替代文本编辑中保留不动的内容。
 
-    Per cell: the marker line, the kind, and for a code cell an alt-blanked AST dump
-    plus its semicolon flags. The AST dump is taken without attributes so that neither
-    a longer alt string nor ``ruff format`` rewrapping a call can move it - both are
-    formatting, and formatting cannot change an output.
+    对每个单元格，保留标记行与类型；对代码单元格，还保留替代文本置空后的 AST 转储和分号标记。
+    AST 转储不含属性，因此更长的替代文本字符串或 ``ruff format`` 对调用重新换行都不会改变它；
+    两者都属于排版，而排版不能改变输出。
 
-    What the AST would miss is added back explicitly. The marker line carries the cell
-    tags, so retagging is a change. The list of cells carries the ``# %%`` boundaries,
-    so moving one is a change - it decides which code shares a cell and therefore which
-    value is the cell's last expression. The semicolon flags carry display suppression.
+    AST 会漏掉的内容则显式补回。标记行携带单元格标签，因此重新打标签算改动。
+    单元格列表携带 ``# %%`` 边界，因此移动边界也算改动；它决定哪些代码共处一个单元格，
+    从而决定单元格最后一个表达式。分号标记则记录自动显示是否被抑制。
 
-    A markdown cell's body is dropped: it is a comment in the ``.py`` and cannot affect
-    outputs, so its text may change freely while its marker and position still count.
+    丢弃 Markdown 单元格正文：它在 ``.py`` 中属于注释，不影响输出，
+    因此其文本可以自由修改，但标记和位置仍需计入。
 
-    ``blank_alts=False`` keeps the alt literals in the dump, which is what a caller wants
-    when it is deciding whether a drift is *prose*. Blanking them is right for
-    ``alt_text_only_drift``, which pairs it with a check that the outputs already carry the
-    new alt; a caller without that check would read a corrected alt as prose and then
-    preserve output metadata still holding the old text.
+    ``blank_alts=False`` 将替代文本字面量保留在转储中，适用于调用者判断漂移是否仅为*讲解文本*时。
+    对 ``alt_text_only_drift`` 而言，置空是正确的，因为它同时检查输出是否已经带有新替代文本；
+    不作这一检查的调用者会将修正后的替代文本当作讲解文本，
+    继而保留仍含旧文字的输出元数据。
     """
     out: list[tuple] = []
     for marker, kind, body in _percent_cells(src):
         if strip_papermill:
             marker = _PAPERMILL_MARKER.sub("", marker)
         if kind != "code":
-            # Only when the body really is all comments. A percent-format markdown cell
-            # holds nothing else, so a non-comment line means the marker does not
-            # describe the content - and dropping the body would then hide executable
-            # code. Measured: appending `fig;` after the last `# %% [markdown]` marker
-            # of a real notebook was forgiven until this compared the body.
+            # 仅在正文确实全为注释时处理。percent 格式的 Markdown 单元格没有其他内容，
+            # 因此非注释行意味着标记与内容不符，丢弃正文会掩盖可执行代码。
+            # 实测表明，在真实 Notebook 的最后一个 `# %% [markdown]` 标记后追加 `fig;`，
+            # 直到此处开始比较正文之前，都会被放过。
             if all(not ln.strip() or ln.lstrip().startswith("#") for ln in body.splitlines()):
                 out.append((marker, kind))
             else:
@@ -923,44 +852,38 @@ def _comparable(
                 tree = ast.parse(body)
             except SyntaxError:
                 return None
-        # Semicolon flags read the ORIGINAL body: blanking now only changes a constant's
-        # value, so every position in the tree still describes the source it came from.
+        # 分号标记读取原始正文：现在置空只改变常量的值，
+        # 因此语法树中的每个位置仍描述其来源文本。
         out.append((marker, kind, ast.dump(tree), _semicolon_flags(body, tree)))
     return out
 
 
 def alt_text_only_drift(stamped_blob: str, py: Path, nb: dict) -> bool:
-    """Whether source drift is proven unable to change the executed outputs.
+    """是否已证明源文件漂移不会改变执行输出。
 
-    A stamp records the ``.py`` blob that was executed, and any edit to the ``.py``
-    moves the blob, so the gate reads a corrected figure description as a notebook
-    that needs re-executing. For alt text that is the wrong answer, and expensively
-    so: ``show_plotly_with_alt`` publishes ``metadata={..., "image/png": {"alt": alt}}``
-    and takes the image itself from ``fig._repr_mimebundle_()``, which never sees the
-    alt string. So the alt in a notebook's output metadata is a verbatim copy of the
-    source literal, and re-executing to change one cannot produce different outputs.
-    ``nasdaq100_microstructure/04`` is 90 minutes and 43 GB to restate four sentences.
+    来源记录保存被执行的 ``.py`` blob，而任何 ``.py`` 编辑都会改变 blob，
+    因此检查会将修正图表描述视为 Notebook 需要重新执行。对替代文本而言，这一答复错误且昂贵：
+    ``show_plotly_with_alt`` 发布 ``metadata={..., "image/png": {"alt": alt}}``，
+    图像本身却来自 ``fig._repr_mimebundle_()``，后者从不读取替代文本字符串。
+    因此，Notebook 输出元数据中的替代文本是源字面量的原样副本，重新执行来修改它不会产生不同输出。
+    ``nasdaq100_microstructure/04`` 需要耗费 90 分钟和 43 GB，只为重述四句话。
 
-    Removal of inline Papermill execution metadata is also output-preserving when
-    both paired files now declare ``cell_metadata_filter: tags,-all``. Papermill
-    writes timing and status into cell markers; Jupyter does not execute those
-    values. The exact filter prevents them from returning on the next sync.
+    当两个配对文件都已声明 ``cell_metadata_filter: tags,-all`` 时，
+    移除行内 Papermill 执行元数据也会保留输出。Papermill 将计时和状态写入单元格标记，
+    Jupyter 不执行这些值；精确的过滤设置可防止它们在下次同步时重新出现。
 
-    Both halves have to hold, and neither is a judgement:
+    以下两方面必须同时成立，两者都不是主观判断：
 
-    * every cell lines up - same markers, same kinds, same order - and every code cell's
-      source is byte-identical once the alt literals are blanked, so nothing that
-      executes changed. Only markdown bodies are free, because they are comments in the
-      ``.py``, and
-    * every alt in the notebook's output metadata already equals the literal in its own
-      cell, so the outputs on disk are the ones this source produces. For an alt built
-      from an f-string the rendered text is not knowable from the source, so what is
-      required instead is that the source's prose still appears in the carried alt, in
-      order, with the interpolated values in the gaps. Same bargain, weaker only where
-      it has to be.
+    * 每个单元格都对齐，标记、类型和顺序相同；替代文本字面量置空后，
+      每个代码单元格的源代码逐字节相同，因此执行内容没有变化。
+      只有 Markdown 正文不受限制，因为它们在 ``.py`` 中属于注释；并且
+    * Notebook 输出元数据中的每条替代文本，已等于其自身单元格中的字面量，
+      因此磁盘输出就是本源文件产生的输出。对 f-string 构造的替代文本，
+      无法从源代码确定呈现后的文本，因此改为要求源文字仍按顺序出现在已有替代文本中，
+      插值结果位于片段间隙。约定相同，只在必要处放宽。
 
-    Anything else - a changed constant, a reordered call, a trailing semicolon, a moved
-    ``# %%``, an alt the outputs do not carry - is stale, which is what the stamp is for.
+    其他情况——常量改变、调用重排、末尾分号变化、``# %%`` 移动，
+    或输出未携带对应替代文本——都属于过时，这正是来源记录要识别的情况。
     """
     old = subprocess.run(
         ["git", "cat-file", "blob", stamped_blob],
@@ -970,7 +893,7 @@ def alt_text_only_drift(stamped_blob: str, py: Path, nb: dict) -> bool:
         check=False,
     )
     if old.returncode != 0:
-        return False  # the stamped blob is not in this repo; cannot compare
+        return False  # 来源记录指定的 blob 不在本仓库中，无法比较
     new_source = py.read_text(encoding="utf-8")
     filter_value = (nb.get("metadata", {}).get("jupytext", {}) or {}).get("cell_metadata_filter")
     cleaned_papermill = (
@@ -984,23 +907,19 @@ def alt_text_only_drift(stamped_blob: str, py: Path, nb: dict) -> bool:
     if old_cells is None or new_cells is None or old_cells != new_cells:
         return False
 
-    # The alts to require come from the NEW .py, not from the notebook's own cell source.
-    # Reading them off the notebook compared the executed source against the outputs that
-    # same execution produced - true of every executed notebook, and silent about the edit
-    # actually being adjudicated. Measured on 2026-09-08: appending a sentence to a plain
-    # literal alt in cme_futures/03_financial_features.py was reported ALT-TEXT ONLY and
-    # allowed, with the output metadata still carrying the old sentence, which is the exact
-    # thing the paragraph above says is stale. The first half of this function already
-    # establishes that the two sources have the same code cells in the same order once alts
-    # are blanked, so zipping them by order is safe.
+    # 要求输出包含的替代文本来自新的 .py，而非 Notebook 自身的单元格源码。
+    # 若从 Notebook 读取，比较的只是执行源码与同次执行产生的输出；每份已执行 Notebook 都满足这一点，
+    # 却完全没有涉及真正要裁定的编辑。2026-09-08 实测：在 cme_futures/03_financial_features.py
+    # 的普通字面量替代文本中追加一句，会被报告为 ALT-TEXT ONLY 并放行，输出元数据却仍保留旧句子，
+    # 这恰好就是上段所说的过时状态。本函数前半部分已确认替代文本置空后，两份源文件的代码单元格
+    # 相同且顺序一致，因此可以安全地按顺序配对。
     new_code_bodies = _code_bodies(new_source)
     nb_code_cells = [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
     alt_bearing = [
         c for c in nb_code_cells if any(fn in "".join(c.get("source", [])) for fn in ALT_FUNCS)
     ]
-    # Only an alt-bearing notebook needs the two lined up. A notebook with no alt calls has
-    # nothing for this half to check, and requiring the counts to match there would reject
-    # the papermill-cleanup and markdown-only cases this function also serves.
+    # 只有带替代文本的 Notebook 才需要将两者对齐。没有替代文本调用时，本部分无须检查，
+    # 若仍要求计数匹配，就会拒绝本函数同样支持的 Papermill 清理和纯 Markdown 修改。
     if alt_bearing and len(new_code_bodies) != len(nb_code_cells):
         return False
     for cell, new_body in zip(nb_code_cells, new_code_bodies, strict=False):
@@ -1019,10 +938,9 @@ def alt_text_only_drift(stamped_blob: str, py: Path, nb: dict) -> bool:
             return False
         for a, c in zip(blanked[1], carried, strict=True):
             if a is None:
-                # An alt this cannot read - a variable, say. Its whole span stays in the
-                # AST dump the first half compared, so any edit to it is already stale;
-                # what is left to require is that the output carries an alt at all, which
-                # is what catches an alt call added since the notebook was executed.
+                # 此处无法读取的替代文本，例如变量。其完整范围保留在前半部分比较的 AST 转储中，
+                # 因此任何编辑已会被判为过时；还需检查的只是输出是否带有替代文本，
+                # 从而捕捉 Notebook 执行后新增的替代文本调用。
                 if not c:
                     return False
             elif isinstance(a, tuple):
@@ -1034,18 +952,15 @@ def alt_text_only_drift(stamped_blob: str, py: Path, nb: dict) -> bool:
 
 
 def _carries_prose(segments: tuple[str, ...], carried: str | None) -> bool:
-    """Whether *carried* is a rendering of an f-string with these prose *segments*.
+    """*carried* 是否为带有这些文字 *segments* 的 f-string 的呈现结果。
 
-    The rendered text of a computed alt is not knowable from the source, so it cannot
-    be compared exactly the way a plain literal is. What can be required is that the
-    source's prose still appears in the output, in order, with the interpolated values
-    in the gaps - which holds exactly when the notebook's outputs were produced by, or
-    corrected to, this source.
+    无法从源代码知道计算生成的替代文本最终显示为何，因此不能像普通字面量那样精确比较。
+    可以要求的是：源文字仍按顺序出现在输出中，插值结果位于间隙；
+    当 Notebook 输出由本源文件生成，或已修正为与本源文件一致时，此条件恰好成立。
 
-    That is the same bargain the plain-literal branch strikes: an alt correction is
-    accepted as a diff only when the output metadata carries the correction too.
-    Editing the ``.py`` and leaving the executed alt saying the old thing is stale, and
-    should be.
+    这与普通字面量分支采用的约定相同：只有输出元数据也带有修正，
+    替代文本修正才可作为差异接受。编辑 ``.py`` 却让已执行的替代文本仍说旧内容，
+    就是过时，也应被如此判定。
     """
     if carried is None:
         return False
@@ -1059,10 +974,10 @@ def _carries_prose(segments: tuple[str, ...], carried: str | None) -> bool:
 
 
 def contradicts_injected_cell(nb: dict, parameters: dict[str, object]) -> str | None:
-    """Why ``parameters`` disagrees with the notebook's injected cell, or None.
+    """``parameters`` 与 Notebook 的注入单元格不一致的原因，或 None。
 
-    Only meaningful when the notebook still carries an ``injected-parameters``
-    cell. No cell means no evidence either way, not agreement.
+    仅当 Notebook 仍有 ``injected-parameters`` 单元格时有意义。
+    没有该单元格，意味着两个方向上都没有证据，而非一致。
     """
     injected = injected_parameters(nb)
     if injected is None:
@@ -1078,22 +993,18 @@ def contradicts_injected_cell(nb: dict, parameters: dict[str, object]) -> str | 
 
 
 def unwritten_run(nb: dict, py: Path) -> str | None:
-    """Why this stamp would record a run that never rewrote the notebook, or None.
+    """此来源记录为何会记录一次从未重写 Notebook 的运行；否则返回 None。
 
-    The digests are computed from whatever is in the file at stamp time, so a run
-    that exited without writing leaves the previous run's outputs to be recorded as
-    the new ones - and every later check agrees with itself. That is the failure
-    that motivates the outputs digest, and only this refusal catches it, because
-    afterwards there is nothing left to disagree.
+    摘要根据写入来源记录时文件中的现有内容计算。因此，运行若未写入就退出，
+    就会把上次运行的输出留下，并将其记录为新输出，后续每项检查也都会自洽。
+    这正是引入输出摘要的动因；只有此处的拒绝能捕获它，因为之后再无任何不一致可供检测。
 
-    The signal is a source change with no corresponding output change: the previous
-    stamp says the notebook was executed from a different ``.py``, and the outputs
-    are byte-identical to what that older run produced. ``nbconvert --execute
-    --inplace`` under ``nohup ... &`` exits 0 and leaves exactly that state.
+    信号是源文件改变，却没有对应的输出变化：上一份来源记录说明 Notebook 从另一份 ``.py`` 执行，
+    而输出与旧运行产生的输出逐字节相同。在 ``nohup ... &`` 下运行
+    ``nbconvert --execute --inplace`` 会以状态码 0 退出，并恰好留下这种状态。
 
-    Silent when there is no previous stamp to compare against, and when the ``.py``
-    has not moved - re-running unchanged source to the same values is a normal
-    thing to do and says nothing about whether the file was written.
+    没有先前来源记录可比较，或 ``.py`` 未变化时，不报告此问题。
+    对未改变的源代码重新运行并得到相同数值，是正常操作，不能据此判断文件是否被写入。
     """
     previous = nb.get("metadata", {}).get(STAMP_KEY) or {}
     recorded = previous.get("outputs_digest")
@@ -1115,16 +1026,15 @@ def unwritten_run(nb: dict, py: Path) -> str | None:
 
 
 def display_path(path: Path) -> Path:
-    """How to name a notebook in a message, when it may not be inside the repository.
+    """在消息中如何称呼一个可能位于仓库之外的 Notebook。
 
-    ``relative_to`` raises for a path outside ``REPO_ROOT``, and every use of it here is
-    inside a message - three of them inside a *refusal*. So the caller who most needs to be
-    told what is wrong got a ``ValueError`` traceback out of the error path instead of the
-    error. ``clear`` already carried a local ``try``/``except`` for this, which is the
-    evidence it happens rather than an argument that it might.
+    对 ``REPO_ROOT`` 之外的路径调用 ``relative_to`` 会报错，
+    而此处每次使用它都在消息中，其中三处甚至在*拒绝消息*里。
+    因此，最需要获知问题的调用者，反而从错误处理路径得到 ``ValueError`` 回溯，而非原本的错误。
+    ``clear`` 已为此设置了局部 ``try``/``except``，这证明它确实发生过，而非只是在讨论可能性。
 
-    It happens whenever a notebook is executed outside the worktree: a scratch copy, a
-    staging path under ``/tmp``, anything a future runner writes somewhere else.
+    只要 Notebook 在工作树外执行，就会发生这种情况：临时副本、``/tmp`` 下的暂存路径，
+    或未来运行器写到其他地方的任何文件。
     """
     try:
         return path.relative_to(REPO_ROOT)
@@ -1140,25 +1050,20 @@ def stamp_notebook(
     parameters: dict[str, object],
     allow_unchanged_outputs: bool = False,
 ) -> dict:
-    """Record how this notebook was executed.
+    """记录本 Notebook 的执行方式。
 
-    ``parameters`` is the executor's statement of the overrides the run used —
-    ``{}`` for a production run. It is never read back out of the notebook: see the
-    module docstring for why ``metadata.papermill.parameters`` cannot answer that
-    question. Stamping overwrites that metadata with the declared set, so the
-    fossil cannot survive to contradict the stamp.
+    ``parameters`` 是执行者对本次运行所用覆盖参数的声明，生产运行使用 ``{}``。
+    绝不从 Notebook 中反读该值；为何 ``metadata.papermill.parameters`` 无法回答此问题，见模块文档字符串。
+    写入来源记录时会用声明的参数集覆盖该元数据，使旧残留无法继续存在并与来源记录矛盾。
     """
     py = paired_py(nb_path)
     if py is None:
         raise SystemExit(f"no paired .py for {display_path(nb_path)} — cannot stamp")
-    # Strip before anything reads the outputs, so the digest below describes the file
-    # as it will be committed. A fresh run writes the Plotly payload back every time,
-    # and doing this here is what keeps that from becoming an ordering trap: stamp
-    # then strip leaves a digest computed over outputs that no longer exist, and the
-    # gate reports OUTPUTS CHANGED on a notebook whose numbers never moved. Lossless
-    # and bounded - it removes only a payload duplicated by a static image, touches no
-    # source, no execution count and no other mime type, and skips any output where
-    # the payload is the figure's only copy. See strip_plotly_json.py.
+    # 在任何地方读取输出之前先移除，使下方摘要描述提交时的文件。每次新运行都会写回 Plotly 载荷，
+    # 在此处理可避免顺序陷阱：先写来源记录再移除，会留下针对已不存在输出计算的摘要，
+    # 让从未改变数值的 Notebook 被报告为 OUTPUTS CHANGED。操作无损且有明确范围：
+    # 只移除已有静态图像副本的载荷，不触及源码、执行计数或其他 MIME 类型；
+    # 若载荷是图表唯一副本，则跳过该输出。参见 strip_plotly_json.py。
     raw = nb_path.read_text(encoding="utf-8")
     stripped_raw, stripped_count, _ = _plotly_rewrite_counted(raw)
     if stripped_count:
@@ -1169,11 +1074,9 @@ def stamp_notebook(
     if conflict:
         raise SystemExit(f"refusing to stamp {display_path(nb_path)}: {conflict}")
     if not was_executed(nb):
-        # The gate catches this at commit time as HOLLOW; catching it here names the
-        # step that went wrong while the run is still on screen. The way it happens is
-        # a `jupytext --sync` that rebuilds the .ipynb from a newer .py after the run
-        # and before the stamp, which discards the outputs; nb-run.sh orders the sync
-        # after the stamp for exactly this reason.
+        # 检查会在提交时将此情况标为 HOLLOW；在这里捕捉，可在运行仍显示在屏幕上时指出出错步骤。
+        # 原因是运行之后、写入来源记录之前执行 `jupytext --sync`，
+        # 它从较新的 .py 重建 .ipynb，丢弃输出；nb-run.sh 正是为此将同步排在写入来源记录之后。
         raise SystemExit(
             f"refusing to stamp {display_path(nb_path)}: no code cell carries an "
             "output or an execution count, so nothing in it was executed. A stamp on this "
@@ -1183,11 +1086,9 @@ def stamp_notebook(
         raise SystemExit(f"refusing to stamp {display_path(nb_path)}: {reason}")
     stamp = {
         "source_py_blob": git_blob(py, write=True),
-        # What the run produced, and the repository code that produced it. Neither is
-        # covered by source_py_blob, and each was a way a superseded result reached
-        # main with every check green: outputs from an earlier run under an untouched
-        # .py, and outputs computed by a case_studies/utils module that has since
-        # moved. See outputs_digest and library_digest.
+        # 运行产生的内容，以及产生它的仓库代码。source_py_blob 两者都不覆盖；
+        # 两者也都曾让被替代的结果在所有检查通过时进入 main：未改动 .py 下较早运行的输出，
+        # 以及由此后已改变的 case_studies/utils 模块计算的输出。参见 outputs_digest 和 library_digest。
         "outputs_digest": outputs_digest(nb),
         "library_digest": library_digest(py),
         "executed_at": datetime.now(UTC).isoformat(),
@@ -1205,10 +1106,10 @@ def stamp_notebook(
 
 
 def stamped_at(ref: str = "HEAD") -> set[str]:
-    """Repo-relative notebooks whose committed version at *ref* carries a stamp.
+    """在 *ref* 处已提交版本带有来源记录的 Notebook，使用仓库相对路径。
 
-    One `git grep` over the tree rather than a read per notebook, because the answer
-    is needed for every unstamped file and there are several hundred of them.
+    对目录树执行一次 `git grep`，而非逐个读取 Notebook，
+    因为每份没有来源记录的文件都需要这个答案，而这样的文件有数百份。
     """
     result = subprocess.run(
         ["git", "grep", "-l", f'"{STAMP_KEY}"', ref, "--", "*.ipynb"],
@@ -1222,17 +1123,15 @@ def stamped_at(ref: str = "HEAD") -> set[str]:
 
 
 def stamp_reference(base_branch: str = "main") -> str:
-    """The commit a stamp must not have disappeared since.
+    """来源记录自此提交以来不得消失。
 
-    Not ``HEAD``. Comparing the working tree with ``HEAD`` catches a removal that has
-    not been committed yet and nothing else: once it is committed both sides are
-    unstamped, and the check goes quiet exactly where it is needed, which is CI
-    reading a pushed branch. The fork point from the base branch makes the question
-    "did this branch drop a stamp", and answers it the same way in the pre-commit
-    hook, in CI, and days later.
+    不使用 ``HEAD``。将工作树与 ``HEAD`` 比较，只能发现尚未提交的移除，除此之外什么也看不到：
+    一旦提交，两侧都没有来源记录，检查就会恰好在最需要它的地方保持沉默，
+    也就是 CI 读取已推送分支时。从基准分支的分叉点比较，回答的才是“本分支是否移除了来源记录”，
+    而且在 pre-commit 钩子、CI 和几天之后都会得到一致答案。
 
-    Falls back to ``HEAD`` when there is no base branch to fork from - a fresh clone
-    with no remote, or work on ``main`` itself, where the fork point IS ``HEAD``.
+    没有可供分叉的基准分支时回退到 ``HEAD``，例如没有远程仓库的新克隆，
+    或直接在 ``main`` 上工作，此时分叉点本来就是 ``HEAD``。
     """
     for ref in (f"origin/{base_branch}", base_branch):
         merge_base = subprocess.run(
@@ -1248,13 +1147,12 @@ def stamp_reference(base_branch: str = "main") -> str:
 
 
 def _fork_point(ref: str) -> str:
-    """Where HEAD forked from *ref*, for the de-stamp comparison under ``--since``.
+    """HEAD 从 *ref* 分叉的位置，用于 ``--since`` 下比较来源记录是否被移除。
 
-    ``stamp_reference`` answers this for the default base branch. A pull request names
-    its own base, so the same question has to be asked against that ref rather than
-    against ``origin/main``, or a PR onto a release branch compares its stamps to a
-    commit neither side descends from. Falls back to *ref* itself when the two share no
-    history, which is the honest answer for an unrelated ref.
+    ``stamp_reference`` 对默认基准分支回答此问题。拉取请求会指定自己的基准，
+    因此必须对该引用而非 ``origin/main`` 提出同一问题；否则，面向发布分支的 PR
+    会把来源记录与一个两侧都不从其派生的提交比较。
+    两者没有共同历史时，回退到 *ref* 本身，这是对无关引用的如实处理。
     """
     merge_base = subprocess.run(
         ["git", "merge-base", "HEAD", ref],
@@ -1267,18 +1165,15 @@ def _fork_point(ref: str) -> str:
 
 
 def was_executed(nb: dict) -> bool:
-    """True if any non-empty code cell in *nb* shows evidence of having been run.
+    """*nb* 中任意非空代码单元格显示已运行的证据时，返回 True。
 
-    Evidence is an output OR a non-null ``execution_count``. Outputs alone are not
-    enough to ask about: a cell that only assigns, writes a file or logs somewhere
-    else runs successfully and displays nothing, and a notebook made entirely of
-    those would otherwise read as never executed. The counter is written by the
-    kernel on every execution and cleared only deliberately, so the two together
-    separate "ran and said little" from "did not run".
+    证据是输出或非 null 的 ``execution_count``。仅检查输出不够：
+    只赋值、写文件或向其他位置记录日志的单元格，可以成功运行而不显示任何内容；
+    完全由这些单元格组成的 Notebook 否则就会被视为从未执行。
+    内核在每次执行时写入计数，只有显式操作才会清除它，因此两者结合可以区分“运行了但输出很少”与“未运行”。
 
-    The distinction matters twice below: a CLEARED notebook shows no evidence and so
-    claims nothing, and a STAMPED one claims a production run that left no evidence
-    at all, which no real run does.
+    下方有两处需要此区分：CLEARED Notebook 没有执行证据，因此不作任何运行声明；
+    STAMPED Notebook 则声称有一次完全未留下证据的生产运行，而真实运行不会如此。
     """
     saw_code = False
     for cell in nb.get("cells", []):
@@ -1293,17 +1188,14 @@ def was_executed(nb: dict) -> bool:
 
 
 def is_cleared(nb_path: Path) -> bool:
-    """True if *nb_path* carries neither a provenance stamp nor any output.
+    """*nb_path* 既没有来源记录，也没有任何输出时，返回 True。
 
-    This is the state an edited-but-not-yet-executed notebook is committed in, and
-    it is the one state that makes the workflow linear: edit the ``.py``, sync,
-    clear the ``.ipynb``, commit. The notebook then asserts nothing about a run, so
-    there is nothing for the gate to catch it lying about. Execution restores the
-    outputs and the stamp, and the gate resumes checking them.
+    编辑后尚未执行的 Notebook 以此状态提交；它也是使工作流成为线性流程的状态：
+    编辑 ``.py``、同步、清空 ``.ipynb``、提交。此时 Notebook 不对任何运行作出断言，
+    因而不存在让检查捕捉的虚假运行声明。执行后恢复输出和来源记录，检查也恢复核验它们。
 
-    It is precisely distinguishable from the render the gate exists to reject. A
-    hollow render carries ``production: True`` over an empty output set - it claims
-    a run that did not happen. A cleared notebook carries no stamp at all.
+    它与本检查要拒绝的空壳呈现结果可以精确区分：后者在空输出集合上带有 ``production: True``，
+    声称发生了一次实际并不存在的运行；已清空的 Notebook 则完全没有来源记录。
     """
     try:
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
@@ -1313,18 +1205,16 @@ def is_cleared(nb_path: Path) -> bool:
 
 
 def destamped(ref: str | None = None, only: set[str] | None = None) -> list[str]:
-    """Notebooks stamped at *ref* and unstamped now.
+    """在 *ref* 时带有来源记录、当前却没有的 Notebook。
 
-    ``only`` restricts the answer to those paths, so the pre-commit gate reports a
-    stamp this commit is dropping rather than one another commit dropped earlier.
+    ``only`` 将结果限定到指定路径，使 pre-commit 检查报告本提交移除的来源记录，
+    而非其他提交先前已移除的记录。
 
-    The gate says nothing about a notebook with no stamp, which is deliberate - the
-    corpus is being stamped as notebooks are re-run, and failing the ones that have
-    not been yet would fail hundreds of teaching notebooks that are not the subject.
-    The hole that leaves is that DROPPING a stamp turns the check off for that file
-    instead of failing it, which is the same shape as a review that passes because
-    it never looked. A stamp is only ever added, so a notebook that had one and does
-    not is a regression whatever removed it.
+    检查有意不判断从未带有来源记录的 Notebook：随着 Notebook 重运行，语料正逐步补上记录；
+    若拒绝尚未补上的文件，就会让数百份无关的教学 Notebook 失败。
+    但这留下一个漏洞：移除来源记录会关闭该文件的检查，而非让它失败，
+    这与因从未查看而通过的审查具有相同问题。来源记录只应增加，
+    因此不论由什么移除，曾有记录而现在没有的 Notebook 都属于退步。
     """
     return sorted(
         rel
@@ -1334,19 +1224,17 @@ def destamped(ref: str | None = None, only: set[str] | None = None) -> list[str]
         and not json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
         .get("metadata", {})
         .get(STAMP_KEY)
-        # Dropping the stamp AND the outputs together is the documented way to
-        # commit an edited notebook before it is re-executed; only dropping the
-        # stamp while outputs stay is the regression this looks for.
+        # 同时移除来源记录和输出，是文档规定的、在重新执行前提交已编辑 Notebook 的方式；
+        # 此处要发现的退步，是只移除来源记录却保留输出。
         and not is_cleared(REPO_ROOT / rel)
     )
 
 
 class CheckResult(NamedTuple):
-    """The gate's verdicts, one list of repo-relative notebooks each.
+    """检查结果，每类对应一份仓库相对路径的 Notebook 列表。
 
-    A ``NamedTuple`` rather than a dataclass because callers iterate it - "no
-    category may name a notebook outside ``only``" is asserted by looping over the
-    result - and unpack it positionally.
+    使用 ``NamedTuple`` 而非 dataclass，因为调用者会迭代结果并按位置解包；
+    “任何类别都不得包含 ``only`` 范围之外的 Notebook”就是通过循环遍历结果断言的。
     """
 
     stale: list[str]
@@ -1357,9 +1245,8 @@ class CheckResult(NamedTuple):
     hollow: list[str]
     outputs_changed: list[str]
     library_drift: list[str]
-    # Stamped before the two digests existed, so neither can be checked. Reported as
-    # a count rather than failed: every stamp predating them lacks both, and failing
-    # those would turn every branch red at once for a defect none of them has.
+    # 来源记录写于两个摘要字段引入之前，因此两者都无法检查。只报告数量，不判失败：
+    # 此前的每份来源记录都缺少这两项，若据此判失败，就会让所有分支同时因各自并不存在的缺陷而变红。
     undigested: list[str]
 
 
@@ -1367,25 +1254,20 @@ def check_all(
     strict: bool = False,
     only: set[str] | None = None,
 ) -> CheckResult:
-    """Return the gate's verdicts over the tracked notebooks.
+    """返回对受版本控制的 Notebook 的检查结果。
 
-    ``stale``, ``testmode``, ``contradicted``, ``hollow`` and ``outputs_changed``
-    fail. ``alt_only``, ``library_drift`` and ``undigested`` are reported so that
-    forgiving a drift is never silent: a notebook in one of those lists has
-    something that no longer matches its stamp, and the reason it is allowed is
-    printed rather than assumed.
+    ``stale``、``testmode``、``contradicted``、``hollow`` 和 ``outputs_changed`` 会导致失败。
+    ``alt_only``、``library_drift`` 和 ``undigested`` 则予以报告，确保豁免漂移绝不静默进行：
+    位于这些列表中的 Notebook 有内容不再与来源记录匹配，允许它的原因会被打印，而非靠假定。
 
-    ``library_drift`` is deliberately not a failure yet. On the measurement in
-    ml4t/agent-workspace#917 it would immediately block at least five notebooks
-    across three case studies, and turning it into a hard failure is a separate
-    decision from being able to see it at all.
+    ``library_drift`` 目前有意不作为失败。根据 ml4t/agent-workspace#917 的测量，
+    将其判为失败会立即阻塞三个案例研究中至少五份 Notebook；
+    能看到它，与决定将其设为硬性失败，是两项不同决定。
 
-    ``only`` restricts the scan to the notebooks whose ``.ipynb`` or paired ``.py``
-    is in that set of repo-relative paths. The pre-commit gate passes the staged
-    files, so a notebook someone else left dirty in the working tree no longer
-    blocks an unrelated commit; nothing unstaged can reach main, so the narrower
-    scan gives up no protection. CI calls it with no ``only`` and still scans the
-    whole tree.
+    ``only`` 将扫描限定到 ``.ipynb`` 或配对 ``.py`` 位于给定仓库相对路径集合中的 Notebook。
+    pre-commit 检查传入暂存文件，因此别人留在工作树中的未提交 Notebook 改动不再阻塞无关提交；
+    未暂存内容无法进入 main，所以缩小扫描范围不会放弃保护。
+    CI 调用时不传 ``only``，仍扫描整个目录树。
     """
     stale: list[str] = []
     testmode: list[str] = []
@@ -1400,7 +1282,7 @@ def check_all(
         rel = str(nb_path.relative_to(REPO_ROOT))
         py = paired_py(nb_path)
         if py is None:
-            continue  # un-paired notebooks have no .py to drift from
+            continue  # 未配对的 Notebook 没有可据以判断漂移的 .py
         if only is not None and rel not in only and str(py.relative_to(REPO_ROOT)) not in only:
             continue
         try:
@@ -1447,17 +1329,15 @@ def check_all(
 
 
 def code_cells_only(comparable: list[tuple] | None) -> list[tuple] | None:
-    """*comparable* with the pure-markdown cells dropped.
+    """从 *comparable* 中移除纯 Markdown 单元格后的结果。
 
-    A markdown cell is a comment block in the ``.py``. Adding, deleting, merging or
-    retagging one cannot change what any code cell computes: each code cell carries its
-    own ``# %%`` marker, so removing a markdown cell between two of them does not join
-    them, and markdown produces no outputs of its own to be invalidated.
+    Markdown 单元格在 ``.py`` 中是注释块，新增、删除、合并或重新打标签都不会改变代码单元格的计算。
+    每个代码单元格都有自己的 ``# %%`` 标记，因此移除两者之间的 Markdown 单元格不会将它们合并；
+    Markdown 自身也不产生可能因此失效的输出。
 
-    `_comparable` keeps a non-code cell's body when that body is not all comments,
-    because then the marker does not describe the content and dropping the body would
-    hide executable text. Those entries are three-tuples and are kept here for the same
-    reason - only the two-tuple form, which is provably nothing but prose, is dropped.
+    若非代码单元格的正文并非全是注释，`_comparable` 会保留它，
+    因为此时标记不符合实际内容，丢弃正文会掩盖可执行文本。
+    这些条目为三元组，此处出于同样原因保留；只移除可以证明仅包含讲解文本的二元组形式。
     """
     if comparable is None:
         return None
@@ -1465,18 +1345,16 @@ def code_cells_only(comparable: list[tuple] | None) -> list[tuple] | None:
 
 
 def drift_is_prose_only(stamped_blob: str, py: Path) -> bool:
-    """Whether a stale-reading drift changes no code cell, so ``sync-prose`` resolves it.
+    """被判为过时的漂移是否未改变任何代码单元格，因而可用 ``sync-prose`` 解决。
 
-    The gate compares whole-file blobs, so any edit to the ``.py`` reads as stale. That is
-    the right default - it is one hash and it cannot be argued with - but it makes the
-    report say "re-run" to an author who moved a paragraph, and a re-run of
-    ``us_equities_panel`` is 52 hours to relocate a heading. This does not forgive the
-    drift: the ``.ipynb`` still carries the old prose and still has to be brought forward.
-    It only decides which of the two ways of doing that the report should name.
+    检查比较整个文件的 blob，因此任何 ``.py`` 编辑都会被视为过时。这是正确的默认方式：
+    一个哈希即可明确判定。但它也会让报告要求仅移动了段落的作者“重新运行”，
+    而 ``us_equities_panel`` 的重运行要花 52 小时，只为移动一个标题。
+    此判断并不豁免漂移：``.ipynb`` 仍带有旧讲解文本，仍需更新。
+    它只决定报告应指出两种更新方式中的哪一种。
 
-    Same comparison ``sync_prose`` gates itself on, so a notebook this calls prose-only is
-    exactly one ``sync-prose`` away from passing, and one it calls executable really does
-    need the run.
+    与 ``sync_prose`` 自身的检查采用同一比较，因此这里判为仅讲解漂移的 Notebook，
+    恰好只需一次 ``sync-prose`` 即可通过；判为可执行内容漂移的，则确实需要运行。
     """
     old = subprocess.run(
         ["git", "cat-file", "blob", stamped_blob],
@@ -1486,35 +1364,32 @@ def drift_is_prose_only(stamped_blob: str, py: Path) -> bool:
         check=False,
     )
     if old.returncode != 0:
-        return False  # stamped blob is gone; cannot compare, so do not soften the report
+        return False  # 来源记录指定的 blob 已不存在，无法比较，因此不放宽报告
     before = code_cells_only(_comparable(old.stdout, blank_alts=False))
     after = code_cells_only(_comparable(py.read_text(encoding="utf-8"), blank_alts=False))
     return before is not None and after is not None and before == after
 
 
 def drift_is_alt_and_prose_only(stamped_blob: str, py: Path) -> bool:
-    """Whether a stale-reading drift is confined to prose and alt literals, so ``sync-alt`` resolves it.
+    """被判为过时的漂移是否仅限于讲解文本与替代文本字面量，因而可用 ``sync-alt`` 解决。
 
-    ``drift_is_prose_only`` compares with the alt literals left in, so a corrected alt reads to it
-    as a changed code cell and the report says "re-run". That is the wrong remedy and it is the
-    expensive one: ``sync-alt`` writes the corrected string into the output metadata, which is
-    exactly the bytes a re-run would produce, because the image comes from
-    ``fig._repr_mimebundle_()`` and never sees the alt string.
+    ``drift_is_prose_only`` 比较时保留替代文本字面量，因此会将修正后的替代文本视为代码单元格变化，
+    并报告“重新运行”。这既错误又昂贵：``sync-alt`` 会将修正后的字符串写入输出元数据，
+    得到的字节恰好与重运行产生的相同，因为图像来自 ``fig._repr_mimebundle_()``，
+    它从不读取替代文本字符串。
 
-    The two classifiers differ in one argument. Blanking the alts and comparing again asks whether
-    anything *other than* an alt literal moved in a code cell. Nothing did, and this is the
-    ``sync-alt`` case; something did, and it falls through to the re-run bucket where it belongs.
+    两个分类器只差一个参数。将替代文本置空后再次比较，回答的是代码单元格中是否有
+    替代文本字面量*以外*的内容变化。没有，就是 ``sync-alt`` 的适用情况；
+    有，就落入本该所属的重新运行类别。
 
-    Markdown is free in both, because both drop the pure-markdown cells (`code_cells_only`): adding,
-    deleting, merging or retagging one cannot change what any code cell computes. That matters here
-    rather than being incidental - bringing a notebook under the results-cell rule *is* adding and
-    retagging markdown cells, and doing it in the same pass as an alt correction is the shape this
-    classifier exists to price correctly.
+    两者都不限制 Markdown，因为都会丢弃纯 Markdown 单元格（`code_cells_only`）：
+    新增、删除、合并或重新打标签，都不会改变代码单元格的计算。这一点在这里很关键，并非无关细节：
+    让 Notebook 遵守结果单元格规则，本来就会新增 Markdown 单元格并重新打标签；
+    与替代文本修正一次完成，正是本分类器要正确判定成本的情形。
 
-    Naming the command is the whole point. ``sync-alt`` may still refuse the notebook for a reason
-    this cannot see - an alt passed as a variable, or a computed alt whose interpolated values are
-    not recoverable from the executed output - and it says so explicitly when it does. A report that
-    says "re-run" instead never gets that far.
+    指出正确命令就是全部目的。``sync-alt`` 仍可能因本分类器看不到的原因拒绝 Notebook，
+    例如替代文本通过变量传入，或无法从执行输出还原计算型替代文本的插值结果；
+    拒绝时会明确说明。若报告直接说“重新运行”，就根本不会走到这一步。
     """
     old = subprocess.run(
         ["git", "cat-file", "blob", stamped_blob],
@@ -1524,19 +1399,18 @@ def drift_is_alt_and_prose_only(stamped_blob: str, py: Path) -> bool:
         check=False,
     )
     if old.returncode != 0:
-        return False  # stamped blob is gone; cannot compare, so do not soften the report
+        return False  # 来源记录指定的 blob 已不存在，无法比较，因此不放宽报告
     before = code_cells_only(_comparable(old.stdout, blank_alts=True))
     after = code_cells_only(_comparable(py.read_text(encoding="utf-8"), blank_alts=True))
     return before is not None and after is not None and before == after
 
 
 def _import_bindings(body: str) -> dict[str, tuple[int, int]] | None:
-    """Name each import in *body* binds, mapped to the physical line span of its statement.
+    """*body* 中每个导入绑定的名称，映射到其语句所在的物理行范围。
 
-    ``import a.b`` binds ``a``; ``import a.b as c`` binds ``c``; ``from x import y`` binds
-    ``y``. The span is the whole statement rather than the alias, because a comment
-    anywhere in a parenthesized import block is the author saying something about that
-    block and this refuses on any of them.
+    ``import a.b`` 绑定 ``a``；``import a.b as c`` 绑定 ``c``；``from x import y`` 绑定 ``y``。
+    范围覆盖整个语句，而非别名，因为括号包围的导入块中任何位置的注释，
+    都是作者对该块的说明；只要有这类注释，此处就拒绝。
     """
     try:
         tree = ast.parse(body)
@@ -1554,16 +1428,14 @@ def _import_bindings(body: str) -> dict[str, tuple[int, int]] | None:
 
 
 def _ends_in_an_expression(body: str) -> bool | None:
-    """Whether the last statement of a cell body is an expression Jupyter would display.
+    """单元格主体的最后一个语句是否为 Jupyter 会显示的表达式。
 
-    ``ast_node_interactivity`` is ``last_expr``, so a cell renders the value of its final
-    statement when that statement is an ``ast.Expr`` and renders nothing when it is not.
-    An import is not an expression, so an import in final position renders nothing and
-    suppresses whatever the statement before it would have rendered.
+    ``ast_node_interactivity`` 为 ``last_expr``，因此若最后一个语句是 ``ast.Expr``，
+    单元格会显示其值；否则不显示。导入不是表达式，所以末尾的导入不显示任何内容，
+    并抑制其前一个语句原本会显示的内容。
 
-    A cell whose final statement is the literal ``None`` reads as displaying here and
-    Jupyter shows nothing for it. That direction only adds a refusal, so it is left
-    unhandled rather than carried as a branch no test can kill.
+    最后一个语句为字面量 ``None`` 的单元格，在此会被视为显示内容，Jupyter 实际却不显示。
+    这个方向只会增加拒绝，因此不另行处理，避免加入一个无法由测试检出的多余分支。
     """
     try:
         tree = ast.parse(body)
@@ -1573,29 +1445,23 @@ def _ends_in_an_expression(body: str) -> bool | None:
 
 
 def _unused_imports_removed(source: str) -> str | None:
-    """*source* with every import ruff reports as F401 removed, or None if ruff cannot say.
+    """移除 ruff 报告为 F401 的每个导入后的 *source*；ruff 无法给出判断时返回 None。
 
-    Normalizing both sides with the tool that produced the edit is what makes this
-    decidable instead of a second, divergent implementation of ruff's binding analysis.
-    It also gives the ``# noqa: F401`` refusal for free and by construction: ruff does not
-    report a suppressed import, so a suppressed import survives this on both sides, and
-    deleting one therefore still reads as a code change and still needs the run.
+    用产生编辑的同一工具规范化两侧，才能使问题可判定，而非另写一套与 ruff 逐渐偏离的绑定分析。
+    这也按构造直接提供了 ``# noqa: F401`` 的拒绝行为：ruff 不报告被抑制的导入，
+    因此这类导入会在两侧都保留下来，删除它仍会被视为代码变化，仍需要运行。
 
-    ``--isolated`` deliberately ignores the repository's ``pyproject.toml``, which is where
-    ``F401`` is currently switched off. Reading that config would make this return the
-    input unchanged and silently classify every drift as executable.
+    ``--isolated`` 有意忽略仓库的 ``pyproject.toml``，因为其中目前关闭了 ``F401``。
+    若读取该配置，本函数就会原样返回输入，并静默将每次漂移都判为可执行内容变化。
 
-    **The precondition asks whether ruff is importable, not what the run printed.** Exit 1
-    means "ruff ran and reported something" and is also what ``python -m <missing module>``
-    exits with, so the exit code alone cannot tell them apart: ``test-unit`` installed no
-    ruff, this read the unmodified file back, both sides normalised to themselves, and the
-    tier went inert with nothing saying so. Checking stderr instead was the first fix and it
-    is disarmable, because ruff writes warnings there from runs that ran and succeeded -
-    ``No Python files found under the given path(s)`` at exit 0, and an incompatible-rules
-    warning alongside real diagnostics at exit 1. Neither can fire under the argv below, but
-    both are one flag away, and the failure would be the silent direction again.
-    ``find_spec`` answers the question being asked and no message ruff chooses to print can
-    change its answer.
+    **前置条件检查 ruff 是否可导入，而非运行打印了什么。**退出码 1 可以表示“ruff 运行并报告了内容”，
+    ``python -m <missing module>`` 也以 1 退出，因此仅凭退出码无法区分。
+    ``test-unit`` 没有安装 ruff，本函数读回未改文件，两侧都规范化为自身，
+    该处理层便不再起作用，却没有任何提示。最初的修复是检查 stderr，但这种修复可以失效，
+    因为 ruff 成功运行时也会在那里写警告：退出码 0 时可能出现
+    ``No Python files found under the given path(s)``，退出码 1 时也可能同时给出真实诊断与不兼容规则警告。
+    在下方 argv 中两者都不会触发，但只差一个标志就会出现，失败又会是静默的那个方向。
+    ``find_spec`` 回答了真正要问的问题，ruff 选择打印的任何消息都不会改变其答案。
     """
     if importlib.util.find_spec("ruff") is None:
         return None
@@ -1626,29 +1492,24 @@ def _unused_imports_removed(source: str) -> str | None:
 
 
 def removed_import_bindings(old_src: str, new_src: str) -> list[str] | None:
-    """Bindings the edit removed, if the edit removed nothing else, else None.
+    """若编辑只移除了绑定而无其他改动，返回这些绑定；否则返回 None。
 
-    ``None`` is the refusal, and it covers a source that will not parse, a changed cell
-    count, and a removed binding whose statement carries a comment. It does not need a
-    branch for an *added* import: one that survives normalization changes the compared
-    ASTs, and one that does not means the current ``.py`` still carries an unused import,
-    which ``drift_is_unused_import_only`` refuses before reaching here.
+    ``None`` 表示拒绝，涵盖源代码无法解析、单元格数量变化，
+    以及被移除绑定的语句带有注释的情况。不需要为*新增*导入设置分支：
+    规范化后仍存在的新增导入会改变所比较的 AST；若未保留，说明当前 ``.py`` 仍有未使用导入，
+    ``drift_is_unused_import_only`` 会在到达这里之前拒绝它。
 
-    The comment rule is the widening of the ``noqa`` refusal. ``# noqa: F401`` is the
-    annotation this repository uses for an import that is load-bearing while unreferenced,
-    and it is handled by construction upstream. A comment that is not spelled ``noqa`` is
-    the same author saying the same kind of thing in their own words, so it refuses too.
+    注释规则扩展了 ``noqa`` 拒绝规则。本仓库用 ``# noqa: F401`` 标记虽然未被引用、
+    却起关键作用的导入；上游处理按构造已覆盖它。不采用 ``noqa`` 写法的注释，
+    也是同一作者用自己的话表达同类意思，因此也会拒绝。
 
-    The display rule covers a way removing an import changes a cell's output without
-    changing what it computes. A cell ending ``frame`` then ``import json`` displays
-    nothing, because the import is the final statement; drop the import and ``frame`` is
-    final and the next execution renders a table the committed notebook does not have.
-    Every comparison this tier makes is blind to it - both sides normalize to the same
-    source, the code-cell ASTs agree, and the preserved output counts are the counts of a
-    notebook that has not been run since. So it is checked directly, against the two raw
-    sources, and it refuses only when the removal is what moved the expression into final
-    position: an import removed from in front of a trailing expression changes no display
-    and is accepted.
+    显示规则覆盖了另一种情况：移除导入不会改变计算，却会改变单元格输出。
+    单元格以 ``frame``、``import json`` 依次结尾时不显示任何内容，因为导入是最后一个语句；
+    删除导入后，``frame`` 变为最后一个语句，下次执行就会显示已提交 Notebook 中没有的表格。
+    此层的每项比较都看不到这一点：两侧规范化为同一源代码，代码单元格 AST 一致，
+    保留的输出计数又来自尚未重运行的 Notebook。因此直接比较两份原始源代码来检查，
+    而且只在移除操作使表达式移到末尾时拒绝：若从末尾表达式前方删除导入，
+    显示不变，就可以接受。
     """
     old_cells = _code_bodies(old_src)
     new_cells = _code_bodies(new_src)
@@ -1660,9 +1521,9 @@ def removed_import_bindings(old_src: str, new_src: str) -> list[str] | None:
         new_binds = _import_bindings(new_body)
         if old_binds is None or new_binds is None:
             return None
-        # Both bodies are known to parse: `_import_bindings` refused above if either did
-        # not, so neither call returns None here. Written so that an unparseable old body
-        # would refuse rather than read as "displayed nothing", if that ever changes.
+        # 已知两个正文都可解析；任一个不可解析时，上方 `_import_bindings` 已拒绝，
+        # 因此此处两个调用都不会返回 None。仍按这种方式书写，使这一前提将来若改变，
+        # 无法解析的旧正文会导致拒绝，而非被理解为“没有显示内容”。
         if _ends_in_an_expression(new_body) and not _ends_in_an_expression(old_body):
             return None
         old_lines = old_body.splitlines()
@@ -1675,49 +1536,41 @@ def removed_import_bindings(old_src: str, new_src: str) -> list[str] | None:
 
 
 def drift_is_unused_import_only(stamped_blob: str, py: Path) -> tuple[bool, list[str]]:
-    """Whether a stale-reading drift removed only imports no code cell referenced.
+    """被判为过时的漂移，是否只移除了未被任何代码单元格引用的导入。
 
-    The three tiers before this one are safe by construction. A markdown cell is a comment
-    block in the ``.py`` and cannot change what a code cell computes; an alt literal reaches
-    the output as metadata that ``fig._repr_mimebundle_()`` never sees; a sanitized path is
-    compared byte for byte against the sanitizer's own output. **This tier is safe by
-    assumption, and the assumption is that an unreferenced import had no side effect.**
+    此前的三层处理按构造就是安全的。Markdown 单元格在 ``.py`` 中是注释块，不会改变代码计算；
+    替代文本字面量作为 ``fig._repr_mimebundle_()`` 从不读取的元数据进入输出；
+    清理后的路径则与清理器自身的输出逐字节比较。**本层的安全性基于假设，
+    其假设是未被引用的导入没有副作用。**
 
-    Nothing in the source distinguishes the two cases: an import that is load-bearing by
-    side effect has zero references by construction, so it reads exactly like a dead one.
-    ``case_studies/utils/latent_factors/__init__.py`` imports ``torch`` for cudart symbol
-    ordering and is referenced nowhere, and that is the shape this cannot see.
+    源代码无法区分这两类情况：依靠副作用发挥关键作用的导入，按构造就没有引用，
+    因此看起来与无用导入完全相同。``case_studies/utils/latent_factors/__init__.py``
+    为 cudart 符号顺序导入 ``torch``，却从未引用它，这正是此处看不到的形式。
 
-    **There is a second shape, and it cost a CI failure before it was written down: a
-    re-export.** ``case_studies/utils/gbm.py`` imports ``fold_seed`` and never calls it,
-    because ``tests/test_fold_seed_coupling.py`` asserts ``gbm.fold_seed is fold_seed`` -
-    the consumer reads the name through the module object, so the defining file never
-    mentions it again and it is indistinguishable from dead. It also defeats the obvious
-    review check, "no file still references a name it lost", because the reference is in a
-    different file and is spelled ``<module>.<name>``. Sweep for that spelling when
-    clearing imports by hand.
+    **还有第二种形式，直到造成一次 CI 失败才被记录：重新导出。**
+    ``case_studies/utils/gbm.py`` 导入 ``fold_seed`` 却从不调用，
+    因为 ``tests/test_fold_seed_coupling.py`` 会断言 ``gbm.fold_seed is fold_seed``。
+    使用方通过模块对象读取名称，因此定义文件不再提及它，看起来与无用导入无法区分。
+    它也会绕过显而易见的审查检查“没有文件仍引用自己丢失的名称”，
+    因为引用在另一个文件中，写作 ``<module>.<name>``。手动清理导入时应搜索这种写法。
 
-    This command is narrower than that sweep and today the shape cannot reach it: it only
-    ever edits a ``.py`` that has an ``.ipynb`` beside it, and measured 2026-09-15 none of
-    the 484 paired files is a target of any ``import_module`` call in the repo, so nothing
-    imports one as a module to read an attribute off. That is a fact about the current tree
-    rather than a guarantee - a numbered name is importable through ``import_module`` even
-    though it is not an identifier, and one unpaired file under ``data/`` is imported that
-    way already. Two things narrow it rather than close it. ``# noqa: F401`` and any other
-    comment on the statement refuse, which is the only signal the source carries. And
-    ``sync_imports`` records every removed binding in the stamp, so a pass here is a dated
-    claim a later reader can check rather than a silence.
+    本命令比这种全面搜索更窄，目前此形式无法到达它：它只编辑旁边有 ``.ipynb`` 的 ``.py``；
+    2026-09-15 的实测表明，484 个配对文件没有一个是仓库内 ``import_module`` 调用的目标，
+    因此没有代码将其中任何一个作为模块导入后读取属性。这是当前目录树的事实，而非保证：
+    带编号的名称虽不是标识符，仍可通过 ``import_module`` 导入，
+    ``data/`` 下已有一个未配对文件这样被导入。两项措施只能缩小问题，无法彻底消除它。
+    ``# noqa: F401`` 及语句上的其他任何注释都会导致拒绝，这是源代码提供的唯一信号。
+    此外，``sync_imports`` 会将每个被移除绑定写入来源记录，
+    因此在此通过是一项带日期、后续读者可以核查的声明，而非沉默。
 
-    **A third way an unreferenced import can be load-bearing is decidable, and is refused
-    rather than assumed away.** An import that is the last statement of a cell suppresses
-    the display of the expression before it, so removing it makes the next execution render
-    an output the committed notebook does not carry. ``removed_import_bindings`` compares
-    the two raw sources for that and refuses the file. Nothing else here can see it: both
-    sides normalize to the same source, the code-cell ASTs agree, and the output counts
-    being preserved is what a not-yet-re-run notebook looks like either way.
+    **未引用导入发挥关键作用的第三种情况可以判定，因此会拒绝，而非假定不存在。**
+    若导入是单元格的最后一个语句，它会抑制前一表达式的显示；删除它，会使下次执行
+    显示已提交 Notebook 中没有的输出。``removed_import_bindings`` 比较两份原始源代码，
+    并据此拒绝文件。这里其他检查都看不到这一点：两侧规范化为相同源代码，代码单元格 AST 一致，
+    而保留输出计数，无论哪种情况都只是 Notebook 尚未重运行时的状态。
 
-    Returns the verdict and the bindings removed, because the caller needs both and
-    computing them twice would let the report and the stamp disagree.
+    返回判定结果和被移除的绑定，因为调用者两者都需要；分别计算两次，
+    可能使报告与来源记录不一致。
     """
     old = subprocess.run(
         ["git", "cat-file", "blob", stamped_blob],
@@ -1727,7 +1580,7 @@ def drift_is_unused_import_only(stamped_blob: str, py: Path) -> tuple[bool, list
         check=False,
     )
     if old.returncode != 0:
-        return False, []  # stamped blob is gone; cannot compare, so do not soften the report
+        return False, []  # 来源记录指定的 blob 已不存在，无法比较，因此不放宽报告
     old_src = old.stdout
     new_src = py.read_text(encoding="utf-8")
     fixed_old = _unused_imports_removed(old_src)
@@ -1735,9 +1588,8 @@ def drift_is_unused_import_only(stamped_blob: str, py: Path) -> tuple[bool, list
     if fixed_old is None or fixed_new is None:
         return False, []
     if fixed_new != new_src:
-        # The .py still carries an unused import ruff would remove. Refusing keeps the
-        # stamp's claim exact - "this source has none left" - and keeps a half-done pass
-        # from spending the tier twice on the same notebook.
+        # .py 仍含有 ruff 会移除的未使用导入。拒绝它，才能让来源记录的声明保持精确：
+        # “此源文件已没有剩余未使用导入”，也避免未完成的处理对同一 Notebook 两次使用此处理层。
         return False, []
     before = code_cells_only(_comparable(fixed_old, blank_alts=False))
     after = code_cells_only(_comparable(fixed_new, blank_alts=False))
@@ -1750,36 +1602,31 @@ def drift_is_unused_import_only(stamped_blob: str, py: Path) -> tuple[bool, list
 
 
 def _output_counts(nb: dict) -> list[int]:
-    """Outputs per code cell, in order. The unit a prose sync must leave untouched."""
+    """按顺序返回每个代码单元格的输出数，这是讲解文本同步必须保持不变的单位。"""
     return [len(c.get("outputs", [])) for c in nb.get("cells", []) if c.get("cell_type") == "code"]
 
 
 def sync_prose(nb_path: Path) -> str:
-    """Fold a prose-only ``.py`` edit into an executed notebook, without re-running it.
+    """将仅涉及讲解文本的 ``.py`` 编辑合入已执行 Notebook，而不重新运行。
 
-    A stamp records the ``.py`` blob that was executed, so any edit to the ``.py`` reads
-    as stale. For a prose edit that is the wrong answer, and it is the reason correcting a
-    notebook to a written standard has been treated as unaffordable: consolidating four
-    paragraphs into one is a markdown change that cannot move a single number, and pricing
-    it at a re-run of `us_equities_panel` prices it at 52 hours.
+    来源记录保存被执行的 ``.py`` blob，因此任何 ``.py`` 编辑都会被视为过时。
+    对讲解文本编辑，这是错误答复，也因此使按书面标准修正 Notebook 被认为成本难以承受：
+    将四个段落合为一个，只是不会改变任何数值的 Markdown 修改；
+    若要求重运行 `us_equities_panel`，代价就成了 52 小时。
 
-    Editing the *text* of a markdown cell in place was already forgiven, by
-    `alt_text_only_drift`. What was not is changing the *shape* of the prose - deleting a
-    cell, merging two, adding one - and that is exactly what bringing a notebook under the
-    three-tagged-cells rule requires. So the gate was stricter than the physics.
+    原地编辑 Markdown 单元格的*文本*，已经由 ``alt_text_only_drift`` 允许。
+    未被允许的是改变讲解文本的*结构*，例如删除一个单元格、合并两个或新增一个；
+    而这恰好是让 Notebook 遵守三个带标签单元格规则所必需的。因此检查比实际约束更严格。
 
-    This is not a way past the gate; it makes the gate's claim true again. The claim is
-    "this .ipynb was produced by this .py", and after a prose edit that is still true of
-    every cell that computes anything. So:
+    此命令并非绕过检查，而是让检查的声明重新成立。声明是“此 .ipynb 由此 .py 生成”，
+    编辑讲解文本后，对每个进行计算的单元格，这仍然成立。因此：
 
-    * every code cell must match the stamped source exactly - same marker, same tags, same
-      AST, same display suppression, same order. Anything else and this refuses, and the
-      notebook needs the re-run it always needed.
-    * ``jupytext --update`` writes the new prose into the existing ``.ipynb`` and keeps the
-      outputs, rather than rebuilding the file and losing them.
-    * the stamp keeps its original ``executed_at`` and ``executor``, because that is when
-      the notebook really was executed and by what. Only the blob moves, and a note records
-      that the move was prose.
+    * 每个代码单元格必须与来源记录中的源文件精确匹配：标记、标签、AST、显示抑制和顺序均相同。
+      其他任何情况都会被拒绝，Notebook 仍需进行本来就需要的重运行。
+    * ``jupytext --update`` 将新讲解文本写入现有 ``.ipynb`` 并保留输出，
+      而非重建文件并丢失输出。
+    * 来源记录保留原始 ``executed_at`` 和 ``executor``，因为它们记录了 Notebook
+      实际在何时、由什么执行。只更新 blob，并添加说明记录此次变化仅涉及讲解文本。
     """
     py = paired_py(nb_path)
     rel = nb_path.relative_to(REPO_ROOT)
@@ -1808,10 +1655,9 @@ def sync_prose(nb_path: Path) -> str:
             "with `git hash-object <file>`, then `git hash-object -w <file>` to put it in the "
             "store. Stamps written from here on store the blob, so this cannot recur for them."
         )
-    # Alt literals are NOT blanked here. This command keeps the outputs, so an alt the
-    # output metadata does not carry would be stamped as current while rendering the old
-    # text. A genuine alt correction is adjudicated by `alt_text_only_drift`, which checks
-    # the outputs already carry it, and never reaches this command.
+    # 此处不置空替代文本字面量。本命令保留输出，因此若输出元数据没有新替代文本，
+    # 就会在仍呈现旧文字时被标为最新。真正的替代文本修正由 `alt_text_only_drift` 判定，
+    # 它检查输出已带有该修正，不会到达本命令。
     before = code_cells_only(_comparable(old.stdout, blank_alts=False))
     after = code_cells_only(_comparable(py.read_text(encoding="utf-8"), blank_alts=False))
     if before is None or after is None:
@@ -1819,8 +1665,8 @@ def sync_prose(nb_path: Path) -> str:
     if before == after:
         pass
     else:
-        # Name the first difference. "something changed" sends an author back to a full
-        # diff of a two-thousand-line file to find out whether it was theirs.
+        # 指出首个差异。只说“有内容变化”，会让作者重新查看两千行文件的完整差异，
+        # 才能确定是否由自己的修改造成。
         where = next(
             (i for i, (a, b) in enumerate(zip(before, after)) if a != b),
             min(len(before), len(after)),
@@ -1850,10 +1696,10 @@ def sync_prose(nb_path: Path) -> str:
             )
         raise SystemExit(f"{rel}: jupytext --update failed:\n{result.stderr}")
 
-    # Per cell, not "the notebook still has some outputs". `was_executed` is True as soon as
-    # ONE code cell carries an output, so it cannot see an update that kept the first cell's
-    # and dropped the rest - which is the failure mode that matters, because the notebook
-    # would then be re-stamped as a complete execution while most of it renders blank.
+    # 逐单元格检查，而非只看“Notebook 仍有一些输出”。只要一个代码单元格带有输出，
+    # `was_executed` 就为 True，因此无法发现仅保留第一个单元格输出、丢弃其余输出的更新。
+    # 这正是重要的失败形式，因为 Notebook 随后会被重新记录为完整执行，
+    # 而其大部分内容呈现出来却为空白。
     after_counts = _output_counts(json.loads(nb_path.read_text(encoding="utf-8")))
     if after_counts != before_counts:
         lost = [i + 1 for i, (b, a) in enumerate(zip(before_counts, after_counts)) if a < b]
@@ -1879,24 +1725,21 @@ def sync_prose(nb_path: Path) -> str:
 
 
 def sync_imports(nb_path: Path) -> str:
-    """Fold the removal of unreferenced imports into an executed notebook, without re-running.
+    """将移除未引用导入的改动合入已执行 Notebook，而不重新运行。
 
-    ``sync_prose`` refuses this and is right to: deleting an import changes a code cell's
-    AST, so ``_comparable`` reports a changed cell and the report says re-run. Rule 6 says
-    a fix that changes no computed value does not owe a re-run, so the obligation is
-    already gone - but the gate still refuses the commit, and rule 5 says never bypass a
-    hook. Without this command a dead ``import numpy`` in a 734-output notebook has no way
-    to land at all. That is the same gap ``sync-prose``, ``sync-alt`` and ``sync-paths``
-    were each built to close.
+    ``sync_prose`` 拒绝这种改动是正确的：删除导入会改变代码单元格的 AST，
+    因此 ``_comparable`` 报告单元格变化，报告要求重运行。规则 6 规定，
+    不改变计算值的修复无须重运行，因此这一义务本已不存在；但检查仍拒绝提交，
+    而规则 5 又规定绝不绕过钩子。没有本命令，一个含 734 个输出的 Notebook 中
+    无用的 ``import numpy`` 就完全无法清理并合入。
+    ``sync-prose``、``sync-alt`` 和 ``sync-paths`` 各自要填补的也是同类缺口。
 
-    What makes it decidable is that ruff normalizes both sides. If removing every unused
-    import from the stamped source and from the current source leaves two identical code-cell
-    sequences, the edit removed nothing else. Read
-    ``drift_is_unused_import_only`` for the assumption this rests on and cannot check.
+    ruff 对两侧进行规范化，使此问题可判定。若从来源记录中的源文件和当前源文件
+    分别移除所有未使用导入后，得到完全相同的两个代码单元格序列，就说明编辑没有移除其他内容。
+    此判断依赖何种无法检查的假设，参见 ``drift_is_unused_import_only``。
 
-    Outputs are preserved by the same mechanism ``sync_prose`` uses, and the same per-cell
-    count check enforces it. An import statement emits no output, so a removal that changed
-    an output count changed something else too.
+    使用与 ``sync_prose`` 相同的机制保留输出，并用相同的逐单元格计数检查确保这一点。
+    导入语句不产生输出，因此若移除后输出数发生变化，就说明还改变了其他内容。
     """
     py = paired_py(nb_path)
     rel = nb_path.relative_to(REPO_ROOT)
@@ -1950,9 +1793,9 @@ def sync_imports(nb_path: Path) -> str:
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
     stamp = dict(stamp)
     stamp["source_py_blob"] = git_blob(py, write=True)
-    # Name every binding. This is the only record that says WHICH imports went, and the
-    # classifier's blind spot - an import that was load-bearing by side effect reads as dead -
-    # is checkable by a later reader only if the names are written down.
+    # 指明每个绑定。这是唯一说明具体移除了哪些导入的记录；
+    # 分类器会将通过副作用发挥关键作用的导入视为无用，这是其盲点。
+    # 只有记下名称，后续读者才有可能核查这一点。
     stamp["notes"] = (
         f"unreferenced imports removed from the .py at {datetime.now(UTC).isoformat()} without "
         f"re-executing: {', '.join(removed)}. Every other code cell is identical to blob "
@@ -1964,26 +1807,23 @@ def sync_imports(nb_path: Path) -> str:
 
 
 def sync_inert(nb_path: Path, reason: str) -> str:
-    """Fold a code edit that cannot change what the executed run computed, without re-running.
+    """合入不会改变已执行运行所计算内容的代码编辑，而不重新运行。
 
-    The last resort of the ``sync-*`` family, and the only one that is not decidable from
-    the source alone. ``sync-prose``, ``sync-alt``, ``sync-paths`` and ``sync-imports`` each
-    recognise their edit mechanically and refuse anything else. Some inert edits are not
-    recognisable that way: removing a conjunct from a guard that the executed run's own
-    parameters already made true, or threading an argument that does not enter any stored
-    identity. Rule 6 says such a fix does not owe a re-run, and for a notebook whose case
-    study froze its populations a re-run is not merely expensive - the freeze refuses it, so
-    the alternatives are shipping the notebook with no outputs or not fixing it at all.
+    这是 ``sync-*`` 系列的最后手段，也是唯一无法仅凭源代码判定的方式。
+    ``sync-prose``、``sync-alt``、``sync-paths`` 和 ``sync-imports`` 各自机械识别对应编辑，
+    并拒绝其他改动。有些不影响计算的编辑无法这样识别：例如，从一个已被该次运行参数保证成立的
+    保护条件中移除一个合取项，或传递一个不进入任何已存储身份的参数。
+    规则 6 规定此类修复无须重运行；若 Notebook 所属案例研究已冻结模型总体，
+    重运行不只是昂贵，冻结规则还会拒绝它，因此否则只能发布无输出的 Notebook，或完全不修复。
 
-    What is checked mechanically is everything except the claim itself. The outputs on disk
-    must still be byte-for-byte the ones the recorded run produced, so no edited, re-rendered
-    or hand-written output can enter under this command; the ``.py`` must actually have moved;
-    and the ``.ipynb`` source is rebuilt from the ``.py`` so the pair cannot disagree.
+    除“不影响计算”这一声明本身外，其他内容都以机械方式检查。
+    磁盘输出必须仍与已记录运行产生的输出逐字节相同，因此经过编辑、重新呈现或手写的输出
+    都不能通过本命令进入；``.py`` 必须确实有变化；``.ipynb`` 源内容则由 ``.py`` 重建，
+    使配对文件不能不一致。
 
-    What is not checked is why the edit is inert, which is why ``reason`` is required and is
-    written into the stamp. ``executed_at``, ``executor``, ``parameters`` and
-    ``outputs_digest`` are kept: the outputs are still that run's, and a fabricated execution
-    time would be the one part of the record nobody could later correct.
+    不检查的是为何编辑不影响计算，因此 ``reason`` 必填，并写入来源记录。
+    保留 ``executed_at``、``executor``、``parameters`` 和 ``outputs_digest``：
+    输出仍属于那次运行，伪造执行时间反而会成为记录中日后无人能够纠正的部分。
     """
     py = paired_py(nb_path)
     rel = nb_path.relative_to(REPO_ROOT)
@@ -2061,25 +1901,21 @@ def sync_inert(nb_path: Path, reason: str) -> str:
 
 
 def sync_paths(nb_path: Path) -> str:
-    """Re-stamp a notebook whose only change is the path sanitizer's rewrite.
+    """为唯一改动是路径清理器改写的 Notebook 更新来源记录。
 
-    `sanitize_notebook_paths.py` rewrites machine-specific paths out of cell outputs, and
-    a path in an output is hashed by `outputs_digest`, so a sanitize reads as stale. None
-    of the existing tiers covers it: `sync-prose` refuses because the outputs moved,
-    `sync-alt` writes alt text, and a figure title is a code change.
+    `sanitize_notebook_paths.py` 会改写单元格输出中的机器专属路径，
+    输出路径又被 `outputs_digest` 哈希，因此清理会被视为过时。现有处理层都不覆盖它：
+    `sync-prose` 因输出变化而拒绝，`sync-alt` 写入的是替代文本，而图表标题属于代码变化。
 
-    A re-run is the wrong answer here, and not merely an expensive one. Re-executing
-    cannot remove a worktree path from an output - it writes the *current* worktree's path
-    instead - so the gate would be demanding the one action that reintroduces the defect.
-    That is the same argument `VOLATILE_OUTPUT_KEYS` makes for figure `alt`: re-executing
-    cannot change the image either.
+    此处要求重运行不只是昂贵，更是错误。重新执行无法从输出中移除工作树路径，
+    只会改为写入*当前*工作树路径，因此检查等于要求执行重新引入缺陷的那一步。
+    `VOLATILE_OUTPUT_KEYS` 对图表 `alt` 采用的也是同样理由：重新执行同样不能改变图像。
 
-    Decidable rather than trusted. This does not accept "the author says it was only
-    paths". It reads the committed notebook, applies the sanitizer to it, and requires the
-    result to equal the file on disk exactly. Anything else - a number that moved, a cell
-    that was edited, a figure that was regenerated - fails that comparison and is refused.
-    The stamp keeps its `source_py_blob`, `executed_at` and `executor`, because the `.py`
-    did not change and the outputs are still the ones that run produced.
+    按可判定规则核验，而非依赖信任。本命令不接受“作者说只改了路径”。
+    它读取已提交的 Notebook，对其应用清理器，并要求结果与磁盘文件精确相同。
+    数值改变、单元格被编辑、图表重新生成等其他任何情况，都无法通过比较而会被拒绝。
+    来源记录保留 `source_py_blob`、`executed_at` 和 `executor`，
+    因为 `.py` 未改动，输出仍是那次运行产生的结果。
     """
     return _fold_output_rewrite(
         nb_path,
@@ -2108,20 +1944,18 @@ def _plotly_rewrite_counted(raw: str) -> tuple[str, int, int]:
 
 
 def sync_plotly(nb_path: Path) -> str:
-    """Re-stamp a notebook whose only change is the Plotly JSON strip.
+    """为唯一改动是移除 Plotly JSON 的 Notebook 更新来源记录。
 
-    `strip_plotly_json.py` removes the embedded `application/vnd.plotly.v1+json`
-    payload from outputs that already carry a static `image/png` of the same figure.
-    That payload is hashed by `outputs_digest`, so the strip reads as stale.
+    `strip_plotly_json.py` 会从已经带有同一图表静态 `image/png` 的输出中，
+    移除嵌入的 `application/vnd.plotly.v1+json` 载荷。
+    该载荷被 `outputs_digest` 哈希，因此移除会被视为过时。
 
-    A re-run is the wrong answer for the same reason it is wrong after a path
-    sanitize: re-executing writes the Plotly JSON straight back, so the gate would be
-    demanding the one action that undoes the fix. Nothing a reader sees moves - the
-    PNG the strip relies on is the figure every static reader was already shown, and
-    the stripper refuses to touch an output that has no PNG.
+    要求重运行是错误的，理由与路径清理后相同：重新执行会立即写回 Plotly JSON，
+    因此检查等于要求执行撤销修复的那一步。读者所见内容不变：
+    移除操作依赖的 PNG 正是每个静态阅读器原本显示的图表；没有 PNG 的输出会被拒绝处理。
 
-    Decidable rather than trusted, exactly as `sync_paths` is: the committed notebook
-    is re-stripped and the result must equal the file on disk byte for byte.
+    与 `sync_paths` 一样，按可判定规则核验而非依赖信任：
+    对已提交 Notebook 重新执行移除操作，结果必须与磁盘文件逐字节相同。
     """
     return _fold_output_rewrite(
         nb_path,
@@ -2138,17 +1972,15 @@ def _fold_output_rewrite(
     what: str,
     note: str,
 ) -> str:
-    """Fold a mechanical, re-derivable rewrite of a notebook's outputs into its stamp.
+    """将对 Notebook 输出可机械重现的改写合入其来源记录。
 
-    Shared by `sync_paths` and `sync_plotly`, which differ only in the rewrite and the
-    wording. Both are edits that re-executing cannot produce and would in fact reverse,
-    so the stamp keeps its `source_py_blob`, `executed_at` and `executor` and only
-    `outputs_digest` moves.
+    由 `sync_paths` 和 `sync_plotly` 共用，两者只在改写方式和措辞上不同。
+    这两种编辑都无法通过重新执行产生，重新执行反而会撤销它们，
+    因此来源记录保留 `source_py_blob`、`executed_at` 和 `executor`，仅更新 `outputs_digest`。
 
-    Nothing here takes the author's word for what changed. It re-applies *rewrite* to
-    the notebook as committed at HEAD and requires the result to equal the working copy
-    exactly; a moved number, an edited cell or a regenerated figure fails that and is
-    refused, because this cannot tell one from the other.
+    此处不凭作者陈述判断改了什么。它对 HEAD 中已提交的 Notebook 再次应用 *rewrite*，
+    要求结果与工作副本精确相同。数值改变、单元格编辑或图表重新生成都会使比较失败并被拒绝，
+    因为此处无法区分这些情况。
     """
     rel = nb_path.relative_to(REPO_ROOT)
 
@@ -2159,9 +1991,9 @@ def _fold_output_rewrite(
             f"{rel} carries no provenance stamp, so there is no executed state to preserve."
         )
 
-    # Already folded in. A batch that stops halfway must be resumable, and without this
-    # the second pass refuses every notebook the first one finished - the stamp on disk is
-    # correctly no longer the one at HEAD, which is exactly what the check below rejects.
+    # 已经合入。中途停止的批处理必须可以恢复；若不处理此情况，
+    # 第二轮就会拒绝第一轮已完成的每份 Notebook，因为磁盘来源记录理应已不同于 HEAD，
+    # 而下方检查恰好拒绝这种差异。
     if stamp.get("outputs_digest") == outputs_digest(nb):
         return stamp["outputs_digest"]
 
@@ -2181,19 +2013,16 @@ def _fold_output_rewrite(
     old = json.loads(committed.stdout)
     old_stamp = old.get("metadata", {}).get(STAMP_KEY) or {}
 
-    # A stamp written before `outputs_digest` existed has nothing pinning its outputs,
-    # which the gate states explicitly: it counts such a notebook rather than failing
-    # it. There is therefore nothing for this rewrite to invalidate and nothing to
-    # re-stamp. Writing a digest here would assert that these outputs are the ones that
-    # run produced, which is the one claim the absent field means nobody can make.
+    # 在 `outputs_digest` 引入前写入的来源记录，没有任何信息固定其输出。
+    # 检查明确说明这一点，只统计此类 Notebook，而不判失败。因此，此次改写不会使任何此类信息失效，
+    # 也没有需要重新记录的内容。在此写入摘要，就会断言这些输出正是那次运行产生的输出，
+    # 而字段缺失恰好意味着无人可以作出这一声明。
     #
-    # Without this branch the comparison below reads `<digest> != None` and refuses the
-    # notebook as "stale before this rewrite", which is false - it is undated, not
-    # stale. Six notebooks in `18_transaction_costs` and `19_risk_management` are in
-    # this state, and `sync_paths` has been refusing them the same way.
-    # This runs before any stamp comparison, and must: it is the only check that says
-    # the working copy is the rewrite and nothing besides, and every branch below needs
-    # that to be true - including the one that writes no stamp at all.
+    # 没有此分支，下方比较会得到 `<digest> != None`，并以“改写前就已过时”为由拒绝 Notebook。
+    # 这是错误的：它是未注明日期，而非过时。`18_transaction_costs` 和 `19_risk_management`
+    # 中有六份 Notebook 处于此状态，`sync_paths` 也一直以同样方式拒绝它们。
+    # 必须在任何来源记录比较前运行：这是唯一确认工作副本只包含此次改写、没有其他改动的检查。
+    # 下方每个分支都依赖这一点，包括完全不写来源记录的分支。
     if json.loads(rewrite(committed.stdout)) != nb:
         raise SystemExit(
             f"{rel}: the file on disk is not the committed notebook with {what}, so something "
@@ -2230,34 +2059,29 @@ def _fold_output_rewrite(
 def _splice_alt(
     old_segments: tuple[str, ...], new_segments: tuple[str, ...], carried: str
 ) -> str | None:
-    """*carried* with its prose replaced by *new_segments*, keeping the interpolated values.
+    """将 *carried* 中的文字替换为 *new_segments*，保留插值数值。
 
-    A computed alt renders as ``seg0 + value0 + seg1 + value1 + ...`` and only the values
-    need a kernel to produce. They are already in the executed output, so a prose fix to an
-    f-string alt does not need one: recover the values from between the OLD segments, then
-    rebuild around the NEW ones.
+    计算生成的替代文本呈现为 ``seg0 + value0 + seg1 + value1 + ...``，
+    其中只有数值需要内核生成。数值已经存在于执行输出中，因此修正 f-string 替代文本的文字
+    不需要内核：从旧片段之间恢复数值，再用新片段围绕它们重建文本。
 
-    Recovering them is where this can go wrong, and quietly. Scanning left to right for the
-    next segment takes the FIRST occurrence, which is not necessarily the delimiter: with
-    segments ``("IC ", ".")`` and carried ``"IC 0.031."``, the ``.`` matches inside the
-    number and the value is read as ``"0"``, leaving ``"031."`` to be appended after the new
-    prose. The output is corrupted and then stamped as current, which is worse than
-    refusing.
+    恢复数值时可能静默出错。从左向右寻找下一片段会取首次出现的位置，却未必是分隔位置：
+    片段为 ``("IC ", ".")``、已有文本为 ``"IC 0.031."`` 时，``.`` 会匹配数字内部，
+    值被读成 ``"0"``，剩下的 ``"031."`` 则被追加到新文字之后。
+    输出损坏后又被标为最新，比拒绝更糟。
 
-    So the split is done by an anchored regex, both greedily and non-greedily, and accepted
-    only when the two agree. Anchoring the last segment to the end of the string is what
-    rejects the reading above; requiring the two passes to agree is what catches a genuinely
-    ambiguous alt, where more than one split is consistent with the source and there is no
-    way to tell which the notebook meant. Those need the run.
+    因此使用带锚点的正则表达式，分别以贪婪和非贪婪方式切分，仅在两者一致时接受。
+    将末片段锚定到字符串末尾，可以拒绝上述错误读法；要求两次切分一致，
+    则能捕捉真正存在歧义的替代文本：多种切分都与源代码一致，无法判断 Notebook 原本指哪一种。
+    这种情况需要运行。
 
-    None whenever the values cannot be recovered unambiguously, or when the two sources
-    interpolate a different number of times - that is a change to what the alt asserts about
-    the data, not to its wording.
+    无法无歧义地恢复数值，或两份源文本的插值次数不同，就返回 None；
+    后者改变的是替代文本对数据的陈述，而非措辞。
     """
     if len(old_segments) != len(new_segments):
         return None
     if len(old_segments) == 1:
-        # No interpolation to preserve: the whole alt is prose.
+        # 没有需要保留的插值，整条替代文本都是文字。
         return new_segments[0] if carried == old_segments[0] else None
     body = "(.*?)".join(re.escape(segment) for segment in old_segments)
     lazy = re.fullmatch(body, carried, re.DOTALL)
@@ -2272,31 +2096,28 @@ def _splice_alt(
 
 
 def _image_outputs(cell: dict) -> list[dict]:
-    """The cell's image outputs, in the order the alt calls that produced them appear."""
+    """单元格中的图像输出，按产生它们的替代文本调用出现的顺序排列。"""
     return [out for out in cell.get("outputs", []) if "image/png" in (out.get("data") or {})]
 
 
 def sync_alt(nb_path: Path) -> str:
-    """Fold an alt-text correction into an executed notebook, without re-running it.
+    """将替代文本修正合入已执行 Notebook，而不重新运行。
 
-    ``sync_prose`` deliberately refuses this: it keeps the outputs, so an alt the output
-    metadata does not carry would be stamped as current while the notebook still renders
-    the old sentence. ``alt_text_only_drift`` accepts a corrected alt, but only once the
-    outputs carry it - and nothing wrote it there. That left the cheap path documented and
-    unreachable: the band correcting an alt on a 40-second notebook just re-ran it, and the
-    band that would have needed it most, on a notebook priced in hours, had no way in.
+    ``sync_prose`` 有意拒绝这种情况：它保留输出，若输出元数据未带有新替代文本，
+    就会在 Notebook 仍显示旧句子时将其标为最新。``alt_text_only_drift`` 接受修正后的替代文本，
+    但前提是输出已带有它，而此前没有任何机制负责写入。
+    这使低成本路径虽有文档，却无法使用：修正 40 秒 Notebook 替代文本的一批工作直接重运行，
+    而在耗时数小时的 Notebook 上最需要此路径的另一批工作却无路可走。
 
-    This is the missing half. ``show_plotly_with_alt`` publishes the alt as
-    ``metadata["image/png"]["alt"]`` and takes the image from ``fig._repr_mimebundle_()``,
-    which never sees the string - so writing the corrected alt into the output metadata
-    produces exactly the bytes a re-run would, and the gate's claim stays true rather than
-    being talked around.
+    本命令补上缺失的一半。``show_plotly_with_alt`` 将替代文本发布到
+    ``metadata["image/png"]["alt"]``，图像则取自从不读取该字符串的 ``fig._repr_mimebundle_()``。
+    因此，将修正后的替代文本写入输出元数据，会产生与重运行精确相同的字节，
+    检查的声明依然成立，而非被措辞绕开。
 
-    Refuses unless every code cell is identical once the alt literals are blanked, which is
-    the same test ``alt_text_only_drift`` applies, and unless every alt it must rewrite is
-    one it can rewrite: a plain literal is copied, a computed alt keeps the values already
-    in the output and takes the new prose around them, and an alt passed as a variable is
-    refused because its rendered text is not in the source at all.
+    除非替代文本字面量置空后每个代码单元格都相同，否则拒绝，这与 ``alt_text_only_drift`` 的检查一致。
+    还要求每条需改写的替代文本都确实可改写：普通字面量直接复制，计算生成的替代文本
+    保留输出中已有的数值，并换上周围的新文字；通过变量传入的替代文本则拒绝，
+    因为其呈现文本根本不在源代码中。
     """
     py = paired_py(nb_path)
     rel = nb_path.relative_to(REPO_ROOT)
@@ -2343,9 +2164,9 @@ def sync_alt(nb_path: Path) -> str:
             "are not the ones this source produces. Re-run the notebook."
         )
 
-    # Plan every rewrite against the notebook AS EXECUTED before touching anything, so a
-    # cell this cannot rewrite refuses the whole command instead of leaving half a notebook
-    # updated - the failure the atomicity rule exists for.
+    # 在改动任何内容前，先以 Notebook 执行后的原始状态规划每处改写。
+    # 这样，只要有一个单元格无法改写，就会拒绝整个命令，而非留下只更新一半的 Notebook；
+    # 原子性规则正是为防止这种失败。
     old_bodies = _code_bodies(old_source)
     new_bodies = _code_bodies(py.read_text(encoding="utf-8"))
     nb_code_cells = [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
@@ -2422,8 +2243,8 @@ def sync_alt(nb_path: Path) -> str:
             "The file has been left as jupytext wrote it; restore it with `git checkout`."
         )
 
-    # Re-derive the plan's targets in the file jupytext just wrote: the plan holds objects
-    # from the notebook as it was read, and writing into those would be discarded.
+    # 在 Jupytext 刚写入的文件中重新推导计划目标：计划保留的是读取 Notebook 时的对象，
+    # 向那些对象写入会被丢弃。
     written = 0
     position = 0
     for cell in updated.get("cells", []):
@@ -2456,12 +2277,11 @@ def sync_alt(nb_path: Path) -> str:
 
 
 def _uncomment(line: str) -> str:
-    """Drop the ``#`` comment prefix and at most one space after it.
+    """去除 ``#`` 注释前缀及其后至多一个空格。
 
-    Not `lstrip()`. Markdown carries meaning in leading whitespace - a nested list item, a
-    fenced YAML block, an indented continuation - and stripping all of it renders prose that
-    is not the prose in the notebook. `07_defining_the_learning_task/10_ml4t_library_ecosystem`
-    has a `features:` block four levels deep that came out flat.
+    不使用 `lstrip()`。Markdown 的行首空白带有含义，例如嵌套列表项、
+    围栏中的 YAML 块或缩进续行；全部去除后呈现的文字就不再是 Notebook 中的文字。
+    `07_defining_the_learning_task/10_ml4t_library_ecosystem` 曾有一个四层嵌套的 `features:` 块被展平。
     """
     if line.startswith("# "):
         return line[2:]
@@ -2471,17 +2291,15 @@ def _uncomment(line: str) -> str:
 
 
 def _cmd_prose(args: argparse.Namespace) -> int:
-    """Print every markdown cell of each notebook, for a review pass that touches no code.
+    """打印每份 Notebook 的所有 Markdown 单元格，供不触及代码的审校使用。
 
-    The markdown is already in the ``.py`` as comment blocks under ``# %% [markdown]`` markers,
-    so this reads the source rather than the notebook and needs no kernel, no outputs and no
-    execution. What it adds over reading the file is that it shows *only* the prose, with each
-    cell's index and tags, so a reviewer reads the notebook's writing as a document instead of
-    scrolling past the code between the paragraphs.
+    Markdown 已经以注释块形式位于 ``.py`` 的 ``# %% [markdown]`` 标记下，
+    因此读取源文件而非 Notebook，无须内核、输出或执行。
+    相比直接读文件，此功能只展示讲解文本，并附每个单元格的索引和标签，
+    使审校者能将 Notebook 文字作为文档阅读，而无须滚动越过段落间的代码。
 
-    The index it prints is the cell's position among markdown cells, which is what an editor
-    needs to find it again; ``--all`` numbers every cell instead, for a reviewer who needs to
-    know what the prose sits next to.
+    打印的索引是该单元格在 Markdown 单元格中的位置，便于编辑者再次定位；
+    ``--all`` 则为所有单元格编号，供需要知道讲解旁边是什么内容的审校者使用。
     """
     for name in args.notebooks:
         path = Path(name).resolve()
@@ -2491,9 +2309,9 @@ def _cmd_prose(args: argparse.Namespace) -> int:
             raise SystemExit(f"no such source: {path}")
         rel = display_path(path)
         cells = _percent_cells(path.read_text(encoding="utf-8"))
-        # `_percent_cells` opens with a markerless entry holding the jupytext header, before
-        # any `# %%`. It is not a cell, so counting it inflates every position and the total
-        # by one - `--all` said "cell 3 of 36" for the second cell of a 35-cell notebook.
+        # `_percent_cells` 在任何 `# %%` 之前，以承载 Jupytext 头部的无标记条目开头。
+        # 它不是单元格，计入它会使每个位置和总数都增加一；
+        # `--all` 曾将一份 35 单元格 Notebook 的第二格显示为 "cell 3 of 36"。
         if cells and not cells[0][0]:
             cells = cells[1:]
         shown = 0
@@ -2610,11 +2428,11 @@ def _cmd_stamp(args: argparse.Namespace) -> int:
 
 
 def _cmd_clear(args: argparse.Namespace) -> int:
-    """Strip outputs, execution counts and the provenance stamp from a notebook.
+    """移除 Notebook 的输出、执行计数和来源记录。
 
-    The result is committable: it claims no run, so nothing about it can be stale.
-    Use it after editing a ``.py`` and before the notebook is re-executed, so the
-    correction lands on ``main`` in one commit instead of waiting on a run.
+    结果可以提交：它不声称对应任何运行，因此不存在过时的运行声明。
+    在编辑 ``.py`` 之后、Notebook 重新执行之前使用，
+    使修正可以通过一次提交进入 ``main``，而非等待运行。
     """
     cleared = 0
     for name in args.notebooks:
@@ -2650,9 +2468,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
             print("check: pass --since or paths, not both", file=sys.stderr)
             return 2
         merge_base = not args.no_merge_base
-        # Before the scope check returns early: an orphaned notebook is invisible to
-        # check_all by construction, and a change that deletes only a .py leaves nothing
-        # in scope to report it.
+        # 在范围检查提前返回之前执行：按构造，check_all 看不到失去源文件的 Notebook；
+        # 若改动仅删除 .py，范围内就没有可报告它的对象。
         orphaned = notebooks_orphaned_since(args.since, merge_base=merge_base)
         scope = notebooks_changed_since(args.since, merge_base=merge_base)
         only = {str(nb.relative_to(REPO_ROOT)) for nb in scope}
@@ -2814,8 +2631,7 @@ def main() -> int:
             "genuinely deterministic enough that the change altered nothing it prints"
         ),
     )
-    # The executor states the parameters; the tool does not infer them from
-    # notebook metadata written by a different process. See the module docstring.
+    # 参数由执行者声明；工具不会从其他进程写入的 Notebook 元数据中推断参数。见模块文档字符串。
     params = sp.add_mutually_exclusive_group(required=True)
     params.add_argument(
         "--production", action="store_true", help="this run used no parameter overrides"

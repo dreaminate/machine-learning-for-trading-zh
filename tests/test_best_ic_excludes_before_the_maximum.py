@@ -1,20 +1,17 @@
-"""An excluded prediction must not set the coverage bar, or delete its family.
+"""被排除的预测不能设定覆盖率门槛，也不能导致整个模型族消失。
 
-`load_model_ic` keeps only the rows whose `ic_n_days` equals the maximum for their
-`(split, family, label)`, and `load_best_ic_per_family` then reduces each family to its
-highest-IC row. A caller that has to drop rows - retirement is the usual reason, because the
-metrics catalog carries no lineage - cannot do it at either point afterwards:
+`load_model_ic` 只保留 `ic_n_days` 等于其 `(split, family, label)` 组内最大值的行，随后
+`load_best_ic_per_family` 再为每个模型族选取 IC 最高的行。如果调用方需要删除某些行——
+通常是因为代次退役，而 metrics catalog 不记录 lineage——在上述任一操作之后都无法正确处理：
 
-* Dropping after the coverage bar leaves the excluded row setting the maximum. If the retired
-  generation happens to hold the highest coverage, every live row of that family is already
-  below the bar and the family is empty before the exclusion is even applied.
-* Dropping after the per-family reduction has already discarded every runner-up, so excluding
-  a family's leader removes the family rather than falling back to its best remaining run.
+* 在覆盖率门槛之后才删除，会让被排除行继续设定最大值。如果已退役的代次恰好覆盖率最高，
+  该模型族所有仍有效的行都会低于门槛，甚至会在应用排除项之前就变为空。
+* 逐模型族归约之后再删除时，所有 runner-up 都已被丢弃；排除某个模型族的领头项，就会移除整个模型族，
+  而不是回退到该族表现最佳的剩余运行。
 
-Both spellings look correct while nothing is excluded, and both fail in the same direction: a
-caller that looks its families up by name raises `KeyError` on a family that is simply absent.
-These build a registry on disk rather than patching the loader, because the first of the two is
-a property of the SQL and a patched loader cannot exercise it.
+没有排除项时，这两种写法看起来都正确，但都会导致同一种失败：调用方按名称查找模型族时，
+如果该族只是缺席，就会触发 `KeyError`。这些测试会在磁盘上构建 registry，而不对 loader 打补丁，
+因为第一种情况由 SQL 决定，给 loader 打补丁无法验证它。
 """
 
 from __future__ import annotations
@@ -71,7 +68,7 @@ def _write(db_path: Path, rows: list[tuple]) -> None:
 
 @pytest.fixture
 def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Build an etfs registry from ``rows`` and point the loaders at it."""
+    """用 ``rows`` 构建 etfs registry，并让 loader 指向它。"""
 
     def build(rows: list[tuple] = _ROWS) -> None:
         _write(tmp_path / "etfs" / "run_log" / "registry.db", rows)
@@ -97,7 +94,7 @@ def test_without_an_exclusion_each_family_reports_its_leader(registry) -> None:
 
 def test_excluding_a_leader_falls_back_to_the_family_runner_up(registry) -> None:
     registry()
-    # Filtering the returned frame instead would have left neither family standing.
+    # 如果只筛选返回的 frame，两个模型族都不会留下。
     assert _leaders(exclude_prediction_hashes=["lin_hi", "gbm_hi"]) == {
         "linear": "ridge_lo",
         "gbm": "leaves_lo",
@@ -105,12 +102,10 @@ def test_excluding_a_leader_falls_back_to_the_family_runner_up(registry) -> None
 
 
 def test_an_excluded_row_does_not_set_the_coverage_bar(registry) -> None:
-    """The case a post-query filter cannot reach.
+    """查询后再筛选无法处理的情况。
 
-    `lin_hi` is scored over more days than the rest of its family, so it alone clears the
-    coverage bar. Excluding it has to lower the bar to what the surviving linear rows reach;
-    an exclusion applied to the query's result would instead return nothing for `linear`,
-    because the bar had already removed `lin_lo`.
+    `lin_hi` 的评分天数多于同族其他结果，因此只有它能越过覆盖率门槛。排除它之后，门槛必须降到剩余 linear 行所达到的水平；
+    如果等查询结果返回后再排除，就会因为覆盖率门槛已提前移除 `linear` 的 `lin_lo`，导致该族没有结果。
     """
     registry(
         [
@@ -127,7 +122,7 @@ def test_an_excluded_row_does_not_set_the_coverage_bar(registry) -> None:
 
 
 def test_the_bar_is_recomputed_per_family_not_globally(registry) -> None:
-    """Excluding one family's high-coverage row must not move another family's bar."""
+    """排除某个模型族的高覆盖率行，不得改变其他模型族的门槛。"""
     registry(
         [
             ("lin_hi", "linear", "ridge_hi", 0.05, 1200),
@@ -137,7 +132,7 @@ def test_the_bar_is_recomputed_per_family_not_globally(registry) -> None:
         ]
     )
     result = _leaders(exclude_prediction_hashes=["lin_hi"])
-    # gbm_lo is still below gbm's own bar of 1000 and must stay excluded.
+    # gbm_lo 仍低于 gbm 自身的 1000 门槛，因此必须继续排除。
     assert result == {"linear": "ridge_lo", "gbm": "leaves_hi"}
 
 
@@ -152,8 +147,7 @@ def test_excluding_everything_returns_an_empty_frame(registry) -> None:
 
 
 def test_an_empty_exclusion_is_not_read_as_no_filter(registry) -> None:
-    # `[]` is falsy, so an implementation branching on truthiness rather than on `is None`
-    # would skip the filter here for the right answer by the wrong route. Pinned so that a
-    # later change to a non-empty default cannot pass silently.
+    # `[]` 是 falsy；若实现按真假值分支，而不是检查 `is None`，就会跳过此处的筛选，
+    # 虽然结果正确，路径却错误。固定这一测试可防止今后改为非空默认值时问题悄然通过。
     registry()
     assert _leaders(exclude_prediction_hashes=[]) == {"linear": "ridge_hi", "gbm": "leaves_hi"}

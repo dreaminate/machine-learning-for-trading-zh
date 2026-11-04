@@ -1,33 +1,33 @@
-# ML4T Crypto Data Configuration
+# ML4T 加密资产数据配置
 # ============================
-# Crypto premium index for funding rate case study
-# Binance Public provider (no API key required)
+# 资金费率案例研究使用的加密资产溢价指数
+# 数据提供方为 Binance Public，无需 API 密钥
 #
-# Products: 20 major crypto perpetual futures
-# Date range: 2021-01-01 to 2025-12-31 (premium index data available from ~2021)
-# Interval: 8h (funding rate settlement interval)
-# Estimated cost: Free
+# 品种：20 个主要加密资产永续合约
+# 日期范围：2021-01-01 至 2025-12-31；溢价指数约从 2021 年起可用
+# 间隔：8 小时，对应资金费率结算周期
+# 预计成本：免费
 #
-# Usage:
+# 用法：
 #   from ml4t.data.crypto.downloader import CryptoDataManager
 #
-#   # Initialize with config
+#   # 使用配置初始化
 #   manager = CryptoDataManager.from_config("config/crypto.yaml")
 #
-#   # Download all data
+#   # 下载全部数据
 #   manager.download_premium_index()
 #
-#   # Load data for analysis
+#   # 加载数据用于分析
 #   premium_data = manager.load_premium_index()
 
-# Crypto premium index for funding rate case study
-# Uses Binance Public provider (no API key required)
+# 资金费率案例研究使用的加密资产溢价指数
+# 使用 Binance Public 数据提供方，无需 API 密钥
 crypto:
   provider: binance_public
   market: futures
-  start: '2020-01-01'  # Extended history from Jan 2020 (BTC/ETH/major alts)
+  start: '2020-01-01'  # 历史扩展至 2020 年 1 月，覆盖 BTC/ETH/主要山寨币
   end: '2025-12-31'
-  interval: 8h  # Funding rate settlement interval
+  interval: 8h  # 资金费率结算周期
   storage_path: crypto/market
   generate_profile: true
   outputs:

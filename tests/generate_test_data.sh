@@ -1,40 +1,36 @@
 #!/usr/bin/env bash
-# Regenerate the CI fixture set in ml4t/third-edition-test-data.
+# 重新生成 ml4t/third-edition-test-data 中的 CI 测试夹具集。
 #
-# Run from the root of this repo (~/ml4t/public). The three steps are separable
-# and each is individually re-runnable; the whole chain is rarely what you want.
-# The usual trigger is a single dataset going red on a schema gate, in which case
-# step 1 with --dataset plus step 2 for the affected case studies is enough.
+# 从本仓库根目录（~/ml4t/public）运行。三个步骤可以分开，每步均可单独重跑；
+# 通常不需要执行完整流程。常见触发原因是某个数据集未通过 schema 检查，
+# 此时在步骤 1 中使用 --dataset，再对受影响的案例研究执行步骤 2 即可。
 #
-#   Step 1  create_test_data.py          subsample production data -> data/
-#   Step 2  generate_intermediates.py    run pipeline stages       -> intermediates/
-#   Step 3  sample_registry_for_tests.py copy production registry rows into
+#   步骤 1  create_test_data.py          对生产数据抽取子样本 -> data/
+#   步骤 2  generate_intermediates.py    运行流水线各阶段     -> intermediates/
+#   步骤 3  sample_registry_for_tests.py 将生产注册表的行复制到
 #                                        intermediates/<cs>/run_log/registry.db
 #
-# Step 3 is not optional, and it was missing from both this script and the
-# test-data README. Several late-stage notebooks (us_firm_characteristics/08a_ipca
-# and 08_latent_factors, and the model_analysis and strategy_analysis stages
-# across case studies) are replay-only: they refuse to fit and read registered
-# results instead. Without step 3 they fail on a cache miss that reads like a
-# code bug rather than a missing fixture.
+# 步骤 3 不可省略；本脚本和 test-data README 曾都遗漏了它。有些后期阶段
+# 笔记本（us_firm_characteristics/08a_ipca 和 08_latent_factors，以及各案例研究的
+# model_analysis 和 strategy_analysis 阶段）只支持重放：它们拒绝拟合，
+# 只读取已注册结果。若没有步骤 3，缓存未命中会导致失败，看起来像代码缺陷，
+# 而不是测试夹具缺失。
 #
-# The previous version of this script referenced ~/ml4t/third-edition and
-# ~/ml4t/technical_review (neither exists) and called scripts/deploy_to_review.py
-# (which does not exist either). The generator now lives in the public repo and
-# there is no separate review repo to deploy to.
+# 本脚本的旧版本引用了均不存在的 ~/ml4t/third-edition 和 ~/ml4t/technical_review，
+# 并调用同样不存在的 scripts/deploy_to_review.py。生成器现在位于公开仓库，
+# 没有单独的审阅仓库可供部署。
 #
-# The production data root was ~/ml4t/code/data until that repo was deleted on
-# 2026-09-02. It is ~/Dropbox/ml4t/data now: read-only input, reproducible from the
-# vendor files, and not the ~47 MB data/ scaffolding in this repo, which carries the
-# loaders and no full dataset.
+# 生产数据根目录原为 ~/ml4t/code/data，直到该仓库于 2026-09-02 被删除。
+# 现在使用 ~/Dropbox/ml4t/data：它是只读输入，可从供应商文件复现。
+# 它不是本仓库中约 47 MB 的 data/ 骨架目录，后者包含加载器，不包含完整数据集。
 #
-# Usage:
+# 用法：
 #   bash tests/generate_test_data.sh [TEST_DATA_DIR]
 #
-# Env:
-#   ML4T_SOURCE_DATA   production data root to subsample (default ~/Dropbox/ml4t/data)
-#   STEPS              comma-separated subset of 1,2,3 (default all)
-#   CASE_STUDIES       space-separated list for step 2 (default: all nine)
+# 环境变量：
+#   ML4T_SOURCE_DATA   要抽取子样本的生产数据根目录（默认 ~/Dropbox/ml4t/data）
+#   STEPS              1,2,3 中以逗号分隔的子集（默认全部）
+#   CASE_STUDIES       步骤 2 使用的空格分隔名单（默认全部九个）
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,9 +38,8 @@ TEST_DATA_DIR="${1:-$HOME/ml4t/test-data}"
 SOURCE_DATA="${ML4T_SOURCE_DATA:-$HOME/Dropbox/ml4t/data}"
 STEPS="${STEPS:-1,2,3}"
 
-# Only step 1 reads production data; steps 2 and 3 run off the fixture set and
-# the case-study registries, so requiring it would block the common single-step
-# re-run.
+# 只有步骤 1 读取生产数据；步骤 2 和 3 使用测试夹具集与案例研究注册表，
+# 因此若始终要求生产数据存在，就会阻碍常见的单步骤重跑。
 if [[ ",$STEPS," == *",1,"* && ! -d "$SOURCE_DATA" ]]; then
   echo "ERROR: production data root not found: $SOURCE_DATA" >&2
   echo "Set ML4T_SOURCE_DATA to the directory holding the full datasets." >&2
@@ -60,24 +55,21 @@ echo ""
 
 cd "$REPO_ROOT"
 
-# MPLBACKEND=Agg is needed for headless execution.
+# 无界面执行需要 MPLBACKEND=Agg。
 #
-# PLOTLY_RENDERER is not exported here, but note that it is not thereby unset:
-# step 2 runs notebooks through run_notebook(), which sets PLOTLY_RENDERER=json
-# itself. That is safe in this script because it writes only parquet
-# intermediates -- the executed notebook goes to a gitignored _executed_*.ipynb
-# and is discarded. The rule the JSON renderer breaks applies to re-executing a
-# *committed* notebook: it emits a JSON blob instead of image/png, so the figures
-# render as raw JSON on GitHub. Never use this script's step 2 to refresh a
-# committed notebook.
+# 此处不导出 PLOTLY_RENDERER，但这并不表示该变量未被设置：步骤 2 通过
+# run_notebook() 运行笔记本，该函数会自行设置 PLOTLY_RENDERER=json。
+# 本脚本中这样做是安全的，因为它只写入 parquet 中间产物；执行后的笔记本
+# 保存为 git 忽略的 _executed_*.ipynb，随后被丢弃。JSON 渲染器所违反的规则
+# 适用于重新执行已提交的笔记本：它输出 JSON 块而非 image/png，使图表在
+# GitHub 上显示为原始 JSON。绝不能用本脚本的步骤 2 更新已提交的笔记本。
 export MPLBACKEND=Agg
 
 if [[ ",$STEPS," == *",1,"* ]]; then
   echo "=== Step 1: subsample raw data ==="
-  # --clean so a rebuild leaves no file the current spec does not produce. The
-  # manifest is rewritten from the specs either way, so without it a discontinued
-  # or renamed artifact loses its manifest entry and stays on disk, where the
-  # "git add -A" below would commit it back into the fixture set.
+  # 使用 --clean，使重建后不残留当前规格不再生成的文件。无论是否使用此参数，
+  # 清单都会根据规格重写，因此若不清理，已停用或重命名的产物会失去清单条目，
+  # 却仍留在磁盘上，下方的 "git add -A" 又会将其提交回测试夹具集。
   uv run python tests/create_test_data.py \
       --source "$SOURCE_DATA" \
       --output "$TEST_DATA_DIR/data" \
@@ -101,8 +93,8 @@ fi
 
 if [[ ",$STEPS," == *",3,"* ]]; then
   echo "=== Step 3: sample production registries ==="
-  # Reads each case study's production run_log/registry.db and copies a subset in.
-  # Read-only with respect to the production registries; it never writes them.
+  # 读取各案例研究的生产 run_log/registry.db，并复制其中的子集。
+  # 对生产注册表只读，绝不写入。
   uv run python tests/sample_registry_for_tests.py \
       --output "$TEST_DATA_DIR/intermediates"
   echo ""

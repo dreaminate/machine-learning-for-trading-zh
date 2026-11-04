@@ -1,10 +1,8 @@
-"""An account that loses its capital stops there (ml4t/agent-workspace#920).
+"""账户耗尽本金后，就会在此停止（ml4t/agent-workspace#920）。
 
-Measured on the `us_firm_characteristics` registry, 2026-09-07: 46 registered
-backtests hold a period return below -100%, so their equity compounds through
-zero and `(1 + r)` inverts the sign of every later period. The worst of them,
-`e7708f4f376a`, reports sharpe 1.547 and cagr 0.687 against a total return of
--202.3. The series below is that run's shape.
+在 `us_firm_characteristics` 的 registry 上测得，2026-09-07：46 个已登记回测的单期收益低于 -100%，
+因此权益会复利穿过零点，`(1 + r)` 会翻转所有后续时期的符号。其中最严重的一例 `e7708f4f376a`
+报告 Sharpe 1.547、CAGR 0.687，总收益 total_return 为 -202.3。下面的序列就是该次运行的收益形态。
 """
 
 from __future__ import annotations
@@ -20,7 +18,7 @@ import pytest
 
 from case_studies.utils.backtest_runner import compute_portfolio_metrics
 
-# 109 monthly periods, one of them -103.42%, which is what e7708f4f376a held.
+# 109 个月度时期中有一期为 -103.42%，这与 e7708f4f376a 的情况一致。
 _RUINED = np.array([0.03] * 40 + [-1.0342] + [0.03] * 68)
 _SOLVENT = np.array([0.03] * 40 + [-0.30] + [0.03] * 68)
 
@@ -30,7 +28,7 @@ def _metrics(returns: np.ndarray) -> dict:
 
 
 def test_a_bankrupt_path_reports_no_sharpe() -> None:
-    """The defect: a path whose equity crossed zero was still ranked."""
+    """缺陷所在：权益已经穿过零点的路径仍然参与了排名。"""
     out = _metrics(_RUINED)
     assert out["ruin"] == 1.0
     assert math.isnan(out["sharpe"])
@@ -39,11 +37,10 @@ def test_a_bankrupt_path_reports_no_sharpe() -> None:
 
 
 def test_the_unrankable_value_survives_the_round_trip_a_reader_makes() -> None:
-    """NaN, so that SQLite stores NULL and a notebook's `f"{x:.3f}"` still prints.
+    """应返回 NaN，这样 SQLite 才会存为 NULL，notebook 中的 `f"{x:.3f}"` 仍能打印。
 
-    A None would reach `12_portfolio_management`'s progress line as a TypeError,
-    which its `except Exception` counts as a failed execution - a run that
-    registered successfully reported as a failure.
+    如果返回 None，`12_portfolio_management` 的进度行会触发 TypeError；其 `except Exception` 会将运行计为失败，
+    即使该运行已经成功登记，也会被报告为执行失败。
     """
     sharpe = _metrics(_RUINED)["sharpe"]
     assert f"{sharpe:.3f}" == "nan"
@@ -56,10 +53,9 @@ def test_the_unrankable_value_survives_the_round_trip_a_reader_makes() -> None:
 
 
 def test_a_path_that_ruins_in_its_first_period_still_reports_the_loss() -> None:
-    """The diagnostic library divides by a running maximum of zero and returns NaN.
+    """诊断库会除以数值为零的滚动最大值，从而返回 NaN。
 
-    `_safe` turned that into a drawdown of 0.0 beside `ruin=1`, which reads as a
-    bankruptcy that cost nothing.
+    `_safe` 会将其变成与 `ruin=1` 并列的 0.0 回撤，看起来就像破产没有造成任何损失。
     """
     out = compute_portfolio_metrics(np.array([-1.2, 0.1]), periods_per_year=12, uncertainty=False)
     assert out["ruin"] == 1.0
@@ -69,7 +65,7 @@ def test_a_path_that_ruins_in_its_first_period_still_reports_the_loss() -> None:
 
 
 def test_a_single_period_wipeout_is_not_a_flat_series() -> None:
-    """The short branch reported zeros for every metric, ruin included."""
+    """短序列分支曾将所有指标都报告为零，包括 ruin。"""
     out = compute_portfolio_metrics(np.array([-1.2]), periods_per_year=12, uncertainty=False)
     assert out["ruin"] == 1.0
     assert out["total_return"] == -1.0
@@ -78,7 +74,7 @@ def test_a_single_period_wipeout_is_not_a_flat_series() -> None:
 
 
 def test_a_bankrupt_path_reports_the_loss_it_actually_took() -> None:
-    """Total loss of capital, not the sign-flipped product of the raw series."""
+    """这里报告的是本金全部损失，而非原始序列中符号翻转后的乘积。"""
     out = _metrics(_RUINED)
     assert out["total_return"] == -1.0
     assert out["max_drawdown"] == -1.0
@@ -87,7 +83,7 @@ def test_a_bankrupt_path_reports_the_loss_it_actually_took() -> None:
 
 
 def test_a_solvent_path_is_untouched() -> None:
-    """The control: the same shape with a survivable loss keeps every metric."""
+    """对照组：形态相同但损失仍可承受的路径会保留所有指标。"""
     out = _metrics(_SOLVENT)
     assert out["ruin"] == 0.0
     assert out["ruin_period"] is None
@@ -100,9 +96,9 @@ def test_the_stop_floors_equity_at_zero_and_holds_it_there() -> None:
 
     stopped, index = apply_ruin_stop(_RUINED)
     assert index == 40
-    assert stopped[39] == 0.03  # periods before ruin are untouched
-    assert stopped[40] == -1.0  # the engine models no creditor
-    assert (stopped[41:] == 0.0).all()  # no capital, no positions, no returns
+    assert stopped[39] == 0.03  # 破产前的时期保持不变
+    assert stopped[40] == -1.0  # 引擎不模拟债权人追索
+    assert (stopped[41:] == 0.0).all()  # 无本金、无持仓、无收益
     assert float(np.cumprod(1.0 + stopped)[-1]) == 0.0
 
 
@@ -142,23 +138,22 @@ def test_the_registered_return_path_stops_where_the_account_does() -> None:
 
 
 def test_a_loss_that_the_book_survives_is_not_ruin() -> None:
-    """A period return below -100% is not by itself ruin: prior gains absorb it."""
+    """单期收益低于 -100% 本身并不意味着破产：此前的收益可能吸收这笔损失。"""
     from case_studies.utils.backtest_runner import apply_ruin_stop
 
-    # Equity reaches 4.0 before a -120% period, which leaves it at -0.8: still ruin.
+    # 权益达到 4.0 后经历 -120% 的时期，结果降至 -0.8：仍属于破产。
     through_zero, index = apply_ruin_stop(np.array([1.0, 1.0, -1.2, 0.1]))
     assert index == 2
-    # A -60% period from equity 4.0 leaves 1.6, which is a drawdown and not ruin.
+    # 若从 4.0 的权益开始经历 -60% 的时期，剩余 1.6，属于回撤而非破产。
     survived, no_index = apply_ruin_stop(np.array([1.0, 1.0, -0.6, 0.1]))
     assert no_index is None
     assert (survived == np.array([1.0, 1.0, -0.6, 0.1])).all()
 
 
 def test_a_common_support_ranking_puts_a_bankrupt_candidate_last() -> None:
-    """A null Sharpe must not sort to the top of a descending polars sort.
+    """null Sharpe 不得在 polars 降序排列中排到最前。
 
-    SQL puts NULLs last on `ORDER BY ... DESC`; polars puts them first unless
-    told otherwise, so the ranking that reads these metrics has to say so.
+    SQL 的 `ORDER BY ... DESC` 会把 NULL 放在最后；polars 除非另行指定，否则会把它们放在最前。因此，读取这些指标的排名逻辑必须显式规定这一点。
     """
     from case_studies.utils.strategy_analysis import rank_returns_on_common_support
 
@@ -177,11 +172,9 @@ def test_a_common_support_ranking_puts_a_bankrupt_candidate_last() -> None:
 
 
 def test_a_comparison_window_that_misses_the_ruin_does_not_make_it_rankable() -> None:
-    """The intersection can end before the period that wiped the account out.
+    """交集窗口可能在账户被清零的时期之前就已结束。
 
-    A bankrupt book restricted to the months before it went bankrupt is not a
-    rankable strategy, and it would otherwise outrank a solvent candidate with a
-    negative Sharpe on the strength of the window the comparison happened to pick.
+    若将已破产的资产组合限制在破产前的月份，它就不再是可排名的策略；否则，它可能仅凭比较时恰好选中的窗口，排在 Sharpe 为负的偿付能力正常候选项之前。
     """
     from case_studies.utils.strategy_analysis import rank_returns_on_common_support
 
@@ -193,7 +186,7 @@ def test_a_comparison_window_that_misses_the_ruin_does_not_make_it_rankable() ->
     )
     ranking = rank_returns_on_common_support(
         {
-            # Ruins at period 40, well past the 30-day intersection below.
+            # 它在第 40 期破产，远晚于下方仅 30 天的交集窗口。
             "ruined": pl.DataFrame({"timestamp": full, "daily_return": _RUINED}),
             "losing": pl.DataFrame({"timestamp": early, "daily_return": [-0.01] * 30}),
         },
@@ -204,7 +197,7 @@ def test_a_comparison_window_that_misses_the_ruin_does_not_make_it_rankable() ->
 
 
 def test_the_plumbing_test_refuses_a_bankrupt_random_run(monkeypatch) -> None:
-    """No Sharpe to compare against the tolerance, so it says why."""
+    """没有 Sharpe 可用于容差比较，因此测试会说明原因。"""
     from types import SimpleNamespace
 
     import case_studies.utils.backtest_runner as br
@@ -239,10 +232,9 @@ def test_the_plumbing_test_refuses_a_bankrupt_random_run(monkeypatch) -> None:
 
 
 def test_a_bankrupt_run_served_from_the_cache_still_formats(monkeypatch, tmp_path) -> None:
-    """The skip-if-complete branch reads metrics back out of SQLite, where NaN is NULL.
+    """skip-if-complete 分支会从 SQLite 读回指标，其中 NaN 会变成 NULL。
 
-    So a cached bankrupt run handed `None` to the same `f"{sharpe:.3f}"` lines the
-    NaN exists to protect, and failed where a freshly computed one printed.
+    因此，缓存中的破产运行会把 `None` 传给 `f"{sharpe:.3f}"` 格式化语句，而这些语句原本就是为 NaN 设计的；结果它在原本可正常打印的地方失败了。
     """
     import case_studies.utils.backtest_runner as br
     import case_studies.utils.conformal as conformal
@@ -260,7 +252,7 @@ def test_a_bankrupt_run_served_from_the_cache_still_formats(monkeypatch, tmp_pat
             "CREATE TABLE backtest_metrics (backtest_hash TEXT PRIMARY KEY, computed_at TEXT, "
             "sharpe REAL, total_return REAL, ruin REAL)"
         )
-        # What the engine wrote: NaN in, NULL out.
+        # 引擎写入的情况：输入 NaN，写出 NULL。
         db.execute(
             "INSERT INTO backtest_metrics VALUES ('cachedhash', 'now', ?, -1.0, 1.0)",
             (float("nan"),),
@@ -329,5 +321,5 @@ def test_a_bankrupt_run_served_from_the_cache_still_formats(monkeypatch, tmp_pat
     )
     assert result.metrics["ruin"] == 1.0
     assert math.isnan(result.metrics["sharpe"])
-    # The line `12_portfolio_management.py:245` runs on every sweep result.
+    # 每个 sweep 结果都会执行 `12_portfolio_management.py:245` 这一行。
     assert f"Sharpe={result.metrics.get('sharpe', 0):.3f}" == "Sharpe=nan"

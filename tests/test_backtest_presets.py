@@ -156,18 +156,15 @@ def test_sp500_options_short_only_engine_spec_preserves_explicit_feed() -> None:
 
 
 def test_ensure_backtest_spec_pins_enforce_sessions_for_cme_calendar() -> None:
-    """CME-calendar specs must set enforce_sessions=True at construction time.
+    """使用 CME 日历的规格必须在构建时设置 enforce_sessions=True。
 
-    Regression: without this, ensure_backtest_spec emits a runtime with
-    enforce_sessions=False, but _run_engine later mutates it to True, so the
-    plan-time and post-engine hashes diverge (verify fires "0/N in_registry").
-    BacktestConfig.to_dict() does NOT serialize enforce_sessions; the hash
-    picks it up through ``_runtime_backtest_config`` in the spec (canonical_json
-    uses default=str on the dataclass repr), so the runtime is the load-bearing
-    surface and what we pin here.
+    回归情况：没有这项设置时，ensure_backtest_spec 会生成 enforce_sessions=False 的运行配置，
+    但 _run_engine 随后会将其改为 True，导致计划阶段与引擎运行后的哈希不一致（verify 会触发
+    "0/N in_registry"）。BacktestConfig.to_dict() 不会序列化 enforce_sessions；哈希会通过规格中的
+    ``_runtime_backtest_config`` 获取它（canonical_json 对 dataclass 表示使用 default=str），
+    因此运行配置是关键依据，也是本测试固定的对象。
 
-    Also pins that the NYSE projection branch does NOT trip the re-serialize
-    path — its original ``backtest_config`` dict and metadata are preserved.
+    本测试还固定了 NYSE 投影分支不会触发重新序列化路径；其原始 ``backtest_config`` 字典和 metadata 会保留。
     """
     bt_cme = get_backtest_config("cme_futures")
     prices_cme = load_backtest_prices("cme_futures", max_symbols=2)
@@ -194,12 +191,12 @@ def test_ensure_backtest_spec_pins_enforce_sessions_for_cme_calendar() -> None:
         initial_cash=1_000_000.0,
     )
     assert spec_cme["_runtime_backtest_config"].enforce_sessions is True
-    # Caller-supplied metadata keys must survive the re-serialization.
+    # 调用方提供的 metadata 键必须在重新序列化后保留。
     assert spec_cme["backtest_config"]["metadata"]["extra"] == "preserved"
     assert spec_cme["backtest_config"]["metadata"]["prediction_hash"] == "pred_cme"
 
-    # NYSE specs (etfs) must NOT trip the projection re-serialize path —
-    # the original backtest_config dict should be preserved untouched.
+    # NYSE 规格（etfs）不得触发投影分支的重新序列化路径——
+    # 原始 backtest_config 字典应保持不变。
     bt_etf = get_backtest_config("etfs")
     prices_etf = load_backtest_prices("etfs", max_symbols=2)
     canonical_etf = {
@@ -224,8 +221,8 @@ def test_ensure_backtest_spec_pins_enforce_sessions_for_cme_calendar() -> None:
         initial_cash=1_000_000.0,
     )
     assert spec_etf["_runtime_backtest_config"].enforce_sessions is False
-    # Original dict preserved (we did not re-serialize) — keys the caller
-    # passed in are exactly the keys present.
+    # 原始字典已保留（未重新序列化）——调用方
+    # 传入的键与当前存在的键完全一致。
     assert set(spec_etf["backtest_config"].keys()) == {"commission", "slippage", "metadata"}
     assert spec_etf["backtest_config"]["metadata"]["extra"] == "preserved"
     assert spec_etf["backtest_config"]["metadata"]["prediction_hash"] == "pred_etf"
@@ -252,15 +249,9 @@ def test_normalize_prediction_columns_maps_causal_and_legacy_fields() -> None:
 
 
 def test_cost_sensitivity_on_a_risk_overlay_carrier_is_not_read_as_risk_overlay() -> None:
-    """A ch18 cost run keeps its stage when its carrier carries an overlay.
+    """ch18 成本敏感性运行即使其载体包含风险覆盖，也应保留自身阶段。
 
-    Cost sensitivity runs on the winner of the risk stage, so once the backtest sequence
-    puts risk before costs every cost row carries a risk block. Inferring from that block
-    before reading the explicit ``chapter`` tag made ``cost_sensitivity`` unreachable for
-    exactly the runs that are cost sensitivity: measured on sp500_equity_option_analytics, a
-    17-point cost surface over a ``trailing_5pct`` carrier registered all 17 rows as
-    ``risk_overlay``. The tag states what the caller is doing; the risk block only says what
-    the strategy contains, so the tag is read first.
+    成本敏感性分析针对风险阶段的获胜策略运行，因此，一旦回测顺序将风险阶段置于成本阶段之前，每条成本记录都会携带风险块。若在读取明确的 ``chapter`` 标签之前先依据该风险块推断，真正进行成本敏感性分析的运行就无法进入 ``cost_sensitivity`` 阶段。以 sp500_equity_option_analytics 的测量为例：在带有 ``trailing_5pct`` 的载体上运行 17 点成本面，登记的 17 行全部被归为 ``risk_overlay``。标签说明调用方正在执行什么；风险块只说明策略包含什么，因此应先读取标签。
     """
     spec = {
         "version": 2,
@@ -277,7 +268,7 @@ def test_cost_sensitivity_on_a_risk_overlay_carrier_is_not_read_as_risk_overlay(
 
 
 def test_risk_overlay_without_a_cost_tag_is_still_a_risk_overlay() -> None:
-    """The reorder must not swallow the risk stage: no ch18 tag, still risk_overlay."""
+    """排序调整不得吞掉风险阶段：没有 ch18 标签时，仍应归为 risk_overlay。"""
     spec = {
         "version": 2,
         "chapter": "ch19",

@@ -1,23 +1,14 @@
-"""The XBRL fundamentals panel must not date a value before it was filed.
+"""XBRL 基本面面板的日期不得早于该数据的申报日期。
 
-`xbrl_download.py` builds one row per (cik, fiscal quarter) and fills it from
-several SEC Frames calls. Frames returns each fact as it appears in the *latest*
-filing reporting that period, so a quarter's facts arrive from more than one
-filing: the balance sheet from the timely original, the income statement from a
-later comparative that re-reports it.
+`xbrl_download.py` 按（cik，财年季度）生成一行，并通过多次 SEC Frames 调用填充数据。Frames 会为每个事实返回该报告期*最新*申报中的内容，
+因此同一季度的事实可能来自多份申报：资产负债表来自按时提交的原始报告，利润表则可能来自之后重新列报该数据的比较报告。
 
-The bug these tests exist to prevent (reported by a reader, 2026-10-10) is the
-row being dated by the *first* accession seen rather than the last. That
-publishes a restated number under the original filing's date - lookahead, in a
-notebook whose subject is point-in-time correctness. Measured over the default
-20 CIKs: 109 of 118 paired facts came from a different filing, all of them filed
-later, by up to twelve months.
+这些测试用于防止一类缺陷（读者于 2026-10-10 报告）：行日期取最先遇到的 accession，而非最后一个。这会把重述后的数值标在原始申报日期下，
+形成 lookahead；而相关笔记本的主题正是 point-in-time 正确性。对默认的 20 个 CIK 测量后发现，118 组配对事实中有 109 组来自不同申报，
+且更新后的申报时间最多晚了十二个月。
 
-The second bug is `filings.recent` being read alone. Submissions pages a large
-filer's older filings into `filings.files`, so 53 of the 312 accessions the
-default 2022-2024 grid needs are invisible to a reader of `recent` - which
-reaches the panel as a null `announcement_date` and a row the as-of query drops
-without saying so.
+第二类缺陷是只读取 `filings.recent`。Submissions 会将大型申报者的旧申报分页放在 `filings.files` 中，因此默认 2022-2024 网格需要的 312 个 accession
+中，有 53 个无法通过读取 `recent` 发现；它们进入面板时 `announcement_date` 为空，随后又被 as-of 查询静默丢弃。
 """
 
 from __future__ import annotations
@@ -31,7 +22,7 @@ downloader = importlib.import_module("data.equities.fundamentals.xbrl_download")
 
 
 def _panel(accessions: list[str]) -> pl.DataFrame:
-    """One row of the shape `_build_fundamentals` hands to `_add_filing_dates`."""
+    """一行数据，形状与 `_build_fundamentals` 传给 `_add_filing_dates` 的数据相同。"""
     return pl.DataFrame(
         {
             "cik": [320193],
@@ -44,7 +35,7 @@ def _panel(accessions: list[str]) -> pl.DataFrame:
 
 
 def test_a_row_is_dated_by_its_latest_fact(tmp_path):
-    """The balance sheet filed first must not date a revenue restated later."""
+    """先提交的资产负债表不能决定之后被重述的营收数据的日期。"""
     original = "0000320193-24-000123"
     comparative = "0000320193-25-000456"
     downloader._save_cached_filing_dates(
@@ -65,7 +56,7 @@ def test_a_row_is_dated_by_its_latest_fact(tmp_path):
 
 
 def test_the_latest_fact_wins_whatever_order_the_frames_arrive_in(tmp_path):
-    """Dating must not depend on which concept the Frames loop reached first."""
+    """日期判定不能取决于 Frames 循环先处理哪个概念。"""
     early, late = "0000320193-24-000001", "0000320193-25-000002"
     downloader._save_cached_filing_dates(
         tmp_path, 320193, {early: "2024-11-01", late: "2025-10-31"}
@@ -78,7 +69,7 @@ def test_the_latest_fact_wins_whatever_order_the_frames_arrive_in(tmp_path):
 
 
 def test_an_unresolvable_accession_keeps_provenance_and_nulls_the_date(tmp_path):
-    """A row whose filing dates do not resolve says so, rather than guessing."""
+    """若某行的申报日期无法解析，应明确表示未知，而不是猜测。"""
     downloader._save_cached_filing_dates(tmp_path, 320193, {"0000000000-00-000000": "2024-01-01"})
 
     dated = downloader._add_filing_dates(_panel(["0000320193-24-999999"]), tmp_path)
@@ -90,7 +81,7 @@ def test_an_unresolvable_accession_keeps_provenance_and_nulls_the_date(tmp_path)
 
 
 def test_filing_dates_read_the_paged_submissions_documents(monkeypatch):
-    """`filings.recent` alone hides an older filer's accessions."""
+    """仅读取 `filings.recent` 会漏掉较早申报者的 accession。"""
     recent = {
         "filings": {
             "recent": {
@@ -129,21 +120,19 @@ def test_filing_dates_read_the_paged_submissions_documents(monkeypatch):
 
 
 def test_cik_732717_is_labelled_as_the_filer_that_files():
-    """CIK 732717 is AT&T Inc.; it shipped labelled COST."""
+    """CIK 732717 对应 AT&T Inc.；该申报的标签是 COST。"""
     assert downloader.DEFAULT_CIK_TO_TICKER[732717] == "T"
 
 
 def test_a_partly_resolved_row_is_not_dated_by_the_filing_that_did_resolve(tmp_path):
-    """The gap RoboRev found: dating by the latest *resolved* fact is lookahead.
+    """RoboRev 发现的问题：按最新*已解析*事实来确定日期会造成 lookahead。
 
-    If the comparative that supplied the restated value is the accession whose
-    filing date is missing, taking the latest of what remains hands the row the
-    original's date while it still carries the restated number - the defect this
-    module exists to prevent, arrived at from the other side.
+    如果提供重述值的比较报告 accession 缺少申报日期，那么从其余可用记录中取最新日期，就会让该行使用原始申报日期，
+    但仍保留重述后的数值。这正是本模块要防止的缺陷，只是从另一种情况体现出来。
     """
     original = "0000320193-24-000123"
     comparative = "0000320193-25-000456"
-    # Only the original resolves.
+    # 只有原始申报日期能够解析。
     downloader._save_cached_filing_dates(tmp_path, 320193, {original: "2024-11-01"})
 
     dated = downloader._add_filing_dates(_panel([original, comparative]), tmp_path)

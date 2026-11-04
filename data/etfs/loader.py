@@ -1,4 +1,4 @@
-"""ETF universe loader."""
+"""ETF 标的池数据加载器。"""
 
 import polars as pl
 
@@ -8,15 +8,15 @@ from utils.data_quality import apply_max_symbols
 
 
 def list_etfs() -> list[str]:
-    """List ETF symbols available in the local data store.
+    """列出本地数据存储中可用的 ETF 标的。
 
-    Returns:
-        Sorted list of ETF tickers (e.g., ``["ACWI", "AGG", ..., "XLK"]``).
+    返回：
+        已排序的 ETF 代码列表，例如 ``["ACWI", "AGG", ..., "XLK"]``。
 
-    Raises:
-        DataNotFoundError: If ``etfs/etf_universe.parquet`` is missing.
+    异常：
+        DataNotFoundError: 缺少 ``etfs/etf_universe.parquet`` 时抛出。
 
-    Example:
+    示例：
         >>> list_etfs()[:3]
         ['ACWI', 'ACWX', 'AGG']
     """
@@ -37,16 +37,16 @@ def load_etfs(
     end_date: str | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load ETF universe for momentum case study.
+    """加载动量案例使用的 ETF 标的池。
 
-    Args:
-        symbols: Optional list of symbols to filter (e.g., ["SPY", "QQQ"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        max_symbols: Limit to N random symbols (0 = all). Seed-deterministic.
+    参数：
+        symbols: 可选标的列表，例如 ``["SPY", "QQQ"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        max_symbols: 最多保留 N 个随机抽取的标的；0 表示全部。抽样结果由种子确定。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, open, high, low, close, volume
+    返回：
+        包含 timestamp、symbol、open、high、low、close、volume 的 DataFrame。
     """
     path = ML4T_DATA_PATH / "etfs" / "market" / "etf_universe.parquet"
     if not path.exists():
@@ -60,7 +60,7 @@ def load_etfs(
     lf = pl.scan_parquet(path)
     ts_type = lf.collect_schema()["timestamp"]
 
-    # Apply filters lazily (parquet pushdown / row-group pruning)
+    # 延迟应用筛选，利用 parquet 谓词下推与行组裁剪
     if symbols:
         lf = lf.filter(pl.col("symbol").is_in(symbols))
     if start_date:
@@ -78,7 +78,7 @@ def load_etfs(
         )
         lf = lf.filter(pl.col("timestamp") <= lit)
 
-    # Normalize daily data to Date type (post-filter so pushdown works on raw type)
+    # 筛选后将日频数据统一为 Date，使下推可作用于原始类型
     if ts_type != pl.Date:
         lf = lf.with_columns(pl.col("timestamp").cast(pl.Date))
 
@@ -90,29 +90,26 @@ def load_etfs_unadjusted(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load the traded close and share count, unadjusted for splits and distributions.
+    """加载实际交易收盘价和股数，不针对拆股与分配款项进行复权。
 
-    :func:`load_etfs` returns an adjusted panel, which is what a return needs: the
-    adjustment divides out distributions, and dividing both ends of a ratio by the same
-    factor leaves the ratio alone. A dollar amount has no such cancellation. An adjusted
-    close on an early session sits well below what the fund traded at - $87.23 against
-    $126.70 for SPY on 2006-01-03 - so a turnover screen or a per-share commission read
-    off it is wrong by the cumulative adjustment, and wrong by more the further back it
-    looks.
+    :func:`load_etfs` 返回复权后的面板，适合计算收益：复权通过除法消除分配款项的影响，
+    而比值的两端同除一个因子，比值不会改变。美元金额没有这种抵消关系。
+    较早交易日的复权收盘价会远低于基金当时实际交易的价格，例如 SPY 在 2006-01-03 的
+    复权价为 87.23 美元，实际交易价为 126.70 美元。因此，基于复权价进行成交额筛选或
+    计算每股佣金，会产生累积复权所带来的偏差，回溯越远，偏差越大。
 
-    Use this series for anything denominated in dollars or in shares, and
-    :func:`load_etfs` for anything denominated in returns.
+    凡以美元或股数计量的计算，都使用此序列；以收益率计量的计算则使用 :func:`load_etfs`。
 
-    Args:
-        symbols: Optional list of symbols to filter (e.g., ["SPY", "QQQ"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
+    参数：
+        symbols: 可选的标的筛选列表，例如 ["SPY", "QQQ"]。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, close, volume
+    返回：
+        包含 timestamp、symbol、close、volume 列的 DataFrame。
 
-    Raises:
-        DataNotFoundError: If ``etfs/etf_universe_unadjusted.parquet`` is missing.
+    异常：
+        DataNotFoundError: 缺少 ``etfs/etf_universe_unadjusted.parquet`` 时抛出。
     """
     path = ML4T_DATA_PATH / "etfs" / "market" / "etf_universe_unadjusted.parquet"
     if not path.exists():

@@ -14,30 +14,25 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Options: Transaction Costs
+# <a id="sp-500-equityoptions-transaction-costs"></a>
 #
-# This notebook stress-tests the leading eligible allocation lineage under two
-# execution-cost conventions. The headline curve charges a percentage of
-# traded notional. The companion curve uses a per-share commission plus a flat
-# dollar half-spread. Both are diagnostics computed on validation data.
+# # 标普 500 股票与期权：交易成本
 #
-# **Learning objectives**
+# 本 notebook 使用两种执行成本口径，对领先且符合资格的配置谱系进行压力测试。主曲线按成交名义金额的百分比收费；配套曲线则采用每股佣金加固定美元金额的半价差。两者都是基于验证集计算的诊断。
 #
-# 1. Carry one full-coverage allocation lineage into a controlled cost sweep.
-# 2. Distinguish one-way cost per traded notional from round-trip cost.
-# 3. Compare percentage and per-share cost conventions without treating their
-#    x-axes as interchangeable.
-# 4. Read point estimates together with block-bootstrap uncertainty.
+# **学习目标**
 #
-# **Book reference:** Chapter 18, Sections 18.2-18.5.
+# 1. 将一个覆盖度完整的配置谱系带入受控成本扫描。
+# 2. 区分按成交名义金额计的一次单边成本与往返成本。
+# 3. 比较百分比成本和每股成本口径，但不把两者的横轴视为可互换。
+# 4. 结合区块 bootstrap 不确定性解读点估计。
 #
-# **Prerequisites:** `15_portfolio_management` and its registry-backed
-# allocation results. Signals form after Friday's close and execute at the next
-# available open, normally Monday. The configured universe uses current S&P 500
-# constituents and therefore retains survivorship bias.
+# **书中参考：**第 18 章，第 18.2–18.5 节。
+#
+# **前置条件：**`15_portfolio_management` 及其由注册表支持的配置结果。信号在周五收盘后形成，并在下一个可用开盘时执行，通常是周一。已配置的股票池使用当前标普 500 成分股，因此仍有幸存者偏差。
 
 # %%
-"""S&P 500 Equity+Options: transaction-cost sensitivity."""
+"""标普 500 股票与期权：交易成本敏感性分析。"""
 
 import json
 import sqlite3
@@ -89,26 +84,25 @@ MAX_SYMBOLS = 0
 TOP_N_COMBOS = 1
 
 # %% [markdown]
-# ### What is asked for, and what it resolves to
+# <a id="what-is-asked-for-and-what-it-resolves-to"></a>
 #
-# The parameters above are the request; the values this notebook runs on are resolved here under
-# different names, so a resolved value cannot overwrite the request that produced it. An injected
-# parameter wins; otherwise the case study's own declaration does.
+# ### 请求的参数及其解析结果
+#
+# 上方参数表示请求值；本 notebook 实际使用的值在此解析，并采用不同名称，因此解析值不会覆盖产生它的请求值。注入的参数优先；否则使用案例研究自身的声明。
 
 # %%
-# A run given a workspace reads and registers there rather than in the released case
-# directory, and `open_study` is what activates that root. Activation rewrites
-# `ML4T_OUTPUT_DIR` for the rest of the process, so it has to happen before the first
-# `get_case_study_dir` rather than beside the registry read further down: `CASE_DIR` has to
-# already answer for the workspace.
+# 指定 workspace 的运行会从该位置读取并登记结果，而非写入已发布案例目录；
+# `open_study` 用于激活该根目录。激活会在当前进程剩余期间重写
+# `ML4T_OUTPUT_DIR`，所以必须在第一次调用 `get_case_study_dir` 时就完成，
+# 而不能等到下方读取注册表时再激活：`CASE_DIR` 必须
+# 已经解析为 workspace 对应的目录。
 #
-# `WORKSPACE` is read at both tiers. Reading it on the preview branch only would answer a
-# canonical run that passed one with `Study.regenerate`, registering its backtests in the
-# published store while its caller read from the workspace it asked for - no exception, no
-# warning, and an exit status saying the run had refused. A canonical run with a workspace is
-# the same full-fidelity sweep writing to that root, which is what a rehearsal against a
-# private registry needs. A preview still requires one, because a preview with no workspace
-# has nowhere of its own to write.
+# 两种层级都会读取 `WORKSPACE`。若只在 preview 分支读取，就会让一个传入 workspace 的
+# canonical 运行走 `Study.regenerate`，并把回测登记到已发布存储中；调用者却以为
+# 读取的是它指定的 workspace——不会抛出异常或发出警告，但退出状态却显示运行已拒绝。
+# 指定 workspace 的 canonical 运行与全量扫描相同，只是写入该根目录；这正是
+# 对私有注册表进行演练所需的行为。preview 仍需 workspace，因为没有 workspace 时，
+# preview 没有自己的写入位置。
 _workspace_study = None
 if EXECUTION_TIER == "preview" and not WORKSPACE:
     raise ValueError("preview execution requires WORKSPACE")
@@ -127,10 +121,7 @@ TOP_N = (
     if TOP_N_COMBOS is not None
     else get_top_n_predictions(CASE_STUDY_ID, "cost_sensitivity")
 )
-# The label this stage runs under is a property of what the selection chose, so it is resolved
-# below rather than here. `labels.primary` was the winner's label only by coincidence: the field
-# spans every declared label, and the stages after the selection - price windows, schedule
-# thinning, the return contract - have to be keyed to the label that won.
+# 本阶段使用的标签取决于选择结果，因此会在下方解析，而不是在此处解析。`labels.primary` 只是碰巧等于胜出配置的标签：候选集合涵盖所有已声明标签，而选择后的阶段——价格窗口、交易频率稀疏化和收益约定——都必须使用胜出标签作为键。
 REQUESTED_LABEL = LABEL
 
 COST_GRID_BPS = get_cost_grid_bps(CASE_STUDY_ID)
@@ -143,15 +134,15 @@ print(
     f"configured one-way cost: {DEFAULT_ONE_WAY_BPS:.1f} bps"
 )
 
-# `Study.at` is the read-only form: one root, no activation. These notebooks only read the
-# populations - their backtests reach the registry by their own paths - and every other way in
-# ends in `activate()`, which rewrites `ML4T_OUTPUT_DIR` process-wide. `open_study` at the
-# canonical tier with no workspace routes to `Study.regenerate`, which refuses unless
-# `features`, `labels` and `run_log` are symlinks: true in a maintainer worktree, false in
-# every clean clone and CI run. Given a workspace it routes to `Study.open` instead, which is
-# why the branch above opens one whenever `WORKSPACE` is set rather than only for a preview.
-# `CASE_DIR` is already the directory this notebook resolved, including under a workspace, so
-# asking it directly answers for the registry the rest of the notebook reads.
+# `Study.at` 是只读形式：单一根目录，不执行激活。这些 notebook 只读取
+# 模型群组——它们的回测通过各自路径访问注册表——而其他入口都会调用
+# `activate()`，在整个进程范围内重写 `ML4T_OUTPUT_DIR`。在没有 workspace 的
+# canonical 层级上，`open_study` 会路由到 `Study.regenerate`；除非
+# `features`、`labels` 和 `run_log` 都是符号链接，否则它会拒绝执行：维护者工作树中
+# 符合这一条件，而所有干净克隆和 CI 运行都不符合。指定 workspace 后，它会路由到
+# `Study.open`；因此上方分支会在任何层级设置了 `WORKSPACE` 时打开 workspace，而非只在 preview 时打开。
+# `CASE_DIR` 已经是本 notebook 解析出的目录，在 workspace 下也一样；直接访问它即可得到
+# 其他单元格读取的同一注册表。
 _study = (
     _workspace_study
     if _workspace_study is not None
@@ -163,39 +154,27 @@ for _note in _population_notes:
 CURRENT_MEMBERS = _members
 
 # %% [markdown]
-# ## 1. Advance the single configuration the pipeline selected
+# <a id="1-advance-the-single-configuration-the-pipeline-selected"></a>
 #
-# Cost sensitivity is the last stage before the holdout and it stresses exactly
-# one configuration. Which one is not decided here:
-# [`16_risk_management`](16_risk_management.ipynb) freezes the field it ranked
-# over as an immutable candidate set, and this reads the highest validation
-# Sharpe out of that set - the same way
-# [`18_holdout_predictions`](18_holdout_predictions.ipynb),
-# [`19_holdout_backtest`](19_holdout_backtest.ipynb) and
-# [`20_strategy_analysis`](20_strategy_analysis.ipynb) do.
+# ## 1. 推进流程选出的单一配置
 #
-# Re-ranking the live registry here would also give the right answer today, and
-# would keep giving an answer after something upstream moved - stressing the
-# costs of one configuration while the holdout was run on another. Reading the
-# frozen set is what makes those two the same strategy by construction rather
-# than by four notebooks applying one rule consistently.
+# 成本敏感性是留出集之前的最后一个阶段，只对一个配置进行压力测试。此处不决定选中哪个配置：[`16_risk_management`](16_risk_management.ipynb) 会将其排名所依据的候选集合冻结为不可变集合；本 notebook 则从中读取验证 Sharpe 最高的配置，方式与 [`18_holdout_predictions`](18_holdout_predictions.ipynb)、[`19_holdout_backtest`](19_holdout_backtest.ipynb) 和 [`20_strategy_analysis`](20_strategy_analysis.ipynb) 相同。
 #
-# The frozen field carries all three ranked stages, so "no allocation helped"
-# and "no overlay helped" are both reachable outcomes and are reported as such.
+# 在此处重新对当前注册表排名，今天也能得到正确答案；即使上游发生变化，它仍会给出一个答案——但这样会为一个配置做成本压力测试，而留出集却在另一个配置上运行。读取冻结集合可通过构造保证两者是同一策略，而非依赖四个 notebook 始终一致地应用同一规则。
+#
+# 冻结集合包含经过排名的全部三个阶段，因此“配置没有带来改善”和“风险叠加没有带来改善”都可以作为结果出现，并会按实际情况报告。
 
 # %%
 CANDIDATE_SET_NAME = f"{CASE_STUDY_ID}:holdout-candidates"
-# The frozen set where it exists, and the same construction applied live where it does not.
-# 16_risk_management writes it by opening the study, which canonical regeneration refuses
-# wherever the generated directories are not symlinks - a reader's clean clone and the test
-# fixtures both - so the set is in the published run log and absent everywhere else. Reading it
-# is the stronger path: it is immutable, so it cannot follow an upstream change. Re-deriving is
-# the same rule applied live, and cannot notice that something moved. Which one ran is printed.
+    # 有冻结集合时读取冻结集合；没有时则实时应用相同的构造方式。
+    # 第 16 章会通过打开 study 写入冻结集合；若生成目录不是符号链接，canonical 再生成就会拒绝——
+    # 因此读者的干净克隆和测试夹具都无法通过该方式生成——所以冻结集合只存在于已发布的 run log 中，其他地方都没有。
+    # 读取冻结集合是更可靠的路径：它不可变，因此不会随上游变化。重新推导则是在实时应用相同规则，
+    # 无法察觉已有变化。程序会打印本次运行采用的是哪条路径。
 #
-# Both paths go through `open_selection_field`, which is also what 16 freezes with. They used to
-# be separate copies and they disagreed: the freeze spanned every declared label and this
-# fallback spanned one, so which configuration a reader selected depended on whether their
-# registry held a `candidate_sets` table.
+    # 两条路径都会调用 `open_selection_field`，第 16 章冻结集合时也使用它。过去它们是两份独立实现，结果并不一致：
+    # 冻结集合涵盖所有已声明标签，而此处备用逻辑只涵盖一个标签，因此读者选中的配置取决于其注册表中是否有
+    # `candidate_sets` 表。
 FIELD = open_selection_field(
     _study,
     case_study=CASE_STUDY_ID,
@@ -209,9 +188,7 @@ FIELD_HASHES = list(FIELD.members)
 FIELD_NAME = f"frozen candidate set {CANDIDATES.hash}" if CANDIDATES is not None else "live ranking"
 SELECTION_SOURCE = FIELD.source
 
-# The label the stages after the selection run under is the winner's, not the case study's
-# primary. An injected LABEL is a request to run a different one, and it has to agree with what
-# was selected or the sweep would price one configuration under another's contract.
+# 选择后的阶段使用胜出配置所属的标签，而非案例研究的主要标签。注入 LABEL 表示请求运行另一个标签；它必须与已选标签一致，否则扫描会按照另一个标签的约定为该配置计价。
 COST_LABEL = FIELD.label
 if REQUESTED_LABEL and REQUESTED_LABEL != COST_LABEL:
     raise RuntimeError(
@@ -269,10 +246,7 @@ print(
 )
 
 # %% [markdown]
-# The line above names the strategy this sweep stresses - its source, allocator, concentration and
-# allocation-stage Sharpe at the case study's configured one-way charge. That charge is per leg,
-# so a buy-and-sell round trip pays it twice, and the grid below is what says whether the result
-# depends on it.
+# 上方一行列出了本次扫描要施压测试的策略：其来源、配置器、集中度，以及在案例研究所设单边成本下的配置阶段 Sharpe。该成本按单边计，因此买入再卖出的往返交易要支付两次；下方网格将显示结果是否取决于这一成本。
 
 # %%
 prices = load_backtest_prices_for(
@@ -287,33 +261,17 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Build the two cost surfaces
+# <a id="2-build-the-two-cost-surfaces"></a>
 #
-# The percentage grid splits each one-way charge equally between commission
-# and slippage. The per-share grid fixes commission at the declared
-# `PER_SHARE_COMMISSION` and varies a uniform half-spread. It omits a per-order commission floor and does
-# not estimate name-specific spreads, so it is an exploratory convention rather
-# than a second production-cost estimate.
+# ## 2. 构建两种成本曲面
 #
-# **What the grid spans, and where the declared estimate sits inside it.** The percentage
-# axis runs from 0 to 50 basis points round-trip. `config/setup.yaml` declares this strategy's
-# own cost at 13 basis points round-trip, from a 3 to 10 basis point per-leg range, so the
-# sweep reaches roughly four times the estimate rather than bracketing it narrowly. That is
-# deliberate: the question a cost sweep answers is not "does the result survive the number we
-# believe" but "how far past that number does it survive", and a grid that stops near the
-# estimate cannot answer the second.
+# 百分比网格将每项单边费用平均分配给佣金和滑点。每股成本网格将佣金固定为已声明的 `PER_SHARE_COMMISSION`，并改变统一的半价差。该网格没有计入逐笔订单佣金下限，也不估计个股价差，因此它是一种探索性口径，而非第二套生产成本估计。
 #
-# **The equal split between commission and slippage is an assumption, not a measurement.**
-# Nothing in this data separates the two, and the backtest charges their sum, so the split
-# changes no result here. It is stated because it would matter to a reader carrying these
-# numbers to a venue where commission is negotiable and spread is not.
+# **网格覆盖范围，以及声明的估计值在其中的位置。**百分比横轴范围为往返 0–50 个基点。`config/setup.yaml` 为该策略声明的自身成本为往返 13 个基点，基于每条交易腿 3–10 个基点的范围；因此，扫描上限约为该估计值的四倍，而非仅在估计值附近狭窄取值。这是有意这样设计的：成本扫描要回答的不是“结果能否承受我们认为的成本”，而是“成本超过该数值多少后结果才无法维持”；若网格止于估计值附近，就回答不了后一个问题。
 #
-# **Why a second surface at all.** A percentage charge scales with notional, so it taxes a
-# large position in a cheap name and a small one in an expensive name identically. A per-share
-# charge does not, and the two therefore disagree most exactly where this strategy trades: the
-# S&P 500 spans share prices wide enough that a half-spread of a fixed number of cents is a
-# very different cost at 20 dollars than at 500. The second surface is what makes that
-# disagreement visible rather than assumed away.
+# **佣金与滑点平均分配只是一个假设，而非测量结果。**这些数据无法区分二者，而回测收取的是二者之和，因此如何拆分不会改变此处的结果。之所以说明这一假设，是因为读者若将这些数值用于佣金可协商、价差却不可协商的交易场所，拆分就会产生影响。
+#
+# **为何还要构建第二种成本曲面。**百分比费用随名义金额变化，因此它对低价股的大仓位和高价股的小仓位收取相同费用。每股费用则不同，因此两种口径最容易在本策略的交易范围内出现分歧：标普 500 成分股的股价范围足够宽，同样固定若干美分的半价差，在 20 美元股价与 500 美元股价下代表的成本差异很大。第二种曲面能把这种差异呈现出来，而不是将其忽略。
 
 # %%
 base_specs = []
@@ -330,9 +288,7 @@ for combo in top_combos.iter_rows(named=True):
     base_specs.append((combo, prediction_hash, base_spec))
 
 # %% [markdown]
-# The eleven points below are one backtest each, at the same specification and prediction set,
-# differing only in the cost charged. Everything else is held so that the curve they trace is
-# attributable to cost and to nothing else.
+# 下方 11 个点各对应一次回测，规格和预测集相同，唯一变化是收取的成本。其他条件都保持不变，因此曲线只反映成本的影响。
 
 # %%
 plans = []
@@ -357,8 +313,7 @@ for combo, prediction_hash, base_spec in base_specs:
         )
 
 # %% [markdown]
-# The companion surface keeps the per-share commission fixed while varying a
-# flat dollar half-spread.
+# 配套曲线固定每股佣金，只改变固定美元金额的半价差。
 
 # %%
 for combo, prediction_hash, base_spec in base_specs:
@@ -382,8 +337,7 @@ for combo, prediction_hash, base_spec in base_specs:
         )
 
 # %% [markdown]
-# Planned hashes make the publication replay idempotent: completed points are
-# read from the registry and only missing points are computed.
+# 计划哈希使结果发布可幂等重放：已完成的点从注册表读取，只有缺失的点会重新计算。
 
 # %%
 with sqlite3.connect(REGISTRY_DB) as db:
@@ -393,8 +347,7 @@ cached = sum(plan["backtest_hash"] in existing_hashes for plan in plans)
 print(f"Planned {len(plans)} cost backtests; {cached} already complete")
 
 # %% [markdown]
-# A production run fails if any planned point fails. Cached hashes are reused;
-# the final publication replay should not mutate the registry.
+# 任何计划点失败都会使生产运行失败。缓存哈希会复用；最后一次结果发布重放不应修改注册表。
 
 # %%
 prediction_cache = {}
@@ -435,11 +388,11 @@ if failures:
 print(f"Cost surfaces complete in {(time.monotonic() - started):.1f}s")
 
 # %% [markdown]
-# ## 3. Compare the selected lineage
+# <a id="3-compare-the-selected-lineage"></a>
 #
-# The query is keyed by the hashes planned above. Rows from other labels,
-# prediction lineages, removed allocators, and earlier sweeps cannot enter the
-# charts or takeaways.
+# ## 3. 比较选中的谱系
+#
+# 查询使用上方计划中的哈希作为键。其他标签、预测谱系、已移除的配置器和早期扫描中的行都不能进入图表或要点汇总。
 
 # %%
 plan_meta = pl.DataFrame(
@@ -477,14 +430,9 @@ if cost_results.filter(pl.col("stage") != "cost_sensitivity").height:
 print(f"Loaded all {len(cost_results)} planned cost results")
 
 # %% [markdown]
-# **The shape of the decay is the finding, not any single point on it.** A curve that falls
-# smoothly across the grid says the result degrades with cost rather than depending on one cost
-# assumption being right; a curve with a cliff would say the opposite.
+# **衰减形状才是发现，曲线上的任何单点都不是。**曲线若随网格平滑下降，说明结果会随成本上升而变差，并非依赖某个特定成本假设才成立；若曲线出现断崖式下跌，则说明情况相反。
 #
-# The bands below are conditional diagnostics for the selected lineage's return path. They do not
-# include the uncertainty introduced by selecting that lineage from the preceding signal and
-# allocation sweeps, so neither their bounds nor their zero crossings support a claim about the
-# selection procedure. The printout reports the crossings only to describe this path's sensitivity.
+# 下方置信带是针对所选谱系收益路径的条件诊断，不包含此前信号和配置扫描中选择该谱系所引入的不确定性。因此，无论区间界限还是零交叉，都不能支持有关选择流程的结论。打印结果报告零交叉，仅用于描述这条路径的敏感性。
 
 # %%
 bps_results = cost_results.filter(pl.col("regime") == "bps").sort("cost_value")
@@ -492,7 +440,7 @@ per_share_results = cost_results.filter(pl.col("regime") == "per_share").sort("c
 
 
 def first_zero_cost(column: str) -> float | None:
-    """Lowest grid cost at which `column` reaches zero, or None if it never does."""
+    """网格中使 `column` 达到零的最低成本；若始终未达到，则返回 None。"""
     reached = bps_results.filter(pl.col(column) <= 0)
     return reached["cost_value"].min() if reached.height else None
 
@@ -568,28 +516,18 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Cost selection is validation-only.** The eligible lineage is carried forward on validation
-#    evidence, and the holdout is not consulted anywhere in this notebook.
+# ## 要点
 #
-# 2. **The configured charge is one point on a curve, not the answer.** The vertical marker shows
-#    where the case study's declared one-way cost falls; a one-way charge is paid on both legs, so
-#    the round trip is twice it. What matters is not the Sharpe at that point but how steeply the
-#    curve falls either side of it, because the declared value is itself an assumption.
+# 1. **成本选择只使用验证集。**依据验证集证据推进符合资格的谱系；本 notebook 不会查看留出集。
 #
-# 3. **The bootstrap band is conditional on the selected lineage.** It describes uncertainty in
-#    that return path at each cost, but it does not repeat the model and allocation selection.
-#    The curve is therefore a sensitivity diagnostic, not selection-adjusted evidence.
+# 2. **已配置的费用只是曲线上的一个点，并非答案。**垂直标记表示案例研究声明的单边成本；单边费用会在买卖两条交易腿上各支付一次，因此往返成本是它的两倍。重要的不是该点上的 Sharpe，而是曲线在其两侧下降得有多快，因为声明值本身也是一个假设。
 #
-# 4. **The per-share convention is exploratory here and is not a second opinion.** A flat dollar
-#    half-spread applied to split-adjusted historical prices conflates split adjustment with
-#    realized friction, so it indicates sensitivity to a different cost shape rather than
-#    measuring this universe's actual execution cost. Name-level execution data is what would.
+# 3. **bootstrap 置信带以选中的谱系为条件。**它描述每种成本下该收益路径的不确定性，但不会重新执行模型和配置选择。因此，这条曲线是敏感性诊断，而非经选择调整的证据。
 #
-# 5. **A curve that stays positive across the grid does not establish out-of-sample efficacy.**
-#    It establishes that this validation result is not an artifact of one cost assumption, which
-#    is a narrower and more defensible claim.
+# 4. **此处的每股成本口径只用于探索，并非第二套独立成本估计。**将固定美元金额的半价差应用于经拆股调整的历史价格，会把拆股调整与实际交易摩擦混为一谈；因此，它反映的是对另一种成本形态的敏感性，而非测量该股票池的实际执行成本。名称级执行数据才能做到后者。
 #
-# **Next:** [`18_holdout_predictions`](18_holdout_predictions.ipynb) tests risk overlays on the same
-# eligible validation lineage. See Chapter 19 for the risk-control framework.
+# 5. **曲线在整个网格上均为正，并不能证明样本外有效。**它说明该验证结果并非某一个成本假设造成的假象；这是一个范围更窄、也更稳妥的结论。
+#
+# **下一步：**[`18_holdout_predictions`](18_holdout_predictions.ipynb) 会在同一条符合资格的验证谱系上测试风险叠加规则。风险控制框架见第 19 章。

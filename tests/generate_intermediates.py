@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Generate pipeline intermediates for the test-data repo.
+"""为 test-data 仓库生成流水线中间产物。
 
-Runs all 9 case study pipelines through specified stages
-via Papermill with test overrides, capturing outputs to the specified directory.
+通过 Papermill 和测试专用 overrides 运行全部 9 个案例研究流水线，执行到指定阶段，并将输出保存到指定目录。
 
-The outputs are committed to ml4t/third-edition-test-data so that downstream
-chapters (Ch11+) can read pre-computed labels/features/predictions without
-re-running the full pipeline.
+输出会提交到 ml4t/third-edition-test-data，使后续章节（Ch11+）可以读取预先计算的标签、特征和预测，而无须重新运行完整流水线。
 
-Usage:
+用法：
     cd ~/ml4t/third_edition/code
     ML4T_DATA_PATH=~/ml4t/test-data/data \
     uv run python tests/generate_intermediates.py \
@@ -24,13 +21,9 @@ Usage:
         --output ~/ml4t/test-data/intermediates \
         --through-stage 12 --no-skip-dl
 
-Exit status is 0 only when every stage of every requested case study was
-generated. A stage that failed, and a pipeline stage (01-05) that
-``tests/overrides.yaml`` marks ``skip`` so that nothing downstream of it is
-regenerated, both exit 1: the fixture then holds whatever an earlier run wrote,
-which is a stale fixture that looks freshly built. ``--ignore-skips`` runs those
-stages anyway - the skips exist to keep the timed CI job inside its budget, and
-generation has no budget to protect.
+仅当每个请求案例研究的所有阶段都已生成时，退出状态才为 0。阶段失败会以状态 1 退出；流水线阶段（01-05）如果被
+``tests/overrides.yaml`` 标记为 ``skip``，导致其下游阶段都不再生成，也会以状态 1 退出：此时 fixture 保留的是之前运行写入的内容，
+属于看似刚生成、实际已经过期的 fixture。``--ignore-skips`` 会强制执行这些阶段——跳过设置是为了让计时 CI 任务不超出预算，而生成过程本身不受该预算限制。
 """
 
 import argparse
@@ -67,7 +60,7 @@ CASE_STUDIES = [
     "us_equities_panel",
 ]
 
-# Stage patterns to skip when --skip-dl is active (DL/latent/causal are heavy)
+# 启用 --skip-dl 时要跳过的阶段模式（DL/latent/causal 阶段耗时较长）
 DL_STAGE_PATTERNS = re.compile(
     r"\d{2}_("
     r"dl_|deep_learning|tabular_dl|latent_factors|pca|ipca|cae|sdf|sae|"
@@ -77,30 +70,25 @@ DL_STAGE_PATTERNS = re.compile(
 
 
 # ---------------------------------------------------------------------------
-# Config seeding — replicate conftest.py seeded_output_dir logic
+# 配置播种——复现 conftest.py 中 seeded_output_dir 的逻辑
 # ---------------------------------------------------------------------------
 
-# _patch_presets_for_testing (and the _TEST_PRESET_PATCHES it reads) is
-# imported from tests/preset_patches.py rather than duplicated here: two
-# copies of the same workload-reduction table drift the moment one gets a
-# fix the other doesn't (e.g. IPCA's factor_ridge/gamma_ridge
-# regularization), silently regenerating fixtures against the stale values.
+# 从 tests/preset_patches.py 导入 _patch_presets_for_testing（及其读取的 _TEST_PRESET_PATCHES），而不在此重复实现：
+# 同一份减负参数表若保留两份副本，一份修复而另一份未同步后就会产生偏差（例如 IPCA 的 factor_ridge/gamma_ridge 正则项），
+# 导致 fixture 悄悄按过期参数重新生成。
 
 
 def seed_configs(output_dir: Path, case_studies: Iterable[str] = CASE_STUDIES) -> None:
-    """Copy case study configs and global model presets into output_dir.
+    """将案例研究配置和全局模型预设复制到 output_dir。
 
-    Replicates the logic of conftest.py's seeded_output_dir fixture so that
-    notebooks executed via generate_intermediates.py find patched configs.
+    复现 conftest.py 中 seeded_output_dir fixture 的逻辑，使通过 generate_intermediates.py 执行的笔记本能找到已调整的配置。
 
-    Only ``case_studies`` are seeded. Seeding all nine regardless of what the run
-    was scoped to rewrote 51 tracked files under eight other case studies from a
-    single ``--case-studies cme_futures`` run, so an agent could not regenerate
-    its own fixture without touching committed state it does not own.
+    只对 ``case_studies`` 中本次请求的案例研究播种。过去无论本次运行限定了哪些案例，都会对全部九个案例执行播种；
+    一次 ``--case-studies cme_futures`` 运行就重写了其他八个案例下 51 个受 Git 跟踪的文件，导致 agent 无法在不修改自己无权处理的已提交状态下重生成 fixture。
     """
     cs_root = REPO_ROOT / "case_studies"
 
-    # Copy per-case-study config files (setup.yaml, training menus, backtest presets, etc.)
+    # 复制每个案例研究的配置文件（setup.yaml、训练菜单、回测预设等）
     for cs_id in case_studies:
         src_config_dir = cs_root / cs_id / "config"
         if not src_config_dir.exists():
@@ -111,21 +99,15 @@ def seed_configs(output_dir: Path, case_studies: Iterable[str] = CASE_STUDIES) -
         shutil.copytree(src_config_dir, dst_config_dir)
         _trim_label_configs(dst_config_dir)
 
-    # Copy global model presets so load_configs() can find them.
-    # load_configs() resolves presets at {case_dir.parent}/config/{model_type}/*.yaml
+    # 复制全局模型预设，使 load_configs() 能找到它们。
+    # load_configs() 会在 {case_dir.parent}/config/{model_type}/*.yaml 下解析预设。
     #
-    # Refreshed on every run, like the per-case-study configs above. Guarding this on
-    # `not dst.exists()` meant the copy ran once, on a tree that had no config/ yet, and
-    # never again - so a preset added or edited after the first generation never reached
-    # the fixture. sp500_options/06_linear failed the 2026-09-06 regeneration on
-    # `Preset not found: lasso_f0.5.yaml`, which has been in case_studies/config/lasso/
-    # since the initial release: the fixture held only the five `lasso_a*` presets that
-    # existed when its config/ was first written.
+    # 与上方案例配置一样，每次运行都会刷新。如果添加 `not dst.exists()` 判断，复制只会在第一次、目标目录尚无 config/ 时执行；
+    # 之后新增或修改的预设都无法进入 fixture。sp500_options/06_linear 在 2026-09-06 的重新生成中因
+    # `Preset not found: lasso_f0.5.yaml` 失败；该预设自首次发布起就位于 case_studies/config/lasso/，但 fixture 中只有首次写入 config/ 时存在的五个 `lasso_a*` 预设。
     #
-    # Refreshing is not the ownership problem the per-case-study loop guards against.
-    # These presets are shared by all nine case studies rather than owned by the one the
-    # run was scoped to, so bringing them into line with source is what a scoped run
-    # should do, not a rewrite of state it does not own.
+    # 刷新这些内容并不涉及 per-case-study 循环要防止的所有权问题。这些预设由全部九个案例共享，并不归本次限定的某一个案例所有；
+    # 因此，限定范围的运行应当使它们与来源保持一致，而不是重写自己不拥有的状态。
     global_config_src = cs_root / "config"
     global_config_dst = output_dir / "config"
     if global_config_src.exists():
@@ -142,10 +124,10 @@ def seed_configs(output_dir: Path, case_studies: Iterable[str] = CASE_STUDIES) -
 
 
 def discover_stages(cs_dir: Path, through_stage: int, skip_dl: bool) -> list[Path]:
-    """Auto-discover pipeline stages in a case study directory.
+    """自动发现案例研究目录中的流水线阶段。
 
-    Returns sorted list of .py notebook paths up through the specified stage number.
-    Skips DL/latent/causal stages when skip_dl is True.
+    返回按顺序排列、编号不超过指定阶段的 .py 笔记本路径。
+    skip_dl 为 True 时跳过 DL/latent/causal 阶段。
     """
     stages = []
     for notebook in sorted(cs_dir.glob("[0-9][0-9]_*.py")):
@@ -164,43 +146,36 @@ def discover_stages(cs_dir: Path, through_stage: int, skip_dl: bool) -> list[Pat
     return stages
 
 
-# The pipeline stages: the ones that build the artifacts a training run pins by
-# sha256. Everything after them registers runs fitted on those artifacts. The boundary
-# is read from the stem rather than from the stage number because it is not the same
-# number in every case study - `us_firm_characteristics` has no model-based stage and
-# starts registering at `05_linear`, where the other eight start at `06_linear`.
+# 这些流水线阶段会生成训练运行按 sha256 固定的产物；之后的阶段才会注册基于这些产物训练的运行。
+# 通过文件名主体判断边界，而不是按阶段编号，因为各案例研究的编号不同：`us_firm_characteristics` 没有 model-based 阶段，
+# 从 `05_linear` 开始注册运行，其他八个案例则从 `06_linear` 开始。
 PIPELINE_STAGE_STEMS = re.compile(
     r"\d{2}_(feasibility_analysis|labels|financial_features|model_based_features|evaluation)$"
 )
 
 
 def registers_training_runs(notebook: Path) -> bool:
-    """Whether this stage registers training runs, rather than building their inputs."""
+    """判断该阶段是注册训练运行，还是生成其输入产物。"""
     return PIPELINE_STAGE_STEMS.match(notebook.stem) is None
 
 
-# Outcomes a stage can end a generation run with. `incomplete` is the one this
-# script used to have no name for: the stage did not run and nothing downstream
-# of it could, so the fixture on disk is whatever a previous run left there.
-# Counting that as a skip is how a default regeneration reported success while
-# producing nothing for cme_futures stages 04-08.
+# 阶段执行可能出现的结果。以前本脚本没有 `incomplete` 这个结果：阶段未运行，后续阶段也无法运行，因此磁盘上的 fixture 仍是上次运行留下的内容。
+# 将这种情况算作 skip，导致默认重新生成在 cme_futures 的 04-08 阶段都没有产出时仍报告成功。
 OK = "ok"
 FAILED = "failed"
 SKIPPED = "skipped"
 INCOMPLETE = "incomplete"
 NOT_RUN = "not_run"
 
-# A generation run has not produced the fixture it claims unless every stage
-# either ran or was skipped for a reason that leaves nothing downstream unbuilt.
+# 除非每个阶段都已运行，或因合理原因跳过且不会导致下游阶段未构建，否则生成运行并未产出其声称生成的 fixture。
 EARNS_NONZERO_EXIT = (FAILED, INCOMPLETE)
 
 
 def resolve_case_studies(requested: Iterable[str]) -> list[str]:
-    """Return the requested case studies, rejecting any name that is not one.
+    """返回请求的案例研究列表，并拒绝任何无效名称。
 
-    A name that matches nothing used to be skipped without entering ``results``,
-    so the failure count stayed zero and the run exited 0 - a typo produced a
-    green run that generated nothing.
+    过去，不匹配任何案例的名称会被跳过且不会记录到 ``results``，因此失败计数仍为零，程序以 0 退出；
+    一个拼写错误就会让运行显示为通过，却没有生成任何内容。
     """
     requested = list(requested)
     unknown = [name for name in requested if name not in CASE_STUDIES]
@@ -213,7 +188,7 @@ def resolve_case_studies(requested: Iterable[str]) -> list[str]:
 
 
 def exit_code(results: dict[str, str]) -> int:
-    """0 only when every stage of every requested case study is accounted for."""
+    """仅当每个请求案例的每个阶段都有明确结果时返回 0。"""
     return 1 if any(v in EARNS_NONZERO_EXIT for v in results.values()) else 0
 
 
@@ -268,12 +243,11 @@ def main():
     output_dir = args.output.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Seed configs (setup.yaml, label configs, model presets) into output dir
-    # so notebooks find patched configs when ML4T_OUTPUT_DIR is set. Scoped to the
-    # requested case studies: see seed_configs.
+# 将配置（setup.yaml、标签配置、模型预设）写入输出目录，使 ML4T_OUTPUT_DIR 设置后笔记本能找到已调整的配置。
+# 范围限定为本次请求的案例研究，见 seed_configs。
     seed_configs(output_dir, case_studies)
 
-    # Set ML4T_OUTPUT_DIR so all pipeline writes go to our output directory
+# 设置 ML4T_OUTPUT_DIR，使流水线的所有写入都进入输出目录
     os.environ["ML4T_OUTPUT_DIR"] = str(output_dir)
     os.environ["MPLBACKEND"] = "Agg"
     os.environ["PLOTLY_RENDERER"] = "json"
@@ -281,8 +255,7 @@ def main():
     results = {}
     total_start = time.time()
 
-    # Which populations the fixture already carried, so the summary can name the ones
-    # this run added rather than every one it finds.
+# 记录 fixture 已包含的样本总体，使摘要能列出本次新增的总体，而不是所有已有总体。
     populations_before = {
         cs: {
             population["population_hash"]
@@ -294,9 +267,7 @@ def main():
     for cs in case_studies:
         cs_dir = REPO_ROOT / "case_studies" / cs
         if not cs_dir.exists():
-            # resolve_case_studies has already accepted the name, so the directory
-            # is missing rather than mistyped: nothing gets generated for it and
-            # the run has not done what it was asked to.
+# resolve_case_studies 已确认名称有效，因此这里是目录缺失而非名称拼错：该案例不会生成任何内容，运行也就没有完成请求的任务。
             print(f"\nINCOMPLETE {cs}: directory not found")
             results[cs] = INCOMPLETE
             continue
@@ -321,13 +292,9 @@ def main():
                 results[f"{cs}::{stage}"] = NOT_RUN
                 continue
 
-            # The last moment at which the fixture's own artifacts are final and nothing
-            # has been registered against them yet. Stages 01-05 have just rewritten
-            # `features/` and `labels/`, so any training run in the registry pinning an
-            # older vintage describes a population this fixture no longer holds - and the
-            # vintage guard refuses to let the stage about to run join it, which is what
-            # stopped `06_linear` for sp500_options and us_equities_panel on 2026-09-07
-            # (ml4t/agent-workspace#1082).
+# 这是 fixture 自身产物确定无误、尚未向其注册任何内容的最后时点。阶段 01-05 刚刚重写了 `features/` 和 `labels/`，
+# 因此 registry 中固定到旧版本的训练运行描述的是 fixture 已不再包含的样本总体；vintage guard 会拒绝即将运行的阶段加入该总体。
+# 2026-09-07，正是这一检查阻止了 sp500_options 和 us_equities_panel 的 `06_linear` 阶段（ml4t/agent-workspace#1082）。
             if not pruned and registers_training_runs(notebook):
                 pruned = True
                 summary = prune_stale_training_runs(output_dir / cs)
@@ -349,18 +316,13 @@ def main():
             rel_path = notebook.relative_to(REPO_ROOT).with_suffix("")
             overrides = get_overrides(str(rel_path))
 
-            # Skip if overrides say so, unless the operator asked for the whole
-            # pipeline. overrides.yaml's `skip` is read by the timed CI job and by
-            # this generator, and the two want different answers from it: the job
-            # is protecting a time budget, and generation is producing the artifact
-            # that job consumes.
+# 除非操作员要求运行完整流水线，否则按 overrides 决定是否跳过。计时 CI 任务和本生成器都会读取 overrides.yaml 中的 `skip`，
+# 但两者对它的处理不同：CI 任务要守住时间预算，生成器则负责产出该任务要使用的文件。
             if overrides.get("skip") and not args.ignore_skips:
                 reason = overrides.get("skip_reason", "marked skip")
                 stage_num = int(stage[:2])
-                # A pipeline stage (01-05) that does not run leaves every later
-                # stage of this case study unbuilt, so the fixture keeps whatever
-                # the previous run wrote. That is an incomplete generation, not a
-                # skipped one, and the exit code has to say so.
+# 若流水线阶段（01-05）未运行，该案例后续所有阶段都会缺失，fixture 只能保留上次运行的内容。这属于生成不完整，而非正常跳过，
+# 退出码必须体现这一点。
                 if stage_num <= 5:
                     print(f"  {stage}: INCOMPLETE, skipped by overrides ({reason})")
                     print("    Nothing downstream of it is regenerated; the fixture keeps")
@@ -375,11 +337,9 @@ def main():
 
             timeout = overrides.get("timeout", 300)
 
-            # Every invocation the entry declares, not the first. A notebook CI runs once
-            # per label has to be generated once per label too, or the fixture carries rows
-            # for one label while the job consuming it exercises five - and the four that
-            # find nothing fail on the fixture rather than on the notebook. Each is its own
-            # line in the summary, so a generation that produced four of five says which.
+# 对入口声明的每个调用都生成，而不只生成第一个。若 CI 对每个标签分别运行一次笔记本，fixture 也必须为每个标签生成数据；
+# 否则 fixture 只包含一个标签的行，而消费它的任务会检查五个标签，另外四个因数据缺失而失败，问题出在 fixture 而不是笔记本。
+# 每个调用都会单独列在摘要中，因此五项只生成四项时可以指出缺少哪一项。
             for run in invocations_for(overrides, key=str(rel_path)):
                 named = stage if run.id is None else f"{stage}[{run.id}]"
                 print(f"  {named}: running...", end="", flush=True)
@@ -406,15 +366,10 @@ def main():
 
     total_elapsed = time.time() - total_start
 
-    # A population whose members carry no backtest is what `14_backtest` reads as an
-    # empty ranking, and before public #849 what it read as `ZeroDivisionError`. The
-    # model stages declare the population and the backtest stages are numbers 14 and up,
-    # so `--through-stage 8` cannot avoid leaving one; what it can do is say so, rather
-    # than let the next CI run be the thing that reports it fifteen minutes after the
-    # fixture was committed (ml4t/agent-workspace#1086).
-    # Only the ones this run added. Eight of the nine committed fixtures already ship a
-    # population in that state, so listing all of them on every run would be noise; a
-    # run creating one is the event that landed test-data 4db8572f.
+# 如果样本总体成员没有回测，`14_backtest` 会读到空排名；公开 #849 之前则会抛出 `ZeroDivisionError`。模型阶段会声明总体，回测阶段从 14 开始，
+# 因此 `--through-stage 8` 无法避免生成这种状态；生成器至少可以如实报告，而不是等 fixture 提交 15 分钟后由下一次 CI 运行发现
+# （ml4t/agent-workspace#1086）。
+# 只报告本次新增的总体。已提交的九个 fixture 中有八个本来就包含这种总体；每次运行都列出全部旧总体只会增加噪声。test-data 的 4db8572f 提交正是由本次创建新总体触发。
     unbacked = {}
     for cs in case_studies:
         added = [
@@ -439,7 +394,7 @@ def main():
                     f"({population['members']} member(s), 0 backtested)"
                 )
 
-    # Summary
+# 摘要
     print(f"\n{'=' * 60}")
     print(f"Summary ({total_elapsed:.0f}s total)")
     print(f"{'=' * 60}")
@@ -459,12 +414,9 @@ def main():
                 if v == state:
                     print(f"  - {k}")
 
-    # Show output size, and what this run did to it. The fixture is git-stored and
-    # unreduced production data reaches it silently: regenerating cme_futures stage 03
-    # replaced an 86,110-row, 8-product, 19.5 MB features artifact with a 310,947-row,
-    # 30-product, 75.9 MB one whose content digest equalled production's exactly, and
-    # nothing in the run said so. Whether that growth is wanted is a decision; it can
-    # only be made if the run reports it.
+# 显示输出大小及本次运行造成的变化。fixture 存在 Git 中，未精简的生产数据可能悄悄进入其中：重新生成 cme_futures 的阶段 03 时，
+# 一个 86,110 行、8 个产品、19.5 MB 的特征产物被替换为 310,947 行、30 个产品、75.9 MB 的文件，且内容摘要与生产文件完全相同，
+# 运行过程却没有任何提示。是否接受这种增长是一个需要作出的决定；只有运行报告了变化，才能作出判断。
     metadata_path = output_dir / "_metadata.json"
     previous = {}
     if metadata_path.is_file():
@@ -491,7 +443,7 @@ def main():
             factor = f", {size / before:.1f}x" if before else ""
             print(f"  {cs}: {before:.1f} -> {size:.1f} MB ({change:+.1f} MB{factor})")
 
-    # Write metadata for staleness tracking
+# 写入用于过期状态跟踪的元数据
     metadata = {
         "generated_at": datetime.now(UTC).isoformat(),
         "through_stage": args.through_stage,
@@ -509,11 +461,8 @@ def main():
         json.dump(metadata, f, indent=2)
     print(f"Metadata: {metadata_path}")
 
-    # A failed or skipped stage leaves whatever the previous run wrote in place, so
-    # exiting 0 reports success while the fixture set still holds the stale
-    # artifact. That is how the sp500_options temporal artifact shipped without a
-    # `fold` column: the stage timed out, the wrapper ran under `set -e` and saw
-    # nothing.
+# 阶段失败或跳过时会保留上次运行的文件；若此时退出码为 0，就会在 fixture 仍包含过期产物的情况下报告成功。
+# sp500_options 的时间特征产物因此缺少 `fold` 列：阶段超时后，外层脚本在 `set -e` 模式下执行，却没有发现失败。
     return exit_code(results)
 
 

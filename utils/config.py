@@ -1,13 +1,13 @@
-"""Centralized configuration using python-dotenv.
+"""基于 python-dotenv 的集中配置入口。
 
-This module loads all configuration from the .env file in the repository root.
-It provides explicit, fail-fast configuration with clear error messages.
+本模块从仓库根目录的 .env 文件加载全部配置。
+配置显式声明，发现错误即停止，并提供清晰的错误信息。
 
-Configuration priority:
-1. .env file (ONLY source - no fallbacks)
-2. Validation ensures paths exist or provides clear instructions
+配置优先级：
+1. .env 文件，唯一配置源，不回退
+2. 校验确保路径存在，或给出明确处理说明
 
-Usage:
+用法：
     from utils import ML4T_PATH, ML4T_DATA_PATH, REPO_ROOT
 """
 
@@ -17,11 +17,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Find repository root (where .env lives)
+# 定位仓库根目录（.env 所在位置）
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 ENV_FILE = REPO_ROOT / ".env"
 
-# Auto-create .env from .env.example if missing (CI, first-time setup)
+# 如果缺少 .env，则从 .env.example 自动创建（CI、首次安装）
 if not ENV_FILE.exists():
     example = REPO_ROOT / ".env.example"
     if example.exists():
@@ -41,15 +41,15 @@ if not ENV_FILE.exists():
             f"  #   ML4T_DATA_PATH=/path/to/data\n"
         )
 
-# Load environment variables from .env
-# override=False means environment variables take precedence over .env file
+# 从 .env 加载环境变量。
+# override=False 表示真实环境变量优先于 .env 文件。
 load_dotenv(ENV_FILE, override=False)
 
 # ============================================================================
-# Required Paths
+# 必需路径
 # ============================================================================
 
-# Priority: 1. Environment variable, 2. .env file, 3. Default
+# 优先级：1. 环境变量，2. .env 文件，3. 默认值
 ML4T_PATH = Path(os.getenv("ML4T_PATH", str(REPO_ROOT))).expanduser().resolve()
 data_path = os.getenv("ML4T_DATA_PATH")
 if data_path is None:
@@ -57,8 +57,8 @@ if data_path is None:
 else:
     ML4T_DATA_PATH = Path(data_path).expanduser().resolve()
 
-# Case studies directory - centralized artifact store for all strategies
-# Default: case_studies/ in repo root (git-tracked configs, gitignored binaries)
+# 案例研究目录：所有策略共用的集中产物存储。
+# 默认：仓库根目录下的 case_studies/，配置由 Git 跟踪，二进制产物由 Git 忽略。
 case_studies_path = os.getenv("CASE_STUDIES_DIR")
 if case_studies_path is None:
     CASE_STUDIES_DIR = REPO_ROOT / "case_studies"
@@ -66,17 +66,17 @@ else:
     CASE_STUDIES_DIR = Path(case_studies_path).expanduser().resolve()
 
 # ============================================================================
-# Validation
+# 校验
 # ============================================================================
 
-# Validate ML4T_PATH exists
+# 校验 ML4T_PATH 存在
 if not ML4T_PATH.exists():
     raise FileNotFoundError(
         f"ML4T_PATH does not exist: {ML4T_PATH}\n\n"
         f"Update ML4T_PATH in .env to point to the repository root."
     )
 
-# Validate ML4T_DATA_PATH exists
+# 校验 ML4T_DATA_PATH 存在
 if not ML4T_DATA_PATH.exists():
     raise FileNotFoundError(
         f"Data directory not found: {ML4T_DATA_PATH}\n\n"
@@ -87,23 +87,21 @@ if not ML4T_DATA_PATH.exists():
     )
 
 # ============================================================================
-# CUDA Library Path (local uv environments)
+# CUDA 库路径（本地 uv 环境）
 # ============================================================================
 
-# PyTorch bundles its own CUDA libraries which may be newer than system ones.
-# Without this, torch imports fail with "undefined symbol" errors on systems
-# where the system libcudart.so is older than what torch expects.
-# Docker images don't need this (CUDA is installed system-wide).
+# PyTorch 自带 CUDA 库，版本可能比系统库更新。
+# 若系统 libcudart.so 早于 torch 预期版本，不作此处理就会在导入 torch 时出现 "undefined symbol" 错误。
+# Docker 镜像不需要这一步，因为 CUDA 已安装在系统范围内。
 #
-# Located through the import system rather than by importing torch. `import utils`
-# runs this module, so every script and notebook in the repository paid 502 MB of
-# resident memory for a path string - a third of what the AlgoSeek conversion peaks
-# at inside a reader's container (#558). find_spec resolves the same directories
-# without executing the package, and the string built below is byte-identical.
+# 通过导入系统定位，而不实际导入 torch。`import utils` 会运行本模块，
+# 因此仓库中每个脚本和 Notebook 过去都为一个路径字符串付出了 502 MB 常驻内存，
+# 相当于读者容器中 AlgoSeek 转换峰值内存的三分之一（#558）。
+# find_spec 不执行包即可解析相同目录，下方构建出的字符串逐字节一致。
 if not os.environ.get("LD_LIBRARY_PATH", "").startswith("/usr/local/cuda"):
     try:
         _torch_spec = importlib.util.find_spec("torch")
-    except (ImportError, ValueError):  # absent, or imported without a spec
+    except (ImportError, ValueError):  # 包不存在，或导入时没有 spec
         _torch_spec = None
     if _torch_spec is not None and _torch_spec.origin:
         _torch_root = Path(_torch_spec.origin).parent
@@ -119,10 +117,10 @@ if not os.environ.get("LD_LIBRARY_PATH", "").startswith("/usr/local/cuda"):
     del _torch_spec
 
 # ============================================================================
-# API Keys (optional - only needed for data downloads)
+# API 密钥（可选，仅下载数据时需要）
 # ============================================================================
 
-# These are optional and only needed if you're downloading data
+# 这些密钥都是可选项，只在下载数据时需要。
 DATABENTO_API_KEY = os.getenv("DATABENTO_API_KEY", "")
 OANDA_API_KEY = os.getenv("OANDA_API_KEY", "")
 ALPACA_API_KEY = os.getenv("ALPACA_API_KEY", "")

@@ -1,17 +1,11 @@
-"""Every model-analysis figure publishes alt text, and that text is computed.
+"""每张模型分析图都必须提供替代文本，且替代文本应根据数据计算生成。
 
-`case_studies/utils/model_viz.py` renders the model-analysis figures for seven case
-studies. It called ``fig.show()`` for every one of them, which emits an ``<img>`` with
-no alternative text, so all seven notebooks published figures a screen reader cannot
-describe (ml4t/agent-workspace#899).
+`case_studies/utils/model_viz.py` 会为七个案例研究渲染模型分析图。此前每张图都调用 ``fig.show()``，从而生成不带替代文本的 ``<img>``；因此，这七个笔记本发布的图表都无法由屏幕阅读器描述（ml4t/agent-workspace#899）。
 
-These tests assert two separate things, and the second is the one that matters:
+本测试分别断言两件事，其中第二项尤为重要：
 
-1. Every helper publishes alt text at all.
-2. The alt text is **derived from the data just plotted**, not a fixed sentence. Each
-   test changes the input and requires the alt text to change with it. A canned string
-   would pass (1) and fail (2), which is the failure mode worth protecting against -
-   a wrong figure description is a worse defect than a missing one.
+1. 每个辅助函数都提供替代文本。
+2. 替代文本必须**根据刚刚绘制的数据生成**，而非使用固定句子。每项测试都会改变输入，并要求替代文本随之改变。固定字符串虽然能通过第 1 项，却会在第 2 项失败；这正是本测试要防范的情况——错误的图表描述比缺少描述更严重。
 """
 
 from __future__ import annotations
@@ -25,7 +19,7 @@ from case_studies.utils import model_viz
 
 @pytest.fixture
 def captured(monkeypatch) -> list[str]:
-    """Record the alt text of every figure a helper publishes, and close the figure."""
+    """记录辅助函数发布的每张图的替代文本，并关闭图形对象。"""
     import matplotlib.pyplot as plt
 
     alts: list[str] = []
@@ -55,7 +49,7 @@ def test_fold_heatmap_publishes_alt_carrying_the_plotted_range(captured):
     alt = captured[0]
     assert "Heatmap" in alt
     assert "2 models" in alt and "2 validation folds" in alt
-    # The extremes of the matrix actually drawn.
+    # 实际绘制矩阵中的极值。
     assert "+0.010" in alt and "+0.040" in alt
 
 
@@ -86,7 +80,7 @@ def test_correlation_matrix_alt_reports_the_off_diagonal(captured):
     assert "3 models" in alt
     assert "3 distinct off-diagonal" in alt
     assert "0.10 to 0.80" in alt
-    assert "0.44" in alt  # mean of 0.42, 0.10, 0.80
+    assert "0.44" in alt  # 0.42、0.10、0.80 的均值
 
 
 def test_bucket_monotonicity_alt_names_the_unconditional_mean(captured):
@@ -123,7 +117,7 @@ def test_hac_leaderboard_alt_counts_intervals_excluding_zero(captured):
 
     alt = captured[0]
     assert "3 model configurations" in alt
-    # Only the first interval (0.03, 0.07) excludes zero.
+    # 仅第一个区间（0.03, 0.07）不包含零。
     assert "1 of the 3 intervals drawn exclude zero" in alt
     assert "-0.0100 to +0.0500" in alt
 
@@ -143,7 +137,7 @@ def test_label_horizon_forest_alt_counts_missing_pairs(captured):
     )
 
     alt = captured[0]
-    # Three families x one label = three tiles, but only two have a run.
+    # 三个模型族 × 一个标签 = 三块，但其中只有两块有运行结果。
     assert "2 of the 3 family-label pairs have a run" in alt
     assert "1 of the drawn intervals exclude zero" in alt
 
@@ -251,21 +245,19 @@ def test_feature_importance_alt_counts_rows_shown_not_rows_available(captured):
     model_viz.plot_feature_importance_heatmap(importance, top_n=5)
 
     alt = captured[0]
-    # 20 features exist; the figure draws the top 5, and the alt must say 5.
+    # 总共有 20 个特征；图中绘制前 5 个，替代文本必须说明这一点。
     assert "5 features" in alt
     assert "3 folds" in alt
     assert "0.75 to 0.95" in alt
 
 
 # ---------------------------------------------------------------------------
-# Regressions from the first version of the alt-text change. Each of these three
-# was a defect the computed description introduced: a count that did not match
-# what was drawn, or a reduction over an array the drawing code never reaches.
+# 替代文本改动首版引入的回归问题。以下三项均涉及计算生成的描述：计数与实际绘制内容不一致，或对绘图代码从未访问的数组求汇总。
 # ---------------------------------------------------------------------------
 
 
 def test_rolling_daily_ic_returns_when_every_day_is_undefined(captured):
-    """`defined_ic` can empty a frame that passed the height guard above it."""
+    """`defined_ic` 可能会清空通过上方高度检查的数据帧。"""
     n = 12
     daily = pl.DataFrame(
         {
@@ -279,15 +271,14 @@ def test_rolling_daily_ic_returns_when_every_day_is_undefined(captured):
         schema_overrides={"ic": pl.Float64},
     )
 
-    # Reducing over the empty date array raises; the pre-alt-text version rendered
-    # an empty figure, so raising here would be a regression in the notebook cell.
+    # 对空日期数组求汇总会引发异常；增加替代文本之前的版本会渲染空图，因此这里抛异常会使笔记本单元格出现回归。
     model_viz.plot_rolling_daily_ic(daily, window=5)
 
     assert captured == []
 
 
 def test_hac_leaderboard_does_not_count_an_interval_it_did_not_draw(captured):
-    """A row with a valid CI and no point estimate is skipped by the drawing loop."""
+    """绘图循环会跳过具有有效置信区间但缺少点估计值的行。"""
     metrics = pl.DataFrame(
         {
             "family": ["gbm", "linear"],
@@ -300,12 +291,12 @@ def test_hac_leaderboard_does_not_count_an_interval_it_did_not_draw(captured):
     )
     model_viz.plot_hac_ci_leaderboard(metrics)
 
-    # Both rows have finite intervals, but only the first is drawn.
+    # 两行都有有限区间，但只绘制第一行。
     assert "1 of the 1 intervals drawn exclude zero" in captured[0]
 
 
 def test_learning_curves_counts_only_configs_in_the_plotted_families(captured):
-    """`cp_data` may carry families the caller did not ask to plot."""
+    """`cp_data` 可能包含调用方未要求绘制的模型族。"""
     cp = pl.DataFrame(
         {
             "family": ["gbm", "gbm", "linear", "linear"],
@@ -317,14 +308,14 @@ def test_learning_curves_counts_only_configs_in_the_plotted_families(captured):
     model_viz.plot_learning_curves(cp, ["gbm"])
 
     alt = captured[0]
-    # One panel, one config drawn - `linear` is in the frame and not on the chart.
+    # 仅绘制一个面板和一个配置；数据帧中有 `linear`，但图表中没有。
     assert "1 configurations" in alt
     assert "+0.010 to +0.020" in alt
     assert "0.400" not in alt
 
 
 def test_no_helper_still_calls_fig_show():
-    """The defect was `fig.show()`; a new helper must not reintroduce it."""
+    """原缺陷来自 `fig.show()`；新增辅助函数不得再次引入该问题。"""
     from pathlib import Path
 
     source = Path(model_viz.__file__).read_text()

@@ -14,39 +14,36 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Feasibility Analysis
+# <a id="cme-futures-feasibility-analysis"></a>
 #
-# Before building a trading strategy it is worth asking whether the data can support one at
-# all. This notebook does that and nothing else: it fits no model and makes no forecast.
+# # CME 期货：可行性分析
 #
-# The strategy being checked is described in `config/setup.yaml`. It trades futures contracts
-# on the Chicago Mercantile Exchange, ranks them once a week, buys the ones that rank highest
-# and sells the ones that rank lowest. That file says which products it trades, how often it
-# changes positions, what it assumes trading costs, and how the history is divided between
-# fitting a model and testing it. This notebook checks each of those assumptions against the
-# data and reports what it finds.
+# 在构建交易策略之前，值得先问问数据是否足以支撑策略。本笔记本只做这一件事：不拟合模型，也不作预测。
 #
-# ## Learning objectives
+# 待检验的策略见 `config/setup.yaml`。它交易芝加哥商品交易所的期货合约，每周对合约排序，买入排名最高的合约，卖出排名最低的合约。
+# 该文件声明交易哪些产品、多久调整一次仓位、假定的交易成本，以及历史数据如何划分为模型拟合期和测试期。本笔记本逐项对照数据检查这些假设，
+# 并报告检查结果。
 #
-# By the end of this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Count how many contracts are quoted on each date the strategy rebalances, and compare that
-#   count against the number of positions it has to fill on each side
-# - Estimate what crossing the bid-ask spread costs, using each contract's own minimum price
-#   increment as the exchange publishes it rather than a figure inferred from prices
-# - Read off one chart what fraction of price moves are larger than the cost of trading them
-# - Measure how long a signal stays informative, and use that to judge whether a weekly
-#   rebalance is frequent enough to act on it
-# - Check that a walk-forward split of the history fits the sample available and leaves the
-#   test period unread
+# ## 学习目标
 #
-# ## Book reference
+# 完成本笔记本后，你将能够：
 #
-# Chapter 6, Sections 6.2-6.6. This notebook reads CME settlement prices, `config/setup.yaml`
-# and the exchange's contract specifications. It writes nothing.
+# - 统计策略每个调仓日有多少合约报价，并将其与多空两侧需要配置的仓位数比较
+# - 使用交易所公布的各合约最小价格变动单位，估算跨越买卖价差的成本，而不是从价格数据反推变动单位
+# - 从一张图中读出大于交易成本的价格变动所占比例
+# - 衡量信号能持续提供信息的时间，并据此判断周度调仓是否足够频繁
+# - 检查走步划分是否适合现有样本，并确保测试期未被读取
+#
+# <a id="book-reference"></a>
+#
+# ## 教材对应内容
+#
+# 第 6 章第 6.2–6.6 节。本笔记本读取 CME 结算价格、`config/setup.yaml` 和交易所合约规格，不写入任何内容。
 
 # %%
-"""CME Futures Case Study - Feasibility Analysis."""
+"""CME 期货案例研究——可行性分析。"""
 
 import re
 from datetime import date
@@ -74,31 +71,26 @@ START_DATE = "2011-01-01"
 END_DATE = "2025-12-31"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything the strategy assumes is declared in `config/setup.yaml`, and this notebook reads
-# those values rather than repeating them, so the two can never disagree. Four groups of
-# settings matter here, and each one decides something the sections below test.
+# ## 配置
 #
-# **How the history is divided.** The sample runs from 2011 to the end of 2025. The last two
-# years are the *holdout*: a stretch of history that is not looked at while the strategy is
-# being designed, so that when it is finally evaluated there, the result is not a rehearsal of
-# choices already tuned on the same data. Everything computed in this notebook uses the
-# earlier part, called the development period. `holdout_start` is where the line falls.
+# 策略的所有假设都在 `config/setup.yaml` 中声明。本笔记本直接读取这些值，而不另行重复填写，因此两者不会出现不一致。这里有四组关键设置，
+# 下方各节分别检验其中一项。
 #
-# **What the strategy trades.** `setup.yaml` names 30 CME products, grouped into seven
-# sectors. The strategy holds a long side and a short side, and the largest portfolio it will
-# consider holds 10 products per side, so at least 20 products have to be quoted on any date it
-# rebalances. That number is the floor Section B.2 tests breadth against; it comes from the
-# grid of portfolio sizes the strategy will later search over, not from a separate assumption.
+# **历史数据如何划分。** 样本从 2011 年开始，到 2025 年末结束。最后两年作为*留出集*：设计策略时不查看这段历史，
+# 这样最终在留出集上评估时，结果就不是对已在同一数据上调优过的选择再做一次演练。本笔记本中的所有计算都使用更早的数据，称为开发期。
+# `holdout_start` 标明两者的分界点。
 #
-# **What a trade is assumed to cost.** Crossing the bid-ask spread is charged as a number of
-# minimum price increments: one for most products, two for the ones `setup.yaml` lists as less
-# liquid. Section B.3 turns that into a cost that is comparable across products.
+# **策略交易什么。** `setup.yaml` 列出 30 种 CME 产品，分属七个板块。策略同时持有多头和空头；它考虑的最大组合规模是每侧 10 种产品，
+# 因此每个调仓日都至少要有 20 种产品报价。第 B.2 节会据此检验资产池广度；这个门槛来自策略后续要搜索的组合规模网格，
+# 并非另加的假设。
 #
-# **What is being predicted.** The strategy forecasts returns 5 sessions ahead, and a second
-# variant looks 21 sessions ahead. The 5-session horizon is the primary one, and it sets both
-# the rebalancing frequency and the gap that has to separate training from validation data.
+# **交易成本如何假定。** 跨越买卖价差的成本按最小价格变动单位数计算：大多数产品为 1 个，`setup.yaml` 中列为流动性较差的产品为 2 个。
+# 第 B.3 节会将其换算为可跨产品比较的成本。
+#
+# **预测什么。** 策略预测未来 5 个交易时段的收益，另有一个变体预测未来 21 个交易时段的收益。主要预测期限为 5 个交易时段，
+# 它同时决定调仓频率，以及训练数据与验证数据之间必须留出的间隔。
 
 # %%
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
@@ -136,62 +128,56 @@ print(
 )
 
 # %% [markdown]
-# ## A. Orientation
+# <a id="a-orientation"></a>
 #
-# ### What a futures contract is
+# ## A. 概览
 #
-# A futures contract is an agreement to buy or sell a fixed quantity of something - a barrel of
-# oil, a bushel of corn, a basket of shares - on a fixed date in the future, at a price agreed
-# today. The Chicago Mercantile Exchange lists such contracts on stock indices, interest rates,
-# energy, metals, currencies, crops and livestock, and it stands between every buyer and seller
-# as the clearing house. That is what makes a portfolio like this one practical: a position in
-# corn and a position in gold are the same kind of instrument, traded the same way, with the
-# same counterparty.
+# <a id="what-a-futures-contract-is"></a>
 #
-# Each product is listed for several delivery months at once. The contract closest to delivery
-# is the **front month**, and it is the one this strategy trades, because it is where almost all
-# the trading happens. It expires, so a position held longer than a few weeks has to be closed
-# and reopened in the next delivery month. That is called **rolling**.
+# ### 什么是期货合约
 #
-# ### Why the roll matters, and what carry is
+# 期货合约约定在未来某个固定日期，按今天商定的价格买入或卖出固定数量的资产——例如一桶原油、一蒲式耳玉米或一篮子股票。
+# 芝加哥商品交易所挂牌交易股票指数、利率、能源、金属、货币、农作物和畜牧业期货，并作为清算所介于每笔交易的买卖双方之间。
+# 因此，这类组合具有实际可操作性：玉米仓位和黄金仓位属于同类工具，以相同方式交易，并由同一交易对手方清算。
 #
-# Rolling is not free, and its cost or benefit is visible in advance. If the next delivery month
-# trades above the front month, then each roll sells a cheaper contract and buys a dearer one,
-# and a long position gives back part of whatever the price itself did. If it trades below, the
-# roll adds to the return instead. The size and sign of that effect is called **carry**, and the
-# thing to notice is that it can be read off today's prices without predicting anything.
+# 每种产品会同时挂牌多个交割月份。离交割最近的合约称为**近月合约**，也是本策略交易的合约，因为几乎所有交易都集中在这里。
+# 近月合约会到期，因此持仓超过几周就必须平仓，并在下一个交割月重新建仓。这称为**展期**。
 #
-# That is what makes a cross-sectional futures strategy plausible. Ranking 30 products by carry
-# and holding the top ones against the bottom ones is a bet on a difference that is already
-# observable, rather than on the direction of any single market.
+# <a id="why-the-roll-matters-and-what-carry-is"></a>
 #
-# ### The three questions this notebook asks
+# ### 为什么展期重要，以及什么是 carry
 #
-# 1. **Does the universe exist when the strategy trades?** Positions change once a week, so
-#    enough products have to be quoted on each of those dates to fill both sides.
-# 2. **Is a typical price move worth more than it costs to capture?** Every round trip crosses
-#    the bid-ask spread twice, and the spread is not the same size for corn as for a stock index.
-# 3. **Is there enough history to evaluate this honestly?** Enough to split into training and
-#    validation periods several times over, with the holdout left untouched.
+# 展期并非没有成本，其成本或收益可以提前观察。若下一个交割月的价格高于近月，每次展期都要卖出较便宜的合约、买入较贵的合约，
+# 多头仓位会因此抵消一部分标的价格本身带来的收益；若下一个交割月价格较低，展期则会增加收益。这种影响的大小和方向称为 **carry**；
+# 关键在于，只看今天的价格就能读出它，无需预测。
+#
+# 这正是截面期货策略具有可行性的原因。按 carry 对 30 种产品排序，做多排名靠前的产品、做空靠后的产品，押注的是已经可观测到的差异，
+# 而不是任何单一市场的涨跌方向。
+#
+# <a id="the-three-questions-this-notebook-asks"></a>
+#
+# ### 本笔记本要回答的三个问题
+#
+# 1. **策略交易时资产池是否存在？** 仓位每周调整一次，因此这些日期都必须有足够多的产品报价，才能同时填满多头和空头。
+# 2. **典型价格变动带来的收益是否超过捕捉它的成本？** 每次往返交易都要两次跨越买卖价差，而玉米和股票指数的价差并不相同。
+# 3. **历史数据是否足以进行诚实的评估？** 样本需要足够长，能够多次划分训练期和验证期，同时保持留出集不被触碰。
 
 # %% [markdown]
-# ## B. Universe and cost feasibility
+# <a id="b-universe-and-cost-feasibility"></a>
 #
-# ### B.1 Load the data and look at the universe
+# ## B. 资产池与成本可行性
 #
-# The loader returns one row per product, delivery month and trading session. Delivery months
-# are numbered by distance from expiry, so `tenor == 0` is the front month and `tenor == 1` is
-# the one behind it. Section B.4 uses both; everything else uses the front month alone.
+# <a id="b1-load-the-data-and-look-at-the-universe"></a>
 #
-# Two price columns come back, and they answer different questions. `raw_close` is the
-# settlement price the exchange actually printed, which is what a trade would have been done
-# at. `adj_close` is *back-adjusted*: each time the series rolls from one delivery month to the
-# next, the older history is shifted so the jump between the two contracts does not appear as a
-# price move. Differences of the adjusted series are therefore returns rather than roll
-# artefacts, which is why it is the one used for measuring moves. It has one property worth
-# knowing about now: after enough accumulated adjustments the adjusted level can fall to zero or
-# below, at which point a percentage change computed from it is meaningless. Every division by
-# it below is guarded for that.
+# ### B.1 加载数据并查看资产池
+#
+# 加载器为每种产品、交割月份和交易时段返回一行数据。交割月份按距到期的远近编号，因此 `tenor == 0` 是近月合约，`tenor == 1` 是次近月合约。
+# 第 B.4 节使用两者；其他部分只使用近月合约。
+#
+# 加载结果包含两个价格列，分别回答不同问题。`raw_close` 是交易所实际公布的结算价，也就是实际交易会采用的价格。`adj_close` 是*回溯调整后的价格*：
+# 每次序列从一个交割月展期到下一个交割月时，都会调整较早的历史价格，使合约间跳变不再表现为价格变动。因此，回溯调整后的价格的差值代表收益，
+# 而不是展期产生的伪变动，所以本笔记本用它衡量价格变动。还需注意一个特性：累计调整足够多后，回溯调整后的价格可能降至零或负值，
+# 此时根据它计算百分比变化就失去了意义。下方所有除以该价格的运算都对此作了保护。
 
 # %%
 futures = load_cme_futures(products=DECLARED_PRODUCTS, start_date=START_DATE, end_date=END_DATE)
@@ -202,10 +188,8 @@ front = (
 )
 research = front.filter(pl.col("session_date") < pl.lit(HOLDOUT_START).str.to_date())
 
-# Both directions. A roster checked only for what is declared and absent cannot see a product
-# the archive carries and `setup.yaml` does not, which would join every cross-section and every
-# rank unannounced. The load above is bounded to the declared roster, so this asserts that the
-# bound removed nothing: the two sets are equal.
+# 双向检查。若只检查已声明产品是否缺失，就无法发现归档数据中存在、但 `setup.yaml` 未声明的产品；它会悄然加入每个截面和每次排名。
+# 上方的加载范围限定为已声明产品，因此这里断言这一限制没有排除任何内容：两组产品完全相同。
 archive = set(load_cme_futures(start_date=START_DATE, end_date=END_DATE)["product"].unique())
 missing = sorted(set(DECLARED_PRODUCTS) - set(research["product"].unique().to_list()))
 undeclared = sorted(archive - set(DECLARED_PRODUCTS))
@@ -217,75 +201,41 @@ print(
 )
 
 # %% [markdown]
-# Here is what those 30 products are, and what one contract of each of them commits you to. The
-# exchange publishes a specification per product, and six of its fields are worth having in
-# front of you before anything is computed from the prices, because every cost figure in this
-# notebook is built out of them.
+# 下表列出这 30 种产品，以及每份合约对应的交易承诺。交易所为每种产品公布一份规格；在根据价格计算任何内容前，值得先了解其中六个字段，
+# 因为本笔记本中的所有成本数值都由这些字段推导而来。
 #
-# **Contract size.** A futures contract is written on a fixed quantity, and the quoted price is
-# the price of one unit of that quantity. One corn contract covers 5,000 bushels and corn is
-# quoted per bushel. One Australian dollar contract covers A$100,000 and is quoted per
-# Australian dollar. One E-mini S&P 500 contract covers 50 times the index and is quoted in
-# index points. So the column reads as bushels for corn, as currency units for the Australian
-# dollar and as dollars per index point for the S&P, and its one job is to turn a quote into an
-# amount of money.
+# **合约规模。** 每份期货合约对应固定数量的标的，报价是该数量中每一个单位的价格。玉米合约对应 5,000 蒲式耳，按每蒲式耳报价；
+# 澳元合约对应 A$100,000，按每澳元报价；E-mini S&P 500 合约对应指数的 50 倍，按指数点报价。因此，玉米这一列的单位是蒲式耳，
+# 澳元这一列的单位是货币单位，S&P 这一列的单位是每个指数点对应的美元。该字段的作用就是把报价转换为金额。
 #
-# **Minimum price increment**, or *tick size*. The smallest amount by which a quote may change.
-# Corn moves in quarter-cents per bushel, the E-mini S&P in quarter index points, the 10-year
-# Treasury note in 64ths of a percent of face value.
+# **最小价格变动单位**，即 *tick size*。报价能够变化的最小幅度。玉米每蒲式耳按四分之一美分变动，E-mini S&P 按四分之一指数点变动，
+# 10 年期美国国债按面值百分之一的 1/64 变动。
 #
-# **Tick value.** What one increment is worth on one contract, in dollars, which is the
-# increment multiplied by the contract size. The exchange publishes it separately, and it is
-# worth seeing why the two do not always multiply out. Corn's increment is a quarter of a cent
-# and its contract is 5,000 bushels, so one increment moves the contract by 1,250 - and that is
-# 1,250 cents, not 1,250 dollars, because corn is quoted in cents per bushel. The tick value the
-# exchange publishes is in dollars, and the table below shows what it comes to. The grains and
-# the livestock are quoted in cents; the Treasury contracts are quoted as a percentage of face
-# value rather than as a fraction of it. Either way the quote is in hundredths of the unit the
-# contract size counts, a factor of 100. Dividing the published tick value into the increment
-# times the contract size recovers that factor product by product, which is what the cell below
-# does. Asserting that it comes out at exactly 1 or exactly 100 is what makes the contract
-# values in the table dollars rather than cents.
+# **Tick value。** 一个合约变动一个最小价格单位对应的美元金额，即最小变动单位乘以合约规模。交易所会单独公布这一数值，值得弄清楚为什么
+# 两者并非总能直接相乘。玉米每蒲式耳的最小变动为四分之一美分，合约规模为 5,000 蒲式耳，因此一个最小变动对应合约价值变动 1,250——
+# 但这是 1,250 美分而非 1,250 美元，因为玉米按每蒲式耳美分报价。交易所公布的 tick value 以美元计，下表展示了换算结果。谷物和畜牧业产品以美分报价；
+# 美国国债合约报价采用面值百分比，而不是面值的小数。无论哪种方式，报价单位都是合约规模所计单位的百分之一，相差 100 倍。将公布的 tick value
+# 除以最小变动单位与合约规模的乘积，可以逐个产品还原这个倍数，下方单元格会进行此检查。确认结果恰为 1 或 100，才能保证表中的合约价值以美元而非美分计。
 #
-# **Contract value**, also called the *notional* value. What one contract is worth outright:
-# the settlement price, converted to dollars per unit, multiplied by the contract size. The
-# table takes it at one reference date, the last settlement before the holdout period begins,
-# so that nothing in it depends on data this notebook is not allowed to read. The spread down
-# that column is the thing to notice: one corn contract is a commitment of about $24,000 and
-# one NASDAQ-100 contract is a commitment of about $340,000. A cost quoted in dollars per
-# contract would therefore mean something different in every row, which is why every cost below
-# is expressed relative to contract value instead.
+# **合约价值**，也称 *notional value*，即一份合约的实际名义价值：结算价换算为每单位美元价格后乘以合约规模。表中统一采用留出期开始前的
+# 最后一次结算价，因此不依赖本笔记本不得读取的数据。值得注意的是该列的跨度：一份玉米合约约对应 $24,000 的名义金额，
+# 一份 NASDAQ-100 合约约对应 $340,000。因此，按每份合约美元金额报价的成本在不同产品中含义不同；下文所有成本都改为相对于合约价值表示。
 #
-# **Initial margin**, and the leverage that comes with it. Holding a contract does not require
-# paying its contract value. It requires posting a deposit with the clearing house, which is
-# settled up or down every day as the price moves. The deposit is a few percent of the contract
-# value, and the ratio between the two is the leverage the position carries: the 2-year
-# Treasury note below controls about $206,000 of notes for a deposit of about $1,300. That
-# ratio is not a measure of how aggressive the position is. The exchange sets the deposit
-# against how much the contract moves, so the contracts that move least carry the highest
-# leverage, and the 2-year note at 158 times is closer in daily risk to silver at 8 times than
-# the two ratios suggest. What it does mean for this strategy is that the capital it has to
-# fund is a multiple of the deposits, not of the contract values it ranks.
+# **初始保证金**及其对应的杠杆。持有期货合约不必支付合约价值，而是向清算所缴纳一笔保证金，随后每日根据价格变动结算盈亏。
+# 保证金约为合约价值的几个百分点，两者之比就是该仓位的杠杆：下方的 2 年期美国国债合约仅需约 $1,300 保证金，
+# 就能控制约 $206,000 的国债。这个比值并不代表仓位有多激进。交易所根据合约价格的波动幅度设定保证金，
+# 因此价格波动最小的合约杠杆最高；2 年期国债的 158 倍杠杆，按日风险看比数字所暗示的更接近 8 倍杠杆的白银。
+# 对本策略而言，这意味着需要筹集的资金是保证金的倍数，而不是所排名合约价值的倍数。
 #
-# The margin rates used here come from CME's published schedule and are documented under
-# "Margin Model" in this case study's README, including where they are approximated: the four
-# equity index contracts share one rate and the four energy contracts share another, which is
-# why those rows show identical leverage. They give the right order of magnitude for what a
-# position costs to carry. They are not a quote from a broker.
+# 此处使用的保证金率来自 CME 公布的费率表，近似处理的部分也记录在本案例研究 README 的“保证金模型”一节：四种股指合约共用一个费率，
+# 四种能源合约共用另一个费率，因此表中对应行的杠杆相同。这些费率可用于估算持仓成本的数量级，但并非经纪商报价。
 #
-# **Delivery months.** How many contracts a product lists each year, which is how often a
-# position in it has to be rolled. The energies list all twelve months, so a position held for a
-# year is rolled twelve times. The currencies, the equity indices and the Treasuries list four,
-# evenly spaced through the year, so it is rolled four times. The metals, the crops and the
-# livestock mostly fall between the two, on cycles that follow their delivery and marketing
-# seasons. Every roll pays the spread twice and
-# collects or gives up carry, so this column is what turns carry from something earned per roll
-# into something earned per year.
+# **交割月份。** 一种产品每年挂牌多少个合约，就决定该产品的仓位每年需要展期多少次。能源产品每年 12 个月都挂牌，因此持仓一年要展期 12 次。
+# 货币、股指和美国国债每年挂牌 4 个合约，均匀分布在全年，因此每年展期 4 次。金属、农产品和畜牧业产品的次数大多介于两者之间，
+# 并遵循各自的交割和销售季节周期。每次展期都要支付两次价差，并获得或付出 carry；因此这一列将每次展期获得的 carry 换算为年度 carry。
 #
-# The last column is the first date on which each product settles in this sample. All of them
-# are present from the beginning except the E-mini Russell 2000, which arrives in 2017, and that
-# is what makes the size of the universe a question rather than a constant. Section B.2 takes it
-# up.
+# 最后一列是每种产品在本样本中首次结算的日期。除 E-mini Russell 2000 于 2017 年加入外，其余产品从样本开端就已存在；
+# 因此资产池规模随时间变化，而非固定不变。第 B.2 节将进一步分析这一点。
 
 # %%
 specs = yaml.safe_load((REPO_ROOT / "data/futures/market/futures_specs.yaml").read_text())
@@ -364,19 +314,15 @@ with pl.Config(tbl_rows=universe.height, tbl_cols=universe.width, tbl_width_char
     display(universe)
 
 # %% [markdown]
-# ### B.2 How many products are quoted when the strategy rebalances
+# <a id="b2-how-many-products-are-quoted-when-the-strategy-rebalances"></a>
 #
-# The strategy changes positions once a week, at the last settlement of the week. Those are its
-# **rebalancing dates**, and they are the only dates on which the size of the universe matters.
-# A single count over the whole sample would hide the question a cross-sectional strategy has to
-# answer, which is whether the products are all there *at the moment it has to choose between
-# them*.
+# ### B.2 策略调仓时有多少产品报价
 #
-# Counting on any day of the week would hide it too, and specifically it would hide the worst
-# cases. The last session of the week is usually a Friday, but on a holiday week it is a
-# Thursday, and holidays are exactly when a settlement file carries only part of the universe.
-# So the count below is taken on the week's final session, whichever weekday that turns out to
-# be, and compared against the 20 products the largest portfolio needs.
+# 策略每周在最后一个结算日调整仓位。这些日期就是**调仓日**，也只有在这些日期上资产池规模才重要。若只对整个样本计一个总数，
+# 就会掩盖截面策略必须回答的问题：*在需要从中作出选择的那一刻，所有产品是否都在场？*
+#
+# 按一周中任意一天统计同样会掩盖这个问题，尤其会掩盖最糟的情况。每周最后一个交易时段通常是周五，但遇到假期时可能是周四；
+# 假期正是结算文件只包含部分资产池产品的时段。因此，下方统计取每周最后一个交易时段（无论是星期几），并与最大组合需要的 20 种产品比较。
 
 # %%
 decisions = research.group_by(pl.col("session_date").dt.truncate("1w")).agg(
@@ -410,28 +356,23 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### B.3 What crossing the spread costs, and what a move is worth
+# <a id="b3-what-crossing-the-spread-costs-and-what-a-move-is-worth"></a>
 #
-# A trade pays the difference between the price at which someone will sell and the price at
-# which someone will buy - the bid-ask spread - and it pays it twice, once entering and once
-# leaving. `setup.yaml` assumes that spread is one minimum price increment wide for most
-# products and two for the less liquid ones, which is the usual assumption for a market where
-# the front month trades almost continuously.
+# ### B.3 跨越价差的成本，以及价格变动的价值
 #
-# Turning that assumption into a cost needs the increment itself, and it is taken from the
-# exchange's published contract specification rather than inferred from the settlement prices.
-# The reason is visible in the data: some products print settlement prices that do not sit on
-# their own increment grid, because a settlement is a calculated end-of-session value rather
-# than a trade. Inferring the increment from those prints would produce a number smaller than
-# the exchange's, and would therefore charge the strategy less than a real trade would pay. The
-# products where this happens are listed below.
+# 每笔交易都要支付卖方报价与买方报价之间的差额——即买卖价差——而且要支付两次：入场时一次，离场时一次。`setup.yaml` 假定大多数产品的价差为一个最小价格变动单位，
+# 流动性较差的产品为两个；对于近月合约几乎连续交易的市场，这是一种常见假设。
+#
+# 要把这一假设换算为成本，需要知道最小价格变动单位本身；本笔记本从交易所公布的合约规格读取，而不是从结算价推断。数据中可以看到原因：
+# 有些产品公布的结算价不在自身的最小变动网格上，因为结算价是时段结束时计算得出的数值，而非实际成交价。若从这些结算价推断最小变动单位，
+# 得出的数值会小于交易所公布值，也就会低估真实交易成本。出现这种情况的产品列在下方。
 
 # %%
 between = (
     research.join(ticks, "product")
     .with_columns((pl.col("raw_close") / pl.col("tick")).alias("in_ticks"))
     .with_columns((pl.col("in_ticks") - pl.col("in_ticks").round()).abs().alias("offset"))
-    .filter(pl.col("offset") > 1e-6)  # a price on the grid divides exactly, to ~1e-12
+    .filter(pl.col("offset") > 1e-6)  # 位于变动网格上的价格，其相除结果精确到约 1e-12
     .group_by("product")
     .agg(pl.col("offset").min())
     .sort("product")
@@ -443,9 +384,8 @@ print(
 )
 
 # %% [markdown]
-# With the increment fixed by the specification, the assumed spread becomes a cost in basis
-# points of contract value, one figure per product. A basis point is one hundredth of one
-# percent, and expressing the cost this way is what makes corn comparable with a stock index.
+# 最小变动单位由规格固定后，假定价差就能换算为合约价值的基点成本，每种产品各有一个数值。一个基点是百分之一的百分之一；
+# 以此方式表示成本，才能将玉米与股票指数进行比较。
 
 # %%
 illiquid, liquid = SPREAD_TICKS["illiquid"], SPREAD_TICKS["liquid"]
@@ -480,22 +420,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Because those costs differ by an order of magnitude, a single cost line drawn across raw
-# returns would answer the question for no product in particular: a move that clears the spread
-# on a stock index need not clear it on corn. Each move is therefore divided by its own
-# product's spread before anything is compared. On that scale the break-even point is 1 for
-# every product, whatever its own cost happens to be.
+# 这些成本相差一个数量级，因此把一条统一成本线画在原始收益上，并不能回答任何具体产品的问题：足以覆盖股指价差的价格变动，未必足以覆盖玉米的价差。
+# 因此，在比较之前先将每次变动除以对应产品自己的价差。经过这一标准化后，无论各产品实际成本如何，盈亏平衡点都在 1。
 #
-# The chart below reads from the right: for each multiple on the horizontal axis, the curve
-# gives the fraction of moves at least that large. Where it crosses the line at 1 is the
-# fraction of moves that are bigger than the cost of trading them.
+# 下方图表应从右侧读起：横轴上每个倍数对应的曲线值，是变动幅度至少达到该倍数的比例。曲线与 1 相交处，表示大于交易成本的价格变动所占比例。
 #
-# One thing this chart is not. It is the distribution of how far prices move, measured over
-# every product and every session in the development period, ignoring direction. It is not the
-# return a strategy would earn: nothing here is signed, nothing waits a day to enter, and
-# nothing is restricted to the rebalancing dates. Whether the strategy can pick which moves to
-# be on the right side of is the question Chapter 7 onwards asks. This is only whether the moves
-# are large enough to be worth trying.
+# 需要明确这张图不表示什么：它展示的是开发期内所有产品、所有时段的价格变动幅度分布，不考虑方向。它不是策略收益：这里没有正负方向，
+# 没有等待一天后入场的规则，也没有只取调仓日的限制。策略能否挑出那些方向有利的变动，是第 7 章之后要回答的问题；这里仅判断变动是否足够大、值得尝试。
 
 # %%
 returns = (
@@ -535,29 +466,21 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### B.4 How long the carry signal stays informative
+# <a id="b4-how-long-the-carry-signal-stays-informative"></a>
 #
-# Rebalancing every week is only worth its turnover if what the data says on one rebalancing
-# date still says something by the next. If the ranking were to change completely between
-# Fridays, the strategy would be paying to trade on noise.
+# ### B.4 carry 信号能维持多久的信息性
 #
-# The quantity the ranking reads is carry, and it is measured here as the slope of the term
-# structure: the price of the second delivery month relative to the front month. A positive
-# slope means the next contract is dearer, so each roll costs the long position something.
+# 只有当某个调仓日的数据到下一个调仓日仍包含信息时，每周调仓所付出的换手成本才值得。如果排名在两个周五之间完全变化，
+# 策略付出成本交易的就只是噪声。
 #
-# The question "how long does this stay informative" is answered by an **autocorrelation**: the
-# correlation between the slope today and the slope some number of sessions later. Plotted
-# against the number of sessions, it shows how quickly the signal loses its relationship to its
-# own past. What matters for the design is where it sits at 5 sessions, which is one
-# rebalancing interval.
+# 排名依据的是 carry；此处将其衡量为期限结构斜率，即次近月相对于近月的价格。斜率为正表示下一个合约更贵，因此每次展期都会让多头付出成本。
 #
-# The correlation is computed inside each product and then averaged across products. The
-# shortcut of stacking all 30 products into one long series and correlating that returns a
-# number too, and the number is wrong: at each of the 29 points where one product's history
-# ends and the next begins, it compares gold with copper. The shaded band shows how much the
-# result varies from product to product, and the
-# grey band around zero shows how large a correlation could plausibly be if the slope carried no
-# information at all.
+# “这种信息性可以维持多久？”由**自相关**回答：比较今天的斜率与若干个交易时段后的斜率之间的相关性。将自相关对交易时段数作图，
+# 可以看到信号与自身过去的关系衰减得有多快。对于策略设计，关键是 5 个交易时段处的相关性，因为这正好是一个调仓间隔。
+#
+# 相关性先在每种产品内部计算，再跨产品求平均。把 30 种产品串接成一条长序列再计算相关性，当然也会得到一个数，但这个数是错的：
+# 在每个产品历史结束、下一个产品开始的 29 个位置上，它都把黄金与铜进行比较。阴影带显示结果在产品之间的变化程度；
+# 零值附近的灰色带则表示若斜率完全不含信息，自相关可能落入的范围。
 
 # %%
 research_window = pl.col("session_date") < pl.lit(HOLDOUT_START).str.to_date()
@@ -601,17 +524,15 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### B.5 Move size against cost
+# <a id="b5-move-size-against-cost"></a>
 #
-# Two numbers summarise what the last three sections drew. The first is the median move at the
-# 5-session horizon divided by the median spread, which says how much larger a typical move is
-# than a typical round trip. The second is the share of moves that beat the spread of their own
-# product, which is where the curve above crosses its break-even line.
+# ### B.5 价格变动幅度与成本
 #
-# Neither says the strategy clears its total costs. The spread is one component; commission and
-# the slippage paid on each roll need a position size to compute and arrive with the backtest in
-# Chapter 16. What these two numbers rule out is the case where the design fails immediately,
-# because a typical move is smaller than the cost of capturing it.
+# 前三节的图表可归纳为两个数值。第一个是 5 个交易时段的中位价格变动除以中位价差，表示典型变动比典型往返价差大多少。
+# 第二个是超过所属产品自身价差的变动比例，也就是上方曲线与盈亏平衡线的交点。
+#
+# 这两个数值都不能说明策略已覆盖总成本。价差只是其中一部分；佣金和每次展期支付的滑点需要结合仓位规模计算，并在第 16 章的回测中纳入。
+# 这两个数值能排除的是设计一开始就不成立的情况，即典型价格变动小于捕捉它的成本。
 
 # %%
 multiple = pl.col(f"h{PRIMARY_HORIZON}")
@@ -631,57 +552,53 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# The median round-trip spread across the thirty products is 1.13 bps, ranging from 0.43 bps on
-# the E-mini Nasdaq-100 to 5.80 bps on corn. The median absolute five-session move is 121.2 bps,
-# roughly a hundred times the median spread, and 0.991 of moves are larger than the spread of
-# the product on which they occurred.
+# 这 30 种产品的往返价差中位数为 1.13 个基点，范围从 E-mini Nasdaq-100 的 0.43 个基点到玉米的 5.80 个基点。
+# 五个交易时段绝对变动的中位数为 121.2 个基点，约为中位价差的 100 倍；超过所属产品价差的价格变动占比为 0.991。
 
 # %% [markdown]
-# ## C. Design decisions
+# <a id="c-design-decisions"></a>
 #
-# The three sections above are evidence. This section is where that evidence meets the choices
-# recorded in `setup.yaml`, and says what each one rests on.
+# ## C. 设计决策
 #
-# ### C.1 How often to rebalance
+# 上述三节提供了证据。本节将这些证据与 `setup.yaml` 中记录的选择结合起来，并说明每项选择的依据。
 #
-# `setup.yaml` rebalances at the Friday settlement and executes at the Monday open. Section B.3
-# supports trading at that frequency rather than a slower one: moves at 5 sessions already clear
-# the spread comfortably, so the choice is not being forced by cost. Section B.4 supports it
-# from the other side, by showing that carry has not decayed away over the same interval. A
-# faster cadence would trade more often against a signal that has barely changed; a slower one
-# would leave part of it unused.
+# <a id="c1-how-often-to-rebalance"></a>
 #
-# ### C.2 What would send this design back
+# ### C.1 调仓频率
 #
-# A feasibility study is only useful if some result would have stopped it. The one this notebook
-# can produce is a cost failure: if the assumed spread were larger than a typical move for most
-# of the universe, the ranking would be paying more to trade than the move it is trying to
-# capture, and no model would fix that. Section B.5 is the measurement that would show it.
+# `setup.yaml` 规定在周五结算时调仓，并在周一开盘时执行。第 B.3 节支持采用这一频率而不是更慢的频率：5 个交易时段内的价格变动已经能够轻松覆盖价差，
+# 因此这一选择不是由成本迫使的。第 B.4 节从另一角度支持它，表明 carry 在相同时间间隔内尚未衰减消失。频率更高会更频繁地交易几乎没变的信号；
+# 频率更低则会让部分信号闲置。
 #
-# The other ways this design can fail are strategy outcomes, not properties of the data, and
-# they are measured where the backtests are. `19_strategy_analysis` asks whether the validation
-# Sharpe ratio's confidence interval clears zero, and whether the holdout difference against an
-# equally weighted portfolio of the same products falls entirely below it.
+# <a id="c2-what-would-send-this-design-back"></a>
 #
-# ### C.3 What the strategy does with the ranking
+# ### C.2 哪些结果会让我们重新审视这一设计
 #
-# `setup.yaml` ranks products by carry and momentum and holds both the top and the bottom of
-# that ranking. Holding the bottom means selling futures short, which in this market costs
-# nothing extra: there is no stock to borrow, so a short position is as cheap to carry as a long
-# one. How much to put in each position is deliberately left open here and settled later by
-# comparing seven allocation rules - equal notional amounts, amounts proportional to the ranking
-# score, amounts scaled by each product's recent volatility, and amounts derived from an
-# estimated covariance matrix.
+# 可行性研究只有在某些结果会使我们停止推进时才有用。本笔记本能发现的一种情况是成本不可行：若大多数资产的假定价差都大于典型价格变动，
+# 那么按排名交易所付出的成本会超过试图捕捉的变动，任何模型都无法解决这一点。第 B.5 节提供了检验这一情况的度量。
+#
+# 该设计的其他失败方式属于策略结果，而非数据属性，应在回测中衡量。`19_strategy_analysis` 会检查验证集 Sharpe 比率的置信区间是否完全高于零，
+# 以及留出集相对于同产品等权组合的差值置信区间是否完全低于零。
+#
+# <a id="c3-what-the-strategy-does-with-the-ranking"></a>
+#
+# ### C.3 策略如何使用排名
+#
+# `setup.yaml` 按 carry 和动量为产品排序，并同时持有排名靠前和靠后的产品。持有排名靠后的产品意味着做空期货；在这个市场中不会产生额外成本，
+# 因为无需借入股票，所以空头仓位的持有成本与多头一样低。每个仓位配置多少资金在此处有意留空，后续将比较七种配置规则来决定——
+# 等名义金额、按排名得分比例分配、按产品近期波动率缩放，以及根据估计的协方差矩阵得出权重。
 
 # %% [markdown]
-# ## D. Walk-forward structure
+# <a id="d-walk-forward-structure"></a>
 #
-# ### D.1 How much evaluation has to spend
+# ## D. 走步验证结构
 #
-# A panel of daily prices looks large, but a strategy that acts once a week does not get to use
-# every row as an independent opportunity. What it spends is rebalancing dates. Three numbers
-# describe the sample from that point of view: how many sessions there are, how many of them are
-# rebalancing dates, and how many products are available on a typical one.
+# <a id="d1-how-much-evaluation-has-to-spend"></a>
+#
+# ### D.1 评估样本有多少
+#
+# 一张日频价格面板看起来很大，但每周只行动一次的策略不能把每行都当作一个独立机会。它实际拥有的是调仓日。从这个角度看，
+# 三个数字描述了样本：共有多少交易时段、其中多少是调仓日，以及典型调仓日有多少种产品可用。
 
 # %%
 print(
@@ -690,37 +607,26 @@ print(
 )
 
 # %% [markdown]
-# ### D.2 The folds
+# <a id="d2-the-folds"></a>
 #
-# A model is fitted on one stretch of history and evaluated on the stretch that follows it, then
-# the pair moves forward and the process repeats. Each train-then-validate pair is a **fold**,
-# and evaluating this way is called **walk-forward**, because the split always runs in the
-# direction time does.
+# ### D.2 交叉验证折
 #
-# One detail decides whether the evaluation is honest. The label being predicted is a return 5
-# sessions ahead, so a training row dated near the end of its block is labelled with a price
-# that lands after the block ends. Validating on the day immediately after training would score
-# the model on data it had partly already seen. The fix is to leave a gap between the two, wide
-# enough to cover the horizon, and the gap is known as **purging**. Its width comes from
-# `labels.buffer` in `setup.yaml`; the longer 21-session variant declares its own and is split
-# under it in the later notebooks that use it.
+# 模型在一段历史数据上拟合，再在其后的一段数据上评估；随后训练和评估窗口向前移动并重复此过程。每个先训练、后验证的组合称为一**折**；
+# 这种评估方式称为**走步验证**，因为数据始终沿时间前进方向划分。
 #
-# The three assertions below establish what the figure cannot. The gap is a handful of sessions
-# against training blocks measured in years, so it is too narrow to see; only the assertion can
-# confirm it is at least as wide as the horizon. The other two check that the number of folds is
-# the number `setup.yaml` declares, and that no validation window reaches into the holdout. The
-# figure then draws the boundaries the splitter returned, rather than recomputing them, so the
-# picture and the folds cannot disagree.
+# 一个细节决定评估是否诚实。预测标签是未来 5 个交易时段的收益，因此训练区块末尾附近日期的标签会用到区块结束后的价格。
+# 若紧接训练期的下一天就开始验证，模型评估时会部分接触到已见过的数据。解决方法是在两者之间留出足以覆盖预测期限的间隔，这称为**清除期**。
+# 间隔宽度由 `labels.buffer` 在 `setup.yaml` 中指定；较长的 21 时段变体会声明自己的间隔，后续使用它的笔记本据此划分数据。
 #
-# `generate_cv_splits` numbers folds chronologically, so fold 0 is the earliest and the highest
-# number is the last one before the holdout. The figure draws them earliest-first and labels each
-# with that number, so the labels count up alongside the dates; every later stage prints the same
-# ones.
+# 下方三个断言验证了图表无法证明的内容。与以年计的训练区块相比，清除间隔只有几个交易时段，图上无法看清；只有断言能确认它至少与预测期限等宽。
+# 另外两个断言检查折数是否等于 `setup.yaml` 中声明的数量，以及验证窗口是否都未进入留出集。随后，图表直接绘制划分器返回的边界，
+# 而不是重新计算，因此图示与实际折划分不会不一致。
 #
-# The splitter is given the whole sample, holdout included, and applies the holdout boundary
-# itself from `evaluation.holdout_start`, which is what every later stage does too. Trimming the
-# data first would shift the first training date of most folds by a few sessions, and the figure
-# would then show a training window the pipeline never actually trains on.
+# `generate_cv_splits` 按时间顺序为折编号，因此折 0 最早，最大编号是留出集之前的最后一折。图表按从早到晚的顺序绘制，并标出折号，
+# 所以日期越晚、标签编号越大；后续各阶段打印的也是这些编号。
+#
+# 划分器接收完整样本，包括留出集，并根据 `evaluation.holdout_start` 自行应用留出边界；后续各阶段也都这样处理。若先裁剪数据，
+# 大多数折的首个训练日期会向后移动几个交易时段，图表就会显示一个流程实际从未用于训练的窗口。
 
 # %%
 splits = generate_cv_splits(
@@ -753,46 +659,37 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## E. What this notebook hands on
+# <a id="e-what-this-notebook-hands-on"></a>
 #
-# Nothing. Which products are tradable is decided by what the exchange lists, and a product
-# either settles on a given date or it does not, so there is no eligibility rule for a later
-# notebook to read. The next notebook builds its labels from the same prices this one loaded.
+# ## E. 本笔记本交接什么
+#
+# 什么也不交接。哪些产品可交易由交易所挂牌情况决定；某产品在给定日期要么有结算价、要么没有，因此后续笔记本无需读取资格规则。
+# 下一本笔记本会基于本笔记本加载的同一批价格构建标签。
 
 # %% [markdown]
-# ## F. What the evidence says about each setting
+# <a id="f-what-the-evidence-says-about-each-setting"></a>
 #
-# One row per setting: the evidence behind it, and the condition under which a reader working on
-# their own data would choose differently.
+# ## F. 证据对各项设置的说明
 #
-# | Setting | Evidence | Choose differently when |
+# 每项设置占一行，列出其依据，以及读者使用自己的数据时何种情况应作出不同选择。
+#
+# | 设置 | 依据 | 何时应作出不同选择 |
 # |---|---|---|
-# | `universe.n_products` | B.2, products quoted per rebalancing date | breadth falls below the number of positions the strategy wants on either side |
-# | `decision.cadence` | B.3 move sizes, B.4 how long carry lasts | moves stop clearing the spread, or carry decays inside one rebalancing interval |
-# | `costs.spread_ticks` | B.3, the increment per product from the contract specification | the exchange changes an increment, or a product moves between liquidity tiers |
-# | `evaluation.n_splits` | D.1 rebalancing dates, D.2 fold boundaries | the folds no longer fit the development period |
+# | `universe.n_products` | B.2，每个调仓日有报价的产品数 | 资产池广度低于策略多空任一侧所需的持仓数 |
+# | `decision.cadence` | B.3 价格变动幅度；B.4 carry 的持续时间 | 价格变动不再超过价差，或 carry 在一个调仓间隔内衰减 |
+# | `costs.spread_ticks` | B.3，合约规格中的各产品最小价格变动单位 | 交易所调整最小变动单位，或产品的流动性等级发生变化 |
+# | `evaluation.n_splits` | D.1 调仓日期；D.2 折边界 | 这些折已无法适配开发期 |
 #
-# The breadth chart raises a question it cannot answer on its own. A count that dips below 20 is
-# only a problem if it happens on ordinary trading days; if it happens on the same holiday every
-# year, when the settlement file carries only the part of the universe that traded, it is a known
-# and predictable absence rather than a market that has thinned out. So each date below the floor
-# is listed with its weekday and whether it is Good Friday. The step upward in the chart is dated
-# the same way, from the first settlement of the product that joined last, rather than read off
-# the axis.
+# 资产池广度图提出了一个单靠它无法回答的问题。若可用产品数低于 20，只有发生在普通交易日才是问题；若每年都发生在同一个假期，
+# 而结算文件只包含当日实际交易的部分资产池，那么这属于已知且可预测的缺失，而非市场流动性变差。因此，下方列出低于门槛的每个日期、
+# 其星期几以及是否为耶稣受难日。图中广度上升的日期也以相同方式确定，即从最后加入产品的首次结算日读取，而不是从坐标轴估读。
 #
-# Two of the dates below the floor are ordinary Fridays, and they are worth separating from the
-# holidays because they are not a fact about the market at all. What distinguishes a missing
-# settlement file from a session that traded thinly is the **shape** of the absence: a thin
-# session loses the least liquid contracts first and keeps the front month, whereas a file that
-# did not load takes a product out at every tenor at once. The check below measures that shape,
-# and it also asks which sectors each date loses. A settlement run covers a clearing venue and
-# not a risk factor, so the sectors are expected to come away in whole blocks with one exception:
-# the equity index group is split across venues, the E-mini Dow being a CBOT contract while the
-# other three are CME, and it is the group that loses only part on both dates - the Dow alone on
-# one, the other three on the other. Both dates fail the thin-market reading on every count, so
-# `setup.yaml` declares them under `universe.excluded_sessions` and the notebooks that build
-# labels and features drop them. This notebook keeps them: it is the one that diagnoses the
-# panel, and a chart of breadth that has already removed the breadth problem shows nothing.
+# 低于门槛的日期中有两个是普通周五，应与假期分开，因为它们完全不是市场本身造成的缺失。结算文件缺失与交易清淡的区别在于缺失的**形态**：
+# 交易清淡时，流动性最差的合约会先消失，但近月仍保留；若文件未加载，则某产品的所有期限都会同时缺失。下方检查会测量这种形态，
+# 并进一步查看每个日期缺失了哪些板块。结算任务覆盖的是清算场所，而非风险因子，因此预期各板块会整块缺失，只有一个例外：股指组跨越多个场所，
+# E-mini Dow 属于 CBOT，而其他三个属于 CME；它也是两个日期中唯一只缺失部分产品的组——一个日期只缺 Dow，另一个日期则缺另外三个。
+# 两个日期的各项指标都不符合交易清淡的特征，因此 `setup.yaml` 将它们列入 `universe.excluded_sessions`，构建标签和特征的笔记本会将其剔除。
+# 本笔记本保留这些日期，因为它负责诊断该面板；若先移除这些广度异常，再画广度图，就什么也看不出来。
 
 # %%
 listings = (
@@ -811,8 +708,7 @@ thin_lines = "\n".join(
     for d, n in zip(thin["session_date"], thin["n_products"], strict=True)
 )
 
-# The two ordinary Fridays, measured against the full three-tenor panel rather than the front
-# month, so "absent at every tenor" is something this cell establishes rather than assumes.
+# 两个普通周五要对照完整的三个期限面板来测量，而非只看近月，这样“所有期限都缺失”是由本单元格验证得出，而非预先假设。
 TENORS = futures["tenor"].n_unique()
 gap_lines = []
 for gap_date in [date.fromisoformat(str(d)) for d in SETUP["universe"]["excluded_sessions"]]:
@@ -854,52 +750,37 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# The universe holds 29 products until the E-mini Russell 2000 first settles on 2017-07-10 and
-# 30 after that, falling as low as 8 on one Good Friday. It sits below the floor of 20 on 7 of
-# 678 rebalancing dates: five Good Fridays, and two ordinary Fridays.
+# 直到 E-mini Russell 2000 于 2017-07-10 首次结算前，资产池一直有 29 种产品，之后增至 30 种；某个耶稣受难日曾降至最低的 8 种。
+# 在 678 个调仓日中，有 7 天低于 20 种产品的门槛：5 个耶稣受难日，另有 2 个普通周五。
 #
-# Those two Fridays are a settlement-file gap and not a thin market, and the measurement above is
-# what says so. On 2020-02-28 the panel loses 18 of its 30 products outright, on 2014-06-13 the
-# other 12, and the two sets do not overlap: between them they account for the universe exactly
-# once. Each loss is total - an absent product has no settlement at any of the three tenors,
-# rather than keeping its front month and dropping the back - and the sectors come away in whole
-# blocks. The one group that splits, both times, is the equity index, and it splits along the
-# line that explains the rest: 2020-02-28 keeps the three CME contracts and loses the CBOT one,
-# 2014-06-13 does the reverse. What each date is missing is a venue, which is how a settlement
-# run is organised and not how trading interest thins out. Neighbouring sessions trade normally
-# in the products that vanish. So the panel these dates belong to is missing a file, and
-# `setup.yaml` lists both under `universe.excluded_sessions`;
-# `02_labels`, `03_financial_features` and `04_model_based_features` drop them before computing
-# anything, because a percentile taken within a date is not comparable across dates when one of
-# them ranks half a universe.
+# 这两个周五的问题是结算文件缺失，而非市场交易清淡；上方的测量结果说明了这一点。2020-02-28，面板中 30 种产品有 18 种完全缺失；
+# 2014-06-13，另外 12 种缺失；两组没有重叠，合在一起正好覆盖全部资产池。每次缺失都是完整的——缺失产品在三个期限上都没有结算价，
+# 而不是只缺远月、保留近月——并且板块是整块消失的。两次唯一出现部分缺失的板块都是股指，且符合对其他缺失的解释：
+# 2020-02-28 保留三种 CME 合约、缺少 CBOT 合约；2014-06-13 则相反。每个日期缺失的都是一个交易场所，
+# 这反映了结算任务的组织方式，而非交易兴趣变淡。缺失的产品在相邻交易时段都正常交易。因此，这两个日期所属面板是文件缺失；
+# `setup.yaml` 将它们列入 `universe.excluded_sessions`，而 `02_labels`、`03_financial_features` 和 `04_model_based_features` 会在计算前将其剔除，
+# 因为若某个日期只剩半个资产池，在该日期内部计算的百分位就无法与其他日期比较。
 #
-# Five folds are generated, the last validation window ending 2023-12-21, and the narrowest gap
-# between a training block and the validation window that follows it is 5 sessions, exactly the
-# horizon of the primary label.
+# 生成了 5 折，最后一个验证窗口于 2023-12-21 结束；训练区块与其后验证窗口之间最窄的间隔为 5 个交易时段，正好等于主要标签的预测期限。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Count the universe on the dates the strategy actually trades.** A count taken on any day
-#    of the week averages away the holiday sessions where a two-sided portfolio cannot be
-#    filled, and those are the sessions that decide whether the design works.
-# 2. **Take the minimum price increment from the contract specification, not from the prices.**
-#    Settlement prices are calculated values and some of them fall between their own increments,
-#    so an increment inferred from them understates what a trade really crosses.
-# 3. **Put every product on a common scale before comparing moves to costs.** Dividing each move
-#    by the spread of its own product puts break-even at 1 everywhere, which one cost line drawn
-#    across raw returns cannot do when costs differ by an order of magnitude.
-# 4. **Compute a panel autocorrelation inside each entity, then average.** Stacking entities into
-#    one series measures the joins between them.
-# 5. **Guard every denominator.** A back-adjusted price series can reach zero once the
-#    accumulated roll adjustments outgrow the price, and a percentage change measured from a
-#    non-positive base is not a return.
+# ## 要点
 #
-# ### Known limitations
+# 1. **在策略实际交易的日期统计资产池。** 若一周中任何一天都计入平均，就会把假期时无法填满多空两侧的交易时段平均掉；而这些时段恰恰决定设计能否奏效。
+# 2. **从合约规格读取最小价格变动单位，而非从价格数据推断。** 结算价是计算值，其中一些并不落在自身的最小变动网格上，
+#    因此从结算价推断出的变动单位会低估真实交易所需跨越的幅度。
+# 3. **比较价格变动和成本前，先将所有产品换算到同一尺度。** 将每个变动除以其所属产品的价差，就能让盈亏平衡点统一落在 1；
+#    当成本相差一个数量级时，用一条成本线覆盖原始收益无法做到这一点。
+# 4. **先在每个实体内计算面板自相关，再取平均。** 将不同实体串成一个序列，会把它们之间的拼接边界也纳入测量。
+# 5. **保护所有分母。** 回溯调整后的价格序列中的累计展期调整可能超过价格，使价格降至零；以非正数为基数计算的百分比变化并非收益。
 #
-# - Cost here is the bid-ask spread alone. Commission and the slippage paid on each roll both
-#   need a position size to compute, and enter with the backtest in Chapter 16.
-# - The spread is assumed from the contract specification, not measured from quotes. The
-#   settlement data carries no bid or ask.
+# <a id="known-limitations"></a>
 #
-# **Next**: labels at the declared horizons, built on this development period.
+# ### 已知局限
+#
+# - 此处成本只计算买卖价差。佣金和每次展期支付的滑点都需要仓位规模才能计算，并在第 16 章的回测中纳入。
+# - 价差取自合约规格中的假设值，并非根据报价测得；结算数据不包含买价或卖价。
+#
+# **下一步**：基于本开发期构建各声明预测期限的标签。

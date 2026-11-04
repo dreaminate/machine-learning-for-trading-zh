@@ -14,35 +14,31 @@
 # ---
 
 # %% [markdown]
-# # The Research Agent
+# <a id="the-research-agent"></a>
 #
-# **Docker image**: `ml4t`
+# # 研究智能体
 #
-# The first three notebooks built the pieces separately: a model client, a search tool with a
-# cutoff and a source policy, and a state record with gates over it. This notebook assembles
-# them into one object that takes a question and returns a probability with everything behind
-# it attached, which is the unit every later notebook in the chapter operates on.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Assemble a model client, a search tool and a turn budget into one agent that answers a
-#   question end to end
-# - Parse and validate a model reply that arrives fenced, prefixed, or in the wrong shape, and
-#   return it for correction instead of failing
-# - Derive confidence, sentiment, evidence class and key findings from a forecast in code, so
-#   that every agent's metadata is produced the same way
-# - Tell an agent that committed to a probability apart from one that ran out of turns, and
-#   keep the second out of any average
-# - Read a saved run record and reproduce a forecast made months earlier with no API calls
+# 前三个 Notebook 分别构建了各个组件：模型客户端、带截止日期和来源政策的搜索工具，以及带质量门槛
+# 的状态记录。本 Notebook 将它们组装为一个对象，接收问题并返回概率及其所有依据；本章后续每个
+# Notebook 都会以此为基本单元。
 #
-# **Book Reference**: Chapter 24, Section 24.6 (Designing the research agent at the heart of
-# the pipeline)
+# **学习目标**：
+# - 将模型客户端、搜索工具和轮次预算组合成一个智能体，使其端到端回答问题。
+# - 解析并验证被代码围栏包围、带前缀或格式错误的模型回复；将其交回模型修正，而不是直接失败。
+# - 通过代码从预测中推导置信度、情绪、证据类别和关键发现，确保每个智能体的元数据生成方式一致。
+# - 区分已给出概率的智能体和耗尽轮次的智能体，并在求均值时排除后者。
+# - 阅读已保存的运行记录，无需 API 调用即可复现数月前作出的预测。
 #
-# **Prerequisites**: [`01_react_reasoning`](01_react_reasoning.ipynb) (providers),
-# [`02_tool_contracts`](02_tool_contracts.ipynb) (tools),
-# [`03_state_and_memory`](03_state_and_memory.ipynb) (state and gates).
+# **书中对应内容**：第 24 章第 24.6 节（设计流水线核心研究智能体）
+#
+# **前置条件**：[`01_react_reasoning`](01_react_reasoning.ipynb)（提供方）、
+# [`02_tool_contracts`](02_tool_contracts.ipynb)（工具）、
+# [`03_state_and_memory`](03_state_and_memory.ipynb)（状态和门槛）。
 
 # %%
-"""The Research Agent - ReAct loop with rich output extraction."""
+"""研究智能体：包含丰富输出提取的 ReAct 循环。"""
 
 import sys
 
@@ -83,25 +79,24 @@ from agent_tools import (
 )
 
 # %% tags=["parameters"]
-# RUN_LIVE=False (the default) replays the pinned 2026-06-09 trace named below:
-# the notebook reloads that saved run and makes no API calls, so the agent
-# outputs are stable and match the chapter. Set RUN_LIVE=True (with API keys) to
-# forecast a current question live; that path produces different numbers.
+# 默认的 RUN_LIVE=False 会重放下方命名的 2026-06-09 固定轨迹：Notebook 重新加载已保存的运行记录，
+# 不发起 API 调用，因此智能体输出稳定且与本章一致。若要实时预测当前问题，请将 RUN_LIVE 设为 True
+# （并配置 API 密钥）；实时路径会生成不同的数值。
 RUN_LIVE = False
 PINNED_TRACE = "04_research_agent_20260609T141730Z_b694ab4d0453.json"
 
-LLM_PROVIDER = ""  # Blank reads .env; "mock" selects a synthetic fixture
+LLM_PROVIDER = ""  # 留空时读取 .env；设为 "mock" 时选择合成夹具
 MAX_STEPS = 5
 MAX_SEARCH_RESULTS = 5
 
 # %% [markdown]
-# ## Prompt Templates
+# <a id="prompt-templates"></a>
 #
-# The system prompt fixes the agent's role and its two hard constraints: emit valid JSON, and
-# do not go looking for the market's own price. The second matters for evaluation. An agent
-# that reads the prediction market it is being scored against is copying, and the copy will
-# score well, so the constraint is stated to the model and then verified against the saved
-# prompts further down rather than trusted.
+# ## 提示词模板
+#
+# 系统提示词固定了智能体角色和两项硬性约束：输出有效 JSON，不得查询市场本身的价格。第二项约束
+# 对评估很重要。若智能体读取正在用于评分的预测市场价格，就只是抄答案，而且这种抄袭会得到高分；
+# 因此，除了告知模型这项约束外，下方还会对照已保存的提示词进行验证，而不是只依赖模型遵守。
 
 # %%
 AGENT_SYSTEM_PROMPT = """\
@@ -117,10 +112,11 @@ Cite a retained source URL or title in your rationale. If evidence is insufficie
 return {"action":"abstain","rationale":"what is missing"}."""
 
 # %% [markdown]
-# ### Step prompt
+# <a id="step-prompt"></a>
 #
-# Provides the question, optional market context, and the action schema.
-# The agent must output exactly one JSON action per step.
+# ### 步骤提示词
+#
+# 提供问题、可选的市场背景和动作模式。智能体每一步必须恰好输出一个 JSON 动作。
 
 
 # %%
@@ -129,11 +125,10 @@ def build_step_prompt(
     market_price: float | None = None,
     max_steps: int | None = None,
 ) -> str:
-    """Format the step prompt with question context.
+    """将问题上下文格式化为步骤提示词。
 
-    When ``max_steps`` is given, the agent is told its search budget and is
-    nudged to commit once it has enough evidence - searching is not free, and an
-    agent that knows its budget stops reformulating the same query and forecasts.
+    提供 ``max_steps`` 时，会告知智能体搜索预算，并促使它在证据充分时作出预测——搜索并非免费；
+    知道预算限制的智能体会停止反复改写同一查询，并给出预测。
     """
     prompt = f"QUESTION:\n{question.question}\n\n"
     if question.description:
@@ -158,16 +153,17 @@ def build_step_prompt(
 
 
 # %% [markdown]
-# ## JSON Parsing
+# <a id="json-parsing"></a>
 #
-# LLMs sometimes wrap JSON in markdown code blocks or add trailing text.
-# Robust parsing tries `json.loads` first, then falls back to extracting
-# the first `{...}` block.
+# ## JSON 解析
+#
+# LLM 有时会用 Markdown 代码块包住 JSON，或在其后添加文本。稳健解析会先尝试 `json.loads`，
+# 失败后再提取第一个 `{...}` 块。
 
 
 # %%
 def parse_json(raw: str) -> dict:
-    """Parse JSON from LLM output with fallback bracket extraction."""
+    """解析 LLM 输出中的 JSON，失败时回退到括号块提取。"""
     raw = raw.strip()
     try:
         parsed = json.loads(raw)
@@ -179,7 +175,7 @@ def parse_json(raw: str) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # Strip markdown code fences
+    # 移除 Markdown 代码围栏
     raw = re.sub(r"^```(?:json)?\s*", "", raw)
     raw = re.sub(r"\s*```$", "", raw)
     try:
@@ -192,7 +188,7 @@ def parse_json(raw: str) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # Extract first {...} block
+    # 提取第一个 {...} 块
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     if match:
         try:
@@ -209,23 +205,25 @@ def parse_json(raw: str) -> dict:
 
 
 # %% [markdown]
-# ## Rich Output Extraction
+# <a id="rich-output-extraction"></a>
 #
-# After the agent produces a forecast, we extract additional metadata from the
-# raw LLM output. These fields enrich the `AgentForecastArtifact` with
-# confidence, sentiment, key findings, uncertainties, and evidence quality.
+# ## 丰富输出提取
+#
+# 智能体生成预测后，我们会从 LLM 原始输出中提取额外元数据。这些字段会为 `AgentForecastArtifact`
+# 补充置信度、情绪、关键发现、不确定性和证据质量。
 
 # %% [markdown]
-# ### Confidence extraction
+# <a id="confidence-extraction"></a>
 #
-# If the forecast JSON includes a `confidence` field, we use it directly (clamped
-# to $[0, 1]$). Otherwise, we infer confidence from probability extremity:
-# $\text{confidence} = 2 \cdot |p_{\text{yes}} - 0.5|$.
+# ### 置信度提取
+#
+# 若预测 JSON 包含 `confidence` 字段，则直接使用（截断到 $[0, 1]$）。否则根据概率的极端程度
+# 推算置信度：$\text{confidence} = 2 \cdot |p_{\text{yes}} - 0.5|$。
 
 
 # %%
 def extract_confidence(action: dict) -> float:
-    """Extract confidence from action dict or infer from probability."""
+    """从动作字典中提取置信度，或根据概率推算。"""
     if "confidence" in action:
         try:
             return max(0.0, min(1.0, float(action["confidence"])))
@@ -236,63 +234,60 @@ def extract_confidence(action: dict) -> float:
 
 
 # %% [markdown]
-# ## Parsing and Validating the Model's Reply
+# <a id="parsing-and-validating-the-models-reply"></a>
 #
-# A model told to emit JSON emits JSON most of the time. The rest of the time it wraps the
-# object in a markdown fence, adds a sentence of explanation before it, or returns something
-# well-formed that is not an action. All three are ordinary, none is an error condition, and
-# an agent that crashes on them is an agent that cannot be run unattended.
+# ## 解析并验证模型回复
 #
-# `parse_json` accepts exactly one JSON object, fenced or bare, and turns anything else into an
-# explicit parse-failure action. `validate_action` then checks the object against the two
-# documented schemas: a search needs a non-empty string query, a forecast needs a finite
-# numeric `p_yes` and a string rationale, and probabilities are clamped to $[0, 1]$ before
-# anything acts on them. A reply failing either check costs a turn and is returned to the model
-# for correction.
+# 被要求输出 JSON 的模型大多数时候会照做。其他情况下，它可能用 Markdown 围栏包住对象、在对象
+# 前添加一句说明，或返回格式正确但并非有效动作的内容。这三种情况都很常见，也都不应算作错误；
+# 若智能体因此崩溃，就无法无人值守运行。
 #
-# Both come from `agent_research.py` rather than being written here, because every agent in the
-# chapter has to reject the same shapes the same way: a parser that differs between notebooks
-# is a source of disagreement that looks like a difference of judgement.
+# `parse_json` 接受恰好一个 JSON 对象，可以带围栏，也可以不带；其他内容都会转换为明确的解析失败
+# 动作。随后 `validate_action` 会根据两种已说明的模式检查对象：搜索动作需要非空字符串查询；预测
+# 动作需要有限数值 `p_yes` 和字符串理由。任何组件使用概率前都会将其截断到 $[0, 1]$。任一检查
+# 未通过的回复都会耗费一个轮次，并交回模型修正。
+#
+# 这两个函数都来自 `agent_research.py`，而非在此另行编写，因为本章每个智能体都必须以相同方式
+# 拒绝相同的格式。若不同 Notebook 使用不同解析器，就会产生看似判断不同、实则解析规则不同的分歧。
 
 
 # %% [markdown]
-# ## Derived Fields
+# <a id="derived-fields"></a>
 #
-# The model returns a probability and a rationale. Everything else on the artifact is computed
-# from those two by the functions below. Keeping the derivation in code rather than asking the
-# model for it means every agent's metadata is produced the same way, which is what makes
-# agents comparable; it also means the fields are exactly as good as their definitions, and
-# several of these definitions are crude on purpose. They are labelled as heuristics wherever
-# they are printed.
+# ## 派生字段
+#
+# 模型会返回概率和理由。产物中的其他内容都由下方函数根据这两项计算得出。将派生逻辑保留在代码中，
+# 而不是要求模型生成，可确保每个智能体的元数据算法一致，从而使智能体可比较；这也意味着字段质量
+# 取决于其定义，而这里有意采用了若干粗略定义。打印时会将它们标注为启发式指标。
 
 # %% [markdown]
-# ### Confidence
+# <a id="confidence"></a>
 #
-# When the model volunteers a `confidence` field it is used, clamped to $[0, 1]$. Otherwise
-# confidence is taken as distance from even odds,
-# $\text{confidence} = 2\,\lvert p_{\text{yes}} - \tfrac{1}{2} \rvert$, which is zero at
-# even odds and one at either certainty.
+# ### 置信度
 #
-# That is a statement about the probability's position, not about the evidence behind it. An
-# agent that read forty documents and concluded the question is genuinely balanced scores zero,
-# and so does an agent that read nothing and guessed at even odds. The number is cheap and it
-# means the same thing for every agent, which is what it is for. What would answer the question
-# instead is calibration: whether probabilities stated at seventy percent come true about
-# seventy percent of the time.
-# [`09_evaluation_and_governance`](09_evaluation_and_governance.ipynb) builds that arithmetic
-# and runs it on synthetic inputs, because measuring it for real needs forecasts recorded
-# before their questions resolved, which no capture in this chapter has.
+# 若模型主动提供 `confidence` 字段，则使用该值并截断到 $[0, 1]$。否则，置信度按概率与五五开的
+# 距离计算：$\text{confidence} = 2\,\lvert p_{\text{yes}} - \tfrac{1}{2} \rvert$。五五开时
+# 置信度为零，确定性为 1 或 0 时置信度为一。
+#
+# 该值描述概率的位置，而非其背后的证据。一位智能体阅读了四十份文档并判断问题确实五五开，其
+# 置信度为零；另一位什么都没读、直接猜五五开的智能体也同样为零。这个数值计算成本低，且对所有
+# 智能体含义相同，这就是它的用途。若要回答模型是否可靠，则需要检查校准情况：声称概率为 70% 的
+# 事件是否约有 70% 的时间发生。
+# [`09_evaluation_and_governance`](09_evaluation_and_governance.ipynb) 会构建这套计算，并使用
+# 合成输入运行；要真实测量，需要在问题解决之前记录预测，而本章的捕获记录中没有这样的数据。
 
 
 # %% [markdown]
-# ### Sentiment extraction
+# <a id="sentiment-extraction"></a>
 #
-# Maps $p_{\text{yes}}$ mechanically to a five-level sentiment scale.
+# ### 情绪提取
+#
+# 将 $p_{\text{yes}}$ 机械映射到五级情绪尺度。
 
 
 # %%
 def extract_sentiment(p_yes: float) -> Sentiment:
-    """Infer sentiment from probability."""
+    """根据概率推断情绪。"""
     if p_yes > 0.8:
         return Sentiment.STRONGLY_BULLISH
     if p_yes > 0.6:
@@ -305,29 +300,26 @@ def extract_sentiment(p_yes: float) -> Sentiment:
 
 
 # %% [markdown]
-# ### Key findings
+# <a id="key-findings"></a>
 #
-# A model asked for a short rationale usually enumerates its reasons, and it picks the format
-# on its own: sometimes one item per line behind a dash or a number, sometimes run together
-# inside a sentence as `(1) ... (2) ...`. The function takes both, preferring line-leading
-# items where they exist and falling back to the inline markers, and it requires at least two
-# markers so that a lone parenthesised digit in ordinary prose is not read as a list.
+# ### 关键发现
 #
-# A rationale that enumerates nothing yields nothing, and that is the honest outcome rather
-# than a failure: the field records how the model chose to present its reasons, not how many
-# reasons it had.
+# 要求模型简短说明理由时，它通常会列举依据，但格式由模型自行选择：有时每行以破折号或数字开头，
+# 有时会在句子中连写成 `(1) ... (2) ...`。此函数兼容两种格式：若存在行首列表项则优先使用，否则
+# 回退到行内标记；同时要求至少有两个标记，避免将普通文本中的单个括号数字误认为列表。
 #
-# The last inline item is the one that needs care, because the text after the final marker
-# runs on into whatever the model wrote next, so the item has to end at its own sentence
-# boundary. Finding that boundary means telling a full stop from an abbreviation:
-# *U.S. inflation remains elevated* is one sentence, and a rule that cut at every stop would
-# return `U.S`. The item ends only where the letter before the stop is not a capital and the
-# next word begins with one.
+# 理由中没有列举内容时，此字段就返回空结果；这是真实反映，而非失败：该字段记录模型如何呈现理由，
+# 而不是模型实际有多少理由。
+#
+# 最后一项行内内容需要特别处理，因为最后一个标记之后的文本会一直延伸到模型后续内容，因此必须在
+# 该项自身的句子边界处截断。确定边界时需要区分句号和缩写：*U.S. inflation remains elevated* 是
+# 一个句子，若每遇句点都截断，就只会返回 `U.S`。只有句点前的字母不是大写、且后一个词以大写字母
+# 开头时，才视为该项结束。
 
 
 # %%
 def extract_key_findings(rationale: str) -> list[str]:
-    """Extract bullet points and numbered items from rationale."""
+    """从理由中提取项目符号条目和编号条目。"""
     findings = []
     for line in rationale.split("\n"):
         line = line.strip()
@@ -339,14 +331,16 @@ def extract_key_findings(rationale: str) -> list[str]:
 
 
 # %% [markdown]
-# ### Uncertainty extraction
+# <a id="uncertainty-extraction"></a>
 #
-# Identifies sentences containing uncertainty language in the rationale.
+# ### 不确定性提取
+#
+# 识别理由中包含不确定性表述的句子。
 
 
 # %%
 def extract_uncertainties(rationale: str) -> list[str]:
-    """Identify sentences mentioning uncertainty."""
+    """识别提及不确定性的句子。"""
     uncertainty_words = {
         "uncertain",
         "unclear",
@@ -364,15 +358,16 @@ def extract_uncertainties(rationale: str) -> list[str]:
 
 
 # %% [markdown]
-# ### Evidence quality assessment
+# <a id="evidence-quality-assessment"></a>
 #
-# This volume heuristic uses only query and result counts. It does not validate
-# source credibility, independence, or point-in-time availability.
+# ### 证据质量评估
+#
+# 此处的数量启发式只使用查询数和结果数，不验证来源可信度、独立性或时点可用性。
 
 
 # %%
 def assess_evidence_quality(sources_consulted: int, queries_made: int) -> EvidenceQuality:
-    """Assess evidence quality from search metrics."""
+    """根据搜索指标评估证据质量。"""
     if sources_consulted >= 10 and queries_made >= 3:
         return EvidenceQuality.HIGH
     if sources_consulted >= 5 or queries_made >= 2:
@@ -381,33 +376,33 @@ def assess_evidence_quality(sources_consulted: int, queries_made: int) -> Eviden
 
 
 # %% [markdown]
-# ## ReAct step handlers
+# <a id="react-step-handlers"></a>
 #
-# The ReAct loop processes one of three action types per step: a search,
-# a forecast, or an unrecognised action. Extracting each branch as a small
-# free function keeps the agent class focused on iteration and assembly.
+# ## ReAct 步骤处理器
+#
+# ReAct 循环每一步会处理三种动作之一：搜索、预测或无法识别的动作。将每个分支提取为小型自由函数，
+# 可以让智能体类专注于迭代和组装。
 
 
 # %%
-# Check the returned sources, including supplied context.
+# 检查返回的来源，包括提供的上下文。
 
 
 # %% [markdown]
-# ## The ResearchAgent Class
+# <a id="the-researchagent-class"></a>
 #
-# The agent owns the LLM, the search executor, and the iteration budget.
-# Its `run()` method walks the ReAct loop, dispatches each step to the
-# handlers above, and returns an `AgentForecastArtifact` with the
-# accumulated metadata. The class is reused unchanged in NB06 (multi-agent)
-# and NB08 (full pipeline).
+# ## ResearchAgent 类
+#
+# 智能体持有 LLM、搜索执行器和迭代预算。其 `run()` 方法执行 ReAct 循环，将每一步分派给上方的
+# 处理器，并返回包含累计元数据的 `AgentForecastArtifact`。NB06（多智能体）和 NB08（完整流水线）
+# 会直接复用此类。
 
 
 # %%
 class ResearchAgent:
-    """ReAct research agent producing evidence-linked probability forecasts.
+    """生成带证据引用概率预测的 ReAct 研究智能体。
 
-    Implements the same loop as the AIA Forecaster's research agent:
-    search for evidence, then forecast with rich metadata.
+    实现与 AIA Forecaster 研究智能体相同的循环：搜索证据，再生成包含丰富元数据的预测。
     """
 
     def __init__(
@@ -430,7 +425,7 @@ class ResearchAgent:
         market_price: float | None = None,
         evidence: list[SearchResult] | None = None,
     ) -> AgentForecastArtifact:
-        """Research within the budget; retain unsupported attempts as abstentions."""
+        """在预算内开展研究；缺乏依据的尝试会保留为弃答结果。"""
         if self.max_steps < 1 or self.max_search_results < 1:
             raise ValueError("Research budgets must be positive")
         cutoff = date.fromisoformat(question.cutoff_date) if question.cutoff_date else None
@@ -560,30 +555,27 @@ class ResearchAgent:
 
 
 # %% [markdown]
-# ## Running the Research Agent
+# <a id="running-the-research-agent"></a>
 #
-# The question is `CHAPTER_CONTESTED_QUESTION` from `agent_fixtures.py`: *"Will the Federal
-# Reserve hike rates in 2026?"*. It is contested in the specific sense that matters here, which
-# is that two runs of the same agent reach opposite conclusions on it, so it is the question
-# the chapter uses wherever disagreement is the subject.
-# [`07_adversarial_debate`](07_adversarial_debate.ipynb) makes agents argue about it and
-# [`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb) runs the full pipeline on it.
-# [`06_multi_agent_research`](06_multi_agent_research.ipynb) uses the companion
-# `CHAPTER_CLEAR_QUESTION` instead, where the agents agree, so the two can be compared.
+# ## 运行研究智能体
 #
-# On the default path the notebook replays the pinned capture rather than calling anything;
-# the cell below reports the provider, the search tool and the date of the capture it read,
-# each taken from the saved record. Setting `RUN_LIVE = True` with `ANTHROPIC_API_KEY` and
-# `TAVILY_API_KEY` forecasts a current question instead, and will not reproduce the values
-# below.
+# 问题来自 `agent_fixtures.py` 中的 `CHAPTER_CONTESTED_QUESTION`：*“美联储会在 2026 年加息吗？”*。
+# 这里所说的“有争议”有特定含义：同一智能体的两次运行对此问题得出了相反结论，因此本章凡是讨论
+# 分歧都会使用此问题。[`07_adversarial_debate`](07_adversarial_debate.ipynb) 会让智能体对此展开
+# 辩论；[`08_forecasting_pipeline`](08_forecasting_pipeline.ipynb) 会在此问题上运行完整流水线。
+# [`06_multi_agent_research`](06_multi_agent_research.ipynb) 则使用配套的 `CHAPTER_CLEAR_QUESTION`，
+# 各智能体对此意见一致，因此可以比较这两类问题。
+#
+# 默认路径下，Notebook 会重放固定捕获记录，而不会发起调用；下方单元会报告所读取捕获记录中的提供方、
+# 搜索工具和捕获日期。若设置 `RUN_LIVE = True` 并配置 `ANTHROPIC_API_KEY` 和 `TAVILY_API_KEY`，
+# 则会转而预测当前问题，结果不会与下方数值相同。
 
 # %%
 if RUN_LIVE:
     llm = create_llm_client(LLM_PROVIDER)
     search = create_search_client()
 
-    # Wrap the client in a TracingLLMClient so every prompt and raw response is
-    # captured for the run trace we persist at the end of the notebook.
+    # 使用 TracingLLMClient 包装客户端，以便将每条提示词和原始回复都记录到 Notebook 末尾持久化的运行轨迹中。
     tracer_0 = trace_llm(llm, label="agent_0")
     agent = ResearchAgent(
         llm=tracer_0,
@@ -598,9 +590,8 @@ if RUN_LIVE:
     search_name = type(search).__name__
     artifact = agent.run(question)
 else:
-    # Replay: reload the pinned trace and rehydrate its two saved agents. The
-    # first is the single-agent forecast inspected here; the second is the
-    # preview pair shown later. Display cells consume these unchanged.
+    # 重放：重新加载固定轨迹，并恢复其中保存的两个智能体。第一个是此处检查的单智能体预测；第二个是
+    # 后续展示的预览配对。显示单元会直接使用它们，不作修改。
     pinned_run = RunTrace.load(TRACES_DIR / PINNED_TRACE)
     question = pinned_run.question_obj()
     provider_name = pinned_run.provider
@@ -614,12 +605,12 @@ print(f"Search: {search_name}")
 print(f"Question: {question.question}\n")
 
 # %% [markdown]
-# ## Inspecting the Forecast Artifact
+# <a id="inspecting-the-forecast-artifact"></a>
 #
-# One object holds everything the run produced. The first three fields are what the model
-# committed to; the rest were computed from them by the extraction functions above, and are
-# labelled as heuristics wherever they are printed so that a derived class is never read as a
-# measurement.
+# ## 检查预测产物
+#
+# 一个对象保存运行产生的所有内容。前三个字段是模型给出的结果；其余字段由上方的提取函数计算，
+# 并在打印时标注为启发式指标，以免把派生类别误认为测量值。
 
 # %%
 print("=== Forecast ===")
@@ -650,28 +641,27 @@ if artifact.uncertainties:
         print(f"  • {u}")
 
 # %% [markdown]
-# ## Execution Trace
+# <a id="execution-trace"></a>
 #
-# Every search query and its results are captured in the trace. `show_agent_timeline`
-# from `agent_observability` renders the whole run in order: each query, the
-# documents it returned (title, date, URL, and a snippet), and the forecast with
-# the untruncated rationale. This is the per-agent observability view reused
-# across the multi-agent notebooks that follow.
+# ## 执行轨迹
+#
+# 每条搜索查询及其结果都会被记录在轨迹中。`agent_observability` 中的 `show_agent_timeline` 会
+# 按顺序呈现整个运行：每条查询、返回的文档（标题、日期、URL 和摘要），以及带完整理由的预测。这是
+# 后续多智能体 Notebook 会复用的单智能体可观测性视图。
 
 # %%
 print(show_agent_timeline(artifact))
 
 # %% [markdown]
-# ## Tool Execution Audit
+# <a id="tool-execution-audit"></a>
 #
-# The timeline above is assembled from the agent's own traces, which is the model's account of
-# the run. `ToolExecutor` keeps a second, independent record of what it was actually asked to
-# do. On a live run that log carries a per-call `duration_ms`; the pinned trace does not
-# persist wall-clock timing, because a duration measured on one machine reproduces on no other,
-# so the replay path rebuilds the query, status and result count from the saved traces instead.
+# ## 工具执行审计
 #
-# A table rather than aligned text: the same three fields, in a form that sorts, filters and
-# joins without anyone parsing a string.
+# 上方时间线根据智能体自身的轨迹组装，也就是模型对运行的描述。`ToolExecutor` 会独立保存第二份
+# 记录，记录实际收到的调用。实时运行日志包含每次调用的 `duration_ms`；固定轨迹不会持久化墙钟时间，
+# 因为一台机器测得的耗时无法在其他机器上复现，所以重放路径会根据已保存轨迹重建查询、状态和结果数。
+#
+# 这里用表格而非对齐文本展示相同的三个字段，以便排序、筛选和连接，而无需解析字符串。
 
 # %%
 if RUN_LIVE:
@@ -690,7 +680,7 @@ if RUN_LIVE:
         else pl.DataFrame({"query": [], "status": [], "duration_ms": []})
     )
 else:
-    # Replay: reconstruct the search audit from the saved agent traces.
+    # 重放：根据已保存的智能体轨迹重建搜索审计记录。
     search_steps = [t for t in artifact.traces if t.action == "search"]
     audit_df = (
         pl.DataFrame(
@@ -709,37 +699,32 @@ else:
 audit_df
 
 # %% [markdown]
-# Freshness passes and consistency reports that there is no cutoff to enforce, which is a
-# statement about the question rather than a defect in the run. `CHAPTER_CONTESTED_QUESTION`
-# carries `cutoff_date=""` because it was open when it was captured: it asks about the rest of
-# 2026, so no document available on the day could have held the answer and no date needs
-# excluding. The gate having nothing to check is the correct outcome. It has teeth on the
-# resolved questions in `agent_fixtures.py`, each of which carries a cutoff, and reading past
-# one is how a forecasting result gets faked.
+# 新鲜度检查通过；一致性检查则报告无需执行截止日期约束。这说明的是问题本身，而非运行缺陷。
+# 捕获时 `CHAPTER_CONTESTED_QUESTION` 尚未解决，因此其 `cutoff_date=""`：它询问 2026 年剩余
+# 时间会发生什么，当天可获取的文档中不可能已有答案，也无需排除任何日期。门槛没有内容可检查，
+# 正是正确结果。对于 `agent_fixtures.py` 中已解决的问题，各自都带有截止日期，门槛会发挥作用；
+# 读取截止日期之后的信息，正是伪造预测结果的方式。
 #
-# Coverage is a different matter, and its failure says more about the adapter than about the
-# agent. Every item above is tagged `search_results`, because a trace records what the agent
-# searched for and not what kind of evidence it decided each result was. The coverage gate asks
-# for a `base_rate` item and cannot find one, and it could not have found one however well the
-# agent had researched. Reading that as "the agent skipped the base rate" would be reading a
-# limitation of the reconstruction as a finding about the run.
+# 覆盖度则是另一回事，其失败更多反映适配器的局限，而非智能体问题。上方每项内容都标为
+# `search_results`，因为轨迹记录了智能体搜索了什么，却没有记录它将各项结果判断为什么证据。覆盖度
+# 门槛要求 `base_rate` 项，但无法找到；无论智能体研究得多充分，适配器都无法提供此信息。若将其
+# 解读为“智能体漏掉了基准率”，就是把重建方式的局限误当成运行结论。
 #
-# This is the argument [`03_state_and_memory`](03_state_and_memory.ipynb) makes, arriving from
-# the other direction: evidence type is a judgement made while gathering, and a record written
-# afterwards from a trace cannot recover it. An agent that is going to be gated on coverage has
-# to write its state as it goes, classifying each result as it arrives, rather than have the
-# classification inferred from a log at the end.
+# 这与 [`03_state_and_memory`](03_state_and_memory.ipynb) 从另一角度提出的观点一致：证据类型是在
+# 收集时作出的判断，事后根据轨迹写入的记录无法恢复它。若智能体需要通过覆盖度门槛，就必须在运行
+# 过程中写入状态，并在每项结果到达时进行分类，而不能等到最后再从日志推断类别。
 
 # %% [markdown]
-# ## Agent Summary Format
+# <a id="agent-summary-format"></a>
 #
-# When several agents run in parallel, their forecasts are summarized
-# for the supervisor and debate stages. This is the format used downstream.
+# ## 智能体摘要格式
+#
+# 多个智能体并行运行时，会将其预测汇总供监督者和辩论阶段使用。下游采用此格式。
 
 
 # %%
 def format_agent_summary(a: AgentForecastArtifact) -> str:
-    """Format an agent artifact as a summary for supervisor/debate prompts."""
+    """将智能体产物格式化为供监督者/辩论提示词使用的摘要。"""
     lines = [
         f"Agent: {a.agent_id}",
         f"Probability (p_yes): {a.p_yes}",
@@ -762,15 +747,14 @@ def format_agent_summary(a: AgentForecastArtifact) -> str:
 print(format_agent_summary(artifact))
 
 # %% [markdown]
-# ## Two Agents, One Question
+# <a id="two-agents-one-question"></a>
 #
-# The same class with a different id gives a second sample. Nothing else differs: same
-# question, same prompts, same search tool, same model. The two probabilities below come apart
-# anyway, which is the observation the rest of the chapter is built on. Where that variation
-# comes from - which documents each search returned, and the model's own sampling - is not
-# identified here, and [`06_multi_agent_research`](06_multi_agent_research.ipynb) does not
-# identify it either; what that notebook does is run enough copies for the spread to be worth
-# looking at.
+# ## 两个智能体，一个问题
+#
+# 使用同一个类但指定不同 ID，即可得到第二个样本。除此之外没有区别：问题相同、提示词相同、搜索
+# 工具相同、模型相同。下方两个概率仍然不同，这正是本章其余内容要探讨的现象。这里没有识别这种
+# 变化来自何处——每次搜索返回了哪些文档，以及模型自身的采样；[`06_multi_agent_research`](06_multi_agent_research.ipynb)
+# 也不会识别原因，它会运行足够多的副本，使差异范围值得观察。
 
 # %%
 if RUN_LIVE:
@@ -778,7 +762,7 @@ if RUN_LIVE:
     agent_b = ResearchAgent(llm=tracer_1, search=search, agent_id="agent_1", max_steps=MAX_STEPS)
     artifact_b = agent_b.run(question)
 else:
-    # Replay: the pinned trace's second saved agent is this preview run.
+    # 重放：固定轨迹中保存的第二个智能体就是此次预览运行。
     artifact_b = replayed_artifacts[1]
 
 for a in [artifact, artifact_b]:
@@ -787,23 +771,20 @@ if artifact.p_yes is not None and artifact_b.p_yes is not None:
     print(f"Difference: {abs(artifact.p_yes - artifact_b.p_yes):.2f}")
 
 # %% [markdown]
-# **Interpretation**: The captured agents searched and weighted evidence differently.
-# Their probability spread can reflect retrieval, sampling, prompts and model biases.
-# These two runs do not isolate those effects or establish independent information.
-# Notebooks 06 and 07 inspect an ensemble and debate on other questions;
-# resolved comparable runs are needed to assess whether either improves forecasting.
+# **解读**：捕获的智能体采用了不同的搜索方式和证据权重。概率差异可能反映检索、采样、提示词和
+# 模型偏差。这两次运行无法单独识别这些影响，也不能证明信息彼此独立。Notebook 06 和 07 会在
+# 其他问题上检查集成和辩论；要评估它们是否提升了预测能力，还需要使用已解决且可比较的问题运行。
 
 # %% [markdown]
-# ## Persisting the Run Trace
+# <a id="persisting-the-run-trace"></a>
 #
-# The artifact holds the structured forecast; the `TracingLLMClient`s wrapped
-# around each agent hold the raw conversation. `RunTrace.capture` bundles both -
-# the question, both agents' artifacts, and every prompt/response - into one JSON
-# record under `forecast_traces/`, the same auditable format the multi-agent
-# notebooks (NB06–NB08) write. Reload it with `RunTrace.load` to replay exactly
-# what the agent saw and said - which is what the default `RUN_LIVE = False` path
-# does above. A live run writes a fresh trace here; the default replay run reports
-# the pinned trace it loaded rather than overwriting it.
+# ## 持久化运行轨迹
+#
+# 产物保存结构化预测；每个智能体周围包装的 `TracingLLMClient` 保存原始对话。`RunTrace.capture`
+# 会将两者打包到 `forecast_traces/` 下的同一个 JSON 记录中，包括问题、两个智能体产物和每条提示词/
+# 回复；多智能体 Notebook（NB06–NB08）也会写入同样可审计的格式。使用 `RunTrace.load` 重新加载，
+# 即可准确重放智能体看到和说出的内容——上方默认 `RUN_LIVE = False` 路径就是这样做的。实时运行会在
+# 此处写入新的轨迹；默认重放运行则只报告已加载的固定轨迹，不会覆盖它。
 
 # %%
 if RUN_LIVE:
@@ -822,7 +803,7 @@ if RUN_LIVE:
         f"({run.total_tokens():,} tokens) → {trace_path.relative_to(trace_path.parents[1])}"
     )
 else:
-    # Replay: report the pinned trace we loaded rather than writing a new file.
+    # 重放：报告加载的固定轨迹，而不是写入新文件。
     run = pinned_run
     trace_path = TRACES_DIR / PINNED_TRACE
     print(
@@ -832,28 +813,28 @@ else:
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **ResearchAgent** combines the ReAct loop with rich output extraction - every
-#    forecast comes with confidence, sentiment, evidence quality, and uncertainties
-# 2. **Structured artifacts**: `AgentForecastArtifact` captures the complete run -
-#    probability, reasoning, traces, and token usage
-# 3. **Robust parsing**: JSON extraction handles markdown code blocks and malformed
-#    LLM output gracefully
-# 4. **Reusable**: This class is the building block for multi-agent (NB06),
-#    debate (NB07), and full pipeline (NB08) notebooks
-# 5. **Token tracking**: Every LLM call is metered for cost analysis
+# ## 要点总结
 #
-# **Next**: [`aggregation`](05_aggregation_math.ipynb) - the mathematical foundation for combining
-# multiple probability estimates (Neyman extremization, weighted aggregation).
+# 1. **ResearchAgent** 将 ReAct 循环与丰富输出提取结合起来——每个预测都附带置信度、情绪、证据质量
+#    和不确定性。
+# 2. **结构化产物**：`AgentForecastArtifact` 保存完整运行记录——概率、推理、轨迹和 token 用量。
+# 3. **稳健解析**：JSON 提取可以妥善处理 Markdown 代码块和格式错误的 LLM 输出。
+# 4. **可复用**：此类是多智能体（NB06）、辩论（NB07）和完整流水线（NB08）Notebook 的构建模块。
+# 5. **Token 跟踪**：每次 LLM 调用都会计量，以便分析成本。
 #
-# **Book**: Section 24.6 discusses agent design patterns, including the trade-off
-# between agent complexity and forecast calibration.
+# **下一步**：[`aggregation`](05_aggregation_math.ipynb)——组合多个概率估计的数学基础（Neyman 极值化、
+# 加权聚合）。
+#
+# **书中对应内容**：第 24.6 节讨论智能体设计模式，包括智能体复杂度与预测校准之间的权衡。
 
 # %% [markdown]
-# ### Failure test: a probability without evidence
+# <a id="failure-test-a-probability-without-evidence"></a>
 #
-# This scripted model deliberately tries to forecast before acquiring evidence. The actual research loop must retain the attempt and abstain. No live model or invented performance result is involved.
+# ### 失败测试：概率没有证据支持
+#
+# 这个脚本模型会故意在获取证据前尝试预测。实际研究循环必须保留该尝试并弃答。此处不涉及实时模型调用或虚构的性能结果。
 
 
 # %%
@@ -871,12 +852,13 @@ assert unsupported.status == "abstained" and unsupported.p_yes is None
 print(unsupported.status, unsupported.failure_reason)
 
 # %% [markdown]
-# ## Fresh verification of the current loop
+# <a id="fresh-verification-of-the-current-loop"></a>
 #
-# This October 2, 2026 capture uses genuine Sonnet 4.6 and Tavily calls on an
-# unresolved October FOMC question. Inspect its retained evidence and model I/O
-# alongside the original June capture above. The forecast has no outcome score;
-# acceptance means a valid probability, rationale and eligible cited evidence.
+# ## 对当前循环进行最新验证
+#
+# 这份 2026 年 10 月 2 日捕获记录针对尚未解决的十月 FOMC 问题，使用了真实 Sonnet 4.6 和 Tavily
+# 调用。请将其保留的证据和模型输入/输出与上方六月原始捕获记录一起检查。该预测没有结果评分；接受
+# 只表示概率、理由和符合条件的引用证据均有效。
 
 # %%
 verified_run = RunTrace.load(TRACES_DIR / "verified_research_20261002T193656Z_f169a52a0918.json")

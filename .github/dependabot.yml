@@ -1,20 +1,16 @@
-# Dependabot configuration for the ML4T companion repository.
+# ML4T 配套仓库的 Dependabot 配置。
 #
-# This repo is an educational companion to the book — readers clone it and run
-# notebooks locally; it is not a deployed service. The dependency lock is
-# canonical in the private code repo and mirrored here, so a Dependabot PR
-# against this mirror would fork the lock and be overwritten on the next sync.
+# 本仓库是图书的教学配套内容，读者克隆后在本地运行 Notebook，并非已部署的服务。
+# 依赖锁文件的规范版本位于私有代码仓库，在此提供镜像；因此，针对本镜像的 Dependabot PR
+# 会使锁文件产生分叉，并在下次同步时被覆盖。
 #
-# Policy: ALERTS-ONLY. We keep Dependabot *alerts* enabled (the Security tab
-# surfaces new advisories so we can batch-refresh canonically), but we do NOT
-# let Dependabot open PRs against this mirror:
-#   - Automated security-update PRs are disabled at the repository level
-#     (Settings → Code security → Dependabot security updates = off). That
-#     toggle — not this file — is what previously generated the recurring
-#     grouped security PRs; a repo config file cannot suppress them.
-#   - open-pull-requests-limit: 0 additionally disables routine version-bump PRs.
-# Dependency updates are reviewed and batched in the canonical code repo, then
-# the lock is mirrored here — never merged piecemeal on this mirror.
+# 策略：仅告警。保持 Dependabot *告警* 启用，Security 标签页会显示新安全通告，
+# 以便在规范仓库中批量更新；但不允许 Dependabot 对本镜像创建 PR：
+#   - 在仓库层面禁用自动安全更新 PR
+#     （Settings → Code security → Dependabot security updates = off）。
+#     过去反复生成分组安全 PR 的是这个开关，而非本文件；仓库配置文件无法抑制它们。
+#   - open-pull-requests-limit: 0 还会禁用常规版本升级 PR。
+# 依赖更新在规范代码仓库中审查并批量处理，然后将锁文件镜像到这里，绝不在本镜像零散合并。
 version: 2
 updates:
   - package-ecosystem: "uv"

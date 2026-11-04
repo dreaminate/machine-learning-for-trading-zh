@@ -14,37 +14,46 @@
 # ---
 
 # %% [markdown]
-# # Options Greeks: From Theory to Computation
+# <a id="options-greeks-from-theory-to-computation"></a>
 #
-# **Docker image**: `ml4t`
+# # 期权 Greeks：从理论到计算
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Derive Black-Scholes pricing and Greeks from first principles, implement implied
-# volatility via root-finding, and validate the computations against the
-# vendor-supplied values in the AlgoSeek options dataset.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 研究目的
 #
-# - Implement Black-Scholes call/put pricing and verify put-call parity.
-# - Solve for implied volatility numerically using Brent's method.
-# - Code all five Greeks (Delta, Gamma, Vega, Theta, Rho) and visualize their
-#   behavior across moneyness and time to expiration.
-# - Quantify residuals between in-house and vendor-computed Greeks and explain
-#   the residual sources.
+# 从基本原理推导 Black-Scholes 定价与 Greeks，使用求根法计算隐含波动率，并以 AlgoSeek
+# 期权数据集中供应商提供的数值检验本地计算结果。
 #
-# ## Book Reference
+# <a id="learning-objectives"></a>
 #
-# §2.2, "The asset-class market data landscape" - the derivatives part of it.
+# ## 学习目标
 #
-# ## Prerequisites
+# - 实现 Black-Scholes call/put 定价并验证 put-call parity。
+# - 使用 Brent 方法数值求解隐含波动率。
+# - 实现 Delta、Gamma、Vega、Theta、Rho 五个 Greeks，并可视化它们随 moneyness
+#   和到期期限的变化。
+# - 量化本地与供应商 Greeks 之间的残差，并解释误差来源。
 #
-# - Basic calculus (partial derivatives) and the standard normal distribution.
-# - Options terminology from `07_sp500_options_eda`.
-# - The AlgoSeek S&P 500 options EDA parquet at `$ML4T_DATA_PATH/equities/market/sp500/options_eda/`.
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+#
+# §2.2，“The asset-class market data landscape”中的衍生品部分。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置知识与数据
+#
+# - 微积分基础，包括偏导数，以及标准正态分布。
+# - 熟悉 `07_sp500_options_eda` 中的期权术语。
+# - `$ML4T_DATA_PATH/equities/market/sp500/options_eda/` 中已有 AlgoSeek S&P 500
+#   期权 EDA Parquet。
 
 # %%
-"""Options Greeks — Black-Scholes pricing, IV computation, and Greeks validation."""
+"""期权 Greeks：Black-Scholes 定价、IV 计算与 Greeks 检验。"""
 
 import numpy as np
 import plotly.express as px
@@ -58,71 +67,74 @@ from data import load_macro, load_sp500_options_eda
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# The validation sections draw a random sample rather than reading whichever rows happen to
-# come first, so the seed is declared alongside the sample sizes. `head(n)` on this file would
-# return a single trading day, and the sections below say what difference that makes.
+# ### 已声明参数
 #
-# There is no fixed risk-free rate here. The one-year Treasury yield fell by more than a
-# percentage point over 2020, so any single number is wrong for most of the year. The
-# validation section reads a rate per date and prints the range it spans.
+# 验证部分会随机抽样，而不是读取恰好排在最前面的行，因此随机种子与样本量在此一并声明。对该文件调用
+# `head(n)` 会返回同一个交易日的数据；下文会说明这会带来什么影响。
+#
+# 这里不使用固定无风险利率。2020 年一年期国债收益率下降了一个百分点以上，因此任何单一数值对当年大多数时间
+# 都不准确。验证部分会按日期读取利率，并打印其变动范围。
 
 # %% tags=["parameters"]
-N_GREEKS_VALIDATE = 2000  # Options drawn for the Greeks comparison
-N_IV_VALIDATE = 200  # Options drawn for the IV recovery comparison
+N_GREEKS_VALIDATE = 2000  # 用于比较 Greeks 的期权样本数
+N_IV_VALIDATE = 200  # 用于验证 IV 反推结果的期权样本数
 SAMPLE_SEED = 42
 
-# Illustrative underlying price for the Greeks-behaviour charts in sections 2 to 4. These plot
-# the formulas rather than the data, so the level is a round number chosen for readability.
+# 第 2 至第 4 节 Greeks 行为图使用的标的价格示例。这些图展示的是公式而非数据，因此选择一个便于阅读的整数。
 DEMO_SPOT = 100.0
 
-# A constant rate, kept only so the validation can measure what using one costs.
+# 仅保留一个固定利率，以便验证部分量化使用固定利率造成的影响。
 FLAT_RATE_FOR_COMPARISON = 0.015
 
 # %% [markdown]
-# ## 1. The Black-Scholes Framework
+# <a id="1-the-black-scholes-framework"></a>
 #
-# The Black-Scholes model (1973) provides closed-form solutions for European option
-# prices under specific assumptions. Understanding these assumptions is critical for
-# practitioners - model limitations explain many real-world pricing phenomena.
+# ## 1. Black-Scholes 框架
 #
-# ### Model Assumptions
+# Black-Scholes 模型（1973）在一组特定假设下给出欧式期权价格的闭式解。实务研究必须
+# 理解这些假设，因为模型局限能够解释许多现实定价现象。
 #
-# | Assumption | Reality | Implication |
+# <a id="model-assumptions"></a>
+#
+# ### 模型假设
+#
+# | 假设 | 现实情况 | 影响 |
 # |------------|---------|-------------|
-# | Log-normal returns | Fat tails exist | Underprices tail risk |
-# | Constant volatility | Vol changes over time | Need to re-estimate σ |
-# | No dividends | Stocks pay dividends | Use dividend-adjusted models |
-# | No transaction costs | Costs exist | Greeks less useful for small positions |
-# | Continuous trading | Markets close | Weekend/overnight gaps |
-# | European exercise | Many options are American | Early exercise premium missed |
-# | Constant risk-free rate | Rates vary | Use term-matched rates |
+# | 收益率服从对数正态分布 | 实际分布存在厚尾 | 低估尾部风险 |
+# | 波动率恒定 | 波动率随时间变化 | 需要重新估计 σ |
+# | 不分红 | 股票会支付分红 | 使用分红调整模型 |
+# | 没有交易成本 | 实际存在成本 | Greeks 对小头寸的实用性下降 |
+# | 连续交易 | 市场会休市 | 存在周末与隔夜跳空 |
+# | 欧式行权 | 许多期权为美式 | 忽略提前行权溢价 |
+# | 无风险利率恒定 | 利率会变化 | 使用期限匹配的利率 |
 #
-# Despite these limitations, Black-Scholes remains the industry standard for
-# quoting volatility and computing Greeks. The model's tractability outweighs
-# its theoretical shortcomings for most practical applications.
+# 尽管存在这些局限，Black-Scholes 仍是波动率报价和 Greeks 计算的行业标准。对多数实务
+# 场景而言，其可计算性带来的价值超过理论假设上的不足。
 
 # %% [markdown]
-# ### The Black-Scholes Formula
+# <a id="the-black-scholes-formula"></a>
 #
-# For a European call option:
+# ### Black-Scholes 公式
+#
+# 欧式 call 价格为：
 #
 # $$C = S \cdot N(d_1) - K \cdot e^{-rT} \cdot N(d_2)$$
 #
-# For a European put option:
+# 欧式 put 价格为：
 #
 # $$P = K \cdot e^{-rT} \cdot N(-d_2) - S \cdot N(-d_1)$$
 #
-# Where:
-# - $S$ = Current stock price
-# - $K$ = Strike price
-# - $T$ = Time to expiration (in years)
-# - $r$ = Risk-free interest rate
-# - $\sigma$ = Volatility (annualized standard deviation of log returns)
-# - $N(\cdot)$ = Cumulative normal distribution function
+# 其中：
+# - $S$：当前股票价格；
+# - $K$：行权价；
+# - $T$：距离到期的时间，以年计；
+# - $r$：无风险利率；
+# - $\sigma$：波动率，即对数收益率年化标准差；
+# - $N(\cdot)$：标准正态分布累积分布函数。
 #
-# And $d_1$, $d_2$ are:
+# $d_1$ 与 $d_2$ 定义如下：
 #
 # $$d_1 = \frac{\ln(S/K) + (r + \sigma^2/2)T}{\sigma\sqrt{T}}$$
 #
@@ -130,54 +142,60 @@ FLAT_RATE_FOR_COMPARISON = 0.015
 
 
 # %%
-# Small helper functions for d1 and d2 (tightly coupled, <=5 lines each)
+# `d1` 与 `d2` 的小型辅助函数；两者紧密相关，各不超过五行
 def d1(S: float, K: float, T: float, r: float, sigma: float) -> float:
-    """Compute d1 parameter for Black-Scholes formula."""
+    """计算 Black-Scholes 公式中的 d1。"""
     return (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
 
 
 def d2(S: float, K: float, T: float, r: float, sigma: float) -> float:
-    """Compute d2 parameter: d2 = d1 - sigma * sqrt(T)."""
+    """计算 d2，即 d1 - sigma * sqrt(T)。"""
     return d1(S, K, T, r, sigma) - sigma * np.sqrt(T)
 
 
 # %% [markdown]
-# ### Call Pricing
+# <a id="call-pricing"></a>
+#
+# ### Call 定价
 
 
 # %%
 def bs_call_price(S: float, K: float, T: float, r: float, sigma: float) -> float:
-    """Black-Scholes price for a European call option."""
+    """计算欧式 call 的 Black-Scholes 价格。"""
     if T <= 0:
-        return max(S - K, 0)  # Intrinsic value at expiration
+        return max(S - K, 0)  # 到期时的内在价值
     d_1 = d1(S, K, T, r, sigma)
     d_2 = d2(S, K, T, r, sigma)
     return S * stats.norm.cdf(d_1) - K * np.exp(-r * T) * stats.norm.cdf(d_2)
 
 
 # %% [markdown]
-# ### Put Pricing
+# <a id="put-pricing"></a>
+#
+# ### Put 定价
 
 
 # %%
 def bs_put_price(S: float, K: float, T: float, r: float, sigma: float) -> float:
-    """Black-Scholes price for a European put option."""
+    """计算欧式 put 的 Black-Scholes 价格。"""
     if T <= 0:
-        return max(K - S, 0)  # Intrinsic value at expiration
+        return max(K - S, 0)  # 到期时的内在价值
     d_1 = d1(S, K, T, r, sigma)
     d_2 = d2(S, K, T, r, sigma)
     return K * np.exp(-r * T) * stats.norm.cdf(-d_2) - S * stats.norm.cdf(-d_1)
 
 
 # %% [markdown]
-# ### Unified Pricing Function
+# <a id="unified-pricing-function"></a>
+#
+# ### 统一定价函数
 
 
 # %%
 def bs_price(
     S: float, K: float, T: float, r: float, sigma: float, option_type: str = "call"
 ) -> float:
-    """Black-Scholes option price (call or put)."""
+    """计算 call 或 put 的 Black-Scholes 价格。"""
     if option_type.lower() == "call":
         return bs_call_price(S, K, T, r, sigma)
     else:
@@ -185,22 +203,24 @@ def bs_price(
 
 
 # %% [markdown]
-# ### Verify Put-Call Parity
+# <a id="verify-put-call-parity"></a>
 #
-# A fundamental relationship that must hold for European options:
+# ### 验证 Put-Call Parity
+#
+# 欧式期权必须满足以下基本关系：
 #
 # $$C - P = S - K \cdot e^{-rT}$$
 #
-# This provides a sanity check for our implementation.
+# 该关系可用于检查实现是否存在明显错误。
 
 # %%
-# Test parameters
+# 测试参数
 S, K, T, r, sigma = 100, 100, 0.25, 0.05, 0.20
 
 call_price = bs_call_price(S, K, T, r, sigma)
 put_price = bs_put_price(S, K, T, r, sigma)
 
-# Put-call parity check
+# 检查 put-call parity
 lhs = call_price - put_price
 rhs = S - K * np.exp(-r * T)
 
@@ -214,15 +234,16 @@ print(f"  S - Ke^(-rT) = {rhs:.6f}")
 print(f"  Difference: {abs(lhs - rhs):.2e}")
 
 # %% [markdown]
-# ## 2. Implied Volatility Computation
+# <a id="2-implied-volatility-computation"></a>
 #
-# Implied volatility (IV) is the volatility value that, when plugged into
-# Black-Scholes, produces the observed market price. Since there's no closed-form
-# solution, we must solve numerically:
+# ## 2. 隐含波动率计算
+#
+# 隐含波动率（IV）是使 Black-Scholes 理论价格等于观测市场价格的波动率。该问题没有闭式解，
+# 必须通过数值方法求解：
 #
 # $$\text{Find } \sigma^* \text{ such that } BS(S, K, T, r, \sigma^*) = P_{market}$$
 #
-# We'll use Brent's method (a robust root-finding algorithm) to solve this.
+# 这里使用稳健的求根算法 Brent 方法。
 
 
 # %%
@@ -235,27 +256,27 @@ def implied_volatility(
     option_type: str = "call",
     bounds: tuple = (0.001, 5.0),
 ) -> float | None:
-    """Compute implied volatility using Brent's method.
+    """使用 Brent 方法计算隐含波动率。
 
-    Returns the volatility that makes BS price equal market_price, or None.
+    返回使 BS 理论价格等于 `market_price` 的波动率；无解时返回 None。
     """
     if T <= 0:
         return None
 
-    # Define objective function: BS_price(sigma) - market_price = 0
+    # 目标方程：BS_price(sigma) - market_price = 0
     def objective(sigma):
         return bs_price(S, K, T, r, sigma, option_type) - market_price
 
     try:
-        # Check if solution exists within bounds
+        # 检查给定区间内是否存在解
         f_low = objective(bounds[0])
         f_high = objective(bounds[1])
 
         if f_low * f_high > 0:
-            # No sign change - no solution in bounds
+            # 函数值没有变号，区间内无解
             return None
 
-        # Brent's method for root finding
+        # 使用 Brent 方法求根
         iv = brentq(objective, bounds[0], bounds[1], xtol=1e-8)
         return iv
 
@@ -264,7 +285,7 @@ def implied_volatility(
 
 
 # %%
-# Test IV computation
+# 测试 IV 计算
 test_vol = 0.25
 test_call_price = bs_call_price(S, K, T, r, test_vol)
 
@@ -277,42 +298,45 @@ print(f"Recovered IV: {recovered_iv:.4f}")
 print(f"Error: {abs(test_vol - recovered_iv):.2e}")
 
 # %% [markdown]
-# ## 3. The Greeks: Measuring Option Sensitivities
+# <a id="3-the-greeks-measuring-option-sensitivities"></a>
 #
-# Greeks measure how option prices change with respect to various inputs.
-# They're essential for:
-# - **Hedging**: Neutralizing unwanted exposures
-# - **Risk Management**: Understanding portfolio sensitivities
-# - **Trading**: Identifying mispriced options
+# ## 3. Greeks：衡量期权敏感度
 #
-# ### Summary of Greeks
+# Greeks 衡量期权价格对不同输入变量的变化敏感度，主要用途包括：
+# - **对冲**：中和不需要的风险敞口；
+# - **风险管理**：理解组合的局部敏感度；
+# - **交易**：识别相对误定价的期权。
 #
-# | Greek | Symbol | Measures | Formula |
+# <a id="summary-of-greeks"></a>
+#
+# ### Greeks 概览
+#
+# | Greek | 符号 | 衡量对象 | 定义 |
 # |-------|--------|----------|---------|
-# | Delta | $\Delta$ | ∂V/∂S | Price sensitivity to underlying |
-# | Gamma | $\Gamma$ | ∂²V/∂S² | Delta sensitivity to underlying |
-# | Vega | $\mathcal{V}$ | ∂V/∂σ | Price sensitivity to volatility |
-# | Theta | $\Theta$ | ∂V/∂t | Price sensitivity to time (decay) |
-# | Rho | $\rho$ | ∂V/∂r | Price sensitivity to interest rate |
+# | Delta | $\Delta$ | ∂V/∂S | 期权价格对标的价格的敏感度 |
+# | Gamma | $\Gamma$ | ∂²V/∂S² | Delta 对标的价格的敏感度 |
+# | Vega | $\mathcal{V}$ | ∂V/∂σ | 期权价格对波动率的敏感度 |
+# | Theta | $\Theta$ | ∂V/∂t | 期权价格对时间流逝的敏感度 |
+# | Rho | $\rho$ | ∂V/∂r | 期权价格对利率的敏感度 |
 
 # %% [markdown]
 # ### Delta ($\Delta$)
 #
-# Delta measures the rate of change of option price with respect to the underlying:
+# Delta 衡量期权价格相对标的价格的变化率：
 #
 # $$\Delta_{call} = N(d_1)$$
 # $$\Delta_{put} = N(d_1) - 1 = -N(-d_1)$$
 #
-# **Interpretation**:
-# - Call delta ranges from 0 to 1
-# - Put delta ranges from -1 to 0
-# - At-the-money options have an absolute delta near one half
-# - Delta also approximates probability of finishing ITM
+# **解释**：
+# - 看涨期权的 delta 范围为 0 到 1。
+# - 看跌期权的 delta 范围为 -1 到 0。
+# - 平值期权的 delta 绝对值接近 0.5。
+# - Delta 也近似表示期权最终处于价内状态的概率。
 
 
 # %%
 def delta(S: float, K: float, T: float, r: float, sigma: float, option_type: str = "call") -> float:
-    """Compute Black-Scholes delta."""
+    """计算 Black-Scholes delta。"""
     if T <= 0:
         if option_type.lower() == "call":
             return 1.0 if S > K else 0.0
@@ -330,22 +354,22 @@ def delta(S: float, K: float, T: float, r: float, sigma: float, option_type: str
 # %% [markdown]
 # ### Gamma ($\Gamma$)
 #
-# Gamma measures the rate of change of delta (option's "acceleration"):
+# Gamma 衡量 delta 的变化率，可理解为期权价格对标的价格的“加速度”：
 #
 # $$\Gamma = \frac{N'(d_1)}{S \sigma \sqrt{T}}$$
 #
-# Where $N'(x)$ is the standard normal PDF.
+# 其中 $N'(x)$ 为标准正态分布概率密度函数。
 #
-# **Interpretation**:
-# - Gamma is highest for ATM options near expiration
-# - Same for calls and puts (by put-call parity)
-# - High gamma = delta changes rapidly = harder to hedge
+# **解释**：
+# - 临近到期的 ATM 期权 Gamma 最高；
+# - 根据 put-call parity，call 与 put 的 Gamma 相同；
+# - Gamma 越高，delta 变化越快，对冲难度越大。
 
 
 # %%
 def gamma(S: float, K: float, T: float, r: float, sigma: float) -> float:
     """
-    Compute Black-Scholes gamma (same for calls and puts).
+    计算 Black-Scholes gamma；call 与 put 的 gamma 相同。
     """
     if T <= 0:
         return 0.0
@@ -357,22 +381,21 @@ def gamma(S: float, K: float, T: float, r: float, sigma: float) -> float:
 # %% [markdown]
 # ### Vega ($\mathcal{V}$)
 #
-# Vega measures sensitivity to implied volatility:
+# Vega 衡量期权价格对隐含波动率的敏感度：
 #
 # $$\mathcal{V} = S \sqrt{T} \cdot N'(d_1)$$
 #
-# **Interpretation**:
-# - Usually quoted per percentage-point change in volatility (divide by one hundred)
-# - Highest for ATM options with longer time to expiration
-# - Same for calls and puts
+# **解释**：
+# - 通常按波动率每变动一个百分点报价（将数值除以 100）。
+# - 对于剩余期限较长的平值期权，vega 最高。
+# - 看涨期权和看跌期权的 vega 相同。
 
 
 # %%
 def vega(S: float, K: float, T: float, r: float, sigma: float) -> float:
     """
-    Compute Black-Scholes vega.
-    Returns vega per 1 point (100%) change in volatility.
-    Divide by 100 for vega per 1% change.
+    计算 Black-Scholes vega。
+    返回波动率变动 1，即 100% 时的 vega；除以 100 可得到波动率变动 1% 时的 vega。
     """
     if T <= 0:
         return 0.0
@@ -384,23 +407,22 @@ def vega(S: float, K: float, T: float, r: float, sigma: float) -> float:
 # %% [markdown]
 # ### Theta ($\Theta$)
 #
-# Theta measures time decay - how option value erodes as time passes:
+# Theta 衡量时间衰减，即期权价值如何随时间流逝而减少：
 #
 # $$\Theta_{call} = -\frac{S \sigma N'(d_1)}{2\sqrt{T}} - rKe^{-rT}N(d_2)$$
 #
 # $$\Theta_{put} = -\frac{S \sigma N'(d_1)}{2\sqrt{T}} + rKe^{-rT}N(-d_2)$$
 #
-# **Interpretation**:
-# - Usually negative (options lose value over time)
-# - Accelerates as expiration approaches
-# - Deep ITM puts can have positive theta
+# **解释**：
+# - Theta 通常为负，因为期权价值会随时间下降；
+# - 越临近到期，时间衰减越快；
+# - 深度 ITM put 的 theta 可能为正。
 
 
 # %%
 def theta(S: float, K: float, T: float, r: float, sigma: float, option_type: str = "call") -> float:
     """
-    Compute Black-Scholes theta (per year).
-    Divide by 365 for daily theta.
+    计算 Black-Scholes 年度 theta；除以 365 可得到日度 theta。
     """
     if T <= 0:
         return 0.0
@@ -421,22 +443,21 @@ def theta(S: float, K: float, T: float, r: float, sigma: float, option_type: str
 # %% [markdown]
 # ### Rho ($\rho$)
 #
-# Rho measures sensitivity to interest rates:
+# Rho 衡量期权价格对利率的敏感度：
 #
 # $$\rho_{call} = KTe^{-rT}N(d_2)$$
 # $$\rho_{put} = -KTe^{-rT}N(-d_2)$$
 #
-# **Interpretation**:
-# - Less important for short-dated options
-# - Higher rates benefit calls, hurt puts
-# - Often the least-monitored Greek
+# **解释**：
+# - 对短期限期权影响较小；
+# - 利率上升通常有利于 call、不利于 put；
+# - Rho 往往是监控最少的 Greek。
 
 
 # %%
 def rho(S: float, K: float, T: float, r: float, sigma: float, option_type: str = "call") -> float:
     """
-    Compute Black-Scholes rho (per 1 point change in rate).
-    Divide by 100 for rho per 1% change.
+    计算利率变动 1，即 100% 时的 Black-Scholes rho；除以 100 可得到利率变动 1% 时的 rho。
     """
     if T <= 0:
         return 0.0
@@ -450,24 +471,26 @@ def rho(S: float, K: float, T: float, r: float, sigma: float, option_type: str =
 
 
 # %% [markdown]
-# ### All Greeks Summary Function
+# <a id="all-greeks-summary-function"></a>
+#
+# ### Greeks 汇总函数
 
 
 # %%
 def compute_all_greeks(
     S: float, K: float, T: float, r: float, sigma: float, option_type: str = "call"
 ) -> dict:
-    """Compute all Greeks for an option."""
+    """计算单个期权的全部 Greeks。"""
     return {
         "delta": delta(S, K, T, r, sigma, option_type),
         "gamma": gamma(S, K, T, r, sigma),
-        "vega": vega(S, K, T, r, sigma) / 100,  # Per 1% vol change
-        "theta": theta(S, K, T, r, sigma, option_type) / 365,  # Daily
-        "rho": rho(S, K, T, r, sigma, option_type) / 100,  # Per 1% rate change
+        "vega": vega(S, K, T, r, sigma) / 100,  # 波动率变动 1% 时的敏感度
+        "theta": theta(S, K, T, r, sigma, option_type) / 365,  # 日度 theta
+        "rho": rho(S, K, T, r, sigma, option_type) / 100,  # 利率变动 1% 时的敏感度
     }
 
 
-# Test the Greeks
+# 测试 Greeks 计算
 test_greeks = compute_all_greeks(S=100, K=100, T=0.25, r=0.05, sigma=0.20)
 
 print("=== Greeks for ATM Call (S=K=100, T=0.25yr, σ=20%) ===")
@@ -475,20 +498,21 @@ for greek, value in test_greeks.items():
     print(f"{greek.capitalize():>6}: {value:>10.6f}")
 
 # %% [markdown]
-# ## 4. Greeks Visualization
+# <a id="4-greeks-visualization"></a>
 #
-# Understanding how Greeks behave across different strikes and times to
-# expiration is crucial for option traders.
+# ## 4. Greeks 可视化
+#
+# 理解 Greeks 如何随行权价和剩余期限变化，是期权交易与风险管理的基础。
 
 # %%
-# Generate data for visualization
+# 生成可视化数据
 strikes = np.linspace(80, 120, 41)
 S_0 = DEMO_SPOT
 r_0 = 0.05
 sigma_0 = 0.20
-times = [0.25, 0.5, 1.0]  # 3mo, 6mo, 1yr
+times = [0.25, 0.5, 1.0]  # 3 个月、6 个月、1 年
 
-# Compute Greeks across strikes for different expirations
+# 计算不同期限下 Greeks 随行权价的变化
 greeks_data = []
 for T_val in times:
     for K_val in strikes:
@@ -506,10 +530,12 @@ for T_val in times:
 greeks_df = pl.DataFrame(greeks_data)
 
 # %% [markdown]
-# ### Delta vs Moneyness
+# <a id="delta-vs-moneyness"></a>
 #
-# Delta transitions from 0 (deep OTM) to 1 (deep ITM), with the steepest
-# slope at ATM. Shorter-dated options have sharper transitions.
+# ### Delta 与价内外状态
+#
+# Delta 从深度 OTM 时的 0 过渡到深度 ITM 时的 1，在 ATM 附近斜率最大；期限越短，
+# 过渡越陡。
 
 # %%
 fig = px.line(
@@ -528,10 +554,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Gamma Concentration Near ATM
+# <a id="gamma-concentration-near-atm"></a>
 #
-# Gamma peaks at ATM and increases dramatically as expiration approaches.
-# This is why short-dated ATM options are difficult to hedge.
+# ### Gamma 集中在 ATM 附近
+#
+# Gamma 在 ATM 处达到峰值，并在临近到期时急剧上升。这正是短期限 ATM 期权难以对冲的原因。
 
 # %%
 fig = px.line(
@@ -550,10 +577,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Theta Decay Acceleration
+# <a id="theta-decay-acceleration"></a>
 #
-# Theta (time decay) accelerates as expiration approaches. Options lose
-# value faster in their final weeks.
+# ### Theta 衰减加速
+#
+# 临近到期时，Theta 所反映的时间衰减会加速，期权在最后数周损失时间价值的速度更快。
 
 # %%
 fig = px.line(
@@ -578,11 +606,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Vega Term Structure
+# <a id="vega-term-structure"></a>
 #
-# Longer-dated options have higher vega - they're more sensitive to
-# volatility changes. This makes sense: more time means more opportunity
-# for volatility to impact the final payoff.
+# ### Vega 期限结构
+#
+# 长期限期权的 Vega 更高，对波动率变化更敏感。剩余时间越长，波动率影响最终收益的机会越多。
 
 # %%
 fig = px.line(
@@ -605,27 +633,23 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Validation Against AlgoSeek Data
+# <a id="5-validation-against-algoseek-data"></a>
 #
-# The Greeks above are held against the vendor's pre-computed values for the same contracts.
-# Two choices decide whether that comparison means anything, and both are easy to get wrong in
-# a way that flatters the result.
+# ## 5. 与 AlgoSeek 数据对照
 #
-# **The rate has to move.** Black-Scholes takes a risk-free rate, and 2020 is the wrong year to
-# pick one number for: the one-year Treasury yield fell by more than a percentage point over
-# the twelve months, and the cell below prints where it started and finished. A constant chosen
-# from the start of the sample is roughly right in January and wrong by most of that fall for
-# the rest of the year. The rate is read per date from the macro panel instead, and the cost of
-# using a constant is measured rather than assumed.
+# 将上方计算的 Greeks 与供应商为相同合约预先计算的数值进行比较。两个选择决定该比较是否有意义，而且两者都很
+# 容易出错，并可能让结果显得更好。
 #
-# The panel's shortest maturity is one year, and these options have twenty to ninety days to
-# run, so this is the nearest available rate rather than a term-matched one. That is a real
-# limitation and it is named here rather than papered over.
+# **利率必须随时间变化。** Black-Scholes 模型需要无风险利率，而 2020 年并不适合用一个固定数值：一年期国债收益率
+# 在这十二个月里下降了一个百分点以上，下方单元会打印其年初和年末的数值。若使用样本起点的利率，它在 1 月大致
+# 正确，但在之后的大部分时期都没有反映利率下降。这里改为从宏观数据面板读取每日利率，并量化使用固定利率的影响，
+# 而不是假设其影响。
 #
-# **The sample has to be a sample.** The filtered frame is sorted, so its first rows are all
-# from the earliest dates, so reading the head of it validates the model against a handful of
-# trading days while reporting the answer as though it covered the year. The sample below is drawn at
-# random, and the cell prints how many days each choice actually reaches.
+# 该面板最短期限为一年，而这些期权的剩余期限为 20 至 90 天，因此使用的是最接近的可用利率，并非期限完全匹配的
+# 利率。这是真实存在的局限，在此明确说明，而不加以掩饰。
+#
+# **抽样必须具有代表性。** 筛选后的数据框已排序，因此最前面的行都来自最早日期。若只读取表头行，就只用少数交易日
+# 验证模型，却把结果说成覆盖了全年。下方会随机抽样，并打印每种取样实际覆盖的日期数量。
 
 # %%
 rates = (
@@ -657,8 +681,7 @@ print(f"Loaded {len(options):,} option records")
 print(f"Columns: {options.columns}")
 
 # %% [markdown]
-# The filter keeps contracts with a month or two to run and a solved implied volatility, which
-# is the population the vendor's Greeks are meaningful for.
+# 筛选条件保留剩余期限约一至两个月、且隐含波动率已成功求解的合约；供应商 Greeks 只有对这类样本才具有可比性。
 
 # %%
 options_filtered = (
@@ -691,7 +714,7 @@ print(f"A random sample of the same size covers {greeks_sample['date'].n_unique(
 options_filtered.head(5)
 
 # %%
-# Compute our Greeks for each option
+# 逐个期权计算本地 Greeks
 validation_results = []
 
 for row in greeks_sample.iter_rows(named=True):
@@ -708,7 +731,7 @@ for row in greeks_sample.iter_rows(named=True):
     our_theta = theta(S, K, T, r, sigma, opt_type) / 365
     flat_delta = delta(S, K, T, FLAT_RATE_FOR_COMPARISON, sigma, opt_type)
 
-    # AlgoSeek values
+    # AlgoSeek 提供的数值
     algoseek_delta = row["delta"]
     algoseek_gamma = row["gamma"]
     algoseek_vega = row["vega"]
@@ -739,7 +762,7 @@ for row in greeks_sample.iter_rows(named=True):
 validation_df = pl.DataFrame(validation_results)
 
 # %%
-# Calculate validation errors
+# 计算与供应商数值的误差
 validation_df = validation_df.with_columns(
     delta_error=(pl.col("our_delta") - pl.col("algoseek_delta")).abs(),
     gamma_error=(pl.col("our_gamma") - pl.col("algoseek_gamma")).abs(),
@@ -747,7 +770,7 @@ validation_df = validation_df.with_columns(
     theta_error=(pl.col("our_theta") - pl.col("algoseek_theta")).abs(),
 )
 
-# Summary statistics
+# 汇总统计量
 print("=== Greeks Validation Summary ===")
 print(f"Options validated: {len(validation_df)}")
 print()
@@ -766,18 +789,19 @@ for greek in ["delta", "gamma", "vega", "theta"]:
     print()
 
 # %% [markdown]
-# ### Validation Scatter Plots
+# <a id="validation-scatter-plots"></a>
+#
+# ### 对照散点图
 
 # %% [markdown]
-# All four panels are built in one cell. Splitting figure construction across cells lets
-# papermill flush the inline backend mid-render, capturing the delta and gamma panels as a
-# figure of their own and leaving vega and theta empty in the published one.
+# 四个面板在同一个单元中构建。若将绘图代码拆到多个单元，Papermill 可能会在绘制到一半时刷新内嵌绘图后端，
+# 把 Delta 和 Gamma 面板单独保存为一张图，导致最终发布的图中 Vega 和 Theta 面板为空。
 
 # %%
 fig = make_subplots(rows=2, cols=2, subplot_titles=["Delta", "Gamma", "Vega", "Theta"])
 
 
-# Helper: draw scatter + reference 45° line into one panel.
+# 辅助函数：在单个面板中绘制散点与 45 度参考线
 def _add_validation_panel(row: int, col: int, x_col: str, y_col: str, name: str) -> None:
     x_vals = validation_df[x_col].to_list()
     y_vals = validation_df[y_col].to_list()
@@ -828,16 +852,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Sources of Discrepancy
+# <a id="sources-of-discrepancy"></a>
 #
-# Several things could produce a gap between two Black-Scholes implementations of the same
-# contract: the rate, dividends, the exercise style, the root-finder, and the moment at which
-# each side stamped the underlying price. Listing them costs nothing and settles nothing. Two
-# of them make predictions this data can test.
+# ### 差异来源
 #
-# **The rate.** If the constant rate matters, replacing it with a per-date one should shrink
-# the residual. Both were computed for every option in the sample, so this is a direct
-# comparison rather than an argument.
+# 同一合约的两种 Black-Scholes 实现可能因多种因素产生差异：利率、分红、行权方式、求根器，以及双方记录标的价格
+# 的时点。列出这些因素并不困难，但仅仅列出并不能解决问题。其中有两项可以根据这份数据提出预测并加以检验。
+#
+# **利率。** 如果固定利率确实造成影响，那么改用逐日利率后，残差应当缩小。样本中每份期权都已分别用这两种利率
+# 计算，因此可以直接比较，而不只是进行推测。
 
 # %%
 _flat_err = (validation_df["flat_delta"] - validation_df["algoseek_delta"]).abs()
@@ -853,16 +876,13 @@ print(
 print(f"Reduction in the mean: {1 - _dated_err.mean() / _flat_err.mean():.0%}")
 
 # %% [markdown]
-# The rate is a large part of it, and a flat rate was inflating the residual by a substantial
-# fraction. That is worth dwelling on, because the flat rate would have looked fine: validated
-# against the first rows of the file, which are all from early January, a rate chosen for early
-# January is very nearly correct. Two shortcuts that conceal each other is the ordinary way an
-# error of this kind stays in place.
+# 利率差异解释了残差中的很大一部分；固定利率使残差显著增大。这一点值得注意，因为固定利率看起来也可能没有问题：
+# 文件开头几行都来自 1 月初，用 1 月初的利率验证，自然会得到近乎正确的结果。两个捷径彼此掩盖，是这类错误通常
+# 长期存在的原因。
 #
-# **The exercise style.** Every contract in this file is American - the `option_style` column
-# says so - and the formulas here are European. Early exercise is worth most on deep
-# in-the-money puts, where the holder can take the strike now rather than wait for it. So if
-# the exercise style drives the residual, deep in-the-money puts should be the worst rows.
+# **行权方式。** `option_style` 列显示，文件中的所有合约都是美式期权，而这里使用的公式针对欧式期权。提前行权
+# 对深度价内看跌期权最有价值，因为持有人可以立即收到行权价，而不必等待。因此，如果行权方式导致残差，深度价内
+# 看跌期权应当是误差最大的样本。
 
 # %%
 print(f"option_style values in the file: {options['option_style'].unique().to_list()}")
@@ -882,21 +902,16 @@ _by_side = (
 _by_side
 
 # %% [markdown]
-# The prediction does not come through: the residual is largest **near the money** on both
-# sides, and deep in-the-money puts carry the smallest of the six groups.
+# 这一预测并未得到支持：看涨期权和看跌期权的残差都在**平值附近**最大；在六个分组中，深度价内看跌期权的残差
+# 最小。
 #
-# **That does not clear the exercise style, and it is worth being precise about why.** Early
-# exercise shows up first in an option's *price*. Its effect on delta deep in the money is
-# muted, because an American and a European put that far in the money both have deltas pinned
-# near minus one. So this test is looking for an exercise-style effect in the one place where
-# delta is least able to reveal it, and a small residual there is weak evidence. What the table
-# does establish is where the residual concentrates, which is a fact about the data whatever
-# causes it.
+# **这并不能排除行权方式的影响，而且需要准确说明原因。** 提前行权首先会影响期权的*价格*。在深度价内区域，它对
+# delta 的影响较弱，因为深度价内的美式和欧式看跌期权 delta 都接近 -1。因此，这项检验是在 delta 最难体现行权
+# 方式影响的位置寻找该影响；该处残差较小只能算弱证据。表格能够确认的是残差集中在哪里；无论原因是什么，这都
+# 是关于数据的事实。
 #
-# Largest near the money is where gamma is highest, and gamma is what turns a difference in
-# inputs into a difference in delta. That makes an input difference a plausible contributor and
-# gives a way to express the residual in units a reader can judge: divide it by gamma to get
-# the change in the underlying price that would produce the same delta gap.
+# 残差在平值附近最大，而此处 gamma 也最高；gamma 会将输入差异转化为 delta 差异。因此，输入值差异可能是一个
+# 原因，也可以将残差换算成读者更容易判断的单位：用残差除以 gamma，得到产生同等 delta 差异所需的标的价格变动。
 
 # %%
 _implied = validation_df.filter(pl.col("our_gamma") > 0).with_columns(
@@ -917,32 +932,26 @@ print(
 )
 
 # %% [markdown]
-# A fraction of a percent of the underlying price would account for what is left. That is a
-# re-expression of the residual, not an attribution of it: a spot difference of that size is
-# *consistent* with what we see, and so are several other things, including the exercise style
-# the previous test could not rule out. What the figure does is put the residual on a scale
-# where its size can be judged, and on that scale it is small.
+# 标的价格变动不到百分之一，就足以解释剩余误差。这只是对残差的另一种表达，并非对其原因的归因：这样的现货价格
+# 差异与观测结果*相符*，其他一些因素也可能造成相同结果，包括上一项检验未能排除的行权方式影响。图表的作用是将
+# 残差换算到可判断大小的尺度；在这一尺度上，残差较小。
 #
-# Where the section ends up is one source measured and settled, and a remainder that is bounded
-# but not explained. The rate was ours to get wrong and we got it wrong; fixing it accounts for
-# a large share. Attributing the rest would need a comparison that holds the pricing model and
-# every input fixed and varies one thing at a time, which this file cannot support because it
-# does not record what the vendor used. Saying so is the honest end of the analysis, and it is
-# a better place to stop than a list of five candidates presented as though naming them were
-# the same as testing them.
+# 本节的结论是：有一个来源已被测量并确认，剩余误差有界但尚未解释。利率是我们可以设错的输入，而我们确实设错了；
+# 修正利率能够解释残差中的很大一部分。若要归因其余部分，需要固定定价模型和所有其他输入，每次只改变一个因素进行
+# 比较；但该文件没有记录供应商使用的参数，因此无法完成这种检验。坦诚说明这一点，才是分析应有的结束方式；这比
+# 列出五种可能原因、仿佛说出原因就等于完成检验，更严谨。
 
 # %% [markdown]
-# ## 6. Computing IV from Market Prices
+# <a id="6-computing-iv-from-market-prices"></a>
 #
-# Let's demonstrate computing implied volatility from the observed option
-# prices and compare to the provided IV values.
+# ## 6. 根据市场价格计算 IV
+#
+# 根据观测期权价格估计隐含波动率，并与数据集提供的 IV 进行比较。
 
 # %% [markdown]
-# One filter has to be added before the comparison means anything. `options_filtered` keeps
-# every row with a usable implied volatility, and notebook 07 showed that only about seventy
-# percent of this file's volatilities were solved from the quote - the rest are extrapolated,
-# interpolated, or taken from the other side of the put-call pair. Comparing our solve against
-# a number the vendor did not solve measures the vendor's fallback rule, not either solver.
+# 要让比较有意义，必须再添加一项筛选。`options_filtered` 保留所有隐含波动率可用的行，而 Notebook 07 显示，该
+# 文件中只有约 70% 的波动率是根据报价直接求解的；其余数值来自外推、插值，或看跌看涨配对的另一侧。若将我们的
+# 求解结果与供应商并未直接求解的数值比较，测量到的只是供应商的回退规则，而不是任一求解器的表现。
 
 # %%
 iv_candidates = options_filtered.filter(pl.col("iv_convergence") == "Converged")
@@ -985,8 +994,8 @@ print(f"  solver returned a volatility: {len(iv_solved)}")
 print(f"  solver failed:                {len(iv_df) - len(iv_solved)}")
 
 # %% [markdown]
-# The failures are counted rather than dropped. A solver that silently discards the cases it
-# cannot handle and then averages what is left reports the accuracy of the easy subset.
+# 失败的求解会计数，而不会被丢弃。若求解器静默删除无法处理的案例，再对剩余样本取平均，报告的就只是简单样本
+# 子集上的准确度。
 
 # %%
 iv_df = iv_solved.with_columns(
@@ -1002,16 +1011,13 @@ print(
 )
 
 # %% [markdown]
-# Every option solves, and the agreement is close: the median disagreement is a fifth of a
-# volatility point and most rows are within one point of the vendor.
+# 每份期权都成功求解，且结果接近：中位数差异为 0.2 个波动率百分点，大多数行与供应商数值相差不到一个百分点。
 #
-# That is worth pausing on, because the same comparison run without the `iv_convergence` filter
-# looks very different - solver failures, and a mean many times the median. None of that was
-# about the solvers. It was the comparison reaching for vendor volatilities that had been
-# extrapolated rather than solved, and then treating the difference as a disagreement between
-# two implementations of the same calculation.
+# 这一点值得注意，因为如果不使用 `iv_convergence` 筛选，同一比较会呈现完全不同的结果：出现求解失败，且平均误差
+# 远大于中位数。这些现象都与求解器无关，而是因为比较使用了供应商通过外推而非求解得到的波动率，并将其差异误当成
+# 两种相同计算方法的实现分歧。
 #
-# The next table splits what remains by time value, and finds no such split.
+# 下一张表按时间价值拆分剩余差异，检验是否存在这种分组差别。
 
 # %%
 iv_by_time_value = (
@@ -1034,28 +1040,23 @@ iv_by_time_value = (
 iv_by_time_value
 
 # %% [markdown]
-# The buckets agree with each other, and one bucket is missing: among the rows the vendor
-# solved directly there are almost no options with under five cents of time value.
+# 各组结果相近，但有一个分组几乎没有数据：供应商直接求解的行中，时间价值低于 5 美分的期权几乎不存在。
 #
-# That absence is the finding, and it points at why the unfiltered comparison behaved so badly.
-# Implied volatility is recovered by inverting price for volatility, and vega is the
-# sensitivity of price to volatility. Where vega is near zero, a change in price too small to
-# quote moves the implied volatility a long way. This is not a claim about solvers - given the
-# same price, two converged solvers find the same root. It is a claim about the price: a quote
-# is known only to the nearest tick, and where vega is small that tick spans a wide range of
-# volatilities.
+# 这种缺失本身就是一个发现，也指出了未筛选比较为何表现如此糟糕。隐含波动率通过反解价格得到，vega 则表示价格
+# 对波动率的敏感度。vega 接近零时，极小的价格变化就会导致隐含波动率大幅变化。这不是关于求解器的结论——给定
+# 相同价格，两个收敛的求解器会找到相同根；这是关于价格的结论：报价只能精确到最小跳动单位，而 vega 较小时，
+# 一个跳动单位对应的波动率范围很宽。
 #
-# The next cell measures the span directly. Each option is re-solved from a price half a tick
-# above and half a tick below its mid, and the gap between the two is how much volatility the
-# quote alone leaves undetermined. It is drawn from the unfiltered frame, because the thin
-# options are the subject and the vendor's filter has removed them.
+# 下一个单元会直接测量这个范围。每份期权分别以高于和低于中间价半个跳动单位的价格重新求解，两者之间的波动率
+# 差值就是仅凭报价无法确定的波动率范围。这里使用未筛选数据框，因为关注的是这些流动性稀薄的期权，而供应商的
+# 筛选已经将它们排除。
 
 # %%
 TICK = 0.01
 
 
 def with_time_value(frame: pl.DataFrame) -> pl.DataFrame:
-    """Add the part of the price that is not intrinsic value."""
+    """添加价格中超出内在价值的部分。"""
     intrinsic = (
         pl.when(pl.col("call_put") == "C")
         .then(pl.max_horizontal(pl.lit(0.0), pl.col("underlying_price") - pl.col("strike")))
@@ -1065,7 +1066,7 @@ def with_time_value(frame: pl.DataFrame) -> pl.DataFrame:
 
 
 def iv_interval_width(row: dict) -> float | None:
-    """Volatility spanned by moving the price half a tick either way."""
+    """将价格上下调整半个跳动单位后，隐含波动率覆盖的区间宽度。"""
     args = (row["strike"], row["years_to_maturity"], row["risk_free_rate"])
     opt = "call" if row["call_put"] == "C" else "put"
     lo = implied_volatility(row["mid_price"] - TICK / 2, row["underlying_price"], *args, opt)
@@ -1102,20 +1103,16 @@ print("conditional on both endpoints solving; the excluded rows have no width to
 tick_by_time_value
 
 # %% [markdown]
-# One tick is worth orders of magnitude more volatility on the thin options than on the rest.
-# Each median is conditional on both perturbed prices inverting, and the rows where one of
-# them does not are counted in their own column and concentrated in the same bucket. Those
-# rows have no interval width at all: a price below intrinsic value corresponds to no
-# volatility, and a root outside the solver's bracket is not located, so neither can be
-# averaged in and neither says which side of the reported median it would have fallen on.
-# The direction of that exclusion is not measured here, so the medians are read as what they
-# are - the spread of the rows that solved - and the counts are read beside them.
+# 在流动性稀薄的期权中，一个跳动单位对应的波动率范围比其他期权大几个数量级。每个中位数都以价格扰动两端均能
+# 反解为条件；仅有一端无法求解的行会在单独的列中计数，并且集中在同一分组。这些行没有可计算的区间宽度：低于
+# 内在价值的价格对应不存在的波动率，而落在求解器区间之外的根未被找到，因此不能将它们纳入平均，也无法判断它们
+# 会落在已报告中位数的哪一侧。此处没有测量这种排除偏向的方向，因此中位数应按其本意解读——成功求解样本的波动率
+# 区间宽度——并结合旁边的计数查看。
 #
-# What both columns say together is that on the thin bucket the quote does not determine a
-# volatility to any useful precision. Two implementations disagreeing there are not giving
-# different answers to the same question; they are answering one the price leaves open.
+# 两列结果共同说明：对流动性稀薄的分组，报价无法以任何实用精度确定波动率。两种实现若在此出现差异，并不是对
+# 同一个问题给出不同答案，而是在回答一个价格本身尚未确定的问题。
 #
-# The vendor's rows show a related pattern, measured next.
+# 下一个单元会测量供应商数据行中是否存在相关模式。
 
 # %%
 _by_code = (
@@ -1131,26 +1128,19 @@ _by_code = (
 _by_code
 
 # %% [markdown]
-# Options with almost no time value are many times rarer among the rows the vendor solved
-# directly than among the rest. That is an association between the two filters, and it is
-# strong, but it is not an identity: the codes in `07_sp500_options_eda` cover several distinct
-# fallback conditions - a bid near zero, a price at intrinsic value, a solve that did not
-# converge - and thin time value is only one route into them. Nothing here establishes which
-# condition applied to a given row, or what the vendor intended by it.
+# 在供应商直接求解的行中，几乎没有时间价值的期权远少于其他行。这说明两种筛选条件之间存在强关联，但它们并不
+# 等同：`07_sp500_options_eda` 中的代码覆盖了多种不同回退情形——买价接近零、价格等于内在价值、求解未收敛——
+# 时间价值较薄只是其中一种情况。此处无法确定某一行具体属于哪种情形，也无法说明供应商对此的意图。
 #
-# So the two filters are not interchangeable and the notebook does not treat them as such. It
-# uses `iv_convergence`, which is the vendor's own record of how each number was produced, and
-# reports the time-value association as a measured pattern that helps explain why such a record
-# is needed.
+# 因此，这两种筛选不可互换，本 Notebook 也不会将其视作可以互换。它使用 `iv_convergence`，即供应商对每个数值
+# 生成方式的自身记录，并将时间价值关联报告为一项实测模式，以说明为何需要这样的记录。
 #
-# What follows for practice is a filter, not a fix. An implied volatility recovered from a
-# near-worthless option is not a measurement and should not become a feature. Filtering on
-# `iv_convergence`, as this section does and as `07_sp500_options_eda` recommends, is what
-# applying that judgement looks like - and it is why the comparison above was restricted to
-# solved rows before any of it was measured.
+# 实务上的做法是筛选，而非修复。对于几乎没有价值的期权，反推出的隐含波动率并非有效测量，不应成为特征。像本节
+# 和 `07_sp500_options_eda` 建议的那样按 `iv_convergence` 筛选，就是应用这一判断；这也解释了为何上方的比较在
+# 开始测量前就限制在已求解的行内。
 
 # %%
-# Scatter plot
+# 散点图
 fig = px.scatter(
     iv_df.to_pandas(),
     x="algoseek_iv",
@@ -1180,95 +1170,84 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Practical Considerations
+# <a id="7-practical-considerations"></a>
 #
-# ### When Black-Scholes Breaks Down
+# ## 7. 实务注意事项
 #
-# | Scenario | Problem | Alternative Approach |
+# <a id="when-black-scholes-breaks-down"></a>
+#
+# ### Black-Scholes 容易失效的情形
+#
+# | 情形 | 问题 | 替代方法 |
 # |----------|---------|---------------------|
-# | Deep OTM options | Log-normal underprices tails | Use jump-diffusion or local vol |
-# | Short-dated ATM | Gamma explosion | Use realized vol, not IV |
-# | Dividend stocks | Wrong forward price | Use dividend-adjusted models |
-# | American options | Early exercise value | Use binomial tree or approximations |
-# | Vol clustering | Constant vol assumption | Use GARCH or stochastic vol |
+# | 深度 OTM 期权 | 对数正态假设低估尾部 | 使用 jump-diffusion 或 local volatility |
+# | 短期限 ATM 期权 | Gamma 急剧上升 | 使用已实现波动率，而非只看 IV |
+# | 分红股票 | 远期价格计算错误 | 使用分红调整模型 |
+# | 美式期权 | 存在提前行权价值 | 使用二叉树或近似方法 |
+# | 波动率聚集 | 恒定波动率假设不成立 | 使用 GARCH 或随机波动率模型 |
 #
-# ### The Greeks in Practice
+# <a id="the-greeks-in-practice"></a>
 #
-# **For Hedging:**
-# - Delta-hedge by trading underlying shares
-# - Gamma tells you how often to rebalance
-# - Vega exposure from vol moves often dominates
+# ### Greeks 的实务用法
 #
-# **For Trading:**
-# - Greeks help identify relative value
-# - High gamma + low premium = potential mispricing
-# - Theta/vega ratio useful for vol trades
+# **对冲**：
+# - 交易标的股票进行 delta hedge；
+# - 根据 Gamma 判断再平衡频率；
+# - 波动率变化带来的 Vega 敞口往往占主导。
 #
-# **For Risk Management:**
-# - Aggregate portfolio Greeks
-# - Stress test under extreme scenarios
-# - Greeks are local approximations - large moves need full repricing
+# **交易**：
+# - 使用 Greeks 识别相对价值；
+# - 高 Gamma 与低权利金的组合可能表示误定价；
+# - Theta/Vega 比值可用于波动率交易。
+#
+# **风险管理**：
+# - 汇总组合层面的 Greeks；
+# - 在极端情景下执行压力测试；
+# - Greeks 只是局部近似，价格大幅变动时需要完整重定价。
 
 # %% [markdown]
-# ## 8. Key Takeaways
+# <a id="8-key-takeaways"></a>
 #
-# 1. **The implementation is exact where it can be checked against itself.** Put-call parity
-#    holds to numerical precision, and the Brent solver recovers a volatility it was given back
-#    to the same order. Those checks establish that the code implements the formulas; they
-#    establish nothing at all about whether the formulas describe these contracts.
+# ## 8. 要点总结
 #
-# 2. **A constant risk-free rate is wrong for 2020, and the notebook measures what it costs.**
-#    The one-year Treasury yield fell by more than a percentage point across the year, and the
-#    range is printed in the validation section rather than repeated here. Reading a
-#    rate per date instead of fixing one substantially reduces the delta residual against the
-#    vendor, and the size of that reduction is printed above rather than quoted here.
+# 1. **在可用自洽关系检验的范围内，实现结果是精确的。** 看跌看涨平价关系在数值精度范围内成立，Brent 求解器
+#    也能以同一数量级精度还原给定波动率。这些检查证明代码实现了相应公式，却完全不能证明这些公式描述了当前合约。
 #
-# 3. **Two shortcuts were concealing each other.** The rate was chosen to suit early January,
-#    and the validation read the first rows of the file - which are all from 2 January. A
-#    constant rate validated on the one day it happens to fit looks like a good constant. The
-#    sample is now drawn at random across the year, and the notebook prints how many days the
-#    head of the file actually covers so the reader can see the trap rather than be told about
-#    it.
+# 2. **固定无风险利率不适用于 2020 年，本 Notebook 量化了其影响。** 一年期国债收益率在这一年下降了一个百分点
+#    以上；具体范围在验证部分打印，而不在此重复。按日期读取利率而非固定使用一个数值，能够显著减小与供应商结果
+#    之间的 delta 残差；上方已打印下降幅度，此处不再引用。
 #
-# 4. **The exercise-style test comes out negative and cannot be taken as clearing it.** Every
-#    contract here is American while the formulas are European. Early exercise is worth most on
-#    deep in-the-money puts, so those rows should carry the largest residual and they carry the
-#    smallest. But early exercise moves an option's price, and its effect on delta is muted
-#    exactly there, where American and European deltas are both pinned near the bound. A test
-#    aimed where its target is least visible is weak evidence either way, and the notebook says
-#    so rather than banking the result.
+# 3. **两个捷径相互掩盖。** 利率选择了适用于 1 月初的数值，而验证读取了文件的前几行——它们全部来自 1 月 2 日。
+#    如果恰好在利率适用的那一天进行验证，固定利率就会显得合理。现在改为从全年随机抽样，Notebook 还会打印文件
+#    开头实际覆盖的日期数量，让读者直接看到这个陷阱，而不是只听到提醒。
 #
-# 5. **The remainder is bounded, not explained.** The residual concentrates where gamma is
-#    highest, which is where delta is most sensitive to its inputs. Dividing by gamma expresses
-#    it as the spot difference that would produce the same gap - a fraction of a percent of the
-#    underlying. That puts the disagreement on a judgeable scale and shows it is small; it does
-#    not identify a cause. Attribution would need a comparison holding the model and every
-#    input fixed, and this file does not record what the vendor used.
+# 4. **行权方式检验结果为负面证据，但不能据此排除其影响。** 这里的合约都是美式期权，而公式针对欧式期权。提前
+#    行权对深度价内看跌期权最有价值，因此这些行的残差本应最大，实际却最小。但提前行权会改变期权价格，而其对
+#    delta 的影响在深度价内时恰好较弱，因为美式和欧式看跌期权的 delta 都接近边界值。若在目标效应最难显现的区域
+#    进行检验，无论结果如何都只能算弱证据；Notebook 会明确指出这一点，而不会将结果当作定论。
 #
-# 6. **A validation is only as good as the population it compares against.** The implied
-#    volatility check originally ran against every row with a usable volatility, and roughly a
-#    third of those were extrapolated by the vendor rather than solved from the quote. That
-#    produced solver failures and a mean many times the median, all of it a comparison against
-#    numbers nobody had solved. Filtering on `iv_convergence` first leaves close agreement on
-#    every row.
+# 5. **剩余误差有界，但尚未解释。** 残差集中在 gamma 最高的区域，而该区域的 delta 对输入最敏感。将残差除以
+#    gamma，可以换算成产生相同差值所需的现货价格变化——不到标的价格的百分之一。该尺度便于判断差异大小，也表明
+#    残差较小，但并未识别其成因。要进行归因，必须固定模型和所有输入并逐一比较；而该文件没有记录供应商使用的参数。
 #
-# 7. **Thin time value and the vendor's fallback codes go together, without being the same
-#    test.** Options with almost no time value are two orders of magnitude rarer among the rows
-#    solved directly than among the rest, and one tick of price uncertainty spans tens of times
-#    more volatility on those options. The association is strong and the mechanism is clear,
-#    but the codes cover several distinct conditions and nothing here says which applied to a
-#    given row. Use `iv_convergence`, which is the vendor's record of what it did, rather than
-#    a time-value threshold standing in for it.
+# 6. **验证质量取决于参与比较的样本。** 最初的隐含波动率检查使用了所有波动率可用的行，其中约三分之一是供应商
+#    外推而非根据报价求解的结果。这造成了求解失败，平均差异也远大于中位数；这些比较针对的数值实际上都没有经过
+#    求解。先按 `iv_convergence` 筛选后，每一行的结果都非常接近。
 #
-# 8. **Greeks are local sensitivities.** The charts show delta steepening and gamma peaking near
-#    the money as expiration approaches, which is also the regime where the Black-Scholes
-#    assumptions are under the most strain.
+# 7. **时间价值较薄与供应商回退代码相关，但二者不是同一项检验。** 在直接求解的样本中，时间价值几乎为零的期权
+#    比其他样本少两个数量级；对这类期权，价格一个跳动单位的不确定性会对应大几十倍的波动率范围。两者关联明显，
+#    机制也清楚，但代码涵盖多种不同情况，无法据此说明某一行具体适用哪种情况。应使用 `iv_convergence` 这一供应商
+#    对生成过程的记录，而非以时间价值阈值替代它。
+#
+# 8. **Greeks 是局部敏感度。** 图表显示，随着到期日临近，平值附近的 delta 曲线变陡、gamma 达到峰值；这也是
+#    Black-Scholes 假设承受最大压力的情形。
 #
 
-# ## Next Steps
+# <a id="next-steps"></a>
 #
-# - Chapter 8: Build features from options data (IV signals, skew measures).
-# - Chapter 9: Evaluate IV-based signals for equity prediction.
-# - Chapter 12+: ML models using options-derived features.
-# - Chapter 16: Strategy backtests including the `sp500_options` short-straddle
-#   case study and the `sp500_equity_option_analytics` IV-features case study.
+# ## 后续步骤
+#
+# - 第 8 章：基于期权数据构造特征（IV 信号、偏斜指标）。
+# - 第 9 章：评估基于 IV 的股票收益预测信号。
+# - 第 12 章及之后：使用期权衍生特征构建机器学习模型。
+# - 第 16 章：使用 `sp500_options` 短跨式案例和 `sp500_equity_option_analytics` IV 特征案例进行回测。

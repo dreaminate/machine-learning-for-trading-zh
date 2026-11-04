@@ -30,22 +30,19 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-# ── Output root ──────────────────────────────────────────────────────────────
+# ── 输出根目录 ──────────────────────────────────────────────────────────────
 TEST_DATA_ROOT = Path.home() / "ml4t" / "test-data" / "data"
 
-# Seed for reproducibility.
+# 用于保证结果可复现的随机种子。
 #
-# One generator draws for all six functions, in the order `generate_all` calls them,
-# so they are NOT independent: calling one alone produces different bytes than calling
-# it in sequence. That is why `create_test_data.DATASETS` declares this file as one
-# unit rather than one entry per function - splitting it would either move every byte
-# of the current fixture or need a seed per function, which moves them the same way.
+# 六个函数共用一个生成器，按 `generate_all` 调用顺序抽取随机数，因此它们并不独立：单独调用某个函数，与按顺序调用时写出的字节不同。
+# 这就是 `create_test_data.DATASETS` 将本文件声明为一个整体、而不是按函数拆成多项的原因——拆分要么会改变当前 fixture 的所有字节，
+# 要么需要为每个函数单独设置种子，结果仍会发生同样变化。
 SEED = 42
 RNG = np.random.default_rng(SEED)
 
-# Everything `generate_all` writes, as roots under the output directory. `Dataset.owns`
-# in create_test_data.py is built from this, so a generator that grows a new output adds
-# it here and the declaration follows.
+# `generate_all` 写入的所有内容，均作为输出目录下的根路径列出。create_test_data.py 中的 `Dataset.owns` 从这里构建；
+# 若生成器增加新输出，应先在此添加路径，声明便会同步更新。
 GENERATED_ROOTS: tuple[str, ...] = (
     "equities/market/microstructure/nasdaq_itch/messages",
     "equities/market/microstructure/market_by_order/NVDA",
@@ -55,15 +52,12 @@ GENERATED_ROOTS: tuple[str, ...] = (
     "prediction_markets",
 )
 
-# Paths that live under `GENERATED_ROOTS` but that this module must not write: the
-# fixture takes them from production, and `build_nasdaq_itch_messages` and
-# `build_individual_futures_es` in create_test_data.py own them.
+# `GENERATED_ROOTS` 中有些路径本模块不得写入：fixture 从生产数据获取这些路径，对应的负责者是 create_test_data.py 中的
+# `build_nasdaq_itch_messages` 和 `build_individual_futures_es`。
 #
-# The frames are still *built* here, for two reasons. The synthetic `D`, `E`, `X`, `C`
-# and `U` messages are keyed to the `A` block's order references, timestamps and share
-# counts, so deleting it would leave them referencing nothing. And the `A` and ES blocks
-# draw from the seeded module-level `RNG`, whose position every later output depends on,
-# so dropping the draws would move the bytes of all sixteen files this module does own.
+# 但仍在此处构造这些数据框，原因有二。合成的 `D`、`E`、`X`、`C` 和 `U` 消息以 `A` 分块中的订单引用、时间戳和股份数量为键；
+# 删除该分块就会让它们失去引用对象。此外，`A` 和 ES 分块会消耗模块级 `RNG` 中的随机数，而后续每个输出都取决于它的当前位置；
+# 如果删去这些抽取步骤，本模块负责的 16 个文件的字节内容都会变化。
 PRODUCTION_SOURCED: frozenset[str] = frozenset(
     {
         "equities/market/microstructure/nasdaq_itch/messages/A/part-000000.parquet",
@@ -75,7 +69,7 @@ PRODUCTION_SOURCED: frozenset[str] = frozenset(
 
 
 def _write(frame: pl.DataFrame, path: Path, root: Path) -> bool:
-    """Write ``frame`` to ``path`` unless production owns it. Returns whether it wrote."""
+    """将 ``frame`` 写入 ``path``，除非该路径归生产数据所有。返回是否写入。"""
     if path.relative_to(root).as_posix() in PRODUCTION_SOURCED:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,23 +78,23 @@ def _write(frame: pl.DataFrame, path: Path, root: Path) -> bool:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 1. ITCH Parsed Messages (for NB 02-10)
+# 1. ITCH 解析后的消息（供 NB 02-10 使用）
 # ═════════════════════════════════════════════════════════════════════════════
-# These go into the ITCH messages path that load_nasdaq_itch() resolves:
+# 这些文件写入 load_nasdaq_itch() 解析的 ITCH 消息路径：
 #   ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "nasdaq_itch" / "messages"
-# Notebooks 02-10 read via utils.limit_orderbook.load_itch_messages(itch_dir, msg_type, symbol)
+# 笔记本 02-10 通过 utils.limit_orderbook.load_itch_messages(itch_dir, msg_type, symbol) 读取。
 
 
 def _ns_timestamp(hour: int, minute: int, second: int = 0, micro: int = 0) -> datetime:
-    """Create a nanosecond-precision datetime on the ITCH trading day (2020-01-30)."""
+    """在 ITCH 交易日（2020-01-30）生成纳秒精度的日期时间。"""
     return datetime(2020, 1, 30, hour, minute, second, micro)
 
 
 def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
-    """Generate all ITCH message type parquet files."""
+    """生成所有 ITCH 消息类型的 parquet 文件。"""
     itch_dir = root / "equities" / "market" / "microstructure" / "nasdaq_itch" / "messages"
 
-    # ── R (Stock Directory) ──────────────────────────────────────────────
+    # ── R（股票目录）──────────────────────────────────────────────
     r_dir = itch_dir / "R"
     r_df = pl.DataFrame(
         {
@@ -129,7 +123,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     _write(r_df, r_dir / "part-000000.parquet", root)
 
-    # ── S (System Event) ─────────────────────────────────────────────────
+    # ── S（系统事件）────────────────────────────────────────────────
     s_dir = itch_dir / "S"
     s_dir.mkdir(parents=True, exist_ok=True)
     s_df = pl.DataFrame(
@@ -147,16 +141,16 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     s_df.write_parquet(s_dir / "part-000000.parquet")
 
-    # ── A (Add Order) ────────────────────────────────────────────────────
-    # 20 orders for AAPL (stock_locate=1), spanning 10:00 to 15:00
+    # ── A（新增订单）───────────────────────────────────────────────────
+    # 为 AAPL 生成 20 条订单（stock_locate=1），时间跨度为 10:00 至 15:00。
     a_dir = itch_dir / "A"
 
     n_orders = 20
-    base_price_aapl = 320.0  # AAPL price circa Jan 2020
+    base_price_aapl = 320.0  # AAPL 2020 年 1 月左右的价格
     order_refs = list(range(1001, 1001 + n_orders))
     sides = ["B" if i % 2 == 0 else "S" for i in range(n_orders)]
     shares = [int(RNG.integers(100, 1001)) for _ in range(n_orders)]
-    # Prices: bids slightly below base, asks slightly above
+    # 价格：bid 略低于基准价，ask 略高于基准价
     prices = []
     for i, side in enumerate(sides):
         offset = RNG.uniform(0.01, 0.50)
@@ -165,12 +159,12 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
         else:
             prices.append(round(base_price_aapl + offset, 4))
 
-    # Timestamps spaced across 10:00-15:00 (300 minutes = 18000 seconds)
+    # 时间戳分布在 10:00-15:00（300 分钟 = 18000 秒）内
     a_timestamps = [
         _ns_timestamp(10, 0) + timedelta(seconds=int(i * 18000 / n_orders)) for i in range(n_orders)
     ]
 
-    # Prices stored as ITCH price4 integers (multiply by 10000) per spec
+    # 按规范，价格以 ITCH price4 整数保存（乘以 10000）
     a_df = pl.DataFrame(
         {
             "stock_locate": pl.Series([1] * n_orders, dtype=pl.UInt16),
@@ -185,7 +179,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     _write(a_df, a_dir / "part-000000.parquet", root)
 
-    # ── D (Order Delete) ─────────────────────────────────────────────────
+    # ── D（删除订单）────────────────────────────────────────────────
     d_dir = itch_dir / "D"
     d_dir.mkdir(parents=True, exist_ok=True)
     delete_refs = [1001, 1003, 1005, 1007, 1009]
@@ -205,7 +199,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     d_df.write_parquet(d_dir / "part-000000.parquet")
 
-    # ── E (Order Executed) ───────────────────────────────────────────────
+    # ── E（订单成交）──────────────────────────────────────────────
     e_dir = itch_dir / "E"
     e_dir.mkdir(parents=True, exist_ok=True)
     exec_refs = [1002, 1004, 1006, 1008, 1010, 1012, 1014, 1016]
@@ -222,7 +216,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     e_df.write_parquet(e_dir / "part-000000.parquet")
 
-    # ── X (Order Cancel) ─────────────────────────────────────────────────
+    # ── X（撤销订单）────────────────────────────────────────────────
     x_dir = itch_dir / "X"
     x_dir.mkdir(parents=True, exist_ok=True)
     cancel_refs = [1011, 1013, 1015]
@@ -238,7 +232,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     x_df.write_parquet(x_dir / "part-000000.parquet")
 
-    # ── C (Order Executed with Price) ────────────────────────────────────
+    # ── C（含价格的订单成交）───────────────────────────────────
     c_dir = itch_dir / "C"
     c_dir.mkdir(parents=True, exist_ok=True)
     c_refs = [1017, 1018]
@@ -261,7 +255,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     c_df.write_parquet(c_dir / "part-000000.parquet")
 
-    # ── P (Non-Cross Trade) ──────────────────────────────────────────────
+    # ── P（非交叉成交）─────────────────────────────────────────────
     p_dir = itch_dir / "P"
     p_df = pl.DataFrame(
         {
@@ -282,7 +276,7 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
     ).cast({"timestamp": pl.Datetime("ns")})
     _write(p_df, p_dir / "part-000000.parquet", root)
 
-    # ── U (Order Replace) ────────────────────────────────────────────────
+    # ── U（替换订单）───────────────────────────────────────────────
     u_dir = itch_dir / "U"
     u_dir.mkdir(parents=True, exist_ok=True)
     u_df = pl.DataFrame(
@@ -317,27 +311,27 @@ def generate_itch_messages(root: Path = TEST_DATA_ROOT) -> None:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 2. DataBento MBO (for NB 09-13)
+# 2. DataBento MBO（供 NB 09-13 使用）
 # ═════════════════════════════════════════════════════════════════════════════
-# Path: ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "market_by_order" / "NVDA"
-# File naming: xnas-itch-YYYYMMDD.mbo.dbn.parquet (DataBento convention)
-# NB09, NB12 expect "timestamp" column. NB10, NB11, NB13 also need it.
-# We provide BOTH ts_event and timestamp (same values) for compatibility.
+# 路径：ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "market_by_order" / "NVDA"
+# 文件名格式：xnas-itch-YYYYMMDD.mbo.dbn.parquet（DataBento 约定）
+# NB09、NB12 需要 "timestamp" 列；NB10、NB11、NB13 也会读取该列。
+# 为兼容这些笔记本，同时提供 ts_event 和 timestamp（值相同）。
 
 
 def _generate_mbo_day(base_date: datetime, base_price_nano: int, start_order_id: int) -> list[dict]:
-    """Generate one day of MBO messages with realistic bid/ask structure.
+    """生成一天的 MBO 消息，并构造符合真实情况的 bid/ask 结构。
 
-    Returns a list of row dicts (not yet a DataFrame).
+    返回行字典列表（尚未转换为 DataFrame）。
     """
     rows: list[dict] = []
     order_id = start_order_id
-    n_cycles = 50  # 50 cycles spread across 6.5 hours of trading
+    n_cycles = 50  # 将 50 个周期分布在 6.5 小时的交易时段内
 
     for cycle in range(n_cycles):
-        cycle_start_ms = cycle * 468_000  # ~7.8 min per cycle
+        cycle_start_ms = cycle * 468_000  # 每个周期约 7.8 分钟
 
-        # Phase 1: Adds (build book) - 15 orders per cycle
+        # 阶段 1：新增订单（构建订单簿）——每个周期 15 笔
         for i in range(15):
             ts = base_date + timedelta(milliseconds=cycle_start_ms + i * 100)
             side = "B" if i % 2 == 0 else "A"
@@ -362,7 +356,7 @@ def _generate_mbo_day(base_date: datetime, base_price_nano: int, start_order_id:
             )
             order_id += 1
 
-        # Phase 2: Modifications - 3 per cycle
+        # 阶段 2：修改订单——每个周期 3 笔
         for i in range(3):
             ts = base_date + timedelta(milliseconds=cycle_start_ms + 1500 + i * 200)
             mod_order = order_id - 15 + i * 5
@@ -385,7 +379,7 @@ def _generate_mbo_day(base_date: datetime, base_price_nano: int, start_order_id:
                 }
             )
 
-        # Phase 3: Cancels - 3 per cycle
+        # 阶段 3：撤销订单——每个周期 3 笔
         for i in range(3):
             ts = base_date + timedelta(milliseconds=cycle_start_ms + 2100 + i * 200)
             cancel_order = order_id - 14 + i * 5
@@ -403,15 +397,14 @@ def _generate_mbo_day(base_date: datetime, base_price_nano: int, start_order_id:
                 }
             )
 
-        # Phase 4: Fills (F) and Trades (T) - 10 per cycle
+        # 阶段 4：订单成交（F）和交易（T）——每个周期 10 笔
         for i in range(10):
             ts = base_date + timedelta(milliseconds=cycle_start_ms + 2700 + i * 300)
             fill_order = order_id - 13 + i
             fill_size = int(RNG.integers(1, 200))
-            # Biased aggressor side for realistic imbalance runs.
-            # Runs of 10 consecutive cycles (~100 trades) with 95% bias,
-            # creating sustained imbalance that triggers bar boundaries.
-            # This mimics real institutional order flow patterns.
+            # 对主动方施加偏向，模拟真实的失衡区间。
+            # 连续 10 个周期（约 100 笔交易）保持 95% 的方向偏向，形成持续失衡并触发 bar 边界。
+            # 这模拟了机构真实的订单流模式。
             run_idx = cycle // 10
             if run_idx % 2 == 0:
                 aggressor = "B" if RNG.random() < 0.95 else "A"
@@ -450,34 +443,33 @@ def _generate_mbo_day(base_date: datetime, base_price_nano: int, start_order_id:
 
 
 def generate_mbo_data(root: Path = TEST_DATA_ROOT) -> None:
-    """Generate synthetic DataBento MBO tick data for NVDA.
+    """为 NVDA 生成合成的 DataBento MBO tick 数据。
 
-    Key schema requirements from notebooks:
-    - NB09 (lee_ready): expects "timestamp" column, reads parquet directly
-    - NB10 (information_bars): expects filename like xnas-itch-YYYYMMDD.mbo.dbn.parquet
-    - NB11 (lob_reconstruction): expects "ts_event" column, reads parquet directly
-    - NB12 (mbo_analysis): expects "timestamp" column, reads parquet directly
-    - NB13 (bar_sampling): expects "timestamp" column, filename like xnas-itch-*
+    笔记本要求的关键模式：
+    - NB09（lee_ready）：需要 "timestamp" 列，直接读取 parquet。
+    - NB10（information_bars）：文件名格式应为 xnas-itch-YYYYMMDD.mbo.dbn.parquet。
+    - NB11（lob_reconstruction）：需要 "ts_event" 列，直接读取 parquet。
+    - NB12（mbo_analysis）：需要 "timestamp" 列，直接读取 parquet。
+    - NB13（bar_sampling）：需要 "timestamp" 列，文件名格式如 xnas-itch-*。
 
-    We include both ts_event and timestamp columns, and use DataBento file naming.
-    We also generate enough data (spread across hours) for meaningful analysis.
+    同时包含 ts_event 和 timestamp 两列，并采用 DataBento 文件命名约定。
+    数据量也足够（分布在多个小时内），可支持有意义的分析。
     """
     mbo_dir = root / "equities" / "market" / "microstructure" / "market_by_order" / "NVDA"
     mbo_dir.mkdir(parents=True, exist_ok=True)
 
-    # Remove old file if it exists (was named 20241104.parquet before)
+    # 如果旧文件存在则将其删除（旧文件名为 20241104.parquet）
     old_file = mbo_dir / "20241104.parquet"
     if old_file.exists():
         old_file.unlink()
 
-    base_price_nano = 140_000_000_000  # $140 in nanodollars
+    base_price_nano = 140_000_000_000  # 140 美元，以纳美元为单位
 
-    # Generate 3 days of data. NB13 (bar_sampling) computes day-to-day CV which
-    # needs >= 2 days. NB10 (information_bars) also benefits from more trades.
+    # 生成 3 天数据。NB13（bar_sampling）计算逐日 CV，至少需要 2 天；NB10（information_bars）也需要更多交易数据。
     trading_days = [
-        datetime(2024, 11, 4, 14, 30, 0),  # Monday 9:30 AM ET in UTC
-        datetime(2024, 11, 5, 14, 30, 0),  # Tuesday
-        datetime(2024, 11, 6, 14, 30, 0),  # Wednesday
+        datetime(2024, 11, 4, 14, 30, 0),  # 周一美东时间 9:30（UTC）
+        datetime(2024, 11, 5, 14, 30, 0),  # 周二
+        datetime(2024, 11, 6, 14, 30, 0),  # 周三
     ]
 
     for day_idx, base_date in enumerate(trading_days):
@@ -499,12 +491,12 @@ def generate_mbo_data(root: Path = TEST_DATA_ROOT) -> None:
             .sort("ts_event")
         )
 
-        # Add canonical "timestamp" column (same as ts_event) for notebooks that expect it.
-        # NB09, NB12, NB13 use "timestamp"; NB10, NB11 use "ts_event".
+        # 添加规范的 "timestamp" 列（与 ts_event 相同），供需要该列的笔记本读取。
+        # NB09、NB12、NB13 使用 "timestamp"；NB10、NB11 使用 "ts_event"。
         df = df.with_columns(pl.col("ts_event").alias("timestamp"))
 
-        # Write with DataBento filename convention: xnas-itch-YYYYMMDD.mbo.dbn.parquet
-        # NB10 and NB13 parse the filename: file_path.name.split("-")[2].split(".")[0]
+        # 按 DataBento 命名约定写入文件：xnas-itch-YYYYMMDD.mbo.dbn.parquet
+        # NB10 和 NB13 会解析文件名：file_path.name.split("-")[2].split(".")[0]
         date_str = base_date.strftime("%Y%m%d")
         out_file = mbo_dir / f"xnas-itch-{date_str}.mbo.dbn.parquet"
         df.write_parquet(out_file)
@@ -512,44 +504,43 @@ def generate_mbo_data(root: Path = TEST_DATA_ROOT) -> None:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 3. AlgoSeek TAQ (for NB 15-16)
+# 3. AlgoSeek TAQ（供 NB 15-16 使用）
 # ═════════════════════════════════════════════════════════════════════════════
-# Path: ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "trade_and_quotes" / "symbol=AAPL" / "data.parquet"
-# NB15 expects: TRADE, QUOTE BID, QUOTE ASK, QUOTE BID NB, QUOTE ASK NB event types
-# NB15 does spread analysis using NBBO quotes and trade size distribution
+# 路径：ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "trade_and_quotes" / "symbol=AAPL" / "data.parquet"
+# NB15 要求以下事件类型：TRADE、QUOTE BID、QUOTE ASK、QUOTE BID NB、QUOTE ASK NB。
+# NB15 使用 NBBO 报价和交易规模分布进行价差分析。
 
 
 def generate_taq_data(root: Path = TEST_DATA_ROOT) -> None:
-    """Generate synthetic AlgoSeek TAQ tick data for AAPL on 2020-03-16.
+    """为 2020-03-16 的 AAPL 生成合成 AlgoSeek TAQ tick 数据。
 
-    Key schema requirements from notebooks:
-    - NB15 (taq_eda): Needs TRADE, QUOTE BID NB, QUOTE ASK NB event types
-      for spread analysis. Needs enough trades for size distribution.
-    - NB16 (taq_lob): Needs QUOTE BID/ASK for LOB reconstruction.
+    笔记本要求的关键模式：
+    - NB15（taq_eda）：需要 TRADE、QUOTE BID NB、QUOTE ASK NB 事件类型以进行价差分析；同时需要足够多的交易数据来统计交易规模分布。
+    - NB16（taq_lob）：需要 QUOTE BID/ASK 事件类型来重建限价订单簿。
 
-    We generate ~600 events with realistic distributions.
+    生成约 600 个符合真实分布的事件。
     """
     taq_dir = root / "equities" / "market" / "microstructure" / "trade_and_quotes" / "symbol=AAPL"
     taq_dir.mkdir(parents=True, exist_ok=True)
 
-    # March 16, 2020: AAPL around $250, huge volatility day
+    # 2020 年 3 月 16 日：AAPL 约 250 美元，当日波动很大
     base_date = datetime(2020, 3, 16)
     base_price = 250.0
     exchanges = ["Q", "N", "Z", "P", "K"]
 
     rows = []
-    # Generate ~600 rows: mix of trades, exchange quotes, and NBBO quotes
-    # NB15 needs: TRADE events for trade analysis, QUOTE BID NB / QUOTE ASK NB for spread
+    # 生成约 600 行，混合交易所成交、报价和 NBBO 报价。
+    # NB15 需要 TRADE 事件进行交易分析，使用 QUOTE BID NB / QUOTE ASK NB 进行价差分析。
     for i in range(600):
-        # Random time between 9:30 and 16:00 (6.5 hours = 23400 seconds)
+    # 在 9:30 至 16:00 之间随机选择时间（6.5 小时 = 23400 秒）
         seconds_offset = int(RNG.integers(0, 23400))
         ts = base_date + timedelta(
             hours=9, minutes=30, seconds=seconds_offset, microseconds=int(RNG.integers(0, 999999))
         )
 
-        # Event type distribution:
-        # ~15% trades, ~20% NBBO bids, ~20% NBBO asks, ~20% exchange bids, ~20% exchange asks
-        # We need QUOTE BID NB and QUOTE ASK NB for NB15's spread analysis
+    # 事件类型分布：
+    # 约 15% 为交易，约 20% 为 NBBO bid，约 20% 为 NBBO ask，约 20% 为交易所 bid，约 20% 为交易所 ask。
+    # NB15 的价差分析需要 QUOTE BID NB 和 QUOTE ASK NB。
         r = RNG.random()
         if r < 0.15:
             event_type = "TRADE"
@@ -600,19 +591,19 @@ def generate_taq_data(root: Path = TEST_DATA_ROOT) -> None:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 4. IEX Parsed Data (for NB 14)
+# 4. IEX 解析数据（供 NB 14 使用）
 # ═════════════════════════════════════════════════════════════════════════════
-# Path: ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "iex" / "deep" / "parsed" / {type}/
+# 路径：ML4T_DATA_PATH / "equities" / "market" / "microstructure" / "iex" / "deep" / "parsed" / {type}/
 
 
 def generate_iex_data(root: Path = TEST_DATA_ROOT) -> None:
-    """Generate synthetic IEX DEEP parsed data."""
+    """生成合成的 IEX DEEP 解析数据。"""
     parsed_dir = root / "equities" / "market" / "microstructure" / "iex" / "deep" / "parsed"
 
-    base_date = datetime(2025, 1, 15, 14, 30, 0)  # 9:30 AM ET in UTC
-    base_price = 240.0  # AAPL-ish
+    base_date = datetime(2025, 1, 15, 14, 30, 0)  # 美东时间 9:30（UTC）
+    base_price = 240.0  # 近似 AAPL 的价格
 
-    # ── Quotes ───────────────────────────────────────────────────────────
+    # ── 报价 ───────────────────────────────────────────────────────────
     quotes_dir = parsed_dir / "quotes"
     quotes_dir.mkdir(parents=True, exist_ok=True)
 
@@ -644,7 +635,7 @@ def generate_iex_data(root: Path = TEST_DATA_ROOT) -> None:
     quotes_df.write_parquet(quotes_dir / "data.parquet")
     print(f"  IEX quotes: {len(quotes_df)} rows -> {quotes_dir / 'data.parquet'}")
 
-    # ── Trades ───────────────────────────────────────────────────────────
+    # ── 交易 ───────────────────────────────────────────────────────────
     trades_dir = parsed_dir / "trades"
     trades_dir.mkdir(parents=True, exist_ok=True)
 
@@ -670,7 +661,7 @@ def generate_iex_data(root: Path = TEST_DATA_ROOT) -> None:
     trades_df.write_parquet(trades_dir / "data.parquet")
     print(f"  IEX trades: {len(trades_df)} rows -> {trades_dir / 'data.parquet'}")
 
-    # ── Price Levels ─────────────────────────────────────────────────────
+    # ── 价格档位 ─────────────────────────────────────────────────────
     price_levels_dir = parsed_dir / "price_levels"
     price_levels_dir.mkdir(parents=True, exist_ok=True)
 
@@ -702,27 +693,27 @@ def generate_iex_data(root: Path = TEST_DATA_ROOT) -> None:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 5. CME Individual Contracts (for Ch02 NB 04-06)
+# 5. CME 单独合约（供 Ch02 NB 04-06 使用）
 # ═════════════════════════════════════════════════════════════════════════════
-# Path: ML4T_DATA_PATH / "futures" / "market" / "individual" / "{PRODUCT}" / "data.parquet"
-# Schema matches what load_cme_futures(continuous=False) returns:
+# 路径：ML4T_DATA_PATH / "futures" / "market" / "individual" / "{PRODUCT}" / "data.parquet"
+# 模式与 load_cme_futures(continuous=False) 的返回值一致：
 #   timestamp (datetime[ns, UTC]), rtype, publisher_id, instrument_id,
 #   open, high, low, close, volume, product
 #
-# NB06 (futures_continuous) needs:
-# - Multiple contracts with OVERLAPPING date ranges
-# - Volume patterns that make front-month detection possible
-# - Enough contracts for roll detection to produce adj_close
+# NB06（futures_continuous）要求：
+# - 多个合约的日期范围必须有重叠
+# - 成交量模式足以识别近月合约
+# - 合约数量足够，以便 roll 检测可以生成 adj_close
 
 
 def generate_individual_futures(root: Path = TEST_DATA_ROOT) -> None:
-    """Generate synthetic CME individual contract data for ES, NQ, CL.
+    """为 ES、NQ、CL 生成合成的 CME 单独合约数据。
 
-    Key requirements from NB06 (continuous construction):
-    - Contracts must overlap in time (concurrent trading)
-    - Front month should have highest volume (for volume-based roll detection)
-    - Need at least 3 contracts with clear roll transitions
-    - Need enough data points for roll gaps to produce adj_close
+    NB06（连续合约构建）的主要要求：
+    - 合约的交易时间必须重叠
+    - 近月合约的成交量应最大（供基于成交量的 roll 检测使用）
+    - 至少需要 3 个合约，并且 roll 切换关系清晰
+    - 数据点必须足够多，使 roll 间隔能够产生 adj_close
     """
     individual_dir = root / "futures" / "market" / "individual"
 
@@ -732,18 +723,17 @@ def generate_individual_futures(root: Path = TEST_DATA_ROOT) -> None:
         "CL": {"base_price": 75.0, "tick": 0.01},
     }
 
-    # Contract months: H=March, M=June, U=Sep, Z=Dec
-    # Instrument IDs encode contract month. Simulate 4 quarterly contracts
-    # overlapping across 2024, with volume-based rolls.
+    # 合约月份代码：H=3 月，M=6 月，U=9 月，Z=12 月。
+    # Instrument ID 编码合约月份。模拟 4 个季度合约在 2024 年内重叠交易，并依据成交量切换 roll。
     contract_specs = [
         # (instrument_id, start_day_offset, end_day_offset, is_front_until_day)
-        # Contract 1 (H24): front month days 0-29, then rolls to contract 2
+        # 合约 1（H24）：第 0-29 天为近月，之后切换到合约 2
         (49701, 0, 59, 29),
-        # Contract 2 (M24): front month days 30-89, then rolls to contract 3
+        # 合约 2（M24）：第 30-89 天为近月，之后切换到合约 3
         (49702, 15, 119, 89),
-        # Contract 3 (U24): front month days 90-149, then rolls to contract 4
+        # 合约 3（U24）：第 90-149 天为近月，之后切换到合约 4
         (49703, 75, 179, 149),
-        # Contract 4 (Z24): front month from day 150 onward
+        # 合约 4（Z24）：从第 150 天开始一直为近月
         (49704, 135, 209, 209),
     ]
 
@@ -755,28 +745,28 @@ def generate_individual_futures(root: Path = TEST_DATA_ROOT) -> None:
         start = datetime(2024, 1, 2, 0, 0, 0)
 
         for inst_id, start_day, end_day, front_until in contract_specs:
-            # Adjust instrument_id per product to be unique
+            # 按产品调整 instrument_id，确保其唯一
             if product == "NQ":
                 inst_id += 1000
             elif product == "CL":
                 inst_id += 2000
 
             for day_offset in range(start_day, end_day + 1):
-                # Generate one bar per day (24 hours apart for hourly-like data)
+                # 每天生成一根 bar（对类似小时频率的数据间隔 24 小时）
                 ts = start + timedelta(days=day_offset)
 
-                # Price drifts slightly
+                # 价格略有漂移
                 base = cfg["base_price"] + RNG.normal(0, cfg["base_price"] * 0.002)
                 o = round(base, 2)
                 h = round(base + abs(RNG.normal(0, cfg["base_price"] * 0.001)), 2)
                 l = round(base - abs(RNG.normal(0, cfg["base_price"] * 0.001)), 2)
                 c = round(base + RNG.normal(0, cfg["base_price"] * 0.0005), 2)
 
-                # Volume: high when front month, low when back month
+                # 成交量：近月时较高，远月时较低
                 if day_offset <= front_until:
-                    vol = int(RNG.integers(10000, 50001))  # Front month: high volume
+                    vol = int(RNG.integers(10000, 50001))  # 近月：高成交量
                 else:
-                    vol = int(RNG.integers(100, 3001))  # Back month: low volume
+                    vol = int(RNG.integers(100, 3001))  # 远月：低成交量
 
                 rows.append(
                     {
@@ -819,18 +809,18 @@ def generate_individual_futures(root: Path = TEST_DATA_ROOT) -> None:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# 6. Kalshi Events (for Ch04 NB 13)
+# 6. Kalshi 事件（供 Ch04 NB 13 使用）
 # ═════════════════════════════════════════════════════════════════════════════
-# Path: ML4T_DATA_PATH / "prediction_markets" / "kalshi_events.parquet"
-# Schema: timestamp (Date), symbol (str), open/high/low/close (Float64), volume (Int64)
+# 路径：ML4T_DATA_PATH / "prediction_markets" / "kalshi_events.parquet"
+# 模式：timestamp (Date), symbol (str), open/high/low/close (Float64), volume (Int64)
 
 
 def generate_kalshi_data(root: Path = TEST_DATA_ROOT) -> None:
-    """Generate synthetic Kalshi prediction market data."""
+    """生成合成的 Kalshi 预测市场数据。"""
     pm_dir = root / "prediction_markets"
     pm_dir.mkdir(parents=True, exist_ok=True)
 
-    # 5 contracts, ~10 days each = ~50 rows
+    # 5 个合约，每个约 10 天，共约 50 行
     contracts = [
         "KXFED-27APR-T4.25",
         "KXFED-27APR-T4.50",
@@ -843,11 +833,11 @@ def generate_kalshi_data(root: Path = TEST_DATA_ROOT) -> None:
     base_date = date(2027, 3, 1)
 
     for contract in contracts:
-        # Each contract gets a base probability and drifts
+        # 为每个合约设定一个初始概率，并使其随时间漂移
         base_prob = RNG.uniform(0.2, 0.8)
         for day in range(10):
             d = base_date + timedelta(days=day)
-            # Random walk for probability
+            # 概率的随机游走
             base_prob = max(0.01, min(0.99, base_prob + RNG.normal(0, 0.03)))
             o = round(base_prob, 2)
             h = round(min(0.99, base_prob + abs(RNG.normal(0, 0.02))), 2)
@@ -887,18 +877,17 @@ def generate_kalshi_data(root: Path = TEST_DATA_ROOT) -> None:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Main
+# 主入口
 # ═════════════════════════════════════════════════════════════════════════════
 
 
 def generate_all(root: Path = TEST_DATA_ROOT, *, quiet: bool = False) -> list[Path]:
-    """Write every synthetic fixture under ``root`` and return the files written.
+    """将所有合成 fixture 写入 ``root``，并返回已写入的文件列表。
 
-    Reseeds first, so a second call in the same process reproduces the first. Without
-    that the module-level generator carries its position across calls and the bytes
-    differ, which would make this unusable as a `Dataset.build`.
+    首先重设随机种子，使同一进程中第二次调用可以复现第一次结果。否则模块级生成器会在多次调用间保留当前状态，
+    写出的字节会不同，无法用作 `Dataset.build`。
 
-    The call order is part of the output: see `SEED`.
+    调用顺序也是输出的一部分：参见 `SEED`。
     """
     global RNG
     RNG = np.random.default_rng(SEED)
@@ -940,11 +929,10 @@ def generate_all(root: Path = TEST_DATA_ROOT, *, quiet: bool = False) -> list[Pa
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse arguments before writing anything.
+    """在写入任何内容前解析命令行参数。
 
-    There was no parser here, so an unrecognized flag was ignored and the script ran:
-    `--help`, typed to find out what it did, silently overwrote four fixture files with
-    smaller synthetic ones. A parser makes an unknown flag an error instead of a write.
+    此前这里没有参数解析器，因此未知参数会被忽略，脚本仍继续运行：用户输入 `--help` 试图查看用法时，脚本却悄悄用更小的合成文件覆盖了四个 fixture。
+    加入参数解析器后，未知参数会报错，而不会触发写入。
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(

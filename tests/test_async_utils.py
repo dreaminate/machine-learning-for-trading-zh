@@ -1,4 +1,4 @@
-"""Tests for chapter 25 asynchronous notebook execution."""
+"""第 25 章异步 notebook 执行测试。"""
 
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ def test_run_async_without_running_loop() -> None:
     assert loop_running is True
 
 
-# The body of the nested-loop test, run in a fresh interpreter. See
-# `test_run_async_completes_inside_a_running_loop` for why it cannot run in this one.
+# 嵌套循环测试的主体在新解释器中运行。有关不能在当前解释器中运行的原因，参见
+# `test_run_async_completes_inside_a_running_loop`。
 _NESTED_LOOP_DRIVER = """
 import asyncio, sys
 sys.path.insert(0, {chapter_dir!r})
@@ -56,34 +56,17 @@ print("VALUE:", value)
 
 
 def test_run_async_completes_inside_a_running_loop() -> None:
-    """The case the helper exists for: a notebook kernel already runs a loop.
+    """该辅助函数要解决的情况：notebook 内核已经在运行事件循环。
 
-    Plain ``asyncio.run`` raises there. What ``run_async`` promises is that the
-    awaitable still runs to completion and its value comes back - not which
-    thread or loop it used, which differs between the nest_asyncio form the
-    chapter ships and the thread-per-call form.
+    直接调用 ``asyncio.run`` 会在这种情况下抛出异常。``run_async`` 承诺的是可等待对象仍能运行至完成，并返回其结果；它不承诺使用哪个线程或事件循环，因为本章所带的 nest_asyncio 形式与每次调用创建线程的形式并不相同。
 
-    Driven in a subprocess, and that is not tidiness. This is the one path that
-    reaches ``nest_asyncio.apply``, which patches the interpreter rather than the
-    loop it is handed: measured on Python 3.14, ``asyncio.run`` is replaced by
-    ``nest_asyncio._patch_asyncio.<locals>.run`` and ``asyncio.Task`` is swapped
-    from ``_asyncio.Task`` to the pure-Python ``asyncio.tasks.Task``. Nothing
-    reverses either, so every later test in the same process inherits them, and
-    anything driving a kernel through asyncio then dies with ``RuntimeError:
-    Timeout should be used inside a task``. Reproduced against papermill on a
-    one-cell notebook: it executes in a clean interpreter and raises that in one
-    where this test has already run.
+    将它放在子进程中运行并非为了整洁。本测试中的这条路径会调用 ``nest_asyncio.apply``，它修改的是解释器，而非传入的循环。根据 Python 3.14 上的测量，``asyncio.run`` 会被替换为
+    ``nest_asyncio._patch_asyncio.<locals>.run`` 以及 ``asyncio.Task`` 会从 ``_asyncio.Task`` 替换为纯 Python 的 ``asyncio.tasks.Task``。这些修改都不会被撤销，因此同一进程中的后续测试都会继承它们。此后，任何通过 asyncio 驱动内核的代码都会因以下错误而失败：``RuntimeError:
+    Timeout should be used inside a task``。曾在 papermill 的单单元格 notebook 上复现：它在干净解释器中会执行，在已运行过本测试的解释器中则会抛出该错误。
 
-    The cost of letting it leak is paid by whoever runs ``pytest tests/``
-    locally, where this file sorts before every notebook-executing test and
-    takes all of them down. CI never saw it because ``test_case_studies.py`` and
-    ``test_chapter_notebooks.py`` are quarantined out of ``test-unit`` and run
-    alone in their own jobs.
+    允许这些修改泄漏的代价由本地运行 ``pytest tests/`` 的人承担：该文件的排序位置早于所有执行 notebook 的测试，会导致它们全部失败。CI 从未发现此问题，因为 ``test_case_studies.py`` 和 ``test_chapter_notebooks.py`` 被隔离在 ``test-unit`` 之外，并在各自的任务中单独运行。
 
-    A fresh interpreter has no patched asyncio to inherit, and what is under test
-    - that the awaitable completes and its value comes back - is the same either
-    way. ``test_the_module_leaves_asyncio_unpatched`` is what fails if this is
-    ever put back in-process.
+    新解释器没有已被修改的 asyncio 可供继承；无论哪种运行方式，待测行为都相同：可等待对象完成运行并返回结果。如果将来把这段测试改回进程内运行，``test_the_module_leaves_asyncio_unpatched`` 会因此失败。
     """
     completed = subprocess.run(
         [sys.executable, "-c", _NESTED_LOOP_DRIVER.format(chapter_dir=str(CHAPTER_DIR))],
@@ -108,23 +91,17 @@ def test_run_async_propagates_the_exception_the_awaitable_raises() -> None:
         run_async(explode())
     except Boom as exc:
         assert str(exc) == "from inside the awaitable"
-    else:  # pragma: no cover - the helper must not swallow it
+    else:  # pragma: no cover - 辅助函数不得吞掉异常
         raise AssertionError("run_async swallowed the awaitable's exception")
 
 
 def test_the_module_leaves_asyncio_unpatched() -> None:
-    """Nothing in this file may patch the interpreter's asyncio for the rest of the run.
+    """本文件中的任何内容都不得修改解释器级 asyncio，以免影响本次运行的后续部分。
 
-    This sorts last so it observes whatever the tests above left behind. It is the
-    negative control on the subprocess in
-    ``test_run_async_completes_inside_a_running_loop``: run that body in-process
-    and this reds, naming what was replaced.
+    该测试排在最后，观察前面测试留下的状态。它是子进程测试
+    ``test_run_async_completes_inside_a_running_loop`` 的负向对照：若在当前进程运行其主体，本测试就会失败，并指出被替换的对象。
 
-    The two names are the ones ``nest_asyncio`` actually rebinds. ``asyncio.run``
-    becomes a closure in ``nest_asyncio``, and ``asyncio.Task`` is swapped from the
-    C accelerator to the pure-Python class - the second is what makes
-    ``asyncio.timeout`` raise inside papermill, because it tests the running task
-    against the C type.
+    ``nest_asyncio`` 实际重新绑定的就是这两个名称。``asyncio.run`` 会变成 ``nest_asyncio`` 中的闭包，``asyncio.Task`` 会从 C 加速器替换为纯 Python 类。后者会导致 ``asyncio.timeout`` 在 papermill 中抛出异常，因为它会将当前运行的任务与 C 类型进行比较。
     """
     assert asyncio.run.__module__ == "asyncio.runners", (
         f"asyncio.run is {asyncio.run.__module__}.{asyncio.run.__qualname__}, not "

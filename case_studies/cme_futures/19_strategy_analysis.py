@@ -14,32 +14,22 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Strategy Analysis
+# <a id="cme-futures-strategy-analysis"></a>
 #
-# The four preceding notebooks each produced a registered, complete population of validation
-# backtests: the equal-weight signal baseline over every model configuration and checkpoint, the
-# alternative allocators over the signal shortlist, the transaction-cost grid, and the position-risk
-# overlays. This notebook reads those registered results and names one case-study configuration
-# from them.
+# # CME 期货：策略分析
 #
-# A case-study configuration is a model configuration - family, settings, and the training
-# checkpoint the predictions came from - together with the signal, sizing, and risk rules applied to
-# it. The configuration with the highest validation Sharpe across the signal, allocation, and
-# risk-overlay stages is the one selected. Cost-sensitivity backtests vary the friction assumption
-# on a configuration already chosen, so they describe it rather than compete with it and are not in
-# the pool.
+# 前四个笔记本各自生成并登记了一组完整的验证回测：覆盖所有模型配置和检查点的等权信号基线、应用于信号短名单的其他配置器、交易成本网格，以及持仓风险覆盖。本笔记本会读取这些已登记结果，并从中确定一个案例研究配置。
 #
-# Both return horizons are selected from together. The horizon is part of the configuration, so it
-# is read off the row that wins rather than fixed before looking.
+# 案例研究配置由模型配置（模型族、设置和预测所来自的训练检查点）以及应用于它的信号、持仓规模和风险规则共同构成。最终选择的是信号、配置和风险覆盖各阶段中验证 Sharpe 最高的配置。成本敏感性回测是在已选配置上改变摩擦成本假设，因此它们用于描述该配置，而不是与之竞争，也不属于候选池。
 #
-# The holdout period is a later date range that no notebook up to this point has touched. It is
-# evaluated on the selected configuration alone, one time, and it may disagree with the validation
-# result. That disagreement is an outcome to report, not a reason to select again.
+# 两个收益期限会放在一起比较并选择。期限本身是配置的一部分，因此会从获胜行中读取，而不是事先固定。
 #
-# Prerequisites: `13_backtest`, `14_portfolio_management`, `15_risk_management`, and `16_costs`.
+# 留出期是一个更晚的日期范围，此前所有笔记本都没有使用过它。该期间只对选定配置评估一次，而且结果可能与验证结果不同。这种差异应作为结果报告，而不是据此重新选择。
+#
+# 前置要求：`13_backtest`、`14_portfolio_management`、`15_risk_management` 和 `16_costs`。
 
 # %%
-"""Select and describe one CME futures case-study configuration."""
+"""选择并描述一个 CME 期货案例研究配置。"""
 
 import plotly.express as px
 import polars as pl
@@ -68,19 +58,9 @@ EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_LABELS: list[str] = []
 
-# The per-label candidate sets this notebook freezes are immutable under their names too, and
-# for the same reason as the population above: `CandidateSet.create` refuses a changed member
-# list under a name that already exists. Nothing reached that argument before, so any run whose
-# membership moved - which a wider sweep does by construction - stopped at the freeze after the
-# fit, with no parameter able to answer it.
+# 本笔记本冻结的逐标签候选集也以名称为键保持不可变，理由与上述种群相同：若名称已存在而成员列表发生变化，`CandidateSet.create` 会拒绝写入。此前没有参数传入该函数，因此任何成员变动的运行——扩大扫描范围必然会造成这种变化——都会在拟合完成后的冻结步骤停止，且没有参数可以处理这种情况。
 #
-# Each name maps to the generation this run retires. `"live"` names the lineage and looks the
-# generation up, which is the form that does not decay: naming the head instead is correct only
-# until the next publish, because `create` accepts the head and nothing else. The declaration is
-# resolved through `candidate_set_supersedes` rather than offered straight, so a reader's clean
-# clone - which has no generation to replace, and often no `candidate_sets` table at all -
-# publishes generation one instead of being refused. An unchanged re-run never reads it: a set's
-# hash is computed from its members and its contract, so the existing name binding answers.
+# 每个名称都映射到本次运行要退役的版本。`"live"` 会沿用系谱并查询当前版本，因此不会过期；若直接指定最新版本，只有在下次发布之前才有效，因为 `create` 只接受当前版本。该声明会经由 `candidate_set_supersedes` 解析，而不是直接传入；因此，读者从无版本可替代、通常甚至没有 `candidate_sets` 表的干净副本运行时，会发布第一代，而不会遭到拒绝。成员未变的重跑不会读取该参数：候选集哈希由成员及其约定计算，现有名称绑定会返回已有结果。
 SUPERSEDES_CANDIDATE_SETS: dict[str, str] = {
     "cme_futures-pre-overlay-fwd_ret_5d-v1": "live",
     "cme_futures-pre-overlay-fwd_ret_21d-v1": "live",
@@ -90,12 +70,11 @@ SUPERSEDES_CANDIDATE_SETS: dict[str, str] = {
 }
 
 # %% [markdown]
-# ## The pool the configuration is selected from
+# <a id="the-pool-the-configuration-is-selected-from"></a>
 #
-# Each per-label pool opens the three stage populations and fails if any member is missing,
-# incomplete, or produced under a preview identity. Combining the two horizons into one immutable
-# set records exactly which results were compared, so the selection can be repeated later against
-# the same members rather than against whatever the registry holds at the time.
+# ## 配置从哪个候选池中选出
+#
+# 每个逐标签候选池都会打开三个阶段的种群；若有任何成员缺失、不完整或是在预览身份下生成，流程就会失败。将两个期限合并为一个不可变集合，可以准确记录比较了哪些结果；之后即可使用相同成员重复该选择，而不依赖注册表当时存有的内容。
 
 # %%
 study = open_study(execution_tier=EXECUTION_TIER, workspace=WORKSPACE)
@@ -116,10 +95,7 @@ universe = product_universe_table()
 universe
 
 # %% [markdown]
-# Only a canonical pool is an immutable set. A preview run publishes no candidate set - one cannot
-# hold a preview member - so its pool is the rows its own reduced execution produced and the
-# `candidate_set_hash` column below is null. Everything downstream, the ranking rule included, is
-# the same either way; what differs is whether the pool can be reopened later by name.
+# 只有正式候选池才会作为不可变集合发布。预览运行不会发布候选集——候选集不能包含预览成员——因此其候选池由自己的缩减运行结果构成，下方的 `candidate_set_hash` 列为 null。无论哪种情况，下游流程（包括排序规则）都相同；区别仅在于之后能否按名称重新打开该候选池。
 
 # %%
 if EXECUTION_TIER == "canonical":
@@ -159,40 +135,19 @@ pool_size = pl.DataFrame(
 ).sort("label")
 
 # %% [markdown]
-# ## The selection correction, and the paired comparisons
+# <a id="the-selection-correction-and-the-paired-comparisons"></a>
 #
-# Two registry tables carry the statistics this notebook reports rather than recomputes:
-# `cohort_metrics` holds the deflated Sharpe for each cohort's leader, and
-# `backtest_paired_metrics` holds bootstrap comparisons between registered return series.
-# Both were empty here until 2026-08-31, so an earlier edition of the README quoted deflation
-# numbers with nothing behind them. The cause was not a bad computation - it was that this
-# notebook never called for one, while `etfs`, `fx_pairs` and `us_firm_characteristics` all do.
+# ## 选择校正与配对比较
 #
-# `compute_and_register` refreshes the whole table rather than one row, so it can never report a
-# stale leader. `populate_paired_metrics` writes one row per comparison kind, including
-# `val_rank1_self` - the selected configuration's validation series against its own holdout replay,
-# which is the paired form of the val-to-holdout question and the only honest way to ask it.
-# Comparing two point estimates is not that question: the holdout is a shorter window, so the
-# difference carries sampling error the point estimates do not show.
+# 本笔记本报告的统计量来自注册表中的两张表，而不是在此处重新计算：`cohort_metrics` 保存各个队列领先者的 deflated Sharpe，`backtest_paired_metrics` 保存已登记收益序列之间的 bootstrap 比较。截至 2026-08-31，这两张表在此处都为空，因此 README 早期版本引用的去偏数值没有实际计算结果支撑。原因不是计算错误，而是本笔记本从未调用相关计算；`etfs`、`fx_pairs` 和 `us_firm_characteristics` 都会调用。
 #
-# The selected configuration is resolved here rather than further down because
-# `populate_paired_metrics` needs it. Omitting it does not fail - it falls back to ranking the
-# registry on raw Sharpe, which on this registry names `latent_factors`/`sdf` on `fwd_ret_21d`,
-# while the canonical resolver names `gbm`/`leaves_31_mse` on `fwd_ret_5d`. The paired rows would
-# then compare a strategy the chapter does not report, under headings that say they describe the
-# one it does. That is the same disagreement documented below for the holdout lookup, reaching a
-# different table.
+# `compute_and_register` 会刷新整张表，而不是只刷新一行，因此不会报告过时的领先者。`populate_paired_metrics` 会按比较类型各写入一行，包括 `val_rank1_self`：将所选配置的验证收益序列与其自身的留出重放进行比较。这是验证到留出问题的配对形式，也是诚实回答该问题的唯一方式。比较两个点估计并不是同一个问题：留出窗口较短，因此差异包含点估计本身未显示的抽样误差。
 #
-# `replace_all=True` makes the call a snapshot rather than an insert. Registration is an upsert
-# keyed on the pair, so it cannot remove rows a previous selection wrote; without the prune, the
-# raw-Sharpe pairs would survive alongside the selected configuration's.
+# 此处先解析所选配置，而不是等到更后面，因为 `populate_paired_metrics` 需要它。若省略该配置，流程不会失败，而会退回到按原始 Sharpe 对注册表排序；在此注册表上，原始排序会选出 `latent_factors`/`sdf` 的 `fwd_ret_21d` 配置，而正式解析器选出的是 `gbm`/`leaves_31_mse` 的 `fwd_ret_5d` 配置。这样一来，配对行就会比较章节没有报告的策略，却放在声称描述已报告策略的标题下。这与下文留出查询中记录的分歧相同，只是发生在另一张表中。
 #
-# `prediction_hashes` scopes the cohorts to this notebook's own pool. On this registry it changes
-# nothing - the cohorts are already a strict subset of the pool, because it was rebuilt from empty
-# and holds no retired generation. That is a property of the registry, not of the call: without the
-# argument, a superseded generation left in the registry would inflate K and could lead a cohort
-# outright, and the deflation this notebook publishes would be computed over a variant the pool
-# excludes. Being right by accident is not the same as being right.
+# `replace_all=True` 会将该调用作为快照整体替换，而不是插入。注册操作按成对键执行 upsert，因此无法移除前一次选择写入的行；若不先清除，按原始 Sharpe 选出的键值对就会与所选配置的键值对并存。
+#
+# `prediction_hashes` 会将队列范围限制在本笔记本自己的候选池内。在当前注册表中，它不会改变结果——队列本来就是该候选池的严格子集，因为注册表是从空状态重建的，不含任何已退役版本。这是注册表当前状态带来的性质，而不是该调用本身的保证：若不传此参数，注册表中遗留的已替代版本会扩大 K，甚至可能直接成为队列领先者；本笔记本发布的去偏值也会基于候选池之外的版本计算。偶然正确不等于正确。
 
 # %%
 carrier = resolve_solvent_carrier("cme_futures")
@@ -201,9 +156,7 @@ cohort_counts = compute_and_register(
     prediction_hashes=pool.get_column("prediction_hash").unique().to_list(),
     verbose=False,
 )
-# The cohort call above is scoped to the reported pool and this one is not: the pairs are
-# selected from every registered prediction set. Stated rather than defaulted, and
-# narrowing that scope is a separate decision from this line.
+# 上面的队列调用限定在已报告的候选池中，而此处不会限定：配对项从每个已登记预测集中选择。此范围是明确写出的，而不是默认值；若要缩小范围，应作为另一项决定单独处理。
 paired_rows = populate_paired_metrics(
     "cme_futures",
     carrier=carrier,
@@ -218,23 +171,13 @@ print(f"backtest_paired_metrics: {sum(1 for r in paired_rows if 'skip' not in r)
 pool_size
 
 # %% [markdown]
-# ## What each selection stage contributed
+# <a id="what-each-selection-stage-contributed"></a>
 #
-# The three stages run in sequence, each on the survivors of the one before. The baseline stage
-# carries every configuration and checkpoint at equal weight. Allocation runs on the strongest
-# distinct configurations from that stage, and the risk overlay on the strongest result so far for
-# each horizon. Later stages therefore hold far fewer candidates than the first, and the spread
-# within a stage shows how much of the outcome the sizing and risk rules decide once the model is
-# fixed.
+# ## 各筛选阶段的贡献
 #
-# **The medians cannot be read across stages.** Each stage runs on the survivors of the one before,
-# chosen on the same validation Sharpe the table reports, so the pool shrinks from 496 to 60 to 14
-# by selecting on the quantity being summarized. On `fwd_ret_21d` the median rises from -0.392 to
-# 0.192 to 1.010 along that shrinking pool, and almost all of that movement is the selection, not
-# the position sizing methods or the risk rules. What the stages do support is the comparison
-# within a row: the fourteen risk overlays share one model, one signal and one sizing rule,
-# and they still span 0.322 to 1.274, which is the range the position rule alone is
-# responsible for.
+# 三个阶段依次运行，每个阶段只处理前一阶段留下的候选项。基线阶段保留所有配置和检查点，并采用等权。配置阶段处理该阶段中表现最强的不同配置；风险覆盖阶段则按每个期限处理迄今为止的最强结果。因此，后续阶段的候选数远少于第一阶段；模型固定后，同一阶段内结果的分散程度显示了持仓规模和风险规则对结果的影响。
+#
+# **不能跨阶段比较中位数。** 每个阶段都基于前一阶段留下的候选项运行，而这些候选项正是按表中报告的同一个验证 Sharpe 选出的；因此，候选池通过对正在汇总的数值进行筛选，从 496 缩减到 60，再缩减到 14。对 `fwd_ret_21d` 而言，中位数沿这个不断缩小的候选池从 -0.392 上升至 0.192，再升至 1.010；这几乎完全是筛选的结果，而非持仓规模方法或风险规则的作用。各阶段能够支持的是行内比较：14 个风险覆盖共享同一个模型、信号和持仓规模规则，但结果仍从 0.322 跨到 1.274；这一范围由持仓风险规则单独造成。
 
 # %%
 stage_summary = (
@@ -270,29 +213,17 @@ fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"])
 fig.show()
 
 # %% [markdown]
-# ## The selected configuration
+# <a id="the-selected-configuration"></a>
 #
-# The selection is made by `resolve_solvent_carrier`, the shared resolver, and not by ranking this
-# pool's Sharpe column directly. The two do not agree here. Ranking the column names the
-# `latent_factors` / `sdf` row on `fwd_ret_21d` at 1.274; the resolver names the `gbm` /
-# `leaves_31_mse` row on `fwd_ret_5d`, whose raw 1.236 becomes 1.294 once the candidates are
-# compared over the 1,270 sessions they all price. Different family, different horizon, from the
-# same registry.
+# ## 选中的配置
 #
-# The re-ranking is the reason to prefer the resolver. A Sharpe computed over a configuration's own
-# available history is not comparable across configurations that priced different spans, and
-# ranking the raw column silently rewards whichever candidate had the most forgiving window. The
-# resolver also refuses a selected configuration that is insolvent rather than reporting it.
+# 配置由共享解析器 `resolve_solvent_carrier` 选出，而不是直接按此候选池中的 Sharpe 列排序。此处两者结果并不一致：按该列排序会选出 `latent_factors`/`sdf` 的 `fwd_ret_21d` 配置，Sharpe 为 1.274；解析器则选出 `gbm`/`leaves_31_mse` 的 `fwd_ret_5d` 配置，其原始 Sharpe 为 1.236，在所有候选项共同覆盖的 1,270 个交易时段上比较后变为 1.294。同一注册表中却选出不同的模型族和期限。
 #
-# It matters here beyond correctness of the ranking. `17_holdout_predictions` and
-# `18_holdout_backtest` resolve it the same way, so a second selection rule
-# in this notebook would ask `select_holdout_self_backtest` for the holdout replay of a
-# configuration those notebooks never ran. The answer would be `None`, and this notebook would
-# report the holdout as not produced while it sat in the registry.
+# 应优先使用解析器，原因就在于它会重新排序。若各配置的回测覆盖区间不同，就不能直接比较它们各自在可用历史上计算的 Sharpe；直接按原始列排序，会悄悄偏袒窗口最有利的候选项。若所选配置已无偿付能力，解析器也会拒绝它，而不是报告该配置。
 #
-# The prediction checkpoint is part of the identity either way: two rows from the same trained
-# model at different checkpoints are different configurations, and a holdout matched on the
-# trained model alone can land on a different checkpoint from the one selected.
+# 这不仅关系到排序是否正确。`17_holdout_predictions` 和 `18_holdout_backtest` 也通过相同方式解析配置，因此若本笔记本另设一套选择规则，就会让 `select_holdout_self_backtest` 查找一个这两个笔记本从未运行过的配置的留出重放。查询结果会是 `None`，而本笔记本会报告尚未生成留出结果，即使该结果实际已在注册表中。
+#
+# 无论如何，预测检查点都是身份的一部分：同一训练模型在不同检查点对应两种不同配置；若留出集只按训练模型匹配，可能会落到与所选配置不同的检查点。
 
 # %%
 selected = next(
@@ -328,14 +259,11 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## What friction costs this configuration
+# <a id="what-friction-costs-this-configuration"></a>
 #
-# The cost grid was run on the single configuration this case study ships - the same one selected
-# above, resolved across labels and priced with its risk overlay in place - holding the model,
-# sizing, risk rules and contract specification fixed and varying only the all-in cost assumption.
-# Commission and slippage each take half of the quoted figure. One curve, not one per horizon:
-# there is one strategy, so the label the selected configuration does not sit on has no cost rows
-# at all.
+# ## 交易摩擦会给该配置带来什么成本
+#
+# 成本网格作用于本案例研究最终采用的唯一配置——即上方选出的同一配置；该配置跨标签解析，并保留风险覆盖进行定价。模型、持仓规模、风险规则和合约规格均固定，只改变全包成本假设。佣金和滑点各占报告成本的一半。只生成一条曲线，而不是每个期限各一条：因为只有一个策略，所选配置不对应的标签不会产生任何成本记录。
 
 # %%
 if EXECUTION_TIER == "canonical":
@@ -370,10 +298,7 @@ cost_curve = (
 )
 if cost_curve.is_empty():
     raise RuntimeError(f"the cost population contains no member for {selected_label!r}")
-# `json_path_match` returns null for a path that is not in the document rather than raising, and
-# null + null is null, so reading the grid value from the wrong place yields a full-height frame
-# whose cost axis is entirely missing. The emptiness check above passes on such a frame and the
-# curve below plots against nothing. Refuse it here instead.
+# `json_path_match` 若在文档中找不到路径，会返回 null 而非抛出异常；null + null 仍为 null。因此，从错误位置读取网格值会得到一个行数完整、但成本轴全为空的数据框。上方的非空检查仍会通过，下面的曲线却没有可绘制的数据。此处应拒绝这种结果。
 if cost_curve.get_column("total_cost_bps").null_count():
     raise RuntimeError(
         "cost members record no all-in cost at "
@@ -400,34 +325,20 @@ fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"])
 fig.show()
 
 # %% [markdown]
-# ## The holdout
+# <a id="the-holdout"></a>
 #
-# The holdout evaluates one configuration: the one the validation backtests selected. That is the
-# highest validation backtest Sharpe across the baseline, position-sizing, allocation and
-# risk-management stages, and it is fixed before any holdout artifact exists.
+# ## 留出集
 #
-# What keeps the holdout from becoming an axis to search over is the direction of that rule, not a
-# gate. The ranking reads validation rows only, and the holdout row below is found by matching the
-# selected strategy specification - never by taking whichever holdout backtest scored best. A
-# holdout number therefore cannot change which configuration is reported here.
+# 留出集只评估一个配置：验证回测选出的配置。它是在基线、持仓规模、配置和风险管理阶段中验证回测 Sharpe 最高的配置，并且在任何留出工件生成前就已固定。
 #
-# Nothing about it is one-shot. A holdout result that turns out to be wrong is deleted and produced
-# again; what would make the number uninterpretable is evaluating many configurations on the window
-# and reporting the best, which is the thing the selection rule rules out. The holdout notebooks
-# produce the row; this one reads it. Where they have not run, the table is empty and the validation
-# result above stands on its own.
+# 留出集之所以不会变成搜索维度，靠的是选择规则的方向，而不是一道门禁。排序只读取验证行；下方的留出记录通过匹配所选策略规格来查找，绝不会挑选留出回测得分最高者。因此，留出数值不会改变此处报告的配置。
+#
+# 留出集并非只能使用一次。若发现留出结果有误，就删除并重新生成；真正会让数值无法解释的，是在该窗口上评估多个配置后再报告最优者，而选择规则禁止的正是这种做法。留出笔记本负责生成记录，本笔记本负责读取；若留出笔记本尚未运行，表格就为空，上方的验证结果仍独立成立。
 
 # %% tags=["results"]
-# `select_holdout_self_backtest` is the shared resolver every strategy-analysis notebook uses.
-# It takes the selection this notebook already made and finds the holdout backtest replaying that
-# same strategy specification, at the same configuration and checkpoint, over a training run whose
-# own CV declares the holdout fold. It returns None where no such run exists, and raises rather
-# than choosing where two of them do.
+# `select_holdout_self_backtest` 是所有策略分析笔记本共用的解析器。它接收本笔记本已经作出的选择，并查找一个留出回测：该回测使用相同的策略规格、配置和检查点，且其训练运行自身的交叉验证声明了留出折。若不存在这样的运行，它返回 None；若存在两个，则抛出错误，而不自行择一。
 #
-# Calling it rather than re-deriving the lineage here is deliberate. A second implementation
-# living beside the first agrees with it on the registry it was written against and diverges on
-# the next one, and a divergence in this particular lookup is a holdout number attributed to the
-# wrong configuration.
+# 此处刻意调用共享解析器，而不是重新推导系谱。并列的第二套实现可能在编写时所依据的注册表上与第一套一致，却在下一份注册表上发生偏离；若这一查找出现偏差，留出数值就会被归到错误配置名下。
 holdout_backtest_hash = select_holdout_self_backtest("cme_futures", selected.hash)
 print(
     f"Selected validation backtest: {selected.hash}  ({selected_label})\n"

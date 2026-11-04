@@ -14,47 +14,45 @@
 # ---
 
 # %% [markdown]
-# # Wasserstein Regime Clustering
+# <a id="wasserstein-regime-clustering"></a>
 #
-# **Chapter 9 | Section 9.5**
+# # 使用 Wasserstein 距离聚类市场状态
 #
-# **Docker image**: `ml4t`
+# **第 9 章 | 第 9.5 节**
 #
-# The previous notebook fitted a model that says which of two states generated each return.
-# This one asks a different question of the same data. Cut the return series into windows,
-# treat each window as a distribution in its own right, and group the windows that look
-# alike. Nothing is assumed about how a regime behaves or how it switches; what is assumed
-# is a way of measuring how far one distribution is from another.
+# **Docker 镜像**：`ml4t`
 #
-# That measure is the **Wasserstein distance**, and in one dimension it is the distance
-# between quantile functions. It reads the whole shape rather than a mean and a variance,
-# which is what makes it worth the extra machinery: two windows can agree on both moments
-# and disagree about where their losses sit.
+# 上一个 Notebook 拟合了一个模型，用于判断每个收益来自两个状态中的哪一个。本 Notebook 针对相同数据提出
+# 了不同的问题：将收益序列切分为窗口，把每个窗口视为一个独立分布，再将相似的窗口分组。这里不假设市场
+# 状态如何变化或如何切换，只假设存在一种衡量两个分布之间距离的方法。
 #
-# **Learning objectives**
+# 这种度量就是 **Wasserstein 距离**；在一维情况下，它衡量的是两个分位数函数之间的距离。它考察的是整个
+# 分布形状，而非均值和方差；额外的计算复杂度正是为此而付出：两个窗口的这两个矩可能相同，但亏损值的
+# 分布位置可能不同。
 #
-# - Cut a return series into windows and treat each one as an empirical distribution.
-# - Compute the one-dimensional Wasserstein distance and the barycenter it implies, and see
-#   why both reduce to operations on sorted returns.
-# - Cluster the windows with it, and measure against a ground truth what a two-moment
-#   summary of the same windows misses.
-# - Turn the result into columns that a session's own history could have produced, which
-#   requires fitting the centroids on a first block and assigning the rest forward.
+# **学习目标**
 #
-# **Book reference**
+# - 将收益序列切分为窗口，并把每个窗口视为经验分布。
+# - 计算一维 Wasserstein 距离及其对应的重心分布，并理解为什么两者都可简化为对收益排序后的操作。
+# - 使用该距离对窗口进行聚类，并依据真实标签衡量相同窗口的双矩概括遗漏了哪些信息。
+# - 将结果转化为可由对应交易时段自身历史信息计算出的特征列；这要求在第一个数据块上拟合质心，再向前
+#   为后续数据分配标签。
 #
-# Chapter 9, Section 9.5 (Regime features).
+# **书中对应内容**
 #
-# **Prerequisites**
+# 第 9 章第 9.5 节（市场状态特征）。
 #
-# `11_hmm_regimes` for the filtered-against-smoothed distinction, which decides everything
-# about how the features below are built. Quantiles and k-means.
+# **前置条件**
+#
+# 先阅读 `11_hmm_regimes`，了解滤波与平滑之间的区别；这决定了下方特征的构造方式。并熟悉分位数和 k-means。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 准备
 
 # %%
-"""Wasserstein regime clustering - clustering return windows as distributions."""
+"""使用 Wasserstein 距离将收益窗口视为分布并进行市场状态聚类。"""
 
 import math
 from collections.abc import Mapping, Sequence
@@ -98,18 +96,17 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Cutting the series into distributions
+# <a id="cutting-the-series-into-distributions"></a>
 #
-# The **stream lift** is the step that turns one series into many distributions. A window of
-# `WINDOW_LEN` sessions slides along the returns in steps of `WINDOW_LEN - OVERLAP`, and
-# each position of the window is one sample of that many returns. Sorting the returns inside
-# a window loses their order, which is the point: what is kept is the distribution the
-# window drew from, and two windows with the same distribution and different orderings are
-# meant to look identical.
+# ## 将序列切分为多个分布
 #
-# The two lengths trade against each other. A long window estimates the distribution better
-# and reacts to a change later. Overlap buys more windows out of the same data without
-# buying more information, since consecutive windows share `OVERLAP` sessions.
+# **序列提升**将单个序列转化为多个分布。长度为 `WINDOW_LEN` 个交易时段的窗口沿收益序列滑动，每次移动
+# `WINDOW_LEN - OVERLAP` 个交易时段；窗口的每个位置都对应一组同样长度的收益样本。对窗口内的收益排序会
+# 丢弃其先后顺序，这正是目的：保留下来的是窗口所抽取的分布，因此来自相同分布、但顺序不同的两个窗口应
+# 被视为相同。
+#
+# 窗口长度和重叠长度之间存在取舍。窗口越长，分布估计越准确，但对变化的反应越迟。重叠让同一份数据生成
+# 更多窗口，却不会带来更多信息，因为相邻窗口共享 `OVERLAP` 个交易时段。
 
 # %%
 FloatArray = NDArray[np.float64]
@@ -118,7 +115,7 @@ IntArray = NDArray[np.int64]
 
 @dataclass(frozen=True)
 class LiftedStream:
-    """Windows of a return series, raw and sorted, with the index each one starts at."""
+    """收益序列的窗口及其排序结果，并记录每个窗口的起始索引。"""
 
     segments: FloatArray
     sorted_segments: FloatArray
@@ -128,7 +125,7 @@ class LiftedStream:
 
 
 def lift_stream(returns: FloatArray, window_len: int, overlap: int) -> LiftedStream:
-    """Cut a return series into overlapping windows of length `window_len`."""
+    """将收益序列切分为长度为 `window_len` 的重叠窗口。"""
     if returns.ndim != 1:
         raise ValueError("returns must be one-dimensional")
     if window_len < 2:
@@ -152,28 +149,26 @@ def lift_stream(returns: FloatArray, window_len: int, overlap: int) -> LiftedStr
 
 
 # %% [markdown]
-# ## The distance, and the average it implies
+# <a id="the-distance-and-the-average-it-implies"></a>
 #
-# For two samples of equal size the $p$-Wasserstein distance is an average over matched
-# quantiles:
+# ## 距离及其对应的平均分布
+#
+# 对于两个样本量相同的样本，$p$ 阶 Wasserstein 距离是匹配分位数之间距离的平均值：
 #
 # $$W_p(a, b) = \left(\frac{1}{n}\sum_{i=1}^{n} |a_{(i)} - b_{(i)}|^p\right)^{1/p}$$
 #
-# where $a_{(i)}$ is the $i$-th smallest value. The optimal transport plan between two equal
-# sized samples on the line is the one that matches them in order, so sorting is the whole
-# computation. Every quantile contributes, which is why a difference confined to the worst
-# few returns registers here and not in a variance.
+# 其中，$a_{(i)}$ 是第 $i$ 小的值。对于两个样本量相同的一维样本，最优传输方案会按顺序匹配样本，因此
+# 排序就完成了全部计算。每个分位数都会产生贡献，因此仅存在于少数最差收益中的差异也能在此体现，而不会
+# 被方差所反映。
 #
-# Clustering needs an average as well as a distance, and the average that goes with this
-# distance is the **barycenter**: the sample minimizing the sum of $W_p^p$ to the members of
-# a group. Because the distance decomposes across matched quantiles, so does the
-# minimization, and it has a closed form. For $p = 1$ the barycenter is the quantile-wise
-# median of the members; for $p = 2$ it is the quantile-wise mean.
+# 聚类除了距离还需要计算平均分布；与该距离相对应的平均分布称为**重心分布**，即令其到组内各样本的
+# $W_p^p$ 之和最小的样本。由于该距离可拆分为各匹配分位数上的距离之和，最小化问题也可以逐分位数拆分，
+# 因此有闭式解：$p = 1$ 时，重心分布是组内样本各分位数的中位数；$p = 2$ 时，则是各分位数的均值。
 
 
 # %%
 def wasserstein_distance_1d(sorted_a: FloatArray, sorted_b: FloatArray, p: float) -> float:
-    """The p-Wasserstein distance between two equal-sized samples, both already sorted."""
+    """计算两个已排序且样本量相同的样本之间的 p 阶 Wasserstein 距离。"""
     if sorted_a.shape != sorted_b.shape:
         raise ValueError("both samples must have the same shape")
     return float((np.abs(sorted_a - sorted_b) ** p).mean() ** (1.0 / p))
@@ -182,12 +177,12 @@ def wasserstein_distance_1d(sorted_a: FloatArray, sorted_b: FloatArray, p: float
 def distances_to_centroid(
     sorted_segments: FloatArray, centroid: FloatArray, p: float
 ) -> FloatArray:
-    """The distance from every window to one centroid."""
+    """计算每个窗口到一个质心的距离。"""
     return (np.abs(sorted_segments - centroid[None, :]) ** p).mean(axis=1) ** (1.0 / p)
 
 
 def wasserstein_barycenter_1d(sorted_members: FloatArray, p: float) -> FloatArray:
-    """The quantile-wise median (p equal to one) or mean (p equal to two) of the members."""
+    """计算组内样本逐分位数的中位数（p 为 1）或均值（p 为 2）。"""
     if sorted_members.ndim != 2:
         raise ValueError("sorted_members must be two-dimensional")
     if sorted_members.shape[0] == 0:
@@ -200,20 +195,19 @@ def wasserstein_barycenter_1d(sorted_members: FloatArray, p: float) -> FloatArra
 
 
 # %% [markdown]
-# ## Lloyd's algorithm with a different distance
+# <a id="lloyds-algorithm-with-a-different-distance"></a>
 #
-# With a distance and an average in hand, k-means needs nothing else. Assign every window to
-# its nearest centroid, replace each centroid with the barycenter of its members, and repeat
-# until the centroids stop moving. The initialization is the k-means++ rule with the
-# Wasserstein distance in place of the Euclidean one, and the whole fit is repeated `N_INIT`
-# times because Lloyd's algorithm finds a local optimum and which one depends on where it
-# started.
+# ## 使用不同距离的 Lloyd 算法
+#
+# 有了距离和平均分布，k-means 就不需要其他机制。将每个窗口分配给最近的质心，以组内成员的重心分布替换
+# 质心，然后重复这一过程，直到质心不再移动。初始化采用 k-means++ 规则，但以 Wasserstein 距离替代欧氏
+# 距离；整个拟合过程重复 `N_INIT` 次，因为 Lloyd 算法只能找到局部最优解，而且结果取决于初始位置。
 
 
 # %%
 @dataclass(frozen=True)
 class ClusteringResult:
-    """Labels and centroids of one fit, with what the fit did to get there."""
+    """一次拟合得到的标签、质心，以及拟合过程的相关信息。"""
 
     labels: IntArray
     centroids: FloatArray
@@ -223,7 +217,7 @@ class ClusteringResult:
 
 
 class WassersteinKMeans1D:
-    """k-means over one-dimensional samples under the p-Wasserstein distance."""
+    """使用 p 阶 Wasserstein 距离对一维样本执行 k-means。"""
 
     def __init__(
         self,
@@ -242,7 +236,7 @@ class WassersteinKMeans1D:
         self.random_state = random_state
 
     def fit(self, sorted_segments: FloatArray) -> ClusteringResult:
-        """Run Lloyd's algorithm `n_init` times and keep the fit with the lowest inertia."""
+        """运行 `n_init` 次 Lloyd 算法，并保留惯性值最低的拟合结果。"""
         if sorted_segments.shape[0] < self.n_clusters:
             raise ValueError("there must be at least as many windows as clusters")
 
@@ -257,7 +251,7 @@ class WassersteinKMeans1D:
         return best
 
     def predict(self, sorted_segments: FloatArray, centroids: FloatArray) -> IntArray:
-        """Assign windows to the nearest of centroids fitted somewhere else."""
+        """将窗口分配给在其他数据上拟合出的最近质心。"""
         return self._distance_matrix(sorted_segments, centroids).argmin(axis=1).astype(np.int64)
 
     def _distance_matrix(self, sorted_segments: FloatArray, centroids: FloatArray) -> FloatArray:
@@ -316,28 +310,25 @@ class WassersteinKMeans1D:
 
 
 # %% [markdown]
-# ## What a two-moment summary of the same windows can do
+# <a id="what-a-two-moment-summary-of-the-same-windows-can-do"></a>
 #
-# The comparison the section is built around replaces the distribution with a short list of
-# moments and clusters those instead. Each window becomes its first `n_moments` raw moments,
-# scaled by the reciprocal factorial so the list is a truncated series expansion rather than
-# a set of numbers on incomparable scales, and the moments are standardized because k-means
-# in Euclidean space is not scale-free.
+# ## 相同窗口的双矩概括能做到什么
 #
-# This is the baseline the distributional method has to beat, and it is not a straw man: the
-# first two moments are a mean and a variance, which is what most regime models distinguish
-# states by, and `N_MOMENTS` of them carry skewness and kurtosis as well.
+# 本节的核心比较方法是用一组简短的矩替代分布，并据此进行聚类。每个窗口都表示为前 `n_moments` 阶原始矩，
+# 并乘以阶乘的倒数；这样得到的是截断级数展开，而不是一组尺度不可比的数值。之后对这些矩进行标准化，因为
+# 欧氏空间中的 k-means 并不具备尺度不变性。
 #
-# Two models are fitted on those features rather than one, because the comparison would
-# otherwise confound the features with the algorithm. k-means in that space assigns a window
-# to the nearest center, which draws spherical clusters of equal size; a Gaussian mixture
-# fits a covariance per component and can draw elongated ones. Whatever separates the results
-# of those two is the geometry, since the features they read are identical.
+# 这是分布方法需要超越的基准，并非故意设定的弱基准：前两个矩就是均值和方差，大多数市场状态模型正是
+# 依据这两个量来区分状态；使用 `N_MOMENTS` 阶矩，还能纳入偏度和峰度。
+#
+# 这里在这些特征上拟合两个模型而非一个，否则比较结果会混淆特征与算法的影响。在该空间中，k-means 将窗口
+# 分配给最近的中心，因而得到大小相同的球形聚类；高斯混合模型则为每个成分拟合协方差，因此可以得到
+# 拉长的聚类。由于两者读取的特征相同，它们结果之间的差异来自几何形状。
 
 
 # %%
 def moment_features(segments: FloatArray, n_moments: int) -> FloatArray:
-    """The first `n_moments` raw moments of each window, scaled by the reciprocal factorial."""
+    """计算每个窗口的前 `n_moments` 阶原始矩，并乘以阶乘的倒数。"""
     return np.column_stack(
         [
             (segments**order).mean(axis=1) / math.factorial(order)
@@ -348,14 +339,14 @@ def moment_features(segments: FloatArray, n_moments: int) -> FloatArray:
 
 @dataclass(frozen=True)
 class MomentClustering:
-    """A fit on moment features, kept together with what it needs to assign more windows."""
+    """在矩特征上拟合的模型，并保留其为新窗口分配标签所需的信息。"""
 
     labels: IntArray
     scaler: StandardScaler
     model: KMeans | GaussianMixture
 
     def predict(self, segments: FloatArray, n_moments: int) -> IntArray:
-        """Assign windows the fit never saw, standardizing them the way the fit was."""
+        """为拟合时未见过的窗口分配标签，并采用相同方式进行标准化。"""
         features = self.scaler.transform(moment_features(segments, n_moments))
         return self.model.predict(features).astype(np.int64)
 
@@ -363,7 +354,7 @@ class MomentClustering:
 def fit_moment_kmeans(
     segments: FloatArray, n_clusters: int, n_moments: int, random_state: int | None
 ) -> MomentClustering:
-    """k-means on standardized moment features."""
+    """在标准化后的矩特征上执行 k-means。"""
     scaler = StandardScaler()
     features = scaler.fit_transform(moment_features(segments, n_moments))
     model = KMeans(n_clusters=n_clusters, n_init="auto", random_state=random_state)
@@ -375,7 +366,7 @@ def fit_moment_kmeans(
 def fit_moment_mixture(
     segments: FloatArray, n_components: int, n_moments: int, random_state: int | None
 ) -> MomentClustering:
-    """A Gaussian mixture on the same standardized moment features."""
+    """在相同的标准化矩特征上拟合高斯混合模型。"""
     scaler = StandardScaler()
     features = scaler.fit_transform(moment_features(segments, n_moments))
     model = GaussianMixture(n_components=n_components, random_state=random_state, reg_covar=1e-6)
@@ -386,19 +377,18 @@ def fit_moment_mixture(
 
 
 # %% [markdown]
-# ## Reordering the clusters so the labels mean something
+# <a id="reordering-the-clusters-so-the-labels-mean-something"></a>
 #
-# k-means returns cluster numbers in whatever order the initialization produced them, and
-# nothing ties cluster zero of one fit to cluster zero of another. Two fits are compared
-# below and their labels go into a feature, so both need a rule that fixes the numbering from
-# the data. The rule here is the same one `11_hmm_regimes` uses: order the clusters by the
-# dispersion of the windows assigned to them, so the higher-numbered cluster is always the
-# more volatile one.
+# ## 重新排列聚类，使标签具有明确含义
+#
+# k-means 按照初始化产生的顺序返回聚类编号，而且一次拟合中的聚类 0 与另一次拟合中的聚类 0 并无关联。下方
+# 要比较两次拟合，并将其标签作为特征，因此需要依据数据使用一条固定编号规则。此处采用与 `11_hmm_regimes`
+# 相同的规则：根据分配到各聚类的窗口离散程度进行排序，确保编号较大的聚类始终具有更高波动率。
 
 
 # %%
 def order_by_dispersion(segments: FloatArray, labels: IntArray, n_clusters: int) -> IntArray:
-    """A relabelling that puts the clusters in increasing order of their members' spread."""
+    """重新标记聚类，使其按照成员的离散程度递增排序。"""
     spreads = [
         segments[labels == index].std() if np.any(labels == index) else np.inf
         for index in range(n_clusters)
@@ -410,32 +400,30 @@ def order_by_dispersion(segments: FloatArray, labels: IntArray, n_clusters: int)
 
 
 # %% [markdown]
-# ## A second opinion that does not depend on the distance used to cluster
+# <a id="a-second-opinion-that-does-not-depend-on-the-distance-used-to-cluster"></a>
 #
-# Inertia cannot compare the two methods, because each reports it in its own geometry. The
-# **maximum mean discrepancy** gives a number that neither method optimizes: it embeds two
-# samples through a kernel and measures the distance between their mean embeddings, so a
-# small value says the two samples look like draws from one distribution.
+# ## 使用与聚类距离无关的另一种评估
 #
-# It is computed here three times per method, between the members of each cluster and between
-# the two clusters, over bootstrap resamples because the estimator is biased upward at small
-# sample sizes and the median across resamples is more stable than one value.
+# 惯性值无法比较两种方法，因为两者在各自的几何空间中计算这一数值。**最大均值差异**则给出一个任何一种
+# 方法都未优化的数值：它通过核函数嵌入两个样本，并衡量其均值嵌入之间的距离；数值较小意味着两个样本看起来
+# 像是从同一分布中抽取的。
 #
-# The kernel needs a width, and the answer is not a fixed number: a width far from the scale
-# of the data drives every kernel value to one or to zero and the discrepancy to nothing. The
-# median heuristic sets it from the data, at the median distance between pairs of windows,
-# and the value it picks is printed so it is not a hidden choice.
+# 此处对每种方法计算三次：分别衡量各聚类成员之间的差异，以及两个聚类之间的差异。采用自助法重抽样，
+# 因为样本量较小时该估计量存在向上偏差，而自助法多次重抽样结果的中位数比单次结果更稳定。
+#
+# 核函数需要设置宽度，但这个值不能固定：若宽度远离数据尺度，所有核值都会接近 1 或 0，使差异度量失去意义。
+# 中位数启发式根据数据确定宽度，取窗口两两距离的中位数；程序会打印所选数值，避免这一选择被隐藏。
 
 
 # %%
 def gaussian_kernel(x: FloatArray, y: FloatArray, sigma: float) -> FloatArray:
-    """The Gaussian kernel matrix between two sets of vectors."""
+    """计算两组向量之间的高斯核矩阵。"""
     squared = np.sum(x * x, axis=1, keepdims=True) + np.sum(y * y, axis=1) - 2.0 * (x @ y.T)
     return np.exp(-np.maximum(squared, 0.0) / (2.0 * sigma * sigma))
 
 
 def median_kernel_width(sample: FloatArray, rng: np.random.Generator, n_pairs: int = 2000) -> float:
-    """The median heuristic: half the median squared distance between random pairs, rooted."""
+    """采用中位数启发式，以随机样本对平方距离中位数的一半开平方作为宽度。"""
     left = rng.integers(0, sample.shape[0], size=n_pairs)
     right = rng.integers(0, sample.shape[0], size=n_pairs)
     squared = np.sum((sample[left] - sample[right]) ** 2, axis=1)
@@ -443,7 +431,7 @@ def median_kernel_width(sample: FloatArray, rng: np.random.Generator, n_pairs: i
 
 
 def maximum_mean_discrepancy(x: FloatArray, y: FloatArray, sigma: float) -> float:
-    """The biased estimator of the maximum mean discrepancy under a Gaussian kernel."""
+    """计算高斯核下最大均值差异的有偏估计量。"""
     squared = (
         gaussian_kernel(x, x, sigma).mean()
         - 2.0 * gaussian_kernel(x, y, sigma).mean()
@@ -460,7 +448,7 @@ def bootstrap_discrepancy(
     sample_size: int,
     random_state: int | None,
 ) -> float:
-    """The median discrepancy over resamples; with `second` unset, both draws come from `first`."""
+    """计算重抽样差异的中位数；若未指定 `second`，则两组样本都从 `first` 中抽取。"""
     rng = np.random.default_rng(random_state)
     other = first if second is None else second
     values = [
@@ -475,25 +463,23 @@ def bootstrap_discrepancy(
 
 
 # %% [markdown]
-# ## A series whose regimes are known
+# <a id="a-series-whose-regimes-are-known"></a>
 #
-# The benchmark needs a ground truth, so the first data is simulated. Two sets of parameters
-# alternate at fixed points: one with a small positive drift and low volatility, one with a
-# small negative drift and volatility more than twice as high. Each block is a geometric
-# Brownian motion, which means the returns inside a block are independent draws from one
-# normal distribution and the only thing that changes at a switch is which normal.
+# ## 市场状态已知的序列
 #
-# That makes the experiment favourable to any method that reads the variance, and the point
-# of running it is not to show that the distributional method works. It is to see how much of
-# the truth a two-moment summary recovers when the truth is entirely contained in two
-# moments.
+# 基准比较需要真实标签，因此首先使用模拟数据。两组参数在固定位置交替出现：一组具有较小的正漂移和较低
+# 波动率，另一组具有较小的负漂移，波动率则高出一倍以上。每个数据块都来自几何布朗运动，因此块内收益是
+# 从同一正态分布中独立抽取的；发生切换时，变化的只有所采用的正态分布。
+#
+# 这使实验有利于任何能读取方差的方法。运行实验的目的不是证明分布方法有效，而是在真实情况完全由两个矩
+# 决定时，观察双矩概括能恢复多少真实信息。
 
 
 # %%
 def simulate_gbm_log_returns(
     n_steps: int, mu: float, sigma: float, random_state: int
 ) -> FloatArray:
-    """Log returns of a geometric Brownian motion over `n_steps` unit intervals."""
+    """生成几何布朗运动在 `n_steps` 个单位区间上的对数收益。"""
     rng = np.random.default_rng(random_state)
     return (mu - 0.5 * sigma * sigma) + sigma * rng.standard_normal(n_steps)
 
@@ -505,7 +491,7 @@ def simulate_two_regime_stream(
     switch_points: Sequence[int],
     random_state: int,
 ) -> tuple[FloatArray, IntArray]:
-    """A return series that alternates between two parameter sets at the given indices."""
+    """生成一个收益序列，使其在给定索引处切换两组参数。"""
     rng = np.random.default_rng(random_state)
     cuts = sorted({int(point) for point in switch_points if 0 < point < n_steps})
     boundaries = [0, *cuts, n_steps]
@@ -550,11 +536,9 @@ print(f"Windows: {simulated.segments.shape[0]}, each {WINDOW_LEN} sessions, step
 print(f"Windows whose majority regime is the stressed one: {int(window_truth.sum())}")
 
 # %% [markdown]
-# A window that straddles a switch contains returns from both regimes, so its ground truth is
-# whichever regime supplied more of its sessions. That convention gives every window a
-# definite label and a perfect score remains reachable, but the mixed windows are the hard
-# ones: their returns come from two distributions and the correct answer is decided by a
-# majority that a near-even split makes arbitrary.
+# 跨越切换点的窗口包含来自两种市场状态的收益，因此以所含交易时段较多的状态作为其真实标签。该约定能为
+# 每个窗口指定唯一标签，也使完美评分仍有可能；但混合窗口最难分类，因为其收益来自两个分布，而在两边占比
+# 接近时，多数规则得到的正确标签带有任意性。
 
 # %%
 simulated_wasserstein = WassersteinKMeans1D(
@@ -574,7 +558,7 @@ simulated_mixture = fit_moment_mixture(
 
 
 def relabelled(labels: IntArray) -> IntArray:
-    """The same assignment, renumbered so the more volatile cluster is the higher number."""
+    """重新编号同一组分配结果，使波动率更高的聚类编号更大。"""
     return order_by_dispersion(simulated.segments, labels, N_CLUSTERS)[labels]
 
 
@@ -590,15 +574,12 @@ for name, labels in methods.items():
     print(f"Windows per cluster, {name}: {np.bincount(labels).tolist()}")
 
 # %% [markdown]
-# The **adjusted Rand index** scores an assignment against the truth without caring which
-# cluster got which number: it counts pairs of windows the two agree to put together or
-# apart, and subtracts what agreement a random assignment of the same cluster sizes would
-# reach. One is a perfect match and zero is chance.
+# **调整兰德指数**将聚类结果与真实标签进行比较，不受聚类编号影响：它统计两种划分都归入同组或分到不同组的
+# 窗口对数量，并扣除具有相同聚类规模的随机划分预期得到的一致性。取值为 1 表示完全匹配，取值为 0 表示
+# 与随机结果相当。
 #
-# The table reports it alongside the discrepancy within each cluster and between the two.
-# A silhouette score is not reported: it would be computed in a chosen space, and each of
-# these methods clusters in a different one, so whichever space is picked flatters the method
-# that optimizes in it.
+# 表格同时报告该指数、各聚类内部的差异，以及两个聚类之间的差异。此处不报告轮廓系数：该系数必须在选定的
+# 空间中计算，而这几种方法使用不同的空间进行聚类，因此无论选择哪个空间，都会偏袒在该空间中优化的方法。
 
 # %%
 sigma = median_kernel_width(simulated.sorted_segments, np.random.default_rng(SEED))
@@ -626,41 +607,34 @@ for name, labels in methods.items():
 display(pd.DataFrame(comparison_rows).set_index("method"))
 
 # %% [markdown]
-# Read the three rows against each other rather than the first against the truth. The
-# simulation differs only in a drift and a volatility, so the moment features carry every
-# quantity that matters; the two fits on those features nonetheless land far apart, and the
-# mixture lands close to the Wasserstein result. What separates the two moment fits is not
-# the information available to them but the shape of cluster each can draw, so most of the
-# gap between the first row and the second is the equal-size spherical geometry that k-means
-# imposes on standardized moments and not a limitation of moments as such.
+# 应将三行结果彼此比较，而非只比较第一行与真实标签。模拟数据的变化仅涉及漂移和波动率，因此矩特征已包含
+# 所有相关信息；然而，基于这些特征的两种拟合结果仍相差很大，而混合模型的结果接近 Wasserstein 方法。
+# 两种矩拟合结果的差异并非来自可用信息，而是来自它们能够构造的聚类形状。因此，第一行与第二行之间的大部分
+# 差距源于 k-means 对标准化矩施加的等规模球形几何约束，而非矩方法本身的局限。
 #
-# The discrepancies say something the Rand index does not. Every method produces clusters
-# whose members resemble each other far more than they resemble the other cluster's, so all
-# three found a real division. Only the comparison against the truth says which division.
-# That is the general shape of the problem: an unsupervised method can always report a clean
-# separation, and on real data there is no column to check it against.
+# 差异度量揭示了兰德指数无法说明的内容。每种方法形成的聚类，其内部成员都比与其他聚类的成员更加相似，
+# 因此三种方法都找到了真实划分；但只有与真实标签的比较才能说明哪种划分正确。这反映了问题的一般特点：
+# 无监督方法总能报告清晰的分离结果，而在真实数据中没有真实标签列可供核对。
 
 # %% [markdown]
-# ## Which session carries a window's label
+# <a id="which-session-carries-a-windows-label"></a>
 #
-# A window covering sessions $t$ to $t + h - 1$ is only complete at the close of session
-# $t + h - 1$, so that is the first session whose feature can carry the window's label. The
-# obvious alternative, writing the label back across every session the window covers, would
-# put a label on session $t$ that was computed from returns up to $t + h - 1$, and any model
-# reading it would be reading its own future.
+# ## 窗口标签应标记在哪个交易时段
 #
-# The function below therefore stamps each label on the last session of its window and holds
-# it until the next window closes. Two consequences follow and both are real. The sessions
-# before the first window closes have no label at all. And a regime change is visible only
-# once enough of the new regime has entered a window to move it across the boundary, which is
-# a delay of up to a window plus a step.
+# 覆盖从 $t$ 到 $t + h - 1$ 个交易时段的窗口，只有在 $t + h - 1$ 时段收盘后才完整，因此该时段才是
+# 首个可以标记此窗口标签的时点。显而易见的替代做法，是将标签回填到窗口覆盖的每个交易时段；这样一来，
+# 时段 $t$ 上的标签就会使用截至 $t + h - 1$ 的收益计算，读取该标签的模型也就读取了自身未来信息。
+#
+# 因此，下方函数会将每个标签标记在其窗口的最后一个交易时段，并一直保留到下一个窗口闭合。由此产生两个
+# 实际后果：第一个窗口闭合前的交易时段完全没有标签；市场状态变化只有在足够多的新状态观测进入窗口并令其
+# 跨过分类边界后才会显现，因此最多会延迟一个窗口长度加一个步长。
 
 
 # %%
 def label_at_window_close(
     starts: IntArray, window_len: int, labels: IntArray, n_sessions: int
 ) -> FloatArray:
-    """Stamp each window's label on the session it closes on, and hold it until the next."""
+    """将每个窗口的标签标记在其闭合的交易时段，并保留至下一个窗口闭合。"""
     closes = starts + window_len - 1
     inside = closes < n_sessions
     stamped = pd.Series(np.nan, index=np.arange(n_sessions))
@@ -733,26 +707,22 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The top right panel is the reason the method is worth its cost, read in reverse. The split
-# runs along the spread and the means overlap, which says the clustering has divided the
-# windows on their volatility and taken no view on their drift. On this simulation that is the
-# correct division and a two-moment summary could have found it. The bottom right panel shows
-# the same division as the object the algorithm actually manipulates: two quantile functions,
-# separated across the whole range rather than at one summary number.
+# 反过来看，右上方面板说明了该方法为何值得付出计算成本。聚类沿离散程度方向分开，而均值相互重叠，说明
+# 窗口是按波动率而非漂移进行划分的。在本次模拟中，这是正确的划分，双矩概括本来也能发现这一点。右下方面板
+# 则展示了算法实际操作的对象如何体现相同划分：两个分位数函数在整个范围内都彼此分离，而非只由某个概括数值
+# 体现差异。
 
 # %% [markdown]
-# ## The same construction on the index, fitted forward
+# <a id="the-same-construction-on-the-index-fitted-forward"></a>
 #
-# Everything above is fitted on the whole sample, which is what a benchmark against a known
-# truth needs and what a feature must not be. The real-data section splits the windows in
-# time: the centroids are fitted on the first `TRAIN_FRACTION` of them and every window is
-# then assigned to the nearest of those fixed centroids. A window after the split is scored
-# against centroids that no session inside it contributed to.
+# ## 对指数数据采用相同构造，并向前拟合
 #
-# The split is a single one rather than a rolling refit, and that is a simplification worth
-# naming. A rolling refit would face the problem `11_hmm_regimes` describes, that cluster
-# numbers move between fits and have to be tied down by a characteristic of the members; the
-# ordering rule above is what would do it.
+# 上述内容均在整个样本上拟合，这是将结果与已知真实标签比较所需的做法，却不是特征可以采用的做法。真实数据
+# 部分按时间切分窗口：在最前面的 `TRAIN_FRACTION` 比例窗口上拟合质心，然后将每个窗口分配给最近的固定质心。
+# 切分点之后的窗口会与未使用其内部任何交易时段拟合出的质心进行比较。
+#
+# 此处只进行一次切分，而不是滚动重拟合，这是一个值得明确说明的简化。滚动重拟合会遇到 `11_hmm_regimes`
+# 中描述的问题：聚类编号会随拟合而变化，因此必须根据成员的某种特征固定编号；上文的排序规则可用于此目的。
 
 # %%
 index_prices = (
@@ -799,35 +769,29 @@ print(
 print(f"Windows per cluster after it: {np.bincount(index_labels[n_train_windows:]).tolist()}")
 
 # %% [markdown]
-# The share of windows in the more volatile cluster differs between the two blocks, and that
-# is information rather than a defect: the centroids are held fixed, so the share after the
-# split says how often the later sample looked like the earlier sample's stressed windows.
+# 两个数据块中，更高波动率聚类所占窗口比例不同；这是信息而非缺陷：质心保持固定，因此切分点之后的比例说明
+# 后续样本有多少次呈现出早期样本中承压窗口的特征。
 
 # %% [markdown]
-# ## What the two clusters were, and what holding through one would have been
+# <a id="what-the-two-clusters-were-and-what-holding-through-one-would-have-been"></a>
 #
-# The label is known at the close of the session it is stamped on, so the return it can be
-# earned against is the next session's. Everything below holds each label for one session and
-# reads the following return, over the block after the split only.
+# ## 两个聚类代表什么，以及在其中持仓会是什么结果
 #
-# The table reports two different return streams and names each column for the one it belongs
-# to, because they answer different questions and averaging one into the other is how a
-# regime study overstates itself.
+# 标签在标记时段收盘后才能得知，因此它能用于交易的是下一时段的收益。下方只考察切分点之后的数据块，并将
+# 每个标签保持一个交易时段，再读取后续收益。
 #
-# - The columns marked **in this regime** describe the returns of the sessions the label
-#   selects, and nothing else. They are conditional statistics of the index.
-# - The columns marked **holding only here** describe one rule: hold the index while the label
-#   says this regime, hold cash otherwise, over every session in the evaluated block. Cash
-#   sessions contribute a zero return and a flat stretch of the equity curve, so the mean is
-#   pulled toward zero from whichever side it was on, and the drawdown is one someone could have
-#   taken. No costs and no slippage are charged.
+# 下表报告两种不同的收益序列，并按各列所属的序列命名，因为它们回答的问题不同；若将两者混为一谈，就会
+# 夸大市场状态研究的结论。
 #
-# Compounding only the sessions inside a regime, which is the easier thing to write, splices
-# out the gaps. The deepest drawdown is the same either way: the same returns compound in
-# the same order and only the flat stretches go. What changes is anything measured per unit
-# of time. The mean and volatility are annualized over fewer sessions than the rule was
-# exposed to, and a drawdown that took two years to climb out of is reported as though it
-# took one.
+# - 标为**处于该市场状态时**的列，仅描述标签所选交易时段的收益，是指数的条件统计量。
+# - 标为**仅在该市场状态下持仓**的列，描述一条规则：在评估数据块的每个交易时段中，标签指向该状态时持有
+#   指数，否则持有现金。现金时段的收益为零，净值曲线保持平坦，因此均值会从原有方向趋近于零；回撤则是
+#   实际可能承受的回撤。这里未计入交易成本和滑点。
+#
+# 只对处于某市场状态的交易时段进行复利计算更容易实现，但会剪掉时段之间的空档。无论采用哪种计算方式，
+# 最深回撤都相同：相同收益按相同顺序累积，区别仅在于是否保留净值不变的区段。按单位时间计算的量则会
+# 变化。均值和波动率是按少于该规则实际暴露时段数的样本进行年化，而历时两年才恢复的回撤会被报告为历时
+# 一年。
 
 # %%
 SESSIONS_PER_YEAR = 252
@@ -867,31 +831,26 @@ for cluster, name in ((0, "calmer"), (STRESSED_CLUSTER, "more volatile")):
 display(pd.DataFrame(regime_rows).set_index("regime").T)
 
 # %% [markdown]
-# The conditional volatilities differ by construction, since that is what the clusters were
-# ordered by, so that row is a check that the ordering did what it claims rather than a
-# result. The conditional mean return is the result, and it is the asymmetry the chapter's
-# downstream notebooks use: the two regimes are not two draws from one distribution that
-# differ only in spread.
+# 条件波动率不同是构造时就决定的，因为聚类正是按照波动率排序的；因此，这一行用于检查排序是否如预期生效，
+# 而非作为研究结果。条件平均收益才是结果，也是本章后续 Notebook 使用的不对称性依据：两种市场状态并非来自
+# 一个只在离散程度上有所区别的共同分布。
 #
-# The two rules are what a reader would actually be choosing between, and neither is the index.
-# Each holds it for part of the block and cash for the rest, so each mean is the conditional
-# mean scaled by the fraction of sessions invested: nearer zero, not necessarily smaller, and a
-# negative conditional mean comes out higher. The volatility of a rule is not a scaled
-# conditional volatility at all, because switching between an invested session and a cash one is
-# itself variation; whichever direction it moves in this table is a fact about this sample.
+# 读者实际需要选择的是这两条规则，而它们都不是直接持有指数。每条规则都会在数据块的部分时段持有指数，
+# 其余时段持有现金；因此，规则的均值等于条件均值乘以持仓时段比例，会更接近零，但不一定更小，且负的
+# 条件均值会变得更高。规则的波动率并非简单缩放后的条件波动率，因为在持仓时段和现金时段之间切换本身就会
+# 产生变化；表中的变化方向取决于本样本。
 #
-# The difference between the two rules is the only comparison here where the same sessions are
-# on both sides of it.
+# 两条规则之间的差异，是此处唯一能在双方都使用相同时段进行的比较。
 
 # %% [markdown]
-# ## The distance between the two clusters' returns
+# <a id="the-distance-between-the-two-clusters-returns"></a>
 #
-# The clustering worked on windows. A separate question is how far apart the two clusters'
-# individual returns are as distributions, and `ml4t-diagnostic` answers it with two measures
-# built for monitoring a model in production. `compute_wasserstein_distance` calibrates its
-# threshold by permutation, so the distance is compared against a null of one distribution
-# rather than against a fixed number. `compute_psi` bins both samples and sums a symmetric
-# relative difference per bin, and its thresholds are conventions rather than tests.
+# ## 两个聚类的收益分布之间的距离
+#
+# 聚类处理的是窗口。另一个问题是两个聚类中各个收益值的分布相差多远；`ml4t-diagnostic` 提供了两个用于
+# 生产环境模型监控的度量。`compute_wasserstein_distance` 通过置换校准阈值，因此距离会与“来自同一分布”
+# 的零假设进行比较，而非与某个固定数值比较。`compute_psi` 会对两个样本分箱，并将每箱的对称相对差异求和；
+# 它的阈值属于惯例，而非统计检验。
 
 # %%
 calmer_returns = returns_series[evaluated & (held == 0).to_numpy()].to_numpy()
@@ -907,9 +866,8 @@ print(
 )
 
 # %% [markdown]
-# Both numbers are large, and neither is a surprise: the two samples were separated by a
-# procedure that reads their distributions. What the permutation threshold adds is a scale,
-# since a distance is otherwise uninterpretable in the units of a daily log return.
+# 两个数值都很大，这并不意外：两个样本正是通过读取其分布的程序分开的。置换阈值提供了一个比较尺度；否则，
+# 以每日对数收益为单位表示的距离难以解读。
 
 # %%
 fig, axes = plt.subplots(3, 1, figsize=FIGSIZE["grid_3x2"], sharex=True)
@@ -969,34 +927,27 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The middle panel is the one to be suspicious of. The label and a rolling standard deviation
-# of the same window agree closely, which raises the question of what the clustering bought
-# over a threshold on that standard deviation. On this series and with two clusters, not much:
-# the two disagree on the sessions near the boundary and nowhere else, and the disagreement is
-# what the next notebook has to earn its keep on.
+# 中间面板最需要审慎解读。标签与相同窗口的滚动标准差高度一致，因此需要追问：与直接对该标准差设阈值相比，
+# 聚类究竟带来了什么？对于此序列和两类聚类，答案并不多：两者仅在边界附近的交易时段出现分歧，后续 Notebook
+# 需要证明这种分歧具有价值。
 #
-# What the clustering does have is a construction that extends. Three clusters, a longer
-# window, or a distribution that differs in skewness rather than spread are all the same code
-# with a different argument, and none of them has a threshold to choose.
+# 聚类的优势在于其构造方式易于扩展。改为三类、更长窗口，或改为识别偏度不同而非离散程度不同的分布，都只需
+# 为同一段代码提供不同参数，而且这些方法都无须选择阈值。
 
 # %% [markdown]
-# ## The three columns
+# <a id="the-three-columns"></a>
 #
-# The chapter's feature catalog asks for three, and each one is stamped at a window's close
-# and held, so every value is a function of returns up to and including the session it sits
-# on.
+# ## 三个特征列
 #
-# - `wasserstein_cluster` is the assignment, ordered so the higher number is the more
-#   volatile cluster.
-# - `cluster_distance` is the window's distance to the centroid it was assigned to. A window
-#   is assigned to its nearest centroid whether or not it resembles it, so this column is what
-#   says whether the assignment means anything: a large value is an environment the fitted
-#   block did not contain.
-# - `tail_divergence` is one on the sessions where the Wasserstein assignment and a
-#   two-moment assignment of the same window disagree. What the two read differs by
-#   everything a mean and a variance omit, so a disagreement locates a window whose shape and
-#   whose first two moments point different ways. Which part of the shape did it is not
-#   something this column records.
+# 本章的特征目录要求生成三列；每一列都会在窗口闭合时标记并保持不变，因此每个值都只取决于截至其所在时段
+# （含该时段）的收益。
+#
+# - `wasserstein_cluster` 表示分配结果；聚类已排序，因此编号越大，波动率越高。
+# - `cluster_distance` 表示窗口到其所属质心的距离。无论窗口是否与质心相似，它都会被分配给最近的质心；
+#   因此，这一列可用于判断分配是否有意义：数值较大意味着该环境未出现在拟合数据块中。
+# - `tail_divergence` 在 Wasserstein 分配结果与相同窗口的双矩分配结果不一致时取 1。两种方法读取的信息
+#   差异在于均值和方差遗漏的所有内容，因此出现分歧，意味着窗口分布形状与其前两个矩指向不同结论。但此列
+#   不会记录具体是哪一部分形状造成了差异。
 
 # %%
 N_MOMENT_BASELINE = 2
@@ -1054,45 +1005,33 @@ display(features.describe())
 display(features.tail(3))
 
 # %% [markdown]
-# The row count is far short of the session count, and both reasons are deliberate. The
-# sessions before the first window closed have no value to carry. And the whole fitted block
-# is dropped, because both sets of centroids and the ordering that numbered them were computed
-# from those windows: a column over them would be a fit describing its own input, whatever the
-# stamping does about the window. Fitting chronologically, one refit per block, is what would
-# recover those years, and it is the construction the case studies use.
+# 特征行数远少于交易时段数，且这是出于两个有意为之的原因。第一个窗口闭合前没有可保留的值；拟合数据块也
+# 全部舍弃，因为两组质心和聚类编号都由这些窗口计算得出：无论如何标记窗口，在这些时段上生成的特征都会是
+# 用输入本身描述拟合结果。若要保留这些年份，需要按时间顺序每个数据块重拟合一次；案例研究采用的正是这种构造。
 #
-# The disagreement rate is the number to carry into `13_regime_as_feature`. A rate near zero
-# would say the column is constant and worthless; a rate near half would say the two methods
-# have nothing to do with each other and one of them is wrong. The rate here is between them,
-# which is the only case in which the column can carry anything.
+# 分歧率是传递给 `13_regime_as_feature` 的关键数值。若分歧率接近零，说明该列近乎恒定、没有价值；若接近
+# 一半，则说明两种方法几乎毫无关联，其中一种可能有误。此处的分歧率介于两者之间，只有在这种情况下，该列
+# 才可能包含有效信息。
 
 # %% [markdown]
-# ## Takeaways
+# <a id="takeaways"></a>
 #
-# 1. **The stream lift turns one series into many samples, and sorting is the whole
-#    computation.** The one-dimensional Wasserstein distance between two equal-sized samples
-#    is an average over matched quantiles, and its barycenter is the quantile-wise median or
-#    mean, so k-means needs no optimizer it did not already have.
-# 2. **A method that reads the whole distribution beat one that read four moments of it, and
-#    the reason was the geometry.** A Gaussian mixture on the same four moments came close to
-#    the distributional result while k-means on them did not, which puts most of the gap in
-#    the cluster shapes k-means can draw rather than in what moments omit.
-# 3. **A window's label belongs at the window's close.** Writing it back over the sessions the
-#    window covers is the natural thing to code and it puts a session's own future into its
-#    feature. The cost of doing it correctly is a warm-up at the start and a lag of up to a
-#    window plus a step after every switch.
-# 4. **Centroids fitted on the whole sample are not a feature either.** Fit them on a first
-#    block and keep the columns to the sessions after it; the share of later windows landing in
-#    each cluster then means something, because the clusters were not drawn to accommodate
-#    them. The fitted years are not recovered by stamping the label later, only by refitting
-#    chronologically.
-# 5. **An unsupervised method always reports a clean separation.** Every method here produced
-#    clusters far apart in maximum mean discrepancy, including the one that recovered least of
-#    the truth. Without a column to check against, a separation statistic says the algorithm
-#    ran and nothing about whether the division is the one that matters.
+# ## 要点
 #
-# **Reference**: Horvath, Issa and Muguruza (2021), "Clustering Market Regimes Using the
-# Wasserstein Distance".
+# 1. **序列提升将一个序列变成多个样本，排序则构成全部计算。** 两个等长样本之间的一维 Wasserstein 距离
+#    是匹配分位数距离的平均值，其重心分布则是逐分位数计算的中位数或均值；因此，k-means 无须采用新优化器。
+# 2. **读取完整分布的方法优于仅读取四个矩的方法，差异来自几何形状。** 基于相同四个矩的高斯混合模型
+#    接近分布方法的结果，而 k-means 则没有；这说明大部分差异来自 k-means 可构造的聚类形状，而非矩方法
+#    遗漏的信息。
+# 3. **窗口标签应标记在窗口闭合时。** 将其回填到窗口覆盖的所有交易时段是很自然的写法，但会把某个时段的
+#    未来信息放进其特征。正确做法的代价是序列开始处需要预热，每次切换后还会有最长一个窗口加一个步长的延迟。
+# 4. **基于全样本拟合的质心同样不能直接用作特征。** 应在第一个数据块上拟合质心，只保留其后的特征列；
+#    后续窗口落入各聚类的比例才有意义，因为聚类并非为了容纳这些窗口而构造。之后再标记标签无法恢复被用于
+#    拟合的年份，只有按时间顺序重拟合才能做到。
+# 5. **无监督方法总会报告清晰的分离。** 此处每种方法的聚类在最大均值差异上都相距很远，包括最无法恢复
+#    真实状态的方法。若没有真实标签列可供核对，分离统计量只能说明算法运行了，并不能说明划分是否重要。
 #
-# **Previous**: `11_hmm_regimes` fits a model of how regimes switch instead of clustering
-# windows. **Next**: `13_regime_as_feature` takes regime columns into a downstream model.
+# **参考文献**：Horvath、Issa 和 Muguruza（2021），"Clustering Market Regimes Using the Wasserstein Distance"。
+#
+# **上一节**：`11_hmm_regimes` 拟合市场状态切换模型，而非对窗口进行聚类。**下一节**：`13_regime_as_feature`
+# 将市场状态特征列用于下游模型。

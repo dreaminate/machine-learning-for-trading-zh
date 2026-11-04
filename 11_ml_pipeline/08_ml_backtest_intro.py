@@ -14,41 +14,35 @@
 # ---
 
 # %% [markdown] tags=[]
-# # From Signals to Returns: The Reality Check
+# <a id="from-signals-to-returns-the-reality-check"></a>
 #
-# **Docker image**: `ml4t`
+# # 从信号到收益：现实检验
 #
-# **Purpose**: pedagogical end-to-end backtest comparing ML-generated signals
-# against momentum and equal-weight baselines on the ETF panel. Shows what
-# happens to a ranking signal once turnover and transaction costs are charged
-# against it.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# **目的**：通过教学用的端到端回测，比较机器学习信号与 ETF 面板上的动量和等权基线。展示排序信号纳入换手率和交易成本后会产生什么影响。
 #
-# - Train Ridge and Logistic models on the canonical 8-fold walk-forward CV
-# - Convert signals to long-only top-10 portfolios with equal weights
-# - Compute gross / net Sharpe, annualized return, volatility, drawdown, and
-#   turnover
-# - Quantify how transaction-cost drag, charged at `COST_BPS` per side, separates
-#   high-turnover ML strategies from low-turnover baselines
+# **学习目标**
 #
-# **Book reference**: Section 11.6 - Case study insights
-# (the chapter synthesis paragraph on IC vs net Sharpe).
+# - 在标准 8 折 walk-forward CV 上训练 Ridge 和 Logistic 模型
+# - 将信号转换为等权、仅做多的前 10 名投资组合
+# - 计算毛收益/净收益 Sharpe、年化收益、波动率、回撤和换手率
+# - 量化按单边 `COST_BPS` 收取的交易成本，如何拉开高换手率机器学习策略与低换手基线之间的差距
 #
-# **Prerequisites**
+# **书中对应内容**：第 11.6 节：案例研究发现
+# （章末综合讨论 IC 与净收益 Sharpe 的段落）。
 #
-# - Ch7 21-day forward return labels at `case_studies/etfs/labels/fwd_ret_21d.parquet`
-# - Ch8 ETF features at `case_studies/etfs/features/financial.parquet`
-# - ETF prices via `data.load_etfs()`
-# - `setup.yaml` evaluation section for canonical walk-forward splits
+# **预备知识**
 #
-# **Caveat**: this is a deliberately simplified backtest for pedagogy.
-# Production backtesting with proper execution modeling, slippage, and risk
-# management is covered in *Chapter 16*. Portfolio construction with turnover
-# constraints is *Chapter 17*; transaction-cost modeling is *Chapter 18*.
+# - 第 7 章的 21 日前瞻收益标签，位于 `case_studies/etfs/labels/fwd_ret_21d.parquet`
+# - 第 8 章的 ETF 特征，位于 `case_studies/etfs/features/financial.parquet`
+# - 通过 `data.load_etfs()` 获取 ETF 价格
+# - `setup.yaml` evaluation 节中定义的标准 walk-forward 切分
+#
+# **注意**：这是为了教学而刻意简化的回测。*第 16 章*介绍包含适当执行建模、滑点和风险管理的生产回测；*第 17 章*介绍带换手约束的投资组合构建；*第 18 章*介绍交易成本建模。
 
 # %% tags=[]
-"""From Signals to Returns: The Reality Check - a pedagogical backtest of ranking signals net of cost."""
+"""从信号到收益：现实检验——对排序信号进行扣除成本后的教学回测。"""
 
 from datetime import date
 
@@ -82,10 +76,11 @@ CASE_DIR = get_case_study_dir("etfs")
 TRADING_DAYS_PER_YEAR = 252
 
 # %% [markdown] tags=[]
-# ## Load Data
+# <a id="load-data"></a>
 #
-# Features from Ch8, labels from Ch7, ETF prices from the canonical loader, and the canonical
-# walk-forward CV splits from the `setup.yaml` evaluation section.
+# ## 加载数据
+#
+# 使用第 8 章特征、第 7 章标签、标准加载器提供的 ETF 价格，以及 `setup.yaml` evaluation 节中的标准 walk-forward CV 切分。
 
 # %% tags=[]
 features = pl.read_parquet(CASE_DIR / "features" / "financial.parquet")
@@ -101,7 +96,7 @@ print(f"Features: {features.shape[0]:,} rows, {features['symbol'].n_unique()} as
 print(f"Labels:   {labels.shape[0]:,} rows")
 
 # %% tags=[]
-# Join features + labels
+# 合并特征与标签
 data = features.join(labels, on=["timestamp", "symbol"], how="inner").drop_nulls(
     subset=["fwd_ret_21d"]
 )
@@ -116,28 +111,25 @@ feature_cols = [c for c in data.columns if c not in EXCLUDE and data[c].dtype.is
 print(f"Combined: {data.shape[0]:,} rows, {len(feature_cols)} features")
 
 # %% tags=[]
-# Generate walk-forward CV splits from setup.yaml evaluation section
+# 根据 setup.yaml 的 evaluation 节生成 walk-forward CV 切分
 splits = generate_cv_splits(data, case_study_id="etfs", label_buffer="21D")
 if MAX_FOLDS > 0:
     splits = splits[:MAX_FOLDS]
 print(f"CV folds: {len(splits)}")
 
 # %% [markdown] tags=[]
-# ## Walk-Forward Prediction
+# <a id="walk-forward-prediction"></a>
 #
-# The splits come from the `evaluation` section of the case study's `setup.yaml`, which
-# declares eight folds of ten years' training and one year's validation, stepping
-# forward annually. `label_buffer="21D"` purges the 21 sessions a 21-day forward label
-# needs, so no training row's label resolves inside its own validation window. The cell
-# above prints how many folds this run actually used.
+# ## Walk-Forward 预测
 #
-# For each fold we train Ridge and Logistic once, then predict across the entire validation window.
-# Momentum ranks on `ret_126d` directly, with no training step.
+# 切分来自案例 `setup.yaml` 的 `evaluation` 节；其中定义了八折，每折使用十年训练、下一年验证，并每年向前移动。`label_buffer="21D"` 会清理 21 日前瞻标签所需的 21 个交易时段，因此任何训练行的标签都不会在其对应验证窗口内确定。上方单元会打印本次运行实际使用的折数。
+#
+# 每折各训练一次 Ridge 和 Logistic，然后在整个验证窗口上进行预测。动量方法直接按 `ret_126d` 排序，不涉及训练。
 
 
 # %% tags=[]
 def rank_top_n(assets, scores, top_n):
-    """Select top-N symbols by score, return equal-weight dict."""
+    """按分数选择排名前 N 的标的，并返回等权字典。"""
     valid = ~np.isnan(scores)
     effective_n = min(top_n, int(valid.sum()))
     if effective_n == 0:
@@ -149,10 +141,7 @@ def rank_top_n(assets, scores, top_n):
 
 
 # %% [markdown] tags=[]
-# Ridge and Logistic are fitted once per fold on that fold's training window, at the
-# library's default regularization strengths. Choosing those strengths honestly is
-# `04_nested_cv_hpo`; what this notebook varies is what happens to a signal once it is
-# traded.
+# Ridge 和 Logistic 在每一折都仅用该折的训练窗口拟合一次，并采用程序库默认的正则化强度。如何公平选择这些强度见 `04_nested_cv_hpo`；本 notebook 探讨的是信号投入交易后会发生什么。
 
 # %% tags=[]
 fold_models = []
@@ -192,11 +181,11 @@ train_summary = pl.DataFrame(
 train_summary
 
 # %% [markdown] tags=[]
-# ### Signal-to-Portfolio Conversion
+# <a id="signal-to-portfolio-conversion"></a>
 #
-# For each month-end rebalance date within the validation window, we rank
-# symbols by each signal and select the top-N for equal-weight long portfolios.
-# Momentum ranks on `ret_126d` directly, with no model.
+# ### 将信号转换为投资组合
+#
+# 在验证窗口内的每个月底再平衡日，我们按各信号对标的排序，选取前 N 名组成等权做多组合。动量方法直接按 `ret_126d` 排序，不使用模型。
 
 # %% tags=[]
 all_predictions = []
@@ -236,15 +225,16 @@ for fold_num, scaler, ridge, logit, val, _ in fold_models:
 print(f"Total: {len(all_weights)} weight snapshots across {len(fold_models)} folds")
 
 # %% [markdown] tags=[]
-# ## Compute Portfolio Returns
+# <a id="compute-portfolio-returns"></a>
 #
-# Forward-fill weights to daily frequency and compute daily portfolio returns as
-# $r_{p,t} = \sum_i w_{i,t} \cdot r_{i,t}$. Turnover is measured at each rebalance date.
+# ## 计算投资组合收益
+#
+# 将权重向前填充到日频，并按 $r_{p,t} = \sum_i w_{i,t} \cdot r_{i,t}$ 计算每日投资组合收益。在每个再平衡日计算换手率。
 
 # %% tags=[]
 strategies = ["equal", "momentum", "ridge", "logistic"]
 
-# Daily return matrix (date x asset)
+# 日收益矩阵（日期 × 资产）
 daily_rets = (
     prices.select(["timestamp", "symbol", "daily_ret"])
     .pivot(on="symbol", index="timestamp", values="daily_ret")
@@ -257,7 +247,7 @@ ret_matrix = daily_rets.select(all_assets).to_numpy()
 sym_to_idx = {s: i for i, s in enumerate(all_assets)}
 
 # %% tags=[]
-# Get validation period boundaries
+# 获取验证期边界
 first_val = min(date.fromisoformat(str(s["val_start"])[:10]) for s in splits)
 last_val = max(date.fromisoformat(str(s["val_end"])[:10]) for s in splits)
 
@@ -267,9 +257,8 @@ for strat in strategies:
     strat_weights = [(d, w) for d, s, w in all_weights if s == strat]
     if not strat_weights:
         continue
-    # CV splits arrive newest-first and the simulation walks dates forward, so the
-    # snapshots are sorted chronologically here; left as they came, only the most recent
-    # fold's weights would ever fire.
+    # CV 切分按时间由新到旧返回，而仿真按日期向前推进，因此这里将快照按时间顺序排序；
+    # 若沿用原顺序，只会应用最近一折的权重。
     strat_weights.sort(key=lambda dw: dw[0])
 
     T = len(dates_array)
@@ -289,8 +278,8 @@ for strat in strategies:
     snap_idx = 0
 
     for t, d in enumerate(dates_array):
-        # Return first on the weights held into the close, then rebalance: the signal is
-        # known at that close, so the positions it implies start earning from the next bar.
+        # 先计算沿用至收盘的权重所获收益，再进行再平衡：信号在该收盘时已知，
+        # 因此信号对应的仓位从下一根 bar 开始产生收益。
         day_rets_row = ret_matrix[t]
         valid = ~np.isnan(day_rets_row)
         if current_w.sum() > 0 and valid.any():
@@ -306,22 +295,23 @@ for strat in strategies:
     results[strat] = {"daily_ret": port_ret, "turnover": turnover_series}
 
 # %% [markdown] tags=[]
-# ## Performance Summary
+# <a id="performance-summary"></a>
 #
-# Annualized Sharpe (gross and net of costs), return, volatility, max drawdown and
-# average annual turnover, over the validation window the folds span.
+# ## 表现汇总
+#
+# 汇总各折所覆盖验证窗口内的年化 Sharpe（毛收益与扣除成本后）、收益、波动率、最大回撤和平均年化换手率。
 
 
 # %% tags=[]
 def max_drawdown(cum_returns):
-    """Maximum drawdown from cumulative return series."""
+    """根据累计收益序列计算最大回撤。"""
     peak = np.maximum.accumulate(cum_returns)
     dd = (cum_returns - peak) / peak
     return float(np.nanmin(dd))
 
 
 # %% tags=[]
-# Compute annualized metrics for each strategy over the test period
+# 计算各策略在测试期内的年化指标
 mask = np.array([first_val <= d <= last_val for d in dates_array])
 dates_bt = [d for d, m in zip(dates_array, mask, strict=False) if m]
 
@@ -342,8 +332,8 @@ for strat in strategies:
     ann_vol = float(np.std(r_clean, ddof=1) * np.sqrt(TRADING_DAYS_PER_YEAR))
     sharpe_gross = ann_ret / ann_vol if ann_vol > 0 else 0.0
 
-    # Turnover is one-sided; multiply by 2 so COST_BPS is charged on each leg
-    # (buy + sell), i.e. COST_BPS bps per side.
+    # 换手率按单边计；乘以 2，使 COST_BPS 同时计入买入和卖出两侧
+    # （买入 + 卖出），即每侧 COST_BPS 个基点。
     cost_per_day = to_bt * 2 * COST_BPS / 10_000
     r_net = r_bt - cost_per_day
     r_net_clean = r_net[valid]
@@ -372,11 +362,11 @@ summary = pl.DataFrame(summary_rows)
 summary
 
 # %% [markdown] tags=[]
-# ## Equity Curves and Turnover
+# <a id="equity-curves-and-turnover"></a>
 #
-# Two panels over the validation window: growth of \$1 on top, where a solid line is
-# gross and the dashed line of the same colour is that strategy net of cost, and
-# one-sided turnover at each monthly rebalance below.
+# ## 净值曲线与换手率
+#
+# 两个面板展示验证窗口期间的情况：上方面板显示 1 美元的增长，实线为毛收益，同色虚线为策略扣除成本后的收益；下方面板显示每次月度再平衡的单边换手率。
 
 # %% tags=[]
 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 7), height_ratios=[3, 1], sharex=True)
@@ -398,12 +388,12 @@ for strat in strategies:
     r = results[strat]["daily_ret"][mask]
     to = results[strat]["turnover"][mask]
     valid = ~np.isnan(r)
-    # Gross returns (solid lines)
+    # 毛收益（实线）
     cum = np.cumprod(1 + np.where(valid, r, 0.0))
     lw = 1.0 if strat == "equal" else 1.5
     alpha = 0.5 if strat == "equal" else 1.0
     ax1.plot(dates_bt, cum, label=labels_map[strat], color=colors[strat], linewidth=lw, alpha=alpha)
-    # Net-of-cost returns (dashed lines, skip equal-weight)
+    # 扣除成本后的收益（虚线，等权组合不绘制）
     if strat != "equal":
         cost_daily = to * 2 * COST_BPS / 10_000
         r_net = np.where(valid, r - cost_daily, 0.0)
@@ -414,7 +404,7 @@ ax1.set_ylabel(r"Growth of \$1")
 ax1.legend(loc="upper left", frameon=False, fontsize=8)
 ax1.set_title(rf"Growth of \$1 by strategy, {first_val:%Y} to {last_val:%Y}")
 
-# Monthly turnover bars
+# 月度换手率柱形图
 for strat in ["momentum", "ridge", "logistic"]:
     to = results[strat]["turnover"][mask]
     reb_mask = to > 0
@@ -442,13 +432,14 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## IC Comparison
+# <a id="ic-comparison"></a>
 #
-# Cross-sectional IC per rebalance date, smoothed over a rolling twelve rebalances. IC
-# scores the ranking; the equity curves above score what holding that ranking cost.
+# ## IC 比较
+#
+# 显示每个再平衡日的横截面 IC，并使用十二次再平衡的滚动窗口进行平滑。IC 评估排序质量；上方的净值曲线评估持有该排序对应的投资组合所需的成本。
 
 # %% tags=[]
-# One row per rebalance date and asset, one prediction column per signal.
+# 每行对应一个再平衡日期和资产；每种信号各有一列预测结果。
 panel_rows = []
 for reb_date, assets, y_actual, mom_scores, ridge_preds, logit_probs in all_predictions:
     for j, sym in enumerate(assets):
@@ -515,8 +506,7 @@ show_with_alt(
     "the rebalance date, against a dashed line at zero.",
 )
 
-# A signal scores only on dates priced by enough symbols for a rank correlation, so a
-# reduced run can leave one with no defined IC at all. Report that rather than a number.
+# 只有当某个日期的报价标的足够多、可以计算秩相关时，信号才有可评分的 IC；因此缩减规模的运行可能导致部分信号完全没有可定义的 IC。对此应报告缺失，而非填入数值。
 _mean_ic = {col: ic_df[col].drop_nulls().mean() for col in ["momentum", "ridge", "logistic"]}
 _scored = {name: float(value) for name, value in _mean_ic.items() if value is not None}
 _unscored = [name for name, value in _mean_ic.items() if value is None]
@@ -550,49 +540,20 @@ if _scored:
 display(Markdown("\n".join(_lines)))
 
 # %% [markdown] tags=[]
-# **Interpretation.** The two rankings above are built from different things and do not
-# have to agree. Mean IC scores how well a signal orders next month's returns. Net
-# Sharpe scores what was left after holding the portfolio that ordering implies and
-# paying to change it. A signal can rank well and still finish behind a rule with no
-# signal at all, because the cost of acting on a ranking is charged against every
-# rebalance while the ranking itself is free.
+# **解读。** 上方两种排序指标基于不同内容，结果不必一致。平均 IC 衡量信号排列下个月收益的能力；净收益 Sharpe 衡量持有该排序所隐含的投资组合，并为调仓付费后还剩下多少收益。信号排序表现良好，最终收益仍可能不如完全没有信号的规则，因为每次再平衡都要为依据信号交易付费，而信号排序本身没有成本。
 #
-# Equal weight is the useful contrast: it holds every asset and trades only the drift
-# back to $1/N$ each month, so its gross and net Sharpe are nearly the same number. The
-# active strategies re-pick a top-N list each month and pay for the whole difference
-# between consecutive lists. What that takes from the annualized return is the cost rate
-# times the fraction traded, so return drag is proportional to turnover. The Sharpe drag
-# is that return drag divided by the strategy's own volatility, which is a different
-# ordering: of two strategies that trade the same amount, the steadier one gives up the
-# larger ratio.
+# 等权是一个有用的对照：它持有所有资产，每月只交易以恢复至 $1/N$ 权重所需的偏离部分，因此毛收益 Sharpe 与净收益 Sharpe 几乎相同。主动策略每月都重新挑选前 N 名，并为连续两个月名单之间的全部差异付费。年化收益的损失等于成本率乘以交易比例，因此收益拖累与换手率成正比。Sharpe 的拖累则是收益拖累除以策略自身波动率，因而排序方式不同：对交易量相同的两种策略而言，波动率较低的策略损失的 Sharpe 比率反而更大。
 #
-# A signal whose IC is near zero or negative can still post a respectable net Sharpe,
-# and the ranking is not the only thing that could produce it. A long-only top-N
-# portfolio drawn from a shared universe inherits most of that universe's return
-# whatever the ranking says, and a lower realized volatility raises the ratio without
-# raising the return at all. Read the IC column and the Sharpe column as answers to two
-# questions, not as one score twice.
-# Turnover-penalized objectives and trading constraints are the response, and Chapters
-# 17 and 18 develop them.
+# IC 接近零或为负的信号，仍可能得到不错的净收益 Sharpe；排序质量并非唯一决定因素。从共同资产范围中选出仅做多的前 N 名组合，无论排序如何，都会承接该范围的大部分收益；而较低的实际波动率无需增加收益，也能提高比率。应将 IC 列和 Sharpe 列视为回答两个不同问题，而非同一分数的两种表达。
+# 抑制换手的目标函数和交易约束是应对办法，第 17 和第 18 章将详细介绍。
 
 # %% [markdown] tags=[]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A ranking score and a portfolio result are different measurements.** Mean IC
-#    says how well a signal orders the cross-section; net Sharpe says what holding the
-#    implied portfolio returned after costs. The table above shows how far apart the
-#    two orderings can be on the same eight folds.
-# 2. **Trading is what separates them.** Cost is charged on the difference between
-#    consecutive weight vectors, so at a fixed cost per side the *return* a strategy
-#    gives up is proportional to how much it trades. The *Sharpe* it gives up is that
-#    return divided by its own volatility, so the steadier of two strategies that trade
-#    equally loses the larger ratio. Equal weight trades only its monthly drift back to
-#    $1/N$; a monthly top-N re-pick trades most of the book.
-# 3. **Put transaction costs in the objective.** Regularization controls coefficient
-#    magnitude, not position change, so a penalized fit is not a low-turnover fit.
-#    Turnover-penalized objectives and trading constraints (*Chapters 17 and 18*) are
-#    what make a ranking signal worth acting on at this cost level.
+# ## 要点总结
 #
-# **Next**: *Chapter 16* develops production backtesting with proper execution
-# modeling. *Chapter 17* adds portfolio construction with turnover constraints,
-# and *Chapter 18* layers in transaction-cost modeling.
+# 1. **排序分数与投资组合结果是不同的测量值。** 平均 IC 表示信号排列横截面的能力；净收益 Sharpe 表示持有该排序所隐含的投资组合并扣除成本后能获得多少收益。上表显示，在相同的八折上，两种排序结果可能相差很大。
+# 2. **交易过程造成了二者差异。** 成本按相邻权重向量之间的变化收取，因此单边成本固定时，策略所放弃的*收益*与交易量成正比。所放弃的 *Sharpe* 则是该收益损失除以策略自身波动率，所以交易量相同的两种策略中，波动较低者损失的 Sharpe 比率更大。等权组合每月只交易偏离 $1/N$ 的部分；每月重新选出前 N 名则需要交易投资组合中的大部分资产。
+# 3. **将交易成本纳入目标函数。** 正则化控制的是系数大小，而非仓位变化，因此经过惩罚的拟合不一定是低换手拟合。换手率惩罚目标和交易约束（*第 17 和 18 章*）能确保在当前成本水平下，依据信号排序进行交易是值得的。
+#
+# **下一步**：*第 16 章*介绍具备适当执行建模的生产回测；*第 17 章*加入带换手约束的投资组合构建，*第 18 章*则进一步引入交易成本模型。

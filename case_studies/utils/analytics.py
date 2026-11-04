@@ -1,7 +1,7 @@
-"""Cross-dataset analytics for case study insights notebooks.
+"""供案例研究洞察笔记本使用的跨数据集分析工具。
 
-Replaces per-notebook JSON-loading patterns with direct registry queries.
-Each function returns a Polars DataFrame ready for analysis and visualization.
+用直接查询注册表的方式，替代各笔记本自行加载 JSON 的做法。每个函数都返回可直接用于分析和可视
+化的 Polars DataFrame。
 
 Usage::
 
@@ -63,7 +63,7 @@ DISPLAY_NAMES = {k: v["display_name"] for k, v in CASE_STUDY_META.items()}
 CHAPTER_TRACKS = {k: v["chapter_track"] for k, v in CASE_STUDY_META.items()}
 
 # ---------------------------------------------------------------------------
-# Canonical metadata (single source — replaces duplicated dicts in notebooks)
+# 规范元数据（单一来源，替代笔记本中的重复字典）
 # ---------------------------------------------------------------------------
 
 CASE_STUDY_IDS = list(CASE_STUDY_META.keys())
@@ -118,12 +118,12 @@ CADENCE_MAP = {
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# 内部辅助函数
 # ---------------------------------------------------------------------------
 
 
 def _cs_dir(case_study: str | None = None) -> Path:
-    """Resolve case study root, respecting ML4T_OUTPUT_DIR for test isolation."""
+    """解析案例研究根目录；为隔离测试而遵循 ML4T_OUTPUT_DIR。"""
     import os
 
     output_dir = os.environ.get("ML4T_OUTPUT_DIR")
@@ -138,12 +138,10 @@ def registry_path(case_study: str) -> Path:
     return _cs_dir(case_study) / case_study / "run_log" / "registry.db"
 
 
-# The columns :func:`load_model_ic` documents, carried by its empty result too. A query that
-# matches no rows is an ordinary state - a fresh preview workspace, a case study whose model
-# stages have not run - and a caller cannot tell it from a broken one by the shape it gets back.
-# What it can do is keep working: `frame["prediction_hash"]` and `frame.filter(...)` behave on a
-# schema-carrying empty frame and raise on a `pl.DataFrame()`, which has no columns at all. The
-# emptiness still reaches the caller; only the shape is fixed.
+# 即使结果为空，`load_model_ic` 也会保留其记录列。查询没有匹配行是正常状态，例如刚创建的预览工作区，
+# 或尚未运行模型阶段的案例研究；调用方无法仅凭返回形状判断它是否故障。它仍可供下游继续使用：
+# `frame["prediction_hash"]` 和 `frame.filter(...)` 可用于带 schema 的空数据帧，但若结果是完全没有列
+# 的 `pl.DataFrame()` 则会报错。此处保留空结果，只固定其结构。
 MODEL_IC_SCHEMA: dict[str, pl.DataType] = {
     "family": pl.String,
     "config_name": pl.String,
@@ -160,15 +158,14 @@ MODEL_IC_SCHEMA: dict[str, pl.DataType] = {
 
 
 def _has_column(db_path: Path, table: str, column: str) -> bool:
-    """Whether ``table`` in this registry carries ``column``.
+    """判断此注册表中的 ``table`` 是否包含 ``column``。
 
-    The metrics tables are widened as new metrics appear, so which columns a registry has
-    depends on when it was last written and which task types it holds. Naming an absent column
-    in a SELECT is a hard error, not a null.
+    随着新指标加入，指标表会增加列；因此注册表包含哪些列，取决于最近一次写入时间以及其中保存的
+    任务类型。在 SELECT 中引用不存在的列会直接报错，而不是返回空值。
     """
-    # `closing`, not a bare `with`: sqlite3.Connection's context manager commits or rolls back
-    # the transaction and leaves the connection open, so each call here leaked one and the
-    # interpreter reported "ResourceWarning: unclosed database" into the render.
+    # 使用 `closing`，而不是直接使用 `with`：sqlite3.Connection 的上下文管理器会提交或回滚事务，但不
+    # 会关闭连接，因此此处每次调用都会泄漏一个连接，并使解释器在渲染输出中报告
+    # "ResourceWarning: unclosed database"。
     try:
         with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
             return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
@@ -177,7 +174,7 @@ def _has_column(db_path: Path, table: str, column: str) -> bool:
 
 
 def _query(db_path: Path, sql: str, params: tuple = ()) -> pl.DataFrame:
-    """Execute SQL on a registry and return a Polars DataFrame."""
+    """在注册表上执行 SQL，并返回 Polars DataFrame。"""
     if not db_path.exists():
         return pl.DataFrame()
     conn = sqlite3.connect(str(db_path))
@@ -192,7 +189,7 @@ def _query(db_path: Path, sql: str, params: tuple = ()) -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Model IC queries
+# 模型 IC 查询
 # ---------------------------------------------------------------------------
 
 
@@ -204,56 +201,42 @@ def load_model_ic(
     require_full_coverage: bool = True,
     exclude_prediction_hashes: Iterable[str] | None = None,
 ) -> pl.DataFrame:
-    """Load IC metrics across case studies for specified model families.
+    """加载指定模型家族在各案例研究中的 IC 指标。
 
-    Returns a DataFrame with columns:
+    返回包含以下列的 DataFrame：
         case_study, family, config_name, label, split,
         checkpoint_value, ic_mean, ic_std, ic_n_days
 
-    ``ic_n_days`` is returned so a caller placing two families side by side can
-    check the periods actually match rather than assume it. The coverage bar
-    below is taken within each ``(split, family, label)``, so families reaching
-    different maxima are each full-coverage by their own measure and compare
-    across different windows without anything saying so.
+    返回 ``ic_n_days``，使并排比较两个家族的调用方能够核实实际评估时段是否一致，而不是自行假设。
+    下文的覆盖率界线分别在每个 ``(split, family, label)`` 内确定，因此不同家族即使各自都达到最大
+    覆盖率，也可能是在不同时间窗口上比较，且不会有提示说明这一点。
 
-    A model family can hold prediction sets scored over different numbers of
-    decision days, because a run that failed partway still registers rows for the
-    folds it completed. Their scores are averages over different periods, so
-    comparing them measures the periods as much as the models, and the shorter
-    window usually scores higher. Rows are therefore restricted to the maximum
-    ``ic_n_days`` within each ``(split, family, label)`` before anything is
-    returned.
+    同一家族可能保存覆盖不同决策日数量的预测集，因为运行中途失败时，已完成折的行仍会注册。各组
+    分数是在不同时间段上求平均的，因此比较分数时既比较了模型，也比较了时间段；窗口较短的通常
+    得分更高。因此，返回前会在每个 ``(split, family, label)`` 内，只保留 ``ic_n_days`` 最大的行。
 
-    Ordering is fully determined: ``ic_mean`` descending, then
-    ``prediction_hash``, so a caller taking the first row of a tie gets the same
-    row on every machine.
+    排序完全确定：先按 ``ic_mean`` 降序，再按 ``prediction_hash`` 排序，因此并列时取第一行的调用方
+    在任何机器上都会得到同一行。
 
-    **This is a diagnostic query, not a selection.** Ranking configurations by IC
-    selects nothing anywhere in the pipeline; a configuration is chosen on
-    validation backtest Sharpe. See ``reference/CASE_STUDY_PIPELINE.md``.
+    **这是诊断查询，不用于筛选。** 整个流程不会根据 IC 排名选出配置；配置依据验证集回测 Sharpe
+    确定。见 ``reference/CASE_STUDY_PIPELINE.md``。
 
     Parameters
     ----------
     families : str or list of str, optional
-        Filter to specific families (e.g. "linear", ["gbm", "deep_learning"]).
-        None returns all families.
+        筛选指定家族（例如 "linear"、["gbm", "deep_learning"]）。None 表示返回所有家族。
     split : str
-        Prediction split to filter by ("validation" or "holdout").
+        要筛选的预测拆分（"validation" 或 "holdout"）。
     case_studies : list of str, optional
-        Case studies to query. None = all.
+        要查询的案例研究。None 表示全部。
     require_full_coverage : bool
-        Keep only the maximum-coverage rows per (split, family, label). Set False
-        for an inventory of everything scored, which cannot be compared across
-        rows.
+        每个 (split, family, label) 仅保留覆盖率最高的行。设为 False 可盘点所有已评分结果，但不同行
+        之间不可比较。
     exclude_prediction_hashes : iterable of str, optional
-        Prediction sets to drop. Applied **inside** the coverage bar as well as
-        outside it, so an excluded row cannot set the maximum the surviving rows
-        are then measured against. Excluding after the query returns is not the
-        same operation: the bar is the population's maximum, so an excluded row
-        holding the highest coverage removes every remaining member of its family
-        and the family disappears rather than falling back to its best remaining
-        run. Retirement is the usual reason to exclude, and a retired generation
-        is exactly the kind of row that can hold the highest coverage.
+        要排除的预测集。排除操作既应用于覆盖率界线的计算**内部**，也应用于界线之外的行筛选，这样
+        被排除的行就不会设定其余行必须达到的最大值。查询返回后再排除并不等价：覆盖率界线取自
+        整个群体的最大值；若覆盖率最高的行被排除，该家族的所有其他行也会随之被移除，家族将彻底
+        消失，而不会回退到剩余运行中的最佳者。排除通常用于退役，而退役版本恰好可能拥有最高覆盖率。
     """
     if isinstance(families, str):
         families = [families]
@@ -276,21 +259,16 @@ def load_model_ic(
 
         params.append(split)
 
-        # Registries predating the daily-uncertainty backfill have no
-        # ``ic_mean_daily`` column at all, so probe before referencing it.
+        # 日频不确定性回填之前创建的注册表完全没有 ``ic_mean_daily`` 列，因此引用前先检查。
         with closing(sqlite3.connect(str(db_path))) as probe_con:
             pm_cols = {row[1] for row in probe_con.execute("PRAGMA table_info(prediction_metrics)")}
         ic_expr = (
             "COALESCE(pm.ic_mean_daily, pm.ic_mean)" if "ic_mean_daily" in pm_cols else "pm.ic_mean"
         )
-        # A registry predating that backfill has no coverage column, and one
-        # caught mid-backfill has the column with nothing in it. In both cases
-        # the rows cannot be shown to span the same decision days, and the
-        # clause below would return nothing at all rather than everything
-        # unguarded. Probe for a usable value, not just the column, and report
-        # per row which of the two happened: that beats failing outright on a
-        # legacy registry and beats letting a caller assume a guard that never
-        # ran.
+        # 回填之前的注册表没有覆盖率列；回填中途创建的注册表虽然有该列，内容却为空。这两种情况下都
+        # 无法证明各行覆盖了相同的决策日；若不加保护，下方条件会返回空结果，而不是不设保护地返回
+        # 全部结果。检查是否存在可用值，而不只是列是否存在，并逐行报告发生的是哪种情况：这样既不会
+        # 因旧注册表直接失败，也不会让调用方误以为执行了实际上并未运行的保护检查。
         coverage_usable = False
         if "ic_n_days" in pm_cols:
             with closing(sqlite3.connect(str(db_path))) as probe_con:
@@ -301,9 +279,8 @@ def load_model_ic(
                     is not None
                 )
         coverage_enforced = require_full_coverage and coverage_usable
-        # The exclusion is folded into the coverage subquery's population rather than applied to
-        # its result. The bar is a MAX over that population, so leaving an excluded row inside it
-        # lets that row set a threshold none of the rows the caller asked for can reach.
+        # 排除条件并入覆盖率子查询所用的总体，而不是在子查询结果上应用。覆盖界线是该总体的 MAX；
+        # 若排除行仍留在总体中，它就可能设定一个调用方所需结果均无法达到的阈值。
         coverage_population = (
             "SELECT prediction_hash FROM prediction_sets "
             "WHERE prediction_hash NOT IN (SELECT value FROM json_each(?))"
@@ -315,16 +292,14 @@ def load_model_ic(
             if coverage_enforced
             else ""
         )
-        # Bound in the order the fragments appear in the SQL below: the coverage subquery's
-        # parameter first, then the outer exclusion's.
+        # 按下方 SQL 片段出现的顺序绑定参数：先绑定覆盖率子查询参数，再绑定外层排除参数。
         if coverage_clause and excluded_json:
             params.append(excluded_json)
         exclusion_clause = ""
         if excluded_json:
             exclusion_clause = "AND p.prediction_hash NOT IN (SELECT value FROM json_each(?))"
             params.append(excluded_json)
-        # The probe above tolerates a legacy registry without the column; selecting it anyway
-        # would fail those same registries with `no such column`.
+        # 上方探测会兼容缺少该列的旧注册表；若仍选择该列，旧注册表就会报 `no such column`。
         n_days_expr = "pm.ic_n_days" if "ic_n_days" in pm_cols else "NULL"
 
         sql = f"""
@@ -354,7 +329,7 @@ def load_model_ic(
         """
         df = _query(db_path, sql, tuple(params))
         if len(df) > 0:
-            # Cast columns to expected types (handles Null-type columns from empty aggregates)
+            # 将列转换为预期类型（处理空聚合产生的 Null 类型列）
             col_types = {"checkpoint_value": pl.Int64, "ic_mean": pl.Float64, "ic_std": pl.Float64}
             casts = [
                 pl.col(c).cast(t, strict=False) for c, t in col_types.items() if c in df.columns
@@ -379,23 +354,19 @@ def load_classification_metrics(
     split: str = "validation",
     case_studies: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load classification metrics (AUC-ROC, accuracy, etc.) from registries.
+    """从注册表中加载分类指标（AUC-ROC、准确率等）。
 
-    ``auc`` is the cross-sectional AUC - computed within each date and then averaged, the same
-    shape as IC - and it is what the rows are ordered by. ``auc_roc`` is carried alongside it
-    unchanged: that one pools every ``(entity, date)`` row in a fold into a single ROC, so it
-    also rewards a model for the base rate moving through time. The two agree to 0.0002 in
-    ``us_firm_characteristics``, whose monthly cross-section is close to balanced, and part
-    company in ``sp500_equity_option_analytics`` at 0.5308 pooled against 0.5063
-    cross-sectional. Ranking on the pooled figure was ranking partly on the calendar.
+    ``auc`` 是横截面 AUC——在每个日期内计算后再取平均，口径与 IC 相同，也是行排序所依据的指标。
+    ``auc_roc`` 保持原值并与其并列返回：它将一折内所有 ``(entity, date)`` 行合并后计算单个 ROC，
+    因而模型也会因基准率随时间变化而得分提高。在月度横截面接近平衡的
+    ``us_firm_characteristics`` 中，两者相差 0.0002；在 ``sp500_equity_option_analytics`` 中则
+    出现分歧，汇总 AUC 为 0.5308，横截面 AUC 为 0.5063。按汇总值排名，部分排名依据的是日历时间。
 
-    ``auc`` is null where no cross-sectional AUC was computed - a registry written before the
-    metric existed, or a row whose cross-section is too thin to average one. It is never filled
-    in from ``auc_roc``, because a reader cannot then tell which figure a row is carrying, and
-    ordering would rank the two against each other. Rows with a null ``auc`` sort last, by
-    ``auc_roc`` among themselves.
+    未计算横截面 AUC 时，``auc`` 为空；这可能是注册表写入早于该指标，也可能是该行横截面过稀，
+    无法计算平均值。绝不会用 ``auc_roc`` 填入空值，否则读者无法判断该行实际携带哪种指标，
+    排序时也会将不同口径混在一起。``auc`` 为空的行排在最后，这些行之间再按 ``auc_roc`` 排序。
 
-    Returns a DataFrame with columns:
+    返回包含以下列的 DataFrame：
         case_study, family, config_name, label, split,
         ic_mean, auc, auc_roc, accuracy, balanced_accuracy, log_loss, brier_score, auc_pr
     """
@@ -418,17 +389,15 @@ def load_classification_metrics(
 
         params.append(split)
 
-        # `auc` is the cross-sectional value or nothing. Substituting the pooled one where a row
-        # has no cross-sectional AUC cannot be made correct, because the two cases that produce
-        # a NULL are indistinguishable from the column: a registry written before the metric
-        # existed (`_declare_uncertainty_columns` ALTERs the column into every registry on open,
-        # so it is present and empty), and a current row whose cross-section is too thin to
-        # average. The pooled value is returned unchanged as `auc_roc`, so a caller that wants it
-        # has it under the name that says what it is.
+        # `auc` 要么是横截面值，要么为空。若某行没有横截面 AUC，就不能用汇总值代替，因为会产生
+        # NULL 的两种情况无法从该列本身区分：指标存在之前写入的注册表（打开注册表时
+        # `_declare_uncertainty_columns` 会通过 ALTER 为每个注册表添加该列，因此列存在但为空），以及
+        # 当前横截面过稀、无法计算平均值的行。汇总值会原样作为 `auc_roc` 返回，调用方可通过准确名称
+        # 选择使用它。
         has_daily = _has_column(db_path, "prediction_metrics", "auc_mean_daily")
         auc_select = ("pm.auc_mean_daily" if has_daily else "NULL") + " AS auc"
-        # Two keys rather than one, so a registry that has no cross-sectional AUC anywhere still
-        # comes back in a defined order instead of an arbitrary one over an all-NULL key.
+        # 使用两个排序键，这样即使某注册表完全没有横截面 AUC，也能得到确定顺序，而不是按全 NULL 列
+        # 任意排序。
         auc_order = "pm.auc_mean_daily DESC NULLS LAST, pm.auc_roc" if has_daily else "pm.auc_roc"
 
         sql = f"""
@@ -456,13 +425,11 @@ def load_classification_metrics(
         """
         df = _query(db_path, sql, tuple(params))
         if len(df) > 0:
-            # Any of these is all-null for a registry that does not compute it, which polars
-            # reads back as the Null dtype: `ic_mean` where no fold has a defined
-            # cross-sectional IC, `auc` where no cross-section yields one, and
-            # `auc_pr` / `log_loss` / `brier_score` for the multiclass rows that never emit
-            # them. The concat below is over registries, and one returning Null where another
-            # returns Float64 raises rather than widening. Casting rather than relaxing the
-            # concat also keeps the returned schema the same when every registry is null.
+            # 对于不计算这些指标的注册表，相应列会全为空，polars 读回时 dtype 为 Null：没有任何折能给出
+            # 有效横截面 IC 时的 `ic_mean`；没有任何横截面 AUC 时的 `auc`；以及多分类行从不输出的
+            # `auc_pr` / `log_loss` / `brier_score`。下方会合并多个注册表；若一个列返回 Null、另一个
+            # 返回 Float64，合并就会报错而不是自动拓宽。显式转换而不是放宽合并，也能在所有注册表的
+            # 对应列均为空时维持返回 schema 不变。
             frames.append(
                 df.with_columns(
                     *(
@@ -495,34 +462,25 @@ def load_best_ic_per_family(
     use_primary_label: bool = True,
     exclude_prediction_hashes: Iterable[str] | None = None,
 ) -> pl.DataFrame:
-    """Highest-IC row per family per case study (one row per family-case_study pair).
+    """返回各案例研究中每个家族 IC 最高的行（每个 family-case_study 组合一行）。
 
-    Restricted to maximum-coverage prediction sets by ``load_model_ic``, so the
-    rows compared against each other were scored over the same decision days.
-    Exact ties resolve on ``prediction_hash``, so the same registry returns the
-    same row everywhere.
+    结果按 ``load_model_ic`` 的规则限制为预测集覆盖率最高的行，因此参与比较的结果基于相同决策日
+    评分。若分数完全相同，则按 ``prediction_hash`` 决胜，同一注册表在不同环境中都会返回同一行。
 
-    **A diagnostic view, not a selection.** IC ranks nothing in the pipeline; a
-    configuration is chosen on validation backtest Sharpe. Callers that display
-    a family's strongest score are using it correctly; a caller choosing what to
-    trade or fit from this result is not.
+    **这是诊断视图，不用于筛选。** 流程不会根据 IC 排名做选择；配置由验证集回测 Sharpe 决定。若调用
+    方只展示某家族的最高分，用法正确；若据此决定交易或拟合哪个配置，则用法不正确。
 
-    Returns: case_study, display_name, family, config_name, label, ic_mean,
-    ic_n_days, and ``prediction_hash`` where the source carries it. The coverage
-    bar is per family, so ``ic_n_days`` lets a caller comparing families confirm
-    they were scored over the same *number* of days; ``prediction_hash`` is what
-    lets it load the rows and confirm they were the same days.
+    返回字段包括 case_study、display_name、family、config_name、label、ic_mean、ic_n_days，以及
+    源数据包含时的 ``prediction_hash``。覆盖率界线按家族分别确定，因此调用方可通过 ``ic_n_days``
+    确认不同家族的结果是否基于相同**天数**评分；``prediction_hash`` 可用于加载并确认是否为完全相同
+    的日期。
 
-    ``exclude_prediction_hashes`` is forwarded to :func:`load_model_ic`, which
-    applies it inside the coverage bar and again in the row filter. Both
-    placements matter and neither can be done by the caller afterwards: the
-    coverage bar is a maximum over the population, so an excluded row holding the
-    highest ``ic_n_days`` removes every surviving member of its family; and this
-    function keeps one row per family, so filtering its result deletes a family
-    whose leader was excluded instead of falling back to the runner-up. A caller
-    that looks its families up by name raises either way. The catalog carries no
-    lineage, so retirement is the usual reason to exclude, and a retired
-    generation is exactly the kind of row that holds high coverage.
+    ``exclude_prediction_hashes`` 会转交给 :func:`load_model_ic`，后者在计算覆盖率界线时和最终行
+    筛选时都会应用排除规则。这两个位置都很重要，调用方无法事后补做：覆盖率界线是群体最大值；
+    若被排除的行拥有最高 ``ic_n_days``，该家族剩余的行都会被移除。本函数每个家族只返回一行，因此
+    在结果上再过滤会直接删除被排除行的家族，而不是回退到第二名。无论哪种情况，按名称查找该家族
+    的调用方都会报错。目录不记录 lineage，因此通常是因版本退役而排除；而退役版本恰好可能拥有
+    较高覆盖率。
     """
     all_ic = load_model_ic(
         families,
@@ -562,7 +520,7 @@ def load_best_ic_per_family(
         )
     )
 
-    # Add display names
+    # 添加显示名称
     name_rows = [{"case_study": k, "display_name": v} for k, v in SHORT_NAMES.items()]
     name_df = pl.DataFrame(name_rows)
     best = best.join(name_df, on="case_study", how="left")
@@ -571,7 +529,7 @@ def load_best_ic_per_family(
 
 
 # ---------------------------------------------------------------------------
-# Backtest queries
+# 回测查询
 # ---------------------------------------------------------------------------
 
 
@@ -590,23 +548,23 @@ def load_chapter_backtests(
     case_studies: list[str] | None = None,
     metrics: list[str] | None = None,
 ) -> pl.DataFrame:
-    """Load backtest results for a pipeline stage across case studies.
+    """加载各案例研究在某个流程阶段的回测结果。
 
-    Returns a DataFrame with columns:
+    返回包含以下列的 DataFrame：
         case_study, display_name, backtest_hash, prediction_hash,
         family, config_name, label, spec_json,
-        plus one column per metric (sharpe, sortino, etc.)
+        并为每个指标额外包含一列（sharpe、sortino 等）
 
     Parameters
     ----------
     chapter : str
-        Legacy chapter tag (e.g. "ch16"). Mapped to stage automatically.
+        旧版章节标签（例如 "ch16"），会自动映射为流程阶段。
     stage : str, optional
-        Pipeline stage to filter by. Overrides chapter mapping.
+        要筛选的流程阶段；优先于 chapter 映射。
     case_studies : list of str, optional
-        Case studies to query. None = all.
+        要查询的案例研究。None 表示全部。
     metrics : list of str, optional
-        Metrics to pivot. None = all available.
+        要透视的指标。None 表示全部可用指标。
     """
     cs_list = case_studies or CASE_STUDY_IDS
     resolved_stage = stage or _CHAPTER_TO_STAGE.get(chapter, chapter)
@@ -617,7 +575,7 @@ def load_chapter_backtests(
         if not db_path.exists():
             continue
 
-        # Prefer stage column; fall back to spec_json LIKE for un-migrated DBs
+        # 优先使用 stage 列；对尚未迁移的数据库回退到 spec_json LIKE 查询
         sql = """
             SELECT
                 b.backtest_hash,
@@ -642,9 +600,9 @@ def load_chapter_backtests(
 
     result = pl.concat(frames, how="diagonal_relaxed")
 
-    # Filter to requested metrics (select only those columns)
+    # 筛选所需指标（仅选择对应列）
     if metrics:
-        # Keep meta columns + requested metric columns
+        # 保留元数据列和所需指标列
         meta_cols = [
             "case_study",
             "backtest_hash",
@@ -658,12 +616,12 @@ def load_chapter_backtests(
         keep += [c for c in metrics if c in result.columns]
         result = result.select(keep)
 
-    # Drop internal columns from bm.* join
+    # 删除 bm.* 联接产生的内部列
     drop_cols = [c for c in ["computed_at"] if c in result.columns]
     if drop_cols:
         result = result.drop(drop_cols)
 
-    # Add display names
+    # 添加显示名称
     name_rows = [{"case_study": k, "display_name": v} for k, v in SHORT_NAMES.items()]
     name_df = pl.DataFrame(name_rows)
     result = result.join(name_df, on="case_study", how="left")
@@ -672,58 +630,52 @@ def load_chapter_backtests(
 
 
 # ---------------------------------------------------------------------------
-# Spec parsing helpers
+# Spec 解析辅助函数
 # ---------------------------------------------------------------------------
 
 
 def parse_backtest_spec(spec_json: str) -> dict:
-    """Parse a backtest spec_json string into a dict."""
+    """将回测 spec_json 字符串解析为字典。"""
     return json.loads(spec_json)
 
 
 def extract_cost_bps(spec_json: str) -> float:
-    """Extract total cost (commission + slippage) in bps from a backtest spec."""
+    """从回测 spec 中提取总成本（佣金 + 滑点），单位为 bps。"""
     spec = parse_backtest_spec(spec_json)
     costs = cost_view(spec)
     return float(costs.get("commission_bps", 0.0)) + float(costs.get("slippage_bps", 0.0))
 
 
 def extract_allocator(spec_json: str) -> str:
-    """Extract allocation method from a backtest spec."""
+    """从回测 spec 中提取资产配置方法。"""
     spec = parse_backtest_spec(spec_json)
     allocation = strategy_view(spec).get("allocation") or {}
     return allocation.get("method", "unknown")
 
 
 def is_unallocated(spec_json: str) -> bool:
-    """Whether a backtest did no allocation work, so its weights are the signal's own.
+    """判断回测是否没有执行资产配置，因此权重直接来自信号。
 
-    This is the equal-weight baseline, and it is recorded at the signal stage rather than as
-    an allocator. ``equal_weight`` left every case study's allocator menu on the ruling that
-    equal weight IS the baseline and listing it as an alternative re-runs the baseline as its
-    own competitor (``reference/CASE_STUDY_PIPELINE.md`` section 4), so a filter for an
-    ``equal_weight`` allocator matches nothing: measured 2026-09-18, all nine registries hold
-    zero such rows at ``stage='allocation'``.
+    这是等权基线，记录在信号阶段，而非资产配置器中。``equal_weight`` 让每个案例研究的配置器菜单
+    都遵循“等权本身就是基线”的原则；将其列为备选方案，会让基线与自身竞争
+    （见 ``reference/CASE_STUDY_PIPELINE.md`` 第 4 节）。因此，筛选 ``equal_weight`` 配置器不会匹配
+    任何行：截至 2026-09-18，九个注册表在 ``stage='allocation'`` 下均没有这类记录。
 
-    Two spellings mean the same thing and both count. Signal-stage rows written today carry
-    ``signal.method = 'equal_weight_top_k'`` and no allocation block at all, and
-    ``extract_allocator`` reports those as ``"unknown"`` because it cannot tell an absent
-    block from an unrecognized one. Older rows - 30 of them in
-    ``nasdaq100_microstructure`` - spell the same strategy out as
-    ``allocation.method = 'equal_weight'``.
+    两种写法表达同一策略，都会被计入。当前信号阶段记录使用 ``signal.method = 'equal_weight_top_k'``，
+    且完全没有资产配置区块；``extract_allocator`` 会将其报告为 ``"unknown"``，因为它无法判断区块
+    缺失还是方法未识别。旧记录中有 30 条来自 ``nasdaq100_microstructure``，写法是
+    ``allocation.method = 'equal_weight'``。
     """
     allocation = strategy_view(parse_backtest_spec(spec_json)).get("allocation") or {}
     return allocation.get("method") in (None, "equal_weight")
 
 
 def _strategy_signature(spec_json: str) -> str:
-    """Identity of a backtest's signal + allocation config, ignoring cost.
+    """回测信号和配置的身份标识，不含成本。
 
-    The cost sweep holds the strategy fixed and varies only commission +
-    slippage, so every cost-grid run for one carrier shares this signature.
-    A single training hash can host more than one carrier (e.g. a signal-only
-    eq-weight series alongside an allocator series); matching the signature
-    selects the deployed one rather than a sibling.
+    成本扫描固定策略，只改变佣金和滑点，因此同一承载策略的每个成本网格运行共享此签名。一个训练
+    哈希可能对应多个承载策略（例如只有信号的等权序列与资产配置序列）；按签名匹配可选中实际部署
+    的承载策略，而不是其同源项。
     """
     sv = strategy_view(parse_backtest_spec(spec_json))
     return json.dumps([sv.get("signal"), sv.get("allocation")], sort_keys=True)
@@ -731,28 +683,24 @@ def _strategy_signature(spec_json: str) -> str:
 
 @dataclass(frozen=True)
 class CarrierCostCurves:
-    """The cost curves a cross-study chart can draw, and why the rest are absent.
+    """跨案例研究图表可绘制的成本曲线，以及其他案例为何缺失。
 
-    ``curves`` holds one tidy row per (case study, cost level). ``exclusions``
-    holds one row per case study that produced no curve, with the check that
-    dropped it in ``reason`` and the counts behind that check in ``detail``.
+    ``curves`` 每个 (case study, cost level) 组合包含一行整洁记录。``exclusions`` 每个未生成曲线的案
+    例研究包含一行，并在 ``reason`` 中说明排除检查，在 ``detail`` 中给出该检查的计数。
 
-    They are returned together because a cross-study chart that silently omits a
-    case study cannot be read: three case studies were absent from
-    ``20_strategy_synthesis/06_cost_survival`` for three different reasons, and
-    establishing which reason applied to which took a hand-written registry query
-    per case study. The loader already knows; it used to discard the answer.
+    两者一并返回，因为跨案例研究图表若静默遗漏案例，就无法正确解读：``20_strategy_synthesis/06_cost_survival``
+    曾因三种不同原因缺少三个案例研究；过去必须为每个案例手写注册表查询，才能查明其具体原因。加载
+    器本来就知道这些信息，只是此前丢弃了结果。
     """
 
     curves: pl.DataFrame
     exclusions: pl.DataFrame
 
     def exclusion_lines(self) -> list[str]:
-        """One line per case study that drew no curve, ready to print or to raise with.
+        """为每个未生成曲线的案例研究生成一行，可直接打印或用于抛出异常。
 
-        A caller that has no curves at all still has these, and they are the diagnosis: a
-        clean clone with no registries excludes every case study, and reporting only that
-        nothing was found hands the reader back the question the loader already answered.
+        即使调用方一条曲线也没有，这里仍会返回这些原因，它们就是诊断结果：全新克隆若没有注册表，则
+        所有案例研究都会被排除；若只报告“未找到内容”，就会把加载器已经回答的问题重新推给读者。
         """
         return [
             f"  no curve for {row['display_name']}: {row['reason']} - {row['detail']}"
@@ -769,38 +717,30 @@ _EXCLUSION_SCHEMA = {
 
 
 def load_carrier_cost_curves(case_studies: list[str] | None = None) -> CarrierCostCurves:
-    """Cost-sensitivity curves for each case study's *deployed carrier*.
+    """计算各案例研究**已部署承载策略**的成本敏感性曲线。
 
-    The carrier is the highest-validation-Sharpe configuration across the
-    signal, allocation, and risk-overlay stages, resolved via
-    ``resolve_canonical_rank1_lineage`` - for every case study, with no
-    exceptions. The cost sweep (Ch18) holds that carrier's signal and
-    allocation fixed while varying commission + slippage, so the breakeven
-    implied here is the carrier's own cost survival - not that of whichever
-    allocator happened to be best at zero cost (which need not be the deployed
-    strategy). Rows are matched to the carrier's exact strategy signature, so a
-    sibling series sharing the training hash (e.g. a signal-only eq-weight run)
-    is excluded.
+    每个案例研究的承载策略均为信号、资产配置和风险覆盖阶段中验证集 Sharpe 最高的配置，由
+    ``resolve_canonical_rank1_lineage`` 解析，不设例外。成本扫描（Ch18）固定该承载策略的信号和配置，
+    只改变佣金与滑点。因此，这里计算的盈亏平衡点反映的是已部署承载策略自身的成本承受能力，而
+    不是零成本时恰好最优的资产配置器（它未必就是已部署策略）。按承载策略的精确签名匹配结果，
+    因而会排除共享训练哈希的同源序列（例如只有信号的等权运行）。
 
-    ``nasdaq100_microstructure`` used to be special-cased onto two pasted
-    hashes, on the reading that its deployed carrier was a screened 12-gbm
-    mean-forecast ensemble the resolver could not name. Both halves lapsed. The
-    2026-09-05 registry reset replaced the lineage, leaving the training hash
-    matching zero rows; and the ``family == "ensemble"`` clause left this case
-    study's rung pin on 2026-09-14 (``paired_metrics.RUNG_PINS``), so the
-    carrier it ships is the one the resolver returns - ``gbm/default_multiclass``
-    on ``fwd_dir_15m``, which is what
-    ``nasdaq100_microstructure/20_strategy_analysis`` publishes and what the
-    single holdout was spent on. A pasted hash names a lineage rather than a
-    rule, so it dies at the next rebuild; the resolver is re-read every time.
+    过去会对 ``nasdaq100_microstructure`` 特判，手工粘贴两个哈希；当时认为它已部署的是一个筛选
+    后的 12-gbm 均值预测集成模型，而解析器无法识别这个承载策略。该做法的两个前提后来都失效。
+    2026-09-05 注册表重置替换了 lineage，原训练哈希已无法匹配任何行；此外，
+    ``family == "ensemble"`` 条件于 2026-09-14 从该案例研究的等级固定表中移除（见
+    ``paired_metrics.RUNG_PINS``）。因此，现在发布的承载策略正是解析器返回的配置——
+    ``gbm/default_multiclass``，标签为 ``fwd_dir_15m``。这是
+    ``nasdaq100_microstructure/20_strategy_analysis`` 发布的配置，也是唯一留出集运行使用的配置。
+    粘贴的哈希标识的是某条来源链，而非规则，因此下次重建就会失效；解析器每次都会重新读取。
 
-    Returns a :class:`CarrierCostCurves`. Its ``curves`` frame carries
+    返回 :class:`CarrierCostCurves`。其中 ``curves`` 数据帧包含验证拆分的
     ``[case_study, display_name, cadence, label, allocator, cost_bps, sharpe,
-    total_return, max_drawdown]`` on the validation split, sorted by
-    ``cost_bps`` within each case study; its ``exclusions`` frame says which
-    check dropped each case study that is not in it.
+    total_return, max_drawdown]``，
+    并在每个案例研究内部按 ``cost_bps`` 排序；``exclusions`` 数据帧说明哪些检查排除了未出现在曲线
+    数据帧中的案例研究。
     """
-    # Lazy import avoids a module-load cycle (strategy_analysis is heavier).
+    # 延迟导入以避免模块加载循环（strategy_analysis 依赖较重）。
     from case_studies.utils.strategy_analysis import resolve_canonical_rank1_lineage
 
     cs_list = case_studies or CASE_STUDY_IDS
@@ -833,7 +773,7 @@ def load_carrier_cost_curves(case_studies: list[str] | None = None) -> CarrierCo
             drop(cs_id, "no registry", f"{db_path} does not exist")
             continue
 
-        # Resolve the deployed carrier's training hash and its strategy spec.
+        # 解析已部署承载策略的训练哈希及其策略 spec。
         try:
             lin = resolve_canonical_rank1_lineage(cs_id)
         except Exception as exc:
@@ -897,8 +837,7 @@ def load_carrier_cost_curves(case_studies: list[str] | None = None) -> CarrierCo
         return CarrierCostCurves(pl.DataFrame(), exclusions)
 
     result = pl.concat(frames, how="diagonal_relaxed")
-    # A signature-matched carrier should be one row per cost level, but guard
-    # against any residual duplicate deterministically (keep best Sharpe).
+        # 按签名匹配的承载策略每个成本水平应只有一行；若仍有重复，则按确定性规则保留 Sharpe 最高者。
     result = result.sort(["case_study", "cost_bps", "sharpe"]).unique(
         subset=["case_study", "cost_bps"], keep="last", maintain_order=True
     )
@@ -912,37 +851,35 @@ def load_carrier_cost_curves(case_studies: list[str] | None = None) -> CarrierCo
 
 
 def _signature_method(signature: str) -> str:
-    """The trading scheme a strategy signature names, for a one-line drop reason."""
+    """返回策略签名对应的交易方案，用于生成单行排除原因。"""
     signal, allocation = json.loads(signature)
     method = (signal or {}).get("method") or "unknown"
     allocator = (allocation or {}).get("method")
     return f"{method} + {allocator}" if allocator else method
 
 
-# Deprecated private aliases. Thirty notebook cells import these names with their leading
-# underscore, which is what made them look private in the first place; each is a
-# cross-module interface and is now public. The aliases keep those callers working until
-# each notebook is re-executed with the public name, and go when the last one moves.
+# 已弃用的私有别名。有三十个笔记本单元导入这些以下划线开头的名称，因此它们看起来像私有接口；实际
+# 上每个都是跨模块接口，现在均已公开。这些别名会在各笔记本改为使用公开名称并重新执行前继续兼容
+# 调用方；最后一个调用方迁移后即可删除。
 _registry_path = registry_path
 
 
 def triage_ledger_path(case_study: str) -> Path:
-    """Where a case study's stage-05 triage ledger actually is.
+    """返回某案例研究 stage-05 分诊台账的实际路径。
 
-    ``05_evaluation`` writes it through ``get_case_study_dir``, which honours
-    ``ML4T_OUTPUT_DIR``. A reader that builds the same path from ``REPO_ROOT`` instead resolves
-    somewhere else whenever that variable is set, which is every CI job: the fixture seeds
-    ``/tmp/ml4t-test-output/<cs>/evaluation/triage_ledger.parquet`` and the reader looks under the
-    checkout, finds nothing, and reports the ledger missing. ``ch18-20`` failed that way while all
-    nine ledgers were present in ``ml4t/third-edition-test-data``.
+    ``05_evaluation`` 通过 ``get_case_study_dir`` 写入台账；该函数会遵循 ``ML4T_OUTPUT_DIR``。若读取方
+    转而从 ``REPO_ROOT`` 拼接同一路径，只要设置了此环境变量（所有 CI 任务都会设置），读取位置就会
+    偏离。测试夹具会将文件写入 ``/tmp/ml4t-test-output/<cs>/evaluation/triage_ledger.parquet``，读取
+    方却在代码检出目录下查找，因而找不到并报告台账缺失。尽管 ``ml4t/third-edition-test-data`` 中
+    的九份台账都存在，``ch18-20`` 仍曾因此失败。
 
-    One function so the writer's path and the reader's path cannot drift again.
+    由同一个函数提供路径，避免写入方和读取方再次出现路径漂移。
     """
     return get_case_study_dir(case_study, create=False) / "evaluation" / "triage_ledger.parquet"
 
 
 def load_triage_ledger(case_study: str) -> pl.DataFrame | None:
-    """Read one case study's triage ledger, or None when that stage has not run."""
+    """读取某案例研究的分诊台账；若该阶段尚未运行，则返回 None。"""
     path = triage_ledger_path(case_study)
     if not path.exists():
         return None

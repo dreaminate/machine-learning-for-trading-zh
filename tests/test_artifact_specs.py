@@ -65,14 +65,12 @@ def test_crypto_modeling_splits_use_label_clock_before_feature_join(
 
 
 def test_us_equities_pilot_helpers_preserve_current_outputs(seeded_output_dir) -> None:
-    """The pilot helpers still return what the case study declares.
+    """试点辅助函数仍会返回案例研究声明的内容。
 
-    ``seeded_output_dir`` is required, not incidental. It is the fixture that copies
-    ml4t/third-edition-test-data's ``intermediates/<case study>/`` into the directory
-    ``get_case_study_dir`` resolves to. Without it the loaders look in the source tree,
-    find no ``features/`` or ``labels/`` there, and raise - which is what kept both of
-    these deselected in the ``test-unit-data`` job until 2026-09-10 under the mistaken
-    reading that they were waiting on a workstation rebuild.
+    ``seeded_output_dir`` 是必需项，并非无关设置。该 fixture 会将
+    ml4t/third-edition-test-data 的 ``intermediates/<case study>/`` 复制到
+    ``get_case_study_dir`` 解析出的目录中。没有它，加载器会在源码树中查找，
+    发现那里没有 ``features/`` 或 ``labels/``，然后报错。这就是此前误以为这两个测试在等待工作站重建，导致它们一直被 ``test-unit-data`` 任务排除，直至 2026-09-10。
     """
     bt = get_backtest_config("us_equities_panel")
     prices = load_backtest_prices("us_equities_panel", max_symbols=2)
@@ -90,8 +88,8 @@ def test_us_equities_pilot_helpers_preserve_current_outputs(seeded_output_dir) -
     assert mds.date_col == "timestamp"
     assert mds.entity_cols == ["symbol"]
     assert mds.join_cols == ["symbol", "timestamp"]
-    # 62 financial + 9 temporal. `03_financial_features` dropped `size_rank`, which was a
-    # bit-for-bit duplicate of `liq_rank`, and both artifacts on disk carry the new counts.
+    # 62 个财务特征 + 9 个时间特征。`03_financial_features` 删除了 `size_rank`，因为它与
+    # `liq_rank` 逐位完全相同；磁盘上的两个产物都采用了新的计数。
     assert len(mds.feature_names) == 71
     assert len(mds.splits) == 16
     assert mds.label_buffer == "1D"
@@ -99,36 +97,34 @@ def test_us_equities_pilot_helpers_preserve_current_outputs(seeded_output_dir) -
 
 
 def test_microstructure_pilot_helpers_preserve_current_outputs(seeded_output_dir) -> None:
-    """The pilot helpers still return what the case study declares.
+    """试点辅助函数仍会返回案例研究声明的内容。
 
-    ``seeded_output_dir`` is required, not incidental. It is the fixture that copies
-    ml4t/third-edition-test-data's ``intermediates/<case study>/`` into the directory
-    ``get_case_study_dir`` resolves to. Without it the loaders look in the source tree,
-    find no ``features/`` or ``labels/`` there, and raise - which is what kept both of
-    these deselected in the ``test-unit-data`` job until 2026-09-10 under the mistaken
-    reading that they were waiting on a workstation rebuild.
+    ``seeded_output_dir`` 是必需项，并非无关设置。该 fixture 会将
+    ml4t/third-edition-test-data 的 ``intermediates/<case study>/`` 复制到
+    ``get_case_study_dir`` 解析出的目录中。没有它，加载器会在源码树中查找，
+    发现那里没有 ``features/`` 或 ``labels/``，然后报错。这就是此前误以为这两个测试在等待工作站重建，导致它们一直被 ``test-unit-data`` 任务排除，直至 2026-09-10。
     """
     bt = get_backtest_config("nasdaq100_microstructure")
     prices = load_backtest_prices("nasdaq100_microstructure", max_symbols=2)
     mds = load_modeling_dataset("nasdaq100_microstructure", "fwd_ret_15m", max_symbols=2)
 
     assert bt.primary_label == "fwd_ret_15m"
-    # 16min, not 15. The purge is the horizon PLUS ONE BAR, because the label's exit leg reads
-    # a quote one bar past the horizon its name states, so a 15-minute buffer would leave the
-    # last bar of every training window inside the first validation label's window. #737 made
-    # that the declared value and this assertion was not moved with it.
+    # 16min，而非 15。purge 长度等于 horizon 加一根 bar，因为标签的退出端会读取
+    # 比名称所示 horizon 多一根 bar 的报价，所以 15-minute buffer 会使每个训练窗口的
+    # 最后一根 bar 落入第一个验证标签窗口。#737 将该值设为声明值，
+    # 但这条断言没有随之更新。
     #
-    # It went unreported because `test-unit-data` deselected this test by node id, on the
-    # grounds that it needed stage 01-05 artifacts the nasdaq rebuild had not produced. That
-    # was never true of this line, which reads the repo config and no data, and the deselect
-    # itself is gone as of 2026-09-10: the fixture had the artifacts all along and the test
-    # was not asking for them. See the docstring above.
+    # 此问题未被报告，因为 `test-unit-data` 按 node id 排除了该测试，
+    # 理由是它需要 stage 01-05 产物，而 nasdaq 重建流程尚未生成这些产物。
+    # 这对这条断言从来不成立：它只读取仓库配置，不读取数据；
+    # 而且该排除自 2026-09-10 起已取消：fixture 一直都包含这些产物，
+    # 测试也未请求这些产物。参见上方 docstring。
     assert bt.label_buffer == "16min"
     assert bt.calendar == "NYSE"
     assert bt.cadence == "15_minute"
 
-    # Microstructure carries OHLCV + bid/ask OHLC so the backtest engine can
-    # cost spread-aware fills.
+    # 微观结构数据包含 OHLCV + bid/ask OHLC，使回测引擎可以
+    # 对考虑价差的成交进行成本计量。
     required_cols = ["symbol", "timestamp", "open", "high", "low", "close", "volume"]
     assert all(c in prices.columns for c in required_cols)
     assert "bid_close" in prices.columns and "ask_close" in prices.columns
@@ -140,22 +136,16 @@ def test_microstructure_pilot_helpers_preserve_current_outputs(seeded_output_dir
     assert mds.join_cols == ["symbol", "timestamp"]
     assert len(mds.feature_names) == 88
     assert len(mds.splits) == 2
-    assert mds.label_buffer == "16min"  # same buffer, same reason as above
+    assert mds.label_buffer == "16min"  # 使用相同的 buffer，理由相同。
     assert mds.task_type == "regression"
 
 
 def test_universe_reduction_breaks_row_count_ties_on_entity_name() -> None:
-    """Tied row counts must reduce to the same universe on every call.
+    """行数相同时，每次调用都必须缩减到同一组样本。
 
-    ``max_symbols`` picks the entities with the most rows. When counts tie at the
-    cutoff, an unstable sort lets two callers reducing the same dataset to the
-    same size pick different symbols - a reduced stage-04 run and the reduced
-    model notebooks downstream of it, for instance. The symbols only one of them
-    chose then carry null model-based features, which runs clean and is wrong.
+    ``max_symbols`` 会选择行数最多的实体。在截断位置出现行数并列时，不稳定排序可能导致两个调用方将同一数据集缩减到相同大小，却选出不同的 symbol；例如，一个是缩减后的 stage-04 运行，另一个是其下游缩减后的模型笔记本。只有其中一方选中的 symbol 会带有空值的模型特征，流程虽能顺利完成，结果却是错误的。
 
-    The panel gives every symbol the same row count, so the cutoff is decided
-    entirely by the tie-break, and the frame is then reordered to show the
-    reduction does not follow frame order.
+    该面板中每个 symbol 的行数都相同，因此截断结果完全由平局时的排序规则决定；随后再对 frame 重新排序，以证明缩减结果不依赖 frame 顺序。
     """
     import polars as pl
 
@@ -177,7 +167,7 @@ def test_universe_reduction_breaks_row_count_ties_on_entity_name() -> None:
 
 
 def test_universe_reduction_prefers_history_over_name() -> None:
-    """The name is the tie-break, never the criterion: more rows still wins."""
+    """名称只用于打破平局，不是筛选标准：行数更多仍优先。"""
     import polars as pl
 
     from utils.modeling import reduce_to_top_entities

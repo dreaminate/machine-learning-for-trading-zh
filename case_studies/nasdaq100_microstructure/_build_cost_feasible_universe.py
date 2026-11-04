@@ -1,27 +1,22 @@
-"""Provenance: builder for the frozen, per-split cost-feasible universe.
+"""来源说明：用于构建冻结的、按数据切分固定的成本可行股票池。
 
-Run from the repo root (``uv run python
-case_studies/nasdaq100_microstructure/_build_cost_feasible_universe.py``).
+从仓库根目录运行（``uv run python
+case_studies/nasdaq100_microstructure/_build_cost_feasible_universe.py``）。
 
-The canonical lists live in ``config/setup.yaml::universe.cost_feasible.
-{validation,holdout}`` and are consumed by the backtest pipeline via
-``strategy.signal.universe_filter='cost_feasible'`` (see
-``case_studies/utils/backtest_runner.py::_apply_cost_feasible_filter``). This
-script documents HOW those lists were produced so they can be regenerated.
+规范名单位于 ``config/setup.yaml::universe.cost_feasible.
+{validation,holdout}``，回测流水线通过
+``strategy.signal.universe_filter='cost_feasible'`` 使用这些名单（参见
+``case_studies/utils/backtest_runner.py::_apply_cost_feasible_filter``）。本脚本说明这些名单具体如何生成，以便重新生成。
 
-The universe is a frozen snapshot per split (profiled with no look-ahead),
-NOT full-sample and NOT per-rebalance rolling:
+股票池是按数据切分冻结的快照（概况计算不使用未来信息），既不是全样本股票池，也不是每次调仓滚动更新的名单：
 
-  - validation universe := top-50 by round-trip-cost proxy, computed on quote
-    bars STRICTLY BEFORE the validation window start (2020-01-01 -> 2020-06-30,
-    the first expanding-window training block). No validation-period liquidity
-    leaks into the universe pick.
-  - holdout universe    := top-50 from the pre-holdout liquidity_profile.parquet,
-    which 01_feasibility_analysis.py restricts to < HOLDOUT_START (2021-07-01).
-    Causal at the holdout boundary.
+  - 验证集股票池：按往返成本代理指标排序取前 50 名；计算仅使用严格早于验证窗口起点的报价 bar（2020-01-01 至 2020-06-30，
+    即第一个扩展窗口训练块）。验证期的流动性信息不会泄漏到股票池筛选中。
+  - 留出集股票池：从留出期之前的 liquidity_profile.parquet 中取前 50 名；该文件由 01_feasibility_analysis.py 限定为早于
+    HOLDOUT_START（2021-07-01）的记录。在留出边界上保持因果性。
 
-Round-trip cost proxy: 2*(per_share/mean_price)*1e4 + 2*median_half_spread_bps.
-Prints the val/holdout overlap so stability can be documented.
+往返成本代理指标：2*(per_share/mean_price)*1e4 + 2*median_half_spread_bps。
+脚本会打印验证集与留出集的重合度，以便记录其稳定性。
 """
 
 from __future__ import annotations

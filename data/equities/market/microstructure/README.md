@@ -1,87 +1,85 @@
-# Equity Microstructure Data
+<a id="equity-microstructure-data"></a>
 
-Tick-level datasets used in Chapter 3 (Market Microstructure) and related
-chapters. Four independent sources at different granularities and cost
-points.
+# 股票微观结构数据
 
-| Dataset | Granularity | Source | Access | Disk |
+第 3 章及相关章节使用的逐笔市场微观结构数据。这里包含四个独立数据源，粒度、
+覆盖范围和成本各不相同。
+
+| 数据集 | 粒度 | 来源 | 访问方式 | 磁盘占用 |
 |---------|-------------|--------|--------|------|
-| [Trade & Quotes (TAQ)](#trade--quotes-taq) | Tick (trades + NBBO quotes) | AlgoSeek slim | Unzip (no account) | 67 MB |
-| [Market by Order (MBO)](#market-by-order-mbo) | Per-order | Databento `XNAS.ITCH` | Paid (~$5, free credit covers) | ~1 GB |
-| [NASDAQ ITCH](#nasdaq-itch) | Raw binary (all messages) | NASDAQ public FTP | Free | 4-6 GB/day |
-| [IEX HIST](#iex-hist) | Tick (TOPS / DEEP) | IEX public | Free | 150 MB - 10 GB/day |
+| [Trade & Quotes (TAQ)](#trade--quotes-taq) | 逐笔（成交与 NBBO 报价） | AlgoSeek 精简版 | 解压即可，无需账号 | 67 MB |
+| [Market by Order (MBO)](#market-by-order-mbo) | 逐订单 | Databento `XNAS.ITCH` | 付费（约 5 美元，免费额度足以覆盖） | 约 1 GB |
+| [NASDAQ ITCH](#nasdaq-itch) | 原始二进制（全部消息） | NASDAQ 公共 FTP | 免费 | 每日 4-6 GB |
+| [IEX HIST](#iex-hist) | 逐笔（TOPS / DEEP） | IEX 公开数据 | 免费 | 每日 150 MB - 10 GB |
 
-Every loader lives in `data/equities/loader.py` and raises
-`DataNotFoundError` with a runnable download command when data is missing.
+每个加载函数都位于 `data/equities/loader.py`，缺少数据时会抛出 `DataNotFoundError`，并打印可直接运行的下载命令。
 
-## Trade & Quotes (TAQ)
+<a id="trade--quotes-taq"></a>
 
-AlgoSeek TAQ slim slice — AAPL on 2020-03-13 (pre-stress) and 2020-03-16
-(COVID crash). Two days preserve the original Hive layout so the loader
-is identical to the full commercial feed.
+## 成交与报价（TAQ）
 
-| Property | Value |
+AlgoSeek TAQ 精简切片包含 AAPL 在 2020-03-13（压力发生前）和 2020-03-16
+（COVID 暴跌日）的数据。两天数据保留原始 Hive 目录结构，因此可使用与完整商业数据
+相同的加载函数。
+
+| 属性 | 取值 |
 |----------|-------|
-| **Source** | AlgoSeek — <https://algoseek.com/ml-for-trading/>, no account or API key |
-| **Frequency** | Tick (trades + NBBO quote events) |
-| **Dates** | 2020-03-13, 2020-03-16 |
-| **Symbols** | AAPL |
-| **Rows** | 21,284,141 events — 13,651,726 and 7,632,415 |
-| **Schema** | `timestamp` (µs), `symbol`, `event_type`, `price`, `quantity`, `exchange`, `conditions` |
-| **License** | Commercial — slim slice redistributed under reader license |
+| **来源** | AlgoSeek — <https://algoseek.com/ml-for-trading/>，无需账号或 API 密钥 |
+| **频率** | 逐笔（成交与 NBBO 报价事件） |
+| **日期** | 2020-03-13、2020-03-16 |
+| **标的** | AAPL |
+| **行数** | 共 21,284,141 个事件，两日分别为 13,651,726 和 7,632,415 个 |
+| **字段** | `timestamp`（µs）、`symbol`、`event_type`、`price`、`quantity`、`exchange`、`conditions` |
+| **许可** | 商业数据，精简切片按读者许可再分发 |
 
-Downloaded as `symbol=AAPL.zip` (67 MB). It is already parquet in the layout the
-loader scans, so there is nothing to convert. Name the members when you unpack it
-— Dropbox writes a stray root entry into the archive, and unzipping without
-`"*.parquet"` warns and exits 2 having extracted them anyway:
+下载文件为 `symbol=AAPL.zip`（67 MB）。其中已经是 parquet 文件，目录布局也符合加载函数的扫描规则，
+因此无需转换。解压时应指定成员文件：Dropbox 会在压缩包中写入一个多余的根目录条目，
+若不指定 `"*.parquet"`，解压程序虽会提取文件，仍会发出警告并以状态码 2 退出：
 
 ```bash
 unzip -q "symbol=AAPL.zip" "*.parquet" \
     -d "$ML4T_DATA_PATH/equities/market/microstructure/trade_and_quotes/symbol=AAPL"
 ```
 
-The NASDAQ-100 minute-bar archive cannot stand in. Despite the "taq-ext" in its
-name it is quote-aware minute-bar aggregates — `OpenBidPrice`, `TradeAtBid`,
-`NBBOQuoteCount` and so on — not individual events, and an order book cannot be
-reconstructed from bars. It converts to the minute-bar dataset instead; see
-[AlgoSeek datasets](../../../README.md#algoseek-datasets).
+NASDAQ-100 分钟 K 线压缩包不能替代这份数据。尽管名称中含有 "taq-ext"，其中仍是包含报价信息的分钟级聚合数据，
+如 `OpenBidPrice`、`TradeAtBid`、`NBBOQuoteCount` 等，而非逐个事件，无法据此重建订单簿。
+该压缩包应转换为分钟 K 线数据集，参见 [AlgoSeek 数据集](../../../README.md#algoseek-datasets)。
 
 ```python
 from data import load_nasdaq100_taq
 df = load_nasdaq100_taq(symbols=["AAPL"])
 ```
 
-The re-encoder that produced the slim slice lives at
-[`build_taq_slim.py`](build_taq_slim.py) (zstd level 22, same schema).
+生成精简切片的重新编码脚本为 [`build_taq_slim.py`](build_taq_slim.py)，使用 zstd level 22，
+且不改变字段结构。
 
 **Notebooks**: `03_market_microstructure/11_algoseek_taq_eda.py`,
 `03_market_microstructure/12_algoseek_taq_lob_reconstruction.py`.
 
-## Market by Order (MBO)
+<a id="market-by-order-mbo"></a>
 
-Databento `XNAS.ITCH` MBO schema — NVDA across November 2024 (10 trading
-days). Full order-level messages (add / cancel / modify / fill / trade)
-for order-book reconstruction.
+## 逐笔委托（MBO）
 
-| Property | Value |
+Databento `XNAS.ITCH` 的 MBO 数据包含 NVDA 在 2024 年 11 月的 10 个交易日。
+数据保留新增、撤单、修改、执行、成交等完整订单级消息，用于重建订单簿。
+
+| 属性 | 取值 |
 |----------|-------|
-| **Source** | Databento Download Center or API |
-| **Frequency** | Tick (per-order) |
-| **Dates** | 2024-11-04 to 2024-11-15 |
-| **Symbols** | NVDA |
-| **Disk** | ~1 GB |
-| **Cost** | ~$5 (under $10; new accounts get $125 free credit) |
-| **Schema** | `ts_event`, `symbol`, `action`, `side`, `price`, `size`, `order_id`, `flags` |
-| **License** | Paid (per-job cost); redistribution prohibited |
+| **来源** | Databento Download Center 或 API |
+| **频率** | 逐笔、逐订单 |
+| **日期** | 2024-11-04 至 2024-11-15 |
+| **标的** | NVDA |
+| **磁盘占用** | 约 1 GB |
+| **成本** | 约 5 美元，低于 10 美元；新账号提供 125 美元免费额度 |
+| **字段** | `ts_event`、`symbol`、`action`、`side`、`price`、`size`、`order_id`、`flags` |
+| **许可** | 按任务付费，禁止再分发原始数据 |
 
-**Manual download is preferred** — see
-[`MBO_DOWNLOAD.md`](MBO_DOWNLOAD.md) for click-through Databento Download
-Center steps.
+**优先使用手动下载**：点击式 Databento Download Center 步骤见 [`MBO_DOWNLOAD.md`](MBO_DOWNLOAD.md)。
 
-API-driven alternative (requires `DATABENTO_API_KEY`):
+API 驱动替代方案（需要 `DATABENTO_API_KEY`）：
 
 ```bash
-# Always estimate first to avoid surprise charges
+# 务必先估算，避免意外扣费
 uv run python data/equities/market/microstructure/mbo_download.py --estimate-only
 uv run python data/equities/market/microstructure/mbo_download.py
 ```
@@ -89,7 +87,7 @@ uv run python data/equities/market/microstructure/mbo_download.py
 ```python
 from data import load_mbo_data
 df = load_mbo_data(symbols=["NVDA"])
-files = load_mbo_data(symbols=["NVDA"], list_files=True)  # lazy iteration
+files = load_mbo_data(symbols=["NVDA"], list_files=True)  # 返回文件列表，按需读取
 ```
 
 **Notebooks**: `03_market_microstructure/08_databento_lob_reconstruction.py`,
@@ -97,18 +95,17 @@ files = load_mbo_data(symbols=["NVDA"], list_files=True)  # lazy iteration
 
 ## NASDAQ ITCH
 
-Raw TotalView-ITCH message stream from NASDAQ's public FTP mirror.
-Includes all order-book messages (add, cancel, delete, execute, trade,
-imbalance, status changes).
+来自 NASDAQ 公共 FTP 镜像的原始 TotalView-ITCH 消息流，包含新增订单、撤单、删除、
+执行、成交、不平衡与状态变更等全部订单簿消息。
 
-| Property | Value |
+| 属性 | 取值 |
 |----------|-------|
-| **Source** | NASDAQ public FTP (`emi.nasdaq.com`) |
-| **Frequency** | Tick (all message types) |
-| **Dates** | Various sample dates (default: 2020-01-30) |
-| **Disk** | 4-6 GB per date (compressed binary) |
-| **Cost** | Free |
-| **License** | NASDAQ ITCH Specification (no restriction on educational use) |
+| **来源** | NASDAQ 公共 FTP（`emi.nasdaq.com`） |
+| **频率** | 逐笔，全部消息类型 |
+| **日期** | 多个样本日期，默认为 2020-01-30 |
+| **磁盘占用** | 压缩二进制文件每日 4-6 GB |
+| **成本** | 免费 |
+| **许可** | NASDAQ ITCH Specification，教育用途不受限制 |
 
 ```bash
 uv run python data/equities/market/microstructure/nasdaq_itch_download.py --list
@@ -120,77 +117,81 @@ from data import load_nasdaq_itch
 messages = load_nasdaq_itch(date="20200130", msg_type="trade")
 ```
 
-Files are raw binary — parsing happens in the download script; parsed
-output lives under `equities/market/microstructure/nasdaq_itch/messages/`.
+下载文件为原始二进制格式；解析由下载脚本完成，结果写入
+`equities/market/microstructure/nasdaq_itch/messages/`。
 
-**Notebooks**: `03_market_microstructure/01_itch_parser.py` through
-`07_itch_stylized_facts.py`, plus `14_itch_bar_sampling.py`,
-`15_itch_lee_ready.py` and `16_itch_information_bars.py`.
+**Notebook**：`03_market_microstructure/01_itch_parser.py` 至
+`07_itch_stylized_facts.py`，以及 `14_itch_bar_sampling.py`、
+`15_itch_lee_ready.py` 和 `16_itch_information_bars.py`。
 
 ## IEX HIST
 
-IEX exchange historical data, updated T+1 with a rolling 12-month window.
-Two feed types available — TOPS (top of book) is small; DEEP (full depth)
-is required for limit-order-book reconstruction.
+IEX 交易所历史数据以 T+1 更新，并保留滚动 12 个月窗口。TOPS 只含最优买卖报价，
+文件较小；DEEP 包含完整深度，是重建限价订单簿所需的数据源。
 
-| Property | Value |
+| 属性 | 取值 |
 |----------|-------|
-| **Source** | IEX public (iextrading.com/trading/market-data) |
-| **Frequency** | Tick (TOPS: BBO + trades; DEEP: full depth updates) |
-| **Retention** | 12 months rolling |
-| **Disk** | TOPS ~150-500 MB/day; DEEP ~5-10 GB/day |
-| **Cost** | Free |
-| **License** | [IEX Historical Data Terms of Use](https://www.iexexchange.io/legal/hist-data-terms) — attribution required |
+| **来源** | IEX 公开数据（iextrading.com/trading/market-data） |
+| **频率** | 逐笔；TOPS 含 BBO 与成交，DEEP 含完整深度更新 |
+| **保留期** | 滚动 12 个月 |
+| **磁盘占用** | TOPS 每日约 150-500 MB；DEEP 每日约 5-10 GB |
+| **成本** | 免费 |
+| **许可** | [IEX Historical Data Terms of Use](https://www.iexexchange.io/legal/hist-data-terms)，使用时需要注明来源 |
 
 ```bash
 uv run python data/equities/market/microstructure/iex_download.py --list
-uv run python data/equities/market/microstructure/iex_download.py --smallest     # tiny TOPS sample
+uv run python data/equities/market/microstructure/iex_download.py --smallest     # 下载较小的 TOPS 样本
 uv run python data/equities/market/microstructure/iex_download.py --date 20241220 --deep
 ```
 
 ```python
 from data import load_iex_hist
 df = load_iex_hist(feed="tops", data_type="trades", symbols=["AAPL"])
-raw = load_iex_hist(feed="deep", get_raw_files=True)  # pcap paths for custom parsing
+raw = load_iex_hist(feed="deep", get_raw_files=True)  # 返回 pcap 路径，供自定义解析
 ```
 
-Raw pcap files must be parsed before use — the IEX LOB reconstruction
-notebook handles this and writes results back under the canonical
-`iex/{feed}/parsed/` location.
+原始 pcap 文件必须先解析才能使用。IEX 限价订单簿重建 notebook 会完成解析，并将结果
+写入标准的 `iex/{feed}/parsed/` 目录。
 
 **Notebooks**: `03_market_microstructure/10_iex_lob_reconstruction.py`.
 
-## Expected On-Disk Layout
+<a id="expected-on-disk-layout"></a>
+
+## 预期磁盘布局
 
 ```text
 equities/market/microstructure/
-├── trade_and_quotes/                   # AlgoSeek TAQ — what the loader scans.
-│   └── symbol={SYMBOL}/date={YYYYMMDD}.parquet    # the published slice is symbol=AAPL
+├── trade_and_quotes/                   # AlgoSeek TAQ，加载函数扫描的目录
+│   └── symbol={SYMBOL}/date={YYYYMMDD}.parquet    # 发布的切片为 symbol=AAPL
 ├── market_by_order/
 │   └── {SYMBOL}/xnas-itch-{YYYYMMDD}.mbo.dbn.parquet
 ├── nasdaq_itch/
-│   ├── raw/{date}.bin.gz               # binary downloads
-│   └── messages/{msg_type}/{date}.parquet    # parsed
+│   ├── raw/{date}.bin.gz               # 下载的二进制文件
+│   └── messages/{msg_type}/{date}.parquet    # 解析结果
 └── iex/
     ├── tops/{YYYYMMDD}.pcap.gz
-    ├── tops/parsed/                    # populated by 10_iex_lob_reconstruction.py
+    ├── tops/parsed/                    # 由 10_iex_lob_reconstruction.py 写入
     ├── deep/{YYYYMMDD}.pcap.gz
     └── deep/parsed/
 ```
 
-## Dataset Card
+<a id="dataset-card"></a>
 
-Run the executable dataset card for a side-by-side view:
+## 数据集卡片
+
+运行可执行数据集卡片，集中查看各数据源：
 
 ```bash
 uv run python data/equities/market/microstructure/dataset_card.py
 ```
 
-## Loader Surface
+<a id="loader-surface"></a>
 
-| Loader | Returns | DataNotFoundError prints |
+## 加载函数接口
+
+| 加载函数 | 返回值 | DataNotFoundError 打印的提示 |
 |--------|---------|--------------------------|
-| `load_nasdaq100_taq(symbols=...)` | DataFrame (tick events) | the download link and the `unzip` line |
-| `load_mbo_data(symbols=..., list_files=...)` | DataFrame or list[Path] | `mbo_download.py --estimate-only` |
+| `load_nasdaq100_taq(symbols=...)` | DataFrame（逐笔事件） | 下载链接与 `unzip` 命令行 |
+| `load_mbo_data(symbols=..., list_files=...)` | DataFrame 或 list[Path] | `mbo_download.py --estimate-only` |
 | `load_nasdaq_itch(date=..., msg_type=...)` | DataFrame | `nasdaq_itch_download.py --date ...` |
-| `load_iex_hist(feed=..., data_type=..., symbols=..., get_raw_files=...)` | DataFrame or list[Path] | `iex_download.py --smallest` or `--deep` |
+| `load_iex_hist(feed=..., data_type=..., symbols=..., get_raw_files=...)` | DataFrame 或 list[Path] | `iex_download.py --smallest` 或 `--deep` |

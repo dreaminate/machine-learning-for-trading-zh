@@ -1,18 +1,10 @@
-"""The quarantine list must name things that exist.
+"""隔离清单中的每个条目都必须指向实际存在的内容。
 
-`test-unit` runs `pytest tests/` minus `.github/ci/unit-test-quarantine.txt`. That is
-the whole point of the subtraction: a file nobody writes down is gated, so the gate
-follows the directory instead of drifting from it.
+`test-unit` 会运行 `pytest tests/`，并排除 `.github/ci/unit-test-quarantine.txt` 中列出的内容。执行排除的目的就在于此：未写入清单的文件仍受门控，因此门控会跟随测试目录，而不会与之脱节。
 
-The subtraction has one failure mode and it is silent in both directions. An entry
-naming a path that no longer exists excludes nothing, and pytest does not complain
-about an `--ignore` that matches nothing, so the file reads as quarantined while it is
-actually running - or, if it was renamed, reads as quarantined while its replacement
-runs ungated. An entry naming a test function that has been renamed does the same. In
-neither case does anything fail; the list just stops describing reality, which is
-exactly how the enumerated lists this replaced went stale.
+排除逻辑可能静默地以两种方式失效。若条目指向已不存在的路径，就不会排除任何内容；pytest 也不会因 `--ignore` 没有匹配项而报错，因此清单看起来列出了隔离文件，但实际上该文件仍在运行。若文件已改名，清单仍显示旧文件已隔离，而替代文件却绕过了门控。若测试函数已改名，也会出现同样情况。两种情况下都不会发生错误；清单只是停止描述实际状态，这正是此前枚举式清单过时的方式。
 
-So: every entry resolves, or this fails.
+因此，每个条目都必须能够解析，否则检查失败。
 """
 
 from __future__ import annotations
@@ -22,10 +14,8 @@ from pathlib import Path
 
 import pytest
 
-# Anchored to this file, not to the cwd. The workflow step reads the list from the
-# repo root and so did an earlier version of this module, which made
-# `pytest tests/test_quarantine_list.py` from anywhere else a collection error
-# instead of the failure the assertions below describe.
+# 路径相对于本文件，而非当前工作目录。工作流步骤从仓库根目录读取清单；本模块早期版本也曾如此处理，因此从其他目录运行
+# `pytest tests/test_quarantine_list.py` 会导致测试收集失败，而非触发下方断言所描述的错误。
 REPO_ROOT = Path(__file__).resolve().parent.parent
 QUARANTINE = REPO_ROOT / ".github/ci/unit-test-quarantine.txt"
 
@@ -35,7 +25,7 @@ def _raw_lines() -> list[str]:
 
 
 def _entries() -> list[str]:
-    """Parse the list the way the workflow step parses it, trailing comments included."""
+    """按照工作流步骤的方式解析清单，包括行尾注释。"""
     out = []
     for line in _raw_lines():
         entry = line.split("#", 1)[0].strip()
@@ -49,13 +39,9 @@ ENTRIES = _entries()
 
 
 def test_the_parser_sees_every_line_that_names_a_path() -> None:
-    """Guard the guard, without pinning how long the list is.
+    """检查门控本身，但不固定清单长度。
 
-    A count threshold would read a legitimate shortening as a parser failure: the
-    torch block is 25 of the current entries and is meant to go away, which would
-    have turned that cleanup red under a message blaming the parser. What actually
-    needs guarding is that the parser does not drop a line the file writes down, so
-    compare it against an independent count of the lines that name a `.py` path.
+    数量阈值会将合理的缩短误判为解析器故障：torch 区块占当前 25 个条目，且预期会移除；这样清理工作会被错误的解析器报错标红。真正需要保护的是解析器不能漏掉文件中写出的条目行，因此应将解析结果与独立统计的 `.py` 路径行数比较。
     """
     assert QUARANTINE.is_file(), f"{QUARANTINE} is missing; the workflow step reads it by path"
     assert ENTRIES, f"{QUARANTINE} parsed to nothing; every check below would pass vacuously"
@@ -87,9 +73,7 @@ def test_every_deselected_test_is_defined_where_it_says(entry: str) -> None:
     path = REPO_ROOT / path_part
     if not path.is_file():
         pytest.skip("covered by test_every_entry_names_a_file_that_exists")
-    # The name as written, without a parametrization suffix: --deselect on the bare
-    # function name drops every case of a parametrized test, which is how
-    # test_model_notebook is excluded.
+# 使用原始函数名称，不带参数化后缀：对裸函数名使用 --deselect 会移除参数化测试的所有案例；test_model_notebook 即采用此方式排除。
     wanted = test_name.split("[", 1)[0]
     defined = {
         node.name
@@ -104,11 +88,9 @@ def test_every_deselected_test_is_defined_where_it_says(entry: str) -> None:
 
 
 def test_no_entry_is_both_ignored_and_deselected() -> None:
-    """A file-level ignore swallows any nodeid under it, so both is a contradiction.
+    """文件级 ignore 会屏蔽其下的所有 nodeid，因此同时使用两者是矛盾的。
 
-    Reading the pair, the nodeid looks like the narrower rule that is in force. It is
-    not: the ignore wins and the rest of the file is excluded too, which is more than
-    the author wrote down.
+    阅读这两个设置时，nodeid 看起来像是正在生效的较窄规则。但实际并非如此：ignore 优先级更高，整个文件都会被排除，这超出了作者写下的范围。
     """
     ignored = {e for e in ENTRIES if "::" not in e}
     overlapping = sorted(e for e in NODEIDS if e.split("::", 1)[0] in ignored)
@@ -120,21 +102,17 @@ def test_no_entry_is_both_ignored_and_deselected() -> None:
 
 
 def _section(marker: str) -> list[str]:
-    """The entries under the heading containing *marker*.
+    """查找标题中包含 *marker* 的章节下的条目。
 
-    Sections in the quarantine file are separated by full-width `# ---` rules, so a
-    heading owns every entry until the next one.
+    隔离清单中的章节以全宽 `# ---` 分隔线区分，因此某标题会一直作用于其后的条目，直到下一个标题出现。
     """
-    # Only a comment run opened by a full-width `# ---` rule is a section heading;
-    # the shorter runs are per-entry annotations, which sit inside a section and must
-    # not close it. Everything after a heading belongs to it until the next heading.
+# 只有以全宽 `# ---` 分隔线开头的一组注释才是章节标题；较短的注释段是章节内部的条目说明，不得结束章节。标题之后的所有内容都属于该章节，直到下一个标题为止。
     block: list[str] = []
     heading: list[str] | None = None
     mine = False
     for line in RAW_LINES:
         if line.startswith("# ---"):
-            # The rule is drawn both above and below a heading. The second one must
-            # not wipe the text collected between them.
+# 分隔线会同时出现在标题上方和下方；第二条分隔线不能清除二者之间已收集的文本。
             if heading is None:
                 heading = []
             continue
@@ -154,13 +132,9 @@ def _section(marker: str) -> list[str]:
 
 
 def test_the_image_job_runs_exactly_what_is_quarantined_for_it() -> None:
-    """The two lists are one decision written in two files, so they have to agree.
+    """这两个清单是在两个文件中记录的同一决策，因此内容必须一致。
 
-    Excluding a file here moves it to `test-unit-image`. Nothing makes that true
-    except the job naming the same file, and a file dropped from one side is
-    invisible from the other: removed from the job it silently runs nowhere, and
-    removed from here it goes red in test-unit for want of torch. That is the same
-    exclude-more-than-you-meant failure this whole file exists to catch.
+    在此处排除某文件意味着将其交由 `test-unit-image` 运行。只有对应作业明确列出同一文件，才能确保这一点；若两侧清单不一致，就无法互相发现：作业清单移除该文件后，它会悄然无处运行；隔离清单移除该文件后，它又会因 test-unit 缺少 torch 而报错。这正是本文件要防范的“排除范围超出预期”问题。
     """
     _assert_section_matches_job(
         "modelling environment", "  test-unit-image:", "\n  test-chapters:", exclusive=True
@@ -168,14 +142,9 @@ def test_the_image_job_runs_exactly_what_is_quarantined_for_it() -> None:
 
 
 def test_the_data_job_runs_exactly_what_is_quarantined_for_it() -> None:
-    """The same decision, for the section that needs the test-data checkout.
+    """检查同一决策，适用于依赖测试数据检出的章节。
 
-    It needed the check more than the image section did. From 2026-08-24 to
-    2026-09-03 this section excluded three files from `test-unit` and named no job
-    that ran them, and `test-unit-data` - which has the dataset they want - did not
-    list them, so they ran nowhere. That is the enumeration defect this whole
-    subtraction replaced, reappearing one level down because the job on the other
-    side of the exclusion still enumerates by hand.
+    此检查对该章节比对镜像章节更重要。2026-08-24 至 2026-09-03 期间，该章节有三个文件从 `test-unit` 中排除，却没有任何作业声明会运行它们；而包含所需数据集的 `test-unit-data` 也未列出这些文件，因此它们根本没有运行。这正是整套排除逻辑要解决的清单缺陷，只是它又在下一层复发了，因为排除另一侧的作业仍然使用手写枚举。
     """
     _assert_section_matches_job(
         "Needs a dataset", "  test-unit-data:", "\n  test-unit-image:", exclusive=False
@@ -185,23 +154,13 @@ def test_the_data_job_runs_exactly_what_is_quarantined_for_it() -> None:
 def _assert_section_matches_job(
     marker: str, job_header: str, next_header: str, *, exclusive: bool
 ) -> None:
-    """Every test a quarantine section excludes is named by the job that takes it.
+    """隔离章节排除的每个测试，都必须由负责运行它的作业列出。
 
-    Nothing makes "excluded here, run there" true except the two lists agreeing, and a
-    file dropped from the job is invisible from here: it silently runs nowhere. That is
-    the same exclude-more-than-you-meant failure this file exists to catch.
+    只有两个清单一致，才能确保“此处排除、彼处运行”；若作业清单中漏掉某文件，隔离清单无法发现，它会悄然无处运行。这正是本文件要捕获的“排除范围超出预期”问题。
 
-    ``exclusive`` is the other direction, and the two sections differ on it. A
-    modelling-environment file cannot be collected in `test-unit` at all - it raises on
-    the import - so a file the image job runs and this list does not exclude is a red
-    `test-unit`, and the equality holds both ways. A data-dependent file collects fine
-    and *skips*, so `test-unit-data` legitimately runs files that stay in the sweep; the
-    two the job has always run are exactly that. Requiring equality there would demand
-    they be quarantined, which would give up the collection they still provide.
+    ``exclusive`` 是另一种情况，两个章节的处理方式不同。若未隔离建模环境相关文件，`test-unit` 会在导入时直接报错，因此镜像作业所运行而清单未排除的文件，会导致 `test-unit` 失败；这两侧必须双向一致。依赖数据的文件则能正常收集并*跳过*，所以 `test-unit-data` 可以合理地运行仍在扫描列表中的文件，其中作业一直运行的两个文件正是如此。若要求两侧完全相同，就必须将它们隔离，从而失去当前仍能执行的收集阶段。
 
-    A `--deselect` in the job is deliberately not counted. The quarantine file says what
-    `test-unit` does not run; a test deselected inside a file the other job *does* run
-    is that job's own business and is justified in the workflow beside it.
+    作业中的 `--deselect` 有意不计入。隔离文件说明 `test-unit` 不运行哪些测试；若其他作业运行某文件时再对其中个别测试使用 deselect，则由该作业自行决定，并在对应工作流中说明理由。
     """
     quarantined = set(_section(marker))
     assert quarantined, f"the {marker!r} section of the quarantine file is empty"

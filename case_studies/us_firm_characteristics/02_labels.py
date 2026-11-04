@@ -14,41 +14,30 @@
 # ---
 
 # %% [markdown]
-# # US Firm Characteristics: Label Engineering
+# <a id="us-firm-characteristics-label-engineering"></a>
 #
-# Every model in this case study is trained to predict the label defined here, so an error
-# in it is silent where it is made and reaches every metric and every backtest after it.
-# This notebook fixes what the label is and when it is known, checks against the data that
-# the panel is paired the way the provider documents, measures how much independent
-# information the rows carry, measures what the simplest signal the study already names
-# earns against the label, and writes the label files the rest of the pipeline is built on.
+# # 美国公司特征：标签工程
 #
-# ## Learning objectives
+# 本案例中的每个模型都使用此处定义的标签进行训练，因此标签一旦出错，错误不会在产生处显现，却会传递到后续的每项指标和每次回测。本笔记本明确标签的定义及其可知时间，依据数据检查面板配对方式是否符合数据提供方的说明，衡量各行包含多少独立信息，并评估本研究已指定的最简单信号相对于该标签的表现，最后写出后续流程所依赖的标签文件。
 #
-# - Work out from the data which month's return a pre-built research panel has already
-#   paired with each row, instead of taking the provider's description on trust
-# - Check that a label is missing on exactly the rows whose outcome was never observed - a
-#   count of how many rows carry a label cannot tell you that
-# - Decide whether a rule that sorts firms into classes needs re-estimating inside each
-#   training period, or whether the way it is built already keeps later data out of it
-# - Measure how much of one row's outcome the next row's label repeats, and turn a row
-#   count into the number of independent observations it is worth
-# - Measure what a signal the study already names earns against the label, so that a
-#   feature built afterwards is compared against a number fixed before it existed
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 7, Section 7.2. Reads the Chen-Pelger-Zhu panel through
-# `load_firm_characteristics()`, whose breadth and cost feasibility
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) establishes, and
-# `config/setup.yaml`, which declares the label set, the buffer and the holdout boundary.
-# Writes `labels/prices.parquet`, which the backtest reads to price positions; one parquet
-# per declared label; a small JSON record beside each of those files describing what is in
-# it; and `config/cv_config.json`, the committed record of the fold boundaries these labels
-# imply.
+# - 从数据中判断预先构建的研究面板已将哪一个月的收益配给每一行，而不是直接相信数据提供方的说明。
+# - 检查标签是否只在结果从未观测到的那些行中缺失；仅统计带有标签的行数无法回答这一问题。
+# - 判断将公司划分为类别的规则是否需要在每个训练期内重新估计，还是其构造方式本身已将后续数据排除在外。
+# - 衡量下一行标签重复了多少上一行的结果，并将行数换算为相应的独立观测数量。
+# - 衡量本研究已指定的信号相对于标签取得的表现，使后续构造的特征能够与一个在其出现前就已确定的数值比较。
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 书中对应内容、前置条件和产物
+#
+# 第 7 章第 7.2 节。通过 `load_firm_characteristics()` 读取 Chen-Pelger-Zhu 面板；该面板的宽度和成本可行性由 [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 确立；同时读取声明标签集合、缓冲期和留出边界的 `config/setup.yaml`。写入 `labels/prices.parquet`（回测会读取它为头寸定价）、每个已声明标签各自的 parquet 文件、描述各文件内容的小型 JSON 记录，以及 `config/cv_config.json`（记录这些标签所对应折边界的正式文件）。
 
 # %%
-"""US Firm Characteristics: Label Engineering."""
+"""美国公司特征：标签工程。"""
 
 import json
 from datetime import date
@@ -77,30 +66,20 @@ CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 LABELS_DIR = CASE_DIR / "labels"
 
 # %% [markdown]
-# The two parameters bound the study window and are both read below. The release starts two
-# decades earlier than the window used here; the folds `setup.yaml` declares need a decade
-# of training before the first validation year, and this window leaves room for that
-# without reaching back into a period whose cross-section is half its later size.
+# 下面读取的两个参数限定了研究窗口。数据发布的起点比此处使用的窗口早二十年；`setup.yaml` 声明的各折需要在首个验证年份之前先有十年训练数据，而此窗口为此留出了空间，同时避免回溯到横截面规模只有后期一半的时期。
 
 # %% tags=["parameters"]
 START_DATE = "1990-01-01"
 END_DATE = "2016-12-31"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Everything that defines a label is declared in `config/setup.yaml` and bound here. A
-# horizon or a boundary typed into a cell is a second copy of a value the rest of the
-# pipeline reads from the file, and the two drift apart the first time either is edited.
+# ## 配置
 #
-# Three durations are declared, and conflating any two of them is the mistake this panel
-# invites. `labels.buffer` is the gap left between a training window and the validation window
-# that follows it. `labels.horizons` is how far past its own timestamp a label's outcome
-# resolves, which is what the splitter seals the last validation fold on. The span the label
-# measures over is a third thing again, and it is what a Newey-West lag and an effective sample
-# size are counted in. Here the buffer is one month, the outcome horizon is zero because the
-# release dates each row by the month its return was earned in, and the span is the one month
-# the buffer was sized to. Section D measures the alignment the middle one rests on.
+# 标签的所有定义都在 `config/setup.yaml` 中声明，并在此处绑定。若在单元格中另行填写预测期或边界，就会复制一份流程其他部分从该文件读取的值；二者只要有一处被编辑，副本就会发生偏离。
+#
+# 此面板容易让人混淆三个已声明的时长。`labels.buffer` 是训练窗口与其后验证窗口之间留下的间隔。`labels.horizons` 表示标签结果在其自身时间戳之后经过多久才确定，拆分器据此封住最后一个验证折的截止边界。标签所衡量的区间长度又是第三种时长，也是 Newey-West 滞后和有效样本量的计量单位。这里缓冲期为一个月；数据发布按收益实际发生的月份为每行标记日期，因此结果预测期为零；标签区间则为一个月，也就是该缓冲期所针对的长度。第 D 节会检验第二项所依赖的时间对齐。
 
 # %%
 SETUP = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -122,51 +101,28 @@ print(
 )
 
 # %% [markdown]
-# ## A. The learning task
+# <a id="a-the-learning-task"></a>
 #
-# The hypothesis is cross-sectional. Firms differ along accounting ratios, price-based
-# measures and turnover proxies, and the claim is that a firm ranked high on those measures
-# out-earns a firm ranked low over the following month - ranked against the other firms
-# trading that month, not judged in isolation. The label is therefore a firm's monthly total
-# return, and the strategy that consumes it is long-short across the cross-section.
+# ## A. 学习任务
 #
-# The decision cadence comes from `setup.yaml`: the book is set at the month-end close and
-# executed at the next open, so one month is both the interval a position is held for and
-# the interval an outcome is measured over. Accounting variables are refreshed once a year
-# at the end of June and price-based ones every month-end, which is what makes a monthly
-# rebalance the fastest cadence the release supports.
+# 这是一个横截面假设：公司在会计比率、价格指标和换手率代理变量上存在差异；主张是，在随后一个月内，这些指标排名靠前的公司收益高于排名靠后的公司。排名是相对于当月交易的其他公司而言，并非孤立评估。因此，标签是一家公司的月度总收益，使用它的策略是在横截面上构建多空组合。
 #
-# Two variants transform the same monthly outcome rather than defining a second one. The
-# winsorized return exists because a monthly cross-section of individual stocks carries
-# returns of several hundred percent, and a squared-error loss fitted against those spends
-# its capacity on them. The classification label turns the same return into a rank question
-# - is this firm in the better half of this month - which is closer to what a long-short
-# book acts on than the return's magnitude is.
+# 决策频率来自 `setup.yaml`：组合在月末收盘时设定，并在下一个开盘时执行，因此一个月既是头寸的持有区间，也是结果的衡量区间。会计变量每年 6 月末更新一次，基于价格的变量则在每个月末更新，这使月度调仓成为该数据发布所支持的最快频率。
+#
+# 两种变体是对同一月度结果作变换，并未另行定义结果。之所以设置缩尾收益，是因为个股月度横截面中会出现数百个百分点的收益；若使用这些收益拟合平方误差损失，模型容量就会耗费在这些极端值上。分类标签则将同一收益转化为排名问题：
+# - 这家公司是否处于本月表现较好的一半？
+# 与收益幅度相比，这一排名更接近多空组合的实际决策依据。
 
 # %% [markdown]
-# ## B. Preparation before the label
+# <a id="b-preparation-before-the-label"></a>
 #
-# **The panel is already aligned, and the mistake this dataset invites is aligning it
-# again.** Chen, Pelger and Zhu publish each row as a pair: the characteristics a firm
-# carried at the end of one month, and the return that firm went on to earn over the
-# following month. The row is dated by the month the return was earned in, so the
-# information a model reads is a month older than the outcome it predicts, and shifting
-# `ret` forward once more would pair a firm's characteristics with a return earned two
-# months later. Section D reads that alignment out of the data rather than accepting it
-# here.
+# ## B. 标签生成前的准备
 #
-# Nothing else is transformed. The characteristics arrive cross-sectionally rank-transformed
-# by the provider, and the return is the raw monthly total return. Which firms are in the
-# universe is decided by the provider's completeness rule - a firm-month is kept only where
-# every characteristic is available - so that screen runs before this notebook, and neither
-# this notebook nor stage 03 drops a further row.
+# **面板已经对齐，而此数据集容易引发的错误是再次对齐。** Chen、Pelger 和 Zhu 将每行发布为一对数据：公司在一个月末具有的特征，以及该公司随后一个月取得的收益。每行按收益实际发生的月份标记日期，因此模型读取的信息比所预测的结果早一个月；若再将 `ret` 向前移一格，就会把公司的特征与两个月后取得的收益配在一起。第 D 节会从数据中读出这种对齐关系，而不是在此处直接假定。
 #
-# Where a label is built by shifting a price series rather than read from a column, the order
-# of those two steps matters and getting it wrong is silent. A shift counts rows, so dropping
-# ineligible rows first makes the shift step over whatever was removed: a one-month label then
-# spans however long the gap was, and still looks like a full column. Applying the screen after
-# the label, or expressing the horizon as a length of time so that a gap produces a null,
-# avoids it.
+# 不再对其他数据作变换。数据提供方已经对特征作横截面排名变换，收益则是原始月度总收益。股票池由数据提供方的完整性规则决定：只有每项特征均可用的公司月份才会保留。该筛选在运行本笔记本之前完成，因此本笔记本和阶段 03 都不会再删除其他行。
+#
+# 如果标签是通过移动价格序列生成，而不是直接读取某一列，那么这两个步骤的顺序很重要；顺序错误时不易察觉。移动操作按行计数，因此若先删除不合格行，移动时就会跨过被删的那些行：标称一个月的标签实际上会跨越整个缺口，但看起来仍像完整的一列。先生成标签再应用筛选，或将预测期表示为时间长度使缺口对应空值，都可以避免这一问题。
 
 # %%
 window = pl.col("timestamp").is_between(
@@ -175,8 +131,7 @@ window = pl.col("timestamp").is_between(
 firm_chars = load_firm_characteristics(split="all").filter(window).sort(["symbol", "timestamp"])
 CHARACTERISTICS = [c for c in firm_chars.columns if c not in {*KEYS, "ret", "split"}]
 
-# Recorded as the `inputs` of every artifact written below: a re-run against a refreshed
-# release is otherwise indistinguishable from this one.
+# 下文写入的每个产物都会将此值记录在 `inputs` 中，否则无法区分针对刷新后数据发布重新运行的结果和本次结果。
 MARKET_DATA_DIGEST = value_digest(firm_chars, [*KEYS, "ret"])
 
 print(f"{firm_chars['symbol'].n_unique():,} firms, {firm_chars.height:,} firm-months")
@@ -187,43 +142,23 @@ print(
 print(f"market_data digest: {MARKET_DATA_DIGEST}")
 
 # %% [markdown]
-# ## C. Label construction
+# <a id="c-label-construction"></a>
 #
-# One execution convention, written once and inherited by all three labels:
+# ## C. 标签构造
+#
+# 三种标签共用一种交易执行口径，在此定义一次：
 #
 # $$r_{i,t} = \frac{P_{i,t}}{P_{i,t-1}} - 1$$
 #
-# where $P_{i,t}$ is firm $i$'s adjusted month-end close in month $t$, and the row carrying
-# $r_{i,t}$ also carries the characteristics observed at the close of month $t-1$. That is
-# Chapter 7.2's close-to-close convention, with the decision taken at the earlier of the two
-# closes. The strategy that consumes the label fills at the next open instead, as
-# `setup.yaml` declares, so the label omits whatever the price moves overnight between the
-# decision close and that open. Nothing in this release can measure that gap - it publishes
-# no opening price - so it is inherited as a known difference between the label and the
-# traded return rather than corrected here.
+# 其中 $P_{i,t}$ 是公司 $i$ 在月份 $t$ 的月末调整收盘价，带有 $r_{i,t}$ 的那一行也带有在 $t-1$ 月末观测到的特征。这就是第 7.2 节的收盘到收盘口径，决策在两个收盘价中较早的那个时点作出。使用该标签的策略则按 `setup.yaml` 的声明，在下一个开盘时成交，因此标签没有计入决策收盘至该开盘之间隔夜发生的价格变动。此数据发布无法衡量这段差异——它没有提供开盘价——所以这里将其作为标签收益与实际交易收益之间已知的差异保留，而不作修正。
 #
-# The provider computes $r_{i,t}$, so the labelling library has nothing to shift and is not
-# called: `fixed_time_horizon_labels` divides a price column by its own lag, and this release
-# publishes no price column. The two variants are cross-sectional transforms of the primary
-# label, each computed inside one month.
+# 收益 $r_{i,t}$ 由数据提供方计算，因此标签库没有可供移动的内容，本笔记本也不会调用该库：`fixed_time_horizon_labels` 会用价格列除以其滞后值，而本次数据发布没有价格列。两个变体都是对主标签作横截面变换，且均在单个月内计算。
 #
-# **Both thresholds are read off the cross-section of the month they apply to**, which is
-# what makes them point in time. Chapter 7.2 draws the line here: a percentile taken across
-# the firms trading in one month uses only information that month's close already carries,
-# while a percentile taken along the time axis reads later months and has to be fitted inside
-# the training fold. A median split also holds its class proportions near one half by
-# construction, which Section E measures rather than assumes.
+# **两个阈值都从各自适用月份的横截面中读取**，因此符合时点要求。第 7.2 节在此作了区分：根据单个月份内交易公司的横截面计算百分位数，只使用该月收盘时已有的信息；沿时间轴计算百分位数则会读取后续月份，必须在训练折内拟合。按中位数划分也会在构造上使类别占比接近一半；第 E 节会对其进行测量，而不是作此假定。
 #
-# A label resolves on the month-end that dates the row carrying it, because the return the
-# row reports was earned over the month ending there. The date a label resolves on is what
-# decides whether it may be looked at: a row whose outcome lands on or after
-# `evaluation.holdout_start` falls inside the period held back for the final test, so it is
-# written to the label files but excluded from every measurement below. The files themselves
-# keep every row, because the later stages need the held-back months to score on.
+# 标签在标记该行的月末时点确定，因为该行报告的是截至该月末取得的收益。标签的确定日期决定了何时可以查看它：结果落在 `evaluation.holdout_start` 当天或之后的行属于最终测试留出期，因此会写入标签文件，但不参与下方的任何测量。文件会保留所有行，因为后续阶段需要用留出月份进行评分。
 #
-# The `month` column numbers the panel's own month-end grid. Sections D and F count on it
-# rather than on position among the rows, so that two rows either side of a month a firm
-# skipped are not read as consecutive observations.
+# `month` 列为面板自己的月末网格编号。第 D 节和第 F 节依据此编号计数，而不是依据行间位置，因此不会把公司缺席某个月前后的两行误认为相邻观测。
 
 # %%
 month_ends = firm_chars.select("timestamp").unique().sort("timestamp").with_row_index("month")
@@ -253,22 +188,16 @@ print(
 )
 
 # %% [markdown]
-# ## D. Window validity
+# <a id="d-window-validity"></a>
 #
-# A column of the right length always arrives; the question is whether what it holds is the
-# quantity the label claims. Here the provider computed the return, so this notebook shifts
-# nothing and there is no window of its own to validate. The label is `ret` under another
-# name, the winsorized label is `ret` clipped to its month's percentiles, and the class label
-# is defined only where `ret` is. Asserting any of those three would restate the expression
-# that built the column, which cannot fail, so none is asserted.
+# ## D. 窗口有效性
 #
-# What can go wrong is the two monthly joins, and a duplicated month-end in either would
-# multiply the panel's rows without raising. That is asserted. Whether the provider's pairing
-# of characteristics and return is the one Section B describes is a property of the release,
-# not of this code, and the next cell reads it out of the data.
+# 总能得到长度正确的一列；问题在于其中的值是否真是标签所声称的量。这里收益由数据提供方计算，因此本笔记本不移动任何数据，也没有需要自行验证的窗口。主标签只是换了名称的 `ret`，缩尾标签是按各自月份百分位数裁剪后的 `ret`，分类标签也只在 `ret` 有值时定义。断言其中任何一项都只是在重述构造该列的表达式，而该表达式本身不会失败，因此三者均不作此类断言。
+#
+# 可能出错的是两次按月连接：任一连接中的月末重复，都会在不报错的情况下扩增面板行数，因此这里对此作断言。数据提供方对特征和收益的配对是否符合第 B 节的描述，是数据发布本身的属性，而非这段代码的属性；下一个单元格会从数据中读出配对情况。
 
 # %%
-# One row per firm-month, so neither monthly join fanned the panel out.
+# 每家公司每月只有一行，因此两次按月连接都没有扩增面板。
 assert labels_df.select(pl.struct(KEYS).n_unique()).item() == labels_df.height
 
 clipped = labels_df.filter(pl.col(PRIMARY_LABEL) != pl.col(WINSORIZED_LABEL)).height
@@ -279,13 +208,7 @@ print(
 )
 
 # %% [markdown]
-# Section B's claim about the alignment is what every number downstream rests on, and it can
-# be read out of the release itself. `ST_REV` is the short-term-reversal characteristic: a
-# firm's own most recent monthly return, ranked across firms, as of the date the
-# characteristics were observed. The rank correlation between `ST_REV` and the label is
-# therefore a test of which row's return the characteristics were recorded after, and only
-# one lag can carry it. Pairs are restricted to rows one month-end apart, so a firm that
-# skips a month contributes none.
+# 下游所有数值都建立在第 B 节关于数据对齐的主张之上，而这一关系可以从数据发布本身读出。`ST_REV` 是短期反转特征：截至特征观测日，公司最近一个月收益在公司间的排名。因此，`ST_REV` 与标签之间的秩相关可以检验这些特征是在收益实现之后的哪一行记录的，而且只有一种滞后期能够承载这种相关。配对仅限于相隔一个月末的行，因此缺席一个月的公司不会贡献配对。
 
 # %%
 step = pl.col("month").diff().over("symbol")
@@ -305,13 +228,9 @@ for described, column in (
     print(f"ST_REV against {described:>21} return: rank correlation {value:+.3f}")
 
 # %% [markdown]
-# Position zero below is each firm's last month in the panel. Every label has to be present
-# there, because the outcome that month reports was earned before the row was written. The
-# grey line is the same panel under one forward shift, and it is the failure this figure
-# exists to make visible: a scalar count of valid rows reports both shapes as complete.
+# 下图中的位置零是每家公司在面板中的最后一个月。那里必须存在所有标签，因为该月报告的结果是在写入该行之前取得的。灰线表示同一面板向前移动一期后的结果；该图正是为了显示这种错误：只统计有效行数的标量会把两种形状都报告为完整。
 #
-# The horizontal axis counts month-ends on the panel's own grid, not rows, so a firm that
-# is absent for a month reads as two month-ends apart and not as one.
+# 横轴依据面板自身网格统计月末数，而不是统计行数，因此缺席一个月的公司会被视为相隔两个而非一个月末。
 
 # %%
 profile = (
@@ -347,18 +266,13 @@ ax.legend(loc="lower right", frameon=False, ncol=2)
 show_with_alt(fig, "Non-null label rate by month-ends back from each firm's last observation.")
 
 # %% [markdown]
-# ## E. Distribution and base rate
+# <a id="e-distribution-and-base-rate"></a>
 #
-# What scale is the label, and does it mean the same thing across regimes?
+# ## E. 分布和基准比例
 #
-# Both continuous labels go on one axis with identical bins and a logarithmic count axis.
-# The claim the figure has to support is about shape rather than width - two standard
-# deviations would carry the width - and the shape here is that the two series are
-# indistinguishable through the body and separate only in the tails, where the winsorized
-# label stops at the widest boundary any month produced and the raw one runs on. The axis
-# has to reach past that widest boundary or the figure is cut off exactly where the two
-# labels part; it still stops well short of the raw label's largest return, and the rows
-# past it are counted underneath rather than drawn.
+# 标签的量级是多少？在不同市场阶段，它是否具有相同含义？
+#
+# 两个连续标签绘制在同一坐标轴上，使用相同分箱和对数计数轴。图要支持的主张涉及分布形状，而非宽度——标准差才反映宽度。这里，两条序列在主体部分无法区分，只在尾部出现分离：缩尾标签止于所有月份中最宽的边界，原始标签则继续延伸。坐标轴必须超出该最宽边界，否则图形恰好会在两个标签分离处被截断；不过，它仍远小于原始标签的最大收益，超出坐标轴范围的行会在下方计数，而不在图中绘出。
 
 # %%
 bins = np.linspace(-1.0, 2.0, 91)
@@ -391,14 +305,7 @@ for name in (PRIMARY_LABEL, WINSORIZED_LABEL):
     )
 
 # %% [markdown]
-# Chapter 7.2 asks for the scale and the base rate to be tracked through time. For the
-# continuous labels the quantity that has to hold up is the spread the model ranks within:
-# where it narrows, the same rank correlation buys less return. That spread is taken across
-# firms on each month-end first and only then averaged over the year, because pooling every
-# firm-month in a year into one standard deviation adds the market's own move from month to
-# month to the spread across firms, and a ranking model is scored on the second alone. For
-# the classification label the quantity is the share of firms in the upper class, and the
-# lower panel is what shows whether the median split delivered the balance it promises.
+# 第 7.2 节要求跟踪标签量级和基准比例随时间的变化。对于连续标签，需要保持的是模型用于排序的横截面收益差异：差异缩小时，同样的秩相关所对应的收益会更少。先在每个月末计算公司间的收益差异，再按年取平均；若将一年内所有公司月份合并计算一个标准差，就会把市场自身逐月变动与公司间的收益差异混在一起，而排序模型只按后者评分。对于分类标签，所需指标是处于上层类别的公司占比，下方面板展示中位数划分是否达到了预期的类别平衡。
 
 # %%
 monthly = dev.group_by("timestamp").agg(
@@ -421,9 +328,8 @@ for ax, (column, color, reference, ylabel) in zip(axes, panels, strict=True):
     ax.axhline(reference, color=COLORS["neutral"], ls="--", lw=1.1)
     ax.set_ylabel(ylabel)
     ax.yaxis.set_major_formatter(PercentFormatter(1.0))
-# Bound the lower panel symmetrically about the even split, by the series it actually draws.
-# Centring keeps the distance from balance readable as a distance; taking the bound from the
-# monthly range instead would leave most of the panel blank and flatten the annual series.
+# 下方面板的纵轴范围依据实际绘制的序列设定，并以均分点为中心对称展开。
+# 居中处理使偏离均衡的距离易于辨读；若改用月度取值范围设定边界，面板大部分区域会空白，年度序列也会被压扁。
 reach = (annual["upper_share"] - 0.5).abs().max() * 1.3
 axes[1].set(ylim=(0.5 - reach, 0.5 + reach), xlabel="Year")
 add_message_title(
@@ -445,29 +351,16 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# On the development window the raw label has a standard deviation of 0.17430 and a kurtosis
-# of 335.36, against 0.14850 and 6.47 for the winsorized variant: clipping at each month's
-# own percentiles touches a fiftieth of the rows and removes almost all of the fourth moment.
-# Cross-firm dispersion is not stable, peaking at 22.4% in 2000 against 11.8% in 2013 and a
-# median year of 15.3%, while the classification base rate is, running from 0.438 to 0.500 a
-# month around a mean of 0.498. The shortfall below an even split is returns tied at the
-# month's median, which reach 0.084 of the firms in a month.
+# 在开发窗口中，原始标签的标准差为 0.17430，峰度为 335.36；缩尾变体分别为 0.14850 和 6.47。按每月自身的百分位数裁剪会影响五十分之一的行，并消除几乎全部四阶矩。公司间收益差异并不稳定：2000 年达到峰值 22.4%，2013 年为 11.8%，年度中位数为 15.3%。分类标签的基准比例每月在 0.438 至 0.500 之间，均值为 0.498。低于均分的部分来自收益恰好等于当月中位数的公司；这类公司每月最多占 0.084。
 
 # %% [markdown]
-# ## F. Overlap and effective sample size
+# <a id="f-overlap-and-effective-sample-size"></a>
 #
-# Where a label is sampled more often than the period it measures over, consecutive rows
-# report overlapping stretches of the same price path, and the row count then claims more
-# evidence than the data holds. Here a firm is observed once a month and each label measures
-# one month, so consecutive labels are built from returns that share nothing. Two
-# measurements say so in different units: the autocorrelation profile, and the row count
-# after each row is discounted by how much of its window another row also covers - the
-# average-uniqueness weighting of Chapter 7.2.
+# ## F. 重叠与有效样本量
 #
-# Both read `month`, each row's position on the panel's own month-end grid, rather than its
-# position among the rows that reach this point. A firm absent for a month would otherwise
-# have the rows either side of the gap treated as consecutive, pairing windows that in fact
-# share nothing.
+# 如果标签的采样频率高于其衡量区间的频率，相邻行就会报告同一价格路径中彼此重叠的区段，行数所表示的证据量也就超过数据实际承载的证据。这里每家公司每月观测一次，每个标签也衡量一个月，因此相邻标签对应的收益没有任何重叠。两个指标从不同角度反映这一点：自相关曲线，以及按其他行覆盖本行窗口的比例折减后得到的行数，也就是第 7.2 节的平均唯一性加权。
+#
+# 两者都读取 `month`，即每行在面板自身月末网格中的位置，而不是该行在当前数据行中的位置。否则，公司缺席某个月时，缺口两侧的行会被当作相邻行，其窗口事实上却没有任何重叠。
 
 # %%
 MAX_LAG = 12
@@ -489,8 +382,7 @@ add_message_title(
 ax.legend(loc="lower right", frameon=False)
 show_with_alt(fig, "Panel autocorrelation of all three labels against lag in month-ends.")
 
-# A horizon-h label consumes the h returns realised over its window and its neighbour one
-# period later shares h-1 of them, so at a one-period horizon nothing is shared at all.
+# 预测期为 h 的标签使用其窗口内实现的 h 个收益；下一个时期的相邻标签会与它共享其中 h−1 个收益。因此，预测期为一个时期时，两者完全没有重叠。
 n_rows, n_eff = effective_sample_size(dev, horizon=LABEL_SPAN_MONTHS, bar_col="month")
 assert n_eff == n_rows, "a one-month label overlaps nothing, so every row must weigh one"
 print(
@@ -500,35 +392,18 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# The development window's 780,882 firm-months carry 780,882 effective observations: a
-# one-month label sampled monthly shares no return interval with its neighbour, so average
-# uniqueness is one and the ratio is 1.0000. What autocorrelation remains is the return
-# process rather than the label construction - -0.0227 at one month and -0.0045 at twelve -
-# and it is the short-term reversal `ST_REV` already carries as a characteristic. The purge
-# gap a fold needs is set by the forward window, which is one month here.
+# 开发窗口的 780,882 个公司月份对应 780,882 个有效观测：按月采样的一个月标签与相邻标签不共享任何收益区间，因此平均唯一性为 1，比例为 1.0000。剩余的自相关来自收益过程，而非标签构造：一个月时为 −0.0227，十二个月时为 −0.0045；短期反转 `ST_REV` 已将这种信息作为特征携带。折所需的清除间隔由前瞻窗口决定，这里为一个月。
 
 # %% [markdown]
-# ## G. Baseline floor
+# <a id="g-baseline-floor"></a>
 #
-# One signal, measured against the primary label over the development months only and with
-# no feature engineering: the raw momentum characteristic `setup.yaml` names as the treatment
-# whose effect `09_causal_dml.py` estimates, taken exactly as the provider ranked it. This is
-# the number a feature built in the next notebook has to beat, and it is only worth beating
-# if it was fixed before any feature existed.
+# ## G. 基准下限
 #
-# The information coefficient is the rank correlation between the signal and the outcome
-# across the firms trading in one month, computed for each month-end and then averaged. That
-# is the quantity a ranking model is scored on; pooling every firm-month into one correlation
-# instead answers a different question, mixing how firms rank against each other with how the
-# market moved from month to month. The library call returns the series ordered by time,
-# which the standard error below depends on.
+# 这里只使用一个信号，不作特征工程；仅在开发月份内对照主标签衡量。它是 `setup.yaml` 指定、由 `09_causal_dml.py` 估计其效应的原始动量特征，并完全按数据提供方的排名使用。下一笔记本构造的特征必须超过这一数值；只有在特征出现之前固定的数值才具有可比意义。
 #
-# A month with too thin a cross-section produces a rank correlation too noisy to average in,
-# so months below a minimum count are left out. That minimum is set at half the median
-# month's firm count rather than at a fixed number, so the same rule transfers to a universe
-# of a different size. The standard error is Newey-West adjusted, which allows for one
-# month's information coefficient being related to the next month's; the count the statistic
-# reports is the number of month-ends that actually entered it.
+# 信息系数是同一个月内各交易公司之间信号与结果的秩相关，先按月末逐月计算，再取平均。这是评价排序模型所用的量；若将所有公司月份合并为一个相关系数，回答的就是另一个问题，它会把公司彼此之间的排名与市场逐月变动混在一起。库函数按时间顺序返回该序列，下方的标准误计算依赖这一顺序。
+#
+# 横截面过窄的月份会产生噪声过大的秩相关，不适合纳入平均，因此低于最低公司数的月份会被排除。最低公司数设为月度公司数中位数的一半，而不是固定数值，因此同一规则也适用于规模不同的股票池。标准误采用 Newey-West 调整，以允许某月信息系数与下月相关；统计结果报告的计数，是实际纳入计算的月末数。
 
 # %%
 baseline = dev.drop_nulls([BASELINE_SIGNAL, PRIMARY_LABEL])
@@ -542,11 +417,10 @@ ic = cross_sectional_ic_series(
     date_col="timestamp",
     entity_col="symbol",
     min_obs=min_obs,
-).sort("timestamp")  # HAC autocovariances are meaningless over a permutation of time
+).sort("timestamp")  # 时间顺序被打乱后，HAC 自协方差就失去意义
 stats = compute_ic_hac_stats(ic, ic_col="ic", label_horizon=LABEL_SPAN_MONTHS)
 
-# `ic` carries one row per month-end whatever its cross-section, with the correlation left
-# null below `min_obs`; the statistic drops those, so its own count is what is reported.
+# `ic` 每个月末都保留一行，不论横截面大小；低于 `min_obs` 时相关系数为空值。统计量会剔除这些行，因此报告的是其自身实际使用的计数。
 print(
     f"Baseline: {BASELINE_SIGNAL} against {PRIMARY_LABEL}, minimum cross-section {min_obs} firms\n"
     f"  month-ends entering the statistic {stats['n_periods']:,} "
@@ -557,29 +431,16 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# Raw momentum earns a mean information coefficient of +0.04398 against the monthly label
-# over all 312 development month-ends, on a cross-section of at least 1293 firms. Under the
-# naive standard error that is a t-statistic of +6.89; the Newey-West rule picks 5 lags here,
-# above the none a one-month horizon requires on its own, and the HAC statistic is +6.14 with
-# a standard error of 0.00716. So a feature is not compared against zero: it has to improve
-# on a mean information coefficient of 0.04398 that the data already separates from zero,
-# fixed here before any feature exists.
+# 在全部 312 个开发期月末上，原始动量相对于月度标签的平均信息系数为 +0.04398；横截面至少包含 1,293 家公司。按朴素标准误计算，t 统计量为 +6.89；此处 Newey-West 规则选取 5 个滞后期，多于一个月预测期本身所需的零个滞后期。HAC 统计量为 +6.14，标准误为 0.00716。因此，特征不是与零比较，而是要优于数据已经显著区别于零的 0.04398 平均信息系数；这一基准在任何特征出现前就在此固定。
 
 # %% [markdown]
-# ## H. Artifacts and the audit record
+# <a id="h-artifacts-and-the-audit-record"></a>
 #
-# Every file written here gets a small JSON record saved next to it. Its job is to let a
-# later reader tell one version of a file apart from another without opening either, and to
-# say where the contents came from. It holds a digest - a short string computed from the
-# values in the file, which changes if any of them change - together with the row count, the
-# columns that identify a row, the notebook that wrote the file, and the digest of each file
-# or dataset it was built from. That last field is what ties a label back to the release of
-# the data it was computed from: without it, a re-run against a refreshed download looks
-# exactly like a re-run against the same one.
+# ## H. 产物与审计记录
 #
-# The characteristic panel goes out first, because the backtest prices this case study's
-# positions from it and all three labels derive from its `ret` column; the two variants
-# additionally carry the primary label's digest, which is what they transform.
+# 此处写入的每个文件旁边都会保存一份简短的 JSON 记录。后续读者无需打开文件，就能区分文件的不同版本，并查看其内容来源。记录包含摘要——根据文件值计算的短字符串，任一值改变都会使其变化——以及行数、标识行的列、写入文件的笔记本，还有文件所依据的每个文件或数据集的摘要。最后一项会将标签追溯到其所用的数据发布；若没有这项记录，针对刷新后的下载重新运行，看起来就会与使用同一份下载重新运行完全相同。
+#
+# 首先写出特征面板，因为回测据此为本案例的头寸定价，而且三个标签都从其 `ret` 列派生；两个变体还会记录主标签的摘要，因为它们正是对主标签作变换。
 
 # %%
 prices = write_artifact(
@@ -604,20 +465,9 @@ for name in LABEL_NAMES:
     print(f"{name}.parquet: {records[name]['n_rows']:,} rows, digest {records[name]['digest']}")
 
 # %% [markdown]
-# The training and validation periods the model stages use are worked out per label by
-# `case_studies/utils/cv_window.py`, from `config/setup.yaml` and the range of dates in the
-# label file written above - so which rows land in that file is what decides where the period
-# boundaries fall. Every stage that needs those periods derives them the same way rather than
-# reading a file an earlier notebook happened to write, so none of them depends on the order the
-# pipeline was run in. The cell below runs the generator once more and saves the result to
-# `config/cv_config.json` as a committed record of the geometry these labels imply, which is what
-# makes a change in it show up in a diff.
+# 模型阶段使用的训练期和验证期由 `case_studies/utils/cv_window.py` 按标签分别计算，依据是 `config/setup.yaml` 和上方写出的标签文件日期范围；因此，哪些行进入该文件，决定了各时期边界的位置。所有需要这些时期的阶段都会用相同方式推导，而不是读取某个早先笔记本碰巧写出的文件，所以它们不依赖流程的运行顺序。下方单元格会再次运行生成器，并将结果保存到 `config/cv_config.json`，作为这些标签所对应折结构的正式记录，使其变化能够显示在差异中。
 #
-# The two durations the generator is given are the ones separated above. `label_buffer` sets the
-# gap between a training window and its validation window. `outcome_horizon` is how far past the
-# last validation date an outcome is still unresolved, and it is what decides how much of the
-# last fold has to be given back before the holdout opens - zero here, because a row's return is
-# realised on the timestamp the row carries.
+# 生成器接收的两个时长就是上文区分的两项。`label_buffer` 设置训练窗口与验证窗口之间的间隔。`outcome_horizon` 表示结果在最后一个验证日期之后还要经过多久才确定，并据此决定留出集开始前必须从最后一折中让出多少时间；这里为零，因为每行收益在该行标记的时间戳实现。
 
 # %%
 splits = generate_cv_splits(
@@ -649,8 +499,7 @@ last_val = max(split["val_end"] for split in splits).date()
 print(f"Saved {display_path(cv_path)}: {len(splits)} folds, validation through {last_val}")
 
 # %% [markdown]
-# The record Chapter 7.2 requires to close a label definition, one row per label, built from
-# the values computed above rather than written by hand.
+# 第 7.2 节要求用此记录结束标签定义，每个标签一行，并根据上面计算出的数值生成，而非手工填写。
 
 # %%
 shared = "cv_window.py, for this label's training and validation periods; the model stages"
@@ -674,25 +523,15 @@ for name in LABEL_NAMES:
     )
 
 # %% [markdown]
-# ## What the labels hold, and what they owe
+# <a id="what-the-labels-hold-and-what-they-owe"></a>
 #
-# Two questions about the files this stage just wrote, and the rows that are there answer only one
-# of them. The first is what is in each column - nulls, how much sits at exactly zero, how far the
-# extreme values are from the body, whether anything is constant. A threshold crossed there asks
-# for a sentence and settles nothing on its own: a winsorized return is *supposed* to pile up at
-# its bounds, and a class label is supposed to concentrate.
+# ## 标签包含什么，以及应覆盖哪些行
 #
-# The second is coverage, and it needs a denominator that is not the labels themselves. **The
-# reference is `firm_chars`** - every firm-month the panel carries, which is the set a label could
-# in principle have been written for. Comparing one label to the other two would hide any month
-# where all three are absent together; comparing them to the panel cannot.
+# 关于本阶段刚写出的文件有两个问题，而其中的行只能回答一个。第一，列中包含什么：空值有多少、恰好为零的值有多少、极端值离主体分布有多远，以及是否存在常量列。越过阈值只意味着需要补充说明，本身并不能定论：缩尾收益本来就*应该*在边界处聚集，类别标签也本来就会集中。
 #
-# What each label is entitled to be short by is unusually easy to state here, and unusually strict:
-# **the outcome horizon is zero.** A row is dated by the month its return was earned in rather
-# than by a month whose outcome is still ahead of it, so there is no forward window running off
-# the end of the sample and no burn-in before a window fills. Every one of these labels owes a
-# value on every firm-month the panel carries a return for, and anything missing is either a null
-# return in the source or something this stage did.
+# 第二个问题是覆盖率，需要一个不是标签本身的分母。**参照集合是 `firm_chars`**，也就是面板包含的全部公司月份；理论上，标签可以为其中每一行生成。将一个标签与另外两个比较，会掩盖三个标签同时缺失的月份；将标签与面板比较则不会。
+#
+# 此处各标签允许缺少多少值，既容易说明，要求也格外严格：**结果预测期为零。** 每行按收益实际发生的月份标记，而不是按结果尚未实现的月份标记，因此不存在延伸到样本末尾之外的前瞻窗口，也不需要等待窗口填满的预热期。对于面板中每个带有收益的公司月份，每个标签都应有一个值；任何缺失值要么来自源数据中的空收益，要么由本阶段造成。
 
 # %%
 expected_keys = firm_chars.select(KEYS).unique()
@@ -720,54 +559,25 @@ for name in LABEL_NAMES:
     print()
 
 # %% [markdown]
-# ### Sign-off
+# <a id="sign-off"></a>
 #
-# **All three labels cover the panel exactly: 804,530 of 804,530 firm-months, nothing missing and
-# nothing unexpected, in every one of the three files.** That is the number a zero outcome horizon
-# predicts, and it is worth printing precisely because it is the prediction. Every other case study
-# in this book loses its horizon at the end of the sample and a burn-in at the start; this one
-# dates each row by the month its return was earned in, so there is no forward window to run off
-# the end and no window to fill. A single missing key here would mean a null return in the source
-# or a row this stage dropped, and there are none.
+# ### 验收结论
 #
-# **No column crossed a distribution threshold in any of the three.** None is constant and none
-# carries a non-finite value. The winsorized variant is a transform of the primary and shares its
-# keys exactly, which the identical coverage confirms rather than assumes - a transform that lost
-# rows of its own would show a different count. Its distribution is deliberately clipped at the
-# bounds declared above, so its tails read tighter than the raw return's by construction; the
-# class label concentrates because it is a discretisation, and the zero-share ceiling is loose
-# enough not to fire on either.
+# **三个标签都与面板完全覆盖：每个文件中均为 804,530/804,530 个公司月份，没有缺失，也没有意外多出的行。** 这正是结果预测期为零所预期的数量；它值得准确打印出来，因为本来就应当得到这个结果。本书其他案例研究的预测期都会在样本末尾损失观测，并在开始处需要预热；本案例按收益实际发生的月份为每行标记日期，因此没有延伸到样本末尾之外的前瞻窗口，也不需要等待窗口填满。这里若缺少任何一个键，就意味着源数据中的收益为空，或本阶段丢弃了某行；但实际没有这两种情况。
+#
+# **三个标签中没有任何列越过分布阈值。** 没有常量列，也没有非有限值。缩尾变体由主标签变换而来，键集合与主标签完全一致；相同的覆盖率对此作了验证，而非仅作假定——若变换自身丢了行，计数就会不同。缩尾变体按上方声明的边界进行裁剪，因此其尾部按构造就比原始收益更窄；类别标签因离散化而集中，而零值占比上限设得足够宽松，没有触发。
 #
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Read a pre-built panel's alignment out of the data before relying on it.** A
-#    characteristic that restates a past return, correlated against the label at each
-#    candidate lag, says which row's outcome the characteristics were recorded before - and
-#    shifting a panel that was already shifted fails silently.
-# 2. **Assert that a label exists exactly where its outcome was observed.** A count of valid
-#    rows reports a fabricated tail and a complete one identically; the null rate read
-#    against each entity's own last period separates them.
-# 3. **A threshold read across the firms trading in one period can be applied to the whole
-#    sample at once; one read along the time axis has to be re-estimated inside each
-#    training period.** A month's own median and percentiles use only information that month
-#    already carries, so no later month can reach a row through them.
-# 4. **A row count only overstates the evidence when forward windows overlap.** Observing a
-#    label once per period it measures over leaves each row fully independent, so an
-#    effective count must return the row count itself - a case worth checking, because it is
-#    the one where the answer is known in advance.
-# 5. **Set the comparison with the signal the design names, not the strongest one
-#    available.** The number a later feature has to beat is only meaningful if it was fixed
-#    before the features existed.
+# ## 要点
 #
-# **Known limitations.** The release is anonymized and its firm axis persists only inside
-# each published block, so nothing here reconciles against a named security or a
-# corporate-action record. The provider computes the return, so its conventions for delisting
-# and dividend reinvestment are inherited rather than checked. The label measures close to
-# close while the strategy fills at the next open, and this release carries no opening price
-# to measure that difference with. The comparison signal is one characteristic of the several
-# dozen the release carries.
+# 1. **先从数据中读取预先构建面板的对齐方式，再据此开展分析。** 将复述过去收益的特征与各个候选滞后期的标签相关起来，可以判断特征记录在公司哪一行结果之前；再次移动已经移动过的面板会产生不易察觉的错误。
+# 2. **断言标签只在结果已观测到的位置存在。** 有效行数会把人为制造的尾部与完整数据报告成同一个数字；按每个实体自身的最后一期检查空值率才能区分二者。
+# 3. **按某一期交易公司计算的阈值可一次应用于整个样本；沿时间轴计算的阈值则必须在每个训练期内重新估计。** 单月自身的中位数和百分位数只使用该月已有的信息，因此后续月份无法通过这些阈值影响该行。
+# 4. **只有前瞻窗口发生重叠时，行数才会夸大证据量。** 每行标签每隔一个衡量期观测一次，可使各行完全独立，因此有效样本量应等于行数本身。这个结果值得核查，因为它是能预先确定答案的情形。
+# 5. **应使用设计中指定的信号作为比较基准，而不是选择可用信号中最强的一个。** 后续特征需要超过的数值，只有在特征出现前就已固定，才具有意义。
 #
-# **Next**: `03_financial_features.py` builds value, quality, investment, momentum and risk
-# features from these characteristics, and the composites and interactions over them;
-# `04_evaluation.py` is where those features are scored against these labels.
+# **已知局限。** 数据发布经过匿名化，且公司轴标识只在每个已发布区块内保持一致，因此这里无法将其与具名证券或公司行动记录核对。收益由数据提供方计算，因此退市处理和股息再投资口径是沿用的，并未核查。标签衡量收盘到收盘的收益，而策略在下一个开盘时成交；本次数据发布没有开盘价，无法衡量二者差异。用于比较的信号只是数据发布所含数十项特征中的一项。
+#
+# **下一步**：`03_financial_features.py` 会从这些特征构造价值、质量、投资、动量和风险特征，以及它们的综合项和交互项；`04_evaluation.py` 会使用这些标签评估相应特征。

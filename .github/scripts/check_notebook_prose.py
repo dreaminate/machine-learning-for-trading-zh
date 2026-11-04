@@ -61,34 +61,29 @@ from pathlib import Path
 UNRESOLVED = object()
 
 
-# A9. Figure titles. A title renders bold above the axes, so a long one wraps across the plot
-# and a computed one is a result the reader has to re-read the chart to verify. The title says
-# what the figure shows; the numbers stay in the axes, legend and output, and the interpretation
-# goes in the markdown around the figure (ruled 2026-09-09).
+# A9。图表标题。标题在坐标区上方以粗体显示，过长就会换行横跨图表；包含计算值的标题
+# 则要求读者重新查看图表才能核实结果。标题应说明图表展示什么；数字留在坐标轴、图例和输出中，
+# 解读放在图表周围的 Markdown 中（2026-09-09 作出此规定）。
 #
-# The rule lives in `.claude/skills/notebook-figures/SKILL.md`, which splits its enforcement:
-# `check_notebook_conformance.py` `fig-titles` runs the value test over title *literals*, and
-# A9 here runs the interpolation test and the 75-character ceiling. A9 used to read only
-# `add_message_title`, so Plotly's `update_layout(title=...)` and Matplotlib's `set_title` -
-# between them nearly every figure in the book - were never looked at. Matching is an AST walk
-# rather than a regex because `update_layout` titles are routinely multi-line implicit
-# concatenations and `title=dict(text=...)` nests.
+# 规则位于 `.claude/skills/notebook-figures/SKILL.md`，其执行分为两部分：
+# `check_notebook_conformance.py` 的 `fig-titles` 对标题*字面文本*检查数值，
+# 此处 A9 检查插值和 75 字符上限。A9 过去只读取 `add_message_title`，
+# 因此 Plotly 的 `update_layout(title=...)` 与 Matplotlib 的 `set_title` 从未被检查，
+# 而两者几乎覆盖本书全部图表。匹配采用 AST 遍历而非正则表达式，
+# 因为 `update_layout` 标题通常使用跨行隐式字符串拼接，`title=dict(text=...)` 又有嵌套。
 TITLE_MAX_CHARS = 75
-# Plotly has no `subtitle=`; the house idiom is `<br><sub>…</sub>` inside the title string, so
-# the ceiling applies to the head, exactly as it applies to `add_message_title`'s first
-# argument and not to its `subtitle=`.
+# Plotly 没有 `subtitle=`；项目惯用写法是在标题字符串内使用 `<br><sub>…</sub>`，
+# 因此上限只适用于主标题，正如它只适用于 `add_message_title` 的第一个参数，而非其 `subtitle=`。
 TITLE_SUBTITLE_SPLIT = re.compile(r"<br\s*/?>", re.IGNORECASE)
 HTML_TAG = re.compile(r"<[^>]+>")
-# A format spec that renders a number: a presentation type, or a grouping separator. A
-# datetime spec is checked first because `%Y-%m-%d` ends in `d` and would otherwise read as
-# the integer type.
+# 显示数字的格式说明：呈现类型或分组分隔符。先检查日期时间格式，
+# 因为 `%Y-%m-%d` 以 `d` 结尾，否则会被理解为整数类型。
 DATETIME_SPEC = re.compile(r"%[a-zA-Z]")
 NUMERIC_SPEC = re.compile(r"[bdeEfFgGnoxX%]$|[,_]")
-# Calls and attributes that return a number whatever they are called on. `min`, `max`,
-# `median` and `quantile` are deliberately absent: they are type-preserving selectors, so
-# `options["timestamp"].max()` is a date, and reading them as numeric flagged five legitimate
-# "as of {sample_date}" titles in `02_financial_data_universe/07_sp500_options_eda`. A
-# genuinely numeric one carries a format spec, which is tested first.
+# 无论作用于什么对象都返回数字的调用与属性。有意排除 `min`、`max`、`median` 和 `quantile`：
+# 它们是保持类型的选择操作，因此 `options["timestamp"].max()` 是日期。
+# 将它们视为数值操作，曾在 `02_financial_data_universe/07_sp500_options_eda` 中
+# 标出五个合法的 "as of {sample_date}" 标题。真正的数值插值带有格式说明，会优先检查。
 NUMERIC_CALLS = frozenset(
     [
         "len",
@@ -117,20 +112,17 @@ NUMERIC_CALLS = frozenset(
 )
 NUMERIC_ATTRS = frozenset({"height", "size", "shape", "ndim"})
 
-# A11. Generated prose must read a value the notebook bound, not aggregate a series inside
-# the f-string. `rules/notebook-standards.md` requires that every number shown equals the
-# number just computed; an interpolated aggregation is by construction the number the
-# f-string produced, so containment over it is a check that cannot fail.
+# A11。生成的文字必须读取 Notebook 已绑定的值，而不能在 f-string 内聚合序列。
+# `rules/notebook-standards.md` 要求每个显示的数字都等于刚计算出的数字；
+# 插值中的聚合值按构造就是 f-string 产生的数字，因此对它作包含性检查不可能失败。
 #
-# What separates a defect from a formatting convenience is whether the value exists anywhere
-# else. `f"{sharpe:.2f}"` names a value a figure can plot, a table can print and an assert
-# can pin. `f"{returns.mean():.2f}"` produces a statistic nothing else in the notebook holds,
-# so no figure above it can be checked against the sentence below it, and editing the
-# figure's own computation moves one and not the other. Binding it first is the whole fix.
+# 区分缺陷与格式化便利的关键，在于该值是否在其他位置存在。`f"{sharpe:.2f}"`
+# 指向一个可以绘图、打印在表格中并由断言固定的值。`f"{returns.mean():.2f}"`
+# 却产生一个 Notebook 其他位置都未保存的统计量，因此无法将上方图表与下方句子核对，
+# 修改图表自身的计算只会改变其中一个，而不改变另一个。完整修复就是先将它绑定到名称。
 #
-# Only aggregations are here. Arithmetic is deliberately absent: `impact * 10000` is the same
-# number the figure shows, in basis points. `len()` is absent for the same reason - counting
-# the list the figure was drawn from cannot disagree with it.
+# 此处只包括聚合。有意不包括算术运算：`impact * 10000` 仍是图中展示的同一数值，只是单位改为基点。
+# 出于同样原因也不包括 `len()`；对用于绘图的列表计数不可能与其不一致。
 AGGREGATING = frozenset(
     {
         "mean",
@@ -153,19 +145,15 @@ AGGREGATING = frozenset(
         "max",
     }
 )
-# `min` and `max` are aggregations, and the same two spellings are also two things that are
-# not one. `max(abs(x), 1e-08)` is a divide-by-zero clamp: two positional arguments select
-# between scalars rather than reduce a series, so there is no series a figure above the
-# sentence could disagree with. And a first or last timestamp is the extent of the data
-# rather than a result computed over it - "covers 2019-01-02 through 2024-12-31" is a date
-# span.
+# `min` 和 `max` 可以是聚合，同样的名称也用于两类非聚合操作。
+# `max(abs(x), 1e-08)` 用于防止除零：两个位置参数是在标量之间选择，而非归约序列，
+# 因此不存在可与句子上方图表不一致的序列。首个或末个时间戳则表示数据范围，
+# 而非在数据上计算的结果；"covers 2019-01-02 through 2024-12-31" 是日期范围。
 #
-# Neither is decided from the name. A column called `max_dd_date` may hold a float and the
-# source cannot say which, so a substring rule would exempt a statistic on its spelling. The
-# format spec decides it: `%Y-%m-%d` cannot be applied to a float and `.2f` cannot be applied
-# to a datetime. Measured over this repository, the spec test leaves 4 date spans reported
-# out of 34 - they carry no format spec at all - against 32 under a rule that reported every
-# one.
+# 两者都不能按名称判断。名为 `max_dd_date` 的列可能存储浮点数，源代码无法确定，
+# 因此子串规则会仅凭拼写就豁免统计量。应由格式说明判断：`%Y-%m-%d` 不能用于浮点数，
+# `.2f` 不能用于日期时间。对本仓库的实测显示，格式说明检查仍会报告 34 个日期范围中的 4 个，
+# 因为它们完全没有格式说明；相比之下，不加区分的报告规则会报出 32 个。
 EXTREMA = frozenset({"min", "max"})
 DATE_FORMAT = re.compile(r"%[aAbBcdHIjmMpSUwWxXyYZ]")
 
@@ -173,7 +161,7 @@ ARITHMETIC = (ast.Div, ast.Mult, ast.Sub, ast.Pow, ast.Mod, ast.FloorDiv)
 
 
 def markdown_cells(src: str):
-    """Yield (line_offset, text, tagged_results) for each jupytext percent markdown cell."""
+    """为每个 Jupytext percent Markdown 单元格依次返回 (line_offset, text, tagged_results)。"""
     lines = src.splitlines()
     i = 0
     while i < len(lines):
@@ -192,9 +180,9 @@ def markdown_cells(src: str):
 
 
 def code_cells(src: str):
-    """Yield (line_offset, [lines], tagged_results) for each jupytext percent code cell.
+    """为每个 Jupytext percent 代码单元格依次返回 (line_offset, [lines], tagged_results)。
 
-    The YAML front matter above the first `# %%` is not a cell and is skipped.
+    首个 `# %%` 之前的 YAML 前置信息不是单元格，予以跳过。
     """
     lines = src.splitlines()
     i = 0
@@ -215,15 +203,15 @@ def code_cells(src: str):
 
 
 def dedent_cell(body: list[str]) -> str:
-    """A cell's lines as parseable source. A cell never opens mid-block, so this is verbatim."""
+    """将单元格各行作为可解析源代码。单元格不会从代码块中间开始，因此按原样使用。"""
     return "\n".join(body)
 
 
 def _cell_literals(tree: ast.AST) -> dict[str, ast.expr]:
-    """Names bound exactly once in this cell to something whose text is knowable.
+    """在本单元格中恰好绑定一次、且所绑定对象的文本可知的名称。
 
-    A name assigned twice, or assigned anything else anywhere in the cell, is dropped:
-    following it would report text that is not what reaches the reader.
+    赋值两次，或在单元格任何位置被赋予其他内容的名称，都会被丢弃：
+    继续追踪它会报告并非最终呈现给读者的文本。
     """
     bound: dict[str, ast.expr] = {}
     spoiled: set[str] = set()
@@ -244,11 +232,10 @@ def _cell_literals(tree: ast.AST) -> dict[str, ast.expr]:
 
 
 def _literal_text(node: ast.expr, names: dict[str, ast.expr] | None = None) -> str | object:
-    """The source-literal text of a string, interpolations blanked out.
+    """字符串在源代码中的字面文本，将插值部分置空。
 
-    ``UNRESOLVED`` where the text cannot be read off the source. Concatenation,
-    ``str.join`` over literal parts, a conditional whose branches are both literal, and a
-    name bound once in the same cell all resolve.
+    无法从源代码读取文本时返回 ``UNRESOLVED``。拼接、对字面片段使用 ``str.join``、
+    两个分支均为字面文本的条件表达式，以及同一单元格内只绑定一次的名称，都可解析。
     """
     names = names or {}
     if isinstance(node, ast.Constant):
@@ -266,8 +253,8 @@ def _literal_text(node: ast.expr, names: dict[str, ast.expr] | None = None) -> s
             return UNRESOLVED
         return f"{left}{right}"
     if isinstance(node, ast.IfExp):
-        # Both branches reach a reader, on different runs. Checking their concatenation
-        # holds each to the rules without deciding which one runs.
+        # 两个分支会在不同运行中呈现给读者。检查它们拼接后的文本，
+        # 就能让两者都遵守规则，而无须判断哪个分支会执行。
         body = _literal_text(node.body, names)
         orelse = _literal_text(node.orelse, names)
         if body is UNRESOLVED or orelse is UNRESOLVED:
@@ -322,10 +309,9 @@ DRAWING_CALLS: dict[str, frozenset[str]] = {
     "bxp": frozenset({"box"}),
     "violinplot": frozenset({"violin"}),
     "Violin": frozenset({"violin"}),
-    # Plotly Express and seaborn draw the same charts under their own names, and `fig.add_*`
-    # is the Plotly shortcut for the trace constructors above. A name missing here reads as a
-    # cell that draws nothing, which is why `px.histogram` and `sns.histplot` each produced a
-    # finding against alt text that was correct.
+    # Plotly Express 和 seaborn 以各自的名称绘制相同图表，`fig.add_*` 则是上方 trace 构造器的 Plotly 快捷形式。
+    # 此处缺少名称，就会把单元格理解为未绘制任何内容，因此 `px.histogram` 和 `sns.histplot`
+    # 都曾让原本正确的替代文本被报告为有问题。
     "histogram": frozenset({"histogram", "bar"}),
     "histplot": frozenset({"histogram", "bar"}),
     "displot": frozenset({"histogram", "bar"}),
@@ -372,10 +358,9 @@ BAR_CALLS = frozenset(
     }
 )
 
-# A phrase that names a structure, and the kind the cell must therefore draw. Only phrases
-# whose reading is not in doubt: a bare "scatter" is a verb as often as a chart, "curve" is
-# in "equity curve", and "bars" is in "error bars" and "colour bar", so each of those is
-# either spelled out or excluded below.
+# 指明图表结构的短语，以及单元格因此必须绘制的图表类型。只包括含义明确的短语：
+# 单独的 "scatter" 既可能是动词，也可能指图表；"curve" 会出现在 "equity curve" 中，
+# "bars" 会出现在 "error bars" 和 "colour bar" 中，因此下方对这些情况要么写完整，要么排除。
 LAYOUT_CLAIMS: list[tuple[str, str]] = [
     (r"(?<!error[- ])(?<!colour[- ])(?<!color[- ])(?<!tool)\bbar chart\b", "bar"),
     (r"\bgrouped bars?\b|\bclustered bars?\b|\bgroups? of bars\b", "bar"),
@@ -390,29 +375,25 @@ LAYOUT_CLAIMS: list[tuple[str, str]] = [
     (r"\bcontour (?:plot|lines)\b", "contour"),
 ]
 LAYOUT_CLAIMS_COMPILED = [(re.compile(p, re.I), kind) for p, kind in LAYOUT_CLAIMS]
-# "a vertical bar marks the median" and "one horizontal bar per contract" are not claims about
-# a bar chart: the first is `ax.scatter(marker="|")` and the second a thick `go.Scatter` line
-# drawn as a Gantt bar, and both are what the reader sees. Orientation alone is therefore not
-# checkable - three of the corpus's five orientation findings were glyphs described honestly -
-# so only the chart types above are, plus the `barh` height rule, which fires only where a
-# `barh` really was drawn.
+# "a vertical bar marks the median" 和 "one horizontal bar per contract" 并非在描述柱状图：
+# 前者是 `ax.scatter(marker="|")`，后者是绘成甘特条的粗 `go.Scatter` 线，
+# 两者都与读者实际看到的一致。因此不能仅凭方向检查：语料中五项方向问题有三项其实是在准确描述标记。
+# 所以只检查上方的图表类型，以及只在确实绘制了 `barh` 时才触发的 `barh` 高度规则。
 
-# A claim that the bars are grouped needs more than one bar series on the axis. One
-# `ax.barh` over a frame already reduced to one row per category draws one bar each, and the
-# within-group comparison the sentence promises is not on that axis at all.
+# 声称条形分组排列，要求坐标区中有不止一组条形序列。若数据框已归约为每类一行，
+# 一次 `ax.barh` 调用只会为每类绘制一个条形，句子承诺的组内比较根本不在该坐标区中。
 GROUPING_CLAIM = re.compile(
     r"\bgrouped bars?\b|\bclustered bars?\b|\bgroups? of bars\b|\bwithin (?:a|each) group\b",
     re.I,
 )
-# Bars drawn by `barh` have a length, not a height. The distinction is not pedantry: it is
-# the tell that the sentence was written for a different figure.
+# `barh` 绘制的条形体现的是长度，而非高度。区分两者并非咬文嚼字：
+# 这是该句原本为另一幅图撰写的迹象。
 HEIGHT_CLAIM = re.compile(r"\bheights?\b", re.I)
 
-# A sentence that points at another figure is not describing this one. "the heatmap below
-# reports every allocator per case study" is the correct prose for a `barh` cell, and reading
-# it as a claim about that axis is how a checker teaches its own waiver. Claims are therefore
-# matched a sentence at a time, and a sentence carrying one of these is not a claim about the
-# figure the cell draws.
+# 指向另一幅图的句子并不是在描述当前图。"the heatmap below
+# reports every allocator per case study" 可以是 `barh` 单元格旁正确的说明；
+# 若将其理解为对该坐标区的陈述，检查器就会迫使作者为它寻找豁免。
+# 因此逐句匹配陈述；带有以下任一指代的句子，不算对本单元格所绘图表的陈述。
 ELSEWHERE = re.compile(
     r"\b(?:below|above|earlier|later|next|previous|preceding|following|elsewhere)\b", re.I
 )
@@ -420,12 +401,12 @@ SENTENCE_SPLIT = re.compile(r"(?<=[.;:!?])\s+|\n{2,}")
 
 
 def _claim_sentences(text: str) -> list[str]:
-    """The sentences of *text* that are about the figure at hand."""
+    """*text* 中描述当前图表的句子。"""
     return [s for s in SENTENCE_SPLIT.split(text) if s and not ELSEWHERE.search(s)]
 
 
 def _is_matplotlib_bar(node: ast.Call) -> bool:
-    """True where `bar`/`barh` is Matplotlib's, whose name alone fixes the orientation."""
+    """`bar`/`barh` 属于 Matplotlib 时返回 True，此时名称本身就决定方向。"""
     if any(kw.arg == "orientation" for kw in node.keywords):
         return False
     receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
@@ -435,7 +416,7 @@ def _is_matplotlib_bar(node: ast.Call) -> bool:
 
 
 def _drawn_kinds(tree: ast.AST) -> tuple[set[str], set[str], int, bool]:
-    """`(kinds drawn, drawing call names, bar-family call count, a bar call sits in a loop)`."""
+    """`(kinds drawn, drawing call names, bar-family call count, a bar call sits in a loop)`。"""
     kinds: set[str] = set()
     names: set[str] = set()
     bars = 0
@@ -455,12 +436,12 @@ def _drawn_kinds(tree: ast.AST) -> tuple[set[str], set[str], int, bool]:
         names.add(name)
         if name in BAR_CALLS:
             bars += 1
-            # A bar call that can group on its own is not evidence of a single series:
-            # `px.bar(..., color=..., barmode="group")` and `sns.barplot(..., hue=...)` each
-            # draw a grouped chart from one call, and `bottom=`/`left=` stacks one. Only a
-            # bare Matplotlib `ax.bar`/`ax.barh` says "one series" by being written once.
-            # `color=` groups in Plotly Express and seaborn and does not in Matplotlib, where
-            # it is a per-bar colour list; `bottom=`/`left=` is how Matplotlib stacks.
+            # 能自行分组的条形绘图调用，不能作为只有一组序列的证据：
+            # `px.bar(..., color=..., barmode="group")` 和 `sns.barplot(..., hue=...)`
+            # 都能通过一次调用绘制分组图，`bottom=`/`left=` 则用于堆叠。
+            # 只有普通 Matplotlib `ax.bar`/`ax.barh` 写一次就代表一组序列。
+            # `color=` 在 Plotly Express 和 seaborn 中用于分组，在 Matplotlib 中却是逐条形颜色列表；
+            # Matplotlib 通过 `bottom=`/`left=` 堆叠。
             stacked = {kw.arg for kw in node.keywords} & {"bottom", "left"}
             if (
                 not _is_matplotlib_bar(node)
@@ -471,12 +452,11 @@ def _drawn_kinds(tree: ast.AST) -> tuple[set[str], set[str], int, bool]:
     return kinds, names, bars, looped
 
 
-# A figure is not always built in one cell. `make_subplots` in one cell, `fig.add_trace` in
-# the next three, `show_plotly_with_alt` in the last is the shape every case study's stage-05
-# evaluation notebook uses, and reading only the alt cell there reports the alt text as
-# claiming bars it can see no call for while the bars sit two cells up. So the kinds are
-# accumulated backwards over the contiguous code cells up to and including the one that
-# constructs a figure.
+# 图表不总是在一个单元格中构建。每个案例研究第 05 阶段评估 Notebook 都采用这样的形式：
+# 一个单元格中执行 `make_subplots`，接下来三个单元格执行 `fig.add_trace`，最后执行 `show_plotly_with_alt`。
+# 若只读取替代文本所在单元格，就会报告文本声称存在条形却没有相应调用，
+# 而条形实际位于上方两个单元格。因此，沿连续代码单元格向前累积图表类型，
+# 直到并包含构建图表的那个单元格。
 FIGURE_CONSTRUCTORS = frozenset({"subplots", "subplot_mosaic", "figure", "Figure", "make_subplots"})
 MAX_CELLS_BACK = 8
 
@@ -492,7 +472,7 @@ def _constructs_a_figure(tree: ast.AST) -> bool:
 
 
 def _alt_strings(tree: ast.AST, literals: dict[str, ast.expr]) -> list[str]:
-    """Every alt text the cell hands a reader, from `show_with_alt` and `show_plotly_with_alt`."""
+    """单元格通过 `show_with_alt` 和 `show_plotly_with_alt` 提供给读者的每条替代文本。"""
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -516,20 +496,19 @@ AXIS_SETTERS = frozenset(
     {"update_xaxes", "update_yaxes", "update_zaxes", "update_annotations", "update_coloraxes"}
 )
 NOT_FIGURES = frozenset({"legend", "add_node", "set", "dict", "SearchResult", "Indicator"})
-# Plotly Express constructors and the repo's own plotting helpers, which take the claim as `title=`.
+# Plotly Express 构造器和仓库自身的绘图辅助函数，通过 `title=` 接收陈述。
 FIGURE_CALLS = frozenset({"update_layout", "Layout", "Figure", "figure"})
 
 
 def title_nodes(tree: ast.AST):
-    """Yield `(node, kind)` for each figure title or subtitle, whatever mechanism set it.
+    """为每个图表标题或副标题依次返回 `(node, kind)`，无论通过何种机制设置。
 
-    `kind` is `"title"` or `"subtitle"`. Both are claims and neither may interpolate a computed
-    value, but only a title carries the character ceiling - a subtitle is a second line by
-    design. `cme_futures/04` stated a wrong HAC bandwidth in a rendered SUBTITLE, which nothing
-    was reading.
+    `kind` 为 `"title"` 或 `"subtitle"`。两者都是陈述，都不得插入计算值；
+    但只有标题受字符数上限约束，因为副标题按设计就是第二行。
+    `cme_futures/04` 曾在已呈现的副标题中给出错误的 HAC 带宽，而没有任何检查读取它。
 
-    Mechanisms: `add_message_title(ax, claim, subtitle=…)`, Matplotlib `set_title`/`suptitle`,
-    `title=`/`title_text=` on a figure-level call, and a `"title"` key in a layout dict literal.
+    机制包括：`add_message_title(ax, claim, subtitle=…)`、Matplotlib 的 `set_title`/`suptitle`、
+    图级调用中的 `title=`/`title_text=`，以及布局字典字面量中的 `"title"` 键。
     """
     seen: set[int] = set()
 
@@ -565,11 +544,10 @@ def title_nodes(tree: ast.AST):
 
 
 def title_text(node: ast.AST) -> tuple[str | None, list[tuple[ast.AST, str]]]:
-    """Return (literal text, [(interpolated expression, format spec)]) for a title node.
+    """为标题节点返回（字面文本，[(插值表达式, 格式说明)]）。
 
-    `None` where the title is not a string built in place - a variable, a function call - in
-    which case there is nothing to measure. `title=dict(text=…)` is unwrapped first, and
-    adjacent string literals concatenate, which is how the long Plotly titles are written.
+    若标题不是在原地构建的字符串，而是变量或函数调用，则返回 `None`，此时没有可测量的文本。
+    先展开 `title=dict(text=…)`；相邻字符串字面量会拼接，较长的 Plotly 标题就是这样书写的。
     """
     if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "dict":
         for kw in node.keywords:
@@ -605,12 +583,11 @@ def title_text(node: ast.AST) -> tuple[str | None, list[tuple[ast.AST, str]]]:
 
 
 def declared_names(tree: ast.AST, src: str) -> set[str]:
-    """Names holding declared configuration, which a title may interpolate.
+    """保存已声明配置、因而允许被标题插入的名称。
 
-    ALL-CAPS constants and whatever the papermill `parameters` cell binds. `N_SIMS = 1000`
-    makes `f"Bias by scenario ({N_SIMS:,} Monte Carlo draws)"` legitimate, which is why this
-    is tested before the format spec: the rule is about which value is named, not how it is
-    rendered.
+    包括全大写常量，以及 Papermill 的 `parameters` 单元格绑定的所有名称。
+    `N_SIMS = 1000` 使 `f"Bias by scenario ({N_SIMS:,} Monte Carlo draws)"` 合法，
+    因此先检查此项，再检查格式说明：规则关心引用的是哪个值，而非如何显示它。
     """
     declared = {
         n.id
@@ -621,13 +598,12 @@ def declared_names(tree: ast.AST, src: str) -> set[str]:
 
 
 def numeric_names(tree: ast.AST, declared: set[str]) -> set[str]:
-    """Names the notebook binds to a number its own code computed.
+    """Notebook 将自身代码计算出的数字绑定到的名称。
 
-    This is what separates `f"{ratio}x as wide"` - banned even with no format spec - from
-    `f"{top_symbol} order flow"`, where the interpolated value is which series is plotted
-    rather than a result. Only unambiguously arithmetic right-hand sides count; a name bound
-    to a subscript or an unknown call is left alone, because that is how a symbol, a date and
-    a bar type are all selected out of the data.
+    这区分了 `f"{ratio}x as wide"` 与 `f"{top_symbol} order flow"`：
+    前者即使没有格式说明也被禁止，后者插入的却是绘制哪条序列，而非计算结果。
+    只计入右侧明确为算术表达式的情况；绑定到下标取值或未知调用的名称保持不动，
+    因为标的代码、日期和 bar 类型都通过这种方式从数据中选出。
     """
 
     def numeric(node) -> bool:
@@ -663,7 +639,7 @@ def numeric_names(tree: ast.AST, declared: set[str]) -> set[str]:
 
 
 def parameter_cell_names(src: str) -> set[str]:
-    """Names bound in the papermill `parameters` cell, which are declared configuration."""
+    """Papermill 的 `parameters` 单元格中绑定的名称，它们属于已声明配置。"""
     lines = src.splitlines()
     names: set[str] = set()
     for i, line in enumerate(lines):
@@ -685,7 +661,7 @@ def parameter_cell_names(src: str) -> set[str]:
 
 
 def check_titles(path: Path, src: str) -> list[str]:
-    """A9 over every title mechanism: no interpolated result, and 75 characters."""
+    """对每种标题设置机制应用 A9：不插入计算结果，且限制在 75 字符内。"""
     try:
         tree = ast.parse(src)
     except SyntaxError as exc:
@@ -698,11 +674,10 @@ def check_titles(path: Path, src: str) -> list[str]:
         if text is None:
             continue
         for expr, spec in fields:
-            # N4 permits naming a value the configuration declares. Arithmetic over declared
-            # names only is still a declared quantity - `4 * DECISION_CYCLE` says exactly what
-            # `DECISION_CYCLE` says and moves only when the configuration does - so it takes the
-            # same carve-out. Without this, four of the corpus's stage-03 subtitles report as
-            # computed values and cost a reviewer an adjudication each.
+            # N4 允许引用配置声明的值。只基于已声明名称的算术表达式仍属于声明量：
+# `4 * DECISION_CYCLE` 与 `DECISION_CYCLE` 所表达的内容完全相同，只有配置变化时才变化，
+            # 因此适用同一例外。若无此处理，语料中四个第 03 阶段副标题会被报告为包含计算值，
+            # 每个都要让审查者额外裁决一次。
             if _names_all_declared(expr, declared):
                 continue
             if DATETIME_SPEC.search(spec):
@@ -722,7 +697,7 @@ def check_titles(path: Path, src: str) -> list[str]:
                 f"({ast.unparse(expr)!r}, {why}); the {kind} says what the figure shows, "
                 f"the number stays in the chart"
             )
-        # A subtitle is a second line by design, so the ceiling is the title's alone.
+        # 副标题按设计就是第二行，因此字符上限只约束标题。
         if kind != "title":
             continue
         head = TITLE_SUBTITLE_SPLIT.split(text)[0]
@@ -736,11 +711,11 @@ def check_titles(path: Path, src: str) -> list[str]:
 
 
 def _names_all_declared(node: ast.AST, declared: set[str]) -> bool:
-    """True where `node` reads only declared configuration, so N4's carve-out applies.
+    """`node` 只读取已声明配置时返回 True，此时适用 N4 的例外。
 
-    A bare declared name qualifies, and so does arithmetic built solely from declared names and
-    literals. A call, subscript or attribute does not: `len(cols)` and `summary["n"]` reach past
-    the configuration into whatever the notebook computed.
+    单独的已声明名称符合条件，完全由已声明名称和字面量构成的算术表达式也符合。
+    调用、下标取值或属性访问不符合：`len(cols)` 和 `summary["n"]` 会越过配置，
+    访问 Notebook 计算得到的内容。
     """
     if isinstance(node, ast.Name):
         return node.id in declared
@@ -766,17 +741,17 @@ def _is_numeric_expr(node: ast.AST) -> bool:
 
 
 def _is_name(node: ast.expr, name: str) -> bool:
-    """`display(...)` and `IPython.display.display(...)` are the same call."""
+    """`display(...)` 与 `IPython.display.display(...)` 是同一个调用。"""
     return (isinstance(node, ast.Name) and node.id == name) or (
         isinstance(node, ast.Attribute) and node.attr == name
     )
 
 
 def _format_spec_text(node: ast.FormattedValue) -> str:
-    """The literal text of an interpolation's format spec, or "".
+    """插值格式说明中的字面文本，或 ""。
 
-    A spec can itself interpolate (`f"{x:.{digits}f}"`); only its literal parts are readable
-    here, which is enough to tell a strftime spec from a numeric one.
+    格式说明自身也可以插值（`f"{x:.{digits}f}"`）；此处只能读取其中的字面部分，
+    但这已足以区分 strftime 格式说明与数字格式说明。
     """
     if node.format_spec is None:
         return ""
@@ -788,11 +763,10 @@ def _format_spec_text(node: ast.FormattedValue) -> str:
 
 
 def generated_markdown_values(src: str):
-    """Yield (line, expr, format_spec) for each value interpolated into `display(Markdown(...))`.
+    """为插入 `display(Markdown(...))` 的每个值依次返回 (line, expr, format_spec)。
 
-    The format spec rides along because for `min`/`max` it is the evidence that separates a
-    statistic from a date span, and it is only available here, on the `FormattedValue` - by
-    the time the caller has the expression it is gone.
+    同时携带格式说明，因为对 `min`/`max` 而言，它是区分统计量与日期范围的证据；
+    该信息只在这里的 `FormattedValue` 上可用，等调用者拿到表达式时就已丢失。
     """
     for offset, body, _tagged in code_cells(src):
         try:
@@ -812,10 +786,10 @@ def generated_markdown_values(src: str):
 
 
 def _reads_a_datetime(expr: ast.AST) -> bool:
-    """Whether `expr` reaches through a pandas or polars datetime accessor.
+    """`expr` 是否通过 pandas 或 Polars 的日期时间访问器取值。
 
-    `.date()` and `.dt.` are the two spellings in this repository. Both say the value is a
-    timestamp without the checker having to guess from a column name.
+    本仓库使用 `.date()` 和 `.dt.` 两种写法。两者都能说明值是时间戳，
+    无须检查器根据列名猜测。
     """
     return any(
         isinstance(node, ast.Attribute) and node.attr in ("date", "dt") for node in ast.walk(expr)
@@ -823,10 +797,10 @@ def _reads_a_datetime(expr: ast.AST) -> bool:
 
 
 def aggregating_calls(expr: ast.AST, format_spec: str = "") -> list[str]:
-    """The distinct aggregations `expr` performs, in source order, or an empty list.
+    """按源代码顺序返回 `expr` 执行的不同聚合操作，或空列表。
 
-    Distinct rather than one per call, because a ratio of two means is one sentence with one
-    fix and reporting it twice reads as two.
+    返回不同操作，而非每次调用一项，因为两个均值之比只涉及一个句子和一处修复，
+    报告两次会让人以为有两处问题。
     """
     temporal = bool(DATE_FORMAT.search(format_spec)) or _reads_a_datetime(expr)
     found: list[str] = []
@@ -844,10 +818,10 @@ def aggregating_calls(expr: ast.AST, format_spec: str = "") -> list[str]:
 
 
 def recomputed_sites(path: Path, src: str) -> list[tuple[str, str]]:
-    """A11: every generated sentence that aggregates instead of reading a bound value.
+    """A11：每个在生成时执行聚合、而非读取已绑定值的句子。
 
-    Returns (key, message). The key is the unparsed expression, not a line number, because
-    the allowlist below has to survive a notebook being re-executed and its cells moving.
+    返回 (key, message)。键是反解析出的表达式，而非行号，
+    因为下方的允许列表必须能适应 Notebook 重新执行和单元格移动。
     """
     out: list[tuple[str, str]] = []
     for line, expr, format_spec in generated_markdown_values(src):
@@ -867,12 +841,12 @@ def recomputed_sites(path: Path, src: str) -> list[tuple[str, str]]:
 
 
 def check_source(path: Path, src: str) -> list[str]:
-    """The two clauses this repository gates: A9 figure titles, A10 figure descriptions."""
+    """本仓库检查的两项条款：A9 图表标题、A10 图表描述。"""
     return check_titles(path, src) + check_layout_claims(path, src)
 
 
 def check_layout_claims(path: Path, src: str) -> list[str]:
-    """A description of a figure's layout must match the calls that build it."""
+    """对图表布局的描述必须与构建图表的调用一致。"""
     marks = [
         (offset, body, kind)
         for offset, body, kind in (
@@ -890,9 +864,8 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
         except SyntaxError:
             continue
         drawn, called, bars, looped = _drawn_kinds(tree)
-        # Widen only from a cell that draws. A cell whose figure comes back from a helper
-        # draws nothing this can see, and walking back from there attaches the alt text to
-        # whatever the previous figure happened to be.
+        # 只从确有绘图调用的单元格向前扩展。若单元格的图表由辅助函数返回，
+        # 此处看不到任何绘图操作；从它向前追溯，会把替代文本关联到碰巧位于前面的那幅图。
         if drawn and not _constructs_a_figure(tree):
             back = index - 1
             steps = 0
@@ -914,9 +887,8 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
         if not drawn:
             continue
         literals = _cell_literals(tree)
-        # The alt string is checked as the cell's own text. The markdown either side is the
-        # prose the same figure is read through; both neighbours because "Reading the chart"
-        # is written below the figure as often as above it.
+        # 将替代文本字符串作为单元格自身的文本检查。两侧 Markdown 则是读者理解同一图表时阅读的说明。
+        # 检查两侧，是因为 "Reading the chart" 写在图下方和上方同样常见。
         sources = [(offset, "alt text", text) for text in _alt_strings(tree, literals)]
         for neighbour in (index - 1, index + 1):
             if 0 <= neighbour < len(marks) and marks[neighbour][2] == "markdown":
@@ -926,14 +898,11 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
             for sentence in _claim_sentences(text):
                 for pattern, required in LAYOUT_CLAIMS_COMPILED:
                     match = pattern.search(sentence)
-                    # Only the alt text is held to naming the right chart type. Markdown
-                    # around a figure names other figures constantly and without a deictic -
-                    # `cme_futures/06_linear` says "The bar chart mixes three estimators"
-                    # above a `go.Scatter` cell, meaning the bar chart two sections back -
-                    # and a checker that reads those as claims about the cell beside them
-                    # reports a false positive per case study. Alt text has no such second
-                    # subject: it is the description of one figure, for a reader who cannot
-                    # see it.
+                    # 只有替代文本必须说对图表类型。图表周围的 Markdown 经常提及其他图表，而且不带指代词：
+                    # `cme_futures/06_linear` 在一个 `go.Scatter` 单元格上方写着
+# "The bar chart mixes three estimators"，指的是两小节之前的柱状图。
+                    # 若检查器将这些文字视为对旁边单元格的陈述，就会为每个案例研究产生一次误报。
+                    # 替代文本没有这种第二个描述对象：它是为看不到图表的读者提供的单幅图描述。
                     if where != "alt text":
                         continue
                     if not match or required in drawn or required in seen:
@@ -956,10 +925,8 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
                         f"makes one bar call over one series, so there is no within-group "
                         f"comparison"
                     )
-                # Only where the figure is bars and nothing else. `factor_zoo_validation`
-                # pairs an `errorbar` panel with a `barh` panel and says the markers sit "at
-                # slightly offset heights", which is the markers' position on the shared axis
-                # and correct.
+                # 只在图表完全由条形构成时检查。`factor_zoo_validation` 将 `errorbar` 面板与 `barh` 面板并列，
+                # 并说标记位于 "at slightly offset heights"，这描述的是标记在共享坐标轴上的位置，因而正确。
                 if (
                     HEIGHT_CLAIM.search(sentence)
                     and "bar_horizontal" in drawn
@@ -975,14 +942,12 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
     return problems
 
 
-# The violating halves below are `20_strategy_synthesis/05_portfolio_allocation.py` at
-# `7567504a~1`, and the conforming halves the same cells at `7567504a`, where the instances
-# ml4t/agent-workspace#1164 measured were corrected by hand. That two-sided pair is what the
-# rule was calibrated against: five successive narrowings were tried to kill the false
-# positives below, and two of them silently killed detection as well. The cases that must
-# report ZERO are therefore the valuable half of this list. Each is a real sentence from this
-# repository that an earlier form of the rule reported and should not have, so widening a
-# waiver to "fix" a future false positive has to keep all of them at zero to be a fix at all.
+# 下方违规的一半来自 `7567504a~1` 的 `20_strategy_synthesis/05_portfolio_allocation.py`，
+# 合规的一半来自 `7567504a` 中相同的单元格；ml4t/agent-workspace#1164 实测的实例在那里被手工修正。
+# 规则正是根据这组正反配对校准的：曾连续尝试五次收窄规则来消除下方误报，
+# 其中两次却也静默消除了检测能力。因此，必须报告零的用例是此清单中有价值的一半。
+# 每个都是本仓库中的真实句子，早期规则曾不当地报告它们；因此，
+# 将来若扩大豁免来“修复”误报，必须让所有这些用例继续为零，才算真正修复。
 HEATMAP_CELL = (
     "# %%\n"
     "im = ax.imshow(matrix, cmap=cmap, aspect='auto')\n"
@@ -1023,15 +988,13 @@ DESCRIPTIVE_PROSE = (
     "# allocators, the heatmap below is where the within-case comparison is read.\n"
 )
 
-# Each case is (label, source, findings expected, phrases every finding set must contain).
-# The phrases matter as much as the count: a case expecting two findings is satisfied by two
-# grouping hits unless the height message is named, and the two rules fire on the same cell.
-# A9 selftest material. The four below are drawn from the corrections
-# ml4t/agent-workspace#239 made: an interpolated Sharpe in a title
-# (`sp500_equity_option_analytics/19_holdout_backtest`), a 106-character title that wrapped
-# across the plot (`etfs/09_dl_lstm`), and the two shapes that must stay silent - N4's
-# carve-out for a value the configuration declares, and a date, which reads as an integer
-# format to any rule that does not test the datetime spec first.
+# 每个用例为（标签、源代码、预期发现数、每组发现必须包含的短语）。
+# 短语与数量同样重要：若未指定高度消息，两个分组命中也能满足“预期两个发现”，
+# 而两条规则会在同一单元格上触发。以下是 A9 自测材料。
+# 下方四个用例来自 ml4t/agent-workspace#239 的修正：标题中插入 Sharpe
+# （`sp500_equity_option_analytics/19_holdout_backtest`）；106 字符的标题跨图表换行
+# （`etfs/09_dl_lstm`）；以及两种必须保持不报错的形式：N4 对配置声明值的例外，
+# 还有日期，若规则不先检查日期时间格式，就会把它读成整数格式。
 A9_COMPUTED_TITLE = (
     "# %%\n"
     "sharpe = returns.mean() / returns.std()\n"
@@ -1221,8 +1184,8 @@ CASES: list[tuple[str, str, int, tuple[str, ...]]] = [
 
 
 def selftest() -> int:
-    """Every rule must be shown firing AND not firing. A check with only no-hit evidence
-    cannot fail, which is evidence of nothing."""
+    """每条规则都必须证明既能触发，也能不触发。
+    只有未命中证据的检查无法失败，因而什么也证明不了。"""
     failures = 0
     for label, src, expected, must_say in CASES:
         path = Path("<selftest>")
@@ -1245,23 +1208,20 @@ def selftest() -> int:
 
 
 def notebook_sources(roots: list[Path]) -> list[Path]:
-    """Every paired notebook source, and nothing else.
+    """每个配对 Notebook 的源文件，仅此而已。
 
-    A notebook source is a `.py` with a committed `.ipynb` beside it. A named file is taken
-    as given, so a scratch copy can still be checked directly.
+    Notebook 源文件是旁边有已提交 `.ipynb` 的 `.py`。显式指定的文件按给定路径处理，
+    因此临时副本仍可直接检查。
 
-    The `# %%` marker alone is not enough, and the difference is not cosmetic. Ten files
-    under `tests/` carry notebook source as string fixtures, three of them alt text written
-    to be wrong so a test can catch it, and a marker filter hands those to this checker as
-    though they were notebooks - a fixture added later would red this gate for describing a
-    figure incorrectly on purpose. Measured over this repository: 495 files match the marker,
-    484 have a paired `.ipynb`, and the 11 that do not are ten tests and `sync_notebooks.py`.
-    Not one notebook is lost, including the three that carry an `.ipynb` and no jupytext
-    header, which is why the pair and not the header is the test.
+    仅有 `# %%` 标记并不足够，区别也并非只是形式。`tests/` 下十个文件把 Notebook 源码
+    放在字符串测试夹具中，其中三个包含有意写错、供测试捕捉的替代文本。
+    按标记过滤会将它们当作 Notebook 交给本检查器；后续新增的夹具也会因有意错误描述图表而使检查失败。
+    对本仓库的实测是：495 个文件匹配标记，484 个有配对 `.ipynb`，
+    其余 11 个是十个测试文件和 `sync_notebooks.py`。没有漏掉任何 Notebook，
+    包括三个有 `.ipynb` 却没有 Jupytext header 的文件，因此判断依据是配对文件，而非 header。
 
-    Dot-directories are skipped: `.venv` alone is tens of thousands of files and none of
-    them is a notebook, and pointed at a checkout that has one, an earlier checker reported
-    title violations from arviz, torch and econml.
+    跳过点开头的目录：仅 `.venv` 就有数万个文件，其中没有一个是 Notebook。
+    早期检查器指向含有此目录的检出目录时，曾报告 arviz、torch 和 econml 中的标题违规。
     """
     out: list[Path] = []
     for root in roots:
@@ -1280,13 +1240,12 @@ ALLOWLIST = Path(__file__).resolve().parents[2] / ".github/ci/figure-prose-recom
 
 
 def read_allowlist(repo: Path) -> set[tuple[str, str]]:
-    """The sites A11 already knows about, as (notebook source, expression).
+    """A11 已知的位置，以（Notebook 源文件，表达式）表示。
 
-    An empty or absent file means every site is a violation, which is the state this rule
-    should end in. It is not the state it starts in: the fix binds a name before the
-    `display()`, which is a code-cell change, so the notebook is stale until it is
-    re-executed. Listing the sites that exist today gates the rule against new ones at no
-    re-execution cost, and each listed line goes when its notebook is next run for any reason.
+    文件为空或缺失意味着每个位置都违规，这是本规则最终应达到的状态，却不是起始状态：
+    修复需要在 `display()` 前绑定名称，属于代码单元格改动，因此在重新执行前 Notebook 都是过时的。
+    列出当前已存在的位置，可以无须重新执行就对新增位置实施检查；
+    每条记录都会在其 Notebook 下次因任何原因运行时移除。
     """
     if not ALLOWLIST.exists():
         return set()
@@ -1325,10 +1284,10 @@ def main() -> int:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
             found = check_source(path, text)
-        except OSError as exc:  # an unreadable file is not a clean one
+        except OSError as exc:  # 无法读取的文件不等于没有问题
             print(f"{path}: cannot read: {exc}", file=sys.stderr)
             return 2
-        try:  # a path under the repo reads better relative; one outside it stays absolute
+        try:  # 仓库内路径显示为相对路径更易读；仓库外路径保持绝对形式
             rel = str(path.resolve().relative_to(repo))
         except ValueError:
             rel = str(path)
@@ -1338,13 +1297,12 @@ def main() -> int:
                 found.append(message)
         problems.extend(problem.replace(str(path), rel, 1) for problem in found)
 
-    # A listed site that is no longer there means the notebook was fixed and the line was not
-    # deleted. Reporting it is what makes the list shrink rather than rot: without it the file
-    # stops describing the corpus and nobody notices, which is the failure
-    # `.github/ci/unit-test-quarantine.txt` records from the other direction.
+    # 清单中的位置已不存在，意味着 Notebook 已修复，对应行却未删除。
+    # 报告此情况才能使清单缩减，而非腐化；否则文件会不再反映语料，却无人察觉。
+    # `.github/ci/unit-test-quarantine.txt` 从另一个方向记录了同类失败。
     #
-    # Only on a whole-repository run. Pointed at one file, everything else is absent by
-    # construction and every other line would report as stale.
+    # 只在检查整个仓库时执行。若仅指定一个文件，其他位置按构造都不在范围内，
+    # 于是每个其他条目都会被报告为过时。
     if roots == [repo]:
         for rel, key in sorted(allowed - seen):
             problems.append(

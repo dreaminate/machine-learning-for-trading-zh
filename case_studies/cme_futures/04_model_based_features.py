@@ -14,50 +14,33 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Features That Are Themselves Model Output
+# <a id="cme-futures-features-that-are-themselves-model-output"></a>
 #
-# Every feature so far has been a formula applied to past prices. This notebook builds
-# features of a second kind: it estimates a statistical model from past prices and then
-# emits what that model says about each session as the feature. All three models start
-# from the same quantity, the **carry** of a futures product - the price difference
-# between the contract expiring soonest and the one expiring after it, which is what a
-# trader holding a position earns or pays each time the position is rolled from one to
-# the next.
+# # CME 期货：由模型直接生成的特征
 #
-# 1. **ARIMA** forecasts next session's carry from the recent path of carry, one forecast
-#    per product per session.
-# 2. **A rolling Fourier transform** measures which cycle lengths the carry of a product
-#    has been oscillating at over the past year.
-# 3. **A two-state hidden Markov model** reads one number per session - carry averaged
-#    across the whole book - and infers which of two market states the book is in.
+# 到目前为止，每个特征都是应用于历史价格的公式。本笔记本构建第二类特征：根据历史价格估计统计模型，再将模型对每个时段的判断作为特征输出。三个模型都从同一指标开始，
+# 即期货产品的 **carry**——最早到期合约与其后一个合约之间的价格差；持仓从一个合约展期到下一个时，交易者会因此获得收益或承担成本。
 #
-# It reads the raw CME settlement prices and the forward-return labels written by
-# [`02_labels`](02_labels.ipynb), and it writes one artifact,
-# `features/model_based.parquet`.
+# 1. **ARIMA** 根据 carry 的近期变化路径预测下一时段的 carry；每种产品、每个时段各有一个预测值。
+# 2. **滚动傅里叶变换** 衡量某种产品的 carry 在过去一年中以哪些周期长度振荡。
+# 3. **两状态隐马尔可夫模型** 每个时段读取一个数值——全体持仓的平均 carry——并推断整个持仓组合处于两种市场状态中的哪一种。
 #
-# **What you will be able to do after reading this**
+# 本笔记本读取 CME 原始结算价和 [`02_labels`](02_labels.ipynb) 写入的前向收益标签，并输出一个产物 `features/model_based.parquet`。
 #
-# - Say why estimating a model on all your data and then using its output as a feature
-#   gives you a number no one could have computed at the time, and recognise the shape of
-#   that mistake in your own code.
-# - Refresh a model's parameters on a declared schedule, so that the value for any
-#   session is produced by an estimate made from sessions strictly earlier than it -
-#   and see why a walk-forward period does not do that job on its own.
-# - Run a hidden Markov model so that its answer for a given day uses that day and every
-#   earlier day but no later day, and check by experiment that this is what it did.
-# - Write the resulting features to a file that records which prices they came from, so a
-#   model trained on them later can state which version of the features it read.
+# **阅读后你将能够**
 #
-# **Book Reference**: Chapter 9, Sections 9.3-9.5
+# - 说明为何在全部数据上估计模型、再把输出当作特征，会得到一个当时无人能计算出的数值；并能识别自己代码中的这类错误。
+# - 按已声明的计划刷新模型参数，使任一时段的特征值都来自只使用更早时段数据的估计；并理解单靠前向验证周期为何不能做到这一点。
+# - 运行隐马尔可夫模型，使某一天的判断只使用当天及更早的数据，不使用之后的数据；并通过实验确认它确实如此。
+# - 将生成的特征写入文件，并记录其所依据的价格数据，使后续基于这些特征训练的模型能够说明读取的是哪个版本。
 #
-# **Prerequisites**: [`02_labels`](02_labels.ipynb). It writes the forward-return file
-# this notebook reads, and the dates in that file are what the training and evaluation
-# periods below are cut from. [`03_financial_features`](03_financial_features.ipynb) runs
-# as a parallel branch on the same raw prices; the two feature sets are read together by
-# the model notebooks in Chapter 11.
+# **教材对应内容**：第 9 章第 9.3—9.5 节
+#
+# **前置要求**：[`02_labels`](02_labels.ipynb)。该笔记本写入本笔记本读取的前向收益文件，下方训练期和评估期也据此文件中的日期划分。
+# [`03_financial_features`](03_financial_features.ipynb) 使用相同的原始价格并行运行；第 11 章的模型笔记本会一并读取这两组特征。
 
 # %%
-"""CME Futures: Temporal Feature Engineering."""
+"""CME 期货：时序特征工程。"""
 
 import multiprocessing
 import os
@@ -67,8 +50,7 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 
-# Pin the start method to fork before any pool-using import: Python 3.14 defaults to
-# forkserver, which re-executes this script in every worker process the ARIMA walk spawns.
+# 在导入任何使用进程池的模块之前，将启动方式固定为 fork：Python 3.14 默认使用 forkserver，它会在 ARIMA 遍历启动的每个工作进程中重新执行此脚本。
 if multiprocessing.get_start_method(allow_none=True) is None:
     multiprocessing.set_start_method("fork")
 
@@ -107,54 +89,38 @@ from utils.style import COLORS, show_plotly_with_alt
 apply_notebook_warning_policy()
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# Five settings, and each one decides something a reader would otherwise have to guess at.
-# `MAX_PRODUCTS` and `MAX_FOLDS` exist so a smoke test can run a fraction of the work; both
-# are zero here, which means the full universe and every evaluation period.
+# ## 配置
 #
-# What is *not* here is the estimation schedule. How much history each fitted model spends
-# before its first estimate, and how often it is refreshed, are part of what the feature
-# means rather than settings to trade runtime against, so they are read from `setup.yaml`
-# below alongside the feature windows. `REFIT_EVERY_OVERRIDE` is the reduction lever for
-# that: zero here, meaning "use what `setup.yaml` declares", and a positive value replaces
-# both declared cadences for one run. It is named so nothing reading this file can mistake
-# a reduction for the definition.
+# 五项设置分别明确了一项读者原本需要猜测的内容。`MAX_PRODUCTS` 和 `MAX_FOLDS` 用于快速冒烟检查，只运行部分工作；此处两者均为零，
+# 表示使用完整资产池和全部评估期。
+#
+# 此处*没有*估计计划。每个拟合模型在首次估计前使用多少历史数据、之后多久刷新一次，属于特征定义的一部分，而不是用来权衡运行时间的设置；
+# 因此它们会与特征窗口一起从下方的 `setup.yaml` 读取。`REFIT_EVERY_OVERRIDE` 用于缩减该计划：此处为零，表示“采用 `setup.yaml` 中的声明”；
+# 正数则会在本次运行中替换两个已声明的刷新频率。这个名称可避免读者把运行缩减误当成特征定义。
 
 # %% tags=["parameters"]
 CASE_STUDY_ID = "cme_futures"
 SEED = 42
-# Number of products to model. Zero means all thirty; a positive value takes that many
-# from the front of the list and is only for a fast check that the code runs.
+# 要建模的产品数量。零表示全部 30 种；正数表示按列表顺序取前若干种，仅用于快速确认代码可以运行。
 MAX_PRODUCTS = 0
-# Number of walk-forward evaluation periods to resolve. Zero means all of them. No model
-# is fitted per period any more, so this narrows what section F screens over and what the
-# coverage tables report; the fits cost the same either way.
+# 要解析的前向验证评估期数。零表示全部周期。模型不再按周期拟合，因此该设置只会缩小 F 节的筛查范围和覆盖率表报告的范围；无论如何设置，拟合成本都相同。
 MAX_FOLDS = 0
-# How many past sessions each Fourier transform reads: 252, one trading year. A cycle
-# can only be measured if the window is long enough to contain it more than once, so a
-# year-long window is the shortest one from which a half-year cycle is legible.
+# 每个傅里叶变换读取多少个历史时段：252 个，即一个交易年。只有窗口长到能够包含某个周期多次时，才能测量该周期；因此一年窗口是识别半年周期所需的最短窗口。
 FFT_WINDOW = 252
-# The two cycle lengths whose strength is reported as a feature, in trading sessions:
-# 63 is a quarter and 126 is half a year. Agricultural and energy contracts have
-# seasonal supply and demand at both.
+# 作为特征报告强度的两个周期长度，以交易时段计：63 个时段为一个季度，126 个为半年。农业和能源合约的供需都具有这两个季节周期。
 FFT_TARGET_PERIODS = [63, 126]
-# The share of false positives tolerated among the features section F declares
-# significant, after correcting for how many were tested at once.
+# 对一次检验多个特征进行校正后，F 节声明为显著的特征中所容许的误报比例。
 FDR_ALPHA = 0.05
-# 0 keeps both declared refit cadences. A positive value replaces them, which is how a
-# smoke run bounds the two walks without narrowing the universe: fewer estimates, the same
-# rows and the same columns. The burn-ins are never overridden - a shorter one would move
-# which sessions carry a value, and the coverage assertions below are about exactly that.
+# 设为 0 时保留两个已声明的重新拟合频率。正数会替换它们，快速检查时可用更少的估计次数限制两次遍历，而不缩小资产池：行数和列数保持不变。
+# 预热期不会被覆盖——若将其缩短，哪些时段有值就会改变，而下方覆盖率断言检查的正是这一点。
 REFIT_EVERY_OVERRIDE = 0
 
 # %% [markdown]
-# Three more settings come from `config/setup.yaml`, the file that also configures
-# [`03_financial_features`](03_financial_features.ipynb). The universe is the thirty
-# products and the sectors they belong to. The two windows are the ones that stage uses
-# to smooth carry and to express it as a z-score - the number of standard deviations
-# carry sits from its own recent average - so that the series built in section C is the
-# same series that stage writes under the name `carry_zscore_63d`, in a different shape.
+# 另外三项设置来自 `config/setup.yaml`，该文件也配置了 [`03_financial_features`](03_financial_features.ipynb)。资产池包括 30 种产品及其所属板块。
+# 两个窗口用于平滑 carry，并将其转换为 z 分数——即 carry 与自身近期均值相差多少个标准差——因此 C 节构建的序列与该阶段以 `carry_zscore_63d` 名称写出的序列相同，
+# 只是数据形状不同。
 
 # %%
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
@@ -174,8 +140,7 @@ assert len(ALL_PRODUCTS) == SETUP["universe"]["n_products"], (
 CARRY_SMOOTHING = int(SETUP["features"]["windows"]["carry_smoothing"])
 CARRY_ZSCORE_WINDOW = int(SETUP["features"]["windows"]["carry_zscore"][0])
 
-# The estimation schedule, read rather than typed, so the comments in `setup.yaml` that
-# say what each count decides stay next to the value the notebook uses.
+# 估计计划从配置读取而非手工输入，这样 `setup.yaml` 中解释各计数用途的注释就能与笔记本实际使用的数值放在一起。
 MODEL_BASED = SETUP["model_based"]
 ARIMA_BURNIN = int(MODEL_BASED["arima"]["burnin"])
 ARIMA_REFIT_FREQ = int(MODEL_BASED["arima"]["refit_every"])
@@ -187,9 +152,7 @@ if REFIT_EVERY_OVERRIDE:
     ARIMA_REFIT_FREQ = HMM_REFIT_EVERY = REFIT_EVERY_OVERRIDE
     print(f"Reduced run: both refit cadences replaced with {REFIT_EVERY_OVERRIDE}")
 
-# Two sessions carry one clearing venue's settlement file and not the other's; `setup.yaml`
-# says which and why. They are dropped here so no series is differenced across a date on
-# which half the universe has no settlement price.
+# 有两个时段只有一个清算场所提供结算文件，另一个没有；`setup.yaml` 会说明具体时段及原因。此处将它们剔除，避免任何序列跨越资产池中半数产品都没有结算价的日期作差。
 EXCLUDED_SESSIONS = [
     date.fromisoformat(str(d)) for d in SETUP["universe"].get("excluded_sessions", [])
 ]
@@ -210,13 +173,12 @@ print(f"  ARIMA        burn-in {ARIMA_BURNIN:>4}, refit every {ARIMA_REFIT_FREQ:
 print(f"  carry regime burn-in {HMM_BURNIN:>4}, refit every {HMM_REFIT_EVERY:>3}")
 
 # %% [markdown]
-# ## The data these models read
+# <a id="the-data-these-models-read"></a>
 #
-# One row per product, expiry and session, carrying that contract's settlement price.
-# **Product** is a futures contract's underlying - corn, gold, the S&P 500 index - and
-# each product trades in several contracts at once that differ only in when they expire.
-# Those are indexed by `position`: position 0 is the contract expiring soonest, the
-# **front month**; position 1 is the one after it; position 2 the one after that.
+# ## 这些模型读取的数据
+#
+# 每行对应一种产品、一个到期合约和一个交易时段，并记录该合约的结算价。**产品**是期货合约的标的——例如玉米、黄金、标准普尔 500 指数——
+# 每种产品会同时交易多个合约，彼此仅到期时间不同。它们按 `position` 编号：位置 0 是最早到期的合约，即**近月合约**；位置 1 是下一个合约；位置 2 再下一个。
 
 # %%
 df = load_cme_futures(products=sorted(ALL_PRODUCTS)).rename(
@@ -231,24 +193,14 @@ print(f"Loaded {len(df):,} rows, {df['product'].n_unique()} products")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
 # %% [markdown]
-# The thirty products are not thirty interchangeable series. They are seven groups of
-# things that move for their own reasons, and the models below fit one product at a time,
-# so a product's group is what the reader should carry forward about it.
+# 这 30 种产品并非 30 条可以互换的序列，而是由七类各有自身驱动因素的产品组成；下方模型逐个产品拟合，因此读者应记住每种产品所属的类别。
 #
-# Each row is one sector: the products in it, the session its earliest product first
-# quoted, the session by which all of them were quoting, and how many front-month
-# product-sessions it contributes. Two things to read off it.
+# 表中每行对应一个板块：包含的产品、该板块最早开始报价的产品所对应时段、板块内所有产品均已开始报价的时段，以及该板块贡献的近月产品时段数。需要从表中读出两点。
 #
-# The panel starts together. Every sector's two date columns hold the same session, with
-# one exception, and that exception is why the equity-index row contributes fewer sessions
-# than any other four-product sector. Comparing the two date columns is how to find it.
+# 面板中的产品几乎同时开始。除一个例外外，每个板块的两个日期列都相同；这一例外也解释了为何股指板块的时段数少于任何其他包含四种产品的板块。对照这两个日期列即可找到它。
 #
-# The rest of the spread in the session counts is holiday calendars. These sectors do not
-# close on the same days, so per product the agricultural and livestock contracts quote
-# about a hundred fewer sessions across the panel than the financial ones. That is a small
-# effect for a model fitted one product at a time, and a large one for section C.3, which
-# has to average carry across all of them on every session and therefore has to decide
-# what to do about the ones that did not settle.
+# 时段数的其余差异来自假日日历。各板块并非在同一天休市，因此农业和畜牧业产品在整个面板中的报价时段数，比金融类产品每种少约 100 个。
+# 对逐个产品拟合的模型而言，这一影响较小；对 C.3 而言则很大，因为它必须在每个时段对所有产品的 carry 求平均，因此需要决定如何处理未结算的产品。
 
 # %%
 _front = df.filter(pl.col("position") == 0)
@@ -272,101 +224,62 @@ universe_table = (
 universe_table
 
 # %% [markdown]
-# ## A. Why a feature built from a fitted model is a different hazard
+# <a id="a-why-a-feature-built-from-a-fitted-model-is-a-different-hazard"></a>
 #
-# The features in [`03_financial_features`](03_financial_features.ipynb) are formulas. A
-# 63-session average of carry on 3 March reads carry on the 63 sessions up to 3 March and
-# nothing else, so whether it could have been computed at the time is settled by looking
-# at the formula.
+# ## A. 为什么基于拟合模型构建的特征会带来另一类风险
 #
-# The features in this notebook are not formulas. Each one is the output of a model whose
-# **parameters were estimated from data**, and those parameters are part of what the
-# feature knows. Suppose the hidden Markov model in section C is estimated once on the
-# whole price history and then asked which state the market was in on 3 March 2016. Its
-# answer depends on the two state means and the transition probabilities it settled on,
-# and those were computed from every session in the file - including 2023. Nothing in the
-# formula for 3 March mentions 2023. The dependence runs through the parameters instead,
-# and it is invisible at the point where the number is used.
+# [`03_financial_features`](03_financial_features.ipynb) 中的特征是公式。3 月 3 日的 63 时段 carry 均值读取截至 3 月 3 日的 63 个时段的 carry，
+# 不读取其他数据；因此只需查看公式，就能确定当时是否可以计算出该值。
 #
-# That failure is worth naming precisely because it does not announce itself. The
-# notebook runs without error, the feature looks reasonable, and it correlates with future
-# returns better than it should - because it was partly built from them. A model trained
-# on such a feature reports a performance the same strategy could never have earned, and
-# the gap only appears when someone tries to trade it.
+# 本笔记本中的特征不是公式。每个特征都是某个模型的输出，而模型的**参数是根据数据估计的**；这些参数本身也是特征所包含信息的一部分。假设 C 节的隐马尔可夫模型
+# 只在全部价格历史上估计一次，然后用来判断 2016 年 3 月 3 日市场处于哪种状态。判断结果取决于模型最终确定的两个状态均值和转移概率，而这些参数是用文件中的全部时段计算的——包括 2023 年。
+# 3 月 3 日的公式里没有提到 2023 年；这种依赖是经由参数引入的，使用该数值时并不可见。
 #
-# The rule that removes it is one sentence: **no parameter behind the value for a session
-# may have seen that session or any later one.** It has two halves, and both are enforced
-# below.
+# 需要准确指出这种错误，正因为它不会自行显现。笔记本运行时没有报错，特征看起来合理，而且与未来收益的相关性高得不应如此——因为特征有一部分是由这些收益构造的。
+# 使用这种特征训练的模型会报告策略实际上不可能取得的表现，只有真正尝试交易时才会暴露差距。
 #
-# **Bound where the parameters come from.** Both fitted models here do it the same way:
-# **re-estimate as the walk proceeds.** Spend a burn-in, fit, use that fit for the next
-# `refit_every` sessions, then refit on everything up to that point. No session is ever
-# used to estimate the model that speaks for it, whether or not a period boundary happens
-# to sit nearby.
+# 消除该错误的规则可以用一句话概括：**任何决定某时段特征值的参数，都不得使用该时段或更晚时段的数据。** 这条规则包含两个方面，下方会同时落实。
 #
-# **A walk-forward period does not do this job, and until 2026-09-04 the hidden Markov
-# model in C.3 relied on it to.** Estimating once per period on that period's whole
-# training window and then filtering forward from the *start* of that window is causal for
-# the evaluation sessions and is not causal for the training ones: the earliest training
-# rows of an eight-year window carried parameters estimated from eight years of their own
-# future, while every evaluation row carried parameters estimated only from its past. A
-# model downstream was then fitted on one version of the column and scored on another.
-# Nothing raised, because a period's rows are internally consistent and the artifact
-# recorded no estimation window. C.1's ARIMA was already on a refit schedule; C.3 now is
-# too, and the schedule is what bounds an estimate rather than the period - which is why
-# the file this notebook writes carries no period column at all.
+# **限定参数的来源。** 这里的两个拟合模型都采用同一方式：**沿时间步进并重新估计。** 先经过预热期，再拟合模型；接下来的 `refit_every` 个时段使用该次拟合结果，
+# 随后再用截至当时的全部数据重新拟合。无论附近是否有评估期边界，都不会用某个时段来估计负责描述该时段的模型。
 #
-# **Run the fitted model forward, never backward.** Even a model estimated on training
-# data can look ahead when it is *applied*. A hidden Markov model can be asked two
-# different questions about 3 March: what is the most likely state given everything up to
-# 3 March, or given the whole series. The second question is the one the standard library
-# call answers by default, and its answer for 3 March changes when data from April
-# arrives. Only the first is a quantity that existed on 3 March. Section C runs the first
-# and demonstrates the difference by deleting the later observations and checking the
-# number does not move.
+# **前向验证期不能代替这一工作；直到 2026-09-04，C.3 中的隐马尔可夫模型一直依赖它完成这项工作。** 若每个周期只在该周期的整个训练窗口上估计一次，再从窗口*起点*开始向前滤波，
+# 对评估时段而言具有因果性，对训练时段则没有：八年窗口中最早的训练行，其参数来自自身未来八年的数据；而评估行的参数只来自过去。下游模型因此在一种版本的列上拟合，
+# 又在另一种版本上评分。整个过程没有报错，因为同一周期内的行彼此一致，而产物也没有记录估计窗口。C.1 中的 ARIMA 已采用重新估计计划；C.3 现在也如此。限定估计结果的是计划而非周期，
+# 因此本笔记本写出的文件完全不包含周期列。
 #
-# ## B. The periods, and what they are for
+# **向前运行拟合好的模型，绝不反向运行。** 即使模型是在训练数据上估计的，*应用*时仍可能偷看未来。针对 3 月 3 日，隐马尔可夫模型可以回答两个不同的问题：
+# 根据截至 3 月 3 日的全部数据，最可能的状态是什么；或者根据整个序列，最可能的状态是什么。标准库调用默认回答第二个问题；4 月数据到达后，3 月 3 日的答案也会改变。
+# 只有第一个答案是在 3 月 3 日当时就存在的量。C 节会运行第一种方式，并通过删除后续观测、检查结果不变来展示两者差异。
 #
-# The walk-forward boundaries are resolved here, and what they bound is the **screen** in
-# section F, not the fits. A screen run over the sessions an estimate read reports how well
-# a feature fits history rather than whether it predicts, so section F is cut to the
-# evaluation windows. What bounds a fit is the schedule above.
+# <a id="b-the-periods-and-what-they-are-for"></a>
 #
-# The one boundary that does bind every fit is where the holdout opens: past it neither
-# model re-estimates, and each carries the last estimate it made before the boundary
-# across the window frozen. A coefficient refitted on holdout sessions is a parameter
-# estimated on the holdout however causal the forecast around it looks.
+# ## B. 周期及其用途
 #
-# They are derived from the forward-return file rather than from the price file. The two
-# do not span the same dates: a forward return needs a window after it to resolve, so the
-# label file stops earlier than the prices. The model notebooks downstream cut their
-# periods from the label file, so cutting from the same frame here is what makes a period
-# number in this artifact mean the same thing on both sides of the join.
+# 此处解析前向验证边界，但它们限定的是 F 节的**筛查**，而不是拟合过程。若在估计时用过的时段上筛查，只能说明特征对历史的拟合程度，无法说明它是否有预测力；
+# 因此 F 节只使用评估窗口。限定拟合范围的是上方的估计计划。
+#
+# 唯一会限定所有拟合过程的边界是留出集起点：越过该边界后，两个模型都不再重新估计；它们会冻结边界前最后一次估计结果，并在整个窗口中沿用。即使周围的预测看起来具有因果性，
+# 在留出时段上重新拟合的系数仍然是由留出集估计出的参数。
+#
+# 这些边界从前向收益文件而非价格文件派生。两者的日期范围不同：前向收益需要后续窗口才能确定，所以标签文件会早于价格文件结束。下游模型笔记本也从标签文件划分周期；
+# 因此此处从同一数据框划分，才能保证合并时产物里的周期编号在两侧含义一致。
 
 # %% [markdown]
-# Three things are resolved here and used everywhere below.
+# 此处解析三项设置，供下方所有内容使用。
 #
-# **Which forward return the case study is built around.** It is read from the
-# configuration rather than typed, because the same choice has to pick three things at
-# once: the file [`02_labels`](02_labels.ipynb) wrote, the gap left between each training
-# and evaluation window, and the correlation lag in section F.
+# **本案例所依据的前向收益。** 该值从配置中读取而非手工输入，因为同一选择要同时决定三项内容：[`02_labels`](02_labels.ipynb) 写出的文件、每对训练与评估窗口之间的间隔，
+# 以及 F 节计算相关性时采用的滞后期。
 #
-# **The gap between training and evaluation.** A decision made on the last training
-# session is only settled `LABEL_HORIZON_SESSIONS` sessions later. If evaluation began the
-# next session, the model would be scored on days whose outcome overlaps days it was
-# trained on. So the two windows are held that far apart. The practice is called
-# **purging**, and the gap is what `LABEL_BUFFER` sizes.
+# **训练期与评估期之间的间隔。** 在最后一个训练时段作出的决策，要到 `LABEL_HORIZON_SESSIONS` 个时段后才确定结果。若评估期从下一时段开始，
+# 模型就会在结果与训练期重叠的日期上评分。因此要让两个窗口相隔这么远。这个做法称为**purging（清除）**，间隔长度由 `LABEL_BUFFER` 设定。
 #
-# **Where the holdout begins.** The last stretch of history is held back and not read by
-# anything in the research process, so that there is one period left at the end on which
-# the finished strategy can be run as if for the first time. Its first session is
-# `HOLDOUT_START`.
+# **留出集从何处开始。** 历史末尾的一段数据会被保留起来，不供研究过程中的任何环节读取；这样最后就留有一个周期，可以像首次运行那样检验完成后的策略。
+# 该周期的首个时段是 `HOLDOUT_START`。
 #
-# Section F needs a stricter boundary than that. It scores features against a forward
-# return, and a decision on date `t` is settled `LABEL_HORIZON_SESSIONS` sessions after
-# `t`. For that outcome to be observable outside the holdout, `t` itself has to fall that
-# many sessions earlier than the holdout does - so the last date section F may score is
-# `LAST_SCORABLE_DECISION_DATE`, counted on the sessions the exchange actually traded.
+# F 节需要比这更严格的边界。它会依据前向收益对特征评分；日期 `t` 的决策所对应的前向收益跨越 `LABEL_HORIZON_SESSIONS` 个时段，
+# 因此要到 `t` 之后这么多个时段才确定。若要在留出集之外观察到该结果，`t` 本身必须比留出集起点提前这么多个时段；因此 F 节可以评分的最后日期是 `LAST_SCORABLE_DECISION_DATE`，
+# 并按交易所实际开市的时段计数。
 
 # %%
 PRIMARY_LABEL = SETUP["labels"]["primary"]
@@ -411,21 +324,13 @@ print(
 )
 
 # %% [markdown]
-# The figure draws the five evaluation windows and the gap in front of each. Read it as a
-# picture of what section F screens over, not of what bounds a fit - nothing here bounds a
-# fit any more. The gap between each pair of bars is the purge, sized to the label horizon
-# so that no training session's outcome reaches into the window a model is scored on, and
-# no bar crosses into the shaded holdout.
+# 该图画出五个评估窗口及其前方的间隔。应将它理解为 F 节筛查范围的示意图，而非拟合边界——这里已没有任何内容依靠这些周期来限定拟合。
+# 每对柱形之间的间隔就是清除区，长度按标签期限设置，以确保训练时段的结果不会延伸到模型评分窗口中，且任一柱形都不进入阴影标示的留出集。
 #
-# The estimation schedule is drawn separately, once the series each model reads has been
-# built: ARIMA at the end of C.1 and the regime chain at the end of C.3, each against its
-# own series, because their burn-ins are paid on series that begin at different dates.
+# 各模型读取的序列构建完成后，会另行绘制估计计划：C.1 末尾绘制 ARIMA，C.3 末尾绘制状态链；二者分别依据各自的序列，因为它们的预热期从不同日期开始计算。
 #
-# **The file this notebook writes carries rows dated inside the holdout, and that is
-# deliberate.** A holdout evaluation downstream needs a feature value on those sessions.
-# What must not reach into the holdout is an estimate, and neither model makes one there:
-# both stop re-estimating at the last session before the boundary and carry that estimate
-# across frozen. Section E prints, column by column, what is populated where.
+# **本笔记本写出的文件包含日期落在留出集内的行，这是有意为之。** 下游的留出集评估需要这些时段上的特征值。不得延伸到留出集内的是参数估计，
+# 两个模型都不会在那里重新估计：它们都会在边界前最后一个时段停止重估，并在冻结状态下沿用该次估计。E 节会逐列打印各处的填充值情况。
 
 # %%
 fig = go.Figure()
@@ -487,45 +392,32 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## The input all three models read: carry
+# <a id="the-input-all-three-models-read-carry"></a>
 #
-# Carry is how far the front-month contract settles above the next one along, as a
-# fraction of the front price, scaled by twelve:
+# ## 三个模型共同读取的输入：carry
+#
+# Carry 表示近月合约结算价高于次近月合约的幅度，占近月价格的比例，再乘以 12：
 #
 # $$c_{p,t} = 12 \times \frac{F^{(0)}_{p,t} - F^{(1)}_{p,t}}{F^{(0)}_{p,t}}$$
 #
-# where the superscript is the contract position. A trader holding the front month has to
-# replace it with the next contract before it expires, and that gap is what the
-# replacement earns or costs. It is positive in **backwardation**, where the nearer
-# contract is the dearer one, and negative in **contango**, where it is the cheaper one.
+# 其中上标表示合约位置。持有近月合约的交易者必须在它到期前换成下一个合约；这两个合约之间的价差就是换仓时获得的收益或承担的成本。
+# 近月合约价格更高时，carry 在 **backwardation** 状态下为正；价格更低时，carry 在 **contango** 状态下为负。
 #
-# **The twelve is a scale factor, not an annual rate.** It would turn a one-month spread
-# into a yearly one, and the four energy curves in this universe do list a contract every
-# month. The other twenty-six are on quarterly or irregular cycles, so for them twelve is
-# the wrong multiple for an annual rate and the number is not one. It is the same constant
-# for every product on every date, so it changes no ranking and no z-score; what it does
-# not deliver is a level that means the same thing on a Treasury curve as on a crude one.
+# **这里乘以 12 是尺度因子，不是年化率。** 它可以将月度价差换算成年率，本资产池中的四种能源曲线确实每月挂牌合约。其余 26 种按季度或不规则周期挂牌，
+# 因此对它们而言，乘以 12 并非正确的年化倍数，数值也不是年化率。所有产品、所有日期乘的都是同一常数，所以不会改变排序或 z 分数；
+# 但它不能使国债曲线和原油曲线上的 carry 水平具有相同含义。
 #
-# Two derived series come out of it. **Smoothed carry** is carry averaged over
-# `CARRY_SMOOTHING` sessions, which removes the daily settlement noise the models would
-# otherwise fit. **The carry z-score** expresses that smoothed level as the number of
-# standard deviations it sits from its own average over the previous
-# `CARRY_ZSCORE_WINDOW` sessions, so that gold in dollars and corn in cents can be
-# compared on one scale.
+# 由此得到两个衍生序列。**平滑 carry** 是对 `CARRY_SMOOTHING` 个时段的 carry 取平均，去除模型原本会拟合的日结算噪声。**Carry z 分数**
+# 表示平滑后的水平值偏离此前 `CARRY_ZSCORE_WINDOW` 个时段自身均值多少个标准差，因此可以在同一尺度上比较以美元计价的黄金和以美分计价的玉米。
 #
-# [`03_financial_features`](03_financial_features.ipynb) writes the same z-score under the
-# name `carry_zscore_63d`, but with one row per contract rather than one per product. The
-# models here need one series per product, so the same definition is recomputed in that
-# shape from the raw prices - both windows read from the same configuration - rather than
-# reshaped out of that file. This is why the file this notebook writes records the raw
-# prices as its input and no other feature file.
+# [`03_financial_features`](03_financial_features.ipynb) 以 `carry_zscore_63d` 为名写入相同的 z 分数，但每个合约一行，而非每种产品一行。这里的模型需要每种产品一条序列，
+# 因此会从原始价格按相同定义重新计算——两个窗口都读取同一配置——而不是将该文件改形后使用。这就是本笔记本写出的文件将原始价格而非其他特征文件记录为输入的原因。
 
 
 # %%
 def compute_carry(data: pl.DataFrame) -> pl.DataFrame:
-    """Compute carry percentage from front and deferred month prices."""
-    # Raw (unadjusted) close: the term-structure spread must read contemporaneous
-    # tenor levels, not the ratio-adjusted series whose levels encode roll history.
+    """根据近月和远月合约价格计算 carry 百分比。"""
+# 原始（未调整）收盘价：期限结构价差必须读取同一时点各期限的价格水平，而非水平值包含展期历史的比率调整序列。
     front = (
         data.filter(pl.col("position") == 0)
         .select(["product", "timestamp", "raw_close"])
@@ -542,7 +434,7 @@ def compute_carry(data: pl.DataFrame) -> pl.DataFrame:
         ((pl.col("c0_price") - pl.col("c1_price")) / pl.col("c0_price") * 12).alias("carry_pct")
     )
 
-    # Smoothed carry and z-score, on the windows setup.yaml declares
+# 使用 setup.yaml 声明的窗口计算平滑 carry 和 z 分数。
     carry_df = carry_df.sort(["product", "timestamp"])
     carry_df = carry_df.with_columns(
         pl.col("carry_pct")
@@ -576,131 +468,95 @@ print(f"Carry data: {len(carry):,} product-dates")
 # %% [markdown]
 # ---
 #
-# ## C. The three models
+# <a id="c-the-three-models"></a>
 #
-# Each subsection below states what the model infers, where its parameters are allowed to
-# come from, and ends with an assertion that runs - not a comment claiming the
-# window held, but a check that fails the notebook if it did not.
+# ## C. 三种模型
 #
-# ### C.1 ARIMA: what carry does next
+# 下方每个小节都会说明模型推断的内容、参数允许来自哪里，并以实际运行的断言结束——它不是声称窗口合规的注释，而是未通过时会令笔记本失败的检查。
 #
-# Term structure changes gradually, so today's carry z-score carries information about
-# tomorrow's. ARIMA is the standard model for that kind of series: it writes the next
-# value as a weighted sum of recent values and of recent forecast errors, and estimates
-# the weights. Its three orders say how many of each go in - `p` past values, `q` past
-# errors, and `d` differences taken first if the series drifts rather than reverting.
+# <a id="c1-arima-what-carry-does-next"></a>
 #
-# The orders are declared in `setup.yaml` rather than searched for at each refit, and the
-# cell below sets out the measurement behind that. Only the weights are re-estimated on the
-# schedule; `p`, `d` and `q` stay put, so the forecast means the same thing in every block.
-# Seasonal terms play no part here, because the seasonality this case study cares about is
-# measured directly in C.2.
+# ### C.1 ARIMA：carry 接下来如何变化
 #
-# **Why every value it emits is a forecast and not a fit.** One call walks each product's
-# whole history a session at a time: at each step the model sees the history up to that
-# session and predicts the next one. What is emitted for a session is therefore the
-# prediction made before the session happened, and the weights behind it are re-estimated
-# every `ARIMA_REFIT_FREQ` steps. There are no fitted-in-place values anywhere in the
-# output. The walk cannot begin until there is enough history to estimate from, so the
-# first `ARIMA_BURNIN` sessions of each product's history get no value.
+# 期限结构变化缓慢，因此今天的 carry z 分数包含关于明天的信息。ARIMA 是这类序列的标准模型：它将下一时段的值表示为近期值和近期预测误差的加权和，
+# 并估计这些权重。它的三个阶数说明分别使用多少项：`p` 个历史值、`q` 个历史误差，以及在序列呈漂移而非均值回复时先作 `d` 阶差分。
 #
-# The two features are the forecast itself, `arima_carry_forecast`, and what it missed,
-# `arima_carry_residual` - the realised z-score minus the forecast. A large residual says
-# carry moved in a way its own recent path did not imply.
+# 阶数在 `setup.yaml` 中声明，而非每次重新拟合时搜索；下方单元格给出了这样设定的测量依据。计划中只重新估计权重；`p`、`d` 和 `q` 保持不变，
+# 所以每个区块中的预测含义一致。这里不包含季节项，因为本案例关注的季节性会在 C.2 中直接衡量。
+#
+# **为何输出的每个值都是预测值，而非拟合值。** 一次调用会逐时段遍历每种产品的全部历史：每一步中，模型读取截至该时段的历史并预测下一时段。
+# 因此，某时段的输出是在该时段发生前作出的预测，其背后的权重每隔 `ARIMA_REFIT_FREQ` 个时段重新估计一次。输出中没有任何原位拟合值。
+# 只有累积足够历史后才能开始遍历，因此每种产品历史开头的 `ARIMA_BURNIN` 个时段都没有值。
+#
+# 两个特征分别是预测值本身 `arima_carry_forecast`，以及预测误差 `arima_carry_residual`——实际 z 分数减去预测值。残差较大表示 carry 的变化并非其近期路径所暗示。
 
 # %% [markdown]
-# Every product with enough history goes into one call, as a long frame keyed by product
-# and date. The library walks those series together, spread across cores. It is the same
-# walk-forward routine as
-# [`10_uncertainty_features`](../../09_model_based_features/10_uncertainty_features.ipynb),
-# and the two settings that govern it - the burn-in and the refit cadence - are the ones
-# `setup.yaml` declares under `model_based.arima`.
+# 每种历史数据足够长的产品都会纳入同一次调用，并以产品和日期为键构成长表。该库会将这些序列分配到多个核心上并行遍历。
+# 它与 [`10_uncertainty_features`](../../09_model_based_features/10_uncertainty_features.ipynb) 使用同一前向遍历程序，控制程序的两个设置——预热期和重新拟合频率——
+# 来自 `setup.yaml` 中 `model_based.arima` 的声明。
 
 # %%
 _carry_ts_dtype = carry.schema["timestamp"]
 
 
 # %% [markdown]
-# The carry frame carries `pl.Date`, so a bound written as a Python date is cast to the
-# column's own dtype; that is what makes an inclusive upper bound cover the last session.
+# carry 数据框中的时间戳类型为 `pl.Date`，因此以 Python 日期对象书写的边界会被转换为列本身的数据类型；这使包含式上界能够覆盖最后一个时段。
 
 
 # %%
 def _date_lit(value) -> pl.Expr:
-    """Cast a Python date or timestamp to the carry frame's timestamp dtype."""
+    """将 Python 日期或时间戳转换为 carry 数据框的时间戳类型。"""
     return pl.lit(pd.Timestamp(value).date()).cast(_carry_ts_dtype)
 
 
 # %% [markdown]
-# **One walk per product over the whole history, not one per period.**
+# **每种产品在完整历史上只走一次，而非每个周期单独走一次。**
 #
-# The periods do not bound this model. It re-estimates every `ARIMA_REFIT_FREQ` sessions on
-# everything up to that point, so a forecast for a session is made by weights fitted only on
-# earlier ones, whether or not a period boundary happens to sit nearby. That is the schedule
-# section A describes, and the hidden Markov model in C.3 is on one too, so no forecast is
-# replicated onto anything. One value per product and session goes into the file.
+# 周期不限定该模型。它每隔 `ARIMA_REFIT_FREQ` 个时段便使用截至当时的全部数据重新估计，因此某个时段的预测只由更早时段拟合出的权重生成，无论附近是否有周期边界。
+# 这就是 A 节所述的计划，C.3 中的隐马尔可夫模型也采用同样计划，所以不会重复复制预测值。文件中每种产品、每个时段只有一个值。
 #
-# Cutting the walk per period buys nothing and costs two things. The cross-validation call takes
-# one `n_windows` for every series and validates it against the shortest, so one call per period
-# means one walk length per period, and RTY, listed 2017-07-10, is the shortest eligible series
-# in all five. Every other product would be truncated to RTY's length, the forecasts would land
-# at the end of each window, and every period's ARIMA would begin in 2018 whatever its window
-# was - including the period that opens in 2015. The last period's training rows would be 99.87%
-# empty of a feature its fits declared they were using. The second cost is quieter: the burn-in
-# year would be paid once per period rather than once.
+# 按周期切分遍历既无收益，又有两项代价。交叉验证调用对所有序列共用一个 `n_windows`，并以最短序列校验；因此每个周期单独调用一次，就会为每个周期单独确定遍历长度。
+# RTY 于 2017-07-10 开始挂牌，是五个周期中最短的合格序列。其他产品都会被截断到 RTY 的长度，预测值落在各自窗口末端；无论周期原本起于何时，每个周期的 ARIMA 都会从 2018 年开始，
+# 包括 2015 年开启的周期。最后一个周期的训练行中，模型拟合时声明要使用的特征有 99.87% 为空。第二项代价不那么明显：每个周期都要重新支付一年的预热期，而不是只支付一次。
 #
-# Carry is not thin early. It is 99.3% non-null across all thirty products back to 2011; the gap
-# would be the call shape.
+# Carry 在早期并不稀疏。对全部 30 种产品而言，从 2011 年起其非 null 比例达到 99.3%；那样的缺口会由调用方式造成。
 #
-# One walk per product is also **cheaper than a walk per period**. The five periods overlap - the
-# most recent spans 2015 to 2023, the oldest 2011 to 2019 - so forecasting per period repeats the
-# same product-dates up to five times and keeps one. On this panel: 86,204 forecasts against
-# 123,870.
+# 每种产品只遍历一次也**比每个周期各走一次更省计算**。五个周期彼此重叠——最近的覆盖 2015 至 2023 年，最早的覆盖 2011 至 2019 年——因此按周期预测会重复生成相同产品日期的结果，
+# 最多重复五次，之后再只保留一次。在此面板上，单次遍历产生 86,204 个预测值，按周期遍历则产生 123,870 个。
 
 # %% [markdown]
-# ### The order is declared, not searched for
+# <a id="the-order-is-declared-not-searched-for"></a>
 #
-# The order is read from `setup.yaml` rather than chosen automatically at every refit by a
-# stepwise search over whichever `(p, d, q)` scores best on the history available at that
-# point. That is a choice about the model rather than about the code around it, so here is the
-# measurement behind it.
+# ### 阶数由配置声明，而非搜索确定
 #
-# Sampling eight refit cutoffs on each of the 30 eligible products - 240 order searches - the
-# automatic selection returns **34 distinct orders**, and **no product holds a single order
-# across its own walk**. The most common, `(2,0,1)`, takes 11.7% of the searches and `(2,0,2)`
-# 10.4%; the steadiest product spends 6 of its 8 cutoffs on one order and the rest move more
-# than that.
+# 阶数从 `setup.yaml` 读取，而非每次重新拟合时，根据当时可用历史逐步搜索得分最高的 `(p, d, q)`。这是模型本身的选择，而非周边代码的选择，因此这里给出作出该决定的测量依据。
 #
-# An order that changes almost every month, on an expanding window of the same series, is the
-# information criterion tracking the sample rather than structure being found. It also makes
-# `arima_carry_forecast` a different quantity in every block, which is the property that
-# breaks a comparison across chapters: two products' forecasts, or the same product's in two
-# periods, would not be made by the same model.
+# 在 30 种符合条件的产品上各抽取 8 个重新拟合截点，共搜索 240 次阶数组合。自动选择得到 **34 种不同阶数组合**，而且**没有任何产品在整个遍历过程中保持同一阶数**。
+# 最常见的是 `(2,0,1)`，占搜索次数的 11.7%；`(2,0,2)` 则占 10.4%。最稳定的产品也只在 8 个截点中的 6 个采用同一阶数，其余产品变化更多。
 #
-# `(2,0,1)` is the modal selection, and the more parsimonious of the two orders that are
-# indistinguishable from each other. The differencing is not a search result at all: carry is
-# already a rolling z-score clipped to plus or minus five, so it is stationary before this
-# model reads it, and `d=0` follows from how the input is built. 199 of the 240 searches
-# agreed; the 41 that differenced it were over-differencing a bounded series.
+# 在同一序列不断扩大的窗口上，阶数几乎每个月都变化，说明信息准则追踪的是样本本身，而非识别出了稳定结构。这也会使每个区块中的 `arima_carry_forecast` 含义不同，
+# 从而破坏跨章节比较：不同产品的预测，或同一产品在两个周期中的预测，将不再由同一个模型生成。
+#
+# `(2,0,1)` 是众数选择，也是两个无法区分的阶数中更简约的一个。差分阶数并非搜索结果：carry 已是截断在正负 5 之间的滚动 z 分数，输入模型前已经平稳，
+# 因此根据输入的构造方式取 `d=0`。240 次搜索中有 199 次得到相同结果；另外 41 次对有界序列进行了过度差分。
 
 
 # %%
 def _arima_fit(train: np.ndarray):
-    """Estimate the coefficients on one block, at the order `setup.yaml` declares."""
+    """按 `setup.yaml` 声明的阶数估计一个区块的系数。"""
     with warnings.catch_warnings():
-        # Convergence chatter on a short block is expected and the walk's own burn-in is
-        # what handles it; a fit that genuinely fails raises and stops the walk.
+        # 短区块上的收敛提示属于预期情况，由遍历自身的预热期处理；若拟合确实失败，则会抛出异常并停止遍历。
         warnings.simplefilter("ignore")
         return ARIMA(train[:, 0], order=ARIMA_ORDER).fit()
 
 
 def _arima_apply(fitted, prefix: np.ndarray) -> np.ndarray:
-    """One-step forecasts across a prefix, under the coefficients that block estimated."""
+    """使用该区块估计的系数，对前缀序列逐时段进行单步预测。"""
     return arima_one_step_forecast(fitted, prefix).reshape(-1, 1)
 
 
 def _arima_one_product(payload: tuple[str, np.ndarray, np.ndarray, int]) -> pl.DataFrame:
-    """Walk one product. Module level and picklable, because it runs in a worker process."""
+    """遍历单个产品的序列。定义在模块顶层且可 pickle，以便在工作进程中运行。"""
     product, values, dates, frozen_after = payload
     forecast = walk_forward_feature(
         values.reshape(-1, 1),
@@ -723,22 +579,17 @@ def _arima_one_product(payload: tuple[str, np.ndarray, np.ndarray, int]) -> pl.D
 
 
 # %% [markdown]
-# One walk, not two. A walk cut at `HOLDOUT_START` emits nothing inside the holdout, and a
-# holdout evaluation downstream needs a value on every one of those sessions, so that shape
-# needs a second walk across the holdout with refitting switched off.
+# 只需一次遍历，而非两次。若在 `HOLDOUT_START` 处截断遍历，留出集内就没有任何输出；而下游的留出集评估需要每个留出时段都有值，
+# 因此这种做法需要再遍历一次留出集，并关闭重新拟合。
 #
-# `freeze_after` is that distinction expressed once. The walk runs over the whole series,
-# holdout sessions included, and past the last pre-holdout session it stops re-estimating and
-# keeps applying what it last fitted. What must not reach into the holdout is an *estimate* -
-# a coefficient refitted on holdout sessions is a parameter estimated on the holdout however
-# causal the forecast around it looks - and freezing is what prevents that, rather than a cut
-# on the input. Each forecast still conditions only on carry strictly before its own date,
-# which is the property `arima_one_step_forecast` carries and section A states.
+# `freeze_after` 用一个参数表达了这一区别。遍历覆盖整个序列，包括留出时段；越过留出集之前的最后一个时段后，遍历停止重新估计，并继续应用上一次拟合的结果。
+# 不得进入留出集的是*参数估计*——在留出时段重新拟合的系数就是在留出集上估计的参数，无论其周围的预测看起来多有因果性；防止这种情况靠的是冻结参数，而非截断输入。
+# 每个预测仍只依据其自身日期之前的 carry；这是 `arima_one_step_forecast` 保证的性质，也是 A 节的要求。
 
 
 # %%
 def _arima_walk() -> pl.DataFrame:
-    """One-step walk-forward ARIMA forecasts per product, over each product's whole history."""
+    """为每种产品的完整历史逐时段生成 ARIMA 单步前向预测。"""
     full = (
         carry.filter(pl.col("product").is_in(ARIMA_PRODUCTS))
         .drop_nulls(subset=["carry_zscore"])
@@ -753,17 +604,14 @@ def _arima_walk() -> pl.DataFrame:
         }
     )
 
-    # Eligibility is measured on the pre-holdout history, because that is what the estimates
-    # are allowed to come from: a product whose carry only starts inside the holdout has
-    # nothing to fit on, whatever its total length.
+    # 资格根据留出集之前的历史衡量，因为参数估计只允许使用这部分数据：若某产品的 carry 到留出集内才开始出现，那么无论其历史总长度如何，都没有可用于拟合的数据。
     development = full.filter(pl.col("timestamp") < _date_lit(HOLDOUT_START))
     lengths = development.group_by("product").len().sort("len")
     required = ARIMA_BURNIN + 30
     eligible = lengths.filter(pl.col("len") >= required)
     excluded = lengths.filter(pl.col("len") < required)
     if excluded.height:
-        # Named, not counted. A product missing from this feature changes what it covers, and
-        # until 2026-08-23 the exclusion happened silently.
+        # 按产品名称筛选，而非按数量截取。缺少某种产品会改变该特征的覆盖范围；直到 2026-08-23，这种排除都不会显式报告。
         listed = ", ".join(f"{row[0]} ({row[1]})" for row in excluded.iter_rows())
         print(f"  excluded, under {required} carry sessions before the holdout: {listed}")
     if not eligible.height:
@@ -775,16 +623,12 @@ def _arima_walk() -> pl.DataFrame:
         series = full.filter(pl.col("product") == product)
         dates = series["timestamp"].to_numpy()
         values = series["carry_zscore"].to_numpy()
-        # `_date_lit` builds an expression, which against a Series yields another expression
-        # rather than a mask; the count itself is what the walk freezes on.
+        # `_date_lit` 会构造表达式，与 Series 运算后仍得到表达式，而非布尔掩码；遍历冻结的位置由计数结果本身决定。
         frozen_after = int(series.filter(pl.col("timestamp") < _date_lit(HOLDOUT_START)).height)
         payloads.append((product, values, dates, frozen_after))
 
-    # One call per product, spread across processes. The fits are per product and independent,
-    # and running them sequentially was still going after 49 minutes where the whole notebook
-    # used to take 19. A fork context is named rather than left to the default, because Python
-    # 3.14 defaults to forkserver, which re-imports the parent module and cannot reach a
-    # function defined in a notebook kernel.
+    # 每种产品调用一次，并分配到多个进程。各产品的拟合彼此独立；若顺序运行，49 分钟后仍未完成，而整个笔记本过去只需 19 分钟。
+    # 此处明确指定 fork 上下文，而不依赖默认值，因为 Python 3.14 默认使用 forkserver；它会重新导入父模块，无法访问笔记本内核中定义的函数。
     workers = max(1, min(len(payloads), (os.cpu_count() or 2) - 1))
     print(f"  fitting {len(payloads)} products across {workers} processes", flush=True)
     with ProcessPoolExecutor(
@@ -818,25 +662,17 @@ else:
     print("No ARIMA results generated")
 
 # %% [markdown]
-# **Check what the emitted rows are dated, and what each period actually receives.**
+# **核对输出行的日期，以及各周期实际收到的内容。**
 #
-# The date checks are about the boundary rather than about periods. Rows dated before the
-# holdout come from the walk; rows dated inside it come from the frozen tail and have to
-# exist, because a holdout evaluation reads them - an empty holdout was the defect this
-# section was rewritten to fix, and a check that only forbade holdout-dated values would
-# have been satisfied perfectly by emitting none.
+# 日期检查针对的是边界，而非周期。留出集之前的行来自常规遍历；留出集内的行来自冻结尾段，而且必须存在，因为留出集评估要读取它们——本节改写正是为了修复留出集为空的问题；
+# 如果检查只禁止出现留出日期的数值，那么完全不输出任何值也会轻易通过。
 #
-# What none of this establishes is where the weights came from, and no assertion over the
-# output frame could, because the weights are not in the frame. What bounds them is the
-# shape of the call - every refit reads a prefix ending before the sessions it goes on to
-# forecast - together with the holdout cut being applied to the input in `_arima_walk`.
+# 这些检查都无法证明权重来自哪里，任何针对输出数据框的断言也做不到，因为权重不在数据框中。限定权重来源的是调用结构——每次重新拟合只读取一个在后续预测时段之前结束的前缀——
+# 以及 `_arima_walk` 对输入应用的留出边界。
 #
-# Then the coverage, **in both windows of every period**. Until 2026-08-23 this reported the
-# evaluation window only, and a model trains on the other one - so the number printed here
-# was healthy on every run while the oldest period's training rows were 99.87% empty of the
-# same feature. A coverage diagnostic that reads the window the model does not fit on is not
-# evidence about the fit. `rules/notebook-standards.md` C16 now requires both, and this cell
-# is what motivated the clause.
+# 接着检查覆盖率，**覆盖每个周期的两个窗口**。直到 2026-08-23，此处只报告评估窗口；而模型在另一个训练窗口上拟合——因此每次运行时此处的数字都很正常，
+# 最早周期的训练行中同一特征却有 99.87% 为空。读取模型并未拟合的窗口来做覆盖率诊断，不能作为拟合情况的证据。`rules/notebook-standards.md` 的 C16 现已要求同时检查两个窗口，
+# 本单元格正是促成该条款的原因。
 
 # %%
 if len(arima_pl) > 0:
@@ -879,13 +715,9 @@ if len(arima_pl) > 0:
             )
 
 # %% [markdown]
-# **The schedule this walk actually ran, drawn against the series it read.** The grey
-# stretch is the burn-in each product spends before its first forecast; the blue stretch is
-# where the order and weights are re-chosen every `ARIMA_REFIT_FREQ` sessions; the amber
-# stretch past the rule is the holdout, over which the last pre-boundary estimate is carried
-# frozen. Products list at different dates, so the burn-in ends at a different session for
-# each one and the rows are not aligned - the row for the shortest series is the one to read
-# against the evaluation windows in section B.
+# **图中按各序列展示了本次遍历实际采用的计划。** 灰色区间是每种产品在首次预测前经历的预热期；蓝色区间表示每隔 `ARIMA_REFIT_FREQ` 个时段重新选择阶数和权重；
+# 分界线之后的琥珀色区间是留出集，在此区间内沿用边界前最后一次估计结果并保持冻结。产品挂牌日期不同，因此每种产品的预热期结束时段也不同，图中各行不会对齐；
+# 对照 B 节评估窗口时，应查看最短序列所在行。
 
 # %%
 if arima_pl.height:
@@ -919,35 +751,25 @@ if arima_pl.height:
 # %% [markdown]
 # ---
 #
-# ### C.2 A rolling Fourier transform: which cycles carry is running at
+# <a id="c2-a-rolling-fourier-transform-which-cycles-carry-is-running-at"></a>
 #
-# Crops are harvested at the same time each year and heating demand peaks each winter, so
-# the cost of holding a corn or a natural gas position is not the same in every month.
-# Carry inherits that rhythm. A Fourier transform is the tool for finding it: it rewrites
-# a stretch of a series as a sum of waves of different lengths and reports how much of the
-# series' movement each wave accounts for. That amount is conventionally called the
-# **power** at that wave's length.
+# ### C.2 滚动傅里叶变换：carry 正在哪些周期上变化
 #
-# Five numbers per product per session come out of the transform of the previous
-# `FFT_WINDOW` sessions:
+# 谷物每年在同一时节收获，取暖需求也在每个冬季达到峰值，因此持有玉米或天然气仓位的成本并非每个月都相同。Carry 会继承这种周期性。
+# 傅里叶变换可以识别这些周期：它将一段序列改写为不同长度波形的总和，并报告每种波形解释了多少序列变动。通常将该数值称为相应周期长度上的**功率**。
 #
-# - `fft_dominant_period` - the length, in sessions, of the wave with the most power.
-#   Near 252 it says the product is running on an annual cycle; near 21 it says the
-#   movement is monthly and probably not seasonal at all.
-# - `fft_energy_63d` and `fft_energy_126d` - the share of total power sitting at the two
-#   cycle lengths declared in `FFT_TARGET_PERIODS`, quarterly and half-yearly.
-# - `fft_spectral_entropy` - how spread the power is across wave lengths. Low entropy
-#   means one cycle dominates and the series is close to periodic; high entropy means the
-#   power is scattered and no cycle stands out, which is what noise looks like.
-# - `fft_spectral_energy` - the total, which is a measure of how much the series moved at
-#   all over the window and puts the three shares in context.
+# 对此前 `FFT_WINDOW` 个时段的变换，会为每种产品、每个时段生成五个数值：
+#
+# - `fft_dominant_period`——功率最大的波形长度，以时段数表示。接近 252 表示产品遵循年周期；接近 21 则表示其变化按月发生，很可能根本不是季节性变化。
+# - `fft_energy_63d` 和 `fft_energy_126d`——总功率中落在 `FFT_TARGET_PERIODS` 所声明的两个周期长度上的占比，即季度和半年周期。
+# - `fft_spectral_entropy`——功率在不同波长上的分散程度。熵低表示某个周期占主导，序列接近周期性；熵高表示功率分散、没有突出周期，这是噪声的典型表现。
+# - `fft_spectral_energy`——总功率，衡量序列在整个窗口中的总体变化幅度，并为前三个占比提供背景。
 
 
 # %% [markdown]
-# The transform of one window. The window's own average is subtracted first, because the
-# transform reports the flat part of a series - the wave of infinite length - as the
-# largest component of all, and that says only that carry is negative on average, which
-# is not a cycle. That component is dropped from every summary for the same reason.
+# 对一个窗口进行变换。首先减去窗口自身的均值，因为变换会把序列中的平坦部分——无限长的波形——报告为最大分量；这只能说明 carry 的平均值为负，并不代表存在周期。
+# 因此所有汇总结果都同样排除这一分量。
+
 
 
 # %%
@@ -987,8 +809,8 @@ def _fft_window_features(segment: np.ndarray, target_periods: list[int]) -> dict
 
 
 # %% [markdown]
-# The window slides one session at a time and each result is written at the index the
-# window ends *before*, so a value at `t` never reads the observation at `t`.
+# 窗口每次滑动一个时段，每个结果都写在窗口结束*之后*的那个索引位置，因此时点 `t` 的值绝不会读取时点 `t` 的观测。
+
 
 
 # %%
@@ -1025,12 +847,9 @@ def rolling_fft_features(
 
 
 # %% [markdown]
-# One product at a time, over its whole history. This transform is the exception in
-# section C: it estimates nothing. ARIMA fits weights and the model in C.3 fits state
-# means and transition probabilities, so both are bound by a refit schedule; the transform
-# of a window is a fixed calculation on the numbers in it, with no parameters at all. That
-# makes it safe to run once over the full history, on the same footing as a rolling
-# average, and the window is backward-looking, so no session's value reads a later one.
+# 每次处理一种产品的完整历史。这种变换是 C 节中的例外：它不估计任何参数。ARIMA 拟合权重，C.3 的模型拟合状态均值和转移概率，因此二者都受重新拟合计划约束；
+# 对窗口作变换只是对其中数值进行固定计算，不涉及任何参数。因此可以像滚动均值一样在完整历史上运行一次；同时其窗口只回看过去，所以任一时段的值都不会读取未来数据。
+
 
 # %%
 fft_results = []
@@ -1055,11 +874,9 @@ for product in ARIMA_PRODUCTS:
     print(f"  {product}: {valid_count} valid FFT observations")
 
 # %% [markdown]
-# One value per product and session, and that is the whole frame. Until 2026-09-04 these
-# values were then copied once per period, because the period number was part of the key
-# the models downstream joined on and every feature had to carry it. Nothing was estimated,
-# so the copies were identical; they existed to satisfy a key that no longer has a period
-# in it.
+# 每种产品、每个时段一个值，整个数据框也仅包含这些值。直到 2026-09-04，这些值还会按周期复制，因为周期编号属于下游模型执行连接时使用的键，
+# 每个特征都必须带有该编号。由于这里没有参数估计，各份副本完全相同；复制它们只是为了满足一个如今已不再包含周期编号的键。
+
 
 # %%
 if fft_results:
@@ -1082,11 +899,8 @@ else:
     print("No FFT results generated")
 
 # %% [markdown]
-# **Check the window looks backward.** With no parameters, the only way this transform
-# could read the future is through the window itself - an off-by-one in the slice would
-# be enough. Recomputation is what settles it rather than re-reading the code: delete
-# every observation after date `t`, transform what is left, and the value at `t` has to
-# come back identical.
+# **检查窗口是否只读取过去。** 由于这里没有模型参数，变换读取未来的唯一途径就是窗口本身；切片索引只要偏一位就足以造成问题。重新计算比重读代码更能确定这一点：
+# 删除日期 `t` 之后的所有观测，变换剩余数据，然后检查 `t` 时点的值是否保持完全相同。
 
 # %%
 if fft_results:
@@ -1115,89 +929,56 @@ if fft_results:
 # %% [markdown]
 # ---
 #
-# ### C.3 A hidden Markov model: which of two states the book is in
+# <a id="c3-a-hidden-markov-model-which-of-two-states-the-book-is-in"></a>
 #
-# The first two models look at one product at a time. This one looks at the whole book:
-# its input is a single number per session, carry averaged across the thirty products.
+# ### C.3 隐马尔可夫模型：整个持仓组合处于哪种状态
 #
-# A **hidden Markov model** assumes the series was generated by a system that is in one
-# of a small number of states at any moment, that each state produces observations with
-# its own average and spread, and that the system switches between states with fixed
-# probabilities. The states are hidden because they are never observed directly - only
-# the numbers they produce are - and fitting the model means estimating, from the
-# observations alone, what those averages, spreads and switching probabilities are.
+# 前两个模型逐个考察产品；这个模型考察整个持仓组合：每个时段的输入是一个数值，即 30 种产品的平均 carry。
 #
-# Two states are used here, and they correspond to the two shapes the term structure
-# takes. In one, the front contract settles above the next one, so rolling a long
-# position forward earns the difference; that is **backwardation**, and carry is
-# positive. In the other, the next contract is the dearer one, so the same roll pays the
-# difference; that is **contango**, and carry is negative.
+# **隐马尔可夫模型**假设序列由一个系统生成，该系统在任一时刻都处于少数几种状态之一，每种状态产生的观测都有自身均值和离散度，并以固定概率在状态间切换。
+# 这些状态是隐藏的，因为它们不会被直接观测到——只能观测到它们产生的数值；拟合模型就是仅依据这些观测，估计各状态的均值、离散度和切换概率。
 #
-# Two features come out: `hmm_carry_regime_prob`, the probability the book is in the
-# higher-carry state, and `hmm_regime_duration`, how many consecutive sessions the more
-# probable state has held.
+# 此处使用两种状态，分别对应期限结构的两种形态。一种状态下，近月合约结算价高于次近月合约，因此多头持仓展期时会获得价差收益；这就是 **backwardation**，carry 为正。
+# 另一种状态下，次近月合约价格更高，因此同样的展期操作需要支付价差；这就是 **contango**，carry 为负。
 #
-# **Two things have to be got right, and they are different things.** The parameters are
-# re-estimated on a schedule, each estimate reading only sessions earlier than the ones it
-# then speaks for. And the state probabilities are obtained by running the model *forward*
-# - the answer for a session uses that session and every earlier one, and nothing later.
-# The library's own `predict_proba` answers a different question, conditioning on the
-# entire series, and its answer for a given session changes when data from months
-# afterwards arrives. That quantity did not exist at the time and cannot be a feature.
-# Both are checked by assertion below.
+# 输出两个特征：`hmm_carry_regime_prob` 表示整个持仓组合处于高 carry 状态的概率；`hmm_regime_duration` 表示概率更高的状态已连续维持多少个时段。
 #
-# Three pieces of machinery are shared with the other case studies that fit a hidden
-# Markov model, in `case_studies/utils/temporal.py`: the fit that starts EM from a
-# k-means partition, the ordering rule below, and the forward recursion. The recursion
-# in particular reaches into a private part of `hmmlearn`, which is a thing to write
-# once and document once rather than to copy into every notebook that needs it.
+# **两点都必须处理正确，而且它们是不同的问题。** 参数按计划重新估计，每次估计只读取它随后负责描述的时段之前的数据。状态概率则通过模型*前向*运行得到——
+# 某个时段的答案使用该时段和此前的全部时段，不使用之后的数据。库自带的 `predict_proba` 回答的是另一个问题：以整个序列为条件；几个月之后的数据到达时，
+# 它对某个时段的判断也会改变。这个量在当时并不存在，不能作为特征。下方会分别用断言检查这两点。
+#
+# 其他拟合隐马尔可夫模型的案例也共享三项实现，位于 `case_studies/utils/temporal.py`：从 k-means 划分开始 EM 拟合、下方的状态排序规则，以及前向递推。
+# 尤其是前向递推会调用 `hmmlearn` 的私有部分；将其编写并说明一次，比复制到每个需要它的笔记本中更合适。
 
 # %% [markdown]
-# **Fitting the same numbers twice.** The estimation runs on one thread. The seed fixes
-# which random draw is taken, not the order the arithmetic happens in: k-means adds up
-# its distances in parallel, floating-point addition is not associative, so a
-# multi-threaded fit lands on starting means that differ in their last bits, and EM
-# carries that difference into the transition probabilities. Pinned to one thread, two
-# runs of this notebook produce the same feature values - which is what the content
-# fingerprint written in section E is a statement about.
+# **两次拟合得到相同数值。** 参数估计仅使用一个线程。随机种子固定抽取哪个随机数，但不固定运算顺序：k-means 会并行累加距离，浮点加法不满足结合律，
+# 因此多线程拟合得到的初始均值在末位不同，EM 又会把这一差异传递到转移概率中。固定为单线程后，两次运行本笔记本会产生相同的特征值——这正是 E 节内容指纹所要表达的性质。
+
 
 # %% [markdown]
-# **Giving the two states a stable identity.** EM returns them in whatever order it
-# converged to, so without a rule the same fitted state can come back as state 0 for one
-# estimate and state 1 for the next, and a feature named after one of them would mean
-# different things along its own length. The rule has to be the quantity the feature name
-# claims: `hmm_carry_regime_prob` is the probability of the *higher-carry* state, so the
-# states are ordered on their estimated average carry, lower first. Section D draws the two
-# averages across estimates, which is where that ordering can be checked.
+# **为两种状态赋予稳定标识。** EM 会按其收敛时的任意顺序返回状态；如果没有排序规则，同一个拟合状态在一次估计中可能是状态 0，在下一次估计中却成为状态 1，
+# 以状态命名的特征在序列不同位置就会代表不同含义。排序规则必须与特征名称表达的含义一致：`hmm_carry_regime_prob` 是*高 carry* 状态的概率，
+# 因此按估计出的平均 carry 排序，较低的状态在前。D 节会绘制各次估计中的两个均值，以便检查该排序。
 
 # %% [markdown]
-# #### Building the one number per session the model reads
+# <a id="building-the-one-number-per-session-the-model-reads"></a>
 #
-# Carry averaged across the universe sounds simple and is not. Which products go into the
-# average has to be the same from one session to the next, or the number moves when the
-# set of contributors changes rather than when carry does. The sectors on this exchange
-# keep different holiday calendars: a session that closes the metals pits leaves the
-# grains settling as usual, and an average taken over whatever happened to settle jumps
-# for a reason that has nothing to do with the term structure.
+# #### 构建模型每个时段读取的唯一数值
 #
-# So a product that does not settle keeps the carry of its last settlement for
-# `HOLD_LAST_SETTLE_SESSIONS` sessions, carried forward only and never backward. A product
-# absent for longer than that, or not yet trading at all, is left out of that session's
-# average rather than represented by a stale number.
+# 对整个资产池的 carry 求平均听起来简单，实际并非如此。每个时段都必须由相同产品参与平均，否则数值会因参与产品集合变化而改变，而非因为 carry 本身变化。
+# 这个交易所的不同板块采用不同假日日历：金属市场休市时，谷物仍照常结算；若仅对恰好有结算数据的产品求平均，结果就会跳动，而这与期限结构毫无关系。
 #
-# The hold covers part of the problem and the cell below measures which part: how many
-# absences there are, how many last the single closed session the holiday explanation
-# predicts, how long the longest one runs, and what share of the missing product-sessions
-# a two-session hold fills. What the hold does not reach shows up as a smaller set of
-# contributors, and the per-session count of them is printed under it.
+# 因此，某产品当期未结算时，会在 `HOLD_LAST_SETTLE_SESSIONS` 个时段内沿用其最近一次结算时的 carry；只以前值填充后续时段，绝不用后值回填较早时段。
+# 若缺席时间超过该长度，或产品尚未开始交易，则不将其纳入该时段的平均值，而不会用过时数值代替。
 #
-# That measurement is what sets `HOLD_LAST_SETTLE_SESSIONS`, so it is taken over
-# pre-holdout sessions only. A constant chosen by looking at the holdout is a parameter
-# estimated on the holdout, whatever the code that consumes it does afterwards. The
-# observation series the models read stops at the same boundary, for the same reason.
+# 这种沿用方法只能覆盖部分缺失，下方单元格会衡量其覆盖范围：缺席次数、符合假日解释的单时段休市缺口数量、最长缺口持续时间，以及两时段沿用能够填补的产品缺席时段占比。
+# 沿用规则无法覆盖的部分会使参与平均的产品数减少，下方也会打印每个时段的参与产品数。
+#
+# 这些测量结果用于设定 `HOLD_LAST_SETTLE_SESSIONS`，因此只在留出集之前的时段上计算。若根据留出集选择常数，那么无论后续代码如何使用它，
+# 该参数都是在留出集上估计的。模型读取的观测序列也会出于同样原因在同一边界截止。
 
 # %%
-HOLD_LAST_SETTLE_SESSIONS = 2  # sessions a last settlement stands in for
+HOLD_LAST_SETTLE_SESSIONS = 2  # 最近一次结算值可沿用的时段数
 
 pre_holdout_carry = carry.filter(pl.col("timestamp") < _date_lit(HOLDOUT_START))
 _carry_sessions = (
@@ -1230,8 +1011,8 @@ print(
 )
 
 # %% [markdown]
-# The average itself: every product on every session, the hold applied forward, and the
-# mean over whatever is present.
+# 平均值本身：覆盖每种产品和每个时段，按规则将此前结算值沿用到后续时段，并对当时可用的数值求均值。
+
 
 # %%
 _basket_grid = (
@@ -1247,7 +1028,7 @@ held_carry = (
 
 
 def _portfolio_series(source: pl.DataFrame) -> pl.DataFrame:
-    """One carry observation per session, from a complete product grid with the hold applied."""
+    """对完整产品网格应用沿用规则后，每个时段生成一个 carry 观测值。"""
     grid = source.select("timestamp").unique().join(source.select("product").unique(), how="cross")
     held = (
         grid.join(source, on=["product", "timestamp"], how="left")
@@ -1269,12 +1050,9 @@ def _portfolio_series(source: pl.DataFrame) -> pl.DataFrame:
 
 portfolio_carry = _portfolio_series(pre_holdout_carry)
 
-# The same series, uncut. This is the one the walk reads, because the holdout needs a value
-# on every one of its sessions. What must not reach into the holdout is an ESTIMATE, and
-# that is `freeze_after`'s job rather than a cut on the input: past the last pre-holdout
-# session the walk stops re-estimating and keeps applying what it last fitted.
-# `HOLD_LAST_SETTLE_SESSIONS` is still measured on the cut series above, because a constant
-# chosen by looking at the holdout is a parameter estimated on the holdout.
+# 同一序列，不作截断。遍历读取的正是这条序列，因为留出集中的每个时段都需要一个值。不得进入留出集的是参数**估计**；这由 `freeze_after` 控制，而非截断输入：
+# 经过留出集之前的最后一个时段后，遍历停止重新估计，并继续应用最近一次拟合结果。
+# `HOLD_LAST_SETTLE_SESSIONS` 仍在上方截断后的序列上衡量，因为若通过查看留出集选择常数，该参数就是在留出集上估计的。
 portfolio_carry_full = _portfolio_series(carry)
 assert portfolio_carry_full.filter(pl.col("timestamp") < _date_lit(HOLDOUT_START)).equals(
     portfolio_carry
@@ -1292,8 +1070,7 @@ print(
 )
 
 # %% [markdown]
-# How many consecutive sessions the current state has held, counted forward from the
-# first session of the window:
+# 当前状态已连续维持多少个时段，从窗口的首个时段开始按时间顺序向前计数：
 
 
 # %%
@@ -1309,59 +1086,43 @@ def _regime_duration(test_states: np.ndarray) -> np.ndarray:
 
 
 # %% [markdown]
-# **One walk over the whole series, on the schedule `setup.yaml` declares.** The first
-# `HMM_BURNIN` sessions pay for the first estimate and carry no value. From there the chain
-# is re-estimated every `HMM_REFIT_EVERY` sessions on everything up to that point, and each
-# estimate produces the values for the sessions between it and the next one. No session is
-# ever used to estimate the chain that describes it.
+# **按照 `setup.yaml` 声明的计划，对整个序列只遍历一次。** 最初的 `HMM_BURNIN` 个时段用于首次估计，不输出特征值。之后，每隔 `HMM_REFIT_EVERY` 个时段，
+# 都会使用截至当时的全部数据重新估计状态链；每次估计负责生成从该次估计到下次估计之间各时段的值。任何时段都不会被用于估计描述自身的状态链。
 #
-# The filter is run over the whole prefix each time rather than restarted at the block
-# boundary. A filtered probability is a running summary of everything seen so far, so
-# restarting it would hand the first session of a block a summary with no history behind
-# it; running from the beginning with the current parameters and keeping only the block's
-# own rows gives the value a reader would have had at the time, from a chain refreshed on
-# schedule.
+# 每次都会对整个历史前缀运行滤波器，而不是在区块边界重新启动。滤波概率是对截至当时所有观测的持续汇总，因此若在此处重启，区块首个时段的汇总将没有任何历史依据；
+# 使用当前参数从序列起点运行，并只保留该区块的行，才会得到读者当时能够获得的值，也就是按计划刷新的状态链给出的结果。
 #
-# `freeze_after` is the index of the last pre-holdout session. Past it the walk stops
-# re-estimating and keeps applying the last estimate it made, so the holdout gets values
-# and contributes no parameter - the same distinction C.1's ARIMA walk draws, and supplied
-# to both by the shared driver rather than by a second walk in each section.
+# `freeze_after` 是留出集之前最后一个时段的索引。越过该位置后，遍历停止重新估计，并持续应用最近一次估计结果；因此留出集内有特征值，但不参与参数估计。
+# C.1 的 ARIMA 遍历也遵循同一区分；共享驱动器将此规则同时用于二者，而不是由各小节分别进行第二次遍历。
 #
-# **This replaces one fit per period.** Under that arrangement the chain was estimated on a
-# period's whole training window and then filtered forward from the *start* of that same
-# window, so the earliest training rows of an eight-year window carried parameters
-# estimated from eight years of their own future while every evaluation row carried
-# parameters estimated only from its past. Section A sets out why nothing raised.
+# **此处取代了每个周期单独拟合一次的做法。** 旧做法会在每个周期的整个训练窗口上估计状态链，再从该窗口的*起点*开始向前滤波；因此，八年窗口中最早的训练行携带的参数，
+# 是用它们自身未来八年的数据估计的，而评估行携带的参数则只用过去数据估计。A 节说明了为何这一问题不会触发任何报错。
 
 
 # %%
 def hmm_fit(train: np.ndarray) -> tuple[GaussianHMM, np.ndarray]:
-    """Estimate the chain on one window, and order its states by fitted mean carry.
+    """在一个窗口上估计状态链，并按拟合后的平均 carry 对状态排序。
 
-    `order` is ascending, so `order[1]` is the higher-carry state - the one
-    `hmm_carry_regime_prob` is named for. EM returns the states in whatever order it
-    converged to, so without this rule the same fitted state comes back as state 0 for one
-    estimate and state 1 for the next, and the column would mean different things along
-    its own length.
+    `order` 按升序排列，因此 `order[1]` 对应较高 carry 的状态，也就是 `hmm_carry_regime_prob` 所命名的状态。EM 会按其收敛时的任意顺序返回状态；
+    如果没有这条规则，同一个拟合状态在一次估计中可能对应状态 0，在下一次估计中却对应状态 1，导致该列在序列不同位置含义不一。
     """
-    # One thread, so that two runs land on the same parameters: see above.
+# 限制为一个线程，使两次运行得到相同参数；原因见上文。
     with threadpool_limits(limits=1):
         model = fit_hmm_kmeans_init(train, n_states=HMM_N_STATES, random_state=SEED)
     return model, sort_states_by_mean(model)
 
 
 def hmm_apply(fitted: tuple[GaussianHMM, np.ndarray], prefix: np.ndarray) -> np.ndarray:
-    """P(higher-carry state) at every row of a prefix, by forward recursion."""
+    """通过前向递推，计算前缀每一行的 P(higher-carry state)。"""
     model, order = fitted
     with threadpool_limits(limits=1):
         return filtered_state_probs(model, prefix)[:, order[1]].reshape(-1, 1)
 
 
 # %% [markdown]
-# The seed is a constant rather than a per-block draw. `SEED + fold_idx`, one seed per period,
-# would make the fits independent draws; there is no period to index here, and a seed that moved
-# with the block index would make consecutive estimates differ for a reason that is not the
-# data.
+# 种子采用固定常数，而非每个区块单独抽取。每个周期一个种子的 `SEED + fold_idx` 会使各次拟合使用彼此独立的随机抽样；但此处没有周期可供索引，
+# 如果种子随区块编号变化，就会使相邻估计因数据以外的原因而产生差异。
+
 
 # %%
 hmm_series = portfolio_carry_full.sort("timestamp")
@@ -1379,7 +1140,7 @@ hmm_estimates = []
 
 
 def _hmm_recording_fit(train: np.ndarray) -> tuple[GaussianHMM, np.ndarray]:
-    """Estimate one block and record what came out of it, for section D."""
+    """估计一个区块并记录估计结果，供 D 节使用。"""
     model, order = hmm_fit(train)
     low, high = int(order[0]), int(order[1])
     transmat = model.transmat_[np.ix_(order, order)]
@@ -1410,11 +1171,8 @@ hmm_probs = walk_forward_feature(
 print(f"Regime chain estimated {len(hmm_estimates)} times.")
 
 # %% [markdown]
-# `hmm_regime_duration` is how many consecutive sessions the more probable state has held.
-# It is counted here, over the emitted probability column, rather than inside the walk: it
-# is arithmetic on that column with nothing estimated in it, and counting it along the
-# whole emitted series means a run that carries through a refit is one run rather than two.
-# The count starts at the first valued session, since the burn-in has no state to be in.
+# `hmm_regime_duration` 表示概率更高的状态已连续维持多少个时段。此处在输出的概率列上计数，而非放在遍历过程中计算：这只是对该列进行算术处理，没有任何参数估计；
+# 对整个输出序列连续计数，也能确保跨越重新拟合边界的同一段状态仍作为一次连续运行，而不是拆成两段。计数从第一个有值的时段开始，因为预热期内尚无可判定状态。
 
 # %%
 _valued = ~np.isnan(hmm_probs[:, 0])
@@ -1439,49 +1197,29 @@ print(
 )
 
 # %% [markdown]
-# **Check all three claims.** Section C.3 makes three and the next cell checks each with
-# code that fails the notebook rather than with a sentence.
+# **核验上述三项主张。** C.3 提出了三项主张，下一个单元格会用代码逐项检查；检查失败时笔记本会报错，而非只显示一句说明。
 #
-# The first is that every emitted value's parameters came from a block ending at or before
-# it. `refit_boundaries` returns the same `(fit_end, emit_end)` pairs the walk used, so the
-# check is on the schedule rather than on the values - which is what makes it an assertion
-# about the estimation channel rather than about the recursion.
+# 第一项是每个输出值所用的参数都来自一个在该时段结束或更早便截止的数据区块。`refit_boundaries` 返回的 `(fit_end, emit_end)` 与遍历过程实际使用的区间相同，
+# 因此检查针对的是估计计划而非输出值；这使它检验的是估计过程，而非递推过程。
 #
-# The second is that no estimate read a holdout session. Every recorded estimate carries
-# the last date behind it, and all of them have to fall before the boundary.
+# 第二项是任何估计都没有读取留出时段。每条已记录的估计都会带有其使用数据截至的日期，所有日期都必须早于边界。
 #
-# The third is the one that would otherwise be invisible, because a forward-run probability
-# and a whole-series one look equally plausible sitting in a column. `predict_proba`
-# conditions on the entire series, so its answer for a session moves when observations after
-# it arrive; the forward recursion's cannot. Nothing about the emitted numbers says which
-# one produced them.
+# 第三项若不专门检查就无法从输出中看出，因为前向概率和全序列概率放在一列里看起来同样合理。`predict_proba` 以整个序列为条件，某时段之后的观测到达后，
+# 它对该时段的判断会变化；前向递推的判断则不会。输出数值本身无法说明究竟是哪种方法生成了它。
 #
-# **The obvious check does not work here, and it is worth saying why rather than shipping
-# it.** Deleting the tail of the series and re-running the walk tests almost nothing.
-# `walk_forward_feature` hands each block the prefix `X[:emit_end]` and keeps only
-# `values[fit_end:emit_end]`, and the block boundaries are a function of the burn-in and the
-# cadence alone - so every block whose window ends before the cut receives a byte-identical
-# prefix in both runs and must agree whatever `apply` does. Only the block the cut falls in
-# carries any evidence at all, and if that stretch happens to be one where the two answers
-# coincide, the test passes on a walk that reads the whole future. Measured on this series
-# with `predict_proba` substituted for the forward recursion: a mid-block cut agreed to
-# 4.3e-12, and a cut over the whole series to 5.9e-13. Both would have passed.
+# **这里常用的直观检查并不奏效，值得先说明原因，而不是直接照做。** 删除序列尾部后重新运行遍历，几乎不能检验任何内容。
+# `walk_forward_feature` 会把前缀 `X[:emit_end]` 交给每个区块，并且只保留 `values[fit_end:emit_end]`；区块边界只由预热期和刷新频率决定，
+# 因此，窗口在截断点之前结束的每个区块，在两次运行中收到的前缀逐字节相同，无论 `apply` 做什么，结果都必须一致。只有截断点所在的区块能提供任何证据；
+# 如果该区段恰好是两种答案相同的地方，那么即使遍历读取了整个未来，这项测试也会通过。在本序列中用 `predict_proba` 代替前向递推进行测量：
+# 区块中间截断时两者相差 4.3e-12，整段序列截断时相差 5.9e-13。这两种情况下测试都会通过。
 #
-# **So the check is run the other way round.** The walk is run a second time with the
-# smoothed answer in place of the forward one, and the two emitted columns are required to
-# be **far apart**. That is what makes the column's identity checkable: if the two answers
-# were indistinguishable on this series, no evidence could establish which one is in the
-# file, and the assertion below says so instead of passing quietly. If someone replaced
-# `filtered_state_probs` with `predict_proba` in `hmm_apply`, the separation would collapse
-# to zero and this cell would stop the notebook - which is precisely the substitution that
-# defeated the truncation test.
+# **因此这里反向设置检查。** 再运行一次遍历，用平滑结果代替前向结果，并要求两列输出之间的**差异足够大**。这样才能核实文件中的列究竟代表什么：
+# 若这两个答案在当前序列中无法区分，就没有证据能确定文件中保存的是哪一个；下方断言会明确报错，而不会静默通过。若有人将 `filtered_state_probs` 替换成 `predict_proba`，
+# 并在 `hmm_apply` 中使用，两者差异就会降为零，该单元格会停止笔记本——这正是会使截断测试失效的替换。
 #
-# The second walk costs about two seconds; the property it establishes is the one the
-# section is about.
+# 第二次遍历耗时约两秒；它验证的正是本节要保证的性质。
 #
-# The burn-in is reported rather than hidden. The oldest period trains from the first
-# session of the panel, so the burn-in comes out of that period's training window; the cell
-# says how many sessions that is and confirms it reaches no evaluation window.
+# 预热期会如实报告，而不会隐藏。最早的周期从面板首个时段开始训练，因此预热期会占用该周期的训练窗口；单元格会报告占用多少个时段，并确认这些时段没有进入任何评估窗口。
 
 # %%
 _covered = np.zeros(len(hmm_dates), dtype=bool)
@@ -1527,7 +1265,7 @@ print(
 
 # %%
 def _smoothed_apply(fitted: tuple[GaussianHMM, np.ndarray], prefix: np.ndarray) -> np.ndarray:
-    """The library's whole-series answer, for comparison only. Never written to the file."""
+    """库基于全序列给出的答案，仅用于比较，绝不写入文件。"""
     model, order = fitted
     with threadpool_limits(limits=1):
         return model.predict_proba(prefix)[:, order[1]].reshape(-1, 1)
@@ -1545,9 +1283,8 @@ hmm_smoothed = walk_forward_feature(
 )
 _both = _valued & ~np.isnan(hmm_smoothed[:, 0])
 _gap = np.abs(hmm_probs[_both, 0] - hmm_smoothed[_both, 0])
-# A tenth of the range a probability can take. Far above the level at which two answers
-# could be called the same column, and far below the 0.74 this series actually shows, so it
-# is a floor on the evidence rather than a fit to the measurement.
+# 概率取值范围的十分之一。它远高于足以令两个答案被视为同一列的水平，又远低于该序列实际显示的 0.74，因此这是证据强度的下限，而非针对测量值拟合出的阈值。
+
 MIN_FORWARD_SMOOTHED_SEPARATION = 0.1
 assert _gap.max() > MIN_FORWARD_SMOOTHED_SEPARATION, (
     f"the forward and smoothed answers differ by at most {_gap.max():.2e} on this series, so "
@@ -1563,32 +1300,25 @@ print(
 )
 
 # %% [markdown]
-# **What the two states turn out to be.** They are the two shapes the term structure
-# takes across the book. In the higher-carry state the front contract settles above the
-# next one - backwardation - and rolling a long position forward earns the difference; in
-# the lower-carry state the next contract is the dearer one - contango - and the same
-# roll pays it. `hmm_regime_duration` carries how long the current state has held, which is
-# what a position-sizing rule downstream reads it for.
+# **这两种状态分别是什么。** 它们对应整个持仓组合中期限结构的两种形态。高 carry 状态下，近月合约结算价高于次近月合约——即 backwardation——
+# 多头持仓向后展期可获得价差收益；低 carry 状态下，次近月合约价格更高——即 contango——同样的展期则需要支付价差。`hmm_regime_duration` 表示当前状态已持续多久，
+# 供下游仓位规模规则使用。
 
 # %% [markdown]
-# #### What the model actually inferred, on evaluation sessions
+# <a id="what-the-model-actually-inferred-on-evaluation-sessions"></a>
 #
-# A regime feature is only useful downstream if the state it reports holds long enough
-# to condition anything. A state that flips every few sessions is noise wearing the name
-# of a regime.
+# #### 模型在评估时段中实际推断出的状态
 #
-# The table reports, for each period's evaluation window, how many times the state
-# changed, the shortest run, the median run, the longest, and the share of sessions
-# sitting inside a run of `HELD_RUN_SESSIONS` or more - one trading month, the column
-# headed `pct_in_long_runs`. The shortest and the longest are both
-# there because the average is not a summary of this distribution: a window whose
-# sessions are nearly all inside two or three long blocks still contains a handful of
-# one- and two-session flips, and an average over the blocks hides them.
+# 只有当状态持续时间足够长，能够用于条件判断时，状态特征才对下游有用。每隔几个时段就翻转的状态，只是披着“状态”名称的噪声。
+#
+# 对每个周期的评估窗口，表格报告状态变化次数、最短连续区段、中位连续区段、最长连续区段，以及处于至少 `HELD_RUN_SESSIONS` 个时段——一个交易月——
+# 的连续区段内的时段占比，对应列名为 `pct_in_long_runs`。最短和最长区段都要报告，因为平均值无法概括该分布：即使窗口内几乎所有时段都在两三个长区段中，
+# 仍可能夹杂少数仅持续一两个时段的翻转，而对区段取平均会掩盖它们。
 
 # %%
 if len(hmm_pl) > 0:
-    # A run of this many sessions or more is treated as long enough to condition on:
-    # one trading month.
+    # 连续达到这么多个时段就视为足够长，可用于条件判断：一个交易月。
+
     HELD_RUN_SESSIONS = 21
 
     def _run_lengths(states: np.ndarray) -> list[int]:
@@ -1625,16 +1355,13 @@ else:
 run_length_table
 
 # %% [markdown]
-# The figure draws one period's evaluation window: the observation the model reads on
-# top, and below it the probability it assigns to the higher-carry state after running
-# forward through that observation. One window rather than a full period, because a
-# period's training span is an order of magnitude longer and runs of the lengths in the
-# table above would render as a picket fence at that density.
+# 图中展示一个周期的评估窗口：上方是模型读取的观测值，下方是模型前向处理该观测后分配给高 carry 状态的概率。这里只画一个窗口，而非完整周期，
+# 因为周期的训练期长出一个数量级；若在该图的密度下绘制上表所示的状态区段，会变成栅栏般密集的图形。
 
 # %%
 if len(hmm_pl) > 0:
-    # The most recent evaluation window, named by its own boundaries rather than taken
-    # from a fold column the frame no longer has.
+    # 最近一个评估窗口，依据窗口自身边界命名，而非取自该数据框中已不存在的 fold 列。
+
     viz_split = max(splits, key=lambda item: _as_date(item["val_start"]))
     hmm_viz = hmm_pl.filter(
         (pl.col("timestamp") >= _as_date(viz_split["val_start"]))
@@ -1705,32 +1432,21 @@ if len(hmm_pl) > 0:
     )
 
 # %% [markdown]
-# ## D. Do the estimates move as the schedule rolls?
+# <a id="d-do-the-estimates-move-as-the-schedule-rolls"></a>
 #
-# The estimation window expands by one quarter at a time, so consecutive estimates overlap
-# almost completely and the parameters should move slowly. Two failure modes sit either
-# side of that. Parameters identical across every estimate say the re-estimation bought
-# nothing and a single fit would have done. Parameters that swing say the feature built on
-# them means something different at different points along its own length, which is a
-# warning about the feature rather than about the model.
+# ## D. 随着计划推进，估计结果会变化吗？
 #
-# **Only the hidden Markov model has a parameter to draw here.** The Fourier transform
-# estimates nothing, which is why its values are identical everywhere. ARIMA does estimate
-# weights, but it re-chooses both the order and the weights every `ARIMA_REFIT_FREQ`
-# sessions per product, so there is no single vector to plot against a common axis; the
-# equivalent question for it is answered by the walk itself and by the schedule table at
-# the end of C.1.
+# 估计窗口每次扩大一个季度，因此连续两次估计几乎完全重叠，参数理应缓慢变化。相反的两种情况都意味着存在问题：每次估计的参数完全相同，说明重新估计没有收益，
+# 一次拟合就足够；参数大幅波动，则说明基于它们构建的特征在其序列不同位置含义不同，这警示的是特征本身，而非模型。
 #
-# The left panel is the pair of state averages, in the units of the carry series the
-# states are named for. The right panel is the probability each state assigns to staying
-# put next session - the same quantity `hmm_regime_duration` depends on - converted into
-# the run length it implies, $1/(1-p_{\text{stay}})$. Drawn as probabilities they all sit
-# against the top of the axis and the movement is invisible; drawn in sessions it is the
-# size it actually is. The table carries both: `persist_low` and `persist_high` are the
-# probabilities, `run_low` and `run_high` the run lengths they imply.
+# **此处只有隐马尔可夫模型具有需要绘制的参数。** 傅里叶变换不进行任何估计，因此它的数值在各处都相同。ARIMA 确实会估计权重，
+# 但它对每种产品每隔 `ARIMA_REFIT_FREQ` 个时段就重新选择阶数和权重，因此没有一个可在统一坐标轴上绘制的固定向量；C.1 末尾的遍历结果和计划表回答了 ARIMA 对应的问题。
 #
-# The axis is the last session behind each estimate rather than a period number. There are
-# far more points on it than there were periods, and their spacing is the refit cadence.
+# 左图展示两种状态的平均 carry，单位与用于命名状态的 carry 序列一致。右图展示每种状态下次时段仍保持该状态的概率——这也是 `hmm_regime_duration` 所依赖的量——
+# 并将其换算为隐含的连续运行长度 $1/(1-p_{\text{stay}})$。若直接以概率绘图，所有点都会挤在坐标轴顶端，变化难以辨认；以时段数绘图则能显示实际幅度。
+# 表格同时列出两者：`persist_low` 和 `persist_high` 是概率，`run_low` 和 `run_high` 是它们隐含的持续长度。
+#
+# 横轴是每次估计所依据的最后一个时段，而非周期编号。横轴上的点远多于周期数，点之间的间隔就是重新拟合的频率。
 
 # %%
 if hmm_estimates:
@@ -1775,8 +1491,8 @@ else:
     print("Nothing was estimated; the parameter panel below is omitted")
 
 # %% [markdown]
-# The table is long, so the first and last five refits are shown: the ends are where a
-# drift would be visible, and the figure below carries every point.
+# 表格较长，因此只展示最初和最后五次重新拟合：漂移会在两端显现，而下方图中包含全部数据点。
+
 
 # %%
 hmm_param_display.head(5)
@@ -1853,46 +1569,31 @@ if len(hmm_param_df) > 0:
     )
 
 # %% [markdown] tags=["results"]
-# **What the re-estimation bought.** The two state averages never come close to each other
-# as the schedule rolls, so the feature keeps meaning the same thing along its whole
-# length, and the staying probabilities move within a narrow band that the table reads as
-# expected runs of roughly a trading month. Parameters that move this little across
-# thirteen years of expanding windows say the re-estimation is cheap insurance rather than
-# a source of variation in the feature - but that is a fact about this signal on this
-# universe, not a reason to skip the re-estimation on another one. The numbers themselves
-# are in the two table extracts above; they are not quoted here, because a run that moved
-# them would leave this paragraph describing the previous one.
+# **重新估计带来了什么。** 随着计划推进，两种状态的均值始终相距很远，因此特征在整个序列中的含义保持一致；状态保持概率也只在狭窄范围内波动，
+# 表格将其换算为约一个交易月的预期持续时间。在长达 13 年的扩展窗口中，参数变化如此之小，说明重新估计是低成本的保险，而非特征变化的来源；
+# 但这只适用于当前资产池和信号，不能成为在其他资产池上跳过重新估计的理由。具体数值已列在上方两处表格摘录中，此处不再重复，以免某次运行更新了数值后，
+# 本段还描述着上一次运行的结果。
 
 # %% [markdown]
 # ---
 #
-# ## E. Combining the three and writing the file
+# <a id="e-combining-the-three-and-writing-the-file"></a>
 #
-# The three models produce values at three different levels of detail. ARIMA gives one
-# value per product and session. The spectral features give one per product and session
-# too. The regime features give one per session, shared by every product because the model
-# reads the book as a whole.
+# ## E. 合并三个模型并写入文件
 #
-# They are brought onto one grid: every combination of session, product and contract
-# position that the price file contains, up to the last session the holdout covers. A left
-# join then attaches each family where it has a value and leaves an empty cell where it does
-# not, so nothing is invented and no row is dropped for lack of a feature.
+# 三个模型生成的数值具有不同的粒度。ARIMA 按每种产品、每个时段生成一个值。频谱特征也是每种产品、每个时段一个值。状态特征则每个时段生成一个值，
+# 由所有产品共享，因为模型读取的是整个持仓组合。
 #
-# The grid is written once and keyed `(timestamp, product, position)`. Repeating it once per
-# period, with the period number in the key, would hand a model training on one period the
-# features estimated on that period's training sessions. Every fitted value here is bounded by
-# its own estimation block instead, and it is the same value whichever period later selects the
-# row.
+# 将它们合并到同一网格上：网格包含价格文件中的每种时段、产品和合约位置组合，直到留出集所覆盖的最后一个时段。然后用左连接附加各特征族已有的值，
+# 对没有特征值的位置保留空单元格，因此既不会虚构数值，也不会因缺少特征而删除行。
 #
-# **The upper bound has to be stated, and a per-period grid would not need it.** A period bounds
-# its own rows, so such an artifact reaches no further than the last period's evaluation window
-# whatever the price file holds. The walks run over each entity's whole history instead, so the
-# grid would otherwise extend to the end of the price file - and a session
-# past `holdout_end` is one no stage in this case study evaluates, carrying a feature value
-# from an estimate frozen before the holdout opened. On this panel the two dates coincide
-# and the filter removes nothing, which is exactly why it is a filter and an assertion
-# rather than a sentence: a price file refreshed past the holdout would otherwise widen the
-# artifact silently.
+# 网格只写入一次，并以 `(timestamp, product, position)` 为键。若按每个周期重复写入，并把周期编号加入键中，就会把在某周期训练时段上估计出的特征交给该周期训练的模型。
+# 此处每个拟合值都由其自身估计区块限定；之后无论哪个周期选中该行，取到的都是同一个值。
+#
+# **必须明确上界，而按周期构建的网格不需要这样做。** 周期会限定自身的行，因此这类产物最多延伸到最后一个周期的评估窗口，不受价格文件范围影响。
+# 这里的遍历则覆盖每个实体的完整历史，所以若不加限制，网格会延伸到价格文件末尾；而 `holdout_end` 之后的时段不属于本案例任何阶段的评估范围，
+# 这些时段携带的特征值来自留出集开始前冻结的估计。在当前面板中，两个日期恰好重合，过滤器不会移除任何行；这正是为什么要把过滤和断言写进代码，
+# 而不能只用文字说明：价格文件若更新到留出集之后，产物范围就会在没有提示的情况下扩大。
 
 # %%
 base = (
@@ -1930,7 +1631,8 @@ else:
         base = base.with_columns(pl.lit(None).cast(pl.Float64).alias(col))
 
 # %%
-# One regime value per session, so it repeats across the products of that session.
+# 每个时段只有一个状态值，因此会在该时段的所有产品行中重复。
+
 if len(hmm_pl) > 0:
     base = base.join(hmm_pl, on="timestamp", how="left")
     print(f"HMM features joined: {[c for c in hmm_pl.columns if c != 'timestamp']}")
@@ -1950,21 +1652,13 @@ print(f"\n{len(temporal_features):,} rows, {len(temporal_cols)} features")
 print(f"Features: {temporal_cols}")
 
 # %% [markdown]
-# How much of the grid each feature actually fills. The share is taken over the whole grid,
-# which spans every session of the price calendar and is far larger than any one model's
-# reach, so these are not quality scores - they are a check that each family landed where it
-# was supposed to and nowhere else.
+# 各特征实际填充了多少网格。占比以整个网格为分母；网格覆盖价格日历中的全部时段，远超任何单个模型的覆盖范围，因此这些数值不是质量得分，
+# 而是检查每个特征族是否只在预期位置填入数据。
 #
-# ARIMA's share is the lowest of the three, for two reasons that are both by construction:
-# the burn-in at the front of each product's history, which no forecast can cover, and the
-# products excluded for having too little history before the holdout. **This table
-# understates what the models downstream receive**, because most of the grid it counts over
-# is outside any evaluation window. The count printed under section C.1 is the one to read
-# for that: it is taken against the product-sessions each window quotes.
+# ARIMA 的填充占比在三类模型中最低，原因有二，且都是按构造必然出现的：每种产品历史开头的预热期无法被任何预测覆盖；历史太短、无法在留出集前完成拟合的产品会被排除。
+# **此表低估了下游模型实际收到的数据量**，因为统计网格中的大多数时段都不属于任何评估窗口。应查看 C.1 下方打印的计数：它以各窗口包含的产品时段为分母。
 #
-# The spectral features fill nearly everything, since they run over the full history. The
-# regime features fill every session from the end of their burn-in on, one value repeated
-# across that session's products.
+# 频谱特征几乎填满整个网格，因为它们使用完整历史。状态特征从预热期结束后填充每个时段，并将同一数值重复到该时段的所有产品行中。
 
 # %%
 print("\nShare of the grid each feature fills:")
@@ -1974,36 +1668,28 @@ for col in temporal_cols:
     print(f"  {col}: {pct:.1f}%")
 
 # %% [markdown]
-# ### What is written, and what the checks before the write are for
+# <a id="what-is-written-and-what-the-checks-before-the-write-are-for"></a>
 #
-# `features/financial.parquet` and `features/model_based.parquet` are two separate files
-# and neither reads the other. The model notebooks in Chapter 11 onward read both and join
-# them on `(timestamp, product, position)`.
+# ### 写入什么，以及写入前检查的目的
 #
-# Three properties are asserted before the file is written. The key is unique, so no join
-# downstream can silently multiply rows. There is no period column, because a value here is
-# bounded by its own estimation block and a period id would have nothing to record. And the
-# columns carrying a value on a holdout-dated row are exactly the ones allowed to.
+# `features/financial.parquet` 和 `features/model_based.parquet` 是两个独立文件，互不读取。第 11 章及之后的模型笔记本会读取两者，并按 `(timestamp, product, position)` 合并。
 #
-# That last check is the one worth reading closely. ARIMA and the hidden Markov model
-# estimate parameters, and their holdout-dated cells have to be **filled**: a holdout
-# evaluation downstream reads them, and both models reach them the same way, by carrying
-# the last pre-boundary estimate across the window frozen. An empty holdout is the failure
-# this check exists to catch, and asserting "no fitted column has a holdout-dated value"
-# would be satisfied perfectly by a run that emitted nothing there.
+# 写文件前会断言三项性质。键必须唯一，以防下游连接时悄然增加行数。文件不含周期列，因为每个值由自身的估计区块限定，周期编号无事可记。
+# 此外，在留出日期行上有值的列，必须恰好是允许出现值的列。
 #
-# The other direction is not checkable from the frame and never was: the weights are not in
-# it. What bounds them is the shape of the call, plus `freeze_after` and the holdout cut on
-# `_arima_walk`'s input, both asserted where they are applied in C.1 and C.3.
+# 最后一项检查尤其值得仔细阅读。ARIMA 和隐马尔可夫模型都要估计参数，因此留出日期对应的单元格必须**有值**：下游留出集评估会读取它们，
+# 两个模型都通过在整个窗口冻结并沿用边界前最后一次估计来生成这些值。此检查要捕捉的正是留出集为空的问题；若断言“拟合特征列在留出日期没有值”，
+# 那么完全不输出任何值也会通过。
 #
-# The spectral features estimate nothing and read a backward-looking window, so their
-# holdout-dated cells are filled too, and there is nothing about them that could have come
-# from the future.
+# 另一方向无法通过数据框检查，也从来无法这样检查：权重并不在数据框中。限定权重来源的是调用结构，以及 `freeze_after` 和 `_arima_walk` 输入上的留出集截断；
+# C.1 和 C.3 会在实际应用这些约束的位置分别断言。
+#
+# 频谱特征不估计任何参数，而且只读取回看窗口，因此它们在留出日期的单元格也会有值，且不可能包含来自未来的信息。
 
 # %%
 key = ["timestamp", "product", "position"]
-# Derived rather than listed, so a feature added above cannot be left out of the guard that
-# checks every declared column carries values.
+# 该列表由列自动派生而非手工列出，因此上方新增特征时不会被遗漏在“逐列检查值是否存在”的保护逻辑之外。
+
 FEATURE_COLUMNS = [c for c in temporal_features.columns if c not in key]
 duplicate_keys = temporal_features.select(pl.struct(key).is_duplicated().sum()).item()
 assert duplicate_keys == 0, f"{duplicate_keys} duplicate rows on {key}"
@@ -2057,26 +1743,18 @@ print(f"Rows dated on or after the holdout opens: {len(held_out):,} of {len(temp
 holdout_counts
 
 # %% [markdown]
-# ### The file, and the fingerprint written beside it
+# <a id="the-file-and-the-fingerprint-written-beside-it"></a>
 #
-# The file is written with a small companion file recording four things: a **content
-# fingerprint** of the feature values, the number of rows, the columns that form the key,
-# and the fingerprint of the prices these features were built from.
+# ### 文件及其伴随指纹
 #
-# The fingerprint is what makes the record useful rather than decorative. A registry that
-# notes only which feature *names* a model was trained on cannot tell two training runs
-# apart when the names are identical and the values are not - which is exactly the
-# situation after the code that computes them changes. Two runs whose values differ get
-# different fingerprints even when the row count and the column names match, so a
-# training run downstream can record which version of the features it read.
+# 文件写入时会附带一个小文件，记录四项内容：特征值的**内容指纹**、行数、构成键的列，以及构建这些特征所用价格的指纹。
 #
-# The upstream fingerprint is taken over the raw settlement prices, because section C
-# recomputes carry from them. This notebook reads no other case study file for a feature
-# value, and the record says so.
+# 指纹让记录真正有用，而非只是装饰。若登记表只记录模型使用了哪些特征*名称*，当名称相同但数值不同——例如计算代码发生变化后——就无法区分两次训练。
+# 即使两次运行的行数和列名完全相同，只要特征值不同，指纹就会不同；下游训练因此可以记录自己读取的是哪个版本的特征。
 #
-# What goes in beside it is the estimation schedule, which is what a reader needs in order to
-# know what an emitted value means. A fold geometry in its place would answer "which window is
-# period 3", a question this file does not pose.
+# 上游指纹根据原始结算价计算，因为 C 节会从这些价格重新计算 carry。本笔记本不会从其他案例文件读取特征值，记录中也会说明这一点。
+#
+# 伴随文件还会记录估计计划，使读者能够了解输出值的含义。若记录交叉验证折的几何配置，回答的将是“周期 3 是哪个窗口”，而本文件并不需要回答这个问题。
 
 # %%
 output_path = FEATURES_DIR / "model_based.parquet"
@@ -2122,40 +1800,29 @@ print(
 )
 
 # %% [markdown]
-# ## F. Do these features rank products the returns agree with?
+# <a id="f-do-these-features-rank-products-the-returns-agree-with"></a>
 #
-# One question, asked on evaluation sessions: does each feature line the products up in
-# an order that the forward returns bear out? The measure is the **information
-# coefficient** - on each session, rank the products by the feature, rank them by the
-# return that followed, and take the correlation between the two rankings. That gives one
-# number per session, and averaging those numbers over the evaluation sessions gives the
-# feature's IC.
+# ## F. 这些特征给产品排序的结果是否与收益一致？
 #
-# **This screen selects nothing.** Every feature above is already in the file, whatever
-# comes out here. [`05_evaluation`](05_evaluation.ipynb) is where feature evidence is
-# weighed against everything else the case study knows.
+# 在评估时段上回答一个问题：每个特征给产品排出的顺序，是否得到随后前向收益的支持？衡量指标是**信息系数**：每个时段内，按特征对产品排序，
+# 再按随后收益排序，然后计算两种排序间的相关性。这样每个时段得到一个数值，对评估时段取平均便得到该特征的 IC。
 #
-# Two scoping rules are what make the number mean what its name says.
+# **这项筛查不作任何筛选。** 无论筛查结果如何，上方所有特征都已写入文件。[`05_evaluation`](05_evaluation.ipynb) 才会把特征证据与本案例掌握的其他信息一并权衡。
 #
-# **Evaluation sessions only.** Each period contributes rows dated inside its own
-# evaluation window and nothing from its training window. A feature scored on sessions
-# the model was estimated on would be scored on its own answers.
+# 两项范围规则确保该数值确实代表其名称所指的含义。
 #
-# **The boundary is where the outcome settles, not where the decision is made.** This is
-# the one place in the notebook where a forward return is read, so it is the one place
-# the holdout binds on the outcome rather than on the estimate. A decision on date `t`
-# carrying a return over `LABEL_HORIZON_SESSIONS` sessions is settled that many sessions
-# after `t`, so the last date that can be scored is `LAST_SCORABLE_DECISION_DATE`, printed
-# in section B.
+# **只使用评估时段。** 每个周期仅贡献日期落在自身评估窗口内的行，不使用训练窗口中的行。若在模型拟合时用过的时段上评估特征，实际上就是用模型自己的答案给它评分。
+#
+# **边界以结果确定的日期为准，而非作出决策的日期。** 这是本笔记本唯一读取前向收益的地方，因此留出边界在此约束结果，而非参数估计。
+# 日期 `t` 的决策对应一个跨越 `LABEL_HORIZON_SESSIONS` 个时段的前向收益，该收益要到 `t` 之后这么多个时段才确定；因此，最后可评分日期是 B 节打印的 `LAST_SCORABLE_DECISION_DATE`。
+
 
 # %%
 temporal_ic = {}
 ic_table = pl.DataFrame()
 
 # %% [markdown]
-# The rows the screen is allowed to see, and nothing else. The count printed under it
-# says how many rows the outcome boundary removed on top of what the period windows
-# already excluded, so the reader can see whether that boundary binds here or not.
+# 这里只保留筛查获准读取的行。下方打印的计数表示：在各周期窗口已排除的行之外，结果边界又移除了多少行；读者由此可以看出该边界是否实际生效。
 
 
 # %%
@@ -2166,10 +1833,9 @@ def _build_temporal_eval_frame(features_df: pl.DataFrame):
     label_df = pl.read_parquet(label_path)
     label_col = [c for c in label_df.columns if c not in ("timestamp", "product", "position")][0]
 
-    # Evaluation rows only: the union of the evaluation windows. The windows do not
-    # overlap and a session now carries one value rather than one per period, so this is a
-    # filter on dates - where it used to have to take each period's rows from that period
-    # in order to avoid counting a session once per fit that had reached it.
+    # 仅保留评估行：即所有评估窗口的并集。窗口彼此不重叠，且每个时段如今只对应一个值，而非每周期一个值，因此只需按日期过滤；以前必须分别取出各周期的行，
+    # 以免同一时段按覆盖到它的每次拟合重复计数。
+
     in_evaluation = pl.any_horizontal(
         [
             (pl.col("timestamp") >= _as_date(split["val_start"]))
@@ -2199,30 +1865,17 @@ def _build_temporal_eval_frame(features_df: pl.DataFrame):
 
 
 # %% [markdown]
-# The per-session series comes from `cross_sectional_ic_series`, which returns its rows in
-# date order. That is the property the next call depends on, and it is worth stating why.
+# 每时段序列来自 `cross_sectional_ic_series`，该函数按日期顺序返回行。下一次调用依赖的正是这一性质，因此有必要说明原因。
 #
-# Consecutive daily decisions overlap: a return measured over `LABEL_HORIZON_SESSIONS`
-# sessions starting today and one starting tomorrow share all but one of those sessions,
-# so the daily series is correlated with itself and the usual standard error, which
-# assumes independent observations, is too small. The correction for that is Newey-West,
-# which widens the standard error using the series' own correlation with itself out to
-# some number of lags.
+# 连续日度决策的前向收益窗口相互重叠：今天开始、跨越 `LABEL_HORIZON_SESSIONS` 个时段的收益，与明天开始的收益共享其中除一个时段以外的全部数据，
+# 因此日度序列具有自相关；假设观测相互独立的常规标准误会偏小。Newey–West 校正会利用该序列截至一定滞后阶数的自相关来扩大标准误。
 #
-# **How many lags is not simply the overlap.** The overlap sets a floor - a return over
-# `LABEL_HORIZON_SESSIONS` sessions guarantees dependence out to one session short of it
-# - but the series can be correlated for longer than that for reasons the horizon does
-# not know about, so the standard rule of thumb, which grows with the number of sessions,
-# is used where it asks for more. The lag in force is the larger of the two, and it is
-# reported per feature in the table below rather than left to be inferred from the
-# horizon.
+# **滞后阶数并不只由窗口重叠决定。** 重叠设定了下限：跨越 `LABEL_HORIZON_SESSIONS` 个时段的收益，至少会相关到短一个时段的滞后阶数；
+# - 但由于预测期限无法解释的其他原因，序列相关性可能持续更久，因此当按时段数增长的标准经验规则要求更大值时，也会采用该规则。最终生效的滞后阶数取二者较大值，
+# 并在下表中逐特征报告，而不让读者仅凭预测期限推断。
 #
-# The other catch is that Newey-West treats the order of the rows as the order of time and
-# does not sort. A series assembled by grouping comes back in whatever order the grouping
-# produced, which is not chronological and is not even stable between runs - so the
-# correction would be computed over a shuffled timeline and would return a standard error
-# for a dependence the data does not have. Taking the series from a function that sorts is
-# what avoids that.
+# 另一个注意点是，Newey–West 将行顺序视为时间顺序，但不会自行排序。按组装配的序列会以分组操作生成的顺序返回，这既非时间顺序，也不保证不同运行之间稳定；
+# 若直接使用，就会在打乱的时间线上计算校正，并为数据实际不存在的相关性给出标准误。使用会先排序的函数取得序列，才能避免这一问题。
 
 
 # %%
@@ -2244,22 +1897,17 @@ def _compute_temporal_ic_stats(eval_df, feature_cols, label_col):
         )
         ic_vals = ic_series["ic"].drop_nulls().drop_nans().to_numpy()
         if len(ic_vals) >= 20:
-            # The horizon sets the floor on the lag; the call widens it where its own
-            # rule asks for more, and reports what it settled on as `effective_lags`.
+            # 预测期限设定滞后阶数的下限；若调用自身的规则要求更大值，就会扩大滞后阶数，并通过 `effective_lags` 报告最终采用的值。
             output[feat] = compute_ic_hac_stats(ic_vals, label_horizon=LABEL_HORIZON_SESSIONS)
-            # A feature whose panel is thin on some sessions loses them to `min_obs`, so
-            # the count of sessions behind the average belongs beside the t-statistic.
+            # 特征面板在部分时段过稀时，这些时段会因 `min_obs` 被排除，因此平均值基于多少个时段应与 t 统计量一同报告。
+
             output[feat]["n_dates"] = len(ic_vals)
     return output
 
 
 # %% [markdown]
-# The features the screen can measure are all screened against the same return over the
-# same evaluation windows, so testing each one at the usual threshold and reporting
-# whichever passes gives as many chances at a false positive as there are features tested. **Benjamini-Hochberg** corrects for that: it raises the
-# bar each feature has to clear according to how many were tested, so that `FDR_ALPHA` is
-# the share of false positives among the features *declared* significant rather than the
-# share among all the tests run.
+# 所有可供筛查的特征，都是针对同一收益、在相同评估窗口中接受检验；因此，逐一按常用阈值检验并报告通过者，会让每个特征都增加一次误报机会。**Benjamini-Hochberg** 用于校正这一问题：
+# 它根据同时检验的特征数量提高每个特征需要达到的门槛，使 `FDR_ALPHA` 表示被*判定*为显著的特征中误报所占比例，而非所有检验中的误报比例。
 
 
 # %%
@@ -2315,35 +1963,26 @@ else:
     print("No features to screen")
 
 # %% [markdown]
-# Each row is one feature's average IC over the evaluation sessions, the standard error
-# and t-statistic after the Newey-West correction, how many lags that correction used,
-# how many sessions the average rests on, and whether it clears the multiplicity-corrected
-# threshold. Read `hac_lags` against `LABEL_HORIZON_SESSIONS`: where it is larger, the
-# rule of thumb asked for a wider window than the overlap alone requires. The chart below
-# draws the first column with the second as an interval.
+# 每行对应一个特征，列出其在评估时段上的平均 IC、Newey–West 校正后的标准误和 t 统计量、校正所用的滞后阶数、平均值基于多少个时段，
+# 以及是否通过多重检验校正后的阈值。将 `hac_lags` 与 `LABEL_HORIZON_SESSIONS` 对照：若前者更大，说明经验规则要求的窗口比单由数据重叠决定的范围更宽。
+# 下图绘制第一列，并将第二列表示为区间。
 
 # %%
 ic_table
 
 # %% [markdown]
-# ### What the screen found
+# <a id="what-the-screen-found"></a>
 #
-# Average IC per feature, sorted, with the bars that clear the corrected threshold filled
-# and the rest drawn hollow. Read the filled-or-hollow distinction rather than the
-# t-statistic beside it: all of these features were screened against the same return over
-# the same evaluation windows, so a large t-statistic on any one of them is not on its own
-# evidence about that one.
+# ### 筛查结果
 #
-# The two regime features are absent from the chart. They take the same value for every
-# product on a given session, so ranking products by them produces no ranking at all and
-# the correlation is undefined. That is a property of the measure and says nothing about
-# the features: a regime variable works by conditioning other signals rather than by
-# ranking on its own, and testing it needs an interaction term or a comparison between
-# models fitted with and without it. This notebook runs neither, and neither does the
-# one-feature-at-a-time screen in [`05_evaluation`](05_evaluation.ipynb).
+# 图中按特征平均 IC 排序；通过校正后阈值的条形填充，未通过的显示为空心。应关注实心与空心的区别，而非旁边的 t 统计量：所有特征都是在相同评估窗口上针对同一收益筛查的，
+# 因此任一特征较大的 t 统计量，本身不能作为该特征有效的证据。
 #
-# **This selects nothing.** Every feature above is already in `model_based.parquet`,
-# written in section E, whatever the bars say.
+# 两个状态特征没有出现在图中。对某个时段的所有产品，它们取值相同；据此给产品排序不会产生任何排序，相关性也未定义。这是度量方法本身的性质，不能据此对这些特征作出判断：
+# 状态变量的作用是为其他信号提供条件，而非单独参与排序；要检验它，需要加入交互项，或比较包含与不包含该变量的模型。本笔记本不会做这两种检验，
+# [`05_evaluation`](05_evaluation.ipynb) 的逐特征筛查也不会。
+#
+# **这里不作任何筛选。** 无论条形图显示什么，上述特征都已写入 E 节生成的 `model_based.parquet`。
 
 # %%
 if temporal_ic:
@@ -2352,8 +1991,8 @@ if temporal_ic:
     values = [stats["mean_ic"] for _, stats in ic_rows]
     errors = [1.96 * stats["hac_se"] for _, stats in ic_rows]
     retained = [bool(stats["fdr_significant"]) for _, stats in ic_rows]
-    # Filled where retained, hollow where not: the palette's dark end is four navies
-    # that do not separate as bars, so the distinction is carried by lightness.
+    # 通过校正的条形填充，未通过的条形留空：调色板的深色端包含四种彼此难以区分的海军蓝，因此以明度区分。
+
     fill = [
         (COLORS["blue"] if value >= 0 else COLORS["copper"]) if keep else COLORS["silver_muted"]
         for value, keep in zip(values, retained, strict=True)
@@ -2417,41 +2056,27 @@ else:
     print("Chart omitted: no feature produced enough sessions to measure.")
 
 # %% [markdown] tags=["results"]
-# **What the screen measured.** 38,244 front-month rows across 1285 evaluation sessions
-# carry a return, and 7 of the 9 features admit a ranking across products at all. The
-# average rank correlation runs from -0.031161 for `fft_energy_63d`, whose corrected
-# t-statistic is -2.102071, up to 0.016074 for `fft_dominant_period` at 1.468945. One
-# feature clears |t| > 1.96 taken on its own, and none clears Benjamini-Hochberg across
-# the seven.
+# **筛查结果。** 38,244 个近月合约行在 1,285 个评估时段上有收益；9 个特征中只有 7 个可以对产品进行排序。平均秩相关最低为 `fft_energy_63d` 的 -0.031161，
+# 其校正后 t 统计量为 -2.102071；最高为 `fft_dominant_period` 的 0.016074，其 t 统计量为 1.468945。单独检验时有一个特征满足 |t| > 1.96；对 7 个特征进行 Benjamini-Hochberg 校正后，没有任何一个通过。
 #
-# Two things in the table are worth reading before the bars. The correction used 7 lags
-# for every feature, not the 5 sessions of the label horizon, because the rule of thumb
-# asked for a wider window than the overlap alone requires - which is why the lag is
-# reported rather than assumed. And the outcome boundary removed 0 rows, because the
-# evaluation windows already stop short of it: it is asserted here so that it would bind
-# if the windows ever changed, not because it binds today.
+# 阅读图中条形之前，先看表里的两点。每个特征的校正都使用 7 阶滞后，而非标签期限的 5 个时段；这是因为经验规则要求的窗口比单靠重叠所需的更宽，
+# 所以滞后阶数需要报告而不能假定。结果边界移除了 0 行，因为评估窗口本身已经提前结束；此处仍对此作断言，以便窗口变化后该边界仍能生效，而不是因为它今天确实会移除行。
 
 # %% [markdown]
-# ## What the artifact holds, and what it owes
+# <a id="what-the-artifact-holds-and-what-it-owes"></a>
 #
-# Two questions about the file this stage just wrote. The first is what is in each column - nulls,
-# zeros, the distance from the body of the distribution to its tail, whether anything is constant.
-# A threshold crossed there asks for a sentence of explanation and settles nothing on its own.
+# ## 产物包含什么，又需说明哪些缺失
 #
-# The second is the one a null count cannot reach, and it matters more here than in stage 03. **A
-# fitted feature is undefined until its model has an estimation window**, so this artifact is
-# *expected* to be shorter than the panel it was estimated on - and an expectation that something
-# is missing is exactly the condition under which nobody notices how much. Coverage is therefore
-# measured against the keys the labels declare, which is the same reference stage 03 answers to,
-# so the two shortfalls can be read side by side and the part this stage adds separated from the
-# part it inherited.
+# 对本阶段刚写出的文件有两个问题。第一个是各列包含什么：null 值、零值、分布主体到尾部的距离，以及是否存在常量列。跨过某个阈值后需要给出解释，
+# 但阈值本身不能得出结论。
 #
-# What this stage is entitled to lose is the burn-in, and it loses it at the front of each
-# contract's history. The budget below is the longest burn-in any model here declares,
-# read from the schedule rather than typed in, because a value emitted before the slowest fit has
-# its window would be a value no model produced. Everything else - a key inside a
-# contract's own span, or one after its last fitted value - is inherited from
-# the null policy stage 03 answers to or is this stage's to answer for, and the check below says which.
+# 第二个问题无法通过 null 数量回答，而且在此阶段比阶段 03 更重要。**拟合特征在模型拥有估计窗口之前尚未定义**，因此该产物*理应*短于用于估计它的面板；
+# 而预期某些数据会缺失，恰恰容易让人忽略缺失的具体范围。因此覆盖率以标签声明的键为基准，与阶段 03 使用同一参照；并列查看两个阶段的缺口，
+# 就能区分本阶段新增的缺失与从上一阶段继承的缺失。
+#
+# 本阶段允许缺失的是预热期，并且缺失发生在每个合约历史的开头。下方预算取自此处各模型声明的最长预热期，并从计划中读取而非手工填写；
+# 若在最慢的拟合窗口尚未形成前就输出数值，那便是任何模型都没有生成过的值。除此之外——合约自身历史范围内的键，或最后一个拟合值之后的键——
+# 要么是阶段 03 所使用的缺失规则所致，要么由本阶段负责解释；下方检查会加以区分。
 
 # %%
 BURNIN_BUDGET = max(ARIMA_BURNIN, HMM_BURNIN)
@@ -2472,10 +2097,8 @@ report = quality_report(
 render_quality_report(report)
 
 # %% [markdown]
-# The burn-in declaration covers the front of each contract's history and nothing else,
-# so anything outside it is measured against what stage 03 actually offered. A fit needs rows to
-# estimate on, and a key whose window holds fewer than the burn-in requires could not have been
-# produced here whatever this stage did; a key that had them and carries no value is this stage's.
+# 预热期声明只覆盖各合约历史开头，不覆盖其他缺失，因此其余部分要与阶段 03 实际提供的键进行比较。拟合需要足够行；若某个键的窗口短于预热期要求，
+# 无论本阶段如何处理都不可能生成该值；若窗口已经满足预热要求但仍无值，则由本阶段负责解释。
 
 # %%
 ENTITY_COLS = ["product", "position"]
@@ -2488,8 +2111,7 @@ sessions = (
     .with_row_index("i")
 )
 supply = offered.join(sessions, on="timestamp").select(*ENTITY_COLS, "i")
-# `quality_report` adds the `missing_*` keys only where there were missing keys to
-# classify, so their absence is the "nothing is missing" case and not an error.
+# `quality_report` 只会在存在待分类缺失键时添加 `missing_*` 键；因此没有这些键表示“没有缺失”，而非出错。
 classified = report.get("missing_classified")
 outside = (
     classified.filter(pl.col("where") != "leading").join(sessions, on="timestamp")
@@ -2515,74 +2137,34 @@ else:
     print("outside the burn-in: nothing missing")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A feature whose value comes out of an estimated model carries the estimation
-#    window in its information set.** That is the difference between this stage and the
-#    last one, and the rule it implies is that no parameter behind a session's value may
-#    have seen that session or a later one. The hazard does not show up as an error or as
-#    an implausible number; it shows up as a feature that works in research and not
-#    afterwards.
-# 2. **Bounding where the parameters came from is only half of it. The model also has to
-#    be applied forward.** The library call that answers "which state was the market in" conditions
-#    on the whole series by default, and its answer for a past session changes when later
-#    data arrives. Ask for the forward answer, and check it by deleting later
-#    observations and confirming the earlier values do not move - which is what section
-#    C.3 does rather than asserting.
-# 3. **A cross-validation period does not bound an estimate, and believing it does is the
-#    expensive mistake.** Fitting once on a period's training window and filtering forward
-#    from the start of that window is causal for the evaluation rows and not for the
-#    training ones, which end up carrying parameters drawn from their own future. Nothing
-#    raises: the period's rows are internally consistent. The fix is a schedule - spend a
-#    burn-in, fit, use that fit for the next block, refit - and once every model is on one,
-#    the period has nothing left to bound and the artifact stops carrying a period column.
-# 4. **What a schedule needs is a different kind of evidence.** There is no single date to
-#    compare a fit against, so the check is on the schedule rather than on the values:
-#    `refit_boundaries` returns the blocks the walk used, and every emitted value has to
-#    fall at or after the end of the block that estimated it. The burn-in it costs is
-#    reported rather than hidden, because it is the price of the arrangement.
-# 5. **Check that your check can fail.** The natural test of a forward recursion is to
-#    delete the tail of the series and confirm the earlier values do not move, and under a
-#    refit schedule that test is nearly empty: every block whose window closes before the
-#    cut is handed the same prefix in both runs and must agree however the model is applied,
-#    so only the block containing the cut carries evidence. Substituting the whole-series
-#    answer for the forward one here left that test passing at 4e-12. What replaced it asks
-#    whether the two answers are far apart on this series, and stops the notebook when they
-#    are not - because a column whose two candidate meanings coincide cannot be shown to
-#    have either. Run the substitution you are guarding against and watch the guard fail
-#    before believing it.
-# 6. **Distinguish a model that estimates from one that only transforms.** ARIMA and the
-#    hidden Markov model estimate parameters and so need a schedule. The Fourier transform
-#    estimates nothing, so it runs over the full history on the same footing as a rolling
-#    average. Section E prints the fill per column, so the two kinds are visibly different
-#    rather than assumed alike.
-# 7. **Correct twice before reading a t-statistic, and report what the correction did.**
-#    Consecutive decisions share most of their outcome window, so the uncorrected
-#    standard error is too small; and testing a family of features at once gives as many
-#    chances at a false positive as there are members. Neither correction is a single fixed number - the lag the first one
-#    uses is chosen from the data, so section F prints it per feature rather than letting
-#    the reader assume it equals the horizon.
-# 8. **Record what the features were, not just what they were called.** The fingerprint
-#    written beside the file is what lets a training run downstream say which version of
-#    these values it read, so that fixing a bug here cannot silently produce two training
-#    runs that look identical in the record.
+# ## 要点
 #
-# **Known limitations.** The average carry the regime model reads is taken over whichever
-# products settled, with a two-session hold for the rest, so it is not a fixed basket;
-# section C.3 measures how much of the gap that hold covers and how much it does not. The
-# screen in section F cannot measure the two regime features at all, because they do not
-# vary across products within a session, so what those features are worth is not settled
-# here. Each estimate is held fixed until the next refit, so a break occurring inside a
-# block is read by parameters estimated before it - at worst a quarter for the regime chain
-# and a month for ARIMA. Across the holdout both are frozen at their last pre-boundary
-# estimate, which is the price of not estimating anything on it. And the burn-in prefix
-# carries no value at all: the oldest period trains from the first session of the panel, so
-# C.3 prints how many of that period's training sessions the regime chain's 504-session
-# burn-in costs.
+# 1. **模型估计得到的特征值，其信息集包含了估计窗口。** 这是本阶段与上一阶段的区别，由此可知：任何决定某个时段特征值的参数，都不能使用该时段或之后的数据。
+#    这种风险不会表现为错误或不合理的数值，而会表现为特征在研究中有效、实际运行后却失效。
+# 2. **限定参数来源只完成了一半，模型还必须向前应用。** 默认情况下，回答“市场处于哪种状态”的库调用会以整个序列为条件；后来数据到达后，它对过去时段的判断会改变。
+#    应请求前向计算结果，并通过删除后续观测、确认此前的值不变来检查；C.3 做的是这种实验，而非只作断言。
+# 3. **交叉验证周期并不能限定参数估计；误以为它能做到，是代价高昂的错误。** 在某周期的训练窗口上只拟合一次，再从该窗口起点开始向前滤波，对评估行具有因果性，
+#    对训练行则没有；训练行会携带从自身未来抽取的参数。过程不会报错，因为周期内各行彼此一致。修正办法是制定计划：经历预热期、拟合、将拟合结果用于下一区块、再重新拟合。
+#    所有模型采用该计划后，周期就不再需要限定估计，产物也不再带周期列。
+# 4. **检验计划需要另一类证据。** 没有单一日期可用来比较拟合结果，因此应检查计划而非输出值：`refit_boundaries` 返回遍历实际使用的区块，
+#    每个输出值都必须落在估计它的区块结束时或更晚。预热期成本也会如实报告，因为这是该安排所需的代价。
+# 5. **确保检查确实可能失败。** 前向递推最直观的检验是删除序列尾部，确认之前的值不变；但在重新拟合计划下，这项测试几乎没有检验力：窗口在截断点之前结束的每个区块，
+#    在两次运行中都会收到相同前缀，因此无论模型如何应用，结果都必须一致；只有截断点所在区块能提供证据。
+#    此处用全序列答案替换前向答案后，测试仍以 4e-12 的差异通过。替代测试会检查本序列上的两种答案是否相差足够大；若不够大，笔记本就会停止运行，
+#    因为当两种候选含义在此处一致时，无法证明文件中保存的是哪一种。应实际执行所要防范的替换，并先确认保护性检查会失败，再相信它。
+# 6. **区分参数估计模型与纯变换。** ARIMA 和隐马尔可夫模型会估计参数，因此需要计划约束。傅里叶变换不估计参数，所以像滚动均值一样可直接使用完整历史。
+#    E 节按列打印填充情况，使两类特征的差异清晰可见，而非假定它们相同。
+# 7. **读取 t 统计量前进行两类校正，并报告校正结果。** 连续决策共享大部分结果窗口，因此未经校正的标准误偏小；一次检验一组特征，则每个特征都会增加一次误报机会。
+#    两种校正都不是固定数值：第一种校正采用的数据决定了滞后阶数，因此 F 节逐特征打印该值，避免读者假定它等于预测期限。
+# 8. **记录特征的实际内容，而非只记名称。** 写在文件旁的指纹让下游训练能够说明读取的是这些值的哪个版本，避免此处修复错误后，训练记录看起来仍完全相同。
 #
-# **Writes**: `features/model_based.parquet`, keyed on `(timestamp, product, position)`,
-# with its fingerprint recorded alongside.
+# **已知局限。** 状态模型对平均 carry 的计算只纳入当时有结算数据的产品，其余产品的值最多向后沿用两个时段，因此参与集合并非固定。C.3 衡量了这种沿用覆盖和未覆盖的缺口。
+# F 节无法衡量两个状态特征，因为它们在同一时段内对所有产品都相同；因此此处尚未确定这些特征的价值。每次估计都会保持不变，直至下一次重新拟合；
+# 所以区块内部发生的变化仍由变化前估计的参数处理，状态链最久一个季度，ARIMA 最久一个月。留出集全程使用边界前最后一次估计，代价是完全不在留出集上估计参数。
+# 预热期前缀没有任何特征值：最早周期从面板首个时段开始训练，因此 C.3 会报告状态链 504 时段预热期占用该周期训练数据的长度。
 #
-# **Next**: [`05_evaluation`](05_evaluation.ipynb) weighs these features against the ones
-# from [`03_financial_features`](03_financial_features.ipynb); the model notebooks from
-# Chapter 11 onward read both files together.
+# **写入**：`features/model_based.parquet`，键为 `(timestamp, product, position)`，并在旁边记录指纹。
+#
+# **下一步**：[`05_evaluation`](05_evaluation.ipynb) 会将这些特征与 [`03_financial_features`](03_financial_features.ipynb) 中的特征一并评估；第 11 章及之后的模型笔记本会同时读取两个文件。

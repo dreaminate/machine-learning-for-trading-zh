@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
-"""Download prediction market data from Kalshi and Polymarket.
+"""下载 Kalshi 与 Polymarket 预测市场数据。
 
-Both providers are free (no API key required for read access).
+两个数据提供方均免费，读取数据无需 API 密钥。
 
-The defaults live in `config.yaml`. The CLI flags below override the
-YAML on a per-run basis when you want a wider window or a richer
-universe without touching the config file.
+默认参数位于 `config.yaml`。若需要更宽的窗口或更丰富的标的池，
+下方命令行参数可在单次运行中覆盖 YAML，而无需修改配置文件。
 
-Usage:
+用法：
     python data/prediction_markets/download.py
     python data/prediction_markets/download.py --provider kalshi
     python data/prediction_markets/download.py --provider polymarket
     python data/prediction_markets/download.py --list
     python data/prediction_markets/download.py --dry-run
 
-Coverage levers (all override config.yaml when set):
-    --start-date 2024-01-01            broaden / narrow the window
+覆盖范围参数（传入后覆盖 config.yaml）：
+    --start-date 2024-01-01            扩大或缩小窗口
     --end-date   2026-12-31
-    --max-markets-per-category 10      Polymarket: more markets per category
-    --categories crypto,economics      Polymarket: replace category list
-    --search-results-per-query 25      Polymarket: deeper search per query
+    --max-markets-per-category 10      Polymarket：每类获取更多市场
+    --categories crypto,economics      Polymarket：替换类别列表
+    --search-results-per-query 25      Polymarket：加深每次查询的搜索范围
 """
 
 from __future__ import annotations
@@ -44,8 +43,10 @@ from utils.downloading import (
 )
 
 
-def _is_safe_market(market: dict, excluded_tags: set[str], excluded_keywords: set[str]) -> bool:
-    """Filter out politically sensitive markets."""
+def _is_safe_market(
+    market: dict, excluded_tags: set[str], excluded_keywords: set[str]
+) -> bool:
+    """过滤政治敏感市场。"""
     slug = market.get("slug", "").lower()
     question = market.get("question", "").lower()
     tags = {t.lower() for t in market.get("tags", [])}
@@ -57,11 +58,10 @@ def _is_safe_market(market: dict, excluded_tags: set[str], excluded_keywords: se
 
 
 def _parse_kalshi_raw(raw_data: list[dict], ticker: str) -> pl.DataFrame:
-    """Parse Kalshi raw API response into canonical OHLCV.
+    """将 Kalshi API 原始响应解析为标准 OHLCV。
 
-    The Kalshi API returns nested bid/ask OHLC instead of flat OHLCV.
-    We extract yes_bid prices as the probability OHLCV (the price a YES
-    contract trades at = implied probability).
+    Kalshi API 返回嵌套的买卖报价 OHLC，而不是扁平 OHLCV。这里提取
+    yes_bid 作为概率的 OHLCV；YES 合约的成交价格即对应隐含概率。
     """
     from datetime import datetime, timezone
 
@@ -71,7 +71,7 @@ def _parse_kalshi_raw(raw_data: list[dict], ticker: str) -> pl.DataFrame:
         if ts is None:
             continue
 
-        # Extract yes_bid OHLC (implied probability of YES outcome)
+        # 提取 yes_bid OHLC，表示 YES 结果的隐含概率
         yes_bid = entry.get("yes_bid", {})
         if not yes_bid:
             continue
@@ -86,7 +86,7 @@ def _parse_kalshi_raw(raw_data: list[dict], ticker: str) -> pl.DataFrame:
                 "close": float(yes_bid.get("close_dollars", 0)),
                 "volume": float(entry.get("volume_fp", 0)),
             }
-            # Skip entries with no meaningful price data
+            # 跳过不含有效价格数据的记录
             if row["close"] > 0 or row["open"] > 0:
                 rows.append(row)
         except (ValueError, TypeError):
@@ -105,11 +105,10 @@ def download_kalshi(
     end_date: str,
     dry_run: bool = False,
 ) -> pl.DataFrame | None:
-    """Download Kalshi economic event series.
+    """下载 Kalshi 经济事件序列。
 
-    Uses raw API data with custom parsing because the library's
-    _transform_data expects flat OHLCV but Kalshi returns nested bid/ask.
-    Returns None if the Kalshi provider is not installed.
+    由于库中的 _transform_data 要求扁平 OHLCV，而 Kalshi 返回嵌套的买卖报价，
+    因此直接读取原始 API 数据并自行解析。未安装 Kalshi 数据提供方时返回 None。
     """
     try:
         from ml4t.data.providers.kalshi import KalshiProvider
@@ -151,7 +150,7 @@ def download_kalshi(
             for market in markets:
                 ticker = market.get("ticker", "")
                 try:
-                    # Use raw data + custom parsing to work around library bug
+                    # 使用原始数据与自定义解析，绕过库中的缺陷
                     raw = provider._fetch_raw_data(ticker, start_date, end_date, frequency="daily")
                     df = _parse_kalshi_raw(raw, ticker)
                     if not df.is_empty():
@@ -202,12 +201,10 @@ def download_polymarket(
     end_date: str,
     dry_run: bool = False,
 ) -> pl.DataFrame | None:
-    """Download Polymarket event data (non-political only).
+    """下载 Polymarket 非政治类事件数据。
 
-    Tries curated slugs first, then searches for markets by category.
-    The Polymarket API may return historical markets — we take whatever
-    has data in the configured date range.
-    Returns None if the Polymarket provider is not installed.
+    先尝试配置中精选的 slug，再按类别搜索市场。Polymarket API 可能返回历史市场；
+    使用配置日期区间内有数据的市场。未安装 Polymarket 数据提供方时返回 None。
     """
     try:
         from ml4t.data.providers.polymarket import PolymarketProvider
@@ -238,7 +235,7 @@ def download_polymarket(
 
     print("\nDownloading Polymarket data...\n")
 
-    # Try curated slugs first
+    # 优先尝试配置中精选的 slug
     for event_cfg in curated:
         slug = event_cfg["slug"]
         description = event_cfg["description"]
@@ -260,7 +257,7 @@ def download_polymarket(
             print(f"NOT FOUND ({exc})")
             failed.append(slug)
 
-    # If curated slugs failed, search by category keywords
+    # 精选 slug 均失败时，改用类别关键词搜索
     if not frames and search_categories:
         print("\n  Curated slugs unavailable, searching by category...")
         seen_slugs: set[str] = set()
@@ -306,7 +303,7 @@ def download_polymarket(
 
     result = pl.concat(frames, how="diagonal_relaxed")
 
-    # Normalize to canonical schema
+    # 统一为标准数据结构
     renames = {}
     if "symbol" not in result.columns:
         for col in ["slug", "condition_id", "ticker"]:
@@ -334,7 +331,7 @@ def download_polymarket(
 
 
 def build_metadata(kalshi_config: dict, polymarket_config: dict) -> pl.DataFrame:
-    """Build metadata DataFrame for all configured markets."""
+    """为所有配置的市场构建元数据 DataFrame。"""
     rows = []
 
     for series in kalshi_config.get("series", []):
@@ -408,10 +405,9 @@ def main() -> None:
 
     config = load_section(args.config, "prediction_markets")
     kalshi_config = config.get("kalshi", {})
-    polymarket_config = dict(config.get("polymarket", {}))  # copy — we may mutate
+    polymarket_config = dict(config.get("polymarket", {}))  # 复制一份，后续可能修改
 
-    # Apply Polymarket-specific CLI overrides into the config dict so
-    # downstream callers see a single resolved view.
+    # 将 Polymarket CLI 参数写入内存中的配置副本，后续只读取一个已解析视图
     if args.max_markets_per_category is not None:
         polymarket_config["max_markets_per_category"] = args.max_markets_per_category
     if args.search_results_per_query is not None:
@@ -434,9 +430,13 @@ def main() -> None:
         print_dry_run_notice()
 
     data_root = resolve_data_dir(args.data_path)
-    storage_path = resolve_storage_path(data_root, config.get("storage_path"), "prediction_markets")
+    storage_path = resolve_storage_path(
+        data_root, config.get("storage_path"), "prediction_markets"
+    )
     outputs = config.get("outputs", {})
-    kalshi_path = storage_path / str(outputs.get("kalshi_file", "kalshi_events.parquet"))
+    kalshi_path = storage_path / str(
+        outputs.get("kalshi_file", "kalshi_events.parquet")
+    )
     polymarket_path = storage_path / str(
         outputs.get("polymarket_file", "polymarket_events.parquet")
     )
@@ -476,7 +476,7 @@ def main() -> None:
     storage_path.mkdir(parents=True, exist_ok=True)
     summary = {}
 
-    # Download Kalshi
+    # 下载 Kalshi
     if args.provider in (None, "kalshi"):
         print_section("KALSHI (CFTC-regulated, free API)")
         kalshi_df = download_kalshi(kalshi_config, storage_path, start_date, end_date)
@@ -496,10 +496,12 @@ def main() -> None:
         else:
             summary["kalshi"] = "no data"
 
-    # Download Polymarket
+    # 下载 Polymarket
     if args.provider in (None, "polymarket"):
         print_section("POLYMARKET (crypto, free API)")
-        polymarket_df = download_polymarket(polymarket_config, storage_path, start_date, end_date)
+        polymarket_df = download_polymarket(
+            polymarket_config, storage_path, start_date, end_date
+        )
         if polymarket_df is not None and not polymarket_df.is_empty():
             atomic_write_parquet(polymarket_df, polymarket_path)
             profile_path = save_dataset_profile(
@@ -516,17 +518,17 @@ def main() -> None:
         else:
             summary["polymarket"] = "no data"
 
-    # Save metadata
+    # 保存元数据
     metadata_df = build_metadata(kalshi_config, polymarket_config)
     atomic_write_parquet(metadata_df, metadata_path)
     summary["metadata_file"] = str(metadata_path)
 
-    # Kalshi (CFTC-regulated) and Polymarket restrict access by jurisdiction, so
-    # "list markets" can fail at the network layer from some regions even though
-    # the endpoints are up. This dataset is optional; note it rather than failing.
-    # Fire the note whenever nothing was retrieved from the providers actually
-    # attempted (success sets *_rows; a bare "kalshi"/"polymarket" key means that
-    # provider was tried and returned no data), covering the single-provider case.
+    # Kalshi（受 CFTC 监管）与 Polymarket 按司法辖区限制访问，
+    # 因此在某些地区，即使端点正常，“列出市场”也可能在网络层失败。
+    # 该数据集是可选项，应提示情况，而不判为失败。
+    # 对实际尝试的提供方，只要没有获取任何数据，就显示提示：
+    # 成功时会设置 *_rows；单独的 "kalshi"/"polymarket" 键表示已尝试该提供方但未返回数据。
+    # 这也涵盖只尝试一个提供方的情况。
     retrieved_any = "kalshi_rows" in summary or "polymarket_rows" in summary
     no_data_reported = summary.get("kalshi") == "no data" or summary.get("polymarket") == "no data"
     if no_data_reported and not retrieved_any:

@@ -14,61 +14,49 @@
 # ---
 
 # %% [markdown]
-# # Yield Curve Decomposition: Level, Slope, and Curvature
+# <a id="yield-curve-decomposition-level-slope-and-curvature"></a>
 #
-# **Docker image**: `ml4t`
+# # 收益率曲线分解：水平、斜率与曲率
 #
-# **Chapter 14: Latent Factors**
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates one of PCA's most celebrated applications:
-# decomposing the Treasury yield curve into its three primary factors.
+# **第 14 章：潜在因子**
 #
-# **Learning Objectives:**
-# - Apply PCA to Treasury yield changes and interpret the resulting factors
-# - Understand why PCA works exceptionally well for yield curves (low-dimensional macro drivers)
-# - Visualize factor loadings, time series, and reconstruction quality
-# - Connect the decomposition to practical factor-based hedging
+# 本 notebook 演示 PCA 最著名的应用之一：将美国国债收益率曲线分解为三个主要因子。
 #
-# ## Where this fits in the framework
+# **学习目标：**
+# - 对国债收益率变化应用 PCA，并解读得到的因子。
+# - 理解 PCA 为何特别适用于收益率曲线（宏观驱动因素的维度较低）。
+# - 可视化因子载荷、时间序列和重构质量。
+# - 将因子分解与实际的因子对冲联系起来。
 #
-# Yield-curve PCA is a textbook **Stage 1** decomposition (Figure 14.9):
-# the cross-section of yields is compressed to three orthogonal factors.
-# Stage 1 is essentially where the yield curve story ends in this notebook:
-# the factors are interpretable risk dimensions used for hedging and risk
-# decomposition, not return forecasts. The two-step framework's Stage 2 +
-# Stage 3 mechanics become relevant when factors are used predictively;
-# see [`04_ipca`](04_ipca.ipynb) for that pipeline on equity panels.
-# This notebook uses the complete sample only for descriptive decomposition and
-# local sensitivity analysis. It contains no target, model selection, backtest,
-# or performance claim, so a train/validation/test split is not applicable.
+# <a id="where-this-fits-in-the-framework"></a>
 #
-# **Key Concepts (Litterman & Scheinkman, 1991):** the first three components of a
-# yield-curve panel take a recognisable form, and the loading figure below is where each
-# is read off rather than taken on trust.
+# ## 在研究框架中的位置
 #
-# - PC1 (Level): a shift of the whole curve in one direction, so its loadings share a sign
-# - PC2 (Slope): steepening or flattening, so its loadings change sign between the short
-#   and long ends
-# - PC3 (Curvature): a butterfly twist, so the middle of the curve loads opposite to both
-#   ends
+# 收益率曲线 PCA 是典型的**阶段 1**分解（图 14.9）：将收益率横截面压缩为三个正交因子。在本 notebook 中，收益率曲线分析基本止步于阶段 1：因子代表可解释的风险维度，可用于对冲和风险分解，而非收益率预测。当因子用于预测时，才需要双阶段框架中的阶段 2 和阶段 3；股票面板上的完整流程见 [`04_ipca`](04_ipca.ipynb)。本 notebook 仅使用完整样本进行描述性分解和局部敏感性分析，不包含目标变量、模型选择、回测或性能结论，因此不需要训练/验证/测试切分。
 #
-# The share of variance each carries is printed with the loadings, alongside a bootstrap
-# interval, because it is a property of this sample rather than of the yield curve.
+# **关键概念（Litterman 和 Scheinkman，1991）：**收益率曲线面板的前三个主成分具有可辨识的形式；下方的载荷图会展示每个因子的具体形态，而非要求读者直接接受标签。
 #
-# **Prerequisites**: Complete [`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb); requires FRED macro data.
+# - PC1（水平）：整条曲线朝一个方向平移，因此所有载荷符号相同。
+# - PC2（斜率）：曲线变陡或变平，因此短端和长端的载荷符号相反。
+# - PC3（曲率）：曲线呈蝶式扭转，因此中段载荷与两端相反。
 #
-# **Data Source**: FRED macro parquet (canonical data, no API calls). Uses 8
-# Treasury constant-maturity series (1Y, 2Y, 3Y, 5Y, 7Y, 10Y, 20Y, 30Y), a
-# dense enough grid for the classical Level / Slope / Curvature pattern to
-# emerge clearly.
+# 各因子解释的方差占比会与载荷及其 Bootstrap 区间一同打印，因为这些数值是当前样本的性质，而非收益率曲线本身的固定属性。
 #
-# **Book Reference**: Chapter 14, Section 14.4 (Decoding the yield curve)
+# **预备条件**：完成 [`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb)；需要 FRED 宏观数据。
+#
+# **数据来源**：FRED 宏观 parquet（标准数据，不调用 API）。使用 8 个美国国债恒定期限序列（1Y、2Y、3Y、5Y、7Y、10Y、20Y、30Y），构成足够密集的期限网格，以清晰展现经典的水平/斜率/曲率模式。
+#
+# **书中对应内容**：第 14 章第 14.4 节（解读收益率曲线）。
 
 # %% [markdown]
-# ## 1. Setup and Imports
+# <a id="1-setup-and-imports"></a>
+#
+# ## 1. 设置与导入
 
 # %%
-"""Yield Curve Decomposition: Level, Slope, and Curvature via PCA."""
+"""收益率曲线分解：通过 PCA 提取水平、斜率和曲率因子。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -90,25 +78,24 @@ from utils.style import (
 
 # %%
 
-# Maturities in years, used for x-axis positions on all yield-curve plots
+# 期限以年计，用于所有收益率曲线图的横坐标位置
 MATURITIES_YEARS = [1, 2, 3, 5, 7, 10, 20, 30]
 MATURITY_LABELS = ["1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "20Y", "30Y"]
 
 # %% [markdown]
-# ## 2. Data Loading: Treasury Yields from FRED Parquet
+# <a id="2-data-loading-treasury-yields-from-fred-parquet"></a>
 #
-# We load eight Treasury constant-maturity yields (DGS1 through DGS30) from the
-# canonical FRED macro parquet. This is the densest grid available from FRED's
-# constant-maturity series and spans the yield curve from the front end (1Y)
-# to the long end (30Y) in eight points.
+# ## 2. 数据加载：从 FRED Parquet 获取国债收益率
+#
+# 我们从标准 FRED 宏观 parquet 加载 8 个国债恒定期限收益率序列（DGS1 至 DGS30）。这是 FRED 恒定期限序列中最密集的网格，包含 8 个期限点，覆盖收益率曲线从短端（1Y）到长端（30Y）的范围。
 
 # %% tags=["parameters"]
-# Production defaults (Papermill overrides for CI testing)
+# 生产默认值（Papermill 会在 CI 测试时覆盖）
 START_DATE = "2000-01-01"
 END_DATE = "2024-12-01"
 
 # %%
-# Treasury constant-maturity series from FRED
+# FRED 国债恒定期限序列
 YIELD_SERIES = {
     "dgs1": "1Y",
     "dgs2": "2Y",
@@ -142,11 +129,11 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Yield Curve Visualization
+# <a id="3-yield-curve-visualization"></a>
 #
-# Sample yield curves at different dates show how the term structure has
-# evolved over the sample period, from the post-dot-com era to today's
-# higher-rate regime.
+# ## 3. 收益率曲线可视化
+#
+# 不同日期的收益率曲线展示了样本期间期限结构的演变，从互联网泡沫后时期一直到当前较高利率环境。
 
 # %%
 observed_curve_levels = (
@@ -201,17 +188,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Yield Changes for PCA
+# <a id="4-yield-changes-for-pca"></a>
 #
-# PCA is typically applied to yield *changes* rather than levels, as changes
-# are more stationary and capture the dynamics we want to model.
+# ## 4. 用于 PCA 的收益率变化
+#
+# PCA 通常应用于收益率*变化*而非收益率水平，因为变化序列更平稳，也能捕捉我们希望建模的动态。
 
 # %%
 calendar_changes = yields.with_columns(pl.col(c).diff() for c in yield_names).drop_nulls()
 
-# The macro panel is calendar-daily and forward-fills FRED observations. Weekend
-# and holiday rows therefore contain eight exact zeros and are not new yield-curve
-# observations. Keep genuine observations only; an unchanged single maturity is valid.
+# 宏观面板按日历日排列，并向前填充 FRED 观测值。因此，周末和节假日行会包含八个精确零值，并不代表新的收益率曲线观测。这里只保留真实观测值；单个期限收益率保持不变仍属于有效观测。
 stale_calendar_row = pl.all_horizontal(pl.col(yield_names) == 0)
 yield_changes = calendar_changes.filter(~stale_calendar_row)
 n_stale_rows = len(calendar_changes) - len(yield_changes)
@@ -225,12 +211,7 @@ print(
 )
 
 # %% [markdown]
-# We standardize yield changes before PCA (correlation-matrix PCA). This
-# equalizes the influence of each maturity regardless of its volatility level.
-# Some practitioners apply PCA to the covariance matrix directly when
-# maturity-level variance differences are economically meaningful, for example,
-# to let the volatile short end dominate the first component. With standardization,
-# each maturity contributes equally to the factor structure.
+# PCA 前先标准化收益率变化（相关矩阵 PCA），使每个期限的影响不受其波动水平支配。如果各期限的方差差异具有经济意义，例如希望高波动短端主导第一主成分，一些从业者会直接对协方差矩阵应用 PCA。标准化后，各期限对因子结构的贡献相等。
 
 # %%
 scaler = StandardScaler()
@@ -238,20 +219,18 @@ changes_np = yield_changes.select(yield_names).to_numpy()
 changes_scaled = scaler.fit_transform(changes_np)
 
 # %% [markdown]
-# ## 5. PCA on Yield Changes
+# <a id="5-pca-on-yield-changes"></a>
 #
-# PCA decomposes yield changes into orthogonal factors:
+# ## 5. 对收益率变化进行 PCA
+#
+# PCA 将收益率变化分解为正交因子：
 #
 # $$z(\Delta y_i) = \beta_{i,1} f_1 + \beta_{i,2} f_2 + \beta_{i,3} f_3 + \epsilon_i$$
 #
-# where $z(\Delta y_i)$ is a standardized yield change, $f_k$ is a principal
-# component score, and $\beta_{i,k}$ is its correlation-PCA loading. Section 10
-# converts the fitted moves back to basis points before applying key-rate DV01s.
-# With eight maturities, we expect the first three components to reproduce the
-# classical Litterman–Scheinkman (1991) Level / Slope / Curvature pattern.
+# 其中 $z(\Delta y_i)$ 是标准化的收益率变化，$f_k$ 是主成分得分，$\beta_{i,k}$ 是其相关系数 PCA 载荷。第 10 节会在应用关键利率 DV01 前，将拟合的变化转换回基点。对于八个期限，我们预计前三个主成分会重现 Litterman–Scheinkman（1991）的经典水平/斜率/曲率模式。
 
 # %%
-# svd_solver='full' is default for small matrices; explicit for clarity
+# 对小型矩阵而言，svd_solver='full' 是默认值；此处显式指定以便说明
 pca = PCA(svd_solver="full")
 pca.fit(changes_scaled)
 
@@ -261,15 +240,10 @@ cumvar_explained = np.cumsum(var_explained)
 n_meaningful = 3
 
 # %% [markdown]
-# An eigenvector's sign is arbitrary - $v$ and $-v$ describe the same direction - so the
-# signs below are fixed to make each component's name mean what it says: all-positive
-# loadings for Level, so the component is a parallel shift up; long-end positive and
-# short-end negative for Slope, so a positive score is a steepening; and a positive
-# middle for Curvature, so a positive score lifts the belly against the wings. Without
-# this, half the runs would name a flattening a steepening.
+# 特征向量的符号是任意的——$v$ 与 $-v$ 描述同一方向——因此下面会固定符号，使各主成分的名称与实际含义一致：水平因子的载荷全部为正，表示收益率曲线平行上移；斜率因子长端为正、短端为负，因此正得分表示曲线变陡；曲率因子的中段载荷为正，因此正得分表示曲线中段相对两端上升。若不固定符号，半数运行可能会把曲线变平称为变陡。
 
 # %%
-loadings = pca.components_[:n_meaningful].copy()  # numpy array (n_meaningful x n_rates)
+loadings = pca.components_[:n_meaningful].copy()  # NumPy 数组，形状为 (n_meaningful, n_rates)
 loading_names = ["PC1 (Level)", "PC2 (Slope)", "PC3 (Curvature)"]
 scores_np = pca.transform(changes_scaled)
 
@@ -285,7 +259,7 @@ if loadings[2, belly].mean() - loadings[2, wings].mean() < 0:
 loadings = loadings * signs[:, None]
 scores_np[:, :n_meaningful] = scores_np[:, :n_meaningful] * signs
 
-# Store key statistics
+# 保存关键统计量
 pc1_variance = var_explained[0] * 100
 pc2_variance = var_explained[1] * 100
 pc3_variance = var_explained[2] * 100
@@ -298,22 +272,14 @@ print(
 )
 
 # %% [markdown]
-# **Interpretation**: PC1 explains the bulk of the variance, PC2 captures a
-# steepening/flattening dimension orthogonal to it, and PC3 captures a
-# middle-vs-ends curvature twist. Together the three components account for
-# essentially all of the daily-change variance, confirming the classical
-# Litterman–Scheinkman finding that the yield curve is effectively
-# three-dimensional. The loadings below establish the economic interpretation
-# of each factor.
+# **解读**：PC1 解释了大部分方差；PC2 捕捉与 PC1 正交的曲线变陡/变平维度；PC3 捕捉中段与两端之间的曲率扭转。三个主成分合计解释了几乎全部日变化方差，印证 Litterman–Scheinkman 的经典发现：收益率曲线实质上是三维结构。下方的载荷会进一步确立各因子的经济含义。
 
 # %% [markdown]
-# ### Moving-block stability check
+# <a id="moving-block-stability-check"></a>
 #
-# A single full-sample PCA does not show whether the economic labels are stable.
-# We resample contiguous 21-observation blocks, refit the scaler and PCA inside
-# each bootstrap sample, and align all components to the full-sample basis by
-# permutation and sign. The intervals quantify sampling variation in the loading
-# curves while respecting short-run dependence in yield changes.
+# ### 移动区块稳定性检验
+#
+# 仅对全样本拟合一次 PCA，无法判断经济标签是否稳定。我们对连续的 21 个观测区块进行重采样，在每个 Bootstrap 样本内重新拟合缩放器和 PCA，再通过置换和符号对齐，将所有主成分与全样本基底匹配。由此得到的区间刻画了载荷曲线的抽样变化，同时保留收益率变化的短期依赖性。
 
 # %%
 N_BOOTSTRAP = 500
@@ -321,16 +287,14 @@ BLOCK_LENGTH = 21
 RANDOM_SEED = 42
 
 # %% [markdown]
-# The circular index sampler joins randomly selected contiguous blocks until it
-# reaches the original sample length. Circular wrapping avoids giving the sample
-# endpoints special treatment.
+# 循环索引采样器会不断拼接随机抽取的连续区块，直到达到原始样本长度。循环回绕可避免对样本端点进行特殊处理。
 
 
 # %%
 def moving_block_indices(
     n_observations: int, block_length: int, rng: np.random.Generator
 ) -> np.ndarray:
-    """Draw a circular moving-block bootstrap index of the requested length."""
+    """抽取指定长度的循环移动区块 Bootstrap 索引。"""
     n_blocks = int(np.ceil(n_observations / block_length))
     starts = rng.integers(0, n_observations, size=n_blocks)
     offsets = np.arange(block_length)
@@ -338,9 +302,7 @@ def moving_block_indices(
 
 
 # %% [markdown]
-# Bootstrap components may change sign or order without changing their economic
-# content. A one-to-one Hungarian assignment aligns the complete orthonormal basis
-# to the reference before intervals are computed.
+# Bootstrap 主成分可能发生符号或顺序变化，但经济含义并未改变。计算区间前，使用一对一的匈牙利算法将完整正交基底与参考基底对齐。
 
 
 # %%
@@ -349,7 +311,7 @@ def align_to_reference(
     candidate_variance: np.ndarray,
     reference: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Match component order and signs to a reference orthonormal basis."""
+    """将主成分的顺序和符号与参考正交基底对齐。"""
     similarity = candidate @ reference.T
     candidate_idx, reference_idx = linear_sum_assignment(-np.abs(similarity))
     aligned = np.empty_like(candidate)
@@ -396,11 +358,11 @@ print(
 )
 
 # %% [markdown]
-# ## 6. Factor Loadings (Figure 14.4)
+# <a id="6-factor-loadings-figure-144"></a>
 #
-# The loadings reveal how each factor distributes across maturities. With a
-# dense maturity grid spanning 1Y to 30Y, the classical Level / Slope / Curvature
-# pattern emerges in the first three components.
+# ## 6. 因子载荷（图 14.4）
+#
+# 载荷展示各因子在不同期限上的分布。使用覆盖 1Y 至 30Y 的密集期限网格时，前三个主成分会呈现经典的水平/斜率/曲率模式。
 
 # %%
 loading_messages = [
@@ -460,31 +422,23 @@ for i in range(3):
     )
 
 # %% [markdown]
-# **PC1 (Level)**: Approximately equal positive loadings across all maturities,
-# a near-parallel shift of the entire curve. This is the dominant mode of yield
-# variation, driven by changes in inflation expectations and the overall level
-# of interest rates.
+# **PC1（水平）**：所有期限上的载荷均为近似相等的正值，表示整条曲线近似平行移动。这是收益率变化的主导模式，受到通胀预期变化和利率整体水平的驱动。
 #
-# **PC2 (Slope)**: Monotonically increasing loadings from short to long
-# maturities (negative at the short end, positive at the long end). Positive
-# PC2 corresponds to *steepening* (long rates rise more than short rates).
-# Slope variation reflects business-cycle dynamics: the curve typically flattens
-# during tightening cycles and steepens during easing.
+# **PC2（斜率）**：载荷从短端到长端单调递增（短端为负，长端为正）。PC2 为正表示曲线*变陡*（长端利率上升幅度超过短端）。斜率变化反映经济周期动态：紧缩周期中曲线通常变平，宽松周期中通常变陡。
 #
-# **PC3 (Curvature)**: Opposite signs on the middle of the curve versus the
-# ends, a "butterfly" twist where intermediate maturities move differently
-# from the short and long ends. This factor reflects nuances in term-premium
-# pricing and convexity effects.
+# **PC3（曲率）**：曲线中段与两端的符号相反，形成“蝶式”扭转，即中间期限的变化方向不同于短端和长端。该因子反映期限溢价定价和凸性效应中的细微变化。
 
 # %% [markdown]
-# ## 7. Scree Plot
+# <a id="7-scree-plot"></a>
+#
+# ## 7. 碎石图
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=FIGSIZE["dual_v"], constrained_layout=True)
 
 n_components = len(var_explained)
 
-# Individual variance
+# 单个主成分的方差占比
 ax1 = axes[0]
 ax1.bar(range(1, n_components + 1), var_explained * 100, color=COLORS["blue"])
 ax1.set_xlabel("Principal Component")
@@ -496,7 +450,7 @@ add_message_title(
     subtitle="Individual correlation-PCA shares",
 )
 
-# Cumulative variance
+# 累计方差占比
 ax2 = axes[1]
 ax2.plot(
     range(1, n_components + 1),
@@ -528,20 +482,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The first component dominates, three components capture essentially all of
-# the variance, and components beyond PC3 add negligible explanatory power.
-# The yield curve's effective dimension is three, exactly the Level / Slope /
-# Curvature structure documented in Litterman & Scheinkman (1991) for the US
-# Treasury market.
+# 第一主成分占主导，三个主成分已解释几乎全部方差，PC3 之后的成分增加的解释能力可以忽略。收益率曲线的有效维度为三，正是 Litterman 和 Scheinkman（1991）在美国国债市场记录的水平/斜率/曲率结构。
 
 # %% [markdown]
-# ## 8. Factor-Shock Time Series
+# <a id="8-factor-shock-time-series"></a>
 #
-# PCA was fitted to yield *changes*, so its scores are daily shocks rather than
-# yield levels. Dividing each score by its fitted standard deviation places the
-# three components on a comparable scale. A 63-observation rolling mean reveals
-# sustained directions in recent curve changes without relabeling those changes
-# as the level or inversion state of the curve.
+# ## 8. 因子冲击时间序列
+#
+# PCA 是对收益率*变化*拟合的，因此其得分是每日冲击，而非收益率水平。将每个得分除以拟合得到的标准差，就可以在可比尺度上呈现三个主成分。63 个观测值的滚动均值可以揭示近期曲线变化的持续方向，同时不会将这些变化错误标记为曲线水平或倒挂状态。
 
 # %%
 factor_names = ["Level", "Slope", "Curvature"]
@@ -594,38 +542,34 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The rolling Level shock turns strongly negative during rapid easing and positive
-# during tightening episodes. The Slope and Curvature series isolate recent
-# steepening/flattening and butterfly directions. These are descriptive changes,
-# not recession signals or estimates of the current curve level; interpreting the
-# economic cause of any episode requires information outside this PCA.
+# 快速宽松期间，滚动水平冲击会显著转负；紧缩阶段则转正。斜率和曲率序列分别刻画近期曲线变陡/变平和蝶式变化方向。这些是描述性变化，并非衰退信号或当前曲线水平估计；要解释各阶段的经济原因，还需要本 PCA 之外的信息。
 
 # %% [markdown]
-# ## 9. Reconstruction Quality
+# <a id="9-reconstruction-quality"></a>
 #
-# The reconstructed yield changes use the first $K$ components:
+# ## 9. 重构质量
+#
+# 使用前 $K$ 个主成分重构收益率变化：
 #
 # $$\Delta \hat{y} = F_K \Lambda_K^T$$
 #
-# where $F_K$ is the $(T \times K)$ score matrix and $\Lambda_K$ the $(K \times N)$ loading matrix.
-# With three factors explaining essentially all of the variance, reconstructed
-# changes should closely track actuals across every maturity.
+# 其中 $F_K$ 为 $(T \times K)$ 得分矩阵，$\Lambda_K$ 为 $(K \times N)$ 载荷矩阵。由于三个因子已解释几乎全部方差，重构的收益率变化应能在各期限上紧密跟踪实际值。
 
 # %%
-# Reconstruct yield changes from the first 3 PCs
+# 使用前三个主成分重构收益率变化
 n_reconstruct = 3
-# Use the SIGN-CORRECTED scores and loadings consistently
+# 确保一致使用符号已校正的得分和载荷
 scores_3pc = scores_np[:, :n_reconstruct]
 reconstructed_scaled = scores_3pc @ loadings[:n_reconstruct]
 reconstructed_np = scaler.inverse_transform(reconstructed_scaled)
 
-# Reconstruction RMSE per maturity (in basis points)
+# 按期限计算重构 RMSE（单位：基点）
 actual_std_bps = changes_np.std(axis=0) * 100
 rmse_bps = np.sqrt(((changes_np - reconstructed_np) ** 2).mean(axis=0)) * 100
 rmse_ratio_pct = rmse_bps / actual_std_bps * 100
 
 # %%
-# Overlay recent actual vs reconstructed changes and summarize all maturities
+# 叠加展示近期实际变化与重构变化，并汇总所有期限
 target = "10Y"
 target_idx = yield_names.index(target)
 recent_observations = 504
@@ -687,46 +631,34 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Reading it**: the right panel's bars are the question - each is a maturity's
-# reconstruction error as a share of how much that maturity actually moves, so a low bar
-# means the three factors carry most of that maturity's variation and a high one means
-# they do not. Comparing bars across maturities is what the normalisation makes possible;
-# comparing raw RMSE would just rank maturities by volatility.
+# **如何解读**：右侧面板的柱形是关键——每根柱形表示某一期限的重构误差占该期限实际变化幅度的比例；柱形较低表示三个因子能够解释该期限的大部分变化，柱形较高则表示解释能力较弱。归一化使得不同期限之间可以比较；若直接比较原始 RMSE，实际上只是在按波动率给期限排序。
 #
-# The left panel is the same fact at daily resolution, and it is worth looking at
-# alongside the bars: a maturity can have a respectable aggregate error and still miss
-# individual days badly. Whatever is left over is variation the three-factor basis does
-# not represent, and PCA on its own says nothing about what causes it.
+# 左侧面板以日度分辨率展示同一情况，值得与柱形图一起查看：某一期限的总体误差可能看起来尚可，但仍可能在个别日期上偏差很大。剩余部分是三因子基底无法表示的变化，而 PCA 本身无法说明其成因。
 
 # %% [markdown]
-# ## 10. Practical Application: Generalized Duration
+# <a id="10-practical-application-generalized-duration"></a>
 #
-# The low-dimensional structure enables efficient hedging. Rather than managing
-# exposure to dozens of individual bonds, a portfolio manager neutralizes three
-# factor exposures: level, slope, and curvature sensitivity:
+# ## 10. 实际应用：广义久期
 #
-# 1. **Level Duration**: Sensitivity to parallel shifts (traditional DV01)
-# 2. **Slope Duration**: Sensitivity to curve steepening/flattening
-# 3. **Curvature Duration**: Sensitivity to butterfly twists
+# 低维结构有助于高效对冲。投资组合经理无需分别管理数十只债券的敞口，而是中和三个因子敞口：水平、斜率和曲率敏感度。
 #
-# This "generalized duration" framework enables more precise hedging using
-# liquid instruments (Treasury futures, interest rate swaps) that target
-# specific yield curve movements. See Chapter 14, Section 14.4 for the full
-# hedging discussion.
+# 1. **水平久期**：对平行移动的敏感度（传统 DV01）。
+# 2. **斜率久期**：对曲线变陡/变平的敏感度。
+# 3. **曲率久期**：对蝶式扭转的敏感度。
+#
+# 这种“广义久期”框架可使用美国国债期货、利率互换等流动性较高的工具，针对收益率曲线的特定变化进行更精确的对冲。完整对冲讨论见第 14 章第 14.4 节。
 
 # %% [markdown]
-# Each loading is in standardized-yield space, which is the wrong unit for a hedge. The
-# conversion below puts it back into basis points, which is what a key-rate DV01 profile
-# is quoted in, so the two can be multiplied to get an exposure per unit of factor score.
+# 每个载荷都处于标准化收益率空间，不能直接用于对冲。下方会将其转换回基点，这是关键利率 DV01 轮廓使用的单位；这样二者相乘即可得到单位因子得分对应的敞口。
 
 # %%
 factor_moves_bps = loadings * scaler.scale_[None, :] * 100
 
-# Illustrative portfolio key-rate DV01 profile, in $1,000 per basis point.
+# 示例投资组合的关键利率 DV01 轮廓，单位为每基点 1,000 美元。
 portfolio_krd = np.array([0.10, 0.25, 0.40, 0.80, 1.20, 1.60, 1.20, 0.80])
 unhedged_factor_exposure = factor_moves_bps @ portfolio_krd
 
-# Use 2Y, 10Y, and 30Y key-rate instruments as three independent hedge directions.
+# 使用 2Y、10Y 和 30Y 关键利率工具作为三个相互独立的对冲方向。
 hedge_indices = np.array([1, 5, 7])
 hedge_positions = np.linalg.solve(factor_moves_bps[:, hedge_indices], -unhedged_factor_exposure)
 hedged_krd = portfolio_krd.copy()
@@ -788,31 +720,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: In this local linear example, positions in three independent
-# key-rate instruments reduce all three fitted factor exposures to numerical
-# zero. This is an algebraic exposure match, not a backtest. A production hedge
-# must map the target weights to actual futures or swaps and account for
-# convexity, carry, basis risk, liquidity, and transaction costs.
+# **发现**：在这个局部线性示例中，配置三种彼此独立的关键利率工具，可以将拟合得到的三个因子敞口都降至数值上的零。这只是代数意义上的敞口匹配，并非回测。生产级对冲还必须将目标权重映射到实际期货或互换，并考虑凸性、持有收益、基差风险、流动性和交易成本。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Eight maturities, three directions that matter.** The cumulative variance figure
-#    is where that claim is checked, and the printed shares say how the total splits
-#    across the three. The loading shapes are the Level, Slope and Curvature structure
-#    Litterman and Scheinkman documented in 1991, and the moving-block bootstrap says how
-#    much of each shape is pinned down by this sample rather than by the resampling.
+# ## 要点总结
 #
-# 2. **Low-dimensional macro drivers**: The yield curve's compressibility
-#    reflects that its underlying drivers (inflation expectations, business
-#    cycle, term premium) are themselves low-dimensional, in sharp contrast
-#    to equities, where thousands of idiosyncratic factors operate alongside
-#    a smaller systematic core.
+# 1. **八个期限、三个关键方向。** 可通过累计方差图核验这一结论，打印的占比则说明总方差如何分配到三个因子。载荷形态对应 Litterman 和 Scheinkman 于 1991 年记录的水平、斜率和曲率结构；移动区块 Bootstrap 则衡量这些形态有多少由当前样本确定，而非由重采样造成。
 #
-# 3. **Practical hedging**: The illustrative key-rate example shows how three
-#    independent hedge directions can neutralize fitted Level, Slope, and
-#    Curvature exposure. It is a local sensitivity calculation, not evidence of
-#    realized hedge performance.
+# 2. **宏观驱动因素维度较低**：收益率曲线可压缩，反映其底层驱动因素（通胀预期、经济周期、期限溢价）本身也是低维的。这与股票形成鲜明对比：股票除了较少的系统性核心因子外，还存在数千个特异因子。
 #
-# **Next**: See [`04_ipca`](04_ipca.ipynb) for time-varying factor models that extend PCA
-# by conditioning on observable characteristics.
+# 3. **实际对冲**：关键利率示例展示了三个相互独立的对冲方向如何中和拟合得到的水平、斜率和曲率敞口。这只是局部敏感性计算，并非实际对冲绩效的证据。
+#
+# **下一步**：时变因子模型会依据可观测特征扩展 PCA，详见 [`04_ipca`](04_ipca.ipynb)。

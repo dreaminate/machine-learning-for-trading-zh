@@ -1,76 +1,94 @@
-# Chapter 12: Gradient Boosting and Advanced Tabular Models
+<a id="chapter-12-gradient-boosting-and-advanced-tabular-models"></a>
 
-The chapter gives readers the conceptual bridge from single trees to GBMs. It explains why trees are attractive for financial data in the first place, why Random Forests solve variance but not bias, and why boosting matters because it turns sequential error correction into a practical path for learning nonlinear, threshold-driven structure that linear models miss.
+# 第 12 章：梯度提升与高级表格模型
 
-## Learning Objectives
+本章以单棵决策树为起点，帮助读者理解如何过渡到 GBM。它解释了树模型为何适合金融数据，Random Forests 为何能解决方差问题却无法解决偏差问题，以及 boosting 为何重要：它把逐步纠正误差转变为一条实用路径，让模型学到线性模型容易遗漏的非线性、阈值型结构。
 
-* Explain how boosting differs from bagging and why sequential error correction makes GBMs effective for financial
-  tabular prediction
-* Select among XGBoost, LightGBM, and CatBoost based on categorical structure, compute environment, latency needs, and
-  leakage risk
-* Choose appropriate GBM objectives and constraints for financial tasks, including pointwise regression, learning to
-  rank, and monotonic constraints
-* Tune GBMs efficiently with Optuna using pruning, multi-objective search, and time-series-aware validation
-* Use TreeSHAP to analyze feature effects, interactions, instability, and drift in deployed tree-based models
-* Evaluate when tabular deep learning alternatives such as TabPFN, TabM, and TabR are worth considering relative to GBMs
-* Interpret cross-case-study evidence to decide when nonlinear tree models earn their added complexity relative to
-  linear baselines
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 12.1 From Decision Trees to Ensembles
+* 说明 boosting 与 bagging 的区别，以及误差逐步校正为何使 GBM 能有效处理金融表格预测问题
+* 根据类别变量结构、计算环境、延迟需求和数据泄漏风险，在 XGBoost、LightGBM 和 CatBoost 之间作出选择
+* 为金融任务选择合适的 GBM 目标函数和约束，包括逐点回归、learning to rank 和单调约束
+* 使用 Optuna、高效的剪枝、多目标搜索和适用于时间序列的验证方法来调优 GBM
+* 使用 TreeSHAP 分析已部署树模型的特征效应、交互、稳定性和漂移
+* 评估 TabPFN、TabM 和 TabR 等表格深度学习方法相较 GBM 是否值得考虑
+* 解读跨案例研究证据，判断非线性树模型相较线性基线是否值得增加复杂度
 
-This section gives readers the conceptual bridge from single trees to GBMs. It explains why trees are attractive for financial data in the first place, why Random Forests solve variance but not bias, and why boosting matters because it turns sequential error correction into a practical path for learning nonlinear, threshold-driven structure that linear models miss.
+<a id="sections"></a>
 
-- [`01_ensemble_foundations`](01_ensemble_foundations.ipynb) — Benchmarks RF vs XGBoost/LightGBM/CatBoost on the Chen-Pelger-Zhu academic firm characteristics panel; quantifies the GBM-over-bagging advantage and the small spread across boosting libraries. _Runtime: ~6 min._
+## 各节内容
 
-### 12.2 Gradient Boosting Machines
+<a id="121-from-decision-trees-to-ensembles"></a>
 
-This is the operational core of the chapter. It explains the shared boosting framework, why GBMs fit tabular financial data so well, and how XGBoost, LightGBM, and CatBoost differ in regularization, speed, categorical handling, GPU behavior, and deployment tradeoffs. It also moves beyond library comparison into decisions practitioners actually face: when ranking matters more than point forecasts, when monotonic constraints improve robustness, and why native feature importance is not enough.
+### 12.1 从决策树到集成模型
 
-- [`02_gbm_comparison`](02_gbm_comparison.ipynb) — Systematic GBM benchmark: 4 libraries × 3 presets × CPU/GPU on the ETF panel, plus a 5M-row scale benchmark, learning-to-rank and monotone-constraint demos. _Runtime: ~45 min — Memory: ~52 GB peak; GPU recommended._
+本节以单棵决策树为起点，帮助读者理解如何过渡到 GBM。它解释了树模型为何适合金融数据，Random Forests 为何能解决方差问题却无法解决偏差问题，以及 boosting 为何重要：它把逐步纠正误差转变为一条实用路径，让模型学到线性模型容易遗漏的非线性、阈值型结构。
 
-### 12.3 Deep Learning Alternatives for Tabular Data
+- [`01_ensemble_foundations`](01_ensemble_foundations.ipynb) — 在 Chen-Pelger-Zhu 学术公司特征面板上比较 RF 与 XGBoost、LightGBM、CatBoost；量化 GBM 相对 bagging 的优势，以及不同 boosting 库之间的较小差距。_运行时间：约 6 分钟。_
 
-This section updates the reader on the changing frontier without losing the chapter's practical center of gravity. It argues that GBMs remain the default for most financial tabular problems, while showing where newer neural approaches such as TabPFN, TabM, and TabR may be worth the added complexity. The value here is not hype but a regime-based decision framework that helps readers judge when deep tabular models are genuinely additive under temporal shift and production constraints.
+<a id="122-gradient-boosting-machines"></a>
 
-- [`03_dl_vs_gbm`](03_dl_vs_gbm.ipynb) — Walk-forward IC, training time, and early-stopping behavior for LightGBM, TabM, TabPFN, and a minimal torch MLP on the ETF panel. GPU recommended for TabM training.
+### 12.2 梯度提升模型
 
-### 12.4 Advanced Hyperparameter Tuning with Optuna
+这是本章的应用核心。本节介绍各类方法共有的 boosting 框架，解释 GBM 为何适合金融表格数据，以及 XGBoost、LightGBM 和 CatBoost 在正则化、速度、类别变量处理、GPU 行为和部署权衡上的差异。本节还从库之间的比较延伸到从业者实际面临的选择：何时排序比点预测更重要、单调约束何时能提高稳健性，以及为什么模型原生的特征重要性并不足够。
 
-This section turns tuning from ad hoc trial and error into a disciplined optimization problem. It shows why Bayesian search is especially useful for GBMs, how Optuna's TPE and pruning mechanisms reduce wasted computation, and how multi-objective and time-series-aware tuning better reflect trading reality. The section matters because it connects model quality to validation design, compute budget, and the ever-present risk of validation overfitting.
+- [`02_gbm_comparison`](02_gbm_comparison.ipynb) — 系统比较 GBM：在 ETF 面板上测试 4 个库 × 3 套预设 × CPU/GPU，此外还包括 500 万行规模测试、learning to rank 和单调约束演示。_运行时间：约 45 分钟；内存峰值：约 52 GB；建议使用 GPU。_
 
-- [`04_optuna_tuning`](04_optuna_tuning.ipynb) — Full Optuna HPO workflow for LightGBM on ETFs — single-fold vs walk-forward HPO, pruning, fANOVA importance. _Runtime: ~11 min._
-- [`05_cross_library_hpo`](05_cross_library_hpo.ipynb) — Cross-library GBM HPO (XGBoost, LightGBM, CatBoost) on Chen-Pelger-Zhu firm characteristics at identical search budgets. _Runtime: ~25 min — GPU recommended._
-- [`06_optuna_multi_asset`](06_optuna_multi_asset.ipynb) — Multi-objective HPO (IC vs turnover) with Pareto front, plus cross-asset hyperparameter transfer between ETFs and CME futures.
-- [`07_hpo_comparison`](07_hpo_comparison.ipynb) — Grid search vs Optuna TPE on identical budget, both on a discrete grid and continuous search space. _Runtime: ~15 min._
+<a id="123-deep-learning-alternatives-for-tabular-data"></a>
 
-### 12.5 Model Explainability with SHAP
+### 12.3 表格数据的深度学习替代方法
 
-This section positions explainability as part of the model workflow rather than as a post hoc accessory. It shows how TreeSHAP makes dependence analysis, interaction discovery, and drift monitoring practical for tree ensembles, while also warning against overconfidence through discussion of instability and the Rashomon effect. Readers should care because the section ties interpretation to feature pruning, uncertainty diagnostics, and production monitoring rather than to static feature-importance charts.
+本节介绍相关研究进展，同时保持本章的实践重点。它指出 GBM 仍是大多数金融表格问题的默认选择，同时展示 TabPFN、TabM 和 TabR 等较新的神经网络方法在哪些情况下值得增加复杂度。这里的价值不是炒作新方法，而是提供一个基于不同情形的决策框架，帮助读者判断在时间分布变化和生产约束下，表格深度学习模型何时能带来额外收益。
 
-- [`08_shap_analysis`](08_shap_analysis.ipynb) — TreeSHAP global + local explanation, MDI/PFI/SHAP consensus, interaction decomposition, walk-forward drift, and SHAP-based feature selection on ETFs.
-- [`09_xai_limitations`](09_xai_limitations.ipynb) — Demonstrates XAI instability: similar predictions can have divergent SHAP explanations (Rashomon set), and SHAP differs systematically across nominally equivalent fits.
-- [`10_shap_nlp_sentiment`](10_shap_nlp_sentiment.ipynb) — SHAP token-level attribution on FinBERT sentiment classification; GPU recommended for transformer inference.
-- [`11_conformal_gbm`](11_conformal_gbm.ipynb) — Conformal prediction intervals for GBM regression (split conformal, QR-conformal, CQR) with empirical coverage diagnostics.
+- [`03_dl_vs_gbm`](03_dl_vs_gbm.ipynb) — 在 ETF 面板上，以 walk-forward IC、训练时间和提前停止行为比较 LightGBM、TabM、TabPFN 和简化的 torch MLP。建议使用 GPU 训练 TabM。
 
-### 12.6 Case Study Insights
+<a id="124-advanced-hyperparameter-tuning-with-optuna"></a>
 
-This section provides the empirical payoff for the chapter. Instead of treating GBMs as abstract best practice, it shows where they help across the book's case studies, where linear models still win, which losses and tree sizes tend to work, how horizon and label design can matter as much as model class, and why validation results remain fragile without holdout confirmation. It gives the chapter its most concrete message: nonlinear models often help, but the real edge often comes from matching model, label, horizon, and evaluation design.
+### 12.4 使用 Optuna 进行高级超参数调优
 
-- [`12_case_study_insights`](12_case_study_insights.ipynb) — Cross-case-study insight notebook for the GBM family: daily-pooled IC with HAC inference, loss/depth/leaf grids, checkpoint-trajectory peak distribution, holdout decay, and Linear/GBM/TabM three-way comparison.
+本节将调参从临时试错转变为有纪律的优化问题。它说明了贝叶斯搜索为何特别适合 GBM，Optuna 的 TPE 和剪枝机制如何减少无效计算，以及多目标调参和适用于时间序列的调参如何更贴近交易实际。本节将模型质量与验证设计、计算预算以及始终存在的验证集过拟合风险联系起来。
 
-## Running the Notebooks
+- [`04_optuna_tuning`](04_optuna_tuning.ipynb) — 在 ETF 上使用 LightGBM 的完整 Optuna 超参数优化流程：比较单折与 walk-forward 超参数优化、剪枝和 fANOVA 重要性。_运行时间：约 11 分钟。_
+- [`05_cross_library_hpo`](05_cross_library_hpo.ipynb) — 在 Chen-Pelger-Zhu 公司特征数据上，以相同搜索预算对不同 GBM 库（XGBoost、LightGBM、CatBoost）进行超参数优化。_运行时间：约 25 分钟；建议使用 GPU。_
+- [`06_optuna_multi_asset`](06_optuna_multi_asset.ipynb) — 使用 Pareto 前沿进行多目标超参数优化（IC 与换手率），并研究在 ETF 和 CME 期货之间迁移超参数。
+- [`07_hpo_comparison`](07_hpo_comparison.ipynb) — 在相同预算下比较 Grid Search 与 Optuna TPE，分别使用离散网格和连续搜索空间。_运行时间：约 15 分钟。_
+
+<a id="125-model-explainability-with-shap"></a>
+
+### 12.5 使用 SHAP 解释模型
+
+本节将可解释性定位为模型工作流的一部分，而非事后添加的装饰。它展示 TreeSHAP 如何使树集成模型的依赖关系分析、交互发现和漂移监测成为可行的实践，同时通过讨论解释不稳定性和 Rashomon effect 提醒读者避免过度自信。读者应关注本节，因为它将解释用于特征剪枝、不确定性诊断和生产监测，而不是只绘制静态的特征重要性图表。
+
+- [`08_shap_analysis`](08_shap_analysis.ipynb) — 在 ETF 上进行 TreeSHAP 全局和局部解释、MDI/PFI/SHAP 一致性分析、交互分解、walk-forward 漂移分析，以及基于 SHAP 的特征选择。
+- [`09_xai_limitations`](09_xai_limitations.ipynb) — 展示 XAI 的不稳定性：相似的预测可能对应差异很大的 SHAP 解释（Rashomon set），而名义上等价的拟合所得 SHAP 也可能呈现系统差异。
+- [`10_shap_nlp_sentiment`](10_shap_nlp_sentiment.ipynb) — 对 FinBERT 情感分类进行基于 SHAP 的 token 级归因；建议使用 GPU 进行 Transformer 推理。
+- [`11_conformal_gbm`](11_conformal_gbm.ipynb) — 对 GBM 回归进行 conformal 预测区间分析（split conformal、QR-conformal、CQR），并诊断实测覆盖率。
+
+<a id="126-case-study-insights"></a>
+
+### 12.6 案例研究中的发现
+
+本节呈现本章的实证结果。它不把 GBM 当作抽象的最佳实践，而是展示 GBM 在全书案例研究中的适用情形、线性模型仍占优势的情形、通常有效的损失函数和树规模、预测期限与标签设计为何可能和模型类别同样重要，以及缺少留出集确认时验证结果为何仍不稳健。本章最具体的信息是：非线性模型往往有帮助，但真正的优势通常来自模型、标签、预测期限和评估设计的匹配。
+
+- [`12_case_study_insights`](12_case_study_insights.ipynb) — GBM 系列的跨案例研究分析 notebook：通过 HAC 推断分析按日合并的 IC，比较损失函数/树深/叶节点网格，研究 checkpoint 轨迹的峰值分布、留出集上的表现衰减，以及 Linear/GBM/TabM 三方比较。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 12_gradient_boosting/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "12_gradient_boosting"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **David Holzmüller et al.** (2024). [Better by Default: Strong Pre-Tuned MLPs and Boosted Trees on Tabular Data](https://doi.org/10.48550/arXiv.2407.04491).
 - **Guolin Ke et al.** (2017). [LightGBM: A Highly Efficient Gradient Boosting Decision Tree](https://papers.nips.cc/paper_files/paper/2017/hash/6449f44a102fde848669bdd9eb6b76fa-Abstract.html). *Curran Associates, Inc.*.

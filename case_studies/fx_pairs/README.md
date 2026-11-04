@@ -1,59 +1,62 @@
-# Case Study: FX Spot Pairs
+<a id="case-study-fx-spot-pairs"></a>
 
-This case study uses daily OHLCV data from OANDA for 20 G10 currency pairs to test whether momentum and carry signals produce tradeable alpha in the most liquid market on earth. FX presents a structurally challenging prediction problem: tight spreads enable low-cost execution, but the cross-section is small and correlated. The daily return-correlation matrix has a participation ratio of 5.27 effective bets. USD and JPY each appear in 7 of the 20 pairs.
+# 案例研究：外汇即期货币对
 
-The pipeline is a study in hypothesis revision, from short-horizon momentum to multi-horizon carry and a full strategy assessment. It compares signal quality, selection-adjusted Sharpe, and holdout performance against the equal-weight benchmark. The teaching point is what disciplined assessment looks like when a signal has to be judged on interval evidence rather than on a point estimate.
+本案例研究使用 OANDA 提供的 20 个 G10 货币对日频 OHLCV 数据，检验动量和套息信号能否在全球流动性最高的市场产生可交易的超额收益。外汇市场在结构上给预测带来挑战：点差较小，交易成本较低，但横截面较小且相关性较高。日收益相关矩阵的参与率为 5.27 个有效独立投注。20 个货币对中，美元和日元各出现 7 次。
 
-## At a Glance
+该流水线展示了如何修订研究假设：从短期动量到多周期套息，再到完整策略评估。它将信号质量、经选择校正的 Sharpe 和留出集表现与等权基准进行比较。这里要说明的是，当信号必须依据区间证据而非单点估计来评判时，严谨的评估应当如何进行。
 
-| Property | Value |
+<a id="at-a-glance"></a>
+
+## 概览
+
+| 属性 | 数值 |
 |----------|-------|
-| Asset Class | FX spot pairs (G10 currencies) |
-| Frequency | Daily |
-| Universe | 20 major and cross pairs |
-| History | 2005-2025 |
-| Primary Label | fwd_ret_1d |
-| CV Folds | 8 (5Y train, 1Y val) |
-| Cost Model | Material (1--8 bps spread) |
+| 资产类别 | 外汇即期货币对（G10 货币） |
+| 频率 | 日频 |
+| 投资范围 | 20 个主要货币对和交叉盘 |
+| 历史区间 | 2005-2025 |
+| 主要标签 | fwd_ret_1d |
+| 交叉验证折 | 8 折（每折训练 5 年、验证 1 年） |
+| 成本模型 | 实质性成本（价差 1--8 bps） |
 
-## Pipeline
+<a id="pipeline"></a>
 
-| Stage | Notebook | Chapter | Description | Writes |
+## 流程
+
+| 阶段 | 笔记本 | 章节 | 说明 | 写入内容 |
 |-------|----------|---------|-------------|--------|
-| Feasibility | [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) | Ch6 | Universe breadth at the daily decision, effective independent bets, assumed round-trip cost per pair, move-to-cost scale by horizon, return persistence, and the declared walk-forward folds | none |
-| Labels | [`02_labels`](02_labels.ipynb) | Ch7 | 1-day, 5-day, and 21-day forward returns | `labels/fwd_ret_1d.parquet`, `labels/fwd_ret_5d.parquet`, `labels/fwd_ret_21d.parquet` |
-| Features | [`03_financial_features`](03_financial_features.ipynb) | Ch8 | Momentum, carry, volatility, and mean-reversion features | `features/financial.parquet` |
-| Temporal | [`04_model_based_features`](04_model_based_features.ipynb) | Ch9 | Walk-forward ARIMA, HMM, and spectral features | `features/model_based.parquet` |
-| Evaluation | [`05_evaluation`](05_evaluation.ipynb) | Ch7--9 | Feature-label IC diagnostics across 20 pairs | `evaluation/triage_ledger.parquet`, `evaluation/ic_timeseries.parquet` |
-| Linear | [`06_linear`](06_linear.ipynb) | Ch11 | Ridge, LASSO, ElasticNet on momentum and carry signals | Training runs and prediction sets in `run_log/registry.db`; coefficients under `run_log/training/{hash}/`, scores under `run_log/predictions/{hash}/` |
-| GBM | [`07_gbm`](07_gbm.ipynb) | Ch12 | LightGBM testing non-linear USD factor and momentum interactions | Training runs and prediction sets; boosters, `learning_curves.parquet`, and `fold_metrics.parquet` under `run_log/training/{hash}/` |
-| Tabular DL | [`08_tabular_dl`](08_tabular_dl.ipynb) | Ch12 | TabM attention-style ensembling on the FX feature matrix | Training runs and prediction sets; checkpoints under `run_log/training/tabular_dl/` |
-| TCN | [`09_dl_tcn`](09_dl_tcn.ipynb) | Ch13 | Dilated causal convolutions for daily FX dynamics | Training runs and prediction sets; checkpoints under `run_log/training/deep_learning/` |
-| NLinear | [`10_dl_nlinear`](10_dl_nlinear.ipynb) | Ch13 | Tests whether FX dynamics are approximately linear | Training runs and prediction sets; checkpoints under `run_log/training/deep_learning/` |
-| LSTM | [`10a_dl_lstm`](10a_dl_lstm.ipynb) | Ch13 | The recurrent member of the three architectures the `deep_learning` menu declares; what it carries forward is not fixed the way NLinear's subtraction is | Training runs and prediction sets; checkpoints under `run_log/training/deep_learning/` |
-| Causal DML | [`11_causal_dml`](11_causal_dml.ipynb) | Ch15 | Does FX momentum cause future returns or reflect overshooting? | A row in the registry's `causal_runs` |
-| Model Analysis | [`12_model_analysis`](12_model_analysis.ipynb) | -- | Cross-model IC comparison and fold stability diagnostics | Nothing - it reads the registry |
-| Backtest | [`13_backtest`](13_backtest.ipynb) | Ch16 | Long-short daily FX strategy simulation | One backtest run per prediction set and entry scheme; `daily_returns.parquet`, `weights.parquet`, `trades.parquet`, `fills.parquet`, `equity.parquet`, `portfolio_state.parquet`, and `spec.json` under `run_log/backtest/{hash}/` |
-| Portfolio | [`14_portfolio_management`](14_portfolio_management.ipynb) | Ch17 | Allocation methods for the small FX cross-section | One backtest run per allocation method, same artifact layout |
-| Risk | [`15_risk_management`](15_risk_management.ipynb) | Ch19 | Position-level controls compared with the unoverlaid carrier | One backtest run per overlay variant, same artifact layout |
-| Costs | [`16_costs`](16_costs.ipynb) | Ch18 | Spread impact on the selected carrier, controls included | One backtest run per cost level, same artifact layout |
-| Holdout Predictions | [`17_holdout_predictions`](17_holdout_predictions.ipynb) | Ch16-20 | Refits the validation-selected configuration on the holdout interval | One holdout prediction set at the selected checkpoint |
-| Holdout Backtest | [`18_holdout_backtest`](18_holdout_backtest.ipynb) | Ch16-20 | Replays the selected strategy against those predictions | One holdout backtest run |
-| Strategy Analysis | [`19_strategy_analysis`](19_strategy_analysis.ipynb) | Ch20 | Reads the validation and holdout results back and reports them with interval evidence | Registry rows rather than files: `cohort_metrics` for the candidate cohorts and `backtest_paired_metrics` for the bootstrapped comparisons |
+| 可行性分析 | [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) | Ch6 | 日频决策时点的投资范围宽度、有效独立投注数、每个货币对的假设往返成本、各预测期的变动/成本比例、收益持续性以及已声明的滚动前推折 | 无 |
+| 标签 | [`02_labels`](02_labels.ipynb) | Ch7 | 1 日、5 日和 21 日前向收益 | `labels/fwd_ret_1d.parquet`、`labels/fwd_ret_5d.parquet`、`labels/fwd_ret_21d.parquet` |
+| 特征 | [`03_financial_features`](03_financial_features.ipynb) | Ch8 | 动量、套息、波动率和均值回归特征 | `features/financial.parquet` |
+| 时序特征 | [`04_model_based_features`](04_model_based_features.ipynb) | Ch9 | 滚动前推 ARIMA、HMM 和谱特征 | `features/model_based.parquet` |
+| 评估 | [`05_evaluation`](05_evaluation.ipynb) | Ch7--9 | 跨 20 个货币对进行特征/标签 IC 诊断 | `evaluation/triage_ledger.parquet`、`evaluation/ic_timeseries.parquet` |
+| 线性模型 | [`06_linear`](06_linear.ipynb) | Ch11 | 使用动量和套息信号拟合 Ridge、LASSO、ElasticNet | 训练运行和预测集记录在 `run_log/registry.db` 中；系数位于 `run_log/training/{hash}/`，评分位于 `run_log/predictions/{hash}/` |
+| 梯度提升 | [`07_gbm`](07_gbm.ipynb) | Ch12 | 使用 LightGBM 检验美元因子与动量之间的非线性交互 | 训练运行和预测集；提升器、`learning_curves.parquet` 和 `fold_metrics.parquet` 位于 `run_log/training/{hash}/` |
+| 表格深度学习 | [`08_tabular_dl`](08_tabular_dl.ipynb) | Ch12 | 在外汇特征矩阵上进行 TabM 注意力式集成 | 训练运行和预测集；检查点位于 `run_log/training/tabular_dl/` |
+| TCN | [`09_dl_tcn`](09_dl_tcn.ipynb) | Ch13 | 使用扩张因果卷积建模日频外汇动态 | 训练运行和预测集；检查点位于 `run_log/training/deep_learning/` |
+| NLinear | [`10_dl_nlinear`](10_dl_nlinear.ipynb) | Ch13 | 检验外汇动态是否近似线性 | 训练运行和预测集；检查点位于 `run_log/training/deep_learning/` |
+| LSTM | [`10a_dl_lstm`](10a_dl_lstm.ipynb) | Ch13 | `deep_learning` 菜单声明的三种架构中，LSTM 是循环架构；它向前传递的状态不同于 NLinear 的减法残差，且不是固定不变的 | 训练运行和预测集；检查点位于 `run_log/training/deep_learning/` |
+| 因果 DML | [`11_causal_dml`](11_causal_dml.ipynb) | Ch15 | 外汇动量会导致未来收益，还是反映了价格过度反应？ | 登记表 `causal_runs` 中的一行 |
+| 模型分析 | [`12_model_analysis`](12_model_analysis.ipynb) | -- | 跨模型 IC 比较和折稳定性诊断 | 无——读取登记表 |
+| 回测 | [`13_backtest`](13_backtest.ipynb) | Ch16 | 模拟日频外汇多空策略 | 每个预测集和入场方案对应一次回测；`daily_returns.parquet`、`weights.parquet`、`trades.parquet`、`fills.parquet`、`equity.parquet`、`portfolio_state.parquet` 和 `spec.json` 位于 `run_log/backtest/{hash}/` |
+| 投资组合 | [`14_portfolio_management`](14_portfolio_management.ipynb) | Ch17 | 为较小的外汇横截面配置仓位 | 每种配置方法对应一次回测，产物布局相同 |
+| 风险管理 | [`15_risk_management`](15_risk_management.ipynb) | Ch19 | 将仓位层面控制与未应用覆盖规则的基准配置进行比较 | 每种覆盖规则变体对应一次回测，产物布局相同 |
+| 成本 | [`16_costs`](16_costs.ipynb) | Ch18 | 在包含控制规则的情况下，评估点差对所选基准配置的影响 | 每个成本水平对应一次回测，产物布局相同 |
+| 留出集预测 | [`17_holdout_predictions`](17_holdout_predictions.ipynb) | Ch16-20 | 在留出区间上使用验证集选出的配置重新拟合 | 所选检查点对应一个留出预测集 |
+| 留出集回测 | [`18_holdout_backtest`](18_holdout_backtest.ipynb) | Ch16-20 | 使用这些预测重放所选策略 | 一次留出集回测 |
+| 策略分析 | [`19_strategy_analysis`](19_strategy_analysis.ipynb) | Ch20 | 回读验证集和留出集结果，并结合区间证据进行报告 | 登记表中的行而非文件：候选组指标位于 `cohort_metrics`，自助抽样配对比较结果位于 `backtest_paired_metrics` |
 
-## Running
+<a id="running"></a>
 
-Run every command from the repository root with the project environment. Set `ML4T_DATA_PATH` to
-a data root containing the consolidated OANDA files under `fx/`; see
-[`data/fx/README.md`](../../data/fx/README.md). The project requires Python 3.14 and installs with
-`uv sync`. The GBM notebook uses the configured GPU when available and falls back to CPU. The
-TabM, TCN, and NLinear notebooks use their deterministic CPU defaults.
+## 运行
 
-The sequence below reads the registry and its cached artifacts. Notebooks 13-16 default
-to `RUN_SWEEP=False`, so this path reports the registered result without rerunning the sweep.
+使用项目环境从仓库根目录运行所有命令。将 `ML4T_DATA_PATH` 设置为数据根目录，其中 `fx/` 下应包含已合并的 OANDA 文件；详见 [`data/fx/README.md`](../../data/fx/README.md)。项目要求 Python 3.14，并通过 `uv sync` 安装。GBM notebook 在配置的 GPU 可用时使用 GPU，否则回退到 CPU。TabM、TCN 和 NLinear notebook 使用确定性的 CPU 默认配置。
+
+执行下列命令会读取登记表及其缓存产物。Notebook 13-16 默认设置 `RUN_SWEEP=False`，因此此流程会报告已登记的结果，而不会重新运行搜索。
 
 ```bash
-# From repo root
+# 从仓库根目录运行
 uv run python case_studies/fx_pairs/01_feasibility_analysis.py
 uv run python case_studies/fx_pairs/02_labels.py
 uv run python case_studies/fx_pairs/03_financial_features.py
@@ -76,31 +79,24 @@ uv run python case_studies/fx_pairs/18_holdout_backtest.py
 uv run python case_studies/fx_pairs/19_strategy_analysis.py
 ```
 
-## Results
+<a id="results"></a>
 
-This README describes how the case study is built, not what it found. Results are
-not restated here: the registry is rebuilt whenever the case study is re-derived,
-and a number copied into prose stays correct only until the next rebuild.
+## 结果
 
-[`19_strategy_analysis`](19_strategy_analysis.ipynb) reads the registry back and reports the selected
-configuration with its interval evidence. That notebook, and the registry it reads,
-are where a result comes from.
+本 README 说明案例研究如何构建，而不报告它得出了什么结果。这里不重复列出结果：每次重新推导案例研究时都会重建登记表，复制到文字中的数值只在下一次重建前有效。
 
-To read the results without training anything, download the published bundle, which
-carries the registry and the artifacts behind it:
+[`19_strategy_analysis`](19_strategy_analysis.ipynb) 会回读登记表，并结合区间证据报告选定配置。结果以该 notebook 及其读取的登记表为准。
+
+若不进行训练就要查看结果，请下载已发布的 bundle，其中包含登记表及其背后的产物：
 
 ```bash
 uv run python scripts/download_artifacts.py --cs fx_pairs
 ```
 
-Two bundles are published, and they are separate generations rather than revisions
-of one another. `v3.1.0-artifacts` is current and is what the command above fetches.
-`v3.0.0-artifacts` holds the results as first published. The 3.1 rebuild re-keyed
-every content-addressed hash, so a hash taken from one bundle does not resolve in
-the other.
+目前发布了两个 bundle，它们是彼此独立的代次，而非同一版本的修订版。当前版本是 `v3.1.0-artifacts`，上方命令会下载它。`v3.0.0-artifacts` 保存首次发布的结果。3.1 重建时重新生成了所有内容寻址哈希，因此一个 bundle 中的哈希无法在另一个 bundle 中解析。
 
-## Run Log
+<a id="run-log"></a>
 
-`run_log/registry.db` records every training run, prediction set and backtest,
-each addressed by a hash of the specification that produced it. The artifacts sit
-beside it under `run_log/training/`, `run_log/predictions/` and `run_log/backtest/`.
+## 运行日志
+
+`run_log/registry.db` 记录每次训练运行、预测集和回测，每项都通过生成它的规格哈希寻址。对应产物与该文件并列，分别位于 `run_log/training/`、`run_log/predictions/` 和 `run_log/backtest/`。

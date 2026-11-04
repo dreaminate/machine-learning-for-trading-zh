@@ -19,29 +19,25 @@ CATALOG_VERSION = 1
 _METRIC_COLUMNS = (
     "ic_mean",
     "ic_std",
-    # Two different statistics, and the difference is the difference between ten numbers and a
-    # hundred. `ic_t` is computed over the fold-level mean ICs - ten of them for a ten-fold run -
-    # and `registry/metrics.py` calls it a diagnostic in terms. `ic_t_hac` is the inferential one:
-    # Newey-West on the per-date IC series, which is what a reader means by a t-statistic on an IC.
-    # `auc_t_hac` was already carried and its IC counterpart was not, so a notebook wanting the
-    # inferential statistic had only the diagnostic to reach for, and reaching for it while calling
-    # it Newey-West is a mistake this column exists to stop.
+    # 这是两个不同的统计量，差别在于样本是十个数还是一百个。`ic_t` 根据各折的平均 IC 计算，
+    # 十折运行就有十个值；`registry/metrics.py` 也将它称为诊断统计量。`ic_t_hac` 用于推断：
+    # 对逐日 IC 序列采用 Newey-West 方法，这才是读者所说的 IC 的 t 统计量。
+    # 现有字段已包含 `auc_t_hac`，却没有对应的 IC 字段，因此需要推断统计量的 Notebook 只能使用诊断统计量；
+    # 若把它称为 Newey-West 统计量，就会产生误称。新增此列正是为了避免这种情况。
     "ic_t",
     "ic_t_hac",
-    # Validation dates that produced a defined cross-sectional IC. A configuration whose
-    # predictions collapse to near-constant on some folds yields no IC on those dates, so its
-    # ic_mean is measured over fewer of them and is not comparable to a full-coverage one.
-    # Ranking without this column reports the partial-coverage artifact as the leader.
+    # 产生了有效横截面 IC 的验证日期数。某个配置在部分折上的预测若收缩到近乎常数，这些日期就不会产生 IC；
+    # 因此它的 `ic_mean` 是按更少的日期计算的，不能与覆盖完整的配置相比。
+    # 若排名时不考虑此列，就会将覆盖不完整的产物列为首位。
     "ic_n_days",
     "n_folds",
     "pct_positive",
     "accuracy",
     "balanced_accuracy",
-    # `auc_roc` pools every (entity, date) row in a fold into one ROC, so it pays a model for
-    # the base rate moving through the year as well as for ranking within a date.
-    # `auc_mean_daily` is the cross-sectional reading, computed within each date and averaged,
-    # which is the same shape as `ic_mean` and the one to compare against it. Both are carried:
-    # they agree where the cross-section is balanced and diverge where it is not.
+    # `auc_roc` 将一折内每个（实体、日期）行合并为一个 ROC，因此模型得分既受年内基准率变化影响，
+    # 也受其在单个日期内排序能力影响。
+    # `auc_mean_daily` 是横截面口径：先在每个日期内计算，再取平均；它与 `ic_mean` 形式一致，
+    # 因而适合与之比较。两者都会保留：横截面平衡时结果一致，不平衡时则会分化。
     "auc_roc",
     "auc_mean_daily",
     "auc_n_days",
@@ -100,20 +96,17 @@ _BACKTEST_METRIC_COLUMNS = (
     "total_commission",
     "total_slippage",
     "avg_turnover",
-    # The block-bootstrap Sharpe interval is registered on every backtest by
-    # ``compute_backtest_uncertainty``. Without it here, a catalog reader can
-    # only report point estimates and has to drop to raw SQL to say whether a
-    # Sharpe clears zero.
+    # 每个回测都会由 ``compute_backtest_uncertainty`` 登记区块自助法 Sharpe 区间。
+    # 若此处不提供该区间，目录读取者就只能报告点估计；要据此判断 Sharpe 是否高于零，
+    # 还得直接查询原始 SQL。
     "sharpe_ci95_lo",
     "sharpe_ci95_hi",
-    # Whether the path ended, and where. Without these a catalog reader can only
-    # infer a bankrupt run from `max_drawdown`, and cannot infer it at all once
-    # the engine floors the drawdown at -1.0.
+    # 路径是否结束以及结束位置。若没有这些字段，目录读取者只能根据 `max_drawdown` 推断运行是否破产；
+    # 一旦引擎将回撤下限设为 -1.0，就无法再作出这种推断。
     "ruin",
     "ruin_period",
-    # How often each declared risk control acted. NULL means no control of that
-    # kind was declared, which is what separates an overlay that never fired from
-    # one that was never installed.
+    # 每项已声明的风险控制触发了多少次。NULL 表示未声明此类控制；这正是“已配置但从未触发”的覆盖，
+    # 与“从未安装”的覆盖之间的区别。
     "risk_triggers",
     "risk_triggers_stop_loss",
     "risk_triggers_trailing_stop",
@@ -205,12 +198,10 @@ def _registry_rows(root: Path, origin: str, *, immutable: bool = False) -> list[
         return []
     query = f"file:{db_path}?mode=ro"
     if immutable:
-        # `immutable=1` promises SQLite the file cannot change while open, which lets it skip
-        # locking and WAL recovery. That is true of a released case directory and false of any
-        # root a `Study.at` handle was pointed at - a fixture, an output tree, a live case
-        # directory another notebook is writing. Deciding it from the caller rather than from
-        # the `origin` label keeps the two questions apart: `origin` records where a row came
-        # from, this records whether the file can still move underneath the read.
+        # `immutable=1` 是向 SQLite 声明文件在打开期间不会改变，因此可以跳过加锁和 WAL 恢复。
+        # 已发布案例目录符合这一条件；`Study.at` 句柄指向的其他根目录则不符合，例如测试夹具、输出目录，
+        # 或另一个 Notebook 正在写入的案例目录。根据调用方而非 `origin` 标签决定是否不可变，
+        # 可以将两个问题分开：`origin` 记录行来自哪里，此字段记录读取期间文件是否仍可能变化。
         query += "&immutable=1"
     with closing(sqlite3.connect(query, uri=True)) as db:
         tables = _tables(db)
@@ -248,10 +239,9 @@ def _registry_rows(root: Path, origin: str, *, immutable: bool = False) -> list[
             _select("prediction_hash", metric_columns, "m"),
             _select("computed_at", metric_columns, "m"),
             _select("task_type", metric_columns, "m"),
-            # Which sibling label an `auc_*` block was scored against. A classification row
-            # scores its own label and leaves this null; a regression row has no classes, so
-            # the AUC it carries is against a declared direction sibling and is meaningless
-            # without knowing which. A regression label with no sibling carries no AUC.
+            # `auc_*` 区块是针对哪个同组标签评分的。分类行针对自身标签评分，因此此字段为 null；
+            # 回归行没有类别，因此其中的 AUC 是针对一个已声明的方向标签计算的。不知道该标签就无法解释这个 AUC。
+            # 没有同组方向标签的回归标签不包含 AUC。
             _select("direction_label", metric_columns, "m"),
             *[_select(metric, metric_columns, "m") for metric in _METRIC_COLUMNS],
         ]
@@ -442,12 +432,10 @@ def _backtest_registry_rows(
         return []
     query = f"file:{db_path}?mode=ro"
     if immutable:
-        # `immutable=1` promises SQLite the file cannot change while open, which lets it skip
-        # locking and WAL recovery. That is true of a released case directory and false of any
-        # root a `Study.at` handle was pointed at - a fixture, an output tree, a live case
-        # directory another notebook is writing. Deciding it from the caller rather than from
-        # the `origin` label keeps the two questions apart: `origin` records where a row came
-        # from, this records whether the file can still move underneath the read.
+        # `immutable=1` 是向 SQLite 声明文件在打开期间不会改变，因此可以跳过加锁和 WAL 恢复。
+        # 已发布案例目录符合这一条件；`Study.at` 句柄指向的其他根目录则不符合，例如测试夹具、输出目录，
+        # 或另一个 Notebook 正在写入的案例目录。根据调用方而非 `origin` 标签决定是否不可变，
+        # 可以将两个问题分开：`origin` 记录行来自哪里，此字段记录读取期间文件是否仍可能变化。
         query += "&immutable=1"
     with closing(sqlite3.connect(query, uri=True)) as db:
         tables = _tables(db)
@@ -612,10 +600,9 @@ def _backtest_registry_rows(
             "artifact_available": returns_artifact.is_file(),
             "signal_method": signal.get("method"),
             "allocation_method": allocation.get("method"),
-            # `name`, not `method`: a risk control is declared under `strategy.risk.name`,
-            # unlike signal and allocation which spell theirs `method`. Reading `method`
-            # here left the column NULL for every backtest ever registered, so a risk
-            # overlay was indistinguishable from an unprotected book in any catalog read.
+            # 这里读取的是 `name`，而不是 `method`：风险控制声明在 `strategy.risk.name` 下，
+            # 信号和配置则使用 `method`。若此处读取 `method`，所有已登记回测的该列都会是 NULL，
+            # 目录读取时也就无法区分应用了风险覆盖的组合与未受保护的组合。
             "risk_method": risk.get("name"),
             "decision_artifact_hash": decision.get("hash"),
             **{metric: record[f"bm_{metric}"] for metric in _BACKTEST_METRIC_COLUMNS},
@@ -698,19 +685,16 @@ def _resolve_authoritative_selection(
 
 
 def prediction_rows_at(case_dir: str | Path) -> pl.DataFrame:
-    """The prediction catalog for a case-study directory the caller has already resolved.
+    """返回调用方已解析的案例目录中的预测目录。
 
-    A notebook that resolved its case directory through ``get_case_study_dir`` cannot open a
-    ``Study`` to ask which of its predictions are admissible. Every ``Study.open`` branch ends
-    in ``activate()``, which pops ``ML4T_OUTPUT_DIR`` on the read-only branch and rewrites it
-    otherwise, then clears the root-sensitive caches (``workspace.py:264-292``). Two things go
-    wrong at once: the catalog answers for whichever registry the activation selected rather
-    than the one the notebook read its predictions from, so a join between them drops every
-    row and reports a healthy population as inadmissible; and every later resolution in that
-    notebook follows the activated root, which for the canonical no-workspace path is the
-    published case study, so an isolated run registers its results into the real registry.
+    Notebook 通过 ``get_case_study_dir`` 解析案例目录后，不能再打开 ``Study`` 来查询其中哪些预测可用。
+    ``Study.open`` 的每条分支都会调用 ``activate()``：只读分支会移除 ``ML4T_OUTPUT_DIR``，
+    其他分支则会重写该变量，随后清除依赖根目录的缓存（``workspace.py:264-292``）。这会同时导致两个问题：
+    目录会根据激活操作所选的注册表作答，而不是 Notebook 读取预测时所用的注册表，因此二者连接后会丢掉所有行，
+    并将本来正常的样本总体报告为不可用；此外，该 Notebook 后续的每次解析都会沿用激活后的根目录。对于标准的
+    无工作区路径，该根目录是已发布案例目录，因此隔离运行会把结果登记到真实注册表中。
 
-    This reads the registry under ``case_dir`` and changes no process state.
+    此函数读取 ``case_dir`` 下的注册表，不改变任何进程状态。
     """
     return _frame(_registry_rows(Path(case_dir), "workspace")).sort("prediction_hash")
 
@@ -776,7 +760,7 @@ class PredictionCatalog:
         comparison_contract: dict[str, Any] | None = None,
         supersedes: str | None = None,
     ) -> CandidateSet:
-        """Freeze exact authoritative prediction members selected with Polars."""
+        """冻结通过 Polars 选出的确切权威预测成员。"""
         from .comparison import CandidateSet
 
         members = _resolve_authoritative_selection(
@@ -858,7 +842,7 @@ class BacktestCatalog:
         comparison_contract: dict[str, Any] | None = None,
         supersedes: str | None = None,
     ) -> CandidateSet:
-        """Freeze exact authoritative backtest members selected with Polars."""
+        """冻结通过 Polars 选出的确切权威回测成员。"""
         from .comparison import CandidateSet
 
         members = _resolve_authoritative_selection(

@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""
-Download AQR factor data from AQR Research Library.
+"""从 AQR Research Library 下载因子数据。
 
-No API key required - data is freely available from:
+数据可免费获取，无需 API 密钥：
 https://www.aqr.com/Insights/Datasets
 
-Usage:
-    python scripts/download_aqr_factors.py           # Download core datasets
-    python scripts/download_aqr_factors.py --all     # Download all datasets
-    python scripts/download_aqr_factors.py --dataset qmj_factors  # Download specific
+用法：
+    python scripts/download_aqr_factors.py           # 下载核心数据集
+    python scripts/download_aqr_factors.py --all     # 下载全部数据集
+    python scripts/download_aqr_factors.py --dataset qmj_factors  # 下载指定数据集
 """
 
 import argparse
@@ -40,7 +39,7 @@ def main():
 
     load_dotenv()
 
-    import openpyxl  # noqa: F401  # required for Excel parsing
+    import openpyxl  # noqa: F401  # 解析 Excel 文件所需
     from ml4t.data.providers.aqr import AQR_CATEGORIES, AQRFactorProvider
 
     data_path = resolve_data_dir(args.data_path)
@@ -56,7 +55,7 @@ def main():
     print(f"Output: {output_dir}")
     print()
 
-    # List datasets
+    # 列出数据集
     if args.list:
         print("Available dataset categories:")
         for category, datasets in AQR_CATEGORIES.items():
@@ -68,23 +67,23 @@ def main():
         print("Use --all to download everything")
         return
 
-    # Determine which datasets to download
+    # 确定需要下载的数据集
     if args.dataset:
         datasets = [args.dataset]
     elif args.all:
-        # All datasets from all categories
+        # 所有类别下的全部数据集
         datasets = []
         for ds_list in AQR_CATEGORIES.values():
             datasets.extend(ds_list)
     else:
-        # Default: download first dataset from each category
+        # 默认下载每个类别中的第一个数据集
         datasets = [ds_list[0] for ds_list in AQR_CATEGORIES.values()]
 
     print(f"Downloading {len(datasets)} datasets to {output_dir}:")
     print()
 
     try:
-        # Use the classmethod download
+        # 调用类方法执行下载
         output_path = AQRFactorProvider.download(
             output_path=output_dir,
             datasets=datasets,
@@ -99,7 +98,7 @@ def main():
         print("Trying individual downloads...")
         print()
 
-        # Fallback: try individual downloads
+        # 批量下载失败后，逐个尝试
         provider = AQRFactorProvider(data_path=output_dir)
 
         success_count = 0
@@ -107,7 +106,7 @@ def main():
             print(f"  {dataset}...", end=" ", flush=True)
             try:
                 df = provider.fetch(dataset)
-                # Save to parquet
+                # 保存为 parquet
                 output_file = output_dir / f"{dataset}.parquet"
                 df.write_parquet(output_file)
                 print(f"OK ({len(df)} rows)")
@@ -118,7 +117,7 @@ def main():
         print()
         print(f"Downloaded {success_count}/{len(datasets)} datasets")
 
-    # Verify files were created
+    # 检查文件是否成功生成
     parquet_files = list(output_dir.glob("*.parquet"))
     if parquet_files:
         print()

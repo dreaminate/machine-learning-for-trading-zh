@@ -14,46 +14,49 @@
 # ---
 
 # %% [markdown]
-# # Allocations that estimate less
+# <a id="allocations-that-estimate-less"></a>
 #
-# **Docker image**: `ml4t`
+# # 依赖较少估计的配置方法
 #
-# ## Purpose
-# `02_mean_variance_optimization` ends on a problem: the optimizer's answer is dominated by the
-# input estimated worst, and it responds by putting almost everything into two assets. The
-# responses to that problem fall into two families, and this notebook runs both.
+# **Docker 镜像**：`ml4t`
 #
-# The first improves the estimate. Ledoit-Wolf shrinkage pulls the sample covariance towards a
-# structured target, accepting a known bias in exchange for far less variation from sample to
-# sample. The second changes the objective so it needs less. Risk parity, minimum variance and
-# minimum conditional drawdown all drop the expected-return vector entirely and optimize against
-# risk alone; equal weight optimizes against nothing.
+# <a id="purpose"></a>
 #
-# Every one of them is fitted on a training window, frozen, and scored on a later one, alongside
-# an execution bridge that says what implementing one of them would have cost.
+# ## 目的
+# `02_mean_variance_optimization` 最后指出一个问题：优化器的答案受估计最差的输入支配，结果几乎把所有资金都配置到两项资产上。对此有两类应对方法，本 notebook 会分别运行。
 #
-# ## Learning objectives
+# 第一类方法改进估计值。Ledoit-Wolf 收缩将样本协方差矩阵拉向一个结构化目标，以引入已知偏差为代价，换取不同样本间更小的波动。第二类方法则改变优化目标，减少所需输入。风险平价、最小方差和最小条件回撤都完全舍弃预期收益向量，只根据风险进行优化；等权法则不优化任何目标。
 #
-# - Fit a shrunk covariance estimator and say what the shrinkage buys and what it costs.
-# - Build allocations that equalize risk contribution, minimize variance, and minimize tail loss,
-#   and say which inputs each one needs.
-# - Measure concentration as a number rather than by eye, and use it to compare methods that
-#   estimate different amounts.
-# - Check whether an allocation fitted to a training drawdown actually has a shallow one later.
+# 所有方法都在训练窗口中拟合、随后冻结，并在更晚的窗口中评分；同时还通过执行对照桥衡量实施其中一种方法会产生怎样的成本。
 #
-# ## Book reference
-# Chapter 17, Section 17.5 (Mean-variance optimization and the Markowitz curse).
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# - `02_mean_variance_optimization`, which sets up the problem these methods answer.
-# - Daily ETF prices from the canonical dataset.
+# - 拟合收缩协方差估计量，并说明收缩带来的收益和代价。
+# - 构造风险贡献相等、方差最小和尾部损失最小的配置，并说明各方法需要哪些输入。
+# - 将集中度量化为数值，而不是凭肉眼判断；并据此比较估计量不同的方法。
+# - 检查根据训练期回撤拟合出的配置，在之后是否真的有较浅的回撤。
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# 第17章第17.5节（均值-方差优化与 Markowitz 魔咒）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - `02_mean_variance_optimization`，其中提出了这些方法所要解决的问题。
+# - 规范数据集中的 ETF 日价格。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 准备
 
 # %%
-"""Compare Riskfolio-Lib allocators with Ledoit-Wolf shrinkage, risk contributions, rolling Sharpe, and an execution bridge."""
+"""比较 Riskfolio-Lib 配置方法、Ledoit-Wolf 收缩、风险贡献、滚动 Sharpe 和执行对照结果。"""
 
 import cvxpy.reductions.matrix_stuffing as cvxpy_matrix_stuffing
 import numpy as np
@@ -73,7 +76,7 @@ from ml4t.backtest import (
 from ml4t.backtest.config import SlippageType
 from ml4t.backtest.execution.rebalancer import RebalanceConfig, TargetWeightExecutor
 
-# Evaluation
+# 评价模块
 from ml4t.diagnostic.evaluation import (
     PortfolioAnalysis,
 )
@@ -83,9 +86,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_diverging, ml4t_palette, show_plotly_with_alt
 
 # %% [markdown]
-# Riskfolio-Lib reaches CVXPY through an interface that changed across CVXPY versions, so the
-# check below reports a version mismatch as an environment problem rather than letting it surface
-# later as an unexplained solver failure.
+# Riskfolio-Lib 通过 CVXPY 接口运行，而该接口会随 CVXPY 版本变化。下面的检查会将版本不匹配报告为环境问题，避免之后出现无法解释的求解器错误。
 
 
 # %%
@@ -103,7 +104,7 @@ if missing_cvxpy_symbols:
     )
 
 # %% tags=["parameters"]
-# Production defaults; Papermill overrides for CI testing
+# 生产环境默认值；Papermill 会为 CI 测试注入覆盖值
 SEED = 42
 TRAIN_END = "2019-12-31"
 COMMISSION_RATE = 0.0005
@@ -113,31 +114,27 @@ SLIPPAGE_RATE = 0.0005
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 1. Data Acquisition
+# <a id="1-data-acquisition"></a>
 #
-# Eleven exchange-traded funds, one per broad exposure, as `ETF_UNIVERSE` below declares them: the
-# S&P 500, the Nasdaq-100 and the Russell 2000 in US equity; developed and emerging markets outside
-# the US; the US aggregate bond index, long-dated Treasuries and high-yield corporates in fixed
-# income; and gold, property and commodities. Each is already a diversified basket, so allocating across them
-# is an asset-allocation decision and the estimation problem shows up without the separate problem
-# of picking individual securities. The narrower universe is deliberate: eleven assets need 55
-# covariances estimated where the previous notebook's thirty need 435.
+# ## 1. 获取数据
+#
+# 下方 `ETF_UNIVERSE` 列出了11只交易所交易基金，每只代表一种宽泛敞口：美国股票包括标普500、纳斯达克100和罗素2000；美国以外市场包括发达市场和新兴市场；固定收益包括美国综合债券指数、长期美国国债和高收益公司债；此外还有黄金、房地产和大宗商品。每只基金都已是分散化资产组合，因此在这些基金之间进行配置属于资产配置问题，而无需另外处理个股选择问题。这里有意缩小了投资范围：11项资产需要估计55个协方差，而上一 notebook 的30项资产需要估计435个。
 
 # %%
-# Multi-asset ETF universe
+# 多资产 ETF 投资范围
 ETF_UNIVERSE = {
-    # US Equity
+    # 美国股票
     "SPY": "S&P 500",
     "QQQ": "NASDAQ 100",
     "IWM": "Russell 2000",
-    # International Equity
+    # 国际股票
     "EFA": "EAFE (Developed)",
     "EEM": "Emerging Markets",
-    # Fixed Income
+    # 固定收益
     "AGG": "US Aggregate Bond",
     "TLT": "Long Treasury",
     "HYG": "High Yield Corporate",
-    # Alternatives
+    # 另类资产
     "GLD": "Gold",
     "VNQ": "Real Estate",
     "DBC": "Commodities",
@@ -148,7 +145,7 @@ START_DATE = "2015-01-01"
 END_DATE = "2023-12-31"
 
 # %%
-# Load the fixed teaching universe from canonical ETF data.
+# 从规范 ETF 数据中加载固定的教学样本范围。
 etf_data = load_etfs(symbols=SYMBOLS, start_date=START_DATE, end_date=END_DATE)
 prices = (
     etf_data.select(["timestamp", "symbol", "close"])
@@ -162,7 +159,7 @@ close_prices = prices.to_pandas().set_index("timestamp")
 print(f"Loaded {len(close_prices):,} days for {close_prices.shape[1]} ETFs")
 
 # %%
-# Compute returns once so the first test return retains the final training close as its denominator.
+# 只计算一次收益，使测试期首个收益仍以训练期最后一个收盘价作为分母。
 returns = close_prices.pct_change().dropna()
 train_returns = returns.loc[:TRAIN_END]
 test_returns = returns.loc[returns.index > TRAIN_END]
@@ -182,17 +179,17 @@ print(
 )
 
 # %% [markdown]
-# This fixed universe intentionally mixes equities, duration, credit, and real assets.
-# It uses current-vintage ETF history rather than point-in-time historical membership,
-# so the exercise demonstrates allocator mechanics rather than a survivorship-free strategy test.
+# 这个固定投资范围有意混合股票、久期、信用债和实物资产。它使用当前版本的 ETF 历史数据，而不是按历史时点还原成分，因此此练习展示的是配置器机制，而非无幸存者偏差的策略检验。
 
 # %% [markdown]
-# ## 2. Correlation Analysis
+# <a id="2-correlation-analysis"></a>
 #
-# Only training observations enter the correlation map and every fitted allocator below.
+# ## 2. 相关性分析
+#
+# 下方相关性图和所有配置方法的拟合都只使用训练期观测值。
 
 # %%
-# Training-period correlation matrix with the redundant upper triangle masked.
+# 训练期相关矩阵，并遮盖重复信息的上三角。
 corr_matrix = train_returns.corr()
 corr_values = corr_matrix.to_numpy()
 mask = np.triu(np.ones_like(corr_values, dtype=bool), k=1)
@@ -233,38 +230,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. Six allocations, and what each one has to estimate
+# <a id="3-six-allocations-and-what-each-one-has-to-estimate"></a>
 #
-# All six are fitted on the training window and never see a test observation. Expected returns,
-# where a method needs them, are the training-window sample means; the covariance, where a method
-# needs one, is the Ledoit-Wolf shrunk estimate rather than the raw sample matrix. The hurdle rate
-# is zero throughout, so every Sharpe ratio below is a raw return-to-risk ratio.
+# ## 3. 六种配置方法及各自需要的估计值
 #
-# The risk parity objective minimizes
-# the dispersion of risk contributions:
+# 六种方法都只在训练窗口中拟合，不会接触任何测试期观测值。需要预期收益的方法使用训练窗口内的样本均值；需要协方差的方法则使用 Ledoit-Wolf 收缩估计，而非原始样本矩阵。全文门槛利率均为零，因此下方的 Sharpe 比率都是原始收益风险比。
+#
+# 风险平价的目标是最小化风险贡献的离散程度：
 #
 # $$\min_w \sum_{i=1}^{N} \left( w_i \cdot (\Sigma w)_i - \frac{w^\top \Sigma w}{N} \right)^2$$
 #
-# where $(\Sigma w)_i$ is asset $i$'s marginal risk contribution. At optimality, each asset
-# contributes equally to portfolio variance.
+# 其中，$(\Sigma w)_i$ 是资产 $i$ 的边际风险贡献。在最优解中，每项资产对组合方差的贡献都相等。
 #
-# 1. **Mean-Variance (Max Sharpe)** needs both inputs: the expected-return vector and the
-#    covariance.
-# 2. **Minimum Variance** needs the covariance only.
-# 3. **Risk Parity**, also called equal risk contribution, needs the covariance only.
-# 4. **Hierarchical Risk Parity (HRP)** needs the covariance only, and reads it as a tree of
-#    correlation clusters rather than inverting it. `06_hierarchical_risk_parity` builds it from
-#    parts; here it is one more allocator in the comparison.
-# 5. **Min CDaR** needs neither. **Conditional drawdown at risk** is the average of the worst
-#    drawdowns a return path went through - the tail of the drawdown distribution rather than of
-#    the return distribution - and minimizing it works directly on the realized path, not on a
-#    covariance estimate.
-# 6. **Equal Weight** needs nothing at all, and is the benchmark the other five have to beat.
+# 1. **均值-方差（最大 Sharpe）**需要两项输入：预期收益向量和协方差矩阵。
+# 2. **最小方差**只需要协方差矩阵。
+# 3. **风险平价**也称等风险贡献，只需要协方差矩阵。
+# 4. **层次风险平价（HRP）**只需要协方差矩阵，并将其作为相关性聚类树来处理，而不是对其求逆。`06_hierarchical_risk_parity` 会从基础部分构建 HRP；这里将它作为另一个配置方法纳入比较。
+# 5. **最小 CDaR**两者都不需要。**条件回撤风险**是收益路径经历过的最差回撤的平均值——它关注回撤分布的尾部，而非收益分布的尾部。最小化 CDaR 会直接作用于已实现路径，而非依赖协方差估计。
+# 6. **等权**完全不需要估计，是其他五种方法需要超越的基准。
 #
-# Riskfolio-Lib names an objective by a pair of strings, a risk measure and what to do with it, so
-# the table below is the translation from four of those six into the calls that produce them.
-# Hierarchical risk parity takes a different entry point and equal weight needs no solver, so both
-# are handled separately in the function underneath.
+# Riskfolio-Lib 使用一对字符串来指定目标：风险度量以及对它执行的操作。下方代码将六种方法中的四种映射到生成它们的函数调用。层次风险平价使用不同的入口，等权法则无需求解器；因此，这两种方法由下面的函数单独处理。
 
 
 # %%
@@ -296,7 +281,7 @@ OPTIMIZATION_SPECS = {
 
 # %%
 def optimize_portfolio(method: str, fit_returns: pd.DataFrame) -> dict:
-    """Fit one robust allocation method on the supplied return window."""
+    """根据给定收益窗口拟合一种稳健配置方法。"""
     if method == "equal_weight":
         weights = {symbol: 1 / len(SYMBOLS) for symbol in SYMBOLS}
         return {"name": "Equal Weight", "weights": weights, "covariance": None}
@@ -331,12 +316,12 @@ def optimize_portfolio(method: str, fit_returns: pd.DataFrame) -> dict:
 
 
 # %% [markdown]
-# Reject incomplete or invalid solver output before it reaches a figure or performance metric.
+# 在求解器输出进入图表或绩效指标之前，拒绝不完整或无效的结果。
 
 
 # %%
 def validate_weights(method: str, weights: dict[str, float]) -> None:
-    """Validate symbol coverage, finiteness, long-only bounds, and the budget."""
+    """验证资产代码覆盖范围、数值有限性、仅做多边界和权重预算。"""
     if set(weights) != set(SYMBOLS):
         missing = sorted(set(SYMBOLS) - set(weights))
         extra = sorted(set(weights) - set(SYMBOLS))
@@ -352,7 +337,7 @@ def validate_weights(method: str, weights: dict[str, float]) -> None:
 
 
 # %%
-# Fit every data-driven allocator on training observations and freeze the weights.
+# 在训练期观测值上拟合所有数据驱动的配置方法，并冻结其权重。
 METHODS = [
     "max_sharpe",
     "min_variance",
@@ -372,10 +357,12 @@ for method in METHODS:
     print(f"  {result['name']}: fitted on {len(train_returns):,} training returns")
 
 # %% [markdown]
-# ## 5. Weight Comparison
+# <a id="5-weight-comparison"></a>
+#
+# ## 5. 权重比较
 
 # %%
-# Construct all weight arrays by symbol key rather than dictionary insertion order.
+# 按资产代码而非字典插入顺序构造所有权重数组。
 weight_matrix = np.array(
     [[results[method]["weights"].get(symbol, 0.0) for symbol in SYMBOLS] for method in METHODS]
 )
@@ -390,8 +377,7 @@ top_weights = {
 }
 
 # %% [markdown]
-# The heatmap shows where each method puts capital. The same symbol order drives both axes
-# and values, so an optimizer's internal dictionary order cannot relabel an asset.
+# 热力图展示各方法的资金配置位置。横轴、纵轴和数据值使用同一资产代码顺序，因此优化器内部字典的顺序不会导致资产标签错位。
 
 # %%
 fig = go.Figure(
@@ -454,29 +440,21 @@ for name, positions in sorted(effective_n.items(), key=lambda item: item[1]):
     )
 
 # %% [markdown]
-# Effective positions is the inverse of the sum of squared weights: an allocation split evenly
-# across five assets has five, one that puts everything in a single asset has one.
+# 有效持仓数等于权重平方和的倒数：若资金平均分配到五项资产上，有效持仓数为5；若全部配置到一项资产上，则为1。
 #
-# The ordering is not the one the previous notebook would suggest. Dropping the expected-return
-# vector does not fix concentration: minimum variance and minimum conditional drawdown hold *fewer*
-# effective positions than maximum Sharpe, because an objective that minimizes a risk number loads
-# into the single lowest-risk asset exactly as hard as one that maximizes a return ratio loads into
-# the highest-return one. Both are corner solutions of an objective with nothing pulling the other
-# way.
+# 排名顺序与上一 notebook 所暗示的不同。舍弃预期收益向量并不能解决集中问题：最小方差和最小条件回撤组合的有效持仓数比最大 Sharpe 组合*更少*，因为最小化风险指标的目标会像最大化收益比率一样，把权重集中到风险最低的单项资产上。这两者都是缺乏相反力量制衡的目标函数所产生的边界解。
 #
-# What separates the top of this list from the bottom is whether diversification is in the
-# objective at all. Risk parity requires every asset to contribute equally to risk, so it cannot
-# put most of the book in one name. Hierarchical risk parity splits the budget down a tree of correlation clusters,
-# which spreads it less evenly but still spreads it. Equal weight assumes the answer. Estimating
-# less is worth doing for stability, and it is a different thing from being diversified.
+# 排名靠前和靠后的方法，区别在于优化目标中是否包含分散化要求。风险平价要求每项资产对风险贡献相等，因此不能将大部分资金集中在单一资产上。层次风险平价沿相关性聚类树分配预算，分散程度不如风险平价均匀，但仍然实现了分散。等权法则直接假定了答案。减少估计输入有助于提高稳定性，但这与实现分散化是两回事。
 
 # %% [markdown]
-# ## 6. Backtest Each Portfolio
+# <a id="6-backtest-each-portfolio"></a>
+#
+# ## 6. 回测各个组合
 
 
 # %%
 def backtest_portfolio(weights: dict[str, float], evaluation_returns: pd.DataFrame) -> pd.Series:
-    """Apply frozen symbol-keyed target weights to each evaluation-period return."""
+    """将按资产代码确定的冻结目标权重应用于每个评估期收益。"""
     weight_series = pd.Series(
         {symbol: float(weights[symbol]) for symbol in evaluation_returns.columns},
         dtype=float,
@@ -484,7 +462,7 @@ def backtest_portfolio(weights: dict[str, float], evaluation_returns: pd.DataFra
     return evaluation_returns @ weight_series
 
 
-# Apply every frozen allocation to the later test returns without selecting a method.
+# 将每种冻结配置应用于后续测试收益，不根据测试结果选择方法。
 portfolio_returns = {}
 for method, result in results.items():
     port_ret = backtest_portfolio(result["weights"], test_returns)
@@ -530,10 +508,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Performance Comparison
+# <a id="7-performance-comparison"></a>
+#
+# ## 7. 绩效比较
 
 # %%
-# Compute numeric test metrics for each frozen portfolio.
+# 计算每个冻结组合的测试指标。
 metrics_data = []
 
 for name, ret in portfolio_returns.items():
@@ -560,16 +540,10 @@ metrics_df = pl.DataFrame(metrics_data).sort("sharpe", descending=True)
 metrics_df
 
 # %% [markdown]
-# Every figure here is computed on the test window under a zero risk-free hurdle, from weights
-# fitted before it and never adjusted afterwards. That makes the comparison fair between the
-# allocations and still leaves it a description of one historical period: an allocation that leads
-# this table was not selected for leading it, and nothing here estimates how it would rank on a
-# different window.
+# 此处所有图表都基于测试窗口和零无风险利率门槛，权重在测试期之前拟合，之后不再调整。这样可以公平比较不同配置，但结果仍只描述一个历史时期：排名领先的配置并非因为测试结果而被选中，本文也没有估计它在其他窗口中的排名。
 
 # %% [markdown]
-# The vectorized path restores frozen risk-parity targets every day at close-to-close
-# returns. Two engine paths submit the same daily targets on actual test-period OHLCV.
-# The zero-cost path isolates next-bar timing and engine mechanics; the second adds costs.
+# 向量化路径基于收盘到收盘收益，每天恢复冻结的风险平价目标权重。两条引擎路径则使用测试期实际 OHLCV 数据，提交相同的每日目标权重。零成本路径用于隔离下一根柱成交时序和引擎机制；另一条路径再加入成本。
 
 
 # %%
@@ -592,7 +566,7 @@ class DailyTargetWeightStrategy(Strategy):
 
 
 # %%
-# Prepare actual post-training OHLCV and the train-fitted risk-parity target.
+# 准备训练期之后的实际 OHLCV 数据和基于训练期拟合的风险平价目标权重。
 bridge_name = "Risk Parity"
 engine_target_weights = {
     symbol: float(results["risk_parity"]["weights"][symbol]) for symbol in SYMBOLS
@@ -607,13 +581,12 @@ test_prices_long = (
 )
 
 # %% [markdown]
-# Run the daily-target engine under zero costs and under the declared 5 bp commission
-# plus 5 bp slippage assumptions.
+# 在零成本设定和已声明的5个基点佣金加5个基点滑点假设下运行每日目标权重引擎。
 
 
 # %%
 def run_daily_target_engine(*, cost_aware: bool, return_column: str) -> pl.DataFrame:
-    """Run daily target rebalancing with or without explicit trading costs."""
+    """运行每日目标权重再平衡，可选择是否显式计入交易成本。"""
     engine = Engine(
         feed=DataFeed(prices_df=test_prices_long),
         strategy=DailyTargetWeightStrategy(
@@ -641,8 +614,7 @@ def run_daily_target_engine(*, cost_aware: bool, return_column: str) -> pl.DataF
 
 
 # %% [markdown]
-# The two engine runs differ only in whether costs are charged, so the difference between them is
-# the cost and nothing else.
+# 两次引擎运行唯一差别是是否收取成本，因此它们之间的差异就只代表成本影响。
 
 
 # %%
@@ -663,7 +635,7 @@ vectorized_daily = pl.DataFrame(
 )
 
 # %%
-# Compare all three paths only on common test dates.
+# 仅在三条路径共同覆盖的测试日期上进行比较。
 bridge = (
     vectorized_daily.join(zero_cost_daily, on="timestamp", how="inner")
     .join(cost_aware_daily, on="timestamp", how="inner")
@@ -731,11 +703,10 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Vectorized versus zero-cost differences reflect next-bar timing and engine mechanics.
-# Zero-cost versus cost-aware differences isolate the declared costs under the same targets.
+# 向量化与零成本引擎之间的差异反映下一根柱成交时序和引擎机制。零成本与成本感知引擎之间的差异则单独反映相同目标权重下声明的成本。
 
 # %%
-# Build the risk-return inputs before plotting the frontier-style comparison.
+# 绘制前沿式比较图之前，先构建风险收益输入。
 risk_return_data = []
 for name, ret in portfolio_returns.items():
     ret_arr = ret.to_numpy(dtype=float)
@@ -793,15 +764,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The test window for every allocation fitted on the training window. The ordering describes this
-# split and was not used to retune anything.
+# 每种配置都在训练窗口拟合，并在测试窗口评估。此排名描述的是这次数据划分，未用于重新调整任何参数。
 
 # %% [markdown]
-# ## 8. Drawdown Comparison
+# <a id="8-drawdown-comparison"></a>
+#
+# ## 8. 回撤比较
 
 
 # %%
-# Compute drawdowns
+# 计算回撤。
 def compute_drawdown(returns: pd.Series) -> pd.Series:
     cumulative = (1 + returns).cumprod()
     running_max = cumulative.expanding().max()
@@ -854,28 +826,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Zero is each allocation's own running peak, so every curve is at or below it. The two lines
-# printed above the chart pair each extreme with what it returned, which is the comparison to
-# make: an allocation is not better for falling less if the reason it fell less is that it held
-# less of what moved. Which end of that trade a holder wants is not a question the data answers.
+# 零对应每种配置各自截至当时的历史峰值，因此所有曲线都位于零或其下方。图上方的两行文字将每个极端与其收益对应起来，这才是应作的比较：若某种配置跌得较少，仅因为它少持有了那些发生价格变动的资产，就不能据此说它更好。持有人希望在这种取舍中偏向哪一端，不是数据能够回答的问题。
 
 # %% [markdown]
-# ## 9. Risk Contribution Analysis
+# <a id="9-risk-contribution-analysis"></a>
 #
-# An asset's **risk contribution** is $w_i(\Sigma w)_i / (w^\top \Sigma w)$: its weight times its
-# covariance with the portfolio, over portfolio variance. Written that way the shares sum to one,
-# which is what makes them readable as shares. The looser phrasing - weight times the derivative of
-# variance, over variance - does not, because that derivative carries a factor of two and the shares
-# would sum to two. Risk parity is defined by making these shares equal, so the chart below is that
-# definition evaluated. The other allocations carry no such constraint, and where their capital
-# concentrates their risk tends to concentrate further. How much further is not a fixed multiple:
-# raising one weight changes that asset's covariance with the portfolio and the portfolio's total
-# variance at the same time, and the two move the share in opposite directions.
-
+# ## 9. 风险贡献分析
+#
+# 资产的**风险贡献**为 $w_i(\Sigma w)_i / (w^\top \Sigma w)$：即资产权重乘以它与组合的协方差，再除以组合方差。按此定义，各资产的贡献份额之和为1，因此可以直接解读为份额。若宽泛地表述为“权重乘以方差导数，再除以方差”，则结果不同，因为方差导数带有系数2，贡献份额之和会变成2。风险平价的定义就是令这些份额相等，因此下图展示了该定义的实现结果。其他配置没有此约束；资金越集中，风险往往会更加集中。但风险集中程度不是权重集中的固定倍数：提高某项资产权重时，该资产与组合的协方差和组合总方差会同时变化，而且它们会朝相反方向改变该资产的风险贡献份额。
 
 # %%
 def compute_risk_contribution(weights: dict[str, float], covariance: pd.DataFrame) -> pd.Series:
-    """Compute percentage variance contributions under a supplied covariance model."""
+    """根据给定协方差模型计算各项资产对方差的百分比贡献。"""
     symbols = list(covariance.columns)
     w = pd.Series({symbol: float(weights[symbol]) for symbol in symbols}, dtype=float)
     cov = covariance.loc[symbols, symbols]
@@ -887,7 +849,7 @@ def compute_risk_contribution(weights: dict[str, float], covariance: pd.DataFram
 
 
 # %%
-# Use the exact fitted Ledoit-Wolf covariance retained by each Riskfolio optimizer.
+# 使用各 Riskfolio 优化器保留的、实际拟合得到的 Ledoit-Wolf 协方差矩阵。
 rc_methods = ["max_sharpe", "risk_parity", "min_variance"]
 rc_table = pd.DataFrame(
     {
@@ -939,13 +901,10 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Risk parity is checked against the same Ledoit-Wolf covariance that generated its
-# weights. Max Sharpe and minimum variance expose how capital concentration can become
-# even more concentrated in variance contribution.
+# 风险平价使用生成其权重的同一 Ledoit-Wolf 协方差矩阵进行检验。最大 Sharpe 和最小方差结果则展示了资金集中可能如何进一步转化为方差贡献集中。
 
 # %% [markdown]
-# A diagonal-covariance microcase provides a second implementation of equal-risk
-# contribution: inverse-volatility weights must contribute exactly one third each.
+# 对角协方差小案例为等风险贡献提供了第二种实现验证：逆波动率权重必须使每项资产的贡献恰好为三分之一。
 
 
 # %%
@@ -962,10 +921,12 @@ np.testing.assert_allclose(oracle_contributions.to_numpy(), np.repeat(1 / 3, 3),
 print(f"Diagonal-covariance ERC oracle: max error={abs(oracle_contributions - 1 / 3).max():.2e}")
 
 # %% [markdown]
-# ## 10. Rolling Performance
+# <a id="10-rolling-performance"></a>
+#
+# ## 10. 滚动绩效
 
 # %%
-# Compute 252-day rolling Sharpe with at least 126 observations.
+# 使用至少126个观测值计算252日滚动 Sharpe。
 window = 252
 rolling_sharpe = pd.DataFrame()
 
@@ -974,7 +935,7 @@ for name, ret in portfolio_returns.items():
     rolling_std = ret.rolling(window, min_periods=126).std()
     rolling_sharpe[name] = (rolling_mean / rolling_std) * np.sqrt(252)
 
-# Plot
+# 绘图。
 fig = go.Figure()
 
 for col in rolling_sharpe.columns:
@@ -1007,9 +968,7 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Rolling estimates use a 252-trading-day window, a 126-observation minimum, daily
-# returns, and square-root-of-252 annualization. They diagnose stability rather than
-# provide another selection criterion.
+# 滚动估计使用252个交易日窗口、至少126个观测值、日收益，并按252的平方根进行年化。它们用于诊断稳定性，而非提供另一个策略选择标准。
 
 # %%
 test_sharpes = {row["portfolio"]: row["sharpe"] for row in metrics_df.iter_rows(named=True)}
@@ -1021,62 +980,36 @@ print(
 )
 
 # %% [markdown]
-# The last row is the one to read against the first. It is the same risk-parity allocation put
-# through an engine that charges the declared commission and slippage, and the difference between
-# the two is what implementing the allocation costs. Any ranking computed above it is a ranking of
-# paper portfolios.
+# 应将最后一行与第一行对照解读：它是同一个风险平价配置，只是通过计入已声明佣金和滑点的引擎运行；两行之间的差异就是实施该配置的成本。上方的任何排名都只是纸面组合的排名。
 
 # %% [markdown] tags=["results"]
-# ### What this run produced
+# <a id="what-this-run-produced"></a>
 #
-# Three tables carry it, and they answer different questions. The weight comparison says where
-# each method put capital; the effective-positions column beside it says how concentrated that is
-# as a number rather than by eye. The performance table scores the six frozen allocations on the
-# test window. The execution bridge at the end repeats one of them - risk parity - through an
-# engine that charges the declared commission and slippage, so the gap between its last row and
-# the paper figure above is what implementing that allocation costs.
+# ### 本次运行的结果
 #
-# The ordering in the performance table describes this split. No allocation was retuned against
-# it, and nothing here estimates how the same six would rank on a different train/test cut.
+# 三张表格展示了结果，并分别回答不同问题。权重比较表显示各方法将资金配置到哪里；旁边的有效持仓数列将集中度量化，而非仅凭肉眼判断。绩效表则在测试窗口中对六种冻结配置进行评分。最后的执行对照桥会将其中一种——风险平价——交给计入已声明佣金和滑点的引擎运行，因此它的最后一行与上方纸面组合结果之间的差距，就是实施该配置的成本。
+#
+# 绩效表中的排序只描述本次数据划分。没有根据测试结果重新调整任何配置，本文也没有估计在不同训练/测试划分下这六种配置会如何排名。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Dropping the expected-return estimate buys stability, not diversification.** Minimum
-#    variance and minimum conditional drawdown use no return forecast and still concentrate harder
-#    than maximum Sharpe does, because minimizing a risk number is as much a corner solution as
-#    maximizing a ratio. What keeps an allocation spread out is a diversification requirement
-#    inside the objective, which is what risk parity has and the minimizers do not.
-# 2. **Shrinking the covariance is a bias-for-variance trade, made deliberately.** Ledoit-Wolf
-#    pulls the sample matrix towards a structured target, so it is wrong in a known direction and
-#    less wrong from one sample to the next. The reason to accept the bias is that the optimizer
-#    inverts this matrix and inversion punishes variance far more than bias.
-# 3. **Risk parity equalizes risk, not capital, and only against the covariance it was fitted
-#    on.** The risk-contribution chart shows it holding within a small tolerance in sample; whether
-#    the contributions stay equal out of sample is a different question and depends on whether the
-#    correlations did.
-# 4. **Targeting a drawdown in training does not deliver one in testing.** Minimum CDaR optimizes
-#    the tail it was shown. Read its test drawdown against the others before concluding the
-#    protection transferred.
-# 5. **Effective positions makes concentration a number.** It is a better basis for an argument
-#    than looking at a bar chart, and it is one of the few diagnostics here that needs no return
-#    estimate at all.
-# 6. **Report the cost-aware run beside the paper one.** Timing and fees are separate mechanisms
-#    and both are declared; an allocation ranking computed without them is a ranking of portfolios
-#    nobody can hold.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **舍弃预期收益估计能提高稳定性，但不会自动带来分散化。** 最小方差和最小条件回撤不需要收益预测，但其配置仍比最大 Sharpe 更集中，因为最小化风险数值与最大化比率一样，都可能得到边界解。只有将分散化要求纳入目标函数，才能使配置更分散；风险平价包含这一要求，而这些最小化方法没有。
+# 2. **收缩协方差是在偏差与方差之间有意取舍。** Ledoit-Wolf 将样本矩阵向结构化目标收缩，因此会沿已知方向引入偏差，但不同样本之间的估计差异更小。接受这种偏差的原因是优化器需要对矩阵求逆，而求逆对方差的惩罚远大于对偏差的惩罚。
+# 3. **风险平价均衡的是风险，而非资金；且只相对于拟合时使用的协方差而言。** 风险贡献图表明，在样本内各资产贡献可以保持在很小的容差范围内；但样本外能否继续保持相等，是另一个问题，取决于相关性是否维持不变。
+# 4. **训练期针对回撤进行优化，并不保证测试期回撤也较小。** 最小 CDaR 优化的是它在训练期间见到的尾部。在判断保护效果是否转移之前，应将其测试期回撤与其他策略进行比较。
+# 5. **有效持仓数将集中度转化成数字。** 相比观察条形图，它提供了更好的讨论依据；而且它是少数不需要收益估计值的诊断指标之一。
+# 6. **应将成本感知运行与纸面结果并列报告。** 时序和费用是不同机制，而且两者都已明确声明；若不纳入它们，得到的只是无人能够实际持有的组合排名。
 #
-# - One training window, one test window, one universe of eleven funds. A different split date
-#   would refit every allocation and could reorder the table.
-# - Weights are frozen across the test window and rebalanced daily to target. A real
-#   implementation would re-estimate periodically, which adds turnover and a fresh estimation
-#   error at each step.
-# - Long-only and fully invested throughout, which is what keeps the maximum-Sharpe concentration
-#   as mild as it appears.
-# - The risk-free hurdle is zero, so every Sharpe here is a raw return-to-risk ratio rather than an
-#   excess-return one.
+# <a id="known-limitations"></a>
 #
-# **Next:** [`04_kelly_criterion`](04_kelly_criterion.ipynb) turns from which assets to hold to how
-# much of the portfolio to put at risk. Section 17.5 covers the Markowitz curse and the robust
-# estimators used here.
+# ### 已知局限
+#
+# - 只使用一个训练窗口、一个测试窗口和由11只基金构成的一个投资范围。更改划分日期会重新拟合所有配置，也可能改变排名。
+# - 测试窗口内权重保持冻结，并每日再平衡至目标值。真实实施会定期重新估计，从而增加换手率，并在每个步骤引入新的估计误差。
+# - 全程仅做多且满仓，这也是最大 Sharpe 组合的集中程度看起来相对温和的原因。
+# - 无风险门槛为零，因此这里的 Sharpe 都是原始收益风险比，而非超额收益 Sharpe。
+#
+# **下一步：** [`04_kelly_criterion`](04_kelly_criterion.ipynb) 将讨论焦点从持有哪些资产转向组合中有多少资金应承担风险。第17.5节介绍 Markowitz 魔咒和此处使用的稳健估计量。

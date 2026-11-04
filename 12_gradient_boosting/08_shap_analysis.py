@@ -14,45 +14,55 @@
 # ---
 
 # %% [markdown]
-# # SHAP Analysis: Model Explainability and Drift Detection
+# <a id="shap-analysis-model-explainability-and-drift-detection"></a>
 #
-# **Docker image**: `ml4t`
+# # SHAP 分析：模型可解释性与漂移检测
 #
-# **Chapter 12, Section 12.5**: Model Explainability with SHAP
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# This notebook demonstrates SHAP (SHapley Additive exPlanations) for
-# interpreting GBM predictions on financial data. TreeSHAP provides exact
-# Shapley values in polynomial time, enabling routine model diagnostics.
+# **第 12 章，第 12.5 节**：使用 SHAP 解释模型
 #
-# ## Learning Objectives
-# - Compute global and local SHAP explanations for LightGBM models
-# - Analyze feature interactions via SHAP interaction values
-# - Compare SHAP, PFI, and MDI importance rankings for consensus
-# - Detect feature drift across walk-forward folds
-# - Use SHAP-based feature selection to prune and retrain
+# <a id="purpose"></a>
 #
-# ## Cross-References
-# - **Section 12.5**: SHAP theory, interaction decomposition, drift monitoring
-# - **Section 11.4**: SHAP introduction, dependence plots
-# - **Chapter 23**: Production monitoring systems
-# - **Related**: `09_xai_limitations` (explanation instability), `11_conformal_gbm` (UQ)
+# ## 目的
+# 本 notebook 演示如何使用 SHAP（SHapley Additive exPlanations）解释金融数据上的 GBM 预测。TreeSHAP 可在多项式时间内提供精确的 Shapley 值，以便进行常规模型诊断。
 #
-# ## References
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# - 计算 LightGBM 模型的全局和局部 SHAP 解释
+# - 使用 SHAP 交互值分析特征交互
+# - 比较 SHAP、PFI 和 MDI 重要性排名，以寻找共识
+# - 检测各 walk-forward 折之间的特征漂移
+# - 使用基于 SHAP 的特征选择进行剪枝和重新训练
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉参考
+# - **第 12.5 节**：SHAP 理论、交互分解、漂移监控
+# - **第 11.4 节**：SHAP 简介、依赖图
+# - **第 23 章**：生产监控系统
+# - **相关内容**：`09_xai_limitations`（解释不稳定性）、`11_conformal_gbm`（不确定性量化）
+#
+# <a id="references"></a>
+#
+# ## 参考文献
 # - Lundberg & Lee (2017). "A Unified Approach to Interpreting Model Predictions"
 # - Lundberg et al. (2020). "From Local Explanations to Global Understanding with Explainable AI for Trees"
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 配置
 
 # %%
-"""SHAP Analysis - model explainability and feature drift detection for GBMs."""
+"""SHAP 分析：GBM 的模型可解释性与特征漂移检测。"""
 
 import warnings
 from pathlib import Path
 
-# lightgbm loads before scikit-learn: the first OpenMP runtime loaded wins the whole
-# process, and sklearn's first segfaults LightGBM's next threaded fit on macOS ARM64.
+# lightgbm 必须在 scikit-learn 之前加载：进程会使用最先加载的 OpenMP runtime，
+# 否则 sklearn 所加载的 runtime 会导致 LightGBM 在 macOS ARM64 上下一次多线程拟合时崩溃。
 import lightgbm as lgb
 import matplotlib.pyplot as plt
 import numpy as np
@@ -67,9 +77,7 @@ from utils.paths import get_output_dir
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_with_alt
 
-# LightGBM records synthetic feature names when fitted on an array with an eval_set,
-# and sklearn then warns at every predict on an array that has none to compare. One
-# message, not the category: the fit and the predictions are unaffected.
+# LightGBM 在带 eval_set 的数组上拟合时会记录合成特征名；之后对不含可比较特征名的数组进行 predict 时，sklearn 会反复发出警告。仅屏蔽这条具体消息，不屏蔽整个警告类别，因为模型拟合和预测不受影响。
 warnings.filterwarnings(
     "ignore",
     message="X does not have valid feature names",
@@ -84,7 +92,7 @@ def cross_sectional_ic_mean(
     dates: np.ndarray,
     symbols: np.ndarray,
 ) -> float:
-    """Mean cross-sectional Spearman IC across dates in a fold."""
+    """计算某折内跨日期的平均横截面 Spearman IC。"""
     pred_df = pl.DataFrame({"timestamp": dates, "symbol": symbols, "prediction": y_pred})
     ret_df = pl.DataFrame({"timestamp": dates, "symbol": symbols, "forward_return": y_true})
     ic_per_date = cross_sectional_ic_series(
@@ -100,21 +108,19 @@ def cross_sectional_ic_mean(
 
 
 # %% tags=["parameters"]
-# 0 is the full universe. The cap reaches this notebook's ETF fold and both panels of
-# the publication beeswarm, which load their own case studies. Keep any explanation
-# above the declaration: an `=` in a trailing comment makes papermill's inspector
-# unable to parse the line, and the override then never arrives.
+# 0 表示完整资产范围。该上限影响本 notebook 的 ETF 折及出版用 beeswarm 的两个面板，后两者会加载各自的案例研究数据。说明文字必须放在变量声明之前：若行尾注释包含 `=`，papermill 检查器将无法解析该行，参数覆盖也就无法生效。
 MAX_SYMBOLS = 0
 SEED = 42
-# Anchored at the repo root, so the artifact lands in the chapter's output directory
-# whatever the kernel's working directory is.
+# 以仓库根目录为锚点，无论内核的工作目录是什么，产物都会保存到本章输出目录。
 OUTPUT_DIR = get_output_dir(12, "shap_analysis")
 
 
 # %%
 set_global_seeds(SEED)
 # %% [markdown]
-# ## 2. Load Data
+# <a id="2-load-data"></a>
+#
+# ## 2. 加载数据
 
 # %%
 mds = load_modeling_dataset("etfs", "fwd_ret_21d", max_symbols=MAX_SYMBOLS)
@@ -122,7 +128,7 @@ df = mds.dataset.to_pandas()
 date_col = mds.date_col
 FEATURE_COLS = mds.feature_names
 
-# Use first walk-forward fold
+# 使用第一个 walk-forward 折
 split = mds.splits[0]
 train_mask = (df[date_col] >= split["train_start"]) & (df[date_col] <= split["train_end"])
 test_mask = (df[date_col] >= split["val_start"]) & (df[date_col] <= split["val_end"])
@@ -132,13 +138,13 @@ y_train = df.loc[train_mask, mds.label_col].values
 X_test = df.loc[test_mask, FEATURE_COLS].values
 y_test = df.loc[test_mask, mds.label_col].values
 
-# Drop NaN labels
+# 删除 NaN 标签
 train_valid = np.isfinite(y_train)
 test_valid = np.isfinite(y_test)
 X_train, y_train = X_train[train_valid], y_train[train_valid]
 X_test, y_test = X_test[test_valid], y_test[test_valid]
 
-# Keep test dates and symbols for drift analysis and cross-sectional IC
+# 保留测试日期和标的，用于漂移分析和横截面 IC 计算
 test_entity_col = mds.entity_cols[0]
 dates_test = df.loc[test_mask, date_col].values[test_valid]
 symbols_test = df.loc[test_mask, test_entity_col].values[test_valid]
@@ -146,7 +152,9 @@ symbols_test = df.loc[test_mask, test_entity_col].values[test_valid]
 print(f"ETFs: {len(X_train):,} train / {len(X_test):,} test ({len(FEATURE_COLS)} features)")
 
 # %% [markdown]
-# ## 3. Train LightGBM Model
+# <a id="3-train-lightgbm-model"></a>
+#
+# ## 3. 训练 LightGBM 模型
 
 # %%
 lgb_params = {
@@ -164,21 +172,22 @@ model = lgb.LGBMRegressor(**lgb_params)
 model.fit(X_train, y_train)
 
 # %% [markdown]
-# ## 4. SHAP Value Computation
+# <a id="4-shap-value-computation"></a>
 #
-# TreeSHAP computes exact Shapley values in $O(TLD^2)$ time, where $T$ is
-# the number of trees, $L$ the number of leaves, and $D$ the tree depth.
+# ## 4. 计算 SHAP 值
+#
+# TreeSHAP 在 $O(TLD^2)$ 时间内计算精确的 Shapley 值，其中 $T$ 为树的数量，$L$ 为叶节点数量，$D$ 为树的深度。
 
 # %%
 explainer = shap.TreeExplainer(model)
 shap_values_test = explainer.shap_values(X_test)
 
 # %% [markdown]
-# ## 5. SHAP Beeswarm Plot
+# <a id="5-shap-beeswarm-plot"></a>
 #
-# The beeswarm plot shows how each feature's SHAP values are distributed
-# across the test set. Each dot represents one sample; horizontal position
-# shows the SHAP value, and color encodes the raw feature value.
+# ## 5. SHAP Beeswarm 图
+#
+# Beeswarm 图展示各特征的 SHAP 值在测试集上的分布。每个点代表一个样本；横向位置表示 SHAP 值，颜色表示原始特征值。
 
 # %%
 explanation = shap.Explanation(
@@ -197,16 +206,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: Features at the top contribute most to predictions on
-# average. The color gradient reveals non-linearities: if high feature values
-# (red dots) cluster on one side while low values (blue) cluster on the other,
-# the feature has a monotonic relationship with the prediction.
+# **解读**：位于顶部的特征平均而言对预测贡献最大。颜色梯度揭示非线性关系：如果较高特征值（红点）聚集在一侧、较低值（蓝点）聚集在另一侧，则该特征与预测值呈单调关系。
 
 # %% [markdown]
-# ## 6. Global Feature Importance
+# <a id="6-global-feature-importance"></a>
 #
-# Mean |SHAP| ranks features by their average contribution magnitude
-# across all predictions.
+# ## 6. 全局特征重要性
+#
+# 平均 |SHAP| 根据各特征对所有预测的平均贡献幅度进行排序。
 
 # %%
 mean_abs_shap = np.abs(shap_values_test).mean(axis=0)
@@ -234,28 +241,28 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Feature Importance Consensus
+# <a id="7-feature-importance-consensus"></a>
 #
-# Comparing SHAP against permutation importance (PFI) and mean decrease
-# in impurity (MDI) identifies features that are robustly important
-# across methods.
+# ## 7. 特征重要性共识
 #
-# | Method | Approach | Strengths |
+# 将 SHAP 与置换特征重要性（PFI）和平均不纯度下降（MDI）进行比较，可识别在不同方法下都保持重要的特征。
+#
+# | 方法 | 思路 | 优势 |
 # |--------|----------|-----------|
-# | **MDI** | Tree splits | Fast, but biased toward high-cardinality |
-# | **PFI** | Shuffle features | Model-agnostic, measures true importance |
-# | **SHAP** | Game-theoretic | Consistent, explains individual predictions |
+# | **MDI** | 树划分 | 速度快，但偏向高基数特征 |
+# | **PFI** | 打乱特征 | 与模型无关，可衡量特征真实重要性 |
+# | **SHAP** | 博弈论方法 | 定义一致，可解释单次预测 |
 
 # %%
-# MDI: built-in feature importance
+# MDI：模型内置特征重要性
 mdi_importance = model.feature_importances_
 
-# PFI: permutation feature importance
+# PFI：置换特征重要性
 pfi_result = permutation_importance(model, X_test, y_test, n_repeats=10, random_state=SEED)
 pfi_importance = pfi_result.importances_mean
 
 # %%
-# Build rankings
+# 构建排名
 rankings = {}
 for method_name, values in [
     ("MDI", mdi_importance),
@@ -276,16 +283,14 @@ consensus_df = pl.DataFrame(
 consensus_df
 
 # %% [markdown]
-# **Interpretation**: Features appearing in the top ranks across all three
-# methods are robustly important. MDI-only high ranks often reflect high
-# cardinality; PFI captures interactions missed by splits; SHAP captures
-# non-linear effects.
+# **解读**：在三种方法中都排名靠前的特征，其重要性更稳健。MDI 独自给出的高排名往往反映特征基数较高；PFI 可捕捉树划分遗漏的交互；SHAP 则能捕捉非线性效应。
 
 # %% [markdown]
-# ## 8. Local Explanation
+# <a id="8-local-explanation"></a>
 #
-# SHAP explains individual predictions by showing how each feature pushes
-# the prediction away from the expected (baseline) value.
+# ## 8. 局部解释
+#
+# SHAP 通过展示每个特征如何使预测偏离期望值（基线），来解释单次预测。
 
 # %%
 idx = 0
@@ -302,8 +307,7 @@ local_df = pl.DataFrame(
 ).sort("shap_value", descending=True)
 
 # %% [markdown]
-# The waterfall below shows how feature contributions accumulate from the
-# baseline to the final prediction.
+# 下方瀑布图显示了特征贡献如何从基线累积到最终预测值。
 
 # %%
 local_df
@@ -312,10 +316,11 @@ local_df
 print(f"Baseline: {expected_value:.4f} → Prediction: {prediction:.4f} (Actual: {y_test[idx]:.4f})")
 
 # %% [markdown]
-# ## 9. Dependence Plot
+# <a id="9-dependence-plot"></a>
 #
-# Shows the relationship between a feature value and its SHAP value,
-# revealing non-linearities and interactions.
+# ## 9. 依赖图
+#
+# 展示某个特征值与其 SHAP 值之间的关系，以揭示非线性和交互作用。
 
 # %%
 top_feat = importance_df["feature"][0]
@@ -343,20 +348,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: The color gradient reveals how the interaction with
-# the second feature modulates the SHAP contribution. Where the color
-# separates vertically at a given feature value, the interaction is active.
+# **解读**：颜色梯度揭示第二个特征的交互作用如何调节 SHAP 贡献。在某个特征值处，如果点的颜色在垂直方向分离，就表示交互作用正在发挥影响。
 
 # %% [markdown]
-# ## 10. SHAP Interaction Values
+# <a id="10-shap-interaction-values"></a>
 #
-# TreeSHAP decomposes predictions into main effects and pairwise
-# interactions:
+# ## 10. SHAP 交互值
+#
+# TreeSHAP 将预测分解为主效应和两两交互效应：
 #
 # $$f(x) = E[f(X)] + \sum_{j} \phi_j^{\text{main}} + \sum_{j < k} \phi_{jk}^{\text{interaction}}$$
 
 # %%
-# Compute interaction values on the full model with a subsample
+# 使用子样本计算完整模型的交互值
 sample_size = min(200, len(X_test))
 TOP_N = min(10, len(FEATURE_COLS))
 top_feature_names = importance_df["feature"][:TOP_N].to_list()
@@ -364,7 +368,7 @@ top_feature_idxs = [FEATURE_COLS.index(f) for f in top_feature_names]
 
 shap_interaction = explainer.shap_interaction_values(X_test[:sample_size])
 
-# Subset to top features for display
+# 仅保留排名靠前的特征以供展示
 interaction_top = shap_interaction[:, top_feature_idxs, :][:, :, top_feature_idxs]
 mean_interaction = np.abs(interaction_top).mean(axis=0)
 
@@ -384,23 +388,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: Diagonal entries represent main effects; off-diagonal
-# entries quantify pairwise interactions. Strong off-diagonal cells indicate
-# features whose SHAP contributions depend on each other's values, which is
-# signal that the underlying relationship is regime-conditional.
+# **解读**：对角线元素表示主效应，非对角线元素量化两两交互。较强的非对角单元表示特征 SHAP 贡献会依赖其他特征的取值，说明底层关系受到市场状态影响。
 
 # %% [markdown]
-# ### Approximate Friedman H-Statistic
+# <a id="approximate-friedman-h-statistic"></a>
 #
-# The H-statistic (Friedman & Popescu, 2008) measures interaction strength as the
-# fraction of a pair's joint effect attributable to the interaction rather than to the
-# two main effects. It runs from zero to one, and what counts as meaningful on a given
-# feature library is a convention rather than a threshold this notebook measures.
+# ### 近似 Friedman H-统计量
+#
+# H-统计量（Friedman 和 Popescu，2008）将交互强度衡量为一对特征的联合效应中归因于交互部分、而非两个主效应的比例。其取值范围为 0 到 1；对某一特征库而言，什么数值具有实际意义属于约定，并非本 notebook 测量得出的阈值。
 
 # %%
 main_effects = np.diag(mean_interaction)
 
-# Approximate H from SHAP interactions; see Friedman & Popescu (2008) for PD-based definition
+# 根据 SHAP 交互项近似计算 H；基于 PD 的定义见 Friedman 和 Popescu（2008）
 h_approx_matrix = np.zeros((TOP_N, TOP_N))
 for i in range(TOP_N):
     for j in range(i + 1, TOP_N):
@@ -409,7 +409,7 @@ for i in range(TOP_N):
         h_approx_matrix[i, j] = interaction_ij / total_ij if total_ij > 0 else 0
         h_approx_matrix[j, i] = h_approx_matrix[i, j]
 
-# Show strongest interactions
+# 显示最强的交互项
 strong_pairs = []
 for i in range(TOP_N):
     for j in range(i + 1, TOP_N):
@@ -429,15 +429,14 @@ else:
 h_strong_df
 
 # %% [markdown]
-# ## 11. Drift Detection Across Walk-Forward Folds
+# <a id="11-drift-detection-across-walk-forward-folds"></a>
 #
-# Tracking mean absolute SHAP per feature across walk-forward folds can show a
-# mechanism changing before a performance metric does. `DRIFT_THRESHOLD` is the
-# percentage change this notebook flags as worth looking at; it is a convention, not a
-# measured cutoff.
+# ## 11. 检测 Walk-Forward 各折之间的漂移
+#
+# 跨 walk-forward 折追踪各特征的平均 SHAP 绝对值，可以在绩效指标变化之前发现机制变化。`DRIFT_THRESHOLD` 是本 notebook 设定为值得关注的百分比变化，它属于约定值，而非测量得出的截断点。
 
 # %%
-DRIFT_THRESHOLD = 50  # percent change threshold
+DRIFT_THRESHOLD = 50  # 漂移百分比阈值
 
 fold_importances = []
 for fold_idx, split in enumerate(mds.splits):
@@ -468,11 +467,7 @@ for fold_idx, split in enumerate(mds.splits):
 fold_imp_df = pl.DataFrame(fold_importances)
 
 # %% [markdown]
-# Drift compares each fold's importance against the first fold. A percentage change is
-# only meaningful where the denominator is, and a feature whose baseline mean absolute
-# SHAP is near zero turns a negligible absolute shift into an enormous percentage. So
-# drift is ranked only among features whose baseline importance clears a small fraction
-# of the largest feature's.
+# 漂移分析将各折的重要性与第一折作比较。百分比变化只有在分母有意义时才可解释；若某特征的基线平均 SHAP 绝对值接近零，轻微的绝对变化也会变成极大的百分比。因此，仅对基线重要性超过最大特征一定比例的特征进行漂移排名。
 
 # %%
 if len(fold_importances) >= 2:
@@ -498,7 +493,9 @@ if len(fold_importances) >= 2:
     drifted_features = drift_df.filter(pl.col("max_change_pct") > DRIFT_THRESHOLD)
 
 # %% [markdown]
-# ### Features whose importance shifts more than `DRIFT_THRESHOLD` across folds
+# <a id="features-whose-importance-shifts-more-than-drift_threshold-across-folds"></a>
+#
+# ### 各折间重要性变化超过 `DRIFT_THRESHOLD` 的特征
 
 # %%
 if len(fold_importances) < 2:
@@ -508,7 +505,7 @@ if len(fold_importances) < 2:
 drifted_features
 
 # %%
-# Visualize importance over folds for top features
+# 可视化排名靠前特征在各折中的重要性
 if len(fold_importances) >= 2:
     top_drift = drift_df["feature"][:6].to_list()
     fig, ax = plt.subplots(figsize=(10, 5))
@@ -543,18 +540,14 @@ if len(fold_importances) >= 2:
     )
 
 # %% [markdown]
-# **Interpretation**: Features whose importance varies substantially across
-# folds may indicate regime-dependent signals. Stable importance suggests
-# a robust relationship; declining importance is an early warning of
-# concept drift warranting investigation before performance degrades.
+# **解读**：重要性在不同折间大幅变化的特征，可能表示信号依赖市场状态。重要性稳定意味着关系较稳健；重要性下降则是概念漂移的早期警报，应在表现退化之前调查。
 
 # %% [markdown]
-# ## 12. SHAP-Based Feature Selection
+# <a id="12-shap-based-feature-selection"></a>
 #
-# Rank features by mean |SHAP|, retrain on the top-$k$, and evaluate
-# cross-sectional IC on the fold's **validation** window, which the model selection
-# above has already seen. Dropping noise features can help by giving the model less to
-# fit; whether it does here is what the curve says.
+# ## 12. 基于 SHAP 的特征选择
+#
+# 按平均 |SHAP| 对特征排序，使用前 $k$ 个特征重新训练，并在该折的**验证**窗口评估横截面 IC；上方的模型选择已经使用过这一窗口。删去噪声特征可以减少模型需要拟合的内容，从而可能提升表现；本例是否如此，以曲线为准。
 
 
 # %%
@@ -585,8 +578,7 @@ ax.plot(
     linewidth=2,
     markersize=8,
 )
-# NaN is a float value, not a null, so filter it explicitly (a top-k of purely
-# market-level features gives an undefined cross-sectional IC; see below).
+# NaN 是浮点值而非 null，因此需要显式过滤（若 top-k 特征全部为市场层面特征，则横截面 IC 未定义；见下文）。
 defined_ic = selection_df.filter(pl.col("ic").is_not_null() & pl.col("ic").is_not_nan())
 best_row = defined_ic.sort("ic", descending=True).row(0, named=True)
 ax.set_xlabel("Number of Features (Top-k by SHAP)")
@@ -598,28 +590,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Reading the result**: the `selection_df` table above lists the exact values;
-# every SHAP-ranked subset yields a validation IC that sits near zero on this
-# fold, and the ordering across $k$ is not monotonic. The five-feature subset is a
-# special case: its top-5 features by mean |SHAP| are all market-level series
-# (yield-curve slope and z-score, regime duration, and the fractionally
-# differenced QQQ/VNQ prices), which take the **same value for every symbol on a
-# given date**. A model built on those alone predicts identically across the
-# cross-section each day, so the cross-sectional IC is undefined (reported as
-# `NaN`), which is a reminder that cross-sectional signal must come from features
-# that vary *across* assets, not from macro state alone. Among the subsets that do
-# admit an IC, none is distinguishable from zero: in a regime where the
-# full-feature validation IC is itself indistinguishable from zero, SHAP-ranked
-# pruning has no signal to recover, so it neither rescues nor destroys
-# performance. Whether SHAP-based pruning helps is a question about folds where
-# the full-feature IC is positive; see `04_optuna_tuning` for the walk-forward HPO
-# that answers it with cross-validated evidence rather than a single fold.
+# **结果解读**：上方的 `selection_df` 表列出了准确数值；在此折上，所有 SHAP 排序子集的验证 IC 都接近零，而且 IC 不会随 $k$ 单调变化。五特征子集是一个特殊情况：其平均 |SHAP| 排名前五的特征全部为市场层面序列（收益率曲线斜率和 z-score、市场状态持续时间，以及经过分数差分的 QQQ/VNQ 价格），这些特征在**同一日期的所有标的上取值相同**。只使用这些特征的模型每天都会对横截面所有标的给出相同预测，因此横截面 IC 未定义（报告为 `NaN`）。这说明横截面信号必须来自*跨资产*变化的特征，不能仅依赖宏观状态。在能够计算 IC 的子集中，没有一个 IC 显著异于零：在全特征验证 IC 本身都无法与零区分的状态下，按 SHAP 排名进行剪枝没有可恢复的信号，因此既不能挽救也不会损害表现。SHAP 剪枝是否有效，需在全特征 IC 为正的折上检验；`04_optuna_tuning` 采用 walk-forward HPO，并通过交叉验证证据而非单一数据折回答这一问题。
 
 # %% [markdown]
-# ### Publication Figure Artifact
+# <a id="publication-figure-artifact"></a>
 #
-# The book beeswarm figure reads compact SHAP arrays for ETFs and SP500 Options
-# from a frozen artifact so formatting changes do not retrain GBMs.
+# ### 出版图表产物
+#
+# 书中的 beeswarm 图从冻结产物中读取 ETF 和 SP500 期权的精简 SHAP 数组，因此修改格式时无需重新训练 GBM。
 
 # %%
 BEESWARM_CASE_STUDIES = ["etfs", "sp500_options"]
@@ -680,9 +658,7 @@ def write_figure_12_7_artifact() -> Path:
         try:
             panels[cs_id] = _build_beeswarm_panel(cs_id, label)
         except FileNotFoundError as exc:
-            # The book figure wants every panel, but a reader with one case study's
-            # artifacts should still get this notebook's own analysis. Record which
-            # panel is absent rather than ending the run on it.
+            # 书中图表需要包含所有面板，但仅有一个案例研究产物的读者也应能获得本 notebook 自身的分析。记录缺失的面板，而非因此终止整个运行。
             skipped.append(f"{cs_id} ({exc})")
             continue
         panel_ids.append(cs_id)
@@ -703,37 +679,16 @@ figure_12_7_artifact = write_figure_12_7_artifact()
 print(f"Wrote publication figure artifact: {figure_12_7_artifact}")
 
 # %% [markdown]
-# ## 13. Key Takeaways
+# <a id="13-key-takeaways"></a>
 #
-# **Global importance**: agreement between SHAP, PFI, and MDI on this fold
-# is partial. Where the three rankings agree on top features, the
-# explanation is robust to method choice; where they diverge, the
-# explanation is method-dependent and should not be reported as the
-# model's reasoning without naming the method that produced it.
+# ## 13. 要点总结
 #
-# **Interactions**: the SHAP interaction matrix shows whether predictions
-# decompose into approximate main effects (diagonal-dominant) or whether
-# regime-conditional combinations carry the signal (strong off-diagonal
-# cells). On this fold the interaction matrix is the diagnostic; drawing
-# a conclusion from it requires comparing to the same matrix on adjacent
-# folds, not to an a priori expectation.
+# **全局重要性**：在本折上，SHAP、PFI 和 MDI 的结果只有部分一致。三种排序均将某些特征列为重要时，解释对方法的选择具有稳健性；若结果不一致，则解释依赖具体方法，因此在报告模型理由时应注明采用的方法。
 #
-# **Drift detection**: the observable is each feature's per-fold mean
-# |SHAP|, tracked across walk-forward folds, and summarized as the
-# maximum percent change from the fold-0 baseline. That percentage is
-# only reported for features that carry real baseline importance:
-# near-zero-importance features are excluded because a tiny absolute
-# shift over a near-zero denominator inflates into a spurious "drift."
-# Whether an observed shift is worth acting on is a threshold question, and
-# `DRIFT_THRESHOLD` is this notebook's convention rather than an answer that
-# transfers to another universe or feature library.
+# **交互作用**：SHAP 交互矩阵可显示预测是由近似主效应构成（对角线占主导），还是由条件于市场状态的特征组合承载信号（非对角单元较强）。在此折上，交互矩阵只是诊断工具；若要得出结论，需与相邻折上的同类矩阵比较，而非依据预设期望。
 #
-# **Feature selection**: on this fold every SHAP-ranked subset yields a
-# validation IC near zero, and the sweep is not monotonic in $k$, so no
-# subset is meaningfully distinguishable from the full-feature baseline
-# or from zero. The pattern "IC peaks at $k < N$" therefore cannot be
-# demonstrated here; it appears in `04_optuna_tuning` on folds where the
-# full-feature IC is positive.
+# **漂移检测**：观察指标是各特征在每折上的平均 |SHAP|，跨 walk-forward 折追踪，并汇总为相对第 0 折基线的最大百分比变化。只有基线时具有实际重要性的特征才会报告该百分比：重要性接近零的特征将被排除，否则分母接近零会把极小的绝对变化放大成虚假的“漂移”。观测到的变化是否值得采取行动取决于阈值；`DRIFT_THRESHOLD` 是本 notebook 采用的约定，不能直接推广到其他资产范围或特征库。
 #
-# **Next**: See `09_xai_limitations` for explanation instability analysis,
-# or `11_conformal_gbm` for uncertainty quantification with prediction intervals.
+# **特征选择**：在本折上，所有按 SHAP 排序的子集验证 IC 均接近零，且 IC 不随 $k$ 单调变化，因此没有任何子集可与全特征基线或零值明确区分。这里无法展示“$k < N$ 时 IC 达峰值”这一模式；`04_optuna_tuning` 在全特征 IC 为正的折上会检验该模式。
+#
+# **下一步**：解释不稳定性分析见 `09_xai_limitations`；利用预测区间量化不确定性见 `11_conformal_gbm`。

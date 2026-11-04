@@ -100,9 +100,8 @@ def _validate_frame(kind: str, decisions: pl.DataFrame) -> tuple[str, ...]:
         )
         if not invalid_dates.is_empty():
             raise ValueError("short-straddle entry and expiration dates are invalid")
-        # Named per condition rather than as one disjunction. The combined message reports
-        # nine unrelated defects as one sentence, and the caller then has to re-derive which
-        # of a quote, a strike and an allocator weight it met.
+        # 按条件分别命名，而不是合并成一个析取条件。合并后的消息会把九种互不相关的缺陷塞进一句话，
+        # 调用方还得重新判断它命中的是报价、行权价还是配置器权重。
         conditions = {
             "strike <= 0": pl.col("strike") <= 0,
             "entry_straddle_mid <= 0": pl.col("entry_straddle_mid") <= 0,

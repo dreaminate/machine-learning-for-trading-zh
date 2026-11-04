@@ -1,46 +1,37 @@
-# L1 logistic regression. The solver is `saga` rather than `liblinear`, and the tolerance
-# is set explicitly rather than left at scikit-learn's 1e-4 default.
+# L1 逻辑回归。求解器使用 `saga` 而非 `liblinear`，并显式设置容差，而不沿用 scikit-learn 默认值 1e-4。
 #
-# Two reasons, and the first one is not optional. These labels are three-class (-1, 0, 1),
-# and scikit-learn 1.8 makes multiclass `liblinear` a hard error; #740 already moved our
-# floor to 1.7. `OneVsRestClassifier(liblinear)` would reproduce the current objective
-# exactly - liblinear multiclass IS one-vs-rest - and would keep the problem below.
+# 原因有两个，且第一个不可忽略。这些标签包含三个类别（-1、0、1），而 scikit-learn 1.8 会将多分类 `liblinear` 视为硬错误；
+# #740 已将我们的最低版本提高到 1.7。`OneVsRestClassifier(liblinear)` 会完全复现当前目标——liblinear 的多分类实现本身就是 one-vs-rest——
+# 但下述问题仍会存在。
 #
-# The second is that `liblinear` does not finish. It is single-threaded coordinate descent
-# and scales about N^1.4 here. Measured on nasdaq100_microstructure's `fwd_dir_15m` panel:
+# 第二个原因是 `liblinear` 无法完成。它采用单线程坐标下降，在此处的运行时间大约随 N^1.4 增长。
+# 在 nasdaq100_microstructure 的 `fwd_dir_15m` 面板上测量：
 #
-#     rows      liblinear 1000/1e-4     saga 200/1e-2
+#     行数       liblinear 1000/1e-4     saga 200/1e-2
 #     400,000     144.4s  converged      11.0s  converged
 #   1,200,000     716.9s  converged      44.8s  converged
 #
-# which extrapolates to roughly eight hours per configuration at the full 16.9M rows against
-# about twenty minutes. That is not a projection: `06_linear` ran 7h23m at 100% of one core
-# on 2026-09-05 and was killed with two of thirteen configurations still unfinished, both of
-# them these L1 ones.
+# 按此速度推算，在完整的 16.9M 行数据上每个配置约需八小时，而另一方案约需 20 分钟。这不是推算：`06_linear` 于 2026-09-05
+# 在单核 100% 占用下运行了 7 小时 23 分钟后被终止，当时 13 个配置中还有两个未完成，且这两个都是 L1 配置。
 #
-# saga is also better out of sample at every C measured here: log loss 1.0273-1.0276 against
-# liblinear's 1.0293-1.0294, and accuracy 0.415-0.420 against 0.404-0.410.
+# 在此测量的每个 C 值下，saga 的样本外表现也更好：log loss 为 1.0273-1.0276，liblinear 为 1.0293-1.0294；
+# accuracy 为 0.415-0.420，liblinear 为 0.404-0.410。
 #
-# `tol: 0.001` here rather than the 0.01 the weakly-penalised configurations use, because
-# this is where the penalty binds and exact sparsity is the point of the sweep. At 1e-2 saga
-# leaves coefficients stranded NEAR zero instead of AT zero, which `coef_ != 0` then counts
-# as live. Measured on the same panel, exact zeros against coefficients below 1e-8, out of
-# 198:
+# 此处采用 `tol: 0.001`，而不是弱惩罚配置使用的 0.01，因为此处惩罚项会发挥作用，且该 sweep 关注精确稀疏性。
+# 在 1e-2 下，saga 会将系数停留在接近零但不等于零的位置；随后 `coef_ != 0` 会将它们计为非零。对同一面板进行测量，
+# 统计精确为零的系数与绝对值小于 1e-8 的系数；总计 198 个：
 #
 #     C        liblinear 1e-4     saga 1e-2        saga 1e-3
 #     0.001      128 / 128         148 / 149        157 / 157
 #     0.01        40 /  40          24 /  52         87 /  87
 #     0.1          8 /   8           3 /   4         24 /  26
 #
-# The 24-against-52 at C=0.01 is the defect: twenty-eight coefficients below 1e-8 that are
-# not zero. At 1e-3 the two counts agree and saga is *more* sparse than liblinear at every C
-# here, so the tighter tolerance is not a concession - it is what makes the L1 solution an
-# L1 solution.
+# C=0.01 时的 24 对 52 就是问题所在：有 28 个系数小于 1e-8，但并非零。在 1e-3 下，两种计数一致；
+# 而且此处 saga 在每个 C 值下都比 liblinear *更*稀疏，因此采用更严格的容差并非妥协，而是让 L1 解真正具有 L1 解特征的必要条件。
 #
-# Cost at 1.2M rows: 226s, 352s and 287s for C=0.001, 0.01 and 0.1 against liblinear's 30s,
-# 202s and 499s. **The full-panel cost of this arm is not established** - the 16.9M-row
-# extrapolation is uncertain because it rests on a single scaling estimate taken from the
-# tol=1e-2 timings. Watch it on the first run rather than assuming it is small.
+# 120 万行下的耗时：C=0.001、0.01 和 0.1 时分别为 226s、352s 和 287s；liblinear 分别为 30s、202s 和 499s。
+# **此配置在完整面板上的成本尚未确定**——16.9M 行的时间估计存在不确定性，因为它基于一次从 tol=1e-2 耗时得出的规模估算。
+# 首次运行时应观察耗时，不要假设它很小。
 model_class: LogisticRegression
 params:
   C: 0.001

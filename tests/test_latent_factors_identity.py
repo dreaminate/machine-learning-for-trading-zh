@@ -1,13 +1,8 @@
-"""The latent-factor runners' declared versions, and the fitted results they stand for.
+"""潜在因子运行器声明的版本，以及这些版本所代表的拟合结果。
 
-``LATENT_ADAPTER_VERSION`` and the five per-model versions sit in every latent training identity in
-place of a SHA-256 of fourteen files. The digest was unworkable twice over: a comment in
-``panel.py`` invalidated every registered latent row, and it coupled the models to each other, so
-an SAE change refit IPCA. A declared version is only worth what checks it, which is this file.
+``LATENT_ADAPTER_VERSION`` 和五个逐模型版本会写入每个潜在因子训练身份，用来替代十四个文件的 SHA-256 摘要。该摘要方案有两方面的问题：``panel.py`` 中的一条注释就会使所有已登记的潜在因子运行失效；同时它还将各模型耦合在一起，因此 SAE 改动也会触发 IPCA 重新拟合。只有经过检查的版本声明才有意义，本文件负责执行这一检查。
 
-PCA, IPCA, CAE and SAE are pinned against a fitted result below. SDF is not: a fit is not cheap
-enough for a unit test at the time of writing, so its version is declared and dispatched but its
-behaviour is unpinned, and a silent change to it would not fail here.
+下方通过拟合结果固定 PCA、IPCA、CAE 和 SAE。SDF 没有这样做：在编写本测试时，拟合成本仍高到不适合放进单元测试。因此，SDF 虽然声明了版本且能被分派，但其行为并未固定，若发生静默变化，本测试不会失败。
 """
 
 from __future__ import annotations
@@ -54,7 +49,7 @@ def _digest(array: np.ndarray) -> str:
 
 @pytest.fixture
 def panel() -> dict[str, np.ndarray]:
-    """A small balanced panel. Its shape matters only in that it stays fixed."""
+    """小型均衡面板；其形状只需保持固定即可。"""
     rng = np.random.default_rng(0)
     loadings = rng.standard_normal((N_CHARS, N_FACTORS))
 
@@ -76,7 +71,7 @@ def panel() -> dict[str, np.ndarray]:
 
 class TestWhatEntersTheIdentity:
     def test_the_identity_declares_versions_rather_than_source_digests(self) -> None:
-        """A 64-character hex string here means the source-hashing scheme came back."""
+        """若这里出现 64 位十六进制字符串，就意味着源文件哈希方案又回来了。"""
         identity = _source_identity("pca")
 
         assert identity["latent_adapter"] == LATENT_ADAPTER_VERSION
@@ -86,8 +81,7 @@ class TestWhatEntersTheIdentity:
         assert set(_source_identity("ipca")) == {"latent_adapter", "latent_model"}
 
     def test_every_model_the_runner_dispatches_to_declares_a_version(self) -> None:
-        """A model reachable through `_MODEL_RUNNERS` with no declared version would fit under an
-        identity that describes nothing about it."""
+        """若 `_MODEL_RUNNERS` 可调用的模型没有声明版本，那么其拟合所用的身份信息就无法描述该模型。"""
         for model_name in _MODEL_RUNNERS:
             assert isinstance(latent_model_version(model_name), int)
 
@@ -96,9 +90,7 @@ class TestWhatEntersTheIdentity:
             latent_model_version("no_such_model")
 
     def test_bumping_one_models_version_leaves_the_others_untouched(self, monkeypatch) -> None:
-        """The defect this replaces: one digest over fourteen files meant an edit to sae.py moved
-        every IPCA identity too. Two models sharing a version number is not the point - what has
-        to hold is that changing one of them changes only its own identities."""
+        """此测试替代的旧问题：对十四个文件计算同一个摘要，导致修改 sae.py 也会改变所有 IPCA 身份。重点不在于两个模型使用不同版本号，而在于修改一个模型时，只改变该模型自身的身份。"""
         before = {name: _source_identity(name) for name in _MODEL_RUNNERS}
         monkeypatch.setitem(LATENT_MODEL_VERSIONS, "sae", LATENT_MODEL_VERSIONS["sae"] + 1)
         after = {name: _source_identity(name) for name in _MODEL_RUNNERS}
@@ -110,9 +102,7 @@ class TestWhatEntersTheIdentity:
 
 
 class TestTheDeclaredVersions:
-    """If a pin below moves, that runner produces different results than every row registered
-    under its current version claims. Bump the version constant in the model's own module and
-    update the pin in the same commit."""
+    """若下方的固定结果发生变化，说明该运行器产出的结果已不同于当前版本下所有已登记记录所代表的结果。请在模型自身模块中提升版本常量，并在同一提交中更新固定结果。"""
 
     def test_the_declared_versions_match_what_this_file_pins(self) -> None:
         assert PINNED_VERSIONS["latent_adapter"] == LATENT_ADAPTER_VERSION
@@ -123,27 +113,13 @@ class TestTheDeclaredVersions:
         assert PINNED_VERSIONS["sdf"] == LATENT_MODEL_VERSIONS["sdf"]
 
     def test_pca_forecasts_no_cross_section_on_a_zero_mean_panel(self, panel) -> None:
-        """PCA has no pinned digest, because on this fixture it has nothing to pin.
+        """PCA 没有固定摘要，因为在此夹具上没有值得固定的结果。
 
-        Measured: every predicted value comes out at 5.3e-17 or below, the whole
-        forecast is one row repeated, and its standard deviation is 3.1e-17. That is
-        floating-point dust, not a forecast, and it is correct - `ExpandingMeanFactorForecaster`
-        predicts the mean training factor return, the fixture draws its factors from a
-        zero-mean normal, so the expected return of every asset is zero by construction.
+        实测结果：每个预测值都不超过 5.3e-17，整个预测只是同一行的重复，标准差为 3.1e-17。这是浮点舍入误差，而非实际预测；结果本身是正确的——`ExpandingMeanFactorForecaster` 预测训练因子收益的均值，而夹具中的因子来自均值为零的正态分布，因此每项资产的预期收益按构造即为零。
 
-        A digest of that dust was pinned here until 2026-08-25. It passed in this
-        worktree and failed in `test-unit-image` on
-        `'46f3b4d94810ba1f' == '4d62f4ceefc58141'`, which is what a pin on values with
-        no signal does: at 1e-17 every bit is accumulated rounding, so two BLAS
-        implementations cannot agree and neither is wrong. It could not have caught a
-        change to the runner either, because a runner producing a different zero would
-        look identical to one producing the same zero.
+        直到 2026-08-25，本测试一直固定这一微小结果的摘要。它在此工作树中通过，但在 `test-unit-image` 中因 `'46f3b4d94810ba1f' == '4d62f4ceefc58141'` 而失败。这正是固定无有效信号的数值会遇到的问题：在 1e-17 的量级，每一位都由累积舍入误差决定，因此不同 BLAS 实现无法得到一致结果，而且双方都没有错。此外，这种固定结果也无法发现运行器改动，因为预测出不同零值的运行器看起来会与预测出相同零值的运行器完全一致。
 
-        What is asserted instead is what the pipeline genuinely promises here: it runs,
-        it is reproducible, it is shaped and masked correctly, and it forecasts no
-        cross-section. Giving the fixture's factors a non-zero mean would make a real
-        forecast worth pinning - it would also change every other pin in this file, so
-        it is not done here.
+        因此，此处改为断言流水线实际承诺的行为：能够运行、结果可复现、形状与掩码正确，并且不会预测横截面收益。若给夹具因子设置非零均值，就会产生值得固定的真实预测；但这也会改变本文件中的其他所有固定结果，因此不作此修改。
         """
         predictions, _ = run_pca_fold(
             panel["chars_train"],
@@ -192,9 +168,7 @@ class TestTheDeclaredVersions:
         )
 
     def test_cae_reproduces_its_pinned_predictions(self, panel) -> None:
-        """The neural runners reach the library through `library_bridge`, so this covers the
-        bridge's keyword arguments as well as the model - which is where the SAE lost its
-        `batch_size` and trained on the whole panel in one batch."""
+        """神经网络运行器通过 `library_bridge` 调用库，因此本测试既覆盖模型，也覆盖桥接层的关键字参数；此前 SAE 正是在这里丢失了 `batch_size`，导致它将整个面板作为一个批次进行训练。"""
         checkpoints, _ = run_cae_fold(
             panel["chars_train"],
             panel["returns_train"],
@@ -234,12 +208,7 @@ class TestTheDeclaredVersions:
         )
 
     def test_the_sae_batch_size_reaches_the_library(self, panel) -> None:
-        """The defect behind the sae entry sitting at 2: `run_sae_fold_with_library` built its
-        `SAEConfig` without `batch_size`, so it took the library default of `None` and trained on
-        the whole panel in one batch - 21.72 GiB of allocations and an OOM on a 24 GB card at one
-        fold. A pin alone would not catch a re-omission, because this panel is smaller than the
-        default batch and would train identically either way. Two batch sizes that must disagree
-        is what actually holds the keyword in place."""
+        """SAE 配置项停在 2 的原因：`run_sae_fold_with_library` 构建 `SAEConfig` 时没有传入 `batch_size`，因此使用了库默认值 `None`，将整个面板作为一个批次训练；单个折就会分配 21.72 GiB，并在 24 GB 显卡上发生 OOM。仅固定预测结果无法发现再次遗漏该参数，因为此面板小于默认批次，两种设置下的训练结果会相同。真正能确保该关键字传递的，是要求两种批次大小产生不同结果。"""
 
         def fit(batch_size: int) -> np.ndarray:
             checkpoints, _ = run_sae_fold(
@@ -266,12 +235,7 @@ class TestTheDeclaredVersions:
 
 
 class TestBothRegistrationPathsAgree:
-    """A latent fit reaches the registry by two routes, and a declared version is only worth
-    anything if both carry it. The migrated path goes through `adapter._source_identity`; the
-    legacy `run_case_study_model` path builds its spec in `_apply_latent_factor_runtime_spec`,
-    which carried neither the runner version nor `batch_size`. A notebook on that path would have
-    matched its pre-bump training hash and served the old full-batch SAE predictions from cache
-    rather than refitting - the bump would have been invisible exactly where it mattered."""
+    """潜在因子拟合可通过两条路径进入注册表；声明的版本必须同时写入两条路径才有意义。迁移后的路径经过 `adapter._source_identity`；旧版 `run_case_study_model` 路径则在 `_apply_latent_factor_runtime_spec` 中构建规格，但其中既没有运行器版本，也没有 `batch_size`。沿旧路径运行的笔记本会匹配版本提升前的训练哈希，并从缓存中读取旧的全批次 SAE 预测，而不会重新拟合；因此版本提升恰恰在最需要发挥作用的地方失效。"""
 
     @staticmethod
     def _legacy_spec(model_name: str, **model_kwargs):
@@ -314,7 +278,7 @@ class TestBothRegistrationPathsAgree:
         )
 
     def test_a_version_bump_moves_both_paths_together(self, monkeypatch) -> None:
-        """The property that makes the declaration meaningful: neither route can miss a bump."""
+        """版本声明之所以有效，取决于这一性质：两条路径都不能漏掉版本提升。"""
         migrated_before, legacy_before = _source_identity("sae"), self._legacy_spec("sae")
         monkeypatch.setitem(LATENT_MODEL_VERSIONS, "sae", LATENT_MODEL_VERSIONS["sae"] + 1)
 
@@ -322,6 +286,5 @@ class TestBothRegistrationPathsAgree:
         assert self._legacy_spec("sae") != legacy_before
 
     def test_the_legacy_path_separates_batch_sizes(self) -> None:
-        """`batch_size` changes the gradients, so it is identity and not runtime trivia - the same
-        argument the IPCA solver controls above it are included for."""
+        """`batch_size` 会改变梯度，因此它属于身份信息，而非运行时细节。出于同样原因，上方受 IPCA 求解器控制的参数也纳入了身份。"""
         assert self._legacy_spec("sae", batch_size=64) != self._legacy_spec("sae", batch_size=512)

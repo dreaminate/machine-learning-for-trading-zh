@@ -1,14 +1,10 @@
-"""Notebook-level checks on the S&P 500 options GBM notebook.
+"""对 S&P 500 options GBM 笔记本进行 notebook 层面的检查。
 
-The sibling `tests/test_sp500_options_linear_fold_alignment.py` explains why the notebook's own
-behaviours are tested against the shared research implementation rather than against private
-copies parsed out of the source. This file is the `07_gbm` half of what has no shared home: the
-notebook must stay inside the cell-length limit clause T6 of the notebook standard sets, and its
-prose must not assert a result that re-executing it can falsify.
+同目录的 `tests/test_sp500_options_linear_fold_alignment.py` 解释了为何应针对共享 research 实现测试笔记本行为，而非解析源码中的私有副本。
+本文件负责检查没有共享实现可覆盖的 `07_gbm` 部分：笔记本必须遵守 notebook standard 第 T6 条规定的单元格长度上限，且其 prose 不能
+断言重新执行后可能被推翻的结果。
 
-The stale claims listed below are not hypothetical. Every one of them was published in the
-notebook's conclusion and contradicted by the figure directly above it the first time the
-notebook was executed against the rebuilt registry.
+下方列出的过期论断并非假设情形。每一条都曾出现在笔记本结论中，并在笔记本首次针对重建后的注册表执行时，被其正上方的图形直接反驳。
 """
 
 from __future__ import annotations
@@ -17,12 +13,11 @@ from pathlib import Path
 
 NOTEBOOK = Path("case_studies/sp500_options/07_gbm.py")
 
-# T6: "Target 15-30 lines, hard max 40." A cell past that is split at its natural seam.
+# T6 原文：“Target 15-30 lines, hard max 40.” 超过该值的单元格应在自然衔接处拆分。
 MAX_CELL_LINES = 40
 
-# Each of these asserted an outcome the executed figures contradict. Huber does not separate from
-# absolute error at all - the two interleave, and two Huber configurations end below zero - and
-# ten configurations peak inside the first fifth of training, not twelve.
+# 下方每条论断都被实际执行生成的图形反驳。Huber 与绝对误差并无区分——两者交错出现，且有两个 Huber 配置低于零；
+# 十个配置在训练期的前五分之一内达到峰值，而非十二个。
 STALE_CLAIMS = (
     "in the predicted order, and almost without overlap",
     "Every Huber configuration\n# ends on the right side of it",
@@ -34,7 +29,7 @@ STALE_CLAIMS = (
 
 
 def _code_cells() -> list[tuple[int, int]]:
-    """(1-based start line, body line count) for every code cell in the paired script."""
+    """返回配对脚本中每个代码单元格的 (1-based 起始行号, 正文行数)。"""
     lines = NOTEBOOK.read_text().splitlines()
     markers = [index for index, line in enumerate(lines) if line.startswith("# %%")]
     markers.append(len(lines))

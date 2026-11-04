@@ -6,9 +6,9 @@ from utils.paths import get_case_study_source_dir
 
 
 def normalize_demo_predictions(df: pl.DataFrame, asset_column: str) -> pl.DataFrame:
-    """Normalize prediction artifacts to ``timestamp``, ``asset_column``, ``prediction``."""
+    """将预测产物规范化为包含 ``timestamp``、``asset_column``、``prediction`` 的形式。"""
     rename_map = {}
-    # Normalize entity column: accept "asset" or "symbol" as source
+    # 规范化实体列：接受 "asset" 或 "symbol" 作为源列
     if asset_column not in df.columns:
         if "asset" in df.columns:
             rename_map["asset"] = asset_column
@@ -16,7 +16,7 @@ def normalize_demo_predictions(df: pl.DataFrame, asset_column: str) -> pl.DataFr
             rename_map["symbol"] = asset_column
     if "prediction" not in df.columns and "y_score" in df.columns:
         rename_map["y_score"] = "prediction"
-    # Normalize legacy "date" column to canonical "timestamp"
+    # 将旧版 "date" 列规范化为标准的 "timestamp" 列
     if "date" in df.columns and "timestamp" not in df.columns:
         rename_map["date"] = "timestamp"
     if rename_map:
@@ -43,14 +43,11 @@ def normalize_demo_predictions(df: pl.DataFrame, asset_column: str) -> pl.DataFr
 
 
 def load_demo_predictions(strategy_id: str, horizon: int, asset_column: str) -> pl.DataFrame | None:
-    """Load prediction artifacts for live-demo notebooks.
+    """为实时演示 Notebook 加载预测产物。
 
-    Searches committed model directories first, then falls back to the
-    content-addressed registry (run_log/predictions/) which is the
-    primary output of the model training pipeline. The registry fallback
-    returns the sealed **holdout** split — the once-touched out-of-sample
-    set — never validation, so a deployment export never ships predictions
-    from the data used to select the model.
+    首先搜索已提交的模型目录；若未找到，则回退到内容寻址注册表（run_log/predictions/），
+    即模型训练流水线的主要输出。注册表回退会返回封存的**留出集**——只使用过一次的样本外数据集——
+    而不是验证集，因此部署导出不会包含用于选择模型的数据所生成的预测。
     """
     import os
     import sqlite3
@@ -65,7 +62,7 @@ def load_demo_predictions(strategy_id: str, horizon: int, asset_column: str) -> 
         models_dir / "tabular_dl" / f"fwd_ret_{horizon}d" / "predictions.parquet",
     ]
 
-    # Also check seeded predictions in ML4T_OUTPUT_DIR (CI / test mode)
+    # 同时检查 ML4T_OUTPUT_DIR 中预置的预测（CI / 测试模式）
     output_dir = os.environ.get("ML4T_OUTPUT_DIR", "")
     if output_dir:
         seeded_dir = Path(output_dir) / strategy_id / "models"
@@ -82,22 +79,14 @@ def load_demo_predictions(strategy_id: str, horizon: int, asset_column: str) -> 
             continue
         return normalize_demo_predictions(df, asset_column)
 
-    # Fall back to registry — export the sealed HOLDOUT prediction set, never
-    # validation. A deployment bridge that exported validation predictions would
-    # be backtesting on the data used to select the model (leakage). The holdout
-    # is the once-touched out-of-sample set, so it is the only honest thing to
-    # ship to an external backtester.
+    # 回退到注册表：导出封存的留出集预测，绝不导出验证集。部署桥接若导出验证集预测，就相当于在用于选择模型的数据上做回测（信息泄漏）。
+    # 留出集是只使用过一次的样本外数据，因此它是唯一适合交给外部回测器的数据。
     #
-    # Pick that holdout by the *selected winner*, not by raw IC: the selected configuration is
-    # the cross-stage validation-Sharpe rank-1 config, pooling the selection
-    # stages (signal/allocation/risk_overlay). cost_sensitivity is a
-    # perturbation, not a selection axis, and the holdout stage is the sealed
-    # set itself, so both are excluded. The winner's training run owns exactly
-    # one holdout prediction set (the "one holdout per case study" rule), which
-    # is what we export. This also derives the label/horizon from the winner
-    # rather than trusting the caller's `horizon`. The IC-sorted query is kept
-    # only as a fallback for case studies that have predictions but no backtest
-    # stages recorded.
+    # 根据*最终选出的胜者*确定该留出集，而不是按原始 IC：选中的配置是在多个阶段的验证 Sharpe 排名中位列第一的配置，
+    # 选择阶段包括 signal/allocation/risk_overlay。cost_sensitivity 是扰动项，不是选择维度；留出阶段本身就是封存集，
+    # 因此二者都应排除。胜者的训练运行恰好拥有一组留出集预测（“每个案例研究只用一个留出集”规则），我们导出的就是这组预测。
+    # 标签和预测周期也从胜者配置中推导，而不信任调用方传入的 `horizon`。按 IC 排序的查询仅作为回退方案，
+    # 用于存在预测结果、但没有记录回测阶段的案例研究。
     registry_db = source_dir / "run_log" / "registry.db"
     if registry_db.exists():
         conn = sqlite3.connect(str(registry_db))

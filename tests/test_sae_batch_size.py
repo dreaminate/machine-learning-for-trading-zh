@@ -1,14 +1,10 @@
-"""The SAE fits in minibatches because a runner declares the size, not because a library does.
+"""SAE 以 minibatch 方式拟合，是因为 runner 声明了批量大小，而非库默认提供了该设置。
 
-``SAEConfig.batch_size`` defaults to ``None``, and the training loop reads that as a single
-batch holding the entire training window. On a daily equity panel that is roughly a quarter of
-a million rows in one gradient step, which exhausts a 24 GB card - so the SAE could not be run
-at production width at all. It was never a decision about gradient estimation: ``run_cae_fold``
-has always carried ``batch_size``, and ``run_sae_fold``, its sibling, was the one member of the
-pair that passed nothing.
+``SAEConfig.batch_size`` 默认为 ``None``，训练循环会将其解释为一个批次包含整个训练窗口。在日频股票 panel 上，这意味着一次梯度更新要处理
+约 25 万行，会耗尽一张 24 GB 显卡；因此 SAE 根本无法在生产宽度下运行。这从来不是关于梯度估计的选择：``run_cae_fold`` 一直会传入
+``batch_size``，而它的配对函数 ``run_sae_fold`` 却没有传入任何值。
 
-These pin the value reaching the model rather than the presence of a keyword, because a
-parameter that is accepted and dropped on the floor looks identical from the call site.
+这些测试固定的是最终传到模型的值，而非调用中是否出现该关键字；因为从调用点看，一个被接受后却丢弃的参数与正常生效的参数并无区别。
 """
 
 from __future__ import annotations
@@ -23,7 +19,7 @@ from case_studies.utils.latent_factors.library_bridge import SAEConfig
 
 
 def test_the_runner_declares_a_batch_size_rather_than_inheriting_none() -> None:
-    """Both members of the pair take the parameter, and neither leaves it to the library."""
+    """这一对函数都传入该参数，不会将其留给库的默认值处理。"""
     sae_default = inspect.signature(sae.run_sae_fold).parameters["batch_size"].default
     assert isinstance(sae_default, int) and sae_default > 0
 
@@ -32,13 +28,12 @@ def test_the_runner_declares_a_batch_size_rather_than_inheriting_none() -> None:
     cae_default = inspect.signature(cae.run_cae_fold).parameters["batch_size"].default
     assert sae_default == cae_default, "the pair should agree unless a case study overrides"
 
-    # The library's own default is the thing being overridden; if it ever stops being None
-    # this test should be reconsidered rather than silently kept.
+    # 此处要覆盖的是库自己的默认值；若它将来不再是 None，应重新审视此测试，而非不加判断地保留。
     assert SAEConfig.batch_size is None or SAEConfig().batch_size is None
 
 
 def test_the_declared_batch_size_reaches_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A parameter accepted and never forwarded looks the same from the call site."""
+    """从调用点看，一个被接受却从未转发的参数与正常参数没有区别。"""
     from case_studies.utils.latent_factors import library_bridge
 
     seen: dict = {}
@@ -58,9 +53,8 @@ def test_the_declared_batch_size_reaches_the_model(monkeypatch: pytest.MonkeyPat
     chars = rng.normal(size=(4, 6, 3)).astype(np.float32)
     rets = rng.normal(size=(4, 6)).astype(np.float32)
 
-    # Through `run_sae_fold`, the runner the adapter calls - not through the bridge directly.
-    # The regression this file exists for is the runner failing to forward the value, one hop
-    # above the bridge, so a test that starts at the bridge cannot see it.
+    # 经由 adapter 调用的 runner `run_sae_fold` 进行测试，而不是直接调用 bridge。
+    # 本文件要防止的回归是 runner 没有转发该值，问题发生在 bridge 上一层；从 bridge 开始的测试无法发现它。
     sae.run_sae_fold(chars, rets, chars, rets, 5, batch_size=4096)
 
     assert seen["batch_size"] == 4096

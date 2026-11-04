@@ -14,20 +14,18 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options: Causal DML Execution
+# <a id="sp-500-options-causal-dml-execution"></a>
 #
-# This notebook estimates the effect of the variance-risk-premium treatment on the
-# return-to-expiry outcome. It declares the request through the shared causal boundary and exposes
-# the resolved estimand, timing, confounders, nuisance model, covariance design, and refutation
-# protocol before execution.
+# # 标普 500 期权：因果 DML 执行
 #
-# `11_model_analysis` interprets the causal estimates. This notebook validates the computation
-# and publishes its artifact only.
+# 本 notebook 估计方差风险溢价处理变量对到期收益结果的影响。它通过共享因果边界声明请求，并在执行前展示已解析的估计目标、时间安排、混杂因素、辅助模型、协方差设定和反驳检验方案。
 #
-# Prerequisites: `03_financial_features`, `04_model_based_features`, and `05_evaluation`.
+# `11_model_analysis` 负责解释因果估计结果。本 notebook 只验证计算并发布制品。
+#
+# 前置条件：`03_financial_features`、`04_model_based_features` 和 `05_evaluation`。
 
 # %%
-"""Execute the declared S&P 500 options causal DML request."""
+"""执行已声明的标普 500 期权因果 DML 请求。"""
 
 import polars as pl
 
@@ -38,39 +36,25 @@ from case_studies.sp500_options.research_workflow import open_study
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 PREVIEW_REDUCTIONS: dict = {}
-# Retired by this run: the block-permutation refutation now compares the HAC t-statistic
-# rather than the raw effect, so CAUSAL_RUNNER_VERSION moved and every causal identity with
-# it. The rows named here hold a p-value computed on the shrunken placebo effects; this run
-# supersedes them rather than correcting them, because the statistic is different, not the
-# arithmetic. Read out of each registry's current canonical identity per label, 2026-09-10.
+# 本次运行将替代的结果：区块置换反驳检验现在比较 HAC t 统计量，而非原始效应，因此 `CAUSAL_RUNNER_VERSION` 已变更，所有因果身份也随之变化。此处列出的行保存了基于收缩后安慰剂效应计算的 p 值；本次运行会替代这些行，而非修正它们，因为改变的是统计量，而非算术运算。该值于 2026-09-10 从各注册表中每个标签当前的标准身份读取。
 SUPERSEDES_CAUSAL: str = "d034b82943c5"
 
 # %% [markdown]
-# ## Declared and resolved request
+# <a id="declared-and-resolved-request"></a>
 #
-# A preview must declare all sample, symbol, fold, or placebo reductions. Canonical execution uses
-# the complete pre-holdout analysis population.
+# ## 已声明并解析的请求
 #
-# ### What `SUPERSEDES_CAUSAL` retires here
+# 预览运行必须声明对样本、标的、折或安慰剂检验所作的所有缩减。标准执行使用完整的留出期前分析总体。
 #
-# `CausalResult.one` resolves a label to exactly one canonical identity, so a refit has to name the
-# identity it replaces or the registry is left with two and refuses. The retired identity is
-# `d034b82943c5`.
+# <a id="what-supersedes_causal-retires-here"></a>
 #
-# What changed is the refutation statistic, not the fit. The placebo loop used to compare each
-# permuted run's *effect estimate* against the observed effect. Block-permuting the treatment frees
-# it from the controls, so the first stage can no longer predict it and its residual keeps nearly
-# all its variance. That residual variance is the whole denominator of the second-stage effect, so
-# every placebo effect is divided by a larger number than the observed one and the placebo
-# distribution comes out narrower than the null it stands for. The bias runs one way, toward a
-# refutation that reads as passed. The comparison is now on the HAC t-statistic, which carries the
-# denominator in it and cancels the inflation.
+# ### `SUPERSEDES_CAUSAL` 在此替代的对象
 #
-# The retired identity fitted the same 166,105 observations and reported the same effect of 0.4098
-# with a HAC standard error of 0.3509, so p = 0.243 under either statistic. Its refutation p was
-# 0.0099, the smallest value 100 draws can report, for an effect whose own t-statistic is 1.17.
-# Sitting at that floor is the signature. This notebook registers and hands off; the new row is
-# read and interpreted in `11_model_analysis`.
+# `CausalResult.one` 会将一个标签解析为且仅解析为一个标准身份，因此重拟合必须指明要替代的身份；否则注册表中会存在两个身份并拒绝写入。被替代的身份是 `d034b82943c5`。
+#
+# 改变的是反驳检验统计量，而非拟合过程。安慰剂循环过去会将每次置换运行的*效应估计值*与观测效应比较。对处理变量进行分块置换会使它脱离控制变量，因此第一阶段无法再预测它，其残差会保留几乎全部方差。该残差方差正是第二阶段效应的整个分母，因此每个安慰剂效应都除以一个比观测效应更大的数，安慰剂分布就会比其所代表的零假设分布更窄。这种偏差方向单一，会使反驳检验看起来通过了。现在改为比较 HAC t 统计量；它包含分母，因此可以抵消这种膨胀。
+#
+# 被替代的身份拟合了相同的 166,105 个观测，报告的效应也相同，为 0.4098；HAC 标准误为 0.3509，因此无论使用哪种统计量，p 值都是 0.243。其反驳检验 p 值为 0.0099，是 100 次抽样所能报告的最小值，而该效应自身的 t 统计量为 1.17。p 值落在这一下限就是偏差的特征。本 notebook 负责登记和交接；新行将在 `11_model_analysis` 中读取并解释。
 
 # %%
 study = open_study(execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
@@ -120,11 +104,11 @@ causal_plan = pl.DataFrame(
 causal_plan
 
 # %% [markdown]
-# ## Execute and validate
+# <a id="execute-and-validate"></a>
 #
-# The shared DML runner fails on missing confounders, invalid temporal folds, incomplete nuisance
-# fits, or a non-finite HAC standard error. A cached result must match the complete resolved
-# identity before it can be reused.
+# ## 执行并验证
+#
+# 若缺少混杂因素、时间折无效、辅助模型拟合不完整，或 HAC 标准误不是有限值，共享 DML 运行器就会失败。缓存结果只有在与完整已解析身份一致时才能复用。
 
 # %%
 if EXECUTION_TIER == "preview" and (not WORKSPACE or not PREVIEW_REDUCTIONS):
@@ -145,5 +129,4 @@ artifact = pl.DataFrame(
 artifact
 
 # %% [markdown]
-# The registered causal artifact is the handoff to `11_model_analysis`. No estimate or empirical
-# conclusion is interpreted here.
+# 已登记的因果制品会交接给 `11_model_analysis`。此处不解释任何估计结果或经验结论。

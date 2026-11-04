@@ -1,10 +1,10 @@
-"""Add missing Papermill parameters cells to notebooks.
+"""在笔记本中补上缺失的 Papermill 参数单元。
 
-Notebooks that already have a `# %% tags=["parameters"]` cell are skipped.
-For notebooks without one, this inserts an empty parameters cell after the
-first code cell (or after imports if detectable).
+已包含 `# %% tags=["parameters"]` 单元的笔记本会被跳过。
+对于缺少该单元的笔记本，脚本会在首个代码单元后插入一个空参数单元
+（若能识别出导入语句，则插入到导入语句之后）。
 
-Usage:
+用法：
     uv run python tests/add_missing_parameters_cells.py [--dry-run]
 """
 
@@ -22,7 +22,7 @@ PARAMS_CELL = """
 
 
 def find_notebooks() -> list[Path]:
-    """Find all Jupytext notebooks missing a parameters cell."""
+    """查找所有缺少参数单元的 Jupytext 笔记本。"""
     notebooks = []
     for d in sorted(REPO_ROOT.glob("[0-9]*_*")):
         notebooks.extend(sorted(d.glob("**/*.py")))
@@ -42,17 +42,17 @@ def find_notebooks() -> list[Path]:
 
 
 def add_parameters_cell(nb_path: Path) -> bool:
-    """Insert a parameters cell after the first code cell.
+    """在首个代码单元后插入参数单元。
 
-    Strategy: find the first `# %%` code cell (not markdown, not the header)
-    and insert the parameters cell after it. If the first code cell has imports,
-    the parameters cell goes after the import block.
+    策略：找到首个 `# %%` 代码单元（不包括 Markdown 单元和文件头），
+    并在其后插入参数单元。如果首个代码单元中包含导入语句，则将参数单元
+    放在导入语句块之后。
     """
     content = nb_path.read_text()
     lines = content.split("\n")
 
-    # Find insertion point: after the first code cell
-    # Skip: header (---/jupyter metadata), markdown cells
+    # 查找插入位置：首个代码单元之后
+    # 跳过：文件头（---/Jupyter 元数据）和 Markdown 单元
     in_header = False
     found_first_code = False
     insert_after = None
@@ -60,7 +60,7 @@ def add_parameters_cell(nb_path: Path) -> bool:
     for i, line in enumerate(lines):
         stripped = line.strip()
 
-        # Track Jupytext header
+        # 跟踪 Jupytext 文件头
         if i == 0 and stripped == "# ---":
             in_header = True
             continue
@@ -69,10 +69,10 @@ def add_parameters_cell(nb_path: Path) -> bool:
                 in_header = False
             continue
 
-        # Found a code cell
+        # 找到代码单元
         if stripped == "# %%" and not found_first_code:
             found_first_code = True
-            # Look ahead to find end of this cell (next # %% or end)
+            # 向后查找该单元的结尾（下一个 # %% 或文件末尾）
             for j in range(i + 1, len(lines)):
                 if lines[j].strip().startswith("# %%"):
                     insert_after = j
@@ -84,7 +84,7 @@ def add_parameters_cell(nb_path: Path) -> bool:
     if insert_after is None:
         return False
 
-    # Insert the parameters cell
+    # 插入参数单元
     new_lines = (
         lines[:insert_after] + PARAMS_CELL.rstrip().split("\n") + [""] + lines[insert_after:]
     )

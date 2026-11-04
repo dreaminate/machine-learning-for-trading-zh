@@ -14,71 +14,46 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Stochastic Discount-Factor Features
+# <a id="cme-futures-stochastic-discount-factor-features"></a>
 #
-# The stochastic discount-factor model learns fold-scoped latent factors from the product panel and
-# maps them to each declared forward-return horizon. Training rows determine the representation;
-# validation rows are transformed without refitting. The fitted model, fold identity, prediction
-# shard, and eligible validation keys are persisted together.
+# # CME 期货：随机贴现因子特征
 #
-# The notebook executes the declared SDF configurations and publishes their catalog rows. IC remains
-# diagnostic. The equal-weight validation backtest in `13_backtest` selects configurations.
+# 随机贴现因子模型从品种面板中学习各折专属的潜在因子，并将其映射到每个已声明的未来收益期限。表示由训练行确定；验证行只进行转换，不重新拟合。拟合模型、折身份、预测分片和符合条件的验证键会一并持久化。
 #
-# One framing to carry through the rest: this is the most theoretically motivated model in the
-# case study and it is given no special standing because of that. Its rows enter the same funnel
-# as the linear model's, are selected on the same statistic, and can lose to a gradient-boosting
-# configuration that rests on no asset-pricing argument at all. A better story about why a model
-# should work is not evidence that it does.
+# 此笔记本会执行已声明的 SDF 配置并发布相应的目录行。IC 仍仅用于诊断。`13_backtest` 中的等权验证回测负责选择配置。
 #
-# Prerequisites: `03_financial_features`, `04_model_based_features`, and `05_evaluation`.
+# 阅读后文时请记住这一点：这是本案例研究中理论动机最充分的模型，但不会因此获得特殊地位。它的各行与线性模型的结果进入同一筛选流程，依据相同的统计量进行选择，而且可能输给一个完全不依赖资产定价论证的梯度提升配置。关于模型为何应当有效的理论故事更动听，并不构成它确实有效的证据。
+#
+# 前置要求：`03_financial_features`、`04_model_based_features` 和 `05_evaluation`。
 
 # %% [markdown]
-# ## What a stochastic discount factor is
+# <a id="what-a-stochastic-discount-factor-is"></a>
 #
-# Asset pricing has one central result worth stating plainly, because everything this notebook
-# does follows from it. If prices admit no arbitrage, then there exists a single random variable
-# - call it `m` - such that for every asset, the expected product of `m` and that asset's return
-# is the same constant. One object prices everything: equities, bonds, corn futures, all of it.
-# That object is the **stochastic discount factor**.
+# ## 什么是随机贴现因子
 #
-# Its usefulness is that it converts "which assets earn more, and why" into a question about one
-# quantity. An asset earns a premium when its return covaries negatively with `m` - when it pays
-# badly in the states `m` says are expensive, which are the states investors care most about
-# being protected in. Under that view a risk premium is not compensation for variance; it is
-# compensation for failing to pay off when payment matters.
+# 资产定价理论有一条核心结论值得直白地说明，因为本笔记本所做的一切都以此为基础。如果价格满足无套利条件，那么就存在一个随机变量——称为 `m`——使得对每项资产，`m` 与该资产收益乘积的期望都是同一个常数。一个对象为所有资产定价：股票、债券、玉米期货，无一例外。这个对象就是**随机贴现因子**。
 #
-# `m` is not observable. But it is a well-defined thing to estimate, and estimating it with a
-# neural network means not having to assume in advance what functional form it takes - which
-# matters, because the classical models that assume one (a market factor, a small set of
-# characteristics entering linearly) have a long record of being rejected on the data.
+# 它的用途在于将“哪些资产的收益更高，原因是什么”转化为一个关于单一量的问题。资产的收益与 `m` 呈负协方差时，就会获得风险溢价——也就是说，它在 `m` 所指示的昂贵状态中支付较差，而投资者最在意在这些状态下得到保护。按照这种观点，风险溢价不是对方差的补偿，而是对资产在支付最重要的状态下未能兑现回报的补偿。
 #
-# ## How this differs from `10a`, on two axes rather than one
+# `m` 无法直接观测，但它是一个定义明确、可以估计的对象。使用神经网络估计它，就不必预先假定它采用哪一种函数形式——这一点很重要，因为那些预先作出函数形式假设的经典模型（例如市场因子，或以线性方式纳入的一小组特征）长期以来一再被数据拒绝。
 #
-# The index for this stage frames the two configurations as differing in objective. That is true
-# and it is not the whole difference - they also see different data, which is worth being exact
-# about because it changes what each is capable of finding.
+# <a id="how-this-differs-from-10a-on-two-axes-rather-than-one"></a>
 #
-# **PCA sees returns only.** `run_pca_fold` takes the characteristics panel and discards it with
-# `del` before fitting; it is handed a matrix of product returns and nothing else.
+# ## 它与 `10a` 的区别体现在两个维度，而非一个
 #
-# **The SDF sees returns and characteristics.** `run_sdf_fold` passes `chars_train` through to
-# `_cross_section_batch(chars_train, returns=returns_train)`, and the number of instruments it
-# builds is derived from the characteristics' width. So carry, momentum and volatility are
-# inputs here in a way they are not in `10a`.
+# 本阶段的索引页将两个配置的区别概括为目标不同。这一点没错，但并非全部区别——两者看到的数据也不同。对此作出准确说明很有必要，因为数据差异会改变各自能够发现什么。
 #
-# The two differences compound. PCA asks which directions explain the most variation in returns,
-# using returns alone. The SDF asks which combination of assets, weighted by their observable
-# characteristics, best explains the cross-section of returns - so it can express "products with
-# high carry and low volatility load on this factor" in a way PCA structurally cannot, because
-# PCA never sees carry.
+# **PCA 只看收益。** `run_pca_fold` 接收特征面板，并在拟合前用 `del` 将其丢弃；它拿到的只有品种收益矩阵，没有其他数据。
 #
-# That is why the comparison between them is informative rather than decorative. A win for the
-# SDF is evidence that the characteristics carry pricing information beyond what the return
-# covariance already encodes. A win for PCA is evidence that they do not, and that the extra
-# freedom bought overfitting.
+# **SDF 既看收益，也看特征。** `run_sdf_fold` 会将 `chars_train` 传递给
+# `_cross_section_batch(chars_train, returns=returns_train)`，其构造的工具变量数量根据特征宽度确定。因此，carry、动量和波动率在这里会作为输入，而在 `10a` 中不会。
+#
+# 这两项差异会叠加。PCA 只使用收益，询问哪些方向最能解释收益的变动。SDF 则询问由可观测特征加权的哪种资产组合最能解释收益的横截面——因此它能够表达“carry 较高、波动率较低的品种在这一因子上具有载荷”这样的关系；PCA 在结构上做不到，因为它根本看不到 carry。
+#
+# 这就是为什么两者之间的比较有信息价值，而不是装饰性的比较。SDF 获胜，说明特征携带了收益协方差尚未编码的定价信息。PCA 获胜，则说明这些特征没有带来这种额外信息，而且额外自由度换来的只是过拟合。
 
 # %%
-"""Fit the declared CME futures stochastic discount-factor population."""
+"""拟合已声明的 CME 期货随机贴现因子种群。"""
 
 import polars as pl
 
@@ -97,28 +72,21 @@ from case_studies.cme_futures.research_workflow import (
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_REDUCTIONS: dict = {}
-# The population hash this run replaces, read from the registry and set by a person. A
-# first population takes None; a re-run whose membership has changed is refused without
-# the hash it supersedes, and the refusal names the value required.
+# 本次运行要替代的种群哈希值，从注册表读取并由人工设置。首次创建种群时取值为 None；
+# 如果重跑后的成员发生变化，而未提供它要替代的种群哈希值，本次重跑就会被拒绝；
+# 拒绝信息会指出所需的值。
 SUPERSEDES_POPULATION: str | None = None
 
 # %% [markdown]
-# ## Declared requests
+# <a id="declared-requests"></a>
 #
-# Both return horizons use the named stochastic discount-factor configuration. The resolved plan
-# shows the eligible rows, folds, feature count, checkpoint schedule, and identity before fitting.
+# ## 已声明的请求
 #
-# **This model publishes on `cuda`, declared in `setup.yaml` rather than detected.** The device
-# enters both `runtime` and `numerical_runtime` inside the hashed computation, so leaving it to
-# `preferred_latent_device()` would resolve one training identity on a GPU host and a different one
-# on a CPU host, both publishing under this population's name. `10a_pca` overrides the same
-# declaration to `cpu`, because PCA has no GPU implementation to record.
+# 两个收益预测期限都使用指定的随机贴现因子配置。解析后的计划会在拟合前显示符合条件的行、折、特征数量、检查点计划和身份。
 #
-# **Nothing here fails on a fit that did not converge.** The shared runner enforces convergence for
-# IPCA only, and this case study does not declare IPCA; for the stochastic discount factor it
-# records the training history and the terminal Sharpe as fold extras and checks neither. That is a
-# gap in shared code rather than in this notebook, so what is claimed below is that every declared
-# checkpoint was produced and registered - not that the objective had settled when it was.
+# **该模型使用 `cuda` 发布，并在 `setup.yaml` 中声明，而不是通过检测确定。** 设备会纳入经哈希的计算规格，同时进入 `runtime` 和 `numerical_runtime`；如果交由 `preferred_latent_device()` 处理，那么在 GPU 主机上会解析出一种训练身份，在 CPU 主机上则会解析出另一种训练身份，但两者都以此种群的名称发布。`10a_pca` 将同一项声明覆盖为 `cpu`，因为 PCA 没有可记录的 GPU 实现。
+#
+# **这里不会因为拟合未收敛而报错。** 共享运行器只对 IPCA 强制要求收敛，而本案例研究没有声明 IPCA；对于随机贴现因子，它会将训练历史和终止 Sharpe 记录为折级附加信息，但不会检查二者。这是共享代码中的缺口，而非本笔记本的问题，因此下文声称的只是每个已声明检查点都已生成并注册，而不是声称目标函数在训练当时已经收敛。
 
 # %%
 study = open_study(execution_tier=EXECUTION_TIER, workspace=WORKSPACE)
@@ -140,50 +108,39 @@ universe
 resolved_model_plan(resolved)
 
 # %% [markdown]
-# ## Execute and validate
+# <a id="execute-and-validate"></a>
 #
-# The shared latent-factor runner fits each representation inside its training fold, persists the
-# fitted state, and requires the complete validation key set before publication.
+# ## 执行与验证
 #
-# ### Why checkpoints are part of what gets selected
+# 共享的潜在因子运行器会在每个训练折内拟合表示、持久化拟合状态，并在发布前要求验证集键集合完整。
 #
-# A neural fit is not one model, it is a trajectory. It passes through a sequence of states as
-# training proceeds, and which one is kept is a decision with the same standing as the choice of
-# architecture. `checkpoint_epochs` declares the epochs this configuration publishes, so each
-# becomes its own candidate row, and `13_backtest` selects among them on validation backtest
-# Sharpe like any other configuration.
+# <a id="why-checkpoints-are-part-of-what-gets-selected"></a>
 #
-# Publishing them rather than picking one is the honest arrangement. Choosing the best epoch by
-# looking at validation performance and then reporting that model's validation performance is
-# selection inside the number being reported, and it does not stop being that because the choice
-# was made by hand. Declaring the checkpoints up front puts the choice into the same funnel and
-# the same trial count as everything else - which the deflated Sharpe downstream then divides by.
+# ### 为什么检查点也是筛选内容的一部分
 #
-# This is the concrete contrast with `10a`, which has one fitted state per fold and nothing to
-# checkpoint: its solution is closed-form, so there is no trajectory to choose a point on.
+# 神经网络拟合不是一个模型，而是一条轨迹。随着训练推进，它会经过一系列状态；选择保留哪个状态，与选择架构同样重要。`checkpoint_epochs` 声明该配置发布哪些训练轮次，因此每个已声明轮次对应的检查点都会成为独立的候选行，`13_backtest` 再像选择其他配置一样，根据验证回测 Sharpe 在其中进行选择。
 #
-# ### What the fold discipline protects
+# 发布这些检查点，而不是挑选其中一个，是诚实的做法。根据验证集表现挑出最佳训练轮次，再报告该模型的验证集表现，就是在被报告的数值内部进行筛选；即使这个选择是人工作出的，也仍然如此。预先声明检查点，就把这项选择放进与其他所有选择相同的筛选流程和试验次数中；下游的 deflated Sharpe 会以该试验次数为除数。
 #
-# Training rows determine the representation and validation rows are transformed without
-# refitting. For a model that reads characteristics as well as returns, that discipline covers
-# two channels rather than one: the factors must not be shaped by validation returns, and the
-# instrument weights must not be shaped by validation characteristics either. Both would produce
-# predictions that look ordinary and a backtest that runs.
+# 这构成了与 `10a` 的具体对照：它每折只有一个拟合状态，没有需要保存的检查点；它的解是闭式的，因此不存在一条可以从中挑选某个状态的训练轨迹。
 #
-# ### Why the complete key set is required
+# <a id="what-the-fold-discipline-protects"></a>
 #
-# The same reason it is required in `10a`, and for the same structural cause: this is a
-# cross-sectional model, so a missing product does not leave one prediction absent - it changes
-# the estimated factors and therefore every prediction the fold publishes. An incomplete key set
-# is refused rather than published short.
+# ### 折内训练规范保护什么
 #
-# ### Where the freedom cuts against it
+# 表示由训练行确定，验证行只进行转换，不重新拟合。对于同时读取特征和收益的模型，这项规范要保护两个信息通道，而不是一个：因子不能受到验证集收益的影响，工具变量权重也不能受到验证集特征的影响。违反任一项都会产生看起来很普通的预测，也会让回测正常运行。
 #
-# The SDF has far more capacity than the eigenvectors of a covariance matrix, and this panel is
-# thirty products. Capacity on a panel that size is as likely to fit noise as structure, and
-# nothing in a training loss distinguishes the two. That is what makes `10a` the baseline worth
-# beating rather than a formality - and what makes a narrow SDF win, if one appears, weaker
-# evidence than its margin suggests.
+# <a id="why-the-complete-key-set-is-required"></a>
+#
+# ### 为什么要求键集合完整
+#
+# 这与 `10a` 要求键集合完整的原因相同，结构上的原因也相同：这是一个横截面模型，因此缺少一个品种并非只会缺少一个预测——它会改变估计出的因子，进而改变该折发布的每一个预测。键集合不完整时会遭到拒绝，不会以缺项的状态发布。
+#
+# <a id="where-the-freedom-cuts-against-it"></a>
+#
+# ### 模型自由度过高会带来什么问题
+#
+# SDF 的容量远大于协方差矩阵的特征向量所能表达的容量，而这个面板只有 30 种品种。对于这样大小的面板，这种容量既可能拟合噪声，也可能拟合结构，训练损失无法区分二者。这就是 `10a` 作为值得战胜的基线而非形式性流程的原因；也因此，即便 SDF 以微弱优势取胜，其证据强度仍会弱于优势幅度表面上暗示的程度。
 
 # %%
 if EXECUTION_TIER == "canonical":

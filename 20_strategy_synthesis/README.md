@@ -1,66 +1,80 @@
-# Chapter 20: Strategy Synthesis
+<a id="chapter-20-strategy-synthesis"></a>
 
-The chapter passes nine case studies through the same standardized pipeline (data, features, labels, models, predictions, portfolios, costs, risk overlays) and reads what the resulting cross-section says about translating machine-learning predictions into trading strategies. The unit of comparison is each case study's arc from signal to frozen holdout, not a league-table ranking of Sharpe ratios. The chapter's value is diagnostic: it identifies where the pipeline amplifies or dampens signal, which family of constraints binds in which trading game, and where a second iteration is most likely to pay off.
+# 第 20 章：策略综合
 
-## Learning Objectives
+本章将九个案例研究按照同一套标准化流程处理（数据、特征、标签、模型、预测、投资组合、成本和风险叠加），并据此分析横截面结果所揭示的机器学习预测向交易策略转化的情况。比较单位是每个案例研究从信号到冻结留出集的完整链条，而不是 Sharpe 比率的排行榜。本章用于诊断：它会指出工作流在哪些环节放大或削弱了信号、哪些约束在不同交易场景中起决定作用，以及在哪些方面进一步迭代最可能取得成效。
 
-1. Read a feature triage ledger as a screen for downstream strategy work, and recognize where feature-level survival predicts strategy-level survival and where it does not
-2. Distinguish signal quality, portfolio translation, cost survival, and temporal stability as separate evaluation stages
-3. Compare how model families behave after the full pipeline, and recognize when several configurations cluster within measurement error of each other
-4. Diagnose differences between validation and holdout through prediction-quality drift, portfolio-translation drift, and structural break as distinct mechanisms
-5. Evaluate strategies under realistic constraints, including instrument-appropriate cost models, capacity limits, and multiple-testing adjustments
-6. Identify next-iteration priorities (label redesign, ensembling, feature engineering, allocator research) inside the Ch6 iterative workflow
-7. Apply a practitioner workflow that moves from data and diagnostics through signal generation, strategy construction, and frozen holdout validation
+<a id="learning-objectives"></a>
 
-## Chapter Sections
+## 学习目标
 
-| #     | Title                                                       | Core Idea                                                                                       |
+1. 将特征筛选台账用作后续策略研究的筛查工具，认识到特征层面的存续何时能预测策略层面的存续，以及何时不能
+2. 将信号质量、投资组合转化、成本后的存续和时间稳定性区分为独立的评估阶段
+3. 比较不同模型家族经过完整工作流后的表现，并识别多个配置何时在测量误差范围内聚集
+4. 通过区分预测质量漂移、投资组合转化漂移和结构突变，诊断验证集与留出集结果差异的不同成因
+5. 在现实约束下评估策略，包括适用于相应工具的成本模型、容量上限和多重检验调整
+6. 在第 6 章的迭代工作流中确定下一轮优先事项（重新设计标签、集成、特征工程、配置器研究）
+7. 运用从数据与诊断、信号生成到策略构建和冻结留出集验证的从业者工作流
+
+<a id="chapter-sections"></a>
+
+## 章节
+
+| #     | 标题 | 核心内容 |
 |-------|-------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
-| 20.1  | The Nine Case Studies, End-to-End                           | Per-CS arc from signal to portfolio to holdout; rank-1 cluster reading where appropriate         |
-| 20.2  | Setup and Feature Evaluation Across the Case Studies        | FDR-controlled feature triage; feature survival is a screen, not a strategy-survival predictor   |
-| 20.3  | Signal Quality and Prediction Uncertainty                   | IC plus stability bundle (ICIR, positive-fold share, checkpoint sensitivity); label engineering  |
-| 20.4  | From Signals to Strategies                                  | Fundamental Law mapping; cadence/breadth/win-rate; family rankings shift across the pipeline     |
-| 20.5  | Portfolio Allocation Across the Case Studies                | Allocator cross-section: HRP wins where signal is broad; spread widens when signal is weak       |
-| 20.6  | Trading Realism: Costs, Capacity, and Execution             | Per-CS breakeven against assumed cost; SP500 options HTM cascade; bps-of-notional fails options  |
-| 20.7  | Risk Overlays and Stability Across Regimes                  | Three decay mechanisms (prediction, translation, regime); overlay effectiveness is strategy-specific |
-| 20.8  | Causal Credibility and Confounding Bias                     | DML estimates as a fragility metric; publication-standard threshold; refutation companion         |
-| 20.9  | Limitations and a Practitioner Workflow                     | Constraint inventory; ensemble opportunity; sequenced workflow; per-CS next steps                |
+| 20.1 | 九个案例研究：端到端流程 | 各案例从信号到投资组合再到留出集的完整链条；适用时分析排名第一的模型簇 |
+| 20.2 | 各案例研究中的设定与特征评估 | 使用 FDR 控制进行特征筛选；特征存续仅作筛查工具，不能预测策略存续 |
+| 20.3 | 信号质量与预测不确定性 | IC 与稳定性指标组合（ICIR、正向折比例、检查点敏感性）；标签工程 |
+| 20.4 | 从信号到策略 | 基本定律映射；决策频率/广度/胜率；模型家族排名在工作流各阶段会发生变化 |
+| 20.5 | 跨案例研究的投资组合配置 | 配置器横截面比较：信号广泛时 HRP 占优；信号较弱时配置器之间的差距增大 |
+| 20.6 | 交易现实：成本、容量与执行 | 按各案例假设成本计算盈亏平衡点；SP500 期权 HTM 递进分析；期权成本无法仅用名义金额的 bps 表示 |
+| 20.7 | 风险叠加与不同市场状态下的稳定性 | 三种衰减机制（预测、转化、市场状态）；叠加层的效果取决于具体策略 |
+| 20.8 | 因果可信度与混杂偏差 | 将 DML 估计作为脆弱性指标；采用发表标准阈值；配套证伪分析 |
+| 20.9 | 局限与从业者工作流 | 约束清单；集成机会；分阶段工作流；各案例的后续步骤 |
 
-## Notebooks
+<a id="notebooks"></a>
 
-| Notebook                                                                    | What It Does                                                                                              |
+## Notebook 清单
+
+| Notebook | 用途 |
 |-----------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------|
-| [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)                    | Aggregates per-CS registries into chapter-wide parquets in `output/`                                      |
-| [`02_feature_evaluation`](02_feature_evaluation.ipynb)                      | Builds the cross-CS triage funnel (Table 20.3) and the feature-survival vs strategy-survival figure       |
-| [`03_signal_quality`](03_signal_quality.ipynb)                              | Per-CS family-mean IC table (Table 20.4); IC vs Sharpe scatter (Figure 20.2)                              |
-| [`04_signal_to_strategy`](04_signal_to_strategy.ipynb)                      | Family cascade table (Table 20.5); Fundamental Law diagnostic (Figure 20.3); top-K sweep (Figure 20.4)    |
-| [`05_portfolio_allocation`](05_portfolio_allocation.ipynb)                  | Allocator winners (Table 20.6); best-worst spread (Table 20.7); allocator-signal interplay                |
-| [`06_cost_survival`](06_cost_survival.ipynb)                                | Breakeven scorecard (Table 20.8); cost waterfall (Figure 20.5); HTM cascade reading                       |
-| [`07_regime_risk`](07_regime_risk.ipynb)                                    | Validation-vs-holdout decay (Figure 20.6); risk overlay impact (Figure 20.7)                              |
-| [`08_recommendations`](08_recommendations.ipynb)                            | Pipeline evidence snapshot (Table 20.11); per-CS next-step ledger; ensembling note                        |
+| [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb) | 将各案例 registry 汇总为章节级 parquet 文件，并写入 `output/` |
+| [`02_feature_evaluation`](02_feature_evaluation.ipynb) | 构建跨案例特征筛选漏斗（表 20.3）和特征存续与策略存续关系图 |
+| [`03_signal_quality`](03_signal_quality.ipynb) | 各案例的模型家族平均 IC 表（表 20.4）；IC 与 Sharpe 散点图（图 20.2） |
+| [`04_signal_to_strategy`](04_signal_to_strategy.ipynb) | 模型家族递进表（表 20.5）；基本定律诊断（图 20.3）；top-K 扫描（图 20.4） |
+| [`05_portfolio_allocation`](05_portfolio_allocation.ipynb) | 配置器优胜结果（表 20.6）；最佳与最差配置器之差（表 20.7）；配置器与信号的相互作用 |
+| [`06_cost_survival`](06_cost_survival.ipynb) | 盈亏平衡评分卡（表 20.8）；成本瀑布图（图 20.5）；HTM 递进分析 |
+| [`07_regime_risk`](07_regime_risk.ipynb) | 验证集到留出集的衰减（图 20.6）；风险叠加影响（图 20.7） |
+| [`08_recommendations`](08_recommendations.ipynb) | 工作流证据摘要（表 20.11）；各案例后续步骤台账；集成说明 |
 
-## Running the Notebooks
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root, in dependency order
+# 在仓库根目录按依赖顺序运行
 uv run python 20_strategy_synthesis/01_aggregate_synthesis.py
 uv run python 20_strategy_synthesis/02_feature_evaluation.py
 # ... through 08_recommendations.py
 
-# Headless (no display)
+# 无界面模式（不显示图形）
 MPLBACKEND=Agg PLOTLY_RENDERER=json uv run python 20_strategy_synthesis/03_signal_quality.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "20_strategy_synthesis"
 ```
 
-## Dependencies
+<a id="dependencies"></a>
 
-Upstream: every case study under `case_studies/` must have a populated `run_log/registry.db` with training, prediction, backtest, and (for §20.8) `causal_runs` rows on the primary label. The holdout-split rows that the notebooks below read are written by each case study's own `NN_holdout_predictions` and `NN_holdout_backtest` pair, not by this chapter - Chapter 20 reads results, it does not generate them.
+## 依赖关系
 
-Downstream: none. Ch20 is the synthesis end of the pipeline.
+上游依赖：`case_studies/` 下的每个案例都必须有已填充的 `run_log/registry.db`，其中包含训练、预测、回测记录，以及主标签对应的（§20.8）`causal_runs` 记录。以下 notebook 所读取的留出集切分记录，由各案例自身的 `NN_holdout_predictions` 和 `NN_holdout_backtest` 配对任务写入，而不是由本章写入；第 20 章读取结果，不生成结果。
 
-## References
+下游依赖：无。第 20 章是整条工作流的综合收尾。
+
+<a id="references"></a>
+
+## 参考文献
 
 - **Avramov, Cheng, and Metzker** (2020). [Machine Learning vs. Economic Restrictions](https://doi.org/10.2139/ssrn.3450322).
 - **Bailey and López de Prado** (2014). [The Deflated Sharpe Ratio](https://doi.org/10.2139/ssrn.2460551).

@@ -14,44 +14,31 @@
 # ---
 
 # %% [markdown]
-# # Crypto perpetuals: how much friction the surviving configuration absorbs
+# <a id="crypto-perpetuals-how-much-friction-the-surviving-configuration-absorbs"></a>
 #
-# Every backtest so far charged one cost schedule, the one `config/setup.yaml` declares. This
-# notebook holds the configuration that survived the whole funnel completely fixed - same model,
-# same checkpoint, same entry rule, same allocator, same risk control - and varies only what it
-# costs to trade.
+# # 加密货币永续合约：保留配置能够承受多少交易摩擦
 #
-# **This stage selects nothing.** The three stages before and after it narrow a field: the
-# baseline runs everything, allocation runs the top ten configurations, the risk overlay runs the
-# top one. Cost sensitivity runs the top one too, but it is not choosing between candidates - it
-# is asking a question about the one already chosen, and the answer is a curve rather than a
-# ranking. Nothing downstream reads a ranking from here.
+# 迄今为止，每次回测都采用同一套成本费率，即 `config/setup.yaml` 中声明的费率。本 notebook 完全固定通过整个筛选漏斗的配置——相同模型、相同检查点、相同入场规则、相同配置器、相同风险控制——只改变交易成本。
 #
-# The reason a curve is the right output is that a single cost assumption is a guess. The declared
-# schedule is one point on it, and a result that holds only at that point is a result about the
-# guess rather than about the strategy. What the curve shows is how far the
-# assumption can move before the conclusion does.
+# **本阶段不作任何选择。**此前三个阶段逐步缩小范围：基准阶段遍历所有配置，仓位配置阶段运行排名前十的配置，风险覆盖阶段运行排名第一的配置。成本敏感性分析也只运行排名第一的配置，但它不在候选项之间作选择，而是针对已经选出的配置提出问题；答案是一条曲线，而不是一个排名。下游不会读取此处的排名。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 用曲线呈现结果是合适的，因为单一成本假设只是一个猜测。已声明的费率是曲线上的一个点；若结果只在该点成立，它反映的是猜测是否正确，而不是策略本身。曲线展示的是成本假设在结论发生变化前可以偏移多远。
 #
-# - Read a cost level in basis points as a charge on traded notional, and say why turnover, not
-#   the rate, is what converts it into a change in Sharpe.
-# - Distinguish a per-trade execution charge, which scales with the rate, from a funding cash
-#   flow, which is a property of holding the position and does not.
-# - Read a cost-decay curve for a breakeven rather than reading a single point estimate.
-# - Say why a uniform grid is a sensitivity axis and not a faithful reproduction of the declared
-#   fee structure.
+# **学习目标。**完成本 notebook 后，你将能够：
 #
-# **Book reference**: Chapter 18 (Transaction Costs).
+# - 将以基点表示的成本水平理解为按成交名义金额收取的费用，并说明为什么将其转化为 Sharpe 变化的是换手率，而非费率本身。
+# - 区分随费率变化的逐笔交易执行费用，以及作为持仓属性、不会随费率变化的资金费率现金流。
+# - 从成本衰减曲线中读取盈亏平衡点，而非只看一个点估计。
+# - 说明为什么统一网格是敏感性分析轴，而不是对已声明费率结构的忠实复现。
 #
-# **Prerequisites**: [`15_risk_management`](15_risk_management.ipynb) has frozen a
-# candidate set per label.
+# **书中参考**：第 18 章（交易成本）。
 #
-# **What it writes**: one `stage='cost_sensitivity'` backtest per label and cost level. No
-# candidate set, because nothing here is selected from.
+# **前置条件**：[`15_risk_management`](15_risk_management.ipynb) 已为每个标签冻结候选集。
+#
+# **写入内容**：每个标签和成本水平对应一条 `stage='cost_sensitivity'` 回测记录。不创建候选集，因为本阶段不会从中进行选择。
 
 # %%
-"""Sweep the declared cost grid across the surviving crypto perpetuals configuration."""
+"""在加密货币永续合约的保留配置上遍历已声明的成本网格。"""
 
 import sqlite3
 from contextlib import closing
@@ -82,43 +69,25 @@ study = open_study(
     "crypto_perps_funding", execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None
 )
 labels = list(LABELS) if LABELS else list(ALL_LABELS)
-# Where this run's own results are written and read back from: the released case directory on a
-# canonical run, the isolated preview directory otherwise. `study.root` is the released one in
-# both tiers, so a preview that reads it is reading somebody else's registry.
+# 本次运行自身结果的写入及回读位置：规范运行使用已发布的案例目录，预览运行则使用隔离的预览目录。两个运行档位下 `study.root` 都指向已发布目录，因此预览运行若从中读取，就是在读取他人的登记表。
 STORAGE_ROOT = study.storage_root(study.execution_tier)
-# A canonical run reads the funnel's frozen sets and publishes its own; a preview run reads and
-# writes only what it produced. The tier decides that and a workspace does not: a canonical run
-# given a workspace is the whole computation writing somewhere else, so it reads canonical-tier
-# rows and publishes into the registry it was pointed at. Testing WORKSPACE here made such a run
-# a preview of itself - it could not see the canonical allocation rows its own 14 had just
-# written, and stopped with 'no preview baseline or allocation backtest ... traded in this
-# workspace'.
+# 规范运行会读取筛选漏斗中冻结的模型集合，并发布自身结果；预览运行只读取和写入自己生成的结果。运行档位决定这一点，工作区则不决定：指定工作区的规范运行只是将整套计算写到其他位置，因此仍读取规范档位的行，并发布到所指向的登记表。过去这里还检查 `WORKSPACE`，导致此类运行被当作自身的预览运行——它看不到自己的第 14 阶段刚写入的规范仓位配置结果，并因“此工作区中没有已交易的预览基准或仓位配置回测……”而停止。
 CANONICAL_RUN = EXECUTION_TIER == "canonical"
 case_config = get_backtest_config("crypto_perps_funding")
 
 # %% [markdown]
-# ## 1. The configuration under test
+# <a id="1-the-configuration-under-test"></a>
 #
-# **The one this case study ships, which is the winner out of risk management.** The funnel is
-# sequential and this is its last stage, so the configuration whose cost sensitivity is worth
-# measuring is the one that survived every stage before it - baseline, sizing and overlay.
+# ## 1. 正在检验的配置
 #
-# It used to read the allocation winner, which is the stage before last, and the two are the same
-# configuration only when no overlay improves on the unprotected book. When one does, the cost
-# ladder describes a configuration nobody ships, and nothing downstream contradicts it because
-# cost rows are excluded from the selection pool. Measured on `cme_futures`, where they differ:
-# pre-overlay winner at Sharpe 1.209 against post-risk rank-1 at 1.274.
+# **这是本案例研究最终交付的配置，也就是风险管理阶段的胜出项。**筛选漏斗按顺序推进，而本 notebook 是其最后一个阶段，因此值得进行成本敏感性分析的配置，就是通过此前所有阶段——基准、仓位配置和风险覆盖——的那个配置。
 #
-# **A configuration with no overlay is a legitimate winner.**
-# [`15_risk_management`](15_risk_management.ipynb) freezes the baseline, the allocation results
-# and the overlays into one set per label, so a label whose best member carries no risk block is
-# a label where no control helped - not a label where the stage failed.
+# 过去此处读取的是仓位配置阶段的胜出项，也就是倒数第二个阶段的结果；只有当风险覆盖没有改善无保护组合时，二者才是同一配置。若风险覆盖带来改善，成本阶梯描述的就会是一个不会交付的配置；而成本行被排除在选择池之外，因此下游也不会对此提出异议。以 `cme_futures` 为例，二者确实不同：覆盖前胜出项的 Sharpe 为 1.209，风险管理后的第 1 名为 1.274。
 #
-# Reading it back through the frozen set rather than re-querying the registry matters, because
-# the set is immutable and the query is not. A registry grows: a later run that adds one result
-# would change what a fresh "best result" query returns, and the cost curve would then describe a
-# different configuration from the one the previous stage chose. `CandidateSet.one` resolves a
-# name to exactly one identity or raises.
+# **没有覆盖规则的配置也可以成为有效的胜出项。**
+# [`15_risk_management`](15_risk_management.ipynb) 会将基准、仓位配置结果和风险覆盖结果冻结到每个标签的一个集合中；因此，最佳成员不包含风险规则的标签，表示没有控制规则带来改善，而不是本阶段运行失败。
+#
+# 通过冻结集合回读，而非重新查询登记表，这一点很重要，因为集合不可变，而查询结果并非如此。登记表会不断增长：之后的运行只要新增一项结果，全新的“最佳结果”查询就会改变返回内容，成本曲线也会因此描述一个不同于上一阶段所选出的配置。`CandidateSet.one` 会将名称解析为唯一标识，否则抛出异常。
 
 # %%
 chosen_by_label = {
@@ -126,11 +95,7 @@ chosen_by_label = {
 }
 
 # %% [markdown]
-# One row per label. `stage` says which of the three earlier stages the surviving configuration
-# came from: the baseline, the allocation grid, or the risk overlays. Equal weight remains
-# eligible, and a label where it wins is a label where no allocator beat it; a label whose stage
-# is `risk_overlay` is one where a control survived, and the sweep below prices it with that
-# control in place.
+# 每个标签一行。`stage` 表示保留配置来自此前三个阶段中的哪一个：基准、仓位配置网格或风险覆盖。等权结果仍有资格入选；若它胜出，说明没有任何配置器优于它。若标签的阶段为 `risk_overlay`，则表示有一项控制规则胜出，下方扫描会在保留该规则的情况下计入交易成本。
 
 # %% tags=["results"]
 backtests = study.backtests.table(include_preview=not CANONICAL_RUN)
@@ -152,25 +117,15 @@ if selected.height != len(chosen_by_label):
 selected.sort("label")
 
 # %% [markdown]
-# ## 2. The grid, and what a level on it means
+# <a id="2-the-grid-and-what-a-level-on-it-means"></a>
 #
-# `config/setup.yaml` declares the levels under `backtest.sweep.cost_grid_bps`. A level is the
-# **round-trip charge on traded notional, in basis points**, split half to commission and half to
-# slippage. That split is the convention every case study's cost sweep uses, so a curve here reads
-# against a curve elsewhere.
+# ## 2. 网格及其成本水平的含义
 #
-# **The grid is a sensitivity axis, not the declared fee structure.** The production schedule for
-# these contracts is a 4 bp commission and a 1 bp slippage allowance, which the case study takes
-# from the exchange's taker tier. Its total is 5 bps, and 5 bps is a cell on the grid - but the
-# cell splits that total evenly, so it is the same amount of friction distributed differently, not
-# the registered production point re-run. Slippage moves the fill price and commission is charged
-# on the notional that results, so the two are not interchangeable to the last dollar. Read the
-# curve as a response to a uniform cost level.
+# `config/setup.yaml` 在 `backtest.sweep.cost_grid_bps` 下声明各个成本水平。每个水平表示按成交名义金额收取的**往返成本，以基点计**，其中一半计为佣金，另一半计为滑点。所有案例研究的成本扫描都采用这种拆分约定，因此本处的曲线可以与其他案例研究的曲线对照。
 #
-# The upper end of the grid is deliberately past anything these venues charge. A perpetual future
-# on a major exchange does not cost 50 bps to trade. The point of running it is that the curve
-# between the plausible levels and the implausible ones is where a strategy reveals whether it has
-# any margin at all.
+# **该网格是敏感性分析轴，不是已声明的费率结构。**这些合约的实际费率为 4 bp 佣金和 1 bp 滑点额度；本案例研究从交易所的 taker 档费率中取得这组数值。总成本为 5 bps，而网格中也有 5 bps 这一档，但该档将总成本平均拆分，因此摩擦总量相同、分配方式不同，并非重新运行已登记的实际费率点。滑点会改变成交价，佣金则按由此产生的名义金额收取，因此二者并非精确到每一美元都可互换。应将该曲线理解为对统一成本水平的响应。
+#
+# 网格上限有意设置得高于这些交易场所可能收取的成本。在大型交易所交易永续期货，不会花费 50 bps。运行到这一水平，是为了观察曲线从合理成本区间延伸到不合理区间时，策略是否还有任何利润空间。
 
 # %%
 cost_grid = get_cost_grid_bps("crypto_perps_funding")
@@ -185,31 +140,22 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Running the sweep
+# <a id="3-running-the-sweep"></a>
 #
-# For each label, that result's own strategy is taken from its registered specification and
-# re-run once per cost level. Nothing in the strategy is rebuilt here: the entry rule and the
-# allocator are the fields the previous two stages resolved, read back rather than reconstructed,
-# so a change to how they are configured cannot silently produce a cost curve for something else.
+# ## 3. 运行成本扫描
 #
-# Prices are loaded with the warmup its allocator needs, which is the same window the
-# allocation stage gave it. A moment-based allocator that saw less history here would weight
-# differently, and the difference would be attributed to the cost level.
+# 对每个标签，都会从已登记的规格中读取该结果自身的策略，并针对每个成本水平重新运行一次。此处不会重建策略中的任何部分：入场规则和配置器都是前两个阶段已经解析出的字段，会从规格中回读而非重新构造，因此配置方式发生变化时，不会悄悄生成另一种策略的成本曲线。
 #
-# Every sibling is then audited against the result it came from. The audit removes only the two
-# cost fields and the chapter label; every remaining field must match. Reading the strategy back
-# is what makes the sweep right, and this is what makes a sweep that is wrong unpublishable -
-# a dropped block does not change the row count, and without the audit nothing would notice.
+# 加载价格时会包含配置器所需的预热期，与仓位配置阶段使用的窗口相同。若基于矩估计的配置器在此处看到的历史更少，它计算出的权重就会不同，而这种差异会被错误归因于成本水平。
+#
+# 随后会将每个同源结果与其所基于的结果进行核验。核验时只去掉两个成本字段和章节标签，其余字段都必须完全一致。回读策略规格确保扫描本身正确；下方核验则确保错误的扫描无法发布——遗漏一个策略字段不会改变行数，若没有核验，任何人都不会察觉。
 
 
 # %%
 def _non_cost_projection(spec: dict[str, Any]) -> dict[str, Any]:
-    """Everything about a backtest that sweeping the cost level must not change.
+    """返回成本扫描不应改变的回测规格部分。
 
-    Passing `risk` is what makes the sibling right; comparing the projections is what makes
-    getting it wrong impossible to publish. A dropped strategy block leaves a run that
-    succeeds, registers the expected number of rows and prices a different configuration, so
-    the check has to be on the specification rather than on the count.
+    传入 `risk` 才能确保同源结果配置正确；比较投影结果则确保配置有误时无法发布。遗漏一个策略模块仍会让运行成功、登记预期数量的行，并为不同配置定价，因此必须核对规格，而非只核对数量。
     """
     projected = deepcopy(spec)
     projected.pop("chapter", None)
@@ -220,9 +166,7 @@ def _non_cost_projection(spec: dict[str, Any]) -> dict[str, Any]:
     metadata = config.get("metadata")
     if isinstance(metadata, dict):
         metadata.pop("chapter", None)
-        # An absolute path to the preset file on the machine that ran it. It is not part of a
-        # backtest's identity, and keeping it here would fail the audit for anyone whose
-        # checkout lives somewhere else while nothing about the strategy had changed.
+        # 这是运行机器上 preset 文件的绝对路径，不属于回测标识的一部分。若保留此字段，检出目录位于其他位置的读者即使策略完全未变，也会无法通过核验。
         metadata.pop("preset_path", None)
     return projected
 
@@ -232,10 +176,7 @@ for label in labels:
     chosen = chosen_by_label[label]
     strategy = chosen.spec()["strategy"]
     allocation = strategy.get("allocation")
-    # Carried, not dropped. Risk management runs before this stage, so the selected
-    # configuration can be a risk overlay; re-pricing it without its control would sweep a
-    # different strategy from the one the previous stage chose and report the difference as
-    # a cost effect.
+    # 保留该字段，不得丢弃。风险管理在本阶段之前运行，因此选出的配置可能带有风险覆盖规则；若在重新计价时去掉该控制规则，就会扫描一个不同于上一阶段所选配置的策略，并将差异错误地报告为成本效应。
     risk = strategy.get("risk")
     warmup = strategy_warmup_periods({"allocation": allocation} if allocation else {})
     prices = load_backtest_prices_for(
@@ -276,20 +217,18 @@ for label in labels:
         )
 
 # %% [markdown]
-# ## 4. What came out
+# <a id="4-what-came-out"></a>
 #
-# Read back from the registry. `cost_bps` is recovered from each registered specification rather
-# than carried over from the loop, so the table describes what was run and not what was intended.
+# ## 4. 结果
+#
+# 从登记表回读结果。`cost_bps` 会从每条已登记规格中还原，而非沿用循环中的值，因此表格描述的是实际运行的内容，而不是原本打算运行的内容。
 
 
 # %%
 def funding_metrics(study_root) -> pl.DataFrame:
-    """Settled funding per registered backtest.
+    """返回每条已登记回测的资金费率结算数据。
 
-    The prediction and backtest catalogs project the metrics the pipeline shares across
-    case studies, and funding is not one of them - it exists only where the instrument
-    settles it. Reading it here keeps the column available without widening a shared
-    catalog for one case study's economics.
+    预测和回测目录只投影各案例研究共用的流水线指标，资金费率不在其中——只有需要结算资金费率的金融工具才有该数据。在此处读取它，可以保留该列，而无需为了一个案例研究的经济特性扩展所有案例共用的目录。
     """
     with closing(
         sqlite3.connect(f"file:{study_root / 'run_log' / 'registry.db'}?mode=ro", uri=True)
@@ -308,11 +247,7 @@ def funding_metrics(study_root) -> pl.DataFrame:
 # %%
 commission_rate = pl.col("spec_json").str.json_path_match("$.backtest_config.commission.rate")
 slippage_rate = pl.col("spec_json").str.json_path_match("$.backtest_config.slippage.rate")
-# Named by hash, and not read back as "every cost_sensitivity row for these labels". The
-# registry keeps every generation, so a run whose selected configuration changed - because the
-# candidate set it came from was superseded - leaves the previous configuration's cost cells in
-# place, and the row-count check below then fails on a valid re-run while the curve it did draw
-# would have mixed two configurations.
+# 按哈希列出结果，而不是回读“这些标签下所有 cost_sensitivity 行”。登记表会保留所有代次，因此若本次运行所选配置发生变化——因为其来源候选集已被替代——旧配置的成本结果仍会留在表中。这样下方的行数检查会在有效重跑时失败；若不作此限制，绘制出的曲线就会混合两个配置。
 curve = (
     study.backtests.table(include_preview=not CANONICAL_RUN)
     .filter(pl.col("backtest_hash").is_in(cost_runs))
@@ -333,9 +268,7 @@ if curve.height != expected:
     raise RuntimeError(f"expected {expected} cost cells, the registry holds {curve.height}")
 
 # %% [markdown]
-# One row per label and cost level. `total_commission` and `total_slippage` are the dollars the
-# engine charged; `funding_pnl` is the funding settled over the same period, which is what the
-# cost level does not touch.
+# 每个标签和成本水平一行。`total_commission` 和 `total_slippage` 是引擎实际收取的金额；`funding_pnl` 是同一期间结算的资金费率收益，成本水平不会影响它。
 
 # %% tags=["results"]
 curve.select(
@@ -351,18 +284,16 @@ curve.select(
 )
 
 # %% [markdown]
-# ### The decay, and where it crosses zero
+# <a id="the-decay-and-where-it-crosses-zero"></a>
 #
-# The breakeven is the cost level at which the curve crosses zero Sharpe, found by interpolating
-# between the two levels it crosses between rather than reported as the nearest grid point. A
-# label whose curve never crosses has no breakeven to report, and that is stated rather than
-# filled in: a strategy already below zero at no cost at all does not become viable at a lower
-# cost, and one still above zero at 50 bps has more margin than the grid can measure.
+# ### 成本衰减及其与零线的交点
+#
+# 盈亏平衡点是曲线与 Sharpe 零线相交时的成本水平；通过交点两侧的成本水平进行插值求得，而不是取最近的网格点。若某标签的曲线从未穿过零线，就没有盈亏平衡点可报告；这里会明确说明，而不会填入一个值：零成本时已低于零的策略，不会因为成本更低而变得可行；而在 50 bps 时仍高于零的策略，其利润空间超过了网格的测量范围。
 
 
 # %%
 def breakeven_bps(panel: pl.DataFrame) -> float | None:
-    """Cost level where validation Sharpe crosses zero, linearly between bracketing levels."""
+    """在线性插值的相邻成本水平之间，返回验证集 Sharpe 穿过零线时的成本水平。"""
     rows = panel.sort("cost_bps").select("cost_bps", "sharpe").rows()
     for (low_cost, low_sharpe), (high_cost, high_sharpe) in zip(rows, rows[1:], strict=False):
         if (low_sharpe > 0) != (high_sharpe > 0):
@@ -389,9 +320,7 @@ for label in labels:
         print(f"{label}: Sharpe {at_zero:.2f} at no cost, below zero across the whole grid")
 
 # %% [markdown]
-# One line per label. The vertical marker is the declared production total; the horizontal line
-# is zero Sharpe. Where a line is already under the horizontal one at the left edge, the cost
-# level is not what is wrong with that configuration.
+# 每个标签一条线。竖直标记表示已声明的实际成本总额，水平线表示 Sharpe 为零。若某条线在最左端已经低于水平线，那么该配置的问题并非成本水平。
 
 # %%
 fig = go.Figure()
@@ -438,17 +367,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### What the cost level moves and what it does not
+# <a id="what-the-cost-level-moves-and-what-it-does-not"></a>
 #
-# Two things are charged against this book, and only one of them is on the horizontal axis above.
-# Commission and slippage are paid per trade, so they scale with the rate and with how much of the
-# book turns over. Funding settles on the position that is held at each 8-hourly timestamp, so it
-# is a cost of carrying the position rather than of establishing it, and the cost level does not
-# reach it at all.
+# ### 成本水平影响什么、不影响什么
 #
-# That is why the funding column below is flat across the grid while the execution columns are
-# not, and it is the reason a cost sweep on perpetual futures answers a narrower question than it
-# does on an equity book: the friction a perpetuals strategy pays is only partly execution.
+# 该组合承担两类费用，上方横轴只表示其中一种。佣金和滑点按笔交易收取，因此会随费率以及组合换手规模变化。资金费率则在每个 8 小时时点对当时持有的仓位结算，因此它是持有仓位而非建立仓位的成本，成本水平完全不会影响它。
+#
+# 因此，下方资金费率列在整个网格中保持不变，而执行成本列会变化。这也是为什么永续期货上的成本扫描回答的问题比股票组合中的成本扫描更窄：永续期货策略承担的摩擦只有一部分来自交易执行。
 
 # %% tags=["results"]
 curve.group_by("label").agg(
@@ -464,32 +389,16 @@ curve.group_by("label").agg(
 ).sort("label")
 
 # %% [markdown]
-# ## 5. What to notice
+# <a id="5-what-to-notice"></a>
 #
-# **Turnover is the multiplier.** A cost level is a rate, and a rate charges nothing until
-# something trades. Two configurations at the same cost level lose different amounts of Sharpe,
-# and the difference is how much of the book each one replaces at every rebalance. This is the
-# link back to the previous stage: an allocator that spreads capital more evenly turns the book
-# over more, so a sizing choice made on a Sharpe measured at one cost level is partly a bet on
-# that cost level.
+# ## 5. 观察要点
 #
-# **A breakeven is a property of the curve, not of a point.** The declared schedule is one
-# assumption among the ones a reader might hold. Reporting the Sharpe at that assumption and
-# stopping tells nobody whether the result would survive an execution desk that does slightly
-# worse. The distance between the declared level and the crossing is the margin, and a strategy
-# with no margin is one whose published result depends on the cost model being exactly right.
+# **换手率是放大因子。**成本水平是一个费率；只有发生交易时，费率才会产生费用。相同成本水平下，两个配置的 Sharpe 降幅不同，差别在于每次再平衡时它们各自替换了多少仓位。这与上一阶段有关：资金分配越均匀的配置器，组合换手越多；因此，基于某个成本水平下的 Sharpe 作出的仓位配置选择，部分也是在押注该成本水平。
 #
-# **Funding does not appear on this axis.** Every level here re-runs the same funding settlement,
-# because funding is charged on the position at each 8-hourly timestamp and has nothing to do with
-# the trading rate. A perpetuals strategy therefore has two independent friction terms, and this
-# notebook varies one. A strategy could be robust to execution cost and still be defeated by the
-# funding it pays to hold the book.
+# **盈亏平衡点是曲线的属性，而不是某个点的属性。**已声明费率只是读者可能采用的诸多假设之一。只报告该假设下的 Sharpe 就停止，无法说明交易执行略差时结果是否依然成立。已声明成本水平与盈亏平衡点之间的距离就是利润空间；没有利润空间的策略，其已发布结果取决于成本模型必须完全准确。
 #
-# **Known limitations.** The grid is uniform across contracts, and real spreads on these venues
-# are not - the majors clear far tighter than the alts, so a uniform level over-charges the liquid
-# part of the book and under-charges the rest. The sweep also varies cost with the rebalance
-# cadence fixed, and cadence is the other side of the same trade: trading less often pays less
-# friction and reacts to the model more slowly. Neither is varied here, and neither is free.
+# **资金费率不在这条坐标轴上。**此处每个成本水平都会重新运行相同的资金费率结算，因为资金费率按每个 8 小时时点的持仓收取，与交易费率无关。因此，永续期货策略有两种相互独立的摩擦项，而本 notebook 只改变其中一种。某策略即使能承受执行成本，也仍可能被持仓所支付的资金费率击败。
 #
-# **Next**: [`19_strategy_analysis`](19_strategy_analysis.ipynb) makes the one selection the case
-# study exists to make, and says how much confidence the funnel that produced it supports.
+# **已知局限。**网格对所有合约使用统一成本水平，但这些交易场所的实际价差并不统一——主流币种的价差远小于山寨币，因此统一成本会对组合中流动性高的部分过度收费，对其余部分收费不足。扫描改变成本时固定了再平衡频率，而频率也是同一权衡的另一面：交易频率越低，摩擦越少，但对模型信号的反应越慢。此处两者都没有变化，也都不是没有代价的。
+#
+# **下一步**：[`19_strategy_analysis`](19_strategy_analysis.ipynb) 会作出本案例研究要作出的唯一一次选择，并说明产生该结果的筛选漏斗能提供多大置信度。

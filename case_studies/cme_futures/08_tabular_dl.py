@@ -14,79 +14,60 @@
 # ---
 
 # %% [markdown]
-# # CME Futures: Tabular Deep Learning
+# <a id="cme-futures-tabular-deep-learning"></a>
 #
-# TabM applies a parameter-efficient neural ensemble to the same point-in-time feature rows used by
-# the linear and gradient-boosting families. The declared configurations vary model capacity while
-# retaining the walk-forward fold and label contracts from `05_evaluation`.
+# # CME 期货：表格数据深度学习
 #
-# The shared runner publishes every declared epoch checkpoint with its fitted weights and exact
-# validation coverage. The equal-weight validation backtest in `13_backtest` evaluates all
-# checkpoints and selects by Sharpe.
+# TabM 对与线性模型、梯度提升模型相同的时点特征行应用参数高效的神经网络集成。已声明配置改变模型容量，同时沿用 `05_evaluation` 规定的前向验证折和标签约定。
 #
-# Prerequisites: `03_financial_features`, `04_model_based_features`, and `05_evaluation`.
+# 共享运行器会发布每个已声明训练轮次检查点的拟合权重及其准确验证覆盖范围。`13_backtest` 中的等权验证回测会评估所有检查点，并按夏普比率选择。
+#
+# 前置要求：`03_financial_features`、`04_model_based_features` 和 `05_evaluation`。
 
 # %% [markdown]
-# ## Why a neural network on a feature table at all
+# <a id="why-a-neural-network-on-a-feature-table-at-all"></a>
 #
-# Deep learning earned its reputation on images, audio and text, where the input has structure a
-# network can exploit: neighbouring pixels are related, words have order, and the architecture is
-# built to reflect that. A table of engineered features has none of it. Columns can be permuted
-# with no loss of meaning, and there is no locality for a convolution to use or a sequence for a
-# recurrence to traverse.
+# ## 为什么要在特征表格上使用神经网络？
 #
-# On that kind of input, gradient-boosted trees remain the standard to beat, and they beat neural
-# networks often enough that "tabular deep learning" is a live research area rather than a
-# settled one. Trees handle mixed scales without preprocessing, ignore irrelevant columns almost
-# for free, and split on thresholds - which is exactly the shape of many real relationships in a
-# feature table, where an effect appears above some level of a variable and not below it.
+# 深度学习凭借图像、音频和文本建立了声誉，因为这些输入具有网络可以利用的结构：相邻像素彼此关联，词语有顺序，模型结构也围绕这些特性设计。
+# 人工构造的特征表格没有这些属性。列顺序可以任意调整而不改变含义；既没有卷积可以利用的局部结构，也没有供循环网络遍历的序列。
 #
-# So this stage runs with a specific question rather than an assumption: on this panel, with
-# these features, does a network find anything the trees in `07_gbm` do not? It reads the same
-# point-in-time feature rows under the same fold and label contracts, so the comparison isolates
-# the model family.
+# 对这类输入，梯度提升树仍是需要超越的基准；它们经常胜过神经网络，因此“表格数据深度学习”仍是活跃研究领域，而非已有定论。树可以不经预处理处理混合尺度，
+# 几乎不费代价地忽略无关列，还能依据阈值切分——这恰好对应许多真实特征关系的形态：变量超过某个水平才会产生影响，低于该水平则不会。
 #
-# ### What TabM is doing differently
+# 因此本阶段要检验的是一个具体问题，而非预设结论：在当前面板和这些特征上，神经网络能否发现 `07_gbm` 中树模型未发现的内容？
+# 本阶段读取相同的时点特征行，并沿用相同的验证折和标签约定，因此比较可以隔离出模型家族的影响。
 #
-# The obvious way to improve a neural network's reliability is to train several and average
-# them, which reduces the variance that comes from initialization and from the optimizer's path.
-# The obvious cost is that k models take k times the compute and k times the memory.
+# <a id="what-tabm-is-doing-differently"></a>
 #
-# TabM is a parameter-efficient ensemble: it trains what behaves like several models while
-# sharing most of the weights between them, so the averaging is available at close to the cost of
-# one. That matters here more than it would on a large dataset, because the thing most likely to
-# go wrong on a panel this size is not bias but variance - a single network on a small, noisy
-# feature table can land in a very different place depending on where it started, and the spread
-# between those places can exceed whatever edge is being measured.
+# ### TabM 的不同之处
 #
-# `varies model capacity` in the declared configurations is the other half of the same concern.
-# Capacity is the dial that trades fitting the training rows against generalizing off them, and
-# on a noisy panel the best setting is usually much smaller than intuition suggests. Declaring
-# several and letting the backtest choose is what keeps that from being a guess.
+# 提高神经网络可靠性的直接办法是训练多个网络再取平均，以降低初始化和优化器搜索路径带来的方差。显而易见的代价是，训练 k 个模型需要 k 倍的计算量和内存。
 #
-# One consequence worth stating for the comparison with `07_gbm`: a network needs its features
-# standardized and trees do not. So the two families do not read quite the same inputs even
-# though they read the same columns, and a difference in their results is partly a difference in
-# preprocessing rather than purely in model family. That is unavoidable - an unstandardized
-# network on mixed-scale features does not train - but it is worth knowing before the gap
-# between the two is attributed entirely to what the models can represent.
+# TabM 是一种参数高效的集成方法：它训练的行为类似多个模型，但大部分权重由这些模型共享，因此取平均的成本接近单个模型。
+# 这在当前小面板上比在大数据集上更重要，因为最可能出问题的不是偏差而是方差——小型、含噪特征表上的单个网络可能因初始化不同而落在完全不同的位置，
+# 这些结果之间的差异甚至可能超过正在测量的优势。
 #
-# ### Why every checkpoint is published
+# 已声明配置中的 `varies model capacity` 是对同一问题的另一半回应。容量决定在拟合训练行与向样本外泛化之间如何取舍；在含噪面板上，最佳容量通常远小于直觉所想。
+# 声明多个容量并交由回测选择，可以避免凭猜测作决定。
 #
-# A neural fit is a trajectory rather than a model: it passes through a sequence of states, and
-# which one is kept is a choice with the same standing as the architecture. The runner publishes
-# every declared epoch checkpoint with its own fitted weights and validation coverage, and
-# `13_backtest` selects among them on Sharpe like any other configuration.
+# 与 `07_gbm` 比较时有一点值得说明：神经网络需要标准化特征，树模型则不需要。因此，尽管两种模型读取相同的列，它们实际接收的输入并不完全相同；
+# 结果差异部分来自预处理，而不完全是模型家族本身造成的。这一点不可避免——混合尺度的特征若不标准化，神经网络无法训练——但在将差异完全归因于模型表达能力之前，
+# 应先了解这一点。
 #
-# Publishing them rather than picking one is the honest arrangement. Choosing the best epoch by
-# looking at validation performance and then reporting that model's validation performance is
-# selection inside the number being reported, and it does not stop being that because the choice
-# was made by hand rather than by a search. Declaring the checkpoints puts the choice into the
-# same funnel and the same trial count as everything else - which the deflated Sharpe downstream
-# then has to divide by, and which is why the count is not free.
+# <a id="why-every-checkpoint-is-published"></a>
+#
+# ### 为什么发布每个检查点
+#
+# 神经网络拟合过程是一条轨迹，而非单个模型：它会经过一系列状态，最终保留哪一个状态与选择模型结构同样重要。运行器会发布每个已声明训练轮次检查点对应的拟合权重及验证覆盖率，
+# `13_backtest` 会像选择其他配置一样，按夏普比率从中作出选择。
+#
+# 发布所有检查点，而非挑出一个，才是诚实的做法。根据验证集表现挑选最佳训练轮次，再报告该模型的验证表现，相当于在要报告的数值内部进行了选择；
+# 即使是人工挑选，而非搜索程序挑选，也不改变这一点。预先声明检查点，就会将这种选择纳入同一筛选流程和同一试验次数统计；下游计算 Deflated Sharpe 时必须据此校正，
+# 因此这些试验次数并非免费。
 
 # %%
-"""Fit the declared CME futures TabM population."""
+"""拟合已声明的 CME 期货 TabM 模型集合。"""
 
 import polars as pl
 
@@ -106,50 +87,34 @@ from case_studies.research import SUPERSEDES_LIVE, supersedes_for_run
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_REDUCTIONS: dict = {}
-# That this run intends to extend the lineage published under this population's name.
-# `SUPERSEDES_LIVE` says so without quoting a hash: a re-run whose membership has changed is
-# refused without the generation it supersedes, and a quoted hash has to equal a value the
-# registry moves on every publish. `supersedes_for_run` resolves it against the registry and
-# withholds it where offering it would be refused - a reader's clean clone, a caller's own
-# `POPULATION_NAME`, a preview.
+# 表示本次运行要延续以该模型集合名称发布的版本谱系。
+# `SUPERSEDES_LIVE` 可以表达这一意图而不必填写哈希：若重新运行后的成员发生变化，必须说明要取代的版本；直接填写哈希时，则必须与登记表每次发布后更新的值一致。
+# `supersedes_for_run` 会对照登记表解析该声明，并在提供它会遭到拒绝的情况下将其留空——例如读者的干净检出目录、调用方自选的 `POPULATION_NAME` 或预览运行。
 SUPERSEDES_POPULATION: str | None = SUPERSEDES_LIVE
-# The device to fit on. Empty means the device this population was published on.
+# 拟合所用设备。留空表示使用该模型集合发布时所用的设备。
 DEVICE: str = ""
-# The population this run publishes into. Empty publishes the canonical one, which a run
-# on another device may not do.
+# 本次运行要发布到的模型集合。留空表示发布到标准集合；采用其他设备运行时不得这样做。
 POPULATION_NAME: str = ""
 
 # %% [markdown]
-# ## Declared requests
+# <a id="declared-requests"></a>
 #
-# Both configured return horizons enter the same visible request table. Preview epoch or fold limits
-# must be passed through `PREVIEW_REDUCTIONS`, which changes identity and excludes the output from
-# the canonical catalog.
+# ## 已声明的运行请求
 #
-# Routing reductions through identity rather than through a flag is what keeps a reduced run
-# from being mistaken for a real one later. A preview that trained for two epochs instead of the
-# declared schedule produces a genuine prediction set with genuine metrics, and nothing about
-# the numbers announces that they came from a fraction of the work. Because the reduction enters
-# the hash, the reduced rows cannot resolve to the same identity as canonical ones, cannot be
-# served back in place of them, and are excluded from the catalog the backtest reads.
+# 两个已配置的收益期限都会显示在同一请求表中。预览运行若限制训练轮数或验证折，必须通过 `PREVIEW_REDUCTIONS` 设置；这会改变运行身份，并将输出排除在标准目录之外。
 #
-# The alternative - a boolean that says "this was a preview" - fails the moment anyone queries
-# the registry without checking it, which is the failure mode that makes a leaderboard quietly
-# wrong rather than visibly broken.
+# 将运行缩减记录在身份中，而非仅用标志位，是避免之后把缩减运行误认为正式运行的关键。预览若只训练两个轮次，而非按照已声明计划训练，仍会生成真实预测集和真实指标；
+# 数值本身不会表明它们只来自部分工作。由于缩减参数参与哈希计算，缩减运行的行不会与标准行解析成相同身份，不能替代标准结果，也不会进入回测读取的目录。
 #
-# **TabM runs on the GPU, and the request says so rather than inheriting it.** With no override the
-# shared adapter falls back to a literal `"cuda"` written in `case_studies/utils/tabular_dl.py`, and
-# `resolve_torch_device` raises `CUDA was requested but is unavailable` rather than quietly moving
-# the fit to the CPU. Naming it in the request puts that requirement where a reader meets it. The
-# resolved specification hash is the same with the override as without, so this states what the
-# published run already did.
+# 另一种方案是设置布尔值来标记“这是预览运行”；只要有人查询登记表时没有检查该标记，它就会失效，导致排行榜悄然出错，而非明显报错。
 #
-# A network trained on a GPU and the same network trained on a CPU accumulate their sums in
-# different orders and reach different weights, so the device is part of what the fitted model is
-# and enters the computation's identity rather than sitting beside it. `PUBLISHED_DEVICE` is the
-# device this population was fitted on, and the canonical population accepts no other: a reader
-# without an NVIDIA card sets `DEVICE="cpu"` and passes a `POPULATION_NAME` to fit the same grid
-# into a population of its own, whose rows are excluded from the catalog the backtest reads.
+# **TabM 在 GPU 上运行，请求会明确声明这一点，而非继承默认值。** 若不设置覆盖值，共享适配器会回退到字面值 `"cuda"`；该值写在 `case_studies/utils/tabular_dl.py` 中，
+# 若设备不可用，`resolve_torch_device` 会抛出 `CUDA was requested but is unavailable`，而不会悄悄改用 CPU。把设备写在请求中，读者就能直接看到这一要求。
+# 有无该覆盖值时，已解析规格的哈希相同，因此这里只是明确写出已发布运行原本采用的配置。
+#
+# 同一网络在 GPU 和 CPU 上训练时，求和顺序不同，最终权重也会不同；因此设备属于拟合模型本身，必须纳入计算身份，而不能只作为附属信息。
+# `PUBLISHED_DEVICE` 是本模型集合拟合时所用设备，标准模型集合不接受其他设备。没有 NVIDIA 显卡的读者可设置 `DEVICE="cpu"`，并传入自定义 `POPULATION_NAME`，
+# 将同一网格拟合到自己的模型集合中；该集合的行不会进入回测读取的目录。
 
 # %%
 PUBLISHED_DEVICE = "cuda"
@@ -179,30 +144,21 @@ universe
 resolved_model_plan(resolved)
 
 # %% [markdown]
-# ## Execute and validate
+# <a id="execute-and-validate"></a>
 #
-# Fold-scoped preprocessing, seeded training, fitted-state persistence, checkpoint membership, and
-# prediction eligibility are enforced by the shared TabM adapter.
+# ## 执行并验证
 #
-# **Fold-scoped preprocessing is the item on that list most easily got wrong.** A network needs
-# its inputs standardized, and standardizing means subtracting a mean and dividing by a scale -
-# both of which are estimated quantities. Estimating them over the whole panel and then applying
-# them inside each fold leaks: the training rows are centred using a mean that already reflects
-# the validation period, and the resulting predictions are built from a summary of data the model
-# was not supposed to have. It is a small leak and an invisible one - no assertion over the
-# prediction frame can see it, because the leaked quantity is two numbers that never appear in
-# the output. The adapter refits the scaler inside each training fold for that reason.
+# 共享 TabM 适配器会强制执行折内预处理、固定随机种子训练、拟合状态持久化、检查点成员关系以及预测资格要求。
 #
-# **Seeded training is what makes a result a result rather than a draw.** Two runs of the same
-# configuration with different seeds land in different places, and on a panel this size the gap
-# between them can be comparable to the differences the backtest is trying to measure. Fixing the
-# seed does not make the model better; it makes the number attributable to the configuration
-# rather than to the draw, which is the precondition for comparing configurations at all.
+# **折内预处理是列表中最容易出错的一项。** 网络需要标准化输入，也就是减去均值、除以尺度；二者都是估计值。若在整个面板上估计，再应用到每一折，就会发生泄漏：
+# 训练行会用一个已反映验证期的均值居中，最终预测也就建立在模型本不该拥有的数据摘要上。这种泄漏很小且不可见——预测数据框上的断言无法发现，因为泄漏量只是两个不会出现在输出中的数值。
+# 因此适配器会在每个训练折内重新拟合缩放器。
 #
-# That is also why the seed lives in the resolved specification rather than in a notebook
-# constant. A seed that only reached the training call would be a dial that turned without
-# moving the identity - change it, and the registry serves back the result fitted under the old
-# one while the notebook claims the new.
+# **固定随机种子的训练让结果可重复，而非仅是一次随机抽样。** 相同配置使用不同种子会得到不同结果；在这么大的面板中，这种差异可能与回测试图衡量的配置差异相当。
+# 固定种子不会让模型更好；它使结果可归因于配置而非随机抽样，这是比较配置的前提。
+#
+# 这也是为何种子属于已解析规格，而非笔记本常量。若种子只传给训练调用，它就会变成一个改变了、却不改变身份的旋钮：修改种子后，登记表仍会返回旧种子拟合的结果，
+# 笔记本却声称使用了新种子。
 
 # %%
 if EXECUTION_TIER == "canonical":

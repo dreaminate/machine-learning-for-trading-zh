@@ -1,70 +1,69 @@
-# Case Study: S&P 500 Equity + Option Analytics
+<a id="case-study-sp-500-equity--option-analytics"></a>
 
-This case study trades S&P 500 equities using information from listed options. It combines daily
-equity bars with implied-volatility level, skew, term structure, and variance-risk-premium features
-for 633 stocks from 2017 through 2021. Decisions use Friday-close information, option features are
-lagged one day, and trades execute at the following Monday open. The distinctive question is not
-whether options contain information, but whether that information survives point-in-time feature
-engineering, weekly portfolio construction, costs, risk controls, and a regime change.
+# 案例研究：标普 500 股票与期权分析
 
-## At a Glance
+本案例研究利用上市期权信息交易标普 500 股票。它将 2017 至 2021 年 633 只股票的日线数据，与隐含波动率水平、偏度、期限结构和方差风险溢价特征结合。决策依据周五收盘信息；期权特征滞后一天；交易于随后周一开盘执行。核心问题并非期权是否包含信息，而是这些信息能否经受点时特征工程、每周组合构建、成本、风险控制和市场状态变化。
 
-| Property | Value |
+<a id="at-a-glance"></a>
+
+## 概览
+
+| 属性 | 内容 |
 |---|---|
-| Asset class | S&P 500 equities with option-derived predictors |
-| Frequency | Daily inputs; weekly Friday-close decisions |
-| History | 2017-2021 |
-| Universe | 633 stocks with listed-options coverage |
-| Inputs | AlgoSeek S&P 500 daily bars and the materialized daily options surface |
-| Primary label | `fwd_ret_5d` |
-| Evaluation | Two walk-forward folds; 10-session embargo; 2021 holdout |
-| Execution | Friday close to Monday open; one-day lag on option features |
-| Cost model | 13 bps round trip at the configured midpoint; 0-50 bps stress grid |
-| Holdout | 2021, observed on an earlier lineage; see the note below |
+| 资产类别 | 标普 500 股票，预测变量由期权衍生 |
+| 频率 | 日频输入；每周在周五收盘时决策 |
+| 历史区间 | 2017-2021 |
+| 股票池 | 633 只有上市期权覆盖的股票 |
+| 输入数据 | AlgoSeek 标普 500 日线数据和已物化的每日期权曲面 |
+| 主要标签 | `fwd_ret_5d` |
+| 评估 | 两个 walk-forward 折；10 个交易时段的隔离期；2021 年留出集 |
+| 执行 | 周五收盘至周一开盘；期权特征滞后一天 |
+| 成本模型 | 按配置中点计算往返 13 bps；压力测试网格为 0–50 bps |
+| 留出集 | 2021 年，曾在早期谱系上观察；见下方说明 |
 
-The 2021 holdout was observed before the current sweep was built, on an IPCA lineage that the
-rebuild superseded. The notebooks therefore report validation evidence and leave out-of-sample
-efficacy unresolved rather than re-spending a window that has already been looked at.
+在当前扫描构建之前，2021 年留出集已经在一条 IPCA 谱系中被观察过；该谱系后来在重建时被取代。因此，notebook 只报告验证集证据，并将样本外有效性留待确认，而不再次使用已查看过的窗口。
 
-## Pipeline
+<a id="pipeline"></a>
 
-| Stage | Notebook | Chapter | What it teaches | Writes |
+## 流程
+
+| 阶段 | Notebook | 章节 | 内容说明 | 写入内容 |
 |---|---|---:|---|--------|
-| Feasibility | [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) | 6 | Tests options coverage, weekly cadence, and whether equity trading costs leave room for research. | Nothing - the evidence stays in the notebook |
-| Labels | [`02_labels`](02_labels.ipynb) | 7 | Builds five- and ten-day return, risk-adjusted, and direction labels with walk-forward boundaries. | `labels/fwd_ret_5d.parquet`, `labels/fwd_ret_10d.parquet`, `labels/fwd_ret_risk_adj_5d.parquet`, `labels/fwd_dir_5d.parquet`, `labels/fwd_dir_10d.parquet` |
-| Financial features | [`03_financial_features`](03_financial_features.ipynb) | 8 | Joins lagged IV surfaces to realized volatility, momentum, and liquidity features. | `features/financial.parquet` |
-| Temporal features | [`04_model_based_features`](04_model_based_features.ipynb) | 9 | Produces forward-only GJR-GARCH volatility features and documents the pinned single-start feature vintage. | `features/model_based.parquet` |
-| Evaluation | [`05_evaluation`](05_evaluation.ipynb) | 7-9 | Audits coverage, staleness, daily IC, and HAC uncertainty before model selection. | `evaluation/triage_ledger.parquet`, `evaluation/ic_timeseries.parquet` |
-| Linear models | [`06_linear`](06_linear.ipynb) | 11 | Establishes regularized linear and classification baselines across the label panel. | Training runs and prediction sets in `run_log/registry.db`; coefficients under `run_log/training/{hash}/`, scores under `run_log/predictions/{hash}/` |
-| Gradient boosting | [`07_gbm`](07_gbm.ipynb) | 12 | Trains LightGBM configurations and records fold-complete validation predictions. | Training runs and prediction sets; boosters, `learning_curves.parquet`, and `fold_metrics.parquet` under `run_log/training/{hash}/` |
-| Tabular deep learning | [`08_tabular_dl`](08_tabular_dl.ipynb) | 12 | Evaluates TabM ensembles on the combined equity and options feature panel. | Training runs and prediction sets; checkpoints under `run_log/training/tabular_dl/` |
-| LSTM | [`09_dl_lstm`](09_dl_lstm.ipynb) | 13 | Tests whether recurrent sequence structure improves on point-in-time features. | Training runs and prediction sets; checkpoints under `run_log/training/deep_learning/` |
-| PatchTST | [`10_dl_patchtst`](10_dl_patchtst.ipynb) | 13 | Tests multi-scale patch attention and checkpoint stability. | Training runs and prediction sets; checkpoints under `run_log/training/deep_learning/` |
-| Latent-factor index | [`11_latent_factors`](11_latent_factors.ipynb) | 14 | Compares the latent-factor family and routes readers to each implementation. | Nothing - it reads the registry |
-| PCA | [`11a_pca`](11a_pca.ipynb) | 14 | Fits PCA within each training fold on the persistent panel. | Training runs and prediction sets |
-| IPCA | [`11b_ipca`](11b_ipca.ipynb) | 14 | Estimates characteristic-conditioned factors on the ragged panel. | Training runs and prediction sets |
-| Conditional autoencoder | [`11c_conditional_autoencoder`](11c_conditional_autoencoder.ipynb) | 14 | Learns nonlinear conditional factor exposures without crossing fold boundaries. | Training runs and prediction sets |
-| Stochastic discount factor | [`11d_stochastic_discount_factor`](11d_stochastic_discount_factor.ipynb) | 14 | Estimates a neural SDF and compares checkpoint stability. | Training runs and prediction sets |
-| Supervised autoencoder | [`11e_supervised_autoencoder`](11e_supervised_autoencoder.ipynb) | 14 | Learns return-supervised latent factors and reports uncertainty by checkpoint. | Training runs and prediction sets |
-| Causal DML | [`12_causal_dml`](12_causal_dml.ipynb) | 15 | Estimates the `ivrv_spread` effect with walk-forward DML and panel-robust inference. | A row in the registry's `causal_runs` |
-| Model analysis | [`13_model_analysis`](13_model_analysis.ipynb) | 11-15 | Compares full-coverage families using daily IC with HAC intervals and feature provenance. | Nothing - it reads the registry |
-| Equal-weight baseline | [`14_backtest`](14_backtest.ipynb) | 16 | Runs equal-weight top-k baselines and applies coverage-aware selection. | One backtest run per prediction set and entry scheme; `daily_returns.parquet`, `weights.parquet`, `trades.parquet`, `fills.parquet`, `equity.parquet`, `portfolio_state.parquet`, and `spec.json` under `run_log/backtest/{hash}/` |
-| Allocation | [`15_portfolio_management`](15_portfolio_management.ipynb) | 17 | Tests five alternative allocators on the ten advancing model configurations. | One backtest run per allocation method, same artifact layout |
-| Risk | [`16_risk_management`](16_risk_management.ipynb) | 19 | Compares 14 predeclared fixed controls with paired return uncertainty. | One backtest run per overlay variant, same artifact layout |
-| Costs | [`17_costs`](17_costs.ipynb) | 18 | Replays the single best risk-stage configuration across the exact 17-point cost surface. | One backtest run per cost level, same artifact layout |
-| Holdout predictions | [`18_holdout_predictions`](18_holdout_predictions.ipynb) | 20 | Refits the selected configuration on all history before 2021 and predicts the holdout. | One training run and one prediction set |
-| Holdout backtest | [`19_holdout_backtest`](19_holdout_backtest.ipynb) | 20 | Runs the selected strategy unchanged on the holdout predictions. | One backtest run at `stage='holdout'`, same artifact layout |
-| Strategy assessment | [`20_strategy_analysis`](20_strategy_analysis.ipynb) | 20 | Assembles what the case study established, and states which claims the holdout supports. | Nothing - it reads the registry |
+| 可行性分析 | [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) | 6 | 检验期权覆盖度、每周交易节奏，以及股票交易成本是否留有开展研究的空间。 | 无；证据保留在 notebook 中 |
+| 标签 | [`02_labels`](02_labels.ipynb) | 7 | 按 walk-forward 边界构建 5 日和 10 日收益、风险调整收益及方向标签。 | `labels/fwd_ret_5d.parquet`, `labels/fwd_ret_10d.parquet`, `labels/fwd_ret_risk_adj_5d.parquet`, `labels/fwd_dir_5d.parquet`, `labels/fwd_dir_10d.parquet` |
+| 金融特征 | [`03_financial_features`](03_financial_features.ipynb) | 8 | 将滞后的 IV 曲面与已实现波动率、动量和流动性特征合并。 | `features/financial.parquet` |
+| 时序特征 | [`04_model_based_features`](04_model_based_features.ipynb) | 9 | 生成仅前向计算的 GJR-GARCH 波动率特征，并记录固定的单一起点特征版本。 | `features/model_based.parquet` |
+| 评估 | [`05_evaluation`](05_evaluation.ipynb) | 7-9 | 在模型选择前审查覆盖度、陈旧性、日频 IC 和 HAC 不确定性。 | `evaluation/triage_ledger.parquet`, `evaluation/ic_timeseries.parquet` |
+| 线性模型 | [`06_linear`](06_linear.ipynb) | 11 | 在标签面板上建立正则化线性模型和分类基准。 | `run_log/registry.db` 中的训练运行和预测集；系数位于 `run_log/training/{hash}/` 下，评分位于 `run_log/predictions/{hash}/` 下 |
+| 梯度提升 | [`07_gbm`](07_gbm.ipynb) | 12 | 训练 LightGBM 配置并记录各折完整的验证预测。 | 训练运行和预测集；boosters、`learning_curves.parquet` 和 `fold_metrics.parquet` 位于 `run_log/training/{hash}/` 下 |
+| 表格深度学习 | [`08_tabular_dl`](08_tabular_dl.ipynb) | 12 | 在股票与期权合并特征面板上评估 TabM 集成模型。 | 训练运行和预测集；检查点位于 `run_log/training/tabular_dl/` 下 |
+| LSTM | [`09_dl_lstm`](09_dl_lstm.ipynb) | 13 | 检验循环序列结构是否能改善点时特征的效果。 | 训练运行和预测集；检查点位于 `run_log/training/deep_learning/` 下 |
+| PatchTST | [`10_dl_patchtst`](10_dl_patchtst.ipynb) | 13 | 检验多尺度 patch 注意力和检查点稳定性。 | 训练运行和预测集；检查点位于 `run_log/training/deep_learning/` 下 |
+| 潜在因子索引 | [`11_latent_factors`](11_latent_factors.ipynb) | 14 | 比较潜在因子系列，并引导读者查看各项实现。 | 无；仅读取注册表 |
+| PCA | [`11a_pca`](11a_pca.ipynb) | 14 | 在每个训练折内对持续面板数据拟合 PCA。 | 训练运行和预测集 |
+| IPCA | [`11b_ipca`](11b_ipca.ipynb) | 14 | 在非平衡面板上估计特征条件因子。 | 训练运行和预测集 |
+| 条件自编码器 | [`11c_conditional_autoencoder`](11c_conditional_autoencoder.ipynb) | 14 | 在不跨越折边界的前提下学习非线性条件因子暴露。 | 训练运行和预测集 |
+| 随机贴现因子 | [`11d_stochastic_discount_factor`](11d_stochastic_discount_factor.ipynb) | 14 | 估计神经 SDF，并比较检查点稳定性。 | 训练运行和预测集 |
+| 监督式自编码器 | [`11e_supervised_autoencoder`](11e_supervised_autoencoder.ipynb) | 14 | 学习由收益监督的潜在因子，并按检查点报告不确定性。 | 训练运行和预测集 |
+| 因果 DML | [`12_causal_dml`](12_causal_dml.ipynb) | 15 | 使用 walk-forward DML 估计 `ivrv_spread` 的效应，并进行面板稳健推断。 | 注册表 `causal_runs` 中的一行 |
+| 模型分析 | [`13_model_analysis`](13_model_analysis.ipynb) | 11-15 | 使用带 HAC 区间的日频 IC 和特征来源信息比较覆盖完整的模型系列。 | 无；仅读取注册表 |
+| 等权基准 | [`14_backtest`](14_backtest.ipynb) | 16 | 运行等权 top-k 基准，并根据覆盖度进行选择。 | 每个预测集和进场方案各运行一次回测；`daily_returns.parquet`, `weights.parquet`, `trades.parquet`, `fills.parquet`, `equity.parquet`, `portfolio_state.parquet` 和 `spec.json` 位于 `run_log/backtest/{hash}/` 下 |
+| 组合配置 | [`15_portfolio_management`](15_portfolio_management.ipynb) | 17 | 在十个进入下一阶段的模型配置上测试五种备选配置器。 | 每种配置方法各运行一次回测，制品布局相同 |
+| 风险 | [`16_risk_management`](16_risk_management.ipynb) | 19 | 比较 14 种预先声明的固定控制项，并报告配对收益不确定性。 | 每种叠加变体各运行一次回测，制品布局相同 |
+| 成本 | [`17_costs`](17_costs.ipynb) | 18 | 在精确的 17 点成本曲面上重放风险阶段的单一最佳配置。 | 每个成本水平各运行一次回测，制品布局相同 |
+| 留出集预测 | [`18_holdout_predictions`](18_holdout_predictions.ipynb) | 20 | 使用 2021 年之前的全部历史数据重拟合所选配置，并预测留出集。 | 一次训练运行和一个预测集 |
+| 留出集回测 | [`19_holdout_backtest`](19_holdout_backtest.ipynb) | 20 | 对留出集预测运行所选策略，保持策略不变。 | 在 `stage='holdout'` 下运行一次回测，制品布局相同 |
+| 策略评估 | [`20_strategy_analysis`](20_strategy_analysis.ipynb) | 20 | 汇总本案例研究已确立的内容，并说明留出集支持哪些主张。 | 无；仅读取注册表 |
 
-## Running
+<a id="running"></a>
 
-Run the pipeline from the repository root in the locked environment. Set `ML4T_DATA_PATH` to a
-directory containing `equities/market/sp500/daily_bars.parquet` and
-`equities/market/sp500/options_surface_daily.parquet`. The equity bars ship in this repository at
-`data/equities/market/sp500/daily_bars.parquet`, redistributed with AlgoSeek's permission, so no
-account, key or license request is needed; cite [algoseek.com](https://algoseek.com) as the source
-in anything you publish from them. The options-surface loader provides the materialized research
-file when available. Missing data raises an error with acquisition instructions.
+## 运行
+
+在锁定的环境中，从仓库根目录运行此流程。将 `ML4T_DATA_PATH` 设为包含
+`equities/market/sp500/daily_bars.parquet` 和
+`equities/market/sp500/options_surface_daily.parquet` 的目录。本仓库随附股票日线数据，路径为
+`data/equities/market/sp500/daily_bars.parquet`；这些数据经 AlgoSeek 许可再分发，因此无需申请账户、密钥或许可证；若发布任何基于这些数据的内容，请注明来源为
+[algoseek.com](https://algoseek.com)。期权曲面加载器会在可用时提供已物化的研究文件。数据缺失时会抛出包含获取说明的错误。
 
 ```bash
 uv sync --frozen
@@ -82,41 +81,29 @@ do
 done
 ```
 
-A fresh production run is a several-hour workload on a CUDA-capable machine, with deep learning and
-latent-factor training dominating. CPU execution is supported but materially slower. When the
-shipped registry and artifacts are present, completed hashes are reused and the notebooks report
-each cache hit. Do not skip a model family silently or start downstream from a partial baseline:
-the greedy funnel is valid only after all model predictions and all equal-weight baselines exist.
+在具备 CUDA 的机器上，全新生产运行需要数小时，主要耗时在深度学习和潜在因子训练。支持 CPU 执行，但速度会显著更慢。若已提供随附的注册表和制品，则会复用已完成的哈希，notebook 会报告每次缓存命中。不要静默跳过某个模型系列，也不要从不完整的基准结果开始运行后续阶段：只有所有模型预测和所有等权基准都存在时，贪心筛选流程才有效。
 
-The results source of truth is `run_log/registry.db`, with content-addressed artifacts under
-`run_log/training/`, `run_log/predictions/`, and `run_log/backtest/`. Legacy `results/*.json` files
-are not used.
+结果以 `run_log/registry.db` 为准，内容寻址的制品位于 `run_log/training/`、`run_log/predictions/` 和 `run_log/backtest/` 下。不使用旧版 `results/*.json` 文件。
 
-## Results
+<a id="results"></a>
 
-This README describes how the case study is built, not what it found. Results are
-not restated here: the registry is rebuilt whenever the case study is re-derived,
-and a number copied into prose stays correct only until the next rebuild.
+## 结果
 
-[`20_strategy_analysis`](20_strategy_analysis.ipynb) reads the registry back and reports the selected
-configuration with its interval evidence. That notebook, and the registry it reads,
-are where a result comes from.
+本 README 介绍案例研究如何构建，而不是它得出了什么结果。这里不重复列出结果：每次重新推导案例研究时都会重建注册表，而写入正文的数字只在下一次重建之前保持正确。
 
-To read the results without training anything, download the published bundle, which
-carries the registry and the artifacts behind it:
+[`20_strategy_analysis`](20_strategy_analysis.ipynb) 会回读注册表，并连同区间证据报告所选配置。结果以该 notebook 及其读取的注册表为准。
+
+如需在不训练任何模型的情况下查看结果，可下载已发布的数据包，其中包含注册表及其相关制品：
 
 ```bash
 uv run python scripts/download_artifacts.py --cs sp500_equity_option_analytics
 ```
 
-Two bundles are published, and they are separate generations rather than revisions
-of one another. `v3.1.0-artifacts` is current and is what the command above fetches.
-`v3.0.0-artifacts` holds the results as first published. The 3.1 rebuild re-keyed
-every content-addressed hash, so a hash taken from one bundle does not resolve in
-the other.
+目前发布了两个数据包，它们属于不同代际，而非彼此的修订版。`v3.1.0-artifacts` 是当前版本，也是上方命令获取的版本。
+`v3.0.0-artifacts` 保存首次发布时的结果。3.1 重建为每个内容寻址哈希重新设键，因此一个数据包中的哈希无法在另一个数据包中解析。
 
-## Run Log
+<a id="run-log"></a>
 
-`run_log/registry.db` records every training run, prediction set and backtest,
-each addressed by a hash of the specification that produced it. The artifacts sit
-beside it under `run_log/training/`, `run_log/predictions/` and `run_log/backtest/`.
+## 运行日志
+
+`run_log/registry.db` 记录每次训练运行、预测集和回测，每项都由生成它的规格哈希寻址。相关制品与其并列存放在 `run_log/training/`、`run_log/predictions/` 和 `run_log/backtest/` 下。

@@ -5,49 +5,48 @@ description = "ML4T 3rd Edition - Storage Benchmark (Full, x86 only)"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 
-# Full benchmark environment with ArcticDB
-# WARNING: Requires x86_64 architecture (no Linux ARM64 wheels for ArcticDB)
+# 包含 ArcticDB 的完整基准测试环境
+# 警告：要求 x86_64 架构，因为 ArcticDB 不提供 Linux ARM64 wheel
 
 dependencies = [
-    # Core data processing
+    # 核心数据处理
     "numpy>=1.26",
     "polars>=1.0",
     "pandas>=2.2",
 
-    # Visualization
+    # 可视化
     "plotly>=5.20",
     "kaleido>=0.2,<1.0",
     "matplotlib>=3.8",
 
-    # Jupyter
+    # Jupyter 环境
     "jupyter>=1.0",
     "notebook>=7.0",
     "jupyterlab>=4.1",
     "anywidget>=0.9",
 
-    # File-based storage
+    # 文件存储
     "pyarrow>=15.0",
     "duckdb>=1.0",
     "tables>=3.9",       # HDF5/PyTables
 
-    # ArcticDB (x86 only - no Linux ARM64 wheels on PyPI)
+    # ArcticDB（仅 x86；PyPI 不提供 Linux ARM64 wheel）
     "arcticdb>=4.5",
 
-    # Database clients
+    # 数据库客户端
     "clickhouse-connect>=0.7",
     "psycopg[binary]>=3.1",
     "psycopg2-binary>=2.9",
     "influxdb-client>=1.45",
     "questdb>=2.0",
 
-    # kdb+/PyKX — the notebook drives an external q process over IPC. The wheel
-    # ships q itself; a licence is NOT baked into this image (it is personal and
-    # must never be published). Mount ~/.kx and ~/.pykx at runtime and set QLIC —
-    # docker-compose.yml does this for the `benchmark` service. Without a licence
-    # the notebook skips kdb+ and says so.
+    # kdb+/PyKX：Notebook 通过 IPC 驱动外部 q 进程。wheel 自带 q，
+    # 但镜像不内置许可证，因为许可证属于个人，绝不能发布。
+    # 运行时挂载 ~/.kx 和 ~/.pykx，并设置 QLIC；docker-compose.yml 为 `benchmark` 服务执行这些设置。
+    # 没有许可证时，Notebook 会跳过 kdb+ 并明确说明。
     "pykx>=4.0",
 
-    # Utilities
+    # 工具
     "python-dotenv>=1.0",
     "tqdm>=4.66",
 ]

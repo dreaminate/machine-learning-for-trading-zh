@@ -42,10 +42,9 @@ from pathlib import Path
 
 DEFAULT_INTERMEDIATES = Path.home() / "ml4t" / "test-data" / "intermediates"
 
-#: The column each role takes in a shipped artifact. Both conventions are in the tree:
-#: ``tests/conftest.py::_migrate_predictions_schema`` renames the legacy trio at seed
-#: time, so the fixture ships either and a reconciliation that knew only one would skip
-#: every legacy artifact silently.
+#: 已发布产物中每种角色对应的列名。此代码树中同时存在两种命名约定：
+#: ``tests/conftest.py::_migrate_predictions_schema`` 会在 seed 时重命名旧版的三列，因此 fixture 中可能包含任一种命名；
+#: 若 reconcile 只识别其中一种，就会静默跳过所有旧版产物。
 _COLUMNS = {
     "score": ("prediction", "y_score"),
     "target": ("actual", "y_true"),
@@ -60,7 +59,7 @@ def _resolve(columns: list[str], role: str) -> str | None:
 
 
 def _spec_context(spec_json: str | None) -> dict:
-    """Task type, label buffer and eval column, read off the training run's own spec."""
+    """从训练运行自身的 spec 中读取任务类型、标签缓冲区和评估列。"""
     try:
         spec = json.loads(spec_json or "{}")
     except (TypeError, ValueError):
@@ -78,12 +77,10 @@ def _spec_context(spec_json: str | None) -> dict:
 
 
 def prediction_dirs(case_dir: Path) -> list[str]:
-    """Every ``run_log/predictions/<hash>/`` the fixture ships, parquet or not.
+    """列出 fixture 包含的所有 ``run_log/predictions/<hash>/`` 目录，无论其中是否有 parquet。
 
-    Empty ones count. ``sp500_equity_option_analytics`` ships 39 directories of which 30
-    hold no file at all - the residue of a regeneration whose registry rows a later
-    re-sample overwrote - and a check that only looked at directories holding a parquet
-    would call the tree clean while 30 dead directories sat in it.
+    空目录也计入。``sp500_equity_option_analytics`` 共包含 39 个目录，其中 30 个完全没有文件——这是一次重新生成留下的残余；
+    后续重采样覆盖了 registry 中对应的行。若只检查包含 parquet 的目录，就会把整棵目录树判定为干净，尽管其中仍有 30 个失效目录。
     """
     root = case_dir / "run_log" / "predictions"
     if not root.is_dir():
@@ -92,7 +89,7 @@ def prediction_dirs(case_dir: Path) -> list[str]:
 
 
 def shipped_predictions(case_dir: Path) -> dict[str, Path]:
-    """``{prediction_hash: parquet}`` for every prediction artifact this fixture ships."""
+    """返回 fixture 所包含的每个预测产物对应的 ``{prediction_hash: parquet}``。"""
     root = case_dir / "run_log" / "predictions"
     return {
         name: root / name / "predictions.parquet"
@@ -102,11 +99,10 @@ def shipped_predictions(case_dir: Path) -> dict[str, Path]:
 
 
 def recompute_metrics(parquet: Path, context: dict) -> tuple[dict, dict[int, dict]]:
-    """Headline and per-fold metrics as the *shipped* parquet determines them.
+    """根据 *fixture 实际包含的* parquet 计算汇总指标和逐 fold 指标。
 
-    Calls the same ``compute_prediction_fold_metrics`` a registration calls, so the
-    reconciled row is produced by the code that writes a real one rather than by a second
-    implementation of the same statistics that could drift from it.
+    调用注册流程使用的同一个 ``compute_prediction_fold_metrics``，因此修正后的记录由实际写入注册数据的代码生成，
+    而不是由另一份可能与之发生偏差的统计实现生成。
     """
     import polars as pl
 
@@ -127,11 +123,8 @@ def recompute_metrics(parquet: Path, context: dict) -> tuple[dict, dict[int, dic
     eval_col = "eval_actual" if "eval_actual" in columns else None
     task_type = str(context.get("task_type") or "regression")
     if task_type == "classification" and eval_col is None:
-        # IC against a binary label collapses to 2*(AUC-0.5) and is not a rank
-        # correlation against returns, which is why compute_prediction_fold_metrics
-        # requires the continuous column. Without it in the artifact there is nothing to
-        # recompute honestly, so say so rather than register a different statistic under
-        # the same column name.
+        # 对二元标签计算 IC 会退化为 2*(AUC-0.5)，它并不是针对收益率计算的秩相关；因此 compute_prediction_fold_metrics
+        # 要求提供连续值列。若产物中没有该列，就无法如实重新计算，所以应明确说明这一点，而不是用另一个统计量写入同名字段。
         raise ValueError(
             f"{parquet} is a classification prediction set with no 'eval_actual' column, "
             f"so its IC cannot be recomputed from the shipped artifact."
@@ -185,14 +178,12 @@ def _write_metrics(
 
 
 def reconcile(case_dir: Path, *, apply: bool) -> dict:
-    """Report, and optionally repair, one case study's registry against its own tree."""
+    """报告某个案例研究的 registry 与其自身目录树之间的差异，并可选择进行修复。"""
     db_path = case_dir / "run_log" / "registry.db"
     if not db_path.is_file():
         return {"status": "no registry"}
     shipped = shipped_predictions(case_dir)
-    # Counted before anything is removed. Reporting the tree after the deletions
-    # describes the repair rather than what was found, which is the one thing a
-    # --report run exists to say.
+    # 在删除任何内容之前计数。若在删除后再报告目录树，描述的将是修复结果，而不是发现的问题；后者才是 --report 模式要说明的内容。
     dirs = prediction_dirs(case_dir)
     db = sqlite3.connect(str(db_path))
     try:

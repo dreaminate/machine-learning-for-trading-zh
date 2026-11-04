@@ -1,28 +1,22 @@
-"""The stamp records what the run produced, and the code that produced it.
+"""stamp 会记录运行产物及生成这些产物的代码。
 
-`source_py_blob` answers one question: has the paired `.py` changed since somebody
-stamped this notebook. Two things a reader sees are outside it.
+`source_py_blob` 回答一个问题：自从有人为此笔记本写入 stamp 后，与之配对的 `.py` 是否发生过变化。
+读者能看到的另两类内容不在它的覆盖范围内。
 
-**The outputs.** A notebook whose `.py` is untouched passes the staleness check
-carrying outputs from any earlier run. That is a path a superseded result actually
-took: `nbconvert --execute --inplace` under `nohup ... &` exits 0 without rewriting
-the notebook, so the stamp goes on a file still holding the previous run's figures,
-and every check in the repository passes it.
+**运行输出。** 即使 `.py` 未改动，笔记本也可能带着更早某次运行的输出通过过期检查。曾有一项已被替代的结果
+确实通过了这条路径：在 `nohup ... &` 下执行 `nbconvert --execute --inplace` 会以 0 退出，却不重写笔记本；
+于是 stamp 被写入仍保留上一次运行图形的文件，而仓库中的所有检查都会放行。
 
-**The library.** The numbers in a case study are computed in `case_studies/utils/*.py`,
-which the stamp never covered. #606 changed `causal.py` under all nine case studies at
-once; `cme_futures` found by hand that its committed outputs described code no longer in
-the tree - `analysis_rows` 88695 -> 88633 on `fwd_ret_5d`, and every `request_hash` with
-it. Nothing in the repository could answer "did this run use the code that is here now".
+**代码库。** 案例研究中的数值由 `case_studies/utils/*.py` 计算，但 stamp 从未覆盖这些文件。#606 一次性修改了
+九个案例研究中的 `causal.py`；`cme_futures` 人工发现，已提交的输出描述的是代码树中已不存在的代码：
+`fwd_ret_5d` 的 `analysis_rows` 从 88695 变为 88633，相关的每个 `request_hash` 也都发生变化。仓库中没有任何
+检查能回答“本次运行使用的是不是当前代码”。
 
-Both are recorded at stamp time and recomputed by `check`. The outputs digest fails the
-gate, because a mismatch means the notebook is not the run it claims. The library digest
-is reported and does not fail: on the measurement in #917 it would block at least five
-notebooks across three case studies on the day it landed, and turning it into a failure
-is a separate decision from being able to see it.
+两者都会在写入 stamp 时记录，并由 `check` 重新计算。运行输出摘要会使门控失败，因为摘要不匹配意味着笔记本
+并非其声称的那次运行。代码库摘要只报告而不判失败：根据 #917 的测量结果，若当时让它判失败，至少会阻止三个
+案例研究中的五本笔记本；是否将其升级为失败条件，应与能否查看该结果分开决定。
 
-A stamp written before either field existed has neither, and is counted rather than
-failed - 423 of them at the time this landed.
+在这两个字段出现前写入的 stamp 都没有它们，因此只计数而不判失败；本次修改落地时共有 423 个。
 """
 
 from __future__ import annotations
@@ -72,7 +66,7 @@ def _notebook(cells: list[dict]) -> dict:
 
 
 def test_a_changed_output_changes_the_digest():
-    """The whole point: the stored result is part of what the stamp covers."""
+    """核心约定：存储的结果属于 stamp 的覆盖范围。"""
     before = _notebook([_code_cell("print(sharpe)", [_stream("0.81\n")])])
     after = _notebook([_code_cell("print(sharpe)", [_stream("0.42\n")])])
 
@@ -80,10 +74,10 @@ def test_a_changed_output_changes_the_digest():
 
 
 def test_re_running_the_same_cells_renumbers_without_moving_the_digest():
-    """`execution_count` is the kernel's counter, not a result.
+    """`execution_count` 是 kernel 的计数器，不是运行结果。
 
-    A notebook re-executed to the same values must keep its digest, or every
-    re-run would read as a changed result and the class would be noise.
+    笔记本重新执行并得到相同值时，摘要必须保持不变；否则每次重跑都会被视作结果变化，
+    这项检查也就只会制造噪声。
     """
     outputs = [_stream("0.81\n")]
     first = _notebook([_code_cell("print(sharpe)", outputs, execution_count=1)])
@@ -93,7 +87,7 @@ def test_re_running_the_same_cells_renumbers_without_moving_the_digest():
 
 
 def test_an_execution_count_inside_an_output_is_ignored_too():
-    """`execute_result` carries its own counter, nested one level down."""
+    """`execute_result` 中也带有自己的计数器，嵌套在下一层。"""
     result = {"output_type": "execute_result", "data": {"text/plain": ["3"]}}
     first = _notebook([_code_cell("1 + 2", [{**result, "execution_count": 1}])])
     second = _notebook([_code_cell("1 + 2", [{**result, "execution_count": 9}])])
@@ -102,13 +96,11 @@ def test_an_execution_count_inside_an_output_is_ignored_too():
 
 
 def test_papermills_injected_cell_does_not_move_the_digest():
-    """`nb-run.sh` stamps before dropping that cell, so the digest must not see it.
+    """`nb-run.sh` 会先写入 stamp 再删除注入单元格，因此摘要不能包含该单元格。
 
-    The ordering is fixed at both ends: the stamper cross-checks its parameter declaration
-    against the injected cell, so it has to run first, and the cell has to go before
-    `jupytext --sync` can bake the argument values into the paired `.py`. A digest that
-    counted the cell therefore described a notebook that is never committed, and every
-    parameterized production run reported OUTPUTS CHANGED on a file nothing had edited.
+    两端的顺序都有明确要求：stamper 会将参数声明与注入单元格交叉核对，因此必须先运行；而必须在
+    `jupytext --sync` 将参数值写入配对的 `.py` 之前删除该单元格。若摘要包含该单元格，描述的就是一个从未
+    提交过的笔记本；于是每次带参数的生产运行都会在无人修改过的文件上报告 OUTPUTS CHANGED。
     """
     committed = _notebook([_code_cell("print(sharpe)", [_stream("0.81\n")])])
     executed = _notebook(
@@ -128,10 +120,10 @@ def test_papermills_injected_cell_does_not_move_the_digest():
 
 
 def test_the_parameters_cell_itself_is_still_covered():
-    """Only papermill's fossil is excluded, not the notebook's own parameters cell.
+    """只排除 papermill 注入的残留单元格，不排除笔记本自己的 parameters 单元格。
 
-    That cell is source a reader edits and can carry output; dropping it from the digest
-    would let a stamped notebook change what it declares without the gate noticing.
+    读者会编辑该单元格的源码，它也可能包含输出；若将其从摘要中排除，带有 stamp 的笔记本就可以修改自身声明，
+    而门控无法发现。
     """
     before = _notebook(
         [
@@ -160,7 +152,7 @@ def test_the_parameters_cell_itself_is_still_covered():
 
 
 def test_editing_prose_does_not_change_the_digest():
-    """`sync-prose` exists so a markdown edit costs no re-run; this keeps it true."""
+    """`sync-prose` 的目的就是让 markdown 改动无需重跑；此处确保这一点。"""
     code = _code_cell("print(sharpe)", [_stream("0.81\n")])
     before = _notebook([{"cell_type": "markdown", "metadata": {}, "source": "## A"}, code])
     after = _notebook([{"cell_type": "markdown", "metadata": {}, "source": "## B"}, code])
@@ -169,7 +161,7 @@ def test_editing_prose_does_not_change_the_digest():
 
 
 def test_the_digest_is_over_the_parsed_notebook_not_its_bytes(tmp_path: Path):
-    """Reformatting the JSON must not read as a changed result."""
+    """JSON 重新排版不能被视作结果发生变化。"""
     nb = _notebook([_code_cell("print(sharpe)", [_stream("0.81\n")])])
     compact = json.loads(json.dumps(nb, separators=(",", ":")))
     spaced = json.loads(json.dumps(nb, indent=4))
@@ -183,10 +175,9 @@ def test_the_digest_is_over_the_parsed_notebook_not_its_bytes(tmp_path: Path):
 
 
 def test_a_case_study_notebook_reaches_the_helpers_that_compute_its_numbers():
-    """The concrete case #917 was filed from.
+    """#917 提交时所依据的具体案例。
 
-    `case_studies/utils/causal.py` is where a causal notebook's numbers come from,
-    and it is exactly what `source_py_blob` does not cover.
+    因果笔记本的数值由 `case_studies/utils/causal.py` 计算，而这正是 `source_py_blob` 未覆盖的文件。
     """
     py = REPO_ROOT / "case_studies/etfs/12_causal_dml.py"
     if not py.exists():
@@ -198,10 +189,10 @@ def test_a_case_study_notebook_reaches_the_helpers_that_compute_its_numbers():
 
 
 def test_the_import_graph_is_transitive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A module the notebook imports indirectly still counts.
+    """笔记本间接导入的模块也属于覆盖范围。
 
-    A one-level scan would miss `causal.py` entirely for any notebook that reaches
-    it through `case_studies/research/`, which is how most of them do.
+    若只扫描一层，对于经由 `case_studies/research/` 间接访问 `causal.py` 的笔记本，
+    就会完全漏掉该文件；大多数笔记本正是通过此路径访问它。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     (tmp_path / "leaf.py").write_text("VALUE = 1\n")
@@ -217,10 +208,10 @@ def test_the_import_graph_is_transitive(tmp_path: Path, monkeypatch: pytest.Monk
 def test_a_module_imported_by_name_from_a_package_is_reached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """`from case_studies.utils import causal` names the module in the alias.
+    """`from case_studies.utils import causal` 会在 alias 中指定模块。
 
-    `node.module` is the package there, so resolving only that finds
-    `__init__.py` and stops - one short of the file that actually changed.
+    在这种写法中，`node.module` 是 package；若只解析它，会找到 `__init__.py` 后就停止，
+    没有到达真正发生变化的文件。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     pkg = tmp_path / "pkg"
@@ -236,7 +227,7 @@ def test_a_module_imported_by_name_from_a_package_is_reached(
 
 
 def test_an_installed_package_is_not_repo_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Third-party versions are uv.lock's business, and check_env_matches_lock's."""
+    """第三方依赖的版本由 uv.lock 和 check_env_matches_lock 负责管理。"""
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     entry = tmp_path / "entry.py"
     entry.write_text("import json\nimport numpy as np\nfrom pathlib import Path\n")
@@ -245,10 +236,10 @@ def test_an_installed_package_is_not_repo_code(tmp_path: Path, monkeypatch: pyte
 
 
 def test_moving_a_module_is_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The digest is keyed by path as well as content.
+    """摘要以路径和内容共同作为键。
 
-    Two files with identical bytes at different paths are not the same import
-    graph, and a rename that changes what a notebook resolves must show.
+    位于不同路径的两个文件即使字节完全相同，也不属于同一导入图；若重命名改变了笔记本解析到的文件，
+    摘要就必须体现出来。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     (tmp_path / "helper.py").write_text("VALUE = 1\n")
@@ -265,7 +256,7 @@ def test_moving_a_module_is_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_a_notebook_with_no_repo_imports_still_has_a_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """ "No repo-local imports" and "not recorded" must not look the same."""
+    """ "No repo-local imports”（没有仓库本地导入）和 "not recorded”（未记录）不能被视为同一状态。"""
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     entry = tmp_path / "entry.py"
     entry.write_text("import json\n")
@@ -274,7 +265,7 @@ def test_a_notebook_with_no_repo_imports_still_has_a_digest(
 
 
 # -----------------------------------------------------------------------------
-# The gate
+# 门控
 # -----------------------------------------------------------------------------
 
 
@@ -288,11 +279,10 @@ def _seed_stamped_pair(root: Path, source: str = "print(1)\n") -> tuple[Path, Pa
 
 
 def test_replacing_the_outputs_fails_the_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A stamped notebook holding outputs no run of it produced.
+    """带有 stamp 的笔记本中保存着并非由该笔记本运行生成的输出。
 
-    This is the `--execute --inplace` failure: the stamp claims a run, the `.py`
-    is untouched so the staleness check passes, and the figures are the previous
-    run's.
+    这就是 `--execute --inplace` 导致的问题：stamp 声称笔记本运行过，`.py` 未改动所以过期检查通过，
+    但图形仍属于上一次运行。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(notebook_provenance, "iter_notebooks", lambda: [tmp_path / "nb.ipynb"])
@@ -311,7 +301,7 @@ def test_replacing_the_outputs_fails_the_gate(tmp_path: Path, monkeypatch: pytes
 def test_moving_an_imported_module_is_reported_but_does_not_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Library drift is named and printed, not enforced - #917's own sequencing."""
+    """#917 自身的处理顺序：报告并打印代码库漂移，但不据此判失败。"""
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(notebook_provenance, "iter_notebooks", lambda: [tmp_path / "nb.ipynb"])
     (tmp_path / "helper.py").write_text("EFFECT = 1\n")
@@ -329,10 +319,9 @@ def test_moving_an_imported_module_is_reported_but_does_not_fail(
 def test_a_stamp_predating_the_digests_is_counted_not_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every stamp written before this change lacks both fields.
+    """本次修改前写入的所有 stamp 都缺少这两个字段。
 
-    Failing them would turn every branch red at once for a defect none of them
-    has. Counting them keeps the backfill visible instead.
+    若让它们失败，所有分支都会同时变红，但它们并没有这种缺陷。计数可以让回填进度保持可见。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(notebook_provenance, "iter_notebooks", lambda: [tmp_path / "nb.ipynb"])
@@ -361,12 +350,10 @@ def test_stamping_records_both_digests(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 def test_folding_prose_in_keeps_the_outputs_digest_valid(tmp_path: Path, monkeypatch):
-    """`sync-prose` must stay free, which is the whole reason it exists.
+    """`sync-prose` 必须继续免费，这正是它存在的全部理由。
 
-    It rewrites `source_py_blob` and keeps the executed outputs. If the outputs
-    digest did not survive that, every prose fold would be reported as a changed
-    result and the cheapest correction in the repository would cost a re-run
-    again - the exact cost sync-prose was built to remove.
+    它会重写 `source_py_blob` 并保留已执行的输出。如果输出摘要因此失效，每次合并 prose 都会被报告为结果变化，
+    仓库中成本最低的修正也会再次要求重跑——而这正是 sync-prose 要消除的成本。
     """
     import subprocess
 
@@ -407,19 +394,17 @@ def test_folding_prose_in_keeps_the_outputs_digest_valid(tmp_path: Path, monkeyp
 
 
 # -----------------------------------------------------------------------------
-# The failure the digest exists for, which only the stamp can catch
+# 摘要存在的目的：这是唯一能由 stamp 检出的失败
 # -----------------------------------------------------------------------------
 
 
 def test_stamping_a_run_that_never_wrote_the_notebook_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """`--execute --inplace` under `nohup ... &` exits 0 without rewriting the file.
+    """在 `nohup ... &` 下运行 `--execute --inplace`，会以 0 退出但不重写文件。
 
-    The digests are computed from whatever is on disk at stamp time, so once such a
-    stamp is written every later check agrees with itself and nothing is left to
-    disagree. This refusal is the only place the state is still visible: the source
-    moved and the outputs are exactly the previous run's.
+    摘要根据写入 stamp 时磁盘上的内容计算；因此一旦这样的 stamp 被写入，之后所有检查都会与它自身一致，
+    不再有可供比对的差异。这项拒绝是唯一还能看见该状态的地方：源码已经变化，但输出完全是上一次运行的。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     py, nb_path = _seed_stamped_pair(tmp_path)
@@ -434,13 +419,12 @@ def test_stamping_a_run_that_never_wrote_the_notebook_is_refused(
 def test_a_refusal_about_a_notebook_outside_the_repo_prints_the_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """The three refusals name the notebook, and a notebook may not be under REPO_ROOT.
+    """三类拒绝都要指出笔记本；而笔记本也可能不在 REPO_ROOT 下。
 
-    `relative_to` raises for a path outside the root, so the caller who most needs the
-    message - the one being refused - got a `ValueError` traceback out of the error path
-    instead of the error. `clear` already carried a local `try`/`except` for this, which is
-    what says it happens rather than that it might. A notebook is outside the worktree
-    whenever it is executed somewhere else: a scratch copy, a staging path under `/tmp`.
+    对根目录之外的路径调用 `relative_to` 会引发异常，因此最需要看到提示的调用方——被拒绝的笔记本调用方——
+    得到的却是错误处理路径抛出的 `ValueError` traceback，而不是拒绝说明。`clear` 已有针对这一情况的局部
+    `try`/`except`，说明问题确实发生过，而非仅有可能发生。只要笔记本在其他位置执行，就可能位于工作树之外：
+    例如临时副本或 `/tmp` 下的暂存路径。
     """
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -461,10 +445,10 @@ def test_a_refusal_about_a_notebook_outside_the_repo_prints_the_refusal(
 
 
 def test_a_deterministic_notebook_can_say_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The refusal is a heuristic, so it has to be answerable.
+    """该拒绝基于启发式判断，因此必须允许调用方说明情况。
 
-    A source change that genuinely alters nothing the notebook prints is possible;
-    the escape hatch makes that a statement someone made rather than a silence.
+    源码发生变化但笔记本打印内容确实没有变化，这种情况可能存在；这个例外入口让它成为有人明确作出的声明，
+    而非没有任何记录。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     py, nb_path = _seed_stamped_pair(tmp_path)
@@ -478,10 +462,9 @@ def test_a_deterministic_notebook_can_say_so(tmp_path: Path, monkeypatch: pytest
 def test_re_stamping_unchanged_source_is_not_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Re-running the same `.py` to the same values says nothing about the write.
+    """用相同 `.py` 重跑并得到相同值，不能说明本次写入有问题。
 
-    Firing here would make every ordinary re-stamp of a deterministic notebook an
-    error, which is how a check earns being ignored.
+    若此处触发拒绝，每次为确定性笔记本正常重写 stamp 都会成为错误；这样的检查最终只会被忽视。
     """
     monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
     _, nb_path = _seed_stamped_pair(tmp_path)
@@ -490,17 +473,14 @@ def test_re_stamping_unchanged_source_is_not_refused(
 
 
 # -----------------------------------------------------------------------------
-# The two exceptions the digest must not break
+# 摘要不能破坏的两个例外
 # -----------------------------------------------------------------------------
 
 
 def test_correcting_figure_alt_text_does_not_read_as_a_changed_result():
-    """`alt_text_only_drift` forgives an alt-only `.py` edit, and that workflow
-    requires the matching output metadata to be corrected too - it accepts the drift
-    only when "every alt in the notebook's output metadata already equals the literal
-    in its own cell". Hashing the alt would fail exactly the correction the exception
-    was built to make free: `nasdaq100_microstructure/04` is 90 minutes and 43 GB to
-    restate four sentences.
+    """`alt_text_only_drift` 会放行仅修改 alt 的 `.py` 改动，但此流程也要求同步修正对应的输出元数据；
+    只有“笔记本输出元数据中的每个 alt 都已与其所在单元格中的字面值一致”时，漂移才会被接受。若对 alt 计算哈希，
+    就会使该例外原本希望免除成本的修正也失败：重述四句话会让 `nasdaq100_microstructure/04` 耗时 90 分钟并占用 43 GB。
     """
 
     def figure(alt: str) -> dict:
@@ -517,7 +497,7 @@ def test_correcting_figure_alt_text_does_not_read_as_a_changed_result():
 
 
 def test_the_image_behind_the_alt_text_is_still_hashed():
-    """Blanking the alt must not blank the figure it describes."""
+    """清空 alt 时，不能同时清空它所描述的图形。"""
 
     def figure(png: str) -> dict:
         return {
@@ -533,11 +513,10 @@ def test_the_image_behind_the_alt_text_is_still_hashed():
 
 
 def test_a_package_inside_a_chapter_directory_is_reached():
-    """`17_portfolio_construction/deepm/` is a real package, imported dotted.
+    """`17_portfolio_construction/deepm/` 是真实 package，通过点分名称导入。
 
-    Resolving dotted names from the repo root alone left the code that computes
-    that chapter's allocations out of the digest, so a change to it produced no
-    drift report at all.
+    仅从仓库根目录解析点分名称，会将计算该章节配置权重的代码排除在摘要之外；因此这部分代码发生变化时，
+    完全不会产生漂移报告。
     """
     py = REPO_ROOT / "17_portfolio_construction/13_deepm_regime_robust.py"
     if not py.exists():

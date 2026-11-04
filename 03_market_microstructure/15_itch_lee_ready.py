@@ -14,53 +14,62 @@
 # ---
 
 # %% [markdown]
-# # Lee-Ready Trade Classification Validation
+# <a id="lee-ready-trade-classification-validation"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # Lee-Ready 成交分类验证
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Quantify how well the Lee-Ready algorithm recovers the aggressor side of
-# trades, using DataBento XNAS-ITCH MBO data (which carries the ground-truth
-# aggressor flag) as the benchmark.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
-# - Reconstruct the LOB from DataBento MBO messages and align trades to the
-#   contemporaneous quote midpoint.
-# - Apply the Lee-Ready quote-test + tick-test cascade and compare its
-#   accuracy against the tick test alone.
-# - Read the per-day breakdown (NVDA, 5 trading days) and reproduce the ~16pp
-#   gap §3.4 reports between tick-only and Lee-Ready classification.
+# 使用 DataBento XNAS-ITCH MBO 数据作为基准，量化 Lee-Ready 算法识别成交主动方的效果。
+# 该数据包含真实的主动方标记。
 #
-# ## Book reference
+# <a id="learning-objectives"></a>
 #
-# Section §3.4, *The Art of Sampling* — Lee-Ready subsection (Table 3.3).
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
+# - 从 DataBento MBO 消息重建 LOB，并把成交与同时点的报价中间价对齐。
+# - 应用 Lee-Ready 的 quote-test + tick-test 级联规则，并与只使用 tick test 的准确率比较。
+# - 阅读按日拆分的结果（NVDA，5 个交易日），复现 §3.4 报告的 tick-only 与 Lee-Ready
+#   分类准确率约 16 个百分点的差距。
 #
-# - DataBento XNAS-ITCH MBO parquets at
+# <a id="book-reference"></a>
+#
+# ## 图书对应位置
+#
+# §3.4“采样艺术”中的 Lee-Ready 小节（表 3.3）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - DataBento XNAS-ITCH MBO parquet 位于
 #   `data/equities/market/microstructure/market_by_order/{SYMBOL}/`
-#   (downloaded via `data/equities/market/microstructure/mbo_download.py`).
+#   （通过 `data/equities/market/microstructure/mbo_download.py` 下载）。
 #
-# ## Decision Time vs Exchange Time
+# <a id="decision-time-vs-exchange-time"></a>
 #
-# This validation uses **exchange timestamps** for trade-quote alignment, which
-# matches the ground truth's timestamping. In live trading, observation delay
-# means the quote you could actually have seen at decision time lags the
-# exchange state — apply a conservative lag (~1ms co-located, ~10ms retail)
-# in any backtest that relies on this kind of classification.
+# ## 决策时间与交易所时间
+#
+# 本验证使用 **交易所时间戳** 对齐成交和报价，这与真实标签的时间戳口径一致。
+# 实盘交易存在观测延迟，因此决策时实际可见的报价会落后于交易所状态。任何依赖此类分类的
+# 回测都应施加保守延迟：共址环境约 1ms，零售环境约 10ms。
 #
 # ---
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境设置
 
 # %%
-"""Lee-Ready Trade Classification Validation — validate Lee-Ready against DataBento ground truth aggressor labels."""
+"""Lee-Ready 成交方向分类验证：以 Databento 主动成交方向标签为基准。"""
 
 from collections import Counter
 from pathlib import Path
@@ -68,110 +77,109 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import polars as pl
 
-# Import loader for MBO data
+# 导入 MBO 数据加载器
 from data import load_mbo_data
 
-# ML4T imports - path resolution
+# ML4T 路径解析
 from utils.paths import get_output_dir
 from utils.style import COLORS, show_with_alt
 
 # %% tags=["parameters"]
 SYMBOL = "NVDA"
-MAX_ROWS = 0  # 0 = all rows per file
-MAX_VALIDATION_DAYS = 5  # Number of days for multi-day validation
+MAX_ROWS = 0  # 0 表示每个文件不限制行数。
+MAX_VALIDATION_DAYS = 5  # 多日验证最多使用的交易日数。
 
 # %%
-# Normalize MAX_ROWS: 0 means no limit
+# 将 0 规范化为不限制行数。
 if MAX_ROWS == 0:
     MAX_ROWS = None
-# Get file paths from the canonical loader (handles legacy/new path resolution)
+# 通过标准 loader 获取文件路径，同时处理新旧路径解析。
 data_files = load_mbo_data(symbols=[SYMBOL], list_files=True)
 SYMBOL_DIR = data_files[0].parent if data_files else None
 OUTPUT_DIR = get_output_dir(3, "algoseek")
 
-# Check data availability (files already loaded via load_mbo_data)
+# 检查数据可用性；文件已通过 `load_mbo_data` 加载。
 print(f"Symbol: {SYMBOL}")
 print(f"Data files: {len(data_files)}")
 if data_files:
     print(f"First file: {data_files[0].name}")
 
 # %% [markdown]
-# ## 1. Load DataBento MBO Data
+# <a id="1-load-databento-mbo-data"></a>
 #
-# DataBento MBO format:
-# - `action`: A(Add), C(Cancel), F(Fill), M(Modify), T(Trade), R(Clear)
-# - `side`: B(Bid/Buy), A(Ask/Sell), N(None)
-# - `price`: Integer fixed-point (nanodollars, divide by 1e9)
-# - `size`: Order/trade size
-# - `order_id`: Unique order reference
-# - `timestamp`: Exchange timestamp
+# ## 1. 加载 DataBento MBO 数据
+#
+# DataBento MBO 格式：
+# - `action`：A（Add）、C（Cancel）、F（Fill）、M（Modify）、T（Trade）、R（Clear）
+# - `side`：B（Bid/Buy）、A（Ask/Sell）、N（None）
+# - `price`：定点整数，以纳美元计价，需要除以 1e9
+# - `size`：订单或成交数量
+# - `order_id`：唯一订单引用
+# - `timestamp`：交易所时间戳
 
 
 # %%
 def load_databento_mbo(file_path: Path, max_rows: int | None = None) -> pl.DataFrame:
-    """Load and normalize DataBento MBO data.
+    """加载并规范化 DataBento MBO 数据。
 
-    Handles both file layouts the repo can produce: Download Center files carry a
-    ``timestamp`` column, while the API downloader (``mbo_download.py``) carries
-    ``ts_event``. We normalize to ``timestamp`` and filter regular trading hours in
-    exchange-local time so the window is correct on either side of a DST change.
+    兼容仓库中两种文件布局：Download Center 文件使用 ``timestamp`` 列，而 API 下载器（``mbo_download.py``）使用
+    ``ts_event``。这里统一重命名为 ``timestamp``，并按交易所本地时间筛选常规交易时段，确保夏令时切换前后窗口都正确。
     """
     df = pl.read_parquet(file_path)
 
-    # Apply row limit
+    # 应用行数限制
     if max_rows is not None:
         df = df.head(max_rows)
 
-    # Normalize the event-time column name (API files use `ts_event`).
+# 统一事件时间列的名称（API 文件使用 `ts_event`）。
     if "timestamp" not in df.columns and "ts_event" in df.columns:
         df = df.rename({"ts_event": "timestamp"})
 
-    # DataBento timestamps are UTC; keep a UTC-naive column for downstream code.
+# DataBento 时间戳采用 UTC；为下游代码保留不带时区的 UTC 时间列。
     df = df.with_columns(pl.col("timestamp").cast(pl.Datetime("ns")))
 
-    # Convert fixed-point prices to dollars if needed
+    # 必要时把定点价格转换为美元
     if "price" in df.columns and df["price"].max() > 1_000_000:
         df = df.with_columns((pl.col("price") / 1e9).alias("price"))
 
-    # Regular trading hours are defined on the exchange's clock, so convert before
-    # filtering: a window fixed in UTC is an hour wrong for half the year.
+# 常规交易时段按交易所本地时钟定义，因此筛选前需要转换时区；固定的 UTC 时间窗口在一年中的一半时间会偏差一小时。
     _et = pl.col("timestamp").dt.replace_time_zone("UTC").dt.convert_time_zone("America/New_York")
     df = df.filter(
         ((_et.dt.hour() > 9) | ((_et.dt.hour() == 9) & (_et.dt.minute() >= 30)))
         & (_et.dt.hour() < 16)
     )
 
-    # Trades sharing a timestamp have no guaranteed order after this sort, which matters
-    # only for the tick test's notion of 'the previous trade'.
+# 按时间排序后，时间戳相同的成交之间仍没有确定顺序；这只会影响 Tick Test 对“上一笔成交”的定义。
     return df.sort("timestamp")
 
 
 # %%
-# Load one day for validation
+# 加载首个交易日用于单日验证。
 sample_df = None
 if data_files:
     sample_df = load_databento_mbo(data_files[0], max_rows=MAX_ROWS)
     print(f"Loaded {len(sample_df):,} messages")
 
-    # Action distribution
+    # Action 分布。
     action_counts = sample_df.group_by("action").len().sort("len", descending=True)
     print("\nAction distribution:")
     for row in action_counts.iter_rows():
         print(f"  {row[0]}: {row[1]:,}")
 
 # %% [markdown]
-# ## 2. Lee-Ready Classification with LOB Reconstruction
+# <a id="2-lee-ready-classification-with-lob-reconstruction"></a>
 #
-# Lee-Ready algorithm (1991):
-# 1. **Quote test**: Compare trade price to midpoint
-#    - Above midpoint → buy-initiated
-#    - Below midpoint → sell-initiated
-# 2. **Tick test** (fallback when at midpoint):
-#    - Higher than previous trade → buy
-#    - Lower than previous trade → sell
+# ## 2. 基于 LOB 重建的 Lee-Ready 分类
 #
-# Key implementation detail: We must maintain LOB state as we process trades
-# to get the correct midpoint at each trade time.
+# Lee-Ready 算法（1991）：
+# 1. **报价检验**：比较成交价与中间价
+#    - 高于中间价 -> 主动买入
+#    - 低于中间价 -> 主动卖出
+# 2. **Tick 检验**（成交价等于中间价时回退）：
+#    - 高于上一笔成交价 -> 买入
+#    - 低于上一笔成交价 -> 卖出
+#
+# 关键实现细节：处理成交时必须持续维护 LOB 状态，才能取得每笔成交时点的正确中间价。
 
 
 # %%
@@ -184,16 +192,16 @@ def _update_book(
     book: dict[str, Counter],
     order_registry: dict[int, dict],
 ) -> dict[str, Counter]:
-    """Apply a book-affecting action (R/A/M/C/F) to the LOB state."""
-    if action == "R":  # Clear book
+    """把会影响订单簿的 R/A/M/C/F 动作应用到 LOB 状态。"""
+    if action == "R":  # 清空订单簿
         book = {"B": Counter(), "A": Counter()}
         order_registry.clear()
 
-    elif action == "A":  # Add order
+    elif action == "A":  # 新增订单
         order_registry[order_id] = {"side": side, "price": price, "size": size}
         book[side][price] += size
 
-    elif action == "M":  # Modify order
+    elif action == "M":  # 修改订单
         if order_id in order_registry:
             old = order_registry[order_id]
             book[old["side"]][old["price"]] -= old["size"]
@@ -202,7 +210,7 @@ def _update_book(
             order_registry[order_id] = {"side": side, "price": price, "size": size}
             book[side][price] += size
 
-    elif action in ("C", "F"):  # Cancel or Fill
+    elif action in ("C", "F"):  # 撤单或成交填充
         if order_id in order_registry:
             reg = order_registry[order_id]
             book[reg["side"]][reg["price"]] -= size
@@ -216,8 +224,10 @@ def _update_book(
 
 
 # %% [markdown]
-# ### Apply Lee-Ready Classification
-# Quote test with tick test fallback for trade direction inference.
+# <a id="apply-lee-ready-classification"></a>
+#
+# ### 应用分类规则
+# 使用 quote test 推断成交方向，并以 tick test 作为后备方法。
 
 
 # %%
@@ -227,19 +237,19 @@ def _apply_lee_ready(
     last_price: float | None,
     last_tick_dir: int,
 ) -> tuple[int, int]:
-    """Apply Lee-Ready quote test + tick test fallback. Returns (classification, updated_tick_dir)."""
+    """应用 Lee-Ready quote test 与 tick test 回退，返回分类及更新后的 tick 方向。"""
     if book["B"] and book["A"]:
         best_bid = max(book["B"].keys())
         best_ask = min(book["A"].keys())
         midpoint = (best_bid + best_ask) / 2
 
-        # Quote test
+        # 报价检验（Quote Test）
         if price > midpoint:
-            lee_ready = 1  # Buy
+            lee_ready = 1  # 主动买入
         elif price < midpoint:
-            lee_ready = -1  # Sell
+            lee_ready = -1  # 主动卖出
         else:
-            # At midpoint - use tick test
+            # 成交价位于中间价时，使用 tick test
             if last_price is not None:
                 if price > last_price:
                     last_tick_dir = 1
@@ -247,7 +257,7 @@ def _apply_lee_ready(
                     last_tick_dir = -1
             lee_ready = last_tick_dir
     else:
-        # No book - use tick test only
+        # 无可用订单簿时，只使用 tick test
         if last_price is not None:
             if price > last_price:
                 lee_ready = 1
@@ -262,30 +272,31 @@ def _apply_lee_ready(
 
 
 # %% [markdown]
-# ### Classify Trades via Lee-Ready
-# Walk through MBO messages, maintain book state, and classify each trade.
+# <a id="classify-trades-via-lee-ready"></a>
+#
+# ### 使用 Lee-Ready 对成交分类
+# 遍历 MBO 消息，维护订单簿状态，并对每笔成交分类。
 
 
 # %%
 def classify_trades_lee_ready_databento(
     df: pl.DataFrame, show_progress: bool = True
 ) -> pl.DataFrame:
-    """
-    Classify trade direction using Lee-Ready on DataBento MBO data.
+    """在 Databento MBO 数据上使用 Lee-Ready 规则分类成交方向。
 
-    Maintains LOB state while processing to get accurate midpoint at trade time.
+    处理消息时持续维护 LOB 状态，以取得成交时刻的准确中间价。
 
-    Parameters
-    ----------
+    参数
+    ----
     df : pl.DataFrame
-        DataBento MBO data with action, side, price, size, order_id, timestamp
+        Databento MBO 数据，包含 action、side、price、size、order_id 与 timestamp。
     show_progress : bool
-        Whether to show progress bar
+        是否显示处理进度。
 
-    Returns
-    -------
+    返回
+    ----
     pl.DataFrame
-        Trades with columns: timestamp, price, size, ground_truth, lee_ready, correct
+        成交分类结果，包含 timestamp、price、size、ground_truth、lee_ready 与 correct。
     """
     order_registry: dict[int, dict] = {}
     book: dict[str, Counter] = {"B": Counter(), "A": Counter()}
@@ -308,7 +319,7 @@ def classify_trades_lee_ready_databento(
             book = _update_book(action, side, price, size, order_id, book, order_registry)
 
         elif action == "T":
-            # Get ground truth (DataBento provides aggressor side)
+            # 取得验证标签；Databento 直接提供主动成交方向
             ground_truth = 1 if side == "B" else (-1 if side == "A" else 0)
             if ground_truth == 0:
                 continue
@@ -331,7 +342,9 @@ def classify_trades_lee_ready_databento(
 
 
 # %% [markdown]
-# ## 3. Run Validation
+# <a id="3-run-validation"></a>
+#
+# ## 3. 单日验证
 
 
 # %%
@@ -340,10 +353,10 @@ if sample_df is not None and len(sample_df) > 1000:
     results = classify_trades_lee_ready_databento(sample_df)
 
     if len(results) > 0:
-        # Compute accuracy
+        # 计算准确率
         accuracy = results["correct"].mean() * 100
 
-        # Breakdown by ground truth
+        # 按真实方向拆分
         buy_trades = results.filter(pl.col("ground_truth") == 1)
         sell_trades = results.filter(pl.col("ground_truth") == -1)
 
@@ -359,7 +372,7 @@ if sample_df is not None and len(sample_df) > 1000:
         print(f"  Buy-initiated:  {buy_accuracy:.2f}% ({len(buy_trades):,} trades)")
         print(f"  Sell-initiated: {sell_accuracy:.2f}% ({len(sell_trades):,} trades)")
 
-        # Confusion matrix
+        # 混淆矩阵
         true_pos_buy = results.filter(
             (pl.col("ground_truth") == 1) & (pl.col("lee_ready") == 1)
         ).height
@@ -380,9 +393,11 @@ if sample_df is not None and len(sample_df) > 1000:
         print(f"  False Sell(GT=A, LR≠A): {false_neg_sell:,}")
 
 # %% [markdown]
-# ## 4. Multi-Day Validation
+# <a id="4-multi-day-validation"></a>
 #
-# Run validation across multiple days to get robust statistics.
+# ## 4. 多日验证
+#
+# 在多个交易日上运行验证，以获得稳健统计量。
 
 
 # %%
@@ -392,7 +407,7 @@ def validate_multiple_days(
     show_progress: bool = True,
     max_rows_per_file: int | None = None,
 ) -> pl.DataFrame:
-    """Run Lee-Ready validation across multiple days."""
+    """跨多个交易日运行 Lee-Ready 验证。"""
     all_results = []
 
     files_to_process = data_files[:max_files] if max_files else data_files
@@ -429,12 +444,12 @@ if data_files:
         print("MULTI-DAY VALIDATION SUMMARY")
         print("=" * 50)
 
-        # Overall accuracy
+        # 总体准确率
         overall_accuracy = multi_day_results["correct"].mean() * 100
         print(f"\nTotal trades: {len(multi_day_results):,}")
         print(f"Overall accuracy: {overall_accuracy:.2f}%")
 
-        # By day
+        # 逐日结果
         daily_stats = (
             multi_day_results.group_by("timestamp")
             .agg(
@@ -450,20 +465,22 @@ if data_files:
             print(f"  {row[0]}: {row[2]:.2f}% ({row[1]:,} trades)")
 
 # %% [markdown]
-# ## 5. Compare to Tick Test Only
+# <a id="5-compare-to-tick-test-only"></a>
 #
-# Compare Lee-Ready (quote + tick test) vs tick test alone.
+# ## 5. 与仅使用 Tick Test 比较
+#
+# 比较 Lee-Ready（报价检验加 tick test）与仅使用 tick test 的分类结果。
 
 
 # %%
 def classify_tick_test_only(df: pl.DataFrame, show_progress: bool = True) -> pl.DataFrame:
-    """Classify trades using tick test only (no quote test)."""
+    """只使用 tick test 分类成交，不使用 quote test。"""
     trades = df.filter(pl.col("action") == "T").filter(pl.col("side").is_in(["B", "A"]))
 
     if len(trades) == 0:
         return pl.DataFrame()
 
-    # Add ground truth
+    # 添加验证标签
     trades = trades.with_columns(
         pl.when(pl.col("side") == "B")
         .then(1)
@@ -473,7 +490,7 @@ def classify_tick_test_only(df: pl.DataFrame, show_progress: bool = True) -> pl.
         .alias("ground_truth")
     )
 
-    # Tick test: compare to previous price
+    # Tick test：与上一笔成交价比较
     trades = trades.with_columns(
         pl.when(pl.col("price") > pl.col("price").shift(1))
         .then(1)
@@ -483,7 +500,7 @@ def classify_tick_test_only(df: pl.DataFrame, show_progress: bool = True) -> pl.
         .alias("tick_test")
     )
 
-    # Zero-tick handling: use last non-zero direction
+    # zero-tick 处理：沿用最近一次非零方向
     classified = []
     last_dir = 0
     for row in trades.iter_rows(named=True):
@@ -516,7 +533,7 @@ if sample_df is not None and len(sample_df) > 1000:
         print(f"Trades: {len(tick_results):,}")
         print(f"Accuracy: {tick_accuracy:.2f}%")
 
-        # Compare to Lee-Ready
+        # 与 Lee-Ready 结果比较
         if results is not None and len(results) > 0:
             lr_accuracy = results["correct"].mean() * 100
             print("\nComparison:")
@@ -525,30 +542,27 @@ if sample_df is not None and len(sample_df) > 1000:
             print(f"  Improvement: {lr_accuracy - tick_accuracy:.2f}%")
 
 # %% [markdown]
-# ## 6. Multi-Day Classification Accuracy (Table 3.3)
+# <a id="6-multi-day-classification-accuracy-table-33"></a>
 #
-# Accuracy is aggregated over the same multi-day window the book's Table 3.3 reports.
+# ## 6. 多日分类准确率（表 3.3）
 #
-# The tick test is scored two ways, because it faces a choice the quote test does not.
-# Many trades print at the same price as the one before them, and the rule has nothing
-# to read. The **continuous** cohort carries the last non-zero direction forward, so it
-# classifies every trade; the **non-zero** cohort declines to classify those trades at
-# all, so it is scored only on the ones whose price moved. Comparing the two separates
-# how good the rule is from how often it has anything to go on.
+# 准确率按书中表 3.3 报告的同一多日窗口汇总。
 #
-# The summary is written to parquet so the book's table script can rebuild Table 3.3
-# without re-running this notebook.
+# Tick test 按两种口径评估，因为它面临报价检验没有的选择：许多成交与前一笔价格相同，规则无从判断。**连续口径**会
+# 延用上一次非零方向，因此为每笔成交分类；**非零变动口径**则不为价格不变的成交分类，只在价格发生变化时评分。对比
+# 两种口径，可以将规则的准确性与它有数据可用的频率区分开。
+#
+# 汇总结果写入 Parquet，供书中的表格脚本重新生成表 3.3，无需重新运行本 Notebook。
 
 
 # %%
 def tick_test_cohorts(df: pl.DataFrame) -> dict:
-    """Return continuous and non-zero tick-test accuracy/coverage for one day."""
+    """返回单日连续 tick test 与非零 tick test 的准确率和覆盖率统计。"""
     trades = df.filter(pl.col("action") == "T").filter(pl.col("side").is_in(["B", "A"]))
     if len(trades) == 0:
         return {"n_trades": 0, "continuous_correct": 0, "nonzero_n": 0, "nonzero_correct": 0}
 
-    # Enforce per-day chronological order locally so the price.shift(1)
-    # tick-test does not rely on upstream sort invariants.
+    # 在函数内部保证单日时间顺序，使依赖 price.shift(1) 的 tick test 不依赖上游排序。
     trades = trades.sort("timestamp")
 
     trades = trades.with_columns(
@@ -565,7 +579,7 @@ def tick_test_cohorts(df: pl.DataFrame) -> dict:
         .otherwise(0)
         .alias("raw_tick"),
     )
-    # Continuous: zero-tick rows carry forward last non-zero direction.
+    # 连续口径：zero-tick 行沿用最近一次非零方向
     trades = trades.with_columns(
         pl.when(pl.col("raw_tick") == 0)
         .then(None)
@@ -631,7 +645,7 @@ if data_files:
         f"{'Tick test (non-zero)':<24} {f'{nonzero_coverage:.0f}%':>10} {f'{nonzero_accuracy:.1f}%':>10}"
     )
 
-    # Persist Table 3.3 summary for book-side script regeneration.
+    # 保存表 3.3 汇总，供书稿侧脚本重新生成表格
     output_dir = get_output_dir(3, "databento")
     output_dir.mkdir(parents=True, exist_ok=True)
     summary_path = output_dir / "table_3_3_classification_accuracy.parquet"
@@ -661,13 +675,13 @@ if data_files:
     print(f"\nSaved: {summary_path}")
 
 # %% [markdown]
-# ### Table 3.3 as a chart
+# <a id="table-33-as-a-chart"></a>
 #
-# Read the two numbers on each bar together. The bar length is accuracy on the trades a
-# method classified; the label to its right is what share of trades that was. A method
-# that only answers when the answer is easy scores well on a small denominator, and the
-# non-zero tick test is exactly that case - which is why coverage is printed beside
-# accuracy rather than left out of the comparison.
+# ### 将表 3.3 绘制为图表
+#
+# 应同时阅读每根柱上的两个数值。柱长表示该方法在已分类成交上的准确率；右侧标签表示这些成交占全部成交的比例。若某
+# 方法只在容易判断时才给出结果，它可能在较小的分母上获得高分；非零变动 Tick Test 正是这种情况，因此图中会在准确率
+# 旁同时标出覆盖率。
 
 # %%
 if "multi_day_tick_summary" in globals():
@@ -711,33 +725,36 @@ if "multi_day_tick_summary" in globals():
     )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# ### What the comparison establishes
+# ## 要点
 #
-# Three things are being compared and it is worth being precise about what each is. The
-# venue's own aggressor label is the record of which side crossed, and it is the standard
-# the other two are scored against rather than a method with an accuracy of its own.
-# Lee-Ready reads the trade price against the quote midpoint and falls back on the tick
-# test where that is uninformative. The tick test alone reads only the direction of the
-# last price change.
+# <a id="what-the-comparison-establishes"></a>
 #
-# The figure above carries the numbers. What they show is how much of the classification
-# comes from the quote: the tick test is the part of Lee-Ready that runs when the quote
-# says nothing, and scoring it alone measures what the quote was contributing.
+# ### 这组比较说明了什么
 #
-# ### Why Lee-Ready Works
+# 这里比较三种方法，需明确它们各自代表什么。交易场所自身的主动方标签记录了哪一方跨越价差，是其他两种方法的评估基准，
+# 而不是一种需要评估准确率的方法。Lee-Ready 将成交价与报价中点比较，并在该比较无法判定时回退到 Tick Test。单独
+# 使用 Tick Test 时，只依据最近一次价格变动方向。
 #
-# The quote test (comparing trade price to midpoint) captures the fundamental
-# market microstructure: buyer-initiated trades tend to occur at or above the ask
-# (above midpoint), while seller-initiated trades occur at or below the bid.
+# 上图展示了量化结果，也说明分类中有多少信息来自报价：Lee-Ready 只在报价检验无法判定时才使用 Tick Test；单独评估
+# Tick Test，则可以衡量报价信息带来了多少贡献。
 #
-# ### Implementation Notes
+# <a id="why-lee-ready-works"></a>
 #
-# 1. **LOB state matters**: Must maintain accurate book state at each trade
-# 2. **Tick test fallback**: Only used when trade exactly at midpoint
-# 3. **Zero-tick handling**: Preserve last direction on unchanged price
+# ### Lee-Ready 为什么有效
+#
+# 报价检验把成交价与中间价比较，捕捉了基本市场微观结构：主动买入成交通常发生在卖价
+# 或其上方，也就是中间价上方；主动卖出成交通常发生在买价或其下方。
+#
+# <a id="implementation-notes"></a>
+#
+# ### 实现说明
+#
+# 1. **LOB 状态很重要**：每笔成交时都必须维护准确的订单簿状态
+# 2. **Tick test 回退**：只在成交价正好等于中间价时使用
+# 3. **Zero-tick 处理**：价格不变时保留上一次方向
 #
 # ---
 #
-# **Reference**: Lee & Ready (1991), "Inferring Trade Direction from Intraday Data"
+# **参考文献**：Lee & Ready（1991），"Inferring Trade Direction from Intraday Data"

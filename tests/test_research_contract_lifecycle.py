@@ -127,18 +127,14 @@ def test_temporal_gap_resets_unchanged_positions_before_gap() -> None:
 
 
 def test_rebalance_thinned_weights_do_not_read_as_observation_gaps() -> None:
-    """A coarser weight frame than the declared cadence is not a gap.
+    """若权重数据帧比声明的交易频率更粗，不代表存在数据缺口。
 
-    precompute_weights thins to the non-overlapping rebalance schedule, so crypto's
-    fwd_ret_24h (rebalance_step 3) produces weights 24h apart while 16_risk_management
-    declares an 8h cadence. Running the gap test over the weight frame made every ordinary
-    rebalance look like a missing observation, which flattened the book one bar later and
-    left it flat for two of every three bars.
+    precompute_weights 会按不重叠的再平衡日程对权重数据抽稀，因此 crypto 的 fwd_ret_24h（rebalance_step 为 3）会产生相隔 24 小时的权重，而 16_risk_management 声明的频率为 8 小时。若直接在权重数据帧上运行缺口检查，每次正常再平衡都会被误判为观测缺失，导致投资组合在下一根 bar 被清仓，且每三根 bar 中有两根都保持空仓。
     """
     observations = [datetime(2024, 1, 1, hour, tzinfo=UTC) for hour in (0, 8, 16)] + [
         datetime(2024, 1, 2, hour, tzinfo=UTC) for hour in (0, 8, 16)
     ]
-    # Weights only on the rebalance schedule: every third observation.
+    # 权重仅在再平衡日程上记录：每三个观测时点一次。
     rebalanced = [observations[0], observations[3]]
     weights = pl.DataFrame(
         {
@@ -172,15 +168,12 @@ def test_rebalance_thinned_weights_do_not_read_as_observation_gaps() -> None:
 
 
 def test_fold_boundary_off_the_weight_grid_liquidates_at_the_boundary() -> None:
-    """A declared liquidation happens when it is declared, not at the next rebalance.
+    """声明的清算必须按声明时点执行，不能推迟至下一次再平衡。
 
-    With a thinned weight frame the fold boundary usually falls between weight rows. Snapping
-    the mark forward would carry the old fold's book into the new fold, and because the snapped
-    timestamp is itself a rebalance bar the engine would flatten and re-apply new targets on the
-    same bar - a round trip for no change in exposure.
+    使用经过抽稀的权重数据帧时，折边界通常落在两条权重记录之间。若将标记时点向后对齐，旧折的投资组合就会延续到新折；又因对齐后的时间戳本身恰好是再平衡 bar，引擎会在同一根 bar 上先清仓、再应用新目标权重，相当于在敞口没有变化时进行了一次往返交易。
     """
     observations = [datetime(2024, 1, 1, hour, tzinfo=UTC) for hour in (0, 8, 16)]
-    # Weights only at 00:00; the fold changes at 08:00, which is not a weight timestamp.
+    # 权重仅记录于 00:00；折边界在 08:00 变化，该时点没有对应的权重记录。
     weights = pl.DataFrame(
         {"symbol": ["A"], "timestamp": [observations[0]], "fold": [0], "weight": [1.0]}
     ).with_columns(pl.col("timestamp").cast(pl.Datetime("us", "UTC")))
@@ -208,15 +201,13 @@ def test_fold_boundary_off_the_weight_grid_liquidates_at_the_boundary() -> None:
 
 
 def test_a_fold_boundary_and_a_gap_at_one_moment_insert_one_flat_row() -> None:
-    """Both policies can resolve to the same off-grid moment; the reset must still execute.
+    """两种规则可能解析到同一个不在网格上的时点，但状态重置仍须执行。
 
-    The on-grid path dedupes through a set. Without the same guard on the flat-row path the
-    moment gets two identical rows, and `_target_weights_by_timestamp` rejects duplicate
-    (symbol, timestamp) pairs - so the declared reset would abort the backtest rather than run.
+    网格内路径会用集合去重。若空权重行路径没有相同的保护，该时点就会出现两条重复记录，`_target_weights_by_timestamp` 会拒绝重复的（symbol, timestamp）配对，导致回测中止，无法执行已声明的状态重置。
     """
     observations = [
         datetime(2024, 1, 1, 0, tzinfo=UTC),
-        # 08:00 missing: a gap, and the fold changes across it too
+    # 缺少 08:00：既是观测缺口，折边界也在该时点切换。
         datetime(2024, 1, 1, 16, tzinfo=UTC),
     ]
     weights = pl.DataFrame(
@@ -225,8 +216,7 @@ def test_a_fold_boundary_and_a_gap_at_one_moment_insert_one_flat_row() -> None:
     timeline = pl.DataFrame({"timestamp": observations, "fold": [0, 1]}).with_columns(
         pl.col("timestamp").cast(pl.Datetime("us", "UTC"))
     )
-    # 08:00 has no price bar, so the gap branch falls through to the same _mark call the fold
-    # branch makes for 16:00.
+    # 08:00 没有价格 bar，因此缺口分支会进入与折边界分支在 16:00 调用的同一个 _mark。
     prices = pl.DataFrame({"symbol": ["A", "A"], "timestamp": observations}).with_columns(
         pl.col("timestamp").cast(pl.Datetime("us", "UTC"))
     )
@@ -247,7 +237,7 @@ def test_a_fold_boundary_and_a_gap_at_one_moment_insert_one_flat_row() -> None:
 
 
 def test_a_declared_reset_that_cannot_be_represented_fails_closed() -> None:
-    """A reset with no price bar to execute on is a contract violation, not a no-op."""
+    """没有对应价格 bar 可供执行的状态重置属于约定违例，而非无需处理的操作。"""
     observations = [datetime(2024, 1, 1, hour, tzinfo=UTC) for hour in (0, 8)]
     weights = pl.DataFrame(
         {"symbol": ["A"], "timestamp": [observations[0]], "fold": [0], "weight": [1.0]}
@@ -255,7 +245,7 @@ def test_a_declared_reset_that_cannot_be_represented_fails_closed() -> None:
     timeline = pl.DataFrame({"timestamp": observations, "fold": [0, 1]}).with_columns(
         pl.col("timestamp").cast(pl.Datetime("us", "UTC"))
     )
-    # 08:00 has no price bar, so the declared liquidation cannot be executed anywhere.
+    # 08:00 没有价格 bar，因此无法在任何时点执行已声明的清算。
     prices = pl.DataFrame({"symbol": ["A"], "timestamp": [observations[0]]}).with_columns(
         pl.col("timestamp").cast(pl.Datetime("us", "UTC"))
     )
@@ -271,11 +261,11 @@ def test_a_declared_reset_that_cannot_be_represented_fails_closed() -> None:
 
 
 def test_a_real_observation_gap_still_resets_thinned_weights() -> None:
-    """The counterpart: a hole in the observation grid must still reset state."""
+    """对应的另一种情况：观测网格中出现缺口时，仍须重置状态。"""
     observations = [
         datetime(2024, 1, 1, 0, tzinfo=UTC),
         datetime(2024, 1, 1, 8, tzinfo=UTC),
-        # 16:00 is missing - a real gap in the observation grid
+    # 缺少 16:00 这一时点：观测网格中确实存在缺口。
         datetime(2024, 1, 2, 0, tzinfo=UTC),
     ]
     weights = pl.DataFrame(

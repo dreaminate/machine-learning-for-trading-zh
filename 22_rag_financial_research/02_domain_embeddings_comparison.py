@@ -14,58 +14,54 @@
 # ---
 
 # %% [markdown]
-# # Domain-Specific Embeddings for Financial RAG
+# <a id="domain-specific-embeddings-for-financial-rag"></a>
+#
+# # 金融 RAG 的领域专用嵌入
 #
 # **Docker image**: `ml4t-gpu`
 #
-# **Chapter 22: RAG for Financial Research** (Section 22.4)
+# **第 22 章：金融研究中的 RAG**（第 22.4 节）
 #
-# Two open-weight embedding models index the same 10-K passages and answer the
-# same fifteen queries, and the notebook asks which retrieves better. The
-# interesting part is not the answer. It is that the evaluation this notebook
-# can run without human annotators is too weak to give one, and the notebook
-# measures how weak rather than asserting a ranking on top of it.
+# 两种开放权重嵌入模型对同一组 10-K 片段建立索引，并处理相同的 15 个查询；本
+# Notebook 比较哪种检索效果更好。有意思的并非结论，而是无需人工标注的评估方法
+# 太弱，无法支持明确结论。本 Notebook 会衡量这种局限，而非基于它给模型排名。
 #
-# The models are BGE-large and MiniLM, both pinned to a revision and run
-# locally. OpenAI and Voyage AI candidates are wired up and stay off unless
-# both `USE_LOCAL_MODELS_ONLY` is cleared and the corresponding key is set, so
-# the shipped run costs nothing and contacts nothing.
+# 模型为 BGE-large 和 MiniLM，二者均锁定到特定修订版并在本地运行。OpenAI 和
+# Voyage AI 候选模型已接入，但只有在关闭 `USE_LOCAL_MODELS_ONLY` 并设置相应密钥后
+# 才会启用，因此随附运行无需费用，也不会联系外部服务。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# After working through this notebook you will be able to:
+# 完成本 Notebook 后，你将能够：
 #
-# - Build a retrieval evaluation from an unlabelled corpus, and say which part
-#   of it is a measurement and which part is an assumption.
-# - Read a Precision@k or MRR difference back into the number of documents it
-#   represents, and decide whether that number supports a ranking.
-# - Say what a lexical-overlap relevance proxy can and cannot detect, from the
-#   size of the candidate pool its labels are drawn out of.
-# - Run two pinned open-weight embedding models over the same corpus and query
-#   set, on a GPU, with no managed API in the loop.
+# - 基于未标注语料构建检索评估，并区分其中哪些是测量结果、哪些是人为假设。
+# - 将 Precision@k 或 MRR 的差异还原为对应的文档数量，并判断该数量是否足以支持
+#   模型排序。
+# - 根据标签所取自的候选池规模，说明词汇重合相关性代理指标能够和不能检测什么。
+# - 在 GPU 上运行两个固定版本的开放权重嵌入模型，处理相同语料和查询集，且不依赖
+#   托管 API。
 #
-# **Prerequisites**
+# **前置条件**
 #
-# - The SP100 10-K corpus, read through `data.load_sec_filings`. Note what
-#   [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb) establishes about
-#   it: for most of the corpus the stored text is a window taken around the
-#   filing's first mention of suppliers, not the annual report. The passages
-#   below inherit that, and so does every score in this notebook.
-# - `sentence-transformers`, and a CUDA GPU. `REQUIRE_GPU` refuses a CPU run
-#   rather than producing numbers an hour later that nobody compares against.
-# - Optional: `OPENAI_API_KEY`, `VOYAGE_API_KEY`.
+# - 通过 `data.load_sec_filings` 读取的 SP100 10-K 语料。注意
+#   [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb) 对语料的说明：其中大部分
+#   存储文本是围绕申报文件首次提及供应商的位置截取的窗口，而非完整年度报告。以下
+#   片段都继承了这一特点，因此本 Notebook 中的所有分数也受其影响。
+# - `sentence-transformers` 和 CUDA GPU。若无 GPU，`REQUIRE_GPU` 会拒绝运行，而非
+#   等待一小时后产生无人可比较的数值。
+# - 可选：`OPENAI_API_KEY`、`VOYAGE_API_KEY`。
 #
-# **Book reference**: Section 22.4, which discusses domain embeddings, the
-# FinMTEB benchmark, and Matryoshka embedding compression.
+# **书中对应内容**：第 22.4 节，讨论领域嵌入、FinMTEB 基准和 Matryoshka 嵌入压缩。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
 #
-# The query and document budgets are fixed here so that a later change in the
-# ranking is a change in the embedding and not a change in the workload.
+# ## 设置
+#
+# 此处固定查询数量和文档数量预算，使后续排名变化来自嵌入模型，而非工作负载改变。
 
 # %%
-"""Domain-Specific Embeddings - Compare embedding models for financial retrieval."""
+"""领域专用嵌入：比较用于金融检索的嵌入模型。"""
 
 import hashlib
 import json
@@ -79,19 +75,19 @@ import plotly.graph_objects as go
 import polars as pl
 import torch
 
-# Visualization
+# 可视化
 from IPython.display import Markdown, display
 from plotly.subplots import make_subplots
 
-# ML4T configuration
+# ML4T 配置
 from data import load_sec_filings
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 # %% tags=["parameters"]
-MAX_QUERIES = 0  # 0 means every query in FINANCIAL_QUERIES below
-MAX_DOCUMENTS = 0  # 0 means DEFAULT_DOCUMENT_CAP
-DEFAULT_DOCUMENT_CAP = 200  # passages to keep; the corpus is smaller, so it does not bind
+MAX_QUERIES = 0  # 0 表示使用下方 FINANCIAL_QUERIES 中的所有查询
+MAX_DOCUMENTS = 0  # 0 表示使用 DEFAULT_DOCUMENT_CAP
+DEFAULT_DOCUMENT_CAP = 200  # 保留的片段数；语料规模较小，因此该上限不会生效
 USE_LOCAL_MODELS_ONLY = True
 REQUIRE_GPU = True
 SEED = 42
@@ -114,10 +110,9 @@ EMBEDDING_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Embedding device: {EMBEDDING_DEVICE}")
 
 # %% [markdown]
-# `MAX_QUERIES` and `MAX_DOCUMENTS` are caps, not counts: zero means the
-# notebook uses everything the corpus and the query list produce, subject to
-# `DEFAULT_DOCUMENT_CAP`. The actual counts are printed where each is built,
-# because a cap that never binds says nothing about what ran.
+# `MAX_QUERIES` 和 `MAX_DOCUMENTS` 是上限，并非实际数量：设为零表示使用语料和查询
+# 列表生成的全部内容，但仍受 `DEFAULT_DOCUMENT_CAP` 约束。实际数量会在各自构建时
+# 打印，因为未起作用的上限无法说明实际运行了多少。
 
 # %%
 DOCUMENT_CAP = MAX_DOCUMENTS if MAX_DOCUMENTS > 0 else DEFAULT_DOCUMENT_CAP
@@ -125,24 +120,23 @@ print(f"Query cap:    {MAX_QUERIES if MAX_QUERIES > 0 else 'none'}")
 print(f"Document cap: {DOCUMENT_CAP}")
 
 # %% [markdown]
-# ## 1. The passages being retrieved over
+# <a id="1-the-passages-being-retrieved-over"></a>
 #
-# Eight symbols, their most recent 10-K each, cut into passages of two
-# sentences. The text is real filing prose rather than synthetic snippets,
-# which is what makes the vocabulary worth embedding - and per
-# [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb), most of it is the
-# part of each filing that discusses suppliers. A query about supply chains
-# has more to match here than a query about, say, revenue recognition, and the
-# scores below carry that.
+# ## 1. 参与检索的文本片段
 #
-# The corpus identity is checked against a pinned hash before anything is
-# embedded, so a corpus that has been regenerated stops the run instead of
-# quietly changing every number in it.
+# 选择八个股票代码及各自最近的 10-K，并按每两句话切分为一个片段。这些文本来自真实
+# 申报文件，而非合成片段，因此值得对其中的词汇进行嵌入。根据
+# [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb)，其中大部分文本是各申报
+# 文件中讨论供应商的部分。因此，关于供应链的查询比关于收入确认等主题的查询能在此
+# 语料中找到更多匹配内容，以下分数也反映了这一点。
+#
+# 开始嵌入前，会使用固定哈希核对语料身份。若语料已重新生成，运行会停止，而不会
+# 静默改变所有结果数值。
 
 
 # %%
 def sha256_file(path: Path) -> str:
-    """Return the SHA-256 digest of a local file."""
+    """返回本地文件的 SHA-256 摘要。"""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -175,16 +169,15 @@ for row in filings_df.iter_rows(named=True):
     text = row["text"]
     if not text or len(text) < 200:
         continue
-    # Two sentences per passage, on the "*. *" boundary, skipping fragments.
+    # 每段两句话，按 “*. *” 边界切分，并跳过不完整片段。
     sentences = [s.strip() for s in text.replace("\n", " ").split(". ") if len(s.strip()) > 40]
     for j in range(0, len(sentences) - 1, 2):
         chunk = ". ".join(sentences[j : j + 2]) + "."
         if 80 < len(chunk) < 600:
             chunks.append(f"[{symbol}] {chunk}")
 
-# Sample down to the cap only if the chunking produced more than it. Sampling
-# when it did not would permute the corpus and change nothing else, which is a
-# step that looks like a decision and is not one.
+# 只有当分块数量超过上限时才进行抽样。若数量未超限仍然抽样，只会打乱语料顺序而
+# 不产生其他变化；这一步看起来像是一个决策，实际却不是。
 if len(chunks) > DOCUMENT_CAP:
     rng = np.random.default_rng(SEED)
     keep = sorted(rng.choice(len(chunks), size=DOCUMENT_CAP, replace=False))
@@ -205,25 +198,23 @@ assert FINANCIAL_DOCUMENTS, "The filing slice did not produce any retrieval docu
 assert len(set(FINANCIAL_DOCUMENT_IDS)) == len(FINANCIAL_DOCUMENT_IDS)
 
 # %% [markdown]
-# Every model below sees exactly this list, in this order, so a difference in
-# score is a difference in the embedding.
+# 下方所有模型接收的都是完全相同且顺序一致的文本列表，因此分数差异来自嵌入模型。
 
 # %%
 FINANCIAL_QUERIES = [
-    # Product, IP and compliance language.
+    # 产品、知识产权和合规相关术语。
     ("What competitive threats does the company face from low-cost competitors?", "technical"),
     ("How does the company protect its intellectual property?", "technical"),
     ("What are the company's key product development strategies?", "technical"),
     ("Describe the company's approach to hardware and software integration", "technical"),
     ("What regulatory compliance requirements affect operations?", "technical"),
-    # Risk-factor language. The first of these asks about the topic the corpus
-    # was cut on, which is worth remembering when reading the risk slice.
+    # 风险因素相关文本。第一条查询涉及语料所依据的切分主题，解读风险类结果时应牢记这一点。
     ("What are the main risks to the company's supply chain?", "risk"),
     ("How does the company manage concentration risk in its customer base?", "risk"),
     ("What cybersecurity risks does the company disclose?", "risk"),
     ("How do currency fluctuations affect international operations?", "risk"),
     ("What legal proceedings or litigation risks exist?", "risk"),
-    # Broad business language, with no term of art to key on.
+    # 广泛的商业类文本，没有可用于关键词匹配的专业术语。
     ("How large is the company's workforce?", "general"),
     ("What markets does the company operate in?", "general"),
     ("How does the company distribute its products?", "general"),
@@ -246,35 +237,37 @@ print(f"Query-set SHA-256: {QUERY_SHA256}")
 queries_df.group_by("query_type").len()
 
 # %% [markdown]
-# Five queries in each of three registers. Five is small, and the by-slice
-# numbers later have to be read as five queries rather than as a property of
-# the register - a point section 5 returns to with the counts.
+# 三种表达风格各包含五个查询。每组只有五个查询，因此稍后按类别列出的数值应被视作
+# 五条查询的结果，而非该风格的固有属性；第 5 节会结合计数再次讨论这一点。
 
 # %% [markdown]
-# ## 2. Embedding Model Implementations
+# <a id="2-embedding-model-implementations"></a>
 #
-# We compare multiple embedding approaches:
+# ## 2. 嵌入模型实现
 #
-# | Model Family | Example Candidate | Notes |
+# 比较多种嵌入方法：
+#
+# | 模型类型 | 候选示例 | 说明 |
 # |--------------|-------------------|-------|
-# | General API  | text-embedding-*  | strong baseline, managed service |
-# | Finance API  | finance-adapted API model | domain specialization, managed service |
-# | Open-weight  | BGE / MiniLM / E5-style | local control and cost flexibility |
+# | 通用 API | text-embedding-* | 强基线，托管服务 |
+# | 金融 API | 金融适配型 API 模型 | 领域专用，托管服务 |
+# | 开放权重 | BGE / MiniLM / E5-style | 本地可控且成本灵活 |
 
 # %% [markdown]
-# ### OpenAI Embeddings
+# <a id="openai-embeddings"></a>
 #
-# Managed API service providing high-quality general-purpose embeddings.
-# Requires `OPENAI_API_KEY` environment variable and provides the generic
-# baseline for interpreting whether finance specialization adds value.
+# ### OpenAI 嵌入
+#
+# 托管 API 服务，提供高质量通用嵌入。需要设置 `OPENAI_API_KEY` 环境变量，可作为
+# 通用基线，用于判断金融领域专门化是否带来价值。
 
 
 # %%
 def get_openai_embeddings(texts: list, model: str = "text-embedding-3-small") -> np.ndarray | None:
     """
-    Get embeddings from OpenAI API.
+    从 OpenAI API 获取嵌入。
 
-    Returns None if API unavailable.
+    若 API 不可用，则返回 None。
     """
     import os
 
@@ -300,21 +293,22 @@ def get_openai_embeddings(texts: list, model: str = "text-embedding-3-small") ->
 
 
 # %% [markdown]
-# ### Voyage Finance Embeddings
+# <a id="voyage-finance-embeddings"></a>
 #
-# Domain-specific embedding candidate for technical queries involving WACC,
-# EBITDA, basis points, and other financial terminology.
+# ### Voyage Finance 嵌入
 #
-# It stays off in the shipped run. Where a key is present, it is the one
-# candidate here that was trained on financial text rather than adapted to it.
+# 面向包含 WACC、EBITDA、基点等金融术语的专业查询的领域专用嵌入候选模型。
+#
+# 随附运行中不启用该模型。若设置了密钥，它是此处唯一在金融文本上训练、而非仅
+# 经过领域适配的候选模型。
 
 
 # %%
 def get_voyage_embeddings(texts: list, model: str = "voyage-finance-2") -> np.ndarray | None:
     """
-    Get embeddings from Voyage AI API.
+    从 Voyage AI API 获取嵌入。
 
-    voyage-finance-2 is specifically trained for financial text.
+    voyage-finance-2 专门针对金融文本训练。
     """
     import os
 
@@ -339,12 +333,13 @@ def get_voyage_embeddings(texts: list, model: str = "voyage-finance-2") -> np.nd
 
 
 # %% [markdown]
-# ### Local Open-Weight Embeddings
+# <a id="local-open-weight-embeddings"></a>
 #
-# BGE-large and MiniLM are public, pinned open-weight controls. FinE5 is not a
-# local candidate because its official repository publishes a model card but no
-# runtime files. It is available through a separate managed service, so readers
-# should not expect `from_pretrained()` to download it from Hugging Face.
+# ### 本地开放权重嵌入
+#
+# BGE-large 和 MiniLM 是公开发布、并已固定版本的开放权重对照模型。FinE5 不属于
+# 本地候选模型，因为其官方仓库只发布了模型卡，没有运行所需的文件。它通过单独的
+# 托管服务提供，因此读者不应预期 `from_pretrained()` 会从 Hugging Face 下载该模型。
 
 
 # %%
@@ -352,9 +347,9 @@ def get_sentence_transformer_embeddings(
     texts: list[str], model_name: str, input_type: str
 ) -> np.ndarray:
     """
-    Get embeddings from sentence-transformers (local, free).
+    从 sentence-transformers 获取嵌入（本地运行，免费）。
 
-    Local candidates are mandatory, so any model-load or encoding failure raises.
+    本地候选模型为必需项，因此模型加载或编码失败时会抛出错误。
     """
     warnings.filterwarnings(
         "ignore",
@@ -382,11 +377,12 @@ def get_sentence_transformer_embeddings(
 
 
 # %% [markdown]
-# ## 3. Generate Embeddings for Comparison
+# <a id="3-generate-embeddings-for-comparison"></a>
 #
-# Documents and queries go through each model in turn. BGE-large takes a query
-# prefix and MiniLM does not, which is a property of how each was trained and
-# is applied here rather than left to the reader.
+# ## 3. 为比较生成嵌入
+#
+# 文档和查询依次输入各模型。BGE-large 使用查询前缀，而 MiniLM 不使用。这是各模型
+# 训练方式的属性，本 Notebook 会按此应用，而非留给读者自行处理。
 
 # %%
 print("=== Generating Document Embeddings ===\n")
@@ -394,9 +390,8 @@ print("=== Generating Document Embeddings ===\n")
 document_embeddings = {}
 query_embeddings = {}
 
-# Default to two locally-runnable open-source models so the comparison
-# always exercises a real retrieval workload. API-backed candidates are
-# added only when the corresponding API keys are present.
+# 默认使用两种可在本地运行的开源模型，确保比较始终包含真实检索任务。只有设置相应
+# API 密钥时才加入托管 API 候选模型。
 MODELS: list = [
     (
         "bge-large",
@@ -439,22 +434,23 @@ if not USE_LOCAL_MODELS_ONLY:
 print("Models in run:", [m[0] for m in MODELS])
 
 # %% [markdown]
-# ### Embed the corpus and query set
+# <a id="embed-the-corpus-and-query-set"></a>
 #
-# Every candidate sees the same documents and queries, so a difference in score
-# is a difference in the embedding. The print above names the candidates that
-# survived the environment checks, which is what the scores below are of.
+# ### 对语料和查询集生成嵌入
+#
+# 所有候选模型都接收相同的文档和查询，因此分数差异来自嵌入模型。上方打印出通过
+# 环境检查的候选模型名称，下方分数即为这些模型的结果。
 
 # %%
 for model_name, embed_fn in MODELS:
     print(f"Embedding with {model_name}...")
 
-    # Embed documents
+    # 对文档生成嵌入
     doc_emb = embed_fn(FINANCIAL_DOCUMENTS, "document")
     if doc_emb is not None:
         document_embeddings[model_name] = doc_emb
 
-    # Embed queries
+    # 对查询生成嵌入
     query_texts = [q[0] for q in FINANCIAL_QUERIES]
     query_emb = embed_fn(query_texts, "query")
     if query_emb is not None:
@@ -467,62 +463,59 @@ if missing_local_models:
     raise RuntimeError(f"Missing required local embedding results: {missing_local_models}")
 
 # %% [markdown]
-# A missing key narrows the candidate set and changes nothing else. The two
-# local models are required, and their absence raises rather than shrinking the
-# comparison to one model without saying so.
+# 缺少密钥只会缩小候选集，不会改变其他设置。两种本地模型为必需项；如果它们缺失，
+# 程序会报错，而不会在不作说明的情况下把比较缩减为单个模型。
 
 # %% [markdown]
-# ## 4. Scoring the retrieval, and what the score is against
+# <a id="4-scoring-the-retrieval-and-what-the-score-is-against"></a>
 #
-# Retrieval quality is a comparison against a set of documents someone decided
-# were the right answers. Nobody has annotated this corpus, so this notebook
-# builds that set out of term overlap and then measures agreement with it:
+# ## 4. 为检索评分，以及评分所依据的标准
 #
-# - **Cosine similarity** ranks documents against a query.
-# - **Precision@k** counts how many of the top k are in the proxy set.
-# - **Mean reciprocal rank** records how early the first one appears.
+# 检索质量的评估依赖于一组由人工判定为正确答案的文档。由于没有人为此语料添加标注，
+# 本 Notebook 根据词汇重合构造该文档集，再衡量检索结果与其一致的程度：
 #
-# The proxy is the weak part, and the section that builds it measures how
-# weak before any model is scored against it. Read every
-# number after this point as agreement with a term-overlap rule, not as
-# retrieval quality.
+# - **余弦相似度**：根据文档与查询的相似度排序。
+# - **Precision@k**：统计排名前 k 的文档中有多少属于代理相关文档集。
+# - **平均倒数排名**：记录第一个代理相关文档出现得有多靠前。
+#
+# 代理标注是薄弱环节；构造代理标注的小节会在对任何模型评分前先衡量其局限。此后
+# 所有数值都应视为与词汇重合规则的一致程度，而非检索质量。
 
 # %% [markdown]
-# ### Cosine similarity
+# <a id="cosine-similarity"></a>
 #
-# One matrix of query-document similarities per model. Both models already
-# return unit vectors, so the normalization below is a guard rather than a
-# transformation.
+# ### 余弦相似度
+#
+# 每个模型对应一份查询—文档相似度矩阵。两种模型返回的向量已是单位向量，因此
+# 下方的归一化是保护措施，而非数据变换。
 
 
 # %%
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Compute cosine similarity matrix between query and document embeddings."""
-    # Normalize
+    """计算查询嵌入与文档嵌入之间的余弦相似度矩阵。"""
+    # 归一化
     a_norm = a / np.linalg.norm(a, axis=1, keepdims=True)
     b_norm = b / np.linalg.norm(b, axis=1, keepdims=True)
 
-    # Compute similarity
+    # 计算相似度
     return np.dot(a_norm, b_norm.T)
 
 
 # %% [markdown]
-# ### The proxy labels, and the pool they are drawn from
+# <a id="the-proxy-labels-and-the-pool-they-are-drawn-from"></a>
 #
-# Drop the stopwords from a query, count how many of the remaining terms appear
-# in each document, and call the three highest-scoring documents relevant.
+# ### 代理标签及其候选池
 #
-# Two properties of that rule decide how to read everything below. The first is
-# that it favours literal term coverage, so it rewards a retriever for lexical
-# matching and cannot reward one for understanding a paraphrase - which is the
-# thing an embedding is supposed to add.
+# 从查询中去除停用词，统计剩余词语在各文档中的出现数量，并将得分最高的三份文档
+# 标记为相关。
 #
-# The second is that "the three highest" is only a ranking where the scores
-# differ. Overlap is a small integer, so the third-placed document often shares
-# its score with many others and the tie-break decides the label by a hash of
-# the document text. The cell below measures that directly: for each query it
-# records the overlap score the third label was taken at, and how many
-# documents in the corpus carry that same score.
+# 该规则有两项特点决定了下方结果的解读方式。第一，它偏好字面词项覆盖，因此会奖励
+# 词法匹配，却不能奖励对同义改写的理解，而这正是嵌入模型应当带来的能力。
+#
+# 第二，“得分最高的三份”只有在分数不同时才构成明确排名。词项重合数是较小的整数，
+# 因而第三名文档通常与许多其他文档得分相同；此时根据文档文本哈希打破平局，决定
+# 哪些文档被标记。下方单元会直接衡量这一现象：记录每个查询的第三个标签所对应的
+# 重合分数，以及语料中有多少文档具有相同分数。
 
 
 # %%
@@ -549,7 +542,7 @@ STOPWORDS = {
 
 
 def get_relevance_labels(query: str, documents: list[str], document_ids: list[str]) -> list[bool]:
-    """Label the three documents with the highest query-term overlap as relevant.
+    """将查询词项重合数最高的三份文档标记为相关。
 
     Ties break on the document id, so the label set does not depend on corpus
     order. Documents with no overlap are never labelled, so a query matching
@@ -573,7 +566,7 @@ for query, _query_type in FINANCIAL_QUERIES:
 
 # %%
 def overlap_scores(query: str, documents: list[str]) -> list[int]:
-    """Query-term overlap count for every document, the quantity the labels rank on."""
+    """返回每份文档与查询的词项重合数，即用于排序标签的数值。"""
     terms = [w.lower().strip("?.,") for w in query.split() if w.lower() not in STOPWORDS]
     return [sum(1 for term in terms if term in doc.lower()) for doc in documents]
 
@@ -581,7 +574,7 @@ def overlap_scores(query: str, documents: list[str]) -> list[int]:
 def cutoff_and_ties(
     query: str, documents: list[str], document_ids: list[str]
 ) -> tuple[int, int, int]:
-    """Overlap score of the last label, how many documents share it, how many of those got a label."""
+    """返回最后一个标签的重合分数、共享该分数的文档数及其中被标记的数量。"""
     scores = overlap_scores(query, documents)
     labelled = [
         i for i, keep in enumerate(get_relevance_labels(query, documents, document_ids)) if keep
@@ -613,35 +606,29 @@ proxy_ties = (
 proxy_ties.with_columns(pl.col("query").str.slice(0, 44))
 
 # %% [markdown]
-# `cutoff_overlap` is the overlap score of the lowest-scoring labelled
-# document. `tied_at_cutoff` counts every document in the corpus at that score,
-# `labels_from_tie` is how many of the three labels were taken from among them,
-# and `tied_but_unlabelled` is the remainder: documents the rule scored exactly
-# as highly as a label it did award, and did not award, because the tie-break
-# is a hash of the document text.
+# `cutoff_overlap` 是得分最低的已标注文档所对应的词项重合数。`tied_at_cutoff` 统计
+# 语料中所有具有该分数的文档；`labels_from_tie` 表示三个标签中有多少来自这些文档；
+# `tied_but_unlabelled` 则是余下的文档：它们得分与已被标记的文档完全相同，却因按
+# 文本哈希打破平局而未获标签。
 #
-# Those are the documents a retriever gets no credit for returning. Where the
-# last column runs into the tens, the label set is not a relevance judgment at
-# the margin - it is a coin toss the retriever has to match.
+# 检索器返回这些文档时不会获得任何评分。当最后一列达到数十份文档时，标签集对边界
+# 文档就不再是真正的相关性判断，而变成检索器必须碰巧匹配的随机结果。
 #
-# Note what this does not track: how common the query's words are. The query
-# overlapping the most documents in this corpus is among the least arbitrary,
-# because its labels sit at a score few documents reach.
+# 注意，此处并未跟踪查询词语的常见程度。在本语料中，与最多文档重合的查询反而是
+# 最不随意的查询之一，因为其标签对应的重合分数只有少数文档能够达到。
 
 
 # %% [markdown]
 # ### Precision@k
 #
-# The share of the top k retrieved documents that carry a proxy label. Its
-# ceiling is not 1 for every k: with at most three labelled documents per
-# query, Precision@5 cannot exceed three in five however good the retrieval
-# is, so P@3 and P@5 are not on the same scale and a fall between them is
-# arithmetic rather than a decline.
+# 排名前 k 的检索文档中带有代理标签的比例。其上限并非对所有 k 都等于 1：每个查询
+# 最多只有三份已标注文档，因此即使检索完全正确，Precision@5 也不可能高于 3/5。
+# 所以 P@3 与 P@5 的尺度不同，两者数值下降是计算方式所致，并不表示检索表现变差。
 
 
 # %%
 def stable_rank_indices(similarities: np.ndarray, document_ids: list[str]) -> list[int]:
-    """Rank scores descending with immutable document identity as the tie-break."""
+    """按分数降序排序，并以不可变的文档标识打破平局。"""
     return sorted(
         range(len(similarities)),
         key=lambda index: (-float(similarities[index]), document_ids[index]),
@@ -649,30 +636,31 @@ def stable_rank_indices(similarities: np.ndarray, document_ids: list[str]) -> li
 
 
 # %% [markdown]
-# Apply the stable ranking rule to Precision@k.
+# 对 Precision@k 应用稳定排序规则。
 
 
 # %%
 def compute_precision_at_k(
     similarities: np.ndarray, relevance: list, document_ids: list[str], k: int = 3
 ) -> float:
-    """Compute Precision@k for a single query."""
+    """计算单个查询的 Precision@k。"""
     top_k_indices = stable_rank_indices(similarities, document_ids)[:k]
     top_k_relevant = sum(relevance[i] for i in top_k_indices)
     return top_k_relevant / k
 
 
 # %% [markdown]
-# ### Mean reciprocal rank
+# <a id="mean-reciprocal-rank"></a>
 #
-# One over the rank of the first labelled document, averaged over queries. It
-# reaches 1 when every query puts a labelled document first, and it does not
-# have the k-dependent ceiling Precision@k has.
+# ### 平均倒数排名
+#
+# 对每个查询，取首个带标签文档排名的倒数，再对查询求平均。若每个查询都将带标签
+# 文档排在首位，该值为 1；它不像 Precision@k 那样具有随 k 变化的上限。
 
 
 # %%
 def compute_mrr(similarities: np.ndarray, relevance: list, document_ids: list[str]) -> float:
-    """Compute Mean Reciprocal Rank for a single query."""
+    """计算单个查询的平均倒数排名。"""
     ranked_indices = stable_rank_indices(similarities, document_ids)
     for rank, idx in enumerate(ranked_indices, 1):
         if relevance[idx]:
@@ -692,10 +680,10 @@ for model_name in document_embeddings:
     doc_emb = document_embeddings[model_name]
     q_emb = query_embeddings[model_name]
 
-    # Compute similarity matrix
+    # 计算相似度矩阵
     sim_matrix = cosine_similarity(q_emb, doc_emb)
 
-    # Evaluate each query
+    # 逐条评估查询
     for i, (query, query_type) in enumerate(FINANCIAL_QUERIES):
         relevance = get_relevance_labels(query, FINANCIAL_DOCUMENTS, FINANCIAL_DOCUMENT_IDS)
 
@@ -721,14 +709,14 @@ results_df = pl.DataFrame(results)
 print(f"Evaluated {len(results)} query-model combinations")
 
 # %% [markdown]
-# Thirty rows: two models against fifteen queries, each scored against the same
-# labels.
+# 共 30 行：两个模型分别评估 15 个查询，且都使用相同标签评分。
 
 # %% [markdown]
-# ## 5. Results
+# <a id="5-results"></a>
 #
-# Two aggregates, then the count behind them. The count is the part that
-# decides whether the aggregates support anything.
+# ## 5. 结果
+#
+# 先展示两个汇总指标，再给出其背后的计数。正是这些计数决定汇总指标能否支持结论。
 
 # %%
 if len(results) == 0:
@@ -738,7 +726,7 @@ if len(results) == 0:
     )
 
 # %%
-# Aggregate by model
+# 按模型汇总
 model_summary = (
     results_df.group_by("model")
     .agg(
@@ -754,10 +742,10 @@ print("=== Model Comparison (Overall) ===\n")
 model_summary
 
 # %% [markdown]
-# Read `avg_p@5` against a ceiling of three in five, not against one.
+# 解读 `avg_p@5` 时，上限应按 3/5 计算，而非 1。
 
 # %%
-# Aggregate by model and query type
+# 按模型和查询类型汇总
 type_summary = (
     results_df.group_by(["model", "query_type"])
     .agg(
@@ -771,11 +759,12 @@ print("\n=== Model Comparison by Query Type ===\n")
 type_summary
 
 # %% [markdown]
-# ### The same difference, counted in documents
+# <a id="the-same-difference-counted-in-documents"></a>
 #
-# A percentage difference between two models over fifteen queries is a small
-# number of documents wearing a large-looking number. Convert it back before
-# reading it as a ranking.
+# ### 将相同差异还原为文档数量
+#
+# 在 15 个查询上的模型百分比差异，可能只是少数几份文档造成的，却会呈现为很大的
+# 数值。将其换算回文档数量后，再判断是否足以排序。
 
 # %%
 top3_hits = (
@@ -815,11 +804,12 @@ models the other way.
 )
 
 # %% [markdown]
-# ## 6. The comparison as a chart
+# <a id="6-the-comparison-as-a-chart"></a>
 #
-# Left, the overall Precision@3. Right, MRR split by query register. Both
-# axes run to 1 so the bars are read against the scale the metric can reach,
-# not against each other.
+# ## 6. 图表形式的比较
+#
+# 左侧为整体 Precision@3，右侧为按查询表达风格拆分的 MRR。两图的纵轴均延伸至 1，
+# 因此应根据指标可能达到的尺度解读柱高，而非相互比较。
 
 # %%
 fig = make_subplots(
@@ -878,37 +868,38 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Each right-hand bar averages five queries, so the ordering within a register
-# rests on a handful of documents. The registers are there to show that one
-# aggregate can hide a reversal, not to rank the models per register.
+# 右侧每根柱平均五个查询，因此每种表达风格内的排序仅基于少数文档。分组展示旨在
+# 说明单一汇总指标可能掩盖排序反转，并非为了在每种风格内给模型排名。
 
 # %% [markdown]
-# ## 7. What this evaluation can and cannot decide
+# <a id="7-what-this-evaluation-can-and-cannot-decide"></a>
 #
-# ### What it decides
+# ## 7. 这项评估能够和不能确定什么
 #
-# It decides that the pipeline works: two models with different dimensions load
-# from pinned revisions, embed the same corpus on the same device, and produce
-# rankings that a metric can be computed over. That is worth having before any
-# model is chosen, because it is the part a reader has to rebuild for their own
-# corpus.
+# <a id="what-it-decides"></a>
 #
-# ### What it does not decide
+# ### 能确定的内容
 #
-# It does not decide which model to deploy. The evidence against that is in
-# the document counts above and in the tie column of the proxy section: the two
-# models are separated by a single document, and for several of the queries the
-# labels they are scored against were settled by a tie-break rather than by the
-# query.
+# 它能够确认流程可运行：从已固定版本加载的两种不同维度模型，可以在同一设备上为
+# 相同语料生成嵌入，并产生可供指标计算的排序。在选择模型前确认这一点很有价值，
+# 因为读者需要为自己的语料重建这部分流程。
 #
-# ### What would decide it
+# <a id="what-it-does-not-decide"></a>
 #
-# Human relevance judgments on a query set drawn from the questions analysts
-# actually ask, sized so that a difference between two models is more than one
-# document. Latency and cost measured on the same workload, because an embedding
-# that retrieves marginally better and costs ten times more is not better. And a
-# corpus cut the way production will cut it: this one is a supplier window,
-# and the first section says why that matters.
+# ### 不能确定的内容
+#
+# 它无法确定应部署哪种模型。上方的文档计数和代理标签部分的并列计数已说明这一点：
+# 两种模型只差一份文档；而对若干查询而言，用于评分的标签是通过打破平局决定的，
+# 并非由查询词项所决定。
+#
+# <a id="what-would-decide-it"></a>
+#
+# ### 需要哪些证据才能判断
+#
+# 需要对来自分析师实际问题的查询集进行人工相关性标注，样本规模也应足以使两种模型
+# 之间的差异不止一份文档。还需在相同工作负载上测量延迟和成本，因为检索效果略好、
+# 但成本高十倍的嵌入模型并不更优。最后，还要使用与生产环境相同方式切分的语料：
+# 本例采用的是供应商主题窗口，第 1 节已说明这为何重要。
 
 # %%
 best_model = model_summary.row(0, named=True)
@@ -922,9 +913,11 @@ for row in model_summary.iter_rows(named=True):
     )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# Every number below is read out of this run rather than written into the text.
+# ## 主要结论
+#
+# 下方的所有数值均由本次运行直接生成，并非预先写入文本。
 
 # %%
 slice_leaders = (
@@ -988,6 +981,5 @@ completion_record = {
 print(f"COMPLETION_RECORD={json.dumps(completion_record, sort_keys=True)}")
 
 # %% [markdown]
-# **Next**: [`03_hybrid_retrieval`](03_hybrid_retrieval.ipynb) combines these
-# embeddings with BM25 keyword search through reciprocal rank fusion, and scores
-# the combined ranking against the same kind of proxy.
+# **下一步**：[`03_hybrid_retrieval`](03_hybrid_retrieval.ipynb) 将这些嵌入与 BM25
+# 关键词搜索结合，并通过倒数排名融合得到综合排序，再使用同类代理标注评分。

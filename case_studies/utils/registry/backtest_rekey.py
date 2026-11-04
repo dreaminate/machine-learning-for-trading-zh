@@ -1,27 +1,23 @@
-"""What holds a backtest address, and does it still resolve.
+"""回测地址存在哪里，以及地址现在是否仍可解析。
 
-A re-key moves ``backtest_runs.backtest_hash`` without recomputing anything, so its
-acceptance test is not a number to replay. It is two questions asked of the registry and
-the filesystem together:
+重映射会更改 ``backtest_runs.backtest_hash``，而不重新计算任何内容，因此验收依据不是重新
+运行计算得到某个数字，而是同时核查注册表和文件系统的两个问题：
 
-1. Does every reference that resolved before the migration still resolve after it?
-2. Does every row have an artifact directory, and every artifact directory a row?
+1. 迁移前可解析的每条引用，迁移后是否仍可解析？
+2. 每一行是否都有制品目录？每个制品目录是否都有对应行？
 
-Both have to be asked, and the second has to be counted in both directions. The
-2026-09-14 re-key committed clean over 37,484 broken references because
-``PRAGMA foreign_key_check`` is telling the truth about columns and four of the ten sites
-holding a backtest address carry no foreign key, two of them being JSON documents that no
-column-level check can see. Its restore then put the registries back and left every
-artifact directory renamed, which read as a completed rollback under every check that
-looked only at the database: 2,365 rows with no directory and 2,365 directories with no
-row, a symmetry that says rename rather than loss and that nothing was asking about.
+两个问题都必须检查；第二个还必须按两个方向分别计数。2026-09-14 的重映射在迁移后提交
+干净，但实际造成了 37,484 条引用失效，因为 ``PRAGMA foreign_key_check`` 只会如实报告
+列级引用；十处保存回测地址的位置中，有四处没有外键，其中两处还是列级检查无法看到的
+JSON 文档。随后恢复注册表时却把每个制品目录都保留为改名后的状态。只看数据库的检查都
+认为回滚已完成，但实际有 2,365 行没有目录、2,365 个目录没有对应行。两边数量相同，说明
+发生的是改名而非数据丢失；此前没有检查会检查这一点。
 
-So the site list here is *derived*, not written down. :func:`hash_bearing_sites` reads the
-schema and asks every text column whether it holds a registered address, which covers a
-table added after this module was written. A list cannot.
+因此，此处的位置清单是*动态推导*的，而非手工列出。
+:func:`hash_bearing_sites` 会读取 schema，并检查每个文本列是否包含注册地址，因此也能涵盖
+本模块编写之后才加入的表。静态清单做不到这一点。
 
-Reading a registry is always read-only: these files are shared, and two risk lanes write
-them while this runs.
+读取注册表始终是只读操作：这些文件由多个流程共享，运行期间有两条风险工作流会向其写入。
 """
 
 from __future__ import annotations
@@ -34,8 +30,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-# Schema readers, imported rather than copied so the two cannot drift. `fold_renumbering`
-# is the migration of this shape the package already carries.
+# 导入 schema 读取器而不复制实现，避免两处逻辑逐渐偏离。`fold_renumbering` 是本包已有
+# 此类数据结构的迁移实现。
 from .fold_renumbering import _table_columns, _tables
 from .specs import (
     _DEFAULT_ELIDED_CONFIG_KEYS,
@@ -65,17 +61,15 @@ __all__ = [
     "registered_addresses",
 ]
 
-#: Every identity this registry family declares is twelve hex characters. The width is
-#: load-bearing: ``cohort_metrics.member_digest`` is a sha256 over member addresses, so a
-#: pattern that accepted 12 *to* 64 would read that derived value as a reference and call
-#: it dangling. Sixty-four hex characters contain no twelve-character token under the
-#: boundaries below, which is what keeps the two apart.
+#: 此注册表族声明的每个身份均由 12 位十六进制字符组成。此长度至关重要：
+#: ``cohort_metrics.member_digest`` 是对成员地址计算的 sha256 摘要；若模式同时接受
+#: 12 至 64 位，就会把这个派生值识别为引用，并误报为失效。按下方边界规则，64 位十六进制
+#: 字符串中不会包含完整的 12 位令牌，因此两者能够区分。
 IDENTITY_WIDTH = 12
 
 _IDENTITY_TOKEN = re.compile(rf"(?<![0-9a-f])[0-9a-f]{{{IDENTITY_WIDTH}}}(?![0-9a-f])")
 
-#: The columns that *declare* an identity rather than referring to one. A value here is
-#: not a reference and cannot dangle.
+#: 用于*声明*身份而非引用身份的列。此类列中的值不是引用，因此不会失效。
 _DECLARING_COLUMNS: tuple[tuple[str, str], ...] = (
     ("backtest_runs", "backtest_hash"),
     ("training_runs", "training_hash"),
@@ -86,35 +80,30 @@ _DECLARING_COLUMNS: tuple[tuple[str, str], ...] = (
     ("causal_runs", "causal_hash"),
 )
 
-#: Columns that hold hash-shaped text which is not a registry identity, so a token in them
-#: resolving to nothing says nothing. ``official_populations.name`` carries a git commit
-#: prefix (``g`` then twelve hex) beside the prediction hash the population was cut from.
-#: They are reported like any other column rather than suppressed: the gate is a per-column
-#: delta, so a constant over-count cannot hide a reference that broke, and suppressing a
-#: column is how a site stops being watched.
+#: 保存类似哈希的文本、但该文本并非注册表身份的列，因此其中的令牌无法解析并不说明任何问题。
+#: ``official_populations.name`` 在该总体据以生成的预测哈希旁，还包含 git commit 前缀
+#:（一个 ``g`` 后跟 12 位十六进制字符）。这些列与其他列一样报告，而不会被隐藏：门槛比较
+#: 每列的前后差值，因此恒定的多计数不会掩盖新失效的引用；隐藏某列则意味着不再监测该位置。
 
-#: Artifact subdirectories that are not a backtest address. A quarantined directory is
-#: deliberately outside the bijection: it is what a merged collision left behind, and
-#: counting it would report the merge as a broken migration.
+#: 不属于回测地址的制品子目录。隔离目录有意排除在一一对应检查之外：它是合并地址冲突
+#: 后留下的目录；若将其纳入统计，就会把已成功的合并误报为迁移失败。
 QUARANTINE_DIRNAME = ".quarantine"
 
-#: How far two artifacts may drift and still be the same result. A float sum is not
-#: associative, so the same computation reduced in a different order lands within an ulp or
-#: two; the observed gap in the nine is 5.6e-17 on values of order 0.05. These are wide
-#: enough to absorb that and far too tight to absorb a different run: the smallest real
-#: disagreement measured is 0.4 on a return.
+#: 两份制品最多可以有多大差异仍被视为同一结果。浮点求和不满足结合律，因此相同计算以不同
+#: 顺序归约时，结果会相差一至两个 ulp；九个注册表中，在约 0.05 的数值上观察到的差异
+#: 为 5.6e-17。该容差足以吸收这种误差，同时远小于不同运行之间的差异：实测收益上的最小
+#: 真实差异为 0.4。
 _ARTIFACT_ATOL = 1e-12
 _ARTIFACT_RTOL = 1e-9
 
 
 @contextmanager
 def open_readonly(registry: Path | str) -> Iterator[sqlite3.Connection]:
-    """Open a registry for reading and nothing else, and close it on the way out.
+    """只读打开注册表，并在退出时关闭连接。
 
-    A context manager rather than a bare connection because ``sqlite3.Connection.__exit__``
-    ends the transaction and leaves the handle open. These registries are shared and two of
-    them are under live writes, so a scan over the nine must not leave eighteen descriptors
-    and their WAL mappings open until the garbage collector gets to them.
+    使用上下文管理器而不是直接返回连接，因为 ``sqlite3.Connection.__exit__`` 只会结束事务，
+    不会关闭连接。这些注册表由多个流程共享，其中两个目前有其他进程持续写入；扫描全部九个注册
+    表时，不能将十八个文件描述符及其 WAL 映射留到垃圾回收器处理。
     """
     db = sqlite3.connect(f"file:{Path(registry)}?mode=ro", uri=True)
     try:
@@ -124,10 +113,10 @@ def open_readonly(registry: Path | str) -> Iterator[sqlite3.Connection]:
 
 
 def declared_identities(db: sqlite3.Connection) -> dict[str, set[str]]:
-    """Every identity the registry declares, by the table that owns it.
+    """按身份所属表，返回该注册表声明的所有身份。
 
-    A table absent from this registry contributes an empty set rather than raising, because
-    the nine canonical registries were created over months and do not all carry every table.
+    此注册表中不存在的表返回空集合，而不抛出异常，因为这九个规范注册表是在数月间陆续创建的，
+    并非每个都包含所有表。
     """
     owned: dict[str, set[str]] = {}
     present = set(_tables(db))
@@ -142,19 +131,19 @@ def declared_identities(db: sqlite3.Connection) -> dict[str, set[str]]:
 
 
 def registered_addresses(db: sqlite3.Connection) -> set[str]:
-    """The addresses ``backtest_runs`` currently holds."""
+    """返回 ``backtest_runs`` 当前保存的地址。"""
     return declared_identities(db)["backtest_runs"]
 
 
 @dataclass(frozen=True)
 class HashSite:
-    """One ``(table, column)`` that holds at least one registered backtest address."""
+    """保存至少一个已登记回测地址的 ``(table, column)``。"""
 
     table: str
     column: str
-    #: values that are an address and nothing else
+    #: 这些值本身就是地址，不包含其他内容。
     bare: int
-    #: values that are a document with an address inside, which no column rewrite reaches
+    #: 这些值是包含地址的文档，列级改写无法触及其内部地址。
     embedded: int
 
     @property
@@ -169,13 +158,13 @@ class HashSite:
 def hash_bearing_sites(
     db: sqlite3.Connection, addresses: Iterable[str] | None = None
 ) -> list[HashSite]:
-    """Every column holding a registered backtest address, found by asking rather than listing.
+    """通过查询而非手动列举，找出保存已登记回测地址的所有列。
 
-    *addresses* defaults to what ``backtest_runs`` declares. Pass a different set to ask the
-    question of a subset, such as only the rows a migration plans to move.
+    *addresses* 默认为 ``backtest_runs`` 声明的地址。也可传入其他地址集合，以只检查某个
+    子集，例如迁移计划要移动的行。
 
-    The declaring column itself is excluded: ``backtest_runs.backtest_hash`` is where an
-    address lives, not a reference to one.
+    声明地址的列本身会排除在外：``backtest_runs.backtest_hash`` 是地址本身所在的位置，
+    而非对地址的引用。
     """
     wanted = set(addresses) if addresses is not None else registered_addresses(db)
     if not wanted:
@@ -199,7 +188,7 @@ def hash_bearing_sites(
 
 @dataclass(frozen=True)
 class DanglingCount:
-    """How many values in one column name an identity the registry does not hold."""
+    """统计单列中有多少个值指向注册表未保存的身份。"""
 
     table: str
     column: str
@@ -207,24 +196,20 @@ class DanglingCount:
 
 
 def dangling_references(db: sqlite3.Connection) -> dict[tuple[str, str], int]:
-    """Per column, how many values name an identity no declaring table holds.
+    """按列统计有多少个值指向任何声明表都未保存的身份。
 
-    By value rather than by schema, because two of the ten sites a backtest address reaches
-    are JSON documents and none of the four the 2026-09-14 run missed carries a foreign key.
+    此处按值统计，而非按 schema 列统计：回测地址涉及的十处位置中，有两处是 JSON 文档；
+    2026-09-14 那次运行漏掉的四处位置都没有外键。
 
-    **Tokens, not rows.** A document contributes one count per broken *occurrence* inside
-    it, so an address named twice counts twice. Per row it would contribute one whether one
-    member dangled or forty, so a migration that broke thirty-nine more references inside a
-    snapshot that already dangled would move no count at all - in the two columns this check
-    exists to cover, and nowhere else. Occurrences rather than distinct addresses because
-    both sides of the delta are counted the same way, and a repeated member in a snapshot is
-    itself a reference that has to keep resolving.
+    **统计地址出现次数，而非行数。** 对于文档中的失效引用，每次出现都计数；同一地址出现
+    两次就计两次。若按行计数，无论某行有一个还是四十个失效成员都只计一次，因此即使某个快照
+    已有失效引用，迁移又在其中造成三十九条引用失效，行数也不会变化——而本检查正是为了检测
+    这两列中的问题，并不检查其他内容。按出现次数而非不同地址计数，是因为前后两边都以相同
+    方式计算差值；快照中的重复成员本身也是必须继续可解析的引用。
 
-    **The number is only meaningful as a delta.** A healthy registry dangles by design: a
-    superseded population generation keeps its old member list as history, and a population
-    published before its sweep finishes names members that do not exist yet. So the question
-    a migration has to answer is whether a count went up, which is
-    :func:`referential_regressions`.
+    **该数值只有作为差值才有意义。** 健康的注册表也会按设计保留失效引用：被替代的总体代际会
+    将旧成员列表作为历史保留，而在扫描完成前发布的总体会引用尚不存在的成员。因此，迁移要回答
+    的问题是计数是否增加；这由 :func:`referential_regressions` 判断。
     """
     known: set[str] = set()
     for owned in declared_identities(db).values():
@@ -252,10 +237,10 @@ def dangling_references(db: sqlite3.Connection) -> dict[tuple[str, str], int]:
 def referential_regressions(
     before: dict[tuple[str, str], int], after: dict[tuple[str, str], int]
 ) -> dict[tuple[str, str], tuple[int, int]]:
-    """The columns that dangle more after than before, as ``{site: (before, after)}``.
+    """返回失效引用数增加的列，格式为 ``{site: (before, after)}``。
 
-    Empty means no reference that resolved before fails to resolve now. That, and not an
-    absolute count of zero, is what a migration has to hold.
+    结果为空表示此前可解析的引用目前仍全部可解析。迁移必须满足的是这一条件，而非失效引用
+    的绝对计数为零。
     """
     return {
         site: (before.get(site, 0), count)
@@ -266,7 +251,7 @@ def referential_regressions(
 
 @dataclass(frozen=True)
 class Bijection:
-    """Whether ``backtest_runs`` and ``run_log/backtest/`` name the same set of addresses."""
+    """判断 ``backtest_runs`` 与 ``run_log/backtest/`` 中的地址集合是否完全相同。"""
 
     rows: int
     directories: int
@@ -279,12 +264,11 @@ class Bijection:
 
 
 def directory_bijection(case_dir: Path | str, *, registry: Path | str | None = None) -> Bijection:
-    """Count rows with no artifact directory and directories with no row, both ways.
+    """分别统计没有制品目录的行数，以及没有对应行的制品目录数。
 
-    Counting one direction is what made the 2026-09-15 breakage invisible: the registries
-    passed ``integrity_check`` with zero dangling members while every artifact directory sat
-    under a name no row claimed. The symmetry of the two counts is also what said the cause
-    was a rename and not data loss, so both numbers are reported even when both are zero.
+    2026-09-15 的故障正是因为只统计一个方向才未被发现：注册表的 ``integrity_check`` 通过，
+    失效成员计数为零，但每个制品目录都使用了没有行记录的名称。两个方向的计数对称，也据此确认
+    原因是重命名而非数据丢失，因此即使两项计数都为零，也一并报告。
     """
     root = Path(case_dir)
     db_path = Path(registry) if registry is not None else root / "run_log" / "registry.db"
@@ -309,7 +293,7 @@ def directory_bijection(case_dir: Path | str, *, registry: Path | str | None = N
 
 
 def _text_values(db: sqlite3.Connection, table: str, column: str) -> list[tuple[str]]:
-    """Every non-null string in one column, or nothing when the column cannot be read."""
+    """返回单列中每个非空字符串；若无法读取该列，则不返回任何内容。"""
     try:
         return [
             (row[0],)
@@ -321,13 +305,13 @@ def _text_values(db: sqlite3.Connection, table: str, column: str) -> list[tuple[
 
 
 # --------------------------------------------------------------------------------------
-# Planning a re-key
+# 规划地址重映射
 # --------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class Row:
-    """One ``backtest_runs`` row, with the address it is stored under and the one it computes."""
+    """一条 ``backtest_runs`` 记录，包含其存储地址和根据内容计算的地址。"""
 
     address: str
     computed: str
@@ -344,13 +328,12 @@ class Row:
 
 @dataclass(frozen=True)
 class Merge:
-    """Two or more rows computing one address, and whether they may be merged.
+    """两个或更多记录计算出同一地址时，判断它们是否可以合并。
 
-    ``proved`` is the whole gate. A target is occupied only when two rows carry the same
-    spec under today's hasher, and the elision proof says the spec did not move and the
-    hasher did, so an occupied target should mean the incumbent is a byte-identical twin.
-    Where that is not true, two genuinely different results are claiming one address, which
-    is a question about the hasher and not a case this migration decides.
+    ``proved`` 是完整的准入条件。只有当两个记录在当前哈希算法下携带相同规格，且省略默认项
+    的证据表明规格未变、仅哈希算法发生变化时，目标地址才会被占用；因此已占用的目标应当对应
+    字节完全相同的副本。若不满足这一点，就意味着两个真正不同的结果占用了同一地址。这属于
+    哈希算法问题，不由本迁移处理。
     """
 
     target: str
@@ -362,18 +345,18 @@ class Merge:
 
 @dataclass(frozen=True)
 class RekeyPlan:
-    """What a re-key would do to one registry, and whether it may run at all."""
+    """说明重映射会如何处理某个注册表，以及是否允许执行。"""
 
     case_study: str
     rows: int
     reachable: int
-    #: survivor address -> the address it computes, for every row that moves and stays
+    #: 对每条迁移或保留的记录，存储地址 -> 根据该记录计算出的地址
     mapping: dict[str, str]
     merges: tuple[Merge, ...]
-    #: addresses neither today's hasher nor the pre-elision one explains
+    #: 当前哈希器和省略默认值之前的哈希器都无法解释的地址
     unexplained: tuple[str, ...]
-    #: addresses the re-key would read or write that are already an identity of some other
-    #: kind in this registry - the vacated side as well as the minted one
+    #: 重映射将要读取或写入、但已在此注册表中作为其他类别身份使用的地址；既包括将被腾出的旧地址，
+    #: 也包括即将生成的新地址
     namespace_clashes: tuple[str, ...] = ()
 
     @property
@@ -386,11 +369,11 @@ class RekeyPlan:
 
     @property
     def refusals(self) -> tuple[str, ...]:
-        """Why this registry cannot be migrated, one line per distinct reason.
+        """列出该注册表无法迁移的原因，每种原因一行。
 
-        Grouped rather than listed per collision: ``sp500_equity_option_analytics`` refuses
-        134 times for one reason and ``us_firm_characteristics`` 81 times, and 215 identical
-        lines bury the one registry whose refusal might be different.
+        按原因归组，而不逐个冲突列出：``sp500_equity_option_analytics`` 有 134 个冲突因同一原因
+        被拒绝，``us_firm_characteristics`` 有 81 个冲突被拒绝；如果将 215 行相同信息逐一展开，
+        可能就会掩盖其他注册表中唯一一条不同的拒绝原因。
         """
         by_reason: dict[str, list[str]] = {}
         for merge in self.merges:
@@ -416,17 +399,16 @@ class RekeyPlan:
 
     @property
     def skipped(self) -> bool:
-        """A registry with any refusal is skipped whole, not migrated in part."""
+        """只要有一项拒绝原因，整个注册表就会跳过，不会只迁移其中一部分。"""
         return bool(self.refusals)
 
 
 def pre_elision_hash(prediction_hash: str, spec: dict) -> str:
-    """The address *spec* computed before the engine-default keys stopped being hashed.
+    """在引擎默认配置键停止参与哈希前，由 *spec* 计算出的地址。
 
-    ``_DEFAULT_ELIDED_CONFIG_KEYS`` only ever removes keys whose value equals the engine
-    default, so the pre-fix view is today's view with exactly those keys put back. Re-hashing
-    the 6,841 moved rows this way reproduces the stored address for 6,841 of them, which is
-    what says the spec did not move and the hasher did.
+    ``_DEFAULT_ELIDED_CONFIG_KEYS`` 只移除取值等于引擎默认值的键，因此修复前的视图就是在
+    当前视图中仅放回这些键。用此方式重新计算 6,841 条已移动记录，其中 6,841 条均得到原存储
+    地址；这证明规格未变，变化的是哈希算法。
     """
     hashable = _hashable_strategy_spec(spec)
     stored_config = spec.get("backtest_config")
@@ -442,7 +424,7 @@ def pre_elision_hash(prediction_hash: str, spec: dict) -> str:
 
 
 def read_rows(db: sqlite3.Connection) -> list[Row]:
-    """Every ``backtest_runs`` row, with the address its own stored spec computes today."""
+    """返回每条 ``backtest_runs`` 记录及其存储规格按当前算法算出的地址。"""
     db.row_factory = sqlite3.Row
     rows: list[Row] = []
     for record in db.execute(
@@ -468,16 +450,15 @@ def read_rows(db: sqlite3.Connection) -> list[Row]:
 
 
 def _frames_agree(left: Path, right: Path) -> bool | None:
-    """Whether two artifact files hold the same numbers. ``None`` when they cannot be read.
+    """判断两个制品文件中的数值是否相同；若文件无法读取，则返回 ``None``。
 
-    Not by value alone: a null is compared as a null and never as a number.
+    比较的不只是数值本身：空值按空值比较，不会视为数字。
 
-    Bytes are the wrong unit here. In ``us_firm_characteristics`` 47 of the 81 colliding
-    pairs differ only in the last bit of a float - 0.05365977120707852 against ...854, on 4
-    of 110 values - because a float sum lands differently depending on the order it is
-    reduced in. That is the same result written twice, and a digest comparison calls it two
-    results. Non-numeric columns still have to match exactly: a different symbol or a
-    different timestamp is a different run, however close the weights are.
+    字节并非合适的比较单位。``us_firm_characteristics`` 的 81 组地址冲突中，有 47 组只在
+    浮点数最后一位不同——110 个数值中的4个出现了 0.05365977120707852 和 ...854
+    这样的差异——原因是浮点求和结果会随归约顺序变化。这实际上是同一结果写入了两次，但摘要
+    比较会将其视为两个结果。非数值列仍须完全匹配：即便权重非常接近，只要证券代码或时间戳不同，
+    就是不同的运行。
     """
     try:
         import polars as pl
@@ -490,16 +471,15 @@ def _frames_agree(left: Path, right: Path) -> bool | None:
     for column, dtype in first.schema.items():
         a, b = first[column], second[column]
         if dtype.is_float():
-            # Nulls first, and on their own. `null - 0.49` is null, `null > tolerance` is
-            # null, and `.any()` skips nulls, so a tolerance test alone reads a missing
-            # value and a present one as agreement - the loudest difference there is.
+            # 先单独处理空值。`null - 0.49` 为 null，`null > tolerance` 也为 null，且 `.any()` 会
+            # 跳过 null；因此若只进行容差检查，就会把缺失值和存在的值都视为一致——这恰恰是差别最大之处。
             missing = a.is_null()
             if not missing.equals(b.is_null()):
                 return False
             gap = (a - b).abs()
             tolerance = _ARTIFACT_ATOL + _ARTIFACT_RTOL * b.abs()
-            # The comparison is null exactly where both sides are null, which the line above
-            # has already established is agreement. Everywhere else it is a real verdict.
+            # 仅当两侧都为空时，比较结果才是 null；上方已说明这种情况视为一致。其他情况都会得到
+            # 实际比较结果。
             if bool((gap > tolerance).fill_null(False).any()):
                 return False
         elif not a.equals(b):
@@ -508,7 +488,7 @@ def _frames_agree(left: Path, right: Path) -> bool | None:
 
 
 def _artifacts_agree(members: list[Row], artifact_root: Path) -> tuple[bool, str]:
-    """Compare every recorded artifact of every member by value, not by digest."""
+    """逐个按数值而非摘要比较每个成员记录的所有制品。"""
     first = members[0]
     for name in sorted(first.digests):
         reference = artifact_root / first.address / name
@@ -522,16 +502,15 @@ def _artifacts_agree(members: list[Row], artifact_root: Path) -> tuple[bool, str
 
 
 def prove_merge(members: list[Row], *, artifact_root: Path | None = None) -> tuple[bool, str]:
-    """Whether these rows are the same result under two addresses.
+    """判断这些记录的两个地址是否对应同一个结果。
 
-    Two independent equalities, both required, and both compared whole rather than by a
-    count of keys: ``us_firm_characteristics`` records two artifact digests where the other
-    registries record six, so a check that asserted six would pass it vacuously.
+    必须满足两项相互独立的相等条件，而且每项都要比较完整内容，不能只比较键的数量：
+    ``us_firm_characteristics`` 只记录两个制品摘要，其他注册表记录六个；如果检查只要求六个，
+    该检查就会因永远无法触发而形同虚设。
 
-    Identical digests settle it. When they differ and *artifact_root* is given, the files are
-    compared by value, because a digest cannot tell one-bit float noise from a different
-    result and both appear in the nine. Without *artifact_root* a digest difference refuses,
-    which is the conservative reading and what a caller with no artifact tree gets.
+    摘要相同即可判定相同。若摘要不同且提供了 *artifact_root*，则按数值比较文件，因为这九个
+    注册表中既有末位浮点噪声，也有真实的结果差异，摘要无法区分二者。若未提供 *artifact_root*，
+    摘要不同时就拒绝合并；这是保守的处理方式，也是没有制品目录的调用方所能获得的判断。
     """
     first = members[0]
     if not first.digests or any(not member.digests for member in members):
@@ -551,7 +530,7 @@ def prove_merge(members: list[Row], *, artifact_root: Path | None = None) -> tup
 
 
 def _touched_addresses(mapping: Mapping[str, str], merges: Iterable[Merge]) -> set[str]:
-    """Every address the re-key reads from or writes to, both sides of the rewrite."""
+    """返回地址重映射两侧的全部地址，即迁移读取和写入的地址。"""
     touched = set(mapping) | set(mapping.values())
     for merge in merges:
         if merge.proved:
@@ -561,33 +540,28 @@ def _touched_addresses(mapping: Mapping[str, str], merges: Iterable[Merge]) -> s
 
 
 def plan_backtest_rekey(case_dir: Path | str, *, registry: Path | str | None = None) -> RekeyPlan:
-    """Classify every row, and prove or refuse every collision. Writes nothing.
+    """对每行进行分类，并证明冲突可合并，否则拒绝；不写入任何内容。
 
-    The survivor of a collision is the earliest ``created_at`` row: it is the one
-    ``candidate_set_members``, ``official_population_members`` and the reference tables
-    already point at, and the one whose ``notebook`` and ``git_commit`` the published
-    results trace to. Which side of the collision it sits on is not fixed - in
-    ``nasdaq100_microstructure`` the row already at the target address is the later one in
-    106 of 106 pairs, and in the two registries this refuses it is the earlier one - so the
-    rule is stated over ``created_at`` and never over which address a row happens to hold.
+    地址冲突时保留 ``created_at`` 最早的记录：``candidate_set_members``、
+    ``official_population_members`` 和引用表当前都指向该记录；已发布结果的
+    ``notebook`` 与 ``git_commit`` 来源信息也溯源到该记录。冲突两侧哪一条较新并不固定——
+    在 ``nasdaq100_microstructure`` 的 106 组冲突中，当前已占用目标地址的记录每次都是较新的；
+    而此处拒绝迁移的两个注册表中，较早的记录才是这一侧。因此，规则以 ``created_at`` 为准，
+    而不取决于记录恰好占用了哪个地址。
 
-    An address the re-key would move *from* or *onto* that is already an identity of some
-    other kind refuses the registry. ``official_population_members.member_hash`` is
-    polymorphic - it holds prediction hashes in ``etfs``, ``nasdaq100_microstructure`` and
-    ``us_firm_characteristics``, and 4,882 backtest addresses beside 777 prediction hashes
-    in ``crypto_perps_funding`` - and a re-key rewrites a reference site by matching the
-    stored value, ``SET col = new WHERE col = old``.
+    若重映射要移出的旧地址或生成的新地址已经被其他类别的身份使用，就拒绝迁移该注册表。
+    ``official_population_members.member_hash`` 是多态字段：在 ``etfs``、
+    ``nasdaq100_microstructure`` 和 ``us_firm_characteristics`` 中保存预测哈希；在
+    ``crypto_perps_funding`` 中则同时保存 4,882 个回测地址和 777 个预测哈希。重映射时通过
+    匹配已存储值来改写引用位置，即 ``SET col = new WHERE col = old``。
 
-    Both sides are checked, and they fail differently. A *vacated* address that is also a
-    prediction hash is the silent one: the rewrite converts a prediction reference into a
-    backtest reference and nothing downstream can tell. A *minted* address that is also a
-    prediction hash leaves two kinds of identity sharing one value, so the next migration
-    reads an alias rather than a reference.
+    两侧地址都会检查，且失效方式不同。被腾出的旧地址若同时是预测哈希，会造成静默错误：改写后，
+    原预测引用变成回测引用，下游无法发现。新生成的地址若同时是预测哈希，则两类身份会共用同一个值，
+    下一次迁移读取到的是别名而非引用。
 
-    All six declaring namespaces are disjoint from backtest addresses in the nine registries
-    today and neither side clashes. This measures it per run rather than carrying that
-    forward: the re-key mints addresses that did not exist when the scan ran, and two lanes
-    write these registries live.
+    目前九个注册表中的六个身份声明命名空间都与回测地址不重叠，迁移两侧也均未冲突。但每次运行
+    都会重新检查，而不沿用这一结论：重映射可能生成扫描时尚不存在的新地址，且有两条流程会并发
+    写入这些注册表。
     """
     root = Path(case_dir)
     db_path = Path(registry) if registry is not None else root / "run_log" / "registry.db"

@@ -1,4 +1,4 @@
-"""Contracts for the ALFRED initial-release materialization."""
+"""ALFRED 初始发布数据物化的契约。"""
 
 from __future__ import annotations
 

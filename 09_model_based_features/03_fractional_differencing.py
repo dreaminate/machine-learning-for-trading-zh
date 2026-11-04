@@ -14,42 +14,41 @@
 # ---
 
 # %% [markdown]
-# # Fractional Differencing
+# <a id="fractional-differencing"></a>
 #
-# **Chapter 9 | Section 9.1**
+# # 分数阶差分
 #
-# **Docker image**: `ml4t`
+# **第 9 章 | 第 9.1 节**
 #
-# Differencing a price series once makes it stationary and throws away the level. That is
-# a real loss: whether a price is near the top or the bottom of its recent range is
-# information, and a return series has none of it. **Fractional differencing** takes the
-# difference a fractional number of times, which is enough to make the series stationary
-# while leaving part of the level intact.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# 对价格序列做一次差分可以使其平稳，却会丢弃水平信息。这是实质性的信息损失：价格处于近期区间顶部
+# 还是底部本身具有信息，而收益序列不包含这些信息。**分数阶差分**将差分阶数设为分数，既能使序列
+# 平稳，又能保留部分水平信息。
 #
-# - Explain what differencing a series a fractional number of times means, and read the
-#   weights that do it.
-# - Apply the transform across a range of the fractional order and read the trade it makes:
-#   how much of the original level is left against how strongly the result tests
-#   stationary.
-# - Say how many observations at the start of a sample the transform costs, and why the
-#   answer depends on a convention you choose rather than on the data.
-# - Pick the fractional order without searching the sample you will be tested on.
+# **学习目标**
 #
-# **Book reference**
+# - 说明分数阶差分的含义，并解读用于计算的权重。
+# - 在一组分数阶数上应用该变换，并判断其中的权衡：保留多少原始水平信息，以及变换结果的平稳性检验
+#   有多强。
+# - 计算变换会损失样本开头多少观测，并说明这取决于所选约定，而非数据本身。
+# - 选择分数阶数时，不搜索将用于检验的样本。
 #
-# Chapter 9, Section 9.1 (Diagnostics and stationarity features).
+# **书中对应内容**
 #
-# **Prerequisites**
+# 第 9 章第 9.1 节（诊断与平稳性特征）。
 #
-# `01_visual_diagnostics` for the ADF test and what stationarity means.
+# **前置条件**
+#
+# 先阅读 `01_visual_diagnostics`，了解 ADF 检验和平稳性的含义。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Fractional Differencing - achieve stationarity while preserving memory."""
+"""分数阶差分：在达到平稳性的同时保留记忆。"""
 
 import logging
 import warnings
@@ -73,10 +72,10 @@ from statsmodels.tsa.stattools import adfuller
 from data import load_etfs
 from utils.style import COLORS, show_plotly_with_alt
 
-# Per-call timing notices from the feature library are about this machine, not the data.
+# 特征程序库逐次调用时显示的耗时信息反映的是当前机器，而不是数据本身。
 setup_logging(level=logging.ERROR)
-# The ADF helper inside the library runs KPSS alongside it on some paths, and a statistic
-# past the ends of the KPSS lookup table raises this on every call.
+# 在某些代码路径中，程序库的 ADF 辅助函数会同时运行 KPSS；统计量超出 KPSS 查询表范围时，每次调用
+# 都会触发此警告。
 warnings.filterwarnings(
     "ignore",
     message="The test statistic is outside of the range of p-values",
@@ -89,46 +88,42 @@ END_DATE = "2024-01-01"
 FFD_THRESHOLD = 1e-4
 
 # %% [markdown]
-# ## What a fractional difference is
+# <a id="what-a-fractional-difference-is"></a>
 #
-# Differencing once replaces $x_t$ with $x_t - x_{t-1}$. Write that as a weighted sum of
-# the history, $1 \cdot x_t - 1 \cdot x_{t-1}$, and the weights are $[1, -1, 0, 0, \dots]$.
-# Differencing twice gives $[1, -2, 1, 0, \dots]$. The **fractional** difference of order
-# $d$ uses the weights the binomial expansion of $(1 - L)^d$ produces for a
-# non-integer $d$, where $L$ is the operator that shifts a series back one period:
+# ## 分数阶差分的含义
+#
+# 一阶差分将 $x_t$ 替换为 $x_t - x_{t-1}$。将其写为历史值的加权和
+# $1 \cdot x_t - 1 \cdot x_{t-1}$，对应权重为 $[1, -1, 0, 0, \dots]$。二阶差分的权重为
+# $[1, -2, 1, 0, \dots]$。阶数为 $d$ 的**分数阶**差分使用非整数 $d$ 的二项式展开
+# $(1 - L)^d$ 所产生的权重，其中 $L$ 是将序列向后移动一个时期的算子：
 #
 # $$w_0 = 1, \qquad w_k = -w_{k-1}\,\frac{d - k + 1}{k}$$
 #
-# For $d = 1$ this terminates after two terms and reproduces the ordinary difference. For
-# $d$ between zero and one it never terminates. After $w_0 = 1$ every weight is negative
-# and decays towards zero, so the transform is today's value minus a decaying weighted
-# average of the entire past. At $d = 1$ that average reduces to yesterday alone,
-# which is the ordinary difference; below one it spreads over hundreds of sessions, and
-# that spread is the memory ordinary differencing discards.
+# 当 $d = 1$ 时，展开在两项后结束，对应普通差分。当 $d$ 介于 0 和 1 之间时，展开不会结束。
+# 除 $w_0 = 1$ 外，其余权重均为负值且逐渐趋近于零，因此变换结果是今天的数值减去对整个历史的递减加权
+# 均值。$d = 1$ 时，加权平均项仅包含昨天的数值，即普通差分；当阶数小于 1 时，它覆盖数百个交易时段，
+# 而这段历史记忆正是普通差分丢弃的部分。
 #
-# In practice the tail is cut where the weights become negligible. `FFD_THRESHOLD` is
-# where: a weight smaller than this in magnitude is dropped, and the number of weights
-# left is the width of the fixed window the transform applies. The threshold therefore
-# decides both how faithful the transform is and how much history each output value
-# needs, which is the subject of two sections below.
+# 实际计算中，权重变得可忽略时便会截断尾部。`FFD_THRESHOLD` 用于确定截断点：权重绝对值小于该阈值
+# 时将被舍弃，剩余权重的数量即为变换所用固定窗口的宽度。因此，该阈值既决定变换的保真度，也决定
+# 每个输出值需要多少历史数据；下方两个部分会进一步讨论。
 
 # %% [markdown]
-# ## The series
+# <a id="the-series"></a>
 #
-# One ETF panel, nine years of daily closes, and the transform is applied to **log**
-# prices throughout. Logs matter because the filter is linear: on log prices its output is
-# a weighted combination of log returns plus a small multiple of the log level, where a
-# multiple of the *price* would scale with the price itself. The residual level term does
-# not vanish, and it is the subject of the weight-sum section below: multiplying every
-# price by a constant shifts every output by the weight sum times the log of that
-# constant. Reduced dependence on the price scale, not independence from it.
+# ## 序列
+#
+# 使用一份 ETF 面板中的九年日收盘价，整个过程都对**对数**价格应用变换。由于滤波器是线性的，对数
+# 价格的输出是对数收益的加权组合，再加上一个较小比例的对数水平；若使用*价格*水平，该比例会随价格
+# 本身缩放。水平残余项不会消失，下方“权重和”部分将讨论这一点：将所有价格乘以一个常数，会使每个
+# 输出增加“权重和乘以该常数的对数”。变换降低了结果对价格尺度的依赖，但并未使其与价格尺度无关。
 
 # %%
 all_etfs = load_etfs()
 
 
 def load_etf(symbol: str) -> pl.DataFrame:
-    """One symbol from the panel, inside the requested window, in session order."""
+    """读取面板中的一个标的，在指定日期范围内按交易时段排序。"""
     return (
         all_etfs.filter(pl.col("symbol") == symbol)
         .filter(pl.col("timestamp") >= pl.lit(START_DATE).str.to_date())
@@ -142,26 +137,24 @@ log_prices = spy["close"].log()
 print(f"SPY: {spy.height:,} sessions ({spy['timestamp'].min()} to {spy['timestamp'].max()})")
 
 # %% [markdown]
-# ## The weights, and what the truncation leaves behind
+# <a id="the-weights-and-what-the-truncation-leaves-behind"></a>
 #
-# Every weight sequence starts at $w_0 = 1$, so the differences between orders are all in
-# the tail. Plotting the magnitude of the weights on a log scale, with the first one
-# omitted because it is the same for every order, shows the decay rate directly.
+# ## 权重及截断后的残余信息
 #
-# Read it in two parts. At lag one the weight is exactly $-d$, so a higher order applies
-# the larger immediate correction and starts above the others. Every pair of lines then
-# crosses, because a lower order decays more slowly and its weights end up larger at
-# distant lags, but they cross at very different places: widely separated orders swap
-# within the first ten or twenty lags, while two neighbouring low orders stay close and
-# swap only after hundreds. The end of each line is where its window closes, and that
-# ordering does not reverse anywhere.
+# 每组权重都以 $w_0 = 1$ 开始，因此不同阶数之间的差异都体现在尾部。由于首个权重对所有阶数都相同，
+# 下图将其省略，并在对数坐标下展示权重绝对值，以直接观察衰减速度。
+#
+# 可以从两方面解读。滞后一阶的权重恰好为 $-d$，因此阶数越高，立即调整幅度越大，曲线起点也越高。
+# 随后每一对曲线都会交叉，因为低阶权重衰减更慢，在较远滞后处数值最终会更大；不过不同曲线的交叉
+# 位置各异：阶数相差较大的曲线会在前十几个滞后阶内交换，而相邻的低阶曲线彼此接近，要到数百阶后
+# 才会交叉。每条曲线的终点对应其窗口截断位置，之后排序不会反转。
 
 # %%
 D_GRID = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
 
 
 def sequential_shades(start: str, stop: str, n: int) -> list[str]:
-    """*n* colors interpolated between two palette entries, for an ordered variable."""
+    """针对有序变量，在调色板中的两种颜色之间插值生成 *n* 种颜色。"""
     low = np.array([int(start[i : i + 2], 16) for i in (1, 3, 5)])
     high = np.array([int(stop[i : i + 2], 16) for i in (1, 3, 5)])
     return [
@@ -203,14 +196,10 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two columns below are what the truncation costs. The window width is how many
-# sessions of history each output value needs. The weight sum is what a constant input
-# would come out as: for an untruncated fractional difference of any positive order the
-# weights sum to zero, so a constant maps to zero and the level is removed entirely.
-# Truncation leaves a small positive remainder, and the transformed series therefore
-# carries that fraction of the level on top of the differenced fluctuation. At a low order
-# the remainder is large, which is the same fact as "a low order preserves memory", seen
-# from the other side.
+# 下表两列展示截断所付出的代价。窗口宽度表示每个输出值需要多少历史交易时段。权重和表示对常数输入
+# 进行变换后会得到什么：对于任意正阶数的未截断分数阶差分，权重和为零，因此常数输入会变为零，水平
+# 信息被完全消除。截断后会留下一个较小的正残余，因此变换后的序列除了差分波动外，还会包含一部分水平
+# 信息。低阶下该残余较大，这与“低阶保留较多记忆”是同一事实的另一种表述。
 
 # %%
 weight_table = pd.DataFrame(
@@ -226,26 +215,23 @@ weight_table = pd.DataFrame(
 display(weight_table)
 
 # %% [markdown]
-# ## The boundary convention, and the observations it costs
+# <a id="the-boundary-convention-and-the-observations-it-costs"></a>
 #
-# `ffdiff` is **boundary-partial**: near the start of the sample, where the full window of
-# history does not exist yet, it applies whatever weights it can and returns a value
-# anyway. Nothing is null and the row count is preserved, which is convenient and means
-# the earliest values were produced by a shorter filter than the later ones.
+# ## 边界约定及其样本代价
 #
-# The **full-window** convention (Lopez de Prado, 2018) treats those rows as unavailable.
-# It is the one to use for a feature, because a column whose first few hundred values were
-# computed a different way is a column with a silent regime change at its start.
+# `ffdiff` 使用**边界部分窗口**约定：样本开头尚未积累完整历史窗口时，仍会应用已有的权重并返回结果。
+# 这种方式较为方便，会保留所有行且不产生空值；但最早的值由短于后续窗口的滤波器计算得到。
 #
-# Imposing it is one line: the first `width - 1` rows, where `width` is the number of
-# weights, do not have a full window and are set to null. The count of those rows is the
-# **sample loss**, and it is reported everywhere below because it is the price of the
-# order chosen.
+# **完整窗口**约定（Lopez de Prado，2018）将这些行视为不可用。构造特征时应采用该约定，因为一列
+# 特征若开头数百个值采用不同方式计算，就会在序列起始处形成不易察觉的状态变化。
+#
+# 实现该约定只需一行：前 `width - 1` 行（`width` 为权重数量）没有完整窗口，因此设为空值。这些
+# 行的数量就是**样本损失**，下文会一直报告该值，因为它是所选阶数带来的代价。
 
 
 # %%
 def ffd_full_window(series: pl.Series, d: float, threshold: float = FFD_THRESHOLD) -> dict:
-    """Fractional difference under the full-window convention, with its diagnostics."""
+    """按完整窗口约定进行分数阶差分，并返回相应诊断信息。"""
     width = len(get_ffd_weights(d, threshold=threshold))
     values = ffdiff(series, d=d, threshold=threshold).to_numpy().copy()
 
@@ -254,8 +240,8 @@ def ffd_full_window(series: pl.Series, d: float, threshold: float = FFD_THRESHOL
     valid &= ~np.isnan(values)
     values[~valid] = np.nan
 
-    # Polars keeps NaN and null distinct and `drop_nulls` drops only the second, so the
-    # warmup is converted to null for every downstream filter to agree on.
+    # Polars 将 NaN 和 null 视为不同值，而 `drop_nulls` 只会移除后者；因此把预热期设为空值，
+    # 确保所有下游筛选方式得到一致结果。
     return {
         "transformed": pl.Series(series.name, values).fill_nan(None),
         "valid": pl.Series("valid", valid),
@@ -266,12 +252,12 @@ def ffd_full_window(series: pl.Series, d: float, threshold: float = FFD_THRESHOL
 
 
 # %% [markdown]
-# ## Reading the trade across the grid
+# <a id="reading-the-trade-across-the-grid"></a>
 #
-# Each row applies one order to the SPY log price and reports three things: how many
-# observations the warmup cost, how strongly the result rejects a unit root, and how much
-# of the original level survived, measured as the correlation between the transformed
-# series and the log price it came from.
+# ## 解读网格中的权衡
+#
+# 每行将一种阶数应用于 SPY 对数价格，并报告三项结果：预热阶段损失的观测数、变换结果拒绝单位根的
+# 强度，以及原始水平信息的保留程度；最后一项用变换序列与其来源对数价格之间的相关系数衡量。
 
 # %%
 grid_rows = []
@@ -305,32 +291,26 @@ print(
 )
 
 # %% [markdown]
-# Three things move together down that table, and they are the whole subject.
+# 表中三项指标共同变化，构成本节的核心内容。
 #
-# The correlation with the level falls as the order rises: more differencing, less memory.
-# The ADF p-value falls with it, because the part of the series that carries the memory is
-# the part that wanders. And the sample loss falls too, which is the direction that
-# surprises people: a *lower* order needs a *wider* window, because its weights take
-# longer to fall under the threshold, so keeping memory is paid for twice, once in
-# stationarity and once in observations.
+# 阶数越高，与水平的相关性越低：差分更多，保留的记忆更少。ADF p 值也随之下降，因为序列中携带记忆
+# 的部分同时也是发生游走的部分。样本损失也会下降，这一点可能出乎意料：*较低*阶数需要*更宽*的窗口，
+# 因为其权重需要更长时间才会降至阈值以下。因此，保留记忆要付出双重代价：平稳性变弱，损失的观测也更多。
 #
-# The grid brackets the crossing deliberately. Orders below it do not reject a unit root
-# and orders above it do, and the row where that changes is the one to read against the
-# correlation column: it is the most memory this series will give up while still testing
-# stationary.
+# 网格有意覆盖了检验结果发生变化的区间：较低阶数无法拒绝单位根，较高阶数则可以。应将结果变化处的
+# 那一行与相关性列对照；它表示在检验结果仍支持平稳的前提下，该序列能保留的最多记忆。
 
 # %% [markdown]
-# ## Choosing the order without searching
+# <a id="choosing-the-order-without-searching"></a>
 #
-# The obvious next move is to search for the smallest order that passes on this sample.
-# That is a selection made on the same data the model will be evaluated on, and it makes
-# the transform a fitted object with all the look-ahead that implies.
+# ## 不通过搜索来选择阶数
 #
-# The alternative is a **fixed order per asset class**, set from what those series are
-# known to be like and held constant. It is not optimal for any one symbol and it is not
-# estimated from anything, which is what makes it safe to apply across a panel and across
-# time. Persistent series get a higher order because they need more differencing; series
-# that already mean-revert get less.
+# 直观的下一步是在此样本中搜索能够通过检验的最小阶数。但这是用模型评估所用的同一份数据来做选择，
+# 会使变换变成一个拟合对象，并带来相应的前视偏差。
+#
+# 另一种做法是为每个资产类别设定一个**固定阶数**，依据该类序列的已知特征确定，并保持不变。它对
+# 任何单个标的都不一定最优，而且不是从样本中估计出来的，因此可安全地应用于不同面板和时期。持久性
+# 较强的序列需要更高阶数和更多差分；已经均值回复的序列则需要较低阶数。
 
 # %%
 ASSET_CLASS_D = {
@@ -360,12 +340,13 @@ display(
 )
 
 # %% [markdown]
-# ## Across a panel
+# <a id="across-a-panel"></a>
 #
-# Applying the fixed order to seven ETFs shows what a no-search rule costs. Every symbol
-# in a class gets the same order, so every symbol in a class loses the same number of
-# warmup sessions, and some symbols will not test stationary at that order. That is the
-# trade being made, not a failure of the rule.
+# ## 应用于面板数据
+#
+# 将固定阶数应用于七只 ETF，可以观察不进行搜索所付出的代价。同一类别中的所有标的都使用相同阶数，
+# 因而损失相同数量的预热期交易时段；部分标的在该阶数下未通过平稳性检验。这是预先采用固定阶数的取舍，
+# 并非规则失效。
 
 # %%
 ETF_ASSETS = {
@@ -410,18 +391,17 @@ print(
 )
 
 # %% [markdown]
-# The table above runs its test on each symbol's whole sample, so it describes the panel
-# and must not select for it. A symbol that fails may be moved one step up the grid, but
-# the diagnostic that triggers the move has to be computed on training observations alone.
-# Run on the full sample it is the evaluation period choosing the parameter, and a single
-# predetermined step is still a step the test data asked for.
+# 上表对每个标的的全样本进行检验，因此只能用于描述面板，不能据此选择阶数。若某个标的未通过检验，
+# 可以将阶数在网格中提高一级，但触发这一调整的诊断只能根据训练观测计算。若使用全样本检验，就等于
+# 让评估期来选择参数；即使只提高一个预先设定的阶数，也依然是测试数据提出的选择。
 
 # %% [markdown]
-# ## The output a model reads
+# <a id="the-output-a-model-reads"></a>
 #
-# The feature table pairs the transformed column with its validity mask. Downstream code
-# filters on the mask, which keeps the warmup out of every model that reads the column
-# without anyone having to carry the count separately.
+# ## 模型读取的输出
+#
+# 特征表将变换结果列与有效性掩码配对。下游代码根据掩码筛选，可以确保所有读取该列的模型都排除预热期，
+# 无需另行传递预热期长度。
 
 # %%
 D_EQUITIES = ASSET_CLASS_D["equities"]
@@ -441,18 +421,16 @@ print(
 display(spy_features.filter(pl.col("ffd_valid")).tail(10))
 
 # %% [markdown]
-# Compare the `ffd` column against `log_close` in those rows and the weight sum from the
-# earlier table is visible directly: the transformed value sits at roughly that fraction
-# of the log price, with the differenced fluctuation on top of it. This is what
-# "preserving memory" means concretely, and it is also the reason the transformed series
-# is only approximately stationary: the surviving fraction of the level drifts with the
-# level.
+# 对照这些行中的 `ffd` 和 `log_close`，可以直接看到上表的权重和所对应的关系：变换值大致为对数价格
+# 的相应比例，再叠加差分波动。这就是“保留记忆”的具体含义，也解释了变换后的序列为何只是近似平稳：
+# 残留的水平成分仍会随价格水平而漂移。
 
 # %% [markdown]
-# ## What the three transforms look like
+# <a id="what-the-three-transforms-look-like"></a>
 #
-# The same series undifferenced, differenced once, and differenced fractionally. The last
-# 500 sessions, so the shapes are visible rather than compressed.
+# ## 三种变换的形态
+#
+# 对同一序列分别不做差分、做一次差分和做分数阶差分，并显示最近 500 个交易时段，使形态差异清晰可见。
 
 # %%
 DISPLAY_SESSIONS = 500
@@ -504,13 +482,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## If you must search, search forward
+# <a id="if-you-must-search-search-forward"></a>
 #
-# Where a fixed order is not acceptable, the search has to be confined to data the model
-# is not evaluated on. The function below takes a training cut-off, searches only inside
-# it, and returns the smallest order on the grid that rejects a unit root there. That is
-# the Lopez de Prado convention: take the least differencing the diagnostic will accept,
-# because everything past it is memory given away for nothing.
+# ## 如需搜索，应向前检验
+#
+# 如果不能采用固定阶数，搜索范围必须限制在模型评估样本之外。下方函数接收训练集截止位置，只在训练集
+# 内搜索，并返回能够拒绝单位根的最小网格阶数。这遵循 Lopez de Prado 的约定：选择诊断检验所允许的
+# 最低差分阶数，因为再增加差分只会无谓地丢失记忆。
 
 
 # %%
@@ -519,7 +497,7 @@ TRAIN_FRACTION = 0.8
 
 
 def search_d_on_training(series: pl.Series, train_end: int) -> dict:
-    """The smallest order on the grid that rejects a unit root inside the training cut."""
+    """返回训练集范围内能够拒绝单位根的最小网格阶数。"""
     train = series.head(train_end)
     for d in sorted(SEARCH_GRID):
         result = ffd_full_window(train, d=d)
@@ -534,7 +512,7 @@ def search_d_on_training(series: pl.Series, train_end: int) -> dict:
                 "train_adf_pval": adf_pval,
                 "train_corr": np.corrcoef(train.to_numpy()[valid], transformed)[0, 1],
             }
-    # Nothing on the grid was stationary; fall back to the ordinary first difference.
+    # 网格中的阶数均未使序列平稳；回退到普通一阶差分。
     return {"selected_d": 1.0, "train_adf_pval": float("nan"), "train_corr": 0.0}
 
 
@@ -556,24 +534,21 @@ if len(test_values) > 50:
 print(f"Smallest stationary order over the full sample, for comparison: {first_stationary}")
 
 # %% [markdown]
-# The order selected on the training cut need not match the one the full sample would
-# give, and on this sample it does not. Neither outcome tells you anything on its own:
-# two searches over the same grid can land on the same point for perfectly good reasons.
-# What makes a selection safe is which observations the procedure was allowed to read, not
-# whether its answer happens to agree with a search that read more.
+# 在训练集上选择的阶数不一定与全样本选择的阶数一致；在本例中两者确实不同。结果是否一致本身不能
+# 说明问题：两次搜索即便读取不同范围的数据，也可能合理地选到同一阶数。决定选择是否安全的关键，是
+# 方法被允许读取了哪些观测，而不是其答案是否恰好与读取更多数据的搜索一致。
 
 # %% [markdown]
-# ## The library helpers, and the convention they use
+# <a id="the-library-helpers-and-the-convention-they-use"></a>
 #
-# `find_optimal_d` searches a range for the smallest order that passes, and
-# `fdiff_diagnostics` reports the ADF result, the correlation and the weight count at a
-# given order. Both call the boundary-partial transform directly, with no validity mask,
-# so their ADF test reads a series whose early values came from a partial filter.
+# ## 程序库辅助函数及其采用的约定
 #
-# That is not a different opinion about the same question; it is a different question, and
-# on this sample the difference is large enough to change what you would do. Compare the
-# window width the helper's answer implies against the length of the sample it was
-# measured on.
+# `find_optimal_d` 会在给定范围内搜索能够通过检验的最小阶数；`fdiff_diagnostics` 会报告指定阶数
+# 对应的 ADF 检验结果、相关性和权重数量。两者都直接调用边界部分窗口变换，不提供有效性掩码，因此
+# 其 ADF 检验会读取由部分滤波器计算出的早期数值。
+#
+# 这并非对同一个问题持有不同看法，而是提出了不同问题；在本样本中，约定差异足以改变实际决策。应将
+# 辅助函数返回阶数所对应的窗口宽度，与用于计算该结果的样本长度进行比较。
 
 # %%
 optimal = find_optimal_d(log_prices, d_range=(0.0, 1.0), step=0.05)
@@ -587,18 +562,16 @@ print(f"  sessions in the sample: {spy.height}")
 print(f"  weight sum: {diagnostics['weight_sum']:.4f}")
 
 # %% [markdown]
-# Read the last three lines together. The order the helper selected needs a window longer
-# than the sample it was selected on, so under the full-window convention not one
-# observation would have a complete window and the transform is undefined on this data.
-# Every value it tested was a partial application of a filter that never fits. The helper
-# is doing what it says; the convention it assumes is the one that has to be checked
-# before its answer is used.
+# 连起来阅读最后三行：辅助函数选出的阶数需要的窗口比用于选择它的样本还长。因此在完整窗口约定下，
+# 没有任何观测具有完整窗口，此数据无法计算该变换。该辅助函数检验的所有数值都是从无法完整适配的
+# 滤波器中部分计算得到的。辅助函数按其定义执行；使用其结果前，需要先核对它采用的约定。
 
 # %% [markdown]
-# ## Three distributions
+# <a id="three-distributions"></a>
 #
-# The last comparison is what each transform does to the distribution of values, which is
-# a different question from what it does to the path.
+# ## 三种分布
+#
+# 最后比较三种变换对数值分布的影响；这与它们对序列路径的影响是两个不同问题。
 
 # %%
 fig = make_subplots(
@@ -644,39 +617,30 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The log price is spread out and multimodal, which is what a wandering level looks like
-# as a histogram. The return is a narrow spike at zero: stationary and carrying nothing
-# about where the price was. The fractional difference spans roughly the same width as
-# the return, so it is comparable in scale, and it sits away from zero because of the
-# surviving fraction of the level from the weight table.
+# 对数价格分布较宽且呈多峰形态，这是游走水平在直方图上的表现。收益分布则是在零附近的窄峰：它是平稳
+# 的，但不携带价格位置的信息。分数阶差分的分布宽度与收益大致相同，因此尺度可比；而它偏离零，是因为
+# 如权重表所示仍保留了部分水平信息。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The order controls one trade and pays for it twice.** A lower order keeps more of
-#    the level and tests stationary less strongly, and it also needs a wider window, so it
-#    costs more warmup observations.
-# 2. **The boundary convention is a choice that changes the answer.** The
-#    boundary-partial form keeps every row and computes the early ones with a shorter
-#    filter; the full-window form drops them. Diagnostics computed under one convention do
-#    not transfer to the other, which is why the library helper here selects an order the
-#    full-window convention cannot use at all.
-# 3. **Report the sample loss with the feature.** It is the number of rows at the start of
-#    every series that a model must not read, and it changes with the order and the
-#    truncation threshold.
-# 4. **Fix the order rather than searching for it.** A fixed order per asset class is not
-#    optimal anywhere and is not estimated from anything. Where a search is unavoidable,
-#    confine it to a training cut and take the smallest order that passes.
-# 5. **The transform is not exactly stationary.** Truncation leaves the weights summing to
-#    a small positive number, so the output carries that fraction of the level and drifts
-#    with it. It passes the test; it is not free of the level.
+# ## 要点
 #
-# **Known limitations.** The ADF test decides stationarity here, and it is one test with
-# known low power against a slowly mean-reverting alternative, so an order it accepts is
-# not established as sufficient. The asset-class orders are conventions rather than
-# measurements. And the panel section applies one order per class over one nine-year
-# window; a longer sample containing a different volatility regime can move which symbols
-# pass.
+# 1. **阶数决定一种权衡，并带来双重代价。** 较低阶数保留更多水平信息，平稳性检验较弱，同时需要更宽
+#    的窗口，因此损失更多预热期观测。
+# 2. **边界约定会改变结果。** 边界部分窗口方式保留所有行，并用较短滤波器计算开头的数值；完整窗口
+#    方式则会舍弃这些行。两种约定下的诊断结果不能互换，这也是为何本例中辅助函数选出的阶数在完整窗口
+#    约定下无法使用。
+# 3. **报告特征时同时报告样本损失。** 样本损失是模型不能读取的每条序列开头行数，并随差分阶数和截断
+#    阈值而变化。
+# 4. **固定阶数，而不是搜索阶数。** 每个资产类别使用固定阶数，虽然不一定对任何单个标的最优，但不从
+#    评估样本中估计。若必须搜索，就将搜索限制在训练集，并选取能够通过检验的最小阶数。
+# 5. **变换结果并非严格平稳。** 截断后权重和会留下较小的正值，因此输出仍携带相应比例的水平信息，
+#    并随水平发生漂移。它虽然通过了平稳性检验，却没有完全消除水平信息。
 #
-# **Next**: `04_kalman_filter` for extracting a latent level from a noisy series, and
-# `05_spectral_features` for describing a series by its frequencies.
+# **已知局限。** 此处通过 ADF 检验判断平稳性；该检验对于缓慢均值回复的替代情形检验力较低，因此某个
+# 阶数通过检验，并不代表它已被证实足够。各资产类别的阶数属于约定，而非实测结果。面板部分在九年窗口内
+# 对每类资产应用一个阶数；若样本变长并包含不同的波动率状态，哪些标的能够通过检验可能会发生变化。
+#
+# **下一步**：阅读 `04_kalman_filter`，了解如何从含噪声序列中提取隐含水平；阅读 `05_spectral_features`，
+# 了解如何按频率描述序列。

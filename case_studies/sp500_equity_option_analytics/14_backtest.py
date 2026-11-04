@@ -14,33 +14,29 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Options: Backtest and Signal Evaluation
+# <a id="sp-500-equityoptions-backtest-and-signal-evaluation"></a>
 #
-# **Chapter 16 - Strategy Simulation**
+# # 标普 500 股票与期权：回测与信号评估
 #
-# This notebook translates validation predictions into long-only equity portfolios on the
-# label's own decision grid - `decision.cadence_by_label` puts the two 10-day labels on a
-# biweekly schedule and leaves the 5-day ones weekly - and evaluates the equal-weight top-$K$
-# baseline. The resolved cadence is printed in the term sheet below. Option-derived features are
-# predictive inputs only; the strategy trades equities.
+# **第 16 章——策略模拟**
 #
-# **Learning objectives**
+# 本 notebook 将验证集预测转化为仅做多的股票组合，并在每个标签自身的决策网格上运行——`decision.cadence_by_label` 将两个 10 日标签安排为双周调仓，而 5 日标签仍按周调仓——同时评估等权 top-$K$ 基准。解析后的调仓频率会在下方参数表中打印。期权衍生特征只作为预测输入；策略交易的是股票。
 #
-# - verify decision-at-close and next-open execution with a random-signal smoke test;
-# - sweep equal-weight top-5, top-10, and top-20 portfolios for the primary label;
-# - rank only prediction sets with comparable validation-date coverage;
-# - interpret bootstrap and selection-adjusted uncertainty without opening the holdout.
+# **学习目标**
 #
-# Sections 1-2 register only missing primary-label baselines. Section 3 is
-# read-only and evaluates all five labels already present in the registry.
+# - 通过随机信号冒烟测试，验证收盘时决策、下一开盘执行的流程；
+# - 对主要标签扫描等权 top-5、top-10 和 top-20 组合；
+# - 只对验证日期覆盖度可比的预测集进行排名；
+# - 不打开留出集，解读 bootstrap 和选择调整后的不确定性。
 #
-# **Book Reference:** Chapter 16, Sections 16.4–16.8
+# 第 1–2 节只登记尚缺失的主要标签基准。第 3 节为只读部分，评估注册表中已有的全部五个标签。
 #
-# **Prerequisites:** completed validation predictions from Chapters 11-15 and
-# the case-study protocol in `config/setup.yaml`.
+# **书中参考：**第 16 章，第 16.4–16.8 节
+#
+# **前置条件：**第 11–15 章已完成的验证集预测，以及案例研究协议 `config/setup.yaml`。
 
 # %%
-"""Ch16 backtest and signal evaluation for S&P 500 equity and option features."""
+"""第 16 章：标普 500 股票与期权特征的回测和信号评估。"""
 
 import time
 
@@ -96,10 +92,10 @@ EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 LABEL = ""
 SPLIT = "validation"
-# Zero means the smallest top_k from setup.yaml backtest.sweep.top_k_grid.
+# 0 表示使用 setup.yaml 中 backtest.sweep.top_k_grid 的最小 top_k 值。
 TOP_K = 0
 MAX_SYMBOLS = 0
-FORCE_REBACKTEST = False  # Set True to re-backtest even if a complete backtest_hash exists
+FORCE_REBACKTEST = False  # 设为 True 后，即使已有完整的 backtest_hash，也会重新回测。
 TOP_N_PREDICTIONS = None
 SEED = 42
 
@@ -107,36 +103,32 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 1. Setup & Plumbing Test
+# <a id="1-setup--plumbing-test"></a>
 #
-# The protocol forms signals at Friday's close and submits orders for the next
-# available open, normally Monday. This event ordering prevents Friday-close
-# features from receiving a same-bar fill. A seeded random-signal run is a
-# plumbing smoke test: it can detect gross engine bias, but it cannot prove that
-# every research choice is unbiased.
+# ## 1. 设置与流程连通性测试
+#
+# 协议在周五收盘时生成信号，并在下一个可用开盘时提交订单，通常是周一。这样的事件顺序可避免周五收盘特征在同一根 bar 上成交。使用固定随机种子的随机信号运行，是一项流程连通性冒烟测试：它能发现引擎的重大偏差，但不能证明每项研究选择都没有偏差。
 
 # %% [markdown]
-# ### What is asked for, and what it resolves to
+# <a id="what-is-asked-for-and-what-it-resolves-to"></a>
 #
-# The parameters above are the request; the values the backtest runs on are resolved here and
-# carry different names. Keeping them apart means a run can print both, and a resolved value can
-# never quietly overwrite the request that produced it. Precedence is the same throughout: an
-# injected parameter wins, otherwise the case study's own declaration.
+# ### 请求的参数及其解析结果
+#
+# 上方参数表示请求值；回测实际使用的解析值在此生成，并使用不同名称。将二者分开后，运行时可以同时打印两者，解析值也不会悄然覆盖产生它的请求值。优先级始终相同：注入的参数优先，否则使用案例研究自身的声明。
 
 # %%
-# A run given a workspace reads and registers there rather than in the released case
-# directory, and `open_study` is what activates that root. Activation rewrites
-# `ML4T_OUTPUT_DIR` for the rest of the process, so it has to happen before the first
-# `get_case_study_dir` rather than beside the registry read further down: `CASE_DIR` has to
-# already answer for the workspace.
+# 指定 workspace 的运行会从该位置读取并登记结果，而非写入已发布案例目录；
+# `open_study` 用于激活该根目录。激活会在当前进程剩余期间重写
+# `ML4T_OUTPUT_DIR`，所以必须在第一次调用 `get_case_study_dir` 时就完成，
+# 而不能等到下方读取注册表时再激活：`CASE_DIR` 必须
+# 已经解析为 workspace 对应的目录。
 #
-# `WORKSPACE` is read at both tiers. Reading it on the preview branch only would answer a
-# canonical run that passed one with `Study.regenerate`, registering its backtests in the
-# published store while its caller read from the workspace it asked for - no exception, no
-# warning, and an exit status saying the run had refused. A canonical run with a workspace is
-# the same full-fidelity sweep writing to that root, which is what a rehearsal against a
-# private registry needs. A preview still requires one, because a preview with no workspace
-# has nowhere of its own to write.
+# 两种层级都会读取 `WORKSPACE`。若只在 preview 分支读取，就会让一个传入 workspace 的
+# canonical 运行走 `Study.regenerate`，并把回测登记到已发布存储中；调用者却以为
+# 读取的是它指定的 workspace——不会抛出异常或发出警告，但退出状态却显示运行已拒绝。
+# 指定 workspace 的 canonical 运行与全量扫描相同，只是写入该根目录；这正是
+# 对私有注册表进行演练所需的行为。preview 仍需 workspace，因为没有 workspace 时，
+# preview 没有自己的写入位置。
 _workspace_study = None
 if EXECUTION_TIER == "preview" and not WORKSPACE:
     raise ValueError("preview execution requires WORKSPACE")
@@ -173,22 +165,20 @@ prices = load_backtest_prices_for(
 )
 n_assets = prices["symbol"].n_unique()
 
-# `MAX_SYMBOLS` reduces the price panel, and until the run says so in its own specification
-# that reduction did not reach `backtest_hash`: a reduced run and the full run over the same
-# predictions hashed alike, so the second was served the first's result and the reduction
-# bought nothing (ml4t/agent-workspace#911). Declaring it here, before anything is hashed,
-# gives a reduced run an identity of its own; `run_backtest` checks the panel against the
-# declaration and narrows the predictions to it, so the sweep ranks the cross-section this
-# says it ranks and `n_assets` above describes that same set. A full run declares nothing and
-# is byte-identical to before.
-# A reduced run is a preview run. Refused on the canonical tier so a narrowed result can
-# never land in the registry the book's numbers come from, and so the two can never sit in
-# one registry to be ranked against each other: `resolve_best_predictions` takes MAX(sharpe)
-# over every backtest of a prediction, and a Sharpe earned over a handful of names would
-# advance a configuration ahead of one earned over the whole panel. `us_equities_panel` 16
-# through 19 already refuse the parameter this way, and `canonically_refused_parameters`
-# reads the refusal out of the source, so the canonical fixture path drops the name rather
-# than handing the notebook something its first cell raises on.
+# `MAX_SYMBOLS` 会缩小价格面板；在运行规格声明这一点之前，
+# 该缩减不会纳入 `backtest_hash`：对同一预测集进行缩减运行和全量运行时，
+# 两者会得到相同哈希，因此第二次会复用第一次的结果，缩减也就没有生效（ml4t/agent-workspace#911）。
+# 在进行任何哈希计算前于此声明缩减，可为缩减运行生成独立身份；`run_backtest` 会根据
+# 声明检查面板并据此缩小预测集，因此扫描排名所用的横截面与声明一致，
+# 上方的 `n_assets` 描述的也是同一集合。全量运行不声明缩减，
+# 因此与此前字节完全一致。
+# 缩减运行属于 preview 运行。canonical 层级会拒绝它，以免缩减结果
+# 写入本书数据所依据的注册表，也避免全量与缩减结果进入同一注册表互相排名：
+# `resolve_best_predictions` 会对一个预测集的所有回测取 MAX(sharpe)，
+# 因此基于少数标的计算的 Sharpe 可能会使配置胜过全股票池上的结果。
+# `us_equities_panel` 第 16 至 19 章已采用相同方式拒绝此参数，
+# `canonically_refused_parameters` 会从源文件读取拒绝声明，因此 canonical 测试夹具路径
+# 会移除该名称，而不会把它交给会在首个单元格报错的 notebook。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
@@ -198,12 +188,11 @@ if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     )
 TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None
 
-# Called unconditionally, because the call is the feasibility check: it raises when no
-# declared k fits `n_assets`. It used to sit in the `else` of `if TOP_K:`, so a papermill
-# TOP_K skipped the check as well as the default it was there to supply. At MAX_SYMBOLS: 3
-# with TOP_K: 1 that is what let this notebook run a `6 predictions x 0 schemes` sweep,
-# register nothing, and report an analysis of rows the fixture already held
-# (ml4t/agent-workspace#1084).
+# 此调用必须无条件执行，因为它本身就是可行性检查：若没有任何已声明的 k
+# 符合 `n_assets`，就会抛出异常。此前该检查放在 `if TOP_K:` 的 `else` 分支中，
+# 因此 papermill 传入 TOP_K 时，也跳过了检查和原本要提供的默认值。若 MAX_SYMBOLS: 3
+# 且 TOP_K: 1，这会让 notebook 执行出 `6 predictions x 0 schemes` 的扫描，
+# 不登记任何内容，却分析 fixture 已有的行（ml4t/agent-workspace#1084）。
 _feasible_top_k = get_top_k_values_for(CASE_STUDY_ID, BACKTEST_LABEL, n_assets)
 PLUMBING_TOP_K = TOP_K if TOP_K else _feasible_top_k[0]
 print(
@@ -252,48 +241,31 @@ except ValueError as e:
         raise
 
 # %% [markdown]
-# ## 2. Parametric Sweep
+# <a id="2-parametric-sweep"></a>
 #
-# Sweep all primary-label prediction and concentration combinations through the
-# same `run_backtest()` function used for a single strategy. The sweep stores
-# every non-degenerate prediction result; the analysis below applies the stricter
-# maximum-coverage eligibility rule before ranking candidates.
+# ## 2. 参数扫描
 #
-# The top-$K$ grid isolates concentration while holding sizing constant at equal
-# weight. Weekly top-5, top-10, and top-20 portfolios reveal whether a ranking
-# signal holds as the selected tail broadens.
+# 通过与单一策略相同的 `run_backtest()` 函数，扫描主要标签下所有预测与集中度组合。扫描会保存每个非退化的预测结果；下方分析在候选项排名前，应用更严格的最大覆盖度资格规则。
+#
+# top-$K$ 网格在保持等权配置不变的同时隔离集中度影响。每周调仓的 top-5、top-10 和 top-20 组合可揭示，随着选中尾部范围扩大，排序信号是否仍然成立。
 
 # %% [markdown]
-# **A population is immutable and the registry keeps every generation, so a candidate set built
-# straight from it counts retired members beside current ones.** Refitting a configuration under a
-# corrected estimator publishes a new snapshot that supersedes the old one; both stay readable, and
-# nothing in the registry read path filters on that - `case_studies/utils/registry/queries.py`
-# contains no occurrence of `supersed`. Without the filter both generations of a refitted
-# configuration enter the ranking as separate candidates, with near-identical scores, and the
-# published leaders are then fewer distinct strategies than they appear to be.
+# **模型群组不可变，注册表又会保留每一代，因此直接据此构造候选集会把退役成员和当前成员一起计入。**使用修正后的估计器重新拟合配置时，会发布取代旧快照的新快照；两者仍可读取，而注册表读取路径不会据此筛选——`case_studies/utils/registry/queries.py` 中没有出现 `supersed`。若不筛选，重新拟合配置的两代结果会作为分数近乎相同的独立候选进入排名，最终已发布的领先项所代表的不同策略数量会少于表面看起来的数量。
 #
-# `prediction_members_in_force` is that filter, and it takes two steps because neither is enough
-# alone. It unions what each name publishes now - `OfficialPopulation.one` resolves the one
-# generation in a name's chain that nothing supersedes, refusing rather than guessing if the chain
-# has forked - and then subtracts the members those names have retired. The subtraction is needed
-# because a narrowed or preview run freezes its own snapshot of whatever the catalog held that day
-# and stays in force under its own name forever, so the union alone hands a retired generation back
-# through the frozen name that still lists it.
+# `prediction_members_in_force` 就是这一筛选器，它分两步执行，因为单独任何一步都不够。它先合并每个名称当前发布的成员——`OfficialPopulation.one` 会解析名称链中未被后续代际取代的那一代；若链条分叉则拒绝继续，而不是猜测——然后再扣除这些名称已退役的成员。之所以需要扣除，是因为缩减运行或 preview 运行会冻结当日目录内容的独立快照，并永久以自己的名称维持生效；因此，仅做合并会通过仍列有旧成员的冻结名称，把已退役代际重新带回来。
 #
-# A registry that publishes no population at all - a fixture, or a reader's clean clone - is not
-# the same as one whose populations are empty, and the filter is skipped rather than applied to
-# nothing. It says so where it does that; the sweep below then rests on catalog admissibility.
+# 注册表完全没有发布任何模型群组——例如测试夹具或读者的干净克隆——这与已发布的模型群组为空并非一回事；此时会跳过筛选器，而不是对空集合执行筛选。代码会在跳过时明确说明这一点；下方扫描因此以目录中的可采纳项为基础。
 
 # %%
-# `Study.at` is the read-only form: one root, no activation. These notebooks only read the
-# populations - their backtests reach the registry by their own paths - and every other way in
-# ends in `activate()`, which rewrites `ML4T_OUTPUT_DIR` process-wide. `open_study` at the
-# canonical tier with no workspace routes to `Study.regenerate`, which refuses unless
-# `features`, `labels` and `run_log` are symlinks: true in a maintainer worktree, false in
-# every clean clone and CI run. Given a workspace it routes to `Study.open` instead, which is
-# why the branch above opens one whenever `WORKSPACE` is set rather than only for a preview.
-# `CASE_DIR` is already the directory this notebook resolved, including under a workspace, so
-# asking it directly answers for the registry the rest of the notebook reads.
+# `Study.at` 是只读形式：单一根目录，不执行激活。这些 notebook 只读取
+# 模型群组——它们的回测通过各自路径访问注册表——而其他入口都会调用
+# `activate()`，在整个进程范围内重写 `ML4T_OUTPUT_DIR`。在没有 workspace 的
+# canonical 层级上，`open_study` 会路由到 `Study.regenerate`；除非
+# `features`、`labels` 和 `run_log` 都是符号链接，否则它会拒绝执行：维护者工作树中
+# 符合这一条件，而所有干净克隆和 CI 运行都不符合。指定 workspace 后，它会路由到
+# `Study.open`；因此上方分支会在任何层级设置了 `WORKSPACE` 时打开 workspace，而非只在 preview 时打开。
+# `CASE_DIR` 已经是本 notebook 解析出的目录，在 workspace 下也一样；直接访问它即可得到
+# 其他单元格读取的同一注册表。
 _study = (
     _workspace_study
     if _workspace_study is not None
@@ -303,9 +275,8 @@ _members, _population_notes = prediction_members_in_force(_study, CASE_DIR)
 for _note in _population_notes:
     print(_note)
 CURRENT_MEMBERS = _members
-# Kept for the refusal below, which has to name what scoped the read. `_population_notes`
-# reports gaps in coverage, not which populations are in force, and by the time the
-# baseline read comes back empty the only thing that explains it is the names.
+    # 保留这些信息供下方拒绝逻辑使用，因为拒绝时必须说明读取范围由什么限定。`_population_notes`
+    # 报告覆盖缺口，而非哪些模型群组当前生效；等基准读取为空时，能解释这一情况的只有这些名称。
 CURRENT_POPULATIONS = sorted(published_population_names_at(_study.root))
 if CURRENT_MEMBERS is not None:
     print(f"{len(CURRENT_MEMBERS):,} prediction sets in the populations in force")
@@ -315,10 +286,9 @@ pred_index = load_prediction_index(
     CASE_STUDY_ID,
     label=BACKTEST_LABEL,
     split=SPLIT,
-    # Without this the index resolves the case directory itself, which is the canonical one even
-    # when everything else in this notebook is reading a preview workspace: the query took no
-    # part in the activation that `open_study` performed. A preview then reports "No predictions
-    # found" while its own registry holds them - 247 of them on 2026-09-06.
+# 若缺少这一处理，索引会解析到案例目录本身；即使本 notebook 其他部分都在读取 preview workspace，
+# 它仍会指向 canonical 目录，因为该查询并未参与 `open_study` 执行的激活。
+# 随后 preview 会报告 "No predictions found"，尽管其自己的注册表中保存着 247 条记录（截至 2026-09-06）。
     case_dir=CASE_DIR,
 )
 if CURRENT_MEMBERS is not None:
@@ -355,9 +325,7 @@ print(
 )
 
 # %% [markdown]
-# For each prediction set, content-addressed hashes identify concentration
-# variants already present in the registry. Only missing specifications need
-# execution.
+# 对每个预测集，内容寻址哈希用于识别注册表中已有的集中度变体。只需执行缺失的规格。
 
 
 # %%
@@ -371,11 +339,10 @@ def _artifact_matches_prediction_window(backtest_hash, predictions):
 
 
 def _planned_backtests(pred_row):
-    """Every backtest this sweep intends for one prediction set, identified before it runs.
+    """在执行前，为一个预测集确定本次扫描计划运行的所有回测。
 
-    The identity is a function of the prediction hash and the specification, so the whole grid
-    is nameable without reading a single prediction parquet. That is what lets the plan be
-    published before execution rather than after it.
+    其身份由预测哈希和规格共同决定，因此无需读取任何预测 parquet，就能为整个网格命名。
+    这使得计划可以在执行前发布，而不是执行后发布。
     """
     planned = []
     pred_hash = pred_row["prediction_hash"]
@@ -411,8 +378,7 @@ def _planned_backtests(pred_row):
 
 
 # %% [markdown]
-# A single execution helper keeps the sweep cell focused on orchestration. It
-# returns the content hash on success and an error message on failure.
+# 单一执行辅助函数让扫描单元格只关注编排。成功时返回内容哈希，失败时返回错误消息。
 
 
 # %%
@@ -436,21 +402,12 @@ def _execute_one(pred_hash, spec, predictions, force_rebacktest):
 
 
 # %% [markdown]
-# Progress counts include cached and newly executed combinations. A complete
-# registry therefore finishes quickly without reading every prediction parquet.
+# 进度计数包括缓存命中和新执行的组合。因此，注册表完整时，无需读取每个预测 parquet 就能快速完成。
 
 # %% [markdown]
-# The grid is published as an official population *before* it executes, and checked with
-# `require_complete` after. Recording it afterwards would say nothing: a sweep that stops
-# part-way registers no plan and leaves the previous, smaller, complete one in force, so the
-# freeze downstream would read an interruption as a finished run. Published first, an
-# interrupted sweep leaves a current plan whose members are not all registered, which is what
-# `require_complete` reports.
+# 网格会在执行*之前*作为正式模型群组发布，并在执行后通过 `require_complete` 检查。若之后才记录计划，就没有意义：扫描中途停止时不会登记计划，之前较小且完整的计划仍继续生效，下游冻结步骤便会把中断误读为已完成运行。先发布计划后，中断扫描会留下一个当前计划，而其成员尚未全部登记；`require_complete` 会报告这一情况。
 #
-# The name carries which prediction sets the grid was planned against, so "has this baseline
-# been run against the predictions in force" is a lookup rather than an inference over its
-# members. Coverage - one rankable baseline per declared label - is a floor and answers a
-# different question: it catches a label that never started, not a grid that stopped half way.
+# 名称包含网格所针对的预测集，因此“这项基准是否已针对当前生效的预测运行”可以直接查询，而无需根据成员推断。覆盖度——每个已声明标签至少有一个可排名的基准——是最低要求，回答的是另一个问题：它能发现某个标签根本尚未开始，却无法发现网格只完成了一半。
 
 # %%
 planned_by_prediction = [
@@ -464,10 +421,10 @@ if len(planned) != total_backtests:
 BASELINE_POPULATION = sweep_plan_name(
     CASE_STUDY_ID, BACKTEST_LABEL, "signal", predictions_identity(CURRENT_MEMBERS)
 )
-# The generation this run retires, per population name. A grid that has grown - a new entry
-# scheme, a wider `TOP_N` - is a changed population under a live name and has to say which one
-# it replaces; the refusal prints the current hash. Absent for a name this registry has never
-# held, which is every clean clone and every first run of a label.
+        # 分别记录每个模型群组名称下，本次运行要退役的代际。网格扩大——增加条目方案
+        # 或增大 `TOP_N`——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
+        # 拒绝信息会打印当前哈希。若注册表从未包含过该名称，该值便不存在；
+        # 所有干净克隆和每个标签的首次运行都属于这种情况。
 SUPERSEDES_BASELINE_POPULATIONS: dict[str, str] = {}
 
 _plan = None
@@ -480,23 +437,22 @@ try:
 except PermissionError as exc:
     print(f"Not recording the baseline plan here: {exc}")
 else:
-    # `storage_root` is the registry this run writes, which is not always `root`: a preview's
-    # `root` stays the case directory while its writes go to `<workspace>/.preview/<case>`. A
-    # canonical run, with or without a workspace, writes its own root. Either way the guard
-    # compares it against the directory the sweep above read, so a run that reads one registry
-    # and records its plan in another is refused rather than recorded.
+        # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
+        # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
+        # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
+        # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
+        # 记录到另一个注册表，就会拒绝而非登记。
     if _writable.storage_root(EXECUTION_TIER) != CASE_DIR:
         raise RuntimeError(
             f"14 ran its sweep against {CASE_DIR} but opened a study writing to {_writable.storage_root(EXECUTION_TIER)}. "
             "Recording the plan there would describe a registry this run did not write."
         )
     if EXECUTION_TIER != "canonical":
-        # `OfficialPopulation.create` calls `_refuse_preview_activation`, and rightly: a
-        # population is a durable claim about what this case study publishes, and a preview is
-        # discarded with its workspace. The sweep below still executes and still registers its
-        # backtests - what is skipped is the published name over them. `_plan` stays None, which
-        # the attestation below already tests for, because the same state arises when the study
-        # is not writable at all.
+        # `OfficialPopulation.create` 会调用 `_refuse_preview_activation`，这是正确的：
+        # 模型群组是对案例研究所发布内容的持久声明，而 preview 会随 workspace 一并丢弃。
+        # 下方扫描仍会执行并登记回测；跳过的是将这些回测登记为一个已发布名称。
+        # `_plan` 保持为 None，下方 attestation 会检查这一点，因为研究根本不可写时
+        # 也会出现相同状态。
         print(
             f"{EXECUTION_TIER} tier: the sweep executes and registers, and publishes no "
             f"official population under {BASELINE_POPULATION}."
@@ -513,9 +469,9 @@ else:
                 declared=SUPERSEDES_BASELINE_POPULATIONS.get(BASELINE_POPULATION),
             ),
         )
-        # Opened here, before a single member executes, so a run that dies part-way leaves an
-        # attempt with no attestation behind it and the freeze declines. See
-        # `sweep_attestation_name` for why the record is per attempt rather than per plan.
+        # 在这里、任何成员执行之前打开，因此若运行中途失败，便会留下一个
+        # 尚无 attestation 的尝试，freeze 会拒绝。为何记录按尝试而非按计划生成，见
+        # `sweep_attestation_name`。
         _attempt = open_sweep_attempt(_writable, _plan)
         print(
             f"Baseline plan {BASELINE_POPULATION}: {_plan.hash}, {len(planned)} planned, "
@@ -555,12 +511,11 @@ for pred_hash, group in planned_by_prediction:
 elapsed = time.time() - t0
 print(f"\nSweep complete in {elapsed:.0f}s: {reuse_disclosure(completed, skipped, failed)}")
 
-# A failure here stops the notebook rather than being counted and printed. `require_complete`
-# below cannot be relied on to catch one: a member that failed because its registered artifact
-# disagrees with the current prediction window is still a *registered, internally complete*
-# backtest, so the plan passes while the row it admits was produced over a different window.
-# That is the state that reaches the freeze and gets sealed into an immutable set. Every
-# failure is printed above with its cause; this says the run does not continue past them.
+# 若此处有成员失败，notebook 会停止，而不会只计数并打印。不能依赖下方的
+# `require_complete` 捕获这类失败：某成员即使因其已登记制品与当前预测窗口不一致而失败，
+# 仍是*已登记且内部完整的*回测，因此计划仍会通过，但纳入的行是在不同窗口上生成的。
+# 这种状态会到达 freeze，并被封入不可变集合。上方会打印每项失败及其原因；
+# 这些行确保运行不会在失败后继续。
 if failures:
     raise RuntimeError(
         f"{len(failures)} of the {total_backtests} planned baseline backtests failed and the "
@@ -576,40 +531,33 @@ if failures:
 
 if _plan is not None:
     _plan.require_complete()
-    # Reaching this line is the statement being recorded: the sweep raised above on any
-    # failure, so an attestation exists only for a run that executed its whole plan. The
-    # plan alone cannot say it - a member that failed against a stale registered artifact
-    # leaves the plan complete - and the freeze runs later, in another notebook, where the
-    # exception above is not visible. See `sweep_attestation_name`.
+# 到达此行本身就是要记录的声明：上方扫描只要有任何失败就会抛出异常，因此只有完整执行整个计划的运行才会有 attestation。
+# 仅凭计划本身无法说明执行成功——某成员因过期的已登记制品而失败时，计划仍会标记为完成；
+# 而 freeze 会在之后的另一个 notebook 中运行，无法看到上方抛出的异常。见
+# `sweep_attestation_name`。
     _attestation = attest_sweep(_writable, _plan, _attempt)
     print(f"\nBaseline plan {BASELINE_POPULATION} complete: {len(planned)} backtests")
     print(f"Sweep attested as {_attestation.name}")
 
 # %% [markdown]
-# ## 3. Signal Evaluation
+# <a id="3-signal-evaluation"></a>
 #
-# This section is **read-only**. It evaluates the full registry across all five
-# labels, while the default sweep above covers only `fwd_ret_5d`. Eligibility
-# requires each prediction set to match the maximum validation-date coverage
-# within its family and label. This prevents a checkpoint scored on fewer dates
-# from winning on a different evaluation sample.
+# ## 3. 信号评估
 #
-# Every rank, interval and selection-adjustment statistic in this notebook is
-# computed on validation data, and the holdout stays available for one
-# evaluation after the strategy is fixed.
+# 本节为**只读**。它评估注册表中全部五个标签，而上方的默认扫描只涵盖 `fwd_ret_5d`。只有当每个预测集在所属模型族和标签内达到最大验证日期覆盖度时，才具备资格。这样可以避免仅在较少日期上评分的检查点，在不同评估样本上胜出。
+#
+# 本 notebook 中的所有排名、区间和选择调整统计量都基于验证集计算；策略确定后，留出集仍可用于一次评估。
 
 # %%
 explorer = BacktestExplorer(CASE_STUDY_ID)
 print(repr(explorer))
 
 # %% [markdown]
-# ### Eligible Leaders
+# <a id="eligible-leaders"></a>
 #
-# Requiring maximum decision-date coverage within each family and label removes
-# partial prediction histories before ranking. Which configuration comes top is read from the
-# table below rather than named here: it is a property of the run and it moves whenever the
-# populations are refitted. What the section is for is the shape - whether the families separate
-# at all, and by how much - not the identity of the row at the top.
+# ### 符合资格的领先项
+#
+# 要求每个模型族和标签内具有最大的决策日期覆盖度，可在排名前剔除不完整的预测历史。排名第一的配置应从下表读取，而不在此预先点名：它取决于具体运行，并会随模型群组重新拟合而变化。本节关注的是整体形态——模型族之间是否存在差异，以及差异有多大——而非榜首行的身份。
 
 # %%
 all_baselines = explorer.best(
@@ -618,11 +566,10 @@ all_baselines = explorer.best(
     prediction_hashes=sorted(CURRENT_MEMBERS) if CURRENT_MEMBERS is not None else None,
 )
 
-# An empty read here is a statement about the registry, not a result to summarise. The
-# division below is the first thing to touch it, so without this the failure arrives as
-# `ZeroDivisionError: division by zero` and reads like a defect in the analysis - which is
-# how ml4t/agent-workspace#1086 presented. The population is in force and its members are
-# registered; what none of them has is a backtest, and only the counts say so.
+    # 此处读取为空表示注册表状态，而不是可供汇总的结果。下方的除法是第一次使用该结果；
+    # 若没有这项检查，错误会以 `ZeroDivisionError: division by zero` 的形式出现，
+    # 看起来像分析代码缺陷——ml4t/agent-workspace#1086 所记录的正是这种情况。
+    # 模型群组当前生效，成员已登记；其中没有任何成员有回测结果，只有计数能够说明这一点。
 if CURRENT_MEMBERS is not None and all_baselines.is_empty():
     _signal_rows = explorer.specs("signal").height
     raise RuntimeError(
@@ -674,10 +621,7 @@ top.select(
 )
 
 # %% [markdown]
-# Downstream selection is label-specific and admits one checkpoint per distinct model
-# configuration. The primary label carries its own lineage: whichever configuration leads the
-# ranking above on another label does not displace it, because a strategy is built against one
-# target rather than against the strongest number in the sweep.
+# 下游选择按标签分别进行，每个不同的模型配置只纳入一个检查点。主要标签保留自己的谱系：即使某配置在其他标签上的排名更高，也不会取代主要标签当前的领先配置，因为策略针对的是一个特定目标，而非扫描中最强的数字。
 
 # %%
 primary_advancing = resolve_best_predictions(
@@ -696,15 +640,11 @@ primary_advancing.select(
 )
 
 # %% [markdown]
-# ### Family Dispersion and IC Translation
+# <a id="family-dispersion-and-ic-translation"></a>
 #
-# Family medians occupy a narrow Sharpe band while the maxima spread much wider, so which family
-# holds the highest single configuration is a weaker statement than the bars make it look - and
-# a family publishing ten checkpoints has ten chances at that maximum where one publishing a
-# single checkpoint has one. Across all eligible baselines, daily-pooled IC has only a moderate
-# rank association with portfolio Sharpe. Concentration, turnover and return-path differences
-# therefore remain material after model ranking quality is known. The figure reports the current
-# coefficient from the registry.
+# ### 模型族离散度与 IC 对应关系
+#
+# 各模型族的 Sharpe 中位数集中在较窄区间内，而最大值分布更宽。因此，哪个模型族拥有单个配置中的最高值，并不像柱形看起来那样有力——发布 10 个检查点的模型族有 10 次机会取得最高值，而只发布 1 个检查点的模型族只有 1 次。在所有符合资格的基准中，按日合并的 IC 与组合 Sharpe 仅呈中等程度的秩相关。因此，即使已知模型的排序质量，集中度、换手和收益路径差异仍然重要。图中给出注册表当前记录的系数。
 
 # %%
 families = (
@@ -755,9 +695,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The same evaluation surface shows why prediction and portfolio diagnostics
-# cannot substitute for one another: similar IC values map to a wide Sharpe
-# range after tail selection and trading mechanics.
+# 同一评估视图也说明，预测诊断和组合诊断不能相互替代：在经过尾部筛选和交易机制作用后，相近的 IC 值会对应很宽的 Sharpe 区间。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single"], constrained_layout=True)
@@ -794,26 +732,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Selection-Adjusted Uncertainty
+# <a id="selection-adjusted-uncertainty"></a>
 #
-# A single-strategy bootstrap asks whether each return path clears zero. The
-# effective-rank deflated Sharpe ratio (DSR) additionally accounts for the
-# correlated variants tested within each family and label:
+# ### 经选择调整的不确定性
+#
+# 单策略 bootstrap 检验每条收益路径的区间是否排除零。有效秩去偏 Sharpe 比率（DSR）还会考虑每个模型族和标签内测试过的相关变体：
 #
 # $$DSR = \Phi\left[\frac{(\hat{SR} - SR^*) \sqrt{T-1}}{\sqrt{1 - \hat{\gamma}_3 \hat{SR} + \frac{\hat{\gamma}_4 - 1}{4} \hat{SR}^2}}\right].$$
 #
-# Read three columns together, because each answers a different question. The **block-bootstrap
-# Sharpe interval** asks whether one return path clears zero on its own. The **effective-rank
-# DSR** asks whether it still clears once the correlated variants tried within its own family
-# and label are counted, which is the number that accounts for the search. **PBO** asks how often
-# the in-sample leader underperforms out of sample; on two validation folds it has very low
-# resolution. These diagnostics support a validation candidate, not an out-of-sample claim.
+# 应结合阅读这三列，因为它们回答不同问题。**区块 bootstrap Sharpe 区间**检验单条收益路径自身的区间是否排除零。**有效秩 DSR**检验将所属模型族和标签内尝试过的相关变体计入后，区间是否仍排除零；这一指标考虑了搜索过程。**PBO**衡量样本内领先项在样本外表现较差的频率；在只有两个验证折时，它的分辨率很低。这些诊断只能支持一个验证集候选项，不能构成样本外结论。
 #
-# **Two of those three come from `cohort_metrics`, and this stage does not populate it.**
-# `selection_adjusted_leader_table` LEFT JOINs that table, so `dsr_pvalue`, `k_variants` and
-# `pbo` arrive null until a stage that computes cohort metrics has run - which for this case
-# study is `20_strategy_analysis` via `compute_cohort_metrics`. The guard below says so rather
-# than letting three empty columns print as though the adjustment had been made.
+# **这三项中的两项来自 `cohort_metrics`，而本阶段不会填充这张表。**
+# `selection_adjusted_leader_table` 会对该表执行 LEFT JOIN，因此在计算模型群组指标的阶段运行之前，`dsr_pvalue`、`k_variants` 和
+# `pbo` 都会是 null。对于本案例研究，这一阶段由 `20_strategy_analysis` 通过 `compute_cohort_metrics` 执行。下方的保护逻辑会明确说明这一点，避免把三个空列打印得像是已经完成调整一样。
 
 # %%
 family_leaders = selection_adjusted_leader_table(
@@ -841,9 +772,7 @@ family_leaders.select(
 )
 
 # %% [markdown]
-# The interval plot shows which family leaders clear zero on their own return path and which do
-# not. It is a bootstrap reading only: the search adjustment that would narrow it is the one the
-# guard above reports as unavailable at this stage.
+# 区间图显示各模型族领先项在自身收益路径上是否排除零。这只是 bootstrap 结果；能收窄该区间的搜索调整，在此阶段不可用，正如下方保护逻辑所报告的那样。
 
 # %%
 leader_plot = family_leaders.sort("sharpe")
@@ -881,14 +810,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Downstream Preview
+# <a id="downstream-preview"></a>
 #
-# Each row is the strongest registered variant at that pipeline layer for the same prediction
-# set. **That makes it a preview of what each layer can reach, not an attribution of the gain
-# to the layer**: every row has been selected, so a rise from one layer to the next mixes what
-# the layer contributes with what selecting over its variants contributes. A fixed
-# specification carried through every layer is what would separate the two, and it is not what
-# this table does.
+# ### 下游预览
+#
+# 每一行都是同一预测集在该流程层中已登记的最强变体。**因此，这张表预览的是各层能够达到的结果，而非将收益归因于该层**：每一行都经过选择，所以从一层到下一层的提升混合了该层的贡献与从其变体中进行选择的贡献。只有将固定规格贯穿所有层，才能区分这两者；本表并未这样做。
 
 # %%
 stage_labels = {
@@ -909,32 +835,20 @@ progression.with_columns(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Coverage-aware ranking comes before comparison.** A prediction set measured on fewer
-#    validation dates than its rivals is not comparable to them, so partial histories are
-#    removed before any Sharpe is ranked rather than after.
+# ## 要点
 #
-# 2. **Selection is on validation backtest Sharpe, and it happens here.** IC ranked nothing
-#    upstream; every checkpoint of every model reached this notebook, and what advances is
-#    decided on money after costs rather than on rank correlation.
+# 1. **先考虑覆盖度，再进行比较。**如果某预测集的验证日期少于其他预测集，就无法与它们直接比较；因此应在对 Sharpe 排名之前剔除不完整历史，而不是之后再处理。
 #
-# 3. **A Sharpe that clears zero on its own has not yet cleared the search.** The
-#    effective-rank DSR is the column that counts the correlated variants tried within a family
-#    and label; two-fold PBO is reported beside it and is too coarse on this sample to support
-#    a stability claim either way.
+# 2. **这里按验证集回测 Sharpe 进行选择。**上游没有按 IC 排名；每个模型的每个检查点都会进入本 notebook，能否推进取决于计入成本后的收益，而非秩相关。
 #
-# 4. **Each label keeps its own lineage.** The primary label's leader is chosen from the
-#    primary label's candidates, and a stronger number on another label does not displace it.
-#    Mixing them would select the label as well as the model, on the same validation data.
+# 3. **单独排除零的 Sharpe 尚未通过搜索调整。**有效秩 DSR 这一列会统计每个模型族和标签内尝试过的相关变体；旁边还会报告两折 PBO，但对这个样本而言过于粗略，无法支持任何方向的稳定性结论。
 #
-# 5. **IC and Sharpe are related and not interchangeable.** Portfolio construction reorders
-#    candidates that IC ranked one way, which is the entire reason selection waits until here.
-#    The measured coefficient is in the figure rather than frozen into this sentence.
+# 4. **每个标签保留自己的谱系。**主要标签的领先项从主要标签候选中选择；其他标签上的更高数值不会取代它。若把它们混在一起，就会在同一验证数据上同时选择标签和模型。
 #
-# 6. **Everything here is validation data, on a current-constituent roster.** These are
-#    validation results on a universe that embeds survivorship bias, so they are research
-#    evidence rather than a prospective performance estimate.
+# 5. **IC 和 Sharpe 有关，但不能互换。**组合构建会重新排列 IC 排出的候选项，这正是将选择留到此处的原因。测得的系数见图，不在正文中写死。
 #
-# **Next:** [`15_portfolio_management`](15_portfolio_management.ipynb) compares the declared
-# allocators within each label-specific lineage.
+# 6. **这里全部是当前成分股名单上的验证数据。**这些验证结果来自带有幸存者偏差的股票池，因此属于研究证据，而非前瞻性业绩估计。
+#
+# **下一步：**[`15_portfolio_management`](15_portfolio_management.ipynb) 会在每个标签自己的谱系内比较已声明的配置器。

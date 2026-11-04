@@ -33,9 +33,8 @@ def render(notebook: Path, out_dir: Path, name: str | None) -> Path:
     import nbformat
     from nbconvert import HTMLExporter
 
-    # Both go to the constructor. `extra_template_basedirs` is `affects_environment`,
-    # and the template is resolved during __init__, so assigning it afterwards is too
-    # late and the repo template is not found.
+    # 两者都传给构造函数。`extra_template_basedirs` 属于 `affects_environment`，
+    # 模板会在 __init__ 期间解析，因此之后再赋值就太晚，无法找到仓库模板。
     exporter = HTMLExporter(
         template_name=TEMPLATE_NAME, extra_template_basedirs=[str(TEMPLATE_BASEDIR)]
     )
@@ -52,12 +51,11 @@ def render(notebook: Path, out_dir: Path, name: str | None) -> Path:
 
 
 def report_alt_coverage(html: str) -> tuple[int, int]:
-    """Return (images carrying a description, images carrying none).
+    """返回（带有描述的图像数，没有描述的图像数）。
 
-    An empty or whitespace-only ``alt`` counts as none. It reaches the page exactly as
-    the placeholder does - a screen reader announces an unlabelled image either way -
-    so counting it would let this report call the coverage complete while the figure
-    is undescribed.
+    空的或只含空白的 ``alt`` 算作没有描述。它在页面上的效果与占位符完全相同：
+    屏幕阅读器都会将其播报为无标签图像。因此若计入它，
+    报告就可能声称覆盖完整，而图表实际没有描述。
     """
     from bs4 import BeautifulSoup
 

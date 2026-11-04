@@ -1,120 +1,138 @@
-# Chapter 23: Knowledge Graphs for Financial AI
+<a id="chapter-23-knowledge-graphs-for-financial-ai"></a>
 
-Vector retrieval made evidence-grounded financial question answering practical, but similarity search still operates on
-isolated chunks. Questions that depend on ownership chains, supplier networks, contagion paths, or the timing of
-relationship changes require explicit structure rather than fuzzy matches across text. Knowledge graphs represent
-entities as nodes, relationships as typed edges, and provenance as properties — giving analytical queries something to
-traverse, audit, and reuse.
+# 第 23 章：金融 AI 知识图谱
 
-This chapter covers the construction, query, feature-engineering, and evaluation discipline that make financial
-knowledge graphs useful rather than novel. It treats graph building as a governance problem (identity, schema,
-provenance), introduces Graph RAG as deterministic relational retrieval, turns graph structure into leakage-aware ML
-features, connects the statistical-financial-networks literature to the explicit-KG workflow, and closes with a
-three-timestamp model for temporal integrity and the engineering choices that keep systems auditable.
+向量检索让基于证据的金融问答变得实用，但相似度搜索仍然是在孤立片段上进行。依赖
+所有权链、供应商网络、传染路径或关系变化时间的问题，需要明确的结构，而非对文本
+进行模糊匹配。知识图谱将实体表示为节点、将关系表示为带类型的边，并将来源信息作为
+属性，使分析查询能够沿图遍历、审计并复用数据。
 
-## Learning Objectives
+本章介绍如何通过规范的构建、查询、特征工程和评估，让金融知识图谱发挥实用价值，
+而非停留在新奇概念。它将图构建视为治理问题（身份、模式、来源），介绍 Graph RAG
+作为确定性关系检索的方法，将图结构转化为防泄漏的机器学习特征，把统计金融网络
+研究与显式知识图谱工作流联系起来，并以三时间戳模型及确保系统可审计的工程选择
+收尾。
 
-- Distinguish financial questions that genuinely require graph structure from those better served by tabular databases
-  or vector retrieval
-- Design a compact, typed, and auditable financial knowledge graph with stable entity identity, finite relationship
-  vocabularies, and edge-level provenance
-- Build and validate LLM-assisted extraction pipelines that convert disclosures into replayable graph objects while
-  controlling schema, duplication, and temporal consistency
-- Explain how Graph RAG differs from vector retrieval and implement safe relational query workflows using constrained
-  text-to-query generation and deterministic database execution
-- Transform graph structure into leakage-aware machine learning features — topology, crowding, concentration, and
-  cross-graph interaction terms
-- Evaluate explicit knowledge graphs, statistical financial networks, and learned graph representations pragmatically
-  for forecasting, portfolio construction, and risk analysis
-- Apply a three-timestamp framework and disclosure-time cutoff rules to prevent temporal leakage in graph queries,
-  feature generation, and backtests
-- Make sound engineering choices about graph databases, ontology scope, query safety, and schema evolution for
-  production-oriented financial systems
+<a id="learning-objectives"></a>
 
-## Chapter Sections
+## 学习目标
 
-| #    | Title                                            | Core Idea                                                                                                  |
+- 区分真正需要图结构的金融问题与适合使用表格数据库或向量检索的问题。
+- 设计紧凑、类型明确、可审计的金融知识图谱，确保实体身份稳定、关系词汇有限，并
+  记录边级别的来源信息。
+- 构建和验证 LLM 辅助的信息抽取流程，将披露信息转换为可重放的图对象，同时控制
+  模式一致性、重复和时间一致性。
+- 解释 Graph RAG 与向量检索的区别，并通过受约束的文本到查询生成和确定性的数据库
+  执行，构建安全的关系查询工作流。
+- 将图结构转换为防泄漏的机器学习特征，包括拓扑、拥挤度、集中度和跨图交互项。
+- 在预测、投资组合构建和风险分析中，务实评估显式知识图谱、统计金融网络和学得的
+  图表示。
+- 应用三时间戳框架和披露时间截断规则，防止图查询、特征生成和回测中的时间泄漏。
+- 为面向生产的金融系统，在图数据库、本体范围、查询安全和模式演进方面作出稳健的
+  工程选择。
+
+<a id="chapter-sections"></a>
+
+## 章节内容
+
+| #    | 标题 | 核心思想 |
 |------|--------------------------------------------------|------------------------------------------------------------------------------------------------------------|
-| 23.1 | When Relational Structure Unlocks Financial Insight | Graphs earn their overhead when the question is multi-hop, structurally crowded, or temporally evolving   |
-| 23.2 | Constructing Financial Knowledge Graphs          | LLM extraction plus identity, schema, and provenance contracts that make the graph replayable and auditable |
-| 23.3 | Graph RAG: Deterministic Relational Reasoning    | A five-stage architecture that delegates relational logic to the database and language generation to the LLM |
-| 23.4 | From Graphs to Machine Learning Features         | Centrality, crowding, co-ownership, and cross-graph interactions become tabular features for downstream models |
-| 23.5 | Financial Networks: From Correlations to Portfolios | How classic MST and correlation-network methods complement explicit KGs, and where GNNs fit in practice |
-| 23.6 | Temporal Integrity and Leakage-Safe Evaluation   | The three-timestamp model (event, disclosure, extraction) and a protocol for cutoff-safe features         |
-| 23.7 | Building a KG-Ready Pipeline: Engineering Decisions | Engine selection, ontology scope, text-to-Cypher safety, and schema versioning for production             |
+| 23.1 | 关系结构如何揭示金融洞见 | 当问题涉及多跳关系、结构拥挤或关系随时间演进时，图结构才能体现其额外开销的价值。 |
+| 23.2 | 构建金融知识图谱 | 通过 LLM 抽取以及身份、模式和来源约定，使图谱可重放、可审计。 |
+| 23.3 | Graph RAG：确定性关系推理 | 五阶段架构：将关系逻辑交由数据库执行，将语言生成交由 LLM 完成。 |
+| 23.4 | 从图结构到机器学习特征 | 将中心性、拥挤度、共同持仓和跨图交互转化为下游模型使用的表格特征。 |
+| 23.5 | 金融网络：从相关性到投资组合 | 介绍经典最小生成树和相关网络方法如何补充显式知识图谱，以及 GNN 在实践中的位置。 |
+| 23.6 | 时间完整性与防泄漏评估 | 三时间戳模型（事件、披露、抽取）和确保特征符合截断时点的流程。 |
+| 23.7 | 构建适合知识图谱的流程：工程决策 | 面向生产的引擎选择、本体范围、文本到 Cypher 的安全和模式版本管理。 |
 
-## Notebooks
+<a id="notebooks"></a>
 
-### Graph Construction
+## Notebook 列表
 
-| Notebook                                                                   | What It Teaches                                                                                                    |
+<a id="graph-construction"></a>
+
+### 图构建
+
+| Notebook | 内容 |
 |----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| [`01_sp100_sec_download`](01_sp100_sec_download.ipynb)                           | Loads and inspects 10-K and 8-K filings for S&P 100 companies from SEC EDGAR, verifies coverage and text quality before graph extraction. |
-| [`02_supply_chain_kg_construction`](02_supply_chain_kg_construction.ipynb)       | Extracts supplier, customer, and competitor relationships from 10-K filings using Qwen2.5-7B, resolves entities, loads triples to Neo4j, and visualizes the resulting supply-chain graph. |
-| [`05_institutional_holdings_kg`](05_institutional_holdings_kg.ipynb)             | Builds an institutional-holdings property graph from EDGAR 13F filings, demonstrates shared-holding and crowding queries, and computes Jaccard co-ownership similarity. |
-| [`08_8k_event_extraction`](08_8k_event_extraction.ipynb)                         | Extracts structured event quadruples from SEC 8-K filings with FinReflectKG CheckRules validation, normalizes entity formatting, holds back what still fails the schema, and loads the event graph to Neo4j under a replayable run identity. |
+| [`01_sp100_sec_download`](01_sp100_sec_download.ipynb) | 从 SEC EDGAR 加载和检查 S&P 100 公司的 10-K 和 8-K 申报文件，在图抽取前验证覆盖范围和文本质量。 |
+| [`02_supply_chain_kg_construction`](02_supply_chain_kg_construction.ipynb) | 使用 Qwen2.5-7B 从 10-K 申报文件中抽取供应商、客户和竞争者关系，解析实体，将三元组加载至 Neo4j，并可视化供应链图。 |
+| [`05_institutional_holdings_kg`](05_institutional_holdings_kg.ipynb) | 根据 EDGAR 13F 申报文件构建机构持仓属性图，演示共同持仓和拥挤度查询，并计算 Jaccard 共同持仓相似度。 |
+| [`08_8k_event_extraction`](08_8k_event_extraction.ipynb) | 使用 FinReflectKG CheckRules 校验 SEC 8-K 中抽取的结构化事件四元组，规范化实体格式，将仍不符合模式的数据暂存，并以可重放的运行标识将事件图加载到 Neo4j。 |
 
-### Retrieval and Evaluation
+<a id="retrieval-and-evaluation"></a>
 
-| Notebook                                                                   | What It Teaches                                                                                                    |
+### 检索与评估
+
+| Notebook | 内容 |
 |----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| [`03_graph_rag_qa`](03_graph_rag_qa.ipynb)                                       | Implements controlled text-to-Cypher question answering over the 13F holdings graph, enforcing read-only schema validation, dated queries, and row limits on every generated query. |
-| [`04_rag_comparison_benchmark`](04_rag_comparison_benchmark.ipynb)               | Benchmarks graph retrieval against embedding-based retrieval on real 13F holdings, measuring support recall and retrieval-token cost across direct-lookup and multi-entity question types. |
+| [`03_graph_rag_qa`](03_graph_rag_qa.ipynb) | 在 13F 持仓图上实现受控的文本转 Cypher 问答，对生成的每条查询强制执行只读模式验证、时间约束和行数限制。 |
+| [`04_rag_comparison_benchmark`](04_rag_comparison_benchmark.ipynb) | 在真实 13F 持仓数据上比较图检索与基于嵌入的检索，并衡量直接查找和多实体问题的证据召回率与检索 token 成本。 |
 
-### Graph-Derived Features and Networks
+<a id="graph-derived-features-and-networks"></a>
 
-| Notebook                                                                   | What It Teaches                                                                                                    |
+### 图衍生特征与网络
+
+| Notebook | 内容 |
 |----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| [`09_knowledge_graph_features`](09_knowledge_graph_features.ipynb)               | Combines supply-chain topology (PageRank, betweenness, HHI) with 13F crowding and cross-graph interactions to produce a tabular feature matrix suitable for gradient-boosted models. |
-| [`10_network_portfolio_construction`](10_network_portfolio_construction.ipynb)   | Builds correlation networks and minimum spanning trees from US equities, ranks assets by centrality, constructs network-diversified portfolios, and runs a contagion simulation. |
-| [`06_gnn_feature_engineering`](06_gnn_feature_engineering.ipynb)                 | Trains a simplified GAT on a stock correlation network to generate relational embeddings, then compares a tabular-only ridge regression to a hybrid model that concatenates the learned embeddings. |
+| [`09_knowledge_graph_features`](09_knowledge_graph_features.ipynb) | 将供应链拓扑特征（PageRank、中介中心性、HHI）与 13F 拥挤度及跨图交互结合，生成可用于梯度提升模型的表格特征矩阵。 |
+| [`10_network_portfolio_construction`](10_network_portfolio_construction.ipynb) | 根据美国股票构建相关网络和最小生成树，按中心性对资产排序、构建网络分散化投资组合，并运行传染模拟。 |
+| [`06_gnn_feature_engineering`](06_gnn_feature_engineering.ipynb) | 在股票相关网络上训练简化版 GAT 以生成关系嵌入，并将仅含表格特征的岭回归与拼接学得嵌入的混合模型进行比较。 |
 
-### Temporal Integrity
+<a id="temporal-integrity"></a>
 
-| Notebook                                                                   | What It Teaches                                                                                                    |
+### 时间完整性
+
+| Notebook | 内容 |
 |----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| [`07_dynamic_kg_temporal`](07_dynamic_kg_temporal.ipynb)                         | Builds leakage-safe temporal snapshots from the 8-K event graph by separating event, disclosure, and extraction time, then measures relationship churn and centrality drift while verifying no post-cutoff leakage. |
+| [`07_dynamic_kg_temporal`](07_dynamic_kg_temporal.ipynb) | 通过区分事件时间、披露时间和抽取时间，从 8-K 事件图构建防泄漏的时间快照，再衡量关系变化和中心性漂移，并验证截断后信息未泄漏。 |
 
-## Running the Notebooks
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 23_knowledge_graphs/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 减少数据量）
 uv run pytest tests/test_chapter_notebooks.py -v -k "23_knowledge_graphs"
 
-# Headless (no display)
+# 无界面模式（不显示图形）
 MPLBACKEND=Agg PLOTLY_RENDERER=json uv run python 23_knowledge_graphs/<notebook>.py
 ```
 
-A running Neo4j instance is required for `02_supply_chain_kg_construction`, `05_institutional_holdings_kg`,
-`08_8k_event_extraction`, `03_graph_rag_qa`, and `07_dynamic_kg_temporal`. Local LLM extraction for the supply-chain and 8-K
-pipelines uses Qwen2.5-7B via a vLLM-compatible endpoint.
+运行 `02_supply_chain_kg_construction`、`05_institutional_holdings_kg`、
+`08_8k_event_extraction`、`03_graph_rag_qa` 和 `07_dynamic_kg_temporal` 需要启动 Neo4j。
+供应链和 8-K 流程中的本地 LLM 抽取通过兼容 vLLM 的端点调用 Qwen2.5-7B。
 
-## Dependencies
+<a id="dependencies"></a>
 
-**Upstream**
+## 依赖
 
-- Chapter 4 (Fundamental and Alternative Data) — 13F institutional-holdings loader
-- Chapter 10 (Text Feature Engineering) — NER and filing parsing patterns
-- Chapter 22 (RAG for Financial Research) — retrieval-augmented generation foundation
+**上游依赖**
 
-**Downstream**
+- 第 4 章（基本面与另类数据）：13F 机构持仓加载器
+- 第 10 章（文本特征工程）：命名实体识别和申报文件解析模式
+- 第 22 章（金融研究中的 RAG）：检索增强生成基础
 
-- Chapter 12 (Advanced Models for Tabular Data) — consumes cross-graph features
-- Chapter 14 (Latent Factor Models) — consumes co-ownership and crowding features
-- Chapter 24 (Autonomous Agents) — uses structured retrieval, memory, and evidence tracking
+**下游依赖**
 
-**Chapter-specific libraries**
+- 第 12 章（表格数据高级模型）：使用跨图特征
+- 第 14 章（潜在因子模型）：使用共同持仓和拥挤度特征
+- 第 24 章（自主智能体）：使用结构化检索、记忆和证据跟踪
 
-- `neo4j` — graph database driver (Cypher client)
-- `networkx` — graph analytics and MST construction
-- `torch_geometric` — Graph Attention Network implementation
-- `edgartools` — SEC EDGAR filings ingestion
-- `sentence-transformers` — embedding baseline for the RAG comparison
+**本章专用库**
 
-## References
+- `neo4j`：图数据库驱动（Cypher 客户端）
+- `networkx`：图分析和最小生成树构建
+- `torch_geometric`：图注意力网络实现
+- `edgartools`：SEC EDGAR 申报文件摄取
+- `sentence-transformers`：RAG 比较中的嵌入基线
+
+<a id="references"></a>
+
+## 参考文献
 
 - **Abhinav Arun et al.** (2025). [FinReflectKG -- MultiHop: Financial QA Benchmark for Reasoning with Knowledge Graph Evidence](https://doi.org/10.48550/arXiv.2510.02906).
 - **Abhinav Arun et al.** (2025). [FinReflectKG: Agentic Construction and Evaluation of Financial Knowledge Graphs](https://doi.org/10.1145/3768292.3770363). *Association for Computing Machinery*.

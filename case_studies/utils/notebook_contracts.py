@@ -13,41 +13,37 @@ import polars as pl
 if TYPE_CHECKING:
     from case_studies.utils.coverage import CrossSectionReport
 
-# Families excluded from ALL backtest sweeps — predictions lack y_score column
+# 所有回测扫描均排除的模型族——预测结果缺少 y_score 列
 _BACKTEST_EXCLUDED_FAMILIES: set[str] = {"causal_dml"}
 
-# The minimum cross-section `cross_sectional_ic_series` needs before it will return a
-# coefficient for a date. 5 at every case-study call site; the library default is 10.
+# `cross_sectional_ic_series` 返回某日系数前所需的最小横截面规模。
+# 所有案例研究调用点均为 5；该库的默认值为 10。
 IC_MIN_OBS = 5
 
 
 def defined_ic(frame: pl.DataFrame, ic_col: str = "ic") -> pl.DataFrame:
-    """Drop the dates of an IC series whose coefficient is undefined.
+    """剔除 IC 系列中相关系数未定义的日期。
 
-    A date with fewer than `IC_MIN_OBS` names, or with every prediction or every
-    return tied, has no rank correlation. ml4t-diagnostic 0.1.2 and later report
-    such a date as null, but polars treats null and NaN as different values and
-    `daily_metrics.parquet` files written before that release carry NaN instead.
-    A `drop_nulls` alone therefore leaves the NaN in place, and one NaN turns any
-    mean, std or rolling mean taken afterwards into NaN.
+    若某日期的实体数少于 `IC_MIN_OBS`，或该日所有预测值或所有收益值完全相同，则无法计算秩相关。ml4t-diagnostic 0.1.2 及后续版本会将此类日期
+    报告为 null，但 polars 会区分 null 和 NaN，而该版本之前写入的 `daily_metrics.parquet` 文件保存的是 NaN。因此仅调用 `drop_nulls` 无法
+    移除 NaN，后续计算的任意均值、标准差或滚动均值都会被它变成 NaN。
 
-    Use this wherever an IC series is read back from disk or crosses into a
-    statistic, rather than `drop_nulls(ic_col)`.
+    任何从磁盘重新读取 IC 系列或将其传入统计计算的地方，都应使用此函数，而不是 `drop_nulls(ic_col)`。
     """
     if ic_col not in frame.columns:
         return frame
     return frame.filter(pl.col(ic_col).is_not_null() & pl.col(ic_col).is_finite())
 
 
-# The predictions parquet schema is not uniform across the nine case studies, so the
-# validity rule has to resolve its own column names before it can count anything.
-# Measured: etfs / fx_pairs / us_firm_characteristics use prediction+actual+symbol,
-# sp500_equity_option_analytics uses y_score+y_true+symbol, cme_futures keys on product.
+# 九个案例研究的 predictions parquet 架构并不统一，因此
+# 有效性规则必须先解析各自的列名，才能进行计数。
+# 实测：etfs / fx_pairs / us_firm_characteristics 使用 prediction+actual+symbol，
+# sp500_equity_option_analytics 使用 y_score+y_true+symbol，cme_futures 则以 product 为键。
 _PREDICTION_ALIASES = ("prediction", "y_score", "y_pred", "score")
-# `eval_actual` first: for a classification label the stored IC is computed against
-# the continuous return, which `registry/store.py:712-745` writes under that name
-# beside the class target. Resolving `actual`/`y_true` ahead of it would judge a
-# date's validity on the class column while the metric used the return.
+# 优先选择 `eval_actual`：对于分类标签，存储的 IC 根据连续收益计算；
+# `registry/store.py:712-745` 会使用该名称将收益写在类别目标旁边。
+# 若先解析 `actual`/`y_true`，就会依据类别列判断日期是否有效，
+# 但指标实际使用的是收益列。
 _ACTUAL_ALIASES = ("eval_actual", "actual", "y_true", "realized", "target")
 _ENTITY_ALIASES = ("symbol", "product", "asset", "entity")
 
@@ -57,11 +53,9 @@ def _first_present(columns: list[str], aliases: tuple[str, ...]) -> str | None:
 
 
 def _is_finite(dtype: pl.DataType, column: str) -> pl.Expr:
-    """True where the column holds a real number, as the IC series requires.
+    """当列中包含有限实数时为 True，符合 IC 系列的要求。
 
-    Null, NaN and infinity each mean the entity contributes nothing to that date's
-    rank correlation. ``is_finite`` is undefined on a non-float column, where being
-    non-null is the whole of the condition.
+    Null、NaN 和无穷值都表示该实体不参与当日秩相关。对非浮点列而言，``is_finite`` 没有定义；此时条件只需判断值是否非空。
     """
     if dtype.is_float():
         return pl.col(column).is_not_null() & pl.col(column).is_finite()
@@ -83,31 +77,31 @@ def excluded_family_sql(
     return f" AND {family_column} NOT IN ({placeholders})", excluded
 
 
-# A constant fold reaches the registry in one of two shapes, and the test has to carry both.
-# Five of the nine registries store NULL for it; `nasdaq100_microstructure` stores a denormal
-# instead, because its predictions are constant to display precision without being bit-identical,
-# so the daily IC series exists and averages to about 2e-16 rather than collapsing to undefined.
+# 恒定预测的一折会以两种形式之一进入注册表，测试必须同时覆盖这两种情况。
+# 九个注册表中有五个将其存为 NULL；`nasdaq100_microstructure` 则存储一个非规格化数，
+# 因为其预测值在显示精度上恒定，但并非逐位相同，
+# 所以日频 IC 序列仍然存在，平均值约为 2e-16，而不是变成未定义值。
 #
-# `1e-12` is not a tuned number, it is the middle of an empty band. Measured across all nine
-# registries on 2026-09-12: 24 rows fall under 1e-12, all of them nasdaq's four LASSO/ElasticNet
-# configurations on the three continuous labels, minimum 2.0048e-16. The smallest legitimate
-# |ic| anywhere is 3.1941e-07 (`sp500_equity_option_analytics`), then 4.0948e-06, 4.4127e-06,
-# 5.9011e-06 and 6.5706e-06. Nine orders of magnitude separate the two groups, so any threshold
-# between 1e-12 and 1e-9 selects exactly the same rows and no other case study moves.
+# `1e-12` 不是调参得到的数值，而是一个空区间的中点。2026-09-12 对全部九个注册表的测量结果：
+# 24 行小于 1e-12，全部来自 nasdaq 的四种 LASSO/ElasticNet 配置，
+# 对应三个连续标签，最小值为 2.0048e-16。任何位置出现的最小合法 |ic|
+# 为 3.1941e-07 (`sp500_equity_option_analytics`)，其后依次是 4.0948e-06、4.4127e-06、
+# 5.9011e-06 和 6.5706e-06。两组相差九个数量级，
+# 因此 1e-12 到 1e-9 之间的任意阈值都会选中完全相同的行，也不会改变其他案例研究的结果。
 #
-# `ic_std` is in the test because `ic` alone cannot distinguish the two ways a fold reaches a
-# near-zero average. `fold_metrics.ic` is `ic_result["ic_mean"]` (`registry/metrics.py:121`), the
-# mean of the fold's per-cross-section Spearman ICs, so a fold that ranks perfectly well but
-# whose daily ICs cancel would also average to nearly nothing. That fold is a real result and
-# must not be excluded. The two cases separate on dispersion rather than on the mean: a
-# cancelling series has a large `ic_std`, a constant one has none.
+# 测试中还使用 `ic_std`，因为单看 `ic` 无法区分折均值接近零的两种情况。
+# `fold_metrics.ic` 是 `ic_result["ic_mean"]` (`registry/metrics.py:121`)，
+# 即该折各横截面 Spearman IC 的平均值。因此，若某折排序效果良好、
+# 但日频 IC 相互抵消，均值也会接近零。该折是真实结果，不能排除。
+# 两种情况的区别在离散程度而非均值：相互抵消的序列具有较大的 `ic_std`，恒定序列则没有。
 #
-# Measured across all nine registries on 2026-09-12, 38,518 fold rows. The 24 rows with a
-# denormal `ic` carry `ic_std` of 1.95e-17 to 2.02e-17; the smallest `ic_std` on any other row
-# is 1.69e-03 (`us_equities_panel`), and the largest is 0.269. Fourteen orders of magnitude,
-# and no row anywhere has a non-null `ic` with a null `ic_std`, so the conjunction needs no
-# null branch. The reason to prefer this form is not the width of that gap: it is that
-# cancellation is excluded by what the clause tests rather than by the absence of an example.
+# 2026-09-12 对全部九个注册表共 38,518 条折记录的测量结果：
+# 24 条含非规格化 `ic` 的记录，其 `ic_std` 为 1.95e-17 至 2.02e-17；
+# 其他记录中最小的 `ic_std` 为 1.69e-03 (`us_equities_panel`)，最大为 0.269。
+# 二者相差十四个数量级；所有记录中都不存在 `ic` 非空而 `ic_std` 为空的情况，
+# 因此合取条件无需额外的 null 分支。采用这种写法并非因为差距大，
+# 而是因为该子句直接检验并排除相互抵消的情况，
+# 而非依赖尚未发现反例。
 _DEGENERATE_IC_EPS = 1e-12
 _DEGENERATE_SUBQUERY = (
     "SELECT prediction_hash FROM fold_metrics WHERE ic IS NULL "
@@ -116,37 +110,25 @@ _DEGENERATE_SUBQUERY = (
 
 
 def degenerate_prediction_sql(prediction_hash_column: str = "p.prediction_hash") -> str:
-    """SQL clause excluding prediction sets with any constant-prediction fold.
+    """返回一段 SQL 子句，排除任意折上预测值恒定的预测集。
 
-    When a regularized linear model (LASSO / ElasticNet at high ``alpha_frac``)
-    shrinks every coefficient to zero on a fold, that fold's predictions are
-    constant and its IC carries no information. The pooled daily IC is then
-    computed over a fold that ranks nothing, which biases it (typically upward)
-    and is not a valid model result. Such prediction sets must never be selected
-    for backtesting or any follow-on leaderboard.
+    正则化线性模型（高 ``alpha_frac`` 下的 LASSO / ElasticNet）若在某折将所有系数都压缩为零，该折预测值就恒定，IC 不包含有效信息。此时
+    汇总日频 IC 会纳入一个无法排序的折，从而产生偏差（通常偏高），不能视作有效模型结果。此类预测集绝不能被用于回测或后续排行榜。
 
-    **The IC is not always NULL, and testing only for NULL is how this stayed
-    invisible.** A fold whose every prediction ties does collapse to an undefined
-    correlation and is stored as NULL; a fold whose predictions are constant to
-    display precision but not bit-identical produces a defined, denormal IC
-    instead. Both are the same defect and the clause excludes both - see
-    ``_DEGENERATE_IC_EPS`` for the measurement behind the threshold.
+    **IC 不一定总是 NULL，且只检查 NULL 正是该问题长期隐身的原因。** 若一折的预测值完全相同，相关系数确实未定义，会存为 NULL；若预测值在显示精度上相同、
+    但并非逐位相同，则会产生已定义但非规格化的 IC。二者属于同一种缺陷，此子句会同时排除；阈值测量依据见 ``_DEGENERATE_IC_EPS``。
 
-    Returns a fragment beginning with ``" AND "`` suitable for appending to a
-    WHERE clause; takes no bound parameters. Pass the column expression naming
-    ``prediction_hash`` in the surrounding query (default ``p.prediction_hash``).
+    返回以 ``" AND "`` 开头、可追加到 WHERE 子句的片段；不需要绑定参数。应传入外围查询中表示 ``prediction_hash`` 的列表达式（默认
+    ``p.prediction_hash``）。
     """
     return f" AND {prediction_hash_column} NOT IN ({_DEGENERATE_SUBQUERY})"
 
 
 def degenerate_prediction_hashes(case_dir: Path) -> set[str]:
-    """The prediction sets ``degenerate_prediction_sql`` excludes, as a set.
+    """以集合形式返回 ``degenerate_prediction_sql`` 排除的预测集。
 
-    Same rule and same source, for a caller that has to reason about the exclusion rather than
-    apply it. A population is declared before anything is fitted and degeneracy is only visible
-    afterwards, so a cross-check between a declared population and a leaderboard has to allow
-    for the rows the leaderboard drops - otherwise it reports a correct exclusion as a missing
-    member. Returns an empty set when the registry or the table is absent.
+    规则和数据来源相同，供需要解释排除原因、而非直接应用 SQL 子句的调用方使用。样本群体在拟合前声明，退化问题则只能在拟合后观察到；因此核对已声明
+    样本与排行榜时必须允许排行榜丢弃这些记录，否则会将正确的排除误报为成员缺失。若注册表或数据表不存在，则返回空集合。
     """
     import sqlite3
 
@@ -162,26 +144,17 @@ def degenerate_prediction_hashes(case_dir: Path) -> set[str]:
 
 
 def incompletely_registered_predictions(case_dir: Path, hashes: Iterable[str]) -> dict[str, str]:
-    """Which of ``hashes`` are registered but not finished, and what is short in each.
+    """返回 ``hashes`` 中已登记但尚未完成的成员，以及每个成员缺少的内容。
 
-    A headline row in ``prediction_metrics`` is not evidence that a prediction set arrived.
-    Coverage, the headline metrics and the per-fold metrics are committed as separate writes,
-    so a run interrupted between them leaves a hash that every metrics query returns and that
-    `PredictionResult.complete` rejects. A leaderboard reading the headline alone then scores a
-    member over the folds it managed, and a short window is an easier window.
+    ``prediction_metrics`` 中的汇总行并不能证明预测集已经到齐。覆盖信息、汇总指标和逐折指标分别写入，因此运行若在写入过程中中断，会留下一个被所有
+    指标查询返回、却被 `PredictionResult.complete` 拒绝的哈希。此时若排行榜只读取汇总指标，就会基于该成员已完成的折评分；较短的窗口也更容易。
 
-    Checks coverage reporting ``complete``, one ``fold_metrics`` row per expected fold, and the
-    predictions parquet on disk. A member with no coverage row at all is not reported here -
-    see :func:`predictions_without_coverage`, which separates a gap in the evidence from a run
-    that stopped part way. The file is checked for existence and not read:
-    `PredictionResult.complete` re-digests it, which is minutes of I/O for a caller running this
-    over a thousand members on every execution, and the failure that catches is corruption after
-    registration rather than the interrupted registration at issue. A member whose artifact was
-    deleted or never written is a different matter - the registry still lists it, the leaderboard
-    still ranks it, and `load_predictions` then returns nothing for it without saying so.
+    检查覆盖状态是否为 ``complete``、每个预期折是否都有一条 ``fold_metrics`` 记录，以及预测 parquet 文件是否存在。完全没有覆盖记录的成员不在此报告——
+    见 :func:`predictions_without_coverage`，该函数会区分证据缺失和运行中途停止。这里仅检查文件是否存在，不读取内容：`PredictionResult.complete`
+    会重新计算文件摘要；若调用方每次运行都要对一千个成员执行此操作，会产生数分钟 I/O。而该检查发现的是登记后文件损坏，不是这里关注的登记中断。产物
+    已删除或从未写入的成员则是另一问题：注册表仍会列出它，排行榜仍会为其排名，而 `load_predictions` 会静默地返回空结果。
 
-    Returns ``{hash: reason}`` for the members that fall short, empty when they all arrived or
-    when the registry has no coverage table to check them against.
+    对未完成的成员返回 ``{hash: reason}``；若所有成员均已到齐，或注册表没有覆盖表可供核验，则返回空字典。
     """
     run_log = Path(case_dir) / "run_log"
     db_path = run_log / "registry.db"
@@ -196,22 +169,22 @@ def incompletely_registered_predictions(case_dir: Path, hashes: Iterable[str]) -
         }
         if not {"prediction_coverage", "fold_metrics"} <= tables:
             return {}
-        # The counts, not only `status`. `status` is a stored verdict that no stored row can
-        # contradict: registration raises when coverage is partial and `allow_partial`
-        # defaults to False everywhere in production, so the refused evaluations are never
-        # written and the column reads `complete` in all 6,480 rows across all nine
-        # registries. Reading it alone therefore repeats what the row's existence already
-        # said, while the counts are the evidence it was drawn from and a row can carry them
-        # in contradiction to it.
+        # 读取计数，而不只读 `status`。
+        # `status` 是存储的判定，已存储行无法与之矛盾：
+        # 覆盖不完整时登记会抛出异常；
+        # 且生产环境中的 `allow_partial` 默认均为 False，
+        # 因此被拒绝的评估不会写入；全部九个注册表的 6,480 行中，
+        # 该列均为 `complete`。单独读取它只会重复行本身已表达的信息，
+        # 而计数才是得出该状态的证据；行中的计数可能与状态相矛盾。
         #
-        # On today's corpus it cannot, and this is not the change that fixes that. Measured
-        # 2026-09-18, all five signals below are clean on all 6,480 rows - `n_missing`,
-        # `n_extra` and `n_duplicates` zero and the two digests equal and non-null - including
-        # the 140 in `sp500_equity_option_analytics` that `prediction_admissibility` rules
-        # inadmissible. They are all computed against the same `expected_keys`, the frame the
-        # family's own adapter prepared, so a prediction that narrowed its own declared
-        # universe agrees with itself on every one of them. The declared-universe comparison
-        # is `prediction_admissibility`'s, and its columns are where it is now recorded.
+        # 在当前语料中，计数不会与状态矛盾；本次修改也不是为了解决该问题。
+        # 2026-09-18 的测量显示，以下五项信号在全部 6,480 行中均正常：
+        # `n_missing`、`n_extra` 和 `n_duplicates` 均为零，两个摘要相等且非空；
+        # 其中也包括 `sp500_equity_option_analytics` 中被 `prediction_admissibility`
+        # 判为不合格的 140 个成员。所有信号都依据同一个 `expected_keys` 计算，
+        # 即模型族适配器自行准备的框架，因此即使预测结果缩小了自己声明的样本空间，
+        # 也会在这些指标上与自身一致。
+        # 样本空间声明的比较由 `prediction_admissibility` 执行，结果现已记录在该表的列中。
         coverage = {
             row[0]: row[1:]
             for row in db.execute(
@@ -225,12 +198,12 @@ def incompletely_registered_predictions(case_dir: Path, hashes: Iterable[str]) -
     short: dict[str, str] = {}
     for member in wanted:
         if member not in coverage:
-            # Not reported. A member with no coverage row at all is not evidence of an
-            # interrupted run: coverage arrived as a later migration, so a registry written
-            # before it, or a producer that wrote metrics without it, leaves the row absent
-            # while the prediction set is whole. Measured on etfs, where all 40 such members
-            # had their `prediction_sets` row and their parquet. `predictions_without_coverage`
-            # reports them separately, as a gap in the evidence rather than a partial run.
+            # 不在此处报告。完全没有覆盖记录不能证明运行中断：
+            # 覆盖信息是后续迁移新增的，
+            # 因此迁移之前写入的注册表，或写指标时未写覆盖信息的生产方，都会留下缺失记录，
+            # 而预测集本身仍可能完整。etfs 上的测量结果中，全部 40 个此类成员
+            # 都有自己的 `prediction_sets` 记录和 parquet 文件。`predictions_without_coverage`
+            # 会单独报告这些成员，将其视为证据缺口，而非运行未完成。
             continue
         status, expected, n_missing, n_extra, n_duplicates, want_digest, got_digest = coverage[
             member
@@ -260,18 +233,14 @@ def incompletely_registered_predictions(case_dir: Path, hashes: Iterable[str]) -
 
 
 def predictions_without_coverage(case_dir: Path, hashes: Iterable[str]) -> set[str]:
-    """Which of ``hashes`` the registry holds no ``prediction_coverage`` row for.
+    """返回注册表中没有 ``prediction_coverage`` 记录的 ``hashes`` 成员。
 
-    Separated from :func:`incompletely_registered_predictions` because the two look alike and
-    call for opposite responses. A coverage row that says something other than ``complete``, or
-    a fold count short of what that row declares expected, is a run that stopped part way and
-    must not be ranked. An absent row is a gap in the evidence: ``prediction_coverage`` arrived
-    as a later migration, so a registry written before it - or a producer that wrote metrics
-    without it - leaves the row missing while the prediction set itself is whole. Measured on
-    etfs, where all 40 such members had both their ``prediction_sets`` row and their parquet.
+    此函数与 :func:`incompletely_registered_predictions` 分开，是因为两种情况表面相似，处理方式却相反。覆盖记录若不为 ``complete``，或实际折数少于
+    该记录声明的预期折数，说明运行中途停止，不得参与排名。缺少覆盖记录属于证据缺口：``prediction_coverage`` 是后续迁移新增的，所以迁移之前写入的
+    注册表，或写指标时未写覆盖记录的生产方，会留下缺行，但预测集本身可能完整。在 etfs 上实测，全部 40 个此类成员都同时有 ``prediction_sets`` 记录
+    和对应 parquet 文件。
 
-    Report these; do not refuse on them. Returns an empty set where the registry or the table is
-    absent, since neither says anything about a particular member.
+    报告这些成员，但不要因此拒绝运行。若注册表或数据表不存在，则返回空集合，因为二者都不能说明任何特定成员的情况。
     """
     db_path = Path(case_dir) / "run_log" / "registry.db"
     wanted = set(hashes)
@@ -292,51 +261,31 @@ def prediction_members_in_force(
     *,
     candidates: Iterable[str] | None = None,
 ) -> tuple[frozenset[str] | None, list[str]]:
-    """Every prediction set the registry's populations currently publish, and the notes to print.
+    """返回注册表当前各样本群体发布的全部预测集，以及应输出的说明。
 
-    A downstream sweep does not name the families it draws from - it ranks whatever is
-    admissible - so the question here is not `declared_population_members`' "did these declared
-    names resolve" but "which members are in force at all". The answer takes two steps and
-    neither is enough alone.
+    下游扫描不会指定来源模型族，而是对所有可用成员排名，因此此处的问题不是 `declared_population_members` 所问的“这些声明名称能否解析”，而是
+    “当前到底有哪些成员有效”。答案分两步确定，任一步单独执行都不够。
 
-    A population is immutable and every generation stays readable, so a candidate pool built
-    straight from the registry counts a refitted configuration twice: nothing in the read path
-    filters on supersession (`case_studies/utils/registry/queries.py` contains no occurrence of
-    ``supersed``), and the published leaders are then fewer distinct strategies than they look.
-    Resolving each published name through `OfficialPopulation.one` takes the generation nothing
-    supersedes - it refuses rather than guesses if a chain has forked. Subtracting the retired
-    members is still needed after that, because a narrowed or preview run freezes its own
-    snapshot of whatever the catalog held that day and stays in force under its own name
-    forever, so the union alone hands a retired generation back through the frozen name that
-    still lists it.
+    样本群体不可变，且每一代记录都仍可读取，因此直接从注册表构建候选池会将重新拟合的配置重复计入：读取路径没有按替代关系筛选
+    （`case_studies/utils/registry/queries.py` 中没有出现 ``supersed``），导致已发布榜首看起来包含的独立策略数多于实际数量。通过
+    `OfficialPopulation.one` 解析每个已发布名称，可得到没有后续替代记录的那一代；若替代链分叉，它会拒绝而不是猜测。之后仍需扣除已退役成员，因为
+    缩减或预览运行会冻结当天目录的快照，并永久以自己的名称保持生效；仅取并集会通过仍列出旧代的冻结名称再次纳入已退役记录。
 
-    Refuses if any member is registered but unfinished, by the rule
-    :func:`incompletely_registered_predictions` applies - a pool that is selected from cannot
-    carry a member scored over fewer folds than it was asked for.
+    若成员已登记但尚未完成，则按 :func:`incompletely_registered_predictions` 的规则拒绝——用于选择的候选池不能包含一个评估折数少于所要求折数的成员。
 
-    ``candidates`` is the members the caller can actually act on, and passing it is the
-    difference between checking a sweep's own pool and checking the registry. Without it this
-    reads every published member of every label: on ``nasdaq100_microstructure/14_backtest``
-    that was 784 members, 94.3 GB of ``predictions.parquet`` at 11.0 s each, **8,608 s before
-    the first backtest** - and the run then swept 162 of them, because the other 537 belong to
-    ``fwd_ret_60m``, ``fwd_ret_5m`` and ``fwd_dir_15m``, which that run can never sweep. 68% of
-    the reads were for rows the caller had already excluded, and every ``print`` in the cell is
-    after this returns, so a watcher sees nothing for two and a half hours.
+    ``candidates`` 是调用方实际可能处理的成员；传入它，才能检查扫描自身的候选池，而不是遍历整个注册表。若不提供，在
+    ``nasdaq100_microstructure/14_backtest`` 中就会读取所有标签发布的 784 个成员：``predictions.parquet`` 共 94.3 GB，每个读取耗时
+    11.0 s，首个回测开始前就需 **8,608 s**。但该运行实际只扫描其中 162 个，因为另 537 个属于 ``fwd_ret_60m``、``fwd_ret_5m`` 和
+    ``fwd_dir_15m``，该运行永远不会处理这些标签。68% 的读取用于调用方已排除的记录，而且单元中的所有 ``print`` 都在此函数返回后才执行，观察者
+    因此会连续两个半小时看不到输出。
 
-    It narrows the scope, not the checks. Every member the caller could select is still asked
-    every question it was asked before, including the refusal below - what goes away is asking
-    them of members this run cannot reach. One thing does change: an unfinished member under a
-    label this run does not sweep no longer refuses the run. That refusal protects a selection,
-    and a member that cannot be selected cannot corrupt one; it was an incidental early warning
-    about the registry, not a guarantee about the run, and the sweep that does read that label
-    still refuses.
+    该参数缩小检查范围，而不减少检查内容。调用方可能选中的每个成员仍会接受之前的全部检查，包括下方的拒绝条件；变化只在于不再检查本次运行无法处理的
+    成员。另有一点行为变化：未扫描标签下的不完整成员不再导致当前运行拒绝。此拒绝条件用于保护选择结果，而无法被选中的成员不会影响该选择；此前的行为
+    只是对注册表的附带预警，并非本次运行的保障；实际扫描该标签时仍会拒绝。
 
-    Returns ``None`` and a note where the registry publishes no populations - a fixture or a
-    reader's clean clone, where there is no declaration to filter against. ``None`` rather than
-    an empty set because these callers pass the result straight to a ``prediction_hashes``
-    parameter that already reads ``None`` as unscoped, and because an empty set there would turn
-    "nothing to filter by" into "nothing is admissible" - a candidate pool of zero reported as
-    an ordinary result.
+    若注册表未发布任何样本群体（如测试夹具或读者的干净副本，没有可用于筛选的声明），则返回 ``None`` 和一条说明。此处返回 ``None`` 而非空集合，
+    因为调用方会将结果直接传给 ``prediction_hashes`` 参数，该参数将 ``None`` 解释为不限定范围；若传空集合，就会把“无筛选条件”误解为“无任何成员可用”，
+    并将零候选池作为普通结果报告。
     """
     from case_studies.research import (
         OfficialPopulation,
@@ -344,12 +293,12 @@ def prediction_members_in_force(
         superseded_members_at,
     )
 
-    # The registry this study reads, which is `study.root` only at canonical tier: a preview
-    # keeps `root` pointing at the case directory and writes elsewhere, so asking it returns the
-    # canonical populations. A preview then filters its own prediction sets against 866 hashes
-    # none of which it holds, and reports "No predictions found" on a registry with 247 of them
-    # - the state this function documents as returning None. `declared_population_members` takes
-    # the directory for the same reason; this took the study alone. Measured 2026-09-06.
+    # 本研究读取的注册表仅在规范层级下为 `study.root`：
+    # 预览时 `root` 仍指向案例目录，
+    # 而写入发生在别处，因此通过它查询会返回规范样本群体。随后预览会用 866 个哈希筛选自己的预测集，
+    # 但该注册表一个也没有，因此会在拥有 247 个预测集的注册表上报告 "No predictions found"——
+    # 正是此函数说明会返回 None 的状态。`declared_population_members` 也接收目录，原因相同；
+    # 此处此前只接收了 study。2026-09-06 实测。
     root = case_dir if case_dir is not None else study.root
     names = sorted(published_population_names_at(root))
     if not names:
@@ -364,11 +313,11 @@ def prediction_members_in_force(
     if candidates is not None:
         members = members & frozenset(candidates)
 
-    # A population is written down before its members are fitted, so being in force is not
-    # evidence of having finished. Every caller here ranks what comes back and selects from the
-    # ranking, and an unfinished member is scored over the folds it managed - a shorter window
-    # is an easier window, so the error runs toward the top of the ranking. Refusing is the only
-    # safe answer: there is no way to rank around a member without saying the pool changed.
+    # 样本群体在成员拟合前就已记录，
+    # 因此当前有效并不能证明成员已经完成。
+    # 此处的每个调用方都会对返回结果排名，并据此筛选；未完成成员只按已完成的折评分，
+    # 窗口较短更容易，误差因此会使其排名靠前。安全的处理方式只有拒绝：
+    # 无法绕过该成员排名，而不说明候选池已发生变化。
     short = incompletely_registered_predictions(root, members)
     if short:
         named = ", ".join(f"{member}: {why}" for member, why in sorted(short.items())[:5])
@@ -390,17 +339,17 @@ def prediction_members_in_force(
         else []
     )
 
-    # The registry check above asks whether a completeness row exists. This asks whether the
-    # artifact is actually there, across the symbol axis that `ic_n_days` cannot see. A
-    # member that scores a fraction of the cross-section is dropped from the pool rather
-    # than ranked in it, for the reason the unfinished-member refusal above gives: a
-    # narrower sample is an easier one, so the error runs toward the top of the ranking.
-    # Dropped rather than refused, because unlike an unfinished run this is a property of
-    # the model and the pool is still rankable without it - but never silently, so the note
-    # names every member and its shortfall.
-    # A run registered at a reduced tier has no denominator here, so it is neither measured
-    # nor dropped. Reported, because a member that went unchecked and one that passed are
-    # different states and the note is the only place that difference is visible.
+    # 上方的注册表检查用于确认是否存在完整性记录。
+    # 此处检查产物是否实际存在，
+    # 并检查 `ic_n_days` 无法反映的标的轴。某成员只覆盖横截面的一部分时，
+    # 会从候选池中剔除，而不是继续排名；原因与上方拒绝未完成成员相同：
+    # 样本范围更窄更容易，误差会使其排名靠前。
+    # 这里选择剔除而非拒绝，
+    # 是因为这属于模型本身的特性，候选池仍可在没有它的情况下排名；
+    # 但绝不能静默剔除，说明中必须列出每个成员
+    # 及其覆盖缺口。
+    # 缩减层级登记的运行在此没有分母，因此既不测量，也不剔除。
+    # 仍需报告，因为未检查与通过检查是不同状态，而说明是唯一能体现这一差异的地方。
     reduced = _reduced_tier_members(root, members)
     if reduced:
         notes.append(
@@ -448,26 +397,18 @@ def record_prediction_admissibility(
     short: Mapping[str, str],
     measured: Mapping[str, CrossSectionReport] | None = None,
 ) -> list[str]:
-    """Write down what this measurement found, so the resolver reads it instead of guessing.
+    """记录本次测量结果，供解析器读取，避免自行猜测。
 
-    The sweep charges every member against the feature panel it was offered. The carrier
-    resolver cannot: `full_coverage_prediction_sql`'s bar counts decision days, and a family
-    that scores every day for half the universe ties the day count while ranking a narrower
-    cross-section. So the resolver was the looser of the two rules and a prediction the sweep
-    refused to backtest could still carry the case study.
+    扫描会按实际提供给成员的特征面板检查覆盖范围，载体解析器无法做到这一点：`full_coverage_prediction_sql` 的标准是决策日数，一个只对半数资产评分、
+    但覆盖每天的模型族仍会达到相同的日数，并与较窄的横截面进行排名。因此，解析器原先的规则比扫描宽松，扫描拒绝回测的预测仍可能成为案例研究的载体。
 
-    Recomputing the check inside the resolver would pay the sweep's startup cost once per
-    strategy-analysis notebook and leave two implementations agreeing by inspection, which is
-    the arrangement that produced the divergence. This records the answer where both can read
-    it.
+    若在解析器内部重新计算检查结果，每个策略分析笔记本都要支付一次扫描启动成本；而两份实现只能靠人工检查保持一致，正是这种安排导致了逻辑分歧。此函数
+    将结果记录在两个流程都能读取的位置。
 
-    Only measured members are written. A member this sweep did not reach is absent rather than
-    admitted, and :func:`selectable_validation_candidates` drops only what is recorded as NOT
-    admitted - so a registry nothing has swept keeps exactly the pool it has today, and the
-    record can never empty a pool on its own.
+    只写入已测量的成员。扫描未处理的成员保持缺失，不会被视为已允许；:func:`selectable_validation_candidates` 只剔除明确记录为未允许的成员——因此，
+    尚未执行过扫描的注册表会保留当前候选池，登记本身不会清空候选池。
 
-    Returns notes, not a refusal. A registry opened read-only is a normal state for a reader's
-    clone, and the sweep's own result does not depend on the record being written.
+    返回说明，而非拒绝信号。读者打开只读注册表副本是正常情况，扫描结果本身也不依赖该记录是否成功写入。
     """
     from datetime import UTC, datetime
 
@@ -484,11 +425,9 @@ def record_prediction_admissibility(
     measured = measured or {}
 
     def counts(member: str) -> tuple[int | None, ...]:
-        """The declared denominator beside the delivered numerator, or nulls if unmeasured.
+        """将已声明的分母与实际交付的分子并列；未测量时则返回 null。
 
-        A member with no report - one whose coverage could not be evaluated at all - stores
-        nulls rather than zeros: zero delivered out of zero declared is a measurement, and
-        "this was never measured" is not.
+        没有报告的成员——即完全无法评估覆盖率的成员——存储 null，而不是零：已声明为零且实际交付为零属于一次测量；“从未测量”则不是。
         """
         report = measured.get(member)
         if report is None:
@@ -535,13 +474,10 @@ def record_prediction_admissibility(
 
 
 def predictions_the_sweep_refused(case_dir: Path | str) -> dict[str, str]:
-    """Members a sweep measured and dropped, with the reason it gave.
+    """返回扫描测量后剔除的成员及剔除原因。
 
-    The complement of what :func:`record_prediction_admissibility` writes. Absence is not
-    admission: a member no sweep has measured has no row here, and a caller must leave it
-    where it is rather than treat the silence as either answer. Returns an empty mapping
-    where the registry, or the table, does not exist - which is a fixture, a reader's clean
-    clone, or a registry last swept before the table did.
+    这是 :func:`record_prediction_admissibility` 所记录内容的补集。没有记录不代表已获准：扫描尚未测量的成员在此没有记录，调用方应保持其原有状态，不能
+    把未记录当作任何一种结论。若注册表或数据表不存在（例如测试夹具、读者的干净副本，或最后一次扫描发生在该表建立之前的注册表），则返回空字典。
     """
     db_path = Path(case_dir) / "run_log" / "registry.db"
     if not db_path.is_file():
@@ -578,30 +514,21 @@ def _reduced_tier_members(
     case_dir: Path | str,
     members: Iterable[str],
 ) -> dict[str, str]:
-    """Members registered at a reduced tier, whose coverage has no denominator here.
+    """返回以缩减层级登记、因而无法在此计算覆盖分母的成员。
 
-    ``undercovered_prediction_members`` charges a member against the case study's feature
-    panel, and a reduced run was not offered that panel. ``Study.activate`` symlinks
-    ``features`` and ``labels`` from the canonical case directory into the preview
-    workspace, so both read the full universe while the run was handed a fraction of it.
-    Measured 2026-09-09 on ``~/ml4t/artifacts/smoke/etfs/.preview/etfs``: 247 members, a
-    100-ETF panel, and reductions from ``max_symbols: 8`` down to five names. Charged
-    against the panel every one reads short, all 247 are dropped and the pool raises
-    "nothing left to rank" - the smoke run this program takes before every stage fails on
-    runs that did exactly what they were told.
+    ``undercovered_prediction_members`` 会按案例研究的特征面板评估成员覆盖率，而缩减运行并没有获得完整面板。``Study.activate`` 会将规范案例目录中的
+    ``features`` 和 ``labels`` 符号链接到预览工作区，因此读取时看到的是完整资产池，但运行实际只获得其中一部分。2026-09-09 在
+    ``~/ml4t/artifacts/smoke/etfs/.preview/etfs`` 上实测：247 个成员、100 只 ETF 的面板，缩减配置从 ``max_symbols: 8`` 降至 5 只标的。
+    若仍按完整面板计量，每个成员都会显得覆盖不足，247 个都会被剔除，候选池随之抛出 "nothing left to rank"——而该 smoke 运行本就是每个阶段
+    运行前的自检，因遵循配置运行而失败。
 
-    **The tier and not the spec.** ``input_data_spec`` carries ``max_symbols`` and
-    ``symbols`` for ``linear``, ``gbm`` and ``tabular_dl``, and for ``deep_learning`` and
-    ``latent_factors`` it is a different shape entirely - ``{files, input_digest, version}``
-    - which declares no universe at all. Reading the reduction out of the spec would
-    therefore measure three families and silently skip two, and giving those two a universe
-    key would rewrite ``computation``, which is hashed whole, and re-price every run they
-    have ever registered. ``execution_tier`` is on the training row, is already part of what
-    a reduced run declares about itself, and is true for every family.
+    **应依据执行层级，而非 spec。** 对 ``linear``、``gbm`` 和 ``tabular_dl``，``input_data_spec`` 包含 ``max_symbols`` 和 ``symbols``；
+    但 ``deep_learning`` 和 ``latent_factors`` 使用完全不同的结构——``{files, input_digest, version}``——其中根本没有声明资产池。因此，从 spec 中读取
+    缩减信息会测量三个模型族、静默跳过另外两个；若再给这两个模型族添加资产池键，就会改变整体参与哈希的 ``computation``，并重新计价它们已登记的
+    每次运行。``execution_tier`` 位于训练记录中，已是缩减运行声明的一部分，而且适用于所有模型族。
 
-    Returned so the caller can say these went unmeasured, and not returned as short: short
-    means the run lost rows it was given, and a reduced run was never given them. A row with
-    no tier is canonical - that is what the column meant before it was added.
+    返回这些成员，使调用方能说明它们尚未测量，而不是将其标记为覆盖不足：覆盖不足表示运行丢失了已提供的行；缩减运行一开始就没有获得被缩减的部分。
+    没有层级字段的记录属于规范运行——该列新增之前，这正是所有记录的含义。
     """
     case_dir = Path(case_dir)
     db_path = case_dir / "run_log" / "registry.db"
@@ -627,11 +554,9 @@ def _reduced_tier_members(
 
 
 def _declared_folds(spec_json: str | None) -> tuple[int, ...] | None:
-    """The fold indices a training spec says it ran, or ``None`` when it says nothing.
+    """返回训练 spec 声明运行的折索引；未作声明时返回 ``None``。
 
-    ``None`` and not an empty tuple: a spec that carries no ``computation.cv.folds`` makes
-    no claim about its fold axis, and the caller must then fall back to the configuration
-    rather than measure against nothing.
+    此处返回 ``None``，而非空元组：若 spec 不包含 ``computation.cv.folds``，就没有声明折轴信息，调用方应回退到配置读取，而不是与空集合比较。
     """
     if not spec_json:
         return None
@@ -657,22 +582,17 @@ def _persistent_panel_entities(
     family: str,
     config: str,
 ) -> dict[int, list[str]] | None:
-    """The entities each fold's panel builder admitted, or ``None`` when all of them are.
+    """返回每折面板构建器纳入的实体；若全部实体均被纳入，则返回 ``None``。
 
-    Only the models in ``latent_factors.PERSISTENT_PANEL_MODELS`` build a dense panel, and
-    only they refuse an entity before the fit sees it. For everything else the answer is
-    "all of them", which is what ``None`` says, and the guard is unchanged.
+    只有 ``latent_factors.PERSISTENT_PANEL_MODELS`` 中的模型会构建稠密面板，也只有它们会在拟合前拒绝某个实体。其他模型均纳入所有实体；``None``
+    就表示这一点，保护逻辑无需改变。
 
-    The admitted set is recomputed here rather than read from the member, because the member
-    records no such declaration - there is no sidecar beside ``predictions.parquet`` saying
-    what it was handed. Recomputing is sound only because the rule has one definition:
-    ``eligible_persistent_entities`` is the function ``prepare_panel_data`` itself calls, so
-    this cannot answer a question the builder would answer differently. It is also cheap -
-    a group-by over the panel per fold, against the 120 MB parquet read this function is
-    already doing per member - and it runs for no member of any other config.
+    此处重新计算纳入实体集合，而不从成员记录读取，因为成员没有保存此声明——``predictions.parquet`` 旁没有 sidecar 说明输入了哪些实体。只有在规则
+    唯一时，重新计算才可靠：``prepare_panel_data`` 自身调用的函数就是 ``eligible_persistent_entities``，因此此处不会得出与面板构建器不同的答案。
+    计算成本也很低：每折只需对面板执行一次 group-by；相比之下，本函数已为每个成员读取 120 MB 的 parquet，且该检查不会用于其他配置的成员。
     """
-    # Imported here for the same reason the `coverage` import below is: `coverage` imports
-    # from this module, so a top-level import of either closes a cycle.
+    # 在此处导入的原因与下方导入 `coverage` 相同：`coverage` 会从本模块导入，
+    # 因此在模块顶层导入任一方都会形成循环依赖。
     from case_studies.utils.coverage import _normalize_time
     from case_studies.utils.persistent_panel import (
         PERSISTENT_PANEL_MODELS,
@@ -698,8 +618,8 @@ def _persistent_panel_entities(
             continue
         start, end = entry.get("train_start"), entry.get("train_end")
         if not isinstance(start, str) or not isinstance(end, str):
-            # A fold that does not declare its training window cannot be narrowed, and
-            # guessing one would charge the member against a denominator nobody declared.
+            # 未声明训练窗口的折无法缩小范围；
+            # 若自行猜测，就会按无人声明过的分母核算该成员。
             return None
         window = keys.filter(
             (pl.col("session") >= _parse_declared(start))
@@ -716,7 +636,7 @@ def _persistent_panel_entities(
 
 
 def _parse_declared(stamp: str) -> datetime:
-    """A spec's declared fold boundary as a naive datetime, matching ``_normalize_time``."""
+    """返回 spec 声明的折边界，并转换为与 ``_normalize_time`` 一致的无时区 datetime。"""
     parsed = datetime.fromisoformat(stamp)
     return parsed.replace(tzinfo=None) if parsed.tzinfo is not None else parsed
 
@@ -728,30 +648,23 @@ def undercovered_prediction_members(
     case_study: str,
     minimum: float | None = None,
 ) -> dict[str, str]:
-    """Which in-force members cover too little of the cross-section they were offered.
+    """返回当前有效成员中，覆盖范围不足以涵盖所提供横截面的成员。
 
-    The filter over :func:`measure_prediction_cross_sections`, which is where the numbers
-    are. Kept as its own function because the threshold is the thing most callers want and
-    because the reason strings it returns are what the refusal prints.
+    根据 :func:`measure_prediction_cross_sections` 的测量结果筛选；具体数字由该函数计算。单独实现此函数，是因为多数调用方需要阈值判断，而其返回的原因
+    文本也会显示在拒绝信息中。
 
-    ``full_coverage_prediction_sql`` above asks the same kind of question and asks it
-    relatively: keep the rows whose ``ic_n_days`` ties the maximum for their family and
-    label. A shortfall that moves every candidate the same way is invisible to it, and a
-    shortfall along the *symbol* axis is invisible to it twice over, because
-    ``ic_n_days`` counts decision dates. A family that scores every date for half the
-    universe ties the maximum and ranks against families that scored all of it.
+    上方的 ``full_coverage_prediction_sql`` 询问类似问题，但采取相对比较：保留 ``ic_n_days`` 在同一模型族和标签中达到最大值的记录。若所有候选项都
+    同样缺失，它无法发现这一缺口；若缺失发生在*标的*维度，它也无法发现，因为 ``ic_n_days`` 计量的是决策日期。只覆盖一半资产但覆盖所有日期的模型族，
+    会与覆盖全部资产的模型族并列排名。
 
-    This reads the artifacts instead: for each member, the delivered ``(symbol,
-    timestamp)`` pairs against the ones its label declares, narrowed to the ones the
-    feature panels offered so a family is charged for what it lost and not for what it
-    was never given. Returns ``{hash: reason}`` for the members that fall short, empty
-    when every member is whole.
+    此函数直接读取产物：对每个成员，将实际提供的 ``(symbol,
+    timestamp)`` 对与其标签声明的集合比较，并进一步限制在特征面板实际提供的范围内，
+    使模型族只为丢失的数据负责，而不为从未获得的数据负责。覆盖不足时返回 ``{hash: reason}``；所有成员完整时返回空结果。
 
-    A member whose coverage cannot be evaluated is returned as short rather than passed,
-    which is the rule ``coverage.py`` states about itself.
+    无法评估覆盖率的成员会按覆盖不足返回，而不是视为通过；``coverage.py`` 对自身也声明了同一规则。
     """
-    # Imported here, not at module scope: `coverage` imports `_first_present` and
-    # `_is_finite` from this module, so a top-level import closes the cycle.
+    # 在此处导入而不放在模块顶层：`coverage` 会从本模块导入 `_first_present` 和
+    # `_is_finite`，因此在顶层导入会形成循环依赖。
     from case_studies.utils.coverage import BACKTEST_COVERAGE_MINIMUM
 
     threshold = BACKTEST_COVERAGE_MINIMUM if minimum is None else minimum
@@ -771,24 +684,17 @@ def measure_prediction_cross_sections(
     *,
     case_study: str,
 ) -> tuple[dict[str, CrossSectionReport], dict[str, str]]:
-    """Every member's delivered cross-section against the one its label declares.
+    """针对标签声明的横截面，测量每个成员实际交付的横截面。
 
-    Returns the reports for the members it could measure, and the reasons for the ones it
-    could not. Separated from the threshold so the numbers reach
-    :func:`record_prediction_admissibility`, which is the only place in the registry that
-    holds the declared denominator. ``prediction_coverage.n_expected`` is not it: that column
-    is built by the model family's own adapter from its own prepared fold inputs, so it says
-    the model produced what it set out to produce. The two are true of the same predictions
-    and disagree hard - on ``sp500_equity_option_analytics`` all 140 members this measurement
-    rules inadmissible carry a ``prediction_coverage`` row reading ``complete`` with
-    ``n_missing = 0``, whose ``n_expected`` is exactly the narrowed numerator here.
+    返回可测量成员的报告，以及无法测量成员的原因。此函数与阈值判断分离，使计算值可以传给 :func:`record_prediction_admissibility`；注册表中只有该处
+    保存声明的分母。``prediction_coverage.n_expected`` 不是该分母：它由模型族适配器根据其准备的折输入生成，只表示模型输出了计划输出的内容。
+    两者针对同一批预测，却可能明显不同——在 ``sp500_equity_option_analytics`` 上，本测量判定不合格的 140 个成员均有
+    ``prediction_coverage`` 记录，状态为 ``complete``、``n_missing = 0``，且其 ``n_expected`` 恰好等于本测量中缩小后的分子。
 
-    Admitted members are measured too, and their reports are returned: a reader comparing
-    126,458 against 248,460 needs the row for a member that passed as much as for one that
-    did not.
+    通过测量的成员也会返回报告：若读者要比较 126,458 与 248,460，就同样需要通过测量成员的记录和未通过成员的记录。
     """
-    # Imported here, not at module scope: `coverage` imports `_first_present` and
-    # `_is_finite` from this module, so a top-level import closes the cycle.
+    # 在此处导入而不放在模块顶层：`coverage` 会从本模块导入 `_first_present` 和
+    # `_is_finite`，因此在顶层导入会形成循环依赖。
     from case_studies.utils.coverage import (
         CoverageError,
         check_prediction_cross_section,
@@ -803,10 +709,10 @@ def measure_prediction_cross_sections(
 
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
         placeholders = ",".join("?" * len(wanted))
-        # `training_runs` has no `case_study` column - one registry belongs to one case
-        # study, so the id is a property of the directory being read, not of a row in it.
-        # Selecting it here raised `sqlite3.OperationalError` on every populated registry,
-        # which is every call that had anything to check.
+        # `training_runs` 没有 `case_study` 列——一个注册表只属于一个案例研究，
+        # 因此案例标识属于所读取的目录，而不是其中的某一行。
+        # 在此处选取该列会使每个已有数据的注册表都触发 `sqlite3.OperationalError`，
+        # 也就是每次确实有内容需要检查时都会出错。
         rows = db.execute(
             f"""SELECT p.prediction_hash, p.split, t.label, t.family, t.config_name, t.spec_json
                 FROM prediction_sets p JOIN training_runs t ON t.training_hash = p.training_hash
@@ -814,43 +720,43 @@ def measure_prediction_cross_sections(
             wanted,
         ).fetchall()
 
-    # The feature panel, not each run's own `expected_prediction_keys`. A run declares,
-    # before it fits, which keys its key builder says it can score, and it is tempting to
-    # charge it against that instead - a sequence model cannot score a window shorter than
-    # its lookback, so its declared set is narrower than the panel by construction, and
-    # measuring it against the panel looks like charging it for the burn-in.
+    # 分母是特征面板，而非每个运行自己的 `expected_prediction_keys`。
+    # 运行会在拟合前声明其键构建器认为可以评分哪些键；看起来可以据此核算，
+    # 但序列模型无法对短于回看期的窗口评分，
+    # 因此其声明集合按构造就小于特征面板，
+    # 按特征面板测量似乎会把预热期也算作缺失。
     #
-    # Measured 2026-09-09 on sp500_equity_option_analytics/fwd_ret_10d/validation, against
-    # the financial panel, one set per family:
+    # 2026-09-09 在 sp500_equity_option_analytics/fwd_ret_10d/validation 上进行测量，
+    # 采用金融特征面板，每个模型族一组：
     #
-    #     family          accountable   never scored   partially scored
+    #     模型族          可达范围覆盖率  未评分实体     部分评分实体
     #     linear             100.0%           1              302
     #     gbm                100.0%           1              302
     #     tabular_dl         100.0%           1              302
     #     latent_factors      91.3%          72              239
     #     deep_learning       65.0%         262               45
     #
-    # A burn-in shows up as partially scored, and deep_learning has 45 of those. What it
-    # has is 262 of 548 symbols it never scores at all: it ranks a 286-name cross-section
-    # while gbm ranks 548, and a Sharpe from one is not comparable with a Sharpe from the
-    # other. Charging it against its own declaration would report it whole - the declared
-    # set is where the 262 symbols were dropped. It is not a stale artifact either: the
-    # runs registered after #857 put the sequence window on the calendar read the same
-    # 64.9%.
+    # 预热期会表现为部分评分，deep_learning 有 45 个此类标的。
+    # 它完全无法评分的有 548 个标的中的 262 个：它按 286 个标的的横截面排名，
+    # 而 gbm 按 548 个排名；两者的 Sharpe 不可比较。
+    # 若按模型自身的声明核算，就会报告为完整——
+    # 262 个标的正是在该声明集合中被删去的。
+    # 这也不是过时产物：#857 之后登记的、将序列窗口放入日历的运行
+    # 仍显示相同的 64.9%。
     #
-    # `feature_panel_keys` in `coverage.py` is the one implementation of this denominator.
-    # It used to be two: `load_backtest_predictions` measured coverage the same way at load
-    # time, and this comment said the two must agree. They could not disagree, because that
-    # function had no caller anywhere in the repository - the exclusions it applied read as
-    # enforced and reached nothing. It was deleted; a second denominator is worth having only
-    # if something runs it.
-    # The fold axis comes from the run's own spec, not from the configuration.
-    # `declared_sessions` reads the fold windows out of `config/setup.yaml`, which lists
-    # every configured fold whatever the run was asked to do, so a run that fitted a subset
-    # is charged for the folds it was never asked to produce. Every canonical run today
-    # declares the full list and the narrowing is a no-op on them; the shape that makes it
-    # fire is `splits[:MAX_FOLDS]`, which appears in three case studies. The symbol axis stays on the panel, so a family that lost names inside the
-    # folds it ran is still charged for them.
+    # `coverage.py` 中的 `feature_panel_keys` 是该分母的唯一实现。
+    # 以前有两处：
+    # `load_backtest_predictions` 在加载时也以相同方式测量覆盖范围，
+    # 而此注释曾要求两处结果一致。它们不可能不一致，因为该函数在仓库中没有任何调用方——
+    # 它应用的排除规则看似生效，实际上并未执行。该函数已删除；
+    # 只有确有调用时，第二套分母实现才有存在价值。
+    # 折轴来自运行自身的 spec，而非配置文件。
+    # `declared_sessions` 从 `config/setup.yaml` 读取折窗口，文件会列出所有配置折，
+    # 无论运行实际要求执行哪些折。
+    # 因此只拟合部分折的运行也会被要求为从未要求生成的折负责。
+    # 当前所有规范运行都声明完整列表，对它们而言缩小范围不会改变结果；
+    # 触发该逻辑的形式是三个案例研究中出现的 `splits[:MAX_FOLDS]`。
+    # 标的轴仍取自特征面板，因此若某模型族在其运行的折内丢失了一些标的，仍会按这些标的核算。
     panel = feature_panel_keys(root)
     measured: dict[str, CrossSectionReport] = {}
     unevaluable: dict[str, str] = {}
@@ -867,15 +773,15 @@ def measure_prediction_cross_sections(
                 split=split,
                 case_dir=root,
                 input_panel=panel,
-                # The holdout is one window and `declared_cross_section` labels it
-                # `fold=None`, while a holdout spec carries the integer id the CV builder
-                # gave it - 8 in etfs, 2 in sp500_options. Filtering on that empties the
-                # cross-section and reports a complete holdout member unevaluable, which
-                # drops it. The fold axis is a validation question; the holdout has one
-                # window and the configuration is the only thing that declares it.
+                # 留出集只有一个窗口；`declared_cross_section` 将其
+                # 标记为 `fold=None`，而留出集 spec 携带交叉验证构建器给出的整数编号，
+                # 即 etfs 中的 8 和 sp500_options 中的 2。按该编号筛选会清空横截面，
+                # 并将一个完整的留出成员报告为不可评估，
+                # 继而将其剔除。折轴属于验证集的判断范畴；留出集只有一个
+                # 窗口，且只有配置声明了该窗口。
                 folds=None if split == "holdout" else _declared_folds(spec_json),
-                # The symbol axis, for the one family whose builder narrows it before the
-                # fit. `None` for every other member, which leaves the check as it was.
+                # 标的轴仅适用于一个会在拟合前缩小标的范围的模型族。
+                # 其他所有成员均为 `None`，检查行为因此保持原样。
                 eligible_entities=(
                     None
                     if split == "holdout"
@@ -896,20 +802,14 @@ def full_coverage_prediction_sql(
     prediction_metric_alias: str = "pm",
     population_subquery: str | None = None,
 ) -> str:
-    """SQL clause retaining the maximum-coverage rows for each family and label.
+    """返回 SQL 子句，为每个模型族和标签保留覆盖范围最大的行。
 
-    A model family can contain checkpoints evaluated on fewer decision dates than
-    its peers even when no fold-level IC is NULL. Comparing or selecting those
-    rows against full-coverage checkpoints changes the evaluation sample. The
-    eligible surface therefore keeps rows whose ``ic_n_days`` equals the maximum
-    for the same ``(split, family, label)``. When ``population_subquery`` is
-    supplied, that maximum is computed within the explicitly locked prediction
-    population rather than across retired identities.
+    某模型族的检查点可能在少于其他检查点的决策日期上完成评估，即便逐折 IC 均非 NULL。将这些行与覆盖完整的检查点比较或选择会改变评估样本。因此，
+    可用数据集只保留在相同 ``(split, family, label)`` 组中 ``ic_n_days`` 达到最大值的行。若提供 ``population_subquery``，最大值会在明确锁定的
+    预测样本群体内部计算，而不是跨已退役身份计算。
 
-    The surrounding query must join ``prediction_sets``, ``training_runs``, and
-    ``prediction_metrics`` under the supplied aliases. The returned fragment
-    begins with ``" AND "``. Any bound parameters required by
-    ``population_subquery`` belong to the surrounding query.
+    外层查询必须使用提供的别名连接 ``prediction_sets``、``training_runs`` 和 ``prediction_metrics``。返回片段以 ``" AND "`` 开头。
+    ``population_subquery`` 所需的绑定参数应由外层查询提供。
     """
     population_clause = ""
     if population_subquery is not None:
@@ -938,32 +838,20 @@ def canonical_coverage_days(
     prediction_hash: str,
     case_dir: Path | None = None,
 ) -> int | None:
-    """Count of a prediction set's *scorable* decision dates inside ``canonical_window``.
+    """统计预测集在 ``canonical_window`` 中*可评分*的决策日期数。
 
-    ``ic_n_days`` (stored in ``prediction_metrics`` at registration time) counts every
-    date in the predictions parquet passed to the metrics function at write time, which
-    can include dates outside the *current* ``canonical_window`` when a prediction set
-    predates a CV-window change. Comparing that raw stored count across prediction sets
-    whose underlying arrays differ only by such out-of-window dates makes
-    ``full_coverage_prediction_sql`` exclude sets that cover the modeling window
-    identically to their peers.
+    登记时存入 ``prediction_metrics`` 的 ``ic_n_days`` 会统计写入阶段传给指标函数的预测 parquet 中所有日期；若预测集早于 CV 窗口变更，
+    这些日期可能超出*当前* ``canonical_window``。若直接比较原始存储计数，会使 ``full_coverage_prediction_sql`` 排除掉建模窗口覆盖范围与其他
+    预测集完全相同、仅在窗口外多出日期的预测集。
 
-    This recomputes coverage directly from the prediction parquet, bounded to the
-    window, for use by the ``coverage_window="canonical"`` path of
-    ``resolve_best_predictions`` / ``resolve_best_backtest_runs``.
+    此函数直接从预测 parquet 重算覆盖日期数，并限制在窗口内，供 ``resolve_best_predictions`` / ``resolve_best_backtest_runs`` 的
+    ``coverage_window="canonical"`` 路径使用。
 
-    **A date counts only where its cross-section could be scored.** This stands in for
-    ``ic_n_days``, which counts the days ``cross_sectional_ic_series`` actually produced
-    a coefficient for, and that function nulls a day unless at least ``min_obs``
-    entities carry a finite prediction *and* a finite realized return. Counting rows
-    present would let a prediction set with a row every day but two usable names on some
-    of them read as full coverage while the raw path correctly discounted it, and the
-    two counts are compared against each other. ``min_obs`` is 5 at every case-study
-    call site.
+    **只有横截面可评分的日期才会计入。** 这与 ``ic_n_days`` 的口径一致；该字段统计 ``cross_sectional_ic_series`` 实际生成系数的日期，而该函数要求
+    至少 ``min_obs`` 个实体同时具有有限预测值*和*有限实现收益，否则当天值为 null。若只统计存在行的日期，某预测集可能每天都有一行、但部分日期只有
+    两个可用名称；这会让它看起来覆盖完整，而原始评分路径会正确将这些日期排除，两种计数再被拿来比较。所有案例研究调用点的 ``min_obs`` 均为 5。
 
-    Returns ``None`` when the window, the parquet, or the columns the validity rule
-    needs are unavailable. Callers must treat that as "cannot evaluate", not as zero
-    coverage.
+    若窗口、parquet 或有效性规则所需列不可用，则返回 ``None``。调用方必须将其视为“无法评估”，而不是零覆盖。
     """
     from case_studies.utils.cv_window import canonical_window
     from utils.paths import get_case_study_dir
@@ -991,17 +879,17 @@ def canonical_coverage_days(
     if frame.is_empty():
         return 0
 
-    # Cast to a calendar date BEFORE grouping, never after: on an intraday case
-    # study the column is a Datetime and every timestamp within a day is distinct,
-    # so grouping first counts one decision date many times and the count stops
-    # being comparable to the daily `ic_n_days` it stands in for.
+    # 必须在分组前转换为日历日期，不能在分组后转换：
+    # 日内案例研究中的列类型是 Datetime，同一天的每个时间戳都不同，
+    # 因此若先分组，就会把一个决策日期重复计数，
+    # 使计数无法再与其所替代的日频 `ic_n_days` 比较。
     if frame.schema[date_col] != pl.Date:
         try:
             frame = frame.with_columns(pl.col(date_col).cast(pl.Date))
         except pl.exceptions.PolarsError:
-            # A column named `timestamp` that is not a calendar date is one more
-            # "cannot evaluate" case, so it degrades to None like the others
-            # rather than raising past every caller.
+            # 名为 `timestamp` 但不是日历日期的列也属于一种“无法评估”情况，
+            # 因此与其他情况一样返回 None，
+            # 而不是向上抛出异常，使所有调用方失败。
             return None
 
     lo, hi = window
@@ -1012,15 +900,15 @@ def canonical_coverage_days(
     )
     if scorable.is_empty():
         return 0
-    # The cross-section is a set of entities, so a duplicated entity on a date does
-    # not widen it. Without an entity column a row is the best available proxy.
+    # 横截面是实体集合，因此同一日期的重复实体不会扩大横截面。
+    # 若没有实体列，行数是现有的最佳替代指标。
     breadth = pl.col(entity_col).n_unique() if entity_col else pl.len()
     per_date = scorable.group_by(date_col).agg(
         breadth.alias("_breadth"),
-        # A rank correlation is undefined where either side is the same value for
-        # every name on the date, so breadth alone would count a date the IC series
-        # returns null for. n_unique rather than a variance: Spearman ranks, and a
-        # constant column has one rank whatever its spread.
+        # 若某日期所有标的在任一侧的值都相同，秩相关便未定义，
+        # 因此仅看横截面宽度会把 IC 序列返回 null 的日期也计入。
+        # 这里使用 n_unique 而非方差：Spearman 依据秩计算，
+        # 恒定列无论数值分布范围如何都只有一个秩。
         pl.col(prediction_col).n_unique().alias("_pred_levels"),
         pl.col(actual_col).n_unique().alias("_actual_levels"),
     )
@@ -1055,31 +943,22 @@ def declared_population_members(
     *,
     produced: dict[str, int],
 ) -> tuple[dict[str, set[str]], list[str]]:
-    """Resolve each family's declared population, or report that none is declared.
+    """解析每个模型族声明的样本群体；未声明时予以说明。
 
-    Three states reach this, and `OfficialPopulation.one` reports two of them in the same
-    words, which is why the decision lives here rather than in an exception handler.
+    此处有三种状态，而 `OfficialPopulation.one` 会用相同措辞报告其中两种，因此判断逻辑放在此处，而不是异常处理器中。
 
-    A registry that has published no population is not broken - a fixture, or a reader's clean
-    clone. It is answered with a note, and the comparison downstream rests on catalog
-    admissibility, which is a weaker claim than a declared population but a statable one. The
-    resolver is not asked at all: on a registry whose schema predates the mechanism it raises
-    ``sqlite3.OperationalError: no such table``, so tolerating that state means not entering it.
+    注册表未发布样本群体并不表示损坏，例如它可能是测试夹具或读者的干净副本。此时给出说明，下游比较依据目录中的可采纳性；这比依据已声明样本群体的结论
+    弱，但仍是可陈述的判断。此时不会调用解析器：若注册表的结构早于该机制，调用会引发 ``sqlite3.OperationalError: no such table``；要容忍这种状态，就
+    必须避免进入该调用。
 
-    A registry that has published populations and cannot resolve this name has a broken
-    lineage. That refuses when the family has registered rows, because comparing them would
-    report a family no declaration covers; where the family produced nothing it is only a note,
-    since there is nothing yet to be undeclared.
+    注册表已发布样本群体，但无法解析此名称，说明其血缘关系已损坏。若该模型族已有登记行，则拒绝，因为继续比较会报告一个没有任何声明覆盖的模型族；若该模型族
+    尚无产出，则只给出说明，因为目前还没有未被声明的内容。
 
-    A notebook naming its *real* populations will not find them in a CI fixture. The seeded
-    registries publish under a ``{cs}-fixture-{family}-validation-v1`` prefix, which they have
-    to: ``OfficialPopulation.create`` matches on the member list, so a modelling notebook
-    publishing its own newly-fitted hashes under a name the fixture had frozen is refused. Point
-    the notebook's population-name parameters at the fixture names in ``tests/overrides.yaml``
-    rather than working around it here - the name a notebook declares is the one it means in
-    production, and the fixture is the thing that differs.
+    笔记本若填写*真实*样本群体名称，将无法在 CI 测试夹具中找到它们。种子注册表使用 ``{cs}-fixture-{family}-validation-v1`` 前缀发布样本群体，
+    这是必要的：``OfficialPopulation.create`` 按成员列表匹配，因此若建模笔记本使用已被夹具冻结的名称发布新拟合的哈希，就会被拒绝。应将笔记本的群体名称
+    参数指向 ``tests/overrides.yaml`` 中的夹具名称，而不是在此处绕过检查——笔记本声明的名称代表它在生产中所指的群体，有差异的是测试夹具。
 
-    Returns the resolved members per family and the notes to print.
+    返回每个模型族解析出的成员，以及待输出的说明。
     """
     from case_studies.research import OfficialPopulation, published_population_names_at
 
@@ -1113,22 +992,16 @@ _STRATEGY_ANALYSIS_TABLES = ("backtest_runs", "cohort_metrics", "backtest_paired
 
 
 def strategy_input_counts(case_dir: Path) -> dict[str, int]:
-    """Row counts for the three tables a strategy-analysis notebook reads.
+    """返回策略分析笔记本读取的三张表的行数。
 
-    ``backtest_runs`` is what the backtesting stages register. ``cohort_metrics`` and
-    ``backtest_paired_metrics`` are *derived* from those runs, and until recently only
-    ``cme_futures/17`` derived them inside its own case study - everywhere else they existed
-    solely because ``20_strategy_synthesis/01_aggregate_synthesis.py`` had been run, which makes
-    a case study depend upward on the chapter that aggregates it.
+    ``backtest_runs`` 由回测阶段登记。``cohort_metrics`` 和 ``backtest_paired_metrics`` 根据这些运行结果*派生*。直到最近，只有
+    ``cme_futures/17`` 会在自己的案例研究中生成这些派生表；其他所有案例研究中，这些表都仅因运行过 ``20_strategy_synthesis/01_aggregate_synthesis.py``
+    才存在，这使案例研究依赖于负责汇总它们的后续章节。
 
-    The distinction the caller needs is between "no runs to analyse" and "runs exist but nothing
-    has derived from them". The first is a refusal: every figure and gate downstream is computed
-    from backtest runs, so with none registered the notebook does not produce a weaker answer,
-    it produces an empty one that reads like a finished analysis. The second is work to do, and
-    both producers are already case-study-scoped functions.
+    调用方需要区分“没有可分析的运行”和“运行已存在，但尚未派生任何结果”。前者应拒绝：下游所有图表和门槛都由回测运行计算；若没有登记运行，笔记本不会
+    得到一个较弱的答案，而会得到一个看似已完成分析的空结果。后者表示仍有工作待完成，且两个生成过程都已经是案例研究范围内的函数。
 
-    A missing registry or a missing table counts as zero, which is the ordinary state of a clean
-    clone, and is reported rather than raised so the caller decides what it means.
+    注册表或表缺失时按零行计，这是干净克隆的常见状态。此处会报告而不抛出异常，由调用方决定如何处理。
     """
     import sqlite3
 
@@ -1154,29 +1027,21 @@ _DERIVED_TABLE_REFERENCES: dict[str, tuple[str, ...]] = {
 
 
 def derived_tables_off_canonical_universe(case_dir: Path, universe_filter: str | None) -> set[str]:
-    """Derived tables holding rows that were selected under a different universe.
+    """识别包含非规范样本空间所选行的派生表。
 
-    A row count answers "has this been populated", which is not the question a rerun needs.
-    ``cohort_metrics`` and ``backtest_paired_metrics`` are written from a *selection*, and a
-    table populated by an earlier run that made a different selection is fully populated and
-    wrong. Nothing in either table records which selection produced it, so it is recovered
-    from what the rows point at: every referenced ``backtest_runs`` row carries its universe in
-    ``spec_json``, and a canonical table cannot reference a run outside the canonical universe.
+    行数回答的是“表是否有数据”，而重新运行时需要回答的不是这个问题。``cohort_metrics`` 和 ``backtest_paired_metrics`` 根据*筛选结果*写入；若表由
+    先前采用不同筛选结果的运行填充，虽然数据齐全，却仍然错误。这两张表都不记录生成它们的筛选结果，因此只能从行所指向的内容还原：每条被引用的
+    ``backtest_runs`` 记录都会在 ``spec_json`` 中携带其样本空间，而规范表不能引用规范样本空间之外的回测运行。
 
-    Only hashes that name a ``backtest_runs`` row are judged. ``backtest_paired_metrics``
-    carries no FK on ``benchmark_hash`` and its equal-weight side is a synthetic
-    ``side_ew:<cs>:<label>`` identifier that is deliberately not a run; an identifier that
-    names no run cannot be evidence of a run outside the universe. Treating an absent hash as
-    ``"full"`` instead would report the paired table stale on every run forever.
+    只判断与 ``backtest_runs`` 记录对应的哈希。``backtest_paired_metrics`` 的 ``benchmark_hash`` 没有外键，其等权重侧使用合成的
+    ``side_ew:<cs>:<label>`` 标识符，该标识符有意不对应任何运行；一个未命名任何运行的标识符不能作为运行来自样本空间之外的证据。若将缺失哈希视为
+    ``"full"``，每次运行都会永远报告配对表已过时。
 
-    ``cohort_metrics`` records only ``leader_hash``, so a cohort whose leader is canonical but
-    whose membership was drawn from a wider universe reads as clean here. Its trial counts,
-    DSR and PBO are computed over that wider membership, and ``k_variants`` counts the members
-    that had usable return series rather than the members selected, so it cannot stand in for
-    the missing selection identity. Closing that gap needs the selection persisted on the row.
+    ``cohort_metrics`` 只记录 ``leader_hash``，因此若群体的领导成员属于规范样本空间、但其余成员取自更广的样本空间，此处仍会判定为正常。其试验计数、
+    DSR 和 PBO 都基于更广样本计算，而 ``k_variants`` 统计的是有可用收益序列的成员数，并非被选中的成员数，所以不能代替缺失的筛选身份记录。要补上此缺口，
+    需要将筛选结果持久化到该行。
 
-    Returns the table names to rebuild. An unpinned case study passes ``None`` and gets the
-    empty set, because there is no canonical universe for a row to be outside of.
+    返回需重新生成的表名。未固定规范样本空间的案例研究传入 ``None``，并得到空集合，因为不存在可用来判断某行是否越界的规范样本空间。
     """
     if universe_filter is None:
         return set()

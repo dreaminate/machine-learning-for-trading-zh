@@ -1,12 +1,9 @@
-"""The top table names the concentration each row was run at.
+"""顶部表格应标明每一行运行时采用的集中度。
 
-ml4t/agent-workspace#910. Every entry scheme in a baseline sweep uses the same
-method, `equal_weight_top_k`, and varies only `top_k`. `best()` returned
-`signal_method` and not `top_k`, so the ten-row table every case study's backtest
-notebook prints read as one strategy repeated at different Sharpes - it hid
-exactly what the sweep was run to measure. `concentration_curve()` looked like
-the answer and was not: it hardcoded the allocation stage, so at the signal
-stage, where the baseline sweep lives, it returned an empty frame.
+ml4t/agent-workspace#910。基准扫描中的每种参数配置都使用同一种方法 `equal_weight_top_k`，只改变 `top_k`。`best()` 返回的是
+`signal_method`，而不是 `top_k`；因此，每个案例研究回测 notebook 打印的十行表格看起来像同一策略在不同 Sharpe 下重复出现，
+恰好掩盖了扫描实际测量的对象。`concentration_curve()` 看起来可以解决问题，但实际上并非如此：它将阶段硬编码为 allocation；
+而基准扫描位于 signal 阶段，因此该方法返回空 frame。
 """
 
 from __future__ import annotations
@@ -99,7 +96,7 @@ def explorer(tmp_path) -> BacktestExplorer:
 
 
 def test_the_top_table_names_the_concentration(explorer) -> None:
-    """The defect: three rows of one method, and nothing saying which is which."""
+    """缺陷所在：同一种方法对应三行结果，却没有标明各行的区别。"""
     best = explorer.best(stage="signal")
     assert best["top_k"].to_list() == [5, 10, 20]
     assert best["signal_method"].unique().to_list() == ["equal_weight_top_k"]
@@ -117,13 +114,13 @@ def test_the_concentration_curve_reads_the_stage_the_sweep_ran_at(explorer) -> N
 
 
 def test_the_allocation_stage_still_reads_the_allocation_stage(explorer) -> None:
-    """The control: naming the stage the default used to supply reads the same rows."""
+    """对照组：显式指定旧默认使用的阶段后，会读到相同的行。"""
     curve = explorer.concentration_curve("pred_b", stage="allocation")
     assert curve["top_k"].to_list() == [5]
 
 
 def test_asking_the_wrong_stage_says_where_the_rows_are(explorer) -> None:
-    """An empty frame cannot say whether the sweep was never run or run elsewhere."""
+    """空 frame 无法说明扫描从未运行，还是在其他阶段运行。"""
     with pytest.raises(ValueError) as excinfo:
         explorer.concentration_curve("pred_a", stage="allocation")
     message = str(excinfo.value)
@@ -132,5 +129,5 @@ def test_asking_the_wrong_stage_says_where_the_rows_are(explorer) -> None:
 
 
 def test_a_prediction_with_no_backtests_returns_empty(explorer) -> None:
-    """Nothing to point at, so nothing to raise about."""
+    """没有可指向的结果，因此无需抛出异常。"""
     assert explorer.concentration_curve("pred_missing", stage="signal").is_empty()

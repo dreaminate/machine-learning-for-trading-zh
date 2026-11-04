@@ -14,53 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Firm characteristics: dropping the factor structure and keeping the bottleneck
+# <a id="firm-characteristics-dropping-the-factor-structure-and-keeping-the-bottleneck"></a>
 #
-# The three notebooks before this one all impose structure on how a prediction is formed.
-# [`08a_ipca`](08a_ipca.ipynb) and [`08b_conditional_autoencoder`](08b_conditional_autoencoder.ipynb)
-# require the prediction to be an exposure times a factor return;
-# [`08c_stochastic_discount_factor`](08c_stochastic_discount_factor.ipynb) requires it to fall out
-# of a no-arbitrage condition. The **supervised autoencoder** imposes neither. It maps the
-# characteristics to the forward return end to end, and the only thing left of the family is the
-# **bottleneck**: the network is forced to compress 57 characteristics through a small number of
-# units before predicting, and that width is the same `n_factors` the other three declare.
+# # 公司特征：去掉因子结构，保留瓶颈
 #
-# So the question this notebook puts is whether the compression is doing the work, or the factor
-# interpretation is. If a bottleneck alone gets you what the conditional-factor structure gets you,
-# then the structure was a constraint the data did not need; if it does not, the structure was
-# buying something.
+# 前三个笔记本都对预测的形成方式施加了结构约束。[`08a_ipca`](08a_ipca.ipynb) 和 [`08b_conditional_autoencoder`](08b_conditional_autoencoder.ipynb) 都要求预测值等于暴露乘以因子收益；[`08c_stochastic_discount_factor`](08c_stochastic_discount_factor.ipynb) 则要求预测由无套利条件推导出来。**监督自编码器**不施加这两类结构。它端到端地将特征映射为前瞻收益，该家族中仅保留**瓶颈**：网络必须先将 57 项特征压缩到少数单元，再进行预测；瓶颈宽度与另外三个模型声明的 `n_factors` 相同。
 #
-# **It is also the closest thing in this family to the earlier notebooks.** A network mapping
-# characteristics to returns is what [`07_tabular_dl`](07_tabular_dl.ipynb) fits, without a
-# bottleneck and with a different architecture, so those two are worth reading together as well.
+# 因此，本笔记本要回答的问题是：发挥作用的是压缩，还是因子解释？如果仅靠瓶颈就能取得条件因子结构带来的效果，那么该结构施加的是数据并不需要的约束；如果不能，则说明该结构确实带来了收益。
 #
-# **Learning objectives**
+# **它也是该家族中最接近前面章节模型的成员。** [`07_tabular_dl`](07_tabular_dl.ipynb) 同样使用网络将特征映射为收益，但没有瓶颈且架构不同，因此也值得与本笔记本对照阅读。
 #
-# - Separate the two things a latent-factor model asserts: that a low-dimensional representation
-#   exists, and that it should be interpreted as factor exposures.
-# - Read a checkpoint path where the objective and the metric are the same kind of quantity, unlike
-#   the pricing model before it.
-# - See why the least-structured member of a family is worth publishing rather than assuming the
-#   structured ones dominate.
+# **学习目标**
 #
-# **Book reference**: Chapter 14, Section 14.7 (The stochastic discount factor and the supervised
-# autoencoder models). Chapter 6, Section 6.7 (Search accounting and run logging) introduces the
-# run log this notebook writes into.
+# - 区分潜在因子模型提出的两个主张：低维表示确实存在，以及该表示应解释为因子暴露。
+# - 阅读目标函数与评价指标同属一类量的检查点路径；前一个定价模型则不同。
+# - 理解为何值得发布模型家族中结构最少的成员，而不是假定结构更强的模型必然占优。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb),
-# [`04_evaluation`](04_evaluation.ipynb), [`08_latent_factors`](08_latent_factors.ipynb) and
-# [`08b_conditional_autoencoder`](08b_conditional_autoencoder.ipynb), whose bottleneck this one
-# keeps and whose factor structure it drops.
+# **书中对应内容**：第 14 章第 14.7 节（随机贴现因子和监督自编码器模型）。第 6 章第 6.7 节（搜索核算和运行日志）介绍了本笔记本写入的运行日志。
 #
-# **What it writes**: one training run per label and one complete validation prediction set per
-# label and epoch checkpoint, in `run_log/registry.db` and under `run_log/training/` and
-# `run_log/predictions/`, grouped under a population named for this model. The family splits across
-# four notebooks, so each publishes its own population rather than one shared one.
-# [`11_backtest`](11_backtest.ipynb) reads them and selects on validation backtest Sharpe.
-# **Selection happens there, not here**, and the checkpoint is part of what is selected.
+# **前置内容**：[`03_financial_features`](03_financial_features.ipynb)、[`04_evaluation`](04_evaluation.ipynb)、[`08_latent_factors`](08_latent_factors.ipynb)，以及本模型保留其瓶颈、但舍弃其因子结构的 [`08b_conditional_autoencoder`](08b_conditional_autoencoder.ipynb)。
+#
+# **写入内容**：每个标签运行一次训练；每个标签的每个轮数检查点都会生成一个完整验证集预测集。记录写入 `run_log/registry.db`，文件保存在 `run_log/training/` 和 `run_log/predictions/` 下，并归入以本模型命名的总体。该家族分散在四个笔记本中，因此每个笔记本各自发布一个总体，而不是共用一个总体。
+# [`11_backtest`](11_backtest.ipynb) 会读取这些结果，并按验证集回测夏普比率进行筛选。
+# **筛选在该笔记本中进行，不在此处进行**；检查点也是筛选内容的一部分。
 
 # %%
-"""Fit the declared firm-characteristics supervised-autoencoder population."""
+"""拟合已声明的公司特征监督自编码器总体。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -87,7 +66,7 @@ WORKSPACE: str = ""
 PREVIEW_REDUCTIONS: dict = {}
 POPULATION_NAME = ""
 SUPERSEDES_POPULATION: str = ""
-# The device to fit on. Empty means the one declared in config/setup.yaml.
+# 拟合所用设备。留空表示使用 config/setup.yaml 中声明的设备。
 DEVICE: str = ""
 
 MODEL_NAME = "sae"
@@ -98,24 +77,17 @@ study = open_study(
 )
 
 # %% [markdown]
-# ## 1. Which labels, and what the configuration says
+# <a id="1-which-labels-and-what-the-configuration-says"></a>
 #
-# Every label whose training menu declares `latent_factors:` is fitted, and all three do:
-# `fwd_ret_1m`, `fwd_ret_1m_win` - the same return with each month's cross-section clipped at its
-# own tails - and `fwd_class_1m`, which turns that return into a class. The target matters more
-# here than anywhere else in the family: this is the one member fitted directly against it, so a
-# change of label changes what the whole network is optimizing rather than only what the last stage
-# is scored on.
+# ## 1. 标签范围与配置声明
+#
+# 训练菜单中声明了 `latent_factors:` 的每个标签都会拟合；这里三个标签都作了该声明：`fwd_ret_1m` 和 `fwd_ret_1m_win`，后者是按各月横截面自身的尾部裁剪后的同一收益；以及将该收益转换为类别的 `fwd_class_1m`。在本模型中，目标比该家族的其他模型更为关键：这是唯一一个直接对目标进行拟合的成员，因此标签变化会改变整个网络的优化目标，而不只是最后阶段的评分目标。
 
 # %%
 declared_labels(study, "latent_factors")
 
 # %% [markdown]
-# `case_studies/config/sae/sae.yaml` declares the bottleneck width as `n_factors`, the training
-# budget and the checkpoint interval. The budget and the interval together decide the checkpoint
-# surface: a state is saved every `checkpoint_interval` epochs up to `n_epochs`, and each saved
-# state becomes a registered prediction set covering the whole validation period. The runtime comes
-# from `config/setup.yaml` under `modeling.latent_factors`.
+# `case_studies/config/sae/sae.yaml` 将瓶颈宽度声明为 `n_factors`，并声明训练预算和检查点间隔。预算和间隔共同决定检查点布局：每经过 `checkpoint_interval` 轮保存一次状态，直到 `n_epochs`；每个已保存状态都会成为覆盖整个验证期的已登记预测集。运行设备来自 `config/setup.yaml` 中的 `modeling.latent_factors`。
 
 # %%
 configs = load_model_configs(
@@ -127,15 +99,9 @@ configs = load_model_configs(
 configs
 
 # %% [markdown]
-# `LABELS` narrows what is fitted, and a narrowed run declares a different set of members than the
-# canonical population does. A population is immutable once written, so such a run must publish
-# under its own name: on a fresh workspace it would otherwise register an incomplete snapshot under
-# the canonical one, and where the full population already exists the registry refuses it.
+# `LABELS` 会缩小拟合范围，而范围缩小的运行所声明的成员集合就不同于标准总体。总体一经写入便不可更改，因此这类运行必须使用自己的名称发布：否则，在新工作区中它会以标准总体名称登记不完整的快照；若完整总体已经存在，注册表则会拒绝该运行。
 #
-# The comparison is against this model's own declared rows rather than the whole `latent_factors`
-# catalog. The family is split across four notebooks and each publishes one model, so the complete
-# catalog is four times what this one publishes, and comparing against it would report every
-# canonical run as narrowed.
+# 此处将拟合范围与本模型自身声明的行比较，而不是与完整的 `latent_factors` 目录比较。该家族分散在四个笔记本中，每个笔记本发布一个模型，因此完整目录的规模是本笔记本发布内容的四倍；若与完整目录比较，每次标准运行都会被误报为范围缩小。
 
 # %%
 declared = load_model_configs(study, "latent_factors", config_names=[MODEL_NAME])
@@ -146,13 +112,7 @@ if set(configs.get_column("label")) != set(declared.get_column("label")) and not
     )
 
 # %% [markdown]
-# The device is the second thing that can put a run outside the declared population, and it is
-# not a note beside the result: a network trained on a GPU and the same network trained on a CPU
-# accumulate their sums in different orders and reach different weights, so the two are different
-# computations and get different identities. `config/setup.yaml` declares the device this family
-# publishes on under `modeling.latent_factors`, and the runner refuses a device the machine does
-# not have rather than falling back to one it does. A reader without an NVIDIA card passes
-# `DEVICE="cpu"` with a `POPULATION_NAME` of their own.
+# 设备是第二个会使运行偏离已声明总体的因素，而且它不是结果旁的附注：同一网络在 GPU 和 CPU 上训练时，累加顺序不同，最终得到的权重也不同，因此二者属于不同计算并有不同身份。`config/setup.yaml` 在 `modeling.latent_factors` 下声明该家族发布时使用的设备；若机器没有该设备，运行器会拒绝运行，而不会退回到另一设备。没有 NVIDIA 显卡的读者可传入 `DEVICE="cpu"`，并使用自己的 `POPULATION_NAME`。
 
 # %%
 setup = yaml.safe_load(
@@ -168,20 +128,16 @@ if device != PUBLISHED_DEVICE and not POPULATION_NAME:
     )
 
 # %% [markdown]
-# ## 2. Binding the declarations to the data
+# <a id="2-binding-the-declarations-to-the-data"></a>
 #
-# Planning reads the label and feature files, computes the fold boundaries from the walk-forward
-# parameters in `config/setup.yaml`, works out the exact rows each fit must predict, and derives
-# every training and prediction identity - without fitting anything. Four things to check:
+# ## 2. 将声明绑定到数据
 #
-# - **`feature_count` and `eligible_rows` agree across the rows.** A row that differs is a label
-#   measured on a different sample from its neighbours.
-# - **`folds` is the same everywhere**, and equals the number of walk-forward splits
-#   [`04_evaluation`](04_evaluation.ipynb) established.
-# - **`validation_start` and `validation_end` bracket the development sample**, with none of the
-#   held-out 2016 tail visible.
-# - **`checkpoints` is how many training states each label will publish predictions for.**
-#   Multiply it by the number of rows to get the number of candidate models this notebook creates.
+# 规划阶段读取标签和特征文件，根据 `config/setup.yaml` 中的滚动前推参数计算折边界，确定每次拟合必须预测的准确行集，并推导全部训练和预测身份；整个过程不会拟合模型。需检查四项内容：
+#
+# - **各行的 `feature_count` 和 `eligible_rows` 一致。** 若某行不同，就表示该标签是在与其他标签不同的样本上测量的。
+# - **各行的 `folds` 相同**，且等于 [`04_evaluation`](04_evaluation.ipynb) 建立的滚动前推拆分数量。
+# - **`validation_start` 和 `validation_end` 界定开发样本**，不应包含 2016 年留出期末尾的数据。
+# - **`checkpoints` 表示每个标签会在哪些训练状态发布预测。** 将其乘以行数，即可得到本笔记本生成的候选模型数量。
 
 # %%
 requests = model_requests(
@@ -207,9 +163,7 @@ planned_model_plan(plan).select(
 )
 
 # %% [markdown]
-# The plan is also where a short population is visible. A run that fitted fewer labels than the
-# menu declares, or published fewer checkpoints than the configuration does, would still print an
-# IC table and still register its rows; what it would not do is announce the gap.
+# 规划结果也会显示总体是否不完整。若运行拟合的标签少于菜单声明的数量，或发布的检查点少于配置声明的数量，它仍会打印 IC 表并登记已有行，但不会提示缺少了标签或检查点。
 
 # %%
 planned_pairs = {(member.label, member.config_name) for member in plan.members}
@@ -225,39 +179,25 @@ print(f"{len(plan.expected_training_hashes)} training identities")
 print(f"{len(plan.expected_prediction_hashes)} validation prediction sets")
 
 # %% [markdown]
-# ## 3. Fitting the population
+# <a id="3-fitting-the-population"></a>
 #
-# `run_model_population` runs every planned request. For one request it walks the folds, and on
-# each one:
+# ## 3. 拟合总体
 #
-# 1. takes the firm-months inside that fold's training window,
-# 2. trains the network - characteristics in, through the bottleneck, forward return out - for the
-#    declared number of epochs, saving the fitted state at each checkpoint on the way,
-# 3. applies each saved state to the validation months' characteristics to get a predicted return.
+# `run_model_population` 会运行所有已规划请求。对于每个请求，它会依次遍历各折，并在每折中：
 #
-# Step 3 is what makes one fit produce many results. Fold predictions are concatenated into one
-# series per checkpoint covering the whole validation period, and each becomes its own registered
-# prediction set with its own identity. Nothing here chooses among them.
+# 1. 取出属于该折训练窗口的公司月份；
+# 2. 按声明的轮数训练网络，使特征经过瓶颈后输出前瞻收益；训练期间会在每个检查点保存拟合状态；
+# 3. 将每个已保存状态应用到验证月份的特征上，生成预测收益。
 #
-# **This notebook passes the plan rather than resolved requests, and on this family that changes
-# what the plan table could show rather than how the fitting is ordered.** The linear, boosted and
-# TabM adapters each provide a batch runner that prepares one fold set for several configurations;
-# the latent-factor adapter provides none, so every request is fitted on its own whichever path is
-# taken. There is nothing here for a batch runner to share in any case: this notebook publishes one
-# model against three labels, and each label is a different set of rows. What passing the plan does
-# cost is `eligible_entities`, which needs the eligibility keys themselves; `eligible_rows` above
-# moves whenever the universe does, so the check that column existed for is still made.
+# 第 3 步使一次拟合可以产生多个结果。每折预测会按检查点拼接成一个覆盖整个验证期的序列；每个序列都会作为独立登记的预测集，并具有自己的身份。此处不会从中进行选择。
 #
-# **What the call publishes is a population**: a named, immutable list of the prediction sets it
-# will produce, written down before the first fit. Afterwards every member must exist and be
-# complete, which is what makes the downstream comparison well defined.
+# **本笔记本传入的是计划，而非已解析请求；对于此模型家族，这会影响计划表能展示什么，不会改变拟合顺序。** 线性、提升树和 TabM 适配器都提供批量运行器，可为多个配置准备同一组折；潜在因子适配器没有批量运行器，因此无论走哪条路径，每个请求都会单独拟合。此处也没有可供批量运行器共享的内容：本笔记本针对三个标签发布一个模型，而每个标签对应不同的行集。传入计划需要付出的代价是 `eligible_entities`，因为该列需要资格判定键本身；上方的 `eligible_rows` 会随股票池变化，因此仍保留对该列的检查。
+#
+# **该调用发布的是一个总体**：在首次拟合前就写下一个有名称且不可变的预测集列表。此后每个成员都必须存在且完整，下游比较才能有明确的定义。
 
 # %%
 population_name = POPULATION_NAME or f"us_firm_characteristics-{MODEL_NAME}-validation-v1"
-# The declared hash is only meaningful where a generation of this name already exists. A preview
-# run, a reader's first canonical run against an empty `run_log/`, and a run under a caller-chosen
-# `POPULATION_NAME` are all refused by `OfficialPopulation.create` if it is passed anyway. The
-# resolution lives in shared code so no notebook branches on the tier.
+# 声明的替代哈希只有在此名称已有一个版本时才有意义。预览运行、读者首次在空的 `run_log/` 上执行标准运行，以及使用调用方指定的 `POPULATION_NAME` 运行，都不应传入该哈希；若仍传入，`OfficialPopulation.create` 会拒绝写入。解析逻辑位于共享代码中，因此笔记本无需按执行等级分支处理。
 supersedes = supersedes_for_run(
     study,
     population_name=population_name,
@@ -272,27 +212,17 @@ print(f"{len(execution.runs)} configurations, fitted or served from the registry
 print(f"population {population.name}: {len(population.members)} prediction sets")
 
 # %% [markdown]
-# Re-running this notebook unchanged costs the time it takes to read the data. Every identity is
-# re-derived from the inputs, the registry already holds the matching rows, and the runner returns
-# the stored result rather than fitting again.
+# 不作更改地重新运行此笔记本，只需花费读取数据的时间。所有身份都会从输入重新推导；注册表中已有匹配行，运行器会返回已存储的结果，而不重新拟合。
 #
-# **There are no fold counts above, and their absence is the honest reading rather than an
-# omission.** [`05_linear`](05_linear.ipynb) and [`06_gbm`](06_gbm.ipynb) print folds fitted
-# against folds served from the registry, because the linear and GBM runners record
-# `fitted_folds` and `reused_folds` on every path they take. The latent-factor runner records
-# neither - its result carries no diagnostics at all, so the only per-run keys are the status and
-# the training hash. Printing two zeros here would say every fold came from cache, which is the
-# opposite of what nothing-recorded means.
+# **上方没有折数统计；如实反映现状就是不显示折数，而不是遗漏。** [`05_linear`](05_linear.ipynb) 和 [`06_gbm`](06_gbm.ipynb) 会分别打印拟合的折数和从注册表读取的折数，因为线性与 GBM 运行器无论走哪条路径，都会记录 `fitted_folds` 和 `reused_folds`。潜在因子运行器两者都不记录——其结果完全不含诊断信息，因此每次运行只有状态和训练哈希这两个键。若在此处打印两个零，就等于声称所有折都来自缓存，这与“没有记录”恰好相反。
 #
-# [`07_tabular_dl`](07_tabular_dl.ipynb) sits between the two and says so at run time. Its runner
-# records fold counts when it fits and none when it serves a whole configuration from the
-# registry, so on a re-run it reports how many of its runs recorded counts instead of printing a
-# split it was never given.
+# [`07_tabular_dl`](07_tabular_dl.ipynb) 介于两者之间，并会在运行时说明这一点。它的运行器在拟合时记录折数；若从注册表读取整个配置，则不记录折数。因此重新运行时，它会报告有多少次运行记录了折数，而不会打印它从未获得的拆分信息。
 #
-# ### Running configurations of your own
+# <a id="running-configurations-of-your-own"></a>
 #
-# The published run log is read-only. To add runs, open the study against a workspace, which holds
-# its own registry and artifacts and reads the same labels and features:
+# ### 运行自定义配置
+#
+# 已发布的运行日志是只读的。若要添加运行记录，可在工作区中打开研究；该工作区使用自己的注册表和产物，但读取相同的标签与特征：
 #
 # ```python
 # study = open_study("us_firm_characteristics", workspace="~/ml4t-experiments")
@@ -302,27 +232,19 @@ print(f"population {population.name}: {len(population.members)} prediction sets"
 # execution, population = run_model_population(study, plan, population_name="my-sae-v1")
 # ```
 #
-# The bottleneck width, the training budget and the checkpoint interval live in
-# `case_studies/config/sae/sae.yaml`. Each changes this configuration's identity - the interval as
-# much as the budget, because it changes which states exist - so the result registers as a new row
-# beside the old one rather than replacing it.
-# [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations) covers the rest.
+# 瓶颈宽度、训练预算和检查点间隔都在 `case_studies/config/sae/sae.yaml` 中声明。每项修改都会改变此配置的身份——间隔与预算同样会改变身份，因为它决定了哪些状态存在——因此结果会登记为旧记录旁边的新行，而非替换旧记录。
+# 其余内容见 [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations)。
 
 # %% [markdown]
-# ## 4. What came out
+# <a id="4-what-came-out"></a>
 #
-# One row per label and epoch checkpoint. `ic_mean` is the **information coefficient**: in each
-# validation month, rank the firms by the model's prediction, rank them by the return they went on
-# to earn, correlate the two rankings, and average that monthly correlation over the validation
-# period.
+# ## 4. 结果
 #
-# **Every count and aggregate below is keyed on `(label, checkpoint_value)`.** Grouping on the
-# checkpoint alone would average across targets; grouping on the label alone would collapse the
-# training path this notebook exists to show.
+# 每个标签和每个轮数检查点各对应一行。`ic_mean` 是**信息系数**：在每个验证月，分别按模型预测和随后实现的收益为公司排序，计算两个排名之间的相关性，再对验证期内的月度相关系数取平均。
 #
-# The published catalog is checked against the population planned before fitting rather than
-# against its own row count, because a run that lost a member would otherwise report a shorter
-# table and nothing else.
+# **下方每项计数和汇总都以 `(label, checkpoint_value)` 为键。** 只按检查点分组会跨目标取平均；只按标签分组则会合并本笔记本要展示的训练过程。
+#
+# 发布的目录会与拟合前规划的总体核对，而不是与目录自身的行数核对；否则，丢失成员的运行只会报告一张更短的表，不会指出其他问题。
 
 # %% tags=["results"]
 catalog = execution.catalog_rows.select(
@@ -358,8 +280,7 @@ catalog = catalog.with_columns(
 
 primary = primary_label(study)
 present = sorted(set(catalog.get_column("label")))
-# The primary label leads when it was fitted. A subset run that leaves it out orders by whichever
-# label it did fit rather than by one that is not there.
+# 若拟合了主标签，它会排在首位。若子集运行排除了主标签，就按实际拟合的标签排序，而不会依据一个并不存在的标签排序。
 panel_labels = [label for label in [primary] if label in present] + [
     label for label in present if label != primary
 ]
@@ -376,18 +297,13 @@ catalog.select(
 ).head(15)
 
 # %% [markdown]
-# ### What more training does
+# <a id="what-more-training-does"></a>
 #
-# Each line traces one label's out-of-sample IC as epochs are added, and the shape to read is where
-# it reaches its highest point.
+# ### 增加训练量会带来什么
 #
-# This is the one member of the family where the objective and this axis measure the same kind of
-# thing - the network is fitted against the return and scored on how it ranks the return - so a
-# line that turns down is the ordinary story of a model beginning to fit its training window rather
-# than the objective-versus-metric gap that
-# [`08c_stochastic_discount_factor`](08c_stochastic_discount_factor.ipynb) has by construction.
-# That makes this the cleanest checkpoint path in the family to read, and the right one to compare
-# the others against.
+# 每条曲线展示某个标签的样本外 IC 如何随训练轮数增加而变化；需要观察的是曲线在哪一点达到最高值。
+#
+# 这是该家族中唯一一个目标函数和此处纵轴衡量同类量的成员——网络直接以收益为拟合目标，并按收益排序能力评分。因此，若曲线转而下降，通常意味着模型开始拟合训练窗口；而 [`08c_stochastic_discount_factor`](08c_stochastic_discount_factor.ipynb) 因其结构而存在目标与指标不一致的问题。正因如此，这是该家族中最容易解读的检查点路径，也适合作为比较其他模型的基准。
 
 # %%
 curves = catalog.filter("full_coverage").sort("label", "checkpoint_value")
@@ -417,8 +333,7 @@ fig.update_layout(
     margin=dict(t=90),
     legend=dict(title_text="Label"),
 )
-# Where each line peaks is a fact about the frame, so the alt text counts it rather than asserting
-# a shape the next run may not reproduce.
+# 每条曲线的峰值位置是当前数据框中的事实，因此替代文本会统计该位置，而不预言下一次运行可能无法复现的曲线形状。
 peaks = (
     curves.group_by("label")
     .agg(
@@ -441,12 +356,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### How much the stopping point is worth
+# <a id="how-much-the-stopping-point-is-worth"></a>
 #
-# The frame below puts the range a label's IC covers across its own checkpoints against the spread
-# across labels at a fixed amount of training. That is the quantity deciding whether the stopping
-# point is a decision worth making carefully or one being made by noise, and both sides are
-# computed within this model so the comparison is not smuggling in a difference between models.
+# ### 停止点有多大影响
+#
+# 下方数据框将每个标签在自身各检查点上的 IC 范围，与固定训练量下不同标签之间的差异作比较。这个比较用于判断停止点是否值得谨慎选择，还是差异可能来自噪声；两侧都在同一模型内计算，因此比较没有混入模型之间的差异。
 
 # %% tags=["results"]
 final_epoch = int(curves.get_column("checkpoint_value").max())
@@ -469,44 +383,20 @@ print(f"compared at {final_epoch} epochs; spread across labels there: {across_la
 checkpoint_vs_label
 
 # %% [markdown]
-# ## 5. What to notice
+# <a id="5-what-to-notice"></a>
 #
-# **This model is the family's control, and that is why it is published rather than assumed to
-# lose.** It keeps the bottleneck and drops everything else - no conditional-factor structure, no
-# pricing condition. So reading it against
-# [`08b_conditional_autoencoder`](08b_conditional_autoencoder.ipynb), which has the same kind of
-# network and the same bottleneck width, isolates what the factor structure is worth on this data.
-# A structured model that does not beat its own unstructured control has not earned the structure.
+# ## 5. 阅读要点
 #
-# **The four members are two pairs, not four points on a line.**
-# [`08a_ipca`](08a_ipca.ipynb) and `08b` are the two-stage models and differ in whether the loading
-# map is linear. `08c` and this one both break the two stages, from opposite ends - one because it
-# prices directly and one because it predicts directly. Ranking all four on one number would hide
-# that, which is part of why ranking happens in
-# [`10_model_analysis`](10_model_analysis.ipynb) with the whole population rather than here.
+# **该模型是这个家族的对照模型，因此要发布它，而不是预先假定它会表现较差。** 它保留瓶颈，并去掉其他结构：没有条件因子结构，也没有定价条件。因此，将它与使用相同类型神经网络、瓶颈宽度也相同的 [`08b_conditional_autoencoder`](08b_conditional_autoencoder.ipynb) 对照，可以分离出因子结构在这组数据上的价值。结构化模型若未能胜过自身的非结构化对照，就没有证明该结构的价值。
 #
-# **The bottleneck is the only latent-factor assumption left, and it is a real one.** Forcing 57
-# characteristics through a small number of units asserts that the useful information in them is
-# low-dimensional. That is testable - widen the bottleneck and see - and it is not tested here,
-# because the width is declared and a search over validation IC is what this arrangement exists to
-# avoid.
+# **四个成员分为两组，而非一条轴上的四个点。**
+# [`08a_ipca`](08a_ipca.ipynb) 和 `08b` 是两阶段模型，区别在于载荷映射是否线性。`08c` 和本模型则从相反方向打破两阶段结构：一个直接定价，一个直接预测。若用一个数值给四个模型统一排名，就会掩盖这些区别；这也是为何排名应在 [`10_model_analysis`](10_model_analysis.ipynb) 中结合完整总体进行，而不是在此处进行。
 #
-# **None of this selects anything.** IC measures whether predictions rank firms correctly, not
-# whether a strategy trading them makes money after costs and turnover. Selection is on validation
-# backtest Sharpe in [`11_backtest`](11_backtest.ipynb), where the checkpoint is part of what is
-# selected.
+# **瓶颈是此处保留的唯一潜在因子假设，而且这是一个实质性假设。** 强制将 57 项特征压缩到少量单元，等于主张其中有用信息是低维的。这一点可以检验——加宽瓶颈再观察即可——但此处不作检验，因为瓶颈宽度是声明项，而本流程正是为了避免搜索验证集 IC。
 #
-# **Known limitations.** The bottleneck width, the training budget, the checkpoint interval and the
-# network's shape are declared rather than chosen. Fitting directly against the return means this
-# model inherits the target's shape problem that [`06_gbm`](06_gbm.ipynb) diagnosed - a monthly
-# cross-section of individual firms is heavy-tailed, and a squared-error objective is steered by
-# exactly the observations a rank correlation is indifferent to - which is one reason to read its
-# `fwd_ret_1m` and `fwd_ret_1m_win` rows against each other. The IC is an average of monthly rank
-# correlations with no adjustment for serial dependence, so `ic_t` is a diagnostic rather than a
-# test. And every number is measured on validation folds that have been read many times over by the
-# time a case study reaches this notebook.
+# **上述内容都没有进行模型筛选。** IC 衡量的是预测能否正确排列公司，而不是基于预测交易的策略扣除成本和换手影响后能否盈利。模型按 [`11_backtest`](11_backtest.ipynb) 中的验证集回测夏普比率进行筛选，检查点也是筛选内容的一部分。
+#
+# **已知局限。** 瓶颈宽度、训练预算、检查点间隔和网络结构都是声明的，而非通过选择确定。直接拟合收益意味着此模型继承了 [`06_gbm`](06_gbm.ipynb) 所指出的标签分布问题：个股月度横截面具有厚尾，而平方误差目标会被秩相关并不在意的那些观测牵引；这也是需要对照 `fwd_ret_1m` 和 `fwd_ret_1m_win` 两行结果的原因之一。IC 是月度秩相关的平均值，没有针对序列相关性作调整，因此 `ic_t` 是诊断指标，而非检验统计量。等到案例研究运行至本笔记本时，所有指标都已基于验证折被多次查看。
 
 # %% [markdown]
-# **Next**: [`09_causal_dml`](09_causal_dml.ipynb) stops predicting altogether and asks a different
-# question of the same panel - what the effect of one characteristic on the forward return is once
-# the others are controlled for, which is not what any model in this family estimates.
+# **下一步**：[`09_causal_dml`](09_causal_dml.ipynb) 完全停止预测，并对同一面板提出另一个问题：控制其他特征后，单个特征对前瞻收益的影响是什么？这不是该模型家族中任何模型所估计的内容。

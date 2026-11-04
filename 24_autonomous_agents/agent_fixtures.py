@@ -1,13 +1,11 @@
-"""Prediction market question fixtures for the forecasting agent workshop.
+"""预测智能体实践部分使用的预测市场问题夹具。
 
-Two sources:
-- **Live questions** (default): fetched from Polymarket's Gamma API —
-  genuinely unresolved, so the LLM cannot answer from training data.
-- **Evaluation panel** (static): 10 resolved questions with known outcomes
-  for scoring methodology demonstrations (NB09).
+两种来源：
+- **实时问题**（默认）：从 Polymarket 的 Gamma API 获取，问题确实尚未解决，因此 LLM 无法从训练数据
+  中直接找到答案。
+- **评估面板**（静态）：包含 10 个结果已知的问题，用于演示评分方法（NB09）。
 
-Live question functions fall back to static demos when the API is
-unavailable (offline, CI, rate-limited).
+API 不可用时（例如离线、CI 或被限流），实时问题函数会回退到静态演示问题。
 """
 
 from __future__ import annotations
@@ -22,18 +20,18 @@ from agent_schemas import ForecastQuestion
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Evaluation panel: 10 resolved binary questions
+# 评估面板：10 个已有结果的二元问题
 # ---------------------------------------------------------------------------
 
 RESOLVED_QUESTIONS: list[ForecastQuestion] = [
-    # --- US Macro ---
+    # --- 美国宏观经济 ---
     ForecastQuestion(
         question="Will the Federal Reserve cut rates at the March 2025 FOMC meeting?",
         description="Cut = any reduction in the federal funds target rate at the March 18-19, 2025 meeting.",
         resolution_date="2025-03-19",
         cutoff_date="2025-03-10",
         current_market_price=0.04,
-        resolved_outcome=0.0,  # Fed held rates
+        resolved_outcome=0.0,  # 美联储维持利率不变
     ),
     ForecastQuestion(
         question="Will US CPI year-over-year for January 2025 come in at or above 3.0%?",
@@ -41,16 +39,16 @@ RESOLVED_QUESTIONS: list[ForecastQuestion] = [
         resolution_date="2025-02-12",
         cutoff_date="2025-02-05",
         current_market_price=0.55,
-        resolved_outcome=1.0,  # CPI was 3.0% — resolves YES at >=3.0%
+        resolved_outcome=1.0,  # CPI 为 3.0%；达到或超过 3.0% 时判定为 YES
     ),
-    # --- Tech Earnings ---
+    # --- 科技公司财报 ---
     ForecastQuestion(
         question="Will NVIDIA beat Q4 FY2025 earnings expectations?",
         description="NVIDIA reports Q4 FY2025 on Feb 26, 2025. Beat = revenue AND EPS above consensus estimates.",
         resolution_date="2025-02-26",
         cutoff_date="2025-02-20",
         current_market_price=0.68,
-        resolved_outcome=1.0,  # NVIDIA beat on both revenue and EPS
+        resolved_outcome=1.0,  # NVIDIA 的营收和每股收益均超过预期
     ),
     ForecastQuestion(
         question="Will TSLA report Q4 2024 deliveries above 500,000 vehicles?",
@@ -58,16 +56,16 @@ RESOLVED_QUESTIONS: list[ForecastQuestion] = [
         resolution_date="2025-01-02",
         cutoff_date="2024-12-28",
         current_market_price=0.62,
-        resolved_outcome=0.0,  # Tesla delivered 495K — below the 500K threshold
+        resolved_outcome=0.0,  # Tesla 交付 495,000 辆，低于 500,000 辆的门槛
     ),
-    # --- Markets ---
+    # --- 市场 ---
     ForecastQuestion(
         question="Will the S&P 500 close above 6,000 on January 31, 2025?",
         description="Based on the S&P 500 index closing value on Jan 31, 2025.",
         resolution_date="2025-01-31",
         cutoff_date="2025-01-25",
         current_market_price=0.45,
-        resolved_outcome=1.0,  # January 31 close: 6,040.53
+        resolved_outcome=1.0,  # 1 月 31 日收盘：6,040.53
     ),
     ForecastQuestion(
         question="Will a major tech IPO (>$1B valuation) price in Q1 2025?",
@@ -75,49 +73,49 @@ RESOLVED_QUESTIONS: list[ForecastQuestion] = [
         resolution_date="2025-03-31",
         cutoff_date="2025-03-15",
         current_market_price=0.30,
-        resolved_outcome=1.0,  # CoreWeave priced March 27 and completed its IPO in March
+        resolved_outcome=1.0,  # CoreWeave 于 3 月 27 日定价，并在 3 月完成 IPO
     ),
-    # --- Crypto ---
+    # --- 加密资产 ---
     ForecastQuestion(
         question="Will Bitcoin exceed $100,000 before March 1, 2025?",
         description="BTC/USD must trade above $100,000 on any major exchange before March 1, 2025 UTC.",
         resolution_date="2025-03-01",
         cutoff_date="2025-02-20",
         current_market_price=0.42,
-        resolved_outcome=1.0,  # Already exceeded $100K in December 2024
+        resolved_outcome=1.0,  # 2024 年 12 月已超过 100,000 美元
     ),
-    # --- Geopolitical ---
+    # --- 地缘政治 ---
     ForecastQuestion(
         question="Will the US impose new tariffs on Chinese goods before April 2025?",
         description="New tariff actions (executive order, proclamation, or trade measure) targeting Chinese imports announced before April 1, 2025.",
         resolution_date="2025-04-01",
         cutoff_date="2025-03-20",
         current_market_price=0.75,
-        resolved_outcome=1.0,  # Trump imposed tariffs in February 2025
+        resolved_outcome=1.0,  # Trump 于 2025 年 2 月加征关税
     ),
-    # --- Technology ---
+    # --- 科技 ---
     ForecastQuestion(
         question="Will OpenAI release GPT-5 before April 2025?",
         description="Official release (not preview/beta) of a model explicitly named GPT-5 by OpenAI before April 1, 2025.",
         resolution_date="2025-04-01",
         cutoff_date="2025-03-20",
         current_market_price=0.15,
-        resolved_outcome=0.0,  # GPT-5 not released by April 2025
+        resolved_outcome=0.0,  # 截至 2025 年 4 月尚未发布 GPT-5
     ),
-    # --- Corporate ---
+    # --- 公司 ---
     ForecastQuestion(
         question="Will Apple announce a foldable device at its Spring 2025 event?",
         description="Apple officially announces (not rumor) a foldable iPhone, iPad, or Mac at any event before July 2025.",
         resolution_date="2025-06-30",
         cutoff_date="2025-03-15",
         current_market_price=0.08,
-        resolved_outcome=0.0,  # No foldable device announced
+        resolved_outcome=0.0,  # 未发布折叠设备
     ),
 ]
 
 
 def get_evaluation_panel() -> list[ForecastQuestion]:
-    """Return resolved teaching questions with recovered outcome references."""
+    """返回已恢复结果来源的教学问题。"""
     audit_path = Path(__file__).resolve().parent / "forecast_traces/evaluation_panel_recovery.json"
     audit = json.loads(audit_path.read_text())
     for question, record in zip(RESOLVED_QUESTIONS, audit["records"], strict=True):
@@ -131,44 +129,35 @@ def get_evaluation_panel() -> list[ForecastQuestion]:
 
 
 def get_demo_question() -> ForecastQuestion:
-    """Return a single demo question for NB01-NB04 teaching notebooks.
+    """为 NB01–NB04 教学 Notebook 返回一个演示问题。
 
-    Uses the NVIDIA earnings question — well-known event with clear resolution.
+    使用 NVIDIA 财报问题——这是一个结果明确且广为人知的事件。
     """
-    return RESOLVED_QUESTIONS[2]  # NVIDIA Q4 FY2025 earnings
+    return RESOLVED_QUESTIONS[2]  # NVIDIA 2025 财年第四季度财报
 
 
 def get_demo_questions(n: int = 3) -> list[ForecastQuestion]:
-    """Return n demo questions for pipeline demonstrations."""
+    """为流水线演示返回 n 个问题。"""
     return RESOLVED_QUESTIONS[:n]
 
 
 # ---------------------------------------------------------------------------
-# Pinned chapter questions (coordinated across the forecasting arc)
+# 固定的本章问题（在预测章节各部分之间统一使用）
 # ---------------------------------------------------------------------------
 #
-# The forecasting notebooks forecast one of two *pinned* questions so the
-# chapter tells a single coherent story rather than whatever market happened to
-# be trending the last time each notebook ran. Both are real, currently
-# unresolved prediction markets; the prices below are snapshots captured on
-# 2026-06-09. Prediction-market forecasts are point-in-time: re-running pulls
-# fresh web evidence and will produce different numbers, and once a market
-# resolves you should swap in a current question of the same kind.
+# 预测 Notebook 会使用两个*固定*问题之一进行预测，使本章保持连贯的叙事，而非受每个 Notebook 上次运行时
+# 恰好热门的市场问题影响。两个问题都来自真实且当前尚未解决的预测市场；下方价格是 2026-06-09 捕获的
+# 快照。预测市场预测具有时点性：重新运行会获取新的网页证据并产生不同数值；市场问题一旦解决，就应替换
+# 为相同类型的当前问题。
 #
-#   CHAPTER_CLEAR_QUESTION      — a macro question whose public evidence points
-#       one way, with broad, consistent coverage in the financial press. Used in
-#       NB06 to show that independent agents reach similar forecasts here (and
-#       run again through the full pipeline in NB08): when the evidence points
-#       one direction, different search paths still land close together.
-#   CHAPTER_CONTESTED_QUESTION  — a question where credible evidence points both
-#       ways. Used in NB04, NB07, NB08, and NB10 to show the wider spread that
-#       gives adversarial debate and supervisor reconciliation something to work
-#       on.
+#   CHAPTER_CLEAR_QUESTION      — 一个宏观问题，其公开证据都指向同一方向，财经媒体的报道也广泛且一致。
+#       NB06 使用它展示独立智能体会得出相似预测（NB08 也会在完整流水线中再次运行）：即使搜索路径
+#       不同，只要证据指向同一方向，最终预测仍会接近。
+#   CHAPTER_CONTESTED_QUESTION  — 一个有可信证据分别支持两种结论的问题。NB04、NB07、NB08 和 NB10
+#       使用它展示更大的预测差异，从而让对抗辩论和监督者协调有内容可处理。
 #
-# The contrast is the lesson: forecast spread is a property of how contested the
-# question's evidence is, not of the temperature setting. NB09 deliberately uses
-# a separate panel of *resolved* questions instead, because scoring calibration
-# needs known outcomes.
+# 这种对比本身就是要点：预测分散程度取决于问题证据存在多少争议，而非温度设置。NB09 则有意使用另一组
+# 结果已经*解决*的问题，因为校准评分需要已知结果。
 
 CHAPTER_CLEAR_QUESTION = ForecastQuestion(
     question="Will the US enter a recession by the end of 2026?",
@@ -198,38 +187,35 @@ CHAPTER_CONTESTED_QUESTION = ForecastQuestion(
 
 
 def get_chapter_clear_question() -> ForecastQuestion:
-    """Return the pinned one-directional question (NB06 agreement demo).
+    """返回固定的单向证据问题（NB06 意见一致演示）。
 
-    The public evidence points one way, so independent research agents reach
-    similar forecasts: the "spread comes from the question, not the temperature"
-    result. See the module note on pinned chapter questions.
+    公开证据指向同一方向，因此独立研究智能体会得出相似预测，展示“差异来自问题，而非温度”的结论。
+    参阅模块中关于固定章节问题的说明。
     """
     return CHAPTER_CLEAR_QUESTION
 
 
 def get_chapter_contested_question() -> ForecastQuestion:
-    """Return the pinned contested question (NB04, NB07, NB08, NB10).
+    """返回固定的争议问题（NB04、NB07、NB08、NB10）。
 
-    Credible evidence points both ways, so the agents spread out: the
-    disagreement that debate and supervision are designed to reconcile. See the
-    module note on pinned chapter questions.
+    可信证据分别指向两种结论，因此智能体预测会分散；辩论和监督者机制正是为协调这种分歧而设计。
+    参阅模块中关于固定章节问题的说明。
     """
     return CHAPTER_CONTESTED_QUESTION
 
 
 # ---------------------------------------------------------------------------
-# Live questions from Polymarket (Gamma API)
+# 从 Polymarket 获取实时问题（Gamma API）
 # ---------------------------------------------------------------------------
 
 _GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/events"
 
-# Financial / economic tags — keeps questions book-relevant and avoids
-# politically polarizing or meme content.
+# 财经/经济标签——确保问题与本书主题相关，并避免政治争议或网络迷因内容。
 _FINANCIAL_TAGS = ("finance", "economy", "stocks", "crypto", "fed")
 
 
 def _parse_market_price(market: dict) -> float | None:
-    """Extract p(YES) from a market dict, handling JSON-string fields."""
+    """从市场字典中提取 p(YES)，并处理 JSON 字符串字段。"""
     outcomes = market.get("outcomes", "[]")
     prices = market.get("outcomePrices", "[]")
     if isinstance(outcomes, str):
@@ -259,13 +245,12 @@ def _parse_market_price(market: dict) -> float | None:
 
 
 def _fetch_polymarket_markets(n: int = 10) -> list[tuple[dict, float]]:
-    """Fetch open binary financial markets from Polymarket's Gamma API.
+    """从 Polymarket Gamma API 获取开放的二元财经市场。
 
-    Uses the ``/events`` endpoint filtered by financial tag slugs
-    (finance, economy, stocks, crypto, fed) so results are book-relevant.
+    使用 ``/events`` 端点，并按财经标签别名（finance、economy、stocks、crypto、fed）筛选，
+    确保结果与本书主题相关。
 
-    Returns list of (market_dict, p_yes) tuples sorted by volume,
-    or an empty list if the API is unavailable.
+    返回按交易量排序的 (market_dict, p_yes) 元组列表；API 不可用时返回空列表。
     """
     try:
         import httpx
@@ -273,7 +258,7 @@ def _fetch_polymarket_markets(n: int = 10) -> list[tuple[dict, float]]:
         log.debug("httpx not installed — skipping Polymarket fetch")
         return []
 
-    # Collect markets across all financial tags, dedup by market id
+    # 收集所有财经标签下的市场，并按市场 ID 去重
     seen: set[str] = set()
     candidates: list[tuple[dict, float]] = []
 
@@ -302,7 +287,7 @@ def _fetch_polymarket_markets(n: int = 10) -> list[tuple[dict, float]]:
                 p_yes = _parse_market_price(m)
                 if p_yes is None:
                     continue
-                # Skip near-resolved markets (keep 8-92% range)
+                # 跳过接近结算的市场（仅保留 8%–92% 概率区间）
                 if p_yes > 0.92 or p_yes < 0.08:
                     continue
 
@@ -313,24 +298,23 @@ def _fetch_polymarket_markets(n: int = 10) -> list[tuple[dict, float]]:
 
 
 def _sanitize_for_prompt(text: str, max_len: int) -> str:
-    """Strip control characters and bound length for safe LLM prompt interpolation."""
+    """移除控制字符并限制长度，以便安全地插入 LLM 提示词。"""
     cleaned = "".join(ch for ch in text if ch == "\n" or ch == "\t" or ord(ch) >= 0x20)
     return cleaned[:max_len]
 
 
 def _market_to_question(market: dict, p_yes: float) -> ForecastQuestion:
-    """Convert a Polymarket market dict to a ForecastQuestion.
+    """将 Polymarket 市场字典转换为 ForecastQuestion。
 
-    Title and description are sanitized (control chars stripped, bounded length)
-    before interpolation into LLM prompts to limit prompt-injection risk via
-    attacker-controlled market metadata.
+    标题和描述在插入 LLM 提示词之前会先进行净化（移除控制字符并限制长度），以降低攻击者利用市场元数据
+    注入提示词的风险。
     """
     raw_title = str(market.get("question") or market.get("title") or "")
     raw_description = market.get("description") or ""
     title = _sanitize_for_prompt(raw_title, max_len=300)
     description = _sanitize_for_prompt(raw_description, max_len=500)
     end_date = str(market.get("endDate") or "")
-    end_date = end_date[:10] if len(end_date) >= 10 else ""  # YYYY-MM-DD
+    end_date = end_date[:10] if len(end_date) >= 10 else ""  # YYYY-MM-DD 格式
 
     return ForecastQuestion(
         question=title,
@@ -343,9 +327,9 @@ def _market_to_question(market: dict, p_yes: float) -> ForecastQuestion:
 
 
 def get_live_question(source: str = "polymarket") -> ForecastQuestion:
-    """Fetch a single live prediction market question.
+    """获取一个实时预测市场问题。
 
-    Falls back to get_demo_question() if the API is unavailable.
+    API 不可用时回退到 get_demo_question()。
     """
     if source != "polymarket":
         raise ValueError(f"Unsupported source: {source!r}; only 'polymarket' is implemented")
@@ -357,9 +341,9 @@ def get_live_question(source: str = "polymarket") -> ForecastQuestion:
 
 
 def get_live_questions(n: int = 3, source: str = "polymarket") -> list[ForecastQuestion]:
-    """Fetch n live prediction market questions.
+    """获取 n 个实时预测市场问题。
 
-    Falls back to get_demo_questions(n) if the API is unavailable.
+    API 不可用时回退到 get_demo_questions(n)。
     """
     if source != "polymarket":
         raise ValueError(f"Unsupported source: {source!r}; only 'polymarket' is implemented")
@@ -371,14 +355,14 @@ def get_live_questions(n: int = 3, source: str = "polymarket") -> list[ForecastQ
 
 
 # ---------------------------------------------------------------------------
-# Live questions from Kalshi (Trade API v2)
+# 从 Kalshi 获取实时问题（Trade API v2）
 # ---------------------------------------------------------------------------
 
 _KALSHI_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/markets"
 
 
 def _kalshi_field_float(market: dict, *names: str) -> float | None:
-    """Parse a Kalshi *_dollars or numeric field across schema generations."""
+    """兼容不同模式版本，解析 Kalshi 的 *_dollars 或数值字段。"""
     for name in names:
         v = market.get(name)
         if v in (None, ""):
@@ -391,11 +375,10 @@ def _kalshi_field_float(market: dict, *names: str) -> float | None:
 
 
 def _kalshi_market_to_question(market: dict) -> ForecastQuestion:
-    """Convert a Kalshi market dict to a ForecastQuestion.
+    """将 Kalshi 市场字典转换为 ForecastQuestion。
 
-    Probability is taken from ``last_price_dollars`` (last trade) or the
-    mid of ``yes_bid_dollars`` / ``yes_ask_dollars`` when no last trade
-    is available.
+    概率取自 ``last_price_dollars``（最近成交价）；若没有最近成交价，则使用
+    ``yes_bid_dollars`` / ``yes_ask_dollars`` 的中间值。
     """
     last = _kalshi_field_float(market, "last_price_dollars")
     bid = _kalshi_field_float(market, "yes_bid_dollars")
@@ -427,11 +410,9 @@ def _kalshi_market_to_question(market: dict) -> ForecastQuestion:
     )
 
 
-# Static Fed-policy stand-in. Used as the last-resort fallback when both the
-# pinned ticker AND the event-series search fail (Kalshi outage, schema
-# change, all FEDHIKE markets simultaneously resolved). Mirrors the
-# chapter-narrative anchor so §24.7's contested-question story still
-# has a coherent question to attach to.
+# 美联储政策静态替代问题。当固定股票代码和事件系列搜索都失败时（例如 Kalshi 服务中断、模式变更，或
+# 所有 FEDHIKE 市场同时结算），会使用该问题作为最后回退。它与本章叙事锚点一致，确保 §24.7 的争议
+# 问题仍有连贯的问题可供使用。
 _FED_FALLBACK_QUESTION = ForecastQuestion(
     question="Will the Federal Reserve hike rates in the next 12 months?",
     description=(
@@ -453,12 +434,11 @@ def _find_active_event_market(
     price_max: float = 0.80,
     min_days_to_close: int = 180,
 ) -> dict | None:
-    """Return the most-traded active market in a Kalshi event series.
+    """返回 Kalshi 事件系列中交易量最大的活跃市场。
 
-    Filters: status=active, last-trade price within ``[price_min, price_max]``
-    (contested), close_time at least ``min_days_to_close`` days out. Picks
-    the highest-volume match. Returns ``None`` if no qualifying market
-    exists or the API is unavailable.
+    筛选条件：status=active、最近成交价在 ``[price_min, price_max]`` 内（仍有争议），且
+    close_time 至少在 ``min_days_to_close`` 天之后。返回交易量最大的匹配项。若没有符合条件的市场，
+    或 API 不可用，则返回 ``None``。
     """
     try:
         import httpx
@@ -502,28 +482,22 @@ def _find_active_event_market(
 
 
 def get_kalshi_question(ticker: str) -> ForecastQuestion:
-    """Fetch a Kalshi market by ticker, rolling forward when the pinned market resolves.
+    """根据股票代码获取 Kalshi 市场；固定市场结算后会滚动到后续周期。
 
-    Used by NB06 to pin the multi-agent demo to a high-uncertainty macro
-    question. Fallback chain:
+    NB06 使用此函数将多智能体演示固定到一个不确定性较高的宏观问题。回退顺序如下：
 
-    1. Try the pinned ticker. If it resolves and the captured probability
-       is still in the contested band, return it.
-    2. If the pinned ticker is unavailable (404, market settled), search
-       the same event series (parsed as the prefix before the first ``-``)
-       for the highest-volume active market in the contested band with a
-       sufficiently far resolution date. This rolls forward across cycles
-       — when ``FEDHIKE-26DEC31`` resolves, the search finds
-       ``FEDHIKE-27DEC31`` and the chapter narrative still attaches.
-    3. As a last resort, return a static Fed-policy stand-in so the
-       notebook completes even when Kalshi is unreachable.
+    1. 尝试固定股票代码。如果市场仍有效，且捕获概率仍处于争议区间，则返回该市场。
+    2. 若固定股票代码不可用（404 或市场已结算），则在同一事件系列中搜索（取首个 ``-`` 之前的前缀），
+       找到争议区间内、结算日期足够靠后且交易量最大的活跃市场。这样可滚动到后续周期——当
+       ``FEDHIKE-26DEC31`` 结算后，搜索会找到 ``FEDHIKE-27DEC31``，本章叙事仍可继续。
+    3. 若以上均失败，则返回美联储政策静态替代问题，使 Kalshi 无法访问时 Notebook 仍能完成。
     """
     try:
         import httpx
     except ImportError as exc:
         raise RuntimeError("httpx is required for Kalshi fetch") from exc
 
-    # Step 1: try the pinned ticker
+    # 步骤 1：尝试固定股票代码
     try:
         resp = httpx.get(f"{_KALSHI_MARKET_URL}/{ticker}", timeout=10)
         if resp.status_code == 200:
@@ -538,7 +512,7 @@ def get_kalshi_question(ticker: str) -> ForecastQuestion:
     except Exception as exc:
         log.info("Kalshi unavailable for %s (%s) — searching event series", ticker, exc)
 
-    # Step 2: roll forward within the same event series
+    # 步骤 2：在同一事件系列内滚动到后续周期
     event_ticker = ticker.split("-", 1)[0]
     fallback = _find_active_event_market(event_ticker)
     if fallback is not None:
@@ -550,7 +524,7 @@ def get_kalshi_question(ticker: str) -> ForecastQuestion:
         )
         return _kalshi_market_to_question(fallback)
 
-    # Step 3: static Fed-policy stand-in
+    # 步骤 3：使用美联储政策静态替代问题
     log.info(
         "Kalshi event series %s has no qualifying active market — using static Fed stand-in",
         event_ticker,

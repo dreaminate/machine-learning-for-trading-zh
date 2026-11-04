@@ -1,6 +1,6 @@
-"""LSTM for time series regression.
+"""用于时间序列回归的 LSTM。
 
-Architecture: LSTM -> last hidden state -> Linear -> scalar output.
+架构：LSTM -> 最后一个隐藏状态 -> Linear -> 标量输出。
 """
 
 from __future__ import annotations
@@ -10,9 +10,9 @@ import torch.nn as nn
 
 
 class LSTMRegressor(nn.Module):
-    """LSTM for time series regression.
+    """用于时间序列回归的 LSTM。
 
-    Architecture: LSTM -> last hidden state -> Linear -> scalar output.
+    架构：LSTM -> 最后一个隐藏状态 -> Linear -> 标量输出。
     """
 
     def __init__(

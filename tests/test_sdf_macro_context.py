@@ -1,4 +1,4 @@
-"""Contracts for point-in-time SDF macro conditioning."""
+"""时点 SDF 宏观条件输入的约定。"""
 
 from __future__ import annotations
 

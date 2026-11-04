@@ -51,16 +51,15 @@ import yaml
 
 MANIFEST = Path(__file__).resolve().parents[1] / "weekly-hf-models.yaml"
 
-# A HuggingFace repo id is `owner/name`. The filter has to exclude the paths and
-# filenames that also carry a slash, or the manifest test reports a data file as an
-# unlisted model.
+# HuggingFace 仓库 ID 的形式为 `owner/name`。过滤器必须排除同样带有斜杠的路径和文件名，
+# 否则清单测试会将数据文件误报为未列出的模型。
 _REPO_ID = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")
 _REVISION = re.compile(r"^[0-9a-f]{40}$")
 _NOT_A_REPO_ID = (".py", ".ipynb", ".json", ".csv", ".parquet", ".txt", ".md", ".yaml", ".yml")
 
 
 def load_manifest(path: Path = MANIFEST) -> tuple[list[dict], list[str]]:
-    """The models and the file selection, which are one contract and travel together."""
+    """模型与文件选择共同构成一项约定，必须一起传递。"""
     manifest = yaml.safe_load(path.read_text())
     models = manifest["models"]
     missing = [m for m in models if not (m.get("repo_id") and m.get("revision"))]
@@ -69,19 +68,18 @@ def load_manifest(path: Path = MANIFEST) -> tuple[list[dict], list[str]]:
         raise ValueError(msg)
     loader_files = manifest.get("loader_files") or []
     if not loader_files:
-        # An empty selection means snapshot_download takes everything, which is the
-        # 6.287 GB this manifest exists to avoid. Refuse rather than quietly widen.
+        # 空的选择意味着 snapshot_download 获取全部内容，即本清单要避免下载的 6.287 GB。
+        # 应拒绝，而非静默扩大范围。
         msg = f"{path} declares no loader_files, so the prefetch would download every format"
         raise ValueError(msg)
     return models, loader_files
 
 
 def cache_key(models: list[dict], loader_files: list[str]) -> str:
-    """A digest of the pins and the selection, stable across orderings of either.
+    """对固定版本和文件选择计算摘要，不受两者排列顺序影响。
 
-    The selection is in the key deliberately. Without it, a cache populated under a
-    narrower pattern list restores into a run that needs a wider one, and the missing
-    files are discovered by a notebook at load time rather than by the prefetch.
+    有意将文件选择纳入键。否则，按较窄模式列表填充的缓存会被恢复到需要较宽列表的运行中，
+    缺失文件也要等到 Notebook 加载时才会被发现，而非在预取阶段发现。
     """
     pairs = sorted(f"{m['repo_id']}@{m['revision']}" for m in models)
     return hashlib.sha256("\n".join([*pairs, "--", *sorted(loader_files)]).encode()).hexdigest()[
@@ -90,12 +88,11 @@ def cache_key(models: list[dict], loader_files: list[str]) -> str:
 
 
 def notebook_pins(notebook_py: Path) -> dict[str, list[str]]:
-    """The repo ids and 40-hex revisions a notebook's source names.
+    """Notebook 源代码中指定的仓库 ID 与 40 位十六进制修订号。
 
-    Read as two sets rather than paired up, because the three notebooks spell the
-    pairing three different ways: a dict literal, two module constants, and a
-    ``revision=`` keyword. Comparing sets catches a new model or a moved pin without
-    this having to understand any of those shapes.
+    读取为两个集合而非配对，因为三个 Notebook 用三种不同方式表达配对关系：
+    字典字面量、两个模块常量，以及 ``revision=`` 关键字。
+    比较集合即可发现新模型或固定版本变化，无须理解其中任何一种结构。
     """
     tree = ast.parse(notebook_py.read_text())
     strings = {
@@ -126,7 +123,7 @@ def fetch(models: list[dict], loader_files: list[str]) -> int:
 
 
 def select(models: list[dict], loader_files: list[str]) -> int:
-    """What the selection resolves to, through the real discovery path, no bodies."""
+    """通过真实发现路径解析出文件选择结果，不读取文件正文。"""
     import urllib.request
 
     from huggingface_hub import HfApi
@@ -137,7 +134,7 @@ def select(models: list[dict], loader_files: list[str]) -> int:
     for m in models:
         repo, rev = m["repo_id"], m["revision"]
         meta = json.loads(
-            urllib.request.urlopen(  # noqa: S310 - the Hub's own metadata endpoint
+            urllib.request.urlopen(  # noqa: S310 - Hub 自身的元数据端点
                 f"https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true"
             ).read()
         )

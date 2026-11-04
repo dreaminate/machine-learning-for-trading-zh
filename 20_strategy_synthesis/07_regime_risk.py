@@ -14,33 +14,28 @@
 # ---
 
 # %% [markdown]
-# # Risk Overlays and Stability Across Regimes
+# <a id="risk-overlays-and-stability-across-regimes"></a>
 #
-# **Docker image**: `ml4t`
+# # 风险覆盖与不同市场状态下的稳定性
 #
-# Ch19 catalogues the risk-overlay machinery (stop-loss, trailing stop,
-# daily loss limit, drawdown breaker, time exit, vol target). This notebook
-# reads each case study's overlay backtests directly out of the registry
-# and asks two cross-cutting questions: which categories of overlay add
-# value on average, and where do overlays improve both Sharpe *and*
-# drawdown rather than buy one with the other.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Compare baseline against risk-managed Sharpe for the case studies that carry
-#   Ch19 overlay backtests, however many that currently is - the count is printed
-#   when the overlays load
-# - Identify which rule categories help vs hurt by case study
-# - Understand the mechanism by which a tight stop can cost a cross-asset
-#   strategy more than it saves
+# 第 19 章梳理了风险覆盖机制（stop-loss、trailing stop、daily loss limit、drawdown breaker、time exit、vol target）。本笔记本直接从注册表
+# 读取各案例研究的风险覆盖回测，并考察两个贯穿各案例的问题：哪些类别的覆盖平均而言能增加价值？在哪些案例中，覆盖能同时改善 Sharpe *和*
+# 回撤，而不是以牺牲一项来换取另一项？
 #
-# **Book Reference**: Chapter 20, Section 20.7 (Risk overlays)
+# **学习目标**：
+# - 比较具有第 19 章风险覆盖回测的案例研究中，基线 Sharpe 与风险管理后 Sharpe 的差异——当前符合条件的案例数量以加载覆盖结果时打印的数值为准
+# - 按案例研究识别哪些规则类别有帮助、哪些会造成损害
+# - 理解紧止损为何可能让跨资产策略付出的代价超过其节省的损失
 #
-# **Prerequisites**: Run [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb) first.
-# Each case study's registry must contain Ch19 `risk_overlay`-stage backtests
-# and the upstream Ch17 allocation baseline (or Ch16 signal-stage fallback).
+# **教材对应内容**：第 20 章第 20.7 节（风险覆盖）
+#
+# **前置要求**：先运行 [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)。每个案例研究的注册表都必须包含第 19 章 `risk_overlay` 阶段回测，
+# 以及上游第 17 章配置基线（或第 16 章信号阶段回退基线）。
 
 # %%
-"""Ch20 Risk Overlays — cross-case-study comparison from registry."""
+"""第 20 章风险覆盖——基于注册表的跨案例研究比较。"""
 
 import json
 
@@ -59,22 +54,23 @@ from case_studies.utils.strategy_analysis import rank_one
 from utils.style import show_with_alt
 
 # %% tags=["parameters"]
-# 0 = all
+# 0 = 全部案例
 MAX_CASE_STUDIES = 0
 
 # %%
 CS_LIST = CASE_STUDY_IDS[:MAX_CASE_STUDIES] if MAX_CASE_STUDIES else CASE_STUDY_IDS
 
 # %% [markdown]
-# ## Risk Configuration Classifier
+# <a id="risk-configuration-classifier"></a>
 #
-# Map backtest spec risk-config names to standardized rule categories
-# for cross-study comparison.
+# ## 风险配置分类器
+#
+# 将回测规格中的风险配置名称映射为标准规则类别，以便跨案例比较。
 
 
 # %%
 def classify_overlay(name: str) -> str:
-    """Map risk config name to a rule category."""
+    """将风险配置名称映射为规则类别。"""
     name_lower = name.lower()
     if "trailing" in name_lower:
         return "trailing_stop"
@@ -101,23 +97,20 @@ def classify_overlay(name: str) -> str:
 
 # %%
 def extract_risk_name(spec_json: str) -> str:
-    """Extract risk config name from backtest spec."""
+    """从回测规格中提取风险配置名称。"""
     spec = json.loads(spec_json)
     return spec.get("strategy", {}).get("risk", {}).get("name", "unknown")
 
 
 # %% [markdown]
-# ## Load Risk Overlay Results from Registry
+# <a id="load-risk-overlay-results-from-registry"></a>
 #
-# Each case study is reduced to its single highest-Sharpe overlay row, selected by
-# row rather than by name. Overlay names such as `trailing_3pct` cover many risk
-# parameterizations within one case study, so a name selects several rows, and
-# anything downstream that treats one row as one case study then plots several
-# points under one label.
+# ## 从注册表加载风险覆盖结果
 #
-# Ch19 backtests apply different risk overlays to the same base strategy,
-# each tagged with `chapter: "ch19"`. The `risk.name` field identifies the
-# overlay configuration.
+# 每个案例研究只保留 Sharpe 最高的一条风险覆盖记录，按行选择，而不是按名称选择。诸如 `trailing_3pct` 的覆盖名称在同一案例研究中
+# 可能对应多种风险参数组合，因此按名称筛选会选中多行；下游若把每行都当成一个案例研究，就会在同一标签下绘出多个点。
+#
+# 第 19 章的回测在相同基础策略上应用不同风险覆盖，每条记录都标记为 `chapter: "ch19"`。`risk.name` 字段标识风险覆盖配置。
 
 # %%
 ch19_raw = load_chapter_backtests(
@@ -137,7 +130,7 @@ risk_df = ch19_raw.with_columns(
 )
 
 # %%
-# Baseline comes from Ch17 (allocation stage); per-CS fallback to Ch16 if absent.
+# 基线来自第 17 章（配置阶段）；若某案例没有该基线，则回退到第 16 章。
 _ch17_raw = load_chapter_backtests("ch17", case_studies=CS_LIST, metrics=["sharpe", "max_drawdown"])
 _ch16_raw = load_chapter_backtests("ch16", case_studies=CS_LIST, metrics=["sharpe", "max_drawdown"])
 
@@ -153,9 +146,8 @@ for cs_id in CS_LIST:
         if not _ch16_raw.is_empty()
         else pl.DataFrame()
     )
-    # backtest_hash decides a tie: it is unique per row, so the baseline this loop
-    # picks is a function of the registry rather than of the order the frames were
-    # concatenated in. Allocations whose Sharpe repeats exactly are ordinary.
+    # 若 Sharpe 并列，则由 backtest_hash 决定：每行的哈希唯一，因此循环选出的基线由注册表内容决定，而不受数据框拼接顺序影响。
+    # 配置器的 Sharpe 完全相同并不少见。
     if not ch17_cs.is_empty():
         best = rank_one(ch17_cs, by="sharpe", name="backtest_hash")
         _baseline_rows.append(best.with_columns(baseline_source=pl.lit("ch17")))
@@ -201,13 +193,12 @@ overlay_df.group_by("case_study").agg(
 ).sort("case_study")
 
 # %% [markdown]
-# ## Baseline vs Best-Managed Comparison
+# <a id="baseline-vs-best-managed-comparison"></a>
 #
-# For each case study we compare the baseline unmanaged strategy with its
-# highest-Sharpe overlay configuration. A positive Sharpe delta means that
-# configuration beat the baseline, which is a weaker statement than the overlay
-# category being worth applying: it is the maximum over every configuration swept
-# for that case study, and the next section reports what the typical one did.
+# ## 基线与最佳风险管理配置比较
+#
+# 对每个案例研究，我们将未进行风险管理的基线策略与 Sharpe 最高的风险覆盖配置进行比较。Sharpe 差值为正，表示该配置优于基线；
+# 但这并不足以说明该覆盖类别值得采用：它是该案例所有扫描配置中的最大值，而下一节将报告典型配置的表现。
 
 # %%
 best_per_cs = (
@@ -291,10 +282,11 @@ display(
 )
 
 # %% [markdown]
-# ## Rule Category Effectiveness
+# <a id="rule-category-effectiveness"></a>
 #
-# Group overlays by rule type and compute average Sharpe delta per category
-# across case studies.
+# ## 规则类别的效果
+#
+# 按规则类型对覆盖进行分组，并计算各类别跨案例研究的平均 Sharpe 差值。
 
 # %%
 category_stats = (
@@ -304,8 +296,7 @@ category_stats = (
         n_case_studies=pl.col("case_study").n_unique(),
         mean_sharpe_delta=pl.col("sharpe_delta").mean(),
         median_sharpe_delta=pl.col("sharpe_delta").median(),
-        # A share under a name saying percent: the table printed 0.068 where
-        # the chart beside it printed "7% positive".
+        # 此列存储的是比例，但名称写成了百分比：表格曾打印 0.068，而旁边的图表打印“7% positive”。
         pct_positive=(100 * (pl.col("sharpe_delta") > 0).sum() / pl.len()),
     )
     .sort("mean_sharpe_delta", descending=True)
@@ -339,7 +330,7 @@ ax.set_xlabel("Mean Sharpe Delta vs Baseline")
 ax.set_title("Risk Rule Category Effectiveness (Across All Case Studies)")
 ax.axvline(0, color="gray", linewidth=0.5, linestyle="--")
 
-# Widen x-limits so "X% positive" labels don't crowd the bar tips.
+# 扩大 x 轴范围，避免 "X% positive" 标签挤在柱条末端。
 x_lo, x_hi = ax.get_xlim()
 ax.set_xlim(x_lo - 0.1 * (x_hi - x_lo), x_hi + 0.18 * (x_hi - x_lo))
 
@@ -364,13 +355,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Rule Category × Case Study Heatmap
+# <a id="rule-category--case-study-heatmap"></a>
 #
-# For each combination of rule category and case study, the largest Sharpe change
-# any configuration in that cell achieved. A cell is a maximum over however many
-# configurations that combination swept, so cells backed by more configurations
-# are higher for that reason alone and the heatmap is not a like-for-like
-# comparison across cells.
+# ## 规则类别 × 案例研究热图
+#
+# 对每个规则类别与案例研究的组合，取该单元格内任一配置达到的最大 Sharpe 变化。每个单元格都是对该组合所扫描配置的最大值，
+# 因此，扫描配置更多的单元格仅凭这一点就可能更高；热图中的单元格并非同类比较。
 
 # %%
 heatmap_data = (
@@ -417,11 +407,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Drawdown Protection
+# <a id="drawdown-protection"></a>
 #
-# Compare max drawdown reduction across case studies. An overlay can reduce
-# drawdown at the cost of Sharpe or improve both, and the table below separates
-# the two rather than reporting drawdown alone.
+# ## 回撤保护
+#
+# 比较各案例研究中的最大回撤降幅。风险覆盖可能以损失 Sharpe 为代价降低回撤，也可能两项都改善；下表会分别呈现两项结果，而不只报告回撤。
 
 # %%
 dd_improvement = (
@@ -484,12 +474,12 @@ else:
     print("No drawdown improvement data available")
 
 # %% [markdown]
-# ## Quadrant Analysis: Where Overlays Earn Their Keep
+# <a id="quadrant-analysis-where-overlays-earn-their-keep"></a>
 #
-# The quadrant analysis is the cleanest cross-cutting summary: each case
-# study is placed by its (Sharpe delta, drawdown-reduction) coordinate.
-# The win-win quadrant is the only one that justifies overlay deployment
-# without a tradeoff conversation.
+# ## 象限分析：风险覆盖何时物有所值
+#
+# 象限分析是最清晰的跨案例总结：根据每个案例研究的（Sharpe 差值，回撤降幅）坐标进行定位。只有双赢象限中的结果，
+# 才能在无需讨论取舍的情况下支持部署风险覆盖。
 
 # %%
 regime_rows = []
@@ -608,19 +598,16 @@ else:
 # %% [markdown]
 #
 # %% [markdown]
-# Panel (a) places each case study by what its best overlay did to Sharpe and to
-# maximum drawdown. Four outcomes are possible and the quadrants name all four,
-# whether or not this registry has a case study in each: both improve, drawdown
-# falls at the cost of Sharpe, Sharpe rises at the cost of drawdown, or both
-# worsen. The second is the ordinary insurance trade, paid for in return.
+# 面板 (a) 根据各案例研究中最佳覆盖对 Sharpe 和最大回撤的影响进行定位。可能出现四种结果，象限标出了全部四种，无论当前注册表中是否有案例落入其中：
+# 两者都改善、回撤下降但 Sharpe 受损、Sharpe 上升但回撤恶化，或两者都恶化。第二种是常见的保险式取舍：以收益换取保护。
 #
-# Panel (b) asks whether an overlay helps more when the baseline drawdown is
-# deeper. That is the plausible mechanism - a rule that cuts losing positions has
-# more to cut - but with this many case studies the panel shows the coordinates
-# and settles nothing.
+# 面板 (b) 考察基线回撤越深，风险覆盖是否越有帮助。这一机制是合理的——规则能够削减亏损仓位，亏损仓位越多，可削减的也越多——
+# 但案例研究数量如此有限，面板只能展示坐标，无法得出结论。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
+#
+# ## 要点
 
 # %% tags=["results"]
 _cat = category_stats.sort("median_sharpe_delta", descending=True)
@@ -656,37 +643,23 @@ display(
 )
 
 # %% [markdown]
-# What holds regardless of which case studies are loaded:
+# 无论加载了哪些案例研究，以下结论都成立：
 #
-# - **An overlay is not free.** It cuts the left tail and the right tail
-#   together, and it trades more. A category whose median configuration loses
-#   Sharpe is the normal finding, not a broken sweep.
-# - **The highest-Sharpe configuration of a sweep is not the expected outcome of applying
-#   the rule.** Both are reported above, and it is the population statistic that
-#   should inform whether to use an overlay, because that is the distribution a
-#   future choice is drawn from.
-# - **Drawdown reduction and Sharpe are separate outcomes.** An overlay that cuts
-#   drawdown while costing Sharpe is buying insurance, and whether that is worth
-#   it depends on what the drawdown would have cost, which is a question about
-#   the mandate rather than about the backtest.
-# - **The default is no overlay.** The evidence needed to depart from it is a
-#   configuration that improves both metrics and continues to do so out of
-#   sample, and nothing here has been tested out of sample.
+# - **风险覆盖并非没有代价。** 它会同时削减左尾和右尾，并增加交易次数。某类覆盖的中位配置导致 Sharpe 下降，是常见结果，而非扫描出错。
+# - **扫描中 Sharpe 最高的配置，不代表采用该规则后的预期结果。** 上方同时报告了这两者；决定是否采用覆盖时应参考总体统计，
+#   因为未来的选择来自这一分布。
+# - **回撤降低与 Sharpe 是两种不同结果。** 覆盖若降低回撤却损失 Sharpe，就相当于购买保险；是否值得，取决于回撤会带来多大代价，
+#   这是投资约束的问题，而非回测本身的问题。
+# - **默认选择是不加风险覆盖。** 若要改变这一默认选择，需要有证据表明某配置能够同时改善两项指标，并且在样本外仍然有效；
+#   而这里没有任何样本外检验。
 #
-# ## Known Limitations
+# <a id="known-limitations"></a>
 #
-# - Only case studies with Ch19 overlay backtests appear; a case study that ran no
-#   overlay sweep is absent rather than shown as zero. The loaded count is printed
-#   above.
-# - Every Sharpe here is a validation-fold number, and the overlay was chosen by
-#   looking at it. The improvement of a best-of-sweep configuration is inflated by
-#   the size of the sweep, and no deflation is applied.
-# - The baseline is the allocation-stage strategy, with a signal-stage fallback
-#   where no allocation baseline exists. A delta measured against a fallback
-#   baseline is not comparable with one measured against an allocation baseline.
-# - Maximum drawdown is a single realized path statistic with no interval. Two
-#   configurations differing by a few percentage points of drawdown are not
-#   distinguishable on this evidence.
+# ## 已知局限
 #
-# **Next**: [`08_recommendations`](08_recommendations.ipynb) for per-case-study
-# recommendations and a practitioner decision matrix.
+# - 只展示有第 19 章风险覆盖回测的案例研究；没有运行覆盖扫描的案例会缺席，而不是显示为零。加载数量已在上方打印。
+# - 此处的 Sharpe 全部来自验证折，风险覆盖也是根据这些数值选出的。因此，扫描中最佳配置的改善幅度会随扫描规模膨胀，且未作折减。
+# - 基线是配置阶段策略；若不存在配置基线，则回退到信号阶段策略。相对于回退基线计算的差值，不能与相对于配置阶段基线的差值直接比较。
+# - 最大回撤是单条已实现路径的统计量，没有区间估计。现有证据无法区分回撤相差几个百分点的两个配置。
+#
+# **下一步**：[`08_recommendations`](08_recommendations.ipynb) 提供逐案例建议和实务决策矩阵。

@@ -30,56 +30,43 @@ _ACTIVE_OUTPUT_ROOT: Path | None = None
 
 
 def default_release_root() -> Path:
-    """The released tree a study reads when its caller names none.
+    """返回调用方未指定时 study 读取的已发布目录。
 
-    ``REPO_ROOT`` for a reader and for production, and that is the whole answer for a
-    clean checkout, where ``case_studies/<case study>/run_log`` does not exist.
+    对读者和生产环境而言，默认值是 ``REPO_ROOT``；对于干净检出，这就是全部，因为其中不存在
+    ``case_studies/<case study>/run_log``。
 
-    ``ML4T_RELEASE_ROOT`` overrides it, and the test harness is what sets it. In a
-    maintainer worktree that same path is a symlink into ``~/ml4t/artifacts``, so a
-    harness run resolving its canonical reads through ``REPO_ROOT`` overlays the
-    machine's published catalog onto an isolated workspace - measured on a freshly
-    seeded fx_pairs fixture as 749 catalog rows where the workspace held 23 - while a CI
-    runner, which has no such symlink, reads the seeded 23 and nothing else. Same code,
-    different rows, and the environment where the suite is actually exercised before a
-    push is the one that is not hermetic: a local pass is then not evidence of a CI pass
-    and a local failure is not evidence of a CI failure.
+    ``ML4T_RELEASE_ROOT`` 可以覆盖该值，测试运行器会设置它。在维护者工作树中，相同路径是指向 ``~/ml4t/artifacts`` 的符号链接；
+    因此，测试运行若通过 ``REPO_ROOT`` 解析 canonical 读取路径，就会把机器上的已发布目录叠加到隔离工作区。对刚播种的 fx_pairs
+    夹具进行测量时，工作区有 23 行目录数据，读取到的却是 749 行；而 CI 运行器没有该符号链接，只读取已播种的 23 行。
+    同样代码，不同行数；并且在 push 前实际运行测试套件的环境反而不具备隔离性：本地通过不代表 CI 通过，本地失败也不代表 CI 失败。
 
-    Pointing this at a checkout-shaped tree is what makes the two agree. It is not a
-    change to what "canonical" means - the released catalog is still overlaid onto a
-    workspace, which is the contract ``test_workspace_overlay_restarts_without_copying_release_run_log``
-    pins - only to which released tree an unqualified caller gets.
+    将此值指向类似检出目录的树，才能让二者一致。这并未改变“canonical”的含义——已发布目录仍会叠加到工作区；
+    ``test_workspace_overlay_restarts_without_copying_release_run_log`` 固定了这一契约——改变的只是未显式指定时使用哪个已发布目录。
     """
     named = os.environ.get("ML4T_RELEASE_ROOT")
     return Path(named).expanduser().resolve() if named else REPO_ROOT
 
 
 def _resolve_release_root(named: str | Path | None) -> Path:
-    """An explicit release root wins over the environment, which wins over REPO_ROOT."""
+    """显式指定的发布根目录优先于环境变量，环境变量又优先于 REPO_ROOT。"""
     if named is None:
         return default_release_root()
     return Path(named).expanduser().resolve()
 
 
 def _resolve_entry_point(named: str | None) -> str | None:
-    """An explicit entry point wins over the one the runner named in `ML4T_ENTRY_POINT`.
+    """显式入口点优先于运行器通过 `ML4T_ENTRY_POINT` 指定的入口点。
 
-    Same precedence as `_resolve_release_root`, and for the same reason: the caller knows best,
-    the environment knows something rather than nothing, and neither is inferred.
+    优先级与 `_resolve_release_root` 相同，原因也相同：调用方最了解实际情况；环境变量至少提供了一些信息；两者都不应由程序推断。
 
-    The launcher sets the variable because the kernel cannot find the answer for itself. Under
-    papermill the executing file is a temporary `.ipynb`, `__file__` is absent, and nothing about
-    the notebook reaches the kernel - measured 2026-09-12 by probing a papermill run for
-    `PAPERMILL_*` in `os.environ`, in `globals()` and in `dir()`: all three empty. A frame walk is
-    therefore wrong exactly where the answer is needed, which is why the field is stated rather
-    than inferred. `nb-run.sh` and `tests/pm_helpers.run_notebook` both know the stem when they
-    launch, so they say it.
+    内核无法自行确定入口点，因此由启动器设置该变量。在 papermill 下，正在执行的文件是临时 `.ipynb`，没有 `__file__`，
+    Notebook 的任何信息也不会传到内核。2026-09-12 对 papermill 运行进行探测，在 `os.environ`、`globals()` 和 `dir()` 中查找
+    `PAPERMILL_*`，三者结果均为空。因此，恰恰在需要此值时，通过调用栈推断是错误的；应显式提供字段，而不是推断。
+    `nb-run.sh` 和 `tests/pm_helpers.run_notebook` 在启动时都知道文件名主干，因此由它们传入。
 
-    The value is normalized to a stem: a directory part and a `.py` or `.ipynb` suffix are
-    dropped, so `case_studies/etfs/08_tabular_dl.py` and `08_tabular_dl` record the same thing.
-    Registries already hold both spellings - `nasdaq100_microstructure` carries a `14_backtest.py`
-    beside its `06_linear` - and a column that sometimes has an extension is a column every query
-    has to strip.
+    该值会规范化为文件名主干：移除目录部分和 `.py` 或 `.ipynb` 后缀，因此 `case_studies/etfs/08_tabular_dl.py` 和
+    `08_tabular_dl` 会记录为同一个值。注册表中目前两种写法都存在——`nasdaq100_microstructure` 同时记录了
+    `14_backtest.py` 和 `06_linear`——若同一列有时包含扩展名，每个查询都必须额外移除扩展名。
     """
     if named is None:
         named = os.environ.get("ML4T_ENTRY_POINT")
@@ -104,11 +91,10 @@ def _release_manifest_digest(case_dir: Path) -> str:
 
 
 def _source_commit(release_root: Path) -> str:
-    """The commit a research baseline was cut from, with a worktree marker.
+    """返回研究基线所依据的提交，并附带工作树标记。
 
-    `case_studies/utils/causal.py:1338` copies this into the `source_commit` field of a
-    causal run's runtime provenance, so it is the same claim the model runners make and
-    carries the same marker.
+    `case_studies/utils/causal.py:1338` 会将该值复制到因果运行的 runtime provenance 中的 `source_commit` 字段，
+    因此它与模型运行器声明的是同一来源，并带有相同标记。
     """
     return source_commit(release_root)
 
@@ -144,14 +130,11 @@ def _resolved_directory_symlink(path: Path) -> Path | None:
 
 
 def _ensure_input_link(preview_case: Path, source: Path) -> None:
-    """Point `<preview>/<name>` at the active study's input directory.
+    """将 `<preview>/<name>` 指向当前 study 的输入目录。
 
-    The link belongs to whichever study is currently active, so a link left by a previous
-    study is repointed rather than refused. This used to raise, which made a second study
-    previewing into one workspace fail on activation - and refusing was never the safer
-    half: leaving the stale link would have had the preview read the previous study's
-    labels under the current study's name. `_ensure_config_link` below reached the same
-    conclusion for `config`, and the two disagreeing was the defect.
+    此链接属于当前激活的 study，因此若它由上一个 study 创建，应重新指向当前目录，而不是拒绝操作。此前这里会抛出异常，
+    导致同一工作区中的第二个 study 在激活 preview 时失败。拒绝操作并不更安全：若保留旧链接，preview 会以当前 study 名称读取
+    上一个 study 的标签。下方 `_ensure_config_link` 对 `config` 采用了相同处理；二者此前不一致才是缺陷所在。
     """
     resolved = source.resolve(strict=True)
     if not resolved.is_dir():
@@ -197,23 +180,18 @@ class Study:
     output_root: Path | None
     read_only: bool
     manifest: dict
-    # The notebook that opened this study, recorded on every training run it registers so the
-    # registry can answer "which notebook wrote this". Stated rather than inferred: under
-    # papermill the executing file is a temp .ipynb and `__file__` may be absent entirely, so a
-    # frame walk is wrong exactly where it would be needed. Who states it is the only thing that
-    # has changed - the notebook if it passes one, otherwise the runner through
-    # `ML4T_ENTRY_POINT`. See `_resolve_entry_point`.
+    # 打开此 study 的 Notebook；它会记录在每次登记的训练运行中，使注册表能够回答“哪个 Notebook 写入了此记录”。
+    # 该值由调用方明确提供，而非推断：在 papermill 下，正在执行的文件是临时 .ipynb，`__file__` 甚至可能完全不存在，
+    # 因此恰恰在需要答案时通过调用栈查找会出错。唯一改变的是信息提供方——若 Notebook 传入值则由 Notebook 提供，
+    # 否则由运行器通过 `ML4T_ENTRY_POINT` 提供。参见 `_resolve_entry_point`。
     entry_point: str | None = None
-    # The tier this study was opened for, held rather than re-derived. `ML4T_OUTPUT_DIR` is
-    # process-global and `activate` never clears it, so every consumer that read the tier from
-    # the environment was answering "is a preview active anywhere in this process" while asking
-    # "is this study a preview". Those differ whenever one process holds two studies, and they
-    # differ in both directions - see the two failures this closes.
+    # 记录此 study 打开时采用的层级，而不是重新推导。`ML4T_OUTPUT_DIR` 是进程全局变量，且 `activate` 从不清除它；
+    # 因此，任何从环境变量读取层级的调用方，在询问“此 study 是否为 preview”时，实际回答的都是“此进程中是否有任意 preview 处于活动状态”。
+    # 一个进程同时持有两个 study 时，这两个问题的答案可能不同，而且过去两个方向的偏差都发生过——参见此处修复的两个故障。
     execution_tier: ExecutionTier = ExecutionTier.CANONICAL
 
-    # Set only by `Study.at`, where the released case directory is the one root the study was
-    # given and is not derivable from `release_root`: a fixture root, or any output directory
-    # that is not `<repo>/case_studies/<name>`.
+    # 仅由 `Study.at` 设置：此时已发布案例目录就是 study 被传入的根目录，无法从 `release_root` 推导，
+    # 例如测试夹具根目录，或任何不符合 `<repo>/case_studies/<name>` 形式的输出目录。
     release_case_dir: Path | None = None
 
     @classmethod
@@ -224,18 +202,16 @@ class Study:
         case_study: str | None = None,
         entry_point: str | None = None,
     ) -> Study:
-        """A read-only study over one registry root, which never activates.
+        """基于一个注册表根目录创建只读 study，从不执行激活。
 
-        Every other way in ends in `activate()`, which rewrites `ML4T_OUTPUT_DIR` process-wide
-        and clears the root-sensitive caches. For a notebook that *produces* results that is the
-        point - it decides where writes land. For one that only reads, it silently moves every
-        subsequent path lookup to a different case directory than the one the notebook resolved,
-        and `open_study(execution_tier="preview")` moves it to `.preview/<case>`, whose registry
-        is created empty. An analysis notebook pointed there does not fail; it reports on nothing.
+        其他所有入口最终都会调用 `activate()`，在整个进程范围内重写 `ML4T_OUTPUT_DIR`，
+        并清除依赖根目录的缓存。对于*生成*结果的 notebook，这正是目的：决定写入位置。
+        对只读取结果的 notebook，它却会悄然将后续所有路径查询移到不同于原先解析结果的案例目录。
+        `open_study(execution_tier="preview")` 会移到 `.preview/<case>`，该处的注册表初建时为空。
+        指向它的分析 notebook 不会失败，而是对空内容生成报告。
 
-        This form takes the directory the caller already resolved and answers for that registry
-        alone: `root` and `release_case_root` are both `case_dir`, so `OfficialPopulation.one`
-        and `Result.open` read it and nothing else.
+        此入口接收调用方已经解析的目录，只读取该注册表：`root` 和 `release_case_root`
+        都是 `case_dir`，因此 `OfficialPopulation.one` 和 `Result.open` 只读取它，不读取其他位置。
         """
         case_dir = Path(case_dir).expanduser().resolve()
         entry_point = _resolve_entry_point(entry_point)
@@ -356,7 +332,7 @@ class Study:
         release_root: str | Path | None = None,
         entry_point: str | None = None,
     ) -> Study:
-        """Open the canonical generated-artifact links for maintainer regeneration."""
+        """打开规范生成产物的链接，供维护者重新生成。"""
         release_root = _resolve_release_root(release_root)
         entry_point = _resolve_entry_point(entry_point)
         _refuse_incidental_regeneration(release_root)
@@ -391,20 +367,14 @@ class Study:
         global _ACTIVE_OUTPUT_ROOT
         tier = self.execution_tier if execution_tier is None else ExecutionTier(execution_tier)
         if self.read_only:
-            # Point the path helpers at the root this study answers for, rather than
-            # clearing the variable. `get_case_study_dir` reads `ML4T_OUTPUT_DIR` and
-            # falls back to the repo's own `case_studies/` when it is absent, so popping
-            # it moved every later lookup - `LabelCatalog.get`'s label artifact included -
-            # off the directory the caller resolved and onto the repo, for the rest of the
-            # process. Under a redirected output root that directory holds nothing, and
-            # the failure surfaces as a missing artifact rather than as a moved root:
-            # sp500_equity_option_analytics' 20_strategy_analysis failed that way, through
-            # the latent-factor holdout hook.
+            # 将路径辅助函数指向此 study 当前使用的根目录，而不是清除环境变量。`get_case_study_dir` 会读取 `ML4T_OUTPUT_DIR`；
+            # 若变量不存在，则回退到仓库自身的 `case_studies/`。因此，清除变量会让进程之后的所有路径查找——包括
+            # `LabelCatalog.get` 查找标签制品——从调用方解析的目录转到仓库目录。在重定向的输出根目录下，该目录没有文件，
+            # 于是报错会表现为制品缺失，而不是根目录被更改：sp500_equity_option_analytics 的 20_strategy_analysis
+            # 就曾通过潜在因子 holdout 钩子以这种方式失败。
             #
-            # `get_case_study_dir` composes `ML4T_OUTPUT_DIR / case_study`, so the value is
-            # this root's parent, and only where the root is actually named for its case
-            # study. Where it is not, the variable is left as it stands: whatever the caller
-            # set is closer to right than the repo fallback.
+            # `get_case_study_dir` 会拼接 `ML4T_OUTPUT_DIR / case_study`，因此该变量应设置为此根目录的父目录，
+            # 且仅当根目录确实以案例研究名称命名时才如此。若根目录不是这种形式，就保留变量当前值：调用方设置的值比仓库默认路径更可能正确。
             if self.root.name == self.case_study:
                 output_root = self.root.parent
                 if output_root != _ACTIVE_OUTPUT_ROOT:
@@ -424,13 +394,10 @@ class Study:
             shared_config = base_output_root / "config"
             if shared_config.exists():
                 _ensure_config_link(output_root / "config", shared_config)
-            # `benchmark` joins labels and features because it is the same kind of thing: a
-            # committed, read-only input that no stage-06-and-later notebook writes. All nine
-            # case studies ship one. Without it `benchmark_dir` resolves into the preview root,
-            # `load_benchmark_metrics` returns None and `load_benchmark_returns` an empty frame,
-            # and `20_strategy_analysis` dies comparing the selected strategy against a baseline
-            # that is on disk a directory away. Linking it is what lets that notebook have a
-            # smoke run at all rather than a structural exemption.
+            # `benchmark` 与 labels 和 features 一样，属于已提交的只读输入，没有任何第 06 阶段及之后的 Notebook 会写入。
+            # 九个案例研究都包含该目录。若不链接它，`benchmark_dir` 会解析到 preview 根目录，`load_benchmark_metrics` 返回 None，
+            # `load_benchmark_returns` 返回空数据框；随后 `20_strategy_analysis` 在将选定策略与磁盘上另一目录中的基准比较时失败。
+            # 建立链接后，该 Notebook 才能参加冒烟运行，而无需被结构性地豁免。
             for name in ("labels", "features", "benchmark"):
                 source = self.root / name
                 if source.exists():
@@ -483,12 +450,11 @@ class Study:
 
     @property
     def release_root_is_immutable(self) -> bool:
-        """Whether the released case directory is guaranteed not to change while this is open.
+        """此 study 打开期间，已发布案例目录是否保证不发生变化。
 
-        A released root is a checkout, so a reader may tell SQLite the file is immutable and
-        skip locking. A `Study.at` root is whatever directory the caller named and can still be
-        written - so that promise would be false, and a read under it can miss rows committed
-        after the study was constructed.
+        已发布根目录是一份检出内容，因此读取方可以告知 SQLite 文件不可变，并跳过加锁。
+        `Study.at` 的根目录则是调用方指定的任意目录，仍可能被写入；此时作出同样承诺就不成立，
+        读取也可能遗漏 study 构造之后提交的行。
         """
         return self.release_case_dir is None
 
@@ -521,26 +487,22 @@ class Study:
 
 
 def _refuse_incidental_regeneration(release_root: Path) -> None:
-    """Refuse the in-place production path when a test runner is in control.
+    """由测试运行器控制时，拒绝原地生产运行路径。
 
-    `Study.regenerate` writes through the generated-artifact symlinks, so in a maintainer
-    worktree it writes `~/ml4t/artifacts/case_studies/<cs>/run_log/registry.db` - the published
-    registry. That is correct for a production run and catastrophic for a test: on 2026-08-16 a
-    test run of `fx_pairs` 13-16 wrote 269 `backtest_runs`, 13 `official_populations` and a
-    candidate set into the published registry, and one of those populations froze **incomplete**
-    under a name that is immutable, blocking re-runs under it.
+    `Study.regenerate` 通过生成产物的符号链接写入，因此在维护者工作树中会写入
+    `~/ml4t/artifacts/case_studies/<cs>/run_log/registry.db`，即已发布注册表。
+    这对生产运行正确，对测试却是灾难：2026-08-16，`fx_pairs` 13–16 的一次测试运行
+    向已发布注册表写入 269 行 `backtest_runs`、13 个 `official_populations` 和一个候选集；
+    其中一个总体在不可变名称下以**不完整**状态冻结，阻止了使用该名称重新运行。
 
-    `_refuse_preview_activation` in `population.py` guards the mirror-image case, a preview run
-    reaching canonical storage. This is the direction that had no counterpart.
-    `require_writable` is not it: the production study is writable by design.
+    `population.py` 中的 `_refuse_preview_activation` 防护相反情况，即预览运行进入规范存储。
+    此处这个方向此前缺少对应防护。`require_writable` 不能承担此职责，因为生产 study 按设计可写。
 
-    The discriminator is the **resolved** root, not how it arrived. Testing whether the caller
-    passed one is what the first version of this did, and it was dead on the only path that
-    matters: `open_study` resolves the default before calling `Study.regenerate`, so the
-    argument is never None by the time it lands here and the guard returned every time. Every
-    test that legitimately regenerates seeds its own release tree under `tmp_path` and is
-    therefore not this repository; a call that resolves to the checkout itself under a test
-    runner is the destructive one, whichever entry point it came through.
+    判断依据是**解析后的**根目录，而不是它如何传入。首版只检查调用方是否传入根目录，
+    因而在唯一重要的路径上完全失效：`open_study` 在调用 `Study.regenerate` 前已解析默认值，
+    参数到达此处时绝不会是 None，检查便每次都直接返回。合法执行重新生成的测试，都会在
+    `tmp_path` 下填充自身的发布目录树，因此不会指向本仓库。在测试运行器控制下解析到检出
+    目录本身的调用，才是破坏性的调用，无论它通过哪个入口进入。
     """
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         return
@@ -554,14 +516,13 @@ def _refuse_incidental_regeneration(release_root: Path) -> None:
 
 
 def _resolve_preview_workspace(workspace: str | Path) -> Path:
-    """Place a relative preview workspace outside the checkout.
+    """将相对路径指定的预览工作区放到检出目录之外。
 
-    A preview writes a registry, a `config` symlink and a `.preview/` tree under whatever it is
-    given. Notebooks run from the repo root, so resolving a bare name against the caller's cwd
-    puts all of that in the repo root: five absolute symlinks and a 268K registry reached a
-    branch that way on 2026-09-06. An absolute path is the caller's own choice and is taken as
-    given; a relative one is resolved against a root that is not the repository, so no
-    `.gitignore` rule has to be load-bearing for it.
+    预览会在传入的位置下写入注册表、`config` 符号链接和 `.preview/` 目录树。
+    notebook 从仓库根目录运行，因此若将单独名称相对于调用方 cwd 解析，就会把这些内容
+    全放进仓库根目录：2026-09-06，五个绝对符号链接和一个 268K 注册表就这样进入了分支。
+    绝对路径由调用方自行选择，按原样使用；相对路径则相对于仓库之外的根目录解析，
+    从而不必靠某条 `.gitignore` 规则来守住这一边界。
     """
     path = Path(workspace).expanduser()
     if path.is_absolute():
@@ -581,24 +542,21 @@ def read_only_study(
     release_root: str | Path | None = None,
     entry_point: str | None = None,
 ) -> Study:
-    """The read-only study a reporting notebook should read for its tier.
+    """报告型 notebook 在自身执行层级应读取的只读 study。
 
-    A notebook that registers nothing must not go through :func:`open_study`, because every
-    route there ends in :meth:`Study.activate`, which rewrites ``ML4T_OUTPUT_DIR`` for the rest
-    of the process. :meth:`Study.at` is the form that does not, but it takes a root, and until
-    this existed a notebook had no way to name the root of a *reduced* run: `storage_root`
-    refuses a preview path on a read-only study, so the alternative was to spell `.preview`
-    into the notebook and couple it to a layout it has no business knowing.
+    不登记任何内容的 notebook 不得通过 :func:`open_study`，因为其中每条路径最终都会
+    调用 :meth:`Study.activate`，在进程余下运行中重写 ``ML4T_OUTPUT_DIR``。
+    :meth:`Study.at` 不会这样做，但它接收根目录；在本函数出现前，notebook 无法指定
+    *缩减*运行的根目录：`storage_root` 不允许在只读 study 上取得预览路径，因此只能
+    将 `.preview` 写入 notebook，使它依赖本不该知晓的目录布局。
 
-    That is what kept the analysis notebooks out of the smoke chain. `smoke-chain.sh` skips any
-    notebook with no ``WORKSPACE`` parameter, because a notebook whose outputs cannot be
-    redirected writes onto the canonical artifact store - it overwrote fx_pairs'
-    `model_based.parquet` that way on 2026-09-07. A reporting notebook has nothing to redirect
-    and still needs the parameter, to say which registry it is reading.
+    这使分析 notebook 无法进入冒烟流程。`smoke-chain.sh` 会跳过没有 ``WORKSPACE``
+    参数的 notebook，因为输出无法重定向时，就会写入规范产物存储；2026-09-07，它
+    就这样覆盖了 fx_pairs 的 `model_based.parquet`。报告型 notebook 没有内容需要
+    重定向，却仍需该参数，以说明自己读取的是哪个注册表。
 
-    The preview placement mirrors :meth:`Study.activate`, which appends ``.preview`` to the
-    output root before the case-study name. `test_read_only_study_agrees_with_activation`
-    holds the two together.
+    预览位置与 :meth:`Study.activate` 一致：在输出根目录之后、案例名称之前追加
+    ``.preview``。`test_read_only_study_agrees_with_activation` 负责保持二者一致。
     """
     tier = ExecutionTier(execution_tier)
     if workspace is None:
@@ -609,18 +567,14 @@ def read_only_study(
             root = root / ".preview"
         root = root / case_study
     study = Study.at(root, case_study=case_study, entry_point=entry_point)
-    # Activating a READ-ONLY study is not the thing `Study.at` exists to avoid. Its read-only
-    # branch writes no output root and moves nothing: it points `ML4T_OUTPUT_DIR` at the root
-    # this study already answers for, and clears the caches keyed on it.
+    # 激活只读 study 并非 `Study.at` 要避免的操作。只读分支不会写入输出根目录，也不会移动任何内容：
+    # 它会将 `ML4T_OUTPUT_DIR` 指向此 study 当前使用的根目录，并清除以该根目录为键的缓存。
     #
-    # Without it a notebook holds two answers at once. `study` reads the root resolved above,
-    # while every helper that takes a case-study *name* rather than a study - `load_all_metrics`,
-    # `load_predictions`, anything reaching `get_case_study_dir` - resolves through
-    # `ML4T_OUTPUT_DIR` and reads the canonical registry. Measured on 2026-09-09:
-    # nasdaq100_microstructure's `13_model_analysis` read a smoke workspace holding 126 scored
-    # prediction sets, asked `load_all_metrics` for them, and got the canonical registry's zero.
-    # It raised, which is the good case; the same split silently compares one registry's catalog
-    # against another's metrics wherever both are non-empty.
+    # 若不执行此操作，Notebook 会同时持有两种路径答案。`study` 读取上方解析的根目录；而所有接收案例研究*名称*而非 study 的辅助函数——
+    # 如 `load_all_metrics`、`load_predictions` 以及任何调用 `get_case_study_dir` 的函数——都会通过 `ML4T_OUTPUT_DIR` 解析路径，
+    # 并读取 canonical 注册表。2026-09-09 的测量结果：nasdaq100_microstructure 的 `13_model_analysis` 从包含 126 个已评分预测集的
+    # 冒烟工作区读取后，调用 `load_all_metrics` 查询这些成员，却得到 canonical 注册表中的零行。它因此报错，这是较好的情况；
+    # 若两边都非空，同样的分离会让一个注册表的目录与另一个注册表的指标悄悄进行比较。
     study.activate()
     return study
 
@@ -633,18 +587,16 @@ def open_study(
     release_root: str | Path | None = None,
     entry_point: str | None = None,
 ) -> Study:
-    """Open the study a notebook should execute against for its tier.
+    """打开 notebook 在自身执行层级应使用的 study。
 
-    Canonical execution with no workspace regenerates the case study's own artifacts in place, and
-    is the production path. Canonical execution *with* a workspace is the same computation at full
-    scale writing to an isolated registry - a rehearsal that can be compared against the published
-    result without being able to damage it. Preview reads the same inputs, writes only to
-    ``workspace``, and must declare the reductions that make it cheap.
+    未指定工作区的规范执行会原地重新生成案例自身产物，这是生产路径。
+    *指定了*工作区的规范执行则以完整规模执行同一计算，写入隔离注册表；这种演练可以
+    与已发布结果比较，却无法损坏它。预览读取相同输入，只写入 ``workspace``，
+    并且必须声明使其开销降低的缩减设置。
     """
     tier = ExecutionTier(execution_tier)
     release_root = _resolve_release_root(release_root)
-    # Resolved here as well as in the constructors below, because the isolated preview branch
-    # builds a `Study` directly rather than going through one of them.
+    # 在此处以及下方构造器中都解析该值，因为隔离 preview 分支会直接构造 `Study`，而不会调用这些构造器之一。
     entry_point = _resolve_entry_point(entry_point)
     if tier is ExecutionTier.CANONICAL:
         if workspace is None:
@@ -662,12 +614,9 @@ def open_study(
     case_dir = release_root / "case_studies" / case_study
     generated = tuple(case_dir / name for name in ("features", "labels", "run_log"))
     linked = all(path.is_symlink() for path in generated)
-    # Say which branch this took. The two read their inputs from different places, and which
-    # one runs is decided by the checkout rather than by anything the caller asked for: a
-    # maintainer worktree symlinks its generated directories to shared artifacts and reads
-    # them in place, a CI checkout has real directories and adopts the workspace. Neither is
-    # wrong. A run that does not say which it took is, because the same notebook then reports
-    # different inputs on the two and nothing in the log tells them apart.
+    # 记录实际采用的分支。两条分支从不同位置读取输入；采用哪一条由检出形式决定，而非调用方请求决定：维护者工作树会将生成目录
+    # 符号链接到共享制品并就地读取；CI 检出包含真实目录，并使用工作区。两者都没有错。但运行必须说明采用了哪条分支，
+    # 否则同一 Notebook 在两种环境下报告的输入不同，日志却没有任何信息可区分它们。
     print(
         f"open_study({case_study}): generated directories under {case_dir} are "
         + (
@@ -685,8 +634,7 @@ def open_study(
             execution_tier=tier,
         )
 
-    # A maintainer worktree links its generated directories to shared data, which
-    # `create_experiment` cannot copy. Read those inputs in place and redirect every write.
+    # 维护者工作树会将生成目录链接到共享数据，而 `create_experiment` 无法复制这些目录。应就地读取这些输入，并将所有写入重定向。
     workspace.mkdir(parents=True, exist_ok=True)
     shared_config = workspace / "config"
     if not shared_config.exists():

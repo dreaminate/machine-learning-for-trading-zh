@@ -14,35 +14,43 @@
 # ---
 
 # %% [markdown]
-# # Correcting a Sharpe ratio for the search that found it
+# <a id="correcting-a-sharpe-ratio-for-the-search-that-found-it"></a>
 #
-# **Docker image**: `ml4t`
+# # 校正经过搜索筛选出的 Sharpe 比率
 #
-# **Book Reference**: Chapter 16, §16.7 - strategy-level overfitting control.
+# **Docker 镜像**：`ml4t`
 #
-# This notebook demonstrates comprehensive **backtest validation using the Deflated Sharpe Ratio (DSR)** from `ml4t-diagnostic`.
+# **书中对应内容**：第16章，§16.7——策略层面的过拟合控制。
 #
-# ## What the corrections do
+# 本 notebook 展示如何使用 `ml4t-diagnostic` 中的折减 Sharpe 比率（Deflated Sharpe Ratio，DSR）对**回测进行全面验证**。
 #
-# 1. **Selection Bias Correction**: Adjust for multiple strategy testing
-# 2. **Non-Normality Adjustments**: Account for skewness and kurtosis
-# 3. **Probabilistic Interpretation**: One-sided evidence against a selection benchmark
-# 4. **Practical Thresholds**: When is a Sharpe ratio statistically significant?
+# <a id="what-the-corrections-do"></a>
 #
-# ## Why a selected Sharpe needs a different benchmark
+# ## 这些校正的作用
 #
-# When we test N strategies and keep the largest observed Sharpe:
-# - **Expected max Sharpe under null**: E[max(SR₁,...,SRₙ)] ≈ √(2 log N) × σ_SR
-# - **A selected Sharpe can be misleading**: Its null benchmark rises with the trial count
-# - **DSR corrects**: Tests the observed Sharpe against a trial-adjusted benchmark
+# 1. **选择偏差校正**：调整多策略检验的影响。
+# 2. **非正态性调整**：考虑偏度和峰度。
+# 3. **概率解释**：针对选择基准的单侧证据。
+# 4. **实用阈值**：Sharpe 比率何时具有统计显著性？
 #
-# ## References
+# <a id="why-a-selected-sharpe-needs-a-different-benchmark"></a>
+#
+# ## 为何入选的 Sharpe 需要不同的基准
+#
+# 当我们测试 N 个策略并保留观测 Sharpe 最大的那个时：
+# - **零假设下的最大 Sharpe 期望值**：E[max(SR₁,...,SRₙ)] ≈ √(2 log N) × σ_SR
+# - **入选 Sharpe 可能产生误导**：零假设基准会随试验次数增加而升高。
+# - **DSR 进行校正**：将观测 Sharpe 与按试验次数调整后的基准进行比较。
+#
+# <a id="references"></a>
+#
+# ## 参考文献
 #
 # - Bailey, D.H. & López de Prado, M. (2014). "The Deflated Sharpe Ratio"
 # - López de Prado, M. (2018). "Advances in Financial Machine Learning", Ch. 14
 
 # %%
-"""Validate Sharpe-ratio corrections for selection bias and non-normal returns."""
+"""验证针对选择偏差和非正态收益所作的 Sharpe 比率校正。"""
 
 from itertools import combinations
 
@@ -64,7 +72,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides after this cell
+# 生产环境默认值——Papermill 会在此单元格后注入覆盖值
 N_SIMULATIONS = 10000
 NULL_STRATEGIES = 100
 NULL_PERIODS = 252
@@ -76,19 +84,15 @@ NONNORMAL_TRIALS = 50
 SEED = 42
 
 # %% [markdown]
-# ### What each setting decides
+# <a id="what-each-setting-decides"></a>
 #
-# **Null universe.** How many strategies with no edge at all are simulated, and how long each
-# record is. The count decides how large the largest observed Sharpe becomes; the length decides
-# how noisy each individual estimate is. Both feed the correction the rest of the notebook applies.
+# ### 各项设置的作用
 #
-# **Selected Sharpe.** The Sharpe of the single strategy carried through sections 2 to 4. It is a
-# figure most people would call good, which is the point: the deflation is applied to something
-# that looks like a success.
+# **零假设策略集合。** 模拟多少个完全没有优势的策略，以及每条记录有多长。策略数决定观测到的最大 Sharpe 会有多高；记录长度决定每个单独估计值有多嘈杂。两者都会影响本 notebook 后续采用的校正。
 #
-# **Variant sweep.** A second experiment in which every candidate has the *same* real edge, so that
-# the largest observed Sharpe among them is that edge plus the luck of being the largest. The
-# number of variants and the record length decide how much of the second part there is.
+# **入选 Sharpe。** 在第2至4节贯穿使用的单个策略的 Sharpe。大多数人会认为这个数值不错，这正是重点：我们对一个看似成功的结果进行折减。
+#
+# **变体扫描。** 第二个实验中，所有候选策略都具有*相同*的真实优势，因此其中最大的观测 Sharpe 等于该优势加上“成为最大值”的运气。变体数量和记录长度决定后一部分有多大。
 
 # %%
 set_global_seeds(SEED)
@@ -97,15 +101,16 @@ EULER_MASCHERONI = 0.5772156649
 
 
 # %% [markdown]
-# ### The deflated Sharpe ratio, step by step
+# <a id="the-deflated-sharpe-ratio-step-by-step"></a>
 #
-# A self-contained DSR implementation for demonstrating the math
-# step by step. The production helper in `ml4t-diagnostic` is compared below.
+# ### 一步步计算折减 Sharpe 比率
+#
+# 这里给出一个自包含的 DSR 实现，逐步展示其数学计算。下面会与 `ml4t-diagnostic` 中用于生产环境的辅助函数进行比较。
 
 
 # %%
 def _expected_max_sharpe(variance_trials: float, n_trials: int) -> float:
-    """Expected maximum trial Sharpe in its native sampling frequency."""
+    """计算原生抽样频率下多次试验 Sharpe 最大值的期望。"""
     if n_trials <= 1 or variance_trials <= 0:
         return 0.0
     z1 = stats.norm.ppf(1.0 - (1.0 / n_trials))
@@ -115,7 +120,7 @@ def _expected_max_sharpe(variance_trials: float, n_trials: int) -> float:
 
 
 # %% [markdown]
-# Format the DSR components on the annualized reporting scale.
+# 将 DSR 各组成项转换为年化报告尺度。
 
 
 # %%
@@ -127,13 +132,12 @@ def _format_dsr_result(
     observed_sharpe: float,
     confidence_level: float,
 ) -> dict[str, float | bool]:
-    """Expose DSR components on the annualized scale used by the notebook."""
+    """以本 notebook 使用的年化尺度返回 DSR 各组成项。"""
     expected_max_annual = expected_max * annualizer
     return {
         "dsr": probability,
         "z_score": z_score,
-        # `sf` rather than `1 - cdf`: subtracting a probability near one from one keeps
-        # only the digits that survive the cancellation, and from z = 9 it returns exactly 0.
+        # 使用 `sf` 而非 `1 - cdf`：用1减去一个接近1的概率会因相消而只留下少数有效数字；当 z = 9 时，结果会恰好变成0。
         "p_value": float(stats.norm.sf(z_score)),
         "expected_max_sharpe": expected_max_annual,
         "adjusted_sharpe": observed_sharpe - expected_max_annual,
@@ -142,7 +146,7 @@ def _format_dsr_result(
 
 
 # %% [markdown]
-# Compute the deflated Sharpe ratio from annualized inputs and native observations.
+# 根据年化输入和原生频率观测值计算折减 Sharpe 比率。
 
 
 # %%
@@ -158,7 +162,7 @@ def deflated_sharpe_ratio(
     return_components: bool = False,
     periods_per_year: int = 252,
 ) -> float | dict[str, float | bool]:
-    """Compute DSR from annualized Sharpe statistics and native observations."""
+    """根据年化 Sharpe 统计量和原生频率观测值计算 DSR。"""
     annualizer = np.sqrt(periods_per_year)
     observed_native = observed_sharpe / annualizer
     variance_native = max(variance_trials, 0.0) / periods_per_year
@@ -184,16 +188,11 @@ def deflated_sharpe_ratio(
 
 
 # %% [markdown]
-# ### The same thing from the library
+# <a id="the-same-thing-from-the-library"></a>
 #
-# The implementation above shows the math explicitly. In practice (and in the
-# case study notebooks), we use `ml4t-diagnostic` directly. The library is not
-# a drop-in match for the bare formula above. It rescales the cross-trial Sharpe
-# variance with its finite-sample multiple-trial convention and evaluates the
-# non-normal variance at the adjusted benchmark. It also supports autocorrelation
-# and returns a minimum-track-record (MinTRL) diagnostic. The local helper uses
-# the observed Sharpe in the non-normal variance term to expose the paper's
-# equation directly.
+# ### 使用库执行相同计算
+#
+# 上面的实现明确展示了数学过程。在实际使用中（以及案例研究 notebook 中），我们会直接调用 `ml4t-diagnostic`。该库并不是对上述简化公式的直接替换：它根据自身的有限样本多重试验约定重新缩放跨试验 Sharpe 方差，并在调整后的基准处计算非正态方差。它还支持自相关，并返回最小业绩记录长度（MinTRL）诊断。本地辅助函数则在非正态方差项中使用观测 Sharpe，以便直接展示论文中的公式。
 
 # %%
 check_sharpe, check_skew, check_kurt, check_n = 1.5, -0.3, 4.0, 252
@@ -209,7 +208,7 @@ local_probability = deflated_sharpe_ratio(
     return_format="probability",
 )
 library_result = deflated_sharpe_ratio_from_statistics(
-    observed_sharpe=check_sharpe / np.sqrt(252),  # the library works at the native frequency
+    observed_sharpe=check_sharpe / np.sqrt(252),  # 该库使用原生频率
     n_samples=check_n,
     n_trials=check_trials,
     variance_trials=check_variance / 252,
@@ -223,13 +222,15 @@ print(f"Library minimum track record: {library_result.min_trl_years:.1f} years")
 print(f"Library says the sample is adequate: {library_result.has_adequate_sample}")
 
 # %% [markdown]
-# ### The uncorrected version, for comparison
+# <a id="the-uncorrected-version-for-comparison"></a>
 #
-# Local implementation used by validation examples in this notebook.
+# ### 未校正版本，用于比较
+#
+# 本 notebook 的验证示例使用本地实现。
 
 
 # %%
-# Implement probabilistic_sharpe_ratio locally (not in ml4t-diagnostic)
+# 在本地实现 probabilistic_sharpe_ratio（不属于 ml4t-diagnostic）
 def probabilistic_sharpe_ratio(
     observed_sr: float,
     benchmark_sr: float = 0.0,
@@ -238,7 +239,7 @@ def probabilistic_sharpe_ratio(
     kurtosis: float = 3.0,
     periods_per_year: int = 252,
 ) -> float:
-    """Compute PSR from annualized Sharpes and native-frequency observations."""
+    """根据年化 Sharpe 和原生频率观测值计算 PSR。"""
     annualizer = np.sqrt(periods_per_year)
     observed_native = observed_sr / annualizer
     benchmark_native = benchmark_sr / annualizer
@@ -249,23 +250,24 @@ def probabilistic_sharpe_ratio(
 
 
 # %% [markdown]
-# ## 1. What the deflated Sharpe ratio adjusts for
+# <a id="1-what-the-deflated-sharpe-ratio-adjusts-for"></a>
 #
-# The DSR adjusts an observed Sharpe ratio for:
-# 1. **Number of trials (K)**: More strategies tested = higher expected max
-# 2. **Non-normality**: Skewed/fat-tailed returns inflate Sharpe
-# 3. **Variance of trials**: High variance among tested strategies
+# ## 1. 折减 Sharpe 比率调整哪些因素
+#
+# DSR 会针对以下因素调整观测 Sharpe 比率：
+# 1. **试验次数（K）**：测试的策略越多，最大值的期望值越高。
+# 2. **非正态性**：偏斜或厚尾收益会放大 Sharpe。
+# 3. **试验间方差**：受测策略之间的方差较大。
 #
 # $$DSR = \Phi\!\left(\frac{(\widehat{SR}-SR_0^*)\sqrt{T-1}}
 # {\sqrt{1-\gamma_3\widehat{SR}+\frac{\gamma_4-1}{4}\widehat{SR}^{\,2}}}\right)$$
 #
-# The Sharpe quantities in this expression use the return series' native
-# frequency. The helper accepts annualized Sharpes and converts them internally.
+# 此表达式中的 Sharpe 使用收益序列的原生频率。辅助函数接收年化 Sharpe，并在内部进行换算。
 
 
 # %%
 def simulate_null_universe(n_strategies: int, n_periods: int, daily_vol: float = 0.01) -> dict:
-    """Sharpe ratios of strategies whose expected return is exactly zero."""
+    """计算预期收益恰好为零的策略的 Sharpe 比率。"""
     draws = rng.normal(0, daily_vol, size=(n_strategies, n_periods))
     sharpes = draws.mean(axis=1) / draws.std(axis=1, ddof=1) * np.sqrt(252)
     return {
@@ -279,7 +281,7 @@ def simulate_null_universe(n_strategies: int, n_periods: int, daily_vol: float =
 
 results = simulate_null_universe(NULL_STRATEGIES, NULL_PERIODS)
 
-# Two estimates of where the maximum of that many null Sharpes should land.
+# 估计这么多个零假设 Sharpe 的最大值会落在何处的两种方法。
 crude_expected_max = np.sqrt(252 / NULL_PERIODS) * np.sqrt(2 * np.log(NULL_STRATEGIES))
 gumbel_expected_max = _expected_max_sharpe(
     results["variance_sharpe"] / 252, NULL_STRATEGIES
@@ -295,26 +297,14 @@ print(f"Expected best, sqrt(2 log N) approximation: {crude_expected_max:.3f}")
 print(f"Expected best, extreme-value formula:       {gumbel_expected_max:.3f}")
 
 # %% [markdown]
-# Two predictions are printed because they are different objects and the difference matters. The
-# $\sqrt{2\log N}$ expression is the familiar back-of-envelope bound, and it is a bound: it sits
-# above the expectation rather than on it. The extreme-value expression is the expected maximum,
-# and it is the one the deflated Sharpe ratio uses internally.
+# 这里打印两种预测，因为它们代表不同的量，而且这种差异很重要。$\sqrt{2\log N}$ 是常见的粗略估算上界；它确实是一个上界，位于期望值之上，而非等于期望值。极值表达式给出最大值的期望，也是折减 Sharpe 比率内部使用的表达式。
 #
-# Neither is a prediction about the batch printed above, which is the third thing worth noticing.
-# The largest of a hundred draws is itself a random variable with a wide distribution, so a single
-# batch landing on either side of its own expectation is ordinary. The correction is built on the
-# expectation, not on what one batch happened to do, so the maximum printed here is not evidence
-# for or against either expression.
+# 两者都不是对上面所打印的这一批抽样结果的预测，这是第三个值得注意的问题。一百次抽样中的最大值本身也是一个分布很宽的随机变量，因此某一批结果落在其期望值任一侧都很正常。校正依据的是期望值，而不是某一批抽样的偶然结果；所以这里打印出的最大值不能作为支持或反驳任一表达式的证据。
 #
-# The variance of Sharpe ratios across trials is printed for the same reason: it is an input to
-# the correction, not a description of the output. Its true value here is fixed by the record
-# length rather than by anything about the strategies - at a year of daily data it is close to one
-# - and the *measured* value across a hundred trials swings by a third of itself from one draw to
-# the next. Every section below feeds it the measured value rather than a nominal one, so the
-# correction that follows carries that noise too.
+# 出于同样的原因，这里也打印了试验间 Sharpe 方差：它是校正的输入，而非输出结果的描述。这里的真实方差由记录长度决定，而非策略本身的任何特征——一年的日频数据下它接近1——但一百次试验得到的*测量值*会因抽样不同而波动约三分之一。下面每节都使用测量值而非名义值，因此后续校正也会受到这种噪声影响。
 
 # %%
-# Visualize the distribution
+# 可视化分布
 fig = go.Figure()
 
 fig.add_trace(
@@ -327,7 +317,7 @@ fig.add_trace(
     )
 )
 
-# Add markers
+# 添加标记
 fig.add_vline(
     x=0,
     line_dash="dash",
@@ -359,24 +349,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 2. What the correction costs a good-looking strategy
+# <a id="2-what-the-correction-costs-a-good-looking-strategy"></a>
 #
-# Use `ml4t-diagnostic` to compute DSR with proper corrections.
+# ## 2. 校正会给看似不错的策略带来怎样的折减
+#
+# 使用 `ml4t-diagnostic` 计算经过适当校正的 DSR。
 
 # %%
-# Generate a "selected" strategy with observed Sharpe = 1.5
+# 生成一个观测 Sharpe = 1.5 的“入选”策略
 n_periods = NULL_PERIODS
 target_sharpe = SELECTED_SHARPE
 
-# Create returns with target Sharpe
+# 生成达到目标 Sharpe 的收益
 daily_vol = 0.01
 daily_mean = (target_sharpe * daily_vol) / np.sqrt(252)
 returns = rng.normal(daily_mean, daily_vol, n_periods)
 
-# Calculate statistics
+# 计算统计量
 observed_sharpe = np.mean(returns) / np.std(returns, ddof=1) * np.sqrt(252)
 skewness = stats.skew(returns)
-kurtosis = stats.kurtosis(returns) + 3  # Excess to raw kurtosis
+kurtosis = stats.kurtosis(returns) + 3  # 从超额峰度换算为原始峰度
 
 print(f"Observed Sharpe: {observed_sharpe:.3f}")
 print(f"Skewness: {skewness:.3f}")
@@ -388,7 +380,7 @@ dsr_results = []
 variance_trials = results["variance_sharpe"]
 
 for k in trials_list:
-    # Compute DSR
+    # 计算 DSR
     dsr_result = deflated_sharpe_ratio(
         observed_sharpe=observed_sharpe,
         skewness=skewness,
@@ -404,14 +396,13 @@ for k in trials_list:
 dsr_df = pl.DataFrame(dsr_results)
 
 # %% [markdown]
-# **DSR vs number of trials** (multiple-testing haircut: same observed Sharpe,
-# more trials means a higher null bound and a lower DSR):
+# **DSR 与试验次数的关系**（多重检验折减：观测 Sharpe 不变时，试验次数越多，零假设上界越高，DSR 越低）：
 
 # %%
 dsr_df
 
 # %%
-# Visualize DSR decay with number of trials
+# 可视化 DSR 随试验次数增加而下降
 fig = go.Figure()
 fig.add_trace(
     go.Scatter(
@@ -459,9 +450,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. The same result in three units
+# <a id="3-the-same-result-in-three-units"></a>
 #
-# The DSR function supports multiple output formats for different use cases.
+# ## 3. 用三种单位表示同一结果
+#
+# DSR 函数支持多种输出格式，以适用于不同用途。
 
 # %%
 k = 50
@@ -485,14 +478,16 @@ print(f"Z-score: {dsr_zscore:.3f}")
 print(f"Adjusted Sharpe: {dsr_adjusted:.3f}")
 
 # %% [markdown]
-# ## 4. How much skewness and kurtosis matter
+# <a id="4-how-much-skewness-and-kurtosis-matter"></a>
 #
-# Skewness and kurtosis significantly affect Sharpe ratio reliability.
+# ## 4. 偏度和峰度有多大影响
+#
+# 偏度和峰度会显著影响 Sharpe 比率的可靠性。
 
 # %%
-# Analyze impact of non-normality
+# 分析非正态性的影响
 skewness_values = [-1.5, -0.5, 0, 0.5, 1.5]
-kurtosis_values = [3, 5, 7, 10]  # Raw kurtosis (normal = 3)
+kurtosis_values = [3, 5, 7, 10]  # 原始峰度（正态分布为3）
 
 results_matrix = []
 
@@ -529,9 +524,7 @@ fig = go.Figure(
         z=z_values,
         x=[f"k={k}" for k in kurt_cols],
         y=[f"s={s:.1f}" for s in skew_col],
-        # Sequential, not diverging: the deflated probability has no meaningful midpoint
-        # for a diverging scale to sit on, and a red-to-green ramp would read the higher
-        # cells as the better ones, which is a verdict this grid does not carry.
+        # 使用顺序色阶而非发散色阶：折减概率没有适合作为发散色阶中心点的有意义中点；红到绿的渐变会让读者把较高单元格解读为更好，而本表并不作出这种判断。
         colorscale=[[0, COLORS["silver"]], [1, COLORS["blue"]]],
         colorbar={"title": "DSR %"},
         text=np.round(z_values, 1),
@@ -558,18 +551,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Selecting the largest Sharpe from variants that all work equally well
+# <a id="5-selecting-the-largest-sharpe-from-variants-that-all-work-equally-well"></a>
 #
-# Section 1 showed selection acting on a universe where nothing works. This one is the harder and
-# more realistic case: every candidate has the *same* real edge, so there is nothing to discover by
-# ranking them. Whatever separates the largest observed Sharpe from the others is entirely luck,
-# and the correction has to remove exactly that much.
+# ## 5. 从表现同样有效的变体中挑选最大 Sharpe
 #
-# The returns are parametric draws, not a strategy run on prices: no ETF data is loaded and no
-# signal is computed here. The real-data version of this sweep lives in the case studies.
+# 第1节展示了在所有策略都无效的集合中进行选择会发生什么。本节讨论更难、也更现实的情况：每个候选策略都具有*相同*的真实优势，因此通过排序并没有什么可发现的。最大观测 Sharpe 与其他策略之间的差异完全来自运气，校正必须恰好消除这部分差异。
+#
+# 这些收益是根据参数分布抽取的样本，并非在价格上运行策略所得：这里既不加载 ETF 数据，也不计算任何信号。基于真实数据的扫描见案例研究。
 
 # %%
-# Generate 30 synthetic variants that share the same true Sharpe.
+# 生成30个真实 Sharpe 相同的合成变体。
 n_variants = VARIANT_COUNT
 true_sharpe = VARIANT_TRUE_SHARPE
 n_periods = VARIANT_PERIODS
@@ -604,10 +595,10 @@ print(f"  Skewness: {best['skewness']:.3f}")
 print(f"  Kurtosis: {best['kurtosis']:.3f}")
 
 # %%
-# Compute variance of Sharpe across variants
+# 计算各变体之间的 Sharpe 方差
 variance_across_variants = variants_df.get_column("observed_sharpe").var()
 
-# Compute DSR for best variant
+# 计算最佳变体的 DSR
 dsr_best = deflated_sharpe_ratio(
     observed_sharpe=best["observed_sharpe"],
     skewness=best["skewness"],
@@ -618,7 +609,7 @@ dsr_best = deflated_sharpe_ratio(
     return_format="probability",
 )
 
-# Also compute raw PSR (without multiple testing correction)
+# 同时计算未经多重检验校正的原始 PSR
 psr_best = probabilistic_sharpe_ratio(
     observed_sr=best["observed_sharpe"],
     benchmark_sr=0.0,
@@ -640,30 +631,32 @@ print(f"  Probability above selection benchmark: {dsr_best:.1%}")
 print(f"\n{'SIGNIFICANT' if dsr_best > 0.95 else 'NOT SIGNIFICANT'} at 95% confidence")
 
 # %% [markdown]
-# ## 6. A second correction, with a different idea of the penalty
+# <a id="6-a-second-correction-with-a-different-idea-of-the-penalty"></a>
 #
-# Both DSR and RAS address backtest overfitting, but from different perspectives:
-# - **DSR**: Multiple testing correction (how many strategies tested?)
-# - **RAS**: Complexity penalty (how readily the candidate return class fits random signs)
+# ## 6. 第二种校正，其惩罚思路有所不同
+#
+# DSR 和 RAS 都用于处理回测过拟合，但视角不同：
+# - **DSR**：多重检验校正（测试了多少个策略？）
+# - **RAS**：复杂度惩罚（候选收益类别拟合随机符号的容易程度）。
 
 # %%
-# Compute complexity from the same candidate return class selected above.
+# 根据上面选出的同一候选收益类别计算复杂度。
 R_hat = rademacher_complexity(
     variant_returns,
     n_simulations=1000,
     random_state=SEED,
 )
 
-# Apply RAS adjustment (expects array input)
+# 应用 RAS 调整（输入应为数组）
 ras_adjusted = ras_sharpe_adjustment(
     observed_sharpe=np.array([best["observed_sharpe"]]),
     complexity=R_hat,
     n_samples=n_periods,
     n_strategies=n_variants,
     delta=0.05,
-)[0]  # Get scalar result
+)[0]  # 获取标量结果
 
-# DSR adjusted Sharpe
+# DSR 调整后的 Sharpe
 dsr_adjusted_sharpe = deflated_sharpe_ratio(
     observed_sharpe=best["observed_sharpe"],
     skewness=best["skewness"],
@@ -686,7 +679,7 @@ print(f"  DSR penalizes for {n_variants} trials tested")
 print(f"  RAS penalizes the candidate return class (R={R_hat:.4f})")
 
 # %%
-# Visualize adjustments across range of observed Sharpes
+# 可视化一系列观测 Sharpe 对应的调整结果
 observed_range = np.linspace(0.5, 2.5, 20)
 
 dsr_adjusted_list = []
@@ -715,7 +708,7 @@ for sr in observed_range:
     ras_adjusted_list.append(ras_adj)
 
 # %%
-# Plot DSR vs RAS adjustments
+# 绘制 DSR 与 RAS 的调整结果
 fig = go.Figure()
 fig.add_trace(
     go.Scatter(
@@ -764,31 +757,35 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Choosing between them, and what a threshold implies
+# <a id="7-choosing-between-them-and-what-a-threshold-implies"></a>
 #
-# ### When each one applies
+# ## 7. 如何选择，以及阈值意味着什么
 #
-# | Situation | Recommended Method |
+# <a id="when-each-one-applies"></a>
+#
+# ### 各自适用的情况
+#
+# | 情况 | 推荐方法 |
 # |-----------|--------------------|
-# | Many strategy variants tested | DSR |
-# | Complex ML model | RAS |
-# | Parameter optimization | DSR |
-# | Feature selection | RAS |
-# | Both apply | Use both, report more conservative |
+# | 测试了许多策略变体 | DSR |
+# | 复杂机器学习模型 | RAS |
+# | 参数优化 | DSR |
+# | 特征选择 | RAS |
+# | 两者都适用 | 同时使用，并报告更保守的结果 |
 #
-# ### What a strategy has to clear
+# <a id="what-a-strategy-has-to-clear"></a>
 #
-# The required observed Sharpe is not a universal lookup value. It depends on
-# sample length, trial dispersion, skewness, and kurtosis. The calculation below
-# holds those assumptions fixed and solves the threshold for each trial count.
+# ### 策略必须达到什么标准
+#
+# 所需的观测 Sharpe 并非一个通用查表值，而是取决于样本长度、试验间离散程度、偏度和峰度。下面的计算固定这些假设，并针对不同试验次数求解相应阈值。
 
 # %%
-# Compute minimum Sharpe for significance at different trial counts
+# 计算不同试验次数下达到显著性所需的最小 Sharpe
 trial_counts = [5, 10, 25, 50, 100, 200, 500]
 min_sharpes = []
 
 for k in trial_counts:
-    # Binary search for minimum Sharpe that gives DSR > 0.95
+    # 二分查找使 DSR > 0.95 的最小 Sharpe
     low, high = 0.5, 4.0
 
     while high - low > 0.01:
@@ -813,30 +810,24 @@ for k in trial_counts:
 min_sharpe_df = pl.DataFrame(min_sharpes)
 
 # %% [markdown]
-# The observed Sharpe a strategy would need to clear the deflated threshold, at each trial count.
-# Read it before starting a search rather than after: it says what the search has to find.
+# 该表给出在不同试验次数下，策略的观测 Sharpe 必须达到多少才能越过折减阈值。应在开始搜索之前阅读，而不是搜索结束之后；它说明了搜索需要找到怎样的结果。
 
 # %%
 min_sharpe_df
 
 # %% [markdown]
-# ## 8. Asking whether the selection itself was stable
+# <a id="8-asking-whether-the-selection-itself-was-stable"></a>
 #
-# PBO complements DSR with a *selection-process* question. After partitioning
-# observations into an even number of blocks, combinatorial symmetric
-# cross-validation (CSCV) assigns half the blocks to IS and the complement to
-# OOS. How often does the strategy selected in sample rank in the bottom half out of sample?
+# ## 8. 检查选择过程本身是否稳定
 #
-# Each row of the input matrices must represent one complementary CSCV split,
-# and each cell must be computed from the corresponding strategy return series.
-# Independent random IS/OOS score matrices do not implement this mechanism.
+# PBO 从*选择过程*角度补充 DSR。将观测值划分为偶数个数据块后，组合对称交叉验证（CSCV）会将一半数据块分配给 IS，另一半互补数据块分配给 OOS。样本内选出的策略在样本外有多少次排在后半部分？
 #
-# We construct two diagnostic scenarios using real simulated return series:
+# 输入矩阵的每一行都必须表示一个互补的 CSCV 划分，每个单元格都必须根据对应策略的收益序列计算。独立随机生成的 IS/OOS 评分矩阵并未实现这一机制。
 #
-# 1. **All-noise universe.** Every candidate has true SR = 0. Selection on the
-#    in-sample maximum is selection on noise.
-# 2. **Mixed universe.** A handful of candidates have a real edge; the rest are
-#    noise. Stable candidates can retain an advantage in both IS and OOS.
+# 我们使用实际模拟的收益序列构造两个诊断场景：
+#
+# 1. **全噪声集合。** 每个候选策略的真实 SR = 0。按样本内最大值进行选择，就是在噪声中进行选择。
+# 2. **混合集合。** 少数候选策略具有真实优势，其余都是噪声。稳定有效的候选策略可以在 IS 和 OOS 中都保持优势。
 
 # %%
 PBO_OBSERVATIONS = 4800
@@ -848,7 +839,7 @@ PBO_REJECT_THRESHOLD = 0.25
 
 
 # %% [markdown]
-# Simulate candidate return histories for the DSR and PBO comparison.
+# 模拟候选策略的收益历史，用于比较 DSR 和 PBO。
 
 
 # %%
@@ -858,7 +849,7 @@ def simulate_strategy_returns(
     daily_vol: float = 0.01,
     seed: int = 0,
 ) -> np.ndarray:
-    """Simulate one return history for every candidate strategy."""
+    """为每个候选策略模拟一段收益历史。"""
     rng = np.random.default_rng(seed)
     daily_means = true_sr_by_strategy * daily_vol / np.sqrt(252)
     return rng.normal(
@@ -870,14 +861,14 @@ def simulate_strategy_returns(
 
 # %%
 def _sharpe_from_moments(count: int, sums: np.ndarray, sums_sq: np.ndarray) -> np.ndarray:
-    """Compute annualized sample Sharpes from sufficient statistics."""
+    """根据充分统计量计算样本年化 Sharpe。"""
     means = sums / count
     variances = np.maximum((sums_sq - sums**2 / count) / (count - 1), 1e-12)
     return means / np.sqrt(variances) * np.sqrt(252)
 
 
 # %% [markdown]
-# Construct complementary in-sample and out-of-sample CSCV Sharpe matrices.
+# 构造互补的样本内和样本外 CSCV Sharpe 矩阵。
 
 
 # %%
@@ -885,7 +876,7 @@ def cscv_sharpe_matrices(
     strategy_returns: np.ndarray,
     n_blocks: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build complementary IS/OOS Sharpe rows for every CSCV combination."""
+    """为每种 CSCV 组合构建互补的 IS/OOS Sharpe 行。"""
     if n_blocks < 2 or n_blocks % 2:
         raise ValueError("n_blocks must be an even integer of at least 2")
     blocks = np.array_split(strategy_returns, n_blocks, axis=0)
@@ -910,10 +901,11 @@ def cscv_sharpe_matrices(
 
 
 # %% [markdown]
-# ### When nothing works
+# <a id="when-nothing-works"></a>
 #
-# Selection on the in-sample maximum is selection on noise. The output reports
-# the resulting rank-instability frequency for this simulated panel.
+# ### 所有策略都无效时
+#
+# 按样本内最大值进行选择，就是在噪声中进行选择。输出结果报告了这一模拟面板中由此产生的排名不稳定频率。
 
 # %%
 true_sr_noise = np.zeros(N_STRATEGIES)
@@ -932,10 +924,11 @@ print(
 )
 
 # %% [markdown]
-# ### When something does
+# <a id="when-something-does"></a>
 #
-# Hidden ground truth: strategies 0, 7, 14 have a stable positive expected
-# return; the rest are noise. The output measures the resulting PBO.
+# ### 有策略有效时
+#
+# 隐藏的真实情况是：策略0、7、14具有稳定的正预期收益，其余都是噪声。输出结果衡量由此得到的 PBO。
 
 # %%
 true_sr_mixed = np.zeros(N_STRATEGIES)
@@ -955,13 +948,14 @@ print(
 )
 
 # %% [markdown]
-# ### The two side by side
+# <a id="the-two-side-by-side"></a>
 #
-# The table below contrasts the two scenarios and shows whether adding stable
-# positive-mean candidates changes PBO for this draw.
+# ### 并列比较两种情况
+#
+# 下表对比两个场景，并展示在这次抽样中加入具有稳定正均值的候选策略是否会改变 PBO。
 
 # %%
-# Headline scenario for the rest of the section / figure.
+# 本节其余部分和图表使用的主要场景。
 is_performance = is_mixed
 oos_performance = oos_mixed
 pbo_result = pbo_mixed
@@ -987,11 +981,11 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ### How the block count changes the answer
+# <a id="how-the-block-count-changes-the-answer"></a>
 #
-# The number of blocks changes the number of complementary CSCV splits. We
-# repartition the same mixed-edge return panel so the data and IS/OOS sample
-# sizes remain fixed.
+# ### 数据块数量如何改变结果
+#
+# 数据块数量会改变互补 CSCV 划分的数量。这里对同一个混合优势收益面板重新分组，以保持数据和 IS/OOS 样本大小不变。
 
 # %%
 block_counts = [4, 6, 8, 10, 12, 16]
@@ -1012,13 +1006,13 @@ for n_blocks in block_counts:
 pbo_blocks_df = pl.DataFrame(pbo_by_blocks)
 
 # %% [markdown]
-# **PBO vs number of CSCV blocks** for the same simulated return panel:
+# 同一模拟收益面板下的 **PBO 与 CSCV 数据块数量的关系**：
 
 # %%
 pbo_blocks_df
 
 # %%
-# Visualize PBO sensitivity to the CSCV partition count.
+# 可视化 PBO 对 CSCV 划分数量的敏感性。
 fig = make_subplots(specs=[[{"secondary_y": True}]])
 fig.add_trace(
     go.Scatter(
@@ -1054,8 +1048,7 @@ fig.update_yaxes(
     type="log",
     tickmode="array",
     tickvals=pbo_blocks_df["n_combinations"].to_list(),
-    # Formatted from the values rather than typed beside them: a different block grid would
-    # leave a hand-written list labelling the wrong ticks.
+    # 根据数值生成标签，而非手动输入：若数据块划分网格改变，手写标签就可能对应到错误的刻度。
     ticktext=[f"{n:,}" for n in pbo_blocks_df["n_combinations"].to_list()],
     secondary_y=True,
 )
@@ -1071,14 +1064,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### DSR and PBO answer different questions
+# <a id="dsr-and-pbo-answer-different-questions"></a>
 #
-# DSR evaluates the selected Sharpe against a multiple-testing benchmark. PBO
-# evaluates whether IS selection is stable across complementary samples. The
-# return panel below gives each candidate a different block-specific edge with
-# zero average across blocks, creating temporal instability without inventing
-# independent IS/OOS score matrices. The computed diagnostics decide the outcome; the example
-# does not force either method to pass or fail.
+# ### DSR 和 PBO 回答不同问题
+#
+# DSR 将入选 Sharpe 与多重检验基准进行比较；PBO 则评估 IS 中的选择在互补样本间是否稳定。下面的收益面板为每个候选策略设置各不相同的数据块特定优势，但对每个候选策略而言，这些优势跨数据块的平均值为零；这样无需凭空构造相互独立的 IS/OOS 评分矩阵，也能产生时间不稳定性。最终结果由计算得到的诊断指标决定；示例不会强迫任一种方法通过或失败。
 
 
 # %%
@@ -1090,7 +1080,7 @@ def simulate_regime_sensitive_returns(
     block_sharpe_scale: float = 3.0,
     daily_vol: float = 0.01,
 ) -> np.ndarray:
-    """Simulate candidates whose expected returns vary across time blocks."""
+    """模拟预期收益随时间数据块而变化的候选策略。"""
     rng = np.random.default_rng(seed)
     block_sharpes = rng.normal(0, block_sharpe_scale, (n_blocks, n_strategies))
     block_sharpes -= block_sharpes.mean(axis=0, keepdims=True)
@@ -1123,7 +1113,7 @@ is_kurtosis = float(stats.kurtosis(first_is_returns) + 3)
 is_sharpe_variance = float(np.var(is_perf_overfit[0], ddof=1))
 
 # %%
-# Compute DSR with under-reported and true trial counts, compare to PBO
+# 分别使用少报的试验数和真实试验数计算 DSR，并与 PBO 比较。
 dsr_underreported = deflated_sharpe_ratio(
     observed_sharpe=best_is_sharpe,
     skewness=is_skewness,
@@ -1174,70 +1164,73 @@ print("\nDSR tests the selected split against its trial benchmark.")
 print("PBO tests whether selection persists across complementary time blocks.")
 
 # %% [markdown]
-# ### Which of the three to reach for
+# <a id="which-of-the-three-to-reach-for"></a>
 #
-# | Method | Best For | Measures |
+# ### 三种方法如何选择
+#
+# | 方法 | 适用情况 | 衡量内容 |
 # |--------|----------|----------|
-# | **DSR** | Known trial count and dispersion | Evidence above a selection benchmark |
-# | **PBO** | CSCV strategy selection | How often the in-sample choice ranks below median out of sample |
-# | **RAS** | Candidate performance matrix | Complexity-based lower performance bound |
+# | **DSR** | 已知试验次数和离散程度 | 超过选择基准的证据 |
+# | **PBO** | 基于 CSCV 选择策略 | 样本内选出的策略在样本外排名低于中位数的频率 |
+# | **RAS** | 候选策略表现矩阵 | 基于复杂度的表现下界 |
 #
-# **Decision Framework**:
+# **决策框架**：
 #
-# 1. Use DSR when the trial count and cross-trial dispersion are known.
-# 2. Use PBO when complementary CSCV performance is available.
-# 3. Use RAS when the candidate return or prediction class is available.
-# 4. Set decision thresholds before looking at the diagnostic results.
-# 5. Treat these diagnostics as complementary evidence, not deployment rules.
+# 1. 已知试验次数和试验间离散程度时，使用 DSR。
+# 2. 能够获得互补 CSCV 表现时，使用 PBO。
+# 3. 能够获得候选收益或预测类别时，使用 RAS。
+# 4. 在查看诊断结果之前设定决策阈值。
+# 5. 将这些诊断视为互补证据，而非部署规则。
 #
-# **Recommendation**: Use multiple methods. If any raises red flags, investigate further.
+# **建议**：使用多种方法。如果任何一种发出警示，都应进一步调查。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# ### What to take away
+# ## 要点总结
 #
-# 1. **Selection bias is measurable**: the largest null Sharpe rises with the number of trials
-# 2. **Non-normality is conditional**: Skew and kurtosis change the DSR denominator.
-#    When the observed Sharpe is below its benchmark, a larger denominator moves the
-#    negative z-score toward zero and can raise the probability slightly; above the
-#    benchmark, the direction reverses.
-# 3. **DSR provides a calibrated statistic**: Its benchmark includes the selection process
-# 4. **PBO uses CSCV**: Every IS block assignment is paired with its OOS complement
-# 5. **Combine methods**: DSR, PBO, and RAS for comprehensive overfitting detection
+# <a id="what-to-take-away"></a>
 #
-# ### What to do
+# ### 需要理解的要点
 #
-# 1. **Always track trials**: Record every strategy variant tested
-# 2. **Report DSR alongside raw Sharpe**: Disclose the full trial count
-# 3. **Use realistic parameters**: Include non-normality in calculations
-# 4. **Pre-register thresholds**: Choose decision criteria before inspecting results
+# 1. **选择偏差可以测量**：零假设下的最大 Sharpe 会随试验次数增加而上升。
+# 2. **非正态性的影响取决于条件**：偏度和峰度会改变 DSR 的分母。当观测 Sharpe 低于基准时，分母增大会使负 z 分数向零靠近，并可能小幅提高概率；若观测 Sharpe 高于基准，则方向相反。
+# 3. **DSR 提供经过校准的统计量**：其基准纳入了选择过程。
+# 4. **PBO 使用 CSCV**：每种 IS 数据块分配都配有互补的 OOS 划分。
+# 5. **组合使用多种方法**：通过 DSR、PBO 和 RAS 全面检测过拟合。
 #
-# ### The checklist
+# <a id="what-to-do"></a>
 #
-# - [ ] Count every strategy variant tested, including the ones abandoned early
-# - [ ] Measure the Sharpe variance across those variants rather than assuming one
-# - [ ] Measure the selected strategy's return skewness and kurtosis
-# - [ ] Compute the deflated Sharpe ratio with all of the above
-# - [ ] Compute PBO from complementary CSCV splits of the same return panel
-# - [ ] Compare the three corrections and investigate where they disagree
-# - [ ] Apply thresholds written down before any of this was computed
+# ### 应采取的做法
 #
-# ### Known limitations
+# 1. **始终跟踪试验次数**：记录每个测试过的策略变体。
+# 2. **同时报告 DSR 和原始 Sharpe**：披露完整试验次数。
+# 3. **采用现实的参数**：在计算中考虑非正态性。
+# 4. **预先登记阈值**：在检查结果之前选定决策标准。
 #
-# - Every strategy in this notebook is a parametric draw. Real candidate strategies share data,
-#   features and signals, so their Sharpe ratios are correlated, and the effective number of
-#   independent trials is smaller than the count. Feeding the raw count to the correction
-#   over-deflates; feeding the effective number requires estimating it.
-# - The trial count is assumed known. In practice nobody records the variants abandoned after a
-#   glance, and section 8 shows what under-reporting does to the answer.
-# - The corrections take return moments as given. On a short record those moments are themselves
-#   estimated with wide error, which propagates into the deflated probability and is not shown.
-# - PBO assumes the blocks are exchangeable. A strategy whose edge genuinely decayed over the
-#   sample will be flagged as unstable, correctly by the statistic and misleadingly as overfitting.
+# <a id="the-checklist"></a>
+#
+# ### 检查清单
+#
+# - [ ] 统计所有测试过的策略变体，包括很早就放弃的变体。
+# - [ ] 测量这些变体之间的 Sharpe 方差，而不是假定一个方差值。
+# - [ ] 测量入选策略收益的偏度和峰度。
+# - [ ] 使用上述全部数据计算折减 Sharpe 比率。
+# - [ ] 根据同一收益面板的互补 CSCV 划分计算 PBO。
+# - [ ] 比较三种校正，并调查结果不一致之处。
+# - [ ] 使用在上述计算开始之前就记录下来的阈值。
+#
+# <a id="known-limitations"></a>
+#
+# ### 已知局限
+#
+# - 本 notebook 中的每个策略都是参数化抽样生成的。真实候选策略共用数据、特征和信号，因此它们的 Sharpe 比率彼此相关，有效独立试验次数小于候选数。把原始候选数输入校正会导致过度折减；若输入有效次数，则需要先对其进行估计。
+# - 假设试验次数已知。实际上，人们通常不会记录那些看了一眼就放弃的变体；第8节展示了少报试验次数会如何影响结果。
+# - 校正方法将收益矩视为已知。对于较短的业绩记录，这些矩本身的估计误差范围很宽，并会传递到折减后的概率中，但这里没有展示这种影响。
+# - PBO 假设各数据块可交换。某策略的优势若确实在样本期内衰减，统计量会将其标记为不稳定；这个判断在统计意义上正确，但若将其解读为过拟合则会产生误导。
 
 # %%
-# Summary
+# 汇总
 print("=" * 80)
 print("OVERFITTING DETECTION SUMMARY")
 print("=" * 80)

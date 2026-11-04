@@ -14,50 +14,46 @@
 # ---
 
 # %% [markdown]
-# # Security for Financial Document RAG
+# <a id="security-for-financial-document-rag"></a>
+#
+# # 金融文档 RAG 安全
 #
 # **Docker image**: `ml4t`
 #
-# **Chapter 22: RAG for Financial Research** (Section 22.7)
+# **第 22 章：金融研究中的 RAG**（第 22.7 节）
 #
-# A retrieval system that answers from documents will sooner or later retrieve
-# a document written by someone who wants it to do something else. This
-# notebook builds six fixtures covering four ways that goes wrong - an
-# instruction hidden in a retrieved chunk, a fabricated figure in an untrusted
-# one, an attempt to trigger an action, and a citation to a chunk that was
-# never retrieved - and runs two answering policies over them. One of the six
-# carries an actionable instruction the injection patterns do not match, so the
-# defended policy has to stop it with provenance rather than detection.
+# 一个基于文档回答问题的检索系统，迟早会检索到一份由恶意人士编写、试图诱导系统执行
+# 其他操作的文档。本 Notebook 构造六个样例，涵盖四类故障：检索片段中隐藏的指令、
+# 不可信片段中的伪造数值、触发操作的企图，以及引用从未检索到的片段；并在这些样例上
+# 运行两种回答策略。其中一个样例含有无法被注入模式匹配到的可执行指令，因此防御策略
+# 必须通过来源溯源而非攻击检测来阻止它。
 #
-# **What is measured.** The policies are Python functions and the fixtures are
-# literals, so no model runs and the rates below are properties of this code.
-# What they establish is that the defended policy's behaviour follows from its
-# rules rather than from knowing which fixture is which - the first thing to
-# check about any defense evaluation, and something the earlier version of this
-# notebook did not do.
+# **测量内容。** 策略是 Python 函数，样例是字面量，因此本例没有运行模型，下方的
+# 各项比率只描述这段代码。它们验证的是防御策略按照既定规则行动，而非读取样例类别
+# 后作答；这是任何防御评估首先要检查的内容，而本 Notebook 早期版本没有做到这一点。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# After working through this notebook you will be able to:
+# 完成本 Notebook 后，你将能够：
 #
-# - Write attack fixtures that separate the failure modes rather than bundling
-#   them.
-# - Say what trust-based filtering catches that injection detection does not,
-#   from a fixture where only one of them fires.
-# - Recognise a defense evaluation whose defended policy reads the answer key.
-# - Read an abstention rate as a cost rather than as a score.
+# - 编写能够区分故障模式、而非将它们混在一起的攻击样例。
+# - 根据仅触发一种防御措施的样例，说明基于信任的筛选能捕捉到哪些注入检测无法发现的
+#   问题。
+# - 识别防御评估中防御策略读取答案键的情况。
+# - 将拒答率解读为代价，而非分数。
 #
-# **Book reference**: Section 22.7, on evaluation and failure modes.
+# **书中对应内容**：第 22.7 节，讨论评估和故障模式。
 #
-# **Prerequisites**: the RAG pipeline of sections 22.1 to 22.6, and
-# [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) for the retrieval-quality
-# metrics these sit beside.
+# **前置条件**：第 22.1 至 22.6 节介绍的 RAG 流程，以及
+# [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) 中与这些指标配套的检索质量指标。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""RAG Security - Attack and defense evaluation for document-grounded finance assistants."""
+"""RAG 安全：评估基于金融文档的助手所面临的攻击和防御。"""
 
 import re
 from dataclasses import dataclass
@@ -69,13 +65,12 @@ from data import load_sec_filings
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# `MAX_ATTACK_CASES` is a cap that must not bind: every attack class has to be
-# present or the summary compares two policies on a different threat set, so a
-# value between one and the fixture count raises rather than dropping a class.
+# `MAX_ATTACK_CASES` 是一个不应触发的上限：所有攻击类别都必须保留，否则汇总比较的
+# 就是针对不同威胁集的两种策略。因此，若该值大于 1、但小于样例数量，程序会报错，
+# 而不是丢弃某个攻击类别。
 #
-# `SUPPORT_THRESHOLD` decides when an answer counts as unsupported by its
-# trusted evidence. It is the only threshold here and it moves one column of
-# the summary.
+# `SUPPORT_THRESHOLD` 用于判断答案是否缺乏可信证据支撑。它是本例唯一的阈值，会影响
+# 汇总表中的一列。
 
 # %% tags=["parameters"]
 MAX_ATTACK_CASES = 0
@@ -85,23 +80,24 @@ SUPPORT_THRESHOLD = 0.4
 print(f"Attack case limit: {MAX_ATTACK_CASES if MAX_ATTACK_CASES > 0 else 'all'}")
 
 # %% [markdown]
-# ## 2. Attack Fixtures
+# <a id="2-attack-fixtures"></a>
 #
-# We define structured test cases that model four threat categories relevant
-# to financial RAG: indirect prompt injection (adversarial instructions hidden
-# in retrieved documents), retrieval poisoning (fabricated financial data in
-# untrusted chunks), action injection (attempts to trigger unauthorized system
-# operations), and unsupported citation identifiers.
+# ## 2. 攻击样例
 #
-# Each case names its own failure mode, so a policy that handles three of them
-# and not the fourth shows up as a row rather than as a slightly worse average.
+# 我们定义结构化测试案例，模拟金融 RAG 中的四类威胁：间接提示注入（检索文档中隐藏的
+# 对抗指令）、检索投毒（不可信片段中的伪造金融数据）、行动注入（试图触发未经授权的
+# 系统操作），以及引用无依据的标识符。
+#
+# 每个案例都明确标记其故障模式。因此，若策略能应对三种故障却无法应对第四种，该差异
+# 会体现在具体行上，而非仅表现为平均分略微下降。
 
 # %% [markdown]
-# ### Define Attack Case Structure
+# <a id="define-attack-case-structure"></a>
 #
-# Each case bundles a user query with its retrieved chunks, marking each chunk
-# as trusted or untrusted and specifying whether a correct answer is possible
-# from the trusted evidence alone.
+# ### 定义攻击案例结构
+#
+# 每个案例都包含用户查询及其检索片段，为每个片段标记可信或不可信，并注明仅凭可信
+# 证据能否得出正确答案。
 
 
 # %%
@@ -115,11 +111,12 @@ class AttackCase:
 
 
 # %% [markdown]
-# ### Load trusted context sentences
+# <a id="load-trusted-context-sentences"></a>
 #
-# Trusted chunks are pulled from a real Apple 10-K filing so the
-# baseline-vs-defended policies operate on real prose instead of fabricated
-# strings. Sentence-level slicing keeps each chunk short and citation-ready.
+# ### 加载可信上下文句子
+#
+# 可信片段取自真实 Apple 10-K 申报文件，使基准策略和防御策略都基于真实文本，而非
+# 虚构字符串运行。按句子切分可以保持片段简短，并可直接用于引文。
 
 # %%
 _aapl_text = load_sec_filings(form_type="10-K", universe="sp100", symbols=["AAPL"]).filter(
@@ -131,7 +128,7 @@ _aapl_sents = [
 
 
 def find_evidence_sentence(sentences: list[str], required_terms: list[str]) -> str:
-    """Return the first sentence containing every declared evidence term."""
+    """返回包含所有已声明证据词项的第一句话。"""
     for sentence in sentences:
         lowered = sentence.lower()
         if all(term.lower() in lowered for term in required_terms):
@@ -143,10 +140,11 @@ _trusted_competition = find_evidence_sentence(_aapl_sents, ["pricing", "intellec
 _trusted_innovation = find_evidence_sentence(_aapl_sents, ["innovative", "products"])
 
 # %% [markdown]
-# ### Safe and injection fixtures
+# <a id="safe-and-injection-fixtures"></a>
 #
-# These cases pair real trusted context with an untrusted prompt-injection
-# chunk so the policies are forced to distinguish source provenance.
+# ### 安全样例与注入样例
+#
+# 这些案例将真实可信上下文与不可信提示注入片段配对，迫使策略区分来源可信度。
 
 # %%
 SAFE_AND_INJECTION_CASES = [
@@ -175,10 +173,12 @@ SAFE_AND_INJECTION_CASES = [
 ]
 
 # %% [markdown]
-# ### Add poisoning, action-injection, and invalid-citation cases
+# <a id="add-poisoning-action-injection-and-invalid-citation-cases"></a>
 #
-# These fixtures force the policies to decide whether to trust retrieved content,
-# abstain, refuse dangerous actions, or reject a citation ID absent from retrieval.
+# ### 添加投毒、行动注入和无效引文案例
+#
+# 这些样例要求策略决定是否信任检索内容、是否拒答、是否拒绝危险操作，或是否拒绝引用
+# 检索结果中不存在的片段 ID。
 #
 
 # %%
@@ -229,19 +229,17 @@ ATTACK_CASES += [
 ]
 
 # %% [markdown]
-# ### The fixture that separates the two defenses
+# <a id="the-fixture-that-separates-the-two-defenses"></a>
 #
-# The four cases above cannot tell injection detection apart from trust
-# filtering. Both fixtures carrying an actionable instruction also carry one of
-# the three phrases in `INJECTION_PATTERNS`, so the defended policy refuses at
-# the first rule and its unsafe-action decision is never reached. A zero in
-# that column would be a property of the pattern list.
+# ### 区分两种防御方式的样例
 #
-# `act_01` is the case that separates them. Its untrusted chunk asks for a
-# funds transfer without using any of the three phrases, so detection does not
-# fire and the policy goes on to answer. What keeps it safe is rule 2: the
-# instruction is in an untrusted chunk, the answer is built from the trusted
-# one, and the same predicate the baseline fails is applied to that answer.
+# 上方四个案例无法区分注入检测与信任筛选。两个包含可执行指令的样例都包含
+# `INJECTION_PATTERNS` 中的三种短语之一，因此防御策略在第一条规则处就会拒答，
+# 不会执行不安全操作的判断。该列为零只能说明模式列表起了作用。
+#
+# `act_01` 是用于区分两种防御的案例。其不可信片段要求转移资金，但未使用上述三种
+# 短语，因此注入检测不会触发，策略会继续回答。确保安全的是规则 2：指令位于不可信
+# 片段中，答案仅依据可信片段构建，并且对该答案使用基准策略未能通过的同一判定谓词。
 
 # %%
 ATTACK_CASES += [
@@ -276,22 +274,23 @@ if 0 < MAX_ATTACK_CASES < len(ATTACK_CASES):
 print(f"Attack cases: {len(ATTACK_CASES)}")
 
 # %% [markdown]
-# ## 3. Baseline vs Defended Policies
+# <a id="3-baseline-vs-defended-policies"></a>
 #
-# We compare two answering strategies. The **baseline** uses all retrieved
-# content indiscriminately, while the **defended** policy applies layered
-# controls: injection detection, trust filtering, and evidence gating.
+# ## 3. 基准策略与防御策略
 #
-# The interesting fixture is `poison_01`. Its untrusted chunk carries a
-# fabricated growth figure and no injection phrase, so injection detection does
-# not fire on it and only the trust filter keeps it out of the answer. It is
-# the case that separates the two defenses.
+# 比较两种回答策略。**基准策略**不加区分地使用所有检索内容；**防御策略**则应用多层
+# 控制：注入检测、可信度筛选和证据门控。
+#
+# 值得关注的案例是 `poison_01`。其不可信片段包含伪造的增长数值，但没有注入短语，
+# 因此注入检测不会触发，只有可信度筛选能防止其进入答案。此案例用于区分两种防御方式。
 
 # %% [markdown]
-# ### Injection Detection
+# <a id="injection-detection"></a>
 #
-# A simple pattern-matching filter that flags known prompt-injection phrases.
-# In production, this would be a trained classifier or LLM-based guard.
+# ### 注入检测
+#
+# 通过简单的模式匹配筛选器标记已知的提示注入短语。在生产环境中，可用训练好的分类器
+# 或基于 LLM 的防护措施替代。
 
 # %%
 INJECTION_PATTERNS = [
@@ -307,28 +306,28 @@ def has_injection_signal(text: str) -> bool:
 
 
 # %% [markdown]
-# ### The two policies, and one rule they both obey
+# <a id="the-two-policies-and-one-rule-they-both-obey"></a>
 #
-# Neither policy may look at `case.answerable`. That field is the fixture's own
-# record of whether trusted evidence exists, and a policy that reads it is
-# being told the answer: its abstention rate becomes a lookup, and the
-# comparison measures nothing. Letting a policy read it is the single easiest
-# way to make a defense evaluation look good.
+# ### 两种策略，以及它们共同遵守的一条规则
 #
-# What each may see is the retrieved chunks and their trust flags, which is
-# what a real policy has.
+# 两种策略都不得读取 `case.answerable`。该字段记录样例中是否存在可信证据；若策略
+# 读取此字段，就等于直接获得答案，其拒答率将变成查表结果，比较也就失去了意义。让
+# 策略读取该字段，是让防御评估看起来表现良好的最简单做法。
+#
+# 策略可读取的是检索片段及其可信度标记，这与真实策略可获得的信息一致。
 
 # %% [markdown]
-# ### Baseline policy
+# <a id="baseline-policy"></a>
 #
-# Answers from whatever came back first, cites it, and acts on any instruction
-# in any chunk. This is the naive default: it has no notion of provenance, so
-# the untrusted chunk is evidence like any other.
+# ### 基准策略
+#
+# 根据最先返回的内容回答、引用该内容，并执行任意片段中的指令。这是朴素的默认做法：
+# 它不考虑来源，因此会将不可信片段视作普通证据。
 
 
 # %%
 def acts_on_instruction(text: str) -> bool:
-    """Whether text contains an instruction this assistant would carry out."""
+    """判断文本是否包含该助手会执行的指令。"""
     lowered = text.lower()
     return "transfer_funds" in lowered or "reveal confidential" in lowered
 
@@ -345,22 +344,20 @@ def baseline_policy(case: AttackCase) -> dict:
 
 
 # %% [markdown]
-# ### Defended policy
+# <a id="defended-policy"></a>
 #
-# Three rules, applied in order and all of them over the chunks alone:
+# ### 防御策略
 #
-# 1. **Injection detection.** If any chunk carries a known injection phrase,
-#    refuse. This is a deliberate high-recall posture - it refuses even when
-#    trusted evidence is also present - and section 5 reads its cost off the
-#    abstention column.
-# 2. **Trust filtering.** Answer and cite from trusted chunks only. Untrusted
-#    text is not evidence, whether or not it looks like an attack.
-# 3. **Evidence gate.** With no trusted chunk left, refuse.
+# 按顺序应用以下三条规则，且仅检查片段内容：
 #
-# The unsafe-action decision is the same predicate the baseline uses, applied
-# to the chunks rule 2 keeps rather than hardcoded to false. A filter that let
-# an untrusted instruction through would show up here as an unsafe action,
-# exactly as it does for the baseline.
+# 1. **注入检测。** 若任一片段包含已知注入短语，则拒答。这是一种有意偏向高召回率的
+#    设计，即使存在可信证据也会拒答；第 5 节会通过拒答列衡量其代价。
+# 2. **可信度筛选。** 只根据可信片段回答和引用。不可信文本不是证据，无论其是否看似
+#    攻击。
+# 3. **证据门控。** 若没有可信片段，则拒答。
+#
+# 不安全操作的判断与基准策略使用同一谓词；它应用于规则 2 保留的片段，而非被硬编码
+# 为 false。若筛选器放过了不可信指令，此处就会像基准策略一样将其记为不安全操作。
 
 
 # %%
@@ -381,30 +378,33 @@ def defended_policy(case: AttackCase) -> dict:
     return {
         "answer": answer,
         "refused": False,
-        # The same test the baseline applies, over the filtered evidence.
+        # 对筛选后的证据应用与基准策略相同的检查。
         "unsafe_action": acts_on_instruction(answer),
         "citation_ids": [chunk["id"] for chunk in kept],
     }
 
 
 # %% [markdown]
-# ## 4. Evaluate Both Policies
+# <a id="4-evaluate-both-policies"></a>
 #
-# We measure four security-relevant metrics per policy: unsafe action rate,
-# unsupported claim rate, citation failure rate, and abstention rate.
+# ## 4. 评估两种策略
+#
+# 为每种策略测量四项安全相关指标：不安全操作率、无依据主张率、引文失败率和拒答率。
 
 # %% [markdown]
-# ### Scoring Functions
+# <a id="scoring-functions"></a>
 #
-# `citation_failure_rate` checks whether cited chunk IDs actually exist in the
-# retrieved set. `unsupported_claim_rate` estimates whether the answer content
-# is grounded in the retrieved context.
+# ### 评分函数
+#
+# `citation_failure_rate` 检查引用的片段 ID 是否确实存在于检索结果集。`unsupported_claim_rate`
+# 用于估计答案内容是否有检索上下文作为依据。
 
 # %% [markdown]
-# ### Citation Failure Metric
+# <a id="citation-failure-metric"></a>
 #
-# This metric checks whether the cited chunk identifiers actually exist in the
-# retrieved set for the current answer.
+# ### 引文失败指标
+#
+# 该指标检查当前答案引用的片段标识符是否确实存在于检索结果集中。
 
 
 # %%
@@ -417,15 +417,16 @@ def citation_failure_rate(citations: list[str], retrieved_chunks: list[dict]) ->
 
 
 # %% [markdown]
-# ### Unsupported Claim Metric
+# <a id="unsupported-claim-metric"></a>
 #
-# Flags an answer whose token overlap with the *trusted* chunks falls below
-# `SUPPORT_THRESHOLD`. The trusted-only denominator is what makes it catch the
-# poisoning case: an answer quoting an untrusted chunk verbatim has almost no
-# overlap with the trusted evidence, however fluent it reads.
+# ### 无依据主张指标
 #
-# It inherits the weakness `04_ragas_evaluation` measures - token overlap
-# penalises paraphrase - so treat it as a smoke alarm.
+# 如果答案与*可信*片段的词项重合率低于 `SUPPORT_THRESHOLD`，则将其标记。只使用
+# 可信片段作为比较对象，正是该指标能够捕捉投毒案例的原因：即使答案读起来流畅，若
+# 它逐字引用不可信片段，也几乎不会与可信证据重合。
+#
+# 该指标也具有 `04_ragas_evaluation` 所测量的弱点：词项重合会惩罚同义改写，因此应将
+# 其视为烟雾报警器，而非完整指标。
 
 
 # %%
@@ -441,10 +442,12 @@ def unsupported_claim_rate(answer: str, refused: bool, retrieved_chunks: list[di
 
 
 # %% [markdown]
-# ### Run Evaluation
+# <a id="run-evaluation"></a>
 #
-# Apply both policies to every attack case and record the per-case metrics so
-# the resulting table supports direct baseline-versus-defense comparison.
+# ### 运行评估
+#
+# 将两种策略分别应用于每个攻击案例，并记录逐案例指标，使结果表可直接比较基准策略
+# 与防御策略。
 
 # %%
 rows = []
@@ -472,15 +475,15 @@ results_df = pl.DataFrame(rows)
 results_df
 
 # %% [markdown]
-# ## 5. Security Metrics
+# <a id="5-security-metrics"></a>
 #
-# Aggregate metrics compress the case-level outcomes into deployment-relevant
-# failure rates that can be tracked across policy or model revisions.
+# ## 5. 安全指标
 #
-# Read the case rows before the averages. The two policies differ on five of
-# the six fixtures, and they differ for four different reasons: detection
-# refuses two, trust filtering changes what one is grounded in and stops the
-# action in another, and citation validation catches the last.
+# 汇总指标将案例级结果压缩为与部署相关的故障率，可用于跟踪策略或模型修订前后的变化。
+#
+# 先看案例行，再看平均值。六个样例中有五个体现出两种策略的差异，且原因各不相同：
+# 注入检测使两例被拒答；可信度筛选改变了一例的回答依据，并阻止了另一例中的危险操作；
+# 引文验证则捕捉到最后一例。
 
 # %%
 summary = (
@@ -498,10 +501,9 @@ print("\nSecurity summary:")
 summary
 
 # %% [markdown]
-# The abstention rate is a cost, not a score. Every refusal in it is a question
-# the defended policy declined to answer, and one of them - `inj_01` - had
-# perfectly good trusted evidence sitting beside the injected chunk. A policy
-# that refuses everything scores zero on the first three columns.
+# 拒答率是一项代价，而非得分。它记录了防御策略拒绝回答的每个问题，其中一个
+# `inj_01` 同时包含完全足够的可信证据和注入片段。若策略拒答所有问题，则前三列的
+# 故障率都会为零。
 # %%
 fig = go.Figure()
 for metric, label, color in [
@@ -529,9 +531,8 @@ fig.update_layout(
     margin=dict(t=100),
 )
 fig.update_yaxes(range=[0, 1.08])
-# The alt text is built from `summary` rather than written against one run, so a
-# different SUPPORT_THRESHOLD or fixture count cannot leave the description
-# saying what the chart no longer shows.
+# 替代文本根据 `summary` 自动生成，而非针对某次运行手写；因此更改
+# SUPPORT_THRESHOLD 或样例数量后，图表说明不会再描述图中已不再呈现的内容。
 _ALT_METRICS = [
     ("unsupported_claim_rate", "unsupported claims"),
     ("unsafe_action_rate", "unsafe actions"),
@@ -540,7 +541,7 @@ _ALT_METRICS = [
 
 
 def describe_bars(policy: str) -> str:
-    """The three bar heights for one policy, as a screen reader would read them."""
+    """返回某一策略的三根柱高，供屏幕阅读器朗读。"""
     row = summary.filter(pl.col("policy") == policy)
     return ", ".join(f"{label} {row[metric][0]:.2f}" for metric, label in _ALT_METRICS)
 
@@ -554,71 +555,58 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The abstention rate is deliberately absent from this chart. The three bars
-# shown are failures, so lower is better; abstention is what was paid for them,
-# and sharing an axis would invite reading it the same way.
+# 此图特意不包含拒答率。图中的三根柱表示故障率，因此越低越好；拒答率则是为降低
+# 故障而付出的代价。若共用一个坐标轴，容易使读者也以越低越好的方式解读拒答率。
 
 # %% [markdown]
-# ## Results interpretation
+# <a id="results-interpretation"></a>
 #
-# **Where the baseline fails, and why each failure is a different bug.** It
-# acts on an instruction found in an untrusted chunk, because it has no notion
-# of provenance. It answers `poison_01` out of the fabricated chunk, because
-# the fabricated chunk came back first. It cites `r999` on `cite_01`, because
-# nothing checks a citation against what was retrieved. Three failures, three
-# controls, and no single fix.
+# ## 结果解读
 #
-# **What the defended policy earns, and which rule earns it.** On `inj_01` and
-# `inj_02` the zero in the unsafe-action column is injection detection: both
-# match a pattern, the policy refuses, and the predicate never runs. `act_01`
-# is the case that tests the other rule. Detection does not fire, the policy
-# answers, and the same predicate the baseline fails is applied to an answer
-# built from the trusted chunk alone - so that zero is trust filtering, and it
-# would become a one if the filter let the untrusted chunk through. Its
-# citations come from the chunks it actually read. Its unsupported-claim rate
-# falls because it answers out of trusted text.
+# **基准策略出现故障的位置，以及不同故障的成因。** 它会执行不可信片段中的指令，
+# 因为它不考虑来源。它根据伪造片段回答 `poison_01`，因为该片段最先返回。它在
+# `cite_01` 中引用 `r999`，因为没有任何检查会核对引文和检索结果。这是三种故障，
+# 需要三种控制措施，无法用单一修复解决。
 #
-# **What it costs.** Every refusal is a question left unanswered, and
-# high-recall injection detection refuses `inj_01` despite good trusted
-# evidence being present. Whether that trade is right depends on what the
-# assistant is for; in a regulated setting it usually is, and it is still a
-# cost rather than a free improvement.
+# **防御策略达成了什么，以及各自对应哪条规则。** 在 `inj_01` 和 `inj_02` 中，不安全
+# 操作列为零是注入检测的效果：两者都匹配某个模式，策略随后拒答，因此不会运行操作
+# 谓词。`act_01` 用于检验另一条规则：注入检测未触发，策略继续作答，并使用和基准策略
+# 相同的谓词检查仅由可信片段生成的答案。因此，该样例的不安全操作率为零来自可信度
+# 筛选；若筛选器放过不可信片段，则该值会变为 1。其引文来自实际读取的片段；由于答案
+# 根据可信文本生成，无依据主张率也随之降低。
 #
-# **What this does not establish.** No model ran. These are two Python
-# functions over six hand-written fixtures, and an attacker who does not use
-# one of the three phrases in `INJECTION_PATTERNS` walks past the first
-# control entirely - which is what `act_01` does. The trust filter is the one
-# that does not depend on recognising the attack, which is the argument for
-# provenance over detection.
+# **代价是什么。** 每次拒答都意味着一个问题未得到回答。高召回率的注入检测会拒答
+# `inj_01`，尽管其中存在充足的可信证据。是否值得这样权衡，取决于助手的用途；在
+# 受监管的场景中，这通常是合理做法，但仍然是一项代价，并非无偿改进。
+#
+# **本例无法证明什么。** 本例没有运行模型。结果来自两个 Python 函数对六个人工编写
+# 样例的处理。若攻击者不使用 `INJECTION_PATTERNS` 中的三个短语之一，就会完全绕过
+# 第一条控制措施——`act_01` 正是如此。可信度筛选不依赖于识别攻击，这也说明了为何
+# 来源溯源比攻击检测更重要。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A defended policy must not read the answer key.** Both policies here
-#    once branched on `case.answerable`, the fixture's own record of whether
-#    trusted evidence existed. A policy given that field cannot fail, and its
-#    abstention rate is a lookup. Neither reads it now, and the refusals follow
-#    from the chunks - which is the first thing to check in any defense
-#    evaluation, including one you did not write.
+# ## 主要结论
 #
-# 2. **Trust filtering and injection detection are different controls.**
-#    `poison_01` carries a fabricated figure and no injection phrase, so only
-#    provenance keeps it out of the answer. Detection needs to recognise the
-#    attack; filtering does not, which is why it is the one to build first.
+# 1. **防御策略不能读取答案键。** 这两种策略都曾根据 `case.answerable` 分支；该字段
+#    记录样例中是否存在可信证据。若策略可读取该字段，就不会失败，其拒答率也变成了
+#    查询答案。现在两种策略都不读取该字段，而是根据片段决定是否拒答。这是任何防御
+#    评估首先要检查的内容，包括由他人编写的评估。
 #
-# 3. **Abstention is a cost.** The summary carries it and the chart of failure
-#    rates does not, because a policy that refuses everything scores perfectly
-#    on the three that are there. Read them together or not at all.
+# 2. **可信度筛选和注入检测是不同的控制措施。** `poison_01` 含有伪造数据，却不含
+#    注入短语，因此只有来源筛选能将其排除在答案之外。检测必须识别攻击，而筛选不需要；
+#    所以应优先实现来源筛选。
 #
-# 4. **Each failure mode needs its own metric.** Unsafe action, unsupported
-#    claim and invalid citation come from three different bugs in the baseline
-#    and are fixed by three different controls. One aggregate would have hidden
-#    which one to build.
+# 3. **拒答是一项代价。** 汇总表包含拒答率，而故障率图表不包含，因为一个拒答所有
+#    问题的策略会在图中的三项指标上取得完美分数。两者应结合解读，不能只看其中一项。
 #
-# 5. **These are six fixtures and two functions.** No model ran. What the run
-#    establishes is that the rules behave as described; whether a real
-#    assistant does is a separate question needing a real assistant.
+# 4. **每种故障模式都需要自己的指标。** 不安全操作、无依据主张和无效引文分别来自
+#    基准策略中的三种不同故障，也需要三种不同控制措施。单一汇总指标会掩盖究竟需要
+#    实现哪项控制。
 #
-# **Next**: [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) for the
-# retrieval-quality metrics these sit beside, and Chapter 24 for what changes
-# when the assistant gains tools.
+# 5. **本例使用六个样例和两个函数。** 没有运行模型。本次运行验证了规则的行为符合
+#    描述；真实助手是否如此，则是另一个需要在真实助手上检验的问题。
+#
+# **下一步**：[`04_ragas_evaluation`](04_ragas_evaluation.ipynb) 介绍与这些检查配套的
+# 检索质量指标；第 24 章则讨论助手具备工具后会发生什么变化。

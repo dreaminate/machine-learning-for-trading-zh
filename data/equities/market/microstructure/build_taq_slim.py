@@ -1,14 +1,14 @@
-"""Build ``microstructure/trade_and_quotes_slim/`` — AAPL tick data for
-2020-03-16 (the crash day used by both Ch3 microstructure notebooks) and
-2020-03-13 (the preceding Friday, kept for pre-stress comparison).
+"""构建 ``microstructure/trade_and_quotes_slim/``：包含 AAPL 在 2020-03-16
+的逐笔数据，该日是第 3 章两个微观结构 Notebook 使用的暴跌交易日；
+同时保留前一个周五 2020-03-13，供压力发生前的对照分析使用。
 
-Output matches the layout of the full TAQ dataset
-(``symbol=AAPL/date=YYYYMMDD.parquet``) so the canonical loader is unchanged.
+输出目录结构与完整 TAQ 数据集一致，即
+``symbol=AAPL/date=YYYYMMDD.parquet``，因此无需修改标准加载函数。
 
-The AlgoSeek parquets are re-encoded with zstd level 22 so the reader
-download is as small as possible without changing schema or row order.
+AlgoSeek parquet 使用 zstd 第 22 级压缩重新编码。在不改变数据结构和行顺序的前提下，
+尽可能减小读者需要下载的数据量。
 
-Run from repo root:
+从仓库根目录运行：
 
     uv run python data/equities/market/microstructure/build_taq_slim.py
 """

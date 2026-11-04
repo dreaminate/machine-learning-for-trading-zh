@@ -15,52 +15,40 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Equity+Option - IV-RV Spread: Causal DML Sensitivity Analysis
+# <a id="sp-500-equityoption---iv-rv-spread-causal-dml-sensitivity-analysis"></a>
 #
-# Does the negative association between the implied-realized volatility spread
-# and future equity returns remain after adjustment for observed confounders?
-# This notebook applies DML to `ivrv_spread` across a retrospective panel drawn
-# from the current-constituent roster, with option-derived features at daily
-# frequency.
+# # 标普 500 股票与期权——隐含与已实现波动率差：因果 DML 敏感性分析
 #
-# **Treatment rationale**: The IV-RV spread captures option mispricing - when
-# implied volatility exceeds realized, options are "expensive." Realized
-# volatility (20d), equity momentum (21d), and risk-reversal skew (25-delta,
-# 30d) confound this relationship because all three co-move with investor fear
-# and positioning.
+# 对已观测混杂因素进行调整后，隐含波动率与已实现波动率之差同未来股票收益之间的负相关关系是否仍然存在？
+# 本 notebook 在一个回溯性面板上对 `ivrv_spread` 应用 DML；该面板取自当前成分股名单，并使用每日频率的期权衍生特征。
 #
-# The estimand, the analysis population, the cross-fitting geometry and the
-# refutation design are resolved by the shared causal request rather than
-# assembled here. The request verifies that the treatment and every confounder
-# exist, excludes outcomes whose horizon reaches the holdout, keeps complete
-# decision-time panels, cross-fits with an embargo, and records the placebo
-# block design in the causal identity. This notebook inspects what it resolved,
-# runs it, and reports the result.
+# **处理变量的依据**：IV-RV 差反映期权定价偏差——当隐含波动率高于已实现波动率时，期权价格“偏贵”。已实现波动率（20 日）、股票动量（21 日）和风险逆转偏度（25-delta、30 日）都会混杂这一关系，因为三者都与投资者的恐慌情绪和持仓状况共同变化。
 #
-# **Learning Objectives**:
-# - Keep the holdout outside an exploratory causal analysis
-# - Read the estimand and its temporal controls off the resolved specification
-# - Compare the adjusted estimate with naive OLS and a block-permutation null
+# 估计目标、分析样本、交叉拟合结构和反证检验设计由共享因果请求解析，而非在此组装。该请求会确认处理变量及所有混杂因素均存在，排除结果窗口延伸至留出期的观测，保留完整的决策时点面板，采用禁运间隔进行交叉拟合，并将安慰剂分块设计记录在因果身份中。本 notebook 检查解析结果、运行请求并报告结果。
 #
-# **Book Reference**: Chapter 15, Section 15.7 (Case study causal evidence)
+# **学习目标**：
+# - 让留出集不进入探索性因果分析
+# - 从已解析的规格中读取估计目标及其时间控制
+# - 将调整后的估计值与朴素 OLS 及分块置换零分布进行比较
 #
-# **Prerequisites**: `03_financial_features.py`, `04_model_based_features.py`
+# **书中参考**：第 15 章第 15.7 节（案例研究中的因果证据）
+#
+# **前置条件**：`03_financial_features.py`、`04_model_based_features.py`
 
 # %% [markdown]
-# ## Identifying Assumptions
+# <a id="identifying-assumptions"></a>
 #
-# DML identifies a causal effect only if three assumptions hold:
-# 1. **Conditional ignorability**: No unobserved confounders - all backdoor paths
-#    between treatment and outcome are blocked by the observed confounders.
-# 2. **Overlap (positivity)**: Every unit has a nonzero probability of receiving
-#    any treatment level, conditional on confounders.
-# 3. **SUTVA**: One unit's treatment doesn't affect another's outcome.
+# ## 识别假设
 #
-# These are untestable. The refutation test below provides indirect evidence
-# but cannot prove the assumptions hold.
+# 只有满足以下三个假设，DML 才能识别因果效应：
+# 1. **条件可忽略性**：不存在未观测混杂因素；处理变量与结果之间的所有后门路径都被已观测混杂因素阻断。
+# 2. **重叠性（正值性）**：在给定混杂因素的条件下，每个个体接受任何处理水平的概率都非零。
+# 3. **SUTVA**：一个个体所接受的处理不会影响其他个体的结果。
+#
+# 这些假设无法通过数据检验。下方反证检验只能提供间接证据，不能证明这些假设成立。
 
 # %%
-"""Estimate and register the configured equity-option causal DML specification."""
+"""按配置估计并登记股票—期权案例的因果 DML 规格。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -80,37 +68,22 @@ CV_FOLDS = 0
 MAX_SAMPLES = 0
 N_PLACEBO = 0
 FORCE_RETRAIN = False
-# The tier is declared, not inferred from whether a reduction happens to be set: a reduced run
-# that still opened the case study's own artifacts in place would be writing down the
-# production path. WORKSPACE is the other half - a preview has nowhere else to write.
+# 运行层级应显式声明，而非根据是否设置缩减来推断：即使运行已缩减，若仍在案例研究自身的产物目录中打开数据，结果也会写入生产路径。WORKSPACE 是另一半——预览模式没有其他写入位置。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
-# `b47bd0ec208a` is not the hash named here. That is the capped fit of 2026-08-26 - 37,240
-# rows, 9.9% of the panel this request resolves - written under a spec with no
-# `identity_version`, so `current_causal_identities` does not return it and no reader resolves
-# it. It is stranded rather than superseded, and naming it would fail the write for declaring a
-# predecessor that is not current. `18f777683c40` is the full-panel row that followed it and is
-# current, so that is the one this run retires.
+# `b47bd0ec208a` 不是此处声明的哈希。它是 2026-08-26 的封顶拟合结果——37,240 行，占本请求解析面板的 9.9%——当时使用的规格没有 `identity_version`，因此 `current_causal_identities` 不会返回它，也没有读者能解析到它。它被搁置而非取代；若在此命名它，写入会因声明了一个并非当前版本的前序记录而失败。`18f777683c40` 是随后生成的完整面板记录，且目前仍为当前版本，因此本次运行取代的是它。
 #
-# The value has to be resolved against the registry rather than supplied at run time:
-# `run-production-notebook.sh` executes with no parameter overrides, so a hash given only as an
-# override could never be stamped. `causal_supersedes` withholds the declaration against a
-# reader's clone, which holds no causal rows at all, so one committed value is right for both.
-# Get it wrong and registration refuses the write after the fit and all 100 placebo refits have
-# been paid for.
-# Retired by this run: the block-permutation refutation now compares the HAC t-statistic
-# rather than the raw effect, so CAUSAL_RUNNER_VERSION moved and every causal identity with
-# it. The rows named here hold a p-value computed on the shrunken placebo effects; this run
-# supersedes them rather than correcting them, because the statistic is different, not the
-# arithmetic. Read out of each registry's current canonical identity per label, 2026-09-10.
+# 该值必须通过注册表解析，而不能在运行时提供：`run-production-notebook.sh` 执行时不传入任何参数覆盖，因此仅通过覆盖参数给出的哈希无法被记录。`causal_supersedes` 会在读者的克隆环境中收起该声明，因为克隆里完全没有因果记录；所以只提交一个值对两种情况都适用。
+# 若填错，拟合和全部 100 次安慰剂重拟合完成并付出计算成本后，注册操作仍会拒绝写入。
+# 本次运行要取代的记录：分块置换反证检验现在比较 HAC t 统计量而非原始效应，因此 `CAUSAL_RUNNER_VERSION` 已变更，所有因果身份也随之变化。此处列出的记录保存了基于收缩后安慰剂效应计算的 p 值；本次运行会取代它们，而非修正它们，因为改变的是统计量，不是算术。该信息于 2026-09-10 从每个注册表中各标签当前的规范身份读取。
 SUPERSEDES_CAUSAL: str = "18f777683c40"
 
 # %% [markdown]
-# ## Resolve the estimand and analysis population
+# <a id="resolve-the-estimand-and-analysis-population"></a>
 #
-# Nonzero fold, sample, symbol, or placebo limits declare a preview. They are recorded in
-# identity and excluded from canonical evidence, so the published estimate cannot silently be a
-# reduced one.
+# ## 解析估计目标和分析样本
+#
+# 折数、样本量、标的数或安慰剂数量限制只要有一项非零，就会将运行标记为预览。相关限制会记录在身份中，并排除在规范证据之外，因此已发布的估计不会在不知情的情况下使用缩减样本。
 
 # %%
 setup = yaml.safe_load((get_case_study_dir(CASE_STUDY_ID) / "config" / "setup.yaml").read_text())
@@ -147,12 +120,7 @@ request = study.causal(
 resolved = request.resolve()
 computation = resolved.spec["computation"]
 estimand = computation["estimand"]
-# Seeded from the identity rather than from a notebook parameter. The seed the estimate depends
-# on is `dml.yaml`'s, and it is in the resolved specification and therefore in the hash; a
-# parameter beside it would be a dial a reader can turn that changes nothing, and worse, turning
-# it would leave the identity untouched and reload the cached result under a seed it was not fit
-# with. The nuisance estimator and the placebo permutation carry this seed explicitly; the global
-# call covers whatever else in the stack reads a process-wide one.
+# 随机种子从身份中生成，而非来自 notebook 参数。估计所依赖的种子由 `dml.yaml` 指定，并包含在已解析规格及其哈希中；若将种子作为旁边的参数，读者就能拨动一个实际上不起作用的旋钮；更糟的是，拨动它不会改变身份，却会在一个并未使用该种子拟合的结果下重新加载缓存。干扰项估计器和安慰剂置换都会显式使用这一种子；全局设置则覆盖工具链中其他使用进程级随机种子的部分。
 set_global_seeds(int(resolved.spec["seed"]))
 
 print(f"Case study: {CASE_STUDY_ID}")
@@ -163,43 +131,22 @@ print(f"Execution tier: {tier.value} | seed {resolved.spec['seed']}")
 print(f"Last admissible outcome endpoint: {estimand['holdout_endpoint_cutoff']}")
 
 # %% [markdown]
-# > **Scope**: This is a development-period sensitivity analysis, not a holdout
-# > evaluation. The request excludes every observation whose outcome window could
-# > reach past `holdout_endpoint_cutoff`, and it keeps complete cross-sections, so
-# > neither folds nor embargoes cut through a decision time.
+# > **范围**：这是开发期敏感性分析，不是留出集评估。请求会排除结果窗口可能延伸至 `holdout_endpoint_cutoff` 之后的所有观测，并保留完整横截面，因此折和禁运间隔都不会切穿决策时点。
 #
-# > **Population scope**: The source universe is a current-constituent roster,
-# > not point-in-time S&P 500 membership. Firms removed from the index before
-# > the roster date are absent. The estimate therefore describes this
-# > retrospective roster during the development period; it does not generalize
-# > to the historical index-membership process or a prospective S&P 500
-# > population.
+# > **样本范围**：来源股票池是当前成分股名单，而非按时点记录的 S&P 500 成分。名单日期之前已被移出指数的公司不在其中。因此，该估计描述的是开发期内这份回溯性名单，不适用于历史指数成分过程，也不能推广到未来的 S&P 500 成分股总体。
 
 # %% [markdown]
-# ## 1. Inspect the temporal controls
+# <a id="1-inspect-the-temporal-controls"></a>
 #
-# Three quantities decide how this estimate is measured, and they answer different questions.
+# ## 1. 检查时间控制
 #
-# The **embargo** separates a fold's training window from its test window, so a label measured
-# in training cannot still be running when testing starts. `labels.buffer` sets it, and that
-# buffer is declared deliberately longer than the outcome it protects, so it is not a statement
-# about the outcome. The **outcome horizon** is how long one outcome stays open, and it is what
-# the Driscoll-Kraay bandwidth is sized by: a bandwidth shorter than the overlap between
-# successive outcomes understates the standard error. The **permutation block size** is the
-# scale of the dependence the placebo has to preserve: shuffling in blocks shorter than that
-# scale pulls dependent observations apart and the placebo degrades towards an independent draw
-# - the permutation that is too easy to pass and therefore proves nothing.
+# 三个量决定了该估计如何测量，它们回答的是不同问题。
 #
-# **Two scales qualify for the block size, and it has to cover both.** One is the outcome
-# horizon. The other is the treatment's own persistence: `ivrv_spread` subtracts a 20-session
-# rolling realized volatility from implied, so consecutive values share most of their input and
-# stay dependent over that rolling window whatever the label does. It is the longer of the two
-# here, and `causal.treatment_window` in `config/setup.yaml` declares it beside the derivation
-# that produced it, because no rule can read a construction window off a column name.
+# **禁运间隔**将某折的训练窗口与测试窗口分开，确保训练期内计算的标签在测试开始时已不再延续。`labels.buffer` 设置该间隔；声明的间隔刻意长于它所保护的结果窗口，因此它并不代表结果窗口的长度。**结果窗口**是单个结果保持开放的时长，也决定 Driscoll–Kraay 带宽的大小：若带宽短于相邻结果之间的重叠长度，标准误就会被低估。**置换分块大小**表示安慰剂检验必须保留的依赖尺度：若打乱的区块短于该尺度，相关观测就会被拆开，安慰剂结果也会退化为独立抽样——这种置换太容易通过，因此不能证明任何结论。
 #
-# The table prints the block the run used beside both scales it has to span, read from the
-# resolved specification rather than from `setup.yaml`, so it shows what the run used rather
-# than what the file asks for.
+# **有两个尺度会约束分块大小，而分块必须覆盖二者。**一个是结果窗口。另一个是处理变量自身的持续性：`ivrv_spread` 用隐含波动率减去 20 个交易时段的滚动已实现波动率，因此相邻取值共享大部分输入；无论标签如何，这些取值在整个滚动窗口内都会保持依赖。此处较长的是处理变量的持续性；`causal.treatment_window`（在 `config/setup.yaml` 中）会与生成该变量的派生定义一并声明窗口长度，因为任何规则都无法仅凭列名推断其构造窗口。
+#
+# 表格会并列显示运行实际使用的分块大小及其必须覆盖的两个尺度。该信息读取自已解析的规格，而非 `setup.yaml`，因此展示的是运行时实际值，而不是文件中的请求值。
 
 # %%
 pl.DataFrame(
@@ -222,20 +169,17 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## 2. Estimate or reload the causal result
+# <a id="2-estimate-or-reload-the-causal-result"></a>
 #
-# Registration happens only after the fit returns a finite effect and HAC standard error. A
-# missing treatment, confounder, or valid analysis population fails before any causal row is
-# written.
+# ## 2. 估计或重新加载因果结果
+#
+# 只有拟合返回有限的效应估计和 HAC 标准误后，结果才会登记。若处理变量、混杂因素或有效分析样本缺失，则会在写入任何因果结果行之前失败。
 
 # %% tags=["results"]
 result = resolved.run()
 if not result.complete:
     raise RuntimeError(f"the causal result for {label} is incomplete")
-# Compare the identity-bearing computation, not the whole specification. `provenance` records
-# the git commit of the run that registered the result, so a full-spec comparison fails on any
-# re-run made after any commit - it would assert that nothing had been committed since, which is
-# not a property of the causal estimate.
+# 比较带有身份的计算，而非整个规格。`provenance` 记录登记结果的运行所处的 git 提交，因此在之后任何一次提交后重跑，完整规格比较都会失败——它等于断言此后没有任何提交，而这并非因果估计本身的属性。
 if result.spec["computation"] != computation:
     raise RuntimeError(f"the registered causal computation for {label} differs")
 reloaded = request.resolve().run()
@@ -245,40 +189,24 @@ if reloaded.hash != result.hash:
 print(f"Registered causal identity: {result.hash}")
 
 # %% [markdown]
-# ## 3. Statistical Assessment
+# <a id="3-statistical-assessment"></a>
 #
-# Confounding bias is defined as:
+# ## 3. 统计评估
+#
+# 混杂偏差定义为：
 #
 # $$\text{Bias \%} = \frac{\hat{\theta}_{\text{naive}} - \hat{\theta}_{\text{DML}}}{|\hat{\theta}_{\text{DML}}|} \times 100$$
 #
-# Positive values mean the naive coefficient is more positive than the adjusted
-# coefficient; interpret the sign alongside both coefficients.
+# 正值表示朴素回归系数比调整后系数更大；解读符号时应同时查看两个系数。
 #
-# The two diagnostics answer different questions. Driscoll-Kraay inference asks whether the
-# adjusted coefficient is distinguishable from zero after allowing for panel dependence. The
-# block permutation asks whether its magnitude is unusual after disrupting the treatment-outcome
-# timing while preserving each entity's short-run treatment dependence. Neither test validates
-# the unobserved-confounding assumption.
+# 两项诊断回答不同问题。Driscoll–Kraay 推断检验在考虑面板依赖后，调整系数是否仍可与零区分。分块置换检验则在打乱处理与结果的时间对应关系、同时保留各实体处理变量的短期依赖后，检查该效应的大小是否异常。两项检验都无法验证无未观测混杂这一假设。
 #
 #
-# Two numbers below are populations and they are not the same one. The **analysis population** is
-# what the request resolved: every row admissible under the estimand and the holdout cutoff.
-# **Cross-fitted observations** is the subset carrying an out-of-fold residual, which is what the
-# coefficient is computed on - a row outside every fold's validation window contributes nothing
-# to it by construction.
+# 下方有两个样本数量，它们并非同一个总体。**分析样本**是请求解析出的所有行：符合估计目标且未越过留出期截止点的行。**交叉拟合观测数**是带有折外残差的子集，系数正是基于该子集计算的——按定义，若某行不在任何一折的验证窗口内，它就不会对系数计算产生贡献。
 #
-# The refutation verdict is derived from the p-value **and** the number of placebo refits that
-# succeeded, because a p-value alone cannot say whether the draws could have rejected at all.
+# 反证结论由 p 值**和**成功完成的安慰剂重拟合次数共同决定，因为仅凭 p 值无法判断这些抽样是否有可能拒绝原假设。
 #
-# **Read the refutation against the warning the run prints above it**, which reports the share of
-# treatment rows the permutation could not move. A row is frozen when its symbol's segment is too
-# short to hold two blocks, and a 20-session block needs 40 clean sessions to have anywhere to go,
-# so a daily option panel freezes a large share: every gap in a symbol's quotes starts a new
-# segment. A frozen row keeps its observed treatment in every placebo, which pulls the placebo
-# distribution towards the observed estimate and biases the p-value **towards 1**. The bias works
-# against rejecting, so a refutation that passes with a large frozen share has passed a harder
-# test than the number suggests - which is the opposite of the reading a frozen share usually
-# warrants, and the reason it is worth checking rather than assuming.
+# **解读反证结果时，应结合运行在上方打印的警告**；该警告报告了置换无法移动的处理变量行占比。当某个标的的连续区段太短、不足以容纳两个区块时，该行会被冻结；20 个交易时段的区块需要 40 个连续有效时段才有可置换空间。因此，日频期权面板中被冻结的比例会很高：每次报价中断都会开始一个新分段。被冻结的行在每次安慰剂抽样中都保留观测到的处理值，使安慰剂分布向观测估计值靠拢，并使 p 值**偏向 1**。这种偏差不利于拒绝原假设，所以在冻结比例很高时通过反证检验，意味着检验实际上比数字表面显示的更严格——这与人们通常会根据冻结比例作出的解读相反，也正是应检查而非假定的原因。
 
 # %%
 metrics = result.metrics
@@ -300,41 +228,27 @@ print(
 )
 
 # %% [markdown]
-# **Interpretation**: The DML coefficient is an adjusted conditional estimate,
-# not proof that changing the IV-RV spread would change returns. Its causal
-# interpretation still depends on the identifying assumptions above. Compare
-# the naive and adjusted coefficients to see how observed confounders change the
-# estimated association.
+# **解释**：DML 系数是经过调整的条件估计值，并不能证明改变 IV-RV 差会改变收益。其因果解释仍取决于上文的识别假设。比较朴素系数与调整后系数，可以观察已观测混杂因素如何改变估计关联。
 #
-# Compare this result with the S&P 500 Options case study to see why confounding
-# must be assessed for each treatment-outcome pair rather than inferred from the
-# market alone.
+# 将此结果与 S&P 500 Options 案例研究比较，可以看到为何必须针对每一对处理变量和结果评估混杂，而不能仅凭市场整体作出推断。
 #
-# > **When should you be suspicious of large DML corrections?** A naive-to-DML
-# > amplification exceeding 5x warrants scrutiny. Possible causes:
-# > (1) nuisance models overfitting and stripping outcome-relevant variation,
-# > (2) weak instrument-like behavior where the treatment residual has low variance,
-# > (3) genuine massive confounding that naive OLS entirely misses.
-# > The refutation test helps distinguish (3) from (1-2): if placebos also show
-# > inflated effects, the DML correction may be unreliable.
+# > **何时应对较大的 DML 校正保持警惕？**朴素估计到 DML 估计的放大倍数超过 5 倍时，应仔细检查。可能原因包括：
+# > (1) 干扰项模型过拟合，剔除了与结果相关的变异；
+# > (2) 类似弱工具变量的现象，即处理变量残差的方差很低；
+# > (3) 存在朴素 OLS 完全遗漏的巨大真实混杂。
+# > 反证检验有助于区分 (3) 与 (1–2)：如果安慰剂也显示效应膨胀，DML 校正可能不可靠。
 
 # %% [markdown]
-# ### Permutation Distribution
+# <a id="permutation-distribution"></a>
 #
-# The adjusted estimate against the distribution of placebo draws from within-entity block
-# permutations of the treatment, read on the t-statistic rather than on the effect. The
-# permutation frees the treatment from the confounders, so the residual it leaves the
-# second stage keeps its variance and every placebo effect divides by a larger number than
-# the observed one does. On the effect scale that shrinks the placebo distribution toward
-# zero whether or not there is anything to find; dividing each draw by its own standard
-# error removes it.
+# ### 置换分布
+#
+# 将调整后估计值与实体内处理变量分块置换所得的安慰剂抽样分布进行比较；比较基于 t 统计量，而非效应值本身。置换会使处理变量脱离混杂因素，因此第二阶段留下的残差保留其方差，每个安慰剂效应值的分母都比观测效应值更大。按效应值尺度看，这会使安慰剂分布向零收缩，无论是否存在真实效应；改为用每次抽样自身的标准误对其缩放，就能消除这一现象。
 
 # %%
 placebo_t_arr = np.asarray(metrics.get("placebo_t_stats") or [], dtype=float)
 if placebo_t_arr.size == 0:
-    # The registry stores the draws beside the p-value, so an empty array here is a row written
-    # before that column existed rather than a refutation that did not run. Say which, instead
-    # of showing an empty axis.
+# 注册表会将安慰剂抽样结果与 p 值一同保存，因此此处数组为空，表示该行写入时这一列尚不存在，而非反证检验没有运行。应明确说明是哪一种情况，而不是显示空坐标轴。
     print(
         "This causal row predates the stored placebo t-statistics, which are the scale the "
         "p-value is computed on; the p-value above is the test."
@@ -371,27 +285,16 @@ else:
     plt.show()
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The holdout is never read**: the request drops every observation whose outcome window
-#    could reach past the holdout endpoint cutoff, so exploratory causal diagnostics cannot
-#    influence or consume the final evaluation window.
+# ## 要点
 #
-# 2. **Read the coefficient against its panel-aware standard error, not against zero**:
-#    the DML estimate is a five-day return per one annualized unit of IV-RV spread, and the
-#    Driscoll-Kraay standard error beside it is the one that allows for both serial and
-#    cross-sectional dependence.
+# 1. **不会读取留出集**：请求会剔除结果窗口可能延伸至留出期截止点之后的所有观测，因此探索性因果诊断不会影响或消耗最终评估窗口。
 #
-# 3. **Compare naive OLS and DML on the same rows**: `confounding_bias_pct` is the gap
-#    between them as a share of the adjusted estimate. Both are computed on the cross-fitted
-#    observations - the smaller of the two counts reported above, not the analysis population
-#    - so the difference between them is adjustment rather than sample.
+# 2. **应结合考虑面板依赖的标准误解读系数，而非与零相比**：DML 估计值表示 IV-RV 差每增加一个年化单位对应的五日收益；其旁边的 Driscoll–Kraay 标准误同时考虑了序列相关和横截面相关。
 #
-# 4. **The estimand is part of the identity**: treatment, confounders, temporal geometry and
-#    refutation design all enter the hashed specification, so a run at a different block size,
-#    placebo count, seed, fold count or population registers as its own result rather than
-#    overwriting the one before it.
+# 3. **在相同的行上比较朴素 OLS 与 DML**：`confounding_bias_pct` 表示二者差值占调整估计值的比例。两个估计值都基于交叉拟合观测计算——即上方报告的两个数量中较小的那个，而非分析样本总量——因此它们的差异来自调整，而不是样本。
 #
-# 5. **A refutation is evidence about timing, not about confounding**: a causal reading still
-#    requires conditional ignorability, overlap, and SUTVA, none of which any test here can
-#    establish.
+# 4. **估计目标是身份的一部分**：处理变量、混杂因素、时间结构和反证设计都会进入规格哈希，因此使用不同分块大小、安慰剂数量、随机种子、折数或总体的运行会登记为独立结果，而不会覆盖之前的结果。
+#
+# 5. **反证检验提供的是有关时间关系的证据，而非混杂因素的证据**：因果解释仍需要条件可忽略性、重叠性和 SUTVA，而这里的任何检验都无法确立这些假设。

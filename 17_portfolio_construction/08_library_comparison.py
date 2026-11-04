@@ -14,46 +14,51 @@
 # ---
 
 # %% [markdown]
-# # Portfolio Optimization Library Comparison
+# <a id="portfolio-optimization-library-comparison"></a>
 #
-# **Docker image**: `ml4t`
+# # 组合优化库比较
 #
-# This notebook compares PyPortfolioOpt, Riskfolio-Lib, and skfolio on one training
-# panel, then evaluates their frozen allocations on later observations.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Fit comparable mean-risk allocators through three library APIs
-# - Keep walk-forward model assessment inside the training window
-# - Compare frozen test-period risk, return, and concentration
-# - Reconcile a vectorized allocation with execution-aware daily targets
+# 本 notebook 在同一训练面板上比较 PyPortfolioOpt、Riskfolio-Lib 和 skfolio，再使用后续观测值评估各库冻结的配置。
 #
-# **Book Reference**: Chapter 17, Section 17.7 (Comparing allocator performance)
+# **学习目标**：
+# - 通过三个库的 API 拟合可比较的均值-风险配置器。
+# - 将模型的向前滚动评估限制在训练窗口内。
+# - 比较冻结配置在测试期的风险、收益和集中度。
+# - 核对向量化配置与考虑执行过程的每日目标权重。
 #
-# **Prerequisites**: `02_mean_variance_optimization`, `03_robust_optimization`
+# **书中对应内容**：第17章第17.7节（比较配置器的表现）。
+#
+# **前置条件**：`02_mean_variance_optimization`、`03_robust_optimization`。
 
 # %% [markdown]
-# ## Library Overview
+# <a id="library-overview"></a>
 #
-# | Library | Role in this notebook | Interface used |
+# ## 库概览
+#
+# | 库 | 在本 notebook 中的作用 | 使用的接口 |
 # |---------|-----------------------|----------------|
-# | **PyPortfolioOpt** | Classical, tail-risk, HRP, and penalized allocations | Optimizer objects |
-# | **Riskfolio-Lib** | Multiple risk measures and risk parity | Portfolio object |
-# | **skfolio** | Mean-risk, HRP, and walk-forward assessment | sklearn-style estimators |
+# | **PyPortfolioOpt** | 经典、尾部风险、HRP 及惩罚型配置 | 优化器对象 |
+# | **Riskfolio-Lib** | 多种风险度量和风险平价 | Portfolio 对象 |
+# | **skfolio** | 均值-风险优化、HRP 和向前滚动评估 | sklearn 风格估计器 |
 #
-# The comparison concerns the versions pinned by the `ml4t` image. Package breadth and
-# release cadence can change independently of the methods demonstrated here.
+# 本比较针对 `ml4t` 镜像中固定的版本。软件包的功能范围和发布频率可能各自变化，与此处演示的方法无关。
 
 # %% [markdown]
-# ## Imports & Settings
+# <a id="imports--settings"></a>
+#
+# ## 导入与设置
 
 # %% [markdown]
-# ### cvxpy Compatibility Check
+# <a id="cvxpy-compatibility-check"></a>
 #
-# Riskfolio-Lib relies on a small set of cvxpy internals. Surface a clear error early
-# if the installed cvxpy is incompatible, rather than failing deep inside an optimizer.
+# ### cvxpy 兼容性检查
+#
+# Riskfolio-Lib 依赖 cvxpy 的少数内部接口。如果安装的 cvxpy 不兼容，应尽早报告清晰错误，而不是等到优化器内部运行很久后才失败。
 
 # %%
-"""Compare three portfolio libraries with train-only fitting and later evaluation."""
+"""比较三个组合库的训练期拟合和后续评估结果。"""
 
 import warnings
 from contextlib import contextmanager
@@ -78,7 +83,9 @@ if missing_cvxpy_symbols:
     )
 
 # %% [markdown]
-# ### Third-Party Imports
+# <a id="third-party-imports"></a>
+#
+# ### 第三方库导入
 
 # %%
 import numpy as np
@@ -121,8 +128,8 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill overrides for CI testing
-MAX_SYMBOLS = 0  # 0 = all
+# 生产环境默认值——Papermill 会为 CI 测试注入覆盖值
+MAX_SYMBOLS = 0  # 0 表示全部
 SEED = 42
 TRAIN_END = "2021-12-31"
 TRADING_DAYS = 252
@@ -140,44 +147,48 @@ COMMON_OBJECTIVE_TOLERANCE = 1e-7
 MAX_SHARPE_EXCESS_TOLERANCE = 1e-12
 INFEASIBLE_MAX_SHARPE_POLICY = "cash"
 
-# All common moments are arithmetic daily estimates. Dividing the annual hurdle by
-# the annualization factor preserves exactly the same linear excess-return objective.
+# 所有通用矩均为日频算术估计。将年化门槛除以年化因子，可以精确保持相同的线性超额收益目标。
 RISK_FREE_RATE_DAILY = RISK_FREE_RATE / TRADING_DAYS
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load Data
+# <a id="load-data"></a>
 #
-# All three libraries are fitted on the same training rows and scored on the same later ones,
-# so any difference between them is the method or its defaults rather than the data.
+# ## 加载数据
+#
+# 三个库都使用相同训练行拟合，并在相同的后续观测值上评分，因此它们之间的任何差异都来自方法本身或库的默认设置，而非数据。
 
 # %% [markdown]
-# ### The universe, and where the training window ends
+# <a id="the-universe-and-where-the-training-window-ends"></a>
+#
+# ### 投资范围与训练窗口的终点
 
 # %%
-# Fixed teaching universe diversified across asset classes
+# 跨资产类别分散配置的固定教学投资范围。
 _FULL_UNIVERSE = [
     "SPY",
     "QQQ",
     "IWM",
     "EFA",
-    "EEM",  # Equities
+    "EEM",  # 股票
     "AGG",
     "TLT",
-    "LQD",  # Fixed Income
+    "LQD",  # 固定收益
     "GLD",
     "VNQ",
-    "DBC",  # Alternatives
+    "DBC",  # 另类资产
 ]
-# Configuration
+# 配置。
 SYMBOLS = _FULL_UNIVERSE[:MAX_SYMBOLS] if MAX_SYMBOLS else _FULL_UNIVERSE
 START_DATE = "2018-01-01"
 END_DATE = "2024-12-01"
 
 # %% [markdown]
-# ### Reading the panel
+# <a id="reading-the-panel"></a>
+#
+# ### 读取数据面板
 
 # %%
 etf_data = load_etfs(symbols=SYMBOLS, start_date=START_DATE, end_date=END_DATE).sort(
@@ -186,13 +197,14 @@ etf_data = load_etfs(symbols=SYMBOLS, start_date=START_DATE, end_date=END_DATE).
 print(f"Loaded {etf_data.height:,} rows for {len(SYMBOLS)} fixed teaching ETFs")
 
 # %% [markdown]
-# ### One column per fund, one row per session
+# <a id="one-column-per-fund-one-row-per-session"></a>
 #
-# Every library takes its inputs in this shape: an asset-by-time matrix of returns, from which
-# the moments are estimated. Getting there is the last step the three have in common.
+# ### 每只基金一列，每个时段一行
+#
+# 每个库都以这种形式接收输入：按资产和时间排列的收益矩阵，并据此估计各项矩。数据整理成这种形式，是三个库共同流程的最后一步。
 
 # %%
-# Prepare the canonical panel in Polars before crossing into pandas-native optimizer APIs.
+# 在传入基于 pandas 的优化器 API 之前，先使用 Polars 准备规范数据面板。
 prices_wide = (
     etf_data.select(["timestamp", "symbol", "close"])
     .pivot(on="symbol", index="timestamp", values="close")
@@ -222,8 +234,7 @@ print(
 )
 
 # %% [markdown]
-# The fixed list is a teaching universe, not a point-in-time index reconstruction. Every
-# allocator sees the same training rows, arithmetic sample moments, and economic hurdle.
+# 固定列表用于教学，并非按历史时点重建的指数成分。所有配置器使用相同训练行、算术样本矩和经济门槛。
 
 # %%
 display(
@@ -235,18 +246,19 @@ display(
 )
 
 # %% [markdown]
-# ## Part 1: PyPortfolioOpt
+# <a id="part-1-pyportfolioopt"></a>
 #
-# PyPortfolioOpt is the most accessible library with good defaults.
+# ## 第一部分：PyPortfolioOpt
+#
+# PyPortfolioOpt 最易上手，并且默认设置较为合理。
 
 # %% [markdown]
-# Every library returns weights in a different container. Aligning them by symbol before
-# evaluation prevents silent column-order errors and makes the allocation contract explicit.
+# 每个库返回的权重容器各不相同。评估之前按资产代码对齐权重，可以避免列顺序错误不易察觉，并明确配置契约。
 
 
 # %%
 def align_weights(weights, name: str) -> pd.Series:
-    """Align a library weight result to the canonical symbol order and validate it."""
+    """将库返回的权重与规范资产代码顺序对齐，并进行验证。"""
     if isinstance(weights, pd.Series):
         aligned = weights.reindex(tickers).fillna(0.0).astype(float)
     elif isinstance(weights, dict):
@@ -264,13 +276,12 @@ def align_weights(weights, name: str) -> pd.Series:
 
 
 # %% [markdown]
-# Solver wrappers keep diagnostics visible. Only the two pinned-library warnings named below are
-# scoped to their responsible calls; exposed optimizer problems must report exact optimal status.
+# 求解器封装会保留诊断信息。只有下文指定的两个固定版本库警告会在各自调用范围内屏蔽；可获取到的优化问题必须报告精确的 optimal 状态。
 
 
 # %%
 def assert_optimal_status(problem: cp.Problem, name: str) -> None:
-    """Require an exact optimal status from an exposed cvxpy problem."""
+    """要求可检查的 cvxpy 问题具有精确的 optimal 状态。"""
     if problem.status != cp.OPTIMAL:
         raise RuntimeError(f"{name} solver status is {problem.status!r}, not {cp.OPTIMAL!r}.")
 
@@ -296,7 +307,7 @@ PPO_MAX_SHARPE_WARNING_PATTERN = (
 # %%
 @contextmanager
 def suppress_riskfolio_cvxpy_star_warning():
-    """Suppress only Riskfolio's pinned cvxpy star-multiplication warning."""
+    """仅屏蔽固定版本 Riskfolio 产生的 cvxpy 星号乘法警告。"""
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",
@@ -309,7 +320,7 @@ def suppress_riskfolio_cvxpy_star_warning():
 
 @contextmanager
 def suppress_ppo_max_sharpe_objective_warning():
-    """Suppress only PPO's warning for the intentional regularized Max-Sharpe call."""
+    """仅屏蔽 PPO 对有意调用正则化最大 Sharpe 优化时发出的警告。"""
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",
@@ -322,7 +333,7 @@ def suppress_ppo_max_sharpe_objective_warning():
 
 # %%
 def run_riskfolio(operation, name: str):
-    """Run Riskfolio with scoped warnings and observable cvxpy statuses."""
+    """在限定警告范围并保留 cvxpy 状态可见的条件下运行 Riskfolio。"""
     solver_statuses = []
     original_solve = cp.Problem.solve
 
@@ -346,18 +357,15 @@ def run_riskfolio(operation, name: str):
 
 
 # %% [markdown]
-# Each filter names a message, a category and the module that raises it, so it cannot grow to
-# cover a warning it was not written for. A convergence failure or a numerical warning from
-# anywhere else still reaches the page, which is the reason to scope a filter this narrowly
-# rather than turning warnings off around the call.
+# 每个筛选器都指定了警告消息、类别和发出警告的模块，因此不会扩展到未明确处理的警告。若优化不收敛或其他位置出现数值警告，仍会正常报告；这正是将警告筛选器限定在如此小的范围内，而不是在整个调用期间关闭警告的原因。
 
 # %% [markdown]
-# skfolio receives explicit empirical estimators so its moment contract does not depend on defaults.
+# 为 skfolio 显式提供经验估计器，避免矩的计算口径依赖默认设置。
 
 
 # %%
 def common_empirical_prior() -> EmpiricalPrior:
-    """Return skfolio's explicit arithmetic sample-moment estimators."""
+    """返回 skfolio 显式指定的算术样本矩估计器。"""
     return EmpiricalPrior(
         mu_estimator=EmpiricalMu(),
         covariance_estimator=EmpiricalCovariance(ddof=1, nearest=False),
@@ -365,15 +373,12 @@ def common_empirical_prior() -> EmpiricalPrior:
 
 
 # %% [markdown]
-# ### Expected Returns & Covariance
+# <a id="expected-returns--covariance"></a>
+#
+# ### 预期收益与协方差
 
 # %% [markdown]
-# The three libraries disagree about units: PyPortfolioOpt expects annualized moments, while
-# Riskfolio-Lib and skfolio are given the daily moments and a daily hurdle and optimize in daily
-# units - the annualization of frontier statistics and evaluation metrics is done separately below,
-# by this notebook, not inside them. Estimating once
-# in daily units and converting at each boundary is what makes the comparison one problem rather
-# than three - otherwise a difference in results could be a difference in what was estimated.
+# 三个库采用的单位不同：PyPortfolioOpt 需要年化矩，而 Riskfolio-Lib 和 skfolio 接收日频矩及日频门槛，并在日频单位下优化。有效前沿统计量和评估指标的年化会由本 notebook 在下方单独完成，而非在库内部进行。先在日频单位下统一估计，再在每个库接口处换算，才能确保比较的是同一个问题，而非三个不同的估计问题。
 
 # %%
 common_mean_daily = train_returns.mean()
@@ -385,16 +390,12 @@ print(f"Expected returns range: [{mu.min():.2%}, {mu.max():.2%}]")
 print(f"Covariance matrix shape: {S.shape}")
 
 # %% [markdown]
-# A long-only Max-Sharpe risky portfolio requires at least one positive expected excess return.
-# When that precondition fails, every library receives the same decision before its API boundary:
-# allocate the whole portfolio to cash at the declared hurdle and report `cash_precheck` instead
-# of invoking a ratio solver. This is an economic policy, not a fallback to a different risky
-# objective.
+# 仅做多的最大 Sharpe 风险资产组合至少需要一项资产的预期超额收益为正。如果不满足这一前提，所有库都会在进入各自 API 前执行相同决策：按照声明的门槛将整个组合配置为现金，并报告 `cash_precheck`，而不是调用比率优化器。这是一项经济政策，并非回退到另一个风险资产目标。
 
 
 # %%
 def max_sharpe_regime(expected_returns: pd.Series, risk_free_rate: float) -> str:
-    """Choose the predeclared risky-optimization or cash regime."""
+    """根据预先声明的规则选择风险资产优化或现金配置状态。"""
     best_excess_return = float((expected_returns - risk_free_rate).max())
     if best_excess_return <= MAX_SHARPE_EXCESS_TOLERANCE:
         return INFEASIBLE_MAX_SHARPE_POLICY
@@ -408,12 +409,12 @@ if full_training_regime != "optimize":
 print(f"Full-training Max-Sharpe regime: {full_training_regime}")
 
 # %% [markdown]
-# PyPortfolioOpt is easiest to read because it exposes the classical MVO inputs
-# directly. That simplicity is valuable for teaching, but it also means the user
-# has to be explicit about robustness choices like shrinkage and regularization.
+# PyPortfolioOpt 直接暴露经典 MVO 的输入，因此最容易理解。这种简洁性有助于教学，但也意味着使用者必须明确选择收缩估计和正则化等稳健性方法。
 
 # %% [markdown]
-# ### Max Sharpe Portfolio
+# <a id="max-sharpe-portfolio"></a>
+#
+# ### 最大 Sharpe 组合
 
 # %%
 ef = EfficientFrontier(mu, S)
@@ -422,7 +423,9 @@ assert_optimal_status(ef._opt, "PPO Max Sharpe")
 weights_pypfopt_sharpe = align_weights(weights_sharpe, "PPO: Max Sharpe")
 
 # %% [markdown]
-# ### Min Volatility Portfolio
+# <a id="min-volatility-portfolio"></a>
+#
+# ### 最低波动率组合
 
 # %%
 ef = EfficientFrontier(mu, S)
@@ -431,7 +434,9 @@ assert_optimal_status(ef._opt, "PPO minimum volatility")
 weights_pypfopt_minvol = align_weights(weights_minvol, "PPO: Min Vol")
 
 # %% [markdown]
-# ### CVaR Optimization
+# <a id="cvar-optimization"></a>
+#
+# ### CVaR 优化
 
 # %%
 cvar = EfficientCVaR(
@@ -445,7 +450,9 @@ assert_optimal_status(cvar._opt, "PPO minimum CVaR")
 weights_pypfopt_cvar = align_weights(weights_cvar, "PPO: Min CVaR")
 
 # %% [markdown]
-# ### Hierarchical Risk Parity (HRP)
+# <a id="hierarchical-risk-parity-hrp"></a>
+#
+# ### 层次风险平价（HRP）
 
 # %%
 hrp = HRPOpt(train_returns)
@@ -453,10 +460,12 @@ hrp.optimize(linkage_method="ward")
 weights_pypfopt_hrp = align_weights(hrp.clean_weights(), "PPO: HRP")
 
 # %% [markdown]
-# ### Covariance Shrinkage (Ledoit-Wolf)
+# <a id="covariance-shrinkage-ledoit-wolf"></a>
+#
+# ### 协方差收缩（Ledoit-Wolf）
 
 # %%
-# Shrinkage estimator for more robust covariance
+# 用于获得更稳健协方差估计的收缩方法。
 S_shrunk = risk_models.CovarianceShrinkage(train_prices).ledoit_wolf()
 
 ef_shrunk = EfficientFrontier(mu, S_shrunk)
@@ -465,12 +474,14 @@ assert_optimal_status(ef_shrunk._opt, "PPO shrinkage Max Sharpe")
 weights_pypfopt_shrunk = align_weights(weights_shrunk, "PPO: Shrinkage")
 
 # %% [markdown]
-# ## Part 2: Riskfolio-Lib
+# <a id="part-2-riskfolio-lib"></a>
 #
-# Riskfolio-Lib exposes several risk families through one portfolio object.
+# ## 第二部分：Riskfolio-Lib
+#
+# Riskfolio-Lib 通过一个 Portfolio 对象提供多类风险度量。
 
 # %%
-# Create the portfolio object and pass the already-defined sample moments explicitly.
+# 创建组合对象，并显式传入前面已定义的样本矩。
 port = rp.Portfolio(returns=train_returns)
 port.mu = common_mean_daily.to_frame().T
 port.cov = common_cov_daily
@@ -485,18 +496,21 @@ if not np.allclose(port.cov.to_numpy(), common_cov_daily.to_numpy()):
     raise RuntimeError("Riskfolio covariance drifted from the common daily estimator.")
 
 # %% [markdown]
-# ### Available Risk Measures
+# <a id="available-risk-measures"></a>
 #
-# The pinned Riskfolio runtime includes multiple risk families. This notebook uses:
-# - **Deviation-based**: MV, MAD, MSV, GMD, KT, SKT
-# - **Quantile-based**: CVaR, EVaR, RLVaR, WR
-# - **Drawdown-based**: MDD, ADD, CDaR, EDaR, RLDaR, UCI
+# ### 可用的风险度量
 #
-# Standard deviation, maximum drawdown, and CDaR appear as ratio objectives. CVaR is
-# handled separately as the same minimum-risk task used by the other two libraries.
+# 固定版本的 Riskfolio 运行环境包含多类风险度量。本 notebook 使用：
+# - **基于偏差**：MV、MAD、MSV、GMD、KT、SKT。
+# - **基于分位数**：CVaR、EVaR、RLVaR、WR。
+# - **基于回撤**：MDD、ADD、CDaR、EDaR、RLDaR、UCI。
+#
+# 标准差、最大回撤和 CDaR 在此作为比率优化目标出现。CVaR 则单独处理，采用与另外两个库相同的最小风险目标。
 
 # %% [markdown]
-# ### Max Sharpe with Different Risk Measures
+# <a id="max-sharpe-with-different-risk-measures"></a>
+#
+# ### 使用不同风险度量优化最大 Sharpe
 
 # %%
 risk_measures = {
@@ -522,7 +536,7 @@ for rm, name in risk_measures.items():
     n_pos = int((weights > ACTIVE_WEIGHT_THRESHOLD).sum())
     print(f"{name}: {n_pos} positions")
 
-# Match PyPortfolioOpt and skfolio: long-only, fully invested, minimum empirical CVaR.
+# 匹配 PyPortfolioOpt 和 skfolio 的设定：仅做多、满仓，并最小化经验 CVaR。
 result_cvar = run_riskfolio(
     lambda: port.optimization(
         model="Classic",
@@ -540,16 +554,18 @@ print(
 )
 
 # %% [markdown]
-# ### Risk Parity
+# <a id="risk-parity"></a>
+#
+# ### 风险平价
 
 # %%
-# Risk parity: equal risk contribution from each asset
+# 风险平价：每项资产对风险的贡献相等。
 weights_rp = run_riskfolio(
     lambda: port.rp_optimization(
         model="Classic",
         rm="MV",
         rf=RISK_FREE_RATE_DAILY,
-        b=None,  # Equal risk contribution
+        b=None,  # 等风险贡献
         hist=True,
     ),
     "risk parity",
@@ -559,10 +575,12 @@ n_pos = int((riskfolio_weights["Risk Parity"] > ACTIVE_WEIGHT_THRESHOLD).sum())
 print(f"Risk Parity: {n_pos} positions")
 
 # %% [markdown]
-# ### Efficient Frontier Comparison
+# <a id="efficient-frontier-comparison"></a>
+#
+# ### 有效前沿比较
 
 # %%
-# Compute efficient frontiers for different risk measures
+# 计算不同风险度量下的有效前沿。
 frontier_mv = run_riskfolio(
     lambda: port.efficient_frontier(
         model="Classic",
@@ -585,9 +603,9 @@ frontier_cvar = run_riskfolio(
 )
 
 
-# Convert to plottable format
+# 转换为可绘图的数据格式。
 def frontier_to_df(frontier, mean_returns, covariance, name):
-    """Convert riskfolio frontier to DataFrame with risk-return."""
+    """将 Riskfolio 有效前沿转换为包含风险与收益的 DataFrame。"""
     results = []
     mean_flat = mean_returns.values.flatten()
     for col in frontier.columns:
@@ -603,7 +621,7 @@ ef_mv = frontier_to_df(frontier_mv, port.mu, cov_np, "Mean-Variance")
 ef_cvar = frontier_to_df(frontier_cvar, port.mu, cov_np, "CVaR")
 
 # %%
-# Plot both efficient frontiers
+# 绘制两种有效前沿。
 fig = go.Figure()
 
 fig.add_scatter(
@@ -636,22 +654,24 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two curves are training diagnostics, not test performance. They show which allocations
-# each risk definition considers efficient before any later return is observed.
+# 两条曲线是训练期诊断，而非测试期表现。它们展示的是后续收益尚未发生时，各种风险定义认为哪些配置有效。
 
 # %% [markdown]
-# ## Part 3: skfolio
+# <a id="part-3-skfolio"></a>
 #
-# skfolio is the newest of the three libraries surveyed here; it exposes a sklearn-style
-# fit/predict API with built-in cross-validation and hyperparameter tuning.
+# ## 第三部分：skfolio
+#
+# 在此考察的三个库中，skfolio 最新；它提供 sklearn 风格的 fit/predict API，并内置交叉验证和超参数调优。
 
 # %% [markdown]
-# ### Mean-Risk Optimization
+# <a id="mean-risk-optimization"></a>
 #
-# skfolio uses sklearn-compatible estimators that can be used in pipelines.
+# ### 均值-风险优化
+#
+# skfolio 使用兼容 sklearn 的估计器，可以放入处理流水线中。
 
 # %%
-# Max Sharpe with skfolio
+# 使用 skfolio 优化最大 Sharpe。
 model_sharpe = MeanRisk(
     objective_function=ObjectiveFunction.MAXIMIZE_RATIO,
     risk_measure=RiskMeasure.VARIANCE,
@@ -677,7 +697,7 @@ print(f"skfolio Max Sharpe - Fitted {len(model_sharpe.weights_)} assets")
 weights_skfolio_sharpe = align_weights(model_sharpe.weights_, "SKF: Max Sharpe")
 
 # %%
-# Min Variance with skfolio
+# 使用 skfolio 优化最小方差。
 model_minvar = MeanRisk(
     objective_function=ObjectiveFunction.MINIMIZE_RISK,
     risk_measure=RiskMeasure.VARIANCE,
@@ -695,7 +715,7 @@ assert_optimal_status(model_minvar.problem_, "skfolio minimum variance")
 weights_skfolio_minvar = align_weights(model_minvar.weights_, "SKF: Min Var")
 
 # %%
-# CVaR optimization
+# CVaR 优化。
 model_cvar = MeanRisk(
     objective_function=ObjectiveFunction.MINIMIZE_RISK,
     risk_measure=RiskMeasure.CVAR,
@@ -714,15 +734,16 @@ assert_optimal_status(model_cvar.problem_, "skfolio minimum CVaR")
 weights_skfolio_cvar = align_weights(model_cvar.weights_, "SKF: Min CVaR")
 
 # %% [markdown]
-# ### Independent Common-Objective Checks
+# <a id="independent-common-objective-checks"></a>
 #
-# The libraries use different parameter units and solver wrappers. These independent
-# optimizations verify that the boundaries still represent one economic problem.
+# ### 对共同目标进行独立核验
+#
+# 各库的参数单位和求解器封装不同。下面的独立优化会验证各接口边界处传递的仍是同一个经济问题。
 
 
 # %%
 def negative_common_sharpe(weights: np.ndarray) -> float:
-    """Evaluate the shared daily arithmetic excess-return-to-volatility objective."""
+    """计算共同的日频算术超额收益/波动率目标。"""
     excess_return = weights @ common_mean_daily.to_numpy() - RISK_FREE_RATE_DAILY
     volatility = np.sqrt(weights @ common_cov_daily.to_numpy() @ weights)
     return -float(excess_return / volatility)
@@ -754,12 +775,10 @@ for library, weights in common_sharpe_weights.items():
     print(f"{library} Max-Sharpe vs independent oracle: {weight_difference:.2e}")
 
 # %% [markdown]
-# The matching CVaR task minimizes the historical loss tail at the declared confidence level -
-# `CVAR_CONFIDENCE` in the settings cell - with long-only weights that sum to one and no return
-# target or ratio objective.
+# 对应的 CVaR 任务是在声明的置信水平（设置单元中的 `CVAR_CONFIDENCE`）下最小化历史损失尾部；权重为仅做多且总和为1，不设收益目标或比率目标。
 
 # %%
-# Minimum empirical CVaR is a linear program over weights, the VaR threshold, and tail slacks.
+# 最小经验 CVaR 可以表示为关于权重、VaR 阈值和尾部松弛变量的线性规划。
 training_scenarios = train_returns.to_numpy()
 n_scenarios = len(training_scenarios)
 tail_coefficient = 1 / ((1 - CVAR_CONFIDENCE) * n_scenarios)
@@ -790,7 +809,7 @@ if not cvar_oracle.success:
 
 # %%
 def empirical_cvar(weights: pd.Series) -> float:
-    """Evaluate the same historical-loss CVaR minimized by the independent LP."""
+    """计算独立线性规划所优化的同一历史损失 CVaR。"""
     losses = -(training_scenarios @ weights.to_numpy())
     threshold = np.quantile(losses, CVAR_CONFIDENCE, method="lower")
     return float(threshold + tail_coefficient * np.maximum(losses - threshold, 0).sum())
@@ -810,10 +829,12 @@ for library, weights in common_cvar_weights.items():
     print(f"{library} minimum-CVaR objective gap: {objective_gap:.2e}")
 
 # %% [markdown]
-# ### Hierarchical Risk Parity
+# <a id="hierarchical-risk-parity"></a>
+#
+# ### 层次风险平价
 
 # %%
-# HRP with skfolio
+# 使用 skfolio 计算 HRP。
 model_hrp = HierarchicalRiskParity(
     risk_measure=RiskMeasure.VARIANCE,
     distance_estimator=PearsonDistance(),
@@ -824,14 +845,14 @@ model_hrp.fit(train_returns)
 weights_skfolio_hrp = align_weights(model_hrp.weights_, "SKF: HRP")
 
 # %% [markdown]
-# ### sklearn Integration: Walk-Forward Cross-Validation
+# <a id="sklearn-integration-walk-forward-cross-validation"></a>
 #
-# One of skfolio's key advantages is native sklearn compatibility,
-# including built-in walk-forward and combinatorial purged cross-validation.
-# Here we apply the same Max-Sharpe feasibility policy before every fold fit.
+# ### sklearn 集成：向前滚动交叉验证
+#
+# skfolio 的一项主要优势是原生兼容 sklearn，包括内置的向前滚动交叉验证和组合清除式交叉验证。这里在每折拟合之前都会应用相同的最大 Sharpe 可行性策略。
 
 # %%
-# Walk-forward cross-validation: one trading year for fitting, then one quarter for validation.
+# 向前滚动交叉验证：使用一个交易年进行拟合，再用一个季度进行验证。
 CV_TRAIN_SIZE = 252
 CV_TEST_SIZE = 63
 cv = WalkForward(train_size=CV_TRAIN_SIZE, test_size=CV_TEST_SIZE)
@@ -843,9 +864,7 @@ print(
 fold_records = []
 
 # %% [markdown]
-# Feasible folds invoke the unchanged Max-Sharpe estimator and require an exact solver status.
-# Infeasible folds hold cash at the declared hurdle without calling a ratio solver; the rate
-# is the one printed in the settings block.
+# 可行的折使用未经改动的最大 Sharpe 估计器，并要求求解器状态为精确 optimal。不可行的折则按声明的门槛持有现金，不调用比率求解器；所用利率就是设置区块中打印的利率。
 
 # %%
 for fold, (train_indices, test_indices) in enumerate(cv.split(train_returns)):
@@ -892,8 +911,7 @@ print(f"\nWalk-forward regimes: {n_splits - cash_folds} optimized, {cash_folds} 
 fold_summary
 
 # %% [markdown]
-# This demonstration stays inside the training window. Cash rows are explicit feasibility
-# decisions at the declared hurdle, while optimized rows expose the solver status and breadth.
+# 此演示完全位于训练窗口内。现金行明确表示根据所声明门槛作出的可行性决定；优化结果行则展示求解器状态和配置广度。
 
 # %%
 portfolios_skf = {
@@ -916,44 +934,41 @@ skfolio_summary = pl.DataFrame(
 skfolio_summary
 
 # %% [markdown]
-# These summary lines are a quick implementation check: if one model keeps producing
-# extremely concentrated portfolios, it may be using the same objective as the others
-# but with very different practical behavior.
+# 这些汇总行可用于快速检查实现：如果某个模型持续产生高度集中的组合，它可能使用了与其他模型相同的目标，但实际行为却大不相同。
 
 # %% [markdown]
-# ## Part 4: The fourteen allocations and the equal-weight benchmark on the test window
+# <a id="part-4-the-fourteen-allocations-and-the-equal-weight-benchmark-on-the-test-window"></a>
 #
-# Every allocation above was fitted on the training panel and is now frozen. Scoring them all
-# on the same later returns is what separates a difference in objective from a difference in
-# API: two libraries solving the same problem should land in the same place, and where they do
-# not, the reason is a different default rather than a different method.
+# ## 第四部分：测试窗口上的14种配置与等权基准
+#
+# 上述每种配置都在训练面板上拟合，现在已冻结。使用相同的后续收益为它们统一评分，才能将目标不同与 API 不同区分开来：若两个库求解同一问题，它们应得到相同结果；若没有，原因应是默认设置不同，而非方法不同。
 
 # %%
-# Collect all portfolio weights
+# 收集所有组合权重。
 all_portfolios = {
-    # PyPortfolioOpt
+    # PyPortfolioOpt 配置
     "PPO: Max Sharpe": weights_pypfopt_sharpe,
     "PPO: Min Vol": weights_pypfopt_minvol,
     "PPO: Min CVaR": weights_pypfopt_cvar,
     "PPO: HRP": weights_pypfopt_hrp,
     "PPO: Shrinkage": weights_pypfopt_shrunk,
-    # Riskfolio-Lib
+    # Riskfolio-Lib 配置
     "RF: Std Dev": riskfolio_weights["Standard Deviation"],
     "RF: Min CVaR": riskfolio_weights["Minimum CVaR"],
     "RF: Max DD": riskfolio_weights["Max Drawdown"],
     "RF: Conditional DaR": riskfolio_weights["Conditional DaR"],
     "RF: Risk Parity": riskfolio_weights["Risk Parity"],
-    # skfolio
+    # skfolio 配置
     "SKF: Max Sharpe": weights_skfolio_sharpe,
     "SKF: Min Var": weights_skfolio_minvar,
     "SKF: Min CVaR": weights_skfolio_cvar,
     "SKF: HRP": weights_skfolio_hrp,
-    # Benchmark
+    # 基准
     "Equal Weight": pd.Series(1 / num_stocks, index=tickers),
 }
 
 # %%
-# Compute portfolio returns for each strategy
+# 计算每种策略的组合收益。
 test_returns_np = test_returns.values
 test_dates = test_returns.index.tolist()
 
@@ -962,10 +977,12 @@ for name, weights in all_portfolios.items():
     portfolio_returns[name] = test_returns_np @ weights.reindex(tickers).values
 
 # %% [markdown]
-# ### Risk and return over the test window
+# <a id="risk-and-return-over-the-test-window"></a>
+#
+# ### 测试窗口上的风险与收益
 
 # %%
-# Comprehensive evaluation using PortfolioAnalysis
+# 使用 PortfolioAnalysis 进行全面评估。
 evaluation_results = []
 
 for name, pf_returns in portfolio_returns.items():
@@ -998,19 +1015,17 @@ eval_df = pl.DataFrame(evaluation_results).sort("sharpe", descending=True)
 eval_df
 
 # %% [markdown]
-# These metrics describe frozen allocations on later returns. They support comparison of
-# implementations, and one historical test is not grounds for choosing an implementation
-# permanently.
+# 这些指标描述的是冻结配置在后续收益上的表现。它们可用于比较实现方式，但一次历史测试不足以成为永久选择某种实现的依据。
 
 # %% [markdown]
-# ### What one of them costs to hold
+# <a id="what-one-of-them-costs-to-hold"></a>
 #
-# Vectorized matrix multiplication is useful for comparing optimizers under identical assumptions.
-# To connect this to deployable execution, replay one optimized portfolio through Engine.
+# ### 持有其中一种配置的成本
+#
+# 向量化矩阵乘法有助于在相同假设下比较优化器。为了将该比较与可部署的执行过程衔接起来，再将其中一个优化组合通过 Engine 重放。
 
 # %% [markdown]
-# The bridge strategy restores the same frozen target each day. The engine then adds
-# next-bar timing, slippage, and commissions without changing the allocation policy.
+# 对照桥中的策略每天都会恢复到相同的冻结目标权重。引擎在不改变配置策略的情况下，加入下一根柱成交时序、滑点和佣金。
 
 
 # %%
@@ -1033,7 +1048,7 @@ class DailyTargetWeightStrategy(Strategy):
 
 
 # %%
-# Build engine inputs from the selected library portfolio and the price panel.
+# 根据选定的库组合和价格面板构建引擎输入。
 bridge_name = "PPO: Max Sharpe"
 engine_target_weights = {
     ticker: float(weight)
@@ -1051,7 +1066,7 @@ test_prices_long = (
 )
 
 # %%
-# Run the execution-aware simulation and collect daily returns.
+# 运行考虑执行过程的模拟并收集日收益。
 engine = Engine(
     feed=DataFeed(prices_df=test_prices_long),
     strategy=DailyTargetWeightStrategy(engine_target_weights, allow_short=allow_short_engine),
@@ -1074,8 +1089,7 @@ engine_daily = (
         pl.col("return_pct").alias("engine_return"),
     )
 )
-# NEXT_BAR cannot hold the target during the first test return. Exclude that warm-up
-# observation from both paths, then require an identical one-to-one scored date set.
+# 在测试期的第一个收益时段，NEXT_BAR 尚未持有目标头寸。应从两条路径中都排除该预热观测值，然后要求两者评分日期集合完全一致且一一对应。
 warmup_timestamp = pl.Series("timestamp", [test_dates[0]]).cast(pl.Datetime("us")).item()
 vectorized_daily = pl.DataFrame(
     {
@@ -1089,7 +1103,7 @@ if engine_scored["timestamp"].to_list() != vectorized_daily["timestamp"].to_list
     raise RuntimeError("Engine and vectorized bridge do not contain identical scored bars.")
 
 # %%
-# Compare vectorized and engine results on the asserted common date set.
+# 在已断言一致的共同日期集合上比较向量化结果和引擎结果。
 bridge = (
     vectorized_daily.join(engine_scored, on="timestamp", how="inner", validate="1:1")
     .drop_nulls(["vectorized_return", "engine_return"])
@@ -1124,16 +1138,14 @@ print(
 print(f"  Vectorized MaxDD={vec_stats.max_drawdown:.2%}, Engine MaxDD={eng_stats.max_drawdown:.2%}")
 
 # %% [markdown]
-# The first test return is an explicit NEXT_BAR warm-up and is absent from both scored paths.
-# Every reported bridge observation therefore has prior target exposure in the vectorized and
-# Engine paths; any remaining gap reflects fills and declared costs on identical bars.
+# 测试期的首个收益是明确的 NEXT_BAR 预热区间，已从两条评分路径中排除。因此，对照桥中的每个观测值在向量化路径和 Engine 路径中都有此前的目标敞口；剩余差距体现的是相同柱上的成交和声明成本。
 
 # %% [markdown]
-# ### Growth paths of the comparable implementations
+# <a id="growth-paths-of-the-comparable-implementations"></a>
 #
-# The growth chart focuses on the comparable Max-Sharpe implementations and an equal-weight
-# benchmark. Showing four lines preserves the cross-library comparison without a fifteen-line
-# legend obscuring the evidence.
+# ### 可比较实现的增长路径
+#
+# 增长图聚焦可比较的最大 Sharpe 实现及等权基准。展示四条线既能保留跨库比较，又可避免15行图例遮挡信息。
 
 # %%
 growth_methods = ["PPO: Max Sharpe", "RF: Std Dev", "SKF: Max Sharpe", "Equal Weight"]
@@ -1148,16 +1160,14 @@ cumulative_growth = {name: np.cumprod(1 + portfolio_returns[name]) for name in g
 fig = go.Figure()
 for name in growth_methods:
     fig.add_scatter(
-        # datetime64 rather than the index's pandas Timestamps: the static-image writer that
-        # renders this figure alongside the interactive one cannot serialize a Timestamp.
+        # 使用 datetime64 而非索引中的 pandas Timestamp：静态图像输出器需要和交互图一起渲染此图，但无法序列化 Timestamp。
         x=np.asarray(test_dates, dtype="datetime64[ns]"),
         y=cumulative_growth[name],
         mode="lines",
         name=name,
         line=dict(
             color=growth_colors[name],
-            # The benchmark is drawn as context, so it is the dashed neutral line and the
-            # three optimized paths are weighted alike - none of them is the subject.
+            # 基准只作为背景参照，因此使用中性色虚线；三个优化路径的线宽相同，因为它们都不是单独的分析对象。
             width=2,
             dash="dash" if name == "Equal Weight" else "solid",
         ),
@@ -1178,8 +1188,7 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The risk-return map retains every configuration but uses color only for library identity.
-# Hover labels carry the optimizer name, avoiding a fifteen-color legend.
+# 风险收益图保留所有配置，但颜色仅用于区分库。悬停标签显示优化器名称，从而避免使用15种颜色的图例。
 
 # %%
 eval_pd = eval_df.to_pandas()
@@ -1223,12 +1232,10 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Overlapping points reveal when API choice matters less than objective choice. The chart reports
-# a historical test, while the training-only walk-forward exercise provides the stability context.
+# 点位重叠时，说明 API 选择的影响可能小于优化目标的影响。该图报告的是一次历史测试，而仅在训练窗口中进行的向前滚动练习则提供稳定性背景。
 
 # %% [markdown]
-# A rank heatmap compares unlike metrics without pretending their raw scales are commensurate.
-# Higher ranks are better for every displayed column, including less-negative loss measures.
+# 排名热力图可以比较不同指标，而不假装它们的原始尺度彼此一致。所有列中，排名越高越好，包括数值越不负越好的损失类指标。
 
 # %%
 metrics_cols = ["sharpe", "sortino", "calmar", "max_drawdown", "var_95"]
@@ -1270,12 +1277,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# An allocation ranking mid-table on every column is a different thing from one ranking first
-# on a single column and last elsewhere, and the heatmap is where that shows. It remains a
-# diagnostic of this test period rather than a second selection stage.
+# 在每列中都排名居中的配置，与只在一列中排名第一、在其他列中排名最后的配置并不相同；热力图能直观呈现这一点。它仍然只是本测试期的诊断结果，而非第二轮选择。
 
 # %% [markdown]
-# ### Weight Distribution Comparison
+# <a id="weight-distribution-comparison"></a>
+#
+# ### 权重分布比较
 
 # %%
 concentration_stats = []
@@ -1301,11 +1308,12 @@ conc_df = pl.DataFrame(concentration_stats).sort("hhi", descending=True)
 conc_df
 
 # %% [markdown]
-# HHI turns visual concentration into a comparable statistic. A value near the equal-weight
-# reference indicates broad diversification; larger values expose greater single-name dependence.
+# HHI 将肉眼观察到的集中度转化为可比较的统计量。数值接近等权参考值表示分散程度较高；数值越大则表明越依赖少数单一资产。
 
 # %% [markdown]
-# ### How much each allocation depends on one name
+# <a id="how-much-each-allocation-depends-on-one-name"></a>
+#
+# ### 各配置对单项资产的依赖程度
 
 # %%
 fig = make_subplots(
@@ -1328,8 +1336,7 @@ print(
 )
 
 # %% [markdown]
-# Horizontal bars keep all portfolio labels readable. The second panel adds the equal-weight
-# HHI as a reference rather than treating the benchmark as another optimized method.
+# 水平条形图使所有组合标签都易于阅读。第二个面板将等权 HHI 作为参照，而不是把基准视为另一种优化方法。
 
 # %%
 fig.add_bar(
@@ -1376,12 +1383,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Part 5: Practical Considerations
+# <a id="part-5-practical-considerations"></a>
 #
-# PyPortfolioOpt exposes objective penalties directly. Comparing two matched pairs shows how a
-# turnover penalty changes trading distance and how L2 regularization changes Max-Sharpe breadth.
-# The library warns that this deliberate objective combination uses its transformed formulation;
-# only that exact warning is scoped to the regularized call below.
+# ## 第五部分：实践考量
+#
+# PyPortfolioOpt 会直接暴露目标惩罚项。对两组匹配方案进行比较，可以看到换手惩罚如何改变交易距离、L2 正则化如何改变最大 Sharpe 组合的持仓广度。该库会警告，这种有意的目标组合使用了经过变换的公式；下方只对正则化调用产生的这条特定警告进行过滤。
 
 # %%
 ef = EfficientFrontier(mu, S)
@@ -1459,38 +1465,32 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## API Ergonomics Comparison
+# <a id="api-ergonomics-comparison"></a>
 #
-# Using all three libraries on the same training and test windows reveals different workflow
-# strengths without treating a one-period ranking as permanent:
+# ## API 易用性比较
 #
-# **PyPortfolioOpt** has the most intuitive API for standard tasks. Creating an
-# `EfficientFrontier`, calling `max_sharpe()`, and inspecting `portfolio_performance()`
-# requires minimal boilerplate. Its built-in objective penalties make turnover and
-# regularization experiments explicit.
+# 在相同训练和测试窗口中使用三个库，可以了解各自工作流的优势，而不把某一期排名视为永久结果：
 #
-# **Riskfolio-Lib** exposes multiple risk families through a single `Portfolio` object.
-# The `optimization()` method
-# accepts string codes for risk measures (`"MV"`, `"CVaR"`, `"MDD"`), making it easy
-# to sweep across objectives programmatically and compare training frontiers.
+# **PyPortfolioOpt** 对标准任务提供最直观的 API。创建 `EfficientFrontier`、调用 `max_sharpe()` 并查看 `portfolio_performance()`，只需很少的样板代码。它内置的目标惩罚项使换手和正则化实验能够被明确表达。
 #
-# **skfolio** stands out for ML integration. Models are sklearn estimators with `fit()` /
-# `predict()` semantics, meaning they slot into `Pipeline`, `GridSearchCV`, and
-# walk-forward cross-validation without adapters. This is a decisive advantage when
-# portfolio construction is one stage in a larger ML workflow.
+# **Riskfolio-Lib** 通过单个 `Portfolio` 对象提供多类风险度量。`optimization()` 方法接受风险度量的字符串代码（`"MV"`、`"CVaR"`、`"MDD"`），便于以编程方式扫描多个目标并比较训练期有效前沿。
 #
-# | Criterion | PyPortfolioOpt | Riskfolio-Lib | skfolio |
+# **skfolio** 的优势在于 ML 集成。模型是遵循 `fit()` / `predict()` 接口语义的 sklearn 估计器，因此无需适配器即可放入 `Pipeline`、`GridSearchCV` 和向前滚动交叉验证。当组合构建只是更大型 ML 工作流中的一个环节时，这是显著优势。
+#
+# | 标准 | PyPortfolioOpt | Riskfolio-Lib | skfolio |
 # |-----------|----------------|---------------|---------|
-# | Optimizer-object workflow | Native | Portfolio object | Estimator object |
-# | Multiple risk families | Selected classes | Unified interface | Selected estimators |
-# | ML pipeline integration | Manual | Manual | Native sklearn style |
-# | Cross-validation | Manual | Manual | Built-in (WalkForward, CPCV) |
-# | Objective penalties | Native | Via model settings | Via constraints/settings |
+# | 优化器对象工作流 | 原生支持 | Portfolio 对象 | 估计器对象 |
+# | 多类风险指标 | 部分类别 | 统一接口 | 部分估计器 |
+# | ML 工作流集成 | 手动 | 手动 | 原生 sklearn 风格 |
+# | 交叉验证 | 手动 | 手动 | 内置（WalkForward、CPCV） |
+# | 目标惩罚项 | 原生支持 | 通过模型设置 | 通过约束/设置 |
 
 # %% [markdown]
-# ## What the four comparisons produced
+# <a id="what-the-four-comparisons-produced"></a>
 #
-# Four numbers close the notebook, and each one answers a question the sections above set up.
+# ## 四项比较的结果
+#
+# 四个数值总结了本 notebook 的比较，每个数值都回答了上文提出的一个问题。
 
 # %%
 ppo_test_sharpe = float(eval_df.filter(pl.col("portfolio") == "PPO: Max Sharpe")["sharpe"].item())
@@ -1523,52 +1523,30 @@ display(
 )
 
 # %% [markdown] tags=["results"]
-# The first pair is the one the notebook is built to produce, and the gap between the two
-# libraries is agreement to solver tolerance rather than to the digit. That is the point: the API
-# is not the method, and where two of these libraries differ materially on a problem, it is
-# because a default differs, not because the mathematics does.
+# 第一组是本 notebook 重点要得出的结果：两个库之间的差距在求解器容差范围内，而非逐位完全相同。这正是要说明的重点：API 不等于方法；若两个库在某个问题上出现显著差异，原因是默认设置不同，而非数学方法不同。
 #
-# The other three are about what the comparison leaves out. Routing one allocation through an
-# execution engine moves its Sharpe ratio, and the move is execution timing, fills and costs
-# together: the engine fills on the next bar, so matching the scored dates does not make its
-# exposures identical to the vectorized calculation. Isolating the declared commission and slippage
-# would take two otherwise identical engine runs, one at zero cost. The turnover penalty cuts
-# trading distance, and the L2 penalty widens the number of positions held - both are objective
-# terms, so both are choices a reader makes rather than properties of a library.
+# 另外三个数值说明比较中仍有哪些因素未涵盖。将一种配置送入执行引擎后，Sharpe 会发生变化；这一变化同时来自执行时序、成交和成本：引擎在下一根柱成交，因此评分日期相同并不意味着其敞口与向量化计算完全相同。要单独测量声明的佣金和滑点，需要运行两次其他条件完全相同的引擎，一次设置为零成本。换手惩罚会减少交易距离，L2 惩罚会增加持仓数量——两者都是目标项，因此属于读者自行作出的选择，而非库的固有属性。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The same objective solved by three APIs is one problem, and the check is arithmetic.**
-#    Estimate the moments once, convert at each library's boundary, and matched objectives agree
-#    to solver tolerance. A gap larger than that is a difference in defaults worth finding.
-# 2. **What differs between these libraries is workflow, not answers.** Optimizer objects, a
-#    single portfolio object spanning many risk measures, and sklearn estimators that drop into a
-#    pipeline solve different research problems. Which fits depends on what surrounds the
-#    allocation step.
-# 3. **A penalty is part of the objective, and changes the answer.** Turnover and L2
-#    regularization change the answer, and a library that exposes them makes an explicit choice
-#    out of what would otherwise be an implicit one.
-# 4. **Concentration needs a number.** The Herfindahl index turns "this looks concentrated" into
-#    something comparable across fourteen allocations and against an equal-weight reference.
-# 5. **A ranking on one test window is a description of that window.** Every allocation here is
-#    frozen and scored once; nothing was re-tuned against the result, and nothing here estimates
-#    how the ordering would change on a different split.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **三个 API 求解同一目标时，面对的是同一个问题，检查依据是算术结果。** 只需估计一次各项矩，并在每个库的接口边界进行单位转换，匹配的目标就会在求解器容差范围内得到一致结果。差距若超过该范围，就值得检查默认设置是否不同。
+# 2. **这些库的区别在工作流，而非答案。** 优化器对象、涵盖多种风险指标的单一组合对象，以及能够直接放入流水线的 sklearn 估计器，分别适用于不同研究问题。应根据配置步骤在整体流程中的位置选择。
+# 3. **惩罚项属于目标的一部分，也会改变答案。** 换手惩罚和 L2 正则化都会改变结果；能够显式设置这些项目的库，会把原本隐含的取舍变为明确选择。
+# 4. **集中度需要量化。** Herfindahl 指数将“看起来很集中”转换为可比较的数值，可用于比较14种配置并与等权基准对照。
+# 5. **单个测试窗口上的排名只描述该窗口。** 此处的所有配置都被冻结并且只评分一次；没有根据结果重新调参，也没有估计更换划分后排名会如何变化。
 #
-# - One training window, one test window, one fixed universe assembled from funds that exist
-#   today. A different split date would refit all fourteen allocations.
-# - The library versions are the ones pinned in the `ml4t` image. Breadth and defaults change
-#   between releases, and the workflow comparison is the part of this that ages best.
-# - Only one of the fourteen allocations is put through the execution engine. The others are
-#   compared gross of costs, so the table ranks paper portfolios.
-# - The walk-forward cross-validation runs inside the training window as a stability
-#   demonstration. Each fold's validation observations are held out from that fold's own fit, but
-#   they are not an additional independent test set: every one of them sits inside the training
-#   window, and the test window below was never touched by it.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`09_allocator_comparison`](09_allocator_comparison.ipynb) extends the comparison
-# with explicit estimation-risk controls.
+# ### 已知局限
 #
-# **Book**: Section 17.7 develops the controlled allocator comparison framework.
+# - 一个训练窗口、一个测试窗口，以及一个由当前仍存在的基金构成的固定投资范围。若更改划分日期，14种配置都需要重新拟合。
+# - 使用的是 `ml4t` 镜像中固定的库版本。不同版本的功能范围和默认设置会变化，而工作流比较是本 notebook 中较不易过时的部分。
+# - 14种配置中只有一种通过执行引擎运行，其余配置均按毛收益进行比较，因此表格排名的是纸面组合。
+# - 向前滚动交叉验证在训练窗口内进行，仅作为稳定性演示。每折的验证观测都从该折自身的拟合数据中留出，但它们并非额外的独立测试集：所有这些观测仍位于训练窗口内，下方测试窗口则完全未参与验证。
+#
+# **下一步**：[`09_allocator_comparison`](09_allocator_comparison.ipynb) 将加入明确的估计风险控制，进一步扩展比较。
+#
+# **书中对应内容**：第17.7节介绍受控配置器比较框架。

@@ -14,58 +14,59 @@
 # ---
 
 # %% [markdown]
-# # Inverse Reinforcement Learning for Execution
+# <a id="inverse-reinforcement-learning-for-execution"></a>
 #
-# **Chapter 21: Reinforcement Learning for Execution and Hedging**
+# # 执行问题中的逆强化学习
 #
-# ## Purpose
+# **第 21 章：用于执行与对冲的强化学习**
 #
-# Every notebook before this one was handed an objective and asked for a policy.
-# This one runs the arrow the other way: given a record of what a trader did,
-# what objective would make those actions sensible?
+# <a id="purpose"></a>
 #
-# The question is worth asking because the record is often all there is. A desk
-# can see its own historical fills, or a counterparty's, without any statement
-# of what the schedule behind them was for. Two families of answer are compared
-# here on the same demonstrations. **Behaviour cloning** skips the question and
-# fits the actions directly, which produces a policy and no explanation.
-# **Inverse reinforcement learning** fits a reward, which produces an
-# explanation and, through it, a policy that can in principle be transferred to
-# a market where the original schedule would not apply.
+# ## 目的
 #
-# The demonstrations come from a rule whose objective is already known - TWAP -
-# so the inferred reward can be read against the truth rather than admired.
+# 到目前为止，每个 Notebook 都是在给定目标后求策略。本 Notebook 则反向进行：
+# 已知交易者的行为记录，什么目标能让这些行动显得合理？
 #
-# ## Learning objectives
+# 这个问题值得研究，因为实际工作中往往只有行为记录。交易台可以查看自己的历史
+# 成交记录或交易对手的成交记录，但并不知道执行计划的目标是什么。本节将基于同一
+# 组示范数据比较两类方法。**行为克隆**跳过目标推断，直接拟合行动，因此得到的是
+# 策略，而不是解释。**逆强化学习**拟合奖励函数，从而得到对行为的解释，并据此
+# 获得原则上可迁移到原始执行计划不适用市场中的策略。
 #
-# After working through this notebook you will be able to:
+# 示范数据来自目标已知的规则——TWAP——因此可以根据真实目标检验推断出的奖励，
+# 而非仅仅欣赏结果。
 #
-# - Fit a behaviour clone to state-action pairs from demonstrations, split so
-#   that no two states from one episode straddle the training boundary, and say
-#   why the clone's error grows once it starts driving the environment itself.
-# - Write down a linear reward over execution features and fit it by maximum
-#   entropy over a fixed bank of candidate trajectories, including the partition
-#   function that makes the objective a likelihood.
-# - Fit the same reward by matching expert feature expectations against rollouts
-#   of the current policy, and say which of the two procedures has an objective
-#   it is descending and which does not.
-# - Read a set of inferred reward weights for what they are: a description of
-#   what covaries with the demonstrated behaviour, under a parameterisation that
-#   does not identify a unique reward.
+# <a id="learning-objectives"></a>
 #
-# ## Book reference
+# ## 学习目标
 #
-# Section 21.7, *Inverse reinforcement learning - Learning from observed
-# behavior*.
+# 完成本 Notebook 后，你将能够：
 #
-# ## Prerequisites
+# - 使用示范数据中的状态—行动对拟合行为克隆模型，并按完整回合划分数据，避免同一
+#   回合的状态分处训练边界两侧；并说明克隆模型开始独自驱动环境后误差为何会扩大。
+# - 定义基于执行特征的线性奖励，并在固定的候选轨迹集中通过最大熵方法拟合，其中
+#   包含将目标转化为似然函数的配分函数。
+# - 通过匹配专家的特征期望与当前策略的滚动结果来拟合相同的奖励，并指出这两种
+#   方法中哪一种具有不断优化的明确目标、哪一种没有。
+# - 正确解读推断出的奖励权重：它们描述的是示范行为所伴随的特征，而所用参数化
+#   无法唯一确定一个奖励函数。
 #
-# - `02_optimal_execution_ppo`, for implementation shortfall, TWAP and the
-#   pacing action this notebook's demonstrations are recorded in.
-# - `rl_environments.ExecutionEnv` and `rl_calibration.CryptoMarketCalibrator`.
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+#
+# 第 21.7 节，*逆强化学习：从观察到的行为中学习*。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - `02_optimal_execution_ppo`，介绍实施差额、TWAP 以及本 Notebook 示范数据中记录的
+#   节奏行动。
+# - `rl_environments.ExecutionEnv` 和 `rl_calibration.CryptoMarketCalibrator`。
 
 # %%
-"""Inverse reinforcement learning for execution - infer a reward from demonstrated trades."""
+"""执行问题中的逆强化学习：从示范交易中推断奖励。"""
 
 import warnings
 
@@ -77,47 +78,45 @@ from plotly.subplots import make_subplots
 from sklearn.linear_model import Ridge
 from sklearn.neural_network import MLPRegressor
 
-# Deprecation notices from these dependencies repeat on every environment
-# construction and report nothing about this run. Convergence, overflow and
-# invalid-value warnings stay visible: they report conditions results depend on.
+# 这些依赖项的弃用提示会在每次构造环境时重复出现，与本次运行无关。收敛、溢出和值无效
+# 警告仍然显示，因为结果可能受这些情况影响。
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="gymnasium")
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="sklearn")
 
 from rl_calibration import CryptoMarketCalibrator
 from rl_environments import ExecutionEnv
 
-import utils  # noqa: F401  - sets the Plotly renderer so figures carry a static PNG
+import utils  # noqa: F401  - 设置 Plotly 渲染器，使图表包含静态 PNG
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-TOTAL_SHARES = 5_000  # size of the parent order the expert liquidates
-EXECUTION_HORIZON = 30  # steps available to complete it
-N_EXPERT_TRAJECTORIES = 200  # demonstrations recorded from the expert rule
-TRAIN_FRACTION = 0.8  # share of demonstrations used to fit; the rest are held back
-BC_EPOCHS = 500  # optimiser passes for the neural behaviour clone
-IRL_ITERATIONS = 100  # gradient-ascent steps on the maximum-entropy likelihood
-N_CANDIDATE_TRAJECTORIES = 400  # proposals in the fixed bank the partition sums over
-MAXENT_L2 = 0.05  # ridge penalty on the reward weights
-FEATURE_MATCH_ITERATIONS = 50  # iterations of the feature-expectation baseline
-N_FEATURE_MATCH_TRAJECTORIES = 50  # rollouts per iteration of that baseline
-N_EVALUATION_EPISODES = 200  # episodes every policy is scored on
+TOTAL_SHARES = 5_000  # 专家策略要清算的母订单规模
+EXECUTION_HORIZON = 30  # 完成清仓的可用步数
+N_EXPERT_TRAJECTORIES = 200  # 从专家规则记录的示范轨迹数
+TRAIN_FRACTION = 0.8  # 用于拟合的示范数据比例，其余留作验证
+BC_EPOCHS = 500  # 神经网络行为克隆模型的优化器遍历轮数
+IRL_ITERATIONS = 100  # 最大熵似然的梯度上升步数
+N_CANDIDATE_TRAJECTORIES = 400  # 配分函数求和所用固定候选集中的轨迹数
+MAXENT_L2 = 0.05  # 奖励权重的岭回归惩罚系数
+FEATURE_MATCH_ITERATIONS = 50  # 特征期望匹配基准的迭代次数
+N_FEATURE_MATCH_TRAJECTORIES = 50  # 该基准每次迭代的路径滚动次数
+N_EVALUATION_EPISODES = 200  # 每种策略用于评分的回合数
 SEED = 42
 
 # %%
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ### What the settings decide
+# <a id="what-the-settings-decide"></a>
 #
-# `N_CANDIDATE_TRAJECTORIES` is the one that decides what the maximum-entropy
-# fit can mean. Exact maximum-entropy inverse reinforcement learning normalises
-# over every trajectory the environment admits, which in a continuous action
-# space is uncountable. The implementation here replaces that sum with a fixed
-# bank of proposals, so the likelihood it maximises is a likelihood over that
-# bank. A wider bank is a better approximation and a more expensive one; the
-# bank stays fixed across iterations so that the objective does not move while
-# it is being climbed.
+# ### 参数设定决定什么
+#
+# `N_CANDIDATE_TRAJECTORIES` 决定最大熵拟合结果的含义。精确的最大熵逆强化学习会
+# 对环境允许的所有轨迹进行归一化；在连续动作空间中，这些轨迹不可数。本实现用一组
+# 固定的候选轨迹代替该求和，因此最大化的是这组候选轨迹上的似然。候选集越大，近似
+# 越好，但计算成本也越高。每次迭代都使用同一候选集，确保优化过程中目标函数保持
+# 不变。
 
 # %%
 display(
@@ -137,35 +136,32 @@ display(
 
 
 # %% [markdown]
-# ## 1. The demonstrations
+# <a id="1-the-demonstrations"></a>
 #
-# The expert is **TWAP**, which sells the same quantity at every step. It is a
-# deliberate choice of demonstrator: it is deterministic, so the demonstrations
-# carry no policy noise to be confused with structure, and its objective is
-# already known, so the inferred reward can be checked rather than believed.
+# ## 1. 示范数据
 #
-# What TWAP optimises is worth stating precisely, because it is the thing the
-# inference is trying to recover. Under the Almgren-Chriss decomposition, an
-# execution schedule trades impact cost against timing risk: trading faster
-# pushes the price against the order, trading slower leaves the unsold remainder
-# exposed to whatever the price does next. TWAP is the schedule at the
-# risk-neutral end of that trade-off. It spreads the order out to keep each
-# step's participation, and so its impact, as small as the horizon allows, and
-# it accepts the full timing risk that spreading out creates. It conditions on
-# nothing else: not the spread, not the depth, not the volatility, all of which
-# the environment varies and the observation reports.
+# 专家策略为 **TWAP**，即每步卖出相同数量。选择它作为示范策略是有意为之：其行为
+# 具有确定性，因此示范数据中没有可能与策略结构混淆的策略噪声；而且其目标已知，
+# 因此可以检验推断出的奖励，而非盲目相信。
 #
-# That last point is what makes this a test rather than a demonstration. A
-# reward inferred from these paths that puts weight on depth or volatility has
-# found a correlate, not a preference.
+# 有必要精确说明 TWAP 优化的目标，因为这正是推断算法试图恢复的目标。根据
+# Almgren-Chriss 分解，执行计划要权衡冲击成本与时机风险：交易越快，价格越容易
+# 向不利于订单的方向移动；交易越慢，未售出的部分越容易受到之后价格变动的影响。
+# TWAP 位于这种权衡的风险中性一端。它将订单分散执行，在执行区间允许的范围内尽量
+# 降低每一步的参与率及其冲击成本，同时接受分散执行所带来的全部时机风险。它不会
+# 根据其他因素调整：既不考虑价差、深度，也不考虑波动率，尽管环境会改变这些因素，
+# 观测中也包含这些信息。
+#
+# 最后这一点使本例成为检验，而非演示。从这些路径中推断出的奖励若对深度或波动率
+# 赋予权重，发现的只是相关性，而非 TWAP 的偏好。
 
 # %%
-# Calibrate environment from real data
+# 根据真实数据校准环境
 print("Calibrating simulation from real crypto data...")
 calibrator = CryptoMarketCalibrator("BTCUSDT")
 cal_params = calibrator.get_execution_env_params()
 
-# Create environment
+# 创建环境
 INITIAL_PRICE = 100.0
 
 env = ExecutionEnv(
@@ -177,17 +173,17 @@ env = ExecutionEnv(
 
 
 # %% [markdown]
-# ### Expert Policy (TWAP)
+# <a id="expert-policy-twap"></a>
 #
-# Our "expert" targets one equal schedule slice at each step. The environment
-# exposes actions as normalized pace controls, so the policy converts its target
-# share count through the environment API rather than treating the action as an
-# inventory fraction.
+# ### 专家策略（TWAP）
+#
+# 本例中的“专家”每步都以卖出相同数量为目标。环境将行动定义为归一化的节奏控制量，
+# 因此该策略会通过环境 API 将目标股票数量转换为行动，而非将行动视为库存比例。
 
 
 # %%
 def twap_policy(obs: np.ndarray, env: ExecutionEnv) -> float:
-    """Return the normalized pace action for the environment's TWAP slice."""
+    """返回环境中对应 TWAP 执行份额的归一化节奏行动。"""
     if obs[0] <= 0:
         return 0.0
     target_shares = env.reference_trade_size()
@@ -195,10 +191,12 @@ def twap_policy(obs: np.ndarray, env: ExecutionEnv) -> float:
 
 
 # %% [markdown]
-# ### Collect Expert Demonstrations
+# <a id="collect-expert-demonstrations"></a>
 #
-# Run the TWAP expert for multiple episodes, collecting state-action pairs
-# as training data for both behavior cloning and IRL.
+# ### 收集专家示范数据
+#
+# 在多个回合中运行 TWAP 专家策略，收集状态—行动对，作为行为克隆和逆强化学习的
+# 训练数据。
 
 
 # %%
@@ -235,9 +233,8 @@ def collect_expert_trajectories(
                 "states": np.array(traj_states),
                 "actions": np.array(traj_actions),
                 "total_shortfall": env.total_cost,
-                # The arrival price is the first price of the episode's own path,
-                # which is one return away from `initial_price` and different in
-                # every episode, so each shortfall is normalised by its own.
+                # 到达价格是该回合自身路径上的首个价格，与 `initial_price` 相差一期收益，
+                # 且每个回合都不同，因此每回合的实施差额均以自身到达价格为基准归一化。
                 "arrival_notional": env.arrival_price * env.total_shares,
             }
         )
@@ -274,19 +271,18 @@ notional, with a standard deviation of {expert_std_bps:.1f} basis points.
 )
 
 # %% [markdown]
-# ### What the demonstrations look like
+# <a id="what-the-demonstrations-look-like"></a>
 #
-# The pacing action the expert takes is what both methods below are fitted to,
-# so it is worth seeing before anything is fitted. The left panel is the mean
-# action at each step; the right is the distribution of episode costs.
+# ### 示范数据的形态
 #
-# The left panel is the harder half of the inference problem drawn. The expert's
-# action is the reference pace at every step and the conversion's maximum on the
-# last one, so the demonstrations carry two distinct actions and no variation
-# that any state variable could explain. What varies across the demonstrations
-# is the market the constant action was taken in. A reward inferred from this
-# has almost nothing to separate the features by, which is the setting in which
-# non-identifiability stops being a caveat and starts being the result.
+# 下方两种方法都要拟合专家采取的节奏行动，因此在拟合前值得先观察这些数据。左侧
+# 面板显示每步平均行动；右侧显示各回合成本的分布。
+#
+# 左侧面板展示的是推断问题中更困难的一部分。专家每一步都采用参考节奏，最后一步
+# 则采用该行动允许的最大值；因此，示范数据只包含两种不同的行动，没有任何可由
+# 状态变量解释的行动变化。各份示范数据之间变化的是恒定行动所处的市场状况。基于
+# 这些数据推断出的奖励几乎没有依据区分不同特征。这种情况下，不可识别性不再只是
+# 一条注意事项，而成为了实际结果。
 
 # %%
 expert_action_matrix = np.vstack([traj["actions"] for traj in expert_data["trajectories"]])
@@ -336,33 +332,31 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 2. Behaviour cloning
+# <a id="2-behaviour-cloning"></a>
 #
-# **Behaviour cloning** is imitation without inference: treat each recorded
-# state as an input, the action taken there as the target, and fit a regression.
-# It needs no environment, no reward and no rollouts, which is why it is the
-# first thing to try and the standard against which inference has to justify its
-# extra machinery.
+# ## 2. 行为克隆
 #
-# Two things it cannot do follow directly from what it is. It produces no
-# reward, so it can say what the expert did and never why, and it cannot be
-# transferred to a market where the same objective would imply different
-# actions. And it is trained on states the expert visited while being asked to
-# act in states its own errors take it to - a mismatch called **distribution
-# shift**, whose signature is a clone that fits its held-back demonstrations
-# closely and degrades once it is driving. Section 5 measures both.
+# **行为克隆**是不做推断的模仿：将记录下来的每个状态作为输入，将该状态下采取的
+# 行动作为目标，并拟合一个回归模型。它不需要环境、奖励或路径滚动，因此它是最先
+# 尝试的方法，也是衡量复杂推断方法是否值得额外计算的基准。
 #
-# Two clones are fitted, a ridge regression and a small neural network, so the
-# gap between them says whether the expert's mapping from state to action is
-# linear.
+# 由它的原理直接可知，行为克隆有两项局限。它不会生成奖励，因此只能说明专家做了
+# 什么，无法解释原因；而且当同一目标在另一市场中要求不同的行动时，行为克隆策略
+# 无法直接迁移。它在专家访问过的状态上训练，却需要在自身错误引导到的状态上采取
+# 行动。这种错配称为**分布偏移**，其典型表现是模型能准确拟合留出示范数据，但开始
+# 独自运行后性能便会下降。第 5 节会对这两点进行衡量。
+#
+# 本例会拟合两个克隆模型：岭回归和小型神经网络。两者的表现差异可以说明专家从
+# 状态到行动的映射是否为线性。
 
 # %% [markdown]
-# ### Splitting the demonstrations
+# <a id="splitting-the-demonstrations"></a>
 #
-# The split is by whole episode, not by state-action pair. Adjacent states
-# within one episode differ by one step of inventory and one step of the clock,
-# so a pair-level split would put near-duplicates of a training row into the
-# held-back set and report a fit that has seen its own answers.
+# ### 划分示范数据
+#
+# 按完整回合划分数据，而非按状态—行动对划分。同一回合中相邻状态的库存仅相差
+# 一步，时间也仅相差一个步长；若按单个数据对划分，训练行的近似副本就会出现在
+# 留出集中，导致模型在近似见过答案的情况下报告拟合结果。
 
 # %%
 trajectory_split = int(TRAIN_FRACTION * len(expert_data["trajectories"]))
@@ -377,14 +371,14 @@ print(f"Training samples: {len(X_train)}")
 print(f"Test samples: {len(X_test)}")
 
 # %%
-# Train behavior cloning models (simple and neural network)
+# 训练行为克隆模型（简单模型和神经网络）
 print("\nTraining behavior cloning models...")
 
-# Simple linear model
+# 简单线性模型
 bc_linear = Ridge(alpha=0.1)
 bc_linear.fit(X_train, y_train)
 
-# Neural network
+# 神经网络
 bc_nn = MLPRegressor(
     hidden_layer_sizes=(64, 32),
     max_iter=BC_EPOCHS,
@@ -394,7 +388,7 @@ bc_nn = MLPRegressor(
 )
 bc_nn.fit(X_train, y_train)
 
-# Evaluate
+# 评估
 linear_train_mse = np.mean((bc_linear.predict(X_train) - y_train) ** 2)
 linear_test_mse = np.mean((bc_linear.predict(X_test) - y_test) ** 2)
 nn_train_mse = np.mean((bc_nn.predict(X_train) - y_train) ** 2)
@@ -406,19 +400,19 @@ print(f"  NN     - Train MSE: {nn_train_mse:.6f}, Test MSE: {nn_test_mse:.6f}")
 
 
 # %% [markdown]
-# ### Running the clones in the environment
+# <a id="running-the-clones-in-the-environment"></a>
 #
-# Fitting error on held-back demonstrations is not the quantity of interest.
-# What matters is what happens when the clone is the one choosing the actions,
-# because from the first small error onward it is in states the demonstrations
-# never covered. Every policy in this notebook is run on the same list of
-# episode seeds, so each seed gives every policy the same market path and the
-# differences between them can be taken episode by episode.
+# ### 在环境中运行克隆策略
+#
+# 在留出示范数据上的拟合误差并非关注重点。重要的是当克隆策略开始独自选择行动后
+# 会发生什么，因为一旦出现第一个小误差，它便会到达示范数据从未覆盖的状态。本
+# Notebook 中所有策略都使用同一组回合随机种子运行，因此每个种子都会为所有策略
+# 提供相同的市场路径，策略间差异可按回合逐一计算。
 
 
 # %%
 def evaluate_policy(action_fn, env, episode_seeds: list[int]) -> dict:
-    """Evaluate an action function on a fixed list of common episode seeds."""
+    """使用一组固定且共用的回合随机种子评估行动函数。"""
     shortfalls_bps = []
     action_histories = []
 
@@ -439,7 +433,7 @@ def evaluate_policy(action_fn, env, episode_seeds: list[int]) -> dict:
     return {"shortfalls_bps": np.array(shortfalls_bps), "action_histories": action_histories}
 
 
-# Evaluate BC policies
+# 评估行为克隆策略
 print("\nEvaluating behavior cloning policies...")
 evaluation_seeds = list(range(20_000, 20_000 + N_EVALUATION_EPISODES))
 expert_results = evaluate_policy(lambda obs: twap_policy(obs, env), env, evaluation_seeds)
@@ -452,7 +446,7 @@ bc_nn_results = evaluate_policy(
 
 
 def shortfall_bps(result: dict) -> np.ndarray:
-    """Per-episode implementation shortfall, in basis points of that episode's arrival notional."""
+    """逐回合实施差额，以该回合到达名义金额的基点数表示。"""
     return result["shortfalls_bps"]
 
 
@@ -465,66 +459,61 @@ for label, result in [
     print(f"  {label:16s}: {shortfall_bps(result).mean():+7.1f}")
 
 # %% [markdown]
-# ## 3. Inferring a reward
+# <a id="3-inferring-a-reward"></a>
 #
-# Both inference methods below assume the reward is linear in a fixed set of
-# features of the state and the action,
+# ## 3. 推断奖励
+#
+# 下方两种推断方法都假定奖励是状态和行动的一组固定特征的线性组合，
 #
 # $$R(s, a) = \mathbf{w}^\top \boldsymbol{\phi}(s, a)$$
 #
-# so that a trajectory's total reward is $\mathbf{w}^\top \Phi(\tau)$, with
-# $\Phi(\tau)$ the sum of the feature vector over the trajectory's steps. The
-# question is how to choose $\mathbf{w}$ so that the demonstrations look like
-# something a reward-maximiser would produce.
+# 因此，一条轨迹的总奖励为 $\mathbf{w}^\top \Phi(\tau)$，其中 $\Phi(\tau)$ 为
+# 沿轨迹各步累加的特征向量。接下来需要确定 $\mathbf{w}$，使示范数据看起来像是
+# 奖励最大化策略产生的。
 #
-# ### Maximum entropy
+# <a id="maximum-entropy"></a>
 #
-# The **maximum-entropy** answer is to make the demonstrations likely under a
-# distribution over trajectories that is otherwise as uncommitted as possible.
-# The distribution that maximises entropy subject to matching the expert's
-# feature counts is exponential in the reward,
+# ### 最大熵
+#
+# **最大熵**方法希望示范轨迹在某个轨迹分布下具有较高概率，同时让该分布尽可能
+# 不预设其他偏好。在专家特征计数约束下使熵最大的分布，会随奖励呈指数变化：
 #
 # $$P(\tau \mid \mathbf{w}) =
 # \frac{\exp\!\big(\mathbf{w}^\top \Phi(\tau)\big)}{Z(\mathbf{w})},
 # \qquad Z(\mathbf{w}) = \sum_{\tau' \in \mathcal{T}}
 # \exp\!\big(\mathbf{w}^\top \Phi(\tau')\big)$$
 #
-# and its log-likelihood has a gradient with a readable form: the expert's mean
-# feature count minus the feature count expected under the current
-# distribution. Weights move to make the expert's trajectories more probable
-# relative to everything else in $\mathcal{T}$.
+# 其对数似然梯度有直观形式：专家的平均特征计数减去当前分布下的期望特征计数。
+# 权重更新会提高专家轨迹相对于 $\mathcal{T}$ 中其他轨迹的概率。
 #
-# $Z(\mathbf{w})$ is the whole difficulty. It sums over every trajectory the
-# environment admits, and with a continuous action space that set is
-# uncountable. The implementation here replaces $\mathcal{T}$ with a fixed bank
-# of trajectories, built once before fitting starts and never rebuilt, so that
-# the likelihood is a fixed function of the weights and gradient ascent is
-# climbing a surface that stays still.
+# 困难全部集中在 $Z(\mathbf{w})$。它需要对环境允许的所有轨迹求和，而连续动作空间
+# 允许的轨迹集合不可数。本实现用固定轨迹集取代 $\mathcal{T}$：在拟合前生成一次，
+# 后续不再重新生成。这样，似然便是权重的固定函数，梯度上升所沿着的目标曲面也
+# 不会移动。
 #
-# ### Reading the weights
+# <a id="reading-the-weights"></a>
 #
-# A positive weight means the expert's trajectories score higher when that
-# feature is larger, a negative weight the reverse. Two things that reading does
-# not license: the weights are not comparable across features unless the
-# features are on the same scale, and a large weight is evidence of association
-# with the demonstrated behaviour rather than of a preference the demonstrator
-# holds. Section 6 returns to why the distinction is load-bearing here.
+# ### 如何解读权重
+#
+# 正权重表示该特征越大，专家轨迹得分越高；负权重则相反。但不能据此得出两种结论：
+# 除非特征处于同一尺度，否则不同特征的权重不可比较；较大的权重只能说明它与示范
+# 行为相关，不能证明示范策略偏好该特征。第 6 节会进一步说明这一区别为何至关重要。
 
 
 # %%
 def extract_features(state: np.ndarray, action: float) -> np.ndarray:
     """
-    Extract features for linear reward parameterization.
+    提取用于线性奖励参数化的特征。
 
-    Features designed to capture execution concerns:
-    - inventory_remaining: penalize holding inventory
-    - time_pressure: urgency near deadline
-    - spread_cost: cost of trading at current spread
-    - depth_quality: benefit of trading when liquidity is high
-    - action_pace: normalized pace around the reference schedule
-    - action_inventory_interaction: trade more when inventory is high
+    这些特征用于描述执行问题：
+    - inventory_remaining：持有库存的惩罚
+    - time_pressure：接近截止时间时的紧迫度
+    - spread_cost：当前价差下交易的成本
+    - depth_quality：流动性较高时交易的收益
+    - action_pace：相对于参考执行计划的归一化节奏
+    - action_inventory_interaction：库存较高时加快交易
 
-    State: [inventory_ratio, time_ratio, spread, depth, volatility, regime]
+    状态为：[inventory_ratio, time_ratio, spread, depth, volatility, regime]
     """
     inventory = state[0]
     time_remaining = state[1]
@@ -533,37 +522,38 @@ def extract_features(state: np.ndarray, action: float) -> np.ndarray:
     volatility = state[4]
     regime = state[5]
 
-    # Time pressure increases as deadline approaches
+    # 越接近截止时间，时间压力越大。
     time_pressure = 1.0 - time_remaining
 
     return np.array(
         [
-            # Core execution features
-            inventory,  # 0: remaining inventory (want to reduce)
-            time_pressure * inventory,  # 1: urgency-inventory interaction
-            spread * action,  # 2: spread cost of trading
-            depth * action,  # 3: benefit of trading in deep markets
-            action,  # 4: normalized schedule pace
-            # Risk features
-            volatility * inventory,  # 5: volatility exposure
-            regime * inventory,  # 6: stress regime risk
-            # Interaction
-            action * inventory,  # 7: trade more when inventory high
+            # 核心执行特征
+            inventory,  # 0：剩余库存（目标是减少库存）
+            time_pressure * inventory,  # 1：紧迫度与库存的交互项
+            spread * action,  # 2：交易的价差成本
+            depth * action,  # 3：在市场深度较大时交易的收益
+            action,  # 4：归一化执行节奏
+            # 风险特征
+            volatility * inventory,  # 5：波动率风险敞口
+            regime * inventory,  # 6：压力市场状态下的风险
+            # 交互项
+            action * inventory,  # 7：库存较高时加快交易
         ]
     )
 
 
 # %% [markdown]
-# ### Feature Expectations
+# <a id="feature-expectations"></a>
 #
-# Compute the empirical mean of features across all expert trajectories for a
-# readable baseline. MaxEnt fitting below uses cumulative trajectory feature
-# counts because the likelihood is defined over complete paths.
+# ### 特征期望
+#
+# 计算所有专家轨迹中特征的经验均值，作为直观的基准。下方的最大熵拟合使用轨迹
+# 特征累计计数，因为其似然是针对完整路径定义的。
 
 
 # %%
 def compute_feature_expectations(trajectories: list, extract_fn) -> np.ndarray:
-    """Compute empirical feature expectations from trajectories."""
+    """根据轨迹计算特征的经验期望。"""
     feature_sums = None
     n_samples = 0
 
@@ -581,7 +571,7 @@ def compute_feature_expectations(trajectories: list, extract_fn) -> np.ndarray:
     return feature_sums / n_samples
 
 
-# Compute expert feature expectations
+# 计算专家的特征期望
 expert_features = compute_feature_expectations(expert_data["trajectories"], extract_features)
 print("Expert Feature Expectations:")
 feature_names = [
@@ -599,19 +589,19 @@ for name, val in zip(feature_names, expert_features, strict=False):
 
 
 # %% [markdown]
-# ### Fixed Trajectory Support
+# <a id="fixed-trajectory-support"></a>
 #
-# Exact MaxEnt IRL sums over every feasible trajectory. That is intractable in
-# this continuous environment, so the teaching implementation constructs one
-# fixed candidate bank before fitting. The bank combines expert paths with
-# seeded noisy-TWAP, front-loaded, back-loaded, liquidity-sensitive, and random
-# proposals. Keeping this support fixed is essential: it makes the sampled
-# partition function and likelihood deterministic.
+# ### 固定轨迹支持集
+#
+# 精确的最大熵逆强化学习会对所有可行轨迹求和。在此连续环境中，这在计算上不可行，
+# 因此教学实现会在拟合前构造一个固定的候选集。候选集包含专家路径，以及以固定
+# 随机种子生成的带噪 TWAP、前置执行、后置执行、流动性敏感和随机候选路径。保持
+# 支持集固定至关重要：这样，采样得到的配分函数和似然都是确定性的。
 
 
 # %%
 def proposal_action(obs: np.ndarray, env: ExecutionEnv, kind: int, rng) -> float:
-    """Draw an action from one of five weight-independent proposal policies."""
+    """从五种不依赖权重的候选策略中抽取一个行动。"""
     twap = twap_policy(obs, env)
     if kind == 0:
         action = twap + 0.08 * rng.standard_normal()
@@ -628,7 +618,7 @@ def proposal_action(obs: np.ndarray, env: ExecutionEnv, kind: int, rng) -> float
 
 # %%
 def sample_candidate_trajectory(env: ExecutionEnv, rng) -> dict:
-    """Roll out one trajectory from a randomly chosen proposal policy."""
+    """根据随机选择的候选策略滚动生成一条轨迹。"""
     kind = int(rng.integers(0, 5))
     obs, _ = env.reset(seed=int(rng.integers(0, 10000)))
     done = False
@@ -643,14 +633,13 @@ def sample_candidate_trajectory(env: ExecutionEnv, rng) -> dict:
 
 
 # %% [markdown]
-# Each row below is the cumulative feature vector $\Phi(\tau)$ for one complete
-# trajectory. The candidate bank is generated once and never depends on the
-# reward weights being estimated.
+# 下方每一行对应一条完整轨迹的累计特征向量 $\Phi(\tau)$。候选集只生成一次，不受
+# 正在估计的奖励权重影响。
 
 
 # %%
 def trajectory_feature_counts(trajectories: list, extract_features_fn) -> np.ndarray:
-    """Return one cumulative feature-count vector per trajectory."""
+    """每条轨迹返回一个累计特征计数向量。"""
     return np.vstack(
         [
             np.sum(
@@ -666,9 +655,8 @@ def trajectory_feature_counts(trajectories: list, extract_features_fn) -> np.nda
 
 
 # %% [markdown]
-# The proposal trajectories augment, rather than replace, the training
-# demonstrations. Including both gives the partition approximation support near
-# the expert and across deliberately different execution schedules.
+# 候选轨迹用于扩充训练示范数据，而非取代它们。两类数据兼备，可使配分函数近似既
+# 覆盖专家轨迹附近的区域，也覆盖刻意设计的不同执行计划。
 
 
 # %%
@@ -678,18 +666,19 @@ def build_candidate_bank(
     n_candidates: int,
     seed: int,
 ) -> list:
-    """Combine expert paths with a fixed bank of proposal trajectories."""
+    """将专家路径与固定的候选轨迹集合并。"""
     rng = np.random.default_rng(seed)
     proposals = [sample_candidate_trajectory(env, rng) for _ in range(n_candidates)]
     return [*expert_trajectories, *proposals]
 
 
 # %% [markdown]
-# ### MaxEnt Likelihood Optimization
+# <a id="maxent-likelihood-optimization"></a>
 #
-# On the fixed support, the partition function is an ordinary stable
-# log-sum-exp. Gradient ascent therefore optimizes a genuine trajectory
-# likelihood rather than relabeling a noisy greedy feature-matching loop.
+# ### 最大熵似然优化
+#
+# 在固定支持集上，配分函数是常规且数值稳定的 log-sum-exp。因此，梯度上升优化的是
+# 真正的轨迹似然，而非将带噪贪心特征匹配循环重新命名为最大熵方法。
 
 
 # %%
@@ -697,7 +686,7 @@ def maxent_distribution(
     candidate_features: np.ndarray,
     weights: np.ndarray,
 ) -> tuple[np.ndarray, float]:
-    """Return stable MaxEnt probabilities and the log-partition value."""
+    """返回稳定的最大熵概率和对数配分函数值。"""
     logits = candidate_features @ weights
     max_logit = logits.max()
     exponentials = np.exp(logits - max_logit)
@@ -705,8 +694,8 @@ def maxent_distribution(
 
 
 # %% [markdown]
-# Standardizing each trajectory-level feature controls conditioning without
-# changing the fixed candidate support or the likelihood being optimized.
+# 将各轨迹层面的特征标准化，可控制数值条件性，而不会改变固定候选支持集或待优化
+# 的似然。
 
 
 # %%
@@ -715,7 +704,7 @@ def prepare_maxent_problem(
     candidate_trajectories: list,
     extract_features_fn,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Standardize trajectory feature counts for MaxEnt optimization."""
+    """标准化轨迹特征计数，以用于最大熵优化。"""
     expert_counts = trajectory_feature_counts(expert_trajectories, extract_features_fn)
     candidate_counts = trajectory_feature_counts(candidate_trajectories, extract_features_fn)
     candidate_std = candidate_counts.std(axis=0)
@@ -725,8 +714,7 @@ def prepare_maxent_problem(
 
 
 # %% [markdown]
-# The regularized objective combines the expert reward, log-partition term, and
-# the disclosed L2 penalty used during optimization.
+# 正则化目标由专家奖励、对数配分函数项，以及优化时公开采用的 L2 惩罚项组成。
 
 
 # %%
@@ -736,16 +724,15 @@ def regularized_log_likelihood(
     weights: np.ndarray,
     l2_penalty: float,
 ) -> float:
-    """Evaluate the mean sampled MaxEnt objective."""
+    """计算采样最大熵目标的平均值。"""
     _, log_partition = maxent_distribution(candidate_features, weights)
     likelihood = expert_target @ weights - log_partition
     return float(likelihood - 0.5 * l2_penalty * np.dot(weights, weights))
 
 
 # %% [markdown]
-# The optimizer standardizes feature counts for conditioning, applies the exact
-# finite-support likelihood gradient, and maps coefficients back to the original
-# feature units for interpretation.
+# 优化器会先标准化特征计数，以改善数值条件性；然后应用有限支持集上精确的似然
+# 梯度，并将系数映射回原始特征单位，以便解读。
 
 
 # %%
@@ -757,7 +744,7 @@ def maxent_irl(
     learning_rate: float = 0.05,
     l2_penalty: float = 0.05,
 ) -> dict:
-    """Fit a linear MaxEnt reward on a fixed sampled trajectory support."""
+    """在固定的采样轨迹支持集上拟合线性最大熵奖励。"""
     problem = prepare_maxent_problem(
         expert_trajectories, candidate_trajectories, extract_features_fn
     )
@@ -792,7 +779,7 @@ def maxent_irl(
 
 
 # %%
-# Fit reward weights using training trajectories only and a fixed candidate bank.
+# 仅使用训练轨迹和固定候选集拟合奖励权重。
 candidate_trajectories = build_candidate_bank(
     expert_trajectories=train_trajectories,
     env=env,
@@ -809,26 +796,26 @@ irl_result = maxent_irl(
 )
 
 # %% [markdown]
-# ### Feature-Expectation Matching Baseline
+# <a id="feature-expectation-matching-baseline"></a>
 #
-# The comparison method uses the same update direction,
-# $\mu_E-\mu_{\pi_k}$, but estimates the policy expectation from fresh
-# noisy-greedy rollouts under the current weights. It has no partition
-# function and no trajectory-likelihood objective, so it is feature-expectation
-# matching rather than MaxEnt IRL.
+# ### 特征期望匹配基准
+#
+# 比较方法使用相同的更新方向 $\mu_E-\mu_{\pi_k}$，但会根据当前权重下新生成的
+# 带噪贪心轨迹估计策略期望。它没有配分函数，也没有轨迹似然目标，因此属于特征
+# 期望匹配，而非最大熵逆强化学习。
 
 
 # %%
 def best_greedy_action(obs: np.ndarray, weights: np.ndarray, extract_features_fn) -> float:
-    """Action in [0.01, 1.0] that maximizes the current linear reward."""
+    """返回 [0.01, 1.0] 范围内使当前线性奖励最大的行动。"""
     action_grid = np.linspace(0.01, 1.0, 20)
     rewards = [np.dot(weights, extract_features_fn(obs, action)) for action in action_grid]
     return float(action_grid[int(np.argmax(rewards))])
 
 
 # %% [markdown]
-# Fresh rollouts depend on the current reward weights. That distinguishes this
-# iterative policy-matching procedure from the fixed MaxEnt support above.
+# 新路径滚动依赖当前奖励权重。这是该迭代策略匹配过程与上方固定最大熵支持集的
+# 区别。
 
 
 # %%
@@ -838,7 +825,7 @@ def sample_feature_matching_trajectory(
     extract_features_fn,
     rng,
 ) -> dict:
-    """Roll out one episode under a noisy greedy policy."""
+    """根据带噪贪心策略滚动运行一个回合。"""
     obs, _ = env.reset(seed=int(rng.integers(0, 10000)))
     done = False
     traj_states, traj_actions = [], []
@@ -862,7 +849,7 @@ def feature_expectation_irl(
     n_sample_trajectories: int = 50,
     seed: int = 42,
 ) -> dict:
-    """Match expert feature expectations with noisy-greedy policy rollouts."""
+    """使用带噪贪心策略的路径滚动结果匹配专家特征期望。"""
     rng = np.random.default_rng(seed)
     expert_features = compute_feature_expectations(expert_trajectories, extract_features_fn)
     weights = np.zeros(len(expert_features))
@@ -900,11 +887,12 @@ feature_match_result = feature_expectation_irl(
 )
 
 # %% [markdown]
-# ## 4. The two inferred rewards
+# <a id="4-the-two-inferred-rewards"></a>
 #
-# Both methods use the same linear features and training demonstrations. Their
-# different objectives need not recover the same coefficients, especially when
-# correlated features make the reward non-identifiable.
+# ## 4. 两种推断出的奖励
+#
+# 两种方法使用相同的线性特征和训练示范数据。由于目标函数不同，它们不一定会推断出
+# 相同的系数；当特征彼此相关时，奖励尤其可能不可识别。
 
 # %%
 maxent_weights = irl_result["weights"]
@@ -927,21 +915,20 @@ weights_table = pl.DataFrame(
 weights_table
 
 # %% [markdown]
-# These weights are illustrative, **not uniquely identified** structural
-# estimates of trader preferences. MaxEnt raises demonstration likelihood within
-# a finite candidate bank; feature matching reduces a rollout-based moment gap.
-# A large coefficient in either method indicates association with expert
-# behavior, not necessarily a feature the deterministic TWAP rule uses.
+# 这些权重仅用于说明，并非对交易者偏好的**唯一识别**结构估计。最大熵方法会在
+# 有限候选集中提高示范轨迹的似然；特征匹配则降低基于路径滚动的矩差。任一种方法
+# 中的较大系数都表示该特征与专家行为相关，但并不一定说明确定性的 TWAP 规则使用了
+# 该特征。
 
 # %%
-# Visualize reward weight evolution
+# 可视化奖励权重的变化
 fig = make_subplots(
     rows=1,
     cols=2,
     subplot_titles=("Sampled MaxEnt Log Likelihood", "Reward Weights by Method"),
 )
 
-# Likelihood plot
+# 似然图
 fig.add_trace(
     go.Scatter(
         y=irl_result["history"]["log_likelihood"],
@@ -993,37 +980,36 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 5. What the inferred rewards imply as policies
+# <a id="5-what-the-inferred-rewards-imply-as-policies"></a>
 #
-# Rather than solving another full dynamic program, MaxEnt uses a one-step
-# Boltzmann diagnostic policy while feature matching uses its noisy-greedy
-# policy without evaluation noise. These mappings are diagnostics, not claims
-# that either procedure recovered an exact soft-optimal policy.
+# ## 5. 推断出的奖励对应什么策略
+#
+# 最大熵方法不求解另一个完整的动态规划问题，而是使用一步 Boltzmann 诊断策略；
+# 特征匹配方法则使用自身的带噪贪心策略，但评估时不添加噪声。这些映射仅用于诊断，
+# 并不表示任一方法恢复了精确的软最优策略。
 
 
 # %%
 def reward_from_weights(state: np.ndarray, action: float, weights: np.ndarray) -> float:
-    """Compute reward using learned weights."""
+    """使用学得的权重计算奖励。"""
     features = extract_features(state, action)
     return np.dot(weights, features)
 
 
 # %% [markdown]
-# ### IRL-Derived Policy Evaluation
+# <a id="irl-derived-policy-evaluation"></a>
 #
-# Convert each inferred reward into actions and compare both with the expert and
-# behavior-cloning policies on the same evaluation seeds.
+# ### 评估逆强化学习推导出的策略
+#
+# 将每种推断出的奖励转化为行动，并在相同的评估随机种子上与专家策略和行为克隆
+# 策略比较。
 
 # %% [markdown]
-# The maximum-entropy fit produces a reward, not a policy: its distribution is
-# over complete trajectories, and turning that into an action at a single state
-# would mean solving the control problem the reward defines. The diagnostic
-# below does something cheaper and separate - it scores a grid of actions at the
-# current state under the inferred reward, softmaxes those scores at a
-# temperature chosen here rather than inherited from the fit, and takes the
-# expectation. A lower temperature concentrates the choice on the
-# highest-scoring action; a higher one spreads it out. Read what follows as what
-# the reward prefers one step at a time.
+# 最大熵拟合得到的是奖励，而非策略：其分布定义在完整轨迹上；若要据此为单个状态
+# 选择行动，就必须求解该奖励所定义的控制问题。下方的诊断方法更简单，且与此不同：
+# 它根据推断出的奖励为当前状态下的一组离散行动评分，再使用本处选定、而非拟合
+# 过程继承的温度参数进行 softmax，并计算期望。温度越低，选择越集中于最高分行动；
+# 温度越高，选择越分散。下方结果应理解为奖励在每一步偏好的行动。
 
 
 # %%
@@ -1032,7 +1018,7 @@ def inferred_boltzmann_action(
     weights: np.ndarray,
     temperature: float = 0.2,
 ) -> float:
-    """Return the expected action under a local Boltzmann distribution."""
+    """返回局部 Boltzmann 分布下的期望行动。"""
     action_grid = np.linspace(0.01, 1.0, 20)
     scores = np.array([reward_from_weights(obs, action, weights) for action in action_grid])
     shifted = (scores - scores.max()) / temperature
@@ -1047,12 +1033,12 @@ def evaluate_reward_policy(
     env: ExecutionEnv,
     episode_seeds: list[int],
 ) -> dict:
-    """Run one reward-derived policy over the common evaluation seeds."""
+    """使用共用的评估随机种子运行一种由奖励推导出的策略。"""
     return evaluate_policy(lambda obs: action_fn(obs, weights), env, episode_seeds)
 
 
 # %%
-# Evaluate both reward-derived policies.
+# 评估两种由奖励推导出的策略。
 maxent_policy_results = evaluate_reward_policy(
     maxent_weights,
     inferred_boltzmann_action,
@@ -1088,11 +1074,12 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ### The actions each reward implies
+# <a id="the-actions-each-reward-implies"></a>
 #
-# The bars are grouped rather than overlaid because the expert's action
-# distribution is concentrated: an overlay would bury the two inferred policies
-# behind it wherever they agree.
+# ### 各奖励所隐含的行动
+#
+# 此处采用分组柱状图而非叠加显示，因为专家的行动分布很集中；在两种推断策略与
+# 专家一致的位置，叠加图会将两种推断策略遮住。
 
 # %%
 maxent_actions = np.concatenate(maxent_policy_results["action_histories"])
@@ -1145,10 +1132,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Cost of every policy on the same episodes
+# <a id="cost-of-every-policy-on-the-same-episodes"></a>
 #
-# The table above gives each policy's mean and dispersion; the figure gives the
-# whole distribution, which is what decides whether two means are far apart.
+# ### 各策略在相同回合中的成本
+#
+# 上表列出各策略的均值和离散程度；下图给出完整分布，据此判断两个均值是否相距
+# 足够远。
 
 # %%
 fig = go.Figure()
@@ -1174,47 +1163,41 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Key takeaways
+# <a id="6-key-takeaways"></a>
 #
-# ### The three methods, side by side
+# ## 6. 主要结论
 #
-# | | Behaviour cloning | Feature matching | Sampled maximum entropy |
+# <a id="the-three-methods-side-by-side"></a>
+#
+# ### 三种方法并列比较
+#
+# | | 行为克隆 | 特征匹配 | 采样最大熵 |
 # |---|---|---|---|
-# | **Fits** | a policy $\pi(a \mid s)$ | a reward $R(s,a)$ | a reward $R(s,a)$ |
-# | **By** | supervised regression | matching rollout feature means | maximising a trajectory likelihood |
-# | **Normalisation** | none | none | a partition function over a fixed bank |
-# | **Answers** | what the expert did | what the expert's actions covary with | what the expert's actions covary with |
-# | **Fails by** | error compounding once it drives the environment | cycling, with no objective it is descending | approximating the support, and non-identifiability |
+# | **拟合对象** | 策略 $\pi(a \mid s)$ | 奖励 $R(s,a)$ | 奖励 $R(s,a)$ |
+# | **方法** | 监督回归 | 匹配路径滚动的特征均值 | 最大化轨迹似然 |
+# | **归一化方式** | 无 | 无 | 对固定候选集使用配分函数 |
+# | **回答的问题** | 专家做了什么 | 哪些特征与专家行动相关 | 哪些特征与专家行动相关 |
+# | **失效原因** | 驱动环境后误差累积 | 迭代循环，且没有持续下降的目标 | 支持集近似误差及不可识别性 |
 #
-# The middle column is the one to notice. Feature matching updates the weights
-# by the gap between expert and rollout feature means, which looks like a
-# gradient and is not one: there is no scalar objective it is the gradient of,
-# so the iteration can cycle and its stopping point is where the budget ran out.
-# The maximum-entropy fit adds the partition function, which is exactly what
-# turns the same update direction into the gradient of a likelihood - and the
-# cost of that is that the likelihood is over the bank of trajectories the
-# partition sums, not over the environment.
+# 中间列的方法值得特别关注。特征匹配根据专家与路径滚动特征均值之间的差异更新
+# 权重，这看起来像梯度，却并非梯度：它没有对应的标量目标函数，因此迭代可能循环，
+# 最终可能只是因为预算耗尽而停止。最大熵拟合加入配分函数，正是它将同一更新方向
+# 转化为似然梯度；其代价是，似然针对配分函数所求和的候选轨迹集，而非整个环境。
 
 # %% [markdown]
-# Each policy is compared with the expert by the per-episode difference in its
-# shortfall, not by the ratio of the two means. The mean shortfall over these
-# episodes is dominated by where the price happened to go, so it is a small
-# number with a large standard error and can sit either side of zero; a ratio
-# built on it would move with the denominator's noise rather than with the
-# policies.
+# 使用每回合实施差额之差比较各策略与专家策略，而非比较两个均值之比。这些回合的
+# 平均差额主要由偶然发生的价格走势决定，因此均值很小而标准误很大，可能落在零的
+# 任一侧；以该均值作分母构造比率，会使结果随分母噪声而变化，而非反映策略差异。
 #
-# The difference is taken within an episode, which matches the market shocks the
-# two policies faced. It does not net the price out of the comparison: the
-# policies sell different quantities at different steps, so the difference
-# retains the price movement weighted by those quantity differences, and the
-# environment's permanent impact depends on what each policy traded. What the
-# paired figure measures is one schedule against another on matched markets,
-# timing and impact included.
+# 差值按回合计算，使比较与两种策略面对的市场冲击相匹配。但价格影响不会因此从
+# 比较中抵消：策略在不同步数卖出的数量不同，因此差值仍保留了按这些数量差异加权
+# 的价格变动；环境中的永久冲击也取决于各策略的实际交易量。配对图衡量的是在匹配
+# 的市场中，将一种执行计划与另一种计划比较，其中包含时机和冲击的影响。
 
 
 # %%
 def gap_to_expert(name: str, result: dict) -> str:
-    """One line comparing a policy with the expert, paired by evaluation seed."""
+    """按评估随机种子配对，比较一种策略与专家策略。"""
     difference = shortfall_bps(result) - shortfall_bps(expert_results)
     standard_error = float(difference.std(ddof=1) / np.sqrt(difference.size))
     return (

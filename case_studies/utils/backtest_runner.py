@@ -1,15 +1,14 @@
-"""Core backtest execution — engine-first, used by BOTH demo and sweep notebooks.
+"""回测执行核心——引擎优先，供 demo 和 sweep 笔记本共同使用。
 
-This module provides a single ``run_backtest()`` function that:
-1. Converts predictions to target weights via strategy_spec["signal"]
-2. Dispatches to engine or vectorized path
-3. Optionally registers the result in registry.db
-4. Returns a unified result object
+本模块提供单一的 ``run_backtest()`` 函数，用于：
+1. 通过 strategy_spec["signal"] 将预测转换为目标权重
+2. 分派到引擎路径或向量化路径
+3. 可选地将结果登记到 registry.db
+4. 返回统一的结果对象
 
-The key invariant is that **sweep notebooks call the same function as demo
-notebooks**. There is no separate vectorized reimplementation for sweeps.
+关键不变量是：**sweep 笔记本调用的函数与 demo 笔记本相同**。扫描流程没有单独的向量化重实现。
 
-Usage::
+用法::
 
     from case_studies.utils.backtest_runner import run_backtest
 
@@ -50,49 +49,36 @@ from case_studies.utils.signals import build_target_weights_from_config
 from case_studies.utils.warning_policy import warn_the_reader
 
 # ---------------------------------------------------------------------------
-# Periods per year for Sharpe annualization
+# 用于 Sharpe 年化的每年周期数
 # ---------------------------------------------------------------------------
 
-# NOTE: a `cadence -> periods_per_year` table used to live here. It was the
-# source of a real defect: it assumed each return observation is one rebalance
-# period, which is false for every case study that rebalances slowly and marks
-# to market daily. Measured grid frequencies are 252/yr for sp500_options and
-# nasdaq100_microstructure despite weekly cohorts and intraday signals, and
-# 252/yr for monthly-rebalanced etfs. Annualize with
-# `resolve_periods_per_year` below, which reads the declared
-# `evaluation.periods_per_year` and reconciles it against the grid on hand.
+# 注意：此处曾有一张 `cadence -> periods_per_year` 对照表。它造成了实际缺陷：假设每条收益观测对应一个再平衡周期，
+# 但对于低频再平衡、每日按市值计价的案例研究，这一假设不成立。实测网格频率：sp500_options 和
+# nasdaq100_microstructure 尽管分别采用周频批次和日内信号，仍为 252/年；月度再平衡的 etfs 也是 252/年。
+# 应使用下方的 `resolve_periods_per_year` 进行年化；它会读取声明值
+# `evaluation.periods_per_year`，并与当前网格进行核对。
 
 
 def observed_periods_per_year(daily_returns) -> float:
-    """Sampling rate of a return frame, or 0.0 if it cannot be measured.
+    """收益数据帧的采样频率；若无法测量则返回 0.0。
 
-    Rows divided by elapsed span would answer a different question - how densely
-    the frame covers its own window - and would read a daily series with a
-    six-month hole in it as a twice-weekly one. What the annualization needs is
-    the spacing between consecutive observations, so the rate is measured over
-    the intervals that are typical of the series and gaps far longer than the
-    typical spacing are dropped from both the count and the span.
+    用行数除以经过的时间跨度回答的是另一个问题——数据帧覆盖自身窗口的密度——并会把中间缺失六个月的日频序列
+    误读成每周两次。年化所需的是相邻观测之间的间隔，因此应基于该序列的典型间隔估算采样频率，并从计数和时间跨度中
+    同时剔除远长于典型间隔的缺口。
 
-    A weekday grid has intervals of one day and three across a weekend, both
-    within the cut, and comes out near 252. A grid thinned to every fifth
-    session has intervals near seven days throughout and comes out near 52. A
-    delisting hole or a suspended market drops out of the span instead of
-    dragging the rate down with it.
+    工作日网格的间隔为一天，跨周末则为三天，二者都在截断范围内，因此结果接近 252。每隔五个交易时段抽稀一次的
+    网格，其间隔始终约为七天，结果接近 52。退市缺口或市场停牌不会拖低采样频率，而会从时间跨度中剔除。
     """
     n = len(daily_returns)
     if n <= 2:
         return 0.0
     all_ts = daily_returns["timestamp"].unique().sort()
-    # `total_seconds()` returns whole seconds, so a gap under one second truncates to 0 and the
-    # filter below deletes it. That is safe here because of the grids this is called on, not
-    # because of the unit: the finest return grid any case study evaluates on is minute-level,
-    # so the smallest real gap is 60. It would go false the day something evaluates on seconds,
-    # and it would fail quietly - every gap zeroed, the array emptied, 0.0 returned, and
-    # `reconcile_periods_per_year` keeping the declared constant with nothing saying why.
-    # Switch to `dt.total_nanoseconds()` at that point rather than widening the filter.
-    # Found 2026-09-10 by the sweep behind
-    # 03_market_microstructure/04_itch_order_lifecycle_analysis, where the same pair of calls
-    # zeroed every sub-second order lifetime and then dropped the whole population.
+    # `total_seconds()` 返回整秒，因此不足一秒的间隔会被截断为 0，并被下方筛选删除。此处之所以安全，是因为调用所使用的
+    # 网格，而不是因为该单位本身安全：案例研究评估的最细收益网格为分钟级，因此最小真实间隔是 60 秒。若有路径开始按秒
+    # 评估，这一假设就会失效；而且会静默失败——所有间隔都变为零，数组被清空，返回 0.0，随后
+    # `reconcile_periods_per_year` 仍保留声明常量，却没有说明原因。届时应改用 `dt.total_nanoseconds()`，而不是放宽筛选。
+    # 2026-09-10 在 03_market_microstructure/04_itch_order_lifecycle_analysis 背后的扫描中发现此问题：同一对调用将所有
+    # 亚秒级订单生命周期都归零，随后整组数据被丢弃。
     gaps = all_ts.diff().drop_nulls().dt.total_seconds().to_numpy().astype(float)
     gaps = gaps[gaps > 0]
     if gaps.size == 0:
@@ -110,27 +96,18 @@ def observed_periods_per_year(daily_returns) -> float:
 
 
 def reconcile_periods_per_year(declared: int, daily_returns, *, case_study: str = "") -> int:
-    """Keep the declared factor unless the frame on hand contradicts it outright.
+    """除非现有数据帧与声明值明显矛盾，否则保留已声明的因子。
 
-    The declared `evaluation.periods_per_year` is the authority: it describes
-    the convention of the registered return grid, and using it keeps metrics on
-    the round factor the rest of the pipeline shares. But it is a case-study
-    constant, and one path writes a grid that does not match it. The vectorized
-    path thins predictions to rebalance dates before aggregating, so with
-    `sp500_options`'s rebalance_step of 5 a daily prediction grid leaves about
-    74 rows a year against a declared 252.
+    已声明的 `evaluation.periods_per_year` 是权威值：它描述注册收益网格采用的口径，使用该值能使各项指标沿用流水线其余部分
+    共用的整数因子。但它是案例研究常量，且有一条路径会写出与之不符的网格。向量化路径会先将预测抽稀到再平衡日期再汇总；
+    因此，当 `sp500_options` 的 rebalance_step 为 5 时，日频预测网格每年约剩 74 行，而声明值为 252。
 
-    The override is one-directional, because thinning is the only mechanism by
-    which the written grid departs from the declared convention, and it only
-    coarsens. A frame that reads *finer* than declared is therefore not evidence
-    that the declared value is wrong - an intraday grid whose case study still
-    declares 252 is a setup.yaml that has not caught up, and inflating Sharpe by
-    the square root of a factor of 139 is not the way to report that. It stays on
-    the declared value and says so in the log.
+    覆盖只能向一个方向进行，因为只有抽稀会使写出的网格偏离已声明口径，而且抽稀只会让网格变粗。因此，若数据帧的频率
+    *高于*声明值，并不能证明声明值错误——案例研究仍声明 252 的日内网格，只说明 setup.yaml 尚未更新；不应通过乘以 139 的
+    平方根来夸大 Sharpe。此时仍使用声明值，并在日志中说明。
 
-    A factor of two of headroom on the coarse side keeps holidays and partial
-    years on the declared value, and still catches thinning, which coarsens by
-    the rebalance step and so lands well outside it.
+    粗频率一侧预留两倍余量，可使节假日和不完整年份仍采用声明值，同时依然能捕捉抽稀——抽稀按再平衡步长将网格变粗，
+    因而会明显超出该余量。
     """
     import logging
 
@@ -163,11 +140,9 @@ def reconcile_periods_per_year(declared: int, daily_returns, *, case_study: str 
 
 
 def resolve_periods_per_year(case_study: str, daily_returns) -> int:
-    """Annualization factor for a return series, resolved once per backtest.
+    """为每次回测统一解析收益序列的年化因子。
 
-    Every path that annualizes a registered return grid goes through here, so
-    the overall metrics, the per-fold metrics and the backfill cannot disagree
-    about what the same frame is.
+    所有对已登记收益网格进行年化的路径都经过此函数，因此整体指标、逐折指标和回填结果不会对同一数据帧采用不同口径。
     """
     from case_studies.utils.uncertainty import periods_per_year_from_setup
 
@@ -180,20 +155,17 @@ def resolve_periods_per_year(case_study: str, daily_returns) -> int:
 
 
 def overall_periods_per_year(case_study: str | None, calendar: str, daily_returns) -> int:
-    """Annualization for a whole-window backtest, whichever engine produced it.
+    """计算完整窗口回测的年化口径，与生成结果的引擎无关。
 
-    The engine path used to read the exchange calendar, which returns ~252 for
-    every equity venue and so disagreed with a monthly case study by a factor of
-    21, and with its own per-fold metrics. A named case study now resolves the
-    same way everywhere; the calendar remains for a call that has no case study
-    and therefore no declared value to read.
+    引擎路径过去会读取交易所日历；对所有股票市场都返回约 252，因此与月频案例研究相差 21 倍，也与其自身逐折指标不一致。
+    现在，指定案例研究后各处都采用相同解析方式；只有调用方未指定案例研究、因而没有声明值可读时，才使用交易所日历。
     """
     if case_study:
         return resolve_periods_per_year(case_study, daily_returns)
     return calendar_periods_per_year(calendar)
 
 
-# Calendar name → exchange_calendars MIC code
+# 日历名称 → exchange_calendars 的 MIC 代码
 _CALENDAR_TO_XCAL: dict[str, str] = {
     "NYSE": "XNYS",
     "CME": "us_futures",
@@ -201,15 +173,14 @@ _CALENDAR_TO_XCAL: dict[str, str] = {
     "crypto": "24/7",
 }
 
-# Cache for calendar session counts
+# 日历交易时段计数缓存
 _calendar_ppy_cache: dict[str, int] = {}
 
 
 def calendar_periods_per_year(calendar: str) -> int:
-    """Get trading days per year for a calendar using exchange_calendars.
+    """使用 exchange_calendars 获取某日历每年的交易日数。
 
-    Computes the average number of sessions over a 10-year window
-    (2015-2024) and caches the result.
+    计算 10 年窗口（2015-2024）内的平均交易时段数，并缓存结果。
     """
     if calendar in _calendar_ppy_cache:
         return _calendar_ppy_cache[calendar]
@@ -225,7 +196,7 @@ def calendar_periods_per_year(calendar: str) -> int:
         )
         ppy = round(total / 10)
     except Exception:
-        # Fallback if exchange_calendars unavailable or calendar unknown
+        # exchange_calendars 不可用或日历未知时回退
         ppy = 252
 
     _calendar_ppy_cache[calendar] = ppy
@@ -233,61 +204,42 @@ def calendar_periods_per_year(calendar: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Portfolio metrics via ml4t-diagnostic
+# 通过 ml4t-diagnostic 计算投资组合指标
 # ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
-# Ruin: an account that loses its capital stops there
+# 破产：账户耗尽资本时停止
 # ---------------------------------------------------------------------------
 
-# What a bankrupt path reports, and why it reports that.
+# 破产路径报告什么，以及为何如此报告。
 #
-# A long-short book can lose more than it holds in a single period: the long leg
-# stops at -100%, but the short leg's loss is unbounded, and a squeeze on a
-# concentrated short costs more than the account holds. Compounding straight
-# through zero is not a larger version of that loss, it is a different quantity.
-# Once equity is negative, `(1 + r)` inverts the sign of every later period, so a
-# gain on the underlying reduces the balance and the series after that point is
-# not a return series. Measured on the `us_firm_characteristics` registry,
-# 2026-09-07: 46 registered runs hold a period return below -100%, and the worst
-# of them reports sharpe 1.547 and a positive cagr against a total return of
-# -202.3.
+# 多空组合单周期内的亏损可能超过其持有资本：多头腿最大损失为 -100%，但空头腿的损失没有上限；集中做空遇到挤仓时，
+# 代价可能超过账户资本。权益穿过零后继续复利，不是把同一亏损放大，而是在计算另一种量。
+# 权益变为负值后，`(1 + r)` 会反转所有后续周期的符号，因此标的上涨反而会减少余额；此后的序列已不再是收益序列。
+# us_firm_characteristics 注册表的实测结果（2026-09-07）：46 次已登记运行中，周期收益低于 -100%；其中最差的一次
+# 报告 Sharpe 1.547、正 CAGR，但总收益为 -202.3。
 #
-# The engine models no creditor, so the largest loss it can express is the
-# capital: the period that would take equity through zero is truncated to
-# exactly -100%, and every later period is 0.0, because there is nothing left to
-# trade. That is the "floor equity at zero" option of the three the issue offers.
-# The other two need something the case studies do not declare - a margin rule
-# needs a maintenance requirement and a borrow rate, and halting the path without
-# flooring it leaves a shorter series that still compares against full-length
-# ones as though the difference were performance.
+# 引擎没有模拟债权人，因此能表达的最大亏损就是全部资本：会将导致权益穿过零的周期截断为恰好 -100%，之后每个周期均为 0.0，
+# 因为已无资本继续交易。这对应问题提供的三种方案中的 "floor equity at zero"。
+# 另外两种方案需要案例研究未声明的信息——保证金规则需要维持保证金要求和借款利率；若停止路径却不将权益归零，
+# 则会留下一个更短的序列，并被误当成与完整序列相比表现不同。
 #
-# Descriptive statistics of the stopped path are then true statements:
-# `total_return`, `max_drawdown` and `cagr` all read -1.0, and a mean drawdown
-# over a sweep is back inside [-1, 0] rather than the -8.15 a sweep of
-# twenty-four with five insolvent members reported. The risk-adjusted ratios are
-# not statements about the stopped path at all. A ratio of a mean to a dispersion
-# describes a process that continues; this one ended. So they are registered as
-# NULL - `BacktestExplorer.best()` already reads `sharpe IS NOT NULL` as "not
-# rankable", and SQL `AVG` and `ORDER BY ... DESC` both keep NULLs out of the way
-# on their own. Nothing downstream has to know about ruin to stop ranking it.
+# 停止路径的描述性统计仍然有明确含义：
+# `total_return`、`max_drawdown` 和 `cagr` 均为 -1.0；扫描的平均回撤因此回到 [-1, 0] 范围内，而不是二十四个样本中
+# 有五个破产成员时报告的 -8.15。风险调整比率则完全不能描述停止后的路径。均值与离散度的比率描述的是仍在继续的过程，
+# 而此过程已经结束。因此，这些比率登记为 NULL——`BacktestExplorer.best()` 已将 `sharpe IS NOT NULL` 视为“不可排名”，
+# SQL 的 `AVG` 和 `ORDER BY ... DESC` 也会自动排除 NULL。下游无需了解破产语义，也能停止为其排名。
 #
-# `ruin` and `ruin_period` are registered as metrics, never as identity fields:
-# they say what happened in a run, not what was asked for.
+# `ruin` 和 `ruin_period` 作为指标登记，而不是身份字段：它们描述运行中发生了什么，而不是请求了什么。
 #
-# The unrankable value is NaN and not None, which is a decision about the readers
-# rather than about the metric. SQLite stores a NaN as NULL, so the registry and
-# every SQL reader see exactly the intended "no value" - `ORDER BY sharpe DESC`
-# puts it last, `AVG` skips it, and the fifteen `sharpe IS NOT NULL` filters drop
-# it. A None would reach the notebooks that format a metric as `f"{sharpe:.3f}"`
-# as a TypeError several frames from the cause; NaN formats as `nan`, which is
-# what those lines should print.
+# 不可排名值使用 NaN 而非 None，这是为读取方作出的决定，而非指标本身的要求。SQLite 会将 NaN 存为 NULL，因此注册表和所有
+# SQL 读取方都会看到预期的“无值”：`ORDER BY sharpe DESC` 将其排在最后，`AVG` 跳过它，十五个 `sharpe IS NOT NULL`
+# 筛选会将其排除。若使用 None，笔记本格式化 `f"{sharpe:.3f}"` 时会在距离根因数个栈帧的位置引发 TypeError；NaN
+# 会格式化为 `nan`，这正是这些代码应打印的内容。
 #
-# The cost is that polars sorts a NaN *first* on a descending sort, so anything
-# ranking these dicts in memory before they reach SQLite has to say what it
-# wants. `rank_returns_on_common_support` is the one place that does, and it
-# converts to null and passes `nulls_last=True`.
+# 代价是 polars 在降序排序时会将 NaN 排在*最前*，因此任何在写入 SQLite 前于内存中对这些字典排序的代码都必须明确规则。
+# `rank_returns_on_common_support` 是唯一这样做的地方：它会先转成 null，并传入 `nulls_last=True`。
 RUIN_UNRANKABLE_METRICS: tuple[str, ...] = (
     "sharpe",
     "sortino",
@@ -299,31 +251,26 @@ RUIN_UNRANKABLE_METRICS: tuple[str, ...] = (
 
 
 def first_ruin_index(returns) -> int | None:
-    """Index of the first period whose loss takes cumulative equity to zero.
+    """返回使累计权益降至零的首个周期索引。
 
-    ``None`` when the path stays solvent. A period return below -100% is not by
-    itself ruin - prior gains can absorb it - so the test is on the equity curve
-    rather than on any single return.
+    若整条路径保持偿付能力，则返回 ``None``。单个周期收益低于 -100% 本身不构成破产——此前的收益可能吸收该损失——
+    因此应检查权益曲线，而不是单个收益值。
     """
     arr = np.asarray(returns, dtype=float)
     if arr.size == 0:
         return None
     equity = np.cumprod(1.0 + arr)
-    # Non-finite equity is a broken series rather than a bankrupt one, and
-    # silently reporting it as ruin would hide the breakage. It is excluded here
-    # and left to `_safe` downstream.
+    # 非有限权益表示序列已损坏，而非账户破产；若静默报告为破产，会掩盖数据损坏。此处将其排除，留给下游 `_safe` 处理。
     hit = np.flatnonzero(np.isfinite(equity) & (equity <= 0.0))
     return int(hit[0]) if hit.size else None
 
 
 def apply_ruin_stop(returns) -> tuple[np.ndarray, int | None]:
-    """Stop a return series at the period that wipes the account out.
+    """在使账户权益归零的周期处停止收益序列。
 
-    Returns ``(series, ruin_index)``. The ruin period is truncated to exactly
-    -1.0 and every later period is set to 0.0. A solvent series is returned
-    unchanged with ``None``. Idempotent: a stopped series reports the same index
-    and is not changed again, so a caller that applies this to both the return
-    frame and the array it computes metrics from cannot make the two disagree.
+    返回 ``(series, ruin_index)``。破产周期截断为 -1.0，此后的每个周期都设为 0.0。保持偿付能力的序列原样返回，
+    ruin_index 为 ``None``。此操作具有幂等性：停止后的序列会返回相同索引且不再改变，因此调用方即使同时对收益数据帧和
+    用于计算指标的数组应用此操作，也不会造成二者不一致。
     """
     arr = np.asarray(returns, dtype=float)
     index = first_ruin_index(arr)
@@ -338,13 +285,10 @@ def apply_ruin_stop(returns) -> tuple[np.ndarray, int | None]:
 def stop_returns_at_ruin(
     daily_returns: pl.DataFrame, column: str = "daily_return"
 ) -> tuple[pl.DataFrame, int | None]:
-    """`apply_ruin_stop` over a ``[timestamp, daily_return]`` frame.
+    """对 ``[timestamp, daily_return]`` 数据帧应用 `apply_ruin_stop`。
 
-    The engine paths also emit an equity curve, a trade log and a fill log. Those
-    are the broker's raw record of what it did, including the trade that took the
-    account out, and they are deliberately left alone: the stop is a statement
-    about what the account had left to compound, not a claim that the fills did
-    not happen.
+    引擎路径还会生成权益曲线、交易日志和成交日志。这些是经纪端实际操作的原始记录，包括导致账户破产的交易，因此刻意
+    保持不变：破产停止处理描述的是账户还剩多少权益可以继续复利，并不否认这些成交确实发生过。
     """
     stopped, index = apply_ruin_stop(daily_returns[column].to_numpy())
     if index is None:
@@ -355,16 +299,12 @@ def stop_returns_at_ruin(
 def _apply_ruin_semantics(
     out: dict[str, float | None], ruin_period: int | None, *, uncertainty_columns: bool = True
 ) -> dict[str, float | None]:
-    """Stamp `ruin`/`ruin_period` and, for a stopped path, what it actually reports.
+    """标记 `ruin` / `ruin_period`，并在路径被停止时写入实际报告值。
 
-    The three descriptive metrics are stated here rather than read back from the
-    diagnostic library. A stopped path ends at exactly zero equity by
-    construction, so total return, CAGR and maximum drawdown are known to be
-    -1.0 - and the library does not always produce them. On a path that ruins in
-    its first period the drawdown series divides by a running maximum of zero and
-    comes back all-NaN, which `_safe` turns into 0.0; a single-period path takes
-    the short branch in the caller, where every value is 0.0. Both reported ruin
-    beside a drawdown of nothing.
+    这三项描述性指标在此处直接赋值，而不是从诊断库读回。停止后的路径按构造恰好以零权益结束，因此总收益、CAGR 和最大
+    回撤确定为 -1.0，而诊断库不一定会给出这些值。若路径在第一个周期就破产，回撤序列会除以为零的运行最大值，结果全为
+    NaN，随后由 `_safe` 转为 0.0；单周期路径则会进入调用方的简化分支，其中所有值都是 0.0。两种情况都会报告破产，
+    同时回撤值为零。
     """
     out["ruin"] = 0.0 if ruin_period is None else 1.0
     out["ruin_period"] = None if ruin_period is None else float(ruin_period)
@@ -373,8 +313,7 @@ def _apply_ruin_semantics(
     out["total_return"] = -1.0
     out["max_drawdown"] = -1.0
     out["cagr"] = -1.0
-    # Every ratio that ranks one path against another, and every confidence band
-    # drawn around one, is undefined for a path that ended.
+    # 对已经终止的路径，所有用于比较路径排名的比率以及围绕这些比率绘制的置信带都没有定义。
     out.update(dict.fromkeys(RUIN_UNRANKABLE_METRICS, float("nan")))
     if uncertainty_columns:
         from case_studies.utils.registry.store import _BACKTEST_UNCERTAINTY_COLUMNS
@@ -394,42 +333,35 @@ def compute_portfolio_metrics(
     uncertainty_seed: int = 0,
     trim_leading_zeros: bool = False,
 ) -> dict[str, float | None]:
-    """Compute portfolio metrics using ml4t-diagnostic.
+    """使用 ml4t-diagnostic 计算投资组合指标。
 
-    Replaces hand-rolled Sharpe/drawdown/etc. with the library's
-    validated implementation. When ``uncertainty=True`` (default) the returned
-    dict is extended with block-bootstrap CIs, Lo/LdP-2025 Sharpe SE,
-    Newey-West HAC SE for annualized return, and PSR p-value — driven by
-    :func:`case_studies.utils.uncertainty.compute_backtest_uncertainty`.
+    使用经过验证的库实现，替代手工计算 Sharpe、回撤等指标的代码。当 ``uncertainty=True``（默认值）时，返回字典还会包含
+    区块自助法置信区间、Lo/LdP-2025 Sharpe 标准误、年化收益的 Newey-West HAC 标准误和 PSR p 值；这些结果由
+    :func:`case_studies.utils.uncertainty.compute_backtest_uncertainty` 计算。
 
-    Parameters
+    参数
     ----------
     returns : np.ndarray
-        Array of period returns (daily or per-rebalance).
+        周期收益数组（日频或每次再平衡一次）。
     periods_per_year : int
-        Annualization factor (252 for daily, 52 for weekly, etc.).
+        年化因子（日频为 252，周频为 52 等）。
     case_study, label : optional
-        Used by the block-length resolver to pick rebalance_step from setup.yaml.
+        供区块长度解析器使用，以从 setup.yaml 读取 rebalance_step。
     uncertainty : bool, default True
-        If False, skip the bootstrap (fast path for sweep inner loops).
+        若为 False，则跳过自助法（供扫描内部循环使用的快速路径）。
     uncertainty_n_boot, uncertainty_seed : int
-        Bootstrap configuration.
+        自助法配置。
     trim_leading_zeros : bool, default False
-        Legacy first-non-zero strip. Kept for callers that pass pre-canonical
-        return series (e.g., raw engine output without canonical-window slice).
-        Production callers (``_run_engine`` and the retrofit pipeline) pass
-        ``False`` because they slice to the canonical (cs, label, split) window
-        first, which preserves real "no-trade" days at the start of the window
-        as legitimate zero-return periods rather than stripping them.
+        旧版的首个非零值之前数据剔除选项。保留它以兼容传入非规范化收益序列的调用方（例如未按规范窗口切片的原始引擎输出）。
+        生产调用方（``_run_engine`` 和改造流水线）会传入 ``False``，因为它们先按规范的 (cs, label, split) 窗口切片，
+        从而保留窗口开头真实的“无交易”日期，将其视为合法的零收益周期，而不是剔除掉。
 
-    Returns
+    返回值
     -------
     dict[str, float | None]
-        Metric name → value. Keys match the existing backtest_metrics schema,
-        plus uncertainty columns when ``uncertainty=True``, plus ``ruin`` and
-        ``ruin_period``. A path stopped at ruin carries ``None`` for every
-        ranking metric and every uncertainty column - see
-        ``RUIN_UNRANKABLE_METRICS``.
+        指标名 → 数值。键与现有 backtest_metrics schema 一致；当 ``uncertainty=True`` 时增加不确定性列，并增加 ``ruin`` 和
+        ``ruin_period``。破产后停止的路径，其所有排名指标和不确定性列均为 ``None``；参见
+        ``RUIN_UNRANKABLE_METRICS``。
     """
     from ml4t.diagnostic.evaluation import PortfolioAnalysis
 
@@ -438,9 +370,7 @@ def compute_portfolio_metrics(
         if len(nonzero) > 0:
             returns = returns[nonzero[0] :]
 
-    # Stop the path at the period that takes equity through zero, before anything
-    # is measured off it. See RUIN_UNRANKABLE_METRICS above for what a stopped
-    # path reports and why.
+    # 在任何指标计算之前，先在权益穿过零的周期处停止路径。停止路径会报告哪些指标及原因，见上方 RUIN_UNRANKABLE_METRICS。
     returns, ruin_period = apply_ruin_stop(returns)
 
     if len(returns) < 2:
@@ -477,7 +407,7 @@ def compute_portfolio_metrics(
         pm = analysis.compute_summary_stats()
 
     def _safe(v: float) -> float:
-        """Sanitize metric value: handle complex, inf, nan."""
+        """规范化指标值：处理复数、无穷值和 NaN。"""
         if isinstance(v, complex):
             v = v.real
         if not np.isfinite(v):
@@ -530,83 +460,72 @@ def compute_portfolio_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Result container
+# 结果容器
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class BacktestRunResult:
-    """Unified result from both engine and vectorized paths."""
+    """引擎路径和向量化路径共用的统一结果对象。"""
 
     daily_returns: pl.DataFrame  # [timestamp, daily_return]
     metrics: dict[str, float]
     strategy_spec: dict
     prediction_hash: str
     backtest_hash: str | None = None
-    # Engine-only fields
-    engine_result: Any = None  # BacktestResult from ml4t-backtest
+    # 仅供引擎路径使用的字段
+    engine_result: Any = None  # 来自 ml4t-backtest 的 BacktestResult
     weights: pl.DataFrame | None = None
     execution_mode: str = "engine"
 
 
 # ---------------------------------------------------------------------------
-# Risk-control trigger counts
+# 风险控制触发次数
 # ---------------------------------------------------------------------------
 
-# The controls the engine knows how to build, and therefore the ones it can count.
-# The names are the `type` values a spec declares under `strategy.risk`.
+# 这些是引擎能够构造、也因此能够计数的控制项。
+# 名称对应 spec 在 `strategy.risk` 下声明的 `type` 值。
 RISK_POSITION_RULE_TYPES = ("stop_loss", "trailing_stop", "time_exit")
 RISK_PORTFOLIO_LIMIT_TYPES = ("max_drawdown", "daily_loss")
 RISK_CONTROL_TYPES = RISK_POSITION_RULE_TYPES + RISK_PORTFOLIO_LIMIT_TYPES
 
 
 class RiskTriggerLog:
-    """How many times each declared risk control acted during one backtest.
+    """统计每项已声明风险控制在单次回测中的触发次数。
 
-    A risk overlay that never fired was indistinguishable from one that was never
-    installed, and the two have opposite meanings. The
-    registry carried `num_trades` and the performance metrics and nothing else, so
-    a reader comparing an overlay against the strategy it was laid on could
-    conclude "the control acted" from a difference and nothing at all from a
-    match: a stop can close a position the next rebalance would have closed
-    anyway, leaving the trade count where it was. `rules/notebook-standards.md`
-    C17 records the failure that hides behind that - 56 registered
-    `crypto_perps_funding/16_risk_management` results whose Sharpe, drawdown and
-    trade count matched the unprotected book in every digit, because the
-    configuration declared its controls in a shape the engine does not read and
-    nothing was installed.
+    从未触发的风险覆盖层，过去无法与未安装的覆盖层区分，二者含义却截然相反。注册表此前只记录了 `num_trades` 和表现指标，
+    没有其他信息，因此读者比较覆盖层与其所应用策略时，可以从差异推断“控制项曾触发”，却无法从指标相同推断任何结论：
+    止损可能在下一次再平衡本来也会平仓时提前关闭仓位，交易次数便保持不变。`rules/notebook-standards.md` 的 C17 记录了
+    这一隐患：56 条已登记的 `crypto_perps_funding/16_risk_management` 结果，其 Sharpe、回撤和交易次数与未保护组合
+    逐位相同，因为配置声明控制项的结构不是引擎读取的结构，因此实际上没有安装任何控制项。
 
-    So the counts distinguish three states, and the third is the one that was
-    missing:
+    因此，计数可以区分三种状态，而此前缺少的是第三种：
 
-    * nothing declared - every count is ``None``, which is what "no overlay" means;
-    * declared and never fired - ``0``;
-    * declared and fired - the number of times.
+    * 未声明——每项计数均为 ``None``，表示“没有覆盖层”；
+    * 已声明但从未触发——``0``；
+    * 已声明且触发——记录触发次数。
 
-    A fourth state, declared but not installable on this execution path, is not
-    represented because it is refused instead: registering a row named for a
-    control the path cannot apply is the C17 failure itself.
+    第四种状态是已声明、但无法在当前执行路径安装；它不会被记录，因为这种情况会直接拒绝运行。将一条记录命名为该路径无法应用
+    的控制项，正是 C17 所述的故障。
 
-    Counts are per control *type*, not per declared control: two stops in one spec
-    share a key and their firings sum. Every sweep in the tree declares one
-    control per backtest, so the distinction has no reader today.
+    计数按控制项*类型*汇总，而非按每项声明分别统计：同一 spec 中的两个止损共享一个键，其触发次数会相加。当前代码树中的
+    每个扫描都为每次回测声明一个控制项，因此目前没有读者会遇到这种区别。
     """
 
     def __init__(self) -> None:
         self._counts: dict[str, int] = {}
 
     def declare(self, control: str) -> None:
-        """Record that this control was installed, before it has fired."""
+        """记录该控制项已安装，即使它尚未触发。"""
         self._counts.setdefault(control, 0)
 
     def record(self, control: str, n: int = 1) -> None:
         self._counts[control] = self._counts.get(control, 0) + n
 
     def as_metrics(self) -> dict[str, float | None]:
-        """One registered column per control type, plus the total.
+        """每种控制项类型占一个登记列，另有总计列。
 
-        Every column is ``None`` when no control was declared, so a NULL reads as
-        "no overlay here" rather than as "not measured".
+        未声明任何控制项时，每列均为 ``None``，因此 NULL 表示“此处没有覆盖层”，而不是“未测量”。
         """
         if not self._counts:
             return {"risk_triggers": None} | {
@@ -619,17 +538,14 @@ class RiskTriggerLog:
 
 
 class _CountedPositionRule:
-    """Delegate to a position rule and count the exits it produces.
+    """委托给仓位规则，并统计其产生的退出次数。
 
-    Structural, not inherited: ``ml4t.backtest.risk.PositionRule`` is a Protocol
-    and ``RuleChain`` is a plain dataclass over ``rules``, so a wrapper with
-    ``evaluate`` composes wherever the real rule does.
+    通过结构适配，而非继承：``ml4t.backtest.risk.PositionRule`` 是 Protocol，``RuleChain`` 是基于 ``rules`` 的普通
+    dataclass，因此实现 ``evaluate`` 的包装器可以像实际规则一样参与组合。
 
-    Only exits are counted - ``EXIT_FULL`` and ``EXIT_PARTIAL``. ``HOLD`` and
-    ``ADJUST_STOP`` are not firings: moving a stop level is the control working
-    without acting on the book, and counting it would report a rule that closed
-    nothing as the most active one in the sweep. No rule in ml4t-backtest 0.1.3
-    returns ``ADJUST_STOP``, so the exclusion is for rules added later.
+    只统计退出操作——``EXIT_FULL`` 和 ``EXIT_PARTIAL``。``HOLD`` 和 ``ADJUST_STOP`` 不算触发：移动止损水平表示控制项已
+    工作，但没有作用于持仓；若将其计数，就会把未平仓的规则报告为扫描中最活跃的规则。ml4t-backtest 0.1.3 中没有规则会返回
+    ``ADJUST_STOP``，此处排除它是为之后新增的规则预留。
     """
 
     def __init__(self, rule, control: str, log: RiskTriggerLog) -> None:
@@ -648,12 +564,10 @@ class _CountedPositionRule:
 
 
 def _counted_portfolio_limit(limit, control: str, log: RiskTriggerLog):
-    """Wrap a portfolio limit so each breach *episode* is counted once.
+    """包装组合限额，使每次违规*过程*只计数一次。
 
-    ``RiskManager.update`` re-checks every limit on every bar and returns whatever
-    is breached, so a halted book breaches again on each of the bars that follow.
-    Counting those would report one drawdown halt as several hundred firings. The
-    count moves on the rising edge only: not breached, then breached.
+    ``RiskManager.update`` 会在每根 bar 上重新检查所有限额并返回当前违规项，因此已暂停交易的组合在后续每根 bar 上都会再次违规。
+    若全部计数，会把一次因回撤触发的交易暂停报告成数百次触发。这里只在从未违规转为违规的上升沿计数。
     """
     from ml4t.backtest.risk import PortfolioLimit
 
@@ -677,7 +591,7 @@ def _counted_portfolio_limit(limit, control: str, log: RiskTriggerLog):
 def _target_weights_by_timestamp(
     weights: pl.DataFrame,
 ) -> dict[date | datetime, dict[str, float]]:
-    """Build deterministic timestamp and symbol ordered engine targets."""
+    """构造按时间戳和标的排序的确定性引擎目标。"""
     duplicate_count = weights.select(pl.struct("timestamp", "symbol").is_duplicated().sum()).item()
     if duplicate_count:
         raise ValueError(
@@ -724,7 +638,7 @@ def _engine_timestamp(
 
 
 # ---------------------------------------------------------------------------
-# Weight precomputation (for risk sweep reuse)
+# 预计算权重（供风险扫描复用）
 # ---------------------------------------------------------------------------
 
 
@@ -738,29 +652,24 @@ def precompute_weights(
     prediction_hash: str | None = None,
     conformal_widths: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
-    """Compute allocation weights from a strategy spec, without running the engine.
+    """根据策略 spec 计算资产配置权重，不运行引擎。
 
-    Use this to avoid redundant MVO/HRP computation in Ch19 risk sweeps
-    where the same allocation weights are tested with different risk overlays.
+    用于避免 Ch19 风险扫描中重复计算 MVO/HRP；该扫描会将同一组配置权重与不同风险覆盖层组合测试。
 
-    ``prediction_hash`` is required for the ``conformal_weighted`` allocation
-    method (it loads that prediction's conformal widths); other methods ignore it.
+    ``conformal_weighted`` 配置方法需要 ``prediction_hash``（会据此加载该预测的 conformal 区间宽度）；其他方法会忽略它。
 
-    Returns
+    返回值
     -------
     pl.DataFrame
-        Weights [timestamp, symbol, weight] ready for ``run_backtest(precomputed_weights=...)``.
+        可供 ``run_backtest(precomputed_weights=...)`` 使用的权重 [timestamp, symbol, weight]。
     """
     predictions = normalize_prediction_columns(predictions)
     strategy = strategy_view(strategy_spec)
     signal_config = strategy["signal"]
     rebal_spec = strategy.get("rebalance", {})
-    # Before ranking, not after allocating. `run_backtest` narrows the predictions it is
-    # handed and then ranks them, so a caller that brings its own weights has to narrow at
-    # the same point or the two paths build different portfolios under one identity. Doing
-    # it to the finished weights is not the same operation and is worse than not doing it:
-    # with `top_k=2` picking A and B, dropping B leaves a book half in cash, where narrowing
-    # first picks A and C at the intended weight each.
+    # 必须在排名之前缩减，不能等到完成资产配置之后再缩减。`run_backtest` 会先缩减传入的预测，再进行排名；自带权重的调用方也必须在同一阶段缩减，
+    # 否则两条路径会在同一身份下构造出不同投资组合。对已计算完成的权重再缩减，并不等同于此前缩减，甚至比不缩减更糟：
+    # 若 `top_k=2` 先选出 A 和 B，再删除 B，组合就会有一半资金闲置；若先缩减，则会按预期权重选出 A 和 C。
     predictions = apply_traded_universe(predictions, prices, signal_config, case_study=case_study)
     weights = build_target_weights_from_config(predictions, signal_config)
     alloc_spec = strategy.get("allocation")
@@ -782,31 +691,31 @@ def precompute_weights(
 
 
 # ---------------------------------------------------------------------------
-# Strategy spec construction
+# 策略 spec 构造
 # ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
-# Prediction normalization
+# 预测规范化
 # ---------------------------------------------------------------------------
 
 
 def normalize_prediction_columns(df: pl.DataFrame) -> pl.DataFrame:
-    """Normalize prediction columns to canonical [timestamp, symbol, y_score, ...]."""
+    """将预测列规范化为标准结构 [timestamp, symbol, y_score, ...]。"""
     renames = {}
 
-    # Time column: date → timestamp
+    # 时间列：date → timestamp
     if "timestamp" not in df.columns and "date" in df.columns:
         renames["date"] = "timestamp"
 
-    # Entity column: asset/product/stock_id/entity → symbol
+    # 实体列：asset/product/stock_id/entity → symbol
     if "symbol" not in df.columns:
         for col in ("asset", "product", "stock_id", "entity"):
             if col in df.columns:
                 renames[col] = "symbol"
                 break
 
-    # Score column
+    # 分数列
     if "y_score" not in df.columns:
         if "prediction" in df.columns:
             renames["prediction"] = "y_score"
@@ -819,7 +728,7 @@ def normalize_prediction_columns(df: pl.DataFrame) -> pl.DataFrame:
     if renames:
         df = df.rename(renames)
 
-    # Cast types
+    # 转换类型
     if "timestamp" in df.columns:
         ts_dtype = df.schema["timestamp"]
         if ts_dtype == pl.Date:
@@ -835,17 +744,13 @@ def normalize_prediction_columns(df: pl.DataFrame) -> pl.DataFrame:
     return df
 
 
-# Tolerant-by-design cap on (timestamp, symbol) join misses between a
-# classification label and its continuous-return counterpart. >10% null
-# rate indicates a regeneration mismatch between the two label parquets
-# (not source-data sparsity), and is escalated to a hard error rather
-# than silently dropping rows from the backtest. Callers operating in
-# a legitimately high-null regime can override via the ``max_null_rate``
-# parameter on ``substitute_continuous_return_for_classification``.
+# 对分类标签及其连续收益对应标签之间 (timestamp, symbol) 联接缺失采用容错上限。null 比例超过 10% 表示两个标签 parquet
+# 重新生成时不匹配（而非源数据稀疏），因此会升级为硬错误，而不是静默地从回测中丢弃记录。在确实存在高 null 比例的场景下，
+# 调用方可以通过 ``substitute_continuous_return_for_classification`` 的 ``max_null_rate`` 参数覆盖。
 _MAX_NULL_RATE = 0.10
 
-# Polars integer dtypes for symbol id columns (e.g., us_firm ``stock_id``).
-# Used by ``_align_symbol_dtype`` to detect numeric-vs-string mismatches.
+# 标的 ID 列可能使用的 Polars 整数 dtype（例如 us_firm 的 ``stock_id``）。
+# ``_align_symbol_dtype`` 用这些类型检测数值类型与字符串类型不匹配。
 _INT_SYMBOL_DTYPES = (
     pl.UInt8,
     pl.UInt16,
@@ -866,15 +771,11 @@ def _align_symbol_dtype(
     target_side: str,
     other_side: str,
 ) -> pl.DataFrame:
-    """Cast ``other['symbol']`` to ``target['symbol'].dtype``, failing loudly.
+    """将 ``other['symbol']`` 转换为 ``target['symbol'].dtype``；不兼容时明确报错。
 
-    Polars will silently raise ``InvalidOperationError`` when a string
-    column with real tickers (e.g. ``"AAPL"``) is cast to integer — the
-    error message names neither the case study nor the column origin,
-    making diagnostics painful. This helper detects the pl.Utf8 ↔
-    integer mismatch and surfaces a context-rich error before the cast,
-    keeping the same behavior for compatible cases (same dtype, or
-    same-kind cast).
+    将包含真实股票代码（例如 ``"AAPL"``）的字符串列转换为整数时，Polars 会引发 ``InvalidOperationError``；
+    错误信息既不说明案例研究，也不说明列的来源，难以诊断。此辅助函数会先检测 pl.Utf8 ↔ 整数类型不匹配，
+    在转换前抛出包含上下文的错误；对于兼容情况（类型相同或同类转换）则保持原有行为。
     """
     target_dtype = target["symbol"].dtype
     other_dtype = other["symbol"].dtype
@@ -885,10 +786,10 @@ def _align_symbol_dtype(
     other_is_int = other_dtype in _INT_SYMBOL_DTYPES
     target_is_str = target_dtype in (pl.Utf8, pl.String)
     if target_is_int and other_is_str:
-        # Probe: every value must parse as the target integer dtype.
+        # 探测转换结果：每个值都必须能解析为目标整数 dtype。
         try:
             return other.with_columns(pl.col("symbol").cast(target_dtype))
-        except Exception as exc:  # noqa: BLE001 — surface Polars's opaque error
+        except Exception as exc:  # noqa: BLE001 — 暴露 Polars 含糊不清的错误信息
             raise TypeError(
                 f"_align_symbol_dtype: incompatible symbol representations for "
                 f"case_study={case_study!r}: {target_side}.symbol is "
@@ -898,7 +799,7 @@ def _align_symbol_dtype(
             ) from exc
     if other_is_int and target_is_str:
         return other.with_columns(pl.col("symbol").cast(target_dtype))
-    # Same-kind cast (e.g., Int32 → Int64, Utf8 → String alias).
+    # 同类转换（例如 Int32 → Int64、Utf8 → String 别名）。
     return other.with_columns(pl.col("symbol").cast(target_dtype))
 
 
@@ -909,17 +810,13 @@ def substitute_continuous_return_for_classification(
     *,
     max_null_rate: float = _MAX_NULL_RATE,
 ) -> pl.DataFrame:
-    """Replace binary y_true with the underlying continuous return for classification labels.
+    """对分类标签，将二元 y_true 替换为对应的连续收益。
 
-    The vectorized backtest computes ``gross_ret = weight * y_true``. For
-    regression labels y_true is the forward return; for classification
-    labels (fwd_class_*, fwd_dir_*) it is the binary class indicator, so
-    the product collapses into a position-weighted accuracy proxy rather
-    than economic P&L. We substitute y_true with the continuous return
-    declared in setup.yaml::labels.classification_eval_label.
+    向量化回测计算 ``gross_ret = weight * y_true``。回归标签的 y_true 是前向收益；分类标签（fwd_class_*、
+    fwd_dir_*）的 y_true 是二元类别指示，因此乘积只表示按仓位加权的准确率近似值，而非经济损益。这里会将 y_true
+    替换为 setup.yaml::labels.classification_eval_label 中声明的连续收益。
 
-    Returns predictions unchanged when ``label`` is not registered as a
-    classification target (i.e., regression labels pass through).
+    若 ``label`` 未注册为分类目标，则原样返回预测（即回归标签直接通过）。
     """
     if not label:
         return predictions
@@ -938,14 +835,11 @@ def substitute_continuous_return_for_classification(
         return predictions
 
     eval_label = str(mapping[label])
-    # `get_case_study_dir`, not `CASE_STUDIES_DIR`. The setup file above is configuration and
-    # lives in the repository; a label parquet is generated output and lives wherever
-    # `ML4T_OUTPUT_DIR` puts it, which is what every other reader of one resolves. Reading it
-    # from the checkout meant this path could only work where the artifacts happened to sit
-    # beside the source: a run under output isolation raised FileNotFoundError for a label it
-    # had just written. Measured in CI on `crypto_perps_funding` 13_backtest, where the first
-    # classification label reached - `fwd_dir_8h` - looked for `fwd_ret_8h.parquet` under
-    # /app/case_studies/... while the labels were in the isolated output root.
+    # 使用 `get_case_study_dir`，而不是 `CASE_STUDIES_DIR`。上面的 setup 文件属于配置，存放在代码仓库中；标签 parquet
+    # 是生成产物，存放于 `ML4T_OUTPUT_DIR` 指定的位置，其他读取器也都从该位置解析。若从 checkout 读取，只有当产物恰好
+    # 与源码放在一起时此路径才有效：在输出隔离模式下运行，会因刚生成的标签文件而触发 FileNotFoundError。
+    # CI 在 `crypto_perps_funding` 13_backtest 中测得此问题：首次遇到分类标签 `fwd_dir_8h` 时，会在
+    # /app/case_studies/... 下查找 `fwd_ret_8h.parquet`，但标签实际位于隔离的输出根目录。
     from utils.paths import get_case_study_dir as _case_dir
 
     eval_path = _case_dir(case_study) / "labels" / f"{eval_label}.parquet"
@@ -957,11 +851,8 @@ def substitute_continuous_return_for_classification(
         )
     eval_df = pl.read_parquet(eval_path).select(["timestamp", "symbol", eval_label])
 
-    # Dedupe-assert eval_df on the join key before the left join. A duplicate
-    # (timestamp, symbol) row in the continuous-return parquet would fan out
-    # ``predictions`` silently, inflating downstream weight × y_true into a
-    # wrong-but-plausible P&L (the very failure mode this function is meant
-    # to prevent on the classification path).
+    # 在左连接前检查并去重 eval_df 的连接键。连续收益 parquet 中重复的 (timestamp, symbol) 行会静默扩增
+    # ``predictions``，使下游 weight × y_true 产生错误但看似合理的 P&L；这正是此函数要防止的分类路径故障。
     eval_h0 = eval_df.height
     eval_h_uniq = eval_df.unique(subset=["timestamp", "symbol"]).height
     if eval_h_uniq != eval_h0:
@@ -974,7 +865,7 @@ def substitute_continuous_return_for_classification(
         )
     eval_df = eval_df.unique(subset=["timestamp", "symbol"], keep="first")
 
-    # Harmonize join-key dtypes to match the (already-normalized) predictions frame.
+    # 统一连接键 dtype，使其与已规范化的 predictions 数据帧一致。
     if eval_df["timestamp"].dtype != predictions["timestamp"].dtype:
         if eval_df["timestamp"].dtype == pl.Date:
             eval_df = eval_df.with_columns(pl.col("timestamp").cast(pl.Datetime("us")))
@@ -993,8 +884,8 @@ def substitute_continuous_return_for_classification(
         .join(eval_df, on=["timestamp", "symbol"], how="left")
         .rename({eval_label: "y_true"})
     )
-    # Height-assert: ``left`` should never produce more rows than the left frame
-    # carried in. Belt-and-suspenders for the dedupe assertion above.
+    # 校验结果高度：``left`` 连接不应产生多于传入左侧数据帧的行数。
+    # 这是对上方去重断言的额外保护。
     if joined.height != pred_h0:
         raise RuntimeError(
             f"substitute_continuous_return_for_classification: left join "
@@ -1007,10 +898,8 @@ def substitute_continuous_return_for_classification(
     if n_null > 0:
         n_total = joined.height
         null_rate = n_null / n_total
-        # Tolerant-by-design caps at ``max_null_rate`` (default
-        # ``_MAX_NULL_RATE`` = 10%); above that, raise. >10% null rate
-        # indicates a regeneration mismatch between the classification and
-        # continuous-return parquets, not source-data sparsity.
+        # 按设计通过 ``max_null_rate`` 设置容错上限（默认 ``_MAX_NULL_RATE`` = 10%）；超过上限则抛出异常。null 比例 >10%
+        # 表示分类标签 parquet 与连续收益 parquet 重新生成时不匹配，而不是源数据稀疏。
         if null_rate > max_null_rate:
             raise ValueError(
                 f"substitute_continuous_return_for_classification: "
@@ -1038,12 +927,10 @@ def _apply_cost_feasible_filter(
     case_study: str,
     prediction_hash: str | None,
 ) -> pl.DataFrame:
-    """Restrict predictions to the frozen, per-split cost-feasible universe.
+    """将预测限制在按拆分冻结的成本可行资产池中。
 
-    The split is resolved from the prediction set's registry entry; the
-    symbol list is read from ``setup.yaml::universe.cost_feasible.{split}``.
-    Raises if the split cannot be resolved or the list is absent — a silent
-    full-universe fallback would change the registered result.
+    从预测集合的注册表记录解析 split；标的列表读取自 ``setup.yaml::universe.cost_feasible.{split}``。
+    若无法解析 split 或列表缺失则抛出异常——静默回退到完整资产池会改变已登记的结果。
     """
     from pathlib import Path as _Path
 
@@ -1094,29 +981,20 @@ def apply_universe_filter(
     signal_config: dict | None,
     prediction_hash: str | None = None,
 ) -> pl.DataFrame:
-    """Apply spec-declared universe restriction to predictions before backtest.
+    """回测前按 spec 声明的资产池规则筛选预测。
 
-    When ``signal_config["universe_filter"] == "liquid"`` (sp500_options
-    rung-3 in the O'Donovan-Yu / Muravyev-Pearson HTM cost cascade), the
-    backtest must restrict each rebalance date to the tightest-quoted
-    subset of the universe. The quantile lives in
-    ``setup.yaml::backtest.sweep.htm_cost_cascade.liquid_quantile``; the
-    spread column is ``instr_rel_spread`` on the prices frame.
+    当 ``signal_config["universe_filter"] == "liquid"`` 时，该条件对应 sp500_options 成本级联的第 3 级：
+    O'Donovan-Yu / Muravyev-Pearson HTM 成本级联会在每个再平衡日期将资产池限制为报价点差最窄的子集。分位数取自
+    ``setup.yaml::backtest.sweep.htm_cost_cascade.liquid_quantile``；价格帧中的点差列为 ``instr_rel_spread``。
 
-    When ``signal_config["universe_filter"] == "cost_feasible"``
-    (nasdaq100_microstructure), the backtest restricts predictions to a
-    FROZEN, per-split symbol list committed under
-    ``setup.yaml::universe.cost_feasible.{validation,holdout}``. The list is
-    the cost-feasible universe — the cheapest-to-trade names by round-trip
-    cost, profiled strictly before each window (no look-ahead — see
-    ``build_cost_feasible_universe.py``); the split is resolved from the
-    prediction set's registry entry via ``lookup_split``. Like ``liquid``,
-    only the filter *name* enters the backtest hash, not the resolved symbols.
+    当 ``signal_config["universe_filter"] == "cost_feasible"`` 时（nasdaq100_microstructure），回测会将预测限制到
+    ``setup.yaml::universe.cost_feasible.{validation,holdout}`` 中已提交的、按拆分冻结的标的清单。该清单表示成本可行
+    资产池——按往返成本筛选出的最低交易成本标的，并严格在每个窗口之前完成测算（无前视——见
+    ``build_cost_feasible_universe.py``）；split 通过 ``lookup_split`` 从预测集合的注册表记录解析。与 ``liquid`` 一样，
+    回测哈希只包含过滤器*名称*，不包含解析后的标的列表。
 
-    Returns predictions unchanged when no filter applies. Built into
-    ``run_backtest`` so any caller — sweep notebooks, the case studies' holdout
-    notebooks, ad-hoc scripts — gets the same filter as the bespoke sp500_options
-    pipeline, driven purely by the strategy spec.
+    没有适用过滤条件时原样返回预测。此逻辑内置于 ``run_backtest``，因此所有调用方——sweep 笔记本、案例研究的 holdout
+    笔记本、临时脚本——都与 sp500_options 专用流水线一样，完全由策略 spec 驱动并使用相同过滤器。
     """
     if not signal_config:
         return predictions
@@ -1134,14 +1012,10 @@ def apply_universe_filter(
             f"universe_filter='liquid' requires 'instr_rel_spread' on the prices "
             f"frame for case_study={case_study!r}; got columns={list(prices.columns)}."
         )
-    # Deliberately pinned to the repository copy rather than resolved through
-    # get_case_study_dir/get_htm_cost_cascade: liquid_quantile is NOT part of the
-    # backtest spec and so never enters backtest_hash. Letting an experiment copy
-    # vary it would let two different quantiles collide on one hash against the
-    # registry the experiment inherits. Making it experiment-editable therefore
-    # requires plumbing it into strategy.signal and the hash first, and dropping
-    # the hardcoded LIQUID_QUANTILE prefilters in sp500_options 12_backtest.py
-    # and 13_portfolio_management.py - a hash-identity change, not a config change.
+    # 有意固定使用仓库中的副本，而不是通过 get_case_study_dir/get_htm_cost_cascade 解析：liquid_quantile 并非回测 spec
+    # 的一部分，因此不会进入 backtest_hash。若允许实验副本修改它，不同分位数可能会在继承的注册表中碰撞到同一个哈希。
+    # 因此，若要让实验可编辑此值，必须先将其接入 strategy.signal 和哈希计算，并移除 sp500_options 的
+    # 12_backtest.py 与 13_portfolio_management.py 中硬编码的 LIQUID_QUANTILE 预筛选——这是哈希身份变更，而非配置变更。
     from pathlib import Path as _Path
 
     import yaml as _yaml
@@ -1159,13 +1033,10 @@ def apply_universe_filter(
         )
     liquid_quantile = float(cascade["liquid_quantile"])
 
-    # Daily quantile of relative half-spread; ties broken with rank('min').
-    # Collapse timestamp to the date grain before grouping so any caller
-    # supplying sub-daily or unnormalized intraday bars still produces a
-    # within-date rank rather than a within-bar rank (mirrors the bespoke
-    # sp500_options sweep). Dedupe ``(date, symbol)`` to one row per
-    # (date, symbol) — taking the min half-spread when multiple bars share
-    # a date — so the rank denominator is symbol-count, not bar-count.
+    # 每日相对半点差分位数；并列时使用 rank('min') 打破。
+    # 分组前先将 timestamp 降到日期粒度，使提供日内或未规范化日内 bar 的调用方也能按日比较排名，
+    # 而不是按每根 bar 排名（与 sp500_options 专用扫描一致）。将 ``(date, symbol)`` 去重为每个
+    # (date, symbol) 一行；同一天有多根 bar 时取最小半点差，从而排名分母是标的数而非 bar 数。
     half = (
         prices.select(
             pl.col("timestamp").cast(pl.Date).alias("_date"),
@@ -1185,8 +1056,7 @@ def apply_universe_filter(
         .select([pl.col("_date").alias("timestamp"), pl.col("symbol")])
     )
     if liquid_keys["timestamp"].dtype != predictions["timestamp"].dtype:
-        # Predictions stamps are typically Datetime("us") at midnight; cast
-        # back from Date so the semi-join key types match exactly.
+        # 预测时间戳通常是午夜的 Datetime("us")；从 Date 转回后，半连接键的类型才能完全一致。
         if predictions["timestamp"].dtype == pl.Datetime("us"):
             liquid_keys = liquid_keys.with_columns(pl.col("timestamp").cast(pl.Datetime("us")))
         else:
@@ -1202,7 +1072,7 @@ def apply_universe_filter(
 
 
 # ---------------------------------------------------------------------------
-# Core backtest function
+# 回测核心函数
 # ---------------------------------------------------------------------------
 
 
@@ -1210,11 +1080,10 @@ def resolved_allow_short_selling(
     strategy_spec: dict,
     precomputed_weights: pl.DataFrame | None = None,
 ) -> bool:
-    """Return the account short-selling flag implied by a resolved strategy spec.
+    """返回已解析策略 spec 所决定的账户卖空标志。
 
-    Identity-defining, so it has exactly one implementation: callers that hash a
-    spec before handing it to :func:`run_backtest` must derive the flag through
-    this function, or the spec they hashed and the spec that runs will differ.
+    该标志会影响身份，因此只能有一个实现：调用方在将 spec 交给 :func:`run_backtest` 前若先计算哈希，必须通过此函数
+    推导该标志，否则哈希所用的 spec 会与实际运行的 spec 不同。
     """
     signal_config = strategy_view(strategy_spec)["signal"]
     allow_short = bool(
@@ -1229,19 +1098,14 @@ def resolved_allow_short_selling(
 
 
 def _restore_ruin_nans(metrics: dict) -> dict:
-    """Put the NaNs back that SQLite turned into NULLs on the way in.
+    """将 SQLite 读入时把 NaN 转成的 NULL 恢复为 NaN。
 
-    `compute_portfolio_metrics` reports a stopped path's ranking metrics as NaN
-    precisely so a notebook formatting `f"{sharpe:.3f}"` prints `nan` rather than
-    raising on a None. SQLite stores that NaN as NULL, so the skip-if-complete
-    branch - which reads the metrics back out of the registry rather than
-    recomputing them - handed the None straight to those same lines. A cached
-    bankrupt run therefore failed where a fresh one printed
-    the neighbour of the defect above.
+    `compute_portfolio_metrics` 会将停止路径的排名指标报告为 NaN，因此笔记本格式化 `f"{sharpe:.3f}"` 时会打印 `nan`，
+    而不是因 None 抛错。SQLite 会将该 NaN 存为 NULL，因此“已完成时跳过”的分支——它从注册表读取指标，而不重新计算——
+    会把 None 原样传给同一行代码。于是缓存的破产运行会在相邻代码处失败，而新运行会打印前述缺陷相邻处的结果。
 
-    Only where `ruin` says the NULL was written on purpose. Everywhere else a
-    NULL means the metric was never computed, and inventing a NaN for it would
-    claim a measurement that was not made.
+    仅在 `ruin` 表明 NULL 是有意写入时才恢复 NaN。其他情况下，NULL 表示指标从未计算；擅自填入 NaN 会虚构一项并未
+    进行的测量。
     """
     if metrics.get("ruin") != 1.0:
         return metrics
@@ -1260,25 +1124,17 @@ def apply_traded_universe(
     *,
     case_study: str,
 ) -> pl.DataFrame:
-    """Narrow *predictions* to the universe the spec says this run trades.
+    """将 *predictions* 缩窄到 spec 声明的本次交易资产池。
 
-     Returns them unchanged when ``signal_config`` declares no ``traded_universe``,
-     which is every full run and every spec written before the key existed.
+     当 ``signal_config`` 未声明 ``traded_universe`` 时，原样返回预测；所有完整运行以及该键出现前写入的 spec 都属于此情况。
 
-     A declaration is a claim about the panel, so it is checked against the panel
-     rather than trusted: the digest here and the one the caller hashed both cover
-     the sorted symbol list, so a panel that is not the one the caller declared stops
-     the run instead of registering a result under an identity that describes a
-     different portfolio. That is the whole point of the key - a reduced run must not
-     be able to hash like the full run over the same predictions
-    .
+     声明代表对面板内容的约定，因此必须对照面板验证，而不能直接信任：此处的摘要和调用方计算哈希时使用的摘要都基于排序后的
+     symbol 列表。若面板并非调用方声明的面板，就应停止运行，而不是用描述另一种投资组合的身份登记结果。该键的目的正是
+     确保缩减运行不能在使用同一组预测时与完整运行得到相同哈希。
 
-     The narrowing itself is what makes ``MAX_SYMBOLS`` reduce on the vectorized path,
-     where ``gross_ret = weight * y_true`` is computed from the predictions and never
-     consults ``prices``. On the engine path it is close to a no-op, because an
-     unpriced name could not fill there anyway; doing it in both places keeps
-     ``n_assets`` - which the notebooks read off the panel to decide which ``top_k``
-     schemes are feasible - describing the cross-section the sweep actually ranks.
+     缩窄操作本身使 ``MAX_SYMBOLS`` 能在向量化路径生效；该路径根据预测计算 ``gross_ret = weight * y_true``，不会读取
+     ``prices``。在引擎路径上这几乎是无操作，因为没有价格的标的本来也无法成交；两条路径都执行缩窄，才能确保
+     ``n_assets``（笔记本从面板读取它，以判断哪些 ``top_k`` 方案可行）描述的是扫描实际排名的横截面。
     """
     from case_studies.utils.backtest_presets import traded_universe_declaration
 
@@ -1315,41 +1171,28 @@ def apply_traded_universe(
 def warn_if_the_panel_does_not_bound_the_universe(
     predictions: pl.DataFrame, prices: pl.DataFrame, *, case_study: str, label: str
 ) -> None:
-    """Say when a price panel is not the universe a vectorized run will trade.
+    """当价格面板与向量化运行实际交易的资产池不一致时发出提示。
 
-    The vectorized path computes ``gross_ret = weight * y_true`` from the
-    predictions frame and reads ``prices`` only for the rebalance calendar, which
-    is the same set of decision dates whichever symbols are in the panel. So
-    ``load_backtest_prices_for(..., max_symbols=N)`` reduces the price frame and
-    nothing else, and a preview taken at a reduced ``MAX_SYMBOLS`` is the
-    production sweep with the production cost per backtest. Measured on
-    us_firm_characteristics/11_backtest, 2026-08-24: 8 predictions x 4 schemes at
-    300 symbols and at 3,708 gave bit-identical Sharpe, CAGR and drawdown across
-    all 32 backtests, in 21 s against 19 s.
+    向量化路径从预测帧计算 ``gross_ret = weight * y_true``，而 ``prices`` 只用于确定再平衡日历；无论面板包含哪些标的，
+    决策日期集合都相同。因此，``load_backtest_prices_for(..., max_symbols=N)`` 只缩减价格帧，不影响其他内容；
+    使用缩减后的 ``MAX_SYMBOLS`` 进行预览，得到的就是每次回测成本与生产扫描相同的生产扫描结果。实测
+    us_firm_characteristics/11_backtest，2026-08-24：8 个预测 x 4 个方案，在 300 个和 3,708 个标的下的全部
+    32 次回测都得到逐位相同的 Sharpe、CAGR 和回撤；用时分别为 21 s 和 19 s。
 
-    This warns and does not act, which is a decision the engine cannot make on
-    its own. Both ways of acting were tried and both are wrong here:
+    此函数只发出警告，不采取行动；引擎无法自行作出此决策。两种可能的处理方式都试过了，但在这里都不正确：
 
-    * **Narrowing the predictions to the panel** makes the traded universe decide
-      the portfolio without entering the backtest identity. The caller hashes its
-      specification before this module sees the run -
-      ``us_firm_characteristics/11_backtest.py:273`` computes
-      ``backtest_hash_from_parts`` and skips a matching run - so a reduced preview
-      would be served the full-universe result. Stamping the universe inside
-      ``run_backtest`` is too late for that check, and a symbol count is not a
-      universe in any case: ``{A, B}`` and ``{A, C}`` are different portfolios.
-    * **Refusing the run** stops a preview that is legitimately configured this
-      way. Measured on CI 2026-09-07: the `us_firm_characteristics` fixture holds
-      a 5-symbol price panel against 20-symbol predictions, and refusing took
-      four notebooks down.
+    * **将预测缩减到面板范围**会让交易资产池决定投资组合，却不会把这一变化写入回测身份。调用方在本模块运行前就会计算
+      spec 哈希——``us_firm_characteristics/11_backtest.py:273`` 会计算 ``backtest_hash_from_parts`` 并跳过哈希匹配的
+      运行——因此缩减后的预览仍会读取完整资产池的结果。在 ``run_backtest`` 中记录资产池为时已晚，且标的数量本身并不代表
+      资产池：``{A, B}`` 与 ``{A, C}`` 是不同的投资组合。
+    * **拒绝运行**会阻止一个按当前方式合法配置的预览。CI 实测（2026-09-07）：`us_firm_characteristics` 夹具的价格面板
+      有 5 个标的，而预测有 20 个标的；拒绝后有四个笔记本失败。
 
-    What closes this is the caller declaring the universe it trades, in the spec,
-    before it hashes - which is a notebook change. Until then the parameter is
-    inert here and this says so at the moment it happens.
+    要解决此问题，调用方必须在计算哈希前将交易资产池写入 spec；这需要修改笔记本。在此之前，该参数在这里不起作用，
+    本函数会在出现这种情况时说明。
 
-    Said twice, on purpose. 22 of the 35 notebooks that call ``run_backtest`` or
-    ``run_plumbing_test`` install a blanket ``warnings.filterwarnings("ignore")``
-    at import, measured 2026-09-07 over ``case_studies/*/[0-9]*.py``::
+    这里有意将提示重复两次。调用 ``run_backtest`` 或 ``run_plumbing_test`` 的 35 个笔记本中，有 22 个会在导入时设置
+    全局 ``warnings.filterwarnings("ignore")``；统计于 2026-09-07，范围为 ``case_studies/*/[0-9]*.py``：
 
         cme_futures                    1 of 1    fx_pairs                0 of 5
         etfs                           5 of 5    us_equities_panel       0 of 4
@@ -1357,17 +1200,13 @@ def warn_if_the_panel_does_not_bound_the_universe(
         sp500_equity_option_analytics  5 of 5
         us_firm_characteristics        5 of 5
 
-    Five case studies filter every backtest-calling notebook they have, two filter
-    none, and ``crypto_perps_funding`` filters only ``18_holdout_backtest.py``. So
-    a diagnostic that only warns is silent for the readers of five of the seven,
-    and which of the seven this is being read in is not something this function
-    can know. (76 of the 195 numbered case-study notebooks install it in total; a
-    recursive grep also finds an archived notebook and the line you are reading,
-    which is why that count comes back as 78.)
-    The ``warnings`` call is what a library caller and the tests read; the print is
-    what survives the filter and lands in the rendered cell. It is emitted once per
-    (case study, label, panel width, prediction width) because a sweep calls
-    ``run_backtest`` once per scheme and would otherwise repeat it dozens of times.
+    五个案例研究中的所有回测笔记本都会过滤警告，两个案例研究完全不设过滤；``crypto_perps_funding`` 只过滤
+    ``18_holdout_backtest.py``。因此，对七个案例研究中的五个，仅读取警告的诊断信息对读者不可见；本函数也无法知道
+    当前笔记本属于七者中的哪一个。（共 195 个带编号的案例研究笔记本中，有 76 个设置了该过滤；递归 grep 还会找到一个
+    归档笔记本和你正在读取的这一行，因此该数字会变成 78。）
+    ``warnings`` 调用供库调用方和测试读取；print 输出能通过过滤并显示在渲染后的单元格中。它按
+    (case study, label, panel width, prediction width) 每种组合只输出一次，因为扫描会对每个方案调用一次 ``run_backtest``，
+    否则同一警告会重复数十次。
     """
     if "symbol" not in prices.columns or prices.is_empty() or predictions.is_empty():
         return
@@ -1394,8 +1233,8 @@ def warn_if_the_panel_does_not_bound_the_universe(
     warn_the_reader(
         message,
         source="warn_if_the_panel_does_not_bound_the_universe",
-        # Coarser than the message, which carries counts that move per call: one line per
-        # (case study, label, panel width, prediction width), not one per scheme in a sweep.
+        # 此键的粒度比警告消息更粗；消息中的计数会随调用变化。每个 (case study, label, panel width, prediction width) 组合
+        # 只对应一行，而不是扫描中的每个方案各一行。
         key=(case_study, label, priced.height, int(predictions["symbol"].n_unique())),
     )
 
@@ -1418,48 +1257,44 @@ def run_backtest(
     contract_specs: dict | None = None,
     option_lifecycle: pl.DataFrame | None = None,
 ) -> BacktestRunResult:
-    """Core backtest: predictions -> weights -> engine/vectorized -> result.
+    """回测核心流程：predictions -> weights -> engine/vectorized -> result。
 
-    This is the SINGLE entry point for ALL backtests — demo, sweep, and
-    downstream chapters. Sweep notebooks call this in a loop with different
-    strategy_specs; they never contain backtest math themselves.
+    这是**所有**回测（demo、sweep 和后续章节）的唯一入口。sweep 笔记本会在循环中传入不同的 strategy_specs 调用此函数，
+    而不会自行实现回测计算。
 
-    Parameters
+    参数
     ----------
     case_study : str
-        Case study identifier (e.g., "etfs").
+        案例研究标识符（例如 "etfs"）。
     prediction_hash : str
-        Hash of the prediction set being backtested.
+        正在回测的预测集合哈希。
     strategy_spec : dict
-        Identity-defining configuration with signal, execution, costs sections.
+        定义身份的配置，包含 signal、execution 和 costs 区块。
     prices : pl.DataFrame
-        Price data [timestamp, symbol, open, high, low, close, volume].
+        价格数据 [timestamp, symbol, open, high, low, close, volume]。
     predictions : pl.DataFrame
-        Predictions [timestamp, symbol, y_score, y_true, ...].
+        预测数据 [timestamp, symbol, y_score, y_true, ...]。
     label : str
-        Label name (used for thinning in vectorized mode).
+        标签名称（向量化模式下用于抽稀）。
     register : bool
-        Whether to register the result in registry.db.
+        是否将结果登记到 registry.db。
     initial_cash : float
-        Starting portfolio value.
+        投资组合初始价值。
     calendar : str
-        Trading calendar for daily return aggregation.
+        汇总日收益时使用的交易日历。
     precomputed_weights : pl.DataFrame, optional
-        Pre-computed allocation weights [timestamp, symbol, weight].
-        When provided, skips signal computation and allocation — goes
-        straight to engine/vectorized with these weights. Use this in
-        Ch19 risk sweeps where allocation is identical across risk
-        variants (avoids re-running expensive MVO/HRP per variant).
+        预先计算的资产配置权重 [timestamp, symbol, weight]。
+        若提供，则跳过信号计算和资产配置，直接将这些权重传入引擎或向量化路径。适用于 Ch19 风险扫描中各风险变体共用
+        同一组配置权重的情况（避免为每个变体重复运行开销较大的 MVO/HRP）。
     contract_specs : dict, optional
-        Per-asset contract specifications (futures multipliers, tick sizes).
-        Pass for futures case studies to get correct P&L scaling.
+        每个资产的合约规格（期货乘数、tick size）。期货案例研究应传入此参数，以获得正确的 P&L 缩放。
     funding_rates : pl.DataFrame, optional
-        Official position-signed perpetual-futures funding settlements.
+        官方的永续期货资金费结算，按持仓方向计符号。
 
-    Returns
+    返回值
     -------
     BacktestRunResult
-        Unified result with daily_returns, metrics, and optional engine_result.
+        统一结果，包含 daily_returns、metrics 和可选的 engine_result。
     """
     import time
     from datetime import UTC
@@ -1467,18 +1302,14 @@ def run_backtest(
     _bt_started_at = datetime.now(UTC).isoformat()
     _bt_t0 = time.perf_counter()
 
-    # 0. Normalize prediction columns to canonical schema, then for
-    # classification labels replace the binary y_true with the underlying
-    # continuous return so weight × y_true produces economic P&L rather
-    # than a position-weighted accuracy proxy (see
-    # ``substitute_continuous_return_for_classification`` docstring).
+    # 0. 将预测列规范化为标准 schema；对于分类标签，再将二元 y_true 替换为基础连续收益，
+    # 使 weight × y_true 计算出经济 P&L，而不是按仓位加权的准确率近似值（见
+    # ``substitute_continuous_return_for_classification`` 文档字符串）。
     predictions = normalize_prediction_columns(predictions)
     predictions = substitute_continuous_return_for_classification(predictions, case_study, label)
     if resolved_spec_only:
-        # The caller (the locked-holdout producer) hashed this exact spec and must
-        # get that identity back. Re-deriving it here would reread the mutable
-        # preset that ensure_backtest_spec consults, so an unrelated setup.yaml
-        # edit could silently move a locked backtest's identity.
+        # 调用方（锁定 holdout 的生成流程）已对这个精确 spec 计算哈希，因此必须返回相同身份。在此处重新推导会重新读取
+        # ensure_backtest_spec 查询的可变预设，因而无关的 setup.yaml 修改也可能静默改变锁定回测的身份。
         if not is_backtest_spec(strategy_spec):
             raise ValueError("resolved_spec_only requires an already-canonical backtest spec")
         declared = strategy_spec.get("backtest_config", {}).get("metadata", {})
@@ -1486,9 +1317,8 @@ def run_backtest(
             raise ValueError(
                 "resolved backtest specification does not declare the prediction being run"
             )
-        # ensure_backtest_spec would have filled these from the preset. Skipping it means
-        # a spec that omits them reaches the rebalance logic and dies on a bare KeyError
-        # far from the cause, so require them here instead of defaulting them back in.
+        # ensure_backtest_spec 本会从预设填入这些字段。跳过它后，缺少字段的 spec 会一直走到再平衡逻辑，才因裸 KeyError
+        # 失败，且错误位置远离原因；因此在此处要求这些字段，而不是再补默认值。
         rebalance = strategy_spec.get("strategy", {}).get("rebalance") or {}
         missing = {"min_weight_change", "min_trade_value"} - set(rebalance)
         if missing:
@@ -1506,19 +1336,14 @@ def run_backtest(
     from case_studies.utils.conformal import ensure_conformal_calibration_identity
 
     strategy_spec = ensure_conformal_calibration_identity(strategy_spec)
-    # Re-source initial_cash from the canonical spec. ensure_backtest_spec's
-    # idempotent-canonical branch preserves an existing backtest_config.cash.initial
-    # (typically $100K from setup.yaml) without overwriting it from the function
-    # arg. The broker starts at that spec value; the RiskManager must initialize
-    # its high-water-mark from the same number or it sees a fictitious 90%
-    # drawdown on bar 1 when the function-arg default ($1M) diverges from the
-    # spec ($100K) — halting the strategy before any trade is placed.
+    # 从规范 spec 重新读取 initial_cash。ensure_backtest_spec 的幂等规范化分支会保留已有的 backtest_config.cash.initial
+    #（通常是 setup.yaml 中的 $100K），不会用函数参数覆盖。broker 从该 spec 值启动；RiskManager 也必须用相同数值初始化
+    # high-water mark，否则当函数参数默认值（$1M）与 spec（$100K）不同时，会在第 1 根 bar 上误报 90% 回撤，
+    # 并在任何交易发生前就停止策略。
     initial_cash = float(strategy_spec["backtest_config"]["cash"]["initial"])
-    # The step decides which slots are traded, so the spec has to record the one this run
-    # uses - otherwise two runs at different steps hash alike and the second is skipped
-    # . Stamped here rather than only in build_backtest_spec
-    # because several notebooks build a spec without passing `label`, and this is the one
-    # place that always has both the case study and the label.
+    # 步长决定哪些时点会交易，因此 spec 必须记录本次使用的步长；否则不同步长的两次运行可能得到相同哈希，第二次运行会被跳过。
+    # 此字段在这里写入，而不仅在 build_backtest_spec 中写入，因为有些笔记本构造 spec 时不传 `label`，而这里始终同时拿到
+    # 案例研究和标签。
     if label:
         _declared = declared_rebalance_step(case_study, label)
         if _declared is not None:
@@ -1529,10 +1354,8 @@ def run_backtest(
     allow_short = resolved_allow_short_selling(strategy_spec, precomputed_weights)
     strategy_spec["backtest_config"]["account"]["allow_short_selling"] = allow_short
 
-    # Apply spec-declared universe restriction (e.g., sp500_options rung-3
-    # 'liquid' subset). Driven purely by strategy.signal.universe_filter so
-    # the bespoke sweep notebooks and generic generate_holdout share the
-    # same code path.
+    # 应用 spec 声明的资产池限制（例如 sp500_options 第 3 级的 “liquid” 子集）。完全由 strategy.signal.universe_filter 驱动，
+    # 使专用扫描笔记本和通用 generate_holdout 共用同一代码路径。
     predictions = apply_universe_filter(
         predictions,
         prices,
@@ -1541,22 +1364,18 @@ def run_backtest(
         prediction_hash=prediction_hash,
     )
 
-    # The universe the spec says this run trades, when it says one. This is what makes a
-    # reduced run a different identity from the full run over the same predictions, and
-    # what makes the reduction reduce on the vectorized path.
-    # The sp500_options HTM path is excluded for the same reason as the warning below:
-    # its `prices` frame and its predictions are not indexed by the same kind of symbol.
+    # 若 spec 声明了本次运行交易的资产池，就按其执行。这会使缩减运行与使用相同预测的完整资产池运行具有不同身份，
+    # 并使缩减在向量化路径中真正生效。
+    # 出于与下方警告相同的原因，sp500_options HTM 路径不执行此步骤：其 `prices` 帧和预测使用不同类型的标的索引。
     _symbol_indexed_alike = not (case_study == "sp500_options" and label == "ret_to_expiry")
     if _symbol_indexed_alike:
         predictions = apply_traded_universe(
             predictions, prices, strategy.get("signal") or {}, case_study=case_study
         )
 
-    # A price panel that does not cover the predictions does not reduce a
-    # vectorized run, it just makes the parameter read as if it did - see
-    # `warn_if_the_panel_does_not_bound_the_universe`. Silent once the spec declares
-    # the universe, because the narrowing above has then already made the panel bound
-    # the run; what is left to warn about is a caller that reduced and did not declare.
+    # 价格面板未覆盖全部预测，并不会缩减向量化回测，只会让参数看起来像是缩减了——见
+    # `warn_if_the_panel_does_not_bound_the_universe`。一旦 spec 声明了资产池，就无需再警告，因为上方的筛选已使面板
+    # 覆盖本次运行；仍需提示的是调用方做了缩减但没有声明。
     if (
         strategy.get("rebalance", {}).get("mode") == "vectorized"
         and _symbol_indexed_alike
@@ -1566,8 +1385,7 @@ def run_backtest(
             predictions, prices, case_study=case_study, label=label
         )
 
-    # Skip-if-complete: if the backtest_hash already has complete artifacts,
-    # return the cached result instead of re-running (unless force_rebacktest).
+    # 若 backtest_hash 已有完整产物，则跳过运行并返回缓存结果（除非 force_rebacktest）。
     if register and not force_rebacktest:
         from case_studies.utils.registry import backtest_dir as _bt_dir_fn
         from case_studies.utils.registry import backtest_run_status
@@ -1580,7 +1398,7 @@ def run_backtest(
             if _cached_returns.exists():
                 print(f"  SKIP backtest ({_bt_status.summary()}) — reusing cached result")
                 cached_df = pl.read_parquet(_cached_returns)
-                # Load cached metrics from registry
+                # 从注册表加载缓存指标
                 _db = _open_registry(_case_dir(case_study))
                 try:
                     _metric_cols = [
@@ -1615,20 +1433,17 @@ def run_backtest(
     rebal_spec = strategy.get("rebalance", {})
 
     if precomputed_weights is not None:
-        # Skip signal + allocation — use provided weights directly
+        # 跳过信号计算和资产配置——直接使用已提供的权重
         weights = precomputed_weights
     elif signal_config.get("method") == "slot_persistent_signal_exit":
-        # Slot selection IS the allocation — Ch17 allocator stage is skipped
-        # because the slot mechanism's `weight_per_slot` plays the role of
-        # the cheap allocator. See case_studies/utils/slot_strategy.py for
-        # the mechanism and rules/standards docs for the design call.
+        # 槽位选择本身就是资产配置——跳过 Ch17 配置器阶段，因为槽位机制的 `weight_per_slot` 起到简易配置器的作用。
+        # 槽位机制见 case_studies/utils/slot_strategy.py，设计依据见 rules/standards 文档。
         from case_studies.utils.slot_strategy import build_persistent_slot_weights_hybrid
 
         slot_kwargs: dict = {}
         for required in ("long_q", "lookback_days", "bars_per_day", "max_slots", "hold_bars"):
-            # Reject both absent and explicit-None values so a hand-wired
-            # signal_config surfaces here rather than as a far-off TypeError
-            # inside build_persistent_slot_weights_hybrid.
+            # 缺失值和显式 None 都在此处拒绝，使手动组装的 signal_config 在这里报错，
+            # 而不是拖到更深层的 build_persistent_slot_weights_hybrid 中才抛出 TypeError。
             if signal_config.get(required) is None:
                 msg = (
                     f"signal method 'slot_persistent_signal_exit' requires a "
@@ -1652,10 +1467,10 @@ def run_backtest(
             **slot_kwargs,
         )
     else:
-        # 1. Convert predictions to target weights
+        # 1. 将预测转换为目标权重
         weights = build_target_weights_from_config(predictions, signal_config)
 
-        # 1b. Apply allocation method if specified (Ch17+)
+        # 1b. 若指定了资产配置方法，则应用该方法（Ch17+）
         alloc_spec = strategy.get("allocation")
         if alloc_spec:
             weights = _apply_allocation(
@@ -1670,7 +1485,7 @@ def run_backtest(
                 rebalance_step=rebal_spec.get("step"),
             )
 
-    # 2. Dispatch to engine or vectorized
+    # 2. 分派到引擎路径或向量化路径
     bt_cfg = strategy_spec["backtest_config"]
     commission_block = bt_cfg["commission"]
     slippage_block = bt_cfg["slippage"]
@@ -1697,25 +1512,18 @@ def run_backtest(
             and weights.filter(pl.col("_state_transition")).height
         ):
             raise ValueError("vectorized backtests cannot sequence state transitions")
-        # sp500_options HTM short-straddle uses a dedicated multi-cohort daily-MTM
-        # backtest path: overlapping 5-cohort book, per-cohort daily premium + hedge
-        # P&L, entry-spread + hedge-rebalance transaction costs. The simple
-        # weights × y_true vectorized path cannot express this strategy because
-        # y_true is a single 30-day return, not a daily P&L series.
+        # sp500_options HTM 卖出跨式期权使用专用的多批次日度 MTM 回测路径：5 个批次重叠持仓、每批每日权利金及对冲 P&L，
+        # 并计入入场价差和对冲再平衡交易成本。简单的 weights × y_true 向量化路径无法表达此策略，因为 y_true 是单个
+        # 30 天收益，而不是每日 P&L 序列。
         if case_study == "sp500_options" and label == "ret_to_expiry":
             from case_studies.sp500_options._htm_backtest import OPTION_DECISION_COLUMNS
 
-            # A short-straddle spec says the strategy's decisions are typed option contracts;
-            # it does not say this frame is one. Where `run_backtest` was handed a decision
-            # artifact as `precomputed_weights`, it is - the artifact carries the strike,
-            # expiration and both legs' quotes. Where `run_backtest` derived the weights from
-            # predictions itself, which is what the Ch20 holdout retrain does, the frame is
-            # `[timestamp, symbol, weight]` and carries none of them, and passing it on the
-            # strength of the declared kind alone made `run_htm_daily_mtm` reject the holdout
-            # for ten missing columns. Asking the frame is the same question that function asks,
-            # so the two cannot disagree, and `None` is the path it already has for this case:
-            # it selects the cohorts from `contract_returns.parquet` under the spec's own method
-            # and top_k, which is the same selection the artifact records.
+            # 卖出跨式期权 spec 表示策略决策是有类型的期权合约，但不表示这个权重帧本身就是合约。若 `run_backtest` 收到
+            # 作为 `precomputed_weights` 传入的决策产物，则该产物包含执行价、到期日和两条腿的报价。若 `run_backtest`
+            # 根据预测自行生成权重（Ch20 holdout retrain 就是如此），权重帧则只有 `[timestamp, symbol, weight]`，不含上述内容；
+            # 仅凭 spec 声明的类型就将其传入，会让 `run_htm_daily_mtm` 因缺少十列而拒绝 holdout。检查权重帧与该函数自身所问
+            # 的问题相同，因而两处不会出现判断不一致；对此情形已有 `None` 路径：它会依据 spec 中的方法和 top_k，从
+            # `contract_returns.parquet` 选择批次，这与决策产物记录的选择一致。
             decision_kind = (strategy_spec.get("decision_artifact") or {}).get("kind")
             typed_decisions = decision_kind == "short_straddles" and not (
                 OPTION_DECISION_COLUMNS - set(weights.columns)
@@ -1764,20 +1572,20 @@ def run_backtest(
             funding_rates=funding_rates,
         )
 
-    # Build metrics dict
+    # 构建指标字典
     metrics = result["metrics"]
 
-    # Build daily returns DataFrame
+    # 构建日收益 DataFrame
     daily_returns = result["daily_returns"]
 
-    # Extract trade log, fills, equity, portfolio state from engine result
-    # (all None for vectorized path)
+    # 从引擎结果中提取交易日志、成交记录、权益曲线和投资组合状态
+    #（向量化路径下均为 None）
     trades_df = result.get("trades_df")
     fills_df = result.get("fills_df")
     equity_df = result.get("equity_df")
     portfolio_state_df = result.get("portfolio_state_df")
 
-    # 3. Register
+    # 3. 登记结果
     backtest_hash = None
     if register:
         _refuse_an_allocation_that_produced_no_target(weights, daily_returns, strategy_spec)
@@ -1803,17 +1611,12 @@ def run_backtest(
             elapsed_s=_bt_elapsed_s,
         )
 
-        # Compute and register per-fold backtest metrics.
-        # Annualize at the frequency of the *return series*, not the rebalance
-        # cadence. `daily_returns` is one row per session regardless of how often
-        # the strategy trades, so a monthly-rebalanced strategy on daily returns
-        # was being annualized at 12 instead of 252. Sharpe, Sortino and
-        # volatility scale with the square root of the factor, so those came out
-        # low by exactly sqrt(252/12) = 4.583. CAGR carries the factor in a
-        # compounding exponent rather than a multiplier, so its error is not a
-        # fixed ratio, and Calmar inherits whatever CAGR did because it divides
-        # CAGR by max drawdown. total_return and max_drawdown are unaffected.
-        # Same resolver and same frame as the overall metrics, so the two agree.
+        # 计算并登记逐折回测指标。
+        # 年化应按*收益序列*的频率，而非再平衡频率计算。无论策略交易频率如何，`daily_returns` 都按每个交易时段一行记录，
+        # 因此此前按日收益计算的月度再平衡策略被用 12 而不是 252 年化。Sharpe、Sortino 和波动率按因子的平方根缩放，
+        # 因而会恰好低估 sqrt(252/12) = 4.583 倍。CAGR 将因子用于复利指数而非乘数，因此误差不是固定比率；Calmar
+        # 又因以最大回撤作分母而继承 CAGR 的误差。total_return 和 max_drawdown 不受影响。
+        # 这里使用与整体指标相同的解析器和数据帧，因此两者结果一致。
         fold_metrics = compute_backtest_fold_metrics(
             daily_returns,
             case_study,
@@ -1836,7 +1639,7 @@ def run_backtest(
 
 
 # ---------------------------------------------------------------------------
-# Engine path
+# 引擎路径
 # ---------------------------------------------------------------------------
 
 
@@ -1856,7 +1659,7 @@ def _run_engine(
     label: str | None = None,
     funding_rates: pl.DataFrame | None = None,
 ) -> dict:
-    """Run backtest via ml4t-backtest Engine."""
+    """通过 ml4t-backtest Engine 运行回测。"""
     from ml4t.backtest import DataFeed, Engine, RebalanceConfig, Strategy, TargetWeightExecutor
 
     from case_studies.utils.backtest_loaders import (
@@ -1867,13 +1670,11 @@ def _run_engine(
     config = runtime_backtest_config(strategy_spec)
     profile_rebalance_mode = config.rebalance_mode
 
-    # Session enforcement — drop bars outside trading sessions (e.g., CME
-    # Saturdays). Idempotent with the same mutation applied in
-    # ``ensure_backtest_spec``; kept here as belt-and-suspenders so the
-    # engine always sees the right value even if a spec is passed in raw.
+    # 强制遵守交易时段——删除交易时段之外的 bar（例如 CME 周六）。即使传入原始 spec，这里也重复应用
+    # ``ensure_backtest_spec`` 中相同的变更，以作双重保障，确保引擎始终看到正确的值。
     apply_calendar_session_enforcement(config, calendar)
 
-    # Pre-compute weight dict from DataFrame
+    # 从 DataFrame 预先计算权重字典
     price_timestamp_dtype = prices.schema["timestamp"]
     feed_is_date = price_timestamp_dtype == pl.Date
     feed_timezone = (
@@ -1890,21 +1691,14 @@ def _run_engine(
         for timestamp, targets in raw_weight_dict.items()
     }
 
-    # Resolve calendar-aware rebalance schedule, then thin by the label's
-    # non-overlapping step from setup.yaml::labels.rebalance_step. Mirrors
-    # the same two-step thinning that thin_to_rebalance_dates() applies on
-    # the vectorized path (see backtest_loaders.thin_to_rebalance_dates).
-    # Without this, multi-step labels (e.g. fwd_ret_60m on a 15m cadence
-    # with step=4) over-rebalance by step×.
+    # 解析按日历确定的再平衡日程，然后按 setup.yaml::labels.rebalance_step 中为标签声明的非重叠步长抽稀。
+    # 与向量化路径的 thin_to_rebalance_dates() 执行相同的两步抽稀（见 backtest_loaders.thin_to_rebalance_dates）。
+    # 否则，多步标签（例如 15 分钟频率下 fwd_ret_60m 且 step=4）会按 step× 频率过度再平衡。
     #
-    # The schedule is derived from the canonical *prediction* timeline, not
-    # from weight_dict.keys(). Allocation-class methods (score_weighted,
-    # HRP, MVO, inverse_vol, risk_parity) pre-thin to non-overlapping
-    # rebalance dates inside _apply_allocation via thin_to_rebalance_dates;
-    # if we resolved the schedule from those already-sparse weight keys and
-    # applied gather_every(step) again, we'd thin by step² and trade
-    # ~step× too rarely. The on_data callback already gates on
-    # ``timestamp in weight_dict``, so dates without weights are skipped.
+    # 日程基于规范的*预测*时间线推导，而非 weight_dict.keys()。资产配置类方法（score_weighted、HRP、MVO、
+    # inverse_vol、risk_parity）会在 _apply_allocation 内通过 thin_to_rebalance_dates 预先抽稀到非重叠再平衡日；
+    # 若再根据这些稀疏权重键解析日程并再次应用 gather_every(step)，就会按 step² 抽稀，交易频率也会比预期低约 step×。
+    # on_data 回调本就会检查 ``timestamp in weight_dict``，没有权重的日期会跳过。
     from case_studies.utils.backtest_loaders import (
         resolve_decision_schedule,
         resolved_rebalance_step,
@@ -1940,16 +1734,14 @@ def _run_engine(
     if transition_timestamps and config.execution_mode.value != "same_bar":
         raise ValueError("state-transition sequencing requires same-bar engine execution")
 
-    # Build risk components from spec (Ch19). The log counts what each installed
-    # control actually did, so a reader can tell an overlay that never fired from
-    # one that was never installed - see `RiskTriggerLog`.
+    # 根据 spec 构建风险组件（Ch19）。日志记录每项已安装控制实际执行的次数，使读者能区分从未触发的覆盖层和未安装的覆盖层；
+    # 见 `RiskTriggerLog`。
     trigger_log = RiskTriggerLog()
     position_rules = _build_position_rules(risk_spec, trigger_log)
     risk_manager = _build_risk_manager(risk_spec, initial_cash, trigger_log)
 
-    # Rebalance thresholds are sourced from setup.yaml::backtest.rebalance and
-    # always present in the canonical strategy.rebalance block (populated by
-    # ensure_backtest_spec()).
+    # 再平衡阈值来自 setup.yaml::backtest.rebalance，并始终存在于规范的 strategy.rebalance 区块中（由
+    # ensure_backtest_spec() 填充）。
     min_weight_change = float(rebalance_spec["min_weight_change"])
     min_trade_value = float(rebalance_spec["min_trade_value"])
 
@@ -1959,7 +1751,7 @@ def _run_engine(
 
         funding_ledger = FundingSettlementLedger(funding_rates)
 
-    # Build strategy
+    # 构建策略
     class _PrecomputedStrategy(Strategy):
         def __init__(self):
             self._rules_set = False
@@ -1967,7 +1759,7 @@ def _run_engine(
                 config=RebalanceConfig(
                     min_trade_value=min_trade_value,
                     min_weight_change=min_weight_change,
-                    allow_fractional=None,  # Defer to broker.share_type (profile)
+                    allow_fractional=None,  # 由 broker.share_type（配置档案）决定
                     allow_short=allow_short,
                     rebalance_mode=profile_rebalance_mode,
                 )
@@ -1978,7 +1770,7 @@ def _run_engine(
                 funding_ledger.install(broker)
 
         def on_data(self, timestamp, data, context, broker):
-            # Set position rules on broker (once, first bar)
+            # 在 broker 上设置仓位规则（仅在第一根 bar 设置一次）
             if not self._rules_set:
                 if position_rules:
                     broker.set_position_rules(position_rules)
@@ -1988,7 +1780,7 @@ def _run_engine(
                 broker.flatten_all_positions(reason="declared state transition")
                 broker._process_orders()
 
-            # Check portfolio-level limits (each bar)
+            # 检查组合级限额（每根 bar）
             if risk_manager:
                 positions = {a: p.market_value for a, p in broker.positions.items()}
                 risk_results = risk_manager.update(
@@ -1997,15 +1789,14 @@ def _run_engine(
                     timestamp=timestamp,
                     broker=broker,
                 )
-                # Two guards on purpose: the liquidate check catches a bar
-                # where the manager flattened but left is_halted=False, while
-                # is_halted catches a prior-bar halt; neither subsumes the other.
+                # 有意保留两项检查：liquidate 检查捕捉 manager 已平仓、但 is_halted=False 的当前 bar；
+                # is_halted 则捕捉前一根 bar 触发的停机，二者不能互相取代。
                 if any(result.action == "liquidate" for result in risk_results):
                     return
                 if risk_manager.is_halted:
                     return
 
-            # Calendar-aware schedule: only rebalance on resolved dates
+            # 按日历确定的日程：仅在解析出的日期再平衡
             if timestamp not in rebalance_schedule:
                 return
 
@@ -2014,13 +1805,9 @@ def _run_engine(
                 if targets:
                     self.executor.execute(targets, data, broker)
 
-    # Resolve the canonical (cs, label, split) window — same window for every
-    # strategy on the same (cs, label, split). Callers pre-window `prices` via
-    # load_backtest_prices_for(cs, label, split=...) so the parquet read is
-    # row-group-pruned; the engine asserts the price range stays within the
-    # canonical window. Falls back to predictions.min/max only when no
-    # canonical window can be derived (label without CV folds, sentinel
-    # prediction_hash, etc.).
+    # 解析规范的 (cs, label, split) 窗口；相同组合下所有策略共用同一窗口。调用方通过 load_backtest_prices_for(cs, label, split=...)
+    # 预先裁剪 `prices`，使 parquet 读取能够按 row group 过滤；引擎会断言价格范围处于规范窗口内。只有无法推导规范窗口时
+    #（例如标签没有 CV 折，或 prediction_hash 是哨兵值）才回退到 predictions.min/max。
     from case_studies.utils.cv_window import canonical_window, lookup_split
 
     prices_ts_dtype = prices.schema["timestamp"]
@@ -2032,23 +1819,15 @@ def _run_engine(
         split = lookup_split(case_study, prediction_hash) if prediction_hash else None
         if split is not None:
             window = canonical_window(case_study, label, split=split)
-        # If split is unknown (no prediction_hash in metadata or unrecognized
-        # split label) we deliberately fall through to the predictions.min/max
-        # branch below rather than silently mis-windowing a holdout backtest
-        # against the validation window.
+        # 若 split 未知（元数据中没有 prediction_hash，或拆分标签无法识别），则有意进入下方的 predictions.min/max 分支，
+        # 而不是静默地将 holdout 回测错误地按 validation 窗口切片。
 
     if window is not None:
         win_start, win_end = window
-        # Compare on the date component so calendar-edge drift (parquet starts
-        # 2024-01-02 when win_start=2024-01-01 because Jan 1 is a holiday) is
-        # tolerated. The upper-bound assertion fires when prices EXTEND past
-        # the canonical window — i.e. the caller forgot to pre-window the
-        # right edge. The lower bound is intentionally NOT asserted: callers
-        # may load earlier-than-canonical prefix history when a rolling-vol
-        # allocator (inverse_vol / risk_parity / hrp / mvo_ledoit_wolf) needs
-        # warmup so the first rebalance has data-driven (not median-imputed)
-        # weights. The daily_returns frame is sliced to [win_start, win_end]
-        # below regardless of how wide the load was.
+        # 按日期部分比较，以容忍日历边界偏移（例如一月一日是假日时，parquet 从 2024-01-02 开始，而 win_start=2024-01-01）。
+        # 若 prices 超出规范窗口，上界断言会触发——这表示调用方忘了预先裁剪右边界。故意不检查下界：滚动波动率配置器
+        #（inverse_vol / risk_parity / hrp / mvo_ledoit_wolf）可能需要规范窗口之前的前缀历史作为预热，使首次再平衡
+        # 的权重由数据决定，而非用中位数填充。无论加载范围多宽，下方都会将 daily_returns 帧切片到 [win_start, win_end]。
         prices_dates = prices["timestamp"].dt.date()
         prices_min_date = cast(date | None, prices_dates.min())
         prices_max_date = cast(date | None, prices_dates.max())
@@ -2066,9 +1845,7 @@ def _run_engine(
                 f"or call load_backtest_prices_for(cs, label, split=split)."
             )
     elif predictions.height > 0:
-        # Fallback when canonical window unavailable: still slice to the
-        # predictions' span so demo notebooks with sentinel prediction_hash
-        # don't process pre-history.
+        # 无法获取规范窗口时的回退：仍按预测时间范围切片，使带哨兵 prediction_hash 的 demo 笔记本不处理此前的历史数据。
         pred_ts = predictions["timestamp"]
         if pred_ts.dtype != prices_ts_dtype:
             pred_ts = pred_ts.cast(prices_ts_dtype)
@@ -2076,9 +1853,7 @@ def _run_engine(
             (pl.col("timestamp") >= pred_ts.min()) & (pl.col("timestamp") <= pred_ts.max())
         )
 
-    # signals_df is intentionally omitted: _PrecomputedStrategy reads
-    # weight_dict directly, so routing predictions through the bar iterator
-    # would waste hot-path memory.
+    # 有意省略 signals_df：_PrecomputedStrategy 直接读取 weight_dict；将预测传入 bar 迭代器会浪费热路径内存。
     feed = DataFeed(prices_df=prices, feed_spec=config.feed_spec)
     strategy = _PrecomputedStrategy()
     engine = Engine.from_config(feed, strategy, config, contract_specs=contract_specs)
@@ -2086,7 +1861,7 @@ def _run_engine(
 
     funding_metrics = funding_ledger.metrics() if funding_ledger is not None else {}
 
-    # Extract daily returns
+    # 提取日收益
     session_aligned = infer_session_alignment(calendar)
     daily_df = extract_daily_returns_frame(
         engine_result,
@@ -2094,18 +1869,15 @@ def _run_engine(
         session_aligned=session_aligned,
     )
 
-    # Slice the persisted daily-returns frame to the canonical (cs, label,
-    # split) window — same window as the price-trim above, so every
-    # (cs, label, split) produces a daily_returns parquet covering the same
-    # dates regardless of which strategy was run. Date-component compare so
-    # intraday bars on win_end aren't dropped by midnight promotion.
+    # 将持久化的日收益帧切片到规范 (cs, label, split) 窗口，与上方价格裁剪使用同一窗口，因此每个
+    # (cs, label, split) 的 daily_returns parquet 都覆盖相同日期，不受运行策略影响。按日期部分比较，以免午夜转换时
+    # 丢弃 win_end 当天的日内 bar。
     if window is not None:
         daily_df = daily_df.filter(
             (pl.col("timestamp").dt.date() >= window[0])
             & (pl.col("timestamp").dt.date() <= window[1])
         )
-    # The persisted return path stops where the account does, so the parquet, the
-    # overall metrics and the per-fold metrics all describe the same series.
+    # 持久化收益路径在账户停止处终止，因此 parquet、整体指标和逐折指标描述的都是同一条序列。
     daily_df, _ = stop_returns_at_ruin(daily_df)
     returns_arr = daily_df["daily_return"].to_numpy()
 
@@ -2114,18 +1886,15 @@ def _run_engine(
     metrics.update(funding_metrics)
     metrics.update(trigger_log.as_metrics())
 
-    # Engine-specific metrics (execution details not derivable from returns)
+    # 引擎专属指标（无法从收益推导的执行细节）
     m = engine_result.metrics
     metrics["num_trades"] = m.get("num_trades", 0)
     metrics["total_commission"] = m.get("total_commission", 0.0)
     metrics["total_slippage"] = m.get("total_slippage", 0.0)
 
-    # avg_turnover: target-weight semantics (sum_i |Δw_i| averaged over the daily
-    # timeline, 0 on non-rebalance days). Same formula as the vectorized path so
-    # the registry column has consistent meaning across both engines. Skipping the
-    # engine's own `m["avg_turnover"]` (notional/equity) — that value is unbounded
-    # for leveraged products (cme_futures multipliers inflate it 10⁴–10⁵×) and
-    # mixes incompatibly with vectorized-path rows on the same column.
+    # avg_turnover 按目标权重定义（sum_i |Δw_i|，在日度时间线上取平均；非再平衡日为 0）。与向量化路径使用相同公式，
+    # 使注册表列在两种引擎中含义一致。这里不使用引擎自身的 `m["avg_turnover"]`（名义金额/权益）；该值对杠杆产品没有上限
+    #（cme_futures 的乘数会将其放大 10⁴–10⁵×），且与向量化路径写入同一列的值无法兼容。
     if weights.height > 0:
         turnover_weights = weights.with_columns(pl.lit(1).alias("_event_order"))
         if "_state_transition" in weights.columns:
@@ -2166,8 +1935,8 @@ def _run_engine(
             .group_by("timestamp")
             .agg(turnover=pl.col("abs_change").sum())
         )
-        # Align to daily timeline so non-rebalance days contribute 0 to the mean
-        # (matches port_ret.join(turnover) in the vectorized path).
+        # 对齐到日度时间线，使非再平衡日以 0 参与均值计算
+        #（与向量化路径中的 port_ret.join(turnover) 相同）。
         turnover_aligned = daily_df.join(
             turnover_by_ts,
             on="timestamp",
@@ -2178,7 +1947,7 @@ def _run_engine(
     else:
         metrics["avg_turnover"] = 0.0
 
-    # Extract trade log
+    # 提取交易日志
     trades_df = None
     if engine_result.trades:
         try:
@@ -2188,7 +1957,7 @@ def _run_engine(
 
             logging.getLogger(__name__).warning("Trade extraction failed: %s", e)
 
-    # Extract fill-level execution records (quote-aware since backtest b11)
+    # 提取逐笔成交执行记录（backtest b11 起支持报价感知）
     fills_df = None
     if engine_result.fills:
         try:
@@ -2198,7 +1967,7 @@ def _run_engine(
 
             logging.getLogger(__name__).warning("Fills extraction failed: %s", e)
 
-    # Extract equity curve and portfolio state (bar-level resolution)
+    # 提取权益曲线和投资组合状态（bar 级别）
     equity_df = None
     portfolio_state_df = None
     try:
@@ -2221,7 +1990,7 @@ def _run_engine(
 
 
 # ---------------------------------------------------------------------------
-# Hold-to-expiry daily-MTM path (sp500_options / ret_to_expiry)
+# 持有至到期的日度 MTM 路径（sp500_options / ret_to_expiry）
 # ---------------------------------------------------------------------------
 
 
@@ -2238,34 +2007,27 @@ def _run_htm_daily_mtm(
     option_lifecycle: pl.DataFrame | None = None,
     option_accounting: dict | None = None,
 ) -> dict:
-    """Dispatch wrapper for the hold-to-expiry daily-MTM short-straddle backtest.
+    """持有至到期的日度 MTM 卖出跨式期权回测分派包装器。
 
-    Delegates to ``case_studies.sp500_options._htm_backtest.run_htm_daily_mtm``,
-    which implements the multi-cohort daily-MTM accounting:
+    委托给 ``case_studies.sp500_options._htm_backtest.run_htm_daily_mtm``，该函数实现多批次日度 MTM 记账：
 
-    - Friday entry of top-K short straddles, ~30-day DTE.
-    - Daily delta hedge via the underlying stock (threshold rehedging).
-    - Cash-settle at expiry (no market exit, no exit bid-ask).
-    - Full transaction costs: entry option spread (bid-ask on both legs) on
-      cohort entry day; hedge-trade spread + equity commission on every
-      hedge rebalance day.
-    - Book size = 5 concurrent cohorts × 1/5 capital each (fully invested).
+    - 周五建立 top-K 个卖出跨式期权头寸，距到期约 30 天。
+    - 每日通过标的股票进行 delta 对冲（达到阈值时重新对冲）。
+    - 到期时以现金结算（不通过市场平仓，不计平仓 bid-ask）。
+    - 计入全部交易成本：每批建仓日收取期权入场价差（两条腿均计 bid-ask）；每个对冲再平衡日收取对冲交易价差和股票佣金。
+    - 组合规模 = 同时持有 5 个批次，每批投入 1/5 资本（满仓）。
 
-    The entry-and-weighting scheme is read from ``signal_config`` (same shape
-    as the vectorized signal dispatcher): ``method`` + ``top_k`` / ``percentile``.
+    入场和加权方案从 ``signal_config`` 读取（结构与向量化信号分派器相同）：``method`` + ``top_k`` / ``percentile``。
 
-    Returns the same shape as ``_run_vectorized``: ``{daily_returns, metrics}``
-    where ``daily_returns`` has columns ``[timestamp, daily_return]`` so the
-    registry write path treats it identically to any other backtest.
+    返回值结构与 ``_run_vectorized`` 相同：``{daily_returns, metrics}``；其中 ``daily_returns`` 包含
+    ``[timestamp, daily_return]`` 列，因此注册表写入路径会像处理其他回测一样处理它。
     """
     from case_studies.sp500_options._htm_backtest import run_htm_daily_mtm
     from utils import ML4T_DATA_PATH
     from utils.paths import get_case_study_dir
 
-    # The same reason the classification eval label above resolves this way: a label parquet is
-    # generated output, so it is read from wherever ML4T_OUTPUT_DIR puts it. The two paths are
-    # the same directory whenever the artifacts sit beside the source, which is why reading the
-    # checkout was never wrong in production and always wrong under isolation.
+    # 原因与上方分类评估标签使用的路径相同：标签 parquet 是生成产物，因此从 ML4T_OUTPUT_DIR 指定的位置读取。
+    # 若产物与源码同目录，两条路径解析到的位置相同；因此在生产环境中从 checkout 读取一直没有问题，而在隔离环境中始终错误。
     cs_dir = get_case_study_dir(case_study)
     labels_dir = cs_dir / "labels"
     raw_options_dir = ML4T_DATA_PATH / "equities" / "market" / "sp500" / "options_straddles_raw"
@@ -2275,8 +2037,7 @@ def _run_htm_daily_mtm(
     percentile = float(signal_config.get("percentile", 90.0))
     if risk_spec:
         raise ValueError("the specialized option path does not support risk overlays")
-    # Refused above, so every count is None: no control was installed here, and a
-    # NULL says that rather than leaving the columns unwritten (#1051).
+    # 上方已拒绝该情况，因此所有计数均为 None：这里没有安装任何控制项；NULL 会明确表示这一点，而不是让列保持未写入状态（#1051）。
     trigger_log = RiskTriggerLog()
     required_accounting = {
         "n_roll",
@@ -2322,12 +2083,9 @@ def _run_htm_daily_mtm(
     port = result["daily_returns"]
     metrics = result["metrics"]
 
-    # Slice port to canonical (cs, label, split) window so daily_returns and
-    # the aux cost-accounting metrics (cumulative_entry_cost, n_rebalance_dates,
-    # etc.) all reflect the same canonical window. Mirrors _run_engine and
-    # _run_vectorized — same drifting-parquet bug otherwise. The cohort fields
-    # (entry_cost_day, n_open, etc.) are filtered with the same `date` slice
-    # because the multi-cohort daily-MTM book emits one row per holding date.
+    # 将 port 切片到规范 (cs, label, split) 窗口，使 daily_returns 和辅助成本核算指标（cumulative_entry_cost、
+    # n_rebalance_dates 等）都反映同一规范窗口。与 _run_engine 和 _run_vectorized 保持一致，否则会出现相同的 parquet 窗口漂移问题。
+    # 批次字段（entry_cost_day、n_open 等）也按相同的 `date` 切片过滤，因为多批次日度 MTM 账簿每个持有日输出一行。
     sliced = False
     if prediction_hash and case_study and label:
         from case_studies.utils.cv_window import canonical_window, lookup_split
@@ -2352,32 +2110,26 @@ def _run_htm_daily_mtm(
                     sliced = True
                 port = port_filtered
 
-    # Shape the return like _run_vectorized so the registry writer is agnostic.
+    # 将返回值整理为与 _run_vectorized 相同的结构，使注册表写入方无需区分路径。
     daily_returns = port.select(
         pl.col("date").cast(pl.Datetime("us")).alias("timestamp"),
         pl.col("portfolio_ret").alias("daily_return"),
     )
 
-    # When the canonical-window slice actually trimmed rows, recompute the
-    # returns-based metric set so the registry Sharpe/CAGR/volatility/etc.
-    # reflect the sliced daily_returns rather than the inner function's
-    # pre-slice values. Aux cohort metrics (cumulative_entry_cost, etc.) are
-    # recomputed from sliced port below regardless of slice.
+    # 若规范窗口切片实际删除了行，则重新计算基于收益的指标，使注册表中的 Sharpe/CAGR/volatility 等指标反映切片后的
+    # daily_returns，而不是内部函数切片前的值。无论是否发生切片，下面都会根据切片后的 port 重新计算批次辅助指标
+    #（cumulative_entry_cost 等）。
     if sliced:
         from case_studies.sp500_options._htm_backtest import _compute_metrics
 
         metrics.update(_compute_metrics(port))
 
-    # Final unified metric pass: replace HTM-internal Sharpe/Sortino/etc. with
-    # the canonical ml4t.diagnostic.PortfolioAnalysis values so HTM metrics are
-    # comparable to engine/vectorized paths AND include the uncertainty bands
-    # (sharpe_se_lo, sharpe_ci95_lo/hi, sortino_ci95_*, ann_return_hac_se +
-    # ci95, max_dd_ci95_*, calmar_ci95_*, psr_pvalue, bootstrap_block_length/n).
-    # HTM uses daily MTM on NYSE sessions → periods_per_year = 252. Operates on
-    # the FINAL daily_returns (post-slice, post-risk-overlay) so the persisted
-    # parquet and the registered metrics are derived from the same series.
-    # The persisted return path stops where the account does, so the parquet, the
-    # overall metrics and the per-fold metrics all describe the same series.
+    # 最后统一计算指标：用规范的 ml4t.diagnostic.PortfolioAnalysis 值替换 HTM 内部 Sharpe/Sortino 等指标，使 HTM 指标
+    # 可与引擎和向量化路径比较，且包含不确定性区间（sharpe_se_lo、sharpe_ci95_lo/hi、sortino_ci95_*、ann_return_hac_se +
+    # ci95、max_dd_ci95_*、calmar_ci95_*、psr_pvalue、bootstrap_block_length/n）。
+    # HTM 使用 NYSE 交易时段的日度 MTM → periods_per_year = 252。基于最终的 daily_returns（切片后、应用风险覆盖后）计算，
+    # 以确保持久化 parquet 和登记指标来自同一收益序列。
+    # 持久化收益路径在账户停止处终止，因此 parquet、整体指标和逐折指标描述的都是同一序列。
     daily_returns, _ = stop_returns_at_ruin(daily_returns)
     returns_arr = daily_returns["daily_return"].to_numpy()
     metrics.update(
@@ -2391,8 +2143,8 @@ def _run_htm_daily_mtm(
     )
     metrics.update(trigger_log.as_metrics())
 
-    # Number of distinct rebalance events (= entry days with any new cohort).
-    # `n_open.sum()` is the count of cohort-days, kept under a distinct key.
+    # 不同再平衡事件的数量（即有新批次入场的交易日数）。
+    # `n_open.sum()` 统计的是批次-天数，使用单独的键保存。
     metrics["n_rebalance_dates"] = int((port["entry_cost_day"] > 0).sum())
     metrics["cohort_days_open"] = int(port["n_open"].sum())
     metrics["avg_cohorts_open"] = float(port["n_open"].mean())
@@ -2408,7 +2160,7 @@ def _run_htm_daily_mtm(
 
 
 # ---------------------------------------------------------------------------
-# Vectorized path (for 3 special case studies)
+# 向量化路径（适用于 3 个特殊案例研究）
 # ---------------------------------------------------------------------------
 
 
@@ -2425,66 +2177,51 @@ def _run_vectorized(
     prediction_hash: str | None = None,
     rebalance_step: int | None = None,
 ) -> dict:
-    """Run vectorized backtest (weight × forward return - costs).
+    """运行向量化回测（权重 × 前向收益 - 成本）。
 
-    Used for the case studies in `VECTORIZED_CASE_STUDIES`: us_firm_characteristics and
-    sp500_options. This line named nasdaq100_microstructure until 2026-09-06 and nothing
-    dispatched it here - no config declares `execution.mode`, so the preset's default decides,
-    and nasdaq is not in the set.
+    用于 `VECTORIZED_CASE_STUDIES` 中的案例研究：us_firm_characteristics 和 sp500_options。该集合在 2026-09-06 之前
+    还包含 nasdaq100_microstructure，但没有任何配置会将其分派到这里——没有配置声明 `execution.mode`，因此由预设默认值决定，
+    而 nasdaq 不在该集合中。
 
-    Cost dispatch supports two models:
-      * percentage — fractional drag = turnover × (commission_bps + slippage_bps) / 1e4
-      * per_share_plus_spread — fractional drag = sum_i(|Δw_i| × (per_share + half_spread_i) / price_i),
-        which models per-share commission and per-asset half-spread slippage. The
-        |Δshares_i| × cost_per_share_i / NAV identity reduces to the form above
-        because |Δshares_i| = |Δw_i| × NAV / price_i and NAV cancels.
+    成本分派支持两种模型：
+      * percentage — 分数拖累 = turnover × (commission_bps + slippage_bps) / 1e4
+      * per_share_plus_spread — 分数拖累 = sum_i(|Δw_i| × (per_share + half_spread_i) / price_i)，
+        用于建模按股佣金和逐资产半点差滑点。上式由 |Δshares_i| × cost_per_share_i / NAV 化简而来，
+        因为 |Δshares_i| = |Δw_i| × NAV / price_i，NAV 会约去。
 
-    Portfolio-level risk overlays are applied post-hoc via
-    ``_apply_vectorized_risk``. Only ``max_drawdown`` is supported — it models
-    an intraday exit at the threshold with explicit slippage. ``daily_loss``
-    is refused on this path: an honest per-bar halt requires intraday
-    position tracking that the close-to-close return series cannot express.
-    Position-level rules (stop-loss, trailing stop) likewise cannot be
-    applied in vectorized mode.
+    组合级风险覆盖层通过 ``_apply_vectorized_risk`` 事后应用。目前只支持 ``max_drawdown``，它会模拟在阈值处
+    以明确滑点进行日内退出。此路径拒绝 ``daily_loss``：要实现真实的逐 bar 停止，需要 close-to-close 收益序列无法表达的
+    日内持仓跟踪。仓位级规则（止损、移动止损）同样无法用于向量化模式。
     """
     from case_studies.utils.backtest_loaders import get_rebalance_step, thin_to_rebalance_dates
 
-    # The step the spec recorded, so the run trades what its identity says. setup.yaml is
-    # the fallback for a spec written before the step entered the identity.
+    # 使用 spec 中记录的步长，使本次交易与身份声明一致。仅当 spec 写于步长纳入身份之前，才回退到 setup.yaml。
     step = rebalance_step if rebalance_step is not None else get_rebalance_step(case_study, label)
     thinned = thin_to_rebalance_dates(predictions, cadence=cadence, step=step)
 
-    # Re-compute weights on thinned predictions
-    # (The weights were computed on full predictions; we need to recompute
-    # or filter to thinned timestamps)
+    # 在抽稀后的预测上重新计算权重
+    #（此前权重基于完整预测计算，因此需要重新计算，或筛选到抽稀后的时间戳）
     rebalance_dates = thinned["timestamp"].unique()
-    # Semi-join to filter — avoids Polars is_in precision mismatch
+    # 使用半连接筛选，避免 Polars is_in 精度不匹配
     rebal_df = pl.DataFrame({"timestamp": rebalance_dates})
     if rebal_df["timestamp"].dtype != weights["timestamp"].dtype:
         rebal_df = rebal_df.cast({"timestamp": weights["timestamp"].dtype})
     weights_thinned = weights.join(rebal_df, on="timestamp", how="semi")
 
-    # Harmonize timestamp dtypes before join
+    # 连接前统一时间戳 dtype
     thinned_sel = thinned.select(["timestamp", "symbol", "y_true"])
     if weights_thinned["timestamp"].dtype != thinned_sel["timestamp"].dtype:
         thinned_sel = thinned_sel.cast({"timestamp": weights_thinned["timestamp"].dtype})
 
-    # Join weights with forward returns.
+    # 将权重与前向收益连接。
     #
-    # Left, not inner, and then a refusal. An inner join discarded a selected position whose
-    # outcome row is missing, and three things followed. Weights are never renormalized after
-    # the join, so `gross_ret` summed the survivors' contributions against the original
-    # weights - the dropped name was marked at exactly zero return, which is an assertion
-    # about a position nobody could price rather than an exclusion. `n_positions` counted the
-    # survivors, so the one diagnostic that would show the loss reported the reduced count as
-    # though it were intended. And turnover is computed from `weights_thinned` below, which
-    # still holds the dropped name, so the position paid its cost and returned nothing.
+    # 使用左连接而非内连接，然后拒绝缺失情况。内连接会丢弃缺少结果行的已选仓位，进而造成三种后果：连接后不会重新归一化
+    # 权重，因此 `gross_ret` 会按原始权重汇总保留仓位的贡献——被丢弃的标的被当成收益恰好为零，这相当于为无人能定价的
+    # 仓位断言了一个结果，而不是明确将其排除。`n_positions` 统计保留的仓位，因此唯一能显示损失的诊断也会把减少后的数量误报为预期数量。换手率则
+    # 从下方的 `weights_thinned` 计算，其中仍包含已丢弃的标的，所以该仓位支付了成本，却没有带来收益。
     #
-    # Renormalizing instead would be a filter applied to a chosen position using data from
-    # after the choice: "the selection step is unbiased" and "the realized result is
-    # unbiased" are different claims, and that fails the second while passing the first. So
-    # the run stops. A zero weight is exempt because it is not a position: its outcome
-    # cannot change any number here.
+    # 若改为重新归一化，就等于使用选择之后的数据筛选已选仓位：“选择步骤无偏”与“已实现结果无偏”是不同的主张；这种做法满足
+    # 前者，却违反后者。因此必须停止运行。零权重不属于仓位，可以豁免，因为其结果不会改变这里的任何数值。
     bt = weights_thinned.join(
         thinned_sel,
         on=["timestamp", "symbol"],
@@ -2508,7 +2245,7 @@ def _run_vectorized(
         )
     bt = bt.filter(pl.col("y_true").is_not_null())
 
-    # Portfolio returns per period
+    # 每周期投资组合收益
     port_ret = (
         bt.group_by("timestamp")
         .agg(
@@ -2518,7 +2255,7 @@ def _run_vectorized(
         .sort("timestamp")
     )
 
-    # Compute per-symbol weight changes and aggregate turnover for diagnostics
+    # 计算每个标的的权重变化并汇总换手率，用于诊断
     weights_sorted = weights_thinned.sort("timestamp", "symbol").with_columns(
         abs_change=(
             pl.col("weight") - pl.col("weight").shift(1).over("symbol").fill_null(0.0)
@@ -2530,7 +2267,7 @@ def _run_vectorized(
         pl.col("turnover").fill_null(0.0)
     )
 
-    # Apply costs — dispatch on cost_spec.model
+    # 应用成本——根据 cost_spec.model 分派
     cost_model = cost_spec.get("model", "percentage")
     if cost_model == "per_share_plus_spread":
         per_share = float(cost_spec["per_share"])
@@ -2551,7 +2288,7 @@ def _run_vectorized(
             prices_sel = prices_sel.cast({"timestamp": weights_sorted["timestamp"].dtype})
 
         wc_priced = weights_sorted.join(prices_sel, on=["timestamp", "symbol"], how="left")
-        # Per-asset half-spread map; default fallback for symbols not in map
+        # 每个资产的半点差映射；未列出的标的使用默认值
         if asset_spreads:
             wc_priced = wc_priced.with_columns(
                 _hs=pl.col("symbol").replace_strict(
@@ -2561,8 +2298,8 @@ def _run_vectorized(
         else:
             wc_priced = wc_priced.with_columns(_hs=pl.lit(default_hs, dtype=pl.Float64))
 
-        # Fractional cost drag per period: sum_i(|Δw_i| × (per_share + hs_i) / price_i)
-        # Skip rows where price is null (symbol not in prices frame); they contribute 0.
+        # 每周期分数成本拖累：sum_i(|Δw_i| × (per_share + hs_i) / price_i)
+        # 跳过 price 为 null 的行（该标的不在 prices 帧中）；这些行的贡献为 0。
         cost_drag = (
             wc_priced.with_columns(
                 _drag=pl.when(pl.col("_px").is_not_null() & (pl.col("_px") > 0))
@@ -2584,14 +2321,10 @@ def _run_vectorized(
             net_ret=pl.col("gross_ret") - pl.col("turnover") * cost_rate,
         )
 
-    # Slice port_ret to canonical (cs, label, split) window so every strategy
-    # on the same (cs, label, split) produces a daily_returns parquet covering
-    # the same dates regardless of which predictions span which dates. Mirrors
-    # _run_engine slice at lines 740-786 + 805-816. Without this, vectorized
-    # daily_returns drift by the prediction window's left/right edges and
-    # cross-config comparisons aren't apples-to-apples. Slice happens BEFORE
-    # the risk overlay so the drawdown breaker only fires on canonical-window
-    # losses (not on stale pre-canonical drawdowns).
+    # 将 port_ret 切片到规范 (cs, label, split) 窗口，使同一组合下的每个策略都生成覆盖相同日期的 daily_returns parquet，
+    # 不受各自预测日期范围影响。与 _run_engine 第 740-786 行及第 805-816 行的切片一致。否则，向量化 daily_returns 会随
+    # 预测窗口左右边界漂移，导致不同配置之间无法公平比较。切片在风险覆盖层之前执行，因此回撤保护器只会因规范窗口内的
+    # 损失触发，不会受规范窗口之前的陈旧回撤影响。
     if prediction_hash and case_study and label:
         from case_studies.utils.cv_window import canonical_window, lookup_split
 
@@ -2613,36 +2346,32 @@ def _run_vectorized(
                     )
                 port_ret = port_ret_filtered
 
-    # Apply portfolio-level risk overlays (post-hoc on return series)
+    # 对收益序列事后应用组合级风险覆盖层
     trigger_log = RiskTriggerLog()
     if risk_spec:
         port_ret = _apply_vectorized_risk(port_ret, risk_spec, trigger_log)
 
-    # Daily returns DataFrame
+    # 日收益 DataFrame
     daily_returns = port_ret.select(
         pl.col("timestamp"),
         pl.col("net_ret").alias("daily_return"),
     )
 
-    # The persisted return path stops where the account does, so the parquet, the
-    # overall metrics and the per-fold metrics all describe the same series.
+    # 持久化收益路径在账户停止处终止，因此 parquet、整体指标和逐折指标描述的都是同一序列。
     daily_returns, _ = stop_returns_at_ruin(daily_returns)
 
-    # Portfolio metrics via ml4t-diagnostic
+    # 通过 ml4t-diagnostic 计算投资组合指标
     returns_arr = daily_returns["daily_return"].to_numpy()
     n = len(returns_arr)
 
-    # Annualize at the frequency of the grid this function writes, which is
-    # neither the rebalance cadence nor always the declared value. This path
-    # thins predictions to rebalance dates first, so its grid can be coarser
-    # than the registered convention. `resolve_periods_per_year` handles that
-    # reconciliation, and `run_backtest` calls it on this same frame for the
-    # per-fold metrics, so overall and fold annualization cannot diverge.
+    # 按本函数写出的网格频率年化；它既不等同于再平衡频率，也不总是声明值。此路径会先将预测抽稀到再平衡日期，因此网格可能
+    # 比登记口径更粗。`resolve_periods_per_year` 会处理这一差异；`run_backtest` 也会在同一数据帧上调用它计算逐折指标，
+    # 所以整体与逐折年化不会不一致。
     periods_per_year = resolve_periods_per_year(case_study, daily_returns)
 
     metrics = compute_portfolio_metrics(returns_arr, periods_per_year=periods_per_year or 252)
 
-    # Vectorized-specific metrics (not derivable from returns alone)
+    # 向量化路径专属指标（无法仅从收益推导）
     avg_turnover = cast(float, port_ret["turnover"].mean()) if n > 0 else 0.0
     metrics["avg_turnover"] = avg_turnover
     metrics["n_periods"] = n
@@ -2655,41 +2384,30 @@ def _run_vectorized(
 
 
 # ---------------------------------------------------------------------------
-# Vectorized risk overlays (Ch19) — portfolio-level limits only
+# 向量化风险覆盖层（Ch19）——仅支持组合级限额
 # ---------------------------------------------------------------------------
 
 
 def _apply_vectorized_risk(
     port_ret: pl.DataFrame, risk_spec: dict, log: RiskTriggerLog | None = None
 ) -> pl.DataFrame:
-    """Apply portfolio-level risk limits to a close-to-close return series.
+    """对 close-to-close 收益序列应用组合级风险限额。
 
-    Used by the vectorized + HTM dispatch paths (us_firm_characteristics,
-    sp500_options/ret_to_expiry). Engine-path case studies use
-    ``ml4t.backtest.risk.RiskManager`` via ``_build_risk_manager`` and never
-    enter this function.
+    用于向量化和 HTM 分派路径（us_firm_characteristics、sp500_options/ret_to_expiry）。引擎路径的案例研究通过
+    ``_build_risk_manager`` 使用 ``ml4t.backtest.risk.RiskManager``，不会进入此函数。
 
-    Supported limits:
-        ``max_drawdown``: model an intraday exit at the drawdown threshold.
-        Find the first close where cumulative drawdown crosses ``-threshold``;
-        replace that bar's return with the equity move from the prior close
-        down to ``peak * (1 - threshold) * (1 - breach_slippage)``; zero every
-        subsequent bar. Default ``breach_slippage`` = 50 bps; configurable
-        via ``risk_spec['breach_slippage']``.
+    支持的限额：
+        ``max_drawdown``：模拟回撤达到阈值时进行日内退出。找到累计回撤首次越过 ``-threshold`` 的收盘点；
+        将该 bar 的收益替换为从前一收盘点跌至 ``peak * (1 - threshold) * (1 - breach_slippage)`` 的权益变动；
+        此后每个 bar 均设为零。``breach_slippage`` 默认值为 50 bps；可通过 ``risk_spec['breach_slippage']`` 配置。
 
-    Refused (raises ``ValueError``):
-        ``daily_loss``: a vectorized close-to-close series cannot implement
-        a per-bar daily-loss halt without lookahead — zeroing the breach
-        bar's loss while keeping every winning bar inflates Sharpe to
-        infinity in the limit. Use ``max_drawdown`` or move the CS to the
-        engine path (which has proper ``DailyLossLimit`` halt-on-update
-        semantics through ``ml4t.backtest.risk``).
+    拒绝支持并抛出 ``ValueError`` 的限额：
+        ``daily_loss``：向量化的 close-to-close 序列若不使用前视信息，就无法实现逐 bar 的日损失停机；若将触发 bar 的
+        亏损清零，同时保留所有盈利 bar，Sharpe 会趋于无穷大。应使用 ``max_drawdown``，或将案例研究移至引擎路径
+        （该路径通过 ``ml4t.backtest.risk`` 提供正确的 ``DailyLossLimit`` 逐次更新停机语义）。
     """
-    # A position rule declared here installs nothing on this path - the
-    # close-to-close series cannot express an intrabar stop - so the run would
-    # register under an identity named for a stop that never ran. That is
-    # `rules/notebook-standards.md` C17's shape, and the point is not to let it
-    # register silently, so it stops here instead.
+    # 在此声明的仓位规则不会在该路径安装——close-to-close 序列无法表达 bar 内止损——因此运行会以一个实际上未执行的止损
+    # 身份登记。这属于 `rules/notebook-standards.md` C17 所述问题；此处不会让它静默登记，而是直接停止。
     position_rules = risk_spec.get("position_rules", [])
     if position_rules:
         declared = ", ".join(str(rc.get("name", rc.get("type"))) for rc in position_rules)
@@ -2732,12 +2450,12 @@ def _apply_vectorized_risk(
         if len(breach_idx) > 0:
             i = int(breach_idx[0])
             prior_eq = float(cum[i - 1]) if i > 0 else 1.0
-            # Exit at peak * (1 - threshold), then take breach_slippage on the
-            # exit. Equity at exit = peak[i] * (1 - threshold) * (1 - slip).
+            # 按 peak * (1 - threshold) 退出，并在退出时计入 breach_slippage。
+            # 退出时权益 = peak[i] * (1 - threshold) * (1 - slip)。
             exit_eq = float(peak[i]) * (1.0 - abs(dd_threshold)) * (1.0 - breach_slippage)
             returns[i] = exit_eq / prior_eq - 1.0
             returns[i + 1 :] = 0.0
-            # At most once: the breaker exits the book and zeroes every later bar.
+            # 至多触发一次：风控断路器将组合平仓，并将之后每根 bar 的值设为零。
             if log is not None:
                 log.record("max_drawdown")
 
@@ -2745,7 +2463,7 @@ def _apply_vectorized_risk(
 
 
 # ---------------------------------------------------------------------------
-# Allocation dispatch (Ch17)
+# 资产配置分派（Ch17）
 # ---------------------------------------------------------------------------
 
 
@@ -2762,12 +2480,10 @@ def _apply_allocation(
     conformal_widths: pl.DataFrame | None = None,
     rebalance_step: int | None = None,
 ) -> pl.DataFrame:
-    """Post-process signal weights with an allocation method.
+    """使用资产配置方法对信号权重进行后处理。
 
-    Dispatches to utils.allocation functions based on alloc_spec["method"].
-    The signal weights determine asset SELECTION (which assets are in the
-    portfolio); the allocation method determines SIZING (how much weight
-    each gets).
+    根据 alloc_spec["method"] 分派到 utils.allocation 中的相应函数。
+    信号权重决定资产**选取**（哪些资产进入组合）；资产配置方法决定**仓位规模**（每项资产获得多少权重）。
     """
     method = alloc_spec.get("method", "equal_weight")
     top_k = int(alloc_spec.get("top_k", weights["symbol"].n_unique()))
@@ -2785,12 +2501,9 @@ def _apply_allocation(
         compute_risk_parity_weights,
     )
 
-    # Harmonize timestamp + symbol dtypes before joins. us_firm predictions
-    # carry symbol as UInt32 (stock_id) while prices use String; without this,
-    # downstream is_in/join on symbol silently produces empty results. The
-    # symbol cast is routed through ``_align_symbol_dtype`` so a real
-    # ticker-vs-id mismatch surfaces with case-study context instead of an
-    # opaque Polars ``InvalidOperationError``.
+    # 连接前统一 timestamp 和 symbol 的 dtype。us_firm 预测中的 symbol 是 UInt32（stock_id），而价格使用 String；若不转换，
+    # 下游对 symbol 执行 is_in/join 会静默返回空结果。symbol 转换经由 ``_align_symbol_dtype`` 处理，因此真实的 ticker 与 ID
+    # 不匹配会附带案例研究上下文报错，而不是只抛出含义不清的 Polars ``InvalidOperationError``。
     ts_dtype = weights["timestamp"].dtype
     if predictions["timestamp"].dtype != ts_dtype:
         predictions = predictions.cast({"timestamp": ts_dtype})
@@ -2811,13 +2524,12 @@ def _apply_allocation(
         other_side="prices",
     )
 
-    # Filter predictions to only the assets selected by the signal step
+    # 将预测筛选为信号步骤选出的资产
     selected_keys = weights.select(["timestamp", "symbol"]).unique()
     filtered_preds = predictions.join(selected_keys, on=["timestamp", "symbol"], how="inner")
 
-    # Allocation only matters on actual rebalance dates. Without cadence-aware
-    # thinning, covariance-based allocators solve the same optimization on every
-    # prediction timestamp even when the engine only rebalances weekly/monthly.
+    # 资产配置只对实际再平衡日期有意义。若不按频率抽稀，即使引擎只按周频或月频再平衡，基于协方差的配置器也会在每个
+    # 预测时间戳重复求解同一个优化问题。
     from case_studies.utils.backtest_loaders import get_rebalance_step, thin_to_rebalance_dates
 
     if not case_study or not label:
@@ -2825,11 +2537,11 @@ def _apply_allocation(
             "_apply_allocation requires both case_study and label to look up "
             "labels.rebalance_step from setup.yaml. Pass them from the caller."
         )
-    # The step the spec recorded; setup.yaml only when the spec predates the key.
+    # 以 spec 记录的步长为准；仅当旧 spec 尚无此键时才读取 setup.yaml。
     step = rebalance_step if rebalance_step is not None else get_rebalance_step(case_study, label)
     rebal_preds = thin_to_rebalance_dates(filtered_preds, cadence=cadence, step=step)
 
-    # Max weight cap — applied after all covariance-based allocators
+    # 最大权重上限——在所有基于协方差的配置器运行后应用
     max_weight = float(alloc_spec.get("max_weight", 0.0))
 
     if method == "score_weighted":
@@ -2860,9 +2572,8 @@ def _apply_allocation(
 
         alpha = float(alloc_spec.get("alpha", DEFAULT_ALPHA))
         min_calibration_n = int(alloc_spec.get("min_calibration_n", DEFAULT_MIN_CALIBRATION_N))
-        # The default has to track the constant. Pinning the string here meant a version
-        # bump left this branch asking for widths that the writer no longer produces, and
-        # the failure surfaced as "no widths for calibration_version" on a fresh artifact.
+        # 默认值必须与常量保持一致。若在此固定字符串，升级版本后此分支仍会请求生成器已不再产出的区间宽度，
+        # 并在新产物上报错 "no widths for calibration_version"。
         calibration_version = str(alloc_spec.get("calibration_version", CALIBRATION_VERSION))
         widths = conformal_widths
         if widths is None:
@@ -2874,11 +2585,9 @@ def _apply_allocation(
                 calibration_version=calibration_version,
                 label=label or None,
             )
-        # Conformal widths are keyed by the timestamps stored in predictions.parquet,
-        # which keep their original time zone; `normalize_prediction_columns` has
-        # already made the prediction side tz-naive. Harmonize to the weights dtype
-        # (as predictions and prices are above) or the join raises SchemaError on
-        # every case study whose predictions are tz-aware, e.g. crypto_perps_funding.
+        # Conformal 区间宽度按 predictions.parquet 中保存的时间戳作为键，这些时间戳保留原时区；`normalize_prediction_columns`
+        # 已将预测侧转换为无时区类型。此处需将其统一为权重侧 dtype（如上方预测与价格连接时所做），否则所有预测带时区的案例研究
+        #（例如 crypto_perps_funding）都会在连接时触发 SchemaError。
         if widths["timestamp"].dtype != ts_dtype:
             widths = widths.cast({"timestamp": ts_dtype})
         supported_timestamps = widths.select("timestamp").unique()
@@ -2938,7 +2647,7 @@ def _apply_allocation(
 
 
 # ---------------------------------------------------------------------------
-# Risk rules (Ch19) — engine-level integration
+# 风险规则（Ch19）——引擎层集成
 # ---------------------------------------------------------------------------
 
 
@@ -2947,31 +2656,23 @@ def _refuse_an_allocation_that_produced_no_target(
     daily_returns: pl.DataFrame | None,
     strategy_spec: dict,
 ) -> None:
-    """Refuse to register a run whose strategy produced no target weight at any rebalance.
+    """若策略在任何再平衡时点都没有生成目标权重，则拒绝登记该次运行。
 
-     An empty weight frame over a non-empty evaluation window is not a strategy that traded
-     little. It is a strategy the engine was never given anything to trade towards, so it holds
-     a flat account for the whole window and every return-derived metric it records is the
-     metric of that flat account: `total_return` 0, `sharpe` 0.0. Written to the registry those
-     read as a configuration that was tried and lost nothing, and a 0.0 Sharpe then sits above
-     every candidate whose Sharpe is negative. Nothing downstream filters it out of the trial
-     count - `cohort_metrics` lists cohort members straight from `backtest_runs` with no
-     zero-trade clause - so an absence is counted as a trial against every real candidate
-     beside it.
+     在非空评估窗口中权重帧为空，不代表策略只是少量交易；这说明引擎从未收到任何交易目标，因此整个窗口内账户始终空仓，
+     所有由收益计算的指标都反映这个空仓账户：`total_return` 为 0，`sharpe` 为 0.0。写入注册表后，它看起来像一个
+     已尝试但没有亏损的配置；0.0 Sharpe 会排在所有负 Sharpe 候选项之上。下游也不会将其从试验计数中剔除——
+     `cohort_metrics` 直接从 `backtest_runs` 列出 cohort 成员，没有零交易筛选——因此，这种缺失会被当成一次试验，
+     与旁边每个真实候选项竞争。
 
-     `fx_pairs`' `mvo_ledoit_wolf` at `top_k=2` is the measured case
-    : `compute_mvo_weights` skipped every one of 2,063 rebalances
-     for having a two-name cross-section and returned the empty schema-only frame.
+     实测案例是 `fx_pairs` 的 `mvo_ledoit_wolf` 在 `top_k=2` 时：`compute_mvo_weights` 因横截面仅有两个标的，
+     跳过了全部 2,063 次再平衡，返回只有 schema 的空帧。
 
-     **The test is the weight frame, not the trade count.** A run with `num_trades == 0` and a
-     non-empty weight frame is a different condition with different causes, and at least one of
-     them is legitimate: a CI fixture whose panel is one or four bars long has a target and no
-     later bar to fill it on under `next_bar` execution. Refusing on the trade count alone
-     stopped eleven such fixture backtests across `test_research_contract_execution` and
-     `test_cme_futures_research`, which is the wrong answer - nothing is wrong with them.
+     **检查依据是权重帧，而不是交易次数。** 一次运行的 `num_trades == 0` 但权重帧非空，是另一种原因不同的情况，而且至少有一种
+     情形完全合理：CI 夹具的面板若只有一根或四根 bar，就可能有目标权重，却没有后续 bar 可供 `next_bar` 执行成交。
+     仅因交易次数拒绝运行，曾导致 `test_research_contract_execution` 和 `test_cme_futures_research` 中的十一个夹具回测被停止，
+     这是错误判断——这些夹具并没有问题。
 
-     An empty return series is a different failure with its own diagnosis upstream and is left
-     to it.
+     空收益序列是另一种失败，应由上游使用其自身诊断处理；此处不处理。
     """
     if weights is None or weights.height > 0:
         return
@@ -2989,15 +2690,13 @@ def _refuse_an_allocation_that_produced_no_target(
 
 
 def _build_position_rules(risk_spec: dict, log: RiskTriggerLog | None = None):
-    """Create ml4t-backtest PositionRule objects from risk spec.
+    """根据风险 spec 创建 ml4t-backtest PositionRule 对象。
 
-    Supports: stop_loss, trailing_stop, time_exit.
-    Returns a RuleChain (multiple rules) or single rule, or None.
+    支持：stop_loss、trailing_stop、time_exit。
+    返回 RuleChain（多条规则）或单条规则；也可能返回 None。
 
-    An unrecognized ``type`` used to fall through the if-chain and contribute
-    nothing, so a spec naming one produced no rule, a distinct identity hash, and
-    a registered row named for a control that never ran - the shape
-    ``rules/notebook-standards.md`` C17 generalizes. It is refused instead.
+    ``type`` 未知时，过去会沿 if 链继续执行而不添加任何规则；因此 spec 虽然声明了控制项，却没有生成规则，并会产生不同的身份哈希，
+    还会登记一条以从未运行的控制项命名的记录——``rules/notebook-standards.md`` 的 C17 将这类情况归纳为一类问题。现在会直接拒绝。
     """
     rules_config = risk_spec.get("position_rules", [])
     if not rules_config:
@@ -3029,13 +2728,12 @@ def _build_position_rules(risk_spec: dict, log: RiskTriggerLog | None = None):
 
 
 def _build_risk_manager(risk_spec: dict, initial_cash: float, log: RiskTriggerLog | None = None):
-    """Create RiskManager with portfolio-level limits from risk spec.
+    """根据风险 spec 创建包含组合级限额的 RiskManager。
 
-    Supports: max_drawdown, daily_loss.
-    Returns initialized RiskManager, or None.
+    支持：max_drawdown、daily_loss。
+    返回初始化后的 RiskManager，或 None。
 
-    Refuses an unrecognized ``type`` for the reason given in
-    ``_build_position_rules``.
+    对未知 ``type`` 的处理与 ``_build_position_rules`` 相同：直接拒绝。
     """
     limits_config = risk_spec.get("portfolio_limits", [])
     if not limits_config:
@@ -3067,7 +2765,7 @@ def _build_risk_manager(risk_spec: dict, initial_cash: float, log: RiskTriggerLo
 
 
 # ---------------------------------------------------------------------------
-# Convenience: run random-signal plumbing test
+# 便捷工具：运行随机信号流水线连通性检查
 # ---------------------------------------------------------------------------
 
 
@@ -3085,10 +2783,9 @@ def run_plumbing_test(
     calendar: str = "NYSE",
     contract_specs: dict | None = None,
 ) -> float:
-    """Run a random-signal backtest. Returns Sharpe ratio (should be ~0).
+    """使用随机信号运行回测并返回 Sharpe 比率（应接近 0）。
 
-    This validates the backtest pipeline produces no spurious alpha
-    from random inputs.
+    用于验证回测流水线不会从随机输入中产生虚假 alpha。
     """
     backtest_config = get_backtest_config(case_study)
     strategy_spec = ensure_backtest_spec(
@@ -3140,12 +2837,9 @@ def run_plumbing_test(
         )
         sharpe = result.metrics["sharpe"]
         if sharpe is None or math.isnan(sharpe):
-            # The engine stops a path that loses its capital and registers no
-            # Sharpe for it, so there is no number to compare against the
-            # tolerance. The random signal is not the finding here: a
-            # configuration that bankrupts a no-edge book is what the plumbing
-            # test exists to surface, and it says so rather than raising a
-            # TypeError several frames away.
+            # 引擎会停止耗尽资本的路径，且不登记其 Sharpe，因此没有可与容差比较的数值。这里要报告的并不是随机信号本身，
+            # 而是会让一个没有 alpha 的组合破产的配置；此流水线检查的目的就是暴露这种情况，并在此处明确报告，
+            # 而不是隔了多个调用栈帧才抛出 TypeError。
             raise ValueError(
                 f"{case_study}/{label}: the random-signal plumbing run went bankrupt "
                 f"at period {result.metrics.get('ruin_period')} of "
@@ -3155,7 +2849,7 @@ def run_plumbing_test(
             )
         return float(sharpe)
 
-    # Engine plumbing test
+    # 引擎流水线连通性检查
     from ml4t.backtest import DataFeed, Engine, RebalanceConfig, Strategy, TargetWeightExecutor
 
     config = runtime_backtest_config(strategy_spec)
@@ -3164,7 +2858,7 @@ def run_plumbing_test(
     signal_direction = str(signal_config.get("direction", "long_only")).strip().lower()
     allow_short = long_short or signal_direction == "short_only"
 
-    # Calendar-aware rebalance schedule for random signal
+    # 随机信号使用的日历感知再平衡日程
     from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
     cadence = rebal_spec.get("cadence", "monthly_month_end")
@@ -3181,7 +2875,7 @@ def run_plumbing_test(
                 config=RebalanceConfig(
                     min_trade_value=100.0,
                     min_weight_change=0.005,
-                    allow_fractional=None,  # Defer to broker.share_type (profile)
+                    allow_fractional=None,  # 由 broker.share_type（配置档案）决定
                     allow_short=allow_short,
                 )
             )

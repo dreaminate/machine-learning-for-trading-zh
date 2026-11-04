@@ -1,27 +1,24 @@
-"""Skips for notebooks whose inputs the rebuild has not produced yet.
+"""跳过输入尚未由重建流程生成的笔记本测试。
 
-The rebuild regenerates every case-study artifact from scratch. While it is in progress a
-notebook downstream of a stage that has not run has nothing to read, and its test fails for a
-reason that says nothing about the notebook. Twenty-four of the twenty-nine failures on `main`
-are that, and they have made the suite uninformative for a month.
+重建流程会从头生成每个案例研究产物。重建进行期间，如果某个笔记本依赖的上游阶段尚未运行，
+它就没有可读取的输入，测试失败也不能说明笔记本本身有问题。`main` 分支上的 29 个失败中有 24 个属于这种情况，
+导致测试套件一个月来都无法提供有效信息。
 
-A plain ``skip: true`` in ``overrides.yaml`` would trade one problem for a worse one: a skip
-nobody removes is a test that has silently stopped running. So a skip declared here is honoured
-only while the registry agrees the input is missing.
+在 ``overrides.yaml`` 中直接设置 ``skip: true`` 会让问题变得更糟：如果没人移除该跳过项，测试就会悄无声息地停止运行。
+因此，只有注册表确认输入缺失时，这里声明的跳过项才会生效。
 
     case_studies/fx_pairs/12_model_analysis:
       awaiting_rebuild:
         needs: {family: deep_learning, of: fx_pairs}
         issue: 874
 
-``needs`` names what has to exist: a ``family``, a ``backtest_stage``, the official
-``populations`` a notebook resolves by name, or bare ``registry``. The moment the registry holds a complete family, the skip
-stops applying and the test runs - so the skip cannot outlive its reason, and nobody has to
-remember to delete it. ``test_awaiting_rebuild.py`` fails the build on any entry whose condition
-is already satisfied, so a stale declaration is a red test rather than a quiet gap.
+``needs`` 列出必须存在的内容：一个 ``family``、一个 ``backtest_stage``、笔记本按名称解析的官方
+``populations``，或仅声明 ``registry``。注册表一旦包含完整的家族数据，跳过项就不再生效，测试会重新运行；
+这样跳过项不会在原因消失后继续存在，也不必有人记得手动删除它。若某条声明的条件已经满足，
+``test_awaiting_rebuild.py`` 会使构建失败，因此过时声明会成为红灯测试，而不是悄然留下缺口。
 
-The registry is the authority, not a date and not a checklist:
-``scripts/case_study_completion.py`` in the agents repo reads the same tables.
+注册表才是判断依据，而不是日期或清单：
+agents 仓库中的 ``scripts/case_study_completion.py`` 也会读取相同的数据表。
 """
 
 from __future__ import annotations
@@ -40,11 +37,11 @@ def _registry(case_study: str) -> Path:
 
 
 def family_is_available(case_study: str, family: str, *, label: str | None = None) -> bool:
-    """Whether the registry holds at least one predicted configuration for ``family``.
+    """检查注册表中是否至少有一个 ``family`` 的预测配置。
 
-    Predicted, not trained: nasdaq100_microstructure's GBM had fifteen training rows and no
-    prediction sets, and a downstream notebook reading that registry finds nothing to read. A
-    family that trained and produced nothing is not available.
+    判断依据是已生成预测，而不是已完成训练：nasdaq100_microstructure 的 GBM 有 15 条训练记录，
+    却没有预测集，因此下游笔记本读取该注册表时没有可用内容。某个家族即使完成训练，
+    但没有生成任何结果，也不算可用。
     """
     db = _registry(case_study)
     if not db.is_file():
@@ -66,14 +63,14 @@ def family_is_available(case_study: str, family: str, *, label: str | None = Non
     try:
         return bool(con.execute(query, params).fetchone()[0])
     except sqlite3.DatabaseError:
-        # A registry the current schema cannot read is not one a notebook can read either.
+        # 当前模式无法读取的注册表，笔记本同样无法读取。
         return False
     finally:
         con.close()
 
 
 def backtest_stage_is_available(case_study: str, stage: str) -> bool:
-    """Whether the registry holds a backtest run at ``stage`` (signal, allocation, ...)."""
+    """检查注册表中是否包含 ``stage`` 阶段（signal、allocation 等）的回测运行记录。"""
     db = _registry(case_study)
     if not db.is_file():
         return False
@@ -94,16 +91,14 @@ def backtest_stage_is_available(case_study: str, stage: str) -> bool:
 
 
 def missing_populations(case_study: str, names: list[str]) -> list[str]:
-    """Which of ``names`` the registry has no official population for.
+    """列出注册表中缺少官方总体的 ``names``。
 
-    A model-analysis notebook resolves populations by name, and it needs *every* name it
-    resolves: three of four present is as unrunnable as none. So the condition is the set,
-    not the count, and the reason names what is actually absent rather than saying the
-    registry is empty when it is not.
+    模型分析笔记本按名称解析总体，因此解析到的每个名称都必须存在：四个名称中即使有三个存在，
+    笔记本也无法运行，和一个都不存在一样。因此，判断条件是名称集合，而不是数量；
+    返回的原因会指出实际缺少的名称，不会在注册表并非空表时笼统地说它为空。
 
-    A registry written before the research boundary has no ``official_populations`` table at
-    all, which is not the same as having it and finding nothing, but it answers the same way
-    here: either way there is no population for the notebook to resolve.
+    在研究边界建立前写入的注册表可能根本没有 ``official_populations`` 表。这与表存在但查无记录并不相同，
+    但在此处结果一致：无论哪种情况，笔记本都没有可解析的总体。
     """
     db = _registry(case_study)
     if not db.is_file():
@@ -126,10 +121,10 @@ def missing_populations(case_study: str, names: list[str]) -> list[str]:
 
 
 def unmet_reason(declaration: dict) -> str | None:
-    """The skip reason if the declared input is still missing, else None.
+    """若声明的输入仍然缺失，则返回跳过原因；否则返回 None。
 
-    Returning None is what makes the skip self-expiring: once the rebuild produces the input,
-    this stops returning a reason and the test runs again with no edit to any file.
+    返回 None 可以让跳过项自动失效：重建流程生成输入后，此函数不再返回原因，测试便会重新运行，
+    无须修改任何文件。
     """
     needs = declaration.get("needs") or {}
     case_study = needs.get("of")

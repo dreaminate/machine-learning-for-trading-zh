@@ -1,23 +1,21 @@
-# ML4T Benchmark Environment
-# Storage benchmarks: Parquet, DuckDB, HDF5, database clients
+# ML4T 基准测试环境
+# 存储性能测试：Parquet、DuckDB、HDF5 与数据库客户端
 #
-# Usage:
+# 用法：
 #   docker compose build benchmark
 #   docker compose run --rm benchmark python 02_financial_data_universe/18_storage_benchmark_database.py
 #
-# Note: ArcticDB excluded (no Linux ARM64 wheels on PyPI)
-# Use benchmark-full profile on x86 systems for ArcticDB benchmarks
+# 注意：本镜像不包含 ArcticDB，因为 PyPI 不提供 Linux ARM64 wheel
+# 在 x86 系统上测试 ArcticDB 时，请使用 benchmark-full profile
 
 FROM python:3.14-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
 
-# Install system dependencies.
-# A modern Rust toolchain is required to build the questdb python client from
-# sdist on linux/arm64 (PyPI ships no Linux arm64 wheel for it). Debian's
-# packaged `cargo` is too old, so we install rustup so questdb-rs compiles
-# successfully both on amd64 (where a wheel exists) and on arm64 (sdist build).
+# 安装系统依赖。在 linux/arm64 上，questdb Python 客户端没有 PyPI wheel，需要从
+# sdist 构建，因此要求较新的 Rust 工具链。Debian 自带 ``cargo`` 版本过旧，故安装
+# rustup，使 questdb-rs 在 amd64（有 wheel）和 arm64（从 sdist 构建）上都能编译。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
@@ -26,52 +24,45 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
-# Install rustup so we have an up-to-date Rust toolchain for questdb-rs builds.
+# 安装 rustup，为 questdb-rs 构建提供较新的 Rust 工具链
 ENV CARGO_HOME=/opt/cargo \
     RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
         sh -s -- -y --default-toolchain stable --profile minimal
 
-# Install uv for fast package management
+# 安装 uv，用于快速管理包
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-# Create non-root user
+# 创建非 root 用户
 RUN useradd -m -s /bin/bash ml4t
 
-# Create venv
+# 创建虚拟环境
 RUN python -m venv /opt/ml4t
 
-# Copy and install dependencies
+# 复制并安装依赖
 WORKDIR /build
 COPY envs/benchmark/pyproject.toml /build/
 COPY pyproject.toml uv.lock /build/root/
 
-# Derive a fully-pinned constraint from uv.lock so this image reproduces the
-# locked environment readers get from `uv sync` (single source of truth:
-# uv.lock), the same way envs/ml4t/Dockerfile does. Without it the resolve below
-# free-resolves to the latest compatible release at build time and drifts off
-# the lock — e.g. it landed pandas 3.0.2 where the lock pins 2.3.3, and pandas 3
-# stores the `symbol` column ~8 bytes/row wider in PyTables, moving Ch2's HDF5
-# benchmark from 71 MB to 79 MB for the identical panel and making §2.4's number
-# unreproducible in the very image the notebook told readers to use.
-# Only packages the lock knows about are pinned; this image's own extras (the
-# database clients, pykx) are absent from the lock and resolve freely.
-# kaleido is excluded: this image deliberately caps it at <1.0 (1.x needs a
-# Chrome runtime this image does not carry — the notebooks' fig.write_image call
-# is wrapped in try/except for exactly that reason), while the lock pins 1.3.0.
-# It only affects static image export, never a benchmark number, so the image's
-# cap wins and the constraint stays out of its way.
+# 从 uv.lock 派生完全固定版本的约束，使本镜像复现读者通过 `uv sync` 获得的锁定环境；
+# 唯一事实来源是 uv.lock，与 envs/ml4t/Dockerfile 的做法相同。
+# 没有此约束，下方会在构建时自由解析到最新兼容版本，偏离锁文件。
+# 例如锁文件固定 pandas 2.3.3，却曾安装了 3.0.2；pandas 3 在 PyTables 中存储 `symbol` 列时，
+# 每行约多 8 字节，使同一面板在第 2 章 HDF5 基准测试中从 71 MB 增至 79 MB，
+# 导致读者使用 Notebook 指定的镜像也无法复现第 2.4 节的数字。
+# 只固定锁文件中已有的包；本镜像自身的附加依赖，如数据库客户端和 pykx，不在锁文件中，可自由解析。
+# 排除 kaleido：本镜像有意将其限制为 <1.0，而锁文件固定 1.3.0。
+# 1.x 需要本镜像未包含的 Chrome 运行时，Notebook 的 fig.write_image 调用也正因此放在 try/except 中。
+# 它只影响静态图像导出，绝不影响基准测试数值，因此以镜像的上限为准，不让约束与之冲突。
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 RUN cd /build/root && uv export --frozen --no-emit-project --no-hashes --format requirements-txt \
       | grep -iE '^[a-z0-9._-]+==' \
       | grep -viE '^kaleido==' \
       > /tmp/locked-constraints.txt
 
-# Install all dependencies in one go. We deliberately do NOT have a fallback
-# that strips questdb on failure — a successful build must include every
-# database client declared in pyproject.toml so users never hit a runtime
-# `ModuleNotFoundError`.
+# 一次性安装全部依赖，不提供在失败时移除 questdb 的回退路径。成功构建必须包含
+# pyproject.toml 声明的每个数据库客户端，避免用户运行时遇到 ``ModuleNotFoundError``。
 RUN /opt/ml4t/bin/pip install --no-cache-dir pip setuptools wheel && \
     /opt/ml4t/bin/pip install --no-cache-dir -c /tmp/locked-constraints.txt /build && \
     /opt/ml4t/bin/pip install --no-cache-dir -c /tmp/locked-constraints.txt \
@@ -81,15 +72,15 @@ WORKDIR /app
 ENV PATH="/opt/ml4t/bin:$PATH"
 ENV PYTHONPATH="/app"
 
-# Jupyter configuration
+# Jupyter 配置
 ENV JUPYTER_ENABLE_LAB=yes
-# Token-less, like envs/ml4t/Dockerfile: safe only because compose binds the
-# published port to 127.0.0.1. Origin/XSRF checks stay on - see that file.
+# 与 envs/ml4t/Dockerfile 一样不使用令牌；安全性仅来自 Compose 将发布端口绑定到 127.0.0.1。
+# Origin/XSRF 检查仍保持启用，参见该文件。
 RUN mkdir -p /etc/jupyter && \
     echo "c.ServerApp.token = ''" >> /etc/jupyter/jupyter_server_config.py && \
     echo "c.ServerApp.password = ''" >> /etc/jupyter/jupyter_server_config.py
 
-# Platform detection script
+# 平台检测脚本
 RUN echo '#!/bin/bash\n\
 ARCH=$(uname -m)\n\
 echo "============================================"\n\

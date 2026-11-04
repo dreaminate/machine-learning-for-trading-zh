@@ -14,55 +14,56 @@
 # ---
 
 # %% [markdown]
-# # Market Impact and Liquidity in Backtests
+# <a id="market-impact-and-liquidity-in-backtests"></a>
 #
-# **Chapter 21: Reinforcement Learning for Execution and Hedging**
+# # 回测中的市场冲击与流动性
 #
-# ## Purpose
+# **第 21 章：用于执行与对冲的强化学习**
 #
-# A backtest that charges a fixed number of basis points per trade is charging
-# for the spread and calling it the cost of trading. The larger part of the cost
-# of a real order is what the order itself does to the price, and that depends
-# not on the order's size in dollars but on its size relative to the volume
-# available to absorb it. The same order is a rounding error in one name and a
-# day's trading in another.
+# <a id="purpose"></a>
 #
-# This notebook makes the difference measurable rather than arguable. One
-# momentum strategy, one dollar book, run on real daily bars for five stocks
-# chosen across the liquidity range, under four strengths of a square-root
-# impact model. Then the same experiment across two cohorts of the whole
-# universe, to see how often the impact charge is the difference between a
-# profitable backtest and an unprofitable one.
+# ## 目的
 #
-# ## Learning objectives
+# 回测若对每笔交易收取固定基点数，实际计入的是价差成本，却将其称作交易总成本。
+# 真实订单成本中更大的一部分来自订单本身对价格的影响，而这一影响取决于订单相对
+# 于可吸收成交量的规模，并非订单的美元名义金额。同一订单对某个标的来说可能微不
+# 足道，对另一个标的则相当于全天成交量。
 #
-# After working through this notebook you will be able to:
+# 本 Notebook 将这一差异量化，而非停留在争论。对流动性范围内选出的五只股票，
+# 在真实日线 bar 上使用同一动量策略、同一美元规模的组合，并采用四种强度的平方根
+# 冲击模型运行回测。随后在整个股票池的两个组别上重复实验，观察冲击成本有多频繁
+# 地使原本盈利的回测变为亏损。
 #
-# - Compute a name's participation rate - the size of an order against the
-#   volume that trades in a day - and explain why it, rather than the order's
-#   dollar value, determines what the order costs.
-# - Apply the square-root impact law in a backtest, and say which of its inputs
-#   have to be estimated before the evaluation period to keep the result honest.
-# - Select names for an experiment on evidence from a formation window only, and
-#   report what happened to the ones that later turned out to be unusable
-#   without letting that report change the selection.
-# - Measure how much of a strategy's paper return is left after a realistic
-#   impact charge, separately for a liquid cohort and a thin one.
+# <a id="learning-objectives"></a>
 #
-# ## Book reference
+# ## 学习目标
 #
-# Sections 21.4, *Application I - Optimal trade execution*, and 21.8, *The
-# simulation-to-reality gap*.
+# 完成本 Notebook 后，你将能够：
 #
-# ## Prerequisites
+# - 计算标的的参与率，即订单规模相对于当日成交量的比例，并解释为何决定订单成本
+#   的是参与率，而非订单的美元金额。
+# - 在回测中应用平方根冲击定律，并说明为保证结果可信，哪些输入必须在评估期开始前
+#   估计。
+# - 仅根据形成期数据选择实验标的；即使后来发现某些标的不可用，也照实报告而不据此
+#   改变选择。
+# - 分别对流动性充足和稀薄的组别，衡量策略的账面收益在计入实际冲击成本后还剩多少。
 #
-# - `02_optimal_execution_ppo`, for implementation shortfall and the impact
-#   models an execution schedule is trying to manage.
-# - Daily US equity bars, read through `data.load_us_equities`.
-# - `ml4t.backtest`, for the engine, the broker and the impact models.
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+#
+# 第 21.4 节，*应用一：最优交易执行*；以及第 21.8 节，*仿真与现实之间的差距*。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - `02_optimal_execution_ppo`，介绍实施差额及执行计划试图管理的市场冲击模型。
+# - 通过 `data.load_us_equities` 读取的美国股票日线 bar。
+# - `ml4t.backtest`，用于回测引擎、经纪商和市场冲击模型。
 
 # %%
-"""Market Impact and Liquidity in Backtests - how the same order erodes returns differently across the liquidity spectrum."""
+"""回测中的市场冲击与流动性：同一订单在不同流动性区间如何侵蚀收益。"""
 
 import warnings
 from datetime import datetime
@@ -77,29 +78,28 @@ from ml4t.backtest.broker import Broker
 from ml4t.backtest.execution.impact import NoImpact, SquareRootImpact
 from plotly.subplots import make_subplots
 
-import utils  # noqa: F401  - sets the Plotly renderer so figures carry a static PNG
+import utils  # noqa: F401  - 设置 Plotly 渲染器，使图表包含静态 PNG
 from data import load_us_equities
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
-# polars emits a repeating FutureWarning from its own deprecations here and it
-# says nothing about this run. Convergence, overflow and invalid-value warnings
-# stay visible: they report conditions the results depend on.
+# polars 会在此处因自身弃用提示重复发出 FutureWarning；这与本次运行无关。收敛、
+# 溢出和值无效警告仍然显示，因为结果可能受这些情况影响。
 warnings.filterwarnings("ignore", category=FutureWarning, module="polars")
 
 # %% tags=["parameters"]
 START_DATE = "2010-01-01"
 END_DATE = "2016-12-31"
-FORMATION_END_DATE = "2012-12-31"  # last day any selection or calibration may read
-EVALUATION_START_DATE = "2013-01-01"  # first day of every reported backtest
-LOOKBACK = 21  # sessions in the momentum signal, about one trading month
-BOOK_USD = 5_000_000  # dollar size of the order, held fixed across every name
-IMPACT_COEFFICIENTS = [0.0, 0.1, 0.3, 0.6]  # strengths of the square-root impact model
-GROSS_MIN = 0.3  # formation gross return a name must clear to enter the pool
-COHORT_SAMPLE = 60  # names drawn from each liquidity cohort
-MIN_FORMATION_OBS = 700  # sessions a name must have in the formation window
-LIQUID_MAX_PARTICIPATION = 0.10  # order below this share of daily volume is the liquid cohort
-THIN_MIN_PARTICIPATION = 1.0  # order above this share of daily volume is the thin cohort
+FORMATION_END_DATE = "2012-12-31"  # 选股或校准可使用数据的最后一天
+EVALUATION_START_DATE = "2013-01-01"  # 所有报告回测的首日
+LOOKBACK = 21  # 动量信号使用的交易日数，约一个交易月
+BOOK_USD = 5_000_000  # 所有标的均固定采用的订单美元金额
+IMPACT_COEFFICIENTS = [0.0, 0.1, 0.3, 0.6]  # 平方根冲击模型的强度
+GROSS_MIN = 0.3  # 标的进入股票池所需超过的形成期毛收益
+COHORT_SAMPLE = 60  # 每个流动性组抽取的标的数
+MIN_FORMATION_OBS = 700  # 形成期内标的所需的最少交易日数
+LIQUID_MAX_PARTICIPATION = 0.10  # 订单低于该日成交量占比时归入高流动性组
+THIN_MIN_PARTICIPATION = 1.0  # 订单高于该日成交量占比时归入低流动性组
 SEED = 42
 
 # %%
@@ -107,17 +107,17 @@ set_global_seeds(SEED)
 rng = np.random.default_rng(SEED)
 
 # %% [markdown]
-# ### What the settings decide
+# <a id="what-the-settings-decide"></a>
 #
-# `BOOK_USD` is held fixed on purpose. Sizing each order to the name it trades
-# would remove the effect being measured: the whole point is that one order,
-# unchanged, is a different proposition depending on where it is sent.
+# ### 参数设定决定什么
 #
-# The two dates do the other half of the work. Everything that decides which
-# names enter the experiment, and everything the impact model needs calibrating,
-# is read from bars up to `FORMATION_END_DATE`. Every number reported comes from
-# bars on or after `EVALUATION_START_DATE`. Without that separation a name would
-# be chosen partly because of the returns it is about to be scored on.
+# `BOOK_USD` 被有意设为固定值。若根据各标的分别调整订单规模，就会消除本例要衡量
+# 的效应：核心问题正是同一笔订单在不同标的上的影响截然不同。
+#
+# 两个日期负责另一半的控制。所有用于决定实验纳入哪些标的的信息，以及冲击模型所需
+# 的校准数据，均来自截至 `FORMATION_END_DATE` 的 bar。所有报告的数值均来自
+# `EVALUATION_START_DATE` 当天或之后的 bar。若不做此划分，标的的选择就会部分取决于
+# 它即将被评分的收益。
 
 # %%
 display(
@@ -140,18 +140,18 @@ display(
 )
 
 # %% [markdown]
-# ## Load Real US Equity Data
+# <a id="load-real-us-equity-data"></a>
 #
-# We load daily bars for the broad US equity universe and use the
-# split- and dividend-**adjusted** OHLCV series, so corporate actions do not
-# create artificial jumps in the momentum signal. Dollar volume
-# (price $\times$ volume) is invariant to splits and serves as our liquidity
-# measure throughout.
+# ## 加载真实美国股票数据
+#
+# 我们加载美国股票广泛股票池的日线 bar，并使用已进行拆股和分红**调整**的 OHLCV
+# 序列，避免公司行动在动量信号中造成虚假跳变。成交额（价格 $\times$ 成交量）在
+# 拆股前后保持不变，整个实验均以此作为流动性指标。
 
 
 # %%
 def load_adjusted_equities(start: str, end: str) -> pl.DataFrame:
-    """Load daily US equities and return adjusted OHLCV under canonical column names."""
+    """加载美国股票日线数据，并以规范列名返回调整后的 OHLCV。"""
     raw = load_us_equities(start_date=start, end_date=end).sort(["symbol", "timestamp"])
     return raw.select(
         "symbol",
@@ -177,16 +177,17 @@ print(
 )
 
 # %% [markdown]
-# ## Measure Liquidity Ex Ante
+# <a id="measure-liquidity-ex-ante"></a>
 #
-# To avoid look-ahead in stock selection and impact calibration, we estimate
-# each name's liquidity and volatility only through `FORMATION_END_DATE`.
-# Reported backtests begin at `EVALUATION_START_DATE`.
+# ## 事前衡量流动性
+#
+# 为避免选股和冲击校准中的前视偏差，每只股票的流动性和波动率均仅使用截至
+# `FORMATION_END_DATE` 的数据估计。报告的回测从 `EVALUATION_START_DATE` 开始。
 
 
 # %%
 def formation_statistics(prices: pl.DataFrame) -> pl.DataFrame:
-    """Liquidity and volatility estimated only from the formation window."""
+    """仅使用形成期估计流动性和波动率。"""
     return (
         prices.with_columns(
             (pl.col("close") * pl.col("volume")).alias("dollar_volume"),
@@ -217,17 +218,18 @@ print(
 )
 
 # %% [markdown]
-# ## Scope to a Strategy That Works on Paper
+# <a id="scope-to-a-strategy-that-works-on-paper"></a>
 #
-# The point of the demonstration is what impact does to a strategy that looked
-# profitable before the evaluation period. We screen on the formation window,
-# then measure erosion only on later observations. No evaluation outcome enters
-# candidate selection.
+# ## 限定为账面上有效的策略
+#
+# 本例要展示的是，市场冲击会如何影响在评估期前看似盈利的策略。我们先基于形成期
+# 数据筛选标的，再仅使用之后的观测衡量收益侵蚀。候选标的的选择不使用任何评估期
+# 结果。
 
 
 # %%
 def gross_momentum_return(prices: pl.DataFrame, lookback: int) -> pl.DataFrame:
-    """Vectorized gross return of a long-when-positive-momentum signal, per symbol."""
+    """按标的计算动量为正时做多的信号，并向量化计算其毛收益。"""
     scored = prices.with_columns(
         pl.col("close").pct_change().over("symbol").alias("ret"),
         (pl.col("close") / pl.col("close").shift(lookback).over("symbol") - 1).alias("momentum"),
@@ -266,17 +268,18 @@ print(
 )
 
 # %% [markdown]
-# ## Select a Representative Liquidity Spectrum
+# <a id="select-a-representative-liquidity-spectrum"></a>
 #
-# From the gross-profitable pool we pick one representative name at each of five
-# liquidity tiers, defined by percentiles of ex-ante dollar volume. Within each
-# tier we take the **median** gross-return name, so each tier is represented by
-# a typical member of it rather than by its most flattering one.
+# ## 选择具有代表性的流动性区间
+#
+# 从毛收益为正的标的中，依据事前成交额的分位数划分为五个流动性层级，每层选出
+# 一只具有代表性的股票。每层选择毛收益**中位数**对应的标的，使其代表该层的
+# 典型成员，而非表现最亮眼的成员。
 
 
 # %%
 def select_spectrum(pool: pl.DataFrame) -> pl.DataFrame:
-    """Pick the median-gross name in each of five ex-ante liquidity percentile buckets."""
+    """在五个事前流动性分位区间中，各选出毛收益位于中位数的标的。"""
     tiers = [("mega", 0.99), ("large", 0.90), ("mid", 0.65), ("small", 0.30), ("micro", 0.08)]
     adv = pool["adv_usd"]
     rows = []
@@ -318,32 +321,32 @@ assert (spectrum["evaluation_obs"] >= LOOKBACK + 2).all(), (
 spectrum
 
 # %% [markdown]
-# ## The Square-Root Impact Model
+# <a id="the-square-root-impact-model"></a>
 #
-# The temporary price impact of an order follows the Almgren-Chriss square-root
-# law, which scales with the square root of the participation rate - the order
-# size relative to average daily volume:
+# ## 平方根冲击模型
+#
+# 订单的暂时价格冲击遵循 Almgren-Chriss 平方根定律，其规模随参与率的平方根变化；
+# 参与率是订单数量相对于日均成交量的比例：
 #
 # $$\text{impact} = c \cdot \sigma \cdot \sqrt{\frac{q}{\text{ADV}}} \cdot p$$
 #
-# where $c$ is an impact coefficient, $\sigma$ the daily volatility, $q$ the
-# order quantity, $\text{ADV}$ the bar's traded volume, and $p$ the price.
-# Impact rises with participation, so the same dollar order costs far more in a
-# thin stock than a liquid one.
+# 其中，$c$ 为冲击系数，$\sigma$ 为日波动率，$q$ 为订单数量，$\text{ADV}$ 为该
+# bar 的成交量，$p$ 为价格。冲击随参与率上升，因此同一笔美元金额的订单在流动性
+# 较差的股票上，成本远高于在流动性好的股票上。
 
 # %% [markdown]
-# ## Define the Momentum Strategy
+# <a id="define-the-momentum-strategy"></a>
 #
-# A long-only momentum strategy: hold the stock fully while `LOOKBACK`-day
-# momentum is positive, otherwise stay in cash. The same strategy and the same
-# dollar book are applied to every stock - what varies across the spectrum is
-# liquidity and its formation-period volatility (the impact model uses each
-# stock's ex-ante $\sigma$ as well as its ADV).
+# ## 定义动量策略
+#
+# 这是一个只做多的动量策略：`LOOKBACK` 日动量为正时满仓持有，否则持有现金。所有
+# 股票均采用相同策略和相同美元规模的投资组合；不同股票之间变化的是流动性及形成期
+# 波动率（冲击模型既使用各股票事前估计的 $\sigma$，也使用其 ADV）。
 
 
 # %%
 class MomentumStrategy(Strategy):
-    """Long-only momentum: fully invested when LOOKBACK-day momentum is positive, else flat."""
+    """只做多的动量策略：LOOKBACK 日动量为正时满仓持有，否则空仓。"""
 
     def __init__(self, symbol: str, lookback: int = 21, min_trade_notional: float = 1_000.0):
         self.symbol = symbol
@@ -376,10 +379,12 @@ class MomentumStrategy(Strategy):
 
 
 # %% [markdown]
-# ## Single-Stock Backtest Runner
+# <a id="single-stock-backtest-runner"></a>
 #
-# Runs the momentum strategy on one stock under a given impact model. The
-# square-root model uses volatility fixed before the evaluation period.
+# ## 单只股票回测运行器
+#
+# 在一只股票上使用指定冲击模型运行动量策略。平方根模型采用评估期开始前确定的
+# 波动率。
 
 
 # %%
@@ -390,7 +395,7 @@ def run_backtest(
     book_usd: float,
     ex_ante_volatility: float,
 ) -> float:
-    """Run the momentum backtest on one stock under a square-root impact coefficient."""
+    """在单只股票上以指定平方根冲击系数运行动量回测。"""
     impact_model = (
         NoImpact()
         if impact_coef == 0
@@ -400,8 +405,8 @@ def run_backtest(
     feed = DataFeed(prices_df=stock_data)
     engine_config = BacktestConfig(
         initial_cash=book_usd,
-        commission_rate=0.001,  # 10 bps
-        slippage_rate=0.0005,  # 5 bps
+        commission_rate=0.001,  # 10 个基点
+        slippage_rate=0.0005,  # 5 个基点
         execution_mode=ExecutionMode.NEXT_BAR,
     )
     engine = Engine(feed=feed, strategy=MomentumStrategy(symbol, LOOKBACK), config=engine_config)
@@ -410,16 +415,17 @@ def run_backtest(
 
 
 # %% [markdown]
-# ## Run the Spectrum Under Each Impact Level
+# <a id="run-the-spectrum-under-each-impact-level"></a>
 #
-# For each stock in the liquidity spectrum, run the strategy under no, low,
-# medium, and high impact. Failures are collected and re-raised rather than
-# silently treated as zero return.
+# ## 在各冲击强度下回测流动性区间
+#
+# 对流动性区间中的每只股票，分别在无、低、中、高四种冲击强度下运行策略。失败会
+# 被收集并重新抛出，不会静默地按零收益处理。
 
 
 # %%
 def run_spectrum(prices: pl.DataFrame, spectrum: pl.DataFrame, book_usd: float) -> pl.DataFrame:
-    """Backtest every (stock, impact-coefficient) pair in the liquidity spectrum."""
+    """回测流动性区间中的每组（股票、冲击系数）组合。"""
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     for tier_row in spectrum.iter_rows(named=True):
@@ -434,7 +440,7 @@ def run_spectrum(prices: pl.DataFrame, spectrum: pl.DataFrame, book_usd: float) 
                     book_usd,
                     tier_row["ex_ante_volatility"],
                 )
-            except Exception as exc:  # noqa: BLE001 - collected and re-raised below
+            except Exception as exc:  # noqa: BLE001 - 下方会收集错误并重新抛出
                 errors.append(f"{symbol} (coef {impact_coef}): {exc}")
                 continue
             rows.append(
@@ -458,17 +464,18 @@ spectrum_results = run_spectrum(evaluation_prices, spectrum, BOOK_USD)
 spectrum_results
 
 # %% [markdown]
-# ## Returns and Erosion Across the Spectrum
+# <a id="returns-and-erosion-across-the-spectrum"></a>
 #
-# Pivot the spectrum into net return by tier and impact level, and compute the
-# erosion at the strongest impact assumption - the no-impact return minus the
-# high-impact return. The erosion is pure impact cost: the only thing that
-# changes between the two runs is the impact model.
+# ## 整个流动性区间的收益和侵蚀
+#
+# 按层级和冲击强度透视整个流动性区间的净收益，并计算最强冲击假设下的侵蚀量：
+# 即无冲击收益减去高冲击收益。该侵蚀量纯粹来自冲击成本，因为两次运行之间唯一
+# 改变的是冲击模型。
 
 
 # %%
 def spectrum_summary(spectrum_results: pl.DataFrame) -> pl.DataFrame:
-    """Net return by tier and impact level, plus high-impact erosion vs the no-impact baseline."""
+    """返回各层级和冲击强度下的净收益，以及相对于无冲击基准的高冲击侵蚀量。"""
     max_coef = max(IMPACT_COEFFICIENTS)
     wide = spectrum_results.pivot(
         values="total_return", index=["tier", "symbol", "order_participation"], on="impact_coef"
@@ -481,22 +488,22 @@ summary = spectrum_summary(spectrum_results)
 summary
 
 # %% [markdown]
-# ## How often is impact the difference between a profit and a loss?
+# <a id="how-often-is-impact-the-difference-between-a-profit-and-a-loss"></a>
 #
-# Five names are an illustration. The claim they are meant to support is about
-# the whole universe, so the same experiment runs over two cohorts drawn from
-# the formation pool: one where the order is a small share of a day's volume,
-# one where it is more than a day's volume. Each name is run twice, once with no
-# impact and once at the strongest coefficient, and the question asked of each
-# pair is whether a profit without the impact charge is still a profit once the
-# charge is applied. Both runs pay the same commission and slippage.
+# ## 市场冲击多频繁地让盈利变成亏损？
+#
+# 五只股票只是示例。它们要支持的结论关乎整个股票池，因此本实验会从形成期股票池
+# 中抽取两个组别进行重复：一个组别的订单规模仅占当日成交量的一小部分，另一个
+# 组别的订单规模超过一天成交量。每只股票会运行两次，一次不计冲击，一次采用最大
+# 冲击系数；然后检查原本未计冲击时的盈利，在计入冲击成本后是否仍然盈利。两次
+# 运行均支付相同佣金和滑点。
 
 
 # %%
 def flip_rate(
     prices: pl.DataFrame, candidates: pl.DataFrame, book_usd: float, n_sample: int
 ) -> dict:
-    """Winner flips after formation-only sampling, with later data attrition reported."""
+    """仅根据形成期抽样，统计收益由正转负的比例，并报告后续数据损耗。"""
     take = min(n_sample, candidates.height)
     idx = sorted(rng.choice(candidates.height, size=take, replace=False).tolist())
     sample = candidates[idx]
@@ -563,15 +570,14 @@ after selection and does not feed back into it.
 )
 
 # %% [markdown]
-# ### The whole shift, not only the sign changes
+# <a id="the-whole-shift-not-only-the-sign-changes"></a>
 #
-# Counting sign changes throws away most of what the charge did. Each point
-# below is one sampled name: its return with the impact model switched off on
-# the horizontal axis, its return under the strongest charge on the vertical.
-# Both axes already include commission and slippage, so the vertical distance
-# below the diagonal is impact alone. A point on the diagonal was untouched by
-# the charge, and the lower-right quadrant holds the names that go from a profit
-# to a loss.
+# ### 展示整体变化，而非只有正负号翻转
+#
+# 只统计正负号变化会忽略大部分冲击成本的影响。下方每个点代表一只抽样股票：横轴
+# 为关闭冲击模型时的收益，纵轴为采用最高冲击强度时的收益。两个轴均已包含佣金和
+# 滑点，因此点与对角线之间的竖直距离仅代表市场冲击。位于对角线上的点未受冲击
+# 成本影响；右下象限中的股票则由盈利转为亏损。
 
 # %%
 fig = go.Figure()
@@ -614,15 +620,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Visualize Impact Across the Liquidity Spectrum
+# <a id="visualize-impact-across-the-liquidity-spectrum"></a>
+#
+# ## 可视化不同流动性区间中的冲击影响
 
 # %% [markdown]
-# ### Net Return vs Liquidity
+# <a id="net-return-vs-liquidity"></a>
 #
-# Left panel: net return for each stock against its order's participation rate
-# (log scale), one line per impact level. Right panel: high-impact erosion
-# against participation. The cross-section need not be monotonic because each
-# name has a different trading path and turnover, even under one impact model.
+# ### 净收益与流动性
+#
+# 左侧面板以订单参与率（对数尺度）为横轴，展示各股票的净收益，每种冲击强度对应
+# 一条线。右侧面板展示高冲击造成的侵蚀量与参与率之间的关系。即使冲击模型相同，
+# 横截面关系也不一定单调，因为每只股票的交易路径和换手率都不同。
 
 
 # %%
@@ -636,7 +645,7 @@ IMPACT_STYLES = {
 
 # %%
 def add_impact_return_traces(fig: go.Figure, spectrum_results: pl.DataFrame) -> None:
-    """Add net-return traces ordered by participation rate."""
+    """按参与率顺序添加净收益轨迹。"""
     for impact_coef in sorted(spectrum_results["impact_coef"].unique().to_list()):
         subset = spectrum_results.filter(pl.col("impact_coef") == impact_coef).sort(
             "order_participation"
@@ -659,7 +668,7 @@ def add_impact_return_traces(fig: go.Figure, spectrum_results: pl.DataFrame) -> 
 
 # %%
 def add_erosion_trace(fig: go.Figure, summary: pl.DataFrame) -> None:
-    """Add the high-impact erosion trace to the right panel."""
+    """向右侧面板添加高冲击侵蚀轨迹。"""
     fig.add_trace(
         go.Scatter(
             x=(summary["order_participation"] * 100).to_list(),
@@ -676,9 +685,8 @@ def add_erosion_trace(fig: go.Figure, summary: pl.DataFrame) -> None:
 
 
 # %% [markdown]
-# Both horizontal axes are logarithmic. The five names are chosen from
-# percentiles of daily volume, so their participation rates differ by orders of
-# magnitude and a linear axis would collapse the liquid end onto the origin.
+# 两个横轴均为对数尺度。五只股票按日成交量分位数选出，其参与率相差数个数量级；
+# 若使用线性轴，流动性较好的端点会挤在原点附近。
 
 
 # %%
@@ -720,7 +728,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
+#
+# ## 主要结论
 
 # %%
 most_liquid = summary.sort("order_participation").row(0, named=True)

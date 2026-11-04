@@ -14,58 +14,35 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options: Feature Evaluation
+# <a id="sp-500-options-feature-evaluation"></a>
 #
-# The strategy this case study builds sells a *straddle* - one call option and one put
-# option struck at the money on the same name and expiring on the same day - about a
-# month before expiry, and holds the position until the options expire. `03_financial_features`
-# and `04_model_based_features` between them built a panel of candidates: quantities known
-# about a name on the day the position would be opened. This notebook asks one question
-# of each candidate on its own. On the days the strategy would trade, does that
-# quantity's ordering of the names available line up with the ordering of what those
-# names' straddles went on to earn?
+# # 标普 500 期权：特征评估
 #
-# Asking it one candidate at a time is a filter, not a decision. It cannot see a quantity
-# that carries information only in combination with another, and it says nothing about
-# whether the strategy earns anything once the cost of trading options is paid. The
-# modelling notebooks that follow do the first; Chapters 16 to 18 do the second.
+# 本案例研究构建的策略会在到期前约一个月卖出*跨式组合*——同一标的、相同到期日的一份平值看涨期权和一份平值看跌期权——并持有该头寸直至期权到期。`03_financial_features` 和 `04_model_based_features` 共同构建了一组候选特征：这些量描述了头寸开仓当日已知的标的信息。本 notebook 分别考察每个候选特征，只问一个问题：在策略会交易的日期，该特征对可用标的的排序，是否与这些标的的跨式组合后来实际取得的收益排序一致？
 #
-# **What it reads**: `features/financial.parquet`, `features/model_based.parquet`, and
-# the label files under `labels/`.
+# 每次只考察一个候选特征，是筛选而非决策。它看不到只有与其他特征结合时才携带信息的量，也无法说明支付期权交易成本后策略是否还能获利。后续建模 notebook 会处理前一个问题，第 16 至 18 章会处理后一个问题。
 #
-# **What it writes**: `evaluation/triage_ledger.parquet`, one row per candidate carrying
-# the evidence gathered here and the handling decision that evidence earned, which the
-# Chapter 20 cross-case-study notebook reads; and `evaluation/ic_timeseries.parquet`, the
-# day-by-day agreement series Section 2 plots. The modelling notebooks read neither of
-# them - they take the whole feature panel.
+# **读取内容**：`features/financial.parquet`、`features/model_based.parquet`，以及 `labels/` 下的标签文件。
 #
-# **Learning Objectives**
+# **写入内容**：`evaluation/triage_ledger.parquet`，每个候选特征一行，记录此处收集的证据及这些证据对应的处置决定，供第 20 章跨案例研究 notebook 读取；以及 `evaluation/ic_timeseries.parquet`，即第 2 节绘制的逐日一致性序列。建模 notebook 不读取这两个文件，而是使用完整特征面板。
 #
-# - Measure how well one quantity's ranking of the assets available on a day agrees with
-#   the ranking of what those assets went on to earn, and average that agreement over a
-#   period.
-# - Widen the uncertainty around that average to allow for positions opened on
-#   consecutive days overlapping in time, so that their outcomes are not independent.
-# - Raise the bar a single result has to clear, to account for having asked the same
-#   question of every candidate at once.
-# - Check whether an association held over both of the periods it was measured on, or
-#   came out of one of them.
-# - Record, for every candidate, the decision it earned and the evidence behind it, in
-#   the file a later chapter reads.
+# **学习目标**
 #
-# **Book Reference**: Chapter 7, Section 7.3 (Univariate feature-label evaluation) and
-# Section 7.4 (Search accounting and multiple testing), with Chapter 8, Section 8.6
-# (Combining features and controlling search) as the secondary reference for search
-# control.
+# - 衡量某个量对当日可用资产的排序，与这些资产后来实际收益的排序有多一致，并计算一段时期内的一致性均值。
+# - 扩大该均值的不确定性范围，以考虑连续多日开仓的头寸在时间上重叠、其结果并非相互独立的情况。
+# - 提高单项结果必须达到的门槛，以考虑同时对所有候选特征提出同一问题。
+# - 检查某种关联是否在进行测量的两个时期都成立，还是只来自其中一个时期。
+# - 为每个候选特征记录其证据所支持的处置决定及背后证据，写入供后续章节读取的文件。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb).
+# **书中参考**：第 7 章第 7.3 节（单变量特征—标签评估）和第 7.4 节（搜索核算与多重检验）；搜索控制的补充参考为第 8 章第 8.6 节（组合特征与控制搜索）。
+#
+# **前置条件**：[`03_financial_features`](03_financial_features.ipynb) 和
+# [`04_model_based_features`](04_model_based_features.ipynb)。
 
 # %%
-"""Feature Evaluation - S&P 500 Options.
+"""特征评估——标普 500 期权。
 
-Consolidated evaluation of Ch8 financial features and Ch9 temporal features
-against forward return labels. Produces a diagnostic triage ledger.
+综合评估第 8 章的财务特征和第 9 章的时序特征与前瞻收益标签之间的关系。生成诊断性初筛台账。
 """
 
 from datetime import date, datetime
@@ -89,26 +66,22 @@ from utils.artifact_specs import resolve_label_buffer_unit
 from utils.cv_splits import generate_cv_splits, load_evaluation_config
 from utils.data_quality import top_entities
 from utils.paths import get_case_study_dir
-from utils.style import (  # COLORS registers the ml4t Plotly template on import
+from utils.style import (  # 导入时，COLORS 会在 ml4t 中注册 Plotly 模板
     COLORS,
     show_plotly_with_alt,
 )
 
 # %% tags=["parameters"]
-# Production defaults (Papermill overrides for testing)
-# Zero means all symbols.
+# 正式运行默认值（测试时由 Papermill 覆盖）
+# 0 表示所有股票代码。
 MAX_SYMBOLS = 0
 
 # %% [markdown]
-# ### The one-month holding period, read from the configuration
+# <a id="the-one-month-holding-period-read-from-the-configuration"></a>
 #
-# The straddle is sold about a month before it expires and held to expiry, so a position
-# opened today and one opened tomorrow are alive at the same time over almost all of
-# their lives. Three things in this notebook have to span exactly one holding period: the
-# window the daily agreement series is smoothed over, the number of lags the uncertainty
-# calculation has to allow for, and the horizon the second measurement uses. All three
-# are counted from the one number `config/setup.yaml` declares, so that changing the
-# strategy's holding period moves them together.
+# ### 从配置中读取的一个月持有期
+#
+# 跨式组合在到期前约一个月卖出并持有至到期，因此今天开仓和明天开仓的头寸，在其几乎整个生命周期内都会同时存在。本 notebook 中有三项都必须跨越恰好一个持有期：平滑逐日一致性序列所用的窗口、不确定性计算要考虑的滞后数，以及第二项度量使用的期限。三者都依据 `config/setup.yaml` 声明的同一个数值计数，因此改变策略持有期时，它们会一并变化。
 
 # %%
 CASE_STUDY_ID = "sp500_options"
@@ -124,22 +97,21 @@ HOLD_SESSIONS = int(_setup["features"]["hold_sessions"])
 IC_ROLLING_WINDOW = HOLD_SESSIONS
 
 # %% [markdown]
-# ### The five thresholds this notebook screens on
+# <a id="the-five-thresholds-this-notebook-screens-on"></a>
 #
-# None of these is estimated from the data. Each is a judgment about what the notebook is
-# willing to pass on to the modelling chapters, and each one is stated here rather than
-# written into the comparison that uses it, so that a reader can change one and re-run.
+# ### 本 notebook 用于筛选的五项阈值
 #
-# | Setting | What it decides |
+# 这些阈值都不是从数据中估计出来的。每一项都是关于本 notebook 愿意将什么结果交给建模章节的判断。它们在此明确列出，而不是写死在使用它们的比较代码中，读者可以修改阈值后重新运行。
+#
+# | 设置项 | 判定内容 |
 # |---|---|
-# | `COVERAGE_MIN` | A candidate is dropped unless it has a value on at least this share of the panel's rows. Below it, whatever the screen measures comes from a subset of names and dates the notebook has not characterised. |
-# | `STALENESS_MAX` | A candidate is dropped if it repeats the previous day's value on more than this share of rows. A quantity that rarely changes cannot re-rank the names between one trade and the next, whatever it correlates with. |
-# | `FDR_ALPHA` | The share of the candidates called significant that the notebook accepts being wrong about, once every candidate is tested at once. |
-# | `SIGN_CONSISTENCY_MIN` | The share of validation periods in which a candidate has to point the same way before the second promotion route will take it. |
-# | `IC_THRESHOLD` | The size of agreement a consistent candidate also has to reach on that route. It is set at the resolution the screen can distinguish rather than at anything the strategy needs: an agreement smaller than this is not separable from zero on a two-period panel of this length. |
+# | `COVERAGE_MIN` | 候选特征只有在面板至少这么大比例的行上有数值时才会保留。低于该比例时，筛选度量来自一部分本 notebook 尚未刻画的标的和日期。 |
+# | `STALENESS_MAX` | 若候选特征在超过该比例的行上重复前一日的数值，就会被剔除。无论它与什么相关，很少变化的量都无法在相邻两次交易之间重新排列标的。 |
+# | `FDR_ALPHA` | 一次性检验所有候选特征后，本 notebook 对被判定为显著的候选特征中可能误判比例的容忍度。 |
+# | `SIGN_CONSISTENCY_MIN` | 采用第二条晋级路径时，候选特征必须在至少这么大比例的验证时期内指向同一方向。 |
+# | `IC_THRESHOLD` | 采用该路径时，一致性方向相同的候选特征还必须达到的关联强度。阈值按筛选所能分辨的精度设置，而非按策略所需强度设置：在如此长度的两期面板上，小于该阈值的一致性无法与零区分。 |
 #
-# `REDUNDANCY_CUT` is not a screen - nothing is dropped for it. It is the level above
-# which Section 5 calls a pair of candidates the same evidence twice.
+# `REDUNDANCY_CUT` 不是筛选阈值——不会因此剔除任何特征。超过该水平时，第 5 节会将一对候选特征判为重复表达同一证据。
 
 # %%
 COVERAGE_MIN = 0.70
@@ -149,8 +121,7 @@ SIGN_CONSISTENCY_MIN = 0.60
 IC_THRESHOLD = 0.01
 REDUNDANCY_CUT = 0.70
 
-# The columns financial.parquet carries so that a position can be priced, which are
-# inputs to the strategy rather than candidates for it.
+# financial.parquet 中用于头寸定价的列属于策略输入，而非候选特征。
 META_COLS = {
     "timestamp",
     "symbol",
@@ -162,56 +133,38 @@ META_COLS = {
 }
 
 # %% [markdown]
-# ## 0. The panel, and the period it may be measured over
+# <a id="0-the-panel-and-the-period-it-may-be-measured-over"></a>
 #
-# Two of the candidates are the output of a model rather than an arithmetic transform of
-# a price: `04_model_based_features` fits a GARCH model and a stochastic-volatility model
-# to each name's history and writes what each one says the name's volatility was. A model
-# fitted on a stretch of history that includes the day being scored has seen the answer,
-# so that notebook estimates its parameters on a **refit schedule**: a burn-in, then a fit
-# on everything available at that point, which speaks for the following month and no
-# earlier day, then a refit. Every value is therefore produced by parameters that stopped
-# before the day it describes, on training days as well as validation days, and the file
-# carries one row per name and day rather than one per name, day and fold.
+# ## 0. 面板及其可用于度量的时期
 #
-# What this section keeps is the days that fall inside some fold's **validation period** -
-# a period separated from that fold's training window by a gap wide enough that no training
-# outcome is still unresolved when it starts. It is the days that are selected here, not an
-# estimator: there is only one.
+# 其中两个候选特征是模型输出，而非对价格做算术变换的结果：`04_model_based_features` 为每个标的拟合 GARCH 和随机波动率模型，并写出各模型对该标的波动率的估计。若模型拟合所用的历史包含正在评分的日期，它就已经见过答案。因此，该 notebook 按**重拟合计划**估计参数：先经过预热期，再用截至该时点的全部数据拟合，供随后一个月使用、不用于更早日期，然后再次重拟合。因此，无论训练日还是验证日，每个数值都由在该日期之前停止取数的参数生成；文件按每个标的和日期保存一行，而不是每个标的、日期和折保存一行。
 #
-# The last year of the sample is a **holdout**: a stretch of data set aside untouched, so
-# that the assessment several chapters later is made on prices nothing in the research
-# has been chosen against. `config/setup.yaml` declares where it starts. Nothing here may
-# read it - not the correlations, not the quantile profiles, not the screens - and
-# because the outcome of a straddle sold before the holdout begins is not known until it
-# expires, the boundary has to be applied to the day the position closes rather than to
-# the day it opens.
+# 本节保留落在任一折**验证期**内的日期。验证期与该折训练窗口之间留有足够长的间隔，确保验证期开始时训练结果都已结算。此处选择的是日期，而非估计器：估计器只有一个。
+#
+# 样本最后一年是**留出期**：这段数据会被完整保留、不用于研究选择，使数章之后的评估基于研究过程中没有任何选择针对过的价格。`config/setup.yaml` 声明留出期的起始位置。此处任何计算都不得读取这段数据——无论是相关性、分位数分布还是筛选。由于在留出期开始前卖出的跨式组合，其结果直到到期才可知，因此边界必须应用于头寸平仓日，而非开仓日。
 
 
 # %% [markdown]
-# ### Putting fold boundaries and panel dates on the same schema
+# <a id="putting-fold-boundaries-and-panel-dates-on-the-same-schema"></a>
 #
-# The split library reports its boundaries as timestamps while the panel is on daily
-# dates. Normalising once here keeps every comparison below on one schema.
+# ### 将折边界和面板日期统一为同一模式
+#
+# 切分库以时间戳报告边界，而面板使用日日期。此处统一转换一次，可使下方所有比较采用同一模式。
 
 
 # %%
 def _as_date(value: date | datetime) -> date:
-    """Normalize pandas and Python boundary values to dates."""
+    """将 pandas 和 Python 边界值标准化为日期。"""
     return value.date() if hasattr(value, "date") else value
 
 
 # %% [markdown]
-# A row is identified by its date and its symbol, and by nothing else. It used to carry a
-# fold as well, because `04_model_based_features` fitted one estimator per fold and the fold
-# said which estimator produced the value; it now fits on a refit schedule, so a date and a
-# symbol have exactly one value whichever fold reads them. A missing or repeated key would
-# leave that ambiguous, so the check runs before any value enters the panel rather than after.
+# 一行只由日期和股票代码标识。过去还包含折，因为 `04_model_based_features` 会为每折拟合一个估计器，折标明了数值由哪个估计器生成；现在它按重拟合计划拟合，因此无论哪个折读取，同一日期和股票代码都只有一个数值。键缺失或重复会使这一点变得不明确，因此在任何数值进入面板前就执行检查，而非事后检查。
 
 
 # %%
 def _validate_temporal_keys(temporal: pl.DataFrame) -> None:
-    """Reject incomplete or ambiguous temporal keys, and a fold column that came back."""
+    """拒绝不完整或有歧义的时序键，并拒绝重新出现的折列。"""
     required = {"timestamp", "symbol"}
     missing = required.difference(temporal.columns)
     if missing:
@@ -238,18 +191,11 @@ def _validate_temporal_keys(temporal: pl.DataFrame) -> None:
 
 
 # %% [markdown]
-# Keep the rows that fall inside some fold's validation period. There is no longer a wrong
-# estimator to exclude: `04_model_based_features` produces one value per date and symbol,
-# from parameters fitted on sessions ending before that date, so a value on a validation date
-# is out of sample for every fold that scores it.
+# 保留落在任一折验证期内的行。现在无需排除错误的估计器：`04_model_based_features` 为每个日期和股票代码生成一个数值，使用截至该日期之前的交易时段拟合参数，因此任何折对验证日期评分时，该数值都属于样本外。
 #
-# What the old version had to do here, and no longer does, was exclude the pass fitted on
-# everything up to the holdout - an estimator that had seen every validation date and whose
-# values were therefore in sample. That pass does not exist under a refit schedule.
+# 旧版本在此必须排除、而现在不再需要排除的，是使用截至留出期之前的全部数据拟合的那轮估计——它见过每个验证日期，因此其数值属于样本内。重拟合计划不再包含那一轮。
 #
-# The check that remains is the one that is not structural: a fold with no rows in its own
-# validation period, which would mean the artifact was built against a different fold
-# configuration.
+# 仍需保留的检查不是结构性检查：某折在自身验证期内没有任何行，这意味着制品是基于不同的折配置构建的。
 
 
 # %%
@@ -257,7 +203,7 @@ def build_validation_temporal_panel(
     temporal: pl.DataFrame,
     cv_folds: list[dict],
 ) -> pl.DataFrame:
-    """Select exactly the out-of-sample temporal estimate for each validation row."""
+    """为每条验证行准确选取其样本外时序估计。"""
     _validate_temporal_keys(temporal)
 
     windows = []
@@ -278,10 +224,7 @@ def build_validation_temporal_panel(
             )
         windows.append((val_start, val_end))
 
-    # A union, not a concatenation. Two folds' validation windows can overlap, and under the
-    # per-fold artifact the overlap produced two rows for one date and symbol - one per fold -
-    # which is why this function used to check for multiply assigned keys. There is one value
-    # now, so an overlapping date is scored once.
+    # 这里取并集，而非拼接。两个折的验证窗口可能重叠；在逐折制品中，重叠部分会为同一日期和股票代码生成两行，每折一行，因此此函数过去会检查键是否被多次分配。现在每个键只有一个数值，所以重叠日期只评分一次。
     return temporal.filter(
         pl.any_horizontal(
             [pl.col("timestamp").is_between(start, end, closed="both") for start, end in windows]
@@ -290,19 +233,14 @@ def build_validation_temporal_panel(
 
 
 # %% [markdown]
-# Most case studies close a position a fixed number of days after opening it, so the day
-# the outcome is known is the trading day plus a constant. This one holds to expiry, and
-# the straddle picked on a given day is whichever listed expiry sits nearest a month out,
-# so the gap runs from a few days short of a month to a few days over. The label file
-# carries that gap per row as `dte_calendar`, and adding it to the trading day gives the
-# day each individual outcome is known. That is what the holdout boundary is applied to.
+# 多数案例研究会在开仓后固定天数平仓，因此结果可知日等于交易日加上一个常数。本案例持有头寸至到期；某日选中的跨式组合，其到期日是在一个月左右的已挂牌期限中最接近的，因此间隔可能比一个月少几天或多几天。标签文件逐行以 `dte_calendar` 记录该间隔，将其加到交易日上即可得到每个单独结果的可知日。留出期边界就应用于该日期。
 
 
 # %%
 def keep_outcomes_resolved_before_holdout(
     labels: pl.DataFrame, holdout_start: date
 ) -> pl.DataFrame:
-    """Keep only labels whose option expires strictly before the holdout begins."""
+    """仅保留期权到期日严格早于留出期开始的标签。"""
     if "dte_calendar" not in labels.columns:
         raise ValueError("Primary label artifact is missing dte_calendar")
     if labels["dte_calendar"].null_count():
@@ -313,18 +251,14 @@ def keep_outcomes_resolved_before_holdout(
 
 
 # %% [markdown]
-# The other labels this notebook reads close a fixed number of trading sessions after
-# entry rather than at an expiry, so their last day is found by counting positions along
-# the panel's own session grid. Sessions, not calendar days: ten sessions run about a
-# fortnight, so a calendar count places the exit too early and can pass a position that
-# in fact settles inside the holdout.
+# 本 notebook 读取的其他标签按固定交易时段数平仓，而非在到期日平仓，因此需要沿面板自身的交易时段网格计数，才能确定最后一天。这里数的是交易时段而非日历日：十个交易时段约为两周，因此按日历日计数会把平仓日提前，可能错误放过实际在留出期内结算的头寸。
 
 
 # %%
 def latest_exit_session(
     signal_dates: pl.Series, horizon_sessions: int, session_grid: pl.Series
 ) -> date:
-    """The last session on which a position opened on one of *signal_dates* is closed."""
+    """返回在 *signal_dates* 中某日开仓的头寸最后一个平仓交易时段。"""
     exits = pl.DataFrame({DATE_COL: signal_dates.unique().sort()}).join(
         pl.DataFrame({DATE_COL: session_grid}).with_columns(
             session_grid.shift(-horizon_sessions - 1).alias("_exit")
@@ -340,15 +274,11 @@ def latest_exit_session(
 
 
 # %% [markdown]
-# ### The two label definitions this notebook uses
+# <a id="the-two-label-definitions-this-notebook-uses"></a>
 #
-# `setup.yaml` names the hold-to-expiry short-straddle return as the label the case study
-# trades. Section 6 measures a second one alongside it - the return on the same position
-# with the directional exposure hedged away daily and the position closed after ten
-# sessions - to see how much of any agreement is about volatility rather than about
-# direction. Which second label to use is this notebook's choice rather than something
-# the configuration states, so the name is checked against the label set `setup.yaml`
-# does declare instead of being trusted because a file with that name exists.
+# ### 本 notebook 使用的两种标签定义
+#
+# `setup.yaml` 将持有至到期的卖出跨式组合收益指定为案例研究的交易标签。第 6 节还会同时衡量第二种标签——对同一头寸每日对冲方向敞口，并在十个交易时段后平仓所得的收益——以判断一致性有多少来自波动率而非方向。使用哪一种第二标签由本 notebook 决定，而非配置文件声明；因此会将其名称与 `setup.yaml` 确实声明的标签集合核对，而不会仅因同名文件存在就予以信任。
 
 # %%
 features = pl.read_parquet(CASE_DIR / "features" / "financial.parquet")
@@ -376,25 +306,18 @@ print(f"Primary label: {primary_label_col}")
 print(f"Secondary label: {secondary_label_col}")
 
 # %% [markdown]
-# ### Folds, and the boundary the outcomes are held behind
+# <a id="folds-and-the-boundary-the-outcomes-are-held-behind"></a>
 #
-# The fold boundaries come from one call to the shared split generator, given the same
-# label gap `04_model_based_features` gave it, so the periods scored here are exactly the
-# periods those estimators were out of sample over. Then the labels are cut back to the
-# outcomes that had resolved before the holdout began. Every quantity computed below -
-# the agreement measurements, the significance adjustment, the shape profiles, the
-# decisions - descends from this frame, so holding the boundary once here holds it for
-# all of them.
+# ### 折及结果必须留在其后的边界
+#
+# 折边界由共享切分生成器的一次调用产生，并传入 `04_model_based_features` 使用的相同标签间隔，因此此处评分的时期正是那些估计器进行样本外评估的时期。随后，将标签截取为留出期开始前已经结算的结果。下方计算的每项内容——一致性度量、显著性校正、分布形状和处置决定——都由此数据框推导，因此在此统一施加边界，就能对所有计算生效。
 
 # %%
 cv_folds = generate_cv_splits(
     features.select(DATE_COL),
     case_study_id=CASE_STUDY_ID,
     label_buffer=str(_setup["labels"]["buffer"]),
-    # `ret_to_expiry` resolves on an expiration date, so its buffer is calendar days and
-    # `setup.yaml` declares it. The splitter defaults to sessions, and a caller that does not
-    # pass the declaration derives boundaries that disagree with the ones the models were
-    # fitted on - the folds this notebook evaluates over have to be those folds.
+    # `ret_to_expiry` 在到期日结算，因此其缓冲期单位是日历日，且 `setup.yaml` 对此有声明。切分器默认按交易时段计数；调用方若未传入该声明，生成的边界就会与模型拟合所用的边界不同，而本 notebook 评估的折必须与模型使用的折一致。
     buffer_unit=resolve_label_buffer_unit(CASE_STUDY_ID, str(_setup["labels"]["primary"]), _setup),
 )
 evaluation_config = load_evaluation_config(CASE_STUDY_ID)
@@ -403,24 +326,15 @@ temporal = build_validation_temporal_panel(temporal, cv_folds)
 primary_selection_df = keep_outcomes_resolved_before_holdout(primary_label_df, HOLDOUT_START)
 
 # %% [markdown]
-# ### Joining features, model outputs and labels into one frame
+# <a id="joining-features-model-outputs-and-labels-into-one-frame"></a>
 #
-# The join is declared one-to-one in both directions, so a duplicated key raises here
-# rather than quietly multiplying a name's contribution to every statistic that follows.
-# Being an inner join, it also drops any feature row for which no model output exists,
-# which is what confines the frame to the validation periods.
+# ### 将特征、模型输出和标签合并为一个数据框
 #
-# A row inside a validation period can now carry a null model-based value, and it is worth
-# being precise about why. `04_model_based_features` fits on a refit schedule, so a name has
-# no fitted volatility until its own burn-in has passed - and on this panel a name is only
-# quoted while a straddle near the target maturity exists, so many names are short and reach
-# that point late or never. Under the per-fold design the column was never null, because each
-# fold fitted on its whole training window and then emitted backwards across it: completeness
-# there was a symptom of the leak, not evidence against one.
+# 连接关系声明为双向一对一，因此键重复时会在此报错，而不会悄悄放大该标的对后续各项统计的贡献。由于采用内连接，没有模型输出的特征行也会被删除，从而将此数据框限制在验证期内。
 #
-# Those rows are dropped rather than kept, and counted rather than dropped quietly. Keeping
-# them would score the stage-03 features on rows where the model-based ones cannot be
-# evaluated, and this section exists to compare the two on the same rows.
+# 验证期内的行现在可能带有空值的模型特征，原因需要说清楚。`04_model_based_features` 按重拟合计划拟合，因此某个标的在通过自身预热期前没有拟合波动率；而该面板只在目标期限附近存在跨式组合报价时才记录某个标的，因此许多标的历史较短，较晚才达到预热期，或始终达不到。逐折设计下该列从不为空，因为每折都使用完整训练窗口拟合，随后又向过去生成数值：当时的完整性是数据泄漏的迹象，并非不存在泄漏的证据。
+#
+# 这些行会被删除，并计数，而非悄悄丢弃。若保留它们，就会在模型特征无法评估的行上对第 03 阶段特征评分；本节的目的正是在相同行上比较二者。
 
 # %%
 financial_cols = [c for c in features.columns if c not in META_COLS]
@@ -448,8 +362,7 @@ if eval_panel.is_empty():
         "`04_model_based_features` did not write the columns this section screens."
     )
 
-# The holdout boundary, asserted on the frame rather than trusted from the filter that
-# produced it: the day each straddle expires must fall before the holdout begins.
+# 在数据框上断言留出期边界，而非信任生成它的筛选步骤：每个跨式组合的到期日都必须早于留出期开始。
 if eval_panel.filter(pl.col("_label_end") >= HOLDOUT_START).height:
     raise ValueError("A straddle held past the holdout boundary reached the evaluation panel")
 eval_panel = eval_panel.drop("_label_end")
@@ -457,12 +370,7 @@ eval_panel = eval_panel.drop("_label_end")
 all_feature_cols = financial_cols + temporal_cols
 
 if MAX_SYMBOLS > 0:
-    # `top_entities` rather than a local reduction. The rule is the same - the most-observed
-    # symbols - but the tie-break is not: this sorted on row count alone, and where counts tie the
-    # winner came from frame order, which is not stable across runs or across callers. Two stages
-    # reducing the same panel to the same size have to get the same universe, or a symbol only one
-    # of them chose carries null features on the other and the run answers wrongly while looking
-    # clean.
+    # 使用 `top_entities`，而非本地缩减逻辑。规则相同，都是选择观测数最多的股票代码；但并列时的决胜规则不同：此处只按行数排序，行数并列时由数据框顺序决定胜出者，而数据框顺序在不同运行或调用方之间并不稳定。两个阶段将同一面板缩减到相同规模时，必须得到相同股票池；否则，某个阶段独自选中的股票会在另一个阶段缺少特征，运行结果看起来正常、实际却错误。
     eval_panel = eval_panel.filter(
         pl.col("symbol").is_in(top_entities(eval_panel, MAX_SYMBOLS, entity_col="symbol"))
     )
@@ -472,15 +380,11 @@ n_symbols = eval_panel["symbol"].n_unique()
 n_dates = eval_panel[DATE_COL].n_unique()
 
 # %% [markdown]
-# ### How many names have to be quoted before a day's ranking means anything
+# <a id="how-many-names-have-to-be-quoted-before-a-days-ranking-means-anything"></a>
 #
-# The measurement below is a correlation between two rankings of the names available on
-# one day. On a day with a handful of names, that correlation takes a small number of
-# values and none of them is informative, so days below a floor are dropped rather than
-# averaged in. Thirty is the floor for the full universe. It is written as the smaller of
-# thirty and the number of names actually loaded so that a reduced run - the smoke test
-# uses five - narrows the floor with the universe instead of discarding every day and
-# measuring nothing.
+# ### 单日排序要有意义，至少需要多少标的报价
+#
+# 下方度量是在某一日可用标的中对两个排序计算的相关性。若某日只有少数标的，该相关性可能取值很少，且没有信息量，因此低于下限的日期会被剔除，而非纳入平均。完整股票池的下限是 30。实际使用的下限取 30 与已加载标的数中的较小值，因此缩减运行——冒烟测试使用 5 个标的——会随股票池缩小而降低下限，而不会剔除所有日期、最终无从度量。
 
 # %%
 MIN_CROSS_SECTION = min(30, n_symbols)
@@ -493,19 +397,13 @@ print(f"Holdout begins {HOLDOUT_START} and is not read here")
 print(f"A day enters the measurement with at least {MIN_CROSS_SECTION} names quoted")
 
 # %% [markdown]
-# ### What is in the candidate set
+# <a id="what-is-in-the-candidate-set"></a>
 #
-# `config/setup.yaml` groups the features `03_financial_features` writes into families,
-# each with the reasoning that put it there, and that grouping is read rather than
-# restated: a family named twice is a family that can disagree with itself. The two
-# volatility models `04_model_based_features` fits are not in that register - it covers
-# the arithmetic feature matrix - so they are named here, where they enter the screen.
+# ### 候选集合包含什么
 #
-# The table below is what the rest of the notebook runs on: how many candidates each
-# family contributes, and the share of panel rows on which they carry a value. The
-# families differ in that share by construction. A quantity read off the option quote
-# exists on every row that has a quote; one standardised against a year of a name's own
-# history exists only once that year has accumulated.
+# `config/setup.yaml` 按特征家族对 `03_financial_features` 写入的特征分组，并记录每个特征归入该组的理由；此处直接读取分组，而不重新陈述，因为同一特征家族若被定义两次，就可能出现自相矛盾。`04_model_based_features` 拟合的两个波动率模型不在该登记表中——登记表覆盖的是算术特征矩阵——因此在它们进入筛选时于此处命名。
+#
+# 下表列出本 notebook 后续分析所用的内容：每个家族提供的候选特征数，以及这些特征有数值的面板行占比。各家族的占比因定义而异。直接从期权报价读取的量，在每条有报价的行上都有数值；按某标的自身一年历史标准化的量，则只有在这一年积累完成后才有数值。
 
 # %%
 TEMPORAL_FAMILIES = {"garch_": "garch_volatility", "sv_": "stochastic_volatility"}
@@ -531,22 +429,18 @@ family_register = (
         pl.col("observed").max().round(3).alias("most observed"),
         pl.col("feature").sort().str.join(", ").alias("columns"),
     )
-    # Families holding the same number of candidates would otherwise be ordered by
-    # whatever the grouping emitted, which differs between runs, so the table printed
-    # here would not be the one a reader re-running the notebook sees.
+    # 否则，候选特征数量相同的家族会按分组操作恰好输出的顺序排列；该顺序会因运行而异，读者重新运行 notebook 时看到的表格也就不同。
     .sort(["candidates", "family"], descending=[True, False])
 )
 with pl.Config(fmt_str_lengths=400, tbl_width_chars=220):
     display(family_register)
 
 # %% [markdown]
-# ### Candidates that barely move within a fold's validation period
+# <a id="candidates-that-barely-move-within-a-folds-validation-period"></a>
 #
-# An estimator refitted monthly can still hand back a quantity that barely moves inside a
-# fold's validation period while differing between names - a fitted long-run volatility
-# level behaves that way. That is not the same thing as a feed that has gone stale, and it
-# does not stop the quantity from ranking names against each other, so it is detected here
-# and read differently by the staleness screen below.
+# ### 在单折验证期内几乎不变的候选特征
+#
+# 即使估计器每月重拟合，它仍可能返回一种在单折验证期内几乎不变、但不同标的之间数值有差异的量——拟合得到的长期波动率水平就是如此。这与数据源陈旧不是一回事，也不妨碍该量对标的排序，因此此处会检测这种情况，并在下方陈旧度筛选中按不同方式解读。
 
 # %%
 fold_constant_features = set()
@@ -560,21 +454,15 @@ for feat in temporal_cols:
 print(f"Constant within a fold for most names: {sorted(fold_constant_features) or 'none'}")
 
 # %% [markdown]
-# ## 1. Can the candidate be read at all?
+# <a id="1-can-the-candidate-be-read-at-all"></a>
 #
-# Two things disqualify a candidate before any question about prediction is worth asking.
+# ## 1. 候选特征是否可用？
 #
-# The first is **coverage**: the share of the panel's rows on which it has a value at
-# all. A candidate that is missing on a third of the panel is still measurable on the
-# rows it has, but what it measures is an association over whichever names and dates
-# happened to supply those rows, and that subset is not the universe the strategy trades.
+# 在讨论预测能力之前，有两项条件会使候选特征失去资格。
 #
-# The second is **staleness**: the share of rows on which it repeats the value it had for
-# the same name on the previous day. A quantity that almost never changes cannot re-order
-# the names between one trade and the next, so it cannot drive a strategy that re-ranks
-# them weekly, however well it correlates. The two quality flags the feature matrix
-# carries are the clearest case - they are there so that a model can be checked for
-# leaning on them, and they are the same value on nearly every row.
+# 第一项是**覆盖率**：候选特征有数值的面板行占比。若候选特征在三分之一的面板行上缺失，仍可在其余行上测量，但测得的是恰好提供这些行的标的和日期上的关联；该子集并非策略交易的完整范围。
+#
+# 第二项是**陈旧度**：候选特征在多少行上重复了同一标的前一日的数值。几乎不变化的量无法在相邻交易之间重新排列标的，因此无法驱动每周重新排序标的的策略，无论其相关性多好。特征矩阵中的两个质量标记是最明显的例子——它们用于检查模型是否依赖这些标记，而且几乎每一行上的值都相同。
 
 # %%
 coverage = {}
@@ -598,9 +486,7 @@ n_pass = sum(readable.values())
 print(f"{n_pass} of {len(readable)} candidates clear both screens")
 
 # %% [markdown]
-# The candidates that do not clear them, with the two measurements that decided it. Read
-# the two columns against `COVERAGE_MIN` and `STALENESS_MAX`: only one of them has to be
-# on the wrong side.
+# 未通过这两项筛选的候选特征，以及据以判定的两项度量。对照 `COVERAGE_MIN` 和 `STALENESS_MAX` 查看这两列：只要其中一项未达标就会被剔除。
 
 # %%
 screen_failures = pl.DataFrame(
@@ -614,32 +500,17 @@ screen_failures = pl.DataFrame(
 display(screen_failures)
 
 # %% [markdown]
-# ## 2. Does the candidate rank the names the way the outcomes did?
+# <a id="2-does-the-candidate-rank-the-names-the-way-the-outcomes-did"></a>
 #
-# On each trading day, rank the names available by the candidate, rank the same names by
-# what their straddles went on to earn, and correlate the two rankings. That correlation
-# is the **information coefficient**, or IC. Ranks rather than values, because the
-# strategy acts on an ordering - it sells the top of the list - and because a single
-# straddle return can be many times the size of a typical one, which would let a handful
-# of days set a correlation computed on values.
+# ## 2. 候选特征对标的的排序是否与结果一致？
 #
-# One day gives one number. Repeating it over every day in the validation periods gives a
-# series, and the average of that series is what the rest of the notebook screens on.
+# 每个交易日都按候选特征对可用标的排序，再按这些标的的跨式组合后来取得的收益对同一批标的排序，并计算两个排序的相关性。该相关性称为**信息系数**（IC）。这里使用排序而非原始数值，因为策略依据排序行动——卖出列表顶部的标的；而且单个跨式组合收益可能达到典型收益的许多倍，基于原始数值计算的相关性会被少数日期主导。
 #
-# Averaging a series is only as informative as the series is independent, and here it is
-# not. A straddle sold on Monday and one sold on Tuesday are both alive for almost the
-# same month, so they share almost all of the price path that decides them, and
-# consecutive days' correlations move together. Treating them as independent draws would
-# make the average look far more precisely measured than it is. The correction for this
-# is a **heteroskedasticity- and autocorrelation-consistent**, or HAC, standard error: it
-# estimates how much consecutive observations move together and widens the error bar
-# accordingly. It has to be told how far that dependence reaches, which here is one
-# holding period.
+# 每一天产生一个数值。在所有验证期日期上重复计算，就得到一个序列；本 notebook 后续筛选依据的是该序列的平均值。
 #
-# Two kinds of candidate cannot have an IC and are separated out rather than scored as
-# zero. One is a quantity that takes the same value for every name on a day - it orders
-# nothing, though it may still be worth conditioning on in a model. The other is a
-# candidate too sparsely observed to leave enough names on enough days.
+# 序列均值能提供多少信息，取决于序列中观测的独立程度，而此处的观测并不独立。周一卖出的跨式组合和周二卖出的跨式组合，生命周期几乎都为一个月，因此它们共享几乎全部决定收益的价格路径，相邻日期的相关性也会共同变化。若将它们当作独立抽样，均值看起来会比实际精确得多。对此采用**异方差和自相关一致**（HAC）标准误：它估计相邻观测的共同变动程度，并据此扩大误差范围。计算时需要指定这种依赖延续多远，此处取一个持有期。
+#
+# 两类候选特征无法计算 IC，因此会单独处理，而不是将其记为零。一类是在某个交易日对所有标的取值都相同的量——它无法对任何标的排序，但在模型中仍可能值得作为条件变量。另一类是观测过于稀疏，以至于在足够多的日期上都无法留下足够数量的标的。
 
 # %%
 evaluable_features = [f for f in all_feature_cols if readable[f]]
@@ -659,16 +530,12 @@ print(f"{len(cs_features)} candidates go to the daily measurement")
 
 
 # %% [markdown]
-# The floor on the cross-section applies to each candidate separately, on the pairs it
-# actually has. A day can carry hundreds of quoted names and still offer only a handful
-# on which one sparse candidate and the outcome are both present, and a correlation
-# computed from that handful would otherwise enter the average at the same weight as one
-# computed from hundreds.
+# 横截面下限针对每个候选特征分别应用，并以该特征实际拥有的配对为准。某个日期即使有数百只股票报价，对于一个观测稀疏的候选特征，特征值和结果同时存在的标的仍可能只有少数几只；否则，用这少数标的计算的相关性会在平均值中与基于数百只标的的相关性权重相同。
 
 
 # %%
 def daily_rank_ic(panel: pl.DataFrame, label_col: str, feature_cols: list[str]) -> pl.DataFrame:
-    """One rank correlation per trading day per feature, over its own non-null pairs."""
+    """对每个特征，在其自身非空配对上按每个交易日计算一个秩相关。"""
     pairs = {
         f: (pl.col(f).is_not_null() & pl.col(label_col).is_not_null()).sum() for f in feature_cols
     }
@@ -691,11 +558,7 @@ ic_wide = daily_rank_ic(eval_panel, primary_label_col, cs_features)
 print(f"{len(cs_features)} candidates measured across {len(ic_wide):,} trading days")
 
 # %% [markdown]
-# The bandwidth is passed as the holding period rather than as a lag count, so the call
-# says why it is what it is: the library takes the wider of one holding period and its
-# own sample-size rule. A candidate whose series is shorter than twenty days is left
-# unscored - an average over fewer days than that carries no useful error bar on a panel
-# with this much overlap.
+# 带宽以持有期传入，而不是以滞后数传入，因此调用本身说明了带宽设定的理由：库会取一个持有期与其自身样本量规则二者中的较大值。序列短于 20 天的候选特征不予评分——在这种重叠程度的面板上，对少于 20 天的均值无法给出有用的误差范围。
 
 # %%
 MIN_IC_DAYS = 20
@@ -716,24 +579,15 @@ for feat in cs_features:
 print(f"{len(ic_results)} candidates have a measurable daily series")
 
 # %% [markdown]
-# ### The series the averages come from
+# <a id="the-series-the-averages-come-from"></a>
 #
-# Everything above is an average of a daily series, and two things an average cannot show
-# live in the series itself: an association that comes from one stretch of the period
-# rather than from all of it, and one that reverses direction inside it. Both change what
-# the average means, and neither is visible in it. The series is the object; Section 7
-# writes it to `evaluation/ic_timeseries.parquet`.
+# ### 产生这些均值的序列
 #
-# The left panel is the daily series for the candidate with the largest average, with a
-# smoothed line over one holding period, a zero line, and a dotted rule where one
-# validation period ends and the next begins.
+# 上述所有结果都是逐日序列的均值，而均值无法显示的两件事恰恰存在于序列本身：关联是否只来自某一段时期，而非整个时期；以及关联是否在时期内反转方向。这两者都会改变均值的含义，却无法从均值看出。序列本身才是分析对象；第 7 节会将其写入 `evaluation/ic_timeseries.parquet`。
 #
-# The right panel puts three error bars on each of the leading candidates. The first
-# assumes the daily measurements are independent, which they are not; it is drawn as the
-# baseline a reader would get without thinking about the overlap. The second is the HAC
-# interval described above. The third resamples the series in contiguous blocks at least
-# one holding period long, which keeps the overlap intact in the resampled series instead
-# of modelling it, and is the check on whether the second is doing its job.
+# 左图展示平均值最大的候选特征的逐日序列，包含一个持有期的平滑线、零线，以及标记一个验证期结束、下一个验证期开始的点线。
+#
+# 右图为领先的候选特征各绘制三种误差范围。第一种假设逐日度量相互独立，但实际并非如此；它作为忽略重叠时读者会得到的基线。第二种是上文所述的 HAC 区间。第三种以连续区块重采样序列，每个区块至少有一个持有期长；这会在重采样序列中保留头寸重叠，而非对其建模，并用于检验第二种方法是否发挥作用。
 
 # %%
 leading_features = sorted(ic_results, key=lambda f: abs(ic_results[f]["mean_ic"]), reverse=True)[
@@ -746,10 +600,7 @@ uncertainty = {
 }
 
 # %% [markdown]
-# The intervals and the reported significance are only comparable if they were computed
-# over the same number of lags. Both calls derive that number from the holding period, so
-# they agree by construction - which is exactly the kind of agreement worth asserting
-# rather than assuming, because it would break silently if either call were changed.
+# 只有在相同滞后数上计算时，这些区间和报告的显著性才可比较。两个调用都根据持有期推导该数值，因此按构造就会一致——这种一致性值得明确断言，而不应假定它成立，因为任一调用改变时，一致性可能悄无声息地失效。
 
 # %%
 mismatched_lags = {
@@ -815,10 +666,7 @@ for split in cv_folds:
         )
 
 # %% [markdown]
-# The right panel takes the same candidates in order of average agreement and draws all
-# three intervals for each. Drawn on one row per candidate they would sit on top of each
-# other and the widest would hide the rest, so each is offset vertically: the difference
-# between the three is what the panel is for.
+# 右图按照平均一致性排序，展示相同候选特征，并为每个候选绘制三种区间。若每个候选只占一行，三种区间会重叠，最宽的会遮住其余区间，因此在垂直方向错开绘制；该图正是用于呈现三者之间的差异。
 
 # %%
 interval_order = list(reversed(leading_features))
@@ -897,25 +745,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Did it hold over both periods, or over one?
+# <a id="did-it-hold-over-both-periods-or-over-one"></a>
 #
-# An average over the whole span can be carried by a single stretch of it. Splitting the
-# same daily series by validation period and averaging each separately is the cheapest
-# check on that, and it is the one Chapter 7 asks for. This case study is configured with
-# two validation periods, so each candidate gets two averages. That is enough to see a
-# sign change and not enough to support a quartile view across periods, which is why the
-# per-period values are drawn rather than summarised.
+# ### 关联在两个时期都成立，还是只在其中一个成立？
 #
-# Direction agreement records the share of those periods in which the candidate points the
-# same way as it does over the window as a whole. A candidate that ranks names inversely -
-# low value, high straddle return - is as usable as one that ranks them directly, since a
-# ranking is read in whichever direction it works, so what matters is whether the direction
-# holds from period to period and not which direction it is. It is one of the two routes to
-# promotion in Section 7, and the figure below shows the per-period averages behind it.
+# 整个时期的平均值可能由其中某一段主导。按验证期拆分同一逐日序列，并分别计算均值，是对此进行核查的最低成本方法，也是第 7 章要求的方法。本案例研究配置了两个验证期，因此每个候选特征有两个均值。这足以观察符号是否改变，却不足以支持跨时期的四分位视图，因此图中绘制各期数值，而不进行汇总。
 #
-# The weakest and strongest periods written to the ledger follow the same rule: the weakest
-# is the period furthest against the candidate's own direction, which for an inverse
-# candidate is its algebraic maximum rather than its minimum.
+# 方向一致性记录候选特征在各时期中，指向是否与全窗口相同的比例。候选特征也可能反向排序标的——数值低的标的跨式组合收益高——它和正向排序一样可用，因为排序可以按有效方向解读。因此，重要的是方向能否在各时期保持一致，而不是它具体指向哪个方向。这是第 7 节晋级的两条路径之一，下图展示了计算该比例所依据的各期均值。
+#
+# 写入台账的最弱和最强时期遵循同一规则：最弱时期是最不符合候选特征自身方向的时期；对于反向候选特征，它对应代数最大值，而非最小值。
 
 # %%
 fold_stats = {}
@@ -949,13 +787,9 @@ print(
 )
 
 # %% [markdown]
-# One bar per validation period, for the candidates with the largest average agreement. A
-# candidate whose two bars point the same way carried one direction through both periods.
-# A candidate whose bars point opposite ways has an average taken across a sign change,
-# which is exactly what the average hides and what this figure exists to show.
+# 对平均一致性最大的候选特征，每个验证期绘制一根柱子。若某候选的两根柱子指向相同方向，说明它在两个时期都保持了同一方向。若两根柱子方向相反，则其均值跨越了符号变化；这正是均值掩盖、而该图旨在揭示的情况。
 #
-# The split generator numbers periods from the most recent backwards, so the legend gives
-# each one its dates rather than its number alone.
+# 切分生成器从最近时期开始向过去编号，因此图例会标出每个时期的日期，而非只标序号。
 
 # %%
 fold_plot_features = [f for f in leading_features if f in fold_stats]
@@ -1009,32 +843,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 3. What the search cost
+# <a id="3-what-the-search-cost"></a>
 #
-# A p-value is a statement about one test. Test fifty of them at a threshold of one in
-# twenty and two or three will cross it with nothing behind them, so a result cannot be
-# read without knowing how many questions were asked to get it. That is why the set of
-# things tested has to be stated before any of the p-values are read.
+# ## 3. 搜索的代价
 #
-# **The set searched here** is every candidate that cleared the two screens in Section 1
-# and had enough of a cross-section to measure, tested against one label - the
-# hold-to-expiry return the case study trades. Section 4 measures two shorter horizons
-# and Section 6 a hedged variant, but neither feeds a decision: a candidate is promoted
-# or not on the primary label alone, so those measurements do not widen the set. Nothing
-# was tested and dropped from the count, and the candidate set was fixed by
-# `03_financial_features` and `04_model_based_features` before any of it was measured.
+# p 值描述的是单项检验。若以二十分之一的阈值检验 50 项，即使没有任何真实发现，也会有两三项越过阈值；因此解读结果时必须知道提出了多少个问题。这就是为什么要在查看任何 p 值之前说明检验集合。
 #
-# **The Benjamini-Hochberg procedure** adjusts for that. It sorts the p-values, and
-# accepts the largest one whose rank-scaled threshold it still clears, along with
-# everything below it. What it controls is the *false discovery rate*: of the candidates
-# it calls significant, the expected share that are not is at most `FDR_ALPHA`. That is a
-# weaker and more useful guarantee than requiring no false positive at all, which on a
-# panel this size would leave nothing.
+# **此处的检验集合**包括通过第 1 节两项筛选、且横截面数量足以度量的全部候选特征；它们都针对同一个标签进行检验，即本案例研究实际交易的持有至到期收益。第 4 节测量两个更短期限，第 6 节测量一种对冲变体，但这两者都不参与决策：候选特征是否晋级只依据主要标签，因此这些度量不会扩大检验集合。没有任何检验过的候选特征被从计数中删除；在进行测量前，`03_financial_features` 和 `04_model_based_features` 已确定候选集合。
 #
-# The three counts printed below - candidates that clear a plain threshold, that clear
-# the overlap-aware one, and that clear the family-wide one - are nested, and the ratio
-# between the first and the others is how much of an apparent finding is an artefact of
-# not correcting.
+# **Benjamini–Hochberg 方法**对此进行校正。它对 p 值排序，接受仍能通过按排名缩放后的阈值的最大 p 值，以及所有排在其下方的 p 值。它控制的是*错误发现率*：在被判定为显著的候选特征中，实际不显著的预期比例至多为 `FDR_ALPHA`。与完全不容许假阳性相比，这是较弱但更有用的保证；在如此大小的面板上，完全不容许假阳性会导致没有任何结果。
+#
+# 下方打印的三个计数——通过普通阈值、通过考虑重叠的阈值，以及通过全检验家族阈值的候选特征数——是逐层嵌套的。第一个计数与后两者之间的比例，反映表面发现中有多少是未进行校正造成的假象。
 
 # %%
 feature_names = list(ic_results.keys())
@@ -1086,19 +905,10 @@ else:
     print("The family-wide adjustment leaves nothing, so the second factor is undefined")
 
 # %% [markdown] tags=["results"]
-# **Screen result.** 49 of the 51 candidates reach the daily measurement; the two dropped
-# are the solver-quality flags, which hold the same value on every panel row. 13 of the
-# 49 clear a plain threshold, 3 still clear it once the overlap between consecutive
-# hold-to-expiry positions is allowed for, and none clears the family-wide adjustment.
-# Allowing for the overlap alone removes a factor of 4.33, and the family-wide adjustment
-# then removes what is left. The largest average daily rank agreement in the screen is
-# 0.0349, on the 21-session return of the underlying, whose adjusted p-value is 0.263.
+# **筛选结果。** 51 个候选特征中有 49 个进入逐日度量；被剔除的两个是求解器质量标记，它们在面板每一行上的数值都相同。49 个中有 13 个通过普通阈值；考虑连续持有至到期头寸之间的重叠后，仍有 3 个通过；没有候选特征通过全家族校正。仅考虑重叠就使通过数量缩小 4.33 倍，全家族校正又剔除了剩余项。筛选中最大的逐日平均秩一致性为 0.0349，来自标的的 21 交易时段收益，其调整后 p 值为 0.263。
 
 # %% [markdown]
-# The left panel ranks candidates by the size of their average agreement, drawn
-# horizontally so the names stay readable. A bar is coloured when that candidate's
-# average clears the overlap-aware threshold on its own; the colour says nothing about
-# the family-wide decision, which the right panel and Section 7 carry.
+# 左图按平均一致性的大小对候选特征排序，并横向绘制，以便名称清晰可读。若某候选特征的平均值单独通过考虑重叠的阈值，其柱形就会着色；颜色不表示其是否通过全家族判定，后者由右图和第 7 节呈现。
 
 # %%
 top_n = min(15, len(eval_summary))
@@ -1132,10 +942,7 @@ for is_sig, label, color in [
     )
 
 # %% [markdown]
-# The right panel puts each candidate's plain t-statistic against its overlap-aware one.
-# Points below the diagonal in the upper half, and above it in the lower half, are
-# candidates the correction has pulled towards zero; the distance from the diagonal is
-# how much of the plain figure came from treating overlapping positions as independent.
+# 右图将每个候选特征的普通 t 统计量与考虑重叠后的 t 统计量进行比较。上半区中位于对角线下方、以及下半区中位于对角线上方的点，表示该候选特征经校正后向零靠近；与对角线的距离表示普通统计量中有多少来自将重叠头寸误当作独立样本。
 
 # %%
 for is_sig, label, color in [
@@ -1207,31 +1014,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The gap between what the two panels support is the point of the section. Some candidates
-# still stand out individually once the overlap is allowed for; whether any of them
-# clears the bar set by having asked the question of every candidate at once is a
-# separate question, and the answer is what the promotion rule in Section 7 acts on.
+# 两幅图所支持的结论之间的差距，正是本节要呈现的内容。考虑重叠后，一些候选特征单独来看仍较突出；但它们是否能通过同时检验所有候选特征所设定的门槛，是另一个问题，第 7 节的晋级规则依据的正是该问题的答案。
 
 # %% [markdown]
-# ### How far ahead does the agreement reach?
+# <a id="how-far-ahead-does-the-agreement-reach"></a>
 #
-# Everything above is measured against one outcome, held for about a month. A quantity
-# whose agreement is concentrated at a few days and gone by ten cannot be traded at this
-# cadence, and one still reaching a month out could be traded less often and more
-# cheaply. Neither is visible from a single horizon, so the same measurement is repeated
-# against the two shorter unhedged outcomes `02_labels` also writes - the return over the
-# next five and the next ten sessions.
+# ### 一致性延伸到多远？
 #
-# These are diagnostic only. No decision in Section 7 reads them, so measuring them does
-# not widen the set of tests the adjustment above has to cover. The traded outcome is
-# plotted at the holding period `setup.yaml` declares, which is where a one-month expiry
-# falls on average; its own horizon varies by a few sessions from name to name.
+# 上述分析都是针对一种持有约一个月的结果进行衡量。若某个量只在几天内表现出一致性、到第十天时就消失，就无法按这一持有频率交易；若一致性在一个月后仍然存在，则可以降低交易频率、节省成本。单一期限无法看出这两种情况，因此对 `02_labels` 也写出的两个更短期、未对冲结果重复同一度量——未来五个和未来十个交易时段的收益。
 #
-# The right panel divides each average by the standard deviation of its own daily series.
-# That ratio says how large the average is against the variation it was drawn from, which
-# is what decides whether a longer horizon is genuinely more reliable or just measured
-# over a smoother series. The usual form of this ratio is taken across validation
-# periods, which two of them cannot support.
+# 这些结果仅用于诊断。第 7 节的任何决策都不会读取它们，因此测量它们不会扩大上述校正需要覆盖的检验集合。交易结果按 `setup.yaml` 声明的持有期绘制；一个月期权到期平均落在该期限，但不同标的的实际期限会相差几个交易时段。
+#
+# 右图将每个均值除以其逐日序列自身的标准差。该比率表示均值相对于其取自的变动幅度有多大，据此判断较长期限是否真的更可靠，还是只因为在更平滑的序列上测量。该比率通常跨验证期计算，但两个验证期不足以支持这种做法。
 
 # %%
 HORIZON_LABELS = {
@@ -1277,8 +1071,7 @@ fig = make_subplots(
     ],
     horizontal_spacing=0.12,
 )
-# The three largest are named and given their own colour; the rest are drawn as one grey
-# group, because ten distinguishable colours is not a legend anyone reads.
+# 最大的三项会单独标注并使用各自的颜色；其余项统一绘为灰色，因为十种可区分的颜色并不能组成读者看得懂的图例。
 EMPHASIS_COLORS = [COLORS["blue"], COLORS["amber"], COLORS["copper"]]
 
 for panel, index in [(1, 0), (2, 1)]:
@@ -1335,26 +1128,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Is the relationship one a ranking strategy can use?
+# <a id="4-is-the-relationship-one-a-ranking-strategy-can-use"></a>
 #
-# A correlation can be produced by a handful of extreme values while the middle of the
-# distribution says nothing. That matters here because the strategy does not act on the
-# correlation, it acts on the ordering: it sells the straddles at one end of the ranking.
-# So the question is whether the outcome improves *steadily* as the candidate rises,
-# which is what makes an ordering worth acting on and what a linear model can represent.
+# ## 4. 这种关系是否适用于排序策略？
 #
-# Within each trading day, sort the names by the candidate and cut them into five equal
-# groups. Within the day, because the strategy chooses between names available on the
-# same day; cutting the pooled sample would let one day's distribution set another day's
-# boundaries and would mix movement over time into a diagnostic whose companion
-# measurement is purely across names.
+# 少数极端值可能产生相关性，而分布中部却没有任何信息。这里这一点很重要，因为策略不会依据相关系数行动，而是依据排序行动：它卖出排序一端的跨式组合。因此，要检验的是候选特征升高时结果是否*持续*改善；只有这样，排序才值得用于行动，也才可由线性模型表示。
 #
-# Then average the outcome inside each group on that day, average those daily figures
-# across days, and score how close the resulting five averages are to a straight climb or
-# fall. Every day carries the same weight in that second average, because the strategy
-# trades a fixed handful of names each day rather than a share of the cross-section.
-# Averaging every name-day in a group in one pass would let the widest days decide the
-# shape. A day enters here on the same terms it enters the correlation on.
+# 每个交易日内按候选特征对标的排序，并分成五个等量组。必须在单日内分组，因为策略是在同一天可用的标的之间进行选择；若将合并样本分组，就会由某一天的分布决定另一天的分界，并把时间变化混入一项本应只比较标的的诊断中。
+#
+# 随后，先计算某日每组内结果的均值，再跨日平均这些逐日数值，并评估所得五个均值接近直线上升或下降的程度。在第二次平均中，每天权重相同，因为策略每天交易固定数量的标的，而非按横截面占比交易。若一次性对每组内所有标的—日期观测求平均，横截面最宽的日期就会主导曲线形状。此处某一天进入分析的条件与其进入相关性计算的条件相同。
 
 # %%
 N_QUANTILES = 5
@@ -1381,23 +1163,15 @@ for feat in top_features_for_shape:
     quantile_spreads[feat] = {"q_means": profile.means, "spread": profile.spread}
     monotonicity_scores[feat] = profile.monotonicity
 
-MONOTONE_MIN = 0.8  # how close to a straight climb or fall the five averages must sit
+MONOTONE_MIN = 0.8  # 五个均值需要多接近直线上升或下降
 
 n_monotone = sum(1 for s in monotonicity_scores.values() if abs(s) >= MONOTONE_MIN)
 print(f"{n_monotone} of {len(monotonicity_scores)} scored candidates reach {MONOTONE_MIN}")
 
 # %% [markdown]
-# One panel per candidate, all on the same vertical scale so that a shallow profile
-# cannot be rescaled into a steep-looking one. Every candidate the diagnostic scored is
-# drawn rather than a selection of them, so the count above can be checked against the
-# chart. The bars darken from the lowest group to the highest, which orders the groups and
-# says nothing about which end is preferable.
+# 每个候选特征占一个面板，且共用同一纵轴尺度，避免将平缓曲线重缩放成陡峭的样子。诊断评估的每个候选特征都会绘出，而非只选取其中一部分，因此可以将图中数量与上方的计数核对。柱形颜色从最低组到最高组逐渐加深，用于标示各组顺序，不表示哪一端更好。
 #
-# The label is written from the seller's side throughout - `02_labels` defines it as the
-# premium collected less what the position costs to close, over the premium collected - so
-# a positive value is a profitable short straddle and a higher average is the better
-# outcome. Nearly every group here averages negative, which is the sample rather than the
-# convention: these two validation periods contain the volatility of early 2020.
+# 全文都从卖方视角书写标签——`02_labels` 将其定义为已收取权利金减去平仓成本，再除以已收取权利金——因此正值表示卖出跨式组合有盈利，均值越高结果越好。此处几乎所有组的均值都为负，这是样本特征而非定义约定：这两个验证期包含了 2020 年初的高波动。
 
 # %%
 if quantile_spreads:
@@ -1412,9 +1186,7 @@ if quantile_spreads:
         COLORS["slate"],
         COLORS["blue"],
     ]
-    # One vertical scale across the panels, so a shallow profile is not rescaled into a
-    # steep-looking one, and it always includes zero, because a bar read against any
-    # other baseline is a bar whose length means nothing.
+    # 所有面板共用一个纵轴尺度，避免将平缓曲线重缩放成看似陡峭的曲线；纵轴始终包含零，因为柱形若以其他基线为参照，其长度就没有意义。
     q_low = min(0.0, min(min(q["q_means"]) for q in quantile_spreads.values()))
     q_high = max(0.0, max(max(q["q_means"]) for q in quantile_spreads.values()))
     q_pad = 0.08 * (q_high - q_low or 1.0)
@@ -1471,24 +1243,16 @@ if quantile_spreads:
     )
 
 # %% [markdown]
-# ## 5. Which candidates are the same evidence twice?
+# <a id="5-which-candidates-are-the-same-evidence-twice"></a>
 #
-# Every measurement so far has treated each candidate as if it were the only one. Many of
-# them are not independent of each other. Several read the same implied volatility at
-# different lookbacks; a percentile of a quantity is a re-expression of that quantity, and
-# a rank correlation cannot tell the two apart at all. When two candidates are near copies,
-# two promotions are one piece of evidence, and a count of promotions read as a count of
-# findings overstates what the screen found.
+# ## 5. 哪些候选特征重复表达了同一证据？
 #
-# This section measures how far that goes. It does not drop anything: which member of a
-# redundant group to keep is a question about the whole feature set at once, which is
-# what the modelling chapters do with regularisation and what a univariate screen has no
-# standing to decide.
+# 到目前为止，每项度量都把候选特征当作唯一候选来处理，但许多特征之间并非相互独立。有些特征以不同回看期读取相同的隐含波动率；一个量的百分位数是对该量的重新表达，秩相关完全无法区分两者。若两个候选特征几乎是副本，两次晋级只代表一份证据；把晋级数当作发现数，会夸大筛选结果。
+#
+# 本节衡量这种重复的程度，但不会剔除任何内容：冗余组中应保留哪一个成员，需要在完整特征集合上作出决定；建模章节会通过正则化处理此问题，单变量筛选没有资格作出该决定。
 
 # %% [markdown]
-# The correlation is taken over a sample of the trading days rather than all of them,
-# spaced evenly through the period, because it is a description of the feature set rather
-# than an estimate anything depends on.
+# 相关性基于从交易日中抽取的样本计算，而非使用所有交易日；这些日期在整个时期内均匀分布，因为该相关性用于描述特征集合，而非任何分析所依赖的估计值。
 
 # %%
 corr_features = [f for f in evaluable_features if f in ic_results]
@@ -1516,11 +1280,7 @@ display(
 )
 
 # %% [markdown]
-# The map below is restricted to the leading candidates, because at fifty a full matrix
-# has unreadable labels and is mostly empty space, and to one triangle, because a
-# correlation matrix is symmetric and drawing both halves says everything twice. The rows
-# keep the ranking used everywhere else in the notebook - largest average agreement first
-# - so a block of colour is a group of near-copies that also rank near each other.
+# 下图只展示领先的候选特征，因为展示 50 项的完整矩阵会导致标签无法阅读，而且大部分区域都为空；同时只展示矩阵的一半，因为相关矩阵对称，画出两半会重复表达信息。行顺序沿用本 notebook 其他位置的排序——平均一致性最大者在前——因此一块颜色集中的区域表示一组几乎相同、且排序结果也相近的特征。
 
 # %%
 _div = style.ml4t_diverging()
@@ -1570,13 +1330,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The same evidence, grouped by family
+# <a id="the-same-evidence-grouped-by-family"></a>
 #
-# Rolling the candidates up to the families declared in `config/setup.yaml` says which
-# lines of reasoning the screen found anything in, rather than which columns. The average
-# absolute agreement per family is a crude summary and is not a decision - a family of
-# one strong candidate and five weak ones averages to the same place as six mediocre
-# ones - but it is the level at which a reader decides what to build more of.
+# ### 按特征家族归并相同证据
+#
+# 按 `config/setup.yaml` 声明的特征家族汇总候选特征，展示筛选在哪些研究思路中发现了信息，而非指出具体哪些列。每个家族的平均绝对一致性是粗略汇总，不是决策——一个包含一个强特征和五个弱特征的家族，其均值可能与六个平庸特征的家族相同——但读者可以据此决定后续应扩展哪些研究思路。
 
 # %%
 family_ic = {}
@@ -1611,25 +1369,16 @@ fam_df = pl.DataFrame(
 display(fam_df)
 
 # %% [markdown]
-# ## 6. How much of it is about volatility rather than direction?
+# <a id="6-how-much-of-it-is-about-volatility-rather-than-direction"></a>
 #
-# A short straddle loses money when the underlying moves a long way in either direction,
-# so its return depends both on how volatile the name turns out to be and on where it
-# happens to go. A candidate that ranks names by their coming direction would show up in
-# Section 2 exactly like one that ranks them by their coming volatility.
+# ## 6. 其中多少来自波动率而非方向？
 #
-# The second label separates the two. It is the same position with the directional
-# exposure hedged away - a stock position adjusted daily to offset the option's
-# sensitivity to the underlying's price - so what is left is close to the volatility
-# outcome alone. It also closes after ten sessions rather than at expiry, because that is
-# the horizon the hedged variant was built at. Both things change at once, which is why
-# this is a sensitivity check and not an attribution: a candidate that moves between the
-# two panels has changed under a different hedge *and* a different horizon, and this
-# comparison cannot say which.
+# 标的大幅向任一方向变动时，卖出的跨式组合都会亏损，因此其收益既取决于标的最终波动有多大，也取决于价格实际走向何处。若候选特征按标的未来方向排序，它在第 2 节呈现的结果会与按未来波动率排序的特征完全一样。
+#
+# 第二种标签将二者分开。它是同一个头寸，但每日对冲方向敞口——通过调整股票头寸抵消期权对标的价格的敏感度——因此剩下的结果接近纯粹的波动率结果。它还在十个交易时段后平仓，而非持有至到期，因为对冲变体就是按该期限构建的。这两项同时发生变化，因此这里是敏感性检查，而非归因：候选特征在两个面板之间发生变化，可能是因为对冲方法*和*期限都变了，这种比较无法判断究竟是哪一项导致变化。
 
 # %% [markdown]
-# The evaluation frame is joined to the second label rather than rebuilt around it, so
-# the comparison runs on the same rows Section 2 measured.
+# 评估数据框通过连接第二种标签得到，而非围绕该标签重新构建，因此比较使用的行与第 2 节度量的行相同。
 
 # %%
 dh_eval = eval_panel.join(
@@ -1639,11 +1388,7 @@ dh_eval = eval_panel.join(
 )
 
 # %% [markdown]
-# The holdout boundary was applied to the day the straddle expires, and this second
-# position closes on a different day. It happens to close earlier in every case, because
-# every expiry in the panel is further out than ten sessions - but that is a property of
-# the data rather than something the code guarantees, so it is checked here. A shorter
-# expiry would otherwise open a hole in this section without touching anything above.
+# 留出期边界应用于跨式组合到期日，而第二种头寸在另一天平仓。由于面板中所有期权到期日都晚于十个交易时段，该头寸恰好在每种情况下都会更早平仓；但这是数据的属性，而非代码保证的结果，因此此处会进行检查。否则，较短的到期期限会使本节出现缺口，而上文各节不会受到影响。
 
 # %%
 SECONDARY_HORIZON_SESSIONS = int(_setup["labels"]["variant_buffers"][_secondary_name].rstrip("D"))
@@ -1652,8 +1397,7 @@ if dh_endpoint_max >= HOLDOUT_START:
     raise ValueError(f"A delta-hedged position closing {dh_endpoint_max} reaches the holdout")
 
 # %% [markdown]
-# The daily measurement is the same one Section 2 makes, against the other label and with
-# the same per-candidate floor on the cross-section.
+# 逐日度量与第 2 节相同，但针对另一种标签，并对每个候选特征采用相同的横截面下限。
 
 # %%
 dh_ic_wide = daily_rank_ic(dh_eval, secondary_label_col, cs_features)
@@ -1670,11 +1414,7 @@ for feat in cs_features:
     dh_ic_results[feat] = float(ic_df["ic"].mean())
 
 # %% [markdown]
-# Every candidate with both measurements is plotted. A point on the diagonal agreed with
-# both outcome definitions equally; one on the vertical axis carries information about
-# the hedged outcome and none about the traded one. The three underlying-return horizons
-# and the option's own directional sensitivity are labelled, because they are the
-# candidates for which the distinction is the point.
+# 绘出同时具有两种度量值的每个候选特征。对角线上的点表示它与两种结果定义的一致程度相同；纵轴上的点表示它只包含对冲结果的信息，而不包含交易结果的信息。标出标的收益的三个期限和期权自身的方向敏感度，因为这些候选特征正是此处需要区分的对象。
 
 # %%
 dh_rows = []
@@ -1718,8 +1458,7 @@ if dh_rows:
     )
 
 # %% [markdown]
-# Both axes share one symmetric scale, so a point's distance from the diagonal is
-# readable as a difference rather than as an artefact of two ranges.
+# 两个坐标轴使用相同的对称尺度，因此点到对角线的距离表示实际差异，而不是两个坐标范围不同造成的假象。
 
 # %%
 if dh_rows:
@@ -1766,29 +1505,21 @@ if dh_rows:
     )
 
 # %% [markdown]
-# ## 7. The decision each candidate earned
+# <a id="7-the-decision-each-candidate-earned"></a>
 #
-# Each candidate is sorted into one of the three decisions Chapter 7 defines. The
-# thresholds named below are the configured constants from the top of the notebook.
+# ## 7. 每个候选特征获得的处置决定
 #
-# | Decision | What it takes |
+# 每个候选特征都会归入第 7 章定义的三种处置决定之一。下方所列阈值是 notebook 开头配置的常量。
+#
+# | 处置 | 判定条件 |
 # |---|---|
-# | **PROCEED** | Either the family-wide adjustment kept it at `FDR_ALPHA`, or it was positive in at least `SIGN_CONSISTENCY_MIN` of the validation periods and reached `IC_THRESHOLD` in absolute average agreement. |
-# | **STOP** | It failed a Section 1 screen - observed on less than `COVERAGE_MIN` of rows, or repeating its previous value on more than `STALENESS_MAX` of them. |
-# | **REVISE** | Everything else: it is carried into the modelling chapters without a standalone result behind it. |
+# | **PROCEED** | 通过全家族校正并在 `FDR_ALPHA` 水平下保留；或在至少 `SIGN_CONSISTENCY_MIN` 比例的验证时期内保持正值，且绝对平均一致性达到 `IC_THRESHOLD`。 |
+# | **STOP** | 未通过第 1 节筛选——在少于 `COVERAGE_MIN` 比例的行上有观测，或在超过 `STALENESS_MAX` 比例的行上重复前一日的数值。 |
+# | **REVISE** | 其他所有情况：将其带入建模章节，但没有独立筛选结果作为依据。 |
 #
-# The two routes to PROCEED are not the same kind of claim, and the ledger's `note`
-# column records which one a candidate took. The first is a test whose multiplicity has
-# been paid for. The second is an **exploration** route: it exists because a family-wide
-# adjustment over fifty candidates measured on two periods will often keep nothing, and a
-# screen that hands the modelling chapters an empty list has not helped them. A candidate
-# promoted through it has been found interesting, not confirmed.
+# PROCEED 的两条路径并非同一类结论，台账的 `note` 列会记录候选特征经由哪条路径晋级。第一条路径通过了多重检验校正。第二条是**探索性**路径：对 50 个候选特征在两个时期上进行全家族校正，往往会一个也不保留；若筛选交给建模章节的是空列表，就没有帮助。通过这条路径晋级的候选特征是值得关注的发现，而非已确认的结果。
 #
-# Read the word *positive* in that second route literally. It asks for periods that agree
-# with each other **and** point up, so a candidate that reliably ranks names inversely -
-# low value, high straddle return - cannot take it however reliable it is. Such a
-# candidate reaches the modelling chapters as REVISE, and the per-period figure in
-# Section 2 is where a reader sees the evidence the rule did not act on.
+# 第二条路径中的*正值*应按字面理解。它要求各时期彼此一致，**并且**都指向正值；因此，即使反向排序稳定——数值低的标的跨式组合收益高——候选特征也无法通过此路径。此类候选特征会以 REVISE 状态进入建模章节；读者可在第 2 节的分期图中看到规则未采用的证据。
 
 # %%
 triage = {}
@@ -1822,11 +1553,11 @@ for feat in all_feature_cols:
         triage[feat] = ("REVISE", "not_significant_standalone")
 
 # %% [markdown]
-# ### The ledger
+# <a id="the-ledger"></a>
 #
-# One row per candidate, carrying the decision and every measurement that fed it, so that
-# the decision can be re-derived from the file rather than taken on trust. The Chapter 20
-# notebook reads these files for all nine case studies and builds one table out of them.
+# ### 处置台账
+#
+# 每个候选特征一行，记录处置决定及所有依据度量，使读者可以从文件重新推导决定，而非只能相信现成结论。第 20 章 notebook 会读取九个案例研究的这些文件，并据此构建一张汇总表。
 
 # %%
 ledger_rows = []
@@ -1861,9 +1592,7 @@ print("Wrote evaluation/triage_ledger.parquet")
 display(triage_ledger.group_by("decision").len().sort("decision"))
 
 # %% [markdown]
-# The daily series behind every average is written alongside it, one long frame keyed by
-# candidate and date. It is the evidence the ledger's summary statistics condense, and it
-# is what Section 2's first figure was drawn from.
+# 每个均值背后的逐日序列也会一并写出，保存为按候选特征和日期标识的长表。该序列是台账汇总统计所压缩的证据，也是第 2 节第一张图的绘图数据。
 
 # %%
 ic_ts_frames = [
@@ -1876,7 +1605,7 @@ if ic_ts_frames:
     print(f"Wrote evaluation/ic_timeseries.parquet ({len(ic_ts_all):,} rows)")
 
 # %% [markdown]
-# The candidates that reached PROCEED, with the evidence and the route each took.
+# 达到 PROCEED 的候选特征、其证据及各自通过的路径。
 
 # %%
 proceed_features = sorted(f for f, (d, _) in triage.items() if d == "PROCEED")
@@ -1898,64 +1627,27 @@ display(
 )
 
 # %% [markdown] tags=["results"]
-# **Triage.** The ledger records 7 PROCEED, 42 REVISE and 2 STOP over the 51 candidates.
-# Both STOP decisions are the quality flags, and they fail on staleness rather than on
-# coverage: they are present on every row and identical on every row, so there is nothing
-# in them to rank by. All 7 promotions came through the exploration route, because
-# nothing cleared the family-wide adjustment - three horizons of the underlying's return,
-# the 5-session return on the straddle itself, and three variance-premium quantities,
-# each positive in both validation periods and reaching `IC_THRESHOLD`.
+# **初筛处置。** 台账为 51 个候选特征记录了 7 个 PROCEED、42 个 REVISE 和 2 个 STOP。两个 STOP 都是质量标记，未通过的是陈旧度而非覆盖率：它们在每一行上都有值且彼此相同，因此无法据其对标的排序。7 个晋级项都通过探索性路径，因为没有候选特征通过全家族校正——它们分别是标的收益的三个期限、跨式组合自身的 5 交易时段收益，以及三个方差风险溢价量；每一项都在两个验证期内为正，并达到 `IC_THRESHOLD`。
 #
-# Two of the seven, `iv_rv_ratio` and its within-day percentile, carry the same average
-# agreement to four decimals, because ranking a quantity's percentile is ranking the
-# quantity: the promoted set is seven columns and fewer than seven pieces of evidence.
-# `instr_delta` is the case the promotion rule cannot reach. It carries the fourth-largest
-# average agreement, it is one of the three that clear the overlap-aware threshold on
-# their own, and it is negative in both periods - so it reaches the modelling chapters as
-# REVISE.
+# 七项中的两个——`iv_rv_ratio` 及其日内百分位数——平均一致性在四位小数上相同，因为按某个量的百分位排序，等于按该量排序：七列晋级项所代表的证据少于七份。`instr_delta` 是晋级规则无法涵盖的情形。它的平均一致性排名第四，是三个单独通过考虑重叠阈值的候选特征之一，并且两个时期内都为负，因此以 REVISE 状态进入建模章节。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Rank the assets available on a day, not the whole sample at once.** A strategy
-#    that chooses between the names quoted on a Friday is helped by a quantity that
-#    orders those names correctly, and a correlation computed over every name and every
-#    date at once measures something else - partly how the market moved over time. Every
-#    measurement here is taken within one trading day and then averaged over days.
+# ## 要点总结
 #
-# 2. **Say how long a position lives before quoting any significance.** Positions opened
-#    on consecutive days overlap, so consecutive daily measurements are not independent
-#    draws and the plain error bar is too narrow. Deriving the correction's reach from
-#    the configured holding period rather than typing a lag is what keeps that link
-#    visible when the holding period changes.
+# 1. **对单日可用资产排序，而不是一次性对整个样本排序。** 周五在有报价的标的之间作选择的策略，会受益于能正确排列这些标的的量；而将所有标的和日期一并计算的相关性测量的是其他内容，部分反映了市场随时间的变化。此处每项度量都在单个交易日内计算，再跨日平均。
 #
-# 3. **State what was searched before reading a p-value.** The count of candidates tested
-#    and the label they were tested against are what make a significance claim
-#    interpretable. Anything measured for diagnosis rather than for a decision is said to
-#    be so, or the searched set silently grows.
+# 2. **报告显著性前，先说明头寸持有多久。** 连续多日开仓的头寸会彼此重叠，因此连续的逐日度量不是独立抽样，普通误差范围会过窄。根据配置的持有期推导校正范围，而非手动输入滞后数，才能在持有期变化时继续保持这种联系。
 #
-# 4. **A count of promotions is not a count of findings.** The screen is univariate, so a
-#    quantity and a monotone transform of it are promoted twice for one piece of
-#    evidence, and a rank correlation cannot distinguish them at all. Section 5 is where
-#    that is visible; deciding which member of a redundant group to keep needs the whole
-#    feature set at once, which is what the modelling chapters do.
+# 3. **查看 p 值前，先说明检验了什么。** 候选特征数量及其所针对的标签，决定显著性结论是否可解释。若某项度量仅用于诊断而非决策，就应明确说明，否则检验集合会悄悄扩大。
 #
-# 5. **A screen that promotes nothing has not necessarily failed, and one that promotes
-#    on stability has not confirmed anything.** Recording which route a candidate took
-#    keeps a reader from reading the two as one number.
+# 4. **晋级数量不等于发现数量。** 筛选是单变量的，因此某个量及其单调变换可能因同一份证据而晋级两次；秩相关完全无法区分二者。第 5 节会展示这种情况；要决定冗余组中保留哪一个，需要同时考察整个特征集合，这由建模章节完成。
 #
-# **Known limitations.** The screen is univariate throughout: a quantity that carries
-# information only in combination with another is invisible to it, and nothing here can
-# be read as a statement about a model built on several of them. It measures association
-# with an outcome and says nothing about what is left of that association once the cost
-# of trading options is paid, which is what Chapters 16 to 18 measure. Two validation
-# periods are enough to see a direction change and not enough to characterise how stable
-# a relationship is. And the second promotion route's threshold is a judgment about what is
-# worth carrying forward, not an inference from the data.
+# 5. **筛选没有晋级任何特征不一定意味着失败；依据稳定性晋级也不代表已确认。** 记录候选特征通过哪条路径，可以避免读者将两种结果混为一谈。
 #
-# **Next**: [`06_linear`](06_linear.ipynb) fits penalised linear models to the whole
-# feature panel and does not read this ledger; the promotions here are a reading order,
-# not an input to it. The Chapter 20 notebook
+# **已知限制。** 整个筛选过程都是单变量的：只在与另一个量结合时才携带信息的特征无法被发现，此处的结果也不能解读为对多个特征共同构建的模型的结论。这里测量的是与结果的关联，并未说明支付期权交易成本后还剩下多少关联；第 16 至 18 章才会衡量这一点。两个验证期足以发现方向变化，却不足以描述关系有多稳定。第二条晋级路径的阈值，是关于哪些结果值得继续研究的判断，而非从数据中推断得到。
+#
+# **下一步**：[`06_linear`](06_linear.ipynb) 会对完整特征面板拟合惩罚线性模型，不读取此台账；此处的晋级结果用于安排阅读顺序，而非作为模型输入。第 20 章 notebook
 # ([`02_feature_evaluation`](../../20_strategy_synthesis/02_feature_evaluation.ipynb))
-# does read it, for all nine case studies at once, and builds its cross-case table out of
-# them.
+# 会同时读取九个案例研究的台账，并据此构建跨案例汇总表。

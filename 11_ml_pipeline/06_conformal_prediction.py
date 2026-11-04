@@ -15,39 +15,39 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Conformal Prediction for Uncertainty-Aware Trading
+# <a id="conformal-prediction-for-uncertainty-aware-trading"></a>
 #
-# **Docker image**: `ml4t`
+# # 用 Conformal Prediction 支持不确定性管理下的交易
 #
-# **Purpose**: build prediction intervals with finite-sample coverage
-# guarantees on the ETF panel. Unlike classical confidence intervals that
-# assume Gaussian residuals, conformal prediction is valid under
-# exchangeability alone, and adaptive variants soften that assumption further.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# **目的**：在 ETF 面板上构造具有有限样本覆盖保证的预测区间。传统置信区间假设残差服从高斯分布，而 conformal prediction 仅需满足可交换性即可成立；自适应变体还能进一步放宽这一假设。
 #
-# - Implement split-conformal prediction (SC) on top of Ridge regression
-# - Build Conformalized Quantile Regression (CQR) for adaptive intervals
-# - Apply Adaptive Conformal Inference (ACI) over the SC base for online drift
-# - Stratify coverage by walk-forward fold and by realized-volatility tercile
-# - Map interval width to position size as a bridge to *Chapter 19*
+# **学习目标**
 #
-# **Book reference**: Section 11.5 - Quantifying Predictive Uncertainty.
+# - 在 Ridge 回归基础上实现 split-conformal prediction（SC）
+# - 构建 Conformalized Quantile Regression（CQR）以生成自适应区间
+# - 在 SC 基线之上应用 Adaptive Conformal Inference（ACI），在线适应漂移
+# - 按 walk-forward 折和实际波动率三分位分层检查覆盖率
+# - 将区间宽度映射为仓位规模，连接到*第 19 章*
 #
-# **Prerequisites**
+# **书中对应内容**：第 11.5 节：量化预测不确定性。
 #
-# - Ch7 21-day forward return labels at `case_studies/etfs/labels/fwd_ret_21d.parquet`
-# - Ch8 ETF features at `case_studies/etfs/features/financial.parquet`
-# - `02_regularization_paths` (Ridge), `05_shap_analysis` (model interpretability)
+# **预备知识**
 #
-# **Downstream**: *Chapter 19* uses these intervals for uncertainty-aware
-# position sizing.
+# - 第 7 章的 21 日前瞻收益标签，位于 `case_studies/etfs/labels/fwd_ret_21d.parquet`
+# - 第 8 章的 ETF 特征，位于 `case_studies/etfs/features/financial.parquet`
+# - `02_regularization_paths`（Ridge）和 `05_shap_analysis`（模型可解释性）
+#
+# **后续内容**：*第 19 章*会利用这些区间，根据不确定性确定仓位规模。
 
 # %% [markdown] tags=[]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 配置
 
 # %% tags=[]
-"""Conformal Prediction for Uncertainty-Aware Trading - generate prediction intervals with coverage guarantees."""
+"""使用 Conformal Prediction 支持不确定性管理下的交易：生成具有覆盖保证的预测区间。"""
 
 import hashlib
 import inspect
@@ -98,10 +98,11 @@ if is_reduced_run and not ARTIFACT_TAG:
 RESULTS_PATH = MODELS_DIR / f"conformal_results{ARTIFACT_TAG}.joblib"
 
 # %% [markdown] tags=[]
-# ## Load Features and Labels
+# <a id="load-features-and-labels"></a>
 #
-# We load pre-computed ETF features from Ch8 and 21-day forward return labels
-# from Ch7, sharing the same data foundation as NB01-04.
+# ## 加载特征和标签
+#
+# 我们加载第 8 章预先计算的 ETF 特征和第 7 章的 21 日前瞻收益标签，与 NB01-04 共用相同的数据基础。
 
 # %% tags=[]
 CASE_DIR = get_case_study_dir("etfs")
@@ -122,8 +123,7 @@ labels_df = pl.read_parquet(LABELS_PATH)
 TARGET_COL = "fwd_ret_21d"
 ASSET_COL = "symbol"
 
-# Sessions between a decision date and the resolution of its label. ACI's online
-# feedback is delayed by this many decision dates.
+# 从决策日期到标签结果确定之间的交易时段数。ACI 的在线反馈会滞后这么多个决策日期。
 LABEL_HORIZON_SESSIONS = 21
 
 df = features_df.join(labels_df, on=["timestamp", ASSET_COL], how="inner")
@@ -131,14 +131,14 @@ df = features_df.join(labels_df, on=["timestamp", ASSET_COL], how="inner")
 META_COLS = {"timestamp", ASSET_COL, TARGET_COL}
 FEATURE_COLS = sorted(c for c in df.columns if c not in META_COLS)
 
-# Drop features that are entirely null (can happen with reduced test universes)
+# 删除完全为空的特征（缩减测试资产范围时可能会出现）
 all_null = [c for c in FEATURE_COLS if df[c].null_count() == df.height]
 if all_null:
     print(f"Dropping {len(all_null)} all-null features: {all_null}")
     df = df.drop(all_null)
     FEATURE_COLS = [c for c in FEATURE_COLS if c not in all_null]
 
-# Replace inf/NaN with null, then drop all nulls
+# 将 inf/NaN 替换为空值，再删除所有空值
 df = df.with_columns(
     [
         pl.when(pl.col(c).is_nan() | pl.col(c).is_infinite())
@@ -159,32 +159,21 @@ print(f"Assets: {df[ASSET_COL].n_unique()}")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
 # %% [markdown] tags=[]
-# ## Walk-Forward Cross-Validation Setup
+# <a id="walk-forward-cross-validation-setup"></a>
 #
-# We load the canonical walk-forward splits from `setup.yaml`. For conformal
-# prediction, each fold's training set is further split into model-training
-# and calibration subsets (80/20).
+# ## 设置 Walk-Forward 交叉验证
 #
-# ### Subsampled training history (`TRAIN_SUBSAMPLE`)
+# 我们从 `setup.yaml` 加载标准 walk-forward 切分。对于 conformal prediction，每折训练集还会进一步按 80/20 划分为模型训练子集和校准子集。
 #
-# Each fold's training history is subsampled, at the date level, to the fraction
-# of its dates that the `TRAIN_SUBSAMPLE` parameter declares, before fitting any
-# of the three conformal methods (split-conformal, CQR, ACI). The parameters cell
-# at the top of the notebook holds the value this run used.
+# <a id="subsampled-training-history-train_subsample"></a>
 #
-# **Why subsample?** The Conformalized Quantile Regression step solves an LP
-# whose runtime is $O(n^3)$ in the training-set size. Without the date-level
-# trim, fitting CQR on the full ETF training panel inside every walk-forward
-# fold would dominate runtime; the same fraction is applied to split-conformal
-# and ACI for parity, so all three methods see identically sized training sets.
+# ### 对训练历史抽样（`TRAIN_SUBSAMPLE`）
 #
-# **What changes if you keep the whole training history?** Marginal coverage is
-# robust to training-sample size by construction: coverage validity follows
-# from the calibration-set exchangeability, not from training-set size. What
-# you would expect to tighten somewhat is **interval width**, and the
-# **tercile-conditional coverage gaps** reported below would likely narrow as
-# the base Ridge and quantile-regression fits become more accurate. Re-run
-# this notebook with `papermill -p TRAIN_SUBSAMPLE 1` to compare.
+# 在拟合三种 conformal 方法（split-conformal、CQR、ACI）之前，会按照 `TRAIN_SUBSAMPLE` 参数所指定的比例，以日期为单位对每折训练历史抽样。本次运行所用的参数值见 notebook 顶部的参数单元。
+#
+# **为何抽样？** Conformalized Quantile Regression 步骤需要求解一个线性规划问题，其运行时间相对于训练集大小为 $O(n^3)$。如果不按日期缩减样本，在每个 walk-forward 折上对完整 ETF 训练面板拟合 CQR 将占据大部分运行时间。为保证比较公平，split-conformal 和 ACI 也使用相同比例抽样，使三种方法看到的训练集大小一致。
+#
+# **保留完整训练历史会有什么影响？** 根据构造，边际覆盖率对训练样本量具有稳健性：覆盖有效性取决于校准集的可交换性，而非训练集大小。训练历史更完整后，预计**区间宽度**会有所收紧；随着基础 Ridge 和分位数回归拟合更准确，下文报告的**按三分位条件化的覆盖差距**也可能缩小。可使用 `papermill -p TRAIN_SUBSAMPLE 1` 重新运行本 notebook 以比较。
 
 # %% tags=[]
 splits = generate_cv_splits(df, case_study_id="etfs", label_buffer="21D", date_col="timestamp")
@@ -201,17 +190,13 @@ for s in splits:
     test_idx = np.where((dates_np >= te_start) & (dates_np <= te_end))[0]
     dated_splits.append((te_start, train_idx, test_idx))
 
-# `generate_cv_splits` steps backward from the holdout boundary and returns folds
-# newest-first. ACI's alpha trajectory is a statement about time, so the folds are
-# sorted chronologically here rather than left in the order the splitter returns.
+# `generate_cv_splits` 从留出集边界向后构造切分，并按时间由新到旧返回。ACI 的 alpha 轨迹描述的是时间变化，因此这里将各折按时间顺序排序，而不沿用切分器返回的顺序。
 cv_splits = [(tr, te) for _, tr, te in sorted(dated_splits, key=lambda s: s[0])]
 
 if MAX_CV_FOLDS > 0 and len(cv_splits) > MAX_CV_FOLDS:
     cv_splits = cv_splits[:MAX_CV_FOLDS]
 
-# Subsample training dates within each fold. The RNG is seeded per fold from the fold's
-# chronological position, so each fold's subsample is reproducible on its own and does
-# not depend on how many folds ran before it.
+# 在每折内部按日期抽取训练样本。随机数生成器使用该折在时间序列中的位置作为种子，因此每折抽样都可单独复现，也不依赖之前运行了多少折。
 if TRAIN_SUBSAMPLE < 1.0:
     subsampled = []
     for fold_i, (tr_idx, te_idx) in enumerate(cv_splits):
@@ -234,35 +219,25 @@ else:
     print("0 walk-forward folds: every candidate split failed the train/test size gate")
 
 # %% [markdown] tags=[]
-# ## Split-Conformal Prediction
+# <a id="split-conformal-prediction"></a>
 #
-# The split-conformal method divides data into three sets:
-# 1. **Training set**: Fits the base model
-# 2. **Calibration set**: Computes nonconformity scores (residuals)
-# 3. **Test set**: Generates prediction intervals
+# ## Split-Conformal 预测
 #
-# For regression, the nonconformity score is the absolute residual:
-# $s_i = |y_i - \hat{y}_i|$. The prediction interval at coverage level
-# $1 - \alpha$ uses the $\lceil (n+1)(1-\alpha) \rceil$-th smallest calibration
-# score.
+# split-conformal 方法将数据分为三部分：
+# 1. **训练集**：拟合基础模型
+# 2. **校准集**：计算非一致性分数（残差）
+# 3. **测试集**：生成预测区间
 #
-# The ceiling is what earns the guarantee, and it has to be taken literally. The
-# interval must be the width of an actual calibration score, the one at that rank
-# in the sorted list. A quantile function that interpolates between two
-# neighbouring scores returns something slightly narrower, and that difference is
-# exactly the finite-sample margin the ceiling was there to provide. The calls
-# below therefore select the rank directly, through
-# `utils.modeling.conformal_quantile`, which also returns an unbounded interval
-# when the rank exceeds the calibration set: too few calibration scores cannot
-# certify a high coverage level, and saying so is better than quoting the largest
-# score on hand.
+# 对于回归任务，非一致性分数为绝对残差：$s_i = |y_i - \hat{y}_i|$。覆盖率为 $1 - \alpha$ 的预测区间使用校准分数中第 $\lceil (n+1)(1-\alpha) \rceil$ 小的值。
+#
+# 取整操作是覆盖保证的来源，因此必须严格执行。区间宽度必须取自真实的校准分数，即排序列表中对应排名的分数。如果分位数函数在相邻两个分数之间插值，结果会略窄，而这个差异正是取整操作用于提供的有限样本裕度。因此，下方通过 `utils.modeling.conformal_quantile` 直接选择相应排名；当排名超过校准集大小时，该函数还会返回无界区间：校准分数太少就无法保证高覆盖率，明确报告这一点比随手引用手头最大的分数更诚实。
 
 
 # %% tags=[]
 def fit_split_conformal(X_train, y_train, X_cal, y_cal, ridge_alpha=RIDGE_ALPHA):
-    """Fit Ridge model and compute calibration scores on held-out set.
+    """拟合 Ridge 模型，并在留出的校准集上计算校准分数。
 
-    Returns dict with model, scaler, and calibration_scores.
+    返回包含模型、缩放器和 calibration_scores 的字典。
     """
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
@@ -278,9 +253,9 @@ def fit_split_conformal(X_train, y_train, X_cal, y_cal, ridge_alpha=RIDGE_ALPHA)
 
 # %% tags=[]
 def predict_split_conformal(state, X, coverage=TARGET_COVERAGE):
-    """Generate prediction intervals from a fitted split-conformal state.
+    """使用已拟合的 split-conformal 状态生成预测区间。
 
-    Returns (y_pred, lower, upper).
+    返回 (y_pred, lower, upper)。
     """
     X_scaled = state["scaler"].transform(X)
     y_pred = state["model"].predict(X_scaled)
@@ -291,23 +266,22 @@ def predict_split_conformal(state, X, coverage=TARGET_COVERAGE):
 
 
 # %% [markdown] tags=[]
-# ## Conformalized Quantile Regression (CQR)
+# <a id="conformalized-quantile-regression-cqr"></a>
 #
-# CQR produces **adaptive intervals** that widen during volatile periods.
-# It trains quantile regression models for lower and upper bounds, then
-# applies conformal calibration to correct for miscalibration.
+# ## 保形化分位数回归（CQR）
 #
-# The nonconformity score for CQR is:
+# CQR 会生成**自适应区间**，在高波动时期变宽。该方法训练下界和上界分位数回归模型，再通过 conformal 校准修正校准误差。
+#
+# CQR 的非一致性分数为：
 # $s_i = \max(\hat{q}_{\alpha/2}(x_i) - y_i, \; y_i - \hat{q}_{1-\alpha/2}(x_i))$
 #
-# Subsample limit for QuantileRegressor (LP solver is O(n^3))
-
+# QuantileRegressor 的抽样上限（线性规划求解器的运行复杂度为 O(n^3)）
 
 # %% tags=[]
 def fit_cqr(X_train, y_train, X_cal, y_cal, coverage=TARGET_COVERAGE):
-    """Fit CQR quantile models and compute calibration adjustment.
+    """拟合 CQR 分位数模型并计算校准修正值。
 
-    Returns dict with model_lo, model_hi, scaler, and cal_adj.
+    返回包含 model_lo、model_hi、scaler 和 cal_adj 的字典。
     """
     alpha = (1 - coverage) / 2
 
@@ -315,7 +289,7 @@ def fit_cqr(X_train, y_train, X_cal, y_cal, coverage=TARGET_COVERAGE):
     X_train_scaled = scaler.fit_transform(X_train)
     X_cal_scaled = scaler.transform(X_cal)
 
-    # Subsample for QuantileRegressor (LP solver is O(n^3))
+    # 为 QuantileRegressor 抽样（线性规划求解器的运行复杂度为 O(n^3)）
     if len(X_train_scaled) > MAX_QR_SAMPLES:
         rng = np.random.RandomState(RANDOM_SEED)
         idx = rng.choice(len(X_train_scaled), MAX_QR_SAMPLES, replace=False)
@@ -328,7 +302,7 @@ def fit_cqr(X_train, y_train, X_cal, y_cal, coverage=TARGET_COVERAGE):
     model_lo.fit(X_qr, y_qr)
     model_hi.fit(X_qr, y_qr)
 
-    # CQR nonconformity scores on calibration set
+    # 计算校准集上的 CQR 非一致性分数
     q_lower_cal = model_lo.predict(X_cal_scaled)
     q_upper_cal = model_hi.predict(X_cal_scaled)
     scores = np.maximum(q_lower_cal - y_cal, y_cal - q_upper_cal)
@@ -340,9 +314,9 @@ def fit_cqr(X_train, y_train, X_cal, y_cal, coverage=TARGET_COVERAGE):
 
 # %% tags=[]
 def predict_cqr(state, X):
-    """Generate calibrated CQR prediction intervals.
+    """生成经过校准的 CQR 预测区间。
 
-    Returns (y_pred, lower, upper).
+    返回 (y_pred, lower, upper)。
     """
     X_scaled = state["scaler"].transform(X)
     q_lower = state["model_lo"].predict(X_scaled)
@@ -352,50 +326,29 @@ def predict_cqr(state, X):
 
 
 # %% [markdown] tags=[]
-# ## Adaptive Conformal Inference (ACI)
+# <a id="adaptive-conformal-inference-aci"></a>
 #
-# Standard conformal prediction assumes exchangeability, which fails when the
-# data distribution shifts over time (as in financial markets). ACI addresses
-# this by **online updating** the miscoverage rate:
+# ## 自适应保形推断（ACI）
+#
+# 标准 conformal prediction 假设数据可交换，但当数据分布随时间变化时（例如金融市场），该假设就不成立。ACI 通过**在线更新**失覆盖率来应对这一问题：
 #
 # $$\hat{\alpha}_{t+1} = \hat{\alpha}_t + \gamma \cdot (\alpha_{\text{target}} - \mathbf{1}\{y_t \notin C_t\})$$
 #
-# where $\gamma$ sets the adaptation speed - a larger step tracks a shift sooner and
-# makes coverage noisier between updates - $\hat{\alpha}_t$ is the adaptive
-# miscoverage rate, clipped away from zero and one so the interval stays finite, and
-# $\alpha_{\text{target}}$ is the nominal miscoverage rate, `1 - TARGET_COVERAGE`.
-# `predict_aci_adaptive` below takes $\gamma$ as an argument and declares its default.
-# A miss sets the indicator to 1, so $\hat{\alpha}_t$ **decreases**; a lower
-# miscoverage level raises the residual quantile and widens the next interval.
-# A hit sets the indicator to 0, so $\hat{\alpha}_t$ increases and intervals
-# tighten. Undercoverage widens, persistent overcoverage narrows.
+# 其中，$\gamma$ 控制适应速度：步长越大，越快跟踪分布变化，但更新之间的覆盖率也会更嘈杂；$\hat{\alpha}_t$ 是自适应失覆盖率，并被限制在零和一之间以确保区间宽度有限；$\alpha_{\text{target}}$ 是名义失覆盖率，即 `1 - TARGET_COVERAGE`。下方的 `predict_aci_adaptive` 将 $\gamma$ 作为参数，并声明其默认值。
+# 若发生未覆盖情况，指示变量取值为 1，因此 $\hat{\alpha}_t$ **会下降**；失覆盖率降低会提高残差分位数，并扩大下一个区间。若成功覆盖，指示变量为 0，$\hat{\alpha}_t$ 会升高，区间则收窄。覆盖不足时加宽，持续过度覆盖时收窄。
 #
-# ACI uses the same base model and calibration scores as split-conformal
-# (via `fit_split_conformal`), so only the prediction step differs.
+# ACI 与 split-conformal 使用相同的基础模型和校准分数（通过 `fit_split_conformal` 获得），因此两者仅预测步骤不同。
 #
-# ### What "online" means on a cross-sectional panel
+# <a id="what-online-means-on-a-cross-sectional-panel"></a>
 #
-# The update above is written for a scalar sequence: observe $y_t$, then move
-# on to $t+1$. Our test set is a **panel**: on each decision date we rank all
-# 99 ETFs at once, and our label is a **21-day forward return**. Two rules
-# follow, and both constrain what the loop is allowed to see:
+# ### 在横截面面板数据中，“在线”意味着什么
 #
-# 1. **All assets on a decision date share one $\hat{\alpha}_t$.** We predict
-#    every ETF on date $d$ before any of their outcomes exist. Updating alpha
-#    between assets within a date would let one ETF's realized return set
-#    another ETF's interval at the same timestamp.
-# 2. **An outcome is only observable 21 sessions after its decision date.**
-#    The return labeled at date $d$ is not known until $d + 21$. Feeding it
-#    back any earlier is a look-ahead, however "online" the loop looks.
+# 上述更新公式针对标量序列定义：观察 $y_t$，再进入 $t+1$。我们的测试集是一个**面板**：每个决策日同时对全部 99 只 ETF 排序，标签则是**21 日前瞻收益**。因此有两条规则约束循环可访问的信息：
 #
-# So the feedback is *delayed*: on decision date $d_i$ we build intervals from
-# the current alpha, then update alpha using only the miss rate of date
-# $d_{i-21}$, whose outcomes have just resolved. Each date is one online round,
-# and the indicator generalizes to that date's cross-sectional miscoverage
-# rate. The first 21 dates of a fold run at the target alpha because nothing
-# has resolved yet, and that warm-up is a real property of the method, not an
-# implementation shortcut.
-
+# 1. **同一个决策日的所有资产共用一个 $\hat{\alpha}_t$。** 我们必须在日期 $d$ 所有 ETF 的结果尚未出现时，对它们全部进行预测。如果在同一日期的不同资产之间更新 alpha，就会让某只 ETF 的实际收益影响相同时间戳下另一只 ETF 的预测区间。
+# 2. **结果只有在决策日之后 21 个交易时段才可观测。** 日期 $d$ 所标记的收益，直到 $d + 21$ 才能得知。无论循环看起来多么“在线”，提前反馈结果都会构成前视偏差。
+#
+# 因此反馈是*延迟的*：在决策日 $d_i$，我们使用当前 alpha 构造区间，然后仅根据日期 $d_{i-21}$ 的失覆盖率更新 alpha，因为该日期的结果此时才刚刚确定。每个日期算作一轮在线更新；指示变量扩展为该日期的横截面失覆盖率。每折的前 21 个日期都使用目标 alpha，因为此时尚无结果确定。这个预热期是该方法的真实属性，而非实现上的捷径。
 
 # %% tags=[]
 def predict_aci_adaptive(
@@ -407,14 +360,11 @@ def predict_aci_adaptive(
     gamma=0.01,
     delay_sessions=LABEL_HORIZON_SESSIONS,
 ):
-    """Generate ACI intervals with delayed, timestamp-level online alpha updates.
+    """生成带延迟的 ACI 区间，并按时间戳进行在线 alpha 更新。
 
-    Uses calibration scores from fit_split_conformal(). One alpha per decision
-    timestamp: every asset at a timestamp is priced from the same pre-outcome
-    state, and alpha is updated only from timestamps whose labels have resolved
-    (`delay_sessions` earlier).
+    使用 fit_split_conformal() 得到的校准分数。每个决策时间戳共用一个 alpha：该时间戳的所有资产均使用结果尚未产生前的同一状态计算区间；只有更早 `delay_sessions` 个时段、且标签已确定的时间戳，才会用于更新 alpha。
 
-    Returns (y_pred, lower, upper, alpha_history).
+    返回 (y_pred, lower, upper, alpha_history)。
     """
     target_alpha = 1 - coverage
     X_scaled = state["scaler"].transform(X)
@@ -430,12 +380,12 @@ def predict_aci_adaptive(
     alpha_history = [alpha_t]
 
     for i, rows in enumerate(rows_on_date):
-        # Price the whole cross-section from the current, pre-outcome alpha.
+        # 使用当前、结果尚未产生前的 alpha，为整个横截面生成区间。
         q = conformal_quantile(state["cal_scores"], 1 - alpha_t)
         lower[rows] = y_pred[rows] - q
         upper[rows] = y_pred[rows] + q
 
-        # Feed back the decision date whose 21-session labels resolve today.
+        # 使用其 21 时段标签今日刚刚确定的决策日期进行反馈更新。
         resolved = i - delay_sessions
         if resolved >= 0:
             r = rows_on_date[resolved]
@@ -447,23 +397,21 @@ def predict_aci_adaptive(
 
 
 # %% [markdown] tags=[]
-# ## Run Conformal Evaluation
+# <a id="run-conformal-evaluation"></a>
 #
-# We evaluate all three methods (SC, CQR, ACI) across the walk-forward folds.
-# For each fold, the training set is split 80/20 into model-training and
-# calibration subsets.
+# ## 运行 Conformal 评估
+#
+# 我们在各个 walk-forward 折上评估三种方法（SC、CQR、ACI）。每折训练集按 80/20 划分为模型训练子集和校准子集。
 
 
 # %% tags=[]
 def run_conformal_evaluation(features, targets, cv_splits, dates, coverage=TARGET_COVERAGE):
-    """Evaluate SC, CQR, and ACI across walk-forward folds."""
+    """在所有 walk-forward 折上评估 SC、CQR 和 ACI。"""
     results = {
         "sc": {"covered": [], "widths": [], "fold_coverage": []},
         "cqr": {"covered": [], "widths": [], "fold_coverage": []},
         "aci": {"covered": [], "widths": [], "fold_coverage": [], "alpha_histories": []},
-        # |realized return| per prediction, recorded in the same pass as `covered` so the
-        # conditional-coverage analysis is aligned with it by construction; rebuilding it
-        # from cv_splits afterwards misaligns silently when the fold order changes.
+        # 每项预测的 |realized return| 与 `covered` 在同一遍处理中记录，保证条件覆盖分析与其按构造逐项对齐；若之后从 cv_splits 重新构造，折顺序变化时可能造成不易察觉的错位。
         "vol_proxy": [],
         "fold_stats": [],
     }
@@ -474,7 +422,7 @@ def run_conformal_evaluation(features, targets, cv_splits, dates, coverage=TARGE
         X_test = features[test_idx]
         y_test = targets[test_idx]
 
-        # Remove NaN rows
+        # 删除含 NaN 的行
         valid_train = ~np.isnan(X_all_train).any(axis=1) & ~np.isnan(y_all_train)
         valid_test = ~np.isnan(X_test).any(axis=1) & ~np.isnan(y_test)
         X_all_train, y_all_train = X_all_train[valid_train], y_all_train[valid_train]
@@ -483,7 +431,7 @@ def run_conformal_evaluation(features, targets, cv_splits, dates, coverage=TARGE
         if len(X_all_train) < 100 or len(X_test) < 20:
             continue
 
-        # 80/20 split for train/calibration
+        # 将训练集按 80/20 划分为训练子集和校准子集
         n_train = int(len(X_all_train) * 0.8)
         X_train, X_cal = X_all_train[:n_train], X_all_train[n_train:]
         y_train, y_cal = y_all_train[:n_train], y_all_train[n_train:]
@@ -504,7 +452,7 @@ def run_conformal_evaluation(features, targets, cv_splits, dates, coverage=TARGE
         results["cqr"]["widths"].extend((cqr_hi - cqr_lo).tolist())
         results["cqr"]["fold_coverage"].append(np.mean(cqr_covered))
 
-        # ACI (reuses split-conformal fitting)
+        # ACI（复用 split-conformal 拟合结果）
         fold_dates = dates[test_idx][valid_test]
         aci_state = fit_split_conformal(X_train, y_train, X_cal, y_cal)
         _, aci_lo, aci_hi, alpha_hist = predict_aci_adaptive(
@@ -536,15 +484,7 @@ def run_conformal_evaluation(features, targets, cv_splits, dates, coverage=TARGE
 
 
 # %% [markdown] tags=[]
-# The fitted results are cached so a re-read of the notebook does not refit three
-# conformal methods across every fold. What the cache is keyed on decides whether
-# that is a convenience or a hazard. Keyed on the file existing, an edit to any of
-# the code below would leave the previous run's numbers on the page underneath the
-# new source, and nothing downstream would notice: the provenance stamp binds this
-# `.py` to its `.ipynb`, and after an edit and a re-run both of those are current.
-# So the cache carries a signature of the notebook's own source, the two input
-# files, the exact cleaned arrays and the settings that change a fit, and a run
-# that does not match it refits.
+# 拟合结果会缓存，使重新打开 notebook 时无需在每一折重新拟合三种 conformal 方法。缓存依据决定了这种做法究竟是便利还是隐患。若只检查文件是否存在，那么只要修改下方任意代码，页面仍会显示旧运行数值，而新源码却不会触发下游检查：provenance 标记只会确认 `.py` 与 `.ipynb` 相对应；修改并重新运行后，二者都会是当前版本。因此，缓存中会记录 notebook 源码、两个输入文件、精确的清理后数组，以及所有会影响拟合结果的设置的签名；签名不匹配时会重新运行。
 
 
 # %% tags=[]
@@ -567,9 +507,7 @@ CACHE_SIGNATURE = notebook_cache_signature(
         "ridge_alpha": RIDGE_ALPHA,
         "target_coverage": TARGET_COVERAGE,
         "max_qr_samples": MAX_QR_SAMPLES,
-        # The source digest above covers this notebook and nothing it imports, so a
-        # change to the shared rank selection or to the estimators would otherwise
-        # leave the signature intact and the previous run's numbers on the page.
+        # 上述源码摘要仅覆盖本 notebook，不包含其导入的模块。因此，如果共用的排名选择方法或估计器发生变化，缓存签名仍会保持不变，页面上会留下旧运行结果。
         "conformal_quantile_source": hashlib.sha256(
             inspect.getsource(conformal_quantile).encode()
         ).hexdigest(),
@@ -587,7 +525,7 @@ CACHE_SIGNATURE = notebook_cache_signature(
 
 # %% tags=[]
 def _cache_is_usable(cached: dict) -> tuple[bool, str]:
-    """Whether a loaded cache was produced by this code, on these inputs, at this scale."""
+    """检查加载的缓存是否由当前代码针对这些输入和规模生成。"""
     if cached.get("cache_signature") != CACHE_SIGNATURE:
         return False, "the notebook source, its inputs or its settings changed"
     if len(cached.get("fold_stats", [])) < len(cv_splits):
@@ -610,15 +548,16 @@ if NEED_TRAINING:
     conformal_results["cache_signature"] = CACHE_SIGNATURE
 
 # %% [markdown] tags=[]
-# ## Calibration Analysis
+# <a id="calibration-analysis"></a>
 #
-# A well-calibrated conformal predictor should achieve actual coverage close
-# to the target. We compare the three methods across folds.
+# ## 校准分析
+#
+# 校准良好的 conformal 预测器，其实际覆盖率应接近目标值。我们跨各折比较这三种方法。
 
 
 # %% tags=[]
 def compute_calibration_metrics(results: dict) -> pl.DataFrame:
-    """Compute calibration metrics for each method."""
+    """计算各方法的校准指标。"""
     rows = []
     for method in ["sc", "cqr", "aci"]:
         data = results[method]
@@ -630,8 +569,7 @@ def compute_calibration_metrics(results: dict) -> pl.DataFrame:
             {
                 "method": {"sc": "Split-Conformal", "cqr": "CQR", "aci": "ACI"}[method],
                 "actual_coverage": actual,
-                # Against the configured target, not a literal 0.9: a parameterized run
-                # at another coverage level would otherwise report its gap from 90%.
+                # 与配置的目标值比较，而非固定使用 0.9：否则以其他覆盖率水平运行时，会错误地报告其与 90% 之间的差距。
                 "coverage_gap": actual - TARGET_COVERAGE,
                 "mean_width": np.mean(data["widths"]),
                 "std_width": np.std(data["widths"]),
@@ -646,39 +584,25 @@ def compute_calibration_metrics(results: dict) -> pl.DataFrame:
 calibration_metrics = compute_calibration_metrics(conformal_results)
 
 # %% [markdown] tags=[]
-# ### Calibration Metrics at the Target Coverage Level
+# <a id="calibration-metrics-at-the-target-coverage-level"></a>
+#
+# ### 目标覆盖率下的校准指标
 
 # %% tags=[]
 calibration_metrics
 
 # %% [markdown] tags=[]
-# **How to read the table.** Four of its columns answer different questions, and
-# the methods do not rank the same way on all four.
+# **如何解读此表。** 四列分别回答不同问题，三种方法在这四项指标上的表现并非都遵循同一排序。
 #
-# `coverage_gap` is the distance from the target. Under-coverage is the direction
-# an exchangeability violation predicts: walk-forward evaluation
-# on non-stationary returns is exactly the assumption the marginal guarantee needs
-# and does not get.
+# `coverage_gap` 是实际覆盖率与目标值之间的差距。可交换性假设遭到违反时，预期方向就是覆盖不足：在非平稳收益上进行 walk-forward 评估，恰好违背了边际覆盖保证所需、但未能满足的假设。
 #
-# `mean_width` is what the coverage cost. Split conformal fixes one width per
-# fold, so every observation pays the same premium whether or not its own
-# uncertainty warrants it. CQR sets the width per observation, which is why it can
-# buy coverage more cheaply. ACI adjusts one width for the whole cross-section on
-# each decision date, in response to how the previous dates turned out.
+# `mean_width` 表示达到目标覆盖率所需的平均区间宽度。Split conformal 为每折设定统一宽度，因此无论某条观测的不确定性是否需要这么宽的区间，它都要支付相同代价。CQR 针对每条观测单独确定宽度，因此可以以更低代价获得覆盖率。ACI 则根据前几个日期的实际情况，在每个决策日为整个横截面调整一个统一宽度。
 #
-# `std_width` is how much a method lets the width move at all, and `fold_std` is
-# how steady its coverage is from one fold to the next. These two are the trade:
-# a method that holds width constant has nothing to absorb a regime change with,
-# and its coverage moves instead.
+# `std_width` 表示方法允许区间宽度变化多少，`fold_std` 表示覆盖率在各折之间有多稳定。这体现了两者之间的权衡：区间宽度保持恒定的方法没有调整空间来吸收市场状态变化，因此会由覆盖率发生变化来承担影响。
 #
-# ACI's feedback is 21 sessions stale by construction, because that is when the
-# label resolves. It can only track drift slower than the label does, and no
-# choice of step size changes that; the lag is a property of the trading problem,
-# not of the method.
+# 按构造，ACI 的反馈始终滞后 21 个交易时段，因为标签只有这时才会确定。它只能追踪速度慢于标签期限的漂移，调整步长无法消除这一限制；这是交易问题本身的时滞，而非方法的缺陷。
 #
-# Read the conditional-coverage table further down before trusting any of these
-# three marginal numbers. They hide a failure that matters more than the
-# differences between them.
+# 在相信这三项边际覆盖率之前，应先查看下方的条件覆盖率表。它揭示的问题比三种方法之间的差异更重要。
 
 
 # %% tags=["results"]
@@ -717,15 +641,16 @@ _lines.append(
 display(Markdown("\n".join(_lines)))
 
 # %% [markdown] tags=[]
-# ## Calibration and Rolling Coverage Figure
+# <a id="calibration-and-rolling-coverage-figure"></a>
 #
-# The figure has two panels: pooled coverage per method against the target level,
-# and the same three methods' coverage fold by fold.
+# ## 校准和滚动覆盖率图
+#
+# 图中有两个面板：各方法汇总后的覆盖率与目标水平的比较，以及同三种方法逐折的覆盖率。
 
 # %% tags=[]
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 
-# Panel (a): Calibration bar chart
+# 面板 (a)：校准柱状图
 methods = calibration_metrics["method"].to_list()
 coverages = calibration_metrics["actual_coverage"].to_list()
 colors = [COLORS["blue"], COLORS["amber"], COLORS["copper"]]
@@ -742,13 +667,13 @@ ax.axhline(
 ax.set_ylabel("Actual Coverage")
 ax.set_ylim(0.8, 1.0)
 ax.set_title("Pooled coverage by method")
-# a legend over a bar is unreadable at either bottom corner
+# 图例放在任一底角时都会与柱形重叠，难以阅读。
 ax.legend(loc="upper left")
 
 for bar, cov in zip(bars, coverages, strict=True):
     ax.text(bar.get_x() + bar.get_width() / 2, cov + 0.003, f"{cov:.1%}", ha="center", fontsize=9)
 
-# Panel (b): Rolling Per-Fold Coverage
+# 面板 (b)：逐折滚动覆盖率
 ax = axes[1]
 linestyles = ["-", "--", "-."]
 for (method, label, color), ls in zip(
@@ -787,11 +712,11 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## Multi-Level Calibration
+# <a id="multi-level-calibration"></a>
 #
-# For the nine target levels in `target_levels`, evenly spaced across the unit
-# interval, we plot the requested level against the empirical one. A well-calibrated
-# method tracks the diagonal.
+# ## 多水平校准
+#
+# 对 `target_levels` 中均匀分布于 0 到 1 区间的九个目标水平，我们绘制目标水平与实际水平之间的关系。校准良好的方法应沿对角线分布。
 
 # %% tags=[]
 target_levels = np.arange(0.1, 1.0, 0.1)
@@ -817,8 +742,7 @@ for train_idx, test_idx in cv_splits:
 mean_emp = [np.mean(empirical_coverage[lvl]) for lvl in target_levels]
 
 # %% [markdown] tags=[]
-# Persist the multi-level calibration curve to disk so downstream analyses
-# can read it without rerunning the walk-forward sweep.
+# 将多水平校准曲线保存到磁盘，供下游分析读取，避免重新运行 walk-forward 扫描。
 
 # %% tags=[]
 CALIB_OUTPUT_PATH = get_output_dir(11, "06_conformal_prediction") / "calibration.parquet"
@@ -847,25 +771,17 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **What to read off it.** A point above the diagonal is conservative coverage,
-# intervals wider than the level required; a point below it is under-coverage. The
-# curve sits below the diagonal here rather than on or above it, and that is the
-# expected direction: the finite-sample guarantee assumes exchangeability, and
-# walk-forward evaluation on non-stationary returns breaks it. CQR and ACI are the
-# response to that violation, and the table above is where their cost shows up.
+# **解读要点。** 点位于对角线上方表示覆盖较为保守，区间比目标水平要求的更宽；点位于下方则表示覆盖不足。这里的曲线位于对角线下方，而非线上或上方，这是预期结果：有限样本保证假设可交换性，而对非平稳收益进行 walk-forward 评估会违反这一假设。CQR 和 ACI 用于应对此类违反；它们的代价体现在上方表格中。
 
 # %% [markdown] tags=[]
-# ## ACI Adaptation Dynamics
+# <a id="aci-adaptation-dynamics"></a>
 #
-# The ACI method adjusts $\alpha_t$ once per decision date, as the labels of the
-# date 21 sessions earlier resolve. When those intervals under-covered, $\alpha_t$
-# **falls**, which raises the residual quantile and widens subsequent intervals.
-# When they over-covered, $\alpha_t$ rises and intervals tighten. The trajectory
-# below is therefore a response to coverage 21 sessions stale, which is what the
-# method actually has to work with.
+# ## ACI 的自适应过程
+#
+# ACI 会在每个决策日调整一次 $\alpha_t$，但必须等 21 个交易时段前的标签确定后才能更新。如果当时的区间覆盖不足，$\alpha_t$ 会**下降**，使残差分位数上升、后续区间变宽。如果覆盖过度，$\alpha_t$ 则会上升，区间随之收窄。因此，下方轨迹反映了滞后 21 个交易时段的覆盖情况；这就是该方法实际能够利用的信息。
 
 # %% tags=[]
-# Show ACI alpha history from last fold
+# 显示最后一折的 ACI alpha 历史
 if conformal_results["aci"]["alpha_histories"]:
     last_alpha = conformal_results["aci"]["alpha_histories"][-1]
 
@@ -892,20 +808,14 @@ if conformal_results["aci"]["alpha_histories"]:
     print(f"Mean alpha: {np.mean(last_alpha):.4f} (target: {target_alpha:.2f})")
 
 # %% [markdown] tags=[]
-# **What to read off it.** The path only rises while the dates whose labels have
-# resolved over-covered, and only falls while they missed too often, so it is a
-# running record of that fold's realized coverage, lagged by the label horizon.
-# Its level is a different thing from its direction. Alpha settles wherever the
-# calibration quantile it selects delivers the target miss rate, and that place
-# need not be the nominal alpha: a path that leaves the target line and stays away
-# says the pooled calibration scores needed that much adjustment to cover at the
-# requested rate, not that the intervals are still missing.
+# **解读要点。** 仅当标签已确定的日期覆盖过度时，轨迹才会上升；仅当覆盖不足过多时，轨迹才会下降。因此，它记录了该折实际覆盖率随时间的变化，并滞后了标签期限。轨迹的水平和变化方向含义不同。Alpha 会稳定在一个位置，使其对应的校准分位数能够达到目标失覆盖率；该位置不一定等于名义 alpha。若轨迹离开目标线后一直偏离，说明汇总校准分数需要这么大的调整才能达到预定覆盖率，而非区间仍持续失覆盖。
 
 # %% [markdown] tags=[]
-# ## Interval Width Comparison
+# <a id="interval-width-comparison"></a>
 #
-# CQR should produce **adaptive** intervals (wider in volatile periods, narrower
-# in calm periods), while split-conformal produces constant-width intervals.
+# ## 比较区间宽度
+#
+# CQR 应生成**自适应**区间（高波动时期更宽，平静时期更窄），而 split-conformal 生成固定宽度的区间。
 
 # %% tags=[]
 fig, axes = plt.subplots(1, 3, figsize=(14, 4), sharey=True)
@@ -924,8 +834,7 @@ for ax, (method, label, color) in zip(
     ax.hist(widths, bins=edges, color=color, alpha=0.7, edgecolor="white")
     ax.axvline(np.mean(widths), color="black", linestyle="--", linewidth=1)
     ax.set_xlabel("Interval Width")
-    # The mean and the spread are in the width table above and the dashed line below;
-    # a title that repeats them is a value the reader has to check against the chart.
+    # 平均宽度和离散程度已在上方宽度表及下方虚线中体现；若标题重复列出这些数值，读者还得与图表核对。
     ax.set_title(label)
 
 axes[0].set_ylabel("Frequency")
@@ -938,20 +847,17 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# **What to read off it.** Split conformal fixes one width per fold, so its panel is
-# a small number of spikes and the spread across that panel is fold-to-fold variation
-# alone. CQR and ACI set the width per observation, so theirs spread continuously.
-# The three width axes are not shared: compare the shape of each panel, and read the
-# levels off the width table above.
+# **解读要点。** Split conformal 为每折固定一个宽度，因此图中仅出现少数几个尖峰，分布变化仅来自折间差异。CQR 和 ACI 则为每条观测设定区间宽度，因此数据会连续展开。三个面板的宽度轴并不共用；应比较各面板的形状，并通过上方宽度表读取具体数值。
 
 # %% [markdown] tags=[]
-# ## Figure: Interval Width Dynamics with VIX Overlay
+# <a id="figure-interval-width-dynamics-with-vix-overlay"></a>
 #
-# CQR's key benefit is adaptive interval width. We compare fold-level mean
-# interval widths over time and overlay VIX to show widening during stress.
+# ## 图：叠加 VIX 的区间宽度变化
+#
+# CQR 的主要优势是区间宽度具有自适应性。我们比较随时间变化的折级平均区间宽度，并叠加 VIX 以展示压力时期区间如何加宽。
 
 # %% tags=[]
-# One cell: the inline backend flushes a partial figure if the twin axis lands later.
+# 将绘图放在同一个单元内：如果稍后再生成双坐标轴，inline 后端会先输出不完整图形。
 fold_stats = conformal_results.get("fold_stats", [])
 if fold_stats:
     width_df = pl.DataFrame(fold_stats).sort("fold")
@@ -960,9 +866,7 @@ if fold_stats:
     cqr_width_bps = width_df["cqr_width_mean"].to_numpy() * 1e4
 
     fig, ax1 = plt.subplots(figsize=(11, 5))
-    # Both series per fold. Split conformal used to be one horizontal line at the grand
-    # mean of its folds, which is the shape the claim is about - so the chart could not
-    # show whether it held, and a reader had to take the caption's word for it.
+    # 每折都绘制两条序列。以前 split conformal 只绘制跨折总均值对应的一条水平线，但要检验的恰是它是否保持稳定；原图无法显示这一点，读者只能相信图注的说法。
     ax1.plot(
         plot_dates, cqr_width_bps, "o-", color=COLORS["amber"], lw=2, label="CQR width (fold mean)"
     )
@@ -977,7 +881,7 @@ if fold_stats:
     ax1.set_xlabel("Fold End Date")
     ax1.set_ylabel("Interval Width (bps)")
 
-    # Fetch the VIX overlay (falls back to |return| proxy if FRED unavailable).
+    # 获取 VIX 叠加数据（如果 FRED 不可用，则退回使用 |return| 代理指标）。
     vol_label = "VIX"
     try:
         vix_df = load_macro(series=["vixcls"]).filter(pl.col("vixcls").is_not_null())
@@ -999,7 +903,7 @@ if fold_stats:
         vol_label = "Volatility Proxy"
         print(f"VIX unavailable ({exc}); using |return| volatility proxy.")
 
-    # Overlay VIX on a twin axis and finalize.
+    # 在双坐标轴上叠加 VIX，并完成绘图。
     ax2 = ax1.twinx()
     ax2.plot(
         plot_dates, vol_series.values, color=COLORS["neutral"], lw=1.6, alpha=0.75, label=vol_label
@@ -1029,24 +933,17 @@ if fold_stats:
     )
 
 # %% [markdown] tags=[]
-# **What to read off it.** CQR sets its width per observation, so its fold means can
-# move with the volatility overlay; split conformal fixes one width per fold from the
-# calibration residuals of the same Ridge model, so its line has far less to move
-# with. Whether the two lines separate in the direction that description predicts is
-# what the chart is for. A width that rises with volatility is the property that makes
-# an interval usable for position sizing, and a width that does not is why a marginal
-# coverage number can look fine while the interval fails when it matters.
+# **解读要点。** CQR 为每条观测单独确定宽度，因此折级均值可随波动指标变化；split conformal 则根据同一 Ridge 模型的校准残差，为每折固定一个宽度，所以其曲线变化空间较小。该图用于观察两条曲线是否按文字所述的方向分离。区间宽度随波动率上升，才使区间可用于确定仓位规模；若宽度不随之变化，就可能出现边际覆盖率看似正常、但在关键时期区间失效的情况。
 
 # %% [markdown] tags=[]
-# ## Conditional Coverage: Volatility Stratification
+# <a id="conditional-coverage-volatility-stratification"></a>
 #
-# Marginal coverage can mask conditional failures. If intervals
-# are too narrow during volatile periods, the model under-covers precisely
-# when uncertainty matters most. We stratify by realized volatility (|return|)
-# terciles and check coverage within each.
+# ## 条件覆盖率：按波动率分层
+#
+# 边际覆盖率可能会掩盖条件性的失败。如果波动时期的区间过窄，模型偏偏会在不确定性最重要时覆盖不足。我们按实际波动率（|return|）三分位分层，并检查每层的覆盖率。
 
 # %% tags=[]
-# |return| was recorded inside the fold loop, so it is aligned with `covered` row for row.
+# `|return|` 在折循环内记录，因此与 `covered` 逐行对齐。
 vol_arr = np.array(conformal_results["vol_proxy"])
 n_covered = len(conformal_results["sc"]["covered"])
 assert len(vol_arr) == n_covered, (
@@ -1057,7 +954,7 @@ assert len(vol_arr) == n_covered, (
 
 # %% tags=[]
 tercile_edges = np.quantile(vol_arr, [1 / 3, 2 / 3])
-tercile = np.digitize(vol_arr, tercile_edges)  # 0=low, 1=mid, 2=high
+tercile = np.digitize(vol_arr, tercile_edges)  # 0=低，1=中，2=高
 
 rows = []
 for method in ["sc", "cqr", "aci"]:
@@ -1074,62 +971,39 @@ tercile_table = pl.DataFrame(rows)
 tercile_table
 
 # %% [markdown] tags=[]
-# **Interpretation**: this is the most important table in the notebook, and it
-# undoes the comfortable reading of the marginal numbers.
+# **解读**：这是本 notebook 中最重要的表格，它推翻了对边际数值的乐观解读。
 #
-# Every method's marginal column sits near the target. Split by tercile, all three
-# break in the same place: they cover almost everything in the two quiet terciles
-# and fall far short in the high-volatility one. The marginal number is therefore
-# an average of over-covering where nothing is at stake and under-covering where
-# everything is, rather than a compromise between the terciles.
+# 每种方法的边际覆盖率都接近目标值。但按三分位拆分后，三者在同一位置都出现了问题：在两个较平静的三分位中几乎完全覆盖，在高波动三分位中则严重不足。因此，边际数值反映的是“不重要时期过度覆盖”与“风险最重时期覆盖不足”的平均，而非各三分位之间的折中。
 #
-# The adaptive methods narrow that shortfall rather than removing it. CQR's
-# quantile models and ACI's online feedback each recover something in the high
-# tercile over split conformal, at the cost of width elsewhere, and none of the
-# three comes near the target where volatility is high. The reason is shared: all
-# three draw their correction from a calibration set pooled across regimes, so the
-# interval a forecast receives during a volatility spike is set mostly by the quiet
-# days that dominate the calibration sample.
+# 自适应方法缩小了覆盖缺口，却未能将其消除。与 split conformal 相比，CQR 的分位数模型和 ACI 的在线反馈都改善了高波动三分位中的覆盖率，但代价是其他时期的区间变宽；而在高波动时期，三种方法都未能达到目标覆盖率。原因相同：三者都依据汇总了不同状态的校准集进行修正，因此波动飙升时的预测区间主要受校准样本中占多数的平静日期决定。
 #
-# Section 11.5 lists this among its warning signs: coverage far below the target
-# during volatility spikes indicates that the calibration distribution is stale or
-# poorly stratified. The response it prescribes is **regime-conditional
-# calibration**: partition the calibration scores by an ex-ante market state and
-# compute a separate correction within each.
+# 第 11.5 节将此情况列为警示信号之一：波动飙升时覆盖率远低于目标，说明校准分布已经过时，或分层不充分。建议采用**按市场状态进行条件校准**：根据事前可知的市场状态对校准分数分组，并在各组内分别计算修正值。
 #
-# For Chapter 19 the consequence is direct and uncomfortable. A strategy that
-# scales positions by interval width is relying on width to be honest exactly when
-# it is least honest. Sizing off these intervals would take the largest positions,
-# relative to true uncertainty, in the highest-volatility regime.
+# 对第 19 章而言，这一结论有直接影响且令人不安：按区间宽度缩放仓位的策略，会在区间最不诚实时依赖它的诚实度。若据此类区间确定仓位，那么在真实不确定性最高的高波动状态下，策略反而会持有最大的相对仓位。
 #
-# **Method note**: `|return|` is a crude regime proxy, and it is contaminated: it
-# is built from the realized outcome the interval is trying to cover, so the
-# high tercile partly selects for large residuals by construction. It is used here
-# because it needs no extra data. A production diagnostic should stratify on an
-# *ex-ante* state (trailing realized volatility, VIX level) known at decision time.
-# The direction of the finding is robust to this; the exact magnitudes are not.
+# **方法说明**：`|return|` 是较粗糙的市场状态代理指标，且存在信息污染：它由区间试图覆盖的实际结果构成，因此最高三分位在构造上会部分筛选出较大的残差。这里使用它是因为无需额外数据。生产诊断应按决策时已知的*事前*状态分层（例如历史实现波动率、VIX 水平）。这一问题的方向不受该限制影响，但具体数值会受影响。
 
 # %% tags=[]
-# Save results
+# 保存结果
 if NEED_TRAINING:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(conformal_results, RESULTS_PATH)
     print(f"Saved results to {display_path(RESULTS_PATH)}")
 
 # %% [markdown] tags=[]
-# ## Bridge to Position Sizing
+# <a id="bridge-to-position-sizing"></a>
 #
-# Conformal intervals translate directly into position sizes: wider intervals
-# mean more uncertainty, warranting smaller positions. This simple inverse
-# relationship previews the full framework in Chapter 19.
+# ## 衔接仓位规模
+#
+# Conformal 区间可直接映射到仓位规模：区间越宽表示不确定性越高，因此仓位应更小。这一简单反向关系预览了第 19 章将完整介绍的框架。
 
 # %% tags=[]
-# Simple inverse-width position sizing using CQR intervals from last fold
+# 使用最后一折的 CQR 区间，按区间宽度反向确定仓位
 cqr_widths = np.array(conformal_results["cqr"]["widths"])
-# Avoid division by zero; use median width as reference
+# 避免除以零，并将宽度中位数作为参照
 median_width = np.median(cqr_widths)
 position_weight = median_width / np.maximum(cqr_widths, 1e-10)
-position_weight = np.clip(position_weight, 0, 3)  # Cap at 3x median
+position_weight = np.clip(position_weight, 0, 3)  # 上限设为中位数宽度对应权重的 3 倍
 
 fig, ax = plt.subplots(figsize=(8, 4))
 ax.scatter(cqr_widths * 1e4, position_weight, alpha=0.1, s=5)
@@ -1145,49 +1019,22 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# The weight is the median width divided by the observation's own width, capped so
-# that no forecast can take an unbounded position however narrow its interval: the
-# flat stretch on the left of the chart is where the cap binds. Narrow intervals
-# take larger positions, wide ones reduce exposure. Chapter 19
-# integrates this with volatility forecasts and correlation estimates for
-# full portfolio construction.
+# 权重等于区间宽度中位数除以该观测自身的区间宽度，并设置上限，避免区间过窄的预测产生无限大仓位：图左侧的平坦区段就是上限生效的位置。区间较窄时仓位较大，区间较宽时则减少敞口。第 19 章将把这一方法与波动率预测和相关性估计结合起来，用于完整的投资组合构建。
 
 # %% [markdown] tags=[]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Split-conformal** provides valid coverage with minimal assumptions and is
-#    trivial to implement: fit a model, compute residuals on a held-out calibration
-#    set, take the quantile as interval half-width. It requires only exchangeability
-#    of calibration and test data, a weaker condition than Gaussianity.
+# ## 要点总结
 #
-# 2. **CQR** produces adaptive intervals that widen during volatile periods, making
-#    it more suitable for uncertainty-aware position sizing (Chapter 19). The
-#    cost is fitting two quantile regressors (computationally heavier) instead of one.
+# 1. **Split-conformal** 只需少量假设即可提供有效覆盖，且实现简单：拟合模型，在留出的校准集上计算残差，并将相应分位数作为区间半宽。它只要求校准集和测试集可交换，比高斯分布假设更弱。
 #
-# 3. **ACI** handles distribution shift by online-updating the miscoverage rate
-#    $\hat{\alpha}_t$, and "online" has to mean what the trading problem allows.
-#    On a panel, one $\hat{\alpha}_t$ serves every asset at a decision timestamp,
-#    and feedback waits for the label to resolve (21 sessions here). Both rules
-#    follow from what is known when the interval is priced: at a timestamp no
-#    asset's outcome has been observed yet, and a 21-session label does not exist
-#    for three weeks. A per-row update prices one ETF's interval from another's
-#    realized return, and its coverage reports on information the method never had.
+# 2. **CQR** 会生成自适应区间，在高波动时期加宽，因此更适合按不确定性确定仓位规模（第 19 章）。其代价是需要拟合两个分位数回归模型，计算量高于拟合一个模型。
 #
-# 4. All three methods land near the target marginally and all three under-cover,
-#    because walk-forward evaluation breaks the exchangeability the marginal
-#    guarantee assumes. **The marginal number is the least interesting one here.**
-#    Stratified by volatility tercile, every method covers almost everything on
-#    quiet days and misses badly on volatile ones. A method can hit its marginal
-#    target and still fail, in the same direction, in the regime where the width of
-#    the interval decides the position. Always check stratified coverage; the fix is
-#    regime-conditional calibration, not a different conformal variant.
+# 3. **ACI** 通过在线更新失覆盖率 $\hat{\alpha}_t$ 应对分布漂移；这里的“在线”必须遵守交易问题允许的信息范围。对于面板数据，同一决策时间戳的所有资产共用一个 $\hat{\alpha}_t$，而反馈要等标签确定后才能使用（此处为 21 个交易时段）。这是根据区间生成时可用信息得出的规则：在同一时间戳上，尚无资产的结果可知，而 21 时段期限的标签要等三周后才会产生。若逐行更新，就会用一只 ETF 的实际收益生成另一只 ETF 的区间，使覆盖率依赖于该方法当时并不具备的信息。
 #
-# 5. **Connection to portfolio construction**: Prediction intervals map directly
-#    to position sizes via an inverse-width rule. Wider intervals → smaller
-#    positions → automatic risk reduction when the model is uncertain. Chapter 19
-#    integrates this with volatility forecasts for full Kelly-style sizing. Carry
-#    takeaway 4 with you: this rule inherits the conditional-coverage gap, so it is
-#    least reliable exactly when position sizing matters most.
+# 4. 三种方法的边际覆盖率都接近目标值，但也都存在覆盖不足，因为 walk-forward 评估破坏了边际保证所需的可交换性。**此处最不值得关注的正是边际数值。** 按波动率三分位分层后，每种方法在平静日期几乎全部覆盖，在高波动日期却严重漏报。方法可能达到边际目标，却仍会在区间宽度决定仓位的市场状态下以同一方向失效。应始终检查分层覆盖率；解决方法是按市场状态条件校准，而非更换另一种 conformal 变体。
 #
-# **Next**: `07_case_study_insights` compares linear model performance across all nine case studies.
-# **Book**: Section 11.5 discusses conformal prediction theory and practical deployment.
+# 5. **与投资组合构建的联系**：通过区间宽度的反向关系，预测区间可直接映射为仓位规模。区间越宽 → 仓位越小 → 模型不确定时自动降低风险。第 19 章会将此方法与波动率预测结合起来，实现完整的 Kelly 式仓位配置。还需牢记第 4 点：该规则会继承条件覆盖缺口，因此恰好在仓位规模最重要时最不可靠。
+#
+# **下一步**：`07_case_study_insights` 比较九个案例研究中的线性模型表现。
+# **书中内容**：第 11.5 节讨论 conformal prediction 理论及其实践部署。

@@ -1,18 +1,12 @@
-"""Cross-case-study aggregation for chapter insight notebooks (Ch11–Ch15).
+"""第 11–15 章洞察笔记本使用的跨案例研究汇总工具。
 
-Wraps the per-case-study helpers in `model_analysis` with a thin "collect across
-N case studies" layer plus the plotters the insight chapters draw.
+在 `model_analysis` 各案例研究辅助函数外增加轻量的“跨 N 个案例研究汇总”层，并提供洞察章节所需的绘图函数。
 
-The chapters ask one question of nine case studies: which configuration ranked
-first, and how did it behave across folds? So the flow is always *select once,
-then derive* — `collect_rank1_per_cs` picks the winning configuration per case
-study, and everything else takes that frame rather than running its own
-selection and risking a different answer.
+这些章节对 9 个案例研究提出同一个问题：哪个配置排名第一，它在各折上的表现如何？因此流程始终是*先选择一次，再据此推导*——
+`collect_rank1_per_cs` 为每个案例研究选出获胜配置，其他所有分析都使用该数据帧，而不自行重新选择，避免得出不同答案。
 
-Selection compares only what is comparable. A configuration evaluated on three
-folds and one evaluated on six do not have comparable ICs, so candidates are
-first restricted to those covering every declared fold and the same number of
-days; only then does the highest daily-pooled IC win.
+选择时只比较可比结果。一个配置在 3 折上评估，另一个在 6 折上评估，二者的 IC 不可直接比较。因此，候选项必须先限制为覆盖所有声明折、且
+评估天数相同的配置；随后才选择日频汇总 IC 最高者。
 
 Usage::
 
@@ -40,8 +34,7 @@ from functools import lru_cache
 
 import polars as pl
 
-# ml4t.diagnostic dlopens cudart; load torch first so its bundled CUDA
-# runtime wins. Same pattern as case_studies/utils/model_analysis.py.
+# ml4t.diagnostic 会 dlopen cudart；应先加载 torch，使其捆绑的 CUDA 运行时优先。与 case_studies/utils/model_analysis.py 采用相同方式。
 import torch  # noqa: F401
 
 from case_studies.research.population import retired_prediction_hashes
@@ -63,16 +56,14 @@ LabelResolver = Callable[[str], str | None]
 
 
 class RegistrySelectionError(ValueError):
-    """Raised when registry candidates cannot support a comparable rank-one selection."""
+    """注册表候选项不足以支持可比的第一名选择时抛出。"""
 
 
 class IncomparableFoldGeometryError(RegistrySelectionError):
-    """Raised when two candidates each cover the declared fold count, but different folds.
+    """两个候选项均覆盖声明的折数，但所覆盖的折不同。
 
-    Distinct from "nothing reaches the declared count", which is a case study with no
-    complete candidate and is a reason to leave it out of a table. Two disagreeing
-    full-length geometries are a registry that cannot be ranked at all, so every caller
-    surfaces it rather than skipping the case study.
+    这不同于“没有候选项达到声明折数”：后者表示某案例研究没有完整候选项，因此可以不纳入表格。若两个完整折几何互相矛盾，则注册表根本无法
+    排名，所以所有调用方都会报告错误，而不是跳过该案例研究。
     """
 
 
@@ -80,7 +71,7 @@ def compare_ic_on_shared_timestamps(
     left: pl.DataFrame,
     right: pl.DataFrame,
 ) -> dict[str, float | int]:
-    """Average two IC series over their exact evaluation-timestamp intersection."""
+    """在两个 IC 序列评估时间戳的精确交集上求均值。"""
     required = {"date", "ic"}
     for name, frame in (("left", left), ("right", right)):
         missing = required - set(frame.columns)
@@ -120,12 +111,10 @@ def select_rank1(
     *,
     expected_fold_ids: Iterable[int],
 ) -> dict:
-    """Select the best configuration among those that are comparable.
+    """在可比候选项中选择最佳配置。
 
-    A candidate is comparable when it reports every declared fold with a finite
-    IC and covers the same number of days as the best-covered candidate. Ranking
-    IC across candidates that saw different folds or different days would reward
-    a short evaluation window rather than a better model.
+    候选项只有在每个声明折上都有有限 IC，且覆盖天数与覆盖面最大的候选项相同时，才可参与比较。若对在不同折或不同天数上评估的候选项直接按 IC
+    排名，就会奖励较短的评估窗口，而非更好的模型。
     """
     metric_columns = {
         "prediction_hash",
@@ -192,35 +181,23 @@ def select_rank1(
 
 
 def resolve_expected_fold_ids(folds: pl.DataFrame, n_folds: int) -> tuple[int, ...]:
-    """The fold ids a comparable candidate has to report, read off the candidates.
+    """从候选项中读取可比候选必须报告的折编号。
 
-    This answers comparability within one (case study, family, label) group and nothing
-    else. Whether that group covers the case study's whole fold grid is a different
-    question, answered by `canonical_fold_ids` and carried on the selected row as
-    ``n_folds_canonical`` and ``covers_fold_grid``.
+    此函数只判断同一个 (case study, family, label) 分组内部的可比性。该分组是否覆盖案例研究的完整折网格是另一问题，由 `canonical_fold_ids`
+    回答，并通过 ``n_folds_canonical`` 和 ``covers_fold_grid`` 两列保存在选中行中。
 
-    Neither live spec shape declares *which* folds a run used. Identity v3 nests a fold
-    count under ``computation.expected_prediction_keys`` and the v2 shape carries
-    ``n_folds`` at the top level; `declared_fold_count` reads both and there is no
-    fold-id list in either. Every caller used to substitute ``range(n_folds)``, which is
-    right only where the ids run contiguously from zero, and one live group breaks it:
-    ``us_equities_panel/deep_learning/fwd_ret_5d`` declares four folds and all 30 of its
-    prediction sets report 0, 5, 10 and 15, so every candidate failed the comparison and
-    `select_rank1` raised on a case study it had selected from before those rows existed.
+    当前两种 spec 格式都不声明某次运行使用了*哪些*折。身份版本 3 将折数嵌套在 ``computation.expected_prediction_keys`` 中，版本 2
+    则在顶层记录 ``n_folds``；`declared_fold_count` 同时读取两种格式，但两者都不包含折编号列表。过去所有调用方都用 ``range(n_folds)``
+    代替实际折编号；只有编号从 0 开始连续排列时才正确，而一个现存分组不符合该条件：``us_equities_panel/deep_learning/fwd_ret_5d`` 声明
+    有 4 折，其 30 个预测集均报告 0、5、10、15，因此所有候选项都未通过比较，`select_rank1` 在已有选择结果、尚未出现这些记录时却抛出了异常。
 
-    **Those ids are canonical and the run is a subsample, not a renumbering.**
-    ``us_equities_panel/12_dl_weekly`` sets ``MAX_FOLDS = 4`` and takes four of the case
-    study's sixteen modelling folds evenly spaced, keeping each one's canonical id. So a
-    count comparison is self-referential here: the run declares the size of the subsample
-    it chose and passes its own test. That is why completeness is measured against the
-    grid instead, and why this function does not decide it.
+    **这些编号是规范编号，运行使用的是子样本，而不是重新编号。** ``us_equities_panel/12_dl_weekly`` 设置 ``MAX_FOLDS = 4``，从该案例研究
+    的 16 个建模折中等间距选取 4 折，并保留每折的规范编号。因此在此按折数判断完整性会形成循环定义：运行声明了自己所选子样本的大小，再用该
+    声明验证自身。完整性必须根据折网格判断，所以此函数不负责作出该判断。
 
-    The ids come from the candidates that reach the declared count: those reporting
-    exactly ``n_folds`` distinct folds must agree on which ones, and the agreed set is
-    what the gate compares against. A candidate reporting fewer is still refused - a
-    shorter evaluation is an easier one. Two disagreeing full-length geometries in one
-    group are not comparable to each other either, so that raises rather than letting the
-    more numerous one define the standard.
+    折编号取自达到声明折数的候选项：恰好报告 ``n_folds`` 个不同折的候选项必须对折编号达成一致，校验门将按该共同编号集进行比较。报告折数
+    更少的候选项仍会被拒绝——较短的评估更容易。若同一分组内两个完整折几何不一致，二者也不可比较；此时应抛出异常，而不是让出现次数更多的
+    几何定义标准。
     """
     if n_folds <= 0:
         raise RegistrySelectionError("n_folds is not declared")
@@ -248,32 +225,21 @@ def resolve_expected_fold_ids(folds: pl.DataFrame, n_folds: int) -> tuple[int, .
 
 @lru_cache(maxsize=256)
 def canonical_fold_ids(case_study: str, label: str) -> tuple[int, ...] | None:
-    """The case study's whole modelling fold grid for one label, or ``None``.
+    """返回某个标签对应的案例研究完整建模折网格；无法推导时返回 ``None``。
 
-    ``None`` means the grid is not derivable here, and there are exactly two ways to get
-    it. The first is boundaries carrying a time of day, which today means the two intraday
-    case studies: `modeling_fold_boundaries` runs its boundaries through `fold_boundary_date`,
-    which refuses a timestamp carrying a time of day - "the spans that read it are daily,
-    so truncating it would move the fold". That is 28 of the corpus's 105 (case study,
-    family, label) groups, all of them `crypto_perps_funding` at eight-hourly and
-    `nasdaq100_microstructure` at five, fifteen and sixty minutes. The second is the label
-    surface not being on disk, where `modeling_fold_boundaries` returns ``None`` outright:
-    `case_studies/*/labels` is gitignored and the reader bundle ships `run_log/` alone, so
-    a reader who downloaded artifacts to run the insight chapters without training gets
-    this for every label, not just the intraday ones.
+    ``None`` 表示此处无法推导网格，且只有两种原因。第一种是边界带有具体时刻；目前对应两个日内案例研究：`modeling_fold_boundaries` 会将边界
+    传给 `fold_boundary_date`，而后者会拒绝带时刻的时间戳，因为“读取这些边界的区间按日计算，截断时刻会改变折”。这占整个语料 105 个
+    (case study, family, label) 分组中的 28 个，分别是 8 小时频率的 `crypto_perps_funding`，以及 5、15、60 分钟频率的
+    `nasdaq100_microstructure`。第二种原因是标签数据文件不在磁盘上，此时 `modeling_fold_boundaries` 会直接返回 ``None``：
+    `case_studies/*/labels` 被 gitignore 排除，读者包只包含 `run_log/`，因此，未训练、仅下载产物来运行洞察章节的读者会对每个标签（而不只是
+    日内标签）得到该结果。
 
-    Both are the same answer to the caller - completeness was not measured, which is not
-    the same as a group measured and found complete - and the selected rows keep that apart
-    from a measurement by carrying ``n_folds_canonical`` as null rather than as a number.
-    A consumer that prints an exclusion list has to say how many cells were never measured,
-    or its "none" reads as "every cell was checked".
+    对调用方而言，这两种情况都表示未测量完整性；这不同于某个分组已经测量并确认完整。选中行会将 ``n_folds_canonical`` 设为 null，而不是数值，
+    以区分未测量与已测量。生成排除列表的调用方必须说明有多少单元从未测量，否则“无排除项”会被误读为“每个单元都已检查”。
 
-    A misconfiguration is not swallowed. `_derive_modeling_splits` raises `ValueError`
-    deliberately for config drift - a label with a parquet but no declared buffer, or one
-    whose parquet carries neither ``timestamp`` nor ``date`` - and `cv_window` states that
-    as a loud-fail contract. Caught here it would arrive as a third meaning of ``None`` and
-    the cell would sit in a census under the rule written for the intraday case studies with
-    nothing printed.
+    配置错误不会被吞掉。`_derive_modeling_splits` 会有意对配置漂移抛出 `ValueError`——例如标签 parquet 存在但未声明 buffer，或 parquet 中既没有
+    ``timestamp`` 也没有 ``date``；`cv_window` 将此规定为必须明确失败的契约。若在此捕获异常，它就会成为 ``None`` 的第三种含义，且该单元
+    会按日内案例研究的规则进入统计，但没有任何提示。
     """
     try:
         boundaries = modeling_fold_boundaries(case_study, label)
@@ -287,14 +253,11 @@ def canonical_fold_ids(case_study: str, label: str) -> tuple[int, ...] | None:
 def _fold_grid_columns(
     case_study: str, label: str, expected_fold_ids: tuple[int, ...]
 ) -> dict[str, int | bool | None]:
-    """How much of the case study's fold grid the selected candidate actually scored.
+    """所选候选项实际评估了案例研究折网格的多少部分。
 
-    Carried on every selected row so a consumer that claims completeness can honour it.
-    `13_dl_time_series/12_case_study_insights`'s horizon figure is the one that has to:
-    it draws a line per case study across labels against a shared "average daily IC"
-    axis, and ``us_equities_panel/fwd_ret_5d`` is a Friday-resampled panel scored on four
-    of sixteen folds, so joining it to the daily ``fwd_ret_1d`` point would draw two
-    different quantities as one moving with horizon.
+    每条选中记录都携带该值，使声称覆盖完整网格的调用方能遵循这一信息。`13_dl_time_series/12_case_study_insights` 的预测期图必须使用该字段：
+    图中按标签绘制每个案例研究的一条折线，共享的纵轴是“平均日频 IC”；但 ``us_equities_panel/fwd_ret_5d`` 是按周五重采样的面板，只评估了
+    16 折中的 4 折。若将其与日频 ``fwd_ret_1d`` 点连接起来，就会在同一条随预测期变化的曲线上混合两个不同量。
     """
     canonical = canonical_fold_ids(case_study, label)
     return {
@@ -309,25 +272,19 @@ def _fold_grid_columns(
 def _raw_primary_candidates(
     case_study: str, family: str, label: str
 ) -> tuple[pl.DataFrame, pl.DataFrame, int]:
-    """Candidate rows for one (case study, family, label), retired generations removed.
+    """返回一个 (case study, family, label) 的候选行，并移除已退役的版本。
 
-    Two things about this query are load-bearing and were both absent until 2026-09-18.
+    该查询有两项关键逻辑，直到 2026-09-18 才补齐。
 
-    It selects the ``auc_*`` columns beside the ``ic_*`` ones. They sit in the same
-    ``prediction_metrics`` row and the chapters print them: Chapter 11's Table 11.6 has a
-    "Native AUC" column and Chapter 12's Table 12.4 a "Classifier -> AUC" column, and
-    neither notebook could reproduce its own published table because the query named the
-    seven IC columns and none of the five AUC ones.
+    查询除 ``ic_*`` 列外，还会选取 ``auc_*`` 列。两者位于同一条 ``prediction_metrics`` 记录中，章节也会展示 AUC：第 11 章表 11.6 有
+    "Native AUC" 列，第 12 章表 12.4 有 "Classifier -> AUC" 列。此前查询只指定了 7 个 IC 列，未指定 5 个 AUC 列，因此两个笔记本都
+    无法复现自己已经发布的表格。
 
-    It drops the generations a refit has retired. A registry keeps every generation - the
-    record of what was superseded is evidence - and supersession is recorded one layer up,
-    in ``official_populations``, so a reader that joins ``training_runs`` to
-    ``prediction_metrics`` directly ranks history along with the present. That is not a
-    neutral error: a superseded generation is often the one that was refitted *because* it
-    was short or narrow, and a shorter or narrower sample is an easier one, so the stale
-    rows run toward the top of the ranking. Measured on ``cme_futures`` 2026-09-18, the
-    retired deep-learning generation covers 27,326 of 38,262 declared (entity, session)
-    pairs, 71.4%, and outranked the complete refit that replaced it.
+    查询会剔除被重新拟合所退役的版本。注册表保留每一代记录——哪些记录被替代本身就是证据——而替代关系保存在上层的
+    ``official_populations`` 中。因此，若读取者直接连接 ``training_runs`` 和 ``prediction_metrics``，就会把历史结果与当前结果一起排名。
+    这不是中性的误差：被替代版本往往正是因为样本太短或覆盖太窄而重新拟合的版本；更短、更窄的样本更容易获得较好表现，因此过期行会偏向排名前列。
+    2026-09-18 在 ``cme_futures`` 上实测：被退役的深度学习版本覆盖 38,262 个已声明 (entity, session) 对中的 27,326 个，即 71.4%，
+    排名高于取代它的完整重拟合结果。
     """
     db_path = get_case_study_dir(case_study) / "run_log" / "registry.db"
     if not db_path.exists():
@@ -364,19 +321,12 @@ def _raw_primary_candidates(
         ).fetchall()
         retired = retired_prediction_hashes(db)
     rows = [row for row in rows if row["prediction_hash"] not in retired]
-    # The fold frame is restricted to the prediction sets the metrics frame holds, and
-    # that is not the same filter as dropping the retired ones. The metrics query joins
-    # `prediction_metrics` and the fold query does not, and the two tables are written by
-    # separate calls - `register_prediction_set` then `register_fold_metrics` - so a set
-    # interrupted between them, or registered with `metrics=None`, has fold rows and no
-    # metrics row. It is unrankable, and it used to reach `resolve_expected_fold_ids`
-    # anyway: a full-length but differently numbered geometry from one raised
-    # `IncomparableFoldGeometryError` and stopped a whole chapter over a candidate
-    # `select_rank1` could never have returned. Restricted here rather than at each call
-    # site because the three collectors that take this frame resolve a geometry from it
-    # and only one of them had the guard. `collect_checkpoint_fold_trajectories` is a
-    # fourth resolver and does not take this frame - it queries the registry itself, and
-    # carries the same two filters inline.
+    # 折数据帧只保留指标数据帧中存在的预测集；这与剔除已退役记录的筛选条件不同。指标查询连接 `prediction_metrics`，折查询不连接；两张表又由
+    # 两次独立调用写入——先 `register_prediction_set`，再 `register_fold_metrics`——因此若两次调用之间进程中断，或登记时传入 `metrics=None`，
+    # 就会出现有折行、无指标行的预测集。它无法排名，却过去仍会传入 `resolve_expected_fold_ids`：来自该集的完整折数但编号不同的几何会触发
+    # `IncomparableFoldGeometryError`，导致整个章节因一个 `select_rank1` 永远不会返回的候选项而停止。这里统一过滤，而不是在每个调用点分别处理，
+    # 因为使用此数据帧的三个汇总函数都从中解析几何，但只有一个做了保护。第四个解析函数 `collect_checkpoint_fold_trajectories` 不使用此数据帧，
+    # 而是自行查询注册表，并在查询中执行相同的两个筛选条件。
     rankable = {row["prediction_hash"] for row in rows}
     fold_rows = [
         row
@@ -401,11 +351,9 @@ def collect_rank1_per_cs(
     family: str,
     label_resolver: LabelResolver | None = None,
 ) -> pl.DataFrame:
-    """Rank-one configuration per case study, by daily-pooled IC.
+    """按日频汇总 IC 为每个案例研究选出排名第一的配置。
 
-    A case study with no registry rows for this family is left out of the
-    result, so an absent case study shows up as a missing row rather than an
-    exception. Every other collector takes the frame this returns.
+    某案例研究若没有该模型族的注册表记录，则不纳入结果；因此缺少该案例研究时表现为缺行，而不是异常。其他所有汇总函数都使用此函数返回的数据帧。
     """
     rows = []
     for case_study in case_studies:
@@ -432,7 +380,7 @@ def collect_rank1_per_cs(
 
 
 def collect_fold_ic_per_cs(rank1: pl.DataFrame) -> pl.DataFrame:
-    """Per-fold IC for each configuration `collect_rank1_per_cs` selected."""
+    """返回 `collect_rank1_per_cs` 为每个案例研究选出的配置的逐折 IC。"""
     rows = []
     for selected in rank1.iter_rows(named=True):
         db_path = get_case_study_dir(selected["case_study"]) / "run_log" / "registry.db"
@@ -462,7 +410,7 @@ def collect_fold_ic_per_cs(rank1: pl.DataFrame) -> pl.DataFrame:
 
 
 def collect_checkpoint_fold_trajectories(rank1: pl.DataFrame) -> pl.DataFrame:
-    """Per-fold IC at every checkpoint of each selected training run."""
+    """返回每个选中训练运行在所有检查点上的逐折 IC。"""
     rows = []
     for selected in rank1.iter_rows(named=True):
         spec = json.loads(selected["spec_json"])
@@ -475,17 +423,10 @@ def collect_checkpoint_fold_trajectories(rank1: pl.DataFrame) -> pl.DataFrame:
         uri = f"file:{db_path}?mode=ro"
         with sqlite3.connect(uri, uri=True) as db:
             db.row_factory = sqlite3.Row
-            # Joined to `prediction_metrics` and filtered for retired hashes for the
-            # same reasons `_raw_primary_candidates` does both, and this is the fourth
-            # site that resolves a fold geometry. A checkpoint with fold rows and no
-            # metrics row is unrankable and would still set the standard here, and a
-            # retired generation under this same `training_hash` would too. Chapter 13
-            # calls this collector immediately after rank-one selection, so without the
-            # join the chapter dies one cell past the one the restriction fixed, saying
-            # the fold geometries disagree rather than that a registration is stray.
-            # Measured 2026-09-19 across all nine canonical registries: no metric-less
-            # validation prediction set and no duplicate (training_hash,
-            # checkpoint_value) group, so nothing reaches it today.
+            # 按 `_raw_primary_candidates` 的相同理由连接 `prediction_metrics` 并筛除已退役哈希；这里是第四个解析折几何的位置。只有折行、没有指标行的
+            # 检查点无法排名，却仍会在此处设定比较标准；同一 `training_hash` 下的退役版本也会如此。第 13 章在排名第一选择后立即调用此汇总函数，
+            # 因此若没有连接表，章节只会比前一处限制晚一个单元格停止，并错误报告折几何不一致，而不是指出登记记录多余。
+            # 2026-09-19 对全部 9 个标准注册表实测：没有缺少指标的验证预测集，也没有重复的 (training_hash, checkpoint_value) 组，因此当前不会触发此处错误。
             checkpoint_rows = db.execute(
                 """
                 SELECT p.prediction_hash, p.checkpoint_value, fm.fold_id, fm.ic
@@ -546,17 +487,14 @@ def conformal_coverage_for_selected_prediction(
     levels: tuple[float, ...] = (0.80, 0.90, 0.95),
     embargo_steps: int | None = None,
 ) -> pl.DataFrame:
-    """Realised coverage of the sizing widths, for one exact selected prediction artifact.
+    """计算一个精确选中预测产物中仓位宽度的实际覆盖率。
 
-    Measured on the estimator `conformal_weighted` allocates with - see
-    :func:`~case_studies.utils.conformal.walk_forward_conformal_coverage`, which also states
-    why the figure is a diagnostic of residual dispersion rather than a guarantee.
+    对 `conformal_weighted` 实际用于仓位配置的估计器进行测量——参见
+    :func:`~case_studies.utils.conformal.walk_forward_conformal_coverage`，其中还说明了该图为何用于诊断残差离散程度，而非提供保证。
 
-    ``embargo_steps`` defaults to :func:`~case_studies.utils.conformal.sizing_conformal_lag`
-    for this row's case study and label.
-    The label is taken from the selected row where it carries one and from the training spec
-    otherwise - `us_equities_panel/15_model_analysis` attaches it to the returned frame rather
-    than to the row it passes, and both know the same label.
+    ``embargo_steps`` 默认为该行所属案例研究和标签对应的 :func:`~case_studies.utils.conformal.sizing_conformal_lag`。
+    若选中行包含标签，则从该行读取；否则从训练 spec 读取——`us_equities_panel/15_model_analysis` 将标签附加到返回的数据帧，而不是传入的
+    行中，但两处标签相同。
     """
     required = {
         "case_study",
@@ -605,17 +543,12 @@ def conformal_coverage_for_selected_prediction(
     usable = predictions.drop_nulls(required_columns)
     for column in ("y_true", "y_score"):
         usable = usable.filter(pl.col(column).cast(pl.Float64, strict=False).is_finite())
-    # The artifact has to carry every fold the spec declared. It is compared by count
-    # rather than against ``range(n_folds)`` because a run may number its folds any way
-    # it likes and one live sweep does: ``us_equities_panel/deep_learning/fwd_ret_5d``
-    # declares four folds and writes 0, 5, 10 and 15.
+    # 产物必须覆盖 spec 声明的所有折。这里按数量比较，而不与 ``range(n_folds)`` 比较，因为运行可以采用任意折编号；一个现有 sweep 就是如此：
+    # ``us_equities_panel/deep_learning/fwd_ret_5d`` 声明 4 折，实际编号为 0、5、10、15。
     #
-    # The exact geometry is available - ``fold_metrics`` is keyed by ``prediction_hash``
-    # and records the ids this run scored - and the count is used instead because nothing
-    # downstream reads an id at all. `walk_forward_widths` selects ``fold_id`` and carries
-    # it to the output untouched; precedence comes from the ``step`` index built off the
-    # unique timestamps, so relabelling every fold changes no width. What would break the
-    # calibration is a fold that is missing, and that is what the count catches.
+    # 精确折几何也可获取——``fold_metrics`` 以 ``prediction_hash`` 为键记录本次运行评分所用的编号——但此处使用数量，因为下游完全不读取编号。
+    # `walk_forward_widths` 会选取 ``fold_id`` 并原样传递到输出；先后次序由基于不同时间戳构建的 ``step`` 索引决定，因此重命名所有折不会改变
+    # 任一宽度。会破坏校准的是折缺失，而数量检查正是为了捕获这一情况。
     fold_ids = sorted(usable["fold_id"].unique().to_list())
     if len(fold_ids) != n_folds:
         raise RegistrySelectionError(
@@ -658,10 +591,9 @@ def collect_grid_per_cs(
     label_resolver: LabelResolver | None = None,
     config_parser: Callable[[str], dict] | None = None,
 ) -> pl.DataFrame:
-    """Best checkpoint of every configuration, per case study.
+    """按案例研究返回每个配置的最佳检查点。
 
-    `collect_rank1_per_cs` keeps one row per case study; this keeps the whole
-    grid, so a chapter can show the spread the winner came from.
+    `collect_rank1_per_cs` 为每个案例研究保留一行；此函数保留完整网格，使章节能够展示获胜配置所在的结果分布。
     """
     rows = []
     for case_study in case_studies:
@@ -669,8 +601,7 @@ def collect_grid_per_cs(
         metrics, folds, n_folds = _raw_primary_candidates(case_study, family, label)
         if metrics.is_empty() or n_folds <= 0:
             continue
-        # Resolved once over the whole group: a configuration whose candidates are all
-        # short would otherwise define its own standard and rank against complete ones.
+        # 在整个分组上只解析一次：否则候选项都较短的配置会自行定义标准，再与完整候选项比较排名。
         try:
             expected_fold_ids = resolve_expected_fold_ids(folds, n_folds)
         except IncomparableFoldGeometryError as exc:
@@ -678,9 +609,7 @@ def collect_grid_per_cs(
         except RegistrySelectionError:
             continue
         selected = []
-        # `Series.unique` does not define an order, so this loop set `dl_grid`'s row
-        # order and every group order downstream of it. Sorted, the frame is a function
-        # of the registry.
+        # `Series.unique` 不保证顺序，因此此循环决定 `dl_grid` 的行顺序以及下游每个分组的顺序。排序后，数据帧将由注册表内容唯一决定。
         for config_name in sorted(metrics["config_name"].unique().to_list()):
             config_metrics = metrics.filter(pl.col("config_name") == config_name)
             try:
@@ -692,7 +621,7 @@ def collect_grid_per_cs(
         if not selected:
             continue
         full_days = max(float(row["ic_n_days"]) for row in selected)
-        # Loop-invariant, and not free: it reads the label parquet's time column.
+        # 循环不变项，但并非零成本：此操作会读取标签 parquet 的时间列。
         grid_columns = _fold_grid_columns(case_study, label, expected_fold_ids)
         for selected_row in selected:
             if float(selected_row["ic_n_days"]) != full_days:
@@ -714,10 +643,9 @@ def collect_multi_label_per_cs(
     family: str,
     labels: list[str] | Callable[[str], list[str]],
 ) -> pl.DataFrame:
-    """Rank-one configuration per case study and label.
+    """按案例研究和标签返回排名第一的配置。
 
-    `labels` is either one list applied to every case study, or a callable
-    `case_study -> list[label]` where the label sets differ.
+    `labels` 可以是应用于所有案例研究的一个列表，也可以是 `case_study -> list[label]` 形式的可调用对象，供各案例研究标签集不同时使用。
     """
     rows = []
     for case_study in case_studies:
@@ -749,7 +677,7 @@ def collect_multi_label_per_cs(
 
 
 def collect_gbm_checkpoint_trajectories(rank1: pl.DataFrame) -> pl.DataFrame:
-    """Learning curve for each selected GBM training run."""
+    """绘制每个选中 GBM 训练运行的学习曲线。"""
     from case_studies.utils.registry import get_training_dir
 
     frames = []
@@ -787,12 +715,10 @@ def load_gbm_feature_importance(
     top_n: int,
     num_iteration: int | None = None,
 ) -> pl.DataFrame:
-    """Load booster importance from one selected GBM training identity.
+    """从一个选中的 GBM 训练身份读取 booster 特征重要性。
 
-    Training saves every boosting round, while a configuration is selected at one
-    checkpoint along that trajectory. Pass that checkpoint as `num_iteration` and
-    the importance is measured over the first that many trees, which is the model
-    the selection actually chose; leave it None to read the whole booster.
+    训练过程保存每一轮 boosting 的状态，而配置是在该轨迹的某个检查点处选出的。将该检查点传给 `num_iteration`，重要性就按前相应数量的树
+    计算，即按选择实际采用的模型计算；传入 None 则读取整个 booster。
     """
     import lightgbm as lgb
 
@@ -845,15 +771,15 @@ def plot_cross_cs_forest(
     figsize: tuple[float, float] | None = None,
     sig_t: float = 2.0,
 ):
-    """Forest of rank-1 daily-pooled IC ± HAC 95% CI per case study.
+    """绘制每个案例研究排名第一的日频汇总 IC 及 HAC 95% CI 森林图。
 
-    Marker style encodes whether the HAC CI excludes zero:
-      - filled circle: |t_hac| > sig_t (distinguishable from zero)
-      - open circle:  |t_hac| ≤ sig_t (overlaps zero)
+    标记样式表示 HAC CI 是否排除零：
+      - 实心圆：|t_hac| > sig_t（与零可区分）
+      - 空心圆：|t_hac| ≤ sig_t（区间与零重叠）
 
-    Y-axis order is ascending by `sort_by`, so the largest value sits at top.
+    Y 轴按 `sort_by` 升序排列，因此最大值位于顶部。
 
-    Returns (fig, ax).
+    返回 (fig, ax)。
     """
     import matplotlib.pyplot as plt
     import numpy as np
@@ -931,10 +857,9 @@ def plot_per_fold_violin(
     figsize: tuple[float, float] | None = None,
     jitter_color: str = "#3B82F6",
 ):
-    """Box-plus-scatter of per-fold IC across case studies.
+    """以箱线图叠加散点的方式展示各案例研究逐折 IC。
 
-    `fold_df` must carry columns `short_name` and `ic`. `order` is the CS
-    display order (left → right). CSs absent from `fold_df` are skipped.
+    `fold_df` 必须包含 `short_name` 和 `ic` 列。`order` 指案例研究的显示顺序（从左到右）。`fold_df` 中缺少的案例研究会跳过。
     """
     import matplotlib.pyplot as plt
     import numpy as np
@@ -966,14 +891,11 @@ def plot_per_fold_violin(
 
 
 def _rank1_full_coverage_hash(case_study: str, label: str) -> str | None:
-    """Validation prediction_hash of the highest daily-IC linear config with NO dropped fold.
+    """返回没有遗漏任何折的线性配置中日频 IC 最高者的验证 prediction_hash。
 
-    Selection is coverage-aware: a configuration whose path zeroes out on some
-    fold leaves that fold's IC NULL and pools its daily IC over fewer days,
-    which can make a naive ``MAX(ic_mean_daily)`` crown a config scored on a
-    non-comparable subset. We therefore rank only among configs whose
-    fold_metrics carry no NULL IC. Returns None if the registry has no
-    full-coverage linear row for that label.
+    选择过程会考虑覆盖范围：若配置在某折上的路径输出全零，该折 IC 就为 NULL，其日频 IC 也会在更少天数上汇总；因此，直接使用
+    ``MAX(ic_mean_daily)`` 可能会让一个只在不可比子集上评分的配置获胜。我们只在 fold_metrics 中所有 IC 均非 NULL 的配置之间排名。若
+    注册表中该标签没有覆盖完整的线性配置记录，则返回 None。
     """
     db_path = get_case_study_dir(case_study) / "run_log" / "registry.db"
     if not db_path.exists():
@@ -1011,21 +933,15 @@ def plot_rolling_daily_ic(
     colors: list[str] | None = None,
     selected_prediction_hashes: dict[str, str] | None = None,
 ):
-    """Rolling-mean daily-IC persistence chart for the rank-1 linear fit per case study.
+    """绘制每个案例研究排名第一的线性模型日频 IC 滚动均值持续性图。
 
-    For each case study, take the coverage-aware rank-1 linear configuration
-    (highest daily IC with no dropped fold), load its per-day IC series from
-    ``daily_metrics.parquet``, average across overlapping folds per calendar
-    day, and plot a ``window``-day rolling mean (63 ≈ three trading months).
+    对每个案例研究，选择覆盖范围完整的排名第一线性配置（无折遗漏时日频 IC 最高），从 ``daily_metrics.parquet`` 加载逐日 IC 序列，按日历日
+    对重叠折取均值，再绘制 ``window`` 日滚动均值（63 ≈ 三个交易月）。
 
-    Case studies cover different validation windows, so they cannot share a
-    calendar axis unless their periods overlap. With ``common_window=True``
-    the series are clipped to the intersection of all input case studies'
-    spans — pass only case studies whose windows overlap (e.g. ``etfs`` and
-    ``fx_pairs`` over 2016–2023). Case studies without a daily-IC series are
-    skipped.
+    各案例研究覆盖的验证窗口不同，因此除非时间段有重叠，否则不能共用日历轴。设置 ``common_window=True`` 时，序列会截取到所有输入案例研究
+    时间跨度的交集——因此只应传入时间窗口重叠的案例研究（例如 2016–2023 年的 ``etfs`` 和 ``fx_pairs``）。没有日频 IC 序列的案例研究会跳过。
 
-    Returns (fig, ax).
+    返回 (fig, ax)。
     """
     import matplotlib.pyplot as plt
 
@@ -1092,7 +1008,7 @@ def plot_rolling_daily_ic(
     return fig, ax
 
 
-# Horizon → trading-day mapping shared by all chapter insight notebooks.
+# 所有章节洞察笔记本共用的预测期 → 交易日映射。
 HORIZON_DAYS: dict[str, float] = {
     "fwd_ret_5m": 5 / (6.5 * 60),
     "fwd_ret_15m": 15 / (6.5 * 60),
@@ -1118,11 +1034,10 @@ def plot_multi_label_horizon(
     figsize: tuple[float, float] = (10, 5),
     palette: list[str] | None = None,
 ):
-    """Faceted horizon plot: daily-pooled IC vs trading-day horizon per CS.
+    """分面展示每个案例研究的日频汇总 IC 与交易日预测期之间的关系。
 
-    `horizon_df` must carry `short_name`, `label`, `ic_mean_daily`, `ic_ci_lo`,
-    `ic_ci_hi`. CSs with fewer than `min_labels_per_cs` mapped horizons are
-    omitted from the figure (a coverage fact, not a defect).
+    `horizon_df` 必须包含 `short_name`、`label`、`ic_mean_daily`、`ic_ci_lo`、`ic_ci_hi`。映射预测期少于 `min_labels_per_cs` 个的案例研究会
+    从图中省略（这是覆盖情况，不是缺陷）。
     """
     import matplotlib.pyplot as plt
 
@@ -1160,16 +1075,11 @@ def plot_multi_label_horizon(
     markers = ["o", "s", "D", "^", "v", "P", "X", "*"]
     linestyles = ["-", "--", "-.", ":", "-", "--", "-.", ":"]
     for idx, cs in enumerate(cs_sorted):
-        # Sorted on (horizon_days, label). HORIZON_DAYS maps several labels onto one
-        # value - fwd_ret_1d and fwd_ret_24h onto 1.0, fwd_ret_5d and
-        # fwd_ret_risk_adj_5d onto 5.0, fwd_ret_21d, fwd_ret_1m and fwd_ret_1m_win onto
-        # 21.0 - so a case study carrying both members of a pair has two points at one x
-        # and the tie order decides which the line reaches first. The tie is live, not
-        # hypothetical: measured 2026-09-19, SP500 Eq+Opt has fwd_ret_5d and
-        # fwd_ret_risk_adj_5d in the deep_learning census, and gbm, linear and tabular_dl
-        # each add US Firms at fwd_ret_1m against fwd_ret_1m_win. Sorting on the horizon
-        # alone left the drawn order a property of the frame; it happens to match today,
-        # so pinning it moves no committed figure.
+        # 按 (horizon_days, label) 排序。HORIZON_DAYS 会将多个标签映射到同一个预测期——fwd_ret_1d 和 fwd_ret_24h 映射到 1.0，
+        # fwd_ret_5d 和 fwd_ret_risk_adj_5d 映射到 5.0，fwd_ret_21d、fwd_ret_1m 和 fwd_ret_1m_win 映射到 21.0——因此，同一案例研究
+        # 若同时包含一对标签，图上会在同一 x 位置出现两个点，平局时的排序决定折线先连接哪一个。这种平局实际存在，并非假设：2026-09-19 实测，
+        # SP500 Eq+Opt 的 deep_learning 统计中同时有 fwd_ret_5d 和 fwd_ret_risk_adj_5d；gbm、linear、tabular_dl 也都将 US Firms 的
+        # fwd_ret_1m 与 fwd_ret_1m_win 同时纳入。只按预测期排序会让绘图顺序取决于数据帧的行顺序；目前恰好相同，因此固定平局顺序不会改变任何已提交图表。
         sub = plot_df.filter(pl.col("short_name") == cs).sort(["horizon_days", "label"])
         if sub.height < 2:
             continue
@@ -1202,9 +1112,9 @@ def plot_multi_label_horizon(
 
 
 def parse_gbm_config(config: str) -> dict:
-    """Decode a GBM `config_name` into profile / loss / leaves / objective_kind.
+    """将 GBM `config_name` 解码为 profile / loss / leaves / objective_kind。
 
-    Examples
+    示例
     --------
     >>> parse_gbm_config("leaves_31_huber")
     {"profile": "leaves_31", "loss": "huber", "leaves": 31, "objective_kind": "regression"}
@@ -1242,32 +1152,21 @@ SYMMETRY_TABLE_SCHEMA: dict[str, pl.DataType] = {
     "n_b": pl.Int64,
     "n_b_days": pl.Int64,
 }
-"""The columns of the Chapter 11 and 12 symmetry tables, declared once.
+"""第 11、12 章对称性表格的列，只在此声明一次。
 
-A full schema and not ``schema_overrides``: `discover_symmetry_pairs` can legitimately
-return nothing - every declared pair skipped, or a registry with no classification runs
-for this family - and a frame built from an empty list with partial overrides has no
-string columns at all, so selecting ``short_name`` raises ``ColumnNotFoundError`` and the
-skip reasons, which on that path are the entire output, never reach the reader.
+这里使用完整 schema，而非 ``schema_overrides``：`discover_symmetry_pairs` 可以合理地返回空结果，例如所有声明的配对都被跳过，或该模型族的注册表中没有分类运行。若根据空列表构建数据帧时只指定部分覆盖类型，就不会生成任何字符串列；选择 ``short_name`` 会抛出 ``ColumnNotFoundError``，使这条路径上构成全部输出的跳过原因无法呈现给读者。
 
-Shared rather than written out in each notebook because two copies of a column list drift,
-and because a test can only pin the contract if there is one thing to pin. Chapter 11
-carries ``n_b_days`` and Chapter 12 does not; both tolerate the extra column in an empty
-frame, which is cheaper than two schemas.
+两份笔记本共用此定义，因为分别维护的列清单会逐渐不一致，而且测试只有在约定只有一处定义时才能固定它。第 11 章包含 ``n_b_days``，第 12 章不包含；二者都能接受空帧中的额外列，这比维护两份 schema 更省事。
 """
 
 
-# The pairing of a regression label with the binary direction label it is scored against is
-# discovered rather than written as a hand-kept literal in each chapter that draws the
-# cross-evaluation. A literal shrinks without saying so: drop
-# `us_firm_characteristics: [("fwd_ret_1m", "fwd_class_1m")]` from one chapter's copy and keep
-# it in another's, and one chapter publishes four rows and the other three while both report a
-# full count of their own literal. A literal cannot report what is missing from it, so the
-# pairs are discovered and the skips are named.
+# 回归标签与用于评估它的二元方向标签配对关系，应通过发现获得，而不是在每个绘制交叉评估的章节中各自维护字面列表。字面列表会静默变短：若从一个章节
+# 副本中删掉 `us_firm_characteristics: [("fwd_ret_1m", "fwd_class_1m")]`，却保留另一个副本，一个章节就会发布 4 行，另一个发布 3 行，
+# 但两者都声称自身列表完整。字面列表无法说明自己缺少什么，因此应发现配对并明确列出跳过项。
 
 
 def _binary_label_domain(case_study: str, label: str) -> set[int] | None:
-    """Distinct values of one label surface, or None when the file is absent."""
+    """返回一个标签面的不同取值；文件缺失时返回 None。"""
     path = get_case_study_dir(case_study) / "labels" / f"{label}.parquet"
     if not path.is_file():
         return None
@@ -1276,13 +1175,11 @@ def _binary_label_domain(case_study: str, label: str) -> set[int] | None:
 
 
 def _declared_classification_pairs(case_study: str) -> dict[str, str]:
-    """``{direction_label: regression_label}`` as ``setup.yaml`` declares it.
+    """按 ``setup.yaml`` 声明返回 ``{direction_label: regression_label}`` 映射。
 
-    Read from ``labels.classification_eval_label`` rather than inferred from the label
-    names. Two of the nine case studies would be got wrong by a naming rule: crypto maps
-    both ``fwd_dir_8h`` and ``fwd_dir_8h_3c`` onto ``fwd_ret_8h``, so a rule that builds
-    the direction name from the regression suffix never sees the ternary one and cannot
-    report skipping it, which is the failure this whole function exists to avoid.
+    从 ``labels.classification_eval_label`` 读取，而不是根据标签名称推断。按名称匹配会错判 9 个案例研究中的 2 个：crypto 将
+    ``fwd_dir_8h`` 和 ``fwd_dir_8h_3c`` 都映射到 ``fwd_ret_8h``，因此若依据回归标签后缀生成方向标签，就无法发现三分类标签，也无法报告跳过
+    它的原因；本函数正是为避免这一问题而设。
     """
     import yaml
 
@@ -1299,17 +1196,13 @@ def _declared_classification_pairs(case_study: str) -> dict[str, str]:
 def discover_symmetry_pairs(
     case_studies: Iterable[str], family: str
 ) -> tuple[dict[str, list[tuple[str, str]]], list[str]]:
-    """Regression and binary-direction label pairs, per case study, from the declaration.
+    """根据声明，按案例研究返回回归标签与二元方向标签的配对。
 
-    A pair qualifies when ``setup.yaml`` declares the direction label's
-    ``classification_eval_label``, this family has registered validation predictions for
-    both labels, and the direction label's own surface is binary. A ternary direction
-    label would need a multi-class AUC and is out of scope for this comparison, so it is
-    skipped by measuring its domain rather than by being left out of a list.
+    当 ``setup.yaml`` 声明了方向标签的 ``classification_eval_label``、此模型族为两个标签都登记了验证预测，且方向标签本身为二元标签面时，
+    配对才符合条件。三元方向标签需要多分类 AUC，不属于本次比较范围；因此应检查其取值域并明确跳过，而不是从列表中直接漏掉。
 
-    Returns ``(pairs, skipped)``. Every declared candidate that does not qualify appears
-    in ``skipped`` with its reason, so a comparison that covers fewer case studies than
-    the corpus says which ones and why instead of reporting a full count of itself.
+    返回 ``(pairs, skipped)``。每个已声明但不符合条件的候选项都会连同原因出现在 ``skipped`` 中；因此，若比较覆盖的案例研究少于语料总数，
+    结果会说明具体缺少哪些案例以及原因，而不会把自身计数误报为完整覆盖。
     """
     pairs: dict[str, list[tuple[str, str]]] = {}
     skipped: list[str] = []
@@ -1333,9 +1226,8 @@ def discover_symmetry_pairs(
         found: list[tuple[str, str]] = []
         for direction, regression in sorted(declared.items()):
             if direction not in registered or regression not in registered:
-                # Not a defect and not worth a line: this family simply did not run one
-                # of the two labels here. Only a declared pair the family DID run, and
-                # that still does not qualify, is a skip worth naming.
+                # 这不是缺陷，不值得单独报告：该模型族在此处只是没有运行两个标签中的一个。只有模型族已运行声明配对、但配对仍不符合条件时，才应明确
+                # 报告为跳过项。
                 continue
             domain = _binary_label_domain(case_study, direction)
             if domain is None:

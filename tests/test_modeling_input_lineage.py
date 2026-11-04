@@ -1,9 +1,6 @@
-"""Tests for the input lineage that gates training-hash reuse.
+"""检验用于控制训练哈希复用的输入沿袭。
 
-``07_gbm`` passes this payload to ``build_training_spec``, so a fingerprint that
-does not move when an input artifact does lets a changed feature set reuse an old
-training hash and overwrite its prediction artifact in place. Nothing asserted
-either half of that before.
+``07_gbm`` 会将此载荷传给 ``build_training_spec``。因此，当输入制品改变时，若指纹没有变化，变更后的特征集就会复用旧训练哈希，并就地覆盖其预测制品。此前没有检查来验证这两方面。
 """
 
 from pathlib import Path
@@ -89,8 +86,7 @@ def test_a_changed_reduction_or_buffer_moves_the_fingerprint(
 def test_the_same_window_fingerprints_the_same_whether_or_not_it_is_tz_aware(
     tmp_path: Path,
 ) -> None:
-    """str() on a Timestamp renders "+00:00" only when the caller's boundaries are
-    tz-aware, so the same window read two ways used to fingerprint differently."""
+    """只有调用方边界带时区信息时，Timestamp 的 str() 才会包含 "+00:00"；因此同一窗口的两种读取方式此前会生成不同指纹。"""
     artifacts = _artifacts(tmp_path)
     naive = build_modeling_input_lineage(artifacts=artifacts, splits=_splits(), **BASE)
     aware = build_modeling_input_lineage(artifacts=artifacts, splits=_splits(tz="UTC"), **BASE)
@@ -99,9 +95,7 @@ def test_the_same_window_fingerprints_the_same_whether_or_not_it_is_tz_aware(
 
 
 def test_the_cached_lineage_is_dropped_when_a_holdout_fold_is_appended(tmp_path: Path) -> None:
-    """``input_lineage`` memoizes and ``splits`` is appended to in place, so a
-    caller that read it before the append would persist a spec describing a fold
-    set that no longer exists."""
+    """``input_lineage`` 会缓存结果，而 ``splits`` 会原地追加折。因此，若调用方在追加前读取沿袭信息，就会持久化一个描述已不存在折集合的规格。"""
     from utils.modeling import ModelingDataset
 
     artifacts = _artifacts(tmp_path)
@@ -128,6 +122,6 @@ def test_the_cached_lineage_is_dropped_when_a_holdout_fold_is_appended(tmp_path:
             "val_end": pd.Timestamp("2021-12-31"),
         }
     )
-    dataset._input_lineage = None  # what append_holdout_fold_if_needed does
+    dataset._input_lineage = None  # append_holdout_fold_if_needed 执行的操作
 
     assert dataset.input_lineage["fingerprint"] != before

@@ -1,117 +1,89 @@
-# Chapter 11: The ML Pipeline
+<a id="chapter-11-the-ml-pipeline"></a>
 
-The chapter explains why the chapter moves from classical econometric concerns toward predictive modeling. It shows that
-in trading, unbiased parameter recovery is often less important than stable out-of-sample forecasts, especially when
-features are numerous, correlated, and noisy. The payoff for the reader is a practical reason to prefer shrinkage
-methods over plain OLS when the goal is signal generation rather than coefficient inference.
+# 第 11 章：机器学习管道
 
-## Learning Objectives
+本章解释了为什么讨论重点要从经典计量经济学问题转向预测建模。它指出，在交易中，与无偏地恢复参数相比，稳定的样本外预测往往更重要；当特征数量众多、彼此相关且噪声较大时，这一点尤其明显。对读者而言，这说明了一个实际问题：如果目标是生成信号，而不是推断系数，那么收缩方法通常比普通 OLS 更合适。
 
-- Choose between regression and classification formulations based on how predictions will be translated into trading
-  decisions
-- Fit leakage-safe regularized linear models, including Ridge, LASSO, Elastic Net, and logistic regression, using
-  point-in-time preprocessing and standardization
-- Tune and evaluate linear models with walk-forward validation, temporal buffers, and, when needed, nested
-  cross-validation to reduce selection bias
-- Interpret model behavior with SHAP-based diagnostics to assess feature importance, economic plausibility, and
-  stability across refits
-- Construct and evaluate conformal prediction intervals or prediction sets, and monitor where coverage degrades under
-  non-stationary market conditions
-- Use cross-case-study evidence to judge when linear models provide a strong baseline and when weak linear signal
-  motivates more flexible models
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 11.1 From Inference to Prediction
+- 根据预测结果如何转化为交易决策，在回归和分类任务设定之间作出选择
+- 使用时点一致的预处理和标准化，拟合不会发生数据泄漏的正则化线性模型，包括 Ridge、LASSO、Elastic Net 和逻辑回归
+- 通过 walk-forward 验证、时间缓冲区，以及必要时的嵌套交叉验证来调优和评估线性模型，以减少选择偏差
+- 使用基于 SHAP 的诊断解释模型行为，评估特征重要性、经济合理性和多次重新拟合后的稳定性
+- 构建并评估 conformal 预测区间或预测集合，并监测在非平稳市场条件下覆盖率的退化情况
+- 运用跨案例研究的证据，判断线性模型何时能作为有力基准，以及何时较弱的线性信号需要更灵活的模型
 
-This section explains why the chapter moves from classical econometric concerns toward predictive modeling. It shows
-that in trading, unbiased parameter recovery is often less important than stable out-of-sample forecasts, especially
-when features are numerous, correlated, and noisy. The payoff for the reader is a practical reason to prefer shrinkage
-methods over plain OLS when the goal is signal generation rather than coefficient inference.
+<a id="sections"></a>
 
-- [`01_ols_inference`](01_ols_inference.ipynb) — This notebook shows what classical inference looks like before we leave
-  it behind. Using the same ETF features and labels as the rest of Chapter 11, we fit a statsmodels OLS model and walk
-  through the full inferential toolkit: coefficient significance, Gauss-Markov diagnostics, and robust standard errors.
+## 各节内容
 
-### 11.2 Regularized Regression
+<a id="111-from-inference-to-prediction"></a>
 
-This is the chapter's technical core. It introduces Ridge, LASSO, and Elastic Net as different ways to encode
-assumptions about diffuse versus sparse signal, and then connects those choices to the real mechanics of deployment:
-leakage-safe standardization, hyperparameter tuning, nested validation, alternative loss functions, sample weighting,
-and evaluation with IC, error metrics, and turnover. Readers should care because this section turns "linear baseline"
-from a textbook concept into a full research protocol that can actually survive trading use.
+### 11.1 从推断到预测
 
-- [`02_regularization_paths`](02_regularization_paths.ipynb) — This notebook compares OLS, Ridge (L2), LASSO (L1), and
-  Elastic Net regression for predicting 21-day forward returns on 100 ETFs. All models share the same 8-fold
-  walk-forward CV from setup.yaml, ensuring apples-to-apples comparison.
-- [`04_nested_cv_hpo`](04_nested_cv_hpo.ipynb) — This notebook develops a systematic approach to hyperparameter
-  selection: an alpha-grid sweep that maps the regularization landscape, followed by Optuna-based single-loop and
-  nested cross-validation comparisons that quantify the inflation in single-loop performance estimates.
+本节解释了为什么讨论重点要从经典计量经济学问题转向预测建模。它指出，在交易中，与无偏地恢复参数相比，稳定的样本外预测往往更重要；当特征数量众多、彼此相关且噪声较大时，这一点尤其明显。对读者而言，这说明了一个实际问题：如果目标是生成信号，而不是推断系数，那么收缩方法通常比普通 OLS 更合适。
 
-### 11.3 Predicting Direction with Logistic Regression
+- [`01_ols_inference`](01_ols_inference.ipynb) — 本 notebook 展示经典推断的做法，为后续转向预测建模作铺垫。我们使用与第 11 章其他部分相同的 ETF 特征和标签拟合 statsmodels OLS 模型，并逐步介绍完整的推断工具：系数显著性、Gauss-Markov 诊断和稳健标准误。
 
-This section extends the baseline from continuous return prediction to directional and class-based setups. It shows when
-classification is the more natural framing, how probabilities can be converted into positions, and why calibration,
-class imbalance, and turnover matter once the model output becomes a probability rather than a return forecast. For
-readers, the value is practical flexibility: the chapter makes clear that the right predictive task depends on how
-forecasts will be turned into trades.
+<a id="112-regularized-regression"></a>
 
-- [`03_logistic_classification`](03_logistic_classification.ipynb) — This notebook applies logistic regression to
-  predict the direction of 21-day forward returns (up vs down) using the same ETF features and walk-forward folds from
-  02_regularization_paths. Direction prediction is often more tractable than magnitude prediction because most trading
-  decisions reduce to long/short/flat.
+### 11.2 正则化回归
 
-### 11.4 Interpreting Models with SHAP
+这是本章的技术核心。本节介绍 Ridge、LASSO 和 Elastic Net，说明它们如何分别表达信号分散或稀疏的假设，并将这些选择与实际部署流程联系起来：防止数据泄漏的标准化、超参数调优、嵌套验证、替代损失函数、样本加权，以及使用 IC、误差指标和换手率进行评估。读者应关注本节，因为它把“线性基线”从教科书概念变成了一套能够用于实际交易研究的完整流程。
 
-This section argues that interpretability is part of model validation, not a cosmetic extra. It uses SHAP to connect
-predictions back to features, making it possible to test whether the model is learning economically sensible
-relationships, whether those relationships are stable across folds, and whether wrong high-conviction predictions point
-to feature or model problems. Readers should care because the section gives them a disciplined way to distinguish
-genuine signal from plausible-looking overfit.
+- [`02_regularization_paths`](02_regularization_paths.ipynb) — 本 notebook 比较 OLS、Ridge（L2）、LASSO（L1）和 Elastic Net 回归对 100 只 ETF 的 21 日前瞻收益进行预测的效果。所有模型共用 setup.yaml 中的 8 折 walk-forward 交叉验证，确保比较口径一致。
+- [`04_nested_cv_hpo`](04_nested_cv_hpo.ipynb) — 本 notebook 系统介绍超参数选择：先扫描 alpha 网格，描绘正则化空间；再通过 Optuna 比较单层循环和嵌套交叉验证，量化单层循环对性能估计的抬高幅度。
 
-- [`05_shap_analysis`](05_shap_analysis.ipynb) — This notebook uses SHAP (SHapley Additive exPlanations) to interpret a
-  Ridge regression model trained on real ETF features from Ch8. For linear models, SHAP values decompose exactly
-  into $\phi_j = \beta_j \cdot (x_j - \bar{x}_j)$, making attributions transparent and verifiable.
+<a id="113-predicting-direction-with-logistic-regression"></a>
 
-### 11.5 Quantifying Predictive Uncertainty
+### 11.3 使用逻辑回归预测方向
 
-This section adds uncertainty estimation through conformal prediction, including split-conformal, adaptive conformal
-inference, and conformalized quantile regression. Its importance is not just statistical: it links interval quality
-directly to position sizing and risk allocation, while being honest that financial data violate exchangeability and
-therefore require monitoring rather than blind trust in nominal guarantees. Readers should care because this is where
-raw predictions become risk-aware forecasts.
+本节将基线任务从连续收益预测扩展到方向预测和类别预测。它说明了分类在什么情况下更适合作为任务设定、如何把预测概率转成仓位，以及当模型输出从收益预测变成概率后，校准、类别不平衡和换手率为何重要。其实用价值在于提高选择的灵活性：合适的预测任务取决于如何将预测结果转化为交易。
 
-- [`06_conformal_prediction`](06_conformal_prediction.ipynb) — This notebook demonstrates conformal prediction methods
-  for generating prediction intervals with statistical coverage guarantees. Unlike classical confidence intervals that
-  assume Gaussian residuals, conformal prediction provides finite-sample valid intervals under minimal assumptions (
-  exchangeability).
+- [`03_logistic_classification`](03_logistic_classification.ipynb) — 本 notebook 使用逻辑回归预测 21 日前瞻收益的方向（上涨或下跌），并沿用 02_regularization_paths 中的 ETF 特征和 walk-forward 折。多数交易决策最终可简化为做多、做空或空仓，因此方向预测通常比幅度预测更易处理。
+
+<a id="114-interpreting-models-with-shap"></a>
+
+### 11.4 使用 SHAP 解释模型
+
+本节指出，可解释性是模型验证的一部分，而不是装饰性的附加项。我们使用 SHAP 将预测结果关联回特征，从而检验模型是否学到了符合经济逻辑的关系、这些关系在不同折之间是否稳定，以及模型对高置信度预测的错误是否暴露出特征或模型问题。读者应关注本节，因为它提供了一套有纪律的方法，帮助区分真实信号与看似合理的过拟合。
+
+- [`05_shap_analysis`](05_shap_analysis.ipynb) — 本 notebook 使用 SHAP（SHapley Additive exPlanations）解释一个以第 8 章真实 ETF 特征训练的 Ridge 回归模型。对于线性模型，SHAP 值可精确分解为 $\phi_j = \beta_j \cdot (x_j - \bar{x}_j)$，因此归因过程透明且可验证。
+
+<a id="115-quantifying-predictive-uncertainty"></a>
+
+### 11.5 量化预测不确定性
+
+本节通过 conformal prediction 引入不确定性估计，包括 split-conformal、adaptive conformal inference 和 conformalized quantile regression。这些方法的意义不只在统计层面：它们把区间质量直接关联到仓位规模和风险配置，同时也坦诚说明金融数据不满足可交换性，因此需要监测覆盖效果，不能盲信名义保证。读者应关注本节，因为原始预测在这里转化成了考虑风险的预测结果。
+
+- [`06_conformal_prediction`](06_conformal_prediction.ipynb) — 本 notebook 演示如何使用 conformal prediction 方法生成具有统计覆盖保证的预测区间。传统置信区间假设残差服从高斯分布，而 conformal prediction 只需较少假设（可交换性），便可获得有限样本下有效的区间。
   
-### 11.6 Case Study Insights
+<a id="116-case-study-insights"></a>
 
-This section broadens the chapter from method exposition to empirical judgment. It shows where linear models work well,
-where they are only marginally useful, and where they largely fail, while also highlighting label sensitivity, horizon
-effects, the relative strength of Ridge, and the gap between IC and net trading value once turnover enters the picture.
-Readers should care because this section defines the baseline that later model chapters must beat and clarifies that
-more model complexity is only justified when the linear benchmark genuinely leaves value on the table.
+### 11.6 案例研究中的发现
 
-- [`07_case_study_insights`](07_case_study_insights.ipynb) — This notebook compares linear model results across all 9
-  case studies, examining when and why regularized linear models succeed or fail across asset classes, frequencies, and
-  horizons. Uses classification_metrics, coefficients, model_ic data.
-- [`08_ml_backtest_intro`](08_ml_backtest_intro.ipynb) — This notebook provides a pedagogical backtest comparing
-  ML-generated signals against a simple momentum baseline on the etfs case study. It demonstrates that positive IC does
-  not guarantee portfolio profitability — turnover and transaction costs can destroy predictive edge.
+本节把讨论从方法介绍拓展到实证判断。它展示线性模型在哪些场景表现良好、在哪些场景仅有边际价值、又在哪些场景大体失效；同时强调标签敏感性、预测期限效应、Ridge 的相对优势，以及纳入换手率后 IC 与净交易价值之间的差距。读者应关注本节，因为它确立了后续模型章节必须超越的基线，并说明只有在线性基准确实留下可改进空间时，增加模型复杂度才有理由。
 
-## Running the Notebooks
+- [`07_case_study_insights`](07_case_study_insights.ipynb) — 本 notebook 比较全部 9 个案例研究中的线性模型结果，考察正则化线性模型在不同资产类别、频率和预测期限下何时成功、何时失效，以及原因是什么。使用 classification_metrics、coefficients 和 model_ic 数据。
+- [`08_ml_backtest_intro`](08_ml_backtest_intro.ipynb) — 本 notebook 用一个教学回测，将 etfs 案例中的机器学习信号与简单动量基线进行比较。它说明正 IC 不保证投资组合盈利，因为换手率和交易成本可能会侵蚀预测优势。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 11_ml_pipeline/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "11_ml_pipeline"
 ```
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Alexandru Niculescu-Mizil and Rich Caruana** (2005). [Predicting good probabilities with supervised learning](https://doi.org/10.1145/1102351.1102430). *Association for Computing Machinery*.
 - **Anastasios N. Angelopoulos and Stephen Bates** ( 2022). [A Gentle Introduction to Conformal Prediction and Distribution-Free Uncertainty Quantification](http://arxiv.org/abs/2107.07511).

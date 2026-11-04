@@ -1,4 +1,4 @@
-"""Authoritative carrier pins and registry-backed carrier identity resolution."""
+"""管理由所有者指定的 carrier 固定项，并从注册表解析 carrier 身份。"""
 
 from __future__ import annotations
 
@@ -10,34 +10,28 @@ import polars as pl
 
 from utils.paths import get_case_study_dir
 
-# These values belong to their case-study owners. Consumers import this mapping
-# rather than copying values or translating them to config-name predicates.
+# 这些值由各案例研究的所有者维护。调用方应导入此映射，而非复制值或将其转换成
+# 针对配置名称的筛选条件。
 #
-# A pin overrides the documented selection rule - best validation backtest Sharpe -
-# with a stated a-priori choice, so it is entered only where the owner has a reason
-# that does not come from reading the results. It also has to be re-derived by hand
-# every time that case study's sweep is rebuilt, because a backtest hash covers the
-# whole strategy spec and the rebuild produces new ones. Absence is therefore the
-# normal state: a case study with no entry here selects by the rule and needs no
-# maintenance.
+# 固定项会以事先声明的选择覆盖文档规定的规则——验证集回测 Sharpe 最高者。只有当
+# 所有者有不依赖于查看结果的理由时才加入。每次重建案例研究扫描后，都必须手动重新
+# 推导固定值，因为回测哈希涵盖整个策略规格，而重建会生成新哈希。因此，默认状态
+# 应当是没有固定项：未在此列出的案例按规则选择，无需维护。
 #
-# `us_firm_characteristics` had an entry until 2026-08-25 and no surviving reason
-# for it. The rebuild left it matching zero rows, which made
-# `resolve_canonical_rank1_lineage` raise on the first substantive cell of that case
-# study's strategy analysis, and the only defensible replacement value was the one
-# the rule already selects - a pin that overrides nothing and goes stale again.
+# `us_firm_characteristics` 曾有一个条目，直到 2026-08-25 删除；当时已没有充分理由
+# 保留它。重建后它没有匹配到任何行，导致该案例策略分析的首个实质性单元中
+# `resolve_canonical_rank1_lineage` 抛出异常。唯一说得通的替代值就是规则本身已经
+# 选出的值：这种固定项没有覆盖任何内容，之后也会再次过时。
 #
-# `sp500_options` was the last entry and went the same way on 2026-09-01. Its value
-# dated from the original release, carried no reason, and matched zero rows once the
-# sweep was rebuilt, so `select_best_model` raised before the holdout could run. The
-# only replacement that could be derived is one read off the current results, which
-# is the thing a pin is documented not to be. The mapping is now empty, which is what
-# the paragraph above calls the normal state.
+# `sp500_options` 是最后一个条目，也于 2026-09-01 以同样方式移除。该值来自原始
+# 发布版本，没有说明理由；扫描重建后，它未匹配到任何行，导致 `select_best_model`
+# 在 holdout 运行前就抛出异常。唯一可推导的替代值只能从当前结果中读取，而文档
+# 规定固定项不能这样确定。现在映射为空，正如上一段所述，这是正常状态。
 CARRIER_PINS: dict[str, str] = {}
 
 
 def carrier_pin(case_study: str) -> str | None:
-    """Return the owner-controlled validation backtest-hash prefix, if any."""
+    """若有所有者指定的验证回测哈希前缀，则返回该前缀。"""
     return CARRIER_PINS.get(case_study)
 
 
@@ -72,7 +66,7 @@ def _carrier_config_name(case_study: str, db_path_str: str) -> str:
 
 
 def carrier_config_name(case_study: str, db_path: Path | None = None) -> str:
-    """Resolve a pin to its model config without duplicating owner choices."""
+    """将固定项解析为模型配置，避免重复维护所有者的选择。"""
     path = db_path or (get_case_study_dir(case_study) / "run_log" / "registry.db")
     return _carrier_config_name(case_study, str(path.resolve()))
 
@@ -83,7 +77,7 @@ def filter_to_carrier_config(
     *,
     db_path: Path | None = None,
 ) -> pl.DataFrame:
-    """Filter a candidate frame to its pinned model, failing closed on drift."""
+    """将候选数据框筛选为固定模型；若配置漂移则拒绝通过。"""
     if carrier_pin(case_study) is None or df.is_empty():
         return df
     if "config_name" not in df.columns:
@@ -100,7 +94,7 @@ def filter_to_carrier_config(
 
 
 def prioritize_carrier_hash(df: pl.DataFrame, case_study: str) -> pl.DataFrame:
-    """Move the pinned row first while retaining fallbacks, failing closed."""
+    """将固定行置于首位并保留回退候选；无法确认时拒绝继续。"""
     pin = carrier_pin(case_study)
     if pin is None or df.is_empty():
         return df

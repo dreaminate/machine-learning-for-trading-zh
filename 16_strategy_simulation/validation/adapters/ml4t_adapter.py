@@ -1,13 +1,12 @@
-"""ml4t-backtest adapter for backtesting validation.
+"""用于回测验证的 ml4t-backtest 适配器。
 
-Takes pre-computed target weights and runs them through ml4t-backtest's Engine
-with TargetWeightExecutor, returning a standardized BacktestResult.
+接收预先计算的目标权重，并通过 ml4t-backtest 的 Engine 和 TargetWeightExecutor 执行，返回标准化的 BacktestResult。
 
-Supports multiple modes to match different framework behaviors:
-- "backtrader": Integer shares, next-bar open fills, commission headroom (matches BT exactly)
-- "vectorbt": Fractional shares, same-bar close fills (matches VBT)
-- "lean": Verified LEAN execution/account semantics with case-study cost assumptions
-- "default": Library defaults (next-bar open, fractional shares)
+支持多种模式，以匹配不同框架的行为：
+- "backtrader"：整数股、下一根柱开盘成交、佣金余量（与 BT 精确匹配）
+- "vectorbt"：小数股、当根柱收盘成交（与 VBT 匹配）
+- "lean"：使用案例研究成本假设，采用已验证的 LEAN 执行/账户语义
+- "default"：库的默认设置（下一根柱开盘成交、小数股）
 """
 
 import math
@@ -36,38 +35,33 @@ from ml4t.backtest.types import OrderSide
 from validation._library_validation import load_validation_helper
 from validation.result import BacktestResult
 
-# Match Backtrader adapter's commission headroom (avoids margin rejection)
+# 与 Backtrader 适配器采用相同的佣金余量（避免触发保证金拒单）。
 COMMISSION_HEADROOM = 0.998
 
 
 def _forward_fill_prices(prices: pl.DataFrame) -> tuple[pl.DataFrame, set[tuple]]:
-    """Forward-fill missing bars so held positions are valued at last known close.
+    """对缺失的价格柱进行前向填充，使持有头寸按最近已知收盘价估值。
 
-    Some assets (e.g., CME ag/livestock) don't trade on certain holidays while
-    others do. Without synthetic bars, the engine falls back to entry_price for
-    position valuation on those dates, creating artificial equity swings.
+    某些资产（例如 CME 农产品/牲畜期货）在某些节假日不交易，而其他资产仍会交易。如果没有合成价格柱，引擎会在这些日期回退到 entry_price 对头寸估值，从而造成虚假的权益波动。
 
-    VBT handles this internally via its wide-format matrix (NaN → ffill).
-    We replicate by inserting forward-filled bars for missing (timestamp, asset) pairs.
+    VBT 会在内部通过宽格式矩阵处理这种情况（NaN → 前向填充）。这里通过为缺失的 (timestamp, asset) 组合插入前向填充的价格柱来复现这一行为。
 
-    Returns:
-        (filled_prices, synthetic_bars) where synthetic_bars is a set of
-        (timestamp, asset) tuples that were forward-filled. The strategy should
-        NOT trade on synthetic bars (VBT skips NaN-close assets).
+    返回：
+        (filled_prices, synthetic_bars)，其中 synthetic_bars 是被前向填充的 (timestamp, asset) 元组集合。策略不应在合成价格柱上交易（VBT 会跳过收盘价为 NaN 的资产）。
     """
     all_timestamps = prices.select("timestamp").unique().sort("timestamp")
     all_assets = prices.select("symbol").unique().sort("symbol")
 
-    # Track original (timestamp, asset) pairs
+    # 记录原始的 (timestamp, asset) 组合。
     original = set(zip(prices["timestamp"].to_list(), prices["symbol"].to_list(), strict=False))
 
-    # Complete grid of all (timestamp, asset) pairs
+    # 构造所有 (timestamp, asset) 组合的完整网格。
     grid = all_timestamps.join(all_assets, how="cross")
 
-    # Join existing prices onto the grid
+    # 将已有价格连接到网格上。
     filled = grid.join(prices, on=["timestamp", "symbol"], how="left")
 
-    # Forward-fill per asset (sort by timestamp first)
+    # 先按时间戳排序，再在每项资产内部进行前向填充。
     filled = filled.sort(["symbol", "timestamp"]).with_columns(
         pl.col("open").forward_fill().over("symbol"),
         pl.col("high").forward_fill().over("symbol"),
@@ -76,10 +70,10 @@ def _forward_fill_prices(prices: pl.DataFrame) -> tuple[pl.DataFrame, set[tuple]
         pl.col("volume").forward_fill().over("symbol"),
     )
 
-    # Drop rows that are still null (before first bar for that asset)
+    # 删除仍为空的行（这些行位于该资产首根价格柱之前）。
     filled = filled.drop_nulls("close")
 
-    # Identify synthetic bars
+    # 识别合成价格柱。
     synthetic = (
         set(zip(filled["timestamp"].to_list(), filled["symbol"].to_list(), strict=False)) - original
     )
@@ -90,11 +84,9 @@ def _forward_fill_prices(prices: pl.DataFrame) -> tuple[pl.DataFrame, set[tuple]
 def _filter_late_assets(
     prices: pl.DataFrame, weights: pd.DataFrame
 ) -> tuple[pl.DataFrame, pd.DataFrame]:
-    """Remove assets whose price data starts after the first weight date.
+    """移除价格数据起始日期晚于首个权重日期的资产。
 
-    Backtrader's Cerebro aligns all data feeds to the LATEST start date.
-    Including a late-starting asset (e.g., XLC starting 2018-06-19) would delay
-    the entire simulation. We filter here so both engines use the same universe.
+    Backtrader 的 Cerebro 会将所有数据流对齐到最晚的起始日期。加入起始较晚的资产（例如 XLC 从 2018-06-19 才开始有数据）会推迟整个模拟的开始时间。这里先将其筛掉，以便两个引擎使用相同的资产范围。
     """
     weight_start = pd.Timestamp(weights.index[0])
     asset_starts = prices.group_by("symbol").agg(pl.col("timestamp").min().alias("start"))
@@ -111,13 +103,9 @@ def _filter_late_assets(
 def _align_prices_to_weight_window(
     prices: pl.DataFrame, weights: pd.DataFrame
 ) -> tuple[pl.DataFrame, pd.DataFrame]:
-    """Restrict the simulation to the executable weight window.
+    """将模拟限制在目标权重可执行的时间窗口内。
 
-    Pre-computed case-study weights are meant to be traded only over their own
-    date range. Leaving earlier or later price bars in the feed creates flat
-    warm-up periods before the first rebalance and, more importantly, allows
-    next-bar fills to occur after the final target date. LEAN stops at the last
-    target date, so the ml4t parity path must do the same.
+    案例研究预先计算的权重只应在其自身日期范围内交易。若数据流中保留更早或更晚的价格柱，首次再平衡前就会出现收益为零的预热期；更重要的是，这样下一根柱成交可能发生在最后一个目标日期之后。LEAN 会在最后一个目标日期停止，因此 ml4t 一致性路径也必须如此。
     """
     if weights.empty:
         return prices, weights
@@ -132,12 +120,9 @@ def _align_prices_to_weight_window(
 
 
 def _quantize_prices_for_lean(prices: pl.DataFrame) -> pl.DataFrame:
-    """Match LEAN daily data precision.
+    """匹配 LEAN 日频数据精度。
 
-    The LEAN daily zip format stores OHLC values as 4-decimal fixed-point
-    integers. Target sizing near integer-share thresholds can change by one
-    share if ml4t uses the original higher-precision parquet prices while LEAN
-    uses the quantized values.
+    LEAN 日频 zip 格式以4位小数的定点整数存储 OHLC 值。如果目标仓位接近整数股阈值，而 ml4t 使用原始高精度 parquet 价格、LEAN 使用量化后的价格，目标数量就可能相差一股。
     """
     return prices.with_columns(
         pl.col("open").round(4),
@@ -148,12 +133,9 @@ def _quantize_prices_for_lean(prices: pl.DataFrame) -> pl.DataFrame:
 
 
 def _install_synthetic_execution_guard(broker, synthetic_bars: set[tuple]) -> None:
-    """Prevent queued orders from filling on synthetic forward-filled bars.
+    """阻止排队中的订单在合成的前向填充价格柱上成交。
 
-    LEAN's fill-forward behavior makes stale prices available for sizing and
-    valuation on sparse-panel dates, but market orders still wait for the next
-    real bar. Forward-filling the ml4t feed without a guard would let pending
-    next-bar orders execute against synthetic opens, which is too aggressive.
+    LEAN 的前向填充行为会在数据面板稀疏的日期使用陈旧价格进行头寸定规模和估值，但市价单仍会等待下一根真实价格柱。若填充 ml4t 数据流时不添加保护，待执行的下一柱订单就会按合成开盘价成交，这过于激进。
     """
     if not synthetic_bars:
         return
@@ -201,7 +183,7 @@ def _install_synthetic_execution_guard(broker, synthetic_bars: set[tuple]) -> No
 
 
 class PrecomputedWeightStrategy(Strategy):
-    """Strategy that reads pre-computed target weights per timestamp."""
+    """按时间戳读取预先计算目标权重的策略。"""
 
     def __init__(
         self,
@@ -217,16 +199,15 @@ class PrecomputedWeightStrategy(Strategy):
 
 
 class VBTSequentialStrategy(Strategy):
-    """Strategy matching VectorBT's sequential order processing.
+    """匹配 VectorBT 顺序处理订单方式的策略。
 
-    VBT with auto_call_seq=False (default), cash_sharing=True, update_value=False:
-    1. Compute portfolio value ONCE (pre-trade snapshot, "frozen value")
-    2. Process assets in COLUMN ORDER (alphabetical from the pivot)
-    3. For each asset: target_shares = (weight * frozen_value) / price
-    4. delta = target_shares - current_position (position updated by prior fills)
-    5. Fill immediately via broker._process_orders() — cash and positions update
-       sequentially, but frozen_value stays constant for all target computations.
-    6. Cash-capped: broker rejects/partial-fills when insufficient cash (reject=True).
+    VBT 使用 auto_call_seq=False（默认值）、cash_sharing=True、update_value=False 时：
+    1. 只计算一次组合价值（交易前快照，即“冻结价值”）。
+    2. 按列顺序处理资产（透视后按字母顺序排列）。
+    3. 对每项资产计算：target_shares = (weight * frozen_value) / price。
+    4. 计算 delta = target_shares - current_position（此前成交可能已更新当前头寸）。
+    5. 通过 broker._process_orders() 立即成交——现金和头寸依次更新，但所有目标数量计算使用的 frozen_value 保持不变。
+    6. 受现金余额限制：现金不足时，broker 会拒绝或部分成交（reject=True）。
     """
 
     def __init__(
@@ -252,7 +233,7 @@ class VBTSequentialStrategy(Strategy):
             if not price or price <= 0:
                 continue
 
-            # Skip synthetic (forward-filled) bars — VBT skips NaN-close assets
+            # 跳过合成（前向填充）价格柱——VBT 会跳过收盘价为 NaN 的资产。
             if (timestamp, asset) in self._synthetic_bars:
                 continue
 
@@ -262,7 +243,7 @@ class VBTSequentialStrategy(Strategy):
             target_shares = (weight * frozen_value) / price
             delta = target_shares - current_shares
 
-            # Match VBT's min_size filter (default 1e-8)
+            # 匹配 VBT 的 min_size 筛选条件（默认值为1e-8）。
             if abs(delta) < 1e-8:
                 continue
 
@@ -275,17 +256,11 @@ class VBTSequentialStrategy(Strategy):
 
 
 class SequentialWeightStrategy(Strategy):
-    """Strategy matching Backtrader's order_target_percent with COC.
+    """匹配 Backtrader 的 order_target_percent 与 COC 行为的策略。
 
-    Processes each asset sequentially in sorted order. After each order,
-    calls broker._process_orders() to fill immediately, so the next asset's
-    target is computed from the UPDATED portfolio value. This matches
-    Backtrader's cheat-on-close behavior where each order_target_percent
-    call fills before the next call in the loop.
+    按排序后的顺序依次处理资产。每笔订单提交后调用 broker._process_orders() 立即成交，因此下一项资产的目标权重会根据更新后的组合价值计算。这匹配 Backtrader 的 cheat-on-close 行为：循环中的每个 order_target_percent 调用都会在下一次调用之前完成成交。
 
-    Uses BT's exact share computation: target_shares = int(target_value / price),
-    then delta = target_shares - current_shares. This avoids rounding differences
-    versus computing delta_value first then dividing.
+    使用 BT 的精确股数计算方法：target_shares = int(target_value / price)，然后计算 delta = target_shares - current_shares。这样可以避免先计算 delta_value 再除以价格时产生的舍入差异。
     """
 
     def __init__(
@@ -308,11 +283,11 @@ class SequentialWeightStrategy(Strategy):
             if not price or price <= 0:
                 continue
 
-            # Match BT's order_target_percent exactly:
+            # 精确匹配 BT 的 order_target_percent：
             # 1. target_value = getvalue() * target_pct
-            # 2. current_value = getvalue(datas=[data])  (= position.size * close)
-            # 3. if target > current: size = int((target - current) // price)
-            # 4. if target < current: size = int((current - target) // price)
+            # 2. current_value = getvalue(datas=[data])（即 position.size * close）
+            # 3. 若 target > current：size = int((target - current) // price)
+            # 4. 若 target < current：size = int((current - target) // price)
             equity = broker.get_account_value()
             target_value = equity * target_pct
 
@@ -335,17 +310,14 @@ class SequentialWeightStrategy(Strategy):
             else:
                 continue
 
-            # Process immediately — matches BT's COC sequential fill behavior.
+            # 立即处理，以匹配 BT 的 COC 顺序成交行为。
             broker._process_orders()
 
 
 class LeanWeightStrategy(Strategy):
-    """Strategy matching the LEAN case-study target-weight protocol.
+    """匹配 LEAN 案例研究目标权重协议的策略。
 
-    LEAN sizes from a frozen pre-trade account value on each rebalance date,
-    rounds to integer shares, and submits one target order per active asset.
-    Orders fill later under the configured engine semantics, so sizing should
-    not update during the loop.
+    LEAN 在每个再平衡日期根据冻结的交易前账户价值确定仓位，按整数股取整，并为每项活跃资产提交一笔目标订单。订单随后按配置的引擎语义成交，因此循环期间不应更新定规模基准。
     """
 
     def __init__(self, weights: dict[datetime, dict[str, float]]) -> None:
@@ -391,12 +363,11 @@ def _prepare_weights(
     mode: str = "default",
     commission_headroom: float = COMMISSION_HEADROOM,
 ) -> dict[datetime, dict[str, float]]:
-    """Convert weights DataFrame to {datetime: {asset: weight}} dict.
+    """将权重 DataFrame 转换为 {datetime: {asset: weight}} 字典。
 
-    For backtrader/vectorbt modes: include ALL assets (even zero-weight) so the
-    strategy can close positions when an asset drops out of the target portfolio.
+    对于 backtrader/vectorbt 模式：包含所有资产（即使权重为零），以便某资产从目标组合中移除时，策略能将其平仓。
 
-    For default mode: include only non-zero weights.
+    对于 default 模式：只包含非零权重。
     """
     result: dict[datetime, dict[str, float]] = {}
     scale = commission_headroom if mode == "backtrader" else 1.0
@@ -407,11 +378,11 @@ def _prepare_weights(
         row = weights.loc[ts]
 
         if mode in ("backtrader", "vectorbt"):
-            # Include ALL assets (zero-weight = sell/close target).
+            # 包含所有资产（零权重表示卖出/平仓目标）。
             w = {col: float(row[col]) * scale for col in all_cols}
             result[ts_dt] = w
         else:
-            # Only non-zero weights; positions not in target are closed separately
+            # 只包含非零权重；不在目标权重中的头寸会单独平仓。
             w = {col: float(row[col]) * scale for col in all_cols if row[col] > 0}
             if any(v > 0 for v in w.values()):
                 result[ts_dt] = w
@@ -427,30 +398,29 @@ def run_ml4t(
     mode: str = "default",
     same_bar: bool = False,
 ) -> BacktestResult:
-    """Run ml4t-backtest with pre-computed target weights.
+    """使用预先计算的目标权重运行 ml4t-backtest。
 
-    Args:
-        prices: Polars DataFrame with [timestamp, asset, open, high, low, close, volume]
-        weights: Pandas DataFrame with DatetimeIndex, asset columns, weight values
-        initial_cash: Starting capital
-        commission_rate: Per-trade commission as fraction (e.g., 0.001 = 10 bps)
-        mode: Configuration mode:
-            - "backtrader": Match Backtrader (integer shares, next-bar open, headroom)
-            - "vectorbt": Match VectorBT (fractional, same-bar close)
-            - "lean": Reuse the verified LEAN execution/account profile
-            - "default": Library defaults
-        same_bar: If True, use same-bar execution (overrides preset's fill timing).
-            For backtrader mode with same_bar=True, matches BT's cheat-on-close.
+    参数：
+        prices：包含 [timestamp, asset, open, high, low, close, volume] 的 Polars DataFrame。
+        weights：索引为 DatetimeIndex、列为资产代码、值为权重的 Pandas DataFrame。
+        initial_cash：初始资金。
+        commission_rate：每笔交易佣金费率，以比例表示（例如，0.001 = 10个基点）。
+        mode：配置模式：
+            - "backtrader"：匹配 Backtrader（整数股、下一根柱开盘成交、佣金余量）。
+            - "vectorbt"：匹配 VectorBT（小数股、当根柱收盘成交）。
+            - "lean"：复用已验证的 LEAN 执行/账户配置。
+            - "default"：库的默认配置。
+        same_bar：若为 True，则使用当根柱执行（覆盖预设的成交时序）。在 backtrader 模式下将 same_bar 设为 True 时，可匹配 BT 的 cheat-on-close 行为。
 
-    Returns:
-        BacktestResult with equity curve, trades, and metrics
+    返回：
+        包含权益曲线、交易记录和指标的 BacktestResult。
     """
     if mode == "backtrader":
-        # Filter late-starting assets (BT aligns all feeds to latest start)
+        # 筛除起始较晚的资产（BT 会将所有数据流对齐至最晚的起始日期）。
         prices, weights = _filter_late_assets(prices, weights)
         return _run_backtrader_mode(prices, weights, initial_cash, commission_rate, same_bar)
     elif mode == "vectorbt":
-        # VBT does NOT filter late assets — it uses all columns in the matrix
+        # VBT 不会筛除起始较晚的资产——它会使用矩阵中的所有列。
         return _run_vectorbt_mode(prices, weights, initial_cash, commission_rate)
     elif mode == "lean":
         prices, weights = _align_prices_to_weight_window(prices, weights)
@@ -468,36 +438,32 @@ def _run_backtrader_mode(
     commission_rate: float,
     same_bar: bool,
 ) -> BacktestResult:
-    """Run with Backtrader-compatible configuration.
+    """使用与 Backtrader 兼容的配置运行。
 
-    For same_bar=True (cheat-on-close): uses SequentialWeightStrategy that
-    processes each asset one at a time with immediate fills, matching BT's
-    COC behavior where each order_target_percent fills before the next.
+    当 same_bar=True（cheat-on-close）时：使用 SequentialWeightStrategy 逐项处理资产并立即成交，匹配 BT 的 COC 行为，即每个 order_target_percent 订单都会在下一个订单之前成交。
 
-    For same_bar=False (next-bar): uses TargetWeightExecutor with the
-    backtrader preset. Orders queue and fill at next bar's open.
+    当 same_bar=False（下一根柱成交）时：使用 backtrader 预设配置的 TargetWeightExecutor。订单先排队，再于下一根柱开盘时成交。
     """
     config = BacktestConfig.from_preset("backtrader")
     config.initial_cash = initial_cash
     config.commission_rate = commission_rate
-    # BT default is zero slippage; preset has 0.1% — override to match BT
+    # BT 默认无滑点；预设配置包含0.1%滑点，因此在此覆盖以匹配 BT。
     config.slippage_type = SlippageType.NONE
     config.slippage_rate = 0.0
 
-    # Scale weights by commission headroom and sort keys (matching BT adapter)
+    # 按佣金余量缩放权重并排序键值（与 BT 适配器保持一致）。
     weight_dict = _prepare_weights(weights, mode="backtrader")
 
     if same_bar:
-        # Match Backtrader's cheat-on-close: sequential per-asset processing.
-        # Each order fills immediately, updating portfolio value for the next asset.
+        # 匹配 Backtrader 的 cheat-on-close：逐项处理资产。
+        # 每笔订单都立即成交，并更新组合价值供下一项资产使用。
         config.execution_price = ExecutionPrice.CLOSE
         config.execution_mode = ExecutionMode.SAME_BAR
 
         strategy = SequentialWeightStrategy(weight_dict)
     else:
-        # Next-bar mode: use TargetWeightExecutor (batch processing).
-        # Integer shares, zero thresholds — BT relies on integer rounding
-        # (shares==0 → no order) to filter tiny trades.
+        # 下一根柱成交模式：使用 TargetWeightExecutor（批量处理）。
+        # 整数股、零阈值——BT 依靠整数取整（shares==0 → 不下单）筛除小额交易。
         rebalance_config = RebalanceConfig(
             allow_fractional=False,
             min_trade_value=0.0,
@@ -519,41 +485,38 @@ def _run_vectorbt_mode(
     initial_cash: float,
     commission_rate: float,
 ) -> BacktestResult:
-    """Run with VectorBT-compatible configuration.
+    """使用与 VectorBT 兼容的配置运行。
 
-    Matches VBT's exact execution model:
-    - Fractional shares, same-bar close fills
-    - Sequential processing in column order (VBT's default auto_call_seq=False)
-    - Frozen pre-trade portfolio value for all target computations
-    - Cash-capped partial fills (reject_on_insufficient_cash=True)
+    匹配 VBT 的精确执行模型：
+    - 小数股，当根柱收盘价成交。
+    - 按列顺序依次处理（VBT 默认 auto_call_seq=False）。
+    - 所有目标计算都使用冻结的交易前组合价值。
+    - 受现金余额限制的部分成交（reject_on_insufficient_cash=True）。
 
-    VBT processes assets in column order (alphabetical from pivot), computing
-    target_shares = (weight * frozen_value) / price for each. Cash and positions
-    update after each fill, but the value used for sizing stays constant.
+    VBT 按列顺序（透视后为字母顺序）处理资产，并逐项计算 target_shares = (weight * frozen_value) / price。每次成交后现金和头寸都会更新，但定规模所用的价值始终保持不变。
     """
-    # Forward-fill missing bars so position valuation matches VBT's ffill behavior.
-    # Track which bars are synthetic so the strategy skips them (VBT skips NaN close).
-    # NOTE: This works around an ml4t-backtest bug where broker._update_time() replaces
-    # _current_prices instead of merging, causing get_account_value() to fall back to
-    # entry_price for assets without a bar on the current timestamp.
+    # 前向填充缺失价格柱，使头寸估值与 VBT 的前向填充行为一致。
+    # 记录合成价格柱，以便策略跳过它们（VBT 会跳过收盘价为 NaN 的资产）。
+    # 注意：此处绕过 ml4t-backtest 的一个缺陷：broker._update_time() 会替换而非合并 _current_prices，
+    # 导致当前时间戳没有价格柱的资产在 get_account_value() 中回退使用 entry_price 估值。
     prices, synthetic_bars = _forward_fill_prices(prices)
 
     config = BacktestConfig.from_preset("vectorbt")
     config.initial_cash = initial_cash
     config.commission_type = CommissionType.PERCENTAGE
     config.commission_rate = commission_rate
-    # Sequential processing: one order at a time via broker._process_orders()
+    # 依次处理：通过 broker._process_orders() 每次成交一笔订单。
     config.fill_ordering = FillOrdering.FIFO
-    # Cash-capped: VBT partial-fills when cash is insufficient, never over-allocates
+    # 受现金限制：现金不足时 VBT 会部分成交，不会过度配置。
     config.reject_on_insufficient_cash = True
     config.partial_fills_allowed = True
 
-    # Determine VBT's column order (from the close price pivot)
+    # 确定 VBT 的列顺序（来自收盘价透视表）。
     vectorbt_runner = load_validation_helper("vectorbt_runner")
     close_wide = vectorbt_runner.prices_to_wide(prices)
     column_order = list(close_wide.columns)
 
-    # Include ALL assets (zero-weight = close position)
+    # 包含所有资产（零权重表示平仓）。
     weight_dict = _prepare_weights(weights, mode="vectorbt")
 
     strategy = VBTSequentialStrategy(weight_dict, column_order, synthetic_bars)
@@ -572,7 +535,7 @@ def _run_default_mode(
     commission_rate: float,
     same_bar: bool,
 ) -> BacktestResult:
-    """Run with library defaults (backward compatible)."""
+    """使用库的默认设置运行（保持向后兼容）。"""
     config = BacktestConfig(
         initial_cash=initial_cash,
         commission_type=CommissionType.PERCENTAGE,
@@ -606,7 +569,7 @@ def _run_lean_mode(
     initial_cash: float,
     commission_rate: float,
 ) -> BacktestResult:
-    """Run with the verified LEAN-compatible execution/account profile."""
+    """使用经过验证的 LEAN 兼容执行/账户配置运行。"""
     prices, synthetic_bars = _forward_fill_prices(prices)
 
     config = BacktestConfig.from_preset("lean")
@@ -628,23 +591,21 @@ def _run_lean_mode(
 
 
 def _convert_result(result, framework: str, initial_cash: float) -> BacktestResult:
-    """Convert ml4t-backtest result to standardized BacktestResult.
+    """将 ml4t-backtest 的结果转换为标准化的 BacktestResult。
 
-    Uses fills (individual orders) rather than trades (round-trips) for the
-    trade list. This matches Backtrader's convention where each fill is a
-    separate entry in the trade log.
+    交易列表使用成交（单笔订单），而非交易（往返交易）。这与 Backtrader 的惯例一致，即每笔成交在交易日志中单独列出。
     """
-    # Convert equity curve to pandas Series
+    # 将权益曲线转换为 pandas Series。
     eq_dates, eq_values = (
         zip(*result.equity_curve, strict=False) if result.equity_curve else ([], [])
     )
     equity_series = pd.Series(eq_values, index=pd.DatetimeIndex(eq_dates), name="portfolio_value")
 
-    # Use fills (individual orders) for apples-to-apples comparison with BT/VBT.
-    # BT records each buy/sell as a separate trade; ml4t's "trades" are round-trips.
-    # Filter sub-1e-8 fills: VBT's min_size=1e-8 rejects these internally, but ml4t's
-    # broker records them as floating-point dust from sequential processing. They have
-    # zero economic impact (total value < $0.01 across hundreds of thousands of fills).
+    # 为与 BT/VBT 公平比较，使用单笔成交。
+    # BT 会将每笔买卖分别记为一笔交易；ml4t 的 "trades" 则表示往返交易。
+    # 过滤低于1e-8的成交：VBT 会根据 min_size=1e-8 在内部拒绝它们，但 ml4t 的
+    # broker 会将顺序处理产生的浮点误差记录为极小成交。这些记录没有经济影响
+    #（数十万笔成交合计金额仍小于 $0.01）。
     trades_data = []
     for f in result.fills:
         qty = abs(f.quantity)

@@ -1,45 +1,40 @@
-# Notebooks still carrying the blanket `warnings.filterwarnings("ignore")`.
+# 仍使用一概忽略警告的 `warnings.filterwarnings("ignore")` 的笔记本。
 #
-# The standard used to prescribe it. `rules/notebook-standards.md` clause M2 was narrowed on
-# 2026-09-08 (ml4t/agent-workspace#1096): suppress the noisy messages by name, filtered by
-# category and module, and leave visible anything that may report a real problem -
-# ConvergenceWarning and other optimization failures, RuntimeWarning for overflow,
-# divide-by-zero and invalid value, and anything the notebook's own result depends on.
+# 规范曾要求这样处理。`rules/notebook-standards.md` 的 M2 条款在 2026-09-08
+# 缩小了范围（ml4t/agent-workspace#1096）：按名称抑制噪声消息，并按类别和模块
+# 筛选；保留一切可能反映真实问题的警告，包括 ConvergenceWarning 及其他优化失败、
+# 溢出、除以零和无效值引发的 RuntimeWarning，以及笔记本自身结果所依赖的任何警告。
 #
-# These files predate that ruling and conform to the old one. They are listed rather than
-# fixed because removing the call is a code-cell change: the provenance gate marks the
-# notebook STALE and it has to be re-executed before it can be committed, which is correct -
-# the point of the change is that renders start showing warnings, so the render has to be
-# regenerated. 204 of the 243 files carrying the call are stamped, so this is a re-execution
-# programme rather than a text sweep, and it proceeds a notebook at a time.
+# 这些文件早于上述规定，符合旧规范。此处列出而不直接修复，是因为删除调用会改变
+# 代码单元：来源记录检查会将笔记本标记为 STALE，要求重新执行后才能提交。
+# 这是合理的，因为改动旨在让渲染结果显示警告，因此必须重新生成渲染结果。
+# 含有该调用的 243 个文件中，有 204 个带有执行戳，因此这是一项重新执行工作，
+# 而非批量修改文本；每次处理一本笔记本。
 #
-# HOW TO USE THIS FILE: when you re-execute a notebook for any reason, drop its blanket call
-# first, name whatever noise the run then shows, and delete its line here. The list may only
-# ever shrink - tests/test_blanket_warning_filters.py fails on an entry whose file no longer
-# carries the call, so a stale line cannot sit here unnoticed, and it fails on a file that
-# carries the call and is not listed, so a new notebook cannot add one.
+# 本文件用法：无论因何重新执行笔记本，都先删除其一概忽略警告的调用，为运行中
+# 随后出现的噪声指定名称，并删除此处对应行。名单只能缩短：若条目对应文件已无
+# 该调用，tests/test_blanket_warning_filters.py 会失败，使过时行无法悄然保留；
+# 若含有该调用的文件未列入名单，测试也会失败，防止新笔记本增加这种调用。
 #
-# 2026-09-13: 34 case-study notebooks left this list in one sweep. Each now calls
-# `case_studies.utils.warning_policy.apply_notebook_warning_policy()` in place of the blanket
-# call and was re-executed. The eighteen that remain are held for three separate reasons:
+# 2026-09-13：一次批量处理将 34 本案例研究笔记本移出名单。它们现在都用
+# `case_studies.utils.warning_policy.apply_notebook_warning_policy()` 替代一概忽略
+# 警告的调用，并已重新执行。剩余十八本因以下三类原因暂留：
 #
-#   - Eight register backtests. This worktree resolves ml4t-backtest to 0.1.6, whose
-#     `BacktestConfig.to_dict()` carries three fields 0.1.3 did not (`share_rounding`,
-#     `lock_notional_update_mode`, `vwap_col`). Every registered backtest in the book was
-#     written under the 0.1.3 shape, so re-executing one of these under the current lock
-#     registers it under a different `backtest_hash` and the run goes cold. That re-key is
-#     its own decision; a warnings fix must not be what triggers it.
-#   - Seven belong to `nasdaq100_microstructure` and `us_equities_panel`, which have runs in
-#     flight against their worktrees and registries.
-#   - The two `20_strategy_synthesis` notebooks import nothing from `case_studies`, so the
-#     policy helper is the wrong dependency for them and they need a chapter-side
-#     equivalent.
+#   - 八本会注册回测。本工作树将 ml4t-backtest 解析为 0.1.6，其
+#     `BacktestConfig.to_dict()` 比 0.1.3 多三个字段（`share_rounding`、
+#     `lock_notional_update_mode`、`vwap_col`）。书中所有已注册回测都按 0.1.3
+#     的结构写入，因此在当前锁定环境中重跑其中一本，会以不同的 `backtest_hash`
+#     注册，运行无法再命中已有结果。更换键值需要单独决策，不能由警告修复触发。
+#   - 七本属于 `nasdaq100_microstructure` 和 `us_equities_panel`，它们的工作树
+#     和注册表上已有运行正在进行。
+#   - 两本 `20_strategy_synthesis` 笔记本不从 `case_studies` 导入任何内容，
+#     因此不应依赖该策略辅助函数，需要在章节侧提供等价实现。
 #
-# The four stage-04 notebooks in ml4t/agent-workspace#1095 are the sharpest case: they fork a
-# worker pool from a process holding a BLAS thread pool and filter the 3.14 warning that says
-# the child may deadlock. Two of the four are already fixed on this branch; cme_futures and
-# fx_pairs are stamped and wait for a re-execution, and theirs must not regenerate
-# features/model_based.parquet, whose sha256 keys every model fitted against it.
+# ml4t/agent-workspace#1095 中的四本 stage-04 笔记本问题最突出：它们从持有
+# BLAS 线程池的进程 fork 出工作进程池，却过滤了 3.14 中提示子进程可能死锁的警告。
+# 本分支已修复其中两本；cme_futures 和 fx_pairs 带有执行戳，正等待重新执行。
+# 重跑时不得重新生成 features/model_based.parquet，其 sha256 是每个基于它拟合的
+# 模型的键的一部分。
 
 20_strategy_synthesis/03_signal_quality.py
 20_strategy_synthesis/04_signal_to_strategy.py

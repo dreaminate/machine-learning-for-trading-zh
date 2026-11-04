@@ -60,15 +60,13 @@ NEXT_DATA_RE = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
 )
 
-# What a reader is actually choosing between, keyed by Maven course slug. Maven
-# carries no theme field - its own grouping is by format and date, which is the cut
-# the three tables used to make. A reader does not arrive asking "what is scheduled
-# and what is self-paced"; they arrive asking "is this about trading or about
-# agents", so the themes are stated here and the schedule fills them in.
+# 按 Maven 课程 slug 指定读者实际需要比较的主题。Maven 没有主题字段，
+# 它按形式和日期分组，原来的三张表也采用这种划分。读者关心的并不是
+# “哪些有固定日程、哪些可以自学”，而是“这是交易课程还是智能体课程”，
+# 因此在这里定义主题，再由日程填入内容。
 #
-# A slug absent from this map lands in OTHER_THEME rather than being dropped: a
-# newly launched course must never vanish from the front page because nobody
-# updated a dict, which is the failure #1130 and #1132 were both instances of.
+# 此映射中没有的 slug 归入 OTHER_THEME，而非丢弃：不能因为无人更新字典，
+# 就让新开设的课程从首页消失；#1130 和 #1132 都属于这种失败。
 THEMES = {
     "ml4t-foundations": "ml4t",
     "research-to-production": "ml4t",
@@ -78,7 +76,7 @@ THEMES = {
 }
 OTHER_THEME = "ml4t"
 
-# Rendered in this order, each with the heading and the one line under it.
+# 按此顺序呈现，每项带有标题及其下方的一行文字。
 THEME_ORDER = ["ml4t", "agents", "coding-agents"]
 THEME_HEADINGS = {
     "ml4t": (
@@ -95,18 +93,16 @@ THEME_HEADINGS = {
     ),
 }
 
-# Displayed names. Maven's course_name carries the "ML for Trading:" prefix that the
-# section heading above the table already supplies, and repeating it four times on
-# one page is most of why the offerings block reads as a wall.
+# 显示名称。Maven 的 course_name 带有 "ML for Trading:" 前缀，而表格上方的章节标题已有该信息。
+# 同一页面重复四次这个前缀，是课程区块显得像一整堵文字墙的主要原因。
 DISPLAY_NAMES = {
     "ml4t-foundations": "Foundations",
     "research-to-production": "Research to Production",
 }
 
-# One-line positioning per offering, keyed by Maven course slug, for the courses
-# whose own course_description is marketing-page prose too long for a table row.
-# A course absent here falls back to its course_description, so a newly launched
-# cohort never renders an empty cell on the front page; see blurb_for().
+# 按 Maven 课程 slug 为每门课程提供一句定位说明，用于其 course_description
+# 属于营销页面长文、无法放入表格行的课程。未列于此处的课程回退到自身的 course_description，
+# 使新开班的课程不会在首页显示空单元格；参见 blurb_for()。
 BLURBS = {
     "research-to-production": "Take one research idea from a question to a costed, "
     "monitored strategy, with the evidence trail that makes the result checkable.",
@@ -136,14 +132,14 @@ def parse_instant(value: str | None) -> datetime | None:
 
 
 def when(start: datetime, *, long: bool = False) -> str:
-    """`Wed, Sep 2, 12:00 PM ET / 16:00 UTC`, or the spelled-out form."""
+    """返回 `Wed, Sep 2, 12:00 PM ET / 16:00 UTC`，或使用完整拼写的形式。"""
     local = start.astimezone(EASTERN)
     day = local.strftime("%A, %B %-d, %Y" if long else "%a, %b %-d")
     return f"{day}, {local.strftime('%-I:%M %p')} ET / {start.strftime('%H:%M')} UTC"
 
 
 def span(start: datetime, end: datetime | None) -> str:
-    """`Sep 16 – Dec 2, 2026` across days, `Sep 19, 2026` within one."""
+    """跨日时返回 `Sep 16 – Dec 2, 2026`，同一天内返回 `Sep 19, 2026`。"""
     first = start.astimezone(EASTERN)
     if end is None or end.astimezone(EASTERN).date() == first.date():
         return first.strftime("%b %-d, %Y")
@@ -151,14 +147,13 @@ def span(start: datetime, end: datetime | None) -> str:
 
 
 def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[dict]]:
-    """Return (upcoming free lessons, upcoming live cohorts, standing offerings).
+    """返回（即将举行的免费课程、即将开班的直播班、常设课程）。
 
-    The first two are dated and sort soonest first. The third is what a reader can
-    buy today that carries no date, and it exists because a table keyed on a start
-    date shows nothing for an offering that has none: `ml4t-foundations` sells a
-    self-paced seat and was absent from the README entirely, and
-    `research-to-production` disappears from it between cohorts, which on
-    2026-09-24 was both full courses missing from the page at once.
+    前两类带有日期，按最近的日期优先排序。第三类是读者今天即可购买、但没有日期的课程。
+    之所以需要它，是因为按开课日期组织的表格不会显示无日期课程：
+    `ml4t-foundations` 出售自学课程名额，却曾完全未出现在 README 中；
+    `research-to-production` 也会在两期课程之间消失。
+    2026-09-24，这导致两门完整课程同时从页面上缺失。
     """
     lessons = []
     for item in props.get("free_items", {}).get("items", []):
@@ -174,14 +169,12 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
             }
         )
 
-    # Every scheduled cohort, from `course_cohorts`, not one per course from
-    # `next_live_cohort`. That field holds a single cohort, so a course with two
-    # dates on the calendar advertised only the nearer one: `agent-engineering`
-    # was listed on Maven for Oct 3 and Nov 21, 2026 and the README showed Oct 3
-    # alone. It is also None while a cohort is running with no successor
-    # scheduled, which dropped `research-to-production` out of the table entirely.
-    # `course_cohorts` is keyed by `course_id`, so the course record supplies the
-    # name, slug and description and the cohort supplies the dates.
+    # 从 `course_cohorts` 获取每个已安排的班次，而非从 `next_live_cohort` 为每门课程获取一个班次。
+    # 后者只保存一个班次，因此日历上有两个日期的课程只宣传了较近的一个：
+    # `agent-engineering` 在 Maven 上列有 2026 年 10 月 3 日和 11 月 21 日，README 却只显示 10 月 3 日。
+    # 当某班次正在进行、尚未安排后续班次时，该字段也为 None，
+    # 导致 `research-to-production` 完全从表格中消失。`course_cohorts` 以 `course_id` 为键，
+    # 因此课程记录提供名称、slug 和描述，班次记录提供日期。
     courses_by_id = {
         course.get("course_id") or course.get("id"): course
         for course in props.get("courses", []) + props.get("paid_workshop_courses", [])
@@ -189,8 +182,8 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
 
     cohorts = []
     for cohort in props.get("course_cohorts", []):
-        # A self-paced entry has no start date and belongs in no schedule; an
-        # unlisted one is not on sale. Neither is a date a reader can act on.
+        # 自学课程没有开课日期，不应列入日程；未上架的班次不在销售中。
+        # 两者都不是读者可以据以行动的日期。
         if cohort.get("visibility") != "listed" or cohort.get("type") != "live":
             continue
         if (cohort.get("attrs") or {}).get("is_live") is False:
@@ -213,11 +206,9 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
             }
         )
 
-    # What a reader can act on with no date attached. A listed self-paced cohort is
-    # one: the seat is on sale and the start is whenever the reader starts. A full
-    # course with nothing scheduled is the other, because the course page keeps
-    # selling and collecting a waitlist while a cohort runs. A workshop is not: it
-    # is a single event, so with no date there is nothing to point anyone at.
+    # 无须附带日期，读者也能选择的内容。一类是已上架的自学课程：名额正在销售，读者随时可以开始。
+    # 另一类是尚无日程安排的完整课程，因为某班次进行时，课程页面仍会销售并收集候补报名。
+    # 工作坊不属于此类：它是单次活动，没有日期就没有可供读者选择的安排。
     scheduled = {c["slug"] for c in cohorts}
     standing = []
     for course in courses_by_id.values():
@@ -251,11 +242,10 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
     )
 
 
-# A free lesson has no course slug to key on - Maven gives it an opaque one
-# (`efe730`) - so its theme is read off the title. Most specific first: a session
-# about coding agents says so, a session that names trading belongs with the
-# trading material however many times it says "agent", and what is left that
-# mentions an agent at all is agentic systems.
+# 免费课没有可据以判断的课程 slug，Maven 给出的只是一个不透明值（`efe730`），
+# 因此根据标题识别主题。先匹配最具体的情况：编程智能体课程会直接表明这一点；
+# 提到交易的课程无论出现多少次 "agent"，都归入交易内容；
+# 剩下只要提到智能体的课程，都归入智能体系统。
 LESSON_THEME_KEYWORDS = [
     ("coding agent", "coding-agents"),
     ("trading", "ml4t"),
@@ -276,12 +266,11 @@ def display_name(slug: str, course_name: str) -> str:
 
 
 def blurb_for(cohort: dict) -> str:
-    """The `What you leave with` cell, never empty.
+    """`What you leave with` 单元格的内容，绝不为空。
 
-    A hand-written BLURBS entry wins. Absent one - which is every newly launched
-    cohort, since the table is edited by hand and the schedule is not - fall back
-    to the profile's own course_description, first sentence only. PR #887 shipped
-    an empty cell for `ml4t-ai-agents` this way, on the front page of the repo.
+    优先使用手写的 BLURBS 条目。若不存在——每个新开班的课程都是如此，因为表格手工编辑，
+    日程却不是——则回退到课程资料自身的 course_description，只取第一句。
+    PR #887 就曾因此在仓库首页为 `ml4t-ai-agents` 发布了一个空单元格。
     """
     written = BLURBS.get(cohort["slug"])
     if written:
@@ -297,17 +286,15 @@ def blurb_for(cohort: dict) -> str:
 
 
 def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -> str:
-    """One table per theme, each followed by that theme's free sessions.
+    """每个主题一张表，其后列出该主题的免费活动。
 
-    The three tables this replaces were cut by scheduling mechanics - dated cohort,
-    undated course, free lesson - which is the generator's own distinction and not a
-    question anybody arrives with. It also buried the self-paced course: `Foundations`
-    is the one most readers of this repository want and it sat alone under a heading
-    reading "Courses with no date on the calendar", which says nothing is happening.
+    被替换的三张表按日程机制划分：有日期的班次、无日期的课程、免费课。
+    这属于生成器自身的区分，并不是读者带来的问题。它也埋没了自学课程：
+    本仓库大多数读者想要的是 `Foundations`，它却单独放在标题“日历上没有日期的课程”之下，
+    让人以为没有任何安排。
 
-    A `When` cell therefore carries a date span, `Self-paced` or `Waitlist`, and the
-    standing offerings sort first so a reader can start today without reading a date
-    column to find out they can.
+    因此，`When` 单元格会显示日期范围、`Self-paced` 或 `Waitlist`，
+    常设课程排在最前面，使读者无需阅读日期列就能知道可以今天开始。
     """
     by_theme: dict[str, dict[str, list]] = {
         theme: {"offerings": [], "lessons": []} for theme in THEME_ORDER
@@ -326,9 +313,8 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
                 "blurb": blurb_for(item),
             }
         )
-    # One row per course, carrying every date it is scheduled for. Advertising only
-    # the nearer of two cohorts was #1130; advertising both as two rows with the same
-    # title and the same blurb is the same information twice.
+    # 每门课程一行，包含其所有已安排日期。两个班次只宣传较近一个的问题见 #1130；
+    # 若为两个班次各列一行，标题和简介又相同，就会将相同信息重复两遍。
     merged: dict[str, dict] = {}
     for item in cohorts:
         row = merged.get(item["slug"])
@@ -411,7 +397,7 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
 
 
 def tag_readme_urls(text: str, rendered_block: str) -> str:
-    """Tag direct destinations while preserving every visible word."""
+    """为直接目标链接添加标记，同时保留每个可见字词。"""
     url_pattern = re.compile(r'https://[^\s)<>"\']+')
     planned = {}
     for url in url_pattern.findall(rendered_block):

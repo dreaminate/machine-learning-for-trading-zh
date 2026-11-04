@@ -14,38 +14,29 @@
 # ---
 
 # %% [markdown]
-# # Cost Taxonomy and Fee Schedules
+# <a id="cost-taxonomy-and-fee-schedules"></a>
 #
-# **Docker image**: `ml4t`
+# # 交易成本分类与费率表
 #
-# A trading cost is charged in whatever unit the venue happens to use: cents per
-# share, dollars per contract, a spread quoted in the currency pair itself, or a
-# percentage of notional. This notebook reads the daily bars and the published fee
-# schedules for six markets, keeps each quantity in the unit it was measured in,
-# and converts only where the conversion has a defensible basis. It then asks how
-# much gross return a strategy has to earn before those costs are paid.
+# **Docker 镜像**：`ml4t`
 #
-# A basis point (bp) is one hundredth of a percent, and it is the unit almost every
-# cost in this chapter is quoted in: 10 bps of a $1,000,000 order is $1,000.
+# 交易成本按交易场所采用的单位收取：每股若干美分、每张合约若干美元、以货币对本身报价的点差，或名义金额的一定比例。本 notebook 读取六个市场的日线和公开费率表，保留各数量的原始计量单位，只在有依据时才进行换算，随后计算策略需要取得多少毛收益才能覆盖这些成本。
 #
-# **Learning Objectives:**
-# - Read the daily volume of a market and say whether it can be turned into dollars
-#   traded per day, given what the price series in hand actually measures
-# - Read a published fee schedule and name the trade details you would still need
-#   before that fee becomes a number you can subtract from a return
-# - Work out which of commission, spread and price impact is the largest part of the
-#   cost of an order, and how that answer changes as the order gets bigger
-# - Compute the gross annual return a strategy needs just to pay for its trading,
-#   from how often it trades and what one round of trading costs
-# - Add the cost of borrowing stock to sell short to that same hurdle
+# 一个基点（bp）是百分之一百分点，也是本章几乎所有成本使用的计量单位：$1,000,000 订单的10个基点等于$1,000。
 #
-# **Book Reference:** Chapter 18, Sections 18.1 and 18.2
+# **学习目标：**
+# - 根据现有价格序列实际测量的内容，判断市场日成交量能否换算为每日成交金额
+# - 阅读公开费率表，并指出将费率转化为可从收益中扣除的数值还需要哪些交易细节
+# - 判断佣金、点差和价格冲击中哪一项占订单成本最大，并分析订单规模增大时结论如何变化
+# - 根据交易频率和每轮交易成本，计算策略仅为支付交易费用所需的年度毛收益
+# - 将卖空借股成本也计入同一收益门槛
 #
-# **Prerequisites:** Access to all six OHLCV datasets covered here and
-# case study `config/setup.yaml` files.
+# **书中对应内容：**第18章第18.1节和第18.2节
+#
+# **前置条件：**能够访问本节涉及的六个 OHLCV 数据集和案例研究的 `config/setup.yaml` 文件。
 
 # %%
-"""Cost taxonomy and fee schedules for unit-aware scenario analysis."""
+"""按计量单位分类交易成本和费率表，以便进行场景分析。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -68,30 +59,23 @@ from utils.paths import REPO_ROOT, get_case_study_source_dir
 from utils.style import COLORS, add_message_title, ml4t_palette, show_with_alt
 
 # %% tags=["parameters"]
-# 0 = all symbols
+# 0 表示所有品种。
 MAX_SYMBOLS = 0
 SOURCE_CHECK_DATE = "2026-07-21"
 
 # %% [markdown]
-# ## 1. Liquidity Has Units
+# <a id="1-liquidity-has-units"></a>
 #
-# Average daily volume (ADV) is the average number of units that change hands in a
-# day, and the unit differs by market: shares for a stock, contracts for a future,
-# base-asset quantity for a crypto perpetual, and - for the FX feed used here -
-# the number of price updates rather than any traded amount. Multiplying volume by
-# price gives dollars traded only when the two describe the same transaction. That
-# holds for the equity and crypto panels, holds for futures once the contract's
-# price multiplier is applied, and fails for the ETF and FX panels for reasons
-# given in each section below. Those two are therefore reported in their own units.
+# ## 1. 流动性有计量单位
 #
-# `MAX_SYMBOLS` caps how many instruments are read from each panel, taking them in
-# alphabetical order so the selection never depends on the data. Leave it at 0 to
-# use every instrument; set it lower to shorten a run while working.
+# 日均成交量（ADV）是每日成交单位数量的平均值，且单位随市场而异：股票市场按股、期货按合约、加密永续合约按基础资产数量；本节使用的外汇数据则按价格更新次数计数，而非成交金额。只有当成交量和价格描述的是同一笔交易时，两者相乘才表示成交金额。这一换算适用于股票和加密货币面板；对期货，应用合约价格乘数后也适用；对 ETF 和外汇则不成立，原因将在各自章节中说明。因此，这两类市场保留原始单位报告。
+#
+# `MAX_SYMBOLS` 限制从每个面板读取的品种数量，并按字母顺序选取，确保选择结果不依赖数据内容。设为0时使用所有品种；调低数值可缩短运行时间。
 
 
 # %%
 def limit_symbols(df: pl.DataFrame, symbol_col: str) -> pl.DataFrame:
-    """Keep the alphabetically first MAX_SYMBOLS instruments, or all of them when it is 0."""
+    """保留按字母顺序排列的前 MAX_SYMBOLS 个品种；设为0时保留全部品种。"""
     if MAX_SYMBOLS <= 0:
         return df
     symbols = df.select(symbol_col).unique().sort(symbol_col).head(MAX_SYMBOLS)
@@ -99,11 +83,11 @@ def limit_symbols(df: pl.DataFrame, symbol_col: str) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Daily Dollar-Turnover Summary
+# <a id="daily-dollar-turnover-summary"></a>
 #
-# Each input to this helper is already daily and carries a defensible dollar
-# turnover column. The output retains the observation window so that a reader
-# can see when markets are not contemporaneous.
+# ### 每日成交金额汇总
+#
+# 此辅助函数的每个输入都已按日整理，并包含有依据的成交金额列。输出保留各自的观测窗口，以便读者看出不同市场的数据是否来自同期。
 
 
 # %%
@@ -113,7 +97,7 @@ def summarize_dollar_turnover(
     date_col: str,
     asset_class: str,
 ) -> pl.DataFrame:
-    """Summarize a precomputed daily dollar-turnover column by instrument."""
+    """按品种汇总预先计算的每日美元成交金额列。"""
     return (
         df.group_by(symbol_col)
         .agg(
@@ -128,10 +112,11 @@ def summarize_dollar_turnover(
 
 
 # %% [markdown]
-# ### Equity Dollar Turnover
+# <a id="equity-dollar-turnover"></a>
 #
-# Daily share volume multiplied by the traded close gives approximate daily
-# dollar turnover. These two panels retain their own source windows.
+# ### 股票成交金额
+#
+# 每日成交股数乘以实际成交收盘价，可近似得到每日成交金额。这两个面板分别保留各自的来源观测窗口。
 
 # %%
 adv_records = []
@@ -143,10 +128,11 @@ for asset_class, frame in {
     adv_records.append(summarize_dollar_turnover(daily, "symbol", "timestamp", asset_class))
 
 # %% [markdown]
-# ### Crypto Daily Quote Turnover
+# <a id="crypto-daily-quote-turnover"></a>
 #
-# Binance volume is base-asset quantity. The loader returns three funding-aligned
-# bars per day, so we sum quote turnover by UTC date before computing ADV.
+# ### 加密货币每日计价金额
+#
+# Binance 成交量按基础资产数量计。数据加载器每日返回三根与资金费时间对齐的价格柱，因此应先按 UTC 日期汇总计价货币成交额，再计算 ADV。
 
 # %%
 crypto = limit_symbols(load_crypto_perps(frequency="8h"), "symbol")
@@ -168,10 +154,11 @@ adv_records.append(
 )
 
 # %% [markdown]
-# ### CME Contract-Notional Turnover
+# <a id="cme-contract-notional-turnover"></a>
 #
-# Futures volume counts contracts. The price multiplier is derived from tick
-# value divided by tick size, matching the backtest contract specification.
+# ### CME 合约名义成交额
+#
+# 期货成交量按合约数计。价格乘数由最小变动价位价值除以最小变动价位大小得到，与回测中的合约规格一致。
 
 # %%
 spec_path = REPO_ROOT / "data" / "futures" / "market" / "futures_specs.yaml"
@@ -203,12 +190,11 @@ adv_records.append(summarize_dollar_turnover(cme, "product", "session_date", "CM
 all_adv = pl.concat(adv_records)
 
 # %% [markdown]
-# ### ETF Share Activity
+# <a id="etf-share-activity"></a>
 #
-# Yahoo supplies adjusted OHLC together with observed share volume. Without raw
-# historical closes or adjustment factors, multiplying these fields would not
-# recover contemporaneous traded notional. ETF activity therefore remains in
-# its native shares-per-day unit.
+# ### ETF 股份交易量
+#
+# Yahoo 同时提供复权后的 OHLC 和观测到的成交股数。若没有原始历史收盘价或复权因子，将这两个字段相乘无法还原当时的成交名义金额。因此，ETF 活动仍以原始的每日成交股数报告。
 
 # %%
 etfs = limit_symbols(load_etfs(), "symbol")
@@ -224,10 +210,11 @@ etf_activity = (
 etf_activity
 
 # %% [markdown]
-# ### FX Tick Activity
+# <a id="fx-tick-activity"></a>
 #
-# OANDA daily volume counts price updates rather than traded currency. It can
-# describe activity within this dataset, but it cannot share a USD ADV axis.
+# ### 外汇报价更新活动
+#
+# OANDA 的日成交量统计的是价格更新次数，而不是交易货币数量。它可以描述该数据集内的活动程度，但不能与美元计价的 ADV 共用同一坐标轴。
 
 # %%
 fx = limit_symbols(load_fx_pairs(frequency="daily"), "symbol")
@@ -243,7 +230,9 @@ fx_activity = (
 fx_activity
 
 # %% [markdown]
-# ### Comparable Dollar-Turnover Summary
+# <a id="comparable-dollar-turnover-summary"></a>
+#
+# ### 可比较的成交金额汇总
 
 # %%
 adv_summary = (
@@ -261,7 +250,9 @@ adv_summary = (
 adv_summary
 
 # %% [markdown]
-# ### Dollar-Turnover Distribution
+# <a id="dollar-turnover-distribution"></a>
+#
+# ### 成交金额分布
 
 # %%
 adv_pd = all_adv.filter(pl.col("adv_usd") > 0).to_pandas()
@@ -323,20 +314,18 @@ display(
 )
 
 # %% [markdown]
-# ## 2. Exchange Fee Schedules
+# <a id="2-exchange-fee-schedules"></a>
 #
-# Fees use different denominators. Stocks charge per share, futures and options
-# per contract, FX through a variable spread, and crypto per unit of notional.
-# The table preserves those charging units and separates sourced rates from
-# case-study assumptions.
+# ## 2. 交易所费率表
+#
+# 各类费用采用不同的计费基数：股票按股、期货和期权按合约、外汇通过浮动点差计费、加密货币按名义金额计费。表格保留各自的计费单位，并将来源明确的费率与案例假设分开。
 
 # %% [markdown]
-# ### One Row per Published Rate
+# <a id="one-row-per-published-rate"></a>
 #
-# Each row records the venue, the instrument the rate applies to, the rate as the
-# venue publishes it, how firm that figure is, and where it came from. The rate is
-# stored as text so that a per-share fee and a per-contract fee cannot be added
-# together by accident.
+# ### 每项公开费率占一行
+#
+# 每行记录交易场所、适用的品种、场所公布的费率、该数值的可靠程度及其来源。费率以文本存储，避免误将按股收费和按合约收费相加。
 
 
 # %%
@@ -347,7 +336,7 @@ def fee_evidence_row(
     status: str,
     source: str,
 ) -> dict:
-    """Create one source-dated fee row without coercing its charging unit."""
+    """创建一条带来源日期的费率记录，不转换其计费单位。"""
     return {
         "venue": venue,
         "instrument": instrument,
@@ -368,7 +357,7 @@ fee_source_urls = {
 }
 
 # %% [markdown]
-# The first rows have explicit, dated values in official schedules.
+# 前几行是官方费率表中明确标注日期的数值。
 
 # %%
 fee_rows = [
@@ -389,8 +378,7 @@ fee_rows = [
 ]
 
 # %% [markdown]
-# Variable schedules retain their native qualification. Binance remains a
-# case-study assumption because the public fee page is account-dependent.
+# 浮动费率保留其原有适用条件。由于 Binance 公开费率页面因账户而异，此处仍将其作为案例假设。
 
 # %%
 fee_rows.extend(
@@ -425,30 +413,16 @@ fee_schedule_df = pl.DataFrame(fee_rows).with_columns(
 fee_schedule_df
 
 # %% [markdown]
-# **Interpretation:** Knowing the dollar size of an order is not enough to put
-# these rates on one axis. A per-share fee needs the share price before it becomes
-# a fraction of notional. A per-contract fee needs the futures price or option
-# premium and the contract multiplier. The FX plan charges through the spread, so
-# it needs the spread that was actually quoted, and the crypto rate depends on the
-# account's fee tier. Each of those is a trade detail, and the next section supplies
-# them by writing out named scenarios.
+# **解读：**仅知道订单的美元金额，还不足以将这些费率放到同一坐标轴上。按股收费需要股价，才能换算为名义金额的比例；按合约收费需要期货价格或期权权利金，以及合约乘数。外汇通过点差收费，因此需要实际报价的点差；加密货币费率则取决于账户费率等级。这些都是交易细节，下一节将通过列出具体场景补充这些信息。
 
 # %% [markdown]
-# ## 3. Which Cost Component Is Largest
+# <a id="3-which-cost-component-is-largest"></a>
 #
-# The cost of an order splits into three parts. **Commission** is what the broker
-# and the venue charge. **Spread** is the gap between the highest price anyone is
-# currently bidding and the lowest anyone is offering, half of which an order that
-# executes immediately gives up. **Impact** is
-# the price move the order itself causes by consuming the resting liquidity, and
-# unlike the first two it grows with the size of the order.
+# ## 3. 哪项成本组成部分最大
 #
-# Each scenario below fixes five numbers per market: commission and half-spread in
-# basis points, the market's daily volatility `sigma`, its average daily dollar
-# turnover `adv_usd`, and `impact_eta`, the coefficient that scales the impact
-# model. They are round figures chosen to span the range these markets plausibly
-# occupy, not estimates fitted to the data loaded above, and the answer the section
-# gives holds only for the numbers written here.
+# 一笔订单的成本分为三部分。**佣金**是经纪商和交易场所收取的费用。**点差**是当前最高买价与最低卖价之间的差额，立即成交的订单会承担其中的一半。**价格冲击**是订单消耗挂单流动性后自身造成的价格变化；与前两项不同，它会随订单规模增大。
+#
+# 下方每个场景为每个市场设定五个数值：以基点计的佣金和半点差、市场日波动率 `sigma`、日均美元成交金额 `adv_usd`，以及缩放价格冲击模型的系数 `impact_eta`。这些是便于说明、用于覆盖市场合理范围的整数近似值，并非根据上方加载的数据拟合得到的估计；本节结论只适用于此处列出的参数。
 
 # %%
 cost_params = {
@@ -483,7 +457,7 @@ cost_params = {
 }
 
 # %% [markdown]
-# The equity scenarios extend the same illustrative parameter grid.
+# 股票场景沿用同一组示例参数网格。
 
 # %%
 cost_params |= {
@@ -509,25 +483,20 @@ scenario_df = pl.DataFrame(
 scenario_df
 
 # %% [markdown]
-# ### Component Calculator
+# <a id="component-calculator"></a>
 #
-# Commission and spread do not depend on order size in this model, so they enter at
-# their stated rate. Impact does. The square-root law, which Section 18.4 derives
-# and `03_market_impact_calibration` fits to data, says the price move an order
-# causes grows with the square root of the fraction of a day's volume it represents:
+# ### 成本组成计算器
+#
+# 在此模型中，佣金和点差不取决于订单规模，因此按给定费率直接计入；价格冲击则不同。第18.4节推导的平方根定律（`03_market_impact_calibration` 会根据数据拟合该模型）表明，订单造成的价格变化随其占日成交量比例的平方根增长：
 #
 # $$\text{impact} = \eta \, \sigma \sqrt{\frac{Q}{\text{ADV}}}$$
 #
-# where $Q$ is the order's dollar size, ADV is average daily dollar turnover, and
-# $\sigma$ is daily volatility. Multiplying by 10,000 states the result in basis
-# points. The square root is what makes the answer to "which component is largest"
-# depend on order size: doubling the order less than doubles the impact, but a
-# hundredfold larger order still pays ten times the impact per dollar traded.
+# 其中，$Q$ 是订单的美元金额，ADV 是日均美元成交金额，$\sigma$ 是日波动率。乘以10,000即可将结果换算为基点。正因为采用平方根，哪项成本最大取决于订单规模：订单翻倍时，价格冲击增加不到一倍；订单扩大100倍时，每美元成交金额仍要承担10倍的价格冲击。
 
 
 # %%
 def cost_components(size: float, params: dict) -> dict:
-    """Compute commission, spread, and square-root impact in basis points."""
+    """以基点计算佣金、点差和平方根价格冲击。"""
     participation = size / params["adv_usd"]
     impact = params["impact_eta"] * params["sigma"] * np.sqrt(participation) * 10_000
     return {
@@ -539,14 +508,16 @@ def cost_components(size: float, params: dict) -> dict:
 
 # %%
 def dominant_component_label(costs: dict[str, float]) -> str:
-    """Name the largest component or all components tied for largest."""
+    """指出占比最大的成本组成部分，或所有并列最大的部分。"""
     largest = max(costs.values())
     leaders = [name for name, value in costs.items() if np.isclose(value, largest)]
     return " + ".join(leaders)
 
 
 # %% [markdown]
-# ### Map the Dominant Cost Component by Trade Size
+# <a id="map-the-dominant-cost-component-by-trade-size"></a>
+#
+# ### 按交易规模绘制主导成本组成
 
 # %%
 dominance_rows = []
@@ -572,11 +543,11 @@ for asset, params in cost_params.items():
 dominance = pl.DataFrame(dominance_rows)
 
 # %% [markdown]
-# ### Dominance Map and Crossover Sizes
+# <a id="dominance-map-and-crossover-sizes"></a>
 #
-# Cell color identifies the largest component or an exact tie. The annotation
-# reports total one-way cost for context. This design keeps dominance distinct
-# from magnitude.
+# ### 主导成本分布图与交叉规模
+#
+# 单元格颜色表示占比最大的成本组成部分或多个组成部分恰好并列最大；标注给出单边总成本以供参考。这样可以将主导项与成本大小区分开来。
 
 # %%
 component_codes = {"Commission": 0, "Spread": 1, "Impact": 2, "Commission + Spread": 3}
@@ -595,7 +566,7 @@ total_lookup = {
 }
 
 # %% [markdown]
-# The chart uses the shared ML4T palette for the three components and a tie class.
+# 图表对三个成本组成部分和并列类别使用共享的 ML4T 调色板。
 
 # %%
 fig, ax = plt.subplots()
@@ -632,9 +603,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The impact crossover solves for the order size at which modeled impact equals
-# the larger fixed component. A crossover outside the displayed range explains
-# why some rows retain the same color throughout the chart.
+# 价格冲击交叉点求解的是模型中价格冲击等于较大固定成本组成部分时的订单规模。若交叉点落在图示范围之外，就能解释为何某些行在整张图中保持同一种颜色。
 
 # %%
 crossover_rows = []
@@ -668,13 +637,11 @@ display(
 )
 
 # %% [markdown]
-# ## 4. Case Study Cost Assumptions
+# <a id="4-case-study-cost-assumptions"></a>
 #
-# Every case study in this book records its cost assumption in its own
-# `config/setup.yaml`, and each one states it in the unit its market charges in.
-# The section below reads all nine and reports which of them already carry a cost
-# in basis points - the unit the rest of the book's backtests subtract - and which
-# carry something that needs a price, a multiplier or an observed spread first.
+# ## 4. 案例研究中的成本假设
+#
+# 本书中的每个案例研究都在各自的 `config/setup.yaml` 中记录成本假设，并按市场实际收费的单位填写。下方章节读取全部九个文件，并指出哪些已经给出基点数值（本书其他回测使用的扣减单位），哪些仍需先提供价格、乘数或实际点差才能换算。
 
 # %%
 CASE_STUDIES = [
@@ -705,16 +672,16 @@ if len(setup_data) != len(CASE_STUDIES):
 print(f"Loaded cost configurations: {len(setup_data)}/{len(CASE_STUDIES)}")
 
 # %% [markdown]
-# ### Reading Each Configuration's Cost Unit
+# <a id="reading-each-configurations-cost-unit"></a>
 #
-# The function below inspects one `costs:` block and reports the unit it is stated
-# in, the basis-point value where the block already holds one, and the trade detail
-# that is still missing where it does not.
+# ### 读取各配置中的成本单位
+#
+# 下方函数检查一个 `costs:` 区块，并报告其使用的单位、区块中已有的基点数值，以及缺少基点数值时尚需补充的交易细节。
 
 
 # %%
 def cost_schema_row(cs_id: str, setup: dict) -> dict:
-    """Describe a case-study cost schema without inventing a common-unit value."""
+    """描述案例研究的成本结构，不虚构统一单位下的数值。"""
     costs = setup.get("costs", {})
     if "round_trip_cost_bps" in costs:
         classification = (
@@ -757,27 +724,20 @@ cost_schema_df = pl.DataFrame([cost_schema_row(cs_id, setup_data[cs_id]) for cs_
 cost_schema_df
 
 # %% [markdown]
-# **Interpretation:** The `configured_bps` column is filled only where the
-# configuration already states a basis-point figure. Every other row names what is
-# missing, and the notebook that supplies it comes later in the chapter:
-# `02_spread_estimation` measures the spread the FX and equity rows need, and
-# `03_market_impact_calibration` fits the impact coefficient that turns an order
-# size into a cost.
+# **解读：**只有当配置中已经给出基点数值时，`configured_bps` 列才会填写。其他每行都指出缺少什么，且本章后续会有相应 notebook 补足：`02_spread_estimation` 会测量外汇和股票记录所需的点差，`03_market_impact_calibration` 会拟合将订单规模转换为成本的价格冲击系数。
 
 # %% [markdown]
-# ## 5. Breakeven Alpha Analysis
+# <a id="5-breakeven-alpha-analysis"></a>
 #
-# Breakeven alpha is the gross return needed to offset cost. Define annual
-# traded-notional turnover as dollars traded during the year divided by average
-# portfolio capital. For one-way cost per dollar traded:
+# ## 5. 盈亏平衡 Alpha 分析
+#
+# 盈亏平衡 alpha 是抵消成本所需的毛收益。将年度名义成交额换手率定义为一年内成交金额除以平均组合资本。若单边成本按每美元成交金额计：
 #
 # $$\alpha_{\text{breakeven}} =
 # \text{annual traded-notional turnover}
 # \times \frac{\text{one-way cost in bps}}{10{,}000}$$
 #
-# Both inputs are read off the grid below rather than measured from a strategy, so
-# the answer is a hurdle for a strategy with that turnover and that cost, not an
-# estimate for any particular one.
+# 这两个输入均取自下方网格，而非从某个策略测得；因此结果表示具有该换手率和成本的策略所面临的收益门槛，并非任何特定策略的估计值。
 
 # %%
 annual_turnover_grid = [1, 3, 6, 12, 24, 60]
@@ -795,9 +755,11 @@ breakeven_df = pl.DataFrame(breakeven_rows)
 breakeven_df
 
 # %% [markdown]
-# ### Breakeven Sensitivity Map
+# <a id="breakeven-sensitivity-map"></a>
 #
-# Each annotation is computed from the displayed turnover and cost axes.
+# ### 盈亏平衡敏感性图
+#
+# 每个标注值均根据图示的换手率轴和成本轴计算。
 
 # %%
 be_pivot = breakeven_df.pivot(
@@ -852,20 +814,13 @@ display(
 )
 
 # %% [markdown]
-# ## 6. Borrow Costs for Long-Short Strategies
+# <a id="6-borrow-costs-for-long-short-strategies"></a>
 #
-# Selling a stock short means borrowing it first, and the lender charges a fee for
-# the loan for as long as the position is open. That fee is quoted as an annual rate
-# on the value borrowed, so it is a running cost rather than a per-trade one, and it
-# applies only to the short half of the book. Rates run from a few tens of basis
-# points a year on an easily borrowed large-cap to several percent on a stock that
-# is hard to locate, and they move with demand, so the curves below span a range
-# rather than estimating a single rate.
+# ## 6. 多空策略的借券成本
 #
-# Every curve holds the portfolio fixed and varies only the borrow rate. Gross alpha
-# on the horizontal axis is the return before any cost is subtracted; the vertical
-# axis is what is left after trading cost and borrow. The settings below say what each
-# of the fixed quantities decides.
+# 卖空股票需要先借入股票；只要头寸仍然持有，出借方就会持续收取借券费用。该费用按借入股票价值的年化费率报价，因此是持续发生的成本，而非每笔交易成本，并且只对组合的空头部分适用。易于借入的大盘股年费率可能只有几十个基点，而难以借到的股票可能达到几个百分点；费率还会随需求变化，因此下方曲线展示的是一个范围，而非估计单一费率。
+#
+# 每条曲线都固定组合，只改变借券费率。横轴的毛 alpha 是扣除任何成本之前的收益；纵轴表示扣除交易成本和借券成本后剩余的收益。下方设置说明各个固定参数代表什么。
 
 # %%
 borrow_rate_scenarios = [40, 100, 200, 500, 1000]
@@ -926,47 +881,29 @@ display(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Find out what a fee's denominator is before converting it.** A fee per share
-#    becomes a fraction of notional only once you supply the share price; a fee per
-#    contract needs the price and the contract multiplier. Write the trade detail
-#    down rather than assuming a typical one, because the assumed value is what the
-#    whole cost estimate then rests on.
+# ## 要点总结
 #
-# 2. **Multiply volume by price only when the two describe the same transaction.**
-#    Share volume times the traded close is dollars traded. Share volume times a
-#    split- and dividend-adjusted close is not, and a volume that counts price
-#    updates rather than trades has no dollar equivalent at all. Check what the
-#    price series in hand actually is before treating turnover as a number.
+# 1. **换算费率前，先弄清其计费基数。** 按股收费只有结合股价后才能转化为名义金额比例；按合约收费则需要价格和合约乘数。应明确记录交易细节，而不是假定一个典型值，因为整个成本估算都建立在这一假设上。
 #
-# 3. **Ask which cost component dominates at the size you intend to trade, not in
-#    general.** Commission and spread are flat per dollar; impact grows with order
-#    size, so the answer flips somewhere. Solve for the order size at which impact
-#    overtakes the larger flat component and check which side of it you are on.
+# 2. **只有当成交量和价格描述同一笔交易时，才能将两者相乘。** 成交股数乘以实际成交收盘价，得到的是成交金额；成交股数乘以拆股和分红复权后的收盘价，则不是。若成交量统计的是价格更新次数而非交易量，就完全无法换算为美元金额。在把成交额当作数值使用前，应先确认手头价格序列的实际含义。
 #
-# 4. **Turn a per-trade cost into an annual hurdle by multiplying it by turnover.**
-#    Trading capital over several times a year multiplies a cost that looked small
-#    per trade into a return the strategy has to earn before it earns anything.
+# 3. **应针对计划交易的规模判断哪项成本占主导，而非泛泛而谈。** 佣金和点差按每美元金额固定；价格冲击会随订单规模增大，因此主导项会在某个规模处发生变化。求出价格冲击超过较大的固定成本项时的订单规模，再判断自己的订单位于其哪一侧。
 #
-# 5. **Charge borrow separately from trading cost.** It accrues with time held and
-#    only on the short side, so it does not scale with turnover and cannot be folded
-#    into a per-trade figure.
+# 4. **将单笔成本乘以换手率，得到年度收益门槛。** 资本一年内周转数次，会把单笔看似很小的成本累积成策略必须先赚取、才能开始盈利的收益要求。
 #
-# ### Known limitations
+# 5. **借券成本应与交易成本分开计入。** 它随持有时间累计，且只对空头部分收取，因此不随换手率缩放，也不能并入单笔交易成本。
 #
-# - The six panels do not cover the same dates. The dollar-turnover comparison
-#   therefore mixes observation windows, and a market that looks more active may
-#   simply have been observed over a busier period.
-# - The fee table records rates as published on one date. Schedules change, and the
-#   tier a given account qualifies for changes what it is actually charged.
-# - The scenario parameters in Sections 3, 5 and 6 are round figures, not estimates
-#   fitted to these datasets. They fix the shape of the answer, not its magnitude.
-# - The impact model assumes an order is worked over roughly a day at a constant
-#   rate. An order executed faster pays more than the square-root law says, which is
-#   what `05_almgren_chriss_optimal_execution` makes explicit.
+# <a id="known-limitations"></a>
 #
-# **Next**: `02_spread_estimation` estimates the spread from daily bars, and
-# `03_market_impact_calibration` fits the impact coefficient used above.
+# ### 已知局限
 #
-# **Book**: Chapter 18, Sections 18.1 and 18.2.
+# - 六个面板覆盖的日期并不相同，因此成交金额比较混合了不同观测窗口；某个市场看起来更活跃，也可能只是因为它的观测期恰好更繁忙。
+# - 费率表记录的是某一日期公布的费率。费率表会变化，账户所处等级也会影响实际收费。
+# - 第3、5、6节的场景参数均为整数近似值，并非根据这些数据集拟合得到的估计。它们确定答案的变化形态，而非其具体量级。
+# - 价格冲击模型假设订单以恒定速度在大约一天内完成。若执行速度更快，实际成本会高于平方根定律的估计；`05_almgren_chriss_optimal_execution` 会具体说明这一点。
+#
+# **下一步**：`02_spread_estimation` 根据日线估计点差，`03_market_impact_calibration` 拟合上文使用的价格冲击系数。
+#
+# **书中对应内容**：第18章第18.1节和第18.2节。

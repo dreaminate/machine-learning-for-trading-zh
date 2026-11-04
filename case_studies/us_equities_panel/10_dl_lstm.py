@@ -14,72 +14,42 @@
 # ---
 
 # %% [markdown]
-# # US equities panel: a model that carries state across the window
+# <a id="us-equities-panel-a-model-that-carries-state-across-the-window"></a>
 #
-# [`06_linear`](06_linear.ipynb), [`07_gbm`](07_gbm.ipynb) and
-# [`08_tabular_dl`](08_tabular_dl.ipynb) all read the same flat table: one row per stock per
-# session, one column per feature, and nothing in the representation saying the rows are ordered
-# in time. A model on that table sees the past only through columns somebody computed in advance -
-# a 21-session momentum, a rolling volatility. It never sees the sequence itself.
+# # 美国股票面板：能在窗口中传递状态的模型
 #
-# A **sequence model** is handed the sequence. Each training example here is a **window**: the 60
-# most recent sessions of one stock's features, in order, as a matrix of sessions by features -
-# about three months. The model reads the window and emits one number, the predicted return.
+# [`06_linear`](06_linear.ipynb)、[`07_gbm`](07_gbm.ipynb) 和 [`08_tabular_dl`](08_tabular_dl.ipynb) 都读取同一张扁平表：每行对应一个股票-交易日，每列对应一个特征，表示中没有任何信息说明这些行按时间排列。模型只能通过他人预先计算好的列来读取历史，例如 21 日动量或滚动波动率；模型本身看不到序列。
 #
-# **A window has to be 60 consecutive sessions of the same stock, and on this panel that binds.**
-# A stock that lists part-way through a fold, halts, or delists leaves a gap, and a window
-# spanning a gap would treat the two sides as consecutive sessions and read the jump across it as
-# one day's move. Windows are therefore built only where the sessions are unbroken, which is why
-# the number of training examples is far smaller than the number of rows and differs between
-# folds.
+# **序列模型**直接接收序列。此处每个训练样本是一个**窗口**：同一只股票最近 60 个交易日的特征，按时间排列成“交易日×特征”矩阵，约三个月。模型读取该窗口并输出一个数值，即预测收益。
 #
-# [`09_dl_nlinear`](09_dl_nlinear.ipynb) read each window as one fixed-length input and applied a
-# single linear map to it. An **LSTM** reads the window one session at a time instead, carrying a
-# **hidden state** forward: a vector summarising everything it has seen so far, updated at each
-# step and used to predict at the end.
+# **一个窗口必须由同一只股票连续 60 个交易日构成，而在此面板上这一条件会限制样本。** 股票在某折中途上市、停牌或退市都会造成缺口；若窗口跨越缺口，模型就会把缺口两侧当作连续交易日，并将跨越缺口的价格跳变视作一天内的变动。因此，只有交易日连续的区段才会生成窗口；这也是训练样本数远少于数据行数、且各折样本数不同的原因。
 #
-# **What the architecture adds is a decision about what to keep.** At each step three learned
-# gates decide how much of the new session to admit, how much of the existing state to discard,
-# and how much of the state to expose. That is what lets a recurrent model carry something from
-# the start of a window to its end without it being diluted at every step, which a plain recurrent
-# network cannot do.
+# [`09_dl_nlinear`](09_dl_nlinear.ipynb) 将每个窗口作为固定长度的输入，应用一个线性映射。**LSTM** 则逐个读取窗口中的交易日，并向前传递一个**隐藏状态**：该向量概括模型目前读取到的信息，在每一步更新，并用于窗口末端的预测。
 #
-# The configuration here stacks two such layers with a hidden state of 64. Two layers rather than
-# one so the second reads a sequence of summaries rather than a sequence of observations; 64
-# rather than more because the training examples are windows, not rows, and the window count is
-# what bounds how much capacity can be estimated from them.
+# **这一架构新增的是对哪些信息予以保留的判断。** 在每一步，三个可学习的门分别决定接纳多少当期新信息、丢弃多少现有状态，以及向后续步骤暴露多少状态。这样，循环模型便能将窗口开头的信息保留至末端，而不会像普通循环网络那样在每一步都被稀释。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 此处的配置堆叠了两个 LSTM 层，隐藏状态宽度为 64。使用两层而非一层，是为了让第二层读取一串摘要，而非直接读取一串观测；宽度设为 64 而非更大，是因为训练样本是窗口而非面板行，窗口数量决定了能够从这些样本中估计多大容量。
 #
-# - Describe what a hidden state is and what the gates of an LSTM decide at each step.
-# - Say what a recurrent model can represent that a single linear map over the same window cannot.
-# - Explain why the number of eligible windows, rather than the number of panel rows, is what
-#   bounds the capacity worth fitting.
-# - Read the epoch schedule out of a declared configuration and say how many scoreable models the
-#   run publishes for it.
+# **学习目标。** 完成本笔记本后，你将能够：
 #
-# **A neural fit has a meaningful state at every epoch**, in the way a boosted model has one at
-# every iteration and a linear fit does not. An **epoch** is one pass over the training windows.
-# Each configuration here trains for 100 of them and saves its weights every 5, so it publishes
-# twenty scoreable models rather than one, each registered with its own identity. The count that
-# matters downstream is configurations times checkpoints.
+# - 描述隐藏状态的含义，以及 LSTM 的门在每个步骤中决定什么。
+# - 说明循环模型能表达什么，而对同一窗口应用单个线性映射不能表达什么。
+# - 解释为何真正限制拟合容量的是合格窗口数，而非面板行数。
+# - 从已声明配置中读取训练轮次安排，并计算本次运行会为该配置发布多少个可评分模型。
 #
-# **Book reference**: Chapter 13. Chapter 6, Section 6.7 (Search accounting and run logging)
-# introduces the run log this notebook writes to.
+# **神经网络在每个训练轮次都有有意义的状态**，类似提升模型在每轮迭代都有一个状态，而线性拟合没有。一个**训练轮次**是遍历全部训练窗口一次。本笔记本中的每个配置训练 100 轮，每 5 轮保存一次权重，因此会发布 20 个可评分模型，而非一个；每个模型都以独立身份登记。下游需要计数的是配置数乘以检查点数。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb) have written the feature matrices, and
-# [`05_evaluation`](05_evaluation.ipynb) has established the walk-forward folds.
+# **教材对应内容**：第 13 章。第 6 章第 6.7 节（搜索记账与运行日志）介绍本笔记本写出的运行日志。
 #
-# **What it writes**: one training run per configuration and one complete validation prediction set
-# per configuration and epoch checkpoint, in `run_log/registry.db` and under `run_log/training/`
-# and `run_log/predictions/`, grouped under a named population.
-# [`15_model_analysis`](15_model_analysis.ipynb) compares that population against the other
-# families and [`16_backtest`](16_backtest.ipynb) backtests every member and selects on validation
-# backtest Sharpe. **Selection happens there, not here.**
+# **先修要求**：[`03_financial_features`](03_financial_features.ipynb) 和
+# [`04_model_based_features`](04_model_based_features.ipynb) 已写出特征矩阵，且
+# [`05_evaluation`](05_evaluation.ipynb) 已确定走步式折。
+#
+# **写出内容**：每个配置写出一条训练运行，并为每个配置、标签和轮次检查点写出一套完整的验证预测，存放在 `run_log/registry.db`、`run_log/training/` 和 `run_log/predictions/` 下，并归入一个命名总体。
+# [`15_model_analysis`](15_model_analysis.ipynb) 会将该总体与其他模型族比较；[`16_backtest`](16_backtest.ipynb) 会回测所有成员，并根据验证集回测夏普比率进行选择。**选择在该笔记本中进行，而非本笔记本。**
 
 # %%
-"""Generate LSTM validation predictions through the shared research interface."""
+"""通过共享研究接口生成 LSTM 验证集预测。"""
 
 import matplotlib.pyplot as plt
 import polars as pl
@@ -113,35 +83,19 @@ PREVIEW_FOLD_IDS = []
 PREVIEW_MAX_TRAIN_SEQUENCES = 0
 
 # %% [markdown]
-# ## 1. Which configurations, and on which label
+# <a id="1-which-configurations-and-on-which-label"></a>
 #
-# The menu at `config/training/{label}.yaml` lists the sequence configurations declared for a
-# label, and this notebook takes the ones whose architecture is `lstm`. Each name resolves to a
-# preset holding the full parameter set - here a 60-session lookback, 100 epochs, a checkpoint
-# every 5, and dropout on the hidden units. The frame below prints the resolved values.
+# ## 1. 选择哪些配置，以及使用哪个标签
 #
-# What each setting a run may pass decides:
+# `config/training/{label}.yaml` 中的菜单列出该标签声明的序列模型配置；本笔记本从中选择架构为 `lstm` 的配置。每个名称都对应保存完整参数集的预设——此处包括 60 个交易日的回看窗口、100 个训练轮次、每 5 轮保存一次检查点，以及作用于隐藏单元的 dropout。下表打印解析后的配置值。
 #
-# - **`CONFIG_NAMES`** empty fits every declared `lstm` configuration. A named subset fits only
-#   those, which is what to do first: at panel scale a full run is hours, and the point of a first
-#   pass is to find out whether the plumbing works.
-# - **`COMMON_OVERRIDES`** changes a parameter for every selected configuration, and
-#   **`CONFIG_OVERRIDES`** changes one named configuration and takes precedence. An override moves
-#   a training identity, so an overridden run registers beside the published one rather than
-#   replacing it.
-# - **`EXECUTION_TIER`** is `canonical` or `preview`. A canonical run fits every eligible window on
-#   every fold at the published epoch schedule. A preview run has to declare at least one
-#   reduction and carries it in the identity, so its results can never be compared against
-#   canonical ones or reach a holdout decision.
+# 本次运行可传入哪些设置？各设置的作用如下：
 #
-# A shortened training schedule is not among the reductions a preview may declare, and
-# deliberately. This family's preview contract - `SEQUENCE_PREVIEW_FIELDS` in
-# `case_studies/utils/preview_fields.py` - accepts a narrower universe, a fold subset and a cap on
-# training sequences, and no epoch count, because a model trained for fewer epochs is a different
-# model rather than the same one measured sooner. To train a short schedule, pass `n_epochs` in
-# `COMMON_OVERRIDES`. It moves the training identity, so the result registers beside the published
-# one, and a run carrying any override publishes neither the canonical population nor the
-# canonical set names.
+# - **`CONFIG_NAMES`** 为空时拟合所有已声明的 `lstm` 配置。传入配置名子集则只拟合这些配置；建议先这样运行：面板规模下完整运行需要数小时，首次运行的目的是确认流程能够正常工作。
+# - **`COMMON_OVERRIDES`** 会修改所有选中配置的参数；**`CONFIG_OVERRIDES`** 会修改指定配置，并优先于前者。覆盖参数会改变训练身份，因此覆盖参数的运行会在已发布记录旁登记，而不会替换原记录。
+# - **`EXECUTION_TIER`** 可设为 `canonical` 或 `preview`。规范运行会在每折上对所有合格窗口按已发布的训练轮次安排进行拟合；预览运行必须声明至少一项缩减，且该缩减会写入结果身份，因此不能与规范结果比较，也不能用于留出期决策。
+#
+# 预览运行可用的缩减中刻意不包括缩短训练轮次。本模型族的预览约束由 `SEQUENCE_PREVIEW_FIELDS` 在 `case_studies/utils/preview_fields.py` 中定义：允许缩小股票池、减少折数以及限制训练序列数，但不允许减少轮次数，因为训练轮次更少的模型是另一个模型，而不是较早测量同一模型。若要缩短训练计划，应传入 `n_epochs` 参数，并通过 `COMMON_OVERRIDES` 指定。这会改变训练身份，使结果作为新记录登记在已发布结果旁；任何带覆盖参数的运行都不会发布规范总体或规范集合名称。
 
 # %%
 case_dir = get_case_study_dir(CASE_STUDY_ID)
@@ -180,11 +134,7 @@ menu = pl.DataFrame(
 menu
 
 # %% [markdown]
-# A run that narrows the selection, overrides a parameter or fits on another device produces a
-# different set of predictions from the one the canonical name stands for. Publishing it under
-# that name would leave the name meaning two different member sets at two different times, so the
-# guard below requires such a run to say what to call its own population, and the frozen set names
-# in Section 6 are withheld from it for the same reason.
+# 若缩小了配置范围、覆盖了参数，或改用其他设备运行，得到的预测就会不同于规范名称所代表的预测。若仍以该名称发布，就会导致同一名称在不同时点指代不同的成员集合。因此，下方守卫要求这类运行指定自己的总体名称；出于同样原因，第 6 节的冻结集合名称也不会发布给它。
 
 # %%
 is_published_population = (
@@ -201,10 +151,7 @@ if EXECUTION_TIER == "canonical" and not is_published_population and not POPULAT
     )
 
 # %% [markdown]
-# Both tiers resolve the study through `open_study`. It reads the labels and features in place
-# and redirects only writes, so a preview run scores the same inputs a canonical one does and
-# cannot publish over it. A preview must be given a workspace to write into; a canonical run
-# leaves `WORKSPACE` empty and regenerates the case study's own artifacts in place.
+# 两个执行层级都会通过 `open_study` 解析研究对象。该函数就地读取标签和特征，只将写入重定向到其他位置，因此预览运行与规范运行评分所用的输入相同，也无法覆盖规范结果。预览运行必须指定写入工作区；规范运行则让 `WORKSPACE` 保持为空，并在案例研究自身的路径中重新生成产物。
 
 # %%
 preview_reductions = {}
@@ -218,9 +165,11 @@ if PREVIEW_MAX_TRAIN_SEQUENCES:
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
 # %% [markdown]
-# ## 2. Binding the declarations to the data
+# <a id="2-binding-the-declarations-to-the-data"></a>
 #
-# Each selected LSTM configuration becomes one request with the declared sequence reductions.
+# ## 2. 将声明绑定到数据
+#
+# 每个选中的 LSTM 配置都会变为一个请求，其中包含声明的序列缩减项。
 
 # %%
 requests = []
@@ -255,14 +204,11 @@ request_table = pl.DataFrame(
 request_table
 
 # %% [markdown]
-# ## 3. Planning, then fitting
+# <a id="3-planning-then-fitting"></a>
 #
-# The planner resolves every training and epoch-checkpoint identity before fitting and writes the
-# canonical checkpoint population first. Execution builds only sequences that follow the declared
-# observation calendar and excludes
-# windows that cross missing expected periods. Each epoch checkpoint stores the fitted
-# preprocessing state, model weights, predictions, and exact eligible-key evidence. A retry reuses
-# valid candidate-fold checkpoints and recomputes incomplete work.
+# ## 3. 先规划，再拟合
+#
+# 规划器会在拟合前解析每项训练身份和轮次检查点身份，并首先写下规范检查点总体。执行阶段只构造符合声明观测日历的序列，并排除跨越缺失预期时段的窗口。每个轮次检查点都会保存拟合后的预处理状态、模型权重、预测值和精确的合格键证据。重试时会复用有效的候选折检查点，并重新计算未完成的工作。
 
 # %%
 plan = plan_models(study, requests=requests)
@@ -280,18 +226,9 @@ planned_population = pl.DataFrame(
 planned_population
 
 # %% [markdown]
-# `run_model_population` takes the plan, writes the population down, fits every member and then
-# checks that what came out is what was declared. The same call serves both tiers: a canonical run
-# registers an immutable population that the later notebooks bind to, and a preview run gets a
-# declaration that is verified and then discarded with its workspace, so no notebook here has to
-# branch on the tier to decide what to publish.
+# `run_model_population` 接收计划，先写入总体，再拟合所有成员，最后检查实际产出是否与声明一致。两个执行层级共用这次调用：规范运行会登记一个不可变总体，供后续笔记本绑定；预览运行的声明会先经核验，再随其工作区一起丢弃，因此此处无需让其他笔记本按执行层级分支决定发布什么。
 #
-# `SUPERSEDES_POPULATION` names the population hash this run replaces. A population is a set of
-# prediction identities, so anything that moves a training identity - a changed preset as much as a
-# changed menu - produces a different population under the same name, and the registry refuses to
-# write it without being told which snapshot it supersedes. Leaving it empty is right for a first
-# run and for a reader's clean clone, and `supersedes_for_run` withholds a declared hash wherever
-# offering it would be refused.
+# `SUPERSEDES_POPULATION` 指定本次运行要替代的总体哈希。总体是一组预测身份；任何训练身份变化——包括预设变化和菜单变化——都会在同一名称下产生不同总体，注册表会要求说明它替代的是哪个快照，否则拒绝写入。留空适用于首次运行和读者的干净克隆；`supersedes_for_run` 会在提供已声明的哈希会遭拒的情况下将其省略。
 
 # %%
 population_name = POPULATION_NAME or "us-equities-lstm-checkpoints-v1"
@@ -310,10 +247,11 @@ execution, official_population = run_model_population(
 print(f"population {official_population.name}: {len(official_population.members)} prediction sets")
 
 # %% [markdown]
-# ## 4. What was actually fitted
+# <a id="4-what-was-actually-fitted"></a>
 #
-# These rows expose the feature, fold, sequence, runtime, model, and checkpoint settings used by
-# the runner, including defaults that were not repeated in the notebook parameters.
+# ## 4. 实际拟合的内容
+#
+# 这些行列出运行器实际使用的特征、折、序列、运行环境、模型和检查点设置，包括笔记本参数中没有重述的默认值。
 
 # %%
 resolved_rows = []
@@ -340,11 +278,11 @@ resolved_table = pl.DataFrame(resolved_rows).sort("config_name")
 resolved_table
 
 # %% [markdown]
-# ## 5. What came out
+# <a id="5-what-came-out"></a>
 #
-# Each catalog row is one complete validation prediction set for one training identity and epoch.
-# Downstream notebooks filter these rows with Polars and pass the selected table directly to
-# backtesting. The hashes remain visible for exact provenance and artifact reads.
+# ## 5. 结果
+#
+# 目录中每行对应一个训练身份和轮次检查点的一套完整验证预测。下游笔记本会用 Polars 筛选这些行，并将选中的表直接传给回测。哈希会保留在表中，以便准确追溯来源并读取对应产物。
 
 # %% tags=["results"]
 catalog_columns = [
@@ -366,11 +304,7 @@ catalog_rows = execution.catalog_rows.select(
 catalog_rows
 
 # %% [markdown]
-# A prediction set can be registered complete and still have scored no dates. Cross-sectional
-# information coefficient needs a minimum number of names quoted on a date before the ranking on
-# that date means anything, so a universe whose stocks do not overlap in time yields no scorable
-# dates and a null IC at every checkpoint while every coverage check passes. That is a run which
-# reports nothing and looks successful, so it is asserted on rather than left to be noticed.
+# 一套预测集可能已登记为完整，却没有评分任何日期。计算横截面信息系数前，某个交易日必须有足够多的股票报价，否则当日排名没有意义；若股票在时间上没有重叠，就不会有可评分日期，所有检查点的 IC 都会是 null，而所有覆盖率检查仍可能通过。这种运行没有报告任何结果，却看起来成功了，因此代码会对此作断言，而不把问题留待之后发现。
 
 # %% tags=["results"]
 scored = execution.catalog_rows.select("config_name", "checkpoint_value", "ic_mean", "ic_n_days")
@@ -380,23 +314,18 @@ if not unscored.is_empty():
 scored
 
 # %% [markdown]
-# ### Where more training stopped helping
+# <a id="where-more-training-stopped-helping"></a>
 #
-# Each line traces one configuration's validation IC as epochs are added to it. This is the figure
-# the checkpoint dimension exists to produce, and it separates two things a single
-# end-of-training number cannot.
+# ### 训练轮次增加何时不再带来改进
 #
-# A line that rises and then falls has an interior optimum: the model was still learning, then
-# began fitting the training windows at the expense of the validation folds. That is the evidence
-# about whether a two-layer recurrent network's extra parameters were supportable on the number of
-# windows this panel yields. A line that wanders around zero without trend never had anything to
-# learn, and its highest point is wherever the noise happened to peak. Both produce a
-# respectable-looking maximum, which is why the curve rather than the maximum is what to read.
+# 每条曲线追踪一个配置增加训练轮次时，其验证集信息系数如何变化。这张图正是设置检查点维度的目的所在，它能区分单一训练结束值无法区分的两种情况。
+#
+# 曲线先升后降，说明存在一个内部最优点：模型起初仍在学习，之后开始以牺牲验证折表现为代价拟合训练窗口。这一结果说明，两层循环网络的额外参数是否超出了该面板能够提供的窗口样本数所能支持的范围。曲线若只在零附近无趋势地波动，说明模型从一开始就没有可学到的规律，其最高点只是噪声偶然达到峰值的位置。两种情形都会产生看起来不错的最大值，因此应读曲线，而非只看最大值。
 
 # %%
 curves = scored.sort("config_name", "checkpoint_value")
 config_names = curves.get_column("config_name").unique(maintain_order=True).to_list()
-# `ml4t_palette` returns a list of that many colours, so it is called once and indexed.
+# `ml4t_palette` 返回包含指定数量颜色的列表，因此只调用一次，再按索引取色。
 palette = ml4t_palette(len(config_names), categorical=True)
 
 fig, ax = plt.subplots(figsize=FIGSIZE["single"])
@@ -420,8 +349,7 @@ add_message_title(
     "Mean validation IC against training epoch",
     subtitle="Out-of-sample information coefficient against epoch, one line per configuration",
 )
-# The alt text counts rather than asserts: whether a curve turns over is the question the figure
-# exists to answer, and a line described as peaking when it does not is a claim the data refutes.
+# 替代文本应统计而非直接断言：曲线是否出现转折正是该图要回答的问题；若曲线并未见顶，却被描述为出现峰值，这一主张就被数据否定了。
 _peaks = (
     curves.group_by("config_name")
     .agg(
@@ -475,22 +403,15 @@ execution_diagnostics = pl.DataFrame(execution.diagnostics)
 execution_diagnostics
 
 # %% [markdown]
-# ## 6. Naming the sets the later notebooks open
+# <a id="6-naming-the-sets-the-later-notebooks-open"></a>
 #
-# A canonical default CUDA run freezes what it produced under two stable names, and preview or
-# customized canonical requests publish neither.
+# ## 6. 命名后续笔记本要读取的集合
 #
-# The first name is the **full set**: every prediction row this run returned, which
-# [`16_backtest`](16_backtest.ipynb) backtests member by member.
+# 规范的默认 CUDA 运行会将结果冻结为两个稳定名称；预览运行和使用自定义设置的规范请求都不会发布这些名称。
 #
-# The second is the **bounded diagnostic set**, and it is bounded hard.
-# [`15_model_analysis`](15_model_analysis.ipynb) loads every diagnostic member's raw prediction
-# frame and holds them all while it joins them pairwise; one frame on this panel is over seven
-# million rows and about 225 MB in memory, so a set that grew with the checkpoint count would not fit
-# beside the other seven families'. The bound is the last checkpoint of each published
-# configuration - one member here, because the menu declares one LSTM configuration. The
-# epoch dimension is still read, in the learning-curve figure above, which is drawn from registry
-# metrics rather than from raw frames.
+# 第一个名称是**完整集合**：包含本次运行返回的每一行预测结果，由 [`16_backtest`](16_backtest.ipynb) 逐成员进行回测。
+#
+# 第二个名称是**有界诊断集合**，并且有严格的成员数上限。[`15_model_analysis`](15_model_analysis.ipynb) 会载入每个诊断成员的原始预测数据框，并在两两连接时将它们全部保留；该面板上的单个数据框就有七百多万行、约 225 MB 内存。若成员随检查点数量增加，这个集合就无法与其他七个模型族的结果一起放入内存。集合仅保留每个已发布配置的最后一个检查点——本例只有一个成员，因为菜单只声明了一个 LSTM 配置。上方学习曲线仍然展示轮次维度；曲线取自注册表指标，而非原始预测数据框。
 
 # %% tags=["results"]
 set_rows = []
@@ -505,8 +426,7 @@ if is_published_population:
         ),
     )
     diagnostic_rows = execution.catalog_rows.filter(
-        # `.fill_null(True)` covers a family that publishes no checkpoint value at all, where the
-        # comparison is null rather than false and would otherwise empty the frame.
+        # `.fill_null(True)` 覆盖完全不发布检查点值的模型家族：此时比较结果为空值而非 false，若不处理就会清空数据帧。
         (
             pl.col("checkpoint_value") == pl.col("checkpoint_value").max().over("config_name")
         ).fill_null(True)
@@ -538,32 +458,19 @@ compatible_sets = pl.DataFrame(
 compatible_sets
 
 # %% [markdown]
-# `15_model_analysis` reopens both names: the full set to confirm the run filled every member it
-# promised, and the diagnostic set to read raw predictions. `16_backtest` passes every full-set
-# catalog row to the shared backtest runner. Neither the metrics here nor the ones there choose a
-# configuration or a checkpoint; selection is on validation backtest Sharpe in `16_backtest`.
+# `15_model_analysis` 会重新读取具名的兼容集合和诊断集合：完整集合用于确认运行填满了承诺的所有成员，诊断集合则用于读取原始预测值。`16_backtest` 会将完整集合目录中的每一行直接交给共享回测运行器。这里的模型指标和回测指标都不负责选择配置或检查点；选择依据是 `16_backtest` 中的验证集回测夏普比率。
 
 # %% [markdown]
-# ## What to notice
+# <a id="what-to-notice"></a>
 #
-# **Read this against [`09_dl_nlinear`](09_dl_nlinear.ipynb) rather than on its own.** The two read
-# identical windows over identical folds, so the difference between them is what recurrence and
-# the gating bought on this panel and nothing else.
+# ## 观察要点
 #
-# **More capacity is not free at this window count.** The training examples are windows of
-# consecutive sessions, not panel rows, and a two-layer recurrent network has far more parameters
-# to estimate from them than a single linear map does. The learning curve above is the evidence
-# about whether that capacity was supportable here: a curve that turns over says the extra
-# parameters were being spent on the training windows by the end.
+# **应将本模型与 [`09_dl_nlinear`](09_dl_nlinear.ipynb) 对照，而不是单独看。** 两者读取完全相同的窗口、使用完全相同的折，因此二者之间的差异只反映循环结构和门控机制在该面板上带来的作用，不涉及其他因素。
 #
-# **A checkpoint is part of a configuration.** Twenty per configuration, each registered
-# separately, for the reason `09_dl_nlinear` gives.
+# **在当前窗口样本数下，增加容量并非没有代价。** 训练样本是由连续交易日构成的窗口，而非面板行；两层循环网络需要从这些样本中估计的参数，远多于单个线性映射。上方学习曲线能说明该面板是否支持这种容量：若曲线转折，说明训练结束前额外参数开始被用于拟合训练窗口。
 #
-# **Known limitations.** Windows are built only where sessions are unbroken, so the training set
-# is not a uniform sample of the panel. Everything here is ranking accuracy on validation folds
-# read many times over, and none of it is a statement about tradability.
+# **检查点属于配置本身。** 每个配置有 20 个检查点，因此会分别登记为 20 个候选；原因见 `09_dl_nlinear`。
 #
-# **Next**: [`11_dl_tsmixer`](11_dl_tsmixer.ipynb) drops recurrence entirely and mixes along the
-# two axes of the window in turn. It is offered rather than run: fitting a third sequence
-# architecture on this panel was declined at 60-80 hours of GPU, so the notebook carries no
-# outputs and registers nothing. Everything it needs is in place for a reader who wants them.
+# **已知局限。** 只有交易日连续的区段才会生成窗口，因此股票停牌或上市前后的历史都不会贡献样本，训练集并不是面板的均匀样本。此处衡量的是模型在已被反复查看的验证折上的排序准确性，也不对这些排序的可交易性作出判断。
+#
+# **后续**：[`11_dl_tsmixer`](11_dl_tsmixer.ipynb) 将完全去掉循环结构，依次沿窗口的两个轴进行混合。本笔记本供有意运行的读者使用，但本次不运行：在此面板上拟合第三种序列架构需要 60–80 小时 GPU 时间，因此本次决定不拟合；笔记本没有输出，也没有登记运行。若读者希望拟合，所需条件均已准备就绪。

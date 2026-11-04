@@ -43,14 +43,12 @@ runs:
         name: ml4t-candidate-image
         path: /tmp
 
-    # `docker load` on a short tar says `unexpected EOF` and nothing else: not the size it
-    # read, not the space it had, not which of the two went wrong. That is what ch25 failed
-    # on in run 34342897088, 25 minutes into a job that had executed no notebook, while the
-    # same step in the same run succeeded for every other chapter. The artifact is 6.6 GB
-    # and lands on the filesystem the image then loads into, so a truncated download and a
-    # full disk both surface at that line. Read the tar before loading it: `tar -t` walks
-    # the headers to the end, so it fails on a short file and passes on a whole one, and
-    # this step says which happened while the numbers are still available.
+    # `docker load` 遇到不完整 tar 时只报 `unexpected EOF`，不说明读取大小、可用空间，
+    # 也不说明两者哪项出了问题。运行 34342897088 中，第 25 章在任务开始 25 分钟、
+    # 尚未执行任何 Notebook 时因此失败，而同次运行中其他章节的相同步骤都成功。
+    # 产物为 6.6 GB，下载位置与随后加载镜像使用的是同一文件系统，
+    # 因此下载被截断和磁盘满都会在这一行报错。加载前先读取 tar：`tar -t` 会遍历文件头直到末尾，
+    # 对不完整文件失败，对完整文件通过；此步骤在相关数字仍可取得时说明究竟发生了哪一种情况。
     - name: The candidate image arrived whole
       id: arrival
       if: inputs.candidate-result == 'success'
@@ -67,8 +65,8 @@ runs:
         df -h /tmp /var/lib/docker 2>/dev/null || df -h /tmp
         tar -tf "$tar" > /dev/null
 
-    # One retry, because a truncated download is the one failure here that a second attempt
-    # fixes and the alternative is losing the whole job to it.
+    # 重试一次，因为此处下载被截断是可以由第二次尝试修复的失败，
+    # 否则就会为此丢掉整个任务。
     - name: Download the candidate image again
       if: inputs.candidate-result == 'success' && steps.arrival.outcome == 'failure'
       uses: actions/download-artifact@v4

@@ -14,40 +14,41 @@
 # ---
 
 # %% [markdown]
-# # ML4T Library: Volume Participation Limits
+# <a id="ml4t-library-volume-participation-limits"></a>
 #
-# **Docker image**: `ml4t`
+# # ML4T 库：成交量参与率上限
 #
-# This notebook demonstrates **VolumeParticipationLimit** from ml4t.backtest.execution
-# for realistic institutional order execution:
+# **Docker 镜像**：`ml4t`
 #
-# 1. **Volume Participation Concept**: Why institutions limit market footprint
-# 2. **VolumeParticipationLimit API**: Parameters and behavior
-# 3. **Partial Fills Over Multiple Bars**: Large orders split automatically
-# 4. **Participation Rate Comparison**: a conservative, a standard and an aggressive cap
-# 5. **Real-World Scenario**: Large order with volume constraints
-# 6. **Integration with Impact Models**: Full execution realism
+# 本 notebook 展示 ml4t.backtest.execution 中的 **VolumeParticipationLimit**，用于模拟真实的机构订单执行：
 #
-# **Key Insight**: Large institutional orders cannot be filled instantly without
-# moving markets. Volume participation limits enforce realistic execution by
-# spreading fills across multiple bars based on available liquidity.
+# 1. **成交量参与率概念**：机构为何限制市场足迹
+# 2. **VolumeParticipationLimit API**：参数与行为
+# 3. **跨多根价格柱部分成交**：大额订单自动拆分
+# 4. **参与率比较**：保守、标准和激进的上限
+# 5. **真实场景**：受成交量约束的大额订单
+# 6. **与价格冲击模型集成**：完整还原执行过程
 #
-# **Learning Objectives**
-# - Explain why desks cap participation as a fraction of available bar volume
-# - Interpret `ExecutionResult` fields from the ML4T execution broker
-# - Simulate partial fills across bars and days under different participation caps
-# - Combine quantity limits with impact-adjusted fill pricing
+# **核心观点**：大额机构订单无法在不影响市场价格的情况下瞬间成交。成交量参与率上限根据可用流动性，将成交分散到多根价格柱上，以实现更真实的执行。
 #
-# **Book Reference:** Chapter 18, Section 18.5 (Execution Algorithms as Controls)
+# **学习目标**
+# - 说明交易台为何将参与率限制为价格柱可用成交量的一定比例
+# - 解读 ML4T 执行经纪模块返回的 `ExecutionResult` 字段
+# - 模拟不同参与率上限下跨价格柱和交易日的部分成交
+# - 将数量上限与经价格冲击调整的成交定价相结合
 #
-# **Prerequisites:** Read [`06_ml4t_execution_demo`](06_ml4t_execution_demo.ipynb) for impact-model APIs and
-# [`04_vwap_twap_execution`](04_vwap_twap_execution.ipynb) for benchmark scheduling logic.
+# **书中对应内容：**第18章第18.5节（作为控制机制的执行算法）
+#
+# **前置条件：**阅读 [`06_ml4t_execution_demo`](06_ml4t_execution_demo.ipynb) 了解价格冲击模型 API，并阅读
+# [`04_vwap_twap_execution`](04_vwap_twap_execution.ipynb) 了解基准计划逻辑。
 
 # %% [markdown]
-# ## Imports & Setup
+# <a id="imports--setup"></a>
+#
+# ## 导入与设置
 
 # %%
-"""ML4T Volume Participation - Realistic execution constraints on real NASDAQ-100 liquidity."""
+"""ML4T 成交量参与率：基于真实 NASDAQ-100 流动性的执行约束。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -63,19 +64,16 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# A parent order is released against a real intraday sequence of (volume, price) intervals built
-# from AlgoSeek NASDAQ-100 minute bars. The participation cap is applied to each interval's
-# *actual* traded volume, so completion time and realized price come entirely from real
-# liquidity - there are no synthetic volume curves anywhere in this notebook.
+# 母订单将针对由 AlgoSeek NASDAQ-100 分钟线构建的真实日内 (volume, price) 区间序列执行。参与率上限作用于每个区间的*实际*成交量，因此完成时间和实际成交价格完全由真实流动性决定；本 notebook 中不使用任何合成成交量曲线。
 
 # %% tags=["parameters"]
-EXEC_SYMBOLS = ["AAPL", "MSFT", "AMZN", "GOOGL", "META"]  # liquid NASDAQ-100 names
-PRIMARY_SYMBOL = "AAPL"  # symbol whose real sessions drive the execution walk
+EXEC_SYMBOLS = ["AAPL", "MSFT", "AMZN", "GOOGL", "META"]  # 高流动性 NASDAQ-100 品种
+PRIMARY_SYMBOL = "AAPL"  # 用于真实交易时段执行模拟的品种
 TAQ_START_DATE = "2021-10-01"
 TAQ_END_DATE = "2021-12-31"
-INTERVAL_MINUTES = 15  # execution grid; 09:30-16:00 -> 26 intervals/session
-CALIBRATION_SESSIONS = 20  # completed sessions used to estimate ADV before execution starts
-ORDER_PCT_ADV = 0.5  # parent order as a fraction of measured ADV
+INTERVAL_MINUTES = 15  # 执行网格；09:30–16:00 每个交易时段分为26个区间
+CALIBRATION_SESSIONS = 20  # 执行前用于估计 ADV 的已完成交易时段数
+ORDER_PCT_ADV = 0.5  # 母订单占实测 ADV 的比例
 PARTICIPATION_RATES = [0.05, 0.10, 0.25]
 SEED = 42
 
@@ -83,28 +81,26 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Part 1: Why Volume Participation Limits?
+# <a id="part-1-why-volume-participation-limits"></a>
 #
-# Institutional traders face a fundamental constraint: **you cannot execute more
-# than a fraction of market volume without moving prices against you**.
+# ## Part 1：为何需要成交量参与率上限？
 #
-# ### The Problem
+# 机构交易者面临一项基本约束：**订单成交量超过市场成交量的一定比例，就会推动价格朝不利方向变动**。
 #
-# Impact scales with how much of the day's volume the order asks for. An order worth a low
-# single-digit percentage of daily volume is absorbed with little trace. One approaching a tenth
-# of it moves the price against the desk as it works. One approaching half the day's volume
-# cannot be filled at anything near the arrival price.
+# <a id="the-problem"></a>
 #
-# ### Industry Practice
+# ### 问题
 #
-# Institutional desks cap participation somewhere in the low-to-mid tens of percent, and the
-# choice is a speed-versus-impact trade. A stealth cap minimizes footprint and accepts a long
-# horizon; a standard cap balances the two; an aggressive cap finishes quickly and pays for it,
-# and is reserved for very liquid names or urgent situations. The three caps this notebook
-# compares are set in the parameters cell and labelled on every figure below.
+# 价格冲击取决于订单占当日成交量的比例。仅占日成交量个位数百分比低端的订单，通常能以较小影响被市场吸收；接近日成交量十分之一的订单，在执行过程中就会使价格朝不利方向移动；接近日成交量一半的订单，则无法以接近到达价格的水平成交。
+#
+# <a id="industry-practice"></a>
+#
+# ### 行业实践
+#
+# 机构交易台通常将参与率上限设在十几个百分点到二十个百分点左右，具体选择取决于执行速度与价格冲击之间的权衡。隐蔽型上限将市场足迹降至最低，但接受较长执行期限；标准上限平衡两者；激进上限能快速完成交易，但需承担相应成本，适用于流动性极高的品种或紧急情形。本 notebook 比较的三个上限在参数单元格中设置，并标注在下方每张图中。
 
 # %%
-# Demonstrate the VolumeParticipationLimit API
+# 展示 VolumeParticipationLimit API。
 limit = VolumeParticipationLimit(max_participation=0.10)
 
 print("VolumeParticipationLimit Configuration")
@@ -112,9 +108,9 @@ print("=" * 50)
 print(f"Max Participation Rate: {limit.max_participation:.0%}")
 print(f"Min Volume Threshold:   {limit.min_volume:,.0f}")
 
-# Example calculation
-order_qty = 50_000  # shares
-bar_volume = 100_000  # shares
+# 示例计算。
+order_qty = 50_000  # 股
+bar_volume = 100_000  # 股
 price = 150.0
 
 result = limit.calculate(order_qty, bar_volume, price)
@@ -137,23 +133,25 @@ display(
 )
 
 # %% [markdown]
-# ## Part 2: The ExecutionResult Object
+# <a id="part-2-the-executionresult-object"></a>
 #
-# When VolumeParticipationLimit calculates fillable quantity, it returns an
-# `ExecutionResult` with complete execution details:
+# ## Part 2：ExecutionResult 对象
+#
+# VolumeParticipationLimit 计算可成交数量时，会返回包含完整执行详情的
+# `ExecutionResult`：
 #
 # ```python
 # @dataclass
 # class ExecutionResult:
-#     fillable_quantity: float    # Shares that can fill this bar
-#     remaining_quantity: float   # Shares queued for next bar
-#     adjusted_price: float       # Price (may include impact)
-#     impact_cost: float          # Market impact cost
-#     participation_rate: float   # Actual % of volume used
+#     fillable_quantity: float    # 本根价格柱可成交的股数
+#     remaining_quantity: float   # 排队等待下一根价格柱成交的股数
+#     adjusted_price: float       # 价格（可能已计入冲击）
+#     impact_cost: float          # 市场冲击成本
+#     participation_rate: float   # 实际成交量占比
 # ```
 
 # %%
-# Demonstrate different execution scenarios under a 10% participation limit.
+# 展示参与率上限为10%时的不同执行场景。
 limit = VolumeParticipationLimit(max_participation=0.10)
 price = 100.0
 
@@ -184,18 +182,14 @@ scenarios_df = pl.DataFrame(scenario_rows)
 scenarios_df
 
 # %% [markdown]
-# **Finding**: `ExecutionResult` turns a limit rule into operational state. The
-# remaining quantity is the broker's queue for the next bar whenever current
-# liquidity cannot absorb the order safely.
+# **发现**：`ExecutionResult` 将上限规则转化为可操作的状态。当当前流动性无法安全承接订单时，剩余数量就是经纪端留待下一根价格柱处理的队列。
 
 # %% [markdown]
-# ## Part 3: Real Intraday Liquidity
+# <a id="part-3-real-intraday-liquidity"></a>
 #
-# The participation cap is only meaningful against *real* liquidity. We load
-# AlgoSeek NASDAQ-100 minute bars, aggregate them onto a 15-minute execution
-# grid, and build a single consecutive sequence of intervals (each carrying its
-# actual traded volume and volume-weighted price) for one liquid name. The
-# parent order walks that real sequence interval by interval.
+# ## Part 3：真实日内流动性
+#
+# 参与率上限只有相对于*真实*流动性才有意义。我们加载 AlgoSeek NASDAQ-100 分钟线，将其汇总到15分钟执行网格，并为一个高流动性品种构建连续的区间序列（每个区间包含实际成交量和成交量加权价格）。母订单将逐个区间通过这一真实序列执行。
 
 
 # %%
@@ -205,8 +199,8 @@ def load_intraday_panel(
     end_date: str,
     interval_minutes: int,
 ) -> pl.DataFrame:
-    """Aggregate regular-session minute bars onto an intraday execution grid."""
-    session_start = 9 * 60 + 30  # 09:30 as minute-of-day
+    """将常规交易时段的分钟线汇总到日内执行网格。"""
+    session_start = 9 * 60 + 30  # 以当天分钟数表示的09:30
     session_end = 16 * 60  # 16:00
     return (
         load_nasdaq100_bars(
@@ -240,7 +234,7 @@ def load_intraday_panel(
 # %%
 panel = load_intraday_panel(EXEC_SYMBOLS, TAQ_START_DATE, TAQ_END_DATE, INTERVAL_MINUTES)
 
-# Calibrate on completed sessions, then begin execution strictly afterward.
+# 使用已完成的交易时段进行校准，然后严格从其后开始执行。
 seq = panel.filter(pl.col("symbol") == PRIMARY_SYMBOL).sort("timestamp")
 sessions = seq["session"].unique(maintain_order=True).to_list()
 calibration_sessions = sessions[:CALIBRATION_SESSIONS]
@@ -261,30 +255,23 @@ print(f"Calibration ADV:{adv:>14,.0f} shares")
 print(f"Parent order:   {order_shares:,} shares ({ORDER_PCT_ADV:.0%} of ADV)")
 
 # %% [markdown]
-# **Finding**: The parent order is a fixed fraction of the symbol's measured ADV,
-# so it is genuinely large relative to a single session's liquidity. That is the
-# regime where a participation cap actually binds - small orders clear in one
-# interval and never exercise the constraint.
+# **发现**：母订单规模固定为该品种实测 ADV 的一定比例，因此相对于单个交易时段的流动性确实较大。这正是参与率上限会实际生效的情形——小订单可在一个区间内全部成交，根本不会触及该约束。
 
 # %% [markdown]
-# ### Walk the Parent Order Against Real Intervals
+# <a id="walk-the-parent-order-against-real-intervals"></a>
 #
-# A participation-of-volume order reacts as trades print: after each market
-# transaction, cumulative child fills may not exceed `cap × cumulative market
-# volume`. Aggregating that feasible continuous process to 15-minute bars makes
-# the end-of-interval fill exactly `cap × realized interval volume`; the fill
-# price is the interval VWAP because the child order participates proportionally
-# throughout the interval. The simulation does not know final bar volume at the
-# interval open. Only the cap changes between runs.
+# ### 将母订单逐步提交到真实区间
+#
+# 按成交量参与的订单会随市场成交逐笔响应：每笔市场交易发生后，累计子订单成交量不得超过 `cap × cumulative market
+# volume`。将这一可行的连续过程汇总为15分钟价格柱后，区间结束时的成交量恰好为 `cap × realized interval volume`；由于子订单按比例参与整个区间的交易，成交价格就是区间 VWAP。模拟不会在区间开始时预知价格柱最终成交量；不同运行之间只有上限不同。
 
 # %% [markdown]
-# A small frame helper adds cumulative shares, cost, and completion. Keeping this
-# accounting separate leaves the event loop readable as a notebook cell.
+# 简单的 DataFrame 辅助函数会添加累计成交股数、成本和完成情况。将这些统计单独处理，能让事件循环在 notebook 单元格中更易阅读。
 
 
 # %%
 def execution_frame(rows: list[dict], order_shares: int) -> pl.DataFrame:
-    """Convert fill records to a cumulative execution path."""
+    """将成交记录转换为累计执行路径。"""
     df = pl.DataFrame(rows)
     if df.height == 0:
         return df
@@ -295,8 +282,7 @@ def execution_frame(rows: list[dict], order_shares: int) -> pl.DataFrame:
 
 
 # %% [markdown]
-# The walk applies the library limit at every interval, preserves the event
-# timestamp, and queues any unfilled inventory for the next observed interval.
+# 执行过程在每个区间应用库中的上限，保留事件时间戳，并将未成交数量排入下一个观测区间。
 
 
 # %%
@@ -306,7 +292,7 @@ def participation_walk(
     max_participation: float,
     min_volume: float = 0.0,
 ) -> pl.DataFrame:
-    """Release a parent order against a real (volume, price) interval sequence."""
+    """根据真实的 (volume, price) 区间序列执行母订单。"""
     limit = VolumeParticipationLimit(max_participation=max_participation, min_volume=min_volume)
     remaining = order_shares
     rows: list[dict] = []
@@ -342,7 +328,7 @@ def participation_walk(
 
 
 # %%
-# Run the walk for each participation cap against the same real interval sequence.
+# 使用同一真实区间序列，对每个参与率上限运行执行过程。
 results = {rate: participation_walk(execution, order_shares, rate) for rate in PARTICIPATION_RATES}
 
 print("Participation Rate Comparison")
@@ -369,13 +355,12 @@ comparison_df = pl.DataFrame(
 )
 
 # %% [markdown]
-# **Finding**: Against real liquidity the cap is the only lever that changes, so
-# differences in intervals-to-complete and sessions-to-complete are attributable
-# directly to footprint discipline. A tighter cap stretches the same parent order
-# across more real intervals and more trading sessions.
+# **发现**：在真实流动性下，唯一改变的因素是参与率上限，因此完成所需区间数和交易时段数的差异可直接归因于市场足迹控制。更严格的上限会使同一母订单跨越更多真实区间和交易时段。
 
 # %% [markdown]
-# ### Plot Completion Paths by Participation Limit
+# <a id="plot-completion-paths-by-participation-limit"></a>
+#
+# ### 按参与率上限绘制完成路径
 
 # %%
 fig = make_subplots(
@@ -438,14 +423,14 @@ display(
 )
 
 # %% [markdown]
-# ## Part 4: Large Order Execution Timeline
+# <a id="part-4-large-order-execution-timeline"></a>
 #
-# The same real walk yields the operational outcomes a portfolio manager trades
-# off: intervals and sessions to completion, realized VWAP against real prices,
-# and the actual participation share consumed each interval.
+# ## Part 4：大额订单执行时间线
+#
+# 同一真实执行过程会给出投资组合经理需要权衡的实际结果：完成订单所需的区间数和交易时段数、根据真实价格计算的实际 VWAP，以及每个区间实际占用的成交量比例。
 
 # %%
-# Summarize each cap's real execution outcome.
+# 汇总各参与率上限下的真实执行结果。
 for rate, df in results.items():
     if df.height == 0:
         continue
@@ -470,7 +455,9 @@ display(
 )
 
 # %% [markdown]
-# ### Visualize Execution Timeline
+# <a id="visualize-execution-timeline"></a>
+#
+# ### 可视化执行时间线
 
 # %%
 fig = make_subplots(
@@ -489,7 +476,9 @@ fig = make_subplots(
 colors = {0.05: COLORS["blue"], 0.10: COLORS["amber"], 0.25: COLORS["copper"]}
 
 # %% [markdown]
-# ### Trace Helper for the Four-Panel Diagnostic
+# <a id="trace-helper-for-the-four-panel-diagnostic"></a>
+#
+# ### 四面板诊断图的轨迹辅助函数
 
 
 # %%
@@ -524,7 +513,7 @@ for rate, df in results.items():
     add_execution_traces(fig, df, rate, colors[rate])
 
 # %%
-# Finalize execution diagnostics panel
+# 完成执行诊断面板。
 fig.add_hline(y=100, line_dash="dash", line_color=COLORS["neutral"], row=1, col=1)
 
 fig.update_xaxes(title_text="Interval", row=2, col=1)
@@ -551,40 +540,41 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: The execution timeline makes the trade-off visible. Conservative
-# limits stretch the order over more real intervals and sessions, while aggressive
-# limits raise fill size per interval and therefore increase the likelihood of
-# adverse impact when liquidity is thin.
+# **发现**：执行时间线直观展示了这种权衡。保守上限会将订单分散到更多真实区间和交易时段；激进上限则提高每个区间的成交量，因此流动性较弱时发生不利价格冲击的可能性也更高。
 
 # %% [markdown]
-# ## Part 5: Combining with Market Impact Models
+# <a id="part-5-combining-with-market-impact-models"></a>
 #
-# For complete execution realism, combine:
+# ## Part 5：与市场冲击模型结合
 #
-# 1. **VolumeParticipationLimit**: Controls *how much* can fill per bar
-# 2. **MarketImpactModel**: Adjusts *price* based on participation
+# 若要更完整地还原执行过程，应结合：
 #
-# The broker applies both in sequence.
+# 1. **VolumeParticipationLimit**：控制每根价格柱可以成交*多少数量*
+# 2. **MarketImpactModel**：根据参与率调整*价格*
+#
+# 经纪模块会按顺序应用这两种机制。
 
 # %% [markdown]
-# ### Combined Volume-Limit and Impact Pricing Example
+# <a id="combined-volume-limit-and-impact-pricing-example"></a>
+#
+# ### 组合成交量上限与价格冲击定价示例
 
 # %%
-# Demonstrate combined volume limit + impact
+# 展示成交量上限与价格冲击的组合效果。
 volume_limit = VolumeParticipationLimit(max_participation=0.10)
 impact_model = SquareRootImpact(coefficient=0.5, volatility=0.02)
 
-# Scenario
+# 场景。
 order_qty = 50_000
 bar_volume = 100_000
 price = 100.0
 is_buy = True
 
-# Step 1: Apply volume limit
+# 步骤1：应用成交量上限。
 exec_result = volume_limit.calculate(order_qty, bar_volume, price)
 fill_qty = exec_result.fillable_quantity
 
-# Step 2: Apply market impact
+# 步骤2：应用市场冲击。
 impact = impact_model.calculate(fill_qty, price, bar_volume, is_buy)
 fill_price = price + impact
 
@@ -612,27 +602,27 @@ print(f"   Impact cost:        ${impact_cost:,.2f}")
 print(f"   Total cost:         ${notional + impact_cost:,.2f}")
 
 # %% [markdown]
-# **Finding**: Volume limits and market impact answer different questions. The
-# limit decides how much inventory may trade now; the impact model decides what
-# price concession that permitted slice should pay.
+# **发现**：成交量上限与市场冲击回答的是不同问题。上限决定当前可以交易多少持仓；价格冲击模型决定获准成交的切片应承担多少价格让价。
 
 # %% [markdown]
-# ## Part 6: Minimum Volume Gate
+# <a id="part-6-minimum-volume-gate"></a>
 #
-# `VolumeParticipationLimit` also takes a `min_volume` floor, which suppresses execution
-# entirely on any bar whose realized volume falls below it. The cell below sets both parameters
-# and reports which bars the floor blocks.
+# ## Part 6：最小成交量门槛
 #
-# **Use Cases:**
-# - Avoid executing during illiquid periods (lunch hour)
-# - Prevent orders on halted or thinly-traded stocks
-# - Implement "volume gates" for risk management
+# `VolumeParticipationLimit` 还接受 `min_volume` 下限；若价格柱的实际成交量低于该值，就完全禁止执行。下方单元格同时设置两个参数，并报告哪些价格柱被该门槛拦截。
+#
+# **适用场景：**
+# - 避免在流动性不足的时段（如午间）执行
+# - 防止在停牌或交易稀少的股票上提交订单
+# - 实施用于风险管理的“成交量门槛”
 
 # %% [markdown]
-# ### Minimum-Volume Gate Demonstration
+# <a id="minimum-volume-gate-demonstration"></a>
+#
+# ### 最小成交量门槛示例
 
 # %%
-# Demonstrate min_volume threshold by comparing two participation limits side by side.
+# 并列比较两个参与率上限，展示 min_volume 阈值的作用。
 limit_no_gate = VolumeParticipationLimit(max_participation=0.10, min_volume=0)
 limit_with_gate = VolumeParticipationLimit(max_participation=0.10, min_volume=5000)
 
@@ -657,8 +647,7 @@ for vol in volume_levels:
 gate_df = pl.DataFrame(gate_rows)
 
 # %% [markdown]
-# The grouped bars isolate the gate's discontinuity: below the threshold the
-# permitted fill drops to zero, while both policies agree once volume recovers.
+# 分组柱状图突出显示门槛造成的不连续性：成交量低于阈值时允许成交量骤降为零；成交量恢复后，两种策略的结果则一致。
 
 # %%
 fig = go.Figure()
@@ -691,73 +680,55 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: A minimum-volume gate is a second layer of execution discipline.
-# It prevents the algorithm from trading mechanically through bars that are too
-# thin to support even a small participation rate safely.
+# **发现**：最小成交量门槛提供了第二层执行约束，避免算法在成交量过低、无法安全支持哪怕很小参与率的价格柱中机械交易。
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# ### VolumeParticipationLimit Key Points
+# ## 总结
 #
-# 1. **Purpose**: Enforce realistic execution by limiting fills to a % of volume
-# 2. **Partial Fills**: Large orders automatically split across multiple bars
-# 3. **Broker Integration**: the broker tracks each parent order's remaining quantity
-#    internally and releases it across subsequent bars
+# <a id="volumeparticipationlimit-key-points"></a>
 #
-# ### Parameter Guidelines
+# ### VolumeParticipationLimit 要点
 #
-# `max_participation` is the speed-versus-impact dial: the stealth setting minimizes footprint
-# and accepts the longest horizon, the standard setting is the institutional default, and the
-# aggressive setting is for urgent orders in liquid names. The three settings compared above are
-# in the parameters cell and labelled on each figure. `min_volume` is separate - it blocks
-# illiquid periods outright rather than sizing into them.
+# 1. **用途**：将成交限制在成交量的一定比例内，以实现更真实的执行
+# 2. **部分成交**：大额订单会自动拆分到多根价格柱上
+# 3. **经纪模块集成**：经纪模块会在内部跟踪每笔母订单的剩余数量，并在后续价格柱中逐步放出
 #
-# ### Combining with Impact Models
+# <a id="parameter-guidelines"></a>
 #
-# For full realism, combine:
-# 1. **VolumeParticipationLimit** - Controls quantity per bar
-# 2. **SquareRootImpact** - Adjusts price based on participation
+# ### 参数指南
 #
-# **Next**: See [`06_ml4t_execution_demo`](06_ml4t_execution_demo.ipynb) for market-impact model selection and
-# [`08_ml_dynamic_execution`](08_ml_dynamic_execution.ipynb) for adaptive execution policies.
+# `max_participation` 用于调节执行速度与价格冲击：隐蔽设置将市场足迹降至最低并接受最长执行期限；标准设置是机构默认值；激进设置适用于流动性较好的品种或紧急订单。上方比较的三种设置均在参数单元格中定义，并标注在每张图上。`min_volume` 是独立的门槛，会直接禁止在流动性不足时段执行，而不是在这些时段缩小订单规模。
+#
+# <a id="combining-with-impact-models"></a>
+#
+# ### 与价格冲击模型结合
+#
+# 若要更完整地还原执行过程，应结合：
+# 1. **VolumeParticipationLimit** - 控制每根价格柱的成交量
+# 2. **SquareRootImpact** - 根据参与率调整价格
+#
+# **下一步**：阅读 [`06_ml4t_execution_demo`](06_ml4t_execution_demo.ipynb) 了解市场冲击模型选择，并阅读
+# [`08_ml_dynamic_execution`](08_ml_dynamic_execution.ipynb) 了解自适应执行策略。
 
 # %%
 comparison_df
 
 # %% [markdown]
-# **Finding**: Participation caps control the speed-impact trade-off, while
-# minimum-volume gates prevent fills in bars where that trade-off is simply not
-# worth taking. Together they turn a benchmark schedule into a liquidity-aware
-# execution policy.
+# **发现**：参与率上限控制执行速度与价格冲击之间的权衡，最小成交量门槛则会阻止在不值得承担这一权衡的价格柱中成交。两者结合后，可将基准计划转化为考虑流动性的执行策略。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Participation caps mechanize footprint discipline**: the cap limits each
-#    child fill to a fixed share of cumulative market volume, regardless of how
-#    aggressive the parent order is. This turns a target schedule into a
-#    sequence of executable child orders.
+# ## 要点总结
 #
-# 2. **Partial-fill arithmetic is additive across bars**: `ExecutionResult`
-#    returns `fillable_quantity` for the current bar and `remaining_quantity`
-#    for the broker queue. Sum of fills equals the parent quantity only when
-#    the order completes; otherwise the residual is what the next bar must
-#    absorb.
+# 1. **参与率上限将市场足迹约束机制化**：无论母订单多么激进，上限都会将每笔子订单的成交量限制在累计市场成交量的固定比例内。这样便将目标计划转化为一系列可执行的子订单。
 #
-# 3. **Completion time scales inversely with the cap**: against real AAPL
-#    liquidity, higher caps clear the same calibrated half-ADV order in fewer
-#    intervals and sessions. The speedup is roughly proportional to the cap,
-#    but so is the participation footprint consumed each interval, and impact rises
-#    with that footprint, so the genuine cost of a higher cap is impact risk,
-#    not a worse benchmark fill.
+# 2. **部分成交量会在不同价格柱间累加**：`ExecutionResult` 返回当前价格柱的 `fillable_quantity` 和经纪队列中的 `remaining_quantity`。只有订单完成时，累计成交量才等于母订单数量；否则，剩余量需由下一根价格柱继续承接。
 #
-# 4. **Minimum-volume gates are a second layer of control**: caps without a
-#    gate still execute on thin bars, where even a small participation share
-#    is dangerous. A `min_volume` threshold blocks fills entirely until
-#    liquidity recovers - the right rule for lunch-hour or halted markets.
+# 3. **完成时间与参与率上限大致成反比**：在 AAPL 的真实流动性下，对于同一笔按半个 ADV 校准的订单，上限越高，所需区间数和交易时段数越少。执行提速大致与上限成比例，但每个区间所占用的市场足迹也会相应增加；价格冲击随足迹增大，因此提高上限的实际成本是冲击风险，而非基准成交价变差。
 #
-# 5. **Volume limits and impact models answer different questions**: the
-#    limit decides *how much* trades now; the impact model decides *what
-#    price concession* that permitted slice should pay. Production execution
-#    composes both in sequence.
+# 4. **最小成交量门槛是第二层控制**：没有门槛时，即使设置了参与率上限，算法仍会在成交稀少的价格柱中执行，而此时即便很小的参与率也可能带来风险。`min_volume` 阈值会完全禁止成交，直至流动性恢复；这适用于午间或停牌市场。
+#
+# 5. **成交量上限与价格冲击模型回答不同问题**：上限决定当前交易*多少数量*；价格冲击模型决定获准切片应支付*多少价格让价*。生产执行会依次组合两者。

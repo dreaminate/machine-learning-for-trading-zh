@@ -1,16 +1,8 @@
-"""`collect` reads every scheduled cohort, and every offering that carries no date.
+"""`collect` 会读取所有已排期的批次，以及所有未标注日期的课程。
 
-The README's cohort table is generated from the Maven profile. Until 2026-09-24 it
-was built from each course's `next_live_cohort`, which holds a single cohort, so a
-course with two dates on the calendar advertised only the nearer one and a course
-whose current cohort was already running advertised nothing at all. Both shapes are
-in the live payload, and neither is visible in the rendered block, which is why this
-ran for months without anyone noticing.
+README 中的批次表由 Maven profile 生成。直到 2026-09-24，它都只根据每门课程的 `next_live_cohort` 构建，而该字段仅存一个批次。因此，日历上有两个日期的课程只显示较近的日期；当前批次已开课且没有后续批次的课程则完全不显示。这两种情况都存在于线上数据载荷中，但渲染的表格都看不出来，所以问题持续数月无人发现。
 
-The same table shows nothing at all for an offering with no start date, which on
-2026-09-24 was both full courses at once: `ml4t-foundations` sells a self-paced
-seat and `research-to-production` had a cohort in session with no successor. They
-render from `collect`'s third list.
+对于没有开课日期的课程，同一张表也完全不显示。2026-09-24 时，两门完整课程都属于这种情况：`ml4t-foundations` 提供自定进度课程，而 `research-to-production` 有一个正在进行且没有后续批次的课程。这些课程通过 `collect` 返回的第三个列表渲染。
 """
 
 import importlib.util
@@ -84,7 +76,7 @@ def _props(courses: list[dict], cohorts: list[dict]) -> dict:
 
 
 def test_two_future_cohorts_of_one_course_both_render():
-    """The shape that hid `agent-engineering` Cohort 4, Nov 21 2026."""
+    """复现隐藏 `agent-engineering` 第 4 批次（2026 年 11 月 21 日）的数据结构。"""
     props = _props(
         [_course(1, "agent-engineering", "Agents", {"start_date": "2026-10-03T14:00:00Z"})],
         [
@@ -97,7 +89,7 @@ def test_two_future_cohorts_of_one_course_both_render():
 
 
 def test_a_course_with_no_next_live_cohort_still_renders_its_scheduled_one():
-    """`next_live_cohort` is None while a cohort runs with no successor booked."""
+    """当前批次正在进行且未安排后续批次时，`next_live_cohort` 为 None。"""
     props = _props(
         [_course(2, "research-to-production", "R2P", None)],
         [_cohort(2, "2026-12-01T14:00:00Z")],
@@ -107,14 +99,14 @@ def test_a_course_with_no_next_live_cohort_still_renders_its_scheduled_one():
 
 
 def test_past_unlisted_and_self_paced_cohorts_are_dropped():
-    """The negative control: reading `course_cohorts` must not widen what is advertised."""
+    """负向对照：读取 `course_cohorts` 不得扩大实际发布的课程范围。"""
     props = _props(
         [_course(3, "workshop", "Workshop", None)],
         [
-            _cohort(3, "2026-06-27T14:00:00Z"),  # past
+            _cohort(3, "2026-06-27T14:00:00Z"),  # 已过期
             _cohort(3, "2026-12-01T14:00:00Z", visibility="unlisted"),
             _cohort(3, None, type="self_paced"),
-            _cohort(3, "2026-12-08T14:00:00Z"),  # the only one a reader can book
+            _cohort(3, "2026-12-08T14:00:00Z"),  # 读者唯一能报名的课程
         ],
     )
     _, cohorts, _ = offerings.collect(props, NOW)
@@ -122,14 +114,14 @@ def test_past_unlisted_and_self_paced_cohorts_are_dropped():
 
 
 def test_a_cohort_whose_course_is_absent_is_dropped():
-    """`course_cohorts` covers the whole school; only listed courses have a URL."""
+    """`course_cohorts` 覆盖整个学校的课程，但只有已列出的课程有 URL。"""
     props = _props([_course(4, "kept", "Kept", None)], [_cohort(99, "2026-12-01T14:00:00Z")])
     _, cohorts, _ = offerings.collect(props, NOW)
     assert cohorts == []
 
 
 def test_a_self_paced_course_is_advertised_although_it_has_no_date():
-    """The `ml4t-foundations` shape: one listed cohort, type self_paced, no dates."""
+    """`ml4t-foundations` 的数据结构：列出一个 self_paced 类型的课程，不含日期。"""
     props = _props(
         [_course(5, "ml4t-foundations", "Foundations", None, fmt="full_course")],
         [_cohort(5, None, type="self_paced")],
@@ -142,7 +134,7 @@ def test_a_self_paced_course_is_advertised_although_it_has_no_date():
 
 
 def test_a_full_course_between_cohorts_is_advertised_without_a_date():
-    """The `research-to-production` shape: in session on NOW, nothing scheduled after."""
+    """`research-to-production` 的数据结构：NOW 时点有正在进行的课程，之后没有排期。"""
     props = _props(
         [_course(6, "research-to-production", "R2P", None, fmt="full_course")],
         [_cohort(6, "2026-09-16T04:00:00Z", end_date="2026-12-02T21:00:00Z")],
@@ -155,7 +147,7 @@ def test_a_full_course_between_cohorts_is_advertised_without_a_date():
 
 
 def test_a_full_course_with_a_date_is_not_also_listed_as_standing():
-    """The negative control on the standing list: it must not duplicate the table."""
+    """对常设课程清单的负向对照：不得与表格内容重复。"""
     props = _props(
         [_course(7, "research-to-production", "R2P", None, fmt="full_course")],
         [_cohort(7, "2026-12-01T14:00:00Z")],
@@ -166,7 +158,7 @@ def test_a_full_course_with_a_date_is_not_also_listed_as_standing():
 
 
 def test_a_workshop_between_cohorts_is_not_advertised():
-    """A workshop is one event: with no date there is nothing to point a reader at."""
+    """工作坊是单次活动：没有日期就无法向读者指出活动时间。"""
     props = _props(
         [_course(8, "loop-engineering", "Loop", None)],
         [_cohort(8, "2026-07-18T14:00:00Z")],
@@ -177,11 +169,9 @@ def test_a_workshop_between_cohorts_is_not_advertised():
 
 
 def test_an_undated_offering_shares_the_dated_table():
-    """One table per theme, so a self-paced seat and a cohort sit in the same one.
+    """每种主题只对应一张表，因此自定进度课程和批次课程会列在同一张表中。
 
-    The two tables this replaces were cut by scheduling mechanics, which put the
-    course most readers of the repository want under a heading reading "Courses with
-    no date on the calendar". The `When` cell carries the distinction instead.
+    被替换的两张表依照排期机制拆分，导致本仓库多数读者最需要的课程被归到“日历上没有日期”的标题下。现在改由 `When` 列说明课程类型。
     """
     props = _props(
         [_course(9, "ml4t-foundations", "Foundations", None, fmt="full_course")],
@@ -199,7 +189,7 @@ def test_an_undated_offering_shares_the_dated_table():
 
 
 def test_an_undated_offering_sorts_above_a_dated_one():
-    """A reader who can start today should not read a date column to find that out."""
+    """今天即可开始的课程，不应要求读者翻看日期列才能发现。"""
     props = _props(
         [
             _course(9, "ml4t-foundations", "Foundations", None, fmt="full_course"),
@@ -212,10 +202,9 @@ def test_an_undated_offering_sorts_above_a_dated_one():
 
 
 def test_two_cohorts_of_one_course_render_as_one_row_carrying_both_dates():
-    """#1130 required both dates to appear; two identical rows is not how.
+    """#1130 要求两个日期都显示出来，但不能通过重复两行来实现。
 
-    The title and the blurb come from the course, so a second cohort repeats every
-    cell but the date. The dates merge into the one row instead.
+    标题和简介来自课程本身，因此第二个批次会重复除日期以外的所有单元格。应将两个日期合并到同一行中。
     """
     props = _props(
         [_course(11, "agent-engineering", "Agent Engineering", None)],
@@ -227,11 +216,9 @@ def test_two_cohorts_of_one_course_render_as_one_row_carrying_both_dates():
 
 
 def test_an_unmapped_slug_still_renders():
-    """A new course must not vanish from the front page because a dict was not updated.
+    """不能因为字典未更新，就让新课程从首页消失。
 
-    That is the failure #1130 and #1132 were both instances of, and a theme map is a
-    fresh way to reintroduce it. Negative control for the OTHER_THEME fallback: the
-    slug is absent from THEMES and the row is still on the page.
+    #1130 和 #1132 都出现过此类问题，而主题映射字典会以另一种方式重新引入它。此处是 OTHER_THEME 回退规则的负向对照：即使 slug 不在 THEMES 中，该课程行仍会显示在页面上。
     """
     assert "brand-new-course" not in offerings.THEMES
     props = _props(
@@ -245,7 +232,7 @@ def test_an_unmapped_slug_still_renders():
 
 
 def test_a_theme_with_nothing_scheduled_renders_no_heading():
-    """An empty theme heading reads as an offering that was cancelled."""
+    """空主题标题会让读者误以为对应课程已取消。"""
     props = _props(
         [_course(13, "loop-engineering", "Loop", None)],
         [_cohort(13, "2026-10-24T14:00:00Z")],
@@ -265,21 +252,21 @@ def test_display_names_drop_the_prefix_the_heading_already_carries():
         )
         == "Research to Production"
     )
-    # A course with no entry keeps whatever Maven calls it.
+    # 未显式登记的课程沿用 Maven 为其指定的名称。
     assert (
         offerings.display_name("agent-engineering", "Engineering a Thing") == "Engineering a Thing"
     )
 
 
 def test_a_free_lesson_is_themed_by_title_most_specific_first():
-    """The keywords overlap on purpose, so the order is the behaviour under test."""
+    """关键词有意设置为重叠，因此本测试检查的是匹配顺序。"""
     theme = offerings.theme_for_lesson
-    # Names both "coding agents" and nothing else: the specific rule wins.
+    # 只匹配到“coding agents”这一项：应优先应用更具体的规则。
     assert theme("How to Be Productive with Coding Agents, Beyond Code") == "coding-agents"
-    # Names agents twice and trading once; trading is checked first and wins.
+    # “agents”出现两次，“trading”出现一次；先检查 trading，因此它优先匹配。
     assert theme("How AI Agents Change the ML for Trading Workflow") == "ml4t"
     assert theme("Why Multi-Agent Systems Break, and How To Fix It") == "agents"
-    # Negative control: no keyword at all falls back rather than being dropped.
+    # 负向对照：完全没有关键词时，应使用回退规则，而非直接丢弃。
     assert theme("A session about nothing in particular") == offerings.OTHER_THEME
 
 

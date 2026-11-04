@@ -1,26 +1,17 @@
-"""A notebook that looks up its own fit has to build the identity the fit was registered under.
+"""笔记本查找自身拟合结果时，必须构造该拟合登记时使用的身份。
 
-``run_dl_cv`` builds every registration identity through ``sequence_identity_params``
-(``deep_learning.py``), and hands the result to ``build_training_spec`` as ``extra_params``. A
-notebook that wants to find an existing fit - to skip a refit, or to rebuild a checkpoint curve
-after one - has to arrive at the same ``training_hash``, and transcribing the builder's fields
-into a literal is the way that stops being true. ``darts_forecasting.py`` states the consequence
-directly: "any field in one and not the other means the lookup can never find the registration".
+``run_dl_cv`` 会通过 ``sequence_identity_params``（``deep_learning.py``）构造所有登记身份，并将结果作为 ``extra_params`` 传给
+``build_training_spec``。笔记本若要查找已有拟合——用于跳过重新拟合，或在重新拟合后重建 checkpoint 曲线——就必须生成相同的
+``training_hash``；将构造器字段抄成字面值会破坏这一点。``darts_forecasting.py`` 直接说明了后果：“any field in one and not the other means the lookup can never find the registration”。
 
-That happened, and the failure is not a cache miss costing a refit. #620 made ``device``
-identity-bearing; ``etfs/09_dl_lstm`` and ``10_dl_tsmixer`` hand-wrote their lookup dicts without
-it. The config trains, registers under the device-qualified hash, and the post-training rebuild
-finds nothing - so the run dies with "Training completed but registered checkpoints are
-incomplete" after paying for the fit.
+这件事已经发生过，而且造成的失败并非缓存未命中后多做一次拟合。#620 将 ``device`` 纳入身份计算；``etfs/09_dl_lstm`` 和
+``10_dl_tsmixer`` 手写的 lookup 字典却没有它。配置会完成训练，并以包含 device 的哈希登记；但训练后重建查询仍然找不到结果——
+因此运行付出拟合成本后，仍以 "Training completed but registered checkpoints are incomplete" 失败。
 
-``test_sequence_identity_roundtrip.py`` pins what the builder puts in the identity and says
-explicitly that it does not check the call sites, because a test comparing the builder against a
-transcription written in the test file would be comparing that file to itself. This is the other
-half: it reads the notebooks, so it goes green because a notebook changed.
+``test_sequence_identity_roundtrip.py`` 固定了构造器写入身份的内容，并明确说明不会检查调用点，因为测试文件中的抄录内容拿来与构造器比较，
+等于让文件与自身比较。此文件检查另一半：它读取笔记本源码，因此只有笔记本发生改动后才会通过。
 
-The check is which function the argument comes from rather than which fields it contains. Asserting
-the field list would need updating every time one is added, which is the same transcription defect
-one layer out.
+此处检查参数由哪个函数产生，而非包含哪些字段。若断言字段清单，每次新增字段都要更新测试，这会在另一层重现同一种抄录缺陷。
 """
 
 from __future__ import annotations
@@ -36,10 +27,9 @@ SPEC = "build_training_spec"
 
 
 def _notebooks() -> list[Path]:
-    """Case-study notebooks that both register sequence fits and look them up.
+    """同时登记并查找 sequence 拟合结果的案例研究笔记本。
 
-    ``run_dl_cv`` is what registers through the builder, and ``build_training_spec`` is what a
-    hand-rolled lookup calls. A notebook doing only one of the two has no pair to disagree.
+    登记时通过构造器调用 ``run_dl_cv``，而手写 lookup 调用 ``build_training_spec``。只执行其中一项的笔记本没有可供比较的配对调用。
     """
     return [
         path
@@ -49,7 +39,7 @@ def _notebooks() -> list[Path]:
 
 
 def _builder_names(tree: ast.Module) -> set[str]:
-    """Names bound to a ``sequence_identity_params`` call anywhere in the module."""
+    """返回模块中所有绑定到 ``sequence_identity_params`` 调用结果的名称。"""
     bound: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
@@ -64,7 +54,7 @@ def _builder_names(tree: ast.Module) -> set[str]:
 
 
 def _transcribed_lookups(path: Path) -> list[int]:
-    """Line numbers of ``build_training_spec`` calls whose identity is not the builder's."""
+    """返回 ``build_training_spec`` 调用中身份值并非来自构造器的行号。"""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     bound = _builder_names(tree)
     offenders = []
@@ -101,7 +91,7 @@ def test_the_lookup_identity_comes_from_the_builder(path: Path) -> None:
 
 
 def test_the_check_finds_a_transcribed_dict(tmp_path: Path) -> None:
-    """The guard fails on the shape it exists to catch, not only on the shape it has now."""
+    """防护必须能在目标错误形态下失败，而不只是适用于当前代码形态。"""
     path = tmp_path / "09_dl_example.py"
     path.write_text(
         "spec = build_training_spec('deep_learning', 'lstm', 'y', "

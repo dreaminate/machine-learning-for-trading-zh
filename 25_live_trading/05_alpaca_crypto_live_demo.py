@@ -14,37 +14,38 @@
 # ---
 
 # %% [markdown]
-# # Alpaca Crypto Live Trading Demo
+# <a id="alpaca-crypto-live-trading-demo"></a>
 #
-# **Docker image**: `ml4t`
+# # Alpaca 加密资产实盘交易演示
 #
-# **Book Reference**: Chapter 25, Section 25.3 (Integrating with Alpaca)
+# **Docker 镜像**：`ml4t`
 #
-# **Purpose**: Demonstrate the operational shape of an always-on crypto strategy connected to Alpaca: how the
-# 19-perp case study universe maps onto Alpaca's USD spot venue, how a momentum-based z-score signal is
-# routed through a broker connection, and where funding-window timing fits in the execution loop.
+# **书中对应内容**：第 25 章第 25.3 节（接入 Alpaca）
 #
-# **Data contract - what is and is not implemented**:
-# - The deployed signal is a **momentum z-score proxy**, not the Chapter 6 perp-spot premium index. The
-#   production path for the Ch6 premium index would read perp+spot prices from a venue feed and compute
-#   `(perp - spot) / spot`, then take a rolling z-score; this notebook stops short of that wiring and uses
-#   the close-to-close momentum z-score as a shape-equivalent stand-in.
-# - The simulated path (no credentials) uses a minimal mock broker; it is **not** a SafeBroker shadow-mode
-#   test. The credential-present live path is the only SafeBroker-mediated execution path in this notebook.
-# - The 19-perp universe is the case-study target; Alpaca supports a strict subset as USD spot pairs. The
-#   universe-mapping table below makes the gap explicit.
+# **目的**：演示连接 Alpaca 的全天候加密资产策略在运行层面的结构：案例研究中的 19 个永续合约如何映射
+# 到 Alpaca 的美元现货市场，基于动量的 z-score 信号如何通过经纪商连接路由，以及资金费率时段的时序
+# 如何纳入执行循环。
 #
-# **Learning Objectives**
-# - Contrast the operational demands of 24/7 crypto deployment with regular-hours equity deployment.
-# - Inspect which case-study perps are tradeable on Alpaca and which are dropped at the venue boundary.
-# - Connect funding-window-aware logging to a broker-facing crypto execution loop.
+# **数据契约——实现了什么，未实现什么**：
+# - 部署信号是**动量 z-score 代理指标**，并非第 6 章的永续合约—现货溢价指数。第 6 章溢价指数的生产
+#   路径应从交易场所 feed 读取永续合约和现货价格，计算 `(perp - spot) / spot`，再取滚动 z-score；
+#   本 Notebook 尚未接入该数据，而是使用收盘到收盘的动量 z-score 作为形态相似的替代指标。
+# - 模拟路径（无凭据）使用最简模拟经纪商，**不是** SafeBroker 影子模式测试。只有配置了凭据的实时路径
+#   才会在本 Notebook 中通过 SafeBroker 执行。
+# - 案例研究的目标范围包含 19 个永续合约；Alpaca 仅支持其中严格的子集作为美元现货交易对。下方范围
+#   映射表会明确展示这一差距。
 #
-# **Prerequisites**:
-# - Alpaca account with crypto trading enabled (live path)
-# - Environment variables: ALPACA_API_KEY, ALPACA_SECRET_KEY (live path)
+# **学习目标**
+# - 对比 24/7 加密资产部署与常规交易时段股票部署的运行要求。
+# - 检查案例研究中的哪些永续合约可在 Alpaca 交易，哪些会在交易场所边界被排除。
+# - 将考虑资金费率时段的日志记录接入面向经纪商的加密资产执行循环。
+#
+# **前置条件**：
+# - 已开通加密资产交易的 Alpaca 账户（实时路径）。
+# - 环境变量 ALPACA_API_KEY、ALPACA_SECRET_KEY（实时路径）。
 
 # %%
-"""Demonstrate a paper-safe crypto deployment loop for an always-on market."""
+"""演示适用于全天候市场的加密货币模拟交易部署循环。"""
 
 import asyncio
 import logging
@@ -60,8 +61,7 @@ from ml4t.backtest import OrderSide, Strategy
 from utils.paths import display_path, get_output_dir
 from utils.reproducibility import set_global_seeds
 
-# The broker adapters pull in websockets' legacy module, which deprecates itself on import, so
-# the filter has to be in force before the import rather than after it.
+# 经纪商适配器会导入已弃用的 websockets 旧版模块，因此必须在导入之前安装过滤器。
 warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"websockets\.legacy")
 
 HAS_ALPACA_SDK = False
@@ -75,8 +75,8 @@ except ImportError:
     pass
 
 
-# basicConfig is a no-op once an imported library has attached a root handler, so this notebook
-# takes its own logger rather than depending on which import happened to run first.
+# 导入的库一旦为根日志记录器添加处理器，basicConfig 就不会执行任何操作。因此本 Notebook 会使用独立
+# 日志记录器，不依赖哪些模块先被导入。
 logger = logging.getLogger("alpaca_crypto_demo")
 logger.setLevel(logging.INFO)
 logger.propagate = False
@@ -96,15 +96,13 @@ else:
 DEMO_DURATION_SECONDS = 60
 MAX_SYMBOLS = 0
 SIMULATION_STEPS = 20
-LIVE_FEED = 0  # explicit opt-in; default execution is offline and paper-safe
+LIVE_FEED = 0  # 显式启用选项；默认离线执行，适用于模拟交易
 SEED = 42
 
 # %% [markdown]
-# One environment override before anything else, for the same reason as in
-# [`04_alpaca_paper_trading_demo`](04_alpaca_paper_trading_demo.ipynb): Alpaca's WebSocket loop and
-# the nested event loop a headless runner installs do not cooperate, so an unattended run would
-# hang past its own duration limit rather than finishing. When the runner announces itself, the
-# live feed is turned off and the simulated path runs instead. Interactive Jupyter is unaffected.
+# 与 [`04_alpaca_paper_trading_demo`](04_alpaca_paper_trading_demo.ipynb) 中的情况相同，应优先处理一个
+# 环境覆盖项：Alpaca WebSocket 循环与无界面执行器安装的嵌套事件循环不兼容，因此无人值守运行可能超过
+# 时长限制而无法结束。检测到该执行器后，会关闭实时 feed 并运行模拟路径。交互式 Jupyter 不受影响。
 
 # %%
 if os.environ.get("ML4T_HEADLESS_PAPERMILL") == "1":
@@ -117,15 +115,17 @@ ALPACA_SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY", "")
 PAPER_TRADING = True
 
 # %% [markdown]
-# ## 1. Universe Mapping: Case Study to Alpaca
+# <a id="1-universe-mapping-case-study-to-alpaca"></a>
 #
-# The crypto_perps_funding case study defines a 19-perp Binance universe (USDT suffix). Alpaca runs a USD
-# spot venue and only lists a subset of these. The table below makes the gap explicit so readers can see
-# exactly which strategy holdings would route through Alpaca and which would need a different venue.
+# ## 1. 范围映射：从案例研究到 Alpaca
+#
+# crypto_perps_funding 案例研究定义了由 19 个 Binance 永续合约组成的范围（以 USDT 为计价后缀）。Alpaca
+# 提供美元现货交易，只支持其中一部分。下表会明确列出差距，使读者可以准确查看哪些策略持仓能通过
+# Alpaca 路由，哪些需要改用其他交易场所。
 
 
 # %%
-# Source: case_studies/crypto_perps_funding/config/setup.yaml :: universe.symbols (n_assets = 19)
+# 来源：case_studies/crypto_perps_funding/config/setup.yaml :: universe.symbols（n_assets = 19）
 CASE_STUDY_PERP_UNIVERSE = [
     "AAVEUSDT",
     "ADAUSDT",
@@ -148,9 +148,9 @@ CASE_STUDY_PERP_UNIVERSE = [
     "XRPUSDT",
 ]
 
-# Alpaca USD spot symbols that map to the case-study perps, checked on 2026-07-22
-# against <https://alpaca.markets/support/what-cryptocurrencies-does-alpaca-currently-support>.
-# Alpaca's Assets API remains authoritative because venue coverage can change.
+# Alpaca 美元现货交易代码与案例研究永续合约的对应关系，于 2026-07-22 根据
+# <https://alpaca.markets/support/what-cryptocurrencies-does-alpaca-currently-support> 核验。
+# 交易场所支持范围可能变化，因此应以 Alpaca Assets API 为准。
 PERP_TO_ALPACA_USD = {
     "AAVEUSDT": "AAVE/USD",
     "ADAUSDT": "ADA/USD",
@@ -185,34 +185,38 @@ print(
     f"({COVERAGE_FRACTION:.0%}) tradeable on Alpaca USD spot."
 )
 
-# The runnable subset for the rest of the notebook (in case-study order)
+# 本 Notebook 后续可运行的子集（按案例研究中的顺序）
 ALL_CRYPTO_SYMBOLS = [
     PERP_TO_ALPACA_USD[p] for p in CASE_STUDY_PERP_UNIVERSE if p in PERP_TO_ALPACA_USD
 ]
 CRYPTO_SYMBOLS = ALL_CRYPTO_SYMBOLS[:MAX_SYMBOLS] if MAX_SYMBOLS > 0 else ALL_CRYPTO_SYMBOLS.copy()
 
 # %% [markdown]
-# ## 2. Crypto Market Characteristics
+# <a id="2-crypto-market-characteristics"></a>
 #
-# Crypto markets differ from equities:
+# ## 2. 加密市场特征
 #
-# | Aspect | Equities | Crypto |
+# 加密市场与股票市场的差异：
+#
+# | 方面 | 股票 | 加密资产 |
 # |--------|----------|--------|
-# | Trading Hours | 9:30-16:00 ET | 24/7/365 |
-# | Settlement | T+2 | Instant |
-# | Minimum Trade | 1 share | Fractional |
-# | Volatility | lower | several times higher |
-# | Funding Rates | N/A | 8-hour intervals |
+# | 交易时段 | 美国东部时间 9:30–16:00 | 全年 24/7 |
+# | 结算 | T+2 | 即时 |
+# | 最小交易单位 | 1 股 | 可拆分 |
+# | 波动率 | 较低 | 高出数倍 |
+# | 资金费率 | 不适用 | 每 8 小时一次 |
 
 # %%
 print(f"24/7 market access; symbols routed via Alpaca USD spot: {', '.join(CRYPTO_SYMBOLS)}")
 
 # %% [markdown]
-# ## 3. Credential Check
+# <a id="3-credential-check"></a>
 #
-# The credential check determines which path the notebook runs: live (Alpaca USD spot) or simulated (mock
-# broker). It is not a shadow-mode test in the simulated case - that distinction matters because shadow mode
-# implies a real broker connection with virtualised order routing, which the simulation path does not have.
+# ## 3. 凭据检查
+#
+# 凭据检查会决定 Notebook 运行哪条路径：实时路径（Alpaca 美元现货）或模拟路径（模拟经纪商）。模拟路径
+# 并非影子模式测试——这一区别很重要，因为影子模式意味着连接真实经纪商并虚拟路由订单，而模拟路径并不
+# 具备真实经纪商连接。
 
 # %%
 HAS_CREDENTIALS = bool(ALPACA_API_KEY and ALPACA_SECRET_KEY) and HAS_ALPACA_SDK
@@ -222,46 +226,44 @@ else:
     print("No Alpaca credentials; running mock-broker simulation (not SafeBroker shadow mode)")
 
 # %% [markdown]
-# **Finding**: The credential block exposes whether the notebook is connected, simulated, or only partially
-# configured before any strategy state is created.
+# **发现**：凭据检查会在创建任何策略状态前，明确显示 Notebook 已连接、处于模拟模式，还是只完成了部分配置。
 #
-# **Trading implication**: Crypto notebooks should make execution mode obvious because overnight and weekend
-# operation amplify the cost of confusing a shadow session with a routed broker session.
+# **交易含义**：加密资产 Notebook 应明确显示执行模式，因为全天候和周末运行会放大将影子会话误认为已路由
+# 经纪商会话所带来的代价。
 #
 # %% [markdown]
-# ## 4. Momentum Z-Score Strategy (Premium-Proxy)
+# <a id="4-momentum-z-score-strategy-premium-proxy"></a>
 #
-# The deployed signal is a **momentum z-score proxy**, not the Chapter 6 premium index. The strategy
-# computes the per-bar return, then converts it into a z-score using rolling mean and stdev. This shares the
-# *shape* of the premium signal (a centered, dimensionless mean-reversion driver) without requiring a perp
-# feed, so it can run on the Alpaca USD spot venue end-to-end.
+# ## 4. 动量 Z-Score 策略（溢价代理）
 #
-# **Production wiring (not implemented here)**: read perp and spot closes from a venue feed, compute
-# `(perp - spot) / spot`, then take the rolling z-score. The strategy structure below would consume the
-# resulting series in place of the momentum proxy.
+# 部署信号是**动量 z-score 代理指标**，并非第 6 章的溢价指数。策略先计算每根 K 线的收益，再使用滚动
+# 均值和标准差将其转换为 z-score。它具有溢价信号的*形状*（以零为中心、无量纲的均值回归驱动项），
+# 但无需永续合约 feed，因此可以完全运行在 Alpaca 美元现货交易场所上。
+#
+# **本例未实现的生产接线方式**：从交易场所 feed 读取永续合约和现货收盘价，计算 `(perp - spot) / spot`，
+# 再取滚动 z-score。下方策略结构可以用这个序列替换动量代理指标。
 
 
 # %% [markdown]
-# ### Funding windows
+# <a id="funding-windows"></a>
 #
-# A perpetual future has no expiry, so nothing forces its price toward the spot price except a
-# periodic cash payment between longs and shorts: the **funding rate**, settled at fixed hours.
-# Positions held across one of those hours pay or receive it, which makes the funding clock part
-# of the execution decision rather than a detail of the accounting.
+# ### 资金费率时段
 #
-# The hours are stated in UTC and the comparison has to normalise before checking. A naive
-# timestamp is treated as UTC and a tz-aware one is converted, because a clock in any other zone
-# would silently miss every window while appearing to check for them.
+# 永续合约没有到期日，因此只有多头和空头之间定期支付的现金——即在固定时刻结算的**资金费率**——会
+# 推动其价格向现货价格靠拢。在这些时刻持仓就需要支付或收取资金费率，因此资金费率时钟属于执行决策，
+# 而非会计细节。
+#
+# 资金费率时段以 UTC 表示，比较前必须先统一时区。无时区时间戳按 UTC 解释，带时区时间戳则先转换为 UTC；
+# 否则其他时区的时钟可能会悄悄错过所有时段，却看起来仍在检查它们。
 
 # %%
 FUNDING_HOURS_UTC = [0, 8, 16]
 
 
 def _is_funding_hour(timestamp: datetime) -> bool:
-    """Return True if `timestamp` falls on a Binance funding hour, in UTC.
+    """若 `timestamp` 对应 Binance 的 UTC 资金费率时点，则返回 True。
 
-    Naive timestamps are interpreted as UTC; tz-aware timestamps are converted
-    before comparison.
+    无时区时间戳按 UTC 解释；带时区时间戳在比较前转换为 UTC。
     """
     if timestamp.tzinfo is None:
         ts_utc = timestamp.replace(tzinfo=UTC)
@@ -271,7 +273,7 @@ def _is_funding_hour(timestamp: datetime) -> bool:
 
 
 def _compute_momentum_zscore(prices: list[float], lookback: int) -> float:
-    """Premium-proxy: rolling z-score of close-to-close returns."""
+    """溢价代理指标：收盘到收盘收益的滚动 z-score。"""
     if len(prices) < lookback + 2:
         return 0.0
     baseline_prices = prices[-lookback - 2 : -1]
@@ -288,9 +290,9 @@ def _compute_momentum_zscore(prices: list[float], lookback: int) -> float:
 
 
 # %%
-# compliance: skip cell_size - cohesive Strategy implementation binds signals to broker state
+# compliance: skip cell_size - 同一 Strategy 实现将信号与经纪商状态关联
 class CryptoPremiumStrategy(Strategy):
-    """Mean-reversion on a momentum z-score proxy, routed through a crypto broker."""
+    """通过加密资产经纪商路由基于动量 z-score 代理指标的均值回归策略。"""
 
     def __init__(
         self,
@@ -316,7 +318,7 @@ class CryptoPremiumStrategy(Strategy):
             self.prices[symbol] = []
 
     def _route_signal(self, broker, timestamp, symbol, close, zscore, current_qty):
-        """Translate a z-score into a long-only spot entry or exit."""
+        """将 z-score 转换为现货多头入场或退出动作。"""
         if zscore < -self.entry_threshold and current_qty <= 0:
             action, side = "BUY", OrderSide.BUY
             qty = self.position_size
@@ -373,11 +375,12 @@ class CryptoPremiumStrategy(Strategy):
 
 
 # %% [markdown]
-# ## 5. Simulated Path: Flat-Dict Mock Broker
+# <a id="5-simulated-path-flat-dict-mock-broker"></a>
 #
-# When credentials are missing, the demo runs against a tiny mock broker. The portfolio is a flat dict so
-# the simulation state is inspectable without nested dataclasses. This is **not** a SafeBroker shadow-mode
-# test because shadow mode requires a real underlying broker connection.
+# ## 5. 模拟路径：扁平字典模拟经纪商
+#
+# 缺少凭据时，演示会使用简易模拟经纪商。投资组合采用扁平字典，因此无需检查嵌套数据类即可查看模拟状态。
+# 这**不是** SafeBroker 影子模式测试，因为影子模式需要连接真实底层经纪商。
 
 
 # %%
@@ -398,10 +401,9 @@ DEFAULT_REF_PRICES = {
 
 
 class MockCryptoBroker:
-    """Minimal sync broker for the no-credential simulation path.
+    """用于无凭据模拟路径的最简同步经纪商。
 
-    Long-only: a SELL without sufficient existing inventory is rejected.
-    The strategy matches this spot-venue constraint and never opens shorts.
+    仅支持做多：若现有库存不足，SELL 请求会被拒绝。策略遵守现货交易场所的此项限制，不会建立空头头寸。
     """
 
     def __init__(self, initial_cash: float = 10_000.0):
@@ -411,7 +413,7 @@ class MockCryptoBroker:
         self.current_timestamp = datetime(2026, 1, 1, tzinfo=UTC)
 
     def update_market(self, timestamp: datetime, prices: dict[str, float]) -> None:
-        """Update the simulated market used for subsequent fills."""
+        """更新后续模拟成交所使用的市场行情。"""
         self.current_timestamp = timestamp
         self.current_prices.update(prices)
 
@@ -472,7 +474,7 @@ class MockCryptoBroker:
 
 # %%
 async def run_simulated_crypto_demo() -> dict:
-    """Drive the strategy against the mock broker; return a small results dict."""
+    """使用模拟经纪商运行策略，并返回简要结果字典。"""
     print("MOCK-BROKER SIMULATION (no Alpaca connection)")
     strategy = CryptoPremiumStrategy(
         lookback=10,
@@ -485,7 +487,7 @@ async def run_simulated_crypto_demo() -> dict:
 
     set_global_seeds(SEED)
     base_prices = {sym: DEFAULT_REF_PRICES[sym] for sym in CRYPTO_SYMBOLS}
-    # Start at a known funding hour in UTC so the funding-event capture exercises the new tz-aware check.
+    # 从已知 UTC 资金费率时点开始，使资金费率事件捕获能够测试新增的时区感知检查。
     start = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
     for i in range(SIMULATION_STEPS):
         timestamp = start + timedelta(hours=i)
@@ -519,16 +521,18 @@ async def run_simulated_crypto_demo() -> dict:
 
 
 # %% [markdown]
-# ## 6. Live Path: Alpaca Engine Wiring
+# <a id="6-live-path-alpaca-engine-wiring"></a>
 #
-# When credentials are present and `LIVE_FEED=1`, the demo wires `AlpacaDataFeed > SafeBroker > LiveEngine`
-# and runs for at most `DEMO_DURATION_SECONDS`. The SafeBroker layer is the only place this notebook talks
-# about shadow mode. The simulated path uses the mock broker above and is not a shadow-mode test.
+# ## 6. 实时路径：连接 Alpaca 引擎
+#
+# 配置凭据并设置 `LIVE_FEED=1` 后，演示会按 `AlpacaDataFeed > SafeBroker > LiveEngine` 连接组件，并且
+# 最多运行 `DEMO_DURATION_SECONDS` 秒。本 Notebook 仅在 SafeBroker 层涉及影子模式。模拟路径使用上方的
+# 模拟经纪商，并非影子模式测试。
 
 
 # %%
 def create_alpaca_crypto_engine(strategy):
-    """Wire AlpacaDataFeed, SafeBroker, and LiveEngine for the live crypto demo."""
+    """为加密资产实盘演示连接 AlpacaDataFeed、SafeBroker 和 LiveEngine。"""
     broker = AlpacaBroker(api_key=ALPACA_API_KEY, secret_key=ALPACA_SECRET_KEY, paper=PAPER_TRADING)
     risk_state_path = get_output_dir(25, "alpaca_crypto_demo") / "risk_state.json"
     risk_config = LiveRiskConfig(
@@ -561,7 +565,7 @@ def create_alpaca_crypto_engine(strategy):
 
 # %%
 async def run_live_alpaca_demo() -> dict:
-    """Drive the explicitly selected live Alpaca paper path."""
+    """运行显式选择的 Alpaca 模拟交易实时路径。"""
     strategy = CryptoPremiumStrategy(
         lookback=10,
         entry_threshold=1.5,
@@ -594,7 +598,7 @@ async def run_live_alpaca_demo() -> dict:
 
 
 # %%
-# Dispatch: explicit LIVE_FEED opt-in gates the live path.
+# 分派：仅显式启用 LIVE_FEED 才会进入实时路径。
 async def crypto_demo_dispatch():
     if not LIVE_FEED:
         print(f"LIVE_FEED={LIVE_FEED}: running the offline mock-broker simulation")
@@ -621,31 +625,33 @@ crypto_results["funding_events"]
 crypto_results["orders"]
 
 # %% [markdown]
-# **Finding**: The results section ties signals, funding events, and portfolio state together in one replay.
-# That gives the reader a broker-facing view of how the strategy behaves outside a pure backtest.
+# **发现**：结果部分在一次重放中关联信号、资金费率事件和投资组合状态，让读者从经纪商交互的角度了解
+# 策略在纯回测之外的运行情况。
 #
-# **Trading implication**: The timestamps are operational markers only. Alpaca spot positions do not receive
-# perpetual-swap funding; a production funding strategy needs perp-venue cash-flow records.
+# **交易含义**：这些时间戳仅作运行标记。Alpaca 现货持仓不会收取永续合约资金费率；生产资金费率策略
+# 需要永续合约交易场所的现金流记录。
 #
 # %% [markdown]
-# ## 7. 24/7 Trading Considerations
+# <a id="7-247-trading-considerations"></a>
 #
-# When deploying crypto strategies:
+# ## 7. 24/7 交易注意事项
 #
-# 1. **Infrastructure**:
-#    - Use cloud deployment (always-on)
-#    - Implement heartbeat monitoring
-#    - Handle reconnection gracefully
+# 部署加密资产策略时：
 #
-# 2. **Risk Management**:
-#    - Higher volatility = tighter stop losses
-#    - Consider liquidation risk on leveraged positions
-#    - Monitor exchange maintenance windows
+# 1. **基础设施**：
+#    - 部署在云端，确保持续运行。
+#    - 实施心跳监控。
+#    - 妥善处理断线重连。
 #
-# 3. **Funding Rates**:
-#    - Binance: 00:00, 08:00, 16:00 UTC
-#    - Track funding to optimize entry/exit timing
-#    - Funding can be significant over time
+# 2. **风险管理**：
+#    - 波动率较高时应设置更紧的止损。
+#    - 考虑杠杆仓位的强平风险。
+#    - 监控交易所维护时段。
+#
+# 3. **资金费率**：
+#    - Binance：UTC 00:00、08:00、16:00。
+#    - 跟踪资金费率，优化入场/退出时机。
+#    - 长期累积的资金费率可能相当可观。
 
 # %%
 print("\n" + "=" * 60)
@@ -668,27 +674,24 @@ print("   - Volatility can spike")
 print("   - No 'market close' for stops")
 
 # %% [markdown]
-# **Finding**: The operational checklist shows that 24/7 trading is an infrastructure problem as much as a
-# signal problem.
+# **发现**：运行检查清单表明，24/7 交易既是信号问题，也是基础设施问题。
 #
-# **Trading implication**: A strategy that looks stable in backtests can still fail operationally if it
-# assumes maintenance windows or supervision patterns borrowed from regular-hours equity trading.
+# **交易含义**：即使策略在回测中表现稳定，若它假设有维护时段或沿用常规股票交易时段的监控模式，仍
+# 可能在实际运行中失败。
 #
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **Universe mapping is a hard venue constraint, not a soft target.** The current Alpaca list adds ADA to
-#   the mapped subset. The output above computes current coverage; unsupported perps need another adapter.
-# - **The deployed signal is a momentum z-score proxy, not the Ch6 premium index.** Production wiring would
-#   read perp + spot closes from a venue feed and compute `(perp - spot) / spot`; the structure of the
-#   strategy is the same, but the input series is the missing piece on the Alpaca USD spot venue.
-# - **Funding-window detection must normalise to UTC.** The check treats a naive timestamp as UTC and
-#   converts a tz-aware one before comparing against the funding hours. A clock in any other zone
-#   would skip every funding event while appearing to look for them, which is the failure mode that
-#   produces no error and no log line.
-# - **The simulated path is not shadow mode.** Without credentials the demo uses a flat-dict `MockCryptoBroker`
-#   for inspection only; shadow mode requires a real broker connection wrapped in `SafeBroker`, which the
-#   credential-present live path provides.
+# ## 要点总结
 #
-# **Next**: see `09_crypto_funding_deployment_loop.py` for the production-style perp deployment loop with
-# OKX as the venue.
+# - **范围映射是硬性交易场所约束，不是软性目标。** 当前 Alpaca 列表已将 ADA 纳入可映射子集。上方输出
+#   会计算当前覆盖率；不受支持的永续合约需要通过其他适配器接入。
+# - **部署信号是动量 z-score 代理指标，而非第 6 章溢价指数。** 生产接线需通过交易场所 feed 读取永续
+#   合约和现货收盘价，计算 `(perp - spot) / spot`；策略结构相同，但 Alpaca 美元现货场所缺少相应输入序列。
+# - **资金费率时段检测必须统一为 UTC。** 检查会将无时区时间戳按 UTC 处理，并在比较费率时段前转换带时区
+#   的时间戳。其他时区的时钟会悄悄错过所有资金费率事件，却仍看似在检查，既不报错也不留日志。
+# - **模拟路径不是影子模式。** 无凭据时，演示仅使用扁平字典 `MockCryptoBroker` 供检查；影子模式需要连接
+#   真实经纪商并由 `SafeBroker` 包装，只有配置凭据的实时路径才提供此能力。
+#
+# **下一步**：参阅 `09_crypto_funding_deployment_loop.py`，了解以 OKX 为交易场所、面向生产的永续合约
+# 部署循环。

@@ -14,54 +14,52 @@
 # ---
 
 # %% [markdown]
-# # SafeBroker Risk Controls Demo
+# <a id="safebroker-risk-controls-demo"></a>
 #
-# **Docker image**: `ml4t`
+# # SafeBroker 风险控制演示
 #
-# **Section Reference**: 25.7 (Operational readiness)
+# **Docker 镜像**：`ml4t`
 #
-# **Implementation Skills**:
-# - ml4t.live.safety: SafeBroker, LiveRiskConfig, RiskState, RiskLimitError
-# - ml4t.live.safety: VirtualPortfolio for shadow mode position tracking
-# - Kill switch, position limits, order limits, drawdown monitoring
+# **章节位置**：25.7（运行就绪）
 #
-# **Key Learning**:
-# This notebook drives six of SafeBroker's risk controls into their
-# failure modes against a synthetic broker:
+# **涉及的实现能力**：
+# - ml4t.live.safety：SafeBroker、LiveRiskConfig、RiskState、RiskLimitError
+# - ml4t.live.safety：VirtualPortfolio，用于影子模式下的持仓跟踪
+# - 熔断开关、持仓限制、订单限制、回撤监控
 #
-# 1. **Order Size Limits**: Max shares and max value per order
-# 2. **Position Limits**: Max value, shares, and total exposure
-# 3. **Rate Limiting**: Max orders per minute
-# 4. **Asset Restrictions**: Allowed/blocked asset lists
-# 5. **Kill Switch**: Emergency halt that persists across restarts
-# 6. **Shadow Mode**: VirtualPortfolio tracks fills without touching the broker
+# **核心内容**：
+# 本 Notebook 使用合成经纪商，演示 SafeBroker 的六项风险控制在触发失败条件时的行为：
 #
-# Three further controls, duplicate-order filtering, price-deviation checks
-# and daily-loss monitoring, are available through `LiveRiskConfig` and are
-# not demonstrated here. `13_runtime_safety_showcase` drives the daily-loss
-# kill-switch trip and stale-data rejection.
+# 1. **订单规模限制**：每笔订单的最大股数和最大金额
+# 2. **持仓限制**：最大金额、最大股数和总敞口
+# 3. **速率限制**：每分钟的最大订单数
+# 4. **资产限制**：允许或禁止交易的资产列表
+# 5. **熔断开关**：重启后仍然生效的紧急停机机制
+# 6. **影子模式**：VirtualPortfolio 跟踪成交情况，但不操作经纪商
 #
-# **Why This Matters**:
-# Live trading can lose real money. These safeguards provide defense-in-depth
-# against bugs, API errors, fat-finger mistakes, and runaway strategies.
+# 另外三项控制——重复订单过滤、价格偏离检查和日损监控——可通过 `LiveRiskConfig` 配置，但本 Notebook 不演示这些控制。`13_runtime_safety_showcase` 会演示日损触发熔断开关和陈旧数据拒绝。
 #
-# **Learning Objectives**
-# - See how each protection layer fails closed when the strategy asks for something unsafe.
-# - Distinguish order-level checks from portfolio-level checks and persistent kill switches.
-# - Read the risk-control output as an operational checklist, not as a library feature tour.
+# **重要性**：
+# 实时交易可能导致真实资金损失。这些防护措施构成纵深防御，用于应对程序缺陷、API 错误、误操作和失控策略。
 #
-# **Prerequisites**
-# - Review Chapter 25.7 on operational readiness and the broker wrappers introduced earlier in the chapter.
-# - Familiarity with shadow mode and why paper trading alone is not enough for release gating.
+# **学习目标**
+# - 观察策略提出不安全请求时，各层防护如何以拒绝方式关闭。
+# - 区分订单级检查、投资组合级检查和持久化熔断开关。
+# - 将风险控制输出视为操作检查清单，而不是库功能介绍。
+#
+# **前置条件**
+# - 阅读第 25.7 节关于运行就绪的内容，以及本章前文介绍的经纪商封装。
+# - 了解影子模式，并理解为什么仅靠模拟交易不足以作为发布门槛。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
 #
-# The setup is intentionally minimal because the point of the notebook is to expose the risk engine's
-# decisions. A lightweight mock broker is enough to make the failure modes and guardrails visible.
+# ## 设置
+#
+# 设置有意保持精简，因为本 Notebook 的重点是展示风险引擎的决策。轻量级模拟经纪商足以呈现故障模式和防护措施。
 
 # %%
-"""SafeBroker Risk Controls Demo: exercise six controls plus shadow accounting."""
+"""SafeBroker 风险控制演示：演练六项控制措施及影子记账。"""
 
 import logging
 import sys
@@ -87,7 +85,7 @@ logger = logging.getLogger(__name__)
 
 
 # %% tags=["parameters"]
-# Production defaults; papermill injects overrides for CI
+# 生产默认值；papermill 会为 CI 注入覆盖值
 RATE_LIMIT_PER_MINUTE = 3
 STATE_DIR = get_output_dir(25, "safety_risk_demo") / "temporary_state"
 STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -95,12 +93,12 @@ MANAGED_STATE_PATHS: list[Path] = []
 
 
 # %% [markdown]
-# Each risk-control scenario receives a unique state path so persistence is testable without shared files.
+# 每个风险控制场景使用唯一的状态路径，因此无需共享文件也能测试持久化行为。
 
 
 # %%
 def _temporary_state_path(prefix: str = "nb10_state_") -> str:
-    """Return one isolated state path and track its state and journal files."""
+    """返回一个独立的状态路径，并跟踪对应的状态文件和日志文件。"""
     state_path = STATE_DIR / f"{prefix}{len(MANAGED_STATE_PATHS) // 2 + 1:02d}.json"
     journal_path = state_path.with_name(f"{state_path.stem}-journal{state_path.suffix}l")
     for path in (state_path, journal_path):
@@ -110,15 +108,16 @@ def _temporary_state_path(prefix: str = "nb10_state_") -> str:
 
 
 # %% [markdown]
-# ## 1. Mock Broker for Testing
+# <a id="1-mock-broker-for-testing"></a>
 #
-# The query surface separates broker state from fill mechanics. Every blocked order can therefore be
-# attributed to the risk layer rather than connectivity or market-data noise.
+# ## 1. 用于测试的模拟经纪商
+#
+# 查询接口将经纪商状态与成交机制分开。因此，每笔被拦截的订单都能归因于风险层，而不是连通性问题或市场数据噪声。
 
 
 # %%
 class MockBrokerQueries:
-    """Read-only and connection methods required by `SafeBroker`."""
+    """`SafeBroker` 所需的只读方法和连接方法。"""
 
     async def connect(self) -> None:
         self._connected = True
@@ -169,7 +168,7 @@ class MockBrokerQueries:
 
 
 # %% [markdown]
-# Order construction is pure apart from the broker-local sequence number.
+# 除经纪商本地的序列号外，订单构造是纯操作。
 
 
 # %%
@@ -182,7 +181,7 @@ def make_filled_order(
     limit_price: float | None,
     stop_price: float | None,
 ) -> Order:
-    """Construct one immediately filled synthetic order."""
+    """构造一笔立即成交的合成订单。"""
     broker._order_counter += 1
     price = limit_price or 100.0
     return Order(
@@ -201,12 +200,12 @@ def make_filled_order(
 
 
 # %% [markdown]
-# Fill accounting updates position quantity and cash from the same signed transaction.
+# 成交记账根据同一笔带符号的交易同时更新持仓数量和现金。
 
 
 # %%
 def apply_mock_fill(broker: Any, order: Order) -> None:
-    """Apply one filled order to synthetic broker state."""
+    """将一笔已成交订单应用到合成经纪商状态。"""
     asset, quantity, side = order.asset, order.quantity, order.side
     price = float(order.filled_price)
     signed_qty = quantity if side == OrderSide.BUY else -quantity
@@ -230,12 +229,12 @@ def apply_mock_fill(broker: Any, order: Order) -> None:
 
 
 # %% [markdown]
-# The mutable broker adds immediate-fill submission to the query surface.
+# 可变经纪商在查询接口之外还增加了立即成交的订单提交能力。
 
 
 # %%
 class MockBroker(MockBrokerQueries):
-    """Synthetic broker for exercising `SafeBroker` controls."""
+    """用于演练 `SafeBroker` 控制措施的合成经纪商。"""
 
     def __init__(self, initial_cash: float = 100_000.0):
         self._cash = initial_cash
@@ -254,7 +253,7 @@ class MockBroker(MockBrokerQueries):
         stop_price: float | None = None,
         **_: Any,
     ) -> Order:
-        """Fill one order immediately and update synthetic account state."""
+        """立即成交一笔订单并更新合成账户状态。"""
         if side is None:
             side = OrderSide.BUY if quantity > 0 else OrderSide.SELL
             quantity = abs(quantity)
@@ -275,16 +274,16 @@ class MockBroker(MockBrokerQueries):
 
 
 # %% [markdown]
-# ## 2. Demo Helper Function
+# <a id="2-demo-helper-function"></a>
 #
-# One helper runs every attempted order and prints its outcome, so the notebook reads like an
-# operator console: either the request is allowed, or the control layer explains why it is
-# blocked. Each expected allow or block becomes an executable assertion.
+# ## 2. 演示辅助函数
+#
+# 一个辅助函数负责运行每笔待尝试的订单并打印结果，使 Notebook 看起来像操作员控制台：请求要么获准执行，要么由控制层解释拦截原因。每种预期的放行或拦截结果都会成为可执行断言。
 
 
 # %%
 def run_demo(coro, expect_error: bool = False):
-    """Run an async demo and fail the notebook on an unexpected outcome."""
+    """运行异步演示；如果结果不符合预期，则使 Notebook 失败。"""
     try:
         result = run_async(coro)
     except RiskLimitError as e:
@@ -299,24 +298,23 @@ def run_demo(coro, expect_error: bool = False):
 
 
 # %% [markdown]
-# Every demo below reports its outcome through the same helper, so an allowed order and a
-# blocked one are distinguishable at a glance. A production risk layer needs the same property:
-# inconsistent error reporting is what makes a real incident hard to diagnose under time pressure.
+# 下面的每个演示都会通过同一辅助函数报告结果，因此一眼就能区分获准订单和被拦截订单。生产环境的风险层也需要这种一致性：错误报告不一致，会让人在时间紧迫时难以诊断真实事故。
 
 # %% [markdown]
-# ## 3. Demonstration: Order Size Limits
+# <a id="3-demonstration-order-size-limits"></a>
 #
-# SafeBroker enforces maximum order size (shares and value).
+# ## 3. 演示：订单规模限制
 #
-# This first demo answers the simplest production question: can one buggy order wipe out the session before
-# anything else has a chance to react?
+# SafeBroker 会限制每笔订单的最大规模（股数和金额）。
+#
+# 第一个演示回答最简单的生产问题：一笔有缺陷的订单是否可能在其他机制来得及响应之前就造成重大损失？
 
 # %%
 print("\n" + "=" * 70)
 print("DEMO 1: Order Size Limits")
 print("=" * 70)
 
-# Use temp file for state to avoid conflicts
+# 使用临时文件保存状态，以避免冲突
 state_file = _temporary_state_path()
 
 broker = MockBroker()
@@ -324,12 +322,12 @@ run_async(broker.connect())
 
 config = LiveRiskConfig(
     execution_mode="paper",
-    max_order_shares=50,  # Max 50 shares per order
-    max_order_value=5_000.0,  # Max $5,000 per order
+    max_order_shares=50,  # 每笔订单最多 50 股
+    max_order_value=5_000.0,  # 每笔订单最多 5,000 美元
     state_file=state_file,
 )
 safe_broker = SafeBroker(broker, config)
-# Prime the staleness guard with reference quotes for every asset this demo touches.
+# 为本演示涉及的每项资产提供参考报价，以初始化数据陈旧检查。
 safe_broker.record_market_snapshot("AAPL", 100.0)
 safe_broker.record_market_snapshot("TSLA", 600.0)
 
@@ -343,7 +341,7 @@ run_demo(
 )
 
 print("\n3. Order exceeds value limit (10 shares @ $600 = $6,000):")
-# First set a price by creating a position
+# 先通过创建持仓设置价格
 broker._positions["TSLA"] = Position(
     asset="TSLA",
     quantity=1,
@@ -359,21 +357,21 @@ run_demo(
 )
 
 # %% [markdown]
-# Order-size controls stop both an oversized share count and an oversized notional before the
-# broker sees the request, which is what keeps a single mistyped instruction too small to matter.
+# 订单规模控制会在经纪商收到请求前拦截股数过多或名义金额过大的订单，从而避免一次输入错误造成严重影响。
 
 # %% [markdown]
-# ## 4. Demonstration: Position Limits
+# <a id="4-demonstration-position-limits"></a>
 #
-# SafeBroker enforces maximum position size and total exposure. This answers the portfolio-level question of
-# whether a sequence of valid orders can still push the account into an unsafe aggregate state.
+# ## 4. 演示：持仓限制
+#
+# SafeBroker 会限制最大持仓规模和总敞口。这回答了投资组合层面的问题：一连串单笔均有效的订单，是否仍可能将账户推入不安全的总体状态？
 
 # %%
 print("\n" + "=" * 70)
 print("DEMO 2: Position Limits")
 print("=" * 70)
 
-# Isolate the share cap by setting the dollar limits well above the attempted position.
+# 将金额上限设得远高于待尝试持仓，以单独检验股数上限。
 state_file = _temporary_state_path()
 broker = MockBroker()
 run_async(broker.connect())
@@ -399,7 +397,7 @@ run_demo(
 )
 
 # %% [markdown]
-# A separate broker isolates the per-position dollar cap from the share and total-exposure gates.
+# 使用另一个经纪商实例，将单个持仓金额上限与股数上限、总敞口上限分开检验。
 
 # %%
 state_file = _temporary_state_path()
@@ -426,7 +424,7 @@ run_demo(
 )
 
 # %% [markdown]
-# A third broker builds two valid positions before a new order crosses only the total-exposure cap.
+# 第三个经纪商实例先建立两个有效持仓，然后通过新订单仅触发总敞口上限。
 
 # %%
 state_file = _temporary_state_path()
@@ -455,16 +453,14 @@ run_demo(
 )
 
 # %% [markdown]
-# Each scenario above uses its own broker so the share cap, the per-position value cap and the
-# total-exposure cap each raise on their own account, with no earlier control masking the
-# rejection under test. Portfolio-level caps exist because a failure often arrives as a sequence
-# of individually reasonable orders that add up to an unreasonable position.
+# 上述每个场景都使用独立的经纪商实例，使股数上限、单个持仓金额上限和总敞口上限分别在各自账户中触发，不会被更早的控制掩盖。设置投资组合级上限，是因为故障往往来自一系列单看合理、累积后却形成不合理持仓的订单。
 
 # %% [markdown]
-# ## 5. Demonstration: Rate Limiting
+# <a id="5-demonstration-rate-limiting"></a>
 #
-# SafeBroker limits the number of orders per minute. Rate limiting matters because repeated small errors can
-# be just as destructive as one oversized order when the loop is running unattended.
+# ## 5. 演示：速率限制
+#
+# SafeBroker 限制每分钟的订单数。当循环无人值守时，反复出现的小错误可能与一笔超大订单同样具有破坏性，因此速率限制很重要。
 
 # %%
 print("\n" + "=" * 70)
@@ -480,32 +476,31 @@ config = LiveRiskConfig(
     max_orders_per_minute=RATE_LIMIT_PER_MINUTE,
     max_order_value=50_000.0,
     max_position_value=100_000.0,
-    dedup_window_seconds=0.0,  # Disable dedup for this demo
+    dedup_window_seconds=0.0,  # 本演示中禁用重复订单去重
     state_file=state_file,
 )
 safe_broker = SafeBroker(broker, config)
 
 print("\nSubmitting 5 orders rapidly (limit is 3/minute):")
-symbols = ["AAPL", "MSFT", "GOOGL", "AMZN", "META"]  # Different symbols to avoid dedup
+symbols = ["AAPL", "MSFT", "GOOGL", "AMZN", "META"]  # 使用不同标的，避免触发重复订单去重
 for sym in symbols:
     safe_broker.record_market_snapshot(sym, 100.0)
 for i in range(5):
     print(f"\nOrder {i + 1} ({symbols[i]}):")
     run_demo(
         safe_broker.submit_order_async(symbols[i], 10, OrderSide.BUY),
-        expect_error=(i >= 3),  # Expect error after 3rd order
+        expect_error=(i >= 3),  # 预期第 3 笔订单之后会报错
     )
 
 # %% [markdown]
-# The burst is rejected on the fourth order even though every order in it passes every other
-# check. A throughput cap is what stands between the account and a runaway loop, a duplicated
-# signal, or a broker rate-limit ban earned by chatty execution code.
+# 尽管这批订单中的每一笔都通过了其他所有检查，速率控制仍会在第 4 笔订单处拦截。吞吐量上限可以保护账户，避免失控循环、重复信号或过于频繁的执行代码触发经纪商的速率限制封禁。
 
 # %% [markdown]
-# ## 6. Demonstration: Asset Restrictions
+# <a id="6-demonstration-asset-restrictions"></a>
 #
-# SafeBroker can restrict trading to allowed assets or block specific assets. This is how a live system keeps
-# a strategy inside its approved mandate even if symbol selection logic goes wrong.
+# ## 6. 演示：资产限制
+#
+# SafeBroker 可以将交易限制在允许的资产内，也可以禁止特定资产。即使标的选择逻辑出错，这也是实时系统确保策略不超出获批范围的方式。
 
 # %%
 print("\n" + "=" * 70)
@@ -516,16 +511,16 @@ state_file = _temporary_state_path()
 broker = MockBroker()
 run_async(broker.connect())
 
-# Only allow specific ETFs
+# 仅允许指定 ETF
 config = LiveRiskConfig(
     execution_mode="paper",
-    allowed_assets={"SPY", "QQQ", "IWM"},  # Whitelist
+    allowed_assets={"SPY", "QQQ", "IWM"},  # 允许列表
     max_order_value=50_000.0,
     max_position_value=100_000.0,
     state_file=state_file,
 )
 safe_broker = SafeBroker(broker, config)
-# Only prime SPY: AAPL is blocked at the asset-restriction check before staleness ever runs.
+# 仅为 SPY 初始化报价：AAPL 会在运行陈旧检查前被资产限制检查拦截。
 safe_broker.record_market_snapshot("SPY", 100.0)
 
 print("\n1. Trading SPY (allowed):")
@@ -538,9 +533,7 @@ run_demo(
 )
 
 # %% [markdown]
-# Now exercise the blocklist path: trades to non-blocked assets are
-# accepted, trades to any listed symbol are rejected before they reach
-# the broker.
+# 现在检验禁止列表路径：对未列入禁止列表的资产进行的交易会获准执行；对任何已列出标的进行的交易都会在到达经纪商前被拒绝。
 
 # %%
 print("\n--- Testing Blocked Assets ---")
@@ -550,13 +543,13 @@ run_async(broker.connect())
 
 config = LiveRiskConfig(
     execution_mode="paper",
-    blocked_assets={"TSLA", "GME", "AMC"},  # Blacklist volatile stocks
+    blocked_assets={"TSLA", "GME", "AMC"},  # 禁止列表中的高波动股票
     max_order_value=50_000.0,
     max_position_value=100_000.0,
     state_file=state_file,
 )
 safe_broker = SafeBroker(broker, config)
-# Only prime AAPL: GME is blocked at the asset-restriction check before staleness runs.
+# 仅为 AAPL 初始化报价：GME 会在运行陈旧检查前被资产限制检查拦截。
 safe_broker.record_market_snapshot("AAPL", 100.0)
 
 print("\n3. Trading AAPL (not blocked):")
@@ -569,15 +562,14 @@ run_demo(
 )
 
 # %% [markdown]
-# The allowlist and the blocklist put a hard boundary around what the strategy may touch. That
-# boundary is an operational safeguard rather than a research convenience: it is what stops a
-# symbol-selection bug from routing an order into an unsupported or explicitly banned instrument.
+# 允许列表和禁止列表为策略可交易的资产划定了明确边界。这是运行保障，而非研究便利：它能防止标的选择缺陷将订单发送到不受支持或明确禁止的金融工具。
 
 # %% [markdown]
-# ## 7. Demonstration: Kill Switch
+# <a id="7-demonstration-kill-switch"></a>
 #
-# The kill switch is an emergency halt that persists across restarts. It exists for the scenarios where the
-# safest action is to stop every new order until a human explicitly clears the system.
+# ## 7. 演示：熔断开关
+#
+# 熔断开关是一种重启后仍有效的紧急停机机制。遇到某些情况时，最安全的做法就是停止所有新订单，直到有人明确解除系统停机状态。
 
 # %%
 print("\n" + "=" * 70)
@@ -592,7 +584,7 @@ config = LiveRiskConfig(
     execution_mode="paper",
     max_order_value=50_000.0,
     max_position_value=100_000.0,
-    dedup_window_seconds=0.0,  # Disable for demo
+    dedup_window_seconds=0.0,  # 本演示中禁用
     state_file=state_file,
 )
 safe_broker = SafeBroker(broker, config)
@@ -612,8 +604,7 @@ run_demo(
 )
 
 # %% [markdown]
-# Reconstruct `SafeBroker` from the same state file. The in-memory toggle is
-# irrelevant if the latch does not come back with the new instance.
+# 从同一状态文件重建 `SafeBroker`。如果锁存状态没有随新实例恢复，内存中的开关就毫无意义。
 
 # %%
 print("\n4. Checking state persistence...")
@@ -633,15 +624,14 @@ _ = run_demo(new_safe_broker.submit_order_async("AAPL", 10, OrderSide.BUY))
 new_safe_broker.close_persistence()
 
 # %% [markdown]
-# The second `SafeBroker` reads the latch from the state file, so the halt outlives the process
-# that set it rather than disappearing with the kernel. A halt that did not outlive its process
-# would let a restart quietly reactivate a strategy that was stopped for a real risk event.
+# 第二个 `SafeBroker` 从状态文件读取锁存状态，因此停机状态会在设置它的进程结束后继续生效，而不会随着内核消失。如果停机状态无法跨进程保留，重启就可能悄悄重新启用因真实风险事件而被停止的策略。
 
 # %% [markdown]
-# ## 8. Demonstration: Shadow Mode
+# <a id="8-demonstration-shadow-mode"></a>
 #
-# Shadow mode logs orders but doesn't execute them. Uses VirtualPortfolio
-# for realistic position tracking to prevent infinite buy loops.
+# ## 8. 演示：影子模式
+#
+# 影子模式会记录订单，但不执行订单。它使用 VirtualPortfolio 真实地跟踪持仓，以避免无限买入循环。
 
 # %%
 print("\n" + "=" * 70)
@@ -653,7 +643,7 @@ broker = MockBroker()
 run_async(broker.connect())
 
 config = LiveRiskConfig(
-    shadow_mode=True,  # Enable shadow mode
+    shadow_mode=True,  # 启用影子模式
     max_order_value=50_000.0,
     max_position_value=100_000.0,
     state_file=state_file,
@@ -683,15 +673,14 @@ value = run_async(safe_broker.get_account_value_async())
 print(f"   Virtual account value: ${value:,.2f}")
 
 # %% [markdown]
-# Shadow mode updates the virtual portfolio while the underlying broker stays flat, so the whole
-# routing path is observable without any change to real inventory. That is what makes it the
-# first place to validate end-to-end routing, ahead of paper and well ahead of live.
+# 影子模式会更新虚拟投资组合，而底层经纪商仍保持空仓，因此可以观察完整路由路径，又不会改变真实持仓。这使它成为端到端验证路由的第一步，先于模拟交易，更先于实时交易。
 
 # %% [markdown]
-# ## 9. Demonstration: VirtualPortfolio Details
+# <a id="9-demonstration-virtualportfolio-details"></a>
 #
-# VirtualPortfolio handles position tracking for shadow mode,
-# including weighted average cost basis and position flipping.
+# ## 9. 演示：VirtualPortfolio 细节
+#
+# VirtualPortfolio 负责跟踪影子模式下的持仓，包括加权平均成本基础和持仓方向反转。
 
 # %%
 print("\n" + "=" * 70)
@@ -704,7 +693,7 @@ print("\n1. Initial state:")
 print(f"   Cash: ${portfolio.cash:,.2f}")
 print(f"   Positions: {len(portfolio.positions)}")
 
-# Simulate buy order
+# 模拟买入订单
 buy_order = Order(
     asset="AAPL",
     side=OrderSide.BUY,
@@ -725,7 +714,7 @@ assert pos.entry_price == 150.0
 assert portfolio.account_value == 100_000.0
 
 # %%
-# Add to position at higher price
+# 以更高价格增加持仓
 buy_order2 = Order(
     asset="AAPL",
     side=OrderSide.BUY,
@@ -743,7 +732,7 @@ print(f"   Cash: ${portfolio.cash:,.2f}")
 assert pos.quantity == 200
 assert pos.entry_price == 155.0
 
-# Partial sell
+# 部分卖出
 sell_order = Order(
     asset="AAPL",
     side=OrderSide.SELL,
@@ -778,57 +767,44 @@ STATE_DIR.rmdir()
 print(f"[OK] Cleaned {len(MANAGED_STATE_PATHS)} managed state and journal paths")
 
 # %% [markdown]
-# The virtual portfolio carries cost basis and partial exits explicitly rather than leaving them
-# to an implementation detail. A shadow or paper environment without that accounting hides the
-# state-management bugs it exists to surface, and those are the bugs that cost money live.
+# 虚拟投资组合会明确记录成本基础和部分平仓，而不是将其留作实现细节。缺少这类记账的影子或模拟环境会掩盖它原本应该暴露的状态管理缺陷，而这些缺陷在实时交易中会造成资金损失。
 
 # %% [markdown]
-# ## Summary: Controls Exercised Above
+# <a id="summary-controls-exercised-above"></a>
 #
-# | Control | What this notebook showed |
+# ## 总结：以上演示的控制措施
+#
+# | 控制措施 | 本 Notebook 展示的内容 |
 # |---------|---------------------------|
-# | **Order Size Limits** | Max shares and value per order rejected before the broker sees them |
-# | **Position Limits** | Per-position value + share caps blocked unsafe accumulation |
-# | **Rate Limiting** | Burst of valid orders blocked at the per-minute cap |
-# | **Asset Restrictions** | Allowed / blocked asset lists held the universe boundary |
-# | **Kill Switch** | Manual halt, latch persisted across `SafeBroker` reconstruction |
-# | **Shadow Mode** | `VirtualPortfolio` tracked fills while the underlying broker stayed flat |
+# | **订单规模限制** | 在经纪商收到请求前拒绝超过每笔订单股数或金额上限的订单 |
+# | **持仓限制** | 单个持仓金额和股数上限阻止了不安全的累积 |
+# | **速率限制** | 达到每分钟上限时拦截了突发提交的有效订单 |
+# | **资产限制** | 允许和禁止资产列表守住标的范围边界 |
+# | **熔断开关** | 手动停机；`SafeBroker` 重建后仍保留锁存状态 |
+# | **影子模式** | `VirtualPortfolio` 跟踪成交，而底层经纪商仍保持空仓 |
 #
-# **Controls covered elsewhere**:
-# - **Duplicate Order Filter** and **Price Deviation** are configured through
-#   `LiveRiskConfig.dedup_window_seconds` and `LiveRiskConfig.max_price_deviation_pct`;
-#   this notebook does not present them as executed results.
-# - **Daily-Loss Drawdown Monitor** + **Stale-Data Rejection** are demonstrated in
-#   `13_runtime_safety_showcase`, which drives the same `SafeBroker` instance
-#   through both failure modes with full kill-switch latch.
+# **其他位置演示的控制措施**：
+# - **重复订单过滤**和**价格偏离检查**通过 `LiveRiskConfig.dedup_window_seconds` 和 `LiveRiskConfig.max_price_deviation_pct` 配置；本 Notebook 不会将它们呈现为已执行的结果。
+# - **日损回撤监控**和**陈旧数据拒绝**在 `13_runtime_safety_showcase` 中演示；该示例使同一个 `SafeBroker` 实例触发这两种故障模式，并完整锁存熔断开关。
 #
-# **Additional features the demos rely on**:
-# - **State Persistence**: kill switch and daily counters survive restarts.
-# - **Atomic Writes**: the state file uses atomic JSON writes to prevent corruption.
+# **演示依赖的其他功能**：
+# - **状态持久化**：熔断开关和每日计数器在重启后仍然保留。
+# - **原子写入**：状态文件通过原子 JSON 写入防止损坏。
 #
-# **Best Practices**:
-# 1. Always start with `shadow_mode=True`.
-# 2. Graduate to paper trading.
-# 3. Use conservative limits when going live.
-# 4. Monitor the state file for kill-switch activations.
+# **最佳实践**：
+# 1. 始终从 `shadow_mode=True` 开始。
+# 2. 再逐步过渡到模拟交易。
+# 3. 进行实时交易时使用保守的限制。
+# 4. 监控状态文件中的熔断开关触发记录。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Defense-in-depth**: SafeBroker layers independent controls so that no
-#    single misconfiguration can produce an unchecked order. Six of those
-#    controls are exercised above; the remaining duplicate-order, fat-finger,
-#    and drawdown gates are wired through the same `LiveRiskConfig` surface
-#    without being claimed as outputs of this notebook.
-# 2. **Configurable via LiveRiskConfig**: order size, position exposure, rate
-#    caps and drawdown thresholds are all parameters rather than hard-coded
-#    logic.
-# 3. **Kill switch persists across restarts**: Emergency halts survive process
-#    restarts and must be manually cleared, preventing accidental
-#    reactivation of a halted strategy.
-# 4. **Shadow mode with VirtualPortfolio**: Orders are logged and tracked with
-#    realistic cost-basis accounting without touching the broker, making it
-#    the safest first deployment step.
+# ## 要点总结
 #
-# **Next**: Combine these controls with the parity checks in `08_pipeline_verification` and then keep the
-# same SafeBroker configuration when moving from shadow mode to paper trading.
+# 1. **纵深防御**：SafeBroker 叠加独立控制措施，避免单个配置错误导致订单不受检查。上文演示了其中六项控制；其余重复订单、误操作和回撤门槛通过相同的 `LiveRiskConfig` 接口接入，但不声称它们是本 Notebook 展示的结果。
+# 2. **通过 LiveRiskConfig 配置**：订单规模、持仓敞口、速率上限和回撤阈值都是参数，而非硬编码逻辑。
+# 3. **熔断开关在重启后仍有效**：紧急停机状态会跨进程重启保留，必须手动解除，从而避免意外重新启用已停止的策略。
+# 4. **使用 VirtualPortfolio 的影子模式**：订单会被记录并通过真实的成本基础记账方式跟踪，而不会触及经纪商，因此这是最安全的第一步部署方式。
+#
+# **下一步**：将这些控制与 `08_pipeline_verification` 中的一致性检查结合起来；从影子模式转向模拟交易时，继续使用相同的 SafeBroker 配置。

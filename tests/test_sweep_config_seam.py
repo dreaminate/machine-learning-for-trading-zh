@@ -1,7 +1,7 @@
-"""Drift-detector tests for the setup.yaml-driven Ch16-19 sweep loader.
+"""检测第 16 至 19 章基于 ``setup.yaml`` 的扫描加载器是否发生契约漂移。
 
-Pins the contract between ``case_studies/{cs}/config/setup.yaml::backtest.sweep``
-and the helpers in ``case_studies.utils.sweep_config``:
+本文件固定 ``case_studies/{cs}/config/setup.yaml::backtest.sweep`` 与
+``case_studies.utils.sweep_config`` 辅助函数之间的契约：
 
 1. **Loader shape** - ``load_sweep`` and the ``*_for`` / ``get_*`` helpers
    return the expected types and values for migrated case studies.
@@ -11,8 +11,7 @@ and the helpers in ``case_studies.utils.sweep_config``:
    on the signal stage, ``cross_sectional_percentile``) must not appear in
    the declared sweep.
 
-All 9 case studies have shipped ``backtest.sweep``; ``MIGRATED_CASES`` is
-now the full set.
+9 个案例均已提供 ``backtest.sweep``，因此 ``MIGRATED_CASES`` 现在包含全部案例。
 """
 
 from __future__ import annotations
@@ -36,7 +35,7 @@ from case_studies.utils.sweep_config import (
 )
 from utils import CASE_STUDIES_DIR
 
-# All case studies ship a ``backtest.sweep`` block in setup.yaml.
+# 所有案例的 setup.yaml 均包含 ``backtest.sweep`` 配置块。
 MIGRATED_CASES: tuple[str, ...] = (
     "us_firm_characteristics",
     "etfs",
@@ -64,7 +63,7 @@ QUARANTINED_SIGNAL_METHODS: frozenset[str] = frozenset(
 
 
 class TestUsFirmLoader:
-    """Pin the loader output for us_firm_characteristics."""
+    """固定 us_firm_characteristics 的加载器输出。"""
 
     CS = "us_firm_characteristics"
 
@@ -92,7 +91,7 @@ class TestUsFirmLoader:
     @pytest.mark.parametrize("label", ["fwd_ret_1m", "fwd_ret_1m_win", "fwd_class_1m"])
     def test_entry_schemes_per_label(self, label):
         schemes = get_entry_schemes_for(self.CS, label, n_assets=2500, long_short=True)
-        # Exactly the four equal_weight_top_k schemes declared in setup.yaml.
+        # 必须与 setup.yaml 声明的四个 equal_weight_top_k 方案完全一致。
         assert [s["method"] for s in schemes] == ["equal_weight_top_k"] * 4
         assert [s["top_k"] for s in schemes] == [5, 10, 20, 50]
         assert all(s["long_short"] is True for s in schemes)
@@ -115,10 +114,10 @@ class TestUsFirmLoader:
         assert get_cost_grid_bps(self.CS) == [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
 
     def test_risk_control_counts(self):
-        # Position grid: stop_loss (4) + trailing_stop (7) + time_exit (3) = 14
+        # 持仓级网格：stop_loss (4) + trailing_stop (7) + time_exit (3) = 14
         assert len(get_position_risk_controls(self.CS)) == 14
-        # Portfolio-level overlays were removed from all setup.yaml (2026-05-17);
-        # only position-level controls are retained.
+        # 组合级 overlay 已于 2026-05-17 从所有 setup.yaml 中移除；目前只保留
+        # 持仓级风控。
         assert len(get_portfolio_risk_controls(self.CS)) == 0
 
 
@@ -129,7 +128,7 @@ class TestUsFirmLoader:
 
 
 class TestQuarantinePolicy:
-    """Declared sweep must not include V3/V4 retired selection classes."""
+    """声明的扫描空间不得包含 V3/V4 已停用的选样类别。"""
 
     @pytest.mark.parametrize("case_study", MIGRATED_CASES)
     def test_no_score_weighted_top_k_in_signal_sweep(self, case_study):
@@ -206,14 +205,13 @@ def _labels_for(case_study: str) -> list[str]:
 
 
 class TestRegistryReconciliation:
-    """For every label in setup.yaml::labels.{primary,variants}, the rank-1
-    signal-stage row in ``backtest_runs`` must use a ``(method, top_k)`` that
-    is in the declared sweep.
+    """对 ``setup.yaml::labels.{primary,variants}`` 中的每个标签，
+    ``backtest_runs`` 信号阶段排名第一的记录所用 ``(method, top_k)`` 必须属于
+    已声明的扫描空间。
 
-    Skips a case study if its registry has no signal-stage rows (e.g.,
-    immediately after a registry cleanup), since there is nothing to
-    reconcile against yet. As each case study completes its Ch16-19 wrap-up,
-    its registry rank-1 should reappear and this test should pass.
+    如果某案例的 registry 尚无信号阶段记录（例如刚完成 registry 清理），则跳过；
+    此时没有可供对账的结果。各案例完成第 16 至 19 章收尾后，排名第一的记录应重新
+    出现，本测试也应随之通过。
     """
 
     @pytest.mark.parametrize("case_study", MIGRATED_CASES)
@@ -258,10 +256,9 @@ class TestRegistryReconciliation:
                         f"not in declared top_k_grid={declared_ks}"
                     )
                 elif method == "slot_persistent_signal_exit":
-                    # Slot-mechanism signal (nasdaq100 v4 microstructure sweep).
-                    # Slots ARE the allocation, so the swept parameter is
-                    # ``max_slots`` (declared under the ``signal_nasdaq100``
-                    # block), not top_k / n_quantiles.
+                    # slot 机制信号（nasdaq100 v4 微观结构扫描）。slot 本身就是配置
+                    # 结果，因此扫描参数为 ``max_slots``（声明在 ``signal_nasdaq100``
+                    # 配置块下），而不是 top_k 或 n_quantiles。
                     declared_slots = list(
                         (sweep.get("signal_nasdaq100") or {}).get("max_slots", [])
                     )

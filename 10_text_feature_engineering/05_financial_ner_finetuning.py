@@ -14,63 +14,65 @@
 # ---
 
 # %% [markdown]
-# # Financial Named Entity Recognition (NER) Fine-Tuning
+# <a id="financial-named-entity-recognition-ner-fine-tuning"></a>
 #
-# **Chapter 10: From Text to Features - The Transformer Breakthrough**
-# **Section Reference**: See Section 10.4 for Transformers and token classification
+# # 微调模型以进行金融命名实体识别（NER）
 #
-# **Docker image**: `ml4t-gpu`
+# **第 10 章：从文本到特征，Transformer 的突破**
+# **书中对应内容**：Transformer 与词元分类见第 10.4 节
 #
-# > **GPU recommended**: This notebook trains models with PyTorch/CUDA. It will run on CPU
-# > but training may be very slow. For GPU acceleration:
+# **Docker 镜像**：`ml4t-gpu`
+#
+# > **建议使用 GPU**：本 Notebook 使用 PyTorch/CUDA 训练模型。CPU 也能运行，但训练
+# > 速度可能很慢。使用 GPU 加速的命令如下：
 # > ```bash
 # > docker compose run --rm ml4t-gpu python 10_text_feature_engineering/05_financial_ner_finetuning.py
 # > ```
 #
 #
-# ## What this notebook is for
+# <a id="what-this-notebook-is-for"></a>
 #
-# Named entity recognition turns a sentence into structured fields: which spans are
-# organizations, which are amounts, which are dates. That is what makes a filing or an
-# earnings call queryable, and it is the step between having text and having a table.
+# ## 本 Notebook 的用途
 #
-# The task differs from the sentiment classification in `04_bert_finetuning` in a way that
-# causes most of the difficulty: a tag marks part of a sentence rather than the whole of it,
-# and a transformer works in subword pieces that do not line up with words. So
-# most of the work below is alignment, and the piece worth reading closely is the function
-# that maps word-level tags onto subword tokens.
+# 命名实体识别会将句子转换为结构化字段：哪些片段是机构、哪些是金额、哪些是日期。这样，申报文件或财报电话
+# 会议内容就可以进行查询，这是从文本到表格的关键一步。
 #
-# The span is the unit here: a tag names where an entity starts and where it ends, not what
-# the sentence as a whole is about.
+# 此任务与 `04_bert_finetuning` 中的情绪分类不同，而大部分困难正源于此：标签标记的是句子的一部分，而非
+# 整个句子；Transformer 处理的是与完整词语不完全对应的子词。因此，下方的大部分工作都是对齐标签与词元；
+# 值得仔细阅读的是将词级标签映射到子词词元的函数。
 #
-# The data here is generated from templates rather than annotated by hand. That keeps the
-# notebook runnable, and it has a consequence the notebook measures rather than glosses: the
-# generator repeats itself, so much of the test set is also in the training set and the
-# scores are near the ceiling for that reason.
+# 此处以实体片段为单位：标签标记实体的起点和终点，而不是说明整个句子的主题。
 #
-# ## Learning objectives
+# 此处的数据由模板生成，而非人工标注。这样能确保 Notebook 可运行，但也会带来一个本 Notebook 会测量而非回避的
+# 后果：生成器会重复产出相同句子，因此测试集中的许多句子也出现在训练集中，这会使得分接近上限。
 #
-# After working through this notebook you will be able to:
+# <a id="learning-objectives"></a>
 #
-# - Read and write BIO tags, and say what goes wrong if a multi-word entity opens with `I-`.
-# - Align word-level labels to a transformer's subword tokens, and explain which subwords get
-#   a label and which get ignored by the loss.
-# - Fine-tune a transformer for token classification and score it entity by entity rather
-#   than token by token.
-# - Check whether a held-out split of generated data is actually held out.
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
 #
-# - Section 10.4 of the chapter.
-# - `04_bert_finetuning.py` for the Trainer mechanics, which are not re-explained here.
+# - 读写 BIO 标签，并说明多词实体若以 `I-` 开始会造成什么问题。
+# - 将词级标签与 Transformer 的子词词元对齐，并说明哪些子词会获得标签、哪些会被损失函数忽略。
+# - 微调 Transformer 进行词元分类，并按实体而非词元逐一评分。
+# - 检查生成数据中的留出切分是否真的与训练数据分离。
 #
-# ## Related notebooks
+# <a id="prerequisites"></a>
 #
-# - `04_bert_finetuning.py` - the same Trainer applied to whole-sentence classification
-# - `09_filing_text_signals.py` - extracting features from filings at scale
+# ## 前置条件
+#
+# - 先阅读本章第 10.4 节。
+# - 先阅读 `04_bert_finetuning.py`，了解 Trainer 的操作机制；此处不再重复说明。
+#
+# <a id="related-notebooks"></a>
+#
+# ## 相关 Notebook
+#
+# - `04_bert_finetuning.py`：将相同的 Trainer 应用于整句分类。
+# - `09_filing_text_signals.py`：大规模提取申报文件特征。
 
 # %%
-"""Fine-tune a transformer for financial named entity recognition."""
+"""微调 Transformer 进行金融命名实体识别。"""
 
 import json
 import random
@@ -81,9 +83,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-# `multiprocess`, reached through these two, raises a SyntaxWarning at COMPILE time, so a
-# module-level filter set afterwards is too late and it reached the committed render carrying
-# the absolute path of the environment that produced it.
+# 通过这两个程序库导入的 `multiprocess` 会在编译阶段触发 SyntaxWarning，因此导入后设置模块级过滤器为时已晚；
+# 警告会进入提交的渲染结果，并包含生成该结果的环境绝对路径。
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", SyntaxWarning)
     import evaluate
@@ -109,8 +110,8 @@ N_SAMPLES = 500
 N_EPOCHS = 3
 
 # %% [markdown]
-# `set_global_seeds` covers Python, NumPy and Torch. The Trainer draws from its own generator
-# for shuffling and dropout, which needs seeding separately or the run is not reproducible.
+# `set_global_seeds` 会设置 Python、NumPy 和 Torch 的随机种子。Trainer 使用自身的随机数生成器进行打乱和
+# dropout；必须单独设置其种子，否则运行结果不可复现。
 
 
 # %%
@@ -146,23 +147,23 @@ print(f"Device: {device}")
 
 
 # %% [markdown]
-# ## The data, and why it is generated
+# <a id="the-data-and-why-it-is-generated"></a>
 #
-# Annotated NER corpora are expensive because a person has to mark every span, so this
-# notebook generates its sentences from templates instead. The tradeoff is explicit: the
-# pipeline that follows is exactly what you would run on CoNLL-2003 or FiNER-139 or your own
-# annotations, and the scores it produces on this data are not.
+# ## 数据，以及采用合成数据的原因
 #
-# The generator fills five sentence templates from five options per entity slot, tagging as
-# it goes so the labels are correct by construction rather than by annotation.
+# 标注 NER 语料成本较高，因为需要人工标记每个实体片段，因此本 Notebook 改为使用模板生成句子。需要明确其中
+# 的取舍：下方的流水线与处理 CoNLL-2003、FiNER-139 或自有标注时完全相同，但在此合成数据上得到的分数不能
+# 代表真实语料上的表现。
+#
+# 生成器使用五种句子模板，每种实体槽位有五个备选值；构造句子的同时直接写入标签，因此标签正确性由构造过程
+# 保证，而非依赖人工标注。
 
 
 # %%
 def generate_synthetic_ner_data(n_samples: int = 500, seed: int = 42):
-    """Draw *n_samples* template-generated financial sentences with BIO tags.
+    """抽取 *n_samples* 条由模板生成并带有 BIO 标签的金融句子。
 
-    The vocabulary per slot is deliberately small, so the number of distinct sentences this
-    can produce is bounded and drawing more samples than that repeats them.
+    每个槽位可选词汇的数量刻意保持较少，因此可生成的不同句子数量有限；抽样数量超过该上限后，就会出现重复句子。
     """
     random.seed(seed)
 
@@ -219,7 +220,7 @@ def generate_synthetic_ner_data(n_samples: int = 500, seed: int = 42):
                 ner_tags.extend([10] * (len(pct_tokens) - 1))  # I-PERCENT
             else:
                 tokens.append(word)
-                ner_tags.append(0)  # O
+                ner_tags.append(0)  # O，非实体
 
         samples.append({"tokens": tokens, "ner_tags": ner_tags})
 
@@ -227,34 +228,33 @@ def generate_synthetic_ner_data(n_samples: int = 500, seed: int = 42):
 
 
 # %% [markdown]
-# The tag vocabulary is fixed here rather than inferred from the data, so a label id means
-# the same thing on every run and a class absent from one sample does not renumber the rest.
+# 此处固定标签词汇表，而非根据数据推断；这样每次运行时标签 ID 的含义保持一致，即使某次样本缺少某个类别，
+# 也不会导致其他类别重新编号。
 
 
 # %%
 def load_ner_dataset():
-    """Load financial NER dataset with explicit provenance tracking.
+    """加载金融 NER 数据集，并明确记录数据来源。
 
-    Uses synthetic data designed to match chapter prose (coarse-grained financial
-    entities: ORG, MONEY, DATE, PER, PERCENT). This provides consistent, reproducible
-    results for teaching purposes.
+    使用与本章叙述一致的合成数据，实体采用 ORG、MONEY、DATE、PER、PERCENT 等粗粒度
+    金融类别，以获得一致且可复现的教学结果。
 
-    Returns:
-        tuple: (dataset, label_list) where label_list is the BIO tag vocabulary
+    返回：
+        (dataset, label_list) 元组，其中 label_list 为 BIO 标签词汇表
     """
-    # Coarse-grained financial NER label scheme (matches chapter prose)
+    # 与本章叙述一致的粗粒度金融 NER 标签体系
     label_list = [
-        "O",  # 0: Outside
-        "B-ORG",  # 1: Beginning of organization
-        "I-ORG",  # 2: Inside organization
-        "B-MONEY",  # 3: Beginning of monetary value
-        "I-MONEY",  # 4: Inside monetary value
-        "B-DATE",  # 5: Beginning of date
-        "I-DATE",  # 6: Inside date
-        "B-PER",  # 7: Beginning of person
-        "I-PER",  # 8: Inside person
-        "B-PERCENT",  # 9: Beginning of percentage
-        "I-PERCENT",  # 10: Inside percentage
+        "O",  # 0：非实体
+        "B-ORG",  # 1：机构起始
+        "I-ORG",  # 2：机构内部
+        "B-MONEY",  # 3：金额起始
+        "I-MONEY",  # 4：金额内部
+        "B-DATE",  # 5：日期起始
+        "I-DATE",  # 6：日期内部
+        "B-PER",  # 7：人物起始
+        "I-PER",  # 8：人物内部
+        "B-PERCENT",  # 9：百分比起始
+        "I-PERCENT",  # 10：百分比内部
     ]
 
     print("\n" + "=" * 70)
@@ -284,18 +284,17 @@ split = dataset.train_test_split(test_size=0.2, seed=SEED)
 print(f"Train: {len(split['train'])}, Test: {len(split['test'])}")
 
 # %% [markdown]
-# ### How much of the test set is already in training
+# <a id="how-much-of-the-test-set-is-already-in-training"></a>
 #
-# The generator can produce a few hundred distinct sentences: four of its templates have
-# three entity slots and one has two, with five options each. Every draw is independent and
-# with replacement, so long before the sample count approaches that ceiling the same
-# sentences come up repeatedly - the collision argument is the birthday problem, not a
-# shortage of possibilities.
+# ### 测试集中有多少句子已经出现在训练集中
 #
-# The consequence is what matters here. A random split of a sample containing duplicates puts
-# copies of the same sentence on both sides, so the model is scored partly on sentences it
-# was trained on. That is worth counting rather than assuming, because it is the reason the
-# scores below look the way they do. The count is over exact token sequences.
+# 该生成器只能生成数百条不同句子：其中四种模板各有三个实体槽位，另一种有两个槽位，每个槽位都有五个选项。
+# 每次抽样彼此独立且采用有放回抽样，因此样本数量远未达到理论上限时，相同句子就会反复出现；这是生日问题
+# 导致的碰撞，而非可生成句子不足。
+#
+# 这里真正重要的是其后果：对含有重复句子的样本进行随机切分，会使相同句子的副本同时出现在训练集和测试集中，
+# 因此模型的一部分评分来自它训练时见过的句子。值得直接统计这种情况，而非凭空假设，因为它正是下方分数表现
+# 如此之高的原因。计数依据是完全相同的词元序列。
 
 # %%
 train_sentences = [" ".join(row) for row in split["train"]["tokens"]]
@@ -308,10 +307,9 @@ print(f"Distinct test sentences: {len(distinct_test)}")
 print(f"  of which also appear verbatim in training: {len(memorized)}")
 
 # %% [markdown]
-# One example, with the tag on each token. `B-` opens an entity, `I-` continues the one
-# before it, and `O` is everything outside an entity. A two-word company name is therefore
-# `B-ORG` followed by `I-ORG`, which is what lets the scheme mark where one entity ends and
-# the next begins.
+# 下方示例为每个词元添加了标签。`B-` 表示实体起始，`I-` 表示延续前一个实体，`O` 表示实体之外的内容。
+# 因此，两词组成的公司名称会标为 `B-ORG`，后接 `I-ORG`；这样该体系才能标明一个实体的结束位置和下一个实体
+# 的开始位置。
 
 # %%
 example = split["train"][0]
@@ -319,16 +317,16 @@ for token, tag in zip(example["tokens"][:10], example["ner_tags"][:10], strict=T
     print(f"  {token:15} -> {id2label[tag]}")
 
 # %% [markdown]
-# ## Aligning labels to subwords
+# <a id="aligning-labels-to-subwords"></a>
 #
-# The labels are one per word; the model reads one token per subword, and "JPMorgan" may
-# arrive as three of them. Something has to decide which subword carries the word's label.
+# ## 将标签与子词对齐
 #
-# The convention below gives the label to the first subword of each word and marks the rest
-# -100, which is the value PyTorch's cross-entropy ignores. So the loss is computed once per
-# word rather than once per subword, and a word that happens to split into many pieces does
-# not outweigh a word that does not. Getting this wrong is the most common way an NER
-# pipeline trains without error and scores badly.
+# 每个词对应一个标签；模型读取的则是子词词元，因此 "JPMorgan" 可能被拆分为三个子词。必须确定哪个子词
+# 应承载该词的标签。
+#
+# 下方约定将标签赋给每个词的第一个子词，并将其余子词标为 -100；PyTorch 的交叉熵损失会忽略这一数值。因此，
+# 损失按词而非子词计算，不会因为某个词碰巧被拆分为更多片段，就使其权重高于未拆分的词。若此处处理错误，NER
+# 流水线通常仍可正常训练，却会得到很差的评分。
 
 # %%
 model_name = "ProsusAI/finbert"
@@ -336,7 +334,7 @@ tokenizer = AutoTokenizer.from_pretrained(model_name)
 
 
 def tokenize_and_align_labels(examples):
-    """Tokenize and align labels with subword tokens."""
+    """执行分词，并将标签与子词词元对齐。"""
     tokenized_inputs = tokenizer(
         examples["tokens"],
         truncation=True,
@@ -353,13 +351,13 @@ def tokenize_and_align_labels(examples):
 
         for word_idx in word_ids:
             if word_idx is None:
-                # Special tokens get -100
+                # 特殊词元标记为 -100
                 label_ids.append(-100)
             elif word_idx != previous_word_idx:
-                # First token of a word gets the label
+                # 每个词的首个子词词元获得标签
                 label_ids.append(label[word_idx])
             else:
-                # Subsequent subwords get -100
+                # 后续子词标记为 -100
                 label_ids.append(-100)
             previous_word_idx = word_idx
 
@@ -369,7 +367,7 @@ def tokenize_and_align_labels(examples):
     return tokenized_inputs
 
 
-# Tokenize dataset
+# 对数据集分词
 tokenized_dataset = split.map(
     tokenize_and_align_labels,
     batched=True,
@@ -377,7 +375,7 @@ tokenized_dataset = split.map(
 )
 
 # %%
-# Load model
+# 加载模型
 model = AutoModelForTokenClassification.from_pretrained(
     model_name,
     num_labels=len(LABEL_LIST),
@@ -386,11 +384,11 @@ model = AutoModelForTokenClassification.from_pretrained(
     ignore_mismatched_sizes=True,
 )
 
-# Data collator
+# 数据整理器
 data_collator = DataCollatorForTokenClassification(tokenizer=tokenizer)
 
 # %%
-# Metrics - try seqeval first, fall back to sklearn if not installed
+# 指标：优先使用 seqeval；未安装时回退到 sklearn
 try:
     seqeval = evaluate.load("seqeval")
     SEQEVAL_AVAILABLE = True
@@ -401,23 +399,23 @@ except Exception:
 
 
 def compute_metrics(eval_pred):
-    """Compute metrics for NER evaluation.
+    """计算 NER 评估指标。
 
-    Handles both tuple format (predictions, labels) and EvalPrediction object
-    for compatibility across HuggingFace transformers versions.
+    同时处理 (predictions, labels) 元组与 EvalPrediction 对象，以兼容不同版本的
+    Hugging Face transformers。
     """
-    # Handle both tuple and EvalPrediction object formats
+    # 同时处理元组与 EvalPrediction 对象格式
     if hasattr(eval_pred, "predictions"):
-        # EvalPrediction object
+        # EvalPrediction 对象
         predictions = eval_pred.predictions
         labels = eval_pred.label_ids
     else:
-        # Tuple format
+        # 元组格式
         predictions, labels = eval_pred
 
     predictions = np.argmax(predictions, axis=2)
 
-    # Remove ignored index (special tokens)
+    # 移除被忽略的索引，即特殊 token
     true_predictions = [
         [LABEL_LIST[pred] for (pred, lab) in zip(prediction, label, strict=False) if lab != -100]
         for prediction, label in zip(predictions, labels, strict=False)
@@ -436,7 +434,7 @@ def compute_metrics(eval_pred):
             "accuracy": results["overall_accuracy"],
         }
     else:
-        # Flatten for sklearn metrics (token-level, not entity-level)
+        # 展平后计算 sklearn 指标；这是词元级而非实体级指标
         flat_preds = [tag for seq in true_predictions for tag in seq]
         flat_labels = [tag for seq in true_labels for tag in seq]
         return {
@@ -450,22 +448,22 @@ def compute_metrics(eval_pred):
 
 
 # %%
-# Training arguments - save checkpoints under chapter output directory
+# 训练参数；将 checkpoint 保存到本章输出目录
 chapter_dir = get_chapter_dir(10)
 output_dir = chapter_dir / "output" / "financial_ner"
 output_dir.mkdir(parents=True, exist_ok=True)
 
-# Build training arguments dict with version-compatible parameter names
-# transformers 4.36+ uses eval_strategy, older versions use evaluation_strategy
+# 使用兼容不同版本的参数名构造训练参数字典
+# transformers 4.36+ 使用 eval_strategy，旧版本使用 evaluation_strategy
 import inspect
 
-eval_strat_key = "eval_strategy"  # Default to newer API
+eval_strat_key = "eval_strategy"  # 默认使用新版 API
 try:
     sig = inspect.signature(TrainingArguments)
     if "evaluation_strategy" in sig.parameters and "eval_strategy" not in sig.parameters:
         eval_strat_key = "evaluation_strategy"
 except Exception:
-    pass  # Use defaults
+    pass  # 使用默认值
 
 training_kwargs = {
     "output_dir": str(output_dir),
@@ -484,7 +482,7 @@ training_kwargs = {
 
 training_args = TrainingArguments(**training_kwargs)
 
-# Trainer
+# 训练器
 trainer = Trainer(
     model=model,
     args=training_args,
@@ -506,42 +504,37 @@ print(f"  Recall: {results['eval_recall']:.3f}")
 print(f"  F1: {results['eval_f1']:.3f}")
 
 # %% [markdown]
-# ### What these scores are measuring
+# <a id="what-these-scores-are-measuring"></a>
 #
-# The scores are near the ceiling, and the count printed after the split says why: most of
-# the distinct test sentences appear verbatim in the training set. The model is being asked
-# to reproduce sentences it has already seen, which it can do, and the metric is reporting
-# that it did.
+# ### 这些分数衡量的内容
 #
-# So read this number as a plumbing check. It says the tokenizer, the subword-to-word label
-# alignment, the collator and the training loop are wired up correctly, which is genuinely
-# worth confirming and is the thing most likely to be silently wrong in an NER pipeline. It
-# says nothing about whether the model can find an entity it has not seen before.
+# 分数接近上限，而切分后打印的计数说明了原因：大多数不同的测试句子都原样出现在训练集中。模型面对的是自己
+# 已经见过的句子，自然能够复现它们；指标报告的正是这一结果。
 #
-# On a real annotated corpus - CoNLL-2003, FiNER-139, or your own filings - the interesting
-# errors appear: boundaries in the wrong place, a ticker read as an ordinary word, an
-# organization the model has never encountered. The pipeline below is unchanged for those;
-# only the data is.
+# 因此应将这个数值视为流程连通性检查。它说明分词器、子词到词的标签对齐、数据整理器和训练循环已正确连接；
+# 这确实值得验证，而且这些环节最容易在 NER 流水线中悄然出错。但该数值并不能说明模型能否识别此前未见过的实体。
 #
-# There is a second thing to check before trusting an NER number anywhere. The canonical
-# metric is entity-level, meaning a span counts only when both its full extent and its type
-# match, and `seqeval` computes it. Without `seqeval` installed this notebook falls back to a
-# token-level score from `sklearn`, which is more lenient because a span with one token wrong
-# still earns credit for the rest. On data this saturated the two agree; on real data they do
-# not, and the entity-level one is the number to quote.
+# 在 CoNLL-2003、FiNER-139 或自有申报文件等真实标注语料上，才会出现值得分析的错误：边界标错、将股票代码
+# 识别为普通词语，或遇到模型从未见过的机构。针对这些语料，下方流水线无需更改，只需替换数据。
+#
+# 在相信任何 NER 指标之前，还要检查第二点。标准指标是实体级指标，只有片段的完整边界和类型都匹配时才计为
+# 正确；该指标由 `seqeval` 计算。若未安装 `seqeval`，本 Notebook 会回退到 `sklearn` 的词元级评分。该评分
+# 更宽松，因为一个片段即使有一个词元错误，其余部分仍能得分。在这种高度重复的数据上，两种指标结果一致；
+# 在真实数据上则不会，因此应报告实体级指标。
 
 # %% [markdown]
-# ## Reading entities back out
+# <a id="reading-entities-back-out"></a>
 #
-# A token-classification model emits one label per subword token. Turning that into the spans
-# a downstream system wants means grouping consecutive tokens by their tag, which is what the
-# `B-`/`I-` distinction exists for and what the function below does.
+# ## 还原实体片段
+#
+# 词元分类模型会为每个子词词元输出一个标签。若要将其还原为下游系统所需的实体片段，就要按标签对连续词元
+# 分组；`B-` 和 `I-` 的区别正是为此设计的，下方函数也会执行这一操作。
 
 
 # %%
 def extract_entities(text: str) -> list[tuple[str, str]]:
-    """Extract named entities from text using the fine-tuned model."""
-    # Tokenize
+    """使用微调后的模型从文本中提取命名实体。"""
+    # 分词
     inputs = tokenizer(
         text,
         return_tensors="pt",
@@ -549,11 +542,11 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
         max_length=128,
     )
 
-    # Move inputs to same device as model
+    # 将输入移动到模型所在设备
     model_device = next(model.parameters()).device
     inputs = {k: v.to(model_device) for k, v in inputs.items()}
 
-    # Predict
+    # 预测
     model.eval()
     with torch.no_grad():
         outputs = model(**inputs)
@@ -561,44 +554,44 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
     predictions = torch.argmax(outputs.logits, dim=2)
     tokens = tokenizer.convert_ids_to_tokens(inputs["input_ids"][0])
 
-    # Get special tokens to filter out
+    # 获取需要过滤的特殊词元
     special_tokens = set(tokenizer.all_special_tokens)
 
-    # Extract entities
+    # 提取实体
     entities = []
     current_entity = []
     current_type = None
 
     for token, pred in zip(tokens, predictions[0], strict=False):
-        # Skip special tokens like [CLS], [SEP], [PAD]
+        # 跳过 [CLS]、[SEP]、[PAD] 等特殊词元
         if token in special_tokens:
             continue
 
         label = id2label[pred.item()]
 
         if label.startswith("B-"):
-            # Save previous entity if exists
+            # 如存在上一实体，则先保存
             if current_entity:
                 entity_text = tokenizer.convert_tokens_to_string(current_entity)
                 entities.append((entity_text.strip(), current_type))
 
-            # Start new entity
+            # 开始新实体
             current_entity = [token]
             current_type = label[2:]
 
         elif label.startswith("I-") and current_type == label[2:]:
-            # Continue current entity
+            # 继续当前实体
             current_entity.append(token)
 
         else:
-            # End entity
+            # 结束当前实体
             if current_entity:
                 entity_text = tokenizer.convert_tokens_to_string(current_entity)
                 entities.append((entity_text.strip(), current_type))
                 current_entity = []
                 current_type = None
 
-    # Don't forget the last entity
+    # 保存最后一个实体
     if current_entity:
         entity_text = tokenizer.convert_tokens_to_string(current_entity)
         entities.append((entity_text.strip(), current_type))
@@ -606,7 +599,7 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
     return entities
 
 
-# Test sentences
+# 测试句子
 test_sentences = [
     "Apple Inc. reported quarterly revenue of $94.8 billion in January 2024.",
     "Goldman Sachs CEO David Solomon announced a 15% increase in dividends.",
@@ -628,17 +621,16 @@ for sentence in test_sentences:
         print("  (No entities detected)")
 
 # %% [markdown]
-# ## How many of each type it found, against how many there were
+# <a id="how-many-of-each-type-it-found-against-how-many-there-were"></a>
 #
-# Counting only `B-` tags counts entities. Counting every non-`O` tag counts tagged tokens,
-# which double-counts every multi-word span - and since organizations and people here are
-# usually two words while percentages are one, that would inflate the types unevenly and make
-# the distribution say something about span length rather than about frequency.
+# ## 各实体类型的识别数量与真实数量对比
 #
-# Predicted counts alone would also not answer the question the chart implies. The true
-# labels are already in hand, so both go on the axis - and on this data the two bars in each
-# pair coincide, which is the overlap counted after the split showing up in the output rather
-# than a separate result.
+# 只统计 `B-` 标签就能得到实体数量。统计所有非 `O` 标签，则得到带标签的词元数，会将每个多词片段重复计数；
+# 而此处的机构和人物通常由两个词构成，百分比通常为一个词，这会不均匀地抬高不同类别的数量，使分布反映片段
+# 长度，而非实体频率。
+#
+# 单看预测数量也无法回答图表暗示的问题。真实标签已经可用，因此图中同时展示真实值和预测值。对于此处数据，
+# 每组的两根柱子完全重合；这正是切分后计算出的数据重叠程度在结果中的体现，而非一个独立发现。
 
 # %%
 predictions = trainer.predict(tokenized_dataset["test"])
@@ -649,7 +641,7 @@ for pred_seq, label_seq in zip(pred_labels, predictions.label_ids, strict=True):
     for predicted, actual in zip(pred_seq, label_seq, strict=True):
         if actual == -100:
             continue
-        # `B-` opens an entity, so one `B-` is one entity; `I-` continues the same one.
+        # `B-` 表示一个实体的开始，因此每个 `B-` 对应一个实体；`I-` 表示延续同一实体。
         if id2label[predicted].startswith("B-"):
             predicted_counts[id2label[predicted][2:]] += 1
         if id2label[actual].startswith("B-"):
@@ -696,34 +688,34 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Downstream Feature Engineering: From Entities to ML Features
+# <a id="downstream-feature-engineering-from-entities-to-ml-features"></a>
 #
-# Counting the entities a document mentions is the simplest feature that NER makes possible,
-# and it is the one to start with: how many organizations a filing names, how many dated
-# commitments it makes, how many figures it quotes. These are counts a model can read
-# directly, and they exist only because the spans were identified first.
+# ## 下游特征工程：从实体到机器学习特征
+#
+# 统计文档提及的实体数量，是 NER 最简单且最适合作为起点的特征：申报文件提及了多少家机构，作出了多少项带
+# 日期的承诺，引用了多少个数值。这些计数可直接输入模型，但只有先识别实体片段才能得到。
 
 
 # %%
 def extract_entity_features(text: str) -> dict:
     """
-    Extract NER-based features from text for ML modeling.
+    从文本中提取基于 NER 的特征，供机器学习建模使用。
 
-    Returns:
-        Dictionary of features derived from extracted entities.
+    返回：
+        根据已提取实体构造的特征字典。
     """
     entities = extract_entities(text)
 
-    # Initialize feature counts
+    # 初始化特征计数
     features = {
-        "n_org": 0,  # Number of organizations mentioned
-        "n_money": 0,  # Number of monetary values
-        "n_date": 0,  # Number of dates
-        "n_per": 0,  # Number of people
-        "n_percent": 0,  # Number of percentages
-        "n_total_entities": 0,  # Total entity count
-        "has_money": 0,  # Binary: mentions money?
-        "has_multiple_orgs": 0,  # Binary: >1 org mentioned?
+        "n_org": 0,  # 提及的机构数量
+        "n_money": 0,  # 金额数量
+        "n_date": 0,  # 日期数量
+        "n_per": 0,  # 人物数量
+        "n_percent": 0,  # 百分比数量
+        "n_total_entities": 0,  # 实体总数
+        "has_money": 0,  # 二元特征：是否提及金额
+        "has_multiple_orgs": 0,  # 二元特征：是否提及超过一个机构
     }
 
     for _, etype in entities:
@@ -739,14 +731,14 @@ def extract_entity_features(text: str) -> dict:
         elif etype == "PERCENT":
             features["n_percent"] += 1
 
-    # Derived features
+    # 派生特征
     features["has_money"] = 1 if features["n_money"] > 0 else 0
     features["has_multiple_orgs"] = 1 if features["n_org"] > 1 else 0
 
     return features
 
 
-# Demo on sample financial texts
+# 在金融样本文本上演示
 sample_texts = [
     "Apple Inc. reported quarterly revenue of $94.8 billion in January 2024.",
     "Goldman Sachs CEO David Solomon announced a 15% increase in dividends.",
@@ -768,25 +760,20 @@ features_df = pl.DataFrame(feature_records).select(
 features_df
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Check whether a generated split is actually held out.** A generator with a bounded
-#    vocabulary repeats itself, and a random split then puts the same sentence on both sides.
-#    Counting distinct sequences across the two halves takes one line and tells you what the
-#    score can mean; without it a saturated metric is indistinguishable from a good model.
-# 2. **Subword alignment is where a token-classification pipeline goes wrong quietly.** The
-#    label is per word, the model reads subwords, and only the first subword should carry it
-#    while the rest are ignored by the loss. Get this wrong and the code runs, trains
-#    and reports a number.
-# 3. **BIO exists to mark boundaries, not just types.** `B-` opening and `I-` continuing is
-#    what distinguishes two adjacent organizations from one two-word organization. A scheme
-#    that only labeled tokens by type could not tell those apart.
-# 4. **Count entities by their opening tag.** Counting every non-`O` token counts tokens, and
-#    since span length varies by entity type that turns a distribution over types into a
-#    distribution over how many words each type usually takes.
-# 5. **Entity-level and token-level scores are different metrics.** A span counts only when
-#    its extent and its type both match, which is what `seqeval` computes and what to quote.
-#    A token-level score gives partial credit for a span whose boundary is wrong.
-# 6. **The output is a feature, not an answer.** Counts of organizations, amounts and dates
-#    per document are structured columns a model can read, and producing them is the reason to
-#    run NER over a corpus of filings at all.
+# ## 要点
+#
+# 1. **检查生成数据的测试切分是否真正留出。** 词汇表有限的生成器会重复产出句子，因此随机切分后，相同句子
+#    会同时出现在训练集和测试集中。只需一行代码统计两部分的不同句子数量，就能知道分数代表什么；若不进行
+#    这一步，接近饱和的指标就无法与模型真正表现优秀区分开来。
+# 2. **子词对齐是词元分类流水线最容易悄然出错的地方。** 标签按词标注，模型读取子词；只有第一个子词应保留
+#    标签，其余子词应由损失函数忽略。即使这一步出错，代码仍会运行、完成训练并报告数值。
+# 3. **BIO 不仅用于标记类别，也用于标记边界。** `B-` 开始、`I-` 延续的规则，能区分相邻的两家机构和一家由
+#    两个词组成的机构。仅按类型标注词元的方案无法区分二者。
+# 4. **根据实体起始标签计数。** 统计所有非 `O` 词元得到的是词元数；由于各类实体的片段长度不同，这会使类型
+#    分布变成各类实体通常包含多少个词的分布。
+# 5. **实体级和词元级分数是不同指标。** 只有实体边界和类型都匹配时，片段才算正确；`seqeval` 计算的正是
+#    实体级分数，也是应该报告的指标。若片段边界有误，词元级评分仍会给出部分分数。
+# 6. **输出是特征，而非答案。** 每份文档中的机构、金额和日期计数，都是模型可以直接读取的结构化列；这正是
+#    对申报文件语料运行 NER 的目的。

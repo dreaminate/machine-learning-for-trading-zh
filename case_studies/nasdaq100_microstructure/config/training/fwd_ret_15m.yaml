@@ -1,6 +1,6 @@
-# Model configurations for fwd_ret_15m
-# Each entry references a preset in case_studies/config/{model_type}/.
-# Comment out lines to skip configs; add new preset names to extend.
+# fwd_ret_15m 的模型配置
+# 每个条目引用 case_studies/config/{model_type}/ 下的一个预设。
+# 注释配置行即可跳过相应配置；添加新的预设名称即可扩展配置。
 
 linear:
 - ols
@@ -19,7 +19,7 @@ linear:
 - lasso_a0.1
 - enet_a0.01
 - enet_a0.1
-# original order: default_mse, default_mae, default_huber, leaves_7_mse, leaves_7_mae, leaves_7_huber, leaves_15_mse, leaves_15_mae, leaves_15_huber, leaves_31_mse, leaves_31_mae, leaves_31_huber, leaves_63_mse, leaves_63_mae, leaves_63_huber
+# 原始顺序：default_mse, default_mae, default_huber, leaves_7_mse, leaves_7_mae, leaves_7_huber, leaves_15_mse, leaves_15_mae, leaves_15_huber, leaves_31_mse, leaves_31_mae, leaves_31_huber, leaves_63_mse, leaves_63_mae, leaves_63_huber
 gbm:
 - leaves_63_mae
 - leaves_7_mae

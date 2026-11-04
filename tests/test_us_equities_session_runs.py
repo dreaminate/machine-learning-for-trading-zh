@@ -1,11 +1,6 @@
-"""US equities features count sessions, and a symbol's rows are not always consecutive sessions.
+"""美国股票特征按交易时段计数，而同一标的的行未必对应连续时段。
 
-The archive has no security identifier, and a ticker the exchange reassigned continues under the
-same symbol after a gap of months or years (WPP, ENTR). A shift over the symbol then returns a
-"one-day" return spanning both companies. `03_financial_features` and `04_model_based_features`
-take every per-symbol shift and window over the symbol and its `contiguous_run` on the session
-counter; this checks on the archive that the one-session return built that way is the return
-joined from the previous session, and that the construction over the symbol alone is not.
+该档案没有证券标识符；交易所重新分配代码后，经过数月或数年间隔，新的证券仍会使用同一代码（WPP、ENTR）。此时仅按代码偏移会得到一项跨越两家公司的“单日”收益。`03_financial_features` 和 `04_model_based_features` 中所有按标的执行的偏移和窗口，都会同时依据交易时段计数器上的标的与其 `contiguous_run` 计算。本测试在该档案上核验：按这种方式构造的单时段收益等于从前一交易时段连接而来的收益，而仅按标的构造则不满足这一点。
 """
 
 from __future__ import annotations

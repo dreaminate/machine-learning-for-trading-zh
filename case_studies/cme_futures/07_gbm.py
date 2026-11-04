@@ -14,70 +14,44 @@
 # ---
 
 # %% [markdown]
-# # CME futures: capacity, loss function, and when to stop adding trees
+# <a id="cme-futures-capacity-loss-function-and-when-to-stop-adding-trees"></a>
 #
-# [`06_linear`](06_linear.ipynb) fitted a penalty grid to these 69 features and found almost
-# nothing above zero at the five-day horizon the strategy chapters trade. A linear model can only
-# represent a relationship it is given
-# in the right shape: it sees an interaction between carry and momentum only because someone
-# multiplied those columns together and named the product. Gradient boosting has no such
-# restriction. It builds a sequence of shallow trees, each fitted to what the ones before it got
-# wrong, and a tree splits on one feature inside a region defined by others - so an interaction is
-# something it can find rather than something it must be handed.
+# # CME 期货：模型容量、损失函数，以及何时停止增加树
 #
-# That freedom is the whole question. A model that can represent anything can also fit noise, and
-# with 30 products and 69 features there is plenty to fit. Three dials control how far it goes,
-# and this notebook varies all three:
+# [`06_linear`](06_linear.ipynb) 用这 69 个特征拟合了一个惩罚参数网格，在策略章节交易的五日期限上，几乎没有配置的结果高于零。线性模型只能表示形态已明确给出的关系：
+# 它能看到 carry 与动量的交互，只是因为有人将两列相乘并命名了乘积。梯度提升没有这种限制。它会依次构建浅层树，每棵树都拟合先前树未能拟合好的部分；
+# 树可以在其他特征界定的区域内按某个特征切分，因此能自行发现交互，而不必由人预先提供。
 #
-# - **Capacity**, set by `num_leaves`: how many regions one tree may carve the feature space into.
-#   Seven leaves can express a handful of conditions; 63 can express a fine partition that may
-#   describe the training window and nothing beyond it.
-# - **The loss function**, which decides what "got wrong" means. This matters more here than in an
-#   equity universe. Commodity returns are heavy-tailed, and squared error weights an observation
-#   by the square of its error, so a single extreme move can carry hundreds of times the weight of
-#   a typical one. Absolute error and Huber loss do not, which makes the comparison between the
-#   three objectives a comparison of how much the tails are allowed to steer the fit.
-# - **When to stop**, set by the number of trees. Unlike a linear fit, a boosted model has a
-#   meaningful state at every iteration, so this notebook scores each configuration at ten points
-#   along its own training run rather than only at the end.
+# 这种自由度正是本笔记本要研究的问题。能够表示任意关系的模型也可能拟合噪声；30 种产品和 69 个特征提供了大量可供拟合的内容。三个调节量控制模型拟合的程度，
+# 本笔记本会改变这三个量：
 #
-# The third dial is the one that changes how results must be read. **A checkpoint is part of a
-# configuration, not a detail of how it was fitted.** Scoring 15 declared configurations at ten
-# checkpoints each produces 150 candidate models per label, 300 across the two the case study
-# declares, and treating that as 15 candidates while quietly keeping each one's best iteration
-# would be reporting the maximum of ten numbers as though it were one.
+# - **模型容量**，由 `num_leaves` 控制：一棵树可以将特征空间划分成多少区域。7 个叶节点只能表示少数条件；63 个叶节点则可以生成精细分区，可能只描述训练窗口，无法推广到其外。
+# - **损失函数**，决定如何定义“拟合错了”。这在此处比股票资产池更重要。商品收益具有厚尾，而平方误差按误差的平方为观测加权，因此一次极端变动的权重可能是典型变动的数百倍。
+#   绝对误差和 Huber 损失不会如此加权；比较三种目标函数，实际是在比较允许尾部对拟合施加多大影响。
+# - **何时停止**，由树的数量决定。与线性模型拟合不同，提升模型在每次迭代后都处于有意义的状态，因此本笔记本会在每个配置自身训练过程的 10 个节点上评分，而不只看最终结果。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# 第三个调节量会改变结果的解读方式。**检查点是配置的一部分，而非拟合过程的细节。** 每个标签有 15 个已声明配置，每个配置在 10 个检查点评分，因此每个标签产生 150 个候选模型，
+# 两个标签合计 300 个。若仍将其视为 15 个候选，暗中为每个配置保留最佳迭代，就等于把 10 个数值中的最大值当作唯一值报告。
 #
-# - Read a declared gradient boosting grid and say what each configuration varies.
-# - Explain why a boosted model produces one result per checkpoint while a linear model produces
-#   one result in total, and what that implies for counting candidates.
-# - Read a learning curve of out-of-sample information coefficient against tree count, and tell
-#   apart a model still learning from one that has begun fitting the training window.
-# - Say why the choice of loss function is a statement about the label's tails, and relate that to
-#   what a rank-based metric rewards.
-# - Recognise that picking each configuration's best checkpoint after seeing the results is a
-#   selection decision, and locate where selection is actually made.
-# - Compare the same grid across two prediction horizons and say what a reversal between them
-#   rules out.
+# **学习目标。** 完成本笔记本后，你将能够：
 #
-# **Book reference**: Chapter 12, Section 12.2 (GBM libraries) and Section 12.3 (how to tune a
-# boosted model). Chapter 6, Section 6.7 (Search accounting and run logging) introduces the run
-# log this notebook writes to.
+# - 读取已声明的梯度提升网格，并说明每个配置改变了什么。
+# - 解释为什么提升模型在每个检查点都会产生一个结果，而线性模型总共只产生一个结果，以及这对候选数量的统计意味着什么。
+# - 阅读样本外信息系数随树数量变化的学习曲线，并区分模型仍在学习与已开始拟合训练窗口的情况。
+# - 说明损失函数的选择如何体现对标签尾部的处理，并将其与基于排序的指标所奖励的内容联系起来。
+# - 认识到看到结果后再挑选每个配置的最佳检查点本身就是一次选择，并明确真正执行选择的环节。
+# - 在两个预测期限上比较同一网格，并说明两者之间的反转能够排除什么解释。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb) have written the feature matrices,
-# [`05_evaluation`](05_evaluation.ipynb) has established the walk-forward folds, and
-# [`06_linear`](06_linear.ipynb) fitted the linear population this one is compared against.
+# **教材对应内容**：第 12 章第 12.2 节（GBM 库）和第 12.3 节（如何调优提升模型）。第 6 章第 6.7 节（搜索核算与运行日志）介绍了本笔记本写入的运行日志。
 #
-# **What it writes**: one training run per configuration and one complete validation prediction
-# set per configuration and checkpoint, in `run_log/registry.db` and under `run_log/training/` and
-# `run_log/predictions/`, grouped under a named population.
-# [`13_backtest`](13_backtest.ipynb) reads that population and selects on validation backtest
-# Sharpe. **Selection happens there, not here.**
+# **前置要求**：[`03_financial_features`](03_financial_features.ipynb) 和 [`04_model_based_features`](04_model_based_features.ipynb) 已写入特征矩阵，
+# [`05_evaluation`](05_evaluation.ipynb) 已确定前向验证折，且 [`06_linear`](06_linear.ipynb) 已拟合本笔记本要与之比较的线性模型集合。
+#
+# **写入内容**：每个配置一条训练运行记录，每个配置、每个检查点对应一套完整的验证预测，存放在 `run_log/registry.db`、`run_log/training/` 和
+# `run_log/predictions/` 中，并归入一个命名的模型集合。 [`13_backtest`](13_backtest.ipynb) 会读取该集合，并依据验证回测夏普比率作出选择。**选择在该阶段进行，而非本笔记本。**
 
 # %%
-"""Fit the declared CME futures gradient boosting population on the walk-forward folds."""
+"""在前向验证折上拟合已声明的 CME 期货梯度提升模型集合。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -110,34 +84,27 @@ SUPERSEDES_POPULATION: str = "9f26b89f9310"
 study = open_study("cme_futures", execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
 # %% [markdown]
-# ## 1. Which labels, and which models
+# <a id="1-which-labels-and-which-models"></a>
 #
-# The labels are the same two the linear notebook fitted: `fwd_ret_5d`, the total return over the
-# five trading days after the decision date, and `fwd_ret_21d` over 21 days. Keeping the set fixed
-# is what makes the two populations comparable - the families differ, the targets do not. It also
-# carries the horizon question forward: `06_linear` found the 21-day label reaching fifteen times
-# what the traded five-day label reached, and a grid fitted on one label could not say whether
-# that is a property of the horizon or of the linear family. `LABELS` restricts the run to a
-# subset when you want one, and defaults to everything the menus declare.
+# ## 1. 采用哪些标签和模型
+#
+# 标签与线性模型笔记本拟合的两个标签相同：`fwd_ret_5d` 表示决策日之后五个交易日的总收益，`fwd_ret_21d` 表示之后 21 天的总收益。
+# 固定标签集合才能比较两个模型集合——特征族不同，但目标不变。这里也延续了预测期限问题：`06_linear` 发现 21 日标签的结果达到实际交易的五日标签的 15 倍；
+# 若只在一个标签上拟合网格，就无法判断这是期限的属性还是线性模型家族的属性。若要只运行部分标签，可使用 `LABELS` 限定；默认拟合菜单中声明的全部标签。
+
 
 # %%
 declared_labels(study, "gbm")
 
 # %% [markdown]
-# Each label's menu at `config/training/{label}.yaml` lists 15 named configurations under `gbm:`,
-# and each resolves to a preset in `case_studies/config/lgb/`. The two menus declare the same
-# fifteen, so the grid is fitted twice over, once per horizon. The grid is a product of two axes:
+# 每个标签的 `config/training/{label}.yaml` 菜单都在 `gbm:` 下列出 15 个命名配置，每个配置对应 `case_studies/config/lgb/` 中的一个预设。
+# 两个菜单声明相同的 15 个配置，因此每个期限都会拟合一遍网格。网格由两个维度组合而成：
 #
-# - **Five capacity profiles.** `default` uses the library's own leaf count; the rest fix it at 7,
-#   15, 31 and 63. Leaf count is the direct control on how finely one tree may partition the
-#   feature space, and it is the dial that decides whether sector-specific behaviour can be
-#   expressed at all.
-# - **Three objectives.** `mse` minimizes squared error, `mae` absolute error, and `huber` behaves
-#   like squared error for small residuals and like absolute error beyond a threshold derived from
-#   each fold's own label spread.
+# - **五种容量配置。** `default` 使用库自身的叶节点数量；其余配置固定为 7、15、31 和 63。叶节点数量直接控制一棵树能将特征空间划分得多细，
+#   也决定了模型能否表示板块特有的行为。
+# - **三种目标函数。** `mse` 最小化平方误差，`mae` 最小化绝对误差；`huber` 对较小残差采用平方误差，对超过阈值的残差采用绝对误差。该阈值根据各折自身的标签离散度计算。
 #
-# Every configuration runs the same number of boosting iterations with the same learning rate, so
-# the grid isolates capacity and loss rather than confounding them with training length.
+# 每个配置都运行相同数量的提升迭代，并使用相同学习率，因此网格单独比较容量和损失函数，而不会将二者与训练长度混淆。
 
 # %%
 configs = load_model_configs(
@@ -149,11 +116,8 @@ configs = load_model_configs(
 configs
 
 # %% [markdown]
-# `LABELS` and `CONFIG_NAMES` both narrow what is fitted, and a narrowed run declares a different
-# set of members than the canonical population does. A population is immutable once written, so
-# such a run must publish under its own name. Comparing the loaded rows against the complete
-# declared catalog catches either knob, and says so here rather than several cells later in a
-# message about hashes.
+# `LABELS` 和 `CONFIG_NAMES` 都会缩小拟合范围，因此缩减后的运行所声明的成员集合不同于标准模型集合。模型集合一旦写入便不可更改，所以这类运行必须使用自己的名称发布。
+# 将已加载的行与完整声明目录比较，可以发现任一设置造成的缩减，并在此处直接报告，而非到后续单元格才以哈希消息提示。
 
 # %%
 if narrows_declared_catalog(study, "gbm", configs) and not POPULATION_NAME:
@@ -164,31 +128,24 @@ if narrows_declared_catalog(study, "gbm", configs) and not POPULATION_NAME:
     )
 
 # %% [markdown]
-# ## 2. Binding the declarations to the data
+# <a id="2-binding-the-declarations-to-the-data"></a>
 #
-# Resolving reads the label and feature files, computes the fold boundaries, works out the exact
-# rows each fit must predict, and turns any data-dependent parameter into the number it will use.
-# Huber's threshold is one of those: it is a fraction of the training labels' standard deviation,
-# so it is a different number on every fold and is resolved from that fold's own data.
+# ## 2. 将模型声明与数据绑定
 #
-# Nothing is fitted here, so the plan can be inspected first. Four things to check:
+# 解析阶段会读取标签和特征文件、计算折边界、确定每次拟合必须预测的确切行，并将依赖数据的参数转换为实际使用的数值。
+# Huber 阈值就是这类参数之一：它是训练标签标准差的一部分，因此每一折的值都不同，并根据该折自身数据解析。
 #
-# **Read the checks within a label, not across the whole frame.** Each label has its own purge
-# buffer in `config/setup.yaml` - `5D` for the primary and `21D` for the variant - so the two
-# horizons resolve to different fold boundaries and different eligible samples, and `label` is the
-# first column for that reason.
+# 此处不进行拟合，因此可以先检查计划。需要核对四点：
 #
-# - **`feature_count`, `eligible_entities` and `eligible_rows` agree across every row of the same
-#   label.** A row that differs from its own label's neighbours is a configuration measured on a
-#   different sample from theirs. Between labels they differ by construction.
-# - **`folds` is the same everywhere**, and equals the number of walk-forward splits. This one
-#   does hold across labels.
-# - **`validation_start` and `validation_end` bracket the development sample**, with none of the
-#   held-out tail visible. `validation_end` falls earlier for the 21-day label, because a longer
-#   forward window has to stop earlier to keep its outcome inside the development period.
-# - **`checkpoints` is where this differs from the linear plan.** It is the number of training
-#   states each configuration will publish predictions for. Multiply it by the number of rows to
-#   get the number of candidate models this notebook is about to create.
+# **在同一个标签内核对，而非跨整个数据框比较。** 每个标签在 `config/setup.yaml` 中都有自己的 purge 缓冲区：主标签为 `5D`，变体为 `21D`，
+# 所以两个期限会解析出不同的折边界和不同的合格样本；因此将 `label` 列放在首位。
+#
+# - **同一标签的每一行中，`feature_count`、`eligible_entities` 和 `eligible_rows` 都相同。** 它们分别表示设计矩阵宽度、产品数和待预测的产品日期对数。
+#   同一标签中的某行若与其他行不同，就表示该配置使用了不同样本。
+# - **所有行的 `folds` 都相同**，并等于前向验证划分的数量。这一项在不同标签之间也一致。
+# - **`validation_start` 和 `validation_end` 界定开发样本**，不能包含留出集尾部。21 日标签的 `validation_end` 更早，因为较长的前向窗口必须更早结束，
+#   才能使其结果落在开发期内。
+# - **`checkpoints` 是其与线性计划不同之处。** 它表示每个配置会发布多少个训练状态的预测。配置数乘以检查点数，就是本笔记本即将创建的候选模型数。
 
 # %%
 requests = model_requests(
@@ -213,83 +170,50 @@ plan.select(
 )
 
 # %% [markdown]
-# ## 3. Fitting the population
+# <a id="3-fitting-the-population"></a>
 #
-# `run_model_population` fits every resolved request. For one request it walks the folds, and on
-# each one:
+# ## 3. 拟合模型集合
 #
-# 1. takes the rows inside that fold's training window,
-# 2. casts the design matrix to the precision LightGBM works in and leaves missing values in
-#    place - a tree routes a missing value down its own branch, so imputing a median here would
-#    hand the model an observation nobody made,
-# 3. fits the declared number of boosting iterations,
-# 4. predicts the fold's validation rows at each checkpoint, using only the trees built up to that
-#    iteration.
+# `run_model_population` 会拟合所有已解析的请求。对每个请求，它会遍历各折，并在每一折中执行：
 #
-# Step 4 is what makes one fit produce many results. The fold predictions are concatenated into
-# one series per checkpoint covering the whole validation period, and each becomes its own
-# registered prediction set with its own identity.
+# 1. 取出该折训练窗口内的行；
+# 2. 将设计矩阵转换为 LightGBM 使用的精度，并保留缺失值——树会将缺失值路由到自己的分支；若在此用中位数插补，就会给模型一条无人实际观测到的记录；
+# 3. 按声明的提升迭代次数拟合；
+# 4. 在每个检查点预测该折的验证行，且只使用截至该次迭代构建的树。
 #
-# Each configuration prepares its own folds here, and that is a consequence of resolving the
-# requests above before running them. A resolved request goes straight to its own fit; only an
-# unresolved one reaches the family's batch runner, which walks folds on the outside and
-# configurations on the inside so that one prepared fold set serves every configuration.
+# 第 4 步使一次拟合能够产生多个结果。各折预测会按检查点拼接成覆盖整个验证期的序列，每个检查点的结果都会作为独立预测集登记，并拥有自己的身份。
 #
-# This notebook resolves first, and pays for it, because the plan table above is the point: a
-# resolved request knows its real feature count, eligible row count and fold boundaries, and can
-# show them before anything is fitted. Planning from unresolved requests computes the same
-# identities from placeholder folds, so the table would name configurations without being able to
-# say what each will actually read. On this panel the repeated preparation is affordable and the
-# visible plan is worth more. On a panel where it is not - `us_equities_panel` is the case the
-# runner was written for - pass the requests unresolved and let the batch runner hold one fold set
-# at a time.
+# 此处每个配置都会各自准备验证折，这是先解析上方所有请求再运行的结果。已解析的请求会直接进入自身拟合；只有未解析请求才会交给该模型族的批处理运行器，
+# 由它在外层遍历折、内层遍历配置，使每个预备好的折集合供所有配置共用。
 #
-# **What the call publishes is a population**: a named, immutable list of the prediction sets it
-# will produce, written down before the first fit. Afterwards every member must exist and be
-# complete, which is what makes the downstream comparison well defined.
+# 本笔记本选择先解析请求，并承担重复准备折集合的成本，因为上方计划表很重要：已解析请求知道真实特征数、合格行数和折边界，可以在拟合前展示这些信息。
+# 基于未解析请求生成计划时，会根据占位折计算相同身份；表格虽能列出配置，却无法说明每个配置实际会读取哪些数据。在当前面板中，重复准备的成本可以接受，
+# 而可见的计划更有价值。对于不适合重复准备的面板——`us_equities_panel` 正是该运行器支持的对象——应传入未解析请求，让批处理运行器每次只保留一组折集合。
 #
-# **One population covers both labels**, because one run fits both and the population is what
-# that run declares. A population is immutable once written, so a notebook that fitted one label
-# per run under a single name would publish the first label and be refused for the second, which
-# is what happened before this notebook fitted them together.
+# **该调用发布的是一个模型集合**：一份带名称且不可变的预测集列表，并在首次拟合前写入记录。之后每个成员都必须存在且完整，下游比较才有明确含义。
 #
-# `SUPERSEDES_POPULATION` names the population hash this run replaces. A population is the set of
-# prediction identities, so anything that moves a training identity - a changed estimator
-# parameter as much as a changed configuration menu - produces a different population under the
-# same name, and the registry refuses to write it without being told which snapshot it supersedes.
-# That lineage is the only record of which generation is which. It has advanced twice: first for
-# the refit onto LightGBM's CPU `max_bin` default, and now for the refit onto the corrected ARIMA
-# feature, since `04` walking each product over its own history moved `model_based.parquet`'s
-# digest and with it every training identity fitted on it. The value here is the generation this
-# run replaces, not the first one.
+# **一个模型集合覆盖两个标签**，因为一次运行会拟合两者，集合记录的就是该次运行所声明的内容。集合写入后不可变，因此若本笔记本每次只拟合一个标签，却共用同一名称，
+# 第一个标签会发布成功，第二个则会被拒绝；本笔记本改为一起拟合两者前，曾发生过这种情况。
 #
-# It defaults to the hash the published population actually superseded, not to empty. The hash is
-# part of what the snapshot is hashed over, so a run that left it empty would compute a different
-# population and be refused against the one on record. Carrying the value the published run used
-# is what lets this notebook re-run and resolve to the population it published rather than to a
-# new one.
+# `SUPERSEDES_POPULATION` 指明本次运行要取代的模型集合哈希。模型集合由预测身份构成，因此任何会改变训练身份的因素——无论是估计器参数变化还是配置菜单变化——
+# 都会导致同名集合发生变化；登记表会拒绝写入，除非已说明要取代哪个快照。该谱系是唯一能追溯各代版本的记录。它已推进两次：第一次是重新拟合时采用 LightGBM CPU 的 `max_bin` 默认值，
+# 现在则是使用修正后的 ARIMA 特征重新拟合，因为 `04` 改为遍历每种产品自身的完整历史后，`model_based.parquet` 的摘要发生变化，基于该文件拟合的所有训练身份也随之改变。
+# 此处填写的是本次运行要取代的当前代版本，而不是最初版本。
 #
-# **A default that is a real hash rather than empty cannot be passed unconditionally**, and
-# `population_supersedes` is where the three cases that must drop it are decided. A preview population
-# is discarded with its workspace, so it has no lineage to extend and `run_model_population`
-# refuses one that carries a hash - passing it would fail every preview of this notebook before it
-# reached a fit, which is how the reduced-scale preview that gates the production run would go red
-# for a reason that has nothing to do with the model. The other two are runs where the population
-# does not exist yet: `run_log/` is not in the repository, so a reader running this from a fresh
-# checkout is writing a first version, and so is anyone narrowing a run under a `POPULATION_NAME`
-# of their own. `OfficialPopulation.create` refuses a first version that supersedes anything, so
-# without this the default would break both.
+# 其默认值是已发布集合当时实际取代的哈希，而非空值。该哈希也参与快照自身的哈希计算，因此若本次运行将它留空，生成的模型集合就会不同于登记版本，并被拒绝。
+# 保留已发布运行所用的值，才能使本笔记本再次运行时仍解析到原来发布的集合，而不是生成一个新集合。
 #
-# Where a generation exists and the declaration names neither it nor the one it superseded, the
-# hash is withheld and `OfficialPopulation.create` refuses the changed population, naming the
-# snapshot it requires. The refusal belongs to the registry; withholding is how it is left to it.
+# **非空的真实哈希不能无条件传入**；`population_supersedes` 会处理必须丢弃它的三种情况。预览模型集合会随工作区一起丢弃，因此没有谱系可延续；`run_model_population` 会拒绝带哈希的预览，
+# 若传入该值，本笔记本的每次预览都会在拟合前失败，导致用于生产运行门禁的缩小规模预览因模型以外的原因变红。另外两种情况是集合尚不存在：`run_log/` 不在仓库中，
+# 因此从全新检出目录运行的读者正在写首个版本；调用方使用自定义 `POPULATION_NAME` 缩小运行时，也在写该名称的首个版本。`OfficialPopulation.create` 会拒绝声明要取代其他版本的首个版本，
+# 因此若不丢弃该哈希，上述两种情况都会失败。
 #
-# **The preview case is decided here, not inside the helper.** `population_supersedes` reads
-# `study.root`, and a preview in a maintainer worktree does not get its own root - `open_study`
-# reads the symlinked generated directories in place and redirects only the writes. The lookup
-# therefore finds the canonical generation and returns a real hash, which `run_model_population`
-# refuses for a preview, killing the run before the first fit. Withholding the declaration outside
-# the tier that can act on it is what keeps the preview runnable.
+# 若某一代已存在，但声明的哈希既不对应当前版本，也不对应它所取代的版本，则该哈希不会传入；`OfficialPopulation.create` 会拒绝变更后的集合，并指出所需快照。
+# 是否拒绝由登记表决定；不传入哈希，就是将决定留给登记表。
+#
+# **是否为预览运行在此处决定，而非在辅助函数内部。** `population_supersedes` 读取 `study.root`；维护者工作树中的预览不会拥有独立根目录——`open_study` 会原位读取符号链接指向的生成目录，
+# 只重定向写入。因此查询会找到标准版本并返回真实哈希，而 `run_model_population` 会拒绝带哈希的预览运行，使它在首次拟合前终止。
+# 只有能使用该声明的运行层级才会收到它，这样预览路径才能正常运行。
 
 # %%
 population_name = POPULATION_NAME or "cme_futures-gbm-validation-v1"
@@ -311,14 +235,13 @@ print(f"{len(execution.runs)} configurations: {fitted} folds fitted, {reused} re
 print(f"population {population.name}: {len(population.members)} prediction sets")
 
 # %% [markdown]
-# Re-running this notebook unchanged costs the time it takes to read the data. Every identity is
-# re-derived from the inputs, the registry already holds the matching rows, and the runner returns
-# the stored result rather than fitting again.
+# 不变地重新运行本笔记本，成本只是读取数据所需的时间。每个身份都会从输入重新派生，登记表中已有匹配行，因此运行器会返回已存结果而不再拟合。
 #
-# ### Running configurations of your own
+# <a id="running-configurations-of-your-own"></a>
 #
-# The published run log is read-only. To add runs, open the study against a workspace, which holds
-# its own registry and artifacts and reads the same labels and features:
+# ### 运行自定义配置
+#
+# 已发布的运行日志为只读。若要添加运行记录，请在某个工作区中打开研究项目；该工作区拥有自己的登记表和产物，并读取相同的标签与特征：
 #
 # ```python
 # study = open_study("cme_futures", workspace="~/ml4t-experiments")
@@ -330,30 +253,22 @@ print(f"population {population.name}: {len(population.members)} prediction sets"
 # execution, population = run_model_population(study, resolved, population_name="my-gbm-v1")
 # ```
 #
-# `CONFIG_NAMES` fits a subset of what the menu declares. To fit something new, add a preset at
-# `case_studies/config/lgb/leaves_127_huber.yaml` and list `leaves_127_huber` under `gbm:` in the
-# label's menu. Editing an existing preset changes that configuration's identity, so its result
-# registers as a new row beside the old one rather than replacing it.
-# [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations) covers the rest.
+# `CONFIG_NAMES` 可选择拟合菜单中已声明配置的一个子集。若要拟合新配置，请在 `case_studies/config/lgb/leaves_127_huber.yaml` 添加预设，
+# 并在标签菜单中列出 `leaves_127_huber`，放在 `gbm:` 项下。编辑已有预设会改变该配置的身份，因此其结果会作为新行登记在旧结果旁边，而不会取代旧结果。
+# [`RUN_LOG.md`](../RUN_LOG.md#running-your-own-configurations) 说明其余内容。
 
 # %% [markdown]
-# ## 4. What came out
+# <a id="4-what-came-out"></a>
 #
-# One row per configuration and checkpoint. `ic_mean` is the **information coefficient**: on each
-# validation date, rank the products by the model's prediction, rank them by the return they went
-# on to earn, correlate the two rankings, and average that daily correlation over the validation
-# period.
+# ## 4. 结果
 #
-# The table is sorted by label and then by IC, and the top of each label's block is the trap this
-# notebook exists to describe. The leading row for a label is the maximum of 150 numbers - fifteen
-# configurations at ten checkpoints each. Reading it as the result of one experiment would
-# attribute to the model whatever the stopping point contributed, and the section below measures
-# how large that contribution is before anything is concluded from the ranking.
+# 每个配置、每个检查点一行。`ic_mean` 是**信息系数**：每个验证日期按模型预测给产品排序，再按其随后取得的收益排序，计算两种排序的相关性，并对验证期内的日度相关性取平均。
 #
-# Coverage is judged against each label's own maximum number of scorable validation dates. The
-# horizons do not offer the same number to begin with, since a longer forward window runs out
-# earlier, so one global maximum would mark a whole label incomplete for a reason unrelated to any
-# model.
+# 表格按标签和 IC 排序，每个标签分组最前面的行正是本笔记本要揭示的陷阱。一个标签的首行是 150 个数值中的最大值——15 个配置、每个有 10 个检查点。
+# 若将它解读为单次实验结果，就会把停止点带来的影响归功于模型；下节会衡量该影响的大小，然后再从排序中得出结论。
+#
+# 覆盖率以每个标签自身可评分的验证日期最大数为基准。不同期限可供评分的日期数本来就不同，因为较长的前向窗口会更早结束；若采用一个全局最大值，
+# 就会把一个标签的所有配置标为不完整，而原因与模型无关。
 
 # %% tags=["results"]
 catalog = execution.catalog_rows.select(
@@ -378,8 +293,7 @@ catalog = catalog.with_columns(
 
 primary = primary_label(study)
 present = sorted(set(catalog.get_column("label")))
-# The primary label leads when it was fitted. A subset run that leaves it out orders the panels
-# by whichever label it did fit rather than by one that is not there.
+# 若本次运行拟合了主标签，它会排在最前。子集运行若排除主标签，则面板按实际拟合的标签排序，而非按一个未拟合的标签排序。
 panel_labels = [label for label in [primary] if label in present] + [
     label for label in present if label != primary
 ]
@@ -397,17 +311,15 @@ catalog.select(
 ).head(15)
 
 # %% [markdown]
-# ### What more trees do
+# <a id="what-more-trees-do"></a>
 #
-# Each line traces one configuration's out-of-sample IC as trees are added to it. This is the
-# figure the checkpoint dimension exists to produce, and it separates two things a single
-# end-of-training number cannot.
+# ### 增加树的数量会怎样
 #
-# A line that rises and then falls has an interior optimum: the model was still learning, then
-# began fitting the training window at the expense of the validation folds. A line that wanders
-# without trend around zero never had anything to learn in the first place, and its highest point
-# is wherever the noise happened to peak. The difference matters, because both produce a
-# respectable-looking maximum.
+# 每条曲线描绘一个配置随着树数增加而变化的样本外 IC。这正是设置检查点维度要生成的图，它能区分仅看训练结束时一个数值无法分辨的两种情况。
+#
+# 曲线先升后降，说明最佳点位于中间：模型起初仍在学习，之后开始牺牲验证折表现来拟合训练窗口。曲线在零附近无趋势地摆动，说明模型本来就没有可学习的内容；
+# 最高点只是噪声恰好达到峰值的位置。区分二者很重要，因为它们都可能出现看似不错的最大值。
+
 
 # %%
 curves = catalog.filter("full_coverage").sort("label", "config_name", "checkpoint_value")
@@ -415,7 +327,7 @@ objectives = {"mse": COLORS["blue"], "mae": COLORS["amber"], "huber": COLORS["co
 
 
 def objective_of(name: str) -> str:
-    """Read the loss function out of a declared configuration name."""
+    """从已声明的配置名称中读取损失函数。"""
     match = next((key for key in objectives if name.endswith(key)), None)
     if match is None:
         raise ValueError(f"{name!r} does not end in a declared objective: {sorted(objectives)}")
@@ -448,8 +360,7 @@ for row, label in enumerate(panel_labels, start=1):
                     mode="lines",
                     name=objective,
                     legendgroup=objective,
-                    # One legend entry per loss function, not per configuration: the colour is
-                    # the claim, and thirty named lines would bury it.
+                    # 每种损失函数只显示一个图例项，而非每个配置各显示一个：颜色表示的是损失函数，若列出 30 个名称就会掩盖这一点。
                     showlegend=row == 1 and index == 0,
                     line=dict(color=color, width=1.5),
                     opacity=0.75,
@@ -469,10 +380,8 @@ fig_curves.update_layout(
     margin=dict(t=90),
     legend=dict(title_text="Loss function"),
 )
-# How many lines dip below zero at some checkpoint is a fact about the frame, so the alt text
-# reads it rather than asserting it: two five-day configurations touch a fraction of a thousandth
-# below zero at their earliest checkpoints, and describing the panel as uniformly positive would
-# be a claim the data refutes.
+# 某些检查点是否有曲线低于零，是数据框中可核实的事实，因此替代文本会读取该结果而非主观断言：两个五日配置在最早检查点略低于零，幅度不足千分之一；
+# 若将面板描述为全部为正，就会与数据矛盾。
 dip_text = " and ".join(
     f"{row['below']} of {row['total']} in the {row['label']} panel"
     for row in curves.group_by("label")
@@ -497,12 +406,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Whether the lines trend, and which way, is not something to read off a page of overlapping
-# curves. The frame below measures it: for each configuration, its IC at the last checkpoint
-# minus its IC at the first, and whether its best checkpoint is an interior one rather than
-# either end. A family that is still learning would show positive changes and interior peaks; a
-# family that is overfitting would show negative changes; a family with nothing to learn would
-# show changes centred on zero with peaks scattered anywhere.
+# 不能只靠观察一页相互重叠的曲线来判断其趋势及方向。下方数据框会进行量化：计算每个配置最后一个检查点的 IC 减去第一个检查点的 IC，
+# 并记录最佳检查点是否位于中间而非任一端。仍在学习的模型会表现为 IC 上升且峰值位于中间；过拟合模型会表现为 IC 下降；没有可学内容的模型则变化围绕零值，峰值分散在各处。
+
 
 # %% tags=["results"]
 drift = (
@@ -534,18 +440,15 @@ trees_effect = (
 trees_effect
 
 # %% [markdown]
-# ### Comparing every configuration at the same training length
+# <a id="comparing-every-configuration-at-the-same-training-length"></a>
 #
-# The curves are coloured by objective because that is the axis with a mechanism behind it. If
-# heavy tails are steering the squared-error fits, the three colours should separate, and they
-# should separate more as trees are added, since each additional tree is fitted to the residuals
-# the previous ones left.
+# ### 在相同训练长度下比较所有配置
 #
-# The chart below drops the checkpoint dimension by taking each configuration's final state, so
-# every configuration is compared at the same amount of training. That is the comparison that does
-# not require choosing anything after the fact. The configurations are held in one order across
-# the panels - their ranking on the primary label - so a panel that does not descend is a horizon
-# that orders the grid differently.
+# 曲线按目标函数着色，因为这是具有明确作用机制的比较维度。如果厚尾正在主导平方误差拟合，三种颜色应当分开；随着树数增加，差异还应扩大，因为每棵新增树都在拟合前面各树留下的残差。
+#
+# 下图取每个配置训练结束时的状态，去掉检查点维度，使所有配置在相同训练量下比较。这种比较不需要事后挑选任何内容。两个面板中的配置顺序相同——按主要标签上的排名排列——
+# 因此，若某个面板未从左到右下降，就表示该期限对网格的排序不同。
+
 
 # %%
 final = (
@@ -613,12 +516,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Whether the horizon does here what it did to the linear grid
+# <a id="whether-the-horizon-does-here-what-it-did-to-the-linear-grid"></a>
 #
-# The question this notebook took from `06_linear`, answered at the same training length for
-# every configuration. There the best full-coverage IC and the count above zero both rose sharply
-# with the horizon, and every configuration that cleared zero was an L1 fit; the frame below says
-# whether a tree ensemble reproduces that.
+# ### 不同期限是否呈现与线性网格相同的结果
+#
+# 本笔记本延续 `06_linear` 提出的问题，并在每个配置相同训练长度下作答。在线性网格中，完整覆盖的最佳 IC 和超过零的配置数都随期限明显上升，而且所有超过零的配置都是 L1 模型；
+# 下方数据框会显示树集成模型是否也呈现这一结果。
+
 
 # %% tags=["results"]
 horizons = (
@@ -634,12 +538,11 @@ horizons = (
 horizons
 
 # %% [markdown]
-# ### Whether the loss function separates them
+# <a id="whether-the-loss-function-separates-them"></a>
 #
-# The colours in the chart above are the claim, so here is the claim as numbers: at the final
-# iteration, each loss function's mean IC and how many of its configurations finished above zero,
-# per label. The ordering the heavy-tailed case studies show is Huber highest, absolute error
-# next, squared error lowest.
+# ### 损失函数是否能区分它们
+#
+# 上图用颜色表达了相关判断，这里以数值呈现：每个标签下各损失函数在最后一次迭代时的平均 IC，以及超过零的配置数量。具有厚尾的案例通常呈现以下顺序：Huber 最高，绝对误差次之，平方误差最低。
 
 # %% tags=["results"]
 objective_summary = (
@@ -655,34 +558,24 @@ objective_summary = (
 objective_summary
 
 # %% [markdown]
-# ### What the tails of each label look like
+# <a id="what-the-tails-of-each-label-look-like"></a>
 #
-# The usual explanation for a loss function changing a rank measure is the tail of the label. A
-# squared-error fit weights a residual by its square, so one extreme observation moves the fit
-# more than many ordinary ones; absolute error and Huber do not, and a rank measure does not
-# reward chasing the extreme. Where that mechanism is at work, the ordering Huber, absolute
-# error, squared error should be clearest on the heavier-tailed label.
+# ### 两个标签的尾部分布
 #
-# Excess kurtosis is the direct measurement of that, so it is worth taking before the explanation
-# is applied rather than after. Zero is the normal distribution; larger means more of the
-# variance sits in rare large moves.
+# 损失函数影响排序指标的常见解释在于标签尾部。平方误差拟合会按残差平方加权，因此一个极端观测对拟合的影响可能超过许多普通观测；绝对误差和 Huber 不会如此，
+# 而基于排序的指标也不会因为追逐极端值而给予奖励。若该机制确实存在，Huber、绝对误差、平方误差的排序差异应在厚尾更明显的标签上最突出。
 #
-# The label artifact on disk runs to the end of the data, holdout included. Measuring across all
-# of it would put a statistic computed partly on sealed outcomes into a validation-stage
-# notebook, so each label's rows are cut at its own `validation_end` - the same development
-# boundary its fits were resolved against, taken from the plan rather than re-derived.
+# 超额峰度可以直接衡量尾部，因此应在套用这一解释之前计算，而非之后。正态分布的超额峰度为零；数值越大，越多方差来自少见的大幅变动。
 #
-# The artifact is asked for at the tier this notebook is running, rather than at the default.
-# `LabelCatalog.get` activates the tier it is given before resolving, and a preview activates a
-# workspace that carries `labels` as a link while its canonical root is empty - so a diagnostic
-# cell that takes the default reads a path only a canonical run has, and fails in preview after
-# the fits it is describing have already succeeded.
+# 磁盘上的标签产物覆盖到数据末尾，包括留出集。若对全部数据计算，就会把部分依据封存结果得到的统计量放入验证阶段笔记本；因此每个标签都在自己的 `validation_end` 截止，
+# 这个开发边界与拟合请求解析时采用的边界相同，并直接从计划读取而非重新推导。
+#
+# 标签产物会按本笔记本当前运行的层级请求，而非使用默认层级。`LabelCatalog.get` 会在解析标签前激活传入层级；预览运行会激活一个含有 `labels` 链接的工作区，但其标准根目录为空。
+# 因此，若诊断单元格使用默认值，就会读取只有标准运行才有的路径；即使它要分析的模型已经成功拟合，预览运行仍会在此处失败。
 
 # %% tags=["results"]
-# Each label has its own development boundary, because a longer forward window has to stop
-# earlier to keep its outcome inside the development period. One global maximum would cut the
-# 21-day label at the five-day label's date and leave decision dates whose forward window ends
-# inside the holdout.
+# 每个标签都有自己的开发期边界，因为较长的前向窗口必须更早结束，才能让结果在开发期内确定。若采用一个全局最大值，就会在五日标签的截止日期截断 21 日标签，
+# 从而留下其前向窗口在留出期内才结束的决策日期。
 development_end = dict(plan.group_by("label").agg(pl.col("validation_end").max()).iter_rows())
 tails = pl.DataFrame(
     [
@@ -703,19 +596,15 @@ tails = pl.DataFrame(
 tails
 
 # %% [markdown]
-# ### How much the checkpoint moves a configuration
+# <a id="how-much-the-checkpoint-moves-a-configuration"></a>
 #
-# One number per configuration and label: the range its IC covers across its own ten checkpoints.
-# This is the quantity that decides whether choosing a stopping point is a decision worth making
-# carefully or one being made by noise. A configuration whose IC varies more across its own
-# training run than the configurations vary among themselves is one where the checkpoint, not the
-# model, is doing the ranking.
+# ### 检查点会让配置结果变化多少
 #
-# The frame below reduces that to one comparison per label: how far the fifteen configurations
-# spread at a fixed training length, against how far the median configuration travels across its
-# own checkpoints. A ratio near one means the two decisions are the same size, and choosing a
-# checkpoint is as consequential as choosing a model. The five widest-ranging configurations at
-# each label follow it.
+# 每个配置、每个标签一个数值：该配置在自身 10 个检查点上的 IC 变化范围。这个量用于判断选择停止点是否是值得认真对待的决策，还是只是在追逐噪声。
+# 若某配置自身训练过程中的 IC 变化，大于不同配置之间的 IC 差异，那么决定排序结果的是检查点，而非模型。
+#
+# 下方数据框将其压缩为每个标签一项比较：训练长度固定时 15 个配置的 IC 分布范围，与中位配置跨自身检查点的 IC 变化范围相比较。比值接近 1 表示两项决策影响相当，
+# 选择检查点与选择模型同样重要。表中还列出每个标签下变化范围最大的五个配置。
 
 # %%
 spread = (
@@ -744,84 +633,40 @@ comparison
 spread.group_by("label", maintain_order=True).head(5)
 
 # %% [markdown]
-# ## 5. What to notice
+# <a id="5-what-to-notice"></a>
 #
-# **At the traded horizon every configuration ranks the cross-section the right way, which the
-# linear grid did not.** Every five-day configuration is positive at the end of training - read
-# `above_zero` against `configurations` in the horizons frame - and the weakest of them is a
-# multiple of the leading full-coverage linear result at that horizon. Something in this data
-# is available to a model that can split on one
-# feature inside a region defined by another, and is not available to a weighted sum of the
-# columns. The two hand-built interaction terms in the feature set, `carry_mom_composite` and
-# `carry_mom_interaction`, exist because someone had to name that structure for the linear model;
-# the trees are finding more of it than was named.
+# ## 5. 需要关注的结果
 #
-# **The horizons reverse between the two families, which is what fitting both labels here was
-# for.** The linear grid did better at 21 days than at five - by how much depends on how the
-# coverage filter is handled, and `06_linear` works that through - while this grid does the
-# opposite outright: every five-day configuration above zero, and *nothing* above zero at 21,
-# where `best_ic` and `worst_ic` in the horizons frame are both negative. The direction of the
-# reversal
-# does not depend on any of the qualifications the linear comparison needs, which is what makes
-# it the durable finding here. What each family can represent decides which horizon it reads. So
-# neither notebook's horizon ranking carries into the other, and the strong-L1 advantage at 21
-# days in the linear notebook is a fact about that family on that label rather than about the
-# label.
+# **在实际交易期限上，所有配置都能正确排列截面，而线性网格做不到。** 每个五日配置在训练结束时的结果都为正——在期限数据框中对照 `above_zero` 和 `configurations`——
+# 其中最弱者仍是该期限下最佳完整覆盖线性结果的数倍。数据中存在这样的信息：模型可以在由另一特征定义的区域内按某个特征切分，从而捕捉线性加权和无法表示的关系。
+# 特征集中的两个手工交互项 `carry_mom_composite` 和 `carry_mom_interaction`，正是因为线性模型需要人为命名这种结构才加入的；树模型发现的交互关系比预先命名的更多。
 #
-# It does not follow that five days is the better horizon. The two labels are fitted under
-# different purge buffers, so they resolve different folds and different samples, and a
-# comparison across them is between two label-specific protocols. What is being compared cleanly
-# is the two *families* on each label, and there the answer is unambiguous at both.
+# **两类模型在两个期限上的结果反转，这正是本笔记本同时拟合两个标签的原因。** 线性网格在 21 日上的表现优于五日——具体差距取决于如何处理覆盖率筛选，`06_linear` 已详细分析——
+# 而此处的梯度提升结果则完全相反：所有五日配置都高于零，21 日配置则*没有一个*高于零；期限数据框中的 `best_ic` 和 `worst_ic` 都为负。
+# 这一方向反转不依赖线性模型比较时所需的任何限定，因此是这里更可靠的发现。不同模型家族能表示的关系决定了它更适合哪个期限。
+# 因此，两个笔记本中的期限排序不能互相推广；线性笔记本中 L1 在 21 日上的优势，是该模型家族在该标签上的结果，而非 21 日标签本身的属性。
 #
-# **Squared error is last at both horizons; the rest of the ordering is not stable.** At five
-# days the objective frame gives the textbook ordering - Huber, then absolute error, then
-# squared error - and at 21 days absolute error and Huber swap while squared error stays
-# clearly last. The mechanism usually offered is the label's tails: squared error
-# weights an observation by the square of its error, so the largest commodity moves dominate what
-# each successive tree is fitted to, while a rank correlation cares about order rather than
-# magnitude, and effort spent getting the extremes right buys nothing on this metric. The tails
-# frame is consistent with that as far as it goes - the five-day label carries the heavier excess
-# kurtosis of the two, and the clean ordering is on the heavier one - but the two kurtoses are
-# close enough that this is one observation and not a demonstration. What the two labels do
-# establish is the part
-# that did not move: **an objective is a claim about which errors matter, and squared error is the
-# wrong claim when the result is judged on ranks.**
+# 这并不能推出五日是更好的期限。两个标签使用不同 purge 缓冲区，因此对应不同折和样本；跨标签比较的是两套针对标签分别制定的协议。可以在同一标签内清楚比较的是两个*模型家族*，
+# 而且这两种情况下结论都明确。
 #
-# **The checkpoint moves the answer within a small factor of what the model does.** The
-# `comparison` frame puts the spread across the configurations against the median
-# configuration's own checkpoint range at each horizon, and the ratio is a small multiple at
-# both. So the stopping point is not a detail: it is a second dial of the same order as the
-# first. Adding trees does not settle it either - the median configuration ends near where it
-# started at both horizons, a substantial share end lower, and the best checkpoint is an
-# interior one for most configurations at 21 days. There is no common turning point to read
-# off, which is why the comparison that holds is the fixed-iteration chart rather than each
-# configuration's best moment. Reporting the leading row of the table would be reporting the
-# maximum of every candidate as though it were one.
+# **两个期限下平方误差都排在最后，其余顺序则不稳定。** 五日标签的目标函数结果呈现教科书式排序：Huber、绝对误差、平方误差；21 日标签下绝对误差与 Huber 互换，
+# 平方误差仍明显垫底。常见解释是标签尾部：平方误差按残差平方加权，因此最大的商品价格变动会主导后续每棵树拟合的目标；秩相关关注顺序而非幅度，
+# 因而将拟合精力花在极端值上并不会改善该指标。尾部数据与这一解释相符：五日标签的超额峰度高于 21 日标签，清晰的目标函数排序也出现在厚尾更明显的五日标签上；
+# 但两个峰度相近，因此这只是一个观察结果，而非证明。两个标签共同支持且保持不变的结论是：**目标函数体现了哪些误差更重要；若结果按排序评价，平方误差并非合适的选择。**
 #
-# **The capacity axis does not produce the textbook shape.** The usual reason to sweep leaf count
-# is to find where out-of-sample performance turns over, and here it does not turn over cleanly:
-# the deepest and shallowest settings both appear near the top and near the bottom depending on
-# the objective they are paired with, at both horizons. Capacity and loss interact, and a
-# one-dimensional reading of either axis on its own will find a pattern that the other axis
-# explains.
+# **检查点会让结果产生与模型配置本身相近量级的变化。** `comparison` 数据框将每个期限下配置之间的 IC 离散程度，与中位配置自身跨检查点的变化范围比较；
+# 两个期限下的比率都达到数倍。因此停止点并非细节，而是与模型配置同等重要的第二个调节量。增加树数也没有解决问题：中位配置在两个期限下结束时都接近起点，
+# 相当一部分配置的结果还会下降；21 日期限下，多数配置的最佳检查点位于训练过程内部。没有共同的转折点可供读取，因此可靠的比较应使用固定迭代次数下的图表，
+# 而非每个配置的最佳时刻。若只报告表格首行，就是把每个候选中的最大值都当成同一个结果报告。
 #
-# **None of this selects anything.** IC measures whether predictions rank products correctly, not
-# whether a strategy trading them makes money after costs and turnover. A few hundredths of rank
-# correlation is not by itself a tradeable edge, and turnover on a five-day horizon is exactly
-# where a small ranking advantage is lost. Selection is on validation backtest Sharpe over the population just
-# published, and it happens in [`13_backtest`](13_backtest.ipynb), where the checkpoint is part of
-# what is selected.
+# **容量维度没有呈现教科书式形态。** 扫描叶节点数量通常是为了找到样本外表现开始反转的位置，但此处没有清晰的反转：无论在哪个期限下，最深和最浅的树都可能靠前或靠后，
+# 具体取决于搭配的目标函数。容量与损失函数存在交互；若单独从任一维度进行一维解读，发现的模式可能只是由另一维解释。
 #
-# **Known limitations.** The IC is an average of daily rank correlations with no adjustment for
-# the serial dependence overlapping returns create, so it is a diagnostic rather than a test, and
-# it does not carry an interval that would say whether these configurations differ from each
-# other. Thirty products is a narrow cross-section for a daily rank correlation. The grid varies
-# capacity and loss at a fixed learning rate and a fixed tree count, so it says nothing about
-# trading one against another. And every number here is measured on validation folds that have
-# been read many times over by the time a case study reaches this notebook.
+# **这些结果均不作选择。** IC 衡量预测是否正确排列产品，而非扣除成本和换手后交易策略是否盈利。几个百分之一的秩相关本身并非可交易优势；五日期限下的换手恰恰会吞噬微小的排序优势。
+# 最终选择依据刚发布的模型集合在验证回测中的夏普比率，并在 [`13_backtest`](13_backtest.ipynb) 中进行；检查点也属于选择内容的一部分。
 #
-# **Next**: [`08_tabular_dl`](08_tabular_dl.ipynb) asks the same question of a neural network
-# built for tabular data, which represents interactions in a third way again. The useful thing to
-# watch there is whether it recovers the same structure the trees found, and which horizon it
-# reads - a third family with a third answer would say the horizon ranking is a fact about
-# representation rather than about the data.
+# **已知局限。** IC 是日度秩相关的平均值，没有校正收益窗口重叠造成的序列相关，因此它是诊断指标而非检验，也没有区间可以判断这些配置之间是否存在差异。
+# 30 种产品构成的日度截面较窄。网格在学习率和树数固定时改变容量与损失函数，因此无法说明如何将二者相互权衡。此外，案例到达本笔记本时，验证折上的每个数值都已被多次查看。
+#
+# **下一步**：[`08_tabular_dl`](08_tabular_dl.ipynb) 会用面向表格数据的神经网络回答同一问题，它又以第三种方式表示交互。值得关注的是它能否恢复树模型发现的相同结构，
+# 以及它更适用于哪个期限——若第三类模型给出第三种答案，就说明期限排序取决于模型表达方式，而非数据本身。

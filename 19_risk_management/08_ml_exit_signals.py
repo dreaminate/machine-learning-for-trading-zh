@@ -14,35 +14,42 @@
 # ---
 
 # %% [markdown]
-# # ML-Based Exit Signals: Two-Model Architecture
-# **Docker image**: `ml4t`
+# <a id="ml-based-exit-signals-two-model-architecture"></a>
 #
-# ## Purpose
-# Demonstrate a two-model exit architecture in which entry-model confidence becomes an
-# explicit feature of the exit model, and judge the resulting decision rule against a
-# basic exit baseline using both AUC and realized trade-path metrics.
+# # 基于机器学习的退出信号：双模型架构
+# **Docker 镜像**：`ml4t`
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - Train separate entry and exit prediction models on a shared feature set.
-# - Inject entry-probability into the exit model and read its feature importance.
-# - Evaluate exit logic by AUC *and* by realized trade-path metrics, not AUC alone.
-# - Recognize when an architectural change does not pay off on AUC but still matters operationally.
+# <a id="purpose"></a>
 #
-# ## Book reference
-# §19.7 Adaptive risk controls without leakage, Figure 19.5
-# (signal-strength-conditioned barrier outcomes).
+# ## 目的
+# 演示双模型退出架构：将入场模型的置信度作为退出模型的一项显式特征，并同时使用 AUC 和实际交易路径指标，将所得决策规则与基础退出基线进行比较。
 #
-# ## Prerequisites
-# Complete [`02_exit_strategies`](02_exit_strategies.ipynb) first for the rule-based exit
-# baseline (fixed stops, trailing stops, volatility-adjusted exits, whipsaw analysis) that
-# this notebook extends with an ML-driven exit policy.
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# 完成本笔记本后，你将能够：
+# - 使用共享特征集分别训练入场和退出预测模型。
+# - 将入场概率加入退出模型，并解读该特征的重要性。
+# - 同时通过 AUC 和实际交易路径指标评估退出逻辑，而不只看 AUC。
+# - 识别架构调整何时没有提升 AUC，却仍具有运行层面的价值。
+#
+# <a id="book-reference"></a>
+#
+# ## 教材对应内容
+# §19.7 无泄漏的自适应风险控制；图 19.5（按信号强度条件划分的屏障结果）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置要求
+# 请先完成 [`02_exit_strategies`](02_exit_strategies.ipynb)，了解本笔记本将通过机器学习退出策略扩展的规则型退出基线（固定止损、移动止损、波动率调整退出和反复进出分析）。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 环境设置
 
 # %%
-"""Train a causal two-model architecture where entry confidence drives exit timing."""
+"""训练一个遵循因果顺序、由入场置信度决定退出时机的双模型架构。"""
 
 from datetime import UTC, datetime, timedelta
 
@@ -83,11 +90,11 @@ print(
 )
 
 # %% [markdown]
-# ## 1. Data Loading
+# <a id="1-data-loading"></a>
 #
-# Three crypto perpetuals (BTC, ETH, SOL) at hourly frequency from 2023-01-01. High
-# volatility and round-the-clock trading make exit timing the dominant risk control
-# rather than a corner-case concern.
+# ## 1. 加载数据
+#
+# 从 2023-01-01 起获取三种加密货币永续合约（BTC、ETH、SOL）的小时级数据。高波动率和全天候交易使退出时机成为主要风险控制手段，而不是只在极少数情况下才需要关注的问题。
 
 # %%
 ohlcv = load_crypto_perps(frequency="1h")
@@ -95,7 +102,7 @@ ohlcv = load_crypto_perps(frequency="1h")
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 START_DATE = "2023-01-01"
 
-# Filter data
+# 筛选数据
 timestamp_dtype = ohlcv.schema["timestamp"]
 start_ts = datetime.fromisoformat(f"{START_DATE}T00:00:00")
 if getattr(timestamp_dtype, "time_zone", None):
@@ -110,26 +117,25 @@ print(f"Loaded {len(df):,} rows for {df['symbol'].n_unique()} symbols")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
 # %% [markdown]
-# **Interpretation**: The sample is intentionally short-horizon and volatile, so the
-# exit model has enough adverse moves to learn from. That makes crypto perpetuals a
-# good stress test for conviction-driven exits.
+# **解读**：样本有意选取短周期和高波动市场，因此退出模型有足够的不利行情可供学习。这使加密货币永续合约成为检验基于信心的退出策略的良好压力测试。
 
 # %% [markdown]
-# ## 2. Feature Engineering
+# <a id="2-feature-engineering"></a>
 #
-# Create technical features for both entry and exit models.
+# ## 2. 特征工程
+#
+# 为入场和退出模型构建技术特征。
 
 # %% [markdown]
-# The feature builder combines momentum, volatility, mean-reversion, and volume
-# signals into a single tabular dataset for both the entry and exit models.
+# 特征构建器将动量、波动率、均值回归和成交量信号组合为一个表格数据集，供入场模型和退出模型共同使用。
 
 
 # %%
 def create_features(df: pl.DataFrame, forward_hours: int = 24) -> pl.DataFrame:
     """
-    Create features for entry/exit models.
+    为入场和退出模型构建特征。
 
-    Features focus on momentum, volatility, and mean reversion signals.
+    特征主要包括动量、波动率和均值回归信号。
     """
     close = pl.col("close")
     returns = close.pct_change()
@@ -152,19 +158,19 @@ def create_features(df: pl.DataFrame, forward_hours: int = 24) -> pl.DataFrame:
             "hl_range_ma"
         ),
         close.pct_change(forward_hours).shift(-forward_hours).over("symbol").alias("fwd_return"),
-        # True one-step realized return: close[t] -> close[t+1], per symbol.
-        # Used for the trade-path backtest so realized PnL is summed from
-        # actual next-bar returns rather than a forward label divided by h.
+        # 各标的真实的单步收益：close[t] -> close[t+1]。
+        # 用于交易路径回测，使实际 PnL 汇总自下一根 K 线的真实收益，
+        # 而非将前向标签除以持有期 h。
         close.pct_change().shift(-1).over("symbol").alias("realized_ret_1step"),
     ]
     return df.sort(["symbol", "timestamp"]).with_columns(feature_exprs).drop_nulls()
 
 
 # %%
-# Create features
+# 构建特征
 df_feat = create_features(df, forward_hours=FORWARD_HOURS)
 
-# Define feature columns
+# 定义特征列
 FEATURE_COLS = [
     "ret_1h",
     "ret_4h",
@@ -191,23 +197,18 @@ df_feat.select(
 )
 
 # %% [markdown]
-# **Interpretation**: The forward-return distribution is heavy enough in both tails to
-# justify separate entry and exit labels. A symmetric Gaussian world would not make
-# the exit model especially useful.
+# **解读**：前向收益分布的两侧尾部都足够厚，因此有理由分别构建入场和退出标签。在对称高斯分布的环境下，退出模型不会特别有用。
 
 # %% [markdown]
-# ## 3. Chronological Split and Train-Only Labels
+# <a id="3-chronological-split-and-train-only-labels"></a>
 #
-# The split is chronological and the last part of the sample is the test interval. Between the two
-# sits a purge of `FORWARD_HOURS`: each label reads that far ahead, so without it the last training
-# rows would carry outcomes from inside the test window.
+# ## 3. 按时间顺序划分样本并仅用训练数据生成标签
 #
-# The entry threshold is estimated on the training interval alone and then applied unchanged. That
-# ordering is what makes the test interval a test - a threshold picked to look good on the test
-# rows would report the fit of a choice made after seeing them.
+# 样本按时间顺序划分，最后一段作为测试区间。两者之间剔除 `FORWARD_HOURS` 小时的数据：每个标签都会向前查看这么长时间；若不剔除，训练集末尾几行就会包含测试窗口内的结果。
 #
-# This is a single fixed interval used once for demonstration. Nothing here is selected on it, and
-# it is not large enough to distinguish two models whose scores are close.
+# 入场阈值仅根据训练区间估计，然后原样应用。正是这一先后顺序使测试区间真正用于测试——若根据测试行挑选表现更好的阈值，报告的就只是观察测试数据后所作选择的拟合效果。
+#
+# 这里仅为演示而使用一个固定区间，未在该区间上进行任何选择；它的样本量也不足以区分得分接近的两个模型。
 
 # %%
 timestamps = df_feat["timestamp"].unique().sort()
@@ -223,13 +224,12 @@ entry_return_threshold = train_df["fwd_return"].quantile(ENTRY_QUANTILE)
 
 
 # %% [markdown]
-# The same train-only threshold creates both label frames. Exit labels need no fitted
-# threshold: they indicate whether the next 24-hour return is negative.
+# 两组标签都使用同一个仅由训练数据估计的阈值。退出标签不需要拟合阈值：它只表示未来 24 小时收益是否为负。
 
 
 # %%
 def add_labels(frame: pl.DataFrame, entry_threshold: float) -> pl.DataFrame:
-    """Attach entry and exit labels using a threshold learned outside the frame."""
+    """使用在该数据框之外学习的阈值，附加入场和退出标签。"""
 
     return frame.with_columns(
         (pl.col("fwd_return") >= entry_threshold).cast(pl.Int8).alias("y_entry"),
@@ -270,29 +270,21 @@ label_summary = pl.DataFrame(
 label_summary
 
 # %% [markdown]
-# The split is chronological by timestamp across all three symbols. The 24-hour gap
-# prevents a training label from reaching into the test interval; the threshold and
-# every fitted model state are learned without test rows.
+# 三种标的均按照时间戳顺序划分。24 小时的隔离期可防止训练标签延伸到测试区间；阈值和所有拟合模型状态都只使用非测试行进行估计。
 
 # %% [markdown]
-# ## 4. Train Entry Model
+# <a id="4-train-entry-model"></a>
 #
-# The entry model predicts an exceptional positive return - the top slice of the forward-return
-# distribution set by `ENTRY_QUANTILE`. Because the class is rare by construction, the model spends
-# most of its capacity learning what an ordinary bar looks like, and its probabilities are
-# correspondingly low almost everywhere.
+# ## 4. 训练入场模型
 #
-# The exit model that follows will take the entry probability as one of its inputs. That creates a
-# trap: a probability produced by a model that was fitted on the same row is not the probability
-# that model would have produced in production, and an exit model trained on it learns a
-# relationship that will not exist live. The expanding-window out-of-fold pass below produces each
-# training row's entry probability from a model that never saw that row, with a purge at every
-# fold boundary for the same reason as the main split.
+# 入场模型预测异常高的正收益，即由 `ENTRY_QUANTILE` 确定的前向收益分布上尾区间。由于该类别按构造就很少见，模型的大部分能力都用于学习普通 K 线的特征，因此它给出的概率几乎处处偏低。
+#
+# 接下来的退出模型会将入场概率作为输入之一。这会带来一个陷阱：模型用同一行拟合后再对该行生成的概率，并不等于它在生产环境中会给出的概率；退出模型若基于前者训练，就会学到一种线上并不存在的关系。下方扩展窗口折外流程会使用从未见过该行的模型，为每个训练行生成入场概率；每个折边界也会出于与主划分相同的原因设置隔离期。
 
 
 # %%
 def make_classifier(seed: int) -> lgb.LGBMClassifier:
-    """Create the pinned LightGBM classifier used throughout the notebook."""
+    """创建本笔记本始终使用的固定配置 LightGBM 分类器。"""
 
     return lgb.LGBMClassifier(
         n_estimators=100,
@@ -317,13 +309,12 @@ def make_classifier(seed: int) -> lgb.LGBMClassifier:
 
 
 # %% [markdown]
-# Probability extraction uses the fitted LightGBM booster directly so inference follows
-# the same pinned one-thread path without sklearn feature-name conversion warnings.
+# 概率提取直接使用已拟合的 LightGBM booster，使推理沿用固定的单线程路径，并避免 sklearn 的特征名转换警告。
 
 
 # %%
 def predict_positive_probability(model: lgb.LGBMClassifier, features: np.ndarray) -> np.ndarray:
-    """Predict binary positive-class probabilities without sklearn name warnings."""
+    """预测二分类中的正类概率，并避免 sklearn 的特征名警告。"""
 
     probability = np.asarray(model.booster_.predict(features, num_threads=1))
     if probability.shape != (len(features),) or not np.isfinite(probability).all():
@@ -334,14 +325,11 @@ def predict_positive_probability(model: lgb.LGBMClassifier, features: np.ndarray
 
 
 # %% [markdown]
-# Expanding validation blocks preserve order. Each fold model stops at least one
-# label horizon before its validation block, so the entry-probability feature is
-# point-in-time for every row used to train the enhanced exit model.
+# 扩展验证块保留时间顺序。每一折的模型训练截止时间至少比验证块早一个标签期限，因此用于训练增强型退出模型的每一行入场概率都符合当时信息可得性要求。
 
 
 # %% [markdown]
-# Each validation block is contiguous in timestamp space. This helper types its boundaries
-# to the frame schema and returns purged fit rows plus the bounded validation interval.
+# 每个验证块在时间戳上都是连续的。该辅助函数会根据数据框结构为边界指定类型，并返回剔除边界样本后的拟合行以及受限验证区间。
 
 
 # %%
@@ -350,7 +338,7 @@ def chronological_fold_rows(
     validation_times: list[datetime],
     label_horizon_hours: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return purged fit rows and dtype-safe validation rows for one fold."""
+    """为单个折返回经过隔离处理的拟合行和类型安全的验证行。"""
 
     timestamp_dtype = ordered.schema["timestamp"]
     validation_values = pl.Series("validation_timestamp", validation_times, dtype=timestamp_dtype)
@@ -369,13 +357,12 @@ def chronological_fold_rows(
 
 
 # %% [markdown]
-# Each OOF model defines its rare-event label from that fold's purged fit rows. Later
-# outer-training returns therefore cannot move an earlier fold's cutoff or fit labels.
+# 每个折外模型都根据该折剔除边界后的拟合行来确定稀有事件标签。因此，后续外层训练收益不会改变较早折的阈值或已拟合标签。
 
 
 # %%
 def fold_entry_labels(ordered: pl.DataFrame, fit_rows: np.ndarray) -> tuple[np.ndarray, float]:
-    """Build binary entry labels from one fold's purged fit-return distribution."""
+    """根据某一折经过隔离处理的拟合收益分布，构建二元入场标签。"""
 
     fit_returns = ordered[fit_rows, "fwd_return"]
     threshold = float(fit_returns.quantile(ENTRY_QUANTILE))
@@ -386,8 +373,7 @@ def fold_entry_labels(ordered: pl.DataFrame, fit_rows: np.ndarray) -> tuple[np.n
 
 
 # %% [markdown]
-# The OOF driver stays focused on expanding folds, local label fits, model fits, and
-# prediction placement.
+# 折外驱动函数只负责扩展窗口、局部标签拟合、模型拟合和预测值回填。
 
 
 # %%
@@ -398,7 +384,7 @@ def chronological_oof_entry_probabilities(
     label_horizon_hours: int,
     seed: int,
 ) -> tuple[np.ndarray, list[lgb.LGBMClassifier], list[float]]:
-    """Generate purged expanding-window entry probabilities for stacking."""
+    """生成经过隔离处理的扩展窗口入场概率，供堆叠模型使用。"""
 
     ordered = frame.sort(["timestamp", "symbol"]).with_row_index("row_id")
     unique_times = ordered["timestamp"].unique().sort().to_list()
@@ -466,15 +452,14 @@ entry_auc = roc_auc_score(y_entry_test, entry_proba_test)
 print(f"Entry Model AUC-ROC: {entry_auc:.4f}")
 
 # %% [markdown]
-# **Interpretation**: The entry model sets the benchmark for conviction. Its AUC and
-# feature ranking tell us whether the signal has enough structure to be useful as an
-# input to the exit model.
+# **解读**：入场模型为置信度提供基准。其 AUC 和特征排名表明，这个信号是否具有足够的结构，可作为退出模型的输入。
 
 # %% [markdown]
-# ## 5. Train Exit Model (Basic)
+# <a id="5-train-exit-model-basic"></a>
 #
-# Predicts negative returns from technical features. For a fair comparison, it uses
-# exactly the OOF-covered training rows available to the enhanced model.
+# ## 5. 训练基础退出模型
+#
+# 根据技术特征预测负收益。为公平比较，它使用的训练行与增强型模型可用的折外覆盖行完全相同。
 
 # %%
 exit_model_basic = make_classifier(SEED + 100)
@@ -486,15 +471,14 @@ exit_auc_basic = roc_auc_score(y_exit_test, exit_proba_basic)
 print(f"Basic Exit Model AUC-ROC: {exit_auc_basic:.4f}")
 
 # %% [markdown]
-# **Interpretation**: The basic exit model shows how much adverse-move prediction is
-# already present in the raw feature set before we feed in entry conviction.
+# **解读**：基础退出模型展示了在加入入场置信度之前，原始特征集本身已经包含多少不利行情预测能力。
 
 # %% [markdown]
-# ## 6. Train Enhanced Exit Model
+# <a id="6-train-enhanced-exit-model"></a>
 #
-# Add the entry-model probability as an extra feature. The hypothesis is that fading
-# conviction is informative about adverse moves beyond the raw technicals. Training
-# uses only OOF entry probabilities; the final entry model supplies test probabilities.
+# ## 6. 训练增强型退出模型
+#
+# 将入场模型概率作为额外特征。这里的假设是，置信度减弱所包含的信息超出了原始技术特征，对不利行情具有预测价值。训练仅使用折外入场概率；测试概率则由最终入场模型生成。
 
 # %%
 X_train_enhanced = np.column_stack([X_train[meta_train_mask], entry_proba_oof[meta_train_mask]])
@@ -505,10 +489,10 @@ FEATURE_COLS_ENHANCED = FEATURE_COLS + ["entry_prediction"]
 exit_model_enhanced = make_classifier(SEED + 200)
 exit_model_enhanced.fit(X_train_enhanced, y_exit_train[meta_train_mask])
 
-# Predictions
+# 预测值
 exit_proba_enhanced = predict_positive_probability(exit_model_enhanced, X_test_enhanced)
 
-# Evaluate
+# 评估
 exit_auc_enhanced = roc_auc_score(y_exit_test, exit_proba_enhanced)
 improvement = (exit_auc_enhanced - exit_auc_basic) / exit_auc_basic * 100
 
@@ -527,10 +511,11 @@ The realized trade-path comparison below is a separate operational diagnostic.""
 )
 
 # %% [markdown]
-# ## 7. Model Comparison
+# <a id="7-model-comparison"></a>
 #
-# The summary table puts the three models on one page so we can judge whether the
-# extra architecture earns its complexity.
+# ## 7. 模型比较
+#
+# 汇总表将三个模型并列展示，以判断额外的架构复杂度是否值得。
 
 # %%
 delta_label = f"AUC delta: {improvement:+.2f}%"
@@ -563,42 +548,39 @@ periods and compounded trade returns."""
 )
 
 # %% [markdown]
-# ## 8. Signal Analysis
+# <a id="8-signal-analysis"></a>
 #
-# How do entry and exit signals interact?
+# ## 8. 信号分析
+#
+# 入场信号和退出信号如何相互作用？
 
 # %% [markdown]
-# The entry label marks a rare event, so demanding a probability above one half before entering is
-# a severe filter: it admits only the bars where the model thinks a rare move is more likely than
-# not. Almost no bars clear it, which is the intent - the policy buys precision with coverage, and
-# spends most of the sample flat rather than trying to hold a position most of the time.
+# 入场标签表示稀有事件，因此要求概率超过一半才入场，是一道很严格的筛选：只有模型认为稀有行情发生的可能性超过一半时才会通过。几乎没有 K 线能超过该阈值，这正是预期结果——该策略以减少覆盖率换取精确率，使大部分样本保持空仓，而非试图大多数时间都持有仓位。
 
 # %% [markdown]
-# ### Three Ways to Say "Get Out"
+# <a id="three-ways-to-say-get-out"></a>
 #
-# The exit rules compared below differ in what evidence they act on. One exits when the exit model
-# calls for it. One exits when the *entry* model's confidence has fallen far enough that the reason
-# for holding has gone, even if the exit model has said nothing. The third fires on either.
+# ### 三种“退出”规则
 #
-# `ENTRY_CONFIDENCE_DROP` is the level the entry probability must fall below for the second rule.
-# It sits well under the threshold required to open a position, so the rule asks whether the case
-# for the trade has collapsed rather than merely weakened.
+# 下方比较的退出规则采用的证据不同。一种在退出模型发出信号时退出；一种在*入场*模型置信度下降到足以说明持有理由不再成立时退出，即使退出模型没有发出信号；第三种在任一条件触发时退出。
+#
+# 第二种规则使用 `ENTRY_CONFIDENCE_DROP` 作为入场概率必须跌破的阈值。它远低于开仓所需的阈值，因此该规则检验的是交易理由是否已彻底崩塌，而不仅仅是有所减弱。
 
 # %%
 entry_threshold = ENTRY_PROBABILITY_THRESHOLD
 exit_threshold = ENTRY_PROBABILITY_THRESHOLD
 entry_confidence_drop = ENTRY_CONFIDENCE_DROP
 
-# Classify signals
+# 划分信号类别
 entry_signal = entry_proba_test > entry_threshold
 exit_signal_model = exit_proba_enhanced > exit_threshold
 exit_signal_confidence = entry_proba_test < entry_confidence_drop
 
-# Combined exit: model says exit OR entry confidence too low
+# 组合退出：退出模型给出退出信号，或入场置信度过低
 exit_signal_combined = exit_signal_model | exit_signal_confidence
 
 # %%
-# Bound once: both rates are read by name in the table, the reading under it, and the takeaways.
+# 在此统一绑定阈值：表格、下方解读和要点总结都会按名称读取这两个频率。
 confidence_fire_rate = exit_signal_confidence.mean()
 combined_fire_rate = exit_signal_combined.mean()
 
@@ -639,15 +621,15 @@ section reads the holding periods and trade returns instead of assuming more exi
 )
 
 # %% [markdown]
-# ## 9. Backtest Simulation
+# <a id="9-backtest-simulation"></a>
 #
-# Compare exit strategies on actual returns.
+# ## 9. 回测模拟
+#
+# 根据实际收益比较退出策略。
 
 
 # %% [markdown]
-# Signals are observed at an hourly close. An entry at close t earns the return from
-# close t to close t+1. An exit at close u does not earn the return from u to u+1.
-# This explicit ordering makes a k-bar holding period contain exactly k one-step returns.
+# 信号在每小时收盘时观测。若在收盘时点 t 入场，获得的是从 t 收盘到 t+1 收盘的收益；若在收盘时点 u 退出，则不获得从 u 收盘到 u+1 收盘的收益。这样的事件顺序确保持有 k 根 K 线恰好包含 k 个单步收益。
 
 
 # %%
@@ -659,7 +641,7 @@ def build_trade(
     returns: np.ndarray,
     exit_reason: str,
 ) -> dict:
-    """Create one close-to-close trade with compounded simple returns."""
+    """根据复利计算的简单收益创建一笔收盘到收盘交易。"""
 
     path = returns[entry_idx:exit_idx]
     if not len(path) or np.any(path <= -1) or not np.isfinite(path).all():
@@ -677,19 +659,16 @@ def build_trade(
 
 
 # %% [markdown]
-# The simulator processes each symbol independently, so a position can never cross an
-# asset boundary. Open positions close at the last observed close without inventing a
-# return beyond the evaluation sample.
+# 模拟器分别处理各个标的，因此仓位不会跨越资产边界。尚未平仓的仓位会在最后一个实际观测到的收盘价处平仓，不会虚构评估样本之外的收益。
 
 
 # %% [markdown]
-# A separate summary step keeps variable-duration trade accounting explicit and avoids
-# burying the reported statistics inside the event loop.
+# 单独的汇总步骤明确处理不同持有期限的交易核算，并避免将报告统计量埋在事件循环中。
 
 
 # %%
 def summarize_trades(trades: list[dict]) -> dict:
-    """Summarize compounded trade paths without annualizing unequal horizons."""
+    """汇总复利交易路径，且不将不同持有期年化。"""
 
     if not trades:
         return {
@@ -718,7 +697,7 @@ def summarize_trades(trades: list[dict]) -> dict:
 
 
 # %% [markdown]
-# The event loop handles only entry, signal/timeout exits, and sample-end closure by symbol.
+# 事件循环按标的只处理入场、信号或超时退出，以及样本结束时平仓。
 
 
 # %%
@@ -730,7 +709,7 @@ def simulate_strategy(
     exit_signals: np.ndarray,
     max_hold: int = 24,
 ) -> dict:
-    """Simulate independent symbol paths with explicit close-time event ordering."""
+    """按照明确的收盘时点事件顺序，分别模拟各标的的独立路径。"""
 
     lengths = {len(symbols), len(timestamps), len(returns), len(entry_signals), len(exit_signals)}
     if lengths != {len(returns)}:
@@ -765,10 +744,7 @@ def simulate_strategy(
 
 
 # %% [markdown]
-# The model's predictions are in the order `test_df` was built in, and the simulator needs the rows
-# regrouped so each symbol forms an independent path. Carrying an explicit row index through the
-# regrouping is what keeps every prediction attached to the bar it was made for; re-sorting without
-# it would silently pair predictions with other symbols' bars.
+# 模型预测值的顺序与构建 `test_df` 时的顺序相同；模拟器则需要对数据行重新分组，使每个标的形成独立路径。重新分组时保留显式行索引，才能让每个预测值继续对应其生成时所依据的 K 线；若不保留索引就重新排序，预测值可能会悄悄与其他标的的 K 线配对。
 
 # %%
 bt_frame = test_df.with_row_index("model_row").sort(["symbol", "timestamp"])
@@ -782,7 +758,7 @@ exit_model_bt = exit_signal_model[bt_pos]
 exit_confidence_bt = exit_signal_confidence[bt_pos]
 exit_combined_bt = exit_signal_combined[bt_pos]
 
-# Strategy variants
+# 策略变体
 strategies = {
     "No Exit Signal": simulate_strategy(
         bt_symbols,
@@ -831,11 +807,11 @@ cost, and are not an estimate of what the strategy would earn."""
 )
 
 # %% [markdown]
-# ## 10. Visualization
+# <a id="10-visualization"></a>
 #
-# The figures test whether the architecture's behavior is explainable. Gain importance
-# depends on the row and feature subsamples each fit happens to draw, so it is summarized
-# across seeded repeats rather than read off a single fit.
+# ## 10. 可视化
+#
+# 这些图用于检验该架构的行为是否可解释。增益重要性取决于每次拟合所抽取的行和特征子样本，因此应汇总多个固定随机种子的重复拟合结果，而非只看单次拟合。
 
 
 # %%
@@ -846,7 +822,7 @@ def repeated_gain_importance(
     seed: int,
     repeats: int,
 ) -> pl.DataFrame:
-    """Estimate normalized gain importance dispersion across seeded repeats."""
+    """估计多个固定随机种子重复拟合间的归一化增益重要性离散程度。"""
 
     records = []
     for repeat in range(repeats):
@@ -911,8 +887,7 @@ _ = fig.add_trace(
 )
 
 # %% [markdown]
-# The second panel uses the same normalized-gain scale and highlights only the stacked
-# entry-prediction feature before both panels receive a common range and title.
+# 第二个子图使用相同的归一化增益尺度，并只突出显示堆叠得到的入场预测特征；之后两个子图共用数值范围和标题。
 
 # %%
 exit_imp_plot = enhanced_importance.to_pandas()
@@ -969,7 +944,7 @@ error bars show its repeat-to-repeat dispersion."""
 )
 
 # %%
-# Signal distribution
+# 信号分布
 fig = make_subplots(
     rows=1, cols=2, subplot_titles=["Entry Signal Distribution", "Exit Signal Distribution"]
 )
@@ -1015,9 +990,7 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: Both panels share a bin width and a common probability scale. Letting each
-# panel choose its own bins would make two distributions look different because their histograms
-# were built differently, which is the wrong reason for a reader to see a difference.
+# **解读**：两个子图使用相同的分箱宽度和概率尺度。如果允许每个子图自行选择分箱，不同直方图的构建方式就会导致分布看起来不同；这不是读者应当据此得出差异的理由。
 
 # %%
 signal_quintile_breaks = np.quantile(entry_proba_test, [0.2, 0.4, 0.6, 0.8])
@@ -1041,8 +1014,7 @@ publication_df = pl.DataFrame(
 )
 
 # %% [markdown]
-# Aggregate each ordered quintile into exhaustive outcome shares and persist the exact
-# table used by the publication figure.
+# 将排序后的每个五分位组汇总为互斥且穷尽的结果占比，并持久化保存供发布图表使用的确切数据表。
 
 # %%
 plot_data = (
@@ -1063,7 +1035,7 @@ plot_data = (
     )
 )
 
-# Persist quintile-conditioned outcome shares for the figure-19.5 publication script.
+# 持久化按五分位组划分的结果占比，供图 19.5 发布脚本使用。
 plot_data.drop("quintile_order", "total").write_parquet(
     OUTPUT_DIR / "signal_quintile_outcomes.parquet"
 )
@@ -1126,7 +1098,9 @@ an independently validated trading rule."""
 )
 
 # %% [markdown]
-# ## 11. Key Takeaways
+# <a id="11-key-takeaways"></a>
+#
+# ## 11. 要点总结
 
 # %% tags=["results"]
 takeaways = pl.DataFrame(
@@ -1164,43 +1138,25 @@ display(
 )
 
 # %% [markdown]
-# 1. **A feature built from another model has to be produced out of sample.** The exit model takes
-#    the entry model's probability as an input. If that probability came from a model fitted on the
-#    same row, it is more accurate than anything production will ever supply, and the exit model
-#    learns to rely on an accuracy that will not be there. The expanding-window pass, with a purge
-#    at every fold boundary, is what makes the training feature resemble the live one.
+# 1. **由另一模型生成的特征必须采用样本外方式产生。** 退出模型以入场模型的概率作为输入。如果该概率来自一个在同一行上拟合的模型，它会比生产环境中可能得到的结果更加准确，退出模型也会依赖这种线上不可能达到的准确度。扩展窗口流程在每个折边界设置隔离期，使训练特征更接近线上特征。
 #
-# 2. **Purge wherever a forward-looking label meets a boundary.** Not only at the train-test split:
-#    every fold boundary inside the out-of-fold pass has the same problem, because the label on the
-#    last row of a fold reads into the next one.
+# 2. **凡是前瞻标签跨越边界之处，都要设置隔离期。** 不只训练集与测试集的划分边界需要这样做：折外流程中的每个折边界也存在同样问题，因为某一折最后一行的标签会读到下一折的数据。
 #
-# 3. **A better AUC is not a better strategy.** AUC scores the ranking of every bar. A trading rule
-#    acts on a threshold, holds a position for a while, and is judged on what the position earned.
-#    The two can move in opposite directions, which is why the comparison here reports both and
-#    reads the trade-level result rather than inferring it from the score.
+# 3. **AUC 更高不代表策略更好。** AUC 衡量所有 K 线的排序表现。交易规则则根据阈值采取行动、持有一段时间，并依据仓位的实际收益评判。两者可能朝相反方向变化，因此这里同时报告两者，并直接解读交易层面的结果，而非从分数推断结果。
 #
-# 4. **Check what a combined rule actually fires on.** Exiting when either of two conditions holds
-#    sounds like a compromise between them. When one condition is satisfied on almost every bar -
-#    as the confidence-drop clause is, because a rare-event model assigns low probability nearly
-#    everywhere - the combination is that condition, and the other contributes nothing.
+# 4. **检查组合规则实际由什么条件触发。** 满足两个条件之一就退出，听起来像是在两者之间折中。但如果其中一个条件在几乎每根 K 线上都满足——正如置信度下降条件，因为稀有事件模型几乎处处给出低概率——组合规则实际上就等同于这一条件，另一个条件没有任何贡献。
 #
-# 5. **A threshold estimated on the training rows and applied unchanged is a test; one refitted on
-#    the test rows is not.** The entry cutoff here is a quantile of the training returns. Recomputing
-#    it on the test period would produce a better-looking result and measure nothing.
+# 5. **在训练行上估计阈值并原样应用于测试行，才构成测试；在测试行上重新拟合则不算。** 这里的入场阈值是训练收益的一个分位数。若在测试期重新计算阈值，结果会更好看，却不再衡量任何有效的样本外表现。
 #
-# ### Known limitations
+# <a id="known-limitations"></a>
 #
-# - One fixed test interval, used once. It is not large enough to separate two models whose AUCs
-#   differ in the third decimal, and nothing here reports how much of that difference is sampling.
-# - No cost is charged. The rules differ mainly in how often they exit, which is exactly the
-#   dimension trading costs price, so a cost-aware comparison could reorder them.
-# - The quintile cut points in the signal analysis are estimated from the test probabilities being
-#   displayed, so those bins describe this sample rather than defining a rule that could be applied
-#   forward.
-# - The entry policy is deliberately sparse and spends most of the sample flat. Trade-level
-#   averages therefore rest on relatively few positions.
+# ### 已知局限
 #
-# **Next**: `09_deep_hedging` replaces a rule that decides when to exit with a network that learns
-# how much to hold.
+# - 只使用一个固定测试区间，且仅运行一次。其规模不足以区分 AUC 相差千分位的两个模型；这里也没有报告差异中有多少来自抽样波动。
+# - 未计入成本。各规则的主要差异在于退出频率，而这正是交易成本影响的方面，因此计入成本后，比较结果可能会改变排序。
+# - 信号分析中的五分位切点是根据所展示的测试概率估计的，因此这些分箱描述的是当前样本，而非可直接向前应用的规则。
+# - 入场策略有意保持稀疏，大部分样本时间都为空仓。因此，交易层面的平均指标只基于相对较少的仓位。
 #
-# **Book reference**: Chapter 19, Section 19.7.
+# **下一节**：`09_deep_hedging` 将把“何时退出”的规则替换为学习“持有多少”的网络。
+#
+# **教材对应内容**：第 19 章第 19.7 节。

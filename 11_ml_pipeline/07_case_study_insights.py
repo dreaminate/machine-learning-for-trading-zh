@@ -14,36 +14,28 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Case Study Insights: Linear Models
+# <a id="case-study-insights-linear-models"></a>
 #
-# **Docker image**: `ml4t`
+# # 案例研究发现：线性模型
 #
-# **Purpose**: assemble the cross-case-study view of the linear family
-# (OLS, Ridge, Lasso, ElasticNet). Per-case-study deep dives live in
-# `case_studies/{cs}/13_model_analysis.py`; this notebook is the
-# comparative view across all nine case studies.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# **目的**：汇总跨案例研究的线性模型家族（OLS、Ridge、Lasso、ElasticNet）表现。各案例的深入分析见 `case_studies/{cs}/13_model_analysis.py`；本 notebook 则比较全部九个案例研究。
 #
-# - For each case study, read the highest-IC complete linear configuration's
-#   mean daily cross-sectional Spearman IC with its HAC interval on the primary label
-# - Compare regularization families (OLS, Ridge, Lasso, ElasticNet) at
-#   each case study's primary label
-# - Inspect per-fold IC distributions and the ICIR diagnostic for
-#   stability
-# - Extend the comparison across labels (horizon view) and across the
-#   classification ↔ regression metric symmetry
-# - Inspect coefficient sign consistency, Lasso sparsity, and the overlap
-#   of selected features across case studies
+# **学习目标**
 #
-# **Book reference**: Section 11.6 - Case study insights.
+# - 对各案例研究，读取最高 IC 且完整的线性配置在主要标签上的日均横截面 Spearman IC 及其 HAC 区间
+# - 比较各案例研究主要标签上的正则化模型家族（OLS、Ridge、Lasso、ElasticNet）
+# - 检查逐折 IC 分布和 ICIR 稳定性诊断
+# - 将比较扩展到不同标签（预测期限视角），并分析分类指标与回归指标的对称关系
+# - 检查系数符号一致性、Lasso 稀疏度，以及各案例研究之间的入选特征重叠度
 #
-# **Prerequisites**: each case study's `06_linear.py` pipeline has populated
-# `run_log/registry.db` for the linear family. Teaching notebooks NB01-NB06
-# cover the underlying techniques.
+# **书中对应内容**：第 11.6 节：案例研究发现。
+#
+# **预备条件**：各案例研究的 `06_linear.py` 管道已将线性模型家族结果写入 `run_log/registry.db`。教学 notebook NB01-NB06 涵盖了相关技术。
 
 # %% tags=[]
-"""Case Study Insights: Linear - cross-case-study aggregation from the registry."""
+"""案例研究发现：线性模型——从 registry 汇总跨案例研究结果。"""
 
 import sqlite3
 import warnings
@@ -53,9 +45,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-# ml4t.diagnostic dlopens cudart; load torch first so its bundled CUDA
-# runtime wins. Same precedence pattern as case_studies/utils/model_analysis.py.
-import torch  # noqa: F401
+# ml4t.diagnostic 会通过 dlopen 加载 cudart；先加载 torch，以优先使用其自带的 CUDA runtime。
+# 这与 case_studies/utils/model_analysis.py 中的优先级处理方式相同。
+import torch  # noqa: F401  # 故意导入以初始化 CUDA runtime。
 from IPython.display import Markdown, display
 from matplotlib.colors import LinearSegmentedColormap
 from scipy import stats
@@ -84,12 +76,11 @@ from utils.style import COLORS, show_with_alt
 FAMILY = "linear"
 
 # %% [markdown] tags=[]
-# ## Complete-result guard
+# <a id="complete-result-guard"></a>
 #
-# A model result is eligible for comparison only when no fold has an undefined
-# IC and its validation-day coverage equals the maximum for that label. The
-# local loader excludes predictions with any null fold IC and rejects shorter,
-# partially populated results before ranking.
+# ## 完整结果检查
+#
+# 只有在所有折的 IC 均有定义、且验证日期覆盖数达到该标签的最高值时，模型结果才可用于比较。本地加载器会排除任意一折 IC 为空的预测结果，并在排序前拒绝覆盖期较短、只包含部分数据的结果。
 
 
 # %% tags=[]
@@ -121,18 +112,9 @@ FINITE_METRIC_FIELDS = [
 
 
 # %% [markdown] tags=[]
-# The loader preserves exact training and prediction identities so every later
-# statistic and coefficient view can be traced to one registry-selected artifact.
+# 加载器保留精确的训练与预测标识，确保后续所有统计和系数视图都可追溯至从 registry 中选出的单一产物。
 #
-# It also drops the generations a refit has retired. A case study that refits under
-# a corrected input artifact publishes new prediction identities and a snapshot that
-# supersedes the previous one; the retired rows stay in the registry, because the
-# record of what was superseded is evidence rather than litter. That record lives in
-# `official_populations`, one layer above the tables joined below, so a query that
-# stops at `prediction_metrics` sees two rows where the study has one. It cannot
-# separate them on the numbers either: a refit that changes only a declared input
-# leaves the computation, and therefore every metric, bit-identical, so a `max` or an
-# `ORDER BY created_at` would pick one arbitrarily and look like it had worked.
+# 加载器也会排除已被重新拟合结果取代的旧版本。某案例若基于修正后的输入产物重新拟合，就会发布新的预测标识和取代旧版本的快照；旧行仍保留在 registry 中，因为“哪些结果已被取代”的记录属于证据，而非冗余数据。该记录存于比下方连接表高一层的 `official_populations` 中，因此查询若只涉及 `prediction_metrics`，就会看到两行，而该研究实际只有一行结果。数值本身也无法区分它们：若重新拟合只改变了声明的输入，计算过程及所有指标都会逐位一致；这样一来，使用 `max` 或 `ORDER BY created_at` 都会任意选中一行，看起来却像是选择正确。
 
 
 # %% tags=[]
@@ -141,7 +123,7 @@ def load_complete_metrics(
     *,
     label: str | None = None,
 ) -> pl.DataFrame:
-    """Load nondegenerate linear metrics with maximum coverage per label."""
+    """加载各标签下覆盖范围最大且非退化的线性指标。"""
     db_path = get_case_study_dir(case_study) / "run_log" / "registry.db"
     query = METRICS_QUERY
     params: list[str] = [FAMILY]
@@ -171,30 +153,15 @@ def load_complete_metrics(
 
 
 # %% [markdown] tags=[]
-# ### Resolving a tie for rank one
+# <a id="resolving-a-tie-for-rank-one"></a>
 #
-# Two rows can tie on mean daily IC for two different reasons, and only one of them is
-# an ambiguity. `config_name` alone does not identify a configuration: a name can be
-# reused across generations while the parameters behind it move, so collapsing two such
-# rows would pick one by hash order. A refit that only re-declared an input, on the other
-# hand, leaves the row bit-identical apart from its two hashes. Requiring agreement on
-# every column except those two hashes separates the duplicate from the genuine
-# ambiguity without reading the training spec here.
+# ### 处理并列排名第一的结果
 #
-# There is a third case, and it is the one this chapter is about. Ridge at a shrinkage
-# small enough to be numerically inert reproduces OLS, and the registry then holds two
-# or three rows whose every recorded statistic agrees to the last digit and whose only
-# difference is the name of the configuration. `crypto_perps_funding` at `fwd_ret_24h`
-# carries exactly that: `ols`, `ridge_a0.001` and `ridge_a0.01` at one IC, one standard
-# error and one day count. Nothing is ambiguous about the measurement, so the rows
-# collapse to the first name alphabetically and the others are carried in
-# `tied_configs` and printed, rather than the notebook refusing to draw the section. A
-# tie that differs on any measured column is still a real ambiguity and still raises.
+# 两行记录的日均 IC 可能因两种原因并列，其中只有一种构成歧义。单凭 `config_name` 不能唯一标识配置：同一名称可能跨代复用，而背后的参数已经变化；若将这类记录合并，就会按哈希顺序任意选中一个。另一方面，如果重新拟合只是重新声明某个输入，除了两个哈希字段外，整行会逐位相同。要求其余所有列均一致，就能在无需读取训练规格的情况下，将重复记录与真实歧义区分开来。
 #
-# The excluded set is written as "everything except the two identities a refit moves"
-# rather than as a list of fields to compare, because a list is a second copy of
-# `METRICS_QUERY` to keep in step: the first draft of one omitted `ic_mean` and
-# `ic_std` while claiming to cover every recorded statistic.
+# 还有第三种情况，也是本章关注的问题。Ridge 收缩强度小到数值上不起作用时，结果会与 OLS 相同；registry 中因此会出现两三行记录，所有统计值都精确到最后一位一致，只有配置名称不同。`crypto_perps_funding` 的 `fwd_ret_24h` 标签就有此情形：`ols`、`ridge_a0.001` 和 `ridge_a0.01` 的 IC、标准误和样本日期数都相同。测量结果并无歧义，因此取按字母排序靠前的名称作为代表，其余名称存入 `tied_configs` 并打印，而非阻止 notebook 绘制该部分。若并列记录在任一测量列上存在差异，则仍属真实歧义，程序依然会报错。
+#
+# 排除集以“除重新拟合会改变的两个标识外，其余全部字段都一致”来定义，而不是列出需要比较的字段清单。字段清单会成为 `METRICS_QUERY` 的另一个副本，需要同步维护；此前的一个草稿声称覆盖所有统计量，却遗漏了 `ic_mean` 和 `ic_std`。
 
 # %% tags=[]
 TIE_IDENTITY_EXCLUDED = frozenset({"training_hash", "prediction_hash"})
@@ -202,10 +169,9 @@ TIE_NAME_ONLY = frozenset({"config_name"})
 
 
 def resolve_generation_tie(tied: pl.DataFrame, what: str) -> pl.DataFrame:
-    """Collapse rows recording one measurement; raise when the tie is a real ambiguity.
+    """合并记录同一项测量的行；如果并列构成真实歧义则报错。
 
-    Adds `tied_configs`, which names the tied configurations when several of them were
-    collapsed and is null otherwise.
+    合并多个配置时，会增加 `tied_configs` 列列出并列配置名称；否则该列为空。
     """
     no_tie = pl.lit(None, dtype=pl.Utf8).alias("tied_configs")
     if tied.height == 1:
@@ -229,7 +195,7 @@ def resolve_generation_tie(tied: pl.DataFrame, what: str) -> pl.DataFrame:
 
 
 def report_name_only_ties(frame: pl.DataFrame, what: str) -> None:
-    """Print the selections that were decided by name order because nothing else differed."""
+    """打印那些除名称外均一致、因此按名称顺序作出选择的结果。"""
     if "tied_configs" not in frame.columns:
         return
     ties = frame.filter(pl.col("tied_configs").is_not_null())
@@ -242,13 +208,12 @@ def report_name_only_ties(frame: pl.DataFrame, what: str) -> None:
 
 
 # %% [markdown] tags=[]
-# The primary-label collector applies the same completeness rule independently
-# to every case study before selecting the highest mean daily IC.
+# 在选择日均 IC 最高的结果之前，主要标签收集器会对每个案例研究分别应用相同的完整性规则。
 
 
 # %% tags=[]
 def collect_complete_rank1(case_studies: list[str]) -> pl.DataFrame:
-    """Return the highest-IC complete linear result per primary label."""
+    """返回每个主要标签中 IC 最高且完整的线性模型结果。"""
     frames = []
     for cs in case_studies:
         label = PRIMARY_LABELS[cs]
@@ -257,9 +222,7 @@ def collect_complete_rank1(case_studies: list[str]) -> pl.DataFrame:
             raise RuntimeError(f"{cs}: no complete linear result for {label}")
         best_ic = df["ic_mean_daily"].max()
         winner = df.filter(pl.col("ic_mean_daily") == best_ic)
-        # A tie between two generations of one configuration is a duplicate, not an ambiguity:
-        # a refit writes a second prediction set under a new training hash with bit-identical
-        # scores, and every fx_pairs linear configuration carries two such generations.
+        # 同一配置的两个版本并列时，属于重复项而非歧义：重新拟合会以新的训练哈希写入另一套预测结果，且分数逐位一致；所有 fx_pairs 线性配置都包含这样的两个版本。
         winner = resolve_generation_tie(winner, f"{cs}: primary linear")
         frames.append(
             winner.with_columns(
@@ -273,14 +236,12 @@ def collect_complete_rank1(case_studies: list[str]) -> pl.DataFrame:
 
 
 # %% [markdown] tags=[]
-# HAC inference is rebuilt from the exact selected prediction artifact. Daily
-# correlations are sorted before the Bartlett Newey-West calculation, avoiding
-# the fold-order dependence in several stored registry intervals.
+# HAC 推断根据精确选中的预测产物重新计算。在进行 Bartlett Newey-West 计算前，先按日期排列相关系数，以避免某些 registry 已存区间受折顺序影响。
 
 
 # %% tags=[]
 def _daily_ic_values(row: dict, target_column: str | None = None) -> np.ndarray:
-    """Load chronological daily IC values against an explicit artifact target."""
+    """针对明确指定的预测产物，加载按时间排列的日度 IC 值。"""
     parquet = (
         get_case_study_dir(row["case_study"])
         / "run_log"
@@ -312,7 +273,7 @@ def _daily_ic_values(row: dict, target_column: str | None = None) -> np.ndarray:
 
 # %% tags=[]
 def _bartlett_hac(values: np.ndarray, lag: int, case_study: str) -> dict[str, float]:
-    """Return mean and Bartlett Newey-West inference for ordered observations."""
+    """对有序观测返回均值和 Bartlett Newey-West 推断结果。"""
     n_days = len(values)
     if n_days < 3:
         raise RuntimeError(f"{case_study}: fewer than three daily IC observations")
@@ -346,21 +307,20 @@ def _bartlett_hac(values: np.ndarray, lag: int, case_study: str) -> dict[str, fl
 
 # %% tags=[]
 def chronological_hac(row: dict, target_column: str | None = None) -> dict[str, float]:
-    """Recompute daily IC and Bartlett Newey-West inference in time order."""
+    """按时间顺序重新计算日度 IC 和 Bartlett Newey-West 推断结果。"""
     values = _daily_ic_values(row, target_column=target_column)
     return _bartlett_hac(values, int(row["ic_hac_lag"]), row["case_study"])
 
 
 # %% [markdown] tags=[]
-# Recomputed inference replaces only the selected rows, preserving their exact
-# training and prediction identities for later coefficient and fold diagnostics.
+# 重新计算的推断结果只替换选中行，并保留其精确的训练与预测标识，供后续系数和折级诊断使用。
 
 
 # %% tags=[]
 def replace_with_chronological_hac(
     selected: pl.DataFrame, target_column: str | None = None
 ) -> pl.DataFrame:
-    """Bind selected rows to inference recomputed against an explicit target."""
+    """将选中行与针对明确目标重新计算的推断结果关联。"""
     rows = []
     for row in selected.iter_rows(named=True):
         row.update(chronological_hac(row, target_column=target_column))
@@ -369,20 +329,14 @@ def replace_with_chronological_hac(
 
 
 # %% [markdown] tags=[]
-# Every grouped comparison fails closed when two artifacts tie for the highest daily
-# IC, so row order never decides which configuration a section reports.
+# 若分组比较中两个产物的日均 IC 并列最高，程序将停止并报错，避免由行顺序决定该节报告哪个配置。
 
 
 # %% tags=[]
 def select_unique_best(frame: pl.DataFrame, groups: list[str]) -> pl.DataFrame:
-    """Select one highest daily-IC row in every requested group.
+    """为每个指定分组选取日均 IC 最高的一行。
 
-    Raises on a tie whose rows differ on anything measured, because row order must never
-    decide which configuration a section reports. Two ties resolve instead, and neither is
-    a judgement call: two generations of one configuration, where a refit wrote a second
-    prediction set under a new training hash with bit-identical scores, and two or three
-    configurations whose every recorded statistic agrees and which differ only in name.
-    `resolve_generation_tie` names the second kind in `tied_configs`.
+    若并列行在任一测量值上存在差异，则报错，因为不能由行顺序决定某一节报告哪个配置。但以下两类并列可以消解，且均不涉及主观判断：同一配置的两个版本，其中重新拟合在新的训练哈希下写入第二套预测结果，但分数逐位相同；以及两三个配置的所有已记录统计值都一致，仅名称不同。`resolve_generation_tie` 会在 `tied_configs` 中列出第二类并列的配置名称。
     """
     winners = []
     for group in frame.partition_by(groups, maintain_order=True):
@@ -395,13 +349,12 @@ def select_unique_best(frame: pl.DataFrame, groups: list[str]) -> pl.DataFrame:
 
 
 # %% [markdown] tags=[]
-# Fold diagnostics use the exact complete configurations selected above, rather
-# than independently ranking a second time.
+# 折级诊断使用上方选出的确切完整配置，而不会再次独立排序。
 
 
 # %% tags=[]
 def collect_selected_fold_ic(selected: pl.DataFrame) -> pl.DataFrame:
-    """Load fold metrics for the exact primary-label selections."""
+    """为精确选定的主要标签配置加载折级指标。"""
     frames = []
     for row in selected.iter_rows(named=True):
         db_path = get_case_study_dir(row["case_study"]) / "run_log" / "registry.db"
@@ -430,8 +383,7 @@ def collect_selected_fold_ic(selected: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown] tags=[]
-# Multi-label comparisons repeat the complete-coverage selection within every
-# case-study and label pair.
+# 多标签比较会在每个案例研究与标签组合内，重复执行完整覆盖选择。
 
 
 # %% tags=[]
@@ -439,7 +391,7 @@ def collect_complete_multi_label(
     case_studies: list[str],
     label_resolver,
 ) -> pl.DataFrame:
-    """Return the highest-IC complete result for each requested label."""
+    """返回每个指定标签下 IC 最高且完整的结果。"""
     frames = []
     for cs in case_studies:
         for label in label_resolver(cs):
@@ -457,14 +409,11 @@ def collect_complete_multi_label(
 
 
 # %% [markdown] tags=[]
-# ## 1. Scope and Coverage
+# <a id="1-scope-and-coverage"></a>
 #
-# The linear family is the baseline against which Ch12 (gradient boosting),
-# Ch13 (deep learning for time series), and Ch14 (latent factors) are
-# compared. Each case study's primary label is fixed in
-# `PRIMARY_LABELS`; the primary metric is mean daily cross-sectional Spearman IC.
-# Selection uses registry coverage and IC fields, while HAC inference is recomputed
-# from each selected prediction artifact after sorting daily IC chronologically.
+# ## 1. 范围与覆盖
+#
+# 线性模型家族是第 12 章（梯度提升）、第 13 章（时间序列深度学习）和第 14 章（潜在因子）的比较基线。各案例研究的主要标签已在 `PRIMARY_LABELS` 中固定；主要指标为日均横截面 Spearman IC。筛选时使用 registry 覆盖率和 IC 字段；随后根据选中的预测产物，按日期排列日度 IC 并重新计算 HAC 推断。
 
 # %% tags=[]
 coverage_rows = []
@@ -497,12 +446,11 @@ print("Complete linear coverage per case study (primary label and labels trained
 coverage_df
 
 # %% [markdown] tags=[]
-# ## 2. Cross-CS Forest of Highest-IC Linear Configurations
+# <a id="2-cross-cs-forest-of-highest-ic-linear-configurations"></a>
 #
-# For each case study, the linear configuration with the highest
-# mean daily IC on the primary label is plotted with its HAC interval.
-# Filled markers indicate $|t_{HAC}| > 2$ (CI excludes zero); open
-# markers indicate the CI overlaps zero.
+# ## 2. 各案例最高 IC 线性配置的森林图
+#
+# 对每个案例研究，绘制主要标签上日均 IC 最高的线性配置及其 HAC 区间。实心标记表示 $|t_{HAC}| > 2$（置信区间不含零）；空心标记表示置信区间包含零。
 
 # %% tags=[]
 rank1 = replace_with_chronological_hac(collect_complete_rank1(CASE_STUDY_IDS))
@@ -551,13 +499,11 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## 3. Regularization Comparison
+# <a id="3-regularization-comparison"></a>
 #
-# How much does the choice of regularization family change the IC at
-# the primary label? For each case study we take the highest-IC OLS,
-# Ridge, Lasso, and ElasticNet configurations and compare their daily-
-# mean daily IC with HAC intervals, then trace the Ridge regularization path
-# with its HAC band. The axes carry the confidence level.
+# ## 3. 正则化方法比较
+#
+# 在主要标签下选择不同正则化家族，对 IC 有多大影响？对于每个案例研究，我们选取 OLS、Ridge、Lasso 和 ElasticNet 中 IC 最高的配置，比较它们的日均 IC 及其 HAC 区间，再绘制 Ridge 正则化路径及其 HAC 区间带。坐标轴标明了置信水平。
 
 
 # %% tags=[]
@@ -592,7 +538,7 @@ for cs in CASE_STUDY_IDS:
 
 reg_df = pl.concat(reg_rows, how="diagonal_relaxed") if reg_rows else pl.DataFrame()
 
-# Rank-1 per (CS, regularization family)
+# 按案例研究和正则化家族选择排名第一的配置
 reg_best = replace_with_chronological_hac(
     select_unique_best(reg_df, ["case_study", "reg_family"])
 ).select(
@@ -607,7 +553,7 @@ reg_best = replace_with_chronological_hac(
     "ic_t_hac",
 )
 
-# Wide pivot for table
+# 转为宽表以供展示
 ic_pivot = reg_best.pivot(on="reg_family", index="short_name", values="ic_mean_daily").sort(
     "short_name"
 )
@@ -615,9 +561,11 @@ print("Mean daily IC by regularization family (complete primary-label results):"
 ic_pivot
 
 # %% [markdown] tags=[]
-# ### Figure: Regularization Family Comparison
+# <a id="figure-regularization-family-comparison"></a>
 #
-# Missing families remain gaps rather than zeros in the grouped chart.
+# ### 图：正则化家族比较
+#
+# 分组图中缺失的模型家族保留为空缺，不以零值填补。
 
 
 # %% tags=[]
@@ -626,7 +574,7 @@ def regularization_metric(
     case_studies: list[str],
     column: str,
 ) -> np.ndarray:
-    """Align one regularization metric to the chart's case-study order."""
+    """根据图表中的案例顺序对齐一项正则化指标。"""
     lookup = dict(zip(frame["short_name"].to_list(), frame[column].to_list(), strict=True))
     return np.array([lookup.get(case_study, np.nan) for case_study in case_studies], dtype=float)
 
@@ -696,11 +644,11 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ### Ridge regularization path
+# <a id="ridge-regularization-path"></a>
 #
-# How does mean daily IC change as Ridge $\alpha$ increases? A flat
-# path means the conditioning of the feature matrix is already benign;
-# a pronounced peak indicates an optimal shrinkage strength.
+# ### Ridge 正则化路径
+#
+# 随着 Ridge $\alpha$ 增大，日均 IC 会如何变化？路径平坦意味着特征矩阵的条件性本来就较好；明显的峰值则表明存在最优收缩强度。
 
 # %% tags=[]
 ridge_path = replace_with_chronological_hac(
@@ -765,21 +713,14 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# The confidence bands put the path curvature in context. An apparent optimum
-# matters only when its change is large relative to uncertainty; across these
-# panels, most neighboring Ridge settings remain statistically difficult to
-# distinguish.
+# 置信区间带为路径曲率提供背景。只有当变化相对于不确定性足够大时，表面上的最优值才有意义；在这些面板中，大多数相邻的 Ridge 设置在统计上仍难以区分。
 
 # %% [markdown] tags=[]
-# ## 4. Persistence and Stability
+# <a id="4-persistence-and-stability"></a>
 #
-# A positive mean daily IC averaged over the whole validation period can
-# still come from a few good stretches. The primary persistence view is a
-# three-month rolling mean of the daily IC, which traces how ranking quality
-# evolves over time. Because case studies cover different validation windows,
-# the comparison is clipped to the common validation period for ETFs and FX.
-# (Figure 11.8 in the chapter.) Per-fold IC and ICIR below are secondary stability
-# diagnostics.
+# ## 4. 持续性与稳定性
+#
+# 整个验证期的日均 IC 为正，仍可能由少数表现好的时段拉动。主要持续性视图采用日度 IC 的三个月滚动均值，追踪排序质量随时间如何变化。由于各案例研究的验证窗口不同，对 ETF 与外汇的比较仅限于共同验证期。（对应本章图 11.8。）下方的逐折 IC 和 ICIR 属于次要稳定性诊断。
 
 # %% tags=[]
 fig, _ = plot_rolling_daily_ic(
@@ -801,10 +742,7 @@ show_with_alt(
 )
 
 # %% [markdown] tags=[]
-# The rolling view tests whether a full-period average is broadly persistent or
-# concentrated in a few stretches. Both paths cross zero here, so neither
-# full-period average describes every validation regime. Both are validation
-# estimates: the holdout period is untouched by this chapter.
+# 滚动视图用于检验全期均值是否普遍持续，还是仅集中于少数时段。此处两条路径都跨越零值，因此任何一个全期均值都不能代表所有验证状态。两者都是验证期估计：本章不会触碰留出期。
 
 # %% tags=[]
 fold_df = collect_selected_fold_ic(rank1)
@@ -823,7 +761,9 @@ print("Per-fold IC summary for the highest-IC linear config (primary label):")
 fold_summary
 
 # %% [markdown] tags=[]
-# ### Figure: Per-Fold IC Distribution
+# <a id="figure-per-fold-ic-distribution"></a>
+#
+# ### 图：逐折 IC 分布
 
 # %% tags=[]
 order = rank1.sort("ic_mean_daily", descending=True)["short_name"].to_list()
@@ -861,12 +801,12 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ### ICIR cross-CS bar
+# <a id="icir-cross-cs-bar"></a>
 #
-# The information ratio $\text{ICIR} = |\overline{\text{IC}}| / \sigma(\text{IC})$
-# is a stability-adjusted signal-strength summary. With only a handful of folds per
-# case study it is sample-starved and should be read alongside the
-# mean daily IC and per-fold distribution, not as a standalone score.
+# ### 跨案例 ICIR 柱状图
+#
+# 信息比率 $\text{ICIR} = |\overline{\text{IC}}| / \sigma(\text{IC})$
+# 是经过稳定性调整的信号强度摘要。每个案例研究只有少数几折，因此样本量有限；应结合日均 IC 和逐折分布解读，而不能单独作为评分。
 
 # %% tags=[]
 icir = fold_summary.with_columns(icir=(pl.col("mean").abs() / pl.col("std")).round(3)).sort(
@@ -899,16 +839,16 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## 5. Multi-Label Horizon and Metric Symmetry
+# <a id="5-multi-label-horizon-and-metric-symmetry"></a>
+#
+# ## 5. 多标签预测期限与指标对称性
 
 # %% [markdown] tags=[]
-# ### 5a. Linear IC across regression labels per case study
+# <a id="5a-linear-ic-across-regression-labels-per-case-study"></a>
 #
-# Several case studies trained the linear pipeline on multiple regression
-# horizons. For each (case study, label), we take the highest complete
-# mean daily IC across linear configurations and compare across horizons -
-# this diagnoses whether the cross-sectional signal strengthens or
-# weakens with the prediction window.
+# ### 5a. 各案例回归标签的线性 IC
+#
+# 多个案例研究在不同回归预测期限上训练了线性管道。对于每个（案例研究，标签）组合，我们在全部线性配置中选取最高且完整的日均 IC，并比较不同预测期限；由此诊断横截面信号是否随预测窗口延长而增强或减弱。
 
 
 # %% tags=[]
@@ -1034,35 +974,19 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ### 5b. Classification ↔ regression metric symmetry
+# <a id="5b-classification--regression-metric-symmetry"></a>
 #
-# A linear model trained on a continuous return label has a regression
-# score; the same modelling apparatus can be trained on the binary
-# direction label of the same horizon. Across the case studies that
-# carry binary direction labels, two questions are symmetric:
+# ### 5b. 分类与回归指标的对称关系
 #
-# - **Direction A** - the classification model's score, evaluated as
-#   IC against the *continuous* return, asks whether the directional
-#   classifier is also a useful *cross-sectional ranker*. This number
-#   is on the registry as `prediction_metrics.ic_mean_daily` for
-#   `task_type='classification'` rows.
-# - **Direction B** - the regression model's score, evaluated as mean daily AUC
-#   against the *binary* direction, asks whether the continuous
-#   regression score is also a useful *cross-sectional binary classifier*. This number
-#   is computed on the fly here from raw OOF predictions, since the
-#   registry stores AUC only for classification training runs.
+# 使用连续收益标签训练的线性模型有回归得分；同样的模型也可使用相同期限的二元方向标签进行训练。在包含二元方向标签的案例研究中，有两个互为对称的问题：
 #
-# We restrict to case studies with a binary direction label paired to a
-# regression label for the same horizon; ternary direction labels (e.g.
-# NASDAQ-100 `fwd_dir_15m`, Crypto `fwd_dir_8h_3c`) need a multi-class
-# AUC and are out of scope for this brief subsection.
+# - **方向 A**——将分类模型的得分与*连续*收益计算 IC，检验方向分类器是否也能作为有用的*横截面排序器*。对于 `task_type='classification'` 的行，该数值记录在 registry 的 `prediction_metrics.ic_mean_daily` 中。
+# - **方向 B**——将回归模型的得分与*二元*方向计算日均 AUC，检验连续回归分数是否也能作为有用的*横截面二元分类器*。由于 registry 仅保存分类训练运行的 AUC，这里会根据原始 OOF 预测即时计算此数值。
+#
+# 我们仅纳入同一预测期限下同时具备二元方向标签和回归标签的案例研究；三元方向标签（如 NASDAQ-100 的 `fwd_dir_15m`、加密资产的 `fwd_dir_8h_3c`）需要多分类 AUC，不属于本小节范围。
 
 # %% tags=[]
-# Discovered from the registry, not listed. A hand-written list cannot report what has
-# gone missing from it: Chapter 12 carried the same literal, lost its
-# `us_firm_characteristics` entry in a 2026-07-31 chapter-tree restore, and went on
-# reporting a full count of itself. A ternary direction label is excluded by measuring
-# its domain and naming it, which is also how the skip becomes visible here.
+# 从 registry 中动态发现，不使用静态列表。手写列表无法报告自身遗漏了什么：第 12 章曾使用相同字面列表，在 2026-07-31 恢复章节树时丢失了 `us_firm_characteristics` 项，却仍报告自身包含完整数量。这里通过读取标签取值范围、识别三分类方向标签并将其命名，从而排除该标签；同时也会明确显示跳过情况。
 SYMMETRY_PAIRS, SYMMETRY_SKIPS = discover_symmetry_pairs(CASE_STUDY_IDS, FAMILY)
 for line in SYMMETRY_SKIPS:
     print(f"  skipped {line}")
@@ -1074,7 +998,7 @@ print(
 
 # %% tags=[]
 def _load_binary_label(cs: str, dir_label: str) -> pl.DataFrame:
-    """Load one canonical binary direction label surface."""
+    """加载一个标准二元方向标签数据面。"""
     p = get_case_study_dir(cs) / "labels" / f"{dir_label}.parquet"
     if not p.exists():
         return pl.DataFrame()
@@ -1084,7 +1008,7 @@ def _load_binary_label(cs: str, dir_label: str) -> pl.DataFrame:
 
 # %% tags=[]
 def _aligned_direction_scores(cs: str, reg_label: str, dir_label: str, best: dict) -> pl.DataFrame:
-    """Join one exact regression prediction artifact to its binary labels."""
+    """将一个精确的回归预测产物与其二元标签连接。"""
     preds = load_predictions(
         cs,
         family=FAMILY,
@@ -1102,7 +1026,7 @@ def _aligned_direction_scores(cs: str, reg_label: str, dir_label: str, best: dic
     if dir_df.is_empty():
         return pl.DataFrame()
 
-    # Align timestamp + symbol dtypes for the join.
+    # 统一 timestamp 和 symbol 的数据类型，以便执行连接。
     if preds["timestamp"].dtype != dir_df["timestamp"].dtype:
         preds = preds.with_columns(pl.col("timestamp").cast(pl.Datetime("ms")))
         dir_df = dir_df.with_columns(pl.col("timestamp").cast(pl.Datetime("ms")))
@@ -1117,7 +1041,7 @@ def _aligned_direction_scores(cs: str, reg_label: str, dir_label: str, best: dic
 
 # %% tags=[]
 def _mean_daily_auc(merged: pl.DataFrame) -> tuple[float, int] | None:
-    """Compute unweighted mean daily AUC on dates containing both classes."""
+    """在同时包含两个类别的日期上计算未加权日均 AUC。"""
     if merged.height == 0 or merged["y_dir"].n_unique() < 2:
         return None
     daily_auc = []
@@ -1132,7 +1056,7 @@ def _mean_daily_auc(merged: pl.DataFrame) -> tuple[float, int] | None:
 
 # %% tags=[]
 def _direction_b_auc(cs: str, reg_label: str, dir_label: str) -> dict | None:
-    """Highest-IC complete regression config to mean daily binary AUC."""
+    """以 IC 最高且完整的回归配置，计算二元分类标签上的日均 AUC。"""
     reg_metrics = load_complete_metrics(cs, label=reg_label)
     if reg_metrics.is_empty():
         return None
@@ -1159,7 +1083,7 @@ def _direction_b_auc(cs: str, reg_label: str, dir_label: str) -> dict | None:
 sym_rows = []
 for cs, pairs in SYMMETRY_PAIRS.items():
     for reg_lbl, dir_lbl in pairs:
-        # Direction A: classification model score to IC vs continuous return
+        # 方向 A：分类模型得分与连续收益计算 IC
         cls_metrics = load_complete_metrics(cs, label=dir_lbl)
         cls_ic = cls_ic_lo = cls_ic_hi = cls_t = None
         cls_config = None
@@ -1178,14 +1102,11 @@ for cs, pairs in SYMMETRY_PAIRS.items():
                 cls_ic_hi = top.get("ic_ci_hi")
                 cls_t = top.get("ic_t_hac")
                 cls_config = top["config_name"]
-                # The classifier's AUC against its own direction label - the book's
-                # "Native AUC" column. It is in the same prediction_metrics row as the
-                # IC above; until 2026-09-18 METRICS_QUERY did not select it, so this
-                # notebook published a table it could not reproduce from its own output.
+                # 分类器在自身方向标签上的 AUC，即书中的“Native AUC”列。该值与上面的 IC 位于同一条 prediction_metrics 记录中；直到 2026-09-18，METRICS_QUERY 才纳入此字段。因此在此之前，本 notebook 发布的表格无法通过其自身输出复现。
                 cls_auc = top.get("auc_mean_daily")
                 cls_auc_lo = top.get("auc_ci_lo")
                 cls_auc_hi = top.get("auc_ci_hi")
-        # Direction B: regression model score to AUC vs binary direction
+        # 方向 B：回归模型得分与二元方向计算 AUC
         b = _direction_b_auc(cs, reg_lbl, dir_lbl)
         sym_rows.append(
             {
@@ -1210,12 +1131,7 @@ for cs, pairs in SYMMETRY_PAIRS.items():
 
 # %% tags=[]
 
-# A full schema, not schema_overrides. Discovery can legitimately return nothing - every
-# declared pair skipped, or a registry with no classification runs for this family - and a
-# frame built from an empty list with partial overrides has no string columns at all, so
-# the selection below raises ColumnNotFoundError and the skip reasons this section exists
-# to print never reach the reader. An empty frame with the right columns renders as an
-# empty table, which is the correct answer.
+# 使用完整 schema，而非 schema_overrides。动态发现结果可能为空，例如所有声明的配对都被跳过，或该家族在 registry 中没有分类运行记录。若对空列表仅设置部分 schema overrides，生成的表就没有字符串列，导致下方选择时报 ColumnNotFoundError，本节原本要报告的跳过原因也无法显示。使用包含完整列定义的空表可正确呈现为空表。
 sym_df = pl.DataFrame(sym_rows, schema=SYMMETRY_TABLE_SCHEMA)
 print(
     "Native AUC (classification score on its own label), Direction A (classification "
@@ -1237,7 +1153,9 @@ sym_df.select(
 )
 
 # %% [markdown] tags=[]
-# ### Figure: Direction A and Direction B side by side
+# <a id="figure-direction-a-and-direction-b-side-by-side"></a>
+#
+# ### 图：并列比较方向 A 和方向 B
 
 # %% tags=[]
 if sym_df.is_empty():
@@ -1250,7 +1168,7 @@ fig, axes = plt.subplots(1, 2, figsize=(13, 4.0))
 labels_y = [f"{r['short_name']} · {r['dir_label']}" for r in sym_df.iter_rows(named=True)]
 y = np.arange(sym_df.height)
 
-# Panel (a): Direction A, classification score IC vs continuous return
+# 面板 (a)：方向 A，分类模型得分与连续收益计算 IC
 ax = axes[0]
 ic = sym_df["cls_score_ic"].to_numpy()
 lo = sym_df["cls_score_ic_lo"].to_numpy()
@@ -1271,7 +1189,7 @@ ax.invert_yaxis()
 ax.set_xlabel("Mean daily IC (HAC 95 % CI)")
 ax.set_title("Classification score against the continuous return")
 
-# Panel (b): Direction B, regression score AUC vs binary direction
+# 面板 (b)：方向 B，回归模型得分与二元方向计算 AUC
 ax = axes[1]
 auc = sym_df["reg_score_auc"].to_numpy()
 ax.scatter(auc, y, color=COLORS["copper"], s=60, zorder=3)
@@ -1307,29 +1225,20 @@ display(
 )
 
 # %% [markdown] tags=[]
-# ## 6. Coefficient Analysis
+# <a id="6-coefficient-analysis"></a>
 #
-# The linear training pipeline stores a fitted pipeline per fold under the
-# training run's `models/` directory, so the coefficients below are read out of
-# those fold models. They are coefficients of the standardized features: the
-# saved preprocessor imputes and scales and leaves the feature order alone, so
-# they are comparable across features within a fit.
+# ## 6. 系数分析
 #
-# A stored model was pickled by the scikit-learn that trained it, which is older
-# than the one running this notebook, so unpickling one raises
-# `InconsistentVersionWarning` once per fold. The loader silences that warning and
-# nothing else, because it reads `coef_` and `feature_names` and never calls
-# `predict`: an array attribute and a tuple of strings survive the version gap that
-# the warning is about. A fit whose coefficient count stops matching its feature
-# names raises instead of being read.
+# 线性训练管道会将每折拟合后的管道保存在训练运行的 `models/` 目录下，因此下方的系数从这些折模型中读取。它们是标准化特征的系数：保存的预处理器负责填补缺失值并缩放，且不改变特征顺序，所以同一次拟合中的各特征系数可相互比较。
+#
+# 保存的模型由训练时使用的 scikit-learn 序列化；该版本早于当前运行本 notebook 所使用的版本，因此每折反序列化时都会触发一次 `InconsistentVersionWarning`。加载器只屏蔽这一警告，不屏蔽其他警告，因为它仅读取 `coef_` 和 `feature_names`，从不调用 `predict`：数组属性和字符串元组不受该警告所指版本差异的影响。如果系数数量与特征名称数量不匹配，程序会报错，而不会继续读取。
 
 
 # %% tags=[]
 def load_coefficients(cs: str, training_hash: str, config_name: str) -> pl.DataFrame | None:
-    """Read the per-fold coefficients of one registry-tracked training run.
+    """读取一项已记录在 registry 中的训练运行所产生的逐折系数。
 
-    One row per (fold, feature). Returns None when the run kept no fold models, which is
-    what a run log holding only prediction sets looks like.
+    每行对应（折，特征）。若该运行未保留逐折模型，则返回 None；仅存有预测集的 run log 就属于这种情况。
     """
     models_dir = get_case_study_dir(cs) / "run_log" / "training" / training_hash / "models"
     fold_paths = sorted(models_dir.glob("fold_*.joblib")) if models_dir.exists() else []
@@ -1367,18 +1276,11 @@ def load_coefficients(cs: str, training_hash: str, config_name: str) -> pl.DataF
 
 
 # %% [markdown] tags=[]
-# ### 6a. Sign consistency across folds
+# <a id="6a-sign-consistency-across-folds"></a>
 #
-# For each case study's highest-IC linear configuration on the primary label,
-# sign consistency is the share of a feature's non-zero folds that agree on its
-# sign. A regularized fit sets many coefficients to exactly zero, and a zero has
-# no sign, so the zero folds are excluded from the fraction and a feature that is
-# zero in every fold is excluded from the statistic altogether. Counting those
-# zeros as agreement would score a fit that selected almost nothing as the most
-# stable one in the table; how much a fit zeroes out is section 6b's subject.
-# `n_active` is how many features the mean is taken over, and
-# `SIGN_STABLE_MIN` is the consistency a feature has to reach to count as
-# sign-stable.
+# ### 6a. 各折之间的符号一致性
+#
+# 对于每个案例研究中主要标签 IC 最高的线性配置，符号一致性指某特征系数非零的各折中，符号相同的比例。正则化拟合会将许多系数精确压为零，而零没有正负号，因此计算比例时会排除系数为零的折；若某特征在所有折中都为零，则完全不计入统计。若将这些零系数也当作符号一致，就会让几乎没有选入特征的拟合在表中被评为最稳定；拟合将多少系数压为零是第 6b 节的主题。`n_active` 表示参与均值计算的特征数量，`SIGN_STABLE_MIN` 表示特征达到符号稳定所需的一致性阈值。
 
 # %% tags=[]
 ZERO_TOL = 1e-10
@@ -1468,7 +1370,7 @@ else:
     )
 
 # %% tags=[]
-# Counted on both paths, so the closing takeaways quote a zero rather than an absent name.
+# 两条统计路径都会计数，因此结尾要点可报告为零，而非缺失名称。
 stable_sign_count = sign_df.filter(pl.col("mean_consistency") >= SIGN_STABLE_MIN).height
 if sign_df.is_empty():
     display(
@@ -1493,11 +1395,11 @@ else:
     )
 
 # %% [markdown] tags=[]
-# ### 6b. Lasso sparsity
+# <a id="6b-lasso-sparsity"></a>
 #
-# Lasso drives coefficients exactly to zero. The fraction of zero
-# coefficients per case study summarizes how aggressively Lasso prunes
-# features at the highest-IC $\alpha$ for the Lasso family.
+# ### 6b. Lasso 稀疏度
+#
+# Lasso 会将部分系数精确压为零。按各案例研究统计的零系数比例，可概括 Lasso 家族中 IC 最高的 $\alpha$ 配置对特征的剪枝强度。
 
 # %% tags=[]
 sparsity_rows = []
@@ -1575,25 +1477,18 @@ else:
     )
 
 # %% [markdown] tags=[]
-# ### 6c. Top-N feature overlap across case studies
+# <a id="6c-top-n-feature-overlap-across-case-studies"></a>
 #
-# Are the same features driving the linear signal across case studies, or does
-# each case study have its own world? For each case study's highest-IC linear
-# configuration on the primary label, we rank features by mean absolute fold
-# coefficient and take the leading `TOP_N`, then measure the pairwise Jaccard
-# overlap of those sets.
+# ### 6c. 各案例研究之间的前 N 个特征重叠度
 #
-# A low overlap has two explanations and the matrix alone cannot separate them:
-# the panels select different features from a library they share, or their
-# libraries barely overlap to begin with. The summary under the heatmap reports
-# how many feature names the most similar pair of panels has in common, which is
-# what tells the two apart.
+# 不同案例研究中的线性信号是否由相同特征驱动，还是各自遵循不同模式？对于每个案例研究中主要标签 IC 最高的线性配置，我们按各折系数绝对值的均值对特征排序，取前 `TOP_N` 个，然后计算各案例研究间特征集合的两两 Jaccard 重叠度。
+#
+# 重叠度低有两种解释，单凭矩阵无法区分：其一，各面板从共有的特征库中选出了不同特征；其二，各面板的特征库起初就几乎没有交集。热图下方的摘要会报告最相似面板对共有的特征名称数量，据此可判断属于哪种情况。
 
 # %% tags=[]
 TOP_N = 10
 top_features: dict[str, set[str]] = {}
-# The library each fit had to choose from, so the overlap below can be read against how
-# many names the two panels share at all.
+# 记录各拟合可供选择的特征库规模，以便结合两面板共有的特征名称数来解读下方重叠度。
 panel_features: dict[str, set[str]] = {}
 for row in rank1.iter_rows(named=True):
     cs = row["case_study"]
@@ -1607,8 +1502,7 @@ for row in rank1.iter_rows(named=True):
     feature_score = (
         coefs.group_by("feature")
         .agg(score=pl.col("coefficient").abs().mean())
-        # A fit that zeroes most of its features leaves dozens of exact ties at zero, and
-        # `head` would fill the list from them in whatever order the group_by returned.
+        # 若拟合将大多数特征系数置零，就会产生数十个零值并列项；`head` 会按 group_by 返回的任意顺序将其填入列表。
         .filter(pl.col("score") > ZERO_TOL)
         .sort("score", descending=True)
         .head(TOP_N)
@@ -1623,7 +1517,7 @@ print(f"Top-{TOP_N} feature sets collected for {len(top_features)} case studies.
 
 # %% tags=[]
 def jaccard(a: set, b: set) -> float:
-    """Return Jaccard overlap for two nonempty feature sets."""
+    """返回两个非空特征集合的 Jaccard 重叠度。"""
     if not a or not b:
         return float("nan")
     return len(a & b) / len(a | b)
@@ -1681,9 +1575,7 @@ else:
 
 # %% tags=[]
 off_diagonal = J[~np.eye(len(cs_names), dtype=bool)]
-# An overlap is a statement about two panels, so it needs two of them. With one
-# feature set, or none, the off-diagonal is empty and there is no largest value -
-# reported as unavailable rather than as a number the matrix does not contain.
+# 重叠度描述的是两个面板之间的关系，因此至少需要两个面板。如果只有一个或没有特征集合，矩阵非对角线为空，也就不存在最大值；此时应报告“不可用”，而非报告矩阵中不存在的数值。
 has_overlap = bool(off_diagonal.size) and bool(np.isfinite(off_diagonal).any())
 max_overlap = float(np.nanmax(off_diagonal)) if has_overlap else float("nan")
 overlap_phrase = (
@@ -1691,8 +1583,7 @@ overlap_phrase = (
     if has_overlap
     else "unavailable, because fewer than two panels contributed a feature set"
 )
-# How many feature names the most-overlapping pair of panels has in common. A zero top-N
-# overlap between panels with disjoint libraries says nothing about selection.
+# 统计重叠度最高的面板对共有多少个特征名称。若两个面板的特征库完全不同，则前 N 个特征重叠为零，不能据此说明特征选择情况。
 shared_library = [
     (len(panel_features[a] & panel_features[b]), a, b)
     for index, a in enumerate(cs_names)
@@ -1731,17 +1622,15 @@ else:
     )
 
 # %% [markdown] tags=[]
-# ## 7. Cross-CS Takeaways
+# <a id="7-cross-cs-takeaways"></a>
 #
-# **Next**: Ch12 extends the comparison with gradient boosting and
-# tabular deep learning; Ch13 with temporal deep learning.
+# ## 7. 跨案例研究的要点
+#
+# **下一步**：第 12 章将通过梯度提升和表格深度学习扩展比较；第 13 章则引入时间序列深度学习。
 
 
 # %% [markdown] tags=[]
-# Panel-specificity is a claim about two panels disagreeing, so it cannot be made from
-# one. Where the overlap could not be computed, the closing bullet reports the sign
-# consistency it does have and says the comparison is missing, rather than asserting the
-# conclusion the missing half was there to support.
+# 面板特异性意味着两个面板之间存在差异，因此不能只根据一个面板作出结论。无法计算重叠度时，结尾项目会报告已有的符号一致性并说明比较缺失，而不会臆断缺失的另一半本应支持的结论。
 
 # %% tags=[]
 coefficient_takeaway = (

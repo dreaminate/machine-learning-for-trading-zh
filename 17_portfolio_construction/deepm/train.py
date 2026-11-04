@@ -1,4 +1,4 @@
-"""Training utilities for DeePM-style models."""
+"""DeePM 风格模型的训练工具。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class TrainHistory:
 
 
 class EarlyStopping:
-    """Validation-metric early stopping with EMA smoothing."""
+    """使用 EMA 平滑验证指标的提前停止机制。"""
 
     def __init__(
         self,
@@ -44,7 +44,7 @@ class EarlyStopping:
         self._bad_count: int = 0
 
     def update(self, value: float, step: int) -> tuple[bool, float, float]:
-        """Update state. Returns (stop, ema, best_ema)."""
+        """更新状态。返回 (stop, ema, best_ema)。"""
         if self._ema is None:
             self._ema = float(value)
         else:
@@ -71,7 +71,7 @@ def evaluate_pooled_sharpe(
     cfg: TrainingConfig,
     device: torch.device,
 ) -> float:
-    """Compute pooled Sharpe over the entire loader."""
+    """计算整个数据加载器上的汇总 Sharpe。"""
     model.eval()
     returns: list[torch.Tensor] = []
 
@@ -126,7 +126,7 @@ def train_model(
     static_meta: StaticAssetMetadata,
     cfg: TrainingConfig,
 ) -> tuple[dict[str, torch.Tensor], TrainHistory]:
-    """Train a DeePM-style model and return the best state dict."""
+    """训练 DeePM 风格模型并返回表现最佳的 state dict。"""
     validate_training_config(cfg)
     set_seed(cfg.seed)
 

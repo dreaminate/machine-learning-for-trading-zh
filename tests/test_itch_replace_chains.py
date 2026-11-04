@@ -1,13 +1,8 @@
-"""A replaced order inherits its chain root's attributes, however long the chain.
+"""无论替换链有多长，替换订单都继承链首订单的属性。
 
-`05_itch_trading_activity` attributes executions to a stock and a side by walking ITCH
-`U` (Replace) messages back to the add that started the chain. On a full trading day the
-longest chain is roughly ten thousand hops, because a market maker rewrites the same
-quote all session, so the resolution has to cost a pass per doubling of the depth rather
-than a pass per hop.
+`05_itch_trading_activity` 通过沿 ITCH `U`（替换）消息回溯到启动该链的添加消息，将执行记录归属到股票和买卖方向。完整交易日中最长的链约有一万跳，因为做市商会在整个交易时段不断改写同一报价。因此，解析成本必须随链深度每翻倍只增加一次遍历，而不能每跳都遍历一次。
 
-The CI fixture's chains are one hop deep, so these drive the function over chains deep
-enough to tell the two costs apart.
+CI 夹具中的链只有一跳，因此本测试会用足够深的订单链驱动该函数，以区分这两种成本。
 """
 
 from __future__ import annotations
@@ -25,7 +20,7 @@ NOTEBOOK = REPO_ROOT / "03_market_microstructure" / "05_itch_trading_activity.py
 
 @pytest.fixture(scope="module")
 def apply_replacements() -> Any:
-    """The notebook's own `_apply_replacements`, compiled out of the source it ships."""
+    """从笔记本实际提供的源码中编译其 `_apply_replacements` 函数。"""
     tree = ast.parse(NOTEBOOK.read_text(encoding="utf-8"))
     wanted = [
         node
@@ -45,7 +40,7 @@ def apply_replacements() -> Any:
 
 
 def _write_u(tmp_path: Path, rows: list[tuple[int, int, float]]) -> Path:
-    """Lay out a message directory holding just the U messages given."""
+    """构造一个只包含给定 U 消息的消息目录。"""
     originals, news, prices = zip(*rows) if rows else ((), (), ())
     u_dir = tmp_path / "U"
     u_dir.mkdir(parents=True, exist_ok=True)
@@ -61,7 +56,7 @@ def _write_u(tmp_path: Path, rows: list[tuple[int, int, float]]) -> Path:
 
 def _adds(refs_sides_stocks: list[tuple[int, str, str]]) -> pl.DataFrame:
     refs, sides, stocks = zip(*refs_sides_stocks)
-    # Column order matches `_build_order_attrs`, which the resolved rows are stacked onto.
+    # 列顺序须与 `_build_order_attrs` 的顺序一致，解析后的行会叠加到该结构上。
     return pl.DataFrame(
         {
             "order_reference_number": pl.Series(refs, dtype=pl.UInt64),
@@ -79,14 +74,14 @@ def _attrs_of(frame: pl.DataFrame, ref: int) -> dict[str, Any]:
 
 
 def test_a_deep_chain_resolves_to_the_add_that_started_it(apply_replacements, tmp_path) -> None:
-    """One add, rewritten a thousand times, as a quoting strategy does all session."""
+    """模拟整个时段中持续报价的策略：一条添加消息被改写一千次。"""
     depth = 1000
     rows = [(1000 + i, 1001 + i, 20.0 + i) for i in range(depth)]
     resolved = apply_replacements(_write_u(tmp_path, rows), _adds([(1000, "B", "AAPL")]))
 
     assert resolved.height == 1 + depth
     last = _attrs_of(resolved, 1000 + depth)
-    # Side and ticker come from the add; the price is the one the replacement quotes.
+    # 买卖方向和代码取自添加消息；价格取自替换消息中的报价。
     assert last["buy_sell_indicator"] == "B"
     assert last["stock"] == "AAPL"
     assert last["price"] == pytest.approx(20.0 + depth - 1)
@@ -94,9 +89,9 @@ def test_a_deep_chain_resolves_to_the_add_that_started_it(apply_replacements, tm
 
 
 def test_order_references_stay_unique(apply_replacements, tmp_path) -> None:
-    """The caller asserts uniqueness before enriching, so the resolution must preserve it."""
+    """调用方会在补充属性前检查唯一性，因此解析过程必须保留唯一性。"""
     rows = [(1000 + i, 1001 + i, 20.0) for i in range(50)]
-    rows.append((1000, 1001, 99.0))  # the same new reference issued a second time
+    rows.append((1000, 1001, 99.0))  # 再次发出相同的新引用编号
     resolved = apply_replacements(_write_u(tmp_path, rows), _adds([(1000, "S", "NVDA")]))
 
     assert resolved["order_reference_number"].n_unique() == resolved.height
@@ -115,7 +110,7 @@ def test_two_chains_do_not_cross(apply_replacements, tmp_path) -> None:
 
 
 def test_a_chain_with_no_add_is_reported_not_attributed(apply_replacements, tmp_path) -> None:
-    """A parent outside the sample leaves its whole chain unresolved rather than guessed."""
+    """若父订单位于样本之外，整条链都应保持未解析状态，而不作猜测。"""
     rows = [(10, 11, 1.0), (11, 12, 2.0), (900, 901, 3.0), (901, 902, 4.0)]
     resolved = apply_replacements(_write_u(tmp_path, rows), _adds([(10, "B", "AAPL")]))
 
@@ -124,7 +119,7 @@ def test_a_chain_with_no_add_is_reported_not_attributed(apply_replacements, tmp_
 
 
 def test_a_cycle_terminates(apply_replacements, tmp_path) -> None:
-    """A reference chain that loops must not spin the doubling forever."""
+    """引用链形成循环时，深度翻倍过程也必须终止。"""
     rows = [(10, 11, 1.0), (11, 12, 2.0), (12, 10, 3.0)]
     resolved = apply_replacements(_write_u(tmp_path, rows), _adds([(99, "B", "AAPL")]))
 

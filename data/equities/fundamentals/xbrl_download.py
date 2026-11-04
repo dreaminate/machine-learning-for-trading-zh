@@ -1,68 +1,59 @@
 #!/usr/bin/env python3
-"""Download SEC XBRL fundamentals from EDGAR.
+"""从 EDGAR 下载 SEC XBRL 基本面数据。
 
-The SEC XBRL Frames API exposes cross-sectional snapshots of every
-filer's reported XBRL concepts for a given calendar period — far cheaper
-than per-filing XML parsing when you need bulk fundamentals for factor
-engineering.
+SEC XBRL Frames API 提供指定日历期间内各申报机构所报告 XBRL 概念的横截面快照。
+因子工程需要批量基本面数据时，该方式比逐份解析申报 XML 的成本低得多。
 
-This downloader fetches a fixed set of balance-sheet, income-statement,
-and cash-flow concepts across a CIK/year grid, joins filing dates from
-the Submissions API for point-in-time correctness, and writes a single
-canonical parquet that Chapter 4 NB 04 (`04_sec_xbrl_fundamentals.py`)
-and any downstream factor notebook can consume via the
-`load_sec_xbrl_fundamentals()` loader.
+本下载器在 CIK/年份网格上获取一组固定的资产负债表、利润表和现金流量表概念，
+从 Submissions API 连接申报日期以保证历史时点正确性，并写入一个规范 parquet。
+第 4 章 NB 04（`04_sec_xbrl_fundamentals.py`）及任何下游因子 Notebook
+都可通过 `load_sec_xbrl_fundamentals()` 加载函数使用。
 
-Frames returns each fact as it appears in the *latest* filing reporting
-that period, so one row's facts routinely come from several filings: the
-balance sheet from the timely original, the income statement from a
-comparative filed up to a year later. A row is therefore dated by the
-last of its facts - the date everything in it was public. Dating it by
-any earlier filing would publish a restated number under an earlier
-date, which is lookahead.
+Frames 返回的每项财务事实，取自报告该时期的*最新*申报文件。
+因此，同一行的财务事实经常来自多个文件：资产负债表来自按时提交的原始申报，
+利润表来自最多晚一年提交的比较数据。因此，该行必须以最后一项财务事实的申报日期标记，
+即其中所有内容均已公开的日期。若使用更早的申报日期，就会把重述后的数值放在较早日期下，造成前视偏差。
 
-Output layout under `$ML4T_DATA_PATH/equities/fundamentals/xbrl/`:
+`$ML4T_DATA_PATH/equities/fundamentals/xbrl/` 下的输出布局：
 
-    fundamentals.parquet                 joined panel (all requested
-                                         concepts × CIKs × quarters)
-    filing_dates/CIK{cik}.parquet        per-CIK accession → filing_date
-                                         cache (avoids re-hitting
-                                         Submissions API on re-runs)
+    fundamentals.parquet                 连接后的面板，包含全部请求的
+                                         概念 × CIK × 季度
+    filing_dates/CIK{cik}.parquet        各 CIK 的 accession → filing_date
+                                         缓存，避免重新运行时再次
+                                         请求 Submissions API
 
-Schema of ``fundamentals.parquet``:
+``fundamentals.parquet`` 的数据结构：
 
-    symbol                ticker from the CIK→symbol mapping (or empty
-                          string for CIKs passed via --ciks that we
-                          don't know the ticker for)
+    symbol                来自 CIK→symbol 映射的股票代码；通过 --ciks
+                          传入且股票代码未知的 CIK 对应空字符串
     cik                   int
-    entity_name           SEC's reported entity name
-    fiscal_quarter_end    date  (XBRL "end" field)
-    announcement_date     date  (filing date of the LAST fact in the row;
-                          see below)
-    accession             str   (the accession that announcement_date
-                          came from)
-    <concept>_lower       one numeric column per fetched concept
-                          (e.g. `assets`, `revenues`, `netincomeloss`)
+    entity_name           SEC 报告的实体名称
+    fiscal_quarter_end    date（XBRL 的 "end" 字段）
+    announcement_date     date（该行最后一项财务事实的申报日期，
+                          见下文）
+    accession             str（announcement_date 所对应的申报编号）
+    <concept>_lower       每个获取的概念对应一个数值列，
+                          例如 `assets`、`revenues`、`netincomeloss`
 
-Usage:
-    # Default: 20 major US equities, 2022-2024, 11 standard concepts
+用法：
+    # 默认：20 只美国主要股票，2022-2024 年，11 个标准概念
     python data/equities/fundamentals/xbrl_download.py
 
-    # Wider or narrower year range
+    # 扩大或缩小年份范围
     python data/equities/fundamentals/xbrl_download.py --years 2020,2021,2022,2023,2024
 
-    # Restrict to a single company (CIK)
+    # 限定到单个公司 CIK
     python data/equities/fundamentals/xbrl_download.py --ciks 320193
 
-    # Concept override (semicolon-free comma list; instant vs duration
-    # is auto-detected from the concept list below)
+    # 覆盖概念列表，使用逗号分隔，不使用分号；
+    # 时点型或期间型根据下方概念列表自动识别
     python data/equities/fundamentals/xbrl_download.py --concepts Assets,Revenues,NetIncomeLoss
 
-    # Refresh cached filing dates (Submissions API)
+    # 刷新缓存的申报日期（Submissions API）
     python data/equities/fundamentals/xbrl_download.py --force-filing-dates
 
-Rate limits: SEC EDGAR caps at 10 req/sec. We sleep 0.2s between
-requests — conservative and matches the rest of the SEC downloaders.
+限流：SEC EDGAR 上限为每秒 10 次请求。本脚本在请求间等待 0.2 秒，
+采用保守设置，与其余 SEC 下载器一致。
 """
 
 from __future__ import annotations
@@ -84,9 +75,8 @@ HEADERS = {"User-Agent": "ML4T Book stefan@ml4trading.io"}
 REQUEST_TIMEOUT = 30
 RATE_LIMIT_S = 0.2
 
-# Default CIK → ticker mapping for the 20 large-cap companies used by
-# Chapter 4 NB 04. --ciks overrides this list; unknown CIKs pass
-# through with an empty symbol.
+# 第 4 章 NB 04 使用的 20 家大盘公司默认 CIK 到股票代码映射。--ciks 会覆盖该列表；
+# 未知 CIK 原样保留，symbol 为空。
 DEFAULT_CIK_TO_TICKER: dict[int, str] = {
     320193: "AAPL",
     789019: "MSFT",
@@ -110,7 +100,7 @@ DEFAULT_CIK_TO_TICKER: dict[int, str] = {
     78003: "PFE",
 }
 
-# Instant concepts: balance-sheet items. Period suffix is "I".
+# 时点型概念：资产负债表项目，期间后缀为 "I"
 DEFAULT_INSTANT_CONCEPTS: list[str] = [
     "Assets",
     "StockholdersEquity",
@@ -119,7 +109,7 @@ DEFAULT_INSTANT_CONCEPTS: list[str] = [
     "Liabilities",
 ]
 
-# Duration concepts: income-statement + cash-flow items. No suffix.
+# 期间型概念：利润表与现金流量表项目，不使用后缀
 DEFAULT_DURATION_CONCEPTS: list[str] = [
     "Revenues",
     "NetIncomeLoss",
@@ -136,7 +126,7 @@ DEFAULT_YEARS: list[int] = [2022, 2023, 2024]
 def _fetch_xbrl_frame(
     taxonomy: str, concept: str, unit: str, period: str, verbose: bool = False
 ) -> list[dict] | None:
-    """Fetch one XBRL frame (one concept × one calendar period)."""
+    """获取一个 XBRL frame，即一个概念 × 一个日历期间。"""
     url = XBRL_FRAMES_URL.format(taxonomy=taxonomy, concept=concept, unit=unit, period=period)
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
@@ -145,8 +135,8 @@ def _fetch_xbrl_frame(
             print(f"    {concept}/{period}: request error ({e})")
         return None
     if resp.status_code == 404:
-        # Not all concepts are reported every quarter (e.g. GrossProfit
-        # for banks). 404 is a normal signal, not a failure.
+        # 并非所有概念每季度都会披露，例如银行的 GrossProfit；404 属于正常信号，
+        # 不表示下载失败。
         return []
     if resp.status_code != 200:
         if verbose:
@@ -159,7 +149,7 @@ def _fetch_xbrl_frame(
 
 
 def _get_json(url: str) -> dict | None:
-    """GET one Submissions JSON document, or None if it cannot be read."""
+    """通过 GET 获取一份 Submissions JSON 文档；无法读取时返回 None。"""
     try:
         resp = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
         if resp.status_code != 200:
@@ -170,17 +160,15 @@ def _get_json(url: str) -> dict | None:
 
 
 def _fetch_filing_dates(cik: int) -> dict[str, str]:
-    """Fetch accession → filing_date map for one CIK via Submissions API.
+    """通过 Submissions API 获取一个 CIK 的 accession → filing_date 映射。
 
-    The API splits a filer's history: the most recent filings sit in
-    `filings.recent`, and everything older is paged into the additional
-    documents listed under `filings.files`. A large-cap filer overflows
-    `recent` within a couple of years, so reading it alone leaves older
-    accessions unresolvable — which surfaces downstream as a null
-    `announcement_date` and a row an as-of query silently drops. Measured
-    2026-10-12 on the default 20 CIKs over 2022-2024: 53 of the 312
-    accessions the grid needs are outside `recent`, and all 312 resolve
-    once the paged documents are read.
+    API 将申报机构的历史拆分存放：最新申报位于 `filings.recent`，
+    更早记录则分页保存在 `filings.files` 列出的附加文档中。
+    大盘公司的申报历史在几年内就会超出 `recent` 的容量，因此只读取它会导致更早的申报编号无法解析；
+    下游表现为 `announcement_date` 为空，按时点查询时无提示地丢弃该行。
+    2026-10-12 对默认 20 个 CIK、2022-2024 年范围的实测显示：
+    网格所需的 312 个申报编号中，有 53 个位于 `recent` 之外；
+    读取分页文档后，全部 312 个均可解析。
     """
     data = _get_json(SUBMISSIONS_URL.format(cik_padded=str(cik).zfill(10)))
     if data is None:
@@ -235,17 +223,15 @@ def _build_fundamentals(
     years: list[int],
     verbose: bool = False,
 ) -> pl.DataFrame:
-    """Fetch all requested concept/quarter pairs, filter to target CIKs.
+    """获取全部请求的概念/季度组合，并筛选目标 CIK。
 
-    One record per (cik, period_end), carrying every concept reported for
-    that period and the set of accessions those facts came from. The
-    Frames API returns each fact as it appears in the *latest* filing
-    reporting that period, so a quarter's facts routinely arrive from
-    several filings: the balance sheet from the timely original and the
-    income statement from a later comparative. Keeping the whole set lets
-    `_add_filing_dates` date the row by the last of them.
+    每个 (cik, period_end) 对应一条记录，包含该期间报告的所有概念，
+    以及这些财务事实来源文件的申报编号集合。Frames API 返回的每项财务事实，
+    都取自报告该期间的*最新*申报文件，因此同一季度的内容经常来自多个文件：
+    资产负债表来自按时提交的原始申报，利润表来自后来提交的比较数据。
+    保留完整编号集合，才能让 `_add_filing_dates` 以其中最晚日期标记该行。
     """
-    # (cik, period_end) → record dict accumulating concepts per (cik, quarter)
+    # (cik, period_end) → 记录字典，为每个 (cik, quarter) 累积概念
     records: dict[tuple[int, str], dict] = {}
 
     periods = [(y, q) for y in years for q in range(1, 5)]
@@ -319,7 +305,7 @@ def _add_filing_dates(
     cache_dir: Path,
     force_refresh: bool = False,
 ) -> pl.DataFrame:
-    """Join announcement dates onto the fundamentals panel."""
+    """将公告日期连接到基本面面板。"""
     if df.is_empty():
         return df
 
@@ -354,14 +340,13 @@ def _add_filing_dates(
         }
     )
 
-    # A row's knowledge time is the date the LAST of its facts became public.
-    # Dating it by any earlier one would publish a value before it was filed:
-    # the Frames API hands back restated income-statement facts attributed to a
-    # later comparative, while the balance sheet still comes from the timely
-    # original. Measured 2026-10-12 over the default 20 CIKs, 109 of 118 paired
-    # facts came from a filing other than the one that used to date the row, and
-    # all 109 were filed later - gaps reaching twelve months. Taking the maximum
-    # is conservative: it makes every value available no earlier than it was.
+    # 一行的可知时间是其中最后一项财务事实公开的日期。
+    # 若用更早日期标记，就会在数值申报之前将其视为已公开：
+    # Frames API 返回重述后的利润表数据，来源是后续提交的比较数据，
+    # 而资产负债表仍来自按时提交的原始申报。2026-10-12 对默认 20 个 CIK 的实测显示，
+    # 118 项配对财务事实中，有 109 项来自不同于原先用于标记该行日期的申报文件，
+    # 且这 109 项的提交时间全部更晚，间隔最长达十二个月。
+    # 取最大日期是保守做法，确保任何值都不会早于实际公开时间被使用。
     indexed = df.with_row_index("_row")
     resolved = (
         indexed.select("_row", "accessions")
@@ -377,19 +362,18 @@ def _add_filing_dates(
         .last()
     )
 
-    # How many of the row's facts could not be dated at all. Taking the latest of
-    # only those that resolved would be worse than not dating the row: if the
-    # comparative is the one missing, the row keeps the restated value and gets the
-    # original's date, which is the lookahead this function exists to prevent. A
-    # row whose facts do not all resolve has no knowable knowledge time.
+    # 统计该行有多少项财务事实完全无法确定日期。只取已解析项中的最晚日期，
+    # 比不为该行确定日期更糟：如果缺失的是比较数据的申报日期，该行就会保留重述值，
+    # 却被标记为原始申报日期，造成该函数本应防止的前视偏差。
+    # 只要并非所有财务事实都能解析，就无法确定该行的可知时间。
     unresolved = (
         resolved.group_by("_row", maintain_order=True)
         .agg(pl.col("filing_date").null_count().alias("unresolved"))
         .select("_row", "unresolved")
     )
 
-    # An undated row still records an accession, so its provenance survives; the
-    # as-of query drops it on the null date.
+    # 无法确定日期的行仍记录申报编号，以保留溯源信息；
+    # 按时点查询会因日期为空而丢弃该行。
     fallback = (
         resolved.sort(["_row", "accession"])
         .group_by("_row", maintain_order=True)
@@ -414,7 +398,7 @@ def _add_filing_dates(
 
 
 def _finalize(df: pl.DataFrame, cik_to_ticker: dict[int, str]) -> pl.DataFrame:
-    """Normalize column types + order for the canonical parquet."""
+    """统一字段类型与顺序，生成标准 parquet。"""
     if df.is_empty():
         return df
 
@@ -443,12 +427,11 @@ def _finalize(df: pl.DataFrame, cik_to_ticker: dict[int, str]) -> pl.DataFrame:
 
 
 def _split_concepts(concepts: list[str]) -> tuple[list[str], list[str]]:
-    """Split a user-provided concept list into (instant, duration) buckets.
+    """将用户提供的概念列表分成时点型（instant）和期间型（duration）两组。
 
-    Concepts in DEFAULT_INSTANT_CONCEPTS are instant; everything else is
-    duration. This matches XBRL reality for the concepts we ship with.
-    Users who want to add a new instant concept can extend
-    DEFAULT_INSTANT_CONCEPTS.
+    DEFAULT_INSTANT_CONCEPTS 中的概念属于时点型，其余均为期间型。
+    这与随仓库提供的概念在 XBRL 中的实际定义一致。
+    若要添加新的时点型概念，可以扩展 DEFAULT_INSTANT_CONCEPTS。
     """
     known_instant = set(DEFAULT_INSTANT_CONCEPTS)
     instant = [c for c in concepts if c in known_instant]

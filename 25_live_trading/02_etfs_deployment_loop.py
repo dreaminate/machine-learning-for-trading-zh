@@ -15,70 +15,56 @@
 # ---
 
 # %% [markdown]
-# # ETFs Deployment Loop
+# <a id="etfs-deployment-loop"></a>
 #
-# **Docker image**: `ml4t`
+# # ETF 部署循环
 #
-# **Book Reference**: Chapter 25, Section 25.7 (Operational readiness)
+# **Docker 镜像**：`ml4t`
 #
-# This notebook is the chapter's anchor demonstration of the end-to-end
-# deployment cycle. Where the rest of the book trains, evaluates, and
-# backtests against the frozen 2025-12-31 cut, this notebook is the one
-# place where the data extends past that cut: a live deployment must
-# refresh its inputs, refit the model on the extended history, predict
-# the latest scheduled cross-section, and stage paper-broker orders. The cycle has
-# seven steps:
+# **书中对应内容**：第 25 章第 25.7 节（运行就绪性）
 #
-# 1. **Refresh** ETF bars to the most recent available date through
-#    `ml4t-data`'s `ETFDataManager.update()`.
-# 2. **Recompute** financial features on the extended panel.
-# 3. **Retrain** a Ridge regressor with the regularisation strength the
-#    case study identified, using the financial-only feature subset.
-# 4. **Persist** the deployment artefacts under
-#    `25_live_trading/output/etfs_deployment/`.
-# 5. **Predict** the live window's cross-sections.
-# 6. **Replay** the live window through `ml4t.backtest.Engine` to produce
-#    the offline reference signal tape - the trade record a deterministic
-#    historical replay would have generated.
-# 7. **Stage** the latest scheduled top-K basket for an explicitly armed
-#    Alpaca paper session, then persist a run JSON capturing the
-#    cross-section, the offline tape, and the per-symbol execution
-#    disposition.
+# 本 Notebook 是本章端到端部署周期的核心演示。全书其他部分都基于截至 2025-12-31 的冻结数据进行训练、
+# 评估和回测；本 Notebook 则是唯一会使用超出该截止日期数据的地方：实盘部署必须刷新输入数据、在扩展
+# 历史数据上重新拟合模型、预测最新计划横截面，并暂存模拟经纪商订单。周期包含七个步骤：
 #
-# **Important framing.** This notebook is a deployment-engineering
-# rehearsal, not investment advice. When Alpaca paper credentials are
-# present, refreshed inputs are current, and the explicit opt-in is enabled,
-# the notebook can route the scheduled basket through an Alpaca paper session.
-# The default execution plane is an offline dry run against the reference tape.
+# 1. **刷新**：通过 `ml4t-data` 的 `ETFDataManager.update()`，将 ETF K 线更新到最新可用日期。
+# 2. **重新计算**：在扩展后的面板上计算金融特征。
+# 3. **重新训练**：使用案例研究确定的正则化强度，在仅含金融特征的子集上重新拟合 Ridge 回归器。
+# 4. **持久化**：将部署产物保存在 `25_live_trading/output/etfs_deployment/` 下。
+# 5. **预测**：预测实盘窗口中的横截面。
+# 6. **重放**：通过 `ml4t.backtest.Engine` 重放实盘窗口，生成离线参考信号带——也就是确定性历史重放
+#    本应产生的交易记录。
+# 7. **暂存**：为明确启用的 Alpaca 模拟交易会话暂存最新计划的 top-K 投资组合，随后将包含横截面、
+#    离线信号带和逐代码执行状态的运行记录持久化为 JSON。
 #
-# **Cross-References**
-# - Chapter 6: Strategy research for ETFs (case study setup)
-# - Chapter 8: Financial feature engineering
-# - Chapter 11: Linear models on tabular features
-# - Chapter 25.3: Integrating with Alpaca
-# - Chapter 25.6: Ensuring technical parity through pipeline verification
-# - Chapter 26: Repeated model serving and monitoring
+# **重要说明。** 本 Notebook 是部署工程演练，不构成投资建议。若已配置 Alpaca 模拟交易凭据、输入数据
+# 已刷新到当前日期并明确启用提交选项，Notebook 可将计划投资组合路由到 Alpaca 模拟交易会话。默认执行
+# 模式是基于参考信号带的离线空运行。
 #
-# **Learning Objectives**
-# - Run a full retrain-and-deploy cycle on real ETF data with no mock
-#   components.
-# - Persist deployment artefacts separately from research registry runs.
-# - Stage a basket for Alpaca paper equities and reconcile the intended
-#   basket against the offline reference signal tape produced
-#   by `ml4t.backtest.Engine`.
+# **交叉引用**
+# - 第 6 章：ETF 策略研究（案例设置）
+# - 第 8 章：金融特征工程
+# - 第 11 章：表格特征上的线性模型
+# - 第 25.3 节：接入 Alpaca
+# - 第 25.6 节：通过流水线验证确保技术一致性
+# - 第 26 章：重复模型服务与监控
 #
-# **Prerequisites**
-# - ETF data downloaded under `ML4T_DATA_PATH/etfs/market`.
-# - FRED macro data under `ML4T_DATA_PATH/macro` (for the yield-curve
-#   regime feature).
-# - The ETFs case study's forward-return label parquet and its registry,
-#   by default `case_studies/etfs/labels/fwd_ret_21d.parquet` and
-#   `case_studies/etfs/run_log/registry.db`.
-# - Alpaca paper credentials in `ALPACA_API_KEY` / `ALPACA_SECRET_KEY`
-#   (free at <https://app.alpaca.markets/paper>).
+# **学习目标**
+# - 在真实 ETF 数据上运行完整的重新训练和部署周期，不使用模拟组件。
+# - 将部署产物与研究注册表运行记录分开持久化。
+# - 为 Alpaca 股票模拟交易暂存投资组合，并将目标投资组合与 `ml4t.backtest.Engine` 生成的离线参考
+#   信号带进行对账。
+#
+# **前置条件**
+# - 已下载到 `ML4T_DATA_PATH/etfs/market` 的 ETF 数据。
+# - 位于 `ML4T_DATA_PATH/macro` 的 FRED 宏观数据（用于收益率曲线状态特征）。
+# - ETF 案例研究的前瞻收益标签 Parquet 文件和注册表，默认路径为
+#   `case_studies/etfs/labels/fwd_ret_21d.parquet` 和 `case_studies/etfs/run_log/registry.db`。
+# - Alpaca 模拟交易凭据 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY`（可在 <https://app.alpaca.markets/paper>
+#   免费获取）。
 
 # %%
-"""Refresh, refit, predict, stage a paper basket, and persist its audit record."""
+"""刷新数据、重新拟合、预测、暂存模拟组合，并持久化审计记录。"""
 
 import json
 import logging
@@ -111,9 +97,9 @@ from data import load_etfs, load_macro
 from utils.paths import display_path, get_case_study_dir, get_output_dir, registry_readonly_uri
 from utils.style import COLORS, add_message_title, show_with_alt
 
-# basicConfig is a no-op once a handler exists, and importing the feature libraries installs one,
-# so configuring the root logger here would leave two handlers attached and print every line
-# twice. Give this notebook its own logger and its own handler instead, and leave the root alone.
+# 如果已存在日志处理器，basicConfig 就不会执行任何操作；而导入特征库时会安装处理器，因此在此配置
+# 根日志记录器会造成两个处理器同时存在，每行日志都会打印两次。应为本 Notebook 单独创建日志记录器
+# 和处理器，而不要更改根日志记录器。
 logger = logging.getLogger("etfs_deployment")
 logger.setLevel(logging.INFO)
 logger.propagate = False
@@ -125,32 +111,30 @@ for _noisy in ("ml4t", "mlquant", "mlquant.features"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 # %% tags=["parameters"]
-EXPECTED_RIDGE_CONFIG = "ridge_a1000000.0"  # None reports the registry's pick instead of asserting
+EXPECTED_RIDGE_CONFIG = "ridge_a1000000.0"  # 设为 None 时报告注册表选项，而非要求其必须匹配
 PRIMARY_LABEL = "fwd_ret_21d"
-LIVE_WINDOW_START = "2025-01-01"  # cross-sections from here become "live" predictions
-FORWARD_HORIZON_DAYS = 21  # fwd_ret_21d label horizon (trading days)
+LIVE_WINDOW_START = "2025-01-01"  # 从此日期起的横截面会作为“实盘”预测
+FORWARD_HORIZON_DAYS = 21  # fwd_ret_21d 标签周期（交易日）
 TOP_K = 5
-CASH_BUFFER = 0.02  # share of the account left unallocated, so a next-bar fill is affordable
-REBALANCE_EVERY_N_DAYS = 21  # match the label horizon
+CASH_BUFFER = 0.02  # 账户中保留未分配资金的比例，确保下一根 K 线成交时资金充足
+REBALANCE_EVERY_N_DAYS = 21  # 与标签周期一致
 INITIAL_CASH = 100_000.0
 COMMISSION_RATE = 0.0005
-NOTIONAL_PER_LEG_USD = 5_000.0  # per-leg paper notional for the live submission
-SUBMIT_PAPER_ORDERS = False  # explicit opt-in; the default is an offline dry run
-REFRESH_DATA = False  # if True, call ml4t-data update to pull bars past 2025-12-31
+NOTIONAL_PER_LEG_USD = 5_000.0  # 实盘提交时每条订单腿的模拟名义金额
+SUBMIT_PAPER_ORDERS = False  # 显式启用选项；默认执行离线空运行
+REFRESH_DATA = False  # 为 True 时，调用 ml4t-data update 获取 2025-12-31 之后的 K 线
 
 # %% [markdown]
-# ## 1. Refresh Data
+# <a id="1-refresh-data"></a>
 #
-# The deployment loop's first step is bringing the local ETF panel up to
-# date. `ml4t.data.etfs.ETFDataManager.update()` reads the existing
-# Hive-partitioned parquets, detects the last date per symbol, and pulls
-# only the missing tail from Yahoo. The book ships data through
-# 2025-12-31; this notebook is the only place that knowingly reaches
-# beyond that cut.
+# ## 1. 刷新数据
 #
-# When `REFRESH_DATA=False` the step is skipped and the existing panel is
-# used as-is, which makes the rest of the notebook reproducible against
-# the frozen book data.
+# 部署循环的第一步是将本地 ETF 面板更新到最新。`ml4t.data.etfs.ETFDataManager.update()` 会读取现有
+# Hive 分区 Parquet 文件，识别每个代码的最新日期，并只从 Yahoo 拉取缺失的尾部数据。本书附带的数据
+# 截至 2025-12-31；本 Notebook 是唯一明确使用超出该截止日期数据的位置。
+#
+# 当 `REFRESH_DATA=False` 时会跳过此步骤并直接使用现有面板，使 Notebook 其余部分能够根据本书冻结
+# 数据复现。
 
 # %%
 if REFRESH_DATA:
@@ -172,16 +156,14 @@ else:
     print("Data refresh skipped (REFRESH_DATA=False); using existing 2025-12-31 panel")
 
 # %% [markdown]
-# ## 2. Load Inputs and Compute Features
+# <a id="2-load-inputs-and-compute-features"></a>
 #
-# The financial-only feature pipeline lives in `_etfs_features.py` next to
-# this notebook - it sequences the same `compute_*` functions the case
-# study uses, drops the model-based path (HMM regimes, GARCH), and
-# returns a single panel ready for training. The model-based features
-# would inflate feature count by ~10 columns at the cost of an HMM and a
-# GARCH refit per symbol on every retrain; the deployment trade is to
-# accept a slightly weaker feature set in exchange for a refit that
-# completes in seconds rather than minutes.
+# ## 2. 加载输入并计算特征
+#
+# 仅使用金融特征的流水线位于 Notebook 旁边的 `_etfs_features.py` 中。它按顺序调用案例研究使用的相同
+# `compute_*` 函数，去除模型型特征路径（HMM 状态、GARCH），并返回一个可直接用于训练的面板。模型型特征
+# 会增加约 10 列，但每次重新训练都要为每个代码重新拟合 HMM 和 GARCH；部署时选择略微精简的特征集，
+# 以换取在数秒而非数分钟内完成重新拟合。
 
 # %%
 prices = (
@@ -203,39 +185,34 @@ fc = feature_columns(features)
 print(f"Features: {features.shape}, {len(fc)} feature columns")
 
 # %% [markdown]
-# ## 3. Build Training Matrix and Refit
+# <a id="3-build-training-matrix-and-refit"></a>
 #
-# Training joins features against the case study's `fwd_ret_21d` label
-# parquet on `(timestamp, symbol)`. The label horizon is 21 trading days,
-# so the latest training row sits 21 days before the most recent feature
-# row. Anything in the live window has features but no label and is
-# reserved for prediction only.
+# ## 3. 构建训练矩阵并重新拟合
 #
-# The deployment fit is a **single Ridge regression on the full extended
-# panel** - no walk-forward CV, no per-fold scaling, no hyperparameter
-# search. The regularisation strength comes from the case study rather
-# than from a sweep here, which separates the *research artefact*
-# (registry-stored, CV-evaluated, IC-reported) from the *deployment
-# artefact* (single fit, full history, governed path).
+# 训练时会根据 `(timestamp, symbol)` 将特征与案例研究的 `fwd_ret_21d` 标签 Parquet 文件连接。标签
+# 周期为 21 个交易日，因此训练集中的最新行位于最近特征行之前 21 天。实盘窗口内的数据有特征但没有
+# 标签，只用于预测。
 #
-# ### Where the regularisation strength comes from
+# 部署拟合是对完整扩展面板进行**单次 Ridge 回归**——不执行滚动窗口交叉验证、不逐折缩放，也不搜索
+# 超参数。正则化强度来自案例研究，而非在此处重新搜索；这使*研究产物*（保存在注册表中、经过交叉验证、
+# 报告 IC）与*部署产物*（单次拟合、使用完整历史、通过治理流程）彼此分离。
 #
-# A borrowed hyperparameter that sits in the parameters cell as a literal is a number nobody can
-# check: the registry's leader can move on the next sweep and nothing here would notice. The cell
-# below asks the registry which Ridge configuration leads on validation IC for this label, reads
-# the alpha out of that run's resolved specification, and checks the answer against
-# `EXPECTED_RIDGE_CONFIG`. Setting that pin to `None` reports the registry's pick instead of
-# asserting it, which is what to do when the case study is deliberately re-swept.
+# <a id="where-the-regularisation-strength-comes-from"></a>
 #
-# The pin names a **configuration**, not a training hash. A refit re-keys the hash while selecting
-# the same configuration, so a hash pin would fire on runs where nothing had changed.
+# ### 正则化强度的来源
 #
-# `registry_readonly_uri` opens the registry with `mode=ro` and adds `immutable=1` only where it
-# is true. A live registry is a WAL database that sweeps write to concurrently, and an immutable
-# connection ignores the -wal file and reads the pre-WAL main file, which would show up here as
-# a stale leader or as a table that appears not to exist. A downloaded artifact bundle is the
-# other case: its tree is left unwritable, and there the flag is what lets a WAL reader open the
-# file at all.
+# 若在参数单元中以字面值写入借用的超参数，就会成为无人检查的数值：注册表的领先配置可能会在下一次
+# 搜索中变化，而此处不会察觉。下方单元会查询注册表，找出此标签在验证 IC 上排名最高的 Ridge 配置，
+# 从该运行已解析的参数中读取 alpha，并与 `EXPECTED_RIDGE_CONFIG` 核对。将该固定值设为 `None` 时，
+# 会报告注册表当前选择，而不强制断言；如果有意重新搜索案例研究，应采用这种设置。
+#
+# 固定值标识的是**配置**，而不是训练哈希。重新拟合时，即使选择了相同配置，哈希也会改变，因此若固定
+# 哈希，在配置未变的运行中也会触发。
+#
+# `registry_readonly_uri` 会以 `mode=ro` 打开注册表，并仅在确有必要时添加 `immutable=1`。实时注册表
+# 是一个由参数搜索并发写入的 WAL 数据库；不可变连接会忽略 -wal 文件并读取 WAL 之前的主文件，因此此处
+# 可能读到过时的领先配置，或显示某张表似乎不存在。另一种情况是下载的产物包，其目录树不可写；此时该
+# 标志可以让 WAL 读取器打开文件。
 
 # %%
 etfs_dir = get_case_study_dir("etfs")
@@ -264,8 +241,8 @@ if winner is None:
 SOURCE_CONFIG, source_spec_json, source_ic = winner
 source_spec = json.loads(source_spec_json)
 
-# Every fold of a sweep configuration is fitted at one alpha; a set with more than one member
-# would mean the configuration name no longer identifies a single regularisation strength.
+# 每个参数搜索配置的所有折都使用同一个 alpha 拟合；若该集合含有多个值，就意味着配置名无法再标识
+# 唯一的正则化强度。
 fold_alphas = {
     params["alpha"]
     for params in source_spec["computation"]["model"]["effective_params_by_fold"].values()
@@ -274,12 +251,11 @@ if len(fold_alphas) != 1:
     raise RuntimeError(f"{SOURCE_CONFIG} was fitted at more than one alpha: {sorted(fold_alphas)}")
 RIDGE_ALPHA = float(fold_alphas.pop())
 
-# The artefacts the source run read are what its feature set was; "label" is the target, not a
-# feature family.
+# 源运行读取的产物决定了其特征集；"label" 是目标变量，不是特征族。
 SOURCE_FEATURE_SETS = sorted(set(source_spec["computation"]["feature_artifacts"]) - {"label"})
 
-# `_etfs_features.compute_financial_features` builds exactly the financial families, so this names
-# what was fitted above rather than restating an intention.
+# `_etfs_features.compute_financial_features` 会精确构建金融特征族，因此此处记录的是上方实际拟合的
+# 内容，而非重申计划。
 DEPLOYED_FEATURE_SETS = ["financial"]
 
 assert EXPECTED_RIDGE_CONFIG in (None, SOURCE_CONFIG), (
@@ -294,14 +270,11 @@ dropped_feature_sets = sorted(set(SOURCE_FEATURE_SETS) - set(DEPLOYED_FEATURE_SE
 print(f"  dropped here: {dropped_feature_sets or 'none'}")
 
 # %% [markdown]
-# Whatever the run prints as dropped is the cost of the transfer. This notebook fits the financial
-# families alone, because an HMM and a GARCH refit per symbol on every data update is what the
-# deployment declines to pay for, and the configuration it borrows from was tuned on whichever
-# families the registry records against it. An alpha selected against one feature set is not
-# selected against another, so with anything in that dropped list the number below is a starting
-# point carried over from research rather than a tuned value for the model actually fitted here.
-# Nothing in this notebook re-derives it, and a deployment that wanted it re-derived would sweep on
-# its own feature set.
+# 运行时列出的被舍弃特征就是迁移成本。本 Notebook 只拟合金融特征族，因为部署不愿意在每次数据更新时
+# 为每个代码重新拟合 HMM 和 GARCH；而继承的配置是根据注册表记录的特征族调优的。针对一种特征集选出的
+# alpha 不适用于另一种特征集，因此只要下方列出有被舍弃的特征，该数值就只是从研究阶段沿用的起点，
+# 并非针对此处实际拟合模型调出的值。本 Notebook 不会重新推导 alpha；若部署需要重新推导，就应基于
+# 自身特征集执行搜索。
 
 # %%
 labels = pl.read_parquet(labels_path)
@@ -309,13 +282,14 @@ panel = features.join(labels, on=["timestamp", "symbol"], how="inner")
 print(f"Joined panel: {len(panel):,} rows over {panel['symbol'].n_unique()} symbols")
 
 # %% [markdown]
-# ### Lookahead Guard
+# <a id="lookahead-guard"></a>
 #
-# `fwd_ret_21d` at timestamp `t` reads the price `t + 21 trading days` into the future. If training cuts at
-# `t = LIVE_WINDOW_START - 1 day`, the labels for the final 21 trading days of training were computed from
-# prices that are themselves inside the live window - the prices we are about to predict against. To
-# keep training strictly upstream of the live window, the train mask cuts at `LABEL_AVAILABLE_AS_OF`, which
-# is the last trading day whose forward-horizon label realizes before `LIVE_WINDOW_START`.
+# ### 前瞻信息防护
+#
+# 时间戳 `t` 对应的 `fwd_ret_21d` 标签会读取 `t + 21 trading days` 的未来价格。若训练集截至
+# `t = LIVE_WINDOW_START - 1 day`，训练期最后 21 个交易日的标签就会使用实盘窗口内的价格计算，
+# 而这些正是我们即将进行预测时所针对的价格。为使训练严格早于实盘窗口，训练掩码截至
+# `LABEL_AVAILABLE_AS_OF`——即其前瞻周期标签在 `LIVE_WINDOW_START` 前完成的最后一个交易日。
 
 # %%
 trading_days = panel.select("timestamp").unique().sort("timestamp")["timestamp"].to_list()
@@ -349,13 +323,12 @@ print(f"Training rows: {len(X_train):,} | features: {len(fc)} | α = {RIDGE_ALPH
 print(f"Coefficient L2 norm: {np.linalg.norm(model.coef_):.4f}  intercept: {model.intercept_:.6f}")
 
 # %% [markdown]
-# ## 4. Persist the Deployment Artefact
+# <a id="4-persist-the-deployment-artefact"></a>
 #
-# The artefact is written to a chapter-local path so it cannot drift into
-# the case-study research registry. Each run records the data range used,
-# the training timestamp, the source case-study configuration, and the
-# feature column order. The column order is part of the contract because
-# the predict step depends on column-positional alignment.
+# ## 4. 持久化部署产物
+#
+# 产物会写入本章目录下的路径，避免混入案例研究注册表。每次运行都会记录所用数据范围、训练时间戳、来源
+# 案例研究配置和特征列顺序。列顺序属于接口契约的一部分，因为预测步骤依赖按列位置对齐。
 
 # %%
 ARTIFACT_DIR = get_output_dir(25, "etfs_deployment")
@@ -389,8 +362,8 @@ training_metadata = {
     "ridge_alpha": RIDGE_ALPHA,
     "source_case_study": "etfs",
     "source_config_name": SOURCE_CONFIG,
-    "source_config_feature_sets": SOURCE_FEATURE_SETS,  # what the alpha was tuned on
-    "deployed_feature_sets": DEPLOYED_FEATURE_SETS,  # what this fit used
+    "source_config_feature_sets": SOURCE_FEATURE_SETS,  # 调优 alpha 时使用的特征集合
+    "deployed_feature_sets": DEPLOYED_FEATURE_SETS,  # 此次拟合实际使用的特征集合
     "intercept": float(model.intercept_),
     "coef_l2_norm": float(np.linalg.norm(model.coef_)),
 }
@@ -400,28 +373,25 @@ with open(ARTIFACT_DIR / "training_metadata.json", "w") as f:
 print(f"Artefact written to {display_path(ARTIFACT_DIR)}")
 
 # %% [markdown]
-# ## 5. Predict the Live Window
+# <a id="5-predict-the-live-window"></a>
 #
-# Predictions cover every cross-section from `LIVE_WINDOW_START` onward.
-# Rows with all-null features are dropped; remaining nulls flow through
-# the persisted imputer. The same prediction tape feeds both downstream
-# paths - the offline `Engine` replay (§7) and the staged Alpaca paper
-# submission (§8) - so any divergence in their behaviour traces back to
-# fill-timing or broker-side details rather than model output.
+# ## 5. 预测实盘窗口
+#
+# 预测覆盖从 `LIVE_WINDOW_START` 起的每个横截面。特征全为空的行会被丢弃，其余空值由持久化的填补器
+# 处理。同一份预测带会供两个下游路径使用：离线 `Engine` 重放（§7）和暂存 Alpaca 模拟交易订单（§8）。
+# 因此，若两者行为不同，原因应追溯到成交时序或经纪商端细节，而非模型输出。
 
 # %%
 live_mask = pl.col("timestamp") >= pl.lit(LIVE_WINDOW_START).str.to_date()
-# Drop only rows whose entire feature row is null (no signal); rows with a
-# few warmup-incomplete columns flow through the persisted SimpleImputer
-# (median fill), matching the training pipeline above.
+# 只丢弃整行特征都为空（没有信号）的数据行；只有少数预热期特征不完整的行仍会送入持久化
+# SimpleImputer（以中位数填补），与上方训练流水线保持一致。
 live_panel = features.filter(live_mask).select(["timestamp", "symbol", *fc])
 live_panel = live_panel.filter(~pl.all_horizontal([pl.col(c).is_null() for c in fc]))
 X_live = live_panel.select(fc).to_numpy()
 preds = model.predict(scaler.transform(imputer.transform(X_live)))
 predictions = live_panel.select(["timestamp", "symbol"]).with_columns(pl.Series("score", preds))
-# The live window must reach the end of the feature panel: a prediction tape that stops short is
-# how a deployment silently scores a stale cross-section. Comparing against `predictions` itself
-# would compare the frame with a copy of its own column and could not fail.
+# 实盘窗口必须覆盖特征面板的末尾：若预测带提前结束，部署就会静默地对过时横截面评分。若拿
+# `predictions` 自身作比较，就等于将数据框与自身列的副本比较，不可能检测出问题。
 assert predictions["timestamp"].max() == features["timestamp"].max(), (
     f"Predictions stop at {predictions['timestamp'].max()} but features run to "
     f"{features['timestamp'].max()}; the newest cross-section carries no score."
@@ -431,28 +401,25 @@ print(
 )
 
 # %% [markdown]
-# ## 6. Build the Cross-Sectional Strategy
+# <a id="6-build-the-cross-sectional-strategy"></a>
 #
-# The deployment strategy holds the top-`TOP_K` predicted ETFs equal-
-# weighted, rebalancing every `REBALANCE_EVERY_N_DAYS` trading days. The
-# `on_data` interface is identical to every other strategy in this
-# chapter: receive the bar dictionary, look up the prediction frame for
-# the current timestamp, compute target weights, route orders.
+# ## 6. 构建横截面策略
 #
-# Positions are sized against the broker's current account value rather than `INITIAL_CASH`, so
-# leverage stays constant as profit and loss accrue, and against slightly less than all of it.
-# `CASH_BUFFER` exists because the order is sized on the current bar's close and fills at the next
-# bar's: an overnight move against the position, plus commission, makes a basket sized at the full
-# account value unaffordable, and the broker answers that by refusing the last leg rather than by
-# filling it smaller. Two per cent is a margin measured on this window, not a guarantee - a basket that
-# gaps up about two per cent overnight is unaffordable again - and the disposition check below is
-# what turns that into a stop rather than a quietly short basket.
+# 部署策略会对预测值排名前 `TOP_K` 的 ETF 等权持有，每隔 `REBALANCE_EVERY_N_DAYS` 个交易日再平衡。
+# `on_data` 接口与本章其他策略完全相同：接收 K 线字典，查找当前时间戳对应的预测表，计算目标权重，
+# 并发送订单。
+#
+# 仓位会按经纪商当前账户价值计算，而非使用 `INITIAL_CASH`，这样盈亏累积时杠杆保持不变；同时会留出
+# 少量现金。设置 `CASH_BUFFER` 是因为订单按当前 K 线收盘价确定规模，却在下一根 K 线上成交：若隔夜
+# 价格朝不利方向波动并加上手续费，按完整账户价值建仓的组合就可能超出可用资金。经纪商会拒绝最后一条
+# 订单腿，而非自动缩小成交数量。2% 是根据当前窗口设定的余量，不构成保证——若组合隔夜跳空上涨约 2%，
+# 资金仍可能不足。下方状态检查会将此情况转为明确停止，而不是悄悄形成空头组合。
 
 
 # %%
-# compliance: skip cell_size - one Strategy binds predictions, broker, and the signal log
+# compliance: skip cell_size - 一个 Strategy 连接预测、经纪商和信号日志
 class CrossSectionalRidgeStrategy(Strategy):
-    """Top-K equal-weight basket from the persisted Ridge predictions."""
+    """根据持久化的 Ridge 预测构建 Top-K 等权组合。"""
 
     def __init__(
         self,
@@ -499,8 +466,7 @@ class CrossSectionalRidgeStrategy(Strategy):
             qty = float(position.quantity) if position is not None else 0.0
 
             if symbol in target_set:
-                # Held symbol with no bar this period: hold through the gap
-                # rather than treating absence as an exit signal.
+                # 持仓代码在此周期没有 K 线时，应在缺口期间继续持有，而不是将数据缺失视为退出信号。
                 if symbol not in prices:
                     continue
                 weight = 1.0 / self.top_k
@@ -533,17 +499,15 @@ class CrossSectionalRidgeStrategy(Strategy):
 
 
 # %% [markdown]
-# ## 7. Offline Reference Tape through `ml4t.backtest.Engine`
+# <a id="7-offline-reference-tape-through-ml4tbacktestengine"></a>
 #
-# Replaying the live window through `ml4t.backtest.Engine` with
-# `NEXT_BAR` execution produces the offline reference signal tape: every
-# rebalance the deployment would have made if the loop had run live each
-# day from `LIVE_WINDOW_START` through the latest available date. This
-# tape is the deterministic counterfactual the §9 reconciliation
-# compares against. The question is not "did the live broker fill at
-# the same price as the backtest" (it cannot because fills happen at live
-# market prices) but "did the live broker receive the same basket on
-# the latest rebalance date as the offline replay produced."
+# ## 7. 通过 `ml4t.backtest.Engine` 生成离线参考信号带
+#
+# 使用 `NEXT_BAR` 执行方式，通过 `ml4t.backtest.Engine` 重放实盘窗口，生成离线参考信号带：如果部署循环
+# 从 `LIVE_WINDOW_START` 起每天运行至最新可用日期，期间会进行的每次再平衡都会记录在其中。§9 对账时会
+# 将此信号带作为确定性反事实基准。要回答的问题不是“实盘经纪商是否以与回测相同的价格成交”（实盘成交
+# 使用市场价格，本就无法保证相同），而是“在最近一次再平衡日，实盘经纪商是否收到了与离线重放相同的
+# 投资组合”。
 
 # %%
 live_prices = prices.filter(pl.col("timestamp") >= pl.lit(LIVE_WINDOW_START).str.to_date())
@@ -574,16 +538,14 @@ print(f"Backtest total return: {backtest_results['total_return_pct']:.2f}%")
 print(f"Backtest signals: {len(strategy_backtest.signal_log)}")
 
 # %% [markdown]
-# The replay is read below as the deterministic record of what the deployment would have done, so
-# an order it emitted and the broker refused has to stop it being read that way. The same four
-# buckets the live leg reports apply here: a signal the strategy logged is intended, and only a
-# filled order is accepted. Sizing every leg at the full account value produced eight refusals
-# over this window before `CASH_BUFFER` existed, and nothing in the notebook looked.
+# 下方会将重放结果视为部署原本会执行的确定性记录，因此若经纪商拒绝了策略发出的订单，就不能再如此
+# 解读。这里使用与实盘提交相同的四类状态：策略日志中的信号属于目标订单，只有已成交订单才算接受。设置
+# `CASH_BUFFER` 之前，本窗口中所有订单腿均按完整账户价值计算，导致八次拒绝，而 Notebook 中没有任何
+# 检查发现这一问题。
 #
-# An order still pending on the last bar is a different thing and is counted separately. Under
-# `NEXT_BAR` the engine fills an order at the start of the following bar, and the final bar has
-# no following bar, so a rebalance that lands on the last day of the window leaves its whole
-# basket unfilled. That is the replay running out of tape, not the broker refusing anything.
+# 最后一根 K 线上仍处于待处理状态的订单属于另一种情况，会单独计数。在 `NEXT_BAR` 模式下，引擎会在
+# 下一根 K 线开始时成交订单；而最后一根 K 线后面没有下一根 K 线，因此若窗口最后一天触发再平衡，整个
+# 组合都会处于未成交状态。这是重放数据带已经结束，并非经纪商拒绝订单。
 
 # %%
 last_bar_ts = engine_backtest.equity_curve[-1][0]
@@ -609,15 +571,15 @@ assert not refused, (
 )
 
 # %% [markdown]
-# ### What the replay looks like over the window
+# <a id="what-the-replay-looks-like-over-the-window"></a>
 #
-# The return above is one number for a year, and it hides the two things a deployment review asks
-# first: whether the strategy made its money steadily or in one stretch, and how deep it went
-# underwater on the way. A single figure answers both, and neither is available from the summary.
+# ### 整个窗口内的重放结果
 #
-# This is the offline reference tape, not a live result. It is what a deterministic replay of the
-# live window would have produced, and it exists to be reconciled against the basket actually
-# staged below.
+# 上方的年度收益只有一个数值，却掩盖了部署审查首先需要了解的两个问题：策略的盈利是持续产生的，还是
+# 集中在某一时段；以及期间最大回撤有多深。单张图可以同时回答这两个问题，而汇总数据无法展示。
+#
+# 这是离线参考信号带，不是实盘结果。它表示对实盘窗口进行确定性重放时会产生什么，用于与下方实际暂存的
+# 投资组合对账。
 
 # %%
 equity_dates = [ts for ts, _ in engine_backtest.equity_curve]
@@ -647,17 +609,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Live Submission through Alpaca Paper Equities
+# <a id="8-live-submission-through-alpaca-paper-equities"></a>
 #
-# The execution leg stages the **latest scheduled** rebalance basket for
-# Alpaca paper equities. The offline tape from §7 already shows what the
-# deployment would have done across the entire live window; this step
-# answers the smaller, sharper question: *does the intended basket agree
-# with the schedule-aware offline reference?*
+# ## 8. 通过 Alpaca 股票模拟交易提交订单
 #
-# A broker session opens only when three controls agree: refreshed data,
-# explicit order opt-in, and Alpaca paper credentials. The default path is
-# an offline dry run and never opens a broker connection.
+# 执行阶段会为 Alpaca 股票模拟交易暂存**最近一次计划再平衡**的投资组合。§7 中的离线信号带已经展示
+# 了整个实盘窗口内部署会执行的操作；本步骤回答一个范围更小、更明确的问题：*计划投资组合是否与考虑
+# 调度时间的离线参考一致？*
+#
+# 只有三项控制条件同时满足，才会开启经纪商会话：数据已刷新、已明确启用订单提交、已配置 Alpaca 模拟交易
+# 凭据。默认路径是离线空运行，绝不会连接经纪商。
 
 # %%
 ALPACA_API_KEY = os.environ.get("ALPACA_API_KEY")
@@ -665,8 +626,7 @@ ALPACA_SECRET_KEY = os.environ.get("ALPACA_SECRET_KEY")
 HAS_ALPACA = bool(ALPACA_API_KEY and ALPACA_SECRET_KEY)
 latest_prediction_ts = predictions["timestamp"].max()
 
-# The strategy's rebalance log is authoritative for schedule alignment,
-# including rebalances that generate no orders because holdings are unchanged.
+# 策略的再平衡日志是调度对齐的权威依据，也包括因持仓未变而没有生成订单的再平衡记录。
 latest_rebalance = strategy_backtest.rebalance_log[-1]
 deployment_ts = latest_rebalance["timestamp"]
 deployment_ts = deployment_ts.date() if hasattr(deployment_ts, "date") else deployment_ts
@@ -688,8 +648,7 @@ else:
     print("Execution plane is an offline dry run; no broker connection will be opened.")
 
 
-# Select the latest scheduled rebalance cross-section, not an arbitrary
-# between-rebalance date.
+# 选择最近一次计划再平衡对应的横截面，而非两次再平衡之间任意一天的数据。
 latest_ts = deployment_ts
 latest_cross_section = (
     predictions.filter(pl.col("timestamp") == latest_ts).sort("score", descending=True).head(TOP_K)
@@ -703,18 +662,19 @@ print(f"Top-{TOP_K} basket:")
 basket
 
 # %% [markdown]
-# ### Submission Routine
+# <a id="submission-routine"></a>
 #
-# `submit_basket` iterates the latest scheduled top-K cross-section and computes share quantities from
-# `NOTIONAL_PER_LEG_USD`, and routes each leg as an async market order. Per-leg status is one of:
-# `submitted` (accepted by the broker), `submit_failed` (broker rejected and captured in `error`),
-# `no_ref_price` (price missing for the leg), or `dry_run`. The four-bucket breakdown
-# downstream (`intended / attempted / accepted / failed`) is computed from these statuses so the run record
-# captures basket disposition at the granularity the Ch26 monitoring layer expects.
+# ### 提交流程
+#
+# `submit_basket` 遍历最近一次计划再平衡的 top-K 横截面，根据 `NOTIONAL_PER_LEG_USD` 计算股数，并将每条
+# 订单腿作为异步市价单发送。每条订单腿的状态有四种：`submitted`（经纪商已接受）、`submit_failed`
+#（经纪商拒绝，详情记录在 `error` 中）、`no_ref_price`（缺少参考价格）和 `dry_run`。下游会根据这些
+# 状态计算四类结果（`intended / attempted / accepted / failed`），使运行记录的组合处置粒度符合第 26 章
+# 监控层的预期。
 
 
 # %%
-# compliance: skip cell_size - one async loop binds broker submission and per-leg status
+# compliance: skip cell_size - 一个异步循环负责经纪商订单提交和逐腿状态记录
 async def submit_basket(rows: list[dict]) -> list[dict]:
     if broker is not None:
         await broker.connect()
@@ -745,8 +705,8 @@ async def submit_basket(rows: list[dict]) -> list[dict]:
                 )
                 record["status"] = "submitted"
                 record["qty"] = qty
-                # An ``order.id`` of 0 is a legitimate value in some broker
-                # client states; ``or`` would fall back to ``str(order)``.
+                # 在某些经纪商客户端状态中，``order.id`` 为 0 是合法值；使用 ``or`` 会错误回退到
+                # ``str(order)``。
                 oid = getattr(order, "id", None)
                 record["order_id"] = oid if oid is not None else str(order)
             except Exception as exc:
@@ -763,16 +723,16 @@ async def submit_basket(rows: list[dict]) -> list[dict]:
 exec_results = run_async(submit_basket(basket.to_dicts()))
 
 # %% [markdown]
-# ### Four buckets, not one status
+# <a id="four-buckets-not-one-status"></a>
 #
-# A leg of the basket can end up in one of four places, and collapsing them loses the thing worth
-# monitoring. **Intended** is every symbol the strategy selected. **Attempted** is the subset that
-# actually reached the broker, which excludes a dry run and a leg with no reference price.
-# **Accepted** is what the broker acknowledged, and **failed** is what it rejected.
+# ### 四类状态，而非单一状态
 #
-# The gap between intended and accepted is where a deployment quietly stops matching its research.
-# A run that intended five and accepted three has a two-name difference from the strategy it is
-# supposed to be running, and no equity curve will show that.
+# 投资组合中的每条订单腿最终会处于四种状态之一；将它们合并会丢失值得监控的信息。**目标订单**是策略
+# 选中的所有代码。**已尝试**是实际发送到经纪商的子集，不包括空运行和缺少参考价格的订单腿。**已接受**
+# 是经纪商已确认的订单，**失败**是经纪商拒绝的订单。
+#
+# 目标订单与已接受订单之间的差异，正是部署悄悄偏离研究结果的地方。若某次运行计划交易五只股票，却只有
+# 三只被接受，那么实际执行策略与目标策略相差两只股票，而权益曲线不会显示这一点。
 
 # %%
 SUBMIT_ATTEMPTED_STATUSES = {"submitted", "submit_failed"}
@@ -809,27 +769,25 @@ exec_summary = pl.DataFrame(
 exec_summary
 
 # %% [markdown]
-# ## 9. Reconcile Live Basket against Offline Reference
+# <a id="9-reconcile-live-basket-against-offline-reference"></a>
 #
-# The offline reference tape from §7 is the deterministic record of every
-# rebalance the deployment would have made across the live window under
-# `NEXT_BAR` historical replay. The live submission in §8 builds a fresh
-# top-K basket from the latest scheduled cross-section (`latest_ts`). The
-# reconciliation below compares that intended basket with the strategy's
-# recorded target basket on the same date.
+# ## 9. 将实盘组合与离线参考对账
 #
-# Schedule alignment matters: comparing a scheduled offline rebalance with
-# an arbitrary daily cross-section is not a parity test. The strategy's
-# rebalance log records every target basket, including unchanged holdings
-# that produce no orders.
+# §7 的离线参考信号带，是使用 `NEXT_BAR` 历史重放时，部署在整个实盘窗口内会进行的所有再平衡的确定性
+# 记录。§8 中的实盘提交会根据最近一次计划横截面（`latest_ts`）构建新的 top-K 组合。下方对账会在同一
+# 日期比较该目标组合和策略记录的目标组合。
+#
+# 调度对齐很重要：将计划中的离线再平衡与任意日期的横截面相比，不算一致性测试。策略再平衡日志记录了
+# 每个目标组合，包括持仓不变、未产生订单的组合。
 
 # %% [markdown]
-# ### Flattening the offline tape
+# <a id="flattening-the-offline-tape"></a>
 #
-# The strategy's signal log is a list of dicts carrying a timestamp object. The reconciliation
-# below compares baskets by date, so the log is flattened to date, symbol, side and share delta,
-# with the timestamp reduced to a date string. Sorting makes two runs over the same window
-# comparable without depending on the order the engine happened to emit signals in.
+# ### 展平离线信号带
+#
+# 策略信号日志是包含时间戳对象的字典列表。下方对账按日期比较投资组合，因此会将日志展平为日期、代码、
+# 方向和股数变化，并将时间戳转换为日期字符串。排序后即可比较在相同窗口内的两次运行，不依赖引擎偶然
+# 产生信号的先后顺序。
 
 
 # %%
@@ -867,13 +825,12 @@ assert not only_offline and not only_live, (
 )
 
 # %% [markdown]
-# ## 10. Persist Run Metadata
+# <a id="10-persist-run-metadata"></a>
 #
-# The deployment loop's last act is writing the run record. Each entry
-# captures what Chapter 26's monitoring layer needs to reason about the
-# deployment over time: data range, artefact pointer, latest
-# cross-section, the offline reference tape, and the live execution
-# disposition.
+# ## 10. 持久化运行元数据
+#
+# 部署循环的最后一步是写入运行记录。每条记录都会捕获第 26 章监控层进行持续部署分析所需的信息：数据
+# 范围、产物路径、最新横截面、离线参考信号带和实盘执行状态。
 
 # %%
 run_record = {
@@ -917,38 +874,24 @@ with open(run_path, "w") as f:
 print(f"Run metadata: {display_path(run_path)}")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **No mock components when Alpaca credentials are present; otherwise the
-#   execution plane is an offline dry-run replay.** Both modes share the
-#   same prediction tape and offline reference; only the broker session
-#   differs.
-# - **Training cuts at `LABEL_AVAILABLE_AS_OF`, not `LIVE_WINDOW_START - 1`.**
-#   The `fwd_ret_21d` label at the live-window boundary would read 21 days
-#   of future prices that themselves live inside the prediction window;
-#   restricting the train mask to `LABEL_AVAILABLE_AS_OF` keeps the fit
-#   strictly upstream of the live window. Both `feature_cutoff_date` and
-#   `label_available_as_of` are persisted in `training_metadata.json`.
-# - **The four-bucket basket (`intended / attempted / accepted / failed`)
-#   is the Ch26 monitoring contract.** Run records carry each bucket
-#   separately so an alert on `failed_basket` can be wired without
-#   re-parsing per-leg statuses.
-# - **The deployment artefact is governed separately from the case study's
-#   research registry.** Hyperparameters cross over from research to
-#   deployment; trained weights do not - the deployment fit uses the
-#   extended panel and a single train pass, not the case study's
-#   walk-forward CV.
-# - **The financial-only feature subset is a deliberate operational
-#   simplification, and it is not free.** Dropping the model-based
-#   families makes the refit complete in seconds instead of minutes. It
-#   also means the alpha this notebook borrows may have been selected
-#   against a feature set the deployment does not use, which the run
-#   prints as a dropped list rather than leaving implicit. What that
-#   costs in forecast quality is not measured here; measuring it means
-#   sweeping on the deployment's own feature set.
-# - **This notebook refits once per run, and does not decide how often to
-#   run.** Prediction and the offline reference could be re-run daily
-#   against a persisted artefact while the refit happens far less often.
-#   Nothing here implements that split - the artefact carries
-#   `trained_at` so a scheduler can, and Chapter 26 picks up the
-#   cadence-decoupling discussion.
+# ## 要点总结
+#
+# - **配置 Alpaca 凭据时不使用模拟组件；否则执行层采用离线空运行重放。** 两种模式共用相同的预测带和离线
+#   参考信号，区别只有经纪商会话。
+# - **训练截止于 `LABEL_AVAILABLE_AS_OF`，而不是 `LIVE_WINDOW_START - 1`。** 实盘窗口边界处的
+#   `fwd_ret_21d` 标签会读取未来 21 天价格，这些价格本身就在预测窗口内；将训练掩码限制在
+#   `LABEL_AVAILABLE_AS_OF`，可以确保拟合数据严格早于实盘窗口。`feature_cutoff_date` 和
+#   `label_available_as_of` 都会持久化到 `training_metadata.json`。
+# - **四类订单状态（`intended / attempted / accepted / failed`）构成第 26 章的监控契约。** 运行记录会
+#   分别保存每类信息，因此可直接针对 `failed_basket` 设置告警，无需重新解析逐腿状态。
+# - **部署产物与案例研究注册表分开管理。** 超参数会从研究阶段沿用到部署阶段，但不会沿用训练权重——
+#   部署拟合使用扩展面板进行一次训练，而非案例研究中的滚动窗口交叉验证。
+# - **仅使用金融特征子集是有意的运行简化，但并非没有代价。** 去除模型型特征族可将重新拟合时间从数
+#   分钟缩短至数秒。另一方面，本 Notebook 沿用的 alpha 可能是在部署未使用的特征集上选出的；运行时会
+#   将被舍弃特征列出，而不隐瞒这一点。本例没有衡量其对预测质量的影响；要测量这一影响，需针对部署
+#   自身的特征集重新搜索。
+# - **本 Notebook 每次运行只重新拟合一次，但不决定运行频率。** 可以每天基于持久化产物重新执行预测和
+#   离线参考，而模型拟合频率低得多。此处未实现这种分离——产物中包含 `trained_at`，供调度器使用；
+#   第 26 章会继续讨论运行频率解耦。

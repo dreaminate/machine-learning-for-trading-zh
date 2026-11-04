@@ -14,62 +14,68 @@
 # ---
 
 # %% [markdown]
-# # Which return sources actually diversify each other
+# <a id="which-return-sources-actually-diversify-each-other"></a>
 #
-# **Docker image**: `ml4t`
+# # 哪些收益来源真正能够相互分散风险
 #
-# ## Purpose
-# An allocator needs things to allocate between, and the useful question about a candidate is not
-# whether it earned a premium but whether it earns one when the others do not. This notebook works
-# through the published evidence on that, using close to a century of factor returns from AQR and
-# Kenneth French's data library.
+# **Docker 镜像**：`ml4t`
 #
-# Three things get separated that are easy to run together. Whether a factor's premium is real, on
-# a bar appropriate to a literature that has tested hundreds of candidates. Whether two factors
-# diversify each other, and whether there is a reason for it beyond the sample. And whether a
-# factor pays when a portfolio most needs it to, which is a question the available evidence can
-# describe and cannot test.
+# <a id="purpose"></a>
 #
-# ## Learning objectives
+# ## 目的
+# 配置器需要可以进行配置的资产；对于候选资产，有用的问题不是它是否获得了溢价，而是其他资产没有溢价时它是否仍能获得溢价。本 notebook 使用 AQR 和 Kenneth French 数据库中近一个世纪的因子收益，梳理已发表的相关证据。
 #
-# - Compute a serial-correlation-corrected t-statistic for a factor's mean return, and judge it
-#   against a threshold appropriate to the number of candidates the literature has tried.
-# - Measure the correlation between two factors across asset classes, and separate a correlation
-#   that has a structural explanation from one that does not.
-# - Read a crisis-window table without treating a set of windows chosen after the fact as a test
-#   of anything.
-# - Split a factor's history at its publication date and say precisely what a weaker second half
-#   does and does not establish.
+# 本文将三个容易混为一谈的问题分开处理：因子溢价是否真实，并以适用于检验过数百个候选项的文献标准进行衡量；两个因子是否相互分散风险，以及这种关系是否有样本之外的原因；还有组合最需要因子收益时，该因子是否能发挥作用——现有证据可以描述这一问题，但不能对其进行检验。
 #
-# ## Book reference
-# Chapter 17, Section 17.4 (Defining baseline allocators).
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# - None. Everything here comes from AQR and Fama-French published series, not from the case
-#   studies.
+# - 计算经过序列相关校正的因子平均收益 t 统计量，并根据相关文献测试过的候选数选择合适阈值进行判断。
+# - 衡量不同资产类别中两个因子的相关性，并区分有结构性解释和没有结构性解释的相关关系。
+# - 解读危机时期的窗口表，但不把事后选择的窗口当作任何检验。
+# - 按因子发表日期划分其历史数据，并准确说明后半段表现较弱能够或不能说明什么。
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# 第17章第17.4节（定义基线配置器）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - 无。本节数据均来自 AQR 和 Fama-French 已发表的序列，而非案例研究。
 
 # %% [markdown]
-# ## Data Requirements
+# <a id="data-requirements"></a>
 #
-# ### Fama-French Data (automatic)
-# Data is fetched automatically from Kenneth French's Data Library on first use.
+# ## 数据要求
 #
-# ### AQR Data (one-time download required)
-# AQR factor data must be downloaded once before running this notebook:
+# <a id="fama-french-data-automatic"></a>
+#
+# ### Fama-French 数据（自动获取）
+# 首次使用时会自动从 Kenneth French 数据库获取数据。
+#
+# <a id="aqr-data-one-time-download-required"></a>
+#
+# ### AQR 数据（需要下载一次）
+# 运行本 notebook 前必须下载一次 AQR 因子数据：
 #
 # ```python
 # from ml4t.data.providers import AQRFactorProvider
-# AQRFactorProvider.download()  # Downloads ~50MB of Excel files from AQR
+# AQRFactorProvider.download()  # 从 AQR 下载约50 MB 的 Excel 文件
 # ```
 #
-# Both data sources are freely available for academic and research use.
+# 两个数据源均可免费用于学术和研究用途。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 准备
 
 # %%
-"""Factor Allocation Evidence - assess diversification across published factor returns."""
+"""因子配置证据：评估已发表因子收益之间的分散化效果。"""
 
 import importlib
 import logging
@@ -89,8 +95,7 @@ from utils.style import COLORS, ml4t_diverging, show_plotly_with_alt
 
 structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING))
 
-# The provider package imports optional Oanda code whose Python 3.14 syntax warnings are
-# unrelated to these factor providers. Scope suppression to that one optional-package import.
+# 数据提供器包会导入可选的 Oanda 代码，其中 Python 3.14 语法警告与这些因子提供器无关。这里只在导入该可选依赖时抑制警告。
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", SyntaxWarning)
     provider_module = importlib.import_module("ml4t.data.providers")
@@ -100,25 +105,24 @@ FamaFrenchProvider = provider_module.FamaFrenchProvider
 
 
 # %% [markdown]
-# ### What each setting decides
+# <a id="what-each-setting-decides"></a>
 #
-# There is no date range to choose: each factor's history is whatever its publisher has released,
-# and they differ, which is itself something the figures have to show rather than hide.
+# ### 各项设置的作用
 #
-# What is a choice is the evidence bar. Two thresholds are bound below: the conventional one, which
-# assumes a single hypothesis was tested, and the higher one proposed for a literature that has
-# searched a large space of candidates. Which is appropriate is the subject of Part 2.
+# 无需选择日期范围：每个因子的历史长度取决于发布方已发布的数据，各因子之间有所不同，而图表应如实展示这一点，不应掩盖它。
+#
+# 可以选择的是证据门槛。下方设置两个阈值：一个是基于只检验过单一假设的传统阈值；另一个更高，是为搜索过大量候选项的研究文献所提出的阈值。第二部分将讨论应采用哪一个。
 
 # %% tags=["parameters"]
 DISCOVERY_T_THRESHOLD = 3.0
 CONVENTIONAL_T_THRESHOLD = 2.0
 
 # %% [markdown]
-# ## Initialize Data Providers
+# <a id="initialize-data-providers"></a>
 #
-# Two providers supply everything below: AQR Capital Management publishes the long-history and
-# cross-asset series as Excel workbooks, and Kenneth French's Data Library publishes the
-# three-, five- and six-factor US equity series.
+# ## 初始化数据提供器
+#
+# 下方所需数据由两个提供器提供：AQR Capital Management 以 Excel 工作簿形式发布长期和跨资产序列；Kenneth French 数据库则发布美国股票三因子、五因子和六因子序列。
 
 # %%
 try:
@@ -128,36 +132,34 @@ except FileNotFoundError as err:
         "AQR factor data is required for this notebook. Run AQRFactorProvider.download() first."
     ) from err
 
-# Fetch French source archives afresh so the signed run exercises download and parsing
-# rather than certifying a stale local cache hit. AQR's downloaded workbooks are the
-# declared canonical inputs and are reconciled separately in the evidence bundle.
+# 重新获取 French 数据源归档文件，使本次有记录的运行实际执行下载和解析，而非仅确认本地缓存未过期。AQR 下载的工作簿是声明的规范输入，并会在证据包中另行核对。
 ff = FamaFrenchProvider(cache_path=DATA_DIR / "factors" / "fama-french", use_cache=False)
 
 print(f"AQR:    {len(aqr.list_datasets())} datasets in {len(aqr.list_categories())} categories")
 print(f"French: {len(ff.list_datasets())} datasets in {len(ff.list_categories())} categories")
 
 # %% [markdown]
-# These provider checks look mundane, but they matter because the notebook combines
-# several sources with different histories and naming conventions. Verifying coverage
-# up front avoids drawing strong conclusions from mismatched sample periods later on.
+# 这些提供器检查看起来很普通，但很重要，因为本 notebook 合并了多个历史跨度和命名约定不同的数据源。预先核验数据覆盖情况，可避免之后根据不匹配的样本期得出强结论。
 
 # %% [markdown]
-# ## Load Core Factor Data
+# <a id="load-core-factor-data"></a>
 #
-# We'll load the key factor datasets for our analysis:
+# ## 加载核心因子数据
 #
-# 1. **Fama-French factors**: FF3, FF5, Momentum (1926-present)
-# 2. **AQR equity factors**: QMJ and BAB
-# 3. **Cross-asset**: VME (1972-present), TSMOM (1985-present)
-# 4. **Long-history**: Century of Factor Premia (1926-2024 in this source vintage)
+# 加载以下核心因子数据集进行分析：
+#
+# 1. **Fama-French 因子**：FF3、FF5、动量（1926年至今）。
+# 2. **AQR 股票因子**：QMJ 和 BAB。
+# 3. **跨资产因子**：VME（1972年至今）、TSMOM（1985年至今）。
+# 4. **长期历史数据**：Century of Factor Premia（本数据版本覆盖1926至2024年）。
 
 # %%
-# Fama-French core factors
-ff3 = ff.fetch("ff3")  # Market, SMB, HML, RF
-ff5 = ff.fetch("ff5")  # Adds RMW, CMA
-mom = ff.fetch("mom")  # Momentum factor
+# Fama-French 核心因子。
+ff3 = ff.fetch("ff3")  # 市场、SMB、HML、RF
+ff5 = ff.fetch("ff5")  # 增加 RMW、CMA
+mom = ff.fetch("mom")  # 动量因子
 
-# Join once-fetched source frames on their common monthly timestamps.
+# 按共同的月度时间戳连接已获取的数据源框架。
 ff4 = ff3.join(mom, on="timestamp", how="inner")
 ff6 = ff5.join(mom, on="timestamp", how="inner")
 
@@ -169,7 +171,7 @@ print(f"Five-factor:   {len(ff5):,} months")
 print(f"Momentum:      {len(mom):,} months")
 
 # %%
-# AQR factors (if available)
+# AQR 因子（若可用）。
 qmj = aqr.fetch("qmj_factors")
 bab = aqr.fetch("bab_factors")
 vme = aqr.fetch("vme_factors")
@@ -187,32 +189,29 @@ for label, frame in (
 print(f"Longest history runs through {century['timestamp'].max():%Y-%m}")
 
 # %% [markdown]
-# ## Return Units and Conventions
+# <a id="return-units-and-conventions"></a>
 #
-# Every factor series here is a **monthly decimal return**: a hundredth means one percent for the
-# month. The providers reach that convention differently and it is worth knowing which is which,
-# because mixing the two silently rescales everything by a hundred.
+# ## 收益单位和约定
 #
-# - `FamaFrenchProvider` divides the raw French data, which is published in percent, on fetch.
-# - `AQRFactorProvider` returns its files as they come, already in decimals.
+# 这里的所有因子序列都是**月度小数收益**：0.01表示该月收益为1%。不同提供器采用不同方式处理单位，了解这一点很重要；否则混用两种格式会导致所有数值被悄悄放大或缩小100倍。
 #
-# These are **current-vintage published research series**. Providers can revise,
-# backfill, or extend their histories. Observation timestamps identify return months,
-# not the dates on which the final research series became available to investors.
-# The notebook therefore presents historical evidence, not a live-vintage backtest.
+# - `FamaFrenchProvider` 在获取时会将以百分比发布的原始 French 数据除以100。
+# - `AQRFactorProvider` 返回文件中的原始值，文件本身已经采用小数格式。
 #
-# **Terminology**:
-# - `Mkt-RF`: Market excess return (market return minus risk-free rate)
-# - `HML`, `SMB`, `MOM`: Long-short factor portfolios (already excess returns)
-# - Missing values: Excluded from all calculations via `dropna()`
+# 这些都是**当前版本的已发表研究序列**。提供器可能会修订、回填或延长历史数据。观测时间戳标识的是收益所属月份，而不是最终版本的研究序列何时向投资者公开。因此，本 notebook 展示的是历史证据，而非当时可见版本的回测。
+#
+# **术语**：
+# - `Mkt-RF`：市场超额收益（市场收益减无风险利率）。
+# - `HML`、`SMB`、`MOM`：多空因子组合（已经是超额收益）。
+# - 缺失值：通过 `dropna()` 从所有计算中排除。
 
 # %%
-# Convert to pandas for analysis (provider returns Polars)
+# 转换为 pandas 以便分析（提供器返回 Polars 数据）。
 ff3_pd = ff3.to_pandas().set_index("timestamp")
 mom_pd = mom.to_pandas().set_index("timestamp")
 ff4_pd = ff4.to_pandas().set_index("timestamp")
 
-# Sanity check: verify decimal units (fail if provider has a bug)
+# 合理性检查：验证数据采用小数单位（若提供器有缺陷则触发失败）。
 for col in ["Mkt-RF", "HML", "SMB", "MOM"]:
     if col in ff4_pd.columns:
         median_abs = ff4_pd[col].dropna().abs().median()
@@ -226,38 +225,36 @@ print(
 )
 
 # %% [markdown]
-# The unit sanity check is worth keeping in a teaching notebook because factor datasets
-# are notorious for mixing percent and decimal conventions. A silent unit error would
-# completely distort every Sharpe ratio and t-statistic that follows.
+# 教学 notebook 中值得保留单位合理性检查，因为因子数据集经常混用百分比和小数约定。单位错误若未被发现，会彻底扭曲后续每一个 Sharpe 比率和 t 统计量。
 
 # %% [markdown]
-# ## Reference Data: NBER Recessions
+# <a id="reference-data-nber-recessions"></a>
 #
-# Source: NBER Business Cycle Dating Committee (https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions).
-# The static list includes NBER recessions through the 2020 contraction. Future
-# contractions require an explicit source update.
+# ## 参考数据：NBER 经济衰退
+#
+# 来源：NBER 商业周期测定委员会（https://www.nber.org/research/data/us-business-cycle-expansions-and-contractions）。静态列表包含 NBER 截至2020年经济收缩期认定的衰退。若要加入之后的经济收缩期，必须显式更新来源。
 
 # %%
-# NBER recession dates (peak to trough)
+# NBER 衰退日期（从峰值到谷底）。
 RECESSIONS = [
-    ("1929-08-01", "1933-03-01"),  # Great Depression
-    ("1937-05-01", "1938-06-01"),  # 1937 Recession
-    ("1945-02-01", "1945-10-01"),  # Post-WWII
-    ("1948-11-01", "1949-10-01"),  # 1948 Recession
-    ("1953-07-01", "1954-05-01"),  # 1953 Recession
-    ("1957-08-01", "1958-04-01"),  # 1957 Recession
-    ("1960-04-01", "1961-02-01"),  # 1960 Recession
-    ("1969-12-01", "1970-11-01"),  # 1969 Recession
-    ("1973-11-01", "1975-03-01"),  # Oil Crisis
-    ("1980-01-01", "1980-07-01"),  # 1980 Recession
-    ("1981-07-01", "1982-11-01"),  # Early 80s Recession
-    ("1990-07-01", "1991-03-01"),  # 1990 Recession
-    ("2001-03-01", "2001-11-01"),  # Dot-com Bust
-    ("2007-12-01", "2009-06-01"),  # Global Financial Crisis
-    ("2020-02-01", "2020-04-01"),  # COVID-19
+    ("1929-08-01", "1933-03-01"),  # 大萧条
+    ("1937-05-01", "1938-06-01"),  # 1937年经济衰退
+    ("1945-02-01", "1945-10-01"),  # 二战后衰退
+    ("1948-11-01", "1949-10-01"),  # 1948年经济衰退
+    ("1953-07-01", "1954-05-01"),  # 1953年经济衰退
+    ("1957-08-01", "1958-04-01"),  # 1957年经济衰退
+    ("1960-04-01", "1961-02-01"),  # 1960年经济衰退
+    ("1969-12-01", "1970-11-01"),  # 1969年经济衰退
+    ("1973-11-01", "1975-03-01"),  # 石油危机
+    ("1980-01-01", "1980-07-01"),  # 1980年经济衰退
+    ("1981-07-01", "1982-11-01"),  # 20世纪80年代初衰退
+    ("1990-07-01", "1991-03-01"),  # 1990年经济衰退
+    ("2001-03-01", "2001-11-01"),  # 互联网泡沫破裂
+    ("2007-12-01", "2009-06-01"),  # 全球金融危机
+    ("2020-02-01", "2020-04-01"),  # COVID-19 疫情
 ]
 
-# Major crisis periods for detailed analysis
+# 用于详细分析的主要危机时期。
 CRISES = {
     "1987 Black Monday": ("1987-10-01", "1987-10-31"),
     "1998 LTCM": ("1998-08-01", "1998-10-31"),
@@ -270,28 +267,22 @@ CRISES = {
 # %% [markdown]
 # ---
 #
-# # Part 1: A Century of Factor Performance
+# <a id="part-1-a-century-of-factor-performance"></a>
 #
-# ## Are Factor Premia Real?
+# # 第一部分：一个世纪的因子表现
 #
-# One of the strongest criticisms of factor investing is that factor premia were discovered
-# through data mining on the 1963-1990 period. The **Century of Factor Premia** dataset
-# from AQR addresses this with a history beginning in 1926, much of which predates
-# the academic publication of these factors.
+# <a id="are-factor-premia-real"></a>
 #
-# > "The fact that value and momentum premia exist in data that predates their discovery
-# > provides compelling pre-publication evidence." - Ilmanen et al. (2021)
+# ## 因子溢价是否真实存在？
 #
-# **Important distinction**: This is "pre-discovery" or "pre-publication" evidence, not
-# strictly "out-of-sample" in the workflow sense (which would require pre-registration
-# before seeing any data). The evidence is strong because it's less susceptible to
-# post hoc window selection.
+# 对因子投资最有力的批评之一是：因子溢价是通过挖掘1963至1990年间的数据发现的。AQR 的 **Century of Factor Premia** 数据集提供了从1926年开始的历史序列，其中很大一部分早于这些因子的学术发表。
+#
+# > “价值和动量溢价存在于其被发现之前的数据中，这一事实提供了有说服力的发表前证据。”——Ilmanen et al.（2021）
+#
+# **重要区别**：这是“发现前”或“发表前”的证据，并非严格意义上工作流程中的“样本外”证据（后者要求在查看任何数据前预先登记）。由于这类证据较少受到事后选择窗口的影响，因此更有说服力。
 
 # %% [markdown]
-# One colour assignment for the whole notebook, so a factor keeps its identity from figure to
-# figure. Where more than five factors appear at once, one is emphasised and the rest are neutral
-# rather than each getting its own hue: a reader cannot hold eight colours in mind, and a chart
-# that asks them to is a chart nobody reads.
+# 整个 notebook 使用统一的颜色分配，使每个因子在不同图表中保持一致。若一张图中同时显示超过五个因子，则突出其中一个，其余使用中性色，而非每个因子都使用单独颜色：读者无法记住八种颜色，迫使读者这样做的图表也不会有人认真解读。
 
 # %%
 factor_colors = {
@@ -335,12 +326,14 @@ for col in ["Mkt-RF", "MOM", "HML", "SMB"]:
     )
 
 # %% [markdown]
-# ### Add recession context
+# <a id="add-recession-context"></a>
 #
-# Recession shading separates secular compounding from crisis behavior.
+# ### 添加衰退背景
+#
+# 用衰退区间底色区分长期复利表现和危机时期表现。
 
 # %%
-# Add recession bands
+# 添加衰退区间标记。
 for start, end in RECESSIONS:
     start_dt = datetime.strptime(start, "%Y-%m-%d")
     end_dt = datetime.strptime(end, "%Y-%m-%d")
@@ -377,21 +370,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### What the wealth paths establish
+# <a id="what-the-wealth-paths-establish"></a>
 #
-# The market, value, size, and momentum series are published long-short research
-# portfolios. Their full-history wealth paths establish historical magnitude, not
-# implementable investor returns. The later inference and period-comparison sections
-# test whether the apparent premia are statistically distinguishable and whether SMB
-# weakened after its 1981 publication.
+# ### 财富路径能够说明什么
 #
-# > **Important**: These are **long-short factor portfolio returns**, not tradable
-# > strategies. The cumulative return charts above represent theoretical wealth paths
-# > assuming: (1) perfect rebalancing, (2) zero transaction costs, (3) unlimited
-# > leverage capacity, and (4) no financing costs for short positions. Actual
-# > implementation of factor strategies involves significant slippage, financing
-# > costs, and capacity constraints. Use this data as evidence about published factor
-# > returns, not as a literal investable wealth trajectory.
+# 市场、价值、规模和动量序列都是已发表的多空研究组合。它们的全历史财富路径展示的是历史收益幅度，而非投资者能够实际实现的收益。后续的推断和时期比较部分将检验表面上的溢价是否具有统计显著性，以及 SMB 在1981年发表后是否走弱。
+#
+# > **重要**：这些是**多空因子组合收益**，并非可交易策略。上方的累计收益图展示的是理论财富路径，并假设：(1) 完美再平衡；(2) 交易成本为零；(3) 杠杆能力无限；(4) 空头头寸没有融资成本。因子策略的实际实施会产生显著滑点、融资成本和容量限制。应将这些数据用作已发表因子收益的证据，而非可直接投资的财富路径。
 
 # %%
 print("Growth of one dollar over the shared French history, gross of everything:")
@@ -399,21 +384,16 @@ for name, value in sorted(terminal_growth.items(), key=lambda item: -item[1]):
     print(f"  {name:<8} ${value:>12,.0f}")
 
 # %% [markdown]
-# Those magnitudes are what a long compounding window does to a modest monthly edge, and they are
-# also why long-horizon factor charts are misleading if read as achievable. Nothing has been
-# deducted: no financing on the short leg, no turnover, no capacity limit, no tax. The series is a
-# research construct measured on paper, and the gap between it and an investable version widens
-# with exactly the turnover that makes some of these factors work.
+# 这些幅度体现了微小月度优势经长期复利后的结果，也说明若将长期因子图表解读为可实现收益，就会产生误导。这里没有扣除任何成本：空头端没有融资成本，没有换手成本，没有容量限制，也没有税费。该序列是纸面研究构造；它与可投资版本之间的差距，恰恰会随着部分因子赖以起效的换手增加而扩大。
 
 # %% [markdown]
-# ## Century of Factor Premia: Pre-Publication Evidence
+# <a id="century-of-factor-premia-pre-publication-evidence"></a>
 #
-# The AQR "Century of Factor Premia" dataset provides pre-discovery evidence for
-# factor premia. Much of this data (1926-1963) predates the academic publication
-# of factors, making it less susceptible to post hoc window selection.
+# ## Century of Factor Premia：发表前的证据
 #
-# Note: "Pre-discovery" is more accurate than "out-of-sample" here. True out-of-sample
-# would require pre-registration of the strategy before seeing any data.
+# AQR 的“Century of Factor Premia”数据集提供了因子溢价的发现前证据。数据中的大部分年份（1926至1963年）早于因子的学术发表，因此较少受到事后选择窗口的影响。
+#
+# 注意：这里称为“发现前”比称为“样本外”更准确。真正的样本外检验要求在查看任何数据之前预先登记策略。
 
 # %%
 century_pd = century.to_pandas().set_index("timestamp")
@@ -433,10 +413,7 @@ print(
 )
 
 # %% [markdown]
-# The four columns selected are the all-asset-class aggregates, which combine each factor's
-# stock-selection and macro sleeves into one series. Taking those rather than the per-region
-# variants keeps four lines on the chart instead of forty, and keeps them comparable: each is the
-# same factor definition applied across the same set of markets.
+# 选取的四列是跨所有资产类别的汇总数据，将每个因子的股票选择和宏观资产类别子组合合并为一个序列。相比逐地区版本，使用汇总数据可将图中曲线从40条减少至4条，同时确保可比性：每条曲线都在相同市场集合上使用相同因子定义。
 
 # %%
 fig = go.Figure()
@@ -474,59 +451,47 @@ show_plotly_with_alt(
 # %% [markdown]
 # ---
 #
-# ## Part 1 Summary: what a premium in the long history is evidence of
+# <a id="part-1-summary-what-a-premium-in-the-long-history-is-evidence-of"></a>
 #
-# Value, momentum, carry and defensive all show positive premia in data reaching back to 1926,
-# most of which predates their publication. That makes the finding harder to explain as a window
-# chosen after the fact, which is the specific criticism the long history answers.
+# ## 第一部分总结：长期历史中的溢价能够证明什么
 #
-# What it establishes is that the premium was there in the returns, gross. Four things stand
-# between a gross premium and a return an allocator receives, and none of them is measured in a
-# published research series: the turnover cost of holding the portfolio, the financing cost of
-# its short leg, the capacity at which its own trading moves the prices it trades, and the drag
-# from rebalancing timing and corporate actions. Chapter 16 models the first, and Chapter 18
-# measures the third.
+# 价值、动量、套利和防御因子在可追溯到1926年的数据中都显示正溢价，其中大部分数据早于这些因子的发表。因此，这些发现更难被解释为事后挑选窗口的结果；这正是长期历史数据所回应的具体批评。
+#
+# 这些数据能够证明的是：毛收益中存在溢价。毛溢价与配置者最终获得的收益之间还有四个因素，而已发表研究序列均未衡量它们：持有组合的换手成本、空头端的融资成本、自身交易对价格造成影响的容量限制，以及再平衡时点和公司行动所产生的拖累。第16章对第一个因素建模，第18章衡量第三个因素。
 #
 # ---
 
 # %% [markdown]
 # ---
 #
-# # Part 2: Statistical Rigor: Do Factors Pass Significance Tests?
+# <a id="part-2-statistical-rigor-do-factors-pass-significance-tests"></a>
 #
-# The conventional significance threshold assumes one hypothesis was tested. Hundreds of factors
-# have been published, and the ones that reached publication are the ones that cleared a bar, so
-# the conventional threshold is the wrong one to judge them by.
+# # 第二部分：统计严谨性——因子能否通过显著性检验？
 #
-# Harvey, Liu and Zhu (2016) propose raising it, on the reasoning that a literature searching a
-# large space needs a correspondingly higher bar for any single finding. Their conclusion is worth
-# quoting because it is not hedged:
+# 传统显著性阈值假设只检验过一个假设。已发表的因子有数百个，而能发表出来的因子本身就是通过了某个门槛的，因此不应再用传统阈值来评判它们。
 #
-# > "Most claimed research findings in financial economics are likely false."
+# Harvey、Liu 和 Zhu（2016）提出应提高该阈值，理由是：在大量候选项中搜索的研究领域，对单项发现应设置相应更高的门槛。他们的结论值得直接引用，因为措辞毫不含糊：
 #
-# Four things about the higher threshold used below, because it is easy to apply it to the wrong
-# quantity:
+# > “金融经济学中声称的研究发现，大多数很可能是错误的。”
 #
-# 1. It applies to the t-statistic of the **mean return**, not to the significance of a Sharpe
-#    ratio, which is a different statistic with a different distribution.
-# 2. It is a proposal for cross-sectional factor discovery, not a general law of inference.
-# 3. What threshold is right depends on how many things were tried. A single pre-registered test
-#    does not need the same bar as a search over hundreds of candidates.
-# 4. The t-statistics here carry a Newey-West correction, because monthly factor returns are
-#    autocorrelated and an uncorrected standard error would be too small.
-
+# 下面使用的更高阈值需要注意四点，以免误用于错误的统计量：
+#
+# 1. 它适用于**平均收益**的 t 统计量，而非 Sharpe 比率的显著性；两者是不同的统计量，分布也不同。
+# 2. 它是针对横截面因子发现提出的建议，并非普遍适用的推断定律。
+# 3. 合适的阈值取决于尝试了多少候选项。单个预先登记的检验，无需采用搜索数百个候选项时同样高的门槛。
+# 4. 此处的 t 统计量使用 Newey-West 校正，因为月度因子收益存在自相关；不校正会低估标准误差。
 
 # %% [markdown]
-# ### The t-statistic the threshold applies to
+# <a id="the-t-statistic-the-threshold-applies-to"></a>
 #
-# A Newey-West corrected t-statistic for the mean excess return. The correction matters: monthly
-# factor returns are serially dependent, and an uncorrected standard error understates the
-# uncertainty, which inflates every t-statistic in the same direction.
+# ### 阈值所针对的 t 统计量
+#
+# 计算经过 Newey-West 校正的平均超额收益 t 统计量。该校正很重要：月度因子收益具有序列依赖，不校正标准误差会低估不确定性，从而使所有 t 统计量都朝同一方向被放大。
 
 
 # %%
 def calculate_mean_return_tstat(returns, periods_per_year=12):
-    """Calculate the Newey-West mean-return t-statistic used in the Harvey test."""
+    """计算 Harvey 检验使用的 Newey-West 平均收益 t 统计量。"""
     if hasattr(returns, "values"):
         returns = returns.values
     returns = returns[~np.isnan(returns)]
@@ -537,17 +502,17 @@ def calculate_mean_return_tstat(returns, periods_per_year=12):
 
     mean_ret = np.mean(returns)
 
-    # Newey-West lag selection
+    # 选择 Newey-West 滞后阶数。
     max_lag = int(np.floor(4 * (n / 100) ** (2 / 9)))
     max_lag = max(1, min(max_lag, n // 4))
 
-    # Compute Newey-West HAC variance
+    # 计算 Newey-West HAC 方差。
     resid = returns - mean_ret
     gamma_0 = np.sum(resid**2) / n
 
     gamma_sum = 0
     for j in range(1, max_lag + 1):
-        weight = 1 - j / (max_lag + 1)  # Bartlett kernel
+        weight = 1 - j / (max_lag + 1)  # Bartlett 核
         gamma_j = np.sum(resid[j:] * resid[:-j]) / n
         gamma_sum += 2 * weight * gamma_j
 
@@ -556,8 +521,8 @@ def calculate_mean_return_tstat(returns, periods_per_year=12):
 
     mean_tstat = mean_ret / nw_se if nw_se > 0 else 0
 
-    # Annualization: mean_return scales by periods_per_year; nw_se kept monthly.
-    # Inference uses mean_tstat (computed on monthly data), not annualized SE.
+    # 年化：mean_return 乘以 periods_per_year；nw_se 仍保留月频单位。
+    # 推断使用 mean_tstat（根据月度数据计算），而非年化标准误差。
     return {
         "mean_tstat": mean_tstat,
         "mean_return": mean_ret * periods_per_year,
@@ -566,12 +531,11 @@ def calculate_mean_return_tstat(returns, periods_per_year=12):
 
 
 # %% [markdown]
-# ### Sharpe Ratio Uncertainty
+# <a id="sharpe-ratio-uncertainty"></a>
 #
-# The Sharpe ratio t-statistic is **different** from the Harvey threshold. The
-# approximation below rescales both the monthly estimate and its standard error to
-# annual units, then inflates uncertainty for return autocorrelation. It is a
-# transparent Lo-style diagnostic, not the full covariance expression in Lo (2002).
+# ### Sharpe 比率的不确定性
+#
+# Sharpe 比率的 t 统计量与 Harvey 阈值**不同**。下面的近似会先将月度估计值及其标准误差换算为年化单位，再根据收益自相关放大不确定性。这是一个清晰易懂的 Lo 式诊断，并非 Lo（2002）中的完整协方差表达式。
 
 
 # %%
@@ -592,13 +556,12 @@ def compute_autocorrelation_adjustment(returns, max_lag: int) -> tuple[list[floa
 
 
 # %% [markdown]
-# Reuse the autocorrelation adjustment inside the Sharpe function so the notebook can
-# keep the statistical assumptions explicit without burying them in one large cell.
+# 在 Sharpe 函数中复用自相关校正，使 notebook 能明确展示统计假设，而不将其隐藏在一个大型代码单元中。
 
 
 # %%
 def calculate_sharpe_stats(returns, periods_per_year=12):
-    """Calculate annualized Sharpe statistics with a serial-correlation adjustment."""
+    """计算经过序列相关校正的年化 Sharpe 统计量。"""
     if hasattr(returns, "values"):
         returns = returns.values
     returns = returns[~np.isnan(returns)]
@@ -641,14 +604,16 @@ def calculate_sharpe_stats(returns, periods_per_year=12):
 
 
 # %% [markdown]
-# ### Maximum Drawdown
+# <a id="maximum-drawdown"></a>
 #
-# Simple utility for computing peak-to-trough drawdown.
+# ### 最大回撤
+#
+# 一个用于计算峰谷回撤的简单工具函数。
 
 
 # %%
 def calculate_max_drawdown(returns):
-    """Calculate maximum drawdown from return series."""
+    """根据收益序列计算最大回撤。"""
     if hasattr(returns, "values"):
         returns = returns.values
     returns = returns[~np.isnan(returns)]
@@ -659,27 +624,28 @@ def calculate_max_drawdown(returns):
 
 
 # %% [markdown]
-# ### Compute Factor Statistics
+# <a id="compute-factor-statistics"></a>
 #
-# Apply the statistical functions to all available factors from Fama-French and AQR.
+# ### 计算因子统计量
+#
+# 对 Fama-French 和 AQR 提供的所有可用因子应用统计函数。
 
 # %%
-# Calculate statistics for all factors
+# 计算所有因子的统计量。
 factor_stats = {}
 
-# French factors use each source's full available history for inference. The
-# inner-joined FF4 panel remains appropriate only for shared-history comparisons.
+# 推断时，各 French 因子使用其来源中全部可用历史。内连接后的 FF4 面板只适用于共享历史区间上的比较。
 for col in ["Mkt-RF", "HML", "SMB"]:
     factor_stats[col] = calculate_sharpe_stats(ff3_pd[col].dropna())
 factor_stats["MOM"] = calculate_sharpe_stats(mom_pd["MOM"].dropna())
 
-# FF5 additional factors (convert once, reuse)
+# FF5 的附加因子（只转换一次，之后复用）。
 ff5_pd = ff5.to_pandas().set_index("timestamp")
 for col in ["RMW", "CMA"]:
     if col in ff5_pd.columns:
         factor_stats[col] = calculate_sharpe_stats(ff5_pd[col].dropna())
 
-# AQR factors
+# AQR 因子。
 if qmj is not None:
     qmj_pd = qmj.to_pandas().set_index("timestamp")
     if "USA" in qmj_pd.columns:
@@ -710,9 +676,7 @@ factor_order = ["Mkt-RF", "MOM", "HML", "RMW", "CMA", "QMJ", "BAB", "SMB"]
 factor_order = [f for f in factor_order if f in factor_stats]
 
 # %% [markdown]
-# The Harvey threshold belongs on the mean-return t-statistic itself. Bars above
-# three clear the conservative discovery screen; annualized Sharpe remains in the
-# hover text as a separate economic-magnitude diagnostic.
+# Harvey 阈值应应用于平均收益 t 统计量本身。超过3的柱通过保守的发现筛选；年化 Sharpe 则保留在悬停文本中，作为独立的经济量级诊断。
 
 # %%
 fig = go.Figure()
@@ -757,11 +721,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Test the SMB decay claim directly
+# <a id="test-the-smb-decay-claim-directly"></a>
 #
-# A full-sample SMB statistic cannot establish post-publication decay. Splitting at
-# the 1981 publication year makes the comparison visible while remaining explicitly
-# ex-post and descriptive.
+# ### 直接检验 SMB 衰减的说法
+#
+# 全样本 SMB 统计量无法证明发表后发生了衰减。按发表年份1981年进行切分，可以直观展示两段时期的差异，同时明确将其作为事后描述性比较。
 
 # %%
 smb_returns = ff3_pd["SMB"].dropna()
@@ -805,36 +769,27 @@ for period, period_stats in smb_period_stats.items():
     )
 
 # %% [markdown]
-# The split date is the factor's publication year, chosen with the benefit of knowing what happened
-# after it. That makes the comparison a description of two halves and not a test: three
-# explanations fit it equally well. The premium may have been arbitraged away once it was known.
-# The market may have changed for unrelated reasons over four decades. Or the first half's estimate
-# may simply have been high, in which case the second half is the truth and the decay is an
-# artifact of where the line was drawn.
+# 划分日期就是该因子的发表年份，是在已经知道后续情况的前提下选定的。因此，这只是对历史前后两段的描述，并非检验；至少有三种同样说得通的解释：溢价可能在为人所知后被套利消除；四十年间市场可能因其他原因发生变化；或者前半段的估计值只是偏高，后半段才反映真实水平，那么所谓衰减只是划分线位置造成的假象。
 #
-# Distinguishing them needs something this split does not have, which is a reason chosen in advance
-# to expect the break at that date and not another.
+# 要区分这些解释，需要本次划分所不具备的证据：即事先有理由认为变化应当发生在这个日期，而不是其他日期。
 
 # %% [markdown]
 # ---
 #
-# # Part 3: Value and Momentum Everywhere
+# <a id="part-3-value-and-momentum-everywhere"></a>
 #
-# Asness, Moskowitz & Pedersen (2013) document value and momentum premia not just in US
-# equities, but across **8 different asset classes globally** - a result that mitigates
-# the single-market data-mining critique applied to factor work on US equities alone.
+# # 第三部分：各类市场中的价值与动量
 #
-# > "We find consistent value and momentum return premia across eight diverse markets
-# > and asset classes." - Asness, Moskowitz & Pedersen (2013)
+# Asness、Moskowitz 和 Pedersen（2013）发现，价值和动量溢价不仅存在于美国股票市场，还遍布**全球8种不同资产类别**。这一结果削弱了仅针对美国股票因子研究所提出的单一市场数据挖掘批评。
+#
+# > “我们在八个不同的市场和资产类别中发现一致的价值与动量收益溢价。”——Asness, Moskowitz & Pedersen（2013）
 
 # %%
 vme_pd = vme.to_pandas().set_index("timestamp")
 print(f"Value-and-momentum panel: {len(vme_pd):,} months, {len(vme_pd.columns)} series")
 
 # %% [markdown]
-# Map AQR VME column suffixes (`VALLS_VME_XX90`, `MOMLS_VME_XX90`) to
-# display labels. `EQ`, `FX`, `FI`, `COM` cover cross-asset buckets;
-# `US90`, `UK90`, `ROE90`, `JP90` cover regional equity blocks.
+# 将 AQR VME 列后缀（`VALLS_VME_XX90`、`MOMLS_VME_XX90`）映射为显示标签。`EQ`、`FX`、`FI`、`COM` 表示跨资产类别；`US90`、`UK90`、`ROE90`、`JP90` 表示地区股票板块。
 
 # %%
 asset_class_map = {
@@ -850,8 +805,7 @@ asset_class_map = {
 vme_stats = []
 
 # %% [markdown]
-# Aggregate value/momentum row (the "Everywhere" line) - uses the bundled
-# `VAL` / `MOM` columns rather than any single asset class.
+# 价值/动量汇总行（“所有市场”曲线）使用合并后的 `VAL` / `MOM` 列，而非任一单独资产类别。
 
 # %%
 if "VAL" in vme_pd.columns and "MOM" in vme_pd.columns:
@@ -875,7 +829,7 @@ if "VAL" in vme_pd.columns and "MOM" in vme_pd.columns:
         )
 
 # %%
-# Then add by asset class.
+# 然后按资产类别添加结果。
 for suffix, display_name in asset_class_map.items():
     val_col = f"VALLS_VME_{suffix}"
     mom_col = f"MOMLS_VME_{suffix}"
@@ -907,12 +861,10 @@ min_vme_corr = float(class_corr.min())
 max_vme_corr = float(class_corr.max())
 
 # %% [markdown]
-# The cross-asset comparison matters more than any single region. The figure below
-# separates economic magnitude (Sharpe) from the diversification statistic (correlation).
+# 跨资产比较比任何单一地区都更有意义。下图将经济量级（Sharpe）与分散化指标（相关性）分开展示。
 
 # %% [markdown]
-# Two-panel frame: Sharpe ratios by asset class
-# on the left, value-momentum correlation on the right.
+# 双面板图：左侧为各资产类别的 Sharpe 比率，右侧为价值与动量的相关性。
 
 # %%
 fig = make_subplots(
@@ -922,7 +874,7 @@ fig = make_subplots(
 )
 
 # %% [markdown]
-# Left panel - Sharpe-ratio bars for Value and Momentum side-by-side.
+# 左侧面板——价值和动量 Sharpe 比率并列的条形图。
 
 # %%
 _ = fig.add_trace(
@@ -947,8 +899,7 @@ _ = fig.add_trace(
 )
 
 # %% [markdown]
-# Right panel - value-momentum correlation, with blue for negative
-# (diversifying) observations and red for positive observations.
+# 右侧面板——价值与动量相关性，负相关（有助于分散风险）为蓝色，正相关为红色。
 
 # %%
 _ = fig.add_trace(
@@ -995,39 +946,32 @@ print(f"  highest {max_vme_corr:+.2f}")
 print(f"  pooled across everything: {everywhere_corr:+.2f}")
 
 # %% [markdown]
-# ### The Diversification Benefit
+# <a id="the-diversification-benefit"></a>
 #
-# A crucial finding is that **value and momentum are negatively correlated** in
-# every VME sleeve shown. This creates diversification potential, but the published
-# long-short returns do not include a reader's implementation costs or constraints.
+# ### 分散化收益
 #
-# The mechanism behind the negative correlation is that the two strategies buy, by construction,
-# nearly opposite things. Value buys what has fallen and is now cheap on a fundamental ratio;
-# momentum buys what has risen recently. An asset that has just dropped enters the value book and
-# leaves the momentum one on the same information, so when one side is being rewarded the other
-# tends not to be.
+# 一个关键发现是，图中每个 VME 细分类别中，**价值与动量都呈负相关**。这带来了分散化潜力，但已发表的多空收益并未计入投资者的实施成本或约束。
 #
-# That is a structural argument rather than an empirical one, which is what makes it worth more
-# than the correlation estimate itself. A negative correlation measured on one sample can be
-# sampling noise; a negative correlation with a reason to be negative is likelier to persist.
+# 负相关背后的机制是，这两种策略的构造决定了它们买入的资产几乎相反。价值策略买入近期下跌、基本面比率显示便宜的资产；动量策略买入近期上涨的资产。某项资产刚刚下跌时，同一信息会使其进入价值组合、同时退出动量组合；因此一方获得回报时，另一方通常不会。
+#
+# 这是结构性解释，而非纯粹的经验结论，因此其价值超过相关性估计值本身。单一样本中测得的负相关可能只是抽样噪声；若负相关有其结构性原因，则更可能持续存在。
 
 # %% [markdown]
 # ---
 #
-# # Part 4: Factor Correlations and Diversification
+# <a id="part-4-factor-correlations-and-diversification"></a>
+#
+# # 第四部分：因子相关性与分散化
 
 # %% [markdown]
-# Correlations need every series present on the same months, so the panel below is restricted to
-# the window in which all of them have history. That is set by the shortest series, and it discards
-# decades of the longest ones - a real cost, and the alternative is a correlation matrix whose
-# entries are computed on different samples and therefore not comparable with one another.
+# 计算相关性要求所有序列在相同月份均有数据，因此下方面板只使用所有序列都覆盖的共同窗口。这个窗口由最短序列决定，会舍弃最长序列数十年的历史——这是实实在在的代价；另一种做法是使用基于不同样本期计算的相关矩阵，但矩阵中的数值彼此无法比较。
 
 # %%
 combined_pl = ff6.select(["timestamp", "Mkt-RF", "SMB", "HML", "RMW", "CMA", "MOM"]).with_columns(
     pl.col("timestamp").cast(pl.Datetime("us"))
 )
 
-# Add the AQR factors to the common-period panel.
+# 将 AQR 因子加入共同时间段的数据面板。
 if qmj is not None and "USA" in qmj.columns:
     qmj_usa = qmj.select([pl.col("timestamp"), pl.col("USA").alias("QMJ")]).with_columns(
         pl.col("timestamp").cast(pl.Datetime("us"))
@@ -1040,7 +984,7 @@ if bab is not None and "USA" in bab.columns:
     )
     combined_pl = combined_pl.join(bab_usa, on="timestamp", how="full", coalesce=True)
 
-# Filter to common period (1972+) and drop nulls
+# 筛选共同时间段（1972年至今）并删除空值。
 combined_pl = combined_pl.filter(pl.col("timestamp") >= pl.date(1972, 1, 1)).drop_nulls()
 
 print(
@@ -1048,21 +992,21 @@ print(
     f"{combined_pl['timestamp'].min():%Y-%m} to {combined_pl['timestamp'].max():%Y-%m}"
 )
 
-# Convert to pandas only for correlation and visualization
+# 仅在计算相关性和绘图时转换为 pandas 格式。
 combined_data = combined_pl.to_pandas().set_index("timestamp")
 
 # %%
-# Compute the common-period factor correlation matrix.
+# 计算共同时间段内的因子相关矩阵。
 corr_matrix = combined_data.corr()
 
-# Create labels for display
+# 创建显示标签。
 corr_labels = {col: labels.get(col, col) for col in corr_matrix.columns}
 corr_display = corr_matrix.copy()
 corr_display.index = [corr_labels.get(c, c) for c in corr_display.index]
 corr_display.columns = [corr_labels.get(c, c) for c in corr_display.columns]
 
 # %% [markdown]
-# Mask the duplicate upper triangle and use a fixed diverging scale centered at zero.
+# 遮盖重复信息的上三角，并使用以零为中心的固定发散色阶。
 
 # %%
 corr_plot = corr_display.mask(np.triu(np.ones(corr_display.shape, dtype=bool), k=1))
@@ -1086,7 +1030,7 @@ fig = go.Figure(
 )
 
 # %% [markdown]
-# Add a message-first title and explicit dimensions.
+# 添加信息优先的标题和明确的图表尺寸。
 
 # %%
 _ = fig.update_layout(
@@ -1113,40 +1057,27 @@ print(
 print(f"The same pair pooled across all VME asset classes: {everywhere_corr:+.2f}")
 
 # %% [markdown]
-# ### Key Correlation Insights
+# <a id="key-correlation-insights"></a>
 #
-# 1. **Value against momentum**: the two lines printed above the heatmap put the US equity
-#    estimate beside the cross-asset one. Both are negative and they are not the same number,
-#    which is what the cross-asset evidence adds: a relationship that holds in one market can be
-#    a property of that market, and one that holds in eight is harder to explain that way.
+# ### 相关性的关键启示
 #
-# 2. **Quality (QMJ) and low-volatility (BAB) against the market**: three properties are easy to
-#    run together and are not the same. *Long-short* says only that the portfolio holds both
-#    sides. *Dollar-neutral* says the two legs are equal in size. *Beta-neutral* says their market
-#    exposures cancel, which equal dollars do not deliver when the two legs have different betas.
-#    BAB is built for the third: it levers its low-beta leg up to a beta of one, de-levers the
-#    high-beta leg down to one, and holds them against each other, so its *estimated* net beta is
-#    zero by construction. Realized exposure can still differ, because those betas are estimated
-#    on past returns and move. The correlations in the lower triangle say how much each factor
-#    co-moved with the market over this window. A correlation is not a beta - it is scaled by the
-#    two volatilities - so these cells support a statement about co-movement, and the regression
-#    that gives exposure is what `01_portfolio_metrics` runs on a return series.
+# 1. **价值与动量**：热力图上方打印的两行数据将美国股票市场估计值与跨资产估计值并列展示。两者均为负值但数值不同，这正是跨资产证据带来的信息：某种关系若只在一个市场成立，可能是该市场特有的；若在八种市场中都成立，就更难以此解释。
+#
+# 2. **质量（QMJ）和低波动率（BAB）相对于市场的关系**：有三种容易混为一谈、但并不相同的性质。*多空*只表示组合同时持有多头和空头。*美元中性*表示两个腿的名义金额相等。*Beta 中性*表示两条腿的市场敞口相互抵消；若两腿的 beta 不同，即使美元金额相等，也不会实现这一点。BAB 的设计目标是第三种：将低 beta 腿加杠杆至 beta 为1，并降低高 beta 腿的杠杆至 beta 为1，再将两腿相互对冲，因此其*估计*净 beta 按构造为零。但实际敞口仍可能不同，因为 beta 是根据过去收益估计的，会随时间变化。下三角中的相关性表示各因子在此窗口内与市场共同变动的程度。相关性不是 beta——它还受两个序列波动率缩放——因此这些单元格只能说明共同变动关系；要衡量敞口，应像 `01_portfolio_metrics` 中那样对收益序列进行回归。
 
 # %% [markdown]
 # ---
 #
-# # Part 5: Crisis Performance: Who Provides "Crisis Alpha"?
+# <a id="part-5-crisis-performance-who-provides-crisis-alpha"></a>
 #
-# A factor that pays when the rest of the book is losing is worth more to an allocator than the
-# same premium earned in calm markets, because it is the one that lets the whole portfolio be
-# held through the episode. **Crisis alpha** is the name for a positive return during an equity
-# drawdown.
+# # 第五部分：危机时期的表现——谁能提供“危机 Alpha”？
 #
-# These windows are selected ex post. They describe historical co-movement; they do
-# not establish that a factor will insure a future crisis.
+# 当组合其他部分亏损时仍能带来收益的因子，比只在平稳市场中赚取相同溢价的因子对配置者更有价值，因为它可以帮助投资者在整个危机期间继续持有组合。**危机 Alpha** 指的是股票市场回撤期间取得的正收益。
+#
+# 这些窗口是事后选择的。它们描述历史共同变动关系，不能证明某个因子能够对冲未来危机。
 
 # %%
-# Calculate crisis period returns
+# 计算危机时期的收益。
 crisis_factors = ["Mkt-RF", "HML", "SMB", "MOM"]
 if "QMJ" in combined_data.columns:
     crisis_factors.append("QMJ")
@@ -1181,8 +1112,7 @@ for crisis_name, (start, end) in CRISES.items():
         crisis_df.loc[crisis_name, "TSMOM"] = (1 + tsmom_crisis).prod() - 1
 
 # %% [markdown]
-# A signed-return heatmap makes the crisis pattern legible without assigning seven
-# categorical colors. Blank cells denote factor histories that had not started.
+# 使用带正负号的收益热力图，可以清晰呈现危机模式，而无需为七个类别分别指定颜色。空白单元格表示该因子的历史数据尚未开始。
 
 # %%
 available_factors = [
@@ -1224,36 +1154,36 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: Crisis performance is where correlations and premia become
-# economically meaningful. A factor that compounds nicely on average but fails exactly
-# when the rest of the portfolio is under stress is much less valuable in allocation.
+# **解读**：危机时期的表现最能体现相关性和溢价的经济意义。某个因子平均来看复合收益不错，但在组合其他部分承压时恰好失效，那么它在配置中的价值就会大打折扣。
 
 # %% [markdown]
-# ### Crisis Performance Observations
+# <a id="crisis-performance-observations"></a>
 #
-# 1. **Market (Mkt-RF)**: By definition, large negative returns during crises.
+# ### 危机时期的表现观察
 #
-# 2. **Momentum (MOM)**: Mixed results. Provided crisis alpha in some events but
-#    suffered the famous "momentum crash" in 2009 when the trend reversed violently.
+# 1. **市场（Mkt-RF）**：根据定义，在危机期间收益大幅为负。
 #
-# 3. **Value (HML)**: Generally negative during crises as cheap stocks get cheaper.
-#    The 2020 COVID crash was particularly painful for value.
+# 2. **动量（MOM）**：结果不一。有些事件中提供了危机 Alpha，但在2009年趋势剧烈反转时遭遇了著名的“动量崩盘”。
 #
-# 4. **Quality (QMJ)**: Its observed crisis returns vary by episode; the heatmap
-#    shows when the historical "flight to quality" description does and does not fit.
+# 3. **价值（HML）**：危机期间通常为负，因为便宜的股票可能变得更便宜。2020年 COVID 崩盘对价值策略尤其不利。
 #
-# 5. **Trend (TSMOM)**: The aggregate published series is positive in most, but not
-#    all, observed windows. Its 1985 start leaves earlier crises unmeasured.
+# 4. **质量（QMJ）**：各次危机中的观测收益不同；热力图展示了历史上“转向优质资产”的描述在哪些时期适用、在哪些时期不适用。
+#
+# 5. **趋势（TSMOM）**：已发表的汇总序列在大多数观测窗口中为正，但并非全部如此。该数据从1985年开始，因此无法衡量更早的危机。
 
 # %% [markdown]
 # ---
 #
-# # Part 6: Risk and Return in One View
+# <a id="part-6-risk-and-return-in-one-view"></a>
+#
+# # 第六部分：一图呈现风险与收益
 
 # %% [markdown]
-# ### Summary Helper
+# <a id="summary-helper"></a>
 #
-# The final chart uses one numeric row layout across French and AQR sources.
+# ### 汇总辅助函数
+#
+# 最后一张图以统一的数值行结构呈现 French 和 AQR 数据源。
 
 
 # %%
@@ -1264,7 +1194,7 @@ def append_summary_row(
     returns: pd.Series,
     stats_dict: dict[str, float],
 ) -> None:
-    """Append one numeric summary row for a factor series."""
+    """为一个因子序列添加一行数值汇总。"""
     summary_stats.append(
         {
             "Factor": labels.get(factor, factor),
@@ -1282,10 +1212,10 @@ def append_summary_row(
 
 
 # %%
-# Build comprehensive summary table
+# 构建完整汇总表。
 summary_stats = []
 
-# Fama-French factors
+# Fama-French 因子。
 for factor in ["Mkt-RF", "HML", "SMB", "MOM"]:
     if factor in factor_stats:
         source_data = mom_pd if factor == "MOM" else ff3_pd
@@ -1294,7 +1224,7 @@ for factor in ["Mkt-RF", "HML", "SMB", "MOM"]:
 
         append_summary_row(summary_stats, factor, "French", returns, s)
 
-# FF5 additional factors (ff5_pd already converted above)
+# FF5 附加因子（ff5_pd 已在上文转换）。
 for factor in ["RMW", "CMA"]:
     if factor in factor_stats:
         returns = ff5_pd[factor].dropna()
@@ -1302,7 +1232,7 @@ for factor in ["RMW", "CMA"]:
 
         append_summary_row(summary_stats, factor, "French", returns, s)
 
-# AQR factors
+# AQR 因子。
 for factor, data in [("QMJ", qmj), ("BAB", bab)]:
     if data is not None and factor in factor_stats:
         data_pd = data.to_pandas().set_index("timestamp")
@@ -1325,8 +1255,7 @@ label_positions = {
 }
 
 # %% [markdown]
-# A labeled risk-return map replaces the redundant summary dump. Comparisons remain
-# historical and descriptive because factor histories begin on different dates.
+# 带标签的风险收益图取代了冗长重复的汇总结果。由于各因子历史数据的起始日期不同，图中比较仍然是历史性的、描述性的。
 
 # %%
 fig = go.Figure(
@@ -1379,61 +1308,40 @@ print(
 print(f"Crisis windows in which trend following was positive: {tsmom_positive} of {tsmom_observed}")
 
 # %% [markdown] tags=["results"]
-# ### What this run produced
+# <a id="what-this-run-produced"></a>
 #
-# Three counts, all printed above the chart that produced them. The first is how many of the
-# measured factors clear the conventional t-statistic of 2 on their autocorrelation-adjusted mean
-# monthly return; the second is how many clear Harvey's discovery threshold of 3; the difference
-# between them is what raising the bar for multiple testing costs on this set. The third is the
-# number of hand-picked crisis windows in which trend following returned a positive number.
+# ### 本次运行的结果
 #
-# None of the three is a test of anything prospective. Every series is a published research
-# portfolio selected into the literature for having cleared a bar, and the crisis windows were
-# chosen because they were crises.
+# 上图上方打印了三个计数。第一个表示在经过自相关调整的月平均收益 t 统计量上，有多少个已测因子超过传统阈值2；第二个表示有多少因子超过 Harvey 提出的发现阈值3；两者之差体现了对此集合提高多重检验门槛所付出的代价。第三个计数表示在人工挑选的危机窗口中，趋势跟随收益为正的窗口数量。
+#
+# 这三个计数都不是对未来结果的检验。每个序列都是已经发表的研究组合，本身就是因为通过了某个门槛才被选入文献；而危机窗口也正是因为它们属于危机时期才被选出。
 
 # %% [markdown]
 # ---
 #
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Two factors that are negatively correlated for a structural reason are worth more than two
-#    with high individual Sharpe ratios.** Value buys what has fallen and momentum buys what has
-#    risen, so the same piece of news moves an asset into one book and out of the other. That is a
-#    mechanism, not a correlation estimate, and it is the reason to expect the relationship to
-#    hold outside the sample it was measured on.
-# 2. **The bar for believing a published factor is higher than the bar for publishing one.**
-#    Hundreds of candidates have been tested and the surviving ones were selected for clearing a
-#    threshold, so judging them against the threshold they were selected on is circular. Raising
-#    the bar to Harvey's discovery threshold is what tests that, and it disqualifies fewer of
-#    these than of the literature at large - which is expected, because this set is the
-#    most-replicated factors in the field rather than a random draw from what has been published.
-# 3. **A long history is not the same as strong evidence.** Every series here is current-vintage
-#    published research, revisable and backfillable by its provider, and none of it is net of
-#    financing, turnover or the capacity limits a real allocation would meet.
-# 4. **Crisis windows chosen after the fact cannot test insurance.** Trend following was positive
-#    in most of the windows shown, and the windows were picked because they were crises. That is
-#    worth knowing and it is not a prospective claim about the next one.
-# 5. **A factor weakening after publication is a decay to document, not a cause to assert.** The
-#    size premium is weaker after its publication date on this split. Whether publication caused
-#    it, whether the market changed, or whether the original estimate was lucky are three
-#    explanations this evidence does not separate.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **因子之间若因结构性原因而负相关，其价值高于各自 Sharpe 都很高但彼此没有这种关系的两个因子。** 价值策略买入近期下跌的资产，动量策略买入近期上涨的资产，因此同一条信息会使某项资产进入一个组合、退出另一个组合。这是一种机制，而非单纯的相关性估计；它让我们有理由预期这种关系在测量样本之外仍然成立。
+# 2. **相信一个已发表因子所需的门槛，高于发表它所需的门槛。** 已测试数百个候选项，能留下来的都是通过某个门槛的，因此再用原来筛选它们的门槛评判它们会构成循环论证。将门槛提高到 Harvey 的发现阈值，正是对此问题的检验；而该阈值淘汰的因子数量少于整个文献范围，这符合预期，因为本集合包括领域内得到最多复现的因子，而不是从所有已发表因子中随机抽取的样本。
+# 3. **历史更长不等于证据更强。** 本文所有序列都是当前版本的已发表研究数据，提供器可能对其进行修订、回填；而且其中没有一项扣除了融资、换手或真实配置会面临的容量限制。
+# 4. **事后挑选的危机窗口无法检验保险效果。** 趋势跟随在图示的大多数窗口中为正，但这些窗口是因为属于危机时期才被选出来的。这一点值得了解，但不能据此预测下一次危机中的表现。
+# 5. **因子发表后走弱是需要记录的衰减现象，而不能直接断言其原因。** 按本次划分，规模溢价在发表后较弱。究竟是发表导致溢价消失、市场发生了变化，还是最初估计值因运气而偏高，这份证据无法区分这三种解释。
 #
-# - Every series is a published long-short research portfolio, gross of implementation. Financing,
-#   shorting costs, turnover and capacity all come out of these numbers before an allocator sees
-#   them, and none is measured here.
-# - Histories differ by factor, so a comparison across the whole set is either restricted to the
-#   shortest window or is comparing statistics computed on different samples. Both appear, and
-#   which one a figure uses is stated on it.
-# - The crisis windows and the pre- and post-publication split dates are chosen with knowledge of
-#   what happened. They describe; they do not test.
+# <a id="known-limitations"></a>
 #
-# **Next:** [`06_hierarchical_risk_parity`](06_hierarchical_risk_parity.ipynb) builds an allocator
-# that reads the correlation structure above as a tree rather than inverting it. Section 17.4
-# develops baseline allocators and factor diversification.
+# ### 已知局限
 #
-# ## References
+# - 所有序列都是已发表的多空研究组合，未扣除实施成本。在配置者获得这些收益之前，融资、卖空成本、换手和容量等因素都会侵蚀收益；本文未衡量这些因素。
+# - 各因子的历史长度不同，因此比较全部因子时，要么受限于最短窗口，要么所比较的统计量来自不同样本。本文两种做法都有，并会在图表中注明采用了哪一种。
+# - 危机窗口以及发表前后的划分日期都是在知晓结果后选择的。它们用于描述，而非检验。
+#
+# **下一步：** [`06_hierarchical_risk_parity`](06_hierarchical_risk_parity.ipynb) 将构建一种把上方相关结构作为树来读取、而非进行矩阵求逆的配置器。第17.4节讨论基线配置器和因子分散化。
+#
+# <a id="references"></a>
+#
+# ## 参考文献
 #
 # - Asness, Moskowitz & Pedersen (2013), "Value and Momentum Everywhere"
 # - Harvey, Liu & Zhu (2016), "...and the Cross-Section of Expected Returns"
@@ -1441,5 +1349,4 @@ print(f"Crisis windows in which trend following was positive: {tsmom_positive} o
 # - Moskowitz, Ooi & Pedersen (2012), "Time Series Momentum"
 # - Lo (2002), "The Statistics of Sharpe Ratios"
 #
-# Full bibliography and Data Library / AQR licensing details live in the
-# chapter prose.
+# 完整书目以及 Data Library / AQR 许可说明见本章正文。

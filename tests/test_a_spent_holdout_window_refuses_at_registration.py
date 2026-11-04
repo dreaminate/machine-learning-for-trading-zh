@@ -1,13 +1,10 @@
-"""One evaluation per holdout window, enforced where the registry is written.
+"""在 registry 写入入口执行规则，确保每个 holdout window 只评估一次。
 
-`holdout_generations_to_retire` and `refuse_a_second_look` state the rule. Until now the
-rule was applied by whichever notebook had copied it: five of the nine holdout-predictions
-notebooks wrote the check out for themselves and four did not, and `fx_pairs` carries two
-generations on one window because the notebook that registered the second had nothing to
-fire. A guard copied into nine notebooks is a guard that is in five of them.
+`holdout_generations_to_retire` 和 `refuse_a_second_look` 定义了这条规则。此前，规则由复制过相关逻辑的笔记本各自执行：九本 holdout-predictions 笔记本中，
+五本自行实现了检查，四本没有；`fx_pairs` 在同一个 window 中保留了两代结果，因为登记第二代的笔记本没有触发任何守卫。
+复制到九本笔记本中的守卫，实际上只存在于其中五本。
 
-`register_prediction_set` is the one call every path arrives through, and it knows exactly
-what the rule needs: the case directory, the training identity, and the checkpoint.
+`register_prediction_set` 是所有路径最终都会调用的唯一入口，也准确掌握应用规则所需的信息：案例目录、训练 identity 和 checkpoint。
 """
 
 from __future__ import annotations
@@ -32,10 +29,9 @@ def _spec(cv_split: str | None) -> str | None:
 
 
 def _registry(case_dir: Path, rows: list[tuple[str, str, str, str | None]]) -> None:
-    """Each row is ``(prediction_hash, training_hash, config_name, cv_split)``.
+    """每行数据均为 ``(prediction_hash, training_hash, config_name, cv_split)``。
 
-    ``identity_version`` is left null so registration stops at the legacy path rather than
-    demanding coverage evidence: every test here asserts what happens before that point.
+    ``identity_version`` 留空，以便注册流程停留在 legacy 路径，不要求 coverage 证据；本文件中的测试都断言该步骤之前的行为。
     """
     db_path = case_dir / "run_log" / "registry.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,7 +60,7 @@ def _registry(case_dir: Path, rows: list[tuple[str, str, str, str | None]]) -> N
 
 
 def _arriving(case_dir: Path, training_hash: str, config_name: str) -> None:
-    """A training run that has not published yet, which is what is about to register."""
+    """一个尚未发布、即将进行注册的 training run。"""
     with sqlite3.connect(str(case_dir / "run_log" / "registry.db")) as db:
         db.execute(
             "INSERT OR IGNORE INTO training_runs VALUES (?,'deep_learning',?, 'fwd_ret_5d',?,NULL,NULL)",
@@ -93,7 +89,7 @@ def _register(case_dir: Path, training_hash: str, *, split: str = "holdout", **k
 
 class TestASecondConfigurationIsRefused:
     def test_a_different_training_identity_on_a_spent_window_refuses(self, case_dir: Path) -> None:
-        """The fx_pairs shape: a second configuration arriving at an observed window."""
+        """模拟 fx_pairs 的情况：已有观察记录的 window 又收到第二个配置。"""
         _arriving(case_dir, "train_second", "lstm_h64")
 
         with pytest.raises(HoldoutWindowSpent) as refusal:
@@ -102,7 +98,7 @@ class TestASecondConfigurationIsRefused:
         assert "already carries a refit of a different configuration" in str(refusal.value)
 
     def test_the_refusal_names_both_configurations(self, case_dir: Path) -> None:
-        """A reader has to be able to see what was spent and what was about to spend it."""
+        """读取方必须能看到 window 已被哪个配置消耗，以及哪个配置正尝试再次使用它。"""
         _arriving(case_dir, "train_second", "lstm_h64")
 
         with pytest.raises(HoldoutWindowSpent) as refusal:
@@ -114,11 +110,9 @@ class TestASecondConfigurationIsRefused:
         assert "pred_first" in message
 
     def test_naming_the_registered_hash_is_the_way_past_it(self, case_dir: Path) -> None:
-        """The override is per generation, so it cannot be set once and left set.
+        """override 针对单独一代，因此不能设置一次后一直保留。
 
-        Getting past the guard is not the same as registering: the call goes on to fail on
-        the predictions it was not given. What is asserted is that the refusal is no longer
-        the thing stopping it.
+        通过守卫不等于注册成功：后续调用仍会因未提供 predictions 而失败。此处只断言拒绝异常不再是阻止调用的原因。
         """
         _arriving(case_dir, "train_second", "lstm_h64")
 
@@ -128,7 +122,7 @@ class TestASecondConfigurationIsRefused:
         assert not isinstance(outcome.value, HoldoutWindowSpent)
 
     def test_an_override_naming_something_absent_is_itself_refused(self, case_dir: Path) -> None:
-        """An override that outlives its generation would authorize whatever arrives next."""
+        """若 override 超出对应 generation 的生命周期，它就会授权之后到来的任意内容。"""
         _arriving(case_dir, "train_second", "lstm_h64")
 
         with pytest.raises(HoldoutWindowSpent, match="which this window does not carry"):
@@ -137,11 +131,10 @@ class TestASecondConfigurationIsRefused:
 
 class TestWhatIsNotASecondLook:
     def test_re_registering_this_generation_is_not_refused(self, case_dir: Path) -> None:
-        """A holdout notebook re-runs like any other stage.
+        """holdout 笔记本可以像其他 stage 一样重新运行。
 
-        The generation about to register is the one already there, so nothing about the
-        window has been observed twice. Without this the guard would make every holdout
-        notebook single-use, which is a different rule from the one it enforces.
+        即将注册的 generation 已经存在，因此该 window 并未被重复观察。若缺少此规则，守卫就会让每本 holdout 笔记本只能运行一次，
+        这与它实际要执行的规则不同。
         """
         with pytest.raises(Exception) as outcome:
             _register(case_dir, "train_first")
@@ -149,7 +142,7 @@ class TestWhatIsNotASecondLook:
         assert not isinstance(outcome.value, HoldoutWindowSpent)
 
     def test_a_validation_registration_is_not_touched(self, case_dir: Path) -> None:
-        """The rule is about the holdout window; validation is swept over repeatedly."""
+        """该规则针对 holdout window；validation 可以反复 sweep。"""
         _arriving(case_dir, "train_second", "lstm_h64")
 
         with pytest.raises(Exception) as outcome:
@@ -158,7 +151,7 @@ class TestWhatIsNotASecondLook:
         assert not isinstance(outcome.value, HoldoutWindowSpent)
 
     def test_an_empty_window_admits_the_first_evaluation(self, tmp_path: Path) -> None:
-        """The control: nothing registered, so nothing to be a second look at."""
+        """对照组：尚无任何注册记录，因此不存在重复观察。"""
         case_dir = tmp_path / CASE_STUDY
         _registry(case_dir, [])
         _arriving(case_dir, "train_only", "lstm_h64")
@@ -179,7 +172,7 @@ class TestTheOtherTwoBucketsAreNotOverridable:
             _register(case_dir, "train_second")
 
     def test_naming_an_unattributable_row_does_not_authorize_it(self, tmp_path: Path) -> None:
-        """`retiring` asserts a row may be retired, not that its provenance is known."""
+        """`retiring` 表示某行可以被退役，并不表示其来源已知。"""
         case_dir = tmp_path / CASE_STUDY
         _registry(case_dir, [("pred_mystery", "train_mystery", "unknown_config", None)])
         _arriving(case_dir, "train_second", "lstm_h64")

@@ -15,39 +15,46 @@
 # ---
 
 # %% [markdown]
-# # Crypto Premium Index: Funding Rate Arbitrage Data
+# <a id="crypto-premium-index-funding-rate-arbitrage-data"></a>
 #
-# **Docker image**: `ml4t`
+# # 加密资产 Premium Index：资金费率套利数据
 #
-# ## Purpose
-# Explore the Binance perpetual-futures premium index — the per-period deviation between
-# perpetual and spot prices that determines the funding rate paid every 8 hours. The
-# notebook profiles 19 USDT-margined perpetuals from 2020-01 to 2025-12 and turns the
-# raw premium series into estimated funding APY for the funding-arbitrage case study.
+# **Docker 镜像**：`ml4t`
 #
-# ## Learning Objectives
-# - Load the 8-hour premium-index panel and read its schema.
-# - Characterize the distribution and time-series behavior of BTC premium.
-# - Compare premium volatility across majors and altcoins.
-# - Translate premium into Binance's clamped funding rate and an annualized return.
+# <a id="purpose"></a>
 #
-# ## Book reference
-# Chapter 2, §2.2 (asset-class market data — crypto datasets). The funding-arbitrage
-# case study built on this dataset lives in `case_studies/crypto_perps_funding/`.
+# ## 研究目的
+# 分析 Binance 永续合约 Premium Index，即决定每 8 小时资金费率的永续合约与现货价格偏离。
+# 本 notebook 分析 2020 年 1 月至 2025 年 12 月的 19 个 USDT 保证金永续合约，并将原始
+# Premium 序列转换为估算资金费率 APY，供资金费率套利案例使用。
 #
-# ## Prerequisites
-# - Crypto perpetual + premium parquet files materialized under `ML4T_DATA_PATH`
-#   (`data/crypto/market/download.py`).
-# - Binance's published funding settlements, which Section 5 scores the formula against.
-#   The perpetual downloader does not fetch them; `case_studies/crypto_perps_funding/
-#   funding_data.py` does.
-# - Loaders `data.load_crypto_premium` and
-#   `case_studies.crypto_perps_funding.funding_data.load_funding_rates`.
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# - 读取 8 小时 Premium Index 面板并理解其 schema。
+# - 刻画 BTC Premium 的分布与时间序列特征。
+# - 比较主流币与 altcoin 的 Premium 波动率。
+# - 将 Premium 转换为 Binance 带上下限的资金费率及其年化收益率。
+#
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+# 第 2 章 §2.2“各资产类别的市场数据版图”中的加密资产数据。基于该数据的资金费率套利
+# 案例位于 `case_studies/crypto_perps_funding/`。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+# - `ML4T_DATA_PATH` 下已生成加密资产永续合约和溢价 Parquet 文件（运行 `data/crypto/market/download.py`）。
+# - 已取得 Binance 发布的资金费率结算数据，第 5 节会用它检验资金费率公式。永续合约下载器不会获取该数据；由
+#   `case_studies/crypto_perps_funding/funding_data.py` 负责下载。
+# - 可用加载器 `data.load_crypto_premium` 和
+#   `case_studies.crypto_perps_funding.funding_data.load_funding_rates`。
 #
 # ---
 
 # %%
-"""Crypto Premium Index — Funding rate arbitrage data exploration."""
+"""加密资产 Premium Index：资金费率套利数据分析。"""
 
 import numpy as np
 import plotly.express as px
@@ -60,71 +67,71 @@ from data import load_crypto_premium
 from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 # %% [markdown]
-# ### Declared parameters
+# <a id="declared-parameters"></a>
 #
-# The funding constants are Binance's, not ours: the interest rate and the clamp half-width are
-# published contract terms, and the settlement cadence follows from them. They are declared
-# rather than written into the arithmetic so a reader can see the whole contract in one place
-# and CI can override any of it.
+# ### 已声明参数
+#
+# 资金费率常数由 Binance 定义，而非自行设定：利率和 clamp 半宽都是公开合约条款，结算频率也由这些条款确定。
+# 将它们单独声明而不直接写进计算式，便于读者在一个地方查看完整合约参数，也便于 CI 覆盖。
 
 # %% tags=["parameters"]
-# Binance's published funding terms, USDT-margined perpetuals.
-INTEREST_RATE = 0.0001  # per settlement
-FUNDING_CLAMP = 0.0005  # half-width of the clamp on (interest - premium)
+# Binance 公布的资金费率条款，适用于 USDT 保证金永续合约。
+INTEREST_RATE = 0.0001  # 每次结算的利率
+FUNDING_CLAMP = 0.0005  # 对 (interest - premium) 应用 clamp 时的半宽
 FUNDING_INTERVAL_HOURS = 8
 PERIODS_PER_DAY = 24 // FUNDING_INTERVAL_HOURS
 
-# Analysis choices.
+# 分析参数。
 DEMO_SYMBOL = "BTCUSDT"
 ROLLING_WINDOW_DAYS = 30
-NOTABLE_PREMIUM = 0.001  # 10 bps: the level the regime split and the frequency stat both use
+NOTABLE_PREMIUM = 0.001  # 10 个基点：状态划分和频率统计使用的阈值
 COLOR_CLIP_BPS = 20
-TAIL_CLIP_PCT = 0.5  # dropped from each end before binning the cross-asset histograms
+TAIL_CLIP_PCT = 0.5  # 跨资产直方图分箱前，从两端各剔除的百分比
 
 # %% [markdown]
 # ---
 #
-# ## Section 1: Understanding the Premium Index
+# <a id="section-1-understanding-the-premium-index"></a>
 #
-# ### What is the Premium Index?
+# ## 第 1 节：理解 Premium Index
 #
-# The **premium index** measures how far the perpetual trades from the underlying index. The
-# one-line version is the relative difference between perpetual and spot, and it is worth
-# starting there, but the exchange's definition is not that:
+# <a id="what-is-the-premium-index"></a>
+#
+# ### Premium Index 的定义
+#
+# **Premium Index** 衡量永续合约价格偏离标的指数的程度。简化来说，它是永续合约价格与现货价格之间的相对差异，
+# 这是一个合适的直觉起点，但并非交易所采用的精确定义：
 #
 # $$\text{Premium Index} = \frac{\max(0,\ \text{Impact Bid} - \text{Price Index}) - \max(0,\ \text{Price Index} - \text{Impact Ask})}{\text{Price Index}}$$
 #
-# The impact bid and ask are the prices at which a fixed notional would fill on each side, so
-# the numerator asks how far the perpetual's *executable* quote sits outside the index. Both
-# terms are zero whenever the index falls between them, which means the index has a **dead
-# zone** the width of the impact spread and returns exactly zero inside it.
+# Impact Bid 和 Impact Ask 分别表示固定名义金额在买卖两侧能够成交的价格，因此分子衡量的是永续合约的*可执行*
+# 报价偏离价格指数的程度。当价格指数落在二者之间时，分子两项都为零；这意味着 Premium Index 存在一个宽度等于
+# 影响价差的**死区**，在其中会精确返回零。
 #
-# That is not a technicality. It is why a large share of this column is exactly zero, why the
-# share is far larger for illiquid contracts than for BTC, and why treating those zeros as
-# missing data would be a mistake - `10_crypto_perps_eda` measures all three.
+# 这不是无关紧要的技术细节。正因如此，该列中有很大比例的数值精确为零，流动性差的合约零值占比远高于 BTC；
+# 也正因如此，将这些零值当作缺失数据是错误的——`10_crypto_perps_eda` 对这三点都进行了测量。
 #
-# ### Key properties
+# <a id="key-properties"></a>
 #
-# 1. **Positive premium**: the impact bid sits above the index - the perpetual's executable
-#    quote is rich
-# 2. **Negative premium**: the impact ask sits below the index - the executable quote is
-#    cheap
-# 3. **Exactly zero**: the index falls inside the impact spread
-# 4. **Funding rate**: derived from the premium index, settled every 8 hours on Binance
+# ### 关键性质
 #
-# ### Who pays whom
+# 1. **正溢价**：Impact Bid 高于指数，即永续合约可执行报价偏高。
+# 2. **负溢价**：Impact Ask 低于指数，即可执行报价偏低。
+# 3. **精确为零**：价格指数位于影响价差范围内。
+# 4. **资金费率**：根据 Premium Index 推导，在 Binance 每 8 小时结算一次。
 #
-# The premium's sign does not answer this, and the difference is not a corner case. Funding
-# is $F = P + \operatorname{clamp}(I - P)$ with a positive interest rate $I$, so the premium
-# has to fall below $I - c$ before funding turns negative at all - a zero premium still
-# leaves longs paying shorts at exactly the interest rate. Section 5 derives this and
-# measures how often each case occurs.
+# <a id="who-pays-whom"></a>
 #
-# Payment direction follows the funding rate:
+# ### 资金在双方之间如何转移
 #
-# - **Funding positive**: longs pay shorts. **Long Spot** + **Short Perpetual** collects it,
-#   market-neutral.
-# - **Funding negative**: shorts pay longs. **Short Spot** + **Long Perpetual** collects it.
+# Premium 的正负号并不能回答这一问题，而且这并非罕见边界情况。资金费率公式为
+# $F = P + \operatorname{clamp}(I - P)$，其中利率 $I$ 为正。因此，只有当溢价低于 $I - c$ 时，资金费率才会
+# 转为负值；即使溢价为零，多头仍会按利率向空头支付资金费率。第 5 节会推导该公式，并测量各种情况出现的频率。
+#
+# 支付方向由资金费率的正负决定：
+#
+# - **资金费率为正**：多头支付给空头。**做多现货**并**做空永续合约**可以在市场中性状态下收取资金费率。
+# - **资金费率为负**：空头支付给多头。**做空现货**并**做多永续合约**可以收取资金费率。
 
 # %%
 premium_df = load_crypto_premium(frequency="8h")
@@ -136,7 +143,7 @@ for col, dtype in premium_df.schema.items():
     print(f"  {col}: {dtype}")
 
 # %%
-# Overview by asset
+# 按资产汇总概览
 symbol_stats = (
     premium_df.group_by("symbol")
     .agg(
@@ -154,7 +161,7 @@ symbol_stats = (
 symbol_stats
 
 # %%
-# Sample data - BTC premium index
+# 示例数据：BTC Premium Index
 btc_premium = premium_df.filter(pl.col("symbol") == DEMO_SYMBOL).sort("timestamp")
 
 print(f"BTC Premium Index: {len(btc_premium):,} 8h observations")
@@ -165,18 +172,20 @@ btc_premium.head(10)
 # %% [markdown]
 # ---
 #
-# ## Section 2: Premium Index Distribution
+# <a id="section-2-premium-index-distribution"></a>
 #
-# Understanding the distribution of premium values is crucial for:
-# 1. Setting entry/exit thresholds for arbitrage
-# 2. Risk management (tail events)
-# 3. Comparing opportunities across assets
+# ## 第 2 节：Premium Index 分布
+#
+# 理解 Premium 分布是以下工作的基础：
+# 1. 设定套利入场与退出阈值；
+# 2. 管理尾部事件风险；
+# 3. 比较不同资产的机会。
 
 # %%
-# BTC Premium distribution
+# BTC Premium 分布
 btc_close = btc_premium["premium_index_close"].to_numpy()
 
-# Convert to basis points for readability
+# 转换为基点，便于阅读
 btc_close_bps = btc_close * 10000
 
 fig = go.Figure()
@@ -189,7 +198,7 @@ fig.add_trace(
     )
 )
 
-# Add vertical lines for mean and +-2 std
+# 添加均值和正负两个标准差的垂直线
 mean_val = np.mean(btc_close_bps)
 std_val = np.std(btc_close_bps)
 
@@ -232,11 +241,9 @@ print(f"  Max:  {np.max(btc_close_bps):.2f} bps")
 print(f"  Skew: {((btc_close_bps - mean_val) ** 3).mean() / std_val**3:.2f}")
 
 # %% [markdown]
-# The four panels below drop the outermost half percent from each tail before binning. Limiting
-# the axis alone is not enough: bin width is set by the full range, so a contract carrying
-# thousand-basis-point dislocations would resolve its whole body into two bins. The guard on an
-# empty array is for reduced CI panels, where a symbol may be absent and a percentile of
-# nothing raises.
+# 下方四个面板在分箱前会分别剔除每条尾部最外侧的 0.5% 观测。仅限制坐标轴范围还不够：分箱宽度由完整数据范围
+# 决定，因此发生数千基点偏离的合约会将主体部分压缩到两个分箱中。空数组保护用于缩减后的 CI 面板，因为某个标的
+# 可能缺失，对空数组计算百分位数会报错。
 
 # %%
 major_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
@@ -272,17 +279,18 @@ show_plotly_with_alt(
 # %% [markdown]
 # ---
 #
-# ## Section 3: Time Series Analysis
+# <a id="section-3-time-series-analysis"></a>
 #
-# Premium index varies over time based on market sentiment. Let's analyze:
-# 1. Long-term trends
-# 2. Regime changes (bull vs bear markets)
-# 3. Correlation with price movements
+# ## 第 3 节：时间序列分析
+#
+# Premium Index 会随市场情绪变化。重点分析：
+# 1. 长期趋势；
+# 2. 牛市与熊市之间的状态切换；
+# 3. 与价格变动的相关性。
 
 # %% [markdown]
-# The rolling window is expressed in days and converted to observations here, because the
-# series is on an eight-hour cadence and a window given in rows would mean a different span if
-# the cadence ever changed.
+# 滚动窗口以天为单位指定，并在此处换算成观测数量，因为序列每 8 小时一条记录；如果频率发生变化，以行数指定的
+# 窗口就会对应不同的时间跨度。
 
 # %%
 ROLLING_WINDOW_OBS = ROLLING_WINDOW_DAYS * PERIODS_PER_DAY
@@ -296,7 +304,7 @@ btc_bps = btc_premium.with_columns(
 )
 
 # %%
-# Plot raw 8h premium and 30-day rolling mean
+# 绘制原始 8 小时 Premium 与 30 日滚动均值
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -350,27 +358,27 @@ show_plotly_with_alt(
 )
 
 # %%
-# Report the observed BTC range so the reader can size the y-axis.
+# 报告 BTC Premium 的观测范围，为纵轴尺度提供参考
 btc_bps_series = btc_bps["premium_bps"]
 print(f"BTC premium range: {btc_bps_series.min():.1f} to {btc_bps_series.max():.1f} bps")
 
 # %%
-# Identify premium regimes
+# 识别 Premium 状态
 btc_regimes = btc_premium.with_columns(
     [
-        # Define regimes based on premium level
+        # 根据溢价水平定义市场状态
         pl.when(pl.col("premium_index_close") > NOTABLE_PREMIUM)
         .then(pl.lit("High Premium (Bullish)"))
         .when(pl.col("premium_index_close") < -NOTABLE_PREMIUM)
         .then(pl.lit("Low Premium (Bearish)"))
         .otherwise(pl.lit("Neutral"))
         .alias("regime"),
-        # Year for grouping
+        # 提取年份用于分组
         pl.col("timestamp").dt.year().alias("year"),
     ]
 )
 
-# Regime distribution by year (counts of 8h periods, ~1095 per full year)
+# 按年份统计状态分布；完整年度约有 1,095 个 8 小时时段
 regime_dist = (
     btc_regimes.group_by(["year", "regime"])
     .agg(pl.len().alias("periods_8h"))
@@ -382,16 +390,18 @@ regime_dist.pivot(on="regime", index="year", values="periods_8h").fill_null(0)
 # %% [markdown]
 # ---
 #
-# ## Section 4: Cross-Asset Premium Comparison
+# <a id="section-4-cross-asset-premium-comparison"></a>
 #
-# Different cryptocurrencies have different premium dynamics:
-# - **BTC/ETH**: Lower volatility, tighter premiums
-# - **Altcoins**: Higher volatility, wider premium swings
+# ## 第 4 节：跨资产 Premium 比较
 #
-# This affects arbitrage opportunity selection.
+# 不同加密资产的 Premium 动态存在差异：
+# - **BTC/ETH**：波动率较低，Premium 较窄；
+# - **山寨币**：波动率较高，Premium 摆动幅度较大。
+#
+# 这些差异会影响套利标的选择。
 
 # %%
-# Calculate premium statistics for all assets
+# 计算全部资产的 Premium 统计量
 premium_stats = (
     premium_df.group_by("symbol")
     .agg(
@@ -400,7 +410,7 @@ premium_stats = (
             pl.col("premium_index_close").std().alias("std_premium"),
             pl.col("premium_index_close").min().alias("min_premium"),
             pl.col("premium_index_close").max().alias("max_premium"),
-            # Percentage of time premium > 10 bps (profitable arbitrage threshold)
+            # 溢价绝对值超过 10 个基点的时间比例（可盈利套利阈值）
             (pl.col("premium_index_close").abs() > NOTABLE_PREMIUM)
             .mean()
             .alias("pct_above_notable"),
@@ -409,7 +419,7 @@ premium_stats = (
     .sort("std_premium", descending=True)
 )
 
-# Convert to basis points for display
+# 转换为基点显示
 premium_stats_bps = premium_stats.with_columns(
     [
         (pl.col("mean_premium") * 10000).round(2).alias("mean_bps"),
@@ -423,7 +433,7 @@ premium_stats_bps = premium_stats.with_columns(
 premium_stats_bps
 
 # %%
-# Scatter: Premium volatility vs mean premium
+# 散点图：Premium 波动率与平均 Premium
 fig = px.scatter(
     premium_stats_bps.to_pandas(),
     x="std_bps",
@@ -460,9 +470,8 @@ print("- Top-right quadrant: High volatility, positive bias (bullish altcoins)")
 print("- Larger bubbles: More arbitrage opportunities (premium often > 10bps)")
 
 # %% [markdown]
-# The colour scale on the heatmap below is clipped. A handful of contract-months reach far
-# enough that, unclipped, they set the range and flatten every other cell to the same shade.
-# The clipped extremes are listed after the figure rather than hidden by it.
+# 下方热力图的颜色刻度经过截断。少数合约月份的取值极端；若不截断，它们会决定整幅图的范围，并使其他所有单元
+# 都呈现相同颜色。截断的极端值会在图后列出，而不会隐藏。
 
 # %%
 monthly_premium = (
@@ -471,17 +480,17 @@ monthly_premium = (
     .agg(pl.col("premium_index_close").mean().alias("avg_premium"))
 )
 
-# Pivot for heatmap
+# 构造热力图透视表
 heatmap_data = monthly_premium.pivot(on="month", index="symbol", values="avg_premium").sort(
     "symbol"
 )
 
-# Get month columns in order
+# 按顺序取得月份列
 month_cols = sorted([c for c in heatmap_data.columns if c != "symbol"])
 assets = heatmap_data["symbol"].to_list()
 
-# Extract values for heatmap
-z_values = heatmap_data.select(month_cols).to_numpy() * 10000  # Convert to bps
+# 提取热力图数值
+z_values = heatmap_data.select(month_cols).to_numpy() * 10000  # 转换为 bps
 
 # %%
 fig = go.Figure(
@@ -508,7 +517,7 @@ show_plotly_with_alt(
     "A heatmap with months across the horizontal axis and contracts up the vertical, shaded from one colour for negative average premium through neutral at zero to another for positive, with the scale clipped. Most cells sit close to neutral; isolated rows and columns saturate at the negative end, and the top rows are blank where a contract had not listed yet.",
 )
 
-# Report extremes that exceed color scale (shown as saturated colors)
+# 列出超出颜色范围的极端值；图中以饱和颜色显示
 extremes = (
     monthly_premium.filter(pl.col("avg_premium").abs() * 10000 > COLOR_CLIP_BPS)
     .with_columns((pl.col("avg_premium") * 10000).round(1).alias("avg_bps"))
@@ -520,46 +529,40 @@ extremes
 # %% [markdown]
 # ---
 #
-# ## Section 5: Funding Rate Estimation
+# <a id="section-5-funding-rate-estimation"></a>
 #
-# The funding rate is what the premium index is *for*: every eight hours one side of the market
-# pays the other, and the rate is computed from the index. Binance's formula is
+# ## 第 5 节：资金费率估算
+#
+# Premium Index 的*用途*就是计算资金费率：市场一方每八小时向另一方支付一次，资金费率由该指数计算。Binance 使用
+# 以下公式：
 #
 # $$F = P + \operatorname{clamp}\!\left(I - P,\ -c,\ +c\right)$$
 #
-# where $P$ is the premium index, $I$ the interest rate and $c$ the clamp half-width. Both
-# constants are Binance's published contract terms and are declared as `INTEREST_RATE` and
-# `FUNDING_CLAMP` in the parameters cell, so the arithmetic below and the reader read the same
-# values.
+# 其中，$P$ 为 Premium Index，$I$ 为利率，$c$ 为 clamp 半宽。这两个常数都是 Binance 公布的合约条款，并在参数
+# 单元中分别声明为 `INTEREST_RATE` 和 `FUNDING_CLAMP`，以确保下方计算和读者看到的是同一组数值。
 #
-# **The clamp is on the difference, not on the premium**, and that changes the result
-# qualitatively rather than by a little. Whenever $|I - P|$ is inside the clamp the clamp does
-# nothing, the expression reduces to $F = P + (I - P) = I$, and the funding rate is *exactly*
-# the interest rate regardless of where the premium sat. Only outside that band does the
-# premium reach the funding rate at all.
+# **clamp 作用于差值，而非溢价本身**；这会从性质上改变结果，而不只是造成小幅差异。当 $|I - P|$ 位于 clamp
+# 范围内时，clamp 不起作用，公式化简为 $F = P + (I - P) = I$，无论溢价数值是多少，资金费率都*恰好*等于
+# 利率。只有超出该区间后，溢价才会影响资金费率。
 #
-# So the funding rate has a dead zone of its own, on the same pattern as the premium index in
-# Section 1: a formula whose output is pinned to a constant over a range of its input. Writing
-# the clamp on $P$ instead - $\operatorname{clamp}(P) + I$ - is a natural misreading and it
-# removes the dead zone entirely, producing a funding series that varies where the real one is
-# flat.
+# 因此，资金费率本身也有一个死区，与第 1 节中的 Premium Index 类似：输入在一定范围内变化时，公式输出固定不变。
+# 将 clamp 错用在 $P$ 上，即 $\operatorname{clamp}(P) + I$，是一个自然但错误的解读；这种写法会完全消除死区，
+# 使本应平坦的实际资金费率序列出现变化。
 #
-# **Annualized:** $\text{APY} = F \times 3 \times 365$, three settlements a day.
+# **年化方法：** $\text{APY} = F \times 3 \times 365$，即每天结算三次。
 #
-# ### Pairing an estimate with its settlement
+# <a id="pairing-an-estimate-with-its-settlement"></a>
 #
-# One thing has to be settled before the formula can be checked against anything: what the
-# timestamp on a premium bar means. Binance stamps a kline with the time the bar *opens*
-# (`open_time` in the archive; `data/crypto/market/download.py` carries it straight through to
-# the `timestamp` column). An 8-hour bar stamped 00:00 therefore spans 00:00 to 08:00, and its
-# close is the premium as the interval ends - the interval the exchange averages to settle
-# funding **at 08:00**.
+# ### 将估算值与结算值配对
 #
-# So a row stamped `t` estimates the settlement at `t + 8h`, not the one at `t`. The bars and
-# the settlements both sit on the same 00:00 / 08:00 / 16:00 grid, so joining them on the raw
-# timestamp produces a full set of rows and no error at all - it just compares each estimate
-# with the settlement one interval too early. The settlement time is computed as a column
-# below so the join has to name it.
+# 在将公式与其他结果对照之前，必须先明确一件事：Premium bar 上的时间戳代表什么。Binance 用 bar *开盘*时间为
+# K 线加时间戳（存档中的字段为 `open_time`；`data/crypto/market/download.py` 会将其原样写入 `timestamp` 列）。
+# 因此，时间戳为 00:00 的 8 小时 bar 覆盖 00:00 至 08:00，其收盘值是该时间段结束时的溢价；交易所会在**08:00**
+# 对这一时间段取平均并结算资金费率。
+#
+# 因此，时间戳为 `t` 的行估算的是 `t + 8h` 时的结算，而非 `t` 时的结算。bar 和结算都落在 00:00、08:00、
+# 16:00 这一时间网格上，因此按原始时间戳连接会得到完整数据且不报错——但每个估算值都会与提前一个周期的结算值
+# 比较。下方会将结算时间计算为一列，要求连接时明确使用该列。
 
 # %%
 premium_col = pl.col("premium_index_close")
@@ -586,12 +589,13 @@ print(
 )
 
 # %% [markdown]
-# ### Checking the formula against what was actually charged
+# <a id="checking-the-formula-against-what-was-actually-charged"></a>
 #
-# The estimate does not have to be taken on trust. Binance publishes the funding rate it
-# settled at each interval, and the case study's download keeps it, so the formula can be held
-# against six years of the exchange's own numbers. That turns "here is the formula" into a
-# claim that can fail - and it is the check that separates the two readings of the clamp.
+# ### 将公式与实际收取的资金费率进行核对
+#
+# 无需盲目信任估算结果。Binance 会公布每个结算周期实际结算的资金费率，案例研究的下载流程也会保留该数据，因此
+# 可以用交易所自身六年的数据检验公式。这样，“公式如下”就变成一项可能失败的主张；该检查也能区分对 clamp 的两种
+# 解读。
 
 # %%
 realized_funding = load_funding_rates(symbols=[DEMO_SYMBOL]).select(
@@ -620,13 +624,13 @@ print(
 )
 
 # %% [markdown]
-# ### The alignment is a claim too, and the same data tests it
+# <a id="the-alignment-is-a-claim-too-and-the-same-data-tests-it"></a>
 #
-# The eight-hour shift above was read off the download path rather than measured, and a wrong
-# shift would fail silently here for the same reason the raw join does: every offset that is a
-# multiple of the settlement interval lands on the grid and returns a nearly full set of rows.
-# What separates them is how well the estimate tracks the rate it is paired with. Sweeping the
-# offset makes the right one visible instead of assumed.
+# ### 时间对齐本身也是一项主张，同样可以用数据检验
+#
+# 上方的 8 小时偏移是根据下载流程读取的，并非实测得到。若偏移错误，也会像原始连接那样静默失败：任何结算周期
+# 整数倍的偏移都会落在时间网格上，并返回几乎完整的数据行。不同偏移的区别在于估算值与配对费率的吻合程度；遍历
+# 各种偏移量可以明确找出正确值，而不是依赖假设。
 
 # %%
 for offset in (-FUNDING_INTERVAL_HOURS, 0, FUNDING_INTERVAL_HOURS, 2 * FUNDING_INTERVAL_HOURS):
@@ -651,29 +655,21 @@ for offset in (-FUNDING_INTERVAL_HOURS, 0, FUNDING_INTERVAL_HOURS, 2 * FUNDING_I
     )
 
 # %% [markdown]
-# Every offset joins, and the mean absolute errors are close enough that on their own they
-# would not decide anything. The correlation does: it peaks at the one-interval-forward
-# pairing and falls away on both sides, which is the pairing where the estimate and the
-# realized rate are computed from the same eight hours of premium. The wrong pairings still
-# correlate, because funding is persistent from one settlement to the next, so a misalignment
-# of this kind looks entirely reasonable in isolation and only the sweep locates it.
+# 每种偏移都能成功连接，平均绝对误差也相近，单靠它们无法作出判断。相关系数则可以：它在向前偏移一个周期时达到
+# 峰值，并向两侧下降；此时估算值和实际资金费率都根据相同的八小时溢价计算。错误的配对仍会相关，因为资金费率在
+# 相邻结算期间具有持续性。因此，单独观察某种错位结果也可能觉得合理，只有遍历偏移量才能找到正确对齐方式。
 #
-# With the pairing settled, the formula comparison stands: the published formula reproduces the
-# exchange's rate several times more closely than the misreading does, and only it produces the
-# point mass that is actually there - better than a third of realized BTC settlements are
-# exactly the interest rate, to the last decimal place. A funding series built by clamping the
-# premium would show that value almost never.
+# 确定配对方式后，公式比较结果也就清楚了：正确的公开公式比错误解读更接近交易所费率数倍；并且只有正确公式能
+# 产生数据中真实存在的点质量——超过三分之一的 BTC 实际结算值精确到最后一位小数都等于利率。若直接对溢价应用
+# clamp，几乎不会得到这一数值。
 #
-# The agreement is close but not exact, and the reason is worth stating rather than leaving as
-# noise. Binance computes the funding rate from a time-weighted average of the premium index
-# over the interval, sampled far more finely than the eight-hour bars this notebook has. Using
-# the bar's close is a proxy for that average. Of the proxies this file supports it reproduces
-# the exchange most closely - the bar's mean and its high-low midpoint both do worse - but it
-# remains a proxy, and the residual is what it costs.
+# 两者接近但并不完全相同，值得说明原因，而不是将其归为噪声。Binance 根据结算区间内 Premium Index 的时间加权
+# 平均值计算资金费率，采样频率远高于本 Notebook 使用的 8 小时 bar。使用 bar 收盘值只是对该平均值的代理。在本
+# 文件可支持的几种代理指标中，它与交易所结果最接近——使用 bar 均值或最高价与最低价中点的结果都更差——但它终究
+# 只是代理，残差就是使用代理所付出的误差。
 #
-# The estimate is therefore good enough to reason about the shape of funding and not a
-# substitute for the realized series where the realized series exists. The case study uses the
-# realized rates.
+# 因此，这一估算足以用于分析资金费率的形态，但在实际费率数据存在时不能替代实际序列。案例研究使用的就是实际
+# 资金费率。
 
 # %%
 avg_funding_rate = float(btc_funding["est_funding_rate"].mean())
@@ -687,21 +683,18 @@ print(f"  Annualized return (max): {ann_max:.1f}%")
 print(f"  Annualized return (min): {ann_min:.1f}%")
 
 # %% [markdown]
-# ### The clamp does not bound the funding rate
+# <a id="the-clamp-does-not-bound-the-funding-rate"></a>
 #
-# It is tempting to read the clamp as a cap: five basis points per settlement either side of
-# the interest rate, so an APY ceiling somewhere in the tens of percent. That is a misreading
-# of the same formula, in the other direction. Outside the dead zone the clamp saturates and
-# the expression becomes $F = P \mp c$ for the clamp half-width $c$, which tracks the premium
-# wherever it goes. The clamp bounds how far funding can sit *from* the premium, not how
-# large it can be.
+# ### clamp 不会限制资金费率的范围
 #
-# The misreading's own bounds are worth writing down before testing them, because they are
-# not symmetric: $\operatorname{clamp}(P) + I$ runs from $I - c$ to $I + c$, which the
-# interest rate shifts off zero. Testing $|F|$ against the upper bound alone would miss every
-# violation below the lower one.
+# 很容易把 clamp 误读成上限：每次结算时资金费率只能在利率上下各偏离 5 个基点，因此 APY 上限约为百分之几十。
+# 这只是从另一个方向误读了同一公式。在死区之外，clamp 达到边界，公式变为 $F = P \mp c$，其中 $c$ 是 clamp
+# 半宽；资金费率会随溢价变化。clamp 限制的是资金费率与溢价之间的偏离幅度，**而不是**资金费率本身的大小。
 #
-# The realized series settles it, and the answer is not marginal.
+# 在检验这种误读前，值得先写出它本身的上下限，因为二者并不关于零对称：$\operatorname{clamp}(P) + I$ 的范围
+# 是 $I - c$ 到 $I + c$，整体由利率偏移。若只将 $|F|$ 与上限比较，就会漏掉所有低于下限的违例。
+#
+# 实际结算序列能够给出答案，而且差异并非细微。
 
 # %%
 realized_all = load_funding_rates().select(
@@ -737,14 +730,10 @@ realized_all.group_by("symbol").agg(
 ).sort("min_observed")
 
 # %% [markdown]
-# Funding does have a hard cap, but it is a separate mechanism at a far wider level and it is
-# set per contract rather than universally. The table above does not show that cap: its
-# columns are the largest and smallest rates each contract actually settled at, which bound
-# the enforced limit from inside and say nothing about where it sits or whether it moved
-# during the sample. What they do establish is enough for the point at hand - the observed
-# extremes are already far outside the clamp, and they differ by an order of magnitude across
-# the universe. Reading the clamp as the cap understates the tail risk of a funding strategy
-# several times over on the most liquid contract and far more on the thin ones.
+# 资金费率确实存在硬上限，但它属于另一套机制，范围宽得多，而且按合约分别设置，并非全市场统一。上表并未展示
+# 这个上限：表中各列是每份合约实际结算过的最大和最小费率，只能给强制上限提供界内边界，无法说明上限位置或样本
+# 期间是否变化。但这些结果足以说明当前问题：观测到的极值已经远超 clamp 范围，而且各合约间相差一个数量级。若将
+# clamp 误认为资金费率上限，就会将资金费率策略的尾部风险低估数倍；对于流动性差的合约，低估程度还会更高。
 
 # %%
 fig = go.Figure()
@@ -759,7 +748,7 @@ fig.add_trace(
     )
 )
 
-# Add horizontal lines for reference
+# 添加水平参考线
 fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"])
 fig.add_hline(y=20, line_dash="dot", line_color=COLORS["positive"], annotation_text="20% APY")
 fig.add_hline(y=-20, line_dash="dot", line_color=COLORS["negative"], annotation_text="-20% APY")
@@ -780,13 +769,10 @@ show_plotly_with_alt(
 print(f"Annualized funding return range: {ann_min:.1f}% to {ann_max:.1f}%")
 
 # %% [markdown]
-# One more count, and it needs labelling carefully. The share of settlements whose estimated
-# APY exceeds a chosen level and the share where the clamp binds are different quantities, and
-# the relation between them runs one way. Exceeding the threshold requires a binding clamp,
-# because funding without one is pinned at the interest rate and annualizes far below any
-# threshold worth setting. The clamp binding does not require exceeding the threshold: it binds
-# whenever the premium sits more than the clamp half-width from the interest rate, which is a
-# routine condition, and the resulting APY is usually nowhere near the threshold.
+# 还需要计算另一个数值，并谨慎标注。估算 APY 超过指定阈值的结算比例，与 clamp 生效的结算比例是不同指标，而且
+# 两者只存在单向关系：APY 超过阈值时，clamp 必然生效，因为 clamp 未生效时，资金费率会固定为利率，年化后远低于
+# 任何有意义的阈值。反过来，clamp 生效并不意味着 APY 超过阈值：只要溢价与利率的距离超过 clamp 半宽，clamp 就会
+# 生效，这种情况很常见，但对应 APY 通常离阈值还很远。
 
 # %%
 APY_THRESHOLD_PCT = 20
@@ -816,77 +802,62 @@ print(
 # %% [markdown]
 # ---
 #
-# ## Section 6: Loading this data elsewhere
+# <a id="section-6-loading-this-data-elsewhere"></a>
 #
-# Everything above went through `load_crypto_premium`, which is the loader the rest of the book
-# uses. The `ml4t-data` package also exposes `CryptoDataManager`, a class-based API over the
-# same files, and the case study reaches for it where it needs the download path as well as the
-# read path.
+# ## 第 6 节：在其他位置加载这些数据
 #
-# There is nothing to demonstrate here that the sections above have not already shown, so this
-# section states which entry point to use rather than importing one to print that it exists.
-# `load_crypto_premium` for reading a panel, `CryptoDataManager` when you also need to fetch.
+# 上述所有内容都通过 `load_crypto_premium` 加载数据，这也是本书其余部分使用的加载器。`ml4t-data` 程序包还提供
+# `CryptoDataManager`，这是针对同一批文件的类式 API；案例研究在既需要下载也需要读取数据时会使用该接口。
+#
+# 上述各节已经展示了所有必要用法，因此本节仅说明应使用哪个入口，而不再导入某个接口来打印“它存在”。读取面板
+# 使用 `load_crypto_premium`；还需要下载数据时使用 `CryptoDataManager`。
 
 # %% [markdown]
 # ---
 #
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The premium index is not the perpetual-spot difference, and the gap matters.** Binance
-#    computes it from the impact bid and ask against the price index, with a numerator that is
-#    zero whenever the index sits between them. That dead zone is why a large share of the
-#    column is exactly zero, why the share rises as liquidity falls, and why those zeros are
-#    measurements rather than gaps. `10_crypto_perps_eda` measures all three.
+# ## 要点总结
 #
-# 2. **The funding clamp is on the difference, not on the premium.** Binance settles
-#    $F = P + \operatorname{clamp}(I - P)$, so whenever the premium sits within the clamp of
-#    the interest rate the whole expression reduces to the interest rate exactly.
-#    Funding then has a dead zone of its own, and better than a third of realized settlements
-#    on the most liquid contract sit precisely on it. Clamping the premium instead removes that
-#    point mass and reproduces the exchange's own rate several times less accurately - both
-#    versions are computed above and scored against six years of published rates.
+# 1. **Premium Index 不等于永续合约与现货之间的价格差，这一区别很重要。** Binance 根据 Impact Bid 和 Impact
+#    Ask 相对于 Price Index 计算该指标；当指数位于二者之间时，分子为零。死区解释了为何该列有大量精确零值、为何
+#    流动性越差零值占比越高，也说明这些零值是测量结果而非数据缺口。`10_crypto_perps_eda` 对这三点都进行了测量。
 #
-# 3. **The clamp does not cap the funding rate.** Outside the dead zone it saturates and
-#    funding tracks the premium with a fixed offset, so the rate is unbounded by that
-#    mechanism. Realized settlements run to many times the ceiling the clamp appears to imply,
-#    and the real cap is a separate per-contract limit that differs by an order of magnitude
-#    across this universe. Reading the clamp as a cap understates a funding strategy's tail
-#    badly, and most on the contracts where the tail is worst.
+# 2. **资金费率 clamp 作用于差值，而非溢价本身。** Binance 按 $F = P + \operatorname{clamp}(I - P)$ 结算；
+#    因此，只要溢价位于利率的 clamp 范围内，整个表达式就精确等于利率。资金费率由此产生自身的死区；在流动性最好
+#    的合约中，实际结算值有超过三分之一恰好落在死区内。若直接对溢价进行 clamp，则会消除该点质量，且复现交易所
+#    费率的准确度会降低数倍。上方已计算这两个版本，并与六年的公开结算数据进行了评分。
 #
-# 4. **Two different counts, one label.** The share of settlements whose APY exceeds a chosen
-#    threshold and the share where the clamp binds are different quantities, and the
-#    implication runs one way: exceeding the threshold requires a binding clamp, while the
-#    clamp binds routinely at premiums that move the APY hardly at all. Both are printed
-#    above, and they differ by tens of percentage points.
+# 3. **clamp 不会限定资金费率上限。** 在死区之外，clamp 达到边界，资金费率会以固定偏移量跟随溢价变化，因此该
+#    机制本身不会限制费率范围。实际结算值会达到 clamp 看似暗示的上限的数倍；真实上限则是每份合约单独设置的另一项
+#    限制，在此资产池中各合约间相差一个数量级。将 clamp 误认为上限，会严重低估资金费率策略的尾部风险，尤其是
+#    尾部风险最大的那些合约。
 #
-# 5. **The estimate is a proxy and says so.** Binance computes funding from a time-weighted
-#    average of the premium over the interval; this notebook has eight-hour bars and uses the
-#    close, which is the most accurate of the proxies available here and still not exact. Where
-#    the realized series exists, use it - the case study does.
+# 4. **同一标签下有两个不同计数。** 估算 APY 超过指定阈值的结算比例，与 clamp 生效的结算比例并非同一指标，且
+#    两者只存在单向关系：超过阈值时 clamp 必然生效，但 clamp 经常会在溢价只使 APY 略微变化时生效。上方分别打印
+#    了两项比例，两者相差数十个百分点。
 #
-# 6. **Premium volatility spans the universe by more than an order of magnitude**, and the
-#    dispersion is episodic rather than steady: the widest contracts earn their standard
-#    deviations in a handful of dislocations. Contract selection for a funding strategy is a
-#    choice about which tail to hold, and the per-symbol table above is where that choice is
-#    made.
+# 5. **该估算是代理指标，应明确这一点。** Binance 根据结算区间内溢价的时间加权平均值计算资金费率；本 Notebook
+#    只有八小时 bar，因此使用其收盘值。这是现有数据能够支持的最准确代理，但仍不完全精确。实际结算序列可用时应
+#    使用实际值，案例研究就是如此处理的。
 #
-# ### Implications for the funding-arbitrage case study
+# 6. **整个资产池的 Premium 波动率相差超过一个数量级**，且差异是阶段性出现的，而非稳定存在：价差最大的合约
+#    只需少数几次偏离就能贡献大部分标准差。资金费率策略选择合约，本质上是在选择要持有哪一侧的尾部风险；上方按
+#    代码列出的表格可用于作出这一选择。
 #
-# - **Direction**: the mean premium is negative for every contract in this panel, and the mean
-#   realized funding rate is *positive* for nearly all of them. The transform is monotone - a
-#   larger premium never produces a smaller funding rate - but it does not preserve sign: it
-#   has a plateau at the interest rate covering every premium within the clamp of it, and the
-#   interest rate is positive. Whether that plateau is enough to carry the mean across zero
-#   depends on how much of the distribution sits below the plateau and how far, which is a
-#   question about this sample and not an implication. In this sample it does. Read direction
-#   off the realized funding column in the per-symbol table above, never off the premium's
-#   sign, and treat both as properties of this window rather than laws.
-# - **Regimes**: the rolling premium changes sign for long stretches, so a static threshold
-#   fires in one regime and never in the other. `case_studies/crypto_perps_funding/` carries
-#   the regime-aware version.
-# - **Ties**: the premium's point mass at zero reaches a third of observations on the thinnest
-#   contracts, so any percentile or z-score feature built on this column is standardising a
-#   distribution with a large tie group.
+# <a id="implications-for-the-funding-arbitrage-case-study"></a>
 #
-# **Next**: `12_fx_pairs_eda` profiles the third 24/7-adjacent dataset —
-# G10 FX pairs at 4h cadence — completing the global market-data tour.
+# ### 对资金费率套利案例研究的启示
+#
+# - **方向**：该面板中所有合约的平均溢价均为负，但几乎所有合约的实际平均资金费率却为*正*。这一变换是单调的——
+#   溢价越高，资金费率不会越低——但不会保留正负号：在覆盖利率的 clamp 范围内，资金费率会保持在利率水平，而
+#   利率为正。该平台是否足以使均值跨过零，取决于分布中低于平台的部分占比及其距离；这要看当前样本，而非公式必然
+#   推论。在本样本中，均值确实跨过了零。应根据上方逐代码表中的实际资金费率判断方向，而非根据溢价符号；两者都应
+#   视为当前窗口的特征，而不是普遍规律。
+# - **市场状态**：滚动溢价会在较长时段内改变符号，因此固定阈值可能只在一种状态下触发，而在另一种状态下从不触发。
+#   `case_studies/crypto_perps_funding/` 中实现了考虑状态变化的版本。
+# - **并列值**：在最稀薄的合约中，溢价零值点质量达到观测数的三分之一。因此，基于该列构建的任何百分位或 z-score
+#   特征，都在对一个包含大量并列值的分布进行标准化。
+#
+# **下一步**：`12_fx_pairs_eda` 将概览第三类接近 24/7 交易的数据——以 4 小时频率记录的 G10 外汇货币对——
+# 并完成全球市场数据概览。

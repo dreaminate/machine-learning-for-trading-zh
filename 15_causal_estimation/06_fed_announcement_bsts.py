@@ -14,53 +14,61 @@
 # ---
 
 # %% [markdown]
-# # Fed Announcement Event Study with BSTS
+# <a id="fed-announcement-event-study-with-bsts"></a>
 #
-# **Chapter 15: Causal Machine Learning**
-# **Docker image**: `ml4t-py312`
-# **Section Reference**: See Section 15.5 for BSTS theory and event study methodology
+# # 使用 BSTS 研究美联储公告事件
 #
-# > **`ml4t-py312` image required.** `tfcausalimpact` (the TensorFlow-Probability
-# > BSTS package) does not support the Python the main `ml4t` image runs, so this
-# > notebook runs in the `py312` image instead:
+# **第 15 章：因果机器学习**
+# **Docker 镜像**：`ml4t-py312`
+# **章节参考**：BSTS 理论和事件研究方法见第 15.5 节。
+#
+# > **需要使用 `ml4t-py312` 镜像。**`tfcausalimpact`（基于 TensorFlow-Probability 的
+# > BSTS 软件包）不支持主 `ml4t` 镜像所用的 Python 版本，因此本 notebook 改在
+# > `py312` 镜像中运行：
 # >
 # > ```bash
 # > docker compose --profile py312 run --rm py312 \
 # >     /opt/bsts/bin/python 15_causal_estimation/06_fed_announcement_bsts.py
 # > ```
 #
-# ## Purpose
-# This notebook implements a **Bayesian Structural Time-Series (BSTS)** event study
-# to measure the causal impact of Federal Reserve announcements on bond ETFs. We
-# demonstrate counterfactual construction, control selection, and validation through
-# placebo tests - the complete event study workflow.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
-# After completing this notebook, you will be able to:
-# - LO1: Construct data-driven counterfactuals using BSTS models
-# - LO2: Select appropriate control series that avoid spillover contamination
-# - LO3: Measure cumulative effects and interpret posterior credible intervals
-# - LO4: Validate event study results using placebo tests
+# ## 目的
+# 本 notebook 使用**贝叶斯结构时间序列（BSTS）**事件研究，衡量美联储公告对债券 ETF 的因果影响。我们将展示反事实构造、控制变量选择，以及如何通过安慰剂检验进行验证，覆盖完整的事件研究流程。
 #
-# ## Cross-References
-# - **Upstream**: ETF Universe data (Chapter 3), macro data (Chapter 5)
-# - **Downstream**: Strategy evaluation (Chapter 16), risk events (Chapter 19)
-# - **Related**: [`01_library_overview`](01_library_overview.ipynb) (library selection), [`07_tigramite_time_series`](07_tigramite_time_series.ipynb) (time series)
+# <a id="learning-objectives"></a>
 #
-# ## Key Concepts
-# 1. **Counterfactual construction**: Build "synthetic twin" of what would have happened
-# 2. **Control series selection**: Choose correlated but unaffected time series
-# 3. **Causal impact measurement**: Difference between actual and counterfactual
-# 4. **Placebo validation**: Verify model doesn't find false positives
+# ## 学习目标
+# 完成本 notebook 后，你将能够：
+# - LO1：使用 BSTS 模型构造由数据驱动的反事实。
+# - LO2：选择适当的控制序列，避免溢出污染。
+# - LO3：衡量累积效应并解读后验可信区间。
+# - LO4：使用安慰剂检验验证事件研究结果。
 #
-# **Prerequisites**: [`01_library_overview`](01_library_overview.ipynb) for library context;
-# ETF OHLCV data from Ch2 data pipeline
+# <a id="cross-references"></a>
+#
+# ## 交叉引用
+# - **上游**：ETF Universe 数据（第 3 章）、宏观数据（第 5 章）。
+# - **下游**：策略评估（第 16 章）、风险事件（第 19 章）。
+# - **相关内容**：[`01_library_overview`](01_library_overview.ipynb)（库选择）、[`07_tigramite_time_series`](07_tigramite_time_series.ipynb)（时间序列）。
+#
+# <a id="key-concepts"></a>
+#
+# ## 关键概念
+# 1. **反事实构造**：构建“合成孪生序列”，表示原本可能发生的情况。
+# 2. **控制序列选择**：选择相关但不受影响的时间序列。
+# 3. **因果影响衡量**：计算实际结果与反事实之间的差异。
+# 4. **安慰剂验证**：确认模型不会检出假阳性。
+#
+# **预备条件**：通过 [`01_library_overview`](01_library_overview.ipynb) 了解相关软件库；准备第 2 章数据流程生成的 ETF OHLCV 数据。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Measure the causal impact of FOMC announcements on bond ETFs with BSTS."""
+"""使用 BSTS 衡量 FOMC 公告对债券 ETF 的因果影响。"""
 
 import importlib
 import os
@@ -97,79 +105,67 @@ tf.get_logger().setLevel("ERROR")
 
 
 # %%
-# Production defaults - Papermill injects overrides for CI
+# 生产默认值；CI 会由 Papermill 注入覆盖参数。
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# ### Window Length Justification (Brodersen et al., 2015)
+# ## 配置
 #
-# **Pre-period (60 trading days, ~3 months)**:
-# - Sufficient to learn stable control relationships
-# - Short enough to avoid regime changes (Fed policy cycles ~6 months)
-# - This notebook reports the 60-day baseline only; a sensitivity sweep
-#   over pre_days ∈ {45, 60, 90} and post_days ∈ {10, 20, 30} is left
-#   to the reader as the BSTS MCMC fit is the bottleneck.
+# <a id="window-length-justification-brodersen-et-al-2015"></a>
 #
-# **Post-period (20 trading days, ~1 month)**:
-# - Allows 2-3 weeks for bond-market repricing
-# - Captures full policy transmission to yields
-# - Balances impact capture vs contamination from subsequent events
+# ### 窗口长度的依据（Brodersen 等，2015）
 #
-# ## Causal Design Contract
+# **前置期（60 个交易日，约 3 个月）**：
+# - 足以学习稳定的控制变量关系。
+# - 时间足够短，可避免跨越市场状态变化（美联储政策周期约为 6 个月）。
+# - 本 notebook 只报告 60 日基准；由于 BSTS 的 MCMC 拟合是主要瓶颈，前置期 pre_days ∈ {45, 60, 90}、后置期 post_days ∈ {10, 20, 30} 的敏感性扫描留给读者完成。
 #
-# | Element                   | This notebook                                                                                       |
-# |---------------------------|-----------------------------------------------------------------------------------------------------|
-# | Unit                      | Trading day in the IEF + control-ETF panel                                                          |
-# | Treatment                 | FOMC announcement on the event date (discrete event)                                                |
-# | Outcome                   | Cumulative abnormal log return on IEF over the 20-trading-day post-window                           |
-# | Controls                  | Daily log returns of VEA, EFA, DBC entered into the BSTS counterfactual model                        |
-# | Effect modifiers          | None - separate event studies per FOMC date                                                          |
-# | Identification assumption | Controls move with IEF in the pre-period and are *not affected by the FOMC event* in the post-window |
-# | Main failure modes        | Control spillover (Fed shocks the dollar and global risk; international ETFs are not unaffected); placebo-date contamination by other macro releases; daily bars mix pre- and post-announcement trading |
-# | Estimand                  | Cumulative abnormal log return attributable to the FOMC event; reported with the BSTS posterior credible interval |
+# **后置期（20 个交易日，约 1 个月）**：
+# - 给债券市场重新定价留出 2–3 周。
+# - 捕捉政策向收益率传导的完整过程。
+# - 在捕捉影响与避免后续事件污染之间取得平衡。
 #
-# The panel is whatever `TARGET_ETF` and `CONTROL_ETFS` name in the parameters
-# cell. This table describes the production defaults - IEF against VEA, EFA and
-# DBC - which is what the committed run studies; change those parameters and the
-# unit, outcome and controls change with them.
+# <a id="causal-design-contract"></a>
 #
-# FOMC decisions are announced before the market close. The event-day close-to-close
-# return therefore contains both the pre-announcement portion of that trading day and
-# the post-announcement response. This timing is part of the estimand, not a claim that
-# the full event-day return was known when the announcement occurred.
+# ## 因果设计约定
 #
-# ### Control Selection Rationale
+# | 要素 | 本 notebook 中的定义 |
+# |---|---|
+# | 分析单位 | IEF 与控制 ETF 面板中的一个交易日 |
+# | 处理变量 | 事件日期当天的 FOMC 公告（离散事件） |
+# | 结果变量 | 后置 20 个交易日内 IEF 的累积异常对数收益率 |
+# | 控制变量 | 纳入 BSTS 反事实模型的 VEA、EFA、DBC 日对数收益率 |
+# | 效应修饰变量 | 无——针对每个 FOMC 日期分别进行事件研究 |
+# | 效应识别假设 | 前置期内控制变量与 IEF 同步变动，且后置期内*不受 FOMC 事件影响* |
+# | 主要失败模式 | 控制变量溢出（美联储冲击美元和全球风险；国际 ETF 并非不受影响）；安慰剂日期受其他宏观发布污染；日线数据混合了公告前后的交易 |
+# | 估计目标 | 可归因于 FOMC 事件的累积异常对数收益率，并报告 BSTS 后验可信区间 |
 #
-# Fed decisions can affect broad US financial markets. Using SPY or VNQ as
-# controls is problematic because they may react to the same announcement.
-# The argument rests on two categories, international and commodity, rather than
-# on the particular tickers, so `CONTROL_ETFS` should cover both. The default set
-# and the panel the CI run substitutes are both two international controls and one
-# commodity control. The defaults are:
-# - **International ETFs** (VEA, EFA): Correlated through global risk factors
-#   but less directly affected by FOMC (which targets US policy rates)
-# - **Commodities** (DBC): Affected by USD but different transmission mechanism
+# 面板由参数单元中的 `TARGET_ETF` 和 `CONTROL_ETFS` 指定。本表描述的是生产默认值——以 VEA、EFA 和 DBC 为控制变量的 IEF——也是已提交版本运行所研究的设定；改变这些参数后，分析单位、结果变量和控制变量也会随之变化。
 #
-# **Caveat - control affectedness is real**: This is the *plausible* control
-# set, not an unaffected one. FOMC announcements move the dollar, global
-# risk appetite, global yields, and commodities through cross-border
-# capital flows and the dollar funding channel. The placebo test and the
-# per-event spillover test below bound the residual contamination; a
-# more conservative design would use non-US sovereign-bond ETFs or a
-# local-level model with no ETF controls and a longer pre-window.
+# FOMC 决议在市场收盘前公布。因此，事件日的收盘到收盘收益率既包含公告前的当日交易，也包含公告后的市场反应。这一时序属于估计目标的定义，并不意味着公告发生时已经知道事件日的完整收益率。
+#
+# <a id="control-selection-rationale"></a>
+#
+# ### 控制变量的选择依据
+#
+# 美联储决议可能影响美国金融市场整体。将 SPY 或 VNQ 用作控制变量存在问题，因为它们也可能对同一公告作出反应。这里的依据是国际市场和大宗商品这两类资产，而非某些特定代码，因此 `CONTROL_ETFS` 应涵盖两类资产。默认设置和 CI 运行替换使用的面板都包含两个国际市场控制变量和一个大宗商品控制变量。默认值如下：
+# - **国际 ETF**（VEA、EFA）：通过全球风险因子与目标资产相关，但受 FOMC 直接影响较小（FOMC 的目标是美国政策利率）。
+# - **大宗商品**（DBC）：会受美元影响，但传导机制不同。
+#
+# **注意：控制变量确实可能受到影响**：这组控制变量只是*看似合理*，并非真正不受影响。FOMC 公告会通过跨境资本流动和美元融资渠道影响美元、全球风险偏好、全球收益率和大宗商品。下方的安慰剂检验和逐事件溢出检验可界定剩余污染的程度；更保守的设计会使用非美国主权债券 ETF，或采用不含 ETF 控制变量且前置期更长的局部水平模型。
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides for CI
+# 生产默认值；CI 会由 Papermill 注入覆盖参数。
 SEED = 42
 PRE_PERIOD_DAYS = 60
 POST_PERIOD_DAYS = 20
 START_DATE = "2020-01-01"
 END_DATE = "2024-06-01"
 TARGET_ETF = "IEF"
-# Control ETFs: international + commodity (see rationale in markdown above)
+# 控制 ETF：国际市场 + 大宗商品（选择依据见上方说明）。
 CONTROL_ETFS = ["VEA", "EFA", "DBC"]
-# Zero means all configured dates; CI injects smaller positive limits.
+# 零表示使用所有已配置日期；CI 会注入较小的正数限制。
 MAX_FOMC_EVENTS = 0
 MAX_PLACEBO_DATES = 0
 
@@ -177,7 +173,7 @@ MAX_PLACEBO_DATES = 0
 set_global_seeds(SEED)
 tf.random.set_seed(SEED)
 
-# Selected FOMC announcement dates
+# 选定的 FOMC 公告日期。
 FOMC_EVENTS = [
     ("2023-03-22", "25bp hike amid banking stress"),
     ("2023-07-26", "25bp hike"),
@@ -185,7 +181,7 @@ FOMC_EVENTS = [
     ("2024-03-20", "Hold, revised projections"),
 ]
 
-# Selected trading days with no FOMC announcement
+# 没有 FOMC 公告的选定交易日。
 PLACEBO_DATES = [
     "2023-02-15",
     "2023-04-12",
@@ -207,11 +203,11 @@ if MAX_PLACEBO_DATES > 0:
     PLACEBO_DATES = PLACEBO_DATES[:MAX_PLACEBO_DATES]
 
 # %% [markdown]
-# ## 1. Load ETF Price Data
+# <a id="1-load-etf-price-data"></a>
 #
-# We need daily prices for the target ETF and its controls - IEF against VEA,
-# EFA and DBC by default. Data loaded from curated ETF universe (book data
-# pipeline).
+# ## 1. 加载 ETF 价格数据
+#
+# 需要加载目标 ETF 及其控制变量的日价格；默认以 IEF 为目标，以 VEA、EFA 和 DBC 为控制变量。数据来自整理好的 ETF Universe（教材数据流程）。
 
 # %%
 
@@ -220,12 +216,12 @@ tickers = [TARGET_ETF] + CONTROL_ETFS
 print(f"Loading {tickers} from curated ETF universe...")
 print(f"Date range: {START_DATE} to {END_DATE}")
 
-# Load and filter data
+# 加载并筛选数据。
 df = load_etfs(symbols=tickers, start_date=START_DATE, end_date=END_DATE).select(
     ["symbol", "timestamp", "close"]
 )
 
-# Pivot to wide format at the pandas boundary required by CausalImpact.
+# 在 CausalImpact 要求的 pandas 数据边界处，将数据透视为宽格式。
 raw_prices = (
     df.pivot(on="symbol", index="timestamp", values="close")
     .sort("timestamp")
@@ -234,15 +230,13 @@ raw_prices = (
 )
 
 # %% [markdown]
-# The target and controls are daily log returns, so summing the post-period point effects
-# estimates a cumulative abnormal log return. A specification on log price *levels* would
-# sum level gaps in log-point-days instead, which is not the estimand declared above.
+# 目标 ETF 和控制变量均使用日对数收益率，因此将后置期的点效应相加得到累积异常对数收益率。若改用对数价格*水平值*进行设定，累加的就会是以“对数点-日”为单位的水平差异，而不是上文定义的估计目标。
 
 # %%
 data = np.log(raw_prices).diff().dropna()
 
 # %%
-# Ensure all required columns exist
+# 确认所有必需列均存在。
 missing = [t for t in tickers if t not in data.columns]
 if missing:
     raise ValueError(f"Curated ETF data is missing required symbols: {missing}")
@@ -252,32 +246,32 @@ print(f"Date range: {data.index.min()} to {data.index.max()}")
 print(data.tail())
 
 # %% [markdown]
-# ## 2. BSTS Event Study Functions
+# <a id="2-bsts-event-study-functions"></a>
 #
-# The event study workflow has three stages:
-# 1. **Window computation**: Define pre/post periods from event date
-# 2. **BSTS estimation**: Run the `tfcausalimpact` Bayesian structural time series
-# 3. **Dispatcher**: Assemble per-event results into a comparable summary
+# ## 2. BSTS 事件研究函数
 #
-# `tfcausalimpact` (Willian Fuks, 2025) is the actively maintained TFP port of the
-# original Google R package. It implements BSTS and exposes the posterior columns
-# used below.
+# 事件研究流程分为三个阶段：
+# 1. **计算窗口**：根据事件日期定义前置期和后置期。
+# 2. **BSTS 估计**：运行 `tfcausalimpact` 贝叶斯结构时间序列模型。
+# 3. **分发汇总**：将各事件的结果汇总为可比较的摘要。
+#
+# `tfcausalimpact`（Willian Fuks，2025）是原始 Google R 软件包的 TFP 移植版，目前仍在积极维护。它实现了 BSTS，并提供下方使用的后验结果列。
 
 # %% [markdown]
-# ### The Analysis Window
+# <a id="the-analysis-window"></a>
 #
-# Compute pre/post periods and filter data for the analysis window.
+# ### 分析窗口
+#
+# 计算前置期和后置期，并筛选分析窗口内的数据。
 
 
 # %%
 def _compute_analysis_window(data, target, controls, event_date, pre_days, post_days):
-    """Compute exact pre/post windows by trading-day index position."""
+    """按交易日索引位置精确计算前置期和后置期窗口。"""
     event_dt = pd.to_datetime(event_date).normalize()
     cols = [target] + controls
     available = data[cols].dropna()
-    # Normalize the index to tz-naive calendar dates so a tz-aware or
-    # non-midnight bar still matches a naive calendar event date. All
-    # downstream slicing and comparisons then share one calendar-date scale.
+    # 将索引统一为不带时区的日历日期，使带时区或非午夜时间戳的行情仍能匹配不带时区的日历事件日期。这样，后续切片和比较都使用相同的日历日期尺度。
     cal_index = available.index
     if cal_index.tz is not None:
         cal_index = cal_index.tz_localize(None)
@@ -310,17 +304,19 @@ def _compute_analysis_window(data, target, controls, event_date, pre_days, post_
 
 
 # %% [markdown]
-# ### Running BSTS with `tfcausalimpact`
+# <a id="running-bsts-with-tfcausalimpact"></a>
 #
-# Bayesian BSTS engine faithful to the original Google R package. Provides
-# posterior credible intervals - a probability statement about the parameter -
-# rather than frequentist confidence intervals.
+# ### 使用 `tfcausalimpact` 运行 BSTS
+#
+# 该贝叶斯 BSTS 引擎忠实于原始 Google R 软件包。它提供后验可信区间——对参数的概率陈述——而非频率学派置信区间。
 
 
 # %% [markdown]
-# #### Extracting the Posterior Effect
+# <a id="extracting-the-posterior-effect"></a>
 #
-# Normalize column naming differences across `tfcausalimpact` versions.
+# #### 提取后验效应
+#
+# 统一不同版本 `tfcausalimpact` 的列名差异。
 
 # %%
 TFP_EFFECT_COLUMNS = {
@@ -337,12 +333,9 @@ TFP_EFFECT_COLUMNS = {
 
 # %%
 def _extract_tfp_effect_stats(impact_data, post_start):
-    """Extract effect estimates and credible-interval-based significance.
+    """提取效应估计值，并根据可信区间判断显著性。
 
-    Significance is determined by whether the 95% credible interval on the
-    cumulative post-period effect excludes zero. The sample fraction of
-    positive point-estimate rows is not a Bayesian posterior and cannot drive
-    a valid significance test.
+    显著性取决于后置期累积效应的 95% 可信区间是否排除零。点估计为正的样本行比例不是贝叶斯后验，因此不能用于有效的显著性检验。
     """
     post_impact = impact_data.loc[pd.to_datetime(post_start) :]
 
@@ -377,9 +370,11 @@ def _extract_tfp_effect_stats(impact_data, post_start):
 
 
 # %% [markdown]
-# #### The BSTS Runner
+# <a id="the-bsts-runner"></a>
 #
-# Execute BSTS inference and normalize outputs for downstream validation.
+# #### BSTS 运行器
+#
+# 执行 BSTS 推断，并统一输出格式，供后续验证使用。
 
 
 # %%
@@ -391,7 +386,7 @@ def _run_bsts(
     pre_period_data,
     post_period_data,
 ):
-    """Run a single BSTS event study via tfcausalimpact."""
+    """通过 tfcausalimpact 运行一次 BSTS 事件研究。"""
     ci_data = analysis_data.copy()
     ci_data.index = pd.to_datetime(ci_data.index)
     ci = CausalImpact(ci_data, pre_period, post_period)
@@ -424,12 +419,14 @@ def _run_bsts(
 
 
 # %% [markdown]
-# ### The Event Study Dispatcher
+# <a id="the-event-study-dispatcher"></a>
+#
+# ### 事件研究分发器
 
 
 # %%
 def run_event_study(data, target, controls, event_date, pre_days=60, post_days=20):
-    """Run a BSTS event study on `target` with `controls`."""
+    """以 `target` 为目标、`controls` 为控制变量运行 BSTS 事件研究。"""
     analysis_data, pre_period, post_period, error = _compute_analysis_window(
         data,
         target,
@@ -456,32 +453,20 @@ def run_event_study(data, target, controls, event_date, pre_days=60, post_days=2
 
 
 # %% [markdown]
-# ## 3. Spillover Validation
+# <a id="3-spillover-validation"></a>
 #
-# The counterfactual is built from the controls, so a control that responds to the
-# announcement carries part of the effect into the thing the effect is measured against.
-# This section runs the same BSTS specification with each control as the target and the
-# remaining controls as its predictors, and flags a control whose own post-period interval
-# excludes zero.
+# ## 3. 溢出验证
 #
-# **What the test can and cannot see.** A control is judged against the other controls, so
-# the flag fires on a control that moves *differently* from them. A Fed announcement that
-# moves all three through the same dollar and global-risk channel moves each one's
-# predictors with it, and none of the three is flagged - which is the contamination that
-# matters most for the target's counterfactual. Read a clean result as "no differential
-# response among the controls", not as "the controls were unaffected". The design that
-# would answer the stronger question needs a control set with no plausible exposure to US
-# policy rates at all, and the caveat under Control Selection Rationale says what that
-# would cost.
+# 反事实由控制变量构造，因此若某个控制变量对公告作出反应，部分效应就会进入用于比较的反事实。本节对每个控制变量分别使用相同的 BSTS 设定，将其作为目标、其余控制变量作为预测变量；若某控制变量自身后置期的区间不包含零，就将其标记出来。
+#
+# **检验能看到什么、看不到什么。**每个控制变量都相对于其余控制变量评估，因此只有当某个控制变量的变动与其他控制变量*不同*时才会触发标记。若美联储公告通过相同的美元和全球风险渠道推动三个控制变量，它也会同步推动各自的预测变量，因此三个控制变量都不会被标记——但这恰好是最会影响目标资产反事实的污染。应将无标记结果解读为“控制变量之间没有差异化响应”，而不是“控制变量没有受到影响”。若要回答更强的后一个问题，需要一组完全没有合理理由会受到美国政策利率影响的控制变量；“控制变量的选择依据”中的注意事项说明了这样做的代价。
 
 
 # %%
 def validate_control_spillover(data, controls, event_date, pre_days=60, post_days=20):
-    """
-    Check whether control series respond to the intervention (spillover).
+    """检查控制序列是否对干预作出响应（溢出）。
 
-    A control is flagged as contaminated when its own BSTS post-period
-    cumulative effect has a 95% credible interval that excludes zero.
+    如果某个控制序列自身 BSTS 后置期累积效应的 95% 可信区间排除了零，就将其标记为受到污染。
     """
     spillover_results = {}
 
@@ -553,8 +538,7 @@ if DATA_AVAILABLE:
     spillover_df = pd.DataFrame(event_control_status)
     display(spillover_df)
 
-    # Aggregate: a control is treated as "warned" if it shows spillover on
-    # any FOMC event. Downstream code references `spillover_warnings`.
+    # 汇总规则：若某控制变量在任一 FOMC 事件中出现溢出，就将其标记为“警示”。下游代码会使用 `spillover_warnings`。
     spillover_warnings = sorted(
         {row["control"] for row in event_control_status if row["status"] == "SPILLOVER"}
     )
@@ -574,9 +558,11 @@ else:
     event_control_status = []
 
 # %% [markdown]
-# ## 4. Analyze Key FOMC Events
+# <a id="4-analyze-key-fomc-events"></a>
 #
-# We analyze the response to selected Fed announcements in bond ETFs.
+# ## 4. 分析重要 FOMC 事件
+#
+# 分析债券 ETF 对选定美联储公告的反应。
 
 # %%
 if DATA_AVAILABLE:
@@ -621,9 +607,7 @@ else:
     event_df = pd.DataFrame()
 
 # %% [markdown]
-# The chart reports the estimand in log-return units. Intervals that cross zero
-# do not distinguish the event response from posterior uncertainty; intervals
-# that exclude zero remain conditional on the no-spillover assumption.
+# 图表以对数收益率为单位报告估计目标。跨过零的区间无法将事件反应与后验不确定性区分开；不跨零的区间仍以不存在溢出这一假设为条件。
 
 # %%
 if not event_df.empty:
@@ -674,35 +658,16 @@ if not event_df.empty:
     )
 
 # %% [markdown]
-# **Interpretation**: The FOMC event results above show whether the target ETF
-# (IEF by default) moved significantly after rate decisions, after constructing a
-# counterfactual from its controls. The causal impact estimates capture the *additional*
-# movement attributable to the announcement beyond what correlated assets predicted.
-# The uncertainty intervals, rather than a macro narrative about each date, determine
-# whether the model distinguishes an event response from market-wide risk.
-# Credible intervals that include zero indicate the model cannot distinguish the
-# event effect from noise.
+# **解读**：上方的 FOMC 事件结果展示了在根据控制变量构造反事实后，目标 ETF（默认为 IEF）在利率决议后是否出现显著变动。因果影响估计捕捉的是公告带来的*额外*变动，即相关资产预测之外的部分。是否能将事件响应与全市场风险区分开，应由不确定性区间判断，而不应依据对各日期的宏观叙事。包含零的可信区间表示模型无法将事件效应与噪声区分开。
 
 # %% [markdown]
-# ## 5. Placebo Test Validation
+# <a id="5-placebo-test-validation"></a>
 #
-# Run the same analysis on 12 dates with no Fed announcement. A
-# "significant" cumulative impact on any of these dates means the model
-# is misspecified. With so few placebo dates the empirical rate is a
-# coarse diagnostic rather than a precise Type I estimate: a single
-# flagged window moves it by a large step, and its denominator is not the
-# twelve dates listed but however many of them survive the FOMC screen
-# applied below, which is the count printed beside the rate. We therefore
-# report it as a *placebo false-positive rate*, not a multiple-testing FDR.
+# ## 5. 安慰剂检验验证
 #
-# **Caveat - macro contamination of placebo dates**: "No FOMC announcement"
-# is necessary but not sufficient. A clean placebo date for a Fed/bond
-# event study should also avoid CPI prints, payrolls, Treasury refunding
-# announcements, FOMC minutes, banking stress headlines, and other
-# macro releases that move the rates curve. The 12 dates below are not
-# screened for these - they are illustrative, and a publication-grade
-# placebo test would filter against a macro-calendar exclusion list
-# before computing the rate.
+# 在 12 个没有美联储公告的日期上运行相同分析。如果其中任一日期出现“显著”的累积影响，就意味着模型设定有误。安慰剂日期很少，因此经验比率只能作为粗略诊断，而非精确的第一类错误率估计：单个被标记的窗口就会使比率大幅变化；其分母也不是列出的 12 个日期，而是通过下方 FOMC 筛选的日期数，具体数量会与比率一起打印。因此，我们将其报告为*安慰剂假阳性率*，而不是多重检验的 FDR。
+#
+# **注意：安慰剂日期可能受宏观事件污染**：“没有 FOMC 公告”是必要条件，但还不够。干净的美联储/债券事件研究安慰剂日期还应避开 CPI 公布、就业数据、美国财政部再融资公告、FOMC 会议纪要、银行业压力新闻以及其他会影响利率曲线的宏观数据发布。下方的 12 个日期没有对此进行筛选，仅作示例；若要达到发表标准，应先依据宏观日历排除清单筛选，再计算比率。
 
 # %%
 if DATA_AVAILABLE:
@@ -726,18 +691,12 @@ if DATA_AVAILABLE:
         placebo_results.append(result)
 
 # %% [markdown]
-# A placebo date is only a placebo if its post-window is clear of the announcements this
-# notebook is studying. The windows are twenty trading days long and the FOMC meets every
-# six to eight weeks, so a date chosen for being on no announcement can still sit a fortnight
-# ahead of one, and its "false positive" would then be a true effect measured from the wrong
-# origin. The screen below is against `FOMC_EVENTS`, the four dates this notebook treats as
-# events; the wider macro calendar in the caveat above is not screened, so a window this
-# check calls clear is clear of those four dates and nothing more.
+# 只有当安慰剂日期的后置窗口内没有本 notebook 研究的公告时，该日期才是真正的安慰剂。窗口长达 20 个交易日，而 FOMC 每 6 到 8 周召开一次会议，因此某个日期虽没有公告，也可能恰好位于下一次会议前两周；此时所谓“假阳性”其实是真实效应，只是测量起点错了。下方筛选依据 `FOMC_EVENTS`，也就是本 notebook 纳入的四个事件日期；它没有筛选上方注意事项提到的更广泛宏观日历，因此该检查判定为干净的窗口，只能说明其中没有这四个日期，除此之外不能说明更多。
 
 
 # %%
 def post_window_events(date, index, post_days, event_dates):
-    """FOMC dates falling inside the post-window a study of `date` would use."""
+    """查找 `date` 对应研究的后置期内出现的 FOMC 日期。"""
     idx = pd.DatetimeIndex(index)
     if idx.tz is not None:
         idx = idx.tz_localize(None)
@@ -795,9 +754,7 @@ else:
     placebo_df = pd.DataFrame()
 
 # %% [markdown]
-# A valid design should rarely produce credible intervals excluding zero on
-# dates without an FOMC announcement. This chart makes both the false-positive
-# count and the uncertainty behind each placebo estimate visible.
+# 合理的设计不应经常在没有 FOMC 公告的日期上得到不包含零的可信区间。该图同时展示假阳性数量及各安慰剂估计的不确定性。
 
 # %%
 if not placebo_df.empty:
@@ -820,8 +777,7 @@ if not placebo_df.empty:
     ):
         bar.set_hatch("//" if flag else "")
         if not clean:
-            # A window holding an FOMC date is not a placebo; it stays on the chart so the
-            # screen is visible, outlined rather than filled like the dates that count.
+            # 包含 FOMC 日期的窗口不属于安慰剂；图表仍会显示它，以便读者看到筛选结果，并用轮廓标出，而非像计入统计的日期那样填色。
             bar.set_alpha(0.35)
             bar.set_edgecolor(COLORS["neutral"])
             bar.set_linewidth(1.5)
@@ -854,11 +810,13 @@ if not placebo_df.empty:
     )
 
 # %% [markdown]
-# ## 6. Results Summary
+# <a id="6-results-summary"></a>
+#
+# ## 6. 结果总结
 
 # %%
 n_events_significant = sum(1 for r in event_results if r.get("significant", False))
-# The rate is over the screened windows, so the count reported beside it has to be too.
+# 比率按筛选后的窗口计算，因此旁边报告的计数也必须对应这些窗口。
 n_placebo_screened = int(placebo_df["clean_window"].sum()) if not placebo_df.empty else 0
 n_placebo_significant = (
     int(placebo_df.loc[placebo_df["clean_window"], "significant"].sum())
@@ -915,20 +873,14 @@ INTERPRETATION GUIDANCE:
 """)
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **BSTS constructs a counterfactual** from pre-event target-control
-#    relationships and reports the post-event gap with posterior uncertainty.
-# 2. **The cumulative estimand has return units** because the model uses daily log
-#    returns; summing post-period point effects yields cumulative abnormal log return.
-# 3. **Placebo and control-as-target tests are diagnostics, not proofs**. Passing
-#    their interval rules does not establish that global controls are unaffected.
-# 4. **Daily timing remains a limitation**. A close-to-close event-day return mixes
-#    trading before and after the afternoon announcement.
-# 5. **A placebo date is only a placebo if its window is one.** The dates here are screened
-#    against the four announcements this notebook studies, and against nothing else; CPI
-#    prints, payrolls and refunding announcements still sit inside some of these windows,
-#    and window length remains untested at a single pre and post setting.
+# ## 主要结论
 #
-# Continue with `07_tigramite_time_series` for time-series causal discovery. See
-# Section 15.5 for BSTS identification assumptions and event-study interpretation.
+# 1. **BSTS 根据事件前目标变量与控制变量之间的关系构造反事实**，并报告事件后的差距及其后验不确定性。
+# 2. **累积估计目标的单位是收益率**，因为模型使用日对数收益率；将后置期的点效应相加，就得到累积异常对数收益率。
+# 3. **安慰剂检验和将控制变量作为目标的检验是诊断工具，而非证明**。通过区间规则并不能证明全球控制变量未受影响。
+# 4. **日频时序仍有限制**。事件日的收盘到收盘收益率混合了下午公告前后的交易。
+# 5. **只有窗口内没有目标事件，安慰剂日期才是真正的安慰剂。**这里的日期只针对本 notebook 研究的四个公告进行筛选，没有针对其他事件筛选；部分窗口仍包含 CPI 公布、就业数据和再融资公告，而且前置期和后置期长度只使用了一种设定，尚未进行检验。
+#
+# 时间序列因果发现请继续阅读 `07_tigramite_time_series`。BSTS 的识别假设和事件研究解读见第 15.5 节。

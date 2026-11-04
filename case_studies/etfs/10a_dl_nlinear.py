@@ -14,29 +14,26 @@
 # ---
 
 # %% [markdown]
-# # NLinear as a Global ETF Sequence Model
+# <a id="nlinear-as-a-global-etf-sequence-model"></a>
 #
-# NLinear is the smallest thing that still counts as a sequence model: subtract the last observed
-# level from the lookback window and fit one linear map from what remains to the forecast. It has
-# no gate, no recurrence and no mixing layer, so it cannot represent an interaction that
-# [`09_dl_lstm`](09_dl_lstm.ipynb) or [`10_dl_tsmixer`](10_dl_tsmixer.ipynb) can. That is what
-# makes it worth fitting: the two larger architectures are only worth their cost if they beat it,
-# and until it is on the same folds and the same eligible rows there is nothing saying they do.
+# # 将 NLinear 用作全局 ETF 序列模型
 #
-# **Learning objectives**
-# - Declare a sequence population and resolve it against the data before any fitting happens
-# - Tune the epoch checkpoint on the validation folds without reading the holdout, under a
-#   full-coverage guard that excludes checkpoints whose predictions collapsed on some folds
-# - Place the simplest sequence model against the linear and gradient-boosting leaders on the
-#   same cross-section
+# NLinear 是仍可称为序列模型的最简形式：从回看窗口中减去最后一个观测值，再将剩余部分通过一个线性映射拟合为预测。
+# 它没有门控、循环结构或混合层，因此无法表示 [`09_dl_lstm`](09_dl_lstm.ipynb) 或
+# [`10_dl_tsmixer`](10_dl_tsmixer.ipynb) 能够表示的交互。这正是值得拟合它的原因：只有当两种更大的架构胜过它时，
+# 它们的成本才有价值；在它们使用相同的折和相同的合格行之前，无法判断是否如此。
 #
-# **Book reference**: Chapter 13, Section 13.8 (Case Study Results)
+# **学习目标**
+# - 声明一个序列模型群体，并在开始拟合前将其与数据解析匹配
+# - 在不读取留出集的前提下，基于验证折调整训练轮次检查点；使用完整覆盖率检查，排除某些折上预测已坍缩的检查点
+# - 在同一横截面上，将最简单的序列模型与线性模型和梯度提升模型的领先配置进行比较
 #
-# **Prerequisites**: [`06_linear`](06_linear.ipynb) and [`07_gbm`](07_gbm.ipynb), which fit the
-# populations this one is compared against.
+# **书中参考**：第 13 章第 13.8 节（案例研究结果）
+#
+# **前置条件**：[`06_linear`](06_linear.ipynb) 和 [`07_gbm`](07_gbm.ipynb) 已拟合本模型要与之比较的模型群体。
 
 # %%
-"""Fit the declared ETF NLinear population on the walk-forward folds."""
+"""在滚动前推各折上拟合已声明的 ETF NLinear 模型群体。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -81,19 +78,17 @@ study = open_study(
 PRIMARY_LABEL = primary_label(study)
 
 # %% [markdown]
-# ## 1. Which models, and on what
+# <a id="1-which-models-and-on-what"></a>
 #
-# The training menu declares three architectures for this case study, and this notebook fits the
-# third: [`09_dl_lstm`](09_dl_lstm.ipynb) fits the recurrent member,
-# [`10_dl_tsmixer`](10_dl_tsmixer.ipynb) the mixer, and `nlinear` went declared and unfitted until
-# this notebook existed. Each names its own population rather than the family's, because each
-# publishes a different slice of it.
+# ## 1. 拟合哪些模型，以及使用什么数据
 #
-# The reconciliation in section 5 is what keeps that a fact rather than a comment. This is the
-# last sequence notebook to run, so once it has fitted, the registry holds whatever the family
-# fitted and the menu can be checked against it. Nothing else reconciles a declaration against
-# what was executed - which is how a declared-and-never-fitted configuration stayed invisible for
-# as long as it did - so the gap is printed every run rather than asserted once here.
+# 训练菜单为本案例研究声明了三种架构，本 notebook 拟合第三种：[`09_dl_lstm`](09_dl_lstm.ipynb) 拟合循环网络，
+# [`10_dl_tsmixer`](10_dl_tsmixer.ipynb) 拟合 mixer；而 `nlinear` 虽已声明，却一直没有被拟合，直到有了本 notebook。
+# 每个 notebook 都为自己的模型群体命名，而非使用整个模型系列的名称，因为它们各自发布的是该系列的不同子集。
+#
+# 第 5 节的核对会使这成为实际事实，而不只是说明文字。这是最后运行的序列 notebook，因此拟合完成后，登记表会保存
+# 该模型系列已拟合的内容，届时可将菜单与其核对。没有其他步骤会将声明与实际执行结果核对——因此已声明却从未拟合的
+# 配置会长期不可见——所以每次运行都会打印差异，而不是只在这里陈述一次。
 
 # %%
 SEQUENCE_CONFIGS = ("nlinear",)
@@ -107,21 +102,15 @@ configs = load_model_configs(
 configs
 
 # %% [markdown]
-# `LABELS` and `CONFIG_NAMES` narrow the run below this notebook's own slice, and a narrowed run
-# declares a different set of members than the published population does. A population is immutable
-# once written, so such a run has to publish under its own name: on a fresh workspace it would
-# otherwise freeze an incomplete snapshot under the published one, and where that population
-# already exists the registry refuses the write outright. The comparison is over
-# label-configuration pairs rather than row counts, because two different subsets can have the
-# same height.
+# `LABELS` 和 `CONFIG_NAMES` 会将运行范围进一步缩小到本 notebook 自身声明范围的子集；缩小后的运行声明的成员集合
+# 与已发布模型群体不同。模型群体写入后不可变，因此这类运行必须以自己的名称发布：否则，在新工作区中会以已发布
+# 名称冻结一个不完整快照；若该模型群体已存在，登记表则会直接拒绝写入。这里比较的是标签-配置对，而非行数，
+# 因为两个不同的子集可能具有相同的行数。
 #
-# The device is checked in the same place and for the same reason. A network trained on a GPU and
-# the same network trained on a CPU accumulate their sums in a different order and reach different
-# weights, so the device is part of what the fitted model *is*. It sits inside the hashed identity
-# rather than beside it, and the runner refuses to substitute a CPU for a requested GPU rather than
-# publish a different model under the published name. On a machine with no NVIDIA card this
-# notebook therefore stops at the next cell; set `DEVICE="cpu"` and pass a `POPULATION_NAME` to fit
-# the same grid there.
+# 设备也在同一位置、出于同样的原因接受检查。在 GPU 上训练的网络与在 CPU 上训练的同一网络累加数值的顺序不同，
+# 因而会得到不同权重，所以计算设备是已拟合模型*本身*的一部分。设备被纳入哈希身份，而非作为身份之外的附加信息；
+# 如果请求使用 GPU，运行器不会用 CPU 替代后仍以已发布名称写入另一个模型。因此，在没有 NVIDIA 显卡的机器上，
+# 本 notebook 会在下一个单元停止；可设置 `DEVICE="cpu"`，并传入 `POPULATION_NAME`，在该设备上拟合同一网格。
 
 # %%
 PUBLISHED_DEVICE = "cuda"
@@ -139,45 +128,36 @@ if (narrows or device != PUBLISHED_DEVICE) and not POPULATION_NAME:
     )
 
 # %% [markdown]
-# ## 2. The baselines this is measured against
+# <a id="2-the-baselines-this-is-measured-against"></a>
 #
-# Read back from the registry rather than re-fitted here: each is its family's full-coverage
-# validation leader, reported as the daily-pooled IC that `load_model_ic` returns for every
-# family alike.
+# ## 2. 用于比较的基线
 #
-# Full coverage is decided within a family, not across families, so two families can each be
-# complete by their own measure and be scored over different windows with nothing saying so.
-# Equal date *counts* would not settle it either: a sequence model drops the warm-up rows a flat
-# model keeps, so the same date can carry a different cross-section in each family. Section 7
-# therefore intersects the three prediction sets on their exact `(symbol, timestamp)` keys and
-# recomputes the IC on what they share, rather than taking the comparability on trust.
+# 这些结果从登记表中读回，不在这里重新拟合：每个都是其模型系列中验证集全覆盖的领先配置，并统一以
+# `load_model_ic` 返回的按日汇总 IC 报告。
+#
+# 全覆盖是在每个模型系列内部判断，而非跨系列判断，因此两个系列按各自标准都完整，却可能在不同时间窗口上评分，
+# 而报告中并未显示这一点。即使日期*数量*相同，也不能据此解决问题：序列模型会丢弃扁平模型保留的预热行，因此
+# 同一日期在各系列中可能包含不同的横截面。第 7 节会因此按精确的 `(symbol, timestamp)` 键求三个预测集的交集，并在
+# 共有数据上重新计算 IC，而不是直接假定它们可比。
 
 # %%
 prior_baselines = {}
 baseline_hashes = {}
-# `load_best_ic_per_family` reads the metrics catalog, which carries no lineage: when
-# `06_linear` or `07_gbm` refits, the generation it replaced stays behind scored and complete,
-# and the family leader read back here can be the retired one. The comparison in section 7 would
-# then measure this network against a baseline its own publisher no longer stands behind.
+# `load_best_ic_per_family` 读取不包含沿革信息的指标目录：当 `06_linear` 或 `07_gbm` 重新拟合时，被替换的那一代
+# 仍会保留为已评分且完整的记录；因此这里读回的模型系列领先配置可能已经退役。这样，第 7 节就会将本网络与发布者
+# 已不再认可的基线进行比较。
 #
-# The question is membership, not retirement. `split_retired_members` asks whether a publisher
-# moved past an identity, which admits every row no population ever listed - an experimental fit,
-# a one-off, a row written before its notebook declared a population. Nobody retired those, so
-# they pass an exclusion test and can outrank the published leader.
-# `split_unpublished_members` asks the population lineage what is listed at all.
+# 这里要判断的是成员归属，而非是否退役。`split_retired_members` 检查发布者是否不再使用某个身份，因此会放入所有从未
+# 被任何模型群体列出的行——实验性拟合、一次性拟合、或 notebook 声明模型群体之前写入的行。没人让这些行退役，因此它们
+# 会通过排除检查，甚至可能超过已发布的领先配置。`split_unpublished_members` 则会查询模型群体沿革，确认哪些行实际列在其中。
 #
-# The inventory it is asked about is the complete one. `load_model_ic` filters to the maximum
-# coverage within each family and label by default, and a retired generation scored over a
-# shorter window is dropped by that filter before the split ever sees it - so its hash never
-# reaches `exclude_prediction_hashes`, and `load_best_ic_per_family`, applying its own coverage
-# bar, can hand that row back as the leader. Loading without the filter is what makes the
-# exclusion set complete.
+# 查询时使用的是完整清单。`load_model_ic` 默认会在每个模型系列和标签内筛选覆盖率最大的记录；如果退役代次在更短窗口
+# 上评分，它会在拆分步骤看到该记录前就被筛掉——因此其哈希不会进入 `exclude_prediction_hashes`，而
+# `load_best_ic_per_family` 应用自身覆盖率门槛时，可能又会把该行作为领先配置返回。只有不加筛选地加载，排除集合才完整。
 #
-# The exclusion goes in before the per-family maximum, not after it. Filtering the returned frame
-# would drop a family outright whenever its highest-IC row happened to be excluded - the live
-# runner-up is already gone by then - and section 7 looks the baselines up by name, so the family
-# would not fall back, it would raise. Excluded rows are named rather than counted, so a baseline
-# that moves is visible as a refit upstream.
+# 排除操作在每个模型系列取最大值之前执行，而非之后。若对返回的数据框再过滤，只要 IC 最高的行恰好被排除，整个模型
+# 系列就会被丢弃——此时在役的次优配置也已经不在结果中；而第 7 节按名称查找基线，因此不会退回次优配置，而是直接报错。
+# 被排除的行以名称列出，而不是只计数，因此上游基线发生变化、重新拟合时能够看出来。
 _candidates = load_model_ic(
     ["linear", "gbm"], case_studies=[CASE_STUDY_ID], require_full_coverage=False
 )
@@ -192,8 +172,7 @@ _baselines = load_best_ic_per_family(
     exclude_prediction_hashes=_retired["prediction_hash"].to_list(),
 )
 for row in _baselines.iter_rows(named=True):
-    # The full-coverage linear leader is a Ridge configuration; name it plainly so the comparison
-    # below resolves it.
+    # 全覆盖线性模型的领先配置是 Ridge；这里明确命名，以便下方比较能够解析到它。
     name = {"linear": "Ridge (Ch11)", "gbm": "GBM (Ch12)"}.get(row["family"])
     if name:
         prior_baselines[name] = row["ic_mean"]
@@ -206,34 +185,27 @@ else:
     print("  No prior results registered - run 06_linear and 07_gbm first")
 
 # %% [markdown]
-# ## 3. Binding the declaration to the data
+# <a id="3-binding-the-declaration-to-the-data"></a>
 #
-# A menu entry says which network to fit. It does not say which feature columns exist today, where
-# the walk-forward folds fall, which fund-date pairs have both a feature row and a label, or - for
-# a sequence model - which of those pairs have a full unbroken window of prior observations behind
-# them. **Resolving** the request goes and finds all of it.
+# ## 3. 将声明与数据绑定
 #
-# Resolving reads the inputs and fits nothing, so the plan can be read before any GPU time is
-# spent. Four things to check in it:
+# 菜单项说明要拟合哪种网络，但不说明当前有哪些特征列、滚动前推各折的边界、哪些基金日期组合同时具有特征行和
+# 标签，或者——对于序列模型——这些组合中哪些在此前有完整且连续的观测窗口。**解析**请求时会查明所有这些内容。
 #
-# - **`feature_count`, `eligible_entities` and `eligible_rows` agree across every row of a label.**
-#   They are the width of the design matrix, the number of funds, and the number of fund-date pairs
-#   to be predicted. A row that differs is a configuration measured on a different sample from its
-#   neighbours, and its result is not comparable with theirs.
-# - **`eligible_rows` is below what a flat-feature family reports on the same label.** A sequence
-#   prediction needs a gap-free window behind it, so what drops out is a fund too new to have
-#   accumulated one, or a stretch where the calendar has a hole inside the window. That is why a
-#   sequence result and a tabular result on the same label are measurements on different samples,
-#   which `full_coverage` marks within this family and
-#   [`13_model_analysis`](13_model_analysis.ipynb) has to account for across families.
-# - **`folds` is the same everywhere** and equals the number of walk-forward splits
-#   [`05_evaluation`](05_evaluation.ipynb) established.
-# - **`validation_start` and `validation_end` bracket the development sample.** The held-out tail
-#   must not appear here: any of it visible in this window would mean it had been used to choose
-#   something.
+# 解析过程只读取输入，不进行拟合，因此可以在消耗 GPU 时间之前检查计划。需要核对四项：
 #
-# Each row also carries a `training_hash`, the identity of that computation, derived from
-# everything that can change its result - the device and the lookback included.
+# - **同一标签的每一行中，`feature_count`、`eligible_entities` 和 `eligible_rows` 都应一致。**它们分别表示设计矩阵
+#   的宽度、基金数量以及待预测的基金日期组合数量。若某一行不同，就说明该配置使用了不同于相邻配置的样本，结果
+#   因此无法与它们比较。
+# - **`eligible_rows` 小于扁平特征模型系列对同一标签报告的行数。**序列预测之前必须有无缺口的窗口，因此被排除的
+#   可能是历史太短、尚未积累足够观测的基金，也可能是一段窗口内部日历存在缺口的时期。因此，同一标签上的序列结果
+#   与表格模型结果来自不同样本；`full_coverage` 会在本模型系列内部标示这一点，
+#   [`13_model_analysis`](13_model_analysis.ipynb) 则必须在跨模型系列比较时加以考虑。
+# - **`folds` 应处处相同**，并等于 [`05_evaluation`](05_evaluation.ipynb) 确定的滚动前推切分数。
+# - **`validation_start` 和 `validation_end` 应界定开发样本。**留出尾段不得出现在这里：如果这段数据在此窗口中可见，
+#   就意味着它曾被用于选择。
+#
+# 每一行还带有一个 `training_hash`，它是该计算的身份标识，由所有可能改变结果的因素共同决定，包括设备和回看窗口。
 
 # %%
 requests = model_requests(
@@ -260,29 +232,23 @@ plan.select(
 )
 
 # %% [markdown]
-# ## 4. Fitting the population
+# <a id="4-fitting-the-population"></a>
 #
-# `run_model_population` fits every resolved request: for one request it walks the folds, saves a
-# checkpoint at each declared epoch interval, scores each checkpoint on that fold's validation
-# dates, and registers every checkpoint as its own prediction set. What the call publishes is a
-# **population** - a named, immutable list of the prediction sets it produced - which is what
-# [`14_backtest`](14_backtest.ipynb) resolves rather than a query it composes itself.
+# ## 4. 拟合模型群体
 #
-# **There is one identity builder, and the runner owns it.** A notebook that built its own lookup
-# specification to decide whether a configuration was already fitted would have to agree with the
-# runner's field for field, and a field the runner later makes identity-bearing - the device, say -
-# would break that agreement silently: the model trains, registers under the fuller identity, and
-# the notebook reports its own checkpoints incomplete. Nothing here derives an identity, so nothing
-# here can disagree.
+# `run_model_population` 会拟合每个已解析的请求：对于一个请求，它遍历各折，按声明的训练轮次间隔保存检查点，
+# 在该折的验证日期上为每个检查点评分，并将每个检查点单独登记为一个预测集。该调用发布的是一个**模型群体**——
+# 一个有名称、不可变的预测集列表；[`14_backtest`](14_backtest.ipynb) 解析的正是该列表，而不是自行拼接查询。
 #
-# **A second run fits nothing.** Every identity is re-derived from the inputs, the registry already
-# holds the matching rows and the saved weights, and `reused` in the line below counts what came
-# back from store rather than from a GPU.
+# **身份标识只有一个构造方，由运行器负责。**如果 notebook 自行构造查找规格来判断配置是否已经拟合，就必须在每个
+# 字段上都与运行器保持一致；若运行器后来将某个字段——例如设备——纳入身份，就会悄悄破坏这种一致性：模型完成训练，
+# 以更完整的身份登记，而 notebook 却将自己的检查点报告为未完成。本 notebook 不推导任何身份，因此不会与运行器产生分歧。
 #
-# `SUPERSEDES_POPULATION` names the population hash this run replaces. It is empty here because
-# this run publishes a name nothing has published before; a later refit under changed code produces
-# a different member set, and the registry refuses the write until it is told which snapshot it
-# retires.
+# **第二次运行不会进行拟合。**每个身份都会根据输入重新推导，登记表中已有匹配的行和保存的权重；下方的 `reused`
+# 统计的是从存储中取回而非由 GPU 重新训练的结果。
+#
+# `SUPERSEDES_POPULATION` 指明本次运行要取代的模型群体哈希。这里该值为空，因为本次运行发布的名称此前从未发布过；
+# 后续若代码更改后重新拟合，会产生不同的成员集合，登记表会拒绝写入，直至告知它要使哪个快照退役。
 
 # %%
 population_name = POPULATION_NAME or "etfs-nlinear-validation-v1"
@@ -300,26 +266,21 @@ print(
 print(f"population {population.name}: {len(population.members)} prediction sets")
 
 # %% [markdown]
-# ## 5. What came out, and which checkpoints are comparable
+# <a id="5-what-came-out-and-which-checkpoints-are-comparable"></a>
 #
-# One row per epoch checkpoint. The **information coefficient** is the daily one: on each
-# validation date, rank the funds by the model's prediction, rank them by the return they went on
-# to earn, correlate the two rankings, and average that daily correlation over the validation
-# period. Zero is no relationship.
+# ## 5. 结果及可比较的检查点
 #
-# **The daily IC is read from `prediction_metrics` rather than from the catalog, and that is not a
-# stylistic choice.** The research catalog exposes `ic_mean` and `ic_n_days` side by side, but they
-# do not describe the same quantity: `ic_mean` is the mean over folds, while `ic_n_days` counts the
-# dates behind `ic_mean_daily`, which the catalog does not carry. Pairing the two that the catalog
-# offers reports a coverage count for a statistic it was not computed from. Until the catalog
-# carries the daily IC, this cell reads it where it lives.
+# 每个训练轮次检查点对应一行。这里使用每日**信息系数**：对每个验证日期，按模型预测对基金排序，再按基金随后实现的
+# 收益排序，计算两个排序的相关性，并对验证期内的每日相关性取平均。0 表示两者没有关系。
 #
-# `ic_n_days` is how many validation dates produced a defined correlation, and it decides which
-# rows are comparable with each other. A network that has settled into predicting nearly the same
-# value for every fund on a date gives that date no spread to rank, and the date drops out of the
-# average - which makes a collapsed checkpoint look better by being scored on fewer, easier days.
-# `full_coverage` marks the checkpoints measured on every date the label offers, and selection
-# happens only among those.
+# **每日 IC 从 `prediction_metrics` 读取，而非从目录读取，这不是风格上的选择。**研究目录并列提供了 `ic_mean` 和
+# `ic_n_days`，但它们描述的不是同一个量：`ic_mean` 是各折均值，`ic_n_days` 则统计了计算 `ic_mean_daily` 所用的日期数，
+# 而目录并未保存这一每日指标。将目录提供的这两项配在一起，会报告一个并非用于计算该统计量的覆盖日期数。在目录
+# 保存每日 IC 之前，这个单元会从实际存放它的位置读取。
+#
+# `ic_n_days` 表示产生了有效相关性的验证日期数，并决定哪些行可以相互比较。如果网络趋于在某个日期对每只基金都预测
+# 几乎相同的数值，该日期就没有可供排序的差异，会从平均值中剔除；这样一来，坍缩的检查点可能因为只在更少、更容易的
+# 日期上评分而显得更好。`full_coverage` 标记在该标签所有可用日期上都完成测量的检查点，选择只在这些检查点中进行。
 
 # %%
 _daily = pl.concat(
@@ -340,10 +301,8 @@ coverage = (
         on=["config_name", "label"],
         how="left",
     )
-    # Against the dates the resolved eligibility says this configuration should have scored, not
-    # against the best its own grid managed. A grid where every checkpoint loses the same dates
-    # has a maximum that is itself short, and calling that full coverage would publish truncated
-    # coverage as complete.
+    # 根据已解析的资格信息中该配置应当评分的日期进行比较，而不是根据其自身网格实际达到的最好结果。如果网格中每个
+    # 检查点都漏掉相同日期，那么其中的最大值本身也不完整；将其称作全覆盖，就会把截断的覆盖率发布为完整结果。
     .with_columns((pl.col("ic_n_days") == pl.col("expected_days")).alias("full_coverage"))
     .sort("label", "checkpoint_value")
 )
@@ -352,19 +311,17 @@ if coverage.is_empty():
 if not coverage["complete"].all():
     raise RuntimeError("an incomplete checkpoint is registered; the population cannot be read")
 
-# Coverage is measured over every label the run fitted, because the population spans them all and
-# the cell below republishes it. The table this section shows is the primary label's slice of it.
+# 覆盖率会按本次运行拟合的每个标签分别测量，因为模型群体包含这些标签，且下方单元会重新发布该群体。本节展示的表格
+# 是其中主标签对应的部分。
 checkpoints = coverage.filter(pl.col("label") == PRIMARY_LABEL)
 if checkpoints.is_empty():
     raise RuntimeError(f"no registered checkpoints for {CASE_STUDY_ID}/{PRIMARY_LABEL}")
 
 # %% [markdown]
-# Every full-coverage checkpoint is published as a candidate; this notebook chooses none of them.
-# Scanning the grid for the highest validation IC is the sequence-model analogue of early
-# stopping, and it is read here as a diagnostic - it says where in training the signal peaked, and
-# it anchors the learning curve and the per-fold table below. It is not the pipeline's selection:
-# IC ranks nothing in this pipeline, and a configuration is chosen on validation backtest Sharpe
-# in the evaluation stage, from the whole grid published here. The holdout is not touched.
+# 每个全覆盖检查点都会作为候选项发布；本 notebook 不会选择其中任何一个。在网格中查找验证 IC 最高点，是序列模型中
+# 与提前停止相对应的做法；这里将其作为诊断信息，用来显示训练过程中信号在哪个位置达到峰值，并为下方学习曲线和逐折
+# 数据表提供参照。它不是整个流程中的模型选择：该流程中任何环节都不依据 IC 排序选择，最终配置是在评估阶段从此处发布的
+# 完整网格中，按验证集回测 Sharpe 选出。这里不会读取留出集。
 
 # %% tags=["results"]
 eligible = checkpoints.filter("full_coverage")
@@ -393,18 +350,14 @@ if partial_epochs:
     print(f"Excluded before selection, partial coverage: epochs {partial_epochs}")
 
 # %% [markdown]
-# **The published population is narrowed to what covered its dates.** A population is declared
-# before the first fit, so it necessarily lists every checkpoint the run intended, including one
-# that ends up scored on fewer dates than its own resolved eligibility declares. Coverage is only
-# knowable afterwards, and [`14_backtest`](14_backtest.ipynb) sweeps whatever the current
-# population lists - so leaving a partial checkpoint in it would carry a collapsed epoch,
-# flattered by the days it could not score, into validation-Sharpe selection. Republishing the
-# full-coverage subset under the same name supersedes the declared generation, which is the
-# lineage record of what left the candidate set and why.
+# **已发布模型群体会缩减为覆盖其应评日期的候选项。**模型群体在首次拟合前声明，因此必然列出本次运行计划中的每个
+# 检查点，包括最终评分日期少于其已解析资格信息所声明日期数的检查点。覆盖情况只能在拟合后得知，而
+# [`14_backtest`](14_backtest.ipynb) 会搜索当前模型群体所列的所有成员——因此，若将覆盖不完整的检查点留在群体中，
+# 就会把预测已坍缩的训练轮次带入验证 Sharpe 选择，而它由于未能评分某些日期反而显得更好。以相同名称重新发布全覆盖
+# 子集，会取代已声明的代次；该沿革记录了哪些成员退出候选集合及其原因。
 #
-# When every checkpoint covered its dates the member list is unchanged, and the registry returns
-# the published snapshot rather than writing a second generation. That is the case here, and it is
-# what makes a re-run of this notebook a no-op rather than a new lineage entry.
+# 如果每个检查点都覆盖了应评分的日期，成员清单就不会变化，登记表会返回已发布快照，而不写入第二个代次。本次正是这种
+# 情形，因此重跑本 notebook 不会产生新的沿革记录，也不会执行任何操作。
 
 # %%
 _full_coverage = set(coverage.filter("full_coverage")["prediction_hash"].to_list())
@@ -426,14 +379,11 @@ print(
 )
 
 # %% [markdown]
-# **What the menu declares, against what the registry holds.** The check runs here rather than
-# before the fit for two reasons. This notebook is itself one of the entries, so asking before
-# section 4 reports NLinear as never fitted on the run that is fitting it. And a row in
-# `training_runs` is not a fitted configuration: an interrupted run leaves one behind, and a run
-# narrowed to one label leaves one that says nothing about the other. The pair a menu entry
-# declares - a configuration and a label - is fitted when a prediction set for it is registered
-# and listed by a population currently in force, which is the same bar
-# [`14_backtest`](14_backtest.ipynb) sweeps at.
+# **菜单声明与登记表内容的核对。**这项检查在此处执行，而不是拟合之前，原因有二。本 notebook 本身就是其中一个条目，
+# 因此若在第 4 节拟合前检查，就会在正在拟合 NLinear 的那次运行中将它报告为从未拟合。另外，`training_runs` 中的一行
+# 并不等于一个已拟合配置：运行中断后会留下记录；只针对一个标签缩小范围的运行也会留下一条无法说明其他标签情况的记录。
+# 菜单项声明的标签-配置对，只有在其预测集已登记并列入当前生效的模型群体时，才算完成拟合；这也是
+# [`14_backtest`](14_backtest.ipynb) 搜索成员时采用的同一标准。
 
 # %%
 _menu_pairs = set(
@@ -457,11 +407,12 @@ print(
 )
 
 # %% [markdown]
-# ## 6. The learning curve
+# <a id="6-the-learning-curve"></a>
 #
-# Validation IC at each epoch checkpoint. The peak is amber; any checkpoint left unpublished
-# for partial coverage is copper. A curve that rises and then falls is the model fitting and then
-# overfitting the validation folds; a flat one says the epoch count was never the binding choice.
+# ## 6. 学习曲线
+#
+# 各训练轮次检查点上的验证 IC。峰值用琥珀色表示；由于覆盖率不完整而未发布的检查点用铜色表示。曲线先升后降，表示
+# 模型先拟合验证折、随后对其过拟合；曲线平坦，则说明训练轮数从来不是决定性选择。
 
 # %%
 _epochs = checkpoints["checkpoint_value"].cast(pl.Int64).to_list()
@@ -508,18 +459,17 @@ fig_lc.update_yaxes(title_text="Mean cross-sectional IC (validation)")
 fig_lc.show()
 
 # %% [markdown]
-# ## 7. Against the flat-feature baselines
+# <a id="7-against-the-flat-feature-baselines"></a>
 #
-# The peak checkpoint against the linear and gradient-boosting leaders. This is the comparison the
-# notebook exists to make: whether reading the history as a sequence adds anything over handing
-# the same history to a model as columns.
+# ## 7. 与扁平特征基线比较
 #
-# Each family's stored IC is computed over its own sample, and those samples are not the same:
-# sequence eligibility drops the warm-up rows a flat model keeps, so a shared date can carry a
-# different cross-section in each. Matching date counts would not settle it. The three prediction
-# sets are therefore intersected on their exact `(symbol, timestamp)` keys and the daily rank IC
-# is recomputed on the rows all three share - a smaller sample than any family's own, and the
-# only one on which they are a single comparison.
+# 将峰值检查点与线性模型和梯度提升模型的领先配置比较。本 notebook 的目的就在于此：把同一段历史作为序列读取，
+# 相比把它作为多列交给模型，是否能带来额外信息。
+#
+# 每个模型系列存储的 IC 都是在各自样本上计算的，而这些样本并不相同：序列模型的资格条件会剔除扁平模型保留的预热行，
+# 因此同一日期在各模型系列中可能对应不同的横截面。日期数相同也无法解决这个问题。因此，三个预测集会按精确的
+# `(symbol, timestamp)` 键求交集，并在三者共有的行上重新计算每日排序 IC——这个样本比任何模型系列自身的样本都小，
+# 但只有它能让三者构成一次比较。
 
 # %%
 _missing = [name for name, phash in baseline_hashes.items() if not phash]
@@ -548,10 +498,8 @@ print(f"Common sample: {COMMON_ROWS:,} rows on {COMMON_DAYS:,} dates")
 for _name, _ic in COMMON_IC.items():
     print(f"  {_name}: IC={_ic:+.4f} on the shared rows")
 
-# Charted in a fixed order, but only the members the population actually carries. A narrowed
-# run - a smoke configuration, or a fit restricted to one family - publishes no linear or GBM
-# leader, and a label list written as a literal turns that into a KeyError on a presentational
-# cell rather than into a comparison drawn over what is there.
+# 图表按固定顺序呈现，但只显示模型群体实际包含的成员。缩小范围的运行——例如冒烟配置，或限定为单个模型系列的拟合——
+# 不会发布线性或 GBM 领先配置；如果把标签列表写成固定字面量，就会在展示单元中引发 KeyError，而无法基于已有结果作比较。
 _SELF = f"NLinear ({CONFIG_NAME})"
 _labels = [name for name in ["Ridge (Ch11)", "GBM (Ch12)", _SELF] if name in COMMON_IC]
 _missing = [name for name in ["Ridge (Ch11)", "GBM (Ch12)"] if name not in COMMON_IC]
@@ -572,8 +520,7 @@ fig_cmp = go.Figure(
                 )
                 for name in _labels
             ],
-            # The amber outline marks this notebook's own model, wherever it lands once the
-            # absent families are dropped.
+            # 无论缺失的模型系列被移除后本 notebook 的模型排在何处，琥珀色描边都会标记它。
             line=dict(color=COLORS["amber"], width=[3 if n == _SELF else 0 for n in _labels]),
         ),
         text=[f"{value:+.4f}" for value in _vals],
@@ -594,14 +541,13 @@ fig_cmp.update_yaxes(title_text="Peak-checkpoint cross-sectional IC (validation)
 fig_cmp.show()
 
 # %% [markdown]
-# ## 8. Is the average stable across time?
+# <a id="8-is-the-average-stable-across-time"></a>
 #
-# The headline IC above is the mean over every validation date, pooled across folds, and a mean
-# can be positive while whole stretches of it are not. The per-fold breakdown re-cuts the same
-# observations by fold, which is what separates a model with a weak but consistent edge from one
-# whose mean is carried by a single fold. The two numbers are not the same statistic: each fold
-# contributes a different number of dates to the pooled mean, so the fold ICs below do not
-# average to it.
+# ## 8. 平均值在时间上是否稳定？
+#
+# 上面的主要 IC 是验证期内所有日期的均值，并汇总了各折；即使其中很长一段时期为负，平均值也可能为正。逐折拆分会按
+# 折重新划分同一批观测，因此可以区分两种模型：一种优势较弱但稳定，另一种则由单独一折支撑其均值。这两个数字不是
+# 同一统计量：各折向汇总均值贡献的日期数不同，因此下方各折的 IC 取平均后不会等于它。
 
 # %% tags=["results"]
 folds = (
@@ -617,7 +563,9 @@ print(f"\n  Folds with negative IC: {NEGATIVE_FOLDS} of {folds.height}")
 print(f"  Peak-IC prediction_hash: {PEAK_PHASH}")
 
 # %% [markdown]
-# ## 9. What to notice
+# <a id="9-what-to-notice"></a>
+#
+# ## 9. 观察要点
 
 # %%
 _coverage_text = (
@@ -625,9 +573,8 @@ _coverage_text = (
     if not partial_epochs
     else f"Checkpoints at epochs {partial_epochs} were not published, on partial coverage."
 )
-# The baselines named in prose come from the population rather than from a literal, for the
-# same reason the chart's labels do: a sentence naming a model the run did not fit is a
-# sentence that goes stale silently.
+# 说明文字中提到的基线来自模型群体，而不是固定写死的名称；图表标签也出于同样的原因动态生成：如果句子中写了本次
+# 运行并未拟合的模型名称，这句话就会悄悄过时。
 _present = [
     f"{name.split(' (')[0]} **{COMMON_IC[name]:+.3f}**" for name in _labels if name != _SELF
 ]

@@ -1,11 +1,11 @@
-# ML4T Python 3.12 Environment (x86 only)
-# For packages without Python 3.14 support: gensim, signatory, esig, pycausalimpact
-# Also covers notebooks hitting Python 3.14 torch CUDA import bug
+# ML4T Python 3.12 环境，仅支持 x86
+# 用于不支持 Python 3.14 的包：gensim、signatory、esig、pycausalimpact
+# 也覆盖遇到 Python 3.14 torch CUDA 导入缺陷的 Notebook
 #
-# Covers:
-#   Ch05 NB01 (timegan)              — torch CUDA bug on 3.14
+# 覆盖范围：
+#   Ch05 NB01 (timegan)              — Python 3.14 上的 torch CUDA 问题
 #   Ch05 NB03 (sigcwgan_signatures)  — signatory, esig
-#   Ch05 NB07 (dp_gan)               — torch CUDA bug on 3.14
+#   Ch05 NB07 (dp_gan)               — Python 3.14 上的 torch CUDA 问题
 #   Ch09 NB06 (path_signatures)      — signatory
 #   Ch09 NB12 (wasserstein_regimes)  — esig
 #   Ch10 NB01 (word2vec_training)    — gensim
@@ -13,13 +13,12 @@
 #   Ch10 NB03 (sentiment_evolution)  — gensim
 #   Ch12 NB10 (shap_nlp_sentiment)   — torch CUDA + shap
 #   Ch14 NB06 (conditional_autoencoder) — torch CUDA + shap
-#   Ch15 NB06 (fed_announcement_bsts) - tfcausalimpact in isolated /opt/bsts
+#   Ch15 NB06 (fed_announcement_bsts) - tfcausalimpact 位于隔离的 /opt/bsts
 #
-# Ch21 deep_hedging_pfhedge is NOT here: pfhedge is a main dependency and 0.22.0
-# imports and prices on Python 3.14 under numpy 2.3.5, so that notebook runs in
-# the default image and declares `ml4t-gpu`.
+# 第 21 章 deep_hedging_pfhedge 不在这里：pfhedge 是主依赖，0.22.0 在 Python 3.14、
+# numpy 2.3.5 下可以导入并定价，因此该 Notebook 在默认镜像中运行，并声明 `ml4t-gpu`。
 #
-# Usage:
+# 用法：
 #   docker compose --profile py312 run --rm py312 python 10_text_feature_engineering/01_word2vec_training.py
 
 FROM python:3.12-slim
@@ -47,22 +46,16 @@ WORKDIR /build
 COPY envs/py312/pyproject.toml /build/
 COPY pyproject.toml uv.lock /build/root/
 
-# Derive a fully-pinned constraint from uv.lock so this image reproduces the
-# locked environment readers get from `uv sync`, the same way envs/ml4t and
-# envs/benchmark do. Without it this image free-resolved and drifted off the
-# lock: the published image carries numpy 2.4.6 where the lock pins 2.3.5,
-# pyarrow 25.0.0 where the lock pins 23.0.1, polars 1.42.1 for 1.41.1, plotly
-# 6.9.0 for 6.7.0, and an ml4t-diagnostic older than the one in the lock. A
-# reader on the container path and a reader on `uv sync` were running different
-# libraries.
+# 从 uv.lock 派生完全固定版本的约束，使本镜像复现读者通过 `uv sync` 获得的锁定环境，
+# 与 envs/ml4t 和 envs/benchmark 相同。没有约束时，本镜像曾自由解析并偏离锁文件：
+# 锁文件固定 numpy 2.3.5，发布镜像却带有 2.4.6；pyarrow 由 23.0.1 变为 25.0.0，
+# polars 由 1.41.1 变为 1.42.1，plotly 由 6.7.0 变为 6.9.0，
+# ml4t-diagnostic 反而比锁文件中的版本更旧。使用容器与使用 `uv sync` 的读者运行了不同版本的库。
 #
-# One package is held away from the lock: kaleido, capped <1.0 here because 1.x
-# needs a Chrome runtime this image does not carry (fig.write_image is wrapped in
-# try/except for that reason). Same exemption, same reason, as
-# envs/benchmark/Dockerfile.
-# Only packages the lock knows about are pinned; this image's 3.12-only extras
-# (gensim, signatory, esig, pyrecombine, roughpy) are absent from the lock and
-# resolve freely.
+# 有一个包不跟随锁文件：kaleido 在此限制为 <1.0，因为 1.x 需要本镜像未包含的 Chrome 运行时，
+# fig.write_image 也因此放在 try/except 中。此例外及其原因与 envs/benchmark/Dockerfile 相同。
+# 只固定锁文件已有的包；本镜像仅适用于 3.12 的附加包
+# （gensim、signatory、esig、pyrecombine、roughpy）不在锁文件中，可自由解析。
 RUN cd /build/root && uv export --frozen --no-emit-project --no-hashes --format requirements-txt \
       | grep -iE '^[a-z0-9._-]+==' \
       | grep -viE '^kaleido==' \
@@ -71,17 +64,16 @@ RUN cd /build/root && uv export --frozen --no-emit-project --no-hashes --format 
 RUN uv pip install --python /opt/ml4t/bin/python --no-cache \
     --constraint /tmp/locked-constraints.txt /build
 
-# x86-only signature stack (signatory + esig) for Ch05/Ch09 notebooks.
-# numpy carries the constraint too, or this step would immediately undo the
-# pinning above - it is what pulled numpy to 2.4.6 in the published image.
+# 第 05/09 章 Notebook 使用的路径签名软件栈（signatory + esig），仅支持 x86。
+# numpy 也必须使用约束，否则此步骤会立即撤销上方的版本固定；
+# 发布镜像中的 numpy 正是被这一步升级到了 2.4.6。
 RUN /opt/ml4t/bin/pip install --no-cache-dir --no-build-isolation "signatory>=1.2" && \
     /opt/ml4t/bin/pip install --no-cache-dir --no-deps "esig>=1.0" && \
     /opt/ml4t/bin/pip install --no-cache-dir -c /tmp/locked-constraints.txt \
         "numpy>=2,<2.5" "pyrecombine>=1.0" "roughpy>=0.2"
 
-# tfcausalimpact requires pandas<=2.2 and NumPy 1.x, while the signature stack
-# above requires NumPy 2.x. Keep both valid dependency sets in isolated
-# interpreters inside the same reader image.
+# tfcausalimpact 要求 pandas<=2.2 和 NumPy 1.x，而上方路径签名软件栈要求 NumPy 2.x。
+# 在同一读者镜像内使用隔离解释器，保留两组各自有效的依赖。
 RUN python -m venv /opt/bsts
 COPY envs/py312/bsts-pyproject.toml /build/bsts/pyproject.toml
 RUN uv pip install --python /opt/bsts/bin/python --no-cache /build/bsts && \
@@ -90,7 +82,7 @@ RUN uv pip install --python /opt/bsts/bin/python --no-cache /build/bsts && \
     /opt/bsts/bin/python -c "import importlib.metadata as m; import causalimpact; assert m.version('tfcausalimpact') == '0.0.18'"
 COPY envs/py312/kernels/bsts-quiet/kernel.json /opt/bsts/share/jupyter/kernels/bsts-quiet/kernel.json
 
-# Test infrastructure — pytest + helpers so CI doesn't need runtime pip install
+# 测试基础设施：pytest 与辅助工具，使 CI 无须在运行时执行 pip install
 RUN /opt/ml4t/bin/pip install --no-cache-dir -c /tmp/locked-constraints.txt \
     "pytest>=8.0" "pytest-timeout>=2.3"
 
@@ -98,22 +90,19 @@ WORKDIR /app
 ENV PATH="/opt/ml4t/bin:$PATH"
 ENV PYTHONPATH="/app"
 
-# polars allocates through jemalloc, which by default keeps freed pages mapped - one
-# arena per worker thread, muzzy pages never returned. On the AlgoSeek conversion that
-# retention reached 3.3 GB of anonymous memory against ~100 MB of live data (#558), and
-# it applies to every notebook that loads a panel. Inside a container the ceiling is
-# Docker Desktop's allocation rather than the host's RAM, so the pages nobody can reach
-# are what gets a run killed. Returning them immediately costs 0-4% on dataset loads and
-# more on tight parse loops; a reader whose container is the constraint wants the memory.
-# polars appends this to its own defaults and jemalloc takes the last setting for a key,
-# so this is its supported override. Set in the image rather than in Python because the
-# assignment only counts if it precedes `import polars` - here it covers every notebook
-# and script without each one remembering. Override with `docker run -e`.
+# Polars 通过 jemalloc 分配内存；后者默认保留已释放页的映射，每个工作线程一个 arena，
+# muzzy 页不归还。AlgoSeek 转换时，约 100 MB 活跃数据对应的匿名内存保留量曾达到 3.3 GB（#558），
+# 每份加载面板的 Notebook 都会受到影响。容器内的上限是 Docker Desktop 的分配额度，而非宿主机 RAM，
+# 因此无法再访问的页面会导致运行被终止。立即归还页面会使数据集加载增加 0–4% 开销，
+# 紧密解析循环中的开销更高；对受容器内存限制的读者，释放内存更重要。
+# Polars 将此设置追加到自身默认值后，jemalloc 对同一键采用最后的设置，因此这是受支持的覆盖方式。
+# 在镜像中而非 Python 中设置，因为只有先于 `import polars` 赋值才有效；
+# 这样无须每份 Notebook 和脚本自行记得处理，就能全部覆盖。可用 `docker run -e` 覆盖。
 ENV _RJEM_MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0
 ENV JUPYTER_ENABLE_LAB=yes
 
-# Token-less, like envs/ml4t/Dockerfile: safe only because compose binds the
-# published port to 127.0.0.1. Origin/XSRF checks stay on - see that file.
+# 与 envs/ml4t/Dockerfile 一样不使用令牌；安全性仅来自 Compose 将发布端口绑定到 127.0.0.1。
+# Origin/XSRF 检查保持启用，参见该文件。
 RUN mkdir -p /etc/jupyter && \
     echo "c.ServerApp.token = ''" >> /etc/jupyter/jupyter_server_config.py && \
     echo "c.ServerApp.password = ''" >> /etc/jupyter/jupyter_server_config.py

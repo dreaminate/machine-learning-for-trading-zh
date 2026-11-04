@@ -1,4 +1,4 @@
-"""Load internal validation helpers from the sibling ml4t-backtest repository."""
+"""从同级的 ml4t-backtest 仓库加载内部验证辅助工具。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ml4t.backtest import __file__ as ml4t_backtest_init
 
 
 def resolve_backtest_repo() -> Path:
-    """Resolve the sibling ml4t-backtest repository root."""
+    """解析同级 ml4t-backtest 仓库的根目录。"""
     package_path = Path(ml4t_backtest_init).resolve()
     for parent in package_path.parents:
         if (parent / "validation" / "benchmark_suite.py").exists():
@@ -24,7 +24,7 @@ def resolve_backtest_repo() -> Path:
 
 @cache
 def load_validation_helper(module_name: str):
-    """Load an internal ml4t-backtest validation helper by module name."""
+    """根据模块名加载 ml4t-backtest 内部验证辅助工具。"""
     qualified_name = f"ml4t.backtest._validation.{module_name}"
     try:
         return importlib.import_module(qualified_name)

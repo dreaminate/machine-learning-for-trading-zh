@@ -1,8 +1,6 @@
-"""Contracts for the shared model-request interface.
+"""共享模型请求接口的约定。
 
-These are the behaviours three case studies had implemented differently in private copies before
-`case_studies.research.configs` existed. Two of those copies fitted a smaller population without
-complaining when a configuration name was mistyped, which is the first test here.
+在 `case_studies.research.configs` 出现之前，三个案例研究在各自副本中实现了不同的行为。其中两个副本在配置名称拼写错误时会静默缩小总体，而不报错；本文件的第一项测试会检查这一问题。
 """
 
 from __future__ import annotations
@@ -31,7 +29,7 @@ def study() -> Study:
 
 
 def test_unknown_configuration_name_raises(study: Study) -> None:
-    """A mistyped configuration must fail, not silently shrink the population."""
+    """配置名称拼写错误时必须失败，不能静默缩小总体。"""
     with pytest.raises(ValueError, match="not declared"):
         load_model_configs(
             study,
@@ -52,7 +50,7 @@ def test_selection_returns_exactly_the_named_configurations(study: Study) -> Non
 
 
 def test_catalog_exposes_the_estimator_and_its_parameters(study: Study) -> None:
-    """The reader sees Ridge(alpha=...), not an opaque preset name."""
+    """读者应看到 Ridge(alpha=...)，而非不透明的预设名称。"""
     catalog = load_model_configs(study, "linear", labels=["fwd_ret_21d"])
     row = catalog.filter(pl.col("config_name") == "ridge_a1000000.0").row(0, named=True)
     assert row["model_class"] == "Ridge"
@@ -61,7 +59,7 @@ def test_catalog_exposes_the_estimator_and_its_parameters(study: Study) -> None:
 
 
 def test_labels_default_to_every_menu_declaring_the_family(study: Study) -> None:
-    """The population follows the training menus rather than a constant beside them."""
+    """总体范围应由训练菜单决定，而非由菜单旁边的常量决定。"""
     labels = declared_labels(study, "linear")
     assert set(labels) == {"fwd_ret_21d", "fwd_ret_5d"}
     everything = load_model_configs(study, "linear")
@@ -74,7 +72,7 @@ def test_a_family_no_menu_declares_raises(study: Study) -> None:
 
 
 def test_requests_carry_only_the_identity_columns(study: Study) -> None:
-    """model_class and params are for the reader; passing them to study.model would raise."""
+    """model_class 和 params 面向读者；将它们传给 study.model 会触发异常。"""
     catalog = load_model_configs(
         study,
         "linear",
@@ -104,7 +102,7 @@ def test_population_refuses_to_mix_execution_tiers(study: Study) -> None:
 
 
 def test_a_preview_cannot_supersede_a_snapshot(study: Study) -> None:
-    """A preview population is discarded with its workspace, so it has no lineage to extend."""
+    """预览总体会随工作区一起丢弃，因此没有可延续的沿袭关系。"""
     catalog = load_model_configs(study, "linear", labels=["fwd_ret_21d"], config_names=["ols"])
     preview = model_requests(
         study,
@@ -134,20 +132,16 @@ def test_a_preview_cannot_supersede_a_snapshot(study: Study) -> None:
 )
 @pytest.mark.parametrize("family", ["linear", "gbm", "tabular_dl", "deep_learning"])
 def test_declared_labels_never_leaves_the_sweep(case_study: str, family: str) -> None:
-    """A label the sweep does not fit must not reach a notebook that fits every declared label.
+    """扫描未拟合的标签，不得传给会拟合所有已声明标签的笔记本。
 
-    `config/setup.yaml` says which labels the sweep fits; a training menu says what to fit for a
-    label. `sp500_options` keeps full menus for four fixed-horizon labels that `02_labels` writes
-    for the diagnostic notebooks and that `setup.yaml` dropped from the sweep, so a menu-driven
-    default would fit 140 linear configurations instead of 28 and publish four out-of-sweep
-    labels into the population `12_backtest` selects over.
+    `config/setup.yaml` 声明扫描会拟合哪些标签；训练菜单则声明各标签要拟合什么。`sp500_options` 保留了四个固定期限标签的完整菜单，供 `02_labels` 写入并由诊断笔记本读取，而 `setup.yaml` 已将这些标签从扫描中移除。因此，若默认使用菜单中的全部标签，就会拟合 140 个线性配置，而非 28 个，并将四个扫描范围之外的标签发布到 `12_backtest` 选取的总体中。
     """
     opened = Study.open(case_study)
     in_sweep = set(sweep_labels(opened))
     try:
         labels = declared_labels(opened, family)
     except ValueError:
-        return  # no sweep label declares this family, which is a legitimate answer
+        return  # 没有扫描标签声明此模型族，这属于有效结果
     assert set(labels) <= in_sweep, (
         f"{case_study} {family}: declared_labels returned labels outside the sweep: "
         f"{sorted(set(labels) - in_sweep)}"
@@ -156,7 +150,7 @@ def test_declared_labels_never_leaves_the_sweep(case_study: str, family: str) ->
 
 
 def test_sp500_options_fits_only_the_label_its_sweep_declares() -> None:
-    """The case that forced the rule, pinned so a menu edit cannot quietly restore it."""
+    """促使制定该规则的案例；通过固定测试，避免菜单修改时悄然恢复旧问题。"""
     opened = Study.open("sp500_options")
     assert sweep_labels(opened) == ("ret_to_expiry",)
     assert declared_labels(opened, "linear") == ("ret_to_expiry",)
@@ -165,11 +159,9 @@ def test_sp500_options_fits_only_the_label_its_sweep_declares() -> None:
 
 
 def test_narrows_declared_catalog_catches_an_equal_sized_other_population() -> None:
-    """Row counts are not enough to tell the canonical catalog from a different one.
+    """仅凭行数不足以区分标准目录和另一组目录。
 
-    `sp500_options` keeps four out-of-sweep menus with exactly the 28 linear configurations the
-    canonical menu has, so a count comparison passes `LABELS=["fwd_ret_5d"]` through and lets a
-    run publish an entirely different member set under the canonical population name.
+    `sp500_options` 保留的四个扫描外菜单，恰好与标准菜单拥有相同的 28 个线性配置。因此，仅比较数量会让 `LABELS=["fwd_ret_5d"]` 通过，并允许运行以标准总体名称发布完全不同的成员集合。
     """
     opened = Study.open("sp500_options")
     complete = load_model_configs(opened, "linear")
@@ -188,16 +180,9 @@ def test_narrows_declared_catalog_catches_a_configuration_subset() -> None:
 
 
 def test_the_catalog_follows_the_study_not_the_output_root(tmp_path, monkeypatch) -> None:
-    """An ML4T_OUTPUT_DIR installed after the study was opened cannot change its menus.
+    """打开 Study 后再设置 ML4T_OUTPUT_DIR，不应改变其菜单内容。
 
-    `Study.open(case_study)` with no workspace is a read-only release, and `activate()`
-    clears ML4T_OUTPUT_DIR to say so. Anything that re-installs the variable afterwards -
-    in the test corpus, the autouse `restore_output_root` fixture putting the session's
-    seeded root back after each test - used to redirect `load_model_configs` at that root's
-    `<case_study>/config`. The seeded root holds `tests/preset_patches.py`'s trimmed menus,
-    two configurations per sweep family instead of the menu's full width, so a module-scoped
-    study read the full catalog in the first test of a file and a two-row one in every test
-    after it. Reading through `study.root` makes the answer a property of the study.
+    未指定 workspace 的 `Study.open(case_study)` 会打开只读发布版本；`activate()` 会清除 ML4T_OUTPUT_DIR，以此表明状态。任何之后重新设置该变量的操作——测试集中 autouse 的 `restore_output_root` fixture 会在每次测试后恢复 session 级种子根目录——过去都会将 `load_model_configs` 重定向到该根目录下的 `<case_study>/config`。种子根目录包含 `tests/preset_patches.py` 缩减后的菜单，每个扫描模型族只有两个配置，而非完整菜单。因此，模块级 Study 在文件中的首项测试会读取完整目录，后续测试却都只读到两行。通过 `study.root` 读取，结果就取决于当前 Study 本身。
     """
     opened = Study.open("etfs")
     expected = load_model_configs(opened, "linear", labels=["fwd_ret_21d"])

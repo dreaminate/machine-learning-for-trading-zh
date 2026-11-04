@@ -1,13 +1,9 @@
-"""A risk overlay that never fired is distinguishable from one never installed.
+"""能够区分从未触发的 risk overlay 和从未安装的 risk overlay。
 
-ml4t/agent-workspace#1051. The registry carried `num_trades` and the performance
-metrics and nothing else, so a reader comparing an overlay against the strategy
-it was laid on could conclude "the control acted" from a difference and nothing
-at all from a match. `rules/notebook-standards.md` C17 records the failure that
-hides behind that: 56 registered `crypto_perps_funding/16_risk_management`
-results whose Sharpe, drawdown and trade count matched the unprotected book in
-every digit, because the configuration declared its controls in a shape the
-engine does not read and nothing was installed.
+ml4t/agent-workspace#1051。注册表只记录 `num_trades` 和绩效指标，因此读者比较 overlay 与其应用策略时，若结果有差异可以推断
+“控制已生效”，但若结果相同则无法得知任何信息。`rules/notebook-standards.md` C17 记录了隐藏在此现象背后的故障：
+有 56 条已登记的 `crypto_perps_funding/16_risk_management` 结果，其 Sharpe、drawdown 和交易次数与未保护组合逐位相同；
+原因是配置以引擎无法读取的形式声明了控制项，实际上没有安装任何控制。
 """
 
 from __future__ import annotations
@@ -29,7 +25,7 @@ DRAWDOWN = {"portfolio_limits": [{"name": "dd_20", "type": "max_drawdown", "thre
 
 
 def _position_state(unrealized_return: float, high_water_mark: float | None = None):
-    """A long position at a given unrealized return, as the broker would present it."""
+    """构造一个具有指定未实现收益的多头持仓，格式与 broker 提供的数据相同。"""
     from ml4t.backtest.risk.types import PositionState
 
     entry = 100.0
@@ -55,7 +51,7 @@ def _position_state(unrealized_return: float, high_water_mark: float | None = No
 
 
 def test_no_declared_control_registers_null_everywhere() -> None:
-    """A NULL says "no overlay here", never "not measured"."""
+    """NULL 表示“此处没有 overlay”，绝不表示“未测量”。"""
     from case_studies.utils.backtest_runner import RiskTriggerLog
 
     metrics = RiskTriggerLog().as_metrics()
@@ -69,11 +65,11 @@ def test_a_control_that_never_fired_registers_zero() -> None:
 
     log = RiskTriggerLog()
     rule = _build_position_rules(STOP_LOSS, log)
-    rule.evaluate(_position_state(+0.02))  # comfortably above the stop
+    rule.evaluate(_position_state(+0.02))  # 明显高于止损线
     metrics = log.as_metrics()
     assert metrics["risk_triggers"] == 0.0
     assert metrics["risk_triggers_stop_loss"] == 0.0
-    # The control that was not declared stays NULL alongside it.
+    # 未声明的控制项仍应保持 NULL。
     assert metrics["risk_triggers_trailing_stop"] is None
 
 
@@ -91,7 +87,7 @@ def test_a_control_that_fired_registers_the_count() -> None:
 
 
 def test_the_wrapped_rule_returns_what_the_real_rule_returned() -> None:
-    """Counting must not change the exit the broker acts on."""
+    """计数不能改变 broker 实际执行的退出操作。"""
     from ml4t.backtest.risk import ActionType, StopLoss
 
     from case_studies.utils.backtest_runner import RiskTriggerLog
@@ -108,7 +104,7 @@ def test_the_wrapped_rule_returns_what_the_real_rule_returned() -> None:
 
 
 def test_a_portfolio_limit_counts_the_episode_not_the_bars() -> None:
-    """RiskManager re-checks every bar, so a halted book breaches on each one."""
+    """RiskManager 会在每根 bar 上重新检查，因此暂停交易的组合会在每根 bar 上都触及限制。"""
     from case_studies.utils.backtest_runner import RiskTriggerLog
 
     log = RiskTriggerLog()
@@ -120,7 +116,7 @@ def test_a_portfolio_limit_counts_the_episode_not_the_bars() -> None:
 
 
 def test_an_unknown_control_type_is_refused_rather_than_ignored() -> None:
-    """C17's shape: a key the engine does not read, inside the identity hash."""
+    """C17 中的配置形式：引擎不会读取身份哈希中的这个键。"""
     with pytest.raises(ValueError, match="unknown position rule type"):
         _build_position_rules({"position_rules": [{"name": "tp", "type": "take_profit"}]})
     with pytest.raises(ValueError, match="unknown portfolio limit type"):
@@ -149,7 +145,7 @@ def test_the_vectorized_drawdown_breaker_reports_whether_it_fired() -> None:
 
 
 def test_the_vectorized_path_refuses_a_position_rule_it_cannot_install() -> None:
-    """Registering it would name a result for a stop that never ran."""
+    """若将它登记，就等于为从未执行过的止损操作记录结果。"""
     from case_studies.utils.backtest_runner import RiskTriggerLog
 
     with pytest.raises(ValueError, match="cannot be applied on the vectorized path"):
@@ -157,7 +153,7 @@ def test_the_vectorized_path_refuses_a_position_rule_it_cannot_install() -> None
 
 
 def test_a_trailing_stop_counts_the_retracement_and_not_the_hold() -> None:
-    """The rule acts only when price retraces from its high water mark."""
+    """只有价格从 high water mark 回撤时，该规则才会触发。"""
     from ml4t.backtest.risk import ActionType
 
     from case_studies.utils.backtest_runner import RiskTriggerLog
@@ -167,12 +163,12 @@ def test_a_trailing_stop_counts_the_retracement_and_not_the_hold() -> None:
         {"position_rules": [{"name": "trail_5pct", "type": "trailing_stop", "threshold": 0.05}]},
         log,
     )
-    # Rising into a new high water mark: nothing to exit.
+    # 价格上行并创出新的 high water mark：没有需要退出的持仓。
     for gain in np.linspace(0.0, 0.03, 4):
         assert rule.evaluate(_position_state(float(gain))).action == ActionType.HOLD
     assert log.as_metrics()["risk_triggers_trailing_stop"] == 0.0
 
-    # Back to the entry price from a high of 110, a 9% retrace on a 5% trail.
+    # 从 110 的高点回到入场价：对于 5% trailing stop，这是 9% 的回撤。
     assert rule.evaluate(_position_state(0.0, high_water_mark=110.0)).action == (
         ActionType.EXIT_FULL
     )

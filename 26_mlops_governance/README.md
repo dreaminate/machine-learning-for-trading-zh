@@ -1,93 +1,115 @@
-# Chapter 26: MLOps and Governance
+<a id="chapter-26-mlops-and-governance"></a>
 
-A model has cleared every backtest, the deployment verification of Chapter 25 has taken the system live, and real capital is now flowing through it. Keeping it working, and failing safely when it cannot, is the next problem. Every deployed model decays: regimes shift, competitors discover similar signals, and the relationships the model learned gradually erode. The difference between a profitable trading operation and a capital-destroying one often comes down to how quickly that decay is detected and how safely the system responds.
+# 第 26 章：MLOps 与治理
 
-This chapter builds the post-deployment infrastructure that separates production-grade systems from research prototypes. The central diagnostic is the failure taxonomy in Section 26.1: *technical* failures are verification problems (same inputs producing different outputs); *statistical* failures are performance problems (same outputs no longer predicting returns). Conflating them wastes time and capital. From there, the chapter builds three layers: detection (rolling metrics, drift diagnostics, online detectors), response (shadow mode, A/B, staged rollouts), and automated safety (multi-level circuit breakers). The supporting MLOps stack (feature stores, registries, CI/CD) is treated as enabling infrastructure to be right-sized to team maturity rather than adopted wholesale.
+模型已经通过所有回测，第 25 章的部署验证也已使系统上线，真实资金正在其中运行。接下来的问题是如何让系统持续正常工作，并在无法正常工作时安全地失败。所有已部署的模型都会衰退：市场状态会转换，竞争者会发现相似信号，模型学到的关系也会逐渐减弱。交易运营能够盈利还是损失资本，往往取决于衰退被发现得有多快，以及系统的响应有多安全。
 
-All seven notebooks operate on real artifacts from the `us_equities_panel` case study: its holdout boundary, its stored prediction streams, its feature panels, and the SQLite registry that records every training run. The circuit-breaker notebook drives its market-risk rules with SPY's own path through the 2020 selloff; only its latency stream is synthetic, because this repository holds no recorded system-latency series. Broker connectivity stays out of scope.
+本章构建部署后的基础设施，体现生产级系统与研究原型的区别。核心诊断框架是第 26.1 节的故障分类：*技术故障*属于验证问题（相同输入产生不同输出）；*统计故障*属于性能问题（相同输出不再能预测收益）。混淆二者会浪费时间和资金。随后本章构建三个层次：检测（滚动指标、漂移诊断、在线检测器）、响应（影子模式、A/B 测试、分阶段发布）和自动安全控制（多级熔断器）。辅助 MLOps 技术栈（特征存储、注册表、CI/CD）被视为配套基础设施，应根据团队成熟度调整到合适规模，而不是整套照搬。
 
-Every notebook binds its settings in a `parameters` cell with a Settings section stating what each one decides, so the windows, thresholds and model configurations can be changed without editing the code that reads them.
+七个 Notebook 都使用 `us_equities_panel` 案例研究中的真实产物：留出集边界、已保存的预测序列、特征面板，以及记录每次训练运行的 SQLite 注册表。熔断器 Notebook 使用 SPY 在 2020 年抛售期间的真实走势来驱动市场风险规则；只有延迟序列是合成的，因为本仓库没有记录系统延迟的数据。经纪商连接不在本章范围内。
 
-## Learning Objectives
+每个 Notebook 都在 `parameters` 单元中定义设置，并在“设置”部分说明每个参数的作用，因此可以更改窗口、阈值和模型配置，而无需修改读取这些参数的代码。
 
-1. Distinguish technical pipeline divergence from statistical performance decay, and choose the corresponding diagnostic and response workflow.
-2. Build a live-monitoring framework that combines data-integrity gates, rolling performance metrics, backtest-to-live comparison, and execution-quality checks.
-3. Apply drift diagnostics to production artifacts, including PSI, K-S, SHAP-based feature monitoring, and online detectors such as ADWIN-style methods and DDM.
-4. Design a safe model-update workflow using shadow mode, incumbent-vs-candidate evaluation, explicit promotion criteria, staged rollout gates, and tested rollback procedures.
-5. Implement multi-level circuit breakers across trade, strategy, portfolio, and system layers, with clear recovery and override discipline.
-6. Evaluate and right-size the supporting MLOps stack, including feature stores, data versioning and lineage, model registries, experiment tracking, and CI/CD controls.
+<a id="learning-objectives"></a>
 
-## Chapter Sections
+## 学习目标
 
-| §    | Title                                 | Core Idea                                                                                                |
+1. 区分技术流水线偏离与统计性能衰退，并选择相应的诊断和响应流程。
+2. 构建实时监控框架，综合使用数据完整性门槛、滚动性能指标、回测与实盘比较，以及执行质量检查。
+3. 对生产产物应用漂移诊断，包括 PSI、K-S、基于 SHAP 的特征监控，以及 ADWIN 类方法和 DDM 等在线检测器。
+4. 设计安全的模型更新流程，使用影子模式、现有模型与候选模型评估、明确的晋级标准、分阶段发布门槛，以及经过测试的回滚流程。
+5. 在交易、策略、投资组合和系统各层实现多级熔断器，并明确恢复和人工覆盖的纪律。
+6. 评估并合理配置配套 MLOps 技术栈，包括特征存储、数据版本管理与血缘、模型注册表、实验跟踪和 CI/CD 控制。
+
+<a id="chapter-sections"></a>
+
+## 章节内容
+
+| §    | 标题 | 核心内容 |
 |------|---------------------------------------|----------------------------------------------------------------------------------------------------------|
-| 26.1 | Two Sources of Live Trading Failure   | The technical-vs-statistical failure taxonomy that organizes the rest of the chapter.                    |
-| 26.2 | Performance Monitoring                | Rolling metrics, alert thresholds, dashboards, and backtest-to-live realization ratios.                  |
-| 26.3 | Drift Detection                       | PSI / K-S for data drift, SHAP for feature drift, ADWIN-style and DDM for concept drift.                 |
-| 26.4 | Safe Model Updates                    | Shadow mode, then capital-capped A/B, then staged rollout, gated by explicit promotion criteria and rollback. |
-| 26.5 | Circuit Breakers and Safety           | Multi-level breakers (loss, position, anomaly, infrastructure) and the closed / open / half-open lifecycle. |
-| 26.6 | MLOps Infrastructure Overview        | Feature stores, data versioning, model registries and CI/CD, right-sized to operational maturity.        |
-| 26.7 | Summary                               | The three-layer governance model from detection to response to automated safety.                         |
+| 26.1 | 实盘交易故障的两个来源 | 统领本章其余内容的技术故障与统计故障分类。 |
+| 26.2 | 性能监控 | 滚动指标、告警阈值、仪表板，以及回测到实盘的实现比率。 |
+| 26.3 | 漂移检测 | 使用 PSI / K-S 检测数据漂移，使用 SHAP 监控特征漂移，使用 ADWIN 类方法和 DDM 检测概念漂移。 |
+| 26.4 | 安全的模型更新 | 影子模式、设置资金上限的 A/B 测试、分阶段发布，并以明确的晋级标准和回滚机制把关。 |
+| 26.5 | 熔断器与安全 | 多层熔断器（亏损、持仓、异常、基础设施）以及关闭 / 打开 / 半开生命周期。 |
+| 26.6 | MLOps 基础设施概述 | 根据运行成熟度合理配置特征存储、数据版本管理、模型注册表和 CI/CD。 |
+| 26.7 | 总结 | 从检测到响应再到自动安全控制的三层治理模型。 |
 
-## Notebooks
+<a id="notebooks"></a>
 
-### Detection (§26.2–§26.3)
+## Notebook
 
-| Notebook                                                            | What It Teaches                                                                                                                                                                                                                                                                       |
+<a id="detection-262263"></a>
+
+### 检测（§26.2–§26.3）
+
+| Notebook | 教学内容 |
 |---------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [`01_drift_monitoring`](01_drift_monitoring.ipynb)                  | Builds the four-panel drift dashboard behind Figure 26.2 on the case study's holdout prediction stream: the population stability index per feature, the launch-against-latest prediction-score density, and the rolling information coefficient and hit rate. Separates a broken data feed from a genuine distribution change by validating the feature panel before measuring anything, and reads the stability index beside the Kolmogorov-Smirnov test rather than instead of it. Every alert threshold is a declared parameter carrying the reason it holds its value. **Requires a holdout prediction set, which this case study's registry does not yet hold.** |
-| [`02_online_drift_detection`](02_online_drift_detection.ipynb)      | Runs two sequential detectors over a year of real prediction error for two linear configurations: a two-window mean-shift test on error magnitude, and a bad-day frequency monitor in the style of the Drift Detection Method. Calibrates each on a period it is not then judged over, places the alerts against a volatility proxy calibrated on the prior year, and keeps the sign when measuring how far each alert fell from the nearest turbulent episode. Asserts that the two configurations are actually different streams before comparing detector behaviour across them. |
+| [`01_drift_monitoring`](01_drift_monitoring.ipynb) | 使用案例研究留出集的预测序列，构建 Figure 26.2 对应的四面板漂移仪表板：逐个特征计算总体稳定性指数，比较模型发布时与最新预测分数的密度，并跟踪滚动信息系数和命中率。先验证特征面板，再计算任何漂移统计量，以区分数据源故障与真实分布变化；同时并列查看稳定性指数和 Kolmogorov-Smirnov 检验，而不是用前者替代后者。每个告警阈值都是明确声明的参数，并说明为何采用该数值。**需要留出集预测数据；该案例研究的注册表目前尚无此数据。** |
+| [`02_online_drift_detection`](02_online_drift_detection.ipynb) | 对两个线性配置一年的真实预测误差运行两个序贯检测器：针对误差幅度的双窗口均值变化检验，以及采用漂移检测方法思路的坏日频率监控器。每个检测器都在未用于评判的时段内校准；随后将告警与基于上一年校准的波动率代理指标对照，并在衡量每次告警与最近一次剧烈波动事件之间的距离时保留正负方向。比较两个检测器的行为前，先断言这两个配置确实对应不同的数据序列。 |
 
-### Response (§26.4)
+<a id="response-264"></a>
 
-| Notebook                                                       | What It Teaches                                                                                                                                                                                                                                                                                  |
+### 响应（§26.4）
+
+| Notebook | 教学内容 |
 |---------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [`03_safe_model_rollout`](03_safe_model_rollout.ipynb)         | Runs a candidate model in shadow mode against the deployed one on real prediction artifacts, and applies a five-criterion promotion gate whose thresholds are fixed before the evaluation starts. The criteria cover a minimum Sharpe improvement rather than a positive one, a minimum observation window, and two checks that the candidate is still trading the same kind of book. The decision is read off the gate, so a rebuilt case study reports what it produced. Stops where the gate stops: A/B testing and staged capital begin only after every criterion is met. |
+| [`03_safe_model_rollout`](03_safe_model_rollout.ipynb) | 使用真实预测产物，让候选模型以影子模式与已部署模型对照运行，并应用五项晋级门槛；各项阈值在评估开始前固定。标准包括最低 Sharpe 改善幅度（而非仅要求改善为正）、最低观测窗口，以及两项检查，用于确认候选模型仍在交易同一类投资组合。晋级决定直接依据门槛，因此重建案例研究后，Notebook 会报告实际得到的结果。门槛未通过就停止：只有全部标准均满足后，才开始 A/B 测试和分阶段投入资金。 |
 
-### Automated Safety (§26.5)
+<a id="automated-safety-265"></a>
 
-| Notebook                                                  | What It Teaches                                                                                                                                                                                                                                                                                  |
+### 自动安全控制（§26.5）
+
+| Notebook | 教学内容 |
 |----------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [`04_circuit_breakers`](04_circuit_breakers.ipynb)        | Builds one closed / open / half-open state machine and four halt rules on top of it: drawdown from the running peak, loss within a session, consecutive losing sessions, and system latency. The half-open state is the design decision the notebook exists to make, since a breaker that closes on a timer resumes trading into whatever stopped it. A manager log records every transition rather than only the trips, which is what lets an operator reconstruct a halt afterwards. Driven by SPY's own path through the 2020 selloff, with a synthetic latency stream for the infrastructure breaker. |
+| [`04_circuit_breakers`](04_circuit_breakers.ipynb) | 构建一个关闭 / 打开 / 半开状态机，并在其上实现四项停机规则：相对于运行中峰值的回撤、单个交易时段内的亏损、连续亏损时段，以及系统延迟。半开状态是本 Notebook 要探讨的关键设计决策，因为按计时器自动关闭熔断器，会让交易在导致停机的问题仍存在时恢复。管理器日志会记录每次状态转换，而不只记录触发时刻，因此操作者事后可以重建停机过程。市场风险规则使用 SPY 在 2020 年抛售期间的真实走势驱动；基础设施熔断器则使用合成延迟序列。 |
 
-### MLOps Infrastructure (§26.6)
+<a id="mlops-infrastructure-266"></a>
 
-| Notebook                                                              | What It Teaches                                                                                                                                                                                                                                                                                                                                |
+### MLOps 基础设施（§26.6）
+
+| Notebook | 教学内容 |
 |----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [`05_feast_feature_store`](05_feast_feature_store.ipynb)              | Builds the control logic a feature store automates, by hand, against the case study's own feature tables: feature views with an entity key, an event timestamp and a time to live; a point-in-time offline join with a guard that refuses to reach past the holdout; an as-of retrieval of the kind a live system issues; and a measurement of what one session of look-ahead does to the served feature vector. |
-| [`05b_feast_live`](05b_feast_live.ipynb)                              | Runs Feast end to end on the same artifacts and checks its answers against the hand-written join, feature by feature. The check is the point: a feature store is configured rather than written, so a wrong timestamp field or time to live produces a store that runs and answers wrongly. Restricts the event set to keys both sources hold first, since a store carries the last value forward and an exact-key join does not. Requires `feast>=0.40`. |
-| [`06_mlflow_experiments`](06_mlflow_experiments.ipynb)                | Reads the case study's registry as an experiment tracker, rebuilds a searchable run catalog from it, resolves one catalog row back to the files that make it reproducible, then logs the same catalog into MLflow and checks that its queries return the same runs in the same order. Keeps ranking separate from selection, since ordering by information coefficient describes the predictions and is not what decides deployment. |
+| [`05_feast_feature_store`](05_feast_feature_store.ipynb) | 以案例研究自身的特征表为对象，手动构建特征存储会自动完成的控制逻辑：带实体键、事件时间戳和生存时间的特征视图；受保护的时点离线连接，拒绝越过留出集边界；模拟实时系统会发出的 as-of 查询；以及量化一次会话的前瞻信息会如何影响服务端特征向量。 |
+| [`05b_feast_live`](05b_feast_live.ipynb) | 对同一批产物端到端运行 Feast，并逐个特征将其结果与手写连接进行核对。核对本身就是重点：特征存储是通过配置而非编写来构建的，因此时间戳字段或生存时间配置错误，仍可能让存储正常运行却给出错误答案。先将事件集限制为两个数据源都拥有的键，因为存储会向前延续最后一个值，而精确键连接不会。需要 `feast>=0.40`。 |
+| [`06_mlflow_experiments`](06_mlflow_experiments.ipynb) | 将案例研究注册表作为实验跟踪器读取，并据此重建可搜索的运行目录；将目录中的一行追溯到使运行可复现的文件；随后把相同目录记录到 MLflow，并检查其查询是否按相同顺序返回相同运行。将排名与选择分开：按信息系数排序描述的是预测表现，并不决定部署选择。 |
 
-## Running the Notebooks
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# Production run (from the repo root)
+# 生产运行（在仓库根目录执行）
 uv run python 26_mlops_governance/01_drift_monitoring.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 减少数据量）
 uv run pytest tests/test_chapter_notebooks.py -v -k "26_mlops_governance"
 
-# Execute a notebook and keep its outputs
+# 执行 Notebook 并保留输出
 uv run jupyter nbconvert --to notebook --execute --inplace \
   26_mlops_governance/01_drift_monitoring.ipynb
 ```
 
-Do not set `MPLBACKEND=Agg` or `PLOTLY_RENDERER=json` when executing these notebooks. Either one suppresses the figures the executed notebook is supposed to carry.
+执行这些 Notebook 时，不要设置 `MPLBACKEND=Agg` 或 `PLOTLY_RENDERER=json`。任一设置都会抑制执行后的 Notebook 本应保留的图形。
 
-## Dependencies
+<a id="dependencies"></a>
 
-**Upstream chapters**:
+## 依赖
 
-* Chapter 11 (ML Pipeline): the registry schema (`training_runs`, `prediction_sets`, `backtest_runs`) consumed throughout.
-* Chapter 16 (Strategy Simulation): the baseline backtest metrics `06_mlflow_experiments` reads.
-* Chapter 19 (Risk Management): the drawdown and limit framework §26.5 reuses.
-* Chapter 25 (Live Trading Systems): the deployment verification that precedes this monitoring workflow.
+**前置章节**：
 
-**Forward references**: none. Chapter 26 closes the implementation arc; Chapter 27 reflects on what a systematic edge looks like once the full pipeline runs as one continuously validated system.
+* 第 11 章（ML 流水线）：本章持续使用的注册表结构（`training_runs`、`prediction_sets`、`backtest_runs`）。
+* 第 16 章（策略模拟）：`06_mlflow_experiments` 读取的基准回测指标。
+* 第 19 章（风险管理）：§26.5 复用的回撤和限制框架。
+* 第 25 章（实盘交易系统）：本监控流程之前的部署验证。
 
-**Key external libraries**: Feast (>= 0.40) for the §26.6 live integration, MLflow (3.x) for experiment tracking, SciPy for the Kolmogorov-Smirnov test, and the `ml4t-data` and `ml4t-diagnostic` libraries for loaders, metrics and the case-study registry interface.
+**后续引用**：无。第 26 章结束实现部分；第 27 章将讨论完整流水线作为一个持续验证的系统运行后，系统化优势会是什么样子。
 
-## References
+**主要外部库**：§26.6 实时集成所需的 Feast (>= 0.40)、用于实验跟踪的 MLflow (3.x)、用于 Kolmogorov-Smirnov 检验的 SciPy，以及用于加载器、指标和案例研究注册表接口的 `ml4t-data`、`ml4t-diagnostic` 库。
+
+<a id="references"></a>
+
+## 参考文献
 
 - Bailey, David H., and Marcos López de Prado. 2014. ["The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting and Non-Normality."](https://doi.org/10.2139/ssrn.2460551) SSRN.
 - Bifet, Albert, and Ricard Gavaldà. 2007. ["Learning from Time-Changing Data with Adaptive Windowing."](https://doi.org/10.1137/1.9781611972771.42) *Proceedings of the 2007 SIAM International Conference on Data Mining*.

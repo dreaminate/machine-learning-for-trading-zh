@@ -1,10 +1,10 @@
-# Pre-commit hooks for ML4T Technical Review
-# Install: pre-commit install
-# Run manually: pre-commit run --all-files
+# ML4T 技术审查使用的 pre-commit 钩子
+# 安装：pre-commit install
+# 手动运行：pre-commit run --all-files
 
 repos:
-  # Keep in lockstep with the `ruff==` pin in pyproject.toml's dev extra;
-  # tests/test_toolchain_pins.py fails when the two drift.
+  # 与 pyproject.toml 的 dev 附加依赖中 `ruff==` 固定的版本保持一致；
+  # 两者发生漂移时，tests/test_toolchain_pins.py 会失败。
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.14
     hooks:
@@ -28,10 +28,9 @@ repos:
 
   - repo: local
     hooks:
-      # Compile-time syntax check. ast.parse misses errors raised only at
-      # compile time (duplicate kwargs, await outside async, return at module
-      # level, etc.) — `python -m py_compile` invokes the full compile()
-      # path and catches them. Cheap; runs on every staged Python file.
+      # 编译期语法检查。ast.parse 无法捕获只在编译期抛出的错误，例如重复关键字参数、
+      # 在 async 外使用 await、模块级 return 等。`python -m py_compile` 调用完整
+      # compile() 路径，可以捕获这些问题。运行成本低，对每个已暂存 Python 文件执行。
       - id: py-compile
         name: python -m py_compile (catches duplicate kwargs etc.)
         language: system
@@ -39,51 +38,43 @@ repos:
         types: [python]
         exclude: \.ipynb$
 
-      # Load gate: a paired .ipynb must agree with its .py, or JupyterLab's
-      # jupytext contents manager refuses to open it and the reader gets a
-      # "File Load Error" instead of a notebook (public issue #372 — papermill
-      # leaves an empty `tags: []` on every cell that the .py does not carry).
-      # Only checks the staged pairs. See .github/scripts/check_notebook_pair_sync.py.
+      # 加载检查：配对 .ipynb 必须与 .py 一致，否则 JupyterLab 的 Jupytext 内容管理器会拒绝打开，
+      # 读者看到的是 "File Load Error"，而非 Notebook。公开议题 #372 就曾因 Papermill
+      # 为每个单元格留下 .py 中没有的空 `tags: []` 而出现此问题。
+      # 只检查暂存的配对文件，见 .github/scripts/check_notebook_pair_sync.py。
       - id: notebook-pair-sync
         name: notebook/py pair opens in JupyterLab
         language: system
-        # `uv run`, not bare `python3`: this is the one gate here that needs a
-        # third-party import (jupytext), and the system python3 does not carry it.
-        # With bare python3 the script fell back to the `jupytext` on PATH, and a
-        # stale console script there made the gate pass pairs it never compared.
+        # 使用 `uv run`，而非直接调用 `python3`：这是此处唯一需要导入第三方包 Jupytext 的检查，
+        # 系统 python3 未安装该包。直接调用 python3 曾使脚本回退到 PATH 上的 `jupytext`，
+        # 其中过时的控制台脚本让检查放过了从未比较的配对文件。
         entry: uv run --no-sync python .github/scripts/check_notebook_pair_sync.py
         files: \.(ipynb|py)$
 
-      # A committed notebook must not carry the Plotly figure JSON beside the static
-      # image of the same figure. Plotly serializes every data point of every trace,
-      # which made 25.3 MB out of 0.03 MB of source in 01_academic_characteristics and
-      # left a reader on github.com staring at an empty pane for twenty seconds. The
-      # PNG is what every static reader shows; a reader who runs the cell gets the
-      # interactive figure back. Only outputs that carry no static image are left
-      # alone, because there the payload is the only copy of the chart.
-      # Fix: strip_plotly_json.py, then notebook_provenance.py sync-plotly <nb>.
+      # 已提交的 Notebook 不得同时携带同一图表的静态图像与 Plotly JSON。
+      # Plotly 序列化每条 trace 的每个数据点，曾使 01_academic_characteristics 的 0.03 MB 源码
+      # 变成 25.3 MB 文件，让 github.com 上的读者面对空白面板等待二十秒。
+      # 每个静态阅读器显示的都是 PNG；运行单元格的读者会重新获得交互图表。
+      # 只有不含静态图像的输出保持不动，因为此时该载荷是图表唯一副本。
+      # 修复：先运行 strip_plotly_json.py，再运行 notebook_provenance.py sync-plotly <nb>。
       - id: strip-plotly-json
         name: no embedded Plotly JSON beside a static image
         language: system
         entry: python3 .github/scripts/strip_plotly_json.py --check
         files: \.ipynb$
 
-      # Sync gate: a stamped notebook must be its CURRENT .py executed in a
-      # production run. Fails if any provenance-stamped .ipynb is stale (its
-      # paired .py changed since execution) or was committed from a TEST-mode
-      # run. Unstamped notebooks are advisory only (gradual adoption). See
-      # .github/scripts/notebook_provenance.py.
-      # Scoped to the staged files since 2026-08-22. It used to scan the whole tree
-      # on every commit, so one notebook another session had left dirty blocked every
-      # unrelated commit in that worktree - three worktrees were stuck that way in a
-      # single day, and the cme_futures one could not commit anything for six days.
-      # Nothing unstaged can reach main, so the narrower scan gives up no protection.
-      # This hook gates the commit; the merge is gated separately, by the `guards` job
-      # in .github/workflows/test.yml running
+      # 同步检查：带有来源记录的 Notebook 必须是当前 .py 经生产运行得到的结果。
+      # 任何此类 .ipynb 若已过时（配对 .py 在执行后改变），或来自测试模式运行，就会失败。
+      # 尚无来源记录的 Notebook 只作提示，以便逐步采用。见 .github/scripts/notebook_provenance.py。
+      # 自 2026-08-22 起，范围限定为暂存文件。过去每次提交都扫描整棵目录树，
+      # 另一会话留下的一份未提交 Notebook 改动，就能阻塞该工作树中的所有无关提交。
+      # 一天内曾有三个工作树因此受阻，cme_futures 工作树连续六天无法提交任何内容。
+      # 未暂存内容无法进入 main，因此缩小扫描范围不会放弃保护。
+      # 本钩子检查提交；合并则由 .github/workflows/test.yml 的 `guards` 任务另行检查，
+      # 它运行
       #   notebook_provenance.py check --since <base>
-      # over the notebooks the pull request touches, and against the previous tip on a
-      # push to main. A stale render only reaches a reader through a merge, and until
-      # that job existed no merge was covered at all.
+      # 覆盖拉取请求涉及的 Notebook；推送到 main 时则与前一个分支顶端比较。
+      # 过时呈现结果只有通过合并才会到达读者，在此任务建立之前，合并完全没有被覆盖。
       - id: notebook-sync
         name: notebook provenance sync gate
         language: system
@@ -91,12 +82,10 @@ repos:
         files: \.(py|ipynb)$
         pass_filenames: true
 
-      # Verification gate: a notebook whose verifier signed off on one exact
-      # version may not be silently changed. `.verified-notebooks.tsv` records
-      # the .py blob at sign-off; this fails a commit that changes a listed .py
-      # while leaving its row intact. Four batch rewrites in the week to
-      # 2026-08-06 erased ~30 verifications this way, PR #478 doing 34 notebooks
-      # in one commit. See .github/scripts/check_verified_notebooks.py.
+      # 验证记录检查：已由验证者确认过精确版本的 Notebook，不得被静默改动。
+      # `.verified-notebooks.tsv` 记录确认时的 .py blob；若提交改动清单中的 .py 却保留原记录，就会失败。
+      # 截至 2026-08-06 的一周中，四次批量重写曾这样使约 30 项验证失效；
+      # PR #478 更在一次提交中改动了 34 份 Notebook。见 .github/scripts/check_verified_notebooks.py。
       - id: verified-notebooks
         name: verified notebook not silently changed
         language: system
@@ -104,14 +93,12 @@ repos:
         pass_filenames: false
         always_run: true
 
-      # OpenMP gate: scikit-learn, LightGBM, XGBoost, CatBoost and torch each
-      # ship an OpenMP runtime and the first one loaded wins for the process.
-      # A reader on macOS ARM64 who gets scikit-learn's first loses the kernel
-      # to a segfault on the next multithreaded LightGBM fit — no traceback
-      # (R2P issues #7 and #10). No Linux runner reproduces it, so CI never saw
-      # it, and "organize imports" silently reintroduces it. Runs repo-wide
-      # because the order can also be broken from a module the commit does not
-      # touch. See .github/scripts/check_openmp_import_order.py.
+      # OpenMP 检查：scikit-learn、LightGBM、XGBoost、CatBoost 和 torch 各自附带 OpenMP 运行时，
+      # 最先加载的一个控制整个进程。在 macOS ARM64 上，若先加载 scikit-learn 的运行时，
+      # 下次多线程 LightGBM 拟合就会因段错误使内核终止，没有回溯信息（R2P 议题 #7 和 #10）。
+      # Linux 运行器均无法复现，因此 CI 从未看到；“整理导入”又会静默重新引入该问题。
+      # 在全仓库运行，因为本提交未涉及的模块也可能破坏顺序。
+      # 见 .github/scripts/check_openmp_import_order.py。
       - id: openmp-import-order
         name: GBM imported before scikit-learn
         language: system

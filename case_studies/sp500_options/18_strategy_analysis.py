@@ -14,51 +14,27 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options - Strategy Analysis
+# <a id="sp-500-options---strategy-analysis"></a>
 #
-# This notebook converts the case-study backtest registry for the S&P
-# 500 options HTM straddle strategy into a per-case-study strategy
-# assessment. Which configuration carries it is resolved from the registry in
-# §1 and printed there, not named here: it is a property of the run and it moves
-# whenever the sweep is rebuilt, and a name written into prose agrees with the
-# registry only until the next rebuild. What is fixed is the selection contract
-# - the liquid-universe pin is applied first, then the surface is ranked on
-# validation, and the holdout is not consulted.
-# All `ret_to_expiry` backtests dispatch
-# through the HTM daily-MTM cohort engine (`_run_htm_daily_mtm`): entry on
-# the final available session of each Friday week, the underlying delta
-# hedged whenever it breaches its threshold, settle at intrinsic value at
-# expiration, full per-leg costs (entry-side option spread, underlying hedge
-# spread on each session the hedge trades, and an exit-leg option trade only
-# where a contract's chain ends before its expiration date). Every metric is reported with its
-# block-bootstrap 95% CI; paired holdout comparisons via
-# `backtest_paired_metrics` are required before the notebook reports them.
-# Cross-case-study comparison is reserved for Chapter 20.
+# # 标普 500 期权——策略分析
 #
-# **Learning objectives**
+# 本 notebook 将标普 500 期权 HTM 跨式组合策略的案例研究回测注册表，转换为逐案例策略评估。采用哪个配置会在 §1 中从注册表解析并打印，而非在此处写死：它是运行的属性，每次重建扫描都会变化；正文中的配置名称只有在下次重建前才会与注册表一致。固定不变的是选择约定——先应用流动性股票池限制，再按验证期排序，且不查看留出期。
+# 所有 `ret_to_expiry` 回测都通过 HTM daily-MTM 批次引擎（`_run_htm_daily_mtm`）执行：每个周五周的最后一个可用交易时段入场；标的 delta 超过阈值时进行对冲；到期时按内在价值结算；计入每条腿的全部成本（入场侧期权价差、对冲实际发生的每个交易时段的标的对冲价差，以及仅在合约报价链早于到期日结束时发生的期权平仓交易）。每项指标都报告区块自助法 95% 置信区间；报告配对留出期比较前必须使用 `backtest_paired_metrics`。
+# 跨案例研究比较留在第 20 章进行。
 #
-# - Read uncertainty-aware backtest metrics for an options strategy whose
-#   signal is statistically null (Sharpe and IC both straddle zero) under
-#   HTM cost accounting on full per-leg friction.
-# - Surface a holdout decay reading without invoking champion/winner/
-#   verdict language, and a holdout-vs-EW comparison for the same window.
+# **学习目标**
 #
-# **Book reference**: Chapter 20, §20.1 - sp500_options anchors the
-# "cost model validity" theme in the cross-case-study synthesis.
+# - 在 HTM 成本核算中计入每条腿的完整摩擦成本，并解读信号在统计上无法与零区分（Sharpe 和 IC 的置信区间均跨过零）的期权策略的含不确定性回测指标。
+# - 呈现留出期衰减的解读时避免使用冠军、胜者或定论等措辞，并比较同一窗口中的留出期表现与等权基线。
 #
-# **Prerequisites**: the case-study pipeline through
-# [`17_holdout_backtest`](17_holdout_backtest.ipynb), which registers the holdout result this
-# notebook closes on.
+# **书中参考**：第 20 章 §20.1——sp500_options 案例为跨案例研究综合中的“成本模型有效性”主题提供锚点。
 #
-# **Scope**: no training and no re-backtesting. It does write two derived tables it also reads -
-# `backtest_paired_metrics` and `cohort_metrics` - because a case study has to be able to produce
-# everything its own notebooks report, and only Chapter 20's synthesis ever wrote them. Both are
-# computed from the registered backtests over the population this notebook nominates, and both are
-# replaced rather than added to, so a selected configuration that moved does not leave its
-# predecessor's rows behind looking current.
+# **前置条件**：案例研究流程已运行至 [`17_holdout_backtest`](17_holdout_backtest.ipynb)，该 notebook 会登记本 notebook 最终分析的留出期结果。
+#
+# **范围**：不训练模型，也不重新回测。本 notebook 会写入并读取两张派生表——`backtest_paired_metrics` 和 `cohort_metrics`——因为案例研究必须能够生成其自身 notebook 所报告的全部内容，而此前只有第 20 章综合分析会写入它们。两张表都根据本 notebook 指定总体中的已登记回测计算，并以替换方式更新，而非追加；这样选中的配置变化后，不会留下看似仍为当前结果的前代行。
 
 # %%
-"""S&P 500 Options - Strategy Analysis."""
+"""标普 500 期权——策略分析。"""
 
 # ruff: noqa: E402, I001
 
@@ -70,9 +46,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-# ml4t.diagnostic loads cudart; torch must import first, so its bundled runtime wins symbol
-# resolution. Imported for that side effect alone, which ruff cannot see - without the noqa
-# a dead-import sweep deletes it and the notebook fails on the cudart load.
+# ml4t.diagnostic 会加载 cudart；必须先导入 torch，使其捆绑的运行时优先解析符号。此处仅为触发该副作用而导入，ruff 无法识别这一点——若无 noqa，清理未使用导入时就会将其删除，导致 notebook 加载 cudart 时失败。
 import torch  # noqa: F401
 import yaml
 
@@ -84,7 +58,7 @@ from ml4t.diagnostic.integration import (
 )
 
 # %% [markdown]
-# Load the registry readers and reporting helpers the notebook draws on.
+# 加载本 notebook 使用的注册表读取器和报告辅助工具。
 
 # %%
 from case_studies.research import CandidateSet, OfficialPopulation, Study
@@ -124,12 +98,11 @@ MAX_SYMBOLS = 0
 
 # %%
 CASE_STUDY = "sp500_options"
-# The immutable grid `12_backtest` publishes; the DSR below deflates for its members.
+# `12_backtest` 发布的不可变搜索网格；下方 DSR 会对其中的成员数进行偏差校正。
 BASELINE_POPULATION = "sp500-options-baseline-validation-v1"
-# The nominees `13_portfolio_management` publishes; the selected configuration has to be one of
-# them.
+# `13_portfolio_management` 发布的候选项；所选配置必须属于其中之一。
 STRATEGY_CANDIDATES = "sp500-options-strategy-candidates-v1"
-PRIMARY_LABEL = "ret_to_expiry"  # registered HTM strategy label (Appendix A)
+PRIMARY_LABEL = "ret_to_expiry"  # 已登记的 HTM 策略标签（附录 A）
 PERIODS_PER_YEAR = 252
 CASE_DIR = get_case_study_dir(CASE_STUDY)
 OUTPUT_DIR = get_output_dir(20, CASE_STUDY)
@@ -143,8 +116,7 @@ _selection_study = Study.open(CASE_STUDY)
 print(explorer)
 
 # %% [markdown]
-# Format point estimates and confidence intervals consistently throughout
-# the notebook.
+# 在整个 notebook 中统一格式化点估计和置信区间。
 
 
 # %%
@@ -158,7 +130,7 @@ def _fmt_ci(point: float | None, lo: float | None, hi: float | None, fmt: str = 
 
 
 # %% [markdown]
-# Format scalar metrics while preserving missing values.
+# 在保留缺失值的同时格式化标量指标。
 
 
 # %%
@@ -167,47 +139,17 @@ def _fmt(val: float | None, fmt: str = ".4f") -> str:
 
 
 # %% [markdown]
-# ## §1 Handoff from model analysis
+# <a id="1-handoff-from-model-analysis"></a>
 #
-# The strategy phase inherits an HTM short-straddle pipeline: weekly
-# entry on a top-k cross-section of `ret_to_expiry`, daily delta hedge
-# through the underlying, hold to expiry, full per-leg costs on entry-side
-# option spread plus daily underlying hedge spread, and an exit-leg option
-# trade only where a contract's chain ends before its expiration date. The
-# family, configuration and allocator that carry it are resolved from the
-# registry below and printed alongside their identifiers rather than named
-# here. The
-# liquid universe pin (`UNIVERSE_RESTRICTIONS`) excludes the higher-Sharpe
-# full-universe rows from rank-1 selection, so the deployed configuration stays on
-# the liquid subset and remains poolable with its holdout replay. The selected configuration
-# is fixed before the one holdout evaluation. The upstream
-# prediction-side IC and the downstream strategy Sharpe are both
-# statistically consistent with zero - there is no IC-vs-Sharpe disconnect
-# on this strategy; both metrics agree that no edge has been resolved on
-# `ret_to_expiry` over the validation window. `LABEL_RESTRICTIONS` excludes
-# the four diagnostic `fwd_ret_*` variants from rank-1 selection (and those
-# rows have been dropped from the registry entirely as of the 2026-05-17
-# sweep cleanup); the only label that anchors a registered rank-1 here is
-# `ret_to_expiry` under HTM cost accounting.
+# ## §1 从模型分析阶段交接
+#
+# 策略阶段沿用 HTM 卖出跨式组合流程：每周在 `ret_to_expiry` 的 top-k 横截面上入场，通过标的逐日 delta 对冲，持有至到期，并计入每条期权腿的完整成本（入场侧期权价差、每日标的对冲价差；只有合约报价链早于到期日结束时才交易期权平仓腿）。承载该策略的模型家族、配置和配置器会从注册表中解析并与其身份标识一同打印，而非在此处写死。液态股票池固定项（`UNIVERSE_RESTRICTIONS`）会将 Sharpe 更高的全股票池行排除在排名第一的选择之外，因此实际部署的配置仍使用流动性子集，并可与其留出期重放结果归入同一候选池。所选配置在唯一一次留出期评估前确定。上游预测 IC 和下游策略 Sharpe 在统计上都与零相容——该策略不存在 IC 与 Sharpe 的背离；两个指标都表明，在验证窗口的 `ret_to_expiry` 上尚未解析出任何优势。`LABEL_RESTRICTIONS` 会将四个诊断性 `fwd_ret_*` 变体排除在排名第一的选择之外（并且在 2026-05-17 的扫描清理中，这些行已从注册表中完全删除）；此处已登记的排名第一结果唯一锚定在 HTM 成本核算下的 `ret_to_expiry` 标签。
 
 # %%
-# Rank-1 = the registered HTM strategy on ret_to_expiry. Resolved
-# dynamically from the registry with LABEL_RESTRICTIONS applied so any
-# residual diagnostic-variant rows (fwd_ret_5d/_10d/_dh_*) - which inflated
-# Sharpes under bps-of-notional costs and cannot anchor a registered HTM
-# strategy - are excluded from the cross-stage rank-1 lookup. The val/
-# holdout pair shares a training_hash; the notebook reads from those rows
-# rather than recomputing.
-# The nominated field is resolved BEFORE the ranking and handed to it, not checked against
-# the winner afterwards. Those are different tests wherever the conformal branch is taken:
-# the common-support re-ranking restricts every series to the timestamps they all share, so a
-# row that is never going to win still decides how far that intersection reaches, and
-# therefore which admitted candidate does. A membership check on the winner passes while the
-# answer has already been moved by a row that was never eligible.
+# 排名第一项是已登记的 ret_to_expiry HTM 策略。通过注册表动态解析，并应用 LABEL_RESTRICTIONS，从跨阶段排名第一项查找中排除残留的诊断变体行（fwd_ret_5d/_10d/_dh_*）；这些行在按名义本金基点计费时会夸大 Sharpe，且不能作为已登记 HTM 策略的依据。验证与留出配对共享 training_hash；本 notebook 从这些行读取结果，而不重新计算。
+# 候选集合在排名前就会解析并传入排名过程，而不是事后检查获胜者。对于 conformal 分支，两种检查并不等价：共同支持集的重排会将每个序列限制到所有序列共同覆盖的时间戳，因此即使某行不可能获胜，也能决定交集范围，并进而影响哪个入围候选获胜。对获胜者进行成员检查可能会通过，但答案早已被一条原本不符合资格的行改变。
 _candidate_hashes = frozenset(CandidateSet.one(_selection_study, name=STRATEGY_CANDIDATES).members)
-# `resolve_solvent_carrier` rather than the bare lineage resolver: it applies the same selection and
-# additionally refuses a selected configuration whose equity reached zero, whose Sharpe is
-# arithmetic on a balance that no longer exists.
+# 使用 `resolve_solvent_carrier`，而非普通的沿袭解析器：它执行相同的选择，并额外拒绝权益已归零的所选配置，因为其 Sharpe 是基于已不存在的余额进行算术计算所得。
 _lineage = resolve_solvent_carrier(CASE_STUDY, admitted=_candidate_hashes)
 TOP_HASH = _lineage["val_backtest_hash"]
 TOP_PHASH = _lineage["val_prediction_hash"]
@@ -228,10 +170,7 @@ assert HO_HASH is not None, (
     "validation-fitted model scored on the holdout window, which is the one thing the "
     "holdout exists to rule out."
 )
-# The field was applied before the ranking, so this cannot fail on a row from outside it. It stays
-# because it is cheap and because it is the assertion a reader needs: the selected configuration
-# published below is one of the nominees `13_portfolio_management` froze, not whatever happened to
-# rank first in the registry.
+# 该字段在排名前就已应用，因此此检查不会因范围之外的行而失败。保留它的原因是成本低，而且这是读者需要的断言：下方发布的所选配置是 `13_portfolio_management` 冻结的候选之一，而不是注册表中碰巧排名第一的配置。
 if TOP_HASH not in _candidate_hashes:
     raise RuntimeError(
         f"Canonical rank-1 {TOP_HASH} is not a member of {STRATEGY_CANDIDATES} "
@@ -239,12 +178,7 @@ if TOP_HASH not in _candidate_hashes:
         "set this case study nominated"
     )
 
-# The prediction sets behind the nominated backtests, resolved once and used wherever a
-# cohort or a leader is taken below. Both of those questions are about the search this case
-# study declared, and the registry holds more than that search: retired generations, the
-# full-universe rows the Chapter 18 cost cascade keeps, and any label this notebook does not
-# report. Restricting on the universe alone leaves all three in, and a cohort that admits
-# them has a different leader and a different deflation than the search being reported.
+# 候选回测背后的预测集会在此解析一次，并供下方所有队列或领先者查询使用。这两个查询都针对本案例声明的搜索，但注册表中的内容多于该搜索：还包括已退役代际、第 18 章成本级联保留的全股票池行，以及本 notebook 不报告的其他标签。只按股票池限制仍会纳入这三类记录，导致队列中的领先者和偏差校正结果不同于此处要报告的搜索。
 _db = CASE_DIR / "run_log" / "registry.db"
 with sqlite3.connect(str(_db)) as _con:
     _CANDIDATE_PREDICTIONS = tuple(
@@ -268,35 +202,19 @@ print(
 )
 
 # %% [markdown]
-# ### The paired rows this notebook reads, built here rather than assumed
+# <a id="the-paired-rows-this-notebook-reads-built-here-rather-than-assumed"></a>
 #
-# §6 reads two `backtest_paired_metrics` kinds keyed on the holdout backtest. Loading rows that
-# only `20_strategy_synthesis/01_aggregate_synthesis.py` writes would not do: on a registry that
-# has been reset, or one whose configuration moved, those rows are absent or belong to a holdout
-# hash that no longer exists, and the notebook would stop on a message telling the reader to
-# populate the case elsewhere. A case study's own pipeline has to be able to produce everything
-# its own notebooks report.
+# ### 本 notebook 读取的配对行：在此构建，而非假定已存在
 #
-# `populate_paired_metrics` is the same producer Chapter 20 calls, and it is given the same
-# selection this notebook made: the configuration from the lineage resolver, and the rung
-# this case study is pinned to. The pin matters here - rung-1 (mid-to-mid bps) and rung-2
-# (full-universe HTM) both carry `universe_filter="full"`, so ranking on the universe alone would
-# let either stand in for the liquid configuration the case study actually deploys.
+# §6 会读取两类以留出回测为键的 `backtest_paired_metrics`。只加载 `20_strategy_synthesis/01_aggregate_synthesis.py` 写出的行是不够的：若注册表已重置，或配置发生变化，这些行就会缺失，或对应于已不存在的留出哈希；此时 notebook 会停止，并提示读者到其他位置为案例补充数据。案例研究自身的流程必须能够生成其各个 notebook 所报告的全部内容。
 #
-# `replace_all` makes the call a snapshot. Registration is an upsert keyed on `(challenger_hash,
-# benchmark_hash)`, so it can add this configuration's rows and cannot remove the rows of a selected
-# configuration it replaced; those rows name a holdout hash that is no longer the holdout and would
-# sit in the table looking current. This case study restricts to one label and one rung, so what
-# the call writes is the whole of what belongs here, which is the condition under which pruning to
-# it is right.
+# `populate_paired_metrics` 与第 20 章调用的是同一生产函数，并传入本 notebook 作出的同一选择：沿袭解析器给出的配置，以及本案例研究固定采用的层级。此处固定层级很重要——第 1 层（mid-to-mid 基点）和第 2 层（全股票池 HTM）都带有 `universe_filter="full"`；若仅按股票池排序，二者都可能替代本案例实际部署的流动性配置。
+#
+# `replace_all` 会使本次调用生成快照。登记操作以 `(challenger_hash,
+# benchmark_hash)` 为键执行 upsert，因此它可以添加本配置的行，却无法删除被替换配置的行；那些行指向的已不是当前留出哈希，却会留在表中，看起来仍然有效。本案例研究仅使用一个标签和一个层级，因此本次调用写出的就是此处应有的全部内容；只有满足这一条件，才能安全地清理旧行并替换。
 
 # %%
-# `cohort_metrics` is the same story one table over: this notebook reads the cross-family
-# baseline cohort and the deflated Sharpe computed over it, and only Chapter 20 ever wrote
-# them. `compute_and_register` is that producer, and it refreshes the whole table rather than
-# one row, so it also removes a cohort led by a backtest the registry no longer holds. The
-# universe pin goes with it - the full-universe rows are kept for the Chapter 18 cost cascade
-# and must not enter a cohort the selected configuration is deflated against.
+# `cohort_metrics` 是另一张表中的同类信息：本 notebook 会读取跨家族基线队列及其经偏差校正的 Sharpe，而此前只有第 20 章写入这两项。`compute_and_register` 是对应的生成函数，会刷新整张表而非只更新一行，因此也会移除由注册表已不再持有的回测所领衔的队列。股票池限制也会随之应用——全股票池行保留给第 18 章成本级联使用，不得纳入用于校正所选配置的队列。
 _cohort_counts = compute_and_register(
     CASE_STUDY,
     universe_filter=rung_for(CASE_STUDY)["universe_filter"],
@@ -316,10 +234,7 @@ _paired_rows = populate_paired_metrics(
     label_restriction=frozenset({PRIMARY_LABEL}),
     rung=rung_for(CASE_STUDY),
     carrier=_lineage,
-    # The cohort call above is scoped to `_CANDIDATE_PREDICTIONS` and this one is not:
-    # the pairs are selected from every registered prediction set. That disagreement
-    # was there before the scope had to be stated; narrowing it changes published
-    # numbers, so it is a separate decision from this line.
+# 上方队列调用限定在 `_CANDIDATE_PREDICTIONS` 内，而此处的范围并非如此：配对项从所有已登记预测集中选取。这种范围差异在需要明确范围前就已存在；缩小它会改变已发布数值，因此这是独立于此处内容的另一项决策。
     prediction_hashes=ENTIRE_REGISTRY,
     periods_per_year=PERIODS_PER_YEAR,
     replace_all=True,
@@ -332,8 +247,7 @@ for _row in _paired_rows:
         print(f"  skipped {_row.get('benchmark_kind', '?')}: {_row['skip']}")
 
 # %% [markdown]
-# Resolve the selected configuration's prediction metrics and registered strategy
-# specification directly from the registry.
+# 直接从注册表解析所选配置的预测指标和已登记策略规格。
 
 # %%
 with sqlite3.connect(str(_db)) as _con:
@@ -343,13 +257,9 @@ with sqlite3.connect(str(_db)) as _con:
         "FROM prediction_metrics WHERE prediction_hash = ?",
         (TOP_PHASH,),
     ).fetchone()
-    # Resolve universe_filter and allocator from the rank-1 backtest spec.
-    # universe_filter encodes the O'Donovan & Yu 2024 cost-mitigation cascade
-    # rung: "full" = rung-2 (whole surface), "liquid" = rung-3 (liquid subset).
-    # A missing / null filter means the rank-1 ran on the full surface without
-    # the liquid subset selection, which is rung-2 - so it is normalized to
-    # "full" here. Ch20 consumers filter on {"full","liquid"}; never emit a
-    # null/sentinel that they would silently skip.
+# 从排名第一的回测规格中解析 `universe_filter` 和配置器。
+# `universe_filter` 编码了 O'Donovan & Yu 2024 提出的成本缓解级联层级："full" = 第 2 层（完整期权面板），"liquid" = 第 3 层（流动性子集）。
+# 若筛选字段缺失或为空，表示排名第一项在完整期权面板上运行、没有应用流动性子集筛选，即第 2 层；因此此处将其规范为 "full"。第 20 章的消费者只接受 {"full","liquid"}，切勿输出它们会悄悄跳过的空值或哨兵值。
     _spec_row = _con.execute(
         "SELECT spec_json FROM backtest_runs WHERE backtest_hash = ?",
         (TOP_HASH,),
@@ -363,9 +273,7 @@ with sqlite3.connect(str(_db)) as _con:
     UNIVERSE_FILTER = _spec.get("strategy", {}).get("signal", {}).get("universe_filter") or "full"
     CASCADE_RUNG = {"full": 2, "liquid": 3}[UNIVERSE_FILTER]
     ALLOCATOR_METHOD = _spec.get("strategy", {}).get("allocation", {}).get("method")
-    # Read rather than restated, for the same reason as the allocator beside it: the
-    # entry scheme is part of what the selected configuration IS, and three call sites below wrote it
-    # as a literal that was only ever checked against the selected configuration of the day.
+# 与相邻配置器遵循同一原则：直接读取，而非重复声明。入场方案是所选配置本身的一部分，而下方曾有三个调用点将其写成字面量，并且仅与当时选中的配置核对过。
     SIGNAL_METHOD = _spec.get("strategy", {}).get("signal", {}).get("method")
     TOP_K = _spec.get("strategy", {}).get("signal", {}).get("top_k")
     if not SIGNAL_METHOD or TOP_K is None:
@@ -375,8 +283,7 @@ with sqlite3.connect(str(_db)) as _con:
         )
 
 # %% [markdown]
-# Query the cross-family selection cohort and the narrower family cohort
-# separately so DSR and PBO retain their correct attribution.
+# 分别查询跨家族选择队列和范围更窄的家族队列，确保 DSR 和 PBO 的归属正确。
 
 # %%
 _cohort_select = (
@@ -403,8 +310,7 @@ with sqlite3.connect(str(_db)) as _con:
     ).fetchone()
 
 # %% [markdown]
-# Normalize a cohort row into the named fields used in the reporting
-# cells below.
+# 将队列的一行标准化为下方报告单元格使用的命名字段。
 
 
 # %%
@@ -437,7 +343,7 @@ def _cohort_payload(row: tuple | None) -> dict | None:
 
 
 # %% [markdown]
-# Enforce exact cohort ownership before displaying search-wide uncertainty.
+# 展示全搜索范围的不确定性前，先强制核对队列归属是否完全匹配。
 
 # %%
 SEARCH_COHORT = _cohort_payload(_search_row)
@@ -445,15 +351,7 @@ FAMILY_COHORT = _cohort_payload(_family_row)
 if SEARCH_COHORT is None:
     raise RuntimeError("Missing cross-family baseline cohort metrics")
 SEARCH_ATTRIBUTION = cohort_metric_attribution(SEARCH_COHORT, TOP_HASH)
-# The cohort is fetched at the selected configuration's own stage, so the leader it has to name is
-# that stage's leader. This read `stage="signal"` while fetching the cohort at
-# `_lineage["val_stage"]`, which agreed only while the selected configuration happened to be a
-# baseline row. The current configuration is an allocation row, and the two sides of the comparison
-# were then two different stages: the check reported a mismatch that was its own. Same population as
-# the cohort above, and for the same reason: `best` with a stage alone ranges over every label and
-# every universe in the registry, so the leader it returns can be a row the cohort never saw, and
-# the check would then fail on the difference between two populations rather than on a real
-# disagreement.
+    # 队列按所选配置自身的阶段读取，因此要命名的领先者也必须是该阶段的领先者。此处曾在按 `_lineage["val_stage"]` 读取队列时使用 `stage="signal"`，这只有在所选配置恰好是基线行时才一致。当前配置属于 allocation 阶段，因此比较双方来自不同阶段；检查报告的不匹配其实由其自身造成。队列范围必须与上方保持相同，理由也相同：若 `best` 只按阶段筛选，它会遍历注册表中的所有标签和股票池，返回的领先者可能不在队列内；此时检查失败反映的是两个总体不同，而非真正的不一致。
 _stage_leader = explorer.best(
     stage=_lineage["val_stage"],
     top_n=1,
@@ -465,25 +363,11 @@ if SEARCH_COHORT["leader_hash"] != _stage_leader["backtest_hash"]:
         f"Cross-family DSR leader does not match the {_lineage['val_stage']} leader: "
         f"{SEARCH_COHORT['leader_hash']} != {_stage_leader['backtest_hash']}"
     )
-# K is the size of the search the DSR deflates for, so it has to be the size of the grid the
-# selection ranged over. Two earlier versions of this check named it wrongly. It was first
-# pinned at the literal 342 - the count from the pre-rebuild registry, when `12_backtest` swept
-# the full and liquid universes together - which describes a search that no longer happens. It
-# was then measured off the registry with `explorer.best`, which is worse than a stale literal:
-# if part of the grid is missing, the recorded K and the measured count shrink together and the
-# check passes on an under-deflated DSR, which is the one thing it exists to catch.
+# K 是 DSR 进行偏差校正时采用的搜索规模，因此必须等于实际选择时遍历的网格规模。此检查之前两个版本的 K 都取值错误：最初硬编码为 342——即重建前注册表的计数，当时 `12_backtest` 将完整股票池和流动性股票池合并扫描——描述的是已经不存在的搜索。随后改为用注册表中的 `explorer.best` 进行度量，这比过时常量更糟：若网格缺少一部分配置，登记的 K 和实际测得的计数会同时缩小，检查便会通过，而 DSR 会校正不足；这正是该检查要防止的情况。
 #
-# The grid is declared, not measured, and it is the grid of the selected configuration's own stage.
-# The nominees `13_portfolio_management` publishes span both stages the selection ranges over - the
-# baseline grid `12_backtest` declared and the allocation grid built on top of it - and the DSR that
-# deflates the selected configuration is the one computed over the stage it came from. Restricting
-# the declared set to that stage is what keeps the three checks describing one search: the cohort,
-# its leader, and the members it was computed over.
+# 网格依据声明计算，而非测量；使用的是所选配置所属阶段的网格。`13_portfolio_management` 发布的候选项涵盖选择所涉及的两个阶段——`12_backtest` 声明的基线网格，以及在其上构建的配置网格——而校正所选配置的 DSR，必须采用其所属阶段的结果。将声明集合限制到该阶段，才能使三项检查都描述同一个搜索：队列、其领先者，以及计算时所用的成员集合。
 #
-# This read `sp500-options-baseline-validation-v1` unconditionally, which is the same set whenever
-# the selected configuration is a baseline row and a different search whenever it is not. Both
-# populations are immutable and `require_complete` refuses a missing or partial member, so the count
-# cannot shrink to meet a K that already has.
+# 此处曾无条件读取 `sp500-options-baseline-validation-v1`：当所选配置是基线行时集合相同，否则就代表不同搜索。两个总体都不可变，且 `require_complete` 会拒绝成员缺失或不完整的情况，因此计数不会自行缩小，以迁就已有的 K 值。
 with sqlite3.connect(str(_db)) as _con:
     _stage_of = dict(
         _con.execute(
@@ -501,11 +385,7 @@ if not _baseline_members:
         f"{_lineage['val_stage']!r}, so there is no declared grid to deflate against"
     )
 OfficialPopulation.one(_selection_study, name=BASELINE_POPULATION).require_complete()
-# The count alone is not enough. `cohort_metrics` records `member_digest`, an
-# order-independent digest of the hashes the correction was actually computed over, precisely
-# so a reader can establish that a stored DSR belongs to the cohort it is about to be reported
-# against. A cohort that swapped a declared member for a retired or unrelated backtest has the
-# same K and a different digest, and only the digest catches it.
+# 仅有计数还不够。`cohort_metrics` 会记录 `member_digest`，即对实际参与校正的哈希计算、且不依赖顺序的摘要；读者可据此确认已存储 DSR 确实属于即将报告所用的队列。若队列用已退役或无关回测替换了声明成员，K 值仍相同，但摘要会不同；只有摘要能发现这一点。
 _declared_digest = cohort_member_digest(_baseline_members)
 if SEARCH_COHORT["member_digest"] is None:
     raise RuntimeError(
@@ -545,44 +425,25 @@ print(f"  n_days = {int(ic_ndays)}, pct_positive = {ic_pct:.1%}")
 print(f"  CI status: {ci_status(ic_lo, ic_hi)}")
 
 # %% [markdown]
-# Daily-pooled IC at the rank-1 prediction set is essentially zero
-# and its HAC interval straddles zero. The p-value and positive-day share
-# likewise provide no rank-correlation evidence. Section 3 reports a strategy
-# Sharpe whose CI also straddles zero on the same prediction set, so
-# the IC and Sharpe pictures agree. Both can be summarized
-# straightforwardly: on `ret_to_expiry`, with full HTM costs, the
-# pipeline does not resolve an edge.
+# 排名第一预测集的按日汇总 IC 基本为零，HAC 区间跨过零。p 值和正值日期占比同样没有提供秩相关证据。第 3 节报告的策略 Sharpe 在同一预测集上置信区间也跨过零，因此 IC 和 Sharpe 的图景一致。可以直接总结为：在完整 HTM 成本核算下，流程尚未在 `ret_to_expiry` 上识别出优势。
 #
-# **Kill conditions** are encoded in `setup.yaml`:
+# **停止条件**编码在 `setup.yaml` 中：
 #
-# 1. `vrp_compression` - VRP < 2% annualized for > 6 months. Not
-#    evaluated by this notebook (requires a parametric VRP series, not a
-#    backtest registry read).
-# 2. `gamma_loss_dominance` - rolling 2-year gamma P&L falls below
-#    rolling 2-year VRP collection. Not evaluated for the same reason.
-# 3. `cost_erosion` - round-trip option spread consumes > 50% of gross
-#    VRP edge. The HTM construction already eliminates the exit-leg
-#    spread (settle at intrinsic), so this gate is materially weakened
-#    relative to the bps-cost variants - but the entry-leg spread alone
-#    remains the dominant friction. The specification block reports the
-#    current entry and hedge cost totals; the `15_costs` sweep quantifies
-#    the slope against the share of the quoted spread paid on entry.
+# 1. `vrp_compression`——VRP 年化后低于 2% 且持续超过 6 个月。本 notebook 不评估此项（需要参数化 VRP 序列，不能只读取回测注册表）。
+# 2. `gamma_loss_dominance`——滚动两年的 gamma 损益低于滚动两年的 VRP 收取额。由于同样的原因，本 notebook 不评估此项。
+# 3. `cost_erosion`——期权往返价差消耗超过 50% 的总 VRP 优势。HTM 构造已消除了退出腿价差（按内在价值结算），因此相较于基点成本变体，该停止条件的约束作用明显减弱；但入场腿价差仍是主要摩擦。策略规格区块会报告当前入场和对冲成本总额；`15_costs` 扫描会量化结果随入场所付报价价差比例变化的斜率。
 #
-# In addition, the strategy-analysis notebook evaluates two universal gates in §9:
-# (i) the validation Sharpe CI lower bound ≥ 0, and
-# (ii) the holdout strategy-vs-EW paired CI does not exclude zero on
-# the negative side. Both are reported as pass / partial / fail without
-# verdict labels.
+# 此外，策略分析 notebook 会在 §9 评估两个通用门槛：
+# (i) 验证 Sharpe 置信区间下界 ≥ 0；
+# (ii) 留出期策略与等权基线的配对置信区间，在负向一侧不排除零。
+# 两项均报告为通过／部分通过／未通过，不使用裁决性标签。
 
 # %% [markdown]
-# ## §2 Search context, family comparison, and lineage
+# <a id="2-search-context-family-comparison-and-lineage"></a>
 #
-# The equal-weight baseline sweep on `ret_to_expiry` covers four model families
-# under HTM accounting. The rank-1 lineage anchors a multi-stage path
-# (signal → allocation → optional risk overlay) at the training-hash
-# level. § 5 says why the standard bps cost-grid is the wrong unit for
-# option premium returns and points at the `15_costs` population, which
-# runs the sweep in fractions of the quoted half-spread instead.
+# ## §2 搜索背景、家族比较与沿袭
+#
+# `ret_to_expiry` 的等权基线扫描在 HTM 核算下覆盖四个模型家族。排名第一的沿袭在训练哈希层面锚定了一条多阶段路径（信号 → 配置 → 可选风险覆盖）。§5 说明了标准基点成本网格为何不适用于期权权利金收益，并指向 `15_costs` 总体；该总体改为按报价半价差的比例执行成本扫描。
 
 # %%
 ctx = explorer.search_context("signal")
@@ -601,18 +462,10 @@ print("Equal-weight baseline search context:")
 print(search_table)
 
 # %% [markdown]
-# The baseline search context above summarizes the `ret_to_expiry`
-# cross-family distribution; the registered strategy uses HTM-specific
-# cost handling (no bps-of-notional cost framework applies to option
-# premium returns). The four legacy diagnostic labels (`fwd_ret_5d`,
-# `fwd_ret_10d`, `fwd_ret_dh_5d`, `fwd_ret_dh_10d`) were dropped from
-# the sweep 2026-05-17 - they ran through the vectorized backtest path
-# which treats 5d/10d forward returns as daily returns, inflating
-# Sharpes to non-credible levels.
+# 上述基线搜索背景汇总了 `ret_to_expiry` 的跨家族分布；已登记策略采用 HTM 专用成本处理（按名义本金基点计费的框架不适用于期权权利金收益）。四个旧诊断标签（`fwd_ret_5d`、`fwd_ret_10d`、`fwd_ret_dh_5d`、`fwd_ret_dh_10d`）于 2026-05-17 从扫描中移除——它们经过向量化回测路径，该路径将 5d/10d 前瞻收益当作每日收益处理，从而将 Sharpe 夸大到不可信的水平。
 
 # %%
-# Family-level baseline Sharpe summary, restricted to ret_to_expiry -
-# the only label where the rank-1 HTM strategy lives.
+# 按模型家族汇总基线 Sharpe，仅限 ret_to_expiry——已登记排名第一 HTM 策略对应的唯一标签。
 with sqlite3.connect(str(_db)) as _con:
     _famdf = pl.DataFrame(
         _con.execute(
@@ -637,7 +490,7 @@ with sqlite3.connect(str(_db)) as _con:
     )
 
 # %% [markdown]
-# Summarize the complete baseline distribution within each model family.
+# 按模型家族汇总完整基线分布。
 
 # %%
 family_summary = (
@@ -693,13 +546,10 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Three families produce zero positive-Sharpe baseline rows on `ret_to_expiry`.
-# Linear has two near-zero nonnegative rows among the complete baseline surface.
-# The full-universe leader is comparison evidence only; the registered configuration
-# is the liquid-universe rank-1. Neither resolves a statistically reliable edge.
+# 在 `ret_to_expiry` 上，三个模型家族的基线结果中 Sharpe 为正的行数为零。在线性模型完整基线结果中，有两行接近零但非负。全股票池的领先者仅作为比较证据；已登记配置是流动性股票池的排名第一项。二者都未能识别出统计上可靠的优势。
 
 # %%
-# Lineage stages for the registered HTM rank-1
+# 已登记 HTM 排名第一配置的沿袭阶段。
 print(f"Lineage stages registered against prediction {TOP_PHASH} (HTM rank-1):")
 with sqlite3.connect(str(_db)) as _con:
     rows = _con.execute(
@@ -727,18 +577,11 @@ print(
 )
 
 # %% [markdown]
-# ## §3 Headline performance with uncertainty
+# <a id="3-headline-performance-with-uncertainty"></a>
 #
-# The pinned configuration's performance metrics use 95% block-bootstrap CIs.
-# Selection-bias adjustment (DSR raw / MP / ER, k_variants,
-# expected_max_sharpe, min_trl_periods) lives in `cohort_metrics` per
-# `memory/UNCERTAINTY_ARCHITECTURE.md` - `backtest_metrics` no longer
-# carries those columns. The DSR uses the complete cross-family baseline
-# cohort and names its full-universe leader. That leader differs from the pinned
-# liquid configuration, so these statistics are not presented as configuration metrics.
-# Linear-family PBO is displayed separately and suppressed because only two
-# CSCV combinations are available. ER is the maintainer-recommended default;
-# raw and MP are recorded for context.
+# ## §3 含不确定性的主要表现
+#
+# 固定配置的表现指标使用区块自助法 95% 置信区间。选择偏差校正项（DSR raw／MP／ER、k_variants、expected_max_sharpe、min_trl_periods）存放在 `cohort_metrics` 中，其定义遵循 `memory/UNCERTAINTY_ARCHITECTURE.md`；`backtest_metrics` 不再包含这些列。DSR 使用完整的跨家族基线队列，并标明全股票池的领先者。该领先者不同于固定的流动性配置，因此这些统计量不会作为配置级指标呈现。线性家族 PBO 单独展示并标记为不可用，因为只有两个 CSCV 组合。ER 是维护者推荐的默认值；记录 raw 和 MP 仅供参考。
 
 # %%
 full = load_backtest_metrics(CASE_STUDY, backtest_hash=TOP_HASH).row(0, named=True)
@@ -769,10 +612,7 @@ spec_block = {
     "bootstrap_block_length": int(full["bootstrap_block_length"]),
     "bootstrap_n": int(full["bootstrap_n"]),
 }
-# The stage comes from the selected configuration's own lineage. Naming it "equal-weight baseline"
-# was correct only while the cross-stage rank-1 happened to be a signal-stage row; the selected
-# configuration in force is an allocation row, and a reader told otherwise has the wrong provenance
-# for every number in the block.
+    # 阶段取自所选配置自身的沿袭。只有当跨阶段排名第一项恰好是信号阶段行时，称其为“等权基线”才正确；当前所选配置属于配置阶段。若读者被告知它是基线行，就会误解该区块中所有数值的来源。
 print(
     f"Pinned-configuration specification ({_lineage['val_stage']} stage, "
     f"{ALLOCATOR_METHOD or 'equal-weight'} allocation, validation window):"
@@ -782,7 +622,7 @@ for k, v in spec_block.items():
 
 
 # %% [markdown]
-# Format one uncertainty row consistently across the headline table.
+# 以统一格式展示主要指标表中的一行不确定性度量。
 
 
 # %%
@@ -791,8 +631,7 @@ def _row(metric: str, point: str, lo: str, hi: str, status: str) -> dict:
 
 
 # %% [markdown]
-# Collect the selected configuration's bootstrap intervals before adding the
-# selection-adjusted diagnostics.
+# 先汇总所选配置的自助法区间，再加入选择偏差校正诊断。
 
 # %%
 sharpe_status = ci_status(full["sharpe_ci95_lo"], full["sharpe_ci95_hi"])
@@ -814,8 +653,7 @@ performance_rows = [
 performance_rows.append(_row("PSR p-value (H0: SR≤0)", _fmt(full["psr_pvalue"]), "-", "-", "n/a"))
 
 # %% [markdown]
-# Attribute each DSR variant to the exact cross-family cohort and keep
-# the insufficient family PBO visibly separate.
+# 将每个 DSR 变体归属于准确的跨家族队列，并明确区分样本不足的家族级 PBO。
 
 # %%
 dsr_rows = []
@@ -850,7 +688,7 @@ diagnostic_rows = [
 ]
 
 # %% [markdown]
-# Display the performance and selection diagnostics in one compact table.
+# 在一张紧凑表格中展示表现指标和选择诊断。
 
 # %%
 headline = pl.DataFrame(performance_rows + dsr_rows + diagnostic_rows)
@@ -858,14 +696,10 @@ print("Selected-configuration performance and exactly attributed search diagnost
 print(headline)
 
 # %% [markdown]
-# The cross-family DSR row has K equal to the registered baseline count and names
-# the complete-grid baseline
-# leader, not the pinned liquid configuration. PBO is a separate linear-family
-# diagnostic. With only two CSCV combinations, the notebook reports
-# "insufficient combinations" instead of interpreting 0.50.
+# 跨家族 DSR 行中的 K 等于已登记基线数量，并标明完整网格基线中的领先者，而非固定的流动性配置。PBO 是单独报告的线性家族诊断。由于只有两个 CSCV 组合，notebook 会报告“组合数不足”，而不会将 0.50 作进一步解读。
 
 # %%
-# Prepare the rank-1 metric stack and reference benchmark for a forest plot.
+# 准备排名第一项的指标集合和森林图参考基准。
 ew_val = load_benchmark_metrics(CASE_STUDY, PRIMARY_LABEL, period="validation")
 ew_ho = load_benchmark_metrics(CASE_STUDY, PRIMARY_LABEL, period="holdout")
 forest_metrics = [
@@ -876,8 +710,7 @@ forest_metrics = [
 ]
 
 # %% [markdown]
-# Plot the selected configuration intervals against zero and the validation equal-weight
-# benchmark.
+# 将所选配置的区间与零线及验证期等权基线进行比较绘图。
 
 # %%
 fig, ax = plt.subplots(figsize=(8, 4), layout="tight")
@@ -921,7 +754,7 @@ show_with_alt(
 )
 
 # %%
-# Equity-curve overlay vs validation EW benchmark
+# 对比权益曲线与验证期等权基准。
 strat_returns_path = CASE_DIR / "run_log" / "backtest" / TOP_HASH / "daily_returns.parquet"
 strat_df = (
     pl.read_parquet(strat_returns_path)
@@ -960,47 +793,24 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The validation Sharpe straddles zero with a CI that spans roughly ±1
-# Sharpe in either direction - the validation window does not resolve a
-# directional edge for this strategy. Sortino, Calmar, and Ann. return
-# all sit in the same straddles_zero status; PSR confirms the read.
-# Whichever side of zero the point estimate falls on, the validation
-# evidence is null-consistent. § 6's paired holdout vs EW test resolves
-# whether the validation/EW gap holds out of sample. Selection accounting
-# is supplied by the exact cross-family baseline cohort above (DSR raw /
-# MP / ER and K from `cohort_metrics`), whose named leader differs from
-# the selected configuration. Linear-family PBO is separately suppressed as underidentified.
-# The two near-zero nonnegative baseline rows do not alter the unresolved
-# selection-adjusted DSR_ER reading.
+# 验证 Sharpe 的置信区间跨过零，且两侧大约各延伸 1 个 Sharpe；验证窗口无法确定该策略是否具有方向性优势。Sortino、Calmar 和年化收益也都处于相同的 straddles_zero 状态；PSR 的结论一致。
+# 无论点估计落在零的哪一侧，验证证据都与零效应相容。§6 的留出期与等权基线配对检验用于判断验证期／等权基线差距能否延续到样本外。选择核算基于上方准确的跨家族基线队列（DSR raw／MP／ER 和来自 `cohort_metrics` 的 K）；该队列的命名领先者不同于所选配置。线性家族 PBO 因无法充分识别而单独标记为不可用。两条接近零的非负基线结果不会改变尚未解析的选择偏差校正 DSR_ER 结论。
 
 # %% [markdown]
-# ## §3a Label scope and prior diagnostic exhibit
+# <a id="3a-label-scope-and-prior-diagnostic-exhibit"></a>
 #
-# The equal-weight baseline sweep on this case study now runs on a single label
-# - `ret_to_expiry` - under HTM cost accounting (entry-side option
-# spread + daily underlying hedge spread, plus an exit-leg option trade only
-# where a contract's chain ends before its expiration date).
-# Four legacy diagnostic labels (`fwd_ret_5d`, `fwd_ret_10d`,
-# `fwd_ret_dh_5d`, `fwd_ret_dh_10d`) were dropped from the sweep on
-# 2026-05-17: they routed through the vectorized backtest path that
-# treats 5d/10d forward returns as daily returns, inflating Sharpes
-# to non-credible levels.
-# The structural diagnostic remains valid as prose: equity-style
-# bps-of-notional cost accounting understates option spread cost by
-# 1-2 orders of magnitude versus the actual % of premium, so any
-# equity-style backtester on option premium returns produces
-# pathological CAGR / drawdown numerics. The registered strategy
-# therefore uses HTM cost accounting on `ret_to_expiry`, and under
-# that accounting the cross-section does not resolve a statistically
-# significant edge on the validation window.
+# ## §3a 标签范围及先前诊断展示
+#
+# 本案例的等权基线扫描目前仅使用一个标签——`ret_to_expiry`——并采用 HTM 成本核算（入场侧期权价差、每日标的对冲价差，以及仅在合约报价链早于到期日结束时发生的期权平仓交易）。
+# 四个旧诊断标签（`fwd_ret_5d`、`fwd_ret_10d`、`fwd_ret_dh_5d`、`fwd_ret_dh_10d`）于 2026-05-17 从扫描中移除：它们经过向量化回测路径，该路径将 5d／10d 前瞻收益当作每日收益处理，从而将 Sharpe 夸大到不可信的水平。
+# 结构性诊断仍可作为文字说明：与实际权利金比例相比，股票风格的“名义本金基点”成本核算会低估期权价差 1–2 个数量级，因此任何对期权权利金收益使用股票风格回测器的做法，都会产生异常的 CAGR／回撤数值。已登记策略因此对 `ret_to_expiry` 采用 HTM 成本核算；在该核算下，验证期横截面尚未解析出统计显著的优势。
 
 # %% [markdown]
-# ## §4 Risk and drawdown analysis
+# <a id="4-risk-and-drawdown-analysis"></a>
 #
-# The validation-window strategy returns paired against the validation
-# EW benchmark. Tail-risk metrics come from the registry directly; the
-# fold breakdown surfaces the across-fold dispersion that drives the
-# bootstrap CI's width.
+# ## §4 风险与回撤分析
+#
+# 将验证期策略收益与验证期等权基线配对比较。尾部风险指标直接从注册表读取；折级拆分展示跨折离散程度，而这正是自助法置信区间宽度的来源。
 
 # %%
 strat_arr = aligned["strategy"].to_numpy()
@@ -1059,36 +869,21 @@ if fold_df.height > 1:
     print(f"Fold Sharpe std:   {fold_df['sharpe'].std():.3f}")
 
 # %% [markdown]
-# The two fold Sharpes straddle zero and both sit inside the wide
-# bootstrap Sharpe CI in Section 3. Tail risk is heavy: negative skew
-# and high kurtosis reflect the asymmetric P&L profile
-# of a short straddle book - long stretches of small premium decay
-# punctuated by large losses when realized vol exceeds implied.
-# CVaR and max drawdown are severe, the defining signature
-# of the strategy: even with hedging and HTM settlement, a single
-# bad-vol regime can wipe out cumulative premium.
+# 两折 Sharpe 均跨过零，且都落在第 3 节较宽的 Sharpe 自助法置信区间内。尾部风险较重：负偏度和高峰度反映了卖出跨式组合的不对称损益特征——长时间小幅赚取权利金，偶尔在已实现波动率超过隐含波动率时遭受巨额亏损。CVaR 和最大回撤都很严重，这是该策略的典型特征：即使进行对冲并采用 HTM 结算，单一不利的波动率状态也可能抹去累积权利金。
 
 # %% [markdown]
-# ## §5 Friction budget
+# <a id="5-friction-budget"></a>
 #
-# The standard `BacktestExplorer.cost_sensitivity()` curve is denominated in bps per leg, which is
-# the right convention for equities and futures but the wrong unit for options: a 10% spread on a
-# 4% premium is 40 bps of notional, well inside the "positive Sharpe" zone of any equity sweep and
-# ruinous for the actual P&L. `15_costs` runs the cost sweep in fractions of the quoted half-spread
-# instead, executes it through the same engine as every other backtest, and publishes it as the
-# named population `sp500-options-cost-sensitivity-validation-v1`. It reports the resulting Sharpe
-# surface across families, universes and spread fractions there, each point with its
-# block-bootstrap Sharpe interval, so this notebook does not repeat it.
+# ## §5 摩擦成本预算
+#
+# 标准的 `BacktestExplorer.cost_sensitivity()` 曲线按每条腿的基点计费，这适用于股票和期货，却不适用于期权：权利金为 4% 时，10% 的价差相当于名义本金的 40 个基点，在任一股票扫描的“正 Sharpe”区域内看似很低，却会严重损害实际损益。`15_costs` 改为按报价半价差的比例扫描成本，通过与其他回测相同的引擎执行，并以命名总体 `sp500-options-cost-sensitivity-validation-v1` 发布。该 notebook 在不同模型家族、股票池和价差比例上报告 Sharpe 曲面，每个点都带区块自助法 Sharpe 区间，因此此处不再重复绘制。
 
 # %% [markdown]
-# ## §6 Holdout closure with paired bootstrap
+# <a id="6-holdout-closure-with-paired-bootstrap"></a>
 #
-# Two paired tests anchor the holdout read. (i) The holdout rank-1
-# versus the validation rank-1 ("did Sharpe hold?"); (ii) the holdout
-# rank-1 versus the holdout-window equal-weight benchmark ("did the
-# strategy beat random in the holdout?"). Numbers come from
-# `backtest_paired_metrics` rows populated for this fixed case lineage;
-# never from val_sharpe minus holdout_sharpe arithmetic.
+# ## §6 用配对自助法完成留出期检验
+#
+# 留出期解读由两项配对检验支撑：(i) 留出期排名第一项与验证期排名第一项比较（“Sharpe 是否保持？”）；(ii) 留出期排名第一项与留出窗口等权基线比较（“策略是否在留出期胜过随机选择？”）。数值来自为此固定案例沿袭填充的 `backtest_paired_metrics` 行；绝不能通过 val_sharpe 减 holdout_sharpe 计算。
 
 # %%
 ho_full = load_backtest_metrics(CASE_STUDY, backtest_hash=HO_HASH).row(0, named=True)
@@ -1116,8 +911,7 @@ if val_ho_pair.is_empty():
 vh = val_ho_pair.row(0, named=True)
 
 # %% [markdown]
-# Format one paired validation-to-holdout metric, preserving its
-# bootstrap interval and p-value when available.
+# 格式化一项验证期到留出期的配对指标；若有自助法区间和 p 值，也一并保留。
 
 
 # %%
@@ -1141,8 +935,7 @@ def _diff_row(
 
 
 # %% [markdown]
-# Build the disjoint-window comparison from the stored paired-bootstrap
-# row rather than subtracting headline metrics.
+# 使用已存储的配对自助法结果行构造不重叠窗口比较，而非直接相减主要指标。
 
 # %%
 pair_specs = [
@@ -1176,8 +969,7 @@ pair_rows.append(
 val_ho_table = pl.DataFrame(pair_rows)
 
 # %% [markdown]
-# Display the paired decay statistics and state the disjoint-window
-# bootstrap construction.
+# 展示配对衰减统计量，并说明不重叠窗口的自助法构造。
 
 # %%
 print("val → holdout paired-bootstrap decay (rank-1 self):")
@@ -1226,25 +1018,14 @@ print(
 print(f"  CI status: {ci_status(he['sharpe_diff_ci95_lo'], he['sharpe_diff_ci95_hi'])}")
 
 # %% [markdown]
-# **Reading.** The two paired tables above are the authoritative holdout
-# evidence for the fixed current configuration. Point-estimate ordering alone
-# does not establish persistence or benchmark superiority; the paired
-# confidence intervals and p-values determine whether either difference
-# is resolved. The 2021 window is reported once and is not reused for
-# model or strategy selection.
+# **解读。** 上方两张配对表是当前固定配置的权威留出期证据。仅凭点估计排序无法证明优势持续存在或优于基准；应由配对置信区间和 p 值判断任一差异是否得到确认。2021 年窗口只报告一次，不会再次用于模型或策略选择。
 
 # %% [markdown]
-# ## §7 Benchmark-aware diagnostics
+# <a id="7-benchmark-aware-diagnostics"></a>
 #
-# Layer 1 reports the universal alpha/beta/IR profile via
-# `PortfolioAnalysis` against the equal-weight S&P 500 options universe.
-# Layer 2 - equity factor attribution (FF5+MOM) - is in scope per the
-# case-study scope deviation table for equity-class case studies, but the model
-# fit is structurally compromised on options: FF5+MOM captures linear
-# equity factor exposure, while option premium returns are driven by
-# vega, gamma, and theta - non-linear payoffs that are orthogonal to
-# linear factor loadings. We include the regression for completeness
-# but flag the model mismatch in the reading.
+# ## §7 结合基准的诊断
+#
+# 第 1 层通过 `PortfolioAnalysis`，以标普 500 期权等权总体为基准，报告通用的 alpha／beta／IR 概况。根据案例研究范围偏差表，股票类案例需包含第 2 层股票因子归因（FF5+MOM）；但将该模型用于期权时存在结构性问题：FF5+MOM 捕捉的是线性股票因子暴露，而期权权利金收益由 vega、gamma 和 theta 驱动，这些非线性收益形状与线性因子载荷正交。为保持完整性仍包含该回归，但解读时会指出模型不匹配。
 
 # %%
 metrics = pa.compute_summary_stats()
@@ -1262,7 +1043,7 @@ print("Layer 1: rank-1 vs validation EW universe (PortfolioAnalysis):")
 print(attr_df)
 
 # %%
-# Placebo regression: residual α and HAC t-stat on EW alone.
+# 安慰剂回归：仅相对于等权基准计算残差 α 和 HAC t 统计量。
 import statsmodels.api as sm
 from case_studies.utils.warning_policy import apply_notebook_warning_policy
 
@@ -1283,7 +1064,7 @@ print(f"  β        = {beta_ew:.3f}, β t-stat = {beta_t:.3f}")
 print(f"  CI status (α): {'excludes_zero_strong' if alpha_p < 0.05 else 'straddles_zero'}")
 
 # %%
-# Layer 2: FF5+MOM factor regression with HAC standard errors.
+# 第 2 层：使用 HAC 标准误进行 FF5+MOM 因子回归。
 strategy_rets_pd = pd.Series(
     strat_arr,
     index=pd.to_datetime(aligned["ts"].to_list()),
@@ -1319,7 +1100,7 @@ for factor, beta in _reg["betas"].items():
     print(f"  {factor:8s}: {beta:+.4f}  (t={t:+.2f}){sig}")
 
 # %%
-# Block bootstrap CIs on alpha and factor betas
+# 对 alpha 和因子贝塔计算区块自助法置信区间。
 _boot = compute_bootstrap_ci(
     strategy_rets_pd,
     _factors,
@@ -1355,37 +1136,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Layer-1 placebo regression vs EW: α (annualized) and HAC t-stat read
-# directly off the print block above. Layer-2 FF5+MOM produces a low R²
-# by design - the linear factor model captures whatever residual equity
-# delta leaks through the daily delta hedge, but the dominant return
-# drivers (gamma, vega, theta) sit outside the FF5+MOM linear span.
-# The α point estimate is therefore not interpretable as
-# "factor-adjusted edge" for an options strategy in the same sense as
-# for an equity portfolio; it's a residual after a structurally
-# incomplete factor model. The diagnostic value is in the *betas*: a
-# significant Mkt-RF loading would indicate incomplete delta hedging
-# (the daily rehedge with a 0.10 net-delta band leaks some directional
-# exposure); a significant MOM loading would suggest the model selects
-# straddles on names whose option markets lag equity momentum (a
-# microstructure artefact).
+# 第 1 层相对于等权基线的安慰剂回归：年化 α 和 HAC t 统计量可直接从上方打印结果读取。第 2 层 FF5+MOM 的 R² 按设计会较低——线性因子模型只能捕捉每日 delta 对冲后残留的股票 delta 暴露，而主要收益驱动因素（gamma、vega、theta）不在线性 FF5+MOM 的张成空间内。因此，α 点估计不能像股票组合那样解释为期权策略的“因子调整后优势”；它只是结构不完整的因子模型留下的残差。诊断信息主要体现在*贝塔*上：若 Mkt-RF 载荷显著，表示 delta 对冲不完整（每日再对冲时 0.10 的净 delta 区间仍会泄漏部分方向暴露）；若 MOM 载荷显著，则可能说明模型选中了期权市场表现滞后于股票动量的标的跨式组合（微观结构伪象）。
 #
-# A volatility-native attribution (VIX, VVIX, term-structure slope,
-# variance risk premium factors) is the right model for this strategy.
-# That construction is a Ch20 extension (the dispersion-trading
-# literature provides it); per strategy-analysis convention this notebook reports
-# what's available without synthesizing a new factor model inline.
+# 对此策略而言，合适的归因模型应采用波动率本身相关的因子（VIX、VVIX、期限结构斜率和方差风险溢价因子）。这种构造属于第 20 章的扩展（分散交易研究提供了相关方法）；按照策略分析惯例，本 notebook 只报告现有结果，不在文中临时合成新的因子模型。
 
 # %% [markdown]
-# ## §8 Strategy tear sheet
+# <a id="8-strategy-tear-sheet"></a>
 #
-# The diagnostic library renders the rank-1 lineage's tear sheet
-# directly from the on-disk artefacts. The HTM dispatch writes
-# `daily_returns.parquet` and `weights.parquet` but no
-# `trades.parquet` - the bridge layer reconstructs trade-level surfaces
-# where it can; otherwise the tear sheet's reconstructed-availability
-# flags propagate to the prose. Per case-study scope deviation, sp500_options uses
-# `template="full"`.
+# ## §8 策略概览表
+#
+# 诊断库会直接根据磁盘上的制品生成排名第一沿袭的策略概览表。HTM 执行会写出 `daily_returns.parquet` 和 `weights.parquet`，但不会写出 `trades.parquet`；数据桥接层会尽可能重建交易级曲线，否则概览表中的“是否可重建”标记会体现在文字说明中。根据案例研究的范围偏差设置，sp500_options 使用 `template="full"`。
 
 # %%
 backtest_dir = CASE_DIR / "run_log" / "backtest" / TOP_HASH
@@ -1402,7 +1162,7 @@ print(
 )
 
 # %%
-# Render the full tear sheet only when the HTM artefacts include fills.
+# 仅当 HTM 制品包含成交记录时，才生成完整策略概览表。
 if trades_present:
     bench_series = bench_val.rename({"benchmark": "ew_return"})["ew_return"].to_numpy()
     meta = BacktestReportMetadata(
@@ -1437,14 +1197,14 @@ else:
     tear_status = "skipped_no_trades"
 
 # %% [markdown]
-# ## §9 Pre-Ch20 judgment & handoff
+# <a id="9-pre-ch20-judgment--handoff"></a>
 #
-# This section is the explicit hand-off point to Chapter 20. Numbers
-# below stay strictly inside sp500_options - cross-case-study comparison
-# is Ch20's lane.
+# ## §9 第 20 章前的判断与交接
+#
+# 本节是明确交接给第 20 章的位置。下方数值仅针对 sp500_options；跨案例研究比较属于第 20 章的范围。
 
 # %%
-# Operating profile from the (signal-only) lineage.
+# 根据（仅信号阶段的）沿袭生成运营概况。
 lineage = {
     "signal": {
         "sharpe": full["sharpe"],
@@ -1474,7 +1234,7 @@ print(f"Info ratio (vs EW val): {_fmt_ci(getattr(metrics, 'information_ratio', N
 print(f"Max drawdown: {val_full['max_drawdown']:.3f}")
 
 # %%
-# Kill-condition gates (universal - see §1)
+# 停止条件门槛（通用定义见 §1）。
 gate1_lo = val_full["sharpe_ci95_lo"]
 gate1_status = gate1_validation_sharpe_geq_zero(gate1_lo)
 _gate1_phrase = {
@@ -1498,39 +1258,14 @@ print(f"  [{fmt_gate(gate2_status)}] Holdout strategy CI does not exclude zero n
 print(f"      {gate2_evidence}")
 
 # %% [markdown]
-# **What this analysis does not say.** The sp500_options holdout window
-# covers calendar-year 2021, a single period in which the equal-weight
-# straddle universe may represent an unusually favorable regime.
-# The holdout is too short and too regime-specific to support
-# conclusions about long-run behavior; the wide val→ho diff CI reflects
-# that small-sample regime more than long-run uncertainty. Selection
-# accounting lives in `cohort_metrics` per
-# `memory/UNCERTAINTY_ARCHITECTURE.md`: DSR raw / MP / ER, PBO,
-# k_variants, expected_max_sharpe, and min_trl_periods are queried from
-# the exact cross-family cohort (equal-weight baseline, ret_to_expiry)
-# and reported in Section 3 under its own leader's identity. The
-# separate linear-family PBO is suppressed because it has only two CSCV
-# combinations. The two near-zero nonnegative rows remain consistent with
-# the unresolved cohort-level DSR_ER reading.
-# Layer-2 factor
-# attribution uses FF5+MOM, which is structurally incomplete for a
-# short-vol strategy - gamma, vega, and theta exposures are not in the
-# linear span of those factors. A volatility-native attribution
-# (VIX/VVIX/term-structure/VRP) is the right model and lives in Ch20.
-# The kill conditions encoded in `setup.yaml`
-# (vrp_compression / gamma_loss_dominance / cost_erosion) are not
-# evaluated by a registry-only read; the universal CI gates substitute
-# for them in this notebook.
+# **本分析没有说明什么。** sp500_options 的留出窗口覆盖 2021 日历年，等权跨式组合股票池在该单一时期可能遇到了异常有利的市场状态。留出期太短且受单一市场状态影响过大，无法支持长期行为结论；验证期到留出期的差异置信区间较宽，更多反映小样本市场状态，而非长期不确定性。选择核算保存在 `cohort_metrics` 中，具体遵循 `memory/UNCERTAINTY_ARCHITECTURE.md`：从准确的跨家族队列（等权基线、ret_to_expiry）查询 DSR raw／MP／ER、PBO、k_variants、expected_max_sharpe 和 min_trl_periods，并在第 3 节以该队列自身领先者的身份报告。线性家族 PBO 单独抑制，因为只有两个 CSCV 组合。两条接近零的非负行仍与尚未解析的队列级 DSR_ER 结论相容。
+# 第 2 层因子归因使用 FF5+MOM；对于做空波动率策略，该模型在结构上并不完整——gamma、vega 和 theta 敞口不在这些因子的线性张成空间内。此类策略更适合采用波动率本身相关的归因模型（VIX／VVIX／期限结构／VRP），该模型属于第 20 章扩展。仅读取注册表无法评估 `setup.yaml` 中定义的停止条件（vrp_compression / gamma_loss_dominance / cost_erosion）；本 notebook 以通用置信区间门槛替代这些条件。
 
 # %% [markdown]
-# **Forward pointer to Ch20.** This case study contributes the
-# equity-options HTM datapoint to Ch20 nb04's cost-survival
-# comparison; the §6 holdout-strategy-vs-EW-benchmark reading
-# feeds Ch20 nb05's decay-classification table after the case record is
-# frozen.
+# **指向第 20 章的后续内容。** 本案例研究会向第 20 章 nb04 的成本存活比较提供股票期权 HTM 数据点；案例记录冻结后，§6 的留出期策略与等权基线比较将进入第 20 章 nb05 的衰减分类表。
 
 # %% [markdown]
-# Encode the accepted configuration identity and operating specification.
+# 编码已接受的配置身份和运行规格。
 
 # %%
 rank1_assessment = {
@@ -1553,7 +1288,7 @@ rank1_assessment = {
 }
 
 # %% [markdown]
-# Preserve the selected configuration's uncertainty-aware headline metrics.
+# 保留所选配置带不确定性度量的主要指标。
 
 # %%
 headline_assessment = {
@@ -1591,15 +1326,12 @@ headline_assessment = {
 }
 
 # %% [markdown]
-# Record the exact search cohort and its correctly attributed DSR and PBO
-# diagnostics.
+# 记录准确的搜索队列及其归属正确的 DSR 和 PBO 诊断。
 
 # %%
 selection_assessment = {
     "architecture": "cohort_metrics",
-    # Both derived from the row actually fetched above, not restated. The literals here named
-    # the signal stage and the primary label, and the cohort is fetched at the selected configuration's stage,
-    # so a serialized assessment attributed an allocation-stage cohort to the baseline.
+# 两者均从上方实际读取的行推导，而非重新声明。此处的字面量原本指定信号阶段和主要标签，但读取队列时却使用所选配置所属阶段，因此序列化评估会把配置阶段队列错误归属为基线。
     "cohort_layer": f"stagelabel/({_lineage['val_stage']}, {PRIMARY_LABEL})",
     "metric_subject": (
         f"cross-family {_lineage['val_stage']} leader "
@@ -1637,8 +1369,7 @@ selection_assessment = {
 }
 
 # %% [markdown]
-# Mark FF5+MOM attribution as diagnostic because it omits volatility-native
-# option exposures.
+# 将 FF5+MOM 归因标记为诊断，因为它未包含期权特有的波动率敞口。
 
 # %%
 factor_assessment = {
@@ -1660,7 +1391,7 @@ factor_assessment = {
 }
 
 # %% [markdown]
-# Combine equal-weight comparisons with the diagnostic factor attribution.
+# 将等权比较结果与诊断性因子归因合并。
 
 # %%
 benchmark_assessment = {
@@ -1679,7 +1410,7 @@ benchmark_assessment = {
 }
 
 # %% [markdown]
-# Record the accepted one-time holdout and both stored paired comparisons.
+# 记录已接受的唯一一次留出期评估及已存储的两项配对比较。
 
 # %%
 holdout_assessment = {
@@ -1709,7 +1440,7 @@ holdout_assessment = {
 }
 
 # %% [markdown]
-# Preserve the exact search-surface context used by the case assessment.
+# 保留案例评估所依据的准确搜索空间背景。
 
 # %%
 search_ctx = ctx
@@ -1725,8 +1456,7 @@ search_assessment = {
 }
 
 # %% [markdown]
-# Serialize the universal gate results without promoting them to a
-# cross-case-study conclusion.
+# 序列化通用门槛的结果，但不将其提升为跨案例研究结论。
 
 # %%
 gate_assessment = {
@@ -1735,7 +1465,7 @@ gate_assessment = {
 }
 
 # %% [markdown]
-# Point downstream consumers to the frozen case-level surfaces they may use.
+# 为下游使用方提供其可读取的已冻结案例级数据面入口。
 
 # %%
 ch20_handoff = {
@@ -1748,7 +1478,7 @@ ch20_handoff = {
 }
 
 # %% [markdown]
-# Assemble and write the final case-level strategy assessment.
+# 汇总并写出最终的案例级策略评估。
 
 # %%
 assessment = {

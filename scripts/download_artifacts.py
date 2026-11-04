@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Download pre-computed model artifacts from GitHub releases.
+"""从 GitHub Release 下载预计算模型文件。
 
-These artifacts contain registry databases, model predictions, and backtest
-results that allow readers to run strategy notebooks (Ch16-20) and insight
-notebooks (Ch11-15) without first training all models.
+文件包括 registry 数据库、模型预测和回测结果。读者无需先训练全部模型，即可运行
+第 16-20 章策略 notebook 和第 11-15 章分析 notebook。
 
-The artifacts are published as a GitHub release asset and are added as the
-case-study chapters roll out; until that release lands, the notebooks still
-run end to end from scratch (the artifacts only skip retraining).
+这些文件随案例章节发布，作为 GitHub Release asset 提供。在对应 Release 发布前，
+notebook 仍可从头完整运行；预计算文件只用于跳过重复训练。
 
-Usage:
-    python scripts/download_artifacts.py                    # all case studies
-    python scripts/download_artifacts.py --cs etfs          # single case study
-    python scripts/download_artifacts.py --cs etfs --force  # re-download
-    python scripts/download_artifacts.py --list             # show available
+用法：
+    python scripts/download_artifacts.py                    # 全部案例研究
+    python scripts/download_artifacts.py --cs etfs          # 单个案例研究
+    python scripts/download_artifacts.py --cs etfs --force  # 重新下载
+    python scripts/download_artifacts.py --list             # 列出可用文件
 """
 
 import argparse
@@ -33,15 +31,14 @@ from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# GitHub release configuration
+# GitHub Release 配置
 GITHUB_REPO = "stefan-jansen/machine-learning-for-trading"
 RELEASE_TAG = "v3.1.0-artifacts"
 BASE_URL = f"https://github.com/{GITHUB_REPO}/releases/download/{RELEASE_TAG}"
 
-# Case studies served from a release other than RELEASE_TAG. v3.1 rebuilt all nine, so this
-# is empty; it earns its place because a later release need not rebuild every bundle, and the
-# download URL, the gh fallback and the failure hint all have to follow the bundle rather than
-# the newest tag. The tests drive it with an injected entry.
+# 从 RELEASE_TAG 以外的版本提供产物的案例研究。v3.1 重建了全部九个案例，因此这里为空；
+# 保留此项是因为后续版本未必重建每个包，而下载 URL、gh 回退方式和失败提示
+# 都必须跟随包所在的版本，而不是最新标签。测试通过注入条目来覆盖这一情况。
 ARTIFACT_RELEASE: dict[str, str] = {}
 
 CASE_STUDIES = [
@@ -56,10 +53,9 @@ CASE_STUDIES = [
     "us_equities_panel",
 ]
 
-# Bundles too large for a single GitHub release asset, which is capped at 2 GB.
-# They are uploaded as `<cs>.tar.gz.part00`, `.part01`, ... and concatenated back
-# into the tarball before anything is verified, so the whole-file checksum in
-# ARTIFACT_SHA256 still decides whether the download is good.
+# 超过单个 GitHub Release asset 的 2 GB 上限的包。
+# 它们以 `<cs>.tar.gz.part00`、`.part01`、…… 的形式上传，并在执行任何校验前
+# 拼接回 tarball，因此仍由 ARTIFACT_SHA256 中的完整文件校验和判断下载是否正确。
 ARTIFACT_PARTS: dict[str, int] = {
     "nasdaq100_microstructure": 2,
     "us_equities_panel": 2,
@@ -81,7 +77,7 @@ ARTIFACT_SHA256 = {
 
 
 def release_hint(*tags: str) -> str:
-    """The failure hint has to name the releases the caller was actually reading."""
+    """失败提示必须指明调用者实际读取的发布版本。"""
     unique = sorted(set(tags) or {RELEASE_TAG})
     names = ", ".join(unique)
     noun = "release" if len(unique) == 1 else "releases"
@@ -94,7 +90,7 @@ def release_hint(*tags: str) -> str:
 
 
 def _get_github_token() -> str | None:
-    """Get GitHub token from env or gh CLI."""
+    """从环境变量或 gh CLI 获取 GitHub token。"""
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         return token
@@ -106,7 +102,7 @@ def _get_github_token() -> str | None:
 
 
 def _tag_from_url(url: str) -> str:
-    """The release a download URL points at. Not every asset comes from the latest one."""
+    """下载 URL 指向的发布版本。并非每个 asset 都来自最新版本。"""
     parts = PurePosixPath(urllib.parse.urlsplit(url).path).parts
     if "download" in parts:
         index = parts.index("download")
@@ -116,7 +112,7 @@ def _tag_from_url(url: str) -> str:
 
 
 def _download_with_gh(url: str, dest: Path, desc: str) -> bool:
-    """Download using gh CLI (handles auth automatically)."""
+    """使用 gh CLI 下载（自动处理认证）。"""
     asset_name = PurePosixPath(urllib.parse.urlsplit(url).path).name
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -149,7 +145,7 @@ def _download_with_gh(url: str, dest: Path, desc: str) -> bool:
 
 
 def download_file(url: str, dest: Path, desc: str) -> bool:
-    """Download a file with progress reporting. Uses token auth if available."""
+    """下载文件并报告进度；可用时使用 token 认证。"""
     token = _get_github_token()
     try:
         req = urllib.request.Request(url)
@@ -194,12 +190,12 @@ def download_file(url: str, dest: Path, desc: str) -> bool:
 
 
 def _release_tag(cs_id: str) -> str:
-    """The release this case study's bundle comes from, which is not always the latest."""
+    """本案例研究的包所属的发布版本，未必是最新版本。"""
     return ARTIFACT_RELEASE.get(cs_id, RELEASE_TAG)
 
 
 def _base_url(cs_id: str) -> str:
-    """Where this case study's assets live, which is not always the current release."""
+    """本案例研究的 asset 所在的位置，未必在当前发布版本中。"""
     tag = ARTIFACT_RELEASE.get(cs_id)
     if tag is None:
         return BASE_URL
@@ -207,7 +203,7 @@ def _base_url(cs_id: str) -> str:
 
 
 def _fetch_parts(cs_id: str, count: int, dest: Path) -> bool:
-    """Download a split bundle and concatenate it back into one tarball."""
+    """下载分片包并将其拼接回一个 tarball。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     parts: list[Path] = []
     try:
@@ -261,17 +257,17 @@ def _verify_run_log(run_log: Path) -> None:
             raise ValueError(f"artifact checksum mismatch: {relative}")
 
     registry = run_log / "registry.db"
-    # A bundle that ships an uncheckpointed write-ahead log cannot be read correctly once it is
-    # installed: the tree is left unwritable, so `mode=ro` cannot create the `-shm` sidecar it
-    # needs to replay the log, and `immutable=1` reads the pre-WAL main file instead - which can
-    # be missing the tables entirely. Neither the checksums nor the integrity check below would
-    # notice, because both describe the files as shipped. Refuse the bundle instead.
+    # 带有尚未执行检查点操作的预写日志的包，在安装后无法正确读取：
+    # 目录树不可写，因此 `mode=ro` 无法创建重放日志所需的 `-shm` 辅助文件，
+    # 而 `immutable=1` 会读取应用 WAL 之前的主文件，其中可能完全没有这些表。
+    # 校验和与下方的完整性检查都无法发现此问题，因为它们描述的都是发布时的文件。
+    # 因此拒绝这个包。
     wal = registry.with_name(registry.name + "-wal")
     if wal.is_file() and wal.stat().st_size > 0:
         raise ValueError("Bundle ships an uncheckpointed registry write-ahead log")
 
-    # Nothing is writing this tree - it was just extracted and checksum-verified - so the
-    # integrity check reads the main file directly.
+    # 没有任何进程在写入这个目录树：它刚解压并通过校验和验证，
+    # 因此完整性检查直接读取主文件。
     uri = f"file:{registry.resolve()}?mode=ro&immutable=1"
     with sqlite3.connect(uri, uri=True) as connection:
         integrity = connection.execute("PRAGMA integrity_check").fetchone()
@@ -298,7 +294,7 @@ def install_artifact_archive(
     repo_root: Path = REPO_ROOT,
     force: bool = False,
 ) -> Path:
-    """Verify and atomically install one case-study run log."""
+    """校验一个案例研究运行日志，并以原子方式安装。"""
     if _sha256(archive) != expected_sha256:
         raise ValueError(f"{cs_id} archive checksum mismatch")
 
@@ -344,13 +340,13 @@ def install_artifact_archive(
 
 
 def has_artifacts(cs_id: str) -> bool:
-    """Check if a case study already has artifacts."""
+    """检查案例研究是否已有预计算文件。"""
     cs_dir = REPO_ROOT / "case_studies" / cs_id / "run_log"
     return (cs_dir / "registry.db").exists() and (cs_dir / ".release/SHA256SUMS").exists()
 
 
 def download_case_study(cs_id: str, force: bool = False) -> bool:
-    """Download and extract artifacts for one case study."""
+    """下载并解压单个案例研究的预计算文件。"""
     if has_artifacts(cs_id) and not force:
         print(f"  {cs_id}: already has artifacts (use --force to re-download)")
         return True
@@ -412,7 +408,7 @@ def main():
 
     cs_list = [args.cs] if args.cs else [cs for cs in CASE_STUDIES if cs in ARTIFACT_SHA256]
 
-    # Validate
+    # 校验参数
     for cs in cs_list:
         if cs not in CASE_STUDIES:
             print(f"Unknown case study: {cs}")
@@ -424,7 +420,7 @@ def main():
         print(f"Source: https://github.com/{GITHUB_REPO}/releases/download/{tag}")
     print()
 
-    # Ensure cache dir
+    # 确保缓存目录存在
     (REPO_ROOT / ".cache").mkdir(exist_ok=True)
 
     success = 0
@@ -435,7 +431,7 @@ def main():
         else:
             failed.append(cs_id)
 
-    # Clean up cache dir
+    # 清理缓存目录
     cache = REPO_ROOT / ".cache"
     if cache.exists() and not any(cache.iterdir()):
         cache.rmdir()

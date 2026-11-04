@@ -25,12 +25,11 @@ from utils.downloading import resolve_data_dir
 
 
 def sp500_data_dir(data_path: Path | None = None) -> Path:
-    """Where the loaders read this dataset from.
+    """加载函数读取该数据集的位置。
 
-    Not ``Path(__file__).parent``: the converter writes under ``$ML4T_DATA_PATH``,
-    which a reader may point outside the repository, and a build script anchored
-    to its own directory would then look in the wrong place and leave its output
-    somewhere the loaders never read.
+    不能使用 ``Path(__file__).parent``：转换器写入 ``$ML4T_DATA_PATH`` 下，
+    读者可能将它指向仓库外部。若构建脚本以自身目录为基准，就会在错误位置查找，
+    并将输出留在加载函数根本不会读取的位置。
     """
     return resolve_data_dir(data_path) / "equities" / "market" / "sp500"
 
@@ -72,9 +71,9 @@ def main() -> None:
     total_mb = 0.0
     for year in EDA_YEARS:
         t0 = time.time()
-        # A reader may have converted only part of the archive. Skipping a year
-        # with no chains beats a polars schema error naming a glob;
-        # build_options_straddles_raw.py already does the same.
+        # 读者可能只转换了档案的一部分。没有期权链的年份应跳过，
+        # 好过抛出只显示文件匹配模式的 Polars 数据结构错误；
+        # build_options_straddles_raw.py 已采用相同做法。
         if not list(RAW_DIR.glob(f"year={year}/*.parquet")):
             print(f"\n[{year}] No converted chains — skipping")
             continue

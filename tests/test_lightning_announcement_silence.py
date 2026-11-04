@@ -1,18 +1,10 @@
-"""Lightning's per-trainer banners must not reach the executed notebook.
+"""Lightning 每个 trainer 输出的横幅信息不得进入已执行的笔记本。
 
-A checkpointed Darts run builds one Lightning trainer per checkpoint increment, and each one
-announces the accelerator, the TPU count, the visible CUDA devices, a logging-service
-advertisement and the reason `fit` stopped. At eight folds and a hundred epochs in five-epoch
-steps that is a hundred and sixty announcements, and they land in the notebook as output entries
-between the results.
+A checkpointed Darts 运行会为每个检查点间隔构建一个 Lightning trainer；每个 trainer 都会报告加速器、TPU 数量、可见 CUDA 设备、日志服务广告，以及 `fit` 停止的原因。若有 8 个折、100 个 epoch 且每 5 个 epoch 设一个检查点，就会产生 160 条报告，并作为输出条目插入笔记本的结果之间。
 
-`_trainer_kwargs` already turns off the progress bar and the experiment logger. These are
-`rank_zero_info` records on Lightning's own loggers, which neither switch reaches, so they
-survived both. `tests/test_notebook_output_volume.py` caps the consequence; this pins the cause.
+`_trainer_kwargs` 已关闭进度条和实验日志记录器。这些报告是 Lightning 自身日志记录器发出的 `rank_zero_info` 消息，这两项设置都无法拦截，因此报告仍然会出现。`tests/test_notebook_output_volume.py` 限制其造成的影响；本测试则固定检查问题原因。
 
-The test drives real `logging` calls rather than reading the level back, because the level that
-matters is the effective one - a handler on a parent logger still emits a record the child would
-have passed on. Asserting `getLevel()` would pass on a configuration that still prints.
+本测试实际调用 `logging`，而不是读取日志级别；因为起作用的是最终生效的级别——父日志记录器上的 handler 仍会输出子日志记录器传递上来的消息。若仅断言 `getLevel()`，即使配置仍会打印消息，也可能通过。
 """
 
 from __future__ import annotations
@@ -47,7 +39,7 @@ def test_an_announcement_is_dropped(name: str, caplog: pytest.LogCaptureFixture)
 
 @pytest.mark.parametrize("name", _LIGHTNING_ANNOUNCEMENT_LOGGERS)
 def test_a_real_warning_still_gets_through(name: str, caplog: pytest.LogCaptureFixture) -> None:
-    """Silencing the banners must not silence Lightning telling us something is wrong."""
+    """屏蔽横幅信息时，仍须保留 Lightning 的错误警告。"""
     silence_lightning_announcements()
     with caplog.at_level(logging.DEBUG):
         logging.getLogger(name).warning("checkpoint directory is not empty")
@@ -57,10 +49,9 @@ def test_a_real_warning_still_gets_through(name: str, caplog: pytest.LogCaptureF
 
 
 def test_building_trainer_kwargs_silences_them() -> None:
-    """The suppression travels with the trainer configuration rather than needing a second call.
+    """抑制设置随 trainer 配置一并生效，无需再单独调用一次。
 
-    Every Darts entry point in this module goes through `_trainer_kwargs`, so a caller cannot
-    build a trainer and forget to silence it.
+    本模块中的每个 Darts 入口都会经过 `_trainer_kwargs`，因此调用方不会遗漏横幅抑制设置。
     """
     for name in _LIGHTNING_ANNOUNCEMENT_LOGGERS:
         logging.getLogger(name).setLevel(logging.INFO)

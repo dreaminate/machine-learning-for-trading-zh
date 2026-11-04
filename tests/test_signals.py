@@ -1,20 +1,16 @@
-"""Tests for case_studies/utils/signals.py — prediction → weight contracts.
+"""测试 case_studies/utils/signals.py 的“预测→权重”契约。
 
-Signal construction sits on the critical path between every model and every
-backtest. A silent behavior change here would corrupt every Ch16-20
-strategy result. These tests pin the observable contracts:
+信号构造位于全部模型与回测之间的关键路径；这里的静默行为变化会污染第 16-20 章的
+全部策略结果。测试固定以下可观测契约：
 
-- threshold / percentile cutoffs are applied with the documented
-  inequality semantics (``>`` for fixed threshold, ``>=`` for cross-
-  sectional percentile, ``>`` for rolling)
-- long-short variants produce symmetric signals and weights
-- equal-weight top-K weights sum to 1 (or 0 for excluded assets), and
-  score-weighted weights sum to 1 with score-proportional magnitudes
-- the config dispatcher routes every documented method and raises on
-  unknowns
-- ``direction=short_only`` is a pure sign flip of the weight column
-- zero-weight rows are filtered from the output
-- outputs are deterministic across repeated calls on the same input
+- threshold 与 percentile cutoff 使用文档约定的不等式：固定阈值为 ``>``，
+  横截面 percentile 为 ``>=``，滚动阈值为 ``>``；
+- long-short 变体生成对称的信号与权重；
+- 等权 top-K 权重和为 1，剔除资产为 0；按 score 加权时权重和为 1，幅度与 score 成比例；
+- 配置 dispatcher 可路由全部已记录方法，并对未知方法报错；
+- ``direction=short_only`` 只对权重列取反；
+- 输出会过滤零权重行；
+- 对相同输入重复调用时，输出保持确定性。
 """
 
 from __future__ import annotations
@@ -34,13 +30,13 @@ from case_studies.utils.signals import (
 )
 
 # -----------------------------------------------------------------------------
-# Fixtures
+# 测试夹具
 # -----------------------------------------------------------------------------
 
 
 @pytest.fixture
 def predictions_2d5s() -> pl.DataFrame:
-    """2 timestamps × 5 symbols (A–E), y_score ascending per date."""
+    """2 个时间戳 × 5 个标的（A-E），每个日期内 y_score 递增。"""
     return pl.DataFrame(
         {
             "timestamp": ["2024-01-01"] * 5 + ["2024-01-02"] * 5,
@@ -52,7 +48,7 @@ def predictions_2d5s() -> pl.DataFrame:
 
 @pytest.fixture
 def predictions_2d6s() -> pl.DataFrame:
-    """2 timestamps × 6 symbols (A–F) for even-split top/bottom tests."""
+    """2 个时间戳 × 6 个标的（A-F），用于对称 top/bottom 测试。"""
     return pl.DataFrame(
         {
             "timestamp": ["2024-01-01"] * 6 + ["2024-01-02"] * 6,
@@ -64,7 +60,7 @@ def predictions_2d6s() -> pl.DataFrame:
 
 @pytest.fixture
 def predictions_rolling() -> pl.DataFrame:
-    """50 timestamps × 2 symbols for rolling-window tests."""
+    """50 个时间戳 × 2 个标的，用于滚动窗口测试。"""
     rng = np.random.default_rng(42)
     ts = pl.date_range(pl.date(2024, 1, 1), pl.date(2024, 2, 19), "1d", eager=True)
     rows = [(t, s, float(rng.random())) for s in ("A", "B") for t in ts]
@@ -79,9 +75,9 @@ def predictions_rolling() -> pl.DataFrame:
 
 
 def test_fixed_threshold_long_only_strict_greater_than(predictions_2d5s) -> None:
-    """signal=1 iff score > threshold (strict). At-threshold scores get 0."""
+    """仅当 score 严格大于 threshold 时 signal=1；等于阈值时为 0。"""
     out = fixed_threshold_signal(predictions_2d5s, threshold=0.5, signal_type="long_only")
-    # 0.5 → 0 (not strictly >); 0.7/0.9/0.6/0.8/1.0 → 1
+    # 0.5 → 0（并非严格大于）；0.7/0.9/0.6/0.8/1.0 → 1
     expected = [0, 0, 0, 1, 1, 0, 0, 1, 1, 1]
     assert out["signal"].to_list() == expected
 
@@ -98,7 +94,7 @@ def test_fixed_threshold_preserves_row_count_and_columns(predictions_2d5s) -> No
 
 
 def test_fixed_threshold_long_short_uses_symmetric_mirror() -> None:
-    """long_short with threshold=0.7 → above 0.7 → 1, below (1-0.7)=0.3 → -1."""
+    """long_short 在 threshold=0.7 时，高于 0.7 为 1，低于 0.3 为 -1。"""
     df = pl.DataFrame({"y_score": [0.1, 0.4, 0.5, 0.6, 0.9]})
     out = fixed_threshold_signal(df, threshold=0.7, signal_type="long_short")
     assert out["signal"].to_list() == [-1, 0, 0, 0, 1]
@@ -121,9 +117,9 @@ def test_rolling_percentile_adds_threshold_column(predictions_rolling) -> None:
 
 
 def test_rolling_percentile_early_window_has_null_threshold(predictions_rolling) -> None:
-    """First window-1 rows per asset have insufficient history → null threshold."""
+    """每个标的前 window-1 行历史不足，threshold 应为 null。"""
     out = rolling_percentile_signal(predictions_rolling, window=10, percentile=80.0)
-    # 2 symbols × (window-1=9) early rows = 18 nulls
+    # 2 个标的 × 各自前 window-1=9 行 = 18 个 null
     assert out["rolling_threshold"].null_count() == 18
 
 
@@ -133,15 +129,14 @@ def test_rolling_percentile_long_short_adds_both_thresholds(predictions_rolling)
     )
     assert "rolling_threshold" in out.columns
     assert "rolling_lower_threshold" in out.columns
-    # Must produce at least one long and one short signal with random data
+    # 随机数据中至少应产生一个多头信号和一个空头信号
     counts = dict(out.group_by("signal").len().iter_rows())
     assert counts.get(1, 0) > 0
     assert counts.get(-1, 0) > 0
 
 
 def test_rolling_percentile_per_asset_independence() -> None:
-    """Each asset computes its own rolling quantile — asset ordering shouldn't
-    change its own signal sequence."""
+    """每个标的独立计算滚动分位数，标的排列顺序不应改变其自身信号序列。"""
     ts = pl.date_range(pl.date(2024, 1, 1), pl.date(2024, 1, 20), "1d", eager=True)
     rows_a = [(t, "A", float(i)) for i, t in enumerate(ts)]
     rows_b = [(t, "B", float(-i)) for i, t in enumerate(ts)]
@@ -161,21 +156,21 @@ def test_rolling_percentile_per_asset_independence() -> None:
 
 
 def test_cs_percentile_long_only_at_or_above_cutoff(predictions_2d5s) -> None:
-    """cs_percentile uses ``>=`` — score equal to the threshold gets a signal.
+    """cs_percentile 使用 ``>=``，因此等于阈值的 score 也会获得信号。
 
-    At percentile=80 with 5 symbols, the 80th percentile interpolates to the
-    second-highest score. With ascending scores D=0.7, E=0.9 for date 1,
-    cs_threshold=0.7 and both D and E get signal=1.
+    当 5 个标的采用 ``percentile=80`` 时，第 80 百分位插值结果为第二高分。
+    第一个日期的分数递增且 D=0.7、E=0.9，因此 ``cs_threshold=0.7``，
+    D 与 E 的 ``signal`` 均为 1。
     """
     out = cross_sectional_percentile_signal(predictions_2d5s, percentile=80.0).sort(
         "timestamp", "symbol"
     )
-    # Per date, top 2 by score should be selected
-    assert out.filter(pl.col("signal") == 1).height == 4  # 2 dates × 2 winners
+    # 每个日期应选择 score 最高的两个标的
+    assert out.filter(pl.col("signal") == 1).height == 4  # 2 个日期 × 2 个入选标的
 
 
 def test_cs_percentile_threshold_differs_per_timestamp(predictions_2d5s) -> None:
-    """Different dates have different score distributions → different thresholds."""
+    """不同日期的 score 分布不同，threshold 也应不同。"""
     out = cross_sectional_percentile_signal(predictions_2d5s, percentile=80.0)
     per_date = out.group_by("timestamp").agg(pl.col("cs_threshold").first()).sort("timestamp")
     thresholds = per_date["cs_threshold"].to_list()
@@ -210,35 +205,35 @@ def test_equal_weight_top_k_selects_exactly_k_assets_per_date(predictions_2d5s) 
 
 
 def test_equal_weight_top_k_picks_highest_scores(predictions_2d5s) -> None:
-    """With ascending scores A..E, top 2 should always be D and E."""
+    """score 按 A-E 递增时，前两名始终应为 D、E。"""
     out = build_target_weights(predictions_2d5s, method="equal_weight_top_k", top_k=2)
     selected = set(out["symbol"].unique().to_list())
     assert selected == {"D", "E"}
 
 
 def test_equal_weight_top_k_long_short_weights_are_symmetric(predictions_2d6s) -> None:
-    """long_short top_k=2 with 6 symbols: 2 long @+0.5, 2 short @-0.5, 2 zero (dropped)."""
+    """6 个标的、long_short top_k=2 时，应有 2 个 +0.5、2 个 -0.5，另 2 个零权重被过滤。"""
     out = build_target_weights(
         predictions_2d6s, method="equal_weight_top_k", top_k=2, long_short=True
     )
     longs = out.filter(pl.col("weight") > 0)
     shorts = out.filter(pl.col("weight") < 0)
-    assert longs.height == 4  # 2 dates × 2 longs
+    assert longs.height == 4  # 2 个日期 × 2 个多头
     assert shorts.height == 4
-    # Magnitudes equal
+    # 多空两侧的权重绝对值相等
     assert all(abs(w - 0.5) < 1e-9 for w in longs["weight"])
     assert all(abs(w + 0.5) < 1e-9 for w in shorts["weight"])
 
 
 def test_equal_weight_top_k_clamps_when_k_exceeds_n_assets(predictions_2d5s) -> None:
-    """Asking for top_k=100 with 5 assets per date → selects all 5, weights = 1/5."""
+    """每个日期仅 5 个标的时，top_k=100 应选择全部 5 个，权重均为 1/5。"""
     out = build_target_weights(predictions_2d5s, method="equal_weight_top_k", top_k=100)
-    assert out.height == 10  # all rows survive
+    assert out.height == 10  # 所有行均保留
     assert all(abs(w - 0.2) < 1e-9 for w in out["weight"])
 
 
 def test_equal_weight_top_k_filters_zero_weights(predictions_2d5s) -> None:
-    """The helper strips zero-weight rows from the output."""
+    """辅助函数应从输出中删除零权重行。"""
     out = build_target_weights(predictions_2d5s, method="equal_weight_top_k", top_k=2)
     assert (out["weight"] == 0.0).sum() == 0
 
@@ -262,7 +257,7 @@ def test_score_weighted_top_k_long_only_weights_sum_to_1(predictions_2d5s) -> No
 
 
 def test_score_weighted_top_k_weight_proportional_to_abs_score(predictions_2d6s) -> None:
-    """Top 2 of [0.8, 0.9] → weights 0.8/1.7 ≈ 0.4706 and 0.9/1.7 ≈ 0.5294."""
+    """[0.8, 0.9] 的前两名权重应为 0.8/1.7 和 0.9/1.7。"""
     out = build_target_weights(predictions_2d6s, method="score_weighted_top_k", top_k=2).sort(
         "timestamp", "symbol"
     )
@@ -279,12 +274,12 @@ def test_score_weighted_top_k_deterministic(predictions_2d6s) -> None:
 
 
 # -----------------------------------------------------------------------------
-# build_target_weights — inverse_vol (placeholder path: equal weight)
+# build_target_weights — inverse_vol（占位路径：等权）
 # -----------------------------------------------------------------------------
 
 
 def test_inverse_vol_placeholder_uses_equal_weight(predictions_2d5s) -> None:
-    """inverse_vol is documented as a placeholder — same output as equal_weight_top_k."""
+    """inverse_vol 当前为占位实现，输出应与 equal_weight_top_k 相同。"""
     eq = build_target_weights(predictions_2d5s, method="equal_weight_top_k", top_k=2)
     iv = build_target_weights(predictions_2d5s, method="inverse_vol", top_k=2)
     assert_frame_equal(
@@ -294,7 +289,7 @@ def test_inverse_vol_placeholder_uses_equal_weight(predictions_2d5s) -> None:
 
 
 # -----------------------------------------------------------------------------
-# build_target_weights_from_config — dispatcher
+# build_target_weights_from_config — 分发器
 # -----------------------------------------------------------------------------
 
 
@@ -307,11 +302,11 @@ def test_from_config_equal_weight_top_k_matches_direct_call(predictions_2d5s) ->
 
 
 def test_from_config_decile_long_short_on_small_universe(predictions_2d6s) -> None:
-    """6 symbols, decile → top_cutoff=floor(6/10)=0 clipped to 1 → 1 long, 1 short."""
+    """6 个标的按 decile 分组时，top_cutoff=floor(6/10)=0，再截断为 1，得到 1 多 1 空。"""
     out = build_target_weights_from_config(predictions_2d6s, {"method": "decile_long_short"}).sort(
         "timestamp", "symbol"
     )
-    # Per date: 1 long @ +1.0 (top score), 1 short @ -1.0 (bottom score)
+    # 每个日期：最高分标的为 1 个 +1.0 多头，最低分标的为 1 个 -1.0 空头
     assert out.height == 4
     assert sorted(out["weight"].unique().to_list()) == [-1.0, 1.0]
 
@@ -321,7 +316,7 @@ def test_from_config_cross_sectional_percentile(predictions_2d5s) -> None:
         predictions_2d5s,
         {"method": "cross_sectional_percentile", "percentile": 80.0},
     )
-    # Top 2 assets per date → weights sum to 1 per date
+    # 每个日期选择前 2 个标的，因此逐日权重之和为 1
     per_date = out.group_by("timestamp").agg(pl.col("weight").sum())
     for w in per_date["weight"].to_list():
         assert abs(w - 1.0) < 1e-9
@@ -331,8 +326,8 @@ def test_from_config_fixed_threshold_selects_above_cutoff(predictions_2d5s) -> N
     out = build_target_weights_from_config(
         predictions_2d5s, {"method": "fixed_threshold", "threshold": 0.5}
     )
-    # Per date: D (0.7), E (0.9) → 2 assets @ 0.5 each, sum to 1 on date 1.
-    # Date 2: C (0.6), D (0.8), E (1.0) → 3 assets @ 1/3 each.
+    # 日期 1：D (0.7)、E (0.9) 两个标的各占 0.5，合计为 1。
+    # 日期 2：C (0.6)、D (0.8)、E (1.0) 三个标的各占 1/3。
     date1 = out.filter(pl.col("timestamp") == pl.date(2024, 1, 1))
     date2 = out.filter(pl.col("timestamp") == pl.date(2024, 1, 2))
     assert date1.height == 2 and abs(date1["weight"].sum() - 1.0) < 1e-9
@@ -340,7 +335,7 @@ def test_from_config_fixed_threshold_selects_above_cutoff(predictions_2d5s) -> N
 
 
 def test_from_config_short_only_negates_weights(predictions_2d5s) -> None:
-    """direction=short_only flips signs; magnitudes identical to long_only."""
+    """direction=short_only 只翻转符号，绝对权重与 long_only 相同。"""
     long_w = build_target_weights_from_config(
         predictions_2d5s, {"method": "equal_weight_top_k", "top_k": 2}
     )
@@ -348,7 +343,7 @@ def test_from_config_short_only_negates_weights(predictions_2d5s) -> None:
         predictions_2d5s,
         {"method": "equal_weight_top_k", "top_k": 2, "direction": "short_only"},
     )
-    # Sort and pair up, then verify the negation contract
+    # 排序并逐项配对，再核对取反契约
     long_sorted = long_w.sort("timestamp", "symbol")
     short_sorted = short_w.sort("timestamp", "symbol")
     assert long_sorted["symbol"].to_list() == short_sorted["symbol"].to_list()
@@ -372,14 +367,14 @@ def test_from_config_rejects_unknown_direction(predictions_2d5s) -> None:
 
 
 def test_from_config_quintile_long_short_uses_5_buckets(predictions_2d5s) -> None:
-    """quintile with 5 assets → top_cutoff=1 → 1 long, 1 short per date."""
+    """5 个标的按 quintile 分组时 top_cutoff=1，每个日期应有 1 多 1 空。"""
     out = build_target_weights_from_config(predictions_2d5s, {"method": "quintile_long_short"})
     per_date = out.group_by("timestamp").agg(pl.col("symbol").count().alias("n"))
-    assert per_date["n"].to_list() == [2, 2]  # 1 long + 1 short each date
+    assert per_date["n"].to_list() == [2, 2]  # 每个日期 1 多 1 空
 
 
 # -----------------------------------------------------------------------------
-# Determinism
+# 确定性
 # -----------------------------------------------------------------------------
 
 
@@ -402,13 +397,13 @@ def test_build_target_weights_deterministic(predictions_2d5s) -> None:
 
 
 # -----------------------------------------------------------------------------
-# per_symbol_rolling_percentile_signal — stay_q extension
+# per_symbol_rolling_percentile_signal — stay_q 扩展
 # -----------------------------------------------------------------------------
 
 
 @pytest.fixture
 def per_symbol_intraday() -> pl.DataFrame:
-    """30 days × 2 symbols × 14 bars/day; deterministic seeded scores."""
+    """30 天 × 2 个标的 × 每日 14 根 bar；score 使用固定 seed。"""
     from datetime import datetime, timedelta
 
     rng = np.random.default_rng(11)
@@ -424,7 +419,7 @@ def per_symbol_intraday() -> pl.DataFrame:
 
 
 def test_per_symbol_default_excludes_stay_thresh(per_symbol_intraday) -> None:
-    """When stay_q is None, stay_thresh column is NOT present (back-compat)."""
+    """stay_q 为 None 时不应出现 stay_thresh 列，以保持向后兼容。"""
     out = per_symbol_rolling_percentile_signal(
         per_symbol_intraday,
         long_q=0.80,
@@ -436,7 +431,7 @@ def test_per_symbol_default_excludes_stay_thresh(per_symbol_intraday) -> None:
 
 
 def test_per_symbol_stay_q_adds_stay_thresh(per_symbol_intraday) -> None:
-    """When stay_q is set, stay_thresh column is added; non-null after warm-up."""
+    """设置 stay_q 后应增加 stay_thresh 列，并在 warm-up 后非空。"""
     out = per_symbol_rolling_percentile_signal(
         per_symbol_intraday,
         long_q=0.80,
@@ -445,24 +440,22 @@ def test_per_symbol_stay_q_adds_stay_thresh(per_symbol_intraday) -> None:
         stay_q=0.40,
     )
     assert "stay_thresh" in out.columns
-    # After warm-up (~5 sessions = 70 bars per symbol), stay_thresh should be non-null
+    # 预热结束后（每个标的约 5 个交易时段，即 70 根 bar），stay_thresh 应为非空
     by_sym = out.group_by("symbol").agg(pl.col("stay_thresh").is_not_null().sum().alias("n"))
     for n in by_sym["n"].to_list():
-        assert n > 100  # well past warm-up of W//2 = 70
+        assert n > 100  # 已充分超过 W//2=70 的预热长度
 
 
 def test_per_symbol_stay_thresh_monotonic_in_stay_q(per_symbol_intraday) -> None:
-    """stay_thresh must increase monotonically with stay_q, and thus stay below
-    the entry threshold (long_q) for any stay_q < long_q.
+    """``stay_thresh`` 必须随 ``stay_q`` 单调递增。
 
-    long_thresh is dropped from the output, and the function forbids
-    ``stay_q == long_q``, so we cannot read long_thresh directly. Instead we
-    verify the underlying invariant black-box: a lower stay_q must yield a
-    stay_thresh at or below a higher stay_q's on the same row. Since the entry
-    threshold is the long_q quantile, monotonicity transitively guarantees
-    every ``stay_q < long_q`` threshold sits below it. This catches a sign flip
-    between stay_thresh and long_thresh, unlike the previous tautological
-    "score exceeds the threshold that fired it" check.
+    因此，只要 ``stay_q < long_q``，持有阈值就应低于入场阈值。输出会删除
+    ``long_thresh``，函数也禁止 ``stay_q == long_q``，所以无法直接读取入场阈值。
+    这里改用黑盒方式核对底层不变量：同一行中，较低 ``stay_q`` 产生的
+    ``stay_thresh`` 不得高于较高 ``stay_q`` 的结果。入场阈值是 ``long_q`` 分位数，
+    分位数单调性可进一步保证所有 ``stay_q < long_q`` 的阈值都位于其下方。
+    该检查能识别 ``stay_thresh`` 与 ``long_thresh`` 之间的符号翻转，优于此前
+    “score 超过触发自身的阈值”这一同义反复的检查。
     """
     kw = dict(long_q=0.80, lookback_days=10, bars_per_day=14)
     lo = per_symbol_rolling_percentile_signal(per_symbol_intraday, stay_q=0.40, **kw)
@@ -478,8 +471,8 @@ def test_per_symbol_stay_thresh_monotonic_in_stay_q(per_symbol_intraday) -> None
         .filter(pl.col("stay_thresh").is_not_null() & pl.col("stay_thresh_hi").is_not_null())
     )
 
-    assert joined.height > 100  # well past warm-up
-    # q=0.40 quantile must never exceed the q=0.79 quantile (< the q=0.80 entry).
+    assert joined.height > 100  # 已充分超过预热期
+    # q=0.40 分位数不得超过 q=0.79 分位数，后者仍低于 q=0.80 入场阈值。
     assert (joined["stay_thresh"] - joined["stay_thresh_hi"]).max() <= 1e-9
 
 

@@ -1,13 +1,11 @@
-"""The canonical validation ranking demotes a bankrupt member instead of refusing.
+"""canonical 验证排名应将破产成员排在末位，而不是拒绝整个集合。
 
-ml4t/agent-workspace#1079, canonical half. The preview half is
-`rank_by_validation_sharpe` in `cme_futures/research_workflow.py`, fixed in
-f84b0ec0; the two apply one rule and have to keep agreeing.
+ml4t/agent-workspace#1079，canonical 部分。preview 部分中的 `rank_by_validation_sharpe` 位于
+`cme_futures/research_workflow.py`，由提交 f84b0ec0 修复；
+两者使用同一规则，必须保持一致。
 
-The refusal here is not a filter that drops a row. The `sharpe.is_not_null()`
-filter removes the member, and then a height check finds fewer rows than the set
-has members and rejects the whole set. So a ruined member has to survive the
-filter to be ranked at all - adding a sort key alone changes nothing.
+这里的拒绝并非由某个筛选器删除行导致。`sharpe.is_not_null()` 会移除该成员，随后 height 检查发现剩余行数少于集合成员数，
+于是拒绝整个集合。因此破产成员必须先通过筛选才能参与排名；仅添加排序键不会改变任何结果。
 """
 
 from __future__ import annotations
@@ -68,49 +66,47 @@ def _rank(monkeypatch, rows, members, *, with_ruin: bool = True) -> list[str]:
 
 
 def test_a_bankrupt_member_ranks_last_rather_than_rejecting_the_set(monkeypatch) -> None:
-    """Eleven solvent members and one bankrupt one is a ranking of twelve."""
+    """十一名偿付能力正常的成员和一名破产成员，共构成十二个结果的排名。"""
     rows = [("solid", 1.2, 0.0), ("broke", None, 1.0), ("better", 2.0, 0.0)]
     assert _rank(monkeypatch, rows, ["solid", "broke", "better"]) == ["better", "solid", "broke"]
 
 
 def test_the_bankrupt_member_is_never_the_best(monkeypatch) -> None:
-    """`best_validation_sharpe` takes the head, so ordering last is the protection."""
+    """`best_validation_sharpe` 会取首项，因此将破产成员排在末位就是保护措施。"""
     rows = [("broke", None, 1.0), ("thin", -0.4, 0.0)]
     assert _rank(monkeypatch, rows, ["broke", "thin"])[0] == "thin"
 
 
 def test_bankrupt_members_break_their_tie_on_identity(monkeypatch) -> None:
-    """The same tie-break the rankable members get, for the same reason."""
+    """基于相同原因，破产成员也采用与可排名成员相同的平局处理规则。"""
     rows = [("b", None, 1.0), ("a", None, 1.0), ("live", 0.1, 0.0)]
     assert _rank(monkeypatch, rows, ["b", "a", "live"]) == ["live", "a", "b"]
 
 
 def test_a_null_sharpe_without_the_flag_still_rejects_the_set(monkeypatch) -> None:
-    """That is the other reason a Sharpe is null, and it is still an ineligible member."""
+    """这是 Sharpe 为空的另一种原因，但该成员仍不具备资格。"""
     rows = [("measured", 0.5, 0.0), ("unmeasured", None, 0.0)]
     with pytest.raises(ValueError, match="ineligible selection member"):
         _rank(monkeypatch, rows, ["measured", "unmeasured"])
 
 
 def test_a_registry_written_before_the_ruin_column_keeps_the_old_rule(monkeypatch) -> None:
-    """No column is not the same as no bankrupt member; there a null means one thing."""
+    """缺少该列不等于没有破产成员；在这种情况下，空值只表示一种含义。"""
     rows = [("measured", 0.5, None), ("unmeasured", None, None)]
     with pytest.raises(ValueError, match="ineligible selection member"):
         _rank(monkeypatch, rows, ["measured", "unmeasured"], with_ruin=False)
 
 
 def test_an_all_solvent_set_ranks_exactly_as_before(monkeypatch) -> None:
-    """The common case must not move."""
+    """常见情形的结果不得改变。"""
     rows = [("mid", 1.0, 0.0), ("top", 3.0, 0.0), ("low", -1.0, 0.0)]
     assert _rank(monkeypatch, rows, ["mid", "top", "low"]) == ["top", "mid", "low"]
 
 
 def test_a_set_whose_members_all_went_bankrupt_has_nothing_to_select(monkeypatch) -> None:
-    """Ordering last protects the selection only while something solvent is ahead.
+    """只有在前面仍有偿付能力正常的成员时，排在末位才足以保护选择结果。
 
-    `best_validation_sharpe` takes the head unconditionally, so an all-bankrupt set
-    would hand back a bankrupt selection - the outcome #920 exists to prevent,
-    reached through the fix for it.
+    `best_validation_sharpe` 无条件选取首项，因此全员破产的集合仍会返回破产成员；这正是 #920 试图避免的结果，也是此处修复所覆盖的情况。
     """
     rows = [("a", None, 1.0), ("b", None, 1.0)]
     with pytest.raises(ValueError, match="no solvent member to select"):

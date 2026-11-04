@@ -1,9 +1,6 @@
-"""The prediction dispersion guard, and what tier it applies at.
+"""预测离散度门控及其适用层级。
 
-`_validate_prediction_dispersion` had no test of its own: its only caller was
-`register_prediction_set`, so the bound was exercised through notebook runs and
-nowhere else. That is how a threshold calibrated on converged production fits
-came to gate a fixture that takes two optimizer steps.
+`_validate_prediction_dispersion` 此前没有专门测试；它唯一的调用方是 `register_prediction_set`，因此离散度阈值只会在运行笔记本时得到检验。于是，原本按已收敛的生产拟合校准的阈值，竟会用于仅执行两步优化器的测试夹具。
 """
 
 from __future__ import annotations
@@ -22,7 +19,7 @@ from case_studies.utils.registry.registration import (
 
 
 def _predictions(score_std: float, target_std: float, n: int = 400, folds: int = 2):
-    """Two folds whose score and target dispersions are the ones asked for."""
+    """构造两个折，使其分数与目标离散度符合测试要求。"""
     import numpy as np
 
     rng = np.random.default_rng(0)
@@ -51,7 +48,7 @@ class TestDispersionBound:
             _validate_prediction_dispersion(_predictions(score_std=5.0, target_std=0.002))
 
     def test_refusing_is_the_default(self):
-        """No caller may reach the permissive branch by omitting the argument."""
+        """任何调用方都不能通过省略参数进入宽松分支。"""
         with pytest.raises(ValueError, match="diverged fold"):
             _validate_prediction_dispersion(
                 _predictions(score_std=5.0, target_std=0.002), refuse=True
@@ -76,7 +73,7 @@ class TestReducedRun:
         assert "dispersion" not in caplog.text
 
     def test_a_non_finite_score_is_refused_on_a_reduced_run_too(self):
-        """Scale depends on how far a fit got. A NaN score does not."""
+        """尺度取决于拟合进度；NaN 分数则不受拟合进度影响。"""
         frame = _predictions(score_std=0.02, target_std=0.01)
         broken = frame.with_columns(
             pl.when(pl.int_range(pl.len()) == 0)
@@ -89,7 +86,7 @@ class TestReducedRun:
 
 
 class TestSamplingReduced:
-    """The five family no-op shapes, read off the specs each family writes."""
+    """从各模型族写出的规格中读取五种无需缩减的情况。"""
 
     @pytest.mark.parametrize(
         "sampling",

@@ -14,31 +14,31 @@
 # ---
 
 # %% [markdown]
-# # CME Futures — Exploratory Data Analysis
+# <a id="cme-futures--exploratory-data-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # CME 期货探索性数据分析
 #
-# **Purpose**: Profile the 30-product CME futures dataset (Databento, hourly,
-# 2011–2025) and surface the contract / continuous structure that downstream
-# notebooks rely on.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
+# **研究目的**：分析包含 30 个品种的 CME 期货数据集（Databento，小时频，2011—2025 年），
+# 说明后续 notebook 依赖的单合约与连续合约结构。
 #
-# - Understand the futures data hierarchy: product → contract → continuous series.
-# - Load individual contracts and continuous (rolled) series via
-#   `load_cme_futures` and inspect the canonical `timestamp` / `product`
-#   schema.
-# - Summarize per-product coverage and group products by asset class.
-# - Verify OHLC invariants on a representative continuous series.
+# **学习目标**：
 #
-# **Book reference**: §2.2, "The asset-class market data landscape" - the futures part of it.
+# - 理解期货数据层级：品种 → 单合约 → 连续合约序列。
+# - 使用 `load_cme_futures` 读取单合约与连续换月序列，并检查标准的
+#   `timestamp` / `product` 字段模式。
+# - 汇总各品种的数据覆盖期，并按资产类别分组。
+# - 在代表性连续合约序列上检验 OHLC 不变量。
 #
-# **Prerequisites**: `data` package on `PYTHONPATH`; CME parquet present at
-# `ML4T_DATA_PATH/futures/`. Run `python data/futures/market/download.py` if
-# missing (Databento API key required).
+# **书中对应内容**：§2.2，“The asset-class market data landscape”中的期货部分。
+#
+# **前置条件**：`data` 包已加入 `PYTHONPATH`；CME Parquet 数据已存放在
+# `ML4T_DATA_PATH/futures/`。若数据缺失，执行 `python data/futures/market/download.py`，
+# 该命令需要 Databento API key。
 
 # %%
-"""CME Futures — Exploratory data analysis of the futures universe."""
+"""CME 期货：期货品种池的探索性数据分析。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -48,20 +48,22 @@ from utils.data_quality import check_ohlc_invariants
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
+MAX_SYMBOLS = 0  # 0 表示全部品种
 
 # %% [markdown]
-# ## 1. Configuration and Data Discovery
+# <a id="1-configuration-and-data-discovery"></a>
 #
-# The futures data uses a Hive-partitioned structure for efficient queries:
-# - `futures/continuous/product={PRODUCT}/`: Volume-rolled continuous contracts (hourly)
-# - `futures/individual/{PRODUCT}/data.parquet`: Individual contract price data
+# ## 1. 配置与数据发现
 #
-# We use `load_cme_futures()` for proper data loading with partition pruning.
+# 期货数据采用 Hive 分区结构，以提高查询效率：
+# - `futures/continuous/product={PRODUCT}/`：按成交量换月的小时频连续合约；
+# - `futures/individual/{PRODUCT}/data.parquet`：单合约价格数据。
+#
+# 使用 `load_cme_futures()` 读取数据，以利用分区裁剪。
 
 # %%
-# Discover available products via the CME loader
+# 通过 CME loader 获取可用品种
 products = list_cme_products()
 
 print("=== Futures Universe ===")
@@ -69,9 +71,8 @@ print(f"Available products: {len(products)}")
 print(f"\nProducts: {', '.join(products)}")
 
 # %% [markdown]
-# Map each product to a coarse asset-class bucket. The mapping covers every
-# product in the dataset; downstream chapters use the same bucket labels for
-# universe-construction and risk reporting.
+# 将每个品种映射到较粗的资产类别。该映射覆盖数据集中的全部品种；后续章节在构建交易池
+# 和编制风险报告时使用相同类别标签。
 
 # %%
 ASSET_CLASS_MAP = {
@@ -107,8 +108,7 @@ ASSET_CLASS_MAP = {
     "GF": "Livestock",
 }
 
-# One on-brand color per asset-class bucket, reused by every chart below so a
-# bucket keeps the same color across the notebook.
+# 每个资产类别使用一种符合品牌风格的颜色，下方所有图表都会重复使用，使各类别在整个 Notebook 中保持相同颜色。
 ASSET_CLASS_COLORS = {
     "Equity Index": COLORS["blue"],
     "Rates": COLORS["amber"],
@@ -160,20 +160,23 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The universe is spread across asset classes rather than concentrated in one, which is what
-# makes it usable for cross-asset work later. It is not balanced, though, so the counts above
-# are worth carrying forward rather than assuming an even split.
+# 资产池分布在多个资产类别中，而非集中于单一类别，因此适合用于后续跨资产研究。不过各类别并不均衡，后续分析
+# 应继续使用上方的数量，而不要假定分布均匀。
 
 # %% [markdown]
-# ## 2. Data Structure Example: E-mini S&P 500 (ES)
+# <a id="2-data-structure-example-e-mini-sp-500-es"></a>
 #
-# ### Futures Key Hierarchy
+# ## 2. 数据结构示例：E-mini S&P 500（ES）
 #
-# | Level | Example | Description |
+# <a id="futures-key-hierarchy"></a>
+#
+# ### 期货数据层级
+#
+# | 层级 | 示例 | 含义 |
 # |-------|---------|-------------|
-# | **Product** | ES | The underlying (E-mini S&P 500) |
-# | **Contract** | ESH4 | Specific expiration (March 2024) |
-# | **Continuous** | c0, c1 | Front month, first deferred |
+# | **品种** | ES | 标的品种，即 E-mini S&P 500 |
+# | **单合约** | ESH4 | 特定到期月份，即 2024 年 3 月 |
+# | **连续合约** | c0, c1 | 近月、次近月 |
 
 # %%
 es_individual = load_cme_futures(products=["ES"], continuous=False, frequency="hourly")
@@ -192,10 +195,8 @@ print(f"Shape: {es_continuous.shape}")
 print(f"Date range: {es_continuous['timestamp'].min()} to {es_continuous['timestamp'].max()}")
 
 # %% [markdown]
-# The front-month continuous series splices successive contracts into one price history.
-# Plotted at daily resolution it runs unbroken, which is what a roll is supposed to look
-# like from the outside; `06_futures_continuous` opens up what the splice does to the
-# returns either side of it.
+# 近月连续合约序列将连续到期的单个合约拼接成一段价格历史。以日频绘制时，曲线看起来没有中断，这正是换月从
+# 外观上应有的样子；`06_futures_continuous` 会展开说明拼接会如何影响换月前后的收益。
 
 # %%
 es_daily = (
@@ -227,15 +228,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# No break is visible at the splices, which is the point and also the risk: the series looks
-# continuous whether or not the roll was handled correctly, so nothing about this chart
-# establishes that it was. `06_futures_continuous` builds the same series from individual
-# contracts and checks it against the vendor's, which is the test this picture cannot perform.
+# 拼接处看不出断点，这既是其目的，也是风险所在：无论换月处理是否正确，序列看起来都连续，因此这张图无法证明
+# 处理正确。`06_futures_continuous` 会根据单个合约构建相同的序列，并与供应商提供的序列比较；这是这张图无法
+# 完成的检验。
 
 # %% [markdown]
-# Each individual contract trades for a finite window before expiry. Aggregating
-# by `instrument_id` shows the rollover pattern — quarterly contracts overlap
-# during the roll period.
+# 每个单独合约只在到期前的一段有限时间内交易。按 `instrument_id` 聚合即可观察换月模式——季度合约会在换月
+# 期间重叠交易。
 
 # %%
 contract_stats = (
@@ -251,10 +250,8 @@ contract_stats = (
 print(f"Total ES contracts: {len(contract_stats)}")
 
 # %% [markdown]
-# Each of the most recent contracts is drawn as a horizontal bar spanning its trading window.
-# Where neighbouring bars overlap, both the expiring contract and the next one are quoted at
-# the same time; that overlap is the roll period, and it is what a continuous series has to
-# choose a date inside.
+# 下图用一条水平条表示最近各合约的交易窗口。当相邻两条横线重叠时，临近到期的合约和下一份合约会同时报价；
+# 这段重叠时间就是换月期，连续合约需要在其中选择换月日期。
 
 # %%
 RECENT_CONTRACTS = 24
@@ -286,25 +283,24 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Each contract trades for months, and neighbouring contracts overlap for a stretch around the
-# roll. That overlap is what makes a volume-based roll possible at all: for those weeks both
-# contracts are liquid, and the question of which one is the front month has an answer that
-# changes day to day.
+# 每份合约会交易数月，相邻合约则会在换月前后重叠一段时间。正是这种重叠使按成交量换月成为可能：在这几周内，
+# 两份合约都有流动性，而哪份合约是近月合约会逐日变化。
 
 # %% [markdown]
-# ## 3. Coverage Summary
+# <a id="3-coverage-summary"></a>
 #
-# Check data availability across all products.
+# ## 3. 数据覆盖概览
+#
+# 检查全部品种的数据可用性。
 
 
 # %% [markdown]
-# Summarize per-product coverage by loading the front-month continuous series
-# (`tenor=0`) for every product and recording its row count and date range.
+# 读取每个品种的近月连续合约（`tenor=0`），记录行数与日期范围，以汇总各品种覆盖情况。
 
 
 # %%
 def get_product_coverage(product_list: list[str]) -> pl.DataFrame:
-    """Summarize continuous series coverage for each product (front month)."""
+    """汇总各品种近月连续合约的数据覆盖情况。"""
     summaries = []
     for product in product_list:
         df = load_cme_futures(products=[product], tenors=[0], continuous=True, frequency="hourly")
@@ -328,10 +324,9 @@ print(
 )
 
 # %% [markdown]
-# One horizontal bar per product spans its continuous front-month history, grouped and
-# coloured by asset class. A bar that starts late is a product Databento began capturing
-# later, not a contract that began trading then - the distinction matters because a
-# backtest reading this panel sees the second and gets the first.
+# 每个品种用一条水平条表示其近月连续合约的历史跨度，并按资产类别分组着色。某条水平条起始较晚，意味着
+# Databento 较晚才开始采集该品种的数据，而不是该品种当时才开始交易——这一差别很重要，因为回测从面板中读到的
+# 是后者，却可能将其误认为前者。
 
 # %%
 cov_timeline = coverage.with_columns(
@@ -370,12 +365,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Most products cover the whole window and a few enter part-way through, so a panel built by
-# requiring every product on every date would be shorter than the data allows. The start dates
-# above are the ones to check against before choosing a common sample.
+# 大多数品种覆盖了完整时间窗口，少数品种在中途才加入。因此，如果要求每个日期都有所有品种数据，构建出的面板
+# 会比数据实际允许的范围更短。选择共同样本区间前，应先核对上方各品种的起始日期。
 
 # %% [markdown]
-# ## 4. Data Quality
+# <a id="4-data-quality"></a>
+#
+# ## 4. 数据质量
 
 # %%
 invariants = check_ohlc_invariants(es_continuous)
@@ -385,37 +381,28 @@ for row in invariants.iter_rows(named=True):
     print(f"  {status} {row['check']}: {row['valid_pct']:.2f}%")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **A futures product is not a series.** Product, contract and continuous series are three
-#   different things. Each contract has its own observed price history and stops at expiry;
-#   the continuous series is built by joining successive contracts into one long history that
-#   no single instrument ever traded. Everything downstream reads the continuous front month,
-#   and anything that needs to know which contract a price came from goes back to
-#   `instrument_id`.
-# - **Continuous series are constructed, and the construction is a choice.** The unbroken
-#   line here is the result of splicing at a volume roll. A different roll rule produces a
-#   different history from the same contracts, which is why the adjustment method is a
-#   decision the next notebook makes explicitly rather than a property of the data.
-# - **Contract windows overlap, and the overlap is where the roll lives.** Two contracts
-#   quoting at once is not duplication; it is the period a roll rule has to pick a date
-#   inside, and the width of that window is what makes the choice consequential.
-# - **A history that starts late is usually a capture date, not a listing date.** The
-#   difference is invisible in the panel and decisive for a backtest, which is why the
-#   coverage figure draws every product's history rather than reporting a start date.
-# - **The classification is hand-written, so check it against the data.** The asset-class map
-#   is this repository's, not the exchange's, and the notebook now fails with a readable
-#   message if the loader returns a product the map has never heard of.
+# ## 要点总结
 #
-# **Known limitations.** OHLC invariants are checked on one product's continuous series rather
-# than across the universe, and no notebook in this chapter checks them across the CME panel -
-# `13_data_quality_framework` demonstrates the validation methods on US equities, so the
-# technique transfers and the coverage does not. The continuous
-# series here are unadjusted, so a return computed across a roll includes the price gap
-# between two contracts rather than a market move. And hourly bars are stamped in UTC, which
-# is not the grid any of these products trades on - `05_futures_session_aggregation` is what
-# puts them on a session.
+# - **期货品种不等于一条序列。** 品种、单合约和连续合约序列是三个不同概念。每份合约都有自身的观测价格历史，
+#   并在到期时结束；连续序列则通过连接连续合约形成一段长历史，而没有任何单一合约曾经完整交易过这段历史。
+#   后续流程都读取近月连续合约；若要确定某个价格来自哪份合约，则应查看 `instrument_id`。
+# - **连续序列是构造出来的，构造方式需要选择。** 此处的无断点曲线是按成交量换月后拼接的结果。对同一组单合约
+#   使用不同的换月规则，会得到不同历史，因此下一份 Notebook 会明确选择调整方法；它并非数据本身固有的属性。
+# - **合约窗口会重叠，换月发生在重叠区间内。** 两份合约同时报价并非重复数据，而是换月规则需要在其中选择日期的
+#   时段；该窗口的宽度也会影响这一选择的后果。
+# - **历史开始较晚通常表示采集开始日期，而非上市日期。** 面板中看不出两者的区别，但回测会受到决定性影响，
+#   因此覆盖范围图绘制了每个品种的历史，而不是只报告一个起始日期。
+# - **分类是手工编写的，因此要对照数据进行检查。** 资产类别映射来自本仓库，而非交易所；如果加载器返回映射中
+#   未定义的品种，Notebook 会中止并显示清晰的错误信息。
 #
-# **Next**: `05_futures_session_aggregation` aligns hourly bars to CME sessions;
-# `06_futures_continuous` covers roll detection and the ratio, difference and calendar
-# adjustments. Chapter 8 builds term-structure and roll-yield features on top.
+# **已知局限。** OHLC 不变量只在一个品种的连续序列上检查，并未覆盖整个资产池；本章也没有 Notebook 对 CME
+# 面板整体执行这类检查。`13_data_quality_framework` 会在美国股票数据上展示验证方法，因此方法可以迁移，但覆盖
+# 范围不会自动扩展到 CME。此处的连续序列未经过复权，因此跨换月计算的收益会包含两份合约之间的价格差，而不只是
+# 市场变动。此外，小时 Bar 使用 UTC 时间戳，这并非这些品种实际交易时段所采用的时间网格；
+# `05_futures_session_aggregation` 会将它们按交易时段进行聚合。
+#
+# **下一步**：`05_futures_session_aggregation` 会将小时 Bar 对齐到 CME 交易时段；
+# `06_futures_continuous` 会介绍换月检测，以及比率、差值和日历调整方法。第 8 章会在此基础上构建期限结构和
+# 换月收益特征。

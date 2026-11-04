@@ -1,4 +1,4 @@
-"""Supervised autoencoder on dated cross-sections."""
+"""在带日期的横截面数据上训练监督自编码器。"""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import numpy as np
 from case_studies.utils.latent_factors.common import TaskType
 from case_studies.utils.latent_factors.library_bridge import run_sae_fold_with_library
 
-# Bumped when a change to this module would change a fitted SAE result. It enters
-# every sae training identity through `adapter._source_identity`, which declares behaviour
-# rather than hashing these bytes - see that function for why.
+# 当本模块的变化会改变拟合后的 SAE 结果时递增版本号。它通过
+# `adapter._source_identity` 进入每个 SAE 训练身份；该函数声明模块行为，而不对这些
+# 字节计算哈希，原因见该函数说明。
 
 
 def run_sae_fold(
@@ -42,20 +42,18 @@ def run_sae_fold(
     log_fn=print,
     artifact_dir: Path | None = None,
 ) -> tuple[dict[int, np.ndarray], dict[str, Any]]:
-    """Train the SAE and emit predictions on the requested checkpoint grid.
+    """训练 SAE，并在所请求的检查点网格上生成预测。
 
-    ``batch_size`` is declared here rather than left to the library, and it is the same
-    default its sibling ``run_cae_fold`` carries. Omitting it is what this runner used to do,
-    and ``SAEConfig.batch_size`` defaults to ``None``, which the training loop reads as one
-    batch holding the entire training window - roughly a quarter of a million rows on a
-    daily equity panel, which exhausts a 24 GB card. That was never a decision about gradient
-    estimation; it was the one parameter of the pair that nobody passed. A case study that
-    wants a different value declares it under ``modeling.latent_factors.model_kwargs.sae``,
-    where it reaches the fit through the same route as every other model argument and is
-    hashed into the training identity along with them.
+    ``batch_size`` 在此显式声明，而非交由库决定；其默认值与同系列的
+    ``run_cae_fold`` 相同。此运行器过去省略了该参数，而 ``SAEConfig.batch_size`` 默认
+    为 ``None``；训练循环会将其解释为整个训练窗口只分一个批次。在日频股票面板上，这
+    相当于约 25 万行，会耗尽 24 GB 显卡的显存。这并非对梯度估计作出的决定，而是这一组
+    接口中唯一没有传入的参数。案例研究若要使用不同取值，应在
+    ``modeling.latent_factors.model_kwargs.sae`` 下声明。该值会与其他模型参数一样沿相同
+    路径传入拟合，并一并纳入训练身份的哈希。
     """
-    # `n_factors` is part of the runner-API contract for parity with PCA/IPCA/CAE/SDF
-    # but the SAE has no n_factors knob — `bottleneck_dim` plays that role.
+    # 为与 PCA/IPCA/CAE/SDF 保持一致，`n_factors` 属于运行器 API 约定；但 SAE 没有
+    # n_factors 参数，对应作用由 `bottleneck_dim` 承担。
     del log_fn, n_factors
     return run_sae_fold_with_library(
         chars_train,

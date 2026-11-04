@@ -14,50 +14,55 @@
 # ---
 
 # %% [markdown]
-# # PCA on Sector ETFs with Bootstrap Loading Stability
+# <a id="pca-on-sector-etfs-with-bootstrap-loading-stability"></a>
 #
-# **Docker image**: `ml4t`
+# # 对行业 ETF 进行 PCA，并通过 Bootstrap 衡量载荷稳定性
 #
-# **Chapter 14: Latent Factors**
-# **Section Reference**: See Section 14.2 for PCA theory and Section 14.3 for eigenportfolios
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# This notebook applies PCA to sector ETFs to extract latent risk factors and quantifies
-# loading stability using bootstrap resampling. We demonstrate how PCA captures market
-# and rotation factors, and how to assess whether factor loadings are statistically reliable.
+# **第 14 章：潜在因子**
+# **章节参考**：PCA 理论见第 14.2 节，特征投资组合见第 14.3 节。
 #
-# ## Where this fits in the framework
+# <a id="purpose"></a>
 #
-# PCA is the simplest realisation of **Stage 1** in the two-step latent-factor
-# framework (Figure 14.9): it compresses an $(T \times N)$ returns panel to
-# a $(T \times K)$ factor history via SVD. This notebook focuses on the
-# Stage 1 outputs - variance decomposition, loadings, bootstrap stability -
-# and the structural interpretation of the principal components. The full
-# Stage 1 + 2 + 3 pipeline (with a Stage 2 forecaster turning factor history
-# into asset signals) is exercised in [`04_ipca`](04_ipca.ipynb) and
-# [`05_rp_pca`](05_rp_pca.ipynb).
+# ## 目的
+# 本 notebook 对行业 ETF 应用 PCA 以提取潜在风险因子，并通过 Bootstrap 重采样量化载荷稳定性。我们将展示 PCA 如何捕捉市场因子和行业轮动因子，以及如何评估因子载荷在统计意义上是否可靠。
 #
-# ## Learning Objectives
-# - LO1: Apply PCA to sector ETF returns and interpret variance decomposition
-# - LO2: Quantify loading stability with bootstrap confidence intervals
-# - LO3: Interpret sector factor exposures (market vs rotation)
-# - LO4: Analyze temporal stability of factor structure using rolling PCA
+# <a id="where-this-fits-in-the-framework"></a>
 #
-# ## Cross-References
-# - **Upstream**: Chapter 3 (ETF data loading)
-# - **Downstream**: Chapter 16 (factor investing), Chapter 18 (factor-based backtesting)
-# - **Related**: [`02_eigenportfolios`](02_eigenportfolios.ipynb) (stock-level PCA), Section 9.5 (Regime features)
+# ## 在整体框架中的位置
 #
-# ## Data Source
-# ETF Universe parquet (canonical data, no API calls)
+# PCA 是两步潜在因子框架（图 14.9）中**阶段 1**最简单的一种实现：它通过 SVD 将 $(T \times N)$ 收益面板压缩为 $(T \times K)$ 因子历史。本 notebook 聚焦阶段 1 的输出——方差分解、载荷、Bootstrap 稳定性——以及主成分的结构解释。完整的阶段 1+2+3 流程（由阶段 2 预测器将因子历史转换为资产信号）将在 [`04_ipca`](04_ipca.ipynb) 和 [`05_rp_pca`](05_rp_pca.ipynb) 中演示。
 #
-# **Prerequisites**: Requires ETF Universe data (see Chapter 3).
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# - LO1：对行业 ETF 收益率应用 PCA，并解读方差分解。
+# - LO2：使用 Bootstrap 置信区间量化载荷稳定性。
+# - LO3：解读行业因子敞口（市场因子与轮动因子）。
+# - LO4：通过滚动 PCA 分析因子结构的时间稳定性。
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉引用
+# - **前置内容**：第 3 章（ETF 数据加载）。
+# - **后续内容**：第 16 章（因子投资）、第 18 章（基于因子的回测）。
+# - **相关内容**：[`02_eigenportfolios`](02_eigenportfolios.ipynb)（股票层面的 PCA）、第 9.5 节（市场状态特征）。
+#
+# <a id="data-source"></a>
+#
+# ## 数据来源
+# ETF Universe parquet（标准数据，不调用 API）。
+#
+# **预备条件**：需要 ETF Universe 数据（见第 3 章）。
 
 # %% [markdown]
-# ## 1. Setup and Imports
+# <a id="1-setup-and-imports"></a>
+#
+# ## 1. 设置与导入
 
 # %%
-"""PCA on Sector ETFs - Variance decomposition and bootstrap loading stability."""
+"""行业 ETF 的 PCA：方差分解与 Bootstrap 载荷稳定性。"""
 
 from datetime import date
 
@@ -84,7 +89,7 @@ from utils.style import (
 )
 
 # %% tags=["parameters"]
-# Production defaults (Papermill overrides for CI testing)
+# 生产默认值（Papermill 会在 CI 测试时覆盖）
 START_DATE = "2010-01-01"
 END_DATE = "2024-12-01"
 N_BOOTSTRAP = 100
@@ -112,14 +117,16 @@ print(
 )
 
 # %% [markdown]
-# ## 2. Load Sector ETF Data
+# <a id="2-load-sector-etf-data"></a>
 #
-# Load sector ETFs from the canonical ETF Universe parquet file.
+# ## 2. 加载行业 ETF 数据
+#
+# 从标准 ETF Universe parquet 文件中加载行业 ETF。
 
 # %%
 etf_data = load_etfs()
 
-# Filter to sector ETFs and date range
+# 筛选行业 ETF 和日期范围
 tickers = list(SECTOR_ETFS.keys())
 start_dt = date.fromisoformat(START_DATE)
 end_dt = date.fromisoformat(END_DATE)
@@ -131,7 +138,7 @@ sector_data = (
     .sort(["timestamp", "symbol"])
 )
 
-# Pivot to wide format
+# 转换为宽格式
 prices = (
     sector_data.pivot(on="symbol", index="timestamp", values="close")
     .sort("timestamp")
@@ -139,22 +146,20 @@ prices = (
     .set_index("timestamp")
 )
 
-# Ensure column order matches SECTOR_ETFS
+# 确保列顺序与 SECTOR_ETFS 一致
 prices = prices[[t for t in tickers if t in prices.columns]]
 
-# Clean data
+# 清理数据
 prices = prices.dropna(how="all").ffill()
 
-# Calculate returns
+# 计算收益率
 returns = prices.pct_change().dropna()
 print(
     f"Loaded: {prices.shape[0]} days, {prices.shape[1]} sectors, {returns.shape[0]} return observations"
 )
 
 # %% [markdown]
-# Daily return distributions reveal whether a few volatile sectors could dominate covariance-PCA.
-# The interquartile ranges and whiskers make the scale differences visible without a printed
-# `describe()` table.
+# 日收益率分布可以显示少数高波动行业是否会在协方差 PCA 中占据主导。通过四分位距和须线即可看出尺度差异，无需打印 `describe()` 表格。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single_wide"], constrained_layout=True)
@@ -185,39 +190,39 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 3. PCA on Sector Returns
+# <a id="3-pca-on-sector-returns"></a>
 #
-# We use **correlation-PCA** (standardized returns) rather than covariance-PCA. Standardizing
-# to unit variance prevents high-volatility sectors (e.g., Energy) from dominating the first
-# component. For cross-sectional equity analysis this is the standard choice - see the Scale
-# Sensitivity discussion in Section 14.2.
+# ## 3. 对行业收益率应用 PCA
 #
-# PCA decomposes the covariance matrix as:
+# 我们使用**相关系数 PCA**（标准化后的收益率），而非协方差 PCA。将各行业标准化到单位方差，可以避免高波动行业（如能源）主导第一主成分。对于横截面股票分析，这是常用选择；尺度敏感性讨论见第 14.2 节。
+#
+# PCA 将协方差矩阵分解为：
 #
 # $$\Sigma = V \Lambda V^T$$
 #
-# where $V$ contains eigenvectors (loadings) and $\Lambda$ is the diagonal matrix of
-# eigenvalues.
+# 其中 $V$ 包含特征向量（载荷），$\Lambda$ 为特征值构成的对角矩阵。
 
 # %%
-# Standardize returns (correlation-PCA)
+# 标准化收益率（相关系数 PCA）
 scaler = StandardScaler()
 returns_scaled = scaler.fit_transform(returns)
 
-# Fit PCA - default solver is appropriate for small N (9 sectors);
-# use svd_solver='randomized' for N > 500
+# 拟合 PCA：默认求解器适用于较小的 N（9 个行业）；
+# 当 N > 500 时，使用 svd_solver='randomized'
 n_components = min(len(SECTOR_ETFS), 5)
 pca = PCA(n_components=n_components, svd_solver="full")
 factors = pca.fit_transform(returns_scaled)
 
-# Create factor DataFrame
+# 构造因子 DataFrame
 factor_cols = [f"PC{i + 1}" for i in range(n_components)]
 factors_df = pd.DataFrame(factors, index=returns.index, columns=factor_cols)
 
 # %% [markdown]
-# ### Variance Decomposition
+# <a id="variance-decomposition"></a>
 #
-# The fraction of total variance explained by component $k$ is:
+# ### 方差分解
+#
+# 第 $k$ 个主成分解释的总方差占比为：
 #
 # $$\text{VE}_k = \frac{\lambda_k}{\sum_{i=1}^{N} \lambda_i}$$
 
@@ -229,15 +234,16 @@ for i, (share, cumulative) in enumerate(
     print(f"PC{i}: {share:6.1%} of variance, {cumulative:6.1%} cumulative")
 
 # %% [markdown]
-# ### Scree Plot
+# <a id="scree-plot"></a>
 #
-# The scree plot (Figure 14.2 in the text) shows eigenvalues in descending order. The
-# "elbow" where explained variance levels off suggests how many components to retain.
+# ### 碎石图
+#
+# 碎石图（正文图 14.2）按降序显示特征值。解释方差趋于平缓的位置即“肘部”，可用于判断保留多少个主成分。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single"], constrained_layout=True)
 
-# Bar chart of individual variance shares
+# 单个主成分方差占比的柱状图
 ax.bar(
     range(1, n_components + 1),
     pca.explained_variance_ratio_,
@@ -246,7 +252,7 @@ ax.bar(
     label="Individual",
 )
 
-# Cumulative line on same axis
+# 在同一坐标轴上绘制累计占比曲线
 ax.plot(
     range(1, n_components + 1),
     cum_var,
@@ -274,23 +280,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Reading it**: the height of the first bar against the rest is the question. One
-# component carrying most of the variance is what a market factor looks like in a
-# sector panel - the sectors move together, and how much they move together is the
-# first bar.
+# **如何解读**：关键在于第一根柱形相对于其他柱形有多高。行业面板中，若一个主成分承载了大部分方差，就呈现出市场因子的典型形态——各行业共同变动，而第一根柱形表示这种共同变动的程度。
 #
-# Where the cumulative line flattens, each further component is adding little to the
-# variance already accounted for, and the "elbow" is a retention heuristic built on
-# that. It is a heuristic and not a finding: a component explaining little variance can
-# still carry systematic structure, and variance explained says nothing about whether a
-# direction is priced or predictive. Nothing in this notebook tests either. The printed
-# shares above the chart are the numbers; the shape is what the figure is for.
+# 累计曲线趋平后，每增加一个主成分，能够解释的方差都会减少；“肘部”就是基于这一现象制定的保留规则。但它只是启发式方法，并非研究发现：解释方差较少的主成分仍可能包含系统性结构，而且解释方差无法说明某个方向是否被定价或具有预测能力。本 notebook 不会检验这两点。图上方打印的占比才是数值结果，图形则用于观察曲线形态。
 
 # %% [markdown]
-# ## 4. Loadings Interpretation
+# <a id="4-loadings-interpretation"></a>
 #
-# Each eigenvector defines a principal component as a linear combination of sector returns.
-# The loadings can be interpreted as portfolio weights.
+# ## 4. 载荷解读
+#
+# 每个特征向量都将主成分定义为行业收益率的线性组合。载荷可以解释为投资组合权重。
 
 # %%
 loadings = pd.DataFrame(
@@ -301,30 +300,27 @@ loadings = pd.DataFrame(
 loadings["Sector"] = loadings.index.map(SECTOR_ETFS)
 
 # %% [markdown]
-# **Interpretation**: PC1 loadings are uniformly positive - the classic "market factor" where
-# all sectors move together. PC2 separates defensive sectors (positive loadings: Utilities,
-# Staples) from cyclical sectors (negative loadings: Energy, Financials, Discretionary),
-# capturing the sector rotation dimension.
+# **解读**：PC1 的载荷全部为正，呈现典型“市场因子”形态，即所有行业共同变动。PC2 则将防御性行业（正载荷：公用事业、必需消费品）与周期性行业（负载荷：能源、金融、非必需消费品）分开，捕捉行业轮动维度。
 
 # %% [markdown]
-# ## 5. Bootstrap Loading Stability
+# <a id="5-bootstrap-loading-stability"></a>
 #
-# Are the loadings statistically reliable, or could they be estimation noise? We use a moving-block
-# bootstrap to construct 95% confidence intervals while preserving short-run return dependence.
-# The default `N_BOOTSTRAP=100` is a teaching budget; increase it for final inference.
+# ## 5. Bootstrap 载荷稳定性
+#
+# 载荷在统计上是否可靠，还是可能只是估计噪声？我们使用移动区块 Bootstrap，在保留收益率短期依赖性的同时构造 95% 置信区间。默认 `N_BOOTSTRAP=100` 仅为教学用途；正式推断时应增加该值。
 
 
 # %% [markdown]
-# ### Component Matching
+# <a id="component-matching"></a>
 #
-# PCA signs are arbitrary, and nearby eigenvalues can swap component order across resamples. We use
-# maximum absolute loading similarity to match each bootstrap component to the full-sample basis,
-# then align its sign.
+# ### 主成分匹配
+#
+# PCA 的符号方向本身是任意的，且特征值接近的主成分可能在重采样中互换顺序。我们使用载荷绝对相似度最大化的方法，将每个 Bootstrap 主成分与全样本基底匹配，再对齐符号。
 
 
 # %%
 def align_components(loadings_new: np.ndarray, reference: np.ndarray) -> np.ndarray:
-    """Match component order and signs to a reference loading basis."""
+    """将主成分的顺序和符号与参考载荷基底对齐。"""
     if loadings_new.shape != reference.shape:
         raise ValueError("Candidate and reference loading bases must have the same shape")
     similarity = np.abs(reference.T @ loadings_new)
@@ -338,25 +334,27 @@ def align_components(loadings_new: np.ndarray, reference: np.ndarray) -> np.ndar
 
 
 # %% [markdown]
-# ### Moving-Block Resamples
+# <a id="moving-block-resamples"></a>
 #
-# Twenty-day blocks retain local dependence while resampling the historical sequence. Each draw
-# concatenates random contiguous blocks until it reaches the original sample length.
+# ### 移动区块重采样
+#
+# 通过对历史序列重采样并使用 20 日区块，保留局部依赖性。每次抽样都会拼接随机的连续区块，直到达到原始样本长度。
 
 
 # %%
 def moving_block_indices(n_obs: int, block_length: int, rng: np.random.Generator) -> np.ndarray:
-    """Draw one moving-block bootstrap index of length `n_obs`."""
+    """抽取一个长度为 `n_obs` 的移动区块 Bootstrap 索引。"""
     n_blocks = int(np.ceil(n_obs / block_length))
     starts = rng.integers(0, n_obs - block_length + 1, size=n_blocks)
     return np.concatenate([np.arange(start, start + block_length) for start in starts])[:n_obs]
 
 
 # %% [markdown]
-# ### Bootstrap Confidence Intervals
+# <a id="bootstrap-confidence-intervals"></a>
 #
-# Each resample receives its own scaler and PCA fit. The component-matching step prevents a PC2/PC3
-# swap from being misread as loading uncertainty.
+# ### Bootstrap 置信区间
+#
+# 每个重采样样本都单独拟合一个缩放器和 PCA。主成分匹配步骤可避免将 PC2/PC3 顺序互换误判为载荷不确定性。
 
 
 # %%
@@ -368,7 +366,7 @@ def bootstrap_pca(
     block_length: int = 20,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
-    """Estimate loading uncertainty with a moving-block bootstrap."""
+    """使用移动区块 Bootstrap 估计载荷不确定性。"""
     if rng is None:
         rng = np.random.default_rng()
     n_obs = len(returns_df)
@@ -400,13 +398,15 @@ bootstrap_results = bootstrap_pca(
     rng=rng,
 )
 
-# Confidence intervals
+# 置信区间
 loading_mean = bootstrap_results.mean(axis=0)
 loading_lower = np.percentile(bootstrap_results, 2.5, axis=0)
 loading_upper = np.percentile(bootstrap_results, 97.5, axis=0)
 
 # %% [markdown]
-# ## 6. Visualization: Loading Confidence Intervals
+# <a id="6-visualization-loading-confidence-intervals"></a>
+#
+# ## 6. 可视化：载荷置信区间
 
 # %%
 fig = make_subplots(rows=1, cols=2, subplot_titles=("PC1: market", "PC2: sector rotation"))
@@ -442,8 +442,7 @@ for component_idx, color in enumerate((COLORS["blue"], COLORS["copper"])):
     )
 
 # %% [markdown]
-# Both panels get the same loading range, so an interval's width means the same thing
-# on each and the two components can be compared by eye.
+# 两个面板使用相同的载荷范围，因此区间宽度在两图中含义相同，可以直接目视比较两个主成分。
 
 # %%
 fig.update_layout(
@@ -462,20 +461,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Reading it**: two things are visible at once. Whether every sector falls on the same
-# side of zero on a component says whether that component is a common direction or a
-# contrast between groups, and which sectors sit at the two ends of a contrast says what
-# the contrast is between. Separately, the width of an interval says how much the
-# resamples disagreed - a loading whose interval spans zero is one the data does not
-# pin down, and building a portfolio on it is building on an estimate the bootstrap
-# cannot distinguish from no exposure at all.
+# **如何解读**：图中同时呈现两方面信息。各行业在某主成分上的载荷是否都处于零的同一侧，说明该主成分代表共同方向还是组间对比；处于对比两端的行业则揭示了对比双方。另一方面，区间宽度反映重采样之间的分歧程度——若载荷区间跨越零，说明数据无法确定其方向；若据此构建投资组合，相当于依赖 Bootstrap 无法与零敞口区分的估计值。
 
 # %% [markdown]
-# ## 7. Temporal Stability: Rolling PCA
+# <a id="7-temporal-stability-rolling-pca"></a>
 #
-# Factor structure is not constant. Correlations often rise during stress, increasing PC1's share,
-# and relax in calm markets. Each point below fits a fresh correlation-PCA on the trailing 252
-# observations ending strictly before the plotted date.
+# ## 7. 时间稳定性：滚动 PCA
+#
+# 因子结构并非恒定不变。压力时期相关性通常上升，PC1 占比随之增大；平静市场中相关性则会回落。下方每个点都使用绘图日期之前最近的 252 个观测值，重新拟合一次相关系数 PCA。
 
 # %%
 window = 252
@@ -495,8 +488,7 @@ rolling_var_explained = np.array(rolling_var_explained)
 roll_dates = returns.index[window:]
 
 # %% [markdown]
-# Plot the two leading variance shares on the same scale so their relative importance remains
-# visually honest throughout the sample.
+# 将前两个主成分的方差占比绘制在相同尺度上，使整个样本期间的相对重要性保持直观可比。
 
 # %%
 fig = go.Figure()
@@ -531,30 +523,16 @@ print(
 )
 
 # %% [markdown]
-# **Reading it**: the first component's share is how much of the panel's variance sits
-# in a single linear direction, so the line is a picture of concentration over time rather
-# than of performance. That is not the same as the sectors moving the same way. A window
-# in which one group of sectors rises whenever another falls is still one direction, with
-# opposite-signed loadings, and the share stays high; what pulls the share down is
-# variance spreading across several independent directions. Telling the two apart needs
-# the loadings of the window itself, and this loop keeps only the variance shares - the
-# loadings in section 4 are fitted on the whole sample and cannot settle what any one
-# window was doing. So read a rise as concentration, not as co-movement, and note that
-# stress has no one signature here: a synchronized sell-off and a rotation can produce
-# the same share.
+# **如何解读**：第一主成分的占比表示面板中有多少方差集中在一个线性方向上，因此该曲线反映的是随时间变化的集中程度，而非表现。集中程度与行业是否同向变动并不相同。若一组行业上涨时另一组行业下跌，这仍然是一个方向，只是载荷符号相反，占比仍然较高；只有当方差分散到多个独立方向时，占比才会下降。要区分这两种情形，需要查看相应窗口的载荷；但此循环只保留方差占比，第 4 节的载荷是在全样本上拟合的，无法解释任何单独窗口的状况。因此，应将占比上升理解为集中程度提高，而非共同变动增强；还需注意，此处压力情形并无唯一特征：同步抛售和行业轮动可能产生相同占比。
 #
-# Every point is computed from the window ending at that date, so the line describes
-# what had already happened. Nothing here forecasts the next window's value.
+# 每个点都根据截至该日期的窗口计算，因此曲线描述的是已经发生的情况。这里并未预测下一个窗口的数值。
 
 # %% [markdown]
-# ## 8. Factor Score Analysis
+# <a id="8-factor-score-analysis"></a>
 #
-# PC scores from correlation-PCA are mean-zero standardized projections - they cannot be
-# compounded as portfolio returns because PCA centers the input. What they *can* do is
-# expose the cross-sectional structure each component captures. We rescale all PC scores by
-# a single constant so PC1's daily standard deviation matches the equal-weight sector
-# portfolio; this preserves the eigenvalue hierarchy ($\sigma_{\text{PC2}}/\sigma_{\text{PC1}} =
-# \sqrt{\lambda_2/\lambda_1}$) while putting PC1 on the same daily scale as the broad market.
+# ## 8. 因子得分分析
+#
+# 相关系数 PCA 得到的主成分得分是均值为零的标准化投影——由于 PCA 会对输入中心化，它们不能像投资组合收益率那样进行复合。它们可以用于揭示各主成分捕捉到的横截面结构。我们用同一个常数缩放所有主成分得分，使 PC1 的日标准差与等权行业投资组合一致；这既保留特征值层级关系（$\sigma_{\text{PC2}}/\sigma_{\text{PC1}} = \sqrt{\lambda_2/\lambda_1}$），又使 PC1 与大盘处于相同的日度尺度。
 
 # %%
 ew_daily_std = returns.mean(axis=1).std()
@@ -562,10 +540,7 @@ score_scale = ew_daily_std / factors_df["PC1"].std()
 factor_returns = factors_df * score_scale
 
 # %% [markdown]
-# A component's daily volatility is $\sqrt{\lambda_k}$, so the ratio
-# $\sqrt{\lambda_k / \lambda_1}$ says how large each later component is beside the first.
-# The values are printed below rather than stated here, because they follow the
-# eigenvalues and change with the sample.
+# 主成分的日波动率为 $\sqrt{\lambda_k}$，因此 $\sqrt{\lambda_k / \lambda_1}$ 表示后续各主成分相对于第一主成分的大小。具体数值会根据特征值和样本变化，因此会在下方打印，而不在此处写定。
 
 # %%
 volatility_ratio = np.sqrt(pca.explained_variance_ / pca.explained_variance_[0])
@@ -573,9 +548,7 @@ for i, ratio in enumerate(volatility_ratio, 1):
     print(f"PC{i} daily volatility as a share of PC1's: {ratio:.0%}")
 
 # %% [markdown]
-# Prepare two diagnostic series: PC1 vs the equal-weight market (both standardized to unit
-# variance so the scatter slope is the correlation), and the rolling 63-day PC1-PC2
-# correlation (in-sample orthogonality means the long-run mean is zero by construction).
+# 准备两条诊断序列：PC1 与等权市场的比较（两者都标准化为单位方差，因此散点图斜率即相关系数），以及 PC1 与 PC2 的滚动 63 日相关性（由于样本内两者正交，其长期均值按构造即为零）。
 
 # %%
 ew_returns = returns.mean(axis=1)
@@ -587,7 +560,7 @@ scatter_min = min(ew_z.min(), pc1_z.min())
 scatter_max = max(ew_z.max(), pc1_z.max())
 
 # %% [markdown]
-# Build the two-panel subplot grid: scatter on the left, time series on the right.
+# 构造双面板子图：左侧绘制散点图，右侧绘制时间序列。
 
 # %%
 fig = make_subplots(
@@ -602,7 +575,7 @@ fig = make_subplots(
 )
 
 # %% [markdown]
-# Add the scatter, 45° reference line, and rolling-correlation traces to the grid.
+# 在图中添加散点、45° 参考线和滚动相关性曲线。
 
 # %%
 fig.add_trace(
@@ -642,7 +615,7 @@ _ = fig.add_trace(
 )
 
 # %% [markdown]
-# Apply axis labels and honest correlation limits before rendering.
+# 渲染前设置坐标轴标签和真实有效的相关系数范围。
 
 # %%
 fig.add_hline(y=0, line_dash="dash", line_color=COLORS["neutral"], row=1, col=2)
@@ -671,55 +644,28 @@ print(
 )
 
 # %% [markdown]
-# **Reading it**: the left panel asks what the first component *is*. If its score is
-# nearly the equal-weight return, then PCA has recovered the market and given it a name,
-# rather than found something the equal-weight portfolio does not already capture. The
-# printed correlation is the number; the diagonal is what makes it legible.
+# **如何解读**：左侧面板询问第一主成分*是什么*。若其得分与等权收益率几乎一致，就表示 PCA 提取并命名了市场，而非发现了等权投资组合尚未捕捉到的内容。打印的相关系数是数值结果；对角线则让这一关系更直观。
 #
-# The right panel is about a property that is easy to over-trust. PCA makes the
-# components orthogonal *over the sample it was fitted on*, and that is a statement
-# about the whole period, not about any window inside it. The rolling correlation shows
-# how far short windows depart from zero. Anything that relies on the components being
-# uncorrelated - a risk decomposition, a hedge built from one against the other - needs
-# them re-fitted on the window it will be used in, because a single in-sample
-# decomposition does not deliver orthogonality inside that window.
+# 右侧面板展示一个容易被过度信任的性质。PCA 只保证主成分在*拟合样本整体上*正交，这一结论适用于整个期间，而非其中每个窗口。滚动相关性显示短窗口中的相关程度偏离零有多远。凡是依赖主成分互不相关的做法——例如风险分解，或以一个主成分对冲另一个主成分——都需要在实际使用的窗口上重新拟合，因为单次样本内分解无法保证该窗口内正交。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Standardize before decomposing, or the loudest sector wins.** Correlation-PCA
-#    puts every sector on unit variance first, so the components describe co-movement
-#    rather than which sector happens to be most volatile. The box plot at the top is
-#    why: the sectors differ enough in spread for that choice to change the answer.
-# 2. **A loading is an estimate, and the bootstrap says how good.** The interval, not
-#    the point, is what a portfolio decision should read. An interval spanning zero is
-#    an exposure the data does not establish.
-# 3. **The first component's share measures concentration in one direction, and it
-#    moves.** A single full-sample number hides the movement, and the rolling window is
-#    what shows it. The share does not say which direction: a synchronized sell-off and a
-#    rotation that sets one group of sectors against another can both leave most of the
-#    variance in one component, and separating them needs that window's own loadings,
-#    which this notebook does not keep. Neither is "the stress signature".
-# 4. **Orthogonality is a property of the fitting sample, not of every window in it.**
-#    The rolling correlation between the first two components shows how far a short
-#    window departs from zero, which is what anything built on their independence has to
-#    contend with.
-# 5. **This is a description, not a forecast.** PCA on the full sample says what the
-#    covariance structure was. Turning that into a return prediction needs a second
-#    stage, which is the subject of `04_ipca` and `05_rp_pca`.
+# ## 要点总结
 #
-# ### PCA in the Two-Step Framework
+# 1. **先标准化再进行分解，否则波动最大的行业会占据主导。** 相关系数 PCA 会先将所有行业调整为单位方差，因此主成分反映的是共同变动，而非哪个行业碰巧最为波动。顶部的箱线图说明了原因：各行业的分布跨度差异足以改变分析结果。
+# 2. **载荷是估计值，Bootstrap 区间反映估计有多可靠。** 投资组合决策应参考区间，而非单个点估计。区间跨越零，表示数据无法确认该敞口。
+# 3. **第一主成分占比衡量单一方向上的集中程度，而且这种集中会变化。** 单个全样本数值会掩盖变化，滚动窗口才能将其显示出来。占比本身不说明方向：同步抛售和行业轮动（不同行业组走势相反）都可能让大部分方差集中在一个主成分上；要区分两者，需要查看每个窗口自己的载荷，而本 notebook 并未保留这些载荷。二者都不能被视为“压力期特征”。
+# 4. **正交性是拟合样本整体的性质，并不适用于其中每个窗口。** 前两个主成分的滚动相关性显示短窗口偏离零的程度，任何依赖二者独立性的分析都必须考虑这一点。
+# 5. **这是描述性分析，而非预测。** 对全样本进行 PCA，只能说明协方差结构曾经如何。若要据此预测收益率，还需要第二阶段；这正是 `04_ipca` 和 `05_rp_pca` 探讨的内容。
 #
-# Everything above is **Stage 1**. To turn it into a return forecast, a
-# Stage 2 factor-premium forecaster is required (see Figure 14.10 for the
-# full catalog). PCA with a sample-mean Stage 2 reduces to a per-asset
-# historical-mean predictor - a useful sanity-check baseline but not a
-# forecaster in any meaningful sense. Non-trivial cross-sectional ranking
-# emerges only when Stage 2 conditions on the factor path (AR(1), EWMA, or
-# richer ML forecasters). The IPCA notebook demonstrates the full pipeline
-# end-to-end.
+# <a id="pca-in-the-two-step-framework"></a>
 #
-# **Next Steps**:
-# - For eigenportfolio construction on a broader stock universe, see [`02_eigenportfolios`](02_eigenportfolios.ipynb)
-# - For Stage 1 + 2 + 3 end-to-end with characteristic-driven loadings, see [`04_ipca`](04_ipca.ipynb)
-# - For production PCA with walk-forward CV on ETFs, see [`11_latent_factors`](../case_studies/etfs/11_latent_factors.ipynb)
+# ### 两步框架中的 PCA
+#
+# 以上内容全部属于**阶段 1**。若要将其转换为收益率预测，还需要阶段 2 因子溢价预测器（完整列表见图 14.10）。若阶段 2 仅采用样本均值，PCA 最终会退化为每项资产各自的历史均值预测器——这是有用的合理性检查基线，但很难称为有实际意义的预测器。只有当阶段 2 根据因子路径进行条件预测（AR(1)、EWMA 或更复杂的机器学习预测器）时，才会形成非平凡的横截面排名。IPCA notebook 将端到端演示完整流程。
+#
+# **下一步**：
+# - 若要在更广泛的股票范围内构建特征投资组合，请参阅 [`02_eigenportfolios`](02_eigenportfolios.ipynb)。
+# - 若要端到端演示由特征决定载荷的阶段 1+2+3，请参阅 [`04_ipca`](04_ipca.ipynb)。
+# - 若要查看在 ETF 上采用 walk-forward CV 的生产级 PCA，请参阅 [`11_latent_factors`](../case_studies/etfs/11_latent_factors.ipynb)。

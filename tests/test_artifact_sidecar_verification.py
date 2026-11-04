@@ -1,10 +1,7 @@
-"""The digest sidecar gets a read side.
+"""摘要 sidecar 开始具备读取端。
 
-`artifact_digest.py` writes `<artifact>.digest.json` beside every artifact and its
-own docstring said the chain stopped there: "It is a record, not propagation.
-Nothing downstream reads these sidecars today." The registry records feature-set
-names and no digest of feature values, so a model trained on corrected features and
-one trained on the leaky version it replaced produce the identical training_hash.
+`artifact_digest.py` 会在每个产物旁写入 `<artifact>.digest.json`，而它自己的 docstring 曾表示链路到此为止：“It is a record, not propagation.
+Nothing downstream reads these sidecars today.” Registry 只记录特征集名称，不记录特征值摘要，因此，基于修正后特征训练的模型与基于被其替换的泄漏版本训练的模型会得到相同的 training_hash。
 """
 
 from __future__ import annotations
@@ -36,7 +33,7 @@ def test_an_artifact_matching_its_sidecar_verifies(tmp_path: Path) -> None:
 
 
 def test_a_changed_feature_value_is_caught(tmp_path: Path) -> None:
-    """The case the issue is about: values move, the sidecar does not."""
+    """这个问题指的就是：值发生变化，sidecar 却没有变化。"""
     path = _artifact(tmp_path)
     pl.DataFrame(
         {"timestamp": [1, 2, 3], "symbol": ["A", "B", "C"], "feature": [9.0, 9.0, 9.0]}
@@ -47,7 +44,7 @@ def test_a_changed_feature_value_is_caught(tmp_path: Path) -> None:
 
 
 def test_an_artifact_with_no_sidecar_is_refused(tmp_path: Path) -> None:
-    """An artifact whose producer recorded nothing cannot be told from a changed one."""
+    """如果产物的生产者没有记录摘要，就无法判断它与已变更的产物有何区别。"""
     bare = tmp_path / "model_based.parquet"
     pl.DataFrame({"timestamp": [1], "symbol": ["A"], "f": [1.0]}).write_parquet(bare)
 
@@ -73,11 +70,9 @@ def test_an_unreadable_sidecar_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_missing_sidecar_is_skipped_when_presence_is_not_required(tmp_path: Path) -> None:
-    """The CI fixtures predate the sidecar, so absence must not fail an ordinary load.
+    """CI fixture 早于 sidecar，因此在普通加载中，缺少 sidecar 不应导致失败。
 
-    A skipped artifact is absent from the returned mapping rather than present with a
-    null, so a caller carrying these into a training spec records what it verified and
-    not what it declined to.
+    跳过的产物不会出现在返回映射中，而不是以 null 值保留其中；因此，将这些结果传入训练规格的调用方记录的是已验证的内容，而非主动略过的内容。
     """
     good = _artifact(tmp_path, "financial")
     bare = tmp_path / "model_based.parquet"
@@ -92,10 +87,9 @@ def test_a_missing_sidecar_is_skipped_when_presence_is_not_required(tmp_path: Pa
 def test_a_disagreeing_sidecar_is_refused_even_when_presence_is_not_required(
     tmp_path: Path,
 ) -> None:
-    """Absence and disagreement carry different evidence, and only absence is excused.
+    """缺失与不一致提供的证据不同，只有缺失可以忽略。
 
-    This is the case the issue is about, and it is the one that has to fire on an
-    ordinary load: the values moved and the record did not move with them.
+    这个问题指的就是这种情况；普通加载时也必须对此报错：值发生了变化，记录却没有随之变化。
     """
     path = _artifact(tmp_path)
     pl.DataFrame(
@@ -107,7 +101,7 @@ def test_a_disagreeing_sidecar_is_refused_even_when_presence_is_not_required(
 
 
 def test_every_failing_artifact_is_named_not_just_the_first(tmp_path: Path) -> None:
-    """A run with two stale inputs should report two, so one pass fixes both."""
+    """一次运行中有两个过期输入时，应报告这两个输入，以便一次处理就能修复两处。"""
     good = _artifact(tmp_path, "financial")
     stale = _artifact(tmp_path, "label")
     pl.DataFrame({"timestamp": [1], "symbol": ["A"], "feature": [0.0]}).write_parquet(stale)
@@ -121,7 +115,7 @@ def test_every_failing_artifact_is_named_not_just_the_first(tmp_path: Path) -> N
 
 
 def _tiny_case_study(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, stale: bool):
-    """A case study whose `financial.parquet` sidecar either agrees with it or does not."""
+    """一个案例研究，其中 `financial.parquet` 的 sidecar 与文件内容可能一致，也可能不一致。"""
     from datetime import datetime
 
     import utils.modeling as modeling
@@ -148,7 +142,7 @@ def _tiny_case_study(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, stale: 
         written_by="test",
     )
     if stale:
-        # The values move and the sidecar beside them does not, which is the defect.
+        # 值发生了变化，旁边的 sidecar 却没有变化，这正是缺陷所在。
         pl.DataFrame({**keys, "feature": [9.0] * len(days)}).write_parquet(features)
 
     splits = [
@@ -176,11 +170,9 @@ def _tiny_case_study(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, stale: 
 def test_the_loader_refuses_a_stale_sidecar_under_the_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without this the helper's tests pass with no production call site at all.
+    """如果没有这项测试，即使生产调用路径完全未接入，该辅助函数的测试仍会通过。
 
-    Every other test in this file calls `verify_artifact_sidecars` directly, so
-    deleting the call inside `load_modeling_dataset` would leave them all green and
-    put the defect back. This one fails if the call goes.
+    本文件中的其他测试都会直接调用 `verify_artifact_sidecars`，因此，若删除 `load_modeling_dataset` 中的调用，这些测试仍会全部通过，缺陷也会重新出现。删除该调用后，本测试会失败。
     """
     modeling = _tiny_case_study(tmp_path, monkeypatch, stale=True)
 
@@ -191,12 +183,9 @@ def test_the_loader_refuses_a_stale_sidecar_under_the_flag(
 def test_the_loader_is_silent_about_digests_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verifying a content digest re-reads and re-hashes the whole artifact.
+    """验证内容摘要需要重新读取并重新计算整个产物的摘要。
 
-    That is why the flag exists rather than being on: the cost is a multi-GB read
-    plus a sort of every row hash, per load, and the state it catches is created
-    only by regenerating an artifact. `scripts/verify_artifact_sidecars.py` is where
-    it is paid once, over everything.
+    这就是该标志存在却默认关闭的原因：每次加载都要读取数 GB 的数据，并对每一行的摘要排序；而只有重新生成产物才会造成它要捕捉的状态。由 `scripts/verify_artifact_sidecars.py` 一次性对所有产物执行验证，成本只需承担一次。
     """
     modeling = _tiny_case_study(tmp_path, monkeypatch, stale=True)
 
@@ -214,10 +203,9 @@ def test_the_loader_accepts_an_artifact_that_matches_its_sidecar(
 
 
 def test_the_cheap_check_catches_an_artifact_whose_row_count_moved(tmp_path: Path) -> None:
-    """`write_artifact` writes the parquet first, so a crash leaves new data, old record.
+    """`write_artifact` 会先写入 parquet，因此发生崩溃时会留下新数据和旧记录。
 
-    The row count comes out of parquet metadata, so this costs no column read and can
-    run on every load.
+    行数取自 parquet 元数据，因此无需读取任何列，可以在每次加载时执行。
     """
     path = _artifact(tmp_path)
     pl.DataFrame({"timestamp": [1], "symbol": ["A"], "feature": [1.0]}).write_parquet(path)
@@ -229,7 +217,7 @@ def test_the_cheap_check_catches_an_artifact_whose_row_count_moved(tmp_path: Pat
 def test_the_cheap_check_does_not_see_a_value_change_at_the_same_row_count(
     tmp_path: Path,
 ) -> None:
-    """Stated rather than left implicit: this is what `values=True` is for."""
+    """这里明确写出，而不是留作隐含行为：`values=True` 就是为此而设。"""
     path = _artifact(tmp_path)
     pl.DataFrame(
         {"timestamp": [1, 2, 3], "symbol": ["A", "B", "C"], "feature": [9.0, 9.0, 9.0]}
@@ -243,7 +231,7 @@ def test_the_cheap_check_does_not_see_a_value_change_at_the_same_row_count(
 def test_the_loader_catches_a_truncated_artifact_without_the_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The default load is not silent about everything, only about values."""
+    """默认加载并非对所有问题都静默处理，只对值的变化保持静默。"""
     modeling = _tiny_case_study(tmp_path, monkeypatch, stale=False)
     features = tmp_path / "cs" / "features" / "financial.parquet"
     pl.read_parquet(features).head(3).write_parquet(features)

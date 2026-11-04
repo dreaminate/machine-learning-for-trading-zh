@@ -31,17 +31,9 @@ decision:
   snapshot: pre_funding_timestamp
   execution_delay: at_funding_timestamp
 
-# Engine-level execution defaults. Single source of truth — Ch16-19 notebooks
-# read these via get_backtest_config(); never declare a local INITIAL_CASH
-# or share_type constant. Changing values here invalidates every existing
-# backtest_hash for this case study (cash + share_type are spec-hash inputs).
+# 引擎级执行默认值。此处是唯一数据源——Ch16-19 的 notebook 通过 get_backtest_config() 读取这些值；不得另外声明本地 INITIAL_CASH 或 share_type 常量。在此修改值会使本案例研究已有的所有 backtest_hash 失效（cash 和 share_type 都是规格哈希的输入）。
 #
-# ``allocator_lookback`` is the bars-of-underlying-price window applied
-# uniformly to every moment-based allocator (inverse_vol, risk_parity, hrp,
-# mvo_ledoit_wolf). Crypto perps trade 8-hourly (3 bars/day); 240 bars
-# ≈ 80 days of underlying coverage. CS-level ``periods_per_year=365``
-# annualizes Sharpe at daily-equivalent grain; allocator windows are
-# measured in raw 8h bars regardless.
+# ``allocator_lookback`` 是标的价格的 bar 数量窗口，所有基于矩估计的配置器（inverse_vol、risk_parity、hrp、mvo_ledoit_wolf）均统一使用。加密货币永续合约每 8 小时交易一次（每天 3 根 bar）；240 根 bar 覆盖约 80 天的标的价格。案例研究级别的 ``periods_per_year=365`` 按日等效粒度对 Sharpe 年化；配置器窗口始终按原始 8 小时 bar 数量计算。
 execution:
   initial_cash: 100_000          # IBKR retail-equivalent cohort default
   share_type: fractional         # Crypto perps trade in fractional contracts
@@ -56,19 +48,14 @@ mapping:
 costs:
   class: material
   components: [taker_fee, maker_fee]
-  # Headline tier used by Ch18 spread-estimation and the cost-comparison
-  # analytics in 12_model_analysis. Majors (BTC, ETH, BNB, SOL, XRP) clear
-  # with maker fees at the tight spread; alts pay taker.
+  # Ch18 价差估计和 12_model_analysis 成本比较分析所用的基准费率档。主流币种（BTC、ETH、BNB、SOL、XRP）按较小价差支付 maker 费率；山寨币支付 taker 费率。
   fee_schedule:
     taker_bps: 4
     maker_bps: 2
 
 backtest:
   rebalance:
-    # A rebalance is skipped when the per-asset weight change is below
-    # min_weight_change AND the resulting trade notional is below
-    # min_trade_value. The benchmark profile disables thresholds so that
-    # full-universe equal-weight (1/N per asset) rebalances at all.
+    # 当单个资产的权重变化低于 min_weight_change，且由此产生的交易名义金额低于 min_trade_value 时，会跳过再平衡。基准配置关闭这些阈值，因此全投资范围的等权组合（每项资产权重为 1/N）每次都会再平衡。
     default:
       min_weight_change: 0.005
       min_trade_value: 100.0
@@ -76,26 +63,18 @@ backtest:
       min_weight_change: 0.0
       min_trade_value: 0.0
   sweep:
-    # Iteration controls per stage. ``signal: 0`` means "all predictions";
-    # downstream stages take the top-N from the upstream stage's rank-1.
-    # Notebooks read these via get_top_n_predictions(case_study, stage).
+    # 每个阶段的迭代数量控制。``signal: 0`` 表示“使用所有预测”；下游阶段从上游阶段的排名中取前 N 项。Notebook 通过 get_top_n_predictions(case_study, stage) 读取这些值。
     top_n_predictions:
       signal: 0                 # all signal predictions (eq-weight baseline)
       allocation: 10            # top-10 model configs by equal-weight baseline Sharpe
       cost_sensitivity: 1       # top-1 of {signal+allocation} per label
       risk_overlay: 1           # top-1 of {signal+allocation} per label
-    # Skip MVO/HRP when allocator runtime is the bottleneck (intraday CSes).
+    # 配置器运行时间成为瓶颈时（盘中横截面案例），跳过 MVO/HRP。
     expensive_allocators_skip: false
-    # All others (equal_weight, score_weighted, inverse_vol) take the cheap path.
-    # Ch16 signal-stage selection. Long-short by construction. With only
-    # ~20 perps, every label exercises both top-k and quintile axes.
+    # 其他配置器（equal_weight、score_weighted、inverse_vol）均走低成本路径。
+    # Ch16 信号阶段的选择。按构造为多空策略。这里只有约 20 种永续合约，因此每个标签都会覆盖 top-k 和五分位数两个维度。
     #
-    # k is a concentration choice and only means something against the tradeable
-    # cross-section. Measured from the label artifacts on 2026-08-23, that is 9 names
-    # per decision date at p10, 18 at the median and 19 at p90 - the smallest panel in
-    # the fleet. So k=5 is already 28% of the book and k=10 is 56%: both are the
-    # diversified end, and a grid of [5, 10] never shows a reader the concentrated
-    # side of the tradeoff. k=3 is 17% and supplies it.
+    # k 表示集中程度，只有结合可交易横截面才有意义。根据 2026-08-23 的标签产物测得，每个决策日期在 p10 时有 9 个名称，中位数为 18 个，p90 为 19 个——这是整个项目中最小的面板。因此 k=5 已占组合的 28%，k=10 占 56%；二者都处于分散配置的一端，[5, 10] 的网格不会让读者看到权衡中集中配置的一侧。k=3 占 17%，补足了这一侧。
     top_k_grid:
       fwd_ret_8h:    [3, 5, 10]
       fwd_ret_24h:   [3, 5, 10]
@@ -106,10 +85,9 @@ backtest:
       fwd_ret_24h:   [5]
       fwd_dir_8h:    [5]
       fwd_dir_8h_3c: [5]
-    # Ch17 portfolio: reuses top_k_grid above and sweeps over allocators.
-    # Moment-based allocators (IV/RP/HRP/MVO_LW) all use the CS-level
-    # ``execution.allocator_lookback`` (240 8-hourly bars). No max-weight cap.
-    # Equal weight is the baseline above, so this list contains alternatives only.
+    # Ch17 投资组合阶段：复用上方 top_k_grid，并遍历各配置器。
+    # 基于矩估计的配置器（IV/RP/HRP/MVO_LW）均使用案例研究级别的 ``execution.allocator_lookback``（240 根 8 小时 bar）。不设最大权重上限。
+    # 上方的等权配置已作为基准，因此此处仅列替代方案。
     allocators:
       - {name: score_weighted,  method: score_weighted}
       - {name: inverse_vol,     method: inverse_vol}
@@ -117,9 +95,9 @@ backtest:
       - {name: mvo_ledoit_wolf, method: mvo_ledoit_wolf}
       - {name: hrp,             method: hrp}
       - {name: conformal_weighted, method: conformal_weighted}
-    # Ch18 cost sensitivity (bps).
+    # Ch18 成本敏感性分析（bps）。
     cost_grid_bps: [0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
-    # Ch19 risk overlays.
+    # Ch19 风险覆盖规则。
     risk_controls:
       position:
         - {name: stop_loss_3pct,  type: stop_loss,     threshold: 0.03}
@@ -157,33 +135,24 @@ labels:
     fwd_ret_24h: 24H
     fwd_dir_8h: 8H
     fwd_dir_8h_3c: 8H
-  # Vectorized-backtest thinning step per label: number of schedule slots
-  # to advance per trade so holding periods don't overlap.
+  # 矢量化回测中每个标签的稀疏步长：每笔交易向前推进的时间表时隙数，以避免持仓期重叠。
   rebalance_step:
     fwd_ret_8h: 1
     fwd_ret_24h: 3   # 8h schedule, 24h horizon -> ceil(24/8) = 3
     fwd_dir_8h: 1
     fwd_dir_8h_3c: 1
-  # Continuous return that each classification label is derived from.
-  # IC for classification predictions is computed against this column;
-  # AUC/accuracy/log_loss are computed against the binary label itself.
+  # 每个分类标签所依据的连续收益。分类预测的 IC 会针对该列计算；AUC、accuracy 和 log_loss 则针对二元标签本身计算。
   classification_eval_label:
     fwd_dir_8h: fwd_ret_8h
     fwd_dir_8h_3c: fwd_ret_8h
 
-# The feature-specification register and every window `03_financial_features`
-# reads. A window typed into the notebook is a second copy of a number the
-# warmup audit and the timing figure both have to agree with, so all of them
-# are declared once here and bound. Windows are counted in 8-hour settlement
-# bars; the map key is the suffix the emitted column carries.
+# 这里集中登记特征规格以及 `03_financial_features` 读取的所有窗口。在 notebook 中手动填写窗口，会形成另一份数值副本，而预热审核和时点图都必须与之保持一致；因此所有窗口仅在此处声明并绑定。窗口按 8 小时结算 bar 计数；映射键就是输出列名所带的后缀。
 features:
   bar_hours: 8
-  # Fee tier, not a liquidity screen: these five clear at the maker spread and
-  # the rest pay taker. Same five the `costs.fee_schedule` note above names.
+  # 这是费率档而非流动性筛选：这五种按 maker 价差成交，其余支付 taker 费率。与上方 `costs.fee_schedule` 注释中列出的五种相同。
   majors: [BNBUSDT, BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT]
   ranked: premium_index_close
-  # Two features above this absolute rank correlation carry one ordering, so a linear
-  # model cannot separate their contributions. F5 cuts the redundancy tree here.
+  # 两个特征若绝对秩相关超过此阈值，就会携带相同排序，线性模型无法区分各自的贡献。F5 在此处截断冗余树。
   redundancy_cut: 0.7
   windows:
     premium_momentum: {8h: 1, 24h: 3, 72h: 9, 168h: 21, 336h: 42, 720h: 90}
@@ -199,9 +168,7 @@ features:
     funding_half_life: {14d: 42}
     funding_change: {24h: 3}
     funding_cashflow: {7d: 7}
-  # Bounds that shape an emitted value rather than guard a denominator. The
-  # z-score clip holds a settlement-day outlier off the scale a model reads;
-  # the AR(1) clip keeps the half-life finite at a unit root.
+  # 此处边界用于塑造输出值，而非保护分母。z-score 截断可避免结算日异常值扩大模型读取的尺度；AR(1) 截断则确保在单位根情况下半衰期仍为有限值。
   clip:
     zscore: 10.0
     vol_ratio: 10.0
@@ -269,56 +236,30 @@ features:
       representation: signed regime average, bounded oscillator, categorical slot and fee tier
       failure_mode: The fee tier is a fixed list, so it does not follow a symbol across a tier change.
 
-# What `04_model_based_features` decides, declared here for the same reason the
-# feature windows above are. Every count is in 8-hour settlement bars, the unit
-# `features.bar_hours` sets and `features.windows` already uses.
+# `04_model_based_features` 所决定的配置也在此处声明，原因与上方特征窗口相同。所有计数单位均为 8 小时结算 bar，也就是 `features.bar_hours` 和 `features.windows` 已采用的单位。
 model_based:
-  # Trailing settlements a series needs before either model is fitted on it. 500
-  # settlements is about five and a half months; below that the leverage term of a
-  # GJR recursion and the transition matrix of a two-state chain are estimated off
-  # too few regime switches to mean anything.
+  # 在对序列拟合任一模型之前所需的历史结算次数。500 次结算约为五个半月；若少于此数量，GJR 递推中的杠杆项和两状态链的转移矩阵会基于过少的市场状态切换估计，因而缺乏实际意义。
   #
-  # This is a burn-in, not a fold-entry condition. Both models below are fitted on a
-  # schedule that runs over the whole history: the first 500 settlements carry no
-  # value, and from there the parameters are re-estimated on the cadence each model
-  # declares, always on settlements strictly earlier than the ones they then speak
-  # for. Nothing about a cross-validation fold enters the fit, so the artifact
-  # carries no fold column and a settlement has one value whichever fold selects it.
+  # 这是预热期，而非进入某折的条件。下方两个模型都按覆盖完整历史的时间表拟合：最初 500 次结算不产生值；之后按各模型声明的频率重新估计参数，且每次都只使用严格早于其所预测结算时点的数据。拟合不依赖交叉验证折，因此产物没有 fold 列，同一结算时点无论属于哪个折都只有一个值。
   min_train_bars: 500
   garch:
-    # How often the variance model is re-estimated. 21 settlements is a week. A
-    # variance model tracks a level that moves, which is the property the feature
-    # exists to report, so it is refreshed faster than the regime model below.
+    # 方差模型的重新估计频率。21 次结算为一周。方差模型跟踪变化中的水平值，这正是该特征要报告的属性，因此它的更新速度快于下方的市场状态模型。
     refit_every: 21
-    # The conditional-volatility z-score compares a symbol's current forecast
-    # against its own recent level: 90 bars is 30 days.
+    # 条件波动率 z-score 将某 symbol 的当前预测与其近期自身水平比较：90 根 bar 为 30 天。
     vol_zscore_window: 90
-    # Bound on the emitted z-score, so one liquidation cascade does not set the
-    # scale a model reads. Same role as `features.clip.zscore`.
+    # 输出 z-score 的边界，避免一次清算连锁事件决定模型读取的尺度。作用与 `features.clip.zscore` 相同。
     zscore_clip: 10.0
   hmm:
-    # Calm funding and stressed funding.
+    # 平稳资金费率状态和压力资金费率状态。
     n_states: 2
-    # How often the chain is re-estimated. 63 settlements is three weeks. Regime
-    # parameters are the slowest-moving thing this notebook fits, and each estimate
-    # costs `n_restarts` expectation-maximization searches over the whole history.
+    # 链的重新估计频率。63 次结算为三周。市场状态参数是本 notebook 拟合的内容中变化最慢的；每次估计都要基于完整历史执行 `n_restarts` 次期望最大化搜索。
     refit_every: 63
-    # Expectation-maximization reaches a local optimum, so the fit is repeated
-    # from this many starting points and the highest training likelihood is kept.
-    # Measured on etfs' panel through the same estimator, ten restarts give ten
-    # distinct log-likelihoods, so the search explores rather than repeating itself.
+    # 期望最大化可能停在局部最优，因此从这么多个起点重复拟合，并保留训练似然最高者。使用相同估计器在 etfs 面板上测得，重启 10 次会得到 10 个不同的对数似然，说明搜索是在探索，而非重复相同结果。
     n_restarts: 10
-    # Convergence threshold on the per-settlement log-likelihood gain. Tighter than
-    # hmmlearn's 1e-2 default, which is what this notebook has always fitted at and
-    # what fx_pairs chose independently. Declared rather than baked into the shared
-    # estimator: measured on etfs, the two tolerances move the emitted probability by
-    # about 1e-3 on average and flip none of 756 state assignments, so the looser
-    # default is not wrong - it is just not what this notebook fits at.
+    # 每次结算的对数似然增益收敛阈值。这里声明的值比 hmmlearn 的默认值 1e-2 更严格；本 notebook 一直使用该阈值拟合，fx_pairs 也独立选择了它。此值在此处声明，而不是写死在共享估计器中：在 etfs 上测量时，两种容差导致的输出概率平均相差约 1e-3，且 756 个状态分配无一改变，因此较宽松的默认值并非错误，只是本 notebook 不采用它。
     tol: 1.0e-4
   incremental_ic:
-    # A settlement needs this many symbols quoting before its cross-sectional rank
-    # correlation is used, and a feature needs this many usable settlements before
-    # its mean is reported.
+    # 一个结算时点至少需要这么多 symbol 报价，才会计算横截面秩相关；一个特征至少需要这么多条可用结算数据，才会报告均值。
     min_cross_section: 10
     min_decision_times: 20
 
@@ -327,11 +268,7 @@ modeling:
     libraries: [lightgbm]
     preset: default
     device: cpu
-    # LightGBM's own CPU default. 63 is the GPU default and was carried over with the
-    # device when these runs moved off the GPU, so every CPU fit was quantizing the design
-    # matrix into a quarter of the bins the library would have used. Coarser bins are
-    # faster and lose split points; the reader running this on a CPU gets what the
-    # documentation describes.
+    # LightGBM 自身的 CPU 默认值。63 是 GPU 默认值；这些运行从 GPU 迁至 CPU 时连同设备设置一并沿用，因此每次 CPU 拟合都只将设计矩阵量化为该库默认箱数的四分之一。更粗的分箱速度更快，但会减少切分点；读者在 CPU 上运行时，将得到文档所描述的行为。
     max_bin: 255
 
 causal:

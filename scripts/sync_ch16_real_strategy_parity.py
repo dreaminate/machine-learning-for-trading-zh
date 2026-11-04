@@ -156,7 +156,7 @@ def _validate_sources(
 
 
 def build_snapshot(source_root: Path) -> dict[str, Any]:
-    """Return a compact Chapter 16 snapshot from accepted library artifacts."""
+    """从已接受的库产物生成精简的第 16 章快照。"""
     paths = {relative: source_root / relative for relative in SOURCE_FILES}
     correctness, performance, scale = (_load(paths[relative]) for relative in SOURCE_FILES)
     _validate_sources(source_root, correctness, performance, scale)

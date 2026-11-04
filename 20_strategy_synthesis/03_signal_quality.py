@@ -14,30 +14,29 @@
 # ---
 
 # %% [markdown]
-# # Signal Evidence: Is the Chosen Signal Trustworthy?
+# <a id="signal-evidence-is-the-chosen-signal-trustworthy"></a>
 #
-# **Docker image**: `ml4t`
+# # 信号证据：所选信号可靠吗？
 #
-# This is NOT a full recap of Ch11-15's model family narrative. It shows
-# **only** the signal evidence that matters for downstream trading decisions:
-# validation IC, holdout IC, stability, reproducibility flags, and whether
-# the chosen signal is trustworthy enough to trade on.
+# **Docker 镜像**：`ml4t`
 #
-# **Scope rule**: Ch11-15 insight notebooks teach what each model family
-# reveals. This notebook asks whether the signal each case study selected holds
-# up when its validation and holdout evidence are put side by side.
+# 这里并非第 11–15 章模型家族叙述的完整回顾。它**只**展示会影响后续交易决策的信号证据：
+# 验证集 IC、留出集 IC、稳定性、可复现性标记，以及所选信号是否足够可靠、可以用于交易。
 #
-# **Learning Objectives**:
-# - Assess which case studies have trustworthy signal evidence
-# - Compare validation IC with holdout IC (signal persistence)
-# - Identify reproducibility and stability concerns
+# **范围说明**：第 11–15 章的分析笔记本讲解各模型家族揭示了什么。本笔记本则将各案例研究所选信号的验证集和留出集证据并列，
+# 考察这些信号是否经得住检验。
 #
-# **Book Reference**: Chapter 20, Section 20.3 (Signal quality and prediction uncertainty)
+# **学习目标**：
+# - 判断哪些案例研究具有可靠的信号证据
+# - 比较验证集 IC 与留出集 IC（信号的持续性）
+# - 识别可复现性和稳定性方面的问题
 #
-# **Prerequisites**: Run [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb) first.
+# **教材对应内容**：第 20 章第 20.3 节（信号质量与预测不确定性）
+#
+# **前置要求**：先运行 [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)。
 
 # %%
-"""Ch20 Signal Evidence — only the signal evidence that matters for trading decisions."""
+"""第 20 章信号证据——仅展示与交易决策相关的信号证据。"""
 
 import json
 import warnings
@@ -59,7 +58,7 @@ MAX_SYMBOLS = 0
 # %%
 OUTPUT_DIR = get_chapter_dir(20) / "output"
 
-# Display names
+# 显示名称
 DISPLAY_NAMES = {
     "etfs": "ETFs",
     "crypto_perps_funding": "Crypto",
@@ -81,7 +80,9 @@ FAMILY_NAMES = {
 }
 
 # %% [markdown]
-# ## Load Data
+# <a id="load-data"></a>
+#
+# ## 加载数据
 
 # %%
 ic_df = pl.read_parquet(OUTPUT_DIR / "ic_comparison.parquet")
@@ -94,22 +95,21 @@ print(
 )
 
 # %% [markdown]
-# ## IC Landscape Heatmap
+# <a id="ic-landscape-heatmap"></a>
 #
-# Which model families produce the strongest signals for which asset classes?
+# ## IC 格局热图
 #
-# Each cell is the mean information coefficient over every prediction that family
-# registered for that case study, on the case study's primary label and excluding
-# the holdout split. It is an average over a whole hyperparameter sweep, so it
-# measures how the family does typically, not how well its best configuration can
-# do. The maximum over the same sweep is the `ic_best` column, used further down;
-# the two answer different questions and can rank the families differently.
+# 哪些模型家族在各类资产中产生了最强的信号？
+#
+# 每个单元格表示某模型家族在该案例研究中登记的所有预测的平均信息系数，采用该案例研究的主要标签，并排除留出集划分。
+# 这是对整个超参数扫描结果求平均，因此衡量的是该家族通常的表现，而非其最佳配置能达到的水平。同一扫描中的最大值记录在下文使用的
+# `ic_best` 列中；两者回答的问题不同，模型家族的排名也可能不同。
 
 # %%
-# Build IC matrix: case study × model family
+# 构建 IC 矩阵：案例研究 × 模型家族
 ic_matrix = ic_df.pivot(on="family", index="case_study", values="ic_mean")
 
-# Order case studies by average IC
+# 按平均 IC 对案例研究排序
 case_order = (
     ic_df.group_by("case_study")
     .agg(avg_ic=pl.col("ic_mean").mean())
@@ -120,7 +120,7 @@ case_order = (
 family_order = ["linear", "gbm", "tabular_dl", "deep_learning", "latent_factors"]
 family_labels = [FAMILY_NAMES.get(f, f) for f in family_order]
 
-# Build matrix for heatmap
+# 构建热图矩阵
 matrix_data = []
 for cs in case_order:
     row = []
@@ -135,9 +135,8 @@ for cs in case_order:
 matrix_arr = np.array(matrix_data)
 
 fig, ax = plt.subplots(figsize=(10, 7))
-# RdYlGn is diverging, so zero has to be the midpoint. Left to autoscale, a
-# range that happens to sit above zero paints a weak positive IC red and a
-# range below it paints a negative IC green.
+# RdYlGn 是发散色图，因此零值必须位于中点。若让颜色范围自动缩放，恰好全部高于零的范围会把较弱的正 IC 涂成红色，
+# 而全部低于零的范围则会把负 IC 涂成绿色。
 ic_extent = float(np.nanmax(np.abs(matrix_arr))) if np.isfinite(matrix_arr).any() else 1.0
 im = ax.imshow(matrix_arr, cmap="RdYlGn", aspect="auto", vmin=-ic_extent, vmax=ic_extent)
 
@@ -146,7 +145,7 @@ ax.set_xticklabels(family_labels, rotation=45, ha="right")
 ax.set_yticks(range(len(case_order)))
 ax.set_yticklabels(case_order)
 
-# Annotate cells
+# 标注单元格
 for i in range(len(case_order)):
     for j in range(len(family_order)):
         val = matrix_arr[i, j]
@@ -165,14 +164,13 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Signal Sharpe Heatmap
+# <a id="signal-sharpe-heatmap"></a>
 #
-# The IC heatmap above measures *prediction quality*. This companion heatmap
-# measures *signal quality* — the median Sharpe when predictions from each
-# family are converted into positions. The two rankings often disagree:
-# a family can lead on average IC but not on median signal Sharpe, or
-# vice versa. This is the first concrete view of the IC-to-Sharpe disconnect
-# that Section 20.3 explores in detail.
+# ## 信号 Sharpe 热图
+#
+# 上方的 IC 热图衡量的是*预测质量*。这张配套热图衡量的是*信号质量*——将各模型家族的预测转为仓位后，Sharpe 的中位数。
+# 两项排名往往不一致：某个家族的平均 IC 可能领先，但信号 Sharpe 中位数并不领先，反之亦然。这是对第 20.3 节将详细讨论的
+# IC 与 Sharpe 脱节现象的首次具体展示。
 
 # %%
 sharpe_matrix = (
@@ -225,15 +223,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Reading the two heatmaps together separates ranking quality, which is what the
-# Sharpe of a long-short book made from the predictions measures, from average
-# prediction quality, which is what IC measures. A family can be accurate on
-# average and still rank the extremes badly, or the reverse.
+# 并读两张热图，可以区分排序质量与平均预测质量：前者由根据预测构建的多空组合的 Sharpe 衡量，后者由 IC 衡量。
+# 一个家族的平均预测可能准确，但对极端值的排序仍可能很差，反之亦然。
 #
-# The dispersion within a family matters as much as its centre. A family whose
-# best configuration sits far above its own median is one where the choice of
-# configuration is doing much of the work, and that choice was made on
-# validation data.
+# 家族内部的离散程度与其中心水平同样重要。如果某家族的最佳配置远高于其中位数，说明配置选择本身对结果影响很大；
+# 而该选择是在验证集上作出的。
 
 # %% tags=["results"]
 _sp = (
@@ -280,9 +274,11 @@ display(
 )
 
 # %% [markdown]
-# ## Model Family Comparison
+# <a id="model-family-comparison"></a>
 #
-# Which model family is most consistently effective across asset classes?
+# ## 模型家族比较
+#
+# 哪个模型家族在不同资产类别中表现得最稳定？
 
 # %%
 family_stats = (
@@ -300,7 +296,9 @@ family_stats = (
 )
 
 # %% [markdown]
-# ### Model Family Summary
+# <a id="model-family-summary"></a>
+#
+# ### 模型家族汇总
 
 # %%
 family_stats
@@ -308,7 +306,7 @@ family_stats
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-# Box plot
+# 箱线图
 ic_pandas = ic_df.to_pandas()
 ic_pandas["family_label"] = ic_pandas["family"].map(FAMILY_NAMES)
 sns.boxplot(
@@ -324,7 +322,7 @@ axes[0].set_ylabel("Mean IC")
 axes[0].set_title("IC Distribution by Model Family")
 axes[0].tick_params(axis="x", rotation=30)
 
-# Bar chart: count of positive ICs
+# 柱状图：正 IC 的数量
 pos_counts = family_stats.with_columns(
     pct_positive=(pl.col("n_positive") / pl.col("n_studies") * 100).round(0),
 )
@@ -344,17 +342,16 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## IC by Asset Class Characteristics
+# <a id="ic-by-asset-class-characteristics"></a>
 #
-# Does universe size, frequency, or cost regime predict IC?
+# ## 按资产类别特征观察 IC
+#
+# 资产池规模、频率或成本机制能否预测 IC？
 
 # %% [markdown]
-# `best_ic` below comes from `ic_comparison.parquet` rather than from the models
-# block of `all_synthesis.json`. That block stores the per-family maximum under a
-# key named `ic_mean`, so reading it here would put a
-# maximum under the same axis label as the mean plotted in the heatmap above. The
-# parquet keeps the two apart: `ic_mean` is the family average, `ic_best` the
-# family maximum.
+# 下方的 `best_ic` 来自 `ic_comparison.parquet`，而不是 `all_synthesis.json` 的 models 区块。该区块将各家族最大值存放在名为
+# `ic_mean` 的键下；若在此读取它，就会把最大值标在与上方热图平均值相同的轴标签下。parquet 文件将两者分开：`ic_mean` 是家族平均值，
+# `ic_best` 是家族最大值。
 
 # %%
 _best_ic = (
@@ -375,15 +372,14 @@ meta_df = (
             for cs, data in synthesis.items()
         ]
     )
-    # An inner join drops any case study with no registered IC rather than
-    # plotting it at a fabricated zero.
+    # 内连接会剔除没有已登记 IC 的案例研究，而不是把它们用虚构的零值绘出。
     .join(_best_ic, on="case_study", how="inner")
 )
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 
-# IC vs universe size
+# IC 与资产池规模
 meta_pd = meta_df.to_pandas()
 axes[0].scatter(meta_pd["universe_size"], meta_pd["best_ic"], s=80)
 for _, row in meta_pd.iterrows():
@@ -399,7 +395,7 @@ axes[0].set_ylabel("Best IC")
 axes[0].set_title("Signal Quality vs Universe Size")
 axes[0].set_xscale("log")
 
-# IC vs cost
+# IC 与成本
 axes[1].scatter(meta_pd["cost_bps"], meta_pd["best_ic"], s=80)
 for _, row in meta_pd.iterrows():
     axes[1].annotate(
@@ -417,12 +413,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# Which family leads where is a property of this registry, not a standing fact
-# about the families, so it is computed below rather than written down. The two
-# statements that do survive re-running are structural: no family leads
-# everywhere, and universe size does not order the case studies by IC.
+# ## 要点
+#
+# 哪个家族在哪个案例中领先，是这份注册表所呈现的结果，并非对这些家族普遍成立的事实，因此下方会据此计算，而不把结果写死。
+# 重新运行后仍成立的两点是结构性的：没有任何家族在所有案例中都领先，资产池规模也不会按 IC 高低排列案例研究。
 
 # %% tags=["results"]
 _leaders = (
@@ -454,27 +450,17 @@ display(
 )
 
 # %% [markdown]
-# The IC-against-universe-size panel shows no ordering: the largest universe is
-# not the highest-IC case study and the smallest is not the lowest. Nine points
-# could not establish such a relationship even if one existed, so the panel is
-# there to show that the obvious confound is not driving the spread, not to rule
-# it out. What differs between these case studies is the label horizon, the
-# feature menu, and how much of the predictable variation the frictions of that
-# market consume - which is where §04 goes next.
+# IC 与资产池规模的散点图没有显示出排序关系：资产池最大的案例研究并非 IC 最高，最小的也并非最低。即使这种关系确实存在，
+# 九个数据点也不足以确立它。因此，这张图用于说明明显的混杂因素并未驱动这些差异，而不是排除这种关系。这些案例研究之间真正不同的，
+# 是标签期限、特征集合，以及市场摩擦消耗了多少可预测变动——§04 将接着讨论这些问题。
 #
-# ## Known Limitations
+# <a id="known-limitations"></a>
 #
-# - Every IC here is measured on validation folds. It is an in-sample-to-the-
-#   selection-process number: configurations were chosen by looking at it. The
-#   holdout comparison in §01 is where that selection is priced.
-# - The per-family mean averages over however many configurations that family
-#   happened to sweep, and the counts differ by an order of magnitude between
-#   families and case studies. A family that swept 28 configurations and one that
-#   swept 150 do not have comparably precise averages, and no interval is
-#   attached to either.
-# - Families are absent from a case study when it did not run them. A blank cell
-#   means not attempted, never attempted and failed, and the two are not
-#   distinguished in the heatmaps.
+# ## 已知局限
 #
-# **Next**: [`04_signal_to_strategy`](04_signal_to_strategy.ipynb) explores the
-# gap between IC and Sharpe.
+# - 此处所有 IC 都在验证折上衡量，因此相对于选择过程属于样本内数值：配置正是依据这些 IC 选出的。§01 中的留出集比较才会体现这种选择的代价。
+# - 每个家族的均值是对该家族实际扫描过的配置求平均，而不同家族和案例研究的配置数可能相差一个数量级。扫描 28 个配置的家族，
+#   与扫描 150 个配置的家族，其均值精度并不相当；两者也都没有附带区间估计。
+# - 案例研究没有运行某个家族时，该家族就不会出现在其中。空白单元格表示未尝试；热图不会区分从未尝试与尝试后失败这两种情况。
+#
+# **下一步**：[`04_signal_to_strategy`](04_signal_to_strategy.ipynb) 将探讨 IC 与 Sharpe 之间的差距。

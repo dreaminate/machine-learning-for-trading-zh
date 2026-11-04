@@ -14,41 +14,36 @@
 # ---
 
 # %% [markdown]
-# # Full Forecasting Pipeline
+# <a id="full-forecasting-pipeline"></a>
 #
-# **Docker image**: `ml4t`
+# # 完整预测流水线
 #
-# The last four notebooks each built one piece. This one runs them as a sequence: a panel of
-# research agents, an aggregate over them, a debate between two sides of the aggregate, and a
-# supervisor that reads the panel, searches where the agents disagreed, and decides whether to
-# override. That is the **AIA Forecaster** architecture, and the point of assembling it is not
-# that four stages beat one; it is that a forecast produced this way can be taken apart when it
-# is wrong.
+# **Docker 镜像**：`ml4t`
 #
-# Both questions the pipeline runs on were unresolved when the capture was taken. It produces
-# probabilities and cannot be scored, and neither can any claim that a later stage improved on
-# an earlier one. Scoring against known outcomes is
-# [`09_evaluation_and_governance`](09_evaluation_and_governance.ipynb).
+# 前四个 Notebook 分别构建了一个组件。本 Notebook 将它们串联运行：研究智能体组成的面板、对面板
+# 进行聚合、围绕聚合结果的正反立场开展辩论，以及读取面板并针对分歧进行搜索、决定是否覆盖的监督者。
+# 这就是 **AIA Forecaster** 架构。将它们组装起来的目的并非证明四个阶段胜过一个阶段，而是让这种
+# 方式产生的预测在出错时可以拆解检查。
 #
-# **Learning Objectives**:
-# - Build a supervisor that finds where a panel disagreed, searches on those points, and
-#   returns its own probability
-# - Gate that supervisor's influence on the confidence it states, so it can adjust the ensemble
-#   without silently replacing it
-# - Compose four stages into one class whose settings are all declared in one place
-# - Read a stage-by-stage probability path and see which stage moved the answer
-# - Record a run in a form a scoring pipeline could later consume
+# 捕获时，流水线处理的两个问题都尚未解决。它会生成概率，但无法评分；也无法声称后续阶段优于前一
+# 阶段。已知结果的评分见 [`09_evaluation_and_governance`](09_evaluation_and_governance.ipynb)。
 #
-# **Book Reference**: Chapter 24, Sections 24.7 (Multi-agent forecasting systems) and 24.9
-# (Preparing for production)
+# **学习目标**：
+# - 构建监督者，使其找出面板分歧之处、针对这些内容搜索，并返回自己的概率。
+# - 根据监督者声明的置信度限制其影响，使它可以调整集成结果，而不会悄悄取而代之。
+# - 将四个阶段组合为一个类，并在同一处声明所有设置。
+# - 阅读逐阶段的概率路径，查看哪一阶段改变了答案。
+# - 以便于后续评分流水线使用的格式记录运行。
 #
-# **Prerequisites**: [`04_research_agent`](04_research_agent.ipynb),
-# [`05_aggregation_math`](05_aggregation_math.ipynb),
-# [`06_multi_agent_research`](06_multi_agent_research.ipynb),
-# [`07_adversarial_debate`](07_adversarial_debate.ipynb).
+# **书中对应内容**：第 24 章第 24.7 节（多智能体预测系统）和第 24.9 节（面向生产环境的准备）
+#
+# **前置条件**：[`04_research_agent`](04_research_agent.ipynb)、
+# [`05_aggregation_math`](05_aggregation_math.ipynb)、
+# [`06_multi_agent_research`](06_multi_agent_research.ipynb)、
+# [`07_adversarial_debate`](07_adversarial_debate.ipynb)。
 
 # %%
-"""Full Forecasting Pipeline - agent-debate-supervisor end-to-end."""
+"""完整预测流水线：端到端连接智能体、辩论和监督者。"""
 
 import sys
 
@@ -91,25 +86,23 @@ from agent_tools import (
 )
 
 # %% tags=["parameters"]
-# Default replay includes a fresh capture of this implementation and two original
-# June runs. Each retains its question, evidence and model I/O. No API calls are
-# made during replay. Set RUN_LIVE=True for a new run with configured providers.
+# 默认重放包括此实现的一次最新捕获和两次六月的原始运行。每份记录都保留了问题、证据和模型输入/输出。
+# 重放时不会发起 API 调用。若已配置提供方，可将 RUN_LIVE 设为 True 进行新运行。
 RUN_LIVE = False
 PINNED_TRACES = [
     "verified_pipeline_20261002T193817Z_e82b1cdb9bbb.json",  # current implementation
     "08_forecasting_pipeline_20260609T141954Z_ef5bca7b95bd.json",  # recession (clear)
-    "08_forecasting_pipeline_20260609T142158Z_24e083e7fe54.json",  # rate hike (contested)
+    "08_forecasting_pipeline_20260609T142158Z_24e083e7fe54.json",  # 加息问题（有争议）
 ]
 
-LLM_PROVIDER = ""  # Blank reads .env; "mock" selects a synthetic fixture
+LLM_PROVIDER = ""  # 留空时读取 .env；设为 "mock" 时选择合成夹具
 N_AGENTS = 3
 DEBATE_ROUNDS = 3
 MAX_STEPS = 5
 MAX_SEARCH_RESULTS = 5
 
 # %% [markdown]
-# The finalize prompt receives the original question, agent panel, and bounded
-# follow-up evidence. It requests a probability, confidence label, and rationale.
+# 最终处理提示词会接收原始问题、智能体面板和受限的后续证据，并要求返回概率、置信度标签和理由。
 
 # %%
 SUPERVISOR_DISAGREEMENTS_PROMPT = """\
@@ -154,11 +147,12 @@ SUPERVISOR SEARCH EVIDENCE:
 
 
 # %% [markdown]
-# ## Supervisor phase helpers
+# <a id="supervisor-phase-helpers"></a>
 #
-# The supervisor's three phases (identify, search, finalize) factor
-# naturally into free functions. The class then becomes a thin shell that
-# owns the LLM + search clients and threads them through the helpers.
+# ## 监督者阶段辅助函数
+#
+# 监督者的三个阶段（识别、搜索、最终处理）适合拆分为自由函数。这样类本身就只需持有 LLM 和搜索
+# 客户端，并将它们传入这些辅助函数。
 
 
 # %%
@@ -168,7 +162,7 @@ def _supervisor_identify_disagreements(
     max_queries: int,
     artifact: SupervisorArtifact,
 ) -> tuple[list[str], list[str], TokenUsage]:
-    """Phase 1: LLM call asking for disagreements and clarifying queries."""
+    """阶段 1：调用 LLM，要求识别分歧并提出澄清查询。"""
     prompt = SUPERVISOR_DISAGREEMENTS_PROMPT.format(
         max_queries=max_queries, agent_summaries=agent_summaries
     )
@@ -188,7 +182,7 @@ def _supervisor_run_searches(
     max_search_results: int,
     cutoff_date: date | None,
 ) -> dict[str, list[SearchResult]]:
-    """Phase 2: execute the clarifying-search queries via ToolExecutor."""
+    """阶段 2：通过 ToolExecutor 执行澄清搜索查询。"""
     if search is None:
         return {}
     executor = ToolExecutor(search=search)
@@ -199,7 +193,7 @@ def _supervisor_run_searches(
 
 
 def _format_supervisor_evidence(sr: dict[str, list[SearchResult]]) -> str:
-    """Render the search-result dict into the supervisor-finalize prompt's evidence block."""
+    """将搜索结果字典渲染为监督者最终处理提示词中的证据块。"""
     lines: list[str] = []
     for q, results in sr.items():
         lines.append(f"QUERY: {q}")
@@ -222,7 +216,7 @@ def _supervisor_finalize(
     search_results: dict[str, list[SearchResult]],
     artifact: SupervisorArtifact,
 ) -> tuple[float | None, str | None, str | None, TokenUsage]:
-    """Phase 3: LLM call asking for final p_yes / confidence / rationale."""
+    """阶段 3：调用 LLM，要求返回最终 p_yes、置信度和理由。"""
     evidence_text = _format_supervisor_evidence(search_results)
     prompt = SUPERVISOR_FINALIZE_PROMPT.format(
         question=question,
@@ -254,16 +248,17 @@ def _supervisor_finalize(
 
 
 # %% [markdown]
-# ## The SupervisorAgent Class
+# <a id="the-supervisoragent-class"></a>
 #
-# Three phases: (1) identify disagreements, (2) run clarifying searches,
-# (3) finalize with evidence. The supervisor only overrides the ensemble
-# when its confidence is "high", preserving agent diversity by default.
+# ## SupervisorAgent 类
+#
+# 分为三个阶段：(1) 识别分歧；(2) 执行澄清搜索；(3) 结合证据完成最终处理。监督者只有在置信度为
+# "high" 时才会覆盖集成结果，默认保留智能体多样性。
 
 
 # %%
 class SupervisorAgent:
-    """Supervisor that reconciles agent ensemble via clarifying searches."""
+    """通过澄清搜索协调智能体集成结果的监督者。"""
 
     def __init__(
         self,
@@ -284,7 +279,7 @@ class SupervisorAgent:
         agent_summaries: str,
         cutoff_date: date | None = None,
     ) -> SupervisorArtifact:
-        """Run supervisor reconciliation. Returns SupervisorArtifact."""
+        """运行监督者协调流程，返回 SupervisorArtifact。"""
         self.token_usage = TokenUsage()
         self.artifact = SupervisorArtifact()
         disagreements, queries, t1 = _supervisor_identify_disagreements(
@@ -314,10 +309,11 @@ class SupervisorAgent:
 
 
 # %% [markdown]
-# ## Debate Prompts: Bull (from NB07)
+# <a id="debate-prompts-bull-from-nb07"></a>
 #
-# Deliberately duplicated from NB07 for self-contained teaching. In
-# production these would live in a shared config module.
+# ## 辩论提示词：多头（来自 NB07）
+#
+# 为了使教学示例自包含，此处有意从 NB07 复制提示词。在生产环境中，这些内容应放在共享配置模块中。
 
 # %%
 BULL_PROMPT_TEMPLATE = """\
@@ -341,7 +337,9 @@ Output JSON only:
 
 
 # %% [markdown]
-# ## Debate Prompts: Bear (from NB07)
+# <a id="debate-prompts-bear-from-nb07"></a>
+#
+# ## 辩论提示词：空头（来自 NB07）
 
 # %%
 BEAR_PROMPT_TEMPLATE = """\
@@ -369,12 +367,12 @@ Output JSON only:
 
 
 # %% [markdown]
-# ## Pipeline helpers
+# <a id="pipeline-helpers"></a>
 #
-# Run research agents without market-price anchoring, optionally debate their
-# retained evidence, and apply the high-confidence supervisor rule followed by
-# fixed log-odds scaling. The debate consensus rule is an example we chose;
-# it has no demonstrated performance benefit here.
+# ## 流水线辅助函数
+#
+# 运行研究智能体时不提供市场价格以免锚定；可选地围绕其保留证据进行辩论，然后应用高置信度监督者
+# 规则，最后执行固定的对数胜算缩放。这里采用的辩论共识规则只是示例；本例没有证明它能改善表现。
 
 
 # %%
@@ -385,7 +383,7 @@ def _run_research_agents(
     n_agents: int,
     max_steps: int,
 ) -> list[AgentForecastArtifact]:
-    """Phase 1: run N identical ResearchAgents and collect their artifacts."""
+    """阶段 1：运行 N 个相同的 ResearchAgent，并收集其产物。"""
     artifacts: list[AgentForecastArtifact] = []
     for i in range(n_agents):
         agent = ResearchAgent(llm=llm, search=search, agent_id=f"agent_{i}", max_steps=max_steps)
@@ -402,7 +400,7 @@ def _run_pipeline_debate(
     consensus_threshold: float,
     artifact: DebateArtifact | None = None,
 ) -> DebateArtifact:
-    """Phase 3: run bull/bear debate rounds against the pre-debate aggregate."""
+    """阶段 3：围绕辩论前的聚合结果运行多头/空头辩论。"""
     artifact = artifact if artifact is not None else DebateArtifact()
     rounds = artifact.rounds
     bear_argument: str | None = None
@@ -480,29 +478,29 @@ def _blend_final_probability(
     post_debate: float,
     supervisor_artifact: SupervisorArtifact,
 ) -> tuple[float, float]:
-    """Phase 4 → final: confidence-gated supervisor override. Returns (final_p, final_confidence)."""
+    """阶段 4 → 最终结果：根据置信度门槛决定是否采用监督者覆盖。返回 (final_p, final_confidence)。"""
     final_p = post_debate
     final_confidence = 0.5
     if supervisor_artifact.p_yes is not None and supervisor_artifact.confidence == "high":
         final_p = supervisor_artifact.p_yes
         final_confidence = 0.8
     validate_probabilities([final_p])
-    # Fixed statistical correction from the paper, not a coefficient fitted here.
+    # 来自论文的固定统计修正，并非在此处拟合得到的系数。
     return logodds_extremize(final_p, math.sqrt(3)), final_confidence
 
 
 # %% [markdown]
-# ## The AIAForecaster class
+# <a id="the-aiaforecaster-class"></a>
 #
-# The central sequence remains directly readable: research, mean, optional debate,
-# supervisor, fixed scaling. Abstentions stay in the artifacts and do not enter the
-# mean. If all researchers abstain, there is no final probability. These examples
-# run researchers sequentially; the application also supports parallel execution.
+# ## AIAForecaster 类
+#
+# 核心流程仍清晰可读：研究、求均值、可选辩论、监督者、固定缩放。弃答结果保留在产物中，但不参与
+# 均值。若所有研究智能体都弃答，就不会产生最终概率。这些示例按顺序运行研究智能体；应用也支持并行运行。
 
 
 # %%
 class AIAForecaster:
-    """Complete AIA Forecaster pipeline: agents → aggregate → debate → supervisor."""
+    """完整的 AIA Forecaster 流水线：智能体 → 聚合 → 辩论 → 监督者。"""
 
     def __init__(
         self,
@@ -521,12 +519,12 @@ class AIAForecaster:
         self.consensus_threshold = consensus_threshold
 
     def forecast(self, question: ForecastQuestion) -> ForecastResult:
-        """Run the full pipeline on a single question."""
+        """针对单个问题运行完整流水线。"""
         start_time = time.time()
         total_tokens = TokenUsage()
         cutoff = date.fromisoformat(question.cutoff_date) if question.cutoff_date else None
 
-        # Phase 1: research agents
+        # 阶段 1：研究智能体
         artifacts = _run_research_agents(
             self.llm, self.search, question, self.n_agents, self.max_steps
         )
@@ -545,7 +543,7 @@ class AIAForecaster:
         probs = [a.p_yes for a in accepted]
         agent_summaries = "\n\n---\n\n".join(format_agent_summary(a) for a in accepted)
 
-        # Phase 2: aggregation
+        # 阶段 2：聚合
         validate_probabilities(probs)
         agg_p = sum(probs) / len(probs)
         aggregation = AggregationResult(
@@ -554,7 +552,7 @@ class AIAForecaster:
             input_probabilities=probs,
         )
 
-        # Optional teaching adaptation: debate. An invalid stage leaves a failed attempt.
+        # 可选教学扩展：辩论。若阶段无效，则保留为失败尝试。
         debate_artifact = None
         supervisor_artifact = None
         supervisor = None
@@ -605,7 +603,7 @@ class AIAForecaster:
                 duration_seconds=round(time.time() - start_time, 2),
             )
 
-        # Final: confidence-gated override
+        # 最终阶段：根据置信度门槛决定是否覆盖
         final_p, final_confidence = _blend_final_probability(post_debate, supervisor_artifact)
         duration = time.time() - start_time
 
@@ -623,19 +621,18 @@ class AIAForecaster:
 
 
 # %% [markdown]
-# ## The Two Questions
+# <a id="the-two-questions"></a>
 #
-# The pipeline runs end to end on both of the chapter's pinned questions:
-# `CHAPTER_CLEAR_QUESTION`, the recession question where the research agents landed close
-# together in [`06_multi_agent_research`](06_multi_agent_research.ipynb), and
-# `CHAPTER_CONTESTED_QUESTION`, the rate-hike question where they spread out in
-# [`07_adversarial_debate`](07_adversarial_debate.ipynb). Running both shows what each stage
-# does when the panel already agrees and when it does not.
+# ## 两个问题
 #
-# Both were unresolved when the captures were taken, which is what makes them honest forecasts
-# and also what makes them unscoreable; the replay cell reports each capture's date from the
-# record. Replayed by default; `RUN_LIVE = True` with `ANTHROPIC_API_KEY` and `TAVILY_API_KEY`
-# forecasts current questions instead.
+# 流水线会端到端处理本章固定的两个问题：`CHAPTER_CLEAR_QUESTION` 是关于衰退的问题，研究智能体在
+# [`06_multi_agent_research`](06_multi_agent_research.ipynb) 中对此意见接近；`CHAPTER_CONTESTED_QUESTION`
+# 是关于加息的问题，智能体在 [`07_adversarial_debate`](07_adversarial_debate.ipynb) 中对此意见分散。
+# 同时运行这两个问题，可以观察各阶段在面板意见一致和不一致时分别如何工作。
+#
+# 捕获时，这两个问题都尚未解决，因此它们是真实预测，但也无法评分；重放单元会从记录中报告各次捕获
+# 日期。默认使用重放；若设置 `RUN_LIVE = True` 并配置 `ANTHROPIC_API_KEY` 和 `TAVILY_API_KEY`，
+# 则会预测当前问题。
 
 # %%
 questions = [get_chapter_clear_question(), get_chapter_contested_question()]
@@ -650,11 +647,12 @@ for q in questions:
         print(f"    Market: {market}")
 
 # %% [markdown]
-# ## Running the Pipeline
+# <a id="running-the-pipeline"></a>
+#
+# ## 运行流水线
 
 # %% [markdown]
-# Live execution is isolated in one helper. The publication path below never
-# calls it while `RUN_LIVE` remains false.
+# 实时执行集中在一个辅助函数中。只要 `RUN_LIVE` 保持为 false，下方发布路径就不会调用它。
 
 
 # %%
@@ -665,9 +663,8 @@ if RUN_LIVE:
     llm = create_llm_client(LLM_PROVIDER)
     search = create_search_client()
 
-    # One tracer per question wraps the shared client so the full four-phase
-    # conversation - research, debate, and supervisor calls - is captured and
-    # persisted as a standalone, replayable run trace for each question.
+    # 每个问题使用一个轨迹记录器包装共享客户端，以便捕获完整的四阶段对话——研究、辩论和监督者调用，
+    # 并将每个问题的运行记录分别保存为可重放的独立轨迹。
     for q in questions:
         tracer = trace_llm(llm, label="pipeline")
         forecaster = AIAForecaster(
@@ -701,8 +698,8 @@ if RUN_LIVE:
             f"({result.duration_seconds:.1f}s) | {len(run.llm_calls)} calls → {trace_path.name}"
         )
 else:
-    # Replay: reload one pinned pipeline trace per question and rehydrate the
-    # full ForecastResult. The display cells below consume these unchanged.
+    # 重放：为每个问题重新加载一份固定流水线轨迹，并恢复完整 ForecastResult。下方显示单元会直接使用，
+    # 不作修改。
     for pinned_name in PINNED_TRACES:
         run = RunTrace.load(TRACES_DIR / pinned_name)
         result = run.forecast_result()
@@ -714,7 +711,9 @@ else:
         )
 
 # %% [markdown]
-# ## Results Summary
+# <a id="results-summary"></a>
+#
+# ## 结果汇总
 
 # %%
 grand_total = TokenUsage()
@@ -744,14 +743,14 @@ print(f"Total tokens across {len(results)} questions: {grand_total.total_tokens:
 summary_df
 
 # %% [markdown]
-# ## The Full Trace, One Question
+# <a id="the-full-trace-one-question"></a>
 #
-# The untruncated record for the first question, stage by stage, through the same
-# `agent_observability` helpers used across the chapter: each research agent's queries,
-# documents and rationale; the debate transcript with both sides' complete arguments; and the
-# supervisor's reconciliation, including the disagreements it flagged, the clarifying searches
-# it ran, and the probability it returned. All of it is in the saved JSON, so this readout can
-# be rebuilt from disk with `RunTrace.load` long after the run.
+# ## 一个问题的完整轨迹
+#
+# 通过本章共用的 `agent_observability` 辅助函数，逐阶段展示第一个问题的完整记录，不作截断：每个
+# 研究智能体的查询、文档和理由；包含双方完整论据的辩论转录文本；以及监督者的协调过程，包括它标记的
+# 分歧、执行的澄清搜索和返回的概率。所有内容都保存在 JSON 文件中，因此运行结束很久之后，仍可用
+# `RunTrace.load` 从磁盘重建此视图。
 
 # %%
 r = results[0]
@@ -767,7 +766,9 @@ if r.aggregation:
     print(f"  extremized: {r.aggregation.extremized_probability}")
 
 # %% [markdown]
-# ### Debate
+# <a id="debate"></a>
+#
+# ### 辩论
 
 # %%
 if r.debate:
@@ -786,7 +787,9 @@ else:
     print("  duration:    n/a (replayed from pinned trace)")
 
 # %% [markdown]
-# ## Pipeline Flow Visualization
+# <a id="pipeline-flow-visualization"></a>
+#
+# ## 流水线流程可视化
 
 # %%
 for r in results:
@@ -822,7 +825,9 @@ for r in results:
         print(f"  {name:<12s} {bar} {p:.2f}")
 
 # %% [markdown]
-# ## Token Cost Analysis
+# <a id="token-cost-analysis"></a>
+#
+# ## Token 成本分析
 
 # %%
 print("Usage from the captured run:")
@@ -832,45 +837,40 @@ print(f"  Output tokens: {grand_total.output_tokens:,}")
 print("Replay makes no paid calls. Dollar cost depends on the recorded model and its pricing.")
 
 # %% [markdown]
-# ## State persistence
+# <a id="state-persistence"></a>
 #
-# A full trace retains the question, cutoff, evidence, model messages, component
-# outputs, status and available usage. Replaying a result reproduces the saved
-# run; it does not rerun today's algorithm or verify the outcome.
+# ## 状态持久化
+#
+# 完整轨迹会保留问题、截止日期、证据、模型消息、各组件输出、状态和可用用量信息。重放结果会复现
+# 已保存的运行；它不会重新运行当前算法，也不会验证最终结果。
 
 # %%
-# The full RunTrace saved above retains evidence, rationale and actual model I/O.
+# 上方保存的完整 RunTrace 保留了证据、理由和实际模型输入/输出。
 print(run_traces[0].to_json()[:1200])
 print("Inspect the complete JSON in forecast_traces/ for the remaining messages and sources.")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **The value of a pipeline is that each stage is inspectable, not that each stage improves
-#    the answer.** Four stages give four places to look when a forecast is wrong. Whether any
-#    of them made it better is a scoring question, and scoring needs resolved questions.
-# 2. **An override needs a gate, and the gate needs a rule.** The supervisor can replace the
-#    ensemble only at high stated confidence, blends at medium, and is ignored at low. Without
-#    that, one model's second opinion silently outranks three agents' evidence.
-# 3. **A stated confidence is not a measured one.** Both the supervisor's own label and the
-#    scalar this pipeline attaches to the final probability are conventions. They order
-#    outcomes; they do not estimate anything.
-# 4. **Declare every constant that moves the final number in one place.** The blend
-#    weights, the correlation and the override thresholds decide the output, and a reader who
-#    cannot find them cannot evaluate the pipeline.
-# 5. **The stage-by-stage record is the deliverable.** One JSON file per question holds every
-#    prompt, every document, every intermediate probability, and it is what makes a forecast
-#    reviewable months later.
+# ## 要点总结
 #
-# **Known limitations of what is built here.** Both questions were unresolved when captured, so
-# nothing in this notebook can be scored and no claim about accuracy is available from it. The
-# market price is passed to every research agent, so the pipeline's distance from the market
-# is not an independent comparison. The blend weights and confidence scalars are conventions,
-# and no experiment here shows the four-stage output is better than the three-agent mean.
+# 1. **流水线的价值在于每个阶段都可检查，而不是每个阶段都能改善答案。** 四个阶段为错误预测提供
+#    四个检查点。各阶段是否产生了改善，需要通过评分判断；评分则需要已解决的问题。
+# 2. **覆盖决策需要门槛，门槛需要规则。** 监督者只有在明确声明高置信度时才能取代集成结果，中等
+#    置信度时参与混合，低置信度时则不予采纳。若没有这一规则，单个模型的第二意见就会悄悄压过三位
+#    智能体的证据。
+# 3. **声明的置信度不等于测量得到的置信度。** 监督者自己的标签和流水线附加到最终概率上的数值都
+#    是约定。它们可以排列结果，但不是估计值。
+# 4. **应在一处声明所有会改变最终数值的常量。** 混合权重、相关性和覆盖阈值都会决定输出；如果
+#    读者找不到这些参数，就无法评估流水线。
+# 5. **逐阶段记录才是交付物。** 每个问题对应一个 JSON 文件，保存所有提示词、文档和中间概率，使预测
+#    数月后仍可复核。
 #
-# **Next**: [`09_evaluation_and_governance`](09_evaluation_and_governance.ipynb) builds the
-# scoring rules, calibration curves and security controls a pipeline like this needs before
-# anyone acts on it.
+# **当前实现的已知局限。** 捕获时两个问题都尚未解决，因此本 Notebook 中的内容均无法评分，也不能据此
+# 主张准确率。市场价格会传给每个研究智能体，因此流水线结果与市场价格的差异不是独立比较。混合权重
+# 和置信度数值均为约定，本例没有实验表明四阶段输出优于三智能体均值。
 #
-# **Book**: Section 24.7 covers the pipeline architecture and section 24.9 the production
-# considerations that follow from it.
+# **下一步**：[`09_evaluation_and_governance`](09_evaluation_and_governance.ipynb) 将构建此类流水线供人
+# 采取行动前所需的评分规则、校准曲线和安全控制。
+#
+# **书中对应内容**：第 24.7 节介绍流水线架构，第 24.9 节讨论由此引出的生产环境考量。

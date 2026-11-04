@@ -1,12 +1,8 @@
-"""The declared-menu coverage guard, which is the only check that sees an unrequested model.
+"""已声明菜单覆盖门控是唯一能发现未被任何笔记本请求的模型的检查。
 
-Each execution notebook checks that it requested its own complete surface, so none
-of them can see a family member that no notebook requests at all. This guard runs
-where the families reassemble - model analysis - and compares
-`(family, label, config_name)` against the published YAML menus.
+每个执行笔记本都会检查自身请求的完整范围，因此无法发现某模型族成员未被任何笔记本请求的情况。此门控在模型分析阶段运行，即各模型族汇总之处，并将 `(family, label, config_name)` 与已发布的 YAML 菜单进行比较。
 
-It lives in `case_studies.research` rather than in a per-case-study module because
-every case study needs it and the failure it prevents is identical in each.
+该检查位于 `case_studies.research` 中，而非某个案例研究专用模块，因为每个案例研究都需要它，且它们要防范的是同一问题。
 """
 
 from __future__ import annotations
@@ -19,21 +15,19 @@ import pytest
 from case_studies.research import configured_model_menu, require_declared_menu_coverage
 from utils.paths import REPO_ROOT
 
-# Anchored to REPO_ROOT, not the working directory. A cwd-relative glob collects
-# nothing when pytest runs from anywhere else, and six parametrized tests then pass
-# vacuously - which is the failure this module exists to catch, one level up.
+# 路径锚定到 REPO_ROOT，而非当前工作目录。从其他目录运行 pytest 时，基于 cwd 的 glob 会得到空列表，导致六项参数化测试空洞地通过；本模块要防范的正是这个上层问题。
 CASE_STUDIES = sorted(p.parts[-3] for p in (REPO_ROOT / "case_studies").glob("*/config/setup.yaml"))
 IDENTITY = ["family", "label", "config_name"]
 
 
 @pytest.fixture(autouse=True)
 def _read_the_committed_menus(monkeypatch):
-    """`load_configs` honours ML4T_OUTPUT_DIR; these tests want the committed menus."""
+    """`load_configs` 会遵循 ML4T_OUTPUT_DIR；本测试需要读取已提交的菜单。"""
     monkeypatch.delenv("ML4T_OUTPUT_DIR", raising=False)
 
 
 def test_every_case_study_has_a_readable_menu():
-    """A config the reader cannot resolve is a defect wherever it is."""
+    """无论该配置位于何处，读者无法解析它都属于缺陷。"""
     assert CASE_STUDIES, "no case studies discovered"
     for case_study in CASE_STUDIES:
         menu = configured_model_menu(case_study)
@@ -43,12 +37,11 @@ def test_every_case_study_has_a_readable_menu():
 
 
 def test_a_menu_that_declares_a_model_twice_is_refused(tmp_path, monkeypatch):
-    """The check above cannot fail on its own - the duplicate has to be caught where it is read."""
+    """上方检查本身无法发现重复项，必须在读取配置时捕获重复。"""
     from case_studies.research import model_planning
     from utils import artifact_specs, modeling
 
-    # `configured_model_menu` imports these inside the function body, so the double has to be
-    # installed on the module it imports from rather than on model_planning itself.
+# `configured_model_menu` 会在函数体内部导入这些内容，因此必须将替身安装到其导入的模块上，而非 model_planning 本身。
     monkeypatch.setattr(
         model_planning, "registered_adapters", lambda kind: [SimpleNamespace(name="linear")]
     )
@@ -70,7 +63,7 @@ def test_a_menu_that_declares_a_model_twice_is_refused(tmp_path, monkeypatch):
 
 
 def test_causal_dml_is_excluded_by_the_adapter_rule_not_a_list():
-    """`causal_dml` sits in the same YAML and is not a predictive family."""
+    """`causal_dml` 位于同一 YAML 文件中，但不属于预测模型族。"""
     for case_study in CASE_STUDIES:
         families = set(configured_model_menu(case_study).get_column("family"))
         assert "causal_dml" not in families, case_study
@@ -101,17 +94,16 @@ def test_a_missing_member_fails_closed_and_names_itself(case_study):
     )
     with pytest.raises(RuntimeError, match="omits declared models") as excinfo:
         require_declared_menu_coverage(short, case_study=case_study)
-    # Counts cannot catch this, so the message has to name the member.
+# 仅比较数量无法发现此问题，因此错误消息必须指出具体成员。
     assert dropped["config_name"] in str(excinfo.value)
     assert case_study in str(excinfo.value)
 
 
 @pytest.mark.parametrize("case_study", CASE_STUDIES)
 def test_the_right_height_on_the_wrong_labels_still_fails(case_study):
-    """Why coverage compares identity and not a row count.
+    """说明覆盖率检查为何比较身份，而非行数。
 
-    A plan of full menu length built on one label is the documented way this slips
-    through, so restoring the height must not restore the verdict.
+    在单一标签下构建一个长度恰好等于完整菜单的计划，是已知的绕过方式；因此即使行数恢复一致，判定仍不得通过。
     """
     declared = configured_model_menu(case_study)
     labels = declared.get_column("label").unique().sort().to_list()
@@ -119,9 +111,7 @@ def test_the_right_height_on_the_wrong_labels_still_fails(case_study):
         pytest.skip(f"{case_study} declares one label; the swap needs two")
     dropped = declared.filter(pl.col("label") != labels[0])
     missing = declared.height - dropped.height
-    # Restore the exact height with rows the menu does declare, so a count check
-    # would pass. They collapse under the guard's own unique(), which is the point:
-    # height is recoverable, identity is not.
+# 使用菜单确实声明的记录补足相同行数，使数量检查能够通过。门控自身的 unique() 会将其去重；这正说明了问题所在：行数可以伪造一致，身份却无法伪装。
     padding = declared.filter(pl.col("label") == labels[1]).head(1)
     padded = pl.concat([dropped, *([padding] * missing)])
     assert padded.height == declared.height
@@ -146,7 +136,7 @@ def test_a_member_no_menu_declares_fails_closed(case_study):
 
 @pytest.mark.parametrize("case_study", CASE_STUDIES)
 def test_a_stale_exclusion_fails_closed(case_study):
-    """An exclusion outliving its gap hides the next one."""
+    """豁免项若在缺陷修复后仍残留，就会掩盖下一个问题。"""
     declared = configured_model_menu(case_study)
     with pytest.raises(ValueError, match="match no configured model"):
         require_declared_menu_coverage(
@@ -155,7 +145,7 @@ def test_a_stale_exclusion_fails_closed(case_study):
 
 
 def test_an_excluded_member_is_returned_with_its_reason_and_is_load_bearing():
-    """sp500_equity_option_analytics declares `nlinear` and no notebook fits it."""
+    """sp500_equity_option_analytics 声明了 `nlinear`，但没有任何笔记本会拟合它。"""
     case_study = "sp500_equity_option_analytics"
     declared = configured_model_menu(case_study)
     without = declared.filter(
@@ -166,7 +156,7 @@ def test_an_excluded_member_is_returned_with_its_reason_and_is_load_bearing():
     assert set(excluded.get_column("config_name")) == {"nlinear"}
     assert excluded.height == 3
     assert excluded.get_column("reason").is_not_null().all()
-    # Remove the entry and the same population must fail: the exclusion is not decorative.
+# 移除该豁免项后，同一总体必须检查失败：排除清单不是摆设。
     with pytest.raises(RuntimeError, match="omits declared models"):
         require_declared_menu_coverage(without, case_study=case_study)
 

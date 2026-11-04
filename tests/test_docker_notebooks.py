@@ -1,4 +1,4 @@
-"""Test notebooks that require Docker environments (py312, neo4j, benchmark).
+"""测试需要 Docker 环境（py312、neo4j、benchmark）的 notebook。
 
 Same as test_chapter_notebooks.py, and it honours the same skip declarations.
 
@@ -22,10 +22,10 @@ Usage:
     # Py312 notebooks (signatory, gensim, esig, tfcausalimpact, torch CUDA bug)
     python -m pytest tests/test_docker_notebooks.py -v -k "03_sigcwgan or ..."
 
-    # Neo4j notebooks
+    # Neo4j notebook
     python -m pytest tests/test_docker_notebooks.py -v -k "08_8k_event_extraction or ..."
 
-    # Benchmark notebooks
+    # Benchmark notebook
     python -m pytest tests/test_docker_notebooks.py -v -k "18_storage_benchmark_database or ..."
 """
 
@@ -46,7 +46,7 @@ from tests.skip_blockers import honoured_skip_reason
 
 REPO_ROOT = Path(__file__).parent.parent
 
-# Collect all chapter teaching notebooks (Ch01-Ch26) + data layer
+# 收集第 1 至 26 章全部教学 notebook 及数据层 notebook
 CHAPTER_RANGE = range(1, 27)
 CHAPTER_NOTEBOOKS = collect_chapter_notebooks(REPO_ROOT, CHAPTER_RANGE)
 for notebook in sorted(REPO_ROOT.glob("data/**/dataset_card.py")):
@@ -59,19 +59,18 @@ for notebook in sorted(REPO_ROOT.glob("data/**/dataset_card.py")):
     ids=lambda p: p.relative_to(REPO_ROOT).as_posix().replace("/", "::"),
 )
 def test_docker_notebook(notebook_path, populated_data_dir, seeded_output_dir):
-    """Execute a notebook via Papermill, ignoring skip flags.
+    """通过 Papermill 执行 notebook，并忽略 skip 标记。
 
-    Identical to test_chapter_notebook() but does NOT honor the 'skip' key
-    in overrides.yaml. This allows Docker-based CI jobs to run notebooks
-    that are skipped in the uv-native environment due to missing modules.
+    该流程与 ``test_chapter_notebook()`` 相同，但不遵守 ``overrides.yaml`` 中的
+    ``skip`` 键，使 Docker CI 能运行因原生 uv 环境缺少模块而跳过的 notebook。
 
-    GPU skips are still honored (Docker CI runners have no GPU).
+    GPU skip 仍然生效，因为 Docker CI runner 不提供 GPU。
     """
     rel_path = notebook_path.relative_to(REPO_ROOT).with_suffix("")
     overrides = get_overrides(str(rel_path))
 
-    # Tier routing still applies — Docker tests are normally per_commit, but
-    # this honors the same env-driven gating used by the uv-native runners.
+    # tier 路由仍生效。Docker 测试通常属于 per_commit，但这里沿用原生 uv runner
+    # 基于环境变量的同一套门控规则。
     nb_tier = get_tier(overrides)
     run_tier = current_test_tier()
     if nb_tier != run_tier:

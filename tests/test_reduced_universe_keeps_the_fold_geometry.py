@@ -1,21 +1,10 @@
-"""A universe reduction must not move where the folds fall.
+"""缩减交易总体不得改变各折在时间轴上的位置。
 
-``load_modeling_dataset`` derives the walk-forward geometry from the label frame, and
-``generate_cv_splits`` reads the unique timestamps of whatever frame it is handed. Since #780
-pushed the ``max_symbols`` reduction into the scans, that frame was the reduced one, so a preview
-got a different calendar from the canonical run it is supposed to be a subset of.
+``load_modeling_dataset`` 会根据标签数据帧推导滚动前推几何结构，``generate_cv_splits`` 则读取传入数据帧中的唯一时间戳。#780 将 ``max_symbols`` 缩减操作移入扫描流程后，传入的数据帧也被缩减，因此预览运行的日历与其应当作为子集对应的 canonical 运行不同。
 
-Nothing downstream follows the shift. ``canonical_window`` always reads the whole label parquet,
-so ``load_backtest_prices_for`` windows prices on the canonical geometry while the preview's
-predictions carry sessions outside it, and ``Strategy._decision_weights`` refuses the decision
-artifact with "decision artifact contains keys outside the backtest price grid". Measured on
-cme_futures on 2026-09-06: the full 30-product universe puts fold 0's validation window at
-2019-01-03..2020-01-02, a five-product preview at 2018-12-31..2019-12-30, and `cs-cme_futures`
-failed at `13_backtest` on the two sessions between them.
+下游流程没有同步这一偏移。``canonical_window`` 始终会读取完整标签 parquet，因此 ``load_backtest_prices_for`` 按 canonical 几何结构截取价格，而预览预测却包含该范围之外的交易时段；随后 ``Strategy._decision_weights`` 会以 "decision artifact contains keys outside the backtest price grid" 为由拒绝该决策制品。2026-09-06 对 cme_futures 的测量显示：包含 30 个产品的完整总体，其第 0 折验证窗口为 2019-01-03..2020-01-02；5 产品预览运行的窗口为 2018-12-31..2019-12-30；`cs-cme_futures` 在 `13_backtest` 阶段因这两个窗口之间的两个交易时段而失败。
 
-The reduction here is built so the dropped entity owns dates the kept ones do not, which is what
-makes the two timelines differ. ``top_entities`` keeps the entities with the most rows, so the
-short-history entity is the one that goes - and it is the one holding the tail of the calendar.
+此处构造缩减样本时，被移除的实体包含其他保留实体所没有的日期，这正是两条时间线出现差异的原因。``top_entities`` 会保留行数最多的实体，因此历史较短的实体会被移除，而它恰好包含日历末尾的日期。
 """
 
 from __future__ import annotations
@@ -55,11 +44,11 @@ def _seed(tmp_path: Path) -> None:
     tail_days = pl.date_range(date(2021, 7, 1), date(2021, 12, 31), interval="1d", eager=True)
 
     rows: dict[str, list] = {"timestamp": [], "symbol": []}
-    # Four long-history entities, kept by the reduction, stopping mid-2021.
+    # 四个历史较长、会被保留的实体；记录在 2021 年年中截止。
     for symbol in ("AAA", "BBB", "CCC", "DDD"):
         rows["timestamp"].extend(long_days.to_list())
         rows["symbol"].extend([symbol] * len(long_days))
-    # One short-history entity, dropped by the reduction, owning the last six months.
+    # 一个历史较短、会被移除的实体；它包含最后六个月的数据。
     rows["timestamp"].extend(tail_days.to_list())
     rows["symbol"].extend(["ZZZ"] * len(tail_days))
 
@@ -99,7 +88,7 @@ def _windows(splits: list[dict]) -> list[tuple]:
 
 
 def test_the_dropped_entity_really_does_shorten_the_timeline(seeded_case_study: Path) -> None:
-    """Without this the test below could pass on a fixture where the reduction changes nothing."""
+    """若无此项检查，下方测试可能会在缩减对夹具毫无影响时照样通过。"""
     from utils.modeling import load_modeling_dataset
 
     full = load_modeling_dataset(CASE, "fwd_ret_1d")
@@ -123,7 +112,7 @@ def test_a_reduced_load_keeps_the_full_universe_fold_geometry(seeded_case_study:
 def test_a_reduced_load_agrees_with_the_window_the_backtest_prices_on(
     seeded_case_study: Path,
 ) -> None:
-    """canonical_window reads the label parquet whole; a preview has to land on the same dates."""
+    """canonical_window 会读取完整标签 parquet；预览运行也必须落在相同日期上。"""
     from case_studies.utils.cv_window import canonical_window
     from utils.modeling import load_modeling_dataset
 

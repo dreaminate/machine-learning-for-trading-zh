@@ -14,34 +14,34 @@
 # ---
 
 # %% [markdown]
-# # GNN Feature Engineering for Hybrid Models
+# <a id="gnn-feature-engineering-for-hybrid-models"></a>
 #
-# **Chapter 23: Knowledge Graphs for Financial AI**
+# # 混合模型的 GNN 特征工程
 #
-# **Docker image**: `ml4t-gpu`
+# **第 23 章：金融 AI 知识图谱**
 #
-# This notebook tests whether graph-derived embeddings add information to a
-# tabular cross-sectional model. It trains a graph-attention autoencoder on a
-# pre-target correlation network, then compares tabular and hybrid ridge models
-# on the same held-out stocks.
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Learning objectives**
+# 本 Notebook 检验图嵌入是否能为横截面表格模型提供额外信息。它在目标期之前的相关网络上
+# 训练图注意力自编码器，再使用相同的留出股票比较表格岭回归模型和混合岭回归模型。
 #
-# - Build a correlation network without using the target window.
-# - Train graph embeddings rather than treating random projections as learned features.
-# - Keep universe selection, scaling, and labels on the correct side of the evaluation boundary.
-# - Use paired fold results to distinguish an ablation result from a general claim about GNNs.
+# **学习目标**
 #
-# **Prerequisites**
+# - 不使用目标窗口构建相关网络。
+# - 训练图嵌入，而不是把随机投影当成已学习特征。
+# - 将股票范围选择、缩放和标签严格限制在评估边界的正确一侧。
+# - 使用成对的折结果区分消融实验结果与关于 GNN 的一般性结论。
 #
-# - Familiarity with correlation matrices, ridge regression, and cross-sectional validation.
-# - The frozen NASDAQ Data Link Wiki Prices dataset available through `ML4T_DATA_PATH`.
-# - The `ml4t-gpu` Docker service on a CUDA-capable GPU for the production execution.
+# **前置条件**
 #
-# **Book reference**: Chapter 23, Section 23.5
+# - 了解相关矩阵、岭回归和横截面验证。
+# - 可通过 `ML4T_DATA_PATH` 获取冻结的 NASDAQ Data Link Wiki Prices 数据集。
+# - 正式运行时需要在支持 CUDA 的 GPU 上使用 `ml4t-gpu` Docker 服务。
+#
+# **书中对应内容**：第 23 章第 23.5 节
 
 # %%
-"""Train graph embeddings and test their incremental cross-sectional value."""
+"""训练图嵌入并检验其横截面增量价值。"""
 
 from __future__ import annotations
 
@@ -82,14 +82,14 @@ print(f"  Correlation threshold: {CORRELATION_THRESHOLD}")
 print(f"  Graph encoder device: {DEVICE}")
 
 # %% [markdown]
-# ## 1. Define the information boundary
+# <a id="1-define-the-information-boundary"></a>
 #
-# The final 21 trading dates form one forward-return window. Liquidity ranking,
-# factor construction, and the correlation graph use only observations available
-# on or before `feature_as_of`. The evaluation cohort then retains ranked stocks
-# observed at both target endpoints. This complete-case filter supports one
-# held-out-stock comparison; it is not a point-in-time investable-universe rule
-# or a temporal backtest.
+# ## 1. 明确信息边界
+#
+# 最后 21 个交易日构成一个未来收益窗口。流动性排名、因子构建和相关图仅使用
+# `feature_as_of` 当日或之前可获得的观测值。随后，评估队列只保留在目标期两个端点都有观测的
+# 已排名股票。这个完整案例筛选用于一次留出股票比较；它既不是时点可投资股票池规则，也不是
+# 时间序列回测。
 
 # %%
 prices = load_us_equities(start_date="2015-01-01")
@@ -129,9 +129,8 @@ liquidity_ranking = (
 )
 
 # %% [markdown]
-# Endpoint completeness defines the retrospective evaluation cohort. Sorting
-# again after the join preserves the pre-target liquidity ranking because joins
-# do not guarantee input order.
+# 端点数据完整性定义了回溯评估队列。连接后重新排序，以保留目标期之前的流动性排名，因为连接
+# 操作不保证输入顺序。
 
 # %%
 endpoint_complete_symbols = (
@@ -161,11 +160,12 @@ print(
 print(f"Leading symbols by pre-target liquidity: {selected_symbols[:10]}")
 
 # %% [markdown]
-# ## 2. Build the pre-target correlation graph
+# <a id="2-build-the-pre-target-correlation-graph"></a>
 #
-# Adjacency uses absolute correlation, so strong negative and positive
-# co-movement both create an edge. The graph itself is an input available at the
-# feature date. It does not use any return from the target window.
+# ## 2. 构建目标期之前的相关图
+#
+# 邻接关系依据相关系数绝对值建立，因此强正相关和强负相关的共同变动都会形成边。该图是特征
+# 日期已可获得的输入，不使用目标窗口内的任何收益。
 
 # %%
 returns = (
@@ -206,20 +206,20 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Construct node features and the forward target
+# <a id="3-construct-node-features-and-the-forward-target"></a>
 #
-# Each node receives momentum, volatility, mean-reversion, and trend features
-# computed through the feature date. The target is the close-to-close return
-# from the feature date to the end of the 21-day evaluation window.
+# ## 3. 构建节点特征和未来目标
+#
+# 每个节点都包含截至特征日期计算的动量、波动率、均值回归和趋势特征。目标值是从特征日期到
+# 21 日评估窗口结束日期的收盘到收盘收益。
 
 # %% [markdown]
-# A single helper keeps the eight pre-target transformations together while
-# making their information boundary explicit.
+# 单个辅助函数集中执行八项目标期前转换，并明确其信息边界。
 
 
 # %%
 def build_node_feature_row(history: pl.DataFrame, symbol: str) -> list[float]:
-    """Compute one stock's features from observations available by formation."""
+    """根据形成期之前可获得的观测值计算一只股票的特征。"""
     closes = history["adj_close"].to_numpy()
     return_values = (
         history.with_columns(
@@ -247,8 +247,7 @@ def build_node_feature_row(history: pl.DataFrame, symbol: str) -> list[float]:
 
 
 # %% [markdown]
-# The forward target uses exactly the two disclosed endpoints and never enters
-# graph representation training.
+# 未来目标严格使用已说明的两个端点，绝不参与图表示训练。
 
 
 # %%
@@ -257,7 +256,7 @@ def compute_forward_return(
     feature_date: date,
     target_end: date,
 ) -> float:
-    """Compute the close-to-close return across the target horizon."""
+    """计算目标区间内的收盘到收盘收益。"""
     start_close = symbol_prices.filter(pl.col("timestamp") == feature_date)["adj_close"]
     end_close = symbol_prices.filter(pl.col("timestamp") == target_end)["adj_close"]
     if len(start_close) != 1 or len(end_close) != 1:
@@ -266,8 +265,7 @@ def compute_forward_return(
 
 
 # %% [markdown]
-# Applying the two helpers in symbol order keeps graph rows, tabular features,
-# and forward labels aligned.
+# 按股票代码顺序应用这两个辅助函数，确保图中的行、表格特征和未来标签保持对齐。
 
 # %%
 feature_rows: list[list[float]] = []
@@ -296,23 +294,22 @@ print(f"Node feature matrix: {node_features.shape}")
 print(f"Target range: [{target.min():.3f}, {target.max():.3f}]")
 
 # %% [markdown]
-# ## 4. Train graph embeddings inside each fold
+# <a id="4-train-graph-embeddings-inside-each-fold"></a>
 #
-# A dense graph-attention autoencoder is sufficient for this 200-node teaching
-# example and runs directly on CUDA without an additional graph library. For
-# each fold:
+# ## 4. 在各折内训练图嵌入
 #
-# 1. Feature scaling is fit on training stocks only.
-# 2. The encoder is trained on the training-induced subgraph without return labels.
-# 3. The trained encoder maps the full pre-target graph for transductive inference.
-# 4. Ridge models fit on identical training stocks and predict identical held-out stocks.
+# 对于这个包含 200 个节点的教学示例，稠密图注意力自编码器已足够，并且无需额外图形库即可在
+# CUDA 上直接运行。每一折都执行以下操作：
 #
-# Transductive inference may use every stock's pre-target features and edges. It
-# never uses a held-out stock's forward-return label during training.
+# 1. 仅使用训练股票拟合特征缩放器。
+# 2. 在训练股票诱导出的子图上训练编码器，不使用收益标签。
+# 3. 使用训练后的编码器对完整的目标期前图进行映射，执行传导式推理。
+# 4. 岭回归模型使用相同的训练股票拟合，并预测相同的留出股票。
+#
+# 传导式推理可以使用每只股票在目标期之前的特征和边，但训练过程中不会使用留出股票的未来收益标签。
 
 # %% [markdown]
-# The scaler exposes its learned moments so the feature and embedding boundaries
-# can be tested independently.
+# 缩放器会公开其学习到的统计量，以便分别检验特征和嵌入的信息边界。
 
 
 # %%
@@ -320,7 +317,7 @@ def fit_train_scaler(
     values: np.ndarray,
     train_indices: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Standardize all rows using moments learned from training rows only."""
+    """仅使用训练行学习到的统计量对所有行进行标准化。"""
     train_mean = values[train_indices].mean(axis=0)
     train_scale = values[train_indices].std(axis=0) + 1e-8
     return (values - train_mean) / train_scale, train_mean, train_scale
@@ -328,7 +325,7 @@ def fit_train_scaler(
 
 # %%
 class DenseGATAutoencoder(nn.Module):
-    """Single-head graph-attention encoder with feature and edge reconstruction."""
+    """使用单头图注意力编码器重构特征和边。"""
 
     def __init__(self, input_dim: int, embedding_dim: int):
         super().__init__()
@@ -368,15 +365,14 @@ class DenseGATAutoencoder(nn.Module):
 
 
 # %% [markdown]
-# Edge imbalance is derived from the training-induced adjacency matrix. The
-# resulting loss objects never inspect held-out nodes or edges.
+# 边类别不平衡程度由训练股票诱导的邻接矩阵计算。生成的损失对象不会检查留出节点或边。
 
 
 # %%
 def build_graph_losses(
     train_graph: torch.Tensor,
 ) -> tuple[torch.Tensor, nn.BCEWithLogitsLoss, nn.MSELoss]:
-    """Build feature and edge reconstruction losses for one training subgraph."""
+    """为一个训练子图构建特征和边重构损失。"""
     edge_target = train_graph.clone()
     edge_target.fill_diagonal_(1)
     positive_edges = edge_target.sum().clamp_min(1)
@@ -386,8 +382,8 @@ def build_graph_losses(
 
 
 # %% [markdown]
-# Each fold trains a fresh encoder on its induced subgraph, then applies the
-# learned weights to the full pre-target graph for transductive inference.
+# 每一折都会在其诱导子图上重新训练编码器，然后将学习到的权重应用于完整的目标期前图，进行
+# 传导式推理。
 
 
 # %%
@@ -397,7 +393,7 @@ def fit_graph_embeddings(
     train_indices: np.ndarray,
     fold_seed: int,
 ) -> tuple[np.ndarray, np.ndarray, float]:
-    """Fit a fold-local graph autoencoder and return scaled features and embeddings."""
+    """拟合每折独立的图自编码器，并返回缩放后的特征和嵌入。"""
     scaled_features, _, _ = fit_train_scaler(features, train_indices)
 
     torch.manual_seed(fold_seed)
@@ -433,12 +429,12 @@ def fit_graph_embeddings(
 
 
 # %% [markdown]
-# Spearman IC evaluates rank agreement within each held-out stock fold.
+# Spearman IC 用于评估每个留出股票折内的排序一致性。
 
 
 # %%
 def compute_ic(predictions: np.ndarray, actuals: np.ndarray) -> float:
-    """Return cross-sectional Spearman rank correlation."""
+    """返回横截面 Spearman 秩相关系数。"""
     if len(predictions) < 10:
         raise ValueError("Information coefficient requires at least 10 observations")
     result = stats.spearmanr(predictions, actuals)
@@ -446,7 +442,7 @@ def compute_ic(predictions: np.ndarray, actuals: np.ndarray) -> float:
 
 
 # %% [markdown]
-# Ridge fitting keeps the target mean and weights inside the training fold.
+# 岭回归拟合会将目标均值和权重限制在训练折内。
 
 
 # %%
@@ -456,7 +452,7 @@ def ridge_predict(
     test_features: np.ndarray,
     penalty: float = 0.1,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fit ridge with an unpenalized mean and predict held-out observations."""
+    """使用不惩罚的均值拟合岭回归，并预测留出观测值。"""
     target_mean = train_target.mean()
     gram = train_features.T @ train_features
     weights = np.linalg.solve(
@@ -467,8 +463,7 @@ def ridge_predict(
 
 
 # %% [markdown]
-# One fold evaluation composes the independently testable scaling, graph
-# training, ridge, and IC steps without changing their numerical definitions.
+# 单折评估将可独立检验的缩放、图训练、岭回归和 IC 步骤组合起来，不改变其数值定义。
 
 
 # %%
@@ -477,7 +472,7 @@ def evaluate_fold(
     train_idx: np.ndarray,
     test_idx: np.ndarray,
 ) -> dict[str, float | int]:
-    """Evaluate tabular and hybrid models on one held-out-stock fold."""
+    """在一个留出股票折上评估表格模型和混合模型。"""
     scaled_features, embeddings, graph_loss = fit_graph_embeddings(
         node_features,
         adjacency,
@@ -506,7 +501,9 @@ def evaluate_fold(
 
 
 # %% [markdown]
-# ## 5. Paired held-out-stock ablation
+# <a id="5-paired-held-out-stock-ablation"></a>
+#
+# ## 5. 配对留出股票消融实验
 
 # %%
 splitter = KFold(n_splits=5, shuffle=True, random_state=SEED)
@@ -527,8 +524,8 @@ tabular_ic_mean = float(fold_results["tabular_ic"].mean())
 hybrid_ic_mean = float(fold_results["hybrid_ic"].mean())
 mean_ic_delta = float(fold_results["hybrid_minus_tabular"].mean())
 
-# Descriptive spread only: these folds share training stocks and score correlated
-# names inside one return window, so they are not independent replicates.
+# 这里仅描述结果的离散程度：这些折共享训练股票，并在同一收益窗口内评估彼此相关的股票，因此
+# 不能视为独立重复样本。
 fold_deltas = fold_results["hybrid_minus_tabular"].to_numpy()
 delta_sd = float(np.std(fold_deltas, ddof=1))
 folds_favouring_hybrid = int((fold_deltas > 0).sum())
@@ -549,32 +546,27 @@ print(
 fold_results
 
 # %% [markdown]
-# The five folds partition stocks, not time. Their ICs describe stability across
-# held-out subsets of one forward-return window. The paired delta is the narrow
-# result: it tests whether these trained graph embeddings helped this model on
-# this sample. It does not establish that GNNs generally improve or degrade
-# equity forecasts.
+# 五折划分的是股票，而不是时间。其 IC 描述同一个未来收益窗口内不同留出子集上的稳定性。配对
+# 差值给出了范围较窄的结论：它检验训练得到的图嵌入是否在这个样本上帮助了这个模型，但不能据此
+# 断言 GNN 通常会改善或降低股票预测效果。
 #
-# The mean is also not the result. The folds disagree in sign, the single most
-# adverse one moves further than the rest put together, and the mean is a small
-# fraction of the fold-to-fold spread. A reader shown only the mean takes a small
-# negative number for a small negative effect. What the experiment produced is a
-# sign it does not determine, which is why the spread prints beside the mean and
-# the figure draws five separate lines rather than one summary marker.
+# 均值也不是完整结果。各折的差值符号不一致，最不利一折的变化幅度超过其他各折合计，而均值只
+# 占折间离散程度的一小部分。若读者只看到均值，就会把一个小的负数当作微弱负面影响。实验实际
+# 得到的结果并未确定影响方向，因此离散程度会与均值一同打印，图中也会绘制五条独立折线，而非
+# 只显示一个汇总标记。
 #
-# The spread is descriptive and nothing here converts it into a confidence
-# statement. The folds share training stocks and score correlated names inside one
-# return window, so treating five paired deltas as independent replicates would
-# understate the uncertainty rather than quantify it.
+# 这里的离散程度仅作描述，本 Notebook 不会据此给出置信度结论。各折共享训练股票，并在同一
+# 收益窗口内评估相关股票，因此将五个配对差值视作独立重复样本，只会低估不确定性，而不能对其
+# 进行量化。
 
 # %% [markdown]
-# Direct fold labels are spread by a minimum vertical gap. Leader lines preserve
-# the exact endpoint association when two hybrid IC values are nearly equal.
+# 折标签之间保留最小垂直间距。当两个混合模型 IC 几乎相同时，引导线会保留标签与准确端点的
+# 对应关系。
 
 
 # %%
 def spread_label_positions(values: np.ndarray, minimum_gap: float) -> np.ndarray:
-    """Spread sorted label positions while preserving their vertical order."""
+    """在保持标签垂直顺序的同时拉开其位置。"""
     positions = values.astype(float).copy()
     order = np.argsort(positions)
     for rank in range(1, len(order)):
@@ -585,8 +577,7 @@ def spread_label_positions(values: np.ndarray, minimum_gap: float) -> np.ndarray
 
 
 # %% [markdown]
-# The first plotting cell draws each paired fold and attaches a collision-safe
-# direct label to the hybrid endpoint.
+# 第一个绘图单元会画出每一折的配对结果，并为混合模型端点添加不会重叠的直接标签。
 
 # %%
 tabular_fold_ic = fold_results["tabular_ic"].to_numpy()
@@ -625,8 +616,7 @@ for fold_index, (tabular_ic, hybrid_ic, label_y) in enumerate(
 plt.close(fig)
 
 # %% [markdown]
-# The second plotting cell adds the fold means, reference line, result
-# annotation, and reader-facing labels.
+# 第二个绘图单元会添加各折均值、参考线、结果注释和面向读者的标签。
 
 # %%
 ax.scatter(
@@ -664,18 +654,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Inspect the graph input
+# <a id="6-inspect-the-graph-input"></a>
 #
-# A distribution view is more legible than a 200-node hairball. The left panel
-# shows which correlations cross the edge threshold; the right panel shows how
-# unevenly those edges are distributed across stocks.
+# ## 6. 检查图输入
 #
-# The left tail of the degree histogram is where the ablation's ceiling is. A stock
-# with no edge has no neighbours to aggregate, so its graph embedding carries only
-# its own features passed through the encoder, and the hybrid model sees nothing
-# the tabular model does not. The count printed above says how much of the universe
-# is in that position, and the threshold is what puts it there: raise it and more
-# stocks become isolated, lower it and the edges stop meaning strong co-movement.
+# 相比分布图，直接展示 200 个节点会显得杂乱。左侧面板展示哪些相关系数超过边阈值；右侧面板
+# 展示这些边在不同股票之间分布得有多不均匀。
+#
+# 度数直方图左侧的尾部决定了消融实验的效果上限。没有边的股票没有可聚合的邻居，因此其图嵌入
+# 只包含经过编码器处理的自身特征，混合模型看不到表格模型没有的信息。上方打印的计数显示有多少
+# 股票处于这种状态，而边阈值决定哪些股票会落入其中：提高阈值会使更多股票孤立；降低阈值则会
+# 让边不再代表强共同变动。
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), layout="constrained")
@@ -702,7 +691,9 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Verification and chapter-impact summary
+# <a id="7-verification-and-chapter-impact-summary"></a>
+#
+# ## 7. 验证与本章影响总结
 
 # %%
 assert universe["last_observation"].max() == feature_as_of
@@ -742,20 +733,19 @@ results = pl.DataFrame(
 results
 
 # %% [markdown]
-# The frozen chapter reports results from an earlier implementation that selected
-# the universe with full-sample liquidity, standardized before cross-validation,
-# and passed randomly initialized projections off as GNN embeddings. Those
-# numbers are not comparable to this corrected experiment and must be treated as
-# a documented book-code divergence.
+# 冻结版章节报告的是早期实现的结果：它使用全样本流动性筛选股票池，在交叉验证前进行标准化，
+# 还把随机初始化的投影当成 GNN 嵌入。那些数值不能与此处修正后的实验相比较，必须视为已记录的
+# 书稿与代码差异。
 #
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Train the representation**: Random graph projections are not learned GNN embeddings.
-# 2. **Fit preprocessing inside the fold**: Even cross-sectional scaling can leak held-out data.
-# 3. **Use a pre-target universe**: Future liquidity cannot decide today's investable set.
-# 4. **Report the spread, not the mean**: the folds disagree in sign here and the
-#    mean is a small fraction of their spread, so the experiment does not determine
-#    which way the effect goes even on its own sample. The spread is descriptive:
-#    folds that share training stocks are not independent replicates.
-# 5. **Interpret the ablation narrowly**: five stock folds from one target window
-#    do not settle whether GNNs help across markets or time.
+# ## 要点总结
+#
+# 1. **训练表示**：随机图投影不是经过学习的 GNN 嵌入。
+# 2. **在每折内部拟合预处理**：即使是横截面标准化，也可能泄漏留出数据。
+# 3. **使用目标期前确定的股票池**：未来流动性不能决定今天可投资的股票范围。
+# 4. **报告离散程度，而不只报告均值**：这里各折差值的符号不一致，且均值只占折间离散程度的
+#    一小部分，因此即使只考虑当前样本，实验也无法确定影响方向。离散程度仅作描述：共享训练
+#    股票的各折不是独立重复样本。
+# 5. **谨慎解读消融实验**：来自同一个目标窗口的五个股票折，不能说明 GNN 在不同市场或时期
+#    是否有效。

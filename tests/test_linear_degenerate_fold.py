@@ -1,14 +1,8 @@
-"""What a linear fold is allowed to predict, and what stops the run.
+"""线性模型的折可以产生哪些预测，以及哪些情况会使运行停止。
 
-A declared penalty grid exists to be swept past the point where it works. At the strong end a
-penalty zeroes every coefficient and the model predicts its intercept on every row, which is a
-result the grid is meant to produce and the scoring layer is built to record: a fold with no
-cross-sectional variation yields no IC, and ``n_folds_ic`` beside ``n_folds`` is what makes that
-visible (``case_studies/utils/registry/metrics.py``).
+声明惩罚系数网格，就是为了扫描到模型有效区间以外的范围。在惩罚较强的一端，所有系数都会变为零，模型对每一行都预测其截距。这正是该网格应生成的结果，评分层也应记录此结果：如果某折没有横截面变化，就不会产生 IC；``n_folds`` 旁边的 ``n_folds_ic`` 会显示这一情况（``case_studies/utils/registry/metrics.py``）。
 
-Aborting the fit on that fold instead cost 28 configurations of the binary label
-``fwd_dir_8h`` when one of them went degenerate on fold 0. Non-finite predictions are a different
-thing - a numerical failure with nothing to record - and still stop the run.
+若在该折上中止拟合，当二元标签 ``fwd_dir_8h`` 的某个配置在第 0 折退化时，就会损失 28 个配置。非有限预测则属于另一类情况：这是没有结果可记录的数值故障，因此仍须停止运行。
 """
 
 from __future__ import annotations
@@ -22,7 +16,7 @@ from case_studies.utils.linear import _fold_predictions
 
 
 class _Constant:
-    """A regression model whose coefficients have all been shrunk away."""
+    """所有系数都已收缩至零的回归模型。"""
 
     def __init__(self, value: float = 0.25) -> None:
         self.value = value
@@ -39,7 +33,7 @@ class _NonFinite:
 
 
 class _ConstantProba:
-    """A classifier that assigns every row the same class probabilities."""
+    """为每行分配相同类别概率的分类器。"""
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         return np.tile(np.array([0.6, 0.4]), (len(X), 1))
@@ -55,7 +49,7 @@ def _context(task_type: str = "regression", class_values: tuple[int, ...] = (0, 
 
 
 def test_constant_regression_predictions_are_returned(fold):
-    """The degenerate end of a penalty sweep is a result, not a failure."""
+    """惩罚系数扫描中退化的一端是有效结果，而非失败。"""
     predictions = _fold_predictions(_Constant(), fold, _context())
 
     assert predictions.shape == (8,)
@@ -64,7 +58,7 @@ def test_constant_regression_predictions_are_returned(fold):
 
 
 def test_constant_classification_predictions_are_returned(fold):
-    """The same holds through the probability remap, which is where fwd_dir_8h failed."""
+    """这一点对经过概率重映射的分类预测同样成立；此前 fwd_dir_8h 正是在此处失败。"""
     predictions = _fold_predictions(_ConstantProba(), fold, _context("classification"))
 
     assert predictions.shape == (8,)
@@ -74,13 +68,13 @@ def test_constant_classification_predictions_are_returned(fold):
 
 
 def test_non_finite_predictions_still_raise(fold):
-    """A NaN has nothing to record downstream, so it stops the run."""
+    """NaN 没有可供下游记录的结果，因此会使运行停止。"""
     with pytest.raises(ValueError, match="non-finite"):
         _fold_predictions(_NonFinite(), fold, _context())
 
 
 def test_varying_predictions_are_unchanged(fold):
-    """The ordinary path is untouched: identical inputs, identical outputs."""
+    """常规路径不变：输入相同，输出也相同。"""
 
     class _Linear:
         def predict(self, X: np.ndarray) -> np.ndarray:

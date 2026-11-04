@@ -1,17 +1,14 @@
-"""A sweep candidate set must not contain a generation its publisher has retired.
+"""扫描候选集不得包含发布者已退役的代次。
 
-`superseded_members` answers which identities a name has moved past. Nothing consumed that
-answer: `load_prediction_index` builds the etfs backtest sweep from `prediction_sets` joined
-to `training_runs`, which is the catalog, and the catalog does not carry lineage. Measured on
-the etfs registry 2026-08-27, 11 of the 228 validation prediction sets in that index belong to
-retired generations - ten `latent_factors/cae` and one `latent_factors/pca` - and one of them
-held a top-ten shortlist slot, so a retired generation displaced a live prediction from
-selection. That is a selection defect, not a reporting one: the retired row is backtested,
-ranked, and carried into allocation.
+`superseded_members` 给出某个名称已不再采用哪些身份，但没有任何地方使用这一答案：
+`load_prediction_index` 会从 `prediction_sets` 与 `training_runs` 的连接结果中构建 etfs 回测扫描；
+这是 registry catalog，而 catalog 不包含 lineage。对 etfs registry 的测量（2026-08-27）显示，该索引中的 228 个
+validation prediction set 有 11 个属于已退役代次——其中十个是 `latent_factors/cae`，一个是 `latent_factors/pca`——
+并有一个占据了 shortlist 前十名席位，因此已退役代次挤掉了一个有效预测。这是选择缺陷，而非报告缺陷：
+已退役行仍会被回测、排名，并传入 allocation。
 
-`split_retired_members` is the join between the two. It is deliberately frame-level rather
-than a second index loader: the notebook still shows which index it swept, and what was
-dropped is a frame it can print rather than a count that vanished inside a query.
+`split_retired_members` 将两者连接起来。它刻意在 frame 层面处理，而不是再建一个 index loader：
+notebook 仍会显示它扫描了哪个 index；被删除的内容也保留在可打印的 frame 中，而不是在查询里消失的计数。
 """
 
 from __future__ import annotations
@@ -71,7 +68,7 @@ def test_a_retired_generation_leaves_the_candidate_set(study: Study) -> None:
 
 
 def test_a_member_the_refit_did_not_move_stays(study: Study) -> None:
-    """Retirement is member-wise within a name, so a config that did not move is still live."""
+    """退役是在名称范围内按成员执行的，因此未发生变更的 config 仍然有效。"""
     first = _publish(study, GEN_A)
     _publish(study, GEN_B, supersedes=first.hash)
 
@@ -82,8 +79,7 @@ def test_a_member_the_refit_did_not_move_stays(study: Study) -> None:
 
 
 def test_nothing_published_drops_nothing(study: Study) -> None:
-    """The no-op case. A clean clone has no lineage, and a filter that empties the sweep
-    there is worse than no filter: the run dies with "no predictions" and nothing says why."""
+    """空操作情形。干净 clone 没有 lineage，因此若筛选器在此处清空了整个扫描，情况会比不筛选更糟：运行会因 "no predictions" 失败，却没有任何说明。"""
     split = split_retired_members(study, _index(*GEN_A, "cccc33334444"))
 
     assert split.retired.is_empty()
@@ -91,7 +87,7 @@ def test_nothing_published_drops_nothing(study: Study) -> None:
 
 
 def test_one_generation_with_no_supersedes_edge_drops_nothing(study: Study) -> None:
-    """A published population is not by itself evidence that anything was retired."""
+    """仅有一个已发布的 population，并不能证明任何成员已被退役。"""
     _publish(study, GEN_A)
 
     split = split_retired_members(study, _index(*GEN_A))
@@ -101,10 +97,9 @@ def test_one_generation_with_no_supersedes_edge_drops_nothing(study: Study) -> N
 
 
 def test_the_split_is_a_partition(study: Study) -> None:
-    """Every input row lands in exactly one side, and the index columns survive both.
+    """每个输入行都必须且只能落在其中一侧，而且两侧都保留 index 列。
 
-    Asserting the counts alone would pass an implementation that dropped a row from both
-    sides, which is the shape a mis-specified anti-join takes.
+    只断言数量，可能会让某个实现把同一行从两侧都删除，却仍然通过；错误配置的 anti-join 就会造成这种结果。
     """
     first = _publish(study, GEN_A)
     _publish(study, GEN_B, supersedes=first.hash)
@@ -133,13 +128,12 @@ def test_a_missing_identity_column_is_refused(study: Study) -> None:
         split_retired_members(study, pl.DataFrame({"family": ["linear"]}))
 
 
-# --- membership answers what exclusion cannot -----------------------------------------
+# --- 成员关系能回答排除操作无法回答的问题 -----------------------------------------
 #
-# "Not retired" and "published" differ by the identities no population ever listed. Nobody
-# retired an experimental fit, so `split_retired_members` admits it and a sweep can rank it into
-# a slot and carry it downstream as though the case study published it. Measured on the etfs
-# registry 2026-08-30: of 682 validation prediction sets, 134 are superseded and 498 are
-# published, leaving 50 that are live by exclusion and listed by no population at all.
+# “未退役”与“已发布”之间的差别，在于有些身份从未被任何 population 列出。没有人退役实验性拟合，
+# 因此 `split_retired_members` 会放行该结果，扫描也可能将其排入名额并传给下游，仿佛案例研究已发布它。
+# 对 etfs registry 的测量（2026-08-30）显示，在 682 个 validation prediction set 中，有 134 个已被 supersede，
+# 498 个已发布，另有 50 个虽然未被排除，却没有被任何 population 列出。
 
 UNLISTED = "dddd55556666"
 
@@ -154,11 +148,10 @@ def test_a_prediction_no_population_lists_is_not_a_candidate(study: Study) -> No
 
 
 def test_the_exclusion_split_admits_the_row_membership_rejects(study: Study) -> None:
-    """The two answers differ, which is the whole reason for the second one.
+    """两种处理得出的结果不同，这正是需要第二种处理的原因。
 
-    Asserted against `split_retired_members` on the same index rather than described, so this
-    goes on failing if the exclusion split is ever changed to answer the membership question
-    and the distinction quietly disappears.
+    本测试将同一 index 同时传给 `split_retired_members` 和成员关系划分进行断言，而不是只作描述；
+    因此，如果排除划分以后被改成回答成员关系问题，二者的区别就不会悄然消失。
     """
     _publish(study, GEN_A)
     index = _index(*GEN_A, UNLISTED)
@@ -177,11 +170,10 @@ def test_a_retired_generation_is_excluded_by_membership_too(study: Study) -> Non
 
 
 def test_with_no_population_declared_every_candidate_survives(study: Study) -> None:
-    """Membership cannot be asked, so the exclusion split stands in rather than refusing all.
+    """无法检查成员关系时，应使用排除划分作为替代，而不是拒绝所有候选项。
 
-    A fixture registry, or a study written before populations existed, declares none. Narrowing
-    to an empty membership set there would refuse every candidate and report it as though the
-    case study published nothing.
+    fixture registry，或在 population 功能出现前创建的 study，都不会声明 population。此时若将范围缩小到空成员集合，
+    就会拒绝所有候选项，并将其报告为案例研究没有发布任何内容。
     """
     index = _index(*GEN_A, UNLISTED)
 

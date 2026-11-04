@@ -33,15 +33,14 @@ from utils.downloading import resolve_data_dir
 
 
 # ---------------------------------------------------------------------------
-# Paths
+# 路径
 # ---------------------------------------------------------------------------
 def sp500_data_dir(data_path: Path | None = None) -> Path:
-    """Where the loaders read this dataset from.
+    """加载函数读取该数据集的位置。
 
-    Not ``Path(__file__).parent``: the converter writes under ``$ML4T_DATA_PATH``,
-    which a reader may point outside the repository, and a build script anchored
-    to its own directory would then look in the wrong place and leave its output
-    somewhere the loaders never read.
+    不能使用 ``Path(__file__).parent``：转换器写入 ``$ML4T_DATA_PATH`` 下，
+    读者可能将它指向仓库外部。若构建脚本以自身目录为基准，就会在错误位置查找，
+    并将输出留在加载函数根本不会读取的位置。
     """
     return resolve_data_dir(data_path) / "equities" / "market" / "sp500"
 
@@ -49,12 +48,12 @@ def sp500_data_dir(data_path: Path | None = None) -> Path:
 YEARS = [2017, 2018, 2019, 2020, 2021]
 
 # ---------------------------------------------------------------------------
-# Surface summary parameters (from sp500_equity_option_analytics/03_features)
+# 曲面摘要参数，来自 sp500_equity_option_analytics/03_features
 # ---------------------------------------------------------------------------
 DTE_BUCKETS = {"7d": (5, 10), "30d": (25, 35), "90d": (80, 110)}
 DELTA_TARGETS = {"atm": 0.50, "25d": 0.25}
 
-# Straddle parameters (matches sp500_options case study selection criteria)
+# 跨式组合参数，与 sp500_options 案例选择标准一致
 STRADDLE_DTE_WINDOW = (25, 35)
 STRADDLE_TARGET_DELTA = 0.50
 STRADDLE_DELTA_TOL = 0.15
@@ -63,7 +62,7 @@ STRADDLE_MAX_REL_SPREAD = 0.30
 
 
 # ===================================================================
-# Surface summary extraction
+# 曲面摘要提取
 # ===================================================================
 def _select_surface_point(
     df: pl.DataFrame,
@@ -71,13 +70,10 @@ def _select_surface_point(
     delta_target: float,
     call_put: str | None = None,
 ) -> pl.DataFrame:
-    """Select contract closest to target delta within DTE bucket."""
-    # The vendor writes -1 where the implied-volatility solve did not converge, so a
-    # contract whose solve failed is not a candidate for the surface point: without
-    # this the nearest-delta contract can win the rank carrying a placeholder, and
-    # every average, difference and ratio taken from it inherits one. Rows already
-    # written with a placeholder are normalised on the way in by
-    # ``data/equities/loader.py::_null_unsolved_iv``.
+    """在 DTE 分组内，选择 delta 最接近目标值的合约。"""
+    # 供应商在隐含波动率求解未收敛时写入 -1，因此求解失败的合约不能作为曲面点候选。
+    # 若不排除，delta 最接近的合约可能带着占位值胜出，由它计算的每个均值、差值和比值都会继承占位值。
+    # 对已写入占位值的行，读取时由 ``data/equities/loader.py::_null_unsolved_iv`` 统一处理。
     filtered = df.filter(
         (pl.col("days_to_maturity").is_between(dte_bucket[0], dte_bucket[1]))
         & pl.col("delta").is_not_null()
@@ -112,12 +108,12 @@ def _select_surface_point(
 
 
 def compute_surface_summary(df: pl.DataFrame) -> pl.DataFrame:
-    """Compute daily surface summary per symbol.
+    """计算每个标的的日频波动率曲面摘要。
 
-    Extracts: iv_7_atm, iv_30_atm, iv_90_atm, 25-delta skew, term structure,
-    spread, and quality metrics.
+    提取 iv_7_atm、iv_30_atm、iv_90_atm、25-delta 偏斜、期限结构、
+    价差和质量指标。
     """
-    # ATM IV at 30D (average of call and put)
+    # 30D ATM IV，取看涨与看跌期权的平均值
     atm_30_call = _select_surface_point(df, DTE_BUCKETS["30d"], DELTA_TARGETS["atm"], "C")
     atm_30_put = _select_surface_point(df, DTE_BUCKETS["30d"], DELTA_TARGETS["atm"], "P")
 
@@ -140,7 +136,7 @@ def compute_surface_summary(df: pl.DataFrame) -> pl.DataFrame:
         .select(["date", "symbol", "iv_30_atm"])
     )
 
-    # ATM IV at 7D and 90D for term structure
+    # 用于期限结构的 7D 与 90D ATM IV
     atm_7 = _select_surface_point(df, DTE_BUCKETS["7d"], DELTA_TARGETS["atm"])
     atm_90 = _select_surface_point(df, DTE_BUCKETS["90d"], DELTA_TARGETS["atm"])
 
@@ -155,7 +151,7 @@ def compute_surface_summary(df: pl.DataFrame) -> pl.DataFrame:
         )
     )
 
-    # 25-delta skew (put vs call at 30D)
+    # 25-delta 偏斜，即 30D 看跌期权相对看涨期权
     put_25d = _select_surface_point(df, DTE_BUCKETS["30d"], DELTA_TARGETS["25d"], "P")
     call_25d = _select_surface_point(df, DTE_BUCKETS["30d"], DELTA_TARGETS["25d"], "C")
 
@@ -173,14 +169,14 @@ def compute_surface_summary(df: pl.DataFrame) -> pl.DataFrame:
         .with_columns((pl.col("iv_30_put_25d") - pl.col("iv_30_call_25d")).alias("skew_rr_30_25d"))
     )
 
-    # Quality: relative bid-ask spread for ATM 30D
+    # 质量指标：30D ATM 相对买卖价差
     atm_30_quality = atm_30_call.with_columns(
         ((pl.col("ask") - pl.col("bid")) / pl.col("mid_price").clip(lower_bound=0.01)).alias(
             "spread_atm_30"
         )
     ).select(["date", "symbol", "spread_atm_30"])
 
-    # Convergence quality share
+    # 收敛质量占比
     qc_call = atm_30_call.select(
         [
             "date",
@@ -201,7 +197,7 @@ def compute_surface_summary(df: pl.DataFrame) -> pl.DataFrame:
         .agg(pl.col("_converged").mean().alias("qc_converged_share"))
     )
 
-    # Term structure measures
+    # 期限结构指标
     surface = (
         iv_30_atm.join(iv_term, on=["date", "symbol"], how="full", coalesce=True)
         .join(iv_skew, on=["date", "symbol"], how="full", coalesce=True)
@@ -223,19 +219,18 @@ def compute_surface_summary(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # ===================================================================
-# Straddle extraction
+# 跨式组合提取
 # ===================================================================
 def compute_straddles(df: pl.DataFrame) -> pl.DataFrame:
-    """Extract 30D ATM matched-strike straddles from raw option chains.
+    """从原始期权链提取行权价匹配的 30D ATM 跨式组合。
 
-    Joins calls and puts on (date, symbol, strike, expiration) so both legs
-    share the same contract. Scores each matched pair by delta-neutrality
-    (|call_delta + put_delta| → 0) and selects the best pair per (symbol, date).
+    按 (date, symbol, strike, expiration) 连接看涨与看跌期权，使两条腿对应相同合约。
+    按 delta 中性程度（|call_delta + put_delta| → 0）为每个匹配组合评分，
+    并为每个 (symbol, date) 选择最佳组合。
 
-    Returns one row per (symbol, date) with call/put leg details and
-    straddle aggregate metrics.
+    每个 (symbol, date) 返回一行，包含看涨/看跌两条腿的明细和跨式组合汇总指标。
     """
-    # Pre-filter to ATM-ish, liquid, converged options in the DTE window
+    # 预筛选 DTE 窗口内接近 ATM、流动性足够且已收敛的期权
     opts = df.with_columns(
         pl.col("delta").abs().alias("abs_delta"),
         ((pl.col("ask") - pl.col("bid")) / pl.col("mid_price").clip(lower_bound=0.01)).alias(
@@ -256,7 +251,7 @@ def compute_straddles(df: pl.DataFrame) -> pl.DataFrame:
         )
     )
 
-    # Separate calls and puts, rename to avoid collisions on join
+    # 分离看涨与看跌期权，并重命名字段以避免连接冲突
     calls = filtered.filter(pl.col("call_put") == "C").select(
         [
             "date",
@@ -299,15 +294,15 @@ def compute_straddles(df: pl.DataFrame) -> pl.DataFrame:
         ]
     )
 
-    # Matched-strike join: same (date, symbol, strike, expiration) for both legs
+    # 按行权价匹配连接：两条腿具有相同 (date, symbol, strike, expiration)
     pairs = calls.join(puts, on=["date", "symbol", "strike", "expiration"], how="inner")
 
-    # Score by delta-neutrality: |call_delta + put_delta| → 0 is best
+    # 按 delta 中性程度评分：|call_delta + put_delta| 越接近 0 越优
     pairs = pairs.with_columns(
         (pl.col("call_delta") + pl.col("put_delta")).abs().alias("_pair_delta_imbalance")
     )
 
-    # Select best pair per (date, symbol) — most delta-neutral
+    # 每个 (date, symbol) 选择 delta 最中性的组合
     straddles = (
         pairs.with_columns(
             pl.col("_pair_delta_imbalance").rank("ordinal").over(["date", "symbol"]).alias("_rank")
@@ -316,14 +311,14 @@ def compute_straddles(df: pl.DataFrame) -> pl.DataFrame:
         .drop(["_rank", "_pair_delta_imbalance"])
     )
 
-    # Add put_strike / put_expiration aliases for backward compatibility
-    # (they're identical to strike/expiration since we matched)
+    # 为向后兼容添加 put_strike/put_expiration 别名；由于两条腿已匹配，
+    # 它们分别与 strike/expiration 相同。
     straddles = straddles.with_columns(
         pl.col("strike").alias("put_strike"),
         pl.col("expiration").alias("put_expiration"),
     )
 
-    # Straddle aggregate metrics
+    # 跨式组合汇总指标
     straddles = straddles.with_columns(
         pl.lit("straddle_30d_atm").alias("instrument_id"),
         (pl.col("call_mid") + pl.col("put_mid")).alias("instr_mid"),
@@ -353,7 +348,7 @@ def compute_straddles(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # ===================================================================
-# Main: year-by-year processing
+# 主程序：逐年处理
 # ===================================================================
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -393,7 +388,7 @@ def main():
 
         print(f"\n[{year}] Loading {len(files)} partitions...")
 
-        # Load one year at a time
+        # 每次加载一个年份
         df = pl.read_parquet(
             RAW_DIR / pattern,
             hive_partitioning=True,
@@ -401,12 +396,12 @@ def main():
         n_raw = len(df)
         print(f"  Raw: {n_raw:,} rows, {df['symbol'].n_unique()} symbols")
 
-        # Surface summary
+        # 曲面摘要
         surface = compute_surface_summary(df)
         print(f"  Surface: {len(surface):,} symbol-days")
         surface_parts.append(surface)
 
-        # Straddles
+        # 跨式组合（Straddle）
         straddles = compute_straddles(df)
         print(f"  Straddles: {len(straddles):,} symbol-days")
         straddle_parts.append(straddles)
@@ -416,7 +411,7 @@ def main():
         elapsed = time.time() - t0
         print(f"  Done in {elapsed:.0f}s")
 
-    # Combine and save
+    # 合并并保存
     if surface_parts:
         surface_all = pl.concat(surface_parts).sort(["date", "symbol"])
         surface_all.write_parquet(SURFACE_OUT, compression="zstd", compression_level=22)

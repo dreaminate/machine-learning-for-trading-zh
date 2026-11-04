@@ -15,43 +15,43 @@
 # ---
 
 # %% [markdown]
-# # OLS and the Inferential Toolkit
+# <a id="ols-and-the-inferential-toolkit"></a>
 #
-# **Chapter 11 | Section 11.1**
+# # OLS 与推断工具
 #
-# **Docker image**: `ml4t`
+# **第 11 章 | 第 11.1 节**
 #
-# This notebook shows what classical inference looks like before we leave it behind.
-# Using the same ETF features and labels as the rest of Chapter 11, we fit a
-# statsmodels OLS model and walk through the full inferential toolkit: coefficient
-# significance, Gauss-Markov diagnostics, and robust standard errors.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**
+# 本 notebook 展示转向预测建模之前的经典推断方法。我们使用与第 11 章其余内容相同的 ETF 特征和标签，拟合 statsmodels OLS 模型，并介绍完整的推断工具：系数显著性、Gauss-Markov 诊断和稳健标准误。
 #
-# - Interpret a statsmodels OLS summary: coefficients, standard errors, t-statistics, p-values
-# - Test the spherical-errors condition on a panel: heteroscedasticity and residual autocorrelation
-# - Identify multicollinearity via Variance Inflation Factors (VIF)
-# - Separate what robust standard errors repair from what they cannot
-# - Understand why inference diagnostics do not answer the prediction question
+# **学习目标**
 #
-# **Book reference**
+# - 解读 statsmodels OLS 摘要：系数、标准误、t 统计量和 p 值
+# - 检验面板数据的球形误差条件：异方差和残差自相关
+# - 使用方差膨胀因子（VIF）识别多重共线性
+# - 区分稳健标准误能够修复的问题和不能修复的问题
+# - 理解推断诊断为何无法回答预测问题
 #
-# Section 11.1 ("From Inference to Prediction"). The next notebook,
-# `02_regularization_paths`, transitions to the prediction-oriented framework.
+# **书中对应内容**
 #
-# **Prerequisites**
+# 第 11.1 节（“从推断到预测”）。下一个 notebook `02_regularization_paths` 将转向以预测为导向的框架。
 #
-# - Familiarity with linear regression and the Gauss-Markov assumptions.
-# - Conceptual exposure to heteroscedasticity, autocorrelation, and VIF.
-# - ETF case-study features at `case_studies/etfs/features/financial.parquet`
-#   (Ch8 output) and labels at `case_studies/etfs/labels/fwd_ret_21d.parquet`
-#   (Ch7 output).
+# **预备知识**
+#
+# - 熟悉线性回归和 Gauss-Markov 假设。
+# - 了解异方差、自相关和 VIF 的基本概念。
+# - ETF 案例特征文件 `case_studies/etfs/features/financial.parquet`
+#   （第 8 章产物），以及标签文件 `case_studies/etfs/labels/fwd_ret_21d.parquet`
+#   （第 7 章产物）。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 配置
 
 # %%
-"""OLS and the Inferential Toolkit - classical inference diagnostics before the prediction pivot."""
+"""OLS 与推断工具：转向预测之前的经典推断诊断。"""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -79,10 +79,11 @@ VIF_MAX_ROWS = 0
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Load Features and Labels
+# <a id="load-features-and-labels"></a>
 #
-# We use the same ETF case study data as the rest of Chapter 11: financial
-# features from Ch8 and 21-day forward return labels from Ch7.
+# ## 加载特征和标签
+#
+# 我们使用与第 11 章其余内容相同的 ETF 案例数据：第 8 章的金融特征，以及第 7 章的 21 日前瞻收益标签。
 
 # %%
 CASE_DIR = get_case_study_dir("etfs")
@@ -99,21 +100,21 @@ labels_df = pl.read_parquet(LABELS_PATH).with_columns(pl.col("timestamp").cast(p
 # %%
 TARGET_COL = "fwd_ret_21d"
 ASSET_COL = "symbol"
-LABEL_HORIZON_DAYS = 21  # the forward window in TARGET_COL; sets every overlap correction below
+LABEL_HORIZON_DAYS = 21  # TARGET_COL 中的前瞻窗口长度；用于设定下方所有重叠修正
 
 df = features_df.join(labels_df, on=["timestamp", ASSET_COL], how="inner")
 
 META_COLS = {"timestamp", ASSET_COL, TARGET_COL}
 FEATURE_COLS = sorted(c for c in df.columns if c not in META_COLS)
 
-# Drop features that are entirely null (can happen with reduced test universes)
+# 删除完全为空的特征（测试所用资产范围缩小时可能会出现）
 all_null = [c for c in FEATURE_COLS if df[c].null_count() == df.height]
 if all_null:
     print(f"Dropping {len(all_null)} all-null features: {all_null}")
     df = df.drop(all_null)
     FEATURE_COLS = [c for c in FEATURE_COLS if c not in all_null]
 
-# Replace inf/NaN with null, then drop all nulls
+# 将 inf/NaN 替换为空值，然后删除所有空值
 df = df.with_columns(
     [
         pl.when(pl.col(c).is_nan() | pl.col(c).is_infinite())
@@ -126,12 +127,7 @@ df = df.with_columns(
 df = df.drop_nulls(subset=FEATURE_COLS + [TARGET_COL]).sort(["timestamp", ASSET_COL])
 
 # %% [markdown]
-# Ch8 builds the `skip_recent` and `mom_accel` features as differences of return
-# horizons, so `skip_recent_12_1` is `ret_252d - ret_21d`. Keeping both the raw
-# returns and the derived differences makes the design matrix singular, which is
-# a violation of the no-perfect-multicollinearity assumption severe enough that
-# the robust covariance estimators below cannot be computed at all. We drop the
-# five composites.
+# 第 8 章将 `skip_recent` 和 `mom_accel` 特征构造为不同收益期限之间的差值，因此 `skip_recent_12_1` 等于 `ret_252d - ret_21d`。如果同时保留原始收益和由其计算出的差值，设计矩阵就会变成奇异矩阵。这种情况严重违反“无完全多重共线性”假设，甚至导致下文的稳健协方差估计量无法计算。因此，我们删除这五个复合特征。
 
 # %%
 REDUNDANT = {
@@ -155,22 +151,15 @@ print(f"Assets: {df[ASSET_COL].n_unique()}")
 print(f"Date range: {df['timestamp'].min()} to {df['timestamp'].max()}")
 
 # %% [markdown]
-# ### What is in the panel
+# <a id="what-is-in-the-panel"></a>
 #
-# Two properties of this dataset decide how the diagnostics below have to be
-# computed, so we look at them before computing anything.
+# ### 面板数据包含什么
 #
-# The first is what the features are. They are not unrelated measurements:
-# they come in families that describe the same price history over different
-# windows - returns over several horizons, volatility over several windows,
-# moving-average ratios, oscillators. Members of a family move together, which
-# is what the collinearity diagnostic will find.
+# 该数据集的两个性质决定了下方诊断的计算方式，因此我们先检查这两点，再进行任何计算。
 #
-# The second is how much history each ETF has. The panel is unbalanced. An ETF
-# that listed in 2015 has no rows before it, and a row is dropped wherever a
-# feature could not be computed, so a symbol's rows can skip trading sessions
-# that other symbols have. Any statistic that reads "the previous observation"
-# off row order will silently cross those gaps.
+# 第一，特征各自代表什么。它们并非相互无关的测量值，而是按类别成组描述不同窗口下的相同价格历史，例如多个期限的收益、多个窗口的波动率、移动平均比率和震荡指标。同一类中的成员往往同步变化，这正是共线性诊断会揭示的情况。
+#
+# 第二，考察每只 ETF 覆盖多长的历史区间。该面板是不平衡的：2015 年上市的 ETF 在此之前没有数据；某个特征无法计算时，相应行会被删除。因此，一个标的可能缺少其他标的都有记录的交易时段。任何依赖行顺序读取“前一个观测”的统计量，都会无声地跨越这些缺口。
 
 # %%
 FEATURE_FAMILY_PREFIXES = (
@@ -190,7 +179,7 @@ FEATURE_FAMILY_PREFIXES = (
 
 
 def feature_family(name: str) -> str:
-    """Group a feature under the price-history family it is computed from."""
+    """按特征所依据的价格历史类别进行分组。"""
     for prefix in FEATURE_FAMILY_PREFIXES:
         if name.startswith(prefix):
             return prefix.rstrip("_")
@@ -207,17 +196,9 @@ family_counts = (
 family_counts
 
 # %% [markdown]
-# The history each symbol brings. One row per ETF, drawn only over the sessions
-# it actually appears on, so a break in a row is a stretch of sessions the panel
-# has for other symbols and not for this one.
+# 各个标的所覆盖的历史区间。每只 ETF 占一行，仅显示它实际出现的交易时段；因此，某行中的断点表示这段时间面板数据中有其他标的，却没有该标的数据。
 #
-# **What to read off it.** The rows form a staircase: symbols enter the panel over
-# the whole sample rather than all at the start, and a few rows break mid-series.
-# The panel is therefore unbalanced, and two things follow for what comes next. A
-# pooled fit weights the later years more heavily, because that is where most of
-# the rows are. And the cross-section a date-clustered standard error averages over
-# is much narrower early in the sample than late, so an estimator that assumes a
-# fixed panel width is assuming something this picture rules out.
+# **解读要点。** 各行呈阶梯状：不同标的在整个样本期间陆续进入面板，并非一开始就全部出现；少数标的的记录中途还有间断。因此，面板是不平衡的，这会带来两个影响。合并拟合会对后期年份赋予更大权重，因为大多数记录集中在这段时期。按日期聚类的标准误所平均的横截面在样本早期也比后期窄得多，因此假设面板宽度固定的估计量与图示情况不符。
 
 # %%
 sessions_per_symbol = (
@@ -257,11 +238,11 @@ print(
 )
 
 # %% [markdown]
-# ## Select a Single Training Fold
+# <a id="select-a-single-training-fold"></a>
 #
-# Inference is an in-sample exercise - we fit one model on one training window
-# and examine its properties. We use the first walk-forward fold and hold back
-# the validation set for a prediction comparison at the end.
+# ## 选择单个训练折
+#
+# 推断是样本内分析：我们在一个训练窗口上拟合一个模型，并检查其性质。这里使用第一个 walk-forward 折，将验证集留待最后比较预测表现。
 
 # %%
 splits = generate_cv_splits(df, case_study_id="etfs", label_buffer="21D", date_col="timestamp")
@@ -284,8 +265,7 @@ X_val_raw = df.filter(val_mask).select(FEATURE_COLS).to_numpy()
 y_val = df.filter(val_mask)[TARGET_COL].to_numpy()
 
 if MAX_TRAIN_ROWS > 0 and len(y_train) > MAX_TRAIN_ROWS:
-    # Whole symbols, never individual rows: the lag-1 and lag-21 diagnostics below
-    # read off each symbol's own series, and a random draw of rows would leave gaps.
+    # 以标的为单位抽样，不抽取单独的行：下方的 lag-1 和 lag-21 诊断需要读取各标的自身的序列，随机抽取行会造成数据缺口。
     symbols_arr = train_meta[ASSET_COL].to_numpy()
     unique_symbols = np.unique(symbols_arr)
     rows_per_symbol = max(1, len(y_train) // len(unique_symbols))
@@ -297,12 +277,12 @@ if MAX_TRAIN_ROWS > 0 and len(y_train) > MAX_TRAIN_ROWS:
     train_meta = train_meta[idx]
     print(f"Subsampled to {n_keep} whole symbols ({len(idx):,} rows) for faster diagnostics")
 
-# Standardize features (fitted on training data only)
+# 标准化特征（仅使用训练数据拟合）
 scaler = StandardScaler()
 X_train = scaler.fit_transform(X_train_raw)
 X_val = scaler.transform(X_val_raw)
 
-# Keep feature names for statsmodels output (x1/x2/... is hard to interpret).
+# 保留特征名称供 statsmodels 输出使用（x1/x2/... 难以解读）。
 X_train_df = pd.DataFrame(X_train, columns=FEATURE_COLS)
 X_val_df = pd.DataFrame(X_val, columns=FEATURE_COLS)
 y_train_s = pd.Series(y_train, name=TARGET_COL)
@@ -311,10 +291,11 @@ print(f"Training: {len(y_train):,} observations ({s['train_start']} to {s['train
 print(f"Validation: {len(y_val):,} observations ({s['val_start']} to {s['val_end']})")
 
 # %% [markdown]
-# ## Section 1: Statsmodels OLS Summary
+# <a id="section-1-statsmodels-ols-summary"></a>
 #
-# Statsmodels provides the full inferential output that scikit-learn omits:
-# coefficient standard errors, t-statistics, p-values, and model-level diagnostics.
+# ## 第 1 节：Statsmodels OLS 摘要
+#
+# statsmodels 提供了 scikit-learn 中没有的完整推断结果：系数标准误、t 统计量、p 值和模型层面的诊断。
 
 # %%
 X_train_c = sm.add_constant(X_train_df, has_constant="add")
@@ -324,41 +305,27 @@ ols_model = sm.OLS(y_train_s, X_train_c).fit()
 print(ols_model.summary())
 
 # %% [markdown]
-# **Reading the summary**: The coefficients table shows many features with small
-# p-values in the `P>|t|` column, which might seem to indicate "significant" predictors.
-# But the overall $R^2$ is very low - typical for cross-sectional return prediction.
-# A large sample (hundreds of thousands of observations) makes even tiny effects
-# "significant" in the statistical sense, while the economic magnitude may be
-# negligible. Note that even after removing the five exact linear combinations,
-# the remaining features are still pervasively correlated (as VIF will confirm),
-# so coefficient estimates are unstable across samples.
+# **如何解读摘要。** 系数表中有许多特征在 `P>|t|` 列的 p 值很小，看起来像是“显著”的预测变量。但整体 $R^2$ 很低，这在横截面收益预测中很常见。样本量很大（数十万条观测）时，即使效应很小，统计检验也可能判定其“显著”，但经济量级可能微不足道。请注意，即使删除了五个精确线性组合，剩余特征之间仍普遍相关（VIF 将予以确认），因此系数估计在不同样本之间并不稳定。
 #
-# Crucially, these standard errors assume **spherical errors**: constant variance,
-# uncorrelated across observations. We now test that condition, and the
-# no-perfect-multicollinearity condition alongside it.
+# 关键在于，这些标准误假设**球形误差**：误差方差恒定，且观测之间互不相关。接下来，我们将检验这一条件，以及“无完全多重共线性”条件。
 
 # %% [markdown]
-# ## Section 2: Gauss-Markov Diagnostic Battery
+# <a id="section-2-gauss-markov-diagnostic-battery"></a>
 #
-# Section 11.1 states the four Gauss-Markov assumptions: linearity in the
-# parameters, strict exogeneity, no perfect multicollinearity, and spherical
-# errors. When all four hold, OLS is the Best Linear Unbiased Estimator (BLUE).
+# ## 第 2 节：Gauss-Markov 诊断组
 #
-# Only two of the four are testable from residuals. Spherical errors decompose
-# into constant variance (Breusch-Pagan, below) and no correlation across
-# observations (residual autocorrelation, below); multicollinearity is read off
-# the design matrix via VIF. Linearity and exogeneity are assumptions about the
-# data-generating process that residuals cannot confirm - a misspecified model
-# can produce well-behaved residuals.
+# 第 11.1 节列出了四个 Gauss-Markov 假设：参数线性、严格外生性、无完全多重共线性，以及球形误差。当四个假设均成立时，OLS 是最佳线性无偏估计量（BLUE）。
 #
-# We also test normality, which is **not** a Gauss-Markov assumption. It is
-# required for exact finite-sample t and F distributions, not for BLUE.
+# 四项假设中只有两项可通过残差检验。球形误差可分为方差恒定（见下文 Breusch-Pagan 检验）和观测间无相关性（见下文残差自相关检验）；多重共线性则通过设计矩阵的 VIF 诊断。线性和外生性是关于数据生成过程的假设，不能由残差确认；模型设定错误时，残差也可能表现正常。
+#
+# 我们还会检验正态性，但正态性**并非** Gauss-Markov 假设。它是有限样本下 t 分布和 F 分布精确成立的条件，而非 BLUE 的条件。
 
 # %% [markdown]
-# ### Heteroscedasticity: Breusch-Pagan Test
+# <a id="heteroscedasticity-breusch-pagan-test"></a>
 #
-# Tests whether the error variance depends on the regressors. Financial returns
-# exhibit time-varying volatility (volatility clustering), so we expect rejection.
+# ### 异方差：Breusch-Pagan 检验
+#
+# 检验误差方差是否取决于回归变量。金融收益具有时变波动率（波动聚集）特征，因此预计检验会拒绝原假设。
 
 # %%
 residuals = ols_model.resid
@@ -375,33 +342,15 @@ else:
     print("\nResult: Cannot reject homoscedasticity at 5% level.")
 
 # %% [markdown]
-# ### Correlated Errors: Residual Autocorrelation Within Each Asset
+# <a id="correlated-errors-residual-autocorrelation-within-each-asset"></a>
 #
-# This is a panel: many symbols observed on the same dates. The residual vector
-# is stored in date order, so its neighbouring entries are *different assets on
-# the same day*, not consecutive observations of one asset. A Durbin-Watson or
-# Breusch-Godfrey statistic computed on that vector measures cross-sectional
-# dependence and reports it under the name of serial correlation.
+# ### 相关误差：各资产内部的残差自相关
 #
-# To test serial correlation we regroup the residuals into one time-ordered
-# series per symbol and measure autocorrelation within each. Three lags are
-# informative here. Lag 1 asks whether yesterday's error predicts today's. Lag 5
-# is one trading week. Lag 21 sits at the label horizon: `fwd_ret_21d` is a
-# 21-day forward return, so consecutive daily observations of one asset share 20
-# of 21 days of outcome window. That overlap induces autocorrelation by
-# construction out to lag 20 and is the dominant source of the correlation we
-# find. At lag 21 the outcome windows no longer overlap, so what is left is
-# whatever serial correlation the data has of its own.
+# 这是面板数据：同一日期观测多个标的。残差向量按日期排列，因此相邻元素是*同一天的不同资产*，并非同一资产的连续观测。对该向量计算 Durbin-Watson 或 Breusch-Godfrey 统计量，衡量的是横截面依赖，却会将其称为序列相关。
 #
-# The lag has to be counted on the session grid the panel is dated on, not on
-# row position. As the unbalanced histories above showed, a symbol's rows skip
-# sessions wherever a feature could not be computed or the ETF was not trading,
-# and three symbols in this training window resume after a break of a year or
-# more. Pairing rows by position would file those gap-crossing pairs under "lag
-# 1". So each residual is placed at the number of the session it belongs to, and
-# a pair counts towards a lag only when its two sessions are exactly that far
-# apart. Durbin-Watson is computed the same way, over consecutive-session pairs
-# only.
+# 为了检验序列相关，我们将残差按标的重新分组为各自依时间排序的序列，并测量每个序列内部的自相关。这里三个滞后期具有参考价值。Lag 1 检验昨天的误差能否预测今天的误差；Lag 5 对应一周的交易日；Lag 21 则对应标签期限：`fwd_ret_21d` 是 21 日前瞻收益，因此同一资产连续两天的观测共享 21 日结果窗口中的 20 天。这种重叠会机械地造成最长延伸至 lag 20 的自相关，也是我们发现相关性的主要来源。到 lag 21 时，结果窗口不再重叠，因此剩余部分才是数据自身的序列相关。
+#
+# 滞后期必须按面板所依据的交易时段网格来计数，而非按行位置计数。如上文所示，各标的记录中凡特征无法计算或 ETF 未交易的时段都会缺失；本训练窗口中还有三个标的在中断一年以上后重新出现。若按行位置配对，这些跨越缺口的观测会被错算为“lag 1”。因此，我们将每个残差放到其所属交易时段的编号上，只有两时段恰好相隔对应滞后期时，该残差对才纳入计算。Durbin-Watson 也按此方法计算，仅使用连续交易时段的观测对。
 
 # %%
 session_number = {
@@ -415,12 +364,12 @@ resid_panel = train_meta.with_columns(
 
 # %%
 LAGS = (1, 5, 21)
-MIN_PAIRS = 60  # a correlation on fewer pairs than a quarter of sessions says little
+MIN_PAIRS = 60  # 配对数少于交易时段四分之一时，相关性结果参考价值不大
 
 
 # %%
 def lagged_correlation(values: np.ndarray, sessions: np.ndarray, lag: int) -> float:
-    """Correlate residual pairs exactly `lag` sessions apart, ignoring gaps."""
+    """计算恰好相隔 `lag` 个交易时段的残差对相关性，并忽略数据缺口。"""
     on_grid = np.full(sessions[-1] - sessions[0] + 1, np.nan)
     on_grid[sessions - sessions[0]] = values
     earlier, later = on_grid[:-lag], on_grid[lag:]
@@ -431,7 +380,7 @@ def lagged_correlation(values: np.ndarray, sessions: np.ndarray, lag: int) -> fl
 
 
 def gap_aware_durbin_watson(values: np.ndarray, sessions: np.ndarray) -> float:
-    """Durbin-Watson counting only pairs on consecutive sessions."""
+    """Durbin-Watson 仅根据连续交易时段的观测对计算。"""
     consecutive = np.diff(sessions) == 1
     return float((np.diff(values)[consecutive] ** 2).sum() / (values**2).sum())
 
@@ -465,17 +414,13 @@ print("  (2.0 = no autocorrelation; <2 = positive; >2 = negative)")
 autocorr_df
 
 # %% [markdown]
-# ### Normality: Jarque-Bera Test
+# <a id="normality-jarque-bera-test"></a>
 #
-# Normality of the errors is not one of the four Gauss-Markov assumptions, and
-# OLS remains BLUE without it. It is what makes the t and F statistics follow
-# exactly those distributions in a finite sample. At this sample size the
-# central limit theorem delivers approximate normality of the coefficient
-# estimates regardless, so a rejection here is the least consequential of the
-# diagnostics in this section.
+# ### 正态性：Jarque-Bera 检验
 #
-# Financial returns have fat tails and excess kurtosis, so this will almost
-# certainly reject.
+# 误差正态性不属于四个 Gauss-Markov 假设之一，不满足正态性也不影响 OLS 为 BLUE。正态性保证有限样本下的 t 统计量和 F 统计量严格服从相应分布。在当前样本量下，无论误差是否正态，中心极限定理都会使系数估计近似服从正态分布，因此本节各项诊断中，拒绝正态性的实际影响最小。
+#
+# 金融收益具有肥尾和超额峰度，因此该检验几乎肯定会拒绝原假设。
 
 # %%
 jb_stat, jb_pvalue, skew, kurtosis = jarque_bera(residuals)
@@ -493,12 +438,11 @@ else:
     print("\nResult: Cannot reject normality at 5% level.")
 
 # %% [markdown]
-# ### Multicollinearity: Variance Inflation Factors
+# <a id="multicollinearity-variance-inflation-factors"></a>
 #
-# VIF measures how much each coefficient's variance is inflated by correlation
-# with other features. VIF > 5 is a common concern threshold; VIF > 10 indicates
-# severe multicollinearity. Financial features (momentum at different horizons,
-# volatility measures) are pervasively correlated.
+# ### 多重共线性：方差膨胀因子
+#
+# VIF 衡量某个系数的方差会因其与其他特征相关而膨胀多少。VIF > 5 通常被视为需关注的阈值；VIF > 10 表示存在严重的多重共线性。金融特征（不同期限的动量、波动率指标）普遍相关。
 
 # %%
 X_vif = X_train_c
@@ -519,72 +463,45 @@ print(f"VIF 5-10 (moderate): {n_moderate} features")
 vif_df.head(15)
 
 # %% [markdown]
-# High VIF confirms what Section 11.1 discusses: financial features are pervasively
-# correlated. Momentum at 5-day and 21-day horizons, different volatility measures,
-# and volume-price indicators share overlapping information. OLS distributes weight
-# arbitrarily among correlated features, producing unstable coefficient estimates
-# that flip sign across samples.
+# 较高的 VIF 印证了第 11.1 节的讨论：金融特征普遍相关。5 日和 21 日期限的动量、不同波动率指标以及量价指标包含重叠信息。OLS 会在相关特征之间任意分配权重，导致系数估计不稳定，并可能在不同样本中反转符号。
 
 # %% [markdown]
-# ## Section 3: When Standard Errors Fail - Robust Alternatives
+# <a id="section-3-when-standard-errors-fail---robust-alternatives"></a>
 #
-# Robust standard errors address exactly one failure: non-spherical errors. The
-# point estimates are unchanged and, if linearity and exogeneity hold, they stay
-# consistent; only the variance estimate around them is repaired.
+# ## 第 3 节：标准误失效时的稳健替代方法
 #
-# They do nothing for the other two assumptions. If the model omits a relevant
-# variable or gets the functional form wrong, exogeneity fails, the coefficients
-# themselves are not consistent, and a robust standard error is a more careful
-# statement about the wrong quantity. Section 11.1 makes this point directly:
-# when the model is misspecified, the unbiasedness guarantee fails and the
-# coefficients stop being interpretable as structural parameters. No covariance
-# estimator recovers it.
+# 稳健标准误只针对一种问题：误差非球形。点估计不变；如果线性和外生性假设成立，它仍保持一致性；稳健标准误只修正点估计周围的方差估计。
+#
+# 稳健标准误无法解决其他两项假设的问题。如果模型遗漏相关变量或函数形式设定错误，外生性假设便不成立，系数本身不再具有一致性；此时稳健标准误只是更谨慎地描述一个错误的量。第 11.1 节直接说明了这一点：模型设定错误时，无偏性保证失效，系数也不再能作为结构参数解读。任何协方差估计量都无法挽救这一点。
 
 # %% [markdown]
-# ### Comparing Standard Error Estimates
+# <a id="comparing-standard-error-estimates"></a>
 #
-# Each estimator below assumes some pairs of residuals are uncorrelated, and the
-# question is whether the diagnostics above have already shown that assumption to
-# be false.
+# ### 比较标准误估计
 #
-# - **OLS** (default): every pair uncorrelated, and equal variance throughout
-# - **HC3**: still every pair uncorrelated, but variance may vary with the regressors
-# - **Clustered by date**: any two observations sharing a date may correlate;
-#   different dates may not
-# - **Clustered by date and symbol**: adds any two observations of one symbol;
-#   still assumes independence when the symbol *and* the date both differ
-# - **Driscoll-Kraay**: no independence assumption within a window of nearby
-#   dates, across the whole cross-section
+# 下列每种估计方法都假设某些残差对互不相关，关键是上面的诊断是否已证明该假设不成立。
 #
-# That last assumption is the one this panel breaks in a way the others do not.
-# `fwd_ret_21d` is a 21-day forward return, so one symbol on date *t* and a
-# *different* symbol on date *t+5* share sixteen days of outcome window, and
-# whatever moved the market in those sixteen days is in both residuals. Two-way
-# clustering treats that pair as independent. Driscoll-Kraay does not: it sums
-# the moment conditions across the cross-section within each date and then applies
-# a Newey-West correction over dates, so arbitrary cross-sectional correlation and
-# serial correlation out to the lag length are both admitted. We set that lag to
-# the label horizon, which is where the mechanical overlap ends.
+# - **OLS**（默认）：任意观测对都互不相关，且方差处处相同
+# - **HC3**：仍假设任意观测对互不相关，但方差可以随回归变量变化
+# - **按日期聚类**：共享日期的观测对可以相关；日期不同则不能相关
+# - **按日期和标的双向聚类**：进一步允许同一标的的观测对相关；但仍假设标的*和*日期都不同的观测对相互独立
+# - **Driscoll-Kraay**：对整个横截面，不再假设相邻日期的时间窗口内相互独立
 #
-# Plain HAC (Newey-West) is the usual answer to autocorrelation, but it reads its
-# lags off the row order of a single time series. On a pooled panel stored in date
-# order those lags run across the cross-section, so it does not estimate what its
-# name promises here. It becomes the right tool once the panel is collapsed to
-# one observation per date, which is what the IC calculation below does.
+# 这就是其他估计方法无法充分满足、而本面板确实违反的假设。`fwd_ret_21d` 是 21 日前瞻收益，因此日期 *t* 的某标的与日期 *t+5* 的*另一*标的共享结果窗口中的 16 天，期间影响市场的因素会同时进入这两个残差。双向聚类将这对观测视作相互独立，而 Driscoll-Kraay 不会：它先在每个日期对横截面内的矩条件求和，再沿日期应用 Newey-West 修正，因此可以容纳任意的横截面相关，以及延伸到指定滞后长度的序列相关。我们将该滞后长度设为标签期限，因为在此之后机械性的窗口重叠结束。
+#
+# 通常会使用普通 HAC（Newey-West）处理自相关，但它是依据单条时间序列的行顺序读取滞后期。合并面板按日期排列后，滞后期会跨越横截面，因此该方法在这里无法实现名称所指的估计目标。将面板折叠为每个日期只保留一条观测后（如下文 IC 计算所做），它才是合适的工具。
 
 # %%
 ols_hc3 = sm.OLS(y_train_s, X_train_c).fit(cov_type="HC3")
 date_groups = train_meta["timestamp"].to_physical().to_numpy()
 symbol_groups = train_meta[ASSET_COL].cast(pl.Categorical).to_physical().to_numpy()
-# Driscoll-Kraay sums within each date, so it needs consecutive period codes and
-# rows already ordered by date - which is how `df` was sorted on load.
+# Driscoll-Kraay 在每个日期内求和，因此需要连续的期数编码和按日期排序的行；加载时 `df` 已按日期排序。
 time_codes = np.unique(date_groups, return_inverse=True)[1]
 
 ols_cluster_date = sm.OLS(y_train_s, X_train_c).fit(
     cov_type="cluster", cov_kwds={"groups": date_groups}
 )
-# A second cluster dimension needs at least two of it, which a reduced run
-# (MAX_SYMBOLS=1, or a small MAX_TRAIN_ROWS) may not leave.
+# 第二个聚类维度至少需要两个标的；缩减规模的运行（MAX_SYMBOLS=1 或 MAX_TRAIN_ROWS 较小）可能无法满足。
 n_symbols_train = int(len(np.unique(symbol_groups)))
 if n_symbols_train >= 2:
     ols_cluster_2way = sm.OLS(y_train_s, X_train_c).fit(
@@ -603,7 +520,7 @@ print(f"Dates:  {len(np.unique(date_groups)):,}")
 print(f"Symbols: {n_symbols_train:,}")
 print(f"Driscoll-Kraay lags: {LABEL_HORIZON_DAYS} (the label horizon)")
 
-# Compare SEs and t-stats for features (skip constant at index 0)
+# 比较各特征的标准误和 t 统计量（跳过索引 0 处的常数项）
 se_comparison = pl.DataFrame(
     {
         "feature": FEATURE_COLS,
@@ -621,11 +538,7 @@ se_comparison = pl.DataFrame(
 )
 
 # %% [markdown]
-# Each estimator admits a different set of correlated pairs, and admitting a pair
-# costs precision: the standard error grows. The chart shows, for each estimator,
-# how much larger its standard error is than the OLS one, over all
-# features. A value of 1 means the estimator finds no dependence to correct for;
-# a value of 3 means OLS was overstating that coefficient's precision threefold.
+# 不同估计方法允许存在相关性的观测对各不相同；允许的相关性越多，估计精度越低，标准误越大。图中展示了各估计方法相较 OLS 在全部特征上产生的标准误膨胀幅度。比值为 1 表示该估计方法没有发现需要校正的依赖；比值为 3 表示 OLS 将该系数的估计精度夸大了三倍。
 
 # %%
 SE_ESTIMATORS = {
@@ -659,17 +572,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Every estimator that admits more dependence produces wider standard errors, and the order
-# is the order of what each one allows for. HC3 admits only that the variance differs across
-# observations. Clustering by date admits that observations sharing a date move together,
-# which on a panel of this shape is most of the dependence there is. Clustering on both
-# dimensions and then Driscoll-Kraay add correlation within a symbol over time.
+# 允许更多依赖关系的估计方法都会给出更宽的标准误，排序反映了各方法允许的依赖类型。HC3 仅允许不同观测的方差不等。按日期聚类则允许共享日期的观测共同变化；在这种面板中，这已经涵盖了大部分依赖关系。随后，双向聚类和 Driscoll-Kraay 又允许同一标的随时间相关。
 #
-# None of this changes a coefficient. What changes is how much of it you are entitled to
-# believe.
+# 这些处理都不会改变系数，改变的是我们有多少理由相信这个系数。
 
 # %%
-# Count how many features change significance at 5% level
+# 统计显著性水平为 5% 时，显著性发生变化的特征数量
 n_sig_ols = int((np.abs(ols_model.tvalues[1:]) > 1.96).sum())
 n_sig_date = int((np.abs(ols_cluster_date.tvalues[1:]) > 1.96).sum())
 n_sig_cluster = int((np.abs(ols_cluster.tvalues[1:]) > 1.96).sum())
@@ -683,16 +591,15 @@ print(f"  Driscoll-Kraay:              {n_sig_cluster} / {len(FEATURE_COLS)}")
 print(f"  Difference: {n_sig_ols - n_sig_cluster} features lose significance")
 
 # %% [markdown]
-# ### Coefficients with Panel-Robust Confidence Intervals
+# <a id="coefficients-with-panel-robust-confidence-intervals"></a>
 #
-# Rank features by absolute coefficient magnitude and show the Driscoll-Kraay
-# confidence interval around each estimate. The interval width is set by the
-# `CONF_Z` multiplier below; a bar that crosses the dashed line at zero is a
-# coefficient whose sign the data does not pin down.
+# ### 系数及面板稳健置信区间
+#
+# 按系数绝对值排序，并展示每个估计值的 Driscoll-Kraay 置信区间。区间宽度由下方的 `CONF_Z` 倍数决定；若区间横跨零虚线，说明数据无法确定该系数的符号。
 
 # %%
 TOP_COEFS = 20
-CONF_Z = 1.96  # two-sided 5% normal critical value
+CONF_Z = 1.96  # 双侧 5% 正态临界值
 
 coef_plot = (
     se_comparison.with_columns(abs_coef=pl.col("coef").abs())
@@ -730,11 +637,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Sorting by size and drawing the interval is what makes the point legible: the estimates
-# with the largest magnitudes are mostly not distinguishable from zero once the estimator
-# admits both that observations sharing a date move together and that a symbol's errors
-# persist over time. A ranking of coefficients by size is a ranking of point estimates, and
-# the interval is what says whether the ordering means anything.
+# 按系数大小排序并绘制置信区间，可以清楚说明这一点：当估计方法同时允许同一日期的观测共同变化，以及同一标的的误差随时间持续时，绝大多数绝对值最大的估计仍无法与零值区分。按系数大小排列只是对点估计排序；置信区间才能说明这一排序是否有意义。
 
 
 # %%
@@ -745,51 +648,27 @@ print(
 )
 
 # %% [markdown]
-# Robust standard errors are typically *larger* than OLS standard errors, making
-# fewer features appear significant. This is the correct adjustment: OLS was
-# overstating precision by ignoring the correlation structure in the errors.
+# 稳健标准误通常*大于* OLS 标准误，因此显示为显著的特征会减少。这是正确的调整：OLS 忽略了误差中的相关结构，夸大了估计精度。
 #
-# The econometric toolkit offers further specialized corrections:
+# 计量经济学工具中还有其他专门的修正方法：
 #
-# - **WLS** (Weighted Least Squares): explicitly models heteroscedasticity when
-#   the variance function is known or estimable
-# - **GLS/FGLS** (Generalized / Feasible GLS): corrects for both heteroscedasticity
-#   and autocorrelation by transforming the model
-# - **HAC (Newey-West)**: the standard correction for autocorrelation in a single
-#   time series, and the right tool once the panel is collapsed to one series per
-#   date - which is exactly what the IC calculation in the next section does
-# - **Fama-MacBeth**: estimates the cross-section separately on each date and
-#   draws inference from the time series of those estimates, which sidesteps the
-#   within-date dependence rather than modelling it
+# - **WLS**（加权最小二乘）：当方差函数已知或可估计时，对异方差进行显式建模
+# - **GLS/FGLS**（广义/可行广义最小二乘）：通过变换模型同时修正异方差和自相关
+# - **HAC（Newey-West）**：对单条时间序列的自相关进行标准修正；当面板折叠为每个日期一条序列时，它才是合适的工具——下节的 IC 计算正是如此
+# - **Fama-MacBeth**：在每个日期单独估计横截面，并根据这些估计值的时间序列进行推断；它通过绕开而非建模同日期相关性来处理这一问题
 #
-# These are valuable tools for the data modeling culture - but they fix *inference*
-# quality, not *prediction* quality. A coefficient with correct standard errors
-# still tells you about in-sample relationships, not out-of-sample forecasting power.
+# 这些工具对于数据建模很有价值，但它们修正的是*推断*质量，而非*预测*质量。系数即使有了正确的标准误，反映的仍是样本内关系，而非样本外预测能力。
 
 # %% [markdown]
-# ## Section 4: Why This Doesn't Help Prediction
+# <a id="section-4-why-this-doesnt-help-prediction"></a>
 #
-# We now compute the one metric that matters for trading: the out-of-sample
-# Information Coefficient (IC). Because trading decisions rank assets at each
-# decision date, IC is computed cross-sectionally - Spearman rank correlation
-# between predicted and realized returns *within* each date - and then summarized
-# across the validation period via mean, IR ($\bar{IC} / \sigma_{IC}$), and a
-# t-statistic on the IC time series.
+# ## 第 4 节：为何这无助于预测
 #
-# That t-statistic needs the same care Section 2 demanded. Each date's IC is
-# measured against a 21-day forward return, so consecutive daily ICs share 20 of
-# 21 days of outcome window and the series is autocorrelated by construction.
-# Dividing by $\sigma_{IC} / \sqrt{n}$ treats the dates as independent and
-# overstates significance by roughly the square root of the overlap. We report
-# the HAC-corrected statistic with the lag set to the label horizon, and the
-# naive one beside it to show the size of the error.
+# 现在我们计算对交易最重要的指标：样本外信息系数（IC）。由于交易决策需要在每个决策日期对资产排序，因此 IC 采用横截面计算：对每个日期内部的预测收益和实际收益计算 Spearman 秩相关；然后通过验证期内的均值、IR（$\bar{IC} / \sigma_{IC}$）和 IC 时间序列的 t 统计量进行汇总。
 #
-# Two dates are dropped before that average is taken. A date where every symbol
-# gets the same prediction has no ranking to correlate, so its Spearman
-# coefficient is undefined and comes back as NaN; a date with too few symbols
-# quoting comes back as null. Both have to go, and in polars they are separate
-# values: dropping nulls leaves a NaN in place, and one NaN makes the mean of
-# the whole series NaN.
+# 该 t 统计量也需要像第 2 节一样谨慎计算。每个日期的 IC 都是针对 21 日前瞻收益计算的，因此连续两天的 IC 共享结果窗口中的 21 天里的 20 天，这条序列在构造上就存在自相关。用 $\sigma_{IC} / \sqrt{n}$ 计算标准误，相当于假设日期之间相互独立，并会按重叠程度的平方根夸大显著性。我们同时报告滞后长度设为标签期限的 HAC 修正统计量，以及朴素统计量，以展示误差大小。
+#
+# 在求均值前，还需删除两类日期。如果所有标的的预测值都相同，该日期就没有可计算相关性的排序，Spearman 系数未定义，返回 NaN；如果报价的标的过少，则返回 null。这两种值都必须删除；在 polars 中它们是不同的：删除 null 不会移除 NaN，而一个 NaN 就会使整个序列均值变成 NaN。
 
 # %%
 X_val_c = sm.add_constant(X_val_df, has_constant="add")
@@ -807,7 +686,7 @@ ic_per_date = cross_sectional_ic_series(
     date_col="timestamp",
     entity_col=ASSET_COL,
 )
-# Sorted by date because the HAC autocovariance is read off the row order.
+# 按日期排序，因为 HAC 自协方差是根据行顺序计算的。
 ic_clean = ic_per_date.drop_nans("ic").drop_nulls("ic").sort("timestamp")
 ic_mean = float(ic_clean["ic"].mean())
 ic_std = float(ic_clean["ic"].std())
@@ -829,10 +708,11 @@ print(f"IC t-stat, naive:        {ic_stats['naive_t_stat']:.2f}  (treats dates a
 print(f"Significant features:    {n_sig_cluster} (Driscoll-Kraay)")
 
 # %% [markdown]
-# ### Validation Predictions and Residuals
+# <a id="validation-predictions-and-residuals"></a>
 #
-# The left panel compares predicted vs realized returns; the right panel shows
-# residuals against predictions. We sample for readability on large validation sets.
+# ### 验证集预测与残差
+#
+# 左图比较预测收益与实际收益；右图展示残差与预测值的关系。验证集较大时，我们会抽样以提高可读性。
 
 # %%
 MAX_PLOT_POINTS = 20000
@@ -871,93 +751,44 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Why out-of-sample $R^2$ can go negative
+# <a id="why-out-of-sample-r2-can-go-negative"></a>
 #
-# Both in-sample and out-of-sample $R^2$ use the same formula:
+# ### 样本外 $R^2$ 为何可能为负
+#
+# 样本内和样本外 $R^2$ 使用相同公式：
 #
 # $$R^2 = 1 - \frac{SS_{\text{res}}}{SS_{\text{tot}}}
 #       = 1 - \frac{\sum_i (y_i - \hat{y}_i)^2}{\sum_i (y_i - \bar{y})^2}$$
 #
-# The denominator $SS_{\text{tot}}$ measures total variance around the mean; the
-# numerator $SS_{\text{res}}$ measures residual variance after the model's
-# predictions. When $R^2 = 0$, the model is no better than predicting $\bar{y}$
-# for every observation.
+# 分母 $SS_{\text{tot}}$ 衡量围绕均值的总方差；分子 $SS_{\text{res}}$ 衡量模型预测后的残差方差。当 $R^2 = 0$ 时，该模型不比对所有观测均预测 $\bar{y}$ 更好。
 #
-# **In-sample**, OLS with an intercept guarantees $R^2 \geq 0$. The intercept
-# ensures that the predicted mean equals the observed mean
-# ($\bar{\hat{y}} = \bar{y}$), so the model can always do at least as well as
-# the constant-mean baseline. The fitted coefficients minimize $SS_{\text{res}}$
-# by construction.
+# **样本内**，带截距的 OLS 保证 $R^2 \geq 0$。截距使预测均值等于观测均值（$\bar{\hat{y}} = \bar{y}$），因此该模型至少不会差于恒定均值基线。按照构造，拟合系数会最小化 $SS_{\text{res}}$。
 #
-# **Out-of-sample**, both guarantees break. First, the coefficients were optimized
-# for the training set, not the validation set - they may amplify noise rather
-# than capture signal, making $SS_{\text{res}} > SS_{\text{tot}}$ and driving
-# $R^2$ below zero. Second, the intercept was calibrated to the training-period
-# mean return. If the validation period has a different mean (as it usually does
-# with non-stationary financial data), predictions are systematically shifted to
-# the wrong level. This level error inflates $SS_{\text{res}}$ even if the model
-# ranks returns correctly.
+# **样本外**时，两项保证都不再成立。首先，系数针对训练集优化，而非验证集；它们可能放大噪声而非捕捉信号，使 $SS_{\text{res}} > SS_{\text{tot}}$，从而令 $R^2$ 低于零。其次，截距根据训练期的平均收益校准。如果验证期均值不同（非平稳金融数据中通常如此），预测值就会系统性偏离正确水平。即使模型能够正确排列收益，这种水平偏差也会抬高 $SS_{\text{res}}$。
 #
-# Both effects are visible in the out-of-sample $R^2$ printed above. Read it
-# against zero: below zero, the fitted coefficients and the training-period
-# intercept together predict worse than having used the validation period's own
-# mean return for every observation.
+# 上面打印的样本外 $R^2$ 显示了这两种影响。应将其与零值比较：若低于零，则拟合系数和训练期截距的组合预测，甚至不如对每个观测都使用验证期自身的平均收益。
 #
-# The IC answers a different question, and the two can disagree. IC (Spearman
-# rank correlation) is invariant to level shifts and scaling, so a model whose
-# magnitudes are badly calibrated can still rank correctly - which is why it,
-# not $R^2$, is the standard metric for cross-sectional return prediction in
-# quantitative finance. Read the IC against its HAC p-value rather than its
-# sign: this is one validation fold of one case study, and the naive statistic
-# printed beside it overstates the evidence, because it counts overlapping
-# windows as independent observations.
+# IC 回答的是另一个问题，因此两者可能不一致。IC（Spearman 秩相关）不受水平位移和缩放影响，所以即使模型对收益幅度的校准很差，仍可能正确排序。这也是为什么在量化金融的横截面收益预测中，标准指标是 IC 而非 $R^2$。应结合 HAC p 值解读 IC，而非只看它的正负：这里仅是一个案例的一个验证折；旁边打印的朴素统计量将重叠窗口视为独立观测，因而夸大了证据。
 #
-# None of the diagnostic tests - Breusch-Pagan, residual autocorrelation,
-# Jarque-Bera, VIF - measure out-of-sample ranking accuracy. A coefficient can be
-# statistically significant yet contribute nothing to prediction (large sample,
-# tiny effect), and vice versa. The diagnostics tell us whether our *inference*
-# about parameter values is reliable; they say nothing about whether those
-# parameters produce useful *forecasts*.
+# Breusch-Pagan、残差自相关、Jarque-Bera 和 VIF 等诊断检验都不衡量样本外排序准确性。系数可能在统计上显著，却对预测毫无贡献（样本量很大、效应很小），反之亦然。这些诊断告诉我们对参数值的*推断*是否可靠，却不说明这些参数能否产生有用的*预测*。
 #
-# This is the core insight of Section 11.1: the inferential toolkit and the
-# predictive toolkit answer different questions. For algorithmic trading, the
-# relevant question is "does this model rank future returns accurately?" - and
-# the relevant tool is out-of-sample evaluation, not hypothesis testing.
+# 这就是第 11.1 节的核心观点：推断工具和预测工具回答的是不同问题。对算法交易而言，相关问题是“该模型能否准确排列未来收益？”解决这个问题应使用样本外评估，而非假设检验。
 #
-# Section 11.2 introduces regularization - the tool that directly targets
-# prediction quality by trading bias for variance.
+# 第 11.2 节介绍正则化：通过在偏差和方差之间作出权衡，直接提升预测质量。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Statsmodels provides the full inferential toolkit**: standard errors,
-#    t-statistics, p-values, F-tests, and a battery of diagnostic tests that
-#    scikit-learn intentionally omits.
+# ## 要点总结
 #
-# 2. **The ETF panel violates the spherical-errors assumption in both of its
-#    parts**: the error variance depends on the regressors (Breusch-Pagan
-#    rejects) and residuals are autocorrelated within each asset, largely
-#    because a 21-day forward label makes consecutive observations overlap.
-#    Features are also pervasively collinear (many with VIF > 10).
+# 1. **Statsmodels 提供完整的推断工具**：标准误、t 统计量、p 值、F 检验和一系列 scikit-learn 特意未提供的诊断检验。
 #
-# 3. **A statistic computed on a panel measures what its row order says it
-#    measures.** Durbin-Watson on a date-ordered panel reports cross-sectional
-#    dependence under the name of serial correlation; the same ordering makes
-#    Newey-West lag across assets rather than across time. Regroup by asset, pick
-#    a covariance estimator that assumes independence only where the diagnostics
-#    did not find dependence, and say which one the number came from. Here the
-#    overlapping label correlates residuals across symbols *and* across nearby
-#    dates, which rules out clustering on either dimension and leaves
-#    Driscoll-Kraay.
+# 2. **ETF 面板违反了球形误差假设的两个组成部分**：误差方差取决于回归变量（Breusch-Pagan 检验拒绝原假设），并且各资产内部的残差存在自相关，主要是因为 21 日前瞻标签使连续观测彼此重叠。特征之间也普遍存在共线性（许多特征的 VIF > 10）。
 #
-# 4. **Robust standard errors repair one failure only.** They fix the variance
-#    estimate when errors are non-spherical. They cannot rescue a model whose
-#    exogeneity or functional form is wrong, where the point estimates
-#    themselves are not consistent - and they do not improve predictions.
+# 3. **在面板数据上计算的统计量，测量的含义取决于数据的行顺序。** 对按日期排序的面板计算 Durbin-Watson，会把横截面依赖报告成序列相关；相同的排序也会令 Newey-West 的滞后跨越资产而非时间。应按资产重新分组，选择只在诊断未发现依赖关系的维度上作独立性假设的协方差估计量，并说明数值来自哪种方法。这里，标签重叠会使残差在不同标的*之间*以及相邻日期*之间*相关，因此不能仅按其中一个维度聚类，最后选择 Driscoll-Kraay。
 #
-# 5. **For prediction, we need a different approach**: regularization +
-#    out-of-sample evaluation. The next notebook introduces Ridge, LASSO,
-#    and Elastic Net.
+# 4. **稳健标准误只修复一种失效情形。** 当误差非球形时，它修正方差估计；但如果模型的外生性或函数形式有误，导致点估计本身不一致，它无法挽救该模型，也不能改善预测。
 #
-# **Next**: `02_regularization_paths` introduces the prediction-oriented framework
-# with regularized regression and walk-forward cross-validation.
+# 5. **要进行预测，我们需要另一种方法**：正则化 + 样本外评估。下一个 notebook 将介绍 Ridge、LASSO 和 Elastic Net。
+#
+# **下一步**：`02_regularization_paths` 将介绍以预测为导向的框架，包括正则化回归和 walk-forward 交叉验证。

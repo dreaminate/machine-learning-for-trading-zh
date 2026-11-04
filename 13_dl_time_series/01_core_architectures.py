@@ -14,42 +14,31 @@
 # ---
 
 # %% [markdown]
-# # Core Deep Learning Architectures for Time Series
+# <a id="core-deep-learning-architectures-for-time-series"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # 时间序列的核心深度学习架构
 #
-# Four neural networks read the same input - the last sixty daily returns of one
-# exchange-traded fund - and each predicts that fund's return on the next day. They
-# differ only in how they consume the window. A fully connected network flattens it
-# into one long vector. A one-dimensional convolution slides a small filter along it.
-# An LSTM and a GRU walk it one day at a time, carrying a running summary forward.
-# That last habit is what this notebook measures: walking a window step by step costs
-# compute that grows with the window, and whether it buys any accuracy is the question
-# the rest of the chapter works on.
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Learning objectives**:
-# - Build a fully connected network, a one-dimensional convolution, an LSTM and a GRU
-#   in PyTorch over one shared input, so that architecture is the only thing that
-#   differs between them.
-# - Read a training-loss curve against the error the same network makes on days it was
-#   not trained on, so a falling training curve is not mistaken for a better forecast.
-# - Time one training step for each network in milliseconds, and put that cost beside
-#   the error each one reaches.
-# - Watch that cost change as the input window is lengthened, and see why a network
-#   that walks the window scales differently from one that reads it all at once.
+# 四种神经网络读取相同的输入——某只交易所交易基金最近 60 天的日收益率——并分别预测该基金下一天的收益率。它们的区别只在于如何处理这个窗口。全连接网络将其展平为一个长向量；一维卷积则用一个小滤波器沿窗口滑动。LSTM 和 GRU 每次处理一天，并逐步传递累积的状态摘要。本 notebook 衡量的正是后一种做法：逐步扫描窗口所需的计算量会随窗口长度增加，而这种计算代价是否能换来准确度，是本章其余内容要探讨的问题。
 #
-# **Book Reference**: Chapter 13, Section 13.1 (Recurrent networks and their limits).
-# See Hochreiter and Schmidhuber (1997) for the original LSTM formulation.
+# **学习目标**：
+# - 在 PyTorch 中用同一输入构建全连接网络、一维卷积网络、LSTM 和 GRU，使它们之间唯一的差异是架构。
+# - 对照训练损失曲线与同一网络在未参与训练的日期上的误差，避免把训练曲线下降误当作预测改善。
+# - 以毫秒为单位测量每种网络的单步训练时间，并与其达到的误差一并比较。
+# - 随着输入窗口变长，观察计算代价如何变化，并理解逐步扫描窗口的网络为何与一次性读取整个窗口的网络具有不同的扩展方式。
 #
-# **Prerequisites**: ETF price data (via the `load_etfs()` canonical loader).
+# **书中对应内容**：第 13 章第 13.1 节“循环网络及其局限”。LSTM 的原始形式见 Hochreiter 和 Schmidhuber（1997）。
+#
+# **预备条件**：ETF 价格数据（通过标准加载器 `load_etfs()` 获取）。
 
 # %%
-"""Core Deep Learning Architectures - compare MLP, CNN, LSTM, and GRU for return prediction."""
+"""时间序列的核心深度学习架构：比较 MLP、CNN、LSTM 和 GRU 的收益率预测表现。"""
 
 import os
 
-# Set before the first CUDA/cuBLAS call so deterministic GEMM kernels are available
-# (see the Reproducibility note below); harmless on CPU.
+# 在首次调用 CUDA/cuBLAS 之前设置此项，以启用确定性 GEMM 内核
+# （见下文的可复现性说明）；在 CPU 上不会产生影响。
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import time
@@ -80,32 +69,20 @@ VALIDATION_START = 0.65
 TEST_START = 0.80
 
 # %% [markdown]
-# ## Getting the same numbers twice
+# <a id="getting-the-same-numbers-twice"></a>
 #
-# Fixing a seed is not enough to make GPU training repeat exactly. A seed fixes the
-# random choices - which weights the network starts from, which order the windows are
-# shuffled into - but a GPU adds a batch of floating-point numbers by splitting the sum
-# across thousands of cores and combining the pieces, and the order in which those
-# pieces arrive can differ between two runs of the same code. Floating-point addition
-# is not associative, so a different order gives a very slightly different sum, and
-# fifty epochs of very slightly different sums end in a visibly different model.
+# ## 重复运行得到相同数值
 #
-# `torch.use_deterministic_algorithms(True)` tells PyTorch to refuse any operation
-# without a fixed-order implementation and to use the fixed-order variant everywhere
-# one exists. `CUBLAS_WORKSPACE_CONFIG`, set at the top of the notebook before the
-# first CUDA call, is what makes those variants available for the matrix
-# multiplications. `seed_all` re-asserts both and re-seeds, and it is called
-# immediately before each network is built so that all four start from the same
-# stream, whatever ran before them.
+# 固定随机种子仍不足以让 GPU 训练完全可复现。随机种子固定了随机选择——例如网络的初始权重、窗口的打乱顺序——但 GPU 会把一批浮点数的求和拆分到数千个核心上，再合并各部分结果；同一代码的两次运行中，这些部分结果的到达顺序可能不同。浮点加法不满足结合律，因此顺序不同会造成极细微的和差异；经过 50 个 epoch 的累积后，模型差异可能变得肉眼可见。
 #
-# What this buys is repetition on one machine with one build of PyTorch. A different
-# GPU will give slightly different numbers, and timings are not covered at all - those
-# depend on what else the machine is doing.
+# `torch.use_deterministic_algorithms(True)` 会要求 PyTorch 拒绝使用没有固定运算顺序实现的操作，并在存在固定顺序实现时始终使用该版本。Notebook 顶部、首次调用 CUDA 之前设置的 `CUBLAS_WORKSPACE_CONFIG`，使矩阵乘法可以使用这些确定性实现。`seed_all` 会再次确认这两项设置并重置随机种子；每次构建网络前都会调用它，使四种网络都从同一随机序列开始，不受此前运行内容影响。
+#
+# 这些设置能保证在同一台机器、同一 PyTorch 构建版本上重复运行。换用另一块 GPU 会得到略有差异的数值；运行时间则完全不保证可复现，因为它取决于机器上同时运行的其他任务。
 
 
 # %%
 def seed_all(seed: int = SEED) -> None:
-    """Seed Python/NumPy/Torch and re-assert fixed-order execution."""
+    """为 Python/NumPy/Torch 设定随机种子，并再次确认按固定顺序执行。"""
     set_global_seeds(seed)
     torch.use_deterministic_algorithms(True, warn_only=False)
     torch.backends.cudnn.deterministic = True
@@ -119,20 +96,13 @@ print(f"Using device: {DEVICE}")
 seed_all(SEED)
 
 # %% [markdown]
-# ## The data
+# <a id="the-data"></a>
 #
-# The inputs are daily closing prices for eight exchange-traded funds, each of which
-# tracks a broad basket rather than a single company. They are chosen to span very
-# different sources of risk - US large caps, US small caps, developed and emerging
-# markets outside the US, long-dated Treasuries, gold and crude oil - so that a result
-# reported below is not a property of one market. A price is converted to a daily
-# **return**, the fractional change from the previous close, because returns are
-# roughly comparable in size across funds trading at very different price levels, and
-# a network trained on raw prices would mostly learn each fund's price level.
+# ## 数据
 #
-# The eight are held fixed for the whole period. All eight already existed and traded
-# throughout, so no fund enters or leaves the sample and nothing here depends on
-# knowing which funds survived.
+# 输入数据是八只交易所交易基金的每日收盘价，每只基金追踪一篮子资产，而非单家公司。它们覆盖不同的风险来源——美国大盘股、美国小盘股、美国以外的发达市场和新兴市场、长期美国国债、黄金和原油——因此下文报告的结果不只反映某一个市场。价格会转换为日**收益率**，即相对于前一日收盘价的变动比例。这是因为即使基金价格水平相差很大，收益率的数量级仍大致可比；若直接使用原始价格训练，网络主要学到的会是各基金自身的价格水平。
+#
+# 整个样本期都使用这八只基金。它们在整个期间均已存在且持续交易，因此没有基金中途进入或退出样本，分析也不依赖于事后知道哪些基金存续下来。
 
 # %%
 EXPOSURE = {
@@ -164,15 +134,11 @@ returns = close_wide.with_columns(
 ).drop_nulls()
 
 # %% [markdown]
-# ### What the eight funds look like
+# <a id="what-the-eight-funds-look-like"></a>
 #
-# A row per fund: what it is exposed to, and the annualised standard deviation of its
-# daily returns over the sample - daily standard deviation scaled by $\sqrt{252}$,
-# the number of trading days in a year. The spread across that column is the point.
-# Crude oil moves several times as much per day as long-dated Treasuries, and the
-# same network, trained the same way, sees both. The date range and the number of
-# trading days are shared: the wide-format table above keeps only dates on which all
-# eight funds traded, so every fund contributes the same days.
+# ### 八只基金的特征
+#
+# 每只基金占一行，列出其风险敞口以及样本期内日收益率的年化标准差——即日标准差乘以 $\sqrt{252}$，其中 252 是一年中的交易日数。此列数值的跨度正是要展示的重点。原油的日波动可能是长期美国国债的数倍，但同一个网络以相同方式训练后会同时处理二者。所有基金使用相同的日期范围和交易日：上方宽表只保留八只基金都交易的日期，因此每只基金贡献相同的交易日。
 
 # %%
 profile = pl.DataFrame(
@@ -191,31 +157,25 @@ print(
 profile
 
 # %% [markdown]
-# ## Turning the return series into training examples
+# <a id="turning-the-return-series-into-training-examples"></a>
 #
-# One training example is a **window**: the previous `LOOKBACK` daily returns of one
-# fund, paired with that fund's return `HORIZON` days later. Sliding the window
-# forward one day at a time turns each fund's return series into thousands of
-# overlapping examples, and stacking all eight funds gives one pooled set. Pooling is
-# deliberate - a single network is fitted to all eight rather than one network per
-# fund, so the comparison below is not decided by whichever fund happened to be easy.
+# ## 将收益率序列转换为训练样本
 #
-# The target is the next day's return. Next-day returns are close to unpredictable,
-# and that is the point: an objective with almost no signal keeps the notebook's
-# attention on what the architectures cost rather than on which one wins.
+# 一个训练样本是一个**窗口**：某只基金此前 `LOOKBACK` 天的日收益率，以及该基金 `HORIZON` 天后的收益率。每次将窗口向前移动一天，就能把每只基金的收益率序列转换成数千个相互重叠的样本；再将八只基金的样本叠加，形成一个合并数据集。这里有意采用合并训练：同一个网络拟合八只基金，而不是每只基金各训练一个网络，因此下方比较不会由某只恰好更容易预测的基金决定。
+#
+# 目标是下一天的收益率。次日收益率几乎不可预测，这正是设计意图：信号近乎为零的目标能让 notebook 聚焦于不同架构的计算代价，而不是哪种架构胜出。
 
 # %% [markdown]
-# ### Sliding one window along one fund
+# <a id="sliding-one-window-along-one-fund"></a>
 #
-# `create_sequences` takes one fund's return series and returns the stack of windows
-# and the matching targets. Window `i` covers positions `i` through `i + lookback - 1`
-# and its target sits at `i + lookback + horizon - 1`, so no window ever contains its
-# own target.
+# ### 沿一只基金的序列滑动窗口
+#
+# `create_sequences` 接收一只基金的收益率序列，并返回窗口堆叠结果及其对应目标。窗口 `i` 覆盖位置 `i` 到 `i + lookback - 1`，其目标位于 `i + lookback + horizon - 1`，因此任何窗口都不包含自己的目标值。
 
 
 # %%
 def create_sequences(data: np.ndarray, lookback: int, horizon: int):
-    """Create univariate input sequences with next-horizon return targets."""
+    """构造单变量输入序列及其未来 horizon 期收益率目标。"""
     X, y = [], []
     for i in range(len(data) - lookback - horizon + 1):
         X.append(data[i : i + lookback])
@@ -224,30 +184,15 @@ def create_sequences(data: np.ndarray, lookback: int, horizon: int):
 
 
 # %% [markdown]
-# ### Splitting on dates, not on window counts
+# <a id="splitting-on-dates-not-on-window-counts"></a>
 #
-# The three stretches are defined by **calendar position**, at the fractions
-# `VALIDATION_START` and `TEST_START` of the trading days in the sample. Each example
-# is placed by the day its target falls on: targets before the first boundary train
-# the networks, targets between the boundaries are scored after every epoch but never
-# trained on, and targets after the second boundary are scored once, at the end.
-# Nothing in the notebook - not a weight, not a stopping point, not a choice of
-# architecture - is decided using the third stretch.
+# ### 按日期划分，而非按窗口数量划分
 #
-# Anchoring on the target's date rather than on a fraction of the window count is what
-# makes the window-length sweep later in the notebook mean anything. A window of
-# `lookback` days cannot start until `lookback` days of history exist, so a longer
-# window yields fewer examples; cutting a fixed fraction of *those* would put the
-# validation stretch on different dates for every window length, and the sweep would
-# be comparing market periods rather than architectures. Placing every example by its
-# target date fixes the validation and test dates once, for all lengths.
+# 三个数据区间按**样本交易日序列中的日历位置**划分，边界分别位于交易日的 `VALIDATION_START` 和 `TEST_START` 比例处。每个样本根据其目标值所在日期进行归类：第一个边界之前的目标用于训练网络；两个边界之间的目标在每个 epoch 后计算得分，但不用于训练；第二个边界之后的目标仅在训练结束时评估一次。Notebook 中没有任何内容——无论是权重、停止位置还是架构选择——会根据第三个区间决定。
 #
-# One gap is still needed. An example's target is a single day's return `HORIZON` days
-# after its window ends, so training stops `HORIZON` days short of the first
-# validation target: no day the network was fitted on lies within a forecast horizon
-# of the first day it is scored on. `first_target_pos` lets a caller start every
-# example set at the same date as well, which the sweep uses so that changing the
-# window length changes how much history each example sees and nothing else.
+# 依据目标日期而非窗口数量比例划分，后面比较窗口长度才有意义。长度为 `lookback` 天的窗口要等到具备 `lookback` 天历史后才能开始，因此窗口越长，样本越少；若从各自样本中按固定比例切分，不同窗口长度对应的验证区间会落在不同日期，比较的就会是不同市场时期，而非不同架构。按每个样本的目标日期划分，可以让所有窗口长度共用固定的验证集和测试集日期。
+#
+# 仍需设置一个时间间隔。样本目标是窗口结束后 `HORIZON` 天某一天的收益率，因此训练数据会在第一个验证目标之前 `HORIZON` 天截止：网络拟合所用的任何日期都不会落在第一个评分日期的预测期限之内。调用者还可以通过 `first_target_pos` 将所有样本集的起始日期设为同一天；后面的窗口长度扫描会使用这一参数，使改变窗口长度只改变每个样本可见的历史长度，而不影响其他因素。
 
 
 # %%
@@ -260,13 +205,13 @@ def create_panel_sequences(
     test_start_fraction: float = TEST_START,
     first_target_pos: int | None = None,
 ) -> dict[str, np.ndarray]:
-    """Pool per-symbol windows into train / validation / test stretches fixed by date."""
+    """合并各标的窗口，并按固定日期划分为训练、验证和测试区间。"""
     timestamps = returns_df["timestamp"].to_numpy()
     n_days = len(timestamps)
     val_start = int(n_days * val_start_fraction)
     test_start = int(n_days * test_start_fraction)
     earliest = lookback + horizon - 1
-    target_pos = np.arange(earliest, n_days)  # aligns element-wise with create_sequences
+    target_pos = np.arange(earliest, n_days)  # 与 create_sequences 逐元素对齐
     selectors = {
         "train": (target_pos >= max(earliest, first_target_pos or earliest))
         & (target_pos < val_start - horizon),
@@ -291,39 +236,20 @@ def create_panel_sequences(
 
 
 # %% [markdown]
-# ### Scoring a forecast: the information coefficient
+# <a id="scoring-a-forecast-the-information-coefficient"></a>
 #
-# Squared error says how far a prediction is from the realised return. It does not say
-# whether the prediction was useful, because a trader acts on the ordering: buy the
-# funds predicted to do best, avoid the ones predicted to do worst. The
-# **information coefficient**, or IC, measures that ordering directly. On each date,
-# rank the eight funds by prediction, rank them again by what they actually returned,
-# and take the correlation between the two sets of ranks - the Spearman rank
-# correlation. It is `+1` when the predicted order is exactly right, `-1` when it is
-# exactly reversed, and `0` when the prediction carries no ordering information. The
-# notebook then averages that daily figure over the test dates.
+# ### 预测评分：信息系数
 #
-# Two settings matter. `min_obs=5` scores a date on which at least five of the eight
-# funds are present; the library's default of ten would discard every date in an
-# eight-fund panel. And on a date where a network predicts the *same* number for all
-# eight, the predicted ranks are all tied, the correlation has nothing to correlate,
-# and the library returns `NaN`. Those dates are dropped from the average and counted
-# separately as **coverage**, so a network that ties often is visible rather than
-# hidden behind an average taken over whichever dates happened to survive. The drop
-# has to test for `NaN` explicitly: polars treats `NaN` and null as different values,
-# and `drop_nulls` leaves `NaN` in place, where a single one would make the mean
-# `NaN` as well.
+# 平方误差衡量预测值与实际收益率相差多远，但不能说明预测是否有用，因为交易者依据排序行动：买入预测表现最好的基金，避开预测表现最差的基金。**信息系数**（IC）直接衡量这种排序能力。对每个日期，先按预测值给八只基金排名，再按实际收益率排名，并计算两组排名之间的相关性，即 Spearman 秩相关系数。预测排序完全正确时取值为 `+1`，完全颠倒时为 `-1`，预测不含排序信息时为 `0`。最后，notebook 对测试日期上的日度 IC 取平均。
+#
+# 有两项设置需要注意。`min_obs=5` 表示至少有八只基金中的五只出现时才计算该日期的评分；若采用程序库默认值 10，则八只基金构成的面板会丢弃所有日期。如果某个日期网络对八只基金都预测出*同一个*数值，预测排名就全部并列，相关性无从计算，程序库会返回 `NaN`。这些日期会从平均值计算中剔除，并单独计入**覆盖率**，这样经常产生并列预测的网络不会被仅在幸存日期上计算的平均值掩盖。剔除时必须显式检查 `NaN`：polars 将 `NaN` 和 null 视为不同值，`drop_nulls` 不会移除 `NaN`，其中只要留下一个，均值也会变成 `NaN`。
 
 
 # %%
 def cross_sectional_ic(y_true, y_pred, dates, symbols):
-    """Mean cross-sectional Spearman IC over defined dates, plus date coverage.
+    """计算有定义日期上的横截面 Spearman IC 均值及日期覆盖情况。
 
-    Returns a dict with the mean IC (over dates where it is defined), and the
-    counts of defined vs total dates. A date's IC is `NaN` when the model's
-    predictions are tied across all symbols (zero rank variance); those dates are
-    excluded from the mean (filtering both null and NaN, since polars `drop_nulls`
-    leaves NaN in place).
+    返回一个字典，其中包含 IC 均值（仅针对有定义的日期计算），以及有定义日期数和总日期数。若模型对所有标的的预测均相同（排名方差为零），该日期的 IC 为 `NaN`；这类日期会从均值计算中剔除（同时过滤 null 和 NaN，因为 polars 的 `drop_nulls` 会保留 NaN）。
     """
     pred_df = pl.DataFrame({"timestamp": dates, "symbol": symbols, "prediction": y_pred})
     ret_df = pl.DataFrame({"timestamp": dates, "symbol": symbols, "forward_return": y_true})
@@ -344,15 +270,16 @@ def cross_sectional_ic(y_true, y_pred, dates, symbols):
 
 
 # %% [markdown]
-# ### Building the three stretches
+# <a id="building-the-three-stretches"></a>
 #
-# PyTorch wants a tensor shaped `(examples, time steps, features)`; there is one
-# feature here, the return, so the window gains a trailing axis of length one.
+# ### 构造三个数据区间
+#
+# PyTorch 要求张量形状为 `(examples, time steps, features)`；这里的特征只有收益率一个，因此窗口末尾会增加一个长度为 1 的维度。
 
 
 # %%
 def to_tensor(array: np.ndarray) -> torch.Tensor:
-    """Move one array of windows or targets onto the compute device."""
+    """将一组窗口或目标数组移到计算设备上。"""
     return torch.FloatTensor(array).unsqueeze(-1).to(DEVICE)
 
 
@@ -375,28 +302,20 @@ print(
 )
 
 # %% [markdown]
-# ## The four networks
+# <a id="the-four-networks"></a>
 #
-# All four take the same window and return one number. What differs is how the window
-# is consumed, and each choice carries a different assumption about where the useful
-# structure in a return series is.
+# ## 四种网络
 #
-# They are **not** matched on size. Each is written the way its architecture is
-# normally written at `HIDDEN_SIZE` units, and the parameter counts that fall out of
-# that differ several-fold; the counts are printed with the results so the cost figures
-# can be read against them. Equalising the counts would mean shrinking the recurrent
-# networks to sizes nobody uses, which would answer a question the chapter is not
-# asking.
+# 四种网络都接收同一个窗口并输出一个数值。它们的区别在于如何处理窗口，每种选择都隐含着对收益率序列中有效结构所在位置的不同假设。
+#
+# 它们**没有**按规模配平。每种网络都按其架构在 `HIDDEN_SIZE` 单元下的常见形式编写，因此参数数量相差数倍；结果中会打印参数量，便于结合规模解读计算代价。若要将参数数量调成相同，就必须把循环网络缩小到实际无人使用的规模，这回答的并不是本章提出的问题。
 
 # %% [markdown]
-# ### The fully connected network
+# <a id="the-fully-connected-network"></a>
 #
-# The window is flattened into a single vector of `lookback` numbers and passed
-# through three fully connected layers. Flattening throws away the fact that the
-# numbers are ordered in time: position 3 and position 47 are just two input slots,
-# and the network has to learn any relation between them from data. In exchange, every
-# input is available at once, so the whole forward pass is a handful of matrix
-# multiplications and nothing waits for anything else.
+# ### 全连接网络
+#
+# 窗口被展平为一个含 `lookback` 个数值的向量，再依次通过三个全连接层。展平操作丢失了数值在时间上的顺序：位置 3 和位置 47 只是两个输入槽位，网络必须从数据中学习二者之间的关系。作为交换，所有输入可同时处理，因此整个前向传播只需执行几次矩阵乘法，各步骤之间无需等待。
 
 
 # %%
@@ -417,21 +336,13 @@ class MLPForecaster(nn.Module):
 
 
 # %% [markdown]
-# ### The one-dimensional convolution
+# <a id="the-one-dimensional-convolution"></a>
 #
-# A **convolution** slides a short filter - here three days wide - along the window and
-# records what it finds at each position. The same filter is reused everywhere, so a
-# pattern the network learns to recognise on day 5 is recognised on day 50 without
-# being learned again, which is what makes a convolution far smaller than a fully
-# connected layer over the same input. Every position is filtered independently, so
-# the whole slide happens at once.
+# ### 一维卷积
 #
-# `padding=1` keeps the output the same length as the input by adding a zero at each
-# end. That means the filter centred on the last day reads a padded slot to its right
-# rather than a future return - no future information enters - but a filter centred
-# earlier does see days after its centre. That is harmless here, because the whole
-# window already lies in the past of the target. `05_tcn` builds the strictly causal
-# version, where each position sees only what precedes it.
+# **卷积**用一个短滤波器——此处覆盖 3 天——沿窗口滑动，并记录其在每个位置检测到的内容。同一个滤波器会在所有位置重复使用，因此网络在第 5 天学到的模式无需再次学习，就能在第 50 天被识别。这使卷积网络比处理同一输入的全连接层小得多。每个位置的滤波相互独立，因此整个滑动过程可同时完成。
+#
+# `padding=1` 会在窗口两端各补一个零，使输出长度与输入相同。因此，以最后一天为中心的滤波器读取其右侧的填充位置，而非未来收益率——不会引入未来信息；但以更早日期为中心的滤波器会看到其中心之后的日期。这里没有问题，因为整个窗口都位于目标日期之前。`05_tcn` 构建的是严格因果版本，其中每个位置只能看到它之前的信息。
 
 
 # %%
@@ -453,23 +364,13 @@ class CNNForecaster(nn.Module):
 
 
 # %% [markdown]
-# ### The LSTM
+# <a id="the-lstm"></a>
 #
-# A **recurrent** network walks the window one day at a time, carrying a vector called
-# the hidden state from step to step. At day $t$ it combines the day's return with the
-# hidden state produced at day $t-1$, and writes a new hidden state; the prediction is
-# read off the state after the last day. The **long short-term memory** network, or
-# LSTM, is the standard version of this idea: alongside the hidden state it keeps a
-# second vector, the cell state, and learns three small gates that decide what to add
-# to it, what to erase from it, and how much of it to expose. The gates are what let it
-# hold information across dozens of steps, where a plain recurrent network loses it.
+# ### LSTM
 #
-# The design has one consequence this notebook measures. Step $t$ cannot start until
-# step $t-1$ has finished, so a window of $T$ days takes $T$ dependent operations no
-# matter how much hardware is available. A GPU is fast because it runs thousands of
-# arithmetic operations simultaneously, and a chain of dependent steps is exactly the
-# shape it cannot accelerate. Section 13.1 is where the chapter argues this from the
-# architecture; the timing below is where the notebook measures it.
+# **循环网络**逐日扫描窗口，并在每一步之间传递一个称为隐藏状态的向量。在第 $t$ 天，它将当日收益率与第 $t-1$ 天产生的隐藏状态结合，生成新的隐藏状态；最后一天之后的状态用于产生预测。**长短期记忆网络**（LSTM）是这一思路的标准形式：除隐藏状态外，它还保留第二个向量——细胞状态，并学习三个小型门控，分别决定向其中添加什么、擦除什么，以及暴露多少状态信息。正是这些门控使它能跨越数十个时间步保留信息，而普通循环网络会逐渐丢失这些信息。
+#
+# 这一设计带来了本 notebook 要测量的一项后果：第 $t$ 步必须等第 $t-1$ 步完成后才能开始，因此长度为 $T$ 天的窗口需要执行 $T$ 个相互依赖的操作，不受可用硬件数量影响。GPU 的速度优势来自同时运行数千个算术操作，而这种依次依赖的步骤链正是 GPU 无法加速的部分。本章第 13.1 节从架构角度论述这一点，下方的计时则在 notebook 中对其进行测量。
 
 
 # %%
@@ -485,14 +386,11 @@ class LSTMForecaster(nn.Module):
 
 
 # %% [markdown]
-# ### The GRU
+# <a id="the-gru"></a>
 #
-# The **gated recurrent unit**, or GRU, is a lighter recurrent design. It drops the
-# separate cell state and merges the LSTM's forget and input gates into one update
-# gate, which leaves it with fewer weights to learn per step. Fewer weights often
-# means it fits a small dataset with less trouble than an LSTM. What it does not
-# change is the walk: it still processes the window one day at a time, so it carries
-# the same dependency between steps.
+# ### GRU
+#
+# **门控循环单元**（GRU）是一种更轻量的循环网络设计。它去掉单独的细胞状态，并将 LSTM 的遗忘门和输入门合并为一个更新门，因此每一步需要学习的权重更少。权重较少通常意味着它比 LSTM 更容易拟合小数据集。但它没有改变逐步扫描的方式：仍然是一天一天地处理窗口，因此各步骤之间仍存在相同的依赖关系。
 
 
 # %%
@@ -508,26 +406,18 @@ class GRUForecaster(nn.Module):
 
 
 # %% [markdown]
-# ## Training, and watching two losses at once
+# <a id="training-and-watching-two-losses-at-once"></a>
 #
-# One pass over the training windows is an **epoch**; the loop below runs `EPOCHS` of
-# them, shuffling the windows each time and updating the weights on batches of
-# `BATCH_SIZE`. The quantity being minimised is the mean squared error between
-# prediction and realised return.
+# ## 训练，并同时观察两种损失
 #
-# At the end of every epoch the same error is also computed on the validation
-# stretch, which no weight update has seen. Recording both is what makes the loss
-# curve readable. Training error falls whenever the network finds structure in the
-# training windows, and a return series offers plenty of structure that is specific to
-# the days it happened on - a network with enough capacity will fit it, and doing so
-# improves nothing about a later day. Validation error is what says whether a fall in
-# training error meant anything. Nothing is selected on the validation figure here:
-# every network trains for the full `EPOCHS` and the curve is read, not acted on.
+# 对训练窗口完整遍历一次称为一个 **epoch**；下方循环运行 `EPOCHS` 个 epoch，每次都会打乱窗口，并按大小为 `BATCH_SIZE` 的批次更新权重。需要最小化的量是预测值与实际收益率之间的均方误差。
+#
+# 每个 epoch 结束时，也会在没有参与权重更新的验证区间上计算同一误差。只有同时记录两者，损失曲线才有解读意义。每当网络在训练窗口中发现某种结构，训练误差就会下降；收益率序列中存在大量只属于当时那些日期的结构，容量足够的网络会拟合它们，但这对预测之后的日期毫无帮助。验证误差可以判断训练误差的下降是否有意义。这里不会依据验证曲线选择模型：所有网络都会完整训练 `EPOCHS` 个 epoch，只观察曲线，不据此采取行动。
 
 
 # %%
 def evaluate_mse(model, X, y) -> float:
-    """Mean squared error of the model on one stretch, with no weight update."""
+    """计算模型在一个数据区间上的均方误差，不更新权重。"""
     model.eval()
     with torch.no_grad():
         return float(nn.functional.mse_loss(model(X), y).item())
@@ -535,7 +425,7 @@ def evaluate_mse(model, X, y) -> float:
 
 # %%
 def train_model(model, X_train, y_train, epochs, batch_size, model_name, X_val=None, y_val=None):
-    """Train a model in place; return its per-epoch training and validation losses."""
+    """原位训练模型，并返回逐 epoch 的训练损失和验证损失。"""
     model.to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     criterion = nn.MSELoss()
@@ -564,27 +454,15 @@ def train_model(model, X_train, y_train, epochs, batch_size, model_name, X_val=N
 
 
 # %% [markdown]
-# ### Timing one training step
+# <a id="timing-one-training-step"></a>
 #
-# Total training time is a poor measure of what an architecture costs. Anything else
-# running on the same GPU inflates it, and at `BATCH_SIZE` of 32 much of each epoch is
-# spent in Python launching work rather than doing it, which flatters and penalises
-# architectures unequally.
+# ### 测量一个训练步骤的时间
 #
-# What is timed instead is a single training step - one forward pass, one backward
-# pass, one weight update - on a fixed batch of `BENCH_BATCH` windows. The first
-# `warmup` steps are discarded, because the first call into a GPU kernel pays for
-# memory allocation and kernel compilation that no later call repeats. The step is
-# then run `repeats` times and the **fastest** of those is reported. Taking the
-# minimum rather than the mean is deliberate: the true cost of the step is a floor,
-# and everything that moves a measurement above it - a scheduler preemption, another
-# process - only adds. On a GPU the timing uses CUDA events rather than the wall
-# clock, because a GPU call returns to Python before the work finishes and a wall
-# clock would time the queueing, not the arithmetic.
+# 总训练时间无法很好地衡量架构的计算代价。同一 GPU 上运行的其他任务会拉长耗时；而当 `BATCH_SIZE` 为 32 时，每个 epoch 的大部分时间可能花在 Python 启动任务上，而非实际计算上，这会不公平地抬高或压低不同架构的耗时。
 #
-# The result still depends on the machine. Read the ordering between architectures and
-# how it changes with window length; do not read the milliseconds as a property of the
-# architecture.
+# 实际测量的是一个训练步骤——一次前向传播、一次反向传播和一次权重更新——在固定的 `BENCH_BATCH` 个窗口上所需的时间。前 `warmup` 步会丢弃，因为首次调用 GPU 内核需要进行内存分配和内核编译，后续调用不会重复这些开销。随后重复运行该步骤 `repeats` 次，并报告其中**最快**的一次。这里有意取最小值而非均值：单步真实计算代价构成测量下限，而调度器抢占、其他进程等因素只会增加耗时。GPU 计时使用 CUDA events，而非墙上时钟，因为 GPU 调用会在工作完成前就返回 Python；墙上时钟测到的是排队时间，而非实际运算时间。
+#
+# 结果仍取决于机器。应关注不同架构的耗时顺序以及窗口长度变化时顺序如何改变，不要把具体毫秒数当作架构固有属性。
 
 
 # %%
@@ -593,7 +471,7 @@ BENCH_BATCH = 256
 
 # %%
 def benchmark_step(model, x, y, repeats: int = 100, warmup: int = 20) -> float:
-    """Return the fastest observed step time; the result remains load-sensitive."""
+    """返回观测到的最快单步耗时；结果仍会受机器负载影响。"""
     model.to(DEVICE)
     model.train()
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
@@ -630,12 +508,11 @@ def benchmark_step(model, x, y, repeats: int = 100, warmup: int = 20) -> float:
 
 
 # %% [markdown]
-# ## Running the comparison
+# <a id="running-the-comparison"></a>
 #
-# The dictionary below holds constructors rather than built models. Each is called
-# inside the loop, immediately after re-seeding, so all four start from weights drawn
-# from the same seeded stream and none of them inherits a state left behind by
-# whichever architecture was trained before it.
+# ## 运行比较
+#
+# 下方字典保存的是模型构造器，而非已构建模型。每个构造器都会在循环内、重置随机种子后立即调用，因此四种网络的初始权重均来自相同的随机序列，也不会继承此前训练的架构留下的状态。
 
 # %%
 model_builders = {
@@ -649,7 +526,9 @@ results = {}
 
 
 # %% [markdown]
-# ### Fit each architecture, then score it on the held-back stretch
+# <a id="fit-each-architecture-then-score-it-on-the-held-back-stretch"></a>
+#
+# ### 拟合各个架构，再在保留区间上评分
 
 # %%
 for name, build in model_builders.items():
@@ -677,12 +556,11 @@ for name, build in model_builders.items():
     }
 
 # %% [markdown]
-# ### Time a step for each architecture
+# <a id="time-a-step-for-each-architecture"></a>
 #
-# Timing runs only after every network has been fitted, so a benchmark cannot change
-# the GPU state a later fit runs in. Each timing uses a freshly seeded network of the
-# same architecture rather than the trained one, because a trained network and an
-# untrained one do the same arithmetic per step.
+# ### 测量各架构的单步时间
+#
+# 只有在所有网络拟合完毕后才开始计时，避免基准测试改变后续拟合所处的 GPU 状态。每次计时都会使用该架构下重新设定随机种子的网络，而不是训练完成的网络，因为训练过的网络与未训练网络每个步骤执行的运算相同。
 
 # %%
 for name, build in model_builders.items():
@@ -692,21 +570,13 @@ for name, build in model_builders.items():
     results[name]["step_ms"] = benchmark_step(bench_model, X_train_t[:n_bench], y_train_t[:n_bench])
 
 # %% [markdown]
-# ## What each architecture cost and what it produced
+# <a id="what-each-architecture-cost-and-what-it-produced"></a>
 #
-# One row per architecture. **Parameters** is how many weights it has to learn.
-# **Step time** is the timed training step from above. **Test MSE** is the squared
-# error on the final stretch, which is also the quantity that was minimised.
-# **IC** is the average daily ranking correlation defined earlier, and
-# **IC coverage** counts the test dates on which it was defined at all - a network
-# that predicts one number for all eight funds has no ordering to score that day, and
-# a coverage figure well below the total says the average beside it was taken over a
-# subset chosen by the network's own behaviour.
+# ## 各架构的代价与结果
 #
-# The two error columns answer different questions and can disagree. A network can
-# have the lower squared error because it predicts closer to zero every day, while
-# ranking the funds no better than chance; another can rank slightly better while
-# sitting further from the realised values. Read them together.
+# 每种架构占一行。**参数量**表示需要学习的权重数量；**单步时间**是上方测量的训练步骤耗时；**测试集 MSE**是最终区间上的平方误差，也就是训练时最小化的量。**IC**是上文定义的日均排序相关性；**IC 覆盖率**统计其有定义的测试日期数——如果网络对八只基金都预测同一个数值，当天就没有可供评分的排序。若覆盖率明显低于测试日期总数，就说明旁边的平均值只取自由网络自身行为选出的一个子集。
+#
+# 两列误差回答不同问题，结果可能不一致。某网络每天都预测得更接近零，因此平方误差较低，但基金排序可能不比随机猜测好；另一网络的排序可能略好，预测值却离实际收益率更远。应结合两列一起解读。
 
 # %%
 comparison_df = pl.DataFrame(
@@ -725,40 +595,18 @@ comparison_df = pl.DataFrame(
 comparison_df
 
 # %% [markdown]
-# Whatever the ordering in the two error columns turns out to be, it is one split of
-# one eight-fund panel on a target with almost no signal, and it is not a reason to
-# prefer one of these architectures over another. Next-day returns are close to
-# unpredictable, so squared error is minimised largely by predicting near the average,
-# and the ranking correlations are small. Whether any gap between them is real is a
-# question this notebook gives no way to answer: there is one split, one seed, and no
-# interval around any of these averages. Establishing that a difference in ranking
-# correlation is more than sampling noise takes repeated splits and a standard error on
-# each average, which is what Chapter 6's walk-forward procedure and the case-study
-# notebooks are for.
+# 无论两列误差的排序如何，这都只是一个信号近乎为零的目标下、一个八只基金面板的一次切分结果，不能据此偏好某种架构。次日收益率几乎不可预测，因此最小化平方误差主要依靠预测接近均值，而排序相关性也很小。Notebook 无法判断这些差异是否真实：这里只使用了一次切分和一个随机种子，也没有给任何均值附上区间。若要确认排序相关性的差异超过抽样噪声，需要重复切分并为每个均值计算标准误；这正是第 6 章 walk-forward 流程和案例研究 notebook 要做的事。
 #
-# The cost column is the one that carries information, because it measures a property
-# of the architecture rather than an accident of this sample: a network that walks the
-# window one day at a time has to do work that a network reading it all at once does
-# not. The rest of the notebook pursues that column.
+# 计算代价列更有信息量，因为它衡量的是架构本身的性质，而非样本中的偶然结果：逐日扫描窗口的网络需要执行一次性读取窗口的网络不必执行的工作。Notebook 的其余部分将继续分析这一列。
 
 # %% [markdown]
-# ### Reading the two loss curves
+# <a id="reading-the-two-loss-curves"></a>
 #
-# One panel per architecture, all four on the same axes limits so the heights are
-# comparable, each showing per-epoch mean squared error on the pooled eight-fund
-# next-day return target. The solid line is the training error the network is
-# minimising; the dashed line is the same error on the validation windows, which no
-# weight update touched.
+# ### 解读两条损失曲线
 #
-# Three readings are possible and all three appear below. Both lines falling together
-# means the network found structure that holds on days it has not seen. Both lines
-# flat means it found nothing and settled for predicting near the average - on a
-# next-day return target that is the honest outcome, not a failure. The solid line
-# falling while the dashed line **rises** means the network is fitting the training
-# days themselves, and every epoch after the dashed line turns is making the forecast
-# worse while the number being minimised keeps improving. That last shape is why the
-# second curve is worth its one forward pass per epoch: nothing in the training loss
-# distinguishes it from the first.
+# 每种架构占一个面板，四个面板使用相同坐标轴范围以便比较曲线高度；每张图展示合并后的八只基金次日收益率目标的逐 epoch 均方误差。实线表示网络正在最小化的训练误差；虚线表示验证窗口上的同一误差，这些窗口从未参与权重更新。
+#
+# 下方会出现三种可能的曲线形态。两条线同时下降，表示网络找到了能推广到未见日期的结构。两条线都保持平坦，表示网络没有发现有效结构，只能预测接近均值的数值——对于次日收益率目标，这是诚实的结果，并非失败。若实线下降而虚线**上升**，则表明网络正在拟合训练日期本身；虚线转向后，每增加一个 epoch，预测都会变差，尽管正在最小化的数值仍不断改善。最后一种形态正说明每个 epoch 多执行一次前向传播来计算第二条曲线是值得的：仅凭训练损失无法识别过拟合。
 
 # %%
 fig, axes = plt.subplots(2, 2, figsize=FIGSIZE["grid_2x2"], sharex=True, sharey=True)
@@ -781,7 +629,7 @@ for ax in axes[:, 0]:
     ax.set_ylabel("Mean squared error")
 axes.flat[0].legend(frameon=False, fontsize="small")
 
-# A figure-level title, because each axes' left title already carries its architecture.
+# 使用整张图的标题，因为每个坐标轴左侧的标题已标明对应架构。
 fig.suptitle(
     "Training and validation error per epoch, by architecture",
     x=0.01,
@@ -798,12 +646,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Cost against error
+# <a id="cost-against-error"></a>
 #
-# The scatter puts the timed step on the horizontal axis and the error on the final
-# stretch on the vertical one, so an architecture sitting far to the right has to
-# justify itself by sitting low. Squared error is used rather than the ranking
-# correlation because it is defined on every date, whereas the correlation is not.
+# ### 计算代价与误差的关系
+#
+# 散点图以单步耗时为横轴、最终区间上的误差为纵轴，因此位于右侧较远处的架构必须以更低的误差证明其价值。这里采用平方误差而非排序相关性，因为平方误差在每个日期都有定义，而排序相关性并非如此。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single"])
@@ -832,40 +679,20 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The horizontal spread is large and the vertical spread is small: the architectures
-# separate on what a step costs far more clearly than on what it achieves. On a target
-# this close to unpredictable that is the expected outcome, and it is the useful one -
-# a step that costs several times as much has to be earning something, and here there
-# is nothing on the vertical axis for it to earn. The rest of Chapter 13 is largely a
-# search for architectures that keep the accuracy while dropping the walk.
+# 横向分布范围很大，纵向范围却很小：不同架构在单步代价上的差异，远比预测效果上的差异明显。对于几乎不可预测的目标，这是预期且有意义的结果——如果某个步骤的代价高出数倍，它就必须带来相应收益，但这里纵轴上看不到这样的收益。第 13 章接下来的主要工作，就是寻找能够保留准确度又无需逐步扫描的架构。
 
 # %% [markdown]
-# ## Lengthening the window
+# <a id="lengthening-the-window"></a>
 #
-# The step timings above were all taken at one window length. The claim they are meant
-# to support is about how that cost behaves as the window grows, and one length cannot
-# show it. So the fully connected network and the LSTM are rebuilt at each length in
-# `LOOKBACKS` and timed again.
+# ## 加长窗口
 #
-# The two should grow differently, for reasons visible in the code rather than in the
-# measurement. The LSTM's weights do not depend on the window at all - it applies the
-# same step to each day - so a longer window buys it no parameters and costs it
-# proportionally more dependent steps. The fully connected network has the opposite
-# shape: its first layer has one weight per input day, so a longer window makes that
-# one matrix multiplication bigger, and a bigger matrix multiplication is work a GPU
-# spreads across its cores. What the panel below measures is whether the two costs
-# behave as those two shapes predict.
+# 上方的步骤耗时都在同一个窗口长度下测得，但这些测量意在说明计算代价如何随窗口增长；单一长度无法展示这一点。因此，我们会针对 `LOOKBACKS` 中的每种长度重新构建全连接网络和 LSTM，并再次计时。
 #
-# Each length also gets a fitted pair scored on the validation stretch, so the second
-# question - whether the extra history is worth anything - is answered on the same
-# axis as the cost. Nothing selects a window length from either panel.
+# 两者的代价应呈现不同的增长趋势，原因可直接从代码看出，不必依赖测量结果。LSTM 的权重数量完全不依赖窗口长度——它对每一天应用相同的步骤——所以更长的窗口不会增加参数，却会按比例增加相互依赖的步骤。全连接网络则相反：其第一层对每个输入日都有一个权重，因此窗口变长会使这次矩阵乘法规模增大，而 GPU 可以将更大的矩阵乘法分配到各个核心上。下方面板将检验两种代价是否如这两种结构所预测的那样变化。
 #
-# Two things are held fixed so the sweep varies one thing. The validation dates are
-# already fixed by the date-anchored split. `SWEEP_FIRST_TARGET` fixes the other end:
-# every length starts its examples on the date the longest window can first reach, so
-# all four are fitted on the same days and the same number of examples. Without it the
-# shorter windows would train on several hundred extra examples each, and a difference
-# in error could be read as a difference in sample size.
+# 每种长度也会分别拟合网络，并在验证区间上评分，因此第二个问题——增加历史信息是否有价值——会与计算代价一起显示。两个面板都不会用于选择窗口长度。
+#
+# 为使扫描只改变一个因素，另外两项保持固定。按日期划分已固定验证日期；`SWEEP_FIRST_TARGET` 则固定样本区间的另一端：所有窗口长度都从最长窗口首次能够覆盖的日期开始构造样本，因此四种长度都在相同日期和相同数量的样本上拟合。若不这样做，较短窗口会各自多出数百个训练样本，误差差异就可能被误解为样本数量差异。
 
 # %%
 scaling_architectures = [
@@ -899,10 +726,11 @@ for lb in LOOKBACKS:
         }
 
 # %% [markdown]
-# ### Time a step at each window length
+# <a id="time-a-step-at-each-window-length"></a>
 #
-# As before, the timing uses freshly seeded networks so it runs after every fit rather
-# than between them.
+# ### 测量不同窗口长度下的单步时间
+#
+# 与前文相同，计时使用重新设定随机种子的网络，因此会在所有拟合完成后统一运行，而非穿插在拟合过程中。
 
 # %%
 for lb in LOOKBACKS:
@@ -968,83 +796,28 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The two panels are the notebook's argument in one figure, and they say different
-# things about the same lengthening.
+# 两个面板合在一张图中呈现了本 notebook 的论点，它们从不同角度说明窗口变长的影响。
 #
-# On the left, the recurrent network is slower than the fully connected one at every
-# length measured, and its cost climbs with the window while the fully connected one's
-# stays close to flat. That is the sequential cost: a longer window is more dependent
-# steps for the recurrent network, where for the fully connected network it is one
-# larger matrix multiplication into a wider first layer.
+# 左图中，在测量的每种长度下，循环网络都比全连接网络慢；循环网络的代价随窗口增长，而全连接网络的代价基本保持平坦。这就是顺序计算带来的代价：窗口变长会让循环网络多执行相互依赖的步骤，而对全连接网络而言，只是第一层变宽、矩阵乘法规模增大。
 #
-# Read the levels and the gap between the two curves rather than the exact slope of
-# either. A step here is a few milliseconds, and a minimum over repeated warmed-up steps
-# is still sensitive to what else the machine is doing - on a loaded machine the same
-# sweep produces a visibly noisier left panel, with the ordering intact and the
-# monotonicity gone.
+# 应关注两条曲线的数值水平及其间距，而非精确斜率。这里每个步骤仅需几毫秒，即使对预热后的重复步骤取最小值，测量仍会受机器上其他任务影响；在负载较高的机器上重复同一扫描，左图会明显更嘈杂，架构快慢的顺序仍在，但单调性可能消失。
 #
-# On the right, the two curves for each architecture separate rather than descend
-# together. A longer window gives the fully connected network more input slots and
-# therefore more capacity to fit the training days exactly, and its training error
-# drops accordingly; the validation error it is supposed to predict does not follow.
-# The recurrent network keeps the same weights however long the window is, so it has no
-# extra capacity to spend and both of its curves stay flat. Neither architecture turns
-# the extra history into a better forecast. The distance between a training curve and
-# its validation curve is the part of the drop that was never real, and reading the
-# left panel without the right one would price compute against exactly that.
+# 右图中，每种架构的两条曲线都会分开，而不是一起下降。窗口变长会为全连接网络增加输入槽位，从而增加其精确拟合训练日期的能力，因此训练误差随之下降；但它要预测的验证误差并未跟着下降。无论窗口多长，循环网络的权重保持不变，因此没有额外容量可用，两条曲线都保持平坦。两种架构都没有将额外历史信息转化为更好的预测。训练曲线与验证曲线之间的差距，就是那部分并不真实的误差下降；若只看左图而不看右图，就会把计算资源花在这部分收益上。
 #
-# **What this does not establish.** One chronological cut of one eight-fund panel says
-# nothing durable about which architecture forecasts better on financial data. Chapter
-# 6 sets out the walk-forward procedure needed to make a claim of that kind, and the
-# case-study notebooks apply it.
+# **本结果无法证明什么。** 对一个八只基金面板进行一次按时间顺序的切分，不能据此形成关于哪种架构更擅长预测金融数据的可靠结论。第 6 章介绍了提出此类结论所需的 walk-forward 流程，案例研究 notebook 则应用了该流程。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Compare architectures on one input and one training procedure.** Everything in
-#    this notebook - the windows, the split, the optimiser, the number of epochs, the
-#    seed - is shared, so a difference between two rows of the results table is a
-#    difference between two architectures rather than between two experiments. Setting
-#    that up is most of the work, and skipping it is how architecture comparisons come
-#    to disagree with each other.
-# 2. **Record a validation error beside the training error from the first run.** A
-#    training curve alone cannot distinguish a network that is learning from one that
-#    is memorising, and both look like progress. The second curve costs one forward
-#    pass per epoch.
-# 3. **Place each example by the date of its target, and embargo the horizon.** The
-#    boundary that decides an example's partition is the one its target falls on, not
-#    the one its window starts on. An input window reaching back across a boundary is
-#    not leakage - at decision time the model has that history. What leaks is a
-#    training target resolved by days the model is later scored on, so training stops
-#    `HORIZON` days short of the first validation target. Nothing warns about either
-#    choice: the model trains, the score is computed, and a wrong one is quietly
-#    optimistic.
-# 4. **Time one step, not the whole run.** Total training time on shared hardware
-#    measures the neighbours as much as the architecture. A warmed-up, repeated,
-#    minimum-of-many single step is comparable between architectures and stable enough
-#    to compare across window lengths.
-# 5. **Sequential and parallel architectures scale differently in the window length,
-#    for a reason in the code.** A recurrent network applies the same step per day, so
-#    a longer window is more dependent steps and no more parameters. A fully connected
-#    network turns a longer window into a wider first layer, which is one larger matrix
-#    multiplication. Chapter 13's later architectures are attempts to keep a recurrent
-#    network's view of the sequence without paying for the walk: N-BEATS through
-#    decomposition (`02_nbeats_interpretable`), attention through parallel comparison
-#    of every pair of positions (`04_transformers`).
-# 6. **More capacity and more input are not more information.** The same lengthening
-#    that gives a fully connected network more parameters gives it more room to fit the
-#    training days and no more signal to find, and the two error curves separate
-#    accordingly. On a target with as little structure as a next-day return, the
-#    architecture that cannot grow with the window is the one whose training error stays
-#    honest.
+# ## 要点总结
 #
-# **Known limitations.** One chronological split of eight funds, one target horizon,
-# one seed, and no hyperparameter search: nothing here establishes which architecture
-# forecasts better, and the ranking correlations are far too small to try. Timing is a
-# property of this machine and this PyTorch build; the ordering and the scaling
-# survive a change of hardware, the milliseconds do not. And a rank correlation taken
-# over eight funds is a coarse instrument: one fund changing place moves it a long way,
-# so the daily figures are noisy even before the averaging.
+# 1. **使用相同输入和训练流程比较架构。** 本 notebook 中的窗口、数据划分、优化器、epoch 数量和随机种子均相同，因此结果表两行之间的差异来自架构，而非实验条件。建立这样的可比设置是大部分工作；省略它就会导致不同架构比较得出互相矛盾的结论。
+# 2. **从第一次运行起，就将验证误差与训练误差并列记录。** 仅凭训练曲线无法区分网络是在学习还是在记忆，而两者看起来都像是取得了进展。第二条曲线每个 epoch 只多花一次前向传播的代价。
+# 3. **依据目标日期放置样本，并按预测期限设置隔离期。** 决定样本归属的边界取决于目标落在哪一天，而非窗口从哪一天开始。输入窗口回溯到边界之前不构成泄漏——在决策时，模型已经拥有这些历史信息。真正的泄漏是训练目标在模型后续评分日期才确定，因此训练数据必须在第一个验证目标之前 `HORIZON` 天截止。对于这两项选择，程序都不会发出警告：模型会照常训练并计算得分，错误的划分只会悄然带来乐观偏差。
+# 4. **测量单步时间，而非整个运行时间。** 在共享硬件上测得的总训练时间，反映的邻近任务与架构本身同样多。预热后多次测量并取最小值，能让不同架构之间的单步时间可比，也足以用于不同窗口长度之间的比较。
+# 5. **顺序架构与并行架构随窗口长度的扩展方式不同，原因体现在代码中。** 循环网络每天执行相同的步骤，因此窗口越长，依赖步骤越多，但参数数量不变。全连接网络则通过加宽第一层来处理更长窗口，相当于执行一次更大的矩阵乘法。第 13 章后续架构尝试保留循环网络对序列的处理能力，同时省去逐步扫描的代价：N-BEATS 采用分解方法（`02_nbeats_interpretable`），注意力机制则并行比较每一对位置（`04_transformers`）。
+# 6. **容量更大、输入更多，不代表信息更多。** 窗口加长会为全连接网络增加参数，也会给它更多空间拟合训练日期，但并没有带来更多可发现的信号，两条误差曲线因此分离。对于次日收益率这类结构很少的目标，无法随窗口增长容量的架构，其训练误差反而更诚实。
 #
-# **Next**: `02_nbeats_interpretable` builds the first architecture designed to keep
-# the accuracy without the walk.
+# **已知局限。** 这里仅使用八只基金的一次按时间顺序切分、一个目标预测期限和一个随机种子，也未搜索超参数，因此不能据此判断哪种架构预测更好；排序相关性本身也小得不足以支撑这种比较。计时结果取决于当前机器和 PyTorch 构建版本；更换硬件后，架构之间的耗时顺序和扩展趋势仍然保留，但具体毫秒数不会保持不变。此外，基于八只基金计算的秩相关系数较粗糙：任意一只基金的名次变化都可能带来较大影响，因此即使求平均之前，日度数值也已较为嘈杂。
+#
+# **下一步**：`02_nbeats_interpretable` 将构建第一种旨在保留准确度、同时避免逐步扫描的架构。

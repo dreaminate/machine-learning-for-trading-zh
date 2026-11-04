@@ -1,16 +1,8 @@
-"""Every writer of an official population must be able to name the generation it retires.
+"""每个写入正式总体的调用方都必须能指定所替代的代次。
 
-`OfficialPopulation.create` refuses a changed member list under an existing name unless the
-caller says which generation it replaces, and it refuses at write time. A wrapper that does not
-take `supersedes` therefore cannot answer that refusal from a notebook parameter: the first time
-anything moves an identity, the sweep raises and the only way forward is to edit the module. That
-is what happened to `cme_futures`' four backtest sweeps and it is the class this test closes -
-`crypto_perps_funding`'s `freeze_official_model_population` documents the same gap.
+若调用方未说明要替代哪个代次，`OfficialPopulation.create` 就会拒绝在现有名称下变更成员列表，并在写入时抛出拒绝异常。因此，未接收 `supersedes` 的封装函数无法通过笔记本参数处理这一拒绝：首次有内容变更身份时，扫描就会报错，唯一的解决办法是修改模块。`cme_futures` 的四个回测扫描曾发生过这种情况，本测试用于覆盖这一类问题；`crypto_perps_funding` 的 `freeze_official_model_population` 也记录了同样的缺口。
 
-The check is over source rather than over a live registry because the defect is structural: the
-wrapper compiles, runs, and produces correct populations right up to the run that needs the
-parameter. Nothing at runtime distinguishes a wrapper that threads `supersedes` from one that does
-not until that run, so there is no earlier behavioural signal to assert on.
+本测试检查源码而非实时注册表，因为缺陷存在于结构上：在需要该参数的运行发生之前，封装函数都能通过编译、运行并产出正确总体。运行时无法区分是否传递了 `supersedes`，直到该次运行发生才会暴露问题，因此没有更早的行为信号可供断言。
 """
 
 from __future__ import annotations

@@ -14,46 +14,47 @@
 # ---
 
 # %% [markdown]
-# # How much to bet, and why the answer is unusable as given
+# <a id="how-much-to-bet-and-why-the-answer-is-unusable-as-given"></a>
 #
-# **Docker image**: `ml4t`
+# # 应投入多少资金，以及为什么公式给出的答案无法直接使用
 #
-# ## Purpose
-# The previous notebooks ask which assets to hold. This one asks how much of the account to put at
-# risk, which is a separate question with a clean answer: the fraction that maximizes the expected
-# logarithm of terminal wealth. Kelly derived it for a coin toss with known odds, and it extends to
-# continuous returns and to portfolios.
+# **Docker 镜像**：`ml4t`
 #
-# The derivation is exact and the answer, applied to estimated market inputs, is unusable as it
-# comes out. Following it through from the coin toss to a multi-asset portfolio shows why, and the
-# reason is not that the formula is wrong: it optimizes growth and has no term for ruin, no notion
-# of a borrowing limit, and it scales directly with an expected-return estimate that nobody can
-# make accurately.
+# <a id="purpose"></a>
 #
-# ## Learning objectives
+# ## 目的
+# 前面的 notebook 讨论应持有哪些资产；本 notebook 讨论账户中有多少资金应该承担风险。这是另一个问题，也有一个明确的答案：使终值财富对数期望最大的资金比例。Kelly 最初针对赔率已知的抛硬币赌博推导了这一比例，之后将其扩展到连续收益和投资组合。
 #
-# - Derive the optimal bet fraction for a binary wager, and show by simulation what betting more or
-#   less than it does to the distribution of outcomes.
-# - Extend the result to continuous returns, and say which approximation is being made and when it
-#   holds.
-# - Compute the multi-asset solution, read the leverage it implies, and work out what adverse move
-#   would end the account at that leverage.
-# - Recompute the same fraction on rolling windows and judge whether an estimate that unstable can
-#   be acted on.
+# 该推导是精确的，但将其直接应用于市场输入估计值后，得到的答案无法使用。从抛硬币案例一路推导到多资产组合，可以看出问题所在；问题并非公式有误，而是它只优化增长，没有考虑破产风险，也没有借款上限，而且它会直接随预期收益估计值缩放，而这一估计无人能够准确完成。
 #
-# ## Book reference
-# Chapter 17, Section 17.4 (Defining baseline allocators).
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# - `02_mean_variance_optimization`, for covariance estimation and its instability.
-# - Basic probability: expectation, variance, and the log of a product.
+# - 推导二元赌博的最优下注比例，并通过模拟展示下注高于或低于该比例时结果分布会如何变化。
+# - 将结论扩展到连续收益，并说明所采用的近似及其适用条件。
+# - 计算多资产解，解读它隐含的杠杆，并推算在该杠杆下多大的不利变动会使账户资金耗尽。
+# - 在滚动窗口上重新计算同一比例，并判断如此不稳定的估计是否可用于实际决策。
+#
+# <a id="book-reference"></a>
+#
+# ## 书中对应内容
+# 第17章第17.4节（定义基线配置器）。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - `02_mean_variance_optimization`，了解协方差估计及其不稳定性。
+# - 概率基础：期望、方差和乘积的对数。
 
 # %% [markdown]
-# ## Imports & Settings
+# <a id="imports--settings"></a>
+#
+# ## 导入与设置
 
 # %%
-"""Derive and apply Kelly position sizing under uncertainty."""
+"""推导并应用不确定条件下的 Kelly 头寸规模。"""
 
 from collections.abc import Callable
 
@@ -63,7 +64,7 @@ import polars as pl
 import sympy
 from IPython.display import Markdown, display
 
-# Portfolio analysis
+# 组合分析
 from ml4t.diagnostic.evaluation import PortfolioAnalysis
 from plotly.subplots import make_subplots
 from scipy.optimize import minimize_scalar
@@ -76,7 +77,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults; Papermill overrides for CI testing
+# 生产环境默认值；Papermill 会为 CI 测试注入覆盖值
 SEED = 42
 RISK_FREE_RATE = 0.02
 TRAIN_END = "2019-12-31"
@@ -86,96 +87,101 @@ ROLLING_WINDOW_YEARS = 5
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## Part 1: Kelly Criterion for Binary Outcomes
+# <a id="part-1-kelly-criterion-for-binary-outcomes"></a>
 #
-# Kelly began by analyzing games with binary outcomes (like a coin toss) with constant
-# win-loss probability. A win returns the invested capital plus a payoff defined by the odds.
+# ## 第一部分：二元结果下的 Kelly 准则
 #
-# **Key variables:**
-# - $W_n$: Wealth after n bets
-# - $b$: Odds (amount won per unit staked)
-# - $p$: Probability of winning
-# - $f$: Fraction of current wealth to risk
+# Kelly 最初分析结果为二元的博弈（例如抛硬币），假设输赢概率恒定。获胜时返还投入本金，并根据赔率额外支付收益。
+#
+# **关键变量：**
+# - $W_n$：下注 n 次后的财富。
+# - $b$：赔率（每单位下注的获胜金额）。
+# - $p$：获胜概率。
+# - $f$：当前财富中用于承担风险的比例。
 
 # %% [markdown]
-# ### Derivation of the Kelly Formula
+# <a id="derivation-of-the-kelly-formula"></a>
 #
-# After $n$ trials with $W$ wins and $L = n - W$ losses:
+# ### 推导 Kelly 公式
+#
+# 经过 $n$ 次试验，其中获胜 $W$ 次，失败 $L = n - W$ 次：
 #
 # $$W_n = W_0 (1 + bf)^W (1 - f)^L$$
 #
-# The Kelly criterion maximizes the expected growth rate:
+# Kelly 准则使期望增长率最大化：
 #
 # $$g(f) = p \log(1 + bf) + (1-p) \log(1 - f)$$
 #
-# Taking the derivative and setting to zero yields the optimal fraction:
+# 对其求导并令导数为零，可得到最优比例：
 #
 # $$f^* = \frac{bp - (1-p)}{b} = \frac{\text{edge}}{\text{odds}}$$
 
 # %%
-# Symbolic derivation using SymPy
+# 使用 SymPy 进行符号推导。
 f, b, p = symbols("f b p", positive=True, real=True)
 
-# Expected growth rate
+# 期望增长率。
 growth_rate = p * log(1 + b * f) + (1 - p) * log(1 - f)
 
 print("Growth rate function:")
 pprint(growth_rate)
 
 # %%
-# First derivative (first-order condition)
+# 一阶导数（一阶条件）。
 first_deriv = diff(growth_rate, f)
 print("\nFirst derivative:")
 pprint(first_deriv)
 
 # %%
-# Solve for optimal f
+# 求解最优 f。
 f_star = solve(first_deriv, f)
 print("\nOptimal Kelly fraction:")
 pprint(f_star[0])
 
-# Simplified form: f* = (bp + p - 1) / b = (bp - q) / b where q = 1 - p
+# 化简形式：f* = (bp + p - 1) / b = (bp - q) / b，其中 q = 1 - p
 print("\nSimplified: f* = (edge) / (odds) = (bp - q) / b")
 
 # %%
-# Verify second-order condition (must be negative for maximum)
+# 验证二阶条件（最大值处的二阶导数必须为负）。
 second_deriv = diff(first_deriv, f)
 print("Second derivative:")
 pprint(second_deriv)
 
-# Evaluate at a specific point to verify it's negative
+# 在指定点求值，以验证二阶导数为负。
 soc_value = second_deriv.subs([(b, 1), (p, 0.6), (f, 0.2)])
 print(f"\nSOC at b=1, p=0.6, f=0.2: {float(soc_value):.4f} (negative = maximum)")
 
 # %% [markdown]
-# ### Kelly Fraction Examples
+# <a id="kelly-fraction-examples"></a>
+#
+# ### Kelly 比例示例
 
 
 # %%
 def compute_kelly_fraction(win_prob: float, odds: float = 1.0) -> float:
-    """Compute the Kelly fraction for given win probability and odds."""
+    """根据给定的获胜概率和赔率计算 Kelly 比例。"""
     edge = odds * win_prob - (1 - win_prob)
     return edge / odds if edge > 0 else 0.0
 
 
 # %% [markdown]
-# The expected growth rate at one bet size: what the wager compounds at per bet in the long run.
+# 给定下注规模下的期望增长率：长期来看，每次下注的期望复合增长率。
 
 
 # %%
 def compute_growth_rate(win_prob: float, fraction: float, odds: float = 1.0) -> float:
-    """Compute expected growth rate for given parameters."""
+    """根据给定参数计算期望增长率。"""
     if fraction <= 0 or fraction >= 1:
         return -np.inf
     return win_prob * np.log(1 + odds * fraction) + (1 - win_prob) * np.log(1 - fraction)
 
 
-# Example calculations
+# 示例计算。
 examples = [
-    (0.55, 1.0),  # Slight edge, even odds
-    (0.60, 1.0),  # Good edge, even odds
-    (0.55, 2.0),  # Slight edge, 2:1 odds
-    (0.70, 0.5),  # Strong edge, unfavorable odds
+    (0.55, 1.0),  # 优势较小，赔率相等
+    (0.60, 1.0),  # 优势较大，赔率相等
+    (0.55, 2.0),  # 优势较小，赔率为2:1
+    (0.70, 0.5),  # 优势较大，但赔率不利
 ]
 
 pl.DataFrame(
@@ -193,10 +199,12 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ### Growth Rate as Function of Bet Size
+# <a id="growth-rate-as-function-of-bet-size"></a>
+#
+# ### 增长率随下注规模的变化
 
 # %%
-# Compute growth rates for different probabilities and bet fractions
+# 计算不同获胜概率和下注比例下的增长率。
 fractions = np.linspace(0.01, 0.99, 100)
 probabilities = [0.55, 0.60, 0.65, 0.70, 0.75]
 
@@ -216,7 +224,7 @@ for i, prob in enumerate(probabilities):
         line=dict(color=colors[i % len(colors)], width=2),
     )
 
-    # Mark optimal Kelly fraction
+    # 标记最优 Kelly 比例。
     optimal_growth = compute_growth_rate(prob, kelly)
     fig.add_scatter(
         x=[kelly],
@@ -242,7 +250,9 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Simulating Wealth Paths
+# <a id="simulating-wealth-paths"></a>
+#
+# ### 模拟财富路径
 
 
 # %%
@@ -252,31 +262,28 @@ def simulate_wealth_paths(
     odds: float = 1.0,
     initial_wealth: float = 100.0,
 ) -> np.ndarray:
-    """Simulate wealth paths for Kelly betting."""
-    # Compute growth factors
+    """模拟采用 Kelly 下注的财富路径。"""
+    # 计算增长因子。
     growth_factors = np.where(
         outcomes,
-        1 + odds * fraction,  # Win
-        1 - fraction,  # Loss
+        1 + odds * fraction,  # 获胜
+        1 - fraction,  # 失败
     )
 
-    # Cumulative wealth
+    # 累计财富。
     wealth = initial_wealth * np.cumprod(growth_factors, axis=0)
     return wealth
 
 
 # %% [markdown]
-# Every panel below is driven by one shared sequence of coin-toss outcomes, so the panels
-# differ only in the stake and the comparison between them is paired rather than a comparison
-# of two draws. What is plotted is the spread across the simulated paths: the median path, the
-# band containing the middle half of them and the band containing the middle nine tenths.
+# 下方每个面板都使用同一组抛硬币结果序列，因此面板间只有下注规模不同，比较是成对的，而不是比较两组不同抽样结果。图中展示的是模拟路径的分布：中位数路径、包含中间一半结果的区间，以及包含中间九成结果的区间。
 
 
 # %%
 def add_percentile_bands(
     fig: go.Figure, trials: np.ndarray, wealth_pcts: np.ndarray, col_idx: int, showlegend: bool
 ) -> None:
-    """Add 5-95 and 25-75 percentile bands with median path."""
+    """添加第5至第95百分位和第25至第75百分位区间，并绘制中位数路径。"""
     bands = [
         (4, None),
         (0, "rgba(10, 22, 40, 0.2)"),
@@ -308,9 +315,9 @@ def add_percentile_bands(
 
 
 # %%
-# Simulate paths for different Kelly multiples
-n_trials = 1000  # bets in one path
-n_simulations = 500  # independent paths, which is what the percentile bands are taken across
+# 模拟不同 Kelly 倍数下的路径。
+n_trials = 1000  # 每条路径的下注次数
+n_simulations = 500  # 独立路径数，百分位区间根据这些路径计算
 win_prob = 0.55
 odds = 1.0
 INITIAL_WEALTH = 100.0
@@ -364,7 +371,9 @@ for mult in kelly_multiples:
 pl.DataFrame(terminal_rows)
 
 # %% [markdown]
-# ### Distribution of Terminal Wealth
+# <a id="distribution-of-terminal-wealth"></a>
+#
+# ### 终值财富分布
 
 
 # %%
@@ -375,7 +384,7 @@ def terminal_wealth_distribution(
     odds: float = 1.0,
     initial_wealth: float = 100.0,
 ) -> pl.DataFrame:
-    """Compute theoretical distribution of terminal wealth."""
+    """计算终值财富的理论分布。"""
     rv = binom(n=n_trials, p=win_prob)
 
     results = []
@@ -400,7 +409,7 @@ def terminal_wealth_distribution(
 
 
 # %%
-# Compare terminal wealth distributions
+# 比较终值财富分布。
 n_trials = 100
 win_prob = 0.55
 kelly = compute_kelly_fraction(win_prob)
@@ -410,7 +419,7 @@ fig = go.Figure()
 for mult in [0.5, 1.0, 1.5, 2.0]:
     dist = terminal_wealth_distribution(n_trials, win_prob, kelly * mult)
 
-    # Compute expected log wealth
+    # 计算对数财富的期望值。
     expected_log_wealth = (dist["log_wealth"] * dist["probability"]).sum()
 
     fig.add_scatter(
@@ -433,32 +442,36 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Part 2: Kelly for Continuous Returns (Single Asset)
+# <a id="part-2-kelly-for-continuous-returns-single-asset"></a>
 #
-# For continuous return distributions, we use a Taylor expansion of $\log(1+x)$:
+# ## 第二部分：连续收益下的 Kelly（单资产）
+#
+# 对于连续收益分布，我们对 $\log(1+x)$ 进行泰勒展开：
 #
 # $$\log(1+x) \approx x - \frac{x^2}{2} + \frac{x^3}{3} - ...$$
 #
-# For small returns, the optimal Kelly fraction becomes:
+# 当收益较小时，最优 Kelly 比例为：
 #
 # $$f^* \approx \frac{\mu - r_f}{\sigma^2}$$
 #
-# where $\mu$ is expected return, $r_f$ is risk-free rate, and $\sigma^2$ is variance.
+# 其中，$\mu$ 是预期收益，$r_f$ 是无风险利率，$\sigma^2$ 是方差。
 
 # %% [markdown]
-# ### Taylor Expansion Visualization
+# <a id="taylor-expansion-visualization"></a>
+#
+# ### 泰勒展开的可视化
 
 
 # %%
 def taylor_polynomial(n_terms: int) -> Callable:
-    """Return Taylor polynomial approximation of log(1+x)."""
+    """返回 log(1+x) 的泰勒多项式近似。"""
     x = symbols("x")
     expansion = series(log(1 + x), x, x0=0, n=n_terms).removeO()
     return sympy.lambdify(x, expansion, "numpy")
 
 
 # %%
-# Compare Taylor approximations
+# 比较泰勒近似。
 x_vals = np.linspace(-0.5, 1.0, 200)
 true_log = np.log(1 + x_vals)
 
@@ -499,26 +512,27 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Kelly Fraction for Market Returns
+# <a id="kelly-fraction-for-market-returns"></a>
+#
+# ### 市场收益对应的 Kelly 比例
 
 
 # %%
 def kelly_fraction_continuous(
     mean_return: float, std_return: float, risk_free: float = 0.0
 ) -> float:
-    """Kelly fraction from the second-order expansion of log wealth."""
+    """根据对数财富的二阶展开计算 Kelly 比例。"""
     excess_return = mean_return - risk_free
     return excess_return / (std_return**2)
 
 
 # %% [markdown]
-# The growth rate to maximize, evaluated on the realized return series rather than on an
-# assumed distribution - so no normality approximation enters this version.
+# 在已实现收益序列上计算并最大化增长率，而非基于假设分布，因此此版本不涉及正态近似。
 
 
 # %%
 def empirical_growth_rate(returns: np.ndarray, fraction: float, risk_free: float = 0.0) -> float:
-    """Annualized mean log growth over observed daily returns."""
+    """根据观测到的日收益计算年化平均对数增长率。"""
     daily_risk_free = (1 + risk_free) ** (1 / 252) - 1
     wealth_multiples = 1 + daily_risk_free + fraction * (returns - daily_risk_free)
     if np.any(wealth_multiples <= 0):
@@ -527,13 +541,12 @@ def empirical_growth_rate(returns: np.ndarray, fraction: float, risk_free: float
 
 
 # %% [markdown]
-# A fraction large enough to make wealth negative on some historical return has no logarithm,
-# so the search is bounded by the worst return in the sample.
+# 若某个下注比例会使历史上的某次收益对应的财富变为负值，则对数无定义，因此搜索上界由样本中的最差收益决定。
 
 
 # %%
 def optimal_kelly_empirical(returns: np.ndarray, risk_free: float = 0.0) -> tuple[float, float]:
-    """Optimize growth while keeping wealth positive for every observed return."""
+    """在所有观测收益下保持财富为正的前提下优化增长率。"""
     daily_risk_free = (1 + risk_free) ** (1 / 252) - 1
     excess_returns = returns - daily_risk_free
     worst_excess_return = float(excess_returns.min())
@@ -549,7 +562,7 @@ def optimal_kelly_empirical(returns: np.ndarray, risk_free: float = 0.0) -> tupl
 
 
 # %%
-# Load SPY as proxy for S&P 500 from canonical data
+# 从规范数据中加载 SPY，作为标普500的代理。
 etf_data = load_etfs()
 spy_data = etf_data.filter(pl.col("symbol") == "SPY").sort("timestamp")
 sp500_returns = spy_data.select(
@@ -557,7 +570,7 @@ sp500_returns = spy_data.select(
     pl.col("close").pct_change().alias("return"),
 ).drop_nulls()
 
-# Compute annual statistics
+# 计算年度统计量。
 annual_ret = float(sp500_returns["return"].mean() * 252)
 annual_vol = float(sp500_returns["return"].std() * np.sqrt(252))
 
@@ -569,9 +582,7 @@ print(f"  Annual Return: {annual_ret:.2%}")
 print(f"  Annual Volatility: {annual_vol:.2%}")
 print(f"  Sharpe Ratio: {(annual_ret - RISK_FREE_RATE) / annual_vol:.2f}")
 
-# Both estimators take the same annual risk-free rate
-# so the analytical Taylor approximation and the numerical optimizer are
-# compared like-for-like.
+# 两种估计都使用相同的年化无风险利率，因此解析泰勒近似和数值优化器是在相同口径下比较。
 kelly_approx = kelly_fraction_continuous(annual_ret, annual_vol, RISK_FREE_RATE)
 kelly_empirical, max_observed_safe = optimal_kelly_empirical(
     sp500_returns["return"].to_numpy(), RISK_FREE_RATE
@@ -583,28 +594,20 @@ print(f"  Empirical log-growth optimum: {kelly_empirical:.1%}")
 print(f"  Observed-return leverage boundary: {max_observed_safe:.1%}")
 
 # %% [markdown]
-# The empirical optimizer keeps wealth positive for every observed SPY return. That is a
-# transparent historical-support constraint, not a guarantee against a worse future return.
+# 经验优化器确保每个观测到的 SPY 收益下财富都为正。这是一个明确的历史样本约束，并不能保证未来不会出现更差的收益。
 
 # %% [markdown]
-# ### Rolling Kelly Fraction
+# <a id="rolling-kelly-fraction"></a>
 #
-# The fraction above is one number computed from the whole history. Recomputing it inside a
-# moving window asks the question a position sizer actually faces: what would this formula have
-# told someone acting on it at each point in time.
+# ### 滚动 Kelly 比例
 #
-# The window length is the trade-off. Kelly divides an expected return by a variance, and the
-# expected return is the badly estimated half - its standard error falls with the square root of
-# the window, so a short window produces a fraction that swings on noise. Five years is long
-# enough that the estimate is not dominated by a single year's returns and short enough that the
-# series still moves, which is what makes the instability visible rather than smoothed away.
-# Shortening it widens the swings below; lengthening it flattens them without making the
-# estimate any more actionable.
+# 上面的比例是根据完整历史计算出的单个数值。在移动窗口内重新计算，可以回答头寸配置者真正面对的问题：在每个时点采用该公式，会得到怎样的建议？
+#
+# 窗口长度需要权衡。Kelly 用预期收益除以方差，而预期收益这一项的估计误差很大——它的标准误差随窗口长度的平方根缩小，因此短窗口下计算出的比例会随噪声大幅波动。五年足以避免估计值被单一年份的收益主导，同时又不至于过长而将序列波动平滑掉，因此能让不稳定性显现出来。缩短窗口会扩大下方的波动范围；延长窗口虽会使曲线变平，却不会让估计更可用于决策。
 
 # %%
 rolling_window = int(ROLLING_WINDOW_YEARS * 252)
-# A window of W over N returns yields N - W + 1 estimates. The chart below is about how much
-# the fraction moves, so it needs enough of them to move over: a year's worth is the floor.
+# 对 N 个收益使用长度为 W 的窗口，会得到 N - W + 1 个估计值。下方图表要展示比例变动幅度，因此需要足够多的估计值；最低要求是一整年的数量。
 rolling_estimates = sp500_returns.height - rolling_window + 1
 if rolling_estimates < 252:
     raise ValueError(
@@ -613,7 +616,7 @@ if rolling_estimates < 252:
         "how the fraction moves. Shorten the window or extend the history."
     )
 
-# Rolling mean and std
+# 滚动均值和标准差。
 rolling_stats = sp500_returns.with_columns(
     [
         pl.col("return").rolling_mean(window_size=rolling_window).alias("rolling_mean"),
@@ -621,7 +624,7 @@ rolling_stats = sp500_returns.with_columns(
     ]
 ).drop_nulls()
 
-# Compute Kelly fraction
+# 计算 Kelly 比例。
 rolling_stats = rolling_stats.with_columns(
     [
         (
@@ -642,7 +645,7 @@ fig = make_subplots(
     ],
 )
 
-# Rolling return and volatility
+# 滚动收益和波动率。
 fig.add_scatter(
     x=rolling_stats["timestamp"].to_list(),
     y=(rolling_stats["rolling_mean"] * 252).to_list(),
@@ -660,7 +663,7 @@ fig.add_scatter(
     col=1,
 )
 
-# Kelly fraction
+# Kelly 比例。
 kelly_values = rolling_stats["kelly"].to_list()
 fig.add_scatter(
     x=rolling_stats["timestamp"].to_list(),
@@ -692,30 +695,30 @@ print(f"  Min:  {np.min(kelly_values):.1%}")
 print(f"  Max:  {np.max(kelly_values):.1%}")
 
 # %% [markdown]
-# ## Part 3: Kelly for Multiple Assets
+# <a id="part-3-kelly-for-multiple-assets"></a>
 #
-# For a portfolio of $n$ assets, the optimal Kelly allocation is:
+# ## 第三部分：多资产 Kelly
+#
+# 对于由 $n$ 项资产构成的组合，最优 Kelly 配置为：
 #
 # $$\mathbf{f}^* = \Sigma^{-1} \boldsymbol{\mu}$$
 #
-# where $\Sigma^{-1}$ is the **precision matrix** (inverse covariance) and $\boldsymbol{\mu}$
-# is the vector of expected excess returns.
+# 其中，$\Sigma^{-1}$ 是**精度矩阵**（协方差矩阵的逆），$\boldsymbol{\mu}$ 是预期超额收益向量。
 #
-# The direction of this vector is the same as the maximum-Sharpe portfolio's under aligned
-# assumptions, and the difference is what happens to its length. A mean-variance solution rescales
-# its weights to sum to one, which throws the length away and leaves only the mix. Kelly keeps it:
-# the magnitude of the vector *is* the leverage, and nothing in the formula bounds it.
+# 在假设一致时，该向量的方向与最大 Sharpe 组合相同，区别在于向量的长度如何处理。均值-方差解会重新缩放权重，使其总和为1；这样会舍弃向量长度，只保留资产配置比例。Kelly 则保留长度：向量的模长*就是*杠杆，而公式中没有任何因素对其设限。
 
 # %% [markdown]
-# ### Load Multi-Asset Data
+# <a id="load-multi-asset-data"></a>
+#
+# ### 加载多资产数据
 
 # %%
-# Load data for a set of ETFs from canonical data
+# 从规范数据集中加载一组 ETF 数据。
 SYMBOLS = ["SPY", "QQQ", "IWM", "EFA", "EEM", "TLT", "GLD", "VNQ"]
 START_DATE = "2010-01-01"
 END_DATE = "2024-12-01"
 
-# Load from canonical ETF data
+# 从规范 ETF 数据加载。
 multi_etf = etf_data.filter(
     (pl.col("symbol").is_in(SYMBOLS))
     & (pl.col("timestamp") >= pl.lit(START_DATE).str.to_datetime())
@@ -755,11 +758,10 @@ print(
 print(f"Assets with complete history: {len(assets)}")
 
 # %% [markdown]
-# This fixed eight-ETF set uses current-vintage histories. It demonstrates allocation mechanics;
-# it is not a point-in-time, survivorship-free universe study.
+# 这组固定的八只 ETF 使用当前版本的历史数据，用于演示配置机制；它并非基于历史时点且消除幸存者偏差的投资范围研究。
 
 # %%
-# Compute statistics
+# 计算统计量。
 train_matrix = train_returns.select(assets).to_numpy()
 annual_total_returns = train_matrix.mean(axis=0) * 252
 annual_excess_returns = annual_total_returns - RISK_FREE_RATE
@@ -776,10 +778,12 @@ print(f"Training covariance condition number: {np.linalg.cond(annual_cov):.1f}")
 training_moments
 
 # %% [markdown]
-# ### Kelly Portfolio Allocation
+# <a id="kelly-portfolio-allocation"></a>
+#
+# ### Kelly 组合配置
 
 # %%
-# Kelly allocation
+# Kelly 配置。
 kelly_allocation = np.linalg.solve(annual_cov, annual_excess_returns)
 
 print(f"Raw Kelly gross leverage: {np.abs(kelly_allocation).sum():.1%}")
@@ -795,7 +799,7 @@ fig.add_bar(
     marker_color=COLORS["blue"],
 )
 
-# Add reference line for equal weight
+# 添加等权参考线。
 fig.add_hline(
     y=1 / len(assets),
     line_dash="dash",
@@ -817,20 +821,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Fractional Kelly for Risk Management
+# <a id="fractional-kelly-for-risk-management"></a>
 #
-# Full Kelly is often too aggressive in practice due to:
-# - Estimation error in $\mu$ and $\Sigma$
-# - Non-normal return distributions (fat tails)
-# - Borrowing constraints
+# ### 用于风险管理的分数 Kelly
 #
-# **Half-Kelly** ($f^*/2$) is common in practice, sacrificing some growth for stability.
+# 实践中完整 Kelly 往往过于激进，原因包括：
+# - $\mu$ 和 $\Sigma$ 的估计误差。
+# - 收益分布非正态（厚尾）。
+# - 借款约束。
+#
+# 实践中常用**半 Kelly**（$f^*/2$），以牺牲一部分增长换取稳定性。
 
 # %% [markdown]
-# The fractional weights below are the raw Kelly solution scaled, with no normalization applied
-# afterwards, so each multiple carries genuinely different leverage rather than the same book
-# rescaled. Equal weight is included at a gross exposure of exactly one, which is the reference
-# every number in the table should be read against.
+# 下方的分数权重是对原始 Kelly 解按比例缩放，之后不再归一化；因此每个倍数确实对应不同杠杆，而非对同一组合重新缩放。等权组合的总敞口恰好为1，表中所有数值都应以此为参照。
 
 # %%
 kelly_multiples = [0.25, 0.5, 1.0]
@@ -846,20 +849,13 @@ for mult in kelly_multiples:
     portfolio_returns[f"{mult:.0%} Kelly"] = pf_returns
     portfolio_gross[f"{mult:.0%} Kelly"] = gross
 
-# Add equal weight for comparison (gross = 1.0 by construction)
+# 添加等权组合用于比较（按构造其总敞口为1）。
 equal_weights = np.full(len(assets), 1 / len(assets))
 portfolio_returns["Equal Weight"] = test_matrix @ equal_weights
 portfolio_gross["Equal Weight"] = float(np.abs(equal_weights).sum())
 
 # %% [markdown]
-# **Gross exposure** is the sum of the absolute position sizes: a book three times the account
-# long and twice it short has five times the account at risk and is one account net long - the
-# same gross as a book two and a half times long against the same short, which is the one that
-# is flat on net. Its reciprocal is the move that would end
-# the account, and that is a worst case rather than a market move - it needs every long to fall
-# and every short to rise by that percentage on the same day. Net exposure is far smaller than
-# gross, so a uniform market decline of that size does not do it. What the number establishes is
-# that at high leverage the worst case sits inside a single ordinary session.
+# **总敞口**是各头寸绝对规模之和：若组合做多规模为账户的3倍、做空规模为2倍，则处于风险中的资金规模是账户的5倍，净敞口为做多1倍——其总敞口与做多2.5倍、同时做空2.5倍的组合一样，而后者的净敞口为零。总敞口倒数对应的是使账户耗尽的市场变动幅度；这是一个最坏情形，而非单一市场走势——它要求同一天内所有多头都按该比例下跌，所有空头都按该比例上涨。净敞口远小于总敞口，因此市场整体下跌同样幅度并不会耗尽账户。该数值说明，在高杠杆下，最坏情形可能在一个普通交易时段内发生。
 
 # %%
 pl.DataFrame(
@@ -874,15 +870,16 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ### What each Kelly multiple did on the test window
+# <a id="what-each-kelly-multiple-did-on-the-test-window"></a>
+#
+# ### 不同 Kelly 倍数在测试窗口中的表现
 
 # %%
 dates = test_returns["timestamp"]
 comparison_metrics = []
 
 for name, pf_ret in portfolio_returns.items():
-    # The lowest the cumulative wealth path reaches, not the worst single period: the
-    # section reads the growth chart off this number, and a chart is a path.
+    # 这是累计财富路径所达到的最低点，而非单期最差值：本节会据此解读增长曲线，因为图表描述的是路径。
     minimum_wealth_multiple = float(np.min(np.cumprod(1 + pf_ret)))
     if minimum_wealth_multiple <= 0:
         raise ValueError(f"{name} reaches nonpositive wealth in the test window")
@@ -910,19 +907,12 @@ metrics_df = pl.DataFrame(comparison_metrics).sort("gross_exposure", descending=
 metrics_df
 
 # %% [markdown]
-# The rows are ordered by gross exposure rather than by Sharpe ratio, because sorting this table
-# by Sharpe puts the allocation that lost the account at the top of it. That is not a quirk of the
-# sort: the Sharpe ratio divides a mean daily return by a daily standard deviation, and neither
-# term knows that the wealth path they were computed from went to nearly zero and could not have
-# been held. Read the `min_wealth_multiple` column, which is the lowest point the compounded path
-# reached, against the ratio beside it.
+# 各行按总敞口排序，而非按 Sharpe 比率排序；若按 Sharpe 排序，几乎让账户亏空的配置会排在最前面。这并非排序算法的问题：Sharpe 比率用平均日收益除以日标准差，这两个量都无法体现其对应的财富路径曾跌至接近零、投资者根本无法继续持有。解读 Sharpe 时，应同时查看 `min_wealth_multiple` 列，即复合财富路径曾达到的最低点。
 #
-# Every path stays strictly above zero wealth over these observations, which is what makes the
-# logarithms and the drawdowns well defined. It is a statement about arithmetic, not about
-# survival, and it says nothing about a return worse than any in this window.
+# 在这些观测值下，所有路径的财富都严格大于零，因此对数和回撤均有定义。这是关于算术结果的陈述，不代表账户能够存续，也不能说明窗口内未出现过更差的收益。
 
 # %%
-# Cumulative returns comparison
+# 比较累计收益。
 fig = go.Figure()
 
 strategy_colors = dict(
@@ -984,37 +974,22 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Part 4: What the derivation assumed
+# <a id="part-4-what-the-derivation-assumed"></a>
 #
-# Two different kinds of result sit in this notebook, and only the first is exact. The binary bet's
-# $f^* = (bp - q)/b$ is an exact maximizer of expected log wealth for that gamble. The
-# mean-over-variance form used for assets is not: it comes from expanding $\log(1 + x)$ and keeping
-# terms to the square, so it is an approximation whose accuracy depends on how large the leveraged
-# returns entering that logarithm are - not on whether the returns are close to normal. Each result
-# also assumed something the market does not supply. Naming those in order separates the parts that
-# survive contact with data from the parts that do not.
+# ## 第四部分：推导所依赖的假设
 #
-# **The odds are known.** In the binary case $p$ and $b$ are given. In the market case both are
-# estimated, the solution divides by the estimated variance and scales with the estimated mean,
-# and the rolling section above shows how far that estimate moves on one instrument.
+# 本 notebook 中有两类结果，只有第一类是精确的。二元下注的 $f^* = (bp - q)/b$ 是该赌博下最大化预期对数财富的精确解。用于资产的均值除以方差形式则不是精确解：它是将 $\log(1 + x)$ 展开并保留到平方项后得到的，因此属于近似，其准确性取决于代入对数函数的杠杆化收益有多大，而非收益是否接近正态分布。每项结果还依赖市场无法保证的条件。依次列出这些条件，可以区分哪些结论经得住真实数据检验，哪些则经不住。
 #
-# **The bet repeats many times, and the stake is a fraction of current wealth.** Kelly is a
-# long-run growth argument: it wins in the limit and says nothing about the horizon a particular
-# investor has. Betting a fraction of *current* wealth is what makes ruin impossible in the coin
-# toss, because a fraction of a positive number stays positive. That property is lost the moment
-# leverage exceeds one, since a position larger than the account can lose more than the account.
+# **赔率已知。** 在二元赌博中，$p$ 和 $b$ 是已知的。对市场资产而言，两者都需要估计；解会除以估计方差，并随估计均值缩放；上方的滚动分析展示了单一标的上的估计值会有多大变化。
 #
-# **The leveraged returns are small enough for the second-order expansion to hold.** The
-# mean-over-variance form drops every term past the square, and what those dropped terms are worth
-# grows with the size of the returns fed into the logarithm - which leverage is precisely what
-# magnifies. Near-normality does not rescue it: fat tails make the discarded terms matter more, but
-# even a well-behaved distribution breaks the approximation once positions are large enough.
+# **下注会重复多次，且每次下注金额是当前财富的一定比例。** Kelly 是一种长期增长论证：它只说明无限重复时的结果，并未说明对特定投资者而言需要多长时间。下注金额按*当前*财富比例确定，因此在抛硬币场景中不会破产，因为正数的一定比例仍为正。一旦杠杆超过1，这一性质就不再成立，因为头寸规模大于账户资金时，亏损可能超过账户总额。
 #
-# **Borrowing is free and unlimited.** There is no funding rate in the objective, no cap on gross
-# exposure and no liquidation rule. Part 3 computes what that assumption is worth in this sample.
+# **杠杆化收益足够小，使二阶展开仍然成立。** 均值除以方差的形式舍弃了平方项之后的所有项；被舍弃项的影响会随着代入对数函数的收益幅度增大，而杠杆恰好会放大该幅度。收益接近正态也不能解决问题：厚尾会加剧被舍弃项的影响，但即使分布表现良好，只要头寸足够大，近似也会失效。
+#
+# **借款免费且不受限。** 目标函数中没有资金利率，没有总敞口上限，也没有强制平仓规则。第3部分会计算在本样本中，这一假设会带来怎样的结果。
 
 # %%
-# Example: Shrinkage estimator for more stable Kelly allocation
+# 示例：使用收缩估计以获得更稳定的 Kelly 配置。
 lw = LedoitWolf()
 lw.fit(train_matrix)
 shrunk_cov = lw.covariance_ * 252
@@ -1035,11 +1010,12 @@ comparison = pl.DataFrame(
 comparison
 
 # %% [markdown]
-# ## What the test window actually says
+# <a id="what-the-test-window-actually-says"></a>
+#
+# ## 测试窗口实际说明什么
 
 # %% [markdown]
-# Every number in the paragraph below is read from the table above it rather than typed, so it
-# moves with the run instead of describing an earlier one.
+# 下方段落中的每个数值都是从上表动态读取的，而非手动输入，因此会随本次运行变化，不会描述早先的运行结果。
 
 # %%
 rows = {row["strategy"]: row for row in metrics_df.iter_rows(named=True)}
@@ -1073,39 +1049,23 @@ display(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **Kelly answers a question about growth, not about survival.** Maximizing the expected log of
-#    terminal wealth is a defensible objective and it says nothing about the path, so the solution
-#    is happy to accept a route through near-total loss on the way to a higher expectation.
-# 2. **The formula has no notion of a budget.** Dividing expected returns by a covariance matrix
-#    produces a number, and nothing in it is bounded by the capital available. Any use of it in
-#    practice is the formula plus a leverage constraint, and the constraint is doing at least as
-#    much work as the formula.
-# 3. **Fractional Kelly is a cap, not a fix.** Scaling the solution scales the leverage with it,
-#    so a quarter of an unimplementable book is a quarter as unimplementable and no more. The
-#    reason to use a fraction is that the inputs are estimated and the solution scales with the
-#    error in them; the reason it is not sufficient is that a fraction of an unbounded number is
-#    still unbounded.
-# 4. **The single-asset rolling estimate is the honest picture of the input problem.** The same
-#    formula on the same instrument over rolling five-year windows swings across a range no
-#    position sizer could act on. That instability is the estimate, not the market.
-# 5. **Check the wealth path, not only the return series.** A leveraged return series can produce a
-#    respectable annualized figure while passing through a wealth multiple that would have ended
-#    the account. The minimum wealth multiple is one line of code and it is what makes the
-#    difference visible.
+# ## 要点总结
 #
-# ### Known limitations
+# 1. **Kelly 回答的是增长问题，而非存续问题。** 最大化终值财富对数的期望是一个有依据的目标，但它不描述财富路径，因此即使在达到更高期望之前会经历接近全部亏损的过程，解也仍然可能认为可以接受。
+# 2. **公式没有预算概念。** 用协方差矩阵除预期收益会得到一个数值，而公式没有根据可用资金对其设限。实践中使用该公式，意味着还要加上杠杆约束；这一约束至少与公式本身同样重要。
+# 3. **分数 Kelly 是上限控制，不是根本解决方案。** 按比例缩放解也会按比例缩放杠杆，因此无法实施的组合即使缩至四分之一，仍有四分之一无法实施。采用分数的原因是输入均为估计值，解会随估计误差缩放；但这还不够，因为无界数值的一个分数仍然无界。
+# 4. **单资产滚动估计如实揭示了输入问题。** 在同一标的的滚动五年窗口上应用同一公式，结果在很大范围内波动，任何头寸配置者都难以据此采取行动。这种不稳定性来自估计值，而非市场。
+# 5. **检查财富路径，而不只是收益序列。** 杠杆化收益序列可能产生一个看似体面的年化数字，但财富倍数却曾跌到足以让账户终止的水平。只需一行代码计算最低财富倍数，就能看出这一区别。
 #
-# - Borrowing is free, unlimited and never margin-called throughout. Introducing any of a funding
-#   rate, a leverage cap, or a liquidation rule changes every result in Part 3.
-# - Inputs are estimated once on the training window and frozen. A rolling re-estimate would change
-#   the position sizes continuously, and the rolling-Kelly section shows by how much.
-# - The mean-over-variance form keeps the expansion of the logarithm only to the squared term. It
-#   is accurate while the leveraged returns entering that logarithm are small, and leverage is what
-#   makes them large, so the approximation is weakest exactly where it is being used hardest.
-# - The universe is a small set of funds selected because they exist today.
+# <a id="known-limitations"></a>
 #
-# **Next:** [`05_factor_allocation_evidence`](05_factor_allocation_evidence.ipynb) asks whether
-# asset characteristics explain later returns at all. Section 17.4 covers Kelly sizing among the
-# baseline allocators.
+# ### 已知局限
+#
+# - 全文假设借款免费、不受限且不会被追加保证金。加入资金利率、杠杆上限或强制平仓规则，都会改变第3部分的所有结果。
+# - 输入只在训练窗口估计一次，随后冻结。滚动重新估计会持续改变头寸规模；滚动 Kelly 部分展示了变化幅度。
+# - 均值除以方差的形式只保留对数展开到平方项。只有代入对数的杠杆化收益较小时该近似才准确；而杠杆会放大收益，因此在杠杆最大、最需要使用该近似时，其准确性反而最差。
+# - 投资范围仅包含少量目前仍存在的基金。
+#
+# **下一步：** [`05_factor_allocation_evidence`](05_factor_allocation_evidence.ipynb) 将检验资产特征是否能够解释后续收益。第17.4节介绍基线配置方法中的 Kelly 头寸规模。

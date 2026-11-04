@@ -1,4 +1,4 @@
-"""Assemble cached and freshly trained CV results under one selection contract."""
+"""按照统一的选择约定汇总缓存的和新训练得到的 CV 结果。"""
 
 from __future__ import annotations
 
@@ -41,13 +41,11 @@ def assemble_cv_result(
     training_log: pl.DataFrame | Iterable[dict[str, Any]] | None = None,
     require_full_coverage: bool = True,
 ) -> dict[str, Any]:
-    """Build the common CV return value and select only comparable checkpoints.
+    """构建通用的 CV 返回值，并且只选择可比较的检查点。
 
-    ``ic_n_days`` is the comparability gate. When it is available, the winner is
-    selected only among checkpoints covering the maximum number of decision dates.
-    This prevents a checkpoint with missing cross-sections from winning on an easier
-    subset. Older registries without ``ic_n_days`` retain their historical raw-IC
-    selection behavior.
+    ``ic_n_days`` 是可比性门槛。若该字段可用，则只在覆盖最多决策日期的检查点中
+    选出胜者。这样可避免某个缺失部分横截面的检查点因只覆盖较容易的子集而获胜。
+    缺少 ``ic_n_days`` 的旧注册表仍保留历史上的原始 IC 选择行为。
     """
     curve_df = _as_frame(curves)
     if curve_df.is_empty():
@@ -116,9 +114,8 @@ def assemble_cv_result(
             )
 
     if eligible.is_empty():
-        # Report the scored-day counts: ic_n_days == 0 for every checkpoint means no
-        # decision date reached the cross-sectional IC min_obs threshold, which is a
-        # universe-too-small problem rather than a training failure.
+        # 报告参与评分的日期数：如果所有检查点的 ic_n_days 均为 0，表示没有任何决策
+        # 日期达到横截面 IC 的 min_obs 门槛；这是标的池过小，而非训练失败。
         scored = curve_df.select("config", "epoch", "ic_mean", "ic_n_days").to_dicts()
         raise ValueError(
             "No finite, full-coverage checkpoint is available for selection. "
@@ -205,7 +202,7 @@ def rebuild_cv_result_from_registry(
     require_full_coverage: bool = True,
     training_specs: Mapping[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Rebuild the training-path result contract without training or writes."""
+    """不进行训练或写入，重建训练流程的结果约定。"""
     curves: list[dict[str, Any]] = []
     prediction_frames: list[pl.DataFrame] = []
     missing_configs: list[str] = []
@@ -294,7 +291,7 @@ def combine_cv_results(
     entity_col: str,
     require_full_coverage: bool = True,
 ) -> dict[str, Any]:
-    """Combine disjoint cached and fresh results into one comparable leaderboard."""
+    """合并互不重叠的缓存结果和新结果，形成可比较的统一排名表。"""
     metadata: dict[str, dict[str, Any]] = {}
     for result in results:
         for row in result.get("grid_results", []):

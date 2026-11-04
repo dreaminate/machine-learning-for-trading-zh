@@ -14,34 +14,36 @@
 # ---
 
 # %% [markdown]
-# # S&P 100 SEC Filings: Data Overview
+# <a id="sp-100-sec-filings-data-overview"></a>
 #
-# **Chapter 23: Knowledge Graphs for Financial AI**
+# # S&P 100 SEC 申报文件：数据概览
+#
+# **第 23 章：金融 AI 知识图谱**
 #
 # **Docker image**: `ml4t`
 #
-# This notebook loads pre-downloaded 10-K and 8-K filings for S&P 100 companies
-# and previews the data that feeds the knowledge graph construction pipeline.
+# 本 Notebook 加载预先下载的 S&P 100 公司 10-K 和 8-K 申报文件，并预览知识图谱
+# 构建流程使用的数据。
 #
-# **Learning Objectives**:
-# - Understand the scale and structure of SEC filing data for KG construction
-# - Inspect text excerpt quality (supplier mentions, event descriptions)
-# - Verify data coverage across companies and years
+# **学习目标**：
+# - 了解用于知识图谱构建的 SEC 申报文件数据规模和结构。
+# - 检查文本摘录质量（供应商提及、事件描述）。
+# - 核验数据在不同公司和年份中的覆盖情况。
 #
-# **Book Reference**: Chapter 23, Section 23.2 (Constructing Financial Knowledge Graphs)
+# **书中对应内容**：第 23 章第 23.2 节（构建金融知识图谱）
 #
-# **Data Download**: Filing data is acquired via the unified SEC download script:
+# **数据下载**：申报文件数据通过统一的 SEC 下载脚本获取：
 # ```bash
 # uv run python data/equities/fundamentals/filings_download.py --form 10-K --universe sp100 --years 2020-2025
 # uv run python data/equities/fundamentals/filings_download.py --form 8-K --universe sp100 --years 2020-2025
 # ```
-# See Chapter 4 for details on SEC EDGAR data acquisition.
+# SEC EDGAR 数据获取的详情见第 4 章。
 #
-# **Prerequisites**: Run the SEC filing download script above, or use the staged
-# parquet artifacts from the data bundle (loaded here via `load_sec_filings`).
+# **前置条件**：运行上方 SEC 申报文件下载脚本，或使用数据包中准备好的 Parquet
+# 数据文件（本 Notebook 通过 `load_sec_filings` 加载）。
 
 # %%
-"""Preview S&P 100 SEC filings for the knowledge graph pipeline."""
+"""预览知识图谱流程使用的 S&P 100 SEC 申报文件。"""
 
 import json
 import logging
@@ -60,15 +62,17 @@ logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 MAX_DISPLAY = 10
 
 # %% [markdown]
-# ### Input Contract
+# <a id="input-contract"></a>
 #
-# The staged Parquet files must preserve the required filing schema, unique
-# symbol-accession keys, consistent form labels, and exact text-length metadata.
+# ### 输入约定
+#
+# 准备好的 Parquet 文件必须保留所需申报文件模式、唯一的 symbol-accession 键、一致的
+# 表格类型标签，以及准确的文本长度元数据。
 
 
 # %%
 def validate_filings(filings: pl.DataFrame, expected_form: str) -> None:
-    """Fail when a staged filing table violates its reader-facing contract."""
+    """准备好的申报文件表若违反读取端约定，则报错。"""
     required = {
         "symbol",
         "cik",
@@ -89,10 +93,11 @@ def validate_filings(filings: pl.DataFrame, expected_form: str) -> None:
 
 
 # %% [markdown]
-# ## 10-K Annual Reports
+# <a id="10-k-annual-reports"></a>
 #
-# Annual reports contain supplier relationships, risk factors, and business
-# descriptions that feed the supply chain knowledge graph.
+# ## 10-K 年度报告
+#
+# 年度报告包含供应商关系、风险因素和业务描述，可用于构建供应链知识图谱。
 
 # %%
 filings_10k = load_sec_filings("10-K", universe="sp100")
@@ -109,10 +114,11 @@ print(f"Avg text per filing: {filings_10k['text_length'].mean():,.0f} chars")
 filings_10k.select(pl.exclude("text")).head(MAX_DISPLAY)
 
 # %% [markdown]
-# ## 8-K Event Filings
+# <a id="8-k-event-filings"></a>
 #
-# Current reports contain discrete corporate events (M&A, leadership changes,
-# material agreements) used for temporal knowledge graph construction.
+# ## 8-K 事件申报文件
+#
+# 当前报告包含离散的公司事件（并购、领导层变动、重要协议），可用于构建时序知识图谱。
 
 # %%
 filings_8k = load_sec_filings("8-K", universe="sp100")
@@ -125,9 +131,11 @@ print(f"Avg text: {filings_8k['text_length'].mean():,.0f} chars")
 filings_8k.select(pl.exclude("text")).head(MAX_DISPLAY)
 
 # %% [markdown]
-# ## Coverage Matrix
+# <a id="coverage-matrix"></a>
 #
-# Which companies have 10-K filings for which years?
+# ## 覆盖矩阵
+#
+# 哪些公司在哪些年份提交了 10-K？
 
 # %%
 if "year" in filings_10k.columns:
@@ -138,22 +146,21 @@ if "year" in filings_10k.columns:
     )
 
 # %% [markdown]
-# ### Filing coverage
+# <a id="filing-coverage"></a>
 #
-# One cell per company-year. Two details decide whether the picture is
-# readable, and the notebook got both wrong before this pass.
+# ### 申报文件覆盖情况
 #
-# **The columns have to be put in year order.** `pivot(on="year")` returns
-# columns in the order the years happen to appear in the frame, which after a
-# `unique()` is arbitrary - here it came out 2022, 2024, 2025, 2020, 2023,
-# 2021 - while the axis was labelled with a sorted year list. Every column in
-# the rendered heatmap carried the wrong year, and the one company with a gap
-# appeared to be missing the wrong ones.
+# 每个公司—年份组合对应一个单元格。以下两项决定图表是否可读，而本 Notebook 在
+# 本次修正前两项都处理错误。
 #
-# **The rows have to be ordered so the gaps are visible.** The panel is nearly
-# complete, so a few missing cells among six hundred, in alphabetical order,
-# are a scatter of pixels nobody will find. Sorting by coverage puts the
-# incomplete companies at the top where the chart can be read.
+# **各列必须按年份排序。** `pivot(on="year")` 按年份在数据框中出现的顺序生成列；
+# 而经过 `unique()` 后，这一顺序可能是任意的。本例中实际顺序为 2022、2024、2025、
+# 2020、2023、2021，但坐标轴标签使用了排序后的年份列表。结果热力图的每一列都标错
+# 年份，而有缺漏的一家公司也看起来缺失了错误年份。
+#
+# **各行须排序，以便看出数据缺漏。** 面板几乎完整，因此按字母顺序排列的 600 多个
+# 单元中少量空值会散落在图上，很难发现。按覆盖率排序可以将数据不完整的公司置于
+# 图表顶部，方便阅读。
 
 # %%
 if "year" in filings_10k.columns:
@@ -164,7 +171,7 @@ if "year" in filings_10k.columns:
         .with_columns(pl.lit(1).alias("present"))
         .pivot(index="symbol", on="year", values="present")
         .fill_null(0)
-        # Column order comes from the pivot, not from the data. Name the years.
+        # 列顺序来自数据透视操作，而非原始数据，因此需明确指定年份列名。
         .select("symbol", *[str(year) for year in years])
         .with_columns(pl.sum_horizontal([str(year) for year in years]).alias("years_present"))
         .sort(["years_present", "symbol"])
@@ -202,18 +209,17 @@ if "year" in filings_10k.columns:
     )
 
 # %% [markdown]
-# A missing cell is a coverage fact and not evidence about its cause. A company
-# can be absent because it joined the index late, because it changed its filer
-# identity, or because the download missed it, and the panel cannot tell those
-# apart. Downstream work should carry the gap rather than impute a filing into
-# it.
+# 空单元格表示覆盖缺失，但不能据此判断原因。公司可能因较晚加入指数、申报主体标识
+# 发生变化或下载遗漏而缺失，面板无法区分这些情况。下游分析应保留缺口，而非臆造一份
+# 申报文件填补。
 
 # %% [markdown]
-# ## Text Length Distribution
+# <a id="text-length-distribution"></a>
 #
-# Compare text excerpt lengths between 10-K and 8-K filings. 10-K filings
-# provide longer narrative sections (supplier mentions, risk factors) while
-# 8-K filings are shorter event disclosures.
+# ## 文本长度分布
+#
+# 比较 10-K 和 8-K 申报文件摘录长度。10-K 包含较长的叙述章节（供应商提及、风险因素），
+# 而 8-K 是较短的事件披露文件。
 
 # %%
 fig, ax = plt.subplots(figsize=FIGSIZE["single"], constrained_layout=True)
@@ -252,18 +258,19 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The 10-K spikes are the download's fixed extraction windows rather than a
-# property of annual reports - `01_sec_filing_pipeline` in chapter 22 takes
-# that apart. The 8-K distribution is spread because event disclosures vary in
-# length and the 8-K rule keeps the opening rather than a fixed window.
+# 10-K 长度峰值来自下载脚本使用的固定摘录窗口，而非年度报告本身的属性；第 22 章的
+# `01_sec_filing_pipeline` 会对此进行分析。8-K 长度分布较宽，是因为事件披露长度
+# 各不相同，且 8-K 的截取规则保留开篇，而非固定长度窗口。
 #
-# So length is a diagnostic of the extraction, not a measure of how much a
-# filing says, and it is not comparable across the two forms.
+# 因此，长度用于诊断抽取过程，而非衡量申报文件的信息量；两种表格类型的文本长度
+# 也不可直接比较。
 
 # %% [markdown]
-# ## Text Quality Check
+# <a id="text-quality-check"></a>
 #
-# Preview text excerpts to verify supplier mention extraction works.
+# ## 文本质量检查
+#
+# 预览文本摘录，以确认供应商提及内容的抽取有效。
 
 # %%
 sample = filings_10k.filter(pl.col("text_length") > 5000).head(3)
@@ -273,22 +280,20 @@ for row in sample.iter_rows(named=True):
     print(row["text"][:500] + "...")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. 10-K filings provide structured annual narratives - supplier mentions and
-#    risk factors are the primary input for supply chain KG construction
-# 2. 8-K filings capture discrete events - M&A, leadership, material agreements
-#    feed the temporal edge layer
-# 3. Coverage is nearly complete, but gaps remain explicit rather than imputed
-# 4. Fixed extraction windows make text length a pipeline diagnostic, not a
-#    direct measure of filing informativeness
-# 5. A pivot returns its columns in whatever order the data supplied them.
-#    Labelling those columns from a separately sorted list mislabels every one
-#    of them, and a heatmap gives no hint that it happened - name the columns
-#    when you select them
+# ## 主要结论
 #
-# **Next**: [`02_supply_chain_kg_construction`](02_supply_chain_kg_construction.ipynb)
-# extracts supply-chain relations from these filings with a local LLM.
+# 1. 10-K 申报文件提供结构化年度叙述；供应商提及和风险因素是构建供应链知识图谱的
+#    主要输入。
+# 2. 8-K 申报文件记录离散事件；并购、领导层变动和重要协议为时序边提供内容。
+# 3. 数据覆盖范围几乎完整，但仍有缺口；应明确保留这些缺口，而非臆造数据填补。
+# 4. 固定摘录窗口使文本长度成为流程诊断指标，而非衡量申报文件信息量的直接指标。
+# 5. 数据透视产生的列顺序由输入数据决定。若使用另一个排序列表为列添加标签，则会
+#    将每一列标错，而且热力图不会显示这个错误；应在选取数据列时同时指定名称。
+#
+# **下一步**：[`02_supply_chain_kg_construction`](02_supply_chain_kg_construction.ipynb) 使用
+# 本地 LLM 从这些申报文件中抽取供应链关系。
 
 # %%
 completion_record = {

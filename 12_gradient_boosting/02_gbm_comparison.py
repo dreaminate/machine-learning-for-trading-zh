@@ -14,36 +14,40 @@
 # ---
 
 # %% [markdown]
-# # GBM Library Benchmark: sklearn vs XGBoost vs LightGBM vs CatBoost
+# <a id="gbm-library-benchmark-sklearn-vs-xgboost-vs-lightgbm-vs-catboost"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # GBM 程序库基准比较：sklearn、XGBoost、LightGBM 与 CatBoost
 #
-# **Chapter 12, Section 12.2**: The Workhorse - Gradient Boosting Machines
+# **Docker 镜像**：`ml4t-gpu`
 #
-# ## Purpose
-# This notebook benchmarks four gradient boosting implementations across CPU and
-# GPU, measuring accuracy (IC), training time, and memory consumption. The goal
-# is to provide practitioners with concrete data for library selection rather
-# than relying on conventional wisdom.
+# **第 12 章，第 12.2 节**：主力方法——Gradient Boosting Machines
 #
-# ## Learning Objectives
-# - Compare sklearn HistGradientBoosting, XGBoost, LightGBM, and CatBoost
-# - Measure GPU speedup on a real financial dataset
-# - Understand how model complexity (light/medium/heavy presets) affects the
-#   accuracy–speed–memory tradeoff
-# - Demonstrate monotonic constraints and SHAP dependence analysis
+# <a id="purpose"></a>
 #
-# ## Cross-References
-# - **Section 12.2**: Library comparison and GPU training discussion
-# - **Related**: `04_optuna_tuning` for hyperparameter optimization
-# - **Related**: `08_shap_analysis` for SHAP fundamentals
+# ## 目的
+# 本 notebook 在 CPU 和 GPU 上对四种梯度提升实现进行基准测试，衡量准确性（IC）、训练时间和内存消耗。其目标是为从业者选择程序库提供具体数据，而非依赖普遍认知。
+#
+# <a id="learning-objectives"></a>
+#
+# ## 学习目标
+# - 比较 sklearn HistGradientBoosting、XGBoost、LightGBM 和 CatBoost
+# - 在真实金融数据集上测量 GPU 加速效果
+# - 理解模型复杂度（轻量/中等/重型预设）如何影响准确率、速度和内存之间的权衡
+# - 演示单调约束和 SHAP 依赖分析
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉参考
+# - **第 12.2 节**：程序库比较与 GPU 训练讨论
+# - **相关内容**：超参数优化见 `04_optuna_tuning`
+# - **相关内容**：SHAP 基础见 `08_shap_analysis`
 
 # %%
-"""GBM Library Benchmark - compare sklearn, XGBoost, LightGBM and CatBoost on accuracy, speed and memory."""
+"""GBM 程序库基准测试：比较 sklearn、XGBoost、LightGBM 和 CatBoost 的准确率、速度与内存消耗。"""
 
-# Import torch before ml4t.diagnostic, which transitively dlopens the older system
-# `libcudart.so.12` and wins symbol resolution; a torch import after that fails on
-# `undefined symbol: cudaGetDriverEntryPointByVersion`.
+# 在导入 ml4t.diagnostic 之前先导入 torch。前者会间接 dlopen 系统旧版
+# `libcudart.so.12`，并优先占用符号解析；之后再导入 torch 会因
+# `undefined symbol: cudaGetDriverEntryPointByVersion` 报错。
 import gc
 import os
 import subprocess
@@ -65,9 +69,7 @@ from case_studies.utils.gbm import (
     load_gbm_config,
 )
 
-# LightGBM records synthetic feature names when fitted on an array with an eval_set,
-# and sklearn then warns at every predict on an array that has none to compare. One
-# message, not the category: the fit and the predictions are unaffected.
+# LightGBM 在使用数组和 eval_set 拟合时会记录合成特征名；之后对不含可比较特征名的数组进行 predict 时，sklearn 会反复发出警告。只屏蔽这条具体消息，不屏蔽整个警告类别，因为模型拟合和预测不受影响。
 warnings.filterwarnings(
     "ignore",
     message="X does not have valid feature names",
@@ -96,19 +98,17 @@ from utils.paths import get_chapter_dir
 from utils.reproducibility import set_global_seeds
 from utils.style import COLOR_CYCLER, show_with_alt
 
-# One colour per library, shared across the CPU and GPU figures. COLOR_CYCLER's first
-# four entries separate perceptually; blue, slate and neutral all read as near-navy and
-# are indistinguishable in a grouped bar chart.
+# 每个程序库使用一种颜色，CPU 和 GPU 图表保持一致。COLOR_CYCLER 的前四种颜色在视觉上可区分；蓝色、板岩色和中性色都接近海军蓝，在分组柱状图中难以辨认。
 LIB_COLORS = {
-    "sklearn_hgb": COLOR_CYCLER[0],  # navy
-    "xgboost": COLOR_CYCLER[1],  # gold
-    "lightgbm": COLOR_CYCLER[2],  # copper
-    "catboost": COLOR_CYCLER[3],  # green
+    "sklearn_hgb": COLOR_CYCLER[0],  # 海军蓝
+    "xgboost": COLOR_CYCLER[1],  # 金色
+    "lightgbm": COLOR_CYCLER[2],  # 铜色
+    "catboost": COLOR_CYCLER[3],  # 绿色
 }
 
 
 def report_no_gpu(section: str) -> None:
-    """Say a GPU section produced nothing, so an empty section reads as an absence."""
+    """说明 GPU 章节未产生结果，避免空白章节被误认为缺失。"""
     display(
         Markdown(
             f"**{section}**: no GPU was detected in this run, so this "
@@ -118,16 +118,17 @@ def report_no_gpu(section: str) -> None:
 
 
 # %% [markdown]
-# ### GPU Detection
-# Probe NVIDIA GPU availability and test each GBM library's GPU backend.
-# This determines which benchmark configurations to include.
+# <a id="gpu-detection"></a>
+#
+# ### 检测 GPU
+# 探测 NVIDIA GPU 是否可用，并测试各 GBM 程序库的 GPU 后端，以确定纳入哪些基准配置。
 
 
 # %%
 def detect_gpu_capabilities() -> dict[str, Any]:
-    """Detect available GPU backends for each GBM library.
+    """检测各 GBM 程序库可用的 GPU 后端。
 
-    Probes NVIDIA GPU via nvidia-smi, then tests tiny fits for each library.
+    先通过 nvidia-smi 探测 NVIDIA GPU，再对每个程序库进行小规模拟合测试。
     """
     caps: dict[str, Any] = {
         "has_nvidia": False,
@@ -191,12 +192,10 @@ def detect_gpu_capabilities() -> dict[str, Any]:
 # %% tags=["parameters"]
 CASE_STUDY = "etfs"
 LABEL = "fwd_ret_21d"
-# 0 = all symbols
+# 0 = 全部标的
 MAX_SYMBOLS = 0
 SEED = 42
-# Cap parallelism to mirror a representative reader machine. All libraries
-# are forced to N_JOBS threads; this also requires invoking with
-# OMP_NUM_THREADS=N_JOBS so sklearn_hgb's OpenMP path is bounded too.
+# 限制并行度，以模拟一般读者使用的机器。所有程序库都被限制为 N_JOBS 个线程；同时还必须以 OMP_NUM_THREADS=N_JOBS 运行，以限制 sklearn_hgb 的 OpenMP 路径。
 N_JOBS = 8
 
 
@@ -208,10 +207,11 @@ OUTPUT_DIR = CHAPTER_DIR / "output" / "benchmark"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1. GPU Detection
+# <a id="1-gpu-detection"></a>
 #
-# We probe the system for GPU availability. XGBoost and LightGBM use CUDA
-# directly; CatBoost has its own GPU backend. sklearn does not support GPU.
+# ## 1. GPU 检测
+#
+# 我们探测系统的 GPU 可用性。XGBoost 和 LightGBM 直接使用 CUDA；CatBoost 有自己的 GPU 后端。sklearn 不支持 GPU。
 
 # %%
 gpu_caps = detect_gpu_capabilities()
@@ -238,15 +238,15 @@ else:
     print("No NVIDIA GPU detected; running the CPU-only benchmark")
 
 # %% [markdown]
-# ## 2. Load Benchmark Data
+# <a id="2-load-benchmark-data"></a>
 #
-# We use the ETF dataset (99 symbols, ~251K rows, 71 features) as the benchmark
-# target. A single walk-forward fold avoids CV overhead while producing a
-# realistic train/test split.
+# ## 2. 加载基准数据
+#
+# 我们使用 ETF 数据集作为基准目标（99 个标的，约 25.1 万行，71 个特征）。使用单个 walk-forward 折可避免交叉验证开销，同时生成符合实际的训练/测试切分。
 
 # %%
 mds = load_modeling_dataset(CASE_STUDY, LABEL, max_symbols=MAX_SYMBOLS)
-split = mds.splits[0]  # First fold only
+split = mds.splits[0]  # 仅使用第一折
 df = mds.dataset.to_pandas()
 date_col = mds.date_col
 FEATURE_COLS = mds.feature_names
@@ -265,7 +265,7 @@ symbols_train = df.loc[train_mask, primary_entity_col].values
 dates_test = df.loc[test_mask, date_col].values
 symbols_test = df.loc[test_mask, primary_entity_col].values
 
-# Drop NaN labels
+# 删除 NaN 标签
 train_valid = np.isfinite(y_train)
 test_valid = np.isfinite(y_test)
 X_train, y_train = X_train[train_valid], y_train[train_valid]
@@ -284,15 +284,16 @@ print(f"  Features: {len(FEATURE_COLS)}")
 
 
 # %% [markdown]
-# ## 3. Benchmark Infrastructure
+# <a id="3-benchmark-infrastructure"></a>
 #
-# We define the benchmark grid: 4 libraries × 3 presets × {CPU, GPU}.
-# Memory is tracked via RSS delta (process resident memory before/after training).
+# ## 3. 基准测试基础设施
+#
+# 我们定义基准网格：4 个程序库 × 3 种预设 × {CPU, GPU}。通过 RSS 差值（训练前后进程驻留内存变化）追踪内存使用量。
 
 
 # %%
 def get_rss_mb() -> float:
-    """Current process RSS in MB."""
+    """返回当前进程的 RSS（单位：MB）。"""
     return psutil.Process().memory_info().rss / 1e6
 
 
@@ -300,7 +301,7 @@ def get_rss_mb() -> float:
 CPU_LIBRARIES = ["sklearn_hgb", "xgboost", "lightgbm", "catboost"]
 PRESET_NAMES = ["light", "medium", "heavy"]
 
-# Build benchmark grid
+# 构建基准网格
 benchmark_grid = []
 for preset in PRESET_NAMES:
     for lib in CPU_LIBRARIES:
@@ -313,16 +314,17 @@ n_cpu = sum(1 for r in benchmark_grid if r["device"] == "cpu")
 n_gpu = sum(1 for r in benchmark_grid if r["device"] == "cuda")
 print(f"Benchmark grid: {len(benchmark_grid)} configurations ({n_cpu} CPU + {n_gpu} GPU)")
 
-# Show preset configurations
+# 显示预设配置
 for name in PRESET_NAMES:
     cfg = load_gbm_config(name)
     print(f"  {name:8s}: {cfg['n_trees']} trees, depth={cfg['max_depth']}, lr={cfg['lr']}")
 
 # %% [markdown]
-# ## 4. Run Benchmark
+# <a id="4-run-benchmark"></a>
 #
-# Each configuration trains on the full training set and predicts on the test
-# set. We record IC, wall-clock training time, and RSS memory delta.
+# ## 4. 运行基准测试
+#
+# 每种配置都在完整训练集上进行训练，并在测试集上预测。我们记录 IC、实际训练耗时和 RSS 内存差值。
 
 # %%
 results = []
@@ -332,19 +334,19 @@ for i, run in enumerate(benchmark_grid):
     config = load_gbm_config(preset)
     label = f"{lib}/{preset}/{device}"
 
-    # Create model and cap parallelism to N_JOBS across libraries
+# 创建模型，并将各程序库的并行度限制为 N_JOBS
     model = create_model(lib, config, device=device)
     if lib in ("xgboost", "lightgbm"):
         model.set_params(n_jobs=N_JOBS)
     elif lib == "catboost":
         model.set_params(thread_count=N_JOBS)
-    # sklearn_hgb honours OMP_NUM_THREADS (set in the run environment)
+# sklearn_hgb 会遵守运行环境中设置的 OMP_NUM_THREADS
 
-    # Force garbage collection before measuring memory
+# 测量内存前强制执行垃圾回收
     gc.collect()
     rss_before = get_rss_mb()
 
-    # Train and time
+# 训练并计时
     t0 = time.perf_counter()
     model.fit(X_train, y_train)
     elapsed = time.perf_counter() - t0
@@ -352,9 +354,7 @@ for i, run in enumerate(benchmark_grid):
     rss_after = get_rss_mb()
     mem_delta = max(0, rss_after - rss_before)
 
-    # Predict and time (separate from IC computation so we measure raw inference)
-    # First call is a warm-up to amortise any first-prediction allocations;
-    # second call is the timed measurement. Throughput reported in rows/sec.
+# 进行预测并计时（与 IC 计算分开，以便测量原始推理速度）。第一次调用用于预热并分摊首次预测时的分配开销；第二次调用进行实际计时。吞吐量以行/秒报告。
     _ = model.predict(X_test[: min(1024, len(X_test))])
     t1 = time.perf_counter()
     y_pred_test = model.predict(X_test)
@@ -391,30 +391,29 @@ for i, run in enumerate(benchmark_grid):
         f"fit={elapsed:6.2f}s  pred={predict_test_elapsed:.4f}s ({predict_throughput / 1e3:5.1f}k rows/s)  {mem_delta:5.0f} MB"
     )
 
-    # Free model to avoid memory accumulation
+# 释放模型，避免内存累积
     del model
     gc.collect()
 
 print(f"\nCompleted {len(results)} benchmark runs")
 
 # %%
-# Save raw benchmark results
+# 保存原始基准结果
 results_df = pl.DataFrame(results)
 benchmark_path = OUTPUT_DIR / "gbm_benchmark.parquet"
 results_df.write_parquet(benchmark_path)
-# Print a repo-relative path so the notebook output carries no machine- or
-# container-absolute path (e.g. /app/... under Docker).
+# 打印相对仓库根目录的路径，避免 notebook 输出包含依赖机器或容器的绝对路径（例如 Docker 容器中的 /app/...）。
 print(f"Saved benchmark results to {benchmark_path.relative_to(CHAPTER_DIR.parent)}")
 
 # %% [markdown]
-# ## 5. Accuracy Results (IC)
+# <a id="5-accuracy-results-ic"></a>
 #
-# Test-set IC by library, preset and device. On one fold, a difference of this size
-# is not a difference: nothing here carries an interval, so read the table for the
-# sign and the spread rather than for an ordering.
+# ## 5. 准确率结果（IC）
+#
+# 按程序库、预设和设备呈现测试集 IC。仅有一个折时，这种大小的差异不能据此判定方法不同：这里没有区间估计，因此应关注表中的符号和离散程度，而非进行排名。
 
 # %%
-# IC pivot: library × preset, CPU only
+# IC 透视表：程序库 × 预设，仅 CPU
 ic_cpu = (
     results_df.filter(pl.col("device") == "cpu")
     .pivot(on="library", index="preset", values="test_ic")
@@ -424,7 +423,7 @@ ic_cpu
 
 # %%
 if HAS_GPU:
-    # IC comparison: CPU vs GPU for each library
+    # 各程序库的 IC 比较：CPU 与 GPU
     ic_device = (
         results_df.filter(pl.col("library").is_in(GPU_LIBRARIES))
         .pivot(on="device", index=["library", "preset"], values="test_ic")
@@ -435,28 +434,18 @@ if HAS_GPU:
     display(ic_device)
 
 # %% [markdown]
-# **Interpretation**: on a single walk-forward fold of the ETF universe, every
-# library and preset lands at a negative test IC; the table above gives the range.
-# That is not a judgement on the GBM family. It is what an untuned 21-day return
-# regression on noisy ETF features does out of sample, which is the assumption
-# under test here.
-# The benchmark is informative for *engineering* (timing, memory, GPU behavior
-# below); accuracy claims should be made on multi-fold CV with tuned hyper-
-# parameters (notebook `04_optuna_tuning`). CPU and GPU versions of the same
-# library can produce different predictions due to floating-point precision
-# (GPU histogram binning typically uses FP32), so the IC differences between
-# CPU and CUDA columns above illustrate this and are not implementation bugs.
+# **解读**：在 ETF 范围的单个 walk-forward 折上，所有程序库和预设的测试 IC 均为负值；具体范围见上表。这并不代表 GBM 家族的表现不佳，而是说明针对噪声较大的 ETF 特征，未经调优的 21 日收益回归在样本外表现如何；这正是本基准所检验的假设。
+# 本基准可用于比较*工程表现*（下文的耗时、内存和 GPU 行为）；准确率结论则应基于多折 CV 和调优后的超参数（见 notebook `04_optuna_tuning`）。同一程序库的 CPU 和 GPU 版本可能因浮点精度而产生不同预测（GPU 直方图分箱通常使用 FP32），因此上方 CPU 与 CUDA 列中的 IC 差异正体现了这一点，不是实现错误。
 
 # %% [markdown]
-# ## 6. Training Time Results
+# <a id="6-training-time-results"></a>
 #
-# Wall-clock training time reveals hardware and algorithmic efficiency.
-# LightGBM's histogram method is typically fastest on CPU at moderate
-# thread counts; GPU provides the largest speedup for CatBoost and
-# XGBoost on larger tree counts.
+# ## 6. 训练时间结果
+#
+# 实际训练耗时反映硬件与算法效率。在中等线程数下，LightGBM 的直方图方法通常在 CPU 上最快；当树数量较多时，CatBoost 和 XGBoost 从 GPU 获得的加速最大。
 
 # %%
-# Time pivot: library × preset, CPU
+# 耗时透视表：程序库 × 预设，仅 CPU
 time_cpu = (
     results_df.filter(pl.col("device") == "cpu")
     .pivot(on="library", index="preset", values="time_s")
@@ -465,16 +454,11 @@ time_cpu = (
 time_cpu
 
 # %% [markdown]
-# **CPU-thread setup.** Every model is constructed with `N_JOBS=8`
-# (`n_jobs=8` for XGBoost/LightGBM, `thread_count=8` for CatBoost) and the
-# script is invoked with `OMP_NUM_THREADS=8` so the scikit-learn
-# HistGradientBoosting path is bounded too. Eight threads is a
-# representative reader machine; per-tree split decisions are independent
-# of thread count, only wall times move.
+# **CPU 线程设置。** 每个模型均使用 `N_JOBS=8` 构建（XGBoost/LightGBM 设置 `n_jobs=8`，CatBoost 设置 `thread_count=8`），并以 `OMP_NUM_THREADS=8` 调用脚本，从而限制 scikit-learn HistGradientBoosting 路径的线程数。八线程代表普通读者使用的机器；每棵树的划分决策不受线程数影响，变化的只有耗时。
 
 # %%
 if HAS_GPU:
-    # GPU speedup ratios
+    # GPU 加速比
     cpu_times = results_df.filter(
         (pl.col("device") == "cpu") & pl.col("library").is_in(GPU_LIBRARIES)
     ).select(["library", "preset", "time_s"])
@@ -491,15 +475,14 @@ if HAS_GPU:
     display(speedup)
 
 # %% [markdown]
-# ## 7. Prediction Speed
+# <a id="7-prediction-speed"></a>
 #
-# Inference latency matters in two production settings: walk-forward backtesting
-# (millions of predict calls across folds) and live trading (per-bar latency at
-# rebalance). We report wall-clock `predict()` time on the held-out test set and
-# the equivalent rows-per-second throughput, separately for CPU and GPU.
+# ## 7. 预测速度
+#
+# 推理延迟在两种生产场景下尤为重要：walk-forward 回测（跨多折需要数百万次 predict 调用）和实盘交易（再平衡时每根 bar 的延迟）。我们分别报告 CPU 和 GPU 在留出测试集上的实际 `predict()` 耗时，以及等价的每秒行处理量。
 
 # %%
-# Prediction time pivot: library × preset, CPU
+# 预测耗时透视表：程序库 × 预设，仅 CPU
 predict_cpu = (
     results_df.filter(pl.col("device") == "cpu")
     .pivot(on="library", index="preset", values="predict_test_s")
@@ -508,7 +491,7 @@ predict_cpu = (
 predict_cpu
 
 # %%
-# Prediction throughput in rows per second, which compares across presets.
+# 预测吞吐量以行/秒计量，可用于跨预设比较。
 throughput_cpu = (
     results_df.filter(pl.col("device") == "cpu")
     .pivot(on="library", index="preset", values="predict_rows_per_s")
@@ -520,7 +503,7 @@ throughput_cpu
 if not HAS_GPU:
     report_no_gpu("CPU against GPU prediction speed")
 else:
-    # Prediction speedup for the libraries that ship a GPU build.
+    # 提供 GPU 构建版本的程序库之预测加速比。
     cpu_pred = results_df.filter(
         (pl.col("device") == "cpu") & pl.col("library").is_in(GPU_LIBRARIES)
     ).select(["library", "preset", pl.col("predict_test_s").alias("cpu_predict_s")])
@@ -535,27 +518,14 @@ else:
     display(predict_speedup)
 
 # %% [markdown]
-# **Interpretation**: Prediction speed depends on the number of trees, tree
-# depth, and the library's inference implementation. CatBoost uses *symmetric
-# (oblivious) trees* which collapse each prediction to a bitwise path lookup,
-# making inference deterministic and often the fastest at moderate tree counts.
-# XGBoost and LightGBM walk asymmetric trees and have similar CPU inference
-# costs. GPU `predict()` is rarely worth the launch overhead for batch
-# inference at the row counts of a typical case study, and the speedups above
-# are smaller than the training speedups in §6 and can be below 1× for small
-# batches.
+# **解读**：预测速度取决于树的数量、深度和程序库的推理实现。CatBoost 使用*对称（oblivious）树*，将每个预测转为位级路径查找，使推理过程具有确定性，并且在树数量适中时通常最快。XGBoost 和 LightGBM 遍历非对称树，CPU 推理成本相近。对于典型案例研究的行数，批量推理时 GPU `predict()` 通常不值得支付启动开销；上方的加速幅度小于 §6 中的训练加速，小批量时甚至可能低于 1×。
 
 # %% [markdown]
-# ## 8. Memory Results
+# <a id="8-memory-results"></a>
 #
-# RSS delta (resident memory before vs after `fit`) is a crude lower bound on
-# training memory: native C/CUDA allocations and memory the allocator has already
-# reserved or that `gc` reclaims mid-measurement do not show up. At these dataset
-# sizes the delta is dominated by allocator/gc timing rather than steady-state
-# model size: most cells read zero and the few non-zero values do not rank presets
-# or libraries in any stable way. Read this panel as "training here fits
-# comfortably in a few hundred MB", not as a memory ranking; use a dedicated
-# profiler (or peak RSS) if you need to size hardware.
+# ## 8. 内存使用结果
+#
+# RSS 差值（`fit` 前后驻留内存的变化）只是训练内存的粗略下限：原生 C/CUDA 分配，以及分配器已预留的内存或测量期间由 `gc` 回收的内存，都不会显示出来。在当前数据集规模下，差值主要受分配器和 gc 时机影响，而非稳态模型大小：大多数单元格结果为零，少数非零值也无法稳定地对预设或程序库进行排序。应将本面板解读为“在此设置下训练所需内存约为几百 MB”，而非内存排名；如需估算硬件需求，应使用专门的分析器或 RSS 峰值。
 
 # %%
 mem_cpu = (
@@ -566,10 +536,11 @@ mem_cpu = (
 mem_cpu
 
 # %% [markdown]
-# ## 9. Visualization
+# <a id="9-visualization"></a>
 #
-# Three-panel benchmark summary: accuracy, speed, and memory across all
-# configurations.
+# ## 9. 可视化
+#
+# 三面板基准汇总：展示所有配置的准确率、速度和内存使用量。
 
 # %%
 cpu_df = results_df.filter(pl.col("device") == "cpu").to_pandas()
@@ -579,7 +550,7 @@ colors = LIB_COLORS
 
 fig, axes = plt.subplots(1, 3, figsize=(16, 5))
 
-# Panel (a): Test IC
+# 面板 (a)：测试集 IC
 for lib in lib_order:
     subset = cpu_df[cpu_df["library"] == lib]
     if subset.empty:
@@ -598,7 +569,7 @@ axes[0].set_xlabel("Preset")
 axes[0].set_ylabel("Test IC (Spearman)")
 axes[0].set_title("Test IC by preset")
 
-# Training time, log scale.
+# 训练时间，采用对数刻度。
 for lib in lib_order:
     subset = cpu_df[cpu_df["library"] == lib]
     if subset.empty:
@@ -618,7 +589,7 @@ axes[1].set_ylabel("Training Time (s, log scale)")
 axes[1].set_yscale("log")
 axes[1].set_title("Training time by preset")
 
-# Panel (c): Memory
+# 面板 (c)：内存
 for lib in lib_order:
     subset = cpu_df[cpu_df["library"] == lib]
     if subset.empty:
@@ -653,11 +624,11 @@ if not HAS_GPU:
 else:
     gpu_df = results_df.filter(pl.col("device") == "cuda").to_pandas()
     cpu_gpu_libs = GPU_LIBRARIES
-    gpu_colors = LIB_COLORS  # same hue per library as the CPU figure
+    gpu_colors = LIB_COLORS  # 每个程序库的颜色与 CPU 图表保持一致
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 
-    # CPU against GPU training time.
+    # 比较 CPU 与 GPU 的训练时间。
     for lib in cpu_gpu_libs:
         cpu_sub = cpu_df[(cpu_df["library"] == lib)]
         gpu_sub = gpu_df[(gpu_df["library"] == lib)]
@@ -691,7 +662,7 @@ else:
     axes[0].set_title("Training time, CPU faded against GPU solid")
     axes[0].legend(fontsize=7, ncol=2)
 
-    # Panel (b): GPU speedup
+    # 面板 (b)：GPU 加速比
     speedup_pd = speedup.to_pandas()
     for lib in cpu_gpu_libs:
         sub = speedup_pd[speedup_pd["library"] == lib]
@@ -725,26 +696,15 @@ else:
     )
 
 # %% [markdown]
-# ## 10. GPU Speedup at Scale
+# <a id="10-gpu-speedup-at-scale"></a>
 #
-# The ETF benchmark above is small enough (227K training rows) that GPU
-# launch overhead competes with kernel time. We re-run the medium preset
-# on the US Equities Panel (~5M training rows) to demonstrate how dataset
-# scale changes the picture. LightGBM's CUDA backend computes in double precision
-# only: its `gpu_use_dp` toggle "can be used only in OpenCL implementation
+# ## 10. 大规模数据下的 GPU 加速
+#
+# 上方 ETF 基准规模较小（训练数据为 22.7 万行），GPU 启动开销会与内核运行时间相互抵消。我们在美国股票面板（约 500 万训练行）上重新运行中等预设，以展示数据规模如何改变结果。LightGBM 的 CUDA 后端只进行双精度计算；其 `gpu_use_dp` 开关 “can be used only in OpenCL implementation
 # (`device_type='gpu'`), in CUDA implementation only double precision is currently
-# supported" (LightGBM docs). A consumer GPU runs FP64 at a small fraction of its
-# FP32 throughput, so LightGBM's CUDA path runs and gains far less from the device
-# than XGBoost or CatBoost.
+# supported”（LightGBM 文档）。消费级 GPU 的 FP64 吞吐量远低于 FP32，因此 LightGBM 的 CUDA 路径能够运行，但相较 XGBoost 或 CatBoost，从 GPU 获得的收益要小得多。
 #
-# > **Run this notebook in the `ml4t-gpu` Docker image.** Only that image
-# > (and `rapids`) ships a LightGBM compiled from source with `-DUSE_CUDA=1`;
-# > the local `uv` venv installs the PyPI wheel, which is CPU/OpenCL-only and
-# > has NO CUDA build. Under `uv`, `detect_gpu_capabilities()` reports
-# > `lightgbm_cuda=False`, the `device=='cuda'` loop skips LightGBM, and its
-# > GPU rows silently vanish. If the GPU detection panel above does not list
-# > all three of xgboost/lightgbm/catboost, you are NOT in the CUDA-LightGBM
-# > image and the GPU numbers are wrong: do not record them.
+# > **请在 `ml4t-gpu` Docker 镜像中运行本 notebook。** 只有该镜像（以及 `rapids`）提供使用 `-DUSE_CUDA=1` 从源码编译的 LightGBM；本地 `uv` 虚拟环境安装的是 PyPI wheel，仅支持 CPU/OpenCL，未构建 CUDA 版本。在 `uv` 环境下，`detect_gpu_capabilities()` 会报告 `lightgbm_cuda=False`，`device=='cuda'` 循环会跳过 LightGBM，其 GPU 行也会因此悄然缺失。如果上方的 GPU 检测面板未列出 xgboost、lightgbm、catboost 三者，说明当前**不在支持 CUDA 的 LightGBM 镜像中**，GPU 数值就是错误的，请勿记录。
 
 # %%
 scale_data_ready = False
@@ -824,36 +784,22 @@ else:
     scale_speedup
 
 # %% [markdown]
-# **Interpretation**: where this run produced the table above, it is this machine on
-# this run and nothing more. What
-# carries beyond it is the reason the three libraries differ, which is
-# architectural rather than incidental: LightGBM's CUDA backend computes in double
-# precision only, and a consumer GPU runs FP64 at a small fraction of its FP32
-# throughput, so LightGBM has the least to gain from the device while often being
-# the quickest of the three on CPU. Read the ratios as a demonstration of that
-# shape, not as numbers to quote: they move with load, thread count and hardware.
-# The smaller ETF panel earlier in the notebook makes the same point from the other
-# side, where launch overhead competes with kernel time and the ordering is less
-# stable.
+# **解读**：上表只反映本次在这台机器上的运行结果，不能外推。可推广的是三种程序库表现不同的原因：差异源于架构，而非偶然因素。LightGBM 的 CUDA 后端只进行双精度计算；消费级 GPU 的 FP64 吞吐量远低于 FP32，因此 LightGBM 从设备中获得的收益最小，尽管它在 CPU 上通常三者中最快。应将加速比解读为这种模式的示范，而非可引用的固定数值，因为结果会随负载、线程数和硬件变化。本 notebook 前面的较小 ETF 面板从另一个角度体现了这一点：GPU 启动开销会与内核时间竞争，排序也就更不稳定。
 #
-# Every CPU row of the scale benchmark runs at `N_JOBS`, the same thread count as the
-# ETF benchmark above, so the comparison is per-thread work at the row count printed
-# with the dataset rather than thread oversubscription on a high-core-count machine.
+# 大规模基准中的每个 CPU 结果都使用 `N_JOBS` 指定的线程数，与上方 ETF 基准相同。因此比较的是数据集中所列行数下的单线程工作量，而非高核心数机器上的线程超额订阅。
 
 # %% [markdown]
-# ## 11. Monotonic Constraints and SHAP Dependence
+# <a id="11-monotonic-constraints-and-shap-dependence"></a>
 #
-# Monotonic constraints force the model to respect a directional relationship:
-# a constrained feature cannot reverse direction. We compare SHAP dependence
-# plots for the same feature with and without a negative monotonic constraint,
-# demonstrating that constraints eliminate spurious local reversals while
-# preserving the overall relationship.
+# ## 11. 单调约束与 SHAP 依赖关系
+#
+# 单调约束要求模型遵循指定方向：受约束特征的影响方向不得反转。我们比较同一特征在施加和未施加负向单调约束时的 SHAP 依赖图，展示约束如何在保留整体关系的同时，消除局部的虚假反转。
 
 # %%
 import lightgbm as lgb
 import shap
 
-# Train unconstrained model
+# 训练无约束模型
 lgb_free = lgb.LGBMRegressor(
     n_estimators=200,
     max_depth=4,
@@ -864,12 +810,12 @@ lgb_free = lgb.LGBMRegressor(
 )
 lgb_free.fit(X_train, y_train)
 
-# Find highest-importance feature for constraint demo
+# 选择重要性最高的特征用于约束演示
 importance = np.array(lgb_free.feature_importances_, dtype=float)
 constraint_idx = int(np.argmax(importance))
 constraint_feature = FEATURE_COLS[constraint_idx]
 
-# Constrained model: negative monotonic on top feature
+# 受约束模型：对排名第一的特征施加负向单调约束
 mc = [0] * len(FEATURE_COLS)
 mc[constraint_idx] = -1
 lgb_constrained = lgb.LGBMRegressor(
@@ -890,7 +836,9 @@ print(f"  Unconstrained IC: {ic_free:.4f}")
 print(f"  Constrained IC:   {ic_con:.4f}  (monotone=-1)")
 
 # %% [markdown]
-# ### SHAP Dependence: Constrained vs Unconstrained
+# <a id="shap-dependence-constrained-vs-unconstrained"></a>
+#
+# ### SHAP 依赖关系：有约束与无约束
 
 # %%
 X_sample = X_test[:200]
@@ -942,24 +890,16 @@ display(
 )
 
 # %% [markdown]
-# **What to read off it.** Both panels are on one vertical scale, and that is the
-# comparison. The constrained model has not bent this feature's contribution into a
-# downward curve; it has flattened it, which satisfies a non-increasing constraint the
-# cheap way. A monotone prior imposed on a feature whose empirical relationship is
-# noisy does not force the model to find a monotone signal - it lets the model stop
-# using the feature's variation, and the range printed above is how far that went.
+# **解读要点。** 两个面板使用同一纵轴，这正是比较基础。有约束模型并未将特征贡献弯成向下曲线，而是将其压平，以较简单的方式满足非递增约束。若某特征与结果的实证关系包含噪声，加入单调先验并不会迫使模型找到单调信号；模型可以停止利用该特征的变化，上方打印的范围展示了这种程度。
 #
-# The two test ICs are close, and on one fold with no interval that is not evidence
-# either way about the constraint. A directional prior is worth imposing when it is
-# right, and this notebook cannot tell you whether it is; that needs the constrained
-# and unconstrained models scored across folds.
+# 两个测试 IC 数值接近，但在没有区间估计的单折上，这不足以证明约束有效或无效。方向先验在正确时值得施加，但本 notebook 无法判断它是否正确；这需要在多个折上评估有约束和无约束模型。
 
 # %% [markdown]
-# ## 12. Learning-to-Rank Worked Example (LambdaMART)
+# <a id="12-learning-to-rank-worked-example-lambdamart"></a>
 #
-# The chapter text discusses a ranking objective for cross-sectional stock
-# selection. We implement a compact LambdaMART workflow using date-wise query
-# groups and relevance labels derived from forward returns.
+# ## 12. Learning-to-Rank 实例（LambdaMART）
+#
+# 章节正文讨论了用于横截面选股的排序目标。我们按日期构建 query 分组，并根据前瞻收益生成相关性标签，以此实现精简的 LambdaMART 工作流。
 
 # %%
 rank_cols = [date_col, primary_entity_col, *FEATURE_COLS, mds.label_col]
@@ -1021,7 +961,7 @@ lambdarank_model = lgb.train(
 )
 lambdarank_scores = lambdarank_model.predict(X_test_rank)
 
-# Regression baseline for ranking quality comparison
+# 用于比较排序质量的回归基线
 regression_model = lgb.train(
     {
         "objective": "regression",
@@ -1040,8 +980,10 @@ regression_scores = regression_model.predict(X_test_rank)
 
 
 # %% [markdown]
-# ### Mean Group NDCG
-# Compute mean NDCG@k across query groups for learning-to-rank evaluation.
+# <a id="mean-group-ndcg"></a>
+#
+# ### 分组平均 NDCG
+# 计算各 query 组的平均 NDCG@k，用于评估 learning-to-rank 方法。
 
 
 # %%
@@ -1087,58 +1029,25 @@ ltr_summary = pl.DataFrame(
 ltr_summary
 
 # %% [markdown]
-# **Interpretation**: the table above scores each model on both metrics. Note what
-# the NDCG column can and cannot settle: LambdaMART is trained on a ranking
-# surrogate and scored with a ranking metric, so an advantage there is the setup
-# working as arranged rather than a finding. The IC column is the interesting one,
-# because nothing in the ranking objective asks for a correlation with return
-# magnitude, and on a single fold the two metrics can agree or disagree by chance.
+# **解读**：上表使用两项指标评估各个模型。需要注意，NDCG 列能够说明什么、不能说明什么：LambdaMART 通过排序代理目标训练，并用排序指标评分，因此它在该项上占优只表明设定按预期工作，而非发现了新的规律。IC 列更值得关注，因为排序目标并不要求得分与收益幅度相关；在单折上，两项指标可能只是偶然一致或不一致。
 #
-# The choice between them is not decided by either number. Ranking suits top-k
-# selection within a rebalance, regression suits a signal whose magnitude sizes a
-# position, and either way the comparison needs multiple folds before it means
-# anything.
+# 选择其中哪项指标，不能只由某一个数值决定。排序适用于再平衡时的 top-k 选择；若信号幅度用于确定仓位大小，则回归更适合。无论采用哪种方式，比较都需要多个折才有意义。
 
 # %% [markdown]
-# ## 13. Key Takeaways
+# <a id="13-key-takeaways"></a>
 #
-# 1. **This single-fold benchmark does not rank the libraries on accuracy.** Every
-#    library and preset lands at a negative test IC on the ETF fold, and the table
-#    above gives the range. The benchmark is built for engineering questions - timing,
-#    memory, device behaviour - and an accuracy ordering needs multi-fold CV with tuned
-#    hyperparameters, which is `04_optuna_tuning`.
+# ## 13. 要点总结
 #
-# 2. **What a GPU buys depends on the library, and the reason is architectural.**
-#    LightGBM's CUDA backend is double-precision only and consumer GPUs run FP64 at a
-#    fraction of FP32 throughput, so it gains least from the device while often being
-#    quickest on CPU. The ratios in the tables are this machine on this run; the reason
-#    they differ is what carries. LightGBM's CUDA path needs the `ml4t-gpu` image at
-#    all: the PyPI wheel in the local venv has no CUDA build.
+# 1. **这一单折基准不能用于给程序库的准确率排名。** ETF 折上各程序库和预设的测试 IC 均为负值，具体范围见上表。该基准用于回答工程问题——耗时、内存、设备行为；要比较准确率高低，需使用调优后的超参数进行多折 CV，见 `04_optuna_tuning`。
 #
-# 3. **CPU and GPU are related but distinct estimators.** Histogram binning at
-#    different precision changes split points, and those differences cascade through
-#    the ensemble into IC differences larger than rounding. Do not treat a GPU rerun as
-#    a reproduction of a CPU result.
+# 2. **GPU 能带来多少收益取决于程序库，其原因来自架构。** LightGBM 的 CUDA 后端仅支持双精度，而消费级 GPU 的 FP64 吞吐量只有 FP32 的一小部分；因此它从 GPU 获益最少，但在 CPU 上通常最快。表中的加速比仅适用于本次运行和当前机器，可迁移的是差异背后的原因。LightGBM CUDA 路径必须使用 `ml4t-gpu` 镜像，因为本地虚拟环境中的 PyPI wheel 未构建 CUDA 版本。
 #
-# 4. **The memory panel is a lower bound, and mostly reads zero.** RSS delta is
-#    dominated by allocator and garbage-collection timing and cannot see native or
-#    device allocations, so it neither ranks the libraries nor sizes hardware. Use a
-#    profiler or peak RSS for that; the panel is here to show what the cheap probe does
-#    and does not capture.
+# 3. **CPU 和 GPU 对应相关但不同的估计器。** 不同精度的直方图分箱会改变切分点，这些差异会沿集成模型累积，最终形成大于舍入误差的 IC 差异。不能把 GPU 重跑视为 CPU 结果的复现。
 #
-# 5. **A monotone constraint can be satisfied by flattening a feature.** On the
-#    highest-importance feature the constrained model's SHAP values collapse into a
-#    narrow band rather than bending into a downward curve, and the two test ICs are
-#    close. A directional prior is regularization when the direction is right and a
-#    silent way of dropping a feature when it is not; one fold cannot tell you which.
+# 4. **内存面板只给出下限，且多数读数为零。** RSS 差值主要受内存分配器和垃圾回收时机影响，并且无法观测原生或设备内存分配，因此既不能给程序库排名，也不能据此配置硬件。相关测量应使用分析器或 RSS 峰值；该面板用于展示这种低成本探测能捕捉及无法捕捉的内容。
 #
-# 6. **A ranking objective and a regression objective answer different questions.**
-#    The scores are in the table above. LambdaMART's advantage on NDCG is arranged by
-#    the setup, since it trains on a ranking surrogate and is scored with a ranking
-#    metric; whether its scores also correlate with return magnitude is the part
-#    nothing in its objective asks for. Choose ranking for selection within a
-#    rebalance and regression for a magnitude that sizes a position.
+# 5. **单调约束可能通过压平特征的贡献来满足。** 对重要性最高的特征，受约束模型的 SHAP 值收缩到较窄范围内，而非弯曲成向下的曲线；两个测试 IC 也较为接近。若方向先验正确，它能发挥正则化作用；若先验错误，则会在无提示的情况下舍弃该特征。单折无法判断哪种情况成立。
 #
-# **Next**: See `04_optuna_tuning` for Bayesian hyperparameter optimization,
-# `08_shap_analysis` for SHAP fundamentals, and `11_conformal_gbm` for
-# calibrated uncertainty intervals.
+# 6. **排序目标和回归目标回答不同问题。** 具体得分见上表。LambdaMART 在 NDCG 上的优势符合预设，因为它以排序代理目标训练，也以排序指标评分；至于其得分是否与收益幅度相关，目标函数并未对此提出要求。再平衡时选择 top-k 应采用排序方法；根据幅度确定仓位时则应使用回归方法。
+#
+# **下一步**：贝叶斯超参数优化见 `04_optuna_tuning`；SHAP 基础见 `08_shap_analysis`；校准不确定性区间见 `11_conformal_gbm`。

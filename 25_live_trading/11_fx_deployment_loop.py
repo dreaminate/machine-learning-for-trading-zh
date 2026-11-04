@@ -14,72 +14,48 @@
 # ---
 
 # %% [markdown]
-# # FX Pairs Deployment Loop
+# <a id="fx-pairs-deployment-loop"></a>
 #
-# **Chapter 25: Live Trading Systems**
-# **Section Reference**: 25.6 (Ensuring technical parity through pipeline verification)
+# # 外汇货币对部署循环
 #
-# **Docker image**: `ml4t` (requires IB TWS/Gateway running on host port 7497 with FX permissions)
+# **第 25 章：实时交易系统**
+# **章节位置**：25.6（通过流水线验证确保技术一致性）
 #
-# This notebook is the chapter's FX deployment-loop demonstration. The
-# *Chapter 12* FX-pairs case study trains a daily cross-sectional model on
-# 20 FX majors and crosses (`AUD_JPY` through `USD_JPY`); this notebook
-# re-enacts the deployment cycle for that strategy through Interactive
-# Brokers' paper account, which provides both the live data plane (daily
-# FX bars via `reqHistoricalDataAsync` on IDEALPRO) and the execution
-# plane (Forex spot orders on IDEALPRO). The cycle has six steps:
+# **Docker 镜像**：`ml4t`（需要在主机端口 7497 运行 IB TWS/Gateway，并具有外汇交易权限）
 #
-# 1. **Connect** to a TWS or IB Gateway paper session.
-# 2. **Train** a Ridge regressor on the historical 20-pair daily panel
-#    using a small inline feature schema (returns, momentum, volatility).
-# 3. **Persist** the deployment artefacts under the configured isolated output directory.
-# 4. **Predict** the latest cross-section by fetching daily FX bars from
-#    IB and scoring all 20 pairs.
-# 5. **Plan** the resulting top-K long basket against qualified IB Forex
-#    contracts on IDEALPRO, with paper submission available only by explicit opt-in.
-# 6. **Persist** the run as a JSON record for monitoring and audit.
+# 本 Notebook 演示本章的外汇部署循环。*第 12 章*的外汇货币对案例研究使用 20 个主要货币对和交叉货币对（从 `AUD_JPY` 到
+# `USD_JPY`）训练日频横截面模型；本 Notebook 则通过 Interactive Brokers 模拟账户重现该策略的部署循环。该账户同时提供实时数据平面（通过 IDEALPRO 上的 `reqHistoricalDataAsync` 获取日频外汇 K 线）和执行平面（在 IDEALPRO 上下达外汇现货订单）。循环包含六个步骤：
 #
-# **Why one venue?** FX is one of the few asset classes where a single
-# broker can serve as both the data plane and the execution plane: IB's
-# IDEALPRO desk provides continuous interbank quotes during the FX trading
-# week, and a paper account routes through the same data and order flow
-# (with the obvious caveat that paper fills do not move real markets).
-# This is a contrast to the crypto deployment loop in NB09, which had to
-# split data (OKX) from execution (Alpaca paper) because no single retail
-# venue offered both.
+# 1. **连接** TWS 或 IB Gateway 模拟会话。
+# 2. **训练** Ridge 回归模型，使用历史 20 个货币对的日频面板和一组简洁的内联特征方案（收益、动量、波动率）。
+# 3. **持久化**部署产物到配置的独立输出目录。
+# 4. **预测**最新横截面：从 IB 获取日频外汇 K 线，并为全部 20 个货币对评分。
+# 5. **规划**基于已确认资格的 IB 外汇合约、在 IDEALPRO 上构建得到的 Top-K 做多组合；只有明确选择启用后才提交模拟订单。
+# 6. **持久化**本次运行，保存为用于监控和审计的 JSON 记录。
 #
-# **Important framing.** This notebook is a deployment-engineering
-# rehearsal, not investment advice. Paper trading on IB exercises the
-# real broker session under real account credentials; it does not commit
-# capital. The notebook is structured to teach the operational mechanics
-# of the deployment loop, and is not a recommendation to trade real money
-# on this strategy.
+# **为什么只用一个交易场所？** 外汇是少数可以由单一经纪商同时提供数据平面和执行平面的资产类别之一：IB 的 IDEALPRO 交易台在外汇交易周内提供连续的银行间报价，模拟账户也通过相同的数据和订单流进行路由（显然，模拟成交不会影响真实市场）。这与 NB09 中的加密货币部署循环不同；由于没有单一零售交易场所同时提供二者，NB09 必须将数据（OKX）和执行（Alpaca 模拟交易）分开。
 #
-# **Cross-References**
-# - Chapter 12: FX-pairs case study (model training and registry)
-# - Chapter 7: Forward-return labels for daily FX
-# - Chapter 25.2: Interactive Brokers integration
-# - Chapter 25.6: Pipeline verification across venues
-# - Chapter 26: Repeated model serving and monitoring
+# **重要说明。** 本 Notebook 是一次部署工程演练，不构成投资建议。使用真实账户凭据进行 IB 模拟交易会调用真实经纪商会话，但不会投入资金。本 Notebook 旨在讲解部署循环的操作机制，不建议使用真实资金交易这一策略。
 #
-# **Learning Objectives**
-# - Run a real retrain-and-deploy cycle on the FX-pairs strategy with no
-#   mock components.
-# - Use one broker (IB paper) as both data plane and execution plane and
-#   reason about the symmetry that simplifies relative to NB09.
-# - Surface FX-specific deployment frictions: contract qualification and
-#   IDEALPRO minimums.
+# **交叉引用**
+# - 第 12 章：外汇货币对案例研究（模型训练和注册表）
+# - 第 7 章：日频外汇的前向收益标签
+# - 第 25.2 节：接入 Interactive Brokers
+# - 第 25.6 节：跨交易场所的流水线验证
+# - 第 26 章：重复模型服务与监控
 #
-# **Prerequisites**
-# - **TWS or IB Gateway running locally** with API access enabled and a
-#   paper account logged in. Default port 7497 (TWS) or 4002 (Gateway).
-# - Historical FX panel under `ML4T_DATA_PATH/fx_pairs` (loaded via
-#   `data.load_fx_pairs`).
-# - Forward-return label parquet at
-#   `case_studies/fx_pairs/labels/fwd_ret_1d.parquet`.
+# **学习目标**
+# - 不使用模拟组件，实际运行外汇货币对策略的重新训练和部署循环。
+# - 使用同一经纪商（IB 模拟账户）同时提供数据平面和执行平面，并分析相较于 NB09 这种对称结构如何简化流程。
+# - 展示外汇部署特有的摩擦：合约确认资格和 IDEALPRO 最小交易量。
+#
+# **前置条件**
+# - 本地运行 **TWS 或 IB Gateway**，已启用 API 访问并登录模拟账户。默认端口为 7497（TWS）或 4002（Gateway）。
+# - `ML4T_DATA_PATH/fx_pairs` 下的历史外汇面板（通过 `data.load_fx_pairs` 加载）。
+# - 前向收益标签 parquet 文件：`case_studies/fx_pairs/labels/fwd_ret_1d.parquet`。
 
 # %%
-"""FX Pairs Deployment Loop: train, predict, paper-trade, persist on IB."""
+"""外汇货币对部署循环：在 IB 上训练、预测、模拟交易并持久化。"""
 
 import asyncio
 import hashlib
@@ -114,15 +90,13 @@ from ml4t.live.brokers.ib import IBBroker
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("fx_pairs_deployment")
 logging.getLogger("ml4t").setLevel(logging.WARNING)
-# ib_async logs IB status codes 2100-2199 ("Market data farm connection is OK") through
-# `Wrapper.error` at INFO, so basicConfig(INFO) writes fourteen of them into the connect
-# cell. Order-validation warnings and every error stay visible at WARNING and above.
+# ib_async 会通过 `Wrapper.error` 以 INFO 级别记录 IB 状态码 2100–2199（“Market data farm connection is OK”），因此 basicConfig(INFO) 会在连接单元中输出其中的 14 条。订单验证警告和所有错误仍会以 WARNING 或更高等级显示。
 logging.getLogger("ib_async").setLevel(logging.WARNING)
 logging.getLogger("ml4t.live.brokers.ib").setLevel(logging.WARNING)
 
 
 def run_demo(awaitable):
-    """Run an async demo while suppressing only nest_asyncio's Python 3.14 deprecation."""
+    """运行异步演示，仅屏蔽 nest_asyncio 在 Python 3.14 中的弃用警告。"""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"nest_asyncio")
         return run_async(awaitable)
@@ -131,21 +105,21 @@ def run_demo(awaitable):
 # %% tags=["parameters"]
 TRAIN_END_DATE = "2024-12-31"
 RIDGE_ALPHA = 1.0
-TOP_K = 5  # long the top-K predicted-return pairs
-BASE_QTY_PER_LEG = 20_000.0  # base-ccy units per leg; IDEALPRO accepts 1k step on majors
+TOP_K = 5  # 做多预测收益排名前 K 的货币对
+BASE_QTY_PER_LEG = 20_000.0  # 每条交易腿的基准货币单位数；IDEALPRO 的主要货币对按 1,000 单位递增
 IB_HOST = "127.0.0.1"
-IB_PORT = 7497  # TWS paper = 7497, Gateway paper = 4002
+IB_PORT = 7497  # TWS 模拟账户端口为 7497，Gateway 模拟账户端口为 4002
 IB_CLIENT_ID = 11
 IB_HISTORICAL_DURATION = "60 D"
-IB_CONNECT_TIMEOUT_S = 30.0  # a gateway that accepts the socket but never syncs must not hang
-SUBMIT_PAPER_ORDERS = False  # explicit opt-in only; publication execution is dry-run
+IB_CONNECT_TIMEOUT_S = 30.0  # Gateway 即使接受套接字但从不完成同步，也不能让程序一直挂起
+SUBMIT_PAPER_ORDERS = False  # 仅在明确选择启用后执行；发布运行采用 dry-run
 
 # %% [markdown]
-# ## 1. Setup and IB Connection
+# <a id="1-setup-and-ib-connection"></a>
 #
-# A single TWS/Gateway session backs both data and execution. The notebook
-# fails loudly if the session is unreachable rather than degrading silently.
-# A deployment loop that hides its failure modes teaches the wrong lesson.
+# ## 1. 设置并连接 IB
+#
+# 同一个 TWS/Gateway 会话同时支持数据和执行。若会话无法访问，Notebook 会明确报错，而不会静默降级。部署循环若隐藏故障模式，就会传递错误的经验。
 
 # %%
 CHAPTER_DIR = get_chapter_dir(25)
@@ -177,12 +151,12 @@ CASE_STUDY_UNIVERSE = [
     "USD_JPY",
 ]
 
-# IB Forex symbology drops the underscore (EUR_USD → EURUSD on IDEALPRO).
+# IB Forex 标的代码会去掉下划线（在 IDEALPRO 上，EUR_USD → EURUSD）。
 IB_SYMBOL = {sym: sym.replace("_", "") for sym in CASE_STUDY_UNIVERSE}
 
 
 # %% [markdown]
-# The live feature schema mirrors the compact daily model trained below.
+# 实时特征方案与下文训练的精简日频模型保持一致。
 
 
 # %%
@@ -199,7 +173,7 @@ FEATURE_COLS = [
 
 
 # %% [markdown]
-# The startup banner makes the service, data, execution, artifact, and mutation boundaries explicit.
+# 启动横幅会明确显示服务、数据、执行、产物和状态变更的边界。
 
 
 # %%
@@ -218,10 +192,7 @@ print("\nConnecting to IB paper session ...")
 
 
 # %% [markdown]
-# The connection gate rejects unreachable services and any managed account that is not an IB paper
-# account. The connect call carries a deadline because a gateway can accept the socket and then
-# never answer the position and order sync, which leaves the notebook waiting with no error and no
-# checklist. `12_ib_basket_rebalance_demo` bounds its connect the same way.
+# 连接门槛会拒绝无法访问的服务，以及任何并非 IB 模拟账户的受管账户。连接调用设有截止时间，因为 Gateway 可能接受套接字连接后，却始终不响应持仓和订单同步请求，导致 Notebook 一直等待，既不报错，也无法继续检查。`12_ib_basket_rebalance_demo` 也以相同方式限制连接等待时间。
 
 
 # %%
@@ -255,22 +226,18 @@ async def open_ib() -> IBBroker:
 broker = run_demo(open_ib())
 
 # %% [markdown]
-# ### Qualify Forex Contracts
+# <a id="qualify-forex-contracts"></a>
 #
-# Each FX pair must be resolved against IB's contract universe before it
-# can be priced or traded. We qualify all 20 case-study pairs once and
-# cache the qualified Forex contracts on the broker so subsequent
-# `submit_order_async` calls find them.
+# ### 确认外汇合约资格
+#
+# 每个外汇货币对都必须先在 IB 合约范围中解析，之后才能定价或交易。我们一次性确认案例研究中全部 20 个货币对的资格，并将确认后的 Forex 合约缓存在经纪商对象中，以便后续的 `submit_order_async` 调用能够找到它们。
 
 
 # %%
 async def qualify_forex_contracts():
-    """Resolve and cache `Forex(symbol)` contracts for the case-study pairs.
+    """解析案例研究所用货币对的 `Forex(symbol)` 合约并将其缓存。
 
-    `IBBroker._contracts` is the cache the broker consults from
-    `submit_order_async`; populating it here means the submit path uses
-    the qualified Forex contract (IDEALPRO) rather than the default
-    `Stock(symbol, "SMART", "USD")`.
+    `IBBroker._contracts` 是经纪商在 `submit_order_async` 中查询的缓存；在此填充该缓存，可确保提交路径使用已确认资格的 Forex 合约（IDEALPRO），而不是默认的 `Stock(symbol, "SMART", "USD")`。
     """
     pairs_to_qualify = [Forex(IB_SYMBOL[sym]) for sym in CASE_STUDY_UNIVERSE]
     qualified = await broker.ib.qualifyContractsAsync(*pairs_to_qualify)
@@ -297,17 +264,14 @@ if missing_contracts:
     print(f"  Missing: {', '.join(missing_contracts)}")
 
 # %% [markdown]
-# The qualification table above is the authoritative coverage
-# result for this run. Missing contracts remain visible and never enter the
-# live cross-section. This explicit gate keeps broker coverage from becoming
-# an unstated assumption.
+# 上方的资格确认表是本次运行中覆盖情况的权威结果。缺失的合约会明确显示，且绝不会进入实时横截面。这个显式门槛避免将经纪商覆盖范围变成未说明的假设。
 
 # %% [markdown]
-# ## 2. Build Training Panel
+# <a id="2-build-training-panel"></a>
 #
-# Historical daily bars from `load_fx_pairs` are the training source.
-# Features and the forward-return label are joined to form the panel
-# the Ridge model is fit against.
+# ## 2. 构建训练面板
+#
+# `load_fx_pairs` 加载的历史日频 K 线是训练数据源。将特征与前向收益标签连接起来，构成 Ridge 模型的拟合面板。
 
 # %%
 print("\n" + "=" * 70)
@@ -319,8 +283,7 @@ prices = (
     .select(["symbol", "timestamp", "open", "high", "low", "close", "volume"])
     .sort(["symbol", "timestamp"])
 )
-# load_fx_pairs returns intraday bars; collapse to one row per (symbol, date)
-# at the latest bar of each session.
+# load_fx_pairs 返回日内 K 线；将每个（标的、日期）压缩为一行，使用每个交易时段的最后一根 K 线。
 prices = (
     prices.with_columns(pl.col("timestamp").dt.date().alias("_session_date"))
     .group_by(["symbol", "_session_date"], maintain_order=True)
@@ -339,16 +302,16 @@ prices = (
 print(f"Loaded daily prices: {prices.shape}")
 
 # %% [markdown]
-# ### Feature Schema
+# <a id="feature-schema"></a>
 #
-# The eight-feature deployment-loop schema is computed from daily OHLCV.
-# Window sizes are in trading days. Used for both the training panel
-# (Step 2) and the live cross-section (Step 4).
+# ### 特征方案
+#
+# 部署循环的八特征方案基于日频 OHLCV 计算。窗口大小以交易日计。训练面板（步骤 2）和实时横截面（步骤 4）都会使用该方案。
 
 
 # %%
 def daily_rsi_expression(window: int = 14) -> pl.Expr:
-    """Return the bounded rolling RSI expression for each symbol."""
+    """返回每个标的的有界滚动 RSI 表达式。"""
     change = pl.col("close") - pl.col("close").shift(1).over("symbol")
     avg_gain = change.clip(lower_bound=0).rolling_mean(window_size=window).over("symbol")
     avg_loss = (-change).clip(lower_bound=0).rolling_mean(window_size=window).over("symbol")
@@ -356,12 +319,12 @@ def daily_rsi_expression(window: int = 14) -> pl.Expr:
 
 
 # %% [markdown]
-# Returns are computed first because volatility and the short-to-long volatility ratio depend on them.
+# 先计算收益，因为波动率以及短期与长期波动率之比都依赖收益。
 
 
 # %%
 def compute_features_daily(panel: pl.DataFrame) -> pl.DataFrame:
-    """Compute the eight-feature deployment-loop schema on a daily panel."""
+    """在日频面板上计算部署循环的八特征方案。"""
     returns = [
         ((pl.col("close") / pl.col("close").shift(h).over("symbol")) - 1).alias(f"ret_{h}d")
         for h in (1, 5, 21)
@@ -388,10 +351,11 @@ panel = compute_features_daily(prices)
 print(f"Features computed: {panel.shape}")
 
 # %% [markdown]
-# ### Join Forward-Return Labels
+# <a id="join-forward-return-labels"></a>
 #
-# Pair the eight-feature panel with the 1-day forward-return label parquet
-# from the fx_pairs case study to form the supervised training panel.
+# ### 连接前向收益标签
+#
+# 将八特征面板与 fx_pairs 案例研究中的 1 日前向收益标签 parquet 文件配对，构成监督训练面板。
 
 # %%
 labels_path = CASE_STUDIES_DIR / "fx_pairs" / "labels" / "fwd_ret_1d.parquet"
@@ -409,10 +373,11 @@ train_panel = panel.with_columns(
 print(f"After label join: {train_panel.shape}")
 
 # %% [markdown]
-# ## 3. Train and Persist
+# <a id="3-train-and-persist"></a>
 #
-# A Ridge regression on the eight-feature schema produces a daily
-# expected-return forecast per pair.
+# ## 3. 训练并持久化
+#
+# 基于八特征方案训练的 Ridge 回归模型会生成每个货币对的日频预期收益预测。
 
 # %%
 TRAIN_CUTOFF_EXCLUSIVE = datetime.fromisoformat(TRAIN_END_DATE).date() + timedelta(days=1)
@@ -434,9 +399,7 @@ model = Ridge(alpha=RIDGE_ALPHA).fit(X_train_scaled, y_train)
 print(f"Ridge fit: alpha={RIDGE_ALPHA}, n={len(y_train):,}")
 
 # %% [markdown]
-# Persist the model, scaler, feature schema, and training metadata under
-# the isolated output directory. Storing the schema next to the binary
-# artefacts lets the inference path validate its inputs before scoring.
+# 将模型、缩放器、特征方案和训练元数据持久化到独立输出目录。将特征方案与二进制产物放在一起，可使推断路径在评分前验证输入。
 
 # %%
 model_path = ARTIFACTS_DIR / "model.pkl"
@@ -467,11 +430,11 @@ with open(metadata_path, "w") as f:
 print(f"Persisted artefacts to {display_path(ARTIFACTS_DIR)}")
 
 # %% [markdown]
-# ## 4. Live Cross-Section from IB
+# <a id="4-live-cross-section-from-ib"></a>
 #
-# Fetch the most recent daily bars per pair via IB's
-# `reqHistoricalDataAsync`, stitch them into a panel, compute the eight
-# features, and isolate the latest valid feature row per symbol.
+# ## 4. 从 IB 获取实时横截面
+#
+# 通过 IB 的 `reqHistoricalDataAsync` 获取每个货币对最新的日频 K 线，将其拼接为面板，计算八项特征，并提取每个标的最新的有效特征行。
 
 # %%
 print("\n" + "=" * 70)
@@ -481,12 +444,12 @@ IB_BAR_AUDIT: list[dict] = []
 
 
 # %% [markdown]
-# Raw IB bars are hashed and counted before parsing so the live record boundary is reproducible.
+# 解析前会对 IB 原始 K 线计算哈希并计数，以便复现实时记录边界。
 
 
 # %%
 def audit_ib_bars(symbol: str, bars: list) -> dict:
-    """Return raw-record identity and duplicate-date diagnostics."""
+    """返回原始记录身份和重复日期诊断信息。"""
     canonical = [
         {
             "date": str(bar.date),
@@ -509,7 +472,7 @@ def audit_ib_bars(symbol: str, bars: list) -> dict:
 
 
 # %% [markdown]
-# Each pair parser preserves symbol identity and converts one raw IB bar to one canonical row.
+# 每个货币对解析器都会保留标的身份信息，并将一根 IB 原始 K 线转换为一条规范行。
 
 
 # %%
@@ -520,14 +483,12 @@ async def fetch_one_pair(sym, contract):
         durationStr=IB_HISTORICAL_DURATION,
         barSizeSetting="1 day",
         whatToShow="MIDPOINT",
-        # FX is not RTH-gated in the equity sense; IB's useRTH=True for FX
-        # restricts to the broker's defined trading-hours window (skips the
-        # weekend gap and any maintenance pause).
+        # 外汇不像股票那样按常规交易时段（RTH）过滤；对外汇设置 IB 的 useRTH=True 会将数据限制在经纪商定义的交易时间窗口内（跳过
+        # 周末间隔和任何维护暂停）。
         useRTH=True,
         formatDate=1,
-        # timeout=0 disables ib_async's internal asyncio.wait_for, which
-        # raises "Timeout should be used inside a task" under nest_asyncio
-        # on Python 3.14. IB keeps its own network timeout.
+        # timeout=0 会禁用 ib_async 内部的 asyncio.wait_for；在 Python 3.14 中配合 nest_asyncio 时，该函数会抛出
+        # "Timeout should be used inside a task"。IB 仍会使用自己的网络超时。
         timeout=0,
     )
     audit = audit_ib_bars(sym, bars)
@@ -553,14 +514,12 @@ async def fetch_one_pair(sym, contract):
 
 
 # %% [markdown]
-# Fan out across the case-study universe in parallel via
-# `asyncio.gather`, collecting any per-pair fetch errors so the run record
-# can surface them.
+# 通过 `asyncio.gather` 并行获取案例研究范围内各标的的数据，并收集每个货币对的获取错误，以便在运行记录中呈现。
 
 
 # %%
 async def fetch_all_pairs():
-    """Fetch daily bars for the whole case-study universe in parallel."""
+    """并行获取整个案例研究标的范围的日频 K 线。"""
     syms_with_contracts = [
         (sym, qualified_contracts[sym]) for sym in CASE_STUDY_UNIVERSE if sym in qualified_contracts
     ]
@@ -604,7 +563,7 @@ if len(live_prices) == 0:
 
 
 # %% [markdown]
-# Parser conservation must hold before the potentially incomplete current daily bar is excluded.
+# 必须先确认解析器的数据守恒，再剔除可能尚未完成的当日日线。
 
 
 # %%
@@ -616,9 +575,7 @@ assert ib_audit_frame["duplicate_dates"].sum() == 0
 
 
 # %% [markdown]
-# A daily bar labelled with today's date may still be forming, so only sessions strictly before
-# the current UTC date are kept. That makes the decision boundary conservative and the same on a
-# re-run at any hour.
+# 标记为今天日期的日线可能尚在形成，因此只保留当前 UTC 日期之前的交易时段数据。这样可以设置保守的决策边界，并保证无论何时重跑，边界都相同。
 
 # %%
 live_prices = live_prices.filter(pl.col("timestamp") < datetime.now(UTC).date())
@@ -646,8 +603,7 @@ n_pairs = live_prices["symbol"].n_unique()
 print(f"Live bars: {live_prices.shape} across {n_pairs} pairs")
 
 # %% [markdown]
-# Compute the eight features on the live panel and isolate the latest
-# valid feature row per symbol, and that row is the input to inference.
+# 在实时面板上计算八项特征，并提取每个标的最新的有效特征行；该行就是推断输入。
 
 # %%
 live_panel = compute_features_daily(live_prices)
@@ -660,17 +616,13 @@ latest_features = (
 print(f"Latest valid feature rows: {latest_features.shape[0]} of {len(CASE_STUDY_UNIVERSE)} pairs")
 
 # %% [markdown]
-# ## 5. Predict and Rank
+# <a id="5-predict-and-rank"></a>
 #
-# Score the latest cross-section, rank by predicted return, and select
-# the top-K pairs to long. The strategy in this demo is long-only on the
-# top-ranked pairs; a production version would also short the bottom-K
-# (IB Forex supports shorts), but the demo keeps the long basket to
-# emphasize the deployment-mechanics learning objective.
+# ## 5. 预测并排序
 #
-# The filter on positive predicted returns comes before the top-K cut. In a sustained risk-off
-# cross-section every forecast can be negative, and a top-K taken without the filter would be a
-# basket of positions the model expects to lose money.
+# 为最新横截面评分，按预测收益排序，并选择排名前 K 的货币对做多。本演示中的策略只做多排名靠前的货币对；生产版本还会做空排名靠后的 K 个标的（IB Forex 支持做空），但本演示仅保留做多组合，以突出部署机制这一学习目标。
+#
+# 正预测收益筛选发生在选取 Top-K 之前。在持续的风险规避型横截面中，所有预测值都可能为负；如果不先筛选就直接选取 Top-K，组合中的持仓都将是模型预计会亏损的标的。
 
 # %%
 print("\n" + "=" * 70)
@@ -694,8 +646,7 @@ print("\nFull cross-section:")
 print(predictions)
 
 # %% [markdown]
-# The ranked forecast chart makes the decision boundary visible. Bars above
-# zero are eligible for the long basket; negative forecasts remain flat.
+# 排序后的预测图清楚显示了决策边界。高于零的柱形可以进入做多组合；预测为负的标的保持空仓。
 
 # %%
 plot_predictions = predictions.sort("pred_ret_1d")
@@ -725,15 +676,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 6. Plan IB Paper Orders
+# <a id="6-plan-ib-paper-orders"></a>
 #
-# Construct the long basket against the qualified Forex contracts. The
-# publication run records dry-run intents; explicit opt-in enables IB
-# paper market orders. Quantities are fixed at `BASE_QTY_PER_LEG` units
-# of the base currency, rounded to a 1k step. A USD-notional basket would need
-# explicit per-pair cross-rate conversion (since EUR/USD's quote is in
-# USD but EUR/JPY's is in JPY); fixed base-ccy quantities avoid that
-# gymnastics for a demo.
+# ## 6. 规划 IB 模拟订单
+#
+# 基于已确认资格的 Forex 合约构建做多组合。发布运行只记录 dry-run 意图；明确选择启用后才会提交 IB 模拟市价订单。数量固定为 `BASE_QTY_PER_LEG` 个基准货币单位，并按 1,000 单位取整。若采用 USD 名义金额构建组合，就需要显式进行每个货币对的交叉汇率换算（EUR/USD 的报价货币是 USD，而 EUR/JPY 的报价货币是 JPY）；本演示使用固定基准货币数量，避免这些额外换算。
 
 # %%
 print("\n" + "=" * 70)
@@ -746,14 +693,12 @@ def round_to_step(qty: float, step: float = 1000.0) -> float:
 
 
 # %% [markdown]
-# Each top-K row passes through `IBBroker.submit_order_async` with a fixed base-currency quantity. The record carries the
-# resolved IB symbol, the reference price, the submission status, and any
-# error so the run JSON is self-describing.
+# Top-K 中的每一行都会以固定的基准货币数量传入 `IBBroker.submit_order_async`。记录会包含已解析的 IB 标的代码、参考价格、提交状态和任何错误，因此运行 JSON 本身就包含完整说明。
 
 
 # %%
 async def submit_fx_intent(row: dict) -> dict:
-    """Plan or submit one long FX intent and return an audit record."""
+    """规划或提交一项外汇做多意图，并返回审计记录。"""
     symbol = row["symbol"]
     ib_symbol = IB_SYMBOL[symbol]
     record = {
@@ -785,12 +730,12 @@ async def submit_fx_intent(row: dict) -> dict:
 
 
 # %% [markdown]
-# The basket driver preserves a deterministic symbol order for both dry-run and authorized paper execution.
+# 无论是 dry-run 还是经授权的模拟执行，组合驱动器都会保留确定性的标的顺序。
 
 
 # %%
 async def submit_basket(intents: list[dict]) -> list[dict]:
-    """Process the selected FX intents in rank order."""
+    """按排名顺序处理选出的外汇交易意图。"""
     return [await submit_fx_intent(row) for row in intents]
 
 
@@ -820,10 +765,11 @@ for r in exec_results:
     print(f"  {r['symbol']:<8} pred={r['pred_ret_1d']:+.5f} → {r['status']:<16} {extra}")
 
 # %% [markdown]
-# ## 7. Persist Run JSON
+# <a id="7-persist-run-json"></a>
 #
-# Per-cycle audit record. Stored under the configured isolated output
-# directory so live runs accumulate without polluting the working tree.
+# ## 7. 持久化运行记录 JSON
+#
+# 每个循环都会生成一条审计记录。记录存储在配置的独立输出目录中，因此实时运行记录可以不断累积，而不会污染工作树。
 
 # %%
 print("\n" + "=" * 70)
@@ -860,7 +806,7 @@ print(f"Run persisted: {display_path(run_path)}")
 
 
 # %% [markdown]
-# Disconnect cleanly so the notebook does not leave an IB session behind.
+# 正常断开连接，避免 Notebook 留下仍在运行的 IB 会话。
 
 
 # %%
@@ -875,36 +821,14 @@ run_demo(close_ib())
 print("Disconnected from IB.")
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **One operational venue covers live data and execution for FX.** Unlike crypto, where
-#    NB09 splits OKX (data) from Alpaca (execution), IB serves as a
-#    single live interface for both planes on the FX-pairs universe.
-#    The deployment loop is correspondingly simpler.
-# 2. **Contract qualification is its own deployment step.** The Forex
-#    contract (IDEALPRO, 6-character localSymbol) is not the same object
-#    as the case-study symbol (`AUD_JPY`) and must be resolved through
-#    IB before any data fetch or order submission. Caching the qualified
-#    contract on the broker is the lightest mechanism for making that
-#    resolution explicit and reusable.
-# 3. **The deployment artefact is not the research artefact.** The
-#    Chapter 12 fx_pairs case study fits its models on the financial-feature
-#    matrix built in `case_studies/fx_pairs/03_financial_features`, which is
-#    far wider than what a deployment loop can recompute from a broker feed;
-#    the loop here uses an eight-feature subset computed inline from raw
-#    OHLCV. Same data, same labels, different feature surface, different
-#    code path.
-# 4. **IDEALPRO minimums and base-ccy semantics are real.** Quantities
-#    round to a 1k-base-ccy step. The notebook uses a fixed base-ccy
-#    quantity per leg rather than a USD notional, because Forex pair
-#    semantics (`Forex('EURUSD')` is EUR-quoted-in-USD whereas
-#    `Forex('EURJPY')` is EUR-quoted-in-JPY) make a uniform "USD
-#    notional" target ambiguous without an extra cross-rate conversion.
-# 5. **Order submission is explicit opt-in.** The publication run leaves
-#    `SUBMIT_PAPER_ORDERS=False`, records a dry-run basket, and preserves
-#    the paper account without broker mutations.
+# ## 要点总结
 #
-# **Next**: see `08_pipeline_verification.ipynb` for systematic parity
-# testing across pipeline stages, and `10_safety_risk_demo.ipynb` for the
-# SafeBroker controls that would wrap this loop in a production
-# deployment.
+# 1. **一个交易场所即可为外汇提供实时数据和执行。** 与 NB09 中加密货币数据由 OKX 提供、执行由 Alpaca 负责不同，针对外汇货币对范围，IB 可作为两个平面的单一实时接口，因此部署循环也相应简化。
+# 2. **合约资格确认是独立的部署步骤。** Forex 合约（IDEALPRO，6 字符的 localSymbol）与案例研究中的标的代码（`AUD_JPY`）不是同一个对象；获取数据或提交订单之前，必须先通过 IB 解析该合约。将确认资格后的合约缓存在经纪商对象中，是让这一解析过程明确且可复用的最轻量机制。
+# 3. **部署产物不是研究产物。** 第 12 章 fx_pairs 案例研究在 `case_studies/fx_pairs/03_financial_features` 中构建的金融特征矩阵上拟合模型；该矩阵远比部署循环能够从经纪商 feed 重新计算的范围宽。本循环直接从原始 OHLCV 内联计算八项特征，使用的是其中的一个子集。数据相同、标签相同，但特征范围和代码路径不同。
+# 4. **IDEALPRO 的最小交易量和基准货币语义确实存在。** 数量会按每步 1,000 个基准货币单位取整。Notebook 为每条交易腿使用固定的基准货币数量，而非 USD 名义金额，因为 Forex 货币对的语义（`Forex('EURUSD')` 以 USD 报价，而 `Forex('EURJPY')` 以 JPY 报价）意味着若不额外换算交叉汇率，统一的“USD 名义金额”目标并不明确。
+# 5. **订单提交必须明确选择启用。** 发布运行将 `SUBMIT_PAPER_ORDERS=False`，记录 dry-run 组合，并且不会通过经纪商修改模拟账户。
+#
+# **下一步**：参见 `08_pipeline_verification.ipynb`，了解如何系统测试各流水线阶段的一致性；参见 `10_safety_risk_demo.ipynb`，了解生产部署中用于保护本循环的 SafeBroker 控制措施。

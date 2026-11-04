@@ -1,10 +1,6 @@
-"""A metric added after a registry was written must not break every query that selects it.
+"""registry 写入后新增指标，不得导致所有选择该指标的查询都失败。
 
-`BacktestExplorer._query` builds a frame from `sqlite3.Row` mappings. Polars infers a schema
-from the first `infer_schema_length` rows, 100 by default, so a column that is NULL on every
-early row and carries a float later is typed `Null` and then refuses the float. That is the
-shape a new metric always has: `ruin` arrived with #834 and is NULL on every backtest recorded
-before it.
+`BacktestExplorer._query` 根据 `sqlite3.Row` 映射构建 frame。Polars 会根据前 `infer_schema_length` 行推断 schema，默认值为 100；因此，如果某列在较早行中始终为 NULL，后续才出现浮点数，它就会被推断为 `Null` 类型，之后无法接受浮点数。新指标总会呈现这种形态：`ruin` 随 #834 引入，此前记录的所有回测中该列都为 NULL。
 """
 
 from __future__ import annotations
@@ -46,7 +42,7 @@ def explorer(tmp_path: Path) -> BacktestExplorer:
 def test_a_metric_null_for_more_than_a_schema_window_still_reads(
     explorer: BacktestExplorer,
 ) -> None:
-    """180 NULL `ruin` rows ahead of the first float is what broke `etfs` in production."""
+    """首个浮点数之前有 180 行 `ruin` 都是 NULL，这正是生产环境中 `etfs` 出问题的原因。"""
     frame = explorer._query("SELECT * FROM backtest_metrics")
 
     assert frame.height == 198
@@ -56,7 +52,7 @@ def test_a_metric_null_for_more_than_a_schema_window_still_reads(
 
 
 def test_a_column_null_in_every_row_stays_readable(explorer: BacktestExplorer) -> None:
-    """The all-NULL case must keep working: a metric no row has yet is not an error."""
+    """全为 NULL 的情况仍必须可读：目前尚无任何一行记录该指标，不应被视为错误。"""
     frame = explorer._query("SELECT backtest_hash, ruin FROM backtest_metrics LIMIT 180")
 
     assert frame.height == 180

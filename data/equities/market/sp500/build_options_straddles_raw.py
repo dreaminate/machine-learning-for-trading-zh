@@ -33,21 +33,19 @@ from utils.downloading import resolve_data_dir
 
 
 def sp500_data_dir(data_path: Path | None = None) -> Path:
-    """Where the loaders read this dataset from.
+    """加载函数读取该数据集的位置。
 
-    Not ``Path(__file__).parent``: the converter writes under ``$ML4T_DATA_PATH``,
-    which a reader may point outside the repository, and a build script anchored
-    to its own directory would then look in the wrong place and leave its output
-    somewhere the loaders never read.
+    不能使用 ``Path(__file__).parent``：转换器写入 ``$ML4T_DATA_PATH`` 下，
+    读者可能将它指向仓库外部。若构建脚本以自身目录为基准，就会在错误位置查找，
+    并将输出留在加载函数根本不会读取的位置。
     """
     return resolve_data_dir(data_path) / "equities" / "market" / "sp500"
 
 
 YEARS = [2017, 2018, 2019, 2020, 2021]
 
-# Must match compute_straddles() in materialize_options.py so the derived
-# options_straddles_daily.parquet is byte-identical when regenerated from
-# this slim set.
+# 必须与 materialize_options.py 中的 compute_straddles() 保持一致，确保从该精简
+# 数据集重新生成的 options_straddles_daily.parquet 与原文件逐字节一致。
 STRADDLE_DTE_WINDOW = (25, 35)
 STRADDLE_TARGET_DELTA = 0.50
 STRADDLE_DELTA_TOL = 0.15
@@ -56,9 +54,7 @@ STRADDLE_MAX_REL_SPREAD = 0.30
 
 
 def identify_candidate_contracts(df: pl.DataFrame) -> pl.DataFrame:
-    """Return the unique `(symbol, strike, expiration)` triples that pass
-    the ATM straddle candidate filter at any point in the year.
-    """
+    """返回年内任一时点通过 ATM 跨式组合候选筛选的唯一 `(symbol, strike, expiration)` 三元组。"""
     rel_spread = (pl.col("ask") - pl.col("bid")) / pl.col("mid_price").clip(lower_bound=0.01)
     abs_delta = pl.col("delta").abs()
 
@@ -135,16 +131,14 @@ def main() -> None:
         n_candidates = len(candidates)
         print(f"  Candidate contracts (year-local): {n_candidates:,}")
 
-        # Also include candidates identified in adjacent years whose expirations
-        # fall within this year — a contract can enter the 25-35 DTE window in
-        # one year and be held across a year boundary. Safer to process all
-        # candidates globally in one final join, so do that below.
+        # 还需纳入相邻年度识别、但在本年度到期的候选合约。一份合约可能在某一年进入
+        # 25-35 DTE 窗口，并跨年持有。将全部候选合约放到最后一次连接中统一处理更稳妥，所以下文采用此做法。
         candidates.write_parquet(OUT_DIR / f"_candidates_{year}.parquet")
         del df, candidates
         gc.collect()
         print(f"  Year {year} candidate scan: {time.time() - t0:.0f}s")
 
-    # Global candidate union (so cross-year lifecycles are preserved)
+    # 汇总全局候选合约，保留跨年度的完整生命周期
     print("\nBuilding global candidate union …")
     candidate_files = [OUT_DIR / f"_candidates_{y}.parquet" for y in YEARS]
     candidate_files = [p for p in candidate_files if p.exists()]
@@ -155,8 +149,7 @@ def main() -> None:
     )
     print(f"  Total unique candidate contracts: {len(all_candidates):,}")
 
-    # Pass 2: second sweep, keeping every daily observation of any candidate
-    # contract (both legs, entry through expiration).
+    # 第二阶段：再次扫描数据，保留每份候选合约从建仓至到期的全部日度观测及两条腿
     for year in YEARS:
         pattern = f"year={year}/*.parquet"
         files = list(RAW_DIR.glob(pattern))
@@ -182,7 +175,7 @@ def main() -> None:
         del df, kept
         gc.collect()
 
-    # Clean up interim candidate files
+    # 清理中间候选文件
     for p in candidate_files:
         p.unlink()
 

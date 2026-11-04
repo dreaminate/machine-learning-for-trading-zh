@@ -1,10 +1,10 @@
-"""Shared tabular deep learning pipeline for Ch12 case study templates.
+"""供第 12 章案例研究模板共用的表格深度学习流水线。
 
-Provides:
-- TabMModel: Rank-1 adapter MLP ensemble (Gorishniy et al., ICLR 2025)
-- run_tabm_cv(): Walk-forward CV with epoch-checkpoint IC evaluation
+提供：
+- TabMModel：使用秩一适配器的 MLP 集成模型（Gorishniy 等，ICLR 2025）
+- run_tabm_cv()：带 epoch 检查点 IC 评估的走步式交叉验证
 
-Usage:
+用法：
     from case_studies.utils.tabular_dl import run_tabm_cv
     from utils.modeling import load_configs
 
@@ -53,21 +53,21 @@ if TYPE_CHECKING:
     from case_studies.research.workspace import Study
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 from case_studies.utils.preview_fields import TABM_PREVIEW_FIELDS as _TABM_PREVIEW_FIELDS
 from utils.modeling import RANDOM_SEED, seed_everything
 
 _TABM_IMBALANCE_METHODS = {"balanced", "none"}
-# What a case study gets when its setup.yaml declares no `modeling.tabular_dl` block. Eight of the
-# nine declare none, so these are the values every existing TabM identity was fitted under.
+# 案例研究的 setup.yaml 未声明 `modeling.tabular_dl` 区块时使用的配置。九个案例研究中有八个未声明该区块，
+# 因此所有现有 TabM 身份均在这些取值下完成拟合。
 DEFAULT_TABM_DEVICE = "cuda"
 DEFAULT_TABM_NUM_THREADS = 8
-# The object a registered TabM run fits, recorded as `computation.model.class` and declared by
-# the `config/tabm/tabm_*.yaml` presets. `tabpfn.yaml` sits in the same family and the same
-# directory and is a different model - `_run_tabpfn_fold` builds a `TabPFNRegressor`, and
-# `_resolve_tabm_config` refuses it on the canonical path for that reason - so this is a real
-# distinction inside `tabular_dl` that the catalog's blank `model_class` column hid.
+# 已登记 TabM 运行所拟合的对象，记录在 `computation.model.class` 中，并由
+# `config/tabm/tabm_*.yaml` 预设声明。`tabpfn.yaml` 位于同一模型族、同一目录，
+# 但对应的是另一种模型——`_run_tabpfn_fold` 会构建 `TabPFNRegressor`，
+# `_resolve_tabm_config` 因此会在规范路径上拒绝它——这说明 `tabular_dl` 中确实有这种区别，
+# 而目录的 `model_class` 空列曾将该区别隐藏了。
 TABM_MODEL_CLASS = "TabMModel"
 TABPFN_MODEL_CLASS = "TabPFNRegressor"
 TABM_RUNNER_VERSION = 2
@@ -106,7 +106,7 @@ def _sha256(path: Path) -> str:
 
 
 def _tabm_source_identity() -> dict[str, int]:
-    """Return declared versions for fitting TabM and persisting its state."""
+    """返回 TabM 拟合及其状态持久化所使用的声明版本。"""
     return {
         "tabm_runner": TABM_RUNNER_VERSION,
         "tabm_state": TABM_STATE_VERSION,
@@ -130,12 +130,12 @@ def _tabm_runtime_provenance(study: Study, *, notebook: str | None = None) -> di
         "python": platform.python_version(),
         "source_commit": commit,
     }
-    # `notebook_path` says which notebook produced a row; `entry_point` says which module ran.
-    # Different questions, and the module is legitimately shared - several notebooks call this one,
-    # so `entry_point` cannot name a notebook and should not try. Both sit in
-    # `registry/specs.py:_V2_PROVENANCE_FIELDS`, so neither reaches the training identity. Absent
-    # when the caller names no notebook: a holdout reconstruction is not a notebook run, and a
-    # wrong notebook name would be worse than none.
+    # `notebook_path` 表示生成某行的笔记本；`entry_point` 表示运行的模块。
+    # 二者回答不同问题，而且模块可以被多个笔记本合法共享，
+    # 因此 `entry_point` 不能、也不应尝试标识笔记本。两者都属于
+    # `registry/specs.py:_V2_PROVENANCE_FIELDS`，因此不会进入训练身份。
+    # 调用方未指定笔记本时不写入：留出重建并非笔记本运行，
+    # 错误的笔记本名称比不填更糟。
     if notebook:
         record["notebook_path"] = notebook
     return record
@@ -205,7 +205,7 @@ def _resolve_tabm_config(config: dict[str, Any], overrides: dict[str, Any]) -> d
 
 
 def _balanced_class_weights(values: np.ndarray, class_values: tuple[Any, ...]) -> tuple[float, ...]:
-    """Return sklearn-style balanced weights in the declared class order."""
+    """按已声明的类别顺序，返回 sklearn 风格的均衡权重。"""
     if not class_values:
         return ()
     counts = np.asarray([(values == value).sum() for value in class_values], dtype=np.float64)
@@ -460,32 +460,20 @@ def rekey_holdout_spec(
     *,
     validation_spec: dict[str, Any],
 ) -> None:
-    """Recompute the fold-derived fields against the holdout fold, in place, before a lock.
+    """在锁定之前，原地根据留出折重新计算由折划分派生的字段。
 
-    The TabM half of the hook `case_studies.research.holdout._rekey_holdout_spec` dispatches
-    to. Nothing has selected a TabM configuration for a holdout yet, so this closes a gap
-    rather than a failure - the same gap the sequence families had until `sp500_options`
-    walked into it, and the reason it is written now is that a gap nobody has hit is
-    indistinguishable from one nobody will.
+    这是 `case_studies.research.holdout._rekey_holdout_spec` 分派到 TabM 的处理部分。此前还没有为留出集选出 TabM 配置，因此这里是在补齐缺口，而非修复已发生的失败；
+    序列模型族也曾有同样缺口，直到 `sp500_options` 遇到它。之所以现在补上，是因为尚未触发的缺口看起来与永远不会触发的缺口无法区分。
 
-    `_tabm_expected_keys` is the function `resolve_model_request` and
-    `reconstruct_locked_request` both call, and this calls it too rather than restating what
-    it does. That matters more than it looks: `validate_locked_expected_keys` checks the
-    manifest against the rule that wrote it, so two statements of the rule would agree until
-    one changed, and the holdout built on the stale one would register and validate.
+    `resolve_model_request` 和 `reconstruct_locked_request` 都会调用 `_tabm_expected_keys`；这里也复用该函数，而不是重新描述其逻辑。这一点比表面上看起来更重要：
+    `validate_locked_expected_keys` 会用生成清单时的规则检查清单，因此两份规则在一份发生变化之前总会保持一致；若留出集沿用过时规则生成，也会登记并通过验证。
 
-    A TabM `model` block is `{class, implementation, objective, params}` with every value
-    declared, so there is no `effective_params_by_fold` for `linear`'s replay-and-verify step
-    to apply to, and `validation_spec` has nothing to verify against - it stays in the
-    signature because the dispatch passes it to every family.
+    TabM 的 `model` 区块是 `{class, implementation, objective, params}`，所有值都已声明，因此没有 `effective_params_by_fold` 可供 `linear` 的重放验证步骤应用；
+    `validation_spec` 也没有可供核验的内容。它仍保留在函数签名中，是因为分派逻辑会向每个模型族传入该参数。
 
-    A classification spec carries a second fold-keyed field, though.
-    `computation.task.imbalance.effective_class_weights_by_fold` is written per fold from each
-    fold's own training labels, and `validate_locked_holdout_keying` refuses a spec whose class
-    weights are still keyed to the validation folds. It is recomputed here by
-    `_tabm_class_weights_by_fold`, the function that wrote the validation ones, so the holdout
-    weights come from the holdout fold's training labels under the recorded method rather than
-    from a second implementation of the same rule.
+    不过，分类 spec 还包含一个按折组织的字段：`computation.task.imbalance.effective_class_weights_by_fold`。它根据每一折自己的训练标签逐折写入；
+    `validate_locked_holdout_keying` 会拒绝仍以验证折为键记录类别权重的 spec。这里通过 `_tabm_class_weights_by_fold` 重新计算该字段——验证集的权重也是由此函数生成的——
+    因此留出权重依据记录的方法从留出折训练标签计算，而不是另写一套相同规则。
     """
     from case_studies.research.contracts import ExecutionTier
     from case_studies.research.models import locked_holdout_split
@@ -526,7 +514,7 @@ def reconstruct_locked_request(
     checkpoint_kind: str,
     checkpoint_value: int | None,
 ):
-    """Reconstruct a TabM holdout fit without consulting a mutable preset."""
+    """重建 TabM 留出拟合过程，而不读取可变的预设配置。"""
     from case_studies.research.contracts import ExecutionTier
     from case_studies.research.cv import (
         require_fold_scoped_temporal_holdout_coverage,
@@ -567,13 +555,13 @@ def reconstruct_locked_request(
             raise ValueError(f"locked TabM {name} does not match the available computation")
     split = locked_holdout_split(spec, mds.dataset, mds.date_col, study.case_study)
     if mds.temporal_by_fold is not None and mds.temporal_keys and mds.temporal_feature_names:
-        # Coverage, not fold-boundary compatibility - the branch `latent_factors/adapter.py:603`
-        # and `gbm.py` already take, for the same reason. Compatibility asks whether the stage-04
-        # artifact declares a fold with this geometry, and for a holdout that question has no good
-        # answer: the fold is derived after stage 04 ran, so the artifact does not declare it, and
-        # rebuilding it to declare it changes the sha256 the selection was made under. The
-        # features are joined by (entity, date), so what the run needs is rows spanning the dates
-        # it trains and evaluates on, not a fold labelled for it.
+        # 检查覆盖范围，而非折边界兼容性；`latent_factors/adapter.py:603`
+        # 和 `gbm.py` 也基于相同原因采用此分支。兼容性检查询问 stage-04
+        # 产物是否声明了符合当前结构的折；对于留出集，这个问题没有合适答案：
+        # 留出折是在 stage-04 运行后派生的，因此产物并未声明该折；
+        # 为加入声明而重建产物，又会改变生成选择时所依据的 sha256。
+        # 特征按 (entity, date) 连接，因此运行需要的是覆盖训练和评估日期的行，
+        # 而不是带有专属折标签的特征。
         require_fold_scoped_temporal_holdout_coverage(
             split,
             mds.temporal_by_fold,
@@ -737,19 +725,19 @@ def _cached_research_run(study: Study, spec: dict[str, Any], context: TabMResear
         "result.json",
         "training_log.parquet",
     }
-    # `all_predictions.parquet` is the sweep's every-epoch, every-fold dump. Nothing
-    # below reads it - only `best_epoch_predictions.parquet` and `result.json` are
-    # used - so it was required for its readability alone. That cost 3.8 GB in one
-    # case study, which is what put the v3.1 reader bundles past GitHub's release
-    # asset limit, so the bundles ship without it and a run that lacks it stays
-    # reusable. It is still verified when it is there, because a run that carries a
-    # corrupt one is a run that did not finish writing.
+    # `all_predictions.parquet` 是扫描输出的完整转储，包含每个 epoch 和每个折。
+    # 下方没有任何代码读取它——只使用
+    # `best_epoch_predictions.parquet` 和 `result.json`——
+    # 因此保留该文件仅为便于查看。
+    # 它在一个案例研究中占用 3.8 GB，导致 v3.1 读取器包超过 GitHub release 资产大小限制；
+    # 因此发布包不再包含它，缺少此文件的运行仍可复用。
+    # 若文件存在，仍会检查其有效性，因为带有损坏文件的运行说明写入过程未完成。
     optional = {"all_predictions.parquet"}
     present = {path.name for path in diagnostics.iterdir()} if diagnostics.is_dir() else set()
-    # `best_epoch_predictions.parquet` was written as `predictions.parquet` until 2026-09-01, and
-    # every cached run from before then carries the old name. Accepting either keeps those runs
-    # reusable; requiring the new one alone would refit every tabm cohort in every case study to
-    # rename a diagnostic file.
+    # 直到 2026-09-01，`best_epoch_predictions.parquet` 一直使用 `predictions.parquet` 这一名称；
+    # 此前的所有缓存运行都保留旧名称。接受两种名称可继续复用这些运行；
+    # 若只接受新名称，
+    # 就会为了给诊断文件改名而重新拟合每个案例研究中的所有 tabm 群体。
     best_epoch = next(
         (
             name
@@ -794,8 +782,8 @@ def _publish_tabm_predictions(
             .drop("config", "epoch")
             .rename({"fold_id": "fold", "y_true": "actual", "y_score": "prediction"})
         )
-        # The expected keys are the internal contract and always name the entity
-        # `symbol`; the runner emits the reader-facing key the case study uses.
+        # expected_keys 是内部契约，实体键始终命名为 `symbol`；
+        # runner 会输出案例研究面向读取方所使用的键名。
         if context.entity_col != "symbol":
             predictions = predictions.rename({context.entity_col: "symbol"})
         predictions = predictions.with_columns(
@@ -841,17 +829,13 @@ def _record_tabm_training_runtime(
     cpu_s: float,
     preparation_s: float | None = None,
 ) -> None:
-    """Record what this TabM run cost, against its registry row.
+    """将此 TabM 运行的耗时写入对应注册表记录。
 
-    ``_record_tabm_runtime`` above writes the same seconds into the run's ``runtime.json``, which
-    is the artifact compared byte for byte when the same identity is registered again. Nothing
-    queries that file. ``training_runs.elapsed_s`` is the column
-    ``reference/case-study-runtimes.md`` is built from, and it was NULL on every TabM row the
-    fleet had ever registered, so a run could be timed and still leave the next agent nothing to
-    cost the family from.
+    上方的 ``_record_tabm_runtime`` 会将相同秒数写入运行的 ``runtime.json``；再次登记同一身份时会逐字节比较该产物。没有任何代码会查询该文件。
+    ``reference/case-study-runtimes.md`` 使用 ``training_runs.elapsed_s`` 列，而整个运行集群此前登记的所有 TabM 行中，此列一直是 NULL；因此运行即便被计时，
+    下一位 agent 仍没有数据可用于计算该模型族的运行成本。
 
-    Only the fitting path calls this. A run served from the registry has no fit cost to record,
-    and writing one would overwrite the measurement its original fit left behind.
+    只有拟合路径会调用此函数。从注册表读取已有运行时并未发生拟合，因此没有拟合成本可记录；写入反而会覆盖原始拟合留下的测量值。
     """
     from case_studies.utils.registry.registration import record_training_runtime
     from case_studies.utils.runtime import resource_measurement
@@ -885,12 +869,12 @@ def _persist_tabm_diagnostics(train_dir: Path, result: dict[str, Any], candidate
         .drop("config", "epoch")
     )
     predictions.write_parquet(diagnostics_dir / "all_predictions.parquet")
-    # Named for what it holds. Filtered to `best_epoch`, which is an IC-selected single epoch,
-    # so a reader wiring up "the predictions" from this directory under the old name
-    # `predictions.parquet` would have collapsed the checkpoint dimension on IC - the reduction
-    # the pipeline does at the allocation gate on baseline Sharpe and nowhere else. Every
-    # checkpoint reaches the registry through `_publish_tabm_predictions`; this file is a
-    # diagnostic beside them.
+    # 文件名直接说明其内容。
+    # 这里筛选到 `best_epoch`，即按 IC 选中的单个 epoch；
+    # 若读取方仍用旧名称 `predictions.parquet`，从此目录接入“预测结果”，
+    # 就会依据 IC 折叠检查点维度——
+    # 而流水线只会在 allocation 门槛处按基线 Sharpe 做这项折叠，其他地方都不会。
+    # 每个检查点都会通过 `_publish_tabm_predictions` 登记到注册表；此文件只是其旁的诊断产物。
     best.write_parquet(diagnostics_dir / "best_epoch_predictions.parquet")
     curves.write_parquet(diagnostics_dir / "learning_curves.parquet")
     training_log.write_parquet(diagnostics_dir / "training_log.parquet")
@@ -1233,8 +1217,8 @@ def _reconstruct_locked_tabm_predictions(
         frames.append(pl.DataFrame(columns))
     return pl.concat(frames).with_columns(
         pl.col(context.date_col).cast(context.expected_keys.schema[context.date_col]),
-        # expected_keys names the entity `symbol` whatever the reader key is, so the
-        # dtype has to be read from that column rather than from the reader name.
+        # 不论读取键名为何，expected_keys 中的实体键都命名为 `symbol`，因此
+        # 必须从该列读取 dtype，而不能使用读取键名。
         pl.col("symbol").cast(context.expected_keys.schema["symbol"]),
         pl.col("fold").cast(context.expected_keys.schema["fold"]),
     )
@@ -1246,7 +1230,7 @@ def validate_locked_run(
     context: TabMResearchContext,
     run: ModelRun,
 ) -> str:
-    """Validate the selected prediction and persisted TabM checkpoint population."""
+    """验证所选预测结果及已持久化的 TabM 检查点样本群体。"""
     from case_studies.utils.registry import training_hash_from_spec
     from case_studies.utils.registry.specs import canonical_json
 
@@ -1266,10 +1250,10 @@ def validate_locked_run(
         != (context.prediction_split, "epoch", selected[0])
     ):
         raise ValueError("locked TabM run published the wrong checkpoint")
-    # Both sides name the entity `symbol`: publishing renames it, and the reconstruction
-    # builds it that way, so they compare directly.
-    # See the same removal in deep_learning.validate_locked_run: reloading the checkpoint and
-    # re-running inference to compare at 1e-7 fails on float32 rounding, not on a real change.
+    # 两侧的实体键都名为 `symbol`：发布时会重命名，重建时也按此名称生成，因此可直接比较。
+    # deep_learning.validate_locked_run 中也删除了同类检查：重新加载检查点并再次推理、
+    # 以 1e-7 精度比较会因 float32 舍入而失败，
+    # 并非检测到了真实变化。
     prediction.load()
     reopened = _cached_research_run(study, spec, context)
     if reopened is None or reopened.predictions[0].hash != prediction.hash:
@@ -1441,13 +1425,13 @@ def _run_tabm_compatible_group(study: Study, items):
                 candidate.attempt = None
                 continue
             _record_tabm_runtime(train_dir, result, candidate_key)
-            # A candidate whose every fold was replayed from persisted state fitted nothing,
-            # so its fit seconds are 0.0 - not a measurement of a very fast run. The gate
-            # skips reused rows, so a zero written here reaches
-            # `reference/case-study-runtimes.md` unchallenged and prices the next run at
-            # nothing. Leaving `elapsed_s` NULL keeps the original fit's measurement as the
-            # only thing that column ever holds, the same rule the latent and cached paths
-            # follow.
+            # 若候选项的每个折都从持久化状态重放，就没有执行任何拟合，
+            # 因此拟合耗时为 0.0，
+            # 这不代表运行速度极快。门控会跳过复用记录，若在此处写入零值，
+            # 该值会未经质疑地进入 `reference/case-study-runtimes.md`，
+            # 并使下一次运行的成本被估为零。
+            # 将 `elapsed_s` 留为 NULL，才能让该列保留原始拟合的测量值；
+            # latent 和缓存路径也遵循此规则。
             if int(fit_folds_by_candidate.get(candidate_key, 0)) > 0:
                 _record_tabm_training_runtime(
                     study,
@@ -1517,7 +1501,7 @@ def plan_model_requests(
     study: Study,
     requests: list[dict[str, Any]],
 ) -> tuple[tuple[dict[str, Any], ...], tuple[Any, ...]]:
-    """Resolve compatible TabM requests once without fitting or result writes."""
+    """一次性解析兼容的 TabM 请求，不执行拟合或写入结果。"""
     if not requests:
         raise ValueError("TabM batch planner requires at least one request")
     ordered: list[dict[str, Any] | None] = [None] * len(requests)
@@ -1599,7 +1583,7 @@ def run_model_requests(study: Study, requests: list[dict[str, Any]]):
 
 
 def resolve_torch_device(device: str) -> torch.device:
-    """Resolve an explicit Torch device without silently changing execution."""
+    """解析显式指定的 Torch 设备，不静默更改执行方式。"""
     normalized = device.lower()
     if normalized == "gpu":
         normalized = "cuda"
@@ -1618,7 +1602,7 @@ def tabm_runtime_spec(
     seed: int = RANDOM_SEED,
     num_threads: int = 8,
 ) -> dict[str, Any]:
-    """Return the execution settings that define a reproducible TabM run."""
+    """返回定义可复现 TabM 运行的执行设置。"""
     if num_threads < 1:
         raise ValueError("num_threads must be at least 1")
     resolved = resolve_torch_device(device)
@@ -1632,19 +1616,14 @@ def tabm_runtime_spec(
 
 
 def _tabm_execution_settings(study: Study, overrides: Mapping[str, Any]) -> tuple[str, int]:
-    """Resolve the declared TabM backend, with a request override taking precedence.
+    """解析声明的 TabM 后端；若请求中提供覆盖值，则优先使用该值。
 
-    Both values reach ``computation.numerics`` and are therefore part of a training identity, not
-    provenance recorded beside one: a network's arithmetic depends on the device it runs on and on
-    how many host threads reduce a batch, so a CUDA fit and a CPU fit of the same configuration
-    are different computations and must hash differently.
+    两个设置都会写入 ``computation.numerics``，因此属于训练身份的一部分，而非附加记录的来源信息：网络计算结果取决于运行设备以及用于归约一个批次的主机线程数；
+    因此，相同配置在 CUDA 和 CPU 上拟合属于不同计算，哈希也必须不同。
 
-    That is exactly why the declaration has to be read. Until this function existed the resolver
-    took ``cuda`` and 8 from its own defaults and consulted ``setup.yaml`` nowhere, so a case study
-    declaring ``device: cpu`` would have trained on CUDA and published members whose recorded
-    device says otherwise - silently, because ``resolve_torch_device`` only refuses a device the
-    host lacks and the host has one. ``_gbm_execution_settings`` reads its equivalent block and
-    this is the same shape.
+    所以必须读取配置声明。此函数出现之前，解析器会使用自身默认值 ``cuda`` 和 8，从不查询 ``setup.yaml``；因此即使案例研究声明 ``device: cpu``，
+    实际也会在 CUDA 上训练，而发布成员的记录却会声称使用了另一设备——这种差异会静默发生，因为 ``resolve_torch_device`` 只会在主机缺少指定设备时拒绝，
+    而该主机具备 CUDA。``_gbm_execution_settings`` 会读取等效配置区块，两者结构相同。
     """
     setup_path = study.root / "config" / "setup.yaml"
     declared: dict[str, Any] = {}
@@ -1662,7 +1641,7 @@ def _tabm_execution_settings(study: Study, overrides: Mapping[str, Any]) -> tupl
 
 
 def _tabm_checkpoint_epochs(config: dict[str, Any]) -> tuple[int, ...]:
-    """Return the exact checkpoint surface implied by one effective config."""
+    """返回一个有效配置所指定的确切检查点集合。"""
     if str(config["config_name"]).startswith("tabpfn"):
         return (1,)
     from case_studies.utils.deep_model_state import declared_epoch_checkpoints
@@ -1686,7 +1665,7 @@ def _build_tabm_training_spec(
     splits: list[dict[str, Any]] | None = None,
     input_data_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the single identity used for TabM lookup and registration."""
+    """构造用于 TabM 查找和登记的唯一身份。"""
     params = dict(config.get("params", {}))
     params.update(
         {
@@ -1722,7 +1701,7 @@ def _build_tabm_training_spec(
 
 
 def _configure_torch_runtime(runtime_spec: dict[str, Any]) -> torch.device:
-    """Apply the strict deterministic settings recorded in a training spec."""
+    """应用训练 spec 中记录的严格确定性设置。"""
     torch.set_num_threads(int(runtime_spec["num_threads"]))
     torch.use_deterministic_algorithms(True, warn_only=False)
     torch.backends.cudnn.deterministic = True
@@ -1732,23 +1711,19 @@ def _configure_torch_runtime(runtime_spec: dict[str, Any]) -> torch.device:
 
 
 # ---------------------------------------------------------------------------
-# TabM Model
+# TabM 模型
 # ---------------------------------------------------------------------------
 
 
 class _BatchEnsembleLinear(nn.Module):
-    """One shared weight matrix that ``n_members`` members use differently.
+    """多个 ``n_members`` 成员共享一个权重矩阵，但各自以不同方式使用它。
 
-    Member ``i`` computes ``s_i * (W @ (r_i * x)) + b_i`` from per-member rank-one
-    adapters ``r_i`` and ``s_i`` and a per-member bias (BatchEnsemble, Wen, Tran and Ba,
-    ICLR 2020), which is how TabM makes k models out of one set of weights.
+    成员 ``i`` 使用逐成员秩一适配器 ``r_i``、``s_i`` 以及逐成员偏置，计算 ``s_i * (W @ (r_i * x)) + b_i``（BatchEnsemble，Wen、Tran 和 Ba，
+    ICLR 2020）；这就是 TabM 如何基于一组权重构造 k 个模型。
 
-    The adapters multiply this layer's input and output, so the nonlinearity that
-    follows sees a different pre-activation for each member. That placement is what
-    keeps the ensemble from collapsing: a single adapter applied after the last
-    nonlinearity is absorbed into the output heads, because
-    ``mean_i(W_i @ (a_i * h) + b_i)`` equals ``mean_i(W_i @ diag(a_i)) @ h + mean_i(b_i)``,
-    one linear readout of one shared trunk.
+    适配器分别作用于本层输入和输出，因此后续非线性层会为每个成员看到不同的预激活值。这样的放置方式可以避免集成退化：若只在最后一个非线性层之后应用单个适配器，
+    它会被吸收到输出头中，因为 ``mean_i(W_i @ (a_i * h) + b_i)`` 等于 ``mean_i(W_i @ diag(a_i)) @ h + mean_i(b_i)``，
+    即对一个共享主干进行一次线性读出。
     """
 
     def __init__(self, n_in: int, n_out: int, n_members: int) -> None:
@@ -1763,9 +1738,9 @@ class _BatchEnsembleLinear(nn.Module):
         nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
         bound = 1.0 / math.sqrt(self.weight.shape[1])
         nn.init.uniform_(self.bias, -bound, bound)
-        # Random signs rather than small random values. An adapter drawn near zero
-        # starts its member near dead, and the ensemble spends its early epochs
-        # rediscovering one shared function.
+        # 使用随机正负号而不是接近零的小随机值。若适配器初始值接近零，
+        # 对应成员就会几乎无法工作，集成模型会把最初若干 epoch
+        # 浪费在重新发现共享函数上。
         with torch.no_grad():
             for adapter in (self.input_adapter, self.output_adapter):
                 adapter.copy_(torch.randint(0, 2, adapter.shape).to(adapter) * 2.0 - 1.0)
@@ -1777,16 +1752,12 @@ class _BatchEnsembleLinear(nn.Module):
 
 
 class TabMModel(nn.Module):
-    """TabM: k MLPs that share their weight matrices and differ by rank-one adapters.
+    """TabM：k 个 MLP 共享权重矩阵，并通过秩一适配器彼此区分。
 
-    Every linear layer carries per-member adapters and a per-member bias, so each of the
-    k members is a different function of the input while the weight matrices are shared.
-    Training optimises the mean of the k per-member losses, so every member has its own
-    objective to overfit in its own direction; the prediction is the mean of the k member
-    outputs. From Gorishniy, Kotelnikov and Babenko (ICLR 2025).
+    每个线性层都带有逐成员适配器和逐成员偏置，因此虽然共享权重矩阵，k 个成员仍会对输入执行不同函数。训练时优化 k 个成员损失的平均值，使每个成员都有自己的目标，
+    可以沿不同方向过拟合；模型预测则是 k 个成员输出的平均值。出自 Gorishniy、Kotelnikov 和 Babenko（ICLR 2025）。
 
-    ``forward`` returns that mean, which is the model's prediction. ``forward_members``
-    returns the k member outputs and is what the training loss reads.
+    ``forward`` 返回该平均值，也就是模型预测。``forward_members`` 返回 k 个成员的输出，训练损失读取的是这些输出。
     """
 
     def __init__(
@@ -1821,7 +1792,7 @@ class TabMModel(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Prediction Helpers
+# 预测辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -1831,7 +1802,7 @@ def _predict_in_chunks(
     device: torch.device,
     chunk_size: int = 32768,
 ) -> np.ndarray:
-    """Predict on large arrays in chunks to avoid GPU OOM."""
+    """对大型数组分块预测，以避免 GPU 显存溢出。"""
     model.eval()
     preds = []
     with torch.no_grad():
@@ -1857,7 +1828,7 @@ def _run_tabpfn_fold(
     max_samples: int,
     n_ensemble: int,
 ) -> np.ndarray:
-    """Run TabPFN on a single fold. Returns predictions or raises."""
+    """在单个折上运行 TabPFN。成功时返回预测结果，否则抛出异常。"""
     from tabpfn import TabPFNRegressor
 
     if len(X_train) > max_samples:
@@ -1871,7 +1842,7 @@ def _run_tabpfn_fold(
 
 
 # ---------------------------------------------------------------------------
-# Training Loop
+# 训练循环
 # ---------------------------------------------------------------------------
 
 
@@ -1893,12 +1864,11 @@ def _train_tabm_fold(
     class_weights: tuple[float, ...] = (),
     state_callback: Callable[[int, nn.Module], None] | None = None,
 ) -> tuple[dict[int, float], dict[int, np.ndarray], dict[int, float]]:
-    """Train TabM on one fold, storing predictions at ALL checkpoints.
+    """在一个折上训练 TabM，并保存全部检查点上的预测结果。
 
-    Trains to completion (no early stopping). Stores predictions at every
-    checkpoint so the caller can select the best epoch after all folds finish.
+    训练至完成（不提前停止）。每个检查点都会保存预测，以便调用方在所有折都训练完成后选出最佳 epoch。
 
-    Returns (checkpoint_ics, checkpoint_predictions, epoch_losses).
+    返回 (checkpoint_ics, checkpoint_predictions, epoch_losses)。
     """
     model = model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -1944,9 +1914,9 @@ def _train_tabm_fold(
                 y_batch = torch.as_tensor(y_train[batch_idx], dtype=torch.float32, device=device)
 
             members = model.forward_members(X_batch)
-            # The mean of the k per-member losses, not one loss on the averaged output.
-            # Each member has to fit the target on its own, which is what makes the
-            # members diverge and the average worth taking.
+            # 计算 k 个成员损失的平均值，而不是先对输出取平均再计算单个损失。
+            # 每个成员都必须单独拟合目标，
+            # 这会促使各成员产生差异，也使最终的平均值有意义。
             if is_classification:
                 loss = criterion(
                     members.reshape(-1, members.shape[-1]), y_batch.repeat(members.shape[0])
@@ -1967,7 +1937,7 @@ def _train_tabm_fold(
         avg_loss = epoch_loss / max(n_batches, 1)
         epoch_losses[epoch] = avg_loss
 
-        # Evaluate and store predictions at checkpoint epochs
+        # 在检查点 epoch 评估并保存预测
         if epoch % checkpoint_interval == 0 or epoch == n_epochs:
             raw_val_preds = _predict_in_chunks(model, X_val, device)
             val_preds = (
@@ -2005,7 +1975,7 @@ def _train_tabm_fold(
 
 
 # ---------------------------------------------------------------------------
-# Incremental Save/Load Helpers
+# 增量保存 / 读取辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -2024,12 +1994,10 @@ def _decision_time_checkpoint_metrics(
     pred_col: str = "y_score",
     ret_col: str = "y_true",
 ) -> dict[str, float | int]:
-    """Score one pooled checkpoint with equal weight per decision timestamp.
+    """对合并后的单个检查点评分，并让每个决策时间点具有相同权重。
 
-    The counterpart of ``deep_learning._decision_time_checkpoint_metrics``, and
-    the same contract: a decision time with 200 names counts once, exactly as a
-    decision time with 20 does. Pooling the rows instead would weight the wide
-    days, and averaging per-fold ICs would weight the folds.
+    与 ``deep_learning._decision_time_checkpoint_metrics`` 对应，且遵循相同约定：有 200 个标的的决策时点计为一次，与有 20 个标的的时点完全相同。若直接合并各行，
+    覆盖面较宽的日期会获得更高权重；若取逐折 IC 的平均值，则各折会获得不同权重。
     """
     stats = cross_sectional_ic(
         frame,
@@ -2049,7 +2017,7 @@ def _decision_time_checkpoint_metrics(
 
 
 def _n_invalid_scores(frame: pl.DataFrame) -> int:
-    """Count null, NaN, and infinite checkpoint scores."""
+    """统计检查点分数中 null、NaN 和无穷值的数量。"""
 
     if frame.is_empty() or "y_score" not in frame.columns:
         return 0
@@ -2077,7 +2045,7 @@ def _checkpoint_prediction_frame(
     eval_actual: np.ndarray | None = None,
     eval_col: str = "eval_actual",
 ) -> pl.DataFrame:
-    """Build the checkpoint frame used when incremental persistence is disabled."""
+    """构造关闭增量持久化时使用的检查点数据框。"""
     dates = pl.Series(date_col, val_dates)
     if dates.dtype == pl.Object:
         dates = dates.map_elements(str, return_dtype=pl.String).str.to_datetime(strict=False)
@@ -2104,11 +2072,9 @@ def _checkpoint_prediction_frame(
 
 
 def _load_incremental_preds_for_config(incr_dir: Path, config_name: str) -> pl.DataFrame:
-    """Reassemble one config's predictions from its per-checkpoint incremental saves.
+    """从某配置按检查点增量保存的文件中重新组合其预测结果。
 
-    The shards are read in the order :func:`incremental_prediction_files` defines - folds
-    by the lexicographic order of ``<config>_fold<fold>``, checkpoints ascending inside a
-    fold - which is the order one file per fold produced.
+    分片按 :func:`incremental_prediction_files` 定义的顺序读取：各折按 ``<config>_fold<fold>`` 的字典序排列，折内检查点按升序排列；这与每折生成一个文件时的顺序相同。
     """
     parquet_files = incremental_prediction_files(incr_dir, config_name)
     if not parquet_files:
@@ -2128,7 +2094,7 @@ def _load_cached_tabm_config(
     expected_checkpoints: tuple[int, ...],
     expected_keys: pl.DataFrame,
 ) -> tuple[dict[str, Any], pl.DataFrame, list[dict[str, Any]]]:
-    """Reconstruct one completed config from content-addressed registry artifacts."""
+    """根据内容寻址的注册表产物重建一个已完成配置。"""
     from case_studies.utils.registry import (
         load_prediction_metrics,
         load_prediction_sets,
@@ -2296,7 +2262,7 @@ def _assemble_tabm_results(
     entity_col: str,
     eval_col: str | None,
 ) -> dict[str, Any]:
-    """Select the winner and build the same result for trained or cached configs."""
+    """选出胜者，并为训练生成或缓存的配置构造相同格式的结果。"""
     if not config_results:
         raise ValueError("No configs completed successfully.")
 
@@ -2358,8 +2324,8 @@ def _assemble_tabm_results(
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         if best_predictions.height:
-            # Same file, same reason as `_persist_tabm_diagnostics`: it is one IC-selected
-            # epoch, and the name says so.
+            # 与 `_persist_tabm_diagnostics` 使用同一文件，理由相同：这里只保存一个按 IC 选出的 epoch，
+            # 文件名已体现这一点。
             best_predictions.write_parquet(save_dir / "best_epoch_predictions.parquet")
         if all_predictions.height:
             all_predictions.write_parquet(save_dir / "all_predictions.parquet")
@@ -2390,7 +2356,7 @@ def _assemble_tabm_results(
 
 
 # ---------------------------------------------------------------------------
-# Registry Integration
+# 注册表集成
 # ---------------------------------------------------------------------------
 
 
@@ -2416,7 +2382,7 @@ def _register_tabm_config(
     eval_col: str | None = None,
     training_spec: dict[str, Any] | None = None,
 ) -> str:
-    """Register a single tabm config — thin delegate to register_epoch_checkpoint."""
+    """登记一个 tabm 配置；此函数仅薄层委托给 register_epoch_checkpoint。"""
     from case_studies.utils.registry import register_epoch_checkpoint
 
     return register_epoch_checkpoint(
@@ -2445,7 +2411,7 @@ def _register_tabm_config(
 
 
 # ---------------------------------------------------------------------------
-# Main CV Pipeline
+# 主要交叉验证流水线
 # ---------------------------------------------------------------------------
 
 
@@ -2565,46 +2531,44 @@ def run_tabm_cv(
     strict: bool = False,
     _recovery: _TabMRecovery | None = None,
 ) -> dict[str, Any]:
-    """Walk-forward tabular DL CV with epoch-checkpoint IC evaluation.
+    """执行表格深度学习的走步式交叉验证，并评估各 epoch 检查点的 IC。
 
-    All training parameters (n_epochs, batch_size, checkpoint_interval) are
-    read from each config dict. Config dicts come from ``load_configs()``.
+    所有训练参数（n_epochs、batch_size、checkpoint_interval）都从各配置字典读取。配置字典由 ``load_configs()`` 提供。
 
-    Parameters
+    参数
     ----------
     dataset_pd : pandas DataFrame
-        Full dataset with features, label, date, and entity columns.
+        完整数据集，包含特征、标签、日期和实体列。
     splits : list[dict]
-        Walk-forward splits from generate_cv_splits().
+        来自 generate_cv_splits() 的走步式数据划分。
     configs : list[dict]
-        Config dicts from ``load_configs()``. Each must have ``config_name``,
-        ``params`` (with TabM arch kwargs or TabPFN kwargs), and training
-        params: ``n_epochs``, ``batch_size``, ``checkpoint_interval``.
+        来自 ``load_configs()`` 的配置字典。每个配置必须包含 ``config_name``、``params``（含 TabM 架构参数或 TabPFN 参数）以及训练参数：
+        ``n_epochs``、``batch_size``、``checkpoint_interval``。
     n_features : int
-        Number of input features (injected into TabM constructor).
+        输入特征数（传入 TabM 构造函数）。
     feature_names : list[str]
-        Column names to use as features.
+        用作特征的列名。
     label_col : str
-        Target column name.
+        目标列名。
     date_col : str
-        Date/timestamp column name.
+        日期或时间戳列名。
     entity_col : str
-        Entity column name (default "symbol").
+        实体列名（默认值为 "symbol"）。
     device : str
-        "cuda" or "cpu".
+        "cuda" 或 "cpu"。
     save_dir : Path, optional
-        Directory to save predictions and metrics.
+        保存预测结果和指标的目录。
 
-    Returns
+    返回值
     -------
-    dict with keys:
-        grid_results: list[dict] — per-config results ranked by best IC
+    dict，包含以下键：
+        grid_results: list[dict] — 各配置结果，按最佳 IC 排名
         best_config_name: str
         best_epoch: int
         best_ic: float
-        predictions: pl.DataFrame — OOS predictions from best config
-        all_predictions: pl.DataFrame — predictions for ALL configs
-        fold_metrics: pl.DataFrame — per-fold cross-sectional IC for best config
+        predictions: pl.DataFrame — 最佳配置的样本外预测
+        all_predictions: pl.DataFrame — 所有配置的预测结果
+        fold_metrics: pl.DataFrame — 最佳配置逐折计算的横截面 IC
         all_learning_curves: pl.DataFrame — IC × epoch × config
     """
     if task_type not in {"regression", "classification"}:
@@ -2697,9 +2661,9 @@ def run_tabm_cv(
     cached_prediction_frames: list[pl.DataFrame] = []
     cached_curves: list[dict[str, Any]] = []
 
-    # Filter out configs whose training_hash is already complete (unless
-    # force_retrain). This prevents re-running finished work across the entire
-    # sweep — the caller can override with force_retrain=True for debugging.
+    # 筛除 training_hash 已完成的配置（除非指定 force_retrain）。
+    # 这可以避免整个扫描重复运行已完成的任务，
+    # 调用方可在调试时通过 force_retrain=True 覆盖此行为。
     if register and case_study and not force_retrain:
         from case_studies.utils.registry import (
             load_prediction_sets,
@@ -2774,7 +2738,7 @@ def run_tabm_cv(
             )
         configs = pending_configs
 
-    # Train every compatible candidate while one prepared fold is resident.
+    # 在一个已准备好的折仍驻留时，训练所有兼容候选项。
     config_results: list[dict[str, Any]] = list(cached_results)
     all_curves: list[dict] = list(cached_curves)
     training_log: list[dict] = []
@@ -2873,8 +2837,8 @@ def run_tabm_cv(
             is_tabpfn = artifact_name.startswith("tabpfn")
             fold_t0 = time.perf_counter()
             fold_cpu0 = cpu_seconds()
-            # The fold's number is an input to the fit, not a label on it: renumbering
-            # the windows reseeds every one of them. See `folds.fold_seed`.
+            # 折编号是拟合输入，而非附加标签：重新编号窗口会改变每个折的随机种子。
+            # 见 `folds.fold_seed`。
             seed_everything(fold_seed(seed, fd["fold"]))
             fold_prediction_frame = None
             fold_training_record = None
@@ -2905,9 +2869,9 @@ def run_tabm_cv(
                         min_obs=5,
                     )["ic_mean"]
                     state["fold_checkpoint_ics"].setdefault(1, []).append(ic)
-                    # Built only where something reads it. On the incremental path the
-                    # writer builds the same rows again, so building it here was a second
-                    # copy of the fold nothing looked at.
+                    # 仅在确有读取方时才构建。
+                    # 在增量路径中，写入器会再次构建相同的行；
+                    # 因此在此额外构建一份只会产生无人读取的重复数据。
                     fold_prediction_frame = (
                         _checkpoint_prediction_frame(
                             candidate_key,
@@ -3158,20 +3122,20 @@ def run_tabm_cv(
                 )
                 checkpoint_metrics[int(epoch)]["n_invalid"] = _n_invalid_scores(epoch_predictions)
         elif fold_checkpoint_ics:
-            # This used to fall back to `np.nanmean(fold_checkpoint_ics[epoch])`, the mean of
-            # the per-fold ICs. That violates the standing rule that IC is computed per
-            # decision time and then averaged: folds holding unequal numbers of decision times
-            # get equal weight, so a three-day fold counts as much as a thirty-day one and
-            # `best_epoch` can land on a different checkpoint than the primary path chooses.
-            # It reported a different epoch than the registry would, under the same name.
+            # 此处过去会回退到 `np.nanmean(fold_checkpoint_ics[epoch])`，
+            # 即逐折 IC 的平均值。
+            # 这违反了既定规则：IC 应先按决策时点计算，
+            # 再求平均。
+            # 决策时点数量不同的折会获得相同权重，
+            # 因此三天的折与三十天的折权重相同；`best_epoch` 也可能选中与主路径不同的检查点。
+            # 在相同名称下，它报告的 epoch 会与注册表中的结果不同。
             #
-            # It is also unreachable on the path it was written for. `incr_dir` is None exactly
-            # when `save_dir` is None, and both fold loops append the fold's frame to
-            # `state["prediction_frames"]` in that case, so `cfg_all_preds` is populated and
-            # the decision-time path runs. What is left is a config that reported itself
-            # available while its flushed predictions did not come back off disk, and there is
-            # no checkpoint metric to compute there - only per-fold ICs that would answer a
-            # different question. A check that cannot run must not read as a pass.
+            # 而且，在它原本针对的路径上，此代码实际上不可达。
+            # `incr_dir` 恰好仅在 `save_dir` 为 None 时也是 None；此时两个折循环都会将该折框架
+            # 附加到 `state["prediction_frames"]`，因此 `cfg_all_preds` 有值，决策时点路径也会运行。
+            # 剩下的情况是：配置报告为可用，但已刷盘的预测未能从磁盘读回；
+            # 此时没有检查点指标可计算，只有会回答另一个问题的逐折 IC。
+            # 无法执行的检查不能被读作通过。
             raise RuntimeError(
                 f"{artifact_name}: {len(fold_checkpoint_ics)} checkpoints have per-fold ICs but "
                 f"no predictions to score. Checkpoint selection is best mean IC across decision "
@@ -3259,7 +3223,7 @@ def run_tabm_cv(
                     }
                     epochs = sorted(cfg_all_preds["epoch"].unique().to_list())
 
-                    # First epoch registers the training_run + its prediction_set
+                    # 第一个 epoch 登记 training_run 和其 prediction_set
                     first_ep = best_cp if best_cp in epochs else epochs[0]
                     first_slice = cfg_all_preds.filter(pl.col("epoch") == first_ep).drop(
                         "config", "epoch"
@@ -3286,7 +3250,7 @@ def run_tabm_cv(
                         training_spec=training_specs[artifact_name],
                     )
 
-                    # Remaining epochs: just register prediction_sets
+                    # 其余 epoch：只登记 prediction_sets
                     for ep in epochs:
                         if ep == first_ep:
                             continue
@@ -3313,8 +3277,8 @@ def run_tabm_cv(
                 if strict:
                     raise
                 print(f"    WARN: incremental registration failed for {artifact_name}: {exc}")
-        # One configuration's predictions at a time. Without this the last configuration's
-        # frame is still alive when every configuration's is read back below.
+        # 同一时间只保留一个配置的预测结果。
+        # 否则在下方读取所有配置的结果时，最后一个配置的框架仍会占用内存。
         del cfg_all_preds, prediction_parts
         gc.collect()
 
@@ -3326,8 +3290,8 @@ def run_tabm_cv(
     direct_failure = next(iter(failures.values()), None) if _recovery is None else None
     prediction_frames = [*cached_prediction_frames, *in_memory_prediction_frames]
     if incr_dir is not None and _recovery is None:
-        # One read across every completed configuration's shards, in the order one file per
-        # fold produced.
+        # 一次性读取所有已完成配置的分片，
+        # 顺序与每折生成一个文件时一致。
         shard_paths = [
             path
             for candidate_key in completed_candidate_keys

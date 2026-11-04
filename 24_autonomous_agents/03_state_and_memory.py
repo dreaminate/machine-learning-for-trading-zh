@@ -14,35 +14,30 @@
 # ---
 
 # %% [markdown]
-# # Agent State, Memory, and Quality Gates
+# <a id="agent-state-memory-and-quality-gates"></a>
 #
-# **Docker image**: `ml4t`
+# # 智能体状态、记忆与质量门槛
 #
-# The agent in [`01_react_reasoning`](01_react_reasoning.ipynb) kept everything it knew in its
-# message history. That is enough to produce an answer and not enough to defend one: when the
-# conversation ends there is no record of what evidence was considered, no way to re-run the
-# analysis from where it went wrong, and no way to compare two runs except by reading two
-# transcripts. This notebook replaces the transcript with a typed record the agent writes to,
-# adds checks that refuse to let a thin run produce a confident answer, and shows what that
-# record makes possible once it exists.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Write the state a research run depends on into a typed record, separate from what the model
-#   can see
-# - Refuse to answer when the evidence is too thin, too old, or dated after the question's
-#   cutoff, and record which check refused
-# - Save a run to JSON mid-flight and restore it, so a run can be resumed rather than restarted
-# - Re-run a saved state with one class of evidence removed, to find out whether that evidence
-#   was doing any work
+# [`01_react_reasoning`](01_react_reasoning.ipynb) 中的智能体将其掌握的所有信息都保存在消息历史中。
+# 这足以生成答案，却不足以为答案辩护：对话结束后，没有记录说明考虑了哪些证据，无法从出错处重新
+# 运行分析，也只能通过阅读两份转录文本来比较两次运行。本 Notebook 用智能体写入的类型化记录取代
+# 转录文本，添加检查以阻止证据不足的运行给出自信答案，并展示有了这份记录后可以实现什么。
 #
-# **Book Reference**: Chapter 24, Section 24.3 (Agent Memory: State, Persistence,
-# and Replay)
+# **学习目标**：
+# - 将研究运行所依赖的状态写入类型化记录，并与模型可见内容分开。
+# - 当证据过少、过时或日期晚于问题截止日期时拒绝作答，并记录是哪项检查拒绝了该运行。
+# - 在运行过程中将状态保存为 JSON 并恢复，使运行可以继续，而不必从头开始。
+# - 移除一类证据后重新运行已保存的状态，以判断这类证据是否实际发挥了作用。
 #
-# **Prerequisites**: [`01_react_reasoning`](01_react_reasoning.ipynb) (providers),
-# [`02_tool_contracts`](02_tool_contracts.ipynb) (tools).
+# **书中对应内容**：第 24 章第 24.3 节（智能体记忆：状态、持久化和重放）
+#
+# **前置条件**：[`01_react_reasoning`](01_react_reasoning.ipynb)（提供方）、
+# [`02_tool_contracts`](02_tool_contracts.ipynb)（工具）。
 
 # %%
-"""Agent State, Memory, and Quality Gates: explicit, inspectable run state."""
+"""智能体状态、记忆与质量门槛：明确且可检查的运行状态。"""
 
 import json
 from datetime import date, datetime, timedelta
@@ -57,17 +52,16 @@ from agent_schemas import (
 )
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# `AS_OF_ISO` is the moment the run is pretending to happen. Everything time-dependent is
-# measured against it rather than against the clock, which is what lets this notebook produce
-# the same output today and next year. It is set to the day before the demonstration
-# question's 2025-02-20 cutoff, so the run sits where a forecaster answering that question
-# would have sat.
+# ## 设置
 #
-# `RUN_ID` names the run. A checkpoint is only useful if it can be told apart from the next
-# one, and a fixed value here keeps the printed output stable; a real deployment generates one
-# per run, which is what `AgentState` does when none is given.
+# `AS_OF_ISO` 是此次运行假定发生的时刻。所有依赖时间的判断都以它为准，而不是看当前时钟，因此
+# 本 Notebook 今天和明年运行都会产生相同输出。它被设为演示问题 2025-02-20 截止日期的前一天，
+# 因而这次运行处于回答该问题的预测者当时所处的位置。
+#
+# `RUN_ID` 用于标识运行。只有能够与其他运行区分开来，检查点才有意义；这里使用固定值以保持打印
+# 输出稳定。真实部署会为每次运行生成一个标识；若未提供，`AgentState` 就会这样处理。
 
 # %% tags=["parameters"]
 AS_OF_ISO = "2025-02-19T12:00:00"
@@ -77,46 +71,43 @@ RUN_ID = "ch24-state-demo"
 as_of = datetime.fromisoformat(AS_OF_ISO)
 
 # %% [markdown]
-# ## Why a Trace Is Not State
+# <a id="why-a-trace-is-not-state"></a>
 #
-# [`01_react_reasoning`](01_react_reasoning.ipynb) already writes a durable record: `RunTrace`
-# saves the question, every prompt and reply, and every search result into a JSON file, and
-# that file is what the replay path reads back. So the run is reproducible, and a reader can
-# see exactly what happened.
+# ## 为什么轨迹不等于状态
 #
-# What that record cannot do is participate in the run. It is written at the end, from the
-# outside, and holds the model's conversation rather than the agent's own conclusions. Four
-# things a research process needs are all still missing:
+# [`01_react_reasoning`](01_react_reasoning.ipynb) 已会写入持久记录：`RunTrace` 将问题、每条提示词
+# 和回复、以及每项搜索结果保存到 JSON 文件，重放路径会重新读取该文件。因此运行可复现，读者也
+# 能确切查看发生了什么。
 #
-# - **A place for derived knowledge.** The evidence the agent judged relevant, the questions it
-#   has not resolved, what it has decided so far. None of that is a prompt or a reply.
-# - **Something to check before answering.** A gate has to read a structured account of the
-#   evidence, not a transcript, and it has to run while the agent can still act on it.
-# - **A resumption point.** A conversation log replays a run; it does not let one continue from
-#   the middle with a changed setting.
-# - **A comparable object.** Two runs are two conversations, and no diff over prose is a
-#   measurement. Two `AgentState` records diff field by field.
+# 但这份记录无法参与运行本身。它是在结束时从外部写入的，保存的是模型对话，而不是智能体自身的
+# 结论。研究流程所需的以下四项仍然缺失：
 #
-# So the trace and the state are different artifacts with different jobs, and this chapter
-# keeps both: `RunTrace` is what the run looked like from outside, `AgentState` is what the
-# agent knew from inside.
+# - **存放派生知识的位置。** 智能体判定相关的证据、尚未解决的问题以及目前作出的决定，都不属于
+#   提示词或回复。
+# - **回答前的检查对象。** 门槛必须读取证据的结构化记录，而非转录文本，并且必须在智能体仍能
+#   据此采取行动时运行。
+# - **恢复点。** 对话日志可以重放一次运行，但无法在更改设置后从中途继续。
+# - **可比较的对象。** 两次运行就是两段对话，比较散文文本差异不能算作测量；两个 `AgentState`
+#   记录可以逐字段比较。
+#
+# 因此，轨迹和状态是用途不同的产物，本章会同时保留两者：`RunTrace` 记录从外部观察到的运行过程，
+# `AgentState` 记录智能体内部掌握的信息。
 
 # %% [markdown]
-# ## The AgentState Schema
+# <a id="the-agentstate-schema"></a>
 #
-# `AgentState` in `agent_schemas.py` holds eight fields, in four groups:
+# ## AgentState 模式
 #
-# - **Identity**: `run_id`, `question`, `cutoff_date` - which run this is, what it is answering,
-#   and the date past which its evidence may not be published
-# - **Evidence**: `evidence`, the documents gathered, and `open_questions`, what the agent has
-#   not resolved yet
-# - **Provenance**: `tool_trace`, every tool call the run made, including the ones that returned
-#   nothing
-# - **Checks**: `quality_gates`, the checks defined below and their outcomes, and
-#   `synthesis_status`, which moves from `pending` through `in_progress` to `complete`, or to
-#   `abstained` when the gates refuse the run
+# `agent_schemas.py` 中的 `AgentState` 包含八个字段，分为四组：
 #
-# It is a plain dataclass with `to_json` and `from_json`, which is all a checkpoint needs to be.
+# - **身份**：`run_id`、`question`、`cutoff_date`——标识这次运行、它要回答的问题，以及证据允许
+#   发布的最晚日期。
+# - **证据**：`evidence` 保存收集到的文档，`open_questions` 保存智能体尚未解决的问题。
+# - **来源追溯**：`tool_trace` 记录运行中的每次工具调用，包括未返回任何结果的调用。
+# - **检查**：`quality_gates` 保存下方定义的检查及其结果；`synthesis_status` 从 `pending` 经
+#   `in_progress` 转为 `complete`，若门槛拒绝该运行则转为 `abstained`。
+#
+# 它是一个简单的数据类，包含 `to_json` 和 `from_json`；检查点只需要这些功能。
 
 # %%
 question = get_demo_question()
@@ -132,23 +123,20 @@ print(f"Status:         {state.synthesis_status}")
 print(f"Evidence items: {len(state.evidence)}")
 print(f"Quality gates:  {len(state.quality_gates)}")
 # %% [markdown]
-# ## Collecting Evidence
+# <a id="collecting-evidence"></a>
 #
-# Every search the agent runs appends two records: an evidence item, holding what came back,
-# and a tool-trace entry, holding that the call happened at all. Keeping both matters, because
-# a search that returned nothing leaves an evidence list unchanged and a trace one entry longer,
-# and only the trace can tell "the agent did not look" apart from "the agent looked and found
-# nothing".
+# ## 收集证据
 #
-# An evidence item carries a `type`, the `source` that produced it, the `timestamp` at which it
-# was retrieved, the `query` that produced it, and the `content` itself. The three items below
-# stand in for a short research session and are written out one at a time so each shape is
-# visible on its own; in a real run they come from the search client of
-# [`02_tool_contracts`](02_tool_contracts.ipynb).
+# 智能体每次搜索都会追加两条记录：一条证据项，保存返回内容；一条工具轨迹项，记录调用确实发生过。
+# 两者都要保留，因为没有返回结果的搜索不会改变证据列表，却会使轨迹多出一项；只有轨迹才能区分
+# “智能体没有查找”和“智能体查找了但一无所获”。
+#
+# 证据项包含 `type`、生成它的 `source`、检索时的 `timestamp`、对应的 `query`，以及 `content`
+# 内容本身。下方三项代表一个简短研究会话，并逐项写出以展示各自结构；真实运行时，它们来自
+# [`02_tool_contracts`](02_tool_contracts.ipynb) 中的搜索客户端。
 
 # %% [markdown]
-# The first item is a search on the question itself: what is being said now about the event
-# being forecast.
+# 第一项是直接针对问题的搜索：目前关于所预测事件有哪些说法。
 
 # %%
 search_evidence: list[dict] = []
@@ -179,9 +167,8 @@ search_evidence.append(
 )
 
 # %% [markdown]
-# The second is a narrower query on the business line that will decide the outcome. It carries
-# the same `search_results` type: the type says what kind of evidence this is, not which query
-# produced it.
+# 第二项针对决定结果的业务线进行更具体的查询。它仍使用相同的 `search_results` 类型：类型表示
+# 证据的种类，而非生成它的查询。
 
 # %%
 search_evidence.append(
@@ -204,11 +191,9 @@ search_evidence.append(
 )
 
 # %% [markdown]
-# The third is a **base rate**: how often the event has happened before, independent of
-# anything specific to this quarter. It is typed separately because the coverage gate below
-# requires it, for a reason worth stating plainly. Asked to forecast from current reporting
-# alone, a model reasons from the narrative in front of it and ignores the frequency; a
-# historical anchor is what a probability has to be an adjustment away from.
+# 第三项是**基准率**：不考虑本季度的具体情况，该事件过去发生的频率。它被单独标记类型，因为下方
+# 覆盖度门槛要求必须包含这一类证据，原因值得明确说明。若只根据当前报道进行预测，模型会沿着眼前的
+# 叙述推理并忽略发生频率；概率应以历史基准为起点再进行调整。
 
 # %%
 search_evidence.append(
@@ -231,7 +216,7 @@ search_evidence.append(
 )
 
 # %% [markdown]
-# Appending them to the state pairs each evidence item with its trace entry.
+# 将这些项目追加到状态中，会使每项证据都与其轨迹记录对应起来。
 
 # %%
 for item in search_evidence:
@@ -244,77 +229,71 @@ for item in state.evidence:
     n_results = len(item["content"].get("results", []))
     print(f'  [{item["type"]}] "{item["query"][:45]}" -> {n_results} results')
 # %% [markdown]
-# ## Quality Gates
+# <a id="quality-gates"></a>
 #
-# A **quality gate** is a check that runs on the state before the agent is allowed to produce
-# an answer. It is a contract about evidence: a statement, in code, of what a run must have
-# gathered for its output to be worth reading. When one fails the agent gathers more or
-# abstains, and the failure is recorded, so a thin run is visibly thin rather than quietly
-# confident.
+# ## 质量门槛
 #
-# Three gates cover three different ways the evidence can be inadequate:
+# **质量门槛**是在允许智能体生成答案前，对状态执行的检查。它是关于证据的契约：用代码说明一次
+# 运行必须收集到什么程度，输出才值得阅读。门槛失败时，智能体会继续收集信息或弃答，并记录失败；
+# 这样，证据不足的运行就会明确显示不足，而不会悄悄表现得信心十足。
 #
-# 1. **Coverage** asks whether there is enough evidence, of the required kinds.
-# 2. **Freshness** asks how long ago the agent went and looked.
-# 3. **Consistency** asks whether anything it read was published after the cutoff.
+# 三个门槛分别覆盖证据不足的三种情况：
+#
+# 1. **覆盖度**检查证据数量是否足够，以及是否包含所需类型。
+# 2. **新鲜度**检查智能体距离上次查找过去了多久。
+# 3. **一致性**检查它读取的内容是否有任何一项在截止日期之后发布。
 
 # %% [markdown]
-# ### Coverage gate
+# <a id="coverage-gate"></a>
 #
-# Two conditions. The required types make the gate an argument about *what kind* of evidence a
-# forecast needs: `search_results` for what is happening now and `base_rate` for how often the
-# thing has happened before. A model given only current reporting will follow the narrative and
-# ignore the frequency, which is the classic base-rate neglect, and requiring both types is a
-# cheap structural defence against it. `min_items` is the separate question of how much: three
-# records is the chapter's working minimum, low enough that a normal run clears it and high
-# enough that a single search cannot.
-
-
-# %% [markdown]
-# ### Freshness gate
+# ### 覆盖度门槛
 #
-# This gate reads the `timestamp` on each evidence item, which is when the agent retrieved the
-# document, not when the document was published. The two come apart in both directions: a run
-# that fetched a 2019 paper an hour ago is fresh, and a run that fetched this morning's
-# reporting three days ago is not. Twenty-four hours is the default window because the
-# questions in this chapter resolve on news cycles; a question about a quarterly filing would
-# take a wider one.
-#
-# A timestamp in the future is treated as a failure rather than as maximal freshness. It means
-# the clock, the fixture or the checkpoint is wrong, and a gate that reads it as fresh would
-# pass a run precisely when its record cannot be trusted.
+# 该门槛包含两个条件。所需类型规定了预测需要*哪类*证据：`search_results` 说明当前情况，
+# `base_rate` 说明事件过去发生的频率。只获得当前报道时，模型可能顺着叙述推理并忽略发生频率，
+# 这就是典型的基准率忽视；要求两种类型都存在，是一种成本较低的结构性防护。`min_items` 则回答
+# 数量需要多少：本章将三条记录作为实际最低要求，既足以让常规运行通过，又能防止一次搜索就满足条件。
 
 
 # %% [markdown]
-# ### Consistency gate
+# <a id="freshness-gate"></a>
 #
-# Freshness is about the run; consistency is about the documents. Every search result has to
-# carry a publication date that parses and that falls before the question's cutoff. The three
-# ways a result can fail are reported separately, because they mean different things: a missing
-# date is evidence the tool could not date, an unparseable one is a provider bug, and a
-# post-cutoff one is hindsight that has already entered the run.
+# ### 新鲜度门槛
 #
-# [`02_tool_contracts`](02_tool_contracts.ipynb) filters at retrieval, so in a normal run
-# nothing reaches here to fail. This gate is the second check on the same property, at the
-# other end of the pipeline, and it exists because the first one can be bypassed: evidence
-# arrives from fixtures, from checkpoints, and from tools written after the filter was.
+# 此门槛读取每项证据的 `timestamp`，即智能体检索文档的时间，而不是文档的发布日期。两者在两个
+# 方向上都可能不同：一小时前检索 2019 年论文的运行是新鲜的；三天前检索今晨报道的运行则不是。
+# 默认窗口为 24 小时，因为本章问题会随新闻周期解决；若问题涉及季度申报，则需要更宽的窗口。
+#
+# 未来时间戳会被视为失败，而非最具新鲜度。这意味着时钟、夹具或检查点有误；若门槛将其判为新鲜，
+# 就会在记录不可信时让运行通过。
+
 
 # %% [markdown]
-# The three functions live in `agent_schemas.py` beside `AgentState` itself, so the agent in
-# [`04_research_agent`](04_research_agent.ipynb) checks its evidence against exactly the
-# definitions demonstrated here. One parser handles the cutoff and every result date, so a date
-# the cutoff comparison would accept cannot be one a result comparison rejects, and each gate
-# collects every failure rather than stopping at the first, so one run reports the full extent
-# of the problem.
+# <a id="consistency-gate"></a>
+#
+# ### 一致性门槛
+#
+# 新鲜度针对运行本身；一致性针对文档。每条搜索结果都必须带有可解析且早于问题截止日期的发布日期。
+# 结果可能以三种方式失败，我们会分别报告，因为它们的含义不同：缺少日期表示工具无法确定日期；
+# 日期无法解析表示提供方存在错误；日期晚于截止日期则说明事后信息已经进入运行。
+#
+# [`02_tool_contracts`](02_tool_contracts.ipynb) 会在检索时进行筛选，因此常规运行中不会有内容到达此处
+# 并触发失败。这个门槛在流水线另一端对同一属性进行第二次检查，因为第一次检查可能被绕过：证据可能
+# 来自夹具、检查点，或来自编写时间晚于该筛选器的工具。
 
 # %% [markdown]
-# ### Running the gates
+# 这三个函数与 `AgentState` 一同定义在 `agent_schemas.py` 中，因此
+# [`04_research_agent`](04_research_agent.ipynb) 会使用此处演示的确切定义检查证据。截止日期和
+# 每项结果日期由同一个解析器处理，因此截止比较接受的日期不会被结果比较拒绝；每个门槛都会收集
+# 所有失败项而不是遇到第一项就停止，所以一次运行可以报告问题的完整范围。
+
+# %% [markdown]
+# <a id="running-the-gates"></a>
 #
-# `run_quality_gates` runs the three, stores the outcomes on the state, and returns them, so a
-# checkpoint carries not only the evidence but the judgement made about it. What to do on a
-# failure is the caller's decision, not the gate's:
-# [`04_research_agent`](04_research_agent.ipynb) runs these same three over a finished agent
-# run and reports what they say about it.
+# ### 运行门槛
+#
+# `run_quality_gates` 会运行这三项检查、将结果保存在状态中并返回结果，因此检查点不仅包含证据，
+# 也包含对证据的判断。失败后如何处理由调用方决定，而非门槛本身决定：
+# [`04_research_agent`](04_research_agent.ipynb) 会在智能体运行结束后执行相同的三项检查，并报告结果。
 
 # %%
 gates = run_quality_gates(state, as_of=as_of)
@@ -328,23 +307,25 @@ all_passed = all(g.passed for g in gates)
 print(f"\nAll gates passed: {all_passed}")
 
 # %% [markdown]
-# All three pass. The run gathered both required evidence types across three records, it
-# retrieved them at the declared as-of time, and every document it read was published before
-# the cutoff. Passing gates say the evidence is admissible, and nothing more: none of them has
-# read a word of what the documents actually claim.
+# 三项检查全部通过。此次运行通过三条记录收集了两种必需证据类型，在声明的时点检索了这些证据，
+# 且读取的所有文档都在截止日期之前发布。通过门槛只说明证据可以接受，仅此而已：这些检查都没有
+# 阅读文档实际声称了什么。
 
 # %% [markdown]
-# ## What each gate catches
+# <a id="what-each-gate-catches"></a>
 #
-# A gate that has never been seen to fail is a gate nobody should trust. Each state below is
-# built to breach exactly one contract, so the failure can be attributed to the check that
-# raised it rather than guessed at.
+# ## 各项门槛能发现什么
+#
+# 如果从未见过某项门槛失败，就不应信任它。下方每种状态都只违反一项契约，因此可以将失败归因于
+# 触发它的检查，而不是靠猜测判断。
 
 # %% [markdown]
-# ### Too few evidence types
+# <a id="too-few-evidence-types"></a>
 #
-# One search, one result, no historical anchor. The coverage gate checks required types before
-# it checks the count, so this is reported as a missing type.
+# ### 证据类型不足
+#
+# 只有一次搜索和一项结果，没有历史基准。覆盖度门槛先检查所需类型，再检查数量，因此这里会报告
+# 缺少一种证据类型。
 
 # %%
 sparse_state = AgentState(question="one search only", cutoff_date="2025-02-20")
@@ -364,10 +345,11 @@ for g in sparse_gates:
     print(f"  [{'PASS' if g.passed else 'FAIL'}] {g.gate_name}: {g.reason}")
 
 # %% [markdown]
-# ### Both types, too little of either
+# <a id="both-types-too-little-of-either"></a>
 #
-# Coverage is two conditions, not one. This state satisfies the type requirement and still
-# fails, because two records is below the minimum the gate is configured to demand.
+# ### 两种类型齐全，但数量都不足
+#
+# 覆盖度包含两个条件，而非一个。该状态满足类型要求，但仍会失败，因为两条记录低于门槛设定的最小值。
 
 # %%
 thin_state = AgentState(question="both types, two records", cutoff_date="2025-02-20")
@@ -396,12 +378,13 @@ for g in thin_gates:
     print(f"  [{'PASS' if g.passed else 'FAIL'}] {g.gate_name}: {g.reason}")
 
 # %% [markdown]
-# ### A document published after the cutoff
+# <a id="a-document-published-after-the-cutoff"></a>
 #
-# This is the failure that matters most and shows up least. The state has enough evidence of
-# both types, retrieved on time, and one of its search results was published on 2025-02-27:
-# the day after NVIDIA reported. An agent reading it is not forecasting, and its forecast will
-# look excellent.
+# ### 文档在截止日期后发布
+#
+# 这是最重要但最少出现的失败。该状态包含足够的两类证据，检索时间也符合要求；但其中一条搜索
+# 结果发布于 2025-02-27，也就是 NVIDIA 公布业绩的次日。读取该结果的智能体不是在做预测，但它的
+# 预测看起来会非常出色。
 
 # %%
 bad_state = AgentState(question="reads past the cutoff", cutoff_date="2025-02-20")
@@ -444,16 +427,16 @@ for g in bad_gates:
         print(f"    -> {issue}")
 
 # %% [markdown]
-# ### Stale evidence
+# <a id="stale-evidence"></a>
 #
-# Freshness asks a different question from consistency. Consistency asks whether a document
-# was published before the cutoff; freshness asks how long ago the agent went and looked. A
-# run that gathered its evidence two days ago and is producing a forecast now has been reading
-# a stale snapshot of the world, whatever the publication dates say.
+# ### 证据过时
 #
-# The state below carries both required types and dates every document well before the cutoff,
-# so coverage and consistency pass. Its retrieval timestamps sit 48 hours before the declared
-# as-of time, which is past the gate's 24-hour default.
+# 新鲜度与一致性回答不同的问题。一致性检查文档是否在截止日期前发布；新鲜度检查智能体多久之前
+# 进行过检索。若某次运行两天前收集证据、现在才生成预测，它读取的就是过时的世界快照，无论文档
+# 发布日期是什么。
+#
+# 下方状态包含两种必需类型，所有文档的日期都远早于截止日期，因此覆盖度和一致性检查会通过。它的
+# 检索时间戳比声明的时点早 48 小时，超过门槛默认的 24 小时窗口。
 
 # %%
 stale_ts = (as_of - timedelta(hours=48)).isoformat()
@@ -490,17 +473,17 @@ for g in stale_gates:
     print(f"  [{status}] {g.gate_name}: {g.reason}")
 
 # %% [markdown]
-# ## Checkpointing
+# <a id="checkpointing"></a>
 #
-# `AgentState` is a dataclass of plain lists and strings, so serialising it is
-# `json.dumps(asdict(self))` and restoring it is the constructor. That simplicity is the point:
-# a checkpoint format that needs a custom encoder is a format that will silently drop a field
-# the day someone adds one.
+# ## 检查点
 #
-# The record is JSON rather than a pickle for the same reason it lives outside the context
-# window. A pickle needs this codebase at this version to be read at all; a JSON checkpoint can
-# be opened in a text editor, diffed against another run, queried without loading Python, and
-# read in five years by something that has never heard of `AgentState`.
+# `AgentState` 是由普通列表和字符串组成的数据类，因此可以用 `json.dumps(asdict(self))` 序列化，
+# 并通过构造函数恢复。简单正是其优点：如果检查点格式需要自定义编码器，有人新增字段时就可能被
+# 静默遗漏。
+#
+# 该记录使用 JSON 而非 pickle，原因与它需要存放在上下文窗口之外相同。要读取 pickle，必须使用
+# 此版本的代码库；JSON 检查点则可以用文本编辑器打开、与其他运行比较、无需加载 Python 就能查询，
+# 五年后也可由完全不了解 `AgentState` 的程序读取。
 
 # %%
 checkpoint = state.to_json()
@@ -512,9 +495,8 @@ print(f"Evidence items:   {len(data['evidence'])}")
 print(f"Quality gates:    {len(data['quality_gates'])}")
 
 # %% [markdown]
-# Restoring it has to give back the same record, not merely a similar one. Comparing the two
-# serialised forms checks every field at once, including the ones a hand-written comparison
-# would forget to look at.
+# 恢复后必须得到同一份记录，而不仅是相似记录。比较两种序列化形式可以一次检查所有字段，也包括
+# 手动比较时可能漏看的字段。
 
 # %%
 restored = AgentState.from_json(checkpoint)
@@ -526,11 +508,12 @@ assert restored.to_json() == checkpoint, "checkpoint did not survive the round t
 print("Round trip: byte-identical")
 
 # %% [markdown]
-# ## Replay: what happens without the historical anchor
+# <a id="replay-what-happens-without-the-historical-anchor"></a>
 #
-# The reason to checkpoint is not only to resume. A saved state is also the input to an
-# experiment: restore it, change one thing, re-run the gates, and read what moved. The
-# question below is whether the base-rate evidence is load-bearing or decorative.
+# ## 重放：缺少历史基准时会发生什么
+#
+# 保存检查点不只是为了继续运行。已保存的状态也可以作为实验输入：恢复状态、更改一项内容、重新运行
+# 门槛，然后查看哪些结果发生变化。下方要检验的问题是，基准率证据究竟发挥了关键作用，还是仅作装饰。
 
 # %%
 print("=== Original run ===")
@@ -555,51 +538,42 @@ else:
     print("All gates still pass; the base rate was not required for coverage.")
 
 # %% [markdown]
-# Dropping the base rate takes the coverage gate below its required types, and the run
-# abstains. That is the behaviour worth arguing about rather than the code: whether a
-# forecast should be refused because no historical frequency was found is a research
-# decision, and writing it as a gate is what makes it a decision someone can point at
-# rather than an accident of what the agent happened to search for.
+# 移除基准率后，证据类型不再满足覆盖度门槛要求，因此运行选择弃答。值得讨论的是这一行为，而非代码
+# 本身：是否应因缺少历史频率而拒绝预测，是一项研究决策；将其写成门槛，才使这项决策明确可查，而
+# 不是智能体碰巧搜索了什么所导致的意外结果。
 
 # %% [markdown]
-# ## Where this sits in the memory hierarchy
+# <a id="where-this-sits-in-the-memory-hierarchy"></a>
 #
-# Three kinds of memory are usually distinguished, and they are easy to conflate because a
-# language model presents all three as text in one prompt. **Working memory** is the context
-# window: what the model can see this turn, built in
-# [`01_react_reasoning`](01_react_reasoning.ipynb). **Short-term memory** is the run's own
-# durable record, which is the `AgentState` above: it outlives the conversation and can be
-# read by something other than the model. **Long-term memory** is knowledge carried across
-# runs, retrieved on demand rather than held in the prompt, which is what Chapter 22 builds
-# with retrieval-augmented generation.
+# ## 它在记忆层级中的位置
+#
+# 通常会区分三类记忆，但由于语言模型会将它们全部作为同一提示词中的文本呈现，所以很容易混为一谈。
+# **工作记忆**是上下文窗口：模型本轮可以看到的内容，由
+# [`01_react_reasoning`](01_react_reasoning.ipynb) 构建。**短期记忆**是此次运行自身的持久记录，
+# 即上方的 `AgentState`：它在对话结束后仍然存在，也可由模型之外的程序读取。**长期记忆**是跨运行
+# 保存的知识，按需检索，而不是一直放在提示词中；第 22 章通过检索增强生成构建了这种记忆。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **State the agent can be audited on has to live outside the context window.** A message
-#    history is a transcript, not a record: it cannot be queried, diffed, or replayed, and it is
-#    gone when the conversation ends.
-# 2. **A gate is a contract about evidence, checked before synthesis.** It says what a run must
-#    have gathered to be allowed to produce an answer, in code, so a thin run abstains instead
-#    of guessing confidently.
-# 3. **Separate when evidence was retrieved from when it was published.** The two answer
-#    different questions - is this run stale, and did this run read the future - and conflating
-#    them lets one hide the other.
-# 4. **Abstention is an outcome, not a failure.** A forecast the evidence does not support costs
-#    more than no forecast, because it is scored as if it were a judgement.
-# 5. **A checkpoint turns an ablation into a one-line experiment.** Restore, drop a class of
-#    evidence, re-run the gates, and read what changed.
+# ## 要点总结
 #
-# **Known limitations of what is built here.** The gates check that evidence exists, is recent,
-# and predates the cutoff; none of them looks at whether it is any good, whether five results
-# are five sources or one wire story copied five times, or whether the sources contradict each
-# other. Freshness is measured against a declared as-of rather than wall-clock time, which is
-# what makes replay possible and also means a stale run replays as fresh. And the gates run
-# once before synthesis, so evidence that arrives during synthesis is ungated.
+# 1. **可供审计的智能体状态必须存放在上下文窗口之外。** 消息历史是转录文本，不是记录：它无法
+#    查询、比较或重放，而且会在对话结束时消失。
+# 2. **门槛是关于证据的契约，并在综合分析前检查。** 它用代码明确规定一次运行必须收集到什么程度
+#    才能生成答案，因此证据不足的运行会弃答，而不是自信猜测。
+# 3. **区分证据检索时间和发布时间。** 它们回答不同问题——运行是否过时，以及运行是否读取了未来
+#    信息；将二者混为一谈会让一个问题掩盖另一个问题。
+# 4. **弃答是一种结果，而非失败。** 缺乏证据支持的预测比没有预测代价更高，因为它会像有判断依据
+#    一样被评分。
+# 5. **检查点让消融实验变成一行操作。** 恢复状态、移除一类证据、重新运行门槛，然后查看变化。
 #
-# **Next**: [`04_research_agent`](04_research_agent.ipynb) combines the provider, the search
-# tool, and this state into an agent that gathers evidence, runs these gates, and either
-# forecasts or abstains.
+# **当前实现的已知局限。** 门槛会检查证据是否存在、是否新鲜、是否早于截止日期；但都不会评估证据
+# 质量、五条结果究竟来自五个来源还是同一篇通讯社报道的五个副本，也不会判断来源之间是否互相矛盾。
+# 新鲜度依据声明的时点，而不是系统时钟；这使重放成为可能，也意味着过时运行在重放时会被视为新鲜。
+# 此外，门槛只在综合分析前运行一次，因此综合期间到达的证据不受门槛检查。
 #
-# **Book**: Section 24.3 covers the memory hierarchy in depth, including vector stores
-# and RAG-backed long-term memory.
+# **下一步**：[`04_research_agent`](04_research_agent.ipynb) 将提供方、搜索工具和此状态组合为一个
+# 智能体，由它收集证据、运行这些门槛，并选择预测或弃答。
+#
+# **书中对应内容**：第 24.3 节深入讨论记忆层级，包括向量存储和由 RAG 支持的长期记忆。

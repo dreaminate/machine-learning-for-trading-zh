@@ -1,11 +1,11 @@
-"""Shared deep learning pipeline infrastructure for Ch13 case study templates.
+"""第 13 章案例研究模板共用的深度学习流水线基础设施。
 
-Provides:
-- create_model(): Factory for PyTorch DL architectures (nlinear, lstm, patchtst, tcn)
-- run_dl_cv(): Walk-forward CV with epoch-checkpoint IC evaluation
+提供：
+- create_model()：PyTorch 深度学习架构工厂（nlinear、lstm、patchtst、tcn）
+- run_dl_cv()：带逐 epoch 检查点 IC 评估的前向滚动交叉验证
 
-Cross-sectional IC computation is delegated to
-``ml4t.diagnostic.metrics.cross_sectional_ic`` against polars frames of
+横截面 IC 的计算委托给
+``ml4t.diagnostic.metrics.cross_sectional_ic``，输入为 polars 数据帧，包含
 (date, symbol, y_true, y_pred).
 
 Usage:
@@ -71,7 +71,7 @@ from case_studies.utils.sequence_dataset import (
 )
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 from utils.artifact_specs import resolve_label_horizon
 from utils.modeling import RANDOM_SEED, seed_everything
@@ -84,20 +84,14 @@ from case_studies.utils.preview_fields import (
 )
 
 SEQUENCE_RUNNER_VERSION = 1
-# 2: #767 (174154ad) changed what a sequence family is fitted on. `np.nan_to_num(..., nan=0.0)`
-# used to run in `_build_symbol_arrays` BEFORE `_compute_feature_stats`, so a missing feature
-# became a raw zero, entered the mean and the standard deviation, and was then standardized like
-# a real observation - on seoa's `garch_cond_vol` landing at -1.64 sd, below anything observed,
-# and skewing every other symbol's normalization on the way. It is now imputed at the training
-# mean. That is a different design matrix, not a rename, so a version-1 run and a run under the
-# corrected fill must not share a training identity.
-# 3: windows are laid out on the panel's expected periods rather than on the symbol's own row
-# order, so a period the symbol has no row for keeps its cell and is described by two channels
-# the model reads - `__observed__` and `__periods_since_observation__`. Eligibility went with it:
-# a window needs `min_observed_fraction` of its cells observed and no missing run longer than
-# `max_consecutive_gap`, where it previously needed every cell. Both the window contents and the
-# set of windows changed, so this is a different design matrix again. Direct `run_dl_cv` callers
-# register through `sequence_identity_params` and see the policy only through this number.
+# 2：#767 (174154ad) 改变了序列模型族的拟合输入。过去，`np.nan_to_num(..., nan=0.0)` 会在 `_build_symbol_arrays` 中、
+# `_compute_feature_stats` 之前运行，因此缺失特征变成原始零值，参与均值和标准差计算，随后像真实观测一样标准化——在 seoa 的
+# `garch_cond_vol` 中，该值落在 -1.64 个标准差处，低于所有实测值，并影响其他每个标的的标准化。现在改为用训练均值填补。这会产生不同
+# 的设计矩阵，而不是重命名，因此版本 1 的运行与采用修正后填补方式的运行不能共用训练身份。
+# 3：窗口按面板预期周期排列，而不是按标的自身行顺序排列，因此标的缺少某周期的行时，该周期仍保留其窗口位置，并由模型读取的两个通道
+# 描述：`__observed__` 和 `__periods_since_observation__`。资格条件也随之变化：窗口中至少有 `min_observed_fraction` 比例的
+# 单元已观测，且连续缺失长度不超过 `max_consecutive_gap`；此前则要求每个单元均有观测。窗口内容和窗口集合都已改变，因此设计矩阵
+# 再次不同。直接调用 `run_dl_cv` 的调用方通过 `sequence_identity_params` 登记运行，并由此数值体现该策略。
 SEQUENCE_PREPARATION_VERSION = 3
 SEQUENCE_STATE_VERSION = 1
 SEQUENCE_BACKEND_VERSIONS = {"darts": 1, "pytorch": 1}
@@ -130,10 +124,9 @@ class SequenceResearchContext:
     runtime_provenance: dict[str, Any]
     prediction_split: str = "validation"
     published_checkpoints: tuple[int, ...] | None = None
-    # Preview-only, and deliberately absent from `sequence_identity_params`: capping how
-    # many validation windows are scored changes what the run covers, never what it fits.
+    # 仅用于预览，并刻意不纳入 `sequence_identity_params`：限制评分的验证窗口数会改变运行覆盖范围，但不会改变拟合内容。
     max_predict_sequences: int = 0
-    # Observations between one training window and the next. Zero leaves every window.
+    # 相邻训练窗口之间的观测数。为零时保留所有窗口。
     train_sequence_stride: int = 0
 
 
@@ -146,7 +139,7 @@ def _sha256(path: Path) -> str:
 
 
 def _sequence_source_identity(config: dict[str, Any]) -> dict[str, int | str]:
-    """Return the declared implementation versions that can change sequence results."""
+    """返回可能改变序列模型结果的实现版本声明。"""
     architecture = str(config["params"]["architecture"])
     library = "darts" if config.get("library") == "darts" else "pytorch"
     try:
@@ -298,18 +291,13 @@ def _resolve_sequence_config(config: dict[str, Any], overrides: dict[str, Any]) 
 
 
 def resolve_dl_device(config: Mapping[str, Any] | None, requested: str | None = None) -> str:
-    """Resolve the sequence-training backend a case study declares, into a torch device.
+    """将案例研究声明的序列训练后端解析为 torch device。
 
-    ``config`` is a case study's ``modeling.dl`` block and ``requested`` is a runtime
-    override, empty meaning "use what the case study declared". The declaration is
-    required: a notebook that falls back to ``gpu`` when nothing declares one turns a
-    missing config section into a hardware requirement nobody wrote down, and a
-    CUDA-free environment then fails on it.
+    ``config`` 是案例研究的 ``modeling.dl`` 配置块，``requested`` 是运行时覆盖值；空值表示“使用案例研究的声明”。必须显式声明：
+    若笔记本在未声明时回退到 ``gpu``，就会把缺少配置块变成无人写明的硬件要求，并导致没有 CUDA 的环境运行失败。
 
-    The resolved device is part of what a run is registered under, so an unavailable
-    accelerator raises here rather than letting the run retrain on CPU and register the
-    result as though it had the accelerator. Passing ``requested="cpu"`` is how a CPU run
-    is asked for and recorded as one.
+    已解析的设备属于运行登记身份的一部分，因此加速器不可用时应在此抛出异常，而不是让运行改在 CPU 上重新训练，再把结果登记成使用了
+    加速器。传入 ``requested="cpu"`` 表示明确请求并记录一次 CPU 运行。
     """
     declared = (config or {}).get("device")
     source = "the DEVICE override"
@@ -337,27 +325,19 @@ def resolve_dl_device(config: Mapping[str, Any] | None, requested: str | None = 
 def resolve_dl_max_train_sequences(
     config: Mapping[str, Any] | None, reduction: int = 0
 ) -> tuple[int, int]:
-    """Resolve how many training windows a sequence configuration draws per fold.
+    """解析每折中序列配置抽取的训练窗口数。
 
-    Returns ``(effective, reduction)``. ``config`` is a case study's ``modeling.dl``
-    block; ``reduction`` is what a preview asked for, 0 meaning it asked for nothing.
+    返回 ``(effective, reduction)``。``config`` 是案例研究的 ``modeling.dl`` 配置块；``reduction`` 是预览请求的缩减值，0
+    表示没有请求缩减。
 
-    **The cap is a property of the model, not of the execution tier.** Every row of a
-    panel starts a window, so on a minute panel an uncapped fold builds tens of millions
-    of near-identical overlapping sequences - consecutive windows share all but one
-    observation. How many windows are drawn therefore changes what is fitted, and the
-    same named configuration must not mean one model when someone previews it and a
-    different one when it runs for real. This is `modeling.gbm.max_bin` one axis over:
-    that value used to be read off whichever device was visible until it was made an
-    explicit declaration, for exactly this reason.
+    **上限属于模型，而不属于执行层级。** 面板中的每一行都会开始一个窗口，因此分钟级面板上未设上限的单折会构造数千万个几乎相同、
+    且彼此重叠的序列——相邻窗口除一个观测外都相同。抽取窗口的数量会改变拟合结果，因此同名配置在预览时和正式运行时必须代表同一个
+    模型。这与 `modeling.gbm.max_bin` 属于同一类问题：该值过去取决于当前可见设备，后来才改为显式声明，原因正是如此。
 
-    Until this existed the only source was ``preview_reductions``, so a canonical run was
-    necessarily uncapped and the declaration had nowhere to live.
+    此解析逻辑建立之前，唯一的数据来源是 ``preview_reductions``，因此标准运行必然不设上限，模型声明也无处保存。
 
-    Absent means uncapped, which is what the daily panels want and what every converted
-    case study already registers, so adding the key moves no existing identity. A preview
-    may only lower the effective cap: raising it would let a reduced run fit on more
-    windows than the canonical one it is rehearsing.
+    未提供表示不设上限，这正是日频面板所需的行为，也是所有已迁移案例研究已经登记的行为，因此添加该键不会改变现有身份。预览只能降低
+    有效上限：提高上限会使缩减运行拟合的窗口数超过它所演练的标准运行。
     """
     declared_raw = (config or {}).get("max_train_sequences")
     declared = 0 if declared_raw is None else int(declared_raw)
@@ -387,24 +367,19 @@ def resolve_dl_train_sequence_stride(
     horizon: str | None,
     dates: Any,
 ) -> int:
-    """Resolve the training-window stride, in panel observations, that ``modeling.dl`` declares.
+    """解析 ``modeling.dl`` 声明的训练窗口步长，以面板观测数计。
 
-    Returns 0 when nothing is declared, which leaves every valid window in the fold.
+    未声明时返回 0，表示保留该折中的每个有效窗口。
 
-    ``train_sequence_stride_horizons`` says how many label horizons separate one training
-    window from the next, so ``1`` draws one window per horizon and no two consecutive
-    windows of a symbol carry overlapping labels. It is stated in horizons rather than in
-    observations because one line then covers every label the case study trains: on a minute
-    panel a five-minute label strides five observations and a sixty-minute label sixty, from
-    the same declaration.
+    ``train_sequence_stride_horizons`` 表示相邻训练窗口之间间隔多少个标签预测期；因此 ``1`` 表示每个预测期抽取一个窗口，且同一标的的
+    相邻窗口不会携带重叠标签。该值以预测期而非观测数表示，这样一条声明就能覆盖案例研究训练的所有标签：在分钟级面板上，五分钟标签
+    步长为五个观测，六十分钟标签步长为六十个观测，二者来自同一项声明。
 
-    The observation grid is measured from the timestamps rather than divided out of a declared
-    cadence, because the two need not agree - nasdaq100 declares a fifteen-minute decision
-    cadence and trains on the one-minute grid its features are built on.
+    应根据时间戳测量观测网格，而不是用声明频率相除，因为二者可能不一致：nasdaq100 声明的决策频率为 15 分钟，但在特征所基于的
+    1 分钟网格上训练。
 
-    Mutually exclusive with ``max_train_sequences``. One says how far apart windows sit and the
-    other how many there are; a run cannot honour both, and a count is what a case study that
-    wants overlapping windows declares instead.
+    与 ``max_train_sequences`` 互斥。前者声明窗口间隔，后者声明窗口数量；一次运行无法同时遵循二者。希望使用重叠窗口的案例研究应
+    改为声明窗口数。
     """
     from case_studies.utils.registry.metrics import horizon_in_observations
 
@@ -532,8 +507,7 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
         dl_setup,
         int(reductions.get("max_train_sequences", 0)),
     )
-    # Measured against the observations this run actually trains on, which is what
-    # `_select_sequence_observations` just returned rather than the panel it was given.
+    # 根据本次运行实际用于训练的观测数计算，也就是 `_select_sequence_observations` 刚返回的数量，而不是传入的原始面板大小。
     train_sequence_stride = resolve_dl_train_sequence_stride(
         dl_setup,
         horizon=resolve_label_horizon(study.case_study, label_ref.name, setup),
@@ -541,10 +515,8 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
         if isinstance(dataset, pl.DataFrame)
         else pl.Series(mds.date_col, dataset[mds.date_col].to_numpy()),
     )
-    # Preview-only, with no counterpart under `modeling.dl`: a declared cap on the
-    # training sample is a property of the model, while a cap on how much of validation
-    # gets scored is only ever a reduction in coverage. There is nothing for a
-    # configuration to declare here, so this reads from the preview alone.
+    # 仅供预览使用，在 `modeling.dl` 中没有对应字段：训练样本上限属于模型，而限制验证集评分范围只会缩减覆盖面。配置无需声明此值，
+    # 因此这里只读取预览请求。
     predict_reduction = int(reductions.get("max_predict_sequences", 0))
     if predict_reduction < 0:
         raise ValueError(
@@ -560,17 +532,12 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
             darts_validation_keys,
         )
 
-        # darts_validation_keys names its keys after the entity column and adds
-        # `position` where the panel has one, unlike the three key builders that
-        # emit `symbol`. No product-keyed case study configures a Darts preset,
-        # so that combination has never been exercised; refuse it here rather
-        # than fail later on a key that is missing from the digest.
+        # darts_validation_keys 会按实体列命名键，并在面板提供该列时加入 `position`，与另外三个输出 `symbol` 的键构造器不同。目前没有
+        # 以 product 为键的案例研究配置 Darts 预设，因此此组合尚未经过实际调用；应在此拒绝，而不是等到缺少哈希键时才在下游失败。
         if entity_col != "symbol":
             raise ValueError(f"Darts presets require the symbol entity key, not {entity_col!r}")
-        # Refused rather than ignored. Darts forecasts whole series, so thinning the key
-        # set would not shorten the forward pass - it would only publish fewer keys than
-        # the model produced. A reduction that silently does nothing is worse than one
-        # that is unavailable, because the preview would still look reduced.
+        # 应拒绝，而不是忽略。Darts 对整个序列进行预测，因此缩减键集合不会缩短前向计算，只会比模型实际生成的结果少发布一些键。静默地
+        # 不执行缩减，比明确表示无法缩减更糟，因为预览看起来仍像是已经缩减。
         if predict_reduction:
             raise ValueError(
                 "max_predict_sequences is not supported for Darts presets: they forecast "
@@ -623,9 +590,8 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
             "input_data_spec": mds.input_lineage,
             "lookback": lookback,
             "max_train_sequences": max_train_sequences,
-            # Written only when declared. `computation` is hashed whole, so an
-            # unconditional zero would move the training_hash of every sequence run
-            # already registered, none of which strides its windows.
+            # 仅在存在声明时写入。`computation` 会整体参与哈希，因此无条件写入零会改变所有已登记序列运行的 training_hash，而它们都没有对窗口
+            # 使用步长抽取。
             **({"train_sequence_stride": train_sequence_stride} if train_sequence_stride else {}),
         }
         preprocessing = {
@@ -634,10 +600,8 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
             "gap_policy": GAP_POLICY_ID,
             "lookback": lookback,
         }
-        # The observation mask and the staleness count are inputs the model
-        # reads, so they are declared alongside the features they qualify
-        # rather than appended inside the loader. Darts presets forecast whole
-        # series through their own windowing and never see them.
+        # 观测掩码和陈旧度计数是模型读取的输入，因此与其限定的特征一同声明，而不是在加载器内部追加。Darts 预设通过自己的窗口机制预测
+        # 整个序列，不会读取这两个字段。
         sequence_feature_names = (*mds.feature_names, *GAP_MASK_FEATURES)
     checkpoints = declared_epoch_checkpoints(
         int(config.get("n_epochs", 100)), int(config.get("checkpoint_interval", 5))
@@ -673,14 +637,10 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
             "n_folds": expected["fold"].n_unique(),
         },
         "input_data_spec": sequence_identity,
-        # `sampling` records what a PREVIEW reduced, not what the configuration
-        # declares. The locked holdout runner reads it as "was this run reduced" and
-        # refuses anything non-zero, so a declared cap - which is part of the model and
-        # applies to the holdout refit too - rides in `input_data_spec` instead.
-        # The key is omitted when unused rather than written as zero: `computation` is
-        # hashed whole, so an unconditional third key would move the training_hash of
-        # every sequence run ever registered. A preview that sets it gets a spec the
-        # locked holdout runner already refuses, which is the behaviour we want.
+        # `sampling` 记录预览缩减了什么，而不是配置声明了什么。锁定 holdout 运行器将其解释为“本次运行是否经过缩减”，并拒绝任何非零值；
+        # 因此，属于模型且同样适用于 holdout 重新拟合的声明上限应放在 `input_data_spec` 中。
+        # 未使用时省略该键，而不是写入零：`computation` 会整体参与哈希，因此无条件增加第三个键会改变每个已登记序列运行的 training_hash。
+        # 预览设置该键后会得到锁定 holdout 运行器本就会拒绝的 spec，这正是预期行为。
         "sampling": {
             "max_symbols": int(reductions.get("max_symbols", 0)),
             "max_train_sequences": sequence_reduction,
@@ -726,13 +686,11 @@ def resolve_model_request(study: Study, request: dict[str, Any]):
 
 @dataclass(frozen=True)
 class LockedSequenceInputs:
-    """Everything a locked sequence specification determines about its own inputs.
+    """锁定的序列 spec 对自身输入所作的全部规定。
 
-    Derived from the spec and never from a preset, so an edit to a preset since the run
-    cannot change what is reconstructed. Both callers below need exactly this set, and they
-    need it to be the SAME set: `rekey_holdout_spec` writes the eligibility manifest and
-    `reconstruct_locked_request` checks it, so a second derivation is two statements of one
-    rule that agree until they do not.
+    从 spec 而非预设推导，因此运行之后对预设的修改不会改变重建结果。下方两个调用方都需要且必须使用完全相同的这组输入：
+    `rekey_holdout_spec` 写入资格清单，`reconstruct_locked_request` 对其进行检查；若各自推导，就等于用两份规则实现同一约束，
+    它们会一直一致，直到某次修改使其不再一致。
     """
 
     label_ref: Any
@@ -746,16 +704,13 @@ class LockedSequenceInputs:
 
 
 def locked_sequence_inputs(study: Study, spec: dict[str, Any]) -> LockedSequenceInputs:
-    """Rebuild a locked sequence run's inputs from its own specification.
+    """根据锁定序列运行自身的 spec 重建输入。
 
-    The configuration comes out of the recorded model block rather than out of
-    `load_configs`, for the reason `reconstruct_locked_request` has always given: a preset is
-    mutable and the spec is not, so reading the preset would let an edit since selection
-    change what is refitted without changing anything a reader can see.
+    配置取自记录的模型配置块，而不是 `load_configs`，原因与 `reconstruct_locked_request` 中的一致：预设可变，spec 不可变；
+    因此，读取预设会让选择之后的改动改变重新拟合内容，却不改变读者能看到的任何信息。
 
-    The dataset is thinned to the locked decision cadence before any window is built,
-    because `resolve_model_request` thins it there too. A weekly-cadence lock reconstructed
-    on every session is not a cheaper refit, it is a different model.
+    构造任何窗口之前，先将数据集抽稀到锁定的决策频率，因为 `resolve_model_request` 也会在该处抽稀。按每个交易时段重建周频锁定
+    运行，并不是更便宜的重新拟合，而是不同的模型。
     """
     from case_studies.research.contracts import ExecutionTier
     from case_studies.research.models import locked_holdout_split
@@ -801,12 +756,9 @@ def locked_sequence_inputs(study: Study, spec: dict[str, Any]) -> LockedSequence
     decision_cadence = config["params"].get("decision_cadence")
     locked_cv = computation.get("cv") or {}
     locked_cv_request = locked_cv.get("request") or {}
-    # Presence, not truth. CVSpec.calendar is None whenever it was left unset, and a
-    # resolved CV record still writes the key, so None is an exactly reproducible
-    # choice rather than a missing one - rejecting it would refuse a canonical weekly
-    # run that simply never named a calendar. Only a block that never mentions the key
-    # leaves nothing to reproduce, and defaulting there would silently thin on a
-    # different calendar than the fit did once resolve_rebalance_timestamps honors it.
+    # 检查字段是否存在，而不是值是否为真。若 CVSpec.calendar 未设置，其值为 None；已解析的 CV 记录仍会写入该键，因此 None 是可完全复现
+    # 的选择，而不是缺失值——拒绝它会挡住仅未指定日历的标准周频运行。只有配置块完全没有提及该键时，才没有选择可复现；此时若使用默认值，
+    # 一旦 resolve_rebalance_timestamps 开始遵循日历，就会在不同于拟合时所用日历的日历上静默抽稀。
     for block in (locked_cv, locked_cv_request):
         if "calendar" in block:
             cadence_calendar = block["calendar"]
@@ -842,20 +794,16 @@ def locked_sequence_expected_keys(
     *,
     splits: list[dict[str, Any]],
 ):
-    """The eligibility manifest for ``splits``, by the branch the locked configuration names.
+    """根据锁定配置指定的分支，返回 ``splits`` 的资格清单。
 
-    One function, two callers, and that is the whole point of it. `rekey_holdout_spec` writes
-    what this returns into the spec; `reconstruct_locked_request` checks the spec against what
-    this returns. Stated twice they would agree until a change touched one of them, and the
-    disagreement would not surface as a failure - `validate_locked_expected_keys` compares the
-    manifest against the rule that wrote it, so a holdout built on a second version of the rule
-    registers, validates, and is wrong where nothing looks.
+    一个函数、两个调用方，这正是该函数存在的目的。`rekey_holdout_spec` 将返回值写入 spec；`reconstruct_locked_request` 按此
+    返回值检查 spec。若将规则写两遍，二者会一直一致，直到某次改动只触及其中一处；但这种分歧不会暴露为失败——
+    `validate_locked_expected_keys` 会按写入清单的规则校验清单，因此基于第二版规则构建的 holdout 仍会登记并通过校验，只是结果有误，
+    且表面看不出来。
 
-    A sequence model predicts only where a full lookback of history exists and the window
-    is observed densely enough to be read as a window, so these keys are not every
-    (entity, date) in the fold. That rule lives in `sequence_validation_keys` and
-    `darts_validation_keys`, which the validation path calls, and this calls them rather
-    than restating what they do.
+    序列模型只在具有完整 lookback 历史且观测足够密集、可构成有效窗口的位置生成预测，因此这些键并不覆盖该折中的每个
+    (entity, date)。该规则由 `sequence_validation_keys` 和 `darts_validation_keys` 实现，校验路径会调用它们；此处直接调用，
+    不重复陈述其逻辑。
     """
     config = inputs.config
     mds = inputs.mds
@@ -894,24 +842,20 @@ def rekey_holdout_spec(
     *,
     validation_spec: dict[str, Any],
 ) -> None:
-    """Recompute the fold-derived fields against the holdout fold, in place, before a lock.
+    """在锁定前，基于 holdout 折原位重算由折推导的字段。
 
-    The sequence half of the hook `case_studies.research.holdout._rekey_holdout_spec`
-    dispatches to. Until this existed every sequence holdout refused with
-    `NotImplementedError`, which is what stopped `sp500_options` the day a corrected label
-    buffer moved its selection from `linear/lasso_f0.7` to `deep_learning/patchtst`.
+    `case_studies.research.holdout._rekey_holdout_spec` 分派到的序列模型处理分支。此函数出现之前，所有序列模型 holdout 都会以
+    `NotImplementedError` 拒绝运行；修正标签缓冲区、使 `sp500_options` 的选择从 `linear/lasso_f0.7` 转向
+    `deep_learning/patchtst` 的那一天，正是该问题阻止了运行。
 
-    One field is re-keyed, and only one. `expected_prediction_keys` describes the validation
-    folds on arrival and has to describe the derived holdout fold instead: carrying it forward
-    locks a manifest `validate_locked_run` rejects, and dropping it locks one it rejects
-    differently. There is no second field. A sequence model resolves no parameter from a
-    fold's own training rows - its `model` block is `{class, implementation, objective,
-    params}` and every one of those is declared - so it carries no `effective_params_by_fold`
-    for `linear`'s replay-and-verify step to apply to.
+    只重键控一个字段。`expected_prediction_keys` 原本描述传入的验证折，现在必须描述推导出的 holdout 折：沿用原值会锁定一个
+    `validate_locked_run` 会拒绝的清单；删除它则会锁定另一个会以不同原因被拒绝的清单。没有第二个字段需要处理。序列模型不会根据某折
+    自身的训练行解析参数——其 `model` 配置块为 `{class, implementation, objective,
+    params}`，其中每项都已声明——因此无需提供
+    `effective_params_by_fold` 供 `linear` 的回放与验证步骤处理。
 
-    `validation_spec` is unused for the same reason it is unused in the latent-factor hook: it
-    exists so the dispatch can pass it to every family, and only a family with data-derived
-    parameters has anything to verify against it.
+    `validation_spec` 未使用，原因与潜在因子 hook 中相同：保留它是为了让分派逻辑能传给每个模型族；只有参数由数据推导的模型族才有内容
+    可供核验。
     """
     inputs = locked_sequence_inputs(study, spec)
     expected = locked_sequence_expected_keys(study, inputs, splits=[inputs.split])
@@ -929,7 +873,7 @@ def reconstruct_locked_request(
     checkpoint_kind: str,
     checkpoint_value: int | None,
 ):
-    """Reconstruct a sequence holdout fit without consulting a mutable preset."""
+    """在不读取可变预设的情况下重建序列模型 holdout 拟合。"""
     from case_studies.research.contracts import ExecutionTier
     from case_studies.research.cv import (
         require_fold_scoped_temporal_holdout_coverage,
@@ -947,17 +891,13 @@ def reconstruct_locked_request(
     computation = spec["computation"]
     if computation.get("sampling") != {"max_symbols": 0, "max_train_sequences": 0}:
         raise ValueError("locked sequence holdout requires unreduced canonical inputs")
-    # `sampling` above proves no PREVIEW reduced this run. A cap the configuration
-    # DECLARES is a different thing and has to reach the refit: it is part of the model,
-    # so a holdout drawing a different number of windows than the validation fit is not a
-    # cheaper run, it is a different model answering the holdout - and nothing in the
-    # output would show it. Taken from the stored spec rather than re-read from
-    # setup.yaml, so an edit since selection cannot silently change what is refitted.
+    # 上方的 `sampling` 证明本次运行没有经过 PREVIEW 缩减。配置声明的上限属于另一种情况，必须传递给重新拟合：它属于模型，因此 holdout
+    # 抽取的窗口数若与验证拟合不同，这不是更便宜的运行，而是由不同模型回答 holdout；输出中却没有任何信息能显示这一点。应从存储的 spec
+    # 中读取，而不是重新读取 setup.yaml，以免选择之后的改动静默改变重新拟合内容。
     locked_max_train_sequences = int(
         (computation.get("input_data_spec") or {}).get("max_train_sequences", 0)
     )
-    # Same rule, other form: a run that spaced its training windows has to space them the
-    # same way on the holdout, or the refit fits a different model.
+    # 同一规则的另一种形式：若运行对训练窗口做了间隔，holdout 上也必须采用相同间隔，否则重新拟合得到的是不同模型。
     locked_train_sequence_stride = int(
         (computation.get("input_data_spec") or {}).get("train_sequence_stride", 0)
     )
@@ -968,13 +908,10 @@ def reconstruct_locked_request(
     config = inputs.config
     model = spec["computation"].get("model")
     if mds.temporal_by_fold is not None and mds.temporal_keys and mds.temporal_feature_names:
-        # Coverage, not fold-boundary compatibility - the branch `latent_factors/adapter.py:603`
-        # and `gbm.py` already take, for the same reason. Compatibility asks whether the stage-04
-        # artifact declares a fold with this geometry, and for a holdout that question has no good
-        # answer: the fold is derived after stage 04 ran, so the artifact does not declare it, and
-        # rebuilding it to declare it changes the sha256 the selection was made under. The
-        # features are joined by (entity, date), so what the run needs is rows spanning the dates
-        # it trains and evaluates on, not a fold labelled for it.
+        # 检查覆盖范围，而不是折边界兼容性——`latent_factors/adapter.py:603` 和 `gbm.py` 出于相同原因也采用这种方式。兼容性检查会询问
+        # stage-04 产物是否声明了具有此几何结构的折；对 holdout 而言，这个问题没有合适答案：该折是在 stage 04 运行之后才推导的，因此
+        # 产物并未声明它；重建产物来补充声明又会改变选择时依据的 sha256。特征按 (entity, date) 连接，因此运行需要的是覆盖训练和评估日期
+        # 的行，而不是一个专为它标记的折。
         require_fold_scoped_temporal_holdout_coverage(
             split,
             mds.temporal_by_fold,
@@ -1194,16 +1131,12 @@ def _sorted_by_checkpoint(
     frames: dict[int, list[pl.DataFrame]],
     context: SequenceResearchContext,
 ) -> pl.DataFrame:
-    """Concatenate reconstructed folds, each checkpoint sorted, one checkpoint at a time.
+    """逐个检查点拼接重建的各折，并在每个检查点内排序。
 
-    The whole frame used to be sorted at once by (entity, date, fold, checkpoint). Its only
-    reader is `_publish_sequence_predictions`, which cuts one checkpoint out of it, and
-    inside one checkpoint the fourth key is a constant - so sorting each checkpoint's rows
-    by the first three gives every published slice the same rows in the same order. What it
-    does not do is sort 160 million rows in one go: a sort costs about three times its input
-    (measured 0.69 GB in, 2.13 GB of growth, and the streaming engine is no cheaper), which
-    on a nasdaq reconstruction - twenty checkpoints over two folds of four million
-    validation rows - is around 21 GB to produce a 7 GB frame.
+    过去会按 (entity, date, fold, checkpoint) 一次性排序整个数据帧。唯一读取方 `_publish_sequence_predictions` 会从中取出一个检查点；
+    而在单个检查点内，第四个键是常量——因此按前三个键对每个检查点的行排序，就能使每个发布切片包含相同的行且顺序一致。这样可以避免
+    一次排序 160 million 行：排序大约需要输入数据三倍的空间（实测输入为 0.69 GB，内存增长 2.13 GB，流式引擎也没有更省），
+    在 nasdaq 重建中——两个折、每折 4 million 个验证行、共 20 个检查点——这意味着约占用 21 GB 来生成 7 GB 数据帧。
     """
     ordered: list[pl.DataFrame] = []
     for checkpoint in sorted(frames):
@@ -1242,10 +1175,8 @@ def _reconstruct_pytorch_predictions(
             date_col=context.date_col,
             entity_col=context.entity_col,
             lookback=lookback,
-            # The reconstruction only asserts a training store exists - the
-            # standardization it checks comes from the stored checkpoint, not from these
-            # rows. Drawing the cap the run declared rather than every window keeps that
-            # assertion from materializing millions of sequences on a minute panel.
+            # 重建流程只确认训练数据存储存在——它检查的标准化参数来自已存储检查点，而非这些行。按运行声明的上限抽取窗口，而不是处理每个窗口，
+            # 可避免该检查在分钟级面板上生成数百万个序列。
             max_train_sequences=int(
                 (computation.get("input_data_spec") or {}).get("max_train_sequences", 0)
             ),
@@ -1342,11 +1273,9 @@ def _reconstruct_darts_predictions(
     input_chunk_length, output_chunk_length = _resolve_chunk_lengths(
         config, _parse_label_horizon(context.label_col)
     )
-    # Same pipeline and same order as darts_validation_keys: expected periods first,
-    # because the lagged-label target is built from them, then _attach_darts_target,
-    # which dispatches on params.darts_target. Calling _attach_base_target directly
-    # built the one-period target for every config, so replaying a lagged-label
-    # checkpoint scored it against a target the fit never saw.
+    # 使用与 darts_validation_keys 相同的流水线和顺序：先取预期周期，因为滞后标签目标由它们构造；再调用 _attach_darts_target，
+    # 该函数根据 params.darts_target 分派。若直接调用 _attach_base_target，则每种配置都会生成一期目标；重放滞后标签检查点时，
+    # 评分所用目标就与拟合时不同。
     dataset = _attach_expected_periods(
         context.dataset_pd.copy(),
         date_col=context.date_col,
@@ -1468,11 +1397,10 @@ def _publish_sequence_predictions(
     training,
     result: dict[str, Any],
 ) -> tuple:
-    """Register one prediction set per published checkpoint under the expected key names."""
+    """按预期键名，为每个已发布检查点登记一个预测集。"""
     prediction_results = []
-    # A locked holdout run publishes only the checkpoint its lock selected, on the
-    # holdout split. Every other run publishes the whole declared schedule as
-    # validation, which is what published_checkpoints being None means.
+    # 锁定的 holdout 运行只会在 holdout 切分上发布其锁定选择的检查点。其他所有运行都会将整个声明的检查点计划作为验证集发布，
+            # published_checkpoints 为 None 表示这种情况。
     published = context.published_checkpoints or tuple(
         int(item["value"]) for item in computation["checkpoint_schedule"]
     )
@@ -1486,8 +1414,7 @@ def _publish_sequence_predictions(
             .drop("config", "epoch")
             .rename({"fold_id": "fold", "y_true": "actual", "y_score": "prediction"})
         )
-        # The expected keys are the internal contract and always name the entity
-        # `symbol`; the runner emits the reader-facing key the case study uses.
+        # 预期键属于内部契约，实体列始终命名为 `symbol`；运行器会输出案例研究实际使用、供读取者看到的键名。
         if context.entity_col != "symbol":
             predictions = predictions.rename({context.entity_col: "symbol"})
         prediction_results.append(
@@ -1507,21 +1434,15 @@ def _publish_sequence_predictions(
 
 
 def _claim_staging_tree(train_dir: Path) -> tuple[Path, Any]:
-    """Adopt a dead attempt's staging tree under `train_dir`, or open a fresh one.
+    """接管 `train_dir` 下已终止尝试的暂存目录，或创建一个新的暂存目录。
 
-    Nothing prevents two runs of one training hash from being in flight at once -
-    `nb-run.sh` holds slots, not per-hash locks - so a tree can only be adopted once
-    the previous writer is known to be gone. The claim is an `flock` on a lock file
-    beside the tree: the kernel drops it when the holder dies, however it died, so a
-    tree whose lock is free has no live writer and one whose lock is held is skipped.
-    A stale claim file is not evidence of a live run and a missing one is not evidence
-    of a dead one; only the lock decides.
+    没有机制阻止同一训练哈希的两个运行同时进行——`nb-run.sh` 锁定的是并发槽位，而不是每个哈希——因此只有确认前一个写入进程已退出，
+    才能接管目录。通过暂存目录旁的锁文件调用 `flock` 来声明所有权：无论持有进程如何退出，内核都会释放锁；锁空闲表示没有活动写入者，
+    锁被占用则跳过该目录。残留声明文件不能证明运行仍在进行，缺少声明文件也不能证明运行已终止；只有锁状态能作出判断。
 
-    The lock file sits beside the tree rather than inside it, so `os.replace` promotes
-    the tree without carrying a lock file into `models/`.
+    锁文件位于暂存目录旁边而非目录内部，因此 `os.replace` 提升目录时不会把锁文件一并带入 `models/`。
 
-    Returns the staging directory and the open lock file, which the caller must hold
-    until the tree is promoted or abandoned.
+    返回暂存目录和已打开的锁文件；调用方必须持有该锁，直到目录被提升或放弃。
     """
     import fcntl
 
@@ -1549,7 +1470,7 @@ def _folds_already_fitted(
     context: SequenceResearchContext,
     computation: dict[str, Any],
 ) -> tuple[int, ...]:
-    """Declared folds the staging tree already holds in full, in declared order."""
+    """按声明顺序，返回暂存目录中已完整保存的声明折。"""
     checkpoints = tuple(int(item["value"]) for item in computation["checkpoint_schedule"])
     fold_ids = tuple(int(split["fold"]) for split in context.splits)
     config_name = context.config["config_name"]
@@ -1580,7 +1501,7 @@ def _folds_with_prediction_shards(
     configs: list[dict[str, Any]],
     folds: set[int],
 ) -> set[int]:
-    """Narrow `folds` to those whose incremental prediction shards are still on disk."""
+    """将 `folds` 缩窄为增量预测分片仍保存在磁盘上的折。"""
     if save_dir is None:
         return set()
     incr_dir = Path(save_dir) / "_incremental"
@@ -1599,15 +1520,12 @@ def _folds_with_prediction_shards(
 
 
 def _clear_partial_folds(staging: Path, config_name: str, folds: Sequence[int]) -> int:
-    """Drop the checkpoints of folds about to be refit, and report how many files went.
+    """删除即将重新拟合各折的检查点，并报告删除的文件数。
 
-    Checkpoints are immutable: `write_deep_checkpoint` raises `FileExistsError` rather
-    than overwrite one whose content differs, and a refit's weights differ from the
-    interrupted attempt's because the resumed run reaches that fold from a different
-    RNG state. So the partial fold a run died inside has to go before it can be refit.
+    检查点不可变：`write_deep_checkpoint` 遇到内容不同的既有文件时会抛出 `FileExistsError`，而不是覆盖文件；重新拟合所得权重与
+    中断尝试不同，因为恢复后的运行会从不同的 RNG 状态开始处理该折。因此，重新拟合前必须删除运行中断时留下的不完整折。
 
-    Only folds this run is about to rewrite, and only inside the staging tree it has
-    claimed. A fold that is already complete is never passed here.
+    仅处理本次运行即将重写的折，且仅限于本次运行已声明所有权的暂存目录。已经完成的折绝不会传入此函数。
     """
     import shutil
 
@@ -1645,12 +1563,10 @@ def run_resolved_request(
             model_dir, context, computation, study.case_study
         )
     else:
-        # A dead attempt's tree if there is one, otherwise a fresh `.models.<uuid>.tmp`.
-        # The name stays per-attempt: two runs of one training hash can be in flight at
-        # once because `nb-run.sh` holds slots rather than per-hash locks, and a shared
-        # path would interleave two writers into one tree that promotes as a corrupt
-        # `models/` and then validates. `_claim_staging_tree` adopts only a tree whose
-        # `flock` is free, which is exactly the trees whose writer is gone.
+        # 若有已终止尝试留下的目录，则接管该目录；否则创建新的 `.models.<uuid>.tmp`。
+        # 名称按每次尝试单独生成：由于 `nb-run.sh` 锁定的是并发槽位而不是训练哈希，同一训练哈希的两个运行可能同时执行；若共享路径，
+        # 两个写入者会交错写入同一目录，随后将其提升为损坏的 `models/`，却仍通过校验。`_claim_staging_tree` 只接管 `flock` 空闲的
+        # 目录，而空闲锁正好表示写入者已退出。
         staging, staging_lock = _claim_staging_tree(train_dir)
         already_fitted = _folds_already_fitted(staging, context, computation)
         declared_folds = [int(split["fold"]) for split in context.splits]
@@ -1693,43 +1609,30 @@ def run_resolved_request(
                     num_threads=int(computation["numerics"]["num_threads"]),
                 )
             os.replace(staging, model_dir)
-            # Only once the tree is gone from `train_dir` under its staging name. Removing
-            # the lock file while the tree is still adoptable would break the claim: a
-            # later run would create a fresh file at the same path, flock that instead,
-            # and adopt a tree another run is writing.
+            # 只有在该目录以暂存名称从 `train_dir` 移走之后才删除锁文件。若目录仍可被接管时先移除锁文件，就会破坏所有权声明：后续运行会在
+            # 同一路径创建新文件并锁住它，进而接管另一个运行正在写入的目录。
             (train_dir / f"{staging.name}.lock").unlink(missing_ok=True)
         except Exception:
-            # The tree stays. It holds every checkpoint the run had written - measured on the
-            # 2026-09-13 crash, 139 checkpoints over 7 of 16 folds, 39 MB, last write 90
-            # seconds before the machine died - and deleting it is the reason an interrupted
-            # sequence run costs its whole fit again rather than the folds it had not reached.
+            # 保留该目录。它包含本次运行已写入的所有检查点——2026-09-13 机器崩溃时实测为 16 折中的 7 折、139 个检查点、39 MB，
+            # 最后一次写入发生在机器故障前 90 秒——删除它会使中断的序列运行必须从头完成整次拟合，而非只补做尚未到达的折。
             #
-            # Keeping it cannot make a partial fit look complete. The warm path gates on
-            # `model_dir.exists()` above, `models/` is created only by the `os.replace` on the
-            # line before this, and that promote raises `OSError: Directory not empty` rather
-            # than clobbering a complete one. A `.models.*.tmp` tree is invisible to every
-            # reader here by construction.
+            # 保留它不会让部分拟合看起来已经完成。上方的热路径以 `model_dir.exists()` 为判断条件，`models/` 只会由前一行的
+            # `os.replace` 创建；若目标目录已完整存在，该提升操作会抛出 `OSError: Directory not empty`，而不是覆盖它。按构造，
+            # `.models.*.tmp` 目录对这里的所有读取者都不可见。
             #
-            # It also cannot make the uncaught death more recoverable than the caught one,
-            # which is what the old handler did: a `SIGKILL` skips this block and orphans the
-            # tree, so anything papermill turned into a Python exception was destroying state
-            # that a power cut would have kept.
+            # 它也不会让未捕获的进程终止比已捕获异常更易恢复；旧处理器恰恰造成了相反结果：`SIGKILL` 会跳过此代码块并遗留该目录，
+            # 因此 papermill 转换成 Python 异常的故障会删除状态，而断电却会保留状态。
             #
-            # The cost is disk, and it is small: 11 trees orphaned this way across the whole
-            # artifacts root total 63 MB.
+            # 代价是占用磁盘，但很小：整个 artifacts 根目录中以此方式遗留的 11 个目录总共占 63 MB。
             raise
         finally:
-            # Closing drops the `flock`, so a tree this run failed to promote becomes
-            # adoptable by the next one. The lock file itself stays where it is.
+            # 关闭文件会释放 `flock`，因此本次运行未能提升的目录可由下次运行接管。锁文件本身仍留在原处。
             staging_lock.close()
         fit_wall_s = time.perf_counter() - fit_wall_t0
         fit_cpu_s = cpu_seconds() - fit_cpu_t0
         if already_fitted or not missing_folds:
-            # This run fitted `missing_folds` and read the rest off disk, so `result` covers
-            # only the folds it fitted. Reconstructing from the promoted tree is the warm
-            # path, which returns the full declared population and validates it on the way -
-            # the same predictions an uninterrupted run would have published, and a resumed
-            # run must not publish anything narrower.
+            # 本次运行拟合了 `missing_folds`，其余折从磁盘读取，因此 `result` 只覆盖本次拟合的折。从提升后的目录重建属于热路径，会返回完整的
+            # 声明样本并在过程中校验——与未中断运行本会发布的预测相同；恢复运行不能发布更窄的样本。
             result = _reconstruct_sequence_predictions(
                 model_dir, context, computation, study.case_study
             )
@@ -1746,12 +1649,9 @@ def run_resolved_request(
             )
         runtime_path.write_text(json.dumps(runtime, indent=2, sort_keys=True) + "\n")
     if result["grid_results"] and not reused_fitted_state:
-        # The seconds above land in runtime.json, which is the artifact compared byte for byte
-        # when the same identity is registered again and which no query reads.
-        # `training_runs.elapsed_s` is the column `reference/case-study-runtimes.md` is built
-        # from, and it was NULL on every sequence row the fleet had registered. Only the fitting
-        # path records: a run served from persisted state has no fit cost, and writing one would
-        # overwrite what its original fit measured.
+        # 上述秒数写入 runtime.json；同一身份再次登记时会逐字节比较该产物，但没有任何查询读取它。
+        # `training_runs.elapsed_s` 是 `reference/case-study-runtimes.md` 的数据来源，而整个运行集群已登记的序列记录中，该列此前均为
+        # NULL。只有拟合路径会记录耗时：从持久化状态提供结果的运行没有拟合成本，写入耗时会覆盖原始拟合的测量值。
         from case_studies.utils.registry.registration import record_training_runtime
         from case_studies.utils.runtime import resource_measurement
 
@@ -1759,10 +1659,8 @@ def run_resolved_request(
             study.case_study,
             training.hash,
             case_dir=training.root,
-            # Both numbers come from the same interval - the fit block - because
-            # `cores_used` is their ratio, and a CPU total measured over one span divided by
-            # a wall total measured over another is not a core count. The per-fold sum still
-            # goes to runtime.json above; this is what the registry is priced from.
+            # 两个数都来自同一时间段——拟合区块——因为 `cores_used` 是二者之比；用一个时间段测得的 CPU 总时长除以另一个时间段测得的壁钟
+            # 时间总量，并不能得到核心数。逐折合计仍写入上方的 runtime.json；注册表成本核算使用的是此值。
             measured=resource_measurement(
                 elapsed_s=fit_wall_s,
                 cpu_s=fit_cpu_s,
@@ -1781,7 +1679,7 @@ def validate_locked_run(
     context: SequenceResearchContext,
     run: ModelRun,
 ) -> str:
-    """Validate selected predictions and the persisted sequence checkpoint population."""
+    """验证选定的预测及已持久化的序列检查点样本。"""
     from case_studies.utils.registry import training_hash_from_spec
     from case_studies.utils.registry.specs import canonical_json
 
@@ -1801,10 +1699,8 @@ def validate_locked_run(
         != (context.prediction_split, "epoch", selected[0])
     ):
         raise ValueError("locked sequence run published the wrong checkpoint")
-    # This used to reload the checkpoint, re-run inference, and compare against the published
-    # predictions at rtol=atol=1e-7. Torch computes in float32 (eps 1.19e-7) and cuDNN may pick
-    # a different algorithm on a re-run, so the comparison failed on rounding. The checkpoint
-    # identity and the fitted-state digest below are what the run records.
+    # 过去会重新加载检查点并再次推理，再按 rtol=atol=1e-7 与已发布预测比较。Torch 使用 float32 计算（eps 1.19e-7），cuDNN
+    # 重新运行时也可能选择不同算法，因此比较会因舍入误差失败。运行记录的是检查点身份和下方的拟合状态摘要。
     prediction.load()
     reopened = _cached_sequence_run(study, spec, context)
     if reopened is None or reopened.predictions[0].hash != prediction.hash:
@@ -1821,19 +1717,18 @@ def validate_locked_run(
 
 
 # ---------------------------------------------------------------------------
-# Model Factory (lazy imports — models package may not be deployed)
+# 模型工厂（延迟导入——models 包可能未部署）
 # ---------------------------------------------------------------------------
 
 
 def _get_model_registry() -> dict[str, type[nn.Module]]:
-    """Lazy-load model classes from case_studies/config/{model_type}/."""
+    """从 case_studies/config/{model_type}/ 延迟加载模型类。"""
     from case_studies.config.lstm.lstm import LSTMRegressor
     from case_studies.config.nlinear.nlinear import NLinear
     from case_studies.config.patchtst.patchtst import PatchTST
     from case_studies.config.tcn.tcn import TCNRegressor
 
-    # No tsmixer: `_CONFIG_LIBRARY_OVERRIDES` routes that config name to Darts, so a
-    # native implementation of it was unreachable and never produced a registered run.
+    # 不包含 tsmixer：`_CONFIG_LIBRARY_OVERRIDES` 会将该配置名分派到 Darts，因此其原生实现无法触达，也从未产生已登记运行。
     return {
         "nlinear": NLinear,
         "lstm": LSTMRegressor,
@@ -1846,14 +1741,14 @@ def create_model(
     name: str,
     config: dict[str, Any],
 ) -> nn.Module:
-    """Create a DL model by name.
+    """按名称创建深度学习模型。
 
     Parameters
     ----------
     name : str
-        Architecture name: "nlinear", "lstm", "patchtst", "tcn", "tsmixer".
+        架构名称："nlinear"、"lstm"、"patchtst"、"tcn"、"tsmixer"。
     config : dict
-        Architecture-specific kwargs passed to constructor.
+        传给构造函数的架构专属关键字参数。
 
     Returns
     -------
@@ -1866,10 +1761,10 @@ def create_model(
 
 
 # ---------------------------------------------------------------------------
-# Config → Architecture Kwargs
+# 配置 → 架构关键字参数
 # ---------------------------------------------------------------------------
 
-# Architecture → constructor dimension params (runtime-injected)
+# 架构 → 构造函数维度参数（运行时注入）
 _DIM_INJECT: dict[str, dict[str, str]] = {
     "lstm": {"input_size": "n_features"},
     "nlinear": {"n_features": "n_features", "lookback": "lookback"},
@@ -1880,11 +1775,10 @@ _DIM_INJECT: dict[str, dict[str, str]] = {
 
 
 def build_arch_kwargs(cfg: dict[str, Any], n_features: int, lookback: int) -> dict[str, Any]:
-    """Extract architecture constructor kwargs from a config dict.
+    """从配置字典中提取架构构造函数所需的关键字参数。
 
-    Takes the YAML ``params`` dict, removes ``architecture`` and ``lookback``
-    (metadata/training fields), and injects runtime dimensions (n_features,
-    lookback) as the architecture's constructor expects them.
+    读取 YAML ``params`` 字典，移除 ``architecture`` 和 ``lookback``（元数据/训练字段），并按架构构造函数的要求注入运行时维度
+    (n_features、lookback)。
     """
     params = dict(cfg.get("params", {}))
     params.pop("architecture", None)
@@ -1900,7 +1794,7 @@ def build_arch_kwargs(cfg: dict[str, Any], n_features: int, lookback: int) -> di
 
 
 # ---------------------------------------------------------------------------
-# MC Dropout Inference
+# MC Dropout 推理
 # ---------------------------------------------------------------------------
 
 
@@ -1910,27 +1804,27 @@ def mc_dropout_predict(
     n_samples: int = 50,
     batch_size: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """MC Dropout: keep dropout active during inference, run N forward passes.
+    """MC Dropout：推理期间保持 dropout 激活，并进行 N 次前向传播。
 
     Parameters
     ----------
     model : nn.Module
-        Trained model with dropout layers.
+        带 dropout 层的已训练模型。
     X : torch.Tensor
-        Input tensor on the target device.
+        位于目标设备上的输入张量。
     n_samples : int
-        Number of stochastic forward passes.
+        随机前向传播次数。
     batch_size : int
-        Batch size for inference.
+        推理批次大小。
 
     Returns
     -------
     mean_pred : np.ndarray
-        Mean prediction across MC samples.
+        MC 抽样预测的均值。
     std_pred : np.ndarray
-        Standard deviation (epistemic uncertainty estimate).
+        标准差（认知不确定性估计值）。
     """
-    # Enable dropout during inference
+    # 在推理期间启用 dropout
     model.train()
     for m in model.modules():
         if not isinstance(m, nn.Dropout):
@@ -1953,18 +1847,15 @@ def mc_dropout_predict(
 
 
 # ---------------------------------------------------------------------------
-# Training Loop
+# 训练循环
 # ---------------------------------------------------------------------------
 
 
 def _read_prediction_shards(paths: Sequence[Path]) -> pl.DataFrame:
-    """Read incremental prediction shards as one frame, in the order given.
+    """按给定顺序读取增量预测分片并合并为一个数据帧。
 
-    One read across the whole set, which is both faster than a read per file and leaves a
-    single chunk for the filters downstream. Shards from different folds can disagree on
-    timestamp precision, which a multi-file read rejects; that case falls back to the
-    per-file read the precision cast needs. Both paths cast, because the precision is
-    part of what a registered prediction set hashes.
+    一次读取整组分片比逐文件读取更快，也会为下游筛选保留单个数据块。不同折的分片可能采用不同的时间戳精度，多文件读取会因此拒绝；
+    此时回退到精度转换所需的逐文件读取。两种路径都会转换精度，因为精度属于已登记预测集哈希的一部分。
     """
     paths = list(paths)
     if not paths:
@@ -1994,20 +1885,16 @@ def _train_one_config(
     epoch_callback: Callable[[dict[str, Any]], None] | None = None,
     state_callback: Callable[[int, nn.Module], None] | None = None,
 ) -> tuple[dict[int, float], dict[int, float]]:
-    """Train a single model config, handing each checkpoint's predictions to the caller.
+    """训练单个模型配置，并将各检查点的预测交给调用方。
 
-    Trains to completion (no early stopping). ``checkpoint_callback`` receives one
-    checkpoint at a time, as it is reached, and owns everything that happens to it.
-    This used to also accumulate every checkpoint's validation predictions and return
-    them, which nothing read: the one caller persists each checkpoint through the
-    callback and deleted the returned dict on the next line. On a nasdaq fold - four
-    million validation rows over a twenty-checkpoint schedule - that dict was 640 MB
-    held to the end of the fold for nothing.
+    训练至完成（不提前停止）。``checkpoint_callback`` 会在每个检查点到达时逐个接收它，并负责该检查点后续的全部处理。此函数过去还会
+    累积每个检查点的验证预测并返回，但没有读取者：唯一调用方通过回调持久化每个检查点，并在下一行删除返回的字典。nasdaq 单折有
+    4 million 个验证行、共 20 个检查点；该字典会无意义地占用 640 MB，直到该折结束。
 
     Returns
     -------
-    checkpoint_ics : dict[epoch, ic]
-    epoch_losses : dict[epoch, avg_loss]
+        checkpoint_ics：dict[epoch, ic]
+        epoch_losses：dict[epoch, avg_loss]
     """
     model = model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -2019,7 +1906,7 @@ def _train_one_config(
 
     for epoch in range(1, n_epochs + 1):
         epoch_start = time.time()
-        # Mini-batch training
+        # 小批次训练
         model.train()
         epoch_loss = 0.0
         n_batches = 0
@@ -2042,7 +1929,7 @@ def _train_one_config(
         avg_loss = epoch_loss / max(n_batches, 1)
         epoch_losses[epoch] = avg_loss
 
-        # Evaluate and store predictions at checkpoint epochs
+        # 在检查点 epoch 评估并保存预测
         if epoch % checkpoint_interval == 0 or epoch == n_epochs:
             model.eval()
             y_parts: list[np.ndarray] = []
@@ -2124,15 +2011,15 @@ def _train_one_config(
 
 
 # ---------------------------------------------------------------------------
-# Incremental Save Helper
+# 增量保存辅助函数
 # ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
-# Config Name → Architecture Resolution
+# 配置名 → 架构解析
 # ---------------------------------------------------------------------------
 
-# Maps grid config names to model registry keys
+# 将网格配置名映射为模型注册表键
 _CONFIG_ARCH_MAP: dict[str, str] = {
     "nlinear": "nlinear",
     "lstm_h64": "lstm",
@@ -2144,10 +2031,10 @@ _CONFIG_ARCH_MAP: dict[str, str] = {
 
 
 def resolve_arch_name(config_name: str) -> str:
-    """Map a grid config name (e.g., 'lstm_h64') to a model registry key ('lstm')."""
+    """将网格配置名（例如 'lstm_h64'）映射到模型注册表键（'lstm'）。"""
     if config_name in _CONFIG_ARCH_MAP:
         return _CONFIG_ARCH_MAP[config_name]
-    # Fallback: try prefix match
+    # 回退：尝试按前缀匹配
     for prefix in _get_model_registry():
         if config_name.startswith(prefix):
             return prefix
@@ -2155,7 +2042,7 @@ def resolve_arch_name(config_name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Registry Integration
+# 注册表集成
 # ---------------------------------------------------------------------------
 
 
@@ -2178,7 +2065,7 @@ def _register_dl_config(
     prediction_split: str = "validation",
     identity_params: dict[str, Any] | None = None,
 ) -> str:
-    """Register a single DL config — thin delegate to register_epoch_checkpoint."""
+    """登记单个深度学习配置——直接委托给 register_epoch_checkpoint。"""
     from case_studies.utils.registry import register_epoch_checkpoint
 
     return register_epoch_checkpoint(
@@ -2208,7 +2095,7 @@ def _decision_time_checkpoint_metrics(
     date_col: str,
     entity_col: str,
 ) -> dict[str, float | int]:
-    """Score one pooled checkpoint with equal weight per decision timestamp."""
+    """对一个汇总检查点评分，每个决策时间戳的权重相等。"""
     stats = cross_sectional_ic(
         frame,
         frame,
@@ -2226,7 +2113,7 @@ def _decision_time_checkpoint_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Main CV Pipeline
+# 交叉验证主流水线
 # ---------------------------------------------------------------------------
 
 
@@ -2241,25 +2128,18 @@ def sequence_identity_params(
     device: str,
     train_sequence_stride: int = 0,
 ) -> dict[str, Any] | None:
-    """The identity-bearing fields of one sequence training run.
+    """一次序列训练运行中构成身份的字段。
 
-    ``device`` is one of them. Two fits of the same configuration on CPU and on GPU are
-    not the same fit - different kernels, different reduction orders, a different
-    nondeterminism profile (``reference/gpu-reproducibility.md``) - so they must not
-    share a ``training_hash``. Without it a completed CPU run satisfies the
-    already-complete check that skips a GPU fit, and a run registers under a device it
-    did not have. The device index is dropped: ``cuda:0`` and ``cuda:1`` are the same
-    claim about what the numbers came from.
+    ``device`` 是其中之一。同一配置分别在 CPU 和 GPU 上拟合并非同一次拟合——内核不同、归约顺序不同，非确定性特征也不同
+    （``reference/gpu-reproducibility.md``）——因此不能共用 ``training_hash``。否则，已完成的 CPU 运行会满足“已完成”检查并跳过
+    GPU 拟合，另一次运行也可能登记在并未实际使用的设备下。设备索引会被去掉：``cuda:0`` 与 ``cuda:1`` 对数值来源作出的是同一种声明。
     """
     from case_studies.utils.darts_forecasting import darts_training_identity, uses_darts_backend
 
     params = dict(identity_params or {})
     params["device"] = torch.device(str(device).lower().replace("gpu", "cuda")).type
-    # The preparation version belongs on every sequence identity, not only on the ones assembled
-    # through the runner's own spec. `us_equities_panel/12_dl_weekly.py` registers through this
-    # function directly, so without it that notebook keeps a version-1 identity for a fit whose
-    # design matrix changed under #767 - and it is the notebook Table 13.5 cites, so the stale
-    # identity would be read as a result.
+    # 准备流程版本应写入每个序列身份，而不只是通过运行器自身 spec 组装的身份。`us_equities_panel/12_dl_weekly.py` 直接调用此函数登记，
+    # 因此若不写入版本，该笔记本仍会以版本 1 身份记录已因 #767 改变设计矩阵的拟合；第 13.5 表引用的正是该笔记本，旧身份会被当作结果读取。
     params["sequence_preparation"] = SEQUENCE_PREPARATION_VERSION
     if input_data_spec is not None:
         if uses_darts_backend([config]):
@@ -2282,8 +2162,7 @@ def sequence_identity_params(
                     "input_data_spec": input_data_spec,
                     "lookback": config.get("params", {}).get("lookback", 60),
                     "max_train_sequences": max_train_sequences,
-                    # Written only when declared: `computation` is hashed whole, and no
-                    # registered sequence run strides its windows.
+                    # 仅在有声明时写入：`computation` 会整体参与哈希，且目前没有已登记的序列运行对窗口使用步长抽取。
                     **(
                         {"train_sequence_stride": train_sequence_stride}
                         if train_sequence_stride
@@ -2326,47 +2205,44 @@ def run_dl_cv(
     seed: int = RANDOM_SEED,
     num_threads: int = 8,
 ) -> dict[str, Any]:
-    """Walk-forward DL CV with epoch-checkpoint IC evaluation.
+    """执行带逐 epoch 检查点 IC 评估的深度学习前向滚动交叉验证。
 
-    All training parameters (n_epochs, batch_size, lookback, checkpoint_interval)
-    are read from each config dict. Config dicts come from ``load_configs()``.
+    所有训练参数（n_epochs、batch_size、lookback、checkpoint_interval）均从各配置字典读取。配置字典来自 ``load_configs()``。
 
     Parameters
     ----------
     dataset_pd : pandas DataFrame
-        Full dataset with features, label, date, and entity columns.
+        包含特征、标签、日期和实体列的完整数据集。
     splits : list[dict]
-        Walk-forward splits from generate_cv_splits().
+        由 generate_cv_splits() 生成的前向滚动切分。
     configs : list[dict]
-        Config dicts from ``load_configs()``. Each must have ``config_name``,
-        ``params`` (with ``architecture`` and architecture-specific kwargs),
-        and training params: ``n_epochs``, ``batch_size``, ``checkpoint_interval``.
-        ``params.lookback`` controls sequence length.
+        来自 ``load_configs()`` 的配置字典。每个字典都必须包含 ``config_name``、``params``（其中含 ``architecture`` 和架构专属
+        关键字参数），以及训练参数 ``n_epochs``、``batch_size``、``checkpoint_interval``。``params.lookback`` 控制序列长度。
     n_features : int
-        Number of input features (for architecture constructor injection).
+        输入特征数（注入架构构造函数）。
     feature_names : list[str]
-        Column names to use as features.
+        用作特征的列名。
     label_col : str
-        Target column name.
+        目标列名。
     date_col : str
-        Date/timestamp column name.
+        日期/时间戳列名。
     entity_col : str
-        Entity column name (default "symbol").
+        实体列名（默认值为 "symbol"）。
     device : str
-        "cuda" or "cpu".
+        "cuda" 或 "cpu"。
     save_dir : Path, optional
-        Directory to save model checkpoints and predictions.
+        保存模型检查点和预测结果的目录。
 
     Returns
     -------
-    dict with keys:
-        grid_results: list[dict] — per-config results ranked by best IC
+    包含以下键的 dict：
+        grid_results: list[dict] — 按最佳 IC 排序的逐配置结果
         best_config_name: str
         best_epoch: int
         best_ic: float
-        predictions: pl.DataFrame — OOS predictions from best config
-        all_predictions: pl.DataFrame — predictions for ALL configs × epoch checkpoints
-        fold_metrics: pl.DataFrame — per-fold cross-sectional IC for best config
+        predictions: pl.DataFrame — 最佳配置的 OOS 预测
+        all_predictions: pl.DataFrame — 所有配置 × epoch 检查点的预测
+        fold_metrics: pl.DataFrame — 最佳配置逐折横截面 IC
         all_learning_curves: pl.DataFrame — IC × epoch × config
     """
     from case_studies.utils.darts_forecasting import (
@@ -2424,9 +2300,7 @@ def run_dl_cv(
         for cfg in configs
     }
 
-    # Filter out configs whose training_hash is already complete (unless
-    # force_retrain). Fold-major training can't skip individual configs
-    # mid-fold, so the filter happens BEFORE the fold loop starts.
+    # 筛除 training_hash 已完成的配置（除非设置 force_retrain）。折优先训练不能在某折中途跳过单个配置，因此必须在进入折循环之前完成筛选。
     if register and case_study and not force_retrain:
         from case_studies.utils.registry import (
             load_prediction_sets,
@@ -2515,13 +2389,10 @@ def run_dl_cv(
         from case_studies.utils.registry import clear_prediction_sets, training_hash_from_spec
 
         for cfg in configs:
-            # The spec this run registers under, not a second one built from a subset of
-            # its fields. Rebuilding here dropped `extra_params`, so the clear targeted a
-            # hash nothing was ever written to and every stale prediction set survived the
-            # retrain, sitting alongside the new one. The two used to coincide for a caller
-            # that passed neither `identity_params` nor `input_data_spec`, which is why it
-            # went unnoticed; `sequence_identity_params` always emits `device`, so from
-            # here on they could never coincide for anyone.
+            # 使用本次运行实际登记的 spec，而不是从其字段子集另建一个 spec。此处重建时曾遗漏 `extra_params`，因此清理操作针对的是从未写入过
+            # 的哈希，所有过期预测集都在重新训练后留存，并与新记录并列。若调用方既未传 `identity_params` 也未传 `input_data_spec`，
+            # 两种 spec 过去会恰好一致，因此问题未被发现；`sequence_identity_params` 现在始终输出 `device`，所以今后任何调用方都不会再
+            # 得到相同哈希。
             removed = clear_prediction_sets(
                 case_study,
                 training_hash_from_spec(training_specs[cfg["config_name"]]),
@@ -2533,20 +2404,14 @@ def run_dl_cv(
                     f"checkpoint(s) for {cfg['config_name']}"
                 )
 
-    # Before either backend is dispatched. `run_darts_cv` used to be handed every split
-    # because this ran below it, so a Darts resume refit the folds it had adopted and hit
-    # the immutable-checkpoint conflict on the first one.
+    # 在分派到任一后端之前完成。过去此筛选发生在 `run_darts_cv` 之后，因此它会收到每个切分；Darts 恢复运行就会重新拟合已经接管的折，
+    # 并在第一个折遇到不可变检查点冲突。
     adopted = {int(fold) for fold in (already_fitted_folds or [])}
     if adopted and not uses_darts_backend(configs):
-        # A native resume aggregates from the prediction shards under
-        # `save_dir/_incremental`, which the adopted folds wrote during the run that
-        # died and which nothing since has cleared - `clear_fold_predictions` drops one
-        # `(config, fold)` glob at that fold's start, so only a refit fold loses its own.
-        # A fold whose shards have gone cannot contribute a checkpoint metric, and
-        # adopting it anyway leaves every checkpoint short of the expected population,
-        # skipped, and the aggregation with nothing to assemble. Refit it instead, which
-        # costs one fold rather than the failure of the whole resume after it has paid
-        # for the others.
+        # 原生后端恢复运行时会从 `save_dir/_incremental` 下的预测分片汇总数据；这些分片由已接管的折在前一次中断运行时写入，此后未被清理。
+        # `clear_fold_predictions` 会在某折开始时删除一个 `(config, fold)` 通配组，因此只有重新拟合的折会丢失自己的分片。若某折分片已
+        # 不存在，它就无法贡献检查点指标；仍接管该折会使每个检查点都缺少预期样本数并被跳过，汇总过程也无内容可组装。应重新拟合该折，
+        # 只增加一折成本，而不是在其他折已经付出成本后令整个恢复运行失败。
         adopted = _folds_with_prediction_shards(save_dir, configs, adopted)
     if selected_folds:
         selected = {int(fold) for fold in selected_folds}
@@ -2600,7 +2465,7 @@ def run_dl_cv(
 
     seed_everything(seed)
 
-    # Extract lookback from configs (must be uniform for fold-major sequencing)
+    # 从配置中提取 lookback（折优先序列处理要求其保持一致）
     lookback = configs[0].get("params", {}).get("lookback", 60)
     calendar_id = None
     if case_study:
@@ -2610,13 +2475,11 @@ def run_dl_cv(
 
     dates_series = dataset_pd[date_col]
 
-    # Fold-major grid search: create sequences one fold at a time, train all
-    # configs on that fold, then free the data before moving to the next fold.
-    # This keeps only ONE fold's tensors in memory at a time — critical for
-    # large datasets (e.g. us_equities_panel: 9M+ rows × 16 folds).
+    # 折优先网格搜索：一次只为一折构造序列，在该折上训练所有配置，再释放数据后进入下一折。
+    # 因此内存中一次只保留一折的张量；对大型数据集至关重要（例如 us_equities_panel：9M+ 行 × 16 折）。
     print(f"Fold-major CV: {len(splits)} folds × {len(configs)} configs × {lookback} lookback")
 
-    # Per-config accumulator (lightweight — stores only predictions and ICs)
+    # 逐配置累加器（轻量，只保存预测和 IC）
     config_acc: dict[str, dict[str, Any]] = {}
     for cfg in configs:
         config_acc[cfg["config_name"]] = {
@@ -2627,17 +2490,14 @@ def run_dl_cv(
         }
 
     n_valid_folds = 0
-    # The adopted folds belong here. Their shards are read back above and their
-    # checkpoints are in the staging tree, so both the per-checkpoint coverage
-    # comparison and the tree validation have to expect them - the first would skip
-    # every checkpoint without them, the second would call them undeclared artifacts.
+    # 已接管的折也属于此处。它们的分片已在上方读回，检查点保存在暂存目录中，因此逐检查点覆盖比较和目录校验都必须将其纳入预期：否则前者会
+    # 跳过每个检查点，后者则会将其视为未声明产物。
     expected_fold_ids: list[int] = sorted(adopted)
 
     _has_fold_temporal = temporal_by_fold is not None and temporal_keys and temporal_feature_names
 
     for split in splits:
-        # The fold's number is an input to the fit, not a label on it: renumbering the
-        # windows reseeds every one of them. See `folds.fold_seed`.
+        # 折编号是拟合输入，而不是标签：重新编号窗口会改变每个窗口的随机种子。见 `folds.fold_seed`。
         seed_everything(fold_seed(seed, split["fold"]))
 
         train_mask = (dates_series >= split["train_start"]) & (dates_series <= split["train_end"])
@@ -2688,12 +2548,8 @@ def run_dl_cv(
         train_ds = FoldSequenceDataset(train_store, device=torch_device)
         val_ds = FoldSequenceDataset(val_store, include_metadata=True, device=torch_device)
 
-        # The architecture's input width is a property of what the loader
-        # actually produced, not of what the caller declared. The store appends
-        # the observation mask and the staleness count to the data features, so
-        # a caller that counted only the latter would build a model narrower
-        # than its own batches and fail inside the first forward pass with a
-        # shape error that names neither the mask nor the caller.
+        # 架构输入宽度应由加载器实际生成的内容决定，而不是调用方的声明。数据存储会在数据特征后追加观测掩码和陈旧度计数；因此若调用方只按
+        # 自身声明的特征计数，构造的模型就会比实际批次更窄，并在第一次前向传播中触发形状错误，错误信息既不指出掩码，也不指出调用方。
         store_width = int(train_store.features[0].shape[1])
         if n_features != store_width:
             declared = [name for name in feature_names if name not in GAP_MASK_FEATURES]
@@ -2710,7 +2566,7 @@ def run_dl_cv(
         expected_fold_ids.append(int(split["fold"]))
         print("    datasets ready")
 
-        # Train ALL configs on this fold before freeing fold data
+        # 释放该折数据前，在此折上训练所有配置
         for cfg in configs:
             config_name = cfg["config_name"]
             cfg_n_epochs = cfg.get("n_epochs", 100)
@@ -2724,12 +2580,9 @@ def run_dl_cv(
             t0 = time.perf_counter()
             print(f"    {config_name}:")
 
-            # num_workers stays 0 and the sampler and seed stay exactly as they were:
-            # both decide which sequences land in which batch, and already-registered
-            # results were produced under them. What changed is how a batch is gathered,
-            # which the dataset's __getitems__ does in one indexing operation.
-            # Pinning is for a host tensor awaiting a copy to the card. When the dataset
-            # gathers on the card there is no such copy and nothing to pin.
+            # num_workers 保持为 0，sampler 和 seed 也保持不变：它们共同决定哪些序列进入哪个批次，已登记结果也是在这一设置下生成的。改变的
+            # 只是批次的收集方式，现在由数据集的 __getitems__ 通过一次索引操作完成。
+            # 固定内存用于等待复制到 GPU 的主机张量。数据集若直接在 GPU 上收集数据，就没有此类复制，也无需固定内存。
             train_loader = DataLoader(
                 train_ds,
                 batch_size=cfg_batch_size,
@@ -2871,7 +2724,7 @@ def run_dl_cv(
             acc = config_acc[config_name]
             acc["elapsed_s"] += elapsed
 
-            # Accumulate per-checkpoint ICs across folds
+            # 汇总各折逐检查点的 IC
             for ep, ic in checkpoint_ics.items():
                 acc["fold_checkpoint_ics"].setdefault(ep, []).append(ic)
 
@@ -2892,9 +2745,8 @@ def run_dl_cv(
                 f"({elapsed:.1f}s, {len(checkpoint_ics)} checkpoints)"
             )
 
-        # Free this fold's data before creating next fold's sequences. The datasets may
-        # hold the fold's features on the card, so release those blocks to the rest of the
-        # machine rather than leaving them reserved until the process exits.
+        # 构造下一折序列前释放当前折的数据集。这些数据集可能将该折特征保留在 GPU 上，因此应释放这些内存块供机器其他进程使用，而不是一直占用到
+        # 当前进程退出。
         del train_ds, val_ds, train_store, val_store
         gc.collect()
         if torch.cuda.is_available():
@@ -2903,13 +2755,10 @@ def run_dl_cv(
     if n_valid_folds == 0:
         raise ValueError("No valid folds created. Check data size vs lookback.")
 
-    # Post-processing reads one (config, checkpoint) slice back at a time and drops it
-    # again. It used to reassemble every incremental save into one frame first and then cut
-    # slices out of it, so the whole prediction set was resident while a per-config copy and
-    # a per-epoch copy stood beside it, and the assembled result made a fourth. One sequence
-    # configuration is every checkpoint on every fold - twenty checkpoints over two folds
-    # where gradient boosting has ten - and a nasdaq fold is four million validation rows, so
-    # none of those copies is small.
+    # 后处理每次读回一个 (config, checkpoint) 切片并随后释放。过去会先将所有增量保存内容重新组装为一个数据帧，再从中切片；这样整个预测集会常驻
+    # 内存，同时旁边还存有逐配置副本和逐 epoch 副本，组装结果则成为第四份副本。一个序列
+    # 每个配置都包含每一折的所有检查点——此处为两折 20 个检查点，而梯度提升模型只有 10 个；nasdaq 单折有 4 million 个验证行，因此这些副本
+    # 都不小。
     incr_dir = save_dir / "_incremental" if save_dir is not None else None
     shards_by_config: dict[str, dict[int, list[Path]]] = {}
     if incr_dir is not None and incr_dir.exists():
@@ -2921,12 +2770,11 @@ def run_dl_cv(
                 by_epoch.setdefault(shard_epoch, []).append(shard_path)
             shards_by_config[shard_cfg["config_name"]] = by_epoch
 
-    # --- Aggregate results per config (post-processing) ---
+    # --- 按配置汇总结果（后处理） ---
     config_results: list[dict[str, Any]] = []
     all_curves: list[dict] = []
     training_log: list[dict] = []
-    # (config, epoch) of every checkpoint that covers all folds, in the order the loop finds
-    # them. The assembled result is read back from the shards in this order.
+    # 按循环发现顺序列出覆盖所有折的每个 (config, epoch) 检查点。汇总结果也按此顺序从分片读回。
     complete_slices: list[tuple[str, int]] = []
     log_dir = save_dir / "_incremental_logs" if save_dir is not None else None
     incremental_logs = pl.DataFrame()
@@ -3021,10 +2869,8 @@ def run_dl_cv(
                 architecture=resolve_arch_name(config_name),
             )
 
-        # Incremental registration: persist every complete checkpoint as soon as
-        # aggregation finishes. Registering only the raw-IC peak would prevent a
-        # reader from applying the checkpoint-level coverage guard when that peak
-        # has undefined daily IC on part of the validation surface.
+        # 增量登记：每个检查点汇总完成后立即持久化。若只登记原始 IC 峰值，当该峰值在部分验证范围内的日频 IC 未定义时，读取者就无法应用
+        # 检查点级覆盖保护条件。
         if register and case_study and epoch_scores:
             try:
                 from case_studies.utils.registry import register_prediction_set
@@ -3080,8 +2926,7 @@ def run_dl_cv(
     del config_acc
     gc.collect()
 
-    # Read in the order the loop recorded, which is the order a single frame cut by
-    # (config, checkpoint) produced: configuration, then checkpoint, then fold.
+    # 按循环记录的顺序读取；这与按 (config, checkpoint) 从单个数据帧切片时的顺序一致：先配置，再检查点，最后折。
     complete_predictions = _read_prediction_shards(
         [
             shard
@@ -3108,7 +2953,7 @@ def run_dl_cv(
         f"{fresh_result['best_epoch']} (IC={fresh_result['best_ic']:+.4f})"
     )
 
-    # Save final outputs
+    # 保存最终输出
     if save_dir is not None:
         save_dir.mkdir(parents=True, exist_ok=True)
         if predictions.height > 0:
@@ -3121,9 +2966,7 @@ def run_dl_cv(
             _save_parquet(save_dir / "training_log.parquet", training_log_df)
         print(f"  Saved to {save_dir}")
 
-    # Note: per-config registration happens incrementally inside the per-config
-    # aggregation loop above (right after each config's best_epoch is computed).
-    # The old batched registration block was removed to avoid duplicate writes.
+    # 注意：每个配置会在上方按配置汇总循环中增量登记（计算出该配置的 best_epoch 后立即登记）。旧的批量登记代码块已删除，以免重复写入。
 
     if cached_result is not None:
         return combine_cv_results(
@@ -3134,9 +2977,7 @@ def run_dl_cv(
     return fresh_result
 
 
-# Deprecated private aliases. Thirty notebook cells import these names with their leading
-# underscore, which is what made them look private in the first place; each is a
-# cross-module interface and is now public. The aliases keep those callers working until
-# each notebook is re-executed with the public name, and go when the last one moves.
+# 已弃用的私有别名。30 个笔记本单元仍以带前导下划线的名称导入它们，这也是它们最初看起来像私有接口的原因；实际上每个名称都是跨模块接口，
+# 现在已公开。保留别名可使这些调用方继续工作，直到各笔记本重新执行并改用公开名称；最后一个调用方迁移后即可删除别名。
 _resolve_arch_name = resolve_arch_name
 _build_arch_kwargs = build_arch_kwargs

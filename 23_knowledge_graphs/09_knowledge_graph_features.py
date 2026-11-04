@@ -14,40 +14,41 @@
 # ---
 
 # %% [markdown]
-# # Knowledge Graph Features for Machine Learning
+# <a id="knowledge-graph-features-for-machine-learning"></a>
 #
-# **Chapter 23: Knowledge Graphs for Financial AI** | Section 23.4
+# # 用于机器学习的知识图谱特征
 #
-# **Docker image**: `ml4t`
+# **第 23 章：金融 AI 知识图谱** | 第 23.4 节
 #
-# > **Neo4j required**: This notebook queries a Neo4j graph database.
-# > Start Neo4j first, then run the notebook:
+# **Docker 镜像**：`ml4t`
+#
+# > **需要 Neo4j**：本 Notebook 会查询 Neo4j 图数据库。
+# > 请先启动 Neo4j，再运行本 Notebook：
 # > ```bash
 # > docker compose --profile kg up -d neo4j
 # > docker compose run --rm ml4t python 23_knowledge_graphs/09_knowledge_graph_features.py
 # > ```
 #
 #
-# This notebook transforms the chapter's real knowledge-graph artifacts into
-# ML-ready features. It combines the supply chain graph loaded into Neo4j by
-# `02_supply_chain_kg_construction.py` with the Chapter 4 institutional holdings
-# parquet files to produce a feature matrix for downstream modeling.
+# 本 Notebook 将本章的真实知识图谱数据转换为机器学习可用的特征。它结合由
+# `02_supply_chain_kg_construction.py` 加载到 Neo4j 的供应链图，以及第 4 章机构持仓
+# Parquet 文件，生成供下游建模使用的特征矩阵。
 #
-# **Learning Objectives**:
-# - Compute network topology features from a real supply chain graph
-# - Derive supplier concentration and competitive exposure indicators
-# - Build institutional crowding signals from real 13F holdings
-# - Construct cross-graph features that combine operational and ownership risk
-# - Output a feature matrix in wide and long formats for downstream ML
+# **学习目标**：
+# - 从真实供应链图中计算网络拓扑特征。
+# - 推导供应商集中度和竞争风险敞口指标。
+# - 根据真实 13F 持仓构建机构拥挤度信号。
+# - 构建结合运营风险与持仓风险的跨图特征。
+# - 以宽表和长表形式输出特征矩阵，供下游机器学习使用。
 #
-# **Book Reference**: Chapter 23, Section 23.4 (From Graphs to Machine Learning Features)
+# **书中对应内容**：第 23 章第 23.4 节（从图到机器学习特征）
 #
-# **Prerequisites**: Run `02_supply_chain_kg_construction.py` first to populate Neo4j
-# and ensure the 13F parquet artifacts exist under `data/equities/positioning/13f`
-# (produced by `data/equities/positioning/13f_download.py`).
+# **前置条件**：先运行 `02_supply_chain_kg_construction.py`，向 Neo4j 写入数据；确保
+# `data/equities/positioning/13f` 下存在 13F Parquet 文件（由
+# `data/equities/positioning/13f_download.py` 生成）。
 
 # %%
-"""Knowledge Graph Features for Machine Learning - transform KG artifacts into ML-ready features."""
+"""用于机器学习的知识图谱特征：将知识图谱数据转换为机器学习可用的特征。"""
 
 from __future__ import annotations
 
@@ -70,13 +71,12 @@ from utils.style import add_message_title, ml4t_diverging, show_with_alt
 getLogger("matplotlib.font_manager").setLevel("ERROR")
 
 # %% tags=["parameters"]
-# Production defaults - Papermill overrides for testing
+# 生产环境默认值；测试时由 Papermill 覆盖
 N_COMPANIES = 0  # 0 = all available
-# Point-in-time as-of date for holdings-derived features. Empty resolves to the
-# date the newest complete 13F report period became public, read off the artifact
-# below. An earlier override is honoured; a later one has no data behind it.
+# 持仓特征的时点截止日期。留空时，使用下方数据文件中最新完整 13F 报告期的信息公开日期。允许
+# 覆盖为更早的日期；更晚的日期没有对应数据。
 CUTOFF_DATE = ""
-# 02_supply_chain_kg_construction records the graph it wrote under this name.
+# 02_supply_chain_kg_construction 会以此名称记录其写入的图。
 SUPPLY_SNAPSHOT_NAME = "ch23_supply_chain"
 
 # %%
@@ -90,16 +90,17 @@ NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "password")
 
 
 # %% [markdown]
-# ### Name Normalization
+# <a id="name-normalization"></a>
 #
-# Cross-dataset joins (supply-chain company names vs 13F issuer names) need a
-# canonical form. This collapses case, punctuation, and common corporate suffixes
-# (CORPORATION→CORP, INCORPORATED→INC) to a single comparable token.
+# ### 名称规范化
+#
+# 跨数据集连接（供应链公司名称与 13F 发行人名称）需要统一格式。此函数会统一大小写和标点，
+# 并将常见公司后缀（CORPORATION→CORP、INCORPORATED→INC）归并为可比较的单一词项。
 
 
 # %%
 def normalize_name(value: str) -> str:
-    """Normalize names for cross-dataset joins."""
+    """规范化名称，以便进行跨数据集连接。"""
     aliases = {
         "LABORATORIES": "LABS",
         "LABORATORY": "LAB",
@@ -114,11 +115,12 @@ def normalize_name(value: str) -> str:
 
 
 # %% [markdown]
-# ## 1. Load the Real Supply Chain Graph
+# <a id="1-load-the-real-supply-chain-graph"></a>
 #
-# Pull the supply chain graph directly from Neo4j. The notebook requires the
-# real graph built in the previous case-study notebook rather than constructing
-# a synthetic network inline.
+# ## 1. 加载真实供应链图
+#
+# 直接从 Neo4j 读取供应链图。本 Notebook 需要使用上一案例 Notebook 构建的真实图，而不是在
+# 此处构建合成网络。
 
 
 # %%
@@ -144,23 +146,20 @@ RELATIONSHIP_QUERY = """
 """
 
 # %% [markdown]
-# ### The Snapshot Guard
+# <a id="the-snapshot-guard"></a>
 #
-# The graph this notebook reads has to be the one `02_supply_chain_kg_construction`
-# wrote, not what a partial run or a different revision left behind. 02 records the
-# identity of the graph as it read it back: the sha256 of the sorted relationship
-# lines, the per-class edge counts, the company count, and the content hash of the
-# extraction cache it loaded. This notebook queries the graph independently and
-# compares.
+# ### 快照校验
 #
-# Both reads come out of the same database, so agreement alone would only show the
-# graph has not changed since 02 ran. The cache hash is what ties it to something
-# outside: the sidecar committed in this repository. A graph built from a different
-# extraction fails there even if it is internally consistent.
+# 本 Notebook 读取的图必须是 `02_supply_chain_kg_construction` 写入的图，而不是部分运行或
+# 其他修订版本遗留下来的图。02 会在读回图数据时记录其身份：排序后的关系行 SHA-256、各类边
+# 的数量、公司数，以及所加载抽取缓存的内容哈希。本 Notebook 会独立查询图并进行比较。
 #
-# The previous version of this check carried the expected counts and hash as
-# literals in this file, which meant every change to 02 had to be copied here by
-# hand or the chapter stopped running in its own documented order.
+# 两次读取都来自同一个数据库，因此仅仅结果一致只能说明图在 02 运行后没有变化。缓存哈希则将
+# 图与外部内容关联起来：即本仓库提交的伴随元数据。若图使用了另一份抽取结果构建，即使图内部
+# 自洽，也会在此校验中失败。
+#
+# 此校验的旧版本在本文件中直接写入预期计数和哈希字面值；这意味着每次修改 02 后，都必须手动
+# 将更改复制到这里，否则本章就无法按文档规定的顺序运行。
 
 # %%
 SUPPLY_CACHE_META_PATH = (
@@ -169,7 +168,7 @@ SUPPLY_CACHE_META_PATH = (
 
 
 def read_supply_snapshot(session) -> dict[str, object]:
-    """Read the identity 02 recorded for the graph it wrote."""
+    """读取 02 为其写入的图记录的身份信息。"""
     record = session.run(
         "MATCH (s:SupplyGraphSnapshot {name: $name}) RETURN properties(s) AS props",
         name=SUPPLY_SNAPSHOT_NAME,
@@ -185,7 +184,7 @@ def read_supply_snapshot(session) -> dict[str, object]:
 def validate_supply_snapshot(
     companies: list[str], relationships: list[dict[str, str]], snapshot: dict[str, object]
 ) -> str:
-    """Check the graph read here against the identity 02 recorded, and return its hash."""
+    """将此处读取的图与 02 记录的身份信息核对，并返回其哈希。"""
     relationship_lines = [
         f"{row['company']}\t{row['predicate']}\t{row['related']}" for row in relationships
     ]
@@ -229,13 +228,12 @@ def validate_supply_snapshot(
 
 
 # %% [markdown]
-# The reader-facing loader is read-only. It normalizes whitespace before
-# applying the snapshot guard so connection details cannot affect identity.
+# 面向读者的加载器只读。它会在执行快照校验前规范空白字符，避免连接细节影响图的身份。
 
 
 # %%
 def fetch_supply_relationships() -> tuple[list[str], pl.DataFrame, dict[str, object], str]:
-    """Load and bind the signed supply-chain relationship snapshot."""
+    """加载并绑定经过签名校验的供应链关系快照。"""
     try:
         from neo4j import GraphDatabase
     except ImportError as exc:
@@ -287,17 +285,18 @@ supply_rel_df.head(10)
 
 
 # %% [markdown]
-# ## 2. Build an In-Memory Graph
+# <a id="2-build-an-in-memory-graph"></a>
 #
-# Convert the Neo4j relationships into a NetworkX graph so we can compute
-# centrality and dependency metrics in Python.
+# ## 2. 构建内存图
+#
+# 将 Neo4j 关系转换为 NetworkX 图，以便在 Python 中计算中心性和依赖度指标。
 
 
 # %%
 def build_supply_graph(
     relationships: pl.DataFrame, focal_companies: list[str]
 ) -> tuple[nx.MultiDiGraph, set[str]]:
-    """Build a directed graph from the loaded supply-chain relationships."""
+    """根据加载的供应链关系构建有向图。"""
     graph = nx.MultiDiGraph()
     focal_set = set(focal_companies)
 
@@ -334,15 +333,16 @@ print(
 
 
 # %% [markdown]
-# ## 3. Load the Real Holdings Artifacts
+# <a id="3-load-the-real-holdings-artifacts"></a>
 #
-# Use the raw Chapter 4 13F holdings panel for ownership-based features and
-# company matching. Every derived field is recomputed at the declared cutoff.
+# ## 3. 加载真实持仓数据文件
+#
+# 使用第 4 章的原始 13F 持仓面板构建持仓特征并匹配公司。每个衍生字段都会按声明的截止日期重新计算。
 
 
 # %%
 def load_holdings_artifact() -> pl.DataFrame:
-    """Load the real Chapter 4 holdings panel via the ml4t-data loader."""
+    """通过 ml4t-data 加载器读取第 4 章的真实持仓面板。"""
     return load_institutional_holdings_13f()
 
 
@@ -353,36 +353,30 @@ print(f"13F holdings rows: {len(holdings_raw_df)} raw, {len(holdings_df)} long-e
 
 
 # %% [markdown]
-# ### Report Periods and the As-Of Date
+# <a id="report-periods-and-the-as-of-date"></a>
 #
-# A 13F row carries two dates: `report_date`, the quarter end the positions
-# describe, and `filing_date`, when that report reached EDGAR. Every point-in-time
-# question in this notebook needs both. The period is what groups a manager's
-# positions into a comparable snapshot; the last filing date within it is when that
-# snapshot became knowable, which is the date a cutoff has to respect.
+# ### 报告期和时点日期
 #
-# Deriving the periods from `report_date` is also what removes a heuristic. An
-# earlier version binned filing dates by collapsing any two within fourteen days,
-# which chains: a run of dates fourteen days apart merges without limit, and the
-# label it produces is a filing date standing in for a quarter end the artifact
-# already records.
+# 13F 记录包含两个日期：`report_date` 是持仓所属季度的期末，`filing_date` 是报告提交至 EDGAR
+# 的日期。本 Notebook 中所有时点问题都需要这两个日期。报告期用于将管理人的持仓归并为可比快照；
+# 该期内最晚的申报日期则代表快照信息变得可知的时间，也是截止日期必须遵守的时间。
 #
-# A period being present is not the same as a period being complete. 13Fs arrive
-# over a filing window, and the downloader keeps a partially filed quarter rather
-# than dropping it, so an artifact built during filing season holds a newest
-# period with some of the panel in it. Admitted as it stands, the institutions
-# that have not filed yet read as ownership exits: holder counts fall, values fall,
-# and churn rises, all from an artifact boundary. A period is only admitted here
-# when every institution in the panel has filed for it.
+# 根据 `report_date` 推导报告期也消除了启发式处理。旧版本会将相距不超过 14 天的申报日期合并，
+# 而这种合并会连锁延伸：一串相邻间隔均为 14 天的日期会被无限合并；生成的标签还会用申报日期
+# 替代数据文件已经记录的季度末日期。
 #
-# Coverage is counted on every filing, options included, because an institution
-# that reported only puts and calls for a quarter did file. Features are still
-# computed from long-equity rows alone.
+# 某个报告期存在，不等于该报告期已经完整。13F 会在一段时间内陆续提交，下载器会保留部分申报
+# 的季度而不是将其丢弃，因此在申报季生成的数据文件可能包含一个只覆盖部分机构面板的最新报告期。
+# 若直接纳入该报告期，尚未申报的机构就会被误读为退出持仓：持有人数量和持仓价值下降，换手上升，
+# 但这些变化都只是数据文件边界造成的。此处只有在面板中的所有机构都已提交申报时，才会纳入该期。
+#
+# 覆盖度根据所有申报文件统计，包括期权记录，因为一个季度内只报告看跌期权和看涨期权的机构也
+# 确实提交了申报。特征仍只根据股票多头记录计算。
 
 
 # %%
 def report_period_calendar(holdings: pl.DataFrame) -> pl.DataFrame:
-    """One row per SEC report period: when its last filing arrived, and who filed."""
+    """每个 SEC 报告期一行：记录最后一份申报何时提交以及有哪些机构提交。"""
     return (
         holdings.group_by("report_date")
         .agg(
@@ -395,12 +389,12 @@ def report_period_calendar(holdings: pl.DataFrame) -> pl.DataFrame:
 
 
 def complete_report_periods(periods: pl.DataFrame, panel_size: int) -> pl.DataFrame:
-    """Periods the whole institution panel has filed for."""
+    """机构面板中的所有机构都已提交申报的报告期。"""
     return periods.filter(pl.col("institutions") == panel_size)
 
 
 def public_report_periods(periods: pl.DataFrame, cutoff_date: str) -> list[date]:
-    """Of those periods, the ones whose filings had all arrived by the cutoff."""
+    """在这些报告期中，所有申报都已于截止日期前提交的报告期。"""
     cutoff = date.fromisoformat(cutoff_date)
     return [
         row["report_date"]
@@ -433,8 +427,8 @@ assert len(PUBLIC_PERIODS) >= 2, (
     f"only {len(PUBLIC_PERIODS)} complete report period(s) are public at {CUTOFF_DATE}; "
     "the change and churn features need a prior period to compare against"
 )
-# One filing per institution per period is what makes a period a snapshot rather
-# than a sum; an amendment against its original would break every count below.
+# 每家机构每期只提交一份申报，才能让每个报告期成为快照而不是累加值；若申报文件是原始文件的修订，
+# 下方所有计数都会失效。
 _per_period = holdings_raw_df.group_by(["cik", "report_date"]).agg(
     pl.col("filing_date").n_unique().alias("filing_dates")
 )
@@ -448,18 +442,17 @@ print(f"Report periods public at {CUTOFF_DATE}: {[p.isoformat() for p in PUBLIC_
 
 
 # %% [markdown]
-# ### The Coverage Gate, Exercised
+# <a id="the-coverage-gate-exercised"></a>
 #
-# The artifact on disk is complete in every period, so the rule above is inert on
-# this data and would stay inert if it were wrong. Withholding one institution's
-# newest filing reproduces what a download during filing season looks like, and
-# the calendar has to drop that period.
+# ### 覆盖门槛的实际检验
+#
+# 磁盘上的数据文件在每个报告期都完整，因此上述规则对当前数据不起作用；如果规则有误，也不会
+# 显现。暂时扣留一家机构的最新申报，可以模拟申报季期间下载的数据状态；日历此时必须排除该报告期。
 
 # %%
 _held_back = holdings_raw_df.get_column("cik").unique().sort().first()
-# Withhold from the newest period the gate currently admits, not the newest period
-# in the artifact. On an artifact that is already mid-season those differ, and
-# withholding from a period the gate has already excluded would demonstrate nothing.
+# 从门槛当前纳入的最新报告期扣留申报，而不是从数据文件中的最新报告期扣留。如果数据文件本身
+# 已处于申报季中期，两者并不相同；若从门槛已排除的报告期扣留申报，则无法证明任何事情。
 _target_period = COMPLETE_PERIODS.get_column("report_date").max()
 _mid_season = holdings_raw_df.filter(
     ~((pl.col("cik") == _held_back) & (pl.col("report_date") == _target_period))
@@ -482,16 +475,17 @@ print(
 
 
 # %% [markdown]
-# ## 4. Match the Two Graphs
+# <a id="4-match-the-two-graphs"></a>
 #
-# Join the supply-chain companies to the holdings universe using normalized
-# issuer names. This keeps cross-graph features limited to names that exist in
-# both real datasets.
+# ## 4. 匹配两张图
+#
+# 使用规范化后的发行人名称，将供应链公司与持仓股票范围连接起来。这样，跨图特征只会涉及两个
+# 真实数据集中都存在的名称。
 
 
 # %% [markdown]
-# Exact normalized names are preferred. A prefix match is accepted only when
-# every candidate resolves to the same CUSIP; ambiguous candidates stay missing.
+# 优先使用规范化后的名称进行精确匹配。只有所有前缀匹配候选项都对应同一个 CUSIP 时才接受该
+# 匹配；若候选项存在歧义，则保持缺失。
 
 
 # %%
@@ -500,7 +494,7 @@ def resolve_company_match(
     stock_records: list[dict[str, str]],
     by_norm: dict[str, list[dict[str, str]]],
 ) -> tuple[dict[str, str] | None, str, int]:
-    """Resolve one company conservatively and report the decision."""
+    """以审慎方式解析一家公司的匹配关系，并报告判定结果。"""
     norm = normalize_name(entity)
     exact = by_norm.get(norm, [])
     candidates = exact or [
@@ -522,15 +516,14 @@ def resolve_company_match(
 
 
 # %% [markdown]
-# The lookup universe itself is cutoff-safe: issuers first appearing after the
-# declared date cannot become mapping candidates.
+# 查询范围本身符合截止日期约束：首次出现在声明日期之后的发行人不能成为映射候选项。
 
 
 # %%
 def build_company_mapping(
     companies: list[str], holdings: pl.DataFrame, cutoff_date: str
 ) -> pl.DataFrame:
-    """Map supply companies to cutoff-safe holdings issuers."""
+    """将供应链公司映射到符合截止日期约束的持仓发行人。"""
     cutoff = pl.lit(cutoff_date).str.to_date()
     issuer_lookup = (
         holdings.filter(pl.col("filing_date") <= cutoff)
@@ -572,14 +565,16 @@ company_mapping
 
 
 # %% [markdown]
-# ## 5. Supply Graph Features
+# <a id="5-supply-graph-features"></a>
 #
-# Compute structural features directly from the real supply graph.
+# ## 5. 供应链图特征
+#
+# 直接从真实供应链图中计算结构特征。
 
 
 # %%
 def compute_topology_features(graph: nx.MultiDiGraph, companies: list[str]) -> pl.DataFrame:
-    """Compute centrality and degree features for the focal companies."""
+    """计算目标公司的中心性和度数特征。"""
     if not companies:
         return pl.DataFrame({"entity": []})
 
@@ -604,15 +599,16 @@ def compute_topology_features(graph: nx.MultiDiGraph, companies: list[str]) -> p
 
 
 # %% [markdown]
-# ### Edge-Type Neighbors
+# <a id="edge-type-neighbors"></a>
 #
-# Helper that returns a company's outgoing neighbors for one relationship type
-# (suppliers, competitors, or customers), used by the dependency-count features.
+# ### 按边类型查找邻居
+#
+# 返回公司在一种关系类型（供应商、竞争者或客户）下的出向邻居，供依赖度计数特征使用。
 
 
 # %%
 def _outgoing_targets(graph: nx.MultiDiGraph, company: str, edge_type: str) -> list[str]:
-    """Return neighbor nodes connected by a specific edge type."""
+    """返回由指定边类型连接的邻居节点。"""
     return [
         target
         for _, target, attrs in graph.out_edges(company, data=True)
@@ -621,16 +617,17 @@ def _outgoing_targets(graph: nx.MultiDiGraph, company: str, edge_type: str) -> l
 
 
 # %% [markdown]
-# ### Supply-Chain Dependency Features
+# <a id="supply-chain-dependency-features"></a>
 #
-# Per-company supplier/competitor/customer counts plus concentration measures:
-# how many suppliers are shared with peers, how many are single-source, and an
-# inverse-diversification dependency score.
+# ### 供应链依赖特征
+#
+# 计算每家公司的供应商、竞争者和客户数量，以及集中度指标：与其他公司共用的供应商数量、单一
+# 来源供应商数量，以及反映多元化不足的依赖度分数。
 
 
 # %%
 def compute_supply_chain_features(graph: nx.MultiDiGraph, companies: list[str]) -> pl.DataFrame:
-    """Compute dependency and relationship-count features."""
+    """计算依赖度和关系数量特征。"""
     records = []
     for company in companies:
         suppliers = _outgoing_targets(graph, company, "HAS_SUPPLIER")
@@ -677,21 +674,20 @@ print(supply_features_df)
 
 
 # %% [markdown]
-# ## 6. Holdings Features
+# <a id="6-holdings-features"></a>
 #
-# Aggregate the real 13F holdings into crowding and concentration features for
-# the names that overlap with the supply-chain graph. Both crowding and
-# co-ownership come from the newest report period that was fully public at
-# `CUTOFF_DATE` - a point-in-time, tradable snapshot rather than a sum across
-# quarters. (Supply-chain temporal features in Section 8 stay zero baselines
-# because only a single graph snapshot is materialized.)
+# ## 6. 持仓特征
+#
+# 将真实 13F 持仓汇总为拥挤度和集中度特征，适用于与供应链图重叠的名称。拥挤度和共同持仓均
+# 根据 `CUTOFF_DATE` 时最新的、已全部公开的报告期计算——这是一个时点可交易快照，而不是跨季度
+# 求和结果。（由于只物化了单个图快照，第 8 节中的供应链时序特征保持为零基线。）
 
 
 # %%
 def build_holdings_snapshots(
     holdings: pl.DataFrame, public_periods: list[date]
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Return every institution's positions for the two newest public report periods."""
+    """返回最新两个已公开报告期中每家机构的持仓。"""
     latest_period, prior_period = public_periods[-1], public_periods[-2]
     aggregation = [
         pl.max("filing_date").alias("filing_date"),
@@ -712,25 +708,21 @@ def build_holdings_snapshots(
 
 
 # %% [markdown]
-# Aggregate the latest and prior period snapshots independently. This produces
-# cutoff-safe holder breadth, concentration, and value-change fields.
+# 分别汇总最新期和前一期快照，从而得到符合截止日期约束的持有人广度、集中度和价值变化字段。
 #
-# `inst_coverage_pct` divides by the number of institutions in the panel, so the
-# feature takes as many values as the panel has members plus one, and is the holder
-# count on a different scale. `crowding_score` divides the same count by its median
-# across securities, so it is the same count again. Both are printed with their
-# denominators rather than left to look like continuous measures.
+# `inst_coverage_pct` 除以面板中的机构数量，因此它的可能值是从 0 到面板机构数的整数比例，
+# 本质上只是换了尺度的持有人数量。`crowding_score` 将同一持有人数量除以所有证券持有人数的
+# 中位数，因此本质上仍是同一个计数。打印时会同时给出各自的分母，而不会让它们看起来像连续指标。
 #
-# The denominator is the panel, counted over every filing. A count taken over the
-# long-equity rows shrinks whenever a manager reports only puts and calls for a
-# period, and a stock the rest of the panel holds then reads as fully covered.
+# 分母是机构面板，按所有申报统计。如果只根据股票多头记录计数，某位管理人在某一期只报告看跌
+# 期权和看涨期权时，分母就会缩小；于是面板中其他机构持有的股票会被误读为已实现全覆盖。
 
 
 # %%
 def compute_stock_ownership_stats(
     latest_positions: pl.DataFrame, prior_positions: pl.DataFrame, panel_size: int
 ) -> pl.DataFrame:
-    """Aggregate point-in-time stock ownership statistics."""
+    """汇总时点股票持仓统计量。"""
     long_equity_filers = latest_positions.get_column("cik").n_unique()
     print(
         f"Institution panel: {panel_size}; reporting long equity in the latest "
@@ -764,8 +756,7 @@ def compute_stock_ownership_stats(
 
 
 # %% [markdown]
-# Map those stock-level fields back to graph companies. Unmatched companies are
-# absent here and therefore remain null in the final left join.
+# 将这些股票层面的字段映射回图中的公司。未匹配公司不会出现在这里，因此在最终左连接中仍为 null。
 
 
 # %%
@@ -775,7 +766,7 @@ def compute_crowding_features(
     public_periods: list[date],
     panel_size: int,
 ) -> pl.DataFrame:
-    """Compute point-in-time ownership concentration and candidate crowding proxies."""
+    """计算时点持仓集中度和候选拥挤度代理指标。"""
     matched = mapping.filter(pl.col("cusip").is_not_null())
     if matched.is_empty():
         return pl.DataFrame({"entity": []})
@@ -818,13 +809,13 @@ crowding_df
 
 
 # %% [markdown]
-# ### The Coverage Denominator, Exercised
+# <a id="the-coverage-denominator-exercised"></a>
 #
-# Every manager in this artifact reports long equity in every period, so the
-# distinction between the panel and the long-equity filers is invisible on the data
-# as it stands. Withholding one manager's long rows reproduces a period in which it
-# reported only derivatives, and the check requires two things: that coverage still
-# divides by the panel, and that the filer count would have given a different answer.
+# ### 实际检验覆盖率分母
+#
+# 此数据文件中的每位管理人在每个报告期都有股票多头申报，因此就当前数据而言，机构面板与股票
+# 多头申报机构之间的区别并不可见。扣留一位管理人的多头记录，可以模拟其在某个报告期只申报衍生品
+# 的情况；检查需要验证两点：覆盖率仍以面板为分母，而使用申报机构数则会得到不同结果。
 
 # %%
 _probe_latest, _probe_prior = build_holdings_snapshots(holdings_df, PUBLIC_PERIODS)
@@ -849,17 +840,18 @@ print(
 
 
 # %% [markdown]
-# ## 7. Co-Ownership Similarity
+# <a id="7-co-ownership-similarity"></a>
 #
-# Measure overlap in institutional holders among the names that exist in both
-# datasets.
+# ## 7. 共同持仓相似度
+#
+# 衡量同时存在于两个数据集中的名称之间的机构持有人重叠程度。
 
 
 # %%
 def build_holder_sets(
     latest_positions: pl.DataFrame, matched_cusips: list[str]
 ) -> dict[str, set[str]]:
-    """Return holder CIK sets for matched securities."""
+    """返回匹配证券的持有人 CIK 集合。"""
     holders_by_cusip: dict[str, set[str]] = {}
     matched_positions = latest_positions.filter(pl.col("cusip").is_in(matched_cusips))
     rows = matched_positions.group_by("cusip").agg(pl.col("cik")).sort("cusip")
@@ -869,15 +861,14 @@ def build_holder_sets(
 
 
 # %% [markdown]
-# Jaccard overlap is computed across the unique matched CUSIP universe. Multiple
-# graph aliases for one security therefore do not double-count a peer.
+# 在不重复的匹配 CUSIP 范围内计算 Jaccard 重叠度。因此，同一证券的多个图别名不会被重复计为比较对象。
 
 
 # %%
 def summarize_coownership(
     cusip: str, holders_by_cusip: dict[str, set[str]], matched_cusips: list[str]
 ) -> tuple[float, int]:
-    """Summarize one security's overlap with matched peers."""
+    """汇总一只证券与匹配比较对象之间的重叠情况。"""
     holders = holders_by_cusip.get(cusip, set())
     jaccards = []
     for peer_cusip in matched_cusips:
@@ -891,19 +882,17 @@ def summarize_coownership(
 
 
 # %% [markdown]
-# Apply the same peer universe to each matched graph entity and retain entity
-# aliases only as separate graph rows, never as duplicate comparison peers.
+# 对每个匹配的图实体使用相同的比较对象范围，并且只将实体别名保留为独立图行，绝不将其重复计为比较对象。
 
 
 # %%
 def compute_coownership_similarity(
     holdings: pl.DataFrame, mapping: pl.DataFrame, public_periods: list[date]
 ) -> pl.DataFrame:
-    """Compute Jaccard co-ownership across the matched universe, point-in-time.
+    """在匹配范围内按时点计算 Jaccard 共同持仓相似度。
 
-    Holder sets come from the newest report period public at the cutoff
-    (consistent with the crowding features), not from an undated edge table, so
-    the similarity reflects a single tradable ownership snapshot.
+    持有人集合来自截止日期时最新的已公开报告期（与拥挤度特征保持一致），而不是没有日期的边表，
+    因此相似度反映的是单个可交易持仓快照。
     """
     matched = mapping.filter(pl.col("cusip").is_not_null()).select(["entity", "cusip"])
     if matched.height <= 1:
@@ -945,34 +934,33 @@ similarity_df
 
 
 # %% [markdown]
-# ## 8. Temporal Features
+# <a id="8-temporal-features"></a>
 #
-# The staged supply-chain graph remains a single extracted snapshot, so the
-# supply-network columns (`relationship_churn`, `centrality_momentum`,
-# `supplier_change`) stay at the explicit zero baseline. The institutional
-# holdings graph, in contrast, spans several quarterly report periods: this lets us
-# compute per-entity ownership-churn features across the periods that were public
-# at `CUTOFF_DATE`, which `PUBLIC_PERIODS` already holds.
+# ## 8. 时序特征
+#
+# 预备的供应链图仍然只是单个抽取快照，因此供应网络字段（`relationship_churn`、
+# `centrality_momentum`、`supplier_change`）保持明确的零基线。相比之下，机构持仓图跨越
+# 多个季度报告期：这使我们能够根据 `PUBLIC_PERIODS` 已记录的 `CUTOFF_DATE` 时已公开报告期，
+# 计算各实体的持仓变化特征。
 
 # %% [markdown]
-# ### Ownership Temporal Features
+# <a id="ownership-temporal-features"></a>
 #
-# For each matched entity, compute three metrics across the public report
-# periods:
+# ### 持仓时序特征
 #
-# - `ownership_churn`: 1 − mean Jaccard similarity of holder sets across
-#   consecutive periods (higher = more turnover in the institutional base).
-# - `position_value_cv`: coefficient of variation of total reported position
-#   value across periods (higher = more dollar-volume volatility).
-# - `new_holders_recent`: count of CIKs in the latest period that were absent
-#   from the prior one (raw institutional accumulation count).
+# 对每个匹配实体，跨已公开报告期计算以下三个指标：
+#
+# - `ownership_churn`：连续报告期持有人集合 Jaccard 相似度均值的 1 − 该值（数值越高，机构
+#   持有人基础变化越频繁）。
+# - `position_value_cv`：各报告期申报持仓总价值的变异系数（数值越高，美元金额波动越大）。
+# - `new_holders_recent`：最新报告期中此前一期没有的 CIK 数量（机构新增持仓的原始计数）。
 
 
 # %%
 def build_vintage_snapshots(
     holdings: pl.DataFrame, periods: list[date], cusips: list[str]
 ) -> tuple[dict[date, dict[str, set[str]]], dict[date, dict[str, float]]]:
-    """Per report period, return the per-cusip holder set and total reported value."""
+    """按报告期返回各 CUSIP 的持有人集合和申报持仓总价值。"""
     holders_per_period: dict[date, dict[str, set[str]]] = {}
     value_per_period: dict[date, dict[str, float]] = {}
     for period in periods:
@@ -994,8 +982,7 @@ def build_vintage_snapshots(
 
 
 # %% [markdown]
-# A per-security summary keeps the consecutive-period, value-variation, and
-# latest-holder calculations explicit and independently testable.
+# 按证券汇总，可使连续期比较、价值变动和最新持有人计算清晰且可独立检验。
 
 
 # %%
@@ -1005,7 +992,7 @@ def summarize_ownership_history(
     holders_per_vintage: dict[date, dict[str, set[str]]],
     value_per_vintage: dict[date, dict[str, float]],
 ) -> dict[str, float | int]:
-    """Summarize one security's ownership history."""
+    """汇总一只证券的持仓历史。"""
     jaccards = []
     for earlier, later in zip(vintage_dates, vintage_dates[1:], strict=False):
         earlier_holders = holders_per_vintage[earlier].get(cusip, set())
@@ -1024,15 +1011,14 @@ def summarize_ownership_history(
 
 
 # %% [markdown]
-# Apply the same history summary to each matched graph entity. Unmatched
-# entities are intentionally absent and remain null after the final left join.
+# 对每个匹配的图实体应用相同的历史汇总。未匹配实体会有意略过，并在最终左连接后保持为 null。
 
 
 # %%
 def compute_ownership_temporal_features(
     holdings: pl.DataFrame, mapping: pl.DataFrame, vintage_dates: list[date]
 ) -> pl.DataFrame:
-    """Compute per-entity ownership churn metrics across report periods."""
+    """跨报告期计算各实体的持仓变化指标。"""
     matched = mapping.filter(pl.col("cusip").is_not_null()).select(["entity", "cusip"])
     if len(vintage_dates) < 2:
         return pl.DataFrame(
@@ -1070,8 +1056,7 @@ def compute_ownership_temporal_features(
 
 
 # %% [markdown]
-# Join the ownership history to explicit zero baselines for the single-vintage
-# supply graph while preserving nulls for companies without a holdings match.
+# 将持仓历史与单一版本供应链图的显式零基线连接，同时保留无持仓匹配公司的 null 值。
 
 
 # %%
@@ -1081,11 +1066,10 @@ def compute_temporal_features(
     mapping: pl.DataFrame | None = None,
     public_periods: list[date] | None = None,
 ) -> pl.DataFrame:
-    """Combine supply-chain zero-baseline columns with report-period ownership churn.
+    """将供应链零基线字段与报告期持仓变化指标合并。
 
-    Supply-chain temporal columns stay zero because the supply graph is a single
-    snapshot; ownership columns populate from the report periods that were public
-    at the declared cutoff.
+    由于供应链图只有一个快照，供应链时序字段保持为零；持仓字段则根据声明截止日期时已公开的
+    报告期填充。
     """
     base = pl.DataFrame(
         [
@@ -1118,18 +1102,19 @@ temporal_df
 
 
 # %% [markdown]
-# ## 9. Cross-Graph Features
+# <a id="9-cross-graph-features"></a>
 #
-# Combine supply-chain structure with institutional ownership measures. These
-# transparent interaction terms are candidate proxies for downstream testing,
-# not measured causal or predictive risk estimates.
+# ## 9. 跨图特征
+#
+# 将供应链结构与机构持仓指标结合起来。这些透明的交互项是供下游检验的候选代理变量，并非经过
+# 测量的因果风险或预测风险估计值。
 
 
 # %%
 def compute_cross_graph_features(
     topology: pl.DataFrame, supply_features: pl.DataFrame, crowding: pl.DataFrame
 ) -> pl.DataFrame:
-    """Create interaction terms that span the two real datasets."""
+    """创建贯穿两个真实数据集的交互项。"""
     combined = topology.join(supply_features, on="entity", how="left").join(
         crowding, on="entity", how="left"
     )
@@ -1155,7 +1140,9 @@ cross_graph_df
 
 
 # %% [markdown]
-# ## 10. Build the Complete Feature Matrix
+# <a id="10-build-the-complete-feature-matrix"></a>
+#
+# ## 10. 构建完整特征矩阵
 
 
 # %%
@@ -1168,7 +1155,7 @@ def build_complete_feature_matrix(
     temporal: pl.DataFrame,
     cross_graph: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Combine all features into a single company-level matrix."""
+    """将所有特征合并为单一公司层面的矩阵。"""
     features = pl.DataFrame({"entity": companies})
     for frame in [topology, supply_features, crowding, similarity, temporal, cross_graph]:
         features = features.join(frame, on="entity", how="left")
@@ -1196,15 +1183,15 @@ all_features.head(10)
 
 
 # %% [markdown]
-# ## 11. Feature Diagnostics
+# <a id="11-feature-diagnostics"></a>
+#
+# ## 11. 特征诊断
 
 
 # %% [markdown]
-# The families name their columns. Slicing the column list by position, which is
-# what this cell used to do, raises nothing when the matrix changes: add, drop or
-# reorder a column anywhere above and every family relabels silently. The
-# assertion below is the part that makes naming them worth anything, since a
-# family that no longer covers the matrix is what a positional slice hides.
+# 特征族会明确列出各自包含的字段。该单元过去按位置切分字段列表；矩阵变化时，这种做法不会
+# 报错：无论在上文何处添加、删除或重排字段，每个特征族都会被悄悄错误标记。下方断言确保字段
+# 命名确有意义，因为按位置切片会掩盖某个特征族不再覆盖矩阵的情况。
 
 # %%
 numeric_cols = [
@@ -1267,8 +1254,7 @@ coverage_summary = pl.DataFrame(
 coverage_summary
 
 # %% [markdown]
-# Pairwise correlations reveal redundant candidates before downstream model
-# fitting. Each coefficient uses only companies observed for that pair.
+# 两两相关性可以在下游模型拟合前揭示可能冗余的特征。每个相关系数仅使用该特征对都有观测值的公司。
 
 # %%
 correlation_records = []
@@ -1300,17 +1286,15 @@ top_correlations = (
 top_correlations
 
 # %% [markdown]
-# ### Feature Heatmap
+# <a id="feature-heatmap"></a>
 #
-# A compact set of interpretable columns over the complete security profiles with
-# the largest standardized deviation on any single column. Graph aliases
-# sharing a CUSIP are averaged for this diagnostic only, and row labels travel
-# with the filtered data.
+# ### 特征热力图
 #
-# The rows are selected by the quantity the figure then displays, so the extreme
-# cells are there by construction and their size measures nothing. What the figure
-# is for is seeing which columns the extremes sit in and whether one company is
-# extreme on several at once.
+# 选取一组紧凑且易于解释的字段，展示在任一字段上标准化偏差最大的完整证券档案。仅在此诊断中，
+# 共享同一 CUSIP 的图别名会被取平均；筛选后的数据行会保留其行标签。
+#
+# 这些行依据图中随后展示的指标选取，因此极端单元格是按构造就存在的，其幅度不能用于衡量任何
+# 结果。该图用于查看极端值出现在哪些字段，以及是否有某家公司在多个字段上同时极端。
 
 # %%
 diagnostic_cols = [
@@ -1349,8 +1333,7 @@ plot_entities = np.asarray(heatmap_frame.get_column("entity"))[row_order]
 extreme_row, extreme_col = np.unravel_index(np.abs(plot_data).argmax(), plot_data.shape)
 
 # %% [markdown]
-# Render the focused matrix with a symmetric ML4T diverging scale. The title
-# reports the largest standardized deviation visible in the figure.
+# 使用对称的 ML4T 发散色标呈现筛选后的矩阵。标题会报告图中可见的最大标准化偏差。
 
 # %%
 fig, ax = plt.subplots(figsize=(12, 8), constrained_layout=True)
@@ -1387,14 +1370,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Combining graph-derived columns (PageRank, betweenness) with 13F holdings
-# columns (n_holders, ownership_hhi) puts operational structure and ownership on
-# one row, which neither source expresses alone. Whether these interactions carry
-# predictive value is not measured here, and the rows on display were selected for
-# being extreme, so the figure cannot answer it either.
+# 将图中衍生的字段（PageRank、介数）与 13F 持仓字段（n_holders、ownership_hhi）结合，
+# 可以在同一行中呈现任何单一来源都无法独立表达的运营结构与持仓信息。本处没有衡量这些交互项
+# 是否具有预测价值；而且展示的行是按极端程度筛选出来的，因此这张图也无法回答该问题。
 
 # %% [markdown]
-# ## 12. Persist Outputs
+# <a id="12-persist-outputs"></a>
+#
+# ## 12. 保存输出
 
 
 # %% # compliance: skip cell_size
@@ -1429,8 +1412,7 @@ FEATURE_METADATA = {
 }
 
 # %% [markdown]
-# Ownership metadata distinguishes measured point-in-time quantities from the
-# transparent candidate proxies used later.
+# 持仓元数据区分了经过测量的时点数量与后续使用的透明候选代理指标。
 
 # %%
 FEATURE_METADATA.update(
@@ -1472,8 +1454,7 @@ FEATURE_METADATA.update(
 )
 
 # %% [markdown]
-# Temporal fields separate the zero-baseline supply snapshot from vintage-aware
-# ownership history.
+# 时序字段区分了采用零基线的供应链快照与按版本记录的持仓历史。
 
 # %%
 FEATURE_METADATA.update(
@@ -1506,8 +1487,7 @@ FEATURE_METADATA.update(
 )
 
 # %% [markdown]
-# Cross-graph metadata describes each interaction algebraically without
-# implying measured causality or predictive value.
+# 跨图元数据以代数关系描述每个交互项，但不暗示已经测量其因果关系或预测价值。
 
 # %%
 FEATURE_METADATA.update(
@@ -1551,7 +1531,9 @@ print("Saved: company_mapping.parquet")
 
 
 # %% [markdown]
-# ## 13. Verification and Summary
+# <a id="13-verification-and-summary"></a>
+#
+# ## 13. 验证与汇总
 
 
 # %%
@@ -1576,31 +1558,22 @@ print(f"Output target: {OUTPUT_DIR.name}")
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Network topology features (PageRank, betweenness, clustering) capture
-#    structural importance and bottleneck risk that standalone entity
-#    attributes miss.
-# 2. Point-in-time long-equity 13F features summarize holder breadth,
-#    concentration, and co-ownership; they are candidate crowding proxies, not
-#    measured price impact. Holder breadth is bounded by the institution panel, so
-#    `n_holders`, `crowding_score` and `inst_coverage_pct` are one small integer on
-#    three scales rather than three measurements. The panel is counted over every
-#    filing, not over the long-equity rows the features use, so a manager reporting
-#    only derivatives for a period does not shrink the denominator.
-# 3. Cross-graph features combining supply-chain and ownership signals
-#    create transparent interaction terms for downstream testing.
-# 4. The feature matrix is output in both wide format (ready for gradient
-#    boosting) and long format (convenient for IC analysis), with ambiguous
-#    issuer mappings preserved in a separate audit artifact.
-# 5. A consumer verifies its input rather than restating it. The supply graph is
-#    checked against the identity 02 recorded when it wrote the graph, and that
-#    record is checked against the extraction cache committed in this repository,
-#    so no constant here has to be re-copied when 02 changes.
-# 6. The report period is in the artifact, so nothing here has to infer one. An
-#    earlier revision clustered filing dates within fourteen days to approximate
-#    a quarter; `report_date` says which quarter each row describes, and the last
-#    filing date within a period says when that period became knowable.
+# ## 要点总结
 #
-# **Next**: See `10_network_portfolio_construction.py` for network-based
-# portfolio construction and Section 23.4 for the full feature discussion.
+# 1. 网络拓扑特征（PageRank、介数、聚类系数）捕捉独立实体属性无法体现的结构重要性和瓶颈风险。
+# 2. 时点股票多头 13F 特征汇总持有人广度、持仓集中度和共同持仓情况；它们是候选拥挤度代理变量，
+#    并非测得的价格冲击。持有人广度受机构面板规模限制，因此 `n_holders`、`crowding_score` 和
+#    `inst_coverage_pct` 只是同一个小整数的三种尺度，而非三项独立测量。面板按所有申报计算，
+#    而非按特征使用的股票多头记录计算，因此某管理人在某期只报告衍生品时，分母不会缩小。
+# 3. 结合供应链信号和持仓信号的跨图特征，为下游检验构建透明的交互项。
+# 4. 特征矩阵同时以宽表形式（可用于梯度提升）和长表形式（方便进行 IC 分析）输出；存在歧义的
+#    发行人映射会保留在单独的审计文件中。
+# 5. 下游使用者应验证输入，而不是重复声明输入。此处会将供应链图与 02 写入图时记录的身份信息
+#    核对，再将该记录与本仓库提交的抽取缓存核对，因此 02 更改时无需在此重新复制任何常量。
+# 6. 数据文件已包含报告期，因此此处无需推断。旧版本曾将相距 14 天内的申报日期聚类以近似一个
+#    季度；`report_date` 直接指出每行对应的季度，而该期最晚的申报日期则指出信息何时变得可知。
+#
+# **下一步**：参阅 `10_network_portfolio_construction.py`，了解基于网络的投资组合构建；完整的
+# 特征讨论见第 23.4 节。

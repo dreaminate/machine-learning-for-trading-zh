@@ -1,4 +1,4 @@
-"""FRED macroeconomic data loader."""
+"""FRED 宏观经济数据加载器。"""
 
 from pathlib import Path
 
@@ -47,15 +47,15 @@ def load_macro(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load FRED macro data including treasury yields and economic indicators.
+    """加载 FRED 宏观数据，包括国债收益率和经济指标。
 
-    Args:
-        series: Optional list of series to include (column names, e.g., ["DGS10", "FEDFUNDS"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
+    参数：
+        series: 可选的待加载序列列表，使用列名，例如 ["DGS10", "FEDFUNDS"]。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
 
-    Returns:
-        DataFrame with columns: date, series columns (wide format)
+    返回：
+        包含 date 和各序列列的 DataFrame，采用宽表形式。
     """
     return _load_macro_file(
         ML4T_DATA_PATH / "macro" / "fred_macro.parquet",
@@ -72,7 +72,7 @@ def load_macro_initial_release(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pl.DataFrame:
-    """Load locally materialized ALFRED initial-release market-state data."""
+    """加载已在本地生成并保存的 ALFRED 首次发布版本市场状态数据。"""
     return _load_macro_file(
         ML4T_DATA_PATH / "macro" / "fred_macro_initial_release.parquet",
         dataset_name="ALFRED Initial-Release Market State",
@@ -84,14 +84,14 @@ def load_macro_initial_release(
 
 
 def load_macro_metadata() -> pl.DataFrame:
-    """Load the FRED macro series metadata (series name, source, frequency, group, description).
+    """加载 FRED 宏观序列元数据，包括名称、来源、频率、分组与说明。
 
-    Companion to `load_macro()`. Useful when a notebook needs to describe or
-    group the series columns returned by the main loader.
+    该函数配合 ``load_macro()`` 使用，适合 Notebook 说明主加载函数返回的序列字段
+    或按类别分组。
 
-    Returns:
-        DataFrame with columns: series, source_id, native_frequency, group,
-        description, kind, formula.
+    返回：
+        包含 series、source_id、native_frequency、group、description、kind、
+        formula 的 DataFrame。
     """
     path = ML4T_DATA_PATH / "macro" / "fred_macro_metadata.parquet"
     if not path.exists():

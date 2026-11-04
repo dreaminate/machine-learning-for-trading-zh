@@ -1,22 +1,13 @@
-"""`signal_passes.baseline_schemes` must name arms the declared grids produce.
+"""`signal_passes.baseline_schemes` 必须列出声明网格所生成的方案。
 
-`cs-nasdaq100_microstructure` was red on the merge of #1050. `14_backtest` raised
+合并 #1050 后，`cs-nasdaq100_microstructure` 检查失败。`14_backtest` 抛出以下错误：
 
     backtest.sweep.signal_passes.baseline_schemes names ['ew_top10', 'ew_top20'], which
     get_entry_schemes_for does not produce for fwd_ret_15m
 
-and 15, 16 and 17 then failed for want of the rows 14 never registered. The config was
-correct. `get_entry_schemes_for` drops every concentration the cross-section cannot realize,
-and a long-short selection needs 2k distinct names: the fixture trades twelve symbols, so
-`ew_top5` is realizable there and neither `ew_top10` nor `ew_top20` is. Calling the function
-at n_assets=12 with long_short=True reproduces that run's arm list exactly. The names went
-missing on a narrow run by construction. The notebook's check read `MAX_ENTRY_SCHEMES`, a
-different reduction that the fixture leaves unset, and so reported a typo that was not there.
+随后 15、16、17 阶段因缺少 14 阶段从未登记的结果行而失败。配置本身是正确的。`get_entry_schemes_for` 会移除横截面无法实现的所有集中度方案；多空选择需要 2k 个不同标的。夹具交易 12 个标的，因此其中可以实现 `ew_top5`，而 `ew_top10` 和 `ew_top20` 都不可实现。以 n_assets=12、long_short=True 调用该函数，能够准确复现该运行中的方案列表。方案名称缺失是窄横截面下的预期结果。笔记本检查的是 `MAX_ENTRY_SCHEMES`，这是另一种缩减参数，而夹具没有设置该参数，因此它报告了一个并不存在的拼写错误。
 
-The notebook now asks `get_entry_schemes_for` what the grids declare, with the feasibility
-rule lifted, and compares the names against that. Both halves of the separation are pinned
-here: a name must be declared, and a narrow cross-section must still drop names. Without the
-second, the first would pass against a function that had stopped filtering at all.
+笔记本现在会调用 `get_entry_schemes_for`，在去除可行性筛选后查询网格所声明的方案，并据此比较名称。本测试分别固定验证这两个方面：名称必须已声明；窄横截面仍须移除无法实现的方案。若没有第二项断言，即使函数完全停止筛选，第一项也仍会通过。
 """
 
 from __future__ import annotations
@@ -27,8 +18,7 @@ from case_studies.utils.sweep_config import get_entry_schemes_for, load_sweep
 
 CASE_STUDY = "nasdaq100_microstructure"
 
-# What `14_backtest` passes when it asks what the grids declare rather than what a panel can
-# trade. It has to stay above every concentration any grid in setup.yaml declares.
+# `14_backtest` 查询网格声明内容时传入的参数，而非面板能够交易的范围。该值必须不小于 setup.yaml 中任一网格声明的集中度。
 NO_FEASIBILITY_LIMIT = 1_000_000
 
 
@@ -71,12 +61,12 @@ def test_baseline_and_reference_schemes_are_names_the_grids_produce(
 
 
 def test_a_narrow_cross_section_still_drops_concentrations() -> None:
-    """The control. If feasibility stopped filtering, the test above could not fail."""
+    """对照检查。若可行性筛选停止生效，上方测试就无法失败。"""
     label = _labels()[0]
     declared_k = sorted(int(k) for k in load_sweep(CASE_STUDY)["top_k_grid"][label])
     assert len(declared_k) > 1, "needs at least two concentrations to have one to drop"
 
-    # Wide enough for the smallest concentration, narrower than the largest.
+    # 宽度足以实现最小集中度，但小于最大集中度。
     width = declared_k[-1]
     narrow = {
         s["name"]
@@ -89,13 +79,11 @@ def test_a_narrow_cross_section_still_drops_concentrations() -> None:
 
 
 def test_the_ci_fixture_width_is_what_made_the_job_red() -> None:
-    """The run that failed, replayed at its own width.
+    """以当时导致失败的横截面宽度重放该运行。
 
-    Pins the mechanism rather than the incident: twelve symbols long-short realizes the
-    smallest declared concentration and neither of the other two. If the fixture widens,
-    this is the test that says so, and the notebook keeps working either way.
+    本测试固定的是运行机制，而非单次事件：12 个标的的多空交易能实现最小的已声明集中度，却无法实现另外两种方案。若夹具变宽，本测试会指出这一变化；无论如何，笔记本都能继续正常运行。
     """
-    fixture_n_assets = 12  # tests/overrides.yaml, nasdaq100_microstructure/14_backtest
+    fixture_n_assets = 12  # tests/overrides.yaml 中的 nasdaq100_microstructure/14_backtest
     label = "fwd_ret_15m"
     at_fixture_width = {
         s["name"]

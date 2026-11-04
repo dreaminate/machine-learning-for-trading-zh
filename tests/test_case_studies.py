@@ -1,20 +1,18 @@
-"""Test case study pipeline notebooks via Papermill parameter injection.
+"""通过 Papermill 参数注入测试案例流水线 notebook。
 
-Each case study notebook runs independently against pre-generated intermediates
-(labels, features, predictions, registries) stored in the test-data repo.
-A failure in one notebook does NOT cascade to skip later notebooks.
+每个案例 notebook 都基于测试数据仓库中预先生成的中间产物（标签、特征、预测和
+registry）独立运行。单个 notebook 失败不会级联跳过后续 notebook。
 
-Stages are auto-discovered: any [0-9][0-9]_*.py file in a case study
-directory is treated as a pipeline stage.
+阶段由程序自动发现：案例目录中任何 ``[0-9][0-9]_*.py`` 文件都视为一个流水线阶段。
 
-Usage:
-    # All case studies
+用法：
+    # 测试所有案例
     pytest tests/test_case_studies.py -v
 
-    # Specific case study
+    # 测试指定案例
     pytest tests/test_case_studies.py -v -k "etfs"
 
-    # Specific stage
+    # 测试指定阶段
     pytest tests/test_case_studies.py -v -k "03_features"
 """
 
@@ -131,7 +129,7 @@ print(f"Found {len(CASE_STUDY_TESTS)} case study pipeline runs to test")
 def test_case_study_pipeline(
     case_study, stage, notebook_path, invocation, populated_data_dir, seeded_output_dir
 ):
-    """Execute a case study pipeline stage via Papermill.
+    """通过 Papermill 执行一个案例流水线阶段。
 
     Each notebook runs independently — intermediates (labels, features,
     predictions, registries) are pre-generated in the test-data repo.
@@ -143,7 +141,7 @@ def test_case_study_pipeline(
     notebook registered in the same workspace, and a notebook that declares
     `requires_stage` is skipped rather than failed when that stage has not run here.
     """
-    # Check case-study-level skip (e.g., "case_studies/nasdaq100_microstructure")
+    # 检查案例级 skip，例如 "case_studies/nasdaq100_microstructure"
     cs_key = f"case_studies/{case_study}"
     cs_overrides = get_overrides(cs_key)
     if cs_reason := honoured_skip_reason(cs_overrides):
@@ -152,7 +150,7 @@ def test_case_study_pipeline(
     rel_path = notebook_path.relative_to(REPO_ROOT).with_suffix("")
     overrides = get_overrides(str(rel_path))
 
-    # Tier routing: skip when NB tier doesn't match the current run tier.
+    # tier 路由：notebook tier 与当前运行 tier 不一致时跳过
     nb_tier = get_tier(overrides)
     run_tier = current_test_tier()
     if nb_tier != run_tier:
@@ -234,9 +232,9 @@ def test_case_study_pipeline(
         )
 
 
-# Custom test IDs
+# 自定义测试 ID
 def pytest_collection_modifyitems(items):
-    """Set readable test IDs for case study tests."""
+    """为案例测试设置便于阅读的测试 ID。"""
     for item in items:
         if "test_case_study_pipeline" in item.name and hasattr(item, "callspec"):
             cs = item.callspec.params.get("case_study", "")

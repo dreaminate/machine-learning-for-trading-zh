@@ -1,18 +1,16 @@
-"""Mean-forecast ensembles over a family's registered prediction sets.
+"""基于某个模型族已登记预测集构建的均值预测集成。
 
-A case study whose lesson is that selection within a family is noise needs an
-object that does not select: one ordering built from every member of the family,
-registered as a prediction set of its own so that the backtest stage, the
-cohort work and the holdout all read it the same way they read a model.
+如果案例研究要说明模型族内部的选择结果只是噪声，就需要一个不进行选择的对象：
+将模型族的全部成员组合成一个排序，作为独立预测集登记，使回测阶段、cohort 分析
+和 holdout 都能像读取模型一样读取它。
 
-``nasdaq100_microstructure`` is the case study with that lesson and the one this
-module exists for. Its featured carrier is the mean forecast of the regularized
-LightGBM configurations, and nothing in the repository produced it: three
-notebooks read ``family == 'ensemble'``, no notebook wrote it, and every
-registry in the fleet held zero rows of it.
+``nasdaq100_microstructure`` 正是要说明这一点的案例，也是本模块存在的原因。该案例
+展示的 carrier 是经过正则化的 LightGBM 配置预测均值，但仓库中此前没有任何流程生成
+它：三本笔记本读取 ``family == 'ensemble'``，却没有笔记本写入这种预测，而所有
+注册表中相应记录数均为零。
 
-The member set is resolved from what is registered, never listed by hand, so it
-cannot go stale against the configurations a case study actually fitted.
+成员集合从注册表中的实际记录解析，而非手动列出，因此不会与案例研究实际拟合的配置
+不一致。
 """
 
 from __future__ import annotations
@@ -24,23 +22,21 @@ from typing import Any
 
 import polars as pl
 
-# LightGBM's own default when a preset declares no `num_leaves`. Written down rather
-# than read off the library at run time: the member set is part of what the ensemble
-# is, so a library default change must arrive as a disagreement here and not as a
-# silently different ensemble carrying the same name.
+# 预设未声明 `num_leaves` 时，LightGBM 自身采用的默认值。这里显式写出，而不在运行时
+# 从库中读取：成员集合是集成定义的一部分，因此库默认值变化应在此暴露为不一致，
+# 而不应悄然生成一个沿用相同名称、成员却不同的集成。
 LIGHTGBM_DEFAULT_NUM_LEAVES = 31
 
-# The canonical prediction schema, which is what `normalize_prediction_columns`
-# renames every family's frame into: gbm writes these names already, the sequence
-# families write `fold`/`prediction`/`actual`, and an ensemble built from one
-# family's names would be unreadable beside the other's.
+# 规范预测 schema，即 `normalize_prediction_columns` 将每个模型族的数据框统一重命名
+# 为的列结构：gbm 本身已使用这些名称，序列模型族则使用 `fold`/`prediction`/`actual`；
+# 若集成使用某一模型族的列名，便无法与其他模型族的结果并列读取。
 KEY_COLUMNS = ("fold_id", "symbol", "timestamp")
 SCORE_COLUMN = "y_score"
 TRUTH_COLUMN = "y_true"
 
 
 def member_num_leaves(config_name: str) -> int:
-    """The `num_leaves` a LightGBM preset trains at, explicit or defaulted."""
+    """返回 LightGBM 预设实际训练使用的 `num_leaves`，无论显式声明还是采用默认值。"""
     from case_studies.utils.registry.specs import load_preset
 
     preset = load_preset("gbm", config_name)
@@ -50,20 +46,17 @@ def member_num_leaves(config_name: str) -> int:
 
 
 def admissible_prediction_hashes(case_dir: Path) -> set[str]:
-    """The catalog-level prediction identities a stage of this case study may consume.
+    """返回本案例阶段在目录层面可使用的预测身份。
 
-    Complete, under an identity this schema still recognises, and not listed by a
-    retired generation of its own population. That is the *first* of the filters
-    `14_backtest.py` applies, and on its own it is wider than the pool the sweep
-    runs: the notebook then narrows on what the registry's populations publish and
-    on cross-sectional coverage, through `prediction_members_in_force`, which needs
-    an open study and so cannot be composed here. On the 2026-09-13 nasdaq run the
-    two differed by 784 rows against 162.
+    预测必须完整、其身份须能被当前 schema 识别，且不能属于该总体中已退役的代际。
+    这是 `14_backtest.py` 应用的*第一层*筛选；单独使用时范围仍宽于扫描实际处理的
+    候选池：笔记本还会根据注册表中的总体发布内容及横截面覆盖率进一步筛选，调用
+    `prediction_members_in_force` 完成这一步。该函数需要已打开的 study，因此不能
+    在此组合调用。2026-09-13 的 nasdaq 运行中，两者分别为 784 行和 162 行。
 
-    So this is a floor, not the sweep's rule, and a caller that averages, ranks or
-    publishes over the result is consuming rows the sweep may have refused. The
-    ensemble in `14_backtest.py` passes its own `SWEPT_POOL` for exactly that
-    reason; this default stands for callers with no sweep to agree with.
+    因而这是最低限度的筛选，而非扫描规则；调用方若基于该结果进行平均、排名或发布，
+    就会使用扫描可能已拒绝的记录。`14_backtest.py` 中的集成正是因此传入自己的
+    `SWEPT_POOL`；此默认范围用于没有扫描池可对齐的调用方。
     """
     from case_studies.research import prediction_rows_at, superseded_members_at
 
@@ -85,38 +78,30 @@ def resolve_members(
     max_num_leaves: int | None = None,
     admissible: set[str] | None = None,
 ) -> pl.DataFrame:
-    """The prediction set of each qualifying configuration, one row per configuration.
+    """返回每个符合条件的配置所用预测集，每个配置一行。
 
-    Takes each configuration's **last** checkpoint among the admissible rows. Any
-    other choice - the checkpoint with the best validation metric, say - would
-    select on the window the ensemble is then measured on, which is the thing the
-    ensemble exists to avoid doing.
+    对每个配置，在允许的记录中取其**最后一个**检查点。其他选择方式，例如取验证集
+    指标最好的检查点，就会在最终评估集成的窗口上进行选择，而集成的设计目的正是避免
+    这种做法。
 
-    ``admissible`` restricts the candidates before the last-checkpoint rule is
-    applied, and defaults to :func:`admissible_prediction_hashes`. It is not
-    optional in effect: the registry keeps a retired generation's rows after a
-    refit, and a configuration name identifies a configuration rather than a
-    generation of it. Grouping by name over both generations picks whichever row
-    carries the larger checkpoint, so a refit that shortened a run would put the
-    retired generation's forecast into the ensemble and nothing downstream would
-    show it - the member list would name the right configuration and hold the
-    wrong prediction.
+    应用最后检查点规则前，会先用 ``admissible`` 限定候选项；默认值为
+    :func:`admissible_prediction_hashes`。这一限制实际上不可省略：重新拟合后，
+    注册表仍会保留已退役代际的记录，而配置名称标识配置本身，并不标识其某一代。
+    若将两个代际的记录按配置名分组，就会选取检查点值较大的那条记录；因此，若
+    重新拟合缩短了运行，集成就会错误地使用已退役代际的预测，而下游不会发现：
+    成员列表仍会显示正确的配置名，实际预测却来自错误的代际。
 
-    That filter is necessary and not sufficient. It removes a generation the
-    registry has retired, and two generations of one configuration can both be
-    live: populations are named independently, so a second training run published
-    under a second name retires nothing. The checkpoint number cannot arbitrate
-    between them. It is a training coordinate, not a generation one - a refit that
-    shortened a run leaves the *older* generation carrying the larger value, and
-    two runs of the same schedule carry the same value and tie. So a configuration
-    that resolves to more than one live ``training_hash`` raises here and names
-    them, rather than being decided by an ordering that means nothing. Deciding it
-    silently is the same defect as averaging a retired forecast, with the registry
-    state that produced it left invisible.
+    此筛选是必要条件，但并不充分。它会剔除注册表已退役的代际，但同一配置的两个
+    代际也可能同时处于有效状态：总体分别命名，因此第二次训练若以另一个名称发布，
+    并不会使任何旧代际退役。检查点编号无法在它们之间作出判定。它是训练进度坐标，
+    而非代际编号——重新拟合若缩短了运行，*较旧*代际反而会有较大的检查点值；两次
+    使用相同计划的运行则检查点值相同，无法区分。因此，若某配置解析出多个有效的
+    ``training_hash``，此处会列出它们并报错，而不会按没有意义的顺序擅自决定。静默
+    决定的缺陷与平均已退役预测相同，都会让产生预测的注册表状态不可见。
 
-    Returns columns ``config_name``, ``training_hash``, ``prediction_hash``,
-    ``checkpoint_value``, ``num_leaves``, ordered by ``config_name`` so the member
-    list is stable across calls and so the registered spec is too.
+    返回 ``config_name``、``training_hash``、``prediction_hash``、
+    ``checkpoint_value``、``num_leaves`` 列，并按 ``config_name`` 排序，
+    使成员列表及已登记的规格在不同调用之间保持稳定。
     """
     if admissible is None:
         admissible = admissible_prediction_hashes(case_dir)
@@ -198,20 +183,16 @@ def resolve_members(
 
 
 def mean_forecast(case_study: str, prediction_hashes: list[str]) -> pl.DataFrame:
-    """Average the members' forecasts per key into one prediction frame.
+    """按键对成员预测求均值，生成一个预测数据框。
 
-    Every member must cover exactly the same keys. A member covering a subset
-    would average over fewer forecasts on the rows it misses, so the result would
-    be an ensemble of one width on some rows and another width on others while
-    reporting a single member count. A disagreement raises here rather than being
-    filled, dropped, or left to a join to decide.
+    每个成员都必须覆盖完全相同的键。若某成员仅覆盖其中一部分，它就会在缺失的行上
+    用更少的预测求均值，导致部分行的集成宽度不同于其他行，报告的成员数却只有一个。
+    若覆盖范围不一致，此处会报错，而不会填充、删除数据，或交给连接操作自行决定。
 
-    The members are summed one at a time into a running total rather than stacked
-    and grouped. On this case study a member carries five to seven million rows
-    and there are twelve of them, so the stacked frame would be the largest
-    object in the notebook by an order of magnitude for the sake of an addition.
-    Summing positionally is what the key check above licenses: two frames sorted
-    by the same keys and carrying the same keys are row-aligned.
+    成员预测逐个累加到当前总和，而不先堆叠再分组。在本案例中，每个成员包含五到七
+    百万行，共有十二个成员；若只为求和就堆叠成数据框，它会比笔记本中的其他对象大
+    一个数量级。上方的键检查正是按位置求和的依据：两个数据框按相同键排序且包含
+    相同键时，行就彼此对齐。
     """
     from case_studies.utils.backtest_runner import normalize_prediction_columns
     from case_studies.utils.registry import read_predictions
@@ -259,20 +240,16 @@ def ensemble_training_spec(
     config_name: str,
     provenance: dict[str, Any],
 ) -> dict:
-    """Build the ensemble's training spec from one member's resolved spec.
+    """根据一个成员的已解析规格构建集成训练规格。
 
-    The ensemble is fitted on nothing: it has no model, no epochs and no folds of
-    its own. What it does have is the members' inputs, and those are what its
-    identity has to be keyed on - the same features, the same fold plan, the same
-    label artifact, the same expected keys. Deriving them from a member rather
-    than rebuilding them is what guarantees the two agree, and the member key
-    check in :func:`mean_forecast` is what guarantees every member agrees with
-    that one.
+    集成本身不进行拟合：它没有自己的模型、轮次或折。它拥有的是各成员的输入，
+    因而集成身份必须由这些输入确定：相同的特征、相同的折计划、相同的标签制品、
+    相同的预期键。直接从一个成员派生，而不重新构造这些输入，才能保证二者一致；
+    :func:`mean_forecast` 中的成员键检查则确保所有成员都与该成员一致。
 
-    What replaces the model block is the member list itself, by prediction hash.
-    Two ensembles over different members are then different identities, and
-    re-running a member's fit moves its hash and so moves the ensemble's, which
-    is the behaviour every other family already has.
+    规格中的模型块由成员列表本身取代，并按预测哈希列出成员。这样，成员不同的两个
+    集成会拥有不同身份；重新拟合某个成员会改变其哈希，进而改变集成哈希，与其他
+    模型族的行为一致。
     """
     member = json.loads(member_spec_json)
     computation = dict(member["computation"])
@@ -307,12 +284,11 @@ def ensemble_training_spec(
 
 
 def load_ensemble_declaration(case_study: str) -> dict | None:
-    """Return the top-level ``ensemble`` block from a case study's setup.yaml.
+    """返回案例研究 setup.yaml 中顶层的 ``ensemble`` 配置块。
 
-    ``None`` when the case study declares none, which is every case study but
-    ``nasdaq100_microstructure``. Required keys are checked here rather than at
-    each use: a typo in one of them would otherwise resolve to a default and
-    build a different ensemble under the declared name.
+    若案例研究未声明该块，则返回 ``None``；除 ``nasdaq100_microstructure`` 外，
+    目前所有案例均未声明。此处一次性检查必需键，而不在每次使用时重复检查：否则，
+    若键名拼错，就会采用默认值，并以声明的名称构建出另一个集成。
     """
     from case_studies.utils.sweep_config import _load_setup
 
@@ -349,19 +325,16 @@ def load_ensemble_declaration(case_study: str) -> dict | None:
 
 
 def rekey_holdout_spec(study, spec: dict[str, Any], *, validation_spec: dict[str, Any]) -> None:
-    """Refuse, naming what an ensemble holdout would have to be.
+    """拒绝为集成重设 holdout 键，并说明所需实现。
 
-    ``build_holdout_training_spec`` dispatches here through the model adapter
-    registry, and this module is registered so the refusal names the family rather
-    than reading as "unsupported model adapter". The refusal is the honest answer
-    today: an ensemble is not fitted, so there is nothing here to re-key onto the
-    holdout fold, and the holdout forecast is the mean of the members' *holdout*
-    forecasts rather than a re-fit of anything this spec describes.
+    ``build_holdout_training_spec`` 通过模型适配器注册表调度至此。此模块已注册，因此
+    报错会指出对应模型族，而非笼统地提示“模型适配器不受支持”。目前拒绝才是如实的
+    回答：集成本身未经拟合，因此没有可在此重设键并应用到 holdout 折上的模型；holdout
+    预测应是成员各自的 *holdout* 预测均值，而非对此规格所描述模型的重新拟合。
 
-    Producing it needs each member re-keyed and re-fitted through its own family's
-    hook and then averaged, which is twelve training identities and one ensemble
-    identity over a window `18_holdout_predictions` documents as carrying one
-    configuration. That is a stage, not a hook, and it is not written.
+    若要生成该预测，必须通过每个成员所属模型族的钩子分别重设键并重新拟合，然后求
+    均值；这会在 `18_holdout_predictions` 声明只承载一个配置的窗口上，生成十二个
+    训练身份和一个集成身份。这需要实现一个阶段流程，而非添加一个钩子，目前尚未编写。
     """
     members = (validation_spec.get("computation", {}).get("ensemble") or {}).get("members") or []
     msg = (

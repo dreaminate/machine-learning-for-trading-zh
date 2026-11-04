@@ -15,33 +15,34 @@
 # ---
 
 # %% [markdown]
-# # DeePM: Regime-Robust Deep Portfolio Management
+# <a id="deepm-regime-robust-deep-portfolio-management"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # DeePM：状态稳健的深度组合管理
 #
-# This notebook implements the DeePM framework (Wood, Roberts & Zohren 2026),
-# which trains an end-to-end portfolio policy that is robust across market regimes.
-# The key innovation is a SoftMin objective that penalizes poor performance in
-# any rolling window, not just on average.
+# **Docker 镜像**：`ml4t-gpu`
 #
-# **Learning Objectives**:
-# - Build a DeePM-style policy with FiLM conditioning, variable selection, and LSTM backbone
-# - Construct a macro graph prior from asset-class groupings
-# - Implement the SoftMin robust Sharpe objective
-# - Train with walk-forward validation and early stopping
-# - Compare the full DeePM against a no-SoftMin ablation and two non-deep baselines
-#   (equal weight, inverse volatility)
-# - Evaluate performance across crisis vs calm regimes
+# 本 notebook 实现 DeePM 框架（Wood、Roberts 与 Zohren，2026），训练一个在不同市场状态下都具有稳健性的端到端组合策略。其核心创新是 SoftMin 目标：它惩罚任一滚动窗口中的差表现，而不只关注平均表现。
 #
-# **Book Reference**: Chapter 17, Section 17.8 (Deep learning for portfolio construction)
+# **学习目标**：
+# - 构建 DeePM 风格的策略，包含 FiLM 条件调制、变量选择和 LSTM 主干。
+# - 根据资产类别分组构建宏观图先验。
+# - 实现 SoftMin 稳健 Sharpe 目标函数。
+# - 使用向前滚动验证和提前停止进行训练。
+# - 将完整 DeePM 与去除 SoftMin 的消融版本及两个非深度学习基线进行比较
+#   （等权、逆波动率）。
+# - 评估危机状态与平稳状态下的表现。
 #
-# **Prerequisites**: `11_dl_portfolio_allocation` (differentiable Sharpe concept)
+# **书中对应内容**：第17章第17.8节（用于组合构建的深度学习）
+#
+# **前置条件**：`11_dl_portfolio_allocation`（可微 Sharpe 的概念）
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""DeePM: regime-robust portfolio management with chronological evaluation."""
+"""DeePM：通过按时间顺序评估实现状态稳健的组合管理。"""
 
 import os
 
@@ -69,22 +70,21 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, show_with_alt
 
 # %% tags=["parameters"]
-# Production defaults - Papermill overrides for CI testing
+# 生产环境默认值；Papermill 会为 CI 测试覆盖这些值。
 MAX_SYMBOLS = 0
 MAX_ITERS = 500
 SEQ_LEN = 84
 D_MODEL = 64
 SEED = 42
 DEVICE = "auto"
-TRADING_DAYS = 252  # sessions a year, the grid every annualized figure below is scaled on
+TRADING_DAYS = 252  # 每年的交易时段数；下方年化指标均按此数值换算。
 
 # %% [markdown]
-# ### Determinism
+# <a id="determinism"></a>
 #
-# Two runs of the same code give the same weights only if every source of randomness is pinned.
-# `set_global_seeds` covers Python, NumPy and Torch; the cuDNN settings and the cuBLAS workspace
-# variable below cover the GPU kernels, which otherwise choose an algorithm by timing and so
-# vary between runs.
+# ### 确定性
+#
+# 只有固定所有随机来源，相同代码运行两次才会得到相同权重。`set_global_seeds` 会固定 Python、NumPy 和 Torch 的随机状态；下方的 cuDNN 设置和 cuBLAS 工作区变量用于固定 GPU 内核，否则内核会按运行耗时选择算法，导致不同运行之间的结果变化。
 
 # %%
 if DEVICE == "auto":
@@ -98,11 +98,11 @@ torch.backends.cudnn.benchmark = False
 os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
 
 # %% [markdown]
-# ## 2. ETF Universe with Asset-Class Groups
+# <a id="2-etf-universe-with-asset-class-groups"></a>
 #
-# DeePM uses a **macro graph prior**: assets within the same asset class attend
-# to each other, while cross-class attention is restricted. This embeds economic
-# structure into the model without requiring it to learn groupings from data.
+# ## 2. 按资产类别分组的 ETF 投资范围
+#
+# DeePM 使用**宏观图先验**：同一资产类别内的资产彼此建立注意力连接，而不同类别之间的注意力受到限制。这样可将经济结构嵌入模型，无需模型从数据中自行学习分组。
 
 # %%
 US_EQUITY = ["SPY", "QQQ", "IWM", "VTV", "VUG", "MDY"]
@@ -112,7 +112,7 @@ ALTERNATIVES = ["GLD", "SLV", "VNQ", "DBC"]
 SECTORS = ["XLF", "XLE", "XLK", "XLV", "XLI", "XLU", "XLP", "XLY"]
 
 # %%
-# Asset universe with group labels
+# 附带分组标签的资产投资范围。
 ASSET_GROUPS = {}
 ASSET_GROUPS.update({symbol: "us_equity" for symbol in US_EQUITY})
 ASSET_GROUPS.update({symbol: "intl_equity" for symbol in INTL_EQUITY})
@@ -130,16 +130,18 @@ N_GROUPS = len(set(ASSET_GROUPS.values()))
 print(f"Universe: {N_ASSETS} ETFs across {N_GROUPS} asset-class groups")
 
 # %% [markdown]
-# ## 3. Load Prices and Build Feature Panel
+# <a id="3-load-prices-and-build-feature-panel"></a>
 #
-# DeePM features are computed from daily closes only:
-# - Volatility-normalized returns at multiple horizons
-# - Multi-scale MACD signals with re-normalization
-# - Log-price z-scores
-# - Robust clipping using rolling median and MAD
+# ## 3. 加载价格并构建特征面板
+#
+# DeePM 特征仅根据每日收盘价计算：
+# - 多周期的波动率标准化收益
+# - 经过重新标准化的多尺度 MACD 信号
+# - 对数价格的 z 分数
+# - 使用滚动中位数和 MAD 进行稳健截尾
 
 # %%
-# Load ETFs (Polars at boundary, pandas for downstream)
+# 加载 ETF（数据读写边界使用 Polars，后续处理使用 pandas）。
 etf_data = load_etfs()
 etf_filtered = etf_data.filter(pl.col("symbol").is_in(UNIVERSE))
 
@@ -153,7 +155,7 @@ prices = (
 prices = prices[[c for c in UNIVERSE if c in prices.columns]]
 prices.index = pd.to_datetime(prices.index)
 
-# Require 80% asset coverage per date
+# 要求每个日期的资产覆盖率至少达到80%。
 coverage_threshold = max(1, int(prices.shape[1] * 0.8))
 prices = prices.dropna(thresh=coverage_threshold)
 N_ASSETS = prices.shape[1]
@@ -177,12 +179,13 @@ print(f"Feature panel: T={len(panel.dates)}, N={len(panel.assets)}, F={len(panel
 print(f"Features: {panel.feature_names}")
 
 # %% [markdown]
-# ## 4. Macro Graph Prior
+# <a id="4-macro-graph-prior"></a>
 #
-# Assets are connected within their asset-class group (intra-group cliques).
-# We add cross-group edges for economically motivated relationships:
-# - US equity ↔ sectors (sectors are subsets of US equity)
-# - Fixed income ↔ alternatives (flight-to-quality linkage)
+# ## 4. 宏观图先验
+#
+# 同一资产类别组内的资产彼此相连，构成组内完全图。我们还基于经济关系添加跨组边：
+# - 美国股票 ↔ 行业（行业是美国股票的子集）
+# - 固定收益 ↔ 另类资产（避险资金流向优质资产的联系）
 
 # %%
 cross_edges = [
@@ -203,7 +206,7 @@ print(f"Graph: {macro_graph.adjacency.sum()} edges (of {N_ASSETS**2} possible)")
 print(f"Groups: {sorted(set(macro_graph.groups))}")
 
 # %%
-# Visualize adjacency matrix
+# 可视化邻接矩阵。
 fig, ax = plt.subplots(figsize=(8, 7))
 graph_density = float(macro_graph.adjacency.mean())
 im = ax.imshow(
@@ -223,7 +226,9 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 5. Train/Validation/Test Split and Datasets
+# <a id="5-trainvalidationtest-split-and-datasets"></a>
+#
+# ## 5. 训练/验证/测试集划分与数据集
 
 # %%
 dates = panel.dates
@@ -266,17 +271,18 @@ val_loader = DataLoader(val_ds, batch_size=64, shuffle=False)
 test_loader = DataLoader(test_ds, batch_size=64, shuffle=False)
 
 # %% [markdown]
-# ## 6. Static Metadata
+# <a id="6-static-metadata"></a>
 #
-# Per-asset metadata for the context encoder: asset IDs, group IDs, and
-# estimated transaction costs.
+# ## 6. 静态元数据
+#
+# 为上下文编码器准备的各资产元数据：资产 ID、分组 ID 和估计交易成本。
 
 # %%
-# Rough cost estimates (bps one-way) by asset class
-COST_BPS = {a: 5.0 for a in UNIVERSE}  # liquid ETFs: ~5 bps
+# 按资产类别粗略估计的单边成本（基点）。
+COST_BPS = {a: 5.0 for a in UNIVERSE}  # 高流动性 ETF：约5个基点
 for a in ["SLV", "DBC", "EEM", "VWO", "HYG", "EMB"]:
     if a in COST_BPS:
-        COST_BPS[a] = 10.0  # less liquid: ~10 bps
+        COST_BPS[a] = 10.0  # 流动性较低：约10个基点
 
 static_meta = build_static_metadata(
     panel.assets,
@@ -289,12 +295,11 @@ print(f"Group IDs: {static_meta.group_ids.shape}")
 print(f"Costs: {static_meta.costs.shape}")
 
 # %% [markdown]
-# ## 7. Model Configuration
+# <a id="7-model-configuration"></a>
 #
-# We use a reduced-size model for this teaching notebook (`d_model=64` vs
-# the paper's 128). The architecture includes all DeePM components:
-# FiLM conditioning, V-VSN variable selection, LSTM backbone, cross-sectional
-# attention with Directed Delay, and macro graph attention.
+# ## 7. 模型配置
+#
+# 本教学 notebook 使用较小规模的模型（`d_model=64`，论文中为128）。架构包含 DeePM 的全部组件：FiLM 条件调制、V-VSN 变量选择、LSTM 主干、带 Directed Delay 的横截面注意力，以及宏观图注意力。
 
 # %%
 model_cfg = ModelConfig(
@@ -323,23 +328,24 @@ model = DeepmPolicy(
 )
 model.to(DEVICE)
 
-# Keep the initial weights. The ablation in section 9 is constructed after this model has
-# trained, by which point the random stream has moved on, so building it fresh would give it
-# a different starting point and the comparison would carry two changes rather than one.
+# 保留初始权重。第9节中的消融版本是在该模型训练完成后才构建的；
+# 此时随机数流已经推进，若重新构建权重就会得到不同的初始值，
+# 这样比较中就会同时出现两项差异，而不是一项。
 initial_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
 
 n_params = sum(p.numel() for p in model.parameters())
 print(f"DeePM parameters: {n_params:,}")
 
 # %% [markdown]
-# ## 8. Training with SoftMin Robust Objective
+# <a id="8-training-with-softmin-robust-objective"></a>
 #
-# The key loss function maximizes pooled Sharpe while penalizing the worst-case
-# rolling-window Sharpe via SoftMin:
+# ## 8. 使用 SoftMin 稳健目标训练
+#
+# 核心损失函数通过 SoftMin 最大化汇总 Sharpe，同时惩罚最差滚动窗口的 Sharpe：
 #
 # $$\mathcal{L}(\theta) = -\text{SR}_{\text{pool}} - \lambda \cdot \text{SoftMin}_\tau(\{SR_b\})$$
 #
-# This learns regime robustness without explicitly detecting or labeling regimes.
+# 该方法无需显式检测或标注市场状态，即可学习状态稳健性。
 
 
 # %%
@@ -398,7 +404,9 @@ if valid_sharpes:
     print(f"Best validation Sharpe: {max(valid_sharpes):.3f}")
 
 # %% [markdown]
-# ### Training Diagnostics
+# <a id="training-diagnostics"></a>
+#
+# ### 训练诊断
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
@@ -443,31 +451,28 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The left panel is the objective the loss negates, so higher is better and a rising trend is
-# what training is supposed to produce. It is recorded on each evaluation minibatch rather than
-# on the whole training window, so it moves around from point to point; the trend is the signal
-# and a single dip is not.
+# 左侧面板显示的是损失函数取负后的目标值，因此越高越好，训练过程中预期会呈上升趋势。该值按每个评估小批次记录，而非在整个训练窗口上计算，所以不同记录点之间会有波动；应关注整体趋势，单次下跌并不代表趋势。
 #
-# The right panel is what decides when to stop. The training Sharpe can keep rising while the
-# validation Sharpe flattens, and the checkpoint kept is the one at the validation peak rather
-# than the one at the last iteration.
+# 右侧面板用于决定何时停止训练。训练 Sharpe 可能继续上升，而验证 Sharpe 已趋于平稳；应保留验证 Sharpe 达到峰值时的检查点，而非最后一次迭代的检查点。
 
 # %% [markdown]
-# ## 9. Ablation Study
+# <a id="9-ablation-study"></a>
 #
-# We isolate the contribution of the SoftMin penalty with a single architectural
-# ablation, then compare both DeePM configurations against two non-deep baselines:
+# ## 9. 消融研究
 #
-# 1. **Full DeePM** - SoftMin + macro graph + all components
-# 2. **No SoftMin** - Same architecture but trained with plain Sharpe loss ($\lambda = 0$)
-# 3. **Equal Weight** - $w_i = 1/N$, daily rebalanced
-# 4. **Inverse Volatility** - $w_i \propto 1/\sigma_i^{21d}$, daily rebalanced
+# 我们通过一次架构消融单独考察 SoftMin 惩罚项的作用，然后将两种 DeePM 配置与两个非深度学习基线进行比较：
 #
-# Per-component ablations within the DeePM architecture (FiLM, V-VSN, Directed Delay)
-# are not run here; the chapter cites Wood, Roberts & Zohren (2026) for those.
+# 1. **完整 DeePM** - SoftMin + 宏观图 + 全部组件
+# 2. **无 SoftMin** - 架构相同，但使用普通 Sharpe 损失训练（$\lambda = 0$）
+# 3. **等权** - $w_i = 1/N$，每日再平衡
+# 4. **逆波动率** - $w_i \propto 1/\sigma_i^{21d}$，每日再平衡
+#
+# 本 notebook 未对 DeePM 架构中的各个组件（FiLM、V-VSN、Directed Delay）分别进行消融；本章引用 Wood、Roberts 与 Zohren（2026）的研究结果。
 
 # %% [markdown]
-# ### Train the No-SoftMin ablation
+# <a id="train-the-no-softmin-ablation"></a>
+#
+# ### 训练无 SoftMin 消融版本
 
 # %%
 model_no_softmin = DeepmPolicy(
@@ -477,8 +482,8 @@ model_no_softmin = DeepmPolicy(
     adjacency_mask=attn_mask_tensor,
     cfg=model_cfg,
 )
-# Start from the weights the full model started from, so the only difference between the two
-# runs is the SoftMin term in the loss.
+# 从完整模型相同的初始权重开始，
+# 确保两次运行之间唯一差异是损失函数中的 SoftMin 项。
 model_no_softmin.load_state_dict(initial_state)
 model_no_softmin.to(DEVICE)
 
@@ -491,7 +496,7 @@ nosm_cfg = TrainingConfig(
     max_grad_norm=1.0,
     gamma_cost=0.5,
     softmin_tau=0.2,
-    softmin_lambda=0.0,  # No SoftMin penalty
+    softmin_lambda=0.0,  # 不使用 SoftMin 惩罚
     max_iters=MAX_ITERS,
     eval_every=25,
     early_stopping_patience=50,
@@ -514,14 +519,16 @@ if not best_state_nosm:
     )
 
 # %% [markdown]
-# ### Compute Test-Period Returns for All Models
+# <a id="compute-test-period-returns-for-all-models"></a>
+#
+# ### 计算所有模型的测试期收益
 
 # %%
-# Load best states
+# 加载最佳模型状态。
 model.load_state_dict(best_state)
 model_no_softmin.load_state_dict(best_state_nosm)
 
-# Rolling-window inference on the full panel (test period extracted later)
+# 在完整面板上进行滚动窗口推断（稍后再提取测试期）。
 risk_signals_deepm = infer_risk_weights_rolling(
     model,
     panel,
@@ -541,40 +548,43 @@ risk_signals_nosm = infer_risk_weights_rolling(
 )
 
 # %% [markdown]
-# ### Compute Net Returns and Baselines
+# <a id="compute-net-returns-and-baselines"></a>
+#
+# ### 计算净收益和基线
 
 # %%
-# Forward raw returns
+# 远期原始收益。
 raw_returns = prices.pct_change(fill_method=None).shift(-1)
 
-# Convert policy outputs to the volatility-scaled target weights used by the loss.
+# 将策略输出转换为损失函数所用的波动率缩放目标权重。
 vol_scale = pd.DataFrame(panel.vol_scale, index=panel.dates, columns=panel.assets)
 risk_weights_deepm = risk_signals_deepm * vol_scale
 risk_weights_nosm = risk_signals_nosm * vol_scale
 
-# Test period mask
+# 测试期掩码。
 test_start = val_end_date
 test_mask = (raw_returns.index >= test_start) & (raw_returns.index < raw_returns.index[-1])
 
 # %% [markdown]
-# ### Common Net-Return Function
+# <a id="common-net-return-function"></a>
 #
-# Normalize each target-weight vector, apply its forward return, and charge the same
-# per-asset one-way cost schedule to every allocator.
+# ### 通用净收益函数
+#
+# 对每个目标权重向量进行归一化，计算对应的远期收益，并对每种配置方法应用相同的单资产单边成本安排。
 
 
 # %%
-# DeePM returns (risk-weighted, equal-weighted across assets)
+# DeePM 收益（按风险加权，并在资产之间等权）。
 def portfolio_returns_from_weights(weights_df, returns_df, mask, cost_bps):
-    """Compute net returns from target weights and per-asset one-way costs."""
+    """根据目标权重和各资产的单边成本计算净收益。"""
     w = weights_df.loc[mask]
     r = returns_df.loc[mask]
-    # Align columns
+    # 对齐列。
     common = w.columns.intersection(r.columns)
     w, r = w[common], r[common]
     w = w.where(r.notna(), 0.0).fillna(0.0)
     r = r.fillna(0.0)
-    # Normalize weights per timestep (absolute values sum to 1)
+    # 对每个时间步的权重进行归一化（绝对值之和为1）。
     w_abs = w.abs()
     w_norm = w.div(w_abs.sum(axis=1).clip(lower=1e-8), axis=0)
     gross = (w_norm * r).sum(axis=1)
@@ -586,22 +596,24 @@ def portfolio_returns_from_weights(weights_df, returns_df, mask, cost_bps):
 
 
 # %% [markdown]
-# ### Held-Out Allocator Returns
+# <a id="held-out-allocator-returns"></a>
 #
-# Apply the common function to both learned policies and both heuristic baselines.
+# ### 配置方法的留出期收益
+#
+# 对两个学习型策略和两个启发式基线应用通用函数。
 
 # %%
 deepm_returns = portfolio_returns_from_weights(risk_weights_deepm, raw_returns, test_mask, COST_BPS)
 nosm_returns = portfolio_returns_from_weights(risk_weights_nosm, raw_returns, test_mask, COST_BPS)
 
-# Equal weight baseline
+# 等权基线。
 ew_weights = pd.DataFrame(
     1.0 / len(raw_returns.columns), index=raw_returns.index, columns=raw_returns.columns
 )
 ew_returns = portfolio_returns_from_weights(ew_weights, raw_returns, test_mask, COST_BPS)
 ew_returns.name = "EqualWeight"
 
-# Inverse volatility baseline
+# 逆波动率基线。
 vol_21 = prices.pct_change().rolling(21, min_periods=5).std()
 inv_vol = 1.0 / vol_21.clip(lower=1e-6)
 iv_weights = inv_vol.div(inv_vol.sum(axis=1), axis=0)
@@ -609,15 +621,17 @@ iv_returns = portfolio_returns_from_weights(iv_weights, raw_returns, test_mask, 
 iv_returns.name = "InvVol"
 
 # %% [markdown]
-# ## 10. Performance Comparison
+# <a id="10-performance-comparison"></a>
+#
+# ## 10. 表现比较
 
 
 # %%
 def compute_perf_metrics(r, name):
-    """Performance metrics from a return series.
+    """根据收益序列计算表现指标。
 
-    The return column is the arithmetic daily mean annualized, not a compounded growth
-    rate: it is the numerator of the Sharpe ratio beside it, so the two are read together.
+    收益列是日收益算术平均值的年化结果，而非复利增长率：它是旁边 Sharpe 比率的分子，
+    因此两者需要结合解读。
     """
     r = r.dropna()
     if len(r) < 10:
@@ -642,11 +656,7 @@ results = pd.DataFrame(
 results
 
 # %% [markdown]
-# **Finding**: The table is the primary held-out comparison. Validation checkpointing uses
-# one chronological endpoint per window, and held-out evaluation uses each date once. Because
-# this is one seeded
-# SoftMin-vs-no-SoftMin ablation, the observed gap is evidence for this run rather than a
-# population estimate of the SoftMin effect.
+# **发现**：该表是主要的留出期比较结果。验证阶段按每个窗口一个时间顺序终点进行检查点选择，留出期评估则对每个日期仅使用一次。由于这只是一次固定随机种子的 SoftMin 与无 SoftMin 消融，观测到的差距只能作为本次运行的证据，而不是 SoftMin 效应的总体估计。
 
 # %%
 fig, ax = plt.subplots(figsize=(10, 5))
@@ -676,18 +686,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **Trading implication**: Read terminal wealth together with Sharpe and drawdown. A
-# single seeded path can motivate a robustness hypothesis, but it cannot establish that
-# the SoftMin term will dominate across seeds or market samples.
+# **交易层面的含义**：应结合 Sharpe 和回撤解读期末财富。单个固定随机种子的路径可以启发稳健性假设，但不足以证明 SoftMin 项在不同随机种子或市场样本中都占优。
 
 # %% [markdown]
-# ## 11. Regime-Sliced Evaluation
+# <a id="11-regime-sliced-evaluation"></a>
 #
-# The SoftMin objective aims to reduce the gap between crisis and calm performance.
-# We split the test period by realized volatility to evaluate regime robustness.
+# ## 11. 按市场状态切片评估
+#
+# SoftMin 目标旨在缩小危机期与平稳期表现之间的差距。我们按实现波动率划分测试期，以评估状态稳健性。
 
 # %%
-# Use rolling 21d realized volatility of SPY as regime indicator
+# 使用 SPY 的21日滚动实现波动率作为市场状态指标。
 spy_vol = prices["SPY"].pct_change().rolling(21).std() * np.sqrt(TRADING_DAYS)
 spy_vol_test = spy_vol.loc[test_mask].dropna()
 vol_median = spy_vol_test.median()
@@ -700,7 +709,7 @@ print(f"Volatility threshold (SPY 21d annualized): {vol_median:.1%}")
 
 
 def regime_sharpe(r, mask):
-    """Annualized Sharpe on masked days."""
+    """在掩码指定的日期上计算年化 Sharpe 比率。"""
     rm = r.reindex(mask.index)[mask]
     if len(rm) < 10:
         return float("nan")
@@ -721,21 +730,19 @@ regime_results = pd.DataFrame(
 regime_results
 
 # %% [markdown]
-# Read the gap column against what SoftMin actually optimizes. The penalty raises the Sharpe
-# ratio of the weakest *training* windows, which are consecutive blocks of the training period
-# and have nothing to do with SPY's volatility; the split here is a holdout diagnostic applied
-# afterwards. So the gap can move either way between the two variants without contradicting the
-# objective, and whichever way it moves in one seeded run is not an estimate of the SoftMin
-# effect. What the column does test is whether the policy that lifted its weakest training
-# windows also earns its Sharpe ratio in the volatile half of the holdout.
+# 解读差距列时，要结合 SoftMin 实际优化的目标。该惩罚项提高表现最弱的*训练*窗口的 Sharpe 比率；这些窗口是训练期内连续的数据块，与 SPY 的波动率无关。这里的划分是在训练之后对留出期进行的诊断。因此，两种版本之间的差距无论朝哪个方向变化，都不与目标相矛盾；而且，单次固定随机种子的运行中差距的变化方向并不能估计 SoftMin 的效果。该列实际检验的是：在最弱训练窗口中表现得到改善的策略，在留出期波动较高的一半中是否也取得了相应的 Sharpe。
 
 # %% [markdown]
-# ## 12. Drawdown Analysis
-
-# %% [markdown]
-# ### Drawdown Helper
+# <a id="12-drawdown-analysis"></a>
 #
-# Convert a return series into a drawdown series (peak-to-trough ratio minus one).
+# ## 12. 回撤分析
+
+# %% [markdown]
+# <a id="drawdown-helper"></a>
+#
+# ### 回撤辅助函数
+#
+# 将收益序列转换为回撤序列（峰值到谷值的比率减一）。
 
 
 # %%
@@ -745,11 +752,13 @@ def _drawdown_series(r):
 
 
 # %% [markdown]
-# ### Persist Drawdown Panel
+# <a id="persist-drawdown-panel"></a>
 #
-# Persist the figure source data so the book-repo publication script
+# ### 持久化回撤面板
+#
+# 持久化图表源数据，以便书籍仓库中的发布脚本
 # (`~/ml4t/book/17_portfolio_construction/figures/scripts/generate_figure_17_9_deepm_drawdowns.py`)
-# can render figure 17.9 without re-running this notebook.
+# 无需重新运行此 notebook 即可生成图17.9。
 
 # %%
 dd_deepm = _drawdown_series(deepm_returns)
@@ -777,7 +786,9 @@ print(
 )
 
 # %% [markdown]
-# ### Drawdown and Volatility Plot
+# <a id="drawdown-and-volatility-plot"></a>
+#
+# ### 回撤与波动率图
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
@@ -829,66 +840,40 @@ ax.set_xlabel("Date")
 ax.set_title("SPY trailing annualized volatility, with its holdout median")
 ax.legend()
 
-# The figure was closed on creation so the inline backend would not render it between the
-# two cells that fill its panels; displaying it explicitly is what puts it on the page.
+# 创建图表后先将其关闭，以免内联后端在填充两个面板的两个单元格之间提前渲染；
+# 显式显示后，图表才会出现在页面上。
 show_with_alt(
     fig,
     "Two stacked panels sharing a date axis: underwater curves for the two DeePM variants and equal weight on top, and SPY's trailing annualized volatility below, filled, with a dashed line at its median.",
 )
 
 # %% [markdown]
-# **Trading implication**: Drawdown shape matters as much as terminal Sharpe when allocator
-# capacity is constrained by investor tolerance and risk budgets.
+# **交易层面的含义**：当配置规模受到投资者承受能力和风险预算约束时，回撤形态与期末 Sharpe 同样重要。
 
 # %% [markdown] tags=["results"]
-# ### What this run produced
+# <a id="what-this-run-produced"></a>
 #
-# Four allocators on one held-out period: the full DeePM policy, the same architecture trained
-# without the SoftMin term, and two allocators that fit nothing. Three tables carry the result.
+# ### 本次运行的结果
 #
-# The held-out table is the aggregate comparison, net of the per-asset cost schedule the loss was
-# trained against. The regime table splits the same returns at the median of SPY's trailing
-# volatility and reports a Sharpe ratio on each side.
+# 一个留出期上的四种配置方法：完整 DeePM 策略、采用相同架构但未使用 SoftMin 项训练的策略，以及两个无需拟合的配置方法。结果由三张表展示。
 #
-# Read that gap column as a diagnostic rather than as the objective's own score. SoftMin rewards
-# a higher Sharpe ratio in the training windows where it is lowest, and the windows it acts on
-# are consecutive blocks of the training period; it never sees SPY's volatility and never
-# penalizes a difference between these two regimes. A policy that improves the objective can
-# therefore widen the gap shown here. What the column tests is whether pushing up the weakest
-# training windows happened to produce a policy that also holds up in the volatile half of the
-# holdout, which is the claim the method is interesting for and not the one it optimizes. The
-# drawdown panel is the path behind both tables.
+# 留出期表是汇总比较结果，已扣除损失函数训练时采用的逐资产成本安排。状态表则按 SPY 过去波动率的中位数划分相同收益，并分别报告两侧的 Sharpe 比率。
 #
-# Every one of these is a single training run at a single seed. Two networks differing only in
-# one loss term can land apart for reasons that have nothing to do with that term, and separating
-# the two would take repeated runs across seeds. What this notebook establishes is what the
-# mechanism does to one fitted policy, not the size of its effect.
+# 应将差距列视为诊断指标，而非目标函数本身的得分。SoftMin 奖励在训练窗口中 Sharpe 最低时提高该比率；它作用的窗口是训练期中连续的数据块，既看不到 SPY 的波动率，也不会惩罚这两种市场状态之间的表现差异。因此，即使策略改进了目标函数，也可能扩大此处的差距。该列检验的是：提高最弱训练窗口的表现，是否碰巧也产生了一个在留出期波动较高的一半中依然稳健的策略；这正是该方法值得研究的主张，但并非它直接优化的目标。回撤面板展示了支撑这两张表的收益路径。
+#
+# 以上结果均来自单一随机种子下的一次训练运行。两个网络即使只在一个损失项上不同，也可能因与该损失项无关的原因而产生差异；要区分这些因素，需要跨多个随机种子重复运行。本 notebook 展示的是该机制对一个已拟合策略的影响，而不是其效应大小。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **SoftMin targets the weak-window path**: compare the full and no-SoftMin rows
-#    in both the held-out and regime-sliced tables. This single seeded ablation is a
-#    diagnostic, not an estimate of the effect across seeds.
-# 2. **Macro graph prior constrains cross-asset attention** to within-asset-class
-#    and economically motivated cross-class edges. This embeds structure into the
-#    model rather than asking it to recover groupings from data; whether that prior
-#    is binding versus a fully learnable attention matrix is not tested here.
-# 3. **Cost awareness enters training as a differentiable turnover penalty**
-#    ($\gamma_{\text{cost}}$, printed with the other training settings, weighting the
-#    asset-specific cost schedule). Held-out evaluation then applies the full one-way
-#    basis-point schedule to normalized target-weight changes, including the initial entry
-#    trade.
-# 4. **One ablation isolates one mechanism.** Turning the SoftMin penalty off while holding
-#    the architecture, the data and the seed fixed is what makes the difference between the two
-#    rows attributable to the penalty. The same argument applied to FiLM, the variable-selection
-#    block or the Directed Delay would need one training run each, and Wood, Roberts and Zohren
-#    (2026) report those.
+# ## 要点总结
 #
-# **Next**: Chapter 18 replaces the flat per-asset schedule charged here with cost models that
-# respond to order size, spread and market impact, which is what decides whether a turnover level
-# like this one is affordable. The cross-case-study allocator comparison lives in Ch20
+# 1. **SoftMin 针对表现较弱的窗口路径**：在留出期表和状态切片表中比较完整版本与无 SoftMin 版本。这个单一随机种子的消融实验只能用于诊断，不能估计跨随机种子的效应。
+# 2. **宏观图先验将跨资产注意力限制在资产类别内部，以及具有经济动因的跨类别连接上。** 这会将结构嵌入模型，而不是要求模型从数据中恢复分组；本 notebook 未检验该先验是否真正形成约束，也未将其与完全可学习的注意力矩阵进行比较。
+# 3. **成本意识通过可微换手惩罚纳入训练**（$\gamma_{\text{cost}}$ 与其他训练设置一并打印，用于加权各资产的成本安排）。留出期评估随后会对归一化后的目标权重变化应用完整的单边基点成本安排，其中包括初始建仓交易。
+# 4. **一次消融只隔离一种机制。** 固定架构、数据和随机种子，只关闭 SoftMin 惩罚项，才能将两行结果的差异归因于该惩罚项。若要用同样方法检验 FiLM、变量选择模块或 Directed Delay，则每个组件都需要单独进行一次训练；Wood、Roberts 和 Zohren（2026）报告了这些实验。
+#
+# **下一步**：第18章将用会随订单规模、价差和市场冲击而变化的成本模型，替代此处按资产统一收取的成本安排，以判断此类换手水平是否可承受。跨案例研究的配置方法比较见第20章
 # ([`05_portfolio_allocation`](../20_strategy_synthesis/05_portfolio_allocation.ipynb)).
 #
-# **Book**: Section 17.8 discusses the DeePM framework in detail, including
-# the SoftMin robust objective and its connection to regime adaptation.
+# **书中对应内容**：第17.8节详细讨论 DeePM 框架，包括 SoftMin 稳健目标及其与状态适应的联系。

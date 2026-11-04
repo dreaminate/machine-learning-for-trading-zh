@@ -14,49 +14,28 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options: Cost Sensitivity
+# <a id="sp-500-options-cost-sensitivity"></a>
 #
-# Selling an at-the-money straddle collects a premium of a few percent of the underlying's value,
-# and the quoted bid-ask spread on those same contracts is a large fraction of that premium. The
-# strategy's result therefore depends less on the model than on what fraction of the quoted spread
-# a trader actually pays. This notebook measures that dependence by re-running one strategy per
-# model family at each of the declared spread fractions and on both option universes.
+# # 标普 500 期权：成本敏感性
 #
-# Two things make option costs different from the equity convention used elsewhere in the book.
-# They are denominated as a share of the option premium rather than in basis points of notional,
-# because the premium and the notional differ by more than an order of magnitude. And under the
-# hold-to-expiry construction almost every position pays the spread only on the way in: a contract
-# that reaches expiration settles in cash at intrinsic value, and cash settlement is not a trade,
-# so there is no exit quote to cross. The exception is a contract whose chain ends before its
-# expiration date, which the engine buys back at the last quoted ask and charges an exit spread and
-# commission for. That is a small minority of positions, so the entry fill is still where almost
-# all of the friction on this axis sits, but the curve below is not a pure entry-cost curve and the
-# grid moves both charges together: `option_spread_fraction` is the same field on the way out.
+# 卖出平值跨式组合所收权利金占标的价值的比例只有几个百分点，而这些合约的报价买卖价差却占权利金的很大一部分。因此，策略结果与交易者实际支付的报价价差比例相比，受模型本身的影响更小。本 notebook 在声明的每个价差比例以及两个期权股票池上，针对每个模型家族重新运行一个策略，以衡量这种依赖关系。
 #
-# Cost variants are diagnostics. They never join the candidate set a strategy is selected from,
-# because varying the cost assumption after the fact and keeping the most favourable answer is a
-# way of choosing a result rather than measuring one. Their interpretation is in
-# `18_strategy_analysis`.
+# 期权成本与本书其他部分采用的股票成本惯例有两点不同。它按期权权利金的比例计量，而非按名义本金的基点计量，因为权利金和名义本金相差超过一个数量级。在持有至到期的构造中，几乎所有头寸都只在入场时支付价差：到期合约按内在价值现金结算，而现金结算不是交易，因此无需跨越退出报价。例外是报价链在到期日前结束的合约，引擎会按最后一次报价的卖价买回，并收取退出价差和佣金。这类头寸占少数，因此此处几乎所有摩擦仍来自入场成交；但下方曲线并非纯粹的入场成本曲线，因为网格会同时改变两项费用：退出时使用的字段也是 `option_spread_fraction`。
 #
-# **Learning objectives**
+# 成本变体只用于诊断，不会加入策略选择所依据的候选集合，因为事后改变成本假设并保留最有利结果，是在选择结果，而非测量结果。相关解释见 `18_strategy_analysis`。
 #
-# - Express a trading cost in the unit the instrument is quoted in, and say what the unit implies
-#   about which side of the trade pays it.
-# - Re-run a fixed strategy across a declared cost grid so that the sensitivity is measured on
-#   paired series rather than inferred from a single run.
-# - Keep a sensitivity sweep out of the set a selection ranges over.
+# **学习目标**
 #
-# **Book reference**: Chapter 18
+# - 用金融工具的报价单位表达交易成本，并说明该单位表示由交易哪一方承担成本。
+# - 在声明的成本网格上重复运行固定策略，使敏感性基于配对序列测量，而非从单次运行推断。
+# - 不将敏感性扫描纳入选择所依据的候选集合。
 #
-# **Prerequisites**: [`14_risk_management`](14_risk_management.ipynb), which is the last stage that
-# could add a run to the candidate pool and registers none, and through it
-# [`13_portfolio_management`](13_portfolio_management.ipynb) and
-# [`12_backtest`](12_backtest.ipynb). This runs last of the four backtest stages, after everything
-# that selects, so that no later stage can re-rank the strategies whose cost sensitivity it
-# reports. What it reads is the complete baseline population published by `12_backtest`.
+# **书中参考**：第 18 章
+#
+# **前置条件**：[`14_risk_management`](14_risk_management.ipynb)，这是最后一个可能向候选池添加运行结果的阶段，但该阶段没有登记任何结果；通过它还依赖 [`13_portfolio_management`](13_portfolio_management.ipynb) 和 [`12_backtest`](12_backtest.ipynb)。本 notebook 是四个回测阶段中的最后一个，在所有选择阶段之后运行，确保之后没有阶段会重新排列此处报告成本敏感性的策略。它读取的是 `12_backtest` 发布的完整基线总体。
 
 # %%
-"""Execute the declared S&P 500 options cost-sensitivity population."""
+"""执行已声明的标普 500 期权成本敏感性总体。"""
 
 import plotly.express as px
 import polars as pl
@@ -83,27 +62,17 @@ PREVIEW_LABELS: list[str] = []
 PREVIEW_MAX_BASELINE_CONFIGS = 0
 PREVIEW_COST_FRACTIONS: tuple[float, ...] = (0.203,)
 PREVIEW_UNIVERSES: tuple[str, ...] = ("liquid",)
-# The generation this run retires. A population is immutable under its name, so a re-run
-# whose members have moved has to say which one it replaces; the refusal names the current
-# hash, and empty is correct only for a name this registry has never held. This notebook
-# published its population with no supersedes at all, so the first upstream change to move
-# a baseline identity left it unable to register what it had just computed - which is what
-# happened when the label buffer was corrected. Stale the moment the run it authorizes
-# succeeds, in the same way as the declarations `12_backtest` and `13_portfolio_management`
-# carry.
+# 本次运行要替代的那一代总体。总体在其名称下不可变，因此成员发生变化的重跑必须说明要替代哪一代；拒绝写入时会指出当前哈希，且只有注册表从未使用过的名称才应留空。本 notebook 之前发布总体时完全没有声明 supersedes，因此首次上游变更导致基线身份改变时，无法登记刚刚计算出的结果——标签缓冲期修正时就发生了这种情况。该值在其授权的运行成功后立即过时，与 `12_backtest` 和 `13_portfolio_management` 中携带的声明相同。
 SUPERSEDES_COST_POPULATION: str = ""
 
 # %% [markdown]
-# ## One strategy per model family
+# <a id="one-strategy-per-model-family"></a>
 #
-# The sweep runs on one representative from each family rather than on the whole baseline
-# population, because the question is how the result moves with the cost assumption and not which
-# model answers it best. Each family contributes its highest-Sharpe baseline, with the backtest
-# identity breaking exact ties, so the choice is reproducible from the population alone.
+# ## 每个模型家族一个策略
 #
-# Keeping one per family rather than a single overall representative is what allows the curves to
-# be read against each other: if the sensitivity to costs were driven by the model rather than by
-# the instrument, the four curves would separate.
+# 扫描对每个模型家族各选一个代表运行，而非使用完整基线总体，因为本节关注的是成本假设如何改变结果，而非哪个模型回答得最好。每个家族选取 Sharpe 最高的基线；若完全并列，则由回测身份打破平局，因此仅凭总体即可复现该选择。
+#
+# 每个家族都保留一个代表，而非只选整体最优的一个，才能将曲线相互比较：若成本敏感性由模型而非金融工具决定，四条曲线就会分离。
 
 # %%
 study = open_study(execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
@@ -149,25 +118,15 @@ representatives.select(
 )
 
 # %% [markdown]
-# ## The cost grid
+# <a id="the-cost-grid"></a>
 #
-# A **spread fraction** is the share of the quoted half-spread the entry trade is assumed to pay.
-# At the top of the grid the order crosses the full quote. At the bottom it is filled close to the
-# midpoint, which is roughly what measured effective-to-quoted spread ratios imply for algorithmic
-# execution in at-the-money equity options; the grid printed below gives both ends and the values
-# in between. Every other cost - the per-contract
-# option commission, the per-share equity commission, the half-spread paid whenever the delta
-# hedge trades the underlying - is held at its configured value, so the fraction is the only field
-# that moves along a curve.
+# ## 成本网格
 #
-# The **universe** axis is the second rung of the same question. `full` prices the strategy on the
-# whole at-the-money straddle surface; `liquid` restricts it to the fifth of that surface with the
-# tightest quoted half-spread on each decision date. The canonical strategy in `12_backtest` is
-# pinned to `liquid`; this is where the restriction is priced rather than assumed.
+# **价差比例**表示入场交易支付报价半价差的比例。网格顶部表示订单跨越完整报价价差；底部则在接近中间价处成交，大致对应于平值股票期权算法交易中实测有效价差与报价价差比率所反映的水平。下方网格列出两端和中间各值。其他所有成本——每份合约的期权佣金、每股股票佣金，以及每次交易标的对冲时支付的半价差——都保持配置值不变，因此每条曲线只改变价差比例这一字段。
 #
-# The concentration is fixed at the cascade's own value for every request here, so the curves are
-# comparable to each other. They are not paired with the baselines the representatives came from,
-# which hold a different number of symbols.
+# **股票池**是同一问题的第二个维度。`full` 按整个平值跨式组合面板给策略定价；`liquid` 则限制为每个决策日该面板中报价半价差最窄的五分之一。`12_backtest` 中的标准策略固定使用 `liquid`；此处会对该限制的成本进行定价，而非假定它没有代价。
+#
+# 此处每个请求的集中度都固定为策略链自身的值，因此曲线之间可比较。结果不与代表模型对应的基线配对，因为后者持有的股票数量不同。
 
 # %%
 cascade = get_htm_cost_cascade(CASE_STUDY)
@@ -183,27 +142,15 @@ print(f"Spread fractions of the quoted half-spread: {list(cost_fractions)}")
 print(f"Universes: {list(universes)}; symbols held per decision date: {cost_top_k}")
 
 # %% [markdown]
-# ## The requests
+# <a id="the-requests"></a>
 #
-# One request per representative, universe and spread fraction. Each starts from its
-# representative's signal and overrides three fields: the universe restriction, the concentration,
-# and the spread fraction. Within one representative and universe only the fraction varies, which
-# is what makes a curve a curve.
+# ## 回测请求
 #
-# **Why the four fractions are these four.** They are anchors rather than a linear sweep. `1.0` is
-# the order crossing the full quoted spread, which is what a marketable order pays if nothing goes
-# its way. `0.75` is close to the population-average ratio of effective to quoted spread, so it
-# stands for ordinary execution. `0.203` is the best case reported for algorithmic execution in
-# at-the-money equity options, and it is the number that decides whether this strategy is viable
-# at all: if the result only survives there, it survives only for a desk that executes as well as
-# anyone has been measured to. `0.5` sits between the two middle cases so the curve is not read
-# from three points.
+# 每个代表模型、股票池和价差比例的组合对应一个请求。每个请求都从代表模型的信号出发，并覆盖三个字段：股票池限制、集中度和价差比例。在同一个代表模型和股票池内，只改变价差比例；这正是形成曲线的条件。
 #
-# **The universe axis is not a robustness check, it is a second question.** `full` prices the
-# strategy on every name it selects; `liquid` restricts to the bottom quintile of quoted
-# half-spread at each rebalance. A strategy that only clears its costs on the liquid subset is a
-# different, smaller strategy than the one selected upstream, and reporting the two together is
-# what keeps that from being presented as the same result at a better cost assumption.
+# **为何选择这四个比例。** 它们是锚点，而非线性扫描。`1.0` 表示订单跨越完整报价价差，这是可成交限价单在行情不利时所支付的价差。`0.75` 接近有效价差与报价价差之比的总体平均值，代表常规执行。`0.203` 是已报告的平值股票期权算法执行最佳水平，它决定该策略是否可行：若结果仅在此处才存活，就意味着只有执行水平达到目前实测最高水平的交易台才能做到。`0.5` 位于两个中间情形之间，避免仅凭三个点解读曲线。
+#
+# **股票池维度不是稳健性检查，而是第二个问题。** `full` 对策略选中的所有标的定价；`liquid` 则在每次再平衡时限制为报价半价差最低的五分位。若策略只在流动性子集上扣除成本后仍有收益，它就与上游选出的策略不同、规模也更小。并列报告二者，可避免将其呈现为同一策略仅在更优成本假设下得到的结果。
 
 # %%
 request_rows = []
@@ -247,19 +194,13 @@ print(
 )
 
 # %% [markdown]
-# ## Execute
+# <a id="execute"></a>
 #
-# Each request resolves its own contracts, because the universe restriction changes which symbols
-# are eligible and the concentration changes how many are held. The engine validates the paired
-# option lifecycle, that every selected contract ends either by cash settlement or by liquidation,
-# the retained hedge, and every cost input before publishing.
+# ## 执行
 #
-# **Re-resolving contracts per request is what makes the comparison honest and what makes it
-# slow.** The alternative - resolving once and re-pricing - would compare one contract set at
-# several cost assumptions, which answers a narrower question than the one asked here: under a
-# liquid-universe restriction the strategy does not hold the same options more cheaply, it holds
-# different options. Sharing a contract set across requests would hide that substitution and
-# report the cost of a portfolio the strategy would not have held.
+# 每个请求都会解析自己的合约，因为股票池限制会改变符合资格的标的，集中度也会改变持有数量。引擎会在发布前验证配对期权生命周期——每份选中合约最终都以现金结算或平仓买回——并验证保留的对冲头寸及所有成本输入。
+#
+# **每个请求都重新解析合约，才能保证比较诚实，但也会拖慢运行。** 另一种做法——只解析一次，再按不同成本假设重新定价——比较的是同一组合在多个成本假设下的表现，回答的问题比此处所问的更窄：采用流动性股票池限制时，策略持有的不是更便宜的相同期权，而是不同的期权。若不同请求共享同一组合，就会掩盖这种替换，并报告一个策略实际不会持有的投资组合成本。
 
 # %%
 execution = run_official_backtest_requests(
@@ -278,15 +219,11 @@ if catalog.height != requests.height or catalog.filter(~pl.col("complete")).heig
     raise RuntimeError("cost execution did not publish every declared request")
 
 # %% [markdown]
-# ## What the run produced
+# <a id="what-the-run-produced"></a>
 #
-# Read each line for its slope rather than its level. The slope is how much of the result is a
-# claim about execution quality; the gap between the two universes at the same fraction is what
-# the liquidity restriction buys. Each point carries the block-bootstrap Sharpe interval the
-# engine registers with every backtest, reported below as `ci95_lo` and `ci95_hi`, so whether a
-# point clears zero can be read off the bar rather than assumed from the marker. The intervals share a return series across neighbouring
-# spread fractions, so they are not independent along a line: they say how firm a single point
-# is, not whether two points on the same line differ.
+# ## 本次运行的结果
+#
+# 解读每一行时应关注斜率，而非数值水平。斜率反映结果在多大程度上取决于执行质量；相同价差比例下两个股票池之间的差距，体现了流动性限制带来的变化。每个数据点都附有引擎为每次回测登记的区块自助法 Sharpe 区间，下方以 `ci95_lo` 和 `ci95_hi` 报告，因此可以直接从误差棒读取该点是否跨过零，而无需根据标记位置假定。相邻价差比例的区间使用相同的收益序列，因此同一条线上的区间并不独立：它们说明单个点估计的可靠程度，而不说明同一条线上的两个点是否存在差异。
 
 # %%
 cost_curve = (
@@ -351,20 +288,12 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - A cost is stated in the unit its instrument is quoted in. A basis-point-of-notional convention
-#   applied to an option premium misstates the friction by the ratio between premium and notional,
-#   which for an at-the-money straddle is large.
-# - Holding to expiration removes the exit-side spread for every position that reaches it, so the
-#   entry fill is where nearly all execution quality shows up. That is a property of the
-#   construction, not of the model - and it is a property of reaching expiration, not of intending
-#   to: a contract whose chain ends first is bought back and pays the exit side like any other.
-# - A sensitivity grid is evidence about robustness only while it stays outside the set a strategy
-#   is selected from. Once a cost assumption can be chosen after seeing the result, the grid has
-#   become a search.
+# ## 要点总结
 #
-# **Known limitations**: the spread fractions are declared assumptions calibrated from published
-# execution studies, not fills this strategy achieved, so the curve says what the result would be
-# under each assumption and not which assumption holds. The hedge spread and both commissions
-# are held fixed, so their contribution is inside every point rather than resolved along an axis.
+# - 成本应使用金融工具的报价单位表示。将针对名义本金的基点惯例套用于期权权利金，会按权利金与名义本金之比错误估计摩擦；对于平值跨式组合，该比例很大。
+# - 对于持有至到期的头寸，只要实际到达期权到期日，就无需支付退出侧价差，因此几乎所有执行质量差异都体现在入场成交中。这是交易构造的属性，而非模型属性；而且只有真正到期才适用，并非有意持有至到期就够了：若合约报价链提前结束，就会被买回并像其他平仓交易一样支付退出侧成本。
+# - 只要敏感性网格不进入策略所依据的选择集合，它才是关于稳健性的证据。一旦能在看到结果后选择成本假设，该网格就变成了搜索。
+#
+# **已知限制**：价差比例是依据已发表执行研究校准后声明的假设，并非本策略实际达到的成交水平；因此曲线说明在每种假设下结果会如何，而非哪种假设真实成立。对冲价差和两项佣金保持固定，其影响包含在每个数据点中，而非沿某个坐标轴单独变化。

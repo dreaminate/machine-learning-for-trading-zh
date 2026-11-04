@@ -36,7 +36,7 @@ def test_best_model_per_family_uses_daily_cross_sectional_ic() -> None:
 
 
 def test_best_model_per_family_rejects_a_partially_covered_representative() -> None:
-    """A short window scores higher and must not represent the family."""
+    """覆盖期较短的候选项即使得分较高，也不能代表该模型族。"""
     metrics = pl.DataFrame(
         {
             "family": ["gbm", "gbm"],
@@ -50,7 +50,7 @@ def test_best_model_per_family_rejects_a_partially_covered_representative() -> N
 
     assert selected.height == 1
     assert selected["config_name"].item() == "full_window"
-    # Without the coverage condition the 40-day row wins on score alone.
+    # 若没有覆盖条件，40 日记录会仅凭得分胜出。
     assert (
         best_model_per_family_fast(metrics, require_full_coverage=False)["config_name"].item()
         == "short_window"
@@ -58,7 +58,7 @@ def test_best_model_per_family_rejects_a_partially_covered_representative() -> N
 
 
 def test_best_model_per_family_compares_coverage_within_a_label() -> None:
-    """Labels with different histories stay comparable within themselves."""
+    """历史区间不同的标签仍须在各自范围内进行比较。"""
     metrics = pl.DataFrame(
         {
             "family": ["gbm", "gbm", "gbm", "gbm"],
@@ -71,13 +71,12 @@ def test_best_model_per_family_compares_coverage_within_a_label() -> None:
 
     eligible = best_model_per_family_fast(metrics, require_full_coverage=True)
 
-    # One row per family is returned, and it came from the fully covered pool of
-    # its own label rather than from the label with the longer history.
+    # 每个模型族返回一行；该行来自自身标签的完整覆盖候选池，而非历史区间更长的另一个标签。
     assert eligible["config_name"].item() in {"full_1d", "full_60d"}
 
 
 def test_best_model_per_family_refuses_to_drop_a_family_with_no_coverage() -> None:
-    """A family whose coverage is all null must stop the comparison, not vanish."""
+    """某模型族的覆盖情况若全为空值，就应停止比较，而不是直接略去该模型族。"""
     metrics = pl.DataFrame(
         {
             "family": ["gbm", "gbm", "linear"],
@@ -92,7 +91,7 @@ def test_best_model_per_family_refuses_to_drop_a_family_with_no_coverage() -> No
 
 
 def test_best_model_per_family_names_the_label_whose_coverage_is_missing() -> None:
-    """A family survives on one label while another vanishes; check at group level."""
+    """某模型族在一个标签上仍有覆盖，而在另一个标签上完全缺失；应按分组检查。"""
     metrics = pl.DataFrame(
         {
             "family": ["gbm", "gbm"],
@@ -121,7 +120,7 @@ def test_best_model_per_family_refuses_to_compare_without_a_coverage_column() ->
 
 
 def test_best_model_per_family_breaks_exact_ties_deterministically() -> None:
-    """Identical scores must not resolve on row order."""
+    """分数相同时，不能根据行顺序决定结果。"""
     rows = {
         "family": ["gbm", "gbm"],
         "config_name": ["b_config", "a_config"],
@@ -291,12 +290,9 @@ def _write_booster(booster_dir, fold: int) -> None:
 
 
 def _write_dead_booster(booster_dir, fold: int) -> None:
-    """A fold whose booster makes no split, which is what a constant target produces.
+    """booster 未作任何切分的折；常数目标就会产生这种情况。
 
-    Every feature then carries gain 0.0, so the loader's per-fold normalisation divides
-    zero by zero. This is the only way to build the NaN the ranking rule has to survive,
-    and it is a state a real fold reaches - a target with no variance inside the fold,
-    or `min_child_samples` above the fold's row count.
+    此时每个特征的增益都是 0.0，因此加载器逐折归一化时会出现零除以零。这是构造排名规则必须处理的 NaN 的唯一方式；真实数据折中也会出现这种情况：折内目标没有方差，或 `min_child_samples` 大于该折的行数。
     """
     import lightgbm as lgb
 
@@ -325,11 +321,9 @@ def _register_gbm(tmp_path, config_name: str) -> str:
 
 
 def test_gbm_importance_reads_the_boosters_the_training_stage_writes(tmp_path, monkeypatch) -> None:
-    """Boosters live under the run's own `models` directory.
+    """booster 文件位于该运行自身的 `models` 目录下。
 
-    The loader used to look only beside it and one level up, so every case study
-    fell through to the feature-prediction correlation fallback and published the
-    weaker instrument while the boosters sat on disk.
+    加载器此前只会在其旁边和上一级目录查找，因此每个案例研究都会退回到特征与预测相关性这一回退方案，并在 booster 文件仍位于磁盘上时发布较弱的指标。
     """
     pytest.importorskip("lightgbm")
     training_hash = _register_gbm(tmp_path, "probe_config")
@@ -349,22 +343,14 @@ def test_gbm_importance_reads_the_boosters_the_training_stage_writes(tmp_path, m
         .sort("importance_norm", descending=True)["feature"]
         .to_list()
     )
-    # "weak" contributes 0.1 of a target dominated by "strong", so across five trees of
-    # four leaves the booster never splits on it: 15 splits and 5402.9 gain against 0
-    # and 0.0. It is therefore not charted - see the test below, which is what that
-    # asserts. This case is about which directory the boosters were read from.
+    # “weak” 对“strong”主导的目标仅贡献 0.1，因此在五棵、每棵四叶节点的树中，booster 从未按它切分：15 次切分、增益 5402.9；而它自身为 0 次切分、增益 0.0。因此该特征不应出现在图表中；下方测试会对此作出断言。本案例检查的是 booster 的读取目录。
     assert ordered == ["strong"]
 
 
 def test_a_feature_no_booster_split_on_is_not_charted(tmp_path, monkeypatch) -> None:
-    """The loader shares Chapter 12's ranking rule rather than cutting on a raw sort.
+    """加载器应沿用第 12 章的排名规则，而非直接按原始值排序截取。
 
-    Gain is zero exactly when no tree split on the feature, and this fixture has one:
-    `_write_booster` fits `3.0 * strong + 0.1 * weak` with five trees of four leaves, so
-    `weak` takes 0 splits and 0.0 gain in every fold. The loader used to pass it to the
-    figure anyway, because `sort("mean_imp", descending=True).head(top_n)` ranks a
-    zero-gain feature like any other and polars' sort is not stable, so which members of
-    the tied zero block were charted also moved between loads of the same boosters.
+    某特征未被任何树用于切分时，其增益恰为零；本夹具就包含这种特征：`_write_booster` 使用五棵、每棵四个叶节点的树拟合 `3.0 * strong + 0.1 * weak`，因此每一折中 `weak` 都有 0 次切分、增益为 0.0。加载器此前仍会将其传给图表，因为 `sort("mean_imp", descending=True).head(top_n)` 会像其他特征一样对零增益特征排序；而 polars 的排序并不稳定，因此加载同一组 booster 时，零增益并列组中哪些特征进入图表也会变化。
     """
     pytest.importorskip("lightgbm")
     training_hash = _register_gbm(tmp_path, "probe_config")
@@ -376,28 +362,16 @@ def test_a_feature_no_booster_split_on_is_not_charted(tmp_path, monkeypatch) -> 
     charted = load_gbm_feature_importance("test", label="fwd_ret_5d", top_n=2)["feature"]
     assert charted.unique().to_list() == ["strong"]
 
-    # The rule's other half - that a tied block is cut the same way on every load - is not
-    # testable from here and is not tested from here. Once `weak` is dropped this fixture
-    # has one surviving feature against a `top_n` of 2, so there is no tie to break and no
-    # cut boundary to land inside, and a repeat loop would pass against any tie-break rule
-    # including none. Building two real boosters that tie on pooled gain to reach it would
-    # be a worse test than the direct one:
+    # 规则的另一半是：每次加载时，并列组都采用相同方式截取。但本测试无法验证这一点，也不在此验证。一旦移除 `weak`，此夹具只剩一个特征，而 `top_n` 为 2，因此没有需要打破的平局，也没有截断边界落在并列组内；重复运行循环面对任何平局处理规则，甚至没有规则时都会通过。为了验证此点而构造两组总增益相同的真实 booster，会比直接测试更差：
     # `tests/test_gbm_importance.py::test_a_tie_block_straddling_the_cut_is_resolved_the_same_way_every_time`.
 
 
 def test_a_fold_that_made_no_split_is_dropped_rather_than_poisoning_the_others(
     tmp_path, monkeypatch
 ) -> None:
-    """One dead fold must not decide the whole figure.
+    """不能让一个无效折决定整张图表的结果。
 
-    Its booster has gain 0.0 everywhere, so normalising by the fold's own maximum gives
-    NaN for every feature in it. NaN propagates through the mean the ranking rule takes,
-    polars answers True to `NaN > 0` and sorts NaN above every float, so without the drop
-    the chart becomes the alphabetically first `top_n` names presented as a gain ranking -
-    and `strong`, the only feature any tree split on, is the one excluded. The loader
-    pools every configuration in the case study, so it drops the fold and ranks the rest
-    rather than refusing the run the way `insight_chapter`'s single-configuration loader
-    does.
+    该折的 booster 对所有特征增益都为 0，因此用该折的最大值归一化后，每个特征都会得到 NaN。NaN 会在排名规则计算均值时继续传播；polars 对 `NaN > 0` 返回 True，并将 NaN 排在所有浮点值之前。若不删除该折，图表就会把按字母顺序排在最前面的 `top_n` 个名称伪装成增益排名；而唯一被树用于切分的特征 `strong` 反而会被排除。加载器会汇总案例研究中的所有配置，因此会删除该折并对其余配置排名，而不会像 `insight_chapter` 的单配置加载器那样拒绝整个运行。
     """
     pytest.importorskip("lightgbm")
     training_hash = _register_gbm(tmp_path, "probe_config")
@@ -415,7 +389,7 @@ def test_a_fold_that_made_no_split_is_dropped_rather_than_poisoning_the_others(
 
 
 def test_a_run_whose_every_fold_is_dead_returns_none(tmp_path, monkeypatch) -> None:
-    """Rather than an empty frame the caller would chart as a figure with no bars."""
+    """若返回空数据帧，调用方就会将其绘制成没有任何柱条的图表。"""
     pytest.importorskip("lightgbm")
     training_hash = _register_gbm(tmp_path, "probe_config")
     booster_dir = tmp_path / "run_log" / "training" / training_hash / "models" / "boosters"
@@ -426,7 +400,7 @@ def test_a_run_whose_every_fold_is_dead_returns_none(tmp_path, monkeypatch) -> N
 
 
 def test_gbm_importance_still_reads_the_older_booster_layouts(tmp_path, monkeypatch) -> None:
-    """Run logs written before boosters moved keep working."""
+    """迁移 booster 之前写入的运行日志仍可使用。"""
     pytest.importorskip("lightgbm")
     beside = _register_gbm(tmp_path, "beside_config")
     one_up = _register_gbm(tmp_path, "one_up_config")
@@ -443,10 +417,9 @@ def test_gbm_importance_still_reads_the_older_booster_layouts(tmp_path, monkeypa
 def test_gbm_importance_returns_none_when_no_booster_layout_is_present(
     tmp_path, monkeypatch
 ) -> None:
-    """The registered run exists but its boosters do not, so the caller's fallback runs.
+    """已登记运行存在，但其中没有 booster 文件，因此会执行调用方的回退逻辑。
 
-    Without this the two tests above would pass against a loader that ignored the
-    filesystem entirely.
+    若没有此项检查，上述两个测试即使面对完全忽略文件系统的加载器，也仍会通过。
     """
     pytest.importorskip("lightgbm")
     _register_gbm(tmp_path, "no_boosters")

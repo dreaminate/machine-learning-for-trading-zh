@@ -1,19 +1,15 @@
-"""Tests for case_studies/utils/registry/queries.py cohort_metrics overrides.
+"""case_studies/utils/registry/queries.py 中 cohort_metrics 覆盖逻辑的测试。
 
-Pins three behaviors of ``load_backtest_metrics``:
+固定验证 ``load_backtest_metrics`` 的三项行为：
 
-1. ER values from ``cohort_metrics`` override the legacy ``dsr`` /
-   ``dsr_pvalue`` / ``expected_max_sharpe`` / ``min_trl_periods`` columns
-   for rows that are the family leader; non-leaders pass through with
-   NULLs (legacy backtest_metrics columns were dropped post-Phase-H).
-2. The pre-migration fallback — when ``cohort_metrics`` doesn't exist on
-   the registry — returns raw ``backtest_metrics`` rows with null
-   placeholder columns for the override columns. The fallback is keyed
-   on a ``sqlite_master`` probe (``_table_exists``) so the narrow case
-   stays narrow.
-3. Duplicate-leader_hash defense — if two family cohorts somehow share
-   a leader_hash, the join keeps the first row and emits a warning
-   instead of fanning out and silently changing row cardinality.
+1. 对于模型族的 leader 行，``cohort_metrics`` 中的 ER 值会覆盖旧的 ``dsr``、
+   ``dsr_pvalue``、``expected_max_sharpe`` 和 ``min_trl_periods`` 列；非 leader 行仍返回
+   NULL（Phase-H 之后已删除旧 backtest_metrics 列）。
+2. 迁移前的回退逻辑：注册表中没有 ``cohort_metrics`` 表时，返回原始 ``backtest_metrics`` 行，
+   并为覆盖列填入空值占位。通过探测 ``sqlite_master``（``_table_exists``）来判断是否回退，
+   因此只在需要时处理这一狭窄情形。
+3. 防范重复 leader_hash：若两个模型族批次意外共享 leader_hash，联接会保留第一行并发出警告，
+   不会展开多行并悄然改变行数。
 """
 
 from __future__ import annotations
@@ -29,8 +25,7 @@ def _bootstrap_registry(db_path: Path, *, with_cohort_metrics: bool = True) -> N
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     try:
-        # Minimal backtest_metrics schema — only the columns the override
-        # touches plus backtest_hash + a passthrough column.
+        # 最小化的 backtest_metrics schema：仅包含覆盖逻辑所需列、backtest_hash 和一个透传列。
         conn.execute(
             """
             CREATE TABLE backtest_metrics (
@@ -146,7 +141,7 @@ def test_cohort_override_applies_to_leader_and_skips_non_leader(
     from case_studies.utils.registry.queries import load_backtest_metrics
 
     df = load_backtest_metrics("case_x", case_dir=registry_with_cohort)
-    assert df.height == 2  # row count preserved
+    assert df.height == 2  # 保留原行数
 
     leader = df.filter(pl.col("backtest_hash") == "hash_leader")
     other = df.filter(pl.col("backtest_hash") == "hash_other")
@@ -155,7 +150,7 @@ def test_cohort_override_applies_to_leader_and_skips_non_leader(
     assert leader["dsr_pvalue"].item() == pytest.approx(0.02)
     assert leader["k_variants"].item() == 30
     assert leader["pbo"].item() == pytest.approx(0.18)
-    # Non-leader carries NULLs for the override columns.
+    # 非 leader 行的覆盖列应为空值。
     assert other["dsr"].item() is None
     assert other["pbo"].item() is None
 
@@ -168,7 +163,7 @@ def test_missing_cohort_table_returns_raw_rows_with_null_overrides(
     df = load_backtest_metrics("case_y", case_dir=registry_without_cohort)
     assert df.height == 2
     assert {"dsr", "pbo", "reality_check_pvalue"}.issubset(df.columns)
-    # All override columns null when cohort_metrics doesn't exist.
+    # cohort_metrics 表不存在时，所有覆盖列都应为空值。
     assert df["dsr"].is_null().all()
     assert df["pbo"].is_null().all()
 
@@ -176,7 +171,7 @@ def test_missing_cohort_table_returns_raw_rows_with_null_overrides(
 def test_duplicate_leader_hash_keeps_row_cardinality_and_warns(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Two family cohorts with the same leader_hash must not fan out."""
+    """两个模型族批次共享 leader_hash 时，不得展开为多行。"""
     import logging
 
     from case_studies.utils.registry.queries import load_backtest_metrics
@@ -189,6 +184,6 @@ def test_duplicate_leader_hash_keeps_row_cardinality_and_warns(
 
     with caplog.at_level(logging.WARNING, logger="case_studies.utils.registry.queries"):
         df = load_backtest_metrics("case_z", case_dir=case_dir)
-    # Row count preserved; the join didn't fan out.
+    # 保留原行数；联接未展开出重复行。
     assert df.height == 2
     assert any("duplicate family-cohort leader_hash" in r.message for r in caplog.records)

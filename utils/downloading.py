@@ -1,14 +1,14 @@
-"""Shared utilities for ML4T data download scripts.
+"""ML4T 数据下载脚本共用工具。
 
-Provides:
-- Standardized argument parsing with --dry-run, --data-path, --force, --verbose
-- Standardized path resolution via utils.config
-- YAML config helpers for dataset download scripts
-- Import checking with helpful errors
-- Consistent output formatting
-- Atomic file writes
-- Download summary reporting
-- DataBento cost acknowledgment
+主要功能：
+- 统一解析 ``--dry-run``、``--data-path``、``--force``、``--verbose`` 参数；
+- 通过 ``utils.config`` 统一解析路径；
+- 为数据下载脚本提供 YAML 配置辅助函数；
+- 检查导入，并给出有帮助的错误信息；
+- 统一输出格式；
+- 原子写入文件；
+- 输出下载汇总；
+- 要求用户确认 DataBento 成本。
 """
 
 from __future__ import annotations
@@ -24,17 +24,17 @@ _repo_root = Path(__file__).parent.parent
 
 
 # ---------------------------------------------------------------------------
-# Path resolution
+# 路径解析
 # ---------------------------------------------------------------------------
 
 
 def resolve_data_dir(cli_arg: Path | None = None) -> Path:
-    """Resolve data directory with standardized precedence.
+    """按统一优先级解析数据目录。
 
-    Priority:
-    1. CLI argument (highest)
-    2. ML4T_DATA_PATH environment variable (from utils.config)
-    3. <repo>/data (default)
+    优先级：
+    1. CLI 参数，优先级最高；
+    2. ``utils.config`` 提供的 ``ML4T_DATA_PATH`` 环境变量；
+    3. ``<repo>/data``，作为默认值。
     """
     if cli_arg is not None:
         path = Path(cli_arg).expanduser().resolve()
@@ -62,12 +62,12 @@ def resolve_data_dir(cli_arg: Path | None = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Environment
+# 环境变量
 # ---------------------------------------------------------------------------
 
 
 def load_dotenv(env_file: Path | None = None):
-    """Load environment variables from .env file."""
+    """从 ``.env`` 文件加载环境变量。"""
     if env_file is None:
         env_file = _repo_root / ".env"
 
@@ -89,7 +89,7 @@ def load_dotenv(env_file: Path | None = None):
 
 
 def require_env(var: str, hint: str | None = None) -> str:
-    """Get required environment variable or exit with helpful message."""
+    """读取必需环境变量；缺失时输出说明并退出。"""
     value = os.getenv(var)
     if not value:
         print(f"ERROR: {var} not set")
@@ -102,7 +102,7 @@ def require_env(var: str, hint: str | None = None) -> str:
 
 
 def check_import(module: str, install_hint: str):
-    """Check if module can be imported, exit with helpful message if not."""
+    """检查模块能否导入；失败时输出说明并退出。"""
     try:
         __import__(module)
     except ImportError as e:
@@ -113,12 +113,12 @@ def check_import(module: str, install_hint: str):
 
 
 # ---------------------------------------------------------------------------
-# YAML config helpers (from book_config)
+# YAML 配置辅助函数，源自 book_config
 # ---------------------------------------------------------------------------
 
 
 def load_section(config_path: str | Path, section: str) -> dict[str, Any]:
-    """Load a top-level YAML section from a config file."""
+    """从配置文件加载 YAML 顶层配置段。"""
     import yaml
 
     path = Path(config_path).expanduser()
@@ -128,14 +128,14 @@ def load_section(config_path: str | Path, section: str) -> dict[str, Any]:
 
 
 def resolve_storage_path(data_root: Path, configured_path: str | None, fallback: str) -> Path:
-    """Resolve storage path relative to the selected ML4T data root."""
+    """相对于当前 ML4T 数据根目录解析存储路径。"""
     raw_path = configured_path or fallback
     path = Path(raw_path).expanduser()
     return path if path.is_absolute() else data_root / path
 
 
 def flatten_group_values(groups: dict[str, Any], values_key: str) -> list[str]:
-    """Flatten grouped config values like symbols or pairs into a unique ordered list."""
+    """将 symbols、pairs 等分组配置值展平为保持顺序的唯一值列表。"""
     values: list[str] = []
     seen: set[str] = set()
 
@@ -158,7 +158,7 @@ def save_dataset_profile(
     timestamp_col: str = "timestamp",
     symbol_col: str | None = "symbol",
 ) -> Path:
-    """Generate and save a dataset profile next to a data file."""
+    """生成数据集概况，并保存到数据文件旁。"""
     from ml4t.data.storage.data_profile import generate_profile, get_profile_path, save_profile
 
     path = Path(data_path)
@@ -176,7 +176,7 @@ def save_dataset_profile(
 
 
 def patch_databento_symbology():
-    """Patch databento 0.72.0 bug where insert_metadata expects 'asset' key."""
+    """修补 databento 0.72.0 中 insert_metadata 要求 ``asset`` 键的问题。"""
     try:
         import databento.common.symbology as sym
     except ImportError:
@@ -196,7 +196,7 @@ def patch_databento_symbology():
                         entry["asset"] = entry["symbol"]
 
         class _PatchedMeta:
-            """Thin wrapper that returns fixed mappings."""
+            """返回修正后映射的轻量包装器。"""
 
             def __init__(self, orig, fixed_mappings):
                 self._orig = orig
@@ -243,7 +243,7 @@ ESTIMATED COST FOR THIS DOWNLOAD: ${estimated_cost:.2f}
 
 
 def databento_acknowledge(estimated_cost: float, force: bool = False) -> bool:
-    """Display DataBento cost warning and require explicit acknowledgment."""
+    """显示 DataBento 成本警告，并要求显式确认。"""
     print(DATABENTO_WARNING.format(estimated_cost=estimated_cost))
 
     if force:
@@ -271,7 +271,7 @@ def databento_acknowledge(estimated_cost: float, force: bool = False) -> bool:
 
 
 def databento_estimate_only_notice(estimated_cost: float) -> None:
-    """Print cost estimate without prompting for download."""
+    """只输出成本估算，不询问是否下载。"""
     print("\n" + "=" * 70)
     print("DATABENTO COST ESTIMATE (No download - estimate only)")
     print("=" * 70)
@@ -285,19 +285,19 @@ def databento_estimate_only_notice(estimated_cost: float) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Output formatting
+# 输出格式
 # ---------------------------------------------------------------------------
 
 
 def print_section(title: str, char: str = "=", width: int = 60):
-    """Print a formatted section header."""
+    """输出格式化的分段标题。"""
     print("\n" + char * width)
     print(title)
     print(char * width)
 
 
 def atomic_write_parquet(df, path: Path):
-    """Write Polars DataFrame to parquet with atomic rename."""
+    """通过原子重命名将 Polars DataFrame 写入 parquet。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -313,12 +313,12 @@ def atomic_write_parquet(df, path: Path):
 
 
 def get_repo_root() -> Path:
-    """Get repository root directory."""
+    """返回仓库根目录。"""
     return _repo_root
 
 
 def create_base_parser(description: str) -> argparse.ArgumentParser:
-    """Create argument parser with standard ML4T download flags."""
+    """创建带 ML4T 标准下载参数的参数解析器。"""
     parser = argparse.ArgumentParser(
         description=description,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -349,7 +349,7 @@ def create_base_parser(description: str) -> argparse.ArgumentParser:
 
 
 def print_download_summary(stats: dict, dry_run: bool = False) -> None:
-    """Print standardized download summary."""
+    """输出标准化下载汇总。"""
     prefix = "[DRY RUN] " if dry_run else ""
     print_section(f"{prefix}SUMMARY")
     for key, value in stats.items():
@@ -363,7 +363,7 @@ def print_download_summary(stats: dict, dry_run: bool = False) -> None:
 
 
 def print_dry_run_notice() -> None:
-    """Print notice that this is a dry run."""
+    """输出当前为试运行的提示。"""
     print("\n" + "=" * 60)
     print("DRY RUN - No data will be downloaded")
     print("Remove --dry-run to actually download")
@@ -371,7 +371,7 @@ def print_dry_run_notice() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Incremental daily updates
+# 日频增量更新
 # ---------------------------------------------------------------------------
 
 
@@ -379,29 +379,24 @@ def last_complete_daily_bar(
     now: dt.datetime | None = None,
     exchange_tz: str = "America/New_York",
 ) -> dt.date:
-    """The newest date a daily fetch should ask a vendor for.
+    """日频获取应向供应商请求的最新日期。
 
-    A daily bar for the session in progress is not a bar. Yahoo publishes the
-    current exchange date as a row with accumulating volume and null
-    open/high/low/close, and ml4t-data's provider rejects a bar whose prices are
-    null::
+    正在进行的交易时段，其日 K 线尚未形成。Yahoo 会将交易所当前日期发布为一行，
+    其中成交量仍在累积，open/high/low/close 为空；ml4t-data 的数据提供方会拒绝价格为空的 K 线::
 
         DataValidationError: yahoo: Column 'open' contains 1 null values
 
-    So the newest date worth asking for is the one before the current exchange
-    date. Exchange time, not UTC: at 22:00 in New York the UTC date is already
-    tomorrow, so a UTC-derived bound still asks for the session that just closed.
-    When that date is a weekend or a holiday the vendor returns the last session
-    before it, which is the same bound.
+    因此，值得请求的最新日期是交易所当前日期的前一天。这里使用交易所时间，而非 UTC：
+    纽约时间 22:00 时，UTC 日期已经是次日，基于 UTC 推导的边界仍会请求刚刚结束的交易时段。
+    若该日期是周末或节假日，供应商会返回它之前的最后一个交易时段，边界仍相同。
 
-    This is a starting point and not a guarantee, which is why
-    :func:`update_through_last_complete_bar` retreats from it rather than trusting
-    it. The placeholder row usually resolves a few hours after the close - the
-    public repository's `ch02-03` job was red on runs started between 23:55Z and
-    02:21Z and green from 02:53Z on 2026-09-02 - but it does not always: Yahoo's
-    2026-09-03 daily bar for AAPL was still `NaN, NaN, NaN, NaN, 37197362` at
-    04:20Z the next day, eight and a half hours after the close. No calendar rule
-    can tell those two apart.
+    这只是起点，并非保证，因此 :func:`update_through_last_complete_bar`
+    会从这里向前回退，而不是直接相信这个日期。
+    占位行通常在收盘几小时后变为有效数据：公开仓库的 `ch02-03` 任务，
+    在 23:55Z 至 02:21Z 之间启动的运行失败，而从 2026-09-02 的 02:53Z 起通过。
+    但并非总是如此：Yahoo 的 AAPL 2026-09-03 日 K 线，直到次日 04:20Z、
+    即收盘八个半小时后，仍为 `NaN, NaN, NaN, NaN, 37197362`。
+    没有日历规则能区分这两种情况。
     """
     from zoneinfo import ZoneInfo
 
@@ -410,22 +405,21 @@ def last_complete_daily_bar(
 
 
 def _rejected_as_incomplete(error: BaseException) -> bool:
-    """Whether the provider refused the window rather than failing to reach it.
+    """判断提供方是拒绝了数据窗口，还是未能访问到数据。
 
-    `FetchManager.fetch_raw` re-raises a provider error as a bare `Exception`
-    with the original attached, so the class that says *why* is on `__cause__`.
-    A network or symbol error is not a reason to ask for a shorter window.
+    `FetchManager.fetch_raw` 会将提供方错误重新抛出为普通 `Exception`，
+    并附带原始异常，因此说明*原因*的异常类位于 `__cause__`。
+    网络或标的错误不是请求更短窗口的理由。
     """
     try:
         from ml4t.data.core.exceptions import DataValidationError
-    except ImportError:  # pragma: no cover - ml4t-data is a hard dependency here
+    except ImportError:  # pragma: no cover - 此处必须依赖 ml4t-data
         return False
     return isinstance(error.__cause__ or error, DataValidationError)
 
 
-# How many days back to walk before giving up and re-raising. Five covers a long
-# weekend plus a holiday; a vendor further behind than that is not a bar the
-# caller should paper over.
+# 放弃并重新抛出异常前，最多向前回退多少天。五天覆盖一个长周末再加一天假期；
+# 若供应商滞后更久，调用方不应掩盖这种数据问题。
 MAX_RETREAT_DAYS = 5
 
 
@@ -441,29 +435,24 @@ def update_through_last_complete_bar(
     through: dt.date | None = None,
     max_retreat_days: int = MAX_RETREAT_DAYS,
 ) -> int:
-    """Merge every bar since the last stored one into storage; return the row count.
+    """将最后一根已保存 K 线之后的所有 K 线合并到存储中，返回行数。
 
-    This is the delta ``DataManager.update()`` performs, with the one difference
-    that decides whether it runs at all: ``update()`` fetches to
-    ``datetime.now(UTC)`` and so always asks for the session in progress, which
-    the provider rejects.
+    这与 ``DataManager.update()`` 执行的增量更新相同，但有一个决定能否运行的区别：
+    ``update()`` 获取到 ``datetime.now(UTC)``，
+    因而总会请求尚在进行的交易时段，遭到提供方拒绝。
 
-    The end of the window is found rather than computed. It starts at
-    :func:`last_complete_daily_bar` and steps back a day at a time while the
-    provider refuses the window as incomplete, so the fetch lands on the newest
-    bar the vendor has actually published. A calendar rule cannot do this: the
-    placeholder row usually resolves a few hours after the close and sometimes
-    does not resolve at all, and both look identical from a date.
+    窗口终点靠查找，而非计算。它从 :func:`last_complete_daily_bar` 开始，
+    只要提供方因数据不完整而拒绝该窗口，就逐日向前回退，最终获取到供应商实际发布的最新 K 线。
+    日历规则无法完成这件事：占位行通常在收盘几小时后变为有效值，有时却始终不变，
+    仅看日期无法区分。
 
-    An error that is not the provider refusing the data - a network failure, an
-    unknown symbol - is raised immediately, and so is a refusal that survives
-    every candidate. The walk never retreats to a window that cannot extend the
-    stored panel, because a row the vendor has wrong *inside* the window would
-    otherwise be stepped over rather than reported.
+    若错误并非提供方拒绝数据，例如网络失败或未知标的，就立即抛出；
+    尝试全部候选窗口后仍被拒绝，也会抛出。
+    回退不会进入无法扩展已存面板的窗口，
+    否则供应商在窗口*内部*提供的错误行会被跳过，而非报告。
 
-    ``lookback_days`` of overlap is refetched and deduplicated on ``timestamp``,
-    so a bar the vendor revised after it was first stored is replaced rather than
-    duplicated.
+    重叠的 ``lookback_days`` 天会重新获取，并按 ``timestamp`` 去重，
+    因此供应商在首次保存后修订的 K 线会替换旧行，而非重复添加。
     """
     import polars as pl
 
@@ -484,12 +473,10 @@ def update_through_last_complete_bar(
     refusal: BaseException | None = None
     for step in range(max_retreat_days + 1):
         end = newest - dt.timedelta(days=step)
-        # The walk stops where it stops adding bars. Without this an invalid row
-        # *inside* the window - not the trailing one the retreat exists for - is
-        # bypassed by retreating past it: the shorter window validates, merges
-        # nothing the panel did not already have, and writes metadata saying the
-        # panel is current. A window that cannot extend the stored data is not an
-        # answer to a refusal, so the refusal stands.
+        # 无法再新增 K 线时就停止回退。否则，回退会越过窗口*内部*的无效行，
+        # 而它本来只应处理尾部无效行：较短窗口通过校验，却没有合并任何新增数据，
+        # 还会写入宣称面板已更新的元数据。无法扩展已有数据的窗口不能解决数据被拒绝的问题，
+        # 因此应保留该拒绝结果。
         if end <= last_stored:
             break
         try:
@@ -505,13 +492,11 @@ def update_through_last_complete_bar(
             raise refusal
         return stored.height
 
-    # A date bound is not proof that a shorter window carries a bar. Storage ending
-    # on a Friday and a bad row on the Monday leaves Sunday as a candidate end that
-    # is later than the last stored date and still returns nothing past Friday, so
-    # the walk would step over the bad row and report success. What the window
-    # returned is the only thing that settles it, and only for a window that was
-    # reached by retreating: with nothing refused, a fetch that carries no new
-    # timestamp may still carry a revision of one already stored.
+    # 日期边界不能证明较短窗口包含新 K 线。若存储止于周五，周一有错误行，
+    # 周日这个候选终点虽晚于最后保存日期，仍不会返回周五之后的数据，
+    # 回退便可能越过错误行并报告成功。只有窗口实际返回的内容才能判断，
+    # 而且这一检查只针对通过回退到达的窗口：若未发生拒绝，
+    # 没有新时间戳的获取结果仍可能包含对已存数据的修订。
     extends = not fresh.is_empty() and fresh["timestamp"].max() > latest_stored
     if refusal is not None and not extends:
         raise refusal
@@ -525,13 +510,11 @@ def update_through_last_complete_bar(
         return stored.height
     first, last = merged["timestamp"].min(), merged["timestamp"].max()
     updated_at = dt.datetime.now(dt.UTC)
-    # The block ml4t-data's own `update_manager._write_updated` writes, field for
-    # field. `preserve_metadata=True` keeps the rest of the load's block, so anything
-    # left out here still describes the initial load - `18_data_management` prints
-    # `last_updated`, and `BulkManager.get_stale_symbols` reads the nested
-    # `attributes.last_update` and treats a symbol with none as stale. Passing
-    # `last_updated=None` clears the inherited value so the commit's own fresh UTC
-    # stamp is what a reader gets.
+    # 与 ml4t-data 自身的 `update_manager._write_updated` 写入的区块逐字段一致。
+    # `preserve_metadata=True` 保留加载区块的其余内容，因此这里遗漏的字段仍会描述首次加载：
+    # `18_data_management` 打印 `last_updated`，`BulkManager.get_stale_symbols` 则读取嵌套的
+    # `attributes.last_update`，并将缺少该值的标的视为过时。
+    # 传入 `last_updated=None` 清除继承值，使读者获得本次存储提交新生成的 UTC 时间戳。
     storage.write(
         merged,
         key,

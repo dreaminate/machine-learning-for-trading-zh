@@ -14,47 +14,50 @@
 # ---
 
 # %% [markdown] tags=[]
-# # Multiple Testing and Selection Bias
+# <a id="multiple-testing-and-selection-bias"></a>
 #
-# **Docker image**: `ml4t`
+# # 多重检验与选择偏差
 #
-# **Chapter 7: Defining the Learning Task**
-# **Section Reference**: 7.4 - Search Accounting and Multiple Testing
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
+# **第 7 章：定义学习任务**
+# **对应正文**：第 7.4 节 - 搜索记账与多重检验
 #
-# This notebook addresses the **factor zoo problem**: when testing many signals,
-# even with proper inference, the "best" will be inflated by selection bias.
-# We cover FDR control and complexity-aware corrections.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# 1. Understand why selecting the highest IC inflates the estimate
-# 2. Apply Benjamini-Hochberg FDR for discovery control
-# 3. Use Rademacher complexity (RAS) for correlated factors
-# 4. Build a practical pipeline: HAC p-values → BH → discoveries
+# 本 notebook 处理**因子动物园问题**：测试大量信号时，即使单项推断方法正确，
+# “最佳”结果仍会因选择偏差而被抬高。内容包括 FDR 控制和考虑复杂度的校正方法。
 #
-# ## The Factor Zoo Problem
+# <a id="learning-objectives"></a>
 #
-# Harvey, Liu and Zhu (2016) counted several hundred factors published in the academic
-# literature by 2015. Testing that many candidates at a conventional significance level
-# means a double-digit number of false discoveries is the *expected* outcome even if not
-# one of the factors is real - the arithmetic is the candidate count times the level, and
-# it is printed later in this notebook against the parameters used here.
+# ## 学习目标
 #
-# Their recommendation is a materially stricter t-statistic threshold for declaring a new
-# factor; the thresholds they propose are printed under **Harvey et al. (2016)
-# Thresholds** below.
+# 1. 理解为什么选择最高 IC 会抬高估计值
+# 2. 应用 Benjamini-Hochberg FDR 控制误发现
+# 3. 使用 Rademacher 复杂度（RAS）处理相关因子
+# 4. 构建实用流程：HAC p 值 → BH → 发现结果
 #
-# ## Prerequisites
+# <a id="the-factor-zoo-problem"></a>
 #
-# - `06_ic_inference` - provides per-factor HAC inference whose p-values feed
-#   the BH/Holm/Rademacher corrections here.
-# - Familiarity with the family-wise error rate (FWER) and false discovery
-#   rate (FDR), and with the Sharpe ratio's distribution under selection.
+# ## 因子动物园问题
+#
+# Harvey、Liu 和 Zhu（2016）统计了截至 2015 年学术文献中发表的数百个因子。在常规显著性水平下检验如此多的候选因子，
+# 即使这些因子没有一个真实有效，*预期*也会出现两位数的误发现数量——计算方法是候选因子数乘以显著性水平，
+# 本 notebook 后文会根据这里采用的参数打印该结果。
+#
+# 他们建议使用严格得多的 t 统计量阈值来宣布发现新因子；其建议阈值会在下方的**Harvey 等人（2016）阈值**一节打印。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置知识
+#
+# - `06_ic_inference`：提供逐因子的 HAC 推断，其 p 值用于这里的 BH/Holm/Rademacher 校正。
+# - 熟悉家族错误率（FWER）、错误发现率（FDR），以及经过选择后的 Sharpe 比率分布。
 
 # %% tags=[]
-"""Multiple Testing - Bonferroni, FDR, and deflated Sharpe corrections for strategy evaluation."""
+"""多重检验：用于策略评估的 Bonferroni、FDR 和去膨胀 Sharpe 校正。"""
 
 from __future__ import annotations
 
@@ -85,16 +88,16 @@ from scipy import stats
 from data import load_etfs
 from utils.paths import get_chapter_dir
 from utils.reproducibility import set_global_seeds
-from utils.style import (  # importing utils.style activates the ml4t Plotly template
+from utils.style import (  # 导入 utils.style 时会激活 ml4t 的 Plotly 模板
     COLORS,
     show_plotly_with_alt,
 )
 
 # %% tags=["parameters"]
 SEED = 42
-# Resolved from the chapter, not the working directory: the runner sets cwd to the chapter
-# dir, so a repo-relative literal writes the publication artifact one level too deep and
-# the book figure pipeline keeps reading an older copy at the intended path.
+# 根据章节目录解析，而非根据当前工作目录：运行器会将 cwd 设为章节目录，
+# 因此仓库相对路径的字面量会把出版图表文件写到多一层目录中，
+# 书籍图表流水线仍会读取目标路径中的旧文件。
 OUTPUT_DIR = get_chapter_dir(7) / "output"
 N_FACTORS = 100
 N_PERIODS = 252
@@ -106,9 +109,9 @@ N_TRUE_ZOO = 15
 N_PERIODS_ZOO = 1260
 N_ASSETS_ZOO = 100
 ETF_START_DATE = "2010-01-01"
-ETF_LABEL_HORIZON = 5  # drives both the fwd return and its HAC truncation
-# The synthetic panels draw each period independently, so their labels do not overlap.
-# Declaring a one-period horizon states that, rather than leaving the library to guess.
+ETF_LABEL_HORIZON = 5  # 同时决定前瞻收益期限和 HAC 滞后截断长度
+# 合成面板的各期独立抽样，因此标签不会重叠。
+# 明确声明单期标签，避免让库自行推断。
 NON_OVERLAPPING = 1
 N_RAD_ETF = 5000
 N_STRATEGIES_DSR = 50
@@ -121,31 +124,33 @@ set_global_seeds(SEED)
 
 
 # %% [markdown] tags=[]
-# ## The Selection Bias Problem
+# <a id="the-selection-bias-problem"></a>
 #
-# When testing N factors and keeping the highest-scoring one:
-# - **Observed IC**: max(IC₁, IC₂, ..., ICₙ)
-# - **True IC**: Often much lower
+# ## 选择偏差问题
 #
-# Under the null (all factors are noise), the expected maximum is:
+# 测试 N 个因子并保留得分最高的一个时：
+# - **观测 IC**：max(IC₁, IC₂, ..., ICₙ)
+# - **真实 IC**：通常要低得多
+#
+# 在全部因子均为噪声的零假设下，最大值的期望约为：
 #
 # $$E[\max IC] \approx \sqrt{2 \ln N} \times \sigma_{IC}$$
 #
-# This is the "expected best by chance" - the selection bias.
+# 这就是偶然情况下预期出现的最佳结果，即选择偏差。
 
 # %% tags=[]
-# Simulate the selection bias problem with synthetic factors
+# 使用合成因子模拟选择偏差问题
 rng = np.random.default_rng(42)
 
 n_factors = N_FACTORS
 n_periods = N_PERIODS
 n_assets = N_ASSETS
 
-# Generate factors - ALL are noise (no true predictive power)
+# 生成因子；全部为噪声，不具备真实预测力
 factor_signals = rng.standard_normal((n_periods, n_assets, n_factors))
 forward_returns = rng.standard_normal((n_periods, n_assets)) * 0.02
 
-# Compute IC for each factor
+# 计算各因子的 IC
 observed_ics = []
 ic_series_all = []
 
@@ -162,12 +167,12 @@ observed_ics = np.array(observed_ics)
 ic_series_all = np.array(ic_series_all)
 
 # %% tags=[]
-# The "best" factor by IC
+# 按 IC 选出的“最佳”因子
 best_idx = np.argmax(observed_ics)
 best_ic = observed_ics[best_idx]
 
-# Expected max under null: sqrt(2 * ln(N)) * std(IC)
-# Note: We use the observed IC std as an estimate of sigma_IC
+# 零假设下预期最大值：sqrt(2 * ln(N)) * std(IC)
+# 注意：使用观测 IC 标准差估计 sigma_IC
 ic_std = np.std(observed_ics)
 expected_max_null = np.sqrt(2 * np.log(n_factors)) * ic_std
 
@@ -199,7 +204,7 @@ print(
 )
 
 # %% tags=[]
-# Visualize selection bias
+# 可视化选择偏差
 fig = go.Figure()
 
 fig.add_trace(
@@ -246,17 +251,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# The distribution is centred on zero because that is the truth about every factor in it.
-# What the marked line shows is the maximum of a hundred draws from that distribution, and
-# a maximum is not an estimate of the thing being maximised over. Reporting the selected
-# factor's IC as its IC is the whole of the selection-bias problem: nothing was
-# mismeasured, and the number is still wrong, because the selection step is not in it.
+# 由于分布中的每个因子都是真正的零，整个分布以零为中心。标记线显示的是从该分布抽取 100 次后得到的最大值；
+# 最大值并不是被最大化对象本身的估计值。把选中因子的 IC 当作该因子的真实 IC 来报告，就是选择偏差问题的全部所在：
+# 没有任何量被测错，但这个数值仍然不对，因为它没有计入选择步骤。
 
 # %% [markdown] tags=[]
-# ### Publication Figure Artifact
+# <a id="publication-figure-artifact"></a>
 #
-# The book figure for this section reads a compact NumPy artifact so formatting
-# changes do not rerun the null simulation.
+# ### 出版图表中间产物
+#
+# 本节书中图表读取紧凑 NumPy 中间产物，因此修改格式时无需重新运行零假设模拟。
 
 # %% tags=[]
 
@@ -336,29 +340,26 @@ figure_7_6_artifact = write_figure_7_6_artifact()
 print(f"Wrote publication figure artifact: {figure_7_6_artifact}")
 
 # %% [markdown] tags=[]
-# ## Benjamini-Hochberg FDR Control
+# <a id="benjamini-hochberg-fdr-control"></a>
 #
-# **False Discovery Rate (FDR)** controls the expected proportion of false
-# discoveries among rejections:
+# ## Benjamini-Hochberg FDR 控制
+#
+# **错误发现率（FDR）**控制全部拒绝结果中误发现的期望占比：
 #
 # $$FDR = E\left[\frac{\text{False Positives}}{\text{All Discoveries}}\right]$$
 #
-# The BH procedure:
-# 1. Sort p-values: p₍₁₎ ≤ p₍₂₎ ≤ ... ≤ p₍ₙ₎
-# 2. Find largest k where p₍ₖ₎ ≤ (k/n) × α
-# 3. Reject hypotheses 1, 2, ..., k
+# BH 流程如下：
+# 1. 排序 p 值：p₍₁₎ ≤ p₍₂₎ ≤ ... ≤ p₍ₙ₎
+# 2. 找到满足 p₍ₖ₎ ≤ (k/n) × α 的最大 k
+# 3. 拒绝第 1、2、...、k 个假设
 
 # %% [markdown] tags=[]
-# The p-values below are HAC-adjusted rather than naive. The correction procedures that
-# follow take p-values as given, so feeding them naive ones would leave the dependence
-# problem from `06_ic_inference` untouched and simply carry it through the correction.
+# 下方的 p 值经过 HAC 调整，而非使用朴素估计。后续校正程序会直接使用输入的 p 值，因此若输入朴素 p 值，
+# `06_ic_inference` 中的依赖问题就不会得到处理，而是会直接带入校正结果。
 #
-# Every HAC call on a synthetic panel passes `NON_OVERLAPPING`, because these panels draw
-# each period independently and their labels therefore do not overlap. That is a claim
-# about the data, and it is worth making explicitly: omitting the argument leaves the
-# library to infer the bandwidth from sample size alone and to warn that it may be
-# anti-conservative, which is the right warning for real overlapping labels and the wrong
-# one here. The ETF search later in the notebook passes its actual horizon instead.
+# 对合成面板的每次 HAC 调用都传入 `NON_OVERLAPPING`，因为这些面板的各期是独立生成的，因此标签不会重叠。这是对数据性质的判断，值得明确说明：
+# 若省略该参数，库会仅根据样本量推断带宽，并警告该估计可能不够保守；对于真实的重叠标签，这个警告是正确的，但在这里并不适用。
+# 本 notebook 后面的 ETF 搜索则会传入实际期限。
 
 # %% tags=[]
 p_values = []
@@ -368,10 +369,10 @@ for f in range(n_factors):
 
 p_values = np.array(p_values)
 
-# Apply Benjamini-Hochberg
+# 应用 Benjamini-Hochberg
 bh_result = benjamini_hochberg_fdr(p_values, alpha=0.05, return_details=True)
 
-# Count discoveries
+# 统计发现数量
 naive_significant = np.sum(p_values < 0.05)
 bh_significant = np.sum(bh_result["rejected"])
 
@@ -386,10 +387,10 @@ print(
 )
 
 # %% tags=[]
-# Visualize BH procedure
+# 可视化 BH 流程
 fig = make_subplots(rows=1, cols=2, subplot_titles=["P-Value Distribution", "BH Procedure"])
 
-# P-value histogram (should be uniform under null)
+# p 值直方图；零假设下应近似均匀分布
 fig.add_trace(
     go.Histogram(
         x=p_values,
@@ -403,7 +404,7 @@ fig.add_trace(
 
 fig.add_vline(x=0.05, line_dash="dash", line_color=COLORS["amber"], row=1, col=1)
 
-# BH procedure visualization
+# BH 流程可视化
 sorted_idx = np.argsort(p_values)
 sorted_p = p_values[sorted_idx]
 ranks = np.arange(1, n_factors + 1)
@@ -458,16 +459,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ### Holm-Bonferroni FWER Control
+# <a id="holm-bonferroni-fwer-control"></a>
 #
-# BH controls **FDR** (the expected proportion of false discoveries among rejections).
-# Holm-Bonferroni controls **FWER** (the probability of making *any* false discovery).
+# ### Holm-Bonferroni FWER 控制
 #
-# Use FWER when even one false positive is unacceptable - e.g., deploying a new
-# strategy that incurs real capital risk.
+# BH 控制 **FDR**，即拒绝结果中误发现的期望占比。
+# Holm-Bonferroni 控制 **FWER**，即出现*任意一次*误发现的概率。
+#
+# 若任何一个假阳性都不可接受，就应使用 FWER；例如，部署一项会承担真实资金风险的新策略时。
 
 # %% tags=[]
-# Apply Holm-Bonferroni to the same p-values
+# 对相同的 p 值应用 Holm-Bonferroni 校正
 holm_result = holm_bonferroni(p_values, alpha=0.05)
 holm_significant = np.sum(holm_result["rejected"])
 
@@ -487,49 +489,44 @@ print(
 )
 
 # %% [markdown] tags=[]
-# ## Rademacher Complexity (RAS)
+# <a id="rademacher-complexity-ras"></a>
 #
-# When factors are correlated, Rademacher complexity provides a sharper bound
-# than assuming independence. The RAS (Rademacher Anti-Serum) adjustment
-# accounts for the actual complexity of the hypothesis class.
+# ## Rademacher 复杂度（RAS）
 #
-# Key insight: Testing 100 variants of the same factor is less risky than
-# testing 100 truly independent factors.
+# 当因子相互相关时，Rademacher 复杂度比独立性假设给出更紧的界限。
+# RAS（Rademacher Anti-Serum）调整会计入假设类的实际复杂度。
+#
+# 同一因子的 100 个相关变体，其有效搜索复杂度低于 100 个相互独立的因子。
 
 # %% [markdown] tags=[]
-# ### Two scales, and why the distinction matters
+# <a id="two-scales-and-why-the-distinction-matters"></a>
 #
-# Rademacher complexity is estimated from a matrix of per-period performances, and
-# **it comes out in whatever units that matrix is in**. Two different questions here
-# need two different scales, and mixing them is a silent error:
+# ### 两种尺度，以及区分二者的原因
 #
-# - *How correlated is this candidate set?* Compare $\hat{R}$ to Massart's bound
-#   $\sqrt{2\log N / T}$. Massart bounds the maximum of $N$ **standardized** means,
-#   so this comparison is only meaningful on standardized ICs.
-# - *How much do I deduct from an observed IC?* The RAS bound
+# Rademacher 复杂度根据逐期表现矩阵估计，**结果单位由该矩阵本身的单位决定**。这里有两个不同的问题，需要使用不同的尺度；混用会造成不易察觉的错误：
+#
+# - *候选集合有多相关？* 将 $\hat{R}$ 与 Massart 界 $\sqrt{2\log N / T}$ 比较。Massart 界限制了 $N$ 个**标准化**均值的最大值，
+#   因此只有对标准化 IC 进行比较才有意义。
+# - *应该从观测 IC 中扣除多少？* RAS 界限
 #   $\theta_N \ge \hat{\theta}_N - 2\hat{R} - 2\kappa\sqrt{\log(2/\delta)/T}$
-#   subtracts $2\hat{R}$ from an IC, so here $\hat{R}$ must be in **IC units**.
+#   会从 IC 中扣除 $2\hat{R}$，因此这里的 $\hat{R}$ 必须以 **IC 单位**表示。
 #
-# Standardizing divides each factor's column by its own **per-period** IC standard
-# deviation - the dispersion of that factor's IC across dates, not the dispersion of
-# the averaged ICs across factors. The two differ by more than an order of magnitude
-# here, and the cell below prints both so the conversion is checkable rather than
-# asserted. Feeding the standardized $\hat{R}$ into the adjustment would deduct a
-# penalty many times larger than any IC in the set - the bound would reject
-# everything, and would do so no matter what the data said.
+# 标准化会将每个因子对应的列除以该因子**逐期** IC 的标准差——即该因子的 IC 在各日期间的离散程度，而不是不同因子平均 IC 之间的离散程度。
+# 这里两者相差超过一个数量级，下方单元会同时打印两者，使换算结果可以核对，而不只是口头断言。若将标准化尺度的 $\hat{R}$ 用于校正，
+# 扣除的惩罚会比集合中的任何 IC 大很多倍：界限会拒绝所有因子，无论数据如何都一样。
 
 # %% tags=[]
-# Compute Rademacher complexity on both scales
-ic_matrix = ic_series_all.T  # Shape: (T, N)
+# 在两种尺度上计算 Rademacher 复杂度
+ic_matrix = ic_series_all.T  # 形状：(T, N)
 ic_matrix_norm = (ic_matrix - np.mean(ic_matrix, axis=0)) / np.std(ic_matrix, axis=0, ddof=1)
 
 n_rad_sims = N_RAD_SIMS
-# Standardized: comparable to Massart, answers "how correlated is the candidate set?"
+# 标准化尺度：可与 Massart 界限比较，回答“候选集合有多相关？”
 R_hat_norm = rademacher_complexity(ic_matrix_norm, n_simulations=n_rad_sims, random_state=42)
-# Raw IC units: the scale the RAS deduction below is applied on
+# 原始 IC 单位：下方 RAS 惩罚所使用的尺度
 R_hat = rademacher_complexity(ic_matrix, n_simulations=n_rad_sims, random_state=42)
 
-# Massart's bound (theoretical max for independent factors)
+# Massart 界限，即因子相互独立时的理论最大值
 massart_bound = np.sqrt(2 * np.log(n_factors) / n_periods)
 
 print(
@@ -558,37 +555,23 @@ print(
 )
 
 # %% [markdown] tags=[]
-# A ratio near one means the factors are nearly independent and the full multiple-testing
-# penalty applies. A ratio well below one signals correlation among the candidates, so the
-# effective hypothesis count is lower than the nominal count.
+# 比率接近 1 表示因子几乎相互独立，因此应采用完整的多重检验惩罚。比率远低于 1 表明候选因子之间存在相关性，有效假设数低于名义假设数。
 #
-# The RAS penalty is an absolute deduction - twice the Rademacher average plus the
-# estimation term - rather than a proportional shrinkage, so the cells below report both
-# components and the resulting lower bound. Significance follows the library's own
-# convention: an adjusted IC above zero.
+# RAS 惩罚是绝对扣减——两倍 Rademacher 平均值加上估计项——而不是按比例收缩，因此下方单元会报告这两个组成部分和最终下界。显著性沿用库本身的约定：调整后的 IC 大于零。
 
 # %% [markdown] tags=[]
-# `kappa` is the bound the concentration (Hoeffding) term needs, and it bounds the
-# *per-period* IC observations that get averaged - not the averaged IC. That is the same
-# units confusion as the complexity term above, one term to the right, and it is easy to
-# make because the averaged ICs are tiny: their magnitudes invite a small kappa, while a
-# per-period Spearman IC is supported on the whole interval from minus one to one.
+# `kappa` 是集中不等式（Hoeffding）项所需的界限，它约束的是参与平均的*逐期* IC 观测值，而不是平均后的 IC。这与上方复杂度项存在同样的单位混淆，
+# 而且很容易发生：平均 IC 的数值很小，容易让人选取较小的 kappa；但逐期 Spearman IC 的取值范围是 -1 到 1。
 #
-# **The reported bound uses the full Spearman support.** Hoeffding needs a bound fixed
-# *before* the data is seen. The observed sample maximum is a function of the same sample
-# the bound is being computed on, so substituting it does not give a conservative bound
-# with a smaller constant - it gives no valid coverage guarantee at all, and the
-# "significant" flag downstream would then mean nothing.
+# **报告的界限使用 Spearman 的完整取值范围。** Hoeffding 要求在观察数据*之前*就确定界限。观测样本最大值取决于正在用来计算界限的同一批样本，
+# 因此代入该值并不能以更小常数得到保守界限，而是完全无法保证覆盖率；下游的“显著”标记也就没有意义。
 #
-# The empirical maximum is computed too and shown beside it as a **sensitivity calculation
-# only**: the size of the estimation term if one were willing to assume the observed range
-# persists. No significance claim is read off that row. It is here because the gap between
-# the two is the honest cost of a distribution-free bound on one year of data, and that
-# cost is invisible if only one value is shown.
+# 同时也会计算并列出经验最大值，但它**仅用于敏感性分析**：展示假设观测范围持续不变时估计项的大小。不能根据这一行作出显著性结论。
+# 之所以列出它，是因为两者之间的差距反映了在一年数据上使用无分布假设界限所付出的实际代价；若只显示一个数值，这项代价就会被隐藏。
 
 # %% tags=[]
-KAPPA = 1.0  # Spearman IC support: valid without assumptions, and used for inference
-kappa_empirical = float(np.max(np.abs(ic_matrix)))  # sensitivity only, data-dependent
+KAPPA = 1.0  # Spearman IC 取值范围；无需额外假设，可用于推断
+kappa_empirical = float(np.max(np.abs(ic_matrix)))  # 仅用于敏感性分析，依赖数据
 
 ras = ras_ic_adjustment(
     observed_ic=observed_ics,
@@ -627,7 +610,7 @@ print(
 )
 adjusted_ics = ras.adjusted_values
 
-# Both components are printed: which dominates depends on kappa, N and T.
+# 同时打印两个组成部分；哪一项占主导取决于 kappa、N 和 T。
 n_positive_raw = int(np.sum(observed_ics > 0))
 
 print(
@@ -654,43 +637,28 @@ print(
 )
 
 # %% [markdown] tags=[]
-# All 100 factors are pure noise, and the RAS lower bound reflects that: no factor's
-# conservative lower bound clears zero, though a good many show a positive raw IC by
-# chance. The penalty is an absolute deduction in IC units, not a percentage haircut
-# on each IC, and it has two parts. The data-snooping term $2\hat{R}$ is the price of
-# having searched the candidate set at all; the estimation term
-# $2\kappa\sqrt{\log(2/\delta)/T}$ is the price of a finite sample.
+# 100 个因子全是噪声，RAS 下界也反映了这一点：没有任何因子的保守下界高于零，尽管不少因子因偶然因素而得到正的原始 IC。该惩罚是在 IC 单位上的绝对扣减，
+# 而非按比例缩小每个 IC；它由两部分组成。数据窥探项 $2\hat{R}$ 是进行候选集合搜索所付出的代价；估计项
+# $2\kappa\sqrt{\log(2/\delta)/T}$ 则是有限样本带来的代价。
 #
-# Both terms are now on the IC scale, so their sizes can be compared and the
-# comparison means something - read them off the table above rather than from here,
-# because which one dominates is not a fixed fact about the method. It moves with
-# $\kappa$, with $N$ and with $T$: the search term scales with the number and
-# correlation of the candidates, the estimation term with $\kappa/\sqrt{T}$. On this
-# panel - a distribution-free $\kappa$ and a single year of data - the finite sample
-# is much the more expensive of the two. Lengthen the sample or widen the candidate
-# set and that ordering changes.
+# 现在两项都使用 IC 单位，因此可以比较其大小，而且这种比较有意义——应查看上方表格中的数值，而不是在这里直接下结论，因为哪一项占主导并不是方法本身的固定性质。
+# 它会随 $\kappa$、$N$ 和 $T$ 变化：搜索项取决于候选数量及其相关性，估计项则随 $\kappa/\sqrt{T}$ 变化。在这个面板中，采用无分布假设的 $\kappa$ 且仅有一年数据时，
+# 有限样本造成的代价明显更大。延长样本或扩大候选集合后，二者的大小顺序就会改变。
 #
-# This paragraph has now been written wrong twice, in both directions, which is the
-# argument for printing the components instead of narrating them: an ordering asserted in
-# prose outlives the re-run that invalidates it.
+# 这段文字此前已经写错过两次，且方向相反；这正说明应打印各组成项，而不是用叙述代替数值：正文中断言的大小顺序，可能在重新运行并推翻它之后仍然留着。
 #
-# Read against the largest observed IC, the total deduction is many times that IC -
-# enough to sink every candidate, which is correct, because every candidate here is noise
-# by construction.
+# 与观测到的最大 IC 相比，总扣减额大出许多倍，足以压低所有候选因子。这是正确的，因为这里按构造生成的每个候选因子都是噪声。
 #
-# The point of putting the complexity in IC units is that the comparison becomes a
-# statement about the data at all. On the standardized scale the search penalty alone was
-# an order of magnitude larger than the largest IC in the set, printed above, and it would
-# have rejected everything whatever the ICs were. A bound that returns the same answer for
-# every input is not measuring anything.
+# 将复杂度转换为 IC 单位，比较结果才真正能说明数据情况。在标准化尺度上，单独的搜索惩罚就比上方打印的集合中最大 IC 大一个数量级，因而无论 IC 取值如何都会拒绝全部候选。
+# 对任何输入都返回相同结论的界限，并没有测量任何东西。
 
 # %% [markdown] tags=[]
-# ## Harvey et al. (2016) Thresholds
+# <a id="harvey-et-al-2016-thresholds"></a>
 #
-# Based on the factor zoo of several hundred published factors, Harvey et al. recommend
-# stricter t-statistic thresholds for declaring a new factor than the one a single test
-# would use. They are declared and printed below rather than typed into prose, because the
-# cells that follow apply them and the two should not be able to drift apart.
+# ## Harvey 等人（2016）阈值
+#
+# 基于数百个已发表因子构成的因子动物园，Harvey 等人建议，宣布发现新因子时采用的 t 统计量阈值应比单次检验严格得多。下方会明确声明并打印这些阈值，
+# 而不是只在正文中提及，因为后续单元会实际应用它们，二者不应出现偏差。
 
 # %% tags=["results"]
 HARVEY_THRESHOLDS = (
@@ -712,7 +680,7 @@ print(
 )
 
 # %% tags=[]
-# Simulate factor zoo scenario
+# 模拟因子动物园情形
 n_factors_zoo = N_FACTORS_ZOO
 n_true = N_TRUE_ZOO
 n_periods_zoo = N_PERIODS_ZOO
@@ -726,16 +694,16 @@ print(
 )
 
 # %% tags=[]
-# Generate factor signals and returns
+# 生成因子信号和收益
 rng_zoo = np.random.default_rng(123)
 factor_signals_zoo = rng_zoo.standard_normal((n_periods_zoo, n_assets_zoo, n_factors_zoo))
 
-# Returns = base noise + contribution from true factors only
+# 收益率 = 基础噪声 + 仅来自真实因子的贡献
 base_returns = rng_zoo.standard_normal((n_periods_zoo, n_assets_zoo)) * 0.02
 true_signal = factor_signals_zoo[:, :, :n_true].sum(axis=2) * true_ic * 0.01
 forward_returns_zoo = base_returns + true_signal
 
-# Compute IC and HAC p-values
+# 计算 IC 和 HAC p 值
 zoo_results = []
 is_true_factor = np.array([f < n_true for f in range(n_factors_zoo)])
 
@@ -760,15 +728,15 @@ for f in range(n_factors_zoo):
 zoo_df = pl.DataFrame(zoo_results)
 
 # %% tags=[]
-# Apply different thresholds
+# 应用不同的阈值
 alpha = 0.05
 
-# Naive: t > 2.0
+# 直接阈值：t > 2.0
 naive_sig = zoo_df.filter(pl.col("t_stat_hac").abs() > 2.0)
 naive_tp = naive_sig.filter(pl.col("is_true")).height
 naive_fp = naive_sig.filter(~pl.col("is_true")).height
 
-# Harvey threshold: t > 3.0
+# Harvey 阈值：t > 3.0
 harvey_sig = zoo_df.filter(pl.col("t_stat_hac").abs() > 3.0)
 harvey_tp = harvey_sig.filter(pl.col("is_true")).height
 harvey_fp = harvey_sig.filter(~pl.col("is_true")).height
@@ -780,7 +748,7 @@ bh_significant = bh_zoo["rejected"]
 bh_tp = np.sum(bh_significant & is_true_factor)
 bh_fp = np.sum(bh_significant & ~is_true_factor)
 
-# Holm-Bonferroni (FWER control)
+# Holm-Bonferroni（FWER 控制）
 holm_zoo = holm_bonferroni(p_values_zoo, alpha=0.05)
 holm_significant_zoo = np.array(holm_zoo["rejected"])
 holm_tp = np.sum(holm_significant_zoo & is_true_factor)
@@ -788,7 +756,7 @@ holm_fp = np.sum(holm_significant_zoo & ~is_true_factor)
 
 
 def _fdr(fp, total):
-    """Compute realized false discovery rate as false positives / total discoveries."""
+    """按误报数与发现总数的比值计算已实现误发现率。"""
     return round(fp / total, 3) if total > 0 else 0.0
 
 
@@ -813,12 +781,12 @@ print(
 )
 
 # %% tags=[]
-# Visualize factor zoo results
+# 可视化因子动物园模拟结果
 fig = make_subplots(
     rows=1, cols=2, subplot_titles=["t-Statistic Distribution", "Method Comparison"]
 )
 
-# t-stat distribution
+# t 统计量分布
 t_stats = zoo_df["t_stat_hac"].to_numpy()
 true_mask = is_true_factor
 
@@ -846,7 +814,7 @@ fig.add_trace(
     col=1,
 )
 
-# Threshold lines with annotations
+# 带注释的阈值线
 for thresh, label, color in [(2.0, "t=2.0", COLORS["amber"]), (3.0, "t=3.0", COLORS["blue"])]:
     for sign in [1, -1]:
         fig.add_vline(x=sign * thresh, line_dash="dash", line_color=color, row=1, col=1)
@@ -864,7 +832,7 @@ for thresh, label, color in [(2.0, "t=2.0", COLORS["amber"]), (3.0, "t=3.0", COL
         col=1,
     )
 
-# Method comparison - colorblind-safe blue/orange
+# 方法对比，使用色盲友好配色：蓝色/橙色
 methods = ["Naive (t>2)", "Harvey (t>3)", "BH-FDR", "Holm-Bonf"]
 tp_counts = [naive_tp, harvey_tp, bh_tp, holm_tp]
 fp_counts = [naive_fp, harvey_fp, bh_fp, holm_fp]
@@ -917,17 +885,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# ## Practical Pipeline
+# <a id="practical-pipeline"></a>
 #
-# The recommended workflow for evaluating many factors:
+# ## 实用流程
 #
-# 1. **Compute HAC-adjusted p-values** for each factor
-# 2. **Apply BH-FDR** to control false discovery rate
-# 3. **Report adjusted p-values** alongside discoveries
-# 4. **Consider RAS** if factors are correlated (e.g., parameter variants)
+# 评估大量因子时，建议采用以下流程：
+#
+# 1. 为每个因子**计算 HAC 调整后的 p 值**
+# 2. **应用 BH-FDR** 控制误发现率
+# 3. 报告发现结果时同时给出**调整后的 p 值**
+# 4. 因子相互相关时考虑使用 **RAS**，例如同一参数的多个变体
 
 # %% tags=[]
-# Build discovery table
+# 构建发现结果表
 discovery_df = zoo_df.with_columns(
     [
         pl.Series("bh_rejected", bh_zoo["rejected"]),
@@ -935,7 +905,7 @@ discovery_df = zoo_df.with_columns(
     ]
 )
 
-# Filter to discoveries
+# 筛选发现结果
 discoveries = discovery_df.filter(pl.col("bh_rejected")).sort("mean_ic", descending=True)
 
 print(f"BH-FDR discoveries: {discoveries.height}/{n_factors_zoo} factors")
@@ -956,21 +926,20 @@ else:
     )
 
 # %% [markdown] tags=[]
-# ### Exploration vs. Confirmation Pass
+# <a id="exploration-vs-confirmation-pass"></a>
 #
-# The chapter's *Separate exploration from confirmation* section recommends splitting
-# evaluation into two passes:
+# ### 探索与确认两阶段
 #
-# 1. **Exploration**: screen all candidates on the first portion of data,
-#    promote based on fold stability rather than peak performance.
-# 2. **Confirmation**: re-evaluate only promoted candidates on held-out data
-#    with a reduced comparison set.
+# 章节的*探索与确认分开进行*一节建议将评估拆为两个阶段：
 #
-# The confirmation pass controls FDR more tightly because the search set
-# shrinks to only the promoted candidates.
+# 1. **探索**：在前一部分数据上筛查全部候选，
+#    根据各折稳定性而不是峰值表现决定晋级
+# 2. **确认**：只在留出数据上重新评估晋级候选，并缩小比较集合
+#
+# 确认阶段的搜索集合仅包含晋级候选，因此可以更严格地控制 FDR。
 
 # %% tags=[]
-# Split zoo data into exploration (first 80%) and confirmation (last 20%)
+# 将因子动物园数据拆分为探索集（前 80%）和确认集（后 20%）
 n_explore = int(n_periods_zoo * 0.8)
 
 explore_signals = factor_signals_zoo[:n_explore]
@@ -978,7 +947,7 @@ explore_returns = forward_returns_zoo[:n_explore]
 confirm_signals = factor_signals_zoo[n_explore:]
 confirm_returns = forward_returns_zoo[n_explore:]
 
-# Exploration pass: compute IC and HAC p-values for ALL factors
+# 探索阶段：为全部因子计算 IC 和 HAC p 值
 explore_p_values = np.zeros(n_factors_zoo)
 explore_ics = np.zeros(n_factors_zoo)
 
@@ -991,12 +960,12 @@ for f in range(n_factors_zoo):
     explore_p_values[f] = hac["p_value"]
     explore_ics[f] = np.mean(ics)
 
-# BH on exploration pass (full search set)
+# 在完整搜索集合上对探索结果应用 BH
 explore_bh = benjamini_hochberg_fdr(explore_p_values, alpha=0.10, return_details=True)
 promoted_idx = np.where(explore_bh["rejected"])[0]
 
 # %% tags=[]
-# Confirmation pass: re-evaluate ONLY promoted candidates
+# 确认阶段：仅重新评估晋级的候选因子
 if len(promoted_idx) > 0:
     confirm_p_values = np.zeros(len(promoted_idx))
     confirm_ics = np.zeros(len(promoted_idx))
@@ -1010,12 +979,12 @@ if len(promoted_idx) > 0:
         confirm_p_values[i] = hac["p_value"]
         confirm_ics[i] = np.mean(ics)
 
-    # BH on confirmation pass (reduced search set)
+    # 在缩小后的搜索集合上对确认结果应用 BH
     confirm_bh = benjamini_hochberg_fdr(confirm_p_values, alpha=0.05, return_details=True)
     confirmed_mask = confirm_bh["rejected"]
     confirmed_idx = promoted_idx[confirmed_mask]
 
-    # Count true/false positives at each stage
+    # 统计各阶段的真阳性和假阳性
     explore_tp = np.sum(is_true_factor[promoted_idx])
     explore_fp = len(promoted_idx) - explore_tp
     confirm_tp = np.sum(is_true_factor[confirmed_idx])
@@ -1039,33 +1008,24 @@ else:
     print("No candidates promoted from exploration pass")
 
 # %% [markdown] tags=[]
-# The confirmation pass operates on a smaller search set (only the promoted
-# candidates), so BH corrections are less aggressive. At the same time, using
-# held-out data prevents the double-dipping that inflates exploration-pass
-# discovery rates. This two-pass workflow is the practical implementation of
-# the "separate exploration from confirmation" principle the chapter sets out.
+# 确认阶段只在较小的搜索集合（晋级候选）上运行，因此 BH 校正不会那么严苛。同时，使用留出数据可以防止重复使用数据，避免抬高探索阶段的发现率。
+# 这两阶段流程是对章节所述“探索与确认分开进行”原则的实际落实。
 
 # %% [markdown] tags=[]
-# ### Applied Example: ETF Feature Search
+# <a id="applied-example-etf-feature-search"></a>
 #
-# The HAC call in the search below passes `label_horizon`, because the forward return is
-# sampled daily over a multi-day window and this IC series is therefore overlapping.
-# Without it the library picks the truncation from the sample size alone, which is the
-# defect `06_ic_inference` corrects. The synthetic factor zoos earlier in this notebook
-# draw their periods independently, so the automatic rule is right for those and only for
-# those.
+# ### 应用示例：ETF 特征搜索
 #
-# The synthetic simulations above use known ground truth to verify the
-# corrections work. Now we apply the same pipeline to real features on
-# the ETF universe - the same data used in notebooks 05, 06, and 08.
+# 下方搜索中的 HAC 调用会传入 `label_horizon`，因为前瞻收益在多日窗口内按日采样，因此 IC 序列会重叠。若不传入该参数，库就只会根据样本量选择截断长度，
+# 这正是 `06_ic_inference` 所修正的问题。此前 notebook 中的合成因子模拟按期独立抽样，因此自动规则只适用于那些合成数据。
 #
-# We compute 13 candidate features (momentum at 6 lookbacks, reversal
-# at 3 horizons, realized volatility, and volume ratios) and test each
-# for IC significance with HAC inference. After BH-FDR correction for
-# 13 simultaneous tests, how many survive?
+# 上方的合成模拟使用已知的真实答案来验证校正方法是否有效。现在，我们将相同流程用于 ETF 资产池中的真实特征；这些数据也用于 notebook 05、06 和 08。
+#
+# 一共计算 13 个候选特征，包括 6 个回看期的动量、3 个期限的反转、已实现波动率和成交量比率，并使用 HAC 推断检验各自 IC 的显著性。
+# 对 13 项同时检验执行 BH-FDR 校正后，还有多少特征可以保留？
 
 # %% tags=[]
-# Load ETF data and compute candidate features
+# 加载 ETF 数据并计算候选特征
 etfs_real = load_etfs()
 etf_start = datetime.strptime(ETF_START_DATE, "%Y-%m-%d")
 etf_end = datetime(2024, 1, 1)
@@ -1132,7 +1092,7 @@ print(
 print(f"Candidate features: {len(FEAT_COLS)}")
 
 # %% tags=[]
-# Cross-sectional IC with HAC inference for each feature
+# 为每个特征计算经过 HAC 推断的横截面 IC
 groups = panel.partition_by("timestamp", as_dict=True)
 
 etf_test_results = []
@@ -1150,7 +1110,7 @@ for col, name in FEAT_COLS.items():
         if not np.isnan(rho):
             ics.append(rho)
 
-    # Horizon-aware truncation; see the markdown above this cell.
+    # 与期限匹配的截断长度；详见此单元上方的说明。
     hac = compute_ic_hac_stats(ics, label_horizon=ETF_LABEL_HORIZON)
     etf_test_results.append(
         {"feature": name, "ic": hac["mean_ic"], "t_hac": hac["t_stat"], "p_hac": hac["p_value"]}
@@ -1158,12 +1118,12 @@ for col, name in FEAT_COLS.items():
     all_ic_series.append(ics)
 
 # %% tags=[]
-# Apply BH-FDR, Holm-Bonferroni, and Rademacher analysis
+# 应用 BH-FDR、Holm-Bonferroni 和 Rademacher 分析
 etf_p = np.array([r["p_hac"] for r in etf_test_results])
 etf_bh = benjamini_hochberg_fdr(etf_p, alpha=0.05, return_details=True)
 etf_holm = holm_bonferroni(etf_p, alpha=0.05)
 
-# Rademacher complexity on the correlated IC matrix
+# 在相关 IC 矩阵上计算 Rademacher 复杂度
 min_len = min(len(s) for s in all_ic_series) if all_ic_series else 0
 if min_len > 1:
     ic_mat = np.column_stack([s[:min_len] for s in all_ic_series])
@@ -1200,7 +1160,7 @@ print(
 )
 
 # %% tags=[]
-# IC by feature, colored by BH-FDR significance
+# 按特征展示 IC，并根据 BH-FDR 显著性着色
 sort_idx = np.argsort(etf_p)
 sorted_names = [etf_test_results[i]["feature"] for i in sort_idx]
 sorted_ics = [etf_test_results[i]["ic"] for i in sort_idx]
@@ -1234,36 +1194,27 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=[]
-# Every bar is drawn in the same colour because nothing cleared the threshold: the search
-# found no feature it could call a discovery at this false-discovery rate. The two largest
-# ICs are realized-volatility features and are not small in absolute terms, which is the
-# point worth sitting with - a respectable-looking IC on a searched set is not evidence,
-# and the correction is what says so.
+# 所有柱形颜色相同，因为没有任何特征通过阈值：在这个错误发现率水平下，搜索没有找到可称为发现的特征。绝对值最大的两个 IC 来自已实现波动率特征，
+# 幅度并不小；值得注意的是，在经过搜索的集合中，一个看起来不错的 IC 并非证据，校正结果说明了这一点。
 
 # %% [markdown] tags=[]
-# The Rademacher ratio printed above is well below one, reflecting the high correlation
-# among the momentum variants - testing six lookbacks is not six independent trials. Even
-# with that milder effective penalty, the features do not clear BH-FDR correction after
-# HAC inference.
+# 上方打印的 Rademacher 比率远低于 1，反映出不同动量变体之间高度相关——测试 6 个回看期并不等于进行了 6 次独立试验。即使考虑到这一点后有效惩罚较轻，
+# 这些特征在 HAC 推断后仍未通过 BH-FDR 校正。
 #
-# Across the correlated momentum, reversal, volatility and volume features in this scan,
-# and with HAC inference, no feature clears BH-FDR at the level set above.
-# Univariate bivariate-IC screening is one filter; Chapters 11-12
-# evaluate the same features in a multivariate setting where the relevant
-# question is conditional contribution to a fitted model, not single-feature
-# significance. The corrections here ensure that features *selected* for
-# that pipeline have not been promoted purely by selection bias.
+# 在本次搜索的相关动量、反转、波动率和成交量特征中，经过 HAC 推断后，没有特征在上方设定的水平通过 BH-FDR 校正。
+# 按单个特征进行的双变量 IC 筛查只是一个筛选步骤；第 11—12 章会在多变量环境中评估这些特征，重点考察它们对拟合模型的条件贡献，而不是单特征显著性。
+# 这里的校正确保被*选入*该流程的特征不是仅凭选择偏差晋级的。
 
 # %% [markdown] tags=[]
-# ## Output: Discovery Report
+# <a id="output-discovery-report"></a>
 #
-# The JSON structure below is a template for production logging. Recording
-# the search-set size, correction method, and per-method discovery counts
-# alongside the Rademacher analysis makes the report self-contained and
-# auditable.
+# ## 输出：发现报告
+#
+# 下列 JSON 结构可作为生产日志模板。报告同时记录搜索集合规模、校正方法、
+# 各方法发现数量与 Rademacher 分析，使结果自包含并可审计。
 
 # %% tags=[]
-# Build structured output - base report with naive and Harvey thresholds
+# 构建结构化输出：包含朴素阈值和 Harvey 阈值的基础报告
 discovery_report = {
     "n_factors_tested": n_factors_zoo,
     "n_true_factors": n_true,
@@ -1289,7 +1240,7 @@ discovery_report = {
 }
 
 # %% tags=[]
-# Add FDR, Holm-Bonferroni, and Rademacher analysis
+# 添加 FDR、Holm-Bonferroni 和 Rademacher 分析
 discovery_report["methods"]["bh_fdr"] = {
     "alpha": 0.05,
     "discoveries": int(np.sum(bh_significant)),
@@ -1309,11 +1260,11 @@ discovery_report["methods"]["holm_bonferroni"] = {
     "power": round(holm_tp / n_true, 3),
 }
 discovery_report["rademacher_analysis"] = {
-    # Standardized scale: the one comparable to Massart's bound
+    # 标准化尺度：可与 Massart 界限比较的尺度
     "empirical_complexity_standardized": round(float(R_hat_norm), 4),
     "massart_bound": round(float(massart_bound), 4),
     "complexity_ratio": round(float(R_hat_norm / massart_bound), 3),
-    # IC units: the scale the RAS deduction is applied on
+    # IC 单位：RAS 惩罚实际采用的尺度
     "empirical_complexity_ic_units": round(float(R_hat), 6),
 }
 
@@ -1321,26 +1272,25 @@ discovery_report["rademacher_analysis"] = {
 print(json.dumps(discovery_report, indent=2))
 
 # %% [markdown] tags=[]
-# ## Deflated Sharpe Ratio (DSR)
+# <a id="deflated-sharpe-ratio-dsr"></a>
 #
-# When the outcome is a strategy Sharpe ratio (not factor IC), the **Deflated Sharpe
-# Ratio** (Bailey & López de Prado, 2014) adjusts for selection bias among
-# multiple strategies tested.
+# ## 去膨胀夏普比率（DSR）
 #
-# DSR answers: "Given that I tested N strategies and kept the highest Sharpe, what is the
-# probability that this Sharpe is genuinely positive?"
+# 当评估结果是策略夏普比率（而非因子 IC）时，Bailey 与 López de Prado（2014）提出的**去膨胀夏普比率**用于校正多策略测试中的选择偏差。
+#
+# DSR 回答的是：“测试 N 个策略并保留夏普比率最高的一个后，该比率真正为正的概率是多少？”
 #
 # $$DSR = P\left[\hat{SR} > E\left[\max_{k \in K} SR_k\right] \mid H_0\right]$$
 
 # %% tags=[]
-# Simulate noise strategy return streams
+# 模拟噪声策略的收益序列
 rng_dsr = np.random.default_rng(99)
 n_strategies = N_STRATEGIES_DSR
 n_days = N_DAYS_DSR
 
 strategy_returns = [rng_dsr.standard_normal(n_days) * 0.01 for _ in range(n_strategies)]
 
-# Apply DSR to all strategies - picks best and adjusts
+# 对所有策略应用 DSR：选取最佳策略并进行校正
 dsr_result = deflated_sharpe_ratio(strategy_returns, frequency="daily")
 
 print(
@@ -1359,8 +1309,8 @@ print(
                 f"{n_strategies}",
                 f"{n_days}",
                 f"{dsr_result.sharpe_ratio_annualized:.2f}",
-                # expected_max_sharpe and deflated_sharpe are per-period, like
-                # dsr_result.sharpe_ratio; annualize them so this column is one scale
+                # expected_max_sharpe 和 deflated_sharpe 是逐期数值，与
+                # dsr_result.sharpe_ratio 一样；将它们年化，使本列统一采用同一尺度
                 f"{dsr_result.expected_max_sharpe * np.sqrt(252):.2f}",
                 f"{dsr_result.deflated_sharpe * np.sqrt(252):.2f}",
                 f"{dsr_result.probability:.1%}",
@@ -1371,47 +1321,37 @@ print(
 )
 
 # %% [markdown] tags=[]
-# **Every row above is on the annualized scale.** That matters more than it sounds: the
-# library returns `sharpe_ratio`, `expected_max_sharpe` and `deflated_sharpe` per period
-# and `sharpe_ratio_annualized` already annualized, so printing them in one column without
-# converting puts a factor of the square root of the trading year between two adjacent
-# rows. The comparison the table invites - the highest Sharpe against the null's expected
-# maximum - is only meaningful once they are on the same scale.
+# **上表每一行都采用年化尺度。** 这点比听起来更重要：库返回的 `sharpe_ratio`、`expected_max_sharpe` 和 `deflated_sharpe` 是逐期值，`sharpe_ratio_annualized` 则已经年化。
+# 若不转换就把它们放在同一列，相邻两行之间会相差一个交易年平方根的倍率。只有统一尺度后，表格中最高 Sharpe 与原假设下预期最大值的比较才有意义。
 #
-# Read that way, the table above is stark. The highest-scoring of the pure-noise
-# strategies posts a respectable annualized Sharpe, and the expected maximum *under the
-# null* is barely below it. Almost the entire apparent performance is selection. What is
-# left after deflation is a small excess, and the DSR probability falls well short of any
-# conventional confidence level. `expected_max_sharpe` is the number that makes this
-# legible: it says how good the highest-scoring strategy would look *even if none of them
-# had any skill at all*.
+# 按此尺度解读，上表的结果很鲜明。纯噪声策略中得分最高者仍有一个看起来不错的年化 Sharpe，而原假设下的预期最大值仅略低于它。几乎全部表面表现都来自选择。
+# 去膨胀后只剩下很小的超额，DSR 概率也远未达到任何常见置信水平。`expected_max_sharpe` 让这一点一目了然：它表示*即使所有策略都毫无技巧*，得分最高者仍会看起来有多好。
 
 # %% [markdown] tags=[]
-# ## Probability of Backtest Overfitting (PBO)
+# <a id="probability-of-backtest-overfitting-pbo"></a>
 #
-# PBO (Bailey et al., 2017) estimates the probability that the strategy ranked first in
-# sample lands in the bottom half out of sample. A PBO above one half is conventionally
-# read as severe overfitting - with a caveat this notebook measures rather than states.
+# ## 回测过拟合概率（PBO）
 #
-# The method uses combinatorial purged cross-validation (CPCV): split the data
-# into S groups, choose half as in-sample, the rest as out-of-sample, and
-# repeat across all $\binom{S}{S/2}$ combinations.
+# PBO（Bailey 等人，2017）估计样本内排名第一的策略在样本外落入后半部分的概率。通常将高于一半的 PBO 解读为严重过拟合；不过本 notebook 会测量这一点，而非直接断言。
 #
-# Full implementation with CPCV splitting is covered in Chapter 16. Here we
-# demonstrate the `compute_pbo()` function on pre-computed IS/OOS performance.
+# 该方法使用组合式净化交叉验证（CPCV）：把数据划分为 S 组，
+# 一半作为样本内，其余作为样本外，并遍历全部 $\binom{S}{S/2}$ 种组合。
+#
+# 第 16 章将介绍包含 CPCV 切分的完整实现。这里使用预先计算的 IS/OOS 表现
+# 演示 `compute_pbo()`。
 
 # %% tags=[]
-# Simulate IS/OOS performance for strategies
+# 模拟策略的样本内/样本外（IS/OOS）表现
 rng_pbo = np.random.default_rng(77)
 n_strat_pbo = N_STRAT_PBO
 n_combos = N_COMBOS_PBO
 
-# Under null: IS/OOS are independent noise
+# 零假设下，IS/OOS 均为独立噪声
 is_performance = rng_pbo.standard_normal((n_combos, n_strat_pbo))
 oos_performance = rng_pbo.standard_normal((n_combos, n_strat_pbo))
 
-# Add slight IS advantage to one strategy (overfitting)
-is_performance[:, 0] += 1.5  # Looks great in-sample
+# 为一个策略加入轻微 IS 优势，模拟过拟合
+is_performance[:, 0] += 1.5  # 样本内表现看似很好
 
 pbo_result = compute_pbo(is_performance, oos_performance)
 
@@ -1437,49 +1377,37 @@ print(
 )
 
 # %% [markdown] tags=[]
-# The number to compare against here is **one half, not zero**. Strategy 0 was handed a
-# large in-sample advantage and nothing else - out of sample it is the same standard normal
-# as the other nineteen. So the strategy selected in sample is selected on noise, and its
-# out-of-sample rank is uniform: it lands below the median about half the time. A PBO near
-# one half is the *correct* reading of a selection that carries no real edge, and the
-# median out-of-sample rank printed above - dead centre of the field - says the same thing
-# a second way.
+# 这里应与**一半而非零**比较。策略 0 只被赋予较大的样本内优势，除此之外并无优势；在样本外，它与其他 19 个策略一样服从标准正态分布。
+# 因而，样本内选出的策略其实是从噪声中选出的，其样本外排名服从均匀分布：大约一半时间会落在中位数以下。对于没有真实优势的策略选择，PBO 接近一半是*正确*解读；
+# 上方打印的样本外中位排名也位于所有策略的正中央，从另一个角度说明了同一件事。
 #
-# This is why the "PBO above one half means severe overfitting" rule of thumb needs care.
-# It is not a pass mark with a comfortable margin below it. A strategy whose edge is
-# entirely an artifact of selection sits *at* one half, and the sampling error on a PBO
-# estimated from this many combinations is wide enough that a point estimate somewhat
-# below it is fully consistent with a strategy that has no edge at all. What would
-# actually be reassuring is a PBO close to zero, together with a strategy that ranks
-# first in sample and stays near the top of the out-of-sample ranking.
+# 因此，对“PBO 高于一半意味着严重过拟合”这一经验法则需要谨慎。它不是一个低于它就能安心通过的门槛。若策略优势完全是选择造成的假象，PBO 就会*处于*一半；
+# 而基于当前组合数量估计 PBO 时，抽样误差足够大，因此略低于一半的点估计仍完全可能对应一个毫无优势的策略。真正令人放心的结果应是 PBO 接近零，同时策略样本内排名第一，
+# 且样本外排名仍接近前列。
 #
-# PBO is a powerful complement to DSR. While DSR focuses on Sharpe inflation,
-# PBO directly measures whether the in-sample best-performing configuration *degrades* out-of-sample.
-# See Chapter 16 for applying PBO with actual CPCV backtest splits.
+# PBO 是 DSR 的有力补充。DSR 关注 Sharpe 膨胀；PBO 则直接衡量样本内表现最佳的配置在样本外是否*退化*。
+# 有关使用真实 CPCV 回测切分计算 PBO 的方法，参见第 16 章。
 
 # %% [markdown] tags=[]
-# The FWER adjustment in the table below is driven by how much the trial Sharpes disagree
-# with each other: if every candidate scored identically, searching more of them would
-# tell you nothing new. Setting the trial variance to zero therefore switches the
-# correction off and every column would print the single-test answer. The dispersion used
-# is the one the Deflated Sharpe search above actually exhibited, so the table reports the
-# cost of that search rather than of a hypothetical one.
+# 下表中的 FWER 校正由各试验 Sharpe 之间的差异程度决定：如果每个候选策略得分完全相同，搜索更多策略也不会带来新信息。因此，把试验方差设为零会关闭校正，
+# 每一列都会给出单次检验的结果。这里采用的离散程度来自上方去膨胀 Sharpe 搜索中的实际结果，因此表格报告的是那次搜索的代价，而非假设情形下的代价。
 
 # %% [markdown] tags=[]
-# ## Minimum Track Record Length (MinTRL)
+# <a id="minimum-track-record-length-mintrl"></a>
 #
-# How long must a track record be before we trust a Sharpe ratio?
-# `compute_min_trl()` gives the minimum number of observations needed for
-# statistical significance, adjusted for non-normal returns (skewness, kurtosis,
-# autocorrelation). `min_trl_fwer()` additionally adjusts for the number of
-# strategies tested.
+# ## 最短历史记录长度（MinTRL）
+#
+# 需要多长的历史记录，Sharpe 比率才值得信任？
+# `compute_min_trl()` 给出达到统计显著性所需的最少观测数，并针对收益率的非正态性进行调整，
+# 包括偏度、峰度和自相关。
+# `min_trl_fwer()` 还会根据测试策略数量进行调整。
 
 # %% tags=[]
-# MinTRL table: varying Sharpe and number of strategies
+# MinTRL 表：改变 Sharpe 比率和策略数量
 sharpes = [0.5, 1.0, 1.5, 2.0]
 n_trials_list = [1, 10, 100]
 
-# Dispersion taken from the DSR search above; see the markdown ahead of this cell.
+# 离散程度取自上方的 DSR 搜索；详见此单元上方的说明。
 variance_trials_observed = dsr_result.variance_trials
 print(
     f"Sharpe dispersion across the {n_strategies} strategies searched for the DSR: "
@@ -1512,33 +1440,28 @@ mintrl_df = pl.DataFrame(rows)
 display(mintrl_df)
 
 # %% [markdown] tags=[]
-# **Interpretation**: read across a row, not down a column. Every row lengthens as the
-# search widens, and the rows do not lengthen at the same rate.
+# **解读**：横向阅读每一行，而非纵向比较各列。搜索范围越大，每一行所需记录期都会变长，但增长速度并不相同。
 #
-# The lowest-Sharpe row already needs more than a decade of daily data with no search at
-# all, and once even a handful of candidates have been tried it cannot be confirmed at any
-# length - which is what `never` in the table means, the required record growing faster
-# than the evidence a longer record supplies. The next higher Sharpe is confirmable in a
-# couple of years unsearched, needs longer than a career after a handful of candidates,
-# and reaches `never` after a hundred. Only the highest-Sharpe row stays inside a working
-# career all the way across.
+# Sharpe 最低的一行即使不做搜索，也需要超过十年的日度数据；只要测试了少数几个候选，就无论收集多久都无法确认——表中的 `never` 就表示所需记录期增长速度
+# 超过了延长记录期所能增加的证据。Sharpe 次高的一行在不搜索时几年即可确认，测试少数候选后则需要超过一个职业生涯那么长的数据，测试 100 个候选后会达到 `never`。
+# 只有 Sharpe 最高的一行，在所有搜索规模下所需记录期都没有超过一个职业生涯。
 #
-# The columns differ only because the trial Sharpes differ. That is the whole mechanism:
-# the FWER correction prices the *search*, so a search over candidates that all score
-# alike costs nothing while a search over dispersed candidates is expensive. A higher
-# Sharpe buys back room, but the ordering across a row never reverses.
+# 各列的差异只来自试验 Sharpe 的差异，这就是整个机制：FWER 校正对*搜索*计价，因此搜索得分相近的候选几乎不增加代价，而搜索得分分散的候选代价更高。
+# Sharpe 越高，所需记录期越短，但同一行中的顺序始终不会反转。
 #
-# This connects to NB06's track record planning for IC: both IC and Sharpe
-# require longer records than practitioners typically assume.
+# 这与 NB06 的 IC 历史记录期规划一致：IC 和 Sharpe 所需记录
+# 都比实务中通常假设的更长。
 
 # %% [markdown] tags=[]
-# ## One-Call Production Alternative
+# <a id="one-call-production-alternative"></a>
 #
-# `multiple_testing_summary()` wraps the manual HAC → BH/Holm pipeline into
-# a single call. Use it after you've computed per-factor test results.
+# ## 生产环境的一次调用替代方案
+#
+# `multiple_testing_summary()` 将手工 HAC → BH/Holm 流程封装为一次调用。
+# 计算完逐因子检验结果后即可使用。
 
 # %% tags=[]
-# Build test results from the zoo simulation's pre-computed HAC statistics
+# 使用因子动物园模拟中预先计算的 HAC 统计量构建检验结果
 test_results = [
     {
         "name": r["factor"],
@@ -1569,33 +1492,41 @@ summary_df = pl.DataFrame(
 display(summary_df)
 
 # %% [markdown] tags=[]
-# ## Summary
+# <a id="summary"></a>
 #
-# ### Key Concepts
+# ## 总结
 #
-# | Concept | Description |
+# <a id="key-concepts"></a>
+#
+# ### 核心概念
+#
+# | 概念 | 含义 |
 # |---------|-------------|
-# | **Selection Bias** | Best IC/Sharpe is inflated when testing many factors |
-# | **BH-FDR** | Controls expected proportion of false discoveries |
-# | **Holm-Bonferroni** | Controls probability of *any* false discovery (FWER) |
-# | **Rademacher Complexity** | Sharper bound for correlated hypotheses |
-# | **Deflated Sharpe Ratio** | Adjusts best Sharpe for selection among N strategies |
-# | **PBO** | Probability that the IS best-performing config degrades worst OOS (Ch16 deep dive) |
-# | **MinTRL** | Minimum track record for Sharpe significance |
-# | **Harvey Threshold** | A raised t-statistic bar for factor discovery in published literature |
+# | **选择偏差** | 测试多个因子时，最佳 IC/Sharpe 会被抬高 |
+# | **BH-FDR** | 控制误发现的期望占比 |
+# | **Holm-Bonferroni** | 控制发生*任意一次*误发现的概率（FWER） |
+# | **Rademacher 复杂度** | 为相关假设提供更紧的界限 |
+# | **去膨胀夏普比率（DSR）** | 校正从 N 个策略中选择最佳 Sharpe 所造成的偏差 |
+# | **PBO** | 样本内表现最佳的配置在样本外退化至最差水平的概率（第 16 章详述） |
+# | **MinTRL** | 判断 Sharpe 显著性所需的最短历史记录期 |
+# | **Harvey 阈值** | 学术文献中发现新因子所要求的更高 t 统计量门槛 |
 #
-# ### When to Use What
+# <a id="when-to-use-what"></a>
 #
-# | Situation | Tool |
+# ### 方法选择
+#
+# | 场景 | 工具 |
 # |-----------|------|
-# | Screening many factors (IC) | BH-FDR or Holm-Bonferroni |
-# | Correlated factor variants | Rademacher (RAS) adjustment |
-# | Selecting best strategy (Sharpe) | Deflated Sharpe Ratio |
-# | Validating backtest results | PBO + DSR |
-# | Planning data collection | MinTRL |
+# | 筛查大量因子（IC） | BH-FDR 或 Holm-Bonferroni |
+# | 相关因子变体 | Rademacher（RAS）调整 |
+# | 选择最佳策略（Sharpe） | 去膨胀夏普比率（DSR） |
+# | 验证回测结果 | PBO + DSR |
+# | 规划数据收集 | 最短历史记录长度（MinTRL） |
 #
-# ### Next Notebooks
+# <a id="next-notebooks"></a>
 #
-# - [`08_causal_sanity_checks`](08_causal_sanity_checks.ipynb) - Causal falsification tests
-# - Chapter 8 notebooks for factor orthogonality and robustness analysis
-# - Chapter 16 for full PBO with CPCV backtest splits
+# ### 后续笔记本
+#
+# - [`08_causal_sanity_checks`](08_causal_sanity_checks.ipynb)：因果证伪检验
+# - 第 8 章笔记本：因子正交性与稳健性分析
+# - 第 16 章：使用 CPCV 回测切分完整计算 PBO

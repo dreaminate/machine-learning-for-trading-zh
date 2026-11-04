@@ -1,9 +1,8 @@
-"""NASDAQ TotalView-ITCH 5.0 Message Specifications.
+"""NASDAQ TotalView-ITCH 5.0 消息规范。
 
-This module defines the binary message formats for the ITCH protocol.
-Used by both Python (educational) and Rust (production) parsers.
+本模块定义 ITCH 协议的二进制消息格式，供 Python 教学 parser 与 Rust parser 共用。
 
-Reference: https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification.pdf
+规范原文：https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification.pdf
 """
 
 import struct
@@ -13,11 +12,10 @@ from pathlib import Path
 
 import polars as pl
 
-# ITCH 5.0 Message Specifications
-# Each message has a fixed binary structure defined by field name and struct format code.
-# Format codes: H=uint16, I=uint32, Q=uint64, s=char, Ns=N chars
+# ITCH 5.0 消息规范。每种消息由字段名与 struct 格式码定义固定二进制结构。
+# 格式码：H=uint16，I=uint32，Q=uint64，s=char，Ns=N 个字符。
 MESSAGE_SPECS = {
-    "S": {  # System Event
+    "S": {  # 系统事件（System Event）。
         "name": "System Event",
         "fields": [
             ("stock_locate", "H"),
@@ -26,7 +24,7 @@ MESSAGE_SPECS = {
             ("event_code", "s"),
         ],
     },
-    "R": {  # Stock Directory
+    "R": {  # 股票目录（Stock Directory）。
         "name": "Stock Directory",
         "fields": [
             ("stock_locate", "H"),
@@ -48,7 +46,7 @@ MESSAGE_SPECS = {
             ("inverse_indicator", "s"),
         ],
     },
-    "A": {  # Add Order (No MPID)
+    "A": {  # 新增订单，不含 MPID。
         "name": "Add Order",
         "fields": [
             ("stock_locate", "H"),
@@ -61,7 +59,7 @@ MESSAGE_SPECS = {
             ("price", "I"),
         ],
     },
-    "F": {  # Add Order (With MPID)
+    "F": {  # 新增订单，包含 MPID。
         "name": "Add Order MPID",
         "fields": [
             ("stock_locate", "H"),
@@ -75,7 +73,7 @@ MESSAGE_SPECS = {
             ("attribution", "4s"),
         ],
     },
-    "E": {  # Order Executed
+    "E": {  # 订单成交。
         "name": "Order Executed",
         "fields": [
             ("stock_locate", "H"),
@@ -86,7 +84,7 @@ MESSAGE_SPECS = {
             ("match_number", "Q"),
         ],
     },
-    "C": {  # Order Executed with Price
+    "C": {  # 带成交价的订单成交。
         "name": "Order Executed with Price",
         "fields": [
             ("stock_locate", "H"),
@@ -99,7 +97,7 @@ MESSAGE_SPECS = {
             ("execution_price", "I"),
         ],
     },
-    "X": {  # Order Cancel
+    "X": {  # 部分撤单。
         "name": "Order Cancel",
         "fields": [
             ("stock_locate", "H"),
@@ -109,7 +107,7 @@ MESSAGE_SPECS = {
             ("cancelled_shares", "I"),
         ],
     },
-    "D": {  # Order Delete
+    "D": {  # 删除订单。
         "name": "Order Delete",
         "fields": [
             ("stock_locate", "H"),
@@ -118,7 +116,7 @@ MESSAGE_SPECS = {
             ("order_reference_number", "Q"),
         ],
     },
-    "U": {  # Order Replace
+    "U": {  # 替换订单。
         "name": "Order Replace",
         "fields": [
             ("stock_locate", "H"),
@@ -130,7 +128,7 @@ MESSAGE_SPECS = {
             ("price", "I"),
         ],
     },
-    "P": {  # Trade (Non-Cross)
+    "P": {  # 非交叉成交（Non-Cross Trade）。
         "name": "Trade",
         "fields": [
             ("stock_locate", "H"),
@@ -144,7 +142,7 @@ MESSAGE_SPECS = {
             ("match_number", "Q"),
         ],
     },
-    "Q": {  # Cross Trade
+    "Q": {  # 交叉成交（Cross Trade）。
         "name": "Cross Trade",
         "fields": [
             ("stock_locate", "H"),
@@ -157,7 +155,7 @@ MESSAGE_SPECS = {
             ("cross_type", "s"),
         ],
     },
-    "H": {  # Stock Trading Action
+    "H": {  # 股票交易状态。
         "name": "Trading Action",
         "fields": [
             ("stock_locate", "H"),
@@ -169,7 +167,7 @@ MESSAGE_SPECS = {
             ("reason", "4s"),
         ],
     },
-    "Y": {  # Reg SHO Short Sale Price Test Restricted Indicator
+    "Y": {  # Reg SHO 卖空价格测试限制标志。
         "name": "Reg SHO Restriction",
         "fields": [
             ("stock_locate", "H"),
@@ -179,7 +177,7 @@ MESSAGE_SPECS = {
             ("reg_sho_action", "s"),
         ],
     },
-    "L": {  # Market Participant Position
+    "L": {  # 市场参与者状态。
         "name": "Market Participant Position",
         "fields": [
             ("stock_locate", "H"),
@@ -192,7 +190,7 @@ MESSAGE_SPECS = {
             ("market_participant_state", "s"),
         ],
     },
-    "V": {  # MWCB Decline Level
+    "V": {  # 市场宽度熔断阈值（MWCB Decline Level）。
         "name": "MWCB Decline Level",
         "fields": [
             ("stock_locate", "H"),
@@ -203,7 +201,7 @@ MESSAGE_SPECS = {
             ("level_3", "Q"),
         ],
     },
-    "W": {  # MWCB Status
+    "W": {  # 市场宽度熔断状态。
         "name": "MWCB Status",
         "fields": [
             ("stock_locate", "H"),
@@ -212,7 +210,7 @@ MESSAGE_SPECS = {
             ("breached_level", "s"),
         ],
     },
-    "J": {  # LULD Auction Collar
+    "J": {  # LULD 拍卖价格区间。
         "name": "LULD Auction Collar",
         "fields": [
             ("stock_locate", "H"),
@@ -225,7 +223,7 @@ MESSAGE_SPECS = {
             ("auction_collar_extension", "I"),
         ],
     },
-    "K": {  # IPO Quoting Period Update
+    "K": {  # IPO 报价期更新。
         "name": "IPO Quoting Period",
         "fields": [
             ("stock_locate", "H"),
@@ -237,7 +235,7 @@ MESSAGE_SPECS = {
             ("ipo_price", "I"),
         ],
     },
-    "B": {  # Broken Trade
+    "B": {  # 撤销成交（Broken Trade）。
         "name": "Broken Trade",
         "fields": [
             ("stock_locate", "H"),
@@ -246,7 +244,7 @@ MESSAGE_SPECS = {
             ("match_number", "Q"),
         ],
     },
-    "I": {  # NOII (Net Order Imbalance Indicator)
+    "I": {  # 净订单不平衡指标（NOII）。
         "name": "NOII",
         "fields": [
             ("stock_locate", "H"),
@@ -265,7 +263,7 @@ MESSAGE_SPECS = {
     },
 }
 
-# System event codes (for S messages)
+# S 消息使用的系统事件代码。
 EVENT_CODES = {
     "O": "Start of Messages",
     "S": "Start of System Hours",
@@ -275,23 +273,22 @@ EVENT_CODES = {
     "C": "End of Messages",
 }
 
-# Mapping from struct format codes to Polars data types
-# Used for explicit casting in Parquet output
+# struct 格式码到 Polars 类型的映射，用于写出 Parquet 前显式转换。
 _STRUCT_TO_POLARS = {
-    "H": pl.UInt16,  # unsigned short (2 bytes)
-    "I": pl.UInt32,  # unsigned int (4 bytes)
-    "Q": pl.UInt64,  # unsigned long long (8 bytes)
+    "H": pl.UInt16,  # 无符号 short，2 字节。
+    "I": pl.UInt32,  # 无符号 int，4 字节。
+    "Q": pl.UInt64,  # 无符号 long long，8 字节。
 }
 
 
 def build_parsers(specs: dict | None = None) -> tuple[dict, dict]:
-    """Build namedtuples and struct format strings for each message type.
+    """为每种消息构造 namedtuple 与 struct 格式字符串。
 
-    Args:
-        specs: Message specifications dict. Defaults to MESSAGE_SPECS.
+    参数：
+        specs: 消息规范字典；默认使用 ``MESSAGE_SPECS``。
 
-    Returns:
-        Tuple of (namedtuples_dict, format_strings_dict)
+    返回：
+        ``(namedtuples_dict, format_strings_dict)``。
     """
     if specs is None:
         specs = MESSAGE_SPECS
@@ -304,22 +301,21 @@ def build_parsers(specs: dict | None = None) -> tuple[dict, dict]:
         fmt_codes = [f[1] for f in spec["fields"]]
 
         namedtuples[msg_type] = namedtuple(msg_type, fields)
-        formats[msg_type] = ">" + "".join(fmt_codes)  # Big-endian
+        formats[msg_type] = ">" + "".join(fmt_codes)  # 网络字节序，大端。
 
     return namedtuples, formats
 
 
 def build_parquet_schemas(specs: dict | None = None) -> dict[str, dict[str, pl.DataType]]:
-    """Generate Parquet schema definitions from message specifications.
+    """根据消息规范生成 Parquet 模式。
 
-    Only includes fields that need explicit casting (numeric types).
-    String fields and timestamp are handled specially during parsing.
+    这里只列出需要显式转换的数值字段。字符串与时间戳在解析阶段单独处理。
 
-    Args:
-        specs: Message specifications dict. Defaults to MESSAGE_SPECS.
+    参数：
+        specs: 消息规范字典；默认使用 ``MESSAGE_SPECS``。
 
-    Returns:
-        Dict mapping message type to column->dtype mappings.
+    返回：
+        消息类型到 ``column -> dtype`` 映射的字典。
     """
     if specs is None:
         specs = MESSAGE_SPECS
@@ -329,11 +325,11 @@ def build_parquet_schemas(specs: dict | None = None) -> dict[str, dict[str, pl.D
     for msg_type, spec in specs.items():
         schema = {}
         for field_name, fmt_code in spec["fields"]:
-            # Skip timestamp (handled specially) and string fields
+            # 跳过单独处理的 timestamp 与字符串字段。
             if fmt_code == "6s" or fmt_code.endswith("s"):
                 continue
 
-            # Map struct format to Polars type
+            # 将 struct 格式码映射为 Polars 类型。
             if fmt_code in _STRUCT_TO_POLARS:
                 schema[field_name] = _STRUCT_TO_POLARS[fmt_code]
 
@@ -342,30 +338,30 @@ def build_parquet_schemas(specs: dict | None = None) -> dict[str, dict[str, pl.D
     return schemas
 
 
-# Pre-built parsers and schemas for convenience
+# 预先构造常用解析器与模式。
 NT_DICT, FMT_DICT = build_parsers()
 PARQUET_SCHEMAS = build_parquet_schemas()
 
 
 def parse_timestamp(ts_bytes: bytes) -> int:
-    """Convert 6-byte ITCH timestamp to nanoseconds since midnight."""
+    """把 6 字节 ITCH 时间戳转换为午夜起算的纳秒数。"""
     return int.from_bytes(ts_bytes, byteorder="big")
 
 
 def parse_price4(price_int: int) -> float:
-    """Convert ITCH price4 format (4 implied decimals) to float."""
+    """把隐含 4 位小数的 ITCH price4 整数转为 float。"""
     return price_int / 10000
 
 
 def get_message_size(msg_type: str) -> int:
-    """Get the byte size of a message type (excluding length prefix)."""
+    """返回消息类型的字节长度，不含长度前缀。"""
     if msg_type not in FMT_DICT:
         raise ValueError(f"Unknown message type: {msg_type}")
     return struct.calcsize(FMT_DICT[msg_type])
 
 
 def print_message_formats() -> None:
-    """Print all message formats with their sizes."""
+    """打印所有消息格式及字节长度。"""
     print("ITCH Message Formats:\n")
     for msg_type, spec in MESSAGE_SPECS.items():
         fmt = FMT_DICT[msg_type]
@@ -380,14 +376,14 @@ def flush_to_parquet(
     file_counters: dict[str, int],
     schemas: dict[str, dict[str, pl.DataType]] | None = None,
 ) -> None:
-    """Write message buffers to Parquet files with unique names.
+    """把消息缓冲区写入文件名不重复的 Parquet 分片。
 
-    Args:
-        buffers: Dict mapping message type to list of parsed message dicts.
-        output_dir: Directory for Parquet output (one subdir per message type).
-        base_ts: Base timestamp (midnight) for datetime conversion.
-        file_counters: Mutable dict tracking file indices per message type.
-        schemas: Optional schema overrides. Defaults to PARQUET_SCHEMAS.
+    参数：
+        buffers: 消息类型到已解析记录列表的映射。
+        output_dir: Parquet 输出目录，每种消息使用一个子目录。
+        base_ts: 用于转换为 datetime 的当日午夜基准时间。
+        file_counters: 记录每种消息分片序号的可变字典。
+        schemas: 可选的模式覆盖；默认使用 ``PARQUET_SCHEMAS``。
     """
 
     if schemas is None:
@@ -398,7 +394,7 @@ def flush_to_parquet(
             continue
         df = pl.DataFrame(records)
 
-        # Cast to correct types to match Rust parser schema
+        # 显式转换类型，使输出与 Rust 解析器的模式一致。
         if msg_type in schemas:
             cast_exprs = [
                 pl.col(col).cast(dtype)
@@ -408,8 +404,7 @@ def flush_to_parquet(
             if cast_exprs:
                 df = df.with_columns(cast_exprs)
 
-        # Convert timestamp from nanoseconds-since-midnight to datetime
-        # Uses Polars native datetime with nanosecond precision
+        # 把午夜起算纳秒数转换为 Polars 原生纳秒精度 datetime。
         if "timestamp" in df.columns:
             df = df.with_columns(
                 (
@@ -421,7 +416,7 @@ def flush_to_parquet(
         out_dir = output_dir / msg_type
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Write with unique filename per flush to avoid overwriting
+        # 每次写出消息时使用独立文件名，避免覆盖既有分片。
         file_idx = file_counters[msg_type]
         df.write_parquet(out_dir / f"part-{file_idx:06d}.parquet")
         file_counters[msg_type] += 1

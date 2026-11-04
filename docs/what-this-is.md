@@ -1,52 +1,43 @@
-# What This Repository Is, and What It Is Not
+<a id="what-this-repository-is-and-what-it-is-not"></a>
 
-This page states what you can do with this code before you invest time in it. Four levels, from
-"works today with one command" to "not promised at all". Read it once; it will save you from
-planning work the repository cannot support.
+# 这个仓库是什么，又不是什么
 
-If you only read one line: **the case-study results behind the book download, so you can reach them
-without training anything.** Chapter notebooks are different - many train their own models on the
-spot, and that is the point of them. Everything beyond those two things costs progressively more.
+在你投入时间之前，本页说明这些代码能做什么。内容分为四个层次，从“现在用一条命令就能运行”到“完全不作承诺”。先读一遍，可以避免为仓库无法支持的工作制定计划。
+
+如果只读一句话：**本书案例研究所依据的结果可以下载，因此无需训练任何模型就能获取这些结果。** 章节 Notebook 则不同，其中许多会现场训练自己的模型，这正是它们的目的。超出这两类使用方式后，所需投入会逐步增加。
 
 ---
 
-## 1. Reproduce directly
+<a id="1-reproduce-directly"></a>
 
-No training, no GPU, no paid data.
+## 1. 直接复现
 
-**Chapter notebooks.** Most of the 27 chapters run on the free datasets:
+无需训练、无需 GPU、无需付费数据。
+
+**章节 Notebook。** 27 章中的大多数使用免费数据集即可运行：
 
 ```bash
 uv run python data/download_all.py --free-only
 uv run python 01_process_is_edge/factor_regimes.py
 ```
 
-The free download includes the roughly 1.5 GB firm-characteristics panel; add
-`--skip-firm-characteristics` to leave it out and the core ETF, crypto, and factor data comes to
-about 70 MB. Some notebooks need a specialized Docker image, and some need a licensed dataset (see
-level 3); each one says so in its preamble. See [Docker environments](../envs/README.md) and the
-[data guide](../data/README.md).
+免费下载内容包括约 1.5 GB 的公司特征面板；加上 `--skip-firm-characteristics` 可跳过该面板，其余核心 ETF、加密资产和因子数据合计约 70 MB。有些 Notebook 需要专用 Docker 镜像，有些需要授权数据集（见第 3 层）；各 Notebook 都会在开头说明。参见 [Docker 环境](../envs/README.md)和[数据指南](../data/README.md)。
 
-**Published case-study results.** The artifact release ships the complete run logs behind the book's
-tables and figures, so the analysis notebooks read real registered results instead of retraining to
-get them. Some of those notebooks still recompute downstream quantities - cost cascades, risk
-overlays, portfolio statistics - from the downloaded artifacts, so a figure there can differ from the
-printed one even though nothing was retrained. See "One thing to expect when you re-run" below.
+**已发布的案例研究结果。** 产物发布包包含本书图表所依据的完整运行日志，因此分析 Notebook 会读取真实的已登记结果，无需重新训练来获取它们。其中一些 Notebook 仍会根据下载的产物重新计算下游量，包括成本级联、附加风险控制和投资组合统计量。因此，即使没有重新训练，生成的图也可能与书中印刷的图有所不同。参见下文“重新运行时需要预期的一件事”。
 
 ```bash
 uv run python scripts/download_artifacts.py --cs etfs   # 33 MB
-uv run python scripts/download_artifacts.py             # all nine, about 3.1 GB
+uv run python scripts/download_artifacts.py             # 全部九个案例，约 3.1 GB
 ```
 
-What that gets you, counted from the release itself:
+以下是直接从发布包统计的内容：
 
-| | Training runs | Prediction sets | Backtests |
+| | 训练运行 | 预测集 | 回测 |
 |---|---:|---:|---:|
-| All nine case studies | 860 | 1,119 | 11,099 |
-| `etfs` alone | 53 | 128 | 759 |
+| 全部九个案例研究 | 860 | 1,119 | 11,099 |
+| 仅 `etfs` | 53 | 128 | 759 |
 
-Those artifacts are the input to the model-analysis and strategy-analysis stages, which is the
-shortest path from a clean clone to a real result:
+这些产物是模型分析和策略分析阶段的输入；这是从全新克隆的仓库得到真实结果的最短路径：
 
 ```bash
 uv run python scripts/download_artifacts.py --cs etfs
@@ -54,89 +45,64 @@ uv run python case_studies/etfs/13_model_analysis.py
 uv run python case_studies/etfs/20_strategy_analysis.py
 ```
 
-## 2. Modify with reasonable effort
+<a id="2-modify-with-reasonable-effort"></a>
 
-Changing what a case study *does* is a configuration edit, not a code edit. The model notebooks hold
-no hyperparameter grids; they read three files:
+## 2. 在合理投入下修改
 
-| File | Controls |
+要改变案例研究*做什么*，需要修改配置，而非代码。模型 Notebook 内部不保存超参数网格，而是读取三类文件：
+
+| 文件 | 控制内容 |
 |---|---|
-| `case_studies/{cs}/config/setup.yaml` | universe, labels, decision cadence, costs, backtest sweep, GBM device |
-| `case_studies/{cs}/config/training/{label}.yaml` | which presets run, per model family |
-| `case_studies/config/{model_type}/{preset}.yaml` | the actual hyperparameters |
+| `case_studies/{cs}/config/setup.yaml` | 资产池、标签、决策频率、成本、回测参数扫描、GBM 设备 |
+| `case_studies/{cs}/config/training/{label}.yaml` | 各模型家族运行哪些预设 |
+| `case_studies/config/{model_type}/{preset}.yaml` | 实际超参数 |
 
-For gradient boosting and the linear families, adding a preset file and listing its name in the
-training menu is enough: the next run trains it and registers it under a new hash that the analysis
-notebooks pick up alongside the book's own runs. Do this inside a writable experiment so the
-downloaded release stays untouched.
+对于梯度提升和线性模型家族，只需添加一个预设文件，并在训练菜单中列出它的名称：下次运行会训练该预设，以新的哈希值登记结果，分析 Notebook 便会将它与本书原有的运行结果一同读取。请在可写实验中操作，以保留下载的发布包原样。
 
-The deep, tabular-deep, latent-factor, and causal stages dispatch more narrowly - they select on
-architecture or on fixed model names, and a listed preset they do not recognize is skipped rather
-than trained. Check the stage you are targeting before assuming a new preset runs.
+深度模型、深度表格模型、潜在因子和因果阶段的分派范围更窄：它们按架构或固定模型名称选择，对于列表中无法识别的预设，会跳过而不训练。在假定新预设会运行之前，请检查你要使用的阶段。
 
-The full procedure, including which stages override a preset value with their own constant, is in
-[running notebooks](running-notebooks.md#experimenting-without-changing-the-release-baseline). That
-override table matters: a few stages ignore parts of the preset you edited, and the list names them.
+完整流程见[运行 Notebook](running-notebooks.md#experimenting-without-changing-the-release-baseline)，其中包括哪些阶段会用自身常量覆盖预设值。请留意那张覆盖表：少数阶段会忽略你所修改预设中的部分值，表中逐一列出了这些阶段。
 
-Reasonable effort here means minutes to hours of compute for a single family on one case study, not
-a full pipeline.
+这里的合理投入，是指对一个案例研究中的单个模型家族进行数分钟到数小时的计算，而非运行完整流水线。
 
-## 3. Needs substantial infrastructure
+<a id="3-needs-substantial-infrastructure"></a>
 
-These are supported and documented, but they are not a weekend exercise. Plan for them.
+## 3. 需要较多基础设施
 
-**A full end-to-end retrain of a case study.** The published run logs on the authoring machine total
-73 GB across the nine, and two of them dominate:
+以下工作有支持，也有文档，但并非一个周末的练习就能完成。请提前规划。
 
-| Case study | Registered backtests | Run-log size |
+**从头到尾重新训练一个案例研究。** 作者机器上九个案例已发布的运行日志总计 73 GB，其中两个案例占据主要部分：
+
+| 案例研究 | 已登记回测 | 运行日志大小 |
 |---|---:|---:|
 | `nasdaq100_microstructure` | 12,531 | 28 GB |
 | `us_equities_panel` | 1,313 | 30 GB |
 | `sp500_equity_option_analytics` | 2,931 | 7.7 GB |
 | `etfs` | 2,415 | 2.5 GB |
-| the remaining five | 525 to 2,536 each | 224 MB to 2.3 GB |
+| 其余五个 | 每个 525 至 2,536 | 224 MB 至 2.3 GB |
 
-The downloadable bundles are a reduced selection of that, which is why `etfs` is 45 MB installed
-rather than 2.5 GB. Reproducing the full sweep means the compute and the disk, over days.
+可下载的发布包是其中经过精简的部分，因此 `etfs` 安装后为 45 MB，而非 2.5 GB。复现完整的参数扫描需要相应的算力与磁盘空间，并持续数天。
 
-**GPU work.** The deep-learning chapters and the deep and tabular-deep model families in the case
-studies are written for a CUDA GPU. Most run on CPU, much more slowly. Some do not run on CPU at
-all: the four `crypto_perps_funding` model notebooks (`07_gbm`, `08_tabular_dl`, `09_dl_lstm`,
-`10_dl_tcn`) stop with an error when PyTorch cannot see a CUDA device, and the `us_firm_characteristics`
-deep notebooks are marked GPU-only. Gradient boosting on GPU is also not bitwise reproducible against
-a CPU run. See [installation](installation.md) for the GPU setup.
+**GPU 相关工作。** 深度学习章节，以及案例研究中的深度模型和深度表格模型家族，均面向 CUDA GPU 编写。多数也能在 CPU 上运行，但速度慢得多。有些完全不能在 CPU 上运行：当 PyTorch 无法识别 CUDA 设备时，`crypto_perps_funding` 的四个模型 Notebook（`07_gbm`、`08_tabular_dl`、`09_dl_lstm`、`10_dl_tcn`）会报错并停止；`us_firm_characteristics` 的深度模型 Notebook 标注为仅支持 GPU。GPU 上的梯度提升结果也无法与 CPU 运行结果做到逐比特一致。GPU 配置见[安装](installation.md)。
 
-**AlgoSeek data.** Three case studies read AlgoSeek data: `nasdaq100_microstructure`,
-`sp500_options` and `sp500_equity_option_analytics`. All four datasets they need are available with
-no account, no API key and no license request. AlgoSeek publishes three of them openly — the
-NASDAQ-100 minute bars and the S&P 500 option chains, which one script converts to what the loaders
-read, and the NASDAQ-100 TAQ ticks, which only need unzipping. The fourth, the S&P 500 daily bars,
-ships inside this repository by AlgoSeek's permission, so nothing is downloaded or configured for
-it. See [AlgoSeek datasets](../data/README.md#algoseek-datasets). Everything else in those case
-studies rebuilds from raw data.
+**AlgoSeek 数据。** 三个案例研究读取 AlgoSeek 数据：`nasdaq100_microstructure`、`sp500_options` 和 `sp500_equity_option_analytics`。它们所需的四个数据集均无需账号、API 密钥或许可申请即可获取。AlgoSeek 公开提供其中三个：NASDAQ-100 分钟 bars 和 S&P 500 期权链，可通过一个脚本转换为加载器读取的格式；NASDAQ-100 TAQ 逐笔数据只需解压。第四个数据集是 S&P 500 日频 bars，经 AlgoSeek 许可随本仓库分发，无需另行下载或配置。参见 [AlgoSeek 数据集](../data/README.md#algoseek-datasets)。这些案例研究中的其他内容都从原始数据重新构建。
 
-## 4. Not promised
+<a id="4-not-promised"></a>
 
-This is a teaching and demonstration repository that accompanies a book. It is not a research
-platform and not a production trading system.
+## 4. 不作承诺的内容
 
-- No strategy here is offered as profitable, and several are shown failing on purpose because the
-  failure is the lesson.
-- Live trading appears in Chapter 25 as worked integrations against Interactive Brokers, Alpaca, and
-  QuantConnect. They are demonstrations of the interfaces, not a deployment you should point at
-  capital.
-- There is no turnkey path from a notebook to a running strategy, no hosted service, and no support
-  commitment.
+这是一本书的配套教学与演示仓库，不是研究平台，也不是生产交易系统。
+
+- 这里没有任何策略被承诺能够盈利；部分策略特意展示了失败结果，因为失败本身就是要学习的内容。
+- 第 25 章通过 Interactive Brokers、Alpaca 和 QuantConnect 的实际集成示例介绍实盘交易。这些是接口演示，不是应当直接投入资金使用的部署方案。
+- 本仓库不提供从 Notebook 到运行中策略的开箱即用路径，不提供托管服务，也不作支持承诺。
 
 ---
 
-## One thing to expect when you re-run
+<a id="one-thing-to-expect-when-you-re-run"></a>
 
-Some case-study numbers move slightly when you re-run them on your own machine. Library versions,
-hardware, and CPU-versus-GPU execution all shift results at the margin, and gradient boosting on a
-CUDA GPU is not bitwise deterministic. Point estimates drift; the conclusions in the book do not
-depend on the last digit. Where a number in this repository differs from the printed book, the
-repository is the current value and the book is the value at the time of writing.
+## 重新运行时需要预期的一件事
 
-If you find a difference large enough to change a conclusion, that is worth reporting: open an
-[issue](https://github.com/stefan-jansen/machine-learning-for-trading/issues).
+在自己的机器上重新运行时，部分案例研究的数字会略有变化。程序库版本、硬件，以及使用 CPU 还是 GPU，都会对结果产生细微影响；CUDA GPU 上的梯度提升也不保证逐比特确定性。点估计会变化，本书的结论并不依赖最后一位数字。当仓库中的数字与纸质书不一致时，仓库提供的是当前值，书中提供的是写作时的值。
+
+如果你发现的差异大到足以改变结论，值得报告：请提交 [issue](https://github.com/stefan-jansen/machine-learning-for-trading/issues)。

@@ -1,4 +1,4 @@
-"""Training-input identity and hash-scoped latent artifact regressions."""
+"""训练输入身份与哈希作用域内潜在因子制品的回归检查。"""
 
 from pathlib import Path
 

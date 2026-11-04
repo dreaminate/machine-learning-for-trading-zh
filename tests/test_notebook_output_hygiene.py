@@ -1,25 +1,14 @@
-"""Guards on what committed notebooks expose to readers.
+"""检查已提交笔记本向读者暴露的内容。
 
-Five hygiene defects have reached readers from committed ``.ipynb`` files:
+已提交的 ``.ipynb`` 曾让读者遇到五类卫生问题：
 
-* machine-specific absolute paths baked into cell outputs and papermill
-  metadata - ``/home/<user>/...``, and a scratch root under ``/tmp``,
-* an empty ``tags: []`` stamped on every cell by papermill, which desynced the
-  notebook from its jupytext-paired ``.py`` and made JupyterLab refuse to open
-  it (public issue #372), and
-* a plotly figure serialized as a bare ``application/json`` payload with no
-  ``image/png`` (and no ``text/html``) sibling, which GitHub's notebook viewer
-  cannot render: the reader sees a collapsed JSON tree instead of the chart.
-  This happens when a notebook is executed with ``PLOTLY_RENDERER=json`` (the
-  headless/CI recipe) instead of the default ``plotly_mimetype+png`` renderer, and
-* a figure destroyed by the sanitizer above, which deleted a chance ``/app/`` out
-  of a base64 PNG payload and left an encoding that no longer decodes, and
-* a stderr block under a figure saying the notebook overrode the repository's own
-  figure setup - the layout engine ``matplotlibrc`` sets, or the display path
-  ``utils.style`` provides. The reader sees a warning about the repository's
-  plumbing where the figure's caption should be.
+* 在单元格输出和 papermill 元数据中写入特定机器的绝对路径，例如 ``/home/<user>/...``，以及位于 ``/tmp`` 下的临时根目录；
+* papermill 为每个单元格写入空的 ``tags: []``，使笔记本与 jupytext 配对的 ``.py`` 不再同步，并导致 JupyterLab 拒绝打开它（公开问题 #372）；
+* plotly 图形被序列化为单独的 ``application/json`` 数据，而没有 ``image/png``（也没有 ``text/html``）兄弟项，因此 GitHub 的笔记本查看器无法渲染：读者看到的是折叠的 JSON 树，而非图表。使用 ``PLOTLY_RENDERER=json``（无头/CI 执行方案）而不是默认的 ``plotly_mimetype+png`` renderer 执行笔记本时会出现这种情况；
+* 上述清理器破坏了图形：它从 base64 PNG 数据中偶然删掉 ``/app/``，导致编码无法再解码；
+* 图形下方的 stderr 块提示笔记本覆盖了仓库自己的图形设置——可能是布局引擎 ``matplotlibrc`` 设置，也可能是显示路径 ``utils.style`` 提供。读者本该看到图注的位置，却看到一条关于仓库内部机制的警告。
 
-Each test scans every tracked ``.ipynb`` and names the script that fixes it.
+每项测试都会扫描所有受版本控制的 ``.ipynb``，并指出负责修复它的脚本。
 """
 
 from __future__ import annotations
@@ -55,13 +44,10 @@ def test_strip_empty_cell_tags_handles_a_metadata_only_tag():
 
 
 def test_no_machine_specific_paths_in_committed_notebooks() -> None:
-    """Outputs and metadata only. A path in `source` may be load bearing.
+    """只检查输出和元数据。`source` 中的路径可能会影响运行。
 
-    A leak the notebook's source also contains counts too. The sanitizer skips
-    those rather than rewriting them, so leaving them out of this count would
-    let a leak the reader can plainly see sit in a committed output while the
-    gate reported the repository clean - the tool declining to fix something is
-    not the same as there being nothing to fix.
+    若笔记本源码中也含有泄漏路径，同样应计入。清理器会跳过它们而非改写，因此若计数时将其排除，读者显然能在
+    已提交输出中看到泄漏，而门控却会报告仓库干净。工具拒绝自动修复某项内容，并不等于没有内容需要修复。
     """
     offenders: list[str] = []
     for nb in iter_committed_notebooks():
@@ -79,7 +65,7 @@ def test_no_machine_specific_paths_in_committed_notebooks() -> None:
 
 
 def test_a_scratch_root_under_tmp_is_rewritten() -> None:
-    """An agent scratchpad and a staging notebook executed from /tmp are both leaks."""
+    """agent scratchpad 和从 /tmp 执行的暂存笔记本都属于泄漏。"""
     scratchpad = (
         "/tmp/claude-1000/-home-someone-ml4t-agents/"
         "adaaf42e-c336-4616-bea6-f139792daf17/scratchpad/nb.ipynb"
@@ -89,12 +75,10 @@ def test_a_scratch_root_under_tmp_is_rewritten() -> None:
 
 
 def test_the_documented_test_output_directory_is_not_rewritten() -> None:
-    """`/tmp/ml4t-test-output` is real configuration, not one machine's layout.
+    """`/tmp/ml4t-test-output` 是真实配置，不是某台机器专属的目录布局。
 
-    `AGENTS.md` ("Output isolation") makes tests write there, so a notebook
-    printing it is telling the reader where its output went. Rewriting it would
-    repeat the mistake the raw-text sanitizer made with the `/app` mount path in
-    `02_financial_data_universe/16_provider_comparison`.
+    `AGENTS.md`（"Output isolation"）要求测试写入该目录，因此笔记本打印它是在告诉读者输出写到了哪里。改写它会
+    重复原始文本清理器对 `02_financial_data_universe/16_provider_comparison` 中 `/app` 挂载路径犯下的错误。
     """
     for path in (
         "/tmp/ml4t-test-output/ch04_kalshi/kalshi_features.parquet",
@@ -104,22 +88,20 @@ def test_the_documented_test_output_directory_is_not_rewritten() -> None:
 
 
 def test_an_ipython_cell_path_is_not_rewritten() -> None:
-    """`/tmp/ipykernel_<pid>/<hash>.py` is what IPython calls a cell in any kernel.
+    """`/tmp/ipykernel_<pid>/<hash>.py` 是 IPython 在任何 kernel 中为单元格命名的路径。
 
-    It carries a process id, not a user or a directory layout, and it appears
-    inside tracebacks and warnings where the line number is the point. Rewriting
-    the root would corrupt a location a reader may need to follow.
+    它包含的是进程 id，而非用户名或目录布局；该路径会出现在 traceback 和警告中，行号也很重要。改写根目录会
+    破坏读者可能需要追踪的位置。
     """
     frame = "/tmp/ipykernel_790523/2252327757.py:76: FutureWarning"
     assert sanitize_text(frame) == (frame, 0)
 
 
 def test_an_already_rewritten_path_is_not_rewritten_again() -> None:
-    """The `/tmp` rules match a filesystem root, not the segment `tmp` anywhere.
+    """`/tmp` 规则匹配文件系统根目录，而非任意位置的 `tmp` 片段。
 
-    `~/.claude/jobs/<id>/tmp/run.ipynb` is what the `/home/<user>/` rule leaves
-    behind. An unanchored `/tmp/` rule would splice a second `~` into the middle
-    of it, which is why the rules carry a lookbehind.
+    `/home/<user>/` 规则会留下 `~/.claude/jobs/<id>/tmp/run.ipynb`。未锚定的 `/tmp/` 规则会在路径中间再插入一个 `~`，
+    因此规则需要带有 lookbehind。
     """
     nested = "~/.claude/jobs/7c96381e/tmp/dpgan_final_out.ipynb"
     assert sanitize_text(nested) == (nested, 0)
@@ -128,14 +110,14 @@ def test_an_already_rewritten_path_is_not_rewritten_again() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        # The absolute spelling, which a fresh render produces.
+        # 绝对路径写法，由全新渲染产生。
         ("/home/stefan/ml4t/public-teach-e/10_text/out.parquet", "10_text/out.parquet"),
         (
             "/home/runner/ml4t/public/16_strategy_simulation/fig.png",
             "16_strategy_simulation/fig.png",
         ),
-        # The `~/` spelling, which the generic `~/ml4t/` rule has been producing
-        # since worktrees came in and which nothing downstream could see.
+        # `~/` 写法：自从引入 worktree 后，通用的 `~/ml4t/` 规则一直会生成这种形式，
+        # 但下游检查无法识别它。
         ("~/ml4t/public-s6-us_equities_panel/out.parquet", "out.parquet"),
         (
             "~/ml4t/public/16_strategy_simulation/output/fig.png",
@@ -146,13 +128,11 @@ def test_an_already_rewritten_path_is_not_rewritten_again() -> None:
     ],
 )
 def test_a_worktree_root_is_rewritten_in_both_spellings(text: str, expected: str) -> None:
-    """A worktree is a repo root, so its paths come out repo-relative.
+    """worktree 是仓库根目录，因此其中的路径应是相对仓库的路径。
 
-    The second spelling is the one that matters here. `~/ml4t/public-teach-e/x` is
-    what the generic `/home/[^/]+/ml4t/` rule produced from the first, and neither
-    this module's CI guard nor `nbcheck` could match it - both look for the
-    `/home/` form. So the leak was detectable right up until the tool whose job is
-    to remove it ran, and undetectable afterwards.
+    此处关键在于第二种写法。通用规则 `/home/[^/]+/ml4t/` 会将第一种路径改为 `~/ml4t/public-teach-e/x`，而本模块的
+    CI 检查和 `nbcheck` 都无法匹配它——二者只查找 `/home/` 形式。因此，在负责移除泄漏的工具运行之前，泄漏还可被检测；
+    工具运行后反而无法检测。
     """
     assert sanitize_text(text) == (expected, 1)
 
@@ -160,12 +140,12 @@ def test_a_worktree_root_is_rewritten_in_both_spellings(text: str, expected: str
 @pytest.mark.parametrize(
     "text",
     [
-        # `public` has to be a whole path segment. A bare `public[^/]*` eats this.
+        # `public` 必须是完整的路径片段；仅用 `public[^/]*` 会误匹配此路径。
         "~/ml4t/publications/paper.pdf",
-        # A sibling of the worktrees, not one of them.
+        # 它是 worktree 的同级目录，而非 worktree 本身。
         "~/ml4t/case_studies/etfs/run_log/registry.db",
         "~/ml4t/",
-        # No trailing slash, so it is not a path prefix and has nothing to strip.
+        # 路径末尾没有斜线，因此它不是路径前缀，无内容可删除。
         "~/ml4t/public",
         "the public filings dataset",
     ],
@@ -175,11 +155,10 @@ def test_a_worktree_rule_does_not_eat_its_neighbours(text: str) -> None:
 
 
 def test_the_sanitizer_reports_a_string_it_cannot_safely_rewrite() -> None:
-    """A leak the source shares is skipped, not rewritten, and it is named.
+    """若泄漏路径同时出现在源码中，则跳过改写，并指出该路径。
 
-    The raw-text edit is what keeps the diff to the replaced paths, and it is
-    also what makes a string that appears in both places ambiguous. Skipping is
-    the safe answer; going quiet about it is not.
+    直接编辑原始文本才能让 diff 仅包含被替换的路径；但这也使同时出现在源码与输出中的字符串变得难以判断。安全做法是
+    跳过并报告，而非静默不报。
     """
     shared = "/home/someone/ml4t/code/data/prices.parquet"
     raw = json.dumps(
@@ -203,14 +182,11 @@ def test_the_sanitizer_reports_a_string_it_cannot_safely_rewrite() -> None:
 
 
 def test_the_sanitizer_leaves_an_image_payload_alone_when_it_encodes_app() -> None:
-    """base64 contains ``/app/`` by chance, and deleting it destroys the figure.
+    """base64 内容可能偶然包含 ``/app/``，删除它会破坏图形。
 
-    Built from the payload that was actually damaged: cell 33 of
-    ``case_studies/etfs/05_evaluation`` carried a 244,684-character PNG holding one
-    chance ``/app/``, and removing it left 244,679 characters, which is not a
-    multiple of four and does not decode. Nothing raised - the page simply showed a
-    broken image. The header is a real PNG so the payload is valid before the run,
-    and the padding is chosen to keep the length divisible by four.
+    夹具依据实际受损的数据构造：``case_studies/etfs/05_evaluation`` 的第 33 个单元格包含一个 244,684 字符的 PNG，
+    其中偶然带有一个 ``/app/``。删除后剩下 244,679 个字符，不是 4 的倍数，无法解码。没有任何异常抛出，页面只是显示
+    破损图像。头部是有效 PNG，因此运行前数据有效；填充长度也经过选择，使总长度能被 4 整除。
     """
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
     payload = png + "/app/" + "A" * 7
@@ -239,7 +215,7 @@ def test_the_sanitizer_leaves_an_image_payload_alone_when_it_encodes_app() -> No
     new, replaced, skipped = sanitize_notebook(raw)
 
     assert skipped == []
-    # The text/plain sibling is a genuine container path and is still rewritten.
+    # text/plain 兄弟项是真实容器路径，仍应改写。
     assert replaced == 1
     rewritten = json.loads(new)["cells"][0]["outputs"][0]["data"]
     assert rewritten["text/plain"] == ["figure.py"]
@@ -248,21 +224,17 @@ def test_the_sanitizer_leaves_an_image_payload_alone_when_it_encodes_app() -> No
 
 
 def test_the_sanitizer_leaves_an_image_payload_alone_when_it_encodes_tmp() -> None:
-    """The `/tmp` rules carry the same exposure as the `/app/` one, by the same alphabet.
+    """由于同一字符集，`/tmp` 规则面临与 `/app/` 相同的风险。
 
-    `t`, `m` and `p` are as much a part of base64 as `a` and `p` are, and the
-    filesystem-root lookbehind does not help: `+` and `/` are both in the alphabet
-    and both satisfy it. So `/tmp/` occurs inside a long payload by chance exactly
-    as `/app/` does, and rewriting it to `~/scratch/` would corrupt the image just
-    as deleting five characters did. What prevents it is the MIME filter, not the
-    anchor - which is why this is pinned separately rather than assumed from the
-    `/app/` case.
+    `t`、`m` 和 `p` 与 `a`、`p` 一样都是 base64 字符；文件系统根目录的 lookbehind 也无济于事：`+` 和 `/` 都属于该字符集，
+    也都满足 lookbehind。因此 `/tmp/` 与 `/app/` 一样，可能偶然出现在长数据块中；若将它改写为 `~/scratch/`，就会像删除五个字符
+    一样破坏图像。真正起作用的是 MIME 筛选，而非锚定规则；因此需要单独固定这一行为，不能仅凭 `/app/` 的测试推断。
     """
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
     payload = png + "A+/tmp/dpgan" + "A" * 4
     assert len(payload) % 4 == 0
     base64.b64decode(payload, validate=True)
-    # The same string outside a payload is a leak, so the rule does fire on it.
+    # 同一字符串若位于数据块之外就是泄漏，因此规则仍会处理它。
     assert sanitize_text("/tmp/dpgan")[1] == 1
 
     raw = json.dumps(
@@ -295,7 +267,7 @@ def test_the_sanitizer_leaves_an_image_payload_alone_when_it_encodes_tmp() -> No
 
 
 def test_no_committed_notebook_carries_an_image_that_stopped_decoding() -> None:
-    """The damage the rule above caused is detectable, so it is checked for."""
+    """上方规则造成的损坏可以检测，因此应对此进行检查。"""
     broken: list[str] = []
     for nb in iter_committed_notebooks():
         parsed = json.loads(nb.read_text(encoding="utf-8"))
@@ -315,19 +287,17 @@ def test_no_committed_notebook_carries_an_image_that_stopped_decoding() -> None:
     )
 
 
-# Debt list for notebooks still carrying the empty-tag fossil. Emptied when the
-# case studies shipped: every entry below was a code-repo artifact that the
-# released notebooks do not carry, so the list cleared rather than shrank one at
-# a time. The list must only ever shrink, which the second test below enforces.
+# 仍保留空标签残留的笔记本清单。案例研究发布时，此清单被清空：原先每个条目都是代码仓库中的制品，
+# 发布版笔记本并不包含它们，因此清单一次性清空，而非逐项缩减。清单只能缩小，下方第二项测试会对此进行约束。
 KNOWN_DESYNCED: frozenset[str] = frozenset()
 
 
 def _empty_tag_offenders() -> dict[str, int]:
-    """{relative path: count} for notebooks whose paired .py lacks the empty tags."""
+    """记录配对 .py 中缺少空标签的笔记本，键为 {relative path: count}。"""
     out: dict[str, int] = {}
     for nb in iter_committed_notebooks():
         if paired_py_has_fossil(nb):
-            continue  # pair agrees; stripping one side is what would break it
+            continue  # 两侧一致；若只清理其中一侧，反而会破坏配对
         _, n = strip_text(nb.read_text(encoding="utf-8"))
         if n:
             out[str(nb.relative_to(REPO_ROOT))] = n
@@ -335,7 +305,7 @@ def _empty_tag_offenders() -> dict[str, int]:
 
 
 def test_no_empty_cell_tags_in_committed_notebooks() -> None:
-    """Empty `tags: []` desyncs a notebook from its .py, so JupyterLab won't open it."""
+    """空的 `tags: []` 会使笔记本与配对 .py 不同步，导致 JupyterLab 无法打开。"""
     offenders = [f"{p} ({n})" for p, n in _empty_tag_offenders().items() if p not in KNOWN_DESYNCED]
     assert not offenders, (
         "Notebooks carry empty `tags: []` cell metadata their paired .py lacks, so "
@@ -346,10 +316,9 @@ def test_no_empty_cell_tags_in_committed_notebooks() -> None:
 
 
 def test_known_desynced_list_has_no_stale_entries() -> None:
-    """The debt list must only shrink: a fixed notebook has to leave it.
+    """清理清单只能缩小：已修复的笔记本必须从清单中移除。
 
-    Entries whose notebook is absent are ignored, not stale: this file is mirrored
-    to the public repo, which ships only a subset of the case studies.
+    笔记本文件缺失的条目会被忽略，不算过期：此文件也镜像到公开仓库，而那里只包含部分案例研究。
     """
     offenders = _empty_tag_offenders()
     stale = sorted(e for e in KNOWN_DESYNCED - set(offenders) if (REPO_ROOT / e).exists())
@@ -360,28 +329,23 @@ def test_known_desynced_list_has_no_stale_entries() -> None:
     )
 
 
-# Notebooks whose committed outputs carry a plotly figure as a bare
-# `application/json` payload with no `image/png`/`text/html` sibling, so GitHub
-# shows a JSON tree instead of the chart. Each was executed under
-# `PLOTLY_RENDERER=json`; the fix is to re-execute in its documented environment
-# with the DEFAULT renderer (`utils.__init__` sets `plotly_mimetype+png`; kaleido
-# is present in every relevant env, including the benchmark image), which emits
-# the `image/png` GitHub needs. The list must only ever shrink, which the
-# companion test below enforces. It is empty, so every committed notebook renders.
+# 这些笔记本的已提交输出将 plotly 图形作为单独的 `application/json` 数据，且没有 `image/png`/`text/html` 兄弟项，
+# 因此 GitHub 显示的是 JSON 树而非图表。它们均在 `PLOTLY_RENDERER=json` 下执行；修复方法是在文档所述环境中使用
+# 使用默认 renderer 重新执行（`utils.__init__` 设置 `plotly_mimetype+png`；所有相关环境，包括 benchmark 镜像，都安装了 kaleido），
+# 以生成 GitHub 需要的 `image/png`。清单只能缩小，下方配套测试会对此进行约束。当前清单为空，因此每本已提交笔记本都能渲染。
 KNOWN_UNRENDERABLE: frozenset[str] = frozenset()
 
 
 def _is_plotly_figure_spec(payload: object) -> bool:
-    """A plotly figure serialized to JSON is a dict carrying `data` and `layout`."""
+    """序列化为 JSON 的 plotly 图形，是一个带有 `data` 和 `layout` 的字典。"""
     return isinstance(payload, dict) and "data" in payload and "layout" in payload
 
 
 def _unrenderable_plotly_offenders() -> dict[str, int]:
-    """{relative path: figure count} for plotly figures GitHub cannot render.
+    """记录 GitHub 无法渲染的 plotly 图形，键为 {relative path: figure count}。
 
-    A figure output is unrenderable if it is a plotly figure (a `data`+`layout`
-    spec under `application/json`, or an `application/vnd.plotly.v1+json` mime)
-    that carries neither an `image/png` nor a `text/html` sibling to fall back on.
+    若图形输出是 plotly 图形（`application/json` 下含有 `data`+`layout` 的 spec，或 `application/vnd.plotly.v1+json` mime），
+    且没有可用作回退的 `image/png` 或 `text/html` 兄弟项，就无法渲染。
     """
     out: dict[str, int] = {}
     for nb_path in iter_committed_notebooks():
@@ -405,7 +369,7 @@ def _unrenderable_plotly_offenders() -> dict[str, int]:
 
 
 def test_no_unrenderable_plotly_figures_in_committed_notebooks() -> None:
-    """Plotly figures stored as bare `application/json` do not render on GitHub."""
+    """以单独 `application/json` 数据保存的 Plotly 图形无法在 GitHub 上渲染。"""
     offenders = [
         f"{p} ({n})"
         for p, n in _unrenderable_plotly_offenders().items()
@@ -421,10 +385,9 @@ def test_no_unrenderable_plotly_figures_in_committed_notebooks() -> None:
 
 
 def test_known_unrenderable_list_has_no_stale_entries() -> None:
-    """The debt list must only shrink: a fixed notebook has to leave it.
+    """清理清单只能缩小：已修复的笔记本必须从清单中移除。
 
-    Entries whose notebook is absent are ignored, not stale: this file is mirrored
-    to the public repo, which ships only a subset of the case studies.
+    笔记本文件缺失的条目会被忽略，不算过期：此文件也镜像到公开仓库，而那里只包含部分案例研究。
     """
     offenders = _unrenderable_plotly_offenders()
     stale = sorted(e for e in KNOWN_UNRENDERABLE - set(offenders) if (REPO_ROOT / e).exists())
@@ -435,31 +398,23 @@ def test_known_unrenderable_list_has_no_stale_entries() -> None:
     )
 
 
-# The three things matplotlib says when a notebook fights the repository's own
-# figure setup and loses. Each is house-keeping, not science: none of them tells
-# the reader anything about the data, and each renders as a stderr block under the
-# figure where the caption should be.
+# 笔记本与仓库图形设置冲突且未能覆盖它时，matplotlib 会报告以下三类信息。它们都是维护性提示，不涉及科学内容：
+# 没有一项能向读者说明数据，且每项都会在本该放置图注的图形下方显示为 stderr 块。
 #
-# Deliberately not "no stderr in a render". A ConvergenceWarning, a RuntimeWarning
-# for divide-by-zero, an ARCH interpolation notice - those are the one channel a
-# fitted model has to say it did not converge, and 34 of the 48 notebooks that
-# carry a stderr block carry one of those. A guard that swept them up would push
-# authors back to `warnings.filterwarnings("ignore")`, which is the defect the
-# preamble standard was narrowed to remove.
+# 明确不要求“渲染结果中没有 stderr”。ConvergenceWarning、除零导致的 RuntimeWarning、ARCH 插值提示，是拟合模型说明
+# 自身未收敛的唯一渠道；带有 stderr 块的 48 本笔记本中，有 34 本包含其中一类警告。若检查器也将它们拦下，就会迫使作者重新使用
+# `warnings.filterwarnings("ignore")`，而前言规范的收窄正是为了消除这种缺陷。
 HOUSE_FIGURE_WARNINGS = (
-    # `fig.tight_layout()` over the global `figure.constrained_layout.use: True`.
+    # 在全局 `figure.constrained_layout.use: True` 设置下调用 `fig.tight_layout()`。
     "The figure layout has changed to tight",
-    # `fig.subplots_adjust()` under the same setting - warns AND discards the spacing.
+    # 在同一设置下调用 `fig.subplots_adjust()`——会发出警告并丢弃间距设置。
     "incompatible with subplots_adjust",
-    # A bare `fig.show()` instead of `show_with_alt(fig, alt)`.
+    # 单独调用 `fig.show()`，而不是 `show_with_alt(fig, alt)`。
     "FigureCanvasAgg is non-interactive",
 )
 
-# Notebooks whose committed outputs already carry one. Each leaves this list when
-# the notebook is next re-executed with the offending call removed - the removal is
-# a code-cell edit, so it costs a run, and it is folded into a run the notebook is
-# already owed rather than scheduled on its own. The list must only ever shrink,
-# which the companion test below enforces.
+# 这些笔记本的已提交输出中已包含此类提示。下次移除违规调用并重新执行笔记本后，就应从清单中移除此项——移除调用属于代码单元格改动，
+# 因此需要一次运行；应并入笔记本原本就需要进行的运行，而不是单独安排。清单只能缩小，下方配套测试会对此进行约束。
 KNOWN_HOUSE_FIGURE_WARNINGS = frozenset(
     {
         "23_knowledge_graphs/02_supply_chain_kg_construction_qwen25_rerun.ipynb",
@@ -471,7 +426,7 @@ KNOWN_HOUSE_FIGURE_WARNINGS = frozenset(
 
 
 def _house_figure_warning_offenders() -> dict[str, int]:
-    """{relative path: occurrence count} for renders carrying a house figure warning."""
+    """记录渲染结果中带有仓库图形警告的次数，键为 {relative path: occurrence count}。"""
     out: dict[str, int] = {}
     for nb_path in iter_committed_notebooks():
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
@@ -490,7 +445,7 @@ def _house_figure_warning_offenders() -> dict[str, int]:
 
 
 def test_no_house_figure_warnings_in_committed_notebooks() -> None:
-    """A render must not tell the reader the notebook overrode the house figure setup."""
+    """渲染结果不能告诉读者笔记本覆盖了仓库的图形设置。"""
     offenders = [
         f"{p} ({n})"
         for p, n in _house_figure_warning_offenders().items()
@@ -507,10 +462,9 @@ def test_no_house_figure_warnings_in_committed_notebooks() -> None:
 
 
 def test_known_house_figure_warning_list_has_no_stale_entries() -> None:
-    """The debt list must only shrink: a re-executed notebook has to leave it.
+    """清理清单只能缩小：重新执行并修复的笔记本必须从清单中移除。
 
-    Entries whose notebook is absent are ignored, not stale: this file is mirrored
-    to the public repo, which ships only a subset of the case studies.
+    笔记本文件缺失的条目会被忽略，不算过期：此文件也镜像到公开仓库，而那里只包含部分案例研究。
     """
     offenders = _house_figure_warning_offenders()
     stale = sorted(
@@ -524,13 +478,11 @@ def test_known_house_figure_warning_list_has_no_stale_entries() -> None:
 
 
 def test_a_gitignored_staging_notebook_is_out_of_scope(tmp_path, monkeypatch) -> None:
-    """Papermill's own scratch is not something a reader can ever receive.
+    """Papermill 自己创建的临时文件不会交付给读者。
 
-    Every execution stages `.<name>.papermill.<pid>.ipynb` beside the notebook and
-    leaves it behind when the run is killed. It is gitignored, and it holds exactly
-    what these guards look for, so scanning it made the gate fail on any working copy
-    that had run a notebook recently while CI, cloning fresh, passed. An untracked
-    notebook that is *not* ignored is on its way to being committed and stays in scope.
+    每次执行都会在笔记本旁创建 `.<name>.papermill.<pid>.ipynb`，若运行被终止，该文件会残留。它受 gitignore 忽略，且正好包含
+    这些检查器所查找的内容；因此，若扫描它，最近运行过笔记本的任意工作副本都会使门控失败，而 CI 新克隆仓库后却会通过。未被忽略的
+    未跟踪笔记本即将提交，仍属于检查范围。
     """
     import subprocess
 
@@ -549,24 +501,18 @@ def test_a_gitignored_staging_notebook_is_out_of_scope(tmp_path, monkeypatch) ->
 
 
 def test_an_untracked_notebook_is_not_committed_content() -> None:
-    """The four gates above say "committed", so an untracked file must not reach them.
+    """上方四道门控都检查“已提交”内容，因此不能纳入未跟踪文件。
 
-    They used to walk the working tree, which meant a scratch or preserved copy in one
-    worktree failed a gate that CI - checking out only what git tracks - could never fail on
-    the same file. The author then sees a failure nobody else can reproduce, on a file the
-    gate has no business reading. Measured 2026-08-25 on `cs6/cme_futures`, where leftovers
-    under `.workspace/preserved/` failed the empty-tag gate while `test-unit` was green on the
-    same commit.
+    以前这些门控会扫描整个工作树，因此一个 worktree 中的临时副本或保留副本可能使门控失败；CI 只检出 Git 跟踪的内容，
+    同一个文件不会导致 CI 失败。作者会因此看到别人无法复现的失败，而且门控本就不该读取该文件。2026-08-25 在
+    `cs6/cme_futures` 测得：`.workspace/preserved/` 下的残留文件使空标签门控失败，而同一提交上的 `test-unit` 通过。
 
-    The fixture is written with `indent=1`, which is nbformat's own layout and the only one
-    that reproduces the defect: every pattern in `strip_empty_cell_tags.PATTERNS` requires a
-    newline after the tag entry, so a one-line `json.dumps` carries the fossil in form and
-    counts zero, and a test built on it would pass whatever the gate's scope was.
+    夹具使用 `indent=1` 写入，这是 nbformat 自身采用的布局，也是唯一能复现该缺陷的格式：`strip_empty_cell_tags.PATTERNS` 中的
+    每个模式都要求标签条目后有换行，因此单行 `json.dumps` 虽包含空标签残留，却会统计为 0；基于这种格式编写的测试，无论门控
+    扫描范围如何都会通过。
 
-    The first assertion is what makes the rest mean something: it fails if the working-tree
-    scan stops seeing the file, and the third fails if the tracked-only restriction is
-    reverted. The fixing script keeps the wider view on purpose - an untracked notebook is
-    exactly the one a user wants sanitized before adding it.
+    第一条断言让其余断言具有意义：如果工作树扫描不再发现此文件，它就会失败；第三条则会在撤销“只扫描已跟踪文件”的限制时失败。
+    修复脚本有意保留更宽的扫描范围——用户正需要在添加未跟踪笔记本前清理它。
     """
     scratch = REPO_ROOT / f".pytest-untracked-notebook-{os.getpid()}"
     scratch.mkdir(exist_ok=True)
@@ -598,10 +544,9 @@ def test_an_untracked_notebook_is_not_committed_content() -> None:
 
 
 def test_a_runners_transient_notebook_is_not_walked(tmp_path, monkeypatch) -> None:
-    """`nb-run.sh` writes `.<stem>.build.<pid>.ipynb` beside the notebook it runs and deletes it
-    on exit. The sweep must not pick one up: a concurrent run in the same directory deletes it
-    between the walk and the read, which on 2026-09-08 killed the sweep mid-way and left the
-    notebook it was actually running unsanitized while the run still exited 0."""
+    """`nb-run.sh` 会在笔记本旁写入 `.<stem>.build.<pid>.ipynb`，并在退出时删除。
+    全量扫描不能纳入该文件：同一目录中的并发运行可能在扫描与读取之间将其删除；2026-09-08，这曾导致扫描中途终止，
+    实际正在运行的笔记本未被清理，但运行仍以 0 退出。"""
     import sanitize_notebook_paths as snp
 
     chapter = tmp_path / "08_financial_features"
@@ -624,7 +569,7 @@ def test_a_runners_transient_notebook_is_not_walked(tmp_path, monkeypatch) -> No
 
 
 def _top_level_names(source: str) -> set[str]:
-    """Names bound at module level by `source`, or a marker when it will not parse."""
+    """返回 `source` 在模块级绑定的名称；若无法解析，则返回一个标记。"""
     import ast
 
     try:
@@ -641,7 +586,7 @@ def _top_level_names(source: str) -> set[str]:
 
 
 def _dropped_marker_offenders() -> dict[str, list[str]]:
-    """{relative path: names} the paired .py defines and the notebook's code cells do not."""
+    """记录配对 .py 定义、但笔记本代码单元格未定义的名称，键为 {relative path: names}。"""
     out: dict[str, list[str]] = {}
     for nb in iter_committed_notebooks():
         py = nb.with_suffix(".py")
@@ -661,15 +606,12 @@ def _dropped_marker_offenders() -> dict[str, list[str]]:
 
 
 def test_no_committed_notebook_lost_a_cell_marker() -> None:
-    """A `# %%` deleted while editing the .py lands the code below it in the markdown cell above.
+    """编辑 .py 时若删除 `# %%`，其后的代码就会落入上方的 markdown 单元格。
 
-    Execution catches this on its own - a fresh kernel raises NameError at the first use - so
-    this test is for the two moments execution is not there to catch it. One is editing time,
-    where the alternative is finding out part-way through a run that costs twenty minutes. The
-    other is the path where nothing executes at all: a source-only fix may be committed after
-    `notebook_provenance.py clear`, and a marker lost in that commit reaches main unopposed.
-    Jupytext round-trips the file happily either way, and the .py still parses, so no other
-    check in this repository sees it.
+    正常执行本身会发现此问题——新 kernel 首次使用该名称时会引发 NameError——因此此测试针对的是执行无法发现问题的两个时点。
+    一个是编辑期间；否则只能在耗时 20 分钟的运行中途才发现。另一个是完全没有执行的路径：仅修改源码的修复可能在
+    `notebook_provenance.py clear` 后提交，而随该提交丢失的标记会未经检查直接进入 main。Jupytext 无论标记是否缺失，
+    都能正常往返转换文件；.py 也仍然能解析，因此仓库内没有其他检查能发现它。
     """
     offenders = [f"{p}: {', '.join(names)}" for p, names in _dropped_marker_offenders().items()]
     assert not offenders, (
@@ -680,7 +622,7 @@ def test_no_committed_notebook_lost_a_cell_marker() -> None:
 
 
 def test_the_dropped_marker_check_sees_a_dropped_marker() -> None:
-    """The no-hit sweep above proves nothing unless the query can produce a hit."""
+    """除非查询能够找到问题，否则上面的零命中扫描不能证明任何事。"""
     py_source = "# %% [markdown]\n# Some prose.\n\n\ndef helper():\n    return 1\n"
     markdown_only = {
         "cells": [

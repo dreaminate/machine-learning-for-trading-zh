@@ -1,23 +1,21 @@
-"""Test model notebooks produce correct registry entries in isolation.
+"""验证模型笔记本在隔离环境中生成正确的注册表条目。
 
-Runs each case study model notebook (stage >= 06) with minimal parameters
-in an isolated environment. Production data is read via symlinks; all
-writes (registry.db, predictions, results JSON) go to a temp directory.
+对每个案例研究中阶段编号 >= 06 的模型笔记本运行测试，使用最小参数并隔离运行环境。
+通过符号链接读取生产数据；所有写入（registry.db、predictions、结果 JSON）都进入临时目录。
 
-The production registry is NEVER opened or touched.
+绝不会打开或触碰生产注册表。
 
-Design:
-    1. Session fixture creates temp dir with symlinked read-only data
-    2. Each notebook runs via Papermill with aggressive param reduction
-    3. ML4T_OUTPUT_DIR redirects all get_case_study_dir() writes to temp
-    4. After each run, query the test registry.db for expected entries
+设计：
+    1. 会话级 fixture 创建临时目录，并通过符号链接提供只读数据
+    2. 每个笔记本都通过 Papermill 运行，并大幅缩减参数
+    3. ML4T_OUTPUT_DIR 将所有 get_case_study_dir() 写入重定向到临时目录
+    4. 每次运行后查询测试注册表 registry.db，核对预期条目
 
-The goal is code-path coverage, not model quality. Params are set to the
-minimum that still exercises the training→register→predict loop and produces
-valid cross-sectional metrics: MAX_SYMBOLS=5, MAX_FOLDS=2, N_EPOCHS=2,
-NUM_BOOST_ROUND=20.
+目标是覆盖代码路径，而非评估模型质量。参数取能够执行 training→register→predict
+循环并生成有效横截面指标的最小值：MAX_SYMBOLS=5、MAX_FOLDS=2、N_EPOCHS=2、
+NUM_BOOST_ROUND=20。
 
-Usage:
+用法：
     # All model notebooks (~15-20 min)
     uv run pytest tests/test_model_registry.py -v
 
@@ -51,7 +49,7 @@ from tests.pm_helpers import (
 REPO_ROOT = Path(__file__).parent.parent
 PROD_CS_DIR = REPO_ROOT / "case_studies"
 
-# Ordered smallest-to-largest for faster feedback
+# 按规模从小到大排序，以便更快获得反馈
 CASE_STUDIES = [
     "crypto_perps_funding",
     "fx_pairs",
@@ -64,17 +62,17 @@ CASE_STUDIES = [
     "us_equities_panel",
 ]
 
-# Directories containing production pipeline artifacts (read-only).
-# Symlinked into the test output directory so model notebooks can read them.
-# Everything else (run_log/, results/, models/) is created fresh for writes.
+# 存放生产流水线制品的目录（只读）。
+# 通过符号链接放入测试输出目录，供模型笔记本读取。
+# 其他目录（run_log/、results/、models/）都会新建，以供写入。
 _READ_ONLY_DIRS = {"config", "features", "labels"}
 
-# Minimum stage number for model notebooks
+# 模型笔记本的最小阶段编号
 _MODEL_STAGE_MIN = 6
 _MODEL_STAGE_MIN_BY_CASE = {"us_firm_characteristics": 5}
 
-# Suffixes that are NOT model notebooks (backtest, strategy, diagnostics).
-# These depend on upstream predictions and should be tested separately.
+# 这些后缀对应的不是模型笔记本（回测、策略、诊断）。
+# 它们依赖上游预测，应单独测试。
 _EXCLUDED_SUFFIXES = frozenset(
     {
         "backtest",
@@ -91,8 +89,7 @@ _EXCLUDED_SUFFIXES = frozenset(
     }
 )
 
-# Latent factor models need more symbols than other families because factor
-# extraction requires a cross-section wide enough for the covariance matrix.
+# 潜在因子模型比其他模型族需要更多实体，因为提取因子所需的横截面必须足以构造协方差矩阵。
 _LATENT_FACTOR_SUFFIXES = frozenset(
     {
         "latent_factors",
@@ -109,20 +106,20 @@ _LATENT_FACTOR_OVERRIDES = {
     "N_FACTORS": 3,
 }
 
-# Case studies with sparse data (monthly frequency) need more symbols
-# to have enough observations for CV splits.
+# 数据稀疏（按月频率）的案例研究需要更多实体，
+# 才能为交叉验证切分提供足够观测值。
 _SPARSE_DATA_CASE_STUDIES = frozenset({"us_firm_characteristics"})
 _SPARSE_DATA_OVERRIDES = {"MAX_SYMBOLS": 20}
 
-# Minimal parameters for code-path coverage. Family and sparse-data defaults
-# refine this base; notebook-specific overrides have final precedence.
+# 用于覆盖代码路径的最小参数。不同模型族和稀疏数据使用的默认值会在此基础上调整；
+# 笔记本专属覆盖项具有最高优先级。
 _QUICK_PARAMS = {
     "MAX_SYMBOLS": 5,
     "MAX_FOLDS": 2,
     "N_EPOCHS": 2,
     "NUM_BOOST_ROUND": 20,
     "BATCH_SIZE": 64,
-    "LOOKBACK": 24,  # PatchTST needs lookback + stride >= patch_len (≥8); 24 leaves margin
+    "LOOKBACK": 24,  # PatchTST 需要 lookback + stride >= patch_len (≥8)；24 留有余量
     "MAX_SAMPLES": 1000,
     "CV_FOLDS": 2,
     "N_PLACEBO": 3,
@@ -130,11 +127,10 @@ _QUICK_PARAMS = {
     "FORCE_RETRAIN": True,
 }
 
-# Model suffixes known to use register=True (training_runs + prediction_sets).
-# Matched against the suffix after the NN_ prefix, since notebook numbers
-# vary across case studies (e.g. causal_dml is 10, 11, 12, or 13 depending
-# on the case study).
-# Built from: grep -l "register=True" case_studies/*/[0-9][0-9]_*.py
+# 已知会使用 register=True 的模型后缀（training_runs + prediction_sets）。
+# 与 NN_ 前缀之后的后缀进行匹配，因为笔记本编号会随案例研究而变化
+#（例如 causal_dml 在不同案例研究中的编号可能是 10、11、12 或 13）。
+# 生成命令：grep -l "register=True" case_studies/*/[0-9][0-9]_*.py
 _REGISTERING_SUFFIXES = frozenset(
     {
         "linear",
@@ -146,13 +142,10 @@ _REGISTERING_SUFFIXES = frozenset(
         "dl_nlinear",
         "dl_tcn",
         "dl_weekly",
-        # NOTE: causal_dml notebooks register to ``causal_runs`` (DML effect
-        # estimates), not ``training_runs`` — so they are intentionally NOT in
-        # this set. Likewise ``NN_latent_factors`` is a thin index notebook that
-        # only displays the best already-registered factor IC; the factor models
-        # themselves register under their own sub-stems (pca/ipca/sdf/cae/sae,
-        # listed below). Both still execute; only the training-run-registration
-        # assertion is skipped for them.
+        # 注意：causal_dml 笔记本登记到 ``causal_runs``（DML 效应估计），而非
+        # ``training_runs``，因此有意不列入此集合。类似地，``NN_latent_factors`` 是一个精简索引笔记本，
+        # 只展示已登记因子 IC 中最好的结果；因子模型本身会用各自的子后缀（pca/ipca/sdf/cae/sae，
+        # 见下方）进行登记。两类笔记本仍会运行，只跳过它们的训练运行登记断言。
         "ipca",
         "pca",
         "sdf",
@@ -167,21 +160,18 @@ _REGISTERING_SUFFIXES = frozenset(
 )
 
 
-# A registering notebook records its own stem, in every case study. There used to be a map of
-# four exceptions here, holding notebooks that recorded the MODEL name instead - what the
-# pre-migration `run_case_study_model(..., notebook=f"dl_{MODEL}")` wrote. All four have since
-# migrated onto the research boundary and now record the stem, so the map expected values no
-# registry held any more and this assertion failed on a fully successful run. Measured on the
-# canonical registries on 2026-09-02:
+# 每个案例研究中的注册笔记本都会记录自身的文件主干名。这里以前有一份包含四个例外项的映射，
+# 对应的笔记本记录的是 MODEL 名称——即迁移前 `run_case_study_model(..., notebook=f"dl_{MODEL}")`
+# 写入的值。四个笔记本现已迁移到 research 边界，并改为记录文件主干名；因此映射中的预期值
+# 已不再存在于任何注册表中，这条断言会在运行完全成功时失败。2026-09-02 对 canonical 注册表测量如下：
 #
-#   cme_futures  09_dl_lstm     2026-08-30   (was expected to write `dl_lstm`)
-#   etfs         10_dl_tsmixer  2026-08-28   (`dl_tsmixer` on 2026-08-24, then the stem)
-#   sp500_options 09a_lstm      2026-09-01   (was expected to write `dl_lstm`)
-#   sp500_options 09b_patchtst  2026-09-01   (was expected to write `dl_patchtst`)
+#   cme_futures  09_dl_lstm     2026-08-30   （原本预期写入 `dl_lstm`）
+#   etfs         10_dl_tsmixer  2026-08-28   （2026-08-24 写入 `dl_tsmixer`，之后改为文件主干名）
+#   sp500_options 09a_lstm      2026-09-01   （原本预期写入 `dl_lstm`）
+#   sp500_options 09b_patchtst  2026-09-01   （原本预期写入 `dl_patchtst`）
 #
-# The stem is the value that answers the question the column exists for - which notebook
-# produced this row. A model name cannot: two notebooks in different case studies fit the same
-# model. Do not reintroduce the map; if a notebook stops recording its stem, that is the defect.
+# 文件主干名才能回答该列要回答的问题——哪本笔记本生成了此行。模型名称无法回答：不同案例研究中的
+# 两本笔记本可能拟合相同模型。不要重新引入该映射；若笔记本不再记录自身文件主干名，那才是缺陷。
 
 
 def _quick_parameters(
@@ -197,14 +187,12 @@ def _quick_parameters(
         parameters.update(_LATENT_FACTOR_OVERRIDES)
     if case_study in _SPARSE_DATA_CASE_STUDIES:
         parameters.update(_SPARSE_DATA_OVERRIDES)
-    # FORCE_RETRAIN is a training-family lever and there is no causal equivalent. A causal run is
-    # addressed by its request, so `fx_pairs/11_causal_dml` and
-    # `sp500_equity_option_analytics/12_causal_dml` raise "an identical complete causal request is
-    # reused; change the request to refit" the moment it arrives as True - the two of the nine
-    # causal notebooks that declare the parameter at all. Injecting it failed both whenever the
-    # case study's stage 01-05 artifacts were reachable, which is any maintainer worktree built
-    # with --case-study; a fresh worktree skips the test earlier and never saw it. Dropped before
-    # override_params so a notebook that wants it back can still say so in overrides.yaml.
+    # FORCE_RETRAIN 是训练模型族的开关，没有对应的因果模型开关。因果运行由请求本身标识，因此
+    # `fx_pairs/11_causal_dml` 和 `sp500_equity_option_analytics/12_causal_dml` 一旦收到 True，就会抛出
+    # "an identical complete causal request is reused; change the request to refit"；九个因果笔记本中
+    # 只有这两个声明了该参数。只要能访问案例研究的 01-05 阶段制品，注入此参数就会使两者都失败；
+    # 使用 --case-study 创建的维护者工作树都能访问这些制品。新建工作树会更早跳过此测试，因此看不到此问题。
+    # 在处理 override_params 之前移除此参数，这样需要它的笔记本仍可在 overrides.yaml 中重新声明。
     if suffix == "causal_dml":
         parameters.pop("FORCE_RETRAIN", None)
     parameters.update(override_params)
@@ -212,12 +200,11 @@ def _quick_parameters(
 
 
 def test_a_causal_notebook_is_not_asked_to_force_a_retrain() -> None:
-    """The lever exists for training families and has no causal counterpart.
+    """训练模型族有此开关，但因果模型没有对应项。
 
-    Both causal notebooks that bind FORCE_RETRAIN raise on it rather than honouring it, so
-    injecting the default aborted them in cell 6 before any fit. A notebook may still ask for
-    it back through its own overrides, which is why this checks the default rather than the
-    parameter's absence.
+    两本声明了 FORCE_RETRAIN 的因果笔记本都会因收到此参数而报错，不会按它的值执行，因此注入默认值
+    会让它们在第 6 个单元格、尚未拟合时就中止。笔记本仍可通过自己的覆盖项重新启用该参数；因此此处
+    检查的是默认值，而不是确认参数不存在。
     """
     causal, suffix = _quick_parameters("fx_pairs", "11_causal_dml", {})
     assert suffix == "causal_dml"
@@ -243,16 +230,15 @@ def test_notebook_override_parameters_have_final_precedence() -> None:
 
 
 def test_etf_checkpoint_contract_parameters_come_from_notebook_overrides() -> None:
-    """A notebook's own override beats the quick default, whichever name carries it.
+    """无论通过哪个名称传入，笔记本自己的覆盖项都应优先于快速默认值。
 
-    Both etfs sequence notebooks moved onto the research boundary, so they no longer bind
-    `MAX_SYMBOLS`, `N_EPOCHS`, `BATCH_SIZE` or `LOOKBACK`: the window and the batch come from
-    the preset, the epoch budget from the patched fixture presets, and the universe and fold
-    reductions travel in `PREVIEW_REDUCTIONS`. This asserted the pre-conversion names, so it
-    was checking a transcription of `overrides.yaml` that the file had moved past.
+    etfs 的两本序列笔记本都已迁移到 research 边界，因此不再绑定 `MAX_SYMBOLS`、`N_EPOCHS`、
+    `BATCH_SIZE` 或 `LOOKBACK`：窗口和批大小来自 preset，epoch 预算来自经过补丁的夹具 preset，
+    总体和折数缩减则通过 `PREVIEW_REDUCTIONS` 传递。此处原本断言的是转换前的参数名，因此检查的只是
+    `overrides.yaml` 中的值，而配置文件早已不再使用这些名称。
 
-    What it is actually for is precedence - that `_quick_parameters` does not overwrite what
-    the notebook declared - so it is expressed against the names each notebook declares now.
+    这项测试实际要检查的是优先级——`_quick_parameters` 不会覆盖笔记本声明的值——因此现在改为检查
+    每本笔记本实际声明的名称。
     """
     for stage, expected in {
         "09_dl_lstm": {"DEVICE": "cpu", "POPULATION_NAME": "etfs-lstm-preview"},
@@ -261,16 +247,15 @@ def test_etf_checkpoint_contract_parameters_come_from_notebook_overrides() -> No
         overrides = get_overrides(f"case_studies/etfs/{stage}")["parameters"]
         parameters, _ = _quick_parameters("etfs", stage, overrides)
         assert {key: parameters[key] for key in expected} == expected
-        # The reduction survives _quick_parameters unchanged, and it is compared against what
-        # the notebook itself declares rather than against a copy of it written down here.
-        # Transcribing the value is what this test used to do and what the docstring above
-        # describes going wrong: the two notebooks no longer reduce identically - 10_dl_tsmixer
-        # dropped its max_symbols under ml4t/agent-workspace#988 - and a hardcoded mapping
-        # fails on the fixture rather than on the behaviour.
+        # 缩减项经过 _quick_parameters 后仍保持不变，并与笔记本自身的声明进行比较，
+        # 而不是与本文件中另行抄写的值比较。
+        # 此测试过去会抄写该值；上方文档字符串说明了这种做法的问题：两本笔记本不再采用相同缩减方式——
+        # 10_dl_tsmixer 在 ml4t/agent-workspace#988 中移除了 max_symbols——硬编码映射
+        # 检查到的是夹具值，而非实际行为。
         declared = overrides["PREVIEW_REDUCTIONS"]
         assert parameters["PREVIEW_REDUCTIONS"] == declared
-        # A converted notebook that reduces nothing is a canonical run wearing the wrong tier,
-        # which the request builder refuses. That invariant is the part worth asserting.
+        # 转换后的笔记本若不进行任何缩减，就会以错误 tier 运行 canonical 配置，
+        # 而请求构造器会拒绝这种请求。值得断言的是这一不变量。
         assert declared, f"{stage} declares an empty PREVIEW_REDUCTIONS"
         assert not {"MAX_SYMBOLS", "N_EPOCHS", "BATCH_SIZE", "LOOKBACK"} & set(overrides)
 
@@ -287,12 +272,11 @@ def test_etf_checkpoint_contract_parameters_come_from_notebook_overrides() -> No
     ],
 )
 def test_a_registering_stage_is_recognised_by_its_suffix(stage: str) -> None:
-    """The six stages whose registration the entry-point assertion below covers.
+    """下方入口点断言会检查这六个阶段的登记情况。
 
-    This used to also assert a stage-to-entry-point mapping. The mapping is gone - every
-    notebook records its stem - so what is left to check is that the suffix is one the
-    registration assertion is reached for. A stage missing from ``_REGISTERING_SUFFIXES``
-    is skipped there rather than failed, which is the silence the assertion exists to break.
+    以前还会断言阶段与入口点之间的映射。现在映射已移除——每本笔记本都记录自己的文件主干名——因此
+    只需检查该阶段的后缀是否会进入登记断言。若阶段未列入 ``_REGISTERING_SUFFIXES``，对应断言会跳过，
+    而非失败；此处正是为了避免这种静默跳过。
     """
     match = STAGE_RE.match(stage)
     assert match is not None
@@ -300,15 +284,15 @@ def test_a_registering_stage_is_recognised_by_its_suffix(stage: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test collection
+# 测试收集
 # ---------------------------------------------------------------------------
 
 
 def _collect_model_notebooks() -> list[tuple[str, str, Path]]:
-    """Discover all model notebooks (stage >= 06) across case studies.
+    """查找各案例研究中所有模型笔记本（阶段编号 >= 06）。
 
-    Returns (case_study, stage_stem, notebook_path) tuples in case-study and stage order,
-    with lettered producers before the bare aggregate for the same stage number.
+    按案例研究和阶段顺序返回 (case_study, stage_stem, notebook_path) 元组；同一阶段编号下，
+    带字母后缀的生成笔记本排在不带字母的汇总笔记本之前。
     """
     tests = []
     for cs in CASE_STUDIES:
@@ -324,7 +308,7 @@ def _collect_model_notebooks() -> list[tuple[str, str, Path]]:
             stage_num = int(match.group(1))
             if stage_num < _MODEL_STAGE_MIN_BY_CASE.get(cs, _MODEL_STAGE_MIN):
                 continue
-            # Skip non-model notebooks (backtest, strategy, diagnostics)
+            # 跳过非模型笔记本（回测、策略、诊断）
             suffix = notebook.stem[len(match.group(0)) :]
             if suffix in _EXCLUDED_SUFFIXES:
                 continue
@@ -360,21 +344,19 @@ def test_lettered_producers_sort_before_the_stage_aggregate() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Fixtures
+# 夹具
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="session")
 def isolated_model_output(tmp_path_factory):
-    """Create an isolated output directory with symlinked production data.
+    """创建带有生产数据符号链接的隔离输出目录。
 
-    For each case study, symlinks read-only directories (config/, features/,
-    labels/) from the production case study directory so that model notebooks
-    can load upstream artifacts. Write-target directories (run_log/, results/,
-    models/) are NOT symlinked — they are created fresh by the notebooks.
+    对每个案例研究，将生产案例目录中的只读目录（config/、features/、labels/）以符号链接方式接入，
+    使模型笔记本能够读取上游制品。写入目标目录（run_log/、results/、models/）不使用符号链接，
+    而由笔记本全新创建。
 
-    Returns the temp root directory (passed as output_dir to run_notebook,
-    which sets ML4T_OUTPUT_DIR).
+    返回临时根目录（作为 output_dir 传给 run_notebook，由它设置 ML4T_OUTPUT_DIR）。
     """
     import shutil
 
@@ -393,15 +375,15 @@ def isolated_model_output(tmp_path_factory):
             if src.exists():
                 (test_cs / subdir).symlink_to(src.resolve())
 
-    # Seed the global preset library (case_studies/config/{model_type}/*.yaml).
-    # load_configs() resolves presets at {case_dir.parent}/config/, which maps
-    # to test_root/config/ when ML4T_OUTPUT_DIR is set. Without this, every
-    # notebook that loads GBM/DL/TabDL/latent/causal presets fails.
+    # 预置全局 preset 库（case_studies/config/{model_type}/*.yaml）。
+    # load_configs() 会在 {case_dir.parent}/config/ 查找 preset；设置 ML4T_OUTPUT_DIR 后，
+    # 该路径会映射到 test_root/config/。若不执行此步骤，所有加载 GBM/DL/TabDL/latent/causal preset
+    # 的笔记本都会失败。
     global_config_src = PROD_CS_DIR / "config"
     global_config_dst = test_root / "config"
     if global_config_src.exists():
         shutil.copytree(global_config_src, global_config_dst)
-        # Patch presets for minimal runtime (2 epochs, etc.)
+        # 修改 preset，以缩短运行时间（2 个 epochs 等）
         from tests.conftest import _patch_presets_for_testing
 
         _patch_presets_for_testing(global_config_dst)
@@ -410,29 +392,24 @@ def isolated_model_output(tmp_path_factory):
 
 
 def absent_read_only_inputs(case_study: str) -> list[str]:
-    """The read-only inputs ``isolated_model_output`` found nothing to symlink.
+    """``isolated_model_output`` 未找到可供符号链接使用的只读输入。
 
-    ``config/`` is tracked. ``features/`` and ``labels/`` are not: they are stage
-    01-05 output, and a maintainer worktree reaches them through
-    ``case_studies/<case study>/{features,labels}`` symlinks into
-    ``~/ml4t/artifacts``. A CI runner has none of those (they are gitignored) and
-    neither does a freshly created worktree, so the fixture links nothing and every
-    notebook fails on its first read with "Missing prerequisites".
+    ``config/`` 受版本控制；``features/`` 和 ``labels/`` 不受版本控制：它们是阶段 01-05 的输出。
+    维护者工作树通过 ``case_studies/<case study>/{features,labels}`` 符号链接访问
+    ``~/ml4t/artifacts``。CI runner 没有这些目录（它们被 gitignore），新建工作树也没有；因此夹具
+    不会链接任何内容，每本笔记本都会在首次读取时出现 "Missing prerequisites"。
 
-    That produced 94 failures naming the notebooks, none of which said anything
-    about a notebook, and a suite whose reds are all environmental is a suite nobody
-    reads. A missing input is a skip, and the skip names the exact directories so it
-    cannot be mistaken for the notebook working.
+    这曾导致 94 项失败，错误指明了笔记本名称，却没有一项与笔记本本身有关；整套测试若全因环境问题
+    失败，就不会有人查看。缺少输入时应跳过测试，并在跳过理由中列出确切目录，以免被误认为笔记本正常运行。
     """
     prod = PROD_CS_DIR / case_study
     return sorted(subdir for subdir in ("features", "labels") if not (prod / subdir).exists())
 
 
 def test_absent_read_only_inputs_reports_only_what_is_missing(tmp_path, monkeypatch) -> None:
-    """Two-sided, because a skip that swallows a present input is worse than a red.
+    """两侧都要检查，因为跳过了已有输入比测试失败更糟。
 
-    The failure this guards is a skip condition that is always true: it would turn
-    all 94 notebook executions green-by-absence and nothing would say so.
+    此处防止跳过条件永远为真：这样会让全部 94 次笔记本执行都因未运行而显示通过，却没有任何提示。
     """
     monkeypatch.setattr("tests.test_model_registry.PROD_CS_DIR", tmp_path)
     case = tmp_path / "demo_case"
@@ -449,7 +426,7 @@ LOG_PATH = Path("/tmp/model_registry_test.log")
 
 @pytest.fixture(scope="session", autouse=True)
 def _init_log():
-    """Initialize the progress log and route Papermill cell output to it."""
+    """初始化进度日志，并将 Papermill 单元格输出写入该日志。"""
     import logging
     import time
 
@@ -458,26 +435,25 @@ def _init_log():
         f.write(f"[{time.strftime('%H:%M:%S')}] {len(MODEL_TESTS)} tests collected\n")
         f.flush()
 
-    # Route Papermill's cell-level progress + notebook print() output to log file.
-    # Papermill uses "papermill" logger (not "papermill.execute") for cell markers
-    # and captured output. We add a file handler so it goes to our log regardless
-    # of pytest's log level.
+    # 将 Papermill 的单元格进度和笔记本 print() 输出写入日志文件。
+    # Papermill 使用 "papermill" logger（而非 "papermill.execute"）记录单元格标记
+    # 和捕获的输出。添加文件处理器后，无论 pytest 使用何种日志级别，内容都会写入本日志。
     handler = logging.FileHandler(LOG_PATH)
     handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%H:%M:%S"))
     for logger_name in ("papermill", "papermill.execute"):
         logger = logging.getLogger(logger_name)
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
-        logger.propagate = False  # Don't pollute pytest captured output
+        logger.propagate = False  # 不污染 pytest 捕获的输出
 
 
 # ---------------------------------------------------------------------------
-# Registry helpers
+# 注册表辅助函数
 # ---------------------------------------------------------------------------
 
 
 def _query_registry(db_path: Path, table: str, where: str = "") -> list[dict]:
-    """Query a registry table and return rows as dicts."""
+    """查询注册表，并将行作为字典返回。"""
     if not db_path.exists():
         return []
     db = sqlite3.connect(str(db_path))
@@ -494,7 +470,7 @@ def _query_registry(db_path: Path, table: str, where: str = "") -> list[dict]:
 
 
 def _registry_summary(db_path: Path) -> dict:
-    """Return a summary of registry contents for reporting."""
+    """返回注册表内容摘要，用于报告。"""
     return {
         "training_runs": len(_query_registry(db_path, "training_runs")),
         "prediction_sets": len(_query_registry(db_path, "prediction_sets")),
@@ -503,7 +479,7 @@ def _registry_summary(db_path: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Test
+# 测试
 # ---------------------------------------------------------------------------
 
 
@@ -513,16 +489,16 @@ def _registry_summary(db_path: Path) -> dict:
     ids=[f"{cs}::{stage}" for cs, stage, _ in MODEL_TESTS],
 )
 def test_model_notebook(case_study, stage, notebook_path, isolated_model_output):
-    """Run a model notebook in isolation and verify registry output.
+    """在隔离环境中运行模型笔记本，并核验注册表输出。
 
-    Steps:
-    1. Load per-notebook overrides (timeout, parameters, skip/gpu flags)
-    2. Merge with default reduced parameters (MAX_SYMBOLS=15, MAX_FOLDS=2)
-    3. Execute via Papermill with ML4T_OUTPUT_DIR → isolated temp dir
-    4. Assert successful completion
-    5. For notebooks with register=True, assert registry entries exist
+    步骤：
+    1. 加载笔记本专属覆盖项（超时、参数、skip/gpu 标记）
+    2. 与默认缩减参数（MAX_SYMBOLS=15、MAX_FOLDS=2）合并
+    3. 通过 Papermill 执行，并将 ML4T_OUTPUT_DIR → 隔离的临时目录
+    4. 断言运行成功完成
+    5. 对 register=True 的笔记本，断言注册表条目存在
     """
-    # --- Skip / override handling ---
+    # --- 跳过与覆盖项处理 ---
     rel_path = notebook_path.relative_to(REPO_ROOT).with_suffix("")
     overrides = get_overrides(str(rel_path))
 
@@ -540,12 +516,12 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
     if reason:
         pytest.skip(reason)
 
-    # --- Parameters ---
-    # Start with quick defaults, then retain notebook-specific reduced settings.
-    # Some notebooks need wider cross-sections or longer windows for their
-    # reduced path to remain scientifically valid.
-    # Papermill warns (but doesn't error) about unknown parameters, so it's
-    # safe to inject all of them even if the notebook doesn't use them all.
+    # --- 参数 ---
+    # 先使用快速默认值，再保留笔记本专属的缩减设置。
+    # 有些笔记本需要更宽的横截面或更长的窗口，
+    # 才能使缩减运行保持科学有效。
+    # 遇到未知参数时，Papermill 会发出警告但不会报错，因此可以注入全部参数，
+    # 即使某本笔记本并未使用其中全部参数也无妨。
     parameters, suffix_p = _quick_parameters(
         case_study,
         stage,
@@ -555,19 +531,17 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
     default_timeout = 600 if suffix_p in _LATENT_FACTOR_SUFFIXES else 300
     timeout = overrides.get("timeout", default_timeout)
 
-    # --- Snapshot registry state before run ---
-    # Resolved through the harness rather than named here: `research_preview=True` below
-    # puts a migrated Study notebook on the preview tier, which writes under
-    # `<workspace>/.preview`. Naming the canonical path in this file snapshotted and
-    # queried a database the run never opened, and the empty result surfaced as
-    # "found no training run with entry_point=..." on notebooks that had registered
-    # everything they were asked to.
+    # --- 运行前记录注册表状态 ---
+    # 通过测试框架解析，而非在此处指定：下方的 `research_preview=True` 会将已迁移的 Study 笔记本
+    # 放入 preview tier，并将内容写到 `<workspace>/.preview`。若在本文件中指定 canonical 路径，
+    # 快照和查询的就会是本次运行从未打开的数据库；即使笔记本已完成要求的所有登记，结果仍为空，
+    # 并出现 "found no training run with entry_point=..."。
     registry_db = resolved_registry_path(
         notebook_path, isolated_model_output, case_study, research_preview=True
     )
     before = _registry_summary(registry_db)
 
-    # --- Execute ---
+    # --- 执行 ---
     result = run_notebook(
         py_path=notebook_path,
         parameters=parameters,
@@ -581,10 +555,10 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
         f"\n{'=' * 70}\nFAILED: {case_study}::{stage}\n{'=' * 70}\n{result['error']}\n{'=' * 70}"
     )
 
-    # --- Registry assertions (for notebooks that register) ---
+    # --- 注册表断言（适用于会登记的笔记本） ---
     after = _registry_summary(registry_db)
 
-    # Check if this notebook is expected to register (match on suffix)
+    # 检查此笔记本是否预期会登记（按后缀匹配）
     stage_match = STAGE_RE.match(stage)
     suffix = stage[len(stage_match.group(0)) :] if stage_match else stage
     expects_registration = suffix in _REGISTERING_SUFFIXES
@@ -593,55 +567,42 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
         new_training = after["training_runs"] - before["training_runs"]
         new_predictions = after["prediction_sets"] - before["prediction_sets"]
 
-        # Check for new entries OR updated entries (upserts).
-        # Some notebooks (e.g. 12_pca) re-register configs that were
-        # already created by an earlier notebook (11_latent_factors),
-        # resulting in upserts with 0 net new rows but updated entry_points.
-        # Two fields, because the corpus is mid-migration and they answer the same question on
-        # different paths.
+        # 检查是否新增了条目，或更新了已有条目（upsert）。
+        # 有些笔记本（例如 12_pca）会重新登记此前由笔记本（11_latent_factors）
+        # 创建的配置，因此虽然净新增行数为 0，entry_points 仍可能更新。
+        # 由于代码库正处于迁移中，两个字段会通过不同路径回答同一个问题。
         #
-        # An unmigrated notebook owns its runner and passes its own stem, which lands in
-        # `entry_point`. A migrated one goes through a shared family runner, so `entry_point`
-        # records the module - `case_studies.utils.linear`, `case_studies.utils.latent_factors` -
-        # which is true, is what a reader needs to find the code, and is legitimately shared by
-        # several notebooks. Asserting the stem against it worked only while every notebook had its
-        # own runner, and went silently red for every migrated notebook in every case study the
-        # moment that stopped being so. `notebook_path` is the field whose name already answers
-        # "which notebook", and the migrated path now fills it.
+        # 未迁移的笔记本拥有自己的 runner，并传入文件主干名，该值会写入 `entry_point`。已迁移的笔记本
+        # 会使用共享的模型族 runner，因此 `entry_point` 记录模块名——`case_studies.utils.linear`、
+        # `case_studies.utils.latent_factors`——这是真实的代码位置，读者需要它来查找实现，也可以由
+        # 多本笔记本共用。只有在每本笔记本都有自己的 runner 时，将文件主干名与该字段比较才成立；
+        # 迁移后，所有案例研究中已迁移笔记本的断言都会静默失败。`notebook_path` 字段从名称上就能回答
+        # “哪本笔记本”，迁移后的路径现在会填入该字段。
         #
-        # Accepting either keeps the check meaningful on both paths during the migration rather
-        # than turning the unmigrated notebooks red to make the migrated ones green.
+        # 迁移期间同时接受两种情况，能让两条路径上的检查都有意义，
+        # 而不是为了让已迁移笔记本通过，就使未迁移笔记本失败。
         #
-        # WHICH HALF SURVIVES WAS SETTLED 2026-08-25, and it is `entry_point` carrying the
-        # notebook stem: the migrated family runners write the stem there rather than the
-        # module, and the run-log reset refills the column. So the half to drop when the last
-        # notebook migrates is the `json_extract(runtime_json, ...)` one, not `entry_point`.
+        # 2026-08-25 已确定最终保留哪一侧：由 `entry_point` 保存笔记本文件主干名。迁移后的模型族
+        # runner 会将文件主干名而非模块名写入该列；run-log 重置后也会重新填充此列。因此最后一本
+        # 笔记本完成迁移后，应移除 `json_extract(runtime_json, ...)` 这一侧，而不是 `entry_point`。
         #
-        # An earlier version of this comment said the opposite, on the reasoning that
-        # `notebook_path` is the field whose name answers "which notebook". The decision went
-        # the other way because two fields answering one question is the defect, whichever name
-        # reads better: `entry_point` is a column, so a query does not have to reach into a JSON
-        # blob for it, and keeping both would leave the JSON field authoritative for migrated
-        # producers and the column authoritative for unmigrated ones - a split that outlives
-        # everyone who remembers why.
+        # 此注释的旧版本基于“`notebook_path` 从名称上就能回答哪本笔记本”而得出相反结论。最终选择
+        # 保留另一侧，是因为无论哪个名字更好读，用两个字段回答一个问题才是缺陷：`entry_point` 是列，
+        # 查询时无需深入 JSON 对象；若两者都保留，已迁移的生成方以 JSON 字段为准，未迁移的生成方以
+        # 列为准——这种分裂会一直延续到所有记得缘由的人都离开为止。
         #
-        # Until then BOTH halves stay. Asserting `entry_point` alone is what went silently red
-        # for every migrated notebook in every case study, and this corpus is still mid-migration:
-        # measured on us_firm_characteristics, all 141 training rows carry a NULL `entry_point`
-        # while 37 already carry the stem in `runtime_json.notebook_path`.
+        # 在此之前两侧都保留。只断言 `entry_point` 会导致每个案例研究中已迁移笔记本的检查都静默失败；
+        # 而代码库仍处于迁移中：在 us_firm_characteristics 中测得，141 条训练记录的 `entry_point`
+        # 都是 NULL，另有 37 条已将文件主干名写入 `runtime_json.notebook_path`。
         #
-        # A CI fixture registry and a production registry will disagree on `entry_point`
-        # indefinitely, and neither is broken. The code fix does not backfill - a re-run whose
-        # fits identity-skip writes no new rows, so pre-fix rows keep their NULL - and only the
-        # run-log reset refills the column. A fixture is regenerated and sees the value; a
-        # production registry carries rows from both sides of the fix. Anyone querying this
-        # field has to know which of the two they are holding.
+        # CI 夹具注册表与生产注册表的 `entry_point` 会一直存在差异，但两者都没有损坏。代码修复不会回填：
+        # 重新运行时，拟合因身份一致而跳过，不会写入新行，因此修复前的行仍为 NULL；只有重置 run-log
+        # 后才会重新填充此列。夹具会重新生成并包含该值；生产注册表则同时保留修复前后的记录。查询此字段时，
+        # 必须知道自己使用的是哪一个注册表。
         #
-        # `json_extract` rather than a column: `notebook_path` is provenance, it lives in
-        # `runtime_json`, and `registry/specs.py:_V2_PROVENANCE_FIELDS` keeps it out of the
-        # training identity - so recording it moves no hash.
-        # A missing registry fails here rather than reading as an empty result set, which is the
-        # same rule as the assertion below: silence must not be indistinguishable from a pass.
+        # 使用 `json_extract` 而非列：`notebook_path` 是来源信息，保存在 `runtime_json` 中，
+        # `registry/specs.py:_V2_PROVENANCE_FIELDS` 会将其排除在训练身份之外，因此记录它不会改变哈希。
+        # 注册表缺失时应在此处失败，而不是读作空结果集；这与下方断言遵循同一规则：静默不能被误认为通过。
         assert registry_db.exists(), (
             f"{case_study}::{stage} expects to register but wrote no registry under "
             f"{isolated_model_output}"
@@ -653,10 +614,9 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
             f"json_extract(runtime_json, '$.notebook_path') = '{expected_notebook}' "
             f"OR entry_point = '{expected_notebook}'",
         )
-        # Fails rather than skips when neither field names the notebook. An unset provenance field
-        # reading as "not checked" is how the entry_point half of this hid through an entire
-        # migration, and the point of the assertion is to catch a notebook whose registration
-        # silently stopped.
+        # 若两个字段都未标明此笔记本，断言应失败而非跳过。来源字段未设置却被视作“未检查”，
+        # 使 entry_point 这一侧的断言在整个迁移期间都未能发现问题；此处断言的目的正是捕获
+        # 停止登记的笔记本。
         assert runs, (
             f"{case_study}::{stage} registered no training run naming itself: no row has "
             f"runtime_provenance['notebook_path'] or entry_point equal to '{expected_notebook}'"
@@ -690,17 +650,14 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
                 finally:
                     db.close()
                 assert {5, 6}.issubset(checkpoints), checkpoints
-            # `10_dl_tsmixer`, not `dl_tsmixer`. The family name was what the runner wrote
-            # before the migration; the notebook now declares `entry_point="10_dl_tsmixer"` to
-            # `open_study`, which is the stem every registering notebook records per
-            # `test_a_registering_stage_is_recognised_by_its_suffix` above. The literal survived
-            # the mapping's removal unchanged, and nothing caught it because this test runs in
-            # no job and cannot: it skips above without the stage 01-05 inputs no runner has,
-            # so `.github/ci/unit-test-quarantine.txt` deselects it rather than leaving every
-            # parametrization to skip. Measured 2026-09-12 against the etfs production
-            # registry - 2 rows at `10_dl_tsmixer`, 0 at `dl_tsmixer` - so the query returned
-            # the empty set and the `issubset` below could only have failed, on the first
-            # machine that ever ran it.
+            # 应是 `10_dl_tsmixer`，而不是 `dl_tsmixer`。迁移前 runner 写入的是模型族名称；现在笔记本向
+            # `open_study` 声明 `entry_point="10_dl_tsmixer"`，正如上方
+            # `test_a_registering_stage_is_recognised_by_its_suffix` 所述，这是所有登记笔记本都会记录的文件主干名。
+            # 映射移除后，这个字面值仍保持不变，却没有被发现，因为没有任务运行此测试：由于缺少 runner 所需的
+            # 01-05 阶段输入，测试会在上方跳过；因此 `.github/ci/unit-test-quarantine.txt` 会取消选择它，
+            # 而不是让所有参数化项目都变成跳过。2026-09-12 对 etfs 生产注册表的测量结果为：
+            # `10_dl_tsmixer` 有 2 行，`dl_tsmixer` 有 0 行，所以查询会返回空集，下面的 `issubset` 必然失败；
+            # 这会发生在首次真正运行该测试的机器上。
             if case_study == "etfs" and notebook_path.stem == "10_dl_tsmixer":
                 db = sqlite3.connect(str(registry_db))
                 try:
@@ -725,7 +682,7 @@ def test_model_notebook(case_study, stage, notebook_path, isolated_model_output)
                 f"'{expected_notebook}' (upserted, no net new rows)"
             )
     else:
-        # Non-registering notebook — just report what happened
+        # 不进行登记的笔记本——只报告运行结果
         new_training = after["training_runs"] - before["training_runs"]
         if new_training > 0:
             print(

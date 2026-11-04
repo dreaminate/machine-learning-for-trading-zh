@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Fail if any tracked path cannot exist on Windows.
+"""任何受版本控制的路径无法在 Windows 上存在时，检查失败。
 
-Git on Windows refuses to check out a path containing a character NTFS reserves,
-so a single bad filename makes the whole repository unclonable there - not the
-one file, the clone. That is what happened with
+Windows 上的 Git 会拒绝检出包含 NTFS 保留字符的路径，因此一个不合法文件名
+就会使整个仓库无法在那里克隆，影响的是整个克隆，而非仅一个文件。以下文件就曾如此：
 
     data/factors/aqr/source/ESG_efficient_frontier_portfolios_vF.xlsx?sc_lang=en
 
-which reached readers as issue #433: the `?sc_lang=en` is a URL query string that
-the AQR downloader carried into the filename. Every Windows reader hit
+该问题由读者在议题 #433 中报告：`?sc_lang=en` 是被 AQR 下载器带入文件名的 URL 查询字符串。
+每个 Windows 读者都会遇到
 
     error: invalid path 'data/factors/aqr/source/ESG_..._vF.xlsx?sc_lang=en'
 
-and could not check the tree out at all.
+因而完全无法检出目录树。
 
-Static check over `git ls-files` - no imports, no network, no data.
+对 `git ls-files` 执行静态检查，不导入模块、不访问网络、不读取数据。
 """
 
 from __future__ import annotations
@@ -24,11 +23,11 @@ import subprocess
 import sys
 from collections import defaultdict
 
-# Characters NTFS reserves. Backslash and forward slash are omitted: git already
-# uses `/` as the separator and rejects `\` in tracked names.
+# NTFS 保留的字符。省略反斜杠和正斜杠：Git 已使用 `/` 作为分隔符，
+# 且会拒绝受版本控制的名称中出现 `\`。
 RESERVED_CHARS = set('<>:"|?*') | {chr(c) for c in range(32)}
 
-# Device names, reserved with or without an extension, in any case.
+# 设备名称：无论是否带扩展名、采用何种大小写，都属于保留名称。
 RESERVED_NAMES = (
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -49,7 +48,7 @@ def tracked_paths() -> list[str]:
 
 
 def check(paths: list[str]) -> list[str]:
-    """Return one human-readable failure line per offending path."""
+    """为每个违规路径返回一行可供人阅读的失败说明。"""
     failures: list[str] = []
     lowered: dict[str, list[str]] = defaultdict(list)
 
@@ -62,16 +61,16 @@ def check(paths: list[str]) -> list[str]:
                 shown = ", ".join(repr(c) for c in bad)
                 failures.append(f"{path}\n    reserved character(s) on Windows: {shown}")
 
-            # `NUL.txt` is as reserved as `NUL`; the stem is what matters.
+            # `NUL.txt` 与 `NUL` 一样属于保留名称；判断依据是文件主名。
             if segment.split(".")[0].upper() in RESERVED_NAMES:
                 failures.append(f"{path}\n    reserved device name on Windows: {segment!r}")
 
-            # Windows silently strips these, so the checked-out name would differ.
+            # Windows 会静默去除这些字符，因此检出后的名称会不同。
             if segment != segment.rstrip(" .") and segment not in (".", ".."):
                 failures.append(f"{path}\n    trailing space or dot: {segment!r}")
 
-    # Windows filesystems are case-insensitive: two paths differing only in case
-    # collide on checkout and one silently overwrites the other.
+    # Windows 文件系统不区分大小写：仅大小写不同的两个路径会在检出时冲突，
+    # 其中一个会静默覆盖另一个。
     for group in lowered.values():
         if len(group) > 1:
             failures.append(

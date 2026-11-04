@@ -1,4 +1,4 @@
-"""Adapters from case-study fold inputs to ml4t-models."""
+"""将案例研究各折输入适配到 ml4t-models。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from case_studies.utils.latent_factors.common import TaskType, summarize_predict
 
 
 def preferred_latent_device() -> str:
-    """Return the fastest available Torch device for latent-factor fitting."""
+    """返回可用于潜在因子拟合的最快 Torch 设备。"""
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
@@ -45,7 +45,7 @@ def configure_latent_torch_runtime(
     num_threads: int,
     deterministic_algorithms: bool,
 ) -> dict[str, Any]:
-    """Resolve and configure one explicit latent-factor Torch runtime."""
+    """解析并配置一个明确指定的潜在因子 Torch 运行环境。"""
     normalized = device.lower()
     if normalized == "gpu":
         normalized = "cuda"
@@ -447,7 +447,7 @@ def predict_latent_fold_from_artifact(
     output_mode: str = "beta_network",
     device: str = "cpu",
 ) -> dict[int, np.ndarray]:
-    """Reconstruct one fold's predictions from persisted fitted state."""
+    """根据持久化的拟合状态重建某一折的预测。"""
     model_path = artifact_dir / "model.ml4t"
     if not model_path.is_file():
         raise FileNotFoundError(model_path)
@@ -712,27 +712,23 @@ def fit_convergence(
     *,
     require_finite_sharpe: bool = False,
 ) -> dict[str, Any]:
-    """A convergence determination for a latent-factor fit trained by gradient descent.
+    """梯度下降训练的潜在因子拟合的收敛判定。
 
-    IPCA reports ``converged`` from its own alternating-least-squares tolerance, and
-    ``_require_fit_convergence`` in ``cv.py`` refuses a cohort any fold failed it in. CAE,
-    SAE and the SDF wrote no such flag, so a fit that never identified registered: its
-    predictions entered the population, ``require_complete`` passed and the notebook's IC
-    table printed normally.
+    IPCA 根据自身交替最小二乘的容差报告 ``converged``，而 ``cv.py`` 中的
+    ``_require_fit_convergence`` 会拒绝任何有一折未通过该判定的 cohort。CAE、SAE 和
+    SDF 过去不写入此类标记，因此即使拟合未能判明是否收敛，也会照常登记：其预测进入
+    总体，``require_complete`` 通过，notebook 的 IC 表格也能正常打印。
 
-    These three have no tolerance to settle within - they stop on an epoch budget, and a
-    short SAE fit routinely ends on a higher loss than the step before it - so what is
-    checkable is that the fit produced a finite terminal objective, and for the SDF a finite
-    terminal Sharpe as well. ``objective_delta`` is recorded as a diagnostic and nothing is
-    gated on it, because a large last step is a fact about the schedule rather than a
-    failure.
+    这三类模型按 epoch 预算停止，没有基于收敛容差的终止条件；短轮次的 SAE 拟合通常会以
+    高于前一步的损失结束。因此，可检查的是拟合是否产生有限的最终目标函数；对 SDF，
+    还要检查最终 Sharpe 是否有限。``objective_delta`` 只作为诊断项记录，不作为门槛，
+    因为最后一步较大是训练计划本身的结果，不代表失败。
 
-    The terminal objective is the LAST recorded ``train_loss``, not the last finite one.
-    Reading it the way :func:`_latest_sdf_sharpe` reads the Sharpe - backwards until
-    something is finite - returns the value from before the fit diverged and calls that
-    convergence, which is the opposite of what happened. Entries carrying no ``train_loss``
-    are skipped rather than ending the trace: CAE appends a ``validation_best`` summary
-    entry after its per-checkpoint ones, so its objective is never on the last entry.
+    最终目标函数取最后一条记录中的 ``train_loss``，无论其是否有限，而不是向前查找最后一个
+    有限值。若像 :func:`_latest_sdf_sharpe` 读取 Sharpe 那样从后往前搜索有限值，就会取到
+    拟合发散前的数值，并将其误判为收敛；实际情况恰好相反。缺少 ``train_loss`` 的记录会
+    跳过，而不会终止追溯：CAE 会在各检查点记录之后追加 ``validation_best`` 汇总项，因此
+    目标函数本来就不在最后一条记录中。
     """
     trace = [
         float(entry["train_loss"])
@@ -762,7 +758,7 @@ def _terminal_metric(
     history: Sequence[dict[str, float | str]],
     key: str,
 ) -> float | None:
-    """The value of ``key`` on the last entry that carries one, finite or not."""
+    """返回最后一条含有 ``key`` 的记录中对应的值，无论该值是否有限。"""
     for entry in reversed(history):
         value = entry.get(key)
         if isinstance(value, (int, float)):

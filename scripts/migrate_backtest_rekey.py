@@ -83,11 +83,11 @@ def _report(case_dir: Path, baseline: Path | None) -> int:
 
 
 def _plan(case_dir: Path) -> int:
-    """Report what a re-key would do to one registry. Writes nothing."""
+    """报告重新生成键会对一个 registry 产生哪些影响。不写入任何内容。"""
     registry = case_dir / "run_log" / "registry.db"
     if not registry.exists():
-        # A worktree built without `--case-study` carries no `run_log` symlink at all. One
-        # absent registry must not abort the pass over the other eight.
+        # 不带 `--case-study` 构建的工作树完全没有 `run_log` 符号链接。
+        # 一个 registry 缺失不能中止对其余八个的检查。
         print(f"{case_dir.name}: no registry.db")
         return 0
 

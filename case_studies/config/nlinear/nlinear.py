@@ -1,23 +1,17 @@
-"""NLinear: Normalization-Linear baseline for time-series regression.
+"""NLinear：用于时间序列回归的 Normalization-Linear 基线。
 
-From Zeng et al. (2023), *Are Transformers Effective for Time Series
-Forecasting?*, AAAI 2023. The "N" is literal: subtract the last observation,
-apply a linear map over the time axis per channel, then **add the last
-observation back**. Without the add-back, the model is not NLinear — just
-a dropout-regularized linear regressor.
+该模型来自 Zeng 等人（2023）的论文 *Are Transformers Effective for Time Series Forecasting?*（AAAI 2023）。
+名称中的 "N" 是字面含义：减去最后一个观测值，按通道沿时间轴应用线性映射，然后**加回最后一个观测值**。
+若不加回，该模型就不是 NLinear，而只是带 dropout 正则化的线性回归器。
 
-This file is the authors' reference implementation from
-https://github.com/cure-lab/LTSF-Linear (Apache 2.0), adapted minimally:
+此文件是作者在 https://github.com/cure-lab/LTSF-Linear （Apache 2.0）中的参考实现，仅作少量适配：
 
-- The paper's `forward` returns `(batch, pred_len, channels)` for forecasting.
-  For cross-sectional scalar regression we set `pred_len=1` and add a single
-  `Linear(channels -> 1)` projection head to collapse channels into a scalar.
-- The authors' `individual` flag (per-channel weights vs shared) is preserved
-  and defaults to False (shared weights — the paper's headline variant).
-- Denormalization (`x + seq_last`) is applied BEFORE the regression head so
-  the head operates on the same scale as the ground-truth target.
+- 论文中的 `forward` 面向预测任务，返回 `(batch, pred_len, channels)`。对于横截面标量回归，我们将 `pred_len=1`，
+  并添加单个 `Linear(channels -> 1)` 投影头，将各通道压缩为一个标量。
+- 保留作者的 `individual` 标志（按通道使用权重或共享权重），默认值为 False（共享权重——论文重点讨论的变体）。
+- 在回归头之前应用反归一化（`x + seq_last`），以便回归头与真实目标使用相同尺度。
 
-Interface preserved for the factory:
+保留供工厂调用的接口：
   NLinear(lookback: int, n_features: int, dropout: float = 0.1)
   forward(x: (batch, seq_len, n_features)) -> (batch,)
 """
@@ -29,11 +23,10 @@ import torch.nn as nn
 
 
 class NLinear(nn.Module):
-    """Normalization-Linear baseline (Zeng et al. 2023).
+    """Normalization-Linear 基线（Zeng 等人，2023）。
 
-    Channel-wise: subtract last value, Linear(seq_len -> 1) per channel (or
-    shared), add last value back, then project to scalar via Linear(n_features
-    -> 1).
+    按通道处理：减去最后一个值；对每个通道分别（或共享）应用 Linear(seq_len -> 1)；加回最后一个值；
+    然后通过 Linear(n_features -> 1) 投影为标量。
     """
 
     def __init__(
@@ -58,12 +51,12 @@ class NLinear(nn.Module):
             self.Linear = nn.Linear(lookback, pred_len)
 
         self.dropout = nn.Dropout(dropout)
-        # Scalar regression head: (pred_len * n_features) -> 1.
-        # For pred_len=1 this reduces to a linear aggregation across channels.
+        # 标量回归头：(pred_len * n_features) -> 1。
+        # pred_len=1 时，这等价于对各通道作线性聚合。
         self.head = nn.Linear(pred_len * n_features, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (batch, seq_len, channels) — matches paper's convention.
+        # x：(batch, seq_len, channels)——与论文采用的约定一致。
         seq_last = x[:, -1:, :].detach()
         x = x - seq_last
 
@@ -75,12 +68,12 @@ class NLinear(nn.Module):
                 output[:, :, i] = self.Linear[i](x[:, :, i])
             x = output
         else:
-            # permute so Linear maps over the time axis per channel
+            # 调整维度顺序，使 Linear 对每个通道沿时间轴映射。
             x = self.Linear(x.permute(0, 2, 1)).permute(0, 2, 1)
 
-        # Denormalize — the "N" of NLinear.
+        # 反归一化——这就是 NLinear 名称中的 "N"。
         x = x + seq_last  # (batch, pred_len, channels)
 
-        # Scalar regression head.
+        # 标量回归头。
         x = self.dropout(x.reshape(x.size(0), -1))
         return self.head(x).squeeze(-1)

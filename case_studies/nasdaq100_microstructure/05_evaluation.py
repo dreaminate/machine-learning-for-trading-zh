@@ -15,57 +15,42 @@
 # ---
 
 # %% [markdown]
-# # Feature Evaluation: NASDAQ-100 Microstructure
+# <a id="feature-evaluation-nasdaq-100-microstructure"></a>
 #
-# Every candidate feature this case study has built is measured here one at a time,
-# against the forward midprice return declared at `setup.yaml::labels.primary`, and
-# each is recorded with a decision and the evidence behind it. One at a time is the
-# limit of the exercise: it says which candidates carry information about the label on
-# their own, not which set of them a model should be trained on.
+# # 特征评估：NASDAQ-100 微观结构
 #
-# **Book reference**: §7.3 (univariate feature-label evaluation) and §7.4 (search
-# accounting and multiple testing). §8.6 is the secondary reference for search control.
+# 本案例研究构造的每个候选特征都会在此逐一与 `setup.yaml::labels.primary` 中声明的前向中间价收益对照评估，并记录相应决定及依据。
+# 逐一评估就是本练习的范围：它回答哪些候选特征自身包含与标签相关的信息，而不是回答模型应使用哪些特征组合进行训练。
 #
-# **Learning Objectives**:
-# - Drop from an intraday panel every bar whose forward return would only be known
-#   inside the later window this case study keeps back for its final test, so that no
-#   diagnostic on this page reads a period that has been reserved
-# - Measure how strongly each candidate feature ranks the assets the way the forward
-#   return ends up ranking them, and how much of that measurement is left once the
-#   number of candidates tested at once is accounted for
-# - Decide whether a feature is missing too often, or repeats the previous bar's value
-#   too often, to be worth testing at all
-# - Read whether the forward return climbs steadily from the low-ranked assets to the
-#   high-ranked ones, and find the pairs of features that carry the same evidence twice
-# - Record a PROCEED, REVISE or STOP decision for every candidate, with the evidence
-#   that produced it, in a file a later notebook can audit
+# **书籍对应内容**：§7.3（单变量特征-标签评估）和 §7.4（搜索统计与多重检验）。§8.6 是搜索控制的补充参考。
 #
-# **What it reads**:
-# - `features/financial.parquet`, `features/model_based.parquet` (the candidate set)
-# - `labels/<primary>.parquet` plus the declared forward-return variants, for the
-#   horizon profile
-# - `config/setup.yaml` (holdout boundary, label horizons, fold count)
+# **学习目标**：
+# - 从日内面板中删除所有前向收益只会在后续保留作最终测试的时段内实现的 bar，确保本页的诊断不会读取预留时段
+# - 衡量各候选特征对资产排序的强度，以及考虑同时检验的候选数量后还剩下多少证据
+# - 判断某特征是否缺失过多，或过于频繁地重复前一根 bar 的数值，以至于不值得检验
+# - 查看前向收益是否随资产排名从低到高稳步上升，并找出重复承载同一证据的特征对
+# - 为每个候选特征记录 PROCEED、REVISE 或 STOP 决定及其依据，写入之后的笔记本可审计的文件
 #
-# **What it writes**:
-# - `evaluation/triage_ledger.parquet` - one row per feature with triage decision
-# - `evaluation/ic_timeseries.parquet` - long-format IC time series, plotted below by
-#   the IC-through-time figure
+# **读取内容**：
+# - `features/financial.parquet`、`features/model_based.parquet`（候选特征集）
+# - `labels/<primary>.parquet` 及声明的前向收益变体，用于绘制期限画像
+# - `config/setup.yaml`（留出边界、标签期限、折数）
 #
-# **Cross-References**:
-# - **Upstream**: [`03_financial_features`](03_financial_features.ipynb),
-#   [`04_model_based_features`](04_model_based_features.ipynb),
+# **写入内容**：
+# - `evaluation/triage_ledger.parquet`：每个特征一行，并记录分流决定
+# - `evaluation/ic_timeseries.parquet`：长格式 IC 时间序列，供下方 IC 随时间变化图绘制
+#
+# **交叉引用**：
+# - **上游**：[`03_financial_features`](03_financial_features.ipynb)、
+#   [`04_model_based_features`](04_model_based_features.ipynb)、
 #   [`02_labels`](02_labels.ipynb)
-# - **Downstream**: `20_strategy_synthesis/02_feature_evaluation.py`, which reads the
-#   triage ledger of every case study and tabulates them together. It is the only
-#   reader of either artifact, and no notebook narrows its feature set by these
-#   decisions, so a STOP recorded here is a judgment about a feature rather than a
-#   filter applied on the reader's behalf.
+# - **下游**：`20_strategy_synthesis/02_feature_evaluation.py` 会读取每个案例研究的分流台账并汇总。它是这两个产物的唯一读取方；没有笔记本会根据这些决定缩小特征集，
+#   因此此处记录的 STOP 是对特征的判断，而不是替读取方应用的过滤器。
 
 # %%
-"""Feature Evaluation - NASDAQ-100 Microstructure
+"""特征评估：NASDAQ-100 微观结构
 
-Univariate screening of the financial and model-based feature sets against the
-declared forward return labels. Produces per-feature triage decisions.
+以声明的前向收益标签为目标，对金融特征集和基于模型的特征集进行单变量筛查，并生成逐特征分流决定。
 """
 
 import re
@@ -96,11 +81,8 @@ def _normalize_symbol_column(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# One parameter is exposed for readers who want a faster pass over the panel.
-# `MAX_SYMBOLS` keeps only that many of the most frequently quoted names; zero, the
-# production value, keeps the whole universe. Every cross-sectional statistic below
-# is computed across the names present at a timestamp, so reducing the universe
-# narrows every cross-section and the numbers move with it.
+# 此处开放一个参数，供希望更快遍历面板的读者使用。`MAX_SYMBOLS` 只保留报价最频繁的相应数量的标的；生产值 0 表示保留整个候选范围。
+# 下方的每项横截面统计都基于同一时间戳上有数据的标的计算，因此缩小候选范围会收窄每个横截面，数值也会随之变化。
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = 0
@@ -117,20 +99,19 @@ DATE_COL = "timestamp"
 
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# The first group of constants describes the case study and is read from
-# `config/setup.yaml`: which forward return is the primary label, how far ahead it
-# looks, where the reserved test period begins, and how many walk-forward folds the
-# pipeline uses. Reading them rather than typing them means a change to the declared
-# setup moves this notebook with it.
+# ## 配置
 #
-# The second group is the screen's own, and is set out after it.
+# 第一组常量描述案例研究，并从 `config/setup.yaml` 读取：哪个前向收益是主标签、它向前看多远、预留测试期从何处开始，以及流程使用多少个逐步向前验证折。
+# 读取配置而非在此输入常量，意味着声明的设置变更后，本笔记本也会同步使用新值。
+#
+# 第二组属于本筛查本身，将在下文说明。
 
 
 # %%
 def horizon_minutes(spec: str) -> int:
-    """Minutes in a `setup.yaml` duration such as `15min`."""
+    """将 `15min` 这类 `setup.yaml` 时长转换为分钟数。"""
     match = re.fullmatch(r"(\d+)min", str(spec).strip())
     if match is None:
         msg = f"Label buffer {spec!r} is not expressed in minutes"
@@ -142,19 +123,15 @@ with open(CASE_DIR / "config" / "setup.yaml") as f:
     setup = yaml.safe_load(f)
 cv_config = setup["evaluation"]
 
-# The panel is a one-minute grid, so a duration in minutes is a count of bars.
+# 面板采用一分钟网格，因此以分钟表示的时长就是对应的 bar 数。
 #
-# The horizon and the purge are different numbers here and both are needed. The label reads
-# a quote one bar past the horizon it names - the entry leg is the bar after the decision -
-# so `labels.horizons` says what the return measures and `labels.buffer` says what has to be
-# held back for it. Sampling IC on the purge would space observations by an interval no
-# label spans; purging on the horizon would leave the last bar inside the held-out window.
+# 此处的标签期限与 purge 缓冲是不同的数值，二者都需要。标签读取的报价比其声明的期限多一根 bar——入场腿使用决策后的下一根 bar 定价——
+# 因此 `labels.horizons` 表示收益衡量的期限，`labels.buffer` 表示需要为该标签预留的缓冲。若按 purge 缓冲对 IC 抽样，观测间隔会超过标签实际覆盖的区间；
+# 若只按期限 purge，则最后一根 bar 的结果仍会落入留出窗口。
 PRIMARY_LABEL = setup["labels"]["primary"]
 LABEL_HORIZON = horizon_minutes(setup["labels"]["horizons"][PRIMARY_LABEL])
 LABEL_PURGE = horizon_minutes(setup["labels"]["buffer"])
-# The continuous forward-return labels this case study ships, primary first. The
-# classification variant is excluded: a rank IC against a binary label answers a
-# different question and does not belong on the horizon profile.
+# 本案例研究提供的连续前向收益标签，主标签排在第一位。这里排除分类标签变体：对二元标签计算秩 IC 回答的是另一个问题，不应出现在期限画像中。
 LABEL_HORIZONS = {
     name: horizon_minutes(spec)
     for name, spec in [
@@ -166,56 +143,38 @@ LABEL_HORIZONS = {
 HOLDOUT_START = datetime.fromisoformat(str(cv_config["holdout_start"]))
 N_FOLDS = int(cv_config["n_splits"])
 
-# One IC observation per label horizon: at a 15-bar horizon on a one-minute grid,
-# consecutive cross-sectional ICs would otherwise overlap in 14 of their 15 bars.
+# 每个标签期限保留一个 IC 观测：在一分钟网格、15 根 bar 期限下，相邻横截面 IC 原本会在其各自 15 根 bar 中重叠 14 根。
 IC_SAMPLE_STEP = LABEL_HORIZON
-# Newey-West bandwidth covering one full NYSE regular session of IC observations
-# (the calendar is declared at `setup.yaml::evaluation.calendar`). It is derived
-# from the sampling step rather than typed so the two cannot drift apart.
+# Newey-West 带宽覆盖一个完整 NYSE 常规交易时段内的 IC 观测（交易日历在 `setup.yaml::evaluation.calendar` 中声明）。
+# 带宽由抽样步长推导，而非手动填写，确保两者不会偏离。
 SESSION_MINUTES = 390
 HAC_MAXLAGS = SESSION_MINUTES // IC_SAMPLE_STEP
 
 
 # %% [markdown]
-# ### What the screen's own settings decide
+# <a id="what-the-screens-own-settings-decide"></a>
 #
-# None of these is read from the case-study configuration. They are judgments about
-# what is worth carrying into a model, and a reader working on their own data should
-# expect to move them.
+# ### 筛查自身的参数决定什么
 #
-# `COVERAGE_MIN` is the share of bars a feature has to carry a value on. Below it, too
-# many names drop out of too many cross-sections, and the rank correlation starts to
-# describe which names happened to have a value rather than the universe.
+# 这些参数都不从案例研究配置中读取。它们是关于哪些特征值得带入模型的判断；使用自有数据的读者应考虑调整它们。
 #
-# `STALENESS_MAX` is the share of bars a feature may repeat its previous value on.
-# A feature repeating on more than half of them is not ranking anything most of the
-# time.
+# `COVERAGE_MIN` 是特征必须有值的 bar 占比下限。低于该值时，会有过多标的从过多横截面中消失，秩相关描述的就会是哪些标的碰巧有值，而不是整个候选范围。
 #
-# `FDR_ALPHA` does double duty: it is the share of rejected features allowed to be
-# false discoveries under the adjustment, and it is the level at which an individual
-# p-value is called significant before it.
+# `STALENESS_MAX` 是特征重复前一根 bar 数值的占比上限。若超过一半的 bar 都在重复，特征大多数时候就没有提供排序信息。
 #
-# `SIGN_CONSISTENCY_MIN` is the share of folds that have to agree on a direction.
-# With the fold count declared above, that share can only be zero, one half or one,
-# so any bar between one half and one means the same thing: both folds, or neither.
+# `FDR_ALPHA` 有双重用途：它是校正后允许被拒绝特征中假发现所占的比例，也是进行校正前判断单个 p 值是否显著的水平。
 #
-# `MONOTONICITY_MIN` is what "the quantile profile climbs steadily" means once it is
-# written down, measured as the rank correlation between quintile index and the mean
-# return in that quintile.
+# `SIGN_CONSISTENCY_MIN` 是方向必须一致的折占比。根据上方声明的折数，该占比只可能为 0、1/2 或 1，因此设在 1/2 和 1 之间的任一阈值都表示相同要求：两个折都一致，或都不一致。
 #
-# `REDUNDANCY_CUT` is how alike two features have to rank the universe before they are
-# treated as one piece of evidence rather than two.
+# `MONOTONICITY_MIN` 将“分位数组合的收益稳步上升”具体化为一个数值：五分位组编号与组内平均收益之间的秩相关。
 #
-# `IC_THRESHOLD` is the effect-size bar for the exploration arm of the triage rule at
-# the end. A fifteen-minute cross-section of a hundred names is wide and noisy, and a
-# mean IC of a few thousandths is the scale a usable signal has here; the bar is set
-# at that scale as a judgment, not derived from a test. How many candidates clear it
-# is reported with the triage counts rather than assumed.
+# `REDUNDANCY_CUT` 规定两个特征对候选范围的排序必须相似到什么程度，才将它们视为一份证据而非两份。
 #
-# `MIN_PERIODS_DEFAULT` is the thinnest cross-section worth a rank correlation. The
-# universe declared at `setup.yaml::universe` runs to about a hundred names, so ten is
-# a low bar that bites only on the sparsest timestamps, and it falls to the universe
-# size when `MAX_SYMBOLS` reduces the panel.
+# `IC_THRESHOLD` 是末尾分流规则中探索路径的效应量门槛。包含约百个标的的十五分钟横截面既宽又嘈杂，而这里可用信号的平均 IC 量级为千分之几；
+# 门槛按这一量级作判断设定，而非由检验推导。超过门槛的候选数量会与分流计数一起报告，而非预先假定。
+#
+# `MIN_PERIODS_DEFAULT` 是值得计算秩相关的最小横截面规模。`setup.yaml::universe` 声明的候选范围约有百个标的，因此 10 是较低的门槛，
+# 只会影响最稀疏的时间戳；若 `MAX_SYMBOLS` 缩小面板，该门槛会降至候选范围的标的数。
 
 # %%
 COVERAGE_MIN = 0.70
@@ -228,31 +187,22 @@ IC_THRESHOLD = 0.003
 MIN_PERIODS_DEFAULT = 10
 
 # %% [markdown]
-# ## 0. The Panel, and Holding the Test Period Back
+# <a id="0-the-panel-and-holding-the-test-period-back"></a>
 #
-# Load the financial features, the model-based features and the primary label, and
-# join them on `(timestamp, symbol)`.
+# ## 0. 面板与留出测试期
 #
-# **What is held back.** `setup.yaml::evaluation.holdout_start` marks the beginning of
-# a period this case study reserves for one final test, several notebooks later.
-# Everything on this page is computed on the period before it, and the rule that draws
-# the line is about *when a label is known* rather than when a feature is observed: a
-# bar's forward return is only settled `LABEL_PURGE` minutes after the bar - the horizon
-# plus the bar its entry leg is priced from - so a bar keeps its place in the panel only
-# when that settlement time falls strictly before the boundary. The last `LABEL_PURGE`
-# minutes before the boundary go with it, since
-# their returns are measured over price moves inside the reserved period.
+# 加载金融特征、基于模型的特征和主标签，并按 `(timestamp, symbol)` 关联。
 #
-# The filter is pushed into the lazy scans, so the reserved rows are never
-# materialized at all and no statistic below - not the coverage screen, not the
-# quantile profile, not the redundancy correlation - can reach one.
+# **留出内容。** `setup.yaml::evaluation.holdout_start` 标记本案例研究预留用于最终测试的时段起点，该测试在后续几个笔记本中进行。
+# 本页所有计算都只使用该时段之前的数据；划分边界依据的是*标签何时已知*，而不是特征何时被观测到：bar 的前向收益只有在该 bar 之后经过 `LABEL_PURGE` 分钟才会结算——
+# 该时长等于预测期限再加上用于计算入场价格的那根 bar。因此，只有当前向收益的结算时间严格早于边界时，bar 才会留在面板中。边界之前最后 `LABEL_PURGE` 分钟的 bar 也一并删除，
+# 因为它们的收益是根据预留时段内的价格变动计算的。
+#
+# 该过滤条件会下推到惰性扫描，因此预留行根本不会被物化，下方任何统计——无论覆盖率筛查、分位数画像还是冗余相关性——都无法读取这些数据。
 
 # %% [markdown]
-# The walk-forward folds come first, because everything else is restricted to the
-# windows they define. `generate_cv_splits` reads the fold count and window lengths
-# from `setup.yaml` and derives the boundaries from the label frame's own timestamps;
-# `04_model_based_features` derives its folds from the same call with the same
-# arguments, so a fold id denotes the same window on both sides of the join below.
+# 首先解析逐步向前验证折，因为之后所有内容都限制在这些折定义的窗口内。`generate_cv_splits` 从 `setup.yaml` 读取折数和窗口长度，
+# 并根据标签帧自身的时间戳推导边界；`04_model_based_features` 使用同一个函数和同一组参数推导其折，因此下方关联的两侧中，同一折编号代表同一时间窗口。
 
 # %%
 features_path = CASE_DIR / "features" / "financial.parquet"
@@ -274,19 +224,14 @@ temporal_cols = [
 all_feature_cols = financial_cols + temporal_cols
 
 # %% [markdown]
-# The three scans are filtered before anything is collected: first to the reduced
-# universe if the reader asked for one, then to the bars whose forward return settles
-# before the reserved period begins.
+# 在收集任何数据之前，先过滤这三项扫描结果：若读者指定缩小候选范围，则先按该范围过滤；随后只保留前向收益在预留时段开始前结算的 bar。
 
 # %%
 symbol_filter = None
 if MAX_SYMBOLS > 0:
-    # `top_entities` is the one rule for reducing a panel's entity axis, and reaching it
-    # here rather than sorting locally is what makes a reduced 05 read the universe a
-    # reduced 04 wrote. Row counts tie on this panel - every name quoting the whole window
-    # sits on the same padded minute grid - and a descending sort over equal counts returns
-    # the group-by's order, which is not stable between runs. The shared rule breaks the
-    # tie on the symbol name.
+    # `top_entities` 是缩小面板实体轴的统一规则；在此调用它，而非本地排序，才能使缩减版 05 读取缩减版 04 写出的同一候选范围。
+    # 此面板中的行数会并列——整个窗口内持续有报价的每个标的都位于相同的填充分钟网格上——对相同计数进行降序排序会沿用 group-by 的顺序，而该顺序在不同运行间不稳定。
+    # 共享规则会按标的名称打破平局。
     top_syms = top_entities(pl.scan_parquet(features_path), MAX_SYMBOLS)
     symbol_filter = pl.col("symbol").is_in(pl.Series("symbol", top_syms).implode())
 
@@ -306,22 +251,15 @@ temporal = _normalize_symbol_column(temporal.filter(before_holdout).collect())
 label_df = _normalize_symbol_column(label_df.filter(before_holdout).collect())
 
 # %% [markdown]
-# **Restricting to the validation windows.** `model_based.parquet` carries one row per
-# `(timestamp, symbol)` and no fold column, because the estimators behind it are refitted
-# at every bar rather than once per fold - `04_model_based_features` Section A argues that
-# and Section E writes the artifact accordingly. So there is no fold dimension to resolve
-# and no risk of one bar taking two values.
+# **限制在验证窗口内。** `model_based.parquet` 对每个 `(timestamp, symbol)` 只保留一行，不包含折列；其背后的估计器每根 bar 都重新拟合，而非每折拟合一次。
+# `04_model_based_features` 的 A 节论证了这一点，E 节也据此写出产物。因此无需再解析折维度，也不会出现一根 bar 对应两个值的情况。
 #
-# What still has to happen is the restriction. This notebook screens features against an
-# outcome, and a screen run over the training spans would report how well a feature fits
-# history it was selected on. So the panel is cut to the union of the walk-forward
-# validation windows. The retraining fold that covers the holdout is not among the folds
-# `generate_cv_splits` returns, so the holdout stays out by the same cut, on top of the
-# `before_holdout` filter already applied above.
+# 仍然需要进行时间窗口限制。本笔记本依据结果筛查特征；若在训练区间上筛查，就会评估特征对其自身被选中的历史数据拟合得有多好。
+# 因此将面板裁切为所有逐步向前验证窗口的并集。`generate_cv_splits` 返回的折中不包含覆盖留出期的再训练折，因此同一裁切会将留出期排除在外，
+# 且上方已经应用了 `before_holdout` 过滤。
 #
-# The assertion below checks that the artifact is keyed the way this notebook believes it is.
-# There is one value per bar by construction - a fold column would mean one bar carrying two
-# refitted values - so a duplicate here means the writer changed and this cell did not.
+# 下方断言会检查产物是否确实按本笔记本预期的键索引。按构造每根 bar 只有一个值——若有折列，就意味着同一根 bar 携带了两个重拟合值——
+# 因此一旦这里出现重复键，就说明写入方已改变而本单元尚未同步。
 
 # %%
 assert "fold" not in temporal.columns, (
@@ -344,12 +282,9 @@ assert temporal.select(JOIN_COLS).is_duplicated().sum() == 0, (
 label_col = [c for c in label_df.columns if c not in ("timestamp", "symbol")][0]
 
 # %% [markdown]
-# The three frames join on `(timestamp, symbol)` into the panel every diagnostic below
-# runs on, and the two assertions establish the properties the rest of the notebook
-# assumes: that no row's label reaches the reserved period, and that no bar and symbol
-# appears twice. Both are checked on the assembled panel rather than inferred from the
-# filters, because a duplicated key does not raise anywhere - it quietly gives one
-# decision time twice the weight in every cross-section.
+# 三个数据帧按 `(timestamp, symbol)` 关联，组成下方所有诊断使用的面板；两条断言验证本笔记本其他部分依赖的性质：没有任何行的标签结算时间进入预留时段，
+# 并且每个 bar 与标的组合都只出现一次。两项性质都在组装后的面板上检查，而不只从过滤条件推断，因为重复键不会在其他地方报错，
+# 却会悄然让某个决策时点在每个横截面中被重复加权。
 
 # %%
 eval_panel = features.join(temporal, on=JOIN_COLS, how="left")
@@ -360,14 +295,9 @@ assert eval_panel.select(label_endpoint.max()).item() < HOLDOUT_START
 assert eval_panel.select(pl.struct(JOIN_COLS).n_unique()).item() == len(eval_panel)
 
 # %% [markdown]
-# **Every candidate is screened on the same bars.** The features from
-# `03_financial_features` are defined on every bar, and the model-based block was cut to
-# the union of the validation windows above so that this screen is not run over the spans
-# a model trains on. Measured across the whole period before the reserved one, the second
-# group would look as though it were missing wherever no window reaches, and the coverage
-# screen below would read a deliberate restriction as a broken feature. `IN_VALIDATION` is
-# the same predicate used above, applied here to the joined panel so both groups end on
-# the same rows - which is what makes their two rank correlations comparable.
+# **所有候选特征都在同一批 bar 上筛查。** `03_financial_features` 构造的特征定义在每根 bar 上；基于模型的特征块则裁切为上方验证窗口的并集，
+# 因而不会覆盖模型训练区间。若按预留期之前的整个时段衡量，第二组特征在窗口未覆盖的位置会看起来像缺失，下面的覆盖筛查就会把有意限制误判为特征故障。
+# `IN_VALIDATION` 是上方使用的同一条件，此处将其应用于关联后的面板，使两组特征都在相同行上结束——只有这样两者的秩相关才可比较。
 
 # %%
 n_before_windows = len(eval_panel)
@@ -393,31 +323,20 @@ print(
 print(f"Label: {label_col}")
 
 # %% [markdown]
-# ### What is in the candidate set
+# <a id="what-is-in-the-candidate-set"></a>
 #
-# Eighty-odd columns is a count, and a count is not something a reader can judge a
-# screen against. The candidate set is organised into **families**, where a family is
-# a group of columns testing the same hypothesis about the market.
+# ### 候选集包含什么
 #
-# The features built from prices and quotes carry their families in
-# `setup.yaml::features.families`, one row per family holding a pattern that claims its
-# columns, the role the family plays, how far back it looks and how many bars it is
-# published late. Reading the grouping from that declaration rather than retyping a
-# lookup table keeps one definition of what a family is, and it is what puts a feature
-# together with its cross-sectional z-score twin: the declaration says each family is
-# represented at both scales, so `rel_spread_15m` and `rel_spread_15m_xs` are one
-# hypothesis measured two ways rather than two hypotheses.
+# 八十多列只是一个数量，读者无法仅凭这一数字判断筛查结果。候选集按**特征族**组织，每个特征族包含一组检验市场同一假设的列。
 #
-# The model-based features have no rows in that declaration, because they are grouped
-# by the estimator that produced them rather than by a market quantity. They are
-# assigned from their column names, and they are assigned first: several of them are
-# built on realized volatility and carry names a price-and-quote pattern would
-# otherwise claim, which would file a spectral estimator under the volatility family it
-# was estimated from.
+# 基于价格和报价构造的特征，其特征族信息记录在 `setup.yaml::features.families`：每行对应一个特征族，并列出匹配其列名的模式、特征族的作用、回看长度及发布延迟。
+# 读取该声明中的分组，而不是重新编写查找表，可确保特征族只有一份定义；它还会将特征与对应的横截面 z 分数配对，因为声明规定每个特征族都以两种尺度表示。
+# 因此，`rel_spread_15m` 与 `rel_spread_15m_xs` 是同一个假设的两种测量方式，而非两个假设。
 #
-# The declared patterns are globs over column names, where `*` stands for any suffix.
-# That is how one pattern claims both a level column and the cross-sectional z-score
-# column named after it.
+# 基于模型的特征在该声明中没有对应行，因为它们按生成它们的估计器分组，而非按市场量分组。它们根据列名分配特征族，并且优先分配：
+# 其中若干特征基于已实现波动率构造，名称也可能被价格和报价特征的模式匹配；若不优先分配，就会把频谱估计器错误归入生成其输入的波动率特征族。
+#
+# 声明中的模式是针对列名的 glob，其中 `*` 匹配任意后缀。这样，一个模式就能同时匹配水平值列及其派生的横截面 z 分数列。
 
 # %%
 DECLARED_FAMILIES = [
@@ -429,7 +348,7 @@ DECLARED_LAG = {family["name"]: family["lag"] for family in setup["features"]["f
 
 
 def declared_family(feat: str) -> str | None:
-    """The `setup.yaml` family whose pattern claims this column, if any."""
+    """若有，则返回 `setup.yaml` 中通过模式匹配该列的特征族。"""
     base = feat[: -len("_xs")] if feat.endswith("_xs") else feat
     for name, pattern in DECLARED_FAMILIES:
         if pattern.match(feat) or pattern.match(base):
@@ -438,7 +357,7 @@ def declared_family(feat: str) -> str | None:
 
 
 def model_based_family(feat: str) -> str:
-    """Estimator family, from the column names `04_model_based_features` writes."""
+    """根据 `04_model_based_features` 写出的列名确定估计器特征族。"""
     lowered = feat.lower()
     if "har" in lowered:
         return "temporal_har"
@@ -461,14 +380,9 @@ if unclaimed:
     print(f"Features matched by no declared family: {unclaimed}")
 
 # %% [markdown]
-# The table below is the candidate set as the domain groups it: how many columns each
-# family contributes, how many of those are a cross-sectional z-score rather than a
-# level, what the family is there to do, and how many bars late it is published. The
-# publication lag is the one column to read before anything else on this page: a
-# family lagged by a bar is one whose value at a bar was not readable until the next
-# one, which is what keeps the correlations below from being a measurement of the
-# future. It is blank for the model-based groups, which have no row in the declaration
-# to read a lag from.
+# 下表按领域分组展示候选集：每个特征族贡献多少列，其中有多少是横截面 z 分数而非水平值、该特征族的作用，以及发布延迟多少根 bar。
+# 页面上应最先查看发布延迟：若特征延迟一根 bar 发布，那么该值在对应 bar 上尚不可读，只有到下一根 bar 才能读取；这确保下方相关性不是对未来的度量。
+# 基于模型的特征族在声明中没有对应行，因此没有可读取的延迟值。
 
 # %%
 family_rows = [
@@ -484,23 +398,17 @@ family_rows = [
 display(pl.DataFrame(family_rows).sort("columns", descending=True))
 
 # %% [markdown]
-# ## Artifact Quality Gate
+# <a id="artifact-quality-gate"></a>
 #
-# Before any feature is judged on what it predicts, the panel is checked for the
-# defects that make a prediction meaningless whatever the correlation says:
-# infinities, values so large they can only be a construction error, columns that
-# turn out to hold no value at all, and forward returns outside what the instrument
-# can move in the horizon. The bound on the label is a doubling in fifteen minutes,
-# which no NASDAQ-100 constituent reaches without the exchange halting it first.
+# ## 产物质量门槛
 #
-# This runs on the assembled panel, so it sees the model-based columns as well as the
-# financial ones, and it runs on exactly the rows the screens below use. A critical
-# finding raises rather than printing, because a defect here is a defect in an
-# upstream artifact and is not this notebook's to work around.
+# 在评估特征的预测能力之前，先检查面板是否含有会使预测失去意义的缺陷，不论相关性数值如何：无穷值、显然是构造错误的超大数值、完全没有取值的列，
+# 以及超出该期限内该金融工具可能变动范围的前向收益。标签的边界设为十五分钟内翻倍；没有任何 NASDAQ-100 成分股能在未被交易所停牌前达到这一幅度。
 #
-# It is a different question from the per-feature coverage and staleness screens that
-# follow: this asks whether the numbers are numbers, those ask whether a feature is
-# present and moving often enough to rank anything.
+# 此项检查运行在组装后的面板上，因此同时检查基于模型的列和金融特征列，并且使用下方筛查实际采用的同一批行。发现严重问题时会直接报错，而非仅打印提示，
+# 因为这里发现的是上游产物的缺陷，不应由本笔记本自行绕过。
+#
+# 这与后续逐特征覆盖率和陈旧度筛查回答的问题不同：此处检查数值是否有效，后两者检查特征是否存在，以及变化是否足以进行排序。
 
 # %%
 _ = validate_modeling_inputs(
@@ -515,28 +423,19 @@ _ = validate_modeling_inputs(
 )
 
 # %% [markdown]
-# ## 1. Correctness Screens
+# <a id="1-correctness-screens"></a>
 #
-# Two questions per feature, both about whether it is in a state to rank anything.
-# **Coverage** is the fraction of bars carrying a value: a feature absent from a third
-# of the panel contributes cross-sections built from whichever names happened to have
-# it. **Staleness** is the fraction of bars repeating the previous bar's value, which
-# on intraday data is the signature of a quote that stopped updating while the book
-# moved on.
+# ## 1. 正确性筛查
 #
-# Book §7.3 asks four correctness questions of a candidate feature set. These are two
-# of them. The other two - whether each feature is timestamped and lagged to
-# information that was available when the bar closed, and whether it is masked to the
-# same eligible rows as the label - are answered where the features are built, against
-# the publication lag shown in the table above.
+# 每个特征检查两个问题，判断它是否处于可用于排序的状态。**覆盖率**是有值的 bar 占比：若特征在三分之一的面板中缺失，
+# 横截面就会由碰巧有值的标的组成。**陈旧度**是重复前一根 bar 数值的 bar 占比；在日内数据中，这通常表示报价停止更新，但订单簿已经发生变化。
 #
-# **Gate**: a feature clears when its coverage reaches `COVERAGE_MIN` and its
-# staleness stays at or below `STALENESS_MAX`. Read a high staleness value carefully.
-# The screen counts repeats and cannot ask why a value repeated, so a flag that is true
-# for the first half hour of every session, and an index naming which frequency
-# dominated a spectrum, both register as stale for the same reason a frozen quote does.
-# Anything above the bound leaves the candidate set either way, which means the screen
-# also removes features that were built to repeat.
+# 书中 §7.3 对候选特征集提出四项正确性问题，此处回答其中两项。其余两项——特征的时间戳和延迟是否对应 bar 收盘时已可用的信息，以及特征是否与标签使用相同的合格行掩码——
+# 会在特征构造阶段依据上表所列的发布延迟回答。
+#
+# **门槛**：覆盖率达到 `COVERAGE_MIN` 且陈旧度不超过 `STALENESS_MAX` 时，特征才通过。高陈旧度需要谨慎解读。
+# 此筛查只统计重复，无法判断重复的原因，因此每个交易时段前半小时为真的标记，以及记录频谱中哪种频率占主导的离散索引，
+# 都会与冻结报价一样被记为陈旧。无论原因如何，超过上限的特征都会被移出候选集；因此该筛查也会删除那些本来就设计为重复的特征。
 
 # %%
 coverage = {}
@@ -544,7 +443,7 @@ for feat in all_feature_cols:
     n_valid = eval_panel[feat].drop_nulls().len()
     coverage[feat] = n_valid / n_rows if n_rows > 0 else 0.0
 
-# One comparison per symbol is lost to the shift, hence the adjusted denominator.
+# 每个标的都会因偏移损失一次比较，因此分母需要相应调整。
 sorted_panel = eval_panel.sort(JOIN_COLS)
 stale_exprs = [
     (pl.col(f) == pl.col(f).shift(1).over("symbol")).alias(f"_stale_{f}") for f in all_feature_cols
@@ -556,8 +455,7 @@ staleness = {
 del stale_df, sorted_panel
 
 # %% [markdown]
-# The gate records which of the two checks a feature failed, not merely that it
-# failed, so the reason reaches the ledger written at the end.
+# 门槛会记录特征具体未通过哪项检查，而不只是记录未通过；失败原因也会写入文末的台账。
 
 # %%
 correctness = {}
@@ -589,35 +487,22 @@ if n_fail > 0:
     )
 
 # %% [markdown]
-# ## 2. Univariate Association
+# <a id="2-univariate-association"></a>
 #
-# The **information coefficient**, or IC, is the rank correlation between a feature
-# and the forward return taken *across the assets quoted at one timestamp*: it asks
-# whether the names the feature ranks highest are the names that go on to return the
-# most, and it says nothing about whether the market as a whole went up. One such
-# correlation is computed at each sampled timestamp, giving a series, and the series
-# is then averaged.
+# ## 2. 单变量关联
 #
-# The average of a series is not worth much without a standard error, and the usual
-# one assumes each observation carries fresh information. Consecutive intraday ICs do
-# not: neighbouring cross-sections predict overlapping stretches of the same forward
-# returns. Newey-West standard errors relax that assumption by letting an observation
-# be correlated with the `HAC_MAXLAGS` observations before it, which here is one
-# trading session of them. The series is sorted on time before it reaches the
-# estimator, because a lag structure computed over an arbitrary row order describes
-# nothing.
+# **信息系数**（IC）是特征与前向收益之间的秩相关，计算范围是*同一时间戳上有报价的资产*：它判断特征排名最高的标的后来是否取得最高收益，
+# 但不说明整个市场是否上涨。每个抽样时间戳计算一个相关系数，组成时间序列后再取平均。
 #
-# **Sampling.** The panel is on a one-minute grid while the label looks fifteen
-# minutes ahead, so cross-sections one minute apart share fourteen of the fifteen
-# minutes they are predicting and their ICs are near-copies of each other. Keeping one
-# timestamp per label horizon leaves observations that barely overlap. This is the one
-# place in the pipeline where the IC is not computed at every decision time, and the
-# overlap is the reason.
+# 如果没有标准误，序列均值的意义有限；常用标准误假定每个观测都带来新信息。日内 IC 的相邻观测并非如此：邻近横截面预测的是互相重叠的同一段前向收益。
+# Newey-West 标准误放宽了这一假定，允许每个观测与其之前的 `HAC_MAXLAGS` 个观测相关；此处该滞后范围相当于一个交易时段。
+# 序列传入估计器前会先按时间排序，因为在任意行顺序上计算的滞后结构毫无意义。
 #
-# **What that sampling does not do.** `gather_every` strides the sorted list of unique
-# timestamps, and the stride does not restart at each session open, so a retained
-# timestamp sits at a different point in one session than in the next. The
-# observations stay spread evenly through the day; they are not aligned to it.
+# **抽样。** 面板按一分钟采样，而标签向前看十五分钟，因此相隔一分钟的横截面共享其预测区间中的十四分钟，得到的 IC 几乎是彼此的副本。
+# 每个标签期限保留一个时间戳后，观测区间仅有很少重叠。这是流程中唯一没有在每个决策时点计算 IC 的地方，原因正是窗口重叠。
+#
+# **这种抽样不会做到什么。** `gather_every` 按步长遍历排序后的唯一时间戳列表，但步长不会在每个交易时段开盘时重置，因此保留的时间戳在不同交易时段中处于不同位置。
+# 观测在一天内均匀分布，但不会与交易时段对齐。
 
 # %%
 evaluable_features = [f for f in all_feature_cols if correctness[f]]
@@ -631,11 +516,8 @@ print(
 )
 
 # %% [markdown]
-# Some candidates take the same value across every name at a timestamp: how far into
-# the session the bar sits is a property of the clock, not of the asset. They can
-# still condition a model, but a correlation taken across a set of identical values
-# is undefined, so they are identified here and left out of the ranking rather than
-# entered into it with a missing result.
+# 某些候选特征在同一时间戳对所有标的取值相同：bar 处于交易时段的哪个位置由时钟决定，而非由资产决定。它们仍可作为模型的条件变量，
+# 但对一组相同数值计算相关性没有定义，因此此处会识别并排除它们，而不是将缺失结果留在排序中。
 
 # %%
 cs_std_df = eval_sampled.group_by(DATE_COL).agg(
@@ -651,11 +533,8 @@ if date_level_features:
     print(f"Identical across the cross-section, so not ranked: {sorted(date_level_features)}")
 
 # %% [markdown]
-# All of the correlations are computed in one pass: grouping the sampled panel by
-# timestamp and asking for one rank correlation per feature within each group gives
-# the whole feature-by-timestamp table at once. Timestamps quoting fewer than
-# `MIN_PERIODS` names are dropped first, since a rank correlation over a handful of
-# assets is mostly noise.
+# 所有相关性都会在一次计算中完成：将抽样面板按时间戳分组，并在每组内为每个特征计算一个秩相关，即可一次得到完整的“特征×时间戳”表。
+# 先删除有报价标的少于 `MIN_PERIODS` 的时间戳，因为只基于少数资产的秩相关大多是噪声。
 
 # %%
 cs_features = [f for f in evaluable_features if f not in date_level_features]
@@ -675,15 +554,10 @@ ic_wide = (
 print(f"IC computed: {len(cs_features)} features across {len(ic_wide):,} timestamps")
 
 # %% [markdown]
-# The wide table is split into one series per feature, and each series goes to the
-# Newey-West estimator.
+# 将宽表拆成每个特征一条序列，再分别传给 Newey-West 估计器。
 #
-# A cross-section in which a feature happens to hold one value for every name has no
-# rank correlation, and Polars reports that as `NaN` rather than as a missing value.
-# `NaN` is not an observation of the IC and it propagates: left in, it turns every
-# mean, rolling window and interval computed from the series into `NaN` too.
-# Filtering on `is_finite` removes both that and any genuine null in one step. A
-# feature left with fewer than twenty usable observations is not ranked at all.
+# 若某特征在一个横截面中对所有标的都取同一数值，就无法计算秩相关；Polars 会将结果报告为 `NaN`，而非缺失值。`NaN` 不是 IC 观测，而且会向后传播：
+# 若保留它，序列的均值、滚动窗口和置信区间都会变为 `NaN`。`is_finite` 过滤会同时移除这些值和真正的 null。若某特征剩余的可用观测少于 20 个，则完全不参与排序。
 
 # %%
 ic_results = {}
@@ -702,34 +576,26 @@ print(f"Newey-West statistics for {len(ic_results)} features ranked across the c
 print(f"Not ranked, identical across the cross-section: {len(date_level_features)}")
 
 # %% [markdown]
-# ### The IC Series Itself
+# <a id="the-ic-series-itself"></a>
 #
-# The mean IC is a one-number summary of a series, and two of the patterns that decide
-# whether a feature is usable are visible only in the series itself: an association
-# carried entirely by one episode, and an association that changes sign partway
-# through. The left panel draws the per-timestamp IC of the leading feature with a
-# rolling mean over it.
+# ### IC 序列本身
 #
-# The right panel puts three ways of bounding the mean on one axis, for the leading
-# features. The **naive** interval assumes every observation is independent. The
-# **Newey-West** interval allows each to be correlated with the session of
-# observations before it. The **block-bootstrap** bounds resample contiguous stretches
-# of the series and assume neither a variance formula nor a shape for the
-# distribution. Where the three disagree, the naive one is the optimistic one.
+# 平均 IC 是对整个序列的单值概括，但判断特征是否可用的两种模式只能从序列本身看出：一种是关联完全由某个单独阶段带来，另一种是关联在中途变号。
+# 左图绘出领先特征逐时间戳的 IC，并叠加滚动均值。
 #
-# The series drawn here is the one written to `evaluation/ic_timeseries.parquet` at
-# the end of the notebook: the figure is its first reader, and the file is the same
-# values for anyone who wants them at a different grain.
+# 右图对领先特征在同一坐标轴上展示均值的三种区间。**朴素**区间假设每个观测相互独立。**Newey-West** 区间允许每个观测与其之前一个交易时段的观测相关。
+# **区块自助法**区间通过重采样序列中的连续片段得到，不假定方差公式或分布形状。三者不一致时，朴素区间最乐观。
+#
+# 此处绘制的序列就是本笔记本末尾写入 `evaluation/ic_timeseries.parquet` 的序列：本图是它的第一个读取方；若读者想按其他粒度查看，也可读取文件中的相同数值。
 
 # %%
-# One trading week of IC observations, at one observation per label horizon.
+# 一个交易周的 IC 观测数量，按每个标签期限保留一个观测计算。
 IC_ROLLING_WINDOW = 5 * SESSION_MINUTES // IC_SAMPLE_STEP
 BOOT_BOUNDS = ("ci_boot_lower", "ci_boot_upper")
 
 leaders = sorted(ic_results, key=lambda name: abs(ic_results[name]["mean_ic"]), reverse=True)[:8]
-# `compute_ic_uncertainty` sets its lag to `horizon - 1` and its bootstrap block to
-# `horizon`, both counted in observations of the series it is handed, so passing one
-# more than `HAC_MAXLAGS` gives the bands the same bandwidth as the table above.
+# `compute_ic_uncertainty` 将滞后阶设为 `horizon - 1`、自助法区块长度设为 `horizon`；二者都按传入序列中的观测数计量，
+# 因此传入比 `HAC_MAXLAGS` 多 1 的值，会使区间带宽与上表使用的带宽相同。
 ic_uncertainty = {
     feature: compute_ic_uncertainty(ic_timeseries[feature], horizon=HAC_MAXLAGS + 1, ic_col="ic")
     for feature in leaders
@@ -740,7 +606,7 @@ print(f"Leading feature by absolute mean IC: {leader}")
 
 # %%
 def interval_arms(features: list[str], lower: str, upper: str) -> dict:
-    """Asymmetric Plotly error bars from a pair of interval bounds."""
+    """根据一对区间边界生成 Plotly 非对称误差线。"""
     return {
         "type": "data",
         "symmetric": False,
@@ -852,29 +718,21 @@ if leader:
     )
 
 # %% [markdown]
-# ### Fold-Level Stability
+# <a id="fold-level-stability"></a>
 #
-# An average taken over the whole period hides whether the association was there
-# throughout or only in one stretch of it. Splitting the IC series by walk-forward
-# fold and taking the mean within each shows which. A feature whose fold means point
-# in opposite directions is unreliable however large its t-statistic over the pooled
-# series.
+# ### 折级稳定性
 #
-# With the `N_FOLDS` folds declared at `setup.yaml::evaluation.n_splits`, the share of
-# folds agreeing on a direction takes only the values zero, one half and one, and an
-# interquartile range across two numbers is not a quantity worth reporting. The figure
-# shows the fold means themselves instead, with the median and the lower of the two
-# marked.
+# 对整个时期取平均会掩盖关联是始终存在，还是只出现在某一段。将 IC 序列按逐步向前验证折拆分，并分别计算折内均值，就能看出区别。
+# 若一个特征在不同折中的均值方向相反，那么无论合并序列上的 t 统计量多大，它都不可靠。
 #
-# **How the agreement is scored, and what that rules out.** The score counts folds
-# with a *positive* IC rather than folds sharing the feature's own direction. A
-# feature whose folds agree on a negative sign therefore scores zero and cannot clear
-# the stability arm of the promotion rule, however stable it is. On a screen where
-# many of the largest associations are negative, that is a real restriction on what
-# this arm can promote, and it is listed among the limitations at the end.
+# `N_FOLDS` 个折在 `setup.yaml::evaluation.n_splits` 中声明；各折方向一致的占比只能取 0、1/2 或 1，对两个数值计算四分位距没有报告价值。
+# 因此图中直接展示各折均值，并标出中位数和两个数值中较低者。
 #
-# Each fold is scored over the window its features were refitted out of sample on, so
-# the agreement is measured on the same folds the panel was resolved with.
+# **一致性如何计分，以及这会排除什么。** 该分数统计 IC 为*正*的折数，而不是方向与特征整体方向一致的折数。
+# 因此，一个在各折都稳定为负的特征会得 0 分，无法通过晋级规则的稳定性路径，不论它有多稳定。
+# 若筛查中许多最大关联都是负值，这就实质限制了该路径能够晋级的特征；文末会将其列为局限。
+#
+# 每个折都在特征进行样本外重拟合所对应的窗口上评分，因此方向一致性是在解析该面板时采用的同一组折上测量的。
 
 # %%
 fold_boundaries = [
@@ -895,13 +753,10 @@ for feat in ic_results:
             fold_ics.append(float(fold_ic["ic"].mean()))
 
     if fold_ics:
-        # Measured against the feature's own direction rather than against "positive".
-        # The promotion route this feeds tests the absolute average agreement, so it
-        # accepts a feature that ranks names inversely; counting only positive folds
-        # would score that feature zero however reliably it held its direction, and it
-        # could never reach the route. The weakest fold follows the same rule - it is
-        # the fold furthest against the feature's own direction, which for an inverse
-        # feature is its algebraic maximum.
+        # 该指标以特征自身的整体方向为参照，而不是统一以“正”为参照。
+# 它用于晋级路径时会与平均 IC 绝对值门槛一同检查方向一致性，因此也能接受对标的进行反向排序的特征；
+        # 若只统计正 IC 折，该特征无论方向多稳定都会得零分，永远无法通过该路径。最差折也按同一规则确定——取最偏离特征自身方向的折；
+        # 对反向特征而言，这对应原始 IC 中代数值最大的折。
         direction = 1.0 if (ic_results[feat]["mean_ic"] or 0.0) >= 0 else -1.0
         signed = [ic * direction for ic in fold_ics]
         fold_stats[feat] = {
@@ -970,27 +825,18 @@ if stability_features:
     )
 
 # %% [markdown]
-# ## 3. Search Accounting and Multiple Testing
+# <a id="3-search-accounting-and-multiple-testing"></a>
 #
-# **The searched set.** A p-value is interpretable only against the set of tests it
-# came out of, so the set is declared before the adjustment is applied. It is the
-# union of the financial features `03_financial_features` generates from the window
-# register at `setup.yaml::features.windows`, in both the level and cross-sectional
-# z-score representation each family declares, and the model-based features
-# `04_model_based_features` generates from its estimator families. Generation is
-# blind to the label: no feature in the set was chosen after seeing an IC, and the
-# set is the same one whatever this notebook finds. Only the primary label is
-# screened here; the other declared horizons enter as the sensitivity check below,
-# not as separate tests.
+# ## 3. 搜索统计与多重检验
 #
-# **The adjustment.** Benjamini-Hochberg at `FDR_ALPHA`, applied over every feature
-# with a computable cross-sectional IC. Testing each candidate at the same nominal
-# level lets the expected number of false positives grow in proportion to how many
-# candidates there are: at `FDR_ALPHA` and this many features, several would be called
-# significant even if none of them carried anything. Benjamini-Hochberg instead
-# controls the expected share of false discoveries among the features it does reject.
-# That expected count under the unadjusted rule is printed beside the three counts
-# below, which is what makes the size of the adjustment legible.
+# **检验集合。** p 值只有结合产生它的检验集合才有意义，因此在应用校正前就先声明集合。它由两部分组成：`03_financial_features` 根据
+# `setup.yaml::features.windows` 中的窗口登记表生成的金融特征，包括每个特征族声明的水平值和横截面 z 分数两种表达；以及
+# `04_model_based_features` 根据各估计器特征族生成的基于模型的特征。特征生成过程不依赖标签：集合中的特征都不是看过 IC 后才挑选的，
+# 无论本笔记本得到什么结果，该集合都保持不变。此处只筛查主标签；其他已声明期限会作为下方的敏感性检查，而非独立检验。
+#
+# **校正。** 对每个能够计算横截面 IC 的特征统一使用 `FDR_ALPHA` 水平的 Benjamini-Hochberg 校正。
+# 若对每个候选特征都采用相同的名义检验水平，预期假阳性数量会随候选数量成比例增加：在当前特征数量和 `FDR_ALPHA` 下，即使没有任何特征携带信息，
+# 仍会有几个被判为显著。Benjamini-Hochberg 则控制其拒绝的特征中预期假发现比例。下方三个计数旁会打印未校正规则下的预期数量，以便看出校正幅度。
 
 # %%
 feature_names = list(ic_results.keys())
@@ -1022,11 +868,8 @@ eval_summary = pl.DataFrame(
 ).sort(pl.col("ic_mean").cast(pl.Float64, strict=False).abs(), descending=True)
 
 # %% [markdown]
-# Three counts of "significant" follow, and they have to be three different
-# quantities. `compute_ic_hac_stats` returns the Newey-West p-value alongside the
-# unadjusted t-statistic, so the unadjusted p-value is recomputed here from that
-# t-statistic; reading the returned p-value as though it were the unadjusted one would
-# compare a quantity with itself.
+# 接下来会报告三个“显著”数量，它们必须是三个不同的量。`compute_ic_hac_stats` 同时返回 Newey-West p 值和未校正 t 统计量，
+# 因此此处会根据该 t 统计量重新计算未校正 p 值；若把其返回的 p 值误当成未校正值，就会变成将一个量与自身比较。
 
 # %%
 naive_p_values = [
@@ -1042,11 +885,9 @@ n_significant_fdr = int(fdr_result["n_rejected"])
 
 
 def per_surviving_feature(unadjusted_count: int, adjusted_count: int) -> str:
-    """Unadjusted rejections per rejection the adjusted rule keeps.
+    """未校正规则的拒绝数除以校正规则保留的拒绝数。
 
-    Undefined when the adjusted rule rejects nothing: substituting one for a zero
-    denominator reports a finite ratio where none exists, and the reader cannot
-    tell the substitution from a measurement.
+    若校正规则没有拒绝任何项目，则该比值未定义：用 1 替代零分母会在比值不存在时报告一个有限数值，使读者无法区分替代值和实际测量值。
     """
     if adjusted_count == 0:
         return "undefined (the adjusted rule rejected nothing)"
@@ -1083,24 +924,18 @@ if strongest is not None:
     )
 
 # %% [markdown]
-# ### Ranking, with the Inference Adjustment Visible
+# <a id="ranking-with-the-inference-adjustment-visible"></a>
 #
-# The left panel ranks the leading features by absolute mean IC and colours each bar
-# by whether it cleared the false-discovery adjustment, so individual significance and
-# the set-wide decision stay separable. The right panel plots the Newey-West
-# t-statistic against its unadjusted twin for every feature in the searched set: a
-# point pulled toward zero off the diagonal is a feature whose apparent significance
-# came from correlation between neighbouring observations of its IC series rather than
-# from the size of the association.
+# ### 展示推断校正后的排序
 #
-# How close the points sit to the diagonal is the thing to read. Sampling at the label
-# horizon has already removed most of the overlap the Newey-West correction exists to
-# undo, so it has little left to do here and the two counts printed above are close;
-# what thins the candidate set is the false-discovery adjustment, not the lag
-# correction.
+# 左图按平均 IC 的绝对值排列领先特征，并按是否通过假发现校正为条形着色，使单项显著性与全集合决定保持可区分。
+# 右图为每个检验特征绘出 Newey-West t 统计量及其未校正对应值：若点相对对角线向零靠近，说明该特征表面上的显著性来自 IC 序列相邻观测之间的相关性，
+# 而非关联强度本身。
 #
-# Bars run horizontally. At this many feature names a rotated vertical axis is not
-# legible.
+# 需要关注的是这些点与对角线的接近程度。按标签期限抽样已经去除了 Newey-West 校正要处理的大部分窗口重叠，因此该校正能做的有限，上方打印的两个计数也较接近；
+# 真正缩小候选集的是假发现校正，而非滞后校正。
+#
+# 条形采用水平布局。特征名称如此之多，竖排坐标轴无法清晰阅读。
 
 # %%
 RANKED_FEATURES = 25
@@ -1187,8 +1022,7 @@ fig.update_layout(
     margin={"l": 210},
     legend={"orientation": "h", "y": -0.14},
 )
-# Two traces split the ranking by outcome, so the y order has to be restated or the
-# categories fall in trace order and the ranking the panel exists to show is lost.
+# 两条迹线按结果类别拆分了排序，因此必须重新指定 y 轴顺序；否则类别会按迹线顺序排列，图中本要展示的排名就会丢失。
 fig.update_yaxes(categoryorder="array", categoryarray=top["feature"].to_list(), row=1, col=1)
 fig.update_xaxes(title_text="Mean cross-sectional Spearman IC", row=1, col=1)
 fig.update_xaxes(title_text="Unadjusted t", row=1, col=2)
@@ -1199,26 +1033,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The Same Features Against the Other Declared Horizons
+# <a id="the-same-features-against-the-other-declared-horizons"></a>
 #
-# The screen above reads one label. This case study declares three continuous forward
-# returns at `setup.yaml::labels`, and how far ahead a signal remains informative
-# decides how long a position built on it can be held: an association confined to the
-# shortest horizon cannot support a position held for the longest.
+# ### 同一组特征在其他声明期限上的表现
 #
-# The right panel divides each mean IC by the standard deviation of its own series, so
-# a feature with a small but steady association is not buried by one with a larger and
-# wilder one.
+# 上方筛查使用一个标签。本案例研究在 `setup.yaml::labels` 中声明了三个连续前向收益；信号能在多远的期限内保持信息量，决定了基于该信号的头寸可以持有多久：
+# 只在最短期限内存在的关联，无法支撑持有到最长期限的头寸。
 #
-# Each horizon is cut back to its own boundary before it is used, because a longer
-# forward return settles later: a bar whose 15-minute label is known before the
-# reserved period begins can still have its 60-minute label settle inside it.
+# 右图将每个平均 IC 除以其自身序列的标准差，因此关联虽小但稳定的特征不会被关联更大但波动更强的特征掩盖。
 #
-# **Caveat.** The sampling step is one primary horizon, so at the longer horizons
-# consecutive observations of the IC series still overlap. That leaves the longer
-# horizons with fewer effectively independent observations than the count suggests,
-# and the ratio in the right panel feels it more than the mean in the left. Read the
-# ordering across horizons rather than the level of either.
+# 使用每个期限前，都会按其自身边界截断数据，因为期限越长，前向收益结算越晚：一根 bar 的 15 分钟标签可能在预留期开始前已结算，但其 60 分钟标签仍可能在预留期内结算。
+#
+# **注意。** 抽样步长等于一个主标签期限，因此对较长期限而言，IC 序列中的相邻观测仍然重叠。较长期限的有效独立观测数因此少于计数所显示的数量，
+# 右图中的比率比左图中的均值更受此影响。应比较不同期限间的排序，而不是解读任一图上的绝对水平。
 
 # %%
 horizon_rows = []
@@ -1238,9 +1065,8 @@ for variant_label, variant_minutes in LABEL_HORIZONS.items():
     )
     for feature in leaders:
         series = horizon_ic_wide.filter(pl.col(feature).is_finite())[feature]
-        # A longer horizon is cut back further from the reserved boundary and can be
-        # left with no timestamp at which the feature has a computable cross-sectional
-        # correlation. That contributes no point to the profile rather than a blank one.
+        # 期限越长，数据就会从预留边界处截得越多，可能不再有任何时间戳能计算该特征的横截面相关性。
+        # 这种情况不会在期限画像中留下空点，而是完全不贡献数据点。
         if series.is_empty():
             continue
         mean_ic = float(series.mean())
@@ -1329,33 +1155,20 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Shape Diagnostics
+# <a id="4-shape-diagnostics"></a>
 #
-# A rank correlation says the ordering is right on average. It does not say the
-# relationship is usable. Sorting the names into five equal-sized bins by the feature
-# and taking the mean forward return in each shows the shape behind the correlation: a
-# profile that climbs from the lowest bin to the highest is what a strategy that goes
-# long the top names and short the bottom ones is relying on, while a correlation of
-# the same size sitting on a flat middle with two extreme bins is usually a handful of
-# outliers. The **monotonicity score** below is the rank correlation between the bin
-# index and the bin's mean return, so plus one is a profile that rises at every step
-# and minus one is one that falls at every step.
+# ## 4. 形状诊断
 #
-# **The bins are cut inside each minute, and the averages are taken in that order too.**
-# A name's bin says where it sits against the other names quoted in the same minute,
-# which is the choice the strategy faces, and the mean return of a bin is taken across
-# those names first and then across minutes, so every minute counts once however many
-# names it quoted. Cutting the edges over the whole sample instead would let every other
-# minute's distribution help set this minute's edges, so a bin would mix where a name
-# sits against its peers with where the market sits against other times; averaging every
-# name-minute in one pass would let the busiest minutes set the shape. Both are silent
-# and both would leave this diagnostic answering a different question from the
-# correlation it sits beside, which is already a per-minute statistic averaged over
-# minutes.
+# 秩相关只能说明平均而言排序是否正确，不能说明这种关系是否可用。按特征把标的分成五个等量组，再计算各组前向收益均值，可以看到相关性背后的形状：
+# 若收益从最低组到最高组逐步上升，就符合做多高排名标的、做空低排名标的的策略所依赖的模式；若相关性相同，但中间三组平坦、两端极端，则通常是少数离群值造成。
+# 下方的**单调性分数**是五分位组编号与组内平均收益之间的秩相关，因此 +1 表示每一步都上升，-1 表示每一步都下降。
 #
-# One consequence is worth reading off the chart: a feature and its own cross-sectional
-# z-score twin rank the names identically inside a minute, so their correlations agree to
-# every digit and their profiles now agree as well.
+# **每分钟内部切分分组，平均时也按同一顺序计算。** 一个标的所在的分组表示它相对于同一分钟其他有报价标的位置，这正是策略面对的选择；
+# 先在每分钟内对组中标的求平均收益，再跨分钟平均，因此无论每分钟有多少标的，每分钟都只计一次。若改为在全样本上切分边界，
+# 每个其他分钟的分布都会参与决定当前分钟的边界，于是分组会混合标的相对于同伴的位置与市场相对于其他时段的位置；
+# 若一次性平均所有“标的-分钟”观测，交易最活跃的分钟就会主导形状。这两种做法都会静默改变诊断问题，使它不再回答旁边相关性所回答的问题；后者本身就是按分钟计算再跨分钟平均的统计量。
+#
+# 图中有一个值得注意的结果：特征与其自身的横截面 z 分数在每分钟内对标的的排序完全相同，因此二者的相关性逐位一致，分位数画像也相同。
 
 # %%
 N_QUANTILES = 5
@@ -1434,23 +1247,18 @@ if quantile_spreads:
     )
 
 # %% [markdown]
-# ## 5. Redundancy and Feature Families
+# <a id="5-redundancy-and-feature-families"></a>
 #
-# Two candidates that rank the universe the same way are one piece of evidence entered
-# twice. That matters twice over: a model fitted on both splits the weight it would
-# have given to one, and a screen that counts them separately overstates how much
-# independent support a hypothesis has. This section finds the pairs and then groups
-# the whole candidate set into families, so the reader can see whether a family's
-# apparent strength rests on one measurement or on several.
+# ## 5. 冗余与特征族
 #
-# Families were assigned when the candidate set was first shown, above, so this section
-# only has to use them.
+# 两个候选特征对候选范围的排序相同时，就相当于重复提供了一份证据。这有双重影响：同时拟合二者会分摊原本只会赋予一个特征的权重；
+# 分别计数则会夸大支持某项假设的独立证据数量。本节找出这些特征对，再将整个候选集按特征族分组，使读者能看出某个特征族表面上的强度来自单项测量还是多项测量。
+#
+# 特征族在上方首次展示候选集时就已分配，因此本节直接使用现有分组。
 
 # %% [markdown]
-# The pairwise correlation is taken over a subsample of timestamps rather than the
-# whole panel. Two features that rank the universe alike do so on any large sample of
-# bars, so a couple of hundred timestamps spread across the period settles the
-# question at a fraction of the cost of a full pass.
+# 成对相关性只在抽取的部分时间戳上计算，而非遍历整个面板。若两个特征对候选范围的排序相似，在足够大的 bar 样本上都会如此；
+# 因此，从整个时期抽取数百个时间戳即可回答该问题，成本只是完整计算的一小部分。
 
 # %%
 sample_corr_step = max(1, n_dates // 200)
@@ -1458,7 +1266,7 @@ corr_dates = eval_panel[DATE_COL].unique().sort().to_list()[::sample_corr_step]
 corr_data = eval_panel.filter(pl.col(DATE_COL).is_in(corr_dates)).select(evaluable_features)
 corr_matrix = corr_data.to_pandas().corr(method="spearman")
 
-# Count high-correlation pairs
+# 统计高相关特征对
 high_corr_pairs = []
 for i in range(len(corr_matrix)):
     for j in range(i + 1, len(corr_matrix)):
@@ -1471,21 +1279,16 @@ print(f"Redundancy cut: |rank correlation| > {REDUNDANCY_CUT}")
 print(f"Feature pairs above the cut: {len(high_corr_pairs)}")
 
 # %% [markdown]
-# ### Association by Family
+# <a id="association-by-family"></a>
 #
-# Two views of the same grouping, because they answer different questions. The left
-# panel averages the absolute mean IC within each family, which is how strong the
-# family's typical ranked feature is. The right panel counts the family's ranked
-# features and marks how many of them cleared the false-discovery adjustment, which is
-# how broadly that strength is spread. A family carrying one strong column and eleven
-# weak ones and a family carrying twelve middling ones can average alike; only the
-# second panel separates them, and the redundancy figure below then says whether the
-# several are really several.
+# ### 按特征族查看关联
 #
-# Both panels cover the features that produced an IC, not every candidate: a feature
-# the correctness screen removed, or one identical across the cross-section, has no
-# association to average or to adjust. The candidate-set table near the top of the
-# notebook is where the full column counts per family are.
+# 对同一分组展示两种视图，因为它们回答不同问题。左图计算每个特征族中平均 IC 绝对值的均值，用来衡量该特征族典型排序特征的强度。
+# 右图统计各族中可排序的特征数，并标出其中有多少通过假发现校正，用来衡量这种强度分布得有多广。
+# 一个特征族可能有一列很强、十一列很弱；另一个可能有十二列中等强度的特征，二者均值可能相近；只有右图能区分，随后冗余图再说明这些特征是否确实互不相同。
+#
+# 两张图都只包含计算出 IC 的特征，而非所有候选特征：被正确性筛查移除的特征，或在横截面上取值相同的特征，都没有关联值可供平均或校正。
+# 本笔记本上方的候选集表中列出了各特征族的完整列数。
 
 # %%
 family_ic = {}
@@ -1577,19 +1380,15 @@ if family_summary:
     )
 
 # %% [markdown]
-# ### The Strongest Redundant Pairs
+# <a id="the-strongest-redundant-pairs"></a>
 #
-# Ranked pairs rather than the full matrix. At this many features an unmasked heatmap
-# is mostly empty space with tick labels too small to read, and the question this
-# section asks is about specific pairs: which two candidates are the same evidence
-# entered twice. Each bar names both members and the family each belongs to, so a pair
-# drawn from inside one family and a pair spanning two are distinguishable. The second
-# kind is the one that matters most, because a selection that keeps one representative
-# per family would not notice it.
+# ### 相关性最高的冗余特征对
 #
-# The counts printed below the figure separate those two kinds, and separate out a
-# third: pairs that are a level against its own cross-sectional z-score. Those are
-# redundant by construction rather than by anything the data did.
+# 此处按排序展示特征对，而不绘制完整矩阵。候选特征数量如此之多，未屏蔽的热力图大多是空白，坐标轴标签也小到无法阅读；
+# 本节关注的是具体特征对：哪些候选特征重复提供了相同证据。每根条形都标明两个成员及各自所属的特征族，因此可以区分同一族内的特征对和跨族特征对。
+# 后者更值得关注，因为若每个特征族只保留一个代表特征，这种跨族冗余不会被发现。
+#
+# 图下方的计数会分别统计上述两类，并单独列出第三类：水平值与其自身横截面 z 分数构成的特征对。这类冗余是由构造决定的，而非数据造成。
 
 # %%
 RANKED_PAIRS = 20
@@ -1603,8 +1402,7 @@ if high_corr_pairs:
     cross_family = sum(
         families.get(left, "other") != families.get(right, "other") for left, right, _ in ranked
     )
-    # A level against its own cross-sectional z-score: the same measurement twice,
-    # which the family declaration already says is one hypothesis on two scales.
+    # 水平值与其自身的横截面 z 分数：同一测量重复出现；特征族声明已将二者定义为同一假设的两种尺度表达。
     same_twin = sum(left == f"{right}_xs" or right == f"{left}_xs" for left, right, _ in ranked)
     fig = go.Figure(
         go.Bar(
@@ -1638,33 +1436,26 @@ if high_corr_pairs:
     print(f"Of the {len(ranked)} strongest pairs, {same_twin} are a level against its own z-score")
 
 # %% [markdown]
-# ## 6. Triage and Handoff
+# <a id="6-triage-and-handoff"></a>
 #
-# The book's Table 7.2 rule, with every bound taken from the configuration cell.
+# ## 6. 分流与交接
 #
-# | Decision | Criteria |
+# 采用书中表 7.2 的规则，所有阈值均取自配置单元。
+#
+# | 决定 | 标准 |
 # |----------|----------|
-# | **PROCEED** | cleared BH-FDR, **or** both folds agreeing to at least `SIGN_CONSISTENCY_MIN` and an absolute mean IC of at least `IC_THRESHOLD` |
-# | **STOP** | failed the correctness screen: coverage below `COVERAGE_MIN`, or repetition above `STALENESS_MAX` |
-# | **REVISE** | everything else - carried forward, to be judged inside a fit that sees every feature at once |
+# | **PROCEED** | 通过 BH-FDR，**或**两个折的方向一致性至少达到 `SIGN_CONSISTENCY_MIN`，且平均 IC 绝对值至少为 `IC_THRESHOLD` |
+# | **STOP** | 未通过正确性筛查：覆盖率低于 `COVERAGE_MIN`，或重复率高于 `STALENESS_MAX` |
+# | **REVISE** | 其他情况——继续保留，并在同时考虑所有特征的拟合中判断 |
 #
-# The promotion rule is a **disjunction**: a feature reaches PROCEED on either arm, so
-# the promoted count can exceed the count that cleared the adjustment. Which arm fired
-# is recorded in the ledger's `note` column, so a later reader can audit the decision
-# instead of inferring it.
+# 晋级规则是**析取**：符合任一条路径，特征就会进入 PROCEED，因此晋级数量可能高于通过校正的数量。具体触发了哪条路径会记录在台账的 `note` 列中，
+# 供之后的读取者审计决定依据，而不必自行推断。
 #
-# The two arms are not the same kind of evidence, and §7.4 asks that the difference be
-# stated rather than left to be discovered. The first is a **confirmation** arm: it
-# rejects a null hypothesis at a level corrected for how many features were tested.
-# The second is an **exploration** arm: it asks whether the association is large enough
-# to be worth carrying and points the same way in both folds, which is a judgment
-# about effect size rather than a test. A feature promoted through the second arm has
-# not been confirmed by anything, and the models downstream are where it earns its
-# place or loses it.
+# 两条路径依据的证据并不相同；§7.4 要求明确说明其差异，而非留待读者发现。第一条是**确认**路径：按检验特征的数量校正显著性水平后，拒绝零假设。
+# 第二条是**探索**路径：判断关联效应量是否足够大、值得继续保留，且在两个折中方向一致；这是对效应量的判断，而非统计检验。
+# 通过第二条路径晋级的特征并未得到任何确认；它是否有用，应由下游模型决定。
 #
-# `monotonicity` is written to the ledger as evidence and is **not** read by the rule
-# above. A reader comparing the promoted count to the count that cleared BH-FDR should
-# not expect the shape diagnostic to explain the difference.
+# `monotonicity` 会作为证据写入台账，**但不参与**上方规则。若读者将晋级数量与通过 BH-FDR 的数量比较，不应指望形状诊断能够解释二者的差异。
 
 # %%
 triage = {}
@@ -1689,10 +1480,8 @@ for feat in all_feature_cols:
         triage[feat] = ("REVISE", "not_significant_standalone")
 
 # %% [markdown]
-# The ledger is one row per candidate carrying the decision and every quantity that
-# produced it, so the decision can be re-derived from the file rather than taken on
-# trust. It is written beside a long-format copy of the IC series itself, which keeps
-# the per-timestamp evidence behind every mean IC on this page.
+# 台账中每个候选特征占一行，记录决定及其依据的所有数值，因此可以从文件重新推导该决定，而非盲目信任结论。
+# 台账旁还会写出一份长格式 IC 序列，保留本页每个平均 IC 背后的逐时间戳证据。
 
 # %%
 ledger_rows = []
@@ -1733,12 +1522,12 @@ if ic_ts_frames:
 print(f"Wrote triage_ledger.parquet ({len(triage_ledger)} rows) and ic_timeseries.parquet")
 
 # %% [markdown]
-# ### The Funnel
+# <a id="the-funnel"></a>
 #
-# What was searched, what survived each stage, and what each arm of the promotion rule
-# contributed. Drawn rather than printed, because the width of the drop between
-# consecutive bars is what a reader is meant to weigh, and the two arms are separated
-# so a rule that reads as a disjunction can be seen to behave like one, or not to.
+# ### 晋级漏斗
+#
+# 展示检验了哪些特征、每个阶段剩下多少，以及晋级规则的两条路径分别贡献了多少。这里采用图示而非打印计数，因为读者需要比较相邻条形的宽度变化；
+# 两条路径也会分开显示，以便观察这个析取规则是否确实按析取方式运作。
 
 # %%
 arm_counts = {
@@ -1783,11 +1572,8 @@ show_plotly_with_alt(
 
 # %% tags=["results"]
 decisions = dict(triage_ledger.group_by("decision").len().iter_rows())
-# The exploration arm only ever sees what the confirmation arm did not take: the decision
-# above is an if/elif, so a feature satisfying both is recorded against the confirmation
-# arm. Counting the bar over every feature would therefore compare the arm's promotions
-# against a group it never chose from, and attribute to fold agreement a difference that
-# is partly the other arm having gone first.
+# 探索路径只处理确认路径未保留的特征：上方使用 if/elif，因此同时满足两条路径的特征会记在确认路径下。
+# 若在所有特征上统计探索路径的晋级数量，就会拿这条路径的晋级数与它从未筛选过的全集比较，并把一部分由另一条路径先行造成的差异归因于折间一致性。
 eligible = [f for f in ic_results if f not in fdr_sig_features]
 above_threshold = sum(1 for f in eligible if abs(ic_results[f]["mean_ic"]) >= IC_THRESHOLD)
 print(
@@ -1806,49 +1592,37 @@ print(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# ### What the screen does
+# ## 要点
 #
-# 1. **Remove the reserved period before anything is measured**, and remove it on the
-#    time a label settles rather than the time a bar is observed. The coverage screen,
-#    the IC, the quantile profile and the redundancy correlation then all describe the
-#    development period alone. A sentence saying so is not a substitute; a filter and
-#    an assertion are.
-# 2. **One rank correlation across the assets at each timestamp**, sampled at one
-#    observation per label horizon so neighbouring observations do not predict the same
-#    stretch of returns, then averaged with a Newey-West correction over one session
-#    of lags.
-# 3. **Say what was searched before quoting a p-value.** An adjustment is only
-#    interpretable against the set of tests it came out of, and that set is fixed by
-#    the rules that generated the features, not by what this screen found.
-# 4. **Ask whether a feature is present and moving** before asking what it predicts.
+# <a id="what-the-screen-does"></a>
 #
-# ### Triage logic
+# ### 筛查做什么
 #
-# - **PROCEED**: evidence of predictive content on either arm, confirmation or
-#   exploration. Carried into model training.
-# - **REVISE**: too marginal on its own to promote, and still worth carrying, because
-#   a fit that sees every feature at once can find use for a feature a one-at-a-time
-#   screen cannot.
-# - **STOP**: failed a basic quality check.
+# 1. **测量任何内容前先排除预留时段**，并按标签结算时间过滤，而非按 bar 的观测时间过滤。这样覆盖率筛查、IC、分位数画像和冗余相关性都只描述开发期。
+#    一句文字声明不能替代实际过滤和断言。
+# 2. **在每个时间戳的资产横截面上计算一次秩相关**，每个标签期限抽取一个观测，避免相邻观测预测同一段收益；随后用覆盖一个交易时段滞后阶数的 Newey-West 校正取平均。
+# 3. **报告 p 值前先说明检验了什么。** 校正结果只有相对于产生它的检验集合才可解释，而检验集合由特征生成规则固定，并非由本筛查的结果决定。
+# 4. **先检查特征是否存在且有变化**，再判断其预测了什么。
 #
-# ### Known limitations of this screen
+# <a id="triage-logic"></a>
 #
-# - Fold agreement counts folds with a positive IC rather than folds sharing the
-#   feature's own direction, so a feature that is consistently negative cannot clear
-#   the exploration arm however stable it is.
-# - The repetition screen counts repeats and cannot ask why a value repeated, so a
-#   session flag or a discrete index fails it for the same reason a frozen quote does.
-# - Quantile bins are assigned over the pooled sample rather than within each
-#   timestamp, so the shape diagnostic and the IC answer slightly different questions.
-# - The minimum cross-section is applied to the number of rows at a timestamp, not to
-#   the number of non-null feature-label pairs, so a sparse feature can contribute a
-#   thin cross-section at full weight.
-# - Screening one feature at a time is necessary and not sufficient. Nothing here
-#   claims tradability; the multivariate fit and the backtest decide that.
+# ### 分流逻辑
 #
-# **Next**: `20_strategy_synthesis/02_feature_evaluation.py` reads
-# `evaluation/triage_ledger.parquet` from every case study and puts the nine screens
-# side by side. `evaluation/ic_timeseries.parquet` is read here, by the
-# IC-through-time figure above.
+# - **PROCEED**：确认或探索任一路径都提供了预测力证据；纳入模型训练。
+# - **REVISE**：单独看时证据过于边缘，尚不足以晋级，但仍值得保留，因为同时考虑所有特征的拟合可能发现单变量筛查无法发现的用途。
+# - **STOP**：未通过基本质量检查。
+#
+# <a id="known-limitations-of-this-screen"></a>
+#
+# ### 本筛查的已知局限
+#
+# - 折一致性按 IC 为正的折计数，而非按与特征自身方向一致的折计数，因此即使某特征稳定为负，也无法通过探索路径。
+# - 重复筛查只统计重复，无法判断重复原因，因此交易时段标记或离散索引会像冻结报价一样被判为失败。
+# - 分位数组在合并后的全样本上分配，而非在每个时间戳内分配，因此形状诊断和 IC 回答的问题略有不同。
+# - 最小横截面按时间戳上的行数应用，而非按非空特征-标签对的数量应用，因此稀疏特征可能以完整权重贡献一个很薄的横截面。
+# - 逐一筛查特征是必要条件，但并不充分。此处不声称特征可交易；这要由多变量拟合和回测判断。
+#
+# **下一步：** `20_strategy_synthesis/02_feature_evaluation.py` 读取所有案例研究的 `evaluation/triage_ledger.parquet`，并将九项筛查并列比较。
+# 此处写出的 `evaluation/ic_timeseries.parquet` 由上方 IC 随时间变化图读取。

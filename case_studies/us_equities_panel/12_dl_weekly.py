@@ -14,75 +14,40 @@
 # ---
 
 # %% [markdown]
-# # US equities panel: predicting a week ahead instead of five days ahead
+# <a id="us-equities-panel-predicting-a-week-ahead-instead-of-five-days-ahead"></a>
 #
-# The three sequence notebooks before this one - [`09_dl_nlinear`](09_dl_nlinear.ipynb),
-# [`10_dl_lstm`](10_dl_lstm.ipynb) and [`11_dl_tsmixer`](11_dl_tsmixer.ipynb), the last of which
-# is offered rather than run - read a window of daily rows and predict a return five sessions
-# ahead. That is a **multi-step** problem: the
-# quantity being predicted spans five periods of the grid the model reads. This notebook changes
-# the grid rather than the models, and asks whether that alone is worth anything.
+# # 美国股票面板：预测一周后的收益，而非按五个交易日步长预测
 #
-# **Sampling on Fridays makes the same label a one-step problem.** `fwd_ret_5d` is the return over
-# the next five *sessions*, and a full trading week holds exactly five, so on a Friday-only grid
-# each row's label lands on about the next row. Nothing about the label changed; what changed is
-# how many steps of the model's own grid it spans. Two things follow, and they pull in opposite
-# directions. A one-step target avoids the error compounding that makes a multi-step forecast
-# progressively vaguer, and the reader should expect that to help. Against it, subsampling to one
-# day in five throws away four fifths of the rows, and a sequence model on a smaller sample is a
-# weaker fit. The experiment is worth running because neither effect is obviously larger.
+# 本笔记本之前的三个序列模型笔记本——[`09_dl_nlinear`](09_dl_nlinear.ipynb)、[`10_dl_lstm`](10_dl_lstm.ipynb) 和 [`11_dl_tsmixer`](11_dl_tsmixer.ipynb)，其中最后一个仅提供给读者而未运行——都读取一段日频行窗口，并预测五个交易日后的收益。这是一个**多步预测**问题：预测值跨越了模型所读取网格上的五个时间步。本笔记本改变的是网格，而非模型；它要检验仅这一改变是否有用。
 #
-# **Two formulations of the same task are compared.** Both read a **lookback** window of the
-# twelve most recent weekly feature vectors for a stock - about three months - and both are scored
-# on the same rows over the same horizon.
+# **在周五采样后，同一标签就成为一步预测。** `fwd_ret_5d` 是未来五个*交易日*的收益；完整交易周恰好有五个交易日，因此在只保留周五的网格上，每行标签大致落在下一行。标签本身没有改变，改变的是它跨越模型自身网格的步数。由此产生两个方向相反的影响。一步目标避免了多步预测中误差累积、预测逐渐变得模糊的问题，预期这会有所帮助；另一方面，五天取样一天会丢弃五分之四的行，在更小样本上拟合序列模型会更弱。值得进行这项实验，因为两种影响谁更大并不明显。
 #
-# - **Direct regression** treats the window as fixed-length input to a model whose output is one
-#   number, the return. `lstm_h64` is a two-layer recurrent network that consumes the window one
-#   week at a time and carries a hidden state forward; `nlinear` normalizes the window by its last
-#   value and applies a single linear map. Neither has any notion that its output is a future
-#   value of one of its inputs.
-# - **One-step forecasting** treats the window as the history of a time series and asks for its
-#   next value. `NBEATSModel`, from the Darts library, is built for that formulation: a stack of
-#   blocks that each fit a piece of the signal and pass the remainder to the next.
-#   `darts_output_chunk_length=1` is what makes it predict a single week rather than a sequence.
+# **这里比较同一任务的两种建模形式。** 两者都读取某只股票最近 12 个周度特征向量构成的**回看窗口**——约三个月——并在相同日期、相同预测周期上评分。
 #
-# The comparison is therefore between two ways of writing down the same prediction, at a frequency
-# where the second is well posed. On a daily grid it would not be: N-BEATS asked for five days
-# would compound its own output four times.
+# - **直接回归**将窗口作为固定长度的输入，模型输出一个收益数值。`lstm_h64` 是两层循环网络，逐周读取窗口并向前传递隐藏状态；`nlinear` 先减去窗口最后一个值作归一化，再用单个线性映射处理窗口。两者都不知道输出是其某个输入未来的取值。
+# - **一步预测**把窗口当作时间序列历史，并预测下一个值。Darts 库中的 `NBEATSModel` 就是为这种形式设计的：它由一组模块构成，每个模块拟合信号的一部分，再把剩余部分交给下一个模块。
+#   令 `darts_output_chunk_length=1` 就会得到一步预测，而不是预测一个序列。若在日频网格上要求模型预测五步，同一模型会将自己的输出再反馈四次；每次都会带入先前误差。周度网格从构造上消除了这种误差累积，而不是靠选择更好的模型消除它。
 #
-# **What the reader should carry away is the reframing, not this panel's numbers.** Whether a
-# weekly grid helps depends on how much history the panel has and how strongly the signal decays,
-# and both differ by market.
+# 因此，这项比较是在适用的频率下，用两种形式表达同一个预测任务。若在日频网格上比较，条件就不成立：N-BEATS 被要求预测五天时，会将自己的输出连续反馈五次。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# **读者应带走的是这种重新表述任务的方式，而不是本面板上的数值。** 周度网格是否有帮助，取决于面板覆盖的历史长度和信号衰减速度；不同市场在这两方面都可能不同。
 #
-# - Say what makes a prediction one-step rather than multi-step, and why that is a property of the
-#   sampling grid rather than of the label.
-# - State the two costs of subsampling a daily panel to weekly and say which one a longer history
-#   would relieve.
-# - Distinguish direct regression from forecasting as two formulations of one prediction, and say
-#   what each assumes about the relationship between input and output.
-# - Explain why a walk-forward fold has to be resolved from the label file rather than written into
-#   the notebook, and what a hand-written window would be free to do.
-# - Say what a training identity has to cover before a run may be skipped as already complete, and
-#   what goes wrong when the feature set is outside it.
+# **学习目标。** 完成本笔记本后，你将能够：
 #
-# **Book reference**: Chapter 13, Section 13.9. Table 13.5 reports the results this notebook
-# produces.
+# - 说明一步预测与多步预测的区别，以及为何这是采样网格的属性而非标签的属性。
+# - 说明将日频面板降采样为周频的两项代价，并指出更长的历史能缓解哪一项。
+# - 区分直接回归与一步预测这两种预测形式，并说明各自对输入和输出关系作了什么假设。
+# - 解释走步式折为何必须从标签文件解析，而不是在笔记本中手写；手写窗口可能会越过什么边界。
+# - 说明训练身份必须涵盖哪些内容，运行才可跳过已完成配置；若特征集未包含在身份中会发生什么。
 #
-# **Prerequisites**: [`03_financial_features`](03_financial_features.ipynb) and
-# [`04_model_based_features`](04_model_based_features.ipynb) have written the feature matrices,
-# and [`02_labels`](02_labels.ipynb) has written `fwd_ret_5d`.
+# **教材对应内容**：第 13 章第 13.9 节。表 13.5 报告本笔记本生成的结果。
 #
-# **What it writes**: one training run and one validation prediction set per configuration, in
-# `run_log/registry.db` and under `run_log/training/`. These predictions sit on a Friday grid and
-# are deliberately **not** entered into the canonical backtest pool that
-# [`16_backtest`](16_backtest.ipynb) ranks: the daily models it ranks are scored on every session,
-# and a Friday-only series competing against them on the same label would be compared on a
-# different set of decision dates rather than on a different model.
+# **先修要求**：[`03_financial_features`](03_financial_features.ipynb) 和 [`04_model_based_features`](04_model_based_features.ipynb) 已写出特征矩阵，且 [`02_labels`](02_labels.ipynb) 已写出 `fwd_ret_5d`。
+#
+# **写出内容**：每个配置写出一条训练运行和一套验证预测，存放在 `run_log/registry.db` 与 `run_log/training/` 下。这些预测位于周五网格上，有意**不纳入规范回测池**；[`16_backtest`](16_backtest.ipynb) 排序的是每个交易日都有评分的日频模型，若让周五序列与它们在同一标签下竞争，双方使用的决策日期集合不同，比较的就不只是模型差异。
 
 # %%
-"""Weekly-frequency sequence models: direct regression against one-step forecasting."""
+"""周频序列模型：直接回归与一步预测的比较。"""
 
 # %%
 import gc
@@ -119,30 +84,19 @@ from utils.style import (
 )
 
 # %% [markdown]
-# ## The values a run can be given
+# <a id="the-values-a-run-can-be-given"></a>
 #
-# What each one decides:
+# ## 运行可提供的参数
 #
-# - **`LOOKBACK`** is how many weekly observations a model sees before predicting. Twelve is about
-#   three months, which is long enough to carry a quarter's momentum and short enough that a stock
-#   needs only twelve weeks of history before it contributes any training window at all.
-# - **`N_EPOCHS`** is how many passes the fit makes over its training rows. Fifty rather than the
-#   daily notebooks' longer schedules, because a Friday grid holds a fifth of the rows and a pass
-#   over it is a fifth of the gradient steps.
-# - **`MAX_FOLDS`** takes that many of the case study's walk-forward folds, evenly spaced and
-#   always including the earliest and the most recent. Four rather than all sixteen: this notebook
-#   fits four sequence models and the reframing it tests shows up across the sample's span rather
-#   than in the density of folds along it.
-# - **`MAX_TRAIN_SEQUENCES`** caps how many lookback windows one fold contributes. A cap is what
-#   keeps a fold's memory bounded on a three-thousand-name panel; it is lower here than in the
-#   daily notebooks because a weekly grid yields fewer windows to begin with.
-# - **`BATCH_SIZE`** is how many windows a gradient step averages over. It affects speed and the
-#   noise in each step, not what the model can represent.
-# - **`MAX_SYMBOLS`** caps the universe, taking the stocks with the most rows. Zero, the default,
-#   keeps all of them.
-# - **`FORCE_RETRAIN`** discards fitted state and refits configurations the registry already holds
-#   as complete. Leave it off unless the identity below has changed in a way the registry cannot
-#   see.
+# 各参数的作用如下：
+#
+# - **`LOOKBACK`** 表示模型预测前读取多少个周度观测值。12 个观测值约为三个月，足以涵盖一个季度的动量；同时股票只需有 12 周历史即可产生第一个训练窗口。
+# - **`N_EPOCHS`** 是模型对训练行遍历的轮数。这里使用 50 轮，而非日频笔记本中的更长计划，因为周五网格只有五分之一的行，每轮也只有五分之一的梯度更新。
+# - **`MAX_FOLDS`** 取案例研究走步式折中的指定数量，均匀分布，并始终包含最早与最近的折。这里使用 4 折而非全部 16 折：本笔记本要拟合四个序列模型，且它检验的任务重述会在整个样本跨度上体现，而不是依赖折的密集程度。
+# - **`MAX_TRAIN_SEQUENCES`** 限制每折贡献的回看窗口数。对三千只股票的面板，设置上限可限制每折内存；由于周频网格本来就会产生更少的窗口，这里的上限低于日频笔记本。
+# - **`BATCH_SIZE`** 表示每次梯度更新平均使用多少个窗口。它影响速度和每次更新的噪声，不影响模型能够表示什么。
+# - **`MAX_SYMBOLS`** 限制股票池，保留行数最多的股票。默认值 0 表示全部保留。
+# - **`FORCE_RETRAIN`** 会丢弃已拟合状态，并重新拟合注册表中已有完整结果的配置。除非下方的训练身份发生注册表无法识别的变化，否则应保持关闭。
 
 # %%
 CASE_STUDY_ID = "us_equities_panel"
@@ -150,8 +104,8 @@ PRIMARY_LABEL = "fwd_ret_5d"
 NOTEBOOK = "12_dl_weekly"
 
 MAX_TRAIN_SEQUENCES = 200_000
-# Sessions the label looks ahead, which is what makes a Friday grid one-step. Read from the
-# label's own name rather than typed, so a different horizon cannot leave this behind.
+# 标签向前看的交易日数决定周五网格是否成为一步预测。此处从
+# 标签自身的名称读取，而非手工填写，避免更换预测周期后该值未同步。
 LABEL_HORIZON_SESSIONS = int(PRIMARY_LABEL.rsplit("_", 1)[1].rstrip("d"))
 
 # %% tags=["parameters"]
@@ -178,44 +132,23 @@ PYTORCH_SAVE_DIR.mkdir(parents=True, exist_ok=True)
 DARTS_SAVE_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## Subsampling the panel to a Friday grid
+# <a id="subsampling-the-panel-to-a-friday-grid"></a>
 #
-# The daily features and labels are subsampled to Fridays, so `fwd_ret_5d` becomes a
-# one-step-ahead target: each row's window runs to about the next row's date.
+# ## 将面板降采样到周五网格
 #
-# **The windows are mostly, not entirely, non-overlapping, and the label is why.**
-# `02_labels` resolves `fwd_ret_5d` five *sessions* ahead. A full trading week holds exactly
-# five sessions, so a Friday's window closes on the next Friday. A week carrying a market
-# holiday holds four, so the fifth session falls on the Monday after that Friday and the
-# window overlaps the next observation's by a session. The cell below counts how often each
-# case occurs, on the label file's own session index rather than on a figure written down
-# here - the rate is a property of the exchange calendar, so it moves if the span does.
+# 日频特征和标签都会降采样到周五，因此 `fwd_ret_5d` 成为一步预测目标：每行窗口所对应的标签日期大致就是下一行的日期。
 #
-# An overlap is usually one session and is not always: a week with one closure pushes the fifth
-# session to the Monday after the next Friday, and a span with two closures can push it further.
-# The printed distribution is what says how far, and it is worth reading rather than assuming,
-# because the length of an overlap is the size of the dependence it introduces.
+# **窗口大多而非完全不重叠，原因在于标签的定义。** `02_labels` 将 `fwd_ret_5d` 解析为向前五个*交易日*。完整交易周恰好有五个交易日，因此某个周五的窗口会在下一个周五结束。遇到市场假日的一周只有四个交易日，因此第五个交易日落在该周五之后的周一，窗口会与下一次观测重叠一个交易日。下方单元会根据标签文件自身的交易日索引统计各种情形的频率，而不是按此处写定的日期计算；重叠率取决于交易所日历，因此会随时间跨度变化。
 #
-# The overlap is described rather than removed because the alternative that closes it exactly -
-# sampling every fifth session - drifts across weekdays and produces a cadence nobody trades. A
-# Friday grid is a week as a trader keeps it, and the price of that is the overlap counted above.
+# 重叠通常为一个交易日，但也不总是如此：若一周有一个休市日，第五个交易日会被推到下一个周五之后的周一；若所跨区间有两个休市日，还可能推得更远。输出的分布会显示具体相差多远，值得查看而非预先假定，因为重叠长度决定了它引入的依赖程度。
 #
-# What it costs is the mechanical autocorrelation an overlapping window induces, on the share of
-# weeks the cell reports. That share is small enough to leave the one-step formulation intact and
-# too large to describe the windows as non-overlapping.
+# 这里描述重叠而不将其移除，因为能够精确消除重叠的替代方法——每隔五个交易日采样——会在不同星期几之间漂移，形成交易者不会采用的节奏。周五网格对应交易者实际持有的一周，其代价就是上面统计的重叠。
 #
-# Non-overlap would not buy independence in any case. Returns cluster in volatility and share
-# a market factor across the cross-section, so what non-overlap removes is the correlation the
-# construction itself imposes, not the dependence in the data.
+# 代价是：在下方所报周数比例中，重叠窗口会引入机械性的自相关。这个比例足够小，不会破坏一步预测形式；但也足够大，不能把窗口描述为彼此不重叠。
 #
-# The cell below counts how often each case occurs. Each Friday's window closes on the fifth
-# session after that Friday, and the question is where that session falls relative to the next
-# one. Zero is an exact fit;
-# a positive distance is an overlap of that many sessions; a negative one means the window closed
-# before the next Friday, which happens when that Friday is itself a holiday and the label file
-# carries no row for it. The whole distribution is reported rather than a single count, because
-# the size of an overlap is the size of the dependence it introduces. The session index comes
-# from the label file, so this is a statement about the data this notebook reads.
+# 即使没有这种重叠，也不会因此获得独立性。收益波动会聚集，横截面股票还共享市场因子，因此不重叠采样移除的是构造本身造成的相关性，而不是数据本身的依赖性。
+#
+# 下方单元会统计各种情形出现的频率。每个周五窗口在该周五之后第五个交易日结束，关键是该交易日相对于下次观测落在何处。距离为零表示恰好对齐；正值表示重叠相应数量的交易日；负值表示窗口在下一个周五之前结束，这会发生在该周五本身是假日、标签文件中没有该日行时。这里报告完整分布而非单一计数，因为重叠的长度决定了它引入的依赖程度。交易日索引来自标签文件，因此这是对本笔记本所读取数据的描述。
 
 # %% tags=["results"]
 _sessions = (
@@ -252,24 +185,13 @@ for _gap in sorted(_gaps):
     print(f"    {_gap:+d}: {_gaps[_gap]:,}")
 
 # %% [markdown]
-# The three parquet files are filtered to Fridays before anything is joined, because the full
-# daily join does not fit in memory on this panel.
+# 三个 Parquet 文件会在连接之前先筛选到周五，因为在此面板上，完整日频连接会超出内存。
 #
-# **`model_based.parquet` is keyed on `(symbol, timestamp)` alone.** Every estimate behind it is
-# bounded by a refit schedule rather than by a fold, so a stock-session carries one value whichever
-# fold reads it and the join multiplies nothing. Both properties are asserted rather than assumed:
-# a repeated key would fan every weekly observation out to one row per duplicate and leave the
-# sequence builder no fold it could form, which surfaces as "No valid folds created" several cells
-# later, a long way from the join that caused it.
+# **`model_based.parquet` 仅以 `(symbol, timestamp)` 为键。** 其中每项估计都由重估计划而非折约束，因此无论哪个折读取，某个股票-交易日都只对应一个值，连接不会扩增行数。这两项都通过断言检查而不只是默认成立：若有重复键，每个周度观测就会按重复行数被扩增，序列构造器将找不到可组成的折；直到后面几个单元才会报出“No valid folds created”，离导致错误的连接很远。
 #
-# **The temporal columns are named in `feature_names`.** `prepare_fold_sequence_stores` builds its
-# `use_cols` from that list, so a column joined here and left out of it would be dropped again and
-# the model would train on the financial features alone without saying so.
+# **时序特征列在 `feature_names` 中命名。** `prepare_fold_sequence_stores` 会据此构造 `use_cols`；若此处连接的某列没有列在其中，之后该列会被再次丢弃，模型就会悄然只使用金融特征进行训练。
 #
-# **A capped universe takes the stocks with the most rows**, ties broken by name. A sequence model
-# needs history - a stock that lists part-way through a fold contributes no complete lookback
-# window to it - and this is the rule every reduced notebook in the case study applies, so a capped
-# run here selects the same universe as a capped run elsewhere.
+# **缩小股票池时，按行数最多选择股票，行数相同则按名称打破平局。** 序列模型需要历史；若一只股票在某折中途上市，就无法为该折贡献完整的回看窗口。案例研究中所有缩小规模的笔记本都采用此规则，因此此处缩小运行选出的股票池会与其他笔记本相同。
 
 # %%
 print("Loading weekly features...")
@@ -323,7 +245,7 @@ if MAX_SYMBOLS > 0:
     dataset = reduce_to_top_entities(dataset, "symbol", MAX_SYMBOLS)
     print(f"  Filtered to {MAX_SYMBOLS} symbols: {dataset.shape[0]:,} rows")
 
-# Convert to pandas (pipeline expects pandas)
+# 转换为 pandas（流程预期输入 pandas）
 n_symbols = dataset["symbol"].n_unique()
 print(f"  Weekly (Friday): {dataset.shape[0]:,} rows, {n_symbols} symbols")
 dataset_pd = dataset.to_pandas()
@@ -332,19 +254,13 @@ del dataset
 gc.collect()
 
 # %% [markdown]
-# ## The walk-forward folds this run is scored on
+# <a id="the-walk-forward-folds-this-run-is-scored-on"></a>
 #
-# The folds are the case study's own, resolved from the label file through
-# `modeling_fold_boundaries` - the call [`04_model_based_features`](04_model_based_features.ipynb)
-# and `load_modeling_dataset` both resolve them with, so fold *k* here is fold *k* everywhere
-# else. `MAX_FOLDS` of them are taken, evenly spaced across the sequence and always including
-# the earliest and the most recent, because this notebook fits four sequence models on a weekly
-# grid and the full sixteen would cost four times what the comparison needs.
+# ## 本次运行所评估的走步式折
 #
-# They are resolved rather than written out. A window typed into this notebook is a second
-# declaration of the fold design, free to disagree with the one every other stage reads and
-# free to reach past the holdout without anything noticing. A window derived from the label
-# file cannot, and the assertion below is what establishes it rather than the prose.
+# 这些折属于案例研究本身，通过 `modeling_fold_boundaries` 从标签文件解析；[`04_model_based_features`](04_model_based_features.ipynb) 和 `load_modeling_dataset` 也使用该调用解析，因此此处的折 *k* 在所有阶段都指同一折。`MAX_FOLDS` 会从序列中均匀选取折数，并始终包含最早和最近的折；本笔记本只拟合四个序列模型，且使用周频网格，因此取全部 16 折的成本是所需比较的四倍。
+#
+# 折应从标签文件解析，而不应在此手写。手写窗口会再次声明折设计，可能与其他阶段读取的设计不一致，也可能越过留出期而无人察觉。根据标签文件推导窗口则不会有此问题；下方断言会验证这一点，而非只靠文字说明。
 
 # %%
 SETUP = load_setup_config(CASE_STUDY_ID)
@@ -389,19 +305,13 @@ for s in splits:
     )
 
 # %% [markdown]
-# ## The identity these runs register under
+# <a id="the-identity-these-runs-register-under"></a>
 #
-# `run_dl_cv` skips a configuration whose training hash is already complete, so whatever the
-# hash is built from is what a re-run is able to notice. Without an input lineage the hash
-# covers the family, the configuration, the label, the fold count, the epochs and the feature
-# *names* - and a stage-04 artifact regenerated under a different estimation schedule keeps
-# every one of its column names. The corrected values would then never reach a model, and the
-# notebook would report the previous run's numbers under them, which a clean registry hides
-# because everything retrains.
+# ## 训练运行所登记的身份
 #
-# `build_modeling_input_lineage` is the same payload `load_modeling_dataset` builds for the
-# sibling notebooks. It digests the three parquet files this one reads and the fold windows it
-# runs, so a changed artifact or a changed window is a changed identity.
+# `run_dl_cv` 会跳过训练哈希已标记为完成的配置，因此哈希覆盖哪些输入，决定了重跑时能够发现哪些变化。若没有输入血缘，哈希会涵盖模型族、配置、标签、折数、训练轮数和特征*名称*；若第 04 阶段按不同的估计计划重新生成产物，每列名称仍会保持不变。更新后的特征值就不会传入模型，笔记本反而会用它们报告上次运行的结果；在干净注册表中所有内容都会重新训练，因此这种问题不容易被发现。
+#
+# `build_modeling_input_lineage` 使用的载荷与同类笔记本中 `load_modeling_dataset` 构建的载荷相同。它会对本笔记本读取的三个 Parquet 文件以及运行所用的折窗口计算摘要，因此产物或窗口一旦变化，训练身份也会变化。
 
 # %%
 INPUT_LINEAGE = build_modeling_input_lineage(
@@ -423,26 +333,15 @@ for name, record in INPUT_LINEAGE["artifacts"].items():
     print(f"  {name}: {record['sha256'][:12]}, {record['size'] / 1e9:.2f} GB")
 
 # %% [markdown]
-# ## The direct-regression arm
+# <a id="the-direct-regression-arm"></a>
 #
-# Both configurations read the same twelve-week window and emit one number, the return. Neither
-# has any notion that the number is a future value of one of its inputs. `lstm_h64` steps through
-# the window one week at a time, carrying a hidden state that summarises everything it has seen.
-# `nlinear` works one feature at a time: it subtracts that feature's last value, maps the twelve
-# weeks to a single number with a linear layer, and adds the last value back, so each feature is
-# summarised on its own; a final linear layer then combines those per-feature numbers into the
-# prediction. The subtract-and-restore is a normalisation of each input column, not a claim about
-# the output.
+# ## 直接回归方案
 #
-# What comes out is used as a ranking signal across stocks on a date, not as a return forecast to
-# be believed at face value, which is why the scoring below is a rank correlation.
+# 两个配置都读取相同的 12 周窗口，并输出一个收益预测值。它们都不知道该输出是其某个输入未来时点的取值。`lstm_h64` 逐周处理窗口，同时传递概括此前信息的隐藏状态；`nlinear` 逐列处理特征：减去每列的最后一个值作归一化，用线性层将 12 周映射成一个数值，再把最后一个值加回去，因此各特征独立概括；最后再用线性层将这些单特征数值合成为预测值。减去再还原是对输入列的归一化，不是对输出的处理。
 #
-# The two architectures are the ones [`09_dl_nlinear`](09_dl_nlinear.ipynb) and
-# [`10_dl_lstm`](10_dl_lstm.ipynb) fit, under a weekly schedule: twelve weekly observations rather
-# than sixty daily ones, and fifty epochs rather than a hundred. They keep the daily presets' names
-# because they are the same architectures, and the registry keeps the two apart anyway - the
-# lookback, the epoch count and the input lineage all sit inside the training identity, so a weekly
-# `lstm_h64` and a daily one are different rows.
+# 模型输出用于在某个交易日的股票之间进行排序，而不是作为可信的收益预测值，因此下方采用秩相关评分。
+#
+# 这两种架构分别来自 [`09_dl_nlinear`](09_dl_nlinear.ipynb) 和 [`10_dl_lstm`](10_dl_lstm.ipynb)，这里只是在周频计划下运行：回看长度由 60 个日频观测改为 12 个周频观测，训练轮次由 100 轮改为 50 轮。预设仍沿用日频模型的名称，因为架构相同；但注册表会将二者分开——回看长度、轮次数和输入血缘都包含在训练身份中，因此周频 `lstm_h64` 与日频版本会登记为不同记录。
 
 # %%
 pytorch_configs = []
@@ -486,9 +385,9 @@ pytorch_result = run_dl_cv(
     register=True,
     force_retrain=FORCE_RETRAIN,
     prediction_split=PREDICTION_SPLIT,
-    # The feature set belongs in the identity, not only in the training call. A run is skipped
-    # when the registry already holds its training hash as complete, so anything the hash does
-    # not cover is something a re-run cannot notice has changed.
+    # 特征集必须纳入训练身份，而不能只在训练调用时传入。若某次运行的训练哈希已在注册表中标记为完成，重跑就会跳过它。
+    # 因此，训练哈希未覆盖的任何变化
+    # 在重跑时都无法被发现。
     identity_params={"feature_names": feature_names},
     input_data_spec=INPUT_LINEAGE,
     case_study=CASE_STUDY_ID,
@@ -502,19 +401,15 @@ print(f"  epoch: {pytorch_result['best_epoch']}")
 print(f"  mean validation IC: {pytorch_result['best_ic']:.4f}")
 
 # %% [markdown]
-# ## The forecasting arm
+# <a id="the-forecasting-arm"></a>
 #
-# `NBEATSModel` treats the window as the history of a series and predicts its next value. Its
-# blocks each fit part of the signal and hand the remainder to the next block, so the fit is built
-# up as a sum of pieces rather than as one map from window to output.
+# ## 一步预测方案
 #
-# `darts_output_chunk_length=1` is the setting that makes this one-step. Asked for five steps on a
-# daily grid the same model would feed its own output back in four times, and each of those
-# passes carries the previous error forward - which is the compounding a weekly grid removes by
-# construction rather than by choosing a better model.
+# `NBEATSModel` 将窗口视为一个时间序列的历史，并预测下一个值。它由一组模块组成；每个模块拟合信号的一部分，再将剩余部分交给下一个模块，因此整个拟合结果是多个分量相加，而非从窗口到输出的一次映射。
 #
-# Both arms read the same rows over the same horizon with the same lookback, so the difference
-# between them is the formulation and nothing else.
+# `darts_output_chunk_length=1` 将预测设为一步。在日频网格上若要求它预测五步，同一模型会把自己的输出再反馈四次，每一轮都会继续传递前一轮的误差；周频网格从构造上消除了这种误差累积，而不是靠选择更好的模型消除它。
+#
+# 两种方案使用相同的行、相同的预测周期和相同的回看窗口，因此差异只来自建模形式。
 
 # %%
 darts_configs = [
@@ -532,7 +427,7 @@ darts_configs = [
             "n_blocks": 3,
             "n_layers": 4,
             "dropout": 0.1,
-            # Weekly-specific: predict 1 step (1 week) instead of default 5 days
+            # 此笔记本专用：预测一步（一周），而非默认的五天。
             "darts_output_chunk_length": 1,
             "darts_input_chunk_length": LOOKBACK,
         },
@@ -559,9 +454,9 @@ darts_result = run_dl_cv(
     max_train_sequences=MAX_TRAIN_SEQUENCES,
     register=True,
     force_retrain=FORCE_RETRAIN,
-    # The feature set belongs in the identity, not only in the training call. A run is skipped
-    # when the registry already holds its training hash as complete, so anything the hash does
-    # not cover is something a re-run cannot notice has changed.
+    # 特征集必须纳入训练身份，而不能只在训练调用时传入。若某次运行的训练哈希已在注册表中标记为完成，重跑就会跳过它。
+    # 因此，训练哈希未覆盖的任何变化
+    # 在重跑时都无法被发现。
     identity_params={"feature_names": feature_names},
     input_data_spec=INPUT_LINEAGE,
     case_study=CASE_STUDY_ID,
@@ -575,21 +470,15 @@ print(f"  epoch: {darts_result['best_epoch']}")
 print(f"  mean validation IC: {darts_result['best_ic']:.4f}")
 
 # %% [markdown]
-# ### What more training does to each formulation
+# <a id="what-more-training-does-to-each-formulation"></a>
 #
-# One line per configuration, tracing out-of-sample information coefficient against the number of
-# training epochs. This is the comparison the notebook exists for, and a single end-of-training
-# number cannot show it.
+# ### 各种建模形式随训练推进的变化
 #
-# A line that rises and then falls has an interior optimum: the model was still learning, then
-# began fitting the training window at the expense of the validation folds. A line that wanders
-# around zero without trend never had anything to learn, and its highest point is wherever the
-# noise happened to peak. Both produce a respectable-looking maximum, which is why the curve
-# rather than the maximum is what to read.
+# 每条曲线对应一个配置，追踪其样本外信息系数随训练轮次的变化。这正是本笔记本设置检查点维度的目的；只看训练结束时的一个数值无法呈现这一变化。
 #
-# The two direct-regression lines and the forecasting line are drawn together because the
-# formulation is the axis under test. Where they separate, and whether they separate more as
-# training goes on, is what says the reframing did something.
+# 曲线先升后降，说明存在一个内部最优点：模型起初仍在学习，之后开始以牺牲验证折表现为代价拟合训练窗口。若曲线只在零附近无趋势地波动，说明模型从一开始就没有可学到的规律，其最高点只是噪声偶然达到峰值的位置。两种情形都会产生看起来不错的最大值，因此应读曲线，而非只看最大值。
+#
+# 三条曲线将两个直接回归配置和一步预测配置放在一起，因为这里要检验的是建模形式。它们何时分开，以及训练推进后分离是否加剧，才能说明任务重述是否带来了变化。
 
 # %%
 curves = pl.concat(
@@ -606,7 +495,7 @@ curves = pl.concat(
 
 fig, ax = plt.subplots(figsize=FIGSIZE["single"])
 config_names = curves.get_column("config").unique(maintain_order=True).to_list()
-# `ml4t_palette` returns a list of that many colours, so it is called once and indexed.
+# `ml4t_palette` 返回指定数量的颜色列表，因此只调用一次，再按索引取用。
 palette = ml4t_palette(len(config_names), categorical=True)
 for index, config_name in enumerate(config_names):
     series = curves.filter(pl.col("config") == config_name)
@@ -626,8 +515,8 @@ add_message_title(
     "Mean validation IC against training epoch, weekly models",
     subtitle="Out-of-sample information coefficient against training epoch, one line per model",
 )
-# The alt text reads the frame rather than asserting a shape, so a panel described as turning
-# over when it does not is a claim the data refutes.
+# 替代文本应读取图表中的数量，而不是预先断言图形形状；
+# 若将曲线描述为有转折而实际并非如此，就会被数据推翻。
 _peaks = (
     curves.group_by("config")
     .agg(
@@ -652,46 +541,26 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Reading the summary table
+# <a id="reading-the-summary-table"></a>
 #
-# **Every number in it is a maximum.** Each fit is scored at ten checkpoints, and the row below
-# carries that configuration's best one - which is the same quantity the daily notebooks refuse to
-# report as a single result, because the maximum of ten draws is larger than any one of them
-# whether or not the model learned anything. The curve above is what the maximum was taken from,
-# and it is the honest object: read the row to see where a configuration got to, and the curve to
-# see whether getting there meant anything.
+# ## 阅读汇总表
 #
-# Two comparisons follow, and they answer different questions.
+# **表中的每个数值都是最大值。** 每次拟合都会在十个检查点上评分，下方每行展示该配置的最佳检查点结果——日频笔记本拒绝将这种结果作为单一数值报告，正是因为十次取最大值会高于其中任一次，不论模型是否学到了任何东西。上方曲线展示了最大值从何而来，也是更可靠的观察对象：看表格可以知道配置达到的最高值；看曲线才能判断这个最高值是否有意义。
 #
-# **Within the weekly grid**, direct regression against one-step forecasting is the comparison
-# this notebook was built for: same rows, same horizon, same lookback, two ways of writing the
-# prediction down. What the table cannot do is settle it. Each row is a maximum over that
-# configuration's own ten checkpoints, both sides are, and applying the same operation to both is
-# not the same as the bias cancelling - how far a maximum of ten sits above the quantity
-# underneath depends on how much those ten vary and how correlated they are, and a recurrent fit,
-# a linear map over a normalised window and a stack of forecasting blocks have no reason to agree
-# on either. So an ordering here is not evidence that the formulation did anything. Establishing
-# that would take a paired comparison of the two on the same decision dates with an interval
-# around the difference, which is what `15_model_analysis` does for the daily families and which
-# nothing in this notebook computes.
+# 下面有两种比较，它们回答不同问题。
 #
-# **Against the daily families**, the comparison is looser twice over. Those models are scored on
-# every session and these on Fridays only, so the two are measured over different sets of decision
-# dates; and the daily figure below is a mean over the validation period rather than a maximum
-# over checkpoints, so it is not the same statistic. A difference between the two blocks is a
-# difference in the experiment before it is a difference in the model, which is also why these
-# predictions stay out of the canonical backtest pool.
+# **在周频网格内**，直接回归与一步预测的比较正是本笔记本要做的：行、预测周期和回看窗口都相同，只是把预测写成了两种不同形式。但表格无法定论。两边的每一行都是该配置十个检查点中的最大值；即使两边采用相同操作，偏差也不会自动抵消。最大值高出其下方真实水平多少，取决于这十个数值的波动程度与相互相关程度；循环模型、标准化窗口上的线性映射和预测模块堆叠，在这两方面都没有理由相同。因此，此处的排序不能证明某种建模形式本身有效。要确定这一点，需要在相同决策日期上配对比较两种形式，并为差值计算区间；这正是 `15_model_analysis` 为日频模型族所做的事，而本笔记本没有计算这项结果。
 #
-# **What generalizes is the reframing.** Whether sampling to a coarser grid pays depends on how
-# much history the panel holds and how fast the signal decays, and a reader applying this to their
-# own data should expect the balance between the two costs to land differently.
+# **与日频模型族比较**则有两重限制。日频模型每天评分，周频模型仅在周五评分，因此二者使用不同的决策日期集合；此外，下方日频图展示验证期均值，而此处展示的是检查点最大值，统计量并不相同。因此，两组数值之差首先反映的是实验设置不同，而不只是模型不同；这也是这些预测不进入规范回测池的原因。
+#
+# **能够泛化的是重新表述任务的方式。** 周频网格是否有帮助，取决于面板覆盖多少历史以及信号衰减有多快。读者将这一方法用于自己的数据时，应预期两项代价之间的权衡会有所不同。
 
 # %%
 print("\n" + "=" * 60)
 print("Weekly sequence models: validation IC by formulation")
 print("=" * 60)
 
-# Collect DL results
+# 收集深度学习结果
 all_results = []
 for r in pytorch_result["grid_results"]:
     all_results.append(
@@ -714,9 +583,9 @@ all_results.append(
 results_df = pl.DataFrame(all_results).sort("ic", descending=True).rename({"ic": "best_ic"})
 display(results_df)
 
-# The daily families are read through the registry's own accessors. The three tables this needs
-# are exactly what `load_training_runs`, `load_prediction_sets` and `load_prediction_metrics`
-# return, and `ic_mean_daily` is the mean the metrics table already holds.
+# 日频模型族通过注册表自身的访问接口读取。此处需要的三个表
+# 正是 `load_training_runs`、`load_prediction_sets` 和 `load_prediction_metrics` 返回的结果，
+# `ic_mean_daily` 即指标表中已保存的平均值。
 
 # %%
 daily_runs = [
@@ -751,9 +620,9 @@ if baselines.height:
     print("\nDaily families on the same label, mean validation IC over the period:")
     display(baselines)
 else:
-    # Said rather than skipped. The paragraph above promises this comparison, and a cell that
-    # prints nothing when the daily families have not been registered yet leaves the reader
-    # looking for a table that was never going to appear.
+    # 直接说明比较结果，而不是跳过。上方段落承诺展示该比较；若单元格
+    # 在日频模型族尚未登记时什么也不显示，
+    # 读者就会寻找一张本来不会出现的表格。
     print(
         "\nNo daily linear, gbm or tabular_dl runs are registered for "
         f"{PRIMARY_LABEL} in this run log, so the second comparison above has nothing to make. "

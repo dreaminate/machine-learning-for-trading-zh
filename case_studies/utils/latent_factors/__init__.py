@@ -1,15 +1,13 @@
-"""Shared latent factor utilities for the case studies."""
+"""案例研究共用的潜在因子工具。"""
 
 from __future__ import annotations
 
-# Import torch before the ml4t.* libraries below. Torch's wheel ships a
-# CUDA runtime that exports `cudaGetDriverEntryPointByVersion`, but the
-# older system `libcudart.so.12` reachable through the dependency
-# graph (or `LD_LIBRARY_PATH`) does not. If a sibling import in the
-# latent-factor stack causes the system cudart to load first, torch's
-# `from torch._C import *` later fails with an undefined-symbol error
-# that surfaces as an ImportError in the SDF/CAE/SAE notebooks. Loading
-# torch first ensures its bundled cudart wins the resolution.
+# 在下方的 ml4t.* 库之前导入 torch。Torch wheel 自带的 CUDA 运行时导出了
+# `cudaGetDriverEntryPointByVersion`，但依赖关系图（或 `LD_LIBRARY_PATH`）中可访问的
+# 较旧系统版本 `libcudart.so.12` 并未导出该符号。若潜在因子调用栈中的同级模块先触发
+# 系统 cudart 加载，之后 torch 执行 `from torch._C import *` 时就会因未定义符号而失败，
+# 并在 SDF/CAE/SAE notebook 中表现为 ImportError。先导入 torch 可确保符号解析优先采用
+# 其自带的 cudart。
 import torch  # noqa: F401
 
 from case_studies.utils.latent_factors.adapter import (

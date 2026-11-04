@@ -1,10 +1,8 @@
-"""Whether a declared candidate-set generation may be offered to `CandidateSet.create`.
+"""声明的候选集代次是否可以传给 `CandidateSet.create`。
 
-A notebook that has published a candidate set and then changed its membership has to name the
-generation it replaces, or `create` refuses the write. The hash it names is committed source, so
-the same declaration reaches three situations the notebook cannot tell apart, and offering it
-unconditionally is wrong in the one that matters most for a published repository - a reader's
-clean clone, where `run_log/` is gitignored and there is no generation to supersede.
+notebook 发布 candidate set 并更改成员后，必须注明被替代的 generation，否则 `create` 会拒绝写入。它引用的 hash 来自已提交源码，
+因此同一声明会覆盖 notebook 无法区分的三种情况；在已发布仓库最重要的场景中，无条件提供该 hash 是错误的——读者的干净 clone 中，
+`run_log/` 被 git 忽略，且没有可 supersede 的 generation。
 """
 
 from __future__ import annotations
@@ -35,7 +33,7 @@ def study(tmp_path: Path) -> Study:
 
 
 def _generations(study: Study, rows: list[tuple[str, str | None]]) -> None:
-    """Write a lineage directly, so the test states the registry rather than building one."""
+    """直接写入 lineage，让测试明确 registry 的内容，而非通过构建过程生成。"""
     db = sqlite3.connect(study.root / "run_log" / "registry.db")
     db.execute(
         "CREATE TABLE IF NOT EXISTS candidate_sets ("
@@ -65,10 +63,9 @@ def _generations(study: Study, rows: list[tuple[str, str | None]]) -> None:
 
 
 def test_a_clean_clone_withholds_the_declaration(study: Study) -> None:
-    """No `candidate_sets` table at all, which is what a reader starts with.
+    """完全没有 `candidate_sets` 表，这正是读者初始拿到的状态。
 
-    `create` refuses a first generation that claims to supersede something, so a notebook that
-    offers its committed hash here stops on the reader's first run.
+    `create` 会拒绝声称要 supersede 其他代次的首个 generation，因此 notebook 若在此处提供已提交的 hash，读者第一次运行时就会失败。
     """
     assert not (study.root / "run_log" / "registry.db").exists()
 
@@ -76,14 +73,14 @@ def test_a_clean_clone_withholds_the_declaration(study: Study) -> None:
 
 
 def test_an_empty_lineage_withholds_the_declaration(study: Study) -> None:
-    """The table exists and holds no generation of this name."""
+    """该表存在，但没有此名称对应的任何 generation。"""
     _generations(study, [])
 
     assert candidate_set_supersedes(study, name="the-set", declared="aaaaaaaaaaaa") is None
 
 
 def test_the_re_run_offers_the_hash_its_own_generation_replaced(study: Study) -> None:
-    """The generation in force is the one this declaration produced."""
+    """当前生效的 generation 正是此声明所生成的那一代。"""
     _generations(study, [("aaaaaaaaaaaa", None), ("bbbbbbbbbbbb", "aaaaaaaaaaaa")])
 
     assert (
@@ -92,7 +89,7 @@ def test_the_re_run_offers_the_hash_its_own_generation_replaced(study: Study) ->
 
 
 def test_the_refit_offers_a_hash_that_names_the_tip(study: Study) -> None:
-    """The declaration names the current head, so the next generation goes over it."""
+    """该声明指向当前 head，因此下一代会 supersede 它。"""
     _generations(study, [("aaaaaaaaaaaa", None)])
 
     assert (
@@ -101,7 +98,7 @@ def test_the_refit_offers_a_hash_that_names_the_tip(study: Study) -> None:
 
 
 def test_a_hash_naming_neither_the_tip_nor_its_predecessor_is_withheld(study: Study) -> None:
-    """`create` then refuses and names the hash it wants, which beats this guessing."""
+    """随后 `create` 会拒绝操作，并指出它要求的 hash，这比猜测更可靠。"""
     _generations(study, [("aaaaaaaaaaaa", None), ("bbbbbbbbbbbb", "aaaaaaaaaaaa")])
 
     assert candidate_set_supersedes(study, name="the-set", declared="cccccccccccc") is None
@@ -115,6 +112,6 @@ def test_no_declaration_is_no_declaration(study: Study) -> None:
 
 
 def test_the_resolver_is_exported_beside_create() -> None:
-    """It is the decision `CandidateSet.create`'s own `supersedes` parameter needs made."""
+    """这是 `CandidateSet.create` 自身的 `supersedes` 参数需要做出的判断。"""
     assert "supersedes" in CandidateSet.create.__code__.co_varnames
     assert pl is not None

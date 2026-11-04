@@ -1,13 +1,6 @@
-"""`compute_mvo_weights` must not silently become equal weight.
+"""`compute_mvo_weights` 不得静默退化为等权重。
 
-Two things decide whether an `mvo_ledoit_wolf` row is an optimization or its own
-fallback, and until 2026-09-24 neither was visible anywhere. The observation floor
-was `max(top_k, lookback // 2)`, and `top_k` is a cross-section width that
-`_apply_allocation` defaults to the size of the whole traded universe when the
-allocation spec omits it. On `sp500_options` that put the floor at 268 observations
-against a 63-day lookback and on `us_equities_panel` at 3,113 against 126: floors no
-window can reach, so every rebalance returned equal weight under an MVO label, with
-nothing in the registry row saying so.
+两项条件决定 `mvo_ledoit_wolf` 行执行的是优化算法还是其自身回退逻辑；在 2026-09-24 之前，二者均无处可见。观测数下限为 `max(top_k, lookback // 2)`，而 `top_k` 表示横截面宽度；若配置规格未提供该值，`_apply_allocation` 会默认使用整个交易总体的大小。这样一来，`sp500_options` 的观测下限为 268，而回看期仅 63 天；`us_equities_panel` 的观测下限为 3,113，而回看期为 126 天。任何窗口都无法达到该下限，因此每次再平衡都会在 MVO 标签下返回等权结果，但注册表行中没有任何标记说明这一点。
 """
 
 import logging
@@ -48,11 +41,9 @@ def _is_equal_weight(weights: pl.DataFrame) -> pl.DataFrame:
 
 
 def test_a_universe_wider_than_the_lookback_still_optimizes():
-    """The shape that made MVO equal weight on every sp500_options rebalance.
+    """导致 sp500_options 每次再平衡都采用等权重的情况。
 
-    `top_k` arrives as the universe size, far larger than any window the lookback can
-    supply. The floor is a count of observations, so it must not scale with the
-    cross-section the caller declared.
+    `top_k` 以总体规模传入，远大于回看窗口所能提供的观测数。下限表示观测数，因此不能随调用方声明的横截面宽度增大。
     """
     prices = _panel()
     weights = compute_mvo_weights(
@@ -64,17 +55,13 @@ def test_a_universe_wider_than_the_lookback_still_optimizes():
 
 
 def test_the_floor_still_refuses_fewer_observations_than_the_cross_section():
-    """The negative control, and it has to reach the floor rather than the guard above it.
+    """负向对照，而且必须触发观测数下限，而非上方的门控条件。
 
-    A window long enough to clear `height < lookback // 2` but holding fewer complete
-    rows than the cross-section is wide: 40 names against a 63-day lookback whose rows
-    are punched through with gaps. The estimate spans more assets than it has
-    observations, which is the condition the floor exists for.
+    窗口长度足以通过 `height < lookback // 2` 检查，但完整行数仍少于横截面宽度：40 个标的对应 63 天回看期，而窗口行中存在缺口。此时估计涉及的资产数量超过观测数量，这正是设置下限要处理的情况。
     """
     symbols = [f"W{i:02d}" for i in range(40)]
     prices = _panel(n_days=120, symbols=symbols)
-    # Punch a gap into one name on most dates, so the row-wise NaN drop leaves fewer
-    # complete observations than there are columns.
+    # 在大多数日期中为一个标的制造缺口，因此逐行删除 NaN 后，完整观测数会少于列数。
     gapped = prices.with_columns(
         close=pl.when((pl.col("symbol") == symbols[0]) & (pl.col("timestamp").dt.day() % 3 != 0))
         .then(None)
@@ -90,7 +77,7 @@ def test_the_floor_still_refuses_fewer_observations_than_the_cross_section():
 
 
 def test_a_mostly_degenerate_run_says_so(caplog):
-    """An allocator that became its own fallback reads exactly like one that ran."""
+    """配置器退化为自身回退逻辑后，读取结果看起来与正常运行完全相同。"""
     prices = _panel(n_days=20)
     with caplog.at_level(logging.WARNING, logger="case_studies.utils.allocation"):
         compute_mvo_weights(_predictions(prices), prices, top_k=6, lookback=126, max_weight=1.0)
@@ -98,7 +85,7 @@ def test_a_mostly_degenerate_run_says_so(caplog):
 
 
 def test_a_healthy_run_is_quiet(caplog):
-    """The other side of the same control: no warning when the optimizer does the work."""
+    """同一控制的另一侧：优化器正常执行时不应发出警告。"""
     prices = _panel()
     with caplog.at_level(logging.WARNING, logger="case_studies.utils.allocation"):
         compute_mvo_weights(_predictions(prices), prices, top_k=6, lookback=63, max_weight=1.0)

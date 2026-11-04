@@ -14,42 +14,28 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options: LSTM
+# <a id="sp-500-options-lstm"></a>
 #
-# This notebook fits the declared LSTM member of the sequence population snapshotted by
-# `09_deep_learning`. Chronological windows, validation gaps, checkpoints, and prediction
-# eligibility are resolved through the shared sequence boundary.
+# # 标普 500 期权：LSTM
 #
-# Prerequisite: `09_deep_learning` must create the complete official sequence population.
+# 本 notebook 拟合 `09_deep_learning` 创建快照的序列模型总体中已声明的 LSTM 成员。时间顺序窗口、验证间隔、检查点和预测资格都由共享的序列边界逻辑统一解析。
 #
-# **Why the population is declared in one notebook and filled by several.** The set of members is
-# a claim made once, before any of them is fitted, so that no family can be added or dropped after
-# its results are visible. This notebook fits one declared member into a population it did not
-# define and cannot extend; running it alone leaves the population incomplete rather than smaller.
+# 前置条件：`09_deep_learning` 必须先创建完整的官方序列总体。
 #
-# ## What this model is, and what it is being asked to do here
+# **为何在一份笔记本中声明总体，再由多份笔记本填充。** 成员集合必须在任何成员拟合之前一次性声明，以免在看到结果后增删模型家族。本笔记本把一个已声明成员拟合到并非由它定义、也不能由它扩展的总体中；单独运行它会使总体不完整，而不是让总体变小。
 #
-# An LSTM reads a symbol's history one session at a time and carries a state forward, updating it
-# at each step through gates that decide how much of the new observation to admit and how much of
-# the existing state to keep. The gates are what separate it from a plain recurrent network: they
-# give the model a route by which information from many steps back can reach the output without
-# being multiplied away at every step, which is what makes a long lookback usable at all.
+# <a id="what-this-model-is-and-what-it-is-being-asked-to-do-here"></a>
 #
-# **What that buys on this data, and what it costs.** The cross-sectional families in this case
-# study see one row per symbol per decision time: whatever history matters has to have been
-# compressed into a feature first. This model is handed the window instead and left to decide what
-# in it matters, so a pattern nobody wrote a feature for is reachable. The cost is that it has far
-# more freedom to fit noise, and options data on a few hundred names is not abundant, so the
-# comparison against the cross-sectional families is the point of running it rather than a
-# formality.
+# ## 这个模型是什么，以及这里要求它做什么
 #
-# **It is not expected to win, and that is worth saying before the numbers.** A sequence model
-# earns its keep where the ordering of observations carries information the features do not. If
-# it does not beat a gradient-boosted model on engineered features here, that is a result about
-# this data, not a failed run, and the chapter reports it either way.
+# LSTM 按交易时段逐步读取一个标的的历史，并将状态向前传递；每一步通过门控决定接纳多少新观测、保留多少已有状态。门控是它与普通循环网络的区别：它为许多步之前的信息提供一条到达输出的路径，使信息不会在每一步都被乘法消减，这才让长回看窗口能够发挥作用。
+#
+# **这对当前数据有什么作用，又有什么代价。** 本案例的横截面模型家族在每个决策时点只看到每个标的一行数据；任何重要历史都必须先压缩成特征。这个模型直接接收整个窗口，自行决定其中什么重要，因此能够接触到无人事先编写特征的模式。代价是它拟合噪声的自由度大得多，而几百个标的的期权数据并不充裕；所以，与横截面模型家族比较正是运行它的目的，绝非走过场。
+#
+# **不预期它胜出，这一点应在看到数字之前说明。** 只有当观测的顺序携带了特征未包含的信息时，序列模型才体现价值。若它在这里无法胜过使用工程化特征的梯度提升模型，这是关于当前数据的一项结果，不是运行失败；无论结果如何，本章都会报告。
 
 # %%
-"""Fit the declared S&P 500 options LSTM request."""
+"""拟合已声明的标普 500 期权 LSTM 请求。"""
 
 import polars as pl
 
@@ -74,27 +60,15 @@ DEVICE: str = ""
 POPULATION_NAME: str = ""
 
 # %% [markdown]
-# ### The device the population was fitted on
+# <a id="the-device-the-population-was-fitted-on"></a>
 #
-# A network trained on a GPU and the same network trained on a CPU accumulate their sums in a
-# different order and reach different weights, so the device is part of what the fitted model is
-# and sits inside the training identity rather than beside it. The device this population was
-# fitted on is declared once, in `modeling.dl.device` in `config/setup.yaml`, and read from there
-# by all four deep-learning notebooks rather than retyped in each. On a machine with no NVIDIA
-# card the run stops here rather than quietly training something else: set `DEVICE="cpu"` and pass
-# a `POPULATION_NAME` to fit the same requests there, under a name of their own.
+# ### 拟合总体时所用的设备
 #
-# **Why a second name rather than a second run under the first.** The published population is a
-# claim about a specific set of fitted models. A CPU fit of the same request is a different set,
-# close but not identical, and letting it join the published name would make the population mean
-# "these requests, fitted somewhere" instead of "these models". The check above refuses that
-# combination outright rather than warning about it, because a warning in a long run is read once
-# and then not read.
+# 同一个网络在 GPU 和 CPU 上训练时，求和顺序不同，得到的权重也不同，因此计算设备属于已拟合模型的一部分，应纳入训练身份，而非作为附属信息。总体所用设备在 `modeling.dl.device` 中声明，位于 `config/setup.yaml`；四个深度学习 notebook 都从该处读取，而非各自重复输入。若机器没有 NVIDIA 显卡，运行会在此停止，而不会悄悄改用其他设备训练：设置 `DEVICE="cpu"` 并传入 `POPULATION_NAME`，即可在该设备上以独立名称拟合同一组请求。
 #
-# **This is why the gradient-boosted families run on CPU and these run on GPU.** A reader without
-# a card can reproduce everything the book compares on trees; the sequence families are the part
-# that needs hardware, and they are separated so that the absence of a GPU costs a chapter's
-# comparison rather than the whole case study.
+# **为何要使用第二个名称，而不在第一个名称下再运行一次。** 已发布的总体声明了一组特定的已拟合模型。相同请求在 CPU 上拟合得到的是另一组模型，二者接近但并不相同；若允许它加入已发布名称，就会使总体含义从“这些具体模型”变为“这些请求在某处拟合的结果”。上方检查会直接拒绝这种组合，而不是发出警告，因为长时间运行中的警告可能只被看一眼就被忽略。
+#
+# **因此，梯度提升模型家族在 CPU 上运行，而这些模型在 GPU 上运行。** 没有显卡的读者仍可复现本书中所有树模型比较；需要硬件的是序列模型家族。将其分开可使缺少 GPU 只影响一章的模型比较，而非整个案例研究。
 
 # %%
 CANONICAL_POPULATION_NAME = "sp500-options-sequence-validation-v1"
@@ -111,27 +85,17 @@ if device != published_device and population_name == CANONICAL_POPULATION_NAME:
 print(f"training device: {device} (declared: {published_device})")
 
 # %% [markdown]
-# ## Declared request
+# <a id="declared-request"></a>
 #
-# **What the settings decide.** `lookback: 60` is the window handed to the model: sixty sessions,
-# about a quarter, so a fitted state can span an earnings cycle without reaching back to a regime
-# the symbol has left. `hidden_size: 64` and `n_layers: 2` set how much the state can hold and how
-# many times it is re-read before the output; larger values fit more and generalize less, and on a
-# panel this size they are the first place overfitting shows. `dropout: 0.1` drops a tenth of the
-# connections on each training pass, which stops the network leaning on any single one.
+# ## 已声明的请求
 #
-# `batch_size: 2048` is a throughput choice rather than a modelling one, but it is not neutral:
-# gradient noise falls as the batch grows, so a large batch trains more smoothly and explores
-# less. It is declared rather than tuned because tuning it would change what was fitted while
-# looking like an infrastructure decision.
+# **这些设置决定什么。** `lookback: 60` 是交给模型的窗口：60 个交易时段，约一个季度，使拟合状态能够覆盖一个财报周期，而无需回看该标的已经离开的市场状态。`hidden_size: 64` 和 `n_layers: 2` 决定状态能容纳多少信息，以及输出前会被重新读取多少次；数值越大，模型拟合能力越强、泛化能力越弱；在这种规模的面板上，它们最先暴露过拟合。`dropout: 0.1` 会在每轮训练中丢弃十分之一的连接，避免网络依赖任何单一连接。
 #
-# **The configuration is read from a preset, not written here.** `lstm_h64` names a file under
-# `case_studies/config/`, so this notebook cannot quietly differ from the same architecture in
-# another chapter, and a reader comparing the two is comparing declarations rather than code.
+# `batch_size: 2048` 是吞吐量选择而非建模选择，但它并非中性：批次越大，梯度噪声越小，因此大批次训练更平滑、探索也更少。该参数直接声明，而非调优，因为调优会改变拟合结果，却看起来像是在作基础设施选择。
 #
-# **Every label is fitted, not just the primary one.** The request spans `ALL_LABELS`, because
-# selection downstream ranks across labels as well as across configurations, and a label with no
-# candidates cannot be chosen or ruled out.
+# **配置从预设文件读取，而非在此编写。** `lstm_h64` 对应 `case_studies/config/` 下的文件，因此本 notebook 不会与其他章节中的相同架构悄悄出现差异；读者比较二者时，比较的是声明，而非代码。
+#
+# **拟合所有标签，而不仅是主要标签。** 请求覆盖 `ALL_LABELS`，因为下游选择会同时对标签和配置排序；没有候选项的标签既无法被选中，也无法被排除。
 
 # %%
 study = open_study(execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
@@ -150,31 +114,17 @@ resolved = resolve_model_requests(
 resolved_model_plan(resolved)
 
 # %% [markdown]
-# ## Execute and validate
+# <a id="execute-and-validate"></a>
 #
-# The shared sequence runner owns chronological window construction, fold fitting, fitted-state
-# reload, checkpoint publication, restart, and exact eligible-key validation.
+# ## 执行并验证
 #
-# **A checkpoint is part of a configuration, not a detail of how it was fitted.** Training runs for
-# 100 epochs and publishes every fifth, so this one request becomes twenty scored candidates rather
-# than one. That is deliberate: a network's validation performance is not monotone in training
-# time, and the epoch at which it peaks is a property of the fit that a reader is entitled to see
-# rather than a number chosen after the fact. Each published checkpoint therefore carries its own
-# identity and competes on its own downstream, and picking the best epoch after seeing the results
-# is selection, which happens once, downstream, on backtests.
+# 共享序列运行器负责按时间顺序构建窗口、按折拟合、重新加载已拟合状态、发布检查点、从中断处重启，以及精确验证合格键。
 #
-# **Restart is a correctness property, not a convenience.** Fold fits are written as they finish
-# and reloaded rather than refitted, so a run interrupted after eight of ten folds resumes at the
-# ninth. What matters is not the time saved: it is that the alternative - starting over - invites
-# quietly reducing the job to make it fit, and a population assembled from a reduced re-run and a
-# full first attempt is not one population. Reloading a fitted state means the checkpoint that
-# reaches the registry is the one the schedule asked for, whatever happened to the process.
+# **检查点属于配置本身，而非拟合过程的细节。** 模型训练 100 个周期，每 5 个周期发布一次，因此这一个请求会产生 20 个评分候选项，而非一个。这是有意安排：网络的验证表现不会随训练时间单调变化，其峰值周期属于读者有权看到的拟合属性，而非事后挑选出的数值。因此，每个已发布检查点都有自己的身份，并在下游单独竞争；看到结果后再挑选最佳周期属于选择，只能在下游回测中统一进行。
 #
-# **Windows are built chronologically and never span a fold boundary.** A sequence handed to the
-# model has to end before the fold's validation window opens, or the state carries information
-# from the period being scored. The runner owns that construction for the same reason the fold
-# geometry is shared: it is the kind of rule that is easy to restate slightly differently in each
-# notebook and impossible to notice when someone does.
+# **重启机制关乎正确性，而非便利性。** 每折拟合完成后都会写入并在恢复时重新加载，而非重新拟合；因此运行若在十折中完成八折后中断，就会从第九折继续。重点不在节省时间，而在于另一种做法——从头开始——可能诱使人悄悄缩小任务以便完成；由缩减后重跑和先前完整尝试拼成的总体并不是同一总体。重新加载已拟合状态，可确保进入注册表的检查点正是计划要求的那个，无论进程中途发生了什么。
+#
+# **窗口按时间顺序构建，且绝不跨越折边界。** 交给模型的序列必须在该折验证窗口开始前结束，否则状态中会携带正在评分时期的信息。与共享折结构相同，由运行器统一负责构建窗口，是因为这类规则很容易在不同 notebook 中被略微改写，且差异难以察觉。
 
 # %%
 if EXECUTION_TIER == "canonical":
@@ -206,17 +156,8 @@ if catalog.filter(~pl.col("complete")).height:
 catalog
 
 # %% [markdown]
-# The complete LSTM checkpoint population is ready for model analysis and backtesting. This
-# notebook does not compare it with another family or choose a checkpoint.
+# LSTM 完整检查点总体已准备好，可用于模型分析和回测。本 notebook 不会将其与其他模型家族进行比较，也不选择检查点。
 #
-# **What completeness means here and why it is checked before anything leaves.** Every requested
-# checkpoint produced predictions on exactly the rows its eligibility contract declared - not
-# more, and not fewer. A partial checkpoint is refused rather than published, because a downstream
-# comparison against a model scored on a subset of the panel is not a comparison, and the subset
-# is invisible by the time anyone reads the result.
+# **此处完整性的含义，以及为何在输出任何内容前检查它。** 每个请求的检查点都严格在其资格约定声明的行上生成预测，不多不少。若检查点不完整，就会拒绝发布，因为下游若将一个模型与另一个只在面板子集上评分的模型比较，就不能算公平比较；而当人们读取结果时，这个子集差异是不可见的。
 #
-# **The eligible rows are fewer than the cross-sectional families see, and that is structural.**
-# A symbol cannot be scored until sixty sessions of it exist, so this family is eligible on
-# strictly fewer rows than a model reading one row at a time. `11_model_analysis` groups by
-# eligibility for exactly this reason: comparing an IC from this population against one from a
-# cross-sectional population mixes the models with the rows they were scored on.
+# **合格行数少于横截面模型家族可用的行数，这是结构性差异。** 某标的必须先积累 60 个交易时段的数据才能评分，因此该模型家族合格的行数严格少于逐行读取数据的模型。正因如此，`11_model_analysis` 会按资格分组：将此总体的 IC 与横截面总体的 IC 直接比较，会把模型差异与各自评分所用的行混在一起。

@@ -14,30 +14,27 @@
 # ---
 
 # %% [markdown]
-# # Friction Survival: Where the Edge Dies
+# <a id="friction-survival-where-the-edge-dies"></a>
 #
-# **Docker image**: `ml4t`
+# # 交易摩擦下的生存：优势何时消失
 #
-# This notebook cross-cuts the case studies by **failure mode**: gross-to-net
-# Sharpe degradation, breakeven cost thresholds, cadence-frequency vulnerability,
-# and cost-model realism caveats. Ch18 establishes the cost taxonomy and the
-# per-asset-class machinery; this notebook reads the resulting Ch18 cost-sweep
-# backtests directly out of each case study's registry and asks which
-# strategies survive the friction of real trading.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning Objectives**:
-# - Quantify each strategy's sensitivity to per-leg friction on a common scale
-# - Identify breakeven cost thresholds per rebalance cadence
-# - Recognize when a generic basis-point sweep is the wrong cost model
-#   (single-name options, intraday equities)
+# 本笔记本按**失效模式**横向分析各案例研究：毛到净 Sharpe 的衰减、盈亏平衡成本阈值、调仓频率带来的脆弱性，以及成本模型是否贴近现实。
+# 第 18 章建立了成本分类和各资产类别对应的实现方法；本笔记本直接从各案例研究的注册表读取第 18 章生成的成本扫描回测，
+# 考察哪些策略能在真实交易摩擦下存续。
 #
-# **Book Reference**: Chapter 20, Section 20.6 (Trading Realism)
+# **学习目标**：
+# - 用统一尺度量化各策略对每腿交易摩擦的敏感性
+# - 按调仓频率识别盈亏平衡成本阈值
+# - 识别通用基点成本扫描何时不适用（单名期权、日内股票）
 #
-# **Prerequisites**: Run [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb) first.
-# Each case study's registry must contain Ch18 `cost_sensitivity`-stage backtests.
+# **教材对应内容**：第 20 章第 20.6 节（交易现实性）
+#
+# **前置要求**：先运行 [`01_aggregate_synthesis`](01_aggregate_synthesis.ipynb)。每个案例研究的注册表都必须包含第 18 章的 `cost_sensitivity` 阶段回测。
 
 # %%
-"""Ch20 Friction Survival — cross-case-study cost-sweep analysis from registry."""
+"""第 20 章交易摩擦下的生存——基于注册表的跨案例成本扫描分析。"""
 
 import json
 
@@ -57,27 +54,22 @@ from utils.style import show_with_alt
 pl.Config.set_tbl_rows(20)
 
 # %% tags=["parameters"]
-# 0 = all
+# 0 = 全部案例
 MAX_CASE_STUDIES = 0
 
 # %%
 CS_LIST = CASE_STUDY_IDS[:MAX_CASE_STUDIES] if MAX_CASE_STUDIES else CASE_STUDY_IDS
 
 # %% [markdown]
-# ## Load Cost Sweep Results from Registry
+# <a id="load-cost-sweep-results-from-registry"></a>
 #
-# Ch18 backtests vary commission + slippage across a grid of cost levels
-# while holding the signal and allocation constant. We read the sweep for
-# each case study's **release configuration** -- the one declared across
-# the signal, allocation, and risk-overlay stages --
-# so the breakeven measured here is the cost survival of the strategy the
-# chapter actually deploys, not of whichever allocator happened to be best
-# at zero cost.
+# ## 从注册表加载成本扫描结果
 #
-# A case study can hold cost-sensitivity backtests and still draw no curve here, because
-# the sweep has to sit on the carrier's own training lineage *and* run the carrier's own
-# strategy. The loader reports which check dropped each one, printed below the load, so an
-# absence from the charts can be read rather than guessed at.
+# 第 18 章的回测在信号和配置方法固定的情况下，按成本网格改变佣金和滑点。我们读取各案例研究的**发布配置**——即信号、配置和风险覆盖阶段共同确定的配置——
+# 因此这里衡量的盈亏平衡点，代表本章实际部署策略在成本下的存续能力，而不是某个碰巧在零成本时表现最佳的配置器。
+#
+# 某个案例研究即使有成本敏感性回测，也可能不会在此处绘出曲线，因为扫描必须沿用主干自己的训练谱系，*并且*运行主干自己的策略。
+# 加载器会报告各案例未通过哪项检查，并在加载结果下方打印，因此图表中的缺失可以据实解读，而不必猜测原因。
 
 # %%
 loaded = load_carrier_cost_curves(CS_LIST)
@@ -85,9 +77,8 @@ costs_df = loaded.curves
 _exclusions = loaded.exclusion_lines()
 
 if costs_df.is_empty():
-    # The reasons go into the refusal rather than after it. Every case study being excluded is
-    # the state that most needs them - a clean clone with no registries reaches it - and the
-    # loader has already established each one.
+    # 将原因写入拒绝信息，而不是等报错后再补充。所有案例都被排除时尤其需要这些原因——没有注册表的干净克隆就会遇到这种情况；
+    # 而且加载器已经逐项确定了排除原因。
     msg = "No Ch18 cost-sensitivity backtests found for any deployed carrier"
     raise RuntimeError("\n".join([msg, *_exclusions]) if _exclusions else msg)
 
@@ -98,31 +89,25 @@ for _line in _exclusions:
 costs_df.head(5)
 
 # %% [markdown]
-# Assumed per-leg cost and rebalance cadence both come from each case study's
-# `setup.yaml`, read back through the Ch20 artifacts that `01_aggregate_synthesis`
-# writes, rather than being typed into this notebook.
+# 每腿假定成本和调仓频率都来自各案例研究的 `setup.yaml`，并从 `01_aggregate_synthesis` 写入的第 20 章产物中读回，
+# 而不是在本笔记本中手工填写。
 #
-# `setup.yaml` records a specific cadence such as `monthly_month_end` or
-# `daily_ny_close`. The charts group by period, taken from the leading word, and
-# anything unrecognised is grouped as unspecified rather than given a default.
-# The turnover multipliers attached to each period say how often a book of that
-# cadence is assumed to turn over relative to a daily one. They are an
-# assumption, not turnover measured from the backtests.
+# `setup.yaml` 记录了具体频率，例如 `monthly_month_end` 或 `daily_ny_close`。图表按频率名称的首个词进行分组；无法识别的值归为未指定，
+# 不会套用默认值。每种频率对应的换手倍数表示，假定该频率下的组合相对于日频组合会多频繁地换手。这是一个假设，并非从回测中测得的换手率。
 #
-# ## Gross-to-Net Sharpe Degradation
+# <a id="gross-to-net-sharpe-degradation"></a>
 #
-# For each case study we compare the zero-cost (gross) Sharpe with the Sharpe at
-# the cost that case study actually assumes, which comes from its `setup.yaml`
-# by way of `overview.parquet`. The assumed cost rarely falls on a grid point, so
-# the net Sharpe is interpolated linearly between the two grid points that
-# bracket it, and the bracketing points are reported alongside.
+# ## 毛 Sharpe 到净 Sharpe 的衰减
+#
+# 对每个案例研究，我们比较零成本（毛）Sharpe 与该案例实际假定成本下的 Sharpe；成本值由 `setup.yaml` 经 `overview.parquet` 传入。
+# 假定成本通常不恰好落在网格点上，因此净 Sharpe 会在夹住该成本的两个网格点之间线性插值，并同时报告这两个端点。
 #
 
 # %%
 gross_df = costs_df.filter(pl.col("cost_bps") == 0)
 net_df = costs_df.filter(pl.col("cost_bps") > 0)
 
-# One allocator per case study (the selected configuration's); this selects it.
+# 每个案例研究只保留一个配置器（即所选配置对应的配置器）；此处完成筛选。
 best_alloc = (
     gross_df.sort("sharpe", descending=True)
     .unique(subset=["case_study"], keep="first")
@@ -156,11 +141,9 @@ def _cadence_period(cadence: str) -> str:
 
 
 def _sharpe_at(curve: pl.DataFrame, cost_bps: float) -> tuple[float, float, float]:
-    """Sharpe at `cost_bps`, linearly interpolated on the sweep grid.
+    """在 `cost_bps` 下的 Sharpe，按扫描网格线性插值。
 
-    Returns the interpolated Sharpe and the two grid costs it sits between. A
-    cost beyond either end of the grid is clamped to that end, which is reported
-    by the bracket coming back equal.
+    返回插值后的 Sharpe，以及夹住该成本值的两个网格成本点。若成本超出网格范围，就钳制到最近的端点；此时返回的两端相同。
     """
     grid = curve["cost_bps"].to_list()
     vals = curve["sharpe"].to_list()
@@ -176,11 +159,10 @@ def _sharpe_at(curve: pl.DataFrame, cost_bps: float) -> tuple[float, float, floa
 
 
 def _breakeven(curve: pl.DataFrame) -> tuple[float, bool]:
-    """Cost at which Sharpe crosses zero, and whether that crossing was observed.
+    """Sharpe 穿过零点时对应的成本，以及是否观测到了这次穿越。
 
-    Interpolates between the last positive grid point and the first negative one.
-    A curve still positive at the top of the grid is censored: the breakeven is
-    somewhere above the ceiling and the ceiling is not it.
+    在最后一个正值网格点和第一个负值网格点之间插值。若曲线在网格最高点仍为正，则该盈亏平衡点属于删失值：
+    它位于网格上限之上，网格上限本身并非盈亏平衡点。
     """
     grid = curve["cost_bps"].to_list()
     vals = curve["sharpe"].to_list()
@@ -275,11 +257,12 @@ display(
 )
 
 # %% [markdown]
-# ## Cost Drag Visualization
+# <a id="cost-drag-visualization"></a>
 #
-# The horizontal bar chart shows Sharpe drag (gross minus net) for each
-# case study, ordered by severity. Higher-frequency strategies typically
-# suffer more because they accumulate turnover costs faster.
+# ## 成本拖累可视化
+#
+# 水平柱状图展示各案例研究的 Sharpe 拖累（毛值减去净值），并按拖累程度排序。高频策略通常受影响更大，
+# 因为其换手成本累积得更快。
 
 # %%
 fig, ax = plt.subplots(figsize=(10, 6))
@@ -310,7 +293,7 @@ for bar, row in zip(bars, summary.iter_rows(named=True), strict=False):
         fontsize=9,
         color="gray",
     )
-# Headroom so the breakeven annotation on the widest bar (FX) is not clipped.
+# 增加右侧留白，避免最宽的柱（FX）上的盈亏平衡标注被裁切。
 ax.set_xlim(right=max(summary["drag_pct"]) * 1.28)
 
 show_with_alt(
@@ -321,11 +304,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Breakeven Cost Thresholds by Frequency
+# <a id="breakeven-cost-thresholds-by-frequency"></a>
 #
-# Breakeven cost is the maximum per-leg cost (in bps) at which the
-# deployed configuration still produces a positive Sharpe ratio. It is the cost
-# budget that the signal supports before becoming unprofitable.
+# ## 按频率划分的盈亏平衡成本阈值
+#
+# 盈亏平衡成本是部署配置仍能取得正 Sharpe 时可承受的最高每腿成本（单位：基点）。这是信号在转为亏损前所能支持的成本预算。
 
 # %%
 freq_order = list(CADENCE_PERIODS)
@@ -360,11 +343,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Cost Drag Curves
+# <a id="cost-drag-curves"></a>
 #
-# For each case study, plot Sharpe ratio as a function of per-leg
-# cost. This reveals the "cost cliff" — the point where a profitable
-# strategy becomes unprofitable.
+# ## 成本拖累曲线
+#
+# 对每个案例研究，绘制 Sharpe 随每腿成本变化的曲线。这可以显示“成本悬崖”——策略从盈利转为亏损的临界点。
 
 # %%
 best_alloc_map = dict(
@@ -399,8 +382,7 @@ ax.set_ylabel("Sharpe Ratio")
 ax.set_title("Cost sensitivity: Sharpe against per-leg cost")
 ax.legend(loc="upper right", fontsize=9, ncol=2)
 
-# Mark each case study's assumed cost so the curve can be read at the point that
-# matters rather than across the whole grid.
+# 标出每个案例研究的假定成本，使读者能在关键成本点读取曲线，而不必只看完整网格。
 for cs_id in best_alloc_map:
     _c = ASSUMED_COST_BPS.get(cs_id)
     if _c is not None:
@@ -414,17 +396,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## Cost Survival Classification
+# <a id="cost-survival-classification"></a>
 #
-# Each case study is classified by cost resilience: the ratio of its breakeven to
-# the per-leg cost it is assumed to pay. A higher ratio means more headroom once
-# realistic frictions are imposed. A ratio below one means the breakeven sits
-# under the assumed cost, so the strategy is already losing money at its own
-# assumption, and it is classified apart from a thin but positive margin.
+# ## 成本存续分类
 #
-# The assumed cost is the one already in `summary`, read from each case study's
-# own setup rather than declared again here, so this table and the degradation
-# table above cannot disagree about what a case study is assumed to pay.
+# 按成本韧性对各案例研究分类：用盈亏平衡成本除以其假定支付的每腿成本。比值越高，加入现实摩擦后余量越大。比值低于 1，
+# 表示盈亏平衡成本低于假定成本，因此策略在自身的成本假设下已经亏损；这与利润微薄但仍为正的情况分开归类。
+#
+# 假定成本已列在 `summary` 中，取自各案例研究自己的 setup，而不是在此重复声明；因此本表与上方衰减表对案例成本假设的取值不会不一致。
 
 # %%
 survival = summary.with_columns(
@@ -469,34 +448,28 @@ display(
 )
 
 # %% [markdown]
-# ## S&P 500 Options: Spread Realism Caveat
+# <a id="sp-500-options-spread-realism-caveat"></a>
 #
-# The S&P 500 Options case study was validated using executable-label
-# backtesting, pricing straddle entries and exits at actual bid/ask quotes rather
-# than at an assumed bps cost. That case study has no selected configuration cost sweep, so it
-# does not appear in any table above.
+# ## S&P 500 期权：价差现实性说明
 #
-# It is described here for the structure of its cost problem rather than for its numbers, which
-# its own evaluation and §18.8 carry. A single-name option's dominant execution cost is the
-# bid-ask spread on the premium rather than a commission proportional to notional, so the cost
-# scales with how wide the quote is and not with how much is traded. That is why its evaluation
-# decomposes one prediction across three labels - priced at the mid and unhedged, delta-hedged
-# at the mid, and priced at the quotes a desk would actually get - which separates the signal's
-# contribution from the execution's, and why ranking on signal and spread jointly is a different
-# strategy from ranking on signal alone rather than a refinement of it.
+# S&P 500 期权案例研究通过可执行标签回测进行验证，跨式组合的入场和退出按实际买卖报价定价，
+# 而不是按假定的基点成本计算。该案例没有所选配置的成本扫描，因此未出现在上方任何表格中。
 #
-# A generic bps cost sweep misrepresents this case study for the same reason: it models a cost
-# that is proportional to notional. The teaching point is that strategy design has to optimize
-# for signal quality and execution cost together, because for this instrument the spread is what
-# the signal has to pay for.
+# 此处说明的是它的成本问题结构，而非具体数值；数值见该案例自身的评估和 §18.8。单名期权的主要执行成本是期权金上的买卖价差，
+# 而不是与名义金额成比例的佣金，因此成本随报价宽度变化，而非随交易金额变化。为此，该案例的评估将一个预测拆分为三种标签：
+# 按中间价定价且不对冲、按中间价定价并进行 delta 对冲、按交易台实际可得报价定价。这样可以分离信号贡献和执行贡献；
+# 因而同时按信号和价差排序，是一种不同于仅按信号排序的策略，而不是对后者的细化。
+#
+# 通用基点成本扫描也会以同样的原因误表征这一案例：它将成本建模为与名义金额成比例。这里要说明的是，策略设计必须同时优化信号质量和执行成本，
+# 因为对这一工具而言，信号必须先覆盖价差成本。
 
 # %% [markdown]
-# ## Cadence–Frequency–Cost Regime
+# <a id="cadencefrequencycost-regime"></a>
 #
-# The same IC translates to very different tradability depending on
-# rebalance cadence. A 15-minute strategy accumulates ~25× more turnover
-# per day than a daily strategy, and ~500× more than a monthly one.
-# This creates distinct cost regimes:
+# ## 调仓频率与成本机制
+#
+# 相同的 IC 会因调仓频率不同而转化为截然不同的可交易性。15 分钟策略每天累积的换手约为日频策略的 25 倍、月频策略的 500 倍，
+# 因而形成不同的成本机制：
 
 # %%
 if not summary.is_empty():
@@ -512,14 +485,12 @@ if not summary.is_empty():
 if not summary.is_empty():
     fig, ax = plt.subplots(figsize=(10, 6.5))
 
-    # Turnover-mult on x (varies 0.05→26×); breakeven on y. Both log so the
-    # high-frequency cluster (NQ100/Crypto) and the monthly cluster
-    # separate cleanly instead of stacking on a constant-x degenerate column.
+    # 横轴为换手倍数（范围 0.05–26 倍），纵轴为盈亏平衡成本。两轴使用对数刻度，使高频簇（NQ100/Crypto）和月频簇
+    # 清楚分开，而不会堆叠在同一个常数横坐标上，形成退化的列。
     assumed_floor = max(float(summary["assumed_cost_bps"].min()), 0.5)
 
-    # Monthly selected configurations share x (turnover ≈ 0.05) and pair up on y: ETFs and
-    # US Firms at 50, CME and SP500 Eq+Opt at 30. Fan their labels vertically
-    # so the two pairs stay legible despite the superimposed markers.
+    # 月频所选配置的横坐标相同（换手约为 0.05），纵坐标也各自成对：ETFs 和 US Firms 为 50，CME 和 SP500 Eq+Opt 为 30。
+    # 将标签纵向错开，使叠在一起的两组标记仍清晰可读。
     label_offsets = {
         "NQ100": (10, 4),
         "Crypto": (10, 4),
@@ -617,52 +588,34 @@ display(
 )
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# - **A cost sweep is only informative at the cost the strategy assumes.** The
-#   gross Sharpe and the Sharpe at the top of the grid are both easy to read off
-#   and neither is the number that decides whether the strategy is tradable. The
-#   assumed cost comes from the case study's own setup, and the tables above
-#   report the net Sharpe there.
-# - **Breakeven and assumed cost have to be compared, not reported side by
-#   side.** The ratio between them is the headroom, and a ratio below one means
-#   the strategy is already under water at its own assumption. The computed
-#   classification above says which case studies are where.
-# - **A breakeven above the top of the swept grid is not a breakeven.** Where the
-#   curve is still positive at the ceiling, the honest statement is that the
-#   crossing is somewhere above it, and the tables mark those rows rather than
-#   printing the ceiling as though it had been measured.
-# - **A basis-point grid does not model every cost structure.** Where the
-#   dominant cost is a wide bid-ask spread rather than a proportional fee, a bps
-#   sweep understates it, and the answer is an executable backtest against
-#   quotes. The S&P 500 Options section above is the worked case.
+# ## 要点
 #
-# ## Known Limitations
+# - **只有在策略假定的成本下进行扫描，结果才有参考价值。** 毛 Sharpe 和网格上限处的 Sharpe 都很容易读出，但都不是决定策略能否交易的数值。
+#   假定成本取自案例研究自己的 setup，上方表格报告的是该成本下的净 Sharpe。
+# - **盈亏平衡成本必须与假定成本比较，而不能只并列报告。** 两者的比值表示成本余量；比值低于 1，表示策略在自身成本假设下已经亏损。
+#   上方的计算分类指出了哪些案例属于何种情况。
+# - **高于扫描网格上限的盈亏平衡点，并非已经观测到的盈亏平衡点。** 若曲线在上限处仍为正，准确的说法是交叉点在上限之上；
+#   表格会标记这些行，而不会把网格上限当成实测结果打印出来。
+# - **基点网格无法模拟所有成本结构。** 若主要成本是较大的买卖价差，而非按比例收费，基点扫描就会低估成本；应使用可执行报价进行回测。
+#   上方的 S&P 500 期权部分就是这一情形的案例。
 #
-# - Only case studies whose *carrier* has a cost sweep appear. The loaded count and
-#   one line per absent case study are printed at the top, so which check dropped a
-#   case study is read off the run rather than reconstructed by hand. A case study can
-#   hold cost-sensitivity backtests and still be absent, because the sweep has to sit
-#   on the deployed carrier's own training lineage and run the carrier's own strategy.
-#   Three are absent and each fails a different check. ETFs' carrier lineage carries no
-#   cost sweep at all. S&P 500 Options has eight cost rows on its carrier's lineage,
-#   all of them an `equal_weight_top_k` + `score_weighted` series rather than the
-#   carrier. NASDAQ-100 has 24 on its carrier's lineage, all of them `equal_weight_top_k`
-#   - the instrument its pass-1 ranking uses - while its carrier is a
-#   `slot_persistent_signal_exit` strategy. All three absences are properties of what
-#   was swept rather than of this chapter: a carrier with no cost sweep of its own has
-#   no cost curve to draw.
-# - The sweep applies one proportional per-leg cost to every trade. Real costs
-#   vary with size, with the instrument, and with the state of the book, and the
-#   spread realism section is where that assumption is checked rather than
-#   assumed.
-# - Net Sharpe at the assumed cost is interpolated between grid points; the
-#   bracketing points are in the table so the interpolation can be checked.
-# - The turnover multipliers used to place case studies on the cadence chart are
-#   stated assumptions about how often each cadence trades, not turnover measured
-#   from the backtests.
-# - Every Sharpe here is a validation-fold number for a configuration chosen on
-#   validation data, so the cost headroom inherits that selection.
+# <a id="known-limitations"></a>
 #
-# **Next**: [`07_regime_risk`](07_regime_risk.ipynb) examines regime
-# robustness and risk overlays.
+# ## 已知局限
+#
+# - 只有主干配置自身有成本扫描的案例研究才会出现。笔记本顶部会打印加载数量，并为每个缺失案例单独打印一行，
+#   因此可以直接从运行结果看出哪个检查将其排除，而不必手动重建原因。某案例即使有成本敏感性回测，也可能缺席，
+#   因为扫描必须沿用已部署主干自己的训练谱系，并运行主干自己的策略。共有三个案例缺席，且各自未通过不同的检查：ETFs 的主干谱系完全没有成本扫描；
+#   S&P 500 Options 在其主干谱系上有 8 行成本结果，但这些结果全部是 `equal_weight_top_k` + `score_weighted` 系列，而不是主干本身。
+#   NASDAQ-100 在其主干谱系上有 24 行，全部为 `equal_weight_top_k`：
+#   - 这是其第一轮排序所用的方法，而主干本身采用 `slot_persistent_signal_exit` 策略。
+#   这三项缺失都源于实际扫描的内容，而非本章处理方式：主干没有自己的成本扫描，就没有成本曲线可画。
+# - 扫描对每笔交易都应用相同的、按比例收取的每腿成本。现实成本会随规模、交易工具和组合状态变化；上方价差现实性说明检验的正是这一假设，
+#   而不是将其视为理所当然。
+# - 假定成本下的净 Sharpe 在网格点之间插值；表格列出了两侧网格点，便于核查插值。
+# - 用于在频率图中定位案例研究的换手倍数，是关于各频率交易频繁程度的假设，并非从回测中测得的换手率。
+# - 此处的所有 Sharpe 都是基于验证折的数值，且配置是在验证集上选出的，因此成本余量也继承了这种选择影响。
+#
+# **下一步**：[`07_regime_risk`](07_regime_risk.ipynb) 将考察市场状态稳健性和风险覆盖。

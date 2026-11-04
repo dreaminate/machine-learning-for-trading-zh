@@ -1,12 +1,8 @@
-"""A declared intraday cadence builds the decision schedule; it does not assume one.
+"""已声明的日内频率会用于构建决策日程，不会假定日程已经存在。
 
-`resolve_rebalance_timestamps` used to return an intraday panel's timestamps unchanged, on
-the comment that the data was already at the right granularity. That is a precondition and
-nothing checked it. nasdaq100_microstructure did not meet it: its prediction panel carries
-every minute, so a declared fifteen-minute cadence produced a decision every minute and the
-backtest traded fifteen times more often than its config said.
+`resolve_rebalance_timestamps` 此前会原样返回日内面板的时间戳，理由是数据本来就符合所需粒度。但这只是一个前置条件，此前没有任何检查。nasdaq100_microstructure 并不符合：其预测面板包含每一分钟的数据，因此已声明的 15 分钟频率实际产生了每分钟一次的决策，回测交易频率达到配置值的 15 倍。
 
-ml4t/agent-workspace#187.
+ml4t/agent-workspace#187。
 """
 
 from __future__ import annotations
@@ -17,9 +13,7 @@ import polars as pl
 
 from case_studies.utils.backtest_loaders import resolve_rebalance_timestamps
 
-# The feature panel starts after the warmup hour the features pay, not at the open, and an
-# early close is shorter. Neither length is a multiple of 15 or 60 minutes, which is what
-# makes anchoring per session decisive rather than cosmetic.
+# 特征面板会在特征预热所需的一小时之后才开始，而非开盘时开始；提前收市的交易时段则更短。二者长度都不是 15 或 60 分钟的整数倍，因此按每个交易时段锚定会实质改变日程，而非仅影响形式。
 REGULAR_FIRST, REGULAR_SLOTS = "10:31", 329
 EARLY_SLOTS = 149
 
@@ -39,7 +33,7 @@ def _panel() -> pl.Series:
 
 
 def test_a_minute_panel_under_a_fifteen_minute_cadence_decides_every_fifteen_minutes() -> None:
-    """The declared cadence decides, not the panel's own resolution."""
+    """由已声明的频率决定日程，而非面板自身的时间分辨率。"""
     schedule = resolve_rebalance_timestamps(_panel(), "15_minute")
     gaps = schedule.diff().drop_nulls().dt.total_seconds().unique().sort().to_list()
     within_session = [g for g in gaps if g < 24 * 3600]
@@ -47,17 +41,15 @@ def test_a_minute_panel_under_a_fifteen_minute_cadence_decides_every_fifteen_min
 
 
 def test_the_panel_is_not_the_schedule() -> None:
-    """The reading the old branch produced, so a revert to `return ts` fails here."""
+    """旧分支产生的结果；若回退到 `return ts`，本测试就会失败。"""
     panel = _panel()
     assert resolve_rebalance_timestamps(panel, "15_minute").len() < panel.len() / 10
 
 
 def test_decisions_land_on_the_clock_in_every_session() -> None:
-    """A fifteen-minute cadence decides on the quarter hour, whatever time the panel starts.
+    """无论面板从何时开始，15 分钟频率都会在每刻一刻作出决策。
 
-    This is the grid `03_financial_features.py` already calls the decision grid
-    (`minute % DECISION_MINUTES == 0`). Anchoring on the panel's first row instead would put
-    them at 10:31, 10:46, 11:01 for this panel and agree with nothing else in the case study.
+    这就是 `03_financial_features.py` 已称为决策网格的时间网格（`minute % DECISION_MINUTES == 0`）。若改为以面板首行为锚点，则该面板的决策时点会是 10:31、10:46、11:01，与案例研究中的其他部分都不一致。
     """
     for cadence, seconds in (("5_minute", 300), ("15_minute", 900), ("60_minute", 3600)):
         schedule = resolve_rebalance_timestamps(_panel(), cadence)
@@ -67,11 +59,9 @@ def test_decisions_land_on_the_clock_in_every_session() -> None:
 
 
 def test_an_early_close_simply_holds_fewer_decisions() -> None:
-    """The grid does not move when a session is short; the session just runs out of it.
+    """交易时段缩短时，网格不会移动；该时段只是更早结束。
 
-    A count anchored on the first row would instead put a different time of day at the head
-    of every session whose length is not a multiple of the cadence - and neither 329 nor 149
-    minutes is a multiple of 5, 15 or 60.
+    若从首行开始计数，则每个长度不是该频率整数倍的交易时段，其决策网格都会落在一天中的不同时间；329 分钟和 149 分钟都不是 5、15 或 60 的整数倍。
     """
     schedule = resolve_rebalance_timestamps(_panel(), "60_minute")
     per_session = (
@@ -81,14 +71,14 @@ def test_an_early_close_simply_holds_fewer_decisions() -> None:
         .agg(pl.col("ts").min().dt.time().alias("first"), pl.len())
         .sort("d")
     )
-    # The panel opens at 10:31, so the first hour mark is 11:00 in every session.
+# 面板在 10:31 开始，因此每个交易时段的首个整点都是 11:00。
     assert per_session.get_column("first").cast(pl.String).to_list() == ["11:00:00"] * 3
-    # 11:00 through 15:00 in a full session; 11:00 and 12:00 before a 13:00 early close.
+# 完整交易时段为 11:00 至 15:00；若提前在 13:00 收市，则只有 11:00 和 12:00。
     assert per_session.get_column("len").to_list() == [5, 2, 5]
 
 
 def test_the_sweep_arms_differ_only_in_the_token() -> None:
-    """Ch18 sweeps 15/30/60/240 minutes over one panel; each arm must get its own schedule."""
+    """第 18 章会在同一面板上扫描 15/30/60/240 分钟频率；每种方案都必须使用自己的日程。"""
     panel = _panel()
     counts = {
         c: resolve_rebalance_timestamps(panel, c).len()
@@ -98,7 +88,7 @@ def test_the_sweep_arms_differ_only_in_the_token() -> None:
 
 
 def test_a_daily_or_coarser_cadence_is_untouched() -> None:
-    """Tokens that name no intraday interval keep the behaviour every other case study has."""
+    """未指定日内区间的标记仍保持其他案例研究使用的行为。"""
     daily = pl.Series("ts", [datetime(2024, 7, 1, 16, 0) + timedelta(days=i) for i in range(30)])
     for cadence in ("daily_close", "daily_ny_close", "8_hour_funding_aligned"):
         out = resolve_rebalance_timestamps(daily, cadence)
@@ -106,16 +96,14 @@ def test_a_daily_or_coarser_cadence_is_untouched() -> None:
 
 
 def test_an_eight_hourly_panel_under_its_own_cadence_is_unchanged() -> None:
-    """crypto_perps_funding is done, and construction must not move a slot of it.
+    """crypto_perps_funding 已完成，构建日程时不得移动其中任何时点。
 
-    Its token parses as an intraday interval, so it now takes the constructed branch. That
-    branch is a subset, and on a panel already at the declared spacing the subset is the
-    whole panel - including across a gap, since each date anchors on its own first slot.
+    其标记会解析为日内间隔，因此现在会走构建日程的分支。该分支生成的是原时间点的子集；若面板本身已符合声明的间隔，该子集就等于整个面板，即使中间存在缺口也如此，因为每个日期都以自身的首个时间点为锚。
     """
     stamps = [
         datetime(2024, 7, 1) + timedelta(hours=8 * i)
         for i in range(30)
-        # a venue outage removes one funding time
+    # 交易场所中断会导致一个资金费率时间点缺失
         if i != 11
     ]
     panel = pl.Series("ts", stamps)
@@ -124,13 +112,9 @@ def test_an_eight_hourly_panel_under_its_own_cadence_is_unchanged() -> None:
 
 
 def test_a_stepped_intraday_schedule_does_not_move_when_a_slot_is_missing() -> None:
-    """crypto_perps_funding trades every third funding time; an outage must not re-phase it.
+    """crypto_perps_funding 每三个资金费率时间点交易一次；发生中断时不得改变后续相位。
 
-    `gather_every(3)` counts rows, so removing one funding time shifts every decision after
-    it to a different time of day and leaves it there - which funding time the strategy
-    trades then depends on the gaps in the data. Folding the step into the interval resolves
-    24 hours on the clock instead, so the outage costs the decisions inside it and nothing
-    else. RoboRev job #17879.
+    `gather_every(3)` 按行计数，因此缺少一个资金费率时间点会使之后的每次决策都偏移到一天中的其他时刻，并持续偏移；策略此后交易哪些资金费率时间点，就取决于数据缺口。将步长合并到时间间隔中，则会按时钟时间解析 24 小时周期，因此中断只会影响中断期间的决策，不会影响其他时点。RoboRev job #17879。
     """
     from case_studies.utils.backtest_loaders import resolve_decision_schedule
 
@@ -145,7 +129,7 @@ def test_a_stepped_intraday_schedule_does_not_move_when_a_slot_is_missing() -> N
 
 
 def test_a_daily_cadence_still_counts_sessions() -> None:
-    """A slot on a daily-or-coarser grid is a session, which is what the step means there."""
+    """在日频或更粗的网格上，一个时点代表一个交易时段，这正是该频率下步长的含义。"""
     from case_studies.utils.backtest_loaders import resolve_decision_schedule
 
     daily = pl.Series("ts", [datetime(2024, 7, 1, 16, 0) + timedelta(days=i) for i in range(30)])

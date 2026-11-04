@@ -1,8 +1,7 @@
-"""The value digest has to be sensitive to values and blind to everything else.
+"""值摘要应对数据值敏感，不受其他内容影响。
 
-A digest that changed when rows were reordered would fire on every re-run; one that
-did not change when a value moved would be worthless as a lineage record. Both
-failure modes are silent, so both are tested.
+若行重排会改变摘要，每次重跑都会触发变化；若值发生变化而摘要不变，它就无法作为数据沿袭记录。
+两种失效都不会显现，因此都要测试。
 """
 
 from __future__ import annotations
@@ -107,13 +106,10 @@ def test_write_artifact_round_trips(frame: pl.DataFrame, tmp_path) -> None:
 def test_metadata_reaches_the_sidecar_and_the_reader_that_needs_it(
     frame: pl.DataFrame, tmp_path
 ) -> None:
-    """A fold `generate_cv_splits` does not produce is invisible without this.
+    """若缺少这条记录，`generate_cv_splits` 未生成的 fold 就无法被看到。
 
-    `temporal_artifact_fold_boundaries` reads `fold_geometry` off the sidecar when it is
-    there and otherwise regenerates the fold set from the label timeline, which yields the
-    cross-validation folds alone. A stage-04 artifact carrying a holdout fold therefore
-    exposes eight folds to every consumer while the parquet holds nine, and nothing in the
-    frame says what any fold's boundaries were.
+    `temporal_artifact_fold_boundaries` 会在 sidecar 中读取 `fold_geometry`；若没有该字段，则会根据标签时间线重新生成 fold 集合，结果只包含交叉验证 folds。
+    因此，携带一个留出 fold 的 stage-04 产物会向每个使用方暴露八个 folds，而 parquet 中实际有九个；frame 中没有任何信息说明各个 fold 的边界。
     """
     geometry = [
         {
@@ -135,7 +131,7 @@ def test_metadata_reaches_the_sidecar_and_the_reader_that_needs_it(
 
     assert record["fold_geometry"] == geometry
     assert read_digest(path)["fold_geometry"] == geometry
-    # The record's own fields survive the merge rather than being displaced by it.
+    # 合并 metadata 时，record 自身的字段会保留，不会被覆盖。
     assert record["digest"] == value_digest(frame)
     assert record["n_rows"] == frame.height
 
@@ -143,10 +139,9 @@ def test_metadata_reaches_the_sidecar_and_the_reader_that_needs_it(
 def test_real_date_boundaries_reach_the_sidecar_as_iso_strings(
     frame: pl.DataFrame, tmp_path
 ) -> None:
-    """Producers hold fold boundaries as dates, and `json.dumps` refuses them.
+    """生产者将 fold 边界保存为日期对象，而 `json.dumps` 无法序列化它们。
 
-    Serializing after the parquet was written would leave the new file beside the previous
-    run's sidecar - a file and a digest describing different data.
+    如果等 parquet 写入后再序列化，新文件旁就会留下上次运行的 sidecar，导致文件和摘要描述不同的数据。
     """
     geometry = [
         {
@@ -191,7 +186,7 @@ def test_an_unserializable_record_leaves_no_parquet_without_its_sidecar(
 
 
 def test_metadata_may_not_redefine_the_record_it_is_merged_into(frame: pl.DataFrame) -> None:
-    """Overwriting `digest` would let a sidecar describe a file it was not computed from."""
+    """覆盖 `digest` 会导致 sidecar 描述的文件并非计算该摘要时使用的文件。"""
     with pytest.raises(ValueError, match="digest"):
         digest_sidecar(
             frame,

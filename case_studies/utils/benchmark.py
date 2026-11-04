@@ -1,11 +1,10 @@
-"""Load period-stratified benchmark metrics for case-study analyses.
+"""加载按时期划分的基准指标，供案例分析使用。
 
-The benchmark parquets in ``case_studies/{cs}/benchmark/`` cover both validation
-and holdout periods. **Consumers must pull the period-specific block** when
-comparing strategy holdout to benchmark holdout, etc. Using the overall
-metrics for a period-specific comparison would mix windows.
+``case_studies/{cs}/benchmark/`` 中的基准 parquet 同时包含验证期和 holdout 时期。
+**比较策略与基准的 holdout 表现时，调用方必须读取相应时期的数据块**。若使用整体
+指标进行分时期比较，就会混合不同时间窗口。
 
-Tracked with the repository as a release input. JSON schema:
+该文件与仓库一同跟踪，作为发布输入。JSON schema：
 
     {
       "case_study": "etfs",
@@ -45,12 +44,11 @@ def benchmark_dir(case_study: str) -> Path:
 
 
 def _to_date(v) -> _date:
-    """Parse a YYYY-MM-DD-prefixed string/date to a Python ``date``.
+    """将以 YYYY-MM-DD 开头的字符串或日期解析为 Python ``date``。
 
-    Comparing on ``dt.date()`` is tz-agnostic. It sidesteps the
-    naive-vs-tz-aware-Datetime cast hazard entirely (Polars silently treats
-    naive sources as UTC under cast, which would shift boundaries on a
-    non-UTC tz-aware parquet).
+    使用 ``dt.date()`` 进行比较不依赖时区，可以完全避开朴素时间与带时区
+    Datetime 转换时的风险（Polars 转换时会静默地将朴素来源视作 UTC，导致
+    非 UTC 带时区 parquet 的边界发生偏移）。
     """
     if isinstance(v, _date):
         return v
@@ -62,10 +60,10 @@ def load_benchmark_metrics(
     label: str,
     period: Period = "overall",
 ) -> dict | None:
-    """Return the {sharpe, cagr, vol, n_periods} block for the requested period.
+    """返回所请求时期对应的 {sharpe, cagr, vol, n_periods} 数据块。
 
-    None if the JSON is missing or the requested block is not populated (e.g.
-    holdout block when the case study has no holdout window).
+    JSON 文件缺失或所请求数据块没有填充内容时，返回 None（例如案例研究没有
+    holdout 窗口时，其 holdout 数据块为空）。
     """
     p = benchmark_dir(case_study) / f"{label}.json"
     if not p.exists():
@@ -73,7 +71,7 @@ def load_benchmark_metrics(
     meta = json.loads(p.read_text())
     bp = meta.get("by_period")
     if bp is None:
-        # Legacy file without stratification. Only overall is meaningful.
+        # 旧版文件未按时期划分；只有 overall 整体指标有意义。
         if period == "overall":
             return {k: meta[k] for k in ("sharpe", "cagr", "vol", "n_periods") if k in meta}
         return None
@@ -85,15 +83,13 @@ def load_benchmark_returns(
     label: str,
     period: Period = "overall",
 ) -> pl.DataFrame:
-    """Return the daily ``ew_return`` series sliced to the requested period.
+    """返回按所请求时期筛选的每日 ``ew_return`` 序列。
 
-    Boundary source of truth is the JSON's ``by_period.{validation,holdout}_window``.
-    When the JSON is present,
-    its ``by_period`` is authoritative. A missing window means the period was
-    not populated by the writer (e.g. ``ho_df.height < 2``), and the consumer
-    gets an empty frame rather than silently re-deriving from ``setup.yaml``.
-    Falls back to ``setup.yaml.evaluation.{holdout_start, holdout_end}`` only
-    when the JSON is absent (legacy unstratified files).
+    边界以 JSON 中的 ``by_period.{validation,holdout}_window`` 为准。JSON 存在时，
+    其 ``by_period`` 字段具有权威性。缺少窗口表示写入方没有填充该时期的数据
+    （例如 ``ho_df.height < 2``），此时调用方会得到空数据框，而不会静默地从
+    ``setup.yaml`` 重新推导边界。只有在 JSON 不存在时，才会回退到
+    ``setup.yaml.evaluation.{holdout_start, holdout_end}``（适用于旧版未分层文件）。
     """
     p = benchmark_dir(case_study) / f"{label}.parquet"
     if not p.exists():
@@ -108,7 +104,7 @@ def load_benchmark_returns(
 
     json_p = benchmark_dir(case_study) / f"{label}.json"
     if json_p.exists():
-        # JSON authoritative: respect what the writer recorded.
+        # 以 JSON 为准：遵循写入方记录的内容。
         bp = json.loads(json_p.read_text()).get("by_period", {}) or {}
         window = bp.get(f"{period}_window")
         if not window:
@@ -119,7 +115,7 @@ def load_benchmark_returns(
             (pl.col("timestamp").dt.date() >= start) & (pl.col("timestamp").dt.date() <= end)
         )
 
-    # Legacy fallback: derive boundaries from setup.yaml.
+    # 旧版回退方式：从 setup.yaml 推导边界。
     setup_path = get_case_study_dir(case_study) / "config" / "setup.yaml"
     if not setup_path.exists():
         return df

@@ -14,57 +14,33 @@
 # ---
 
 # %% [markdown]
-# # Crypto perpetuals: the baseline that turns a ranking into a book
+# <a id="crypto-perpetuals-the-baseline-that-turns-a-ranking-into-a-book"></a>
 #
-# The model notebooks produced rankings. At each eight-hour funding timestamp, each configuration
-# scores the contracts it can see and orders them. A ranking is not a portfolio, and nothing so
-# far says what a reader would have earned holding one.
+# # 加密货币永续合约：将排序转化为持仓组合的基准
 #
-# This notebook builds the crudest portfolio that a ranking supports and runs it. An **entry
-# rule** turns the scores at one timestamp into a set of positions - take the five highest-scored
-# contracts long and the five lowest short, say - and every position gets the same weight. Equal
-# weight is deliberate. It is the one sizing choice that contributes no information of its own, so
-# a difference between two configurations here is a difference between their rankings and nothing
-# else. [`14_portfolio_management`](14_portfolio_management.ipynb) is where sizing starts to vary.
+# 模型 notebook 生成了排序结果。每个配置会在每八小时一次的资金费率结算时点为可见合约评分并排序。但排序本身不是投资组合；此前的结果都没有说明读者实际持有该组合会获得什么收益。
 #
-# **Funding is the reason this case study exists, and it is settled inside the run.** A perpetual
-# future never expires, so no delivery date forces its price towards spot. The exchange applies a
-# **funding rate** instead: every eight hours, whoever is long pays whoever is short an amount
-# proportional to the gap between the perpetual and the index, and when the gap is negative the
-# payment runs the other way. That is a cash flow the holder receives or pays whatever the price
-# does. A position can pay while its price prediction is wrong, and a price-only equity curve is
-# therefore not the return on a perpetual position - it is a different quantity. The backtest
-# boundary settles the official rate against the position carried into each timestamp, before any
-# fill at that same timestamp, and the rates it used are part of what identifies the result.
+# 本 notebook 构建并运行一种最简单、由排序支持的投资组合。**入场规则**会将某个时间戳的评分转换为持仓集合——例如买入得分最高的五个合约、卖出得分最低的五个合约——并为每个仓位赋予相同权重。这里有意采用等权，因为这是唯一不会额外引入信息的仓位配置方式；因此此处两个配置之间的差异只来自排序本身。[`14_portfolio_management`](14_portfolio_management.ipynb) 才会开始变化仓位配置。
 #
-# **Nothing is selected here.** Every declared configuration gets a baseline, the results are
-# registered, and the ranking of one against another is read in
-# [`19_strategy_analysis`](19_strategy_analysis.ipynb).
+# **资金费率是本案例研究的核心，并且会在回测过程中实际结算。**永续期货永不到期，因此没有交割日迫使其价格向现货靠拢。交易所改为使用**资金费率**：每八小时，多头向空头支付与永续合约和指数之间价差成比例的金额；当价差为负时，付款方向反转。无论价格如何变动，持仓者都可能收到或支付这笔现金流。因此，即使价格预测错误，仓位仍可能有收益；仅基于价格计算的权益曲线并非永续合约仓位的收益，而是另一种量。回测会在每个时间戳先对带入该时点的仓位结算官方费率，再执行该时点的交易；使用的费率也属于结果身份的一部分。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# **此处不进行任何选择。**每个已声明配置都会得到一个基准结果，并写入登记表；配置之间的排序在 [`19_strategy_analysis`](19_strategy_analysis.ipynb) 中查看。
 #
-# - State, for one strategy, the moment the decision is taken, the moment it is filled, how long
-#   the position is held, and when the next decision is allowed, and check that the four agree
-#   with the horizon the label was built on.
-# - Say why a long-short rule that asks for ten contracts a side cannot be run on a universe of
-#   nineteen, and read which members of a declared grid the shared selector dropped.
-# - Run every member of a frozen prediction population through one entry rule and have each
-#   result registered with the funding settlements that produced it.
-# - Recognise an equal-weight backtest as the reference every later sizing, cost and risk variant
-#   is measured against, rather than as a candidate in its own right.
+# **学习目标。**完成本 notebook 后，你将能够：
 #
-# **Book reference**: Chapter 16 (Strategy Simulation).
+# - 对某个策略明确决策时点、成交时点、持仓时长和下次允许决策的时点，并检查四者是否与标签构建所用预测期一致。
+# - 说明为什么每侧都要求持有十个合约的多空规则无法用于只有 19 个合约的投资范围，并查看共享选择器从已声明网格中删除了哪些成员。
+# - 将冻结预测集合中的每个成员都按同一入场规则回测，并为每个结果登记实际用于结算的资金费率数据。
+# - 将等权回测视为后续仓位配置、成本和风险变体的比较基准，而非独立候选策略。
 #
-# **Prerequisites**: the model notebooks [`06_linear`](06_linear.ipynb) through
-# [`10_dl_tcn`](10_dl_tcn.ipynb) have registered their complete validation prediction populations.
+# **书中参考**：第 16 章（策略模拟）。
 #
-# **What it writes**: one `stage='signal'` backtest per prediction set and entry rule, in
-# `run_log/registry.db`, grouped into one immutable population per entry rule and one candidate
-# set per label. [`14_portfolio_management`](14_portfolio_management.ipynb) reads those candidate
-# sets.
+# **前置条件**：模型 notebook [`06_linear`](06_linear.ipynb) 至 [`10_dl_tcn`](10_dl_tcn.ipynb) 已登记完整的验证预测集合。
+#
+# **写入内容**：每个预测集和入场规则对应一条 `stage='signal'` 回测记录，写入 `run_log/registry.db`；按每种入场规则分组成一个不可变模型集合，并为每个标签生成一个候选集。[`14_portfolio_management`](14_portfolio_management.ipynb) 会读取这些候选集。
 
 # %%
-"""Run the equal-weight baseline for every declared crypto perpetuals prediction set."""
+"""对每个已声明的加密货币永续合约预测集运行等权基准。"""
 
 from datetime import UTC, timedelta
 
@@ -101,19 +77,9 @@ LABELS: list[str] = []
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 POPULATION_SUFFIX = "v1"
-# The generation of `crypto-validation-predictions-v1` this run replaces, when it replaces one.
-# Re-declaring a population under a name that already exists with different members is refused
-# unless the run says which generation it supersedes: the model notebooks each take the same
-# parameter, and this one publishes the case-wide list they feed. Left empty on a first run and
-# on any re-run whose membership is unchanged; the refusal names the hash to put here.
+# 本次运行要替代的 `crypto-validation-predictions-v1` 模型集合代次（若存在）。在已存在的名称下重新声明不同成员时，必须说明要替代哪个代次，否则会被拒绝：各模型 notebook 都使用同一参数，而本 notebook 发布的是它们共同提供成员的案例级清单。首次运行或重跑时成员未变，均保持为空；若被拒绝，错误信息会给出应填写的哈希。
 SUPERSEDES_POPULATION: str = ""
-# The baseline sweep publishes one population per (label, entry rule), so a run that changes
-# them cannot name the generation it retires with a single value the way the model population
-# can. Keyed by population name, and every entry declares `live` rather than a hash: this run
-# intends to extend whatever generation each name currently publishes, which is a property of
-# the run and does not decay, where a hash is a committed constant against a value the registry
-# moves on every publish. A name with no generation yet resolves to nothing and publishes
-# generation one, so listing all twelve costs nothing.
+# 基准网格会为每个（标签、入场规则）发布一个模型集合，因此若运行要替换这些集合，无法像模型集合那样用单个值指定代次。这里按集合名称逐项声明，并使用 `live` 而非哈希：本次运行要延续每个名称当前发布的代次；这是运行时属性，不会变化，而哈希是固定写入源码的常量，登记表每次发布都会更新。若某个名称还没有代次，则解析为空并发布第一代，因此列出全部 12 个名称没有副作用。
 SUPERSEDES_BACKTESTS: dict[str, str] = {
     "crypto-signal-fwd_ret_8h-ew_top3-v1": "live",
     "crypto-signal-fwd_ret_8h-ew_top5-v1": "live",
@@ -128,25 +94,16 @@ SUPERSEDES_BACKTESTS: dict[str, str] = {
     "crypto-signal-fwd_dir_8h_3c-ew_top5-v1": "live",
     "crypto-signal-fwd_dir_8h_3c-quintile_ls-v1": "live",
 }
-# The folds a reduced upstream run actually fitted. Empty on a canonical run, which is measured
-# against every fold `config/setup.yaml` declares. A preview that reduced to a subset has no rows
-# for the rest by construction, and the coverage gate below would report the reduction itself as
-# an incomplete prediction set - so the run states the subset it declared, and the gate still
-# compares against setup.yaml's windows rather than against whatever the frame happens to hold.
+# 上游缩减运行实际拟合的交叉验证折。规范运行保持为空，并按 `config/setup.yaml` 声明的全部交叉验证折评估。预览运行若只拟合了子集，按构造就没有其余折的行；下方覆盖检查会将这一缩减本身误报为预测集不完整。因此运行会明确声明所用折的子集，而覆盖检查仍与 `setup.yaml` 的窗口比较，而非与数据框中碰巧存在的内容比较。
 PREVIEW_FOLDS: list[int] = []
-# The candidate set each label hands downstream is a third generation-bearing name, one per
-# label. Keyed and declared the same way, and for the same reason.
+# 每个标签向下游提供的候选集也有独立的代次名称；每个标签一个。按与上方相同的方式声明，原因也相同。
 SUPERSEDES_CANDIDATES: dict[str, str] = {
     "crypto-signal-fwd_ret_8h": "live",
     "crypto-signal-fwd_ret_24h": "live",
     "crypto-signal-fwd_dir_8h": "live",
     "crypto-signal-fwd_dir_8h_3c": "live",
 }
-# How many prediction sets a preview run backtests per label. A preview reads the predictions
-# its own model notebooks wrote into its workspace, and what it is proving is that the chain
-# executes rather than that the sweep is wide, so it is capped instead of taking whatever the
-# reduced fits happened to leave. Read only on a preview run; a canonical run backtests the
-# declared population and nothing else.
+# 预览运行针对每个标签进行回测的预测集数量上限。预览运行读取模型 notebook 写入自身工作区的预测；它要证明的是整个流程可以执行，而非网格覆盖范围足够宽。因此应显式限制数量，而不应使用缩减拟合碰巧留下的所有预测集。该值仅用于预览运行；规范运行只回测已声明的模型集合。
 PREVIEW_MAX_PREDICTIONS = 4
 
 # %%
@@ -157,18 +114,13 @@ setup = load_setup_config("crypto_perps_funding")
 labels = list(LABELS) if LABELS else list(ALL_LABELS)
 
 # %% [markdown]
-# ## 1. The population this notebook backtests
+# <a id="1-the-population-this-notebook-backtests"></a>
 #
-# A **population** is a named, immutable list of results, written down before the work that
-# produces them starts. The model notebooks each published one; the call below re-derives the
-# complete case-wide list from the training menus and records it under one name, so that what
-# follows is measured against a declaration rather than against whatever the registry happens to
-# contain. If a configuration is declared and missing, or present and incomplete, the check two
-# cells down fails here rather than producing a baseline over a silently smaller set.
+# ## 1. 本 notebook 回测的模型集合
 #
-# Freezing is a canonical-run step. A preview run against a private workspace backtests the
-# predictions its own model notebooks wrote there; it does not read the released population and
-# does not redeclare it.
+# **模型集合**是在生成结果前预先写下、带有名称且不可变的结果清单。各模型 notebook 都发布了自己的结果集合；下方调用会根据训练菜单重新推导完整的案例级清单，并在一个名称下登记，因此后续回测以声明为准，而非依赖登记表中碰巧存在的内容。若某个配置已声明却缺失，或虽存在但不完整，下方第二个单元会立即报错，不会悄悄基于更小的集合生成基准。
+#
+# 冻结步骤仅用于规范运行。预览运行会在私有工作区中回测模型 notebook 自己写入的预测；它不会读取已发布的模型集合，也不会重新声明该集合。
 
 # %%
 CANONICAL_RUN = EXECUTION_TIER == "canonical"
@@ -187,18 +139,9 @@ if CANONICAL_RUN:
     )
 
 # %% [markdown]
-# The catalog is what gets backtested, and on a canonical run it is **the declared population
-# read back**, not the registry filtered down to it. The distinction is the whole point of
-# freezing: a query returns whatever is registered under a set of predicates, and the registry
-# is immutable, so a superseded generation's rows are still there and still `complete`. Filtering
-# by `split`, `label` and `complete` therefore returns both generations, and a sweep over both
-# ranks a retired identity against a live one and carries whichever wins into every stage
-# downstream. Reading the population back cannot do that: it is a fixed list of hashes, declared
-# before this notebook ran.
+# 实际回测的是目录；规范运行时，该目录是**读取回来的已声明模型集合**，而非从登记表筛选得到的子集。冻结模型集合的意义就在于此：查询会返回符合一组条件的所有登记记录；登记表不可变，因此被替代代次的行仍在表中，且 `complete` 仍为真。若只按 `split`、`label` 和 `complete` 筛选，就会同时返回两个代次；网格会将已退役标识与当前标识相比较，并把胜者传给所有下游阶段。读取模型集合则不会混入旧代次，因为它是本 notebook 运行前声明的固定哈希清单。
 #
-# The membership check is the other half. A declared member with no registry row means the
-# population names something the model notebooks never produced, and that has to fail here rather
-# than produce a baseline over a silently smaller set.
+# 成员关系检查是另一半。如果已声明成员在登记表中没有对应行，就表示模型集合引用了模型 notebook 从未生成的结果；此处必须报错，不能基于悄然缩小的集合生成基准。
 
 # %% tags=["results"]
 if CANONICAL_RUN:
@@ -208,12 +151,7 @@ if CANONICAL_RUN:
         .filter(pl.col("prediction_hash").is_in(declared))
         .filter(pl.col("label").is_in(labels))
     )
-    # Every declared member has a registry row, asked of the declaration and not of the catalog.
-    # The catalog is narrowed to the requested labels, so comparing against it reports the other
-    # labels' members as missing on a narrowed run; suppressing the check on a narrowed run
-    # instead lets a requested label's member go missing in silence, which is what it exists to
-    # catch. Asked this way it holds either way, because a population member that nothing
-    # registered is a declaration the model notebooks never produced.
+    # 这里根据完整声明检查每个成员是否有登记行，而非对目录检查。目录已缩小到所请求的标签，因此缩小运行若与目录比较，会将其他标签的成员误报为缺失；若在缩小运行时跳过检查，又会让所请求标签的缺失成员悄悄通过，而本检查正是为了发现这一点。按完整声明检查，两种运行都适用：未登记的模型集合成员就是模型 notebook 从未生成的声明结果。
     registered = set(
         study.predictions.table()
         .filter(pl.col("prediction_hash").is_in(declared))
@@ -245,87 +183,38 @@ catalog.group_by("family", "label").agg(
 ).sort("family", "label")
 
 # %% [markdown]
-# Gradient boosting contributes many more prediction sets than configurations because a boosted
-# model is scored at ten points along its own training, and each of those checkpoints is a
-# separate configuration to be backtested rather than a variant of one. A linear fit has a single
-# state and so contributes one prediction set per configuration.
+# 梯度提升模型的预测集数量远多于配置数量，因为每个提升模型会在自身训练过程中的十个检查点上评分；每个检查点都作为独立配置回测，而非同一配置的变体。线性模型只有一个状态，因此每个配置只贡献一个预测集。
 #
-# ## 2. The decision clock
+# <a id="2-the-decision-clock"></a>
 #
-# Four moments define a trade, and a backtest is only meaningful when they line up with the label
-# the model was fitted on. For this case study `config/setup.yaml` declares them in the `decision`
-# block:
+# ## 2. 决策时钟
 #
-# - **The information cutoff** is the pre-funding snapshot. Features are computed from data
-#   observable strictly before the settlement, so nothing the model reads is contemporaneous with
-#   the payment it is trading around.
-# - **The fill** is at the funding timestamp itself. The engine executes at that bar rather than
-#   the next one, which is what makes the position the funding is charged against the position the
-#   decision asked for.
-# - **The holding period** is the label's own horizon: eight hours for the three eight-hour
-#   labels, twenty-four for `fwd_ret_24h`.
-# - **The next decision** comes one *rebalance step* later. A step is counted in slots of the
-#   eight-hour funding schedule, and it is what keeps holding periods from overlapping: a
-#   twenty-four-hour position cannot be re-decided at the next settlement without the second trade
-#   sitting inside the first one's window, so `fwd_ret_24h` advances three slots and the
-#   eight-hour labels advance one.
+# 四个时点共同定义一笔交易；只有它们与模型所拟合的标签一致，回测才有意义。本案例研究在 `config/setup.yaml` 的 `decision` 部分声明了这些时点：
 #
-# The cell below reads the decision times out of the prediction sets, locates each one on the
-# panel's settlement index, and reports how far apart consecutive decisions are.
+# - **信息截止时点**是资金费率结算前的快照。特征只根据结算前已可观测的数据计算，因此模型不会读取与其交易决策同时发生的付款信息。
+# - **成交时点**就是资金费率时间戳。引擎在该 bar 执行，而非下一根 bar，因此资金费率结算所针对的持仓，正是决策所要求建立的持仓。
+# - **持仓期**由标签自身的预测期决定：三个八小时标签持有八小时，`fwd_ret_24h` 持有二十四小时。
+# - **下一次决策**在一个*再平衡步长*之后进行。步长按八小时资金费率网格中的时隙计数，用于避免持仓期重叠：二十四小时仓位不能在下一次结算时重新决策，否则第二笔交易会落在第一笔交易的窗口内，因此 `fwd_ret_24h` 前进三个时隙，八小时标签前进一个。
 #
-# **It reports rather than adjudicates, because the one thing it could adjudicate is not worth
-# asserting.** Requiring the advance to equal `step` exactly refuses two directions, one of them
-# unreachable and the other not this cell's to judge:
+# 下方单元会从预测集中读取各决策时点，在面板结算索引中定位这些时点，并报告相邻决策之间相隔多远。
 #
-# - *Closer together than `step`* is the direction that would corrupt a result, because two
-#   positions whose holding periods overlap count the same return twice. It cannot occur here.
-#   `decision_timeline` returns unique (fold, timestamp) pairs, so the slots inside a fold are
-#   strictly increasing integers, and the distance between slot *i* and slot *i + step* is at
-#   least `step` whatever the model did. Whether the engine honours the step it was handed is a
-#   question about `get_rebalance_step`'s consumer, not about the keys the predictions were
-#   written at, and nothing in this cell can see it.
-# - *Further apart than `step`* asserts that the family predicted at every settlement the panel
-#   holds. That is a claim about completeness, it is made properly one cell up, and it is false by
-#   construction for a whole family - which is the paragraph after next.
+# **此处只报告，不作判断，因为它能判断的一件事不值得再作断言。**要求步进后的间隔必须恰好等于 `step`，会将两种情况一并拒绝；其中一种不可能发生，另一种也不该由此单元判断：
 #
-# **A step apart on the panel's own clock, not eight hours apart on the calendar.** The two
-# readings agree wherever the panel is contiguous and diverge exactly where it is not, and this
-# panel is not: `features/financial.parquet` carries a 57-day hole opening 2021-08-27, an outage
-# in the premium-index feed. Locating each decision on the panel's settlement index rather than on
-# the calendar is also what refuses a decision at a timestamp the panel does not hold at all,
-# which `holding_slots` raises on before it measures anything.
+# - *间隔小于 `step`* 会导致结果错误，因为持仓期重叠的两笔仓位会将同一段收益计算两次。但此处不可能出现这种情况。`decision_timeline` 返回唯一的（fold, timestamp）组合，因此每折内的时隙是严格递增的整数；无论模型如何预测，时隙 *i* 与 *i + step* 之间的距离至少为 `step`。引擎是否遵守传入的步长，取决于 `get_rebalance_step` 的使用方，而非预测集写入时的键；此单元无法检查这一点。
+# - *间隔大于 `step`* 表示该模型系列预测了面板中每个结算时点。这是完整性主张，应由上一个单元正确检查；而对整个模型系列而言，该主张按构造就是错误的——下下段会解释原因。
 #
-# **What this cell deliberately does not assert is that a decision exists at every settlement the
-# panel holds.** A sequence model predicts only where a full lookback of history exists and the
-# window is observed densely enough to be read as a window, so its eligible keys are not every
-# (entity, date) in the fold - which is what
-# `deep_learning.py::locked_sequence_expected_keys` says in as many words, and what
-# `utils/sequence_dataset.py::GAP_POLICY_ID` names and versions. Requiring the advance to equal
-# `step` asserted that a family's eligibility equals the whole panel grid: a tautology for the
-# cross-sectional families, and false by construction for the sequence ones.
+# **步长以面板自身时钟计，而非按日历时间计算八小时。**只要面板连续，两种读法就一致；面板不连续时二者才会不同，而此面板确实存在缺口：`features/financial.parquet` 从 2021-08-27 开始有一段 57 天缺失，这是溢价指数数据源中断所致。按面板结算索引而非日历定位决策，也会拒绝面板中根本不存在的时间戳；`holding_slots` 会在计算前对此报错。
 #
-# The claim it was reaching for is already made, one cell up and against a better authority.
-# `complete` is not a loose word here: `registry/completeness.py` marks a member complete only
-# when the digest of the keys it was actually written at equals the digest of the keys its own
-# configuration declared it eligible for, with no duplicate, missing, extra, null or non-finite
-# score. A model that predicted on a wider stride than it could have therefore fails
-# the cell above, not this one, and it fails naming the keys it missed rather than a settlement
-# count. Restating a weaker version of that here could only ever fire when the weaker version was
-# the one that was wrong.
+# **此单元有意不断言面板中的每个结算时点都存在决策。**序列模型只会在历史回看窗口已完整、且观测足够密集、可作为序列读取的时点预测；因此其合格键并非该折中的每个（实体、日期）组合。`deep_learning.py::locked_sequence_expected_keys` 对此有明确说明，`utils/sequence_dataset.py::GAP_POLICY_ID` 也为该规则命名并记录版本。要求步进距离恰好等于 `step`，等于断言某个模型系列的合格集就是完整面板网格：对横截面模型系列这是同义反复，对序列模型系列则按构造不成立。
 #
-# It still cannot read one set and let it speak for the label.
-# `prediction_coverage.actual_key_digest` records the keys each member was written at: members
-# sharing a digest were predicted at the same keys, and each distinct digest is a separate grid
-# checked on its own. This case study carries more than one per label - the sequence models write a
-# sparser panel than the cross-sectional ones
-# over the same decision times - so the table below reports each grid's own coverage of the panel,
-# and `panel_settlements_skipped` is where that sparsity is visible rather than tolerated in
-# silence.
+# 此单元原本试图表达的主张，已经在上一个单元依据更可靠的来源检查过。此处的 `complete` 有严格定义：`registry/completeness.py` 只有在实际写入的键摘要与该配置声明的合格键摘要一致，且不存在重复、缺失、多余、空值或非有限评分时，才将成员标记为完整。若模型的预测步长超过其实际可预测范围，就会在上方单元失败；该检查会指出缺失的键，而非只报告结算数量。在此重复一个更弱的版本，只会在更弱检查本身出错时触发。
+#
+# 即便如此，也不能只读取一个预测集合并用它代表整个标签。`prediction_coverage.actual_key_digest` 会记录每个成员实际写入的键：摘要相同表示预测键相同，每个不同摘要都代表一个需单独检查的网格。对于同一标签，本案例研究存在多个网格——在相同决策时点上，序列模型生成的面板比横截面模型更稀疏——因此下表会分别报告各网格相对于完整面板的覆盖率，并在 `panel_settlements_skipped` 中显示这种稀疏程度，而非将其静默忽略。
 
 
 # %%
 def decision_grids(label: str) -> pl.DataFrame:
-    """The distinct key sets one label was predicted at, with a representative member of each."""
+    """返回某标签各个预测键集合及其代表成员。"""
     members = catalog.filter(pl.col("label") == label)
     if members.get_column("decision_key_digest").null_count():
         blank = members.filter(pl.col("decision_key_digest").is_null())
@@ -347,13 +236,9 @@ def decision_grids(label: str) -> pl.DataFrame:
 
 # %%
 def declared_gap_policy(reference: str) -> str | None:
-    """The gap policy a grid's members were fitted under, or None if they declare none.
+    """返回某预测网格成员拟合时使用的缺口策略；若未声明则返回 None。
 
-    A sequence family writes `computation.preprocessing.gap_policy` into its training spec, a
-    named and versioned rule saying which windows it was allowed to read; the cross-sectional
-    families write no preprocessing block at all. Reading the declaration rather than testing the
-    family name is what keeps this correct when a fifth family arrives, and the value is carried
-    in the spec the fit was registered under, so it cannot drift from the run it describes.
+    序列模型系列会在训练规格中写入 `computation.preprocessing.gap_policy`，以具名且带版本的规则说明允许读取哪些窗口；横截面模型系列则完全不包含预处理部分。读取该声明，而非根据系列名称判断，可以确保第五个模型系列加入时仍然正确；该值保存在拟合登记所用的规格中，因此不会与所描述的运行不一致。
     """
     spec = Result.open(study, reference, include_preview=not CANONICAL_RUN).spec()
     training_hash = spec.get("training_hash")
@@ -364,7 +249,7 @@ def declared_gap_policy(reference: str) -> str | None:
 
 
 def decision_timeline(prediction_hash: str) -> pl.DataFrame:
-    """Return the distinct fold and decision timestamps one prediction set was written at."""
+    """返回某预测集实际写入数据的不同 fold 和决策时间戳。"""
     return (
         Result.open(study, prediction_hash, include_preview=not CANONICAL_RUN)
         .load()
@@ -376,11 +261,9 @@ def decision_timeline(prediction_hash: str) -> pl.DataFrame:
 
 # %%
 def decision_clock() -> pl.DataFrame:
-    """Every settlement the feature panel holds, numbered. The clock decisions are read on.
+    """返回特征面板所包含的每个结算时点及其时隙编号，即决策所使用的时钟。
 
-    The panel rather than the label file: a model decides where it has features, and the two
-    differ here by the 57-day premium-index outage, which the label file does not have because a
-    forward return is computed from prices alone.
+    使用特征面板而非标签文件：模型只能在存在特征的时点作出决策。此处二者相差一段 57 天的溢价指数中断；标签文件中没有该缺口，因为前向收益只根据价格计算。
     """
     panel = (
         pl.read_parquet(
@@ -398,28 +281,13 @@ CLOCK_DTYPE = CLOCK.schema["timestamp"]
 
 
 def on_clock_dtype(frame: pl.DataFrame) -> pl.DataFrame:
-    """One timestamp dtype, so a join on it cannot silently match nothing.
+    """统一时间戳的数据类型，避免连接时静默地匹配不到任何行。
 
-    200 of this case study's 778 prediction artifacts - every `deep_learning` set - carry a
-    microsecond timestamp where the other 578 carry milliseconds, both UTC. The sequence path
-    round-trips the frame through pandas, whose datetime64[ns] comes back as `us` rather than
-    the `ms` the panel is written at. The instants are identical.
+    本案例研究的 778 个预测产物中有 200 个——即所有 `deep_learning` 预测集——时间戳精度为微秒；其余 578 个为毫秒，二者都使用 UTC。序列模型路径会将数据框往返转换为 pandas；其 `datetime64[ns]` 返回 Polars 时精度变为 `us`，而面板文件存储的精度是 `ms`。两者表示的是同一时刻。
 
-    **The divergence is deliberate and must not be unified at the source.**
-    `artifact_digest.value_digest` is sensitive to the time unit and insensitive to the zone -
-    the same two instants digest to `1cc433614b1d12f9` at `ms` and `963d16e17fb4eb7f` at `us`,
-    and identically whether or not they carry UTC. `computation.expected_prediction_keys.digest`
-    is taken over this column, so rewriting the stored unit would move `training_hash` for every
-    registered sequence run, and `_MIGRATABLE_FIELDS` covers only `computation.source_identity`.
-    Reconciling a cosmetic difference by re-keying a registry is the most expensive mistake
-    available here.
+    **这种差异是有意保留的，不得在源头统一。**`artifact_digest.value_digest` 会受时间单位影响，但不受时区影响——相同两个时刻按 `ms` 计算的摘要为 `1cc433614b1d12f9`，按 `us` 计算则为 `963d16e17fb4eb7f`；无论时间戳是否带 UTC，摘要都相同。`computation.expected_prediction_keys.digest` 会基于该列计算，因此重写存储单位会改变每个已登记序列运行的 `training_hash`；而 `_MIGRATABLE_FIELDS` 只覆盖 `computation.source_identity`。为解决表面差异而重新生成登记表键，是此处代价最高的错误。
 
-    So the normalization belongs at each join site, which is what this is. It also stamps a naive
-    value as the UTC it is rather than dropping the zone from everything, and the replace comes
-    before the cast because casting a naive column to a zoned dtype converts it instead of
-    stamping it. No artifact is naive today - `_timestamps_as_utc` closed the zone half on
-    2026-08-28, deliberately leaving the unit half alone - and the branch stays because the
-    pandas round-trip is what produced the zone loss in the first place.
+    因此，应在每个连接位置分别标准化，当前函数正是如此。它还会将无时区值标记为其实际对应的 UTC，而非删除所有时区；必须先执行时区替换再转换类型，因为将无时区列直接转换为带时区的数据类型会改变时刻，而非仅添加标记。目前没有任何产物缺少时区——`_timestamps_as_utc` 已于 2026-08-28 修复时区问题，同时有意保留单位差异——但此分支仍需保留，因为时区丢失正是 pandas 往返转换造成的。
     """
     dtype = frame.schema["timestamp"]
     if dtype == CLOCK_DTYPE:
@@ -432,7 +300,7 @@ def on_clock_dtype(frame: pl.DataFrame) -> pl.DataFrame:
 
 # %%
 def holding_slots(timeline: pl.DataFrame, step: int) -> list[int]:
-    """The distinct clock distances between decisions `step` positions apart inside a fold."""
+    """返回每折内相隔 `step` 个时隙的决策之间各不相同的时钟距离。"""
     located = on_clock_dtype(timeline).join(CLOCK, on="timestamp", how="left")
     if located.get_column("slot").null_count():
         stray = located.filter(pl.col("slot").is_null()).get_column("timestamp")
@@ -453,22 +321,13 @@ def holding_slots(timeline: pl.DataFrame, step: int) -> list[int]:
 
 
 def skipped_settlements(timeline: pl.DataFrame) -> int:
-    """Settlements inside a fold's own span that the panel holds and this grid does not decide at.
+    """统计每折自身区间内，面板包含但该预测网格没有决策的结算时点。
 
-    `holding_slots` returns the distinct advances, which says whether a gap exists and not how
-    much of the panel it costs. This totals it, so a grid's sparsity is a number in the table
-    rather than something a reader has to infer from a list of advances.
+    `holding_slots` 返回不同的步进距离，只说明是否存在间隔，不说明它在面板中造成多少损失。本函数会汇总缺失结算数量，使预测网格的稀疏程度以数值形式显示在表格中，而非让读者从步进距离列表中推断。
 
-    Counted as span minus decisions per fold, and deliberately not from the advances: summing
-    `advance - step` over consecutive pairs counts one missing settlement `step` times, so an
-    `fwd_ret_24h` grid at `step` 3 would report three times the hole it has. This takes no step
-    at all, because the question is how many panel settlements are absent, which the rebalance
-    cadence does not enter.
+    每折按区间长度减去决策数量计算，刻意不从步进距离推算：对相邻决策对累计 `advance - step`，会把一个缺失结算重复计算 `step` 次；因此 `step` 为 3 的 `fwd_ret_24h` 网格会将实际缺口报告为三倍。本函数完全不使用步长，因为要回答的是面板中缺失了多少次结算，这与再平衡频率无关。
 
-    Interior to each fold. A fold's decisions beginning late or ending early is a different
-    claim, and the coverage report below is what makes it: those appear there as
-    `missing_sessions` against the declared window, which a span measured from the grid's own
-    first and last decision cannot see.
+    只统计每折区间内部的缺失。若某折的决策开始过晚或结束过早，属于另一项问题；下方覆盖报告会通过与声明窗口比较，将其列为 `missing_sessions`。若仅根据网格自身首尾决策计算区间，就无法发现这类缺失。
     """
     located = on_clock_dtype(timeline).join(CLOCK, on="timestamp", how="left")
     per_fold = located.group_by("fold").agg(
@@ -478,7 +337,7 @@ def skipped_settlements(timeline: pl.DataFrame) -> int:
 
 
 def holding_periods(timeline: pl.DataFrame, step: int) -> list[timedelta]:
-    """The distinct calendar gaps between decisions `step` slots apart, for the table below."""
+    """返回下表所需的值：相隔 `step` 个时隙的决策之间不同的日历时间间隔。"""
     return (
         timeline.with_columns(pl.col("timestamp").shift(-step).over("fold").alias("exit"))
         .drop_nulls("exit")
@@ -491,12 +350,9 @@ def holding_periods(timeline: pl.DataFrame, step: int) -> list[timedelta]:
 
 
 def _utc(moment):
-    """One zone for the summary below, whatever the artifact it came from carried.
+    """无论源产物使用何种时区表示，都统一为 UTC，以便在下方汇总。
 
-    The counts and the reason the units differ are on `on_clock_dtype` above; this is the same
-    normalization for a scalar the table prints rather than a column a join reads. A naive value
-    is read as the UTC it is rather than the zone being dropped from everything, which would
-    hide the difference instead of resolving it.
+    上方 `on_clock_dtype` 已说明计数方式及时间单位差异的原因；这里对表格打印的标量执行相同标准化，而非对连接使用的列标准化。无时区值会按其实际 UTC 解释，而非删除所有时区信息；后者会掩盖差异，而非解决它。
     """
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
@@ -522,15 +378,10 @@ for label in labels:
                 "fill": decision["execution_delay"],
                 "outcome_horizon": horizon,
                 "rebalance_step_slots": step,
-                # The calendar gaps the clock check just accepted. One value on a contiguous
-                # stretch of the panel; a second, larger one wherever the panel has a hole, which
-                # is the difference between the two readings shown rather than described.
+                # 记录上方时钟检查确认的日历时间间隔。在连续面板区间内为一种间隔；在面板缺口处还会出现第二种、更大的间隔。表中会显示二者的差异，而非只作文字描述。
                 "calendar_gaps": [str(gap) for gap in holding_periods(timeline, step)],
                 "decision_times": timeline.height,
-                # Settlements the panel holds that this grid does not decide at. Zero for the
-                # cross-sectional families. Non-zero for a sequence family wherever its lookback
-                # cannot be filled, which is a property of the panel and not of the model, and is
-                # printed here so a Sharpe compared across families is compared knowing it.
+                # 面板包含、但该预测网格未在其上作出决策的结算时点数。横截面模型系列为零；序列模型系列在回看窗口无法填满的时点为非零，这是面板而非模型自身的属性。此处将其打印出来，确保跨系列比较 Sharpe 时考虑到这一点。
                 "panel_settlements_skipped": skipped_settlements(timeline),
                 "first_decision": _utc(timeline.get_column("timestamp").min()),
                 "last_decision": _utc(timeline.get_column("timestamp").max()),
@@ -539,57 +390,21 @@ for label in labels:
 pl.DataFrame(intervals).sort("label", "grid")
 
 # %% [markdown]
-# ### Every decision the declaration asks for
+# <a id="every-decision-the-declaration-asks-for"></a>
 #
-# The interval check above reads the gaps between consecutive decisions and cannot see a decision
-# that is not there. A fold that ends early, or is missing outright, still has correct gaps
-# between the decisions it does contain, so the check passes on a prediction set covering half
-# the period it claims. Every other guard in the pipeline is relative in the same way -
-# completeness compares one configuration's key count against its peers', and a fault upstream of
-# the fit moves every peer together.
+# ### 检查声明所要求的每个决策时点
 #
-# `check_prediction_coverage` compares against the declaration instead: the fold boundaries in
-# `config/setup.yaml`, and the sessions inside them. It asks that the folds present are the folds
-# declared, that every declared session carries a row, and that the declared folds account for the
-# whole window.
+# 上方的间隔检查读取相邻决策之间的距离，因此无法发现缺失的决策时点。某折即使提前结束，甚至完全缺失，只要其余决策间隔正确，检查仍会通过；于是一个只覆盖其声明期间一半的预测集也可能通过。流水线中的其他检查也有同样局限：完整性检查会将一个配置的键数与同类配置比较，而拟合前的上游错误可能同时影响所有配置。
 #
-# Which sessions it declares is the same question the clock check just answered, and it gets the
-# same answer. Left to itself the gate takes them from the label artifact, and a forward return
-# survives a premium-index outage that every feature built on that feed does not - so the label
-# file declares 2,189 validation sessions where the panel holds fewer. Passing the panel as the
-# decision axis is what stops the gate reporting a model incomplete for not predicting where it
-# was blind. It narrows and never widens: a timestamp the panel has and the label file does not is
-# still not a session.
+# `check_prediction_coverage` 则直接与声明对照：包括 `config/setup.yaml` 中的折边界及其包含的结算时点。它检查实际折是否与声明折一致、每个声明时点是否都有数据行，以及声明的折是否覆盖整个窗口。
 #
-# **The panel is the right axis for a model that reads one row, and still too wide for one that
-# reads sixty.** A sequence family is blind for a second reason the panel cannot express: after a
-# hole it has no lookback to read, so it is unable to decide there in exactly the sense the
-# paragraph above allows for. Narrowing the axis again is the consistent step, and it is not
-# available here - the eligibility manifest that says where a sequence fit could decide is
-# summarized in its spec as a digest and a row count, `expected_prediction_keys`, not as keys this
-# notebook could pass as an axis.
+# 覆盖检查所依据的结算时点集合，与上方时钟检查回答的是同一个问题，结果也应一致。若不另行指定，筛选器会从标签产物获取时点；而前向收益在溢价指数中断时仍可计算，基于该指数的特征却不可用，因此标签文件声明了 2,189 个验证结算时点，超过面板实际包含的数量。将面板作为决策时间轴传入，可避免因模型未在其不可见的时点预测而被误报为不完整。该轴只会缩小范围，不会扩大范围：若某时间戳在面板中存在、但标签文件中没有，它仍不算有效结算时点。
 #
-# So the gate runs for every grid and the report is read rather than raised on. A grid whose
-# members declare no `gap_policy` reads one row at a time, the panel is exactly its axis, and a
-# shortfall is a fault: it raises. A grid whose members declare one has already had this compared
-# against the right axis, in the `complete` check above, where its keys were matched digest for
-# digest against the set its own configuration declared eligible rather than against the panel,
-# so here the shortfall is printed beside the policy that produced it. Reporting rather than
-# raising is the whole of the difference; nothing is skipped and no grid goes unmeasured.
+# **对逐行读取的模型而言，面板是合适的时间轴；但对回看 60 个时点的模型而言，面板仍然过宽。**序列模型还受到面板无法表达的第二种限制：缺口之后没有足够回看历史，因此不能在该时点决策，正如上段所述。若进一步缩小时间轴会更一致，但此处无法这样做——说明序列模型可在哪些时点决策的资格清单，在规格中被压缩成摘要和行数 `expected_prediction_keys`，而不是可供本 notebook 直接用作时间轴的键列表。
 #
-# **What a sequence grid is and is not guaranteed here, now that two raises have come off the same
-# sixteen settlements.** Guarded: a decision at a timestamp the panel does not hold, which
-# `holding_slots` refuses; the fold geometry, which the gate above still measures for every grid;
-# and the keys written matching the keys declared, which is the `complete` check. Not guarded: that
-# the declared keys are the right ones. `GAP_POLICY_ID` is a module constant stamped into the spec
-# at registration, and `locked_sequence_expected_keys` runs the same code against the same dataset
-# that the prediction-writing path runs, so the two agree unless they disagree with each other.
-# That makes `complete` a real check of one code path against another and not a check of the rule
-# itself - the residual its own docstring names, "a holdout built on a second version of the rule
-# registers, validates, and is wrong where nothing looks." Neither raise removed here would have
-# caught it either, and one of them could not fire at all; what does is
-# `tests/test_sequence_dataset.py`, where the rule is tested against cases rather than against
-# itself.
+# 因此，每个网格都会运行覆盖检查，并读取其报告，而非一概抛错。成员未声明 `gap_policy` 的网格按逐行预测处理，其时间轴就是完整面板，覆盖不足属于错误并会触发异常。成员声明了缺口策略的网格，已在上方 `complete` 检查中按正确基准完成比较：实际键与其配置声明的合格键逐摘要匹配，而非与整个面板比较。因此，此处会在策略旁报告覆盖不足。这里的区别仅在于报告而非抛错；没有跳过任何网格，也没有不测量的网格。
+#
+# **在同一批 16 个结算时点移除了两项异常后，序列网格在此究竟得到哪些保证，哪些没有？**已保证：决策时间戳必须存在于面板中，否则 `holding_slots` 会拒绝；每个网格的折结构仍由上方覆盖检查核验；实际写入键必须与声明键一致，由 `complete` 检查。未保证的是：声明的键本身是否正确。`GAP_POLICY_ID` 是登记时写入规格的模块常量，而 `locked_sequence_expected_keys` 会在同一数据集上运行与写入预测相同的代码，因此二者可能以相同方式出错。由此，`complete` 只能检查两条代码路径是否彼此一致，不能验证规则本身；其 docstring 指出的残余风险是：“若留出集基于第二个版本的规则生成并登记，它仍可能通过校验，但实际结果错误且表面无异常。”此处删除的两项异常检查都无法捕获这一问题，其中一项甚至不会触发。真正针对案例而非用规则自检的检查位于 `tests/test_sequence_dataset.py`。
 
 # %% tags=["results"]
 coverage = [
@@ -603,19 +418,14 @@ coverage = [
             case_dir=study.root,
             decision_axis=CLOCK.get_column("timestamp"),
             folds=PREVIEW_FOLDS or None,
-            # Read below rather than raised on here: whether a shortfall against the panel axis
-            # is a fault depends on what the grid's own members declared.
+            # 在下方读取报告，而不在此处抛错：相对于面板时间轴的缺口是否属于错误，取决于该网格成员自身的声明。
             raise_on_gap=False,
         ),
     )
     for label in labels
     for grid in decision_grids(label).iter_rows(named=True)
 ]
-# A declared gap policy explains one kind of gap and no other. `missing_sessions` is a family
-# predicting at fewer of the declared sessions than the panel holds, which is what a lookback
-# does; `missing_fold`, `undeclared_fold`, `out_of_window` and `unaccounted_window` are the fold
-# geometry being wrong, which no policy licenses and which the completeness check above cannot
-# catch - expected and actual keys agreeing on a wrong fold assignment satisfies it.
+# 已声明的缺口策略只解释一种缺口，不解释其他缺口。`missing_sessions` 表示某模型系列预测的声明时点少于面板包含的时点，这正是回看窗口造成的情况；`missing_fold`、`undeclared_fold`、`out_of_window` 和 `unaccounted_window` 表示折的几何结构有误，任何策略都不允许这种情况，而上方完整性检查也无法发现——预期键和实际键即使共同采用了错误的折分配，仍会满足该检查。
 EXPLAINED_BY_A_GAP_POLICY = frozenset({"missing_sessions"})
 for _grid, _gap_policy, _report in coverage:
     if _gap_policy is None:
@@ -645,30 +455,17 @@ pl.DataFrame(
 ).sort("label", "grid")
 
 # %% [markdown]
-# ## 3. Which entry rules the universe can support
+# <a id="3-which-entry-rules-the-universe-can-support"></a>
 #
-# `config/setup.yaml` declares two axes for this stage. The **top-k** axis takes the k
-# highest-scored contracts long and the k lowest short. The **quantile** axis cuts the
-# cross-section into equal-sized groups and trades the extreme two against each other; with five
-# groups that is the top fifth long and the bottom fifth short.
+# ## 3. 投资范围能够支持哪些入场规则
 #
-# Both are long-short, and a long-short book cannot hold the same contract on both sides, so a
-# top-k rule needs `2k` distinct contracts quoting at every timestamp it trades. The universe here
-# is nineteen perpetual contracts and it is unbalanced - a contract enters the panel when it is
-# listed, so early timestamps carry fewer than nineteen. The declared grid asks for k of 3, 5 and
-# 10; ten a side needs twenty names and there are nineteen at the very best, so that member is
-# not a strategy that performs badly, it is a request the cross-section cannot fill.
+# `config/setup.yaml` 为本阶段声明了两个维度。**top-k** 维度做多得分最高的 k 个合约、做空得分最低的 k 个。**分位数组**维度将横截面切分为等量分组，并交易两端的分组；分成五组时，即做多最高的五分之一、做空最低的五分之一。
 #
-# `get_entry_schemes_for` applies that arithmetic and returns the feasible members. Reading which
-# ones it dropped is worth doing explicitly: a rule silently missing from a sweep looks exactly
-# like a rule that was never declared.
+# 两种规则都构建多空组合，而同一合约不能同时位于多头和空头一侧，因此 top-k 规则在每个交易时点都需要 `2k` 个不同合约报价。本例的投资范围有 19 个永续合约，且面板不平衡——合约上市后才进入面板，所以早期时点少于 19 个。声明网格中的 k 为 3、5、10；每侧持有 10 个需要 20 个合约，而全样本最多只有 19 个，因此该网格项不是策略表现差，而是横截面无法满足这一请求。
 #
-# **Feasible is not the same as filled at every decision.** The selector asks whether a rule can
-# ever be filled, against the nineteen contracts the universe declares. Whether it is filled at
-# one particular timestamp is a different question, and the answer varies across the period: the
-# allocator computes `min(k, n/2)` per timestamp, so a rule the selector kept still takes fewer
-# names than it asked for wherever the cross-section is thin. The figure below is what separates
-# the two questions, and neither the feasibility table nor the backtest reports it.
+# `get_entry_schemes_for` 会执行这一算术检查，并返回可行项。应明确查看被移除了哪些项：某规则从网格中静默消失，看起来就像从未声明过。
+#
+# **可行不等于每个决策时点都能填满仓位。**选择器根据投资范围声明的 19 个合约，判断某规则是否至少有机会执行。某个具体时间戳能否填满，是另一个问题，且答案随时间变化：配置器会在每个时点计算 `min(k, n/2)`，因此即使规则被选择器保留，横截面稀疏时实际持有数量仍会少于目标。下图会区分这两个问题；可行性表和回测结果本身都不报告实际填仓程度。
 
 # %%
 n_assets = int(setup["universe"]["n_assets"])
@@ -709,15 +506,13 @@ feasibility = pl.DataFrame(
 feasibility
 
 # %% [markdown]
-# ### How thin the panel actually gets
+# <a id="how-thin-the-panel-actually-gets"></a>
 #
-# The count above is the universe at full listing. What decides whether a rule can be filled on a
-# given day is how many contracts were quoting *then*, and that is a series rather than a
-# constant. The chart draws it against the two thresholds the declared grid asks for.
+# ### 面板实际有多稀疏
 #
-# It counts the contracts scored on the widest of the label's decision grids - the one the most
-# prediction sets share. A sparser grid would draw a narrower panel than the market offered,
-# which is a fact about that model's own coverage rather than about what could be traded.
+# 上方计数表示所有合约都已上市时的投资范围。决定某天能否填满仓位的是*当时*有多少合约在报价，这是一个随时间变化的序列而非常数。图中将该序列与声明网格要求的两个门槛进行比较。
+#
+# 图中统计的是某标签决策网格中最宽网格的合约数，也就是大多数预测集共同使用的网格。更稀疏的网格会比市场实际可交易范围更窄；这反映的是该模型自身的覆盖率，而非市场可交易范围。
 
 # %%
 widest_grid = decision_grids(labels[0]).row(0, named=True)
@@ -771,23 +566,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 4. Running the grid
+# <a id="4-running-the-grid"></a>
 #
-# `run_backtests` takes the selected catalog rows and one entry rule, resolves each into a
-# complete strategy specification, computes the identity that specification implies, and only then
-# executes. Resolution is where the case-study specifics enter: the engine configuration from
-# `config/backtest/base.yaml`, the fee schedule, the fill timing, the price series, and - for this
-# case study alone - the official funding rates joined to the exact symbol-timestamp pairs the
-# prices cover. All of it is hashed into the result's identity, so a run whose funding data
-# changed is a different result rather than the same one with different numbers.
+# ## 4. 运行网格
 #
-# Prices are loaded once per label and passed in. The boundary would load them itself, and loads
-# the same rows either way, but it would do so twice for every configuration.
+# `run_backtests` 接收选定目录中的行和一种入场规则，将每项解析为完整策略规格，计算该规格对应的标识，然后才执行。解析阶段会加入案例研究的具体设置：`config/backtest/base.yaml` 中的引擎配置、手续费计划、成交时点、价格序列，以及仅本案例研究使用的官方资金费率——按价格覆盖的确切 symbol-时间戳键连接。所有内容都会纳入结果标识的哈希，因此资金费率数据发生变化的运行属于不同结果，而非仅数值变化的同一结果。
 #
-# Each call publishes an immutable population of exactly the backtests it is about to produce, and
-# requires every member to exist and be complete afterwards. Re-running the notebook re-derives
-# the same identities, finds them registered, and returns the stored results rather than
-# re-executing - so the cost of a second run is reading the data.
+# 每个标签的价格只加载一次，然后传入回测。引擎边界本身也会加载价格，且读取相同数据行，但若由其加载，就会对每个配置重复加载。
+#
+# 每次调用都会发布一个不可变模型集合，其中恰好包含即将生成的回测结果；之后还会检查每个成员都存在且完整。重跑 notebook 时会重新推导相同标识，发现结果已登记后直接返回已存结果，而不会重新执行，因此第二次运行只需读取数据。
 
 # %%
 config = get_backtest_config("crypto_perps_funding")
@@ -812,16 +599,9 @@ for label in labels:
             signal=signal,
             prices=prices,
             chapter="ch16",
-            # A population is canonical by definition and is written to the shared registry
-            # whatever tier is active, so a preview run names none and the stages below read
-            # its executions directly instead.
+            # 模型集合按定义属于规范数据，无论当前执行档位如何都会写入共享登记表。因此预览运行不指定集合名称，下方阶段直接读取本次执行结果。
             population_name=signal_population if CANONICAL_RUN else None,
-            # The declaration is a name, not a hash, so it has to be resolved against the
-            # registry before `create` sees it: `create` compares the value it is handed to the
-            # generation in force and refuses anything else, and the string "live" is not a
-            # hash. `population_supersedes` turns it into the tip, and withholds it where
-            # offering it would be refused - a clean clone, a preview, or a name with no
-            # generation yet - so a reader still publishes generation one.
+            # 声明内容是名称而非哈希，因此必须先根据登记表解析，再传给 `create`：`create` 会将传入值与当前有效代次比较，不匹配就拒绝写入；而字符串 "live" 不是哈希。`population_supersedes` 会将其解析为当前最新代次，并在提交必然会被拒绝的情况下不提供该值——例如干净克隆、预览运行，或尚无代次的名称——从而让读者仍可发布第一代。
             supersedes=(
                 population_supersedes(
                     study,
@@ -839,18 +619,13 @@ for label in labels:
         )
 
 # %% [markdown]
-# ### The candidate set each label hands on
+# <a id="the-candidate-set-each-label-hands-on"></a>
 #
-# A **candidate set** is the population downstream stages are allowed to choose from. Registry
-# presence is not membership: a result exists in the registry the moment it is written, and the
-# candidate set is the separate statement admitting it to a comparison. One set per label holds
-# every baseline for that label, across both entry rules, and
-# [`14_portfolio_management`](14_portfolio_management.ipynb) opens it by name rather than being
-# handed a list of hashes.
+# ### 各标签交给下游的候选集
 #
-# A candidate set is canonical too - `CandidateSet.create` refuses a preview member - so a
-# preview run leaves the funnel's named pools alone and the stages downstream read its backtest
-# catalog directly.
+# **候选集**是下游阶段获准进行选择的模型集合。登记表中存在某结果并不代表它已加入候选集：结果写入时就会出现在登记表中，而候选集则是单独声明哪些成员可参与比较。每个标签有一个候选集，包含该标签两种入场规则下的所有基准结果；[`14_portfolio_management`](14_portfolio_management.ipynb) 会按名称打开候选集，而非接收哈希列表。
+#
+# 候选集同样属于规范数据——`CandidateSet.create` 会拒绝预览成员——因此预览运行不会改动流水线中具名的模型集合，下游阶段会直接读取其回测目录。
 
 # %%
 signal_candidate_members: dict[str, list[str]] = {}
@@ -880,20 +655,13 @@ for label in labels:
         print(f"{candidate_set_name} (preview): {len(members)} members, not frozen")
 
 # %% [markdown]
-# ## 5. What came out
+# <a id="5-what-came-out"></a>
 #
-# One row per label and entry rule, read back from the registry rather than from the objects the
-# loop returned. `sharpe` is the annualized ratio of mean daily return to its standard deviation,
-# on the crypto calendar of 365 days; the median and the spread across configurations describe the
-# population, and the count of configurations above zero says how much of it made money at all.
-# `avg_turnover` is the fraction of the book replaced at an average rebalance, which is what the
-# commission and slippage columns are charged on.
+# ## 5. 回测结果
 #
-# The rows are the ones this run just registered, named by hash, and not every signal-stage row
-# the registry holds. The registry keeps every generation ever run, so the wider read reports a
-# retired generation's backtests alongside the live one: the rendered notebook said 346
-# `fwd_ret_8h` backtests per rule after executing 262, and every median and spread below was
-# computed over the union.
+# 每个标签和入场规则一行，从登记表重新读取，而非使用循环返回的对象。`sharpe` 是按加密货币市场每年 365 天计算的日均收益与标准差之比；各配置的中位数和分布范围描述模型集合，评分大于零的配置数则表示其中有多少配置总体盈利。`avg_turnover` 是平均每次再平衡时被替换的组合比例，也是佣金和滑点计费的依据。
+#
+# 下表只包含本次运行刚登记的行，并按哈希定位，不会包含登记表中的所有信号阶段行。登记表会保留所有历史代次，因此若读取范围更宽，就会把已退役代次的回测与当前代次一并报告：notebook 曾在仅执行 262 个 `fwd_ret_8h` 回测后，渲染出每条规则有 346 个回测的结果；下方的每个中位数和分布范围都是在两个代次的合并结果上计算的。
 
 # %% tags=["results"]
 swept = [result.hash for _, _, execution in executions for result in execution.results]
@@ -932,40 +700,24 @@ signal_grid = (
 signal_grid
 
 # %% [markdown]
-# **`entry_rule` is what was requested, not what every decision traded.** The label is read from
-# `strategy.signal.top_k` in the registered specification, so a `top-5 a side` row is named for the
-# book it asked for. The allocator takes `min(k, n/2)` at each decision, so how often the name
-# overstates the book depends on `k` and not only on the panel:
+# **`entry_rule` 表示请求的规则，而非每个决策时点实际交易的数量。**标签名称从登记规格中的 `strategy.signal.top_k` 读取，因此 `top-5 a side` 一行按请求的组合规模命名。配置器在每个决策时点采用 `min(k, n/2)`，因此名称高估实际仓位规模的频率取决于 `k`，而不仅是面板宽度：
 #
-# - **`top-5 a side` narrows at 186 of the decisions** - both sub-ten episodes, because five a
-#   side needs ten names and the panel holds five in the first and eight in the second.
-# - **`top-3 a side` narrows at 93** - only the five-contract episode. Where the panel holds
-#   eight, `min(3, 4)` is 3 and a three-a-side book fills exactly as named.
-# - The quantile rule takes a fraction of whatever is quoted, so it has no fixed width to fall
-#   short of and is not affected.
+# - **`top-5 a side` 在 186 个决策时点缩小仓位**——即两段横截面少于 10 个合约的时期，因为每侧持有 5 个需要 10 个标的，而面板在第一段只有 5 个、第二段只有 8 个。
+# - **`top-3 a side` 在 93 个时点缩小仓位**——仅发生在只有 5 个合约的时期。面板有 8 个合约时，`min(3, 4)` 等于 3，因此每侧持有 3 个的组合能按名称填满。
+# - 分位数组规则按当前报价合约的比例取样，没有固定宽度可低于，因此不受此限制影响。
 #
-# The counts are the same for all four labels: every one predicts on the same eight-hour decision
-# grid, and `fwd_ret_24h` differs only in how long a position is then held, not in when it is
-# opened. `fwd_ret_24h` has 2,187 decisions to the others' 2,189, which is its longer horizon
-# retiring the last two of each fold.
+# 四个标签的计数相同：它们都在相同的八小时决策网格上预测；`fwd_ret_24h` 只改变持仓时长，不改变开仓时点。`fwd_ret_24h` 有 2,187 个决策，其他标签有 2,189 个，因为较长的预测期会移除每折最后两个时点。
 #
-# This is a caveat on reading the table, not a defect in the results. Within a label every
-# configuration met the same cross-section on the same dates, so the comparison between rows holds
-# even where the name overstates the book.
+# 这是解读表格时的注意事项，而非结果缺陷。同一标签下的所有配置在相同日期使用相同横截面，因此即使规则名称高估了实际持仓规模，各行之间仍可比较。
 
 # %% [markdown]
-# ### The spread the baseline produces
+# <a id="the-spread-the-baseline-produces"></a>
 #
-# One panel per label, one distribution per entry rule, over every configuration that label
-# declared. The zero line is the reference: a point below it is a configuration whose ranking,
-# traded equally weighted and charged the declared costs and the funding it actually paid, lost
-# money over the validation period.
+# ### 基准结果的分布
 #
-# Read the *width* rather than the extreme. Every configuration in a panel saw the same contracts
-# over the same timestamps, so the spread within a panel is what changing the model does at fixed
-# sizing, and it is the quantity the later stages have to beat to be worth their extra machinery.
-# A panel's highest point is the largest of many draws, and how much of it is the draw rather than
-# the model is what [`19_strategy_analysis`](19_strategy_analysis.ipynb) accounts for.
+# 每个标签一个面板，每种入场规则一个分布，包含该标签声明的所有配置。零线是参照：零线以下的点表示某个配置按其排序构建等权组合，并扣除声明成本和实际支付的资金费率后，在验证期内亏损。
+#
+# 应关注分布*宽度*而非极值。同一面板中的所有配置都在相同时间戳处理相同合约，因此面板内的分布范围反映固定仓位规模时改变模型所带来的影响；后续阶段必须超过这一水平，额外的复杂度才值得。面板最高点是多次抽样中的最大值，其中有多少来自抽样而非模型本身，将由 [`19_strategy_analysis`](19_strategy_analysis.ipynb) 处理。
 
 # %%
 panel_labels = [label for label in labels if results.filter(pl.col("label") == label).height]
@@ -1015,39 +767,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 6. What to notice
+# <a id="6-what-to-notice"></a>
 #
-# **An equal-weight baseline is a measuring instrument, not a candidate.** It exists so that the
-# stages after it can change exactly one thing and attribute the difference. Sizing changes in
-# `14_portfolio_management`, the cost assumption in [`16_costs`](16_costs.ipynb), an exit overlay
-# in [`15_risk_management`](15_risk_management.ipynb) - each against the same rankings, the same
-# timestamps and the same funding. A comparison that changes the model *and* the sizing measures
-# neither.
+# ## 6. 观察要点
 #
-# **The funding settlement is inside the identity, which is what makes the later comparisons
-# possible.** Nothing here reconstructs the equity curve afterwards to add funding on top. Had it
-# done so, the registered return and the funding-adjusted return would be two different series
-# with one hash between them, and every downstream stage would have to be told which one it was
-# reading. Because the settlement happens in the engine, the registered return, the turnover and
-# the drawdown all describe the same book.
+# **等权基准是测量工具，而非候选策略。**它的作用是让后续阶段每次只改变一项因素，从而归因差异。仓位规模在 `14_portfolio_management` 中变化，成本假设在 [`16_costs`](16_costs.ipynb) 中变化，退出覆盖规则在 [`15_risk_management`](15_risk_management.ipynb) 中变化；三者都使用相同排序、相同时间戳和相同资金费率。若同时改变模型*和*仓位规模，就无法判断差异来自哪一项。
 #
-# **A grid member the cross-section cannot fill is a declaration problem, not a result.** The
-# ten-a-side rule is in `setup.yaml` and is never run, and the count of what was requested against
-# what executed is in the notebook for that reason. The alternative - letting the engine take
-# whatever names are available and calling it a ten-a-side book - produces a result that is
-# reported under a name it does not match.
+# **资金费率结算被纳入结果标识，因此后续比较才成立。**此处不会在生成权益曲线后再补加资金费率。若这样做，登记收益和资金费率调整后收益会成为两个不同序列，却共享同一个哈希；下游每个阶段都必须额外判断读取的是哪一个。由于结算在引擎内部完成，登记的收益、换手率和回撤都描述同一个组合。
 #
-# **Two folds, and a cross-section under twenty.** Each Sharpe above is estimated from two
-# validation years on a panel that starts thinner than it ends. The spread within a panel is
-# therefore wide for reasons that have nothing to do with the models, and a difference of the
-# same size as that spread is not evidence of anything.
+# **横截面无法填满的网格项属于声明问题，而非回测结果。**`setup.yaml` 中的每侧 10 个合约规则不会运行，因此 notebook 会记录请求数量与实际执行数量。另一种做法是让引擎按可用数量持仓、却仍称之为每侧 10 个合约；这样会产生名实不符的结果。
 #
-# **Known limitations.** The baseline charges a flat commission and slippage to every contract,
-# while the fee schedule this exchange publishes separates the largest contracts from the rest;
-# `16_costs` is where that assumption is varied rather than assumed away. Positions are held for
-# exactly the label horizon with no exit condition, which `15_risk_management` relaxes. And every
-# number here is measured on the validation folds, which the case study has read many times by the
-# time it reaches this notebook.
+# **只有两个折，横截面也不足 20 个合约。**上方每个 Sharpe 都基于两个验证年份估计，而且面板在样本初期比末期更窄。因此，面板内的分布较宽可能与模型无关；差异若与该分布范围相当，就不能视为有效证据。
 #
-# **Next**: [`14_portfolio_management`](14_portfolio_management.ipynb) keeps the rankings and the
-# entry rules fixed and varies how much capital each admitted position gets.
+# **已知局限。**基准对所有合约收取统一佣金和滑点，而交易所公布的费率表会区分最大型合约与其他合约；`16_costs` 会改变该假设并进行评估，而非将其视为事实。仓位严格持有标签预测期，没有退出条件；`15_risk_management` 会放宽这一设定。此外，案例研究运行到本 notebook 时，验证折已被反复查看多次，因此此处所有数值都来自多次查看过的验证数据。
+#
+# **下一步**：[`14_portfolio_management`](14_portfolio_management.ipynb) 保持排序和入场规则不变，调整分配给每个入选仓位的资金规模。

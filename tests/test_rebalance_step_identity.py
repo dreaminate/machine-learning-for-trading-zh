@@ -1,12 +1,8 @@
-"""The step a run trades at is the step its identity records.
+"""回测实际采用的交易步长，必须与其身份记录的步长相同。
 
-`labels.rebalance_step` composes with the declared cadence to decide which slots are traded,
-so it belongs to the spec that is hashed. While it lived only in setup.yaml, two runs of one
-configuration at different steps hashed identically and the second was skipped as already
-registered - the registry kept the first run's numbers under a spec that never named the
-parameter that produced them.
+`labels.rebalance_step` 会与声明的交易频率共同决定哪些时点进行交易，因此必须写入参与哈希的规格。此前它只保存在 setup.yaml 中，同一配置采用不同步长的两次运行会生成相同哈希，第二次运行也会因“已登记”而跳过；注册表因此在一个未记录实际交易参数的规格下保留了第一次运行的结果。
 
-ml4t/agent-workspace#1005.
+ml4t/agent-workspace#1005。
 """
 
 from __future__ import annotations
@@ -18,18 +14,14 @@ import polars as pl
 import pytest
 
 # ---------------------------------------------------------------------------
-# The step is part of the identity it decides (ml4t/agent-workspace#1005)
+# step 必须纳入由其决定的身份中（ml4t/agent-workspace#1005）
 # ---------------------------------------------------------------------------
 
 
 def test_a_declared_step_reaches_the_registered_spec() -> None:
-    """A run at a different step must hash differently, or the corrected run is skipped.
+    """不同步长的运行必须具有不同哈希，否则修正后的运行会被跳过。
 
-    The step decides which slots are traded and therefore every metric recorded, so two runs
-    of one configuration at different steps are two different runs. Before the step entered
-    `strategy.rebalance` they hashed identically and the second was dropped as already
-    registered, keeping the first run's numbers under a spec that did not name the parameter
-    that produced them.
+    步长决定哪些时点交易，因此也决定每项记录指标；同一配置采用不同步长就属于两次不同运行。在步长写入 `strategy.rebalance` 之前，两次运行的哈希完全相同，第二次会因“已登记”而被跳过，导致首次结果留存在未声明生成参数的规格下。
     """
     from case_studies.utils.backtest_loaders import (
         declared_rebalance_step,
@@ -65,10 +57,9 @@ def test_a_declared_step_reaches_the_registered_spec() -> None:
 
 
 def test_an_undeclared_step_leaves_the_spec_byte_identical() -> None:
-    """A case study that declares no step for a label keeps the identity it already has.
+    """案例研究若未为某标签声明步长，就应保留原有身份。
 
-    The same rule `cadence_for` follows: the key appears only where the parameter is
-    load-bearing, so nothing already registered is orphaned by this change.
+    `cadence_for` 也遵循相同规则：只有当参数会影响运行时，规格中才会出现该键，因此此次改动不会使任何已登记记录变成孤儿记录。
     """
     from case_studies.utils.backtest_loaders import declared_rebalance_step
 
@@ -76,17 +67,15 @@ def test_an_undeclared_step_leaves_the_spec_byte_identical() -> None:
 
 
 def test_execution_reads_the_recorded_step_not_the_editable_file() -> None:
-    """The spec is the record of what ran, so execution takes the step from it.
+    """规格记录实际运行内容，因此执行时应从规格中读取步长。
 
-    setup.yaml is mutable and the spec is not. While execution read setup.yaml, a run could
-    hash one step and trade another: edit the file after the spec is built and the registry
-    keeps a spec that names a step nothing used.
+    setup.yaml 可以修改，规格则不可变。若执行阶段读取 setup.yaml，就可能发生哈希采用一个步长、实际交易使用另一个步长：在构建规格后修改文件，注册表便会保存一个声明了实际从未使用步长的规格。
     """
     from case_studies.utils.backtest_loaders import resolved_rebalance_step
 
-    # The spec wins over whatever setup.yaml currently says.
+    # 以规格为准，而非当前 setup.yaml 中的设置。
     assert resolved_rebalance_step({"step": 7}, "nasdaq100_microstructure", "fwd_ret_15m") == 7
-    # A spec written before the step entered the identity falls back to the declaration.
+    # 对于 step 纳入身份之前写入的规格，回退到当前声明值。
     assert resolved_rebalance_step({}, "nasdaq100_microstructure", "fwd_ret_15m") == 1
     assert resolved_rebalance_step(None, "cme_futures", "fwd_ret_21d") == 3
 
@@ -95,7 +84,7 @@ def test_execution_reads_the_recorded_step_not_the_editable_file() -> None:
 
 
 # ---------------------------------------------------------------------------
-# A unit step is the absence of a step (ml4t/agent-workspace#1028)
+# 单位步长应等同于未指定步长（ml4t/agent-workspace#1028）
 # ---------------------------------------------------------------------------
 
 
@@ -121,35 +110,19 @@ def _spec(step: int | None) -> dict:
 
 
 class TestAUnitStepIsNotNormalizedAway:
-    """`step: 1` stays in the identity, and this records the measurement that says it must.
+    """`step: 1` 必须保留在身份中，本测试记录了这一要求的实测依据。
 
-    Public `83141459` made `strategy.rebalance.step` a hash input after 21,995 backtests had
-    been registered without it, so every one of those rows resolves to a different hash than
-    the next run computes and a sweep re-run in any completed case study stops on `a changed
-    population named '<name>' must explicitly supersedes <hash>` (ml4t/agent-workspace#1028).
+    公共提交 `83141459` 将 `strategy.rebalance.step` 纳入哈希，但当时已有 21,995 个回测未包含此项。于是这些记录的哈希与下次运行计算的哈希都不同，任何已完成案例研究一旦重跑扫描，就会因 `a changed population named '<name>' must explicitly supersedes <hash>` 而停止（ml4t/agent-workspace#1028）。
 
-    The obvious repair is to drop `step: 1` before hashing, the way `signal.direction ==
-    "long_only"` is dropped just above: `gather_every(1)` returns the schedule unchanged, so
-    `step: 1` and no step describe the same traded decisions, and it recovers 16,423 of the
-    21,995 rows while invalidating none.
+    一个显而易见的修复方案是在哈希前移除 `step: 1`，就像上方会移除 `signal.direction == "long_only"` 一样：`gather_every(1)` 会原样返回日程，因此 `step: 1` 与未设置 step 时代表相同的交易决策；这样能恢复 21,995 条记录中的 16,423 条，且不会使其余记录失效。
 
-    **It is unsound, and the reason is not obvious enough to leave unwritten.** A legacy spec
-    carries no step but did not execute at step 1 - it executed at whatever `setup.yaml`
-    declared when it ran, which for `cme_futures/fwd_ret_21d` is 3, for `sp500_options` 5 and
-    for `fx_pairs/fwd_ret_21d` 21. Drop the explicit default and a *future* spec at step 1
-    hashes to those rows, is served from the registry as already registered, and reports
-    step-3 numbers under a step-1 request. That is ml4t/agent-workspace#1005 exactly, arrived
-    at from the other side, and it is silent.
+    **这样做并不可靠，且原因必须明确记录。** 旧规格未携带 step，但其实际运行步长并非 1，而是运行时 `setup.yaml` 声明的值：`cme_futures/fwd_ret_21d` 为 3，`sp500_options` 为 5，`fx_pairs/fwd_ret_21d` 为 21。若移除显式默认值，*未来*使用 step 1 的规格就会与这些记录产生相同哈希，被注册表视为已登记，并在 step 1 请求下返回 step 3 的数值。这正是从另一角度重现 ml4t/agent-workspace#1005，而且不会发出提示。
 
-    5,572 rows across `cme_futures`, `crypto_perps_funding`, `fx_pairs` and `sp500_options`
-    are in that ambiguous state. The sound repair is to record each legacy row's executed step
-    in its spec and rehash - which is what `preset_path` did - but 5,570 of those rows are
-    members of 848 official populations whose own identity is the hash of their member list,
-    so it cannot be done without rewriting that lineage. #1028 carries the disposition.
+    `cme_futures`、`crypto_perps_funding`、`fx_pairs` 和 `sp500_options` 中有 5,572 条记录处于这种有歧义的状态。可靠的修复方式是在规格中记录每条旧记录的实际执行步长并重新计算哈希——`preset_path` 已采用这一方式——但其中 5,570 条记录属于 848 个正式总体，而这些总体自身的身份就是其成员清单的哈希，因此若不重写沿袭关系，就无法完成修复。#1028 记录了最终处理方式。
     """
 
     def test_a_unit_step_is_part_of_the_identity(self) -> None:
-        """Not normalized away: a legacy spec with no step may have traded at any step."""
+        """不得将单位步长标准化掉：未记录 step 的旧规格可能采用任意步长交易。"""
         from case_studies.utils.registry.specs import backtest_hash_from_parts
 
         assert backtest_hash_from_parts("pred123", _spec(1)) != backtest_hash_from_parts(
@@ -164,10 +137,9 @@ class TestAUnitStepIsNotNormalizedAway:
         )
 
     def test_two_non_unit_steps_stay_distinct(self) -> None:
-        """The half of #1005 that any repair here has to preserve.
+        """任何修复方案都必须保留 #1005 所涉及的这一部分。
 
-        A corrected step must move the identity, or the corrected run hashes to the rows it
-        was written to replace and is skipped as already registered.
+        修正后的步长必须改变身份，否则修正后的运行会与其要替代的记录产生相同哈希，并作为已登记运行而被跳过。
         """
         from case_studies.utils.registry.specs import backtest_hash_from_parts
 
@@ -180,29 +152,18 @@ class TestAUnitStepIsNotNormalizedAway:
 
 
 # ---------------------------------------------------------------------------
-# The step reaches the identity only through `label=` (ml4t/agent-workspace#1028)
+# step 只有通过 `label=` 才会写入身份（ml4t/agent-workspace#1028）
 # ---------------------------------------------------------------------------
 
 
 class TestAnUnlabelledSpecCannotBeBuiltWhereAStepIsDeclared:
-    """A spec a caller can build must hash to the identity the run registers.
+    """调用方能够构建的规格，其哈希必须与运行登记时的身份一致。
 
-    `build_backtest_spec` emits `strategy.rebalance.step` only when a label resolves one,
-    while `run_backtest` stamps the declared step onto whatever spec it is handed. So the
-    same backtest has two identities - one for a caller that named its label and one for a
-    caller that did not - and only the first is ever registered.
+    `build_backtest_spec` 只有在标签能解析出 step 时才会输出 `strategy.rebalance.step`；而 `run_backtest` 会将已声明的 step 加盖到收到的任意规格上。因此，同一次回测会产生两个身份：调用方提供标签时一个，不提供标签时另一个；但实际只会登记前者。
 
-    That is not theoretical. `us_firm_characteristics/11_backtest` built its sweep specs
-    without a label, pre-hashed them to decide what to skip, and then handed each one to
-    `run_backtest`, which stamped the step before registering. Measured against that case
-    study's registry on 2026-09-07: **2,276 of 2,276 registered baseline rows** hash to
-    something the notebook's own skip check never computes, so a re-run recomputes every one
-    of them.
+    这并非理论问题。`us_firm_characteristics/11_backtest` 构建扫描规格时没有传入标签，便预先计算哈希以决定是否跳过，之后才将规格交给 `run_backtest`；而后者会在登记前加盖 step。2026-09-07 对该案例研究注册表的测量显示：**2,276 条基准记录中的 2,276 条**所用哈希，笔记本自身的跳过检查都不会计算，因此重跑时会将每条记录都重新计算。
 
-    The fleet's 21,117 pre-key rows that #1028 was filed on are gone - every registry was
-    re-swept 2026-09-06/07 and all 15,152 rows now carry the key - so the step stays in the
-    identity exactly as `83141459` put it. What is fixed here is the half that survives the
-    re-sweep: the key is emitted conditionally, and the condition is an argument.
+    #1028 提出时整个代码库中尚未包含该键的 21,117 条记录现已全部处理：每个注册表均已在 2026-09-06/07 重新扫描，全部 15,152 条现存记录都带有该键。因此，step 会继续像 `83141459` 要求的那样纳入身份。本测试修复的是重新扫描后仍然存在的问题：该键按条件输出，而该条件由参数决定。
     """
 
     def _prices(self):
@@ -219,7 +180,7 @@ class TestAnUnlabelledSpecCannotBeBuiltWhereAStepIsDeclared:
         )
 
     def test_a_case_study_declaring_a_step_refuses_an_unlabelled_call(self) -> None:
-        """The refusal is the fix: the divergent spec can no longer be built."""
+        """通过拒绝调用解决问题：不再允许构建会产生身份分歧的规格。"""
         from case_studies.utils.backtest_loaders import get_backtest_config
         from case_studies.utils.backtest_presets import build_backtest_spec
 
@@ -234,12 +195,9 @@ class TestAnUnlabelledSpecCannotBeBuiltWhereAStepIsDeclared:
             )
 
     def test_the_stamping_run_backtest_applies_does_not_move_a_labelled_specs_hash(self) -> None:
-        """The contract behind the refusal, stated as the identity it protects.
+        """以该拒绝所保护的身份规则，明确其背后的约定。
 
-        `run_backtest` setdefaults the declared step onto the spec before it hashes and
-        registers. On a spec built with a label that is a no-op; on one built without a
-        label it moves the hash, which is how a pre-hashing caller ends up planning an
-        identity nothing registers.
+        `run_backtest` 会在计算哈希和登记前，将已声明的 step 设为规格默认值。对于带标签构建的规格，这一步不会产生变化；对于未带标签的规格，该操作会改变哈希，导致调用方预先规划了一个无人登记的身份。
         """
         from case_studies.utils.backtest_loaders import (
             declared_rebalance_step,
@@ -266,12 +224,11 @@ class TestAnUnlabelledSpecCannotBeBuiltWhereAStepIsDeclared:
         )
         planned = backtest_hash_from_parts("pred123", serializable_backtest_spec(spec))
 
-        # Exactly what `run_backtest` does to the spec before it registers.
+        # 与 `run_backtest` 登记规格前执行的操作完全一致。
         spec["strategy"]["rebalance"].setdefault("step", declared)
         assert backtest_hash_from_parts("pred123", serializable_backtest_spec(spec)) == planned
 
-        # The control: without the step the same stamping moves the identity, which is the
-        # divergence the refusal above makes unreachable.
+        # 对照情况：未指定 step 时，同一加盖操作会改变身份；上方的拒绝逻辑正是为了避免这种分歧。
         unlabelled = copy.deepcopy(spec)
         unlabelled["strategy"]["rebalance"].pop("step")
         assert (

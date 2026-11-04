@@ -1,4 +1,4 @@
-"""FX pairs loader."""
+"""外汇货币对数据加载器。"""
 
 from typing import Literal
 
@@ -10,20 +10,20 @@ from utils.data_quality import apply_max_symbols
 
 
 def list_fx_pairs(frequency: Literal["daily", "4h"] = "daily") -> list[str]:
-    """List currency pairs available in the local data store.
+    """列出本地数据存储中可用的货币对。
 
-    Args:
-        frequency: Which parquet to probe (``"daily"`` or ``"4h"``). Defaults
-            to ``"daily"`` — the universe is identical across frequencies.
+    参数：
+        frequency: 指定检查 ``"daily"`` 或 ``"4h"`` parquet；默认
+            ``"daily"``。不同频率的标的池相同。
 
-    Returns:
-        Sorted list of OANDA pair codes (e.g., ``["AUD_JPY", ..., "USD_JPY"]``).
+    返回：
+        已排序的 OANDA 货币对代码列表，例如 ``["AUD_JPY", ..., "USD_JPY"]``。
 
-    Raises:
-        DataNotFoundError: If the relevant parquet is missing.
-        ValueError: If ``frequency`` is not one of the supported values.
+    异常：
+        DataNotFoundError: 相关 parquet 缺失时抛出。
+        ValueError: ``frequency`` 不在支持范围内时抛出。
 
-    Example:
+    示例：
         >>> list_fx_pairs()[:3]
         ['AUD_JPY', 'AUD_NZD', 'AUD_USD']
     """
@@ -48,27 +48,27 @@ def load_fx_pairs(
     end_date: str | None = None,
     max_symbols: int = 0,
 ) -> pl.DataFrame:
-    """Load FX OHLCV data from OANDA.
+    """从 OANDA 加载外汇 OHLCV 数据。
 
-    Args:
-        frequency: Data frequency - "daily" or "4h" (default: "4h")
-        pairs: Optional list of currency pairs (e.g., ["EUR_USD", "GBP_USD"])
-        start_date: Optional start date (YYYY-MM-DD format)
-        end_date: Optional end date (YYYY-MM-DD format)
-        max_symbols: Limit to N random pairs (0 = all). Seed-deterministic.
+    参数：
+        frequency: 数据频率，可取 ``"daily"`` 或 ``"4h"``，默认 ``"4h"``。
+        pairs: 可选货币对列表，例如 ``["EUR_USD", "GBP_USD"]``。
+        start_date: 可选起始日期，格式为 YYYY-MM-DD。
+        end_date: 可选结束日期，格式为 YYYY-MM-DD。
+        max_symbols: 最多保留 N 个随机抽取的货币对；0 表示全部。抽样结果由种子确定。
 
-    Returns:
-        DataFrame with columns: timestamp, symbol, open, high, low, close, volume
+    返回：
+        包含 timestamp、symbol、open、high、low、close、volume 的 DataFrame。
 
-    Available pairs (20):
-        Majors: EUR_USD, GBP_USD, USD_JPY, USD_CHF
-        Commodity: AUD_USD, USD_CAD, NZD_USD
-        Crosses: EUR_GBP, EUR_JPY, EUR_CHF, EUR_CAD, EUR_AUD,
+    可用货币对（20 个）：
+        主要货币对：EUR_USD, GBP_USD, USD_JPY, USD_CHF
+        商品货币对：AUD_USD, USD_CAD, NZD_USD
+        交叉盘：EUR_GBP, EUR_JPY, EUR_CHF, EUR_CAD, EUR_AUD,
                  GBP_JPY, GBP_CHF, GBP_AUD, AUD_JPY, CHF_JPY,
                  CAD_JPY, NZD_JPY, AUD_NZD
 
-    Note:
-        Requires OANDA_API_KEY environment variable for download.
+    说明：
+        下载时需要 ``OANDA_API_KEY`` 环境变量。
     """
     path = ML4T_DATA_PATH / "fx" / "market" / f"{frequency}.parquet"
     if not path.exists():
@@ -84,7 +84,7 @@ def load_fx_pairs(
     tz = ts_type.time_zone if isinstance(ts_type, pl.Datetime) else None
 
     def _ts_literal(date_str: str) -> pl.Expr:
-        """Build a literal matching the column's dtype (preserves timezone if present)."""
+        """构建与列的数据类型匹配的字面量；若有时区则保留。"""
         if ts_type == pl.Date:
             return pl.lit(date_str).str.to_date()
         lit = pl.lit(date_str).str.to_datetime()
@@ -98,10 +98,10 @@ def load_fx_pairs(
         if ts_type == pl.Date:
             lf = lf.filter(pl.col("timestamp") <= _ts_literal(end_date))
         else:
-            # Include the entire end_date for intraday: timestamp < end_date+1day
+            # 日内数据纳入 end_date 当日全部记录，即 timestamp < end_date+1day
             lf = lf.filter(pl.col("timestamp") < _ts_literal(end_date) + pl.duration(days=1))
 
-    # Normalize daily data to Date type (post-filter so parquet pushdown works on raw type)
+    # 筛选后将日频数据统一为 Date，使 parquet 可在原始类型上执行下推
     if frequency == "daily" and ts_type != pl.Date:
         lf = lf.with_columns(pl.col("timestamp").cast(pl.Date))
 

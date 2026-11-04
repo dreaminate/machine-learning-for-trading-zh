@@ -28,23 +28,18 @@ def _validation_folds(validation_spec: Mapping[str, Any]) -> list[dict[str, Any]
 
 
 def widest_label_buffer(case_study: str, setup: Mapping[str, Any]) -> tuple[str, str]:
-    """Return the widest buffer any of a case study's labels declares, and whose it is.
+    """返回案例研究的标签中声明的最大缓冲区及其所属标签。
 
-    The holdout fold is one fold. A fold-scoped temporal artifact carries a single set of
-    boundaries per fold id, and a fold-fitted feature's ``train_end`` is what that feature
-    knows, so the fold's geometry has to be the same whichever label a model is later fitted
-    on. That leaves one question: which buffer.
+    holdout 折只有一个。按折划分的时间特征制品会为每个折 ID 保存一组边界，而折内拟合特征只知道自己的
+    ``train_end``；因此，无论之后使用哪个标签拟合模型，折的几何设置都必须一致。这样剩下的问题只有一个：采用哪个缓冲区。
 
-    It is the widest, and the narrow ones are unsafe rather than merely tighter. A fold built
-    on a one-day buffer and handed to a twenty-one-day model gives that model training rows
-    whose features were fitted on data twenty sessions past its own ``train_end`` - the leak
-    the buffer exists to prevent, arriving through the feature instead of the label. The
-    widest buffer costs the shorter-horizon models a longer gap than they need, which is the
-    conservative direction and, on the case studies measured, twenty sessions out of thousands.
+    应采用最大的缓冲区；较小的并非只是更严格，而是不安全。若某折按一天的缓冲区构建，却交给一个 21 天模型，
+    该模型训练行的特征就会基于其 ``train_end`` 之后 20 个交易时段的数据拟合——缓冲区本要防止的泄漏，
+    现在通过特征而非标签进入。最大缓冲区会让短期限模型承受超出所需的更长间隔，这是保守的方向；
+    在已测量的案例研究中，代价是数千个时段中的 20 个。
 
-    Labels are read from ``labels.primary`` and ``labels.variants`` and resolved through
-    :func:`utils.artifact_specs.resolve_label_buffer`, so a label carrying its own spec
-    artifact still wins over the setup block.
+    标签从 ``labels.primary`` 和 ``labels.variants`` 读取，并通过 :func:`utils.artifact_specs.resolve_label_buffer` 解析；
+    因此若标签带有自己的规格制品，该制品中的设置优先于 setup 区块。
     """
     from utils.artifact_specs import resolve_label_buffer, resolve_label_buffer_unit
     from utils.cv_splits import normalize_label_buffer
@@ -65,12 +60,10 @@ def widest_label_buffer(case_study: str, setup: Mapping[str, Any]) -> tuple[str,
         span = pd.Timedelta(normalize_label_buffer(buffer))
         if widest is None or span > widest[0]:
             widest = (span, str(buffer), name)
-    # "Widest" is decided by comparing the declared durations as timedeltas, which only
-    # answers the question when every label counts the same thing. 21 sessions and 21
-    # calendar days are not the same span, and reading both as timedeltas ranks them
-    # equal, so a mixed declaration would seal the holdout on whichever label happened to
-    # sort first. Refuse rather than pick: no case study declares a mix today, and the
-    # fix when one does is to compare on a common axis, not to keep guessing.
+    # “最大”通过将已声明时长转换为 timedelta 后比较来确定；只有所有标签按相同单位计数时，这种方法才成立。
+    # 21 个交易时段与 21 个日历日并非相同长度，但转换为 timedelta 后会被视为相同，因此混合单位的声明会根据排序顺序
+    # 恰好选中某个标签来封存 holdout。此处选择拒绝而不是猜测：目前没有案例研究声明混合单位；若将来出现，
+    # 应将它们转换到共同的刻度上比较，而不是继续猜。
     if len(set(units.values())) > 1:
         by_unit = {
             unit: sorted(n for n, u in units.items() if u == unit) for unit in set(units.values())
@@ -90,14 +83,12 @@ def widest_label_buffer(case_study: str, setup: Mapping[str, Any]) -> tuple[str,
 
 
 def _boundary_iso(moment: pd.Timestamp) -> str:
-    """Render a fold boundary the way the panel it describes carries its dates.
+    """按面板实际存储日期的方式呈现折边界。
 
-    A midnight boundary is a date, and writing it as `2023-11-29T00:00:00` says the panel
-    has a time of day that it does not. Every daily panel stores its dates as `Date`, and
-    Polars reads a full ISO datetime into `Date` as null rather than truncating it, so the
-    datetime rendering could not be read back by the consumer it was written for. The time
-    is kept when there is one - `crypto_perps_funding` and `nasdaq100_microstructure` are
-    intraday and their boundaries are not midnight.
+    午夜边界代表日期；将其写成 `2023-11-29T00:00:00` 会错误地暗示面板还记录了具体时刻。所有日频面板都以 `Date`
+    存储日期，而 Polars 将完整的 ISO 日期时间读取为 `Date` 时会得到 null，不会自动截断。因此，这种日期时间格式无法被
+    目标读取方重新读入。若边界带有时刻则保留它——`crypto_perps_funding` 和 `nasdaq100_microstructure` 是日内数据，
+    其边界不是午夜。
     """
     if moment.time() == dt_time(0, 0):
         return moment.date().isoformat()
@@ -105,18 +96,15 @@ def _boundary_iso(moment: pd.Timestamp) -> str:
 
 
 def _on_panel_clock(moment: pd.Timestamp, zone: Any) -> pd.Timestamp:
-    """Read a boundary on the clock the panel keeps its own observations on.
+    """按面板自身观测所用的时区读取边界。
 
-    ``evaluation.holdout_start`` is a date, and a date is not a moment until something says
-    which clock it is read on. The fold boundaries are moments, taken from the panel, so an
-    intraday panel carries them tz-aware; pandas then refuses to compare the two rather than
-    assuming a zone, and the derivation raises ``Cannot compare tz-naive and tz-aware
-    timestamps`` before it computes anything. Every daily case study escaped it because its
-    panel is tz-naive, which is why this surfaced first on ``crypto_perps_funding``.
+    ``evaluation.holdout_start`` 是一个日期；只有指定了读取它所依据的时区，日期才对应某个时刻。折边界是从面板取得的时刻，
+    所以日内面板会为它们保留时区信息。Pandas 会拒绝比较二者，而不会擅自假定时区，因此推导过程会在计算前抛出
+    ``Cannot compare tz-naive and tz-aware timestamps``。所有日频案例研究都未触发此问题，因为它们的面板没有时区信息；
+    这也是为什么该问题最先在 ``crypto_perps_funding`` 中出现。
 
-    Localizing rather than converting is what keeps the declaration meaning what it says: the
-    window is declared in the calendar the case study trades on, so 2024-01-01 is midnight on
-    that calendar and not midnight UTC shifted into it.
+    采用本地化而非时区转换，才能保持声明本来的含义：窗口以案例研究进行交易所用的日历声明，因此 2024-01-01 是该日历中的
+    午夜，而不是将 UTC 午夜转换到该时区之后的时间。
     """
     if zone is None or moment.tzinfo is not None:
         return moment
@@ -131,39 +119,26 @@ def build_holdout_cv(
     label: str | None = None,
     train_start_floor: Any | None = None,
 ) -> dict[str, Any]:
-    """Derive the one holdout CV interval that retrains the selected validation configuration.
+    """推导一个 holdout 交叉验证区间，用于重新训练选定的验证配置。
 
-    The holdout window is not a choice. It is ``evaluation.holdout_start`` and
-    ``evaluation.holdout_end`` from the case study's own ``setup.yaml``, read here through
-    :func:`case_studies.utils.cv_window.canonical_window` so this derivation and the window a
-    backtest is sliced to cannot disagree.
-    :func:`case_studies.research.models.locked_holdout_split` checks it again at execution.
+    holdout 窗口不可自行选择，而是案例研究在 ``setup.yaml`` 中声明的 ``evaluation.holdout_start`` 和
+    ``evaluation.holdout_end``。此处通过 :func:`case_studies.utils.cv_window.canonical_window` 读取，
+    以确保本推导与回测截取的窗口一致。执行时，:func:`case_studies.research.models.locked_holdout_split` 会再次检查。
 
-    The training interval is the whole history available before that window, which is
-    ``min(train_start)`` across the validation folds and never one fold's own start.
-    :func:`utils.cv_splits.earliest_train_start` reads it from the windows, and this calls
-    it rather than repeating it - a read that stays correct across the fold-order change in
-    ml4t-diagnostic 0.1.4, where indexing the list would have silently changed which fold it
-    landed on.
+    训练区间是该窗口之前可用的全部历史，即对所有验证折取 ``min(train_start)``，而不是某一折自身的起点。
+    :func:`utils.cv_splits.earliest_train_start` 会从各窗口中读取该值；此处调用它而不是重复实现，
+    以兼容 ml4t-diagnostic 0.1.4 中折顺序的变化，避免通过列表下标读取时悄悄选错折。
 
-    ``train_start_floor`` bounds that below, and exists because "the whole history available"
-    is a claim about the FEATURES, not about the calendar. A configuration fitted on fold-scoped
-    model-based features has no history before the fold that produced them: stage 04 emits each
-    fold over a rolling window, so on sp500_equity_option_analytics the deriver asks for
-    2017-01-05..2020-12-16 and the artifact's holdout fold begins 2019-01-02, leaving 495 of 977
-    training dates covered. Fitting the other 482 on null columns is not the configuration that
-    was ranked - every validation fold saw a fully populated three-year window - so the holdout
-    would evaluate an estimator nobody selected. Clamping to the producer's geometry applies the
-    same rule correctly rather than contradicting it: take everything available, where available
-    is what the features actually span. Families with no fold-scoped features supply no floor and
-    are unaffected.
+    ``train_start_floor`` 为训练起点设置下限，因为“全部可用历史”描述的是*特征*而非日历。使用按折划分的模型特征拟合的配置，
+    无法使用生成这些特征的折之前的历史：第 04 阶段按滚动窗口为每一折生成特征。因此，在 sp500_equity_option_analytics 中，
+    推导器请求 2017-01-05 至 2020-12-16 的数据，而制品中的 holdout 折从 2019-01-02 开始，977 个训练日期中只有 495 个
+    覆盖在内。若对其余 482 个日期使用空列拟合，就不是当初排名选出的配置——每个验证折都使用了完整的三年窗口——
+    因此 holdout 会评估一个从未被选中的估计器。将起点限制在特征生成方的几何范围内，正是正确应用同一规则，而不是与之矛盾：
+    取全部可用数据，其中“可用”由特征实际覆盖的范围决定。没有按折划分特征的模型族不提供起点下限，也不受影响。
 
-    Training ends one label buffer before the holdout opens, using the same buffer the
-    validation folds were built with. That gap is what stops the last training label's outcome
-    window from reaching into the holdout, which would train the holdout model on the period it
-    is meant to be judged against. The buffer is required rather than defaulted: a case study
-    that declares none has no basis for a gap, and a zero gap here is a leak rather than a
-    conservative choice.
+    训练区间在 holdout 开始前一个标签缓冲区结束，采用验证折所使用的同一缓冲区。该间隔可阻止最后一个训练标签的结果窗口
+    延伸到 holdout，从而避免用 holdout 评判的时段来训练 holdout 模型。缓冲区必须明确声明，不能使用默认值：
+    未声明缓冲区的案例研究没有依据设置间隔；此处间隔为零会导致泄漏，而非保守选择。
     """
     from case_studies.utils.artifact_digest import value_digest
     from case_studies.utils.causal import embargo_from_buffer, observation_step
@@ -192,65 +167,49 @@ def build_holdout_cv(
     observations = sorted({pd.Timestamp(str(value)) for value in timeline})
     if len(observations) < 2:
         raise ValueError("holdout CV derivation needs at least two observations to measure cadence")
-    # Every boundary below is compared against these observations, so they are what decides
-    # the clock. Resolved once, here, rather than at each comparison: a fold set and a window
-    # that reach this function on different clocks have to be reconciled in one place or the
-    # reconciliation is a thing to remember at four call sites.
+    # 以下每个边界都会与这些观测值比较，因此由它们决定使用哪个时区。此处只解析一次，而不是在每次比较时解析：
+    # 折集合和窗口若以不同的时区传入此函数，就必须在同一处协调；否则四个调用点都得各自记住如何协调。
     panel_zone = observations[0].tz
     train_start = _on_panel_clock(earliest_train_start(folds), panel_zone)
     floor_applied = None
     if train_start_floor is not None:
         floor = _on_panel_clock(pd.Timestamp(train_start_floor), panel_zone)
         if floor > train_start:
-            # Recorded, not silent: the clamp changes the training interval, so a reader of the
-            # spec has to be able to see that the window is the producer's and why.
+            # 需要记录，不能悄悄处理：截断会改变训练区间，因此规格的读者必须能看出窗口采用了生成方给出的边界及其原因。
             floor_applied = _boundary_iso(floor)
             train_start = floor
 
-    # Both resolvers fall back to setup.yaml's own labels block, and return None without it
-    # for every case study whose label carries no separate spec artifact - which is all nine
-    # for their primary label. Passing the setup is what makes the buffer resolvable at all.
+    # 两个解析器都会回退到 setup.yaml 自身的 labels 区块；若没有该区块，对于标签未携带单独规格制品的案例研究，
+    # 它们都会返回 None——九个案例研究的主标签都属于这种情况。传入 setup 后才能解析缓冲区。
     setup = load_setup_config(case_study)
-    # The case study's widest buffer, not the selected label's own. The fold-scoped temporal
-    # artifact carries one holdout fold whose features every label's holdout model is fitted
-    # on, so its boundary has to be label-independent, and the widest is the only choice that
-    # leaks for no label. `widest_label_buffer` carries the argument. The selected label still
-    # supplies the horizon check below, which this now satisfies by construction.
+    # 使用案例研究中最大的缓冲区，而不是所选标签自身的缓冲区。按折划分的时间制品仅包含一个 holdout 折，
+    # 所有标签的 holdout 模型都使用该折中的特征，因此其边界不能依赖标签；只有最大缓冲区能确保任何标签都不发生泄漏。
+    # `widest_label_buffer` 负责提供该参数。所选标签仍用于下方的期限检查，此设置按构造即可满足该检查。
     buffer, buffer_label = widest_label_buffer(case_study, setup)
     holdout_open = _on_panel_clock(pd.Timestamp(holdout_start), panel_zone)
     holdout_close = _on_panel_clock(pd.Timestamp(holdout_end), panel_zone)
-    # `evaluation.holdout_end` is a DATE, and a date on an intraday panel means the whole of that
-    # day. Parsed, it is that date at midnight, and every window filter downstream is
-    # `timestamp <= val_end`, so the final session sorts after the boundary and is dropped from
-    # the interval the holdout is evaluated over. `utils/modeling.py::_inclusive_end_of` says the
-    # same thing with a nanosecond sentinel; this says it with an observation the panel actually
-    # holds, which is what `train_end` already is and what makes the fold readable as a pair of
-    # settlements rather than one settlement and a fencepost.
+    # `evaluation.holdout_end` 是一个 DATE；对日内面板而言，日期表示当天的全部时段。解析后它是该日期的午夜，而下游的
+    # 每个窗口筛选条件都是 `timestamp <= val_end`，因此最后一个时段会排在这个边界之后，并被排除在 holdout 评估区间外。
+    # `utils/modeling.py::_inclusive_end_of` 用纳秒哨兵表达了相同含义；此处使用面板中实际存在的观测值，正如 `train_end`
+    # 本身也是观测值，这使折边界能读作两个实际观测时点，而不是一个实际观测时点加一个人为边界。
     #
-    # A daily panel is untouched by construction: its last observation of that date IS midnight,
-    # so the widening condition is false and the rendering does not move. That matters because
-    # this value is inside the hashed fold, so moving it changes the training identity every
-    # holdout refit registers under.
+    # 日频面板按构造不受影响：该日期的最后一个观测值就是午夜，因此扩展条件为假，边界格式也不会改变。这一点很重要，
+    # 因为该值包含在计算哈希的折中，移动它会改变每次 holdout 重新拟合登记时使用的训练身份。
     within_close = [value for value in observations if value.date() <= holdout_close.date()]
     if within_close and within_close[-1] > holdout_close:
         holdout_close = within_close[-1]
 
-    # Counted in OBSERVATIONS and stepped back along the panel's own dates, never subtracted as
-    # calendar time. `utils/cv_splits.py` already carries this bug's epitaph: "21D" as a
-    # pd.Timedelta is ~15 trading days, not 21, so a calendar subtraction leaves the last training
-    # label resolving inside the holdout - short, silent, and in the direction that looks fine.
-    # `generate_cv_splits` converts D-buffers to trading days for exactly this reason, and the
-    # causal resolver counts observations for the same one. This is the third construction of the
-    # same seal and it must agree with the other two.
-    # Measured against the panel's OWN cadence, not a per-unit default. Without observed_step
-    # embargo_from_buffer assumes a daily grid, which reads "1M" as 21 observations - correct on a
-    # daily panel and 21x too long on us_firm_characteristics' monthly one, where a month IS one
-    # observation. AGENTS.md records the mirror of this: "24H as one period on an eight-hour panel".
+    # 按观测值计数，并沿面板自身的日期向前回退，绝不按日历时间相减。`utils/cv_splits.py` 已记录过此错误的教训：
+    # 将 "21D" 作为 pd.Timedelta 约等于 15 个交易日，而非 21 个，因此按日历时间相减会使最后一个训练标签落入 holdout，
+    # 缓冲区因而偏短、没有明显报错，而且表面上看起来正常。`generate_cv_splits` 正是出于这个原因将 D 缓冲区换算为交易日，
+    # 因果解析器也按观测值计数。此处是第三处构造同一隔离边界的实现，必须与前两处保持一致。
+    # 必须根据面板自身的频率衡量，而不是使用每个单位的默认值。若没有 observed_step，embargo_from_buffer 会假定日频网格，
+    # 将 "1M" 解释为 21 个观测值；这对日频面板是正确的，但对 us_firm_characteristics 的月频数据就长了 21 倍，
+    # 因为那里每个月就是一个观测值。AGENTS.md 记录了相反方向的例子："24H as one period on an eight-hour panel"。
     cadence = observation_step(pd.DataFrame({"timestamp": observations}))
-    # A month has no fixed length, so it cannot be divided by an observation step and
-    # embargo_from_buffer refuses. Its other branch takes periods_per_year, which is COUNTED here
-    # off the same timeline rather than assumed: falling through to the per-unit defaults is what
-    # turns "1M" into 21 observations on a monthly panel where a month is one.
+    # 月份长度并不固定，因此不能除以观测步长，embargo_from_buffer 会拒绝这种换算。它的另一分支使用 periods_per_year；
+    # 此处根据同一时间线实际计数，而不是使用假设值：若落入按单位给出的默认值，就会把月频面板中的 "1M" 变成 21 个观测值，
+    # 但在月频面板中一个月就是一个观测值。
     span_years = (observations[-1] - observations[0]).days / 365.25
     periods_per_year = max(1, round(len(observations) / span_years)) if span_years > 0 else 1
     try:
@@ -260,10 +219,8 @@ def build_holdout_cv(
     if buffer_steps < 1:
         raise ValueError(f"label buffer {buffer!r} leaves no gap before the holdout window")
 
-    # A declared zero horizon - us_firm_characteristics dates each row by the month the return was
-    # earned, so "0D" - means the outcome is already realised at the observation and there is
-    # nothing for the buffer to cover. embargo_from_buffer divides by the value, so it must not be
-    # asked about zero rather than being asked and having its answer discarded.
+    # 声明的期限为零——us_firm_characteristics 按收益实现的月份为每行标注日期，因此 "0D" 意味着结果在观测时已经实现，
+    # 缓冲区无须覆盖任何后续区间。embargo_from_buffer 会除以该值，所以不能对零调用它，再丢弃返回结果。
     horizon = resolve_label_horizon(case_study, resolved_label, setup)
     if horizon and pd.Timedelta(normalize_label_buffer(horizon)) > pd.Timedelta(0):
         try:
@@ -283,8 +240,8 @@ def build_holdout_cv(
             f"{case_study} has {len(pre_holdout)} observations before the holdout opens, which "
             f"cannot absorb a {buffer_steps}-observation buffer"
         )
-    # The buffer is the number of observations that must NOT be trained on, so the last retained
-    # one sits one step beyond it. `pre_holdout[-buffer_steps]` is the first excluded observation.
+    # 缓冲区表示训练时必须排除的观测值数，因此最后一个保留值位于缓冲区之外一个步长处。
+    # `pre_holdout[-buffer_steps]` 是第一个被排除的观测值。
     train_end = pre_holdout[-(buffer_steps + 1)]
     if train_end <= train_start:
         raise ValueError(
@@ -314,8 +271,7 @@ def build_holdout_cv(
             "observation_cadence": str(cadence),
             "periods_per_year": periods_per_year,
             "holdout_window": [str(holdout_start), str(holdout_end)],
-            # Present only when it moved the boundary, so a spec that needed no clamp hashes
-            # exactly as it did before this existed and no registered identity moves.
+            # 只有边界实际移动时才写入此字段；这样不需要截断的规格，其哈希与此字段出现之前完全相同，已登记身份也不会改变。
             **({"train_start_floor": floor_applied} if floor_applied else {}),
         },
     }
@@ -328,22 +284,17 @@ def build_holdout_training_spec(
     timeline: Sequence[Any],
     case_study: str | None = None,
 ) -> dict[str, Any]:
-    """Re-key one validation training specification onto the derived holdout fold.
+    """将一个验证训练规格重新编入推导出的 holdout 折。
 
-    Three steps have to happen together and in this order, and each of them already refuses
-    on its own terms: derive the holdout interval from the case study's declared window,
-    bound its training start at whatever the family's features actually reach, and recompute
-    the fields the resolver derived per validation fold. Doing two of the three produces a
-    specification that looks complete and fits the wrong estimator - a manifest describing
-    the validation folds, or a training window half of which has no features - so they are
-    one call rather than three a caller assembles.
+    三个步骤必须按以下顺序一起完成，而且每一步都会按自身规则拒绝不合要求的输入：根据案例研究声明的窗口推导 holdout 区间；
+    根据模型族特征实际覆盖的范围限定训练起点；重新计算解析器按验证折推导的字段。若只做其中两个步骤，会得到看似完整却
+    拟合错误估计器的规格——例如仍描述验证折的清单，或有一半训练区间没有特征。因此，这三个步骤由一次调用完成，
+    而不是交由调用方分别组合。
 
-    A holdout fit is a computation and nothing more. How many times a case study runs one is
-    the reader's business, not this module's: the holdout notebooks re-run like any other
-    stage, and a result that turns out to be wrong is deleted and produced again rather than
-    treated as spent.
+    holdout 拟合就是一次计算。案例研究要运行多少次由读者决定，不由本模块规定：holdout Notebook 与其他阶段一样可以重新运行；
+    若发现结果有误，就删除并重新生成，而不应把它视为已经消耗、不能再用的结果。
 
-    Returns a new specification; ``validation_spec`` is not modified.
+    返回一个新规格；不会修改 ``validation_spec``。
     """
     holdout_spec = deepcopy(dict(validation_spec))
     holdout_spec["computation"]["cv"] = build_holdout_cv(
@@ -356,30 +307,21 @@ def build_holdout_training_spec(
     return holdout_spec
 
 
-# Fields the resolver derives PER FOLD, from the data, during a run. They describe the VALIDATION
-# fold set, and `validate_locked_model_run` requires them re-keyed to the HOLDOUT fold:
-# `validate_locked_expected_keys` raises "no eligibility manifest" when
-# `expected_prediction_keys` is absent, and "eligibility mismatch" when it describes a different
-# frame. So neither carrying them forward nor dropping them is correct - both produce a training
-# specification that fails at execution, one silently wrong and one loudly.
+# 这些字段由解析器在运行时根据数据按折推导。它们描述的是验证折集合，而 `validate_locked_model_run` 要求将其重新关联到
+# holdout 折：若缺少 `expected_prediction_keys`，`validate_locked_expected_keys` 会抛出 "no eligibility manifest"；
+# 若该字段描述了不同的数据框，则会抛出 "eligibility mismatch"。因此，沿用或删除这些字段都不正确——前者会悄悄生成错误规格，
+# 后者会在执行时明确失败。
 #
-# `_rekey_holdout_spec` below recomputes them, dispatched per family because each family derives
-# them by its own rule from its own training rows. `CVSpec` is not the vehicle: it carries
-# `holdout_start`/`holdout_end`, but `resolve()` passes them to `generate_cv_splits` as boundaries
-# to seal VALIDATION against, so it selects validation folds and cannot emit a holdout fold. That
-# is why the fold is derived here.
+# 下方的 `_rekey_holdout_spec` 会重新计算这些字段，并按模型族分派，因为每个模型族都根据自己的规则和训练行推导它们。
+# `CVSpec` 不适合承载这些字段：它包含 `holdout_start`/`holdout_end`，但 `resolve()` 会将它们传给 `generate_cv_splits`，
+# 作为封存验证区间的边界；因此该函数会选出验证折，无法生成 holdout 折。这就是此处需要单独推导该折的原因。
 #
-# Public because `utils/strategy_analysis._refit_comparable` reads it. That function decides
-# whether a holdout run is a refit of the validation run, so it must skip exactly the fields
-# named here and no others. Kept as one declaration because it was two: the exemption list was
-# written out by hand and matched two of these three, so `macro_context.resolved_fold_digest`
-# was required to change here and required not to have changed there. cme_futures' holdout
-# `723a305604bb` was rejected by its own lineage check for that reason and no other, with its
-# feature artifacts, feature names and label artifact all identical to the validation run's
-# .
+# 公开此常量，是因为 `utils/strategy_analysis._refit_comparable` 会读取它。该函数判断 holdout 运行是否为验证运行的重新拟合，
+# 因此必须且只能跳过这里列出的字段。此前它分成两处声明：手写的豁免列表只匹配了三项中的两项，导致此处要求
+# `macro_context.resolved_fold_digest` 改变，而另一处又要求它不得改变。cme_futures 的 holdout `723a305604bb` 因此被
+# 自身的沿袭检查拒绝；除此之外，它的特征制品、特征名称和标签制品都与验证运行完全相同。
 #
-# Each entry is (container, field). "computation" means the computation mapping itself; any
-# other value names a mapping inside it.
+# 每个条目都是（容器，字段）。"computation" 指计算映射本身；其他值则指该映射内部的子映射。
 FOLD_DERIVED_FIELDS = (
     ("computation", "expected_prediction_keys"),
     ("model", "effective_params_by_fold"),
@@ -388,13 +330,11 @@ FOLD_DERIVED_FIELDS = (
 
 
 def _holdout_training_floor(study: Any, validation_spec: Mapping[str, Any]) -> Any | None:
-    """Ask the family how far back its features actually reach, or None if nothing bounds it.
+    """询问模型族的特征实际覆盖到多早；若没有范围下限，则返回 None。
 
-    Dispatches through ``_family_module`` exactly as ``_rekey_holdout_spec`` does. Absence is the
-    answer for most families and is not an error: a configuration whose features are defined over
-    the whole panel has no floor, and returning None leaves the derivation exactly as it was.
-    Only a family whose features are fold-scoped can answer, because only it knows which artifact
-    holds them.
+    与 ``_rekey_holdout_spec`` 一样，通过 ``_family_module`` 分派。对大多数模型族而言，没有下限是正常结果，并非错误：
+    若某配置的特征定义在整个面板上，就不存在起点下限；返回 None 会让推导过程保持原样。只有特征按折划分的模型族才能回答，
+    因为只有它知道哪个制品包含这些特征。
     """
     from .models import _family_module
 
@@ -403,13 +343,11 @@ def _holdout_training_floor(study: Any, validation_spec: Mapping[str, Any]) -> A
 
 
 def _rekey_holdout_spec(study: Any, spec: dict[str, Any], validation_spec: dict[str, Any]) -> None:
-    """Recompute the fold-derived fields for the holdout fold, or refuse with the family named.
+    """为 holdout 折重新计算按折推导的字段；若无法执行，则在错误中指出模型族。
 
-    The fields are family-specific - each family derives them with its own rule, from its own
-    training rows - so this dispatches through ``_family_module`` exactly as
-    ``reconstruct_locked_request`` and ``validate_locked_run`` already do. A family that has not
-    implemented the hook still refuses, but it now refuses for itself rather than on behalf of
-    every family at once.
+    这些字段因模型族而异——每个模型族都根据自身规则和训练行推导它们——因此此处与 ``reconstruct_locked_request`` 和
+    ``validate_locked_run`` 一样，通过 ``_family_module`` 分派。尚未实现此钩子的模型族仍会拒绝请求，但现在由该模型族
+    自行拒绝，而不是一次代表所有模型族拒绝。
     """
     from .models import _family_module
 
@@ -430,19 +368,16 @@ def _rekey_holdout_spec(study: Any, spec: dict[str, Any], validation_spec: dict[
 
 
 def _require_holdout_keyed_fields(spec: dict[str, Any]) -> None:
-    """Check the re-keyed fields describe the holdout fold, not the validation folds.
+    """检查重新关联的字段描述的是 holdout 折，而不是验证折。
 
-    A hook that returned without recomputing, or that recomputed against the wrong split, leaves
-    fields that look present and are wrong, and a training identity registers over them either
-    way. So the shape is checked here rather than trusted: exactly one fold, and it is the fold
-    the derived holdout CV names.
+    如果钩子没有重新计算就返回，或者针对错误的切分重新计算，字段看似存在却是错误的；无论如何，训练身份都会基于这些字段登记。
+    因此，此处检查字段结构而不是直接信任它们：必须且只能有一个折，而且它必须是推导出的 holdout 交叉验证所指定的折。
     """
     computation = spec["computation"]
     cv = computation.get("cv")
     if not isinstance(cv, dict):
         raise ValueError("holdout spec has no resolved CV")
-    # Both shapes `locked_holdout_split` accepts: an explicit one-fold list, or the flat form
-    # where the single fold's boundaries sit on the CV record itself.
+    # `locked_holdout_split` 接受两种形式：明确包含单个折的列表，或直接将这一个折的边界放在 CV 记录中的扁平形式。
     folds = cv.get("folds")
     if folds is None:
         fold_id = str(int(cv.get("fold", 0)))

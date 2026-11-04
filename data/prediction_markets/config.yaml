@@ -1,11 +1,11 @@
-# ML4T Prediction Markets Configuration
+# ML4T 预测市场配置
 # =======================================
-# Curated prediction market events for alternative data analysis
-# Kalshi (CFTC-regulated, USD) + Polymarket (crypto, USDC)
+# 用于另类数据分析的精选预测市场事件
+# Kalshi（受 CFTC 监管，USD）与 Polymarket（加密资产，USDC）
 #
-# No API keys required for read access.
+# 读取数据无需 API 密钥。
 #
-# Usage:
+# 用法：
 #   python data/prediction_markets/download.py
 #   python data/prediction_markets/download.py --provider kalshi
 #   python data/prediction_markets/download.py --list
@@ -23,7 +23,7 @@ prediction_markets:
 
   kalshi:
     provider: kalshi
-    # Economic event series — the bread and butter of Kalshi
+    # 经济事件序列，是 Kalshi 的核心业务
     series:
       - ticker: KXFED
         description: "Federal Reserve rate decisions"
@@ -46,15 +46,14 @@ prediction_markets:
 
   polymarket:
     provider: polymarket
-    # Non-political, financially relevant events only
-    # Political markets are excluded per content policy
+    # 只包含非政治、与金融相关的事件
+    # 根据内容政策排除政治市场
     #
-    # Coverage levers (each can be overridden on the CLI — see
-    # `python data/prediction_markets/download.py --help`):
-    #   categories                  — which trading-event buckets to search
-    #   max_markets_per_category    — total markets retained per category
-    #   search_results_per_query    — search-result depth per query before
-    #                                 the per-category cap kicks in
+    # 覆盖范围参数均可在命令行中覆盖，见
+    # `python data/prediction_markets/download.py --help`：
+    #   categories                  — 要搜索的交易事件类别
+    #   max_markets_per_category    — 每类保留的市场总数
+    #   search_results_per_query    — 应用每类上限前，每次查询的搜索结果深度
     categories:
       - economics
       - crypto
@@ -99,7 +98,6 @@ prediction_markets:
       - governor
       - election
       - president
-    # Curated slugs for deterministic downloads.
-    # If none are configured, the downloader falls back to category search
-    # using the current Gamma/CLOB-backed Polymarket provider.
+    # 使用精选 slug，使下载具有确定性。
+    # 若未配置，则通过当前基于 Gamma/CLOB 的 Polymarket 数据提供方按类别搜索。
     curated_slugs: []

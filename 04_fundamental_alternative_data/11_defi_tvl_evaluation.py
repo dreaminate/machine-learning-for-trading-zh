@@ -14,72 +14,72 @@
 # ---
 
 # %% [markdown]
-# # Alternative Data Evaluation: DeFi TVL Case Study
+# <a id="alternative-data-evaluation-defi-tvl-case-study"></a>
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: Section 4.4 (Understanding Alternative Data)
+# # 另类数据评估：DeFi TVL 案例
 #
-# ## Purpose
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.4 节（理解另类数据）
 #
-# A data vendor's pitch is always the same shape: here is a series nobody else has, and here is a
-# backtest in which it works. Deciding whether to buy it, or in this case whether to spend two
-# weeks integrating a free one, is a different exercise, and the previous notebook did one part of
-# it. This one runs the whole thing.
+# <a id="purpose"></a>
 #
-# Four questions have to be answered before a dataset enters a research pipeline, and they are not
-# interchangeable. Does it predict anything? Is the data itself sound? Is using it legal, and is
-# any of it material non-public information? And does the value justify the cost of carrying it?
-# The first and last are measured; the second is measured and then judged; the third is a
-# **hard gate**, one that blocks integration whatever the other three say.
+# ## 目的
 #
-# The dataset under evaluation is the DeFi Llama total value locked series, which is free, which
-# means the commercial question is about engineering time rather than a licence fee, and which
-# makes the exercise cleaner: nothing here is being justified by its price.
+# 数据供应商的宣传总是同一套说辞：我们有别人没有的序列，而且回测效果很好。判断是否要购买数据——在本例中，是判断是否要
+# 花两周时间整合一个免费的数据源——则是另一项工作。上一个 Notebook 完成了其中一部分；本 Notebook 会走完整个评估流程。
 #
-# ## Learning Objectives
+# 数据集进入研究流程前，必须回答四个问题，它们不能互相替代：它能预测什么吗？数据本身可靠吗？使用是否合法，其中是否包含
+# 重大非公开信息？数据带来的价值是否值得承担维护成本？第一个和最后一个问题通过测量回答；第二个先测量再判断；第三个是
+# **硬性门槛**，无论其他三项结果如何，它都能阻止整合。
 #
-# After completing this notebook, you will be able to:
+# 本次评估的数据集是 DeFi Llama 的总锁定价值序列，它可以免费获取，因此商业问题关注的是工程时间而非许可费用。这也让评估
+# 更直接：无需用数据价格为整合行为辩护。
 #
-# - Lay out an alternative-data evaluation as four questions, and say which of them can block on
-#   their own.
-# - Measure a signal's relationship to forward returns across several definitions and horizons,
-#   with the overlap those horizons create priced into every statistic.
-# - Recognize what selecting the strongest of many measured relationships does to its
-#   significance, and report the count.
-# - Measure the stability of a relationship over time rather than reporting one number for the
-#   whole sample.
-# - Audit a series for gaps, nulls and implausible moves, and separate a data defect from an
-#   early-history artifact.
-# - Explain why the absence of historical vintages is a hard gate for a backtest, whatever the
-#   rest of the audit says.
-# - Compute the gross return a signal must earn to cover the cost of carrying it, at a stated
-#   fund size and allocation.
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# Both feeds are free and cached locally by one downloader:
+# 完成本 Notebook 后，你将能够：
+#
+# - 将另类数据评估整理为四个问题，并指出哪一项可以单独阻止整合。
+# - 用多种定义和期限衡量信号与前向收益之间的关系，并在每项统计中校正这些期限造成的重叠。
+# - 识别从多项测量关系中挑选最强者会如何影响显著性，并报告测量数量。
+# - 衡量关系随时间的稳定性，而不是只报告整个样本的一个数值。
+# - 检查序列中的缺口、空值和不合理变动，并区分数据缺陷与早期历史数据的特征。
+# - 解释为什么缺少历史版本会成为回测的硬性门槛，无论其他审计结果如何。
+# - 根据给定的基金规模和配置比例，计算信号必须达到多少毛收益才能覆盖持有成本。
+#
+# <a id="prerequisites"></a>
+#
+# ## 先决条件
+#
+# 两种数据源均可免费获取，并由同一个下载器缓存在本地：
 #
 # ```bash
 # python data/crypto/onchain/download.py
 # ```
 #
-# ## Cross-References
+# <a id="cross-references"></a>
 #
-# - **Data source**: [`09_onchain_fundamentals`](09_onchain_fundamentals.ipynb) introduces the TVL series
-# - **Related**: [`07_macro_data_alignment`](07_macro_data_alignment.ipynb) measures revisions on a series that does ship vintages
+# ## 交叉参考
 #
-# ## The four questions
+# - **数据来源**：[`09_onchain_fundamentals`](09_onchain_fundamentals.ipynb) 介绍 TVL 序列
+# - **相关内容**：[`07_macro_data_alignment`](07_macro_data_alignment.ipynb) 衡量了具备历史版本记录的序列的修订
 #
-# | Question | What answers it | Can it block on its own? |
+# <a id="the-four-questions"></a>
+#
+# ## 四个评估问题
+#
+# | 问题 | 如何回答 | 能否单独阻止整合？ |
 # |----------|-----------------|--------------------------|
-# | **Signal** | Does it relate to forward returns, and does that relation hold up over time? | No; a weak signal is a reason not to prioritize |
-# | **Data** | Coverage, gaps, methodology, and whether history can be reconstructed as it stood | Yes, on the last of those |
-# | **Legal** | How the data was obtained, whether it is material non-public information, what the licence permits | Yes |
-# | **Commercial** | The cost of carrying it against the capital it would inform | No; it sets the bar the signal has to clear |
+# | **信号** | 它与前向收益是否相关？这种关系随时间是否稳定？ | 否；信号弱意味着不应优先处理 |
+# | **数据** | 覆盖范围、缺口、方法，以及能否还原历史当时的状态 | 可以，若历史无法还原 |
+# | **法律** | 数据如何取得、是否含有重大非公开信息、许可允许哪些用途 | 可以 |
+# | **商业** | 维护数据的成本与其所影响的资金规模相比如何 | 否；它决定信号需要达到的门槛 |
 
 # %%
-"""Alternative Data Evaluation: DeFi TVL Case Study - measure four evaluation dimensions on a real alt-data feed."""
+"""另类数据评估：DeFi TVL 案例研究——基于真实另类数据源测量四个评估维度。"""
 
 import numpy as np
 import plotly.express as px
@@ -91,36 +91,35 @@ from data import load_coingecko_ohlcv, load_defillama_chain_tvl
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# The settings below fall into three groups. The signal definitions and horizons decide how many
-# relationships get measured, which is the number the multiple-comparison discussion turns on.
-# The audit thresholds decide what counts as an implausible move and where the early history
-# stops. The cost assumptions decide the break-even calculation and are the ones most worth
-# replacing with a reader's own.
+# 下方设置分为三组。信号定义和期限决定测量多少种关系，这个数量是多重比较讨论的关键。审计阈值决定什么算是不合理变动以及
+# 早期历史从何处截断。成本假设决定盈亏平衡计算，也是最值得读者替换为自身假设的一组设置。
 
 # %% tags=["parameters"]
-HORIZONS = [7, 14, 30, 60]  # forward-return horizons in days
-ZSCORE_DAYS = 90  # window the TVL level is standardized against
-ROLLING_WINDOW = 180  # window the stability of the relationship is measured over
-MODERN_ERA_START = "2020-01-01"  # where the audit stops treating the history as a launch curve
-EXTREME_DAILY_MOVE = 0.20  # a one-day change larger than this is flagged for inspection
-INTEGRATION_HOURS = 40  # one-off engineering to bring the feed into a pipeline
-MAINTENANCE_HOURS = 20  # per year, to keep it running
-HOURLY_RATE = 150  # fully loaded cost of an engineer-hour, USD
-DATA_FEES = 0  # DeFi Llama charges nothing for this series
-ALLOCATION_SHARE = 0.10  # fraction of a fund's capital this signal would inform
-TARGET_RETURN_ON_COST = 3.0  # the multiple of cost a research budget expects back
+HORIZONS = [7, 14, 30, 60]  # 前向收益的期限，单位为天
+ZSCORE_DAYS = 90  # 标准化 TVL 水平所用的窗口
+ROLLING_WINDOW = 180  # 衡量关系稳定性所用的窗口
+MODERN_ERA_START = "2020-01-01"  # 不再将历史视为启动期曲线的审计起点
+EXTREME_DAILY_MOVE = 0.20  # 单日变动大于此值时标记检查
+INTEGRATION_HOURS = 40  # 将数据源接入流程的一次性工程工时
+MAINTENANCE_HOURS = 20  # 每年维持数据源运行所需工时
+HOURLY_RATE = 150  # 工程师每小时的全成本，单位为美元
+DATA_FEES = 0  # DeFi Llama 不收取该序列的数据费用
+ALLOCATION_SHARE = 0.10  # 该信号将影响的基金资金占比
+TARGET_RETURN_ON_COST = 3.0  # 研究预算要求的成本回报倍数
 
 # %% [markdown]
-# ## 1. The data under evaluation
+# <a id="1-the-data-under-evaluation"></a>
 #
-# Two series: the TVL history being evaluated, and the ether price it would be used to trade.
+# ## 1. 本次评估的数据
+#
+# 两条序列：待评估的 TVL 历史，以及用于交易决策的以太币价格。
 
 # %%
 tvl = (
     load_defillama_chain_tvl("total").sort("timestamp").with_columns(tvl_bn=pl.col("tvl_usd") / 1e9)
 )
-# CoinGecko's free tier appends a live snapshot on top of the current day's daily bar, so the
-# last date can arrive twice; the later row is the one to keep.
+# CoinGecko 免费层会在当天日线后附加实时快照，因此最后一个日期可能
+# 出现两次；应保留较晚的一行。
 eth = (
     load_coingecko_ohlcv("ethereum")
     .select("timestamp", pl.col("price_usd").alias("eth_price"))
@@ -135,15 +134,15 @@ print(f"Price history: {len(eth):,} days, {eth['timestamp'].min()} to {eth['time
 print(f"Joined: {len(panel):,} days, {panel['timestamp'].min()} to {panel['timestamp'].max()}")
 
 # %% [markdown]
-# ## 2. Signal: does it relate to forward returns?
+# <a id="2-signal-does-it-relate-to-forward-returns"></a>
 #
-# Three ways of turning the level into a signal, four horizons to test each against. Twelve
-# relationships, which is a number to keep in mind rather than a detail: the largest of twelve
-# measured correlations is larger than the largest of one, whether or not anything is there.
+# ## 2. 信号：它与前向收益相关吗？
 #
-# The forward returns are computed from the price at the two ends of each window. Consecutive
-# windows overlap by all but one day, so every statistic below carries a Newey-West standard
-# error at a lag one short of its own horizon.
+# 将水平值转换为信号有三种方式，每种都用四个期限检验。共形成 12 种关系，记住这个数量很重要：无论是否存在真实关系，12 个
+# 相关系数中的最大值都会高于单独一个相关系数。
+#
+# 前向收益根据每个窗口两端的价格计算。连续窗口除了相邻边界的一天外几乎完全重叠，因此下方每项统计都使用 Newey-West 标准误，
+# 滞后阶数设为比对应前向期限短一天。
 
 # %%
 SIGNALS = {
@@ -159,7 +158,7 @@ measured.select("timestamp", *SIGNALS, *FORWARD).tail(3)
 
 # %%
 def relationship(frame: pl.DataFrame, signal: str, forward: str, horizon: int) -> dict:
-    """Correlation of `signal` with `forward`, and a t-statistic that prices in the overlap."""
+    """计算 `signal` 与 `forward` 的相关性，并使用校正窗口重叠的 t 统计量。"""
     pair = frame.select(signal, forward).drop_nulls()
     x, y = pair[signal].to_numpy(), pair[forward].to_numpy()
     fit = sm.OLS(y, sm.add_constant(x)).fit(cov_type="HAC", cov_kwds={"maxlags": horizon - 1})
@@ -183,9 +182,7 @@ relationships = pl.DataFrame(
 relationships.sort(pl.col("correlation").abs(), descending=True)
 
 # %% [markdown]
-# Reading the correlations and the t-statistics side by side is the point of the table. The
-# largest correlation in it is the one a pitch deck would lead with; its t-statistic is the reason
-# not to.
+# 这张表的重点是并排查看相关系数和 t 统计量。宣传材料会突出其中最大的相关系数；对应的 t 统计量说明了为什么不应采信它。
 
 # %%
 grid = relationships.pivot(on="horizon_days", index="signal", values="t_statistic")
@@ -222,16 +219,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The colour scale is fixed at plus and minus two, the conventional threshold, so a cell that
-# reached it would saturate. None does. Every relationship in the grid is smaller than its own
-# uncertainty, and that is before accounting for having measured twelve of them: the largest
-# absolute t-statistic among twelve draws from a null would routinely exceed what any one of these
-# reaches.
+# 色阶固定在正负 2，即常用阈值；达到该值的单元会显示为饱和色，但这里没有任何单元达到。网格中的每种关系都小于自身的不确定
+# 性，而且这还没有考虑共测量了 12 种关系：若从零假设下抽取 12 个结果，最大绝对 t 统计量通常会超过这里任何一个。
 #
-# ### Stability
+# <a id="stability"></a>
 #
-# A correlation over a whole sample is one number and hides how it got there. Rolling a window
-# across the sample shows whether the relationship persisted or whether one episode produced it.
+# ### 稳定性
+#
+# 对整个样本计算的相关系数只有一个数值，无法显示它是如何形成的。让窗口在样本上滚动，可以看出这种关系是否持续存在，还是
+# 只由某一个阶段造成。
 
 # %%
 stability_signal, stability_horizon = "growth_30d", 30
@@ -279,21 +275,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The rolling windows overlap each other as heavily as the forward returns do, so the picture is
-# a description rather than a test. What it describes is enough: a relationship that changes sign
-# within a single year of data has not been shown to exist, and the sample is too short to tell
-# an unstable relationship from no relationship at all.
+# 滚动窗口之间的重叠程度与前向收益相同，因此这幅图是描述而非检验。它的描述已经足够说明问题：如果关系在一年的数据中就改变
+# 了符号，就还不能证明它存在；而样本太短，也无法区分关系不稳定和完全不存在。
 #
-# **The signal question closes as unproven rather than as failed**, and the reason is the sample.
-# One year of daily observations of a monthly horizon is about ten independent windows. What
-# would change the answer is a longer price history, not a cleverer signal.
+# **对信号问题的结论是尚未证实，而不是已经失败**；原因在于样本量。一年日度数据对于月度期限来说只有约 10 个独立窗口。
+# 要改变结论，需要更长的价格历史，而不是更巧妙的信号。
 
 # %% [markdown]
-# ## 3. Data: is the series itself sound?
+# <a id="3-data-is-the-series-itself-sound"></a>
 #
-# Four things to establish, and they are cheap: how long the history runs, whether any days are
-# missing, whether any values are missing, and whether any single-day moves are too large to be
-# real.
+# ## 3. 数据：序列本身可靠吗？
+#
+# 需要确认四件事，检查成本都不高：历史覆盖多长时间、是否缺少日期、是否有缺失值，以及是否存在大到不可能为真的单日变动。
 
 # %%
 gaps = tvl.with_columns(
@@ -330,14 +323,12 @@ audit = pl.DataFrame(
 audit
 
 # %% [markdown]
-# The two move counts are the same check over two windows, and the difference between them is
-# the finding. Almost every implausible daily move is in the years when total value locked was
-# measured in millions and a single protocol launching moved it by half.
+# 两个变动计数是在两个窗口上执行的同一项检查，二者的差异就是发现。几乎所有不合理的日变动都出现在 TVL 以百万计的早期年份；
+# 单个协议上线就能让它变化一半。
 #
-# Filter those years out by **date**. A level threshold looks equivalent and is not: the series
-# passes back through any low level on the way down from a peak, so a threshold on the value
-# removes days from the middle of later drawdowns. The series then has holes where it had none,
-# and a gap audit reports them as a defect in the data rather than in the filter.
+# 应按**日期**筛除这些年份。按水平值设阈值看起来效果相同，实际并非如此：序列从峰值下跌时会再次经过任何较低水平，因此
+# 按数值阈值筛查会从之后的回撤中间删掉一些日期。序列因此出现原本不存在的缺口，缺口审计会将它们报告为数据缺陷，而非
+# 筛选造成的问题。
 
 # %%
 fig = px.scatter(
@@ -361,31 +352,29 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### The hard gate: no vintages
+# <a id="the-hard-gate-no-vintages"></a>
 #
-# Every check above passes, and one thing that was not checked decides the gate anyway.
+# ### 硬性门槛：没有历史版本
 #
-# DeFi Llama serves the series **as it currently understands it**. When a protocol is added to
-# its coverage, that protocol's history is added too; when a price source for a deposited token
-# is corrected, every past day using that token is recomputed. The series is therefore restated,
-# and the API offers no way to ask what it said on a given past date.
+# 上述所有检查都通过了，但一个尚未检查的问题仍然决定是否过门槛。
 #
-# A backtest reading it is reading today's understanding of 2021, including protocols nobody was
-# tracking in 2021, and there is no way to measure how large that difference is because the
-# earlier version is not retained anywhere. The previous notebook could measure revisions on
-# Treasury yields because an archive of vintages exists; here the same question has no answer.
+# DeFi Llama 提供的是该序列**按当前认知修订后的版本**。某个协议纳入覆盖范围时，该协议的历史数据也会一并加入；某种存入
+# 代币的价格来源得到修正后，使用该代币的所有历史日期也会重新计算。因此该序列会被追溯修订，而 API 无法查询它在过去某个
+# 日期实际报告了什么。
 #
-# That is what makes it a hard gate rather than a caveat. A signal computed on a restated history
-# cannot be shown to have been computable at the time, and no amount of signal strength repairs
-# it. The two ways past it are to build a vintage archive going forward by snapshotting the feed
-# daily, which starts producing usable history a year later, or to restrict any claim to the
-# period since snapshotting began.
+# 回测读取的是今天对 2021 年的认知，其中包括 2021 年无人追踪的协议。由于早期版本没有保存在任何地方，无法衡量这种差异
+# 有多大。上一个 Notebook 可以根据历史版本档案衡量国债收益率的修订；这里同样的问题却无从回答。
+#
+# 因此这不是一条注意事项，而是硬性门槛。无法证明基于追溯修订历史计算出的信号在当时也能算出来，再强的信号也无法弥补这一
+# 问题。解决办法有两种：从现在起每天保存数据源快照，逐步构建历史版本档案，一年后便会有可用历史；或将所有结论限制在
+# 开始保存快照之后的时期。
 
 # %% [markdown]
-# ## 4. Legal: how the data was obtained, and what it is
+# <a id="4-legal-how-the-data-was-obtained-and-what-it-is"></a>
 #
-# This gate is qualitative and it is a gate: a single failure blocks regardless of everything
-# else. The four inputs are recorded rather than scored.
+# ## 4. 法律：数据如何取得、内容是什么
+#
+# 这是一项定性门槛：只要有一项不通过，无论其他结果如何都会阻止整合。四项信息会逐项记录，而不是计分。
 
 # %%
 legal_review = pl.DataFrame(
@@ -410,23 +399,22 @@ legal_review = pl.DataFrame(
 legal_review
 
 # %% [markdown]
-# The distinction in the second row is the one that matters and it generalizes past this dataset.
-# What makes information material non-public is not that it is hard to get; it is that the person
-# supplying it was not entitled to. A satellite image of a car park and a scraped public web page
-# are both hard to obtain and neither is non-public. A dataset assembled from a company's own
-# systems by someone bound by a duty to that company is non-public however cheaply it arrives.
+# 第二行的区分最为关键，而且适用于其他数据集。信息之所以属于重大非公开信息，不是因为它难以获取，而是因为提供者无权提供。
+# 停车场的卫星图像和抓取的公开网页都不容易取得，但都不是非公开信息。若有人因对公司负有义务而从公司自有系统整理数据，
+# 那么无论获取成本多低，这些数据仍属于非公开信息。
 
 # %% [markdown]
-# ## 5. Commercial: what carrying it costs
+# <a id="5-commercial-what-carrying-it-costs"></a>
 #
-# Free data is not costless. Someone builds the loader, someone keeps it running when the schema
-# changes, and the capital the signal informs could have been informed by something else. The
-# question is what gross return the signal has to earn to return a multiple of that cost.
+# ## 5. 商业：持有数据的成本
+#
+# 免费数据并非没有成本。有人要构建加载器，数据模式变化时也要有人维护；而信号所影响的资金，本可以用于其他用途。问题在于，
+# 信号需要赚取多少毛收益，才能达到成本的若干倍。
 
 
 # %%
 def break_even_alpha(aum: float) -> dict:
-    """Two bars: the return that covers the cost, and the one that returns a multiple of it."""
+    """计算两个门槛：覆盖成本所需的收益率，以及达到成本倍数所需的收益率。"""
     annual_cost = DATA_FEES + (INTEGRATION_HOURS + MAINTENANCE_HOURS) * HOURLY_RATE
     capital = aum * ALLOCATION_SHARE
     cost_recovery = annual_cost / capital * 10_000
@@ -443,26 +431,22 @@ costs = pl.DataFrame([break_even_alpha(aum) for aum in (10e6, 50e6, 500e6, 5e9)]
 costs
 
 # %% [markdown]
-# The two columns are different bars and both are worth having. **Cost recovery** is the return
-# at which the signal pays for itself and nothing more. **Target** is that multiplied by the
-# return a research budget expects on what it funds, which is the bar a project has to clear to be
-# worth starting rather than merely worth continuing.
+# 表中的两列是不同的门槛，都值得列出。**成本回收收益率**是信号恰好收回自身成本的收益率。**目标收益率**则是将其乘以研究
+# 预算对所资助项目的预期回报倍数后得到的门槛；项目必须超过这个门槛才值得启动，而不只是值得继续。
 #
-# The cost is the same whatever the fund's size, so both bars fall with capital. That is the
-# general shape of an alternative-data decision and it is why the same dataset is worth buying at
-# one firm and not at another: the question is never whether a signal is real, but whether it is
-# real and large enough for the capital it would inform.
+# 无论基金规模如何，成本都相同，因此资金规模越大，两个收益门槛都越低。这是另类数据决策的一般规律，也解释了为什么同一数据集
+# 值得一家机构购买，却不值得另一家购买：问题从来不只是信号是否真实，而是它是否真实且足以影响相应规模的资金。
 #
-# Here the first year carries the integration hours as well, so a second year is cheaper. What
-# the table does not include is the opportunity cost of the research time, which is usually the
-# larger number and is not a figure a spreadsheet supplies.
+# 此处第一年还承担了整合所需工时，因此第二年的成本更低。表中没有计入研究时间的机会成本；这通常是更大的成本，而且不是表格
+# 能直接提供的数字。
 
 # %% [markdown]
-# ## 6. The four answers together
+# <a id="6-the-four-answers-together"></a>
 #
-# The point of separating the questions is that they combine by rule rather than by arithmetic. A
-# weighted score would let a strong signal outvote a failed hard gate, which is exactly the
-# mistake the structure exists to prevent.
+# ## 6. 综合四项评估结果
+#
+# 将问题分开评估，是因为它们应按规则合并，而不是通过算术加权。加权得分可能让强信号抵消未通过的硬性门槛，而这正是这种
+# 评估结构要避免的错误。
 
 # %%
 verdict = pl.DataFrame(
@@ -491,34 +475,25 @@ verdict = pl.DataFrame(
 verdict
 
 # %% [markdown]
-# The decision follows from the second row alone. The data is clean, the licence is permissive
-# and the cost is small, and none of that matters while the history is restated and no archive of
-# what it previously said exists. The action that changes the answer is not more analysis: it is
-# to start snapshotting the feed daily, and to revisit the signal question in a year when there
-# is a point-in-time history and enough of it to test against.
+# 仅凭第二行就能作出决定。数据干净、许可宽松、成本低，这些都无法改变历史数据经过追溯修订且没有旧版本档案这一事实。能改变
+# 结论的不是进一步分析，而是从现在起每天保存数据源快照；一年后有了时点历史和足够长的测试样本，再重新评估信号。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Separate the questions and keep the hard gates separate from the scored ones. A composite
-#    score lets a strong signal outvote a legal failure or an unreconstructible history, which is
-#    the arithmetic that produces the decisions this framework exists to prevent.
-# 2. Count the relationships you measured. Twelve signal-horizon pairs produce a largest
-#    correlation whether or not anything is there, and reporting the largest without the count is
-#    how a screening exercise turns into a finding.
-# 3. Price the overlap into every statistic. Forward returns sampled daily share all but one day
-#    with their neighbours, and the correction is the same Newey-West covariance in a screening
-#    table as in a formal test.
-# 4. A relationship that changes sign inside the available sample has not been shown to exist.
-#    Report the rolling picture beside the whole-sample number, and read a short sample as
-#    unproven rather than as refuted.
-# 5. Filter a history by date, not by level. A series passes back through low levels on the way
-#    down from a peak, so a level threshold removes days from the middle of later drawdowns and
-#    leaves holes that a gap audit then reports as a defect in the data.
-# 6. A restated series with no vintage archive cannot support a backtest, however clean it is. The
-#    fix is to start snapshotting, which is cheap and only pays off later, and the decision in the
-#    meantime is to wait rather than to proceed carefully.
-# 7. Separate the return that recovers the cost from the return a budget requires on what it
-#    funds. Both fall with the capital a signal would inform, which is why the same dataset is a
-#    reasonable purchase at one firm and not at another, and why the question is never whether a
-#    signal is real on its own.
+# ## 核心要点
+#
+# 1. 将各项问题分开，并把硬性门槛与计分项分开处理。综合得分可能让强信号抵消法律不合规或历史无法还原的问题，而这正是该框架
+#    要避免的错误决策。
+# 2. 统计测量过的关系数量。12 组信号与期限会产生一个最大相关系数，无论真实关系是否存在；只报告最大值而不报告数量，会把
+#    筛选结果误当成发现。
+# 3. 在每项统计中校正窗口重叠。按日采样的前向收益与相邻收益除了一个边界日外都重叠；筛选表与正式检验都应使用同一种
+#    Newey-West 协方差进行校正。
+# 4. 如果关系在现有样本中改变了符号，就还不能证明它存在。应将滚动关系图与全样本数值一起报告；样本短时，应将结果视为尚未
+#    证实，而不是已经否定。
+# 5. 按日期筛查历史，不要按水平值筛查。序列从峰值下跌时会再次经过较低水平，因此水平阈值会从之后回撤的中间删去日期，留下
+#    缺口，随后缺口审计会将其误报为数据缺陷。
+# 6. 没有历史版本档案的追溯修订序列无法支持回测，无论数据看起来多干净。解决办法是开始保存快照：成本不高，但要过一段时间
+#    才能发挥作用。在此之前，应等待，而不是谨慎地继续回测。
+# 7. 区分收回成本所需的收益和预算要求项目达到的收益。二者都会随信号影响的资金规模增加而下降，因此同一数据集可能值得一家
+#    机构购买，却不值得另一家；不能只问信号本身是否真实。

@@ -1,4 +1,4 @@
-"""Data preparation utilities for latent factor case studies."""
+"""潜在因子案例研究的数据准备工具。"""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import numpy as np
 import polars as pl
 from scipy import stats
 
-# One definition, in a module the coverage guard can import without torch - see that
-# module's docstring for why it is not in this file.
+# 该规则只定义一处，并放在覆盖防护可在不导入 torch 的情况下导入的模块中；为何不放在
+# 本文件，见该模块的说明文档。
 from case_studies.utils.persistent_panel import (
     DEFAULT_MIN_COVERAGE,
     PERSISTENT_PANEL_MODELS,
@@ -28,11 +28,10 @@ def prepare_ragged_panel_data(
     eval_label_col: str | None = None,
     macro_panel: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Build a dated cross-sectional panel with per-date observed assets only.
+    """构建带日期的横截面面板；每个日期仅包含当日有观测的资产。
 
-    The returned arrays are padded to the maximum cross-section size within the
-    input window. The slot axis is date-local and does not imply stable entity
-    identity across time.
+    返回的数组会补齐到输入窗口内的最大横截面规模。槽位轴仅在单个日期内有效，并不表示实体
+    身份在不同时期保持稳定。
     """
     df = _sort_panel_frame(dataset, date_col=date_col, entity_col=entity_col)
     if max_entities > 0:
@@ -96,7 +95,7 @@ def prepare_panel_data(
     eval_label_col: str | None = None,
     macro_panel: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Build a persistent-entity panel with eligibility learned from training data."""
+    """构建持久实体面板，资格条件根据训练数据确定。"""
     df = _sort_panel_frame(dataset, date_col=date_col, entity_col=entity_col)
     eligibility_df = _sort_panel_frame(
         eligibility_dataset,
@@ -171,7 +170,7 @@ def prepare_panel_data(
 
 
 def rank_normalize_cross_section(chars: np.ndarray) -> np.ndarray:
-    """Rank-normalize each date's characteristics to the [-0.5, 0.5] interval."""
+    """对每个日期的特征进行秩归一化，使其落在 [-0.5, 0.5] 区间内。"""
     arr = np.asarray(chars, dtype=np.float32)
     original_ndim = arr.ndim
     if original_ndim == 2:
@@ -204,7 +203,7 @@ def compute_managed_portfolios(
     chars: np.ndarray,
     returns: np.ndarray,
 ) -> np.ndarray:
-    """Compute diagonal characteristic-managed portfolios for each date."""
+    """按日期计算对角特征管理组合。"""
     if chars.ndim != 3:
         raise ValueError(f"chars must be 3D (T, N, L); got shape {chars.shape}")
     if returns.ndim != 2:
@@ -244,7 +243,7 @@ def align_macro_to_dates(
     dates: Sequence[object],
     date_col: str = "timestamp",
 ) -> tuple[np.ndarray, list[str]]:
-    """Align macro features to case-study dates with backward as-of joins."""
+    """使用向后 as-of 连接，将宏观特征与案例研究日期对齐。"""
     macro = macro_panel.clone()
     if hasattr(macro[date_col].dtype, "time_zone") and macro[date_col].dtype.time_zone is not None:
         macro = macro.with_columns(pl.col(date_col).dt.replace_time_zone(None))

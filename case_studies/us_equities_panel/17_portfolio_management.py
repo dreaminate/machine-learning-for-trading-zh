@@ -14,68 +14,37 @@
 # ---
 
 # %% [markdown]
-# # US equities panel: the same names, sized differently
+# <a id="us-equities-panel-the-same-names-sized-differently"></a>
 #
-# [`16_backtest`](16_backtest.ipynb) put the same amount of money in every position. That is the
-# plainest rule there is, and it embeds an assumption worth naming: that a stock the model ranked
-# first and a stock it ranked fiftieth deserve the same capital, and that a quiet stock and a
-# violent one do too.
+# # 美国股票面板：相同股票，仓位不同
 #
-# This notebook keeps the names and changes only the money. The model, the checkpoint, the
-# rebalancing dates and which stocks are held are all held fixed; what varies is how much goes into
-# each. Every allocator declared in `config/setup.yaml` is applied, and they answer the question
-# in three different ways:
+# [`16_backtest`](16_backtest.ipynb) 为每个仓位投入相同金额。这是最简单的规则，但它隐含了一项值得说清的假设：模型排第一的股票与排第五十的股票应得到相同资本配置；波动平静的股票与剧烈波动的股票也一样。
 #
-# - **From the prediction.** `score_weighted` gives more capital to the names the model was more
-#   confident about, so it trusts the magnitude of a prediction and not only its order.
-#   `conformal_weighted` reads the prediction's uncertainty rather than its size: it weights each
-#   name by one over the width of its prediction interval, so a name the model is less sure about
-#   gets less capital. The width is floored at the first percentile of that date's own
-#   cross-section before the reciprocal is taken, which keeps an unusually confident name from
-#   taking the whole leg and uses no width from a later date to do it. That is the same width whose
-#   calibration [`15_model_analysis`](15_model_analysis.ipynb) checked, which is why the check
-#   there matters here.
-# - **From each stock's own volatility.** `inverse_vol` puts less into a stock that moves more, so
-#   each position contributes a similar amount of variation rather than a similar amount of money.
-#   `risk_parity` as implemented here is the same idea with a steeper exponent on volatility,
-#   which approximates equal risk contribution without estimating how the stocks move together.
-# - **From how the stocks move together.** `mvo_ledoit_wolf` and `hrp` read a covariance matrix, so
-#   they alone can tell that two names which always move together are one bet held twice. That is
-#   the property none of the rules above can see, and it is the one that has to be estimated. These
-#   two need history before they can decide anything, and how much is declared per allocator rather
-#   than assumed.
+# 本笔记本保留相同的股票，只改变资金分配方式。模型、检查点、再平衡日期和持有的股票都保持不变；变化的只有每只股票得到多少资金。本案例在 `config/setup.yaml` 声明的每种仓位配置规则都会应用，它们从三个不同角度回答这一问题：
 #
-# **Equal weight is excluded here because its backtest already exists.** It is the baseline every
-# row is measured against, and [`16_backtest`](16_backtest.ipynb) ran it.
+# - **依据预测值配置。** `score_weighted` 会为模型更有信心的股票分配更多资本，因此它使用预测值的幅度，而不仅是排序。`conformal_weighted` 依据预测的不确定性，而非预测值大小：按预测区间宽度的倒数为股票配置资金，因此模型越不确定的股票分配越少。取倒数前，会将区间宽度下限设为当日横截面第 1 百分位数，以免某只置信度异常高的股票占满整个多空一侧；这一处理只使用当日区间，不会读取之后日期的数据。该区间正是 [`15_model_analysis`](15_model_analysis.ipynb) 检查过校准情况的区间，因此那里的检查在此处很重要。
+# - **依据个股自身波动率配置。** `inverse_vol` 会降低高波动股票的资金配置，使每个仓位贡献相近的变动幅度，而不是投入相同金额。此处实现的 `risk_parity` 采用相同思路，但对波动率使用更大的指数，从而近似实现风险贡献均衡，而无需估计股票间的共同变动。
+# - **依据股票间的共同变动配置。** `mvo_ledoit_wolf` 和 `hrp` 会读取协方差矩阵，因此只有它们能识别始终共同变动的两只股票实质上是同一笔押注、却被重复持有。这是以上规则都看不到的性质，也需要估计。这两种方法需要先积累历史数据才能作出配置，而且所需历史长度由各自配置声明，而不是预先假定。
 #
-# **A shortlist is taken first, and that is a real decision.** Applying every allocator to every
-# member of the whole model population would multiply an already large grid by seven. So the
-# highest validation Sharpe per distinct model configuration is carried forward, which means the
-# allocator comparison is made on strategies the equal-weight rule already liked. An allocator that
-# rescues a model equal weight buried is not something this design can find.
+# **此处不再运行等权，因为等权回测已经完成。** 它是所有结果所依据的基准，每一行都会与之比较；[`16_backtest`](16_backtest.ipynb) 已运行等权策略。
 #
-# **Learning objectives.** By the end of this notebook you will be able to:
+# **先筛出短名单，本身就是一次重要决策。** 若对整个模型总体的每个成员都应用每种仓位配置规则，已有的大网格还要乘以 7。因此，此处只保留每个不同模型配置中验证夏普比率最高的成员；这意味着仓位配置规则只在等权已经偏好的策略上比较。若某种规则能挽救被等权埋没的模型，本设计就无法发现。
 #
-# - Name the assumption an equal-weight book makes about its positions, and say what each family
-#   of allocator replaces it with.
-# - Say what a covariance-reading allocator can see that a per-stock one cannot, what it needs in
-#   exchange, and which of the declared allocators actually read one.
-# - Explain why a lookback window is declared per allocator rather than shared, and what a shared
-#   one would silently do to the ones that need less.
-# - State what a shortlist taken on baseline Sharpe makes it impossible for this comparison to
-#   discover.
+# **学习目标。** 完成本笔记本后，你将能够：
 #
-# **Book reference**: Chapter 17, Sections 17.2 to 17.8.
+# - 说出等权组合对各仓位作出的假设，以及每类配置规则会用什么取代该假设。
+# - 说明读取协方差矩阵的配置规则能看到什么、逐股票配置规则看不到什么；它又需要什么信息，以及哪些已声明规则会读取协方差矩阵。
+# - 解释为何每种配置规则要单独声明回看窗口，而不是共用一个；共用窗口会如何悄然影响历史需求较少的规则。
+# - 说明按基准夏普比率筛出的短名单，会使本次比较无法发现什么。
 #
-# **Prerequisites**: [`16_backtest`](16_backtest.ipynb) has frozen the equal-weight baseline sets
-# this notebook draws from.
+# **教材对应内容**：第 17 章第 17.2 至 17.8 节。
 #
-# **What it writes**: one validation backtest per surviving configuration and allocator, in
-# `run_log/registry.db`, frozen as one named allocation set per label.
-# [`18_risk_management`](18_risk_management.ipynb) reads them next.
+# **先修要求**：[`16_backtest`](16_backtest.ipynb) 已冻结本笔记本所读取的等权基准集合。
+#
+# **写出内容**：每个入围配置与仓位配置规则的组合写出一项验证回测，存放在 `run_log/registry.db` 中，并按标签冻结为一个具名配置集合。 [`18_risk_management`](18_risk_management.ipynb) 接着读取这些集合。
 
 # %%
-"""Generate the US-equities allocation-stage validation population."""
+"""生成美国股票仓位配置阶段的验证总体。"""
 
 import json
 import os
@@ -116,30 +85,29 @@ EXECUTION_TIER = "canonical"
 POPULATION_NAME = ""
 SUPERSEDES_POPULATION = ""
 SUPERSEDES_SETS: dict = {}
-# Empty means this run writes to the case study's own store, which is what canonical
-# production execution wants. Any other value routes the run's writes there instead, at
-# either tier, and is how a rehearsal at full scale is compared against the published
-# result without being able to damage it.
+# WORKSPACE 为空时，本次运行会将结果写入案例研究自身的存储位置，这是规范
+# 生产执行所需的方式。任何其他值都会在指定位置写入结果，不论执行层级；
+# 这也使得可以在全规模下进行演练，并与已发布结果比较，
+# 同时不会对已发布结果造成影响。
 WORKSPACE = ""
 PREVIEW_LABELS = []
 PREVIEW_MAX_BASELINE_ROWS = 0
 PREVIEW_MAX_ALLOCATORS = 0
 MAX_SYMBOLS = 0
-# None means the width `setup.yaml` declares; an int overrides it. Declared here because
-# papermill only binds a name the parameters cell already holds - a run that passes
-# TOP_N_PREDICTIONS to a notebook without it sweeps the declared width and exits 0.
+# None 表示使用 `setup.yaml` 声明的持仓数量上限；整数值会覆盖它。本处显式声明此参数，是因为
+# papermill 只会绑定参数单元中已存在的名称；若向未声明 TOP_N_PREDICTIONS 的笔记本传入该参数，
+# 它会继续使用已声明的宽度并以退出码 0 结束。
 TOP_N_PREDICTIONS = None
 
 # %% [markdown]
-# ## 2. The baseline this notebook varies
+# <a id="2-the-baseline-this-notebook-varies"></a>
 #
-# The equal-weight sets are opened and checked complete. Everything below changes one thing about
-# them, so a gap here would silently narrow what the allocator comparison is made over.
+# ## 2. 本笔记本要调整的基准
+#
+# 等权基准集合会先打开并检查完整性。下文只改变这些基准的一项内容；若此处缺少数据，就会悄然缩小仓位配置规则的比较范围。
 
 # %% [markdown]
-# Both tiers resolve the study through `open_study`. It reads the labels and features in place and
-# redirects only writes, so a preview run scores the same inputs a canonical one does and cannot
-# publish over it.
+# 两个执行层级都会通过 `open_study` 解析研究对象。该函数就地读取标签和特征，只将写入重定向到其他位置，因此预览运行与规范运行评分所用的输入相同，也无法覆盖规范结果。
 
 # %%
 workspace_override = os.environ.get("ML4T_OUTPUT_DIR") or WORKSPACE
@@ -172,11 +140,11 @@ else:
     raise ValueError(f"Unsupported execution tier: {EXECUTION_TIER!r}")
 
 # %% [markdown]
-# ## 3. Which baseline rows can be re-sized
+# <a id="3-which-baseline-rows-can-be-re-sized"></a>
 #
-# Complete, validation-split, and produced under this run's tier. A row failing any of those is
-# refused rather than dropped, so the shortlist below is taken from a population that means what it
-# says.
+# ## 3. 哪些基准行可以重新配置仓位
+#
+# 行必须完整、属于验证集，并且由本次运行的执行层级产生。任何一项不满足，运行都会拒绝该行而非将其删除；因此，下方短名单所依据的总体与声明一致。
 
 # %%
 backtest_catalog = study.backtests.table(include_preview=True)
@@ -215,20 +183,13 @@ if baseline.is_empty() or not ineligible.is_empty():
     raise ValueError("Allocation requires complete finite equal-weight validation rows")
 
 # %% [markdown]
-# ## 3b. The rows that rank but do not forecast
+# <a id="3b-the-rows-that-rank-but-do-not-forecast"></a>
 #
-# A regularized linear model that shrinks every coefficient to zero on a fold predicts one
-# constant for that fold. The backtest still runs: a constant score ranks nothing, so the
-# top-k rule holds whichever names the tie-break leaves on top and the book turns into a slow
-# buy-and-hold. That book has a *good*-looking Sharpe here, because it trades 5,761 times
-# instead of 121,521 and so pays almost none of the costs that dominate every real member.
+# ## 3b. 只会排序、却没有预测能力的行
 #
-# **This is an exclusion, not a refusal.** The rows above are legitimate members of the
-# baseline population and the sweep that produced them has no degeneracy filter of its own -
-# the same gap `nasdaq100_microstructure/14_backtest` closes at the point of use. What must not
-# happen is that they reach a leaderboard: `selectable_validation_candidates` already refuses
-# them when it resolves the carrier, so without this the allocator comparison and the carrier
-# pool would disagree about which configurations exist.
+# 若某个正则化线性模型在一折中将所有系数都压到零，就会在该折对所有股票预测同一个常数。回测仍会运行：常数分数无法产生排序，因此 top-*k* 规则会按平分时的顺序选中某些股票，组合便变成缓慢变化的买入并持有策略。此处这种组合的夏普比率看起来很不错，因为它只交易了 5,761 次，而非 121,521 次，几乎没有支付那些主导真实候选结果的成本。
+#
+# **这是剔除，不是拒绝。** 上方这些行是基准总体中的合法成员，生成它们的网格本身没有退化过滤——这与 `nasdaq100_microstructure/14_backtest` 在使用时补上的检查存在同一缺口。需要避免的是让这些行进入排行榜：`selectable_validation_candidates` 在解析承载集合时已经会拒绝它们；若此处不剔除，仓位配置比较与承载集合会对哪些配置存在产生不同认定。
 
 # %%
 degenerate = degenerate_prediction_hashes(study.root)
@@ -243,16 +204,13 @@ print(
 excluded.select("label", "family", "config_name", "prediction_hash", "sharpe", "max_drawdown")
 
 # %% [markdown]
-# ## 4. The shortlist, and what it costs
+# <a id="4-the-shortlist-and-what-it-costs"></a>
 #
-# One row per distinct model configuration, taken on baseline Sharpe. Without it every allocator
-# would be applied to every member of the whole model population, multiplying an already large grid
-# by the number of allocators.
+# ## 4. 短名单，以及这样做的代价
 #
-# **What that makes invisible is worth stating plainly.** The allocators are compared only on
-# strategies the equal-weight rule already ranked highly. An allocator whose value is precisely
-# that it rescues a model equal weight buried cannot be discovered by this design, and no result
-# below is evidence against one existing.
+# 每个不同模型配置只保留一行，按等权基准夏普比率选出。若不作短名单筛选，就必须将每种仓位配置规则应用于整个模型总体的每个成员，使原本很大的网格再乘以仓位配置规则数量。
+#
+# **这样做会让某类结果无法被发现，这一点必须明确。** 仓位配置规则只在等权已经排在前面的策略上比较。若某种配置规则的价值恰好是挽救一个被等权埋没的模型，本设计就无法发现它；因此，下方结果不能作为其不存在价值的证据。
 
 # %% tags=["results"]
 if TOP_N_PREDICTIONS is None:
@@ -276,10 +234,10 @@ for label in baseline.get_column("label").unique().sort().to_list():
         keep="first",
         maintain_order=True,
     )
-    # `top_n` of 0 asks for every configuration, as `top_n_predictions.signal` does in this
-    # setup.yaml. Passed straight to `.head` it means the opposite, and the empty shortlist
-    # then failed below as "the equal-weight baseline produced no allocation survivors",
-    # blaming the baseline for a width the caller declared.
+    # `top_n` 为 0 会返回所有配置，正如 `top_n_predictions.signal` 在 `setup.yaml` 中的设置所用语义。
+    # 若直接将该值传给 `.head`，含义正好相反，空短名单会在下方触发错误
+    # “the equal-weight baseline produced no allocation survivors”，
+    # 从而将调用方声明的宽度错误地归咎于基准。
     if label_cap is not None:
         per_label = per_label.head(label_cap)
     shortlist_parts.append(per_label)
@@ -299,31 +257,18 @@ shortlist.select(
 )
 
 # %% [markdown]
-# ## 5. Planning one backtest per allocator
+# <a id="5-planning-one-backtest-per-allocator"></a>
 #
-# Each surviving configuration crossed with each declared allocator, every identity written down
-# before the first runs.
+# ## 5. 为每种仓位配置规则规划一次回测
 #
-# **The history each allocator needs is declared per allocator, not shared.** The methods that read
-# a covariance matrix cannot decide anything until they have enough bars to estimate one, and the
-# amount differs between them - the mean-variance method here declares a longer window than the
-# others because shrinkage on a matrix estimated from too few observations pulls it all the way to
-# its target and hands back something close to equal weight under a different name. Each allocator
-# therefore declares the history it needs, and is measured on that.
+# 每个入围配置都会与每种已声明的仓位配置规则交叉组合，并在首项回测开始前写下所有身份标识。
 #
-# `SUPERSEDES_POPULATION` and `SUPERSEDES_SETS` name the generation this run replaces. A population
-# and a candidate set are both immutable, so a re-run that admits different members has to say
-# which snapshot it supersedes or the registry refuses the write. Both default to empty, which is
-# right for a first run and for a reader's clean clone; `population_supersedes` and
-# `candidate_set_supersedes` withhold a declared hash wherever offering it would be refused.
+# **每种规则所需的历史长度都单独声明，而不共用一个长度。** 读取协方差矩阵的方法必须先积累足够多的行情数据，才能估计矩阵；不同方法所需长度不同。此处均值-方差方法声明了比其他方法更长的窗口，因为若观测太少，收缩处理会将估计矩阵完全拉回目标，结果就会在另一个名称下变成近似等权。每种仓位配置规则都声明自己所需的历史长度，并在该长度下进行测量。
+#
+# `SUPERSEDES_POPULATION` 和 `SUPERSEDES_SETS` 指定本次运行要替代的那一代结果。总体和候选集都不可变，因此重跑若包含不同成员，就必须说明要替代哪个快照，否则注册表会拒绝写入。两者默认都留空，适用于首次运行和读者的干净克隆；`population_supersedes` 和 `candidate_set_supersedes` 会在声明值将遭拒的情况下将其省略。
 
 # %% [markdown]
-# **Prices are cached by label and warmup, not once per label.** Each allocator needs a different
-# amount of history before it can decide anything - none for the ones that read only the
-# predictions, a volatility window for the per-stock ones, a longer lookback for the ones that
-# estimate a covariance matrix - and the price frame a member was handed is digested into that
-# member's identity. So the frame has to be the one that member's own warmup implies, and the
-# cache key is what keeps it that way while still loading each distinct frame once.
+# **价格数据按标签和预热长度缓存，而非每个标签只缓存一份。** 每种仓位配置规则在能够作出决策前需要的历史长度不同：只读取预测值的规则不需要历史，个股波动率规则需要一个波动率窗口，估计协方差矩阵的规则则需要更长的回看窗口；传给某个成员的价格数据框摘要会纳入该成员的身份。因此，必须给成员传入符合其预热期的价格数据框；缓存键能确保这一点，同时只载入每种不同的数据框一次。
 
 # %%
 _price_cache: dict[tuple[str, int], object] = {}
@@ -431,10 +376,11 @@ if EXECUTION_TIER == "canonical":
 planned_population
 
 # %% [markdown]
-# ## 6. Running them
+# <a id="6-running-them"></a>
 #
-# Independent per member, so a failure costs that allocator on that configuration and leaves the
-# rest usable.
+# ## 6. 执行回测
+#
+# 每项计划回测都彼此独立，因此一项失败只会损失该配置下的这一项仓位配置结果，其余仍可用；声明的成员清单保持不变，重跑时只需补上缺失项。
 
 # %%
 execution_rows = []
@@ -513,15 +459,13 @@ if official_population is not None:
 execution_diagnostics
 
 # %% [markdown]
-# ## 7. Naming the allocation sets
+# <a id="7-naming-the-allocation-sets"></a>
 #
-# One frozen set per label, published only by an unnarrowed canonical run, for the reason
-# [`16_backtest`](16_backtest.ipynb) gives.
+# ## 7. 命名仓位配置集合
 #
-# **The freeze is also the comparability check.** Nothing is declared comparable, so
-# `CandidateSet.create` requires every field of the protocol to be identical across the members:
-# two rows that measured their Sharpe on different folds are not two rankings of one thing, and
-# this is what refuses to freeze them together.
+# 每个标签冻结一个集合，仅由未缩小范围的规范运行发布，原因见 [`16_backtest`](16_backtest.ipynb)。
+#
+# **冻结也是可比性检查。** 此处没有预先声明哪些结果可比，因此 `CandidateSet.create` 要求所有成员的协议字段完全相同：若两行是在不同的折上计算夏普比率，它们就不是同一对象的两种排序；该检查会拒绝将它们冻结在同一集合中。
 
 # %% tags=["results"]
 set_rows = []
@@ -558,19 +502,15 @@ compatible_sets = pl.DataFrame(
 compatible_sets
 
 # %% [markdown]
-# ## 8. What came out
+# <a id="8-what-came-out"></a>
 #
-# Each allocator against the equal-weight row it was built from. The comparison is like-for-like:
-# same model, same checkpoint, same names, same dates, different money.
+# ## 8. 结果
 #
-# **A small difference is a result.** Equal weight is a strong baseline on a broad cross-section
-# precisely because it makes no estimate that can be wrong, and an allocator that reads a
-# covariance matrix has to estimate one well enough to beat that. Where the differences are small,
-# what that says is that the estimation was not worth its error here - not that sizing does not
-# matter.
+# 每种仓位配置规则都与其对应的等权基准行进行比较，比较条件一致：模型、检查点、股票和日期都相同，只改变资金分配方式。
 #
-# **Still gross of costs.** The allocators differ in how much they trade, and turnover is charged
-# in [`19_costs`](19_costs.ipynb), so an allocator that looks better here may not survive it.
+# **差异较小本身也是结果。** 在宽横截面上，等权是强基准，恰恰因为它不依赖任何可能出错的估计；读取协方差矩阵的配置器必须先将其估计得足够准确，才能胜过等权。若差异较小，说明此处估计的价值不足以抵消其误差，而非仓位配置无关紧要。
+#
+# **结果尚未扣除成本。** 各配置器的交易量不同，换手率成本会在 [`19_costs`](19_costs.ipynb) 中计入；因此此处看起来更好的仓位配置，扣除成本后不一定仍然占优。
 
 # %% tags=["results"]
 allocation_results = planned_population.select("label", "allocation", "backtest_hash").join(
@@ -585,13 +525,13 @@ if allocation_results.height != planned_population.height:
 fig, ax = plt.subplots(figsize=(10, 5))
 allocator_order = allocation_results.get_column("allocation").unique().sort().to_list()
 labels = allocation_results.get_column("label").unique().sort().to_list()
-# `ml4t_palette` returns a list of that many colours, so it is called once and indexed.
+# `ml4t_palette` 会返回指定数量的颜色列表，因此只调用一次，再按索引取用。
 palette = ml4t_palette(len(labels), categorical=True)
 for index, label in enumerate(labels):
     label_rows = allocation_results.filter(pl.col("label") == label)
     positions = [allocator_order.index(name) for name in label_rows.get_column("allocation")]
-    # A small fixed offset per label so three points on one allocator stay countable rather than
-    # landing on top of each other; the horizontal position carries no meaning of its own.
+    # 每个标签使用固定的小偏移，使同一仓位配置规则下的三个点仍可分别计数，而不至于
+    # 重叠在一起；横向位置本身没有含义。
     offset = (index - (len(labels) - 1) / 2) * 0.14
     ax.scatter(
         [position + offset for position in positions],
@@ -612,9 +552,9 @@ add_message_title(
     subtitle="One point per shortlisted configuration and allocator, coloured by label",
 )
 ax.legend(fontsize=8, frameon=False)
-# The alt text counts rather than asserts: how many allocators clear zero anywhere is a fact about
-# the frame, and a panel described as beating the baseline when it does not is a claim the data
-# refutes.
+# 替代文本应统计并报告实际情况，而非预先断言：有多少配置规则在任意位置超过零，是图表中的事实；
+# 若图中未超过零的配置被描述为击败基准，
+# 就会被数据推翻。
 _above = allocation_results.group_by("allocation").agg(best=pl.col("sharpe").max())
 _n_positive = int((_above.get_column("best") > 0).sum())
 show_with_alt(
@@ -627,29 +567,18 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## What to notice
+# <a id="what-to-notice"></a>
 #
-# **Every row here differs from its baseline in exactly one thing.** Same model, same checkpoint,
-# same names on the same dates, different money. That is what makes a difference attributable to
-# the sizing rule.
+# ## 观察要点
 #
-# **Equal weight is hard to beat on a broad cross-section, and the reason is estimation.** The
-# allocators that read a covariance matrix have to estimate one from a finite window, and a
-# three-thousand-name cross-section gives far fewer observations per parameter than a small
-# universe does. An allocator that does not beat equal weight here has not shown that sizing is
-# irrelevant; it has shown that the estimate it needed was not accurate enough to pay for itself.
+# **此处每一行与其基准结果恰好只差一项内容。** 模型相同、检查点相同、股票相同、日期相同，只改变资金分配方式；因此结果差异可以归因于仓位配置规则。
 #
-# **The shortlist bounds what this can find.** Allocators are compared only on strategies equal
-# weight already ranked highly, so nothing here can discover one whose value is rescuing a model
-# equal weight buried.
+# **在宽横截面上很难胜过等权，原因在于估计。** 读取协方差矩阵的配置器需要从有限窗口中估计矩阵；相比小规模股票池，三千只股票的横截面中，每个参数可用的观测要少得多。若某项配置在此未能胜过等权，并不能说明仓位配置无关紧要；这说明它所需的估计不够准确，无法抵偿估计误差。
 #
-# **Still gross of costs, and the allocators differ in turnover.** A rule that reweights more
-# aggressively trades more, so an ordering established here can change once
-# [`19_costs`](19_costs.ipynb) charges for it.
+# **短名单限制了本设计能够发现什么。** 配置器只在等权已经排在前面的策略上比较，因此无法发现能挽救被等权埋没模型的配置规则。
 #
-# **Known limitations.** The covariance-reading allocators are sensitive to their lookback, and one
-# window per allocator is declared rather than swept, so nothing here separates an allocator's
-# method from its window. Validation folds have been read many times over by this point.
+# **这里仍是成本前结果，而且配置器的换手率各不相同。** 更激进地重新配置仓位会带来更多交易，因此一旦 [`19_costs`](19_costs.ipynb) 计入成本，此处得到的排序可能改变。
 #
-# **Next**: [`18_risk_management`](18_risk_management.ipynb) lays rules on top that can close a
-# position before the next rebalance.
+# **已知局限。** 读取协方差矩阵的配置器对回看窗口较敏感，而此处每种配置器只声明一个窗口、没有扫描多个窗口，因此无法区分配置器方法本身与窗口选择的影响。到此笔记本运行时，验证折已被反复查看。
+#
+# **后续**：[`18_risk_management`](18_risk_management.ipynb) 会添加规则，使组合能在下一次再平衡前平仓。

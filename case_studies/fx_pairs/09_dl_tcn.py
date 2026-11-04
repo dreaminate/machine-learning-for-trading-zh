@@ -14,25 +14,26 @@
 # ---
 
 # %% [markdown]
-# # Temporal Convolutional Network - FX Pairs
+# <a id="temporal-convolutional-network---fx-pairs"></a>
 #
-# A temporal convolutional network reads a fixed number of consecutive daily observations for each
-# currency pair. A missing daily observation invalidates every lookback window that crosses it. The
-# shared sequence runner derives that eligible endpoint grid, primes each validation fold only with
-# observable earlier rows, saves epoch checkpoints, and publishes predictions against the same grid.
+# # 时序卷积网络：外汇货币对
 #
-# **Learning objectives**
+# 时序卷积网络为每个货币对读取固定数量的连续日频观测。若缺失某个日频观测，所有跨过该缺口的回看窗口都无效。
+# 共享序列运行器会推导可用的预测终点网格，仅用当时可观测的较早行初始化各验证折，保存各训练轮次检查点，
+# 并在同一网格上发布预测。
 #
-# - Define one sequence-model request without rebuilding windows in the notebook.
-# - Inspect the cadence-aware eligibility and checkpoint identities recorded by the runner.
-# - Reload fitted weights and pass complete predictions through the shared catalog.
+# **学习目标**
 #
-# **Book reference**: Chapter 13, Sections 13.2 and 13.4
+# - 定义一个序列模型请求，而不在 notebook 中重新构造窗口。
+# - 检查运行器记录的、考虑采样频率的可用性及检查点身份。
+# - 重新加载拟合权重，并通过共享目录传递完整预测。
 #
-# **Prerequisites**: `02_labels`, `03_financial_features`, and `04_model_based_features`.
+# **书中参考**：第 13 章第 13.2 和 13.4 节
+#
+# **前置条件**：`02_labels`、`03_financial_features` 和 `04_model_based_features`。
 
 # %%
-"""Fit and catalog the published TCN FX configuration."""
+"""拟合并登记已发布的 TCN 外汇配置。"""
 
 import json
 
@@ -64,27 +65,25 @@ DEVICE = ""
 SEED = 42
 POPULATION_NAME = ""
 SUPERSEDES_POPULATION: str = "3cf95f3b150d"
-# The tier is a parameter, not something inferred from whether a reduction happens to be set.
-# Inferring it meant a run could be reduced and still open the case study's own artifacts in
-# place, which is the production path; a reader under test then wrote where the published run
-# writes. WORKSPACE is the other half: a preview has nowhere else to put its results.
+# 执行层级是显式参数，不根据是否设置了某项缩减来推断。
+# 推断层级会使缩减运行仍可能就地打开案例自身的产物目录——这正是正式运行路径；测试中的读者
+# 因而可能把结果写到已发布运行所用的位置。WORKSPACE 是另一项必要设置：预览运行需要独立的结果目录。
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 
 # %% [markdown]
-# ## Plan the sequence request
+# <a id="plan-the-sequence-request"></a>
 #
-# Fold and symbol reductions create a preview. Epochs, lookback length, and batch size are visible
-# model overrides: changing any of them creates a different training identity. Planning resolves
-# that identity, the eligible validation keys, and every declared epoch checkpoint before any
-# training starts.
+# ## 规划序列请求
+#
+# 缩减折数或货币对数量会创建预览运行。训练轮次、回看长度和批次大小都是明确可见的模型覆盖项；
+# 改动其中任何一项都会产生不同的训练身份。规划阶段会在开始训练前解析该身份、可用的验证键，
+# 以及每个已声明的训练轮次检查点。
 
 # %%
 set_global_seeds(SEED)
-# The reductions are read before the study is opened, because which study to open is decided by
-# the tier and the two have to agree: a preview that reduces nothing is a canonical run wearing
-# the wrong tier, and a canonical run carrying reductions would publish a narrowed population
-# under the canonical name.
+# 在打开研究对象前读取缩减设置，因为执行层级决定要打开哪项研究，二者必须一致：没有缩减项的预览
+# 实际上是标错层级的规范运行；带有缩减项的规范运行则会以规范名称发布一个缩减后的总体。
 REDUCTION_PARAMETERS = {
     "folds": list(range(MAX_FOLDS)) if MAX_FOLDS else None,
     "max_symbols": MAX_SYMBOLS or None,
@@ -97,14 +96,12 @@ if tier is ExecutionTier.CANONICAL and reductions:
     raise ValueError(f"canonical execution cannot carry reductions: {sorted(reductions)}")
 study = open_study(CASE_STUDY_ID, execution_tier=tier, workspace=WORKSPACE or None)
 
-# Which labels this notebook fits is a question for the training menus, not for the sweep list:
-# `setup.yaml` says which labels the case study carries, a menu says what to fit for one of them,
-# and a sweep label whose menu declares no `deep_learning:` section owes nothing here. The two
-# agree in this case study today, so restating the sweep list produced the right answer by
-# coincidence and would have kept producing it silently after a menu changed. The order stays
-# `setup.yaml`'s rather than `declared_labels`' menu-file order because the population is named
-# after its labels and hashed over its members as an ordered list, so re-ordering would give the
-# published population a new identity and demand a supersedes for a run that fits the same models.
+# 本 notebook 拟合哪些标签应由训练菜单决定，而非由 sweep 列表决定：
+# `setup.yaml` 声明案例包含哪些标签，菜单说明要为其中某个标签拟合什么；若 sweep 中某个标签的菜单没有
+# `deep_learning:` 段，本 notebook 就无需为它拟合任何内容。当前案例中两者恰好一致，因此重复声明 sweep
+# 列表只是碰巧得到正确答案；菜单改变后，它仍会悄悄沿用旧答案。标签顺序保持为 `setup.yaml` 中的顺序，
+# 而非采用 `declared_labels` 返回的菜单文件顺序，因为总体按标签命名，且成员按有序列表计算哈希。
+# 重新排序会给已发布总体分配新身份，并要求同一批模型的运行声明 supersedes。
 declared = declared_labels(study, "deep_learning")
 labels = (
     [PRIMARY_LABEL]
@@ -112,9 +109,8 @@ labels = (
     else [label for label in sweep_labels(study) if label in set(declared)]
 )
 
-# A run that fits fewer labels than the menus declare is not the canonical population, and the
-# architecture is fixed below, so the label set is the only knob that narrows it. Such a run must
-# publish under its own name rather than register a partial snapshot under the canonical one.
+# 若运行拟合的标签少于菜单所声明的标签，它就不是规范总体；下方架构固定，因此只有标签集合会缩小总体。
+# 此类运行必须以自己的名称发布，而不能以规范名称登记一个不完整快照。
 if set(labels) != set(declared) and not POPULATION_NAME:
     raise ValueError(
         f"this run fits {len(labels)} of the {len(declared)} declared labels, so it cannot "
@@ -126,12 +122,10 @@ if PREDICTION_SPLIT != "validation":
 if FORCE_RETRAIN:
     raise ValueError("valid checkpoints are reloaded by identity; change the request to refit")
 
-# An empty DEVICE resolves to what the machine has. The runners refuse "cuda" on a host without
-# it rather than falling back silently - which is the right contract for a run whose results get
-# registered - so a hardcoded "cuda" default made the notebook unrunnable for any reader without
-# an NVIDIA card, and unrunnable on a CPU CI runner. Resolving here keeps the refusal for anyone
-# who asks for "cuda" explicitly; the resolved value is printed with the rest of the numerics
-# below, so a run never leaves it implicit.
+# 空的 DEVICE 会解析为机器实际可用的设备。主机不支持 "cuda" 时，运行器会直接拒绝，而不会静默回退；
+# 对于结果会登记的运行，这才是正确约定。因此，将 "cuda" 硬编码为默认值会使没有 NVIDIA 显卡的读者及
+# CPU CI 运行器都无法运行 notebook。此处解析设备后，显式请求 "cuda" 仍会被拒绝；解析出的值会与下方
+# 其他数值一并打印，使运行设备不再处于隐含状态。
 device = DEVICE or ("cuda" if torch.cuda.is_available() else "cpu")
 overrides = {
     "device": device,
@@ -167,9 +161,8 @@ requests = [
 ]
 plan = plan_models(study, requests=requests)
 
-# This notebook owes one architecture on every configured label. The rest of the family menu is
-# named here rather than left implicit, because a population that is short a configured model is
-# otherwise indistinguishable from a complete one.
+# 每个已配置标签都必须有一个架构。此处明确列出该特征族菜单中的其他配置，而不将其留作隐含设置，
+# 因为缺少一个已配置模型的总体看起来会与完整总体无异。
 configured = {(label, ARCHITECTURE) for label in labels}
 planned = {(member.label, member.config_name) for member in plan.members}
 if planned != configured:
@@ -193,10 +186,12 @@ for horizon, names in uncovered.items():
     )
 
 # %% [markdown]
-# ## Inspect the declared checkpoints and gap policy
+# <a id="inspect-the-declared-checkpoints-and-gap-policy"></a>
 #
-# The resolved request records exact validation keys and the rule that excludes windows crossing a
-# missing expected day. Checkpoint values below are training epochs, not IC-selected summaries.
+# ## 检查已声明的检查点和缺口策略
+#
+# 已解析的请求会记录确切的验证键，以及排除跨越预期缺失日窗口的规则。下方的检查点值是训练轮次，
+# 而非按 IC 选出的摘要结果。
 
 # %%
 checkpoint_schedule = pl.DataFrame(computation["checkpoint_schedule"])
@@ -215,24 +210,21 @@ input_summary
 checkpoint_schedule
 
 # %% [markdown]
-# ## Record the official population, then fit or reload the TCN
+# <a id="record-the-official-population-then-fit-or-reload-the-tcn"></a>
 #
-# The same resolved request is used by the notebook and direct Python callers. Publication fails if
-# any fold is missing, any prediction is non-finite, or the prediction keys differ from eligibility.
+# ## 记录正式总体，然后拟合或重新加载 TCN
 #
-# `SUPERSEDES_POPULATION` names the population hash this run replaces. A population is the set of
-# prediction identities it publishes, so anything that moves a training identity produces a
-# different population under the same name, and the registry refuses to write it without being
-# told which snapshot it supersedes. That lineage is the only record of which generation is which,
-# and what moved the identities here was a change to the family's own source file rather than to
-# anything the notebook declares.
+# notebook 和直接调用 Python 的用户都会使用同一个已解析请求。若缺少任一折、预测中出现非有限值，
+# 或预测键与可用键不一致，发布就会失败。
 #
-# `population_supersedes` decides whether the declared hash may be offered. It is offered when the
-# name already carries the generation this declaration produced, so a re-run resolves to the
-# population it published, and when the declaration names the generation in force, so a refit
-# publishes the next one. It is withheld everywhere else - on a reader's clean clone, where
-# `run_log/` is gitignored and the registry has no generation at all; under a caller's own
-# `POPULATION_NAME`; and in a preview, whose isolated registry holds nothing under this name.
+# `SUPERSEDES_POPULATION` 指定本次运行要替换的总体哈希。总体由其发布的预测身份构成，因此任何改变训练身份的因素
+# 都会使同名总体发生变化；若未说明要取代哪个快照，注册表就会拒绝写入。该血缘是区分各代总体的唯一记录；
+# 此处身份发生变化，是因为该特征族自身的源文件发生了变化，而非 notebook 声明内容改变。
+#
+# `population_supersedes` 决定是否可以提供已声明的哈希。若名称下已有本声明所对应的代次，则允许提供，
+# 这样重跑会解析到已发布的总体；若声明指向当前生效的代次，也允许提供，以便重新拟合时发布下一代。
+# 其他情形均不提供：读者在干净克隆中运行时，`run_log/` 被 Git 忽略，注册表还没有任何代次；
+# 调用者使用自己的 `POPULATION_NAME`；或者在预览运行中，其隔离注册表不会在此名称下保存任何内容。
 
 # %% tags=["results"]
 if len(plan.expected_prediction_hashes) != checkpoint_schedule.height * len(labels):
@@ -273,10 +265,12 @@ catalog.select(
 )
 
 # %% [markdown]
-# ## Reload the fitted state
+# <a id="reload-the-fitted-state"></a>
 #
-# An identical call validates the saved weights and returns the same prediction identities. The
-# comparison with other model families belongs in `12_model_analysis` after every family completes.
+# ## 重新加载拟合状态
+#
+# 相同调用会验证已保存的权重，并返回相同的预测身份。待所有特征族完成后，再由 `12_model_analysis`
+# 比较不同模型族。
 
 # %% tags=["results"]
 replayed = plan.run()
@@ -292,8 +286,10 @@ else:
     print("Preview sequence checkpoints remain outside official comparisons.")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - Eligibility is defined by consecutive observations at the declared daily cadence.
-# - Validation priming uses earlier observable rows without admitting training targets.
-# - Every saved epoch checkpoint remains available to the backtest stage.
+# ## 要点总结
+#
+# - 可用性由已声明日频下的连续观测定义。
+# - 验证折的初始化只使用此前可观测的行，不会纳入训练目标。
+# - 每个已保存的训练轮次检查点都可供回测阶段使用。

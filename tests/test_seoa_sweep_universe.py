@@ -1,16 +1,11 @@
-"""The seoa CI universe must realize the grid the case study declares, and the check that
-says so must not sit behind a papermill parameter.
+"""seoa 的 CI universe 必须能够实现案例研究声明的网格，而且验证该条件的检查不能藏在 papermill 参数之后。
 
-`cs-sp500_equity_option_analytics` was green while `14_backtest` swept nothing. Two
-parameters did it between them. `MAX_SYMBOLS: 3` left no declared `k` realizable, so
-`get_entry_schemes_for` returned `[]` and the sweep ran a `6 predictions x 0 schemes`
-grid. `TOP_K: 1` took the `if TOP_K:` branch, which is where the feasibility check lived,
-so nothing said so. The analysis downstream then summarised 52 backtests the fixture
-already shipped, and the job's green tick was one of the seven conditions the case study
-was declared complete against (ml4t/agent-workspace#1084).
+`cs-sp500_equity_option_analytics` 显示通过，但 `14_backtest` 实际没有执行任何 sweep。两个参数共同造成了这一结果。`MAX_SYMBOLS: 3`
+使所有已声明的 `k` 都无法实现，因此 `get_entry_schemes_for` 返回 `[]`，sweep 运行的是 `6 predictions x 0 schemes` 网格。
+`TOP_K: 1` 进入 `if TOP_K:` 分支，而可行性检查恰好位于该分支中，因此没有任何提示。下游分析随后汇总了夹具中已存在的 52 个 backtest；
+而该任务的绿色标记是案例研究声明完成条件中的七项之一（ml4t/agent-workspace#1084）。
 
-Both halves are pinned, because either alone leaves the failure reachable: a universe that
-realizes the grid, and a check that no parameter can route around.
+两部分都需要固定，因为单独任一部分都无法封堵该故障：一个能够实现网格的 universe，以及一个任何参数都绕不过的检查。
 """
 
 from __future__ import annotations
@@ -27,17 +22,15 @@ CASE_STUDY = "sp500_equity_option_analytics"
 REPO_ROOT = Path(__file__).parent.parent
 NOTEBOOK = REPO_ROOT / "case_studies" / CASE_STUDY / "14_backtest.py"
 SWEEPING_NOTEBOOK = f"case_studies/{CASE_STUDY}/14_backtest"
-# seoa declares no `backtest.long_short`, and `get_backtest_config` resolves it to False.
+# seoa 未声明 `backtest.long_short`，而 `get_backtest_config` 会将其解析为 False。
 LONG_SHORT = False
 
 
 def _max_symbols() -> int:
-    """The universe every run of the sweeping notebook is given.
+    """获取 sweep 笔记本每次运行使用的 universe。
 
-    Read through `invocations_for` rather than off a `parameters` block: the notebook
-    runs once per declared label now, and this file's question - can the CI universe
-    realize the grid - is the same for each of them only while they agree. Asserting
-    that they do is what keeps this a single number.
+    通过 `invocations_for` 读取，而非直接扫描 `parameters` 块：笔记本现在会针对每个已声明 label 运行一次；只有在每次调用的设置相同的前提下，
+    本文件所问的问题——CI universe 能否实现该网格——才对它们都相同。断言这些设置一致，才能用一个数值代表它们。
     """
     overrides = yaml.safe_load((REPO_ROOT / "tests" / "overrides.yaml").read_text())
     caps = {
@@ -53,9 +46,9 @@ def _declared_labels() -> list[str]:
 
 
 def test_the_ci_universe_realizes_every_declared_concentration():
-    """Not just one. A universe admitting `ew_top5` alone still runs a third of the grid.
+    """必须全部可实现，而非只实现一个。若 universe 只容纳 `ew_top5`，网格仍会有三分之二无法运行。
 
-    Fails at `MAX_SYMBOLS: 3` (no scheme at all) and at 6 (one of three).
+    `MAX_SYMBOLS: 3` 时没有任何 scheme 可运行，值为 6 时三个 scheme 中只有一个可运行；这两种情况都会失败。
     """
     max_symbols = _max_symbols()
     grid = load_sweep(CASE_STUDY)["top_k_grid"]
@@ -83,7 +76,7 @@ def test_every_declared_label_admits_an_entry_scheme():
 
 
 def test_a_universe_below_the_smallest_declared_k_realizes_nothing():
-    """The premise: the filter is what empties the grid, so the test above can fail."""
+    """前提条件：是筛选操作清空了网格，因此上方测试确实有失败的可能。"""
     label = _declared_labels()[0]
     smallest = min(int(k) for k in load_sweep(CASE_STUDY)["top_k_grid"][label])
     assert get_entry_schemes_for(CASE_STUDY, label, smallest, long_short=LONG_SHORT) == []
@@ -91,10 +84,9 @@ def test_a_universe_below_the_smallest_declared_k_realizes_nothing():
 
 
 def test_the_feasibility_check_is_not_behind_a_parameter():
-    """`get_top_k_values_for` raises on an unrealizable grid, so calling it IS the check.
+    """网格不可实现时，`get_top_k_values_for` 会引发异常，因此调用它本身就是检查。
 
-    It used to sit in the `else` of `if TOP_K:`, which meant supplying TOP_K skipped the
-    check as well as the default it was there to provide. Fails on the pre-fix notebook.
+    它过去位于 `if TOP_K:` 的 `else` 分支中，因此传入 TOP_K 后，不仅跳过了默认值，也跳过了该检查。修复前的笔记本会使此测试失败。
     """
     tree = ast.parse(NOTEBOOK.read_text())
 

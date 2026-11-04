@@ -1,6 +1,6 @@
-# Model configurations for fwd_dir_8h (classification)
-# Each entry references a preset in case_studies/config/{model_type}/.
-# Comment out lines to skip configs; add new preset names to extend.
+# fwd_dir_8h 的模型配置（分类）
+# 每个条目都引用 case_studies/config/{model_type}/ 下的预设。
+# 注释掉某行可跳过对应配置；添加新的预设名称可扩展配置集。
 
 linear:
 - logistic_none
@@ -10,11 +10,7 @@ linear:
 - logistic_l2_C1.0
 - logistic_l2_C10.0
 - logistic_l2_C100.0
-# logistic_l1_C0.001 zeroes every coefficient on this label, so the fit succeeds and then
-# predicts a constant, which cannot become a valid prediction set. Measured at 5, 12 and all
-# symbols on fold 0 (4,963 / 12,031 / 18,542 rows) - it is the penalty strength, not the sample
-# size. The released registry agrees: this is the one logistic config with no published run for
-# fwd_dir_8h, while fwd_dir_8h_3c keeps it because it is well conditioned there.
+# logistic_l1_C0.001 会将该标签的所有系数压为零，因此拟合虽然成功，却只会预测一个常数，无法形成有效预测集。在 fold 0 上分别使用 5 个、12 个和全部 symbol 测量（4,963 / 12,031 / 18,542 行）后可见，问题在于惩罚强度，而非样本量。已发布登记表也印证了这一点：这是 `fwd_dir_8h` 中唯一没有已发布运行记录的 logistic 配置；而 `fwd_dir_8h_3c` 保留了它，因为该标签下的数值条件较好。
 - logistic_l1_C0.01
 - logistic_l1_C0.1
 - logistic_l1_C1.0
@@ -33,10 +29,4 @@ tabular_dl:
 - tabm_s
 - tabm_m
 - tabm_l
-# No `causal_dml`. The DML nuisance models are regressors - `case_studies/utils/causal.py`
-# builds both as `HistGradientBoostingRegressor` - and there is no classification branch, so
-# running a declared causal menu on this label fits a regressor to a class target and banks the
-# result as a canonical causal estimate. Declaring it here was the whole of the trap in
-# ml4t/agent-workspace#396: nothing runs it today, and the next reader comparing the config count
-# against the production count sees a missing causal result and extends the notebook to cover it.
-# The return labels keep theirs; a continuous target is what DML as implemented estimates.
+# 此处没有 `causal_dml`。DML 的干扰变量模型是回归器——`case_studies/utils/causal.py` 会将二者都构造为 `HistGradientBoostingRegressor`——而且没有分类分支。因此，若在此标签上声明因果菜单，就会把分类目标交给回归器拟合，并将结果登记为规范因果估计。此处声明该配置正是 ml4t/agent-workspace#396 中的陷阱：目前没有任何流程会运行它，但下一位读者若将配置数量与生产运行数量对比，就会发现缺少因果结果并扩展 notebook 来覆盖它。回归收益标签仍保留该配置；当前实现的 DML 估计对象是连续目标。

@@ -1,15 +1,8 @@
-"""No test file defines the same test twice.
+"""任何测试文件都不得重复定义同一测试。
 
-A second `def test_x` in the same scope silently replaces the first, so the
-earlier body never runs and nothing goes red. `us_equities_panel` shipped a
-duplicate definition of a passing test in `tests/test_research_models.py`
-(#601), where the surviving copy monkeypatched an attribute that no longer
-existed and asserted nothing. Neither pytest nor a linter configured for this
-repo reports it, and the file's own count of collected tests does not move,
-which is why it needs a check of its own.
+在同一作用域中再次定义 `def test_x` 会悄然覆盖之前的定义，导致前一个函数体永远不执行，也不会有测试报错。`us_equities_panel` 曾在 `tests/test_research_models.py` 中重复定义了一个本来会通过的测试（#601）；保留下来的版本 monkeypatch 了一个已不存在的属性，且没有作出任何断言。pytest 和本仓库配置的代码检查器都不会报告此问题，文件收集到的测试数量也不会变化，因此需要单独检查。
 
-Scoped to the test corpus: a duplicate helper elsewhere is a style question,
-a duplicate test is a test that does not exist.
+检查范围限定在测试代码库内：其他位置的辅助函数重复属于风格问题，而测试重复定义则等同于缺少一个测试。
 """
 
 from __future__ import annotations
@@ -21,7 +14,7 @@ TESTS = Path(__file__).resolve().parent
 
 
 def _duplicate_definitions(tree: ast.AST) -> list[tuple[str, str, int, int]]:
-    """(scope, name, first line, shadowing line) for every redefined test."""
+    """返回每个重定义测试的（作用域、名称、首次定义行、覆盖定义行）。"""
     found: list[tuple[str, str, int, int]] = []
     scopes: list[tuple[str, list[ast.stmt]]] = [("module", tree.body)]  # type: ignore[attr-defined]
     for node in ast.walk(tree):

@@ -1,10 +1,8 @@
-"""The canonical eligibility bar must range over every prediction, not one stage's.
+"""canonical 资格门槛必须基于所有预测，而不能只基于某个阶段。
 
-`full_coverage_prediction_sql` takes `MAX(ic_n_days)` over all of `(split, family, label)`
-with no stage restriction. The canonical path replaces that comparison, so it has to keep
-the same bar: computing the max after filtering to the stage being resolved lowers it
-whenever the family's full-coverage prediction was never backtested at that stage, and a
-partial-coverage prediction then qualifies.
+`full_coverage_prediction_sql` 会计算 `MAX(ic_n_days)`，并将其应用于所有 `(split, family, label)` 组合，
+不受 stage 限制。canonical 路径替换了该比较，因此必须保持相同的门槛：若先筛选到正在解析的 stage 再计算最大值，
+那么只要该模型族的完整覆盖预测从未在该 stage 回测过，门槛就会降低，覆盖不完整的预测也会因此符合条件。
 """
 
 import sqlite3
@@ -19,7 +17,7 @@ COVERAGE = {"full": 500, "short": 480}
 
 @pytest.fixture
 def case_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """One family, two predictions: only the shorter one carries a backtest."""
+    """一个模型族包含两个预测：只有覆盖较短的那个关联了回测。"""
     run_log = tmp_path / "run_log"
     run_log.mkdir(parents=True)
     db = sqlite3.connect(run_log / "registry.db")
@@ -77,8 +75,7 @@ def test_the_bar_is_scoped_to_an_explicit_population(case_dir: Path) -> None:
 def test_a_prediction_that_cannot_be_evaluated_does_not_set_the_bar(
     case_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`canonical_coverage_days` returns None for "cannot evaluate", which must not
-    be read as zero coverage and must not become the family maximum either."""
+    """`canonical_coverage_days` 会在结果为 "cannot evaluate" 时返回 None；这既不能被视为零覆盖率，也不能作为该模型族的最大值。"""
     monkeypatch.setattr(
         queries,
         "canonical_coverage_days",
@@ -93,9 +90,7 @@ def test_a_prediction_that_cannot_be_evaluated_does_not_set_the_bar(
 def test_a_prediction_without_metrics_does_not_set_the_bar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A prediction_set committed before its metrics finished computing must not set
-    the family bar - full_coverage_prediction_sql requires a prediction_metrics row
-    on the raw path (it joins pm), so the canonical bar must too."""
+    """指标尚未计算完成时就提交的 prediction_set 不得设定模型族门槛——full_coverage_prediction_sql 在原始路径上要求存在 prediction_metrics 行（它会连接 pm），canonical 门槛也必须如此。"""
     run_log = tmp_path / "run_log"
     run_log.mkdir(parents=True)
     db = sqlite3.connect(run_log / "registry.db")
@@ -114,7 +109,7 @@ def test_a_prediction_without_metrics_does_not_set_the_bar(
         "INSERT INTO prediction_sets VALUES (?, 'T1', 'validation')",
         [("full",), ("short",)],
     )
-    # Only 'short' has a prediction_metrics row - 'full' is metricless.
+    # 只有 'short' 有 prediction_metrics 行；'full' 没有指标。
     db.execute("INSERT INTO prediction_metrics VALUES ('short')")
     db.commit()
     db.close()
@@ -142,16 +137,13 @@ def test_an_empty_universe_yields_no_bar(tmp_path: Path) -> None:
 def test_intraday_timestamps_count_one_decision_date_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A minute-bar case study's `timestamp` is a Datetime, so deduplicating before
-    the cast to Date counts every bar as its own decision date and the count stops
-    being comparable to the daily `ic_n_days` it stands in for.
+    """分钟 bar 案例研究的 `timestamp` 是 Datetime；若在转换为 Date 之前去重，每根 bar 都会被当作独立的决策日期，
+    其计数也就无法与它所代表的日频 `ic_n_days` 相比较。
 
-    The frame carries a realized return and an entity column because the count is
-    of *scorable* dates, and a date is scorable only where at least `min_obs`
-    entities hold a finite prediction and a finite return, varying across the
-    cross-section - a rank correlation is undefined where either side is constant.
-    Eight names per bar, each with its own value, puts every date above the floor
-    with a defined coefficient, so what this measures is the dedup and nothing else.
+    frame 中包含已实现收益和实体列，因为这里统计的是*可计分*日期；只有当至少 `min_obs` 个实体同时具有有限预测值和有限收益值，
+    且这些值在横截面上存在变化时，该日期才可计分——任一侧为常数时都无法计算秩相关。
+    每根 bar 有八个名称，且各自取值不同，因此每个日期都超过最低数量要求，并能得到有定义的系数；
+    所以本测试只测量去重行为。
     """
     import datetime as dt
 

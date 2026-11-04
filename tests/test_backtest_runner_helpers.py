@@ -1,13 +1,12 @@
-"""Regression tests for case_studies/utils/backtest_runner.py helpers.
+"""针对 case_studies/utils/backtest_runner.py 辅助函数的回归测试。
 
-Pins the P2.4 fixes from roborev jobs #2904, #2501, #2502, #2500:
-- ``_align_symbol_dtype`` surfaces case-study context on ticker-vs-id mismatches.
-- ``substitute_continuous_return_for_classification`` raises on duplicate
-  (timestamp, symbol) rows in the continuous-return parquet and on left-join
-  height changes.
-- ``apply_universe_filter`` collapses sub-daily timestamps to the date grain
-  before computing the within-date rank.
-- ``_MAX_NULL_RATE`` constant is wired through ``max_null_rate`` parameter.
+固定 roborev 任务 #2904、#2501、#2502、#2500 中的 P2.4 修复：
+- ``_align_symbol_dtype`` 在 ticker 与 id 不匹配时提供案例研究上下文。
+- ``substitute_continuous_return_for_classification`` 会在 continuous-return parquet 出现重复
+  (timestamp, symbol) 行或 left-join 导致行数变化时抛出异常。
+- ``apply_universe_filter`` 会先将日内级时间戳聚合到日期粒度，
+  再计算日期内排名。
+- ``_MAX_NULL_RATE`` 常量会传入 ``max_null_rate`` 参数。
 """
 
 from __future__ import annotations
@@ -140,7 +139,7 @@ def test_align_symbol_dtype_same_dtype_passthrough() -> None:
     other = pl.DataFrame({"symbol": ["C", "D"]})
     out = _align_symbol_dtype(target, other, case_study="x", target_side="t", other_side="o")
     assert out.schema["symbol"] == pl.Utf8
-    # Returned frame is the original when dtypes match.
+    # dtype 相同时，返回的 frame 就是原始 frame。
     assert out.equals(other)
 
 
@@ -236,11 +235,10 @@ def test_precompute_weights_forwards_prediction_hash(monkeypatch: pytest.MonkeyP
 def test_apply_universe_filter_collapses_intraday_to_date_grain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Sub-daily bars share a date but rank should be within-date, not within-bar.
+    """多个日内 bar 可以属于同一日期，但排名应按日期计算，而不是按每根 bar 计算。
 
-    Without the date-collapse fix, two intraday bars per (date, symbol) would
-    produce a denominator of 2N instead of N for the daily rank, silently
-    filtering against a within-bar universe.
+    如果不先按日期聚合，同一 (date, symbol) 下的两个日内 bar 会使日排名的分母变成 2N 而非 N，
+    从而在不显眼的情况下按单根 bar 的样本范围进行筛选。
     """
     cs = "sp500_options_test"
     cs_dir = tmp_path / cs / "config"
@@ -258,16 +256,16 @@ def test_apply_universe_filter_collapses_intraday_to_date_grain(
     import case_studies.utils.backtest_runner as br
 
     monkeypatch.setattr(br, "CASE_STUDIES_DIR", str(tmp_path), raising=False)
-    # ``CASE_STUDIES_DIR`` is imported lazily inside the function, so also
-    # patch the source module ``utils`` so the rebinding wins.
+    # ``CASE_STUDIES_DIR`` 在函数内部延迟导入，因此也要修改源模块 ``utils``，
+    # 这样重新绑定才会生效。
     import utils as _utils  # type: ignore
 
     monkeypatch.setattr(_utils, "CASE_STUDIES_DIR", str(tmp_path), raising=False)
 
-    # Two intraday bars per (date, symbol). Without date-collapse, rank
-    # denominator would be 4 (two bars × two symbols) and both symbols would
-    # land at the 0.50 quantile; with date-collapse, denominator is 2 (two
-    # symbols), and the tighter-spread symbol (A) is the unique survivor.
+    # 每个 (date, symbol) 有两个日内 bar。若不按日期聚合，排名
+    # 分母会是 4（两个 bar × 两个 symbol），两只 symbol 都会
+    # 落在 0.50 分位；按日期聚合后，分母为 2（两个
+    # symbol），价差更小的 symbol（A）会成为唯一保留项。
     d1 = datetime(2024, 1, 2)
     bar_open = datetime(2024, 1, 2, 9, 30)
     bar_close = datetime(2024, 1, 2, 16, 0)
@@ -287,7 +285,7 @@ def test_apply_universe_filter_collapses_intraday_to_date_grain(
     out = apply_universe_filter(
         predictions, prices, case_study=cs, signal_config={"universe_filter": "liquid"}
     )
-    # Only the tighter-spread symbol (A) survives the 0.50 quantile.
+    # 只有价差更小的 symbol（A）能通过 0.50 分位筛选。
     assert out["symbol"].to_list() == ["A"]
 
 
@@ -307,11 +305,11 @@ def test_substitute_continuous_return_dedupe_assertion(
             """
         ).strip()
     )
-    # Continuous-return parquet with a duplicate (timestamp, symbol) row.
+    # continuous-return parquet 中有一行重复的 (timestamp, symbol)。
     d1 = datetime(2024, 1, 2)
     eval_df = pl.DataFrame(
         {
-            "timestamp": [d1, d1, d1],  # 2× (d1, "A") — duplicate!
+            "timestamp": [d1, d1, d1],  # (d1, "A") 出现 2×——重复！
             "symbol": ["A", "A", "B"],
             "fwd_ret_1d": [0.01, 0.02, 0.03],
         }
@@ -330,17 +328,16 @@ def test_substitute_continuous_return_dedupe_assertion(
     import case_studies.utils.backtest_runner as br
     import utils as _utils  # type: ignore
 
-    # A Path, not a str: `get_case_study_dir` joins this with `/`, which is how the labels
-    # artifact is now resolved so that output isolation reaches it.
+    # 这里必须是 Path，而非 str：`get_case_study_dir` 会用 `/` 与其拼接，
+    # 标签产物现在通过这种方式解析，因此输出隔离也能作用于它。
     monkeypatch.setattr(_utils, "CASE_STUDIES_DIR", Path(tmp_path), raising=False)
     monkeypatch.setattr(br, "CASE_STUDIES_DIR", Path(tmp_path), raising=False)
-    # `CASE_STUDIES_DIR` reaches the `setup.yaml` read and stops there. The label parquet is
-    # generated output, so the function resolves it through `get_case_study_dir`, which reads
-    # `ML4T_OUTPUT_DIR` before it looks at `CASE_STUDIES_DIR` at all - see the comment at
-    # `backtest_runner.py`'s `_case_dir` import. Patching only the module constant therefore
-    # points the two reads at different directories the moment anything sets that variable,
-    # and `tests/conftest.py`'s session output fixture sets it for the rest of the run as soon
-    # as one test requests it. That is why this passed alone and failed in the corpus.
+    # `CASE_STUDIES_DIR` 只用于读取 `setup.yaml`。标签 parquet 属于生成产物，
+    # 因此函数通过 `get_case_study_dir` 解析它；该函数会先读取 `ML4T_OUTPUT_DIR`，
+    # 然后才会查看 `CASE_STUDIES_DIR`——参见导入 `backtest_runner.py` 的 `_case_dir` 时的注释。
+    # 如果只修改模块常量，一旦设置了该变量，两次读取就会指向不同目录；
+    # `tests/conftest.py` 的会话级输出 fixture 会在任一测试首次请求时设置它，并在本次运行剩余时间内生效。
+    # 这就是该测试单独运行时通过、在整个测试集里却失败的原因。
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
 
     with pytest.raises(ValueError, match=r"duplicate \(timestamp, symbol\)"):
@@ -352,7 +349,7 @@ def test_substitute_continuous_return_dedupe_assertion(
 def test_substitute_continuous_return_max_null_rate_param(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Passing ``max_null_rate=1.0`` allows callers in a legitimately high-null regime."""
+    """传入 ``max_null_rate=1.0`` 后，处于合理高空值率场景的调用方也可以继续处理。"""
     cs = "test_cs_nulls"
     cs_dir = tmp_path / cs
     (cs_dir / "config").mkdir(parents=True)
@@ -368,7 +365,7 @@ def test_substitute_continuous_return_max_null_rate_param(
     )
     d1 = datetime(2024, 1, 2)
     d2 = datetime(2024, 1, 3)
-    # Eval parquet only covers d1, not d2 — predictions on d2 will null-match.
+    # Eval parquet 只覆盖 d1，不覆盖 d2——d2 上的预测会匹配到空值。
     eval_df = pl.DataFrame({"timestamp": [d1], "symbol": ["A"], "fwd_ret_1d": [0.01]})
     eval_df.write_parquet(cs_dir / "labels" / "fwd_ret_1d.parquet")
 
@@ -384,25 +381,24 @@ def test_substitute_continuous_return_max_null_rate_param(
     import case_studies.utils.backtest_runner as br
     import utils as _utils  # type: ignore
 
-    # A Path, not a str: `get_case_study_dir` joins this with `/`, which is how the labels
-    # artifact is now resolved so that output isolation reaches it.
+    # 这里必须是 Path，而非 str：`get_case_study_dir` 会用 `/` 与其拼接，
+    # 标签产物现在通过这种方式解析，因此输出隔离也能作用于它。
     monkeypatch.setattr(_utils, "CASE_STUDIES_DIR", Path(tmp_path), raising=False)
     monkeypatch.setattr(br, "CASE_STUDIES_DIR", Path(tmp_path), raising=False)
-    # `CASE_STUDIES_DIR` reaches the `setup.yaml` read and stops there. The label parquet is
-    # generated output, so the function resolves it through `get_case_study_dir`, which reads
-    # `ML4T_OUTPUT_DIR` before it looks at `CASE_STUDIES_DIR` at all - see the comment at
-    # `backtest_runner.py`'s `_case_dir` import. Patching only the module constant therefore
-    # points the two reads at different directories the moment anything sets that variable,
-    # and `tests/conftest.py`'s session output fixture sets it for the rest of the run as soon
-    # as one test requests it. That is why this passed alone and failed in the corpus.
+    # `CASE_STUDIES_DIR` 只用于读取 `setup.yaml`。标签 parquet 属于生成产物，
+    # 因此函数通过 `get_case_study_dir` 解析它；该函数会先读取 `ML4T_OUTPUT_DIR`，
+    # 然后才会查看 `CASE_STUDIES_DIR`——参见导入 `backtest_runner.py` 的 `_case_dir` 时的注释。
+    # 如果只修改模块常量，一旦设置了该变量，两次读取就会指向不同目录；
+    # `tests/conftest.py` 的会话级输出 fixture 会在任一测试首次请求时设置它，并在本次运行剩余时间内生效。
+    # 这就是该测试单独运行时通过、在整个测试集里却失败的原因。
     monkeypatch.setenv("ML4T_OUTPUT_DIR", str(tmp_path))
 
-    # Default cap (10%) raises: 3/4 = 75% null rate.
+    # 默认上限（10%）会触发异常：3/4 = 75% 的空值率。
     with pytest.raises(ValueError, match=r"exceeds max_null_rate"):
         substitute_continuous_return_for_classification(
             predictions, case_study=cs, label="fwd_dir_1d"
         )
-    # Override loosens the cap; missing rows are dropped instead of raised.
+    # 覆盖参数会放宽上限；缺失行会被丢弃，而不是触发异常。
     out = substitute_continuous_return_for_classification(
         predictions, case_study=cs, label="fwd_dir_1d", max_null_rate=1.0
     )
@@ -413,13 +409,11 @@ def test_substitute_continuous_return_max_null_rate_param(
 def test_the_continuous_return_label_is_read_from_the_isolated_output_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A label parquet is generated output, so ML4T_OUTPUT_DIR decides where it is read from.
+    """标签 parquet 是生成产物，因此由 ML4T_OUTPUT_DIR 决定读取位置。
 
-    The configuration stays in the checkout - it is source - and only the artifact moves. The
-    two directories are the same whenever artifacts sit beside the source, which is why reading
-    the checkout was never wrong in production and always wrong under isolation: measured in CI
-    on `crypto_perps_funding` 13_backtest, which raised FileNotFoundError for a label the same
-    run had just written.
+    配置仍保留在 checkout 中，因为它属于源码；只有产物会移动。产物与源码放在一起时，
+    两个目录相同，因此生产环境中读取 checkout 从来不会出错，而隔离运行时总会出错。CI 中在
+    `crypto_perps_funding` 13_backtest 上测得：它为同一次运行刚写入的标签抛出了 FileNotFoundError。
     """
     cs = "isolated_cs"
     source = tmp_path / "checkout"
@@ -433,7 +427,7 @@ def test_the_continuous_return_label_is_read_from_the_isolated_output_root(
             """
         ).strip()
     )
-    # Deliberately no labels/ in the checkout: the only copy is in the output root.
+    # checkout 中刻意不放 labels/：唯一副本位于输出根目录。
     output = tmp_path / "output"
     (output / cs / "labels").mkdir(parents=True)
     d1 = datetime(2024, 1, 2)
@@ -465,13 +459,9 @@ def test_the_continuous_return_label_is_read_from_the_isolated_output_root(
 
 
 class TestAnAllocationThatProducedNoTargetIsRefused:
-    """A run with no target weight at any rebalance is an absence, not a Sharpe of 0.0.
+    """任何调仓点都没有目标权重，表示结果缺失，而不是 Sharpe 为 0.0。
 
-    `_refuse_an_allocation_that_produced_no_target` runs immediately before
-    `register_backtest_run`, so the row never reaches the registry. It matters because nothing
-    downstream filters it out of the trial count: `cohort_metrics` lists cohort members straight
-    from `backtest_runs` with no zero-trade clause, so an absence is counted as a trial against
-    every real candidate beside it (ml4t/agent-workspace#1004).
+    `_refuse_an_allocation_that_produced_no_target` 会在 `register_backtest_run` 前立即运行，因此该行不会进入 registry。这一点很重要，因为下游没有任何逻辑会将它从试验数量中筛除：`cohort_metrics` 会直接从 `backtest_runs` 列出 cohort 成员，没有零交易例外，因此这个缺失结果会与旁边每个真实候选项一起被计为一次试验（ml4t/agent-workspace#1004）。
     """
 
     @staticmethod
@@ -522,10 +512,10 @@ class TestAnAllocationThatProducedNoTargetIsRefused:
         )
 
     def test_a_short_fixture_panel_that_books_no_order_passes(self) -> None:
-        # A one-bar CI fixture has a target and no later bar to fill it on under `next_bar`
-        # execution, so it books zero orders legitimately. An earlier form of this guard tested
-        # `num_trades == 0` and stopped eleven such fixture backtests across
-        # `test_research_contract_execution` and `test_cme_futures_research`.
+        # 一个 bar 的 CI fixture 有目标，但在 `next_bar` 执行模式下没有后续 bar 可用于成交，
+        # 因此它合法地记录零个订单。该守卫的早期版本检查了
+        # `num_trades == 0`，并阻止了 `test_research_contract_execution` 和
+        # `test_cme_futures_research` 中十一项这样的 fixture 回测。
         from case_studies.utils.backtest_runner import (
             _refuse_an_allocation_that_produced_no_target,
         )
@@ -541,7 +531,7 @@ class TestAnAllocationThatProducedNoTargetIsRefused:
 
 
 def _vectorized_with_missing_outcome(missing_weight: float) -> dict:
-    """One rebalance date, two selected names, one of which has no forward return."""
+    """一个调仓日内选中了两个标的，其中一个没有未来收益。"""
     from case_studies.utils.backtest_runner import _run_vectorized
 
     dates = [datetime(2024, 1, i) for i in (2, 3, 4)]
@@ -552,7 +542,7 @@ def _vectorized_with_missing_outcome(missing_weight: float) -> dict:
             "weight": [0.5, 0.5, 0.5] + [missing_weight, 0.5, 0.5],
         }
     )
-    # BBB has no outcome row on the first date - the position the engine cannot price.
+    # BBB 在第一个日期没有结果行，因此引擎无法为该持仓定价。
     outcomes = pl.DataFrame(
         {
             "timestamp": dates + dates[1:],
@@ -577,16 +567,15 @@ def _vectorized_with_missing_outcome(missing_weight: float) -> dict:
 
 
 def test_a_selected_position_with_no_outcome_row_stops_the_run() -> None:
-    """The inner join marked it at exactly zero return while it still paid turnover.
+    """inner-join 将该持仓标记为收益恰好为零，但它仍产生了换手成本。
 
-    That is an assertion about a position nobody could price, not an exclusion, and
-    `n_positions` reported the reduced count as though it were intended.
+    这证明存在一个无人能够定价的持仓，而不是应当排除该持仓；`n_positions` 却把减少后的数量当作预期结果报告出来。
     """
     with pytest.raises(ValueError, match="no usable outcome"):
         _vectorized_with_missing_outcome(0.5)
 
 
 def test_a_zero_weight_needs_no_outcome() -> None:
-    """A zero weight is not a position: its outcome cannot move any number here."""
+    """权重为零就不构成持仓：其结果不会影响这里的任何数值。"""
     out = _vectorized_with_missing_outcome(0.0)
     assert out["daily_returns"].height == 3

@@ -13,7 +13,7 @@ from case_studies.utils.registry.specs import (
 
 @dataclass(frozen=True)
 class ResolvedSpec:
-    """Versioned resolved computation and its non-identity operational provenance."""
+    """版本化的已解析计算及其不属于身份标识的运行溯源信息。"""
 
     family: str
     label: str

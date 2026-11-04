@@ -14,55 +14,47 @@
 # ---
 
 # %% [markdown]
-# # Supervised Autoencoders: Prediction-Shaped Representations
+# <a id="supervised-autoencoders-prediction-shaped-representations"></a>
 #
-# **Docker image**: `ml4t-gpu`
+# # 监督式自编码器：面向预测的表示
 #
-# **Chapter 14: Latent Factor Models**
+# **Docker 镜像**：`ml4t-gpu`
 #
-# A supervised autoencoder (SAE) reconstructs its inputs while a predictive
-# head trains the same bottleneck on forward labels. Unlike the CAE, its latent
-# representation is not a structural factor model with a separate premium
-# forecast. The main head directly estimates return direction:
+# **第 14 章：潜在因子模型**
+#
+# 监督式自编码器（SAE）会重构输入，同时通过预测头使用远期标签训练同一瓶颈层。与 CAE 不同，它的潜在表示并非带有独立溢价预测器的结构性因子模型。主预测头直接估计收益率方向：
 #
 # $$\mathcal L=\operatorname{MSE}(x,\hat x)
 # +\tfrac12\operatorname{BCE}(y,\hat y_{aux})
 # +\operatorname{BCE}(y,\hat y_{main}).$$
 #
-# This notebook adapts the first-place Jane Street competition architecture to
-# daily US equities and five forward horizons.
+# 本 notebook 将 Jane Street 竞赛冠军架构改编为日频美国股票数据和五种远期预测期限。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - construct exact global-trading-date forward labels without stale symbol gaps;
-# - purge every validation boundary by the longest 40-day label horizon;
-# - hold out a test window behind a second 40-date embargo;
-# - train and restore a multi-task SAE checkpoint with no test feedback; and
-# - report horizon AUC with moving-block uncertainty.
+# - 根据全局交易日精确构造远期标签，避免出现标的时间缺口导致的过时标签；
+# - 在每个验证边界处，按照最长的 40 日标签期限执行 purge；
+# - 再设置一个 40 日期隔离期，将测试窗口保留在其后；
+# - 不使用测试反馈训练多任务 SAE，并恢复选定检查点；以及
+# - 报告各预测期限的 AUC 和移动区块不确定性。
 #
-# **Evaluation contract**: the liquid universe is fixed before the first
-# validation fold. Validation folds use expanding training windows and a
-# 40-date purge. The final validation labels end before a separate 40-date test
-# embargo. Test is evaluated once after the last validation checkpoint is fixed.
+# **评估约定**：在第一个验证折之前固定流动性股票范围。验证折使用扩展训练窗口，并执行 40 日期的 purge。最后一批验证标签会在另一个 40 日期测试隔离期之前结束。最后一个验证检查点固定后，测试集只评估一次。
 #
-# **Universe limitation**: the source includes delisted firms, but the fixed
-# training-defined liquid universe is not a complete historical investability
-# model. Results demonstrate prediction mechanics, not a trading strategy.
+# **股票范围限制**：数据源包含已退市公司，但按训练数据固定的流动性股票范围并不构成完整的历史可投资性模型。结果用于演示预测机制，而非交易策略。
 #
-# **Attribution**: Yirun Zhang, first-place Jane Street Market Prediction
-# solution, "Supervised Autoencoder with MLP" (2021). This is an educational
-# PyTorch adaptation, not a reproduction of the proprietary competition data.
+# **来源说明**：Yirun Zhang，Jane Street 市场预测竞赛冠军方案，“Supervised Autoencoder with MLP”（2021）。本实现是教学用途的 PyTorch 改编版，并未复现竞赛专有数据。
 #
-# **Prerequisite**: [`07_stochastic_discount_factor`](07_stochastic_discount_factor.ipynb)
+# **预备条件**：[`07_stochastic_discount_factor`](07_stochastic_discount_factor.ipynb)。
 #
-# **Book reference**: Section 14.7 (The stochastic discount factor and the
-# supervised autoencoder models)
+# **书中对应内容**：第 14.7 节（随机贴现因子和监督式自编码器模型）。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""Train a purged, validation-selected supervised autoencoder."""
+"""训练经过 purge 且由验证集选择的监督式自编码器。"""
 
 from copy import deepcopy
 from datetime import date
@@ -107,11 +99,11 @@ if torch.cuda.is_available():
 print(f"Device={device}, stocks={N_STOCKS}, folds={N_SPLITS}, epochs={N_EPOCHS}")
 
 # %% [markdown]
-# ## 2. Point-in-time feature and label panel
+# <a id="2-point-in-time-feature-and-label-panel"></a>
 #
-# The held-out test decisions are the final 252 dates whose 40-day labels still
-# fit inside the source. Universe selection ends before the first validation
-# fold, so neither validation nor test membership can influence it.
+# ## 2. 点时特征与标签面板
+#
+# 测试集决策日期是来源数据中最后 252 个仍可获得 40 日标签的日期。股票范围筛选在第一个验证折之前结束，因此验证集和测试集样本都不会影响筛选结果。
 
 # %%
 equities_raw = load_us_equities(start_date=START_DATE, end_date=END_DATE)
@@ -129,7 +121,7 @@ print(
 )
 
 # %% [markdown]
-# Liquidity uses training-period dollar volume, not full-sample raw volume.
+# 流动性根据训练期成交金额计算，而非使用全样本原始成交量。
 
 # %%
 liquidity = (
@@ -147,9 +139,7 @@ equities = equities_raw.filter(pl.col("symbol").is_in(symbols)).sort(["symbol", 
 print(f"Training-defined universe: {len(symbols)} stocks")
 
 # %% [markdown]
-# Seventeen trailing price and volume characteristics use information through
-# the decision close. Date-local ranks map every feature to $[-0.5,0.5]$ and
-# avoid fitting a global scaler.
+# 十七项价格和成交量历史特征只使用决策日收盘时及之前的信息。逐日横截面排名将每项特征映射至 $[-0.5,0.5]$，无需拟合全局缩放器。
 
 # %%
 feature_names = [
@@ -183,7 +173,7 @@ features = equities.with_columns(
 )
 
 # %% [markdown]
-# Price-location and activity features complete the trailing characteristic set.
+# 价格位置和交易活跃度特征共同构成完整的历史特征集。
 
 # %%
 features = features.with_columns(
@@ -223,13 +213,12 @@ features = features.drop_nulls(subset=feature_names).with_columns(
 )
 
 # %% [markdown]
-# Each horizon uses the global equity calendar. A label exists only when the
-# same symbol has a price on the exact target date.
+# 所有预测期限都使用全局股票交易日历。只有当同一标的在精确目标日期上有价格时，才会构造对应标签。
 
 
 # %%
 def attach_forward_return(frame: pl.DataFrame, horizon: int) -> pl.DataFrame:
-    """Join one exact global-date forward return to the decision panel."""
+    """将一条精确的全局日期远期收益率连接到决策面板。"""
     mapping = pl.DataFrame(
         {"timestamp": calendar[:-horizon], "target_timestamp": calendar[horizon:]}
     )
@@ -260,11 +249,11 @@ print(
 )
 
 # %% [markdown]
-# ## 3. Purged expanding validation
+# <a id="3-purged-expanding-validation"></a>
 #
-# The validation-selection calendar ends 40 dates before the test window. Within
-# that calendar, each fold purges another 40 dates between training and
-# validation, equal to the longest label horizon.
+# ## 3. 带 purge 的扩展式验证
+#
+# 验证集模型选择日历在测试窗口前 40 个日期处结束。在该日历范围内，每折会在训练集和验证集之间再 purge 40 个日期，这与最长标签期限一致。
 
 # %%
 selection_dates = (
@@ -273,7 +262,7 @@ selection_dates = (
 
 
 def expanding_splits(dates: list, n_splits: int) -> list[tuple[list, list]]:
-    """Return expanding train and fixed-width validation date lists."""
+    """返回不断扩展的训练日期列表和固定宽度的验证日期列表。"""
     width = min(VALIDATION_DATES, len(dates) // (n_splits + 1))
     first_validation = len(dates) - n_splits * width
     result = []
@@ -295,8 +284,7 @@ for fold, (train_dates, valid_dates) in enumerate(cv_splits, start=1):
 print(f"test embargo: {MAX_HORIZON} dates; test starts {test_start}")
 
 # %% [markdown]
-# Arrays preserve row keys for the final uncertainty calculation. Binary labels
-# are return directions; magnitudes never enter inputs or sample weights.
+# 数组保留行键，用于最终的不确定性计算。二元标签表示收益方向，收益幅度不会进入输入或样本权重。
 
 # %%
 X = torch.tensor(panel.select(feature_names).to_numpy(), dtype=torch.float32)
@@ -305,17 +293,19 @@ row_dates = np.array(panel["timestamp"].to_list())
 
 
 def indices_for_dates(dates: list) -> np.ndarray:
-    """Return row indices for a set of decision dates."""
+    """返回一组决策日期对应的行索引。"""
     return np.flatnonzero(np.isin(row_dates, np.asarray(dates)))
 
 
 # %% [markdown]
-# ## 4. Multi-task architecture
+# <a id="4-multi-task-architecture"></a>
+#
+# ## 4. 多任务架构
 
 
 # %%
 class GaussianNoise(nn.Module):
-    """Add Gaussian noise only during training."""
+    """仅在训练期间添加高斯噪声。"""
 
     def __init__(self, standard_deviation: float):
         super().__init__()
@@ -328,14 +318,12 @@ class GaussianNoise(nn.Module):
 
 
 # %% [markdown]
-# The encoder feeds a decoder, an auxiliary classifier, and a main classifier
-# with a skip connection to normalized inputs. Logits pair with
-# `BCEWithLogitsLoss` for numerical stability.
+# 编码器的输出分别传给解码器、辅助分类器和主分类器；主分类器还通过跳跃连接接收归一化后的输入。为保证数值稳定性，Logits 与 `BCEWithLogitsLoss` 配套使用。
 
 
 # %%
 class SupervisedAutoencoder(nn.Module):
-    """Compact supervised autoencoder with auxiliary and main heads."""
+    """带有辅助头和主预测头的紧凑型监督式自编码器。"""
 
     def __init__(self, n_features: int, n_targets: int):
         super().__init__()
@@ -368,19 +356,21 @@ class SupervisedAutoencoder(nn.Module):
 
 
 # %% [markdown]
-# ## 5. Validation-selected training
+# <a id="5-validation-selected-training"></a>
+#
+# ## 5. 基于验证集选择模型的训练
 
 
 # %%
 def make_loader(indices: np.ndarray, shuffle: bool) -> DataLoader:
-    """Build one feature/label loader from row indices."""
+    """根据行索引构造一个特征/标签加载器。"""
     index = torch.tensor(indices, dtype=torch.long)
     return DataLoader(TensorDataset(X[index], y[index]), batch_size=BATCH_SIZE, shuffle=shuffle)
 
 
 # %%
 def train_epoch(model, loader, optimizer, mse, bce) -> float:
-    """Update one epoch under the reconstruction and classification losses."""
+    """根据重构损失和分类损失完成一个 epoch 的参数更新。"""
     model.train()
     losses = []
     for features_batch, labels_batch in loader:
@@ -402,7 +392,7 @@ def train_epoch(model, loader, optimizer, mse, bce) -> float:
 
 # %%
 def evaluate(model, loader, mse, bce) -> tuple[float, np.ndarray, np.ndarray, np.ndarray]:
-    """Return total loss, per-horizon AUC, probabilities, and labels."""
+    """返回总损失、各预测期限的 AUC、概率和标签。"""
     model.eval()
     losses, probabilities, labels = [], [], []
     with torch.no_grad():
@@ -425,14 +415,14 @@ def evaluate(model, loader, mse, bce) -> tuple[float, np.ndarray, np.ndarray, np
 
 
 # %% [markdown]
-# Each fold restores an immutable copy of its best validation-AUC checkpoint.
+# 每个折都会恢复其验证 AUC 最高的不可变模型副本。
 
 
 # %%
 def fit_fold(
     fold: int, train_dates: list, valid_dates: list
 ) -> tuple[nn.Module, int, np.ndarray, list]:
-    """Fit one purged fold and restore its validation-selected checkpoint."""
+    """拟合一个经过 purge 的数据折，并恢复由验证集选出的检查点。"""
     set_global_seeds(SEED + fold)
     train_loader = make_loader(indices_for_dates(train_dates), shuffle=True)
     valid_loader = make_loader(indices_for_dates(valid_dates), shuffle=False)
@@ -493,10 +483,11 @@ for fold, (train_dates, valid_dates) in enumerate(cv_splits, start=1):
 print(f"Validation completed in {perf_counter() - started:.1f}s")
 
 # %% [markdown]
-# ## 6. Once-only test evaluation
+# <a id="6-once-only-test-evaluation"></a>
 #
-# The last expanding fold has the most training history. Its restored validation
-# checkpoint is the fixed model evaluated on the held-out test window.
+# ## 6. 仅一次的测试集评估
+#
+# 最后一个扩展折具有最长的训练历史。恢复其验证集最佳检查点后，作为固定模型在保留的测试窗口上评估。
 
 # %%
 final_model = fold_models[-1]
@@ -508,13 +499,12 @@ for horizon, auc in zip(horizons, test_auc, strict=True):
     print(f"{horizon:2d}-day test AUC={auc:.4f}")
 
 # %% [markdown]
-# Moving-block bootstrap intervals resample 40-date blocks so uncertainty does
-# not pretend that overlapping labels or adjacent decisions are independent.
+# 移动区块 Bootstrap 区间以 40 日期区块为单位重采样，避免假设存在重叠的标签或相邻决策彼此独立。
 
 
 # %%
 def block_bootstrap_auc(probability, label, dates, block_length, n_boot, seed) -> np.ndarray:
-    """Return bootstrap AUC draws by resampling contiguous date blocks."""
+    """通过重采样连续日期区块生成 AUC 的 Bootstrap 抽样结果。"""
     unique_dates = np.unique(dates)
     rows = {date: np.flatnonzero(dates == date) for date in unique_dates}
     rng = np.random.default_rng(seed)
@@ -543,7 +533,9 @@ for horizon, auc, low, high in zip(horizons, test_auc, auc_low, auc_high, strict
     print(f"{horizon:2d}-day AUC={auc:.4f} [{low:.4f}, {high:.4f}]")
 
 # %% [markdown]
-# ## 7. Diagnostics
+# <a id="7-diagnostics"></a>
+#
+# ## 7. 诊断
 
 # %%
 latest_history = pl.DataFrame(fold_records[-1]["history"])
@@ -605,14 +597,7 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Reconstruction error diagnoses which ranked inputs the bottleneck preserves;
-# it is not predictive evidence. Date-local ranking puts every feature on the same
-# numeric range, which is what lets the bars share an axis at all. It does not give them
-# the same distribution: average ranks keep ties, and a characteristic like
-# price-to-high sits at its maximum for many stocks on any given date, so it is less
-# spread than a feature with no ties. A less spread feature has less to reconstruct, so
-# read a lower bar as a smaller error rather than as better preservation, and compare
-# bars whose features are shaped alike.
+# 重构误差用于诊断瓶颈层保留了哪些排名输入，而非预测能力证据。逐日横截面排名将所有特征映射到相同数值范围，因此柱形图可以共用一个坐标轴。但它们的分布并不相同：平均排名会保留并列项；例如，对许多股票而言，价格相对于最高价的特征在任一日期都处于最大值，因此分布范围比没有并列值的特征更窄。分布更窄的特征本身需要重构的变化也更少，因此柱形较低应解读为误差较小，而非保留效果更好；应比较形态相近的特征。
 
 # %%
 final_model.eval()
@@ -643,20 +628,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 8. Takeaways
+# <a id="8-takeaways"></a>
 #
-# 1. **Supervision changes the representation.** Reconstruction regularizes the
-#    encoder, while both classification heads shape it for forward direction.
-# 2. **Global-date labels make timing explicit.** A 40-day label uses the exact
-#    fortieth future trading date and drops symbol gaps.
-# 3. **Two embargoes protect test.** Every validation fold is purged, and the
-#    last validation label ends before the test price window begins.
-# 4. **Checkpoint copies are immutable.** Deep copies restore the actual
-#    validation-AUC maximum rather than the final epoch's mutated tensors.
-# 5. **AUC needs dependence-aware uncertainty.** Forty-date block intervals
-#    accompany every test horizon; reconstruction error remains a model
-#    diagnostic, not evidence of predictability.
+# ## 8. 要点总结
 #
-# The final chapter notebook,
-# [`09_case_study_insights`](09_case_study_insights.ipynb), compares these
-# latent-model lessons with the registered case-study evidence.
+# 1. **监督信号会改变表示。** 重构任务对编码器起正则化作用，而两个分类头都会使其表示适应远期方向标签。
+# 2. **全局日期标签明确了时间对齐。** 40 日标签使用精确的未来第 40 个交易日，并剔除存在标的缺口的样本。
+# 3. **两道隔离期保护测试集。** 每个验证折都经过 purge，且最后一个验证标签会在测试价格窗口开始前确定。
+# 4. **检查点副本不可变。** 深拷贝用于恢复验证 AUC 实际达到最大值时的模型状态，而非最后一个 epoch 已改变的张量。
+# 5. **AUC 不确定性估计需考虑依赖性。** 每个测试期限都使用 40 日期区块区间；重构误差仍是模型诊断，而非可预测性证据。
+#
+# 本章最后一个 notebook [`09_case_study_insights`](09_case_study_insights.ipynb) 将这些潜在模型方面的经验与注册的案例研究证据进行比较。

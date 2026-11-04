@@ -14,49 +14,45 @@
 # ---
 
 # %% [markdown]
-# # Cross-Case-Study Temporal Feature Inventory
+# <a id="cross-case-study-temporal-feature-inventory"></a>
+#
+# # 跨案例研究的时序特征清单
 #
 # **Chapter 9 | Section 9.7**
 #
-# **Docker image**: `ml4t`
+# **Docker 镜像**：`ml4t`
 #
-# The nine case studies each run a model-based feature stage, and each writes one artifact:
-# `features/model_based.parquet`. This notebook reads the **schema** of those artifacts, so what
-# it can report is what columns exist and what they are called, across nine markets, in one place.
+# 九个案例研究都运行了基于模型的特征阶段，每个案例都会写入一个产物：`features/model_based.parquet`。
+# 本 Notebook 读取这些产物的**结构**，因此它能够集中报告九个市场中有哪些列，以及这些列叫什么。
 #
-# Being precise about that boundary is the point of the notebook. A column name is not a fitted
-# model and a column count is not a contribution. Whether any of these features predicts anything
-# is measured inside each case study's model stage against the results registry, on held-out
-# folds, and nothing here substitutes for that. What an inventory does answer is narrower and
-# still worth asking: which markets got which kinds of feature, whether the naming convention the
-# chapter established was followed, and where a stage produced nothing at all.
+# 明确这一边界正是本 Notebook 的目的。列名不等于拟合出的模型，列数也不等于贡献。任何这些特征是否具有
+# 预测能力，都应在各案例研究的模型阶段中，依据结果登记表并在留出折上进行评估；此处的清单无法替代该评估。
+# 清单能够回答的问题更有限，但仍值得探究：哪些市场得到了哪些类型的特征、是否遵循了本章确立的命名约定，
+# 以及哪些阶段没有产生任何结果。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# - Read a feature stage's output by its schema rather than by loading it, and know what that
-#   restricts you to saying.
-# - Compare which families of model-based feature appear across nine markets, and see that the
-#   coverage is uneven for reasons specific to each market.
-# - Recognize the difference between a naming-convention check and a model inventory, which is
-#   what a substring match on column names actually gives you.
+# - 不加载特征阶段的输出，而是读取其结构，并了解这会限制你能得出的结论。
+# - 比较九个市场中出现了哪些基于模型的特征类别，并了解各市场覆盖程度不同的具体原因。
+# - 识别命名约定检查与模型清单之间的区别；对列名进行子串匹配，实际得到的是前者。
 #
-# **Book reference**
+# **书中对应内容**
 #
-# Chapter 9, Section 9.7 (Summary).
+# 第 9 章第 9.7 节（小结）。
 #
-# **Prerequisites**
+# **前置条件**
 #
-# Each case study's model-based feature stage must have run and written
-# `features/model_based.parquet`. That artifact is produced by a pipeline run and is not in the
-# repository, so in a fresh checkout this notebook reports an empty inventory. That is the
-# correct output and the tables below say which case studies are missing rather than implying
-# the features do not exist.
+# 每个案例研究的基于模型的特征阶段都必须运行过，并写入 `features/model_based.parquet`。该产物由流水线
+# 运行生成，不会保存在代码库中，因此在全新检出中，本 Notebook 会报告空清单。这是正确结果；下方表格会
+# 标出缺少产物的案例研究，而不会暗示这些特征不存在。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 准备
 
 # %%
-"""Cross-case-study temporal feature inventory, read from artifact schemas."""
+"""读取产物结构，汇总各案例研究的时序特征清单。"""
 
 import plotly.graph_objects as go
 import polars as pl
@@ -102,8 +98,7 @@ IDENTIFIER_COLUMNS = {
     "instrument_id",
 }
 
-# The names a model-based feature is expected to carry, one per family the chapter builds. A
-# column is attributed to a family when its name contains the family's token.
+# 本章涉及的每类基于模型的特征所应包含的名称标记。若列名包含某类特征对应的标记，就将该列归入该类。
 FAMILY_TOKENS = {
     "garch": "conditional volatility",
     "hmm": "hidden Markov states",
@@ -118,21 +113,20 @@ FAMILY_TOKENS = {
 }
 
 # %% [markdown]
-# ## Reading nine schemas
+# <a id="reading-nine-schemas"></a>
 #
-# `pl.scan_parquet(...).collect_schema()` reads the file's footer and returns the column names
-# and types without reading a row. On artifacts that run to millions of rows across nine markets
-# that is the difference between a notebook that opens and one that does not, and for an
-# inventory it is all that is needed.
+# ## 读取九个结构
 #
-# The identifier columns are excluded from every count. A timestamp and a symbol are what a
-# feature is indexed by and not features, and leaving them in would credit each case study with
-# two features it did not build.
+# `pl.scan_parquet(...).collect_schema()` 读取文件尾部信息，并返回列名和类型，而不读取任何数据行。对于
+# 涉及九个市场、行数可达数百万的产物，这决定了 Notebook 能否顺利打开；而对清单来说，这些信息也已足够。
+#
+# 所有计数都排除标识列。时间戳和标的代码用于索引特征，本身不是特征；若保留它们，就会把两个实际未构造的
+# 特征计入每个案例研究。
 
 
 # %%
 def inventory_one(case_study: str) -> dict:
-    """Column names of one case study's model-based artifact, or a row saying it is absent."""
+    """返回某个案例研究的基于模型特征产物中的列名，或返回一行说明产物缺失。"""
     artifact = get_case_study_dir(case_study) / "features" / "model_based.parquet"
     if not artifact.exists():
         return {"case_study": case_study, "present": False, "columns": []}
@@ -155,20 +149,19 @@ if absent:
     print("An absent artifact means that stage has not run in this checkout, nothing more.")
 
 # %% [markdown]
-# ## What each market built
+# <a id="what-each-market-built"></a>
 #
-# The table counts columns per case study and attributes each column to a family by the token its
-# name contains. Two properties of that attribution decide how the table can be read.
+# ## 各市场构造了哪些特征
 #
-# It is a **check on names**, not a detection of models. A case study could fit a hidden Markov
-# model and name its output `state_probability`, and this table would not see it. The value of
-# running the check anyway is that the convention exists precisely so a downstream reader can
-# tell what a column is without opening the notebook that made it, and a missing token is a
-# convention that was not followed.
+# 下表统计每个案例研究的列数，并根据列名包含的标记将各列归入相应类别。判断表格含义时，必须考虑这种
+# 分类方式的两个特点。
 #
-# A column can also be counted **more than once**, since a name containing both `regime` and
-# `hmm` matches both tokens. The per-family counts therefore do not sum to the column count, and
-# the table reports both so the difference is visible rather than reconciled.
+# 这是一项**名称检查**，不是模型检测。某个案例研究可能拟合了隐 Markov model，却把输出命名为
+# `state_probability`；这张表就无法识别它。仍然进行此项检查，是因为确立命名约定正是为了让下游读者
+# 无须打开生成该列的 Notebook，就能判断列的含义；缺少标记则说明没有遵循约定。
+#
+# 一列也可能被**重复计数**，因为同时包含 `regime` 和 `hmm` 的列名会匹配两个标记。因此，各类别的计数
+# 相加后可能大于总列数；表格同时报告两者，让这一差异清晰可见，而不对其进行人为调整。
 
 # %%
 family_rows = []
@@ -197,12 +190,9 @@ else:
     print("No artifact to inventory. Run the case study model-based feature stages first.")
 
 # %% [markdown]
-# The column worth reading is the count of columns matching no family token. A high value there is
-# either a market whose model-based features are genuinely something else, or a stage that used a
-# different word for a family that is present. Which of the two it is cannot be read off this
-# table, and the sample of names at the end of the notebook is where a reader resolves it: an
-# abbreviation for a family the chapter spelled out is the second case, and an unfamiliar quantity
-# is the first.
+# 值得关注的是未匹配任何类别标记的列数。如果这一数值很高，可能是该市场的基于模型特征确实属于其他类型，
+# 也可能是某个已包含的特征类别使用了不同的词。单凭此表无法区分这两种情况；读者可以在 Notebook 末尾查看
+# 列名样例：若某个名称是本章已说明类别的缩写，则属于第二种情况；若代表陌生的量，则属于第一种情况。
 
 # %%
 if family_rows:
@@ -227,18 +217,19 @@ if family_rows:
     )
 
 # %% [markdown]
-# ## The same counts by family
+# <a id="the-same-counts-by-family"></a>
 #
-# The grouped chart is the naming coverage drawn: how many of the nine markets have a column whose
-# name carries each family's token. It is a picture of what was built and how it was named, and it
-# supports neither of the two conclusions a reader will reach for. A family appearing in one
-# market is not therefore asset-specific, since another market may have built it under a different
-# name or not built it for reasons of scope rather than fit. And a family appearing everywhere is
-# not therefore general, since nothing here says it predicted anything in any of them.
+# ## 按类别展示相同计数
+#
+# 分组图展示命名覆盖情况：九个市场中，有多少市场包含名称带有各类别标记的列。
+# 它展示了构建过哪些内容、如何命名，却不能支持读者容易得出的两项结论。某个类别只出现在
+# 一个市场中，并不说明它是特定资产专属的：其他市场可能使用了不同名称，或出于研究范围
+# 而非适用性的原因没有构建它。同样，某个类别出现在所有市场中，也不说明它具有普适性，
+# 因为这里没有任何信息证明它在其中哪个市场里预测到了什么。
 
 # %%
 if family_rows:
-    # ml4t_palette caps at the palette's own length, so it is cycled rather than indexed.
+    # ml4t_palette 的长度受调色板本身限制，因此这里循环使用颜色，而不是按索引取色。
     palette = ml4t_palette(len(family_rows), categorical=True)
     figure = go.Figure()
     for position, row in enumerate(family_rows):
@@ -266,17 +257,16 @@ if family_rows:
     )
 
 # %% [markdown]
-# ## A sample of the names themselves
+# <a id="a-sample-of-the-names-themselves"></a>
 #
-# The counts above hide what the columns actually are, and this is where the unmatched ones get
-# resolved. Each row pairs a column with the families its name matched, so a row matching none is
-# either an abbreviation the token list does not carry or a quantity outside the ten families. The
-# sample is the first `SAMPLE_NAMES` columns of each artifact in schema order, which is the order
-# the stage wrote them and therefore roughly the order its notebook built them.
+# ## 部分列名样例
 #
-# Extending `FAMILY_TOKENS` with the abbreviations this table turns up is the obvious next step
-# and it is also the thing to be careful about: a token list grown until nothing is unmatched
-# stops being a convention check and becomes a record of whatever names happen to exist.
+# 上方的计数没有展示列的具体含义；此处可以进一步判断未匹配的列。每行将一个列名与其匹配的类别对应起来，
+# 因此未匹配任何类别的列，要么是标记列表中未收录的缩写，要么代表十类特征以外的量。样例按结构顺序列出
+# 每个产物的前 `SAMPLE_NAMES` 列；这就是阶段写入列的顺序，也大致对应 Notebook 构造这些列的顺序。
+#
+# 为 `FAMILY_TOKENS` 添加此表发现的缩写，是显而易见的下一步，但也需要谨慎：若不断扩充标记列表，直到
+# 所有列都能匹配，这项检查就不再是在检查命名约定，而会变成对现有列名的简单记录。
 
 # %%
 if present:
@@ -298,24 +288,19 @@ if present:
     )
 
 # %% [markdown]
-# ## Takeaways
+# <a id="takeaways"></a>
 #
-# 1. **A schema read is the right tool for an inventory and the wrong one for a claim.** Reading
-#    nine parquet footers costs nothing and tells you what exists. It cannot tell you what any
-#    column is worth, and the registry comparisons in each case study's model stage are what can.
-# 2. **A substring match on column names is a convention check.** It finds the families that were
-#    named for what they are and misses the ones that were not, so a zero in this table is
-#    ambiguous between a family that is absent and a family that was named differently. The sample
-#    of names is what resolves a given case, and widening the token list until nothing is
-#    unmatched would remove the check rather than pass it.
-# 3. **Uneven coverage is a fact about what was built and named, not about what suits a market.**
-#    A family missing from a market's schema may be absent, differently named, or out of that case
-#    study's scope, and a schema cannot separate the three. Deciding whether a technique suits a
-#    market takes the case study's own evaluation, not this table.
-# 4. **An absent artifact is a statement about this checkout.** These files are produced by
-#    pipeline runs and are not committed, so an empty inventory here means the stages have not
-#    run, and reading it as an absence of features is the mistake this notebook is arranged to
-#    prevent.
+# ## 要点
 #
-# **Next**: Chapter 10 applies the same discipline to features built from text, where the fitted
-# object is an embedding model and the binding constraint is when it was trained.
+# 1. **读取结构适合编制清单，却不适合支撑结论。** 读取九个 Parquet 文件的尾部信息几乎没有成本，就能
+#    知道哪些列存在；但无法说明任何列的价值。各案例研究模型阶段与结果登记表的比较才能回答这一问题。
+# 2. **对列名进行子串匹配，是对命名约定的检查。** 它能找到命名与含义一致的类别，却会漏掉命名不符合约定
+#    的类别；因此表中的零既可能表示某类特征不存在，也可能表示它使用了其他名称。查看列名样例可以判断
+#    具体情况；若扩充标记列表直到没有未匹配项，检查本身就失去了意义。
+# 3. **覆盖不均反映了实际构造和命名的内容，并不说明某种方法是否适合某个市场。** 某个市场的结构中缺少
+#    某类特征，可能是它确实不存在、使用了其他名称，或不在该案例研究的范围内；仅凭结构无法区分。判断某项
+#    技术是否适用于某个市场，需要依据该案例研究自身的评估结果，而不是这张表。
+# 4. **产物缺失只说明当前检出状态。** 这些文件由流水线运行生成，不会提交到代码库；因此空清单意味着
+#    相关阶段尚未运行。避免将其误读为特征不存在，正是本 Notebook 的设计目的。
+#
+# **下一章**：第 10 章将同样的原则应用于文本特征；此处拟合的对象是嵌入模型，关键约束是模型的训练时点。

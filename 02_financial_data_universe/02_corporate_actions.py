@@ -14,32 +14,32 @@
 # ---
 
 # %% [markdown]
-# # Corporate Actions: Adjusting for Splits and Dividends
+# <a id="corporate-actions-adjusting-for-splits-and-dividends"></a>
 #
-# **Docker image**: `ml4t`
+# # 公司行动：拆股与分红复权
 #
-# **Purpose**: Demonstrate why unadjusted price series mis-represent returns
-# across stock splits and cash dividends, derive the industry-standard backward
-# adjustment, and validate the `ml4t.data.adjustments.apply_corporate_actions`
-# implementation against the pre-adjusted Quandl WIKI series.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
+# **研究目的**：说明未复权价格为何会错误反映拆股和现金分红前后的收益率，推导行业通用的
+# 前复权方法，并以 Quandl WIKI 已复权序列为基准，检验
+# `ml4t.data.adjustments.apply_corporate_actions` 的实现。
 #
-# - Identify how splits and dividends break raw price continuity.
-# - Apply the backward-adjustment formula for splits and dividends.
-# - Use `apply_corporate_actions` to produce an adjusted OHLCV panel.
-# - Validate adjusted prices against a trusted reference series.
-# - Pick the right price representation for a given strategy horizon.
+# **学习目标**：
 #
-# **Book reference**: §2.3, "A due diligence framework for data sourcing", and §2.2,
-# "The asset-class market data landscape".
+# - 识别拆股与分红如何破坏原始价格序列的连续性。
+# - 应用拆股与分红的前复权公式。
+# - 使用 `apply_corporate_actions` 生成复权 OHLCV 面板。
+# - 以可信参考序列检验复权价格。
+# - 根据策略持有期选择合适的价格口径。
 #
-# **Prerequisites**: Wiki Prices US-equities parquet on disk
-# (`load_us_equities` resolves it via `ML4T_DATA_PATH`); `ml4t-data` library
-# installed.
+# **书中对应内容**：§2.3，“A due diligence framework for data sourcing”；以及 §2.2，
+# “The asset-class market data landscape”。
+#
+# **前置条件**：本地已有 Wiki Prices 美国股票 Parquet 数据，`load_us_equities` 会通过
+# `ML4T_DATA_PATH` 定位；已安装 `ml4t-data`。
 
 # %%
-"""Corporate Actions — Adjusting for splits and dividends in historical price series."""
+"""公司行动：对历史价格序列中的拆股与分红进行复权。"""
 
 import inspect
 from datetime import date
@@ -55,44 +55,44 @@ from utils.paths import get_chapter_dir
 from utils.style import COLORS, show_with_alt
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
 
 # %% [markdown]
-# ## 1. Why Corporate Actions Matter
+# <a id="1-why-corporate-actions-matter"></a>
 #
-# Corporate actions break the continuity of price series. Without proper
-# adjustments:
+# ## 1. 为什么必须处理公司行动
 #
-# - **Stock splits** appear as massive price drops (e.g., a 2:1 split looks like
-#   a $-50\%$ return).
-# - **Dividends** cause ex-date price drops that distort return calculations.
-# - **ML features** computed on unadjusted prices are therefore systematically
-#   wrong.
+# 公司行动会打断价格序列的连续性。若不进行正确复权：
 #
-# ### Types of corporate actions
+# - **拆股**会表现为价格暴跌，例如 2:1 拆股在原始序列中看起来像 $-50\%$ 的收益率。
+# - **分红**会使除息日价格下跌，从而扭曲收益率计算。
+# - 基于未复权价格计算的 **ML 特征**会因此产生系统性错误。
 #
-# | Type | Description | Effect on price | Effect on shares |
+# <a id="types-of-corporate-actions"></a>
+#
+# ### 公司行动类型
+#
+# | 类型 | 说明 | 对价格的影响 | 对持股数量的影响 |
 # |------|-------------|-----------------|------------------|
-# | Stock split        | e.g., 2:1 split           | Halved          | Doubled    |
-# | Reverse split      | e.g., 1:4 split           | Quadrupled      | Quartered  |
-# | Cash dividend      | Payment to shareholders   | Drops by amount | Unchanged  |
-# | Stock dividend     | Additional shares issued  | Drops pro rata  | Increased  |
+# | 拆股 | 例如 2:1 拆股 | 减半 | 加倍 |
+# | 反向拆股 | 例如 1:4 并股 | 增至四倍 | 降至四分之一 |
+# | 现金分红 | 向股东支付现金 | 按分红金额下降 | 不变 |
+# | 股票股利 | 增发股份给股东 | 按比例下降 | 增加 |
 
 # %% [markdown]
-# ## 2. Load the Wiki Prices Panel
+# <a id="2-load-the-wiki-prices-panel"></a>
 #
-# The Quandl WIKI dataset is well-suited for studying corporate actions because
-# it ships raw prices alongside the original split and dividend events plus a
-# pre-calculated adjusted series — so the adjusted column doubles as a
-# reference to validate against.
+# ## 2. 读取 Wiki Prices 面板
+#
+# Quandl WIKI 数据集同时提供原始价格、拆股与分红事件，以及预先计算的复权序列，
+# 因而很适合研究公司行动。预先计算的复权列还可以作为本地实现的检验基准。
 
 # %%
 raw_wiki = load_us_equities()
 print(f"Wiki Prices loaded: {len(raw_wiki):,} rows")
 
 # %% [markdown]
-# Apple is a clean illustrative example: a long history carrying both kinds of action, with
-# every split large enough to be unmistakable in the raw price.
+# Apple 是一个清晰的示例：其历史数据同时包含两类公司行动，且每次拆股在原始价格中都非常明显。
 
 # %%
 dividend_col = "ex_dividend" if "ex_dividend" in raw_wiki.columns else "ex-dividend"
@@ -104,19 +104,16 @@ print(f"AAPL records: {len(aapl):,}  ({aapl['timestamp'].min()} to {aapl['timest
 print(f"Corporate actions on record: {n_splits} splits, {n_dividends} cash dividends")
 
 # %% [markdown]
-# Stock splits in the AAPL history. `close` is the price as it traded that day; `adj_close`
-# is that same price carried back through every split and dividend that came after it. The
-# series is anchored at the final observation, where the two are equal, and gets smaller the
-# further back you look.
+# AAPL 历史中的拆股记录。`close` 是当日实际交易价格；`adj_close` 则是将该价格按之后发生的每次拆股和分红
+# 逐步回溯调整后的值。复权序列以最后一次观测为锚点，此时两者相等；越往历史回溯，数值越小。
 
 # %%
 splits = aapl.filter(pl.col("split_ratio") != 1.0)
 splits.select(["timestamp", "close", "split_ratio", "adj_close"])
 
 # %% [markdown]
-# The first split's row is worth walking through, because it shows what the adjusted column
-# is made of. Divide that day's traded close by the product of every split that came after
-# it and you land near the adjusted value; the gap that remains is the dividend stream.
+# 值得逐步检查第一次拆股对应的行，因为这能说明复权列是如何构成的。将当日实际收盘价除以后续每次拆股比例的
+# 乘积，结果就接近复权值；剩余差异来自分红。
 
 # %%
 first_split = splits.row(0, named=True)
@@ -136,32 +133,31 @@ display(
 )
 
 # %% [markdown]
-# First ten of 54 cash dividends. The dividend is in the dollars of its own
-# ex-date, so it is not comparable to `adj_close` on the same row.
+# 54 次现金分红中的前 10 次。分红金额采用各自除息日的美元计价，因此不能与同一行的 `adj_close` 直接比较。
 
 # %%
 dividends = aapl.filter(pl.col(dividend_col) > 0)
 dividends.select(["timestamp", "close", dividend_col, "adj_close"]).head(10)
 
 # %% [markdown]
-# ## 3. Three Ways to Represent Prices
+# <a id="3-three-ways-to-represent-prices"></a>
 #
-# 1. **Raw (unadjusted)** — exactly as traded on the exchange. Best for
-#    order-execution simulation; returns are distorted at action dates.
-# 2. **Split-adjusted** — adjusts for stock splits only. Reasonable for
-#    short-horizon trading where dividends are negligible.
-# 3. **Total-return (split + dividend) adjusted** — the standard for ML
-#    features, factor research, and long-horizon backtests.
+# ## 3. 三种价格口径
 #
-# The choice of representation determines whether returns are economically
-# meaningful or dominated by accounting artifacts.
+# 1. **原始价格（未复权）**：交易所实际成交价格，适合订单执行仿真；公司行动发生日的
+#    收益率会失真。
+# 2. **拆股复权价格**：只处理拆股，适合分红影响可以忽略的短周期交易。
+# 3. **总收益复权价格（拆股 + 分红）**：ML 特征、因子研究和长期回测的标准口径。
+#
+# 价格口径决定了收益率是否具有经济含义，还是主要反映会计处理造成的机械跳变。
 
 # %% [markdown]
-# ## 4. Raw vs Adjusted Cumulative Return
+# <a id="4-raw-vs-adjusted-cumulative-return"></a>
 #
-# Compute cumulative returns from both raw and adjusted close prices and plot
-# them on a log scale; each split shows up as a discontinuity in the raw
-# series.
+# ## 4. 原始价格与复权价格的累计收益
+#
+# 分别根据原始收盘价与复权收盘价计算累计收益，并在对数坐标下绘图。每次拆股都会在
+# 原始价格序列中形成明显断点。
 
 # %%
 dates_arr = aapl["timestamp"].to_numpy()
@@ -235,11 +231,12 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ### Figure 2.3 inputs
+# <a id="figure-23-inputs"></a>
 #
-# The print version of Figure 2.3 is drawn in the book repository from the two frames written
-# below, so the book build renders the curves this notebook computed rather than recomputing
-# the adjustment.
+# ### 图 2.3 的输入数据
+#
+# 图 2.3 的印刷版由图书仓库读取下方写出的两个数据框生成，因此构建图书时会直接绘制本 Notebook 已计算的曲线，
+# 而不是重新计算复权结果。
 
 # %%
 ARTIFACTS_DIR = get_chapter_dir(2) / "output" / "book_figure_artifacts"
@@ -260,9 +257,8 @@ pl.DataFrame(
 print(f"Wrote {len(adj_cumret):,} dates and {len(split_dates)} splits for the book figure")
 
 # %% [markdown]
-# The size of the divergence is the point. What the raw series is missing is the whole
-# dividend stream plus the share-count effect of every split, and over a long holding period
-# that is not a correction at the margin - it is most of the return.
+# 关键在于两条序列之间的差距有多大。原始序列遗漏了全部分红，以及每次拆股对持股数量的影响。持有期较长时，
+# 这些影响不是边际修正，而是收益的大部分。
 
 # %%
 print(f"Final cumulative return — raw prices:      {raw_cumret[-1]:.1f}x")
@@ -273,19 +269,19 @@ print(
 )
 
 # %% [markdown]
-# ## 5. The `apply_corporate_actions` API
+# <a id="5-the-apply_corporate_actions-api"></a>
 #
-# The `apply_corporate_actions` function in `ml4t.data.adjustments` implements
-# the backward-adjustment methodology shared by Quandl and most major data
-# vendors. The function signature documents the convention it expects.
+# ## 5. `apply_corporate_actions` API
+#
+# `ml4t.data.adjustments` 中的 `apply_corporate_actions` 实现了 Quandl 与多数主要
+# 数据供应商采用的前复权方法。函数签名说明了输入数据应遵循的约定。
 
 # %%
 print(f"apply_corporate_actions{inspect.signature(apply_corporate_actions)}")
 
 # %% [markdown]
-# Apply the adjustment to AAPL. The function expects a `date` column and
-# returns the input frame plus `adj_*` columns; we round-trip through the
-# canonical `timestamp` schema.
+# 对 AAPL 应用复权。函数要求输入包含 `date` 列，并在原始 DataFrame 上增加 `adj_*` 列；
+# 调用前后在标准字段 `timestamp` 与 `date` 之间转换。
 
 # %%
 adjusted = apply_corporate_actions(
@@ -299,10 +295,8 @@ adjusted = apply_corporate_actions(
 print("Adjusted columns:", [c for c in adjusted.columns if c.startswith("adj_")])
 
 # %% [markdown]
-# Side-by-side comparison at the IPO, three split dates, and the dataset end.
-# `our_adj_close` comes from this notebook's invocation of
-# `apply_corporate_actions`; `quandl_adj_close` is the pre-computed adjusted
-# series shipped with the dataset.
+# 在 IPO 日、三次拆股日以及数据集结束日进行并列比较。`our_adj_close` 来自本 notebook
+# 对 `apply_corporate_actions` 的调用，`quandl_adj_close` 则是数据集自带的预计算复权序列。
 
 # %%
 example_dates = [
@@ -334,20 +328,18 @@ comparison = (
 comparison
 
 # %% [markdown]
-# ## 6. Validation against Quandl's reference
+# <a id="6-validation-against-quandls-reference"></a>
 #
-# Compare every row of the locally computed adjusted close to Quandl's pre-calculated value.
+# ## 6. 与 Quandl 参考值进行验证
 #
-# The comparison needs a tolerance, and where the tolerance comes from decides whether the
-# comparison means anything. The adjustment is a recursion: one multiplication per trading
-# day, walking backwards. Each multiplication can lose the last bit of a double, so the two
-# series can differ by at most about the number of steps times the machine epsilon even when
-# the two implementations agree exactly on method. That product is the bound below, and
-# anything larger than it is a difference in method rather than in arithmetic.
+# 将本地计算的调整后收盘价与 Quandl 预先计算的值逐行比较。
 #
-# A tolerance picked for roundness instead - a tenth of a percent, say - would be many orders
-# of magnitude looser than that bound, and would pass an implementation that disagreed with
-# Quandl about the dividend convention entirely.
+# 比较需要设置容差，而容差的依据决定了比较是否有意义。复权是一个递归过程：沿时间向后回溯，每个交易日进行
+# 一次乘法。每次乘法都可能损失双精度数值的最低有效位，因此即便两种实现的方法完全一致，两个序列仍可能相差约
+# “递推步数 × 机器精度”。下方的乘积就是误差上界；超过该上界的差异来自方法不同，而非算术误差。
+#
+# 如果为了取整好看而选容差——例如 0.1%——它会比该上界宽松许多个数量级，甚至可能让一个在分红约定上与
+# Quandl 完全不同的实现也通过检查。
 
 # %%
 our_adj = adjusted["adj_close"].to_numpy()
@@ -357,8 +349,7 @@ dates = adjusted["timestamp"].to_numpy()
 absolute_diff = np.abs(our_adj - quandl_adj)
 relative_diff = absolute_diff / quandl_adj
 
-# One multiplication per row, each able to lose the last bit, plus a factor of a hundred so
-# the check is about the method rather than about the order the compiler evaluated in.
+# 每行执行一次乘法，每次都可能损失最低有效位；再乘以 100，以确保检查关注方法差异，而非编译器的求值顺序。
 accumulation_bound = 100 * len(our_adj) * float(np.finfo(np.float64).eps)
 
 print(f"Total comparisons:          {len(our_adj):,}")
@@ -374,8 +365,7 @@ else:
     print(f"VALIDATION FAILED - {n_out} rows differ by more than rounding can explain.")
 
 # %% [markdown]
-# Visual check — the two series overlay on the log-scale price chart, and the
-# rolling relative difference stays below the tolerance line.
+# 图形检查：两条序列在对数价格图上应基本重合，逐期相对差异应保持在容差线以下。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=(14, 8), layout="tight")
@@ -412,41 +402,40 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 7. The Adjustment Formulas
+# <a id="7-the-adjustment-formulas"></a>
 #
-# The industry-standard method is **backward adjustment**: start at the most
-# recent date with `factor = 1` and walk backwards in time, multiplying the
-# factor at each corporate action so future prices remain unchanged and
-# historical prices are scaled down.
+# ## 7. 复权公式
 #
-# **Split adjustment.** On the day before a stock split with ratio $R$, all
-# prior prices must be divided by $R$:
+# 行业通用方法是**前复权**：从最近日期的 `factor = 1` 开始向历史方向递推，每遇到一次
+# 公司行动就更新复权因子。这样既保持后续价格不变，又将历史价格按比例向下缩放。
+#
+# **拆股复权。** 若拆股比例为 $R$，则拆股日前一天及更早的全部价格都应除以 $R$：
 #
 # $$\text{factor}_{t-1} = \text{factor}_{t} \times \frac{1}{R_t}.$$
 #
-# **Dividend adjustment.** On ex-dividend date $t$, with closing price
-# $P_{t-1}$ on the day before and dividend amount $D_t$, the multiplier for
-# pre-ex-date prices is
+# **分红复权。** 在除息日 $t$，若前一日收盘价为 $P_{t-1}$、每股分红为 $D_t$，
+# 则除息日前价格的乘数为
 #
 # $$m_t = \frac{P_{t-1} - D_t}{P_{t-1}} = 1 - \frac{D_t}{P_{t-1}}, \qquad
 #   \text{factor}_{t-1} = \text{factor}_{t} \times m_t.$$
 #
-# **Combined.** For any date $d$ the adjusted price is
+# **合并处理。** 任意日期 $d$ 的复权价格为
 #
 # $$P^{\text{adj}}_d = P^{\text{raw}}_d \cdot \text{factor}_d.$$
 #
-# This backward-looking rule guarantees that returns computed on the adjusted
-# series equal the total-return of holding the stock with dividends reinvested.
+# 这套反向递推规则使复权序列计算的收益率等于持有股票并将分红再投资所得的总收益率。
 
 # %% [markdown]
-# ### Numeric demonstration — split
+# <a id="numeric-demonstration--split"></a>
+#
+# ### 数值示例：拆股
 
 
 # %%
 def demonstrate_split_adjustment(
     price_before: float = 270.0, shares_before: int = 100, ratio: float = 3.0
 ) -> None:
-    """Print a worked example of backward split adjustment."""
+    """打印拆股前复权的计算示例。"""
     value_before = price_before * shares_before
     price_after = price_before / ratio
     shares_after = shares_before * ratio
@@ -468,12 +457,14 @@ def demonstrate_split_adjustment(
 demonstrate_split_adjustment()
 
 # %% [markdown]
-# ### Numeric demonstration — dividend
+# <a id="numeric-demonstration--dividend"></a>
+#
+# ### 数值示例：分红
 
 
 # %%
 def demonstrate_dividend_adjustment(price_before_ex: float = 100.0, dividend: float = 5.0) -> None:
-    """Print a worked example of backward dividend adjustment."""
+    """打印分红前复权的计算示例。"""
     price_on_ex = price_before_ex - dividend
     raw_return = (price_on_ex - price_before_ex) / price_before_ex
     multiplier = price_on_ex / price_before_ex
@@ -495,29 +486,30 @@ def demonstrate_dividend_adjustment(price_before_ex: float = 100.0, dividend: fl
 demonstrate_dividend_adjustment()
 
 # %% [markdown]
-# The convention treats the dividend as if it were reinvested in the stock at
-# the close on the day before the ex-date. In real markets the ex-date price
-# move is not exactly equal to the dividend; the adjustment is a *convention*
-# for building continuous total-return series, not a description of price
-# behavior.
+# 该约定相当于假设分红在除息日前一日收盘时全部再投资于该股票。真实市场中，除息日价格
+# 变动并不一定恰好等于分红金额；复权只是构造连续总收益序列的*计算约定*，不是对实际
+# 价格行为的描述。
 
 # %% [markdown]
-# ## 8. Practical Implications for ML Trading
+# <a id="8-practical-implications-for-ml-trading"></a>
 #
-# | Use case                      | Price type                | Reason |
+# ## 8. 对 ML 交易研究的实务含义
+#
+# | 用途 | 价格口径 | 原因 |
 # |-------------------------------|---------------------------|--------|
-# | Feature engineering           | Total-return adjusted     | Returns must be economically meaningful |
-# | Long-horizon backtest         | Total-return adjusted     | Captures dividend stream and split discontinuities |
-# | Order-execution simulation    | Raw                       | Matches actual exchange prices |
-# | Intraday trading (< 1 day)    | Split-adjusted             | Dividends negligible at high frequency |
-# | Factor research               | Total-return adjusted     | Standard in academic literature |
+# | 特征工程 | 总收益复权 | 收益率必须具有经济含义 |
+# | 长周期回测 | 总收益复权 | 纳入分红现金流并消除拆股断点 |
+# | 订单执行仿真 | 原始价格 | 与交易所实际成交价一致 |
+# | 日内交易（< 1 天） | 拆股复权 | 高频尺度下分红影响可以忽略 |
+# | 因子研究 | 总收益复权 | 学术研究的标准口径 |
 
 # %% [markdown]
-# ### Worked example — dividend impact on momentum
+# <a id="worked-example--dividend-impact-on-momentum"></a>
 #
-# A five-ETF rotational momentum sleeve illustrates how price-only momentum
-# can mis-rank the cross-section when dividend yields differ materially. The
-# numbers below are a stylized one-period example, not measured returns.
+# ### 示例：分红对动量排序的影响
+#
+# 用五只 ETF 的轮动动量组合说明：当股息率差异较大时，只看价格收益的动量指标可能错误排列
+# 横截面。下方数值是单期情景示例，并非实际测得的收益率。
 
 # %%
 universe = pl.DataFrame(
@@ -532,8 +524,7 @@ ranked = universe.with_columns(
     rank_price=pl.col("price_return").rank(descending=True, method="ordinal"),
     rank_total=pl.col("total_return").rank(descending=True, method="ordinal"),
 ).with_columns(
-    # Cast to a signed dtype before subtracting: ranks are u32, so a drop in
-    # rank (e.g. GLD 3 -> 4) would underflow to a huge number otherwise.
+    # 相减前先转换为有符号类型：排名是 u32，否则排名下降（例如 GLD 从 3 降到 4）时会下溢为一个很大的数。
     rank_change=pl.col("rank_price").cast(pl.Int32) - pl.col("rank_total").cast(pl.Int32)
 )
 
@@ -550,61 +541,51 @@ ranked.select(
 )
 
 # %% [markdown]
-# Across the five ETFs the dividend stream changes the ranking: EFA moves up
-# one place when dividends are included and GLD moves down one place. TLT
-# flips from a negative price return to a small positive total return but
-# stays last. Price-only momentum signals would miss those re-orderings,
-# which compound across many decisions over a multi-year horizon.
+# 分红现金流改变了五只 ETF 的排序：计入分红后，EFA 上升一位，GLD 下降一位。TLT 从
+# 价格负收益转为小幅总收益，但仍排在末位。只使用价格收益的动量信号会漏掉这些排序变化；
+# 在多年、多次决策中，这类误差会持续累积。
 
 # %% [markdown]
-# ## 9. Data-Source Conventions
+# <a id="9-data-source-conventions"></a>
 #
-# Different vendors use different adjustment conventions. The conventions the
-# reader is most likely to encounter are summarised below; always validate
-# against a known split or dividend date before assuming what a vendor's
-# `close` column actually contains.
+# ## 9. 数据源复权约定
 #
-# | Provider           | "Close" column        | "Adj Close" column     |
+# 不同数据供应商采用不同的复权约定。下表汇总常见做法。接入新数据源时，必须先用已知的
+# 拆股日或分红日检验，不能直接假设供应商的 `close` 列使用某一种口径。
+#
+# | 供应商 | `Close` 列 | `Adj Close` 列 |
 # |--------------------|-----------------------|------------------------|
-# | Quandl WIKI        | Truly unadjusted       | Split + dividend adjusted |
-# | Yahoo Finance      | May be split-adjusted  | Split + dividend adjusted |
-# | Bloomberg          | Unadjusted             | Configurable             |
-# | Binance (crypto)   | Unadjusted             | n/a (no splits)          |
+# | Quandl WIKI | 完全未复权 | 拆股与分红复权 |
+# | Yahoo Finance | 可能已做拆股复权 | 拆股与分红复权 |
+# | Bloomberg | 未复权 | 可配置 |
+# | Binance（加密资产） | 未复权 | 不适用，无拆股 |
 #
-# Yahoo Finance behaviour in particular varies by interface (web UI,
-# `yfinance` library, REST API). The safe procedure when integrating a new
-# source is to pull a known split date — for AAPL, 2014-06-09 (7:1) is the
-# canonical test case — and check whether the pre-split price has been
-# divided by the split ratio.
+# Yahoo Finance 的具体行为会随接口而变化，包括网页、`yfinance` 库和 REST API。
+# 接入新数据源时，稳妥做法是读取一个已知拆股日。AAPL 在 2014-06-09 的 7:1 拆股是常用
+# 测试案例；检查拆股前价格是否已经除以拆股比例即可判断口径。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **A corporate action is not a return, and a raw price series cannot tell the difference.**
-#   Compute returns from a raw close and every split enters as a loss of the split ratio.
-#   Over a long holding period those artifacts dominate whatever the strategy was measuring.
-# - **Backward adjustment anchors at the present.** The factor starts at one on the most
-#   recent date and walks backwards, so today's price is untouched and history is scaled to
-#   match it. That is why an adjusted price from decades ago is not a price anyone paid, and
-#   why a vendor restating history changes every adjusted value before it.
-# - **Validate an adjustment against a reference before trusting it.** This panel ships both
-#   the raw prices and a pre-computed adjusted series, so the local implementation can be
-#   checked row by row rather than assumed. Where no reference ships, one known split date is
-#   enough to tell you which convention a vendor's `close` column follows.
-# - **A tolerance is a claim about accumulated error, not about correctness.** The recursion
-#   here runs once per trading day, so the two series drift apart by floating-point noise that
-#   grows with the length of the history. Set the tolerance from that mechanism and say so;
-#   a check that passes at any tolerance you happen to pick is not a check.
-# - **Match the price representation to the decision.** Returns and features come from the
-#   total-return series; a fill price comes from the raw one. The distinction stops mattering
-#   only at horizons short enough for the dividend to be negligible, which is a judgement about
-#   the holding period rather than about the data.
+# ## 要点总结
 #
-# **Known limitations.** The adjustment is a convention rather than a description of behaviour:
-# it treats the dividend as reinvested at the previous close, and real ex-date moves differ from
-# the dividend amount. Only one symbol is validated here, and the check does not hold panel-wide -
-# `15_survivorship_bias_detection` finds where it fails. The momentum illustration is a stylized
-# one-period example built from literals, not a measured result.
+# - **公司行动不是收益，原始价格序列无法区分两者。** 根据原始收盘价计算收益时，每次拆股都会被算成按拆股比例
+#   产生的损失。持有期较长时，这些伪影会主导策略实际测量的结果。
+# - **前复权以当前时点为锚。** 复权因子在最近日期从 1 开始，再向历史方向递推，因此今天的价格保持不变，历史
+#   价格则按比例缩放以与今天的价格衔接。这就是为什么几十年前的复权价格并非当时任何人实际支付的价格，也解释了
+#   为什么供应商重述历史数据时，之前的所有复权值都会改变。
+# - **信任复权结果之前，先用参考值验证。** 本面板同时提供原始价格和预先计算的复权序列，因此可以逐行检查本地
+#   实现，而不是直接假定它正确。如果数据中没有参考序列，只需选取一个已知拆股日期，就足以判断供应商的 `close`
+#   列采用哪种口径。
+# - **容差说明的是累积误差，而不是正确性。** 此处每个交易日递推一次，因此两个序列会因浮点噪声而逐渐分离，
+#   且差异会随着历史长度增长。应根据这一机制设定并说明容差；随意选择一个容差，只要检查能通过就算验证，并不
+#   构成真正的检查。
+# - **价格表示方式应与决策相匹配。** 收益和特征来自总收益序列，成交价格来自原始序列。只有在分红影响可以忽略
+#   的短持有期内，这一区别才不再重要；这取决于持有期判断，而非数据本身。
 #
-# **Next**: `03_etfs_eda` profiles the ETF universe used by the rotational strategy.
-# **Book reference**: §2.3 and §2.2.
+# **已知局限。** 复权是一种计算约定，而非对市场行为的描述：它假设分红在前一日收盘价时再投资，实际除息日的
+# 价格变动则不一定等于分红金额。此处只验证了一个代码，而且该检查并未在整个面板上成立——
+# `15_survivorship_bias_detection` 会指出它在哪些地方失效。动量示例是使用字面量构造的单期情景，并非实测结果。
+#
+# **下一步**：`03_etfs_eda` 会概览轮动策略使用的 ETF 资产池。
+# **书中对应内容**：§2.3 和 §2.2。

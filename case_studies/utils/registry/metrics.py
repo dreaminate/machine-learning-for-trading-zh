@@ -1,4 +1,4 @@
-"""Metric computation for predictions and backtests."""
+"""计算预测与回测指标。"""
 
 from __future__ import annotations
 
@@ -25,37 +25,32 @@ def compute_prediction_fold_metrics(
     direction_labels=None,
     direction_col: str | None = None,
 ) -> tuple[dict[str, float], dict[int, dict[str, float]]]:
-    """Compute standardized metrics from a predictions DataFrame.
+    """根据预测 DataFrame 计算标准化指标。
 
-    Uses the provided ``task_type`` to decide which metrics to compute.
+    根据给定的 ``task_type`` 决定要计算哪些指标。
 
-    ``label_buffer`` is the holding period the case study declares in ``setup.yaml``.
-    Divided by the step of the prediction timestamps, it sets the HAC bandwidth for a
-    sub-daily label, whose overlap the label name alone cannot express. Without it the
-    horizon falls back to parsing the name, which reads a minute label as a monthly one.
+    ``label_buffer`` 是案例研究在 ``setup.yaml`` 中声明的持有期。将其除以预测时间戳的
+    间隔后，可得到日内标签的 HAC 带宽；仅凭标签名称无法表达其重叠范围。若未提供此值，
+    则退回到从标签名称解析期限，这会把分钟级标签误读为月度标签。
 
-    For ``task_type="classification"``, ``eval_col`` must be provided and must
-    name a column holding the continuous return that the binary/categorical
-    label was derived from. IC is computed against that continuous return;
-    AUC, log_loss, accuracy, etc. are computed against the binary ``y_true_col``.
-    Computing IC against a binary label collapses to ``2·(AUC − 0.5)`` and is
-    not a valid Spearman rank correlation against returns.
+    当 ``task_type="classification"`` 时，必须提供 ``eval_col``，并指定其中含有二元或
+    类别标签所依据的连续收益。IC 根据该连续收益计算；AUC、log_loss、accuracy 等则根据
+    二元的 ``y_true_col`` 计算。若将 IC 对二元标签计算，结果会退化为 ``2·(AUC − 0.5)``，
+    这不是收益的有效 Spearman 秩相关。
 
-    Returns (headline_metrics, fold_metrics) where:
-    - headline_metrics: aggregated across all folds
-    - fold_metrics: per-fold breakdown keyed by fold_id
+    返回 (headline_metrics, fold_metrics)，其中：
+    - headline_metrics：汇总所有数据折的指标
+    - fold_metrics：按 fold_id 标识的逐折明细
 
-    Folds whose scores are constant produce no cross-sectional IC. Headline
-    ``ic_mean`` / ``ic_std`` / ``ic_t`` / ``pct_positive`` are computed over the
-    folds that did produce one, and ``n_folds_ic`` reports how many that was
-    against ``n_folds``. ``ic_t`` is None when fewer than two folds have a defined
-    IC or the folds show no dispersion. The fold-based ``ic_t`` is a diagnostic:
-    the inferential statistic is ``ic_t_hac``, computed below on the daily IC
-    series with its confidence interval.
+    分数为常数的数据折不会产生截面 IC。headline ``ic_mean`` / ``ic_std`` / ``ic_t`` /
+    ``pct_positive`` 只根据实际产生 IC 的数据折计算；``n_folds_ic`` 报告这些数据折数，
+    并与 ``n_folds`` 对照。若定义出 IC 的数据折少于两个，或各折没有离散程度，``ic_t``
+    就为 None。逐折计算的 ``ic_t`` 仅用于诊断；推断统计量是下方根据每日 IC 序列及其置信
+    区间计算的 ``ic_t_hac``。
 
-    Regression metrics: ic, ic_std, rmse, mae, n_entities
-    Classification metrics: ic, ic_std, auc_roc, log_loss, brier_score,
-        accuracy, balanced_accuracy, auc_pr, n_entities
+    回归指标：ic、ic_std、rmse、mae、n_entities
+    分类指标：ic、ic_std、auc_roc、log_loss、brier_score、accuracy、balanced_accuracy、
+        auc_pr、n_entities
     """
     import numpy as np
     import polars as pl
@@ -100,7 +95,7 @@ def compute_prediction_fold_metrics(
     for fold_id in folds:
         fold_preds = predictions.filter(pl.col(fold_col) == fold_id)
 
-        # Per-date cross-sectional IC — pass polars frame directly (no numpy round-trip).
+        # 逐日期的截面 IC：直接传入 polars 数据框（不往返转换为 numpy）。
         _entity = entity_col if entity_col and entity_col in fold_preds.columns else None
         ic_result = cross_sectional_ic(
             fold_preds,
@@ -137,14 +132,11 @@ def compute_prediction_fold_metrics(
                 else 0.0
             )
         else:
-            # Classification metrics: AUC/log_loss/accuracy on the binary y_true.
+            # 分类指标：根据二元 y_true 计算 AUC/log_loss/accuracy。
             cls_m = compute_classification_metrics(yt_fold, yp_fold, class_values)
-            # Multiclass ordinal labels (e.g. {-1, 0, 1}) don't get a single
-            # auc_roc from compute_classification_metrics. Derive one by
-            # collapsing to "up vs not-up" — the natural directional signal
-            # for §6b symmetric panels — and persist it as auc_roc so the
-            # symmetric panel is a pure registry query regardless of
-            # whether the label is binary or 3-class.
+            # 多分类有序标签（例如 {-1, 0, 1}）无法由 compute_classification_metrics 直接得到单一
+            # auc_roc。先合并为“上涨 vs 未上涨”来计算——这是 §6b 对称面板采用的自然方向信号——再将
+            # 结果作为 auc_roc 持久化；无论标签是二元还是三分类，该对称面板都只需查询注册表即可。
             if len(class_values) > 2 and "auc_roc" not in cls_m:
                 from sklearn.metrics import roc_auc_score
 
@@ -156,21 +148,17 @@ def compute_prediction_fold_metrics(
 
         fold_results[fold_id] = fold_m
 
-    # Headline aggregates over the folds that produced a *defined* IC.
+    # 汇总统计只根据产生了*有定义* IC 的数据折计算。
     #
-    # A fold whose scores are constant has no cross-sectional rank correlation, so
-    # `cross_sectional_ic` returns NaN for it — an L1 config that zeroes every
-    # coefficient on one fold is the case that surfaced this. Aggregating with plain
-    # `np.mean`/`np.std` propagates that NaN into every headline value, and because
-    # `np.nan > 0` is False the `ic_t` guard fell through to a sentinel `0.0`. A
-    # stored `ic_t = 0.0` reads as "this IC is indistinguishable from zero", which is
-    # a claim; "not computable" is not. Aggregate over the defined folds, count them
-    # in `n_folds_ic` so partial coverage is visible next to `n_folds`, and return
-    # None (SQL NULL) for a t statistic that does not exist.
+    # 某折的分数若为常数，就不存在截面秩相关，因此 `cross_sectional_ic` 会为其返回 NaN——
+    # 曾有一个 L1 配置在一折中将所有系数归零，暴露了此问题。直接用 `np.mean`/`np.std` 汇总
+    # 会使 NaN 传播到每个主要指标；而且 `np.nan > 0` 为 False，导致 `ic_t` 检查落入哨兵值
+    # `0.0`。存储 `ic_t = 0.0` 会被理解为“该 IC 与零无法区分”，这是一个明确判断；但“无法
+    # 计算”并非这个判断。应只汇总有定义 IC 的折，将其数量记入 `n_folds_ic`，与 `n_folds`
+    # 并列以显示覆盖情况；不存在的 t 统计量返回 None（SQL NULL）。
     #
-    # `ic_std` keeps its 0.0-when-undefined convention: `_verify_cached_config` in
-    # `case_studies/utils/gbm.py` reads the stored value through `float()`, which a
-    # NULL would raise on.
+    # `ic_std` 仍沿用未定义时返回 0.0 的约定：`case_studies/utils/gbm.py` 中的
+    # `_verify_cached_config` 会通过 `float()` 读取存储值，而 NULL 会导致其报错。
     fold_ics = [fm["ic"] for fm in fold_results.values()]
     defined_ics = [float(ic) for ic in fold_ics if ic is not None and np.isfinite(ic)]
     n_ic = len(defined_ics)
@@ -187,7 +175,7 @@ def compute_prediction_fold_metrics(
         "task_type": "classification" if task_type == "classification" else "regression",
     }
 
-    # Aggregate classification headline metrics (mean across folds)
+    # 汇总分类主要指标（跨折取均值）
     if task_type == "classification":
         cls_metric_names = [
             "auc_roc",
@@ -202,11 +190,9 @@ def compute_prediction_fold_metrics(
             if vals:
                 headline[m_name] = float(np.mean(vals))
 
-    # ---- Daily-pooled uncertainty (HAC + block bootstrap) -----------------
-    # The unit of observation is the date, not the asset prediction. Pool all
-    # OOS dates across folds into a single series and compute HAC SE +
-    # stationary block-bootstrap CI. This is what `model_analysis` notebooks
-    # use for headline IC/AUC and CIs.
+    # ---- 按日汇总的不确定性（HAC + 区块自助法）-----------------
+    # 观测单位是日期，而非资产预测。将各折所有样本外日期合并为单一序列，计算 HAC 标准误和
+    # 平稳区块自助法置信区间。`model_analysis` notebook 使用此方法计算主要 IC/AUC 及其置信区间。
     horizon = horizon_in_observations(
         label_buffer, predictions[date_col] if date_col in predictions.columns else None
     )
@@ -253,7 +239,7 @@ def compute_prediction_fold_metrics(
         )
 
     if is_classification:
-        # Daily AUC + uncertainty when the label is binary 0/1.
+        # 标签为二元 0/1 时，计算每日 AUC 及其不确定性。
         unique_classes = predictions[y_true_col].drop_nulls().unique().sort().to_list()
         if set(int(v) for v in unique_classes) <= {0, 1} and len(unique_classes) == 2:
             daily_auc = cross_sectional_auc_series(
@@ -292,29 +278,23 @@ def compute_prediction_fold_metrics(
                     }
                 )
 
-    # The mirror of the classification path above. A classification model is scored by IC
-    # against the continuous return its label was cut from; a regression model is scored by
-    # AUC against the direction label cut from its own return. Both directions are optional -
-    # five of the nine case studies declare no classification label at all - and neither is
-    # the selection criterion, which stays validation backtest Sharpe.
+    # 这是上方分类路径的对应实现。分类模型根据其标签来源的连续收益评分 IC；回归模型则根据
+    # 从其自身收益派生的方向标签评分 AUC。两类方向标签都可选——九个案例研究中有五个根本未
+    # 声明分类标签——且二者都不是选择标准，选择标准仍是验证集回测 Sharpe。
     if not is_classification and direction_labels is not None and direction_col:
-        # Never fatal. This is a secondary reading of a run whose own metrics are already
-        # computed above, so a schema surprise in a sibling label must not lose the run.
+        # 不得因此终止运行。这是对上述已计算指标的补充读取；同类标签的 schema 异常不能导致
+        # 整次运行的结果丢失。
         #
-        # But a failure has to survive somewhere a reader looks. It used to reach only
-        # `logger.warning`, into a papermill log the harness deletes when the run succeeds,
-        # and the row was left with a NULL `direction_label` - identical to the NULL that
-        # means "this label declares no direction sibling", which `fwd_ret_24h` legitimately
-        # produces in every family. The two are opposite claims wearing the same face, and
-        # the ambiguity hid a real result: every `deep_learning` run in
-        # `crypto_perps_funding` raised here on a time-unit mismatch, and once the join was
-        # repaired 20 of the 21 significant sets turned out to sit BELOW 0.5 with confidence
-        # intervals excluding it.
+        # 但失败原因必须留在读取方能看到的位置。过去错误只写入 `logger.warning`，记录在运行成功后
+        # 会被执行框架删除的 papermill 日志中；数据库行的 `direction_label` 则留为 NULL。这个值
+        # 与“该标签未声明对应的方向标签”时使用的 NULL 完全相同；后者是各模型族在
+        # `fwd_ret_24h` 上的合法状态。两者表面相同、含义相反，这种歧义掩盖了一个真实结果：
+        # `crypto_perps_funding` 中每个 `deep_learning` 运行都曾在此因时间单位不匹配而失败；
+        # 连接问题修复后，21 个显著集合中有 20 个 AUC 低于 0.5，且置信区间排除了 0.5。
         #
-        # So the reason is written beside the absent value. Cleared on the success path
-        # rather than only set on the failure one, so a stored error cannot outlive the
-        # cause it names: a row that computes gets an explicit NULL over whatever a previous
-        # attempt left there, and nobody has to remember to clear it.
+        # 因此，失败原因会写在缺失值旁。成功路径也会清除旧原因，而非仅在失败路径写入，这样存储的
+        # 错误不会在其原因消失后继续残留：成功计算时会明确将该字段覆盖为 NULL，无论上次尝试留下
+        # 什么内容，调用方都无需记得清除。
         try:
             computed = compute_cross_sectional_direction_auc(
                 predictions,
@@ -327,19 +307,16 @@ def compute_prediction_fold_metrics(
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("direction AUC against %s not computed: %s", direction_col, exc)
-            # Truncated because this is a diagnostic in a metrics row, not a log: the type
-            # and the first line are what identify the failure, and a polars schema error
-            # carries several hundred characters of frame detail behind them.
+            # 对文本进行截断，因为此信息是指标行中的诊断项，而非日志：错误类型和首行已足以识别
+            # 问题；polars 的 schema 错误后面还会带数百字符的数据框详情。
             detail = " ".join(str(exc).split())
             headline["direction_label_error"] = f"{type(exc).__name__}: {detail}"[:300]
         else:
             headline.update(computed)
-            # An empty return is the third state and it was as silent as the raise. The
-            # function declines rather than raises when the joined frame is too small, the
-            # label is degenerate, or fewer than three dates carry a defined AUC - all of
-            # which leave the same NULL. Reaching here at all means a direction sibling WAS
-            # declared and requested, so "declined" is a different claim from "none exists"
-            # and is worth the row it is written on.
+            # 返回空结果是第三种状态，以前它和抛出异常一样不易察觉。当连接后的数据框太小、标签
+            # 退化，或有定义 AUC 的日期少于三个时，函数会拒绝计算而非抛出异常；这几种情形都会
+            # 留下相同的 NULL。能运行到这里本身就说明已声明并请求对应的方向标签，因此“拒绝计算”
+            # 与“不存在此标签”是两种不同含义，值得在对应记录中注明。
             headline["direction_label_error"] = (
                 None
                 if computed
@@ -352,10 +329,9 @@ def compute_prediction_fold_metrics(
     return headline, fold_results
 
 
-# Case matters: `M` is a month and `min` is a minute, which is the collision that put a
-# 314-lag HAC bandwidth on a 15-minute label. A bare `m` is deliberately absent - it is
-# the one token that could mean either, and no declaration in the nine case studies uses
-# it, so refusing it costs nothing and removes the ambiguity at the source.
+# 大小写有区别：`M` 表示月，`min` 表示分钟；不区分二者曾导致 15 分钟标签使用 314 阶滞后的
+# HAC 带宽。此处有意不接受单独的 `m`——它可能表示二者中的任意一个，而九个案例研究都没有
+# 声明该写法，因此拒绝它不会造成损失，并能从源头消除歧义。
 _SUB_DAILY_UNITS = {
     "min": 60.0,
     "mins": 60.0,
@@ -370,11 +346,10 @@ _SUB_DAILY_UNITS = {
 
 
 def _duration_seconds(text: str | None) -> float | None:
-    """Seconds in a declared duration such as ``15min``, ``60_minute`` or ``8H``.
+    """返回已声明时长对应的秒数，例如 ``15min``、``60_minute`` 或 ``8H``。
 
-    Only sub-daily units resolve. A day, a week or a month has no fixed length in
-    seconds on a trading calendar, and treating one as though it did is the mistake
-    this helper exists to avoid making.
+    仅能解析日内时长。交易日历中的一天、一周或一个月没有固定秒数；此辅助函数就是为了避免
+    将它们当成固定秒数处理。
     """
     if not text:
         return None
@@ -391,17 +366,14 @@ def _duration_seconds(text: str | None) -> float | None:
 
 
 def _observation_step_seconds(dates: Any) -> float | None:
-    """Seconds between one observation of the IC series and the next.
+    """计算 IC 序列相邻观测之间的秒数。
 
-    The series is one IC per distinct decision timestamp, so its step is the thing a
-    lag count is expressed in. It is measured from the timestamps themselves rather
-    than taken from a declaration, because the two need not agree: nasdaq100 declares
-    a 15-minute rebalance cadence and registers predictions on the one-minute grid the
-    features are built on.
+    该序列在每个不同决策时间戳上各有一个 IC，因此计算滞后数时使用的步长就是这里所求的时长。
+    此处直接根据时间戳测量，而不采用声明的频率，因为两者可能不一致：nasdaq100 声明每 15 分钟
+    再平衡一次，但预测是在构造特征所用的一分钟网格上登记的。
 
-    The modal positive gap, not the mean: an overnight or weekend gap between sessions
-    is not a step of the grid, and averaging it in would inflate the step and shrink
-    every lag that follows from it.
+    取正时间间隔的众数，而非均值：隔夜或周末的时段间隔并非网格步长；若纳入平均值，会放大
+    步长并缩小由此计算出的每个滞后数。
     """
     import polars as pl
 
@@ -422,19 +394,17 @@ def _observation_step_seconds(dates: Any) -> float | None:
 
 
 def horizon_in_observations(label_buffer: str | None, dates: Any) -> int | None:
-    """How many IC observations a sub-daily label's holding period covers.
+    """计算日内标签的持有期跨越多少个 IC 观测。
 
-    A label name cannot say this. ``fwd_ret_15m`` is fifteen minutes and ``fwd_ret_1m``
-    is one month, and both parse as a number followed by ``m``; reading the first as
-    months resolved a fifteen-minute label to 315 and set the HAC bandwidth to 314 lags.
-    What disambiguates them is the buffer the case study declares - ``15min`` against
-    ``1M``. Dividing it by the step of the series the lag count applies to turns a
-    duration into the overlap ``compute_ic_uncertainty`` expects.
+    标签名称无法表达这一信息。``fwd_ret_15m`` 表示 15 分钟，``fwd_ret_1m`` 表示一个月；
+    两者都会被解析为数字后接 ``m``。将前者误读为月份，会把一个 15 分钟标签解析为 315，
+    并将 HAC 带宽设为 314 阶滞后。案例研究声明的缓冲期可以区分二者：分别是 ``15min`` 和
+    ``1M``。将缓冲期除以计算滞后时所用序列的步长，就可把时长转换为
+    ``compute_ic_uncertainty`` 所需的重叠阶数。
 
-    Returns ``None`` unless the buffer is sub-daily, which leaves every daily, weekly and
-    monthly label to :func:`_infer_horizon_from_label`. A day, a week and a month have no
-    fixed length in seconds on a trading calendar, so the same division cannot be made
-    for them without a calendar this function does not have.
+    除非缓冲期是日内时长，否则返回 ``None``；日频、周频和月频标签仍由
+    :func:`_infer_horizon_from_label` 处理。交易日历中的一天、一周和一个月都没有固定秒数，
+    因此在此处没有日历可用时无法执行相同的除法运算。
     """
     buffer_s = _duration_seconds(label_buffer)
     step_s = _observation_step_seconds(dates)
@@ -444,25 +414,23 @@ def horizon_in_observations(label_buffer: str | None, dates: Any) -> int | None:
 
 
 def _infer_horizon_from_label(label: str | None) -> int:
-    """Resolve forward-return horizon (in label-step units) from a label name.
+    """根据标签名称解析前向收益期限，以标签步长为单位。
 
-    `fwd_ret_5d` -> 5, `fwd_dir_21d` -> 21, `fwd_class_1m` -> 21,
-    `fwd_carry_8h` -> 1 (one 8h bar). Defaults to 1 when label is missing.
-    Callers should always pass `label=` so the HAC lag matches horizon-1.
+    `fwd_ret_5d` -> 5，`fwd_dir_21d` -> 21，`fwd_class_1m` -> 21，
+    `fwd_carry_8h` -> 1（一个 8 小时 bar）。标签缺失时默认返回 1。调用方应始终传入
+    `label=`，使 HAC 滞后阶数与 horizon-1 相符。
 
-    Some deployed labels carry no `<number><unit>` token. `ret_to_expiry`
-    (S&P 500 options, hold-to-expiry) overlaps ~35 trading days per its
-    `buffer: 35D` setup — resolving it to 1 silently under-lags the HAC
-    bandwidth (this was the Ch13 §13.9 exposure). It is resolved by name here.
-    Any *other* non-parsing label triggers a warning and a conservative
-    fallback of 1; the caller should pass an explicit horizon at the call site.
+    有些已部署的标签没有 `<number><unit>` 标记。`ret_to_expiry`（标普 500 期权，持有至到期）
+    根据其 `buffer: 35D` 设置会重叠约 35 个交易日；若将其解析为 1，会悄悄把 HAC 带宽设得
+    过小（第 13 章 §13.9 曾出现此问题）。此处会按名称识别该标签。任何*其他*无法解析的标签
+    都会触发警告，并保守地回退为 1；调用方应在调用处显式传入期限。
     """
     if not label:
         return 1
     import re
 
     s = label.lower()
-    # Named horizons for labels that do not carry a <number><unit> token.
+    # 为不含 <number><unit> 标记的标签指定期限。
     if "to_expiry" in s:
         return 35
     m = re.search(r"(\d+)\s*([dhwm])", s)
@@ -497,24 +465,22 @@ def compute_backtest_fold_metrics(
     *,
     periods_per_year: int = 0,
 ) -> dict[int, dict[str, float]]:
-    """Compute per-fold backtest metrics by slicing daily returns at fold boundaries.
+    """按各数据折边界切分每日收益，并计算逐折回测指标。
 
-    Uses the evaluation config from setup.yaml to determine fold boundaries,
-    then computes PortfolioAnalysis metrics on each fold's return slice.
+    使用 setup.yaml 中的评估配置确定折边界，然后对每折的收益片段计算 PortfolioAnalysis 指标。
 
-    Parameters
+    参数
     ----------
     daily_returns : pl.DataFrame
-        [timestamp, daily_return] — full backtest return series.
+        [timestamp, daily_return]：完整的回测收益序列。
     case_study_id : str
-        Case study identifier for loading setup.yaml.
+        用于加载 setup.yaml 的案例研究标识符。
     label : str
-        Label name (e.g., "fwd_ret_21d") — used to compute label buffer
-        for fold boundary calculation.
+        标签名称（例如 "fwd_ret_21d"），用于计算确定折边界的标签缓冲期。
     periods_per_year : int
-        Annualization factor. If 0, auto-detected from data frequency.
+        年化因子。若为 0，则根据数据频率自动推断。
 
-    Returns
+    返回
     -------
     dict[int, dict[str, float]]
         {fold_id: {metric: value, ...}, ...}
@@ -529,14 +495,11 @@ def compute_backtest_fold_metrics(
     if not isinstance(daily_returns, pl.DataFrame):
         daily_returns = pl.from_pandas(daily_returns)
 
-    # Determine periods_per_year: the declared convention of the daily_returns
-    # grid first, then the exchange calendar, then the observed data frequency.
-    # `evaluation.periods_per_year` is the only one of the three that knows the
-    # difference between a genuinely monthly series (us_firm, 12) and a monthly-
-    # rebalanced strategy marked to market daily (etfs, 252).
-    # Callers that omit it — `BacktestExplorer.backfill_fold_metrics` is the one
-    # in the tree — get the same reconciliation `run_backtest` applies, so a
-    # backfilled thinned grid is not annualized at the declared daily rate.
+    # 确定 periods_per_year 的优先顺序：先采用 daily_returns 网格声明的约定，再用交易所日历，
+    # 最后根据实际数据频率推断。三者中只有 `evaluation.periods_per_year` 能区分真正的月频序列
+    #（us_firm，12）与按月再平衡、但按日盯市的策略（etfs，252）。
+    # 调用方若未提供该值——代码树中只有 `BacktestExplorer.backfill_fold_metrics` 如此——就会使用
+    # 与 `run_backtest` 相同的频率核对，避免把经过稀疏化的回填网格按声明的日频年化。
     if periods_per_year == 0 or periods_per_year is None:
         try:
             from case_studies.utils.backtest_runner import reconcile_periods_per_year
@@ -551,7 +514,7 @@ def compute_backtest_fold_metrics(
         except (KeyError, FileNotFoundError, ImportError):
             periods_per_year = 0
     if periods_per_year == 0 or periods_per_year is None:
-        # Try to get calendar from setup.yaml → exchange_calendars
+        # 尝试从 setup.yaml 获取日历 → exchange_calendars
         try:
             from case_studies.utils.backtest_runner import calendar_periods_per_year
             from utils.cv_splits import load_evaluation_config
@@ -560,7 +523,7 @@ def compute_backtest_fold_metrics(
             calendar = eval_cfg.get("calendar", "NYSE")
             periods_per_year = calendar_periods_per_year(calendar)
         except (KeyError, FileNotFoundError, ImportError):
-            # Fallback: estimate from data frequency
+            # 后备方案：根据数据频率估算
             n_obs = len(daily_returns)
             if n_obs > 1:
                 ts = daily_returns["timestamp"].unique().sort()
@@ -586,7 +549,7 @@ def compute_backtest_fold_metrics(
             else:
                 periods_per_year = 252
 
-    # Infer label buffer from label name (e.g., "fwd_ret_21d" → "21D")
+    # 根据标签名称推断缓冲期（例如 "fwd_ret_21d" → "21D"）
     label_buffer = "0D"
     if label:
         m = re.search(r"(\d+)[dD]", label)
@@ -595,10 +558,9 @@ def compute_backtest_fold_metrics(
         elif "8h" in label.lower():
             label_buffer = "1D"
 
-    # Fold boundaries derived from the modeling dataset (same source as
-    # canonical_window). Avoids passing val-only daily_returns to the
-    # walk-forward splitter — that fails when train_size > val window length
-    # (e.g., 10Y train_size on an 8Y val window).
+    # 数据折边界根据建模数据集推导（与 canonical_window 使用相同的数据源）。避免将仅含验证集的
+    # daily_returns 传给滚动前推切分器；若 train_size 大于验证窗口长度就会失败（例如用 10Y
+    # train_size 切分 8Y 验证窗口）。
     splits = fold_boundaries(case_study_id, label)
     if not splits:
         logger.warning(
@@ -608,18 +570,15 @@ def compute_backtest_fold_metrics(
 
     fold_results: dict[int, dict[str, float]] = {}
 
-    # Cast timestamps to Date for uniform comparison with fold boundaries
+    # 将时间戳转换为 Date，以便统一与折边界比较
     ts_dtype = daily_returns["timestamp"].dtype
     if ts_dtype != pl.Date:
         daily_returns = daily_returns.with_columns(pl.col("timestamp").cast(pl.Date))
 
-    # Where the account ended, read off the whole series before it is cut up.
-    # A fold that begins after ruin is all zeros, and a slice of zeros is
-    # indistinguishable from a fold in which the strategy simply did not trade:
-    # `compute_portfolio_metrics` on it reports `ruin=0`, a Sharpe of 0 and no
-    # drawdown, which is a clean row for a period in which the book did not exist
-    # . The fold that contains the ruin finds it for
-    # itself; the folds after it are told.
+    # 在切分序列前，先从完整收益序列确定账户何时归零。破产之后才开始的折，其收益全为零；
+    # 仅含零值的片段与策略没有交易无法区分：对其调用 `compute_portfolio_metrics` 会报告
+    # `ruin=0`、Sharpe 为 0、且没有回撤；这会生成一条看似正常的记录，然而该期间组合已不存在。
+    # 包含破产时点的折会自行检测出来；之后的折则收到该信息。
     from case_studies.utils.backtest_runner import first_ruin_index
 
     ruin_index = first_ruin_index(daily_returns["daily_return"].to_numpy())
@@ -648,13 +607,11 @@ def compute_backtest_fold_metrics(
         if ruin_date is not None and start_date > ruin_date:
             from case_studies.utils.backtest_runner import _apply_ruin_semantics
 
-            # The account was already gone when this fold opened. Report the ruin
-            # rather than the zeros it leaves behind, and carry the whole path's
-            # index so the fold rows agree with the overall row about where it
-            # happened.
+            # 此折开始时账户已归零。应报告破产信息，而不是报告其后留下的零收益；同时沿用完整
+            # 收益路径中的破产索引，使逐折记录与总体记录对破产时点的判断一致。
             fold_metrics = _apply_ruin_semantics(fold_metrics, ruin_index)
 
-        # Add fold metadata
+        # 添加数据折元数据
         fold_metrics["n_days"] = len(fold_returns)
 
         fold_results[fold_id] = fold_metrics
@@ -674,25 +631,19 @@ def compute_classification_metrics_from_predictions(
     entity_col: str = "symbol",
     class_values: list | None = None,
 ) -> tuple[dict[str, float], dict[int, dict[str, float]]]:
-    """Compute classification metrics (AUC/log_loss/brier/accuracy) for an
-    existing predictions DataFrame.
+    """为已有的预测 DataFrame 计算分类指标（AUC/log_loss/brier/accuracy）。
 
-    This is a thin wrapper around :func:`compute_prediction_fold_metrics`
-    pinned to ``task_type="classification"`` that auto-derives
-    ``class_values`` from the unique values of ``y_true_col`` when not
-    provided. It exists so notebooks and the registry-AUC backfill script
-    invoke the same code path: a future training run that registers a
-    classification pred-set populates ``auc_roc`` via
-    ``compute_prediction_fold_metrics``; a backfill of pre-existing
-    pred-sets populates ``auc_roc`` via this function — the same metric
-    function (``compute_classification_metrics``) underlies both.
+    这是对 :func:`compute_prediction_fold_metrics` 的轻量封装，固定使用
+    ``task_type="classification"``；若未提供 ``class_values``，则根据 ``y_true_col``
+    的唯一值自动推导。此封装使 notebook 与注册表 AUC 回填脚本调用同一路径：未来登记分类
+    预测集的训练运行会通过 ``compute_prediction_fold_metrics`` 填充 ``auc_roc``；而已有
+    预测集的回填则通过此函数填充 ``auc_roc``。二者底层使用同一个指标函数
+    (``compute_classification_metrics``)。
 
-    When ``eval_col`` (continuous return) is missing from the predictions
-    parquet, IC-vs-returns cannot be computed; only the classification
-    metrics (AUC/log_loss/etc.) are returned. The headline IC fields are
-    populated as 0.0 / NaN to keep the schema stable.
+    若预测 parquet 中缺少 ``eval_col``（连续收益），则无法计算收益 IC；此时只返回分类指标
+    （AUC/log_loss 等）。为保持 schema 稳定，主要 IC 字段填为 0.0 / NaN。
 
-    Returns (headline_metrics, fold_metrics).
+    返回 (headline_metrics, fold_metrics)。
     """
     import polars as pl
 
@@ -703,17 +654,14 @@ def compute_classification_metrics_from_predictions(
         class_values = (
             predictions[y_true_col].drop_nulls().unique().sort().cast(pl.Float64).to_list()
         )
-        # Cast to int when the float values are whole numbers (typical for
-        # categorical labels stored as float32). Preserves the {-1, 0, 1}
-        # tri-state ordering used by `compute_classification_metrics`.
+        # 浮点数值为整数时转换为 int（float32 存储的分类标签通常如此）。这会保留
+        # `compute_classification_metrics` 使用的 {-1, 0, 1} 三态顺序。
         if all(float(v).is_integer() for v in class_values):
             class_values = [int(v) for v in class_values]
 
-    # If eval_col is missing, fall back to passing y_true as the IC target;
-    # ic computed against the binary label is meaningless but the upstream
-    # function still produces classification metrics. Headline IC will be
-    # collapsed to 2*(AUC-0.5) — we discard the IC fields downstream when
-    # eval_col is absent and only persist the AUC family.
+    # 若缺少 eval_col，就退回到将 y_true 作为 IC 目标；根据二元标签计算的 IC 毫无意义，
+    # 但上游函数仍会生成分类指标。主要 IC 会退化为 2*(AUC-0.5)；下游在缺少 eval_col 时
+    # 会舍弃 IC 字段，只持久化 AUC 指标。
     have_eval = eval_col and eval_col in predictions.columns
     if have_eval:
         return compute_prediction_fold_metrics(
@@ -729,7 +677,7 @@ def compute_classification_metrics_from_predictions(
             label=label,
         )
 
-    # No eval_col — compute classification metrics per-fold by hand.
+    # 缺少 eval_col：手动逐折计算分类指标。
     import numpy as np
 
     from utils.modeling import compute_classification_metrics
@@ -741,10 +689,9 @@ def compute_classification_metrics_from_predictions(
         yt = fold_preds[y_true_col].to_numpy().astype(float)
         yp = fold_preds[y_score_col].to_numpy().astype(float)
         cls_m = compute_classification_metrics(yt, yp, class_values)
-        # Multiclass ordinal labels (e.g. {-1, 0, 1}) don't get a single
-        # auc_roc from compute_classification_metrics. Derive one by
-        # collapsing to "up vs not-up" — the natural directional signal
-        # for §6b symmetric panels — and persist it as auc_roc.
+        # 多分类有序标签（例如 {-1, 0, 1}）无法由 compute_classification_metrics 直接
+        # 得到单一的 auc_roc。将标签合并为“上涨 vs 未上涨”后计算，并作为 auc_roc 持久化；
+        # 这是 §6b 对称面板采用的自然方向信号。
         if len(class_values) > 2 and "auc_roc" not in cls_m:
             from sklearn.metrics import roc_auc_score
 
@@ -754,7 +701,7 @@ def compute_classification_metrics_from_predictions(
                 cls_m["auc_roc"] = float(roc_auc_score(yb01, yp[valid]))
         fold_results[fold_id] = cls_m
 
-    # Headline = mean across folds for each metric that all folds produced.
+    # 对各折均生成的每项指标，计算其跨折均值作为主要指标。
     headline: dict[str, float] = {"task_type": "classification"}
     if fold_results:
         keys = set().union(*(fm.keys() for fm in fold_results.values()))
@@ -770,16 +717,15 @@ _CLOCK_UNIT_NS = {"ms": 1_000_000, "us": 1_000, "ns": 1}
 
 
 def _cast_to_label_clock(frame, date_col: str, target):
-    """Put a prediction stamp on the label's clock, refusing a cast that would truncate.
+    """将预测时间戳转换到标签使用的时钟；若转换会截断精度，则拒绝转换。
 
-    Only ever applied to the prediction side. The label panel is authoritative because
-    `value_digest` is time-unit sensitive: a prediction frame rewritten to a different unit
-    no longer reproduces the `expected_prediction_keys.digest` its own spec records, which is
-    why `registry/store.py::_timestamps_as_utc` normalised the zone and deliberately left the
-    unit. Casting at read time costs nothing and changes no stored bytes.
+    此函数只用于预测一侧。标签面板是权威来源，因为 `value_digest` 对时间单位敏感：若预测
+    数据框被改写为不同单位，就无法再重现其规格记录的 `expected_prediction_keys.digest`。
+    因此，`registry/store.py::_timestamps_as_utc` 会规范化时区，但有意保留时间单位。读取时
+    转换不会产生成本，也不会改变已存储的字节。
 
-    A narrowing cast is silent in polars, so precision that the label genuinely cannot hold is
-    checked here rather than discovered as a join that quietly matches fewer rows.
+    polars 会静默执行精度变窄的转换，因此这里会检查标签确实无法表示的精度，以免直到连接时才
+    发现匹配行数悄悄减少。
     """
     import polars as pl
 
@@ -816,31 +762,27 @@ def compute_cross_sectional_direction_auc(
     min_obs: int = 5,
     n_boot: int = 1000,
 ) -> dict[str, float]:
-    """AUC of a regression score against the sibling direction label, per date.
+    """逐日期计算回归分数与对应方向标签之间的 AUC。
 
-    The mirror of what ``compute_prediction_fold_metrics`` already does for a classification
-    model, which is scored by IC against the continuous return its label was cut from. Here a
-    regression model is scored by AUC against the direction label cut from *its* return, so a
-    regression and a classification model on the same horizon can be compared on both metrics.
+    这是 ``compute_prediction_fold_metrics`` 已为分类模型执行操作的反向对应：分类模型使用其
+    标签来源连续收益计算 IC。此处则用回归模型的预测分数与从*其自身*收益派生的方向标签计算
+    AUC，因此可以在同一期限上同时比较回归和分类模型的这两项指标。
 
-    **The AUC is cross-sectional, computed within each date and then averaged**, exactly as IC
-    is. Pooling every ``(entity, date)`` row into one ROC instead measures something else: on a
-    date when most of the cross-section moved up, a high score is more likely to sit on a
-    positive outcome whatever its rank within that date, so the pooled figure pays the model
-    for the base rate moving. Measured on the classification rows that carry both, the two
-    agree to 0.0002 in ``us_firm_characteristics``, whose monthly cross-section is close to
-    balanced, and diverge in ``sp500_equity_option_analytics`` to 0.5308 pooled against 0.5063
-    cross-sectional - an edge above one half of 0.0308 against 0.0063, five times over.
+    **AUC 按截面计算：先在每个日期内计算，再取平均**，与 IC 完全相同。将所有
+    ``(entity, date)`` 行合并成一个 ROC 会测量其他内容：若某日大多数横截面成员都上涨，
+    高分就更容易对应正向结果，无论它在当日的排名如何；这样汇总后的数值会把基准率变化
+    错当成模型表现。仅在同时包含两种标签的分类记录上测量时，月度横截面近乎平衡的
+    ``us_firm_characteristics`` 中，两种 AUC 相差 0.0002；而在
+    ``sp500_equity_option_analytics`` 中，汇总 AUC 为 0.5308，截面 AUC 为 0.5063，即
+    高于 0.5 的幅度分别为 0.0308 和 0.0063，前者是后者的五倍。
 
-    The score is used as a ranking signal: higher implies "more likely up". A label with more
-    than two levels is collapsed to up against not-up on ``> 0``, which is the same convention
-    the classification path already applies to an ordinal panel.
+    该分数用于排序信号：分数越高，越可能上涨。若标签超过两个等级，则按 ``> 0`` 将标签
+    合并为上涨与未上涨，这与分类路径处理有序面板时采用的约定相同。
 
-    Returns the ``auc_*`` block keyed exactly as the classification path writes it, plus
-    ``direction_label`` naming the sibling it scored against, so both
-    task types populate the same columns and a query does not have to know which it is reading.
-    Returns ``{}`` when the join is too small, the label is degenerate, or fewer than three
-    dates carry a defined AUC - "not computable" is not a value.
+    返回与分类路径完全相同键名的 ``auc_*`` 数据块，并附上 ``direction_label``，注明作为
+    比较对象的对应方向标签。这样两种任务类型都会填充相同的列，查询方无需区分正在读取哪种
+    结果。若连接后的数据太少、标签退化，或有定义 AUC 的日期少于三个，则返回 ``{}``；
+    “不可计算”不是一个数值。
     """
     import polars as pl
     from ml4t.diagnostic.metrics import compute_auc_uncertainty, cross_sectional_auc_series
@@ -859,11 +801,10 @@ def compute_cross_sectional_direction_auc(
 
     left = predictions.select([*join_keys, y_score_col])
     right = direction_labels.select([*join_keys, direction_col])
-    # A label parquet keyed by calendar date meets predictions stamped `datetime[ms]`, and
-    # polars refuses that join outright rather than coercing. Narrowing the prediction stamp to
-    # its date is the direction that cannot invent precision the label never had; it is right
-    # exactly when the label is daily or coarser, which is when the dtypes differ at all. An
-    # intraday label is Datetime on both sides and nothing is cast.
+    # 按日历日期索引的标签 parquet 与带 `datetime[ms]` 时间戳的预测进行连接时，polars 会直接
+    # 拒绝，而不会自动转换。将预测时间戳缩窄为日期，不会凭空增加标签原本不含的精度；仅当标签
+    # 为日频或更低频、且两侧 dtype 确有差异时，这样处理才正确。日内标签两侧均为 Datetime，
+    # 无需转换。
     left_dt, right_dt = left.schema[date_col], right.schema[date_col]
     if left_dt != right_dt:
         if right_dt == pl.Date and left_dt in (
@@ -874,26 +815,20 @@ def compute_cross_sectional_direction_auc(
         elif left_dt == pl.Date:
             right = right.with_columns(pl.col(date_col).cast(pl.Date))
         elif isinstance(left_dt, pl.Datetime) and isinstance(right_dt, pl.Datetime):
-            # Two Datetimes that differ only in time unit or zone are the same instants,
-            # and this is the case that lost the metric entirely: `deep_learning` and
-            # `latent_factors` reach the registry through `flush_fold_predictions`, whose
-            # dates come from a numpy `datetime64` array, so their artifacts carry `us`
-            # where the label panel carries `ms`. 1,548 artifacts across seven case studies
-            # are on the other side of this line.
+            # 只在时间单位或时区上不同的两个 Datetime 仍指向同一时刻；这正是曾导致指标完全丢失的
+            # 情况：`deep_learning` 和 `latent_factors` 通过 `flush_fold_predictions` 写入注册表，
+            # 其日期来自 numpy `datetime64` 数组，因此对应制品的单位为 `us`，而标签面板使用 `ms`。
+            # 七个案例研究中共有 1,548 个制品受到此规则影响。
             #
-            # The label is authoritative and the cast goes rightwards onto it, never the
-            # other way: `value_digest` is time-unit sensitive, so rewriting a prediction
-            # frame's unit moves `computation.expected_prediction_keys.digest` and the
-            # artifact stops reproducing the digest its own spec records - which is why
-            # `registry/store.py::_timestamps_as_utc` fixed the zone and says in as many
-            # words that it leaves the unit alone. Reading is the only side that may cast.
+            # 标签面板是权威口径，转换方向只能将预测对齐到标签，不能反过来：`value_digest` 对时间
+            # 单位敏感，改写预测数据框的时间单位会改变 `computation.expected_prediction_keys.digest`，
+            # 使制品无法重现其自身规格记录的摘要。因此 `registry/store.py::_timestamps_as_utc` 只
+            # 统一时区，并明确保留原时间单位。只有读取数据时才允许转换。
             #
-            # Lossless here, and checked rather than assumed: across all 200 `us`
-            # artifacts in `crypto_perps_funding`, no row carries a sub-millisecond
-            # component, so narrowing to the label's unit moves no instant. A stamp that
-            # genuinely carried finer precision than its label would be a different
-            # problem, and `assert_no_precision_loss` below refuses it rather than
-            # silently truncating.
+            # 此转换不会丢失精度，并且会进行核查，而非直接假设如此：`crypto_perps_funding` 中全部
+            # 200 个 `us` 制品都没有行包含亚毫秒部分，因此转换为标签的时间单位不会改变时刻。若时间戳
+            # 实际精度高于标签精度，则属于另一种情况；下方的 `assert_no_precision_loss` 会拒绝此类
+            # 转换，而不会静默截断精度。
             left = _cast_to_label_clock(left, date_col, right_dt)
         else:
             raise TypeError(
@@ -902,11 +837,10 @@ def compute_cross_sectional_direction_auc(
             )
 
     joined = left.join(right, on=join_keys, how="inner")
-    # An empty join is a key mismatch, not an absent label, and the two must not look alike.
-    # `us_firm_characteristics` stores a dense 1..2712 entity re-index on its prediction rows
-    # while its label parquet carries the real permno, so the keys share a dtype and overlap in
-    # nothing; a quiet `{}` there reads as "this case study declares no direction label", which
-    # is false. Say which side is which and let the caller log it.
+    # 连接结果为空表示键不匹配，而非标签不存在；二者不能混为一谈。
+    # `us_firm_characteristics` 的预测行将实体重新编号为连续的 1..2712，而标签 parquet 使用
+    # 实际 permno；两边键 dtype 相同，却没有任何重叠。因此若此处静默返回 `{}`，就会被理解为
+    #“该案例研究未声明方向标签”，但事实并非如此。应指出不匹配来自哪一侧，并让调用方记录日志。
     if joined.height == 0:
         raise ValueError(
             f"no rows join predictions to {direction_col!r} on {join_keys}: "
@@ -969,13 +903,13 @@ def compute_fold_metrics_from_predictions(
     entity_col: str = "symbol",
     eval_col: str | None = None,
 ):
-    """Compute per-fold cross-sectional IC from a registered predictions table.
+    """根据已登记的预测表计算逐折截面 IC。
 
-    Filters to the best (config, epoch) and groups by fold_id, returning a
-    polars DataFrame with [fold_id, ic_mean, n_test, n_entities].
+    筛选最佳 (config, epoch)，再按 fold_id 分组，并返回包含
+    [fold_id, ic_mean, n_test, n_entities] 的 polars DataFrame。
 
-    Used by deep_learning / tabular_dl / darts_forecasting runners to assemble
-    a fold_metrics summary at the end of CV.
+    供 deep_learning、tabular_dl 和 darts_forecasting 运行器使用，以便在 CV 结束时汇总
+    fold_metrics。
     """
     import polars as pl
     from ml4t.diagnostic.metrics import cross_sectional_ic

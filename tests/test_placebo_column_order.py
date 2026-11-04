@@ -1,11 +1,6 @@
-"""The placebo universe must not depend on the column order of the frame it was handed.
+"""安慰剂总体不能受输入数据帧的列顺序影响。
 
-`run_placebo_benchmark` draws COLUMN POSITIONS with `rng.choice(n_symbols, ...)`, so which
-symbols a random book holds was decided by the order of `daily_returns_wide`. A caller
-building that frame with `pivot` gets first-appearance order, which is a property of the
-parquet it read rather than of any code - so regenerating an upstream artifact in a
-different row order silently changed the distribution the strategy is compared against,
-at the same seed, with the seed making it look pinned.
+`run_placebo_benchmark` 会通过 `rng.choice(n_symbols, ...)` 抽取列位置，因此随机投资组合持有哪些标的取决于 `daily_returns_wide` 的列顺序。调用方若通过 `pivot` 构建该数据帧，就会按首次出现顺序排列；这取决于所读取 parquet 的内容，而非任何代码。因此，即便随机种子相同，只要上游制品因行顺序变化而重新生成，策略所比较的分布也会悄然改变；固定种子会让结果看起来像是已固定的。
 """
 
 from __future__ import annotations
@@ -21,8 +16,7 @@ def _universe(seed: int = 0, n_symbols: int = 12, n_days: int = 300):
     dates = pd.bdate_range("2020-01-01", periods=n_days)
     rng = np.random.default_rng(seed)
     symbols = [f"S{i:02d}" for i in range(n_symbols)]
-    # Distinct per-symbol means, so a book of a different set of symbols has a different
-    # return: with identical columns the test could not tell the two orders apart.
+    # 每个标的的均值互不相同，因此标的集合不同的投资组合，其收益也不同；若各列相同，本测试就无法区分两种顺序。
     rets = pd.DataFrame(
         rng.standard_normal((n_days, n_symbols)) * 0.01 + np.linspace(-0.002, 0.002, n_symbols),
         index=dates,
@@ -50,11 +44,9 @@ def test_a_shuffled_column_order_gives_the_same_placebo_distribution() -> None:
 
 
 def test_the_sorted_order_is_the_one_that_is_kept() -> None:
-    """Both current callers pass sorted columns, so the fix must not move their numbers.
+    """当前两个调用方都会传入已排序的列，因此修复不能改变它们的结果。
 
-    Reordering has to converge on the order those callers already had, not on some third
-    canonical form - otherwise every placebo figure in the corpus moves for a defect that
-    was not reaching them.
+    调整顺序后必须与现有调用方的顺序一致，而不能采用第三种规范顺序；否则所有调用方的安慰剂图都会发生变化，尽管该缺陷原本并未影响它们。
     """
     rets, factors = _universe()
     assert list(rets.columns) == sorted(rets.columns)
@@ -68,8 +60,7 @@ def test_the_sorted_order_is_the_one_that_is_kept() -> None:
 
 
 def test_a_dropped_all_nan_column_does_not_shift_the_rest() -> None:
-    """`dropna(axis=1, how='all')` runs before the sort, so an empty symbol must not
-    displace the others - it is removed from the universe, not renamed into a neighbour."""
+    """`dropna(axis=1, how='all')` 会在排序前执行，因此全空标的不能导致其他标的移位：它会从总体中移除，而不会被重命名成相邻标的。"""
     rets, factors = _universe()
     with_hole = rets.copy()
     with_hole["S05"] = np.nan

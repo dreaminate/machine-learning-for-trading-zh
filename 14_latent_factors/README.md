@@ -1,121 +1,117 @@
-# Chapter 14: Latent Factor Models
+<a id="chapter-14-latent-factor-models"></a>
 
-Hundreds of return predictors have been published, and the chapter does not ask which
-of them to pick. It asks the prior question: given a panel of returns and
-characteristics, what common structure can be recovered from the data itself, and what
-can that structure be trusted to say?
+# 第 14 章：潜在因子模型
 
-Four of the six estimators share the chapter's three-stage arrangement and differ
-inside Stage 1, though not all in the same way. PCA maximizes explained covariance and
-RP-PCA changes that objective by adding a pricing-error penalty; IPCA instead changes
-the parameterization, making loadings linear functions of characteristics, and the
-conditional autoencoder makes that map nonlinear. The SDF and the supervised
-autoencoder leave the arrangement altogether, one by learning the pricing object
-directly and one by predicting returns end to end. Where the notebooks compare these
-estimators, no single difference is available to explain the result.
+已有数百种收益预测因子发表，本章不讨论该选哪一种，而是先回答一个前置问题：给定收益和特征面板数据，能从数据本身提取出什么共同结构？我们可以相信这种结构表达了什么？
 
-The distinction the chapter keeps returning to is between explaining covariance and
-pricing returns. A component can carry most of a panel's variance and none of its
-expected return; a low-variance direction can be priced. Several notebooks here end
-with intervals that span zero, and they say so rather than reporting the ordering of
-the point estimates.
+六种估计方法中，有四种沿用本章的三阶段框架，并且都在第一阶段作出改动，但方式并不相同。PCA 最大化可解释协方差；RP-PCA 在目标函数中加入定价误差惩罚项；IPCA 则改变参数化方式，使因子载荷成为特征的线性函数；条件自编码器则将这一映射改为非线性。SDF 和监督自编码器完全脱离这一框架：前者直接学习定价对象，后者则端到端预测收益。在 notebook 对这些估计方法进行比较时，结果无法归结为某一个单独差异。
 
-## Learning Objectives
+本章反复强调的区别在于解释协方差与定价收益并非一回事。一个成分可能解释了面板的大部分方差，却与预期收益毫无关系；低方差方向也可能具有定价能力。本章有几个 notebook 得出的区间跨越零值；报告中会直接说明这一点，而不是只展示点估计的排序。
 
-* Distinguish covariance-explaining factors from priced factors, and explain why the difference matters for prediction, risk decomposition, and trading
-* Implement PCA on a returns panel, read principal components as risk dimensions or as eigenportfolios, and diagnose covariance noise, component selection, and loading instability
-* Explain how IPCA and RP-PCA extend PCA through characteristic-conditioned betas and a pricing-error penalty, and judge when either is preferable to plain variance maximization
-* Implement a conditional autoencoder with validation-selected checkpoints and ensemble averaging, and separate its reconstruction quality from its forward ranking skill
-* Explain how adversarial SDF estimation enforces no-arbitrage restrictions, and how that objective differs from reconstruction
-* Compare latent estimators across panels and objectives, and read a comparison whose intervals overlap for what it is
+<a id="learning-objectives"></a>
 
-## Sections
+## 学习目标
 
-### 14.1 Making the case for latent factors
+* 区分解释协方差的因子与具有定价能力的因子，并说明这一区别为何会影响预测、风险分解和交易
+* 在收益面板上实现 PCA，将主成分理解为风险维度或特征组合，并诊断协方差噪声、成分选择和载荷不稳定性
+* 解释 IPCA 与 RP-PCA 如何通过特征条件化 beta 和定价误差惩罚扩展 PCA，并判断何时它们比单纯最大化方差更合适
+* 实现带有验证集选取检查点和集成平均的条件自编码器，并将其重建质量与前向排序能力区分开来
+* 解释对抗式 SDF 估计如何施加无套利约束，以及该目标与重建目标有何区别
+* 跨面板、跨目标比较潜在因子估计方法，并据实解读区间相互重叠的比较结果
 
-Reframes the factor zoo as a modeling problem rather than a selection problem, and
-introduces the distinction between factors that explain covariance and factors that are
-priced. That distinction organizes the rest of the chapter.
+<a id="sections"></a>
 
-### 14.2 Extracting latent factors with PCA
+## 各节内容
 
-The linear-algebra core, and the places it breaks on financial panels: noisy covariance
-estimation in high dimensions, the gap between variance and pricing, and components
-that move between samples.
+<a id="141-making-the-case-for-latent-factors"></a>
 
-- [`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb) - PCA on sector ETF returns, with bootstrap confidence intervals on the loadings and a rolling decomposition of the factor structure. Reads the components as a market factor and a rotation factor, and asks of each loading whether it is distinguishable from zero before interpreting it.
+### 14.1 说明潜在因子的意义
 
-### 14.3 Eigenportfolios for equity strategies
+本节将因子大全重新界定为建模问题，而不是因子选择问题，并介绍解释协方差的因子与具有定价能力的因子之间的区别。这一区别构成本章其余内容的主线。
 
-Reads eigenvectors as portfolio weights, which turns a decomposition into something a
-risk model or a stat-arb book can use.
+<a id="142-extracting-latent-factors-with-pca"></a>
 
-- [`02_eigenportfolios`](02_eigenportfolios.ipynb) - PCA on the 500 most liquid US equities, producing gross-normalized eigenportfolios, sector loading analysis, hierarchical PCA, residual persistence diagnostics and a two-speed covariance estimate. Separates sign ambiguity from genuine subspace drift in the rolling decomposition, which is the difference between a component that flipped and a component that changed, and presents the risk decomposition without a trading claim attached.
+### 14.2 使用 PCA 提取潜在因子
 
-### 14.4 Decoding the yield curve
+本节介绍线性代数的核心方法，以及它在金融面板数据中的局限：高维协方差估计的噪声、方差与定价能力之间的差异，以及成分在不同样本间的变化。
 
-PCA's cleanest empirical success. Level, slope and curvature account for nearly all
-yield-curve variation, which is why fixed income is where latent factors are least
-contested.
+- [`01_pca_equity_sectors`](01_pca_equity_sectors.ipynb) - 对行业 ETF 收益执行 PCA，为载荷计算 bootstrap 置信区间，并滚动分解因子结构。本 notebook 将这些成分解读为市场因子和轮动因子，并在解释载荷之前先检验它是否显著异于零。
 
-- [`03_yield_curve_decomposition`](03_yield_curve_decomposition.ipynb) - Decomposes Treasury yield changes into three components and uses them for factor hedging. Descriptive throughout: no target, no model selection, no performance claim, and the notebook says why a train/test split does not apply to it.
+<a id="143-eigenportfolios-for-equity-strategies"></a>
 
-### 14.5 Bridging economics and statistics with advanced models
+### 14.3 股票策略的特征组合
 
-IPCA and RP-PCA, the chapter's first two moves past plain variance extraction. One lets
-characteristics determine time-varying betas; the other tilts the estimation objective
-toward priced directions.
+本节将特征向量解读为投资组合权重，使分解结果能够用于风险模型或统计套利组合。
 
-- [`04_ipca`](04_ipca.ipynb) - Alternating least squares on a synthetic panel with a known loading matrix, so subspace recovery can be checked against ground truth rather than asserted. Then passes the estimated factors through the chapter's three-stage forecasting adapter without assuming the factors are predictable.
-- [`05_rp_pca`](05_rp_pca.ipynb) - Builds the modified covariance matrix and sweeps the pricing-error weight. Reports training mean fit and evaluation reconstruction separately and prints the range of each across the sweep, because the two move by very different amounts and an auto-scaled axis hides that.
+- [`02_eigenportfolios`](02_eigenportfolios.ipynb) - 对流动性最高的 500 只美国股票执行 PCA，得到经 gross 归一化的特征组合，并分析行业载荷、层次 PCA、残差持续性诊断和双速协方差估计。本 notebook 在滚动分解中区分符号不确定性与真正的子空间漂移，也就是区分成分仅发生翻转与成分本身发生改变，并呈现风险分解而不附带交易效果的主张。
 
-### 14.6 The conditional autoencoder
+<a id="144-decoding-the-yield-curve"></a>
 
-The nonlinear member of the same family: the conditional-factor structure is kept and
-only the linear loading map is replaced by a network.
+### 14.4 分解收益率曲线
 
-- [`06_conditional_autoencoder`](06_conditional_autoencoder.ipynb) - A beta network over characteristics and a factor network over jointly estimated managed portfolios, trained as a contemporaneous reconstruction model, with a separate walk-forward adapter forecasting the next factor realization. Ensemble members are averaged at the asset-prediction surface, never at the loadings, because each member carries its own rotation.
+这是 PCA 最清楚的实证成功案例。水平、斜率和曲率几乎解释了收益率曲线的全部变化，这也是潜在因子在固定收益领域最少受到质疑的原因。
 
-### 14.7 The stochastic discount factor and the supervised autoencoder models
+- [`03_yield_curve_decomposition`](03_yield_curve_decomposition.ipynb) - 将美国国债收益率变化分解为三个成分，并将其用于因子对冲。整个 notebook 仅作描述性分析：没有预测目标、没有模型选择，也没有业绩主张；其中还解释了为什么此处不适用训练集/测试集切分。
 
-Two models that break the three-stage arrangement for opposite reasons: the SDF prices
-directly and leaves no factor history to forecast; the supervised autoencoder predicts
-directly and has no factor intermediate.
+<a id="145-bridging-economics-and-statistics-with-advanced-models"></a>
 
-- [`07_stochastic_discount_factor`](07_stochastic_discount_factor.ipynb) - A portfolio-weight network trained against an adversarial moment network, with a separate beta network for the asset-level predictive head. Keeps factor Sharpe and pricing error, which assess the kernel, apart from rank IC, which assesses the ordering.
-- [`08_supervised_autoencoder`](08_supervised_autoencoder.ipynb) - Reconstruction and two classification heads share one bottleneck. Every validation fold is purged by the longest label horizon and the test window sits behind a second embargo of the same length. Reports AUC per horizon with block-bootstrap intervals, because overlapping labels make a naive interval too narrow.
+### 14.5 通过高级模型连接经济学与统计学
 
-### 14.8 Case study insights
+本节介绍超越单纯方差提取的前两种方法：IPCA 让特征决定随时间变化的 beta；RP-PCA 则将估计目标转向具有定价能力的方向。
 
-What the registered case-study evidence says when the latent estimators are put beside
-the supervised families of Chapters 11 through 13.
+- [`04_ipca`](04_ipca.ipynb) - 在载荷矩阵已知的合成面板上运行交替最小二乘，使子空间恢复结果能与真实值比较，而非只作推测。随后将估计出的因子传入本章的三阶段预测适配器，但不预设这些因子具有可预测性。
+- [`05_rp_pca`](05_rp_pca.ipynb) - 构造修正后的协方差矩阵，并扫描定价误差权重。本 notebook 分别报告训练集的均值拟合和评估集上的重建效果，并打印扫描过程中的各自范围，因为两者的变化幅度差异很大，而自动缩放坐标轴会掩盖这一点。
 
-- [`09_case_study_insights`](09_case_study_insights.ipynb) - Reads the case-study registries and trains nothing. Every ordering it reports is printed by the notebook rather than written into the prose, so a registry rebuild moves the numbers without leaving a stale sentence behind. Latent-versus-supervised differences are computed on inner-joined timestamp-entity keys, so each difference uses the same assets on the same dates.
+<a id="146-the-conditional-autoencoder"></a>
 
-### 14.9 Summary
+### 14.6 条件自编码器
 
-The four adapter-based methods share Stages 2 and 3, and the chapter's comparisons
-are validation diagnostics made after selection, not holdout tests.
+本节介绍同一家族中的非线性方法：保留条件因子结构，只将线性载荷映射替换为神经网络。
 
-## Running the Notebooks
+- [`06_conditional_autoencoder`](06_conditional_autoencoder.ipynb) - 使用特征上的 beta 网络和联合估计的管理组合上的因子网络，训练同时期重建模型；另用一个 walk-forward 适配器预测下一期因子取值。集成平均是在资产预测层进行，而非载荷层，因为每个成员都有各自的旋转。
+
+<a id="147-the-stochastic-discount-factor-and-the-supervised-autoencoder-models"></a>
+
+### 14.7 随机贴现因子与监督自编码器模型
+
+这两种模型因相反的原因脱离了三阶段框架：SDF 直接定价，因此没有因子历史可供预测；监督自编码器则直接进行预测，没有因子中间步骤。
+
+- [`07_stochastic_discount_factor`](07_stochastic_discount_factor.ipynb) - 用投资组合权重网络对抗矩网络进行训练，并为资产层预测头另设一个 beta 网络。本 notebook 将评估定价核的因子 Sharpe 和定价误差，与评估排序的 rank IC 区分开来。
+- [`08_supervised_autoencoder`](08_supervised_autoencoder.ipynb) - 重建头和两个分类头共用一个瓶颈层。每个验证折均按最长标签期限进行清理，测试窗口前还设置了同等长度的第二个隔离区。本 notebook 为每个预测期限报告 AUC 及其 block-bootstrap 区间，因为标签重叠会使朴素区间过窄。
+
+<a id="148-case-study-insights"></a>
+
+### 14.8 案例研究中的发现
+
+本节将潜在因子估计方法与第 11 至 13 章的监督学习模型并列，考察案例研究 registry 中的证据。
+
+- [`09_case_study_insights`](09_case_study_insights.ipynb) - 读取案例研究 registry，不进行模型训练。notebook 会打印所有排序结果，而不是把它们写进说明文字，因此 registry 重建后数字会随之更新，不会留下过时的描述句子。潜在因子与监督学习方法之间的差异基于内连接后的时间戳-实体键计算，因此每组差异都使用相同日期的相同资产。
+
+<a id="149-summary"></a>
+
+### 14.9 小结
+
+四种基于适配器的方法共用第二、第三阶段；本章的比较是模型选择后的验证诊断，并非留出集测试。
+
+<a id="running-the-notebooks"></a>
+
+## 运行 Notebook
 
 ```bash
-# From the repository root
+# 在仓库根目录运行
 uv run python 14_latent_factors/<notebook>.py
 
-# Test mode (reduced data via Papermill)
+# 测试模式（通过 Papermill 使用缩减后的数据）
 uv run pytest tests/test_chapter_notebooks.py -v -k "14_latent_factors"
 ```
 
-> `06_conditional_autoencoder`, `07_stochastic_discount_factor` and
-> `08_supervised_autoencoder` train on the GPU. `06_conditional_autoencoder` runs in
-> the `ml4t-py312` image, the other two in `ml4t-gpu`; the remaining six are CPU-only
-> and run under `ml4t`.
+> `06_conditional_autoencoder`、`07_stochastic_discount_factor` 和
+> `08_supervised_autoencoder` 使用 GPU 训练。`06_conditional_autoencoder` 在 `ml4t-py312` 镜像中运行，
+> 另外两个在 `ml4t-gpu` 中运行；其余六个仅使用 CPU，并在 `ml4t` 中运行。
 >
-> Wall time and peak process memory, measured on this machine (NVIDIA RTX 3090). The
-> memory figure is host RSS for the largest process, not GPU memory.
+> 下表记录在本机（NVIDIA RTX 3090）测得的运行时间和进程内存峰值。内存数据是最大进程的主机 RSS，不是 GPU 显存。
 >
-> | Notebook | Wall time | Peak RSS |
+> | Notebook | 运行时间 | 主机 RSS 峰值 |
 > |---|---|---|
 > | `01_pca_equity_sectors` | 15 s | 1.0 GB |
 > | `02_eigenportfolios` | 19 s | 2.9 GB |
@@ -127,15 +123,15 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "14_latent_factors"
 > | `08_supervised_autoencoder` | 6 min 45 s | 4.6 GB |
 > | `09_case_study_insights` | 13 s | 1.1 GB |
 >
-> No API keys are required. `04_ipca` generates its own panel and reads no dataset.
+> 无需 API 密钥。`04_ipca` 会自行生成面板数据，不读取任何数据集。
 >
-> `09_case_study_insights` reads each case study's
-> `case_studies/<cs>/run_log/registry.db` together with the prediction artifacts those
-> runs wrote, and expects the latent-factor pipelines to have populated them. A case
-> study with no registered latent-factor row is absent from the coverage map rather
-> than a failure.
+> `09_case_study_insights` 会读取每个案例的
+> `case_studies/<cs>/run_log/registry.db` 以及相应运行所写入的预测产物，并要求潜在因子管道已将数据填入这些位置。
+> 没有已登记潜在因子记录的案例不会出现在覆盖图中，且不会被视为失败。
 
-## References
+<a id="references"></a>
+
+## 参考文献
 
 - **Alexander Swade et al.** (2023). [Factor Zoo (.zip)](https://doi.org/10.2139/ssrn.4605976).
 - **Amit Goyal** (2012). [Empirical cross-sectional asset pricing: a survey](https://doi.org/10.1007/s11408-011-0177-7). *Financial Markets and Portfolio Management*.

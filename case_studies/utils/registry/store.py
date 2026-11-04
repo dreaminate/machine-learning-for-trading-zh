@@ -1,4 +1,4 @@
-"""Storage, schema, and filesystem helpers for the experiment registry."""
+"""实验注册表的存储、schema 与文件系统辅助函数。"""
 
 from __future__ import annotations
 
@@ -29,18 +29,16 @@ UTC = UTC
 # Schema
 # ---------------------------------------------------------------------------
 #
-# Keep prose out of the SQL below. SQLite stores a table's CREATE text verbatim in
-# `sqlite_master` and re-parses it on `ALTER TABLE ... DROP COLUMN`; a trailing `--`
-# comment inside the statement makes that re-parse fail with "incomplete input", so a
-# comment written for the next reader breaks a migration years later. Explain a column
-# here, or above the migration that adds it.
+# 下方 SQL 中不要加入说明文字。SQLite 会将表的 CREATE 语句原样存入 `sqlite_master`，并在
+# 执行 `ALTER TABLE ... DROP COLUMN` 时重新解析；若语句末尾带有 `--` 注释，该次重新解析会
+# 因 "incomplete input" 失败。因此，为后续读者写的注释可能会在多年后导致迁移失败。应在此处，
+# 或在添加列的迁移上方说明列的用途。
 #
-# `prediction_metrics.direction_label_error` says why `direction_label` is NULL when a
-# direction sibling was declared and scoring against it still did not land - a NULL that
-# otherwise reads identically to "this label declares no sibling". It is declared rather
-# than left to `_upsert_wide_metrics`'s auto-add, which types a new column from the first
-# value it sees: on a healthy registry that is the None a successful run writes, which
-# would make the column REAL and put every later message in a numeric one.
+# `prediction_metrics.direction_label_error` 说明为何已声明对应的方向标签，但针对它计算仍未
+# 成功时，`direction_label` 会是 NULL；若无该字段，此 NULL 会与“该标签未声明方向标签”无法区分。
+# 此列在 schema 中显式声明，而不交给 `_upsert_wide_metrics` 自动添加。自动添加会根据首次写入
+# 的值确定列类型：健康注册表中成功运行会写入 None，从而使该列成为 REAL，后续所有文字错误说明
+# 都会写入数值列。
 
 REGISTRY_SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS training_runs (
@@ -462,17 +460,16 @@ CREATE TABLE IF NOT EXISTS artifact_supersessions (
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# 内部辅助函数
 # ---------------------------------------------------------------------------
 
 
 def _git_hash() -> str | None:
-    """Return the short commit for the ``git_commit`` column, with a worktree marker.
+    """返回 ``git_commit`` 列使用的短提交哈希，并附带工作树标记。
 
-    Resolved against the process working directory, which is the notebook's own
-    directory, so it names the checkout the run executed in. The marker is what
-    separates a row whose source is addressable from one whose is not; see
-    :func:`case_studies.utils.runtime.worktree_marker`.
+    根据进程工作目录解析；该目录就是 notebook 自身所在目录，因此返回值标识运行时使用的
+    checkout。工作树标记用于区分源码可追溯与不可追溯的记录；见
+    :func:`case_studies.utils.runtime.worktree_marker`。
     """
     try:
         commit = (
@@ -499,9 +496,9 @@ VALID_STAGES = {"signal", "allocation", "cost_sensitivity", "risk_overlay"}
 def _stage_filter_clause(
     stage: str | None, chapter_filter: str | None = None
 ) -> tuple[str, list[str]]:
-    """Build a SQL WHERE clause fragment for stage filtering.
+    """构造 SQL WHERE 子句片段，用于按阶段筛选。
 
-    Returns (clause, params) using parameterized queries.
+    使用参数化查询，并返回 (clause, params)。
     """
     if stage:
         if stage not in VALID_STAGES:
@@ -520,14 +517,12 @@ def _infer_stage(
     case_dir: Path | None = None,
     prediction_hash: str | None = None,
 ) -> str:
-    """Infer pipeline stage from strategy_spec content.
+    """根据 strategy_spec 内容推断流水线阶段。
 
-    When ``case_dir`` and ``prediction_hash`` are both provided, this also
-    checks ``prediction_sets.split``: if the prediction is ``split='holdout'``,
-    the stage is forced to ``'holdout'`` regardless of the spec content. This
-    keeps holdout backtests universally identifiable via ``stage='holdout'``
-    even when the rank-1 lineage cascades into an allocation- or
-    risk_overlay-stage strategy.
+    若同时提供 ``case_dir`` 和 ``prediction_hash``，还会检查
+    ``prediction_sets.split``：若预测集属于 ``split='holdout'``，则无论规格内容如何，
+    阶段都强制设为 ``'holdout'``。即使 rank-1 血缘延伸到了 allocation 或 risk_overlay
+    阶段的策略，此规则仍可让所有留出期回测都通过 ``stage='holdout'`` 识别。
     """
     if case_dir is not None and prediction_hash is not None:
         try:
@@ -542,19 +537,17 @@ def _infer_stage(
             if row is not None and row[0] == "holdout":
                 return "holdout"
         except sqlite3.DatabaseError:
-            # Registry not initialized yet — fall through to spec inference.
+            # 注册表尚未初始化，继续根据规格推断。
             pass
     strategy = spec.get("strategy", spec)
-    # The explicit tag is read before the risk block, because it states what the caller is
-    # doing while the risk block only says what the strategy contains. Once cost sensitivity
-    # runs on the winner of the risk stage - which is the order the backtest sequence now
-    # takes, risk before costs - every cost row carries an overlay, and inferring from the
-    # overlay first made `cost_sensitivity` unreachable for exactly the runs that are cost
-    # sensitivity. Measured on sp500_equity_option_analytics: a 17-point cost surface over a
-    # `trailing_5pct` carrier registered all 17 rows as `risk_overlay`.
+    # 先读取显式标签，再读取风险配置块，因为标签表示调用方正在执行的阶段，而风险配置块只说明策略
+    # 包含哪些内容。当前回测顺序是先风险阶段、后成本敏感性，因此成本敏感性会运行于风险阶段的优胜者，
+    # 每条成本记录也都会带有风险叠加设置。若优先根据叠加设置推断阶段，就会使真正的成本敏感性运行
+    # 无法识别为 `cost_sensitivity`。在 sp500_equity_option_analytics 中测得：基于 `trailing_5pct`
+    # 承载者的 17 个成本网格点全都被登记为 `risk_overlay`。
     #
-    # This did not bite while costs and risk were parallel branches off allocation, because a
-    # cost run then carried no overlay and fell through to the tag.
+    # 当成本和风险还是资产配置下的并行分支时，此问题不会发生，因为成本运行不带风险叠加设置，
+    # 阶段会继续按标签判断。
     chapter = spec.get("chapter", "")
     if chapter == "ch18":
         return "cost_sensitivity"
@@ -569,12 +562,12 @@ def _infer_stage(
 
 
 # ---------------------------------------------------------------------------
-# Path helpers
+# 路径辅助函数
 # ---------------------------------------------------------------------------
 
 
 def _case_dir(case_study: str) -> Path:
-    """Resolve case study directory, respecting ML4T_OUTPUT_DIR."""
+    """解析案例研究目录，并遵循 ML4T_OUTPUT_DIR 设置。"""
     from utils.paths import get_case_study_dir
 
     return get_case_study_dir(case_study)
@@ -593,10 +586,9 @@ def _training_dir(case_dir: Path, t_hash: str) -> Path:
 
 
 def get_training_dir(case_study: str, spec: dict) -> Path:
-    """Pre-compute the training artifact directory for a spec.
+    """预先确定某个规格对应的训练制品目录。
 
-    Use this to get the save_dir BEFORE training, so model artifacts
-    (boosters, coefficients, learning curves) go directly to the registry.
+    用于在训练前获取 save_dir，使模型制品（提升器、系数和学习曲线）可直接写入注册表。
 
     Usage::
 
@@ -605,7 +597,7 @@ def get_training_dir(case_study: str, spec: dict) -> Path:
         result = train_gbm_config(config, folds, save_dir=train_dir, ...)
         register_training_run("etfs", spec=spec)  # spec.json written, boosters already in place
 
-    Returns
+    返回值
     -------
     Path
         ``run_log/training/{hash}/`` for this spec.
@@ -627,22 +619,21 @@ def _backtest_dir(case_dir: Path, b_hash: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# DB connection and migration
+# 数据库连接与迁移
 # ---------------------------------------------------------------------------
 
 
 def _open_registry(case_dir: Path) -> sqlite3.Connection:
     db_path = _registry_db_path(case_dir)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    # Tolerate concurrent writers (parallel backfills, notebook + script
-    # writing the same registry). 120s SQLite-driver timeout + 60s server-side
-    # busy_timeout. Without these, any momentary writer conflict raises
-    # "database is locked" instantly.
+    # 允许多个写入方并发访问（例如并行回填、notebook 和脚本同时写入同一注册表）。SQLite 驱动
+    # 超时设为 120 秒，服务端 busy_timeout 为 60 秒。若不设置这些超时，任何短暂的写入冲突
+    # 都会立即触发 "database is locked" 错误。
     db = sqlite3.connect(str(db_path), timeout=120.0)
     db.execute("PRAGMA busy_timeout = 60000")
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA foreign_keys=ON")
-    # Migrate existing DBs before running CREATE TABLE IF NOT EXISTS
+    # 执行 CREATE TABLE IF NOT EXISTS 之前，先迁移现有数据库。
     _migrate_registry(db)
     db.executescript(REGISTRY_SCHEMA_SQL)
     _backfill_candidate_set_names(db)
@@ -651,22 +642,19 @@ def _open_registry(case_dir: Path) -> sqlite3.Connection:
 
 
 def _backfill_candidate_set_names(db: sqlite3.Connection) -> None:
-    """Give every stored candidate set the name binding its identity row records.
+    """为每个已存储候选集补上其身份记录中对应的名称。
 
-    `candidate_sets` holds one row per set of members, so its `name` column can only record the
-    first name a set was written under; a second name for the same members had nowhere to go and
-    was dropped. `candidate_set_names` is where a binding lives now, and this carries the
-    existing ones across. It runs after the schema script rather than in `_migrate_registry`,
-    which runs before the table exists.
+    `candidate_sets` 每组成员只保存一行，因此其中的 `name` 列只能记录这组成员第一次写入时
+    使用的名称；同一组成员的第二个名称无处保存，因而被丢弃。现在名称绑定保存在
+    `candidate_set_names` 中，本函数会将已有绑定迁移过去。此操作在 schema 脚本之后运行，
+    而不放在 `_migrate_registry` 中，因为后者运行时该表尚不存在。
 
-    One binding per existing row, carrying that row's lineage, so a migrated registry resolves
-    every name it resolved before.
+    每条现有记录迁移一个绑定，并保留该行的血缘信息，使迁移后的注册表仍可解析之前所有名称。
 
-    Probed with a read before writing, and this matters more than it looks. `_open_registry` is
-    on every path that touches a registry, so an unconditional `INSERT ... SELECT` took the
-    write lock on every open - and with `busy_timeout` at 60s, one contended open blocks for a
-    minute rather than proceeding. The probe is a covering read that answers instantly and
-    leaves the lock alone once the backfill has run, which is every open after the first.
+    写入前会先进行读取探测，这一点比看起来更重要。每条访问注册表的路径都会调用
+    `_open_registry`，因此无条件执行 `INSERT ... SELECT` 会在每次打开时都获取写锁；而
+    `busy_timeout` 为 60 秒，争用中的一次打开就会阻塞一分钟。探测本身是可覆盖查询条件的只读
+    操作，能立即返回；回填完成后（即首次打开后）也不会再获取写锁。
     """
     pending = db.execute(
         "SELECT EXISTS (SELECT 1 FROM candidate_sets s WHERE NOT EXISTS ("
@@ -683,14 +671,13 @@ def _backfill_candidate_set_names(db: sqlite3.Connection) -> None:
     db.commit()
 
 
-# Metric columns the uncertainty layer produces on every run, which the CREATE TABLE statements
-# above do not list. ``_upsert_wide_metrics`` adds an unknown metric column on first write, so
-# without this a registry's shape depended on its write history: 22 columns in ``backtest_metrics``
-# where no backtest had ever been registered and 37 where one had. Every notebook that reads a
-# confidence band then failed with ``no such column: m.sharpe_ci95_lo`` against exactly the
-# registries a reset had just created, which is where a rebuild always starts.
+# 不确定性计算层每次运行都会产生的指标列，上方的 CREATE TABLE 语句并未列出。
+# ``_upsert_wide_metrics`` 会在首次写入未知指标时自动添加新列；没有此处声明时，注册表结构
+# 就取决于写入历史：从未登记回测的 ``backtest_metrics`` 有 22 列，登记过回测的则有 37 列。
+# 结果是，每个读取置信区间的 notebook 在重置后刚创建的注册表上都会报错
+# ``no such column: m.sharpe_ci95_lo``，而重建流程总是从这些新注册表开始。
 #
-# Each set is what one producer returns, so a key added there is added here:
+# 每组列名都对应一个生产方的返回字段；生产方新增键时，应在此处同步增加：
 #   backtest_metrics, backtest_fold_metrics  <- compute_backtest_uncertainty (utils/uncertainty.py)
 #   prediction_metrics                       <- the ic_/auc_ blocks in registry/metrics.py
 _BACKTEST_UNCERTAINTY_COLUMNS = (
@@ -711,12 +698,11 @@ _BACKTEST_UNCERTAINTY_COLUMNS = (
     "bootstrap_n",
 )
 
-# Written on every run by `compute_portfolio_metrics`: whether the path lost its
-# capital, and the index of the period where it did.
+# 每次运行都由 `compute_portfolio_metrics` 写入：投资路径是否亏尽本金，以及发生时对应的期间索引。
 _BACKTEST_RUIN_COLUMNS = ("ruin", "ruin_period")
 
-# Written on every run by `RiskTriggerLog.as_metrics`: how often each declared risk
-# control acted, NULL where none of that kind was declared.
+# 每次运行都由 `RiskTriggerLog.as_metrics` 写入：各项已声明风险控制触发的次数；若未声明相应
+# 风险控制，则写入 NULL。
 _BACKTEST_RISK_TRIGGER_COLUMNS = (
     "risk_triggers",
     "risk_triggers_stop_loss",
@@ -730,7 +716,7 @@ _DECLARED_METRIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "backtest_metrics": _BACKTEST_UNCERTAINTY_COLUMNS
     + _BACKTEST_RUIN_COLUMNS
     + _BACKTEST_RISK_TRIGGER_COLUMNS,
-    # n_periods rides along: the fold table declares n_days, and the metric pass writes both.
+    # 同时记录 n_periods：数据折表会声明 n_days，指标计算过程则会写入这两个值。
     "backtest_fold_metrics": _BACKTEST_UNCERTAINTY_COLUMNS
     + _BACKTEST_RUIN_COLUMNS
     + ("n_periods",),
@@ -755,14 +741,14 @@ _DECLARED_METRIC_COLUMNS: dict[str, tuple[str, ...]] = {
             "boot_block",
         )
     )
-    # The two producers disagree on one name apiece: an IC is signed, so what is counted is the
-    # share of days above zero, while an AUC's null is 0.5.
+    # 两个生产方各自采用不同的名称：IC 带有正负号，因此统计的是高于零的日期比例；而 AUC 的
+    # 空基准值是 0.5。
     + ("ic_pct_positive", "auc_pct_above_null"),
 }
 
 
 def _declare_uncertainty_columns(db: sqlite3.Connection) -> None:
-    """Give every metric table its full column set, whether or not anything has been written."""
+    """确保每张指标表都包含完整字段，无论当前是否已有数据写入。"""
     for table, columns in _DECLARED_METRIC_COLUMNS.items():
         existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})").fetchall()}
         for column in columns:
@@ -772,27 +758,24 @@ def _declare_uncertainty_columns(db: sqlite3.Connection) -> None:
 
 
 def _table_has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
-    """Check if a table has a specific column."""
+    """检查表中是否包含指定列。"""
     return column in {row[1] for row in db.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
 def current_causal_identities(
     db, *, label: str, tier: str = "canonical", exclude: str | None = None
 ) -> list[str]:
-    """The causal identities a reader would currently resolve for *label*.
+    """返回读取方当前对 *label* 会解析到的因果身份。
 
-    A row is current when its spec carries the current ``identity_version``, its
-    ``execution_tier`` is the one asked for, and no other row declares that it
-    supersedes it.
+    当某行规格包含当前 ``identity_version``、其 ``execution_tier`` 与请求值一致，且没有其他
+    行声明要替代它时，该行才是当前记录。
 
-    This lives here, and not beside either caller, because it has to be one derivation.
-    ``CausalResult.one`` decides what a reader resolves and ``register_causal_run``
-    decides what may be written; if those two sets differ, a registration is refused
-    for an ambiguity the reader never sees, or permitted into one it cannot resolve.
-    The first draft duplicated the logic and the copies disagreed within the hour -
-    one counted every SUPPORTED_IDENTITY_VERSION, the other only the current one, so a
-    legacy row made the first v3 registration for its label impossible to satisfy.
-    The reader's rule is the authority, because it is the one a person hits.
+    解析逻辑集中放在此处，而不是分别放在两个调用方旁边，以确保只有一个推导规则。
+    ``CausalResult.one`` 决定读取方会解析什么；``register_causal_run`` 决定允许写入什么。若
+    二者推导的集合不一致，注册过程就可能因读取方看不到的歧义而被拒绝，或写入一个读取方无法
+    解析的身份。第一版曾复制了两份逻辑，结果不到一小时两处规则就不一致：一处统计所有
+    SUPPORTED_IDENTITY_VERSION，另一处仅统计当前版本；因此已有旧版记录时，该标签的首个 v3
+    注册无法通过。以读取方使用的规则为准，因为用户最终会通过读取方访问记录。
     """
     columns = {row[1] for row in db.execute("PRAGMA table_info(causal_runs)").fetchall()}
     supersedes_column = (
@@ -818,7 +801,7 @@ def current_causal_identities(
 
 
 def causal_identities_retired(db, *, label: str) -> set[str]:
-    """Every causal hash some other row declares it supersedes."""
+    """返回被其他记录声明为替代对象的所有因果哈希。"""
     columns = {row[1] for row in db.execute("PRAGMA table_info(causal_runs)").fetchall()}
     if "supersedes_hash" not in columns:
         return set()
@@ -832,15 +815,15 @@ def causal_identities_retired(db, *, label: str) -> set[str]:
 
 
 def _migrate_registry(db: sqlite3.Connection) -> None:
-    """Apply incremental schema migrations to an existing registry."""
-    # Check if backtest_runs table exists at all
+    """对现有注册表应用增量 schema 迁移。"""
+    # 检查 backtest_runs 表是否存在
     tables = {
         row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
     if not tables:
-        return  # Fresh DB — schema script will create everything
+        return  # 新数据库——schema 脚本会创建所有内容
 
-    # Migration 1: add stage column to backtest_runs
+    # 迁移 1：为 backtest_runs 添加 stage 列。
     cols: set[str] = set()
     if "backtest_runs" in tables:
         cols = {row[1] for row in db.execute("PRAGMA table_info(backtest_runs)").fetchall()}
@@ -849,7 +832,7 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
             db.execute("CREATE INDEX IF NOT EXISTS idx_backtest_stage ON backtest_runs(stage)")
             cols.add("stage")
 
-    # Migration 2: add runtime columns to training_runs
+    # 迁移 2：为 training_runs 添加运行时列。
     if "training_runs" in tables:
         tr_cols = {row[1] for row in db.execute("PRAGMA table_info(training_runs)").fetchall()}
         training_columns = {
@@ -880,12 +863,10 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
         cohort_cols = {row[1] for row in db.execute("PRAGMA table_info(cohort_metrics)").fetchall()}
         if "member_digest" not in cohort_cols:
             db.execute("ALTER TABLE cohort_metrics ADD COLUMN member_digest TEXT")
-        # The configurations the cohort holds, which is not the same as the trials the
-        # correction was computed over: a regularisation grid that saturates submits
-        # several and produces one series. `k_variants` is the trial count, because that
-        # is the K printed beside a deflated Sharpe; this is what was submitted, and the
-        # two together say by how much a grid ran past saturation. See
-        # `uncertainty._distinct_trials`.
+        # cohort 包含的配置数与校正所基于的试验数并不相同：正则化网格达到饱和后，仍可能提交多个
+        # 配置，最终只产生一个序列。`k_variants` 才是试验数，因为它就是打印在 deflated Sharpe
+        # 旁边的 K；该字段记录提交了多少配置，二者结合可说明网格超出饱和范围多少。见
+        # `uncertainty._distinct_trials`。
         if "k_variants_submitted" not in cohort_cols:
             db.execute("ALTER TABLE cohort_metrics ADD COLUMN k_variants_submitted INTEGER")
         if "members_json" not in cohort_cols:
@@ -915,7 +896,7 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
             if column not in existing_admissibility:
                 db.execute(f"ALTER TABLE prediction_admissibility ADD COLUMN {column} {sql_type}")
 
-    # Migration 2b: add runtime columns to backtest_runs
+    # 迁移 2b：为 backtest_runs 添加运行时列。
     if "backtest_runs" in tables:
         backtest_columns = {
             "spec_json": "TEXT",
@@ -929,95 +910,80 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
             if column not in cols:
                 db.execute(f"ALTER TABLE backtest_runs ADD COLUMN {column} {sql_type}")
 
-    # The number of successful placebo draws decides whether the refutation could have
-    # rejected at all: the plus-one correction floors the p-value at 1 / (n + 1), so at
-    # 19 or fewer no data could produce a pass. Without it a reader holding only
-    # refutation_p cannot tell an underpowered run from a failed one.
+    # 成功的安慰剂抽样次数决定反证检验是否有能力拒绝原假设：加一校正会将 p 值下限设为
+    # 1 / (n + 1)，因此抽样次数不超过 19 时，无论数据如何都无法通过。若不记录次数，只
+    # 有 refutation_p 的读取方就无法区分统计功效不足和检验失败。
     if "causal_runs" in tables and not _table_has_column(
         db, "causal_runs", "refutation_n_successful"
     ):
         db.execute("ALTER TABLE causal_runs ADD COLUMN refutation_n_successful INTEGER")
 
-    # Additive, and it costs no recompute: the column is outside the causal computation
-    # specification, so it moves no causal hash and invalidates no registered row.
+    # 只追加列，无需重算：该列不属于因果计算规格，不会改变因果哈希，也不会使已登记记录失效。
     if "causal_runs" in tables and not _table_has_column(db, "causal_runs", "supersedes_hash"):
         db.execute("ALTER TABLE causal_runs ADD COLUMN supersedes_hash TEXT")
 
-    # The candidate-set equivalent of the line above. A candidate set is derived from a
-    # registry that moves, so re-running the stage that freezes it produces a second set
-    # under the same name; without a declared predecessor the name resolves to two live
-    # identities and every reader of it raises.
+    # 与上一列相同的候选集版本。候选集根据会迁移的注册表生成，因此重新运行固定候选集的阶段，
+    # 会在同一名称下再生成一个候选集；若未声明前一代身份，同一名称就会解析为两个仍有效的身份，
+    # 导致所有读取方报错。
     if "candidate_sets" in tables and not _table_has_column(
         db, "candidate_sets", "supersedes_hash"
     ):
         db.execute("ALTER TABLE candidate_sets ADD COLUMN supersedes_hash TEXT")
 
-    # Additive and outside every hash: registry columns reach no specification, so this
-    # moves no identity and invalidates no registered row. It exists because a NULL
-    # `direction_label` carried two opposite meanings - "no direction sibling is declared
-    # for this label", which `fwd_ret_24h` legitimately produces in every family, and "one
-    # is declared and scoring against it failed", which every `deep_learning` run in
-    # `crypto_perps_funding` produced for months while the only trace was a warning in a
-    # papermill log the harness deletes on success. Declared explicitly for the type: the
-    # auto-add in `_upsert_wide_metrics` would infer REAL from the None a healthy run
-    # writes first.
+    # 只追加列，且不参与任何哈希：注册表列不会进入规格，因此不改变身份，也不使已登记记录失效。
+    # 设置此字段是因为 NULL `direction_label` 曾表示两种相反情况：“该标签未声明方向标签”——
+    # `fwd_ret_24h` 在所有模型族中都合法地属于这种情况；以及“已声明方向标签，但根据该标签
+    # 评分失败”——`crypto_perps_funding` 的每个 `deep_learning` 运行连续数月都属于这种情况，
+    # 当时唯一记录只是成功运行后会被执行框架删除的 papermill 日志警告。为确定列类型，现予以
+    # 显式声明：若由 `_upsert_wide_metrics` 自动添加，健康运行首先写入的 None 会使列类型推断为 REAL。
     if "prediction_metrics" in tables and not _table_has_column(
         db, "prediction_metrics", "direction_label_error"
     ):
         db.execute("ALTER TABLE prediction_metrics ADD COLUMN direction_label_error TEXT")
 
-    # The share of treatment rows the block permutation could not move. It is computed on
-    # every fit and warned about, and the warning only fires when the fit executes, so a
-    # cache-hit re-run reported the p-value with no way to see whether it was biased toward
-    # 1. Additive and outside the causal computation specification, so it moves no causal
-    # hash and invalidates no registered row.
+    # 区块置换无法移动的处理样本行占比。每次拟合都会计算并发出警告；但缓存命中时不会执行拟合，
+    # 因此重跑时虽会报告 p 值，却无法看出该值是否因置换受限而偏向 1。该列仅为新增，且不属于
+    # 因果计算规格，因此不改变因果哈希，也不使已登记记录失效。
     if "causal_runs" in tables and not _table_has_column(
         db, "causal_runs", "refutation_frozen_fraction"
     ):
         db.execute("ALTER TABLE causal_runs ADD COLUMN refutation_frozen_fraction REAL")
 
-    # The placebo draws behind refutation_p. Only the scalars were stored, so the
-    # permutation-distribution figure every causal notebook draws had no source in the
-    # registry and rendered empty behind its guard while the prose described it.
+    # 计算 refutation_p 所用的安慰剂抽样值。过去仅存储标量，因此每本因果 notebook 绘制的
+    # 置换分布图在注册表中没有数据来源，尽管正文进行了介绍，图表仍被保护条件拦截而显示为空。
     if "causal_runs" in tables and not _table_has_column(
         db, "causal_runs", "refutation_placebo_json"
     ):
         db.execute("ALTER TABLE causal_runs ADD COLUMN refutation_placebo_json TEXT")
 
-    # The placebo t-statistics, which are what refutation_p is computed on
-    # since the correction. Additive and outside the causal computation
-    # specification, so it moves no causal hash. A row written before this column existed
-    # carries NULL, which is the truthful answer: that run's p-value was computed on raw
-    # thetas and the draws behind it are not recoverable on the t scale.
+    # 进行校正后，refutation_p 是根据安慰剂 t 统计量计算的。此列只追加，且不属于因果计算
+    # 规格，因此不会改变因果哈希。该列新增前写入的行保留 NULL，这是如实的记录：那次运行的
+    # p 值基于原始 theta 计算，无法将其背后的抽样值还原为 t 统计量尺度。
     if "causal_runs" in tables and not _table_has_column(
         db, "causal_runs", "refutation_placebo_t_json"
     ):
         db.execute("ALTER TABLE causal_runs ADD COLUMN refutation_placebo_t_json TEXT")
 
-    # Which covariance estimator produced dml_se_hac. Additive and outside the causal
-    # computation specification, so it moves no causal hash and invalidates no registered
-    # row. A row written before this column carries NULL, which is the truthful answer:
-    # nothing recorded it at the time, and the number cannot be re-attributed after the
-    # fact because the fallback returned an HC0 value under the robust name.
+    # 记录哪个协方差估计器生成了 dml_se_hac。此列只追加，且不属于因果计算规格，因此不改变
+    # 因果哈希，也不使已登记记录失效。此列新增前写入的行保留 NULL，这是如实的记录：当时并未
+    # 记录估计器信息，且无法事后归因，因为后备路径曾将 HC0 数值记在 robust 名称之下。
     if "causal_runs" in tables and not _table_has_column(db, "causal_runs", "covariance_type"):
         db.execute("ALTER TABLE causal_runs ADD COLUMN covariance_type TEXT")
 
-    # Migration 3: tall → wide metric tables
+    # 迁移 3：指标表从长格式转为宽格式。
     if "prediction_metrics" in tables:
         pm_cols = {row[1] for row in db.execute("PRAGMA table_info(prediction_metrics)").fetchall()}
         if "metric" in pm_cols:
             _migrate_tall_to_wide(db)
 
-    # Migration 4: task_type from numeric (1.0 / 0.0) to string
-    # ("classification" / "regression"). The schema is now TEXT but legacy
-    # rows still carry the float encoding; consumers that filter
-    # ``task_type = 'classification'`` would otherwise miss them.
+    # 迁移 4：task_type 从数值编码（1.0 / 0.0）改为字符串
+    #（"classification" / "regression"）。schema 现为 TEXT，但旧行仍使用浮点数编码；
+    # 若不迁移，筛选 ``task_type = 'classification'`` 的使用方就会漏掉这些记录。
     #
-    # Asked before written, because `_open_registry` is on every path that touches a registry
-    # and an `UPDATE` takes the write lock whether or not a row matches. With `busy_timeout` at
-    # 60s that turns one contended open into a minute of waiting, for a rewrite that has had
-    # nothing to do since the last legacy row was converted. The probe is a read over the same
-    # predicate and answers from the table it is about to leave alone.
+    # 写入前先查询，因为所有访问注册表的路径都会调用 `_open_registry`；即使没有匹配行，`UPDATE`
+    # 也会获取写锁。`busy_timeout` 为 60 秒时，一次有锁争用的打开操作就会等待一分钟，而上次
+    # 转换完最后一条旧记录后，本无需再次改写。预查询使用相同条件读取，并在不修改表的情况下判断
+    # 是否需要迁移。
     for table in ("prediction_metrics", "fold_metrics"):
         if table not in tables:
             continue
@@ -1043,7 +1009,7 @@ def _migrate_registry(db: sqlite3.Connection) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Migration 3: tall (metric-per-row) → wide (metric-as-column) pivot
+# 迁移 3：指标表从 tall（每行一项指标）→ wide（每列一项指标）
 # ---------------------------------------------------------------------------
 
 _TALL_TO_WIDE_TABLES = {
@@ -1145,10 +1111,9 @@ _TALL_TO_WIDE_TABLES = {
 
 
 def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
-    """Pivot all 4 metric tables from tall (metric-per-row) to wide (metric-as-column).
+    """将四张指标表从长格式（每行一项指标）透视为宽格式（每列一项指标）。
 
-    Detects any metric names in the data that aren't in the predefined list
-    and adds them as columns automatically.
+    自动检测数据中不在预定义列表里的指标名称，并将其添加为列。
     """
     logger.info("Migrating metric tables from tall to wide format...")
 
@@ -1157,21 +1122,21 @@ def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
         key_cols = spec["key_cols"]
         known_metrics = spec["metrics"]
 
-        # Check if this table still has tall format
+        # 检查该表是否仍为长格式
         if not _table_has_column(db, table, "metric"):
             continue
 
-        # Discover any metric names in the data not in our predefined list
+        # 查找数据中所有未列入预定义名单的指标名称
         existing_metrics = {
             row[0] for row in db.execute(f"SELECT DISTINCT metric FROM {table}").fetchall()
         }
         extra_metrics = sorted(existing_metrics - set(known_metrics))
         all_metrics = known_metrics + extra_metrics
 
-        # Rename old table
+        # 重命名旧表
         db.execute(f"ALTER TABLE {table} RENAME TO {tall_table}")
 
-        # Drop old user-created indexes (skip autoindexes which can't be dropped)
+        # 删除旧的用户创建索引（无法删除的自动索引除外）
         for idx_row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=?",
             (tall_table,),
@@ -1179,7 +1144,7 @@ def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
             if not idx_row[0].startswith("sqlite_autoindex_"):
                 db.execute(f"DROP INDEX IF EXISTS {idx_row[0]}")
 
-        # Build the pivot SELECT
+        # 构造透视查询 SELECT
         group_cols = ", ".join(key_cols)
         case_expressions = []
         for m in all_metrics:
@@ -1196,20 +1161,18 @@ def _migrate_tall_to_wide(db: sqlite3.Connection) -> None:
             GROUP BY {group_cols}
         """
 
-        # Now create the new wide table via the schema script (already in REGISTRY_SCHEMA_SQL),
-        # but we need to add any extra metric columns first
-        # The REGISTRY_SCHEMA_SQL will be run AFTER migration by _open_registry,
-        # so we create the table here manually with the known columns
+        # 此时需要通过 schema 脚本（已包含在 REGISTRY_SCHEMA_SQL 中）创建新宽表，但必须先添加额外指标列。
+        # _open_registry 会在迁移完成后才运行 REGISTRY_SCHEMA_SQL，因此此处先根据已知列手动建表。
         _create_wide_table(db, table, key_cols, all_metrics)
 
-        # Pivot the data
+        # 透视数据
         row_count_before = db.execute(f"SELECT COUNT(*) FROM {tall_table}").fetchone()[0]
         db.execute(pivot_sql)
         row_count_after = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
         logger.info(f"  {table}: {row_count_before:,} tall rows → {row_count_after:,} wide rows")
 
-        # Drop the old tall table
+        # 删除旧长表
         db.execute(f"DROP TABLE {tall_table}")
 
     logger.info("Migration complete. Run VACUUM to reclaim space.")
@@ -1221,8 +1184,8 @@ def _create_wide_table(
     key_cols: list[str],
     metric_cols: list[str],
 ) -> None:
-    """Create a wide-format metric table with the given columns."""
-    # Build column definitions
+    """根据给定列创建宽格式指标表。"""
+    # 构造列定义
     col_defs = []
     for kc in key_cols:
         if kc.endswith("_id"):
@@ -1242,14 +1205,14 @@ def _create_wide_table(
 )"""
     db.execute(sql)
 
-    # Add index on the first key column for fold tables
+    # 为数据折表的第一个键列添加索引
     if len(key_cols) > 1:
         idx_name = f"idx_{table}_{key_cols[0].replace('_hash', '')}"
         db.execute(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table}({key_cols[0]})")
 
 
 # ---------------------------------------------------------------------------
-# File I/O helpers
+# 文件输入输出辅助函数
 # ---------------------------------------------------------------------------
 
 
@@ -1262,36 +1225,31 @@ _PREDICTION_TIME_COLUMNS = ("timestamp", "date", "datetime", "ts")
 
 
 def _timestamps_as_utc(predictions, *, widen_dates: bool = False):
-    """Give a naive decision-time column an explicit UTC zone before it is written.
+    """写入前，为无时区的决策时间列显式添加 UTC 时区。
 
-    `gbm`, `linear` and `tabular_dl` write `Datetime(_, 'UTC')`; `deep_learning` reaches
-    this through `flush_fold_predictions`, whose dates come from a numpy `datetime64`
-    array and are therefore naive. Measured on crypto_perps_funding: 578 artifacts UTC-
-    aware and 100 naive, same label, same folds, same 19 symbols, same 2,189 decision
-    times, identical instants. A tz-aware value never equals a naive one, so an exact join
-    on (timestamp, symbol) between the two families returned nothing, and any code
-    assuming one dtype across a case study's artifacts dropped rows instead of failing.
+    `gbm`、`linear` 和 `tabular_dl` 写入 `Datetime(_, 'UTC')`；`deep_learning` 则经由
+    `flush_fold_predictions` 到达此处，其日期来自 numpy `datetime64` 数组，因此没有时区。
+    在 crypto_perps_funding 中测得：578 个制品带 UTC 时区、100 个不带时区；它们的标签、数据
+    折、19 个标的和 2,189 个决策时点均相同，且表示完全相同的时刻。带时区的值永远不会与无
+    时区的值相等，因此两个模型族按 (timestamp, symbol) 精确连接时结果为空。假设案例研究的
+    所有制品都使用同一 dtype 的代码则会丢弃这些行，而非报错。
 
-    Naive is read as UTC here, which is what it already meant: every producer derives
-    these timestamps from the label artifact's own axis, and the naive values are the same
-    instants the aware ones carry. This relabels; it never converts a wall time.
+    此处将无时区值视为 UTC，这与其原有含义相同：每个生产方都根据标签制品自身的时间轴生成这些
+    时间戳，无时区值与带时区值实际表示的是同一时刻。这只是添加时区标记，不会转换墙上时间。
 
-    `value_digest` ignores the zone (it is time-unit sensitive and zone-insensitive), so
-    an artifact rewritten through here keeps its digest and no immutable-artifact check
-    moves. The time unit is deliberately left alone for the same reason.
+    `value_digest` 会忽略时区（但会区分时间单位），因此经此处重写的制品保持原摘要不变，
+    不会触发不可变制品检查。出于同样的原因，时间单位有意保持不变。
 
-    `widen_dates` handles a third dtype the zone rule cannot see. A `pl.Date` column has
-    no zone at all, so the naive branch above skips it and a case study ends up holding
-    both dtypes: us_equities_panel has 688 prediction artifacts on `Date` (gbm, linear,
-    tabular_dl) and 42 on `Datetime(us, 'UTC')` (deep_learning, latent_factors), same
-    decision times, every aware value at midnight. `Date` never equals `Datetime`, so a
-    join on (timestamp, symbol) across those two families returns nothing.
+    `widen_dates` 用于处理时区规则无法识别的第三种 dtype。`pl.Date` 列完全不含时区，因此
+    上方的无时区分支会跳过；结果是同一案例研究中存在两种 dtype：us_equities_panel 有 688 个
+    预测制品使用 `Date`（gbm、linear、tabular_dl），另有 42 个使用 `Datetime(us, 'UTC')`
+   （deep_learning、latent_factors）。决策时点完全相同，所有带时区的时间值均位于午夜。
+    `Date` 永远不等于 `Datetime`，因此这两个模型族按 (timestamp, symbol) 连接时会得不到任何结果。
 
-    Widening is read-only and the flag defaults off, because unlike the zone relabel it
-    is NOT digest-neutral: `value_digest` distinguishes `Date` from `Datetime` (measured
-    2026-09-14), so widening on the write path would re-key every artifact those three
-    families have already registered and every immutable-artifact check over them would
-    fail. Callers reading an artifact pass True; `register_prediction_set` must not.
+    扩展 dtype 的操作只在读取时进行，且该标记默认为关闭；与时区标记调整不同，此操作**会改变
+    摘要**：`value_digest` 会区分 `Date` 和 `Datetime`（2026-09-14 实测），因此在写入路径扩展
+    dtype 会重新生成这三个模型族已登记的所有制品哈希，并导致所有相应的不可变制品检查失败。读取
+    制品的调用方传入 True；`register_prediction_set` 不得这样做。
     """
     if predictions is None:
         return predictions
@@ -1327,12 +1285,11 @@ def _timestamps_as_utc(predictions, *, widen_dates: bool = False):
             ),
         )
 
-    # pandas is handled in place rather than converted. Both the legacy registration branch
-    # and the pandas side of the versioned one hand the caller's own frame to the writer,
-    # and `pl.from_pandas` on an arbitrary frame is a wider change than this needs. A naive
-    # pandas column localizes to UTC the same way; an already-aware one is left alone.
-    # `widen_dates` has no pandas counterpart: there is no date dtype to widen, only
-    # datetime64 with or without a zone, which the naive branch below already covers.
+    # pandas 数据会直接处理，不做转换。旧版注册分支和新版分支中使用 pandas 的路径都会把调用方
+    # 自己的数据框交给写入器；为此对任意数据框调用 `pl.from_pandas` 属于超出当前需求的改动。
+    # 无时区的 pandas 列同样会本地化为 UTC，已有时区的列则保持原样。
+    # pandas 没有 `widen_dates` 的对应处理：它没有单独的 date dtype，只有带或不带时区的
+    # datetime64，而下方的无时区分支已覆盖后者。
     import pandas as pd
 
     if not isinstance(predictions, pd.DataFrame):
@@ -1353,18 +1310,16 @@ def _timestamps_as_utc(predictions, *, widen_dates: bool = False):
 
 
 def _save_parquet(path: Path, frame) -> None:
-    """Write a DataFrame to parquet, handling pl.Object columns safely.
+    """将 DataFrame 写入 parquet，并安全处理 pl.Object 列。
 
-    Polars cannot write ``pl.Object``-typed columns to parquet directly
-    (the Object dtype is an opaque Python object that parquet has no
-    schema for). Any Object columns are converted to ``pl.String`` via
-    per-element ``str()`` before writing. This makes the writer
-    idempotent for DL learning curves and training logs that sometimes
-    contain Object-typed diagnostic columns.
+    Polars 无法直接将 ``pl.Object`` 类型的列写入 parquet（Object dtype 是不透明的 Python
+    对象，而 parquet 没有对应的 schema）。写入前会逐元素调用 ``str()``，将 Object 列转换为
+    ``pl.String``。这样，对有时含 Object 类型诊断列的 DL 学习曲线和训练日志进行写入时，
+    结果也保持幂等。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if hasattr(frame, "write_parquet"):
-        # Polars path
+        # Polars 路径
         try:
             import polars as _pl
 
@@ -1381,7 +1336,7 @@ def _save_parquet(path: Path, frame) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Incremental fold-level persistence (crash safety)
+# 逐折增量持久化（保障崩溃安全）
 # ---------------------------------------------------------------------------
 
 
@@ -1389,16 +1344,15 @@ _INCREMENTAL_SHARD = re.compile(r"^(?P<stem>.+)_ep(?P<epoch>\d+)\.parquet$")
 
 
 def incremental_shard_path(incr_dir: Path, config_name: str, fold: int, epoch: int) -> Path:
-    """The one file a (config, fold, checkpoint) triple ever writes."""
+    """一个 (config, fold, checkpoint) 三元组唯一会写入的文件路径。"""
     return incr_dir / f"{config_name}_fold{int(fold)}_ep{int(epoch)}.parquet"
 
 
 def clear_fold_predictions(incr_dir: Path, config_name: str, fold: int) -> None:
-    """Drop whatever an earlier attempt at this (config, fold) left behind.
+    """清除此前对该 (config, fold) 组合运行时遗留的文件。
 
-    A shard is written once and never rewritten, so a re-fit that produces fewer
-    checkpoints than the attempt before it would otherwise read the leftovers back as
-    its own. Rewriting one file per fold used to truncate them implicitly.
+    每个分片只写入一次，不会重写。因此若重新拟合产生的检查点少于上次运行，残留文件就可能被
+    误读为本次结果。以前每折重写一个文件会隐式截断这些残留。
     """
     if not incr_dir.exists():
         return
@@ -1413,14 +1367,12 @@ def incremental_prediction_shards(
     incr_dir: Path,
     config_name: str | None = None,
 ) -> list[tuple[str, int, Path]]:
-    """Return ``(stem, checkpoint, path)`` in the order their rows concatenate.
+    """按各分片行拼接后的顺序，返回 ``(stem, checkpoint, path)``。
 
-    The order is the one a single file per fold produced: folds by the lexicographic
-    order of ``<config>_fold<fold>``, and inside a fold the checkpoints ascending, which
-    is the order they were fitted in. Registry identity does not depend on it -
-    ``published_prediction_digest`` sorts its row hashes - but every artifact these
-    runners write does, and holding the order is what let the change be compared against
-    the implementation it replaced.
+    此顺序与每折写入单个文件时相同：数据折按 ``<config>_fold<fold>`` 字典序排列；每折内的
+    检查点按拟合顺序升序排列。注册表身份不依赖该顺序，因为 ``published_prediction_digest``
+    会对行哈希排序；但这些运行器写出的每个制品都依赖此顺序。保持顺序后，才能将本次改动与其
+    替代的实现进行比较。
     """
     pattern = "*.parquet" if config_name is None else f"{config_name}_fold*.parquet"
     shards: list[tuple[str, int, Path]] = []
@@ -1443,7 +1395,7 @@ def incremental_prediction_shards(
 
 
 def incremental_prediction_files(incr_dir: Path, config_name: str | None = None) -> list[Path]:
-    """The shard paths from :func:`incremental_prediction_shards`, in the same order."""
+    """按 :func:`incremental_prediction_shards` 所用相同顺序返回分片路径。"""
     return [path for _stem, _epoch, path in incremental_prediction_shards(incr_dir, config_name)]
 
 
@@ -1461,19 +1413,17 @@ def flush_fold_predictions(
     eval_actual: np.ndarray | None = None,
     eval_col: str = "eval_actual",
 ) -> None:
-    """Write each checkpoint's fold predictions to its own parquet shard.
+    """将每个检查点的逐折预测分别写入 parquet 分片。
 
-    Shared by deep_learning, tabular_dl, and darts_forecasting runners.
-    Handles Object-typed date columns from pandas datetime arrays.
+    供 deep_learning、tabular_dl 和 darts_forecasting 运行器共用。处理来自 pandas
+    datetime 数组的 Object 类型日期列。
 
-    One shard per (config, fold, checkpoint), written once. The sequence runner calls
-    this at every checkpoint with every checkpoint fitted so far, and this used to
-    rewrite one file per fold from all of them, so both the frames it built and the bytes
-    it wrote grew with the square of the schedule. A nasdaq fold is 3,993,874 validation
-    rows, which is a measured 172 MB a checkpoint: at the twentieth checkpoint of twenty
-    the writer built 3.8 GB of frames to write a file it had already written nineteen
-    times, and wrote 210 checkpoints' worth of parquet over the fold where 20 were new. A
-    shard that already exists is left alone.
+    每个 (config, fold, checkpoint) 对应一个分片，且只写一次。序列模型运行器在每个检查点处
+    都会传入迄今拟合过的所有检查点；过去它因此会将这些数据全部重写进每折的一个文件，使构建的
+    数据帧和写入的字节量都按检查点数的平方增长。一个 nasdaq 数据折有 3,993,874 行验证数据，
+    实测每个检查点占 172 MB：在总共 20 个检查点的第 20 个检查点处，写入器需要构建 3.8 GB
+    数据帧，并将早已写过 19 次的文件再写一遍；该折最后写入了相当于 210 个检查点的数据，
+    其中只有 20 个是新数据。已存在的分片不会重复写入。
     """
     import numpy as np
     import polars as pl
@@ -1513,7 +1463,7 @@ def flush_fold_training_log(
     fold: int,
     epoch_rows: list[dict],
 ) -> None:
-    """Write one fold's per-epoch training log to parquet for crash safety."""
+    """将某一折的逐 epoch 训练日志写入 parquet，避免崩溃时丢失数据。"""
     if not epoch_rows:
         return
     import polars as pl
@@ -1523,7 +1473,7 @@ def flush_fold_training_log(
 
 
 # ---------------------------------------------------------------------------
-# Metric insertion
+# 插入指标
 # ---------------------------------------------------------------------------
 
 
@@ -1534,19 +1484,18 @@ def _upsert_wide_metrics(
     metrics: Mapping[str, object],
     computed_at: str | None = None,
 ) -> None:
-    """Insert or update metric columns in a wide-format metrics table.
+    """在宽格式指标表中插入或更新指标列。
 
-    Uses native SQLite UPSERT (``ON CONFLICT(key) DO UPDATE``) so partial
-    writes preserve columns that were not provided. Auto-adds any unknown
-    metric names as new columns via ``ALTER TABLE``.
+    使用 SQLite 原生 UPSERT（``ON CONFLICT(key) DO UPDATE``），使部分写入保留未提供的列。
+    遇到未知指标名称时，会通过 ``ALTER TABLE`` 自动添加新列。
     """
     if not metrics:
         return
     if computed_at is None:
         computed_at = _utc_now()
 
-    # Ensure all metric columns exist + record their declared SQLite type so we
-    # don't blindly cast strings (e.g. ``task_type='regression'``) to float.
+    # 确保所有指标列都存在，并记录其声明的 SQLite 类型，避免将字符串（例如
+    # ``task_type='regression'``）一律强制转换为 float。
     col_types = {
         row[1]: (row[2] or "").upper()
         for row in db.execute(f"PRAGMA table_info({table})").fetchall()
@@ -1562,7 +1511,7 @@ def _upsert_wide_metrics(
             return None
         if col_types.get(name, "REAL").startswith("TEXT"):
             return str(v)
-        # Strings stored in non-TEXT columns: try float, else pass through.
+        # 字符串若存储在非 TEXT 列中，则尝试转换为 float；若失败则原样保留。
         if isinstance(v, str):
             try:
                 return float(v)
@@ -1582,7 +1531,7 @@ def _upsert_wide_metrics(
     quoted_cols = ", ".join(f'"{c}"' for c in insert_cols)
     placeholders = ", ".join("?" for _ in insert_cols)
 
-    # Conflict target = the primary-key columns the caller supplied
+    # 冲突目标列为调用方提供的主键列。
     conflict_cols = ", ".join(f'"{c}"' for c in key_values.keys())
     update_clause = ", ".join(f'"{c}" = excluded."{c}"' for c in ["computed_at", *metrics.keys()])
 

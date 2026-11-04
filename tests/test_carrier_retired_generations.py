@@ -1,14 +1,11 @@
-"""The carrier is chosen from the generation its producer still publishes.
+"""carrier 必须从其发布方仍在发布的代次中选择。
 
-A superseded backtest is still complete and still ``current`` under its schema version,
-so it still ranks: ``identity_status`` says the registry understands the row, not that
-the row is the one its case study publishes. That is recorded in the population lineage
-instead, which is what ``resolve_canonical_rank1_lineage`` consults here.
+已被 supersede 的 backtest 在其 schema version 下仍然完整，也仍被标记为 ``current``，所以依然会参与排名：
+``identity_status`` 表示 registry 能识别该行，并不表示它就是案例研究正在发布的那一行。发布状态记录在 population lineage 中，
+本处查询的是 ``resolve_canonical_rank1_lineage``。
 
-Two behaviours are pinned, and the second is the one that would not announce itself.
-A retired row must lose to a live row it outranks, and a field in which *every* ranked
-row is retired must refuse rather than fall back - because falling back returns a
-carrier the case study does not publish, and nothing downstream can tell.
+本测试固定两种行为，其中第二种不会主动暴露问题。已退役的行即使排名更高，也必须排在有效行之后；
+若某字段中*所有*已排名的行都已退役，则必须拒绝，而不是回退，因为回退会返回案例研究未发布的 carrier，且下游无法察觉。
 """
 
 from __future__ import annotations
@@ -24,11 +21,10 @@ FIXTURE_CASE_STUDY = "fixture_case_study"
 
 
 def _registry(path: Path, rows: list[tuple[str, str, str, float]]) -> None:
-    """A registry the canonical resolver can select from.
+    """供 canonical resolver 选择的 registry。
 
-    Each row is ``(backtest_hash, prediction_hash, stage, sharpe)``. Every prediction
-    hash named gets its own training run and prediction set, so retiring one prediction
-    generation does not disturb another's rows.
+    每行都是 ``(backtest_hash, prediction_hash, stage, sharpe)``。每个出现的 prediction hash 都有其对应的 training run 和 prediction set，
+    因此退役一个 prediction 代次不会影响其他代次的行。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(str(path)) as db:
@@ -93,14 +89,11 @@ def case_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _supersede(case_dir: Path, *, backtests=None, predictions=None) -> None:
-    """Write the lineage that retires some members and publishes the rest.
+    """写入 lineage，退役部分成员并发布其余成员。
 
-    Two generations per member kind: the first lists what is retired, the second
-    supersedes it and lists what the case study now publishes. Written into the registry
-    rather than patched into the reader, because the resolver asks the *membership*
-    question - which identities does a population in force still list - and only a real
-    lineage answers it. A registry with no populations declares no membership at all, and
-    there the ranking stands as it is.
+    每种 member kind 都有两个 generation：第一个列出已退役成员，第二个 supersede 它，并列出案例研究当前发布的成员。将数据直接写入 registry，
+    而非给 reader 打补丁，因为 resolver 要回答的是*成员关系*问题——当前生效的 population 仍列出了哪些 identity——只有真实 lineage 能回答。
+    没有 population 的 registry 不声明任何成员关系；此时排名应保持原样。
     """
     with sqlite3.connect(str(case_dir / "run_log" / "registry.db")) as db:
         for member_kind, generations in (
@@ -133,7 +126,7 @@ def _supersede(case_dir: Path, *, backtests=None, predictions=None) -> None:
 def test_a_retired_backtest_loses_to_the_live_row_it_outranks(
     case_dir: Path,
 ) -> None:
-    """Rank alone would take ``retired_run``; the lineage is what demotes it."""
+    """只按排名会选中 ``retired_run``；是 lineage 将它降了下去。"""
     _registry(
         case_dir / "run_log" / "registry.db",
         [
@@ -152,12 +145,10 @@ def test_a_retired_backtest_loses_to_the_live_row_it_outranks(
 def test_a_retired_prediction_demotes_the_backtests_that_read_it(
     case_dir: Path,
 ) -> None:
-    """The side that hides.
+    """隐藏问题的一侧。
 
-    A refit that changes no numbers republishes identical predictions under a new
-    identity, so the old and new backtests carry the same Sharpe to the last digit and
-    the ORDER BY returns whichever it likes. The tie is deliberate here: with the
-    prediction side unfiltered this test picks a winner by luck rather than by lineage.
+    若重拟合没有改变任何数值，却以新 identity 重新发布了完全相同的预测，那么新旧 backtest 的 Sharpe 会精确到最后一位都相同，
+    ORDER BY 会任意返回其中一项。这里特意制造平局：若不筛选 prediction 一侧，本测试选中的结果将取决于运气，而非 lineage。
     """
     _registry(
         case_dir / "run_log" / "registry.db",
@@ -176,12 +167,10 @@ def test_a_retired_prediction_demotes_the_backtests_that_read_it(
 def test_an_all_retired_field_refuses_rather_than_returning_a_retired_carrier(
     case_dir: Path,
 ) -> None:
-    """The failure mode that would not announce itself.
+    """不会主动暴露的问题形态。
 
-    Every candidate belongs to a rebuilt generation and nothing was re-registered under
-    a name still in force. There is no configuration this case study publishes, so any
-    answer would be one it does not publish - and a returned hash reads downstream
-    exactly like a valid selection. The refusal names how many rows were ranked.
+    所有候选项都属于重建前的代次，而且没有任何候选项以仍然有效的名称重新登记。该案例研究没有发布任何配置，
+    因此任何返回结果都不代表它实际发布的配置；而返回的 hash 在下游看来与有效选择完全一样。拒绝信息会指出参与排名的行数。
     """
     _registry(
         case_dir / "run_log" / "registry.db",
@@ -200,7 +189,7 @@ def test_an_all_retired_field_refuses_rather_than_returning_a_retired_carrier(
 
 
 def test_an_empty_lineage_retires_nothing(case_dir: Path) -> None:
-    """A case study that has never superseded a population selects on rank alone."""
+    """从未 supersede 过 population 的案例研究只依据排名进行选择。"""
     _registry(
         case_dir / "run_log" / "registry.db",
         [

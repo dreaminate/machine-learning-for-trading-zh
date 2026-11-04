@@ -14,70 +14,68 @@
 # ---
 
 # %% [markdown]
-# # On-Chain Fundamentals: DeFi TVL as Alternative Data
+# <a id="on-chain-fundamentals-defi-tvl-as-alternative-data"></a>
 #
-# **Chapter 4: Fundamental and Alternative Data**
-# **Docker image**: `ml4t`
-# **Section Reference**: Section 4.4 (Understanding Alternative Data)
+# # 链上基本面：将 DeFi TVL 作为另类数据
 #
-# ## Purpose
+# **第 4 章：基本面数据与另类数据**
+# **Docker 镜像**：`ml4t`
+# **对应章节**：第 4.4 节（理解另类数据）
 #
-# A public blockchain records every transaction, so a quantity that would be a trade secret in
-# any other market is simply readable: how much capital is deposited in each lending pool,
-# exchange and vault. Summed across the protocols on a chain, that is **total value locked**,
-# and it is the closest thing decentralized finance has to a fundamental.
+# <a id="purpose"></a>
 #
-# It is also a good specimen for the question this section of the chapter is about, which is not
-# "what does this dataset measure" but "is it worth integrating". This notebook takes the
-# obvious hypothesis - that capital flowing into DeFi precedes a rising ether price - and tries
-# to measure it. Most of the work turns out to be establishing how little the available data can
-# say, which is the usual outcome of an honest alternative-data evaluation and the reason the
-# evaluation happens before the integration.
+# ## 目的
 #
-# ## Learning Objectives
+# 公共区块链记录每笔交易，因此在其他市场中属于商业秘密的数量，在这里都可以直接读取：每个借贷池、交易所和金库中存入了多少
+# 资金。将一条链上各协议的数值相加，就是**锁定总价值**；它是去中心化金融中最接近基本面数据的指标。
 #
-# After completing this notebook, you will be able to:
+# 这也是一个合适的案例，用来回答本章本节关心的问题：不是“这份数据集衡量什么”，而是“是否值得将它纳入分析”。本 Notebook
+# 检验一个直观假设——流入 DeFi 的资金会先于以太币价格上涨——并尝试对其进行测量。大部分工作最终是在确认现有数据能说明
+# 的内容有多有限；这正是诚实评估另类数据时常见的结果，也说明为什么要先评估，再考虑整合。
 #
-# - Define total value locked and say what it does and does not measure.
-# - Load a chain-level TVL history and a matched price series, and identify which of the two
-#   bounds the window you can study.
-# - Show a composition breakdown against the true total rather than against the subset you
-#   selected.
-# - Turn a level into momentum and regime features, and state the window each is measured over.
-# - Test whether a signal predicts a forward return, and correct the test for the overlap that
-#   forward returns create.
-# - Count the independent observations behind a result, and decide from that count whether the
-#   result can be acted on.
+# <a id="learning-objectives"></a>
 #
-# ## Prerequisites
+# ## 学习目标
 #
-# Both feeds are free and are cached locally by one downloader, so the notebook does no
-# network access:
+# 完成本 Notebook 后，你将能够：
+#
+# - 定义总锁定价值（TVL），并说明它能衡量什么、不能衡量什么。
+# - 加载链级 TVL 历史和相匹配的价格序列，并判断二者中哪一项决定可研究的时间窗口。
+# - 以真实总量为基准展示构成比例，而不是以所选子集为基准。
+# - 将指标水平转换为动量和状态特征，并说明各自使用的窗口。
+# - 检验信号能否预测前向收益，并校正前向收益窗口重叠造成的影响。
+# - 统计结果背后的独立观测数量，并据此判断结果是否足以支持行动。
+#
+# <a id="prerequisites"></a>
+#
+# ## 先决条件
+#
+# 两种数据源均可免费获取，并由同一个下载器缓存到本地，因此本 Notebook 不会访问网络：
 #
 # ```bash
 # python data/crypto/onchain/download.py --dataset defillama
 # python data/crypto/onchain/download.py --dataset coingecko
 # ```
 #
-# ## Cross-References
+# <a id="cross-references"></a>
 #
-# - **Related**: [`07_macro_data_alignment`](07_macro_data_alignment.ipynb) (the same publication-timing discipline on macro series)
-# - **Downstream**: [`11_defi_tvl_evaluation`](11_defi_tvl_evaluation.ipynb) (the full due-diligence framework applied to this dataset)
+# ## 交叉参考
 #
-# ## Key Concepts
+# - **相关内容**：[`07_macro_data_alignment`](07_macro_data_alignment.ipynb)（对宏观序列采用同样的发布日期校正规则）
+# - **下游**：[`11_defi_tvl_evaluation`](11_defi_tvl_evaluation.ipynb)（将完整尽职调查框架应用于这份数据集）
 #
-# - **Total value locked (TVL)**: the dollar value of the crypto assets deposited in a chain's
-#   decentralized finance protocols, valued at current prices.
-# - **Chain TVL**: that figure for one blockchain. **Protocol TVL** is the same for one
-#   application.
-# - **Forward return**: the return realized over a stated window *after* the date a signal is
-#   observed, which is the quantity a signal has to predict to be worth anything.
-# - **Overlapping windows**: consecutive forward returns computed over a window longer than the
-#   sampling interval share most of their days, so consecutive observations are not independent
-#   draws and a test that assumes they are overstates its own significance.
+# <a id="key-concepts"></a>
+#
+# ## 核心概念
+#
+# - **总锁定价值（TVL）**：按当前价格计算，存入某条链上去中心化金融协议的加密资产美元价值。
+# - **链 TVL**：单条区块链的总锁定价值。**协议 TVL** 则是单个应用的同类指标。
+# - **前向收益**：信号观测日*之后*某一指定窗口内实现的收益。信号必须能够预测这一数值才有意义。
+# - **重叠窗口**：若前向收益窗口长于采样间隔，相邻前向收益会共享大部分日期。因此，相邻观测并非独立抽样；假设它们独立的
+#   检验会夸大显著性。
 
 # %%
-"""On-Chain Fundamentals: DeFi TVL as Alternative Data - source and analyze DeFi TVL for crypto trading signals."""
+"""链上基本面：将 DeFi TVL 作为另类数据来源，分析其能否生成加密资产交易信号。"""
 
 import numpy as np
 import plotly.express as px
@@ -90,47 +88,45 @@ from data import load_coingecko_ohlcv, load_defillama_chain_tvl
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% [markdown]
-# The forward horizon is the setting that decides what is being tested. Thirty days asks whether
-# TVL predicts a month of ether returns, which is the horizon the conventional story is told at;
-# it is also what creates the overlap Part 6 has to correct for, since the series is daily.
+# 前向期限决定检验什么。30 天窗口用于检验 TVL 能否预测一个月的以太币收益，这是常见说法所采用的期限；由于该序列按日采样，
+# 这也会造成第 6 部分需要校正的窗口重叠。
 
 # %% tags=["parameters"]
-CHAINS = ["Ethereum", "Solana", "BSC", "Arbitrum"]  # the four largest by TVL
-FORWARD_DAYS = 30  # the return horizon the signal is tested against
-MOMENTUM_DAYS = 30  # the window TVL growth is measured over
-ZSCORE_DAYS = 90  # the window a TVL level is judged unusual against
-REGIME_Z = 1.0  # standard deviations from the mean that separate the three regimes
-RECENT_DAYS = 30  # the trailing window the composition breakdown averages over
+CHAINS = ["Ethereum", "Solana", "BSC", "Arbitrum"]  # TVL 规模最大的四条链
+FORWARD_DAYS = 30  # 检验信号的收益前向期限
+MOMENTUM_DAYS = 30  # 衡量 TVL 增长率的窗口
+ZSCORE_DAYS = 90  # 判断 TVL 水平是否异常的窗口
+REGIME_Z = 1.0  # 划分三种状态所用的均值标准差倍数
+RECENT_DAYS = 30  # 计算构成比例时使用的后向窗口
 
 # %% [markdown]
-# ## 1. What total value locked measures
+# <a id="1-what-total-value-locked-measures"></a>
 #
-# When someone deposits ether into a lending protocol, the deposit sits in a smart contract
-# whose balance anyone can read. TVL is the sum of those balances across a chain's protocols,
-# converted to dollars at current prices.
+# ## 1. 总锁定价值衡量什么
 #
-# Two properties follow from that definition and both matter for how the number can be read.
-# It is a **stock**, not a flow: it does not distinguish new capital arriving from existing
-# deposits appreciating, so a chain whose TVL doubled while its native token doubled has
-# attracted nothing. And it is **denominated in dollars while being held in crypto**, so it
-# falls when prices fall whether or not anyone withdrew.
+# 有人将以太币存入借贷协议时，存款会留在任何人都能读取余额的智能合约中。TVL 是一条链上各协议此类余额的总和，并按当前
+# 价格换算成美元。
 #
-# The conventional readings below are the ones a data vendor's pitch deck offers. They are
-# hypotheses, and Part 6 tests one of them.
+# 由此定义可以推出两个重要性质，都会影响对该数值的解读。第一，TVL 是**存量**而非流量：它无法区分新资金流入和既有存款
+# 升值。因此，如果某条链的原生代币价格翻倍、TVL 也翻倍，这并不表示吸引了新资金。第二，TVL **以美元计价，但底层资产以
+# 加密货币持有**：即使没有人提款，价格下跌也会使 TVL 下降。
 #
-# | Pattern | Conventional reading |
+# 下表列出数据供应商宣传材料中常见的解读。这些都只是待检验的假设，第 6 部分会检验其中一种。
+#
+# | 现象 | 常见解读 |
 # |---------|----------------------|
-# | TVL growing faster than the ether price | Capital arriving rather than deposits appreciating |
-# | TVL falling while the price holds | Capital leaving; risk appetite falling |
-# | A TVL spike | A new protocol or a yield opportunity pulling deposits in |
-# | A TVL collapse | An exploit, a cascade of liquidations, or a general panic |
+# | TVL 增长快于以太币价格 | 新资金流入，而非存款升值 |
+# | TVL 下跌但价格持稳 | 资金流出；风险偏好下降 |
+# | TVL 激增 | 新协议或收益机会吸引存款流入 |
+# | TVL 暴跌 | 遭到攻击、发生连锁清算或出现普遍恐慌 |
 
 # %% [markdown]
-# ## 2. The TVL history
+# <a id="2-the-tvl-history"></a>
 #
-# DeFi Llama publishes the series free and it goes back to the start of the sector. Seeing its
-# full length first matters, because the joined panel later in this notebook is a small fraction
-# of it and the reason is worth knowing before the results are read.
+# ## 2. TVL 历史
+#
+# DeFi Llama 免费发布该序列，数据可追溯到 DeFi 领域的早期。首先查看完整时间跨度很重要，因为本 Notebook 后续连接得到的
+# 面板仅覆盖其中很小一部分；在阅读结果前，先了解其原因。
 
 # %%
 total_tvl = (
@@ -141,11 +137,9 @@ print(f"History: {total_tvl['timestamp'].min()} to {total_tvl['timestamp'].max()
 print(f"Highest level reached: ${total_tvl['tvl_bn'].max():.0f}bn")
 
 # %% [markdown]
-# The cell below prints the landmarks the figure turns on. Each one after the peak exists only if
-# the snapshot runs past the one before it: the downloader fetches history up to today, so a
-# refresh landing on a new all-time high leaves nothing after the peak, and one landing on the
-# post-peak minimum leaves nothing after the trough. Both are ordinary snapshots rather than
-# errors, so the list is built conditionally.
+# 下方单元会打印图表所标注的关键日期。峰值之后的每个日期，只有当快照延续到该日期之后才会出现：下载器会获取截至今天的
+# 历史数据，因此若更新时正好创下历史新高，峰值之后便没有数据；若更新时恰好到达峰值后的最低点，谷值之后也没有数据。这两种
+# 都是正常快照而非错误，所以列表会根据数据有条件地生成。
 
 # %%
 _peak = total_tvl.filter(pl.col("tvl_bn") == pl.col("tvl_bn").max())
@@ -181,17 +175,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ### Which chains hold it
+# <a id="which-chains-hold-it"></a>
 #
-# Chain-level series let the total be decomposed. The chains loaded here are the largest, and the
-# breakdown below measures them against the **total** rather than against each other, so that
-# the share held by everything else is visible rather than assumed away.
+# ### 哪些链持有这些资产
 #
-# The residual bar is an aggregate over every chain not loaded separately, so it is reported
-# apart from the named chains rather than ranked among them as if it were one. Whenever the
-# chains loaded hold less than half the total between them the residual is the longest bar, and
-# ranking it alongside them would report an aggregate over hundreds of chains as though one
-# chain held the sector.
+# 链级序列可以拆分总量。这里加载的是规模最大的几条链；下方的构成比例以**总量**为基准，而不是让各链相互比较，从而能
+# 看见其他链所持份额，而不是把它们忽略掉。
+#
+# 残余项汇总了所有未单独加载的链，因此会与具名链分开报告，而不会像单独一条链那样与它们排序比较。若已加载链合计持有的
+# TVL 不到总量的一半，残余项就会是最长的柱；将它与各链并列排序，会让人误以为数百条链的汇总值属于一条链。
 
 # %%
 chain_tvl = {}
@@ -220,7 +212,7 @@ composition = pl.concat(
     ]
 ).with_columns(share=pl.col("tvl_bn") / recent_total)
 
-# The residual is reported apart from the named chains rather than ranked among them.
+# 残余项与具名链分开报告，不与它们一起排序。
 _named = composition.head(composition.height - 1).sort("share", descending=True)
 _residual = composition.row(-1, named=True)
 _top = _named.row(0, named=True)
@@ -252,23 +244,19 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The shares printed above are what the breakdown is for. Measuring against the published total
-# rather than against each other keeps the share held by chains outside the selection visible,
-# and the residual bar is how much of the sector the selection leaves out. Where one chain holds
-# more than every other bar combined, a "DeFi total" is mostly that chain's series, and a result
-# about the total is not a result about the sector.
+# 构成图的目的就是展示上方打印的份额。以已公布的总量而非各链之间的总和为基准，才能看见未入选链的份额；残余柱表示所选
+# 范围遗漏了多少 DeFi 市场。若某条链的 TVL 超过其他所有柱之和，那么“DeFi 总量”主要由该链的序列构成，关于总量的结果
+# 就不能代表整个领域。
 
 # %% [markdown]
-# ## 3. The price series, and what bounds the study
+# <a id="3-the-price-series-and-what-bounds-the-study"></a>
 #
-# Testing whether TVL predicts returns needs a price. CoinGecko's free tier serves the trailing
-# 365 days and no more, so the joined panel is one year long however far back the TVL series
-# reaches. That is not a detail: it is the constraint that decides what this notebook can
-# conclude, and Part 6 comes back to it.
+# ## 3. 价格序列及研究窗口的边界
 #
-# The free tier also appends a live intraday snapshot on top of the current day's midnight bar,
-# so the last calendar day can arrive twice. Collapsing to the most recent row per day is done
-# before anything joins to it.
+# 检验 TVL 能否预测收益，需要价格数据。CoinGecko 免费层最多提供过去 365 天的数据，因此无论 TVL 序列能追溯多远，连接后的
+# 面板都只有一年。这并非无关紧要的细节，而是决定本 Notebook 能得出什么结论的约束；第 6 部分会再次讨论。
+#
+# 免费层还会在当天午夜的日线之上附加实时日内快照，因此最后一个日历日可能出现两行。与其他数据连接前，会先按日保留最新一行。
 
 # %%
 eth = load_coingecko_ohlcv("ethereum").unique(subset="timestamp", keep="last", maintain_order=True)
@@ -311,7 +299,7 @@ fig.add_trace(
         y=panel["tvl_bn"],
         line=dict(color=COLORS["blue"]),
         fill="tozeroy",
-        fillcolor="rgba(10, 22, 40, 0.15)",  # translucent COLORS["blue"]
+        fillcolor="rgba(10, 22, 40, 0.15)",  # 半透明的 COLORS["blue"]
         name="TVL",
     ),
     row=1,
@@ -338,18 +326,17 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The correlation printed above is there because of what TVL is. It is a dollar value of crypto
-# holdings, so it follows the price of those holdings by construction rather than by any
-# relationship worth testing. A test of whether TVL predicts the price therefore has to work with
-# a quantity that is not the price again, which is why the features below are growth rates and
-# z-scores rather than levels.
+# 上方打印相关性，是因为 TVL 的定义决定了这种关系。TVL 是加密资产持仓的美元价值，因此它必然随这些资产的价格变化，并非
+# 由某种值得检验的关系造成。要检验 TVL 能否预测价格，就必须使用不再等同于价格本身的指标；因此下方特征采用增长率和
+# z-score，而不是水平值。
 
 # %% [markdown]
-# ## 4. Features
+# <a id="4-features"></a>
 #
-# Three quantities, each with the window it is measured over stated in its name. Growth over the
-# momentum window; the level as a z-score against a longer window, which is what makes "high" or
-# "low" mean something; and the regime label that z-score falls into.
+# ## 4. 特征
+#
+# 三种指标，各自的窗口都写在名称中：动量窗口内的增长率；相对于更长窗口计算的水平值 z-score，用来定义“高”或“低”；以及
+# 由该 z-score 所属区间确定的状态标签。
 
 # %%
 features = panel.with_columns(
@@ -358,9 +345,9 @@ features = panel.with_columns(
     tvl_zscore=(pl.col("tvl_bn") - pl.col("tvl_bn").rolling_mean(ZSCORE_DAYS))
     / pl.col("tvl_bn").rolling_std(ZSCORE_DAYS),
 ).with_columns(
-    # A row without a full z-score window is unclassified rather than neutral: pooling the
-    # warm-up into the middle band would put a hundred days of "no measurement" into a bucket
-    # the analysis then reads as a measurement.
+    # z-score 窗口尚未填满的行应标记为未分类，而非中性状态；若把预热期合并到中间区间，
+    # 就会将一百天的“无测量”放进一个
+    # 分析随后会当作有效测量来解读的区间。
     tvl_regime=pl.when(pl.col("tvl_zscore").is_null())
     .then(pl.lit(None, dtype=pl.String))
     .when(pl.col("tvl_zscore") > REGIME_Z)
@@ -372,13 +359,12 @@ features = panel.with_columns(
 features.select("timestamp", "tvl_bn", "tvl_growth", "tvl_zscore", "tvl_regime").tail(5)
 
 # %% [markdown]
-# ## 5. The forward return
+# <a id="5-the-forward-return"></a>
 #
-# The quantity a signal has to predict is the return *after* it is observed. It is computed
-# directly from the price at the two ends of the forward window rather than by shifting the
-# trailing return: the trailing return is measured over the momentum window, and shifting it by
-# the forward horizon only coincides with the forward return while those two settings happen to
-# be equal.
+# ## 5. 前向收益
+#
+# 信号必须预测的是观测日*之后*的收益。应直接用前向窗口两端的价格计算，而不是平移后向收益：后向收益按动量窗口计算，只有
+# 当动量窗口和前向期限恰好相等时，将它平移前向期限才会得到前向收益。
 
 # %%
 tested = features.with_columns(
@@ -389,11 +375,12 @@ print(f"Rows with both a signal and a forward return: {len(tested):,}")
 print(f"Signal dates: {tested['timestamp'].min()} to {tested['timestamp'].max()}")
 
 # %% [markdown]
-# ## 6. Testing the hypothesis, and counting the evidence
+# <a id="6-testing-the-hypothesis-and-counting-the-evidence"></a>
 #
-# The regime table is the obvious first cut: average the forward return within each regime and
-# compare. It is also where an alternative-data evaluation most often goes wrong, because the
-# table looks like evidence and is not yet.
+# ## 6. 检验假设并统计证据
+#
+# 最直接的初步检验是按状态计算前向收益均值并进行比较。但这也正是另类数据评估最容易出错的地方，因为表格看起来像证据，却
+# 还不是证据。
 
 # %%
 by_regime = (
@@ -409,16 +396,15 @@ by_regime = (
 by_regime
 
 # %% [markdown]
-# ### What those means are worth
+# <a id="what-those-means-are-worth"></a>
 #
-# A mean needs a standard error, and the usual one divides by the square root of the row count.
-# That is wrong here twice over: consecutive rows share a forward window, and a regime's days are
-# not one contiguous block whose dependence a simple divisor could describe.
+# ### 这些均值能说明什么
 #
-# The estimator that handles both is the same one the regression below uses. Regressing the
-# forward return on three regime indicators and no intercept recovers each regime's mean as a
-# coefficient, and a Newey-West covariance over the chronological daily sample gives each of them
-# a standard error that accounts for the overlap wherever it actually falls.
+# 均值需要标准误，常见算法是除以行数的平方根。但这里有两处问题：相邻行共享前向窗口；某个状态下的日期也不构成一个连续区段，
+# 无法用一个简单除数来描述其中的依赖关系。
+#
+# 能同时处理这两点的估计量，就是下方回归使用的那个。用三个状态指示变量回归前向收益且不设截距，各状态的均值就是对应系数；
+# 在按时间排列的日样本上使用 Newey-West 协方差，可以计算各系数的标准误，并在实际发生重叠的地方校正这种影响。
 
 # %%
 regimes = sorted(tested.drop_nulls("tvl_regime")["tvl_regime"].unique().to_list())
@@ -440,10 +426,8 @@ regime_means = pl.DataFrame(
 regime_means
 
 # %% [markdown]
-# Each t-statistic above tests one regime's mean against zero, which is not the question. The
-# hypothesis was that TVL predicts returns, and what that implies is a *difference* between the
-# regimes. Testing it means contrasting the coefficients under the same corrected covariance,
-# which the fitted model can do directly.
+# 上方每个 t 统计量都在检验某个状态的均值是否为零，但这并不是要回答的问题。假设是 TVL 能预测收益，这意味着各状态之间应有
+# *差异*。检验它需要在同一个校正后协方差矩阵下对系数进行对比，拟合后的模型可以直接完成这项检验。
 
 # %%
 contrasts = []
@@ -455,9 +439,9 @@ for left in range(len(regimes)):
         contrasts.append(
             {
                 "comparison": f"{regimes[left]} minus {regimes[right]}",
-                # `t_test` returns each of these as an array; ravel before converting, or numpy
-                # warns about turning an array into a scalar and the warning ships inside the
-                # executed notebook.
+                # `t_test` 将这些结果分别返回为数组；转换前应先调用 ravel，否则 numpy
+                # 会警告将数组转换为标量，而该警告会出现在
+                # 实际执行的 Notebook 输出中。
                 "difference": float(np.ravel(test.effect)[0]),
                 "standard_error": float(np.ravel(test.sd)[0]),
                 "t_statistic": float(np.ravel(test.tvalue)[0]),
@@ -487,23 +471,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown] tags=["results"]
-# Read the contrast table rather than the regime means. The hypothesis this section set out to
-# test is that TVL expansion precedes higher returns and contraction lower ones, so the quantity
-# that tests it is the contraction-against-expansion contrast, under the corrected covariance;
-# the estimates do not support it. The pattern across the three buckets is worth reading as well
-# as the statistics, because a bucket defined as carrying no signal is not where a monotonic
-# relationship in the z-score would put the extreme mean, in either direction. Noise partitioned
-# three ways is one explanation and this sample cannot separate it from another. The three
-# contrasts are also three tests on the handful of independent windows counted below, which is
-# not a setting in which one of them clearing a threshold means much.
+# 应查看对比检验表，而不是各状态的均值。本节要检验的假设是 TVL 扩张先于更高收益、收缩先于更低收益，因此检验量应是在校正
+# 后的协方差下，对比收缩状态与扩张状态；估计结果并不支持这一假设。除统计量外，也值得查看三个区间的整体模式：若定义为
+# “无信号”的区间呈现了极端均值，那么无论高低，这都不是 z-score 存在单调关系时应有的结果。一种解释是随机噪声被分成了
+# 三类，而当前样本无法将这种解释与其他解释区分开。下方统计的独立窗口数量很少，却要检验三个对比，因此其中某一项越过阈值
+# 并不能说明太多。
 #
-# ### The same question as a regression
+# <a id="the-same-question-as-a-regression"></a>
 #
-# The linear version is a regression of the forward return on TVL growth. Its uncorrected
-# t-statistic assumes each daily observation is an independent draw, which the overlap makes
-# false; the Newey-West correction widens the standard error by the amount of serial dependence
-# actually present, and the lag is set one short of the horizon because that is how far the
-# overlap reaches.
+# ### 用回归检验同一问题
+#
+# 线性检验是用 TVL 增长率回归前向收益。未校正的 t 统计量假设每天的观测都是独立抽样，而窗口重叠使这一假设不成立；
+# Newey-West 校正会根据实际存在的序列相关程度扩大标准误。滞后阶数设为比前向期限短一阶，因为重叠影响正好延伸这么远。
 
 # %%
 signal = tested["tvl_growth"].to_numpy()
@@ -522,39 +501,29 @@ print(f"t-statistic with the overlap corrected: {corrected.tvalues[1]:+.2f}")
 print(f"Independent thirty-day windows in the sample: {len(tested) / FORWARD_DAYS:.0f}")
 
 # %% [markdown] tags=["results"]
-# The count on the last line is what the section turns on. A year of daily observations of a
-# forward return spanning a month is a handful of independent windows, not a year of them, and a
-# sample that size cannot establish a relationship of this magnitude whatever the daily row count
-# suggests.
+# 本节的结论取决于最后一行的计数。一年的日度观测，如果每个前向收益跨越一个月，实际只有少数独立窗口，而不是整整一年的
+# 独立样本；无论日频行数看起来有多少，这样的样本规模都不足以证明强度如此的关系。
 #
-# **What binds is the price feed, not the TVL series.** DeFi Llama publishes the whole history of
-# the sector for free; the free price tier serves the trailing year. Extending the study needs a
-# longer price history, which the exchange feeds in Chapter 2 provide, and that is the change
-# that would make this question answerable rather than any refinement of the signal.
+# **限制因素是价格数据源，而不是 TVL 序列。**DeFi Llama 免费提供整个领域的完整历史；免费价格数据层只提供过去一年。要扩展
+# 研究，需要使用第 2 章交易所数据源提供的更长价格历史；这才是让问题能够得到回答的关键，而不是进一步修饰信号。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. Total value locked is a dollar-denominated stock of crypto assets, so it moves with the
-#    prices of those assets by construction. A test of whether it predicts price has to be built
-#    on growth or on a standardized level, never on the level itself.
-# 2. Show a composition against the true total. Four chains plotted against each other will
-#    always fill the chart, whatever share of the market they actually hold.
-# 3. Compute a forward return from the price at the two ends of the window. Shifting a trailing
-#    return only gives the forward return when the trailing window and the forward horizon are
-#    the same length, which makes the construction silently wrong the moment either is changed.
-# 4. A forward return sampled daily over a thirty-day horizon gives thirty overlapping views of
-#    each window, so the row count is not the sample size. Correct for that with a Newey-West
-#    covariance at a lag as long as the overlap, rather than by dividing the row count, which
-#    assumes a dependence structure the data need not have.
-# 5. A regime table with three buckets will always produce an ordering. Estimate the bucket means
-#    as coefficients on regime indicators under the same corrected covariance and put the
-#    standard errors on the chart. Then read the pattern as well as the statistics: where a
-#    bucket defined as "no signal" carries the extreme mean, that is what noise partitioned three
-#    ways looks like, whatever any one t-statistic says.
-# 6. The binding constraint on an alternative-data study is often not the alternative data. Here
-#    the free TVL history spans the whole sector and the free price history the trailing year, so
-#    the price feed decides what can be concluded.
+# ## 核心要点
 #
-# **Next**: [`11_defi_tvl_evaluation`](11_defi_tvl_evaluation.ipynb) applies the chapter's full
-# due-diligence framework - signal, quality, legal risk and cost - to this same dataset.
+# 1. TVL 是以美元计价的加密资产存量，因此按定义会随这些资产的价格变化。若要检验它能否预测价格，必须使用增长率或标准化
+#    后的水平值，不能直接使用水平值。
+# 2. 构成比例应以真实总量为基准。无论四条链实际占据多少市场份额，只要彼此比较，它们总会填满整张图。
+# 3. 根据窗口两端的价格计算前向收益。只有后向窗口和前向期限长度相同时，平移后向收益才会得到前向收益；只要其中一个设置
+#    改变，这种构造就会在不易察觉的情况下出错。
+# 4. 对一个 30 天前向期限按日采样，会让每个窗口出现 30 个相互重叠的视角，因此行数不等于样本量。应使用滞后长度覆盖重叠
+#    范围的 Newey-West 协方差进行校正，而不是直接除以行数；后者假设了数据未必满足的依赖结构。
+# 5. 将状态分为三个区间，总会排出某种顺序。应在同一校正协方差下，以状态指示变量为系数估计各区间均值，并在图中标出标准误。
+#    随后既要看统计量，也要看模式：若定义为“无信号”的区间承载了极端均值，这正是噪声被分成三类时可能出现的情况，不应只凭
+#    某个 t 统计量下结论。
+# 6. 另类数据研究的限制因素往往不在另类数据本身。这里免费的 TVL 历史覆盖整个领域，而免费价格历史只有过去一年，因此价格数据
+#    源决定了最终能得出什么结论。
+#
+# **下一步**：[`11_defi_tvl_evaluation`](11_defi_tvl_evaluation.ipynb) 将本章完整的尽职调查框架——信号、质量、法律风险和成本——
+# 应用于同一数据集。

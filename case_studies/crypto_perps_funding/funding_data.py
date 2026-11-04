@@ -1,4 +1,4 @@
-"""Official Binance USD-M perpetual funding-rate data for the crypto case study."""
+"""加密货币案例研究使用的 Binance USD-M 永续合约官方资金费率数据。"""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def download_funding_rates(
     output_path: Path = FUNDING_PATH,
     max_workers: int = 12,
 ) -> pl.DataFrame:
-    """Download monthly official funding settlements and atomically cache them."""
+    """下载官方月度资金费率结算数据，并以原子方式写入缓存。"""
     tasks = [(symbol, month) for symbol in symbols for month in _month_keys(start_date, end_date)]
     frames: list[pl.DataFrame] = []
     missing = 0
@@ -134,7 +134,7 @@ def load_funding_rates(
     end_date: str | None = None,
     path: Path = FUNDING_PATH,
 ) -> pl.DataFrame:
-    """Load official funding settlements with optional symbol and date filters."""
+    """加载官方资金费率结算数据，可选按 symbol 和日期筛选。"""
     if not path.exists():
         raise DataNotFoundError(
             dataset_name="Binance USD-M Perpetual Funding Rates",
@@ -153,13 +153,9 @@ def load_funding_rates(
 
 
 def funding_rates_for_prices(prices: pl.DataFrame) -> pl.DataFrame:
-    """Official funding settlements restricted to the exact keys ``prices`` covers.
+    """将官方资金费率结算数据限制在 ``prices`` 覆盖的精确键集合内。
 
-    The backtest charges funding against the position held at each settlement, so the
-    settlements a run is identified by have to be the ones its own price panel spans. A
-    holdout run slices a different window from the validation run it inherits its
-    configuration from, which is why this is derived from the frame rather than carried
-    across with the rest of the specification.
+    回测会在每次结算时对当时持有的仓位计入资金费率，因此标识某次运行所用的数据时，必须使用该运行自身价格面板覆盖的结算记录。留出集运行切取的窗口不同于其所继承配置的验证集运行，因此这些结算记录要从数据框推导，而不能随规格中的其他内容一并沿用。
     """
 
     def _day(value: object) -> str:

@@ -108,29 +108,26 @@ from scripts.registry_store_root import registry_store_root  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Read with the AST rather than a pattern. A regex has to guess the annotation and the
-# quoting, and both vary in the committed corpus: `cme_futures/09_dl_lstm.py` annotates
-# `str | None`, and `fx_pairs/11_causal_dml.py` wraps its JSON in parentheses across two
-# lines. A pattern that misses either reads the declaration as absent and reports nothing,
-# which is the failure this script exists to prevent, arriving inside the script itself.
+# 使用 AST 读取，而非模式匹配。正则表达式必须猜测类型注解和引号形式，而已提交语料中两者都不一致：
+# `cme_futures/09_dl_lstm.py` 注解为 `str | None`，`fx_pairs/11_causal_dml.py` 则将 JSON
+# 放在跨两行的括号内。若模式漏掉任一形式，就会将声明视为不存在，什么也不报告；
+# 本脚本要防止的失败便会出现在脚本自身内部。
 _POPULATION_NAME = "SUPERSEDES_POPULATION"
 _CAUSAL_NAME = "SUPERSEDES_CAUSAL"
 _SUPERSEDES_PREFIX = "SUPERSEDES"
 
-# Every `SUPERSEDES_*` constant, not the two that were named here first. The committed corpus
-# uses 24 distinct names - `SUPERSEDES_SETS`, `SUPERSEDES_CANDIDATE_SETS`,
-# `SUPERSEDES_MODEL_POPULATION`, `SUPERSEDES_COST_BACKTESTS` and 20 more - and reading two of
-# them is how `us_equities_panel` reported "0 declared literal(s); 0 stale" on 2026-09-11 while
-# `06_linear.py:124` declared two live ones. Keying on the prefix rather than a list is what
-# keeps the 25th name from being invisible the day it is written.
+# 读取每个 `SUPERSEDES_*` 常量，而非最初在此列出的两个。已提交语料使用了 24 个不同名称：
+# `SUPERSEDES_SETS`、`SUPERSEDES_CANDIDATE_SETS`、`SUPERSEDES_MODEL_POPULATION`、
+# `SUPERSEDES_COST_BACKTESTS` 及另外 20 个。仅仅读取其中两个，曾使 `us_equities_panel`
+# 在 2026-09-11 报告 "0 declared literal(s); 0 stale"，而 `06_linear.py:124` 实际声明了
+# 两个当前有效的值。以名称前缀而非清单为依据，才能让第 25 个名称在写入当天就被看到。
 #
-# The value is a string for a single lineage and a `dict[name, hash]` where one notebook freezes
-# several - and a dict is not an `ast.Constant`, so the old reader skipped every dict-valued
-# declaration in the corpus whatever it was called.
+# 对单条沿革，值为字符串；若一个 Notebook 冻结多条沿革，则为 `dict[name, hash]`。
+# 字典不是 `ast.Constant`，因此旧读取器跳过了语料中每个字典值声明，无论其名称是什么。
 
 
 def _declared_literals(source: str) -> dict[str, str | dict[str, str]]:
-    """The value assigned to each ``SUPERSEDES*`` name, whatever the assignment shape."""
+    """获取赋给每个 ``SUPERSEDES*`` 名称的值，不论赋值采用何种形式。"""
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -149,8 +146,8 @@ def _declared_literals(source: str) -> dict[str, str | dict[str, str]]:
             try:
                 value = ast.literal_eval(node.value)
             except (ValueError, SyntaxError):
-                # Built at runtime. Unreadable here and reported as such by the caller rather
-                # than guessed at, which is the same answer `_population_name` gives.
+                # 在运行时构建，此处无法读取；调用者应如实报告，而非猜测。
+                # 这与 `_population_name` 给出的答复相同。
                 continue
             if isinstance(value, str) or (
                 isinstance(value, dict)
@@ -161,26 +158,25 @@ def _declared_literals(source: str) -> dict[str, str | dict[str, str]]:
 
 
 def _declared_pairs(value: str | dict[str, str]) -> list[tuple[str | None, str]]:
-    """``(lineage name, hash)`` for a declaration, where a dict states its own names."""
+    """为声明返回 ``(lineage name, hash)``；字典声明会自行指定名称。"""
     if isinstance(value, dict):
         return [(name, h) for name, h in value.items() if h]
     return [(None, value)] if value else []
 
 
-# Every verdict this script can reach. Named once, because the corpus scan's allowlist was a
-# second copy of it and drifted: `undeclared` was added in #944 and never reached the test, which
-# skips wherever there is no registry - so the drift was invisible in CI by construction and the
-# scan asserted a status set two releases old on the one machine that runs it.
+# 本脚本可能给出的所有判定。只定义一次，因为语料扫描的允许列表曾是另一份副本，且发生了漂移：
+# #944 添加了 `undeclared`，却从未进入测试；测试会跳过没有 registry 的情况，
+# 因此这种漂移在 CI 中必然不可见，而扫描在唯一运行它的机器上仍断言两个发布版本之前的状态集合。
 STATUSES = (
-    "live",  # the declaration names the tip; a refit publishes over it
-    "intent",  # SUPERSEDES_LIVE: the lineage is named and the generation is looked up
-    "behind",  # names the generation the tip replaced; refused on a membership move
-    "stale",  # names no generation of a lineage that has one; refused
-    "superseded",  # causal only: no longer current, which an unchanged re-run is entitled to
-    "undeclared",  # a live generation no declaration in the case study names
-    "unresolved",  # in no lineage, and nothing here can say whether that is dead or first
-    "forked",  # two generations nothing supersedes; no defensible answer
-    "no-registry",  # a reader's clone
+    "live",  # 声明指向最新代次；重新拟合会在其上发布
+    "intent",  # SUPERSEDES_LIVE：指定沿革名称，再查找代次
+    "behind",  # 指向已被最新代次替代的代次；成员变化时被拒绝
+    "stale",  # 沿革已有代次，却未指向其中任何一个；被拒绝
+    "superseded",  # 仅用于因果：不再是当前身份，但未改动的重运行允许如此
+    "undeclared",  # 案例研究中没有任何声明指向的当前有效代次
+    "unresolved",  # 不属于任何沿革，此处无法判断它已失效还是首个代次
+    "forked",  # 两个代次都未被替代；没有可以辩护的唯一答案
+    "no-registry",  # 读者克隆的仓库
 )
 
 
@@ -192,32 +188,30 @@ class Finding:
     status: str
     detail: str
     parameter: str = _POPULATION_NAME
-    # The value to paste, where it can be determined: the current head, or "" for a genuine
-    # first generation. None means it could not be worked out and the author has to look.
+    # 若能确定，给出应粘贴的值：当前头部，或在确实为首个代次时给出 ""。
+    # None 表示无法确定，作者必须自行查看。
     remedy: str | None = None
-    # The label a per-label causal declaration named it under. A repair has to replace that
-    # entry in the mapping, not the whole declaration: `supersedes_for` rejects a bare hash
-    # from a notebook that fits several labels.
+    # 按标签的因果声明为它指定的标签。修复必须替换映射中的对应条目，而非整个声明：
+    # 对拟合多个标签的 Notebook，`supersedes_for` 会拒绝单独一个哈希。
     label: str | None = None
 
     @property
     def refused_at_the_freeze(self) -> bool:
-        """Whether ``create`` refuses this declaration on the run that moves its members.
+        """在改变成员的运行中，``create`` 是否会拒绝此声明。
 
-        Two statuses do, and reading only ``stale`` is how 19 of the corpus's 25 ``live``
-        verdicts were reported green while every one of them was a refusal. ``behind`` is the
-        common one: the literal names the generation the tip replaced, which the resolver offers
-        and ``create`` then rejects because it accepts the tip and nothing else.
+        有两种状态会被拒绝；只读取 ``stale``，曾使语料中 25 个 ``live`` 判定中的 19 个
+        被误报为通过，尽管它们全都会被拒绝。常见的是 ``behind``：
+        字面量指定被最新代次替代的代次，解析器会提供它，随后 ``create`` 却会拒绝，
+        因为它只接受最新代次。
         """
         return self.status in ("stale", "behind")
 
 
 def _intent_finding(case_study: str, notebook: str, parameter: str, name: str | None) -> Finding:
-    """A declaration that names the live generation instead of quoting a hash.
+    """通过名称指定当前有效代次，而非直接引用哈希的声明。
 
-    Nothing to classify and nothing that can decay. It is reported rather than dropped because
-    a name that appears nowhere in the output reads as a name nobody declared, which is the
-    absence this script exists to make visible.
+    无需分类，也不存在会失效的值。仍报告它而非丢弃，是因为若某个名称完全不出现在输出中，
+    看起来就像无人声明过它，而本脚本正是为了让这种缺失显现出来。
     """
     return Finding(
         case_study,
@@ -239,13 +233,12 @@ _POPULATION_NAME_ASSIGN = re.compile(
 
 
 def _population_name(source: str) -> str | None:
-    """The default population name, where the notebook states one as a literal.
+    """Notebook 以字面量指定的默认总体名称。
 
-    Deliberately partial. Most notebooks write `POPULATION_NAME or "a-literal"`, but some
-    build the name from an f-string over the label set or a module constant, and those
-    cannot be read without executing the notebook. A caller must treat `None` as "unknown",
-    never as "no generation exists" - reading it that way is how a name-keyed scan silently
-    skips a third of the corpus.
+    有意只解析部分情况。多数 Notebook 使用 `POPULATION_NAME or "a-literal"`，
+    但有些会根据标签集或模块常量用 f-string 构造名称，无法在不执行 Notebook 的情况下读取。
+    调用者必须将 `None` 视为“未知”，绝不能视为“不存在代次”；
+    按后一种方式理解，会使按名称扫描时静默跳过三分之一的语料。
     """
     match = _POPULATION_NAME_ASSIGN.search(source)
     return match.group(1) if match else None
@@ -255,12 +248,11 @@ def _registry_for(case_study: str, artifacts_root: Path) -> Path:
     return artifacts_root / case_study / "run_log" / "registry.db"
 
 
-# The two lineage tables a declared hash can live in. They have the same shape - a name, a
-# hash, and the hash it supersedes - and `candidate_set_supersedes` makes the same decision
-# about a candidate set that `population_supersedes` makes about a population: it offers the
-# declared hash when it is the head or what the head replaced, and withholds it otherwise
-# (`case_studies/research/comparison.py:112-123`). So one classifier serves both, and the
-# only thing that differs is which table to read.
+# 声明哈希可能所在的两张沿革表。它们的结构相同：名称、哈希及其替代的哈希。
+# `candidate_set_supersedes` 对候选集所作的判断，与 `population_supersedes` 对总体相同：
+# 若声明哈希是头部或被头部替代的代次，就提供它，否则扣下它
+# （`case_studies/research/comparison.py:112-123`）。因此两者共用一个分类器，
+# 唯一的区别是读取哪张表。
 _LINEAGES: tuple[tuple[str, str], ...] = (
     ("official_populations", "population_hash"),
     ("candidate_set_names", "set_hash"),
@@ -274,11 +266,10 @@ def _current_generation(
     table: str = "official_populations",
     hash_column: str = "population_hash",
 ) -> tuple[str, str | None] | None:
-    """The snapshot in force under *name*: the one nothing supersedes.
+    """*name* 下当前生效的快照：没有任何其他快照替代它。
 
-    The same rule as ``OfficialPopulation.one`` and ``CandidateSet.one``. A fork - two
-    snapshots nothing supersedes - has no defensible answer and is reported rather than
-    picked between.
+    规则与 ``OfficialPopulation.one`` 和 ``CandidateSet.one`` 相同。
+    若出现分叉，即两个都未被替代的快照，就没有可以辩护的唯一答案；应报告，而非任选其一。
     """
     rows = db.execute(
         f"SELECT {hash_column}, supersedes_hash FROM {table} WHERE name = ?",  # noqa: S608
@@ -294,12 +285,11 @@ def _current_generation(
 
 
 def _owning_lineage(db: sqlite3.Connection, declared: str) -> tuple[str, str, str] | None:
-    """``(table, hash column, name)`` for whichever lineage holds *declared*.
+    """为包含 *declared* 的沿革返回 ``(table, hash column, name)``。
 
-    Keyed on the hash rather than the name, which is the rule this whole script is built on:
-    the declaration's variable name does not say which lineage it belongs to, and on the
-    committed corpus the same file declares a population hash and a candidate-set hash under
-    two different ``SUPERSEDES_*`` names.
+    以哈希而非名称为键，这是整个脚本的基础规则：声明的变量名不能说明它属于哪条沿革。
+    在已提交的语料中，同一个文件会在两个不同的 ``SUPERSEDES_*`` 名称下，
+    分别声明总体哈希和候选集哈希。
     """
     for table, hash_column in _LINEAGES:
         try:
@@ -317,10 +307,10 @@ def _owning_lineage(db: sqlite3.Connection, declared: str) -> tuple[str, str, st
 
 
 def _declared_causal_hashes(literal: str) -> list[tuple[str, str | None]]:
-    """``(hash, label)`` for each hash a ``SUPERSEDES_CAUSAL`` declaration names.
+    """为 ``SUPERSEDES_CAUSAL`` 声明中的每个哈希返回 ``(hash, label)``。
 
-    A per-label declaration names its label, which is what lets a stale one be answered with
-    the identity to paste. A bare hash does not, and the label is only knowable from the run.
+    按标签声明时会指明标签，因此可以为失效声明给出应粘贴的身份。
+    单独一个哈希不会指明标签，此时只能从运行中获知标签。
     """
     text = literal.strip()
     if not text:
@@ -329,17 +319,17 @@ def _declared_causal_hashes(literal: str) -> list[tuple[str, str | None]]:
         try:
             mapping = json.loads(text)
         except json.JSONDecodeError:
-            # `supersedes_for` raises on this before the fit; nothing to resolve here.
+            # `supersedes_for` 会在拟合前为此抛出错误；此处无须解析。
             return []
         return [(str(v), str(k)) for k, v in mapping.items() if v]
     return [(text, None)]
 
 
 def _causal_remedy(db: sqlite3.Connection, label: str | None) -> str | None:
-    """The identity a stale causal declaration should name, where the label is known.
+    """标签已知时，失效因果声明应当指向的身份。
 
-    Exactly one current identity is an answer worth printing. None, or more than one, is not,
-    and guessing between them is how an author is sent to paste the wrong hash.
+    恰好只有一个当前身份时，才有值得打印的答案。没有或多于一个都不满足条件；
+    在多个身份之间猜测，会让作者粘贴错误的哈希。
     """
     if not label:
         return None
@@ -351,24 +341,21 @@ def _causal_remedy(db: sqlite3.Connection, label: str | None) -> str | None:
 
 
 def _check_causal(case_study: str, notebook: Path, registry: Path, literal: str) -> list[Finding]:
-    """Classify each hash a ``SUPERSEDES_CAUSAL`` declaration names.
+    """对 ``SUPERSEDES_CAUSAL`` 声明指定的每个哈希进行分类。
 
-    Only one verdict here is a failure, and the boundary is narrower than it first looks.
-    ``causal_supersedes`` offers the hash when it is a CURRENT identity for the label and
-    withholds it otherwise - and withholding is not automatically wrong. A notebook that
-    already published its successor and was left unchanged still declares the predecessor;
-    the hash is withheld, the runner resolves to the cached successor, and nothing fails.
-    Telling that author to "fix" the literal would send them to declare a hash that already
-    records theirs as its predecessor.
+    这里只有一种判定属于失败，边界比初看时更窄。当哈希是标签的当前身份时，
+    ``causal_supersedes`` 会提供它，否则扣下它；而扣下并不自动意味着有错。
+    一个已经发布后继结果且未再改动的 Notebook 仍会声明前驱：哈希被扣下，
+    运行器解析到已缓存的后继结果，没有任何失败。让作者“修复”这个字面量，
+    会让他们声明一个已经将原身份记录为前驱的哈希。
 
-    What cannot be right in any of those readings is a hash the registry has never held.
-    There is nothing to resolve to and nothing cached, so the write is refused after the DML
-    fit and every placebo refit. That is the only causal status this script fails on.
+    在这些解读下都不可能正确的，是 registry 从未保存过的哈希。
+    没有可解析到的目标，也没有缓存，因此在 DML 拟合和每次安慰剂重新拟合后，写入会被拒绝。
+    这是本脚本唯一会判为失败的因果状态。
 
-    Currency comes from ``current_causal_identities``, the resolver itself, rather than from
-    a supersedes-column scan here: it also excludes rows carrying an outdated identity
-    version and rows from a non-canonical tier, and a reimplementation that ignored either
-    would approve a hash the canonical notebook then withholds.
+    是否属于当前身份，由解析器本身 ``current_causal_identities`` 决定，
+    而非在此扫描 supersedes 列：解析器还会排除身份版本过时的记录和非规范层级的记录。
+    若重新实现时忽略任何一项，就会放行规范 Notebook 随后会扣下的哈希。
     """
     findings: list[Finding] = []
     for declared, declared_label in _declared_causal_hashes(literal):
@@ -390,11 +377,9 @@ def _check_causal(case_study: str, notebook: Path, registry: Path, literal: str)
                 "SELECT label FROM causal_runs WHERE causal_hash = ?", (declared,)
             ).fetchall()
             if not rows:
-                # Absent is not evidence on its own, exactly as on the population path: an
-                # empty or freshly reset `causal_runs` withholds the hash and registration
-                # accepts the first identity, so refusing here would block a valid first run.
-                # It is wrong only when a current identity already exists for the label this
-                # declaration names - and a bare declaration does not name one.
+                # 与总体路径相同，缺失本身并非证据：空的或刚重置的 `causal_runs` 会扣下哈希，
+                # 而注册会接受首个身份，因此在此拒绝会阻塞合法的首次运行。
+                # 只有当本声明指定的标签已存在当前身份时，它才有错；而单独的声明并不指定标签。
                 current_for_label = (
                     set(current_causal_identities(db, label=declared_label))
                     if declared_label
@@ -447,8 +432,8 @@ def _check_causal(case_study: str, notebook: Path, registry: Path, literal: str)
         if declared in current:
             status, detail = "live", f"a current causal identity for {label!r}"
         else:
-            # Reported, not failed. See the docstring: an unchanged re-run after a
-            # successful supersession looks exactly like this and is correct.
+            # 报告但不判失败。参见文档字符串：成功替代后未作改动的重运行，
+            # 正会呈现这种状态，而且是正确的。
             status, detail = (
                 "superseded",
                 f"no longer current for {label!r}; correct for an unchanged re-run, which "
@@ -466,17 +451,15 @@ def _check_lineage_literal(
     parameter: str,
     pairs: list[tuple[str | None, str]],
 ) -> list[Finding]:
-    """Classify a declared hash against whichever lineage table holds it.
+    """依据包含声明哈希的沿革表，对该哈希进行分类。
 
-    This is the population classifier applied to every other ``SUPERSEDES_*`` name, and the
-    verdicts are the same three because the resolver is the same: a hash that names the head
-    publishes over it, a hash that names what the head replaced resolves to the head, and
-    anything else is withheld and refused by ``create`` after the fit is paid for.
+    这里将总体分类器应用于其他每个 ``SUPERSEDES_*`` 名称。由于解析器相同，
+    判定也仍有三种：指向头部的哈希会在其上发布；指向被头部替代的代次的哈希会解析到头部；
+    其他哈希则会被扣下，并在付出拟合成本后由 ``create`` 拒绝。
 
-    A dict-valued declaration states the lineage name itself, which is strictly more than the
-    population path can read: when the hash is in no lineage at all, the name still says
-    whether a generation exists to supersede, so a dead hash can be answered with the head to
-    paste instead of being reported as unresolved.
+    值为字典的声明会自行指定沿革名称，这严格多于总体路径所能读取的信息：
+    即使哈希不属于任何沿革，名称仍能说明是否存在可被替代的代次，
+    因此可以为失效哈希给出应粘贴的头部，而不是报告为无法解析。
     """
     findings: list[Finding] = []
     if not registry.exists():
@@ -501,9 +484,8 @@ def _check_lineage_literal(
                 continue
             owner = _owning_lineage(db, declared)
             if owner is None:
-                # Absent is not evidence on its own - a reset or a reader's empty registry
-                # withholds the hash and `create` publishes generation one. It is wrong only
-                # when a generation already exists under the name this declaration states.
+                # 缺失本身并非证据：重置后的 registry 或读者的空 registry 会扣下哈希，
+                # 而 `create` 会发布首个代次。只有本声明指定的名称下已存在代次时，它才有错。
                 head = None
                 if name:
                     for table, hash_column in _LINEAGES:
@@ -578,7 +560,7 @@ def _check_lineage_literal(
                     )
                 )
                 continue
-            assert head is not None  # a hash we just found has at least its own row
+            assert head is not None  # 刚找到的哈希至少有其自身所在的一行
             tip, tip_supersedes = head
             remedy = None
             if declared == tip:
@@ -612,24 +594,22 @@ def _check_lineage_literal(
     return findings
 
 
-# A notebook that freezes a candidate set. Only these owe a declaration: a notebook that
-# reads one with `CandidateSet.one` is handed whatever generation is in force and supersedes
-# nothing.
+# 冻结候选集的 Notebook。只有这种 Notebook 需要声明：
+# 通过 `CandidateSet.one` 读取候选集的 Notebook 会获得当前生效的代次，不会替代任何内容。
 _FREEZES = re.compile(r"candidate_set_supersedes|CandidateSet\.create|\.freeze\(")
 
-# An f-string that could name a lineage, as a SQL LIKE pattern. `f"us-equities-{label}-linear-v1"`
-# becomes `us-equities-%-linear-v1`, which is what lets a static reader enumerate the sets a
-# notebook will freeze without executing it - the dict keys cannot do that, because the missing
-# declaration is exactly the entry that is not in the dict.
+# 将可能指定沿革名称的 f-string 转为 SQL LIKE 模式。`f"us-equities-{label}-linear-v1"`
+# 会变为 `us-equities-%-linear-v1`，使静态读取器无需执行 Notebook 就能枚举其将冻结的集合。
+# 字典键无法做到这一点，因为缺失的声明恰好就是字典中没有的条目。
 _MIN_TEMPLATE_LITERAL = 8
 
 
 def _freeze_templates(source: str) -> set[str]:
-    """LIKE patterns for the lineage names *source* builds, where they can be read.
+    """在可以读取的情况下，为 *source* 构造的沿革名称生成 LIKE 模式。
 
-    Degenerate templates are dropped rather than guessed at. `f"{a}-{b}"` becomes `%-%` and
-    matches every name in the table, which would attribute the whole registry to one notebook;
-    so a pattern needs real literal text and must not open with a wildcard.
+    丢弃退化模板，而非猜测。`f"{a}-{b}"` 会变成 `%-%`，匹配表中的每个名称，
+    从而把整个 registry 都归到一个 Notebook 下；因此，模式必须含有真正的字面文本，
+    且不能以通配符开头。
     """
     try:
         tree = ast.parse(source)
@@ -657,31 +637,29 @@ def _freeze_templates(source: str) -> set[str]:
 
 
 def _undeclared_heads(case_study: str, registry: Path, notebooks: list[Path]) -> list[Finding]:
-    """Live candidate-set generations that no declaration in this case study covers.
+    """本案例研究中没有任何声明覆盖的当前有效候选集代次。
 
-    This is the half that costs a fit, and it is not a stale-literal check. `us_equities_panel`
-    on 2026-09-10 declared `SUPERSEDES_SETS = {}` - nothing to classify, so every literal check
-    passes - and `06_linear` then ran 78 minutes of cold fit, 19.2 h of registered fit over 64
-    configs, and was refused at registration with `a changed candidate set named
-    'us-equities-fwd-ret-1d-linear-v1' must explicitly supersedes 454f73021f33`.
+    这是会浪费一次拟合的另一半问题，并非检查失效字面量。2026-09-10，
+    `us_equities_panel` 声明了 `SUPERSEDES_SETS = {}`，没有可分类内容，因此所有字面量检查都通过；
+    随后 `06_linear` 冷启动拟合运行了 78 分钟，64 个配置登记的拟合时长合计 19.2 小时，
+    却在注册时被拒绝，提示 `a changed candidate set named
+    'us-equities-fwd-ret-1d-linear-v1' must explicitly supersedes 454f73021f33`。
 
-    The condition is a live head existing NOW, not a name appearing in source. A first
-    generation must not be reported: before that run `fwd_ret_5d` and `fwd_ret_21d` had no
-    generation and declaring nothing for them was correct, and `create` refuses a first version
-    that claims to replace one. They have heads now, so the next run that moves their members
-    is refused unless they are declared.
+    条件是现在存在当前头部，而非名称出现在源代码中。不能报告首个代次：
+    在那次运行之前，`fwd_ret_5d` 和 `fwd_ret_21d` 都没有代次，不为它们声明任何内容是正确的，
+    而且 ``create`` 会拒绝声称要替代已有代次的首个版本。它们现在已有头部，
+    因此下次改变成员的运行会被拒绝，除非作出声明。
 
-    Coverage is by name OR by hash, because a string-valued declaration names no set and only
-    its hash can place it - the same reason this script keys on hashes everywhere else.
+    覆盖关系按名称或哈希判断，因为字符串值的声明不会指定集合名称，只能通过哈希定位；
+    这也是本脚本其他地方都以哈希为键的原因。
 
-    **A scalar ``SUPERSEDES_LIVE`` cannot be placed by either.** It states no name, and it is
-    not a hash, so a set declared through one - ``sp500_options/13_portfolio_management`` uses
-    three scalar parameters rather than a mapping - reads here as declared nowhere. Which of a
-    notebook's scalars covers which of the sets it freezes is decided at the call site, by the
-    ``name=`` each is passed, and no static reader can recover that. So such a head is still
-    reported, because inventing the coverage would let the expensive case through, but the
-    report says a sentinel was found rather than claiming nothing declares it. A mapping entry
-    needs none of this: its key IS the name, so ``{"the-set": "live"}`` covers by name.
+    **标量 ``SUPERSEDES_LIVE`` 无法由两者中的任何一个定位。**它既没有指定名称，也不是哈希，
+    因此通过它声明的集合在这里会被视为未声明：``sp500_options/13_portfolio_management``
+    就使用三个标量参数，而非一个映射。Notebook 的哪个标量覆盖哪个被冻结的集合，
+    由调用处传给它的 ``name=`` 决定，静态读取无法恢复这一关系。
+    所以仍会报告这种头部，因为凭空假定覆盖关系会放过代价高昂的情况；
+    但报告会说明找到了哨兵值，而不会声称没有任何声明。
+    映射条目无需这些处理：键本身就是名称，因此 ``{"the-set": "live"}`` 可按名称判定覆盖。
     """
     if not registry.exists():
         return []
@@ -709,7 +687,7 @@ def _undeclared_heads(case_study: str, registry: Path, notebooks: list[Path]) ->
         declared_names: set[str] = set()
         declared_hashes: set[str] = set()
         owners: dict[str, list[str]] = {}
-        # Notebooks carrying a scalar sentinel, which states intent without stating a name.
+        # 带有标量哨兵值的 Notebook；它声明意图，但不指定名称。
         sentinel_scalars: dict[str, list[str]] = {}
         for notebook in notebooks:
             source = notebook.read_text(encoding="utf-8", errors="ignore")
@@ -734,10 +712,9 @@ def _undeclared_heads(case_study: str, registry: Path, notebooks: list[Path]) ->
             if tip_supersedes and tip_supersedes in declared_hashes:
                 continue
             attributed = sorted(set(owners.get(name, [])))
-            # Attribution is an annotation, never the key. A name whose template no notebook
-            # states - `cme_futures` builds all eleven of its names as plain literals - is
-            # still a live head nothing declares, and reporting it under the case study is
-            # more useful than dropping it because the owner could not be worked out.
+            # 归属只是注释，绝不是键。即使没有 Notebook 指定某个名称的模板——`cme_futures`
+            # 的全部十一个名称都用普通字面量构建——它仍可能是未被声明的当前头部。
+            # 在案例研究下报告它，比因无法确定归属而将它丢弃更有用。
             if len(attributed) == 1:
                 notebook_name, where = attributed[0], f"{attributed[0]} freezes it"
             else:
@@ -749,9 +726,8 @@ def _undeclared_heads(case_study: str, registry: Path, notebooks: list[Path]) ->
                 )
             scalars = sorted({p for nb in attributed for p in sentinel_scalars.get(nb, [])})
             if scalars:
-                # A sentinel is present and cannot be placed. Say that rather than "no
-                # declaration names it", which is false, and rather than treating it as
-                # coverage, which would let the case this check exists for through.
+                # 存在哨兵值，但无法定位其覆盖对象。应如实说明，不能错误地声称“没有声明指定它”，
+                # 也不能将其视为已覆盖，否则就会放过本检查要捕捉的情况。
                 detail = (
                     f"{name!r} is live at {tip} and no declaration in this case study names it "
                     f"or its hash; {where}, and that notebook declares {', '.join(scalars)} = "
@@ -795,9 +771,9 @@ def check_case_study(case_study: str, *, repo_root: Path, artifacts_root: Path) 
         if causal and isinstance(causal, str):
             findings.extend(_check_causal(case_study, notebook, registry, causal))
 
-        # Every other `SUPERSEDES_*` name goes through the shared lineage classifier. The
-        # population one keeps its own branch below because it can fall back on
-        # `_population_name` to read the name out of the source when the hash is absent.
+        # 其他每个 `SUPERSEDES_*` 名称都经过共用的沿革分类器。
+        # 总体声明保留下方的独立分支，因为哈希缺失时，它可以回退到 `_population_name`，
+        # 从源代码中读取名称。
         for parameter, value in sorted(declared_by_name.items()):
             if parameter in (_CAUSAL_NAME, _POPULATION_NAME):
                 continue
@@ -812,12 +788,10 @@ def check_case_study(case_study: str, *, repo_root: Path, artifacts_root: Path) 
             continue
 
         if declared == SUPERSEDES_LIVE:
-            # The one declaration this script does not have to read a name for. Every other
-            # population verdict needs `_population_name`, which is deliberately partial - a
-            # name built from an f-string or a module constant cannot be read without executing
-            # the notebook, and that is what leaves five of the corpus's literals unresolvable.
-            # The sentinel is resolved at run time against the name the call site already holds,
-            # so there is nothing here to look up and nothing that can drift.
+            # 这是本脚本唯一不必读取名称的声明。其他每种总体判定都需要 `_population_name`，
+            # 而它有意只解析部分情况：用 f-string 或模块常量构建的名称，无法在不执行 Notebook 的情况下读取，
+            # 因此语料中有五个字面量无法解析。哨兵值在运行时按调用处已有的名称解析，
+            # 所以此处无须查找，也不存在会漂移的值。
             findings.append(_intent_finding(case_study, notebook.name, _POPULATION_NAME, None))
             continue
 
@@ -839,13 +813,11 @@ def check_case_study(case_study: str, *, repo_root: Path, artifacts_root: Path) 
                 "SELECT name FROM official_populations WHERE population_hash = ?", (declared,)
             ).fetchone()
             if row is None:
-                # An absent hash is not evidence on its own. `population_supersedes` withholds
-                # a hash it cannot place and `create` then publishes generation one, which is
-                # exactly right on a reset or freshly initialised registry - so failing here
-                # would block runs that succeed. The declaration is only wrong if a generation
-                # already exists under the name THIS notebook publishes under, which needs the
-                # name; where the name is an f-string or a module constant it cannot be read,
-                # and the honest answer is that this one could not be resolved.
+                # 哈希缺失本身并非证据。`population_supersedes` 会扣下无法定位的哈希，
+                # 随后 `create` 发布首个代次；对重置后或新初始化的 registry，这完全正确，
+                # 因此在此判失败会阻塞本能成功的运行。只有在本 Notebook 发布所用的名称下已存在代次时，
+                # 声明才有错，这需要获知名称；若名称是 f-string 或模块常量，就无法读取，
+                # 如实的答复应是此声明无法解析。
                 statically_named = _population_name(
                     notebook.read_text(encoding="utf-8", errors="ignore")
                 )
@@ -897,8 +869,8 @@ def check_case_study(case_study: str, *, repo_root: Path, artifacts_root: Path) 
                 )
                 continue
         except sqlite3.OperationalError as exc:
-            # A registry that predates the table is the reader's case again, not a stale
-            # literal. Anything else - a lock timeout, an I/O error - is not evidence.
+            # 早于该表的 registry 仍属于读者克隆仓库的情况，并非失效字面量。
+            # 其他情况——锁超时、I/O 错误——都不能作为证据。
             if "no such table" not in str(exc):
                 raise
             findings.append(Finding(case_study, notebook.name, declared, "no-registry", f"{exc}"))
@@ -906,7 +878,7 @@ def check_case_study(case_study: str, *, repo_root: Path, artifacts_root: Path) 
         finally:
             db.close()
 
-        assert head is not None  # a hash we just found has at least its own row
+        assert head is not None  # 刚找到的哈希至少有其自身所在的一行
         tip, tip_supersedes = head
         remedy = None
         if declared == tip:
@@ -950,34 +922,32 @@ def check_all(*, repo_root: Path, artifacts_root: Path, only: str | None = None)
 
 
 def default_artifacts_root() -> Path:
-    """The tree the registries actually live in, derived from a RESOLVED ``run_log``.
+    """从已解析的 ``run_log`` 推导 registry 实际所在的目录树。
 
-    Never a fixed absolute path, and never the unresolved checkout. This was a hardcoded
-    ``~/ml4t/artifacts/case_studies`` until 2026-10-19, which the 2026-09-24 storage
-    consolidation had deleted, so every run of this script reported ``no registry on disk``
-    for all nine case studies and signed off with the one line it exists to print:
-    ``0 live generation(s) declared nowhere``. What that cost, and why the root is derived
-    rather than chosen: :mod:`scripts.registry_store_root`.
+    绝不使用固定绝对路径，也不使用未经解析的检出目录。直到 2026-10-19，
+    此处仍硬编码为 ``~/ml4t/artifacts/case_studies``，而该目录已在 2026-09-24 的存储整合中删除。
+    因此本脚本每次运行都会对全部九个案例研究报告 ``no registry on disk``，
+    最后以它原本要给出的那一行结论收尾：``0 live generation(s) declared nowhere``。
+    其代价以及为何要推导而非指定根目录，见 :mod:`scripts.registry_store_root`。
     """
     return registry_store_root(REPO_ROOT)
 
 
 def undeclared_fix(finding: Finding) -> str:
-    """How to declare an undeclared generation, for a notebook that has already run.
+    """对于已经运行过的 Notebook，说明如何声明一个尚未声明的代次。
 
-    The launch-time form, not the source edit. Editing the notebook's SUPERSEDES_* mapping
-    declares the same thing, but every freezing notebook that has run is stamped, so the
-    edit returns STALE and owes a full re-render - costed at 44.15 h across the five
-    `us_equities_panel` notebooks that freeze the twelve live generations
-    (ml4t/agent-workspace#1175).
+    使用启动时参数，而非编辑源文件。编辑 Notebook 的 SUPERSEDES_* 映射会作出同样的声明，
+    但每个运行过的冻结 Notebook 都已有来源记录，因此编辑会使其返回 STALE，并需要完整重新生成。
+    对冻结十二个当前有效代次的五个 `us_equities_panel` Notebook，测得这一代价合计为 44.15 小时
+    （ml4t/agent-workspace#1175）。
 
-    `:json=` and not `-p`. Papermill's `-p` is scalar-only: `_resolve_type` returns
-    True/False/None/int/float and otherwise the bare string, so `-p SUPERSEDES_SETS
-    '{"x": "live"}'` injects a str and `SUPERSEDES_SETS.get(...)` raises AttributeError at
-    the freeze, after the fit - strictly worse than the re-render it was meant to avoid.
-    `nb-run.sh`'s `KEY:json=VALUE` passes a one-key YAML document (`papermill -y`), which
-    arrives as a mapping. The parameter is on `notebook_provenance.PRODUCTION_SAFE_PARAMETERS`,
-    so a run carrying it still publishes rather than going to a scratch copy.
+    使用 `:json=`，而非 `-p`。Papermill 的 `-p` 只支持标量：`_resolve_type` 返回
+    True/False/None/int/float，否则返回原始字符串。因此 `-p SUPERSEDES_SETS
+    '{"x": "live"}'` 注入的是 str，`SUPERSEDES_SETS.get(...)` 会在拟合后的冻结阶段
+    引发 AttributeError，比原本想避免的重新生成更糟。
+    `nb-run.sh` 的 `KEY:json=VALUE` 传入单键 YAML 文档（`papermill -y`），接收时得到映射。
+    该参数列于 `notebook_provenance.PRODUCTION_SAFE_PARAMETERS`，
+    因此带有它的运行仍会发布，而非写入临时副本。
     """
     declaration = json.dumps({finding.label: finding.remedy})
     return (
@@ -989,30 +959,28 @@ def undeclared_fix(finding: Finding) -> str:
     )
 
 
-# What `_undeclared_heads` records when it cannot attribute a generation to a notebook.
+# `_undeclared_heads` 无法确定某代次归属哪个 Notebook 时记录的值。
 _UNATTRIBUTED = "-"
 
 
 def launch_parameters(notebook_findings: Sequence[Finding]) -> list[str]:
-    """Every parameter ONE launch of one notebook needs, spelled as `nb-run.sh` takes them.
+    """列出单个 Notebook 一次启动所需的全部参数，采用 `nb-run.sh` 接受的形式。
 
-    Per-finding fix lines are wrong for any notebook that owes more than one entry, and
-    most that owe any owe two. Papermill injects a parameter by REPLACING the notebook's
-    binding, so a launch carrying `SUPERSEDES_SETS:json='{"a": "live"}'` drops every other
-    key the notebook declared, and each of those becomes undeclared - refused at the same
-    freeze the fix was meant to clear, after the same fit.
+    对任何需要补充多个条目的 Notebook，逐条发现给出的修复行都是错误的；
+    大多数需要补充条目的 Notebook 都缺两项。Papermill 通过替换 Notebook 的绑定来注入参数，
+    因此带有 `SUPERSEDES_SETS:json='{"a": "live"}'` 的启动会丢掉 Notebook 声明的所有其他键，
+    使它们都变为未声明，于是又在相同拟合之后、同一个本想修复的冻结阶段遭到拒绝。
 
-    Measured against `us_equities_panel` on 2026-09-14: `07_gbm` owes six `SUPERSEDES_SETS`
-    entries (two behind, four undeclared) plus the scalar `SUPERSEDES_POPULATION`, and
-    `08_tabular_dl`, `09_dl_nlinear`, `10_dl_lstm`, `13a_pca` and `13b_ipca` owe two each.
-    Following the one-key lines literally leaves every one of them carrying a single key.
+    2026-09-14 对 `us_equities_panel` 的实测显示：`07_gbm` 需要六个 `SUPERSEDES_SETS`
+    条目（两个落后于头部、四个未声明），以及标量 `SUPERSEDES_POPULATION`；
+    `08_tabular_dl`、`09_dl_nlinear`、`10_dl_lstm`、`13a_pca` 和 `13b_ipca` 各需要两个条目。
+    若逐字照着单键修复行操作，每个 Notebook 最后都只带有一个键。
 
-    A mapping carries every key the notebook declares, not only the refused ones, for the
-    same reason. `"live"` is the right value for a key that is already current too: it
-    resolves to the tip, which is what that key already names.
+    出于同样原因，映射应带有 Notebook 声明的每个键，而非仅包含被拒绝的键。
+    对已经是当前代次的键，`"live"` 也是正确值：它解析到最新代次，正是该键已经指向的目标。
 
-    `SUPERSEDES_CAUSAL` is excluded. `causal_supersedes` offers a declaration only when it
-    is a current causal identity, so the sentinel is never one and is always withheld.
+    排除 `SUPERSEDES_CAUSAL`。`causal_supersedes` 只有在声明是当前因果身份时才提供它，
+    而哨兵值从来不属于这种身份，因此总会被扣下。
     """
     by_parameter: dict[str, list[Finding]] = {}
     for finding in notebook_findings:
@@ -1035,20 +1003,18 @@ def launch_line(case_study: str, notebook: str, parameters: Sequence[str]) -> st
 
 
 def _print_launch_lines(findings: Sequence[Finding], stream) -> None:
-    """One runnable command per notebook that owes anything, after the per-finding detail.
+    """在逐项发现详情之后，为每个需要补充声明的 Notebook 提供一条可运行命令。
 
-    The per-finding lines say what is wrong with one entry. This says what to type, and it
-    is not the concatenation of those lines: a notebook owing several entries needs them in
-    ONE mapping, because papermill replaces the notebook's binding rather than merging into
-    it. `launch_parameters` explains the measurement.
+    逐项修复行说明单个条目哪里有问题；这里说明应输入什么，而且并非简单拼接那些行：
+    需要补充多个条目的 Notebook 必须把它们放在一个映射中，
+    因为 Papermill 会替换 Notebook 的绑定，而非合并进去。`launch_parameters` 解释了实测情况。
     """
     owing: dict[tuple[str, str], list[Finding]] = {}
     for finding in findings:
         if finding.notebook == _UNATTRIBUTED:
-            # `_undeclared_heads` writes this when it cannot say which notebook freezes a
-            # generation. There is no launch to name, and pooling such findings under one
-            # command would put entries from different notebooks in one mapping. Their
-            # per-finding detail still prints; only the command is withheld.
+            # `_undeclared_heads` 无法确定哪个 Notebook 冻结某代次时会写入此值。
+            # 此时无法指定启动命令；将这类发现汇总到一条命令中，会把来自不同 Notebook 的条目放进同一个映射。
+            # 仍打印逐项发现详情，只是不提供命令。
             continue
         owing.setdefault((finding.case_study, finding.notebook), []).append(finding)
     lines = []
@@ -1121,9 +1087,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.notebook:
-        # Refuse a stem the case study does not hold rather than scoping to nothing. A typo
-        # would otherwise leave every finding non-fatal and report the green it did not earn,
-        # which is the shape of defect this checker exists to catch.
+        # 若案例研究中不存在指定的文件主名，则拒绝，而非将范围限定为空。
+        # 否则，拼写错误会使所有发现都不构成失败，并报告未经验证的通过，
+        # 这正是本检查器要捕捉的缺陷。
         directory = REPO_ROOT / "case_studies" / args.case_study
         if not (directory / f"{args.notebook}.py").is_file():
             parser.error(f"no case_studies/{args.case_study}/{args.notebook}.py to scope to")
@@ -1149,10 +1115,9 @@ def main(argv: list[str] | None = None) -> int:
 
     refused = [f for f in findings if f.refused_at_the_freeze]
     if args.notebook:
-        # Reported either way; only the exit status narrows. A sibling's refused literal is
-        # real - it fails the run that freezes ITS members - and the person queueing a chain
-        # is the one for whom fixing it is free, so saying nothing would waste the only cheap
-        # moment. It just does not fail this notebook.
+        # 无论如何都报告，只缩小会影响退出状态的范围。同目录其他 Notebook 中被拒绝的字面量是真实问题，
+        # 会使冻结其成员的运行失败；对正在安排运行链的人，此时修复无需额外运行成本，
+        # 因此不报告就会错过唯一的低成本时机。它只是不导致本 Notebook 失败。
         stale = [f for f in refused if f.notebook == f"{args.notebook}.py"]
         siblings = [f for f in refused if f not in stale]
     else:
@@ -1171,10 +1136,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {finding.notebook}  {finding.declared}  ({finding.status})", file=sys.stderr)
 
     if undeclared:
-        # The expensive one. A stale literal at least tells the reader a lineage exists; an
-        # absent declaration reads as "nothing to check" and every literal check passes, which
-        # is how `us_equities_panel/06_linear` reached registration having already paid for
-        # 19.2 h of registered fit.
+        # 这是代价高昂的情况。失效字面量至少让读者知道沿革存在；缺失声明却看起来像“无须检查”，
+        # 每项字面量检查都会通过，因此 `us_equities_panel/06_linear` 到注册时
+        # 已经付出了登记时长合计 19.2 小时的拟合成本。
         print(
             f"\n{len(undeclared)} live candidate-set generation(s) that no declaration names. "
             "Each is refused at the freeze - after the fit - on the next run that moves its "
@@ -1190,8 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     for finding in unresolved:
-        # Warned, never blocked. Refusing on "I could not resolve this" would be the check
-        # asserting knowledge it does not have.
+        # 警告，但绝不阻塞。因“我无法解析”而拒绝，就等于检查器声称知道它并不知道的事实。
         print(
             f"\nUNRESOLVED case_studies/{finding.case_study}/{finding.notebook}\n"
             f"      {finding.parameter} = {finding.declared!r}\n"
@@ -1199,14 +1162,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    # Printed before the first early return, so every path that refuses a run also says
-    # what to type. `--require-declarations` returns two lines down and used to return
-    # without it, which is the path that most needs it: it is the one that stops a chain.
-    # The refused-literal block below prints them last, where they read best, but it is
-    # reached only when there are refused literals and `--allow-stale-supersedes` was not
-    # passed - and `--require-declarations` returns above it. Every other path that owes a
-    # command prints one here instead, including the undeclared-only warning, which refuses
-    # nothing and is exactly when a reader can act on it cheaply.
+    # 在第一个提前返回之前打印，使每条拒绝运行的路径都说明应输入什么。
+    # `--require-declarations` 在下方两行处返回，过去未打印就返回；
+    # 这却是最需要命令的路径，因为它会阻断运行链。下方处理被拒绝字面量的区块
+    # 在末尾打印命令，便于阅读；但只有存在被拒绝的字面量且未传入 `--allow-stale-supersedes`
+    # 时才会到达该区块，而 `--require-declarations` 在它之前就返回。
+    # 其他所有需要提供命令的路径都在这里打印，包括仅有未声明项的警告；
+    # 该警告不拒绝任何运行，此时也正是读者能以低成本处理问题的时候。
     returns_above_the_stale_block = bool(undeclared) and args.require_declarations
     stale_block_prints_them = (
         bool(stale) and not args.allow_stale_supersedes and not returns_above_the_stale_block
@@ -1224,10 +1186,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if stale and not args.allow_stale_supersedes:
-        # Addressed to the person about to queue a chain, because that is the only person for
-        # whom this is free. Editing the literal makes the paired .ipynb stale, and the only
-        # sanctioned way to commit that drops its outputs - a live render lost, unless a run
-        # is coming anyway. Theirs is.
+        # 面向即将安排运行链的人，因为只有此时处理无需额外运行成本。编辑字面量会使配对的 .ipynb 过时，
+        # 而唯一被允许的提交方式会丢弃其输出，导致一次实际生成的结果丢失，除非本来就要重新运行。
+        # 对此人而言，正是如此。
         print(
             "\nA refused literal does not make any committed output wrong, and it does not "
             "fail every run: an unchanged re-run returns the published population without "
@@ -1237,9 +1198,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         for finding in stale:
             if finding.remedy and finding.label:
-                # A per-label declaration is a mapping and the notebook fits several labels,
-                # so `supersedes_for` rejects a bare hash. Replacing the whole declaration
-                # with the remedy would break the run this message is trying to save.
+                # 按标签声明采用映射，而且 Notebook 会拟合多个标签，因此 `supersedes_for` 会拒绝单独一个哈希。
+                # 若用修复值替换整个声明，就会破坏本提示原本要挽救的运行。
                 fix = (
                     f"replace the {finding.label!r} entry in the mapping with "
                     f'"{finding.remedy}", leaving the other entries as they are'
@@ -1257,11 +1217,10 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         if any(f.parameter != _CAUSAL_NAME for f in stale):
-            # Addressed only to the lineage declarations. `causal_supersedes` resolves against
-            # `current_causal_identities` and offers the declaration only when it is one of
-            # them, so the sentinel is never a current identity and is always withheld - a
-            # reader who pasted it there would be refused after the DML fit and every placebo
-            # refit, which is the expense this message exists to prevent.
+            # 只针对沿革声明。`causal_supersedes` 根据 `current_causal_identities` 解析，
+            # 只有声明属于其中一个身份时才提供它；因此哨兵值从来不是当前身份，总会被扣下。
+            # 读者若将它粘贴到那里，会在 DML 拟合和每次安慰剂重新拟合之后被拒绝，
+            # 这正是本提示要避免的代价。
             print(
                 '\nFor the population and candidate-set declarations, paste "live" rather '
                 "than the hash. A hash is a quotation of a value the registry moves on every "

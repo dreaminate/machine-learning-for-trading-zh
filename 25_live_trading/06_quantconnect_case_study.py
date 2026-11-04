@@ -14,46 +14,43 @@
 # ---
 
 # %% [markdown]
-# # QuantConnect Deployment: Prediction Export Bridge
+# <a id="quantconnect-deployment-prediction-export-bridge"></a>
 #
-# **Docker image**: `ml4t`
+# # QuantConnect 部署：预测导出桥接
 #
-# **Book Reference**: Chapter 25, Section 25.4 (QuantConnect and managed platforms)
+# **Docker 镜像**：`ml4t`
 #
-# A managed platform will run a backtest and route orders, and will not run this book's feature
-# pipeline. Reimplementing that pipeline inside the platform's language is a second
-# implementation of the thing
-# [`01_unified_framework_demo`](01_unified_framework_demo.ipynb) spent its whole length arguing
-# against having.
+# **书中对应内容**：第 25 章第 25.4 节（QuantConnect 与托管平台）
 #
-# The way out is to move the boundary. The model stays here and its output crosses over: a file
-# of predictions, one score per symbol per date, which the platform reads and turns into a
-# portfolio. What runs on the platform is then a few dozen lines of position rules with no
-# inference in it, and what changes when a threshold moves is a backtest rather than a retrain.
+# 托管平台可以运行回测并路由订单，但不会运行本书的特征流水线。若使用平台支持的语言重新实现该流水线，
+# 就会产生第二套实现，而 [`01_unified_framework_demo`](01_unified_framework_demo.ipynb) 整篇讨论的正是
+# 为什么应避免这样做。
 #
-# The cost is that the platform can only trade dates the file covers, so a live deployment needs
-# a job that keeps writing it. This notebook builds the export and the algorithm that consumes
-# it, and states where each pattern gives out.
+# 解决办法是移动系统边界。模型留在本地，只将输出传到平台：每个日期、每个代码对应一个评分的预测文件，
+# 平台读取后再构建投资组合。平台上运行的内容就只是几十行仓位规则，不包含推理；改变阈值后只需重新
+# 回测，而不必重新训练。
 #
-# **Learning Objectives**
-# - Export a model's predictions into a file an external platform can read, with the provenance
-#   needed to say which run produced it
-# - Read a platform algorithm that holds portfolio rules and no inference
-# - Say when precomputed predictions are the right boundary and when inline inference is
+# 代价是平台只能交易文件覆盖的日期，因此实盘部署需要持续生成预测文件的任务。本 Notebook 构建导出
+# 文件及其读取算法，并说明这种模式在哪些情况下不再适用。
 #
-# **Prerequisites**: the ETFs case study, which produced the predictions exported here, and
-# [`01_unified_framework_demo`](01_unified_framework_demo.ipynb) for the self-hosted
-# alternative.
+# **学习目标**
+# - 将模型预测导出为外部平台可读取的文件，并保留说明其来源运行所需的信息。
+# - 阅读一个只包含投资组合规则、不执行推理的平台算法。
+# - 判断何时适合使用预计算预测作为边界，何时应采用平台内推理。
+#
+# **前置条件**：ETF 案例研究（生成此处导出的预测），以及自托管替代方案
+# [`01_unified_framework_demo`](01_unified_framework_demo.ipynb)。
 
 # %% [markdown]
-# ## 1. Load Predictions from the ETFs Pipeline
+# <a id="1-load-predictions-from-the-etfs-pipeline"></a>
 #
-# The ETFs case study's registry holds every training run, every prediction set and every
-# backtest the case study produced. Exporting from it means first answering which of them to
-# export, and doing that reproducibly.
+# ## 1. 从 ETF 流水线加载预测
+#
+# ETF 案例研究的注册表保存了所有训练运行、预测集和回测结果。从中导出预测前，首先需要决定导出哪一组，
+# 并确保选择过程可复现。
 
 # %%
-"""Export ML predictions for consumption by LEAN algorithms."""
+"""导出供 LEAN 算法读取的机器学习预测。"""
 
 import hashlib
 import json
@@ -68,23 +65,21 @@ from utils.paths import display_path, get_case_study_dir, get_output_dir, regist
 from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# `PREDICTION_THRESHOLD` is the predicted return above which a name is held long. Zero means
-# every positive forecast is a candidate, which is the widest the portfolio can be, and the two
-# figures below show what moving it does to breadth.
+# ## 设置
 #
-# The two pins are what make this export reproducible. `EXPECTED_TRAINING_HASH` names the
-# configuration the registry query below is expected to select, and `EXPECTED_PREDICTIONS_SHA256`
-# is the digest of the prediction file that configuration produced. Together they say: this run
-# exported exactly the bytes that run exported.
+# `PREDICTION_THRESHOLD` 是持有某代码多头所需的预测收益下限。设为零时，所有正预测都可作为候选，
+# 股票池范围最大；下方两张图会展示调整阈值对持仓广度的影响。
 #
-# The registry file itself is deliberately not pinned. It accumulates a row for every run in the
-# case study, so its digest moves whenever anything is added to it, whether or not the selection
-# moves. A whole-file pin would therefore fail on runs that export exactly the right predictions,
-# which is the worst kind of check: one that fires when nothing is wrong. Setting either pin to
-# `None` reports the observed value instead of asserting it, which is what to do when the case
-# study is deliberately re-promoted.
+# 两个固定值使该导出过程可复现。`EXPECTED_TRAINING_HASH` 指定下方注册表查询应选中的配置，
+# `EXPECTED_PREDICTIONS_SHA256` 则是该配置生成的预测文件摘要。二者共同确认：本次运行导出的字节与
+# 指定运行完全一致。
+#
+# 注册表文件本身有意不固定。它会为案例研究中的每次运行累积一行，因此每增加内容，摘要都会变化，即使
+# 导出选择并未改变。固定整个文件会导致正确导出预测的运行也失败，这是最糟糕的一类检查：实际没有问题，
+# 却触发错误。若要有意重新提升案例研究配置，可将任一固定值设为 `None`，以报告观测值而非断言其等于
+# 特定值。
 
 # %% tags=["parameters"]
 PREDICTION_THRESHOLD = 0.0
@@ -94,12 +89,11 @@ EXPORT_PATH = get_output_dir(25, "quantconnect_export") / "ml4t_qc_predictions.j
 
 
 # %% [markdown]
-# The registry is opened read-only by `mode=ro`. `immutable=1` is a separate promise - that the
-# database cannot change while it is open, which lets SQLite skip locking and WAL recovery - and
-# an immutable read of a database with an uncheckpointed write-ahead log sees the pre-WAL main
-# file: a stale configuration selected silently, or a table that appears not to exist. The
-# promise holds for a downloaded artifact bundle, whose tree is left unwritable, and not for a
-# live case directory a sweep may be writing. `registry_readonly_uri` decides from the directory.
+# 注册表通过 `mode=ro` 以只读方式打开。`immutable=1` 是另一项承诺：数据库打开期间不会发生变化，因此
+# SQLite 可以跳过锁定和 WAL 恢复。但若数据库包含尚未检查点化的预写日志，以不可变方式读取就会看到
+# WAL 之前的主文件，可能静默选择过时配置，或显示某张表不存在。对于下载的产物包（其目录树不可写），
+# 这一承诺成立；对于可能正在被参数搜索写入的实时案例目录，则不成立。`registry_readonly_uri` 会根据
+# 目录状态作出判断。
 
 # %%
 case_study_dir = get_case_study_dir("etfs")
@@ -191,27 +185,24 @@ print(f"  Symbols: {n_symbols}")
 predictions.head(10)
 
 # %% [markdown]
-# The exported rows are the **holdout** predictions, not the validation ones, and that choice is
-# the whole point of the export. Validation predictions were used to choose this configuration
-# over the others, so a backtest on them measures the selection as much as the model. The holdout
-# window was not read during selection, which is what makes a deployment backtest on it worth
-# running. Each row is one model's out-of-sample score for one symbol on one date.
+# 导出的行是**留出集**预测，而非验证集预测；这正是导出的核心意义。验证集预测已用于从多个配置中选出
+# 当前配置，因此基于验证集回测同时衡量了选择过程和模型本身。选择过程中没有查看留出窗口，因此在留出集上
+# 进行部署回测才有意义。每行对应一个日期、一个代码和一个模型样本外评分。
 #
-# Freezing those scores into a file is what separates the two loops. Thresholds, position limits
-# and rebalance cadence can be changed on the platform against an unchanged prediction file, so
-# a portfolio-rule experiment costs a backtest rather than a retrain.
+# 将这些评分冻结到文件中，就能分离两条流程。在不改变预测文件的情况下，可以在平台上调整阈值、仓位限制
+# 和再平衡频率，因此投资组合规则实验只需重新回测，而无需重新训练。
 
 # %% [markdown]
-# ## 2. Export as QuantConnect-Compatible JSON
+# <a id="2-export-as-quantconnect-compatible-json"></a>
 #
-# QuantConnect's Object Store accepts JSON. We format predictions to match the
-# pattern used in the
-# [illustrative QuantConnect project](https://www.quantconnect.cloud/backtest/37075c225715df9ef4477dc748b1cbf7/?theme=darkly)
-# (account access may be required):
-# one entry per date, each containing a symbol-to-prediction mapping.
+# ## 2. 导出为兼容 QuantConnect 的 JSON
+#
+# QuantConnect 的 Object Store 接受 JSON。我们会按照
+# [QuantConnect 示例项目](https://www.quantconnect.cloud/backtest/37075c225715df9ef4477dc748b1cbf7/?theme=darkly)
+# 使用的模式格式化预测（可能需要账户权限）：每个日期一条记录，每条记录中包含代码到预测值的映射。
 
 # %%
-# Group by date and create QC-compatible JSON
+# 按日期分组，并生成兼容 QC 的 JSON
 date_groups = (
     predictions.sort("timestamp")
     .group_by("timestamp")
@@ -244,7 +235,7 @@ print(
 )
 
 # %%
-# Show sample entry
+# 展示一条示例记录
 sample = qc_predictions[-1]
 sample_symbols = dict(list(sample["prediction_by_symbol"].items())[:5])
 print(f"\nSample entry ({sample['date']}):")
@@ -253,11 +244,10 @@ for symbol, pred in sample_symbols.items():
     print(f"  {symbol}: {pred:+.4f} ({direction})")
 
 # %% [markdown]
-# **Finding**: Each date entry maps symbols to predictions. Positive predictions
-# become long candidates; the threshold determines which make it into the portfolio.
+# **发现**：每个日期条目都会将代码映射到预测值。正预测会成为多头候选；阈值决定哪些候选进入投资组合。
 
 # %%
-# Write to disk
+# 写入磁盘
 json_str = json.dumps(qc_predictions, indent=2)
 EXPORT_PATH.write_text(json_str)
 
@@ -267,29 +257,29 @@ print(f"  File size: {file_size_kb:.0f} KB")
 print(f"  Entries: {len(qc_predictions)} dates")
 
 # %% [markdown]
-# **Finding**: The full prediction history exports to a compact JSON file. On
-# QuantConnect, this would be uploaded to the Object Store via
-# `qb.object_store.save('research-to-backtest-factors.json', json_str)` in a
-# Research Notebook, using the same filename the LEAN algorithm reads in Section 3.
+# **发现**：完整预测历史可以导出到一个紧凑的 JSON 文件。在 QuantConnect 上，可在 Research Notebook 中
+# 通过 `qb.object_store.save('research-to-backtest-factors.json', json_str)` 将其上传到 Object Store，
+# 并使用第 3 节 LEAN 算法读取的相同文件名。
 #
-# **Trading implication**: Small file sizes mean fast iteration. Changing the
-# threshold or adding a risk filter does not require re-uploading predictions.
+# **交易含义**：文件较小意味着迭代速度快。调整阈值或增加风险筛选器，无需重新上传预测。
 
 # %% [markdown]
-# ## 3. The LEAN Algorithm
+# <a id="3-the-lean-algorithm"></a>
 #
-# The algorithm file is deliberately tiny. All feature engineering and model
-# inference happened in the research step (our pipeline). The algorithm just
-# reads predictions and rebalances.
+# ## 3. LEAN 算法
 #
-# This is the actual pattern from the
-# [illustrative QuantConnect project](https://www.quantconnect.cloud/backtest/37075c225715df9ef4477dc748b1cbf7/?theme=darkly).
+# 算法文件刻意保持精简。所有特征工程和模型推理都在研究步骤（本书流水线）中完成；算法只负责读取预测
+# 并进行再平衡。
+#
+# 这就是[QuantConnect 示例项目](https://www.quantconnect.cloud/backtest/37075c225715df9ef4477dc748b1cbf7/?theme=darkly)
+# 中实际使用的模式。
 
 # %% [markdown]
-# ### Custom Universe: Reading Predictions from Object Store
+# <a id="custom-universe-reading-predictions-from-object-store"></a>
 #
-# The `PredictionUniverse` class defines a custom data source that reads the
-# JSON we exported. LEAN streams it date-by-date into the algorithm.
+# ### 自定义股票池：从 Object Store 读取预测
+#
+# `PredictionUniverse` 类定义了自定义数据源，用于读取我们导出的 JSON。LEAN 会按日期逐步将其传入算法。
 #
 # ```python
 # class PredictionUniverse(PythonData):
@@ -317,23 +307,19 @@ print(f"  Entries: {len(qc_predictions)} dates")
 #         )
 # ```
 #
-# The `UNFOLDING_COLLECTION` format tells LEAN to stream one date at a time,
-# so the algorithm only sees data available on each historical day.
+# `UNFOLDING_COLLECTION` 格式会让 LEAN 按日期逐条传输数据，因此算法只会看到各历史日期当时可用的数据。
 
 # %% [markdown]
-# ### Algorithm: Select and Rebalance
+# <a id="algorithm-select-and-rebalance"></a>
 #
-# The algorithm subscribes to assets with positive predictions and forms an
-# equal-weighted portfolio. The rebalance fires on the cadence read off the
-# promoted configuration's label: the signal a configuration produces is a
-# forecast over a stated number of sessions, and holding a position longer than
-# that means trading on a forecast that has already expired.
+# ### 算法：筛选与再平衡
 #
-# The listing is generated from that cadence rather than written out here, so
-# there is no second place for the horizon to be stated and go stale. It is the
-# same reason the horizon itself is derived: prose carrying a monthly rebalance
-# while the case study deploys a five-session signal is wrong in a way nothing
-# in the notebook can fail on.
+# 算法会订阅预测值为正的资产，并构建等权投资组合。再平衡频率从已提升配置的标签中读取：配置生成的
+# 信号代表对给定交易日范围的预测，持仓时间超过该范围就意味着依据已经过期的预测进行交易。
+#
+# 调度配置会根据该频率生成，而不会在此手写，因此不会出现第二个过时的周期定义。预测周期本身也以相同
+# 原则推导：若说明文本写着按月再平衡，而案例研究部署的是五个交易日信号，就会产生 Notebook 无法检测
+# 的错误。
 
 # %%
 ALGORITHM_TEMPLATE = """class PredictionUniverseAlgorithm(QCAlgorithm):
@@ -385,52 +371,52 @@ print(algorithm_source)
 print(f"Written to {display_path(algorithm_path)}")
 
 # %% [markdown]
-# The algorithm is about thirty lines, and it ships beside the predictions so the two travel
-# together. Threshold, weighting and rebalance cadence are all in it, and all can change without
-# touching the model.
+# 算法大约只有三十行，并与预测文件一同发布，确保两者保持配套。阈值、权重和再平衡频率都在算法中，
+# 修改它们无需改动模型。
 #
-# The cadence is derived rather than declared, and that is worth noticing. It comes from the
-# selected configuration's own label: a five-session forecast is rebalanced weekly so a position
-# is closed before the next signal forms. Had the cadence been typed here as a constant, the
-# selection moving to a different horizon would leave the algorithm trading on a schedule that no
-# longer matches the signal, and nothing would say so.
+# 再平衡频率是推导得到的，而非手动声明，这一点值得注意。它来自所选配置自身的标签：五个交易日预测
+# 每周再平衡，使仓位在下一条信号形成之前平仓。若频率在此处写成常量，当所选配置改用不同预测周期时，
+# 算法就会按照与信号不匹配的计划交易，而且没有任何提示。
 
 # %% [markdown]
-# ## 4. Running on QuantConnect
+# <a id="4-running-on-quantconnect"></a>
 #
-# ### Cloud Path (No Local Setup)
+# ## 4. 在 QuantConnect 上运行
 #
-# An illustrative project shows the precomputed-predictions pattern:
+# <a id="cloud-path-no-local-setup"></a>
 #
-# **[View Backtest Results](https://www.quantconnect.cloud/backtest/37075c225715df9ef4477dc748b1cbf7/?theme=darkly)**
+# ### 云端路径（无需本地设置）
 #
-# To use it:
-# 1. Create a free QuantConnect account
-# 2. Open or clone the project if your account has access
-# 3. Upload your prediction JSON to the Object Store as
-#    `research-to-backtest-factors.json` (the name the algorithm reads)
-# 4. Run the backtest
+# 一个示例项目展示了预计算预测模式：
 #
-# The Research Notebook in the project shows how to train a model on
-# QuantConnect's own S&P 500 data and export predictions. Our export step
-# above produces the same JSON format, so you can substitute your own
-# predictions.
+# **[查看回测结果](https://www.quantconnect.cloud/backtest/37075c225715df9ef4477dc748b1cbf7/?theme=darkly)**
 #
-# ### Local Docker Path (Optional)
+# 使用方法：
+# 1. 创建免费的 QuantConnect 账户。
+# 2. 若账户具有权限，则打开或克隆该项目。
+# 3. 将预测 JSON 上传到 Object Store，并命名为 `research-to-backtest-factors.json`（算法读取的文件名）。
+# 4. 运行回测。
 #
-# QuantConnect documents the supported local workflow in the
-# [LEAN CLI guide](https://www.quantconnect.com/docs/v2/lean-cli). The CLI uses
-# Docker to initialize a project, run LEAN, and collect backtest results. Follow
-# that guide for current installation and authentication commands; the export
-# produced above remains the Object Store input.
+# 该项目中的 Research Notebook 展示了如何使用 QuantConnect 自带的 S&P 500 数据训练模型并导出预测。
+# 上方导出步骤生成相同的 JSON 格式，因此你可以替换为自己的预测。
+#
+# <a id="local-docker-path-optional"></a>
+#
+# ### 本地 Docker 路径（可选）
+#
+# QuantConnect 在 [LEAN CLI 指南](https://www.quantconnect.com/docs/v2/lean-cli) 中说明了受支持的
+# 本地工作流。CLI 使用 Docker 初始化项目、运行 LEAN 并收集回测结果。请参阅该指南获取当前安装和身份
+# 验证命令；上方生成的导出文件仍作为 Object Store 输入。
 
 # %% [markdown]
-# ## 5. Prediction Signal Analysis
+# <a id="5-prediction-signal-analysis"></a>
 #
-# Before deploying, verify the prediction distribution is sensible.
+# ## 5. 预测信号分析
+#
+# 部署前，应检查预测分布是否合理。
 
 # %%
-# Analyze the predictions we exported
+# 分析导出的预测
 positive = predictions.filter(pl.col("prediction") > PREDICTION_THRESHOLD)
 negative = predictions.filter(pl.col("prediction") <= PREDICTION_THRESHOLD)
 
@@ -441,7 +427,7 @@ print(f"  Excluded: {len(negative):,} ({100 * len(negative) / len(predictions):.
 print(f"  Mean:     {predictions['prediction'].mean():.4f}")
 print(f"  Std:      {predictions['prediction'].std():.4f}")
 
-# Average portfolio size per date
+# 每个日期的平均持仓数量
 portfolio_sizes = (
     predictions.filter(pl.col("prediction") > PREDICTION_THRESHOLD)
     .group_by("timestamp")
@@ -515,66 +501,58 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Those two figures are one argument. The histogram is the model's output and the line chart is
-# the portfolio that follows from it, and the only thing between them is the threshold. Raise it
-# and the second chart drops toward a handful of names on most days; lower it and the portfolio
-# approaches the whole universe.
+# 这两张图共同构成一条论证。直方图表示模型输出，折线图表示据此构建的投资组合，两者之间唯一的变量是
+# 阈值。提高阈值后，第二张图中的大多数日期只剩下少量股票；降低阈值后，投资组合范围则接近整个股票池。
 #
-# That is the separation the precomputed-prediction pattern buys. The threshold is a
-# portfolio-construction decision made on the platform, in code a reader can see, against a
-# prediction file that does not change when it moves. Deciding it inside the model would make
-# every change to it a retrain.
+# 这就是预计算预测模式带来的职责分离。阈值是在平台上通过读者可见的代码作出的投资组合构建决策，而预测
+# 文件不会随阈值变化而改变。若将阈值决策放进模型，每次修改都需要重新训练。
 
 # %% [markdown]
-# ## 6. Two Deployment Workflows Compared
+# <a id="6-two-deployment-workflows-compared"></a>
 #
-# The precomputed-predictions pattern is one of two ways to deploy ML strategies.
-# The choice depends on how often predictions change and how fast you need to
-# iterate on portfolio rules.
+# ## 6. 两种部署工作流比较
 #
-# | Aspect | Precomputed Predictions | Inline Inference |
+# 预计算预测模式是机器学习策略两种部署方式之一。具体选择取决于预测更新频率，以及投资组合规则所需的
+# 迭代速度。
+#
+# | 方面 | 预计算预测 | 平台内推理 |
 # |--------|----------------------|------------------|
-# | **Pipeline** | Train offline, export JSON, then read predictions | Train offline, serialize model, then call `predict()` |
-# | **Iteration speed** | Threshold/weight changes reuse frozen scores | Threshold/weight changes stay local; model changes rerun inference |
-# | **Prediction freshness** | Frozen at export time | Always current |
-# | **Reproducibility** | Stable input: same JSON under versioned engine rules | Depends on model and runtime versions |
-# | **Best for** | Portfolio rule experimentation, walk-forward analysis | Live trading with streaming data |
-# | **Book pipeline** | Chapters 7-15, export, then Ch25 QC notebook | Model serialized and loaded in `Initialize()` |
+# | **流水线** | 离线训练、导出 JSON，然后读取预测 | 离线训练、序列化模型，然后调用 `predict()` |
+# | **迭代速度** | 阈值/权重变更复用冻结分数 | 阈值/权重调整可局部完成；模型变化则需重新推理 |
+# | **预测新鲜度** | 导出时冻结 | 始终使用最新预测 |
+# | **可复现性** | 输入稳定：版本化引擎规则下使用相同 JSON | 取决于模型和运行时版本 |
+# | **适用场景** | 投资组合规则实验、滚动窗口分析 | 使用流式数据的实盘交易 |
+# | **本书流水线** | 第 7–15 章，导出后由第 25 章 QC Notebook 使用 | 模型序列化后在 `Initialize()` 中加载 |
 #
-# Both workflows are valid. The book's pipeline naturally produces precomputed
-# predictions (one run per model, label, and fold), making the export pattern
-# the lower-friction path for backtesting. For live trading, QuantConnect's
-# [ML documentation](https://www.quantconnect.com/docs/v2/writing-algorithms/machine-learning/key-concepts)
-# documents the inline-inference approach with serialized models.
+# 两种工作流都有效。本书流水线自然会生成预计算预测（每个模型、标签和折对应一次运行），因此在回测中，
+# 导出模式的使用门槛更低。对于实盘交易，QuantConnect 的 [机器学习文档](https://www.quantconnect.com/docs/v2/writing-algorithms/machine-learning/key-concepts)
+# 说明了如何通过序列化模型实现平台内推理。
 
 # %% [markdown]
-# ## Summary
+# <a id="summary"></a>
 #
-# This notebook demonstrated the prediction export bridge between the book's
-# ML pipeline and QuantConnect's LEAN engine:
+# ## 总结
 #
-# 1. **Loaded** the output-counted ETF holdout predictions from the exact registry hash printed above
-# 2. **Exported** as QC-compatible JSON (Object Store format)
-# 3. **Showed** the ~30-line LEAN algorithm that consumes predictions
-# 4. **Linked** to an illustrative project on QuantConnect Cloud
-# 5. **Compared** precomputed vs inline deployment workflows
+# 本 Notebook 演示了连接本书机器学习流水线和 QuantConnect LEAN 引擎的预测导出桥接：
 #
-# ## Key Takeaways
+# 1. **加载**上方打印的确切注册表哈希对应的 ETF 留出预测输出。
+# 2. **导出**为兼容 QC 的 JSON（Object Store 格式）。
+# 3. **展示**约 30 行、用于读取预测的 LEAN 算法。
+# 4. **链接**到 QuantConnect Cloud 上的示例项目。
+# 5. **比较**预计算预测与平台内推理两种部署工作流。
 #
-# 1. **Separation of concerns**: The ML pipeline (Chapters 7–15) produces
-#    predictions; the deployment platform (QuantConnect or self-hosted) handles
-#    portfolio construction and execution. Changing one does not require
-#    changing the other.
-# 2. **Precomputed predictions enable fast iteration**: Testing different
-#    thresholds, position limits, or rebalance rules takes seconds because
-#    the expensive model training is already done.
-# 3. **Platform choice is an infrastructure decision**: QuantConnect provides
-#    data, execution, and hosting; the self-hosted path (`unified_framework_demo`,
-#    `ml4t-backtest`) provides flexibility. The prediction format is portable
-#    between both.
+# <a id="key-takeaways"></a>
 #
-# **Next**: See `unified_framework_demo` and `etfs_deployment_loop` for the
-# self-hosted path, or `pipeline_verification` for systematic parity testing.
+# ## 要点总结
+#
+# 1. **职责分离**：机器学习流水线（第 7–15 章）生成预测；部署平台（QuantConnect 或自托管环境）负责投资
+#    组合构建和执行。修改其中之一无需更改另一个。
+# 2. **预计算预测可以快速迭代**：模型训练成本已经付出，因此测试不同阈值、仓位限制或再平衡规则只需数秒。
+# 3. **平台选择属于基础设施决策**：QuantConnect 提供数据、执行和托管；自托管路径
+#   （`unified_framework_demo`、`ml4t-backtest`）更灵活。预测格式可以在两者之间移植。
+#
+# **下一步**：参阅 `unified_framework_demo` 和 `etfs_deployment_loop` 了解自托管路径，或参阅
+# `pipeline_verification` 了解系统化的一致性测试。
 
 # %%
 registry_hash_final = hashlib.sha256(registry_path.read_bytes()).hexdigest()

@@ -1,99 +1,69 @@
-# Contributing
+<a id="contributing"></a>
 
-This repository is the maintained code base for *Machine Learning for Trading, 3rd
-Edition*. Corrections are welcome and they are the point of it. Please read this before
-opening an issue or a pull request: it is short, and following it is what makes a
-contribution reviewable.
+# 贡献指南
 
-## What belongs here
+本仓库是持续维护的 *Machine Learning for Trading, 3rd Edition* 配套代码库。欢迎纠错，这也是维护仓库的目的。提交 issue 或 pull request 前，请先阅读这份简短的指南；遵循它，才能让贡献便于审查。
 
-A contribution fixes something that is wrong:
+<a id="what-belongs-here"></a>
 
-- Code that raises, hangs, or installs wrong.
-- A computed result that is incorrect, including one a notebook's committed outputs
-  currently show.
-- A notebook whose displayed number does not equal what its own code computes.
-- A broken data path, download, or environment pin.
-- A statement in notebook prose that the code next to it contradicts.
-- A typo in text or a label in a figure.
+## 适合在这里贡献的内容
 
-A verified defect gets corrected even when the correction changes a number the committed
-outputs show. A committed output is not a reason to keep incorrect code. What a report
-needs is the expected behavior, the evidence for it, and the compatibility impact: which
-columns, artifacts, or downstream notebooks change, and whether a saved result has to be
-regenerated.
+贡献应当修复实际错误：
 
-Changing a convention is a different request from fixing a defect. An annualization
-factor, a sign or return convention, a default, or a label definition is used by code
-elsewhere in the repository, so changing one needs agreement on the intended behavior
-before the code moves. Open an issue describing what the quantity should be and why, with
-the derivation. That is not a refusal to fix numerical bugs; it is the step that
-distinguishes a bug from a preference.
+- 报错、卡住或安装有误的代码。
+- 错误的计算结果，包括 Notebook 当前已提交输出中显示的错误结果。
+- Notebook 显示的数字与自身代码的计算结果不一致。
+- 失效的数据路径、下载流程或环境版本固定配置。
+- Notebook 说明文字中的陈述与旁边的代码相矛盾。
+- 正文中的错字或图中标签的错误。
 
-## What does not belong here
+已验证的缺陷应予以修正，即使修正会改变已提交输出中的数字。已提交的输出不能成为保留错误代码的理由。报告需要说明预期行为、支持这一预期的证据，以及兼容性影响：哪些列、产物或下游 Notebook 会发生变化，已保存的结果是否需要重新生成。
 
-- New chapters, new notebooks, new models, new features, or new datasets. The scope of the
-  repository is fixed.
-- Restructuring, renaming, or reorganizing code that works.
-- Style preferences. The conventions are deliberate and listed in
-  [`.github/copilot-instructions.md`](.github/copilot-instructions.md): `symbol` and
-  `timestamp` as the canonical schema, Polars over pandas, the registry as the only source
-  of results. A pull request that changes one of these to a more common convention will be
-  closed.
-- Dependency bumps with no defect behind them.
+修改约定与修复缺陷是不同的请求。年化因子、符号或收益率约定、默认值和标签定义，都被仓库中的其他代码使用。因此，在修改代码前，需要先就预期行为达成一致。请提交 issue，说明这个量应当如何定义、原因是什么，并附上推导。这并非拒绝修复数值错误，而是区分错误与偏好所需的步骤。
 
-## How to contribute
+<a id="what-does-not-belong-here"></a>
 
-1. **Open an issue for one problem**, with a minimal reproduction: the commit you are on,
-   the command or cell you ran, the output you got, and the output you expected. For
-   anything numeric, say where the expected value comes from. An issue listing fifteen
-   unrelated problems is a bundle and will be split before anything is reviewed.
-2. **One pull request addressing that one issue**, and closing it. A pull request bundling
-   unrelated fixes will be closed with a request to split it: one doubtful change blocks
-   every good one in the same branch, and the review cost scales with the worst item.
-3. **Verify the change, and say how.** Include a test that fails before your change and
-   passes after it, and state in the pull request that you ran it both ways. For a prose
-   fix, say which line of code establishes the correct reading. For a changed number, show
-   the old value, the new value, and what produced each.
-4. **Keep the number of open pull requests small** until the first ones are reviewed.
+## 不适合在这里贡献的内容
 
-### Notebooks
+- 新章节、新 Notebook、新模型、新功能或新数据集。仓库的范围已经确定。
+- 对正常工作的代码进行结构调整、重命名或重新组织。
+- 风格偏好。这些约定是有意选择的，列于 [`.github/copilot-instructions.md`](.github/copilot-instructions.md)：以 `symbol` 和 `timestamp` 为规范数据字段，优先使用 Polars 而非 pandas，以注册表作为结果的唯一来源。将这些约定改成更常见做法的 pull request 会被关闭。
+- 没有具体缺陷作为依据的依赖升级。
 
-Every notebook is a paired `.py` and `.ipynb`. The `.py` is the source; the `.ipynb` is
-generated and its outputs are a real execution, stamped in `metadata.ml4t_provenance`.
+<a id="how-to-contribute"></a>
 
-- Edit the `.py`. Never hand-edit the `.ipynb`.
-- For a **text change** - prose, a figure's alt text, adding or deleting or retagging a
-  markdown cell - fold it in with
-  `python .github/scripts/notebook_provenance.py sync-prose <notebook>.py`, or `sync-alt`
-  if you changed alt text. These keep the existing outputs and the original execution
-  stamp, and they are what the CI gate expects. Editing words inside a markdown cell
-  also survives a plain `jupytext --sync`, but adding, deleting or retagging one does
-  not: the stamp then describes the previous source and the gate rejects the notebook
-  as a stale render even though nothing computed changed. `sync-prose` covers both, so
-  use it for any text change and you will not have to tell them apart.
-- For a **code change**, run `jupytext --sync`. The notebook now needs re-executing, and
-  that runs here on the reference data; say so in the pull request and leave the outputs
-  alone. `notebook_provenance.py clear <notebook>.ipynb` drops the outputs and the stamp
-  so the notebook claims nothing, which the gate accepts.
-- Do not clear or regenerate outputs to make a diff look clean, and do not commit a
-  notebook you re-executed on your own machine: CI checks that a committed `.ipynb` is
-  the paired `.py` executed in a real environment.
+## 如何贡献
 
-### AI tools
+1. **针对一个问题提交一个 issue**，附上最小复现：使用的提交版本、运行的命令或单元、实际输出和预期输出。涉及数字时，说明预期值从何而来。一个 issue 若列出十五个互不相关的问题，会先拆分，再进入审查。
+2. **用一个 pull request 解决并关闭该 issue**。将无关修复捆绑在一起的 pull request 会被关闭，并要求拆分：一个有疑问的改动会阻碍同一分支中所有正确改动，审查成本也会被最难处理的那一项拉高。
+3. **验证改动，并说明验证方法。** 提供一个修改前失败、修改后通过的测试，并在 pull request 中说明两个版本都已运行。修正文句时，说明哪一行代码确定了正确解释。修改数字时，列出旧值、新值及各自的产生方式。
+4. 在最初几个 pull request 获得审查之前，**保持较少的开放 pull request 数量**。
 
-You may use them. You answer for what you submit, whoever or whatever wrote it.
+<a id="notebooks"></a>
 
-- **Say whether you used AI tools, and for which parts.**
-- **Be able to explain every line you submit**, in review, in your own words. A reply to a
-  review question that does not engage with the question ends the review.
-- **A plausible-looking fix is not a verified one.** Running the test both ways is what
-  establishes that a change does what it claims, and it is the step that cannot be skipped.
+### Notebook
 
-A pull request that does not follow this may be closed without review. You are welcome to
-reopen it once it does.
+每个 Notebook 都由 `.py` 和 `.ipynb` 配对组成。`.py` 是源码；`.ipynb` 是生成文件，其中的输出来自真实执行，执行标记保存在 `metadata.ml4t_provenance` 中。
 
-## Reporting without a fix
+- 修改 `.py`，不要手动编辑 `.ipynb`。
+- 对于**文本改动**，包括说明文字、图的替代文本，以及增加、删除或重新设置 Markdown 单元标签，使用 `python .github/scripts/notebook_provenance.py sync-prose <notebook>.py` 同步；若修改的是替代文本，则使用 `sync-alt`。这些命令会保留现有输出和原始执行标记，符合 CI 检查要求。在 Markdown 单元内部修改文字，也可以直接使用 `jupytext --sync`；但增加、删除单元或重新设置标签时不行：执行标记仍描述旧源码，即使计算内容未变，检查也会将 Notebook 判为过期渲染。`sync-prose` 覆盖这两种情况，因此文本改动都使用它，就无需再区分。
+- 对于**代码改动**，运行 `jupytext --sync`。此时 Notebook 需要重新执行，这里会使用参考数据来执行；请在 pull request 中说明，并保持输出原样。`notebook_provenance.py clear <notebook>.ipynb` 会移除输出和执行标记，使 Notebook 不再声称已有执行结果，检查允许这种状态。
+- 不要为了让 diff 看起来干净而清空或重新生成输出，也不要提交在自己机器上重新执行的 Notebook：CI 会检查已提交的 `.ipynb` 是否由配对 `.py` 在真实环境中执行生成。
 
-A clear issue with a reproduction is a real contribution and often the more useful one.
-You do not need to send code.
+<a id="ai-tools"></a>
+
+### AI 工具
+
+可以使用 AI 工具。无论内容由谁或什么工具编写，你都要对提交的内容负责。
+
+- **说明是否使用了 AI 工具，以及用于哪些部分。**
+- 审查时，**能够用自己的话解释你提交的每一行内容**。如果对审查问题的回复没有回应问题本身，审查会结束。
+- **看似合理的修复不等于经过验证的修复。** 在修改前后都运行测试，才能证实改动确实达到了所声称的效果，这一步不能省略。
+
+不遵循这些要求的 pull request 可能未经审查就被关闭。满足要求后，欢迎重新打开。
+
+<a id="reporting-without-a-fix"></a>
+
+## 报告问题而不提供修复
+
+一份表述清楚、附有复现步骤的 issue 就是实际贡献，而且往往更有帮助。你不必提交代码。

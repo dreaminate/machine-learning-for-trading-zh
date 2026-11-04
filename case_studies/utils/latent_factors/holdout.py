@@ -1,4 +1,4 @@
-"""Re-key a locked latent-factor training spec from the validation folds to the holdout fold."""
+"""将已锁定的潜在因子训练规格从验证折重新映射到留出折。"""
 
 from __future__ import annotations
 
@@ -21,38 +21,33 @@ def rekey_holdout_spec(
     *,
     validation_spec: dict[str, Any],
 ) -> None:
-    """Recompute the fold-derived fields against the holdout fold, in place, before a lock.
+    """锁定前就地根据留出折重新计算由数据折推导的字段。
 
-    This is the latent-factor half of the hook ``case_studies.research.holdout._rekey_holdout_spec``
-    dispatches to, and it exists for the same reason the linear one does: ``spec`` arrives with its
-    CV already replaced by the derived holdout fold, while ``expected_prediction_keys`` still
-    describes the validation folds. Carrying that forward locks a manifest ``validate_locked_run``
-    will reject, and dropping it locks one it will reject differently. Until this existed, every
-    latent-factor holdout lock refused with ``NotImplementedError``, which is why
-    sp500_equity_option_analytics - whose selected configuration is an ``sae`` - could not close.
+    这是 ``case_studies.research.holdout._rekey_holdout_spec`` 分派到的潜在因子钩子，
+    其存在原因与线性模型钩子相同：传入的 ``spec`` 已将 CV 替换为推导出的留出折，但
+    ``expected_prediction_keys`` 仍描述验证折。若沿用该字段，锁定的清单会被
+    ``validate_locked_run`` 拒绝；若将其删除，锁定结果也会因另一原因被拒绝。此钩子出现
+    之前，所有潜在因子留出锁都会因 ``NotImplementedError`` 被拒绝，因此
+    sp500_equity_option_analytics（所选配置为 ``sae``）无法完成留出流程。
 
-    Two fields are re-keyed, and the second only for ``sdf``:
+    有两个字段需要重新映射，第二个仅适用于 ``sdf``：
 
-    * ``expected_prediction_keys``, the eligibility manifest, recomputed by running the same
-      ``_prepare_expected_keys`` the validation run used against the holdout fold's own rows.
-      Recomputing rather than rescaling matters because eligibility is not uniform in time - a
-      symbol with too few observations in its ragged window is dropped, and which symbols those
-      are differs fold by fold.
-    * ``macro_context.resolved_fold_digest``, which ``sdf`` resolves from the macro panel
-      restricted to the fold being fitted, so the validation folds' digest describes a different
-      panel slice.
+    * ``expected_prediction_keys`` 是资格清单。对留出折自身的行运行验证阶段使用的同一
+      ``_prepare_expected_keys`` 函数，以重新计算该清单。需要重新计算而非缩放，是因为
+      各时期的资格条件并不一致：在不规则窗口中观测不足的标的会被剔除，且各折被剔除的
+      标的可能不同。
+    * ``macro_context.resolved_fold_digest``。``sdf`` 根据限定到当前拟合折的宏观面板
+      解析该摘要，因此验证折的摘要描述的是不同的面板切片。
 
-    The hook was necessary and not sufficient. Underneath it the deriver and the producer
-    disagreed about the holdout's training interval - ``build_holdout_cv`` asked for
-    2017-01-05..2020-12-16 while the stage-04 fold covering it begins 2019-01-02, leaving 495
-    of 977 training dates covered - and this refused rather than fit on half-null features.
-    :func:`holdout_training_floor` below resolves that by bounding the derived window at the
-    artifact's own start, so the refusal now fires only for a real gap.
+    该钩子是必要条件，但并非充分条件。下层的推导器与生产方对留出训练区间的定义并不一致：
+    ``build_holdout_cv`` 请求的范围是 2017-01-05..2020-12-16，而覆盖这一范围的第 04 阶段
+    数据折始于 2019-01-02，因此 977 个训练日期中只有 495 个得到覆盖；此处会拒绝该运行，
+    不会使用一半特征为空的数据拟合。下方的 :func:`holdout_training_floor` 将推导窗口限制
+    到制品自身的起始日期，从而解决此问题；现在只有真实存在数据缺口时才会拒绝。
 
-    ``validation_spec`` is unused here. The linear hook needs it to replay a data-derived penalty
-    against a recorded fold before trusting the preset; latent-factor models resolve no parameter
-    from a fold's own training rows, so there is nothing of that kind to verify. It stays in the
-    signature because the dispatch passes it to every family.
+    此处不使用 ``validation_spec``。线性模型钩子需要它，才能根据已记录的数据折重放数据
+    推导出的惩罚系数，再信任预设；潜在因子模型不会根据某折自身的训练行推导参数，因此无
+    此类内容需要校验。由于分派器会将此参数传给每个模型族，函数签名仍予保留。
     """
     from case_studies.research.contracts import ExecutionTier
     from case_studies.research.models import locked_holdout_split
@@ -91,13 +86,12 @@ def rekey_holdout_spec(
 
 
 def _require_holdout_temporal_features(case: Any, split: dict[str, Any]) -> None:
-    """Refuse a lock whose holdout fold the model-based feature artifact does not cover.
+    """若基于模型的特征制品未覆盖留出折，则拒绝锁定。
 
-    The features are joined by ``(entity, date)``, so a holdout fold outside the artifact's rows
-    would join from the wrong fold or from nothing, and the holdout would not evaluate the
-    configuration selection ranked. The artifact cannot simply be regenerated to include the fold:
-    the lock pins it by whole-file sha256, so writing the fold in changes the digest the selection
-    was made under. Coverage is the check that can be met.
+    特征通过 ``(entity, date)`` 连接，因此若留出折不在制品行覆盖范围内，就会连接到错误的折，
+    或完全没有匹配行；此时留出评估检验的就不是用于排序的配置选择。不能简单地重新生成制品，
+    将该折补进去：锁通过整个文件的 sha256 固定制品，写入该折会改变配置选择所依据的摘要。
+    因此需要满足的是覆盖范围检查。
     """
     from case_studies.research.cv import require_fold_scoped_temporal_holdout_coverage
 
@@ -113,24 +107,20 @@ def _require_holdout_temporal_features(case: Any, split: dict[str, Any]) -> None
 
 
 def holdout_training_floor(study: Study, *, validation_spec: dict[str, Any]) -> Any | None:
-    """The earliest date this configuration's fold-scoped features actually reach.
+    """此配置的折级特征实际覆盖到的最早日期。
 
-    ``build_holdout_cv`` starts the holdout training window at the earliest validation fold's
-    start so the final fit gets the longest history. For a latent-factor configuration that is
-    the right rule read against the wrong quantity: the model-based features are fold-scoped, and
-    stage 04 emits each fold over a rolling window, so there is no feature history before the
-    fold the holdout will be joined against. On sp500_equity_option_analytics the deriver asks
-    for 2017-01-05 and the artifact's holdout fold begins 2019-01-02; training the difference
-    means fitting 482 of 977 dates on null columns, which is not the configuration selection
-    ranked - every validation fold saw a fully populated window.
+    ``build_holdout_cv`` 会将留出训练窗口的起点设为最早验证折的起点，以便最终拟合使用尽可能
+    长的历史。对潜在因子配置而言，这条规则本身没错，但应用到了不合适的数据范围：基于模型的
+    特征按折生成，第 04 阶段以滚动窗口为每折输出数据，因此在留出折将要连接的范围之前，并无
+    特征历史。以 sp500_equity_option_analytics 为例，推导器请求从 2017-01-05 开始，而制品
+    的留出折始于 2019-01-02；若训练两者之间的日期，就会在 977 个日期中，有 482 个日期使用
+    全为空值的列拟合。这并非配置选择所评估的内容，因为每个验证折都使用了完整填充的窗口。
 
-    So this returns the artifact's own start for the fold the holdout will carry, and
-    ``build_holdout_cv`` takes the later of the two. Returning ``None`` leaves the derivation
-    untouched, which is the answer whenever the configuration has no fold-scoped features.
+    因此，此函数返回留出折将使用的特征制品自身起始日期，而 ``build_holdout_cv`` 会取两个日期
+    中较晚的一个。返回 ``None`` 时不改变原有推导过程；当配置没有折级特征时，就应如此处理。
 
-    The case-study context is loaded here and again in :func:`rekey_holdout_spec`. That is
-    deliberate rather than overlooked: a lock is derived once per case study, and threading a
-    cache through two hooks with different dispatch points would buy nothing and couple them.
+    此处和 :func:`rekey_holdout_spec` 中都会加载案例研究上下文。这是有意如此，并非遗漏：每个
+    案例研究只推导一次锁定结果；在两个分派位置不同的钩子之间传递缓存并无收益，反而会使二者耦合。
     """
     from case_studies.utils.latent_factors.case_study import load_case_study_context
 
@@ -143,7 +133,7 @@ def holdout_training_floor(study: Study, *, validation_spec: dict[str, Any]) -> 
     folds = ((computation.get("cv") or {}).get("folds")) or []
     if not folds:
         return None
-    # The fold id build_holdout_cv is about to mint, derived the same way it derives it.
+    # 即将由 build_holdout_cv 创建的折 ID；按相同规则推导。
     fold_id = max(int(entry["fold"]) for entry in folds) + 1
 
     case = load_case_study_context(
@@ -163,6 +153,6 @@ def holdout_training_floor(study: Study, *, validation_spec: dict[str, Any]) -> 
     elif not isinstance(frame, pl.DataFrame):
         frame = pl.from_pandas(frame.loc[:, ["fold", case.date_col]])
     dates = frame.filter(pl.col("fold") == fold_id).get_column(case.date_col)
-    # An absent fold is not this hook's refusal to make. `require_fold_scoped_temporal_holdout
-    # _coverage` says so with the numbers; returning None here lets it.
+    # 折缺失并非此钩子拒绝推导的理由。`require_fold_scoped_temporal_holdout
+    # _coverage` 会报告具体数值；此处返回 None 即可交由它处理。
     return None if dates.is_empty() else dates.min()

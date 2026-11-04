@@ -14,30 +14,29 @@
 # ---
 
 # %% [markdown]
-# # ETFs — Exploratory Data Analysis
+# <a id="etfs--exploratory-data-analysis"></a>
 #
-# **Docker image**: `ml4t`
+# # ETF 探索性数据分析
 #
-# **Purpose**: Profile the 100-ETF universe sourced from Yahoo Finance and confirm the
-# group coverage, history, and data-quality characteristics that drive the ETF rotation
-# case study.
+# **Docker 镜像**：`ml4t`
 #
-# **Learning objectives**:
+# **研究目的**：概览来自 Yahoo Finance 的 100 只 ETF 资产池，并确认 ETF 轮动案例研究所依赖的分组覆盖范围、
+# 历史记录和数据质量特征。
 #
-# - Load the ETF panel via `data.load_etfs` and inspect its canonical schema.
-# - Quantify per-symbol coverage and see why this universe *grows and plateaus*
-#   rather than rising and falling (contrast `01_us_equities_eda`).
-# - Attach the nine-group classification from the universe dictionary and check the
-#   panel and dictionary agree symbol-for-symbol.
-# - Check OHLC invariants and null rates, and compare liquidity across the nine groups.
+# **学习目标**：
 #
-# **Book reference**: §2.2, "The asset-class market data landscape" - the ETP part of it.
+# - 通过 `data.load_etfs` 加载 ETF 面板，并检查其规范数据结构。
+# - 量化各代码的覆盖范围，了解这一资产池为何会*增长后趋于平稳*，而非不断增减（对比 `01_us_equities_eda`）。
+# - 使用资产池字典中的九组分类，并逐一检查面板与字典中的代码是否一致。
+# - 检查 OHLC 不变量和空值率，并比较九个分组之间的流动性。
 #
-# **Prerequisites**: `data` package on `PYTHONPATH`; ETF parquet present at
-# `ML4T_DATA_PATH/etfs/market/`. Run `python data/etfs/market/download.py` if missing.
+# **书中对应内容**：§2.2，“The asset-class market data landscape”中的 ETP 部分。
+#
+# **前置条件**：将 `data` 包加入 `PYTHONPATH`；ETF Parquet 文件应位于 `ML4T_DATA_PATH/etfs/market/`。
+# 若缺少该文件，运行 `python data/etfs/market/download.py` 下载。
 
 # %%
-"""ETFs — Exploratory data analysis of the multi-asset ETF universe."""
+"""ETF：多资产 ETF 池的探索性数据分析。"""
 
 import numpy as np
 import plotly.graph_objects as go
@@ -50,14 +49,16 @@ from utils.paths import REPO_ROOT
 from utils.style import COLORS, show_plotly_with_alt
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
-MAX_SYMBOLS = 0  # 0 = all
+# 生产环境默认值；CI 中由 Papermill 注入覆盖值
+MAX_SYMBOLS = 0  # 0 表示全部 ETF
 
 # %% [markdown]
-# ## 1. Load and inspect
+# <a id="1-load-and-inspect"></a>
 #
-# The ETF universe is stored as a single Parquet file of daily OHLCV data spanning the major
-# asset classes. The load below reports how many symbols and how many rows that comes to.
+# ## 1. 加载并检查
+#
+# ETF 资产池保存在一个 Parquet 文件中，包含多个主要资产类别的日频 OHLCV 数据。下方加载过程会报告代码数量
+# 和数据行数。
 
 # %%
 etfs = load_etfs()
@@ -67,24 +68,26 @@ print(f"Shape: {etfs.shape}")
 print(f"Columns: {etfs.columns}")
 
 # %%
-# Schema overview
+# 数据结构概览
 print("\nSchema:")
 for col, dtype in etfs.schema.items():
     print(f"  {col}: {dtype}")
 
 # %% [markdown]
-# ### Adjusted prices
+# <a id="adjusted-prices"></a>
 #
-# Yahoo Finance returns split- and dividend-adjusted OHLC. The `close` column is the
-# adjusted close, so returns can be computed directly without a separate `adj_close`
-# column. This is the opposite convention to the US equities panel in
-# `01_us_equities_eda`, which ships raw *and* adjusted columns — worth keeping straight
-# when you move between the two.
+# ### 调整后价格
+#
+# Yahoo Finance 返回的 OHLC 已经过拆股和分红调整。`close` 列就是调整后收盘价，因此无需单独的 `adj_close`
+# 列即可计算收益。这与 `01_us_equities_eda` 中的美国股票面板采用相反口径；该面板同时提供原始列和调整后列，
+# 在两者之间切换时应注意区分。
 
 # %% [markdown]
-# ## 2. Coverage
+# <a id="2-coverage"></a>
 #
-# How many ETFs, over what window, and how much of it does each one cover?
+# ## 2. 覆盖范围
+#
+# ETF 有多少只、覆盖了多长时间，以及每只 ETF 覆盖了其中多大范围？
 
 # %%
 symbols = etfs["symbol"].unique().sort().to_list()
@@ -102,7 +105,7 @@ print(f"Date range:     {full_start} to {full_end}")
 print(f"Trading days:   {date_range['unique_dates'][0]:,}")
 
 # %%
-# Per-symbol first/last observation and row count
+# 各代码的首次/末次观测日期和行数
 symbol_stats = etfs.group_by("symbol").agg(
     pl.col("timestamp").min().alias("start"),
     pl.col("timestamp").max().alias("end"),
@@ -114,21 +117,20 @@ print(f"Symbols with full coverage:    {symbol_stats.height - partial.height}")
 print(f"Symbols with partial coverage: {partial.height}")
 
 # %% [markdown]
-# Most ETFs predate the 2006 start of the panel; a sizeable minority were launched
-# later and so start after `2006-01-03`. None *end* early — every symbol is still
-# quoted on the final date.
+# 大多数 ETF 的成立时间早于面板 2006 年的起始日期；有相当一部分 ETF 在之后才推出，因此其数据起始日期晚于
+# `2006-01-03`。没有代码提前*结束*——最后一个日期上每只 ETF 都仍有报价。
 
 # %%
 partial.select(["symbol", "start", "end", "rows"]).sort("start")
 
 # %% [markdown]
-# ### The universe grows and then plateaus
+# <a id="the-universe-grows-and-then-plateaus"></a>
 #
-# Counting how many ETFs have data available at each year-end tells a different story from
-# the equities panel in `01_us_equities_eda`. There the count rose for decades and then fell,
-# which is the signature of a collection that started recording exits partway through. Here it
-# rises and then holds flat, because the universe was chosen once and every member is still
-# quoted; the climb is new products reaching their launch date, not the universe changing.
+# ### 资产池增长后趋于平稳
+#
+# 统计每年年底有数据的 ETF 数量，呈现出与 `01_us_equities_eda` 股票面板不同的情况。股票面板中的数量先增长
+# 数十年，随后下降，这是数据采集过程在中途开始记录退出事件的特征。这里的数量先增加后保持平稳，因为资产池只
+# 选定过一次，且每个成员仍有报价；数量上升是因为新产品陆续上市，而不是资产池本身发生了变化。
 
 # %%
 years = list(range(full_start.year, full_end.year + 1))
@@ -162,20 +164,18 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The count climbs while new products list and then runs flat: nothing leaves. That is the
-# opposite of the equities panel in `01_us_equities_eda`, which falls away at the end, and the
-# difference is not a fact about the two markets. ETFs close down too. What differs is how each
-# panel was assembled, and a universe that never loses a member is the signature of a
-# survivorship-filtered one.
+# 随着新产品上市，数量不断增加，随后保持平稳：没有成员退出。这与 `01_us_equities_eda` 中股票面板在末尾数量
+# 下降的情况相反；这种差异并非两个市场本身的不同所致。ETF 也会关闭。真正不同的是两个面板的构建方式，而一个
+# 从未失去任何成员的资产池正是经过幸存者筛选的特征。
 
 # %% [markdown]
-# ## 3. The nine groups
+# <a id="3-the-nine-groups"></a>
 #
-# The universe config that drove the download — `data/etfs/market/config.yaml`, read
-# through `ETFDataManager` — classifies every symbol into one of **nine groups**. Sourcing
-# the classification from the same config that generated the panel (rather than a separate
-# metadata file) keeps the two in lockstep by construction; we still cross-check that the
-# configured universe and the price panel agree symbol-for-symbol.
+# ## 3. 九个分组
+#
+# 驱动数据下载的资产池配置文件是 `data/etfs/market/config.yaml`，通过 `ETFDataManager` 读取；该配置将每个
+# 代码划分到**九个分组**之一。分类直接取自生成面板的同一份配置，而不是另一个元数据文件，因此两者在构建时就
+# 保持同步；我们仍会交叉检查配置中的资产池与价格面板是否逐一匹配。
 
 # %%
 config_path = REPO_ROOT / "data" / "etfs" / "market" / "config.yaml"
@@ -224,13 +224,13 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The groups are uneven - the largest holds several times what the smallest does - and the
-# counts sum to the universe total, so no symbol is dropped or counted twice. That matters for
-# anything that aggregates by group later: an equal-weighted average across groups is not an
-# equal-weighted average across ETFs.
+# 各分组规模并不均衡——最大组的 ETF 数量是最小组的数倍——但分组数量之和等于资产池总数，因此没有代码被遗漏或
+# 重复计数。这会影响后续按组聚合的分析：各组等权平均并不等于各 ETF 等权平均。
 
 # %% [markdown]
-# ## 4. Data quality
+# <a id="4-data-quality"></a>
+#
+# ## 4. 数据质量
 
 # %%
 null_counts = etfs.null_count()
@@ -242,15 +242,13 @@ print(f"Total null values: {total_nulls}")
 print(f"Zero-volume rows:  {zero_volume.height} ({100 * zero_volume.height / etfs.height:.3f}%)")
 
 # %% [markdown]
-# Two checks of the same invariant follow, and they are meant to disagree.
+# 接下来使用两种方法检查同一个不变量，而且它们预期会得出不同结果。
 #
-# `check_ohlc_invariants` compares against a tolerance scaled to the price. The filter
-# below it compares strictly, the way the check itself used to. Run them side by side and
-# the third number, the size of the breach, says which of the two is describing the panel
-# and which is describing its own arithmetic.
+# `check_ohlc_invariants` 使用按价格缩放的容差进行比较。下方筛选则使用严格比较，正如该检查过去所采用的方式。
+# 将两者并排运行后，第三个数值——越界幅度——会说明哪种方法反映的是面板本身，哪种反映的只是自身的算术精度。
 
 # %%
-# high should be the max and low the min of {open, high, low, close}
+# high 应为 {open, high, low, close} 中的最大值，low 应为最小值
 invariants = check_ohlc_invariants(etfs)
 print("OHLC invariants:")
 for row in invariants.iter_rows(named=True):
@@ -268,8 +266,7 @@ print(
     f"\nTotal OHLC violations: {violations.height} ({100 * violations.height / etfs.height:.3f}%)"
 )
 
-# How far outside the bound, as a fraction of the price on that row. A count says something
-# failed; the size says what kind of thing failed.
+# 越界幅度占该行价格的比例。计数只能说明某些检查失败；幅度大小才能说明失败的性质。
 breach = violations.select(
     (
         pl.max_horizontal(
@@ -287,35 +284,28 @@ if breach.len():
     print(f"Float64 epsilon: {float(np.finfo(np.float64).eps):.2e}")
 
 # %% [markdown]
-# Three numbers, and they answer different questions. The per-invariant table says *which*
-# ordering fails, and reports every check clean. The strict union count says *how many* rows
-# fail at least one, and reports several hundred. The breach size says *by how much*, and it
-# is the one that settles which of the two to believe.
+# 三个数值回答的是不同问题。逐项不变量表指出*哪种*排序关系失败，并显示所有检查都通过。严格比较得到的合并计数
+# 表示*有多少*行至少违反一项规则，结果是数百行。越界幅度表示偏离了*多少*，可以据此判断应该相信哪种结果。
 #
-# The largest breach in the whole panel is about the size of float64 epsilon, printed beside
-# it: the smallest relative difference a double-precision number can represent. On those rows
-# the close and the high are the same price, and the adjustment arithmetic left them one bit
-# apart. An adjusted panel multiplies each of the four price fields by the same cumulative
-# ratio in four separate operations, and those four products do not round identically.
-# Nothing is wrong with the data, and the tolerant check is the one telling the truth.
+# 整个面板中最大的越界幅度约等于旁边打印的 float64 精度：这是双精度数能够表示的最小相对差异。在这些行中，
+# close 和 high 是同一个价格，但复权计算使两者相差一个比特。调整后面板的四个价格字段分别乘以同一个累积比例，
+# 这四次运算的舍入结果并不完全相同。数据本身没有问题，按容差检查的结果才反映了真实情况。
 #
-# The strict comparison is not wrong about what it measured; it is wrong about what that
-# means. `high >= close` on two independently rounded products fails on ties, so it counts
-# ties as violations. A check written that way reports on its own arithmetic, and it will do
-# so on any adjusted price panel, in every dataset in this chapter and yours.
+# 严格比较对测量结果本身并没有算错；错的是对其含义的解读。对两个独立舍入的乘积使用 `high >= close`，遇到
+# 相等值时会判定失败，因此会把相等值算作违规。这样的检查反映的是自身的算术误差；在本章及你使用的任何调整后
+# 价格面板上，它都会如此。
 #
-# This is worth dwelling on because the plausible explanation is the wrong one. Per-field
-# vendor rounding would also produce failed ordering checks, and it would produce them at a
-# size a price could notice - a fraction of a cent, not a fraction of a trillionth. The count
-# alone cannot tell the two apart, and a reader who stops at the count will believe whichever
-# story they were told. Measuring the breach is what separates them, and it is three lines.
+# 这一点值得展开说明，因为看似合理的解释可能是错误的。供应商对每个字段分别舍入也会导致排序检查失败，但其幅度
+# 足以影响价格——会达到一美分的一部分，而不是一万亿分之一。仅凭计数无法区分这两种情况；读者若只看计数，就
+# 会相信别人给出的任一种解释。测量越界幅度才能区分它们，而且只需三行代码。
 
 # %% [markdown]
-# ## 5. Liquidity across the groups
+# <a id="5-liquidity-across-the-groups"></a>
 #
-# Average daily volume varies by more than an order of magnitude across groups. That
-# spread drives transaction-cost assumptions in later chapters: a rotation that trades
-# the currency bucket cannot assume the fills a broad-equity bucket gets.
+# ## 5. 各组之间的流动性
+#
+# 各组之间的日均成交量相差超过一个数量级。这种差异会影响后续章节中的交易成本假设：交易货币组的轮动策略，
+# 不能假定其成交情况与广泛股票组相同。
 
 # %%
 by_group_vol = (
@@ -353,15 +343,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The axis is logarithmic because the spread demands it: average daily volume runs over more
-# than an order of magnitude from the broad US equity group down to the currency group. Any
-# cost or capacity assumption applied uniformly across this universe is wrong at one end of it.
+# 由于成交量差距较大，图表使用对数坐标：从广泛美国股票组到货币组，日均成交量相差超过一个数量级。若对整个
+# 资产池统一应用成本或容量假设，至少在其中一端就是错误的。
 
 # %% [markdown]
-# ## 6. Price levels
+# <a id="6-price-levels"></a>
 #
-# ETF price levels span a wide range — from single digits to several thousand dollars —
-# which is why later work compares *returns*, not price levels, across the universe.
+# ## 6. 价格水平
+#
+# ETF 价格跨度很大——从个位数到数千美元不等——因此后续分析会比较整个资产池中的*收益*，而不是价格水平。
 
 # %%
 latest = etfs.filter(pl.col("timestamp") == full_end)
@@ -375,11 +365,12 @@ print("=== Price distribution (latest date) ===")
 price_dist
 
 # %% [markdown]
-# ## 7. Loading a subset or using the ml4t-data library
+# <a id="7-loading-a-subset-or-using-the-ml4t-data-library"></a>
 #
-# `load_etfs(symbols=[...])` filters the panel to a subset; `ETFDataManager` (loaded in
-# §3) is the config-driven entry point used by the production download/refresh workflow in
-# `data/etfs/market/`.
+# ## 7. 加载子集或使用 ml4t-data 程序库
+#
+# `load_etfs(symbols=[...])` 可将面板筛选为一个子集；`ETFDataManager`（已在 §3 加载）则是由配置驱动的入口，
+# 用于 `data/etfs/market/` 下的生产环境下载和刷新工作流。
 
 # %%
 spy = load_etfs(symbols=["SPY"])
@@ -393,33 +384,25 @@ print(f"  Date range:         {etf_mgr.config.start} to {etf_mgr.config.end}")
 print(f"  Configured symbols: {configured} across {len(etf_mgr.config.tickers)} groups")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **Ask which convention a `close` column follows before computing a return.** Here it is
-#   already split- and dividend-adjusted, so no further adjustment is needed. The equities
-#   panel in `01_us_equities_eda` ships raw and adjusted side by side under different names,
-#   so the column called `close` means a different thing in each file.
-# - **A universe that fills and holds was chosen; one that rises and falls was collected.**
-#   The same year-by-year count that exposed a collection artifact in the equities panel
-#   confirms the opposite here, and the shape of the curve is what distinguishes them.
-# - **Check the panel against the dictionary that built it, both ways.** Symbols in the
-#   config with no prices, and prices with no group, are different failures with different
-#   causes, and a single count of matches hides both.
-# - **A failed check needs a magnitude before it needs an explanation.** The count of ordering
-#   violations here looks like a data-quality finding and is an artifact of comparing floats
-#   with `>=`. The same count, at a size a price could notice, would be a real defect. Measure
-#   the breach before writing the sentence that explains it.
-# - **A spread in liquidity is a constraint on the strategy, not a footnote about the data.**
-#   The groups here differ by more than an order of magnitude in daily volume, so a rotation
-#   that can trade one bucket at negligible cost cannot assume the same fills in another.
+# ## 要点总结
 #
-# **Known limitations.** The universe is fixed and
-# every member is still quoted, so this panel says nothing about ETF closures - a real ETF universe does lose members, and a backtest that
-# selects from this pool inherits the survivorship its construction removed. Volume is in
-# shares rather than notional, so it is not comparable across price levels without converting.
-# And the group classification comes from the download config, which is a choice made by this
-# repository rather than a standard taxonomy.
+# - **计算收益之前，先确认 `close` 列采用哪种口径。** 这里的收盘价已经过拆股和分红调整，因此无需再次复权。
+#   `01_us_equities_eda` 中的股票面板则以不同列名同时提供原始价格和调整后价格，因此两个文件中的 `close`
+#   列代表不同含义。
+# - **成员逐渐增加并保持稳定的资产池是经过选择的；成员不断增减的资产池则是采集所得。** 同一张逐年计数图在
+#   股票面板中揭示了数据采集伪影，在这里则确认了相反的情况；曲线形状可以区分两者。
+# - **从两个方向检查面板与生成它的字典。** 配置中有代码却没有价格，以及有价格却没有分组，是原因不同的两类
+#   失效；只统计匹配数量会掩盖两者。
+# - **检查失败后，应先量化幅度，再解释原因。** 这里的排序违规数量看起来像数据质量问题，实际却是使用 `>=`
+#   比较浮点数造成的伪影。如果数量相同但偏差足以影响价格，那才是真正的缺陷。先测量越界幅度，再写出解释。
+# - **流动性差异是策略约束，不是数据脚注。** 这里各组的日均成交量相差超过一个数量级，因此在一个组中几乎
+#   不产生成本的轮动策略，不能假定在另一个组也能获得同样的成交结果。
 #
-# **Next**: `13_data_quality_framework` runs systematic checks across these datasets, and
-# `15_survivorship_bias_detection` works the equity panel this one is the contrast to.
-# Chapter 6 constructs a trading universe from this candidate pool.
+# **已知局限。** 该资产池是固定的，而且每个成员目前都仍有报价，因此本面板不能说明 ETF 关闭情况——真实的 ETF
+# 资产池确实会失去成员，而从这个资产池中选取标的的回测会继承其构建过程引入的幸存者偏差。成交量以股数而非名义
+# 金额表示，因此未经换算就无法跨价格水平比较。此外，分组分类来自下载配置，是本仓库作出的选择，并非标准分类法。
+#
+# **下一步**：`13_data_quality_framework` 会对这些数据集进行系统检查；`15_survivorship_bias_detection` 则会
+# 深入分析本 Notebook 用作对照的股票面板。第 6 章会从这个候选资产池中构建交易资产池。

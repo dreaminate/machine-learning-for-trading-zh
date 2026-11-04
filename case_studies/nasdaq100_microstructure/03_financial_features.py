@@ -14,49 +14,39 @@
 # ---
 
 # %% [markdown]
-# # NASDAQ-100 Microstructure: Feature Engineering
+# <a id="nasdaq-100-microstructure-feature-engineering"></a>
 #
-# A minute bar of AlgoSeek data carries something a daily bar cannot: the state of the
-# order book at the close of the bar, and the side of it that the session's trades
-# crossed. This notebook turns those two into a feature matrix - what liquidity costs,
-# which way flow is leaning, how far that flow moves the price, and where in the session
-# the bar sits - states the window and the delay each family carries, and shows that
-# nothing in it reads a quote dated at or after the decision.
+# # NASDAQ-100 微观结构：特征工程
 #
-# What makes this case study different from the daily ones is the window each statistic is
-# taken over. Every trailing window is bounded by the **symbol-session**, never by the symbol
-# alone, so no statistic spans an overnight gap; and every cross-sectional statistic is taken
-# over the names quoted in **that one minute**, which is the cross-section a decision is
-# actually taken over.
+# AlgoSeek 的一分钟 bar 包含日线 bar 无法提供的信息：bar 收盘时的订单簿状态，以及该交易时段的成交跨越了订单簿哪一侧。本笔记本将这两类信息
+# 转化为特征矩阵，涵盖流动性成本、订单流倾向、订单流对价格的影响，以及 bar 在交易时段中的位置；同时说明各类特征采用的窗口和发布延迟，
+# 并证明其中没有任何特征读取时间戳不早于决策时点的报价。
 #
-# ## Learning objectives
+# 本案例研究与日线案例不同，关键在于每项统计量采用的窗口。每个截至当前的过去窗口都以**标的和交易时段的组合**为边界，而不是只按标的分组，
+# 因此任何统计量都不会跨越隔夜间隔；每项横截面统计都只在**同一分钟**内有报价的标的之间计算，这才是实际作出决策时面对的横截面。
 #
-# - Build quote, order-flow, price-impact and session-state features from a raw
-#   microstructure schema, and say which of them is a signal and which describes the state
-#   it is read in
-# - Bound every trailing window by the session, so a window never reaches across a night
-# - Measure the session against the exchange's **scheduled** close rather than against the
-#   bar count the session turned out to have, which is not knowable until it is over
-# - Lag an input that is published late, rather than assuming a one-minute bar is coarse
-#   enough to absorb the delay
-# - Show that withholding later dates leaves every feature value unchanged, which is what
-#   separates a trailing statistic from one fitted over the whole sample
+# <a id="learning-objectives"></a>
 #
-# ## Book reference, prerequisites and artifacts
+# ## 学习目标
 #
-# Chapter 8, Sections 8.1-8.6. Reads AlgoSeek NASDAQ-100 minute bars with the full NBBO and
-# trade-location schema through `load_nasdaq100_bars()`, whose coverage
-# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) establishes, and
-# `config/setup.yaml`, which declares the feature specification, every window, the calendar
-# and the holdout boundary. Writes `features/financial.parquet` with a `.digest.json`
-# sidecar. [`05_evaluation`](05_evaluation.ipynb) reads its values and tests, fold by fold,
-# whether any of them predicts; [`04_model_based_features`](04_model_based_features.ipynb)
-# builds a second matrix from the same minute bars and reads this one only to confirm that
-# the two carry the same `symbol` and `timestamp` keys. No screen for predictive content
-# runs here: `05_evaluation` owns it and runs it fold-aware.
+# - 从原始微观结构 schema 构造报价、订单流、价格冲击和交易时段状态特征，并指出哪些是信号、哪些描述信号所处的状态
+# - 为每个过去窗口设置交易时段边界，确保窗口不会跨夜
+# - 按交易所**计划收盘时间**衡量交易时段，而不是按该时段结束后才知道的实际 bar 数
+# - 对延迟发布的输入施加延迟，而不是假定一分钟 bar 足以吸收这段延迟
+# - 证明截去后续日期后每个特征值都不变，以此区分截至当前的过去统计量与对全样本拟合的统计量
+#
+# <a id="book-reference-prerequisites-and-artifacts"></a>
+#
+# ## 书籍对应内容、前置要求和产物
+#
+# 第 8 章第 8.1–8.6 节。通过 `load_nasdaq100_bars()` 读取 AlgoSeek 纳斯达克 100 指数分钟 bar 及完整的 NBBO 和成交位置 schema；其数据覆盖情况由
+# [`01_feasibility_analysis`](01_feasibility_analysis.ipynb) 确认；同时读取 `config/setup.yaml`，其中声明了特征规格、所有窗口、日历和留出边界。
+# 写出 `features/financial.parquet` 及其 `.digest.json` 侧车文件。[`05_evaluation`](05_evaluation.ipynb) 读取这些特征值，并逐折检验其预测能力；
+# [`04_model_based_features`](04_model_based_features.ipynb) 使用相同的分钟 bar 构造另一份矩阵，只读取此矩阵以确认两者具有相同的 `symbol` 和 `timestamp` 键。
+# 本笔记本不筛选预测能力：这项工作由 `05_evaluation` 负责，并按折进行。
 
 # %%
-"""NASDAQ-100 Microstructure: Feature Engineering."""
+"""NASDAQ-100 微观结构：特征工程。"""
 
 import warnings
 from datetime import date
@@ -92,11 +82,9 @@ CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 FEATURES_DIR = CASE_DIR / "features"
 
 # %% [markdown]
-# All three parameters are read below and all three shorten a run at the cost of a thinner
-# panel. `MAX_SYMBOLS` keeps a seed-deterministic subset of the universe; the two dates trim
-# the history. Every cross-sectional statistic in Section C ranks within one minute across
-# the whole universe, so a capped run computes a different quantity rather than a smaller
-# one - which is why CI reads the matrix for shape and never for a value.
+# 下方会读取这三个参数；它们都会缩短运行时间，但也会使面板更稀疏。`MAX_SYMBOLS` 按随机种子确定性地抽取候选范围的子集，两个日期参数则截短历史。
+# C 节的每项横截面统计都在单分钟内对整个候选范围进行排序，因此设置上限后的运行计算的是不同的量，而不是规模较小的同一量——这也是 CI 只检查矩阵形状、
+# 从不依据其中数值的原因。
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = 0
@@ -104,17 +92,15 @@ START_DATE = "2020-01-01"
 END_DATE = "2021-12-31"
 
 # %% [markdown]
-# ## Configuration
+# <a id="configuration"></a>
 #
-# The feature specification, every window, the calendar and the holdout boundary are declared
-# in `config/setup.yaml` and bound here. A window retyped into a cell is a second source of
-# truth for a decision that the specification, the warmup assertion and the timing figure all
-# have to agree on, and the two copies drift apart the first time either is edited.
+# ## 配置
 #
-# The settings below are printed as statements rather than as values, because a window is
-# only meaningful once you know what it decides. They fall into three groups: how often a
-# decision is taken, how far back each trailing statistic reads, and where the data policy
-# draws its lines.
+# 特征规格、所有窗口、日历和留出边界都在 `config/setup.yaml` 中声明，并在此处绑定。若在代码单元中重新填写窗口，就会为相关决策创建第二个事实来源；
+# 特征规格、预热断言和时序图都必须与窗口保持一致，而两个副本在任一处首次修改时就会开始偏离。
+#
+# 下方将设置打印为说明文字而不是单纯的数值，因为只有知道窗口用于决定什么，它才有意义。这些设置分为三组：决策频率、各个截至当前的过去统计量向前回看的长度，
+# 以及数据策略划定的边界。
 
 # %%
 setup = yaml.safe_load((CASE_DIR / "config" / "setup.yaml").read_text())
@@ -128,8 +114,7 @@ DECISION_MINUTES = int(setup["decision"]["bar_frequency"].removesuffix("_minute"
 CALENDAR = setup["evaluation"]["calendar"]
 UNIVERSE = sorted(setup["universe"]["symbols"])
 
-# The panel key, the entity every trailing window is bounded by, and the partition every
-# cross-sectional statistic is taken over.
+# 面板键；每个截至当前的过去窗口所采用的实体边界；以及各横截面统计所采用的分组。
 PANEL_KEY = ["symbol", "timestamp"]
 ENTITY = ["symbol", "session_date"]
 WITHIN_MINUTE = "timestamp"
@@ -173,42 +158,27 @@ print(
 )
 
 # %% [markdown]
-# ## A. What the thesis says should carry information
+# <a id="a-what-the-thesis-says-should-carry-information"></a>
 #
-# The hypothesis is short-horizon and it is about pressure rather than value: over the next
-# fifteen minutes a NASDAQ-100 name drifts in the direction the last few minutes of
-# aggressive volume have been pushing it, and the drift is small enough that what it costs
-# to act on it decides whether anything is left. Three things follow.
+# ## A. 假设认为哪些信息具有预测力
 #
-# The **quantity the thesis puts forward** is order-flow imbalance over one decision bar:
-# the volume that crossed the spread to buy, less the volume that crossed it to sell, as a
-# share of everything the bar traded. Dividing by volume makes it scale-free, so a mega-cap
-# and a mid-cap can sit in one ordering. The same imbalance is carried at four window
-# lengths rather than one, because how long aggressive flow keeps arriving is an empirical
-# question and not a modelling assumption; its one-bar form is also the treatment
-# `12_causal_dml` estimates an effect for.
+# 该假设关注短期价格压力而非价值：在接下来的十五分钟里，纳斯达克 100 指数成分股会沿着最近几分钟主动成交量推动的方向漂移；而这一漂移幅度较小，
+# 交易成本将决定最终是否还有收益留下。由此得到三点。
 #
-# The **conditioning** is everything about the environment that imbalance is read in: what
-# the round trip costs, how deep the book is, how far a given quantity of flow moves the
-# price, how much of the session is printing away from the exchanges, and where in the
-# session the bar sits. None of these is expected to rank names on its own, which is what
-# the `role` column below records and what no assertion can recover from the values.
+# 假设提出的**核心量**是一个决策 bar 内的订单流失衡：主动买入、即跨越价差买入的成交量，减去主动卖出、即跨越价差卖出的成交量，再除以该 bar 的总成交量。
+# 除以成交量后，该指标不受规模影响，因此超大市值股和中型股可以放在同一排序中。由于主动订单流会持续多久是一个需要从数据中回答的问题，而不是建模假设，
+# 同一失衡指标采用四种窗口长度；其单 bar 版本也是 `12_causal_dml` 估计处理效应时使用的处理变量。
 #
-# The **window each statistic is taken over** is the symbol-session for everything trailing
-# and the single minute for everything cross-sectional. A spread of a cent is wide on a
-# hundred-dollar stock and narrow on a five-hundred-dollar one, so each level is carried
-# beside its z-score within the minute, and one row below claims both because they are one
-# hypothesis on two scales.
+# **条件变量**描述读取该失衡指标时所处的环境：往返交易成本、订单簿深度、一定订单流会使价格移动多远、交易时段内有多少成交发生在交易所之外，
+# 以及 bar 在交易时段中的位置。预期这些变量都不会单独对标的排序；下方的 `role` 列记录了这一点，任何断言都无法仅从数值中还原该信息。
 #
-# The table below is the **feature register**: one row per family, saying what it reads, how
-# far back, with what delay, and how it can fail. It is declared in `config/setup.yaml`
-# rather than written here, so that the warmup assertion, the timing figure and the later
-# stages all read the same numbers. Its rows split by **observability** rather than by
-# economics: the three families read off the quote feed carry no lag, and the three built
-# from the trade tape carry one bar, for the reason Section B gives. That is why volatility
-# and price impact are separate rows although they describe the same thing - a quote-based
-# variance is knowable at the bar it is stamped with, a traded-dollar statistic is not, and
-# one row cannot carry two lags.
+# **各项统计量采用的窗口**：所有截至当前的过去统计量都按标的和交易时段的组合分组，所有横截面统计量都按单分钟分组。1 美分的价差对股价 100 美元的标的而言较宽，
+# 对股价 500 美元的标的而言则较窄，因此每个原始水平值都与其分钟内 z 分数并列；下方同一行同时登记二者，因为它们是同一假设的两种尺度表达。
+#
+# 下表是**特征登记表**：每类特征占一行，说明它读取什么、回看多远、延迟多久，以及可能如何失效。登记表在 `config/setup.yaml` 中声明，而非在此处重写，
+# 以便预热断言、时序图和后续阶段读取同一组数值。各行按**可观测性**而非经济含义拆分：三个读取报价流的特征族没有发布延迟，三个由成交记录构造的特征族延迟一根 bar，
+# 原因见 B 节。因此，波动率和价格冲击虽然描述同一类市场现象，仍分属不同行：基于报价的方差在其时间戳对应的 bar 上即可获知，按成交金额计算的统计量则不行，
+# 一行登记也无法同时表达两种延迟。
 
 # %%
 register_frame(FAMILIES).select(
@@ -216,50 +186,31 @@ register_frame(FAMILIES).select(
 )
 
 # %% [markdown]
-# ## B. Inputs and their observability
+# <a id="b-inputs-and-their-observability"></a>
 #
-# Each row is one symbol and one minute of one session. The raw AlgoSeek schema is wide -
-# every bar carries the open, high, low and close of both sides of the order book, the
-# trades that printed against it, and the time at which each of those occurred - and this
-# notebook reads a minority of it, in two groups. The **quote** columns describe the
-# national best bid and offer, the single best price available to buy and to sell across
-# all US exchanges at that instant. The **tape** columns describe the trades that actually
-# printed, split by where each one fell against that quote and by whether it was an uptick
-# or a downtick. The cell below prints how many of each is read; projecting them at the scan
-# rather than after it is what keeps a full-universe run inside a few gigabytes.
+# ## B. 输入与可观测性
 #
-# Regular hours only - the pre-market and after-hours books are thin enough that their
-# quotes describe a different market.
+# 每一行对应一个交易时段内某个标的一分钟的数据。AlgoSeek 原始 schema 很宽：每根 bar 都包含订单簿买卖两侧的开、高、低、收价格、在这些报价上成交的交易，
+# 以及各项数据对应的时间；本笔记本只读取其中一部分，并分为两组。**报价**列描述全国最佳买价和卖价，即某一时刻全美所有交易所中可买入和卖出的最优价格。
+# **成交记录**列描述实际发生的交易，按其相对报价的位置以及成交价是上涨还是下跌分组。下方代码会打印实际读取的各类列数；在扫描时就投影这些列，
+# 而不是扫描后再筛选，可将全候选范围运行的内存占用控制在数 GB 以内。
 #
-# **Two inputs are not knowable at the bar they are stamped with, and each is handled here
-# rather than downstream.**
+# 这里只使用常规交易时段——盘前和盘后盘口过薄，其报价描述的是另一个市场。
 #
-# A quote with `nbbo_quote_count == 0` is a bar in which the NBBO never updated, so the
-# prices on it are carried forward from whenever it last did. One such bar is harmless; a
-# run of them turns a stale spread into a live-looking one and reports a calm book exactly
-# where the book has stopped. The **closing** bid and ask, and the size resting on each, are
-# nulled beyond the configured run of consecutive stale bars. That is the single data policy
-# the rest of the notebook inherits, and it reaches further than the four columns it names:
-# the midpoint is built from the closing quote, every return is a difference of midpoints,
-# and Section E keeps a row only where the return exists - so a bar the cap touches leaves
-# the matrix altogether rather than shipping with some columns filled and some empty.
+# **有两类输入在其标注时间对应的 bar 上尚不可得，本笔记本会分别处理，而不把处理留到下游阶段。**
 #
-# FINRA/TRF prints are reported with a delay of up to ten seconds. A print executed in the
-# last seconds of a bar can therefore be attributed to that bar while still being unpublished
-# at its close.
+# 当 `nbbo_quote_count == 0` 时，表示该 bar 内 NBBO 从未更新，因此其中的价格沿用上次更新时的报价。单根这样的 bar 无妨；连续出现时，陈旧价差会看起来仍在实时更新，
+# 使盘口恰好在停止更新时显得平静。连续陈旧 bar 数超过配置上限后，**收盘**买价和卖价以及各自挂出的数量都会置为 null。这是本笔记本其余部分沿用的那项报价数据策略，
+# 其影响也超出它直接涉及的四列：中点价由收盘报价计算，所有收益都是中点价之差，E 节只保留收益存在的行——因此被上限触及的 bar 会从矩阵中整体移除，
+# 不会出现部分列有值、部分列为空的情况。
 #
-# That delay is not confined to the off-exchange share, and this is the part worth being
-# careful about. The trade-location and tick buckets are TRF-inclusive, so **every** feature
-# built from the trade tape - the order-flow shares, the traded dollars, Amihud, the trade
-# range - carries the same unpublished prints. Whether the vendor stamps a TRF print by
-# execution time or by the time it reached the tape is not documented in the data contract,
-# so the conservative reading is the one taken here.
+# FINRA/TRF 成交记录的报告延迟最长可达十秒。因此，在 bar 最后几秒执行的成交可能被归入该 bar，却直到 bar 收盘时仍未发布。
 #
-# Each of those features is still **computed** on the bar it describes, and only then shifted
-# by the lag its register row declares. The order matters: Amihud and Kyle's lambda relate a
-# return to the flow that moved it, so building them from a lagged tape against an unlagged
-# quote return would pair this bar's move with last bar's flow and measure nothing. Compute
-# the same-bar quantity, then publish it late.
+# 这项延迟影响的不只是场外成交占比，这一点尤其需要谨慎处理。成交位置和 tick 分桶都包含 TRF 记录，因此**所有**基于成交记录构造的特征——订单流占比、成交金额、
+# Amihud 指标和成交区间——都包含同样尚未发布的成交。数据契约没有说明供应商按成交执行时间还是按记录到达成交带的时间标记 TRF 成交，因此此处采用保守解释。
+#
+# 这些特征仍先在其描述的 bar 上**计算**，然后才按登记表中声明的发布延迟后移。顺序很重要：Amihud 和 Kyle lambda 将收益与推动该收益的订单流关联起来；
+# 若使用延迟后的成交记录搭配未延迟的报价收益，就会把当前 bar 的价格变动与上一根 bar 的订单流配对，得不到有意义的量。应先计算同一 bar 上的指标，再延迟发布。
 
 # %%
 OPEN_HOUR, OPEN_MINUTE, CLOSE_HOUR = 9, 30, 16
@@ -276,9 +227,7 @@ QUOTE_INPUTS = [
     "low_bid_price",
     "nbbo_quote_count",
 ]
-# The six location buckets split a bar's volume by where each trade printed against the
-# prevailing quote; the five tick buckets split the same volume by the direction of the
-# print before it. Both are reconciled against the two volume columns in Section C.2.
+# 六个成交位置分桶按每笔交易相对于当时有效报价的位置拆分 bar 成交量；五个 tick 分桶则按成交方向拆分同一成交量。C.2 节会将两组分桶分别与两个成交量列核对。
 LOCATION_BUCKETS = [
     "trade_at_bid",
     "trade_at_bid_mid",
@@ -342,10 +291,9 @@ QUOTE_COLS = ["close_bid_price", "close_ask_price", "close_bid_size", "close_ask
 
 
 def cap_stale_quotes(df: pl.DataFrame) -> pl.DataFrame:
-    """Null the quote sides once the NBBO has failed to update for too many bars.
+    """当 NBBO 连续多根 bar 未更新时，将买卖两侧报价置为 null。
 
-    The run length is a trailing count within the symbol-session, so a bar is judged on
-    the bars before it and never on the bars after it.
+    连续长度是按标的和交易时段分组、截至当前 bar 的连续计数，因此判断某根 bar 时只看此前的 bar，不会读取其后的 bar。
     """
     cap = W["stale_cap"]
     run = (pl.col("nbbo_quote_count") == 0).cast(pl.Int32).rolling_sum(cap + 1).over(ENTITY)
@@ -363,21 +311,14 @@ print(
 )
 
 # %% [markdown]
-# The session's length is taken from the exchange calendar rather than from the bars. Both
-# answers agree on a full session and they do not agree on an early close: the vendor emits
-# a padded 390-bar grid on every date, so a half-session's realized bar count says 390 where
-# the exchange closed after 210. Counting from the schedule is also the only form of the
-# quantity a trader had at the open, which is the property Section D.1 turns on.
+# 交易时段长度取自交易所日历，而不是 bar 数据。完整交易时段下两种计算结果一致，提前收盘日则不一致：供应商每天都输出填充到 390 根 bar 的网格，
+# 因此半日交易时段的实际 bar 数显示为 390，而交易所实际在 210 根 bar 后收盘。按日程计算，也是交易者在开盘时唯一可得的该数量形式；D.1 节所依赖的正是这一性质。
 #
-# The schedule is what decides which bars exist at all, so it is applied before anything is
-# built. A bar the vendor emits after the exchange has closed is not a quiet bar: its quote is
-# a carry-forward from before the close and no position could have been opened on it. Those
-# bars are dropped here rather than carried and flagged, because a feature computed on one is
-# a feature for a time at which no decision existed.
+# 交易日程决定哪些 bar 实际存在，因此必须在构造任何内容前应用。供应商在交易所收盘后输出的 bar 并非安静交易的 bar：其报价沿用收盘前的价格，
+# 也不可能在该 bar 上开仓。这里直接删除这些 bar，而不是保留并打标，因为根据这些 bar 计算的特征对应的是一个不存在决策的时点。
 #
-# They are a contiguous tail of three sessions rather than holes inside them, so removing them
-# shortens those sessions and gaps nothing: every trailing window still reads consecutive
-# minutes, and `04_model_based_features` reads the same unbroken sequences.
+# 这些 bar 是三个交易时段末尾连续的一段，而不是时段内部的缺口，因此删除它们只会缩短相应时段，不会制造间断：每个截至当前的过去窗口仍读取连续分钟，
+# `04_model_based_features` 也会读取相同的连续序列。
 
 # %%
 _schedule = TradingCalendar(CALENDAR).calendar.schedule(start_date=START_DATE, end_date=END_DATE)
@@ -390,8 +331,7 @@ sessions = pl.DataFrame(
     }
 )
 SHORT = sessions.filter(pl.col("session_bars") < sessions["session_bars"].max())
-# The join below is an inner one, so a session the panel holds and the calendar does not
-# would be dropped silently and counted as padding. Bound that direction explicitly.
+# 下方使用内连接，因此若面板包含某个交易时段而日历中没有，该时段会被静默删除并计作填充数据。这里明确检查这一方向。
 _unscheduled = set(bars["session_date"].unique()) - set(sessions["session_date"])
 assert not _unscheduled, f"{len(_unscheduled)} session dates are not on the {CALENDAR} calendar"
 print(f"{sessions.height} scheduled sessions, {SHORT.height} of them early closes")
@@ -419,24 +359,23 @@ print(
 print(f"{bars.height:,} bars inside scheduled hours")
 
 # %% [markdown]
-# ## C. Feature construction
+# <a id="c-feature-construction"></a>
 #
-# ### C.1 Quote liquidity and the microprice
+# ## C. 特征构造
 #
-# The midpoint of the closing NBBO is the fair value a return is taken between, the spread
-# relative to it is the round trip a signal has to clear, and the depth-weighted price -
-# the microprice - leans toward the thin side of the book. Its **deviation** from the
-# midpoint is the informative quantity rather than its level (Stoikov, 2018): the level is
-# a price and moves with the stock, the deviation is a pressure and does not.
+# <a id="c1-quote-liquidity-and-the-microprice"></a>
 #
-# Every ratio here floors its denominator at the same small constant, so a bar whose book
-# is empty on both sides yields a bounded number rather than an infinity that would then
-# dominate every statistic computed downstream of it.
+# ### C.1 报价流动性与 microprice
+#
+# 收盘时 NBBO 的中点价是计算收益所依据的公允价格；相对于它的价差是信号必须超过的往返成本；按深度加权的价格——microprice——则偏向订单簿较薄的一侧。
+# microprice 相对于中点价的**偏离量**比其水平值更有信息含量（Stoikov，2018）：水平值是价格，会随股票价格变动；偏离量表示压力，不随之变动。
+#
+# 此处所有比率都用同一个小常数设置分母下限，因此买卖两侧盘口都为空的 bar 会得到有界数值，而不是无穷大；后者会支配其下游的所有统计量。
 
 
 # %%
 def quote_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Cost, depth and pressure, read off the closing NBBO of each bar."""
+    """读取每根 bar 收盘时的 NBBO，计算成本、深度和压力。"""
     bid, ask = pl.col("close_bid_price"), pl.col("close_ask_price")
     bid_size, ask_size = pl.col("close_bid_size"), pl.col("close_ask_size")
     mid = (bid + ask) / 2
@@ -452,26 +391,19 @@ def quote_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.2 Order flow
+# <a id="c2-order-flow"></a>
 #
-# AlgoSeek reports each bar's volume split by where the trade printed against the prevailing
-# quote, which is what makes a signed volume possible without a tick rule. Volume that
-# crossed at or above the midpoint was buyer-initiated and volume at or below it was
-# seller-initiated; the difference is aggressive net demand, and dividing it by the volume
-# it was measured over makes a share that ranks across the universe. The tick imbalance asks
-# the same question of the direction of successive prints rather than of their location.
+# ### C.2 订单流
 #
-# **Which volume it is divided by is the whole of whether the result is a share.** The
-# location and tick buckets cover every trade in the bar, including the ones reported to the
-# FINRA trade reporting facility rather than to an exchange, while `volume` counts the
-# exchange prints alone. Dividing by `volume` would therefore divide a total by one of its
-# parts, and the result would run outside $[-1, 1]$ - which is not a scale. `total_trades`
-# counts on the same basis: a bar with no exchange volume and one off-exchange print still
-# reports a trade.
+# AlgoSeek 按交易相对于当时有效报价的位置拆分每根 bar 的成交量，因此无需 tick rule 即可构造带符号的成交量。在中点价及其上方成交的量视为买方发起，
+# 在中点价及其下方成交的量视为卖方发起；两者之差是主动净需求，再除以计算该差值所用窗口内的成交量，就得到可在候选范围内排序的占比。
+# tick 失衡以连续成交的方向而非其相对报价的位置，回答同一个问题。
 #
-# The cell below reconciles the buckets against both candidate denominators rather than
-# leaving the choice to be taken on trust. It reports how far each set of buckets exceeds
-# the exchange volume alone, and how closely each matches the two venues added together.
+# **结果是否真是占比，完全取决于分母选用哪种成交量。** 成交位置和 tick 分桶涵盖 bar 内的所有交易，包括报告给 FINRA 成交报告设施而非交易所的交易；
+# 而 `volume` 只统计交易所成交。因此若除以 `volume`，就会变成用总量除以其一部分，结果会超出 $[-1, 1]$——这就不再是有意义的尺度。`total_trades`
+# 也按相同口径计数：即使某根 bar 没有交易所成交量，只要有一笔场外成交，仍会报告有交易。
+#
+# 下方代码会将分桶分别与两个候选分母核对，而不是要求读者直接相信所选口径。它会报告各组分桶超过交易所成交量的幅度，以及它们与两个市场的成交量之和有多接近。
 
 # %%
 _location = sum(pl.col(c) for c in LOCATION_BUCKETS)
@@ -498,14 +430,11 @@ print(
 )
 
 # %% [markdown]
-# So the volume every share in this family is a share *of* is the exchange prints plus the
-# ones reported away from them, which is what the buckets themselves are counted over.
+# 因此，本特征族中所有占比指标的分母都应是交易所成交量与场外成交量之和；这些分桶本身也是按该总量统计的。
 
 # %% [markdown]
-# `DOLLAR_VOLUME` is the dollars behind that volume, from both venues. Each side's VWAP is
-# null exactly where that side traded nothing, so each product is taken as zero there and the
-# bar is null only when neither venue printed - the one case in which "dollars traded" has no
-# value rather than a small one.
+# `DOLLAR_VOLUME` 表示这两个市场的成交量所对应的成交金额。某一侧没有成交时，该侧 VWAP 恰好为 null，因此该侧乘积按零处理；只有两个市场都没有成交时，
+# 整根 bar 才为 null——此时“成交金额”没有定义，而非金额较小。
 
 # %%
 TRADED_VOLUME = (pl.col("volume") + pl.col("finra_volume")).clip(lower_bound=1)
@@ -520,7 +449,7 @@ DOLLAR_VOLUME = (
 
 
 def order_flow_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Which side paid the spread, as a share of everything the bar traded."""
+    """按该 bar 的总成交量计算哪一侧支付了价差。"""
     signed = (pl.col("trade_at_ask") + pl.col("trade_at_mid_ask")) - (
         pl.col("trade_at_bid") + pl.col("trade_at_bid_mid")
     )
@@ -539,38 +468,28 @@ def order_flow_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.3 Volatility, range and price impact
+# <a id="c3-volatility-range-and-price-impact"></a>
 #
-# Returns are taken between quote midpoints rather than between trade prices, because a
-# trade series alternates between the bid and the ask as buyers and sellers arrive and a
-# return taken across that alternation carries a bounce with no information in it
-# (Hasbrouck, 2007). Realized volatility at three horizons and an EWMA of the same series
-# describe how much uncertainty a signal is being read against.
+# ### C.3 波动率、区间与价格冲击
 #
-# Two impact measures answer the same question on different data. **Amihud illiquidity**
-# (Amihud, 2002) is the *average*, over a trailing window, of the absolute return per dollar
-# traded, and the library's estimator is what computes it here. Averaging is what makes it a
-# statement about how deep the market for a name is rather than about one bar: a single
-# bar's ratio of return to dollars is dominated by whichever bar happened to trade thinnest,
-# and carries a different scale. On a bar that printed no trades the ratio itself is
-# undefined, because price impact per dollar traded means nothing when nothing traded; the
-# estimator drops that bar from the window it averages rather than emptying the window, so
-# the feature is null only where no bar in the window traded. **Kyle's lambda**
-# regresses the return on the signed share over a rolling hour
-# and is kept local: the identity form below has a warmup of exactly its window where a
-# two-pass covariance would need twice that.
+# 收益取自报价中点之间，而非成交价之间，因为买卖双方交替成交会使成交价格在 bid 和 ask 之间来回切换；跨越这种切换计算的收益会带入不含信息的反弹
+# （Hasbrouck，2007）。该序列在三个期限上的已实现波动率以及其 EWMA，描述读取信号时所面对的不确定性。
 #
-# **Dollar volume counts both venues, for the same reason the order-flow denominator does.**
-# `vwap` and `volume` describe the exchange prints alone, and a bar whose trades all printed
-# to the TRF would otherwise report no dollars traded and no price impact - which is not that
-# the bar was quiet but that this notebook was looking at one venue. The two venues' dollars
-# are added, and the price Amihud is given is the volume-weighted average across both, so
-# each venue's shares are priced at the average they actually traded at.
+# 两种价格冲击指标使用不同数据回答同一个问题。**Amihud 非流动性**
+# （Amihud，2002）是截至当前的过去窗口内，单位成交金额绝对收益的*平均值*；此处由库的估计器计算。求平均后，指标描述的是某个标的的市场深度，
+# 而非单根 bar：单根 bar 的收益与成交金额之比会被恰好成交最稀少的 bar 主导，且尺度不同。若某根 bar 没有成交，该比率本身未定义，
+# 因为没有成交时单位成交金额的价格冲击毫无意义；估计器会将该 bar 从参与平均的窗口中排除，而不会使整个窗口变空，因此只有窗口内所有 bar 都没有成交时，
+# 该特征才为 null。**Kyle lambda** 在过去一小时的滚动窗口内用带符号的订单流占比回归收益，并在此处本地实现：下面的恒等式形式预热恰好需要一个窗口，
+# 而两步协方差计算则需要两倍窗口长度。
+#
+# **成交金额也统计两个市场的成交，这与订单流分母采用相同口径。** `vwap` 和 `volume` 只描述交易所成交；否则，若某根 bar 的交易全部发生在 TRF，
+# 就会报告没有成交金额和价格冲击——这不表示该 bar 没有交易，而是本笔记本只看了一个市场。此处将两个市场的成交金额相加，并将 Amihud 所用价格设为两者的成交量加权平均，
+# 使每个市场的成交量都按其实际成交均价计价。
 
 
 # %%
 def volatility_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Uncertainty and price impact, over windows bounded by the session."""
+    """在交易时段边界内的窗口上计算不确定性和价格冲击。"""
     ret = pl.col("mid_close").log().diff().over(ENTITY)
     df = df.with_columns(ret.alias("r1m"))
     return df.with_columns(
@@ -600,10 +519,10 @@ def volatility_features(df: pl.DataFrame) -> pl.DataFrame:
 
 # %%
 def kyle_lambda(df: pl.DataFrame) -> pl.DataFrame:
-    """Price impact per unit of signed order flow, over a rolling hour (Kyle, 1985).
+    """计算过去一小时滚动窗口内单位带符号订单流的价格冲击（Kyle，1985）。
 
-    Built from the single-pass identities cov(r, s) = E[rs] - E[r]E[s] and
-    var(s) = E[s^2] - E[s]^2, so the warmup is exactly the window rather than twice it.
+    使用单次遍历恒等式 cov(r, s) = E[rs] - E[r]E[s] 和
+    var(s) = E[s^2] - E[s]^2 构造，因此预热长度恰为一个窗口，而非两倍窗口长度。
     """
     window = W["hour"]
     r, s = pl.col("r1m"), pl.col("signed_vol_share")
@@ -625,28 +544,23 @@ def kyle_lambda(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.4 Hidden liquidity and the session clock
+# <a id="c4-hidden-liquidity-and-the-session-clock"></a>
 #
-# The FINRA share is the fraction of a bar's volume that printed away from the exchanges. It
-# is computed on its own bar like everything else and shifted afterwards, along with the two
-# other trade-derived families, by `publish_with_lag`.
+# ### C.4 隐藏流动性与交易时段时钟
 #
-# The session clock says where in the day a bar sits, as a fraction of the session. Both
-# halves of that fraction come from the clock and from the exchange's published schedule, so
-# both are knowable before the session opens. The obvious alternative is to divide by the
-# number of bars the session turned out to have, and it fails silently: that count is an
-# aggregate over the whole symbol-session, so nobody holds it until the session is over, and
-# a feature built on it is a quantity that did not exist when the decision was taken. The
-# block flags mark the configured window at each end of the scheduled session, so a bar the
-# vendor emits after an early close falls in neither.
+# FINRA 占比表示一根 bar 的成交量中有多少发生在交易所之外。它和其他特征一样，先在自身对应的 bar 上计算，再与另外两个基于成交记录的特征族一起通过
+# `publish_with_lag` 延迟发布。
+#
+# 交易时段时钟以该 bar 在当日的位置占整个交易时段的比例表示。该比例的分子来自时钟，分母来自交易所公布的日程，因此两者在开盘前都已知。
+# 一个看似直接的替代办法是除以该时段最终实际包含的 bar 数，但这会静默引入错误：该数是针对整个标的与交易时段组合汇总得到的，直到时段结束后才可得，
+# 因此基于它构造的特征在决策作出时尚不存在。区块标记表示计划交易时段首尾配置的窗口，因此供应商在提前收盘后输出的 bar 不会落入任一区块。
 
 
 # %%
 def regime_and_clock_features(df: pl.DataFrame) -> pl.DataFrame:
-    """The slow off-exchange regime, and where in the scheduled session a bar sits."""
+    """计算较慢变化的场外交易状态，以及 bar 在计划交易时段中的位置。"""
     finra = pl.col("finra_volume") / TRADED_VOLUME
-    # `dt.hour()` and `dt.minute()` are Int8, and Int8 arithmetic wraps rather than raising:
-    # 9 * 60 is 28, not 540. Both are widened before the multiplication.
+    # `dt.hour()` 和 `dt.minute()` 返回 Int8，Int8 算术会发生回绕而非报错：9 * 60 得到 28，而不是 540。因此在乘法前先将两者扩宽。
     hour = pl.col("timestamp").dt.hour().cast(pl.Int32)
     minute = pl.col("timestamp").dt.minute().cast(pl.Int32)
     bar = hour * 60 + minute - (OPEN_HOUR * 60 + OPEN_MINUTE)
@@ -663,25 +577,19 @@ def regime_and_clock_features(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### C.5 Multi-resolution aggregates and the cross-section
+# <a id="c5-multi-resolution-aggregates-and-the-cross-section"></a>
 #
-# Microstructure signals decay at different rates - an order-flow imbalance reverts within
-# minutes while a spread dislocation persists - so the fast families are carried at the
-# fast, decision and hourly windows and the model is left to learn which horizon holds the
-# content. The aggregates are ratios of sums rather than means of ratios: over five bars the
-# question is what share of the *volume traded in those five minutes* was aggressive, which a
-# mean of five per-bar shares answers only when the five bars carried equal volume.
+# ### C.5 多分辨率聚合与横截面
 #
-# The cross-sectional z-score is taken **within the minute**, over the names quoted in it,
-# which is the cross-section a decision is taken over and the only partition that removes a
-# market-wide move without reaching across time. It is a representation of the same
-# hypothesis rather than a new one, which is why one register row claims a level and its
-# z-score together.
+# 微观结构信号的衰减速度不同——订单流失衡可能在数分钟内回归，而价差偏离可能持续更久——因此快速特征族分别按快速、决策和小时窗口计算，
+# 由模型学习哪个期限包含有效信息。聚合结果采用总和之比，而不是比率的平均值：对五根 bar 来说，问题是这五分钟**总成交量**中有多少属于主动成交；
+# 只有五根 bar 的成交量相等时，五个逐 bar 占比的平均值才回答同一个问题。
+#
+# 横截面 z 分数在**单分钟内**针对其中有报价的标的计算。这既是作出决策时所面对的横截面，也是唯一能够消除市场整体变动而不跨越时间的分组方式。
+# 它表达的是同一假设，而不是另一项新假设，因此特征登记表在同一行中同时登记原始水平值和 z 分数。
 
 # %% [markdown]
-# Each entry below is one source column, the stem its aggregates are named on, and the
-# windows. `SHARES` divides a sum by the volume traded over the same window; `MEANS` averages
-# a quantity that is already a ratio.
+# 下方每项分别列出一个源列、其聚合列使用的名称前缀，以及窗口。`SHARES` 用总和除以同一窗口内的成交量；`MEANS` 则对已经是比率的量取平均。
 
 # %%
 SHARES = {
@@ -696,7 +604,7 @@ MEANS = {
 
 
 def multi_resolution(df: pl.DataFrame) -> pl.DataFrame:
-    """The fast families again, over the fast, decision and hourly windows."""
+    """再次计算快速特征族，分别采用快速、决策和小时窗口。"""
     return df.with_columns(
         [
             (
@@ -715,14 +623,10 @@ def multi_resolution(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# The z-score partition is the minute alone. Which columns get one is derived from the
-# register rather than listed again here: every level a family claims is ranked, except the
-# session clock, whose values are identical across the cross-section by construction and
-# whose z-score would therefore be a column of zeros divided by nothing.
+# z 分数只按分钟分组。哪些列需要计算 z 分数由特征登记表推导，而不在此处再次列举：每个特征族登记的水平值都要排序，交易时段时钟除外；
+# 该时钟在横截面上的值按构造本来就相同，因此其 z 分数会成为用零作分母的一列零值。
 #
-# The intermediates listed below are what the families are assembled from, and no model may
-# read them: a contemporaneous price or an unnormalized volume beside a label derived from
-# the same midpoint series is a model reading its own answer.
+# 下列中间量用于组装各特征族，任何模型都不得读取：若将同期价格或未归一化成交量与同一中点价序列构造的标签并列交给模型，模型就等于读到了自己的答案。
 
 # %%
 INTERMEDIATE = {
@@ -738,16 +642,12 @@ LAGGED_FAMILIES = {f.name for f in FAMILIES if f.lag > 0}
 
 
 def publish_with_lag(df: pl.DataFrame) -> pl.DataFrame:
-    """Shift each family's levels by the lag its register row declares.
+    """按特征登记表声明的延迟，后移各特征族的水平值。
 
-    Every feature is computed on the bar it describes, so a price-impact estimator
-    relates a return to the flow that moved it rather than to the previous bar's flow.
-    The shift is applied afterwards, to the finished quantity, which is what "published
-    late" means: the value is about bar t and it is not readable until t + lag.
+    每个特征都在其所描述的 bar 上计算，因此价格冲击估计器将收益与推动它的订单流关联，而非与上一根 bar 的订单流关联。
+    随后再后移最终计算出的量；这就是“延迟发布”的含义：该值描述 bar t，但直到 t + lag 才可读取。
 
-    Shifting the finished feature and shifting its inputs are the same thing for a
-    trailing window over one entity, and they are not the same thing for anything that
-    reads two sources. That is the whole of this function's reason to exist.
+    对于同一实体上的过去窗口，后移最终特征与后移其输入是等价的；对于读取两个数据源的特征，两种做法则不等价。这就是该函数存在的全部理由。
     """
     levels = [c for c in df.columns if c not in LOADER_COLS and c not in INTERMEDIATE]
     claimed = assign_families(levels, FAMILIES)
@@ -760,7 +660,7 @@ def publish_with_lag(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def cross_sectional(df: pl.DataFrame) -> pl.DataFrame:
-    """The z-score of each level within its own minute, across the quoted universe."""
+    """在每分钟内、对有报价的候选范围计算各水平值的 z 分数。"""
     levels = [c for c in df.columns if c not in LOADER_COLS and c not in INTERMEDIATE]
     claimed = assign_families(levels, FAMILIES)
     columns = sorted(c for c, family in claimed.items() if family in RANKED_FAMILIES)
@@ -774,15 +674,13 @@ def cross_sectional(df: pl.DataFrame) -> pl.DataFrame:
 
 
 # %% [markdown]
-# The six subsections compose into one function, which is what lets D.3 re-run the whole
-# construction on a shorter panel and compare. The scheduled session length is joined before
-# the clock family is built, because that family is a statement about the exchange's day
-# rather than about the panel's rows.
+# 六个小节组合成一个函数，因此 D.3 可以在较短面板上重新运行整套构造并进行比较。构造时钟特征族之前先关联计划交易时段长度，
+# 因为该特征描述的是交易所的交易日，而不是面板中的行数。
 
 
 # %%
 def build_features(bars: pl.DataFrame) -> pl.DataFrame:
-    """Every family, in dependency order, on a panel sorted by symbol-session and time."""
+    """在按标的、交易时段和时间排序的面板上，按依赖顺序构造每个特征族。"""
     return (
         bars.join(sessions, on="session_date", how="left")
         .pipe(cap_stale_quotes)
@@ -805,9 +703,7 @@ assignment = assign_families(feature_cols, FAMILIES)
 print(f"{built.height:,} rows carrying {len(feature_cols)} features in {len(FAMILIES)} families")
 
 # %% [markdown]
-# A share of a volume cannot exceed that volume, at any of the four windows. This is the
-# assertion the previous denominator failed, and it is cheaper than the figure that
-# eventually showed it.
+# 无论采用四种窗口中的哪一种，成交量占比都不可能超过总成交量。此前使用错误分母时，这条断言无法通过；运行断言也比后来绘图才发现问题成本更低。
 
 # %%
 SHARE_COLUMNS = [
@@ -820,42 +716,32 @@ assert _worst <= 1.0, f"an order-flow share reached {_worst:.1f}, so its denomin
 print(f"{len(SHARE_COLUMNS)} order-flow shares, largest magnitude {_worst:.4f}")
 
 # %% [markdown]
-# ## D. The timing contract
+# <a id="d-the-timing-contract"></a>
 #
-# ### D.1 What each construction reads
+# ## D. 时序约定
 #
-# Four kinds of operation appear above. A **rolling** window - every realized volatility, every
-# multi-resolution aggregate, the Amihud average and the four moments Kyle's lambda is built
-# from - ends at its own bar and reads a fixed number of earlier bars **within one
-# symbol-session**, so none of them spans a night. A **shift** appears twice and means two
-# different things: inside a construction it differences a series, and in `publish_with_lag`
-# it defers a finished value to the bar at which it could be read. A **contemporaneous**
-# relation - the spread, the depth imbalance, the microprice deviation, the quote range -
-# reads one bar's own quote and no other bar at all. A **cross-sectional** statistic - the
-# z-scores - is taken with `.over("timestamp")`, so it reads every symbol quoted in that
-# minute and nothing dated before or after it, and it runs after the publication shift so a
-# minute's cross-section is ranked on what was readable in it.
+# <a id="d1-what-each-construction-reads"></a>
 #
-# **Three families are deferred and three are not, and the split is the register's.** Quote
-# liquidity, the microprice and volatility read the quote feed, which is on the wire the
-# moment it moves. Order flow, price impact and hidden liquidity read the trade tape, which
-# carries off-exchange prints that may not be published yet - so the trade range is deferred
-# with them, and it is the one of the two ranges that is not contemporaneous.
+# ### D.1 各种构造读取什么
 #
-# The session clock is the fifth kind of operation. It reads the exchange's published
-# schedule, which is knowable before the session opens, and no row of the panel enters it at
-# all. None of the five is fitted - no bound, scaler or encoder here has a parameter
-# estimated once and applied to every row. D.2 checks the windows; D.3 checks all five at
-# once.
+# 上文涉及四类运算。**滚动窗口**——所有已实现波动率、多分辨率聚合、Amihud 平均值以及构造 Kyle lambda 所用的四个矩——都在当前 bar 结束，向前读取固定数量的 bar，
+# 且始终**处于同一标的、同一交易时段内**，因此不会跨夜。**偏移**有两种用途：在特征构造中用于计算序列差分；在 `publish_with_lag` 中则将已计算出的值延迟到
+# 实际可读取该值的 bar。**同期关系**——价差、深度失衡、microprice 偏离和报价区间——只读取当前 bar 自身的报价，不读取其他 bar。**横截面统计量**——z 分数——
+# 使用 `.over("timestamp")`，读取该分钟内所有有报价的标的，而不读取任何更早或更晚时间的数据；它在发布延迟之后计算，因此该分钟的横截面排序依据的是当时已可读取的信息。
 #
-# ### D.2 Warmup
+# **三个特征族延迟发布，另外三个不延迟；登记表规定了这一划分。** 报价流动性、microprice 和波动率读取报价流，报价一更新便会传输出来。
+# 订单流、价格冲击和隐藏流动性读取成交记录，其中可能含有尚未发布的场外成交——因此成交区间也要延迟发布；在两个区间特征中，它是唯一一个非同期特征。
 #
-# A trailing window cannot produce a value until it has enough bars to fill, and because the
-# entity is the symbol-session every window warms up again each morning. The audit checks
-# that length rather than describing it: a column carrying a value before its window could
-# have filled is reading bars that do not exist, and that is what it raises on. The counts
-# below are one greater than each window wherever the input is itself a difference, because
-# a session's first bar has no previous bar to difference against.
+# 交易时段时钟是第五类运算。它读取交易所公布的日程，在交易时段开盘前即可获知，不依赖面板中的任何一行。这五类运算都不涉及拟合——此处没有任何边界、缩放器或编码器
+# 需要估计一次参数后再应用于每一行。D.2 检查窗口；D.3 同时检查这五类运算。
+#
+# <a id="d2-warmup"></a>
+#
+# ### D.2 预热
+#
+# 截至当前的过去窗口必须有足够的 bar 才能产生数值；由于实体按标的和交易时段划分，每个窗口每天早晨都会重新预热。审计会检查所需长度，而不只作文字描述：
+# 若某列在窗口尚未填满时就有数值，便意味着它读取了不存在的 bar，断言会对此报错。若窗口输入本身是差分序列，下方计数会比窗口长度多一，
+# 因为交易时段的第一根 bar 没有前一根 bar 可供计算差分。
 
 # %%
 warmup_audit(
@@ -876,29 +762,22 @@ warmup_audit(
 )
 
 # %% [markdown]
-# ### D.3 Withholding the holdout changes nothing
+# <a id="d3-withholding-the-holdout-changes-nothing"></a>
 #
-# Trailing, contemporaneous and within-minute statistics share a property worth checking
-# directly: recomputed on a panel that stops before the holdout, they reproduce the same
-# values on the rows the two panels share. A parameter fitted over a whole column does not,
-# because truncating the column moves the parameter and with it every row it was applied to.
-# Comparing two builds tests every emitted column at once and does not depend on anyone
-# having flagged the transform that fits. A value on one side against a null on the other
-# counts as a difference.
+# ### D.3 截去留出期后数值不变
 #
-# The cross-sectional z-score is the column this check exists for. It is taken within a
-# minute, so truncating the panel at a date removes whole minutes and leaves the surviving
-# ones with the same membership. A z-score taken over the whole sample is the transform this
-# check is built to catch: truncating the panel moves its mean and standard deviation, and
-# with them every row.
+# 截至当前的过去统计量、同期统计量和分钟内统计量有一个值得直接检验的性质：在留出期之前截断的面板上重新计算后，两份面板共有行上的数值应保持不变。
+# 对整列拟合的参数则不具备这一性质，因为截短数据列会改变参数，也会改变应用该参数的每一行。对比两次构造结果可以一次检查所有输出列，
+# 不依赖任何人是否事先标记了拟合变换。一边有数值、另一边为 null，也算作差异。
+#
+# 这项检查尤其适用于横截面 z 分数。它在单分钟内计算，因此按日期截短面板会移除完整的分钟，保留下来的分钟仍有相同的成分股。此检查旨在捕获对全样本计算的 z 分数：
+# 截短面板会改变均值和标准差，进而改变每一行的数值。
 
 # %%
 _before = pl.col("timestamp").dt.date() < HOLDOUT_START
 _emitted = [*PANEL_KEY, *feature_cols]
 pre_holdout = built.filter(_before).select(_emitted)
-# Withholding rows tests something only if there are rows to withhold. On a panel that stops
-# before the boundary the two builds are the same rows, and the comparison below passes
-# without anything having been held back.
+# 只有确实截去了一些行，截去行的检查才有意义。若面板在留出边界之前就已结束，两次构造包含相同的行；即使没有任何数据被截去，下方比较也会通过。
 assert pre_holdout.height < built.height, (
     "no row falls on or after the holdout, so this comparison withholds nothing"
 )
@@ -911,45 +790,29 @@ agreement = assert_values_agree(
 agreement.filter(pl.col("column").is_in(["kyle_lambda", f"{PRIMARY_SIGNAL}_xs", "finra_share_60m"]))
 
 # %% [markdown]
-# ## E. Matrix assembly and coverage
+# <a id="e-matrix-assembly-and-coverage"></a>
 #
-# The panel key is `symbol` + `timestamp`. Everything the loader supplied is excluded - the
-# quote sides and sizes, the trade-location buckets, volume, the VWAP and the quote count -
-# because a model handed a contemporaneous price beside a label derived from the same
-# midpoint series would be reading its own answer. The five intermediates the families are
-# assembled from go with them.
+# ## E. 矩阵组装与覆盖情况
 #
-# One null policy is applied once: a row is kept when the one-minute return, the realized
-# volatility and Kyle's lambda - the three columns the volatility and impact family is gated
-# on - have all warmed up, of which Kyle's lambda at an hour is the binding one. Requiring it
-# subsumes every shorter window in that family, and the longer families of Section C.5 fill
-# in at the same bar, which is what F1 shows.
+# 面板键为 `symbol` + `timestamp`。加载器提供的所有原始列都被排除，包括买卖报价及其数量、成交位置分桶、成交量、VWAP 和报价计数；
+# 如果模型同时读到同期价格和由同一中点价序列构造的标签，就等于读到了自己的答案。组装特征族所用的五个中间量也一并排除。
 #
-# What the policy keeps is not everywhere dense, and the gaps are all of one kind. A bar on
-# which neither venue printed has no dollar volume, no Amihud value and no volume-weighted
-# trade-to-mid distance; and because the Amihud average nulls a whole window for one missing
-# bar, a small share of such bars costs far more rows than it occupies. The results cell
-# below reports both. Those rows keep a null rather than a fabricated number, which is what
-# F1 shows as the shortfall in the two trade-derived families.
+# 统一应用一次 null 策略：只有一分钟收益、已实现波动率和 Kyle lambda 这三列都已完成预热时才保留该行；价格冲击和波动率特征族以这三列为筛选条件，
+# 其中一小时窗口的 Kyle lambda 是限制条件。要求该窗口就覆盖了同一特征族的所有较短窗口；C.5 节较长窗口的特征也会在同一根 bar 上产生数值，F1 展示了这一点。
 #
-# The policy also costs one feature outright, and the arithmetic below states it rather than
-# leaving it to be discovered. Kyle's lambda needs an hour of bars, so the matrix begins an
-# hour into every session, while `is_first_30m` marks the first half hour - so every bar the
-# flag could be true of has already been dropped, and the column ships identically zero. It
-# is kept because it is one of the four flags and fractions the session-clock family is
-# defined as, and the assertion below records that it carries nothing here rather than
-# leaving a reader to find that out from a model.
+# 策略保留的面板并非处处稠密，所有缺口都来自同一原因。两个市场都没有成交的 bar 没有成交金额、Amihud 值，也没有成交价到中点价的成交量加权距离；
+# 而且只要窗口内有一个 bar 缺失，Amihud 平均值就会将整个窗口置为 null，因此这类 bar 占比虽小，造成的行数损失却大得多。下方结果单元会分别报告二者。
+# 这些行保留 null，而不是填入伪造的数值；F1 显示了这造成的两个成交记录特征族覆盖缺口。
+#
+# 该策略还会直接损失一个特征；下方通过计算明确指出这一点，而不等待读者自行发现。Kyle lambda 需要一小时的 bar，因此矩阵从每个交易时段开始后一小时才有数据；
+# 而 `is_first_30m` 标记交易时段的前半小时，所以所有可能令该标记为真的 bar 都已被删除，该列最终恒为零。仍保留该列，是因为它属于交易时段时钟特征族定义的四个标记和比例之一；
+# 下方断言会记录它在此处没有信息，而不让读者从模型结果中才发现这一点。
 
 # %% [markdown]
-# The emitted features are Float32, not Float64. A minute panel of 16.9 million rows and 66
-# feature columns is 8.9 GB of Float64 and 4.5 GB of Float32, and every consumer holds the
-# whole thing in memory before it fits anything. Float32 carries about seven decimal digits,
-# which is more than any quantity here is determined to: these are ratios, rank-normalized
-# cross-sections and rolling moments of prices quoted to the cent. The precision that is
-# actually load-bearing is spent earlier, inside the rolling sums the features are built
-# from, and those still run in Float64 - only the emitted result is narrowed. Estimators that
-# need Float64 upcast on their own, once, instead of every consumer paying for it on disk and
-# in the panel.
+# 输出特征使用 Float32，而非 Float64。一个包含 1,690 万行、66 个特征列的分钟面板，Float64 格式占 8.9 GB，Float32 格式占 4.5 GB；
+# 每个使用方在拟合前都要将整个矩阵载入内存。Float32 约有七位十进制有效数字，超过此处各种量所能达到的精度：这些量是比率、经秩归一化的横截面统计量，
+# 以及以美分报价的价格滚动矩。真正关键的精度在更早的特征构造阶段就已用于滚动求和，而这些计算仍使用 Float64——只有最终输出才降精度。
+# 需要 Float64 的估计器会自行一次性升精度，不必让每个使用方在磁盘和面板中都为此付出代价。
 
 # %%
 WARMUP_GATE = ["r1m", f"rv_{W['slow']}m", "kyle_lambda"]
@@ -963,12 +826,8 @@ assert features.select(PANEL_KEY).is_duplicated().sum() == 0, "duplicate panel k
 assert {features.schema[c] for c in feature_cols} == {pl.Float32}, "features must emit Float32"
 
 # %% [markdown]
-# No emitted feature may be constant without the notebook saying why. A column with one value
-# ranks nothing and conditions nothing, and a clipped expression is where that hides best: a
-# `.clip(0, 1)` turns an arithmetic mistake anywhere upstream of it into a plausible constant
-# rather than into an error. Nothing else here would catch it, either - a constant column
-# warms up on time, reproduces exactly when later dates are withheld, and carries no nulls -
-# so the check is made explicitly.
+# 任何输出特征若为常数，本笔记本都必须说明原因。只有一个取值的列无法排序，也无法提供条件信息；而裁剪表达式最容易掩盖这种问题：`.clip(0, 1)` 会将上游任意算术错误
+# 变成看似合理的常数，而不是报错。其他检查也无法发现它——常数列会按时完成预热、在截去后续日期后仍完全一致，而且没有 null——因此这里明确进行检查。
 
 # %%
 DEAD_BY_WARMUP = ["is_first_30m"]
@@ -978,8 +837,7 @@ _variety = features.select(pl.col(c).n_unique().alias(c) for c in feature_cols)
 _flat = [c for c in feature_cols if _variety[c][0] <= 1 and c not in DEAD_BY_WARMUP]
 assert not _flat, f"features that take a single value across the emitted matrix: {_flat}"
 print(f"{len(feature_cols) - len(DEAD_BY_WARMUP)} features vary; {DEAD_BY_WARMUP} dead by warmup")
-# The decision grid the strategy rebalances on, which F3 and F6 read. A figure drawn on
-# every minute would describe a cadence no decision is taken at.
+# 这是策略调仓所依据的决策网格，F3 和 F6 会读取它。若按每分钟绘图，呈现的将是一种实际决策并未采用的频率。
 DECISION_TIMES = (
     features.filter(pl.col("timestamp").dt.minute() % DECISION_MINUTES == 0)["timestamp"]
     .unique()
@@ -999,41 +857,31 @@ print(f"{features['timestamp'].min()} to {features['timestamp'].max()}, warmup {
 print(f"{dropped:,} rows dropped by the null policy ({dropped / built.height:.1%})")
 print(f"thinnest family-month {min(coverage[c].min() for c in set(assignment.values())):.3f}")
 print(f"{len(DECISION_TIMES):,} decision minutes carrying {decisions.height:,} rows")
-# What a bar with no prints on either venue costs: it defines no dollar volume itself, and
-# it nulls the whole Amihud window that contains it.
+# 两个市场都没有成交的 bar 会造成什么影响：该 bar 自身没有成交金额，并会使包含它的整个 Amihud 窗口置为 null。
 _untraded = features["dollar_vol"].null_count() / features.height
 print(
     f"bars with no prints {_untraded:.2%} of rows, but illiq null on {features['illiq'].null_count() / features.height:.2%}"
 )
 
 # %% [markdown] tags=["results"]
-# The matrix carries **66 features** on **16,871,167 rows** across **115 symbols** and **505
-# sessions**, from **2020-01-02 10:31** to **2021-12-31 15:59**. The null policy dropped
-# **3,153,863 rows**, **15.7%**, which is the hour of warmup every session pays before Kyle's
-# lambda exists plus the bar its publication lag costs - and it is why the panel starts at
-# 10:31 rather than at the open. The
-# thinnest family-month is **0.996** covered, in the price-impact family. Of those
-# rows, **1,076,821** fall on the **10,562** minutes of the 15-minute decision grid, which is
-# the subset F3 and F6 read.
+# 矩阵包含 **66 个特征**，覆盖 **115 个标的**、**505 个交易时段**，共 **16,871,167 行**，时间范围为 **2020-01-02 10:31** 至 **2021-12-31 15:59**。
+# null 策略删除了 **3,153,863 行**，占 **15.7%**：其中包括每个交易时段中 Kyle lambda 生成前的一小时预热，以及发布延迟导致的额外一根 bar；
+# 因此面板从 10:31 开始，而非开盘时。价格冲击特征族覆盖率最低的月份为 **0.996**。其中，**1,076,821** 行落在 15 分钟决策网格的 **10,562 个**分钟上，
+# 这是 F3 和 F6 读取的子集。
 #
-# Bars on which neither venue printed are **0.05%** of the matrix and leave **0.00%** of it
-# without an Amihud value. Amihud (2002) averages the ratio over the periods that traded, so a
-# bar with no prints leaves the window rather than emptying it; a plain rolling average would
-# instead propagate that gap across all thirty bars whose window contains it.
+# 两个市场都没有成交的 bar 占矩阵的 **0.05%**，但其中没有 Amihud 值的行只占 **0.00%**。Amihud（2002）对有成交的时段内比率取平均，
+# 因此没有成交的 bar 会从窗口计算中跳过，而不会使整个窗口结果为空；简单滚动平均则会将该缺口传播到窗口包含它的全部 30 根 bar。
 
 # %% [markdown]
-# ### F1. Coverage through time
+# <a id="f1-coverage-through-time"></a>
 #
-# The warmup here is intraday rather than historical - it is paid again every morning, and it
-# is already spent by the time a row reaches the matrix at all - so the boundary sits at the
-# panel's first month rather than a year into it, and no family ever climbs into place. The
-# axis is drawn on the range the data occupies rather than on nought to one, because the
-# whole of what this figure has to show sits in its top sliver.
+# ### F1. 覆盖情况随时间的变化
 #
-# The split it shows is the register's own. Five of the seven families are complete on every
-# row: the three read off the quote feed, the session clock, and the smoothed off-exchange
-# share, which is a ratio of two volumes that are never both absent. The two read off the
-# trade tape are not, because a bar on which neither venue printed defines none of them.
+# 此处的预热发生在日内，而不是历史样本初期——每天早晨都要重新经历，并且一行数据进入矩阵前就已经完成——因此边界位于面板的第一个月，而不是一年之后；
+# 任何特征族的覆盖率都不会逐渐爬升到满值。纵轴使用数据实际覆盖的范围，而非 0 到 1，因为本图展示的差异都集中在纵轴顶部很窄的一段内。
+#
+# 图中的分组与特征登记表一致。七个特征族中有五个在每一行都完整：三个读取报价流的特征族、交易时段时钟，以及平滑后的场外成交占比；后者是两个不会同时缺失的成交量之比。
+# 另两个读取成交记录的特征族则不完整，因为两个市场都没有成交的 bar 无法定义其中任何一个特征。
 
 # %%
 plot_coverage_through_time(
@@ -1054,7 +902,9 @@ plot_coverage_through_time(
 )
 
 # %% [markdown]
-# ### F4. The timing contract
+# <a id="f4-the-timing-contract"></a>
+#
+# ### F4. 时序约定
 
 # %%
 plot_timing_contract(
@@ -1074,21 +924,19 @@ plot_timing_contract(
 )
 
 # %% [markdown]
-# ## F. What the features look like
+# <a id="f-what-the-features-look-like"></a>
 #
-# Four properties decide whether this matrix can be used at all: the scale each feature
-# arrives on, whether the cross-section disagrees enough to rank on, how much of the set is
-# one ordering under several names, and how long a value lasts. Whether any of it predicts is
-# `05_evaluation`'s question, and it is asked there fold by fold rather than here on the
-# whole sample.
+# ## F. 特征的表现
 #
-# ### F2. Feature distributions
+# 四项性质决定这份矩阵是否可用：各特征的取值尺度、横截面分化是否足以排序、多少列只是同一排序的不同名称，以及特征值能持续多久。
+# 它们是否具有预测力由 `05_evaluation` 回答，并在那里逐折检验，而不是在此处基于全样本检验。
 #
-# The order-flow family is shown on the scale a reader would judge it: the per-bar imbalance,
-# the same quantity over the fast, decision and hourly windows, and the decision-window
-# version in its cross-sectional form. Aggregating over more bars pulls the share toward
-# zero, and the z-score puts a bounded, heavily-tied quantity onto an unbounded one - which
-# is the point of carrying both.
+# <a id="f2-feature-distributions"></a>
+#
+# ### F2. 特征分布
+#
+# 订单流特征族按便于判断的尺度展示：逐 bar 失衡、同一指标在快速、决策和小时窗口上的值，以及决策窗口版本的横截面形式。
+# 聚合的 bar 越多，占比越趋近于零；z 分数则把一个有界且大量取值并列的量变为无界量——同时保留两者正是为了呈现这种差别。
 
 # %%
 plot_feature_distributions(
@@ -1115,12 +963,12 @@ plot_feature_distributions(
 )
 
 # %% [markdown]
-# ### F3. Cross-sectional dispersion through time
+# <a id="f3-cross-sectional-dispersion-through-time"></a>
 #
-# A cross-sectional strategy needs the cross-section to disagree. On a minute where the band
-# narrows to nothing there is nothing to rank, whatever the average level of order flow. This
-# reads the decision grid alone: a band drawn over every minute would describe a cadence no
-# decision is taken at.
+# ### F3. 横截面离散程度随时间的变化
+#
+# 横截面策略需要标的之间存在差异。若某分钟的区间收窄至零，那么无论订单流的平均水平如何，都没有可排序的差异。此图只读取决策网格：
+# 若按每一分钟绘制区间，呈现的将是一种实际决策并未采用的频率。
 
 # %%
 plot_cross_sectional_dispersion(
@@ -1139,14 +987,13 @@ plot_cross_sectional_dispersion(
 )
 
 # %% [markdown]
-# ### F5. Redundancy structure
+# <a id="f5-redundancy-structure"></a>
 #
-# Clustering on the distance $1 - |\rho|$ groups features that carry the same ordering,
-# whatever the sign. Above the cut two features are close enough that a linear model cannot
-# separate their contributions. This figure states the clusters and stops there. What
-# `05_evaluation` does next is narrower than picking one member of each: it counts the pairs
-# above the same threshold and triages every feature independently, so the choice of which
-# member to keep is a modelling decision and Chapter 11 makes it.
+# ### F5. 冗余结构
+#
+# 使用距离 $1 - |\rho|$ 进行聚类，会将排序关系相同或相反的特征归在一起。在切分线以上，两项特征相近到线性模型无法区分它们的贡献。
+# 本图只呈现聚类结果。接下来 `05_evaluation` 的工作比从每组中选出一项更窄：它会统计超过同一阈值的特征对，并独立评估每个特征；
+# 保留哪一项属于建模决策，由第 11 章作出。
 
 # %%
 CUT = 0.7
@@ -1174,38 +1021,28 @@ clusters = plot_redundancy_clusters(
 )
 
 # %% [markdown] tags=["results"]
-# Cutting the redundancy tree at $|\rho_s| = 0.7$ leaves **28 clusters** across the **66**
-# columns, so well over half the matrix repeats an ordering another column already carries.
-# Almost all of that is the level-and-z-score pairing, which is deliberate: the two are one
-# hypothesis on two scales and a model that can use either is meant to choose. Nothing here
-# or in `05_evaluation` drops a cluster member: the next stage reports the correlated pairs
-# and triages each feature on its own, and which member to keep is Chapter 11's choice.
+# 在 $|\rho_s| = 0.7$ 处截断冗余树后，66 列特征分为 **28 个簇**，因此矩阵中远超一半的列重复了其他列已有的排序关系。
+# 其中几乎全部来自水平值与 z 分数的配对，这是有意为之：二者是在两种尺度上表达同一假设，模型可以自行选择使用哪一种。此处和 `05_evaluation` 都不会删除簇内成员；
+# 下一阶段会报告相关特征对并独立评估每个特征，保留哪一项由第 11 章决定。
 
 # %%
 print(f"{len(set(clusters.values()))} clusters over {len(feature_cols)} features at cut {CUT}")
 
 # %% [markdown]
-# ### F6. Persistence and rank stability
+# <a id="f6-persistence-and-rank-stability"></a>
 #
-# The left panel is the autocorrelation of the feature itself, run out to ten rebalances of
-# the 15-minute schedule. It is estimated within the symbol-session, because every window in
-# this matrix restarts each morning and a pair of bars either side of a night is not a lag
-# of anything. The right panel asks the same question of the ordering rather than the level,
-# between consecutive decisions.
+# ### F6. 持续性与排序稳定性
 #
-# Between them the panels say how much of a feature is left as decisions pass - its own value
-# on the left, the ordering it puts the names in on the right - and that bears on turnover
-# without measuring it. What a strategy actually trades depends as well on how many names it
-# takes on each side, how it weights them, and how the universe itself moves, none of which is
-# decided here. What can be said is the direction: a feature whose ordering holds ranks roughly
-# the same names at the next decision, so a strategy reading it has little reason to trade,
-# and one whose ordering is gone ranks a fresh set, at the cost Chapter 18 prices. Neither
-# case says anything about whether the feature predicts, which is `05_evaluation`'s question.
+# 左图展示特征本身的自相关，计算到 15 分钟决策频率的十次调仓为止。它按标的和交易时段分别估计，因为矩阵中的每个窗口每天早晨都会重启；
+# 隔夜前后的两根 bar 之间不存在可解释的滞后关系。右图则在相邻决策时点之间，对排序而非水平值提出同一个问题。
 #
-# The ordering is the half that decides which names get picked, and the two halves can
-# disagree: the relative spread below keeps almost none of its own level a few rebalances on,
-# and still puts the names in nearly the order it did at the last one. That is why both are
-# drawn, and why the order-flow imbalance is carried at four windows rather than one.
+# 两幅图共同展示决策不断推进时特征还剩下多少信息——左图看其自身数值，右图看它为标的给出的排序；这有助于理解换手，但并不直接测量换手。
+# 策略实际交易哪些标的，还取决于每侧选择多少标的、如何配置权重，以及候选范围如何变化；这些都不由此处决定。这里能判断的是方向：
+# 若特征排序保持稳定，下次决策时排在前后的大致仍是相同标的，读取该特征的策略就没有太多交易理由；若排序关系消失，则会排出一组新的标的，并承担第 18 章评估的成本。
+# 这两种情况都不能说明特征是否有预测力；那是 `05_evaluation` 要回答的问题。
+#
+# 排序决定选中哪些标的，而排序与水平值可能表现不同：下方相对价差的自身水平在几次调仓后几乎不再保留，但标的排序仍与上一次决策时几乎相同。
+# 因此两项指标都要绘出，订单流失衡也要按四种窗口计算，而不是只用一种窗口。
 
 # %%
 plot_persistence(
@@ -1230,16 +1067,13 @@ plot_persistence(
 )
 
 # %% [markdown]
-# ## G. Emit
+# <a id="g-emit"></a>
 #
-# The parquet is written with a sidecar recording the digest of its values, its row count and
-# key columns, and the digest of what it was built from. This stage reads no upstream
-# case-study artifact - the labels are joined in `05_evaluation`, not here - so the sidecar
-# records the loaded minute panel alone, restricted to the columns and window actually
-# consumed. The digest is computed over content rather than file bytes, so row order and
-# parquet metadata leave it alone and any feature value moves it. That is the property the
-# registry's own hashes lack: a feature-set *name* reaches the registry, a feature-set
-# *value* does not.
+# ## G. 输出
+#
+# Parquet 文件旁会写入侧车记录，记载特征值摘要、行数、键列，以及生成该文件所依据数据的摘要。本阶段不读取上游案例研究的其他产物——标签由
+# `05_evaluation` 关联，而非在此处关联——因此侧车记录的只是加载的分钟面板，并且仅限本阶段实际使用的列和窗口。摘要基于内容而非文件字节计算，
+# 所以行顺序和 Parquet 元数据不会改变摘要，而任何特征值变化都会改变它。这正是注册表自身哈希所缺少的性质：注册表记录特征集的*名称*，却不记录特征集的*值*。
 
 # %%
 record = write_artifact(
@@ -1252,46 +1086,29 @@ record = write_artifact(
 print(f"Wrote {display_path(FEATURES_DIR / 'financial.parquet')}, digest {record['digest']}")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - **Bound every window by the session, not by the symbol.** An intraday statistic that
-#   spans a night measures the overnight gap, and on a minute grid that gap is larger than
-#   anything the feature is meant to see. Making the symbol-session the entity is what makes
-#   the warmup assertion in D.2 mean the same thing on every row.
-# - **Measure the session against the schedule, not against the bars that arrived.** The
-#   realized bar count is a whole-session aggregate, so a feature built on it is a quantity
-#   nobody had until the session ended - and on an early close the vendor's padded grid makes
-#   it wrong as well as unknowable.
-# - **A late-published input needs a lag, however short the delay looks.** Ten seconds is
-#   small against a one-minute bar and it is not zero, and the cost of deferring a
-#   sixty-minute average by one bar is nothing.
-# - **A published name is a specification.** Amihud illiquidity is the average, over a
-#   window, of the absolute return per dollar traded. A single bar's ratio of the two is a
-#   different statistic on a different scale, and carrying it under the same name makes it
-#   incomparable with every other use of the name. Call the library's estimator, or call the
-#   column something else.
-# - **Show that withholding later dates changes nothing, rather than reasoning that it
-#   does.** Rebuilding the matrix on a shorter panel and comparing values catches any
-#   transform that fits across the sample, including the ones nobody thought to flag.
+# ## 要点
 #
-# ### Known limitations
+# - **每个窗口都按交易时段截断，而不只是按标的分组。** 跨夜的日内统计量会测量到隔夜跳空；在分钟网格上，这一跳空比特征本来要捕捉的任何变动都大。
+#   将“标的与交易时段”组合设为实体，才能确保 D.2 的预热断言对每一行含义一致。
+# - **按交易日程衡量时段，而不是按实际到达的 bar 数。** 实际 bar 数是整个交易时段的汇总量，因此基于它构造的特征在时段结束前无人可得；
+#   提前收盘时，供应商填充的网格还会让这个数值既不可得又不正确。
+# - **输入若延迟发布，就需要施加延迟，无论这段延迟看起来多短。** 十秒相对于一分钟 bar 虽短，但并非零；将一个六十分钟平均值延迟一根 bar 的代价微不足道。
+# - **已发布的特征名称就是一项规格。** Amihud 非流动性是在一个窗口内对单位成交金额绝对收益取平均。单根 bar 的两者之比是另一种统计量，尺度也不同；
+#   若仍使用同一名称，就无法与该名称的其他用法比较。应调用库的估计器，或者为该列另取名称。
+# - **直接验证截去后续日期后数值不变，而不是只凭推理认定如此。** 在较短面板上重建矩阵并比较数值，可以捕获跨样本拟合的变换，包括无人想到要标记的那些变换。
 #
-# - The matrix is at one-minute resolution while the decision grid is fifteen minutes, so a
-#   model trained on every row sees each 15-minute label fifteen times. The overlap is
-#   `05_evaluation`'s to price and the downstream models' to weight for; nothing here
-#   subsamples, because thinning the matrix would throw away the fast families it exists to
-#   carry.
-# - `is_first_30m` is identically zero in the emitted matrix. The hour of warmup the impact
-#   regression needs removes every bar the flag marks, so the opening block of the session -
-#   the busiest part of the day - is not representable here at all. Section E asserts that
-#   the column is dead rather than leaving it to be found, but the open remains a gap in what
-#   this matrix can condition on.
-# - The vendor emits bars stamped after the exchange has closed on an early-close session, so
-#   the half-sessions in this window arrive padded out to a full day. Section B drops those
-#   bars against the published schedule, which is why the matrix is shorter than the raw
-#   panel on exactly those dates.
-# - Trade location is assigned against the prevailing quote, so a bar whose quote was stale
-#   attributes its volume to a side rather than to neither. The staleness cap bounds how long
-#   that can persist; it does not undo it on the bars inside the cap.
-# - Every feature here is a rule written in advance. `04_model_based_features` adds the
-#   features that are themselves model outputs, where the rule is estimated from the data.
+# <a id="known-limitations"></a>
+#
+# ### 已知局限
+#
+# - 矩阵按一分钟采样，而决策网格为十五分钟，因此在每行上训练的模型会将每个 15 分钟标签重复看到十五次。重叠问题由 `05_evaluation` 定价，并由下游模型加权处理；
+#   此处不抽样，因为稀疏化矩阵会丢掉它本来要承载的快速特征族。
+# - 输出矩阵中的 `is_first_30m` 恒为零。价格冲击回归所需的一小时预热会删除该标记所涉及的所有 bar，因此开盘时段——当天交易最繁忙的部分——
+#   完全无法在此矩阵中表示。E 节通过断言标明该列没有信息，而非留待读者发现；但矩阵仍无法纳入开盘时段的信息。
+# - 提前收盘日中，供应商仍会输出带有交易所收盘后时间戳的 bar，因此这里的半日交易时段数据会被填充到完整交易日。B 节按公布的日程删除这些 bar，
+#   所以恰好在这些日期，矩阵会比原始面板短。
+# - 成交位置根据当时有效报价分配，因此报价陈旧的 bar 仍会将成交量归入某一侧，而非两侧都不归入。陈旧报价上限限制了这种情况持续的时间，
+#   但不会纠正上限范围内那些 bar 的分类。
+# - 此处的每个特征都是预先写定的规则。`04_model_based_features` 会增加由模型输出构成的特征，其规则由数据估计得到。

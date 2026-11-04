@@ -1,27 +1,19 @@
-"""A parameter the notebook re-assigns is not a parameter, and the freeze needs this one.
+"""笔记本重新赋值的内容不算参数；本冻结规则需要的正是这个参数。
 
-`15_portfolio_management` publishes an official allocation population, and
-`OfficialPopulation.create` refuses a changed membership unless the caller names the
-snapshot it supersedes. `SUPERSEDES_ALLOCATION_POPULATIONS` is how a run names it.
+`15_portfolio_management` 会发布 official allocation population；若成员发生变化，`OfficialPopulation.create` 会要求调用方指定它要替代的
+快照。运行通过 `SUPERSEDES_ALLOCATION_POPULATIONS` 指明该快照。
 
-Until 2026-09-18 that map was assigned in an ordinary cell rather than the `parameters`
-cell. Papermill injects its overrides immediately after the `parameters` cell, so the
-committed literal ran afterwards and overwrote the injected value before
-`population_supersedes` read it. A widened private run that passed exactly the
-declaration it was asked for was refused as though it had passed nothing:
+直到 2026-09-18，这个映射都在普通单元格中赋值，而非在 `parameters` 单元格中赋值。Papermill 会紧接着 `parameters` 单元格注入覆盖项，
+因此已提交的字面值会在之后运行，并在 `population_supersedes` 读取前覆盖注入值。私有运行按要求传入了准确声明，却仍被当作未传入任何内容而拒绝：
 
     ValueError: a changed population named
     'sp500_equity_option_analytics-allocation-fwd_ret_5d-fe0f6ceeb71c'
     must explicitly supersedes b718079501e6
 
-The two sibling notebooks guarded by the same freeze take this as a real parameter -
-`cme_futures` as `SUPERSEDES_ALLOCATION_POPULATION`, `crypto_perps_funding` as
-`SUPERSEDES_ALLOCATION` - so this notebook was the only one whose freeze could not be
-satisfied from outside its source.
+同一冻结规则约束的另外两本笔记本都将它作为真正的参数：`cme_futures` 使用 `SUPERSEDES_ALLOCATION_POPULATION`，
+`crypto_perps_funding` 使用 `SUPERSEDES_ALLOCATION`。因此，只有这本笔记本无法从源码外部满足冻结要求。
 
-Both halves are pinned. The name has to be a parameter, and no parameter may be
-re-assigned at module level afterwards, because the second is what silently undid the
-first.
+测试固定了两项要求：名称必须是参数，且之后不能在模块级重新赋值任何参数，因为后者会静默撤销前者。
 """
 
 from __future__ import annotations
@@ -40,7 +32,7 @@ def _source() -> str:
 
 
 def _parameters_cell_bounds(source: str) -> tuple[int, int]:
-    """1-indexed [start, end) line numbers of the `parameters`-tagged cell's body."""
+    """返回带 `parameters` 标签单元格正文的 1-based [start, end) 行号。"""
     lines = source.splitlines()
     start = None
     for i, line in enumerate(lines, start=1):
@@ -55,7 +47,7 @@ def _parameters_cell_bounds(source: str) -> tuple[int, int]:
 
 
 def _module_level_assignments(source: str) -> list[tuple[str, int]]:
-    """(name, lineno) for every module-level binding, including annotated ones."""
+    """返回所有模块级绑定对应的 (name, lineno)，包括带类型注解的绑定。"""
     names: list[tuple[str, int]] = []
     for node in ast.parse(source).body:
         if isinstance(node, ast.Assign):
@@ -81,10 +73,9 @@ def test_the_allocation_supersedes_map_is_a_papermill_parameter() -> None:
 
 
 def test_no_parameter_is_reassigned_after_the_parameters_cell() -> None:
-    """The general form of the same defect, which is what made it invisible.
+    """这是同一缺陷的一般形式，也是它此前难以发现的原因。
 
-    An injected override is written just after the parameters cell. Any later module-level
-    binding of the same name discards it, and nothing reports that.
+    注入的覆盖值会写在 parameters 单元格之后。任何后续的同名模块级绑定都会将它丢弃，却不会产生任何提示。
     """
     source = _source()
     start, end = _parameters_cell_bounds(source)

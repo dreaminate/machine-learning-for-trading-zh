@@ -14,45 +14,45 @@
 # ---
 
 # %% [markdown]
-# # Continuous and Time-Series Causal Discovery
+# <a id="continuous-and-time-series-causal-discovery"></a>
 #
-# **Chapter 15: Causal Machine Learning**
-# **Docker image**: `ml4t`
+# # 连续型与时间序列因果发现
 #
-# **Book Reference**: Chapter 15, §15.6 (Causal Discovery from Observational Data)
+# **第 15 章：因果机器学习**
+# **Docker 镜像**：`ml4t`
 #
-# This notebook compares continuous DAG learning with time-series discovery methods on
-# one seven-ETF panel, emphasizing how strongly the resulting graph depends on assumptions.
+# **教材参考**：第 15 章 §15.6（从观测数据中进行因果发现）。
 #
-# **Why Compare Discovery Methods?**
+# 本 notebook 在一个包含七只 ETF 的面板上比较连续型 DAG 学习和时间序列发现方法，重点展示最终图结构对假设的依赖程度。
 #
-# Constraint-based methods such as PC, FCI, and PCMCI test conditional independence
-# to recover graph structure or an equivalence class, depending on their assumptions.
-# They have limitations:
-# 1. **Combinatorial explosion**: Testing all possible edges is expensive
-# 2. **Discrete decisions**: No gradient-based optimization
-# 3. **Limited scalability**: Struggles with many variables
+# **为什么要比较不同的发现方法？**
 #
-# The comparison includes:
-# - **NOTEARS** for contemporaneous linear DAG learning
-# - **VAR-LiNGAM** for lagged and instantaneous linear structure
-# - **PCMCI** for multivariate conditional-independence discovery
-# - **Granger tests** as pairwise predictive screens
+# PC、FCI 和 PCMCI 等基于约束的方法通过检验条件独立性来恢复图结构或等价类，具体取决于各自的假设。它们存在以下局限：
+# 1. **组合爆炸**：检验所有可能的边计算成本很高。
+# 2. **离散决策**：不能使用基于梯度的优化。
+# 3. **可扩展性有限**：难以处理大量变量。
 #
-# **Learning Outcomes**:
-# - LO1: Understand the NOTEARS formulation for DAG learning
-# - LO2: Apply contemporaneous and lagged discovery methods to financial time series
-# - LO3: Compare score-based and constraint-based methods with proper multiple testing
-# - LO4: Assess edge stability via bootstrap analysis
+# 比较的方法包括：
+# - **NOTEARS**：学习同期线性 DAG。
+# - **VAR-LiNGAM**：学习滞后和瞬时线性结构。
+# - **PCMCI**：进行多变量条件独立性发现。
+# - **Granger 检验**：作为成对预测筛查。
 #
-# **Prerequisites**: [`07_tigramite_time_series`](07_tigramite_time_series.ipynb) for constraint-based
-# discovery; ETF OHLCV data from Ch2 data pipeline
+# **学习目标**：
+# - LO1：理解 NOTEARS 的 DAG 学习形式。
+# - LO2：将同期和滞后发现方法应用于金融时间序列。
+# - LO3：在正确进行多重检验的前提下比较基于评分和基于约束的方法。
+# - LO4：通过 bootstrap 分析评估边的稳定性。
+#
+# **预备条件**：通过 [`07_tigramite_time_series`](07_tigramite_time_series.ipynb) 了解基于约束的发现方法；准备第 2 章数据流程生成的 ETF OHLCV 数据。
 
 # %% [markdown]
-# ## 1. Setup and Configuration
+# <a id="1-setup-and-configuration"></a>
+#
+# ## 1. 设置与配置
 
 # %%
-"""Compare continuous DAG learning with time-series causal discovery."""
+"""比较连续型 DAG 学习与时间序列因果发现。"""
 
 import io
 from collections import defaultdict
@@ -101,35 +101,30 @@ print("Continuous and Time-Series Causal Discovery")
 print(f"Bootstrap iterations: {N_BOOTSTRAP}")
 
 # %% [markdown]
-# ## 2. The NOTEARS Algorithm
+# <a id="2-the-notears-algorithm"></a>
 #
-# The implementation below is the notebook's own. Every other method here is imported:
-# VAR-LiNGAM from `causal-learn`, PCMCI and its partial-correlation test from `tigramite`,
-# the Granger tests from `statsmodels`. `causal-learn` is the library a reader would expect
-# NOTEARS to live in, and it ships no NOTEARS, so a continuous-optimization baseline has to
-# be written out. That suits the teaching: the augmented-Lagrangian loop is short enough to
-# read, and the acyclicity constraint is the whole idea.
+# ## 2. NOTEARS 算法
 #
-# **NOTEARS** (Zheng et al., 2018) reformulates DAG learning as:
+# 下方实现由本 notebook 自行编写；其余方法均从外部导入：VAR-LiNGAM 来自 `causal-learn`，PCMCI 及其偏相关检验来自 `tigramite`，Granger 检验来自 `statsmodels`。读者可能会预期 `causal-learn` 提供 NOTEARS，但该库并未包含 NOTEARS，因此需要自行实现一个连续优化基准。这也适合教学：增广拉格朗日循环足够简短，便于阅读，而无环约束正是该方法的核心思想。
+#
+# **NOTEARS**（Zheng 等，2018）将 DAG 学习重新表述为：
 #
 # $$\min_W \frac{1}{2n} \|X - XW\|_F^2 + \lambda \|W\|_1$$
 # $$\text{subject to } h(W) = \text{tr}(e^{W \circ W}) - d = 0$$
 #
-# Where:
-# - $W$ is the weighted adjacency matrix (W[i,j] = edge i→j)
-# - $h(W) = 0$ is the **acyclicity constraint** (trace exponential trick)
-# - The $\ell_1$ penalty induces sparsity
+# 其中：
+# - $W$ 是加权邻接矩阵（W[i,j] = 边 i→j）。
+# - $h(W) = 0$ 是**无环约束**（利用矩阵指数的迹技巧）。
+# - $\ell_1$ 惩罚项会产生稀疏性。
 #
-# The key insight: $h(W) = 0$ iff $W$ represents a DAG. This makes the
-# combinatorial problem continuous and differentiable.
+# 关键在于：$h(W) = 0$ 当且仅当 $W$ 表示 DAG。这样就将组合优化问题转化为连续且可微的问题。
 
 
 # %%
 def _notears_objectives(X, n, d):
-    """Build the NOTEARS least-squares loss and acyclicity constraint.
+    """构建 NOTEARS 最小二乘损失和无环约束。
 
-    Each returns ``(value, gradient)`` so the augmented-Lagrangian subproblem
-    can be handed to a smooth optimizer (Zheng et al., 2018).
+    两者均返回 ``(value, gradient)``，以便将增广拉格朗日子问题交给平滑优化器求解（Zheng 等，2018）。
     """
 
     def loss(W):
@@ -139,7 +134,7 @@ def _notears_objectives(X, n, d):
         return value, grad
 
     def h(W):
-        # h(W) = tr(exp(W∘W)) - d, which is zero iff W encodes a DAG.
+        # h(W) = tr(exp(W∘W)) - d；当且仅当 W 编码一个 DAG 时，该值为零。
         E = linalg.expm(W * W)
         value = np.trace(E) - d
         grad = E.T * W * 2
@@ -149,13 +144,12 @@ def _notears_objectives(X, n, d):
 
 
 # %% [markdown]
-# Each augmented-Lagrangian step solves one smooth, bounded optimization problem over
-# positive and negative parts of the adjacency matrix.
+# 每个增广拉格朗日步骤都会在邻接矩阵的正部分和负部分上求解一个平滑且有界的优化问题。
 
 
 # %%
 def _solve_notears_subproblem(w_est, d, loss, h, rho, alpha, lambda1):
-    """Solve one NOTEARS augmented-Lagrangian subproblem."""
+    """求解一个 NOTEARS 增广拉格朗日子问题。"""
 
     def adjacency(w):
         return (w[: d * d] - w[d * d :]).reshape(d, d)
@@ -176,8 +170,7 @@ def _solve_notears_subproblem(w_est, d, loss, h, rho, alpha, lambda1):
 
 
 # %% [markdown]
-# The outer loop raises the acyclicity penalty until the graph satisfies the smooth DAG
-# constraint, then thresholds small coefficients for a readable sparse graph.
+# 外层循环会逐步增大无环惩罚，直到图满足平滑 DAG 约束；随后对较小系数应用阈值，以得到便于阅读的稀疏图。
 
 
 # %%
@@ -189,12 +182,9 @@ def notears_linear(
     rho_max: float = 1e16,
     w_threshold: float = 0.3,
 ) -> np.ndarray:
-    """NOTEARS linear DAG learning via the augmented Lagrangian (Zheng et al., 2018).
+    """通过增广拉格朗日方法进行 NOTEARS 线性 DAG 学习（Zheng 等，2018）。
 
-    The L1-penalized least-squares objective is minimized under the smooth
-    acyclicity constraint ``h(W) = 0``. Each subproblem is solved with L-BFGS-B
-    over the ``(W+, W-)`` positive-part split that makes the L1 term
-    differentiable, then ``rho`` is escalated until the constraint is met.
+    在平滑无环约束 ``h(W) = 0`` 下最小化带 L1 惩罚项的最小二乘目标。每个子问题都使用 L-BFGS-B 求解，并通过 ``(W+, W-)`` 正负部分拆分使 L1 项可微；随后逐步增大 ``rho``，直到满足约束。
     """
     n, d = X.shape
     loss, h = _notears_objectives(X, n, d)
@@ -219,21 +209,23 @@ def notears_linear(
 
 
 # %% [markdown]
-# ## 3. VAR-LiNGAM: Combining VAR with Non-Gaussianity
+# <a id="3-var-lingam-combining-var-with-non-gaussianity"></a>
 #
-# **VAR-LiNGAM** extends the Linear Non-Gaussian Acyclic Model to time series:
-# 1. Fit a VAR model to capture lagged relationships
-# 2. Apply ICA to residuals to identify instantaneous causal order
-# 3. Use non-Gaussianity for identification (unlike Gaussian methods)
+# ## 3. VAR-LiNGAM：结合 VAR 与非高斯性
 #
-# We first fit an explicit ridge-VAR screen to expose the lagged regression step,
-# then use the full `causal-learn` VAR-LiNGAM implementation for structural discovery.
+# **VAR-LiNGAM** 将线性非高斯无环模型扩展到时间序列：
+# 1. 拟合 VAR 模型以捕捉滞后关系。
+# 2. 对残差应用 ICA，以识别瞬时因果顺序。
+# 3. 利用非高斯性进行识别（不同于高斯方法）。
+#
+# 我们先拟合一个显式的 ridge-VAR 筛查，展示滞后回归步骤；再使用 `causal-learn` 中完整的 VAR-LiNGAM 实现进行结构发现。
 
 # %% [markdown]
-# ### Explicit VAR Screen
+# <a id="explicit-var-screen"></a>
 #
-# A one-lag ridge VAR provides an intentionally modest reference. It estimates predictive
-# lagged coefficients but does not claim to solve LiNGAM's ICA permutation and scaling problem.
+# ### 显式 VAR 筛查
+#
+# 单滞后 ridge VAR 提供了一个有意保持简单的参照。它估计滞后预测系数，但并不声称解决 LiNGAM 中 ICA 的排列与尺度问题。
 
 
 # %%
@@ -241,7 +233,7 @@ def ridge_var_screen(
     X: np.ndarray,
     threshold: float = 0.1,
 ) -> np.ndarray:
-    """Estimate a one-lag ridge VAR coefficient matrix for comparison."""
+    """估计单滞后 ridge VAR 系数矩阵，用于比较。"""
     _, d = X.shape
     Y = X[1:]
     X_lagged = X[:-1]
@@ -257,11 +249,11 @@ def ridge_var_screen(
 
 
 # %% [markdown]
-# ### Library Implementation: causal-learn
+# <a id="library-implementation-causal-learn"></a>
 #
-# The `causal-learn` library provides a production-grade `VARLiNGAM` that fits the
-# requested one-lag VAR, applies DirectLiNGAM to the innovations for instantaneous
-# ordering, and optionally prunes the result - all in three lines.
+# ### causal-learn 库的实现
+#
+# `causal-learn` 库提供可用于实际工作的 `VARLiNGAM` 实现，可拟合指定的单滞后 VAR、对创新项应用 DirectLiNGAM 以确定瞬时顺序，并可选择剪枝；全部只需三行代码。
 
 
 # %%
@@ -270,7 +262,7 @@ def var_lingam_library(
     lags: int = 1,
     threshold: float = 0.1,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """VAR-LiNGAM via causal-learn: proper VAR + DirectLiNGAM on residuals."""
+    """通过 causal-learn 执行 VAR-LiNGAM：先拟合完整 VAR，再对残差应用 DirectLiNGAM。"""
     model = VARLiNGAM(lags=lags, criterion=None, prune=True, random_state=SEED)
     model.fit(X)
 
@@ -283,39 +275,39 @@ def var_lingam_library(
 
 
 # %% [markdown]
-# ## 4. Block Bootstrap for Stability Analysis
+# <a id="4-block-bootstrap-for-stability-analysis"></a>
 #
-# Continuous DAG estimates are sensitive to noise. We assess edge stability via block
-# bootstrap (preserving autocorrelation) to see how often each edge appears.
+# ## 4. 使用区块 Bootstrap 分析稳定性
+#
+# 连续型 DAG 估计容易受到噪声影响。我们通过区块 bootstrap（保留自相关）评估边的稳定性，查看每条边出现的频率。
 
 
 # %%
 def block_bootstrap_indices(n: int, block_size: int = 20) -> np.ndarray:
-    """
-    Generate block bootstrap indices preserving temporal dependence.
+    """生成保留时间依赖性的区块 bootstrap 索引。
 
-    Args:
-        n: Length of time series
-        block_size: Size of contiguous blocks
+    参数：
+        n：时间序列长度。
+        block_size：连续区块的大小。
 
-    Returns:
-        Bootstrapped indices
+    返回：
+        Bootstrap 重采样索引。
     """
     n_blocks = n // block_size + 1
-    # Sample blocks with replacement
+    # 有放回地抽取区块。
     block_starts = np.random.randint(0, n - block_size + 1, size=n_blocks)
-    # Concatenate blocks
+    # 拼接各区块。
     indices = np.concatenate([np.arange(start, start + block_size) for start in block_starts])
-    return indices[:n]  # Trim to original length
+    return indices[:n]  # 截取到原始长度。
 
 
 # %% [markdown]
-# Convert weighted adjacency matrices into edge sets for evaluation and stability counting.
+# 将加权邻接矩阵转换为边集合，用于评估和稳定性计数。
 
 
 # %%
 def extract_edges(W: np.ndarray, labels: list, threshold: float = 0.0) -> set:
-    """Extract edges from adjacency matrix as set of tuples."""
+    """将邻接矩阵中的边提取为元组集合。"""
     edges = set()
     for i in range(len(labels)):
         for j in range(len(labels)):
@@ -325,17 +317,14 @@ def extract_edges(W: np.ndarray, labels: list, threshold: float = 0.0) -> set:
 
 
 # %% [markdown]
-# ## 5. Synthetic Validation with Known Ground Truth
+# <a id="5-synthetic-validation-with-known-ground-truth"></a>
 #
-# Before applying to real data, we validate methods on synthetic data
-# with known causal structure to measure precision and sensitivity.
+# ## 5. 使用已知真实结构进行合成验证
+#
+# 在应用于真实数据之前，我们先在已知因果结构的合成数据上验证这些方法，衡量其精确率和灵敏度。
 
 # %% [markdown]
-# The generator is the linear SEM that NOTEARS targets (Zheng et al. 2018): equal-variance
-# noise on a unit scale, with accumulating coefficients along the known DAG
-# X0 -> X1 -> X2, X0 -> X2, X2 -> X3 -> X4. Downstream variables inherit their parents'
-# variance, so the variance ordering lines up with the causal order and the orientation is
-# identifiable from observational data alone.
+# 数据生成器采用 NOTEARS 所针对的线性 SEM（Zheng 等，2018）：噪声方差相等且尺度为 1，系数沿已知 DAG 累积传递：X0 -> X1 -> X2、X0 -> X2、X2 -> X3 -> X4。下游变量继承父节点的方差，因此方差排序与因果顺序一致，仅凭观测数据即可识别边的方向。
 
 # %%
 print("\n=== SYNTHETIC VALIDATION ===\n")
@@ -352,7 +341,7 @@ X_syn[:, 3] = 0.9 * X_syn[:, 2] + np.random.randn(n_synthetic)
 X_syn[:, 4] = 0.8 * X_syn[:, 3] + np.random.randn(n_synthetic)
 
 # %%
-# Run NOTEARS and compute precision/sensitivity against known truth
+# 运行 NOTEARS，并根据已知真实结构计算精确率和灵敏度。
 W_syn = notears_linear(X_syn, lambda1=0.05, max_iter=50)
 discovered_edges = extract_edges(W_syn, list(range(5)))
 
@@ -370,20 +359,22 @@ print(f"  Precision: {precision:.1%}, Sensitivity: {sensitivity:.1%}, F1: {f1_sc
 SYNTHETIC_RESULTS = {"precision": precision, "sensitivity": sensitivity, "f1": f1_score}
 
 # %% [markdown]
-# ## 6. Load Financial Time Series Data
+# <a id="6-load-financial-time-series-data"></a>
 #
-# We use multi-asset ETF returns to discover causal structure.
+# ## 6. 加载金融时间序列数据
+#
+# 使用多资产 ETF 收益率发现因果结构。
 
 # %%
 print("\n=== LOADING DATA ===\n")
 
-# Configuration
+# 配置。
 ASSETS = ["SPY", "QQQ", "IWM", "TLT", "GLD", "EEM", "XLF"]
 
-# Load ETF data
+# 加载 ETF 数据。
 etf_data = load_etfs()
 
-# Filter to assets and date range
+# 筛选资产和日期范围。
 start_dt = datetime.fromisoformat(START_DATE)
 end_dt = datetime.fromisoformat(END_DATE)
 
@@ -395,15 +386,14 @@ etf_data = etf_data.filter(
 
 
 # %%
-# Pivot to wide format
+# 透视为宽格式。
 prices = (
     etf_data.select(["timestamp", "symbol", "close"])
     .pivot(on="symbol", index="timestamp", values="close")
     .sort("timestamp")
 )
 
-# Keep ordinary table transformations in Polars. NumPy and pandas conversions occur
-# only at estimator and display boundaries below.
+# 常规表格转换保留在 Polars 中。只有在下方估计器和显示接口处才转换为 NumPy 或 pandas。
 ASSETS = [asset for asset in ASSETS if asset in prices.columns]
 returns = prices.select(
     "timestamp",
@@ -419,8 +409,7 @@ sample_end = datetime.fromisoformat(str(returns["timestamp"].max()))
 print(f"Sample period: {sample_start} to {sample_end}")
 print(f"Observations: {len(returns)}")
 
-# Keep raw returns so every bootstrap replicate can refit its own scaler. The full-sample
-# transform below is used only for the descriptive full-period estimates.
+# 保留原始收益率，使每个 bootstrap 重采样都能重新拟合自己的缩放器。下方的全样本变换仅用于描述整个时期的估计结果。
 X_raw = returns.select(ASSETS).to_numpy()
 scaler = StandardScaler()
 X = scaler.fit_transform(X_raw)
@@ -428,27 +417,29 @@ X = scaler.fit_transform(X_raw)
 print(f"\nData shape: {X.shape}")
 
 # %% [markdown]
-# ## 7. Apply NOTEARS with Bootstrap Stability
+# <a id="7-apply-notears-with-bootstrap-stability"></a>
+#
+# ## 7. 应用 NOTEARS 并分析 Bootstrap 稳定性
 
 # %%
 print("\n=== NOTEARS CAUSAL DISCOVERY WITH STABILITY ===\n")
 
-# Apply NOTEARS to full data
+# 在全量数据上应用 NOTEARS。
 lambda1 = NOTEARS_LAMBDA1
 W_notears = notears_linear(X, lambda1=lambda1, max_iter=NOTEARS_MAX_ITER)
 
-# Create adjacency dataframe
+# 创建邻接 DataFrame。
 adj_df = pd.DataFrame(W_notears, index=ASSETS, columns=ASSETS)
 
 print("Discovered Adjacency Matrix (NOTEARS):")
 display(adj_df.round(3))
 
-# Count full-sample edges
+# 统计全样本中的边数。
 full_sample_edges = extract_edges(W_notears, ASSETS)
 n_edges = len(full_sample_edges)
 print(f"\nTotal edges discovered: {n_edges}")
 
-# Bootstrap stability analysis
+# Bootstrap 稳定性分析。
 print(f"\nBootstrap stability ({N_BOOTSTRAP} iterations)...")
 edge_counts = defaultdict(int)
 progress_step = max(N_BOOTSTRAP // 10, 1)
@@ -464,7 +455,7 @@ for b in range(N_BOOTSTRAP):
         print(f"  completed {b + 1}/{N_BOOTSTRAP} bootstrap fits")
 
 # %%
-# Report edge stability
+# 报告边的稳定性。
 bootstrap_edges = []
 for edge, count in sorted(edge_counts.items(), key=lambda x: -x[1]):
     freq = count / N_BOOTSTRAP
@@ -491,11 +482,11 @@ print(f"\nBootstrap-consensus edges (>=50%): {n_consensus}")
 print(f"Full-sample edges confirmed by bootstrap: {n_confirmed} / {n_edges}")
 
 # %% [markdown]
-# ## 8. Apply VAR-LiNGAM for Time Series Structure
+# <a id="8-apply-var-lingam-for-time-series-structure"></a>
 #
-# We compare the explicit ridge-VAR screen with the `causal-learn` structural
-# estimate on the same data. Only the library estimate uses DirectLiNGAM, so overlap
-# is evidence of agreement between a predictive screen and a structural specification.
+# ## 8. 使用 VAR-LiNGAM 发现时间序列结构
+#
+# 我们在相同数据上比较显式 ridge-VAR 筛查与 `causal-learn` 的结构估计。只有库实现的估计使用了 DirectLiNGAM，因此两者重叠的边表明预测筛查与结构设定之间存在一致性。
 
 # %%
 print("\n=== RIDGE-VAR LAGGED SCREEN ===\n")
@@ -519,7 +510,7 @@ print("\nLagged Effects (B1, lag-1):")
 display(lag_df.round(3))
 
 # %% [markdown]
-# Compare edge agreement between implementations.
+# 比较不同实现发现的边是否一致。
 
 # %%
 screen_lag_edges = set()
@@ -540,11 +531,11 @@ print(f"VAR-LiNGAM-only edges: {len(library_lag_edges - screen_lag_edges)}")
 print(f"Shared edges: {len(shared)}")
 
 # %%
-# Identify lagged causal edges (from library implementation)
+# 识别滞后因果边（来自库实现）。
 lag_edges = []
 for i, source in enumerate(ASSETS):
     for j, target in enumerate(ASSETS):
-        if abs(B_lag[j, i]) > 0:  # B_lag[j,i] means i at t-1 → j at t
+        if abs(B_lag[j, i]) > 0:  # B_lag[j,i] 表示 t-1 时刻的 i → t 时刻的 j。
             lag_edges.append(
                 {
                     "Source": f"{source}(t-1)",
@@ -559,11 +550,11 @@ if lag_edges:
     display(lag_edges_df.head(10))
 
 # %% [markdown]
-# ## 9. PCMCI on the Same Universe
+# <a id="9-pcmci-on-the-same-universe"></a>
 #
-# `07_tigramite_time_series` runs PCMCI on 4 assets (SPY, IEF, GLD, VIX).
-# For a fair comparison, we run PCMCI here on the same 7-asset panel used
-# by NOTEARS, VAR-LiNGAM, and Granger above.
+# ## 9. 在相同资产集合上运行 PCMCI
+#
+# `07_tigramite_time_series` 在 4 种资产（SPY、IEF、GLD、VIX）上运行 PCMCI。为公平比较，这里使用与上方 NOTEARS、VAR-LiNGAM 和 Granger 方法相同的 7 资产面板运行 PCMCI。
 
 # %%
 print("\n=== PCMCI ON 7-ASSET PANEL ===\n")
@@ -573,8 +564,7 @@ parcorr = ParCorr(significance="analytic")
 pcmci = PCMCI(dataframe=dataframe, cond_ind_test=parcorr)
 pcmci_results = pcmci.run_pcmci(tau_max=MAX_LAG, pc_alpha=0.05)
 
-# Correct all source-target-lag hypotheses together. The 7 x 7 x 3 family contains
-# 147 tests, including each series' own lags.
+# 对所有源变量-目标变量-滞后假设统一进行校正。7 × 7 × 3 的检验族包含 147 项检验，其中也包括每条序列自身的滞后项。
 p_matrix = pcmci_results["p_matrix"]
 val_matrix = pcmci_results["val_matrix"]
 n_vars = len(ASSETS)
@@ -584,8 +574,7 @@ _, pcmci_q_flat, _, _ = multipletests(lagged_p.reshape(-1), alpha=0.05, method="
 pcmci_q_matrix = pcmci_q_flat.reshape(lagged_p.shape)
 
 # %% [markdown]
-# Retain only FDR-significant lagged links, then summarize their conditional-association
-# magnitudes. These remain candidate links rather than identified causal effects.
+# 仅保留经 FDR 校正后显著的滞后连边，再汇总其条件关联强度。这些仍是候选连边，而非已识别的因果效应。
 
 # %%
 pcmci_sig_links = 0
@@ -605,8 +594,7 @@ for i, source in enumerate(ASSETS):
                 )
 
 # %% [markdown]
-# Compare raw and adjusted discovery counts and report the effect sizes that survive
-# correction.
+# 比较校正前后的发现数量，并报告校正后仍保留的效应大小。
 
 # %%
 pcmci_raw_links = int((lagged_p < 0.05).sum())
@@ -624,15 +612,17 @@ if effect_sizes:
     print(f"Links with |val| > 0.10: {(effect_sizes > 0.10).sum()}")
 
 # %% [markdown]
-# ## 10. Compare with Granger Causality (FDR-Corrected)
+# <a id="10-compare-with-granger-causality-fdr-corrected"></a>
 #
-# **Multiple Testing Correction**:
-# - 7 assets imply 42 directed pairs ($i \rightarrow j$, where $i \neq j$)
-# - Each pair receives one joint test of all coefficients through lag 5
-# - Benjamini-Hochberg correction controls FDR across the 42 pair-level tests
+# ## 10. 与 Granger 因果检验比较（经过 FDR 校正）
+#
+# **多重检验校正**：
+# - 7 种资产对应 42 个有向变量对（$i \rightarrow j$，其中 $i \neq j$）。
+# - 每一对都对截至滞后阶数 5 的所有系数进行一次联合检验。
+# - Benjamini-Hochberg 校正控制这 42 项变量对检验的 FDR。
 
 # %%
-# Pairwise Granger causality tests
+# 成对 Granger 因果检验。
 print("\n=== GRANGER CAUSALITY WITH FDR CORRECTION ===\n")
 
 all_granger_tests = []
@@ -658,7 +648,7 @@ print(f"Computed {len(all_granger_tests)} pairwise Granger tests")
 assert len(all_granger_tests) == n_pairs
 
 # %%
-# Apply FDR correction (Benjamini-Hochberg)
+# 应用 FDR 校正（Benjamini-Hochberg）。
 granger_edges = []
 if all_granger_tests:
     granger_df = pd.DataFrame(all_granger_tests)
@@ -681,7 +671,9 @@ if all_granger_tests:
         print("\nNo edges survive FDR correction.")
 
 # %% [markdown]
-# ## 11. Method Summary and Comparison
+# <a id="11-method-summary-and-comparison"></a>
+#
+# ## 11. 方法总结与比较
 
 # %%
 print("\n=== METHOD SUMMARY ===\n")
@@ -713,10 +705,7 @@ summary_df = pd.DataFrame(methods_summary)
 display(summary_df)
 
 # %% [markdown]
-# The counts are not directly interchangeable: NOTEARS reports contemporaneous edges,
-# VAR-LiNGAM reports lagged structural edges, Granger reports directed pairs, and PCMCI
-# reports source-target-lag links. Their spread nevertheless shows how conclusions depend
-# on the estimand and identifying assumptions.
+# 这些数量不能直接互换：NOTEARS 报告同期边，VAR-LiNGAM 报告滞后结构边，Granger 报告有向变量对，PCMCI 报告源变量-目标变量-滞后连边。但它们之间的差异仍然展示了结论如何依赖估计目标和识别假设。
 
 # %%
 fig_counts = go.Figure(
@@ -749,12 +738,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 12. Visualize Discovered Causal Graph
+# <a id="12-visualize-discovered-causal-graph"></a>
+#
+# ## 12. 可视化发现的因果图
 
 
 # %%
 def _add_directed_edge(fig, x0, y0, x1, y1, mid_x, mid_y, color, width, hover):
-    """Render one directed edge with a curved segment and arrow annotation."""
+    """用弧线和箭头标注绘制一条有向边。"""
     dx, dy = x1 - x0, y1 - y0
     distance = np.hypot(dx, dy)
     node_padding = 0.14
@@ -791,12 +782,12 @@ def _add_directed_edge(fig, x0, y0, x1, y1, mid_x, mid_y, color, width, hover):
 
 
 # %% [markdown]
-# Iterate through adjacency entries and draw only non-zero directed edges.
+# 遍历邻接矩阵，仅绘制非零的有向边。
 
 
 # %%
 def _add_graph_edges(fig, W, labels, x_nodes, y_nodes, stability=None):
-    """Add directed edges with optional stability coloring."""
+    """添加有向边，并可选择按稳定性着色。"""
     for i in range(len(labels)):
         for j in range(len(labels)):
             if abs(W[i, j]) <= 0:
@@ -831,7 +822,7 @@ def _add_graph_edges(fig, W, labels, x_nodes, y_nodes, stability=None):
 
 
 # %% [markdown]
-# Build a circular network view for the discovered weighted adjacency matrix.
+# 根据发现的加权邻接矩阵构建圆形网络图。
 
 
 # %%
@@ -841,7 +832,7 @@ def create_causal_graph_viz(
     title: str,
     stability: dict = None,
 ) -> go.Figure:
-    """Create circular network visualization of a causal graph."""
+    """创建因果图的圆形网络可视化。"""
     angles = np.linspace(0, 2 * np.pi, len(labels), endpoint=False)
     x_nodes, y_nodes = np.cos(angles), np.sin(angles)
 
@@ -862,8 +853,7 @@ def create_causal_graph_viz(
             showlegend=False,
         )
     )
-    # Edge colour is the only thing carrying stability, or sign, so it needs naming on the
-    # chart: an arrow drawn in one of two colours says nothing to a reader without a key.
+    # 稳定性或正负号仅通过边的颜色表示，因此图表必须提供图例：没有图例时，两种颜色的箭头无法向读者传达含义。
     key = (
         [("Recovered in most resamples", "positive"), ("Recovered in few", "amber")]
         if stability
@@ -893,8 +883,7 @@ def create_causal_graph_viz(
 
 
 # %% [markdown]
-# The first network shows contemporaneous NOTEARS edges with bootstrap frequency in the
-# hover label. The second shows the lagged edges retained by structural VAR-LiNGAM.
+# 第一个网络展示 NOTEARS 保留的同期边，悬停标签中包含 bootstrap 频率。第二个网络展示结构型 VAR-LiNGAM 保留的滞后边。
 
 # %%
 edge_stability_dict = {edge: edge_counts.get(edge, 0) / N_BOOTSTRAP for edge in full_sample_edges}
@@ -915,7 +904,7 @@ show_plotly_with_alt(
     "fit gives no retained edge sits on the ellipse unconnected.",
 )
 
-# Lagged effects from the causal-learn VAR-LiNGAM fit
+# 来自 causal-learn VAR-LiNGAM 拟合的滞后效应。
 n_var_lagged = int(np.sum(np.abs(B_lag) > 0))
 fig2 = create_causal_graph_viz(
     B_lag.T,
@@ -932,34 +921,38 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 13. Interpretation: Hypotheses for Further Investigation
+# <a id="13-interpretation-hypotheses-for-further-investigation"></a>
 #
-# **CRITICAL**: Discovered edges are **HYPOTHESES**, not proven causation.
+# ## 13. 解读：供进一步研究的假设
 #
-# ### Validation Steps Before Any Trading Use
+# **重要提醒**：发现的边是**假设**，不是已证明的因果关系。
 #
-# 1. **Out-of-sample testing**: Split data temporally, discover on training, validate on test
-# 2. **Bootstrap stability**: consider only edges recovered in a majority of the bootstrap
-#    resamples
-# 3. **Multiple method agreement**: Edges confirmed by NOTEARS, VAR-LiNGAM, AND Granger
-# 4. **Economic rationale**: Does the relationship make economic sense?
-# 5. **DML/BSTS validation**: Use proper causal inference to estimate effect magnitude
+# <a id="validation-steps-before-any-trading-use"></a>
 #
-# ### Why Edges May Be Spurious
+# ### 用于交易前的验证步骤
 #
-# - **Omitted confounders**: Common macro factors drive both assets
-# - **Non-stationarity**: Regime changes invalidate constant edge weights
-# - **Sample dependence**: Results sensitive to time period
-# - **Hyperparameter sensitivity**: Different λ gives different graphs
+# 1. **样本外检验**：按时间划分数据，在训练集上发现关系，在测试集上验证。
+# 2. **Bootstrap 稳定性**：只考虑在多数 bootstrap 重采样中重新发现的边。
+# 3. **多种方法的一致性**：检查是否有 NOTEARS、VAR-LiNGAM 和 Granger 同时确认的边。
+# 4. **经济依据**：这种关系在经济意义上是否合理？
+# 5. **DML/BSTS 验证**：使用适当的因果推断方法估计效应大小。
+#
+# <a id="why-edges-may-be-spurious"></a>
+#
+# ### 边可能是伪关系的原因
+#
+# - **遗漏混杂因素**：共同的宏观因素驱动两种资产。
+# - **非平稳性**：市场状态变化会使恒定边权失效。
+# - **样本依赖性**：结果对时间区间敏感。
+# - **超参数敏感性**：不同的 λ 会产生不同的图。
 
 # %%
 print("\n=== INTERPRETATION: HYPOTHESES FOR INVESTIGATION ===\n")
 
-# Identify most robust relationships
+# 识别最稳健的关系。
 print("Most Robust Findings:")
 
-# Report only edges that are present in the full-sample graph and recur in at least
-# half of bootstrap samples.
+# 只报告同时存在于全样本图中、且至少在一半 bootstrap 样本中再次出现的边。
 robust_edges = []
 for e in bootstrap_edges:
     if e["Consensus"] and e["In_Full_Sample"]:
@@ -983,17 +976,13 @@ else:
 
 
 # %% [markdown]
-# ## 14. Key Takeaways
+# <a id="14-key-takeaways"></a>
 #
-# - **Method choice changes the object being selected.** NOTEARS estimates contemporaneous
-#   structure, while the time-series methods select lagged links or predictive pairs.
-# - **Multiplicity control materially thins the graphs.** FDR is applied across all PCMCI
-#   source-target-lag hypotheses and across the fixed-order Granger pair tests.
-# - **Bootstrap frequency is not enough by itself.** A robust NOTEARS claim now requires an
-#   edge to appear in the full-sample graph and in at least half of refitted bootstrap graphs.
-# - **Every discovered edge remains a hypothesis.** Latent confounding, nonstationarity,
-#   threshold sensitivity, and the absence of any out-of-sample test prevent a trading
-#   interpretation.
+# ## 14. 主要结论
 #
-# Next, use `09_adia_causal_benchmark` to examine what supervised discovery can learn when
-# many labeled synthetic graphs are available. See Chapter 15, Section 15.6.
+# - **方法选择会改变所选择的对象。**NOTEARS 估计同期结构，而时间序列方法选择的是滞后连边或预测关系。
+# - **多重检验校正会显著减少图中的边。**FDR 校正应用于 PCMCI 的所有源变量-目标变量-滞后假设，也应用于固定滞后阶数下的 Granger 成对检验。
+# - **仅看 bootstrap 频率还不够。**要稳健地声称 NOTEARS 发现了某条边，现在要求该边既出现在全样本图中，也出现在至少一半重新拟合的 bootstrap 图中。
+# - **每条发现的边仍然只是一项假设。**潜在混杂、非平稳性、阈值敏感性，以及缺少任何样本外检验，都不支持将结果用于交易解释。
+#
+# 接下来，使用 `09_adia_causal_benchmark`，考察在拥有大量带标签合成图的情况下，监督式发现方法能够学到什么。另见第 15 章第 15.6 节。

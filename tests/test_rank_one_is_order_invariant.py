@@ -1,14 +1,8 @@
-"""The reported winner is a function of the data, not of how the frame arrived.
+"""报告的获胜项应由数据决定，而非由数据帧的行顺序决定。
 
-`ml4t/agent-workspace#333` is the class where a visible precaution - a seed, a sort - pins one
-dimension of randomness and leaves another free. Here the precaution is `sort(by,
-descending=True)`, and what it leaves free is the tie: `head(1)` then returns whichever tied
-row happened to come first, so the allocator or overlay a case study reports moves between
-runs that computed identical numbers.
+`ml4t/agent-workspace#333` 涉及这样一类问题：一个显式保护措施（如随机种子或排序）固定了随机性的一个维度，却放任另一个维度变化。此处的保护措施是 `sort(by, descending=True)`，但它没有处理并列值：`head(1)` 会返回恰好排在最前面的并列行，因此案例研究报告的配置器或 overlay 会在数值完全相同的运行之间变化。
 
-Exact ties in these quantities are measured, not hypothetical: across the nine live registries
-on 2026-09-11, 14 (case study, stage) pairs hold at least one exactly repeated Sharpe, with
-multiplicity up to 6, and one stage holds two rows tied at the maximum.
+这些指标的精确并列真实存在，并非假设：2026-09-11 的九个现行注册表中，有 14 组（案例研究、阶段）至少出现一组完全相同的 Sharpe，重复次数最多为 6；其中一个阶段的两行并列最高。
 """
 
 from __future__ import annotations
@@ -30,7 +24,7 @@ def _tied_at_the_top() -> pl.DataFrame:
 
 
 def test_a_tie_at_the_top_resolves_the_same_way_from_every_row_order():
-    """Every permutation of a tied frame reports the same winner."""
+    """对含并列值的数据帧进行任意排列，都应报告相同的获胜项。"""
     frame = _tied_at_the_top()
     winners = {
         rank_one(frame[list(order)], by="sharpe", name="risk_name")["risk_name"][0]
@@ -40,10 +34,9 @@ def test_a_tie_at_the_top_resolves_the_same_way_from_every_row_order():
 
 
 def test_the_one_key_sort_this_replaced_does_not_survive_the_same_permutations():
-    """The control: without the named tiebreak the answer moves, which is the defect.
+    """对照检查：若不指定平局处理规则，结果就会变化，这正是要修复的缺陷。
 
-    Asserting the fix alone would pass just as well against a frame that never ties, and the
-    point is that this frame does.
+    若只断言修复后的结果，即使数据帧从未出现并列，测试也会同样通过；而本测试的重点恰在于此数据帧确有并列。
     """
     frame = _tied_at_the_top()
     winners = {
@@ -64,11 +57,9 @@ def test_an_untied_frame_reports_the_largest_and_the_tiebreak_changes_nothing():
 
 
 def test_nulls_in_the_ranked_column_do_not_win():
-    """polars sorts nulls FIRST under descending=True, so the default would report one.
+    """polars 在 descending=True 时会将空值排在最前，因此默认行为会报告一个空值获胜项。
 
-    No live registry holds a null Sharpe today, so this is a contract rather than a repair of
-    a current number - the frame is built by a join, and the code reading the result already
-    guards a null max_drawdown.
+    目前没有现行注册表包含空 Sharpe，因此本测试固定的是行为约定，而非修复当前数据问题。该数据帧由联接构建，读取结果的代码已经会检查 max_drawdown 是否为空。
     """
     frame = pl.DataFrame(
         {"risk_name": ["a", "b", "c"], "sharpe": [None, 0.5, 0.4]},

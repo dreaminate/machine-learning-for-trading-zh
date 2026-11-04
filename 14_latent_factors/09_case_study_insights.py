@@ -14,39 +14,33 @@
 # ---
 
 # %% [markdown]
-# # Case Study Insights: Latent Factors
+# <a id="case-study-insights-latent-factors"></a>
 #
-# **Purpose**: synthesize the latent-factor results that are registered across
-# the nine case studies and compare selected latent and supervised models on a
-# common validation sample.
+# # 案例研究洞察：潜在因子
 #
-# **Learning objectives**
+# **目的**：汇总九个案例研究中已注册的潜在因子结果，并在共同验证样本上比较所选潜在模型和监督模型。
 #
-# - Read estimator coverage and the highest mean daily rank IC by panel
-# - Compare PCA, IPCA, CAE, SDF, and SAE without mixing ranking statistics
-# - Evaluate selected latent and supervised models with paired per-date IC
-# - Measure whether neural latent estimators produce complementary rankings
+# **学习目标**
 #
-# **Book reference**: Section 14.8 (Case study insights)
+# - 查看各面板的估计器覆盖情况和最高日均秩 IC。
+# - 比较 PCA、IPCA、CAE、SDF 和 SAE 时，不混用不同排序统计量。
+# - 使用配对的逐日 IC 评估所选潜在模型和监督模型。
+# - 衡量神经潜在估计器是否产生互补的排序结果。
 #
-# **Prerequisites**: the case-study pipelines have populated their
-# `run_log/registry.db` files and prediction artifacts. This notebook reads
-# those immutable artifacts; it does not train models or write results.
+# **书中对应内容**：第 14.8 节（案例研究洞察）。
+#
+# **预备条件**：案例研究流程已生成各自的 `run_log/registry.db` 文件和预测产物。本 notebook 读取这些不可变产物，不会训练模型或写入结果。
 
 # %%
-"""Cross-case-study synthesis of latent-factor validation results."""
+"""跨案例研究汇总：潜在因子验证结果。"""
 
-# case_studies.utils.model_analysis imports lightgbm at module scope, so it must
-# not be reached after ml4t.diagnostic, which brings scikit-learn up: both ship
-# an OpenMP runtime and the first loaded wins for the process, which segfaults
-# LightGBM on macOS ARM64. This notebook only reads registries and fits nothing,
-# so the binding is stated here rather than left to import order further down.
+# case_studies.utils.model_analysis 会在模块作用域导入 lightgbm，因此不能在导入 ml4t.diagnostic（会加载 scikit-learn）之后再触发该模块：二者都捆绑了 OpenMP runtime，进程中先加载的版本会生效，而在 macOS ARM64 上这会使 LightGBM 段错误。本 notebook 只读取注册表、不拟合任何模型，因此此处明确固定导入顺序，而不依赖后续代码的导入次序。
 import lightgbm  # noqa: F401
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
-# Load torch before ml4t.diagnostic so its bundled CUDA runtime wins.
+# 在导入 ml4t.diagnostic 之前加载 torch，使其捆绑的 CUDA runtime 优先使用。
 import torch  # noqa: F401
 from matplotlib.colors import LinearSegmentedColormap, ListedColormap
 from ml4t.diagnostic.metrics import compute_ic_uncertainty
@@ -75,8 +69,7 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# Registry config names are terse. This display map keeps the figures readable
-# while leaving selection keyed to the original registry values.
+# 注册表中的配置名称较为简略。此显示映射会让图表更易读，同时保持选择操作仍使用注册表中的原始值。
 
 # %%
 ESTIMATOR_NAMES = {
@@ -94,11 +87,11 @@ FAMILY_NAMES = {
 }
 
 # %% [markdown]
-# ## 1. Registry coverage
+# <a id="1-registry-coverage"></a>
 #
-# Coverage is an observed property of the frozen registries, not a claim that
-# an absent estimator is unsuitable. A blank cell means that no validation IC
-# row is registered for that estimator on the panel's primary label.
+# ## 1. 注册表覆盖情况
+#
+# 覆盖情况是冻结注册表中的观测结果，并不意味着缺失的估计器不适用。空白单元格表示该估计器在该面板主标签上没有已注册的验证 IC 记录。
 
 # %%
 qualifying_case_studies = [
@@ -127,9 +120,7 @@ for case_study in qualifying_case_studies:
 coverage = pl.DataFrame(coverage_rows)
 
 # %% [markdown]
-# The coverage map shows an uneven experiment grid: the broader panels carry
-# the conditional and neural estimators, and the narrower ones carry fewer.
-# Which cells are filled is a property of the current registry snapshot.
+# 覆盖图显示实验网格并不均衡：数据面板较宽的案例会纳入条件估计器和神经估计器，较窄的面板则覆盖的估计器更少。哪些单元格有结果取决于当前注册表快照。
 
 # %%
 coverage_values = coverage.select(ESTIMATORS).to_numpy()
@@ -160,11 +151,11 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 2. Highest mean daily IC by case study
+# <a id="2-highest-mean-daily-ic-by-case-study"></a>
 #
-# Selection and reporting use the same statistic: Spearman rank IC is computed
-# within each decision date and then averaged over dates. The error bars are
-# the registry's HAC 95% intervals, with lags that reflect the label horizon.
+# ## 2. 各案例研究的最高日均 IC
+#
+# 选择和报告采用相同统计量：先在每个决策日期内计算 Spearman 秩 IC，再对日期取平均。误差线是注册表中的 HAC 95% 区间，其滞后长度反映标签预测期限。
 
 # %%
 latent_winners = collect_rank1_per_cs(qualifying_case_studies, family=FAMILY).with_columns(
@@ -225,22 +216,14 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The printed table above names the leading estimator on each panel and the
-# figure shows the same values with their HAC intervals. No single estimator
-# leads everywhere. Read the intervals before the ordering: where an interval
-# spans zero, that panel's leader is not separated from no ranking skill at
-# all, and which estimator ranks best is a property of the panel and the
-# prediction target rather than of the estimator alone.
+# 上表列出各面板的领先估计器，图中则以 HAC 区间展示相同数值。没有任何一种估计器在所有面板上都领先。先看区间再看排名：如果区间跨越零，该面板的领先模型就无法与完全没有排序能力区分。哪种估计器排名最好，取决于具体面板和预测目标，而非估计器本身。
 
 # %% [markdown]
-# ## 3. Estimators on one panel
+# <a id="3-estimators-on-one-panel"></a>
 #
-# Holding the dataset and the target fixed at the US Firms panel and its
-# primary label removes two sources of difference from the comparison. What
-# remains is not the training objective alone: IPCA's exposures are linear in
-# the characteristics, the CAE's are a neural map, and the SDF and SAE differ
-# again in structure and in how each is fitted. The comparison is between
-# estimators, not between objectives holding everything else equal.
+# ## 3. 同一面板上的估计器比较
+#
+# 将数据集和目标固定为美国公司面板及其主标签，可以排除两类差异来源。但剩余差异并不只是训练目标：IPCA 的特征敞口是线性的，CAE 使用神经映射，SDF 与 SAE 在结构和拟合方法上也各不相同。因此，这里比较的是不同估计器，而非在其他条件不变时比较不同目标函数。
 
 # %%
 us_firms_metrics = (
@@ -305,54 +288,38 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The printed ordering above is the result; the figure adds each estimator's
-# HAC interval to it. Those intervals overlap each other heavily, so the
-# estimators are separated far less than the point estimates suggest. It is a
-# validation comparison in any case, and it cannot attribute a difference to
-# any one of the things that differ between two estimators.
+# 上方打印的排序是结果本身，图中额外显示各估计器的 HAC 区间。各区间高度重叠，因此估计器之间的差异远小于点估计所显示的程度。无论如何，这只是验证集比较，也无法将差异归因于两个估计器之间的任何单一不同之处。
 
 # %% [markdown]
-# ## 4. Latent factors versus supervised models
+# <a id="4-latent-factors-versus-supervised-models"></a>
 #
-# The registry identifies the highest mean daily IC within each supervised
-# family and then across families. For each selected pair, predictions are
-# inner-joined on the same timestamp-entity keys. Both model ICs and their
-# difference are recomputed within each date on that identical cross-section.
+# ## 4. 潜在因子模型与监督模型比较
 #
-# The HAC interval is conditional on validation-based model selection. It is a
-# paired stability diagnostic, not an unbiased post-selection hypothesis test.
+# 注册表会先在各监督模型家族内选出日均 IC 最高的配置，再在家族之间进行选择。对每对选中模型，根据相同的时间戳—实体键对预测值进行内连接。随后在完全相同的横截面内，逐日重新计算两个模型的 IC 及其差值。
+#
+# HAC 区间以验证集模型选择结果为条件。它是配对稳定性诊断，并非无偏的选择后假设检验。
 
 # %% [markdown]
-# A label's suffix determines the minimum dependence horizon. Monthly targets
-# use one monthly period; daily targets use their stated number of days.
+# 标签后缀决定最低依赖期限。月度目标使用一个月，日度目标则使用标签中标注的天数。
 
 
 # %%
 def label_horizon(label: str) -> int:
-    """Return the target horizon in its observation periods."""
+    """返回目标的观测期限长度。"""
     suffix = label.rsplit("_", maxsplit=1)[-1]
     digits = "".join(character for character in suffix if character.isdigit())
     return max(1, int(digits)) if digits else 1
 
 
 # %% [markdown]
-# CME prediction artifacts use the canonical `product` identifier in the
-# supervised pipeline and `symbol` in the older latent artifact. Both identify
-# the same futures contract, so the loader normalizes either field to `entity`
-# only inside this comparison frame.
+# CME 预测产物在监督流程中使用标准 `product` 标识符，而较早的潜在因子产物使用 `symbol`。二者指向同一期货合约，因此加载器只在此比较数据框内部将两个字段统一为 `entity`。
 
 
 # %%
 def selected_predictions(case_study: str, row: dict, score_name: str) -> pl.DataFrame:
-    """Load one selected validation prediction set with a common entity key.
+    """加载一个所选验证预测集，并使用统一的实体键。
 
-    Addressed by `prediction_hash`, which is the identity, rather than by the four
-    attributes that describe it. They are not a key: refitting a configuration under a
-    changed estimator parameter writes a second prediction set with the same family, label,
-    configuration and checkpoint, and `sp500_equity_option_analytics` has four generations
-    of every `latent_factors/sae` checkpoint. Selecting on the attributes returned all four,
-    so every (timestamp, entity) pair appeared four times and the guard below fired - which
-    is what it is for, but the fix is to ask for the row that was selected.
+    通过 `prediction_hash`（即预测集身份）定位，而不是使用描述该预测集的四个属性。这些属性并非唯一键：修改估计器参数后重新拟合同一配置，会写出第二个预测集，但模型家族、标签、配置和检查点字段都相同；而 `sp500_equity_option_analytics` 中每个 `latent_factors/sae` 检查点都有四个版本。按这些属性筛选会返回全部四个版本，使每个（时间戳，实体）组合都重复四次，并触发下方保护检查。这正是保护检查的用途；正确做法是按已选中的记录行查询。
     """
     frame = load_predictions(
         case_study,
@@ -372,27 +339,20 @@ def selected_predictions(case_study: str, row: dict, score_name: str) -> pl.Data
 
 
 # %% [markdown]
-# The paired calculation ranks both scores and the common target within each
-# date. Pearson correlation of those within-date ranks is Spearman IC. The
-# function returns the complete, time-sorted daily series for independent
-# uncertainty calculation.
+# 配对计算会在每个日期内分别对两个得分和共同目标排序。逐日排名的 Pearson 相关系数就是 Spearman IC。该函数会返回完整且按时间排序的日度序列，供独立的不确定性计算使用。
 
 
 # %%
 def paired_daily_ic(latent: pl.DataFrame, supervised: pl.DataFrame) -> pl.DataFrame:
-    """Compute paired per-date IC after exact timestamp-entity alignment."""
+    """按时间戳和实体精确对齐后，计算配对的逐日 IC。"""
     joined = latent.join(supervised, on=["timestamp", "entity"], how="inner")
     target_gap = joined.select(
         (pl.col("latent_target") - pl.col("supervised_target")).abs().max()
     ).item()
-    # Two recordings of the same label agree only to float32 resolution at the target's own
-    # scale: a prediction artifact can be written through a float32 stage and its partner not.
-    # The bound is therefore relative, not the absolute 1e-10 that used to stand here - that
-    # one passed wherever targets were small and failed on us_firm_characteristics, whose
-    # monthly returns reach 7.0, at a gap of 2.1e-07. Measured across the four pairs this
-    # notebook forms: relative gaps of 0, 1.8e-08, 3.0e-08 and 4.2e-08 against a float32 eps
-    # of 1.19e-07. It still separates float noise from the thing this guard exists to catch,
-    # two different labels joined on the same keys, which disagree by 1.4 to 6.0.
+    # 同一标签的两次记录只能在目标值尺度对应的 float32 精度范围内一致：某个预测产物可能经过 float32 流程写出，而其配对记录未经过。
+    # 因而此处使用相对阈值，而非原先的绝对阈值 1e-10；旧阈值在目标值较小时有效，但在月收益可达 7.0 的 us_firm_characteristics 上失效，误差达到 2.1e-07。
+    # 本 notebook 构造的四组配对中，相对差值分别为 0、1.8e-08、3.0e-08 和 4.2e-08，而 float32 eps 为 1.19e-07。
+    # 该阈值仍能区分浮点噪声与此检查要捕捉的问题：相同键上连接了不同标签，此时二者相差 1.4 到 6.0。
     magnitude = joined.select(
         pl.max_horizontal(
             pl.col("latent_target").abs().max(), pl.col("supervised_target").abs().max()
@@ -413,11 +373,9 @@ def paired_daily_ic(latent: pl.DataFrame, supervised: pl.DataFrame) -> pl.DataFr
         pl.col("latent_target").rank(method="average").over("timestamp").alias("target_rank"),
     )
     return (
-        # No maintain_order: the chain ends in .sort("timestamp") and timestamp is the
-        # only group key, so it is unique after the aggregation and the sort determines
-        # the order completely. Pinning a group_by whose order is already decided reads
-        # to the next person like the Chapter 13 defect, where ten unordered group_bys
-        # permuted five rendered cells between executions, and this was never that.
+    # 此处无需 maintain_order：该处理链以 .sort("timestamp") 结束，且 timestamp 是唯一分组键，聚合后每组只对应一个时间戳，因此排序已完全确定结果顺序。
+    # 对顺序已确定的 group_by 强行固定次序，会让后续维护者误以为这里存在第 13 章的问题；当时有十个未排序的 group_by，
+    # 导致五个渲染单元在不同运行间顺序变化，而此处并非那种情况。
         ranked.group_by("timestamp")
         .agg(
             pl.len().alias("n_obs"),
@@ -432,9 +390,7 @@ def paired_daily_ic(latent: pl.DataFrame, supervised: pl.DataFrame) -> pl.DataFr
 
 
 # %% [markdown]
-# Select the strongest supervised registry row for each panel using
-# `ic_mean_daily`, the same column used for the latent selections and all
-# displayed rankings.
+# 使用 `ic_mean_daily` 为每个面板选择监督模型中最强的注册记录；潜在模型的选择和所有已展示排名也都使用这一列。
 
 # %%
 supervised_winners = {}
@@ -490,9 +446,7 @@ for pair in comparison.sort("delta", descending=True).iter_rows(named=True):
     )
 
 # %% [markdown]
-# The upper panel compares paired-sample mean IC. The lower panel isolates the
-# latent-minus-supervised difference with its HAC interval. Point estimates
-# left of zero favor the selected supervised model.
+# 上方面板比较配对样本的平均 IC；下方面板单独展示“潜在模型减监督模型”的差值及其 HAC 区间。点估计位于零左侧时，表示所选监督模型表现更好。
 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=FIGSIZE["dashboard_2x2"], constrained_layout=False)
@@ -510,8 +464,7 @@ axes[0].scatter(comparison["latent_ic"], y, color=COLORS["blue"], label="Latent"
 axes[0].set_yticks(y, comparison["short_name"].to_list())
 axes[0].set_xlabel("Mean daily Spearman IC")
 axes[0].set_ylabel("Case study")
-# The legend's own markers are the same shapes as the data, so it needs empty axes
-# rather than the bottom row to sit on.
+    # 图例标记与数据点使用相同形状，因此需要放在空坐标轴上，而非下方一行图表内。
 axes[0].set_ylim(-1.3, comparison.height - 1 + 0.5)
 axes[0].legend(loc="lower right", ncol=2)
 zero_line(axes[0], axis="x")
@@ -550,35 +503,29 @@ show_with_alt(
 )
 
 # %% [markdown]
-# Latent models lead on some panels and lag on others. The paired construction
-# makes this comparison interpretable: each difference uses the same assets on
-# the same dates. The intervals still reflect validation uncertainty after that
-# selection and therefore should not be read as holdout tests.
+# 潜在模型在一些面板上领先，在另一些面板上落后。配对设计使比较具有可解释性：每个差值都基于相同日期上的相同资产计算。但区间仍反映经过验证集选择后的不确定性，因此不能将其视为留出集检验。
 
 # %% [markdown]
-# ## 5. Neural estimator agreement on US Firms
+# <a id="5-neural-estimator-agreement-on-us-firms"></a>
 #
-# Low average rank correlation means two estimators order firms differently,
-# which can support ensemble diversification. Correlations are computed within
-# month first and then averaged, so months with larger cross-sections do not
-# dominate the diagnostic.
+# ## 5. 美国公司面板上神经估计器的一致性
+#
+# 平均秩相关较低，表示两个估计器对公司的排序不同，这可能有助于集成多样化。先在每个月内部计算相关性，再对月份取平均，避免横截面较大的月份主导诊断结果。
 
 # %% [markdown]
-# This helper aligns a selected pair on common observations and returns the
-# mean of its monthly Spearman correlation series.
+# 此辅助函数会将一对所选模型对齐到共同观测值上，并返回其月度 Spearman 相关序列的均值。
 
 
 # %%
 def mean_daily_score_correlation(left: pl.DataFrame, right: pl.DataFrame) -> float:
-    """Average per-date Spearman correlation on common prediction rows."""
+    """在共同预测记录上计算逐日 Spearman 相关系数的均值。"""
     joined = left.join(right, on=["timestamp", "entity"], how="inner")
     ranked = joined.with_columns(
         pl.col("left_score").rank(method="average").over("timestamp").alias("left_rank"),
         pl.col("right_score").rank(method="average").over("timestamp").alias("right_rank"),
     )
     daily = (
-        # Same as `paired_daily_ic` above: unique key, terminal sort, and the caller
-        # takes a mean, which no ordering can move.
+        # 与上方的 `paired_daily_ic` 相同：键唯一，末尾进行排序，调用方再求均值，因此排序无法改变结果。
         ranked.group_by("timestamp")
         .agg(pl.len().alias("n_obs"), pl.corr("left_rank", "right_rank").alias("correlation"))
         .filter(pl.col("n_obs") >= 5)
@@ -661,24 +608,17 @@ show_with_alt(
 )
 
 # %% [markdown]
-# The printed off-diagonal range is well short of one, so the three neural
-# estimators do not merely repackage the same ranking. That supports testing them as
-# separate ensemble inputs. Chapter 20 makes the portfolio decision, under the
-# holdout protocol defined there.
+# 打印的非对角线相关范围明显低于 1，因此这三种神经估计器并非仅以不同形式重复同一排名。这支持将它们作为不同的集成输入进行测试。第 20 章会按照其中定义的留出流程作出投资组合决策。
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - Registry coverage is uneven, so missing cells are not performance results.
-# - No latent estimator leads every panel. Which one leads where is printed in
-#   Section 2 and moves with the registry snapshot.
-# - With the panel and target held fixed the estimators still differ in
-#   architecture and fitting, and their intervals overlap heavily, so Section 3
-#   orders them without attributing the ordering to any one difference.
-# - Paired per-date comparisons show that neither latent nor supervised models
-#   dominate everywhere. These are post-selection validation diagnostics.
-# - The neural estimators produce distinct monthly firm rankings, making model
-#   diversity a testable input to Chapter 20 rather than an assumption.
+# ## 要点总结
 #
-# **Next**: Chapter 15 studies causal effects; Chapter 20 evaluates how these
-# predictive signals combine under the holdout protocol defined there.
+# - 注册表的覆盖范围不均衡，因此空白单元格不代表性能结果。
+# - 没有任何潜在估计器在所有面板上都领先。第 2 节会列出各面板的领先模型，具体结果也会随注册表快照变化。
+# - 固定面板和目标后，各估计器在架构和拟合方式上仍然不同，而且区间高度重叠；因此第 3 节只展示排序结果，不将排名归因于某一项差异。
+# - 逐日配对比较显示，潜在模型和监督模型都未能在所有面板上占优。这些是模型选择后的验证集诊断。
+# - 神经估计器生成的月度公司排序各不相同，因此可将模型多样性作为第 20 章中的可检验输入，而非预设假设。
+#
+# **下一步**：第 15 章研究因果效应；第 20 章则按照其中定义的留出流程评估这些预测信号如何组合。

@@ -14,45 +14,48 @@
 # ---
 
 # %% [markdown]
-# # Grid Search vs Optuna: HPO Method Comparison
+# <a id="grid-search-vs-optuna-hpo-method-comparison"></a>
 #
-# **Docker image**: `ml4t`
+# # 网格搜索与 Optuna：HPO 方法比较
 #
-# **Chapter 12, Section 12.4**: Advanced Hyperparameter Tuning with Optuna
+# **Docker 镜像**：`ml4t`
 #
-# ## Purpose
-# This notebook compares grid search against Optuna's Bayesian optimization on
-# the same parameter budget, first on a space grid can enumerate and then on a
-# continuous one it cannot. It also measures validation overfitting: how
-# test IC diverges from validation IC as trial count increases.
+# **第 12 章，第 12.4 节**：使用 Optuna 进行高级超参数调优
 #
-# ## Key Insight
-# The comparison is decided by the space, not by the sampler. On a grid small
-# enough to exhaust, search has nothing to exploit and exhaustion wins by
-# construction; a continuous space is where sampling reaches configurations a
-# discrete grid cannot represent at all. The wall times reported along the way
-# are single uncontrolled runs, not a cost comparison.
+# <a id="purpose"></a>
 #
-# ## Cross-References
-# - **Section 12.4**: TPE, pruning, and its box on validation overfitting
-# - **Related**: `04_optuna_tuning` (full workflow), `06_optuna_multi_asset` (multi-objective)
+# ## 目的
+# 本 notebook 在相同参数预算下比较网格搜索与 Optuna 贝叶斯优化：先在网格可穷举的参数空间中比较，再在网格无法表达的连续空间中比较。它还衡量验证集过拟合：随着试验数增加，测试 IC 与验证 IC 如何分化。
 #
-# ## References
+# <a id="key-insight"></a>
+#
+# ## 关键洞察
+# 比较结果取决于搜索空间，而非采样器。在足以穷举的小网格上，搜索算法无从利用采样策略，而穷举法按定义能够遍历全部组合；连续空间中的采样则可以触及离散网格无法表示的配置。下方报告的运行时间来自未受控的单次运行，不能用于成本比较。
+#
+# <a id="cross-references"></a>
+#
+# ## 交叉参考
+# - **第 12.4 节**：TPE、剪枝以及验证集过拟合讨论框
+# - **相关内容**：`04_optuna_tuning`（完整工作流）、`06_optuna_multi_asset`（多目标优化）
+#
+# <a id="references"></a>
+#
+# ## 参考文献
 # - Bergstra & Bengio (2012). "Random Search for Hyper-Parameter Optimization"
 # - Akiba et al. (2019). "Optuna: A Next-generation HPO Framework"
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 配置
 
 # %%
-"""Grid Search against Optuna - compare HPO methods on convergence and final score."""
+"""网格搜索与 Optuna 比较：评估 HPO 方法的收敛过程和最终得分。"""
 
 import time
 import warnings
 
-# lightgbm loads before anything that pulls in scikit-learn, ml4t.diagnostic included:
-# the first OpenMP runtime loaded wins the process, and sklearn's first segfaults
-# LightGBM's next threaded fit on macOS ARM64. This notebook fits with n_jobs=-1.
+# lightgbm 必须在任何会导入 scikit-learn 的库（包括 ml4t.diagnostic）之前加载：进程会使用最先加载的 OpenMP runtime；否则，sklearn 加载的运行时会导致 macOS ARM64 上 LightGBM 后续的多线程拟合崩溃。本 notebook 使用 n_jobs=-1 进行拟合。
 import lightgbm as lgb
 import matplotlib.pyplot as plt
 import numpy as np
@@ -63,9 +66,7 @@ from ml4t.diagnostic.metrics import cross_sectional_ic_series
 from optuna.samplers import TPESampler
 from sklearn.model_selection import ParameterGrid
 
-# LightGBM records synthetic feature names when fitted on an array with an eval_set,
-# and sklearn then warns at every predict on an array that has none to compare. One
-# message, not the category: the fit and the predictions are unaffected.
+# LightGBM 在数组和 eval_set 上拟合时会记录合成特征名，之后 sklearn 对没有可供比较的特征名的数组每次执行 predict 都会发出警告。这里只屏蔽这一条消息，而非整个警告类别：拟合与预测均不受影响。
 warnings.filterwarnings(
     "ignore",
     message="X does not have valid feature names",
@@ -97,21 +98,15 @@ from utils.style import COLORS, show_with_alt
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# `PARAM_GRID` is the searched space and the only thing that sets what either search costs.
-# The grid is exhaustive, so its size is `len(ParameterGrid(PARAM_GRID))`, and section 5 gives
-# Optuna that same number of trials because equal budget is what the comparison holds fixed.
-# There is deliberately no separate trial count beside it: one would let a caller set a budget
-# that is not the grid's and break the comparison without saying so. Shrink the space and both
-# searches shrink with it.
+# ## 设置
 #
-# `TRIAL_BUDGETS` is the ladder for the overfitting sweep in section 8, which searches the
-# continuous space. The grid does not bound that space, so the ladder is declared rather than
-# derived from the grid's size.
+# `PARAM_GRID` 定义搜索空间，也是唯一决定两种搜索成本的设置。网格搜索会穷举全部组合，因此搜索空间大小为 `len(ParameterGrid(PARAM_GRID))`；第 5 节中 Optuna 的试验数也设置为相同数量，以固定比较预算。这里有意不另外设置试验数，否则调用者可能设置与网格规模不一致的预算，破坏比较而不自知。缩小参数空间，两种搜索的规模也会随之缩小。
 #
-# `MAX_SYMBOLS` caps the universe each fit trains on, and is what a reduced run sets. Zero is
-# the full universe.
+# `TRIAL_BUDGETS` 是第 8 节过拟合扫描中的预算梯级，该节在连续空间中搜索。网格无法约束该空间，因此这里直接声明试验梯级，而不根据网格规模推导。
+#
+# `MAX_SYMBOLS` 限制每次拟合使用的资产范围，也是缩减运行规模时需要设置的参数。设为零表示使用完整资产范围。
 
 # %% tags=["parameters"]
 MAX_SYMBOLS = 0
@@ -129,7 +124,9 @@ SEED = 42
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 2. Load Data
+# <a id="2-load-data"></a>
+#
+# ## 2. 加载数据
 
 # %%
 mds = load_modeling_dataset("etfs", "fwd_ret_21d", max_symbols=MAX_SYMBOLS)
@@ -137,20 +134,17 @@ df = mds.dataset.to_pandas()
 date_col = mds.date_col
 FEATURE_COLS = mds.feature_names
 
-# The test set is the case study's holdout, declared in `setup.yaml`. Every
-# walk-forward fold ends before it starts, so no search here can reach it.
+# 测试集是 `setup.yaml` 中声明的案例留出集；每个 walk-forward 折都在其开始前结束，因此此处的搜索不会接触测试集。
 eval_cfg = load_evaluation_config("etfs")
 holdout_start = pd.Timestamp(eval_cfg["holdout_start"])
 holdout_end = pd.Timestamp(eval_cfg["holdout_end"])
-LABEL_HORIZON = 21  # trading days, matching fwd_ret_21d
+LABEL_HORIZON = 21  # 与 fwd_ret_21d 相符的交易日数
 
-# Embargo: a label at date d resolves LABEL_HORIZON trading days later, so the last
-# admissible validation date is that many days before the holdout starts. Index
-# -(LABEL_HORIZON + 1) is it; -LABEL_HORIZON would land on the holdout's first day.
+# 隔离期：日期 d 的标签在 LABEL_HORIZON 个交易日后才确定，因此验证集最后一个可用日期必须比留出集开始日期提前相同的交易日数。索引 -(LABEL_HORIZON + 1) 对应该日期；索引 -LABEL_HORIZON 则会落在留出集首日。
 pre_holdout_dates = np.sort(df.loc[df[date_col] < holdout_start, date_col].unique())
 val_embargo_cutoff = pd.Timestamp(pre_holdout_dates[-(LABEL_HORIZON + 1)])
 
-# Fold 0 supplies train and validation, the latter trimmed by the embargo cutoff.
+# 使用第 0 折的训练集和验证集，并按隔离截止日期裁剪验证集。
 split0 = mds.splits[0]
 
 train_mask = (df[date_col] >= split0["train_start"]) & (df[date_col] <= split0["train_end"])
@@ -171,7 +165,7 @@ symbols_val = df.loc[val_mask, primary_entity_col].values
 dates_test = df.loc[test_mask, date_col].values
 symbols_test = df.loc[test_mask, primary_entity_col].values
 
-# Drop NaN labels
+# 删除 NaN 标签
 valid = np.isfinite(y_train)
 X_train, y_train = X_train[valid], y_train[valid]
 valid = np.isfinite(y_val)
@@ -187,22 +181,25 @@ print(f"Holdout window: {holdout_start.date()} → {holdout_end.date()}")
 
 
 # %% [markdown]
-# ## 3. Evaluation Functions
+# <a id="3-evaluation-functions"></a>
+#
+# ## 3. 评估函数
 
 
 # %%
 def evaluate_params(params):
-    """Train model and return validation IC."""
+    """训练模型并返回验证集 IC。"""
     model = lgb.LGBMRegressor(**params, random_state=SEED, verbose=-1, n_jobs=-1)
     model.fit(X_train, y_train)
     return cross_sectional_ic_mean(y_val, model.predict(X_val), dates_val, symbols_val)
 
 
 # %% [markdown]
-# ## 4. Grid Search
+# <a id="4-grid-search"></a>
 #
-# `PARAM_GRID` in the settings cell is four parameters with a handful of values each, small
-# enough that enumerating it is tractable. Its size is what both searches spend.
+# ## 4. 网格搜索
+#
+# 设置单元中的 `PARAM_GRID` 包含四个参数，每个参数只有少量取值，因此可通过穷举完成搜索。两种方法使用相同的组合数量。
 
 # %%
 grid = list(ParameterGrid(PARAM_GRID))
@@ -218,9 +215,7 @@ for i, params in enumerate(grid):
         print(f"  {i + 1}/{N_GRID} completed...")
 
 grid_time = time.time() - grid_start
-# Select over finite ICs only. `max()` compares with `<`, and every comparison
-# against NaN is false, so a NaN anywhere in the list makes it return whichever
-# element came first rather than the best one - silently, and with no warning.
+# 只在有限 IC 中选择最佳值。`max()` 使用 `<` 进行比较，而所有与 NaN 的比较结果均为 false，因此只要列表中含有 NaN，就会静默返回第一个元素，而非最佳元素，且不会发出警告。
 scored = [r for r in grid_results if np.isfinite(r["ic"])]
 if not scored:
     raise RuntimeError("No grid configuration produced a finite IC.")
@@ -228,16 +223,16 @@ best_grid = max(scored, key=lambda x: x["ic"])
 print(f"Done in {grid_time:.1f}s, best IC {best_grid['ic']:.4f}")
 
 # %% [markdown]
-# ## 5. Optuna (Same Budget, Same Space)
+# <a id="5-optuna-same-budget-same-space"></a>
 #
-# Run Optuna with the same number of trials as grid combinations,
-# searching the same categorical parameter space.
+# ## 5. Optuna（相同预算、相同空间）
+#
+# 让 Optuna 的试验次数与网格组合数相同，并在同一类别型参数空间内进行搜索。
 
 
 # %%
 def optuna_objective(trial):
-    # Suggested from `PARAM_GRID` itself rather than from a second copy of the values, so
-    # "same space" holds by construction instead of by two lists agreeing.
+    # 直接从 `PARAM_GRID` 提取候选值，而非维护第二份列表；这样可从构造上保证“相同搜索空间”，而不依赖两份列表恰好一致。
     params = {name: trial.suggest_categorical(name, values) for name, values in PARAM_GRID.items()}
     return evaluate_params(params)
 
@@ -250,7 +245,9 @@ optuna_time = time.time() - optuna_start
 print(f"Done in {optuna_time:.1f}s, best IC {study.best_value:.4f}")
 
 # %% [markdown]
-# ### Same-Budget Comparison
+# <a id="same-budget-comparison"></a>
+#
+# ### 相同预算下的比较
 
 # %%
 comparison_df = pl.DataFrame(
@@ -263,28 +260,18 @@ comparison_df = pl.DataFrame(
 comparison_df
 
 # %% [markdown]
-# **How to read this comparison.** Grid evaluates every combination in `PARAM_GRID`, so
-# whatever it returns is that space's maximum by construction. Optuna is given the
-# same number of trials on the same categorical space, and TPE samples with replacement, so
-# those trials do not cover that many distinct points. It therefore cannot beat the
-# enumeration here and can only tie it, by happening to sample the maximum - which is not a
-# fact about the two samplers. On a space small enough to enumerate there is nothing for a
-# sampler to exploit in exchange for the coverage it gives up; search pays where the space is
-# too big to enumerate, which is what section 6 tests instead.
+# **如何解读本比较。** 网格搜索会评估 `PARAM_GRID` 中的所有组合，因此按构造必然返回该空间中的最大值。Optuna 在相同类别型空间中获得相同数量的试验，且 TPE 会有放回抽样，所以这些试验覆盖的不同点不会同样多。在此它无法胜过穷举法，只可能因为碰巧采到最大值而打平；这并不说明两个采样器孰优孰劣。在足以穷举的小空间里，采样器并无优化余地，放弃遍历所有组合并无收益；只有空间大到无法穷举时，搜索才值得使用，第 6 节将对此进行测试。
 #
-# The wall-time column is one uncontrolled measurement on a shared machine, and the two
-# searches fit different sets of configurations, which cost different amounts to train. It is
-# neither a benchmark nor evidence that either method is cheaper.
+# 运行时间列来自共享机器上的一次未受控测量；两种搜索拟合的配置不同，训练成本也不同。因此该数值既不能作为基准测试，也不能证明哪种方法更便宜。
 #
-# The chapter's recommendation stands either way: grid is fine for ≤4 parameters × ≤3 values
-# each. What the continuous space adds is reach, to configurations a discrete grid cannot
-# represent at all - a property of the space, not a measurement of the sampler.
+# 无论结果如何，本章的建议仍然成立：每个参数不超过 3 个取值、参数数不超过 4 个时，网格搜索即可满足需要。连续空间带来的是搜索能力，可以触及离散网格完全无法表示的配置；这是空间的属性，不是采样器优劣的测量。
 
 # %% [markdown]
-# ## 6. Optuna with Continuous Space
+# <a id="6-optuna-with-continuous-space"></a>
 #
-# The real power of Bayesian optimization: searching continuous hyperparameter
-# spaces that grid search cannot represent.
+# ## 6. 在连续空间中使用 Optuna
+#
+# 贝叶斯优化的真正优势在于搜索连续超参数空间，而网格搜索无法表示此类空间。
 
 
 # %%
@@ -309,7 +296,9 @@ cont_time = time.time() - cont_start
 print(f"Done in {cont_time:.1f}s, best IC {study_cont.best_value:.4f}")
 
 # %% [markdown]
-# ## 7. Efficiency: how many trials reach most of the search's final value
+# <a id="7-efficiency-how-many-trials-reach-most-of-the-searchs-final-value"></a>
+#
+# ## 7. 效率：需多少试验才能达到搜索最终值的大部分
 
 # %%
 trials_df = study_cont.trials_dataframe()
@@ -324,12 +313,11 @@ print(f"95% threshold: {threshold:.4f}")
 print(f"Trials to reach 95% of best: {trials_to_95}")
 
 # %% [markdown]
-# ## 8. Validation Overfitting: IC Divergence
+# <a id="8-validation-overfitting-ic-divergence"></a>
 #
-# Section 12.4's box on validation overfitting warns that a long search fits the
-# validation window's noise. This section measures it: for increasing trial budgets,
-# the highest validation IC the search reached, against the holdout IC of the
-# configuration it selected at that budget.
+# ## 8. 验证集过拟合：IC 差异
+#
+# 第 12.4 节的验证集过拟合讨论指出，长时间搜索会拟合验证窗口中的噪声。本节衡量这一效应：随着试验预算增加，将搜索得到的最高验证 IC 与该预算下选出的配置在留出集上的 IC 比较。
 
 # %%
 overfit_results = []
@@ -338,10 +326,10 @@ for budget in TRIAL_BUDGETS:
     sub_study = optuna.create_study(direction="maximize", sampler=TPESampler(seed=SEED))
     sub_study.optimize(optuna_continuous_objective, n_trials=budget, show_progress_bar=False)
 
-    # Best validation IC at this budget
+    # 当前预算下的最佳验证 IC
     best_val_ic = sub_study.best_value
 
-    # Train best model and evaluate on test
+    # 训练最佳模型并在测试集上评估
     best_p = {**sub_study.best_params, "random_state": SEED, "verbose": -1, "n_jobs": -1}
     model = lgb.LGBMRegressor(**best_p)
     model.fit(X_train, y_train)
@@ -384,40 +372,24 @@ show_with_alt(
 )
 
 # %% [markdown]
-# **How to read the two columns, and why only one of them can say anything.** The
-# validation column cannot fall. Each budget builds a fresh study from the same seed, so a
-# longer budget repeats the shorter one's trials in the same order before adding any of its
-# own, and the value it records is a running maximum over them. Whatever that column does is
-# arithmetic. The holdout column has no such constraint - it is the out-of-sample IC of
-# whichever configuration the search selected at that budget, and nothing pins it in either
-# direction - so it is the only one of the two that carries information about the budget.
+# **如何解读这两列，以及为何只有一列能提供信息。** 验证集一列不可能下降：每种预算都使用相同种子新建研究，因此较大预算会按相同顺序重复较小预算中的试验，然后再追加自己的试验，其记录值是目前为止的最高值。该列的变化只是算术结果。留出集一列则没有此约束——它显示搜索在该预算下选定配置的样本外 IC，且可朝任一方向变化——因此只有这一列能提供预算相关信息。
 #
-# What the mechanism predicts: past some budget the extra trials buy fit to the validation
-# window's noise and pay for it out of sample. That is the effect Section 12.4's box on
-# validation overfitting describes, and the reason a trial budget is a parameter to choose
-# rather than to maximize.
+# 搜索机制的预期是：超过某一预算后，额外试验会开始拟合验证窗口中的噪声，并在样本外表现中付出代价。这正是第 12.4 节验证集过拟合讨论所描述的效应，也是试验预算需要谨慎选择、而非一味加大的原因。
 #
-# The ladder is a diagnostic and not a selection procedure, and it is bounded on one side
-# only: it starts at its shortest budget and cannot see below it. It also varies neither the
-# seed nor the fold, so it gives a direction without a width. Where the two series sit
-# relative to each other in level is a property of the holdout window, not a sign that tuning
-# helped. Section 10 asks a different
-# question - how the two selected configurations compare after refitting on train plus
-# validation - and a budget sweep inside one space is not the same measurement as a
-# comparison of two picks from different spaces.
+# 该预算梯级用于诊断而非选择，并且只有上限，没有低于最短预算的观察。它也未改变种子或数据折，因此只能显示方向，无法估计区间。两条曲线的相对水平是留出窗口的特性，不代表调优有所帮助。第 10 节要回答的是另一个问题：将训练集和验证集合并后重新拟合，比较两项所选配置。对同一空间进行预算扫描，与比较从不同空间选出的两个配置，并非同一种测量。
 
 # %% [markdown] tags=["results"]
-# Holdout IC is already highest at the shortest budget swept, so the turn this section exists
-# to show sits at or below the ladder rather than inside it. Read the figure as evidence that
-# the two criteria diverge, not as a way to locate where.
+# 在本次扫描的最小预算下，留出 IC 已达到最高值，因此本节希望呈现的转折点位于预算梯级范围之外（或其下方），而非梯级内部。应将该图视为两个评估标准存在分化的证据，而不是定位转折点的工具。
 
 # %% [markdown]
-# ## 9. Visualization
+# <a id="9-visualization"></a>
+#
+# ## 9. 可视化
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 
-# Left: method comparison
+# 左图：方法比较
 methods = ["Grid Search", "Optuna\n(Grid Space)", "Optuna\n(Continuous)"]
 ics = [best_grid["ic"], study.best_value, study_cont.best_value]
 colors = [COLORS["slate"], COLORS["copper"], COLORS["amber"]]
@@ -435,7 +407,7 @@ for bar, ic in zip(bars, ics, strict=False):
 ax1.set_ylabel("Validation IC")
 ax1.set_title("Validation IC of each search's selected configuration")
 
-# Right: convergence
+# 右图：收敛过程
 ax2 = axes[1]
 ax2.scatter(trials_df["number"], trials_df["value"], s=15, alpha=0.5, color=COLORS["slate"])
 ax2.plot(trials_df["number"], cummax, color=COLORS["amber"], linewidth=2, label="Best so far")
@@ -454,18 +426,20 @@ show_with_alt(
 )
 
 # %% [markdown]
-# ## 10. Final Test Set Evaluation
+# <a id="10-final-test-set-evaluation"></a>
+#
+# ## 10. 最终测试集评估
 
 # %%
 X_trainval = np.vstack([X_train, X_val])
 y_trainval = np.concatenate([y_train, y_val])
 
-# Grid best
+# 网格搜索最佳配置
 grid_model = lgb.LGBMRegressor(**best_grid["params"], random_state=SEED, verbose=-1)
 grid_model.fit(X_trainval, y_trainval)
 grid_test_ic = cross_sectional_ic_mean(y_test, grid_model.predict(X_test), dates_test, symbols_test)
 
-# Optuna continuous best
+# Optuna 连续空间搜索的最佳配置
 cont_params = {**study_cont.best_params, "random_state": SEED, "verbose": -1}
 cont_model = lgb.LGBMRegressor(**cont_params)
 cont_model.fit(X_trainval, y_trainval)
@@ -481,54 +455,45 @@ final_df = pl.DataFrame(
 final_df
 
 # %% [markdown]
-# **Interpretation**: This is the load-bearing comparison of the notebook, and it
-# is measured on the case study's holdout, which no search here could see. Two
-# configurations are compared and two only: the one each search selected on
-# validation. Whichever scores higher out of sample, that is a statement about those
-# two configurations and not about the spaces they came from, because the rest of the
-# grid was never scored on the holdout.
+# **解读**：这是本 notebook 中最关键的比较，使用案例留出集进行评估，而两种搜索都无法接触该数据。这里只比较两个配置：分别是两种搜索根据验证集选出的配置。无论哪个配置的样本外得分更高，该结论都只适用于这两个配置，而非其所属的整个搜索空间，因为网格中的其余配置从未在留出集上评分。
 #
-# Read it against the budget sweep above rather than on its own. That sweep is drawn to
-# separate a different question - *how long* you search within one space - from this one,
-# which is which of two spaces the selected configuration came from. Neither licenses
-# trusting a validation number on its own: on this ETF target the ICs are thin.
+# 应结合上方的预算扫描解读，而非单独查看。预算扫描回答的问题不同：在一个空间中搜索*多久*；此处则比较选出配置所属的两个空间。两项结果都不足以支持单独相信验证分数：在该 ETF 目标上，IC 信号较弱。
 
 # %% [markdown] tags=["results"]
-# **One run of this notebook does not decide grid against Optuna.** An earlier execution of
-# this same code, on an earlier vintage of the ETF artifacts, ranked the two in the opposite
-# order. That instability is the finding: when validation IC is low and noisy, the search
-# method is not what decides the outcome, and the only reliable defence is a holdout the
-# search cannot touch, plus walk-forward HPO, demonstrated in `04_optuna_tuning`.
+# **本 notebook 的单次运行不足以判定网格搜索与 Optuna 的优劣。** 该代码的早期版本在旧一代 ETF 产物上运行时，得到的两者排序正好相反。这种不稳定性本身就是发现：验证 IC 较低且噪声较大时，搜索方法不会决定最终结果。唯一可靠的防护是使用搜索过程无法接触的留出集，并采用 `04_optuna_tuning` 所演示的 walk-forward HPO。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# ### Grid Search
+# ## 要点总结
 #
-# | Pros | Cons |
+# <a id="grid-search"></a>
+#
+# ### 网格搜索
+#
+# | 优点 | 缺点 |
 # |------|------|
-# | Simple, reproducible | Exponential scaling with dimensions |
-# | Exhaustive coverage | Fixed, discrete values only |
-# | Easy to parallelize | Wastes evaluations in poor regions |
+# | 简单且可复现 | 随参数维度呈指数增长 |
+# | 穷举覆盖所有组合 | 仅支持固定的离散取值 |
+# | 易于并行化 | 在较差区域浪费评估次数 |
 #
-# ### Optuna (Bayesian)
+# <a id="optuna-bayesian"></a>
 #
-# | Pros | Cons |
+# ### Optuna（贝叶斯优化）
+#
+# | 优点 | 缺点 |
 # |------|------|
-# | Intelligent sampling (TPE) | More complex setup |
-# | Continuous search spaces | Results vary with seed |
-# | Adapts during search | Requires more trials for stability |
+# | 智能采样（TPE） | 设置较复杂 |
+# | 支持连续搜索空间 | 结果随随机种子而变 |
+# | 搜索过程中会自适应 | 稳定结果需要更多试验 |
 #
-# ### Practical Recommendations
+# <a id="practical-recommendations"></a>
 #
-# 1. **Grid Search**: Fine for <=4 parameters with <=3 values each
-# 2. **Optuna**: Preferred for >4 parameters or continuous ranges
-# 3. **Budget**: 50–100 trials is the common convention for GBM tuning, but it is
-#    a parameter, not a default. Choose it with nested or walk-forward
-#    validation, then score the holdout once. Section 8 reads the holdout
-#    across budgets to *show* the two criteria diverging; that is a diagnostic
-#    run after the fact, not a way to select the budget
-# 4. **Always**: Hold out a test set untouched during optimization
+# ### 实用建议
 #
-# **Next**: See `04_optuna_tuning` for the full Optuna workflow with pruning
-# and walk-forward HPO, or `06_optuna_multi_asset` for multi-objective optimization.
+# 1. **网格搜索**：每个参数不超过 3 个取值且参数总数不超过 4 个时，使用网格搜索即可。
+# 2. **Optuna**：参数超过 4 个或需要搜索连续取值时，优先使用 Optuna。
+# 3. **预算**：GBM 调优常用 50–100 次试验，但这属于需要选择的参数，而非固定默认值。应结合嵌套验证或 walk-forward 验证选择预算，然后只对留出集评分一次。第 8 节跨不同预算查看留出结果，是为了*展示*两种标准的分化，属于事后诊断，而非选择预算的方法。
+# 4. **始终**：留出一组在优化过程中完全未触碰的测试数据。
+#
+# **下一步**：带剪枝和 walk-forward HPO 的完整 Optuna 工作流见 `04_optuna_tuning`；多目标优化见 `06_optuna_multi_asset`。

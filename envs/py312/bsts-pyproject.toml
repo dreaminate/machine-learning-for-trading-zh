@@ -7,11 +7,10 @@ dependencies = [
     "numpy==1.26.4",
     "pandas==2.2.0",
     "polars>=1.38,<2.0",
-    # pyarrow 26.0.0 raises ImportError("pyarrow requires NumPy 2.0 or newer") on
-    # import. numpy cannot move here: tfcausalimpact needs pandas<=2.2, and 2.2.0 is
-    # a numpy-1 build, so this environment is pinned to numpy 1.26.4 and the pyarrow
-    # it loads has to be one that still runs on the numpy 1.x ABI. 25.0.0 imports;
-    # 26.0.0 is the first that does not.
+    # pyarrow 26.0.0 在导入时引发 ImportError("pyarrow requires NumPy 2.0 or newer")。
+    # 此处不能升级 numpy：tfcausalimpact 需要 pandas<=2.2，而 2.2.0 基于 numpy 1 构建，
+    # 因此本环境固定 numpy 1.26.4，所加载的 pyarrow 必须仍能在 numpy 1.x ABI 上运行。
+    # 25.0.0 可以导入，26.0.0 是首个无法导入的版本。
     "pyarrow>=15.0,<26",
     "matplotlib>=3.8",
     "plotly>=5.20,<7",

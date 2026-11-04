@@ -1,4 +1,4 @@
-# Data-driven L1/L2 grid: alpha = 0.35 x alpha_max(l1_ratio) per fold.
+# 数据驱动的 L1/L2 网格：每折 alpha = 0.35 x alpha_max(l1_ratio)。
 model_class: ElasticNet
 params:
   alpha_frac: 0.35

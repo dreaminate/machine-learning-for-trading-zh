@@ -1,41 +1,34 @@
-"""Shared causal inference utilities for Ch15 notebooks and case study DML.
+"""供 Ch15 笔记本和案例研究 DML 共用的因果推断工具。
 
-Provides:
-- block_permute(): Block permutation preserving autocorrelation
-- manual_dml_timeseries(): Walk-forward DML with embargo
-- run_dml_analysis(): Full DML pipeline (naive + DML + refutation)
+提供：
+- block_permute()：保留自相关结构的分块置换
+- manual_dml_timeseries()：带 embargo 的滚动前向 DML
+- run_dml_analysis()：完整 DML 流程（朴素方法 + DML + 反驳检验）
 
-Used by teaching notebooks (02-04, 07) and case study 09_causal_dml.py.
+供教学笔记本（02-04、07）和案例研究 09_causal_dml.py 使用。
 """
 
 from __future__ import annotations
 
 import os
 
-# HistGradientBoostingRegressor uses OMP-parallel histogram construction whose
-# floating-point reduction order is non-deterministic across threads, so the placebo
-# loop is only bit-reproducible at a fixed thread count.
+# HistGradientBoostingRegressor 使用 OMP 并行构建直方图，其浮点归约顺序会随线程而变，
+# 因此安慰剂循环只有在线程数固定时才能逐位复现。
 #
-# Setting OMP_NUM_THREADS here does NOT achieve that on its own. Every notebook imports
-# case_studies.research (and through it sklearn) before this module, so the OpenMP and
-# OpenBLAS runtimes have already read the variable by the time this line runs: measured
-# with threadpoolctl, the notebook import order leaves the openmp pool at 16 and openblas
-# at 24 despite os.environ reporting 1. The env pin is kept because it does work when this
-# module is imported first, but DML_THREAD_LIMIT below is the mechanism that holds, and the
-# limit is recorded in the resolved specification so two runs at different counts cannot
-# share an identity.
+# 仅在此处设置 OMP_NUM_THREADS 并不能保证线程数固定。每个笔记本都会先导入
+# case_studies.research（并经由它导入 sklearn），再导入本模块；因此运行到此行时，OpenMP 和
+# OpenBLAS 运行时已经读取了该变量。用 threadpoolctl 实测，笔记本的导入顺序会使 openmp 线程池
+# 保持为 16、openblas 保持为 24，尽管 os.environ 显示为 1。保留环境变量钉定值，是因为它在本模块
+# 最先导入时确实有效；但真正约束线程数的是下方的 DML_THREAD_LIMIT，并且该上限会记入已解析的
+# spec，使线程数不同的两次运行不能共用同一身份。
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-# Fixed rather than derived from the host: a value like -1 varies with the machine, so a
-# result would not be identity-stable across the readers' hardware.
+# 该值固定，不从主机推导：像 -1 这样的值会随机器变化，因此同一结果在不同读者的硬件上无法保持身份稳定。
 DML_THREAD_LIMIT = 1
-# 1 -> 2 on 2026-09-10: the block-permutation refutation moved from comparing raw effects
-# to comparing HAC t-statistics. That changes a registered
-# value, so it has to move the identity - and causal rows have no migration path, so every
-# causal row in every case study refits rather than being re-keyed. That is the intended
-# cost: a stored refutation_p computed on raw effects is anti-conservative, always in the
-# direction of "Passes", and there is no arithmetic that converts one into the other
-# because the t-scale draws were never recorded.
+# 2026-09-10 从 1 -> 2：分块置换反驳检验由比较原始效应改为比较 HAC t 统计量。这会改变登记值，
+# 因而必须改变身份；因果记录没有迁移路径，所以每个案例研究中的每条因果记录都要重新拟合，不能只重新键控。
+# 这是预期的代价：基于原始效应计算并已存储的 refutation_p 具有反保守偏差，结论总会朝“Passes”方向，
+# 而且无法通过算术转换得到 t 尺度结果，因为当时没有记录 t 尺度的抽样值。
 CAUSAL_RUNNER_VERSION = 2
 
 import importlib.metadata
@@ -85,15 +78,12 @@ class DMLResearchContext:
 
 
 def observation_step(frame: Any, date_col: str = "timestamp") -> pd.Timedelta:
-    """Measure the spacing between consecutive decision times in *frame*.
+    """测量 *frame* 中相邻决策时点之间的间隔。
 
-    Returns the most common gap between distinct sorted values of ``date_col``,
-    which is the observation grid the panel is actually recorded on. Sessions,
-    weekends and holidays introduce larger gaps; taking the mode rather than the
-    minimum or the mean makes those irrelevant.
+    返回 ``date_col`` 去重并排序后各值之间最常见的间隔；这就是面板实际记录所用的观测网格。交易时段之间的间隔、
+    周末和假日会产生更长间隔；取众数而非最小值或平均值，可以排除这些影响。
 
-    Accepts a Polars or pandas frame, or anything exposing the column through
-    ``__getitem__``.
+    接受 Polars 或 pandas 数据帧，也接受任何可通过 ``__getitem__`` 访问该列的对象。
     """
     column = frame[date_col]
     values = pd.Series(column.to_list() if hasattr(column, "to_list") else list(column))
@@ -110,34 +100,23 @@ def embargo_from_buffer(
     periods_per_year: int | None = None,
     observed_step: str | pd.Timedelta | None = None,
 ) -> int:
-    """Convert a label buffer string to an integer embargo period count.
+    """将标签缓冲区字符串转换为整数 embargo 周期数。
 
-    The embargo is counted in *observation periods*, so converting a duration
-    into one requires knowing how long an observation period is. Pass
-    ``observed_step`` — from :func:`observation_step` on the frame being
-    analysed — and the conversion is exact: the number of periods spanning the
-    buffer, rounded up, at least one.
+    embargo 按*观测周期*计数，因此将时间长度转换为周期数时，必须知道一个观测周期有多长。传入 ``observed_step``——对待分析
+    数据帧调用 :func:`observation_step` 得到——即可精确转换：计算覆盖缓冲区所需的周期数，向上取整且至少为一个。
 
-    Without ``observed_step`` the conversion falls back to a fixed assumption
-    about bar size per unit, which is correct only when that assumption holds:
+    若未提供 ``observed_step``，转换会回退到每种单位对应固定 bar 尺寸的假设；仅当该假设成立时结果才正确：
 
-    - D: one period per ``value`` days, correct on a daily grid
-    - H/h: the number of ``value``-hour bars in one day, so "8H" gives a
-      one-day embargo on 8-hour bars
-    - M: ``value`` monthly groups when ``periods_per_year=12``, else
-      ``value`` months x 21 trading days
-    - T/min: the number of ``value``-minute spans in 15 minutes, which assumes
-      the panel is recorded in 15-minute bars
+    - D：每 ``value`` 天算一个周期；在日频网格上正确
+    - H/h：一天中的 ``value`` 小时 bar 数，因此对 8 小时 bar，"8H" 会得到一天的 embargo
+    - M：当 ``periods_per_year=12`` 时，``value`` 表示月数；否则按 ``value`` months x 21 trading days 计算
+    - T/min：以 15 分钟为单位计数 ``value`` 分钟跨度，假定面板按 15 分钟 bar 记录
 
-    That last assumption is the one that bites, because it is wrong by exactly
-    the ratio between the assumed bar and the real one, and nothing in the result
-    shows it. A "15min" buffer resolves to a single period whatever the panel is
-    recorded at, so on a one-minute grid it yields a one-minute embargo against a
-    fifteen-minute label. Pass ``observed_step`` on any sub-daily panel rather
-    than relying on the declared bar size, which can disagree with the artifacts.
+    最后一项假设尤其容易出错：误差恰好等于假设 bar 与实际 bar 的比例，而结果中不会显露这一点。无论面板的记录频率如何，
+    "15min" 缓冲区都会被解析为单个周期；因此在一分钟网格上，它会让十五分钟标签只获得一分钟 embargo。任何日内面板都应传入
+    ``observed_step``，而不是依赖可能与实际产物不符的声明 bar 尺寸。
 
-    A month buffer has no fixed length and is rejected when ``observed_step`` is
-    supplied; use the ``periods_per_year`` branch for it.
+    月缓冲区长度不固定，因此提供 ``observed_step`` 时会拒绝处理；应对其使用 ``periods_per_year`` 分支。
     """
     import math
     import re
@@ -146,8 +125,7 @@ def embargo_from_buffer(
         step = pd.Timedelta(observed_step)
         if step <= pd.Timedelta(0):
             raise ValueError(f"observed_step must be positive, got {observed_step!r}")
-        # pandas deprecated the uppercase hour alias; the buffers are authored by
-        # hand in setup.yaml and still use it.
+        # pandas 已弃用大写小时别名；setup.yaml 中的缓冲区由作者手工配置，目前仍在使用该别名。
         normalized = re.sub(r"(?<=\d)H\b", "h", label_buffer.strip())
         if re.match(r"\d+\s*M\b", normalized):
             raise ValueError(
@@ -156,12 +134,9 @@ def embargo_from_buffer(
                 f"omitting observed_step."
             )
         span = pd.Timedelta(normalized)
-        # The floor of one period is there so a buffer shorter than a bar still
-        # embargoes the bar it resolves inside. A zero-length buffer is not that
-        # case: it declares that the label resolves on its own row's timestamp, so
-        # there is nothing to embargo, and the floor would invent a gap the case
-        # study did not ask for. The `periods_per_year` branch below answers zero
-        # for the same declaration, and the two must not disagree.
+        # 下限设为一个周期，是为了让短于一个 bar 的缓冲区仍能 embargo 它所落入的那个 bar。零长度缓冲区不属于这种情况：
+        # 它声明标签就在本行时间戳上解析，因此无需 embargo；设下限反而会凭空加入案例研究未要求的间隔。下方
+        # `periods_per_year` 分支对同一声明返回零，两处结果必须一致。
         if span == pd.Timedelta(0):
             return 0
         return max(1, math.ceil(span / step))
@@ -170,11 +145,9 @@ def embargo_from_buffer(
     if not match:
         raise ValueError(f"Cannot parse label_buffer: {label_buffer}")
     value, unit = int(match.group(1)), match.group(2)
-    # The per-unit conversions below divide by the value and are built eagerly, so
-    # every unit raised on a zero, including the D branch that would have returned it
-    # unchanged had it been reached. A case study whose outcome resolves on the row's
-    # own timestamp declares exactly that, for example `labels.horizons` in
-    # us_firm_characteristics.
+    # 下方各单位的换算会除以对应的周期长度，并且会立即构建；因此值为零时每个单位都会触发异常，包括本应原样返回零的 D 分支。
+    # 若案例研究的结果就在本行时间戳上解析，就会明确作出这一声明，例如 us_firm_characteristics 中的
+    # `labels.horizons`。
     if value == 0:
         return 0
     return {
@@ -187,12 +160,9 @@ def embargo_from_buffer(
     }[unit]
 
 
-# A segment boundary is a hole in the observation series, not a step the calendar
-# always takes. Splitting wherever the gap differs from the cadence at all cut a
-# daily series at every weekend, leaving five-row segments that could not hold two
-# blocks of any useful size; the short-segment path then shuffled them. Four
-# cadences clears a weekend (three) and a long weekend (four) on a daily series and
-# still catches a real hole.
+# segment 边界表示观测序列中存在缺口，而不是日历必然经过的一个间隔。只要间隔与观测频率有任何差异就切分，
+# 会在每日序列的每个周末处切开，留下无法容纳两个有用大小区块的五行片段；随后短片段路径还会打乱它们。
+# 对每日序列，四个观测间隔可以跨过普通周末（三天）和长周末（四天），同时仍能识别真正的缺口。
 GAP_TOLERANCE_CADENCES = 4
 
 
@@ -205,31 +175,28 @@ def block_permute(
     expected_step: str | pd.Timedelta | None = None,
     gap_tolerance: str | pd.Timedelta | None = None,
 ) -> np.ndarray:
-    """Permute array in blocks to preserve autocorrelation structure.
+    """按块置换数组，以保留自相关结构。
 
-    Essential for refutation tests on time series data. Random permutation
-    destroys autocorrelation, making placebo tests too easy to pass.
+    对时间序列数据的反驳检验至关重要。随机置换会破坏自相关性，使安慰剂检验变得过于容易通过。
 
-    Parameters
+    参数
     ----------
     arr : array-like
-        Array to permute.
+        要置换的数组。
     block_size : int
-        Size of blocks to preserve.
+        保留的块大小。
     rng : np.random.Generator, optional
-        Random number generator for reproducibility.
+        用于保证可复现性的随机数生成器。
     groups : array-like, optional
-        Ordered decision time for each row. For a single time series, this
-        validates that each row is one decision time.
+        每行对应的有序决策时点。对单条时间序列，此参数用于验证每行恰好对应一个决策时点。
     units : array-like, optional
-        Panel entity for each row. When supplied with ``groups``, treatment is
-        block-permuted within each entity, so ``block_size`` counts that
-        entity's ordered decision times rather than flattened panel rows.
+        每行对应的面板实体。与 ``groups`` 一起提供时，会在每个实体内对 treatment 进行分块置换，因此 ``block_size`` 统计的是
+        该实体的有序决策时点，而不是展平后的面板行。
 
-    Returns
+    返回值
     -------
     np.ndarray
-        Block-permuted array.
+        分块置换后的数组。
     """
     arr = np.asarray(arr)
     if rng is None:
@@ -249,15 +216,13 @@ def _permutation_segments(
     expected_step: str | pd.Timedelta | None,
     gap_tolerance: str | pd.Timedelta | None,
 ) -> list[np.ndarray]:
-    """The maximal stretches of rows a block permutation may reorder within.
+    """分块置换可在其中重排行的最长连续片段。
 
-    One entity's uninterrupted run of decision times is one segment. Blocks never cross
-    a segment boundary, because the rows on either side are not adjacent in time - they
-    belong to different entities, or to the same entity either side of a gap.
+    同一实体中没有中断的一段决策时点构成一个 segment。块不会跨越 segment 边界，因为边界两侧的行在时间上并不相邻——
+    它们属于不同实体，或属于间隔两侧的同一实体。
 
-    This is the single definition of where the series is cut. ``block_permute`` permutes
-    within these segments and ``_immobile_masks`` counts what they leave standing, so
-    the two can never disagree about the segmentation.
+    此处是序列切分方式的唯一实现。``block_permute`` 在这些 segment 内置换，``_immobile_masks`` 统计置换后仍不变的部分，
+    因此二者对分段方式不会产生分歧。
     """
     if units is not None:
         if groups is None:
@@ -300,7 +265,7 @@ def _contiguous_runs(
     expected_step: str | pd.Timedelta | None,
     gap_tolerance: str | pd.Timedelta | None,
 ) -> list[slice]:
-    """Split one entity's ordered decision times wherever the gap exceeds the tolerance."""
+    """在间隔超过容差的位置切分单个实体的有序决策时点。"""
     n = len(group_arr)
     if expected_step is None or n <= 1:
         return [slice(0, n)]
@@ -323,26 +288,22 @@ def _contiguous_runs(
 def _permute_one_segment(
     values: np.ndarray, block_size: int, rng: np.random.Generator
 ) -> np.ndarray:
-    """Reorder whole blocks within one uninterrupted stretch."""
+    """在一个连续片段内重排完整的数据块。"""
     n = len(values)
     n_blocks = n // block_size
     if n_blocks < 2:
-        # Not enough room for two blocks, so there is no permutation to make at this
-        # block size. Returning the segment intact preserves the dependence the
-        # caller asked to keep; shuffling it would destroy exactly that, which is
-        # what the old `rng.permutation(arr)` did to every weekend-bounded segment
-        # of a daily series. A caller that permutes nothing at all is caught by
-        # `_assert_placebo_permutation_possible`, not here: inside a panel, one short unit staying
-        # put while the others move is correct.
+        # 空间不足以容纳两个区块，因此在此区块大小下无法置换。原样返回该片段可以保留调用方要求维持的依赖结构；
+        # 打乱它恰恰会破坏这种结构，这正是旧版 `rng.permutation(arr)` 对每日序列中每个被周末截断的片段所做的事。
+        # 若调用方完全没有进行置换，由 `_assert_placebo_permutation_possible` 负责捕获，而不是在此处处理：在面板内，
+        # 一个短单元保持不动、其他单元发生移动是正确的。
         return np.array(values, copy=True)
 
     pieces = [
         values[idx * block_size : (idx + 1) * block_size] for idx in rng.permutation(n_blocks)
     ]
 
-    # The trailing rows that do not fill a whole block stay where they are. This is a
-    # property of block permutation itself, not of the data: it happens to any segment
-    # whose length is not a multiple of the block size, however long the segment is.
+    # 不能填满一个完整区块的尾部行保持原位。这是分块置换本身的性质，与数据无关：只要片段长度不是区块大小的整数倍，
+    # 无论片段多长都会如此。
     remainder_start = n_blocks * block_size
     if remainder_start < n:
         pieces.append(values[remainder_start:])
@@ -353,17 +314,13 @@ def _permute_one_segment(
 def _immobile_masks(
     n: int, block_size: int, segments: list[np.ndarray]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Which rows no draw can move, split by the two unrelated reasons.
+    """按两种互不相关的原因，分别统计置换无法移动的行。
 
-    The first mask is rows in a segment too short to hold two blocks. Those are frozen
-    because of how the data is shaped against the block size, they carry their observed
-    values into every placebo, and a large share of them makes the refutation
-    uninformative - which is worth telling the caller about.
+    第一种掩码表示片段短到无法容纳两个块的行。这些行因数据长度与块大小的关系而冻结，每个安慰剂样本都会保留其观测值；
+    这类行占比过高会使反驳检验失去信息，因此应告知调用方。
 
-    The second is the trailing remainder of a segment whose length is not a multiple of
-    the block size. Those rows also never move, but for a reason intrinsic to block
-    permutation that no choice of gap tolerance can remove, and shrinking the block size
-    to chase them is the wrong response. They are reported, not warned about.
+    第二种是片段长度不能被块大小整除时末尾的余数行。这些行同样不会移动，但这是分块置换本身固有的限制，任何间隔容差选择都
+    无法消除；为此缩小块大小并非正确做法。只报告该情况，不发出警告。
     """
     short = np.zeros(n, dtype=bool)
     remainder = np.zeros(n, dtype=bool)
@@ -382,7 +339,7 @@ def _walk_forward_indices(
     embargo: int,
     groups: np.ndarray | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Build expanding-window folds in rows or complete decision-time groups."""
+    """按行或完整的决策时点组构造扩展窗口折。"""
     if groups is None:
         fold_size = n_rows // (n_folds + 1)
         if fold_size == 0:
@@ -407,17 +364,13 @@ def _walk_forward_indices(
     ):
         raise ValueError("groups must be sorted and contiguous")
 
-    # A fold is `len(ordered_groups) // (n_folds + 1)` decision times wide, and integer
-    # division makes that 0 whenever the panel holds fewer complete decision times than
-    # folds. Every train and test slice is then empty, every fold is skipped downstream,
-    # and the estimate comes back NaN over zero observations with nothing raised - the
-    # caller's guard counts ROWS (`(n_folds + 1) * 50 + n_folds * embargo`), which a wide
-    # panel clears on a handful of dates. Measured on a 10,000-row cap of
-    # us_firm_characteristics/09_causal_dml: 8,180 rows, 4 complete decision months,
-    # 5 folds, `4 // 6 == 0`, full summary printed, DML effect nan.
+    # 每折包含 `len(ordered_groups) // (n_folds + 1)` 个决策时点；当面板中的完整决策时点少于折数时，整数除法会令其为 0。
+    # 随后每个训练和测试切片都是空的，下游会跳过所有折，最终在零个观测上返回 NaN 估计值，却不会抛出异常。调用方的保护条件
+    # 统计的是行数（`(n_folds + 1) * 50 + n_folds * embargo`），宽面板只需少量日期就能满足。以
+    # us_firm_characteristics/09_causal_dml 的 10,000 行上限实测：8,180 行、4 个完整决策月份、5 折，
+    # `4 // 6 == 0`，完整摘要仍会打印，DML 效应为 nan。
     #
-    # The count that has to clear the geometry is decision times, so it is checked here,
-    # at the one place the geometry is built, rather than in each caller.
+    # 满足折结构所需统计的是决策时点，因此应在此处（唯一构造该结构的位置）检查，而不是让每个调用方分别检查。
     fold_size = len(ordered_groups) // (n_folds + 1)
     if fold_size == 0:
         raise ValueError(
@@ -455,74 +408,60 @@ def manual_dml_timeseries(
     groups: np.ndarray | None = None,
     thread_limit: int = DML_THREAD_LIMIT,
 ) -> dict:
-    """Walk-forward DML with embargo for temporal data.
+    """为时间序列数据执行带 embargo 的滚动前向 DML。
 
-    Follows Chernozhukov et al. (2017) and de Prado (2018):
-    1. Split data into K temporal folds (not random)
-    2. For each fold, train on earlier data, predict on later
-    3. Embargo gap between train and test prevents autocorrelation leakage
-    4. HAC standard errors account for residual autocorrelation
+    遵循 Chernozhukov 等（2017）和 de Prado（2018）：
+    1. 按时间将数据划分为 K 折（不随机划分）
+    2. 每折使用较早的数据训练，并对较晚的数据进行预测
+    3. 在训练集和测试集之间留出 embargo 间隔，以避免自相关泄漏
+    4. HAC 标准误处理残差自相关
 
-    Parameters
+    参数
     ----------
     Y : array
-        Outcome variable.
+        结果变量。
     T : array
-        Treatment variable.
+        处理变量。
     X : array
-        Confounder matrix.
+        混杂变量矩阵。
     n_folds : int
-        Number of temporal folds.
+        时间折数量。
     embargo : int
-        Gap periods between train and test sets.
+        训练集与测试集之间的间隔周期数。
     model_y, model_t : sklearn estimator, optional
-        Nuisance models for E[Y|X] and E[T|X].
+        E[Y|X] 和 E[T|X] 的干扰项模型。
     return_residuals : bool
-        If True, include residual arrays in result dict.
+        若为 True，则在结果字典中包含残差数组。
     hac_maxlags : int or None
-        HAC (Newey-West) bandwidth. If given, used verbatim. If None, resolved
-        from `horizon` (see below).
+        HAC（Newey-West）带宽。若提供则原样使用；若为 None，则根据 `horizon` 解析（见下文）。
     horizon : int or None
-        Label horizon in observation periods. Overlapping h-period forward
-        returns induce MA(h-1) structure, so the HAC bandwidth must satisfy
-        L >= h - 1. When `hac_maxlags` is None, the bandwidth is
-        `max(horizon - 1, cube-root-of-n)` if `horizon` is given, else the
-        cube-root rule alone. Pass this for any overlapping label of horizon
-        >= ~10 periods, or the standard error is understated and the
-        t-statistic overstated.
+        以观测周期计的标签跨度。重叠的 h 周期前向收益会产生 MA(h-1) 结构，因此 HAC 带宽必须满足
+        L >= h - 1。若 `hac_maxlags` 为 None 且提供了 `horizon`，带宽为
+        `max(horizon - 1, cube-root-of-n)`；否则仅使用立方根规则。跨度 >= ~10 周期的重叠标签都应传入此参数，
+        否则标准误会被低估，t 统计量会被高估。
     groups : array-like or None
-        Ordered decision-time group for each observation. For panel data,
-        supply the timestamp column so folds and embargoes operate on complete
-        decision times rather than arbitrary rows.
+        每个观测对应的有序决策时点组。面板数据应提供时间戳列，使折和 embargo 按完整决策时点运行，而不是按任意行运行。
 
-    Returns
+    返回值
     -------
     dict
-        Keys: theta, se_iid, se_hac, t_stat_iid, t_stat_hac, p_value_hac,
-        n_obs, n_periods, hac_maxlags, covariance_type. If return_residuals:
-        also Y_res, T_res.
+        键：theta, se_iid, se_hac, t_stat_iid, t_stat_hac, p_value_hac, n_obs, n_periods, hac_maxlags, covariance_type。
+        若 return_residuals，则还包含 Y_res、T_res。
 
-        `covariance_type` is "driscoll_kraay" when groups were supplied,
-        "newey_west" when they were not, and "failed" when the robust
-        covariance did not produce a usable one. On "failed", `se_hac`,
-        `t_stat_hac` and `p_value_hac` are NaN and `hac_maxlags` is 0;
-        `se_iid` still carries the HC0 standard error under its own name.
-        The NaN is deliberate: a fallback that returns HC0 under the name
-        `se_hac` reports a smaller standard error and a smaller p-value than
-        the correct one, and every caller that does not read
-        `covariance_type` takes it for a robust result.
+        `covariance_type` 在提供 groups 时为 "driscoll_kraay"，未提供时为 "newey_west"；稳健协方差无法生成有效结果时为
+        "failed"。当值为 "failed" 时，`se_hac`、`t_stat_hac` 和 `p_value_hac` 为 NaN，`hac_maxlags` 为 0；
+        `se_iid` 仍以其自身名称保留 HC0 标准误。这里有意使用 NaN：若退回 HC0 却仍标为 `se_hac`，报告的标准误和 p 值
+        都会比正确值小；未读取 `covariance_type` 的调用方就会误将其视为稳健结果。
     """
-    # Pinned here, where the nuisance models are actually fitted, so that every caller is
-    # covered: run_dml_analysis, the six case-study DML stages that call it directly, and
-    # the chapter-15 notebooks that call this function themselves and rely on the default
-    # HistGradientBoostingRegressor. The module-level OMP_NUM_THREADS setdefault does not
-    # bind for any of them, because sklearn is imported first.
+    # 在干扰模型实际拟合的位置钉定线程数，以覆盖所有调用方：run_dml_analysis、直接调用它的 6 个案例研究 DML 阶段，以及直接调用
+    # 本函数并依赖默认 HistGradientBoostingRegressor 的第 15 章笔记本。由于 sklearn 会先导入，模块级的 OMP_NUM_THREADS setdefault
+    # 对这些调用方都不起作用。
     with threadpool_limits(limits=thread_limit):
         seed_everything(RANDOM_SEED)
 
         n = len(Y)
 
-        # Initialize residual arrays
+        # 初始化残差数组
         Y_res = np.full(n, np.nan)
         T_res = np.full(n, np.nan)
 
@@ -535,7 +474,7 @@ def manual_dml_timeseries(
             if len(train_idx) < 50 or len(test_idx) < 10:
                 continue
 
-            # Fit nuisance models on training data (clone to avoid mutation)
+            # 在训练数据上拟合干扰模型（克隆以避免修改原对象）
             from sklearn.base import clone
 
             _default_y = HistGradientBoostingRegressor(max_iter=50, max_depth=3, random_state=42)
@@ -549,7 +488,7 @@ def manual_dml_timeseries(
             Y_res[test_idx] = Y[test_idx] - my.predict(X[test_idx])
             T_res[test_idx] = T[test_idx] - mt.predict(X[test_idx])
 
-        # Drop observations without residuals
+        # 丢弃没有残差的观测
         valid = ~np.isnan(Y_res) & ~np.isnan(T_res)
         Y_v = Y_res[valid]
         T_v = T_res[valid]
@@ -567,10 +506,8 @@ def manual_dml_timeseries(
             "n_obs": n_valid,
             "n_periods": n_periods,
             "hac_maxlags": 0,
-            # Nothing was estimated on this path, so naming the estimator that would
-            # have run reports a success that did not happen. The invariant the whole
-            # dict now holds: `covariance_type == "failed"` exactly when `se_hac` is
-            # not a robust standard error.
+            # 此路径没有进行任何估计，因此给出本来会运行的估计器名称，等于报告了并未发生的成功。现在整个字典遵守以下不变量：
+            # 当且仅当 `se_hac` 不是稳健标准误时，`covariance_type == "failed"`。
             "covariance_type": "failed",
         }
         if n_valid < 50:
@@ -579,13 +516,11 @@ def manual_dml_timeseries(
                 empty["T_res"] = T_res
             return empty
 
-        # Final stage: Y_res = alpha + theta * T_res + epsilon
-        # Must include intercept: cross-fitting residuals may have non-zero mean
-        # when training data varies across folds (expanding window).
+        # 最终阶段：Y_res = alpha + theta * T_res + epsilon
+        # 必须包含截距：扩展窗口下各折训练数据不同，交叉拟合残差的均值可能不为零。
         if hac_maxlags is None:
             auto = max(1, int(n_periods ** (1 / 3)))
-            # Overlapping h-period labels need L >= h-1; the cube-root rule is
-            # horizon-blind and under-lags long-horizon overlapping returns.
+            # 对重叠的 h 周期标签，需要 L >= h-1；立方根规则不考虑预测期，因而会低估长预测期重叠收益所需的滞后阶数。
             hac_maxlags = max(horizon - 1, auto) if horizon else auto
             hac_maxlags = min(hac_maxlags, max(1, n_periods // 2))
 
@@ -593,37 +528,26 @@ def manual_dml_timeseries(
         ols_iid = OLS(Y_v, T_const).fit()
         theta = ols_iid.params[1]
 
-        # HC0 standard error
+        # HC0 标准误
         se_iid = np.sqrt(ols_iid.cov_HC0[1, 1])
 
-        # Serial-correlation-robust standard error with frequency-adaptive bandwidth.
-        # Panel rows share decision times, so ordinary row-wise Newey-West treats
-        # cross-sectional observations as extra time periods and understates risk.
-        # Driscoll-Kraay aggregates the score by decision time and remains robust to
-        # general cross-sectional dependence.
+        # 使用随频率调整带宽、对序列相关稳健的标准误。
+        # 面板行共享决策时点，因此普通的逐行 Newey-West 会把横截面观测当作额外时间周期，从而低估风险。
+        # Driscoll-Kraay 按决策时点汇总得分，并且仍能应对一般的横截面相关性。
         #
-        # `covariance_type` is the field a reader and a registry query use to decide what
-        # `se_hac` is, so it is assigned from what happened rather than from which branch
-        # was intended. It used to be set unconditionally at the bottom of this function,
-        # which meant a run that fell back to HC0 still reported a successful
-        # Driscoll-Kraay - and `se_hac` still carried a number, seeded from `se_iid`.
-        # HC0 on an overlapping panel label is the estimator this chain exists to
-        # replace, so that fallback understated the standard error in the direction of
-        # significance under a name that said it was robust.
+        # 读者和注册表查询会依据 `covariance_type` 字段判断 `se_hac` 的含义，因此该字段应按实际发生的情况赋值，而不是按原计划
+        # 进入的分支赋值。过去它会在本函数末尾无条件设定，导致回退到 HC0 的运行仍报告 Driscoll-Kraay 成功；`se_hac` 也仍有
+        # 数值，只是沿用了 `se_iid`。对于重叠面板标签，正是要用这套流程替代 HC0；因此这种回退会低估标准误，让一个标称稳健的
+        # 结果朝显著性方向偏移。
         covariance_type = "driscoll_kraay" if groups is not None else "newey_west"
         se_hac = np.nan
         if valid_groups is not None and n_periods < 2:
-            # A groupsum HAC over a single decision time is not an estimator: one group
-            # score, no lag structure to estimate. statsmodels does not raise on it - it
-            # returns a variance at the rounding floor. Measured end to end against
-            # this function on `origin/main`, at n_periods = 1 over 60 rows:
-            # se_iid = 0.1237, se_hac = 3.69e-16, t_stat_hac = 2.28e15,
-            # p_value_hac = 2.80e-16, covariance_type = "driscoll_kraay", and
-            # `register_causal_run`'s finiteness check accepted all of it. The
-            # `n_valid >= 50` guard above does not bound this, because sixty entities
-            # sharing one timestamp satisfies it. Two periods is also where the
-            # bandwidth cap becomes self-consistent: `max(1, n_periods // 2)` floors
-            # the bandwidth at one lag even when the sample holds none.
+            # 对单个决策时点进行组求和 HAC 并非一种估计器：只有一个组得分，没有可估计的滞后结构。statsmodels 不会因此抛出异常，
+            # 而是返回处于舍入下限的方差。以 `origin/main` 上的本函数进行端到端实测，n_periods = 1、60 行时：
+            # se_iid = 0.1237，se_hac = 3.69e-16，t_stat_hac = 2.28e15，
+            # p_value_hac = 2.80e-16，covariance_type = "driscoll_kraay"，并且 `register_causal_run` 的有限值检查接受了这些结果。
+            # 上方的 `n_valid >= 50` 保护条件无法约束此情况，因为 60 个实体共享一个时间戳也满足条件。两个周期也是带宽上限开始
+            # 自洽的最小值：`max(1, n_periods // 2)` 会将带宽下限设为 1 个滞后，即使样本中根本没有完整滞后。
             covariance_type = "failed"
             warn_the_reader(
                 f"Driscoll-Kraay needs at least two decision times; got {n_periods} over "
@@ -653,19 +577,15 @@ def manual_dml_timeseries(
                 cov = robust.cov_params()
                 variance = cov.iloc[1, 1] if hasattr(cov, "iloc") else cov[1, 1]
                 if not np.isfinite(variance) or variance <= 0:
-                    # Raised into the handler below rather than returned, so that a
-                    # covariance which comes back unusable without raising is reported
-                    # the same way as one that raises. Without this the estimator name
-                    # would say driscoll_kraay while se_hac was NaN.
+                    # 将异常向上传给下方的处理器，而不是直接返回，这样对于没有抛出异常但返回不可用协方差的情况，也会按抛出异常的
+                    # 情况报告。否则估计器名称会显示 driscoll_kraay，而 se_hac 却是 NaN。
                     raise ValueError(
                         f"robust covariance produced a non-positive variance: {variance!r}"
                     )
                 se_hac = np.sqrt(variance)
             except (np.linalg.LinAlgError, ValueError) as exc:
-                # Narrow, because `except Exception` also swallowed every programming
-                # error in these lines and degraded it silently to HC0. These two are
-                # what a singular or ill-conditioned fit raises; anything else here is
-                # a defect in this function and propagates.
+                # 这里采用窄范围捕获，因为 `except Exception` 还会捕获这些代码中的所有编程错误，并静默降级为 HC0。奇异或条件不良
+                # 的拟合会抛出这两种异常；此处任何其他异常都表示本函数有缺陷，应继续向外传播。
                 covariance_type = "failed"
                 warn_the_reader(
                     f"robust covariance failed ({type(exc).__name__}: {exc}). Reporting "
@@ -677,7 +597,7 @@ def manual_dml_timeseries(
                 )
 
         if covariance_type == "failed":
-            # The bandwidth that was computed is not a bandwidth that was applied.
+            # 计算出的带宽并未实际应用。
             hac_maxlags = 0
 
         t_stat_hac = theta / se_hac if se_hac > 0 else np.nan
@@ -711,25 +631,20 @@ REFUTATION_ALPHA = 0.05
 
 
 def _placebo_is_unchanged(original: np.ndarray, permuted: np.ndarray) -> bool:
-    """Whether a placebo draw returned the observed treatment.
+    """判断安慰剂抽样是否返回了观测到的处理变量。
 
-    ``np.array_equal`` calls two arrays different wherever either holds a NaN, so a
-    frame the resolver's ``drop_nulls()`` never touched - which is every frame the
-    case-study notebooks pass to ``run_dml_analysis`` directly - would report every
-    identity draw as a real permutation. Compare the non-null positions and require
-    the null positions to agree.
+    ``np.array_equal`` 会将任一数组中含有 NaN 的位置判为不同。因此，对解析器的 ``drop_nulls()`` 未触及的数据帧——也就是案例研究
+    笔记本直接传给 ``run_dml_analysis`` 的所有数据帧——会把每次恒等抽样误报为真实置换。应比较非空位置，并要求空值位置一致。
     """
     return not _placebo_moved_mask(original, permuted).any()
 
 
 def _placebo_moved_fraction(original: np.ndarray, permuted: np.ndarray) -> float:
-    """The share of comparable rows this draw actually moved.
+    """返回此次抽样实际移动的可比较行比例。
 
-    Separate from `_placebo_moved_mask` on purpose. That one answers "are these the same
-    series at all", so a disagreement in null positions means every row counts as moved;
-    here that convention would report a frozen panel as fully permuted the moment one
-    draw shifted a missing value. Rows that are null on either side are simply not
-    comparable, so they are left out of both the count and the denominator.
+    有意与 `_placebo_moved_mask` 分开。后者回答“这两条序列是否相同”，因此空值位置不一致时会把每一行都算作已移动；
+    若在此采用同一规则，只要一次抽样移动了缺失值，就会将冻结面板误报为完全置换。任一侧为空的行都不可比较，因此不计入
+    分子或分母。
     """
     original = np.asarray(original)
     permuted = np.asarray(permuted)
@@ -745,12 +660,10 @@ def _placebo_moved_fraction(original: np.ndarray, permuted: np.ndarray) -> float
 
 
 def _placebo_moved_mask(original: np.ndarray, permuted: np.ndarray) -> np.ndarray:
-    """Which comparable rows the permutation actually moved.
+    """返回置换实际移动的可比较行。
 
-    ``True`` where the row differs, ``False`` where it sits still. Rows whose original
-    value is missing are never comparable, so they are reported as unmoved rather than
-    counted as evidence either way. A shape or null-position mismatch means the two are
-    not the same series at all, so every row counts as moved.
+    行值不同处为 ``True``，未变化处为 ``False``。原始值缺失的行不可比较，因此报告为未移动，不作为任何一方的证据。
+    若形状或空值位置不匹配，说明两者根本不是同一序列，此时每一行都算作已移动。
     """
     original = np.asarray(original)
     permuted = np.asarray(permuted)
@@ -766,54 +679,41 @@ def _placebo_moved_mask(original: np.ndarray, permuted: np.ndarray) -> np.ndarra
     return moved
 
 
-# Below this many successful placebo draws the permutation test is not computed at all:
-# the plus-one correction floors the empirical p at 1/(n+1), so under ten draws no data
-# could produce a pass and a number would be reported that no test earned. When it is not
-# computed, `refutation` stays empty and `refutation_p` is registered NULL - a missing
-# measurement, which is what it is.
+# 成功的安慰剂抽样数低于此值时，完全不计算置换检验：加一校正会将经验 p 值的下限设为 1/(n+1)，因此少于 10 次抽样时，
+# 任何数据都无法得到通过结论，报告数值也没有经过检验支持。不计算时，`refutation` 保持为空，`refutation_p` 登记为 NULL；
+# 这表示缺少测量，事实也正是如此。
 MIN_PLACEBO_DRAWS = 10
 
 
 def placebo_request_is_on_the_boundary(n_placebo: int) -> bool:
-    """Would one failed draw take the whole refutation with it?
+    """一次抽样失败是否会导致整个反驳检验失败？
 
-    This is not enforced at run time, and the attempt to do so is worth recording. Nine
-    tests in tests/test_causal_adapter.py request two to six draws on purpose, to
-    exercise the block-span and permutation-feasibility logic without paying for a
-    refutation they never read; refusing every small request turned all nine red for a
-    property they are not about. The boundary is a property of a *declared reduction* -
-    a config that says how a real run should be made cheap - not of every call.
+    运行时不会强制要求足够抽样次数，但曾尝试这样做，此经历值得记录。tests/test_causal_adapter.py 中有九项测试会有意请求二到六次
+    抽样，用于验证块跨度和置换可行性逻辑，而不为自己不会读取的反驳结果付出计算成本；拒绝所有小样本请求，会让这九项测试都因
+    一个与其目的无关的条件失败。此边界属于*声明的缩减配置*（即指定如何降低真实运行成本的配置），而不适用于每次调用。
 
-    Zero means "do not refute", which is a different statement from "refute with too
-    few draws to say anything".
+    0 表示“不进行反驳检验”，这与“进行反驳检验，但抽样次数太少、无法得出结论”是不同的含义。
     """
     return 0 < n_placebo < MIN_PLACEBO_DRAWS + PLACEBO_REQUEST_MARGIN
 
 
-# Enough that one draw failing does not take the whole test with it. Small on purpose:
-# a placebo draw is a full nuisance refit, so this is the least that makes the boundary
-# unreachable by a single failure rather than a comfortable cushion.
+# 该次数足以避免单次抽样失败导致整个检验失效。这里刻意取较小值：每次安慰剂抽样都要完整重新拟合干扰模型，因此这是让单次失败
+# 不会触及判定边界的最小值，而不是宽裕的缓冲。
 PLACEBO_REQUEST_MARGIN = 5
 
 
 def _assert_placebo_permutation_possible(
     unchanged_draws: int, n_draws: int, block_size: int, short_segment_fraction: float = 0.0
 ) -> None:
-    """A refutation whose every placebo equals the observed treatment measures nothing.
+    """若所有安慰剂抽样都与观测处理变量相同，则反驳检验没有测量到任何内容。
 
-    ``block_permute`` leaves a segment intact when it cannot hold two blocks of the
-    requested size, which is the right thing to do to one short unit in a panel. If it
-    happens to *every* segment - the block is larger than the longest uninterrupted
-    stretch of observations - then the "permuted" treatment is the observed treatment,
-    every placebo effect equals the observed effect, and the refutation reports p = 1
-    while looking like it ran. Fail instead of publishing that.
+    若某个分段无法容纳两个指定大小的块，``block_permute`` 会保持该分段不变；对于面板中的单个短实体，这样处理是正确的。若
+    *所有*分段都如此（块大小超过最长连续观测区间），则“置换”后的处理变量仍等于观测处理变量，每个安慰剂效应都会等于观测效应，
+    反驳检验表面上运行过，实际却会报告 p = 1。此时应报错，而不是发布该结果。
 
-    The test is over the whole set of draws, not each one. ``rng.permutation(n_blocks)``
-    can return the identity by chance - one time in two at two blocks, one in six at
-    three - so failing on a single unchanged draw aborts runs that are structurally
-    fine, with a message asserting something false about the data. Every draw coming
-    back unchanged is the structural condition; the chance of that happening to a
-    series that can be permuted falls off as the draws multiply.
+    检查针对全部抽样，而不是逐次检查。``rng.permutation(n_blocks)`` 可能偶然返回恒等排列：两个块时概率为二分之一，三个块时
+    为六分之一。因此，只要一次抽样未改变就报错，会中止结构上完全可行的运行，并给出错误的数据描述。真正的结构性问题是所有抽样
+    都未改变；对于可置换的序列，随着抽样次数增加，这种情况发生的概率会降低。
     """
     if n_draws and unchanged_draws == n_draws:
         raise ValueError(
@@ -824,11 +724,9 @@ def _assert_placebo_permutation_possible(
             "too finely."
         )
     if n_draws and short_segment_fraction > 0:
-        # `.1%` rounds any share below 0.05% to "0.0%", so the warning read "cannot move
-        # 0.0% of the treatment rows" - a sentence that tells the reader nothing is wrong
-        # while warning that something is, which is how a warning gets trained out. Two
-        # significant figures on the share keeps a genuinely tiny frozen fraction legible
-        # as tiny rather than as zero.
+        # `.1%` 会将任何低于 0.05% 的比例四舍五入为 "0.0%"，于是警告会写成“无法移动 0.0% 的处理变量行”——这句话一边警告
+        # 存在问题，一边又告诉读者什么也没发生，最终会让人忽略警告。比例保留两位有效数字，能让确实很小的冻结比例显示为小值，
+        # 而不是零。
         share = f"{short_segment_fraction:.2%} of"
         if short_segment_fraction < 0.0001:
             share = f"a {short_segment_fraction:.2e} fraction of"
@@ -846,51 +744,38 @@ def _assert_placebo_permutation_possible(
 
 
 def empirical_permutation_p(placebo_effects: np.ndarray, observed_effect: float) -> float:
-    """Two-sided Monte Carlo p-value for the block-permutation refutation.
+    """计算分块置换反驳检验的双侧 Monte Carlo p 值。
 
-    The observed statistic is itself one draw the permutation distribution can
-    produce, so both the count and the denominator take the plus-one correction
-    (Davison and Hinkley 1997; Phipson and Smyth 2010). Without it, a run in
-    which no placebo reaches the observed effect reports ``p = 0.000`` - a claim
-    no finite number of permutations can support. With ``n`` placebo draws the
-    smallest p-value the test can report is ``1 / (n + 1)``.
+    观测统计量本身也是置换分布能够产生的一次抽样，因此计数和分母都采用加一校正
+    （Davison and Hinkley 1997; Phipson and Smyth 2010）。若不进行校正，当没有安慰剂结果达到观测效应时，运行会报告
+    ``p = 0.000``；有限次置换无法支持这一结论。进行 ``n`` 次安慰剂抽样时，检验能报告的最小 p 值为 ``1 / (n + 1)``。
 
-    The statistic is the caller's choice and this function does not care which, but
-    `run_dml_analysis` passes t-statistics rather than raw effects, and the difference is
-    not cosmetic: a permuted treatment is no longer predictable from the controls, so
-    ``var(T_res)`` - the second stage's whole denominator - inflates, and every placebo
-    theta is shrunk toward zero by arithmetic. Comparing thetas therefore measures a
-    narrower distribution than the null it stands for.
+    统计量由调用方选择，本函数不限定使用哪一种；但 `run_dml_analysis` 传入的是 t 统计量，而不是原始效应，这并非表面差异：
+    处理变量置换后，控制变量不再能预测它，因此 ``var(T_res)``（第二阶段的整个分母）会增大，所有安慰剂 theta 都会因算术关系
+    向零收缩。因此比较 theta 测量到的分布会比其所代表的原假设分布更窄。
 
     Parameters
     ----------
     placebo_effects : np.ndarray
-        The statistic from each successful placebo permutation.
+        每次成功安慰剂置换所得的统计量。
     observed_effect : float
-        The same statistic computed on the unpermuted data.
+        在未置换数据上计算的同一种统计量。
 
     Returns
     -------
     float
-        The fraction of the permutation distribution at least as extreme as the
-        observed value in absolute value, in ``(0, 1]``.
+        置换分布中绝对值至少与观测值同样极端的比例，取值范围为 ``(0, 1]``。
     """
     placebo = np.asarray(placebo_effects, dtype=float)
-    # Both sides have to be finite, and neither check is defensive - a NaN on either side
-    # silently biases the answer in the same direction, toward significance.
+    # 两侧都必须是有限值，这两项检查都不是防御性处理：任何一侧出现 NaN，都会静默地让结果朝同一方向偏移，即偏向显著。
     #
-    # `np.abs(x) >= abs(nan)` is False for every x, so a non-finite observed statistic
-    # scores zero placebos as extreme and this returns 1/(n+1), the smallest p-value the
-    # test can produce. Measured through `run_dml_analysis` with its own guard removed, 24
-    # draws, only the observed fit's covariance failing: empirical_p = 0.04, and
-    # `classify_refutation` published "Passes" against an undefined observed statistic.
-    # That guard covers `run_dml_analysis`; `15_causal_estimation/03_econml_dml.py` and
-    # `04_dml_crypto_regime.py` call this function directly and would not be covered by it.
+    # 对任意 x，`np.abs(x) >= abs(nan)` 都为 False，因此非有限的观测统计量会把零个安慰剂计为同等极端，并返回 1/(n+1)，即检验
+    # 能产生的最小 p 值。通过 `run_dml_analysis` 实测并移除该函数自身保护条件后，24 次抽样中只有观测拟合的协方差计算失败：
+    # empirical_p = 0.04，`classify_refutation` 却针对未定义的观测统计量发布了 "Passes"。该保护条件覆盖
+    # `run_dml_analysis`；`15_causal_estimation/03_econml_dml.py` 和 `04_dml_crypto_regime.py` 直接调用此函数，不受它覆盖。
     #
-    # A NaN inside `placebo` fails its own comparison the same way and is counted as "not
-    # extreme", which shrinks the numerator. Both notebooks already append only finite
-    # draws, so this raises for no caller that exists; it is here because the filtering
-    # belongs to whoever builds the array and the failure is silent if they forget.
+    # `placebo` 中的 NaN 也会以相同方式导致比较失败，并被计为“不极端”，从而缩小分子。两个笔记本目前都只追加有限抽样值，
+    # 因此现有调用方不会触发此异常；仍在此处检查，是因为数组构造方负有过滤责任，若遗漏，错误不会显现。
     if not np.isfinite(observed_effect):
         raise ValueError(
             f"empirical_permutation_p needs a finite observed statistic, got "
@@ -910,21 +795,16 @@ def empirical_permutation_p(placebo_effects: np.ndarray, observed_effect: float)
 
 
 def classify_refutation(empirical_p: float, n_successful: int | None = None) -> str:
-    """Pass, fail, or too few draws to tell, at the 5 % level.
+    """在 5 % 显著性水平下判定通过、失败，或抽样过少而无法判断。
 
-    Returns "Passes" if the empirical placebo p-value is below 5 % (the observed effect
-    cannot be reproduced by permutation in most placebo runs), and "Fails" otherwise.
+    当经验安慰剂 p 值低于 5 %（即大多数安慰剂运行都无法通过置换复现观测效应）时返回 "Passes"，否则返回 "Fails"。
 
-    "Underpowered" is the third answer, and it is the honest one whenever the number of
-    successful draws puts "Passes" out of reach. The plus-one correction floors the
-    reported p-value at ``1 / (n + 1)``, so at 19 successful draws or fewer the smallest
-    value the test can produce is already at or above 5 % and "Fails" would be published
-    whatever the data said - untrue by construction in the same way ``p = 0.000`` was at
-    the other end. The preview tier runs ten draws, so this is the ordinary case there,
-    not an exotic one.
+    第三个结论是 "Underpowered"；只要成功抽样次数使 "Passes" 不可能出现，就应如实给出该结论。加一校正将报告的 p 值下限
+    设为 ``1 / (n + 1)``，因此成功抽样不超过 19 次时，检验所能产生的最小值已达到或超过 5 %，无论数据如何都会发布
+    "Fails"——这与另一端 ``p = 0.000`` 一样，都是由构造方式决定的不实结论。预览层运行 10 次抽样，因此这种情况很常见，
+    并非特殊情况。
 
-    ``n_successful`` is optional so that a caller holding only a p-value keeps the
-    two-way answer; pass it wherever the draw count is known.
+    ``n_successful`` 为可选参数，因此只有 p 值的调用方仍可使用二分类结果；已知抽样次数时应传入该值。
     """
     if n_successful is not None and 1.0 / (n_successful + 1) >= REFUTATION_ALPHA:
         return "Underpowered"
@@ -936,7 +816,7 @@ def _resolve_panel_columns(
     time_col: str | None,
     entity_col: str | None,
 ) -> tuple[str | None, str | None]:
-    """Resolve canonical panel columns while preserving single-series inputs."""
+    """解析标准面板列，同时保留单序列输入。"""
     if time_col is None and "timestamp" in df.columns:
         time_col = "timestamp"
     if entity_col is None:
@@ -967,65 +847,55 @@ def run_dml_analysis(
     expected_step: str | pd.Timedelta | None = None,
     thread_limit: int = DML_THREAD_LIMIT,
 ) -> dict:
-    """Full DML analysis pipeline: naive OLS, DML, and refutation tests.
+    """完整的 DML 分析流程：朴素 OLS、DML 和反驳检验。
 
     Parameters
     ----------
     df : pd.DataFrame
-        Analysis dataset sorted by time.
+        按时间排序的分析数据集。
     treatment_col : str
-        Treatment variable column name.
+        处理变量列名。
     outcome_col : str
-        Outcome variable column name.
+        结果变量列名。
     confounder_cols : list[str]
-        Confounder column names.
+        混杂变量列名。
     n_folds : int
-        Number of walk-forward CV folds.
+        前向滚动交叉验证的折数。
     embargo : int
-        Gap periods between train and test.
+        训练集与测试集之间的间隔周期数。
     n_placebo : int
-        Number of block permutation replications.
+        分块置换重复次数。
     block_size : int
-        Block size for permutation test.
+        置换检验的区块大小。
     seed : int
-        Random seed.
+        随机种子。
     hac_maxlags : int or None
-        HAC bandwidth passed through to the second stage. If None, resolved
-        from `horizon`.
+        传递给第二阶段的 HAC 带宽。若为 None，则根据 `horizon` 确定。
     horizon : int or None
-        Label horizon in observation periods, forwarded to the second-stage
-        HAC regression so the Newey-West bandwidth satisfies L >= horizon - 1.
-        Pass it for overlapping labels (horizon >= ~10). It is the outcome
-        horizon, read with
-        `resolve_label_horizon(case_study_id, label, setup)`, and not the CV
-        buffer, which bounds a different quantity and can be longer. When both
-        `horizon` and `hac_maxlags` are None, the bandwidth falls back to the
-        horizon-blind cube-root rule and a warning is emitted.
+        标签预测期，以观测周期计。传递给第二阶段 HAC 回归，使 Newey-West 带宽满足 L >= horizon - 1。对于重叠标签
+        （horizon >= ~10），应传入该值。这里的预测期是结果变量的预测期，由
+        `resolve_label_horizon(case_study_id, label, setup)` 读取；它不是 CV 缓冲区，后者约束另一项量且可能更长。若
+        `horizon` 和 `hac_maxlags` 均为 None，带宽会回退到不考虑预测期的立方根规则，并发出警告。
     time_col : str or None
-        Ordered decision-time column. Inferred from canonical ``timestamp``
-        when omitted. Required for panel data so cross-fitting, embargoes, and
-        placebo blocks keep each decision time intact.
+        有序决策时点列。省略时从标准列 ``timestamp`` 推断。面板数据必须提供该列，才能让交叉拟合、embargo 和安慰剂区块
+        保持每个决策时点完整。
     entity_col : str or None
-        Panel entity column. Inferred from canonical ``symbol`` or ``product``
-        when omitted. Supply with ``time_col`` for non-canonical panels so
-        placebo blocks are permuted within entity histories.
+        面板实体列。省略时从标准列 ``symbol`` 或 ``product`` 推断。非标准面板应与 ``time_col`` 一起提供该列，确保安慰剂区块
+        在各实体自身的历史序列内置换。
 
     Returns
     -------
     dict
-        Comprehensive results with keys: naive_effect, naive_n_obs, dml_result,
-        confounding_bias, confounding_bias_pct, refutation (z_score,
-        empirical_p, placebo_mean, placebo_std, placebo_effects,
-        refutation_class), p_value_hac, hac_maxlags, and n_obs.
+        完整结果，包含以下键：naive_effect、naive_n_obs、dml_result、confounding_bias、confounding_bias_pct、
+        refutation（z_score、empirical_p、placebo_mean、placebo_std、placebo_effects、refutation_class）、p_value_hac、
+        hac_maxlags 和 n_obs。
     """
-    # Also wrapped here, not only inside manual_dml_timeseries. The naive-OLS comparison
-    # below runs np.linalg.lstsq after that call returns, and LAPACK's dgelsd reaches
-    # threaded BLAS on a tall design - so naive_effect, and confounding_bias_pct which is a
-    # difference between it and the pinned theta, would otherwise vary with the ambient
-    # pool while the spec records deterministic_reduction: True. The inner context nests
-    # harmlessly and still covers callers that use manual_dml_timeseries directly.
+    # 此处也包一层，不只在 manual_dml_timeseries 内包。下方的朴素 OLS 比较会在该调用返回后运行 np.linalg.lstsq；对于行数远多于列数的设计矩阵，
+    # LAPACK 的 dgelsd 会调用多线程 BLAS，因此若不限制环境线程池，naive_effect 以及由它与钉定 theta 之差得到的
+    # confounding_bias_pct 都会随环境线程池变化，而 spec 却记录 deterministic_reduction: True。内部上下文可安全嵌套，
+    # 同时仍能覆盖直接调用 manual_dml_timeseries 的调用方。
     with threadpool_limits(limits=thread_limit):
-        # Input validation
+        # 输入校验
         time_col, entity_col = _resolve_panel_columns(df, time_col, entity_col)
         n = len(df)
         min_rows = (n_folds + 1) * 50 + n_folds * embargo
@@ -1063,7 +933,7 @@ def run_dml_analysis(
         groups = df[time_col].values if time_col is not None else None
         units = df[entity_col].values if entity_col is not None else None
 
-        # DML estimate
+        # DML 估计
         dml = manual_dml_timeseries(
             Y,
             T,
@@ -1079,30 +949,26 @@ def run_dml_analysis(
             thread_limit=thread_limit,
         )
 
-        # Compare the adjusted estimate with naive OLS on the exact second-stage
-        # population. Earlier walk-forward dates have no out-of-fold residuals and
-        # cannot enter only one side of the comparison.
+        # 在完全相同的第二阶段样本上，将调整后的估计与朴素 OLS 比较。更早的前向滚动日期没有折外残差，不能只进入比较的一侧。
         valid = np.isfinite(dml["Y_res"]) & np.isfinite(dml["T_res"])
         naive_n_obs = int(valid.sum())
         T_const = np.column_stack([np.ones(naive_n_obs), T[valid]])
         naive_coef = np.linalg.lstsq(T_const, Y[valid], rcond=None)[0]
         naive_effect = naive_coef[1]
 
-        # Confounding bias
+        # 混杂偏差
         dml_effect = dml["theta"]
         bias = naive_effect - dml_effect
         bias_pct = bias / abs(dml_effect) * 100 if dml_effect != 0 else 0.0
 
-        # Block permutation refutation
+        # 分块置换反驳检验
         placebo_effects = []
         placebo_t_stats = []
         placebo_n_obs = []
         unchanged_draws = 0
         moved_fractions: list[float] = []
-        # What no draw can move is a property of the segmentation and the block size, so
-        # it is computed from them rather than inferred from what the draws happened to
-        # do. The two reasons a row never moves are unrelated and only one of them is
-        # worth a warning: see `_immobile_masks`.
+        # 无论如何抽样都无法移动哪些行，是由分段方式和区块大小决定的，因此应根据这两者计算，而不是从实际抽样结果推断。行无法移动
+        # 有两个互不相关的原因，只有其中一种需要发出警告：见 `_immobile_masks`。
         short_frozen, remainder_frozen = _immobile_masks(
             len(T),
             block_size,
@@ -1150,19 +1016,14 @@ def run_dml_analysis(
         refutation = {}
         observed_t = float(dml["t_stat_hac"])
         if not np.isfinite(observed_t):
-            # The draws are fine; the statistic they would be compared against is not.
-            # `empirical_permutation_p` counts placebos at least as extreme as the
-            # observed one, and every `>=` against NaN is False, so the comparison would
-            # return the smallest p-value the test can produce - 1/(n+1) - and publish
-            # "Passes" on an undefined observed statistic. The permutation p-value is the
-            # one number in this dict that is not a diagnostic, so the answer is to
-            # withhold the verdict rather than to qualify it: `refutation` stays empty,
-            # which is the shape a caller already handles for too few draws, and
-            # `covariance_type` on the fit says which of the two happened.
+            # 抽样本身没有问题，问题在于用于比较的统计量。
+            # `empirical_permutation_p` 会统计至少与观测值同样极端的安慰剂结果，而 NaN 两侧的每个 `>=` 比较都为 False，因此
+            # 结果会是检验能产生的最小 p 值 1/(n+1)，并针对未定义的观测统计量发布 "Passes"。此字典中的置换 p 值不是诊断量，
+            # 因此应暂缓给出结论，而不是附加限定：`refutation` 保持为空，这是调用方已有处理逻辑的少抽样结果形态；拟合结果中的
+            # `covariance_type` 则说明具体发生了哪一种情况。
             #
-            # `run_resolved_causal_request` refuses the run before this matters. Direct
-            # callers of `run_dml_analysis` - the chapter-15 notebooks - do not, and they
-            # are the ones who would have read the verdict.
+            # `run_resolved_causal_request` 会在此问题造成影响前拒绝运行。直接调用 `run_dml_analysis` 的第 15 章笔记本则不会；
+            # 读到该结论的正是这些调用方。
             warn_the_reader(
                 f"the observed t-statistic is not finite "
                 f"(covariance_type={dml.get('covariance_type')!r}), so the "
@@ -1174,47 +1035,29 @@ def run_dml_analysis(
                 category=RuntimeWarning,
             )
         elif len(placebo_effects) >= MIN_PLACEBO_DRAWS:
-            # THE TEST IS ON THE T-STATISTIC, NOT ON THETA, and the difference is not
-            # cosmetic: comparing thetas made this refutation anti-conservative on every
-            # run ever recorded.
+            # 检验针对的是 T 统计量，而不是 theta。两者的区别并非表面差异：比较 theta 会使所有已记录运行中的反驳检验都偏向拒绝。
             #
-            # DML's second stage regresses the residualized outcome on the residualized
-            # treatment, so var(T_res) is the estimator's whole denominator. Permuting the
-            # treatment also frees it from the controls: the first stage can no longer
-            # predict it, its residual keeps essentially all of its variance, and the
-            # placebo estimator therefore divides by a much larger number than the observed
-            # one does. A placebo theta comes out smaller than the observed theta by
-            # arithmetic, whether or not there is any alignment to find - so the permutation
-            # distribution is narrower than the null it is supposed to represent, and the
-            # observed effect looks extreme against it more often than it should. The bias
-            # runs one way, toward "Passes", so no stored value is safe to read as evidence.
+            # DML 第二阶段用残差化后的处理变量回归残差化后的结果变量，因此 var(T_res) 是估计量的整个分母。置换处理变量还会解除
+            # 它与控制变量的关系：第一阶段无法再预测它，其残差基本保留全部方差，因此安慰剂估计量的分母远大于观测估计量。无论是否
+            # 存在需要检出的关联，安慰剂 theta 都会因算术关系而小于观测 theta；于是置换分布比其本应表示的原假设分布更窄，观测效应
+            # 看起来比实际情况更极端。偏差只有一个方向，即朝 "Passes" 方向，因此不能将任何已存储值安全地作为证据读取。
             #
-            # Measured on a synthetic panel with theta EXACTLY ZERO by construction, so
-            # every rejection is a false positive that needs no interpretation:
+            # 在一个按构造令 theta 恰好为零的合成面板上实测，因此每次拒绝都是无需解释的假阳性：
             #
-            #   var(T_res)/var(T)     observed 0.100   placebo mean 1.132   -> 11.4x
-            #   placebo theta sd / observed se_hac                             0.167
-            #   empirical p on raw effects                                    0.0164
-            #   empirical p on t-statistics                                   0.5902
-            #   placebo t distribution                        mean 0.017, sd 1.069
+            #   var(T_res)/var(T)     观测值 0.100   安慰剂均值 1.132   -> 11.4x
+            #   安慰剂 theta 标准差 / 观测 se_hac                             0.167
+            #   原始效应的经验 p 值                                           0.0164
+            #   t 统计量的经验 p 值                                           0.5902
+            #   安慰剂 t 分布                                均值 0.017，标准差 1.069
             #
-            # The same ratio measured 10.9x on the crypto_perps_funding panel, which is a
-            # different dataset entirely. The t-statistic is what cancels the denominator:
-            # each draw divides by its own standard error, and what is left is the
-            # alignment the refutation is about. Its null comes out centred on zero with
-            # unit spread without anyone tuning for it, which is the calibration a
-            # permutation test is supposed to have.
+            # 在完全不同的 crypto_perps_funding 面板上，同一比率实测为 10.9x。t 统计量会抵消分母：每次抽样都除以自身标准误，
+            # 剩下的就是反驳检验关注的关联。无需人工调参，其原假设分布便以零为中心、单位标准差，这正是置换检验应有的校准。
             #
-            # `placebo_effects` stays in this dict, and no notebook plots it any more - the three
-            # that draw the permutation distribution all read `placebo_t_stats`, because that is
-            # the scale the verdict is decided on. It is kept because the effect scale
-            # is the one a reader can interpret against the estimate, so a row carries both and
-            # the registry schema says the same. `placebo_t_stats` is what `empirical_p`,
-            # `z_score`, `placebo_mean` and `placebo_std` describe. `refutation_statistic` names
-            # the scale in this dict, for a caller holding the fit; it is not registered and
-            # `CausalResult.metrics` does not expose it, so what tells a reader of a stored row
-            # which comparison produced its p-value is `refutation_placebo_t_json` being
-            # non-NULL.
+            # `placebo_effects` 仍保留在此字典中，但笔记本不再绘制它：三个绘制置换分布的笔记本现在都读取 `placebo_t_stats`，因为结论
+            # 基于该尺度判定。仍保留效应尺度，是因为读者需要将其与估计值比较理解，因此每行同时携带二者，注册表 schema 也作相同约定。
+            # `empirical_p`、`z_score`、`placebo_mean` 和 `placebo_std` 描述的是 `placebo_t_stats`。对于持有拟合结果的调用方，
+            # `refutation_statistic` 标明此字典中的统计量尺度；该字段不会登记，`CausalResult.metrics` 也不对外提供它，因此存储行的读者
+            # 只能通过 `refutation_placebo_t_json` 是否为非 NULL 判断 p 值使用了哪种比较。
             placebo_arr = np.array(placebo_effects)
             placebo_t_arr = np.array(placebo_t_stats)
             p_mean = float(np.mean(placebo_t_arr))
@@ -1260,7 +1103,7 @@ def run_dml_analysis(
 
 
 def format_dml_summary(results: dict) -> str:
-    """Format DML analysis results for display."""
+    """将 DML 分析结果格式化为可展示的内容。"""
     dml = results["dml_result"]
     p_hac = results.get("p_value_hac", dml.get("p_value_hac", np.nan))
     hac_lags = results.get("hac_maxlags", dml.get("hac_maxlags", "?"))
@@ -1309,12 +1152,12 @@ def format_dml_summary(results: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Reader-facing causal request adapter
+# 面向调用方的因果请求适配器
 # ---------------------------------------------------------------------------
 
 
 def _causal_source_identity() -> dict[str, int]:
-    """Return the declared version of the result-affecting causal implementation."""
+    """返回影响结果的因果实现所声明的版本。"""
     return {"causal_runner": CAUSAL_RUNNER_VERSION}
 
 
@@ -1334,11 +1177,9 @@ def _causal_runtime_provenance(study: Study, *, notebook: str | None = None) -> 
         "python": platform.python_version(),
         "source_commit": study.manifest.get("baseline_source_commit", "unknown"),
     }
-    # `notebook_path` says which notebook produced a row; `entry_point` says which module ran.
-    # Different questions, and the module is legitimately shared - every causal notebook calls
-    # this one, so `entry_point` cannot name a notebook and should not try. Both sit in
-    # `registry/specs.py:_V2_PROVENANCE_FIELDS`, so neither reaches the causal identity. Absent
-    # when the caller names no notebook: a wrong notebook name would be worse than none.
+    # `notebook_path` 标明生成该行的笔记本；`entry_point` 标明运行的模块。
+    # 两者回答不同问题，而且此模块确实由所有因果笔记本共用，因此 `entry_point` 不能、也不应标识笔记本。二者均属于
+    # `registry/specs.py:_V2_PROVENANCE_FIELDS`，都不会进入因果身份。调用方未指定笔记本时留空：错误的笔记本名称比不提供名称更糟。
     if notebook:
         record["notebook_path"] = notebook
     return record
@@ -1376,23 +1217,16 @@ def _observed_cadence(frame, timestamp: str) -> pd.Timedelta:
 
 
 def _treatment_persistence_steps(setup: dict[str, Any], treatment: str) -> int | None:
-    """Bars the treatment's own construction window spans, from `features.windows`.
+    """根据 `features.windows` 返回处理变量自身的构造窗口所跨越的周期数。
 
-    A 14-day z-score is autocorrelated over its whole window whatever the label
-    horizon is, so a placebo that permutes in blocks shorter than that window
-    destroys the dependence the permutation exists to preserve. `setup.yaml`
-    already declares every window once, keyed by the suffix the emitted column
-    carries, so the number is read from there rather than parsed out of the
-    column name. Returns None when the register declares no window for this
-    treatment, which the caller records rather than papers over.
+    14 天 z-score 在整个窗口内都存在自相关，无论标签预测期多长，因此，若安慰剂置换所用区块短于该窗口，就会破坏置换本要保留的
+    依赖结构。`setup.yaml` 已按输出列携带的后缀声明每个窗口一次，因此应从该处读取周期数，而不是从列名解析。若注册配置未为此
+    处理变量声明窗口，则返回 None，由调用方记录这一缺失，而不是掩盖它。
     """
-    # An explicit declaration in the causal block wins. The feature register below can only
-    # answer for a column whose family is suffix-keyed, and eight of the nine treatments are
-    # not: cme's `carry_pct` has no `carry` family, etfs' `skip_recent_6_1` sits under a family
-    # that is a bare int, us_firm and us_equities_panel declare no windows at all. Contorting
-    # the register to reach them would have meant renaming keys the feature code reads by name.
-    # Declared next to `treatment` and `confounders`, which is where a reader looks for what
-    # the treatment is, and where the derivation can be written down beside it.
+    # 因果配置块中的显式声明优先。下方的特征注册表只能为所属特征族按后缀键控的列提供窗口信息，而 9 个处理变量中有 8 个不属于
+    # 这种情况：cme 的 `carry_pct` 没有 `carry` 特征族，etfs 的 `skip_recent_6_1` 属于一个值为普通整数的特征族，us_firm 和
+    # us_equities_panel 完全没有声明窗口。若为覆盖这些情况而扭曲注册表，就必须重命名特征代码按名称读取的键。将窗口与 `treatment`
+    # 和 `confounders` 并列声明，能让读者在查看处理变量定义时同时看到其推导方式。
     declared = (setup.get("causal") or {}).get("treatment_window")
     if declared is not None:
         return max(1, int(declared))
@@ -1401,12 +1235,10 @@ def _treatment_persistence_steps(setup: dict[str, Any], treatment: str) -> int |
         prefix = f"{family}_"
         if not treatment.startswith(prefix):
             continue
-        # Only the suffix-keyed mapping says which window *this* column carries.
-        # The register also holds bare ints and lists of bar counts for families
-        # whose columns are named some other way (etfs `skip_recent: 21`, and
-        # `momentum: [5, 10, 21, ...]`), and guessing which element a treatment
-        # was built from would put a wrong block size behind a right-looking
-        # number. Those return None, and the caller warns.
+        # 只有按后缀键控的映射会说明*当前*列所用的窗口。
+        # 注册表中还包含普通整数和 bar 计数列表，供列名采用其他方式的特征族使用（etfs 的 `skip_recent: 21`，以及
+        # `momentum: [5, 10, 21, ...]`）；若猜测处理变量使用了哪个元素，就会用一个看似合理、实际错误的数字设定区块大小。
+        # 这些情况返回 None，并由调用方发出警告。
         if not isinstance(suffixes, dict):
             continue
         declared = suffixes.get(treatment[len(prefix) :])
@@ -1426,43 +1258,31 @@ def _resolve_nuisance_params(config: dict[str, Any], overrides: dict[str, Any], 
     return estimator.get_params(deep=True)
 
 
-# A calendar month is 28 to 31 days long, so the modal gap of a monthly panel lands in this
-# range whichever months the sample happens to span, and no daily, hourly or minute panel
-# can. It is the whole test: a declaration of `1M` can only be counted in observations on a
-# panel whose observations are months.
+# 一个日历月长 28 到 31 天，因此无论样本覆盖哪些月份，月频面板的间隔众数都会落在此范围，而日频、小时或分钟面板都不会。
+# 这就是完整判定条件：只有观测周期为月的面板，才能把 `1M` 声明按观测数计数。
 _MONTHLY_CADENCE = (pd.Timedelta(days=27), pd.Timedelta(days=32))
 _MONTH_DECLARATION = re.compile(r"^(\d+)\s*M$")
 
 
 def _declared_steps(declaration: str, cadence: pd.Timedelta, *, field: str) -> tuple[int, str]:
-    """Observations a declared duration spans, and how to record it.
+    """返回声明时长跨越的观测数，以及应如何记录该值。
 
-    Buffers and horizons are hand-authored in ``setup.yaml`` as duration strings, and every
-    use of them below is a count of the panel's own observations. Most units are fixed spans
-    and divide by the measured cadence. A month is not: `pd.Timedelta` refuses ``1M``
-    outright, because January and February are different lengths and there is no answer that
-    is right for both.
+    缓冲区和预测期由作者在 ``setup.yaml`` 中以时长字符串手工配置；下方每次使用它们时，都会将其视为面板自身的观测数。多数单位
+    都是固定时长，可除以实测频率换算。月不是固定时长：`pd.Timedelta` 会直接拒绝 ``1M``，因为一月和二月长度不同，不存在同时
+    适用于二者的答案。
 
-    On a monthly panel there is no ambiguity to resolve - one month is one observation - so
-    the count is the declared number, once the panel has been shown to be recorded in months.
-    On any other panel the declaration cannot be honoured at all and this raises rather than
-    substituting a nominal month, which would be wrong by however far that panel's month
-    differs from the nominal one and would not show in the result.
+    对月频面板，无需消除歧义——一个月就是一次观测——因此只要确认面板按月记录，观测数就是所声明的数字。其他频率的面板无法遵循
+    这一声明，因此应抛出异常，而不是代入一个名义月份；名义月份与该面板实际月份的偏差会导致结果错误，且不会在结果中显现。
 
-    **A zero-length declaration answers zero**, and is not floored to one. It says the span
-    is closed on the row's own timestamp - ``us_firm_characteristics`` declares
-    ``labels.horizons: 0D`` because the return is already realised there - and a floor turns
-    that statement into a one-observation overlap the case study never declared. The floor
-    belongs on a span that is nonzero but shorter than a bar, which does reach into the bar
-    it resolves inside. :func:`embargo_from_buffer` draws the same line for the same reason,
-    and the two must not disagree about one declaration.
+    **零长度声明应返回零**，不能将下限设为 1。它表示区间在本行自身的时间戳处结束——``us_firm_characteristics`` 声明
+    ``labels.horizons: 0D``，因为收益已经在此处实现——将下限设为 1 会把这一声明变成案例研究从未声明过的一观测重叠。只有非零但
+    短于一个 bar、因而延伸到其解析所在 bar 内的时长，才应设此下限。:func:`embargo_from_buffer` 基于同一原因采用相同界限，
+    两者对同一声明必须保持一致。
 
-    Returns the count and the string the resolved spec records. That string is
-    ``str(pd.Timedelta(...))`` wherever the duration is fixed, which is what the spec has
-    always carried, so a case study whose buffer is expressible as a Timedelta keeps the
-    identity it already published.
+    返回观测数及已解析 spec 记录的字符串。凡是固定时长，字符串均为 ``str(pd.Timedelta(...))``；spec 一直使用这一格式，
+    因此缓冲区可表示为 Timedelta 的案例研究会保留已发布的身份。
     """
-    # pandas deprecated the uppercase hour alias; the buffers still use it.
+    # pandas 已弃用大写小时别名；缓冲区目前仍使用该别名。
     text = re.sub(r"(?<=\d)H\b", "h", declaration.strip())
     month = _MONTH_DECLARATION.match(text)
     if month is None:
@@ -1496,9 +1316,8 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     unknown_reductions = set(reductions) - _DML_PREVIEW_FIELDS
     if unknown_reductions:
         raise ValueError(f"unsupported DML preview reductions: {sorted(unknown_reductions)}")
-    # Every field, not merely a non-empty dict. This path no longer falls back to the shared
-    # preset's max_samples, so a preview that omits it would silently resolve the full
-    # population - an uncapped preview, which is the opposite of what the tier is for.
+    # 检查每个字段，而不只是非空字典。此路径不再回退到共享预设的 max_samples，因此预览配置若省略该字段，就会静默地解析为完整
+    # 样本——即不设上限的预览，与该层的用途相反。
     if tier is ExecutionTier.PREVIEW:
         missing_reductions = _DML_PREVIEW_FIELDS - set(reductions)
         if missing_reductions:
@@ -1514,16 +1333,12 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     study.require_writable()
     study.activate(tier)
     label_ref = study.labels.get(request["label"], execution_tier=tier)
-    # Read before the load, not after, which is the whole of the reordering. The estimand needs
-    # exactly the treatment, the confounders, the outcome and the two join keys; the loader adds
-    # the last three itself, so the only names supplied here come from setup.yaml and nothing in
-    # this block depends on the panel. Loading first and projecting the finished frame - which is
-    # what this did - has already paid for every column. Measured on us_equities_panel/fwd_ret_1d,
-    # 2026-09-11: the projected load hands back 9,973,233 x 7 at 0.441 GiB for a process peak of
-    # 4.93 GiB, where the unprojected join is 74 columns whose numeric block alone is 5.39 GiB
-    # (computed from the three artifact schemas, not loaded - there was no headroom to load it
-    # beside a running notebook, so that figure is arithmetic and the two beside it are measured).
-    # `study.activate` still precedes both, because it resolves the `study.root` read below.
+    # 在加载前读取，而不是加载后；重排的关键就在于此。估计目标只需要处理变量、混杂变量、结果变量和两个连接键；加载器会自行补上
+    # 其中最后三项，因此此处提供的名称只来自 setup.yaml，且本代码块不依赖面板内容。先加载再投影成最终数据帧（过去采用的方式）
+    # 已经为所有列付出了加载成本。2026-09-11 在 us_equities_panel/fwd_ret_1d 上实测：投影加载返回 9,973,233 x 7，
+    # 占用 0.441 GiB，进程峰值为 4.93 GiB；未投影的连接有 74 列，仅数值数据块就占 5.39 GiB（根据三个产物 schema 计算，
+    # 并未实际加载：运行中的笔记本旁没有足够内存，因此该数字是计算值，前两个数字则为实测值）。`study.activate` 仍在两者之前，
+    # 因为它会解析下方读取的 `study.root`。
     setup = yaml.safe_load((study.root / "config" / "setup.yaml").read_text()) or {}
     causal = setup.get("causal") or {}
     treatment = str(causal["treatment"])
@@ -1551,11 +1366,9 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     seed = int(config.get("seed", RANDOM_SEED))
     n_folds = int(reductions.get("n_folds", config.get("n_folds", 5)))
     n_placebo = int(reductions.get("n_placebo", config.get("n_placebo", 100)))
-    # The shared preset still declares max_samples for the case-study DML stages that have not
-    # migrated to this path and read it as their own default. This path ignores it: a
-    # canonical run uses the full declared population, and a reduction reaches it only through
-    # preview_reductions, which research/causal.py refuses for a canonical request. So the
-    # preset cannot cap a canonical sample, and the resolved spec records max_samples: 0.
+    # 共享预设仍为尚未迁移到此路径、并将其作为自身默认值读取的案例研究 DML 阶段声明 max_samples。此路径会忽略它：标准运行使用
+    # 完整的声明样本，只有通过 preview_reductions 才会缩减样本，而 research/causal.py 会拒绝标准请求中的这种缩减。因此，该预设
+    # 不能限制标准样本，已解析 spec 记录 max_samples: 0。
     max_samples = int(reductions.get("max_samples", 0))
     if n_folds < 2 or n_placebo < 0 or max_samples < 0:
         raise ValueError("DML folds, placebos, and sample cap are invalid")
@@ -1565,30 +1378,21 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     if missing:
         raise ValueError(f"DML analysis columns are missing: {missing}")
     holdout = pd.Timestamp(setup["evaluation"]["holdout_start"], tz="UTC")
-    # Two quantities, and one name used to stand for both. The buffer keeps a fold's training
-    # rows clear of its validation labels and bounds the pre-holdout window; the outcome horizon
-    # is how long one outcome stays open, which is what makes successive outcomes overlap and
-    # therefore what the Newey-West bandwidth has to cover. `resolve_label_horizon` reads the
-    # second and its docstring says it may be shorter than the first. They agree in most case
-    # studies here, but by configuration rather than by construction, so deriving the bandwidth
-    # from the buffer is right by luck wherever it is right at all.
+    # 这里有两个量，却曾用同一个名称表示。缓冲区使某折训练行与其验证标签保持间隔，并界定 holdout 前的窗口；结果预测期表示单个
+    # 结果保持未完成的时长，它会导致相邻结果重叠，因此决定 Newey-West 带宽必须覆盖的范围。`resolve_label_horizon` 读取第二个量，
+    # 其 docstring 说明该预测期可能短于前者。这里多数案例研究中两者相等，是配置恰好如此，而非构造必然；因此只要从缓冲区推导带宽，
+    # 其正确性就只是偶然的。
     buffer_declaration = str(mds.label_buffer)
     horizon_declaration = str(
         resolve_label_horizon(study.case_study, label_ref.name, setup) or mds.label_buffer
     )
     date_dtype = mds.dataset.schema[mds.date_col]
-    # The cutoff steps back a count of observations, not a calendar duration. The horizons
-    # these buffers describe are counted in the panel's own observations, so subtracting the
-    # buffer as calendar time answers a different question on any gapped calendar. A 21D
-    # buffer is roughly fifteen sessions on a five-session week, which left the last few
-    # retained rows resolving their returns inside the holdout, silently. The two
-    # constructions agree only on a continuous panel, which is why this held wherever anyone
-    # had checked it.
+    # cutoff 按观测数回退，而不是按日历时长回退。这些缓冲区描述的预测期以面板自身的观测数计量，因此在任何有缺口的日历上按日历
+    # 时间减去缓冲区都会回答另一个问题。五个交易日一周的市场中，21D 缓冲区约为 15 个交易时段；过去这会让最后几行保留数据的
+    # 收益在 holdout 内才实现，而这一点一直未被察觉。只有连续面板上的两种构造才相同，因此此前检查过的场景都未发现问题。
     #
-    # The cadence therefore has to be measured before the cutoff rather than after it, and on
-    # the pre-holdout observations alone: `_observed_cadence` takes the mode of the gaps, so a
-    # panel whose spacing changes across the holdout boundary would otherwise size the buffer
-    # and the embargo from rows the analysis never touches.
+    # 因此，必须在 cutoff 之前、仅用 holdout 前的观测测量频率：`_observed_cadence` 取间隔的众数；否则，若面板间隔在 holdout
+    # 边界处发生变化，就会用分析从未接触的行来确定缓冲区和 embargo 大小。
     entity_col = mds.entity_cols[0]
     populated = mds.dataset.select(columns).drop_nulls()
     pre_holdout = populated.filter(
@@ -1599,12 +1403,9 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     cadence = _observed_cadence(pre_holdout, mds.date_col)
     buffer_steps, _ = _declared_steps(buffer_declaration, cadence, field="labels.buffer")
     if buffer_steps < 1:
-        # The seal below steps back `buffer_steps` observations within each entity, so a
-        # zero buffer has no row to step back to and the per-entity cutoff silently
-        # becomes null - which reaches the caller as "empty pre-holdout analysis frame",
-        # naming neither the declaration nor the reason. No case study declares one; a
-        # panel whose labels really do need no gap should say so here rather than be
-        # discovered three failures downstream.
+        # 下方的封存逻辑会在每个实体内回退 `buffer_steps` 个观测，因此零缓冲区没有可供回退的行，每个实体的 cutoff 会静默变成
+        # null；调用方收到的结果是 "empty pre-holdout analysis frame"，既未说明声明，也未说明原因。没有案例研究声明零缓冲区；若
+        # 面板标签确实不需要间隔，应在此明确声明，而不是等到下游发生三次失败后才发现。
         raise ValueError(
             f"labels.buffer is declared as {buffer_declaration!r}, which spans no "
             "observations, so there is no gap to seal a fold's training rows against its "
@@ -1614,16 +1415,12 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     outcome_horizon_steps, outcome_horizon_label = _declared_steps(
         horizon_declaration, cadence, field="labels.horizons"
     )
-    # The seal and the placebo block below both take the buffer, on the grounds that it is the
-    # longer of the two. Nothing enforces that: both values are hand-authored in setup.yaml and
-    # `resolve_label_horizon` promises only that the horizon *may* be shorter. A case study
-    # declaring a horizon longer than its buffer would get a permutation block shorter than the
-    # dependence it exists to hold fixed, and a seal that leaves outcomes reaching into the
-    # holdout, both silently.
+    # 下方的封存和安慰剂区块都使用缓冲区，理由是它比另一个量长。但没有任何逻辑保证这一点：两个值都由作者在 setup.yaml 中手工配置，
+    # 而 `resolve_label_horizon` 只保证预测期*可能*较短。若某案例研究声明的预测期长于缓冲区，就会静默地使用短于应保留依赖结构的
+    # 置换区块，并让结果延伸进入 holdout 的封存逻辑通过。
     #
-    # Compared as observation counts rather than as durations, because that is the comparison
-    # the two quantities are used for below and it is the only one a calendar month can take
-    # part in: `1M` is not a fixed span, so `pd.Timedelta` refuses it outright.
+    # 比较时应采用观测数而不是时长，因为下方使用的是这两个量的观测数；日历月也只能参与此类比较：`1M` 不是固定时长，
+    # 因此 `pd.Timedelta` 会直接拒绝它。
     if outcome_horizon_steps > buffer_steps:
         raise ValueError(
             f"outcome horizon {horizon_declaration} spans {outcome_horizon_steps} observations "
@@ -1633,22 +1430,15 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
             "Raise labels.buffer (or labels.variant_buffers) in setup.yaml, or correct "
             "labels.horizons."
         )
-    # The step-back is counted within each entity, not across the panel's distinct
-    # timestamps. A label advances by that entity's own observations, so on a panel where
-    # one product is missing some of the final sessions, a global count reaches back fewer
-    # of that product's observations than the buffer names and leaves its last rows
-    # resolving inside the holdout. The panel-wide count is only correct when every entity
-    # trades every session, which is a property of the data rather than of this function.
+    # 回退按每个实体内部的观测计数，而不是按面板不同时间戳计数。标签会按该实体自身的观测向前推进；因此，在某产品缺少最后几个交易
+    # 时段的面板上，全局计数回退到的该产品观测数会少于缓冲区声明的数量，并使其末尾行的结果在 holdout 内实现。只有每个实体都在
+    # 每个交易时段交易时，面板级计数才正确；这是数据的属性，不是本函数可以保证的。
     #
-    # Each entity is then sealed against its own cutoff rather than against a panel-wide
-    # collapse of them. Taking the earliest and applying it everywhere would let one
-    # entity whose history ends early - a delisted firm, a contract that stopped trading -
-    # drag the boundary back to its own exit date and silently truncate every other
-    # entity to an early slice of the panel.
+    # 随后，每个实体都应按自己的 cutoff 封存，而不是将它们合并成一个面板级 cutoff。若取最早日期并应用到所有实体，历史较早结束的
+    # 实体——例如退市公司或停止交易的合约——就会把边界拖回自身退出日期，并静默地将其他所有实体截断到面板较早的一段。
     #
-    # An entity that does not hold more than `buffer_steps` observations before the
-    # holdout has no row whose outcome resolves before it, so it contributes no cutoff and
-    # drops out entirely.
+    # 若某实体在 holdout 前的观测数不超过 `buffer_steps`，就没有任何一行的结果会在 holdout 前实现；该实体不贡献 cutoff，
+    # 并会被完全排除。
     per_entity = (
         pre_holdout.unique()
         .sort(entity_col, mds.date_col)
@@ -1676,9 +1466,8 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     )
     if analysis.is_empty():
         raise ValueError("DML request resolved an empty pre-holdout analysis frame")
-    # The estimand records one boundary, and with a per-entity seal the honest scalar is
-    # the loosest of them: no entity retains a row at or after its own cutoff, and none
-    # of those cutoffs is later than this one.
+    # 估计目标只记录一个边界；对逐实体封存而言，如实汇总的标量应取其中最宽松的 cutoff：没有实体会保留自身 cutoff 或之后的行，
+    # 且所有实体的 cutoff 都不晚于该值。
     endpoint_cutoff = pd.Timestamp(per_entity.get_column("entity_cutoff").max())
     analysis = _whole_timestamp_tail(
         analysis,
@@ -1688,38 +1477,27 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     )
     if analysis.is_empty():
         raise ValueError("DML request resolved an empty pre-holdout analysis frame")
-    # The cadence is measured on the pre-holdout observations above, so the embargo
-    # is counted against it rather than against an assumed bar size. Leaving the
-    # fallback here would make the embargo short by the ratio between the two on
-    # any panel whose real cadence differs from its declared one, while the
-    # horizon computed from that same cadence stayed right. A month buffer has no
-    # fixed length and keeps the calendar branch.
+    # 上方已根据 holdout 前的观测测量频率，因此 embargo 应按该频率计数，而不是按假定的 bar 大小计数。若保留此处回退，在实际
+    # 频率与声明频率不同的任何面板上，embargo 都会按两种频率之比缩短；而基于同一实测频率计算的预测期仍然正确。月缓冲区没有固定
+    # 时长，因此保留日历换算分支。
     try:
         embargo = embargo_from_buffer(mds.label_buffer, observed_step=cadence)
     except ValueError:
-        # `periods_per_year` is what the calendar branch needs to answer a month buffer in
-        # observations. Omitting it made `1M` resolve to twenty-one periods on a monthly
-        # panel - the trading days in a month, on a panel whose observations are months -
-        # which is an embargo twenty-one times the declaration and longer than most of the
-        # samples it would be applied to.
+        # 日历分支需要 `periods_per_year` 才能将月缓冲区换算为观测数。省略后，月频面板上的 `1M` 会解析为 21 个周期——也就是
+        # 在观测周期为月的面板上使用一个月的交易日数——这会使 embargo 达到声明值的 21 倍，并长于它所作用的大多数样本。
         embargo = embargo_from_buffer(
             mds.label_buffer,
             periods_per_year=int(setup["evaluation"]["periods_per_year"]),
         )
-    # Two separate scales create the serial dependence the placebo has to preserve, and the
-    # block spans the longer of them: the overlapping labels span the label horizon, and the
-    # treatment's own construction window spans itself. Sizing by the horizon alone permutes
-    # a 126-session momentum column in blocks of 21, which is close enough to an independent
-    # shuffle that the p-value it produces does not mean what it reads as.
+    # 两个不同尺度都会产生安慰剂必须保留的序列依赖，区块应覆盖其中较长者：重叠标签的范围由标签预测期决定，处理变量自身的构造窗口
+    # 则由其窗口长度决定。若只按预测期设定区块大小，一个 126 时段动量列会按 21 个时段的区块置换；这与独立打乱足够接近，
+    # 因而产生的 p 值不再具有其表面所表达的含义。
     treatment_window_steps = _treatment_persistence_steps(setup, treatment)
     if treatment_window_steps is None:
-        # A canonical run refuses rather than warns. A warning still leaves a registered
-        # result whose refutation is weaker than it reads, and nothing downstream can tell
-        # it from one whose block was sized correctly.
+        # 标准运行应拒绝，而不是仅发出警告。仅发出警告仍会留下已登记结果，其反驳检验的证据弱于表面所示，下游也无法区分它与
+        # 区块大小正确的结果。
         #
-        # Preview keeps the warning. That tier exists to run reduced and be thrown away, so
-        # failing it would block CI on every case study that has not declared a window yet
-        # without protecting any registered number.
+            # 预览运行保留警告。该层用于缩减运行后丢弃结果；若在此失败，会阻塞所有尚未声明窗口的案例研究 CI，却不能保护任何已登记值。
         if tier is not ExecutionTier.PREVIEW:
             raise ValueError(
                 f"{study.case_study}: no construction window is declared for treatment "
@@ -1751,11 +1529,9 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
     computation = {
         "label_artifact": {"digest": label_ref.digest, "name": label_ref.name},
         "feature_artifacts": mds.input_lineage["artifacts"],
-        # The panel's own feature list, not the projected load's. The load above asks for the
-        # seven columns the estimand reads; recording those seven here instead would move this
-        # run's identity for a change that reads the same artifacts and computes the same
-        # estimate, re-keying every causal run already registered against the other case
-        # studies. `panel_feature_names` is what the unprojected load would have reported.
+        # 使用面板自身的特征列表，而不是投影加载后的列表。上方加载只请求估计目标读取的 7 列；若在此记录这 7 列，会因为一次读取相同
+        # 产物、计算相同估计值的改动而改变本次运行身份，重新键控其他案例研究中已登记的每一次因果运行。`panel_feature_names` 对应
+        # 未投影加载本会报告的特征列表。
         "feature_names": list(mds.panel_feature_names or mds.feature_names),
         "estimand": {
             "method": "walk_forward_dml",
@@ -1786,13 +1562,10 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
             "block_size": block_size,
             "block_size_basis": block_size_basis,
             "label_buffer_steps": buffer_steps,
-            # The quantity the second-stage HAC bandwidth is sized by, restored here after the
-            # treatment-window work dropped it. It was emitted through e71730e4 and replaced by
-            # label_buffer_steps in e5604dff - not renamed, replaced: these are two different
-            # quantities, and the buffer is the CV gap, which is declared deliberately longer
-            # than the outcome it seals. Both are recorded now because a notebook comparing a
-            # block size against a bandwidth needs to name which scale it means. They coincide
-            # at 1 on crypto_perps_funding, which is why the substitution looked harmless.
+            # 第二阶段 HAC 带宽所依据的量；处理窗口改动曾将它删去，现在在此恢复。该值最初通过 e71730e4 输出，随后在 e5604dff 被
+            # label_buffer_steps 替代——不是重命名，而是替换为另一个量：二者含义不同，且缓冲区是 CV 间隔，其声明值刻意长于它所封存的
+            # 结果预测期。现在同时记录二者，是因为比较区块大小和带宽的笔记本必须明确各自所指的尺度。在 crypto_perps_funding 上二者
+            # 都是 1，这正是此前替换看似无害的原因。
             "label_horizon_steps": outcome_horizon_steps,
             "treatment_window_steps": treatment_window_steps,
             "seed": seed,
@@ -1831,19 +1604,12 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
         n_folds=n_folds,
         embargo=embargo,
         n_placebo=n_placebo,
-        # The block takes the longer of the buffer and the treatment's construction
-        # window; the bandwidth takes the outcome horizon. The block holds fixed the
-        # dependence the permutation must preserve, and there are two sources of it:
-        # the fold structure keeps the overlapping labels clear, which the buffer
-        # measures, and the treatment's own rolling window carries dependence of its
-        # own for as long as it spans. The bandwidth corrects for outcomes that
-        # overlap, and how far one outcome reaches is the horizon. Newey-West is not
-        # monotonic in the bandwidth, so a bandwidth taken from the wrong quantity is
-        # not a known direction of error.
+        # 区块大小取缓冲区和处理变量构造窗口中的较大者；带宽使用结果预测期。区块需要固定置换必须保留的依赖结构，其来源有两项：
+        # 折结构使训练样本与重叠标签保持间隔，该间隔由缓冲区度量；处理变量自身的滚动窗口则会在其覆盖期间产生依赖。带宽用于校正结果重叠，单个结果延伸
+        # 的长度由预测期决定。Newey-West 估计量不会随带宽单调变化，因此使用错误量设定带宽时，偏差方向并不确定。
         #
-        # This is the same number the spec registers above. They are derived once and
-        # passed to both, because a spec that records a block the analysis did not use
-        # is worse than either value alone.
+        # 这与上方 spec 登记的数字一致。两个量只推导一次并分别传递给对应计算，因为 spec 若记录了分析并未使用的区块大小，比单独
+        # 记录其中任一量都更糟。
         block_size=block_size,
         seed=seed,
         horizon=outcome_horizon_steps,
@@ -1855,30 +1621,25 @@ def resolve_causal_request(study: Study, request: dict[str, Any]):
 
 
 def _frozen_fraction(refutation: dict) -> float | None:
-    """The share of treatment rows block permutation could not move, or None.
+    """返回分块置换无法移动的处理变量行占比；无占比时返回 None。
 
-    `run_dml_analysis` computes it on every fit and warns that it must be read alongside
-    the p-value: rows in segments too short to hold two blocks keep their observed values,
-    so the placebo distribution is biased toward p = 1. A refutation that produced too few
-    successful placebos returns an empty dict and there is no fraction to record - None,
-    not 0.0, because zero is the claim that permutation moved every row.
+    `run_dml_analysis` 会在每次拟合时计算该值，并提示应结合 p 值一起阅读：片段过短、无法容纳两个区块的行会保留其观测值，因此
+    安慰剂分布偏向 p = 1。若反驳检验成功安慰剂抽样过少，则返回空字典，没有占比可记录——应返回 None 而不是 0.0，因为 0.0
+    声称置换移动了每一行。
     """
     value = refutation.get("placebo_frozen_fraction")
     return float(value) if value is not None else None
 
 
 def _placebo_draws_json(refutation: dict) -> str | None:
-    """Serialize the placebo draws behind ``refutation_p``, or None when there are none.
+    """序列化用于计算 ``refutation_p`` 的安慰剂抽样值；没有抽样时返回 None。
 
-    ``causal_runs`` stored only the scalars - the p-value and the successful draw count -
-    so the permutation-distribution figure every causal notebook draws had no source in
-    the registry. Each notebook read ``ref.get("placebo_effects", [])`` from an in-memory
-    result, which is populated on the run that fits and empty on every reader afterwards,
-    so the figure rendered blank behind its guard while the prose described it.
+    ``causal_runs`` 过去只存标量——p 值和成功抽样次数——因此每个因果笔记本绘制的置换分布图在注册表中没有数据来源。各笔记本会从
+    内存结果读取 ``ref.get("placebo_effects", [])``；拟合运行时该值有内容，但之后所有读取者拿到的都是空值，因此图表虽有保护条件，
+    仍会显示为空，而正文却在描述它。
 
-    The draws are the evidence for the refutation verdict, not a diagnostic byproduct: a
-    p-value cannot say whether the draws could have rejected at all, and the distribution
-    is what shows a reader the observed effect against what noise produces.
+    抽样值是反驳结论的证据，不是附带诊断信息：p 值不能说明这些抽样是否有能力拒绝原假设；分布图才会向读者展示观测效应相对于噪声
+    所产生效应的位置。
     """
     draws = refutation.get("placebo_effects")
     if not draws:
@@ -1887,15 +1648,11 @@ def _placebo_draws_json(refutation: dict) -> str | None:
 
 
 def _placebo_t_stats_json(refutation: dict) -> str | None:
-    """Serialize the placebo t-statistics, or None when there are none.
+    """序列化安慰剂 t 统计量；没有抽样时返回 None。
 
-    These are the draws ``refutation_p`` is computed on since the t-statistic
-    correction. The thetas serialized above are still worth storing - a
-    reader wants the effect scale - but a figure drawn from them no longer shows the
-    distribution the p-value came from, because permuting the treatment inflates
-    ``var(T_res)`` and shrinks every placebo theta toward zero by arithmetic. Two
-    quantities, two columns; a row carrying thetas and no t-statistics is one whose
-    p-value predates the correction, and that is worth being able to see.
+    t 统计量校正后，``refutation_p`` 根据这些抽样值计算。上方序列化的 theta 仍值得保存——读者需要了解效应尺度——但基于 theta 绘制
+    的图不再展示 p 值所依据的分布，因为置换处理变量会增大 ``var(T_res)``，从而在算术上令所有安慰剂 theta 向零收缩。两种量分别占
+    一列；若某行有 theta 却没有 t 统计量，就说明其 p 值早于这次校正，读者应能识别这一点。
     """
     draws = refutation.get("placebo_t_stats")
     if not draws:
@@ -1933,11 +1690,8 @@ def run_resolved_causal_request(
         if training_hash_from_spec(cached.spec) != causal_hash:
             raise ValueError(f"causal cache conflicts with {causal_hash}")
         if not cached.complete:
-            # Serving it would make the first incomplete fit the last one: every later
-            # run reads this row and nothing recomputes what went missing. Saying which
-            # part is missing is what separates "delete this row and refit" from "the
-            # registry is corrupt", and the usual cause is a refutation whose placebo
-            # refits mostly failed.
+            # 若提供该记录，第一次不完整拟合就会成为最后一次：之后每次运行都会读取此行，且没有任何流程会重新计算缺失部分。说明缺失
+            # 哪一项，才能区分“删除此行并重新拟合”和“注册表已损坏”；常见原因是反驳检验中的安慰剂重新拟合大多失败。
             raise ValueError(
                 f"causal row {causal_hash} is registered but incomplete - "
                 f"n_obs={cached.metrics.get('n_obs')}, "
@@ -1947,14 +1701,9 @@ def run_resolved_causal_request(
                 "Delete the row and re-run; serving it would leave the gap permanent."
             )
         if supersedes is not None:
-            # The declaration has to land even when the fit does not re-run, because
-            # that is the shape of the repair. A registry already holding two
-            # undeclared identities tells the author to re-register the newer one
-            # naming the older; doing so reproduces the same causal_hash, so the cache
-            # answers and the fit is skipped. Returning here without writing would drop
-            # the declaration silently and leave the label unresolvable, with the
-            # notebook reporting success. register_causal_run fills the column
-            # once and validates what it is given.
+            # 即使不重新拟合，也必须写入该声明，因为修复就应采用这种形式。若注册表中已经存在两个未声明的身份，作者应重新登记较新的
+            # 身份并指明较旧身份；这样会得到相同的 causal_hash，因此命中缓存并跳过拟合。若在此返回但不写入声明，就会静默丢弃它，
+            # 使标签仍无法解析，而笔记本却报告成功。register_causal_run 负责填入该列一次，并校验收到的值。
             declare_causal_supersedes(
                 study.case_study,
                 causal_hash,
@@ -1965,20 +1714,14 @@ def run_resolved_causal_request(
             )
         return cached
 
-    # Before the fit, not after it. The registry can already hold a current identity for
-    # this label that this run does not retire, and the write refuses that. Asking now
-    # costs one read and names the hash to declare; asking at the write costs the fit and
-    # every placebo refit first - an hour on a panel of this size, spent to be told
-    # something the registry could have said before the first fold.
+    # 应在拟合前检查，而不是拟合后。注册表中可能已经存在此标签的当前身份，且本次运行没有声明要替代它；写入时会拒绝这种情况。现在
+    # 查询只需读取一次，并能得到应声明的哈希；若等到写入时才发现，就要先完成拟合和每次安慰剂重新拟合——对这种规模的面板耗时一小时，
+    # 最后却只是得知注册表在第一折之前就能告知的信息。
     #
-    # The reason the state arises has changed, and the old wording here said the wrong
-    # one: it read "whenever this module has been edited, since the spec carries a hash of
-    # the whole file". `_causal_source_identity` no longer hashes the module - it returns
-    # the declared `CAUSAL_RUNNER_VERSION` - so an edit to this file moves no identity at
-    # all. What moves them is that integer being raised by hand, and then every
-    # resolver-based fit in every case study moves at once, which makes the pre-fit check
-    # matter more rather than less. `tests/test_causal_prefit_supersedes_check.py` pins it
-    # against the write-time rule, which it calls rather than restates.
+    # 状态出现的原因已改变，此处原有说明有误：它写道“只要编辑了本模块就会出现，因为 spec 保存了整个文件的哈希”。
+    # `_causal_source_identity` 不再对模块求哈希，而是返回声明的 `CAUSAL_RUNNER_VERSION`，因此编辑本文件不会改变任何身份。只有
+    # 手工提高该整数才会改变身份；随后所有案例研究中通过 resolver 执行的拟合都会同时改变，这使拟合前检查更重要，而不是不再重要。
+    # `tests/test_causal_prefit_supersedes_check.py` 会将此逻辑与写入时规则进行比对；测试直接调用该规则，而不是重复陈述它。
     check_causal_supersedes(
         study.case_study,
         causal_hash,
@@ -2020,10 +1763,8 @@ def run_resolved_causal_request(
     register_record(
         study.case_study,
         causal_hash,
-        # The identity this run retires, from the notebook's SUPERSEDES_CAUSAL. A refit
-        # under a changed version of this file produces a second canonical identity for
-        # the same label, and a reader resolves a label to exactly one; register_record
-        # refuses the second without a declaration.
+        # 本次运行要退役的身份，取自笔记本的 SUPERSEDES_CAUSAL。文件版本改变后重新拟合，会为同一标签生成第二个标准身份；读取者对
+        # 一个标签只能解析到一个身份，因此 register_record 会拒绝未声明替代关系的第二个身份。
         supersedes_hash=supersedes,
         label=context.outcome_col,
         treatment=context.treatment_col,
@@ -2033,9 +1774,8 @@ def run_resolved_causal_request(
         n_obs=int(dml["n_obs"]),
         dml_effect=float(dml["theta"]),
         dml_se_hac=float(dml["se_hac"]),
-        # Which estimator that standard error came from. The isfinite guard above means
-        # this path only registers a robust one, but the row could not say which of the
-        # two it was, and a guard is not a record.
+        # 该标准误来自哪种估计器。上方的 isfinite 保护条件意味着此路径只会登记稳健标准误，但记录行仍需说明它来自两种估计器中的
+        # 哪一种；保护条件不能代替记录。
         covariance_type=str(dml["covariance_type"]),
         p_value_hac=float(results["p_value_hac"]),
         naive_effect=float(results["naive_effect"]),
@@ -2044,20 +1784,14 @@ def run_resolved_causal_request(
         refutation_n_successful=int(refutation_n) if refutation_n is not None else None,
         refutation_placebo_json=_placebo_draws_json(refutation),
         refutation_placebo_t_json=_placebo_t_stats_json(refutation),
-        # The share of treatment rows the permutation could not move. The runner warns
-        # that it has to be read alongside the p-value, and that warning fires only when
-        # the fit executes - which on this path is exactly the branch above, where a cache
-        # hit returns without one. Registering it is what lets the cached read answer the
-        # question the fresh run answered in stdout and nowhere else.
+        # 置换无法移动的处理变量行占比。运行器会提示结合 p 值一起阅读该值，而警告只会在拟合执行时触发；在此路径中，恰好如上方
+        # 分支所示，命中缓存时不会触发警告。登记该值后，缓存读取也能回答新运行时只能在 stdout 中得到的这个问题。
         refutation_frozen_fraction=_frozen_fraction(refutation),
         spec_json=canonical_json(spec),
-        # `causal_runs.notebook` says which notebook produced the row, and this path used to
-        # write the module string - which `spec_json.provenance.entry_point` already carries,
-        # and which every causal notebook shares. `us_firm_characteristics` shows the result:
-        # three rows under `09_causal_dml` from `register_causal_run`'s direct callers and
-        # three under `case_studies.utils.causal` from this one, one notebook answering as two
-        # populations. NULL when the request names no notebook, because a wrong name is worse
-        # than none. A column, not part of the spec, so it cannot move `causal_hash`.
+        # `causal_runs.notebook` 表示生成该行的笔记本；此路径过去写入模块字符串，而 `spec_json.provenance.entry_point` 已包含该值，
+        # 且所有因果笔记本共用该模块。`us_firm_characteristics` 的记录展示了结果：`register_causal_run` 的直接调用方在
+        # `09_causal_dml` 下登记了 3 行，此路径又在 `case_studies.utils.causal` 下登记了 3 行，同一个笔记本因此显示为两个样本群体。
+        # 请求未指定笔记本时写 NULL，因为错误名称比没有名称更糟。该值属于普通列，不属于 spec，因此不会改变 `causal_hash`。
         notebook=(spec.get("provenance") or {}).get("notebook_path"),
         started_at=results.get("started_at"),
         elapsed_s=results.get("elapsed_s"),
@@ -2071,7 +1805,7 @@ def run_resolved_causal_request(
 
 
 # ---------------------------------------------------------------------------
-# Registry integration
+# 注册表集成
 # ---------------------------------------------------------------------------
 
 
@@ -2100,21 +1834,16 @@ def register_causal_run(
     elapsed_s: float | None = None,
     supersedes_hash: str | None = None,
 ) -> str:
-    """Register a causal DML run in the dedicated `causal_runs` table.
+    """将一次因果 DML 运行登记到专用的 `causal_runs` 表。
 
-    Causal DML estimates a treatment effect rather than a cross-sectional
-    score, so it lives in its own table, distinct from `training_runs`,
-    `prediction_sets`, and `prediction_metrics` which serve predictive
-    families. The `predictions` argument (per-row residuals + ATE) is
-    accepted for backward compatibility but no longer persisted: it has
-    no downstream readers, and re-running the case study notebook is the
-    canonical way to regenerate diagnostics.
+    因果 DML 估计处理效应，而不是横截面评分，因此单独存放在自己的表中，与预测类任务使用的 `training_runs`、`prediction_sets` 和
+    `prediction_metrics` 区分开。为保持向后兼容仍接受 `predictions` 参数（逐行残差 + ATE），但不再持久化：下游没有读取者，
+    重新运行案例研究笔记本才是重新生成诊断结果的标准方式。
     """
     import json
 
-    # Alias the registration helper to avoid shadowing this wrapper's own name.
-    # a future refactor that hoists this import to module level would otherwise
-    # turn the call below into infinite recursion.
+    # 为登记辅助函数设置别名，避免与本包装器同名。
+    # 否则，未来若将此导入提升到模块级，下面的调用会变成无限递归。
     from case_studies.utils.registry.registration import (
         register_causal_run as _register_causal_run,
     )
@@ -2147,27 +1876,19 @@ def register_causal_run(
     if development_end is not None:
         causal_params["development_end"] = development_end
 
-    # NOTE: this spec carries no `identity_version`, and `current_causal_identities` skips
-    # every row that lacks one. A run registered through this wrapper therefore lands in
-    # `causal_runs` and resolves to nothing - the label's current identity set comes back
-    # empty, and the notebook that reads it shows no result rather than an error.
+    # 注意：此 spec 不包含 `identity_version`，而 `current_causal_identities` 会跳过所有缺少该字段的记录。因此，通过此包装器登记的运行
+    # 虽然写入了 `causal_runs`，但无法解析到任何内容——该标签的当前身份集合为空，读取它的笔记本只是不显示结果，不会报错。
     #
-    # It cannot be fixed by stamping version 3 here: `project_training_identity` refuses a
-    # version-3 identity whose payload is not `ml4t.resolved-spec/v1`, which only
-    # `resolve_causal_request` produces. The fix is per notebook, converting it to the
-    # resolver, and `tests/test_causal_rows_are_resolvable.py` names the ones still to go.
+    # 不能在此处直接标记版本 3 来修复：`project_training_identity` 会拒绝 payload 不是 `ml4t.resolved-spec/v1` 的版本 3 身份，
+    # 而只有 `resolve_causal_request` 会生成这种 payload。应逐个将笔记本改为使用该 resolver；尚未迁移的笔记本列在
+    # `tests/test_causal_rows_are_resolvable.py` 中。
     #
-    # Measured across the nine registries on 2026-08-25: crypto 2/2 rows visible, cme 6/6
-    # and fx 3/3, all resolver-written; us_firm 0/3 and etfs 0/1, both wrapper-written.
-    # sp500_options' single row IS visible, but it was written before that notebook moved
-    # to this wrapper, so the row describes a path the notebook no longer takes and its
-    # next run registers an invisible one. Five notebooks call this; do not delete it when
-    # the first two convert.
+    # 2026-08-25 对九个注册表的实测：crypto 的 2/2 行可见，cme 的 6/6 行和 fx 的 3/3 行均由 resolver 写入；us_firm 的 0/3 行
+    # 和 etfs 的 0/1 行均由包装器写入。sp500_options 的 1 行确实可见，但它是在该笔记本迁移到此包装器之前写入的，因此记录描述的是
+    # 笔记本已不再采用的路径，而下一次运行会登记一条不可见记录。共有 5 个笔记本调用此函数；前两个完成迁移后，也不要删除它。
 
-    # The preset name was a literal here while `case_studies/config/dml/` held one file.
-    # A case study that declares a different preset would otherwise record a spec naming a
-    # configuration it did not run, and no consumer could select its run by name. The default
-    # keeps the identity of every case study still on the shared preset unchanged.
+    # `case_studies/config/dml/` 仅有一个文件时，预设名称在此处是字面值。否则，声明其他预设的案例研究会记录一个命名了未实际运行配置的
+    # spec，导致任何调用方都无法按名称选择该运行。默认值使所有仍使用共享预设的案例研究保持身份不变。
     spec = build_training_spec(
         "causal_dml",
         config_name,
@@ -2177,9 +1898,7 @@ def register_causal_run(
     )
     causal_hash = training_hash_from_spec(spec)
 
-    # Preserve NULLs for unknown p-values rather than silently coercing them
-    # to 1.0. A HAC p-value that underflows to exactly 0.0 is a strongly
-    # significant result, and ``or 1.0`` would flip its meaning.
+    # 未知 p 值应保留为 NULL，而不是静默转换成 1.0。HAC p 值若下溢为恰好 0.0，表示结果高度显著；使用 ``or 1.0`` 会颠倒其含义。
     p_value_hac = results.get("p_value_hac")
     refutation_p = ref.get("empirical_p")
     refutation_n = ref.get("n_successful")
@@ -2210,10 +1929,8 @@ def register_causal_run(
         notebook=notebook,
         started_at=started_at or results.get("started_at"),
         elapsed_s=elapsed_s if elapsed_s is not None else results.get("elapsed_s"),
-        # The causal identity this run retires. A refit produces a second canonical
-        # identity for the same label and `CausalResult.one` resolves a label to exactly
-        # one, so the chain is declared here rather than guessed from `created_at`.
-        # Notebooks pass their SUPERSEDES_CAUSAL parameter through.
+        # 本次运行要退役的因果身份。重新拟合会为同一标签生成第二个标准身份，而 `CausalResult.one` 对一个标签只会解析出一个身份，
+        # 因此应在此显式声明替代链，而不是根据 `created_at` 猜测。笔记本会传入自己的 SUPERSEDES_CAUSAL 参数。
         supersedes_hash=supersedes_hash,
         case_dir=case_dir,
     )

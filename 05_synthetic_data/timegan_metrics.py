@@ -1,35 +1,34 @@
-"""
-TimeGAN Evaluation Metrics
+"""TimeGAN 评估指标。
 
-Implements the evaluation protocol from:
+实现以下论文提出的评估协议：
 Yoon, J., Jarrett, D., & van der Schaar, M. (2019).
 "Time-series Generative Adversarial Networks." NeurIPS 2019.
 
-Also used for GT-GAN evaluation (same metrics apply to GRU-ODE generators).
+该协议也用于 GT-GAN，因为同一组指标适用于 GRU-ODE 生成器。
 
-Paper Section 5.2 specifies:
-1. Predictive Score: Train post-hoc RNN to predict next step
-   - Train on synthetic, test on real (TSTR with MAE)
-   - Lower MAE = better utility
+论文第 5.2 节规定：
 
-2. Discriminative Score: Train post-hoc RNN classifier
-   - Binary: distinguish real vs synthetic
-   - Lower accuracy = better fidelity (harder to tell apart)
+1. 预测得分：训练事后 RNN 预测下一时点。
+   - 在合成数据上训练、真实数据上测试，即采用 MAE 的 TSTR；
+   - MAE 越低，合成数据的预测效用越高。
 
-Two evaluation modes:
+2. 判别得分：训练事后 RNN 二分类器区分真实与合成序列。
+   - 准确率越低，两类序列越难区分，保真度越高。
 
-1. **Yoon Mode** (compute_predictive_score_yoon):
-   - Matches official TimeGAN repo
-   - Predicts ONLY the last feature using other features as input
-   - GRU with sigmoid output (expects [0,1] normalized data)
-   - Reports raw MAE
+本模块提供两种评估模式：
 
-2. **Comprehensive Mode** (compute_predictive_score):
-   - Predicts ALL features
-   - Compares TSTR vs TRTR baseline
-   - Reports MAE ratio
+1. **Yoon 模式**（compute_predictive_score_yoon）：
+   - 与 TimeGAN 官方仓库一致；
+   - 以其他特征为输入，只预测最后一个特征；
+   - 使用 sigmoid 输出的 GRU，要求数据标准化到 [0, 1]；
+   - 报告原始 MAE。
 
-Reference: [ref:NCTZ79FF] TimeGAN
+2. **完整模式**（compute_predictive_score）：
+   - 预测全部特征；
+   - 比较 TSTR 与 TRTR 基准；
+   - 报告 MAE 比率。
+
+参考文献：[ref:NCTZ79FF] TimeGAN。
 """
 
 from __future__ import annotations
@@ -44,24 +43,22 @@ from sklearn.metrics import accuracy_score, roc_auc_score
 from torch.utils.data import DataLoader, TensorDataset
 from tqdm import tqdm
 
-# Progress bars write to stderr, and papermill captures every redraw as a separate
-# output: one training run left several thousand of them in the committed notebook.
-# `verbose` still controls the informative stdout prints, which are worth keeping.
-# Set this True in an interactive session to watch a long run.
+# 进度条会写入 stderr，papermill 会把每次重绘都记录为单独输出；一次训练曾在已提交 Notebook 中留下数千条此类输出。
+# `verbose` 仍控制有用的 stdout 打印，这些输出值得保留。
+# 在交互式会话中将此项设为 True，可观察长时间运行。
 PROGRESS_BARS = False
 
 
 class PostHocLSTMPredictor(nn.Module):
-    """
-    2-layer LSTM for next-step prediction per TimeGAN paper.
+    """TimeGAN 论文采用的两层 LSTM 下一时点预测器。
 
-    Architecture (Section 5.2):
-    - Input: sequences of shape (batch, seq_len, n_features)
-    - 2 LSTM layers with hidden_dim units
-    - Dense output layer to n_features
-    - Predicts next timestep given previous timesteps
+    架构（第 5.2 节）：
+    - 输入：形状为 (batch, seq_len, n_features) 的序列
+    - 两层 LSTM，每层含 hidden_dim 个单元
+    - 全连接输出层，输出 n_features 个特征
+    - 根据历史时点预测下一时点
 
-    Used for computing predictive score (TSTR with MAE).
+    用于计算预测得分（采用 MAE 的 TSTR）。
     """
 
     def __init__(self, input_dim: int, hidden_dim: int = 128, num_layers: int = 2):
@@ -76,30 +73,28 @@ class PostHocLSTMPredictor(nn.Module):
         self.fc = nn.Linear(hidden_dim, input_dim)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Forward pass.
+        """执行前向传播。
 
-        Args:
-            x: Input sequences (batch, seq_len, n_features)
+        参数：
+            x：输入序列，形状为 (batch, seq_len, n_features)。
 
-        Returns:
-            Predictions for next timestep at each position (batch, seq_len, n_features)
+        返回：
+            各位置的下一时点预测，形状为 (batch, seq_len, n_features)。
         """
         h, _ = self.lstm(x)
         return self.fc(h)
 
 
 class PostHocLSTMDiscriminator(nn.Module):
-    """
-    2-layer LSTM classifier for discriminative score per TimeGAN paper.
+    """TimeGAN 论文用于判别得分的两层 LSTM 分类器。
 
-    Architecture (Section 5.2):
-    - Input: sequences of shape (batch, seq_len, n_features)
-    - 2 LSTM layers with hidden_dim units
-    - Dense output layer to 1 (sigmoid for binary classification)
-    - Classifies sequences as real (1) or synthetic (0)
+    架构（第 5.2 节）：
+    - 输入：形状为 (batch, seq_len, n_features) 的序列
+    - 两层 LSTM，每层含 hidden_dim 个单元
+    - 全连接输出层，输出一个值，并经 sigmoid 进行二分类
+    - 将真实序列分类为 1，合成序列分类为 0
 
-    Used for computing discriminative score (lower accuracy = better fidelity).
+    用于计算判别得分；分类准确率越低，合成数据保真度越高。
     """
 
     def __init__(self, input_dim: int, hidden_dim: int = 128, num_layers: int = 2):
@@ -114,66 +109,62 @@ class PostHocLSTMDiscriminator(nn.Module):
         self.fc = nn.Linear(hidden_dim, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Forward pass.
+        """执行前向传播。
 
-        Args:
-            x: Input sequences (batch, seq_len, n_features)
+        参数：
+            x：输入序列，形状为 (batch, seq_len, n_features)。
 
-        Returns:
-            Logits for real/fake classification (batch, 1)
+        返回：
+            真实/合成分类 logit，形状为 (batch, 1)。
         """
         h, _ = self.lstm(x)
-        # Use last hidden state for classification
+        # 使用最后一个隐藏状态进行分类
         return self.fc(h[:, -1, :])
 
 
 class GRUPredictor(nn.Module):
-    """
-    GRU predictor matching official TimeGAN repo.
+    """与 TimeGAN 官方仓库一致的 GRU 预测器。
 
-    Architecture:
-    - GRU (not LSTM)
+    架构：
+    - 使用 GRU，而不是 LSTM
     - hidden_dim = dim // 2
-    - Sigmoid output (expects [0, 1] normalized data)
-    - Predicts last feature using other features
+    - 输出经 sigmoid 变换，要求数据标准化到 [0, 1]
+    - 以其他特征为输入，预测最后一个特征
     """
 
     def __init__(self, input_dim: int, hidden_dim: int | None = None):
         super().__init__()
-        # Paper: hidden_dim = int(dim/2) where dim is total features
+        # 论文设定 hidden_dim = int(dim/2)，其中 dim 为特征总数
         if hidden_dim is None:
             hidden_dim = max(input_dim // 2, 4)
         self.gru = nn.GRU(
             input_dim,
             hidden_dim,
-            num_layers=1,  # Paper uses single layer
+            num_layers=1,  # 论文采用单层 GRU
             batch_first=True,
             bidirectional=False,
         )
         self.fc = nn.Linear(hidden_dim, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Forward pass.
+        """执行前向传播。
 
-        Args:
-            x: Input sequences (batch, seq_len, n_features-1)
-               Note: Last feature already excluded by caller
+        参数：
+            x：输入序列，形状为 (batch, seq_len, n_features-1)
+              注意：调用方已排除最后一个特征
 
-        Returns:
-            Predictions for last feature (batch, seq_len, 1) with sigmoid
+        返回：
+            经 sigmoid 变换的最后一个特征预测，形状为 (batch, seq_len, 1)。
         """
         h, _ = self.gru(x)
         return torch.sigmoid(self.fc(h))
 
 
 class GRUDiscriminator(nn.Module):
-    """
-    GRU discriminator for TimeGAN evaluation.
+    """用于 TimeGAN 评估的 GRU 判别器。
 
-    Architecture: GRU with hidden_dim = input_dim // 2, single layer.
-    Reports |accuracy - 0.5| where 0.0 = indistinguishable, 0.5 = trivially separable.
+    架构为单层 GRU，hidden_dim = input_dim // 2。
+    指标报告 |accuracy - 0.5|：0.0 表示无法区分，0.5 表示可轻易区分。
     """
 
     def __init__(self, input_dim: int, hidden_dim: int | None = None):
@@ -198,27 +189,26 @@ def compute_predictive_score_yoon(
     quick_test: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
-    """
-    Compute predictive score per Yoon et al. (2019).
+    """按 Yoon 等（2019）计算预测得分。
 
-    Replicates metrics/predictive_metrics.py from official repo.
+    复现官方仓库的 metrics/predictive_metrics.py。
 
-    Methodology:
-    - Predicts ONLY the last feature using other features
-    - GRU with sigmoid output (expects [0,1] normalized data)
-    - Reports raw MAE (no baseline comparison)
+    方法：
+    - 只用其他特征预测最后一个特征；
+    - 使用 sigmoid 输出的 GRU，要求数据标准化到 [0, 1]；
+    - 报告原始 MAE，不与基准比较。
 
-    Args:
-        synthetic: Synthetic sequences (n_samples, seq_len, n_features)
-        real: Real sequences for evaluation (same shape)
-        iterations: Training iterations (default: 5000)
-        batch_size: Batch size (default: 128)
-        device: 'cuda' or 'cpu' (auto-detected if None)
-        quick_test: If True, reduce iterations for testing
-        verbose: Print progress
+    参数：
+        synthetic：合成序列，形状为 (n_samples, seq_len, n_features)。
+        real：用于评估的真实序列，形状相同。
+        iterations：训练迭代次数，默认 5000。
+        batch_size：批次大小，默认 128。
+        device：'cuda' 或 'cpu'；为 None 时自动检测。
+        quick_test：为 True 时减少测试迭代次数。
+        verbose：是否打印进度。
 
-    Returns:
-        dict with mae, feature_idx, model
+    返回：
+        含 mae、feature_idx 与 model 的字典。
     """
     if quick_test:
         iterations = min(100, iterations)
@@ -229,7 +219,7 @@ def compute_predictive_score_yoon(
     device = torch.device(device)
     n_features = synthetic.shape[-1]
 
-    # Check if data appears to be normalized to [0, 1]
+    # 检查数据是否已标准化到 [0, 1]
     data_min, data_max = synthetic.min(), synthetic.max()
     if data_min < -0.1 or data_max > 1.1:
         if verbose:
@@ -245,27 +235,26 @@ def compute_predictive_score_yoon(
     hidden_dim = max(n_features // 2, 4)
     model = GRUPredictor(n_features - 1, hidden_dim).to(device)
     optimizer = optim.Adam(model.parameters())
-    criterion = nn.L1Loss()  # MAE loss
+    criterion = nn.L1Loss()  # MAE 损失
 
-    # Prepare training data from synthetic
-    # X: all features except last, for all timesteps except last
-    # Y: last feature only, shifted by 1 (next-step prediction)
+    # 从合成数据构造训练样本。X 取除最后一个特征外的全部特征，并去掉最后时点；
+    # Y 只取最后一个特征并向前错位一格，用于下一时点预测。
     def prepare_paper_data(data: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
-        """Prepare X and Y per paper's methodology."""
-        # X: [:-1, :(dim-1)] - all but last timestep, all but last feature
+        """按论文方法构造 X 与 Y。"""
+        # X: [:-1, :(dim-1)]，排除最后时点和最后一个特征
         X = torch.tensor(data[:, :-1, :-1], dtype=torch.float32)
-        # Y: [1:, (dim-1)] - shifted by 1, only last feature
+        # Y: [1:, (dim-1)]，向前错位一格且只保留最后一个特征
         Y = torch.tensor(data[:, 1:, -1:], dtype=torch.float32)
         return X, Y
 
     X_train, Y_train = prepare_paper_data(synthetic)
     n_train = len(X_train)
 
-    # Training loop (iteration-based, not epoch-based)
+    # 按迭代次数而非训练轮次运行训练循环
     model.train()
     iterator = tqdm(range(iterations), desc="Yoon Predictive", disable=not PROGRESS_BARS)
     for _ in iterator:
-        # Random mini-batch (paper's approach)
+        # 按论文方法随机抽取小批次
         idx = np.random.permutation(n_train)[:batch_size]
         X_batch = X_train[idx].to(device)
         Y_batch = Y_train[idx].to(device)
@@ -279,7 +268,7 @@ def compute_predictive_score_yoon(
         if verbose:
             iterator.set_postfix(loss=loss.item())
 
-    # Evaluate on real data
+    # 在真实数据上评估
     model.eval()
     X_real, Y_real = prepare_paper_data(real)
     X_real = X_real.to(device)
@@ -310,23 +299,22 @@ def compute_discriminative_score_yoon(
     quick_test: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
-    """
-    Compute discriminative score per Yoon et al. (2019).
+    """按 Yoon 等（2019）计算判别得分。
 
-    Metric: |accuracy - 0.5| where 0.0 = indistinguishable, 0.5 = trivially separable.
-    Data should be MinMax normalized to [0, 1].
+    指标：|accuracy - 0.5|；0.0 表示无法区分，0.5 表示可轻易区分。
+    数据应通过 MinMax 标准化到 [0, 1]。
 
-    Args:
-        real: Real sequences (n_samples, seq_len, n_features)
-        synthetic: Synthetic sequences (same shape)
-        iterations: Training iterations (default: 2000)
-        batch_size: Batch size (default: 128)
-        device: 'cuda' or 'cpu' (auto-detected if None)
-        quick_test: If True, reduce iterations for testing
-        verbose: Print progress
+    参数：
+        real：真实序列，形状为 (n_samples, seq_len, n_features)。
+        synthetic：形状相同的合成序列。
+        iterations：训练迭代次数，默认 2000。
+        batch_size：批次大小，默认 128。
+        device：'cuda' 或 'cpu'；为 None 时自动检测。
+        quick_test：为 True 时减少测试迭代次数。
+        verbose：是否打印进度。
 
-    Returns:
-        dict with score, accuracy, model
+    返回：
+        含 score、accuracy 与 model 的字典。
     """
     if quick_test:
         iterations = min(100, iterations)
@@ -337,7 +325,7 @@ def compute_discriminative_score_yoon(
     device = torch.device(device)
     n_features = real.shape[-1]
 
-    # Warn if data not normalized
+    # 数据未标准化时发出警告
     data_min, data_max = real.min(), real.max()
     if (data_min < -0.1 or data_max > 1.1) and verbose:
         print(f"WARNING: Data range [{data_min:.2f}, {data_max:.2f}] - expected [0, 1]")
@@ -347,12 +335,12 @@ def compute_discriminative_score_yoon(
     optimizer = optim.Adam(model.parameters())
     criterion = nn.BCEWithLogitsLoss()
 
-    # Balance and combine datasets
+    # 平衡并合并两类数据集
     n_samples = min(len(real), len(synthetic))
     X = np.concatenate([real[:n_samples], synthetic[:n_samples]], axis=0)
     y = np.array([1] * n_samples + [0] * n_samples)
 
-    # Shuffle and split 70/30
+    # 随机打乱后按 70/30 切分
     indices = np.random.permutation(len(X))
     X, y = X[indices], y[indices]
     n_train = int(0.7 * len(X))
@@ -363,7 +351,7 @@ def compute_discriminative_score_yoon(
     y_train_t = torch.tensor(y_train, dtype=torch.float32).unsqueeze(1)
     X_test_t = torch.tensor(X_test, dtype=torch.float32)
 
-    # Training (iteration-based)
+    # 按迭代次数训练
     model.train()
     iterator = tqdm(range(iterations), desc="Discriminator", disable=not PROGRESS_BARS)
     for _ in iterator:
@@ -376,7 +364,7 @@ def compute_discriminative_score_yoon(
         loss.backward()
         optimizer.step()
 
-    # Evaluation
+    # 评估
     model.eval()
     with torch.no_grad():
         probs = torch.sigmoid(model(X_test_t.to(device))).cpu().numpy().flatten()
@@ -403,40 +391,38 @@ def compute_predictive_score(
     quick_test: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
-    """
-    Compute predictive score per TimeGAN paper (Section 5.2).
+    """按 TimeGAN 论文第 5.2 节计算预测得分。
 
-    Protocol:
-    1. Train LSTM predictor on SYNTHETIC data to predict next timestep
-    2. Evaluate on REAL holdout data using MAE
-    3. Compare to TRTR baseline (train on real, test on real)
+    评估协议：
+    1. 在合成数据上训练 LSTM 预测器，预测下一时点；
+    2. 在真实留出数据上用 MAE 评估；
+    3. 与 TRTR 基准比较，即在真实数据上训练并测试。
 
-    The ratio TSTR_MAE / TRTR_MAE indicates utility:
-    - Ratio ~1.0: Synthetic data preserves predictive patterns
-    - Ratio >> 1.0: Synthetic data lost temporal structure
+    比率 TSTR_MAE / TRTR_MAE 衡量合成数据的效用：
+    - 比率约为 1.0：合成数据保留了预测模式；
+    - 比率远大于 1.0：合成数据丢失了时间结构。
 
-    IMPORTANT: Data is normalized per-feature before evaluation to prevent
-    high-variance features (e.g., volume) from dominating the MAE calculation.
+    重要：评估前按特征分别标准化，防止成交量等高方差特征主导 MAE 计算。
 
-    Args:
-        synthetic: Synthetic sequences (n_samples, seq_len, n_features)
-        real_holdout: Real holdout sequences (never seen by generator)
-        hidden_dim: LSTM hidden dimension (paper: 128)
-        num_layers: Number of LSTM layers (paper: 2)
-        epochs: Training epochs
-        batch_size: Batch size
-        learning_rate: Learning rate
-        device: 'cuda' or 'cpu' (auto-detected if None)
-        quick_test: If True, reduce epochs for faster testing
-        verbose: Print progress
+    参数：
+        synthetic：合成序列，形状为 (n_samples, seq_len, n_features)。
+        real_holdout：生成器从未见过的真实留出序列。
+        hidden_dim：LSTM 隐藏维度（论文取 128）。
+        num_layers：LSTM 层数（论文取 2）。
+        epochs：训练轮数。
+        batch_size：批次大小。
+        learning_rate：学习率。
+        device：'cuda' 或 'cpu'；为 None 时自动检测。
+        quick_test：为 True 时减少训练轮数，加快测试。
+        verbose：是否打印进度。
 
-    Returns:
-        dict with:
-        - mae_tstr: MAE when trained on synthetic, tested on real (normalized)
-        - mae_trtr: MAE when trained on real, tested on real (baseline, normalized)
-        - ratio: mae_tstr / mae_trtr (lower is better, 1.0 = perfect)
-        - model_tstr: Trained TSTR model
-        - model_trtr: Trained TRTR model
+    返回：
+        含以下键的字典：
+        - mae_tstr：在合成数据上训练、在真实数据上测试所得的 MAE（标准化后）；
+        - mae_trtr：在真实数据上训练并测试所得的 MAE 基准（标准化后）；
+        - ratio：mae_tstr / mae_trtr，越低越好，1.0 表示完美；
+        - model_tstr：训练后的 TSTR 模型；
+        - model_trtr：训练后的 TRTR 模型。
     """
     if quick_test:
         epochs = min(10, epochs)
@@ -447,8 +433,7 @@ def compute_predictive_score(
     device = torch.device(device)
     n_features = synthetic.shape[-1]
 
-    # Normalize data per-feature to ensure equal contribution to MAE
-    # Compute mean/std from real holdout (the evaluation target)
+    # 按特征标准化，使各特征对 MAE 的贡献可比；均值与标准差由评估目标真实留出集估计
     holdout_flat = real_holdout.reshape(-1, n_features)
     feat_mean = holdout_flat.mean(axis=0, keepdims=True)
     feat_std = holdout_flat.std(axis=0, keepdims=True) + 1e-8
@@ -458,18 +443,18 @@ def compute_predictive_score(
         print(f"  Feature means: {feat_mean.flatten()[:3]}... (showing first 3)")
         print(f"  Feature stds:  {feat_std.flatten()[:3]}... (showing first 3)")
 
-    # Normalize all data using holdout statistics
+    # 使用留出集统计量标准化全部数据
     synthetic_norm = (synthetic - feat_mean) / feat_std
     real_holdout_norm = (real_holdout - feat_mean) / feat_std
 
-    # Split real holdout into train (for TRTR) and test
+    # 将真实留出集切分为 TRTR 训练集与测试集
     n_holdout = len(real_holdout_norm)
     n_train_real = int(0.7 * n_holdout)
     real_train = real_holdout_norm[:n_train_real]
     real_test = real_holdout_norm[n_train_real:]
 
     def prepare_prediction_data(sequences: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
-        """Prepare X (all but last timestep) and Y (shifted by 1)."""
+        """构造排除最后时点的 X，以及向前错位一格的 Y。"""
         X = torch.tensor(sequences[:, :-1, :], dtype=torch.float32)
         Y = torch.tensor(sequences[:, 1:, :], dtype=torch.float32)
         return X, Y
@@ -479,10 +464,10 @@ def compute_predictive_score(
         n_epochs: int,
         desc: str,
     ) -> PostHocLSTMPredictor:
-        """Train LSTM predictor on given data."""
+        """在给定数据上训练 LSTM 预测器。"""
         model = PostHocLSTMPredictor(n_features, hidden_dim, num_layers).to(device)
         optimizer = optim.Adam(model.parameters(), lr=learning_rate)
-        criterion = nn.L1Loss()  # MAE loss
+        criterion = nn.L1Loss()  # MAE 损失
 
         X_train, Y_train = prepare_prediction_data(train_data)
         dataset = TensorDataset(X_train, Y_train)
@@ -509,7 +494,7 @@ def compute_predictive_score(
         return model
 
     def evaluate_predictor(model: PostHocLSTMPredictor, test_data: np.ndarray) -> float:
-        """Evaluate MAE on test data."""
+        """在测试数据上评估 MAE。"""
         model.eval()
         X_test, Y_test = prepare_prediction_data(test_data)
         X_test, Y_test = X_test.to(device), Y_test.to(device)
@@ -520,15 +505,15 @@ def compute_predictive_score(
 
         return mae
 
-    # TSTR: Train on Synthetic (normalized), Test on Real (normalized)
+    # TSTR：在标准化合成数据上训练，在标准化真实数据上测试
     model_tstr = train_predictor(synthetic_norm, epochs, "TSTR Predictor")
     mae_tstr = evaluate_predictor(model_tstr, real_test)
 
-    # TRTR: Train on Real, Test on Real (baseline)
+    # TRTR：在真实数据上训练并测试，作为基准
     model_trtr = train_predictor(real_train, epochs, "TRTR Predictor")
     mae_trtr = evaluate_predictor(model_trtr, real_test)
 
-    # Compute ratio
+    # 计算 TSTR/TRTR 比率
     ratio = mae_tstr / mae_trtr if mae_trtr > 0 else float("inf")
 
     if verbose:
@@ -564,35 +549,34 @@ def compute_discriminative_score(
     quick_test: bool = False,
     verbose: bool = True,
 ) -> dict[str, Any]:
-    """
-    Compute discriminative score per TimeGAN paper (Section 5.2).
+    """按 TimeGAN 论文第 5.2 节计算判别得分。
 
-    Protocol:
-    1. Train LSTM classifier to distinguish real vs synthetic
-    2. Evaluate accuracy on held-out test set
-    3. Lower accuracy = better fidelity (harder to tell apart)
+    评估协议：
+    1. 训练 LSTM 分类器区分真实与合成序列；
+    2. 在留出测试集上评估准确率；
+    3. 准确率越低，两类数据越难区分，保真度越高。
 
-    Target: Accuracy ~50% = indistinguishable
-    Good: Accuracy < 70%
-    Poor: Accuracy > 85%
+    目标：准确率约为 50%，即无法区分。
+    较好：准确率低于 70%。
+    较差：准确率高于 85%。
 
-    Args:
-        real: Real sequences (n_samples, seq_len, n_features)
-        synthetic: Synthetic sequences (same shape)
-        hidden_dim: LSTM hidden dimension (paper: 128)
-        num_layers: Number of LSTM layers (paper: 2)
-        epochs: Training epochs
-        batch_size: Batch size
-        learning_rate: Learning rate
-        device: 'cuda' or 'cpu' (auto-detected if None)
-        quick_test: If True, reduce epochs for faster testing
-        verbose: Print progress
+    参数：
+        real：真实序列，形状为 (n_samples, seq_len, n_features)。
+        synthetic：形状相同的合成序列。
+        hidden_dim：LSTM 隐藏维度（论文取 128）。
+        num_layers：LSTM 层数（论文取 2）。
+        epochs：训练轮数。
+        batch_size：批次大小。
+        learning_rate：学习率。
+        device：'cuda' 或 'cpu'；为 None 时自动检测。
+        quick_test：为 True 时减少训练轮数，加快测试。
+        verbose：是否打印进度。
 
-    Returns:
-        dict with:
-        - accuracy: Classification accuracy (lower = better fidelity)
-        - auc: ROC AUC score
-        - model: Trained discriminator
+    返回：
+        含以下键的字典：
+        - accuracy：分类准确率，越低表示保真度越高；
+        - auc：ROC AUC 得分；
+        - model：训练后的判别器。
     """
     if quick_test:
         epochs = min(10, epochs)
@@ -603,7 +587,7 @@ def compute_discriminative_score(
     device = torch.device(device)
     n_features = real.shape[-1]
 
-    # Normalize data per-feature (using real data statistics)
+    # 使用真实数据统计量按特征标准化
     real_flat = real.reshape(-1, n_features)
     feat_mean = real_flat.mean(axis=0, keepdims=True)
     feat_std = real_flat.std(axis=0, keepdims=True) + 1e-8
@@ -611,18 +595,17 @@ def compute_discriminative_score(
     real_norm = (real - feat_mean) / feat_std
     synth_norm = (synthetic - feat_mean) / feat_std
 
-    # Balance dataset sizes
+    # 平衡两类数据集规模
     n_samples = min(len(real_norm), len(synth_norm))
     real_subset = real_norm[:n_samples]
     synth_subset = synth_norm[:n_samples]
 
-    # Fixed sequential split (80/20) - matches benchmark methodology
-    # This ensures temporal consistency: test set has most recent data from both
+    # 按时间顺序固定切分 80/20，与基准方法一致；测试集包含两类数据的近期样本
     n_train = int(0.8 * n_samples)
     train_idx = np.arange(n_train)
     test_idx = np.arange(n_train, n_samples)
 
-    # Stack real and synthetic for train/test separately
+    # 分别为训练集和测试集堆叠真实与合成序列
     X_train = np.concatenate([real_subset[train_idx], synth_subset[train_idx]], axis=0)
     X_test = np.concatenate([real_subset[test_idx], synth_subset[test_idx]], axis=0)
 
@@ -631,22 +614,22 @@ def compute_discriminative_score(
     y_train = np.concatenate([np.ones(n_train_samples), np.zeros(n_train_samples)])
     y_test = np.concatenate([np.ones(n_test_samples), np.zeros(n_test_samples)])
 
-    # Convert to tensors
+    # 转换为张量
     X_train_t = torch.tensor(X_train, dtype=torch.float32)
     y_train_t = torch.tensor(y_train, dtype=torch.float32).unsqueeze(1)
     X_test_t = torch.tensor(X_test, dtype=torch.float32)
     y_test_t = torch.tensor(y_test, dtype=torch.float32).unsqueeze(1)
 
-    # Create data loader
+    # 创建数据加载器
     train_dataset = TensorDataset(X_train_t, y_train_t)
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
 
-    # Initialize model
+    # 初始化模型
     model = PostHocLSTMDiscriminator(n_features, hidden_dim, num_layers).to(device)
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
     criterion = nn.BCEWithLogitsLoss()
 
-    # Training loop
+    # 训练循环
     model.train()
     iterator = tqdm(range(epochs), desc="Discriminator", disable=not PROGRESS_BARS)
     for _ in iterator:
@@ -665,7 +648,7 @@ def compute_discriminative_score(
         if verbose:
             iterator.set_postfix(loss=epoch_loss / len(train_loader))
 
-    # Evaluation
+    # 评估
     model.eval()
     X_test_t = X_test_t.to(device)
 
@@ -714,30 +697,29 @@ def run_timegan_evaluation(
     verbose: bool = True,
     include_yoon: bool = True,
 ) -> dict[str, Any]:
-    """
-    Run complete TimeGAN evaluation suite.
+    """运行完整的 TimeGAN 评估套件。
 
-    Combines:
-    1. Yoon predictive score (optional): Last-feature prediction
-    2. Comprehensive predictive score: All-feature TSTR with baseline
-    3. Discriminative score
+    套件组合以下评估：
+    1. 可选的 Yoon 预测得分：预测最后一个特征；
+    2. 完整预测得分：全特征 TSTR，并与基准比较；
+    3. 判别得分。
 
-    Args:
-        synthetic: Synthetic sequences from generator
-        real_train: Real sequences for discriminative training
-        real_holdout: Real sequences for predictive evaluation
-        hidden_dim: LSTM hidden dimension
-        num_layers: Number of LSTM layers
-        epochs_pred: Epochs for comprehensive predictive model
-        epochs_disc: Epochs for discriminator
-        iterations_yoon: Iterations for Yoon metric (default: 5000)
-        device: Compute device
-        quick_test: Reduce epochs/iterations for testing
-        verbose: Print results
-        include_yoon: If True, run Yoon metric for comparison
+    参数：
+        synthetic：生成器输出的合成序列。
+        real_train：用于训练判别器的真实序列。
+        real_holdout：用于预测评估的真实留出序列。
+        hidden_dim：LSTM 隐藏维度。
+        num_layers：LSTM 层数。
+        epochs_pred：完整预测模型的训练轮数。
+        epochs_disc：判别器训练轮数。
+        iterations_yoon：Yoon 指标迭代次数，默认 5000。
+        device：计算设备。
+        quick_test：减少测试所用训练轮数或迭代次数。
+        verbose：是否打印结果。
+        include_yoon：为 True 时运行 Yoon 指标用于比较。
 
-    Returns:
-        dict with yoon, predictive, discriminative, summary
+    返回：
+        含 yoon、predictive、discriminative 与 summary 的字典。
     """
     if verbose:
         print("=" * 60)
@@ -745,7 +727,7 @@ def run_timegan_evaluation(
         print("=" * 60)
         print("\nReference: Yoon et al., NeurIPS 2019, Section 5.2")
 
-    # Align shapes
+    # 对齐样本数、序列长度与特征数
     min_samples = min(len(synthetic), len(real_train), len(real_holdout))
     min_seq_len = min(synthetic.shape[1], real_train.shape[1], real_holdout.shape[1])
     min_features = min(synthetic.shape[2], real_train.shape[2], real_holdout.shape[2])
@@ -756,7 +738,7 @@ def run_timegan_evaluation(
 
     results = {}
 
-    # 1. Yoon predictive score (optional)
+    # 1. Yoon 预测得分（可选）
     if include_yoon:
         if verbose:
             print("\n1. YOON PREDICTIVE SCORE")
@@ -772,7 +754,7 @@ def run_timegan_evaluation(
         )
         results["yoon"] = yoon_results
 
-    # 2. Comprehensive predictive score
+    # 2. 完整预测得分
     if verbose:
         section_num = "2" if include_yoon else "1"
         print(f"\n{section_num}. COMPREHENSIVE PREDICTIVE SCORE (Utility)")
@@ -790,7 +772,7 @@ def run_timegan_evaluation(
     )
     results["predictive"] = pred_results
 
-    # 3. Discriminative score
+    # 3. 判别得分
     if verbose:
         section_num = "3" if include_yoon else "2"
         print(f"\n{section_num}. DISCRIMINATIVE SCORE (Fidelity)")
@@ -807,7 +789,7 @@ def run_timegan_evaluation(
     )
     results["discriminative"] = disc_results
 
-    # Combined summary
+    # 汇总结果
     if verbose:
         print("\n" + "=" * 60)
         print("SUMMARY")
@@ -822,7 +804,7 @@ def run_timegan_evaluation(
         print(f"  Predictive Score (MAE ratio): {pred_results['ratio']:.3f}")
         print(f"  Discriminative Score (accuracy): {disc_results['accuracy']:.1%}")
 
-        # Overall assessment
+        # 综合判断
         pred_good = pred_results["ratio"] <= 1.2
         disc_good = disc_results["accuracy"] <= 0.70
 
@@ -833,7 +815,7 @@ def run_timegan_evaluation(
         else:
             print("\n  Overall: [FAIL] Generator fails both tests")
 
-    # Build summary
+    # 构造摘要
     summary = {
         "mae_ratio": pred_results["ratio"],
         "disc_accuracy": disc_results["accuracy"],
@@ -847,11 +829,11 @@ def run_timegan_evaluation(
 
 
 if __name__ == "__main__":
-    # Quick test with random data
+    # 使用随机数据进行快速测试
     print("TimeGAN Metrics Module - Quick Test")
     print("=" * 40)
 
-    # Generate random test data
+    # 生成随机测试数据
     np.random.seed(42)
     n_samples = 100
     seq_len = 24
@@ -861,7 +843,7 @@ if __name__ == "__main__":
     real_holdout = np.random.randn(n_samples, seq_len, n_features).astype(np.float32)
     synthetic = np.random.randn(n_samples, seq_len, n_features).astype(np.float32)
 
-    # Run quick evaluation
+    # 运行快速评估
     results = run_timegan_evaluation(
         synthetic=synthetic,
         real_train=real_train,

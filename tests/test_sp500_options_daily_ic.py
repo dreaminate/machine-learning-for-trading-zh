@@ -1,14 +1,10 @@
-"""An empty IC series has two causes and they need different answers.
+"""空的 IC series 可能由两种原因造成，处理方式也应不同。
 
-`cross_sectional_ic_series` writes a null `ic` for a date that carried fewer than `min_obs`
-valid observations and for a date that carried enough with every prediction or every return
-tied. Dropping the nulls collapses both into an empty frame. Reporting the first when the
-second happened sends a reader to widen a panel that is already wide enough, and the real
-cause then goes unlooked-at.
+对于有效观测少于 `min_obs` 的日期，以及观测足够但所有预测值或所有收益都并列的日期，`cross_sectional_ic_series` 都会写入 null `ic`。
+删除空值会让两种情况都变成空 frame。若实际发生的是第二种却报告第一种，就会让读者去扩宽一个本来已经足够宽的 panel，而真正原因则无人排查。
 
-Both IC call sites in `90_ic_diagnostic` reach this function. They used to differ: one
-raised a stated cause on an empty series and the other handed it straight to
-`compute_ic_uncertainty`.
+`90_ic_diagnostic` 中两个 IC 调用点都会进入此函数。它们过去行为不一致：一个会在 series 为空时抛出明确原因，另一个却直接把它传给
+`compute_ic_uncertainty`。
 """
 
 from __future__ import annotations
@@ -63,11 +59,10 @@ def test_a_narrow_panel_is_reported_as_breadth() -> None:
 
 
 def test_a_wide_panel_with_a_constant_feature_is_not_reported_as_breadth() -> None:
-    """The regression this file exists for.
+    """本文件要防止的回归。
 
-    Every date here carries twelve names, so breadth is not the problem; the feature is
-    constant within each date, so the rank correlation has a zero denominator. The old
-    message named the floor and the panel's symbol count, both of which are fine.
+    每个日期都包含 12 个名称，因此问题不在横截面宽度；该 feature 在每个日期内都是常数，所以秩相关的分母为零。旧提示指出的下限和
+    panel symbol 数量都没有问题。
     """
     with pytest.raises(RuntimeError) as raised:
         _daily_ic(_panel(n_dates=6, n_symbols=MIN_SYMBOLS + 2, constant_score=True))
@@ -79,7 +74,7 @@ def test_a_wide_panel_with_a_constant_feature_is_not_reported_as_breadth() -> No
 
 
 def test_a_mixed_panel_scores_the_dates_that_qualify() -> None:
-    """One narrow date among wide ones is dropped, not raised on."""
+    """多个宽日期中出现一个窄日期时，应丢弃该日期，而非因此报错。"""
     wide = _panel(n_dates=3, n_symbols=MIN_SYMBOLS + 2)
     narrow = _panel(n_dates=1, n_symbols=MIN_SYMBOLS - 2).with_columns(
         pl.col("timestamp") + pl.duration(days=100)

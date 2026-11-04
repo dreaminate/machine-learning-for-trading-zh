@@ -14,45 +14,48 @@
 # ---
 
 # %% [markdown]
-# # AlgoSeek TAQ: Anatomy of a Market Crash
+# <a id="algoseek-taq-anatomy-of-a-market-crash"></a>
 #
-# **Chapter 3: Market Microstructure**
+# # AlgoSeek TAQ：市场暴跌日的微观结构
 #
-# **Docker image**: `ml4t`
+# **第 3 章：市场微观结构**
 #
-# ## Purpose
+# **Docker 镜像**：`ml4t`
 #
-# Walk through tick-level AAPL TAQ data for March 16, 2020, the day the S&P 500 fell
-# about twelve percent in its worst session since 1987, and read what happens to the
-# microstructure observables under that stress: how often quotes update, how wide the
-# spread runs, how volume splits across venues, what sizes trade, and where the price
-# goes.
+# <a id="purpose"></a>
 #
-# ## Learning Objectives
+# ## 目的
 #
-# After completing this notebook, you will be able to:
-# - Load nanosecond-precision AlgoSeek TAQ event streams via
-#   `load_nasdaq100_taq` and filter to regular trading hours.
-# - Quantify how quote update frequency, NBBO spread, and exchange-of-record
-#   distribution shift between the calm pre-crisis baseline and the March-16
-#   panic session.
-# - Distinguish trade events from NBBO updates within a single TAQ stream
-#   and explain why TAQ does not provide depth.
+# 本 Notebook 分析 AAPL 在 2020 年 3 月 16 日的逐笔 TAQ 数据。当日 S&P 500 下跌约 12%，创 1987 年以来最差单日
+# 表现；我们将观察市场压力下微观结构指标的变化：报价更新频率、价差宽度、各交易场所的成交量分布、成交规模和价格路径。
 #
-# ## Book reference
+# <a id="learning-objectives"></a>
 #
-# Section §3.2, *The Anatomy of Modern Market Data Feeds* — AlgoSeek TAQ
-# bullet points; §3.3 references this notebook (with `12_algoseek_taq_lob_reconstruction`)
-# for tick-level patterns during the March 2020 crash.
+# ## 学习目标
 #
-# ## Prerequisites
+# 完成本 Notebook 后，你将能够：
+# - 通过 `load_nasdaq100_taq` 加载具有纳秒精度的 AlgoSeek TAQ 事件流，并筛选常规交易时段；
+# - 量化平静的危机前基线与 3 月 16 日恐慌交易时段之间，报价更新频率、NBBO 价差和
+#   成交记录场所分布如何变化；
+# - 在同一 TAQ 事件流中区分成交与 NBBO 更新，并说明 TAQ 为何不提供订单簿深度。
 #
-# - AlgoSeek TAQ parquets under
-#   `data/equities/market/microstructure/algoseek_taq/` (download via the
-#   AlgoSeek loader; AAPL on 2020-03-16 is the focus day).
+# <a id="book-reference"></a>
+#
+# ## 对应章节
+#
+# §3.2“现代市场数据 feed 的结构”中的 AlgoSeek TAQ 部分；§3.3 将本 Notebook 与
+# `12_algoseek_taq_lob_reconstruction` 一起用于分析 2020 年 3 月暴跌期间的逐笔模式。
+#
+# <a id="prerequisites"></a>
+#
+# ## 前置条件
+#
+# - AlgoSeek TAQ parquet 位于
+#   `data/equities/market/microstructure/algoseek_taq/`，通过 AlgoSeek loader 下载；
+#   重点日期为 2020-03-16，标的为 AAPL。
 
 # %%
-"""AlgoSeek TAQ: Anatomy of a Market Crash — tick-level microstructure exploration of AAPL on March 16, 2020."""
+"""分析 2020 年 3 月 16 日 AAPL 的逐笔市场微观结构。"""
 
 from datetime import time
 
@@ -66,32 +69,33 @@ from utils.style import COLORS, show_plotly_with_alt
 
 
 def rgba(color: str, alpha: float) -> str:
-    """Translucent fill from an ML4T palette color (hex -> rgba string)."""
+    """将 ML4T 调色板中的颜色（hex）转换为半透明的 rgba 字符串。"""
     h = COLORS[color].lstrip("#")
     r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
     return f"rgba({r}, {g}, {b}, {alpha})"
 
 
 # %% tags=["parameters"]
-# Production defaults — Papermill injects overrides for CI
+# 生产规模默认值；CI 通过 Papermill 注入覆盖参数。
 
 # %% [markdown]
-# ## 1. Loading the Data
+# <a id="1-loading-the-data"></a>
 #
-# We load AAPL for March 16, 2020 and immediately filter to regular trading
-# hours. Pre-market and after-hours data has thin liquidity and extreme spreads
-# that would distort our analysis.
+# ## 1. 加载数据
+#
+# 加载 AAPL 在 2020 年 3 月 16 日的数据，并立即筛选常规交易时段。盘前和盘后流动性较低、
+# 价差较大，会改变本节统计口径。
 
 # %%
 SYMBOL = "AAPL"
 DATE = "20200316"
 DATE_ISO = f"{DATE[:4]}-{DATE[4:6]}-{DATE[6:]}"
 
-# Regular trading hours (ET)
+# 常规交易时段，美国东部时间。
 MARKET_OPEN = time(9, 30)
 MARKET_CLOSE = time(16, 0)
 
-# Load and filter to regular hours
+# 加载并筛选常规交易时段。
 taq_raw = load_nasdaq100_taq(symbols=[SYMBOL], start_date=DATE_ISO, end_date=DATE_ISO)
 
 taq = taq_raw.filter(
@@ -103,15 +107,14 @@ print(f"Raw events: {len(taq_raw):,}")
 print(f"Regular hours: {len(taq):,} ({len(taq) / len(taq_raw) * 100:.1f}%)")
 
 # %% [markdown]
-# Most activity occurs during regular hours, but the pre/post-market events
-# we filtered out would create misleading outliers in our spread analysis.
+# 大部分活动发生在常规交易时段。若保留盘前盘后事件，价差分析会混入不同流动性状态下的
+# 极端值。
 
 # %% [markdown]
-# The TAQ stream mixes trade prints with NBBO bid/ask updates. Counting each
-# event type shows where the information actually flows.
+# TAQ 数据流同时包含成交记录和 NBBO 买卖报价更新。统计各类事件数量，可以看出信息实际通过哪些事件流动。
 
 # %%
-# Event type composition
+# 事件类型构成。
 event_counts = (
     taq.group_by("event_type")
     .len()
@@ -120,7 +123,7 @@ event_counts = (
 )
 
 # %%
-# Highlight the single busiest event type; keep the rest neutral.
+    # 突出显示数量最多的事件类型，其余类型保持中性色。
 top_event = event_counts["event_type"][0]
 bar_colors = [
     COLORS["blue"] if e == top_event else COLORS["neutral"]
@@ -153,40 +156,35 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Key observation**: Quote updates outnumber trades by ~10:1. This reflects
-# how market makers continuously adjust their prices in response to order flow
-# and information - the quote stream is where price discovery really happens.
-# Trades are just the tip of the iceberg.
+# **主要观察**：报价更新数量约为成交的 10 倍。这反映了做市商如何根据订单流和信息持续
+# 调整报价，报价流才是价格发现真正发生的地方。成交只是冰山一角。
 
 # %% [markdown]
-# ## 2. The Opening Chaos
+# <a id="2-the-opening-chaos"></a>
 #
-# March 16 gapped down at the open by enough to trip the first of the market-wide
-# circuit breakers, which halt trading across every US equity venue when the S&P 500
-# falls seven percent from the previous close. What follows is what the tape looks like
-# around that.
+# ## 2. 开盘冲击
+#
+# 3 月 16 日开盘大幅跳空下跌，触发了全市场首个熔断机制。当 S&P 500 较前一收盘价下跌 7% 时，该机制会暂停所有美国
+# 股票交易场所的交易。下文展示了这一事件前后的逐笔数据。
 
 # %% [markdown]
-# Two filters stand between the raw tape and anything worth plotting.
+# 原始逐笔数据需要经过两项筛选，才能用于绘图分析。
 #
-# Condition code `80000002` marks a late-reported trade, and on this tape every one of
-# them carries the prior session's closing price rather than the price it traded at. A
-# late report is a real trade with an unusable price, so it is dropped rather than
-# corrected.
+# 条件码 `80000002` 表示迟报成交。在这份数据中，此类记录全部携带前一交易日的收盘价，而非实际成交价。迟报记录是真实
+# 成交，但价格不可用，因此会被丢弃，而不是修正。
 #
-# The price band is a second net under the first. It is set from where the symbol
-# actually traded that session, so it is specific to this symbol-day and would have to
-# be re-derived for another; what it catches is anything the condition codes missed.
+# 价格区间是第一道筛选之后的第二道过滤网。区间根据该标的当日的实际交易价格设定，因此只适用于这个标的日，换用其他
+# 标的或日期时必须重新计算；它用于捕获条件码筛选后仍残留的异常值。
 
 # %%
 trades = taq.filter(
     (pl.col("event_type") == "TRADE")
-    & (pl.col("conditions") != "80000002")  # Exclude erroneous late-reported trades
-    & (pl.col("price") >= 235)  # Exclude unreasonably low prices
-    & (pl.col("price") <= 265)  # Exclude erroneous high prices ($277.97 prints)
+    & (pl.col("conditions") != "80000002")  # 排除价格错误的延迟报告成交。
+    & (pl.col("price") >= 235)  # 排除明显偏低的异常价格。
+    & (pl.col("price") <= 265)  # 排除 277.97 美元等异常高价记录。
 )
 
-# Aggregate by minute
+# 按分钟聚合。
 minute_activity = (
     trades.with_columns(pl.col("timestamp").dt.truncate("1m").alias("minute"))
     .group_by("minute")
@@ -199,7 +197,7 @@ minute_activity = (
 )
 
 # %%
-# Build intraday activity figure
+# 绘制日内成交活动。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -248,7 +246,7 @@ show_plotly_with_alt(
 )
 
 # %%
-# Quantify the pattern
+# 量化该日内模式
 open_hour = minute_activity.filter(pl.col("minute").dt.hour() == 9)
 midday = minute_activity.filter(pl.col("minute").dt.hour().is_between(11, 14))
 close_hour = minute_activity.filter(pl.col("minute").dt.hour() == 15)
@@ -259,38 +257,35 @@ print(f"Midday (11:00-14:00):       {midday['trade_count'].mean():,.0f} trades/m
 print(f"Closing hour (15:00-16:00): {close_hour['trade_count'].mean():,.0f} trades/min avg")
 
 # %% [markdown]
-# **The U-shaped pattern is amplified**: On a normal day, we'd see 2-3x more
-# activity at open/close vs midday. On March 16, the opening spike is extreme -
-# pent-up overnight selling hitting the market all at once. The circuit breaker
-# halt (9:34-9:49 AM) is visible as the brief dip after the initial surge.
+# **U 形模式被放大**：正常交易日中，开盘和收盘的活跃度通常是午间的 2-3 倍。
+# 3 月 16 日的开盘尖峰尤为极端，隔夜积累的卖单同时涌入市场。熔断暂停（9:34-9:49）
+# 表现为最初激增后的短暂低谷。
 
 # %% [markdown]
-# ## 3. Spread Dynamics: The Cost of Panic
+# <a id="3-spread-dynamics-the-cost-of-panic"></a>
 #
-# The bid-ask spread is the price of immediacy. During calm markets, AAPL
-# trades with a 1-2 cent spread (~1-2 bps). What happened on March 16?
+# ## 3. 价差动态：压力时期的即时成交成本
+#
+# 买卖价差是即时成交所需支付的成本。在平静市场中，AAPL 的价差为 1–2 美分，约为 1–2 个基点。3 月 16 日的情况如何？
 
 # %% [markdown]
-# The spread has to be measured on the consolidated quote, not on any one venue's. The
-# national best bid and offer is the highest bid and lowest ask across every US equity
-# venue at a moment, and it is what a marketable order actually meets - a single venue's
-# quote can be wide while the consolidated one is tight.
+# 价差必须根据综合报价测量，而不能只看某一个交易场所。全国最优买卖报价（NBBO）是某一时刻所有美国股票交易场所中的
+# 最高买价和最低卖价，也是可成交订单实际面对的报价。单一场所的价差可能很宽，而综合报价仍然较窄。
 #
-# Zero-priced quotes are dropped: a venue with nothing resting on a side publishes a zero
-# rather than an absence, and treating that as a price would put the spread at hundreds
-# of dollars.
+# 零价格报价会被丢弃：某个场所若在一侧没有挂单，会发布零值而不是缺失值；若将其当作真实价格，计算出的价差会达到数百
+# 美元。
 
 # %%
 nbbo_quotes = (
     taq.filter(
-        pl.col("event_type").str.contains("NB")  # Only NBBO quotes
-        & (pl.col("price") > 0)  # Exclude zero-price quotes
+        pl.col("event_type").str.contains("NB")  # 仅保留 NBBO 报价。
+        & (pl.col("price") > 0)  # 剔除零价格报价。
     )
     .select(["timestamp", "event_type", "price"])
     .sort("timestamp")
 )
 
-# Pivot to get bid and ask columns, then forward-fill
+# 将买价和卖价展开为独立列，再以前值填充未更新的一侧报价。
 nbbo_raw = (
     nbbo_quotes.with_columns(
         pl.when(pl.col("event_type") == "QUOTE BID NB").then(pl.col("price")).alias("bid"),
@@ -301,11 +296,11 @@ nbbo_raw = (
         pl.col("bid").forward_fill(),
         pl.col("ask").forward_fill(),
     )
-    .drop_nulls()  # Drop rows before we have both bid and ask
+    .drop_nulls()  # 在买卖两侧报价尚未同时出现之前删除不完整记录。
 )
 
 # %%
-# Sample at 1-second intervals for visualization (take last value per second)
+# 按 1 秒采样以便绘图，每秒取最后一条报价状态。
 nbbo = (
     nbbo_raw.group_by_dynamic("timestamp", every="1s")
     .agg(
@@ -319,12 +314,12 @@ nbbo = (
         ),
         ((pl.col("bid") + pl.col("ask")) / 2).alias("midpoint"),
     )
-    .filter(pl.col("spread") > 0)  # Remove crossed/locked quotes
-    .filter(pl.col("spread_bps") < 500)  # Remove outliers (>5% spread is data error)
+    .filter(pl.col("spread") > 0)  # 剔除 crossed 或 locked quote。
+    .filter(pl.col("spread_bps") < 500)  # 按本分析规则剔除价差超过 5% 的极端记录。
 )
 
 # %%
-# Spread statistics
+# 汇总常规交易时段的价差统计量。
 spread_stats = nbbo.select(
     pl.col("spread_bps").mean().alias("mean"),
     pl.col("spread_bps").median().alias("median"),
@@ -338,11 +333,11 @@ print(f"  Median: {spread_stats['median'][0]:>6.1f} bps")
 print(f"  95th:   {spread_stats['p95'][0]:>6.1f} bps")
 print(f"  Max:    {spread_stats['max'][0]:>6.1f} bps")
 
-# Normal day comparison
+# 正常交易日对照
 print("\n  (Normal day median for AAPL: ~1-2 bps)")
 
 # %%
-# Spread evolution figure
+# 绘制价差与中间价的日内路径。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -394,27 +389,22 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **What the spread tells us**:
+# **价差告诉我们什么**：
 #
-# - At the open, spreads spiked as market makers widened quotes to protect
-#   against adverse selection - they couldn't tell if the next trade was
-#   informed or noise
-# - The spread narrows through midday as volatility subsided and market makers
-#   regained confidence
-# - The median spread printed above is a multiple of what AAPL quotes on an ordinary
-#   session, which is the cost of trading rising with the uncertainty about what the
-#   next trade is worth
-# - Read the two panels against each other: where the price falls fastest is where the
-#   spread runs widest, which is the same mechanism seen from the other side
+# - 开盘时，做市商扩大报价以防范逆向选择，因为他们无法判断下一笔成交来自知情交易还是噪声，价差因此飙升；
+# - 午间波动率下降、做市商信心恢复后，价差会收窄；
+# - 上方打印的中位价差是 AAPL 普通交易时段的数倍，反映出随着下一笔成交价值的不确定性上升，交易成本也在增加；
+# - 对照两个面板：价格下跌最快的时段，价差也最宽；这是同一机制从另一侧的体现。
 
 # %% [markdown]
-# ## 4. Exchange Fragmentation: Where Did Liquidity Go?
+# <a id="4-exchange-fragmentation-where-did-liquidity-go"></a>
 #
-# Modern equity markets are fragmented across 16+ exchanges and dozens of
-# dark pools. During stress, does liquidity concentrate or disperse?
+# ## 4. 交易场所分散度：流动性分布
+#
+# 现代股票市场分散在 16 个以上交易所和数十个 dark pool。压力期间，流动性会集中还是分散？
 
 # %%
-# Exchange distribution
+# 按交易场所汇总成交笔数、成交量及成交量占比。
 exchange_dist = (
     trades.group_by("exchange")
     .agg(
@@ -426,7 +416,7 @@ exchange_dist = (
 )
 
 # %%
-# Visualize top 10 exchanges
+# 绘制前十大交易场所的成交量占比。
 top_exchanges = exchange_dist.head(10)
 
 fig = px.bar(
@@ -457,29 +447,26 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# What to read off that chart, in the order it matters:
+# 该图可以按以下顺序解读：
 #
-# - **The listing exchange leads but does not dominate.** AAPL is listed on NASDAQ, and
-#   NASDAQ takes the largest single share - well short of a majority.
-# - **FINRA is not an exchange.** Its bar is the trade reporting facility, where
-#   off-exchange prints are recorded: dark pools and trades internalised by brokers. It
-#   is one line on the chart and many venues in reality.
-# - **The Cboe and NYSE families each span several bars.** BATS, EDGX, EDGA and BATS Y
-#   are one operator; NYSE, NYSE Arca and NYSE National are another. Read them grouped
-#   and the picture concentrates; read them as listed and it does not.
+# - **上市交易所占比最高，但并未主导市场。** AAPL 在 NASDAQ 上市；NASDAQ 是占比最大的单一场所，但远未过半。
+# - **FINRA 不是交易所。** 它在图中代表成交报告设施，记录场外成交，包括暗池和经纪商内部撮合的交易。图中是一条线，
+#   实际上却汇总了多个场所。
+# - **Cboe 和 NYSE 旗下各有多个场所。** BATS、EDGX、EDGA 和 BATS Y 属于同一运营方；NYSE、NYSE Arca 和
+#   NYSE National 属于另一运营方。将它们按运营方合并查看，成交会显得更集中；按图中各行分别查看则不会。
 #
-# The practical consequence is that a quote from any one venue is a partial view. An
-# execution system that watches the listing exchange alone sees a fraction of the day's
-# liquidity, and that stays true under stress rather than breaking down under it.
+# 实际上，任何单一场所的报价都只呈现部分市场信息。只监控上市交易所的执行系统只能看到当日一部分流动性；市场承压时
+# 这一点依然成立，并不会消失。
 
 # %% [markdown]
-# ## 5. Trade Size Distribution: Retail vs Institutional
+# <a id="5-trade-size-distribution-retail-vs-institutional"></a>
 #
-# Trade size reveals who's in the market. Small odd-lot trades (<100 shares)
-# often indicate retail; larger trades suggest institutional activity.
+# ## 5. 成交规模分布：散户与机构
+#
+# 成交规模可以反映市场参与者类型。小额零股成交（odd lot，不足 100 股）通常代表散户，较大成交则更多体现机构活动。
 
 # %%
-# Categorize trade sizes
+# 按单笔成交股数划分规模组。
 size_categories = (
     trades.with_columns(
         pl.when(pl.col("quantity") < 100)
@@ -502,14 +489,14 @@ size_categories = (
     )
 )
 
-# Order for display
+# 固定图表中的类别顺序。
 order = ["Odd lot (<100)", "Small (100-500)", "Medium (501-2000)", "Large (>2000)"]
 size_categories = size_categories.with_columns(pl.col("category").cast(pl.Enum(order))).sort(
     "category"
 )
 
 # %%
-# Visualize the disconnect between trade count and volume
+# 对比各规模组的成交笔数占比与成交量占比。
 fig = go.Figure()
 
 fig.add_trace(
@@ -545,30 +532,25 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The two bars at each size are the point of that chart, and the gap between them is
-# what a trade-count statistic hides. An odd lot is anything under a hundred shares, and
-# at a pre-split price in the hundreds of dollars a perfectly ordinary dollar amount buys
-# fewer than a hundred shares - so odd lots are not small trades in any economic sense.
-# They arrive from two directions at once: retail orders sized in dollars, and
-# institutional algorithms slicing a large order into pieces small enough not to move
-# the price.
+# 每种规模对应的两根柱及其差距，正是这张图想展示的内容，也是只统计成交笔数时会被掩盖的信息。零股指不足 100 股的
+# 成交；在拆股前数百美元的股价下，普通金额的订单也可能买不到 100 股，因此零股在经济意义上并不一定是小额交易。它们
+# 来自两类行为：按金额下单的散户，以及将大额订单拆成足够小的份额、以免推动价格的机构算法。
 #
-# At the other end, blocks are a negligible share of the trade count and a visible share
-# of the volume. Counting trades and counting shares rank the same day differently, and
-# a statistic that does not say which it counted is not interpretable.
+# 另一端的大宗成交在笔数中占比很小，在成交量中的占比却明显。按成交笔数和按股数统计，会给同一天排出不同名次；若
+# 统计量不说明采用哪种口径，就无法解释。
 
 # %% [markdown]
-# ## 6. The Day's Journey: Price Action
+# <a id="6-the-days-journey-price-action"></a>
 #
-# Finally, let's see how the price evolved throughout this historic day.
+# ## 6. 全天价格路径
 #
-# > **Note on prices**: AAPL split four for one on 31 August 2020, after this session.
-# > The tick data carries the prices as they were quoted at the time, so they are four
-# > times the split-adjusted series most historical databases return. Divide by four
-# > before comparing the two.
+# 最后使用清洗后的成交数据观察当日价格路径。
+#
+# > **价格说明**：AAPL 在本交易日之后的 2020 年 8 月 31 日进行了 1 拆 4。逐笔数据保留了当时的报价，因此其价格是大多数
+# > 历史数据库返回的拆股调整后价格的 4 倍。比较两者之前，需将逐笔数据中的价格除以 4。
 
 # %%
-# Build 5-minute OHLCV bars from cleaned trade data
+# 使用清洗后的成交数据构建 5 分钟 OHLCV bar。
 ohlcv = (
     trades.group_by_dynamic("timestamp", every="5m")
     .agg(
@@ -577,13 +559,13 @@ ohlcv = (
         pl.col("price").min().alias("low"),
         pl.col("price").last().alias("close"),
         pl.col("quantity").sum().alias("volume"),
-        pl.len().alias("trade_count"),  # For sanity checking
+        pl.len().alias("trade_count"),  # 用于检查 bar 是否包含成交。
     )
     .sort("timestamp")
-    .filter(pl.col("trade_count") > 0)  # Remove empty bars
+    .filter(pl.col("trade_count") > 0)  # 删除无成交的空 bar。
 )
 
-# Daily summary
+# 汇总当日 OHLC、成交量、日内振幅与开收盘收益。
 day_open = ohlcv["open"][0]
 day_high = ohlcv["high"].max()
 day_low = ohlcv["low"].min()
@@ -602,7 +584,7 @@ print(
 print(f"  Daily return:   {(day_close / day_open - 1) * 100:+.1f}%")
 
 # %%
-# Candlestick + volume built in one cell so both panels render together.
+# 在同一单元中绘制蜡烛图和成交量，确保两个面板一起渲染。
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -659,61 +641,53 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# Four things to find on that chart, in time order:
+# 图中按时间顺序可以看到四点：
 #
-# - **The gap at the open.** The first bar is far below Friday's close; the fall
-#   happened overnight, not during the session.
-# - **A gap in the bars shortly after the open.** That is the market-wide circuit
-#   breaker: the S&P 500 fell seven percent and every US equity venue halted for fifteen
-#   minutes. No bar exists because no trading did.
-# - **A long middle.** Between the late morning and the early afternoon the bars settle
-#   into a range, with volume falling away from its opening level.
-# - **The close relative to the open.** Where the last bar sits against the first is what
-#   the day cost a buy-and-hold position, and it is not the same as how far the price
-#   travelled to get there.
+# - **开盘跳空。** 第一根 bar 远低于周五收盘价；跌幅发生在隔夜，而非交易时段内。
+# - **开盘后不久 bar 出现空档。** 这是全市场熔断：S&P 500 下跌 7%，所有美国股票交易场所暂停交易 15 分钟。由于当时
+#   没有成交，因此没有对应的 bar。
+# - **漫长的日间区间。** 上午晚些时候至下午早些时候，bar 在一个区间内波动，成交量也从开盘水平回落。
+# - **收盘价相对于开盘价的位置。** 首尾两根 bar 的相对位置决定了买入并持有策略当天的盈亏；它并不等同于价格在到达
+#   收盘位置前走过的总距离。
 #
-# That last distinction is the one worth carrying. The intraday range is a multiple of
-# what AAPL covers on an ordinary session, and a strategy that trades within the day is
-# exposed to the range rather than to the close-to-close move.
+# 最后这一区别值得记住。AAPL 当天的日内振幅是普通交易日的数倍；日内交易策略承担的是价格区间波动，而非仅仅是收盘到
+# 收盘的变化。
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# **1. Most of the tape is quotes, not trades.** The event composition chart is the
-# first thing this notebook draws for that reason: an analysis built on the trade
-# stream alone discards the larger part of what the venue published, and price discovery
-# happens in the part it discarded.
+# ## 核心结论
 #
-# **2. The spread is a price, and stress raises it.** Widening spreads are market makers
-# charging more to stand between buyers and sellers when they are less sure what the
-# next trade is worth. Read as an execution cost, that is the day getting more expensive
-# to trade, not just more volatile.
+# **1. 逐笔数据流中大部分是报价，而非成交。** 本 Notebook 首先绘制事件构成图，正是因为只分析成交流会丢弃交易场所
+# 发布的大部分信息，而价格发现恰恰发生在被丢弃的那部分数据中。
 #
-# **3. Liquidity stays fragmented under stress.** The venue chart does not concentrate
-# when the market falls, so an execution system still has to look in many places at
-# once - and has to know which bars are exchanges and which are reporting facilities.
+# **2. 价差就是价格，市场承压时它会上升。** 当做市商更难判断下一笔成交的价值时，会扩大价差，以补偿其在买卖双方
+# 之间提供流动性的风险。作为执行成本来解读，这意味着交易当天变得更贵，而不仅仅是波动更大。
 #
-# **4. Counting trades and counting shares rank a day differently.** Odd lots take
-# almost all the trade count and much less of the volume; blocks are the reverse. Any
-# statistic about trade sizes has to say which it counted.
+# **3. 市场承压时流动性仍然分散。** 市场下跌时，交易场所图并未显示流动性集中到单一场所，因此执行系统仍需同时关注
+# 多个场所，并区分哪些是交易所、哪些是成交报告设施。
 #
-# **5. A price level is not a price series.** These are pre-split prices, four times the
-# adjusted series a database returns for the same day. Joining the two without adjusting
-# produces a four-fold jump that looks like an event.
+# **4. 按成交笔数和按成交股数统计，会得出不同的排名。** 零股几乎占据全部成交笔数，但成交量占比较低；大宗成交则
+# 相反。任何成交规模统计都必须说明采用的是哪种口径。
 #
-# ### Known limitations
+# **5. 单个价格水平不等同于价格序列。** 这里使用的是拆股前价格，是数据库返回的同日调整后价格的 4 倍。若不先调整
+# 就将两者连接起来，会产生看似真实事件的四倍跳变。
 #
-# - One symbol on one exceptional day. Everything here describes March 16, 2020 for
-#   AAPL, and the point of choosing it is that it is not typical.
-# - Erroneous late-reported prints are excluded by condition code and by a price band.
-#   The band is set from what AAPL traded at that day, so it would need changing for
-#   another symbol or another session.
-# - Venue shares are of executed volume on this tape, and the reporting-facility line
-#   aggregates many off-exchange destinations into one bar.
+# <a id="known-limitations"></a>
 #
-# ## Next Steps
+# ### 已知局限
 #
-# - **LOB Reconstruction**: [`12_algoseek_taq_lob_reconstruction`](12_algoseek_taq_lob_reconstruction.ipynb) - Build
-#   NBBO at each trade for Lee-Ready classification
-# - **Minute Bars**: [`13_algoseek_minute_bars_eda`](13_algoseek_minute_bars_eda.ipynb) - Pre-aggregated data
-#   for longer-horizon analysis
+# - 只分析一个特殊交易日的单只股票。这里的所有内容都描述 AAPL 在 2020 年 3 月 16 日的情况；选择这一天正是因为它
+#   并不典型。
+# - 根据条件码和价格区间排除了错误的迟报成交。价格区间依据 AAPL 当天的成交数据设定，因此更换标的或交易时段时需要
+#   重新计算。
+# - 交易场所占比按本数据流中的成交量计算；成交报告设施一栏则将多个场外成交去向合并为一个柱形。
+#
+# <a id="next-steps"></a>
+#
+# ## 后续练习
+#
+# - **LOB 重建**：[`12_algoseek_taq_lob_reconstruction`](12_algoseek_taq_lob_reconstruction.ipynb)，
+#   为每笔成交匹配 NBBO，并用于 Lee–Ready 分类；
+# - **分钟 bar**：[`13_algoseek_minute_bars_eda`](13_algoseek_minute_bars_eda.ipynb)，
+#   使用预聚合数据开展更长周期的分析。

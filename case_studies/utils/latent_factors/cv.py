@@ -1,4 +1,4 @@
-"""Walk-forward orchestration for latent factor models."""
+"""潜在因子模型的滚动前推流程编排。"""
 
 from __future__ import annotations
 
@@ -46,9 +46,9 @@ _MODEL_RUNNERS = {
 
 TEMPORAL_FEATURE_ASSEMBLY = "fold_scoped_v1"
 
-# Runner arguments the caller supplies directly, which a preset must not overwrite.
-# Every latent-factor preset declares n_factors, so before this set covered it the
-# N_FACTORS notebook parameter was a no-op in every configured notebook.
+# 运行参数由调用方直接提供，预设不得覆盖。
+# 每个潜在因子预设都会声明 n_factors，因此在此集合涵盖该参数之前，所有已配置的
+# notebook 中 N_FACTORS 参数都不起作用。
 _CALLER_SUPPLIED_RUNNER_ARGS = frozenset({"device", "n_factors"})
 _EPOCH_MODELS = frozenset({"cae", "sae"})
 
@@ -60,10 +60,10 @@ def merge_preset_into_runner_kwargs(
     allowed: set[str],
     model_name: str,
 ) -> dict[str, Any]:
-    """Fold a model's preset into runner kwargs the caller already filled in.
+    """将模型预设合并到调用方已填写的运行参数中。
 
-    Mutates and returns ``kwargs``. A preset value is applied only when the runner
-    accepts that argument and the caller did not supply it.
+    此函数会修改并返回 ``kwargs``。只有在运行器接受某个参数且调用方未提供该参数时，
+    才会应用预设值。
     """
     explicit = set(_CALLER_SUPPLIED_RUNNER_ARGS)
     if model_name in _EPOCH_MODELS:
@@ -112,7 +112,7 @@ def _expected_latent_checkpoints(
     model_kwargs: dict[str, Any],
     include_internal_aliases: bool = False,
 ) -> tuple[int, ...]:
-    """Resolve physical checkpoints and, when requested, fitted-state aliases."""
+    """解析实际检查点，并按需解析拟合状态别名。"""
     from case_studies.utils.latent_factors.common import resolve_checkpoint_epochs
 
     if model_name in {"pca", "ipca"}:
@@ -161,7 +161,7 @@ def _build_expected_latent_training_spec(
     macro_context_spec: dict[str, Any] | None = None,
     input_data_spec: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], tuple[int, ...]]:
-    """Build the exact identity expected from the registration path."""
+    """构建注册路径预期的精确身份。"""
     from case_studies.utils.registry import build_training_spec
 
     try:
@@ -230,7 +230,7 @@ def _expected_latent_prediction_keys(
     date_col: str,
     entity_col: str,
 ) -> pl.DataFrame:
-    """Return the exact validation key surface implied by the dated input."""
+    """返回带日期输入所确定的精确验证键集合。"""
     frames: list[pl.DataFrame] = []
     for split in splits:
         frame = dataset.filter(
@@ -279,7 +279,7 @@ def _load_registered_latent_factor(
     entity_col: str,
     eval_label_col: str | None,
 ) -> tuple[str, pl.DataFrame, pl.DataFrame] | None:
-    """Replay one exact, complete registry cohort and validate its metrics."""
+    """重放一个精确、完整的注册表 cohort，并校验其指标。"""
     from case_studies.utils import registry
 
     training_hash = registry.training_hash_from_spec(training_spec)
@@ -458,7 +458,7 @@ def run_latent_factor_cv(
     fold_workers: int = 1,
     checkpoint_surface: str = "physical",
 ) -> dict[str, Any]:
-    """Run walk-forward latent factor CV from the raw dated dataset."""
+    """根据带原始日期的数据集运行潜在因子滚动前推交叉验证。"""
     del panel_data
     if dataset is None or feature_names is None or label_col is None:
         raise ValueError(
@@ -662,8 +662,7 @@ def run_latent_factor_cv(
             ):
                 log(f"  {model_name}: cache checkpoint surface mismatch, retraining")
             elif "n_scored_dates" not in metrics_df.columns:
-                # Written before fold ICs recorded the dates they scored, so the epoch IC
-                # cannot be averaged over decision dates from it.
+                # 此结构在各折 IC 尚未记录其评分日期时写入，因此无法据此按决策日期计算 epoch IC 平均值。
                 log(f"  {model_name}: cache predates dated fold ICs, retraining")
             else:
                 best_epoch, mean_ic = _select_reporting_epoch(
@@ -826,10 +825,9 @@ def run_latent_factor_cv(
             f"      fold {split['fold']}: reported_epoch={best_epoch}, "
             f"IC={reported_ic:+.4f}, {fold_elapsed:.1f}s"
         )
-        # This fold's predictions leave memory here. They used to be kept for the whole run
-        # in `pred_frames` and, separately, rebuilt from `checkpoint_preds` to be written -
-        # every fold of every model resident while the later folds were still fitting, and
-        # every prediction frame built twice.
+        # 此折的预测到此即从内存中释放。过去预测会在整次运行期间保存在 `pred_frames` 中，
+        # 另又从 `checkpoint_preds` 重建一份用于写入——后续折仍在拟合时，每个模型的所有折都
+        # 一直驻留内存，而且每个预测数据框都构建了两次。
         fold_path = _write_incremental_fold(
             model_dir=model_dirs[model_name],
             fold_id=split["fold"],
@@ -912,8 +910,8 @@ def run_latent_factor_cv(
         for split in splits:
             if not active_models:
                 break
-            # The fold's number is an input to the fit, not a label on it: renumbering
-            # the windows reseeds every one of them. See `folds.fold_seed`.
+            # 折编号是拟合输入，而非标记；重新给窗口编号会改变每一折的随机种子。见
+            # `folds.fold_seed`。
             seed_everything(fold_seed(RANDOM_SEED, int(split["fold"])))
             fold_inputs = _prepare_fold_inputs(
                 dataset=dataset,
@@ -959,8 +957,7 @@ def run_latent_factor_cv(
 
     for model_name in active_models:
         fold_ics_df = pl.DataFrame(state[model_name]["fold_ics"])
-        # Read back in the order the folds were fitted, which is the order the accumulating
-        # list produced.
+        # 按拟合折的顺序读回；这也是累积列表生成结果的顺序。
         if state[model_name]["pred_files"]:
             preds_df = pl.read_parquet(state[model_name]["pred_files"])
         elif state[model_name]["pred_frames"]:
@@ -1039,9 +1036,9 @@ def run_latent_factor_cv(
                 extras_dir.mkdir(parents=True, exist_ok=True)
                 _save_fold_extras(extras_dir / "fold_extras.json", state[model_name]["fold_extras"])
 
-        # Named for the policy that produced it. Under `fixed` this is the configured reporting
-        # epoch and not an arg-max over checkpoints, so calling it "best" asserted a selection
-        # that did not happen - and it read as one, printing epoch 50 for a curve peaking at 20.
+        # 名称对应生成该结果的策略。在 `fixed` 策略下，这是配置的报告 epoch，而非对检查点
+        # 取 arg-max；称其为 "best" 会宣称实际未进行的选择，也会使人误读：例如曲线在 epoch
+        # 20 达峰时，却打印出 epoch 50。
         selection = metric_policy["checkpoint_selection_policy"]
         epoch_label = "best epoch" if selection == "validation_ic" else "reporting epoch"
         log(f"    -> {epoch_label}={best_epoch} ({selection}), IC={mean_ic:+.4f} ({elapsed:.1f}s)")
@@ -1067,7 +1064,7 @@ def run_latent_factor_cv(
 
 
 def _frame_digest(frame: pl.DataFrame) -> str:
-    """Return a stable digest of an ordered Polars frame and its schema."""
+    """返回已排序 Polars 数据框及其 schema 的稳定摘要。"""
     columns = list(frame.columns)
     key_cols = [column for column in ("fold", "timestamp", "symbol") if column in columns]
     ordered = frame.sort(key_cols) if key_cols else frame
@@ -1101,7 +1098,7 @@ def _filter_dataset_for_splits(
     splits: list[dict[str, Any]],
     date_col: str,
 ) -> pl.DataFrame:
-    """Keep only rows used by at least one declared train or validation window."""
+    """仅保留至少被一个已声明训练或验证窗口使用的行。"""
     filter_col = pl.col(date_col)
     if (
         hasattr(dataset[date_col].dtype, "time_zone")
@@ -1125,9 +1122,8 @@ def _filter_dataset_for_splits(
     return dataset.filter(used)
 
 
-# Every latent-factor model that iterates towards a fit. `pca` is deliberately absent: it is
-# a deterministic decomposition with nothing to converge, so asking it for a determination
-# would refuse every PCA cohort.
+# 所有通过迭代求解拟合结果的潜在因子模型。这里有意不包含 `pca`：PCA 是确定性分解，
+# 没有收敛可言；若要求其提供收敛判定，就会拒绝所有 PCA cohort。
 _CONVERGENCE_GUARDED_MODELS = frozenset({"ipca", "cae", "sae", "sdf"})
 
 
@@ -1135,21 +1131,18 @@ def _require_fit_convergence(
     model_name: str,
     fold_extras: list[dict[str, Any]],
 ) -> None:
-    """Refuse to register any iterative latent-factor cohort that did not converge.
+    """拒绝登记任何未收敛的迭代式潜在因子 cohort。
 
-    `_require_ipca_convergence` below reads a ``converged`` flag that only the IPCA branch of
-    `library_bridge` wrote, so its name was accurate and its coverage was one model of four.
-    An SDF, CAE or SAE fit that never identified registered anyway: nothing compared the
-    objective at the last step with the one before it, nothing required the terminal Sharpe
-    to be finite, its predictions entered the population, and `require_complete` and the
-    notebook's IC table both passed. The failure was invisible at the point where it
-    happened and showed up only as results that were quietly meaningless.
+    下方的 `_require_ipca_convergence` 读取 `library_bridge` 中只有 IPCA 分支才写入的
+    ``converged`` 标记，因此原来的函数名准确描述了它当时的行为，但四种模型中只覆盖了一种。
+    SDF、CAE 或 SAE 拟合即使未能判明是否收敛也照样登记：没有代码比较最后一步与前一步的目标函数，
+    没有代码要求最终 Sharpe 为有限值；其预测仍进入总体，`require_complete` 和 notebook
+    中的 IC 表也都通过了。失败发生时不会被发现，最终只留下悄然失去意义的结果。
 
-    The determination is not the same statement for every model, and `library_bridge`'s
-    ``convergence_criterion`` records which one was applied: IPCA reports whether its
-    alternating least squares settled within ``tol``, and the three gradient-descent models
-    report a finite terminal objective, plus a finite terminal Sharpe for the SDF. What the
-    guard requires is identical either way - a determination exists, and it is positive.
+    各模型对收敛的判定方式不同，`library_bridge` 的 ``convergence_criterion`` 会记录
+    所采用的判据：IPCA 报告交替最小二乘是否在 ``tol`` 范围内收敛；三种梯度下降模型报告
+    最终目标函数是否为有限值，SDF 还需报告最终 Sharpe 是否为有限值。无论判据如何，
+    此处的防护要求相同：必须存在收敛判定，且判定结果为肯定。
     """
     if model_name not in _CONVERGENCE_GUARDED_MODELS:
         return
@@ -1157,11 +1150,9 @@ def _require_fit_convergence(
         _require_ipca_convergence(model_name, fold_extras)
         return
 
-    # An absent flag is a runner that stopped writing the determination, which is how this
-    # guard silently loses a model. It is refused separately from a negative flag so the
-    # message says which of the two happened. IPCA keeps the older reading, where an absent
-    # flag counts as a fit that did not settle, because its stored extras were written
-    # under it.
+    # 标记缺失说明运行器不再写入收敛判定，这会让此防护悄然漏掉一种模型。标记缺失与
+    # 判定为否分别拒绝，以便错误信息说明实际是哪种情况。IPCA 保留旧的处理方式：缺少
+    # 标记时视为拟合未收敛，因为其已存储的附加数据是在该约定下写入的。
     undetermined = [int(extra["fold_id"]) for extra in fold_extras if "converged" not in extra]
     if undetermined:
         raise RuntimeError(
@@ -1337,7 +1328,7 @@ def _replace_fold_temporal_features(
     temporal_feature_names: list[str],
     fold_id: int,
 ) -> pl.DataFrame:
-    """Replace the schema-placeholder columns with one fold's learned features."""
+    """用某一折中学得的特征替换 schema 占位列。"""
     from utils.modeling import fold_temporal_frame
 
     fold_temporal = fold_temporal_frame(
@@ -1394,10 +1385,10 @@ def _temporal_digest_frame(
     temporal_keys: list[str],
     temporal_feature_names: list[str],
 ) -> pl.DataFrame:
-    """The columns the temporal digest covers, projected out of whatever form is held.
+    """从当前持有的任意形式中投影出时间摘要所涵盖的列。
 
-    The one consumer that spans every fold rather than selecting one, so it is also the only
-    place the whole artifact is read - and it reads the hashed columns alone, not the table.
+    这是唯一一个覆盖所有折而非只选一折的消费者，因此也只有此处会读取整个制品；读取的
+    仅是参与哈希的列，而非整张表。
     """
     columns = ["fold", *temporal_keys, *temporal_feature_names]
     if isinstance(temporal_by_fold, pl.LazyFrame):
@@ -1443,9 +1434,8 @@ def _resolve_metric_policy(
 
     score_mode = score_dates
     if score_mode == "auto":
-        # IC is defined at every prediction timestamp, then averaged. Portfolio
-        # rebalance cadence belongs to the downstream backtest and must not
-        # thin the model-evaluation series or checkpoint-selection metric.
+        # 每个预测时间戳都有 IC，再对其取平均。组合再平衡频率属于下游回测，不得据此稀疏化
+        # 模型评估序列或检查点选择指标。
         score_mode = lf_setup.get("score_dates") or "all"
     if score_mode not in {"all", "rebalance"}:
         raise ValueError(f"score_dates must be 'auto', 'all', or 'rebalance'; got {score_dates!r}")
@@ -1592,11 +1582,10 @@ def _write_incremental_fold(
     fold_id: int,
     frames: list[pl.DataFrame],
 ) -> Path | None:
-    """Persist one fold's checkpoint predictions and return where they went.
+    """持久化某一折的检查点预测，并返回其写入位置。
 
-    Takes the frames the caller already scored rather than rebuilding them from the raw
-    predictions, which is what it used to do: every fold's predictions were constructed
-    twice, once to score and once to write.
+    直接使用调用方已评分的数据框，而不再从原始预测重新构建。过去每一折的预测都会构建两次，
+    分别用于评分和写入。
     """
     if model_dir is None or not frames:
         return None
@@ -1630,12 +1619,11 @@ def _select_epoch_from_values(
 
 
 def _epoch_daily_ic(metrics_df: pl.DataFrame) -> pl.DataFrame:
-    """Average each epoch's fold ICs over decision dates, not over folds.
+    """对各 epoch 的 IC 按决策日期取平均，而非按折取平均。
 
-    Folds cover different numbers of validation dates, so the mean of the fold means is
-    not the IC over the period. Validation windows are disjoint under purged walk-forward
-    splitting, so weighting each fold mean by the dates it scored reproduces the mean of
-    the pooled daily series exactly.
+    各折覆盖的验证日期数不同，因此折均值的平均数并不等于整个时期的 IC。purged
+    walk-forward 切分下，验证窗口互不重叠；按各折评分的日期数对折均值加权，即可精确
+    得到合并后的每日序列均值。
     """
     if "n_scored_dates" not in metrics_df.columns:
         raise ValueError(
@@ -1819,11 +1807,10 @@ def _apply_latent_factor_runtime_spec(
 ) -> dict[str, Any]:
     resolved = dict(spec)
     params = dict(resolved.get("params", {}))
-    # The K the fit ran at, not the K the preset declares. `resolved["params"]`
-    # comes from the preset, which always sets n_factors, so a setdefault here
-    # never took effect: a K=2 fit registered under a spec reading n_factors 5.
-    # Now that the caller's K wins at the runner, K would no longer separate
-    # training hashes, and a K=2 request would load or overwrite the K=5 cohort.
+    # 记录本次拟合使用的 K，而非预设声明的 K。`resolved["params"]` 来自预设，且预设
+    # 总会设置 n_factors，因此此处的 setdefault 从未生效：一个 K=2 拟合曾登记在
+    # n_factors 为 5 的规格下。现在调用方传入的 K 会在运行器处生效；若此处不覆盖，
+    # K 就不会区分训练哈希，K=2 请求会读取或覆盖 K=5 cohort。
     params["n_factors"] = n_factors
     params["feature_names"] = list(feature_names)
     params["splits"] = [
@@ -1839,16 +1826,14 @@ def _apply_latent_factor_runtime_spec(
     params["input_digest"] = input_digest
     params["macro_digest"] = macro_digest
     params["runtime"] = dict(runtime_spec)
-    # The declared behaviour version of the model that produced this fit. `adapter._source_identity`
-    # carries it on the migrated path; without it here, the two registration paths disagree about
-    # what a training hash means, and a runner version bump would move identities on one path while
-    # the other silently served the pre-bump predictions from cache. That is not hypothetical: it is
-    # what `SAE_RUNNER_VERSION = 2` would have done to a notebook still on this path.
+    # 生成该拟合的模型行为版本。迁移后的路径由 `adapter._source_identity` 携带此版本；
+    # 此处若不记录，两条注册路径对训练哈希含义的定义就会不一致。运行器版本递增时，
+    # 一条路径会更改身份，另一条则会静默地从缓存提供递增前的预测。这不是假设情形：
+    # 对仍使用此路径的 notebook，将 `SAE_RUNNER_VERSION = 2` 就会导致该问题。
     params["runner_version"] = latent_model_version(model_name)
 
-    # IPCA solver controls are part of the configured training identity. If
-    # omitted, changing the ALS budget or tolerances reuses the historical
-    # training hash and overwrites its prediction artifact in place.
+    # IPCA 求解器控制参数属于已配置训练身份的一部分。若遗漏，修改 ALS 迭代预算或容差后仍会
+    # 复用历史训练哈希，并就地覆盖对应的预测制品。
     solver_fields = ("max_iter", "tol", "factor_ridge", "gamma_ridge")
     first_extra = fold_extras[0] if fold_extras else {}
     for field in solver_fields:
@@ -1911,7 +1896,7 @@ def _macro_context_matches(
     registered_spec: dict[str, Any],
     expected_macro_context: dict[str, Any] | None,
 ) -> bool:
-    """Require exact macro identity when the caller declares one."""
+    """调用方声明了宏观身份时，要求身份完全一致。"""
     if expected_macro_context is None:
         return True
     return registered_spec.get("macro_context") == expected_macro_context

@@ -1,6 +1,6 @@
-# Model configurations for fwd_ret_24h
-# Each entry references a preset in case_studies/config/{model_type}/.
-# Comment out lines to skip configs; add new preset names to extend.
+# fwd_ret_24h 的模型配置
+# 每个条目都引用 case_studies/config/{model_type}/ 下的预设。
+# 注释掉某行可跳过对应配置；添加新的预设名称可扩展配置集。
 
 linear:
 - ols

@@ -1,4 +1,4 @@
-"""Shared case-study helpers for latent-factor notebook runs."""
+"""供潜在因子 notebook 运行使用的共享案例研究辅助函数。"""
 
 from __future__ import annotations
 
@@ -23,10 +23,9 @@ from utils.paths import get_case_study_dir
 
 logger = logging.getLogger(__name__)
 
-# The schema `training_input_identity` returns. A notebook that records the spec's
-# fields asserts against this rather than against a literal of its own: the literal
-# "v1" outlived the move to v2 and took etfs/11e down at its fourth cell, which
-# abandoned the eight etfs notebooks queued behind it.
+# `training_input_identity` 返回的 schema。notebook 记录规格字段时，应基于此 schema
+# 编写断言，而不是自行另建字面量：独立维护的 "v1" 在版本升级为 v2 后未更新，导致
+# etfs/11e 在第四个单元格失败，其后排队的八本 etfs notebook 也未能执行。
 INPUT_IDENTITY_VERSION = "v2"
 
 
@@ -62,12 +61,11 @@ class LatentFactorCaseStudyContext:
     deterministic_algorithms: bool = True
 
     def model_kwargs_for_label(self, label: str) -> dict[str, dict[str, Any]]:
-        """Return preset+setup-merged model_kwargs for a specific label.
+        """返回指定标签合并预设与 setup 后的 model_kwargs。
 
-        The primary-label kwargs are pre-merged in ``model_kwargs``. Variant
-        labels can declare different preset menus / hyperparameters under
-        ``case_studies/config/{model}/{label}.yaml``, so re-resolve per label
-        and re-apply the global setup overrides.
+        主要标签的参数已合并到 ``model_kwargs`` 中。不同变体标签可在
+        ``case_studies/config/{model}/{label}.yaml`` 下声明不同的预设菜单或超参数，因此
+        需对每个标签重新解析参数，并重新应用全局 setup 覆盖项。
         """
         if label == self.primary_label:
             return self.model_kwargs
@@ -172,7 +170,7 @@ def load_case_study_context(
 
 
 def _load_macro_panel(lf_setup: dict[str, Any]) -> pl.DataFrame:
-    """Load the configured point-in-time macro surface."""
+    """加载已配置的时点宏观数据面板。"""
     configured_series = lf_setup.get("macro_series")
     if configured_series is not None:
         if not isinstance(configured_series, list) or not configured_series:
@@ -274,8 +272,8 @@ def run_case_study_variants(
 
     results: dict[str, dict[str, Any]] = {}
     for variant_label in context.variant_labels:
-        # Skip variants whose training menu has no latent_factors family
-        # (e.g., classification variants that intentionally exclude LF/DL).
+        # 跳过训练菜单中没有 latent_factors 模型族的变体
+        #（例如有意排除 LF/DL 的分类变体）。
         try:
             load_configs(context.case_study_id, variant_label, "latent_factors")
         except ConfigError:
@@ -292,9 +290,8 @@ def run_case_study_variants(
             variant_label,
             eval_label=modeling_dataset.eval_label_col,
         )
-        # Honour the same max_folds truncation the primary run uses, so a
-        # `max_folds=2` smoke test does not silently retrain variants on the
-        # full split set.
+        # 与主要运行采用相同的 max_folds 截断方式，避免 `max_folds=2` 冒烟测试悄悄在
+        # 全部数据折上重新训练变体。
         variant_splits = (
             select_folds(modeling_dataset.splits, range(context.max_folds))
             if context.max_folds
@@ -306,10 +303,9 @@ def run_case_study_variants(
             models=[model_name],
             n_factors=n_factors,
             n_epochs=n_epochs,
-            # Re-resolve per-label preset kwargs: variants can declare
-            # different model menus or hyperparameters under
-            # `case_studies/config/{family}/{label}.yaml`, and reusing the
-            # primary-label kwargs would silently override them.
+            # 按标签重新解析预设参数：变体可在
+            # `case_studies/config/{family}/{label}.yaml` 中声明不同的模型菜单或超参数；若沿用
+            # 主要标签的参数，就会悄悄覆盖这些设置。
             model_kwargs=context.model_kwargs_for_label(variant_label),
             case_study_id=context.case_study_id,
             label_col=variant_label,
@@ -326,9 +322,8 @@ def run_case_study_variants(
             entity_col=modeling_dataset.entity_cols[0]
             if modeling_dataset.entity_cols
             else "symbol",
-            # Forward macro_panel so SDF variants train with macro inputs;
-            # without this the variant SDF runs would silently degrade to a
-            # macro-less fit while the primary uses the full panel.
+            # 传递 macro_panel，使 SDF 变体在宏观数据输入下训练；否则变体 SDF 运行会悄悄退化为
+            # 不含宏观输入的拟合，而主要标签仍使用完整面板。
             macro_panel=context.macro_panel,
             macro_context_spec=context.macro_context_spec,
             input_data_spec=input_data_spec,
@@ -351,7 +346,7 @@ def training_input_identity(
     *,
     eval_label: str | None = None,
 ) -> dict[str, Any]:
-    """Return portable content identity for every materialized modeling input."""
+    """返回每项已物化建模输入的可移植内容身份。"""
     inputs = {
         "financial": resolve_storage_path(
             case_study_id,
@@ -437,8 +432,8 @@ def _merge_model_kwargs(
     return merged
 
 
-# Deprecated private aliases. Thirty notebook cells import these names with their leading
-# underscore, which is what made them look private in the first place; each is a
-# cross-module interface and is now public. The aliases keep those callers working until
-# each notebook is re-executed with the public name, and go when the last one moves.
+# 已弃用的私有别名。三十个 notebook 单元格仍以带前导下划线的名称导入它们；这也是
+# 它们最初看起来像私有名称的原因。每个名称都是跨模块接口，现在已公开。保留别名可让
+# 这些调用方继续工作，直至各 notebook 使用公开名称重新执行；最后一个调用方迁移后，
+# 即可移除这些别名。
 _training_input_identity = training_input_identity

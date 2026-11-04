@@ -1,17 +1,10 @@
-"""A leaderboard row identical to one above it in every column is not a second result.
+"""若排行榜某行在所有列上都与其上方一行相同，它就不是第二个结果。
 
-A configuration keeps its results when a spec field is added that it never set: the
-backtest identity is new, the numbers are not. `best` ranks over every generation in
-the registry, so both rows compete and a ten-row table can show five configurations.
+若规格增加了该配置从未设置过的字段，则该配置会保留原有结果：回测身份变了，数值却没变。`best` 会对注册表中的所有代次进行排名，因此两行会相互竞争，而包含十行的表格可能只展示五种配置。
 
-Measured 2026-09-14: `us_firm_characteristics` holds 80 of 240 allocation configurations
-and 912 of 2,276 signal configurations twice, `etfs` 424 of 1,767, `crypto_perps_funding`
-273 of 2,109. One pair's specs differ in `account.lock_notional_update_mode` and
-`position_sizing.share_rounding` alone, both implicit defaults the schema made explicit.
+2026-09-14 的测量结果：`us_firm_characteristics` 中，240 种资产配置配置有 80 种重复，2,276 种信号配置有 912 种重复；`etfs` 有 1,767 种配置，其中 424 种重复；`crypto_perps_funding` 有 2,109 种配置，其中 273 种重复。有一对配置的规格仅在 `account.lock_notional_update_mode` 和 `position_sizing.share_rounding` 上不同，而这两者都是由 schema 显式化的隐式默认值。
 
-The rule is deliberately the narrowest one that fixes it, and these tests pin both
-halves: a row identical in every column but `backtest_hash` is dropped, and a row that
-differs anywhere a caller can see is kept.
+该规则有意采用足以修复问题的最小范围。本测试固定验证其两个方面：仅 `backtest_hash` 不同的行会被移除；调用方可见的其他任何列只要不同，该行就会保留。
 """
 
 from __future__ import annotations
@@ -42,7 +35,7 @@ def test_a_re_keyed_identity_collapses_to_one_row() -> None:
 
 
 def test_a_row_differing_anywhere_visible_is_kept() -> None:
-    """The negative control. Without it the rule could collapse everything and still pass."""
+    """负向对照。若没有此项检查，规则即使把所有行都合并，也仍可能通过。"""
     cases = [
         ("sharpe", 3.5828),
         ("top_k", 50),
@@ -56,11 +49,9 @@ def test_a_row_differing_anywhere_visible_is_kept() -> None:
 
 
 def test_a_float_difference_below_display_precision_is_still_a_difference() -> None:
-    """Four of the measured pairs agree only past the sixth decimal; they are not collapsed.
+    """实测配对中有四组只在小数点后第六位之后才一致，因此不会被合并。
 
-    The rule keys on the value, not on how it renders, so a pair the table would print
-    identically still counts as two rows. That is the conservative direction: this
-    function never removes a row whose numbers differ.
+    规则根据数值判断，而非根据显示结果判断，因此即使两行在表格中显示相同，仍会计为两行。这种处理方向更保守：只要数值不同，此函数就不会删除其中一行。
     """
     df = _frame([BASE, {**BASE, "backtest_hash": "bbbb", "sharpe": 3.5829000001}])
     assert _drop_rows_a_reader_cannot_tell_apart(df).height == 2

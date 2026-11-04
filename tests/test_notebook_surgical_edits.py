@@ -1,22 +1,18 @@
-"""The gate has to name the cheapest command that makes its own claim true again.
+"""门控报告必须指出能重新满足其自身判定的最省成本命令。
 
-`source_py_blob` compares whole blobs, so every `.py` edit reads as stale. The report then
-has to say what to do about it, and until this landed it had two answers: `sync-prose` when
-nothing but markdown moved, and "re-run in the canonical env" for everything else. A pass
-that rewrites figure alt text and moves results into tagged cells - which is what conforming
-a notebook to the figure-description rule *is* - fell into the second bucket and was priced
-at a full execution. It is a `sync-alt`, and `sync-alt` already accepted it; only the report
-sent the author somewhere else.
+`source_py_blob` 会比较整个 blob，因此每次 `.py` 改动都会被视作过期。报告必须说明应如何处理；
+在本次修改前，它只有两种建议：只改了 markdown 时使用 `sync-prose`，其他情况都“在 canonical 环境中重新运行”。
+若只改写图形 alt 文本并将输出移入带标签的单元格——这正是遵守图形描述规则所需的操作——报告也会将其
+归入第二类，要求完整执行一次。此时应使用 `sync-alt`，而 `sync-alt` 已接受这类改动；只是报告把作者
+引向了别的命令。
 
-The two classifiers differ in one argument. `drift_is_prose_only` compares with the alt
-literals left in, `drift_is_alt_and_prose_only` blanks them, and the second therefore asks
-whether anything *other than* an alt literal moved in a code cell. Markdown is free in both,
-because both drop the pure-markdown cells: adding, deleting, merging or retagging one cannot
-change what a code cell computes.
+两个分类器只有一个参数不同。`drift_is_prose_only` 比较时保留 alt 字面量，`drift_is_alt_and_prose_only`
+则会将其清空；因此，第二个分类器检查的是代码单元格中是否有 alt 字面量以外的内容发生变化。两者都允许
+任意 markdown 改动，因为都会丢弃纯 markdown 单元格：新增、删除、合并或重新标记这些单元格，都不会改变
+代码单元格的计算结果。
 
-What must keep failing is the point of the tests below. A changed constant, a moved `# %%`
-boundary between two code cells, and a new statement are all executable drift, and blanking
-alt literals does not make them anything else.
+下方测试的目的，是确保以下情况仍会失败：常量变化、两个代码单元格之间的 `# %%` 边界移动，以及新增语句
+都属于可执行内容的漂移；清空 alt 字面量并不会改变这一点。
 """
 
 from __future__ import annotations
@@ -60,7 +56,7 @@ show_plotly_with_alt(
 
 
 def _blob(text: str) -> str:
-    """Write *text* into the object store and return its hash, as a stamp would have."""
+    """将 *text* 写入对象存储，并像 stamp 一样返回其哈希。"""
     out = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"],
         cwd=REPO_ROOT,
@@ -83,7 +79,7 @@ def _py(tmp_path: Path, text: str) -> Path:
     return path
 
 
-# --- what the new bucket must accept -------------------------------------------------
+# --- 新分类必须接受的情况 -------------------------------------------------
 
 ALT_ONLY = EXECUTED.replace(
     '"A line of the count per year. It rises steadily and then falls away sharply.",',
@@ -114,10 +110,9 @@ def test_alt_bucket_accepts(stamped: str, tmp_path: Path, edited: str) -> None:
 
 
 def test_markdown_alone_is_prose_not_alt(stamped: str, tmp_path: Path) -> None:
-    """A markdown-only edit belongs to `sync-prose`, the cheaper of the two.
+    """仅修改 markdown 时应使用成本较低的 `sync-prose`。
 
-    Both classifiers accept it, and the report asks `drift_is_prose_only` first, so the
-    author is sent to the command that does not touch output metadata at all.
+    两个分类器都会接受这种改动；报告先检查 `drift_is_prose_only`，因此会建议作者使用完全不改动输出元数据的命令。
     """
     py = _py(tmp_path, RETAG_ONLY)
     assert drift_is_prose_only(stamped, py)
@@ -125,15 +120,14 @@ def test_markdown_alone_is_prose_not_alt(stamped: str, tmp_path: Path) -> None:
 
 
 def test_alt_change_is_not_prose_only(stamped: str, tmp_path: Path) -> None:
-    """The buckets do not overlap where it matters: `sync-prose` must refuse an alt edit.
+    """两个分类在关键处不能重叠：`sync-prose` 必须拒绝 alt 改动。
 
-    It keeps the outputs, so an alt the output metadata does not carry would be stamped as
-    current while the notebook still renders the old sentence.
+    该命令会保留输出，因此若输出元数据没有携带 alt 改动，stamp 仍会将其视作最新，而笔记本依然显示旧文本。
     """
     assert not drift_is_prose_only(stamped, _py(tmp_path, ALT_ONLY))
 
 
-# --- what must still be a re-run ----------------------------------------------------
+# --- 仍必须重新运行的情况 ----------------------------------------------------
 
 CONSTANT_MOVED = ALT_ONLY.replace("THRESHOLD = 21", "THRESHOLD = 42")
 STATEMENT_ADDED = ALT_ONLY.replace("import pandas as pd\n", "import pandas as pd\nimport numpy\n")
@@ -153,22 +147,22 @@ SEMICOLON_ADDED = ALT_ONLY.replace("fig = make_figure(THRESHOLD)", "fig = make_f
     ],
 )
 def test_alt_bucket_refuses_executable_drift(stamped: str, tmp_path: Path, edited: str) -> None:
-    """Blanking the alt literals must not forgive anything else in a code cell."""
+    """清空 alt 字面量后，代码单元格中的其他变化仍必须被拒绝。"""
     py = _py(tmp_path, edited)
     assert not drift_is_alt_and_prose_only(stamped, py)
     assert not drift_is_prose_only(stamped, py)
 
 
 def test_a_missing_stamped_blob_is_never_forgiven(tmp_path: Path) -> None:
-    """With nothing to compare against, the report must not soften. 40 hex digits, no object."""
+    """没有可供比较的内容时，报告不能放宽判定：40 位十六进制值，但对象不存在。"""
     assert not drift_is_alt_and_prose_only("0" * 40, _py(tmp_path, ALT_ONLY))
 
 
-# --- the prose extraction pass ------------------------------------------------------
+# --- prose 提取流程 ------------------------------------------------------
 
 
 def test_prose_prints_markdown_and_no_code(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    """The review pass the commands exist to serve: read the writing, touch no code."""
+    """这些命令所服务的审阅流程：阅读文字，不改动代码。"""
     py = _py(tmp_path, EXECUTED)
     args = type("Args", (), {"notebooks": [str(py)], "all": False})()
     assert notebook_provenance._cmd_prose(args) == 0
@@ -181,14 +175,14 @@ def test_prose_prints_markdown_and_no_code(tmp_path: Path, capsys: pytest.Captur
 
 
 def test_prose_reports_a_cells_tags(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    """An editor moving results into tagged cells has to see which cells are already tagged."""
+    """编辑者将结果移入带标签的单元格时，必须能看到哪些单元格已经带有标签。"""
     py = _py(tmp_path, RETAG_ONLY)
     args = type("Args", (), {"notebooks": [str(py)], "all": False})()
     notebook_provenance._cmd_prose(args)
     assert 'tags=["results"]' in capsys.readouterr().out
 
 
-# --- the stamped blob has to exist for any of the above to be reachable ---------------
+# --- stamp 对应的 blob 必须存在，上述流程才可执行 ---------------
 
 
 def _in_object_store(sha: str) -> bool:
@@ -201,31 +195,29 @@ def _in_object_store(sha: str) -> bool:
 
 
 def test_a_recorded_blob_is_in_the_object_store(tmp_path: Path) -> None:
-    """Every classifier above fetches the stamped blob, so recording one that is not stored
-    makes the whole cheap path unreachable - and the message it fails with says "Re-run it".
+    """上面的每个分类器都会读取 stamp 对应的 blob，因此记录了一个不存在于存储中的 blob，
+    会使所有低成本处理路径都无法执行；失败消息会提示 "Re-run it"。
 
-    ``nb-run`` executes the working tree, so an executed ``.py`` that was never committed at
-    the version that ran is the normal mid-task state. The second form bites twice: a
-    successful sync re-stamps to the new blob, so the next sync in the same session refuses on
-    the sha the previous one just wrote. Two bands hit it independently on 2026-09-11.
+    ``nb-run`` 执行的是工作树中的内容，因此 ``.py`` 已经执行、但当时的版本尚未提交，是常见的任务中间状态。
+    第二种情况会带来双重影响：成功同步后 stamp 会更新为新 blob，因此同一会话中的下一次同步会因前一次刚写入
+    的 sha 而拒绝。2026-09-11，两个团队分别遇到了这个问题。
     """
-    # Unique content per run. `git hash-object` hashes content, not paths, so a fixed body
-    # would be left in the store by the first run and the "not stored" half would pass
-    # vacuously ever after - a test that cannot fail on the second invocation.
+    # 每次运行都使用唯一内容。`git hash-object` 对内容而非路径计算哈希；如果正文固定，第一次运行就会将对象
+    # 留在存储中，此后“未存储”这一分支都会空洞地通过，测试第二次运行时也无法失败。
     py = _py(tmp_path, f"{EXECUTED}\n# never committed: {uuid.uuid4()}\n")
     assert not _in_object_store(notebook_provenance.git_blob(py))
     assert _in_object_store(notebook_provenance.git_blob(py, write=True))
 
 
 def test_a_stored_blob_resolves_for_the_classifiers(tmp_path: Path) -> None:
-    """The end the storing exists for: hash one version, edit, and classify against it."""
+    """验证存储的用途：先为一个版本计算哈希，再编辑，并据此进行分类。"""
     py = _py(tmp_path, EXECUTED)
     stamped = notebook_provenance.git_blob(py, write=True)
     py.write_text(ALT_PLUS_MARKDOWN, encoding="utf-8")
     assert drift_is_alt_and_prose_only(stamped, py)
 
 
-# --- prose has to render the prose, not a flattened version of it --------------------
+# --- prose 必须按原有格式呈现，不能压平层次 --------------------
 
 INDENTED = """# ---
 # jupyter:
@@ -253,11 +245,11 @@ x = 1
 
 
 def test_prose_keeps_markdown_indentation(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    """Leading whitespace carries meaning in markdown, so only the prefix comes off.
+    """markdown 中的行首空白具有意义，因此只能移除前缀。
 
-    `lstrip()` after the `#` flattens a fenced YAML block and every nested list, and the
-    reviewer's case is real: `10_ml4t_library_ecosystem` has a `features:` block four levels
-    deep that rendered flat, so `prose` was showing prose the notebook does not contain.
+    在 `#` 之后调用 `lstrip()` 会压平 fenced YAML 代码块和每一层嵌套列表；审阅中发现的情况确实存在：
+    `10_ml4t_library_ecosystem` 有一个嵌套四层的 `features:` 块，被压平成单层显示，因此 `prose` 展示了
+    笔记本中并不存在的文字。
     """
     args = type("Args", (), {"notebooks": [str(_py(tmp_path, INDENTED))], "all": False})()
     notebook_provenance._cmd_prose(args)
@@ -271,10 +263,10 @@ def test_prose_keeps_markdown_indentation(tmp_path: Path, capsys: pytest.Capture
 def test_prose_does_not_count_the_jupytext_header(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """`_percent_cells` opens with a markerless entry for the header, and it is not a cell.
+    """`_percent_cells` 会为 header 创建一个没有标记的首项，但它不是单元格。
 
-    Counting it inflated every `--all` position and the total by one. INDENTED has exactly two
-    cells after the header, the markdown one first.
+    将其计入会使每个 `--all` 位置和总数都多 1。INDENTED 在 header 后恰好有两个单元格，
+    第一个是 markdown 单元格。
     """
     args = type("Args", (), {"notebooks": [str(_py(tmp_path, INDENTED))], "all": True})()
     notebook_provenance._cmd_prose(args)

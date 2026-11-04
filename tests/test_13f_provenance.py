@@ -162,7 +162,7 @@ def test_derived_graph_is_latest_quarter_positive_equity_only() -> None:
 
 
 def _two_manager_holdings(second_manager_report_date: date) -> pl.DataFrame:
-    """Two managers, each with one long-equity lot, at possibly different quarters."""
+    """两个管理机构各持有一笔多头权益仓位，报告季度可以不同。"""
     return pl.DataFrame(
         {
             "cik": ["1", "1", "2"],
@@ -180,7 +180,7 @@ def _two_manager_holdings(second_manager_report_date: date) -> pl.DataFrame:
 
 
 def test_partially_filed_quarter_falls_back_to_the_last_complete_one(capsys) -> None:
-    # Manager 2 has not filed for 2024-09-30 yet; using it would read as an exit.
+    # Manager 2 尚未提交 2024-09-30 的报告；若直接使用该季度数据，看起来就像它已退出持仓。
     holdings = _two_manager_holdings(date(2024, 6, 30))
 
     features, edges, _matrix, _stocks = downloader.build_features_and_matrix(
@@ -205,8 +205,8 @@ def test_complete_newest_quarter_is_used_as_is() -> None:
 
 
 def test_ownership_change_compares_two_fully_filed_quarters() -> None:
-    # Manager 2 skipped 2024-06-30, so that quarter must not be the comparison
-    # base: its absence there is a gap in coverage, not a sold position.
+    # Manager 2 没有提交 2024-06-30 的报告，因此不能以该季度作为比较基准：
+    # 当时没有该记录代表覆盖缺口，而不是卖出了持仓。
     holdings = pl.DataFrame(
         {
             "cik": ["1", "1", "1", "2", "2"],
@@ -238,14 +238,13 @@ def test_ownership_change_compares_two_fully_filed_quarters() -> None:
         holdings, expected_ciks=["1", "2"]
     )
 
-    # 2024-09-30 (500) against 2024-03-31 (150), not against the partial 2024-06-30.
+    # 将 2024-09-30 (500) 与 2024-03-31 (150) 比较，而不是与不完整的 2024-06-30 比较。
     assert features["inst_value_change_usd"].to_list() == [350]
     assert features["inst_pct_change"].to_list() == [pytest.approx(350 / 150)]
 
 
 def test_options_only_filing_still_counts_as_having_filed() -> None:
-    # Manager 2 filed for 2024-09-30 but disclosed only a put. It has filed, so
-    # the newest quarter is complete and must not be stepped back from.
+    # Manager 2 已提交 2024-09-30 的报告，但只披露了一笔 put。它确实已提交报告，因此最新季度已完整，不能回退到之前的季度。
     holdings = _two_manager_holdings(date(2024, 9, 30)).with_columns(
         pl.when(pl.col("accession_no") == "c")
         .then(pl.lit("PUT"))
@@ -320,13 +319,10 @@ def test_holdings_loader_parses_both_sec_dates(tmp_path, monkeypatch) -> None:
 
 
 def test_availability_waits_for_the_last_filing_of_the_quarter() -> None:
-    """A late options-only filing completes the quarter and must move the timestamp.
+    """迟交的 options-only 报告会补齐该季度，因此 timestamp 必须随之更新。
 
-    `_complete_report_dates` counts any disclosed row as evidence a manager filed, so an
-    options-only filing makes the newest quarter complete. Reading `timestamp` off the
-    long-equity rows alone left the graph claiming to have been available before that
-    filing was public, which is lookahead: the quarter was not usable until the last of
-    its filings landed.
+    `_complete_report_dates` 会将任何已披露的行都视为 manager 已提交报告的证据，因此 options-only 报告也会使最新季度变为完整。
+    如果只根据 `timestamp` 读取 long-equity 行，图表就会显示该数据在报告公开前已经可用，这构成 lookahead：直到该季度最后一份报告到达后，数据才可使用。
     """
     holdings = _two_manager_holdings(date(2024, 9, 30)).with_columns(
         pl.when(pl.col("accession_no") == "c")
@@ -343,13 +339,12 @@ def test_availability_waits_for_the_last_filing_of_the_quarter() -> None:
         holdings, expected_ciks=["1", "2"]
     )
 
-    # Manager 1's long-equity filing landed 2024-11-10; manager 2's options-only filing,
-    # which is what made the quarter complete, landed 2024-11-14.
+    # Manager 1 的 long-equity 报告于 2024-11-10 到达；使该季度变为完整的 Manager 2 options-only 报告则于 2024-11-14 到达。
     assert features["timestamp"].unique().to_list() == [date(2024, 11, 14)]
 
 
 def test_availability_is_the_last_filing_when_every_manager_holds_equity() -> None:
-    """The ordinary case is unchanged: all rows are long equity, so both readings agree."""
+    """普通情况保持不变：所有记录都是 long-equity 持仓，因此两种读取方式结果一致。"""
     holdings = _two_manager_holdings(date(2024, 9, 30))
 
     features, _edges, _matrix, _stocks = downloader.build_features_and_matrix(
@@ -360,12 +355,10 @@ def test_availability_is_the_last_filing_when_every_manager_holds_equity() -> No
 
 
 def _multi_quarter_13f_artifact() -> bool:
-    """Two quarters at least: one is the case this test is not about.
+    """至少包含两个季度；本测试不覆盖单季度数据。
 
-    The defect is a *display* horizon narrowing a multi-quarter artifact. A valid artifact
-    built with `--num-filings 1` takes the notebook's single-quarter branch correctly and
-    would fail the "Added momentum features" assertion for the right reason, so the skip
-    has to read the artifact rather than only look for it.
+    此缺陷涉及显示窗口将多季度产物缩短。使用 `--num-filings 1` 生成的有效产物会正确进入笔记本的单季度分支，并因正确的原因无法通过
+    "Added momentum features" 断言；因此 skip 必须检查产物内容，而不能只检查文件是否存在。
     """
     from utils.config import ML4T_DATA_PATH
 
@@ -376,7 +369,7 @@ def _multi_quarter_13f_artifact() -> bool:
         return False
     try:
         return pl.read_parquet(path, columns=["report_date"])["report_date"].n_unique() > 1
-    except Exception:  # noqa: BLE001 - an unreadable artifact is a skip, not a failure
+    except Exception:  # noqa: BLE001 - 产物不可读时应跳过，而不是判为失败
         return False
 
 
@@ -385,16 +378,12 @@ def _multi_quarter_13f_artifact() -> bool:
     reason="needs a multi-quarter production 13F artifact; CI checks out no such data",
 )
 def test_a_narrowed_display_horizon_still_matches_the_producer(tmp_path) -> None:
-    """`NUM_QUARTERS` narrows what the notebook shows, not what the producer compared.
+    """`NUM_QUARTERS` 只限制笔记本展示的内容，不改变 producer 进行比较的范围。
 
-    Truncating `positions_df` before the ownership-change table was built left
-    `NUM_QUARTERS=1` over a multi-quarter artifact with nothing to compare, so the
-    no-comparison branch emitted 0.0 and null while the producer - which never sees this
-    parameter - compared the artifact's last two complete quarters, and the notebook's own
-    parity assertion failed. Momentum is built from every complete quarter now.
+    在构建持仓变化表之前截断 `positions_df`，会使 `NUM_QUARTERS=1` 作用于多季度产物时没有数据可比较；于是 no-comparison 分支输出 0.0 和 null，
+    而 producer（它不会收到此参数）仍会比较该产物最近两个完整季度，最终导致笔记本自身的 parity 断言失败。现在 momentum 基于所有完整季度构建。
 
-    Executed rather than reimplemented: the assertion under test is the notebook's own, and
-    a test that recomputed the comparison here would be checking a second implementation.
+    此处执行真实笔记本，而不重新实现其逻辑：被测断言属于笔记本自身；若在此处重新计算比较结果，测试的就会是第二份实现。
     """
     import papermill
 
@@ -416,7 +405,6 @@ def test_a_narrowed_display_horizon_still_matches_the_producer(tmp_path) -> None
         for output in cell.get("outputs", [])
     )
     assert "artifact parity: PASS" in printed
-    # The momentum table came from the untruncated panel: one displayed quarter cannot
-    # produce a comparison, so this line is what distinguishes the fix from the defect.
+    # momentum 表来自未截断的面板：仅展示一个季度无法进行比较，因此此行可以区分修复后的行为与原有缺陷。
     assert "Added momentum features" in printed
     assert "across 1 reporting quarters" in printed

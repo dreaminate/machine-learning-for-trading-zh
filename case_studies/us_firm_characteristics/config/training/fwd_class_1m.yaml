@@ -1,6 +1,6 @@
-# Model configurations for fwd_class_1m (classification)
-# Each entry references a preset in case_studies/config/{model_type}/.
-# Comment out lines to skip configs; add new preset names to extend.
+# fwd_class_1m 的模型配置（分类）
+# 每个条目都引用 case_studies/config/{model_type}/ 中的预设。
+# 注释掉某行即可跳过对应配置；添加新的预设名称即可扩展配置。
 
 linear:
 - logistic_none
@@ -27,18 +27,10 @@ tabular_dl:
 - tabm_m
 - tabm_l
 latent_factors:
-# PCA is outside this case study's declared search surface; IPCA is the
-# designated linear characteristic-sorted baseline.
+# PCA 不在本案例声明的搜索范围内；IPCA 是指定的按特征排序线性基准。
 - ipca
 - cae
 - sdf
 - sae
-# No `causal_dml`. The DML nuisance models are regressors - `case_studies/utils/causal.py`
-# builds both as `HistGradientBoostingRegressor` - and there is no classification branch, so
-# running a declared causal menu on this label fits a regressor to a class target and banks the
-# result as a canonical causal estimate. Nothing has ever run it here: all six rows in
-# `causal_runs` are on `fwd_ret_1m`. The trap was that the declaration outlived the absence of a
-# path to honour it, so a reader comparing the declared menu against the production count sees a
-# missing causal result and extends the notebook to produce it. The return labels keep their
-# `causal_dml` - a continuous target is what DML as implemented estimates. See
-# ml4t/agent-workspace#396.
+# 不包含 `causal_dml`。DML 的干扰模型都是回归器——`case_studies/utils/causal.py`
+# 将两者都构建为 `HistGradientBoostingRegressor`——且没有分类分支，因此在此标签上运行已声明的因果模型选项，会把回归器拟合到类别目标，并将结果记作标准因果估计。此处从未运行过该模型：`causal_runs` 中的六行都对应 `fwd_ret_1m`。问题在于，声明一直保留着，却不存在能满足它的执行路径；读者若将已声明的模型选项与实际产出数量对照，就会看到缺少因果结果，并扩展笔记本来生成它。收益标签仍保留 `causal_dml`——按照当前实现，DML 估计的是连续目标。参见 ml4t/agent-workspace#396。

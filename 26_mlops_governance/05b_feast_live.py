@@ -14,62 +14,42 @@
 # ---
 
 # %% [markdown]
-# # Feature Store with Feast: Live Integration
+# <a id="feature-store-with-feast-live-integration"></a>
 #
-# **Chapter 26: MLOps and Governance**
-# **Docker image**: `ml4t`
-# **Book Reference**: Chapter 26, Section 26.6
-# **Companion to**: [`05_feast_feature_store`](05_feast_feature_store.ipynb), which does the
-# same work in Polars
+# # 使用 Feast 特征存储：实时集成
 #
-# **Learning Objectives**:
-# - Stand up a local Feast repository from Parquet files already on disk, declaring the
-#   entity, the sources and the feature views in code.
-# - Ask Feast for a training set by handing it the entity-timestamp pairs it should answer
-#   for, and ask it for a single moment the way a live system would.
-# - Check Feast's answers against the hand-written join from `05`, feature by feature, and
-#   read a disagreement as a configuration defect rather than a rounding difference.
+# **第 26 章：MLOps 与治理**
+# **Docker 镜像**：`ml4t`
+# **配套 Notebook**：[`05_feast_feature_store`](05_feast_feature_store.ipynb)，使用 Polars 完成相同工作。
 #
-# `05` builds the offline join, the as-of retrieval and the skew measurement by hand, which
-# is what makes the rules visible. This notebook hands the same job to **Feast**, an
-# open-source feature store, and then checks that the two agree.
+# **学习目标**：
+# - 基于磁盘上已有的 Parquet 文件搭建本地 Feast 仓库，并在代码中声明实体、数据源和特征视图。
+# - 将实体—时间戳对传给 Feast，请求训练集；并模拟实时系统的查询方式，请求某个单独时点的数据。
+# - 逐个特征将 Feast 的结果与 `05` 中手写的连接进行核对，并将不一致视为配置缺陷，而非舍入差异。
 #
-# The check is the point. A feature store is configured, not written: the timestamp field,
-# the entity key and the time to live are declarations, and a wrong one produces a store that
-# runs, answers every query, and answers them wrong. Comparing against an implementation whose
-# rules you can read is how you find that out.
+# `05` 手动构建离线连接、as-of 查询和偏差测量，因此各项规则清晰可见。本 Notebook 将相同工作交给开源特征存储 **Feast**，然后检查两种实现是否一致。
 #
-# **Prerequisites**: `pip install 'feast>=0.40'` (included in the `[mlops]` extra).
+# 核对本身就是重点。特征存储是配置出来的，而非编写出来的：时间戳字段、实体键和生存时间都通过声明指定；其中任何一项出错，都可能使存储正常运行、回答每个查询，却始终回答错误。将其与规则清晰可读的实现进行比较，才能发现问题。
+#
+# **前置条件**：`pip install 'feast>=0.40'`（已包含在 `[mlops]` 额外依赖组中）。
 
 # %%
-"""Feature Store with Feast: the same retrievals as notebook 05, checked against it."""
+"""使用 Feast 构建特征存储：执行与 Notebook 05 相同的查询并核对结果。"""
 
 # %% [markdown]
-# ## Settings
+# <a id="settings"></a>
 #
-# `TRAINING_START`, `TRAINING_END` and `AS_OF_DATE` bound the two retrievals. Left unset they
-# are derived from the case study's fold geometry, as in `05` and for the same reason: a date
-# typed here is a claim about where a fold boundary falls, and rebuilding the case study moves
-# every boundary while the literal does not.
+# ## 设置
 #
-# `FEATURE_TTL_DAYS` is the time to live declared on both Feast views, and it is worth reading
-# carefully. Two days on a daily feature table means a value from the previous session is
-# still servable, so Feast answers a query for a date with no row of its own by carrying the
-# previous row forward. That behaviour is what a store is for and it is also what makes the
-# parity check below non-trivial: the hand-written join matches on exact keys and returns
-# nothing for such a date, so the two paths only agree where the event set is restricted to
-# keys both sources actually hold.
+# `TRAINING_START`、`TRAINING_END` 和 `AS_OF_DATE` 界定两种查询。若不设置，就像 `05` 中一样，根据案例研究的折叠结构推导，原因也相同：手动填写的日期等于声称某个折边界位于该处；案例研究重建后，所有边界都会移动，而固定日期不会。
 #
-# `SOURCE_PAD_DAYS` widens the Parquet copies handed to Feast on both sides of the training
-# window, so the time-to-live lookback and the as-of query have rows to reach.
+# `FEATURE_TTL_DAYS` 是两个 Feast 视图声明的生存时间，值得仔细理解。对日频特征表而言，设置为两天意味着上一个交易时段的值仍可服务；若查询日期本身没有对应行，Feast 就会向前沿用上一行。这正是特征存储的用途，也使下方的一致性检查变得有意义：手写连接按精确键匹配，在此类日期不会返回数据。因此，只有当事件集限制为两个数据源都实际拥有的键时，两种实现才会一致。
 #
-# `PARITY_TOLERANCE` is how far apart the two implementations may be per feature. It is set
-# well below anything a correct join could produce, because the difference being looked for is
-# a wrong row, not a rounding error: a store that picked a different date is off by whatever
-# the feature moved that day, which is many orders of magnitude larger than this.
+# `SOURCE_PAD_DAYS` 会扩展提供给 Feast 的训练窗口两侧 Parquet 副本范围，使 TTL 回溯和 as-of 查询有数据行可查。
 #
-# `N_SAMPLE_ASSETS`, `LIQUIDITY_WINDOW_DAYS` and `LIQUIDITY_RANK_DAYS` pick the names the as-of
-# retrieval asks about, by average dollar volume over the tail of the training window.
+# `PARITY_TOLERANCE` 是两个实现逐特征允许的最大差异。其数值远小于正确连接可能产生的任何差异，因为要发现的是选错行，而非舍入误差：存储若选了不同日期，差值就是特征当天的变化幅度，通常比该容差大许多个数量级。
+#
+# `N_SAMPLE_ASSETS`、`LIQUIDITY_WINDOW_DAYS` 和 `LIQUIDITY_RANK_DAYS` 根据训练窗口尾部的平均美元成交额，选择 as-of 查询所针对的标的。
 
 # %% tags=["parameters"]
 CASE_STUDY_ID = "us_equities_panel"
@@ -100,8 +80,7 @@ import yaml
 from utils.cv_splits import generate_cv_splits
 from utils.paths import get_case_study_dir
 
-# Named, not blanket: a bare ignore would also hide the convergence and numerical
-# warnings a reader needs to see.
+# 按警告类别指定，而不一概忽略：直接屏蔽所有警告，也会隐藏读者需要看到的收敛和数值警告。
 warnings.filterwarnings("ignore", category=FutureWarning, module="feast")
 
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
@@ -115,13 +94,11 @@ print("=" * 60)
 
 
 # %% [markdown]
-# ## 1. Import Feast
+# <a id="1-import-feast"></a>
 #
-# Four classes carry the declaration. `Entity` names the thing rows are about and the column
-# that identifies it. `FileSource` points at a table and says which of its columns is the
-# event timestamp. `FeatureView` binds a source to a typed list of features and a time to
-# live. `FeatureStore` is the repository those declarations are registered into and the object
-# every query goes through.
+# ## 1. 导入 Feast
+#
+# 四个类承载这些声明。`Entity` 表示数据行所描述的对象及其标识列。`FileSource` 指向一张表，并指定其中哪一列是事件时间戳。`FeatureView` 将数据源绑定到类型明确的特征列表和生存时间。`FeatureStore` 是注册这些声明的仓库，也是所有查询的入口。
 
 # %%
 from feast import Entity, FeatureStore, FeatureView, Field, FileSource
@@ -133,13 +110,11 @@ print("Feast imported successfully")
 
 
 # %% [markdown]
-# ## 2. Prepare Feast-compatible source files
+# <a id="2-prepare-feast-compatible-source-files"></a>
 #
-# Feast's offline store needs a datetime timestamp for its point-in-time joins, and these
-# Parquet files carry a `Date`. Temporary copies are written with the column cast, and only
-# over the padded window, so nothing here writes into the case study's own artifacts. In
-# production the cast happens in the job that materializes the source, once, rather than
-# beside every query.
+# ## 2. 准备与 Feast 兼容的数据源文件
+#
+# Feast 的离线存储需要 datetime 类型时间戳来执行时点连接，而这些 Parquet 文件使用的是 `Date`。此处只对扩展时间窗口内的数据副本转换该列，因此不会写入案例研究自身的产物。在生产环境中，转换会在物化数据源的任务中一次性完成，而不应在每次查询时重复进行。
 
 # %%
 feast_tmp = tempfile.mkdtemp(prefix="feast_ml4t_")
@@ -149,13 +124,9 @@ feast_data_dir.mkdir()
 
 # %%
 def folds_by_coverage(path, windows: list[tuple]) -> list[object]:
-    """Pair each evaluation window with the artifact fold that covers it, by date.
+    """按日期将每个评估窗口与覆盖该窗口的产物折配对。
 
-    A fold id is a label the writer chose, not a property of the data, and two tools can
-    number the same folds in opposite directions. Joining a stored id to a freshly
-    generated one then pairs each date with the wrong fitted state and still succeeds,
-    because both ids exist. Ordering both sides by the dates they cover is the pairing
-    that holds whatever numbering wrote the file.
+    折 ID 是文件写入方选择的标签，并非数据本身的属性；不同工具可能会以相反顺序为相同的折编号。若将已存储的 ID 与新生成的 ID 连接，可能会把每个日期配到错误的拟合状态上却仍成功，因为两个 ID 都存在。按各折覆盖的日期排序后再配对，不受文件写入时采用何种编号约定的影响。
     """
     coverage = (
         pl.scan_parquet(path)
@@ -190,23 +161,20 @@ holdout_start = pd.Timestamp(setup["evaluation"]["holdout_start"])
 holdout_end = pd.Timestamp(setup["evaluation"]["holdout_end"])
 timeline = pl.scan_parquet(financial_src).select("timestamp").unique().collect()
 cv_splits = generate_cv_splits(timeline, case_study_id=CASE_STUDY_ID, label_buffer="1D")
-# A feature value is servable for a session the model was evaluated on, so the date range
-# handed to Feast is the union of the validation windows and the holdout.
+# 特征值只能用于模型实际接受评估的交易时段，因此提供给 Feast 的日期范围是验证窗口与留出集的并集。
 validation_spans = [
     (pd.Timestamp(split["val_start"]).date(), pd.Timestamp(split["val_end"]).date())
     for split in cv_splits
 ]
 model_windows = [*validation_spans, (holdout_start.date(), holdout_end.date())]
-# Where the table carries a fold column each stock-date appears once per fold, so the
-# window and the fold are applied together; where it does not, the date range selects it.
+# 如果表中含有折列，同一个股票日期会按每个折分别出现一行，因此必须同时应用窗口和折筛选；如果不含折列，则按日期范围筛选即可。
 FOLD_KEYED_ARTIFACT = "fold" in pl.scan_parquet(model_src).collect_schema().names()
 model_folds = (
     folds_by_coverage(model_src, model_windows)
     if FOLD_KEYED_ARTIFACT
     else [None] * len(model_windows)
 )
-# By date rather than by list position: which end of the list holds the latest window
-# depends on the numbering convention, and the dates do not.
+# 按日期而非列表位置配对：列表哪一端代表最新窗口取决于编号约定，而日期本身不受约定影响。
 last_validation_span = max(validation_spans)
 
 training_end = TRAINING_END or str(last_validation_span[1])
@@ -231,7 +199,7 @@ print(f"Offline training window {training_start} to {training_end}; serving as o
 
 train_start = pd.Timestamp(training_start).date()
 train_end = pd.Timestamp(training_end).date()
-# Padded on both sides so the lookback and the as-of query have rows to reach.
+# 在两侧都扩展时间范围，使回溯查询和 as-of 查询都有可读取的数据行。
 filter_start = train_start - timedelta(days=SOURCE_PAD_DAYS)
 filter_end = train_end + timedelta(days=SOURCE_PAD_DAYS)
 
@@ -247,13 +215,9 @@ filter_end = train_end + timedelta(days=SOURCE_PAD_DAYS)
 
 # %%
 def window_terms(clipped: list[tuple]) -> list[pl.Expr]:
-    """One predicate per evaluation window, to be OR-ed into a single filter.
+    """为每个评估窗口生成一个谓词，随后用 OR 合并到单个筛选条件中。
 
-    Where the artifact carries no fold column a window is a date range and nothing else.
-    Where it does, the same window also names the fold whose fitted state that range is
-    evaluated under, and the two are applied together: each fold holds its own value for
-    the same stock-date, so a date range alone returns one row per fold with no rule for
-    choosing between them.
+    如果产物不含折列，窗口就只由日期范围定义。如果产物含有折列，同一窗口还会指定用于评估该日期范围的折及其拟合状态；这两个条件必须一起应用：每个折都为同一个股票日期保存各自的值，因此仅按日期范围筛选会为每个折都返回一行，却没有规则从中选择。
     """
     if FOLD_KEYED_ARTIFACT:
         return [
@@ -264,9 +228,7 @@ def window_terms(clipped: list[tuple]) -> list[pl.Expr]:
 
 
 # %% [markdown]
-# The model-based copy is built with one filter over the union of the evaluation windows,
-# rather than one frame per window concatenated: a concat would double-count any date two
-# windows cover, and would do it silently.
+# 模型特征副本通过对所有评估窗口的并集执行一次筛选来构建，而不是分别生成每个窗口的数据框再拼接：拼接会静默地重复计入被两个窗口覆盖的日期。
 
 # %%
 _span_lo = pd.Timestamp(filter_start).date()
@@ -303,11 +265,11 @@ print(f"Model-based features: {mod_rows:,} rows → {model_feast_path.name}")
 
 
 # %% [markdown]
-# ## 3. Create the Feast repository
+# <a id="3-create-the-feast-repository"></a>
 #
-# A Feast repo needs a `feature_store.yaml` that declares the project name,
-# provider, registry location, and store backends. We use the local file
-# provider with SQLite for both the registry and online store.
+# ## 3. 创建 Feast 仓库
+#
+# Feast 仓库需要通过 `feature_store.yaml` 声明项目名称、提供方、注册表位置和存储后端。此处使用本地文件提供方，并用 SQLite 同时作为注册表和在线存储。
 
 # %%
 feast_config = {
@@ -325,17 +287,13 @@ print(yaml.dump(feast_config, default_flow_style=False))
 
 
 # %% [markdown]
-# ## 4. Define entity and feature views
+# <a id="4-define-entity-and-feature-views"></a>
 #
-# The entity is `symbol`, which is the identifier every case-study artifact in this repository
-# uses. Each view maps to one Parquet source and declares its features with types, because
-# Feast validates the schema at registration rather than at query time.
+# ## 4. 定义实体和特征视图
 #
-# The time to live is what bounds how far back a query may reach. At `FEATURE_TTL_DAYS` a
-# request for a date with no row of its own is answered from the most recent row within that
-# many days, and a request older than that returns nothing rather than a stale value. Set it
-# too short and legitimate queries come back empty; too long and the store answers with data
-# that no longer describes the moment asked about.
+# 实体是 `symbol`，即本仓库中所有案例研究产物所使用的标识符。每个视图映射到一个 Parquet 数据源，并为其特征声明类型，因为 Feast 会在注册时验证结构，而非等到查询时才验证。
+#
+# 生存时间限定查询可向前回溯多远。若请求日期没有对应行，且距最近一行不超过 `FEATURE_TTL_DAYS`，就会返回该行；若超过该范围，则不返回任何内容，而不是提供陈旧值。设置过短会使有效查询返回空值；设置过长则会让存储用已经无法描述查询时点的数据作答。
 
 # %%
 symbol_entity = Entity(
@@ -380,12 +338,11 @@ print(f"  View 2:  {model_fv.name} ({len(MODEL_FEATURES)} features)")
 
 
 # %% [markdown]
-# ## 5. Apply the feature store
+# <a id="5-apply-the-feature-store"></a>
 #
-# `store.apply()` registers the entity and feature views in the Feast registry.
-# After this call, the feature store knows where to find each feature, what
-# entity key to join on, and what timestamp field governs point-in-time
-# correctness.
+# ## 5. 应用特征存储
+#
+# `store.apply()` 会将实体和特征视图注册到 Feast 注册表中。调用之后，特征存储就知道每项特征位于何处、连接应使用哪个实体键，以及哪个时间戳字段决定时点正确性。
 
 # %%
 store = FeatureStore(repo_path=feast_tmp)
@@ -399,28 +356,19 @@ for fv in registered_views:
 
 
 # %% [markdown]
-# ## 6. Offline retrieval: the point-in-time join
+# <a id="6-offline-retrieval-the-point-in-time-join"></a>
 #
-# The query Feast is built around. It is handed a frame of `(symbol, event_timestamp)` pairs -
-# the moments a training set needs answered - and returns, for each pair, the most recent
-# feature values at or before that moment, within the time to live. The features here are
-# known after the session close, the label is the next session's return, and a position acts
-# no earlier than that next session, so the pairing is a next-bar decision.
+# ## 6. 离线查询：时点连接
 #
-# ### Restricting the event set, and why the parity check needs it
+# 这是 Feast 的核心查询：传入包含 `(symbol, event_timestamp)` 对的数据框，即训练集需要查询的时点；Feast 会为每一对返回该时点或之前、且仍处于生存时间范围内的最新特征值。这里的特征在交易时段收盘后已知，标签是下一交易时段收益，持仓也要到下一交易时段才会生效，因此采用下一根 K 线决策配对。
 #
-# The two implementations answer differently for a date that has no feature row of its own.
-# Feast carries the previous row forward, within its time to live; the exact-key join in `05`
-# returns nothing. Both are right for what they are, so comparing them on such a date would
-# report a disagreement that is a property of the question rather than of either
-# implementation.
+# <a id="restricting-the-event-set-and-why-the-parity-check-needs-it"></a>
 #
-# Dates like that exist wherever the training window spans an embargo gap between consecutive
-# validation windows, or runs past the last one. Whether this particular window contains any
-# is a fact about the fold geometry, and the counts printed below say so: the events dropped
-# are split by which source was missing, because a key absent from the model features is the
-# gap this restriction exists for, while one absent from the financial features is a
-# different problem arriving in the same total.
+# ### 限制事件集，以及一致性检查为何需要这样做
+#
+# 对于某个日期自身没有特征行的情况，两个实现会给出不同结果。Feast 会在生存时间范围内沿用上一行；`05` 中的精确键连接则不返回任何内容。二者各自的行为都符合设计，因此在此类日期上比较，会把查询问题本身导致的差异误报为实现不一致。
+#
+# 训练窗口跨越相邻验证窗口之间的隔离区，或延伸到最后一个验证窗口之后时，就会出现这类日期。本次窗口是否包含此类日期取决于折叠结构，下方打印的计数会说明这一点：被丢弃的事件按缺少的数据源拆分统计，因为模型特征中缺少键正是设置此限制的原因，而金融特征中缺少键则是计入同一总数的另一类问题。
 
 # %%
 requested = (
@@ -455,7 +403,7 @@ if labels.height < requested.height:
         model_features.select("symbol", "timestamp"), on=["symbol", "timestamp"], how="anti"
     ).height
     no_financial = dropped.join(financial_keys, on=["symbol", "timestamp"], how="anti").height
-    # The two counts overlap where an event is missing from both sources.
+# 同一个事件若在两个来源中都缺失，则会同时计入这两个计数。
     both = no_model + no_financial - dropped.height
     print(
         f"Dropped {dropped.height:,} of {requested.height:,} events: "
@@ -492,28 +440,20 @@ feast_training.head()
 
 
 # %% [markdown]
-# ## 7. Check Feast against the hand-written join
+# <a id="7-check-feast-against-the-hand-written-join"></a>
 #
-# The same event set, answered twice: once by Feast's point-in-time join and once by the exact
-# key join `05` builds. Both should return the same rows with the same values.
+# ## 7. 将 Feast 与手写连接进行核对
 #
-# A disagreement here is a configuration defect, not a numerical one. The two paths read the
-# same Parquet files, so a difference means one of them selected a different row: a wrong
-# timestamp field, an entity key that does not identify a row uniquely, or a fold vintage
-# picked by id rather than by date. Each of those produces a store that runs and answers
-# wrongly, which is why the comparison is per feature and the tolerance is set far below
-# anything a correct join could produce.
+# 对同一事件集查询两次：一次使用 Feast 的时点连接，一次使用 `05` 构建的精确键连接。两者应返回完全相同的行和数值。
 #
-# One misconfiguration this check cannot reach is a time to live set too long. Every event
-# compared here has a feature row on its own date, so both paths take that row and no lookback
-# happens; the time to live could be a year without moving a single value. Catching that needs
-# events with no row of their own, at ages either side of the declared limit, which is a
-# different test from this one.
+# 此处出现不一致表示配置有缺陷，而非数值误差。两条路径读取相同的 Parquet 文件，因此差异意味着其中一条选中了不同的行：时间戳字段错误、实体键无法唯一标识一行，或按折 ID 而非日期选择了拟合版本。这些错误都会使存储正常运行却给出错误答案，因此需要逐个特征比较，并将容差设得远低于正确连接可能产生的任何差异。
+#
+# 这项检查无法发现的一种配置错误是生存时间设置过长。此处比较的每个事件在自身日期都有特征行，因此两条路径都会直接取该行，不会进行回溯；即使生存时间设为一年，特征值也不会改变。要发现这个问题，需要使用自身没有特征行、且距离分别位于声明限值内外的事件；这与此处的检查不同。
 
 
 # %%
 def polars_offline_join() -> pl.DataFrame:
-    """Reproduce the manual offline join from notebook 05."""
+    """复现 Notebook 05 中的手动离线连接。"""
     events = labels.select("symbol", "timestamp")
 
     financial = (
@@ -543,9 +483,9 @@ print(f"Row count match:     {polars_result.height == len(feast_training)}")
 
 
 # %%
-# Compare the complete one-row-per-event results.
+# 比较完整结果，每个事件对应一行。
 polars_pd = polars_result.to_pandas().rename(columns={"timestamp": "event_timestamp"})
-# Align timestamp dtype/tz with Feast (ns + UTC) for the join key.
+# 将时间戳的数据类型和时区转换为与 Feast 一致的形式（ns + UTC），以便作为连接键。
 polars_pd["event_timestamp"] = pd.to_datetime(polars_pd["event_timestamp"], utc=True)
 feast_training["event_timestamp"] = pd.to_datetime(feast_training["event_timestamp"], utc=True)
 
@@ -580,30 +520,19 @@ assert n_match == n_total, f"Feast parity failed for {mismatch_cols}"
 
 
 # %% [markdown]
-# The assertion above is what makes this a check rather than a display: the notebook stops if
-# any feature disagrees, so a reader who sees the cells below knows the two paths agreed.
+# 上方断言使这里成为检查，而非单纯展示：只要有任何特征不一致，Notebook 就会停止。因此，读者看到下方单元时可以确认两条路径已经一致。
 #
-# What the agreement establishes is narrower than it looks. The source holds one fitted
-# model-feature vintage per walk-forward fold, and both paths select the vintage valid at each
-# decision date before comparing. That selection is the part that had to be got right in both;
-# without it, one stock-date resolves to several rows and the join fans out, or resolves to a
-# vintage fitted on later data. Agreement says the two implementations made the same
-# selection. It does not say the selection is the correct one - that is what the fold-by-date
-# pairing above is for.
+# 一致性所能证明的范围比表面看起来更窄。数据源为每个滚动前推折保存一个已拟合的模型特征版本；比较前，两条路径都会为每个决策日期选取有效版本。两边都必须正确完成这项选择；否则一个股票日期可能对应多行，导致连接扩展出多行，或者选到使用更晚数据拟合的版本。一致性只能说明两个实现作出了相同选择；不能说明该选择正确，这由上方按折与日期进行的配对检查来判断。
 
 
 # %% [markdown]
-# ## 8. Online-style as-of retrieval
+# <a id="8-online-style-as-of-retrieval"></a>
 #
-# A live system calls `get_online_features`, which reads a key-value store that a
-# materialization job keeps current. Standing that up needs infrastructure this notebook does
-# not have, so the request shape is reproduced with `get_historical_features` and one
-# timestamp per entity: the same query, answered from the offline store.
+# ## 8. 在线式 as-of 查询
 #
-# The shape is what matters here - a handful of names, one moment, one row each - because it
-# is the shape a model server issues per decision. What it does not reproduce is the latency
-# or the consistency question, which is whether the online store holds what the offline store
-# would have answered.
+# 实时系统会调用 `get_online_features`，从物化任务持续更新的键值存储中读取数据。搭建这一存储需要本 Notebook 不具备的基础设施，因此这里使用 `get_historical_features`，并为每个实体提供一个时间戳，以模拟相同的请求形式；查询由离线存储回答。
+#
+# 这里关注的是请求形状——少量标的、一个时点、每个标的一行——因为模型服务每次决策都会发出这种请求。此处没有复现的是查询延迟，以及一致性问题：在线存储是否持有与离线存储相同的答案。
 
 
 # %%
@@ -654,11 +583,11 @@ online_style.sort_values("symbol")
 
 
 # %% [markdown]
-# ## 9. Feature registry introspection
+# <a id="9-feature-registry-introspection"></a>
 #
-# The registry is Feast's own record of what has been declared, and reading it back is how an
-# operator answers "where does this served value come from" without opening the code that
-# declared it. It is the library's version of the lineage table `05` assembles by hand.
+# ## 9. 检查特征注册表
+#
+# 注册表是 Feast 对所有声明内容的记录。读取注册表后，操作者无需打开声明代码就能回答“这个服务值来自哪里”。它相当于该库提供的血缘表，而 `05` 是手动构建这张表。
 
 # %%
 registry_rows = []
@@ -679,11 +608,11 @@ registry_df
 
 
 # %% [markdown]
-# ## 10. Clean up
+# <a id="10-clean-up"></a>
 #
-# The repository was written under a temporary directory, so removing it leaves nothing
-# behind. A production registry and online store persist across sessions and across the
-# services that read them, which is most of what makes them shared infrastructure.
+# ## 10. 清理
+#
+# 仓库写入的是临时目录，因此删除后不会留下任何内容。生产环境中的注册表和在线存储会跨会话保留，并供多个服务读取；这正是它们成为共享基础设施的主要原因。
 
 # %%
 shutil.rmtree(feast_tmp, ignore_errors=True)
@@ -691,38 +620,20 @@ print(f"Cleaned up temporary Feast repo: {feast_tmp}")
 
 
 # %% [markdown]
-# ## Key Takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. A feature store is configured rather than written. The entity, the timestamp field and
-#    the time to live are declarations, and a wrong one produces a store that runs, answers
-#    every query and answers them wrongly. That is why the check below the retrieval exists.
-# 2. Check a store against an implementation whose rules you can read, feature by feature, and
-#    set the tolerance far below anything a correct join could produce. The failure being
-#    looked for is a wrong row, which is off by whatever the feature moved that day, not a
-#    rounding difference.
-# 3. Compare the two on questions they answer the same way. A store carries the last value
-#    forward within its time to live and an exact-key join does not, so a date with no row of
-#    its own makes them disagree by construction; restrict the event set first, and print what
-#    was dropped and why.
-# 4. Reading agreement correctly is as important as getting it. Agreement says both paths
-#    selected the same fitted vintage for each decision date. It does not say the selection
-#    was the right one, which is a separate argument the fold-by-date pairing makes.
-# 5. The library buys shared infrastructure, not correctness. Feast supplies a registry, an
-#    online store and multi-team isolation, and needs them stood up and their timestamps typed
-#    for it; `05` needs none of that and does the same retrievals on the Parquet files
-#    directly. Choose on which of those you need.
+# ## 要点总结
 #
-# **Known limitations**
+# 1. 特征存储是通过配置构建的，而非编写出来的。实体、时间戳字段和生存时间都通过声明设置；其中任何一项出错，都可能使存储正常运行、回答所有查询，却始终给出错误答案。这正是查询后需要一致性检查的原因。
+# 2. 逐个特征将存储结果与规则可读的实现进行比较，并将容差设得远低于正确连接可能产生的差异。要发现的是选错行，而选错行导致的差异取决于特征当天变化了多少，并非舍入误差。
+# 3. 只在两种实现能够给出相同答案的问题上进行比较。存储会在生存时间内沿用上一值，而精确键连接不会；因此，对于自身没有数据行的日期，两者按构造就会不一致。应先限制事件集，并打印被丢弃的数据及其原因。
+# 4. 正确解读一致性与获得一致性同样重要。一致性说明两条路径为每个决策日期选择了相同的拟合版本；它不能说明该选择正确，这需要由按折与日期配对的独立论证来支持。
+# 5. 该库提供的是共享基础设施，而非正确性。Feast 提供注册表、在线存储和多团队隔离，但需要搭建这些服务并为其配置时间戳；`05` 不需要这些基础设施，可直接从 Parquet 文件执行相同查询。应根据实际需要决定采用哪种方式。
 #
-# - The online retrieval here is `get_historical_features` with one timestamp per entity. It
-#   reproduces the request shape and not the online store, so nothing here exercises the
-#   materialization job or the consistency between the two tiers, which is where a live
-#   feature store's own failures are.
-# - The registry, the online store and the source copies all live in a temporary directory
-#   that this notebook deletes. A production registry persists and is shared, and most of what
-#   makes it governance is that other services read the same one.
-# - The parity check covers one training window on one case study. It establishes that the two
-#   implementations agree on those events, not that the Feast declaration is correct for a
-#   window with a different fold geometry.
+# **已知限制**
 #
-# **Next**: See `06_mlflow_experiments` for experiment tracking with MLflow.
+# - 此处的在线式查询使用 `get_historical_features`，并为每个实体提供一个时间戳。它复现了请求形式，而非在线存储；因此没有测试物化任务或两层存储之间的一致性，而这正是实时特征存储自身可能发生故障的地方。
+# - 注册表、在线存储和源文件副本都位于本 Notebook 会删除的临时目录中。生产注册表会持久化并共享；它之所以能提供治理能力，主要是因为其他服务也读取同一个注册表。
+# - 一致性检查只覆盖一个案例研究中的一个训练窗口。它只能证明两个实现对这些事件给出一致结果，不能证明当折叠结构不同时 Feast 声明仍然正确。
+#
+# **下一步**：参见 `06_mlflow_experiments`，了解如何使用 MLflow 跟踪实验。

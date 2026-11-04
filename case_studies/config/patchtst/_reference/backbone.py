@@ -1,11 +1,11 @@
-"""PatchTST backbone — verbatim from yuqinie98/PatchTST (MIT License).
+"""PatchTST 主干网络，原样取自 yuqinie98/PatchTST（MIT License）。
 
-Only modification: import paths rewritten to this package.
+唯一修改是将导入路径改写为本软件包中的路径。
 """
 
 __all__ = ["PatchTST_backbone"]
 
-# Cell
+# 单元格
 from collections.abc import Callable
 from typing import Optional
 
@@ -23,7 +23,7 @@ from case_studies.config.patchtst._reference.layers import (
 from case_studies.config.patchtst._reference.revin import RevIN
 
 
-# Cell
+# 单元格
 class PatchTST_backbone(nn.Module):
     def __init__(
         self,
@@ -66,21 +66,21 @@ class PatchTST_backbone(nn.Module):
 
         super().__init__()
 
-        # RevIn
+        # RevIn 归一化
         self.revin = revin
         if self.revin:
             self.revin_layer = RevIN(c_in, affine=affine, subtract_last=subtract_last)
 
-        # Patching
+        # 分块处理（Patching）
         self.patch_len = patch_len
         self.stride = stride
         self.padding_patch = padding_patch
         patch_num = int((context_window - patch_len) / stride + 1)
-        if padding_patch == "end":  # can be modified to general case
+        if padding_patch == "end":  # 可扩展到一般情形
             self.padding_patch_layer = nn.ReplicationPad1d((0, stride))
             patch_num += 1
 
-        # Backbone
+        # 主干网络（Backbone）
         self.backbone = TSTiEncoder(
             c_in,
             patch_num=patch_num,
@@ -107,7 +107,7 @@ class PatchTST_backbone(nn.Module):
             **kwargs,
         )
 
-        # Head
+        # 预测头（Head）
         self.head_nf = d_model * patch_num
         self.n_vars = c_in
         self.pretrain_head = pretrain_head
@@ -117,20 +117,20 @@ class PatchTST_backbone(nn.Module):
         if self.pretrain_head:
             self.head = self.create_pretrain_head(
                 self.head_nf, c_in, fc_dropout
-            )  # custom head passed as a partial func with all its kwargs
+            )  # 自定义头以 partial 函数形式传入，并携带其所有 kwargs
         elif head_type == "flatten":
             self.head = Flatten_Head(
                 self.individual, self.n_vars, self.head_nf, target_window, head_dropout=head_dropout
             )
 
     def forward(self, z):  # z: [bs x nvars x seq_len]
-        # norm
+        # 归一化
         if self.revin:
             z = z.permute(0, 2, 1)
             z = self.revin_layer(z, "norm")
             z = z.permute(0, 2, 1)
 
-        # do patching
+        # 执行分块
         if self.padding_patch == "end":
             z = self.padding_patch_layer(z)
         z = z.unfold(
@@ -138,11 +138,11 @@ class PatchTST_backbone(nn.Module):
         )  # z: [bs x nvars x patch_num x patch_len]
         z = z.permute(0, 1, 3, 2)  # z: [bs x nvars x patch_len x patch_num]
 
-        # model
+        # 模型
         z = self.backbone(z)  # z: [bs x nvars x d_model x patch_num]
         z = self.head(z)  # z: [bs x nvars x target_window]
 
-        # denorm
+        # 反归一化
         if self.revin:
             z = z.permute(0, 2, 1)
             z = self.revin_layer(z, "denorm")
@@ -189,7 +189,7 @@ class Flatten_Head(nn.Module):
         return x
 
 
-class TSTiEncoder(nn.Module):  # i means channel-independent
+class TSTiEncoder(nn.Module):  # i 表示通道独立（channel-independent）
     def __init__(
         self,
         c_in,
@@ -223,20 +223,20 @@ class TSTiEncoder(nn.Module):  # i means channel-independent
         self.patch_num = patch_num
         self.patch_len = patch_len
 
-        # Input encoding
+        # 输入编码
         q_len = patch_num
         self.W_P = nn.Linear(
             patch_len, d_model
-        )  # Eq 1: projection of feature vectors onto a d-dim vector space
+        )  # Eq 1：将特征向量投影到 d 维向量空间
         self.seq_len = q_len
 
-        # Positional encoding
+        # 位置编码
         self.W_pos = positional_encoding(pe, learn_pe, q_len, d_model)
 
-        # Residual dropout
+        # 残差 dropout
         self.dropout = nn.Dropout(dropout)
 
-        # Encoder
+        # 编码器
         self.encoder = TSTEncoder(
             q_len,
             d_model,
@@ -257,7 +257,7 @@ class TSTiEncoder(nn.Module):  # i means channel-independent
     def forward(self, x) -> Tensor:  # x: [bs x nvars x patch_len x patch_num]
 
         n_vars = x.shape[1]
-        # Input encoding
+        # 输入编码
         x = x.permute(0, 1, 3, 2)  # x: [bs x nvars x patch_num x patch_len]
         x = self.W_P(x)  # x: [bs x nvars x patch_num x d_model]
 
@@ -266,7 +266,7 @@ class TSTiEncoder(nn.Module):  # i means channel-independent
         )  # u: [bs * nvars x patch_num x d_model]
         u = self.dropout(u + self.W_pos)  # u: [bs * nvars x patch_num x d_model]
 
-        # Encoder
+        # 编码器
         z = self.encoder(u)  # z: [bs * nvars x patch_num x d_model]
         z = torch.reshape(
             z, (-1, n_vars, z.shape[-2], z.shape[-1])
@@ -276,7 +276,7 @@ class TSTiEncoder(nn.Module):  # i means channel-independent
         return z
 
 
-# Cell
+# 单元格
 class TSTEncoder(nn.Module):
     def __init__(
         self,
@@ -364,7 +364,7 @@ class TSTEncoderLayer(nn.Module):
         d_k = d_model // n_heads if d_k is None else d_k
         d_v = d_model // n_heads if d_v is None else d_v
 
-        # Multi-Head attention
+        # 多头注意力
         self.res_attention = res_attention
         self.self_attn = _MultiheadAttention(
             d_model,
@@ -376,7 +376,7 @@ class TSTEncoderLayer(nn.Module):
             res_attention=res_attention,
         )
 
-        # Add & Norm
+        # 残差连接与归一化
         self.dropout_attn = nn.Dropout(dropout)
         if "batch" in norm.lower():
             self.norm_attn = nn.Sequential(
@@ -385,7 +385,7 @@ class TSTEncoderLayer(nn.Module):
         else:
             self.norm_attn = nn.LayerNorm(d_model)
 
-        # Position-wise Feed-Forward
+        # 逐位置前馈网络
         self.ff = nn.Sequential(
             nn.Linear(d_model, d_ff, bias=bias),
             get_activation_fn(activation),
@@ -393,7 +393,7 @@ class TSTEncoderLayer(nn.Module):
             nn.Linear(d_ff, d_model, bias=bias),
         )
 
-        # Add & Norm
+        # 残差连接与归一化
         self.dropout_ffn = nn.Dropout(dropout)
         if "batch" in norm.lower():
             self.norm_ffn = nn.Sequential(Transpose(1, 2), nn.BatchNorm1d(d_model), Transpose(1, 2))
@@ -411,10 +411,10 @@ class TSTEncoderLayer(nn.Module):
         attn_mask: Tensor | None = None,
     ) -> Tensor:
 
-        # Multi-Head attention sublayer
+        # 多头注意力子层
         if self.pre_norm:
             src = self.norm_attn(src)
-        ## Multi-Head attention
+        ## 多头注意力
         if self.res_attention:
             src2, attn, scores = self.self_attn(
                 src, src, src, prev, key_padding_mask=key_padding_mask, attn_mask=attn_mask
@@ -425,18 +425,18 @@ class TSTEncoderLayer(nn.Module):
             )
         if self.store_attn:
             self.attn = attn
-        ## Add & Norm
-        src = src + self.dropout_attn(src2)  # Add: residual connection with residual dropout
+        ## 残差连接与归一化
+        src = src + self.dropout_attn(src2)  # 残差相加：添加带 residual dropout 的连接
         if not self.pre_norm:
             src = self.norm_attn(src)
 
-        # Feed-forward sublayer
+        # 前馈子层
         if self.pre_norm:
             src = self.norm_ffn(src)
-        ## Position-wise Feed-Forward
+        ## 逐位置前馈网络
         src2 = self.ff(src)
-        ## Add & Norm
-        src = src + self.dropout_ffn(src2)  # Add: residual connection with residual dropout
+        ## 残差连接与归一化
+        src = src + self.dropout_ffn(src2)  # 残差相加：添加带 residual dropout 的连接
         if not self.pre_norm:
             src = self.norm_ffn(src)
 
@@ -459,8 +459,8 @@ class _MultiheadAttention(nn.Module):
         qkv_bias=True,
         lsa=False,
     ):
-        """Multi Head Attention Layer
-        Input shape:
+        """多头注意力层。
+        输入形状：
             Q:       [batch_size (bs) x max_q_len x d_model]
             K, V:    [batch_size (bs) x q_len x d_model]
             mask:    [q_len x q_len]
@@ -475,13 +475,13 @@ class _MultiheadAttention(nn.Module):
         self.W_K = nn.Linear(d_model, d_k * n_heads, bias=qkv_bias)
         self.W_V = nn.Linear(d_model, d_v * n_heads, bias=qkv_bias)
 
-        # Scaled Dot-Product Attention (multiple heads)
+        # 多头缩放点积注意力
         self.res_attention = res_attention
         self.sdp_attn = _ScaledDotProductAttention(
             d_model, n_heads, attn_dropout=attn_dropout, res_attention=self.res_attention, lsa=lsa
         )
 
-        # Poject output
+        # 投影输出
         self.to_out = nn.Sequential(nn.Linear(n_heads * d_v, d_model), nn.Dropout(proj_dropout))
 
     def forward(
@@ -500,7 +500,7 @@ class _MultiheadAttention(nn.Module):
         if V is None:
             V = Q
 
-        # Linear (+ split in multiple heads)
+        # 线性映射（并拆分为多个注意力头）
         q_s = (
             self.W_Q(Q).view(bs, -1, self.n_heads, self.d_k).transpose(1, 2)
         )  # q_s    : [bs x n_heads x max_q_len x d_k]
@@ -511,7 +511,7 @@ class _MultiheadAttention(nn.Module):
             self.W_V(V).view(bs, -1, self.n_heads, self.d_v).transpose(1, 2)
         )  # v_s    : [bs x n_heads x q_len x d_v]
 
-        # Apply Scaled Dot-Product Attention (multiple heads)
+        # 应用多头缩放点积注意力
         if self.res_attention:
             output, attn_weights, attn_scores = self.sdp_attn(
                 q_s, k_s, v_s, prev=prev, key_padding_mask=key_padding_mask, attn_mask=attn_mask
@@ -522,7 +522,7 @@ class _MultiheadAttention(nn.Module):
             )
         # output: [bs x n_heads x q_len x d_v], attn: [bs x n_heads x q_len x q_len], scores: [bs x n_heads x max_q_len x q_len]
 
-        # back to the original inputs dimensions
+        # 恢复原始输入的维度
         output = (
             output.transpose(1, 2).contiguous().view(bs, -1, self.n_heads * self.d_v)
         )  # output: [bs x q_len x n_heads * d_v]
@@ -535,9 +535,9 @@ class _MultiheadAttention(nn.Module):
 
 
 class _ScaledDotProductAttention(nn.Module):
-    r"""Scaled Dot-Product Attention module (Attention is all you need by Vaswani et al., 2017) with optional residual attention from previous layer
-    (Realformer: Transformer likes residual attention by He et al, 2020) and locality self sttention (Vision Transformer for Small-Size Datasets
-    by Lee et al, 2021)"""
+    r"""缩放点积注意力模块（Vaswani 等人 2017 年的论文 Attention is All You Need），可选地加入前一层的残差注意力
+    （He 等人 2020 年的 Realformer: Transformer likes residual attention）和局部自注意力（Lee 等人 2021 年的
+    Vision Transformer for Small-Size Datasets）。"""
 
     def __init__(self, d_model, n_heads, attn_dropout=0.0, res_attention=False, lsa=False):
         super().__init__()
@@ -557,50 +557,50 @@ class _ScaledDotProductAttention(nn.Module):
         attn_mask: Tensor | None = None,
     ):
         """
-        Input shape:
+        输入形状：
             q               : [bs x n_heads x max_q_len x d_k]
             k               : [bs x n_heads x d_k x seq_len]
             v               : [bs x n_heads x seq_len x d_v]
             prev            : [bs x n_heads x q_len x seq_len]
             key_padding_mask: [bs x seq_len]
             attn_mask       : [1 x seq_len x seq_len]
-        Output shape:
+        输出形状：
             output:  [bs x n_heads x q_len x d_v]
             attn   : [bs x n_heads x q_len x seq_len]
             scores : [bs x n_heads x q_len x seq_len]
         """
 
-        # Scaled MatMul (q, k) - similarity scores for all pairs of positions in an input sequence
+        # 对 (q, k) 作缩放矩阵乘法，计算输入序列中所有位置对之间的相似度分数
         attn_scores = (
             torch.matmul(q, k) * self.scale
         )  # attn_scores : [bs x n_heads x max_q_len x q_len]
 
-        # Add pre-softmax attention scores from the previous layer (optional)
+        # 添加前一层在 softmax 之前计算的注意力分数（可选）
         if prev is not None:
             attn_scores = attn_scores + prev
 
-        # Attention mask (optional)
+        # 注意力掩码（可选）
         if (
             attn_mask is not None
-        ):  # attn_mask with shape [q_len x seq_len] - only used when q_len == seq_len
+        ):  # attn_mask 形状为 [q_len x seq_len]；仅在 q_len == seq_len 时使用
             if attn_mask.dtype == torch.bool:
                 attn_scores.masked_fill_(attn_mask, -np.inf)
             else:
                 attn_scores += attn_mask
 
-        # Key padding mask (optional)
+        # 键填充掩码（可选）
         if (
             key_padding_mask is not None
-        ):  # mask with shape [bs x q_len] (only when max_w_len == q_len)
+        ):  # 掩码形状为 [bs x q_len]（仅在 max_w_len == q_len 时使用）
             attn_scores.masked_fill_(key_padding_mask.unsqueeze(1).unsqueeze(2), -np.inf)
 
-        # normalize the attention weights
+        # 对注意力权重进行归一化
         attn_weights = F.softmax(
             attn_scores, dim=-1
         )  # attn_weights   : [bs x n_heads x max_q_len x q_len]
         attn_weights = self.attn_dropout(attn_weights)
 
-        # compute the new values given the attention weights
+        # 根据注意力权重计算新的值
         output = torch.matmul(attn_weights, v)  # output: [bs x n_heads x max_q_len x d_v]
 
         if self.res_attention:

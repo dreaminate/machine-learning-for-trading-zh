@@ -1,20 +1,15 @@
-"""The nasdaq rank-1 rung pin names a label, and that label is the one the case study declares.
+"""nasdaq 的 rank-1 阶梯固定项声明了一个 label，而且该 label 与案例研究声明的一致。
 
-The pin restricts to the cost-feasible universe, which spans all four declared labels. Without
-the label clause `ORDER BY sharpe DESC LIMIT 1` picks among them, and on 2026-09-14 it would
-have picked `fwd_dir_15m` at +2.416 over the primary label's best at +2.300 - moving the rank-1
-rung onto a label this case study is not featured on, with nothing in the output saying so.
+该固定项将范围限制在成本可行总体内，而该总体涵盖全部四个已声明标签。若没有 label 条件，`ORDER BY sharpe DESC LIMIT 1` 会在它们中选取；
+2026-09-14 若如此运行，就会以 +2.416 选中 `fwd_dir_15m`，而 primary label 的最佳值只有 +2.300——rank-1 阶梯会因此落到本案例研究
+并未重点呈现的标签上，输出中却没有任何说明。
 
-The clause used to be load-bearing for a narrower reason: the pin also named
-`family == "ensemble"`, `14_backtest` registers one ensemble per label, and the three matched
-rows were +0.566 (`fwd_ret_15m`), +0.215 (`fwd_ret_5m`) and -0.268 (`fwd_ret_60m`). The family
-clause is gone, so the pool the label discriminates over is now the whole cost-feasible sweep
-rather than three ensembles, and the margin it decides is 0.116 Sharpe rather than 0.351.
+该条件过去还有一个更具体的必要性：固定项也指定了 `family == "ensemble"`；`14_backtest` 会为每个标签登记一个 ensemble，因此当时匹配的三行是
++0.566（`fwd_ret_15m`）、+0.215（`fwd_ret_5m`）和 -0.268（`fwd_ret_60m`）。family 条件已移除，因此 label 现在要在整个成本可行 sweep
+中进行区分，而非只在三个 ensemble 中选择；它决定的差距也从 0.351 变为 0.116 Sharpe。
 
-Two things are asserted here, and the second is the one that rots without a test: that the pin
-carries a label at all, and that the label it carries is `config/setup.yaml::labels.primary`.
-A pin written as a literal beside a declaration it must equal is the shape that drifts when
-the declaration moves.
+这里断言两件事，其中第二件若没有测试最容易随时间失效：固定项必须包含 label，而且该 label 必须等于
+`config/setup.yaml::labels.primary`。若将固定值直接写在它必须匹配的声明旁边，声明变更时固定值就可能漂移。
 """
 
 from __future__ import annotations
@@ -50,15 +45,14 @@ def test_the_pinned_label_is_the_declared_primary(case_study):
 
 @pytest.mark.parametrize("case_study", PINNED_WITH_A_LABEL)
 def test_the_predicate_and_its_mirror_agree(case_study):
-    """The polars predicate and the plain keys beside it must select the same thing.
+    """polars predicate 和旁边列出的普通 keys 必须选出相同内容。
 
-    The keys exist for the SQL paths that cannot take an expression, so a predicate corrected
-    without its mirror leaves two selections under one name. Applied to a frame holding one row
-    per label, the predicate must keep exactly the row the mirror names.
+    这些 keys 供无法接收表达式的 SQL 路径使用；若只修正 predicate 而不同步修改它的镜像，就会在同一名称下产生两种选择结果。
+    对每个 label 含一行的 frame 应用 predicate 时，必须恰好保留镜像所指定的那一行。
     """
     pin = RUNG_PINS[case_study]
-    # Families vary across the rows so a predicate that still narrows on one would keep fewer
-    # rows than the mirror names, rather than passing on a frame where every family agrees.
+    # 不同行的 family 不同；如果 predicate 仍按某个 family 缩小范围，保留行数就会少于镜像指定的行数，
+    # 而不会像 family 全都相同的 frame 那样让测试通过。
     frame = pl.DataFrame(
         {
             "label": ["fwd_ret_5m", "fwd_ret_15m", "fwd_ret_60m", "fwd_dir_15m"],

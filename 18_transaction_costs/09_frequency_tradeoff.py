@@ -14,38 +14,40 @@
 # ---
 
 # %% [markdown]
-# # Frequency-Dependent Transaction Costs
+# <a id="frequency-dependent-transaction-costs"></a>
 #
-# **Docker image**: `ml4t`
+# # 随调仓频率变化的交易成本
 #
-# This notebook demonstrates how rebalancing cadence changes both captured signal and transaction
-# costs in a self-contained historical illustration.
+# **Docker 镜像**：`ml4t`
 #
-# **Key Insight**: Faster trading does not automatically capture more usable signal. It raises
-# turnover, while the signal's decay determines whether acting sooner offsets that extra cost.
+# 本 notebook 通过一项完整的历史示例，展示再平衡频率如何同时影响信号获取和交易成本。
 #
-# **Topics Covered:**
-# - Break-even alpha analysis: minimum alpha needed to cover costs
-# - Frequency comparison: daily vs weekly vs biweekly vs monthly
-# - Cost erosion curves: how Sharpe degrades with frequency
-# - Scenario-preferred rebalancing cadence given cost structure
+# **核心观点**：交易更快并不一定能获取更多可用信号。它会提高换手率；是否值得提前交易，取决于信号衰减能否抵消新增成本。
 #
-# **Learning Objectives**
-# - Translate turnover assumptions into break-even alpha thresholds
-# - Compare gross and net Sharpe across historical rebalancing cadences
-# - Model the interaction between signal decay and transaction costs
-# - Use a persistence-cost scenario to explain when a faster signal may still be worth trading
+# **内容主题：**
+# - 盈亏平衡 alpha 分析：覆盖成本所需的最低 alpha
+# - 频率比较：日度、周度、双周度和月度
+# - 成本侵蚀曲线：Sharpe 如何随调仓频率变化
+# - 根据成本结构确定场景下更合适的再平衡频率
 #
-# **Book Reference:** Chapter 18: Section 18.8 (Designing practical cost guardrails)
+# **学习目标**
+# - 将换手率假设转换为盈亏平衡 alpha 门槛
+# - 比较不同历史再平衡频率下的毛 Sharpe 和净 Sharpe
+# - 建模分析信号衰减与交易成本之间的相互作用
+# - 使用持续性-成本场景说明何时更快的信号仍值得交易
 #
-# **Prerequisites:** Read [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) for breakeven framing and
-# [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) for the full net-of-cost waterfall.
+# **书中对应内容：**第18章第18.8节（设计实用的成本护栏）
+#
+# **前置条件：**阅读 [`01_cost_taxonomy`](01_cost_taxonomy.ipynb) 了解盈亏平衡分析框架，并阅读
+# [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) 了解完整的净收益瀑布分析。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 设置
 
 # %%
-"""Frequency-Dependent Transaction Costs - Rebalancing frequency vs cost tradeoff."""
+"""随调仓频率变化的交易成本——调仓频率与成本之间的权衡。"""
 
 from dataclasses import dataclass
 
@@ -60,16 +62,15 @@ from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, ml4t_palette, show_plotly_with_alt
 
 # %% [markdown]
-# The historical illustration uses one fixed ETF universe and four cadences. The cost, decay and
-# persistence-cost sections are descriptive scenarios.
+# 历史示例使用固定的 ETF 投资范围和四种调仓频率。成本、信号衰减和持续性-成本部分均为描述性场景。
 
 # %% tags=["parameters"]
 SEED = 42
 ETF_SYMBOLS = ["SPY", "QQQ", "IWM", "XLF", "EEM", "XLE", "XLU", "FXI"]
 GROSS_START_DATE = "2019-01-01"
 GROSS_END_DATE = "2023-12-31"
-MOMENTUM_LOOKBACK = 63  # trading days (~quarter)
-TOP_N = 3  # equal-weight top-N by trailing momentum
+MOMENTUM_LOOKBACK = 63  # 交易日数（约一个季度）
+TOP_N = 3  # 按回溯动量排序后，对前N项等权配置
 SCENARIO_GROSS_SHARPE = 2.0
 SCENARIO_ANNUAL_VOL = 0.15
 EXAMPLE_DECAY_RATE = 0.05
@@ -79,43 +80,45 @@ DECAY_RATES = [0.01, 0.03, 0.05, 0.10, 0.20]
 set_global_seeds(SEED)
 
 # %% [markdown]
-# ## 1. Cost Model Assumptions
+# <a id="1-cost-model-assumptions"></a>
 #
-# We parameterize transaction costs as a function of turnover:
-# - **Spread cost**: Half the bid-ask spread (paid on each trade)
-# - **Market impact allowance**: Fixed bps per one-way trade in each scenario
-# - **Commissions**: Fixed bps per trade
+# ## 1. 成本模型假设
 #
-# Total cost per round-trip = 2 × (half-spread + impact + commission)
+# 我们将交易成本参数化为换手率的函数：
+# - **点差成本**：买卖价差的一半（每笔交易均需支付）
+# - **市场冲击额度**：各场景中每次单边交易的固定基点成本
+# - **佣金**：每笔交易的固定基点成本
+#
+# 往返总成本 = 2 × (半点差 + 价格冲击 + 佣金)
 
 
 # %%
 @dataclass
 class CostAssumptions:
-    """Illustrative transaction cost assumptions."""
+    """示例交易成本假设。"""
 
     name: str
-    spread_bps: float  # Half-spread per trade
-    impact_bps: float  # Market impact per trade
-    commission_bps: float  # Commission per trade
+    spread_bps: float  # 每笔交易的半点差
+    impact_bps: float  # 每笔交易的市场冲击
+    commission_bps: float  # 每笔交易的佣金
 
     @property
     def total_one_way(self) -> float:
-        """Total cost per one-way trade in bps."""
+        """每次单边交易的总成本（基点）。"""
         return self.spread_bps + self.impact_bps + self.commission_bps
 
     @property
     def round_trip(self) -> float:
-        """Total round-trip cost in bps."""
+        """往返交易的总成本（基点）。"""
         return 2 * self.total_one_way
 
 
 # %% [markdown]
-# ### Illustrative Cost Scenarios
+# <a id="illustrative-cost-scenarios"></a>
 #
-# These high-, medium-, and low-friction stacks are teaching assumptions, not estimates for named
-# investor types. Each component is a one-way cost; doubling their sum gives the round-trip cost
-# applied to the notebook's one-way turnover convention.
+# ### 示例成本场景
+#
+# 高、中、低摩擦成本组合均为教学假设，并非针对某类投资者估算的成本。每一项都是单边成本；将总和翻倍即可得到往返成本，再与本 notebook 的单边换手率口径结合。
 
 # %%
 HIGH_FRICTION_COSTS = CostAssumptions(
@@ -156,31 +159,25 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# **Finding**: The scenario table is the whole problem setup in miniature.
-# Frequency only creates value if the gross signal is large enough to survive the
-# assumed round-trip cost profile.
+# **发现**：场景表浓缩了整个问题的设定。只有当毛信号足够大、能够覆盖假设的往返成本时，提高频率才会创造价值。
 
 # %% [markdown]
-# ## 2. A Historical Momentum Illustration at Four Cadences
+# <a id="2-a-historical-momentum-illustration-at-four-cadences"></a>
 #
-# Rather than assume turnover per cadence, we measure it in a historical illustration. We
-# equal-weight the top-ranked subset by lagged trailing momentum within a fixed ETF universe and
-# compare several cadences on provider-adjusted closes. The universe and sample are fixed teaching
-# inputs, not a point-in-time membership screen or an untouched holdout. The comparison is descriptive
-# and does not estimate a production-optimal cadence. Between scheduled rebalances, realized asset
-# returns drift the portfolio weights; the next turnover charge compares the new target with those
-# pre-trade drifted weights.
+# ## 2. 四种调仓频率下的历史动量示例
+#
+# 我们不为每种频率假设换手率，而是在历史示例中实际测量。固定 ETF 投资范围内，根据滞后的历史动量排名选出前列子集并等权配置，再使用数据提供方复权收盘价比较多种频率。投资范围和样本是固定的教学输入，并非按历史时点筛选的成分，也不是未触碰的留出集。比较结果仅作描述，不用于估计生产环境中的最优调仓频率。在定时再平衡之间，实际资产收益会使组合权重漂移；下次换手成本按新的目标权重与交易前漂移后的权重之间的差额计算。
 
 
 # %%
 def momentum_frequency_backtest(
     prices: np.ndarray, rebalance_days: int, lookback: int, top_n: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Run a top-N trailing-momentum portfolio at a fixed rebalance cadence.
+    """按固定再平衡频率运行一个基于回溯动量、选取前 N 项的组合。
 
-    `prices` is a (T, S) array of daily closes. A signal observed through close
-    t-1 is executed at close t, and the resulting weights earn the t-to-t+1
-    return. Returns aligned daily gross returns and one-way turnover.
+    `prices` 是形状为 (T, S) 的日收盘价数组。基于截至收盘
+    t-1 的信号在收盘 t 执行，所得权重赚取 t 到 t+1 的
+    收益。返回对齐后的日毛收益和单边换手率。
     """
     if lookback < 1 or rebalance_days < 1:
         raise ValueError("lookback and rebalance_days must be positive")
@@ -213,13 +210,12 @@ def momentum_frequency_backtest(
 
 
 # %% [markdown]
-# The reporting helper below annualizes the daily return series using sample volatility. Keeping
-# this calculation separate makes the cost-accounting path above independently testable.
+# 下方报告辅助函数使用样本波动率将日收益序列年化。将这项计算单独列出，可独立测试上方的成本核算流程。
 
 
 # %%
 def annualized_sharpe(returns: np.ndarray) -> float:
-    """Annualized Sharpe of a daily return series."""
+    """计算日收益序列的年化 Sharpe。"""
     volatility = returns.std(ddof=1)
     return float(returns.mean() / volatility * np.sqrt(252)) if volatility > 0 else 0.0
 
@@ -242,7 +238,7 @@ print(
     f"({GROSS_START_DATE}..{GROSS_END_DATE})"
 )
 
-# Measure annual turnover and gross Sharpe for each cadence in the historical illustration.
+# 测量历史示例中每种调仓频率对应的年化换手率和毛 Sharpe。
 FREQUENCIES = {
     "Daily": {"trading_days_per_rebalance": 1, "rebalances_per_year": 252},
     "Weekly": {"trading_days_per_rebalance": 5, "rebalances_per_year": 52},
@@ -290,28 +286,28 @@ display(
 )
 
 # %% [markdown]
-# ## 3. Break-Even Alpha Analysis
+# <a id="3-break-even-alpha-analysis"></a>
 #
-# The break-even alpha is the minimum gross alpha needed to cover transaction costs:
+# ## 3. 盈亏平衡 Alpha 分析
+#
+# 盈亏平衡 alpha 是覆盖交易成本所需的最低毛 alpha：
 #
 # $$\text{Break-even Alpha} = \text{Annual One-way Turnover} \times \text{Round-trip Cost}$$
 #
-# One-way turnover is half the absolute weight change. Multiplying it by round-trip cost charges
-# both purchase and sale legs without double-counting. If gross alpha is below this threshold, the
-# scenario's cost estimate exceeds the strategy's expected return.
+# 单边换手率是权重绝对变化的一半。将其乘以往返成本，便可计入买入和卖出两条腿，而不会重复计算。若毛 alpha 低于该门槛，场景成本估计就超过策略的预期收益。
 
 
 # %%
 def calculate_break_even_alpha(annual_turnover: float, round_trip_cost_bps: float) -> float:
     """
-    Calculate minimum alpha needed to break even.
+    计算盈亏平衡所需的最低 alpha。
 
-    Args:
-        annual_turnover: One-way annual turnover as decimal (e.g., 2.5 = 250%)
-        round_trip_cost_bps: Round-trip cost in basis points
+    参数：
+        annual_turnover：以小数表示的单边年化换手率（例如，2.5 = 250%）
+        round_trip_cost_bps：以基点计的往返成本
 
-    Returns:
-        Break-even alpha in basis points (annualized)
+    返回值：
+        以基点计的年化盈亏平衡 alpha
     """
     return annual_turnover * round_trip_cost_bps
 
@@ -327,22 +323,19 @@ for freq, params in FREQUENCIES.items():
 pl.DataFrame(be_rows)
 
 # %% [markdown]
-# **Finding**: Break-even alpha grows linearly with turnover. The daily
-# schedule only makes sense when the signal is both strong and short-lived; slower
-# cadences preserve more of the edge under the stated cost scenarios.
+# **发现**：盈亏平衡 alpha 随换手率线性增长。在给定成本场景下，只有当信号强且衰减快时，日度调仓才有意义；较慢的调仓频率能保留更多收益优势。
 
 # %% [markdown]
-# ## 4. Net Sharpe by Frequency in the Historical Illustration
+# <a id="4-net-sharpe-by-frequency-in-the-historical-illustration"></a>
 #
-# Each cadence carries its own measured daily gross return and turnover path. We subtract the
-# scenario's cost on each rebalance day before annualizing the net return, volatility, and Sharpe.
-# This preserves the timing and volatility contribution of trading costs. It remains an in-sample
-# illustration rather than an estimate of future performance.
+# ## 4. 历史示例中不同频率下的净 Sharpe
+#
+# 每种频率都使用各自测得的日毛收益和换手路径。我们在每个再平衡日扣除场景成本，然后对净收益、波动率和 Sharpe 进行年化。这样会保留交易成本在时间和波动上的影响。该结果仍是样本内示例，而非未来表现的估计。
 
 
 # %%
 def real_net_by_frequency(cost_assumptions: CostAssumptions) -> pl.DataFrame:
-    """Net performance per cadence after charging each observed rebalance."""
+    """在每次实际再平衡时扣除成本后的各频率净表现。"""
     results = []
     for freq, params in FREQUENCIES.items():
         gross_daily = params["gross_returns"]
@@ -372,11 +365,11 @@ def real_net_by_frequency(cost_assumptions: CostAssumptions) -> pl.DataFrame:
 
 
 # %% [markdown]
-# ### Analytical Helper for the Signal-Decay Section
+# <a id="analytical-helper-for-the-signal-decay-section"></a>
 #
-# A parametric net-Sharpe-by-frequency curve used later (Section 7) to study how
-# signal decay shifts the scenario-preferred cadence. It applies a *single* gross Sharpe to
-# every cadence's measured turnover.
+# ### 信号衰减部分的解析辅助函数
+#
+# 后续第7节将使用此参数化净 Sharpe-频率曲线，研究信号衰减如何改变场景下更优的调仓频率。它对每种频率测得的换手率都应用*同一个*毛 Sharpe。
 
 
 # %%
@@ -385,7 +378,7 @@ def simulate_frequency_comparison(
     annual_vol: float,
     cost_assumptions: CostAssumptions,
 ) -> pl.DataFrame:
-    """Net performance across cadences for a hypothetical gross Sharpe."""
+    """假设给定毛 Sharpe 时各调仓频率的净表现。"""
     results = []
     for freq, params in FREQUENCIES.items():
         gross_return = gross_sharpe * annual_vol
@@ -434,7 +427,9 @@ display(
 )
 
 # %% [markdown]
-# ## 5. Visualization: Frequency vs Net Sharpe
+# <a id="5-visualization-frequency-vs-net-sharpe"></a>
+#
+# ## 5. 可视化：调仓频率与净 Sharpe
 
 # %%
 fig = make_subplots(
@@ -478,7 +473,9 @@ for col, cost_type in enumerate([HIGH_FRICTION_COSTS.name, MEDIUM_FRICTION_COSTS
     )
 
 # %% [markdown]
-# ### Add an Illustrative Sharpe Hurdle
+# <a id="add-an-illustrative-sharpe-hurdle"></a>
+#
+# ### 添加示例 Sharpe 门槛
 
 # %%
 for col in [1, 2]:
@@ -521,21 +518,16 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: The gap between the gross (dashed) and net (solid) lines is the cost
-# drag, and it widens toward daily cadence in this sample. Even before costs, the
-# gross line slopes down as cadence accelerates, so the two effects reinforce rather
-# than offset. This full-period comparison is descriptive, not a holdout ranking.
+# **发现**：毛收益（虚线）和净收益（实线）之间的差距就是成本拖累；在此样本中，调仓越频繁，差距越大。即使未扣成本，调仓加快时毛收益曲线也向下倾斜，因此两种影响相互强化，而非抵消。此处比较覆盖整个样本期，只作描述，不是留出期排名。
 #
-# The two panels are nearly identical, and that is worth reading rather than skipping: the
-# high- and medium-friction stacks differ by a single basis point per round trip, which at this
-# strategy's turnover is far too little to separate the net lines. What moves the Sharpe here is
-# the cadence, not the cost assumption. The stacks have to differ by more than that before the
-# choice between them changes an answer.
+# 两个面板几乎相同，这一点值得注意：高摩擦和中摩擦成本组合的往返成本仅相差一个基点；相对于该策略的换手率，这一差距太小，不足以拉开净收益曲线。此处影响 Sharpe 的是调仓频率，而非成本假设。成本组合之间必须相差更多，才会改变比较结论。
 
 # %% [markdown]
-# ## 6. Cost Erosion Analysis
+# <a id="6-cost-erosion-analysis"></a>
 #
-# How much of the gross alpha is consumed by costs at each frequency?
+# ## 6. 成本侵蚀分析
+#
+# 各种调仓频率下，有多少毛 alpha 会被成本消耗？
 
 # %%
 erosion = results_df.filter(pl.col("cost_type") == HIGH_FRICTION_COSTS.name).sort(
@@ -579,13 +571,11 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# ## 7. Frequency Choice Under Signal Decay
+# <a id="7-frequency-choice-under-signal-decay"></a>
 #
-# The historical rule above does not estimate a signal-decay function. To show when faster trading
-# *can* pay, this section switches
-# to a **hypothetical fast-decaying signal**: a fixed gross Sharpe whose captured
-# alpha decays exponentially with the delay between rebalances. This is a parametric
-# study layered on the measured per-cadence turnover, not a calibrated ETF result.
+# ## 7. 信号衰减下的频率选择
+#
+# 上述历史规则并未估计信号衰减函数。为展示何时加快交易*可能*有利，本节改用一个**假设的快速衰减信号**：毛 Sharpe 固定，但捕获到的 alpha 会随再平衡间隔延长而指数衰减。这是叠加在各频率实测换手率上的参数化研究，并非经过校准的 ETF 结果。
 
 
 # %%
@@ -595,7 +585,7 @@ def evaluate_decay_scenario(
     cost_assumptions: CostAssumptions,
     signal_decay_rate: float = 0.1,
 ) -> dict:
-    """Compare scenario net Sharpe after applying a specified signal decay."""
+    """应用指定信号衰减后比较场景净 Sharpe。"""
     results = []
 
     for freq, params in FREQUENCIES.items():
@@ -620,7 +610,7 @@ def evaluate_decay_scenario(
 
 
 # %%
-# Example: hypothetical fast-decaying signal
+# 示例：假设的快速衰减信号。
 result = evaluate_decay_scenario(
     gross_sharpe=SCENARIO_GROSS_SHARPE,
     annual_vol=SCENARIO_ANNUAL_VOL,
@@ -648,14 +638,16 @@ display(
 )
 
 # %% [markdown]
-# ## 8. Sensitivity Analysis: Cost vs Signal Decay
+# <a id="8-sensitivity-analysis-cost-vs-signal-decay"></a>
 #
-# The scenario-preferred frequency depends on:
-# 1. Cost structure (higher costs favor lower frequency)
-# 2. Signal decay rate (faster decay favors higher frequency)
+# ## 8. 敏感性分析：成本与信号衰减
+#
+# 场景下更优的调仓频率取决于：
+# 1. 成本结构（成本越高，越倾向于降低频率）
+# 2. 信号衰减速度（衰减越快，越倾向于提高频率）
 
 # %%
-# Grid search over decay rates
+# 对衰减速率进行网格搜索。
 sensitivity_results = []
 
 for decay in DECAY_RATES:
@@ -717,28 +709,23 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Finding**: The crossover is conditional on the stated decay, gross Sharpe, volatility, cost,
-# and historical-turnover assumptions. It demonstrates the direction of the tradeoff rather than
-# estimating a universally preferred frequency.
+# **发现**：交叉点取决于设定的衰减速度、毛 Sharpe、波动率、成本和历史换手率假设。它展示了权衡关系的方向，而非估计普遍适用的最优频率。
 
 # %% [markdown]
-# ## 9. Persistence-Cost Score: Alpha-to-Go Intuition
+# <a id="9-persistence-cost-score-alpha-to-go-intuition"></a>
 #
-# Formal alpha-to-go is a dynamic-optimization quantity that depends on forecasts, risk,
-# holdings, and the execution-cost model. This notebook does not estimate that model. Instead, it
-# uses a dimensionless teaching proxy to isolate the intended comparative statics for an AR(1)
-# persistence parameter $\varphi$ and a cost-pressure parameter $\Gamma$:
+# ## 9. 持续性-成本评分：Alpha-to-Go 的直观示例
+#
+# 正式的 Alpha-to-Go 是一个动态优化量，取决于预测、风险、持仓和执行成本模型。本 notebook 并未估计这一模型，而是使用无量纲教学代理指标，单独考察 AR(1) 持续性参数 $\varphi$ 与成本压力参数 $\Gamma$ 的比较静态关系：
 #
 # $$S(\varphi, \Gamma) = \frac{\varphi}{1 - \varphi + \Gamma}$$
 #
-# The score rises with persistence and falls with cost pressure. It is not calibrated in bps, is
-# not a retention fraction, and can exceed one. It supports scenario ranking only; it does not
-# measure realized net alpha or reproduce Paleologo's full alpha-to-go optimization.
+# 该评分随持续性提高而上升，随成本压力增大而下降。它不是以基点校准的数值，也不是留存比例，且可能超过1。它仅用于场景排序，不衡量实际净 alpha，也不复现 Paleologo 的完整 Alpha-to-Go 优化。
 
 # %%
-# Persistence-cost score heatmap
-phi_values = np.linspace(0.1, 0.99, 50)  # persistence
-gamma_values = np.linspace(0.01, 1.0, 50)  # unitless cost-pressure parameter
+# 持续性-成本评分热图。
+phi_values = np.linspace(0.1, 0.99, 50)  # 持续性
+gamma_values = np.linspace(0.01, 1.0, 50)  # 无量纲成本压力参数
 PHI, GAMMA = np.meshgrid(phi_values, gamma_values)
 
 persistence_cost_score = PHI / (1 - PHI + GAMMA)
@@ -785,14 +772,10 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: The score is highest at high persistence and low cost pressure, in the
-# bottom-right of the heatmap. Its scale is deliberately not interpreted as a fraction of alpha.
-# The logarithmic color scale keeps the rest of the surface visible despite the sharp corner peak;
-# it changes only the color mapping, not the score or its ordering. The surface demonstrates that
-# persistence and cost can change a signal ranking.
+# **解读**：持续性高、成本压力低时评分最高，对应热图右下角。该评分尺度并不表示 alpha 的某个比例。尽管角点处数值峰值较高，对数颜色尺度仍能显示曲面的其余部分；它只改变颜色映射，不改变评分或排序。该曲面说明持续性和成本会改变信号排名。
 
 # %%
-# Illustrative signal reranking demo
+# 示例信号重新排序演示。
 signals = pl.DataFrame(
     {
         "signal": ["Momentum 1m", "Momentum 6m", "Value", "Quality"],
@@ -850,16 +833,15 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# **Interpretation**: In these hypothetical inputs, short-horizon momentum starts with the highest
-# raw IC but ranks last on the persistence-cost proxy. Value and quality move up because their
-# assumed persistence is higher and cost pressure is lower. The exercise demonstrates sensitivity
-# to assumptions; it is not an empirical comparison of these signals.
+# **解读**：在这些假设输入下，短周期动量的原始 IC 最高，但在持续性-成本代理指标上的排名最低。价值和质量信号因假设持续性更高、成本压力更低而排名上升。该练习展示了结论对假设的敏感性，并非对这些信号进行实证比较。
 
 # %% [markdown]
-# ## 10. Summary Statistics
+# <a id="10-summary-statistics"></a>
+#
+# ## 10. 汇总统计
 
 # %%
-# Final summary table uses each cadence's measured gross returns and turnover.
+# 最终汇总表使用各调仓频率下实测的毛收益和换手率。
 summary_data = []
 for costs in [HIGH_FRICTION_COSTS, MEDIUM_FRICTION_COSTS]:
     for freq, params in FREQUENCIES.items():
@@ -883,19 +865,19 @@ summary_df = pl.DataFrame(summary_data)
 summary_df
 
 # %% [markdown]
-# **Finding**: The summary table compresses the notebook into a usable trading
-# rule. Frequency choice should be driven by net Sharpe and break-even alpha
-# jointly, not by gross performance or turnover in isolation.
+# **发现**：汇总表将 notebook 的分析浓缩为可用的交易规则。选择调仓频率时，应结合净 Sharpe 与盈亏平衡 alpha，而不是单独看毛收益或换手率。
 
 # %% [markdown]
-# ## 11. Key Takeaways
+# <a id="11-key-takeaways"></a>
+#
+# ## 11. 要点总结
 #
 # %%
 _daily_high = _high_friction_results.filter(pl.col("frequency") == "Daily").row(0, named=True)
 _monthly_high = _high_friction_results.filter(pl.col("frequency") == "Monthly").row(0, named=True)
-# Through the same function the break-even table calls, rather than inlining its body here.
-# The two agree today because the body is that product; they stop agreeing the moment it is
-# not, and nothing would report the sentence and the table disagreeing.
+# 通过盈亏平衡表调用的同一函数计算，而不在此处内联函数体。
+# 当前两者一致是因为函数体就是该乘积；一旦不再如此，
+# 就没有任何机制会报告文字描述与表格结果不一致。
 _daily_break_even = calculate_break_even_alpha(
     _daily["annual_turnover"], HIGH_FRICTION_COSTS.round_trip
 )
@@ -932,5 +914,5 @@ display(
 )
 
 # %% [markdown]
-# **Next**: See [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb) for full gross-to-net waterfall analysis.
-# **Book**: Chapter 18, Section 18.8 discusses practical guardrails for execution costs.
+# **下一步**：参见 [`10_gross_vs_net_performance`](10_gross_vs_net_performance.ipynb)，了解完整的毛收益到净收益瀑布分析。
+# **书中对应内容**：第18章第18.8节讨论执行成本的实用护栏。

@@ -1,17 +1,13 @@
-"""A configuration that reproduces another one's result is not a second trial.
+"""结果与另一配置完全相同的配置，不构成第二次试验。
 
-A regularisation grid that runs past the point where the penalty stops binding submits
-several configurations and produces one result. On `nasdaq100_microstructure`,
-`fwd_dir_15m`, L1 logistic at C=10 and C=100 agree to six decimals in log loss and to
-the coefficient in sparsity (195 of 198 non-zero), under two solvers independently. The
-same shape is in the fleet: 375 of the 15152 registered backtests carrying returns
-reproduce another one in the same (stage, label) bit for bit, in runs of up to six -
-`ols` through `ridge_a10.0` on sp500_equity_option_analytics and us_firm_characteristics.
+若正则化网格延伸到惩罚项已不再起作用的区域，就会提交多个配置，却只产生一个结果。在 `nasdaq100_microstructure` 的
+`fwd_dir_15m` 上，C=10 和 C=100 的 L1 logistic 在两个 solver 下分别独立运行后，log loss 精确到小数点后六位都相同，
+稀疏度对应的系数也相同（198 个中有 195 个非零）。整套项目中也存在同样情况：15152 个带收益数据的已登记回测里，有 375 个会与
+相同 (stage, label) 下的另一项逐位完全相同；最多时有六项重复，涉及 sp500_equity_option_analytics 和
+us_firm_characteristics 中从 `ols` 到 `ridge_a10.0` 的配置。
 
-The multiple-testing adjustment asks how many chances the selection had to find a high
-Sharpe by luck. A configuration that reproduces another one's series supplies no chance,
-and counting it inflates K, the expected maximum Sharpe that follows from K, and so
-understates every deflated Sharpe below it.
+多重检验校正关注选择过程有多少次机会偶然找到高 Sharpe。与另一配置生成相同序列的配置没有提供新的机会；若将它计入 K，就会抬高
+K 对应的预期最大 Sharpe，从而低估其下游所有 deflated Sharpe。
 """
 
 from __future__ import annotations
@@ -38,11 +34,10 @@ def _frame(values: np.ndarray) -> pl.DataFrame:
 
 
 def _cohort(*, with_repeat: bool) -> dict[str, pl.DataFrame]:
-    """Five configurations that differ, optionally plus one that reproduces the first.
+    """五个彼此不同的配置，可选择再加入一个与第一个结果完全相同的配置。
 
-    The repeat is an exact copy rather than a near-copy, which is what the grid actually
-    produces: two configurations that converge to the same fitted model emit the same
-    predictions and therefore the same returns to the last bit.
+    重复项是精确副本，而非近似副本；这正是网格实际会产生的情况：两个配置收敛到同一拟合模型时，会输出完全相同的预测，因此收益序列
+    逐位相同。
     """
     rng = np.random.default_rng(11)
     series = {f"bt_{i}": rng.normal(0.0006, 0.01, OBSERVATIONS) for i in range(5)}
@@ -53,7 +48,7 @@ def _cohort(*, with_repeat: bool) -> dict[str, pl.DataFrame]:
 
 
 def test_a_repeated_result_is_counted_once_among_the_trials() -> None:
-    """The cohort holds six configurations and the adjustment faces five trials."""
+    """cohort 中有六个配置，但校正只应视为五次试验。"""
     out = compute_cohort_metrics(_cohort(with_repeat=True), periods_per_year=PERIODS_PER_YEAR)
 
     assert out["k_variants_submitted"] == 6, "the configurations the cohort holds"
@@ -61,11 +56,10 @@ def test_a_repeated_result_is_counted_once_among_the_trials() -> None:
 
 
 def test_a_repeated_result_does_not_move_the_correction() -> None:
-    """Submitting a configuration that changes nothing must change no published number.
+    """提交一个没有带来任何变化的配置，不能改变已发布数值。
 
-    This is the defect: pre-fix the sixth configuration raised K from 5 to 6, which
-    raised the expected maximum Sharpe a zero-skill cohort would reach and lowered the
-    deflated Sharpe underneath it, on evidence that had not changed at all.
+    问题就在这里：修复前，第六个配置会把 K 从 5 提高到 6，进而提高零技巧 cohort 所预期达到的最大 Sharpe，并降低下方的
+    deflated Sharpe，而底层证据实际上完全没有变化。
     """
     without = compute_cohort_metrics(_cohort(with_repeat=False), periods_per_year=PERIODS_PER_YEAR)
     with_repeat = compute_cohort_metrics(
@@ -78,7 +72,7 @@ def test_a_repeated_result_does_not_move_the_correction() -> None:
 
 
 def test_a_cohort_with_no_repeat_keeps_every_configuration_as_a_trial() -> None:
-    """Guards the premise: a collapse that fires on distinct variants would pass the above."""
+    """检查前提条件：若不同变体也被合并，上面的测试仍会通过。"""
     out = compute_cohort_metrics(_cohort(with_repeat=False), periods_per_year=PERIODS_PER_YEAR)
 
     assert out["k_variants_submitted"] == 5
@@ -86,12 +80,10 @@ def test_a_cohort_with_no_repeat_keeps_every_configuration_as_a_trial() -> None:
 
 
 def test_the_repeat_stays_in_the_cohort_it_is_a_member_of() -> None:
-    """Collapsing trials is not dropping members.
+    """合并重复试验，不代表删除成员。
 
-    `member_digest` covers every aligned member, and `k_variants_submitted` counts them.
-    A collapse that removed the repeat from those would make the row unmatchable against
-    the cohort a reader assembles from the registry, which is a different defect from the
-    one being fixed.
+    `member_digest` 覆盖每个对齐后的成员，`k_variants_submitted` 也会计入它们。若合并时将重复项从这些字段中删除，该行就无法与读者
+    从注册表中组装出的 cohort 匹配；这是另一个问题，不是本次修复的内容。
     """
     from case_studies.utils.uncertainty import cohort_member_digest
 
@@ -104,11 +96,10 @@ def test_the_repeat_stays_in_the_cohort_it_is_a_member_of() -> None:
 
 
 def test_a_cohort_that_tried_one_thing_reports_no_correction() -> None:
-    """Two configurations and one result between them is not a selection.
+    """两个配置却只有一个结果，不构成选择。
 
-    Left unguarded the row is worse than absent: `dsr_raw` is computed at K=1, which is
-    the undeflated Sharpe, while the MP and ER estimators refuse a single strategy and
-    leave NULLs beside it. A reader takes the one populated column for a corrected figure.
+    若不加防护，这一行比缺失还糟：`dsr_raw` 按 K=1 计算，也就是未经 deflate 的 Sharpe；而 MP 和 ER estimator 会拒绝单个策略，
+    并在旁边留下 NULL。读者会将唯一有值的列误认为校正后的结果。
     """
     rng = np.random.default_rng(3)
     values = rng.normal(0.0005, 0.01, OBSERVATIONS)

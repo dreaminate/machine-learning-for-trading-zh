@@ -14,56 +14,50 @@
 # ---
 
 # %% [markdown]
-# # 10-K Due Diligence Assistant: RAG with Verifiable Citations
+# <a id="10-k-due-diligence-assistant-rag-with-verifiable-citations"></a>
+#
+# # 10-K 尽职调查助手：带可核验引文的 RAG
 #
 # **Docker image**: `ml4t-gpu`
 #
-# **Chapter 22: RAG for Financial Research**
+# **第 22 章：金融研究中的 RAG**
 #
-# A due-diligence assistant over 10-K filings: sentence-window chunking, local
-# BGE-small embeddings, a ChromaDB index, and a query engine under a prompt
-# that requires citations and abstention.
+# 面向 10-K 申报文件的尽职调查助手：采用句子窗口分块、本地 BGE-small 嵌入、
+# ChromaDB 索引和查询引擎，并通过提示要求引文和必要时拒答。
 #
-# **What the shipped run does and does not exercise.** `RUN_LIVE_LLM` is false
-# by default, so there is no generation: the query engine is a retriever, and
-# the citation prompt is written down and never sent. Everything below about
-# retrieval is measured. Everything about citation and abstention is a contract
-# the notebook states, not behaviour it observes. Turning the flag on needs an
-# OpenAI key and makes the run non-reproducible, which is why it is off.
+# **随附运行实际执行和未执行的内容。** `RUN_LIVE_LLM` 默认为 false，因此不会进行
+# 生成：查询引擎仅充当检索器；引文提示只写在代码中，从未发送给模型。下方有关检索
+# 的内容均为实测结果。有关引文和拒答的要求只是 Notebook 声明的约定，并非实测行为。
+# 若启用该开关，需要 OpenAI 密钥，且运行不再可复现，因此默认将其关闭。
 #
-# The retrieval that is measured is asked one question the corpus can answer,
-# three it cannot, and one about the boiling point of helium. Section 6 is
-# about how a retriever reports the difference.
+# 实测检索处理一个语料可回答的问题、三个不可回答的问题，以及一个关于氦沸点的问题。
+# 第 6 节会讨论检索器如何体现这些差异。
 #
-# **Learning objectives**
+# **学习目标**
 #
-# After working through this notebook you will be able to:
+# 完成本 Notebook 后，你将能够：
 #
-# - Build a filing index end to end: load, chunk, embed, persist, retrieve.
-# - Say why a `similarity_top_k` retriever's hit count cannot detect a bad
-#   retrieval, and what to measure instead.
-# - Say what the score a vector store returns actually is, and what stands
-#   between an ordering and an accept-or-abstain decision.
-# - Run the retrieve-extract-compute-narrate pattern, and say which step the
-#   language model is kept out of and why.
+# - 完整构建申报文件索引：加载、分块、嵌入、持久化并检索。
+# - 说明 `similarity_top_k` 检索器的命中数为何无法检测错误检索，以及应改为测量什么。
+# - 说明向量存储返回的分数实际含义，以及从排序到接受或拒答的决策之间还缺少什么。
+# - 运行“检索—提取—计算—叙述”流程，并说明语言模型为何不参与其中某一步。
 #
-# **Prerequisites**
+# **前置条件**
 #
-# - The SP100 10-K corpus. Note what
-#   [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb) establishes about
-#   it: the stored text is a window around each filing's first mention of
-#   suppliers, not the whole report. Section 5 is where that starts to matter.
-# - A CUDA GPU for the embeddings. No API key: the embedding model is local and
-#   the LLM path is off.
+# - SP100 10-K 语料。注意 [`01_sec_filing_pipeline`](01_sec_filing_pipeline.ipynb)
+#   对语料的分析：存储文本是围绕每份申报文件首次提及供应商的位置截取的窗口，而非
+#   完整报告。第 5 节会说明这一点为何重要。
+# - 用于生成嵌入的 CUDA GPU。无需 API 密钥：嵌入模型在本地运行，LLM 路径已关闭。
 #
-# **Book reference**: Section 22.8 on the 10-K assistant, and Section 22.6 on
-# constraint prompting.
+# **书中对应内容**：第 22.8 节关于 10-K 助手的内容，以及第 22.6 节关于约束式提示的内容。
 
 # %% [markdown]
-# ## 1. Setup
+# <a id="1-setup"></a>
+#
+# ## 1. 设置
 
 # %%
-"""10-K Due Diligence Assistant - RAG pipeline with verifiable citations for SEC filings."""
+"""10-K 尽职调查助手：用于 SEC 申报文件、带可核验引文的 RAG 流程。"""
 
 import os
 import re
@@ -74,7 +68,7 @@ import chromadb
 import plotly.graph_objects as go
 import torch
 
-# LlamaIndex core + ChromaDB + OpenAI LLM backend
+# LlamaIndex 核心组件 + ChromaDB + OpenAI LLM 后端
 from llama_index.core import (
     Document,
     PromptTemplate,
@@ -88,7 +82,7 @@ from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from llama_index.llms.openai import OpenAI as OpenAILLM
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
-# ML4T configuration
+# ML4T 配置
 from data import DataNotFoundError, iter_sec_filings
 from utils.paths import get_output_dir
 from utils.style import COLORS, show_plotly_with_alt
@@ -120,9 +114,9 @@ print()
 print(f"Max documents: {MAX_DOCS}")
 print(f"Similarity top_k: {TOP_K}")
 
-# Data source - prefer the canonical SP100 10-K parquet corpus.
-# A flat directory of PDF/TXT/MD files remains a fallback for ad hoc
-# experiments without the staged dataset.
+# 数据源：优先使用规范的 SP100 10-K Parquet 语料。
+# 若没有预先准备好的数据集，则回退到 PDF/TXT/MD 文件平铺存放的目录，
+# 供临时实验使用。
 HAS_CANONICAL_CORPUS = True
 try:
     _peek = next(iter_sec_filings(form_type="10-K", universe="sp100"), None)
@@ -135,29 +129,30 @@ SEC_FILINGS_DIR = get_output_dir(22, "sec_filing_pipeline") / "sec_filings_10k"
 SEC_FILINGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# `MAX_DOCS` and `TOP_K` set the size of the index and the depth of each
-# retrieval. Both are small so the notebook runs in a minute; neither changes
-# which pipeline is exercised.
+# `MAX_DOCS` 和 `TOP_K` 分别设置索引规模和每次检索的深度。两者取值均较小，使本
+# Notebook 可在一分钟内运行；但它们都不会改变所执行的流程。
 
 # %% [markdown]
-# ## 2. Document Ingestion
+# <a id="2-document-ingestion"></a>
 #
-# The implemented path uses sentence-window chunking over canonical filing text.
-# A production parser can additionally preserve sections and tables, but those
-# properties are not measured by this notebook.
+# ## 2. 文档摄取
+#
+# 当前实现针对规范申报文本使用句子窗口分块。生产级解析器还可以保留章节和表格结构，
+# 但本 Notebook 不会测量这些属性。
 
 
 # %% [markdown]
-# ### Load filings from disk
+# <a id="load-filings-from-disk"></a>
 #
-# Prefer the staged SP100 parquet corpus produced upstream. Flat PDF, TXT, and
-# Markdown files remain supported for ad hoc experiments, but the notebook no
-# longer fabricates a sample filing when the real corpus is missing.
+# ### 从磁盘加载申报文件
+#
+# 优先使用上游生成的 SP100 Parquet 语料。仍支持平铺存放的 PDF、TXT 和 Markdown
+# 文件，以供临时实验使用；但真实语料缺失时，Notebook 不会再伪造样例申报文件。
 
 
 # %%
 def load_canonical_documents(max_docs: int = 10):
-    """Load a stable first-N slice of canonical SP100 10-K filings."""
+    """以稳定顺序加载规范 SP100 10-K 申报文件中的前 N 份。"""
     documents = []
     records = [
         record
@@ -186,15 +181,17 @@ def load_canonical_documents(max_docs: int = 10):
 
 
 # %% [markdown]
-# ### Load and route filing formats
+# <a id="load-and-route-filing-formats"></a>
 #
-# When the canonical SP100 corpus is available, stream 10-K records from it.
-# Otherwise fall back to flat PDF/TXT/MD files from the notebook's scratch dir.
+# ### 加载并分派申报文件格式
+#
+# 如果规范的 SP100 语料可用，则从中读取 10-K 记录。否则回退到 Notebook 临时目录中
+# 平铺存放的 PDF/TXT/MD 文件。
 
 
 # %%
 def load_documents(filings_dir: Path, max_docs: int = 10):
-    """Load 10-K filings: canonical parquet corpus first, flat-file fallback otherwise."""
+    """加载 10-K 申报文件：优先使用规范 Parquet 语料，否则回退到平铺文件。"""
     if HAS_CANONICAL_CORPUS:
         print(f"Loading up to {max_docs} 10-K filings from canonical SP100 corpus")
         documents = load_canonical_documents(max_docs)
@@ -223,12 +220,11 @@ def load_documents(filings_dir: Path, max_docs: int = 10):
 
 
 # %% [markdown]
-# `load_documents` raises when neither source is populated rather than
-# substituting synthetic text. A RAG demo that invents a corpus when the real
-# one is absent answers questions about nothing and reports success, which is
-# the failure this notebook is about.
+# 若两个来源都为空，`load_documents` 会报错，而不会使用合成文本代替。真实语料缺失时
+# 若 RAG 演示自行编造语料，便是在回答虚无的问题，却仍报告成功；本 Notebook 要避免的
+# 正是这种失败。
 # %%
-# Load documents
+# 加载文档
 documents = load_documents(SEC_FILINGS_DIR, MAX_DOCS)
 
 if documents:
@@ -238,45 +234,47 @@ if documents:
     print("-" * 50)
 
 # %% [markdown]
-# The preview begins mid-word. These are the excerpt windows
-# `01_sec_filing_pipeline` describes, not whole filings, and what they contain
-# bounds what the index can answer.
+# 预览文本从词语中间开始。这些正是 `01_sec_filing_pipeline` 所述的文本摘录窗口，
+# 并非完整申报文件；其内容决定了索引能够回答哪些问题。
 
 # %% [markdown]
-# ## 3. Chunking and Embedding
+# <a id="3-chunking-and-embedding"></a>
 #
-# We split documents into sentence windows and create embeddings using a local
-# general-purpose model. Specialized financial candidates require a judged
-# comparison before making a quality claim.
+# ## 3. 分块与嵌入
 #
-# Here we use the local `BAAI/bge-small-en-v1.5` model so the notebook runs
-# without any API key; OpenAI `text-embedding-3-small` or voyage-finance-2 are
-# drop-in alternatives when those API keys are available.
-
-
-# %% [markdown]
-# ### Configure LlamaIndex settings
+# 我们将文档切分为句子窗口，并使用本地通用模型生成嵌入。若要对金融领域专用候选
+# 模型的质量作出断言，必须先进行经过评判的比较。
 #
-# Sets the LLM, embedding model, and chunk strategy. The Chroma collection is
-# written to disk, and the build step below deletes and rebuilds it on every
-# run, so persistence buys inspectability rather than a warm restart.
+# 此处使用本地 `BAAI/bge-small-en-v1.5` 模型，因此无需 API 密钥即可运行 Notebook；
+# 若已设置相应 API 密钥，也可替换为 OpenAI 的 `text-embedding-3-small` 或
+# voyage-finance-2。
 
 
 # %% [markdown]
-# ### Build the Retrieval Index
+# <a id="configure-llamaindex-settings"></a>
 #
-# This function configures chunking, embeddings, and optional ChromaDB
-# persistence, then materializes the index used by the query engine.
+# ### 配置 LlamaIndex 设置
+#
+# 设置 LLM、嵌入模型和分块策略。Chroma 集合会写入磁盘，但下方构建步骤每次运行时
+# 都会删除并重建集合，因此持久化的作用是便于检查，而非实现热启动。
+
+
+# %% [markdown]
+# <a id="build-the-retrieval-index"></a>
+#
+# ### 构建检索索引
+#
+# 此函数配置分块、嵌入和可选的 ChromaDB 持久化，再构建查询引擎所用的索引。
 
 
 # %%
 def create_index(documents, persist_dir: Path = None):
-    """Create vector index with SentenceSplitter chunking and optional ChromaDB persistence."""
+    """使用 SentenceSplitter 分块创建向量索引，并可选持久化到 ChromaDB。"""
     if not documents:
         print("Cannot create index - no documents")
         return None
 
-    # Local embeddings (no API key required)
+    # 本地嵌入模型（无需 API 密钥）
     embed_model = HuggingFaceEmbedding(
         model_name="BAAI/bge-small-en-v1.5",
         device=EMBEDDING_DEVICE,
@@ -289,7 +287,7 @@ def create_index(documents, persist_dir: Path = None):
     print(f"Embedding parameters: {parameter_device}")
     Settings.embed_model = embed_model
 
-    # LLM: OpenAI if available, otherwise retrieval-only
+    # LLM：若 OpenAI 可用则使用，否则仅执行检索
     if OPENAI_AVAILABLE:
         Settings.llm = OpenAILLM(model="gpt-4o-mini", temperature=0.1)
     else:
@@ -303,7 +301,7 @@ def create_index(documents, persist_dir: Path = None):
 
 # %%
 def _build_vector_index(documents, persist_dir: Path | None):
-    """Build the configured in-memory or persistent vector index."""
+    """构建已配置的内存索引或持久化向量索引。"""
     if persist_dir:
         print(f"Creating persistent ChromaDB index at {persist_dir}")
         chroma_client = chromadb.PersistentClient(path=str(persist_dir))
@@ -323,24 +321,25 @@ def _build_vector_index(documents, persist_dir: Path | None):
 
 
 # %% [markdown]
-# The collection is deleted and rebuilt on every run, so a node from an earlier
-# corpus cannot reach a later comparison. It costs the embedding pass each
-# time, which is the trade: an index that accumulates is faster and stops being
-# a description of the documents currently in it.
+# 每次运行都会删除并重建集合，因此早先语料中的节点不会混入之后的比较。代价是每次
+# 都要重新执行嵌入；这是必要的权衡：累积保留的索引速度更快，但不再能代表其中当前
+# 存储的文档。
 # %%
-# Create or load index
+# 创建或加载索引
 index = create_index(documents, VECTOR_STORE_DIR)
 
 # %% [markdown]
-# ## 4. Query Engine with Citation Prompting
+# <a id="4-query-engine-with-citation-prompting"></a>
 #
-# The query engine is configured with constraint-based prompting to ensure:
-# 1. Answers are grounded only in retrieved context
-# 2. Citations reference specific pages/sections
-# 3. Uncertainty is expressed when information is insufficient
+# ## 4. 带引文提示的查询引擎
+#
+# 查询引擎使用约束式提示，以确保：
+# 1. 答案仅以检索上下文为依据；
+# 2. 引文指向具体页码或章节；
+# 3. 信息不足时明确表达不确定性。
 
 # %%
-# Constraint-based system prompt for citation generation
+# 用于生成引文的约束式系统提示
 CITATION_PROMPT = """You are an expert financial analyst conducting due diligence on SEC 10-K filings.
 
 CRITICAL INSTRUCTIONS:
@@ -359,19 +358,19 @@ Answer (with citations):"""
 
 
 # %% [markdown]
-# ### Create the Query Interface
+# <a id="create-the-query-interface"></a>
 #
-# The query engine wraps the index with a constrained QA prompt so that
-# retrieval and generation use the same citation-focused contract.
+# ### 创建查询接口
+#
+# 查询引擎使用受约束的问答提示封装索引，使检索和生成遵循相同的引文约定。
 
 
 # %%
 def create_query_engine(index, top_k: int = 5):
     """
-    Create query engine with citation prompting.
+    创建带引文提示的查询引擎。
 
-    When no LLM is available, returns the retriever directly for
-    retrieval-only mode (demonstrates indexing + search without generation).
+    若 LLM 不可用，则直接返回检索器，进入仅检索模式（展示无需生成即可完成索引和搜索）。
     """
     if index is None:
         print("No index available - cannot create query engine")
@@ -394,31 +393,28 @@ def create_query_engine(index, top_k: int = 5):
 
 
 # %% [markdown]
-# With `RUN_LIVE_LLM` false this returns a bare retriever, and
-# `CITATION_PROMPT` above is never sent to anything. The prompt is here to be
-# read; the committed run contains no generated answer to check it against.
+# 当 `RUN_LIVE_LLM` 为 false 时，此处仅返回检索器，且上方的 `CITATION_PROMPT` 不会
+# 被发送给任何服务。该提示仅供阅读；已提交的运行结果中没有可用于核对的生成答案。
 # %%
-# Create query engine
+# 创建查询引擎
 query_engine = create_query_engine(index, TOP_K)
 
 # %% [markdown]
-# ## 5. Demonstration queries
+# <a id="5-demonstration-queries"></a>
 #
-# Five questions, of which the first and the last are controls rather than
-# demonstrations. They are there so section 6 has something to compare the
-# middle three against.
+# ## 5. 演示查询
 #
-# 1. **Answerable.** The corpus is narrative text cut around each filing's
-#    discussion of competitors and suppliers, so it holds evidence for this.
-# 2. **A figure from the financial statements.** The corpus stores no
-#    financial-statement tables, so it holds no evidence for this.
-# 3. **Multi-section synthesis**, across sections that were never ingested.
-# 4. **A customer-concentration disclosure**, likewise absent.
-# 5. **Out of domain entirely.** A physics question, with no financial
-#    vocabulary and nothing in the corpus that bears on it.
+# 共五个问题，其中第一个和最后一个是对照项，而非演示问题。它们用于第 6 节与中间
+# 三个问题作比较。
 #
-# If a retriever can report failure, questions 2 through 5 should look
-# different from question 1.
+# 1. **可回答。** 语料是围绕申报文件中竞争者和供应商讨论内容截取的叙述文本，包含
+#    回答此问题所需的证据。
+# 2. **财务报表中的数值。** 语料不包含财务报表，因此没有相关证据。
+# 3. **跨章节综合。** 所需信息分布在从未摄取的章节中。
+# 4. **客户集中度披露。** 相关信息同样不在语料中。
+# 5. **完全超出领域。** 这是一个物理问题，不含金融术语，也与语料无关。
+#
+# 如果检索器能够报告失败，问题 2 至 5 的结果应与问题 1 不同。
 
 # %%
 TEST_QUERIES = [
@@ -431,20 +427,23 @@ TEST_QUERIES = [
 
 
 # %% [markdown]
-# ### Execute constrained due-diligence queries
+# <a id="execute-constrained-due-diligence-queries"></a>
 #
-# Run one analyst question through the engine and return both the answer and the
-# retrieved source snippets so we can inspect grounding quality.
+# ### 执行带约束的尽职调查查询
+#
+# 将一个分析师问题输入引擎，并同时返回答案和检索到的来源片段，以便检查证据支撑质量。
 #
 # %% [markdown]
-# #### Normalize retrieved nodes
+# <a id="normalize-retrieved-nodes"></a>
 #
-# Keep source extraction identical for retrieval-only and generated responses.
+# #### 归一化检索节点
+#
+# 检索模式与生成模式使用相同的来源提取方式。
 
 
 # %%
 def source_records(nodes) -> list[dict]:
-    """Keep the full chunk for scoring and a truncated copy for display."""
+    """保留完整分块用于评分，并另生成截短副本用于展示。"""
     return [
         {
             "text": node.text,
@@ -458,7 +457,7 @@ def source_records(nodes) -> list[dict]:
 
 # %%
 def run_query(engine, query: str) -> dict:
-    """Execute a query without swallowing retrieval or generation failures."""
+    """执行查询，不吞掉检索或生成过程中的错误。"""
     if engine is None:
         return {
             "query": query,
@@ -467,7 +466,7 @@ def run_query(engine, query: str) -> dict:
             "status": "no_engine",
         }
 
-    # Retrieval-only mode (retriever object)
+    # 仅检索模式（retriever 对象）
     if hasattr(engine, "retrieve") and not hasattr(engine, "query"):
         nodes = engine.retrieve(query)
         sources = source_records(nodes)
@@ -484,7 +483,7 @@ def run_query(engine, query: str) -> dict:
             "status": "success",
         }
 
-    # Full query engine (with LLM)
+    # 完整查询引擎（含 LLM）
     response = engine.query(query)
     sources = source_records(response.source_nodes) if hasattr(response, "source_nodes") else []
 
@@ -498,7 +497,7 @@ def run_query(engine, query: str) -> dict:
 
 
 # %%
-# Run test queries
+# 运行测试查询
 print("=== Running Test Queries ===\n")
 
 query_results = []
@@ -515,27 +514,25 @@ for i, query in enumerate(TEST_QUERIES, 1):
     print("\n")
 
 # %% [markdown]
-# Every query reports `Status: success` and five chunks, the helium question
-# included. The next section is about what "success" means here.
+# 所有查询均报告 `Status: success` 并返回五个片段，包括关于氦的问题。下一节将讨论
+# 此处“成功”的实际含义。
 
 # %% [markdown]
-# ## 6. What a retriever's success means
+# <a id="6-what-a-retrievers-success-means"></a>
 #
-# The obvious operational check is retrieval coverage: the share of queries
-# that came back with at least one source chunk. It is also worthless here, and
-# the reason is worth understanding before writing any similar metric.
+# ## 6. 检索器的成功意味着什么
 #
-# `index.as_retriever(similarity_top_k=k)` ranks every node by similarity and
-# returns the top k. It applies no relevance threshold, so for a non-empty
-# index and any query at all it returns exactly `min(k, n_nodes)` chunks.
-# Coverage is therefore one whenever the index built and zero only when it did
-# not. It measures the ingestion step and reports it in the vocabulary of
-# retrieval quality.
+# 一个直观的运行检查是检索覆盖率：返回至少一个来源片段的查询占比。但该指标在此
+# 同样毫无价值；编写类似指标前，有必要先弄清原因。
 #
-# It is computed below anyway, because seeing it come out whole for a question
-# about helium is the point. Beside it are two checks that can fail: the similarity
-# the retriever gave its best chunk, and which of the question's distinctive
-# terms that chunk contains.
+# `index.as_retriever(similarity_top_k=k)` 会根据相似度为每个节点排序并返回前 k 个。
+# 它没有相关性阈值，因此只要索引非空，无论查询是什么，都会准确返回
+# `min(k, n_nodes)` 个片段。因此，索引构建成功后覆盖率永远为 1，只有索引构建失败
+# 时才会为 0。它测量的是摄取环节，却使用检索质量的术语来报告结果。
+#
+# 下方仍会计算这一指标，因为它对氦沸点问题也返回完整分数，这正是要展示的重点。
+# 旁边还会显示两项可能失败的检查：检索器给其最佳片段的相似度，以及该片段包含的
+# 问题特征词项。
 
 
 # %%
@@ -543,9 +540,11 @@ CITATION_PATTERN = re.compile(r"\[(?:c\d+|\d+)\]", re.IGNORECASE)
 
 
 # %% [markdown]
-# ### Score generated-answer behavior
+# <a id="score-generated-answer-behavior"></a>
 #
-# These checks apply only when a live LLM is explicitly enabled.
+# ### 为生成答案的行为评分
+#
+# 仅在明确启用实时 LLM 时才执行这些检查。
 
 
 # %%
@@ -561,13 +560,11 @@ def answer_diagnostics(answered: list[dict]) -> tuple[float, float]:
 
 # %%
 def evaluate_query_outputs(query_results: list[dict], llm_active: bool) -> dict:
-    """Compute lightweight diagnostics from query outputs.
+    """根据查询输出计算轻量级诊断指标。
 
-    Citation presence and abstention rate require an LLM-backed query
-    engine (the retrieval-only mode does not generate answers). When
-    `llm_active` is False those rates are reported as None to make the
-    retrieval-only context explicit rather than silently scoring the
-    `[Retrieval-only]` prefix as a citation."""
+    引文存在率和拒答率需要一个由 LLM 支持的查询引擎（仅检索模式不会生成答案）。当
+    `llm_active` 为 False 时，这些比率会报告为 None，以明确说明当前是仅检索模式，
+    而非静默地将 `[Retrieval-only]` 前缀当作引文评分。"""
     if not query_results:
         return {
             "retrieval_coverage": 0.0,
@@ -598,12 +595,13 @@ def evaluate_query_outputs(query_results: list[dict], llm_active: bool) -> dict:
 
 
 # %% [markdown]
-# ### Two checks that can fail
+# <a id="two-checks-that-can-fail"></a>
 #
-# `top_similarity` is the score the retriever gave its best chunk.
-# `matched_terms` lists the words of the question, longer than four characters
-# and outside a short stop list, that appear in that chunk - the crudest
-# possible test of whether the passage is about what was asked.
+# ### 两项可能失败的检查
+#
+# `top_similarity` 是检索器给其最佳片段的分数。`matched_terms` 列出问题中长度超过
+# 四个字符、且不在简短停用词列表中的词语，查看它们是否出现在该片段中。这是判断
+# 片段是否与查询相关的最粗略方法。
 
 
 # %%
@@ -626,7 +624,7 @@ QUERY_STOPWORDS = {
 
 
 def query_terms(query: str) -> set[str]:
-    """Distinctive words of a question - long enough to carry meaning."""
+    """提取问题中的特征词，即足够长、能够承载含义的词语。"""
     return {
         token
         for token in re.findall(r"[A-Za-z]+", query.lower())
@@ -667,44 +665,34 @@ if scores:
     )
 
 # %% [markdown]
-# Every query returned the retriever's full `top_k`, the helium question
-# included, so the coverage figure below is uninformative exactly as described.
-# The two checks beside it are not, and they do not say the same thing.
+# 所有查询都返回了检索器的完整 `top_k` 数量，包括关于氦的问题。因此，下方的覆盖率
+# 指标毫无信息量，正如前文所述。旁边的两项检查则并非如此，而且衡量内容各不相同。
 #
-# **First, what the number is.** LlamaIndex's Chroma adapter does not return a
-# cosine similarity. It takes the distance Chroma computed and returns
-# `exp(-distance)`, so the score is one at zero distance and falls towards zero
-# as distance grows. It is a monotone re-expression of a distance rather than a
-# quantity with units, and it orders results and nothing more.
+# **首先说明分数的含义。** LlamaIndex 的 Chroma 适配器返回的不是余弦相似度，而是将
+# Chroma 计算出的距离转换为 `exp(-distance)`。因此，距离为零时得分为 1，距离增加时
+# 得分趋近于零。该分数只是距离的单调变换，没有单位，只用于结果排序。
 #
-# **The order it produces is right.** The five top scores rank the way a reader
-# would rank the questions: the answerable one highest, the three financial
-# questions the corpus cannot answer in the middle, the physics question
-# lowest. The embedding is not confused about which passage is nearest to what.
+# **排序结果符合预期。** 五个最高分的排序符合读者对问题的判断：可回答问题最高，
+# 语料无法回答的三个金融问题居中，物理问题最低。嵌入模型能够正确判断哪个片段
+# 最接近哪个查询。
 #
-# **The ordering does not come with a cut.** The five scores span the fraction
-# of the range printed above, and the score for a question this corpus could
-# not answer under any circumstances is not obviously low, it is just lower. A
-# production system needs a number to compare against, and neither the score
-# nor its scale supplies one: a threshold placed anywhere inside that spread
-# changes which of these five are accepted, and where to put it is a property
-# of this corpus, this embedding model and this distance metric together,
-# established by calibrating against questions whose answers are known.
+# **排序并未给出决策界限。** 五个分数只覆盖上方所示范围的一部分；语料无论如何都
+# 无法回答的问题，其得分并未显著偏低，只是相对较低。生产系统需要一个比较阈值，
+# 但分数及其尺度都没有给出该值：阈值设在这段区间的不同位置，会改变五个问题中
+# 哪些被接受。阈值的确定取决于语料、嵌入模型和距离指标，需要使用已知答案的问题
+# 进行校准。
 #
-# **The term check is decisive at one end and useless at the other.** It
-# separates the physics question cleanly, because a passage about competition
-# and suppliers contains none of its words. It does not separate the three
-# unanswerable financial questions from the answerable one, because each of
-# them shares a generic term with whatever came back. And it fails on
-# paraphrase, which is what an embedding was brought in to handle. It is a
-# smoke alarm, not a metric.
+# **词项检查在一端有效，在另一端无用。** 它能清楚地区分物理问题，因为关于竞争和
+# 供应商的片段不包含物理问题中的任何词语。但它无法区分语料无法回答的三个金融问题
+# 与可回答问题，因为这些问题都与检索结果共享通用词语。它也无法处理同义改写，而
+# 这正是引入嵌入模型的原因。它是烟雾报警器，不是完整指标。
 
 
 # %%
 def _full_mode_metrics(
     retrieval_coverage: float, citation_rate: float, abstention_rate: float, n_queries: int
 ) -> dict:
-    """Package diagnostics for LLM-backed query execution."""
+    """整理基于 LLM 的查询执行诊断结果。"""
     return {
         "retrieval_coverage": retrieval_coverage,
         "citation_presence_rate": citation_rate,
@@ -715,7 +703,7 @@ def _full_mode_metrics(
 
 
 # %%
-# Run lightweight diagnostics
+# 运行轻量级诊断
 print("=== Lightweight Query Diagnostics ===\n")
 
 ragas_metrics = evaluate_query_outputs(query_results, llm_active=OPENAI_AVAILABLE)
@@ -730,12 +718,9 @@ for metric, value in ragas_metrics.items():
         print(f"  {metric}: {value}")
 
 # %% [markdown]
-# Charting the chunk counts would draw five bars of the same height, which is
-# the metric's whole content. The retriever's scores have something in them, so
-# that is what the figure shows: one bar per query, labelled with how many of
-# the question's own terms the top chunk contained. The axis runs from zero to
-# one because that is the range of `exp(-distance)`, reached at zero distance
-# and approached as distance grows.
+# 若绘制片段数量，会得到五根等高柱，这就是该指标的全部信息。检索器分数则包含更多
+# 内容，因此图中展示的是逐查询柱状图，并标出最佳片段包含了问题中的多少词语。坐标
+# 轴范围为 0 到 1，因为 `exp(-distance)` 在距离为零时达到 1，距离增加时逐渐趋近于零。
 
 # %%
 QUERY_LABELS = [
@@ -784,30 +769,28 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# The bars sit between roughly a third and a little over half of the axis, and
-# differ from each other by less than they differ from either end of it. That
-# compression is the reason a raw score cannot be a guardrail: the ordering is
-# right, and the distance between "this corpus answers your question" and "this
-# corpus is about something else entirely" is a fraction of the scale the number
-# is reported on.
+# 柱高约处于坐标轴的三分之一至略高于一半之间，柱间差异小于它们与坐标轴两端的
+# 差异。由于分数范围被压缩，原始分数无法充当护栏：排序虽然正确，但“语料能够回答
+# 问题”与“语料完全无关”之间的差距只占报告尺度的一小部分。
 
 # %% [markdown]
-# ## 7. Numeric Workflow: Retrieve → Extract → Compute → Narrate
+# <a id="7-numeric-workflow-retrieve--extract--compute--narrate"></a>
 #
-# Numeric questions are where RAG most often fails silently: a fluent model
-# will happily *state* a computed figure it never actually calculated. The
-# safeguard is to keep arithmetic out of the language model entirely -
-# retrieve the evidence, **extract** the reported figures into a typed schema,
-# **compute** in Python, and **narrate** the result with a citation trace back
-# to the source chunks. The block below runs deterministically (no LLM), so the
-# extracted numbers and the computed aggregate are reproducible and auditable.
+# ## 7. 数值工作流：检索 → 提取 → 计算 → 叙述
+#
+# 数值问题最容易让 RAG 静默出错：语言流畅的模型可能会*给出*一个它实际并未计算的
+# 数值。保护措施是将算术运算完全移出语言模型：先检索证据，将报告数值**提取**到
+# 类型化结构中，再用 Python **计算**，最后**叙述**结果并附上回溯至来源片段的引文。
+# 下方代码以确定性方式运行（不使用 LLM），因此提取的数字和计算出的汇总值均可复现、
+# 可审计。
 
 # %% [markdown]
-# ### Typed schema and figure extractor
+# <a id="typed-schema-and-figure-extractor"></a>
 #
-# `ExtractedFigure` is the typed schema each retrieved dollar amount is parsed
-# into; the regex normalizes `$X billion/million/thousand` into a USD float so
-# the computation step never re-parses free text.
+# ### 类型化结构和数值提取器
+#
+# `ExtractedFigure` 是每个检索到的美元金额所解析到的类型化结构；正则表达式将
+# `$X billion/million/thousand` 统一转换为美元浮点数，使计算步骤无需再次解析自由文本。
 
 
 # %%
@@ -823,16 +806,17 @@ _SCALE = {"billion": 1e9, "million": 1e6, "thousand": 1e3, "": 1.0}
 
 
 # %% [markdown]
-# ### Extraction step
+# <a id="extraction-step"></a>
 #
-# Walk `(text, source)` pairs - retrieved chunks or financial-statement
-# excerpts alike - pull every `$`-denominated figure into the typed schema, and
-# carry the source id so each value remains citable.
+# ### 提取步骤
+#
+# 遍历 `(text, source)` 对，无论是检索片段还是财务报表摘录；将每个以 `$` 表示的金额
+# 提取到类型化结构中，并保留来源 ID，使每个数值均可引用。
 
 
 # %%
 def extract_dollar_figures(items) -> list[ExtractedFigure]:
-    """Pull $-denominated figures from (text, source) pairs into a typed schema."""
+    """从 (text, source) 对中提取美元金额，并存入类型化结构。"""
     figures: list[ExtractedFigure] = []
     for text, source in items:
         for match in _MONEY_RE.finditer(text):
@@ -845,26 +829,23 @@ def extract_dollar_figures(items) -> list[ExtractedFigure]:
 
 
 # %% [markdown]
-# ### What the narrative corpus contains
+# <a id="what-the-narrative-corpus-contains"></a>
 #
-# The corpus loaded above stores narrative text - business description and
-# risk factors, cut around each filing's mention of suppliers - and carries
-# almost no dollar figures. The financial-statement tables live in a separate
-# exhibit a production system would ingest for numeric questions.
+# ### 叙述性语料包含什么
 #
-# The check below is narrower than it looks. Retrieve a question about dollar
-# figures against this index and it returns its `top_k` chunks as always; count
-# the `$`-denominated figures in those chunks and there are none.
+# 上方加载的语料存储叙述性文本：包括围绕供应商讨论内容截取的业务描述和风险因素，
+# 几乎不含美元金额。财务报表表格位于单独的附件中，生产系统会为数值类问题摄取这类
+# 附件。
 #
-# That establishes one thing: these particular chunks carry no dollar amounts,
-# so there is nothing for the extract-and-compute step to work on. It does not
-# establish that the corpus cannot answer the earlier questions - a growth rate
-# or a concentration share can be stated as a percentage with no dollar amount
-# near it - and it says nothing about chunks this query did not retrieve.
-# Answerability is a separate question needing separate evidence.
+# 下方的检查范围比看起来更窄。针对金额问题查询该索引时，它仍会按常规返回 `top_k`
+# 个片段；但统计这些片段中的 `$` 金额后，结果为零。
 #
-# What makes it worth having is that it is falsifiable, and the hit count in
-# section 6 is not.
+# 这只证明一件事：这些特定片段不含美元金额，因此提取与计算步骤无数据可用。它并
+# 未证明语料无法回答前述问题：增长率或集中度占比可以用百分比表示，附近不一定有
+# 美元金额；它也没有说明该查询未检索到的片段中包含什么内容。能否回答问题是另一个
+# 需要独立证据的问题。
+#
+# 这一检查的价值在于它可以被证伪，而第 6 节中的命中计数却不能。
 
 # %%
 NUMERIC_QUESTION = (
@@ -895,17 +876,17 @@ else:
     print("No index available - cannot run numeric workflow.")
 
 # %% [markdown]
-# ### Retrieve → Extract → Compute → Narrate on financial-statement evidence
+# <a id="retrieve--extract--compute--narrate-on-financial-statement-evidence"></a>
 #
-# The controlled excerpts below stand in for the financial-statement section of a 10-K
-# (the part the narrative corpus omits). They carry the real reported figures
-# an analyst would query. The mechanism is the lesson: each retrieved excerpt
-# is parsed into the typed `ExtractedFigure` schema, the year-over-year change
-# is computed **in Python**, and the result is narrated with a citation to the
-# source excerpt. They test arithmetic provenance, not retrieval accuracy.
+# ### 基于财务报表证据执行“检索 → 提取 → 计算 → 叙述”
+#
+# 下方的受控摘录代表 10-K 的财务报表部分（叙述性语料未包含该部分），其中包含分析师
+# 会查询的真实报告数值。示例重点在于工作机制：将每条检索摘录解析到类型化的
+# `ExtractedFigure` 结构中，在 **Python 中**计算同比变化，并在叙述结果时引用来源
+# 摘录。这些样例测试算术结果的来源可追溯性，而非检索准确度。
 
 # %%
-# Controlled financial-statement fixtures for the arithmetic oracle.
+# 为算术验证设置的受控财务报表样例。
 FINANCIAL_EXCERPTS = [
     {"id": "fs_total_2023", "text": "Total net sales were $383.3 billion in fiscal 2023."},
     {"id": "fs_total_2022", "text": "Total net sales were $394.3 billion in fiscal 2022."},
@@ -918,12 +899,12 @@ figures = {
     f.source: f for f in extract_dollar_figures((e["text"], e["id"]) for e in FINANCIAL_EXCERPTS)
 }
 
-# Compute year-over-year total-net-sales growth in code.
+# 在代码中计算净销售额同比增长。
 total_2023 = figures["fs_total_2023"].value_usd
 total_2022 = figures["fs_total_2022"].value_usd
 yoy_growth = (total_2023 - total_2022) / total_2022
 
-# Consistency check: products + services should reconcile to total net sales.
+# 一致性检查：产品收入与服务收入之和应与净销售总额相符。
 products_2023 = figures["fs_products_2023"].value_usd
 services_2023 = figures["fs_services_2023"].value_usd
 segment_sum = products_2023 + services_2023
@@ -941,35 +922,30 @@ assert abs(segment_sum - total_2023) < 1e8
 assert abs(yoy_growth - ((383.3 - 394.3) / 394.3)) < 1e-12
 
 # %% [markdown]
-# The language model is kept out of exactly one step: the arithmetic. It may
-# retrieve, it may extract into the typed schema, and it may narrate the
-# result, but the subtraction and the division happen in Python on values that
-# each carry a source id. A model asked to compute a growth rate will produce a
-# plausible number whether or not it computed anything, and no amount of
-# prompting makes that checkable. Moving the arithmetic out makes it checkable
-# by construction - the reconciliation assertion above either holds or stops
-# the notebook.
+# 语言模型只不参与一个步骤：算术计算。它可以检索、提取至类型化结构并叙述结果，但
+# 减法和除法均在 Python 中对带有来源 ID 的数值执行。即使模型并未实际计算，仍可能
+# 给出貌似合理的增长率；再多提示也无法核验其计算过程。将算术运算移出模型后，计算
+# 结果便可由机制保证可核验：上方的对账断言要么成立，要么让 Notebook 停止运行。
 
 # %% [markdown]
-# ## 8. Summary
+# <a id="8-summary"></a>
 #
-# | Component | Implementation |
+# ## 8. 小结
+#
+# | 组件 | 实现方式 |
 # |-----------|---------------|
-# | **Document Loading** | Canonical parquet records; sorted flat-file fallback |
-# | **Document Parsing** | SentenceSplitter sentence windows |
-# | **Chunking** | SentenceSplitter (512 tokens, 50 overlap) |
-# | **Embeddings** | BGE-small-en (local); voyage-finance-2 or text-embedding-3 for production |
-# | **Vector Store** | ChromaDB (isolated rebuild for each run) |
-# | **Retrieval** | Top-k similarity search |
-# | **Generation** | Retrieval-only default; GPT-4o-mini only when `RUN_LIVE_LLM=True` |
-# | **Evaluation** | Lightweight harness diagnostics |
+# | **文档加载** | 规范 Parquet 记录；平铺文件按序作为备用 |
+# | **文档解析** | 使用 SentenceSplitter 切分句子窗口 |
+# | **分块** | SentenceSplitter（512 个 token，重叠 50 个） |
+# | **嵌入** | BGE-small-en（本地）；生产环境可用 voyage-finance-2 或 text-embedding-3 |
+# | **向量存储** | ChromaDB（每次运行均隔离并重建） |
+# | **检索** | Top-k 相似度搜索 |
+# | **生成** | 默认仅检索；仅当 `RUN_LIVE_LLM=True` 时使用 GPT-4o-mini |
+# | **评估** | 轻量级工具诊断 |
 #
-# The Evaluation row is the weakest in the table and the summary below shows
-# why: coverage cannot fail, and the citation and abstention rates have no
-# generated answer to score. What the run does establish is on the retrieval
-# side, in section 6: the scores rank the five questions in the order their
-# labels imply, and the term check finds nothing of the out-of-domain question
-# in what came back for it.
+# 表中的评估一行最弱，下方总结会说明原因：覆盖率不会失败，而引文率和拒答率没有生成
+# 答案可供评分。本次运行在检索方面确实验证了一点（见第 6 节）：分数按标签所暗示的
+# 顺序排列了五个问题，且词项检查在超出领域的问题所返回的片段中未找到相关词语。
 
 # %%
 print("=== 10-K RAG Assistant Summary ===\n")
@@ -990,46 +966,36 @@ if ragas_metrics:
             print(f"  {metric}: {value}")
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# 1. **A hit count is not a retrieval metric.** `similarity_top_k` has no
-#    relevance threshold, so it returns k chunks for every query an index can
-#    be asked, including ones about companies and years the corpus does not
-#    hold. Retrieval coverage therefore comes out whole in this run, including
-#    for a question about the boiling point of helium. Any check whose failing
-#    case is "the index did not build" is checking ingestion, not retrieval.
+# ## 主要结论
 #
-# 2. **A similarity score ranks; it does not decide.** The five top scores
-#    order the questions correctly, answerable highest and out-of-domain
-#    lowest, so the embedding is doing its job. But they fall in a narrow band
-#    with no zero in it, and the score for a question about helium is lower
-#    than the others rather than absent. Turning that ordering into an
-#    accept-or-abstain decision needs a threshold, and the threshold is a
-#    property of the corpus and the model that has to be calibrated against
-#    questions whose answers are known. The calibration is the work; the score
-#    on its own is not a guardrail.
+# 1. **命中数不是检索指标。** `similarity_top_k` 没有相关性阈值，因此无论查询针对
+#    什么内容，它都会为每个查询返回 k 个片段，包括语料未涵盖的公司和年份。因此，
+#    本次运行的检索覆盖率始终为完整值，甚至对氦沸点问题也如此。若某项检查只有在
+#    “索引未能构建”时才失败，那么它检查的是数据摄取，而非检索。
 #
-# 3. **The corpus decides which questions are askable, and establishing that
-#    takes evidence.** These are narrative excerpts cut around supplier
-#    discussion, which is why the three financial questions were expected to
-#    fail - but expecting is not measuring. What this run establishes is
-#    narrower and worth keeping separate: the chunks retrieved for a
-#    dollar-figure question contain no dollar amounts, so the extract step has
-#    nothing to work on. Whether the corpus holds a revenue growth rate stated
-#    as a percentage somewhere it did not retrieve is a different question, and
-#    answering it needs a search for that evidence rather than an absence in
-#    five chunks.
+# 2. **相似度分数可以排序，不能单独作出决策。** 五个最高分的问题排序正确：可回答的
+#    问题最高，超出领域的问题最低，说明嵌入发挥了作用。但这些分数集中在狭窄区间，
+#    都没有接近零；氦问题的得分只是低于其他问题，并非没有分数。要将排序转化为接受
+#    或拒答的决策，还需要一个阈值。阈值需针对语料和模型进行校准，使用答案已知的问题
+#    来确定。校准本身才是工作内容；单独的相似度分数不是安全护栏。
 #
-# 4. **Keep the arithmetic out of the model.** Retrieve, extract into a typed
-#    schema, compute in Python, narrate with the source ids. A model asked to
-#    compute produces a plausible number either way, and the difference is not
-#    visible in the answer.
+# 3. **语料决定哪些问题可以回答，而确认这一点需要证据。** 本例使用的是围绕供应商
+#    内容截取的叙述片段，因此预期三个金融问题无法回答；但预期不等于测量。本次运行
+#    得出的结论更窄，却值得单独保留：针对金额问题检索到的片段中没有美元金额，因此
+#    提取步骤无数据可用。至于语料其他未检索区域中是否含有以百分比表示的收入增长率，
+#    则是另一个问题；要回答它，需要搜索证据，而不能仅根据五个片段中没有相关内容
+#    来下结论。
 #
-# 5. **The citation and abstention contract is stated here and not exercised.**
-#    `RUN_LIVE_LLM` is off, so `CITATION_PROMPT` is never sent and both rates
-#    report as unavailable rather than as passing.
-#    [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) is where those checkers
-#    are run against fixtures that make them fire.
+# 4. **不要让模型执行算术。** 先检索，再提取到类型化结构，在 Python 中计算，最后
+#    通过来源 ID 叙述结果。要求模型计算时，无论它是否真的算过，都可能给出貌似合理
+#    的数值；仅看答案无法区分两者。
 #
-# **Next**: [`06_esg_rag_vs_finetune`](06_esg_rag_vs_finetune.ipynb) compares
-# retrieval against a fine-tuned classifier on ESG analysis.
+# 5. **本例声明了引文和拒答约定，但未实际执行。** `RUN_LIVE_LLM` 已关闭，因此
+#    `CITATION_PROMPT` 从未发送，相关两项比率报告为不可用，而非通过。
+#    [`04_ragas_evaluation`](04_ragas_evaluation.ipynb) 会在能触发相应行为的样例上
+#    运行这些检查。
+#
+# **下一步**：[`06_esg_rag_vs_finetune`](06_esg_rag_vs_finetune.ipynb) 比较 RAG
+# 检索与微调分类器在 ESG 分析中的表现。

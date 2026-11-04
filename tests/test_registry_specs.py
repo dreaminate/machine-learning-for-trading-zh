@@ -1,11 +1,10 @@
-"""Tests for case_studies/utils/registry/specs.py.
+"""测试 case_studies/utils/registry/specs.py。
 
-Hashing determinism is load-bearing: the registry is a content-addressed
-store, so any perturbation to hash computation (key ordering, separator
-choice, seed handling) silently duplicates runs and corrupts lineage.
+哈希确定性直接影响注册表正确性：注册表是内容寻址存储，因此任何哈希计算上的变化
+（键排序、分隔符选择、seed 处理）都会悄然造成运行重复并破坏沿袭关系。
 
-These tests pin the exact byte-for-byte hash output so a reformat of
-canonical_json or compute_hash cannot change the addresses of existing runs.
+这些测试固定逐字节的精确哈希输出，确保格式调整不会改变 canonical_json 或
+compute_hash，从而避免现有运行的地址发生变化。
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ from case_studies.utils.registry.specs import (
 )
 
 # -----------------------------------------------------------------------------
-# canonical_json — deterministic serialization
+# canonical_json — 确定性序列化
 # -----------------------------------------------------------------------------
 
 
@@ -49,8 +48,8 @@ def test_canonical_json_uses_compact_separators() -> None:
 
 
 def test_canonical_json_stringifies_unserializable_via_default() -> None:
-    """Path/Enum/datetime-like fields fall through `default=str` so a spec
-    never fails serialization."""
+    """Path、Enum、datetime 等字段会交由 `default=str` 处理，因此 spec
+    序列化不会失败。"""
     from pathlib import Path
 
     out = canonical_json({"path": Path("/tmp/x.parquet")})
@@ -65,13 +64,13 @@ def test_canonical_json_is_deterministic_across_nested_structures() -> None:
     first = canonical_json(spec)
     second = canonical_json(spec)
     assert first == second
-    # Keys are sorted at every level
+    # 每一层的键都会排序
     assert first.index('"a":') < first.index('"b":')
     assert first.index('"y":') < first.index('"z":')
 
 
 # -----------------------------------------------------------------------------
-# compute_hash — sha256 truncation invariant
+# compute_hash — sha256 截断不变量
 # -----------------------------------------------------------------------------
 
 
@@ -131,19 +130,19 @@ def test_training_hash_differs_when_label_changes() -> None:
 
 
 def test_training_hash_invariant_under_key_order() -> None:
-    """Client code may build the spec dict in arbitrary order; hash must be stable."""
+    """调用方可以按任意顺序构造 spec 字典；哈希必须保持稳定。"""
     spec_a = {"family": "gbm", "label": "fwd_ret_21d", "seed": 42}
     spec_b = {"seed": 42, "label": "fwd_ret_21d", "family": "gbm"}
     assert training_hash_from_spec(spec_a) == training_hash_from_spec(spec_b)
 
 
 # -----------------------------------------------------------------------------
-# Spec validation
+# spec 校验
 # -----------------------------------------------------------------------------
 
 
 def test_validate_spec_missing_seed_injects_default(caplog) -> None:
-    """Missing-seed-only case: warn and inject DEFAULT_SEED."""
+    """仅缺少 seed 时：发出警告并注入 DEFAULT_SEED。"""
     with caplog.at_level("WARNING"):
         enriched = _validate_spec({"family": "gbm", "label": "fwd_ret_5d"})
 
@@ -152,15 +151,15 @@ def test_validate_spec_missing_seed_injects_default(caplog) -> None:
 
 
 def test_validate_spec_missing_multiple_fields_raises() -> None:
-    """Anything beyond a missing seed is a hard error."""
+    """除缺少 seed 外，其他缺失字段都会导致硬错误。"""
     with pytest.raises(ValueError, match="missing required fields"):
-        _validate_spec({"family": "gbm"})  # missing label + seed
+        _validate_spec({"family": "gbm"})  # 缺少 label 和 seed
 
 
 def test_validate_spec_does_not_mutate_original() -> None:
     original = {"family": "gbm", "label": "x"}
     enriched = _validate_spec(original)
-    assert "seed" not in original  # original untouched
+    assert "seed" not in original  # 原对象未被修改
     assert enriched["seed"] == DEFAULT_SEED
 
 
@@ -171,13 +170,13 @@ def test_validate_spec_does_not_mutate_original() -> None:
 
 def test_prediction_hash_combines_training_hash_checkpoint_split() -> None:
     h = prediction_hash_from_parts("abc123", 100, "val")
-    # Reconstruct exact content and compare to the public API
+    # 重建精确内容，并与公开 API 比较
     assert h == compute_hash("abc123|100|val")
 
 
 def test_prediction_hash_none_checkpoint_becomes_final() -> None:
     h_none = prediction_hash_from_parts("abc", None, "val")
-    h_final_str = prediction_hash_from_parts("abc", None, "val")  # Same call
+    h_final_str = prediction_hash_from_parts("abc", None, "val")  # 相同调用
     assert h_none == compute_hash("abc|final|val")
     assert h_none == h_final_str
 
@@ -253,17 +252,15 @@ def test_backtest_hash_normalizes_default_long_only_direction() -> None:
 
 
 # -----------------------------------------------------------------------------
-# A config key written at its engine default is the absence of the key
+# 配置键写成引擎默认值，等同于省略该键
 # (ml4t/agent-workspace#1205)
 # -----------------------------------------------------------------------------
 
 _CORPUS_SPEC = Path(__file__).parent / "data" / "backtest_spec_post_0_1_6.json"
 
-# The row this spec was read from, and the hash the same configuration carried
-# before the engine's serializer started writing the three keys down. Both sides
-# are registered in sp500_equity_option_analytics with identical sha256 on all
-# six artifacts; `metadata.preset_path` is the only other difference and is
-# stripped by _HASH_EXCLUDED_METADATA.
+# 此 spec 所属的记录，以及引擎序列化器开始写入这三个键之前，同一配置使用的哈希。
+# 两侧都已登记在 sp500_equity_option_analytics 中，六项制品的 sha256 均相同；
+# 其他唯一差异是 `metadata.preset_path`，而 _HASH_EXCLUDED_METADATA 会将其剔除。
 _CORPUS_PREDICTION_HASH = "8fff36062ce7"
 _CORPUS_HASH_BEFORE_SERIALIZER_CHANGE = "c8212eda3bca"
 _CORPUS_HASH_AS_REGISTERED_AFTER = "a25e075fd6c1"
@@ -274,7 +271,7 @@ def _corpus_spec() -> dict:
 
 
 def _without_elided_keys(spec: dict) -> dict:
-    """The same spec as the pre-0.1.6 serializer wrote it: keys simply absent."""
+    """与 0.1.6 之前序列化器写入的 spec 相同：这些键直接省略。"""
     stripped = copy.deepcopy(spec)
     for (section, key), _default in _DEFAULT_ELIDED_CONFIG_KEYS:
         stripped["backtest_config"][section].pop(key, None)
@@ -282,18 +279,17 @@ def _without_elided_keys(spec: dict) -> dict:
 
 
 class TestAConfigKeyAtItsEngineDefaultDoesNotReKeyTheCorpus:
-    """ml4t-backtest 0.1.6 began writing three defaults down, and that re-keyed the corpus.
+    """ml4t-backtest 0.1.6 开始写入三个默认值，导致整个数据集重新生成键。
 
-    `to_dict` emits `account.lock_notional_update_mode`, `feed.vwap_col` and
-    `position_sizing.share_rounding` unconditionally from their dataclass defaults, and
-    `from_dict` reads them back with those same defaults, so a spec omitting the key and a
-    spec carrying the default build the same engine config. All three are hashed, so the
-    next sweep of an already-registered case study wrote a second `backtest_hash` for work
-    the registry already held - 2,491 twin groups in `sp500_equity_option_analytics`, with
-    identical sha256 on all six artifacts on both sides.
+    `to_dict` 会无条件输出 `account.lock_notional_update_mode`、`feed.vwap_col` 和
+    `position_sizing.share_rounding` 会无条件写入各自的数据类默认值，而 `from_dict` 会
+    用相同默认值读回，因此省略这些键的 spec 与携带默认值的 spec 会构造出相同的引擎配置。
+    三个键都会参与哈希，所以对已登记案例研究再次运行 sweep 时，会为注册表已有的工作写入
+    第二个 `backtest_hash`：`sp500_equity_option_analytics` 中出现了 2,491 组重复记录，
+    两侧六项制品的 sha256 均相同。
 
-    The fixture is a real registered spec, so the first test below is the regression: it
-    fails on any change that moves a registered address.
+    该夹具来自真实的已登记 spec，因此下方第一项测试用于回归保护：任何改变已登记地址的改动
+    都会使它失败。
     """
 
     def test_a_post_change_spec_hashes_to_the_address_it_already_has(self) -> None:
@@ -319,7 +315,7 @@ class TestAConfigKeyAtItsEngineDefaultDoesNotReKeyTheCorpus:
     def test_a_non_default_value_keeps_its_own_identity(
         self, section: str, key: str, value: str
     ) -> None:
-        """Without this half the elision is indistinguishable from dropping the key."""
+        """没有这一半检查，就无法区分默认值省略与直接删掉该键。"""
         changed = _corpus_spec()
         changed["backtest_config"][section][key] = value
 
@@ -333,12 +329,11 @@ class TestAConfigKeyAtItsEngineDefaultDoesNotReKeyTheCorpus:
         ) != backtest_hash_from_parts(_CORPUS_PREDICTION_HASH, _without_elided_keys(changed))
 
     def test_an_unlisted_key_is_hashed_even_at_its_default(self) -> None:
-        """The rule is an enumeration, not "drop every key that holds a default".
+        """这是一份明确枚举的规则，不是“删除所有取值为默认值的键”。
 
-        Measured 2026-09-18 over all 27,152 registered backtests in the nine canonical
-        registries: eliding every key equal to an engine default reproduces **zero** of
-        them, because the stored specs are full serializations and most keys hold defaults.
-        A generalization of this normalization re-keys the whole corpus.
+        2026-09-18 对九个 canonical 注册表中的全部 27,152 个已登记回测进行测量：省略每个
+        等于引擎默认值的键后，**一个**都无法复现，因为已存储的 spec 都是完整序列化结果，
+        且大多数键本来就取默认值。将这种规范化泛化会导致整个数据集重新生成键。
         """
         spec = _corpus_spec()
         assert spec["backtest_config"]["account"]["allow_leverage"] is False
@@ -350,12 +345,11 @@ class TestAConfigKeyAtItsEngineDefaultDoesNotReKeyTheCorpus:
         )
 
     def test_the_registered_post_change_address_is_not_recomputable(self) -> None:
-        """The rows written under the new spelling no longer recompute - by design.
+        """按新写法记录的行不再能重新计算出原哈希，这是有意为之。
 
-        Restoring the pre-change identity is what stops the next sweep from doubling a
-        registry again, and the price is that 11,036 rows across seven registries carry a
-        hash nothing recomputes. 4,410 of them have a twin under the restored identity;
-        the rest need a registry-side remap, which ml4t/agent-workspace#1205 carries.
+        恢复变更前的身份，才能避免下一轮 sweep 再次使注册表记录翻倍；代价是七个注册表中有
+        11,036 行的哈希无法重新计算。其中 4,410 行在恢复后的身份下有重复项；其余行需要在
+        注册表侧重新映射，相关工作由 ml4t/agent-workspace#1205 跟进。
         """
         assert (
             backtest_hash_from_parts(_CORPUS_PREDICTION_HASH, _corpus_spec())
@@ -365,12 +359,11 @@ class TestAConfigKeyAtItsEngineDefaultDoesNotReKeyTheCorpus:
 
 class TestTheElidedDefaultsAreTheEnginesOwn:
     def test_each_recorded_default_is_what_the_engine_writes(self) -> None:
-        """A default that moves in the engine must fail here, not merge two configs silently.
+        """引擎默认值发生变化时，此处必须失败，不能静默合并两种配置。
 
-        The values live in this repo rather than being read from the engine at hash time so
-        the address of a registered run depends only on the spec and this source. If
-        ml4t-backtest changes one of these defaults, an old spec's absent key no longer means
-        this value, and the entry has to be reconsidered rather than followed.
+        这些值保存在本仓库，而不是哈希时从引擎读取，因此已登记运行的地址只取决于 spec 和
+        此源文件。如果 ml4t-backtest 更改了其中某个默认值，旧 spec 中缺失的键就不再代表此值，
+        必须重新审视对应条目，而不能继续沿用。
         """
         from ml4t.backtest.config import BacktestConfig
 
@@ -392,19 +385,18 @@ class TestTheElidedDefaultsAreTheEnginesOwn:
         ],
     )
     def test_default_comparison_does_not_coerce(self, value, default, expected: bool) -> None:
-        """`False == 0` in Python, so a spec carrying 0 must not read as the default False."""
+        """在 Python 中 `False == 0`，因此携带 0 的 spec 不能被识别为默认值 False。"""
         assert _is_engine_default(value, default) is expected
 
 
 # -----------------------------------------------------------------------------
-# Regression pin — the exact hash for a canonical spec
+# 回归固定值 — canonical spec 的精确哈希
 # -----------------------------------------------------------------------------
 
 
 def test_training_hash_regression_pin_for_canonical_spec() -> None:
-    """Pin the exact hash of a minimal valid spec. Changing this value
-    invalidates every existing registry entry — so any change should be an
-    explicit migration, not an accidental refactor."""
+    """固定最小有效 spec 的精确哈希。更改此值会使所有现有注册表条目失效，因此任何更改
+    都应作为显式迁移处理，而非意外的重构。"""
     spec = {"family": "linear", "label": "fwd_ret_21d", "seed": 42}
     content = json.dumps(spec, sort_keys=True, separators=(",", ":"), default=str)
     expected = hashlib.sha256(content.encode()).hexdigest()[:12]

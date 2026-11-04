@@ -14,37 +14,28 @@
 # ---
 
 # %% [markdown]
-# # S&P 500 Options: Portfolio Construction
+# <a id="sp-500-options-portfolio-construction"></a>
 #
-# `12_backtest` weighted the straddles it sold equally: every symbol held on a decision date got
-# the same share of capital. That is a deliberate null - it uses the model only to decide *which*
-# symbols to trade, never *how much* of each. This notebook keeps the same symbols and varies the
-# weighting rule, so that any difference in the result is attributable to the allocator and to
-# nothing else.
+# # 标普 500 期权：投资组合构建
 #
-# The rules come in two kinds. One reads the prediction itself and puts more capital behind a
-# stronger score. The others ignore the prediction and read the covariance of the underlying
-# returns, sizing positions so that each contributes comparable risk rather than comparable
-# capital. Both kinds are common in practice and they fail in different ways, which is the point
-# of running them side by side.
+# `12_backtest` 对卖出的跨式组合采用等权配置：每个决策日持有的每只股票占用相同资金。这是刻意设置的基准——模型只决定交易*哪些*股票，不决定每只股票投入*多少*资金。本 notebook 保持股票集合不变，仅改变加权规则，因此结果差异只来自配置器，不受其他因素影响。
 #
-# The results extend the immutable candidate set that `18_strategy_analysis` selects from.
+# 加权规则分为两类。一类读取预测值，给得分较高的股票投入更多资金；其他规则忽略预测值，读取标的收益的协方差，据此调整头寸，使每项对组合贡献相当的风险，而非相当的资金。两类方法在实践中都很常见，且失效方式各不相同，因此值得并列运行比较。
 #
-# **Learning objectives**
+# 这些结果会扩展 `18_strategy_analysis` 用于选择的不可变候选集合。
 #
-# - Freeze a set of finished backtests into a named candidate set whose membership cannot change
-#   afterwards, and read the selection rule off that set rather than off the registry.
-# - Advance a fixed number of distinct model configurations to the next stage, counting
-#   configurations rather than backtest rows so that one model cannot occupy the shortlist.
-# - Vary a single strategy field across an entire shortlist and keep every other field equal, so
-#   the comparison is paired.
+# **学习目标**
 #
-# **Book reference**: Chapter 17
+# - 将已完成的回测冻结为一个命名候选集合，此后成员不得改变；选择规则依据该集合读取，而非直接读取注册表。
+# - 向下一阶段推进固定数量的不同模型配置，按配置计数而非按回测行计数，以免同一模型占满候选名单。
+# - 在整个候选名单中只改变一个策略字段、保持其他字段不变，从而形成配对比较。
 #
-# **Prerequisites**: the complete baseline population published by `12_backtest`.
+# **书中参考**：第 17 章
+#
+# **前置条件**：`12_backtest` 发布的完整基线总体。
 
 # %%
-"""Execute the declared S&P 500 options allocation population."""
+"""执行已声明的标普 500 期权配置总体。"""
 
 import plotly.express as px
 import polars as pl
@@ -84,32 +75,21 @@ WORKSPACE: str = ""
 PREVIEW_LABELS: list[str] = []
 PREVIEW_MAX_BASELINE_CONFIGS = 0
 PREVIEW_ALLOCATORS: tuple[str, ...] = ("score_weighted",)
-# The generation each named set retires. A set and a population are immutable under their
-# name, so a re-run whose membership moved has to say which one it replaces; the refusal
-# names the current hash, and empty is correct only for a name this registry has never held.
-# Each of these is stale the moment the run it authorizes succeeds, because that run becomes
-# the generation the next one has to name.
+# 每个命名集合将取代的那一代。集合和总体在其名称下均不可变，因此成员发生变化的重跑必须说明要替代哪个版本；拒绝写入时会指出当前哈希，且只有注册表从未使用过的名称才应留空。每个此类值在其授权的运行成功后都会过时，因为该运行会成为下一次必须指明的新一代。
 SUPERSEDES_BASELINE_CANDIDATES: str = ""
 SUPERSEDES_ALLOCATION_POPULATION: str = ""
 SUPERSEDES_STRATEGY_CANDIDATES: str = ""
-# None means the width `setup.yaml` declares; an int overrides it. Declared here because
-# papermill only binds a name the parameters cell already holds - a run that passes
-# TOP_N_PREDICTIONS to a notebook without it sweeps the declared width and exits 0.
+# None 表示使用 `setup.yaml` 声明的数量；整数会覆盖该数量。此处先声明该参数，因为 papermill 只会绑定参数单元格中已有的名称；若向不含该变量的 notebook 传入 TOP_N_PREDICTIONS，它会扫描声明的完整数量并以状态码 0 退出。
 TOP_N_PREDICTIONS = None
 
 # %% [markdown]
-# ## Freeze what is being selected from
+# <a id="freeze-what-is-being-selected-from"></a>
 #
-# A candidate set is the list of results a selection is allowed to consider, written down and
-# hashed before the selection happens. A selection rule only has a definite answer once the set it
-# ranges over is fixed: the same rule applied to a registry that has since gained a row returns a
-# different result, and the result alone does not record which set produced it.
+# ## 冻结选择所依据的集合
 #
-# A preview run selects its baselines by label and freezes nothing, because a candidate set built
-# from reduced results would authorize a selection the reduced run cannot support. It selects by
-# label rather than by hash so that the declaration can be written down: a backtest hash is a
-# property of the run that produced it, so a preview named by hash can only be launched from the
-# machine that has just produced one.
+# 候选集合是选择操作获准考察的结果列表，会在选择前写明并计算哈希。只有固定规则所作用的集合后，选择规则才有确定答案：若注册表后来新增一行，再应用同一规则会得到不同结果，而结果本身不会记录它由哪个集合产生。
+#
+# 预览运行按标签选取基线，但不会冻结候选集合，因为基于缩减结果构建的候选集合会授权一项缩减运行无法支持的选择。它按标签而非哈希选择，以便能预先写下声明：回测哈希属于生成它的运行，因此通过哈希指定的预览只能从刚刚生成该哈希的机器上启动。
 
 # %%
 study = open_study(execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
@@ -149,30 +129,21 @@ if baseline_table.get_column("sharpe").null_count():
     raise RuntimeError("a baseline candidate carries no Sharpe ratio")
 
 # %% [markdown]
-# ## Which baselines advance
+# <a id="which-baselines-advance"></a>
 #
-# The shortlist is ordered by validation backtest Sharpe, with the backtest identity breaking
-# exact ties so the order does not depend on row order in the registry. Two properties of that
-# rule are worth stating, because both are easy to get wrong:
+# ## 哪些基线进入下一阶段
 #
-# **The unit counted is a model configuration, not a backtest row.** One configuration produced
-# several backtests here, one per saved checkpoint and per concentration, and those rows are
-# near-duplicates of each other. Each configuration therefore contributes a single row - its
-# highest-Sharpe one - and the limit counts distinct configurations, which is what keeps several
-# model families on the shortlist.
+# 候选名单按验证回测 Sharpe 排序；若完全并列，则按回测身份打破平局，避免排序依赖注册表中的行顺序。该规则有两项值得明确说明的属性，因为二者都容易处理错误：
 #
-# **Sharpe is the only criterion.** The information coefficient computed upstream measures rank
-# correlation between prediction and outcome; it is a diagnostic and selects nothing here, because
-# a strategy is chosen on what it earned after costs.
+# **计数单位是模型配置，而非回测行。** 每个配置在此会产生多次回测——每个已保存检查点和每种集中度各一次——这些行彼此近似重复。因此，每个配置只贡献一行，即 Sharpe 最高的一行；数量上限按不同配置计数，从而让候选名单中能保留多个模型家族。
+#
+# **Sharpe 是唯一筛选标准。** 上游计算的信息系数度量预测与结果之间的秩相关，仅用于诊断，在此不参与选择；策略是依据扣除成本后的实际收益选择的。
 
 # %%
 if TOP_N_PREDICTIONS is None:
     TOP_N_PREDICTIONS = get_top_n_predictions(CASE_STUDY, "allocation")
 top_n_configs = TOP_N_PREDICTIONS
-# A width of 0 asks for every configuration, the spelling `top_n_predictions.signal` uses in
-# this setup.yaml. Read as a row count it is `.head(0)`, which selects nothing and leaves the
-# count check below comparing 0 against `min(0, available)` - a sweep that registers no
-# allocation at all and exits 0.
+# 数量为 0 表示选择所有配置，这是本 setup.yaml 中 `top_n_predictions.signal` 的写法。若将其理解为行数并传给 `.head(0)`，就会选中零行，下方计数检查也会将 0 与 `min(0, available)` 比较——扫描结果不会登记任何配置，却仍以状态码 0 退出。
 config_cap = top_n_cap(top_n_configs)
 checkpoints_per_config = get_checkpoints_per_config(CASE_STUDY)
 ranked = baseline_table.sort("sharpe", "backtest_hash", descending=[True, False])
@@ -202,32 +173,20 @@ shortlist.select(
 )
 
 # %% [markdown]
-# ## The weighting rules
+# <a id="the-weighting-rules"></a>
 #
-# Each allocator turns the selected symbols into weights, and the parameters come from
-# `config/setup.yaml` so the notebook demonstrates the comparison instead of choosing it:
+# ## 加权规则
 #
-# - **score_weighted** puts capital in proportion to the predicted return, so the model's ranking
-#   determines position size as well as membership. It concentrates risk exactly where the model
-#   is most confident, which is what you want if the scores are informative and what hurts most
-#   if they are not.
-# - **inverse_vol** sizes each position by the inverse of its underlying's recent return volatility,
-#   so a calm name carries more capital than a volatile one.
-# - **risk_parity** goes further and solves for weights whose risk contributions are equal, using
-#   the covariance between underlyings rather than each one's volatility alone.
-# - **hrp** clusters the underlyings by how their returns move together and allocates down the
-#   resulting tree, which avoids inverting a covariance matrix estimated from short samples.
-# - **mvo_ledoit_wolf** is mean-variance optimisation with the covariance matrix shrunk toward a
-#   structured target, the shrinkage being what keeps an estimate from a short window usable.
-# - **conformal_weighted** sizes each position by the width of its conformal prediction interval,
-#   so capital follows how precise the model's forecast is rather than any moment of past returns.
-#   It is the only rule here that reads the model's own uncertainty, and the only one that trades
-#   a shorter history than the baseline: an entry date before the first calibration window has no
-#   prior-only interval to size by, so those cohorts are dropped rather than quietly equal-weighted.
+# 每个配置器都将选中的股票转换为权重；参数取自 `config/setup.yaml`，因此本 notebook 展示比较过程，而非自行选择参数：
 #
-# The volatility and covariance windows are all the same length, set once at the case-study level,
-# so no allocator is advantaged by seeing more history than another. Equal weight is absent from
-# the menu because it is the baseline these are being compared against.
+# - **score_weighted** 按预测收益的比例分配资金，因此模型排序既决定成员，也决定头寸规模。它会将风险集中在模型最有把握的标的上：若预测分数有信息量，这是所希望的；若没有，损害也会最大。
+# - **inverse_vol** 按标的近期收益波动率的倒数设定各头寸规模，因此平稳标的配置的资金多于波动较大的标的。
+# - **risk_parity** 更进一步，使用标的之间的协方差（而非仅使用各自波动率）求解风险贡献相等的权重。
+# - **hrp** 根据标的收益的共同变动进行聚类，并沿生成的树分配权重，从而避免对短样本估计出的协方差矩阵求逆。
+# - **mvo_ledoit_wolf** 是均值—方差优化方法，将协方差矩阵向结构化目标收缩；这种收缩使短窗口估计仍可使用。
+# - **conformal_weighted** 根据共形预测区间的宽度设定各头寸规模，使资金配置取决于模型预测的精确度，而非过去收益的任何矩。它是此处唯一读取模型自身不确定性的规则，也是唯一使用比基线更短历史区间进行交易的规则：若入场日期早于第一个校准窗口，就没有仅基于先验的区间可用于设定头寸规模，因此会剔除这些批次，而非悄悄改为等权配置。
+#
+# 波动率和协方差窗口长度完全相同，并在案例研究层面统一设置，因此没有配置器会因使用更多历史数据而占优。菜单中不含等权方案，因为它是这些配置器所比较的基线。
 
 # %%
 allocators = get_allocators(CASE_STUDY)
@@ -243,12 +202,11 @@ if not allocators:
 print(f"{len(allocators)} allocators: {sorted(row['method'] for row in allocators)}")
 
 # %% [markdown]
-# ## The requests
+# <a id="the-requests"></a>
 #
-# One request per shortlisted baseline and allocator. Each copies its baseline's signal verbatim -
-# the same prediction set, the same concentration, the same liquid universe - and adds the
-# allocation block. The only field that differs between a request and the baseline it came from is
-# the weighting rule, which is what makes the later comparison a paired one.
+# ## 回测请求
+#
+# 每个入围基线与配置器的组合对应一个请求。每个请求都原样复制其基线信号——包括相同的预测集、相同的集中度和相同的流动性股票池——并添加配置模块。请求与其基线之间唯一不同的字段是加权规则，因此后续比较构成配对比较。
 
 # %%
 request_rows = []
@@ -278,16 +236,13 @@ requests = strategy_request_frame(request_rows)
 print(f"{requests.height} requests: {shortlist.height} baselines x {len(allocators)} allocators")
 
 # %% [markdown]
-# ## Execute and extend the candidate set
+# <a id="execute-and-extend-the-candidate-set"></a>
 #
-# Each request republishes its own decision artifact, because the allocator changes the weights the
-# contracts are held at and therefore changes what was traded. The engine then validates the paired
-# option lifecycle, that every selected contract ends either by cash settlement or by liquidation,
-# the retained hedge, and the cost accounting before the result is published.
+# ## 执行并扩展候选集合
 #
-# The finished results are appended to the frozen baseline set, producing a second named set that
-# holds everything selection may consider. Extending creates a new set rather than mutating the old
-# one, so the earlier set stays exactly what it was when it was written.
+# 每个请求都会重新发布自己的决策制品，因为配置器改变了合约的持仓权重，也就改变了实际交易内容。引擎会在发布结果前验证配对期权的完整生命周期——每份选中合约最终要么现金结算，要么被平仓买回——并验证保留的对冲头寸和成本核算。
+#
+# 已完成的结果会追加到冻结的基线集合，生成第二个命名集合，其中包含选择时可考察的全部结果。扩展会创建新集合，而非修改旧集合，因此早先的集合保持写入时的原样。
 
 # %%
 execution = run_official_backtest_requests(
@@ -319,20 +274,13 @@ strategy_candidates = (
 )
 
 # %% [markdown]
-# ## What the run produced
+# <a id="what-the-run-produced"></a>
 #
-# The chart pairs every allocation result against the equal-weight baseline it was built from.
-# A point above the diagonal is a baseline the allocator improved on this data; the vertical
-# spread within one colour is how much the answer depends on which model the allocator was handed.
-# Neither is a selection - that needs the interval around each estimate, which
-# `18_strategy_analysis` reports.
+# ## 本次运行的结果
 #
-# Both Sharpe ratios in a pair are recomputed over the dates the two results share, rather than
-# read from the registry where each covers its own series. `conformal_weighted` trades a shorter
-# history, so its registered number is measured over a different stretch of market than the
-# baseline's and the difference between them would carry the period as well as the allocator. The
-# summary reports the shortest common support in each row against the length of that same pair's
-# baseline, which is how much of the record the thinnest comparison in that row is made on.
+# 图中将每项资金配置结果与其所依据的等权基线配对。点位于对角线上方，表示配置器在此数据上优于对应基线；同一种颜色内的垂直离散程度表示结果在多大程度上取决于交给配置器的模型。二者都不构成选择依据——选择还需要查看各估计值周围的区间，由 `18_strategy_analysis` 报告。
+#
+# 一对结果的两个 Sharpe 比率都会基于两者共同覆盖的日期重新计算，而非直接读取注册表中各自按完整序列计算的数值。`conformal_weighted` 使用的历史较短，因此其注册数值与基线基于不同的市场时期；两者差异会同时反映时期和配置器的影响。汇总表会报告每行最短的共同支持日期数，并与同一配对中基线的覆盖长度对照，从而显示该行中样本最少的比较基于多少历史记录。
 
 # %%
 pairs = (
@@ -350,9 +298,7 @@ pairs = (
 )
 if pairs.height != catalog.height:
     raise RuntimeError("an allocation result did not pair with its baseline")
-# Both sides are recomputed on the dates they share. `conformal_weighted` has no weight for an
-# entry date with no prior-only calibration window, so it starts trading later than the baseline
-# it is built from, and its registered Sharpe covers a different stretch of market.
+# 配对双方都会在共同日期上重新计算。若入场日期没有可用的先验校准窗口，`conformal_weighted` 就没有对应权重，因此会比其基线开始交易得更晚，登记的 Sharpe 也覆盖不同的市场时期。
 allocation_sharpe = pairs.join(
     paired_sharpe_on_common_support(study, pairs, include_preview=EXECUTION_TIER == "preview"),
     on=["backtest_hash", "baseline_hash"],
@@ -368,9 +314,7 @@ allocation_summary = (
         backtests=pl.len(),
         sharpe_median=pl.col("allocation_sharpe").median(),
         improved_on_baseline=(pl.col("allocation_sharpe") > pl.col("baseline_sharpe")).sum(),
-        # Both from the same pair: baselines within a group differ in length, so a minimum
-        # overlap taken from one pair and a maximum baseline from another describe no
-        # comparison in the table.
+        # 两个数值都来自同一配对：同一组内的基线长度可能不同，因此若将某配对的最小重叠期与另一配对的最长基线组合起来，就不再描述表中的任何一组比较。
         shortest_common_support=pl.col("n_periods").min(),
         its_baseline_sessions=pl.col("baseline_periods").sort_by("n_periods").first(),
     )
@@ -434,17 +378,12 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# ## Key takeaways
+# <a id="key-takeaways"></a>
 #
-# - A selection is only reproducible against a recorded candidate set. Freezing the set before
-#   ranking is what makes "the highest Sharpe" a statement someone else can check.
-# - Counting configurations rather than rows is what keeps a shortlist diverse; a checkpoint sweep
-#   of one model otherwise crowds out every other family without any rule being broken.
-# - Holding the signal fixed and varying only the weighting rule is what allows the difference to
-#   be attributed to the allocator. A comparison that also moved the concentration or the universe
-#   would confound the three.
+# ## 要点总结
 #
-# **Known limitations**: the covariance-based allocators read the underlying equity's return
-# history, not the straddle's, so they size the hedge exposure well and the option exposure only
-# indirectly. Every number here is a point estimate over the validation period with no interval
-# attached, and the shortlist inherits whatever selection noise the baseline stage carried.
+# - 只有针对已记录的候选集合进行选择，结果才可复现。排序前先冻结集合，才能让“Sharpe 最高”成为其他人可核验的结论。
+# - 按配置计数而非按行计数，才能使候选名单保持多样；否则同一个模型的检查点扫描可能会挤掉其他所有模型家族，却并未违反任何规则。
+# - 固定信号、只改变加权规则，才能将差异归因于配置器。若比较时同时改变集中度或股票池，就会将三种影响混在一起。
+#
+# **已知限制**：基于协方差的配置器读取的是标的股票收益历史，而非跨式组合收益，因此能较好地调整对冲敞口，却只能间接调整期权敞口。此处每个数值都是验证期的点估计，没有附带区间；候选名单也继承了基线阶段带来的任何选择噪声。

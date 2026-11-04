@@ -1,12 +1,6 @@
-"""An inert code edit must be able to land, and must not be able to carry an output with it.
+"""不影响执行结果的代码修改应能直接合入，同时不得携带任何输出变更。
 
-`sync-prose`, `sync-alt`, `sync-paths` and `sync-imports` each recognise their edit
-mechanically. Some inert edits are not recognisable that way - dropping a conjunct from a
-guard the run's own parameters already decided, threading an argument that enters no stored
-identity - and where the case study has frozen its populations, a re-run is refused rather
-than merely expensive. `sync-inert` is the escape hatch, and these tests pin what keeps it
-honest: the outputs must be exactly the recorded run's, the source must actually have moved,
-the claim must be written down, and `executed_at` must survive.
+`sync-prose`、`sync-alt`、`sync-paths` 和 `sync-imports` 都能以机械方式识别各自对应的修改。有些不影响结果的修改无法这样识别，例如从运行参数已决定的保护条件中删除一个合取项，或传递一个不会进入任何已存身份的参数；而在总体已冻结的案例研究中，重新运行会被拒绝，并非只是成本高昂。`sync-inert` 是处理此类修改的通道；本测试固定其可信条件：输出必须与记录运行的输出完全一致，源码确实发生了变化，修改理由必须记录在案，且 `executed_at` 必须保留。
 """
 
 from __future__ import annotations
@@ -116,14 +110,13 @@ def test_an_inert_code_edit_lands_with_its_outputs_and_its_original_run_time(rep
     assert sum(len(c.get("outputs", [])) for c in after["cells"]) == n_outputs
     stamp = after["metadata"][provenance.STAMP_KEY]
     assert stamp["source_py_blob"] == provenance.git_blob(py)
-    # The run happened then, by that executor, and produced those outputs. Only the
-    # source moved, so those three are the part of the record that must not be rewritten.
+    # 该运行当时由指定执行器完成，并生成这些输出。只有源码发生改变，因此运行记录中的这三项不得重写。
     assert stamp["executed_at"] == "2026-08-01T00:00:00+00:00"
     assert stamp["executor"] == "ml4t-gpu"
     assert stamp["outputs_digest"] == provenance.outputs_digest(after)
     assert stamp["inert_edit"]["reason"] == REASON
     assert stamp["inert_edit"]["previous_source_py_blob"] != stamp["source_py_blob"]
-    # And the edit really is in the notebook, not only in the .py.
+    # 同时确认该修改确实进入了笔记本，而不只存在于 .py 文件中。
     code = "".join("".join(c["source"]) for c in after["cells"] if c["cell_type"] == "code")
     assert "not WORKSPACE" not in code
 

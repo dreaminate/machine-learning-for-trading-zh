@@ -1,18 +1,14 @@
-"""ML4T Research Operator — one autonomous iteration on a real case study.
+"""ML4T 研究操作器——在真实案例研究上进行一次自主迭代。
 
-A thin orchestrator (~600 lines) that loads case-study context, hands an LLM a
-small set of general-purpose tools (registry SQL, file I/O, bash, parquet I/O,
-skill discovery), and asks it to execute the §20.9 "what's next?" suggestion
-for one of the chapter-20 case studies. The runtime is the deterministic ml4t
-library stack; the discipline lives in the standalone skills repo at
-`~/ml4t/skills`. The operator imports neither — both are reached through the
-generic tool surface and discovered at run time.
+这是一个精简的编排器（约 600 行）：加载案例研究上下文，向 LLM 提供少量通用工具（注册表 SQL、文件
+读写、bash、Parquet 读写、技能发现），并要求它执行第 20 章某个案例研究的 §20.9 下一步建议。
+运行环境由确定性的 ml4t 库栈提供；方法规范来自 `~/ml4t/skills` 下的独立技能仓库。操作器不会导入
+二者，而是通过通用工具界面访问，并在运行时发现它们。
 
-Sandbox: writes are confined to `ML4T_OUTPUT_DIR=$SANDBOX` so the production
-case-study registry is never mutated. Reads span the sandbox, the code repo,
-and the skills repo. Bash and file edits stay inside the sandbox.
+沙箱：所有写入都限制在 `ML4T_OUTPUT_DIR=$SANDBOX`，因此不会修改生产案例研究注册表。读取范围包括
+沙箱、代码仓库和技能仓库。Bash 命令和文件编辑都限制在沙箱内。
 
-Companion notebook: `11_research_operator`.
+配套 Notebook：`11_research_operator`。
 """
 
 from __future__ import annotations
@@ -34,12 +30,11 @@ if _env_file := os.environ.get("RESEARCH_OPERATOR_ENV_FILE"):
 load_dotenv()
 
 # ---------------------------------------------------------------------------
-# Configuration
+# 配置
 # ---------------------------------------------------------------------------
 
 CODE_REPO = Path(os.environ.get("RESEARCH_OPERATOR_CODE_REPO", Path(__file__).resolve().parents[1]))
-# Companion skill library (56 SKILL.md files). Clone it next to the code repo,
-# or point RESEARCH_OPERATOR_SKILLS_ROOT at it.
+# 配套技能库（包含 56 个 SKILL.md 文件）。将其克隆到代码仓库旁边，或将 RESEARCH_OPERATOR_SKILLS_ROOT 指向技能库。
 SKILLS_REPO_URL = "https://github.com/ml4t/skills"
 SKILLS_ROOT = Path(os.environ.get("RESEARCH_OPERATOR_SKILLS_ROOT", CODE_REPO.parent / "skills"))
 
@@ -58,15 +53,14 @@ BASH_TIMEOUT_S = int(os.environ.get("RESEARCH_OPERATOR_BASH_TIMEOUT", "600"))
 
 
 def _select_openai_endpoint() -> tuple[str, str | None, str]:
-    """Pick an OpenAI-compatible (api_key, base_url, model) for tool-calling.
+    """选择用于工具调用的兼容 OpenAI 客户端参数（api_key、base_url、model）。
 
-    Priority matches ``agent_providers.create_llm_client`` for the providers
-    that ship a tool-calling endpoint reachable via the OpenAI SDK:
-    OPENAI_API_KEY (direct) > OPENROUTER_API_KEY (any model). Override the
-    default model with ``RESEARCH_OPERATOR_MODEL``.
+    优先级与 ``agent_providers.create_llm_client`` 对齐，适用于可通过 OpenAI SDK 调用工具的提供方：
+    OPENAI_API_KEY（直连）> OPENROUTER_API_KEY（支持任意模型）。可使用
+    ``RESEARCH_OPERATOR_MODEL`` 覆盖默认模型。
 
-    Anthropic and Google can be reached via OpenRouter (e.g.
-    ``RESEARCH_OPERATOR_MODEL=anthropic/claude-sonnet-4``).
+    Anthropic 和 Google 模型可通过 OpenRouter 调用（例如
+    ``RESEARCH_OPERATOR_MODEL=anthropic/claude-sonnet-4``）。
     """
     explicit_model = os.environ.get("RESEARCH_OPERATOR_MODEL", "")
 
@@ -89,7 +83,7 @@ ARTIFACTS_DIR.mkdir(exist_ok=True)
 
 
 # ---------------------------------------------------------------------------
-# Path safety
+# 路径安全
 # ---------------------------------------------------------------------------
 
 
@@ -97,7 +91,7 @@ READ_ALLOWED_ROOTS = [SANDBOX, CODE_REPO, SKILLS_ROOT]
 
 
 def _resolve_in_allowed(path: str) -> Path:
-    """Resolve a path and verify it is inside one of the allowed read roots."""
+    """解析路径，并确认其位于某个允许读取的根目录中。"""
 
     p = Path(path).expanduser().resolve()
     allowed = [r.resolve() for r in READ_ALLOWED_ROOTS]
@@ -109,7 +103,7 @@ def _resolve_in_allowed(path: str) -> Path:
 
 
 def _writable_in_sandbox(path: str) -> Path:
-    """Resolve a path and verify it is inside the sandbox (writes only)."""
+    """解析路径，并确认其位于沙箱中（仅用于写入）。"""
     p = Path(path).expanduser().resolve()
     if SANDBOX.resolve() != p and SANDBOX.resolve() not in p.parents:
         raise ValueError(f"writes restricted to sandbox; got {p}")
@@ -117,12 +111,12 @@ def _writable_in_sandbox(path: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Tools
+# 工具
 # ---------------------------------------------------------------------------
 
 
 def tool_query_registry(sql: str) -> dict[str, Any]:
-    """Read-only SQL over the sandboxed registry. Returns rows + columns."""
+    """对沙箱中的注册表执行只读 SQL，返回行和列。"""
 
     if any(
         kw in sql.lower() for kw in ("insert ", "update ", "delete ", "drop ", "alter ", "attach ")
@@ -145,7 +139,7 @@ def tool_query_registry(sql: str) -> dict[str, Any]:
 
 
 def tool_read_file(path: str, max_bytes: int = 80_000) -> dict[str, Any]:
-    """Read a file under the sandbox, code repo, or skills repo (read-only)."""
+    """以只读方式读取沙箱、代码仓库或技能仓库中的文件。"""
 
     try:
         p = _resolve_in_allowed(path)
@@ -164,7 +158,7 @@ def tool_read_file(path: str, max_bytes: int = 80_000) -> dict[str, Any]:
 
 
 def tool_edit_file(path: str, old_text: str, new_text: str) -> dict[str, Any]:
-    """Exact-string replace in a sandboxed file."""
+    """在沙箱文件中执行精确字符串替换。"""
 
     try:
         p = _writable_in_sandbox(path)
@@ -182,7 +176,7 @@ def tool_edit_file(path: str, old_text: str, new_text: str) -> dict[str, Any]:
 
 
 def tool_write_file(path: str, content: str) -> dict[str, Any]:
-    """Create or overwrite a sandboxed file."""
+    """在沙箱中创建或覆盖文件。"""
 
     try:
         p = _writable_in_sandbox(path)
@@ -194,22 +188,18 @@ def tool_write_file(path: str, content: str) -> dict[str, Any]:
 
 
 def tool_run_bash(command: str, cwd: str | None = None) -> dict[str, Any]:
-    """Run an LLM-supplied bash command via ``shell=True``.
+    """通过 ``shell=True`` 运行 LLM 提供的 bash 命令。
 
-    SECURITY THREAT MODEL — read before flipping ``REPLAY_TRACE = False``:
+    安全威胁模型——将 ``REPLAY_TRACE = False`` 之前务必阅读：
 
-    This function executes arbitrary commands on the host with the calling
-    user's permissions. The ``ML4T_OUTPUT_DIR`` redirect and the ``cwd``
-    allowlist are convenience guardrails for cooperative agents — they are
-    NOT a sandbox. A confused or jailbroken model can trivially escape via
-    shell redirection (``> ~/anything``, ``rm -rf …``, ``tar c / | nc …``),
-    pipes, or by spawning subprocesses outside ``cwd``.
+    此函数会以调用用户的权限在主机上执行任意命令。``ML4T_OUTPUT_DIR`` 重定向和 ``cwd`` 允许列表
+    只是针对配合工作的智能体提供的便利防护，**并非沙箱**。受到误导或越狱的模型可以通过 shell 重定向
+   （``> ~/anything``、``rm -rf …``、``tar c / | nc …``）、管道操作，或在 ``cwd`` 之外启动子进程，
+    轻易逃出限制。
 
-    For live runs against an external LLM, isolate the host: run inside a
-    container/firejail/seatbelt, drop privileges, mount only required paths
-    read-only, and disable network egress unless you mean to allow it. The
-    in-process trace replay (``REPLAY_TRACE = True``) does NOT execute any
-    LLM-supplied commands and is the only fully-safe path in this module.
+    使用外部 LLM 进行实时运行时，应隔离主机：在容器/firejail/seatbelt 中运行、降低权限、只读挂载必需
+    路径，并关闭网络外连（除非确实需要允许）。进程内轨迹重放（``REPLAY_TRACE = True``）**不会**执行
+    LLM 提供的命令，是本模块唯一完全安全的路径。
     """
 
     cwd_path = _resolve_in_allowed(cwd) if cwd else CODE_REPO
@@ -248,7 +238,7 @@ def tool_run_bash(command: str, cwd: str | None = None) -> dict[str, Any]:
 def tool_read_parquet(
     path: str, n_rows: int = 5, columns: list[str] | None = None
 ) -> dict[str, Any]:
-    """Inspect a parquet file: schema, height, head, optional column subset."""
+    """检查 Parquet 文件：模式、行数、前几行，以及可选的列子集。"""
 
     try:
         p = _resolve_in_allowed(path)
@@ -268,7 +258,7 @@ def tool_read_parquet(
 
 
 def tool_write_parquet(path: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Write a list of dict rows to a sandboxed parquet path."""
+    """将字典行列表写入沙箱中的 Parquet 文件。"""
 
     try:
         p = _writable_in_sandbox(path)
@@ -281,7 +271,7 @@ def tool_write_parquet(path: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _skills_missing_error() -> dict[str, str]:
-    """Single source for the 'skills root missing' error + clone hint."""
+    """统一生成“技能根目录缺失”错误及克隆提示。"""
     return {
         "error": f"skills root missing: {SKILLS_ROOT}",
         "hint": (
@@ -292,7 +282,7 @@ def _skills_missing_error() -> dict[str, str]:
 
 
 def _parse_skill_frontmatter(text: str) -> dict[str, str]:
-    """Cheap YAML-frontmatter parser for `name`, `description`, `library`."""
+    """用于解析 `name`、`description`、`library` 的轻量 YAML frontmatter 解析器。"""
 
     if not text.startswith("---"):
         return {}
@@ -323,10 +313,10 @@ def _parse_skill_frontmatter(text: str) -> dict[str, str]:
 
 
 def tool_list_skills(category: str | None = None) -> dict[str, Any]:
-    """List ML4T skills (category-filtered if given) with one-line descriptions.
+    """列出 ML4T 技能；若提供类别，则按类别筛选，并附带单行说明。
 
-    Categories: backtest, concepts, data, features, infrastructure, portfolio,
-    production, validation, workflows.
+    类别包括：backtest、concepts、data、features、infrastructure、portfolio、production、
+    validation、workflows。
     """
 
     try:
@@ -368,11 +358,10 @@ def tool_list_skills(category: str | None = None) -> dict[str, Any]:
 
 
 def tool_read_skill(name_or_path: str) -> dict[str, Any]:
-    """Read a SKILL.md by name (e.g. `walk-forward-cv`) or absolute path."""
+    """按技能名称（例如 `walk-forward-cv`）或绝对路径读取 SKILL.md。"""
 
     try:
-        # Both the name-based and path-based branches need the skills root;
-        # check once up front so either path returns the same clone hint.
+        # 按名称和按路径读取都需要技能根目录；在入口处统一检查，使两种路径返回相同的克隆提示。
         if not SKILLS_ROOT.is_dir():
             return _skills_missing_error()
         if "/" in name_or_path:
@@ -399,12 +388,12 @@ def tool_read_skill(name_or_path: str) -> dict[str, Any]:
 
 
 def tool_done(summary: str) -> dict[str, Any]:
-    """The agent calls this to signal the iteration is complete."""
+    """智能体通过调用此函数表示迭代已完成。"""
     return {"summary": summary}
 
 
 # ---------------------------------------------------------------------------
-# Tool dispatch & schema
+# 工具分派和模式
 # ---------------------------------------------------------------------------
 
 
@@ -597,7 +586,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 
 
 # ---------------------------------------------------------------------------
-# System prompt
+# 系统提示词
 # ---------------------------------------------------------------------------
 
 
@@ -735,35 +724,29 @@ CASE_STUDY_TASKS: dict[str, str] = {
 
 
 # ---------------------------------------------------------------------------
-# Trace persistence
+# 轨迹持久化
 # ---------------------------------------------------------------------------
 
 
 def sanitize_operator_trace_for_commit(data: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of an operator run dict with the capture host's home path normalized.
+    """返回操作器运行字典的副本，并规范化捕获主机的 home 路径。
 
-    The operator's tools echo absolute paths from the capture host into the
-    trace: ``run_bash`` commands (``cd /home/<user>/ml4t/code && …``),
-    ``read_skill``/``list_skills`` paths, and the tracebacks in ``run_bash``
-    stderr. A committed replay artifact ships in version control, so it should
-    not carry the capture host's username. This rewrites the home directory to
-    ``~`` everywhere it appears and leaves everything else verbatim — the
-    notebook's rendered cells (``final_summary``, the tool-call histogram, the
-    consulted-skill list) are byte-identical except that the one full skill path
-    the agent passed to ``read_skill`` now reads ``~/ml4t/skills/…``.
+    操作器工具会将捕获主机的绝对路径写入轨迹：例如 ``run_bash`` 命令（``cd /home/<user>/ml4t/code && …``）、
+    ``read_skill``/``list_skills`` 路径，以及 ``run_bash`` 标准错误中的回溯信息。重放产物会提交到版本控制，
+    因此不能包含捕获主机的用户名。此函数会将所有 home 目录改写为 ``~``，其他内容逐字保留——Notebook
+    渲染单元（``final_summary``、工具调用直方图、已查阅技能列表）保持字节级一致，仅智能体传给
+    ``read_skill`` 的完整技能路径会变为 ``~/ml4t/skills/…``。
 
-    Operator traces need no other redaction: the operator never reads ``.env``,
-    has no network-egress tool, and queries only the book's own registry, so no
-    secrets or third-party payloads reach the trace. The ``/tmp/…_sandbox_…``
-    paths are ephemeral and carry no identifying information, so they are kept
-    as the agent saw them.
+    操作器轨迹无需其他脱敏：操作器不会读取 ``.env``，没有网络外连工具，而且只查询本书自身的注册表，
+    因此轨迹中不会出现密钥或第三方载荷。``/tmp/…_sandbox_…`` 路径是临时路径，不包含身份信息，因此
+    按智能体看到的内容保留。
     """
     home = str(Path.home())
     return json.loads(json.dumps(data, default=str).replace(home, "~"))
 
 
 # ---------------------------------------------------------------------------
-# Operator loop
+# 操作器循环
 # ---------------------------------------------------------------------------
 
 

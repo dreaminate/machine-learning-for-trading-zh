@@ -14,26 +14,28 @@
 # ---
 
 # %% [markdown]
-# # VectorBT Pro and OSS on Current Case-Study Strategies
+# <a id="vectorbt-pro-and-oss-on-current-case-study-strategies"></a>
 #
-# This notebook reports the VectorBT Pro and VectorBT OSS rows from the current real-strategy audit.
-# Required comparisons use ETF, CME futures, USD-quoted foreign-exchange, and US equity-panel target
-# streams where the pinned VectorBT edition supports the asset and accounting contract.
+# # 当前案例研究策略在 VectorBT Pro 和 OSS 上的表现
 #
-# **Learning objectives**
+# 本 notebook 报告当前真实策略审计中的 VectorBT Pro 和 VectorBT OSS 记录。对于所固定的 VectorBT 版本支持相应资产和会计合约的情况，必需的比较使用 ETF、CME 期货、美元报价外汇和美国股票面板的目标序列。
 #
-# - Compare VectorBT Pro and OSS with ML4T on supported real-data workloads
-# - Distinguish fill precision from the monetary unit used for account values
-# - Understand why VectorBT OSS is not used for the CME futures contract
-# - Read engine-only runtime evidence without treating it as a universal ranking
+# **学习目标**
 #
-# **Book reference**: Chapter 16, Section 16.3
+# - 在受支持的真实数据任务上，将 VectorBT Pro 和 OSS 与 ML4T 进行比较。
+# - 区分成交精度和账户价值使用的货币单位。
+# - 理解为何 VectorBT OSS 不用于 CME 期货合约。
+# - 解读仅针对引擎的运行时间证据，不将其视为普遍排名。
+#
+# **书中对应内容**：第16章第16.3节。
 
 # %% [markdown]
-# ## Setup
+# <a id="setup"></a>
+#
+# ## 准备
 
 # %%
-"""Current VectorBT parity evidence."""
+"""当前 VectorBT 一致性证据。"""
 
 import json
 
@@ -43,7 +45,7 @@ from IPython.display import display
 from utils.paths import get_chapter_dir
 
 # %% tags=["parameters"]
-# Production defaults - Papermill injects overrides after this cell
+# 生产环境默认值——Papermill 会在此单元格后注入覆盖值
 ROUND_SECONDS = 3
 
 # %%
@@ -63,7 +65,9 @@ CASE_NAMES = {
 }
 
 # %% [markdown]
-# ## 1. Required comparisons
+# <a id="1-required-comparisons"></a>
+#
+# ## 1. 必需的比较
 
 # %% tags=["results"]
 results = (
@@ -95,13 +99,12 @@ assert results["valuation_timestamps_match"].all()
 display(results)
 
 # %% [markdown]
-# Both VectorBT editions participate in the ETF, USD-quoted foreign-exchange, and US equity-panel
-# comparisons. VectorBT Pro also supplies contract multipliers and futures-style leverage for the
-# CME comparison. Fill prices retain eight-decimal precision, quantities retain five-decimal
-# precision, and account monetary values must round to the same cent.
+# 两个 VectorBT 版本都参与 ETF、美元报价外汇和美国股票面板比较。VectorBT Pro 还为 CME 比较提供合约乘数和期货式杠杆。成交价格保留小数点后八位，数量保留小数点后五位，账户金额则要求四舍五入到分后相同。
 
 # %% [markdown]
-# ## 2. Unsupported asset models
+# <a id="2-unsupported-asset-models"></a>
+#
+# ## 2. 不受支持的资产模型
 
 # %% tags=["results"]
 unsupported = (
@@ -117,13 +120,14 @@ unsupported = (
 display(unsupported)
 
 # %% [markdown]
-# VectorBT OSS does not provide the native multiplier and margin-account model required by the CME
-# bundle. Neither edition is used to emulate crypto-perpetual funding and margin accounting.
+# VectorBT OSS 不提供 CME 数据包所需的原生合约乘数和保证金账户模型。两个版本都不会用于模拟加密货币永续合约的资金费率和保证金核算。
 
 # %% [markdown]
-# ## 3. Engine-only timing
+# <a id="3-engine-only-timing"></a>
 #
-# Each correctness-passing VectorBT row has an engine-only timing record.
+# ## 3. 仅测量引擎运行时间
+#
+# 每条正确性比较通过的 VectorBT 记录都有对应的引擎运行时间。
 
 # %% tags=["results"]
 timing = (
@@ -143,12 +147,12 @@ assert timing.height == 7
 display(timing)
 
 # %% [markdown]
-# The measured region excludes data loading, target construction, adapter preparation, and output
-# extraction. The observed ratios do not establish the same relationship for other datasets,
-# strategy mechanics, or machines.
+# 测量范围不包括数据加载、目标构建、适配器准备和结果提取。观测到的比率不能证明在其他数据集、策略机制或机器上也存在相同关系。
 
 # %% [markdown]
-# ## 4. Synthetic stress evidence
+# <a id="4-synthetic-stress-evidence"></a>
+#
+# ## 4. 合成压力测试证据
 
 # %% tags=["results"]
 stress = (
@@ -160,6 +164,4 @@ stress = (
 display(stress)
 
 # %% [markdown]
-# VectorBT Pro and OSS both pass the generated stress comparison against their matching ML4T
-# profiles. This establishes scale conformance for the fixed target-order recipe. It does not create
-# support for the excluded asset models.
+# VectorBT Pro 和 OSS 都通过了与各自 ML4T 配置的生成压力测试比较。这证明固定目标订单方案在规模方面符合要求，但并未让它们支持原本排除的资产模型。

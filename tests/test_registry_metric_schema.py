@@ -1,15 +1,10 @@
-"""A metric table's shape must not depend on what has been written into it.
+"""指标表的结构不得取决于此前写入过哪些内容。
 
-``_upsert_wide_metrics`` adds a column the first time it sees a metric name it does not know.
-That is what lets a case study register its own aux metrics, and it is also how the schema came
-to differ between registries: ``backtest_metrics`` had 22 columns where no backtest had ever been
-registered and 37 where one had. Every notebook that reads a confidence band raised
+``_upsert_wide_metrics`` 首次遇到未知指标名时会新增一列。这让案例研究能够登记自己的辅助指标，也导致不同注册表的 schema 不一致：从未登记过回测的注册表中，``backtest_metrics`` 有 22 列；登记过回测的注册表中则有 37 列。所有读取置信区间的笔记本都会报错：
 
     OperationalError: no such column: m.sharpe_ci95_lo
 
-against exactly the registries a reset had just created - which is where a rebuild starts. The
-column set the producers emit is now declared when the registry is opened, and these tests fail
-if a producer grows a key the declaration does not cover.
+这个错误恰好发生在重置后新建的注册表中，也就是重建流程的起点。现在会在打开注册表时声明生产者输出的列集合；若生产者新增了声明中未包含的键，本组测试就会失败。
 """
 
 from __future__ import annotations
@@ -49,7 +44,7 @@ class TestAnEmptyRegistryHasItsFullShape:
         assert band in _columns(registry, table)
 
     def test_the_query_that_failed_on_a_reset_registry_runs(self, registry):
-        """The shape of the leader query in every NN_backtest notebook, against an empty registry."""
+        """对空注册表执行所有 NN_backtest 笔记本所用的 leader 查询结构。"""
         registry.execute(
             """
             SELECT m.sharpe, m.sharpe_ci95_lo, m.sharpe_ci95_hi, m.psr_pvalue
@@ -72,7 +67,7 @@ class TestAnEmptyRegistryHasItsFullShape:
 
 
 class TestTheDeclarationCoversWhatTheProducersEmit:
-    """The declaration is a copy of a producer's keys, so it goes stale silently without this."""
+    """声明内容是对生产者字段的副本；若没有本测试，它就可能悄然过时。"""
 
     def test_backtest_uncertainty_keys_are_all_declared(self, registry):
         from case_studies.utils.uncertainty import compute_backtest_uncertainty
@@ -90,7 +85,7 @@ class TestTheDeclarationCoversWhatTheProducersEmit:
             )
 
     def test_the_ic_and_auc_blocks_are_all_declared(self, registry):
-        """Read the keys out of the source, because producing them needs a fitted prediction set."""
+        """直接从源码读取键名，因为生成这些指标需要已经拟合的预测集。"""
         import ast
         import inspect
 
@@ -114,11 +109,11 @@ class TestTheDeclarationCoversWhatTheProducersEmit:
 
 
 def test_an_unknown_metric_is_still_added_on_write(registry):
-    """The auto-add stays: a case study's own aux metric is not part of any declaration."""
+    """保留自动添加功能：案例研究自身的辅助指标不属于任何预先声明的字段。"""
     from case_studies.utils.registry.store import _upsert_wide_metrics
 
-    # What is under test is the ALTER, not referential integrity; building the run -> prediction
-    # -> training chain a real insert needs would test the fixtures instead.
+    # 本测试检查的是 ALTER，而非引用完整性；若构建真实插入所需的 run -> prediction
+    # -> training 链，测试对象就会变成夹具本身。
     registry.execute("PRAGMA foreign_keys=OFF")
     _upsert_wide_metrics(
         registry, "backtest_metrics", {"backtest_hash": "bt1"}, {"cumulative_hedge_cost": 12.5}

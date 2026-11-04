@@ -1,4 +1,4 @@
-"""Retirement crosses the split by training run and checkpoint, member-wise."""
+"""跨数据拆分的退役状态按训练运行和检查点逐成员传递。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from case_studies.utils import paired_metrics
 
 
 def _registry(tmp_path: Path, rows: list[tuple[str, str, str, str, int]]) -> Path:
-    """``rows`` are (prediction_hash, training_hash, split, checkpoint_kind, value)."""
+    """``rows`` 为 (prediction_hash, training_hash, split, checkpoint_kind, value)。"""
     case_dir = tmp_path / "probe"
     (case_dir / "run_log").mkdir(parents=True)
     db = sqlite3.connect(case_dir / "run_log" / "registry.db")
@@ -41,7 +41,7 @@ def _install(monkeypatch, case_dir: Path, recorded: set[str]) -> None:
 
 
 def test_a_retired_validation_prediction_retires_its_holdout_sibling(monkeypatch, tmp_path) -> None:
-    """The two carry different prediction hashes; the training run and checkpoint connect them."""
+    """两个预测集的 prediction hash 不同；训练运行和检查点将它们关联起来。"""
     case_dir = _registry(
         tmp_path,
         [
@@ -57,7 +57,7 @@ def test_a_retired_validation_prediction_retires_its_holdout_sibling(monkeypatch
 
 
 def test_a_live_sibling_checkpoint_does_not_rescue_the_retired_one(monkeypatch, tmp_path) -> None:
-    """Member-wise: moving one checkpoint of a run retires that checkpoint and no other."""
+    """逐成员处理：退役某个运行中的一个检查点时，只退役该检查点，不影响其他检查点。"""
     case_dir = _registry(
         tmp_path,
         [

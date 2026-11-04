@@ -1,4 +1,4 @@
-"""LEAN adapter for case-study parity checks."""
+"""用于案例研究一致性检查的 LEAN 适配器。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def run_lean(
     commission_rate: float = 0.001,
     project_slug: str = "case_study_lean",
 ) -> BacktestResult:
-    """Run LEAN on case-study target weights."""
+    """在案例研究的目标权重下运行 LEAN。"""
     _check_daily_frequency(prices)
 
     lean_runner = load_validation_helper("lean_runner")

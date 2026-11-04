@@ -1,29 +1,14 @@
-"""Gate-0 leakage detectors — the methodology ratchet.
+"""Gate-0 泄漏检测器：方法论棘轮。
 
-Default-deny AST scans for point-in-time / look-ahead leak classes. Comments and
-string literals are invisible to ``ast``, so teaching commentary that *names* a
-forbidden pattern (e.g. a markdown cell warning "do not use ``hmm.predict`` as a
-feature") does not trip these — only executable code does.
+采用默认拒绝策略的 AST 扫描，用于检测时点偏差和前视偏差等泄漏类型。注释和字符串字面量对 ``ast`` 不可见，因此教学说明中仅仅*提到*禁止模式（例如 markdown 单元格中的警告 "do not use ``hmm.predict`` as a feature"）不会触发检测；只有可执行代码才会触发。
 
-Each detector classifies every occurrence into one of three buckets:
+每个检测器都会将所有出现项归入以下三类之一：
 
-* **APPROVED** (an ``*_ALLOWLIST``) — reviewed and confirmed PIT-safe or purely
-  pedagogical, with a one-line justification. Seeded only from chapters already
-  audited for correctness (Ch01–11).
-* **PENDING** (a ``*_PENDING``) — a *known, un-audited* occurrence in a chapter not
-  yet re-passed under Gate 0. This is a **backlog, not an approval**: it awaits that
-  chapter's adversarial pass, where the worker must either fix it or move it to the
-  allowlist with a justification. It keeps the suite green on a baseline so a *new*
-  leak-shaped call fails loudly the moment it appears — the standard lint-baseline
-  ratchet. Invariant: **no audited chapter (Ch01–11) may sit in PENDING** — audited
-  chapters must be resolved via real approvals, never parked in the backlog.
-* **VIOLATION** — anything in neither bucket. The per-notebook sign-off worker must
-  resolve it (fix the leak, or propose an allowlist entry the manager lands).
+* **APPROVED**（``*_ALLOWLIST``）——经审查并确认符合时点要求（PIT-safe）或纯属教学用途，且附有一行理由。仅从已完成正确性审计的章节（Ch01–11）中录入。
+* **PENDING**（``*_PENDING``）——某个尚未重新通过 Gate 0 检查的章节中，*已知但未审计*的出现项。这是**待办项，不是批准**：须等待该章节的对抗性审查，由工作者修复问题，或附上理由后移入 allowlist。此状态可使基线上的测试套件保持通过，同时确保一旦出现*新的*泄漏形态调用，就会立即报错；这就是常见的 lint 基线棘轮。必须满足以下不变量：**已审计章节（Ch01–11）不得处于 PENDING**。已审计章节必须通过实际批准解决，不能留在待办清单中。
+* **VIOLATION**——不属于上述任何一类的出现项。负责逐笔记本签核的工作者必须解决它（修复泄漏，或提出由负责人提交的 allowlist 条目）。
 
-Every Gate-0 finding becomes (a) a new allowlist key here and (b) a sibling sweep, so a
-fixed leak cannot silently return and the same bug cannot pass in a sibling notebook.
-Design: ``agents/notebooks/CHECKLIST.md`` §Gate 0,
-``agents/work/2026-07-17-signoff-process-redesign/SPEC.md`` §A.3.
+每个 Gate-0 发现项都会在此新增 allowlist 键，并对同类笔记本进行横向扫描，确保已修复的泄漏不会悄然复发，同一错误也不会在其他笔记本中漏过。设计说明：``agents/notebooks/CHECKLIST.md`` §Gate 0，以及 ``agents/work/2026-07-17-signoff-process-redesign/SPEC.md`` §A.3。
 """
 
 from __future__ import annotations
@@ -32,7 +17,7 @@ import ast
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
-# One glob per chapter dir; case studies are Program 2 and are scanned separately.
+# 每个章节目录使用一个 glob；案例研究属于 Program 2，需单独扫描。
 NOTEBOOK_GLOB = "[0-9][0-9]_*/*.py"
 
 
@@ -45,19 +30,17 @@ def _rel(p: Path) -> str:
 
 
 def _rel_of_key(key: object) -> str:
-    """The notebook relpath a bucket key refers to (keys are either the relpath
-    string or a tuple whose first element is the relpath)."""
+    """桶键所指向的笔记本相对路径（键可以是相对路径字符串，也可以是首个元素为该相对路径的元组）。"""
     return key if isinstance(key, str) else key[0]  # type: ignore[index]
 
 
 def _is_audited(rel: str) -> bool:
-    """Ch01–11 are the correctness-audited chapters that seed the allowlists."""
+    """Ch01–11 是已经通过正确性审计、用于初始化 allowlist 的章节。"""
     return int(rel[:2]) <= 11
 
 
 def _assert_ratchet(kind: str, live: set, approved: dict, pending: dict) -> None:
-    """Shared ratchet check: buckets disjoint; no audited chapter parked in PENDING;
-    no un-bucketed live occurrence (the gate); no dead bucket entry (hygiene)."""
+    """共享棘轮检查：各桶互斥；已审计章节不得留在 PENDING；不得存在未归类的有效出现项（门控）；不得残留已失效的桶条目（清理）。"""
     approved_keys, pending_keys = set(approved), set(pending)
 
     overlap = approved_keys & pending_keys
@@ -86,12 +69,10 @@ def _assert_ratchet(kind: str, live: set, approved: dict, pending: dict) -> None
 
 
 # --------------------------------------------------------------------------- #
-# Meta-test — the detectors must scan every notebook, or a leak hides in the gap
+# 元测试：检测器必须扫描所有笔记本，否则泄漏会躲在未扫描的空隙中。
 # --------------------------------------------------------------------------- #
 def test_detectors_cover_every_notebook() -> None:
-    """``NOTEBOOK_GLOB`` is flat (``chapter/*.py``); a notebook in a nested subdir
-    would silently escape every detector. Assert every jupytext-paired notebook is in
-    the scanned set — an unscanned notebook defeats the whole ratchet."""
+    """``NOTEBOOK_GLOB`` 仅匹配一层目录（``chapter/*.py``）；若笔记本位于嵌套子目录中，就会悄然逃过所有检测器。断言每个与 jupytext 配对的笔记本都已纳入扫描，否则未扫描的笔记本会破坏整套棘轮机制。"""
     scanned = {_rel(p) for p in _notebooks()}
     paired = {
         p.relative_to(REPO_ROOT).as_posix()
@@ -106,23 +87,19 @@ def test_detectors_cover_every_notebook() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Detector — global-decoder / smoothed output used in a notebook (SPEC §A.3)
+# 检测器：笔记本中使用全局解码器或平滑输出（SPEC §A.3）
 #
-# Viterbi/global decoding (``hmm.predict``) and smoothing (``hmm.predict_proba``,
-# ``hmm.decode``, ``res.smoothed_marginal_probabilities``) look at the *whole*
-# observation sequence, including the future, to label each timestep. Using such
-# labels/probabilities as ML features or backtest signals is look-ahead; the forward
-# algorithm (filtered probabilities, ≤ t) is the PIT-safe substitute. This was the
-# 11_hmm_regimes → 13_regime_as_feature same-day miss.
+# Viterbi/全局解码（``hmm.predict``）和平滑方法（``hmm.predict_proba``、
+# ``hmm.decode``、``res.smoothed_marginal_probabilities``）会读取*整个*观测序列，包括未来数据，来标注每个时间步。将这些标签或概率作为 ML 特征或回测信号会造成前视偏差；前向算法（截至 t 时点的过滤概率）是符合 PIT 要求的替代方案。这对应 11_hmm_regimes → 13_regime_as_feature 曾发生的同日漏检。
 #
-# Recall comes from TWO passes, not a receiver-name guess:
-#   1. taint — collect names bound from a known HMM/Markov constructor, so
-#      ``model = GaussianHMM(...); model.predict(X)`` is caught even though "model"
-#      carries no hint (jupytext .py is linear top-to-bottom, so single-file taint is
-#      sound). sklearn ``clf.predict`` on a test fold is NOT tainted and does not trip.
-#   2. hint fallback — receiver name contains hmm/markov/switch (covers pickled loads).
-# Plus an attribute scan for ``smoothed_*`` Markov results (an attribute access, not a
-# Call — invisible to a call-only scan). Precision is high: these names are unambiguous.
+# 通过两轮扫描实现召回，不依赖接收方名称猜测：
+#   1. 污染追踪——收集由已知 HMM/Markov 构造器绑定的名称，因此即使接收方名称是 "model"
+#      本身不带提示，``model = GaussianHMM(...); model.predict(X)`` 也能被捕获。
+#      （jupytext .py 文件按自上而下的顺序排列，因此单文件污染追踪是可靠的。）
+#      sklearn ``clf.predict`` 在测试折上的调用不会被污染，也不会触发检测。
+#   2. 提示回退——接收方名称含 hmm/markov/switch 时进行识别（覆盖 pickle 加载）。
+# 此外还扫描 Markov 结果中的 ``smoothed_*`` 属性（属性访问而非调用，因此仅扫描
+# 调用的检测器无法发现）。精确率较高，因为这些名称含义明确。
 # --------------------------------------------------------------------------- #
 
 _DECODER_METHODS = {"predict", "predict_proba", "decode"}
@@ -138,7 +115,7 @@ _HMM_CONSTRUCTORS = {
 }
 _SMOOTHED_ATTRS = {"smoothed_marginal_probabilities", "smoothed_state", "smoothed_probabilities"}
 
-# key = (notebook relpath, receiver expression, method | smoothed-attr); value = reason.
+# 键 =（笔记本相对路径、接收方表达式、方法或平滑属性）；值 = 原因。
 DECODER_ALLOWLIST: dict[tuple[str, str, str], str] = {
     (
         "05_synthetic_data/05_diffusion_ts.py",
@@ -168,7 +145,7 @@ DECODER_ALLOWLIST: dict[tuple[str, str, str], str] = {
     "walkthrough. Signed 2026-07-11.",
 }
 
-# Backlog: known, UN-AUDITED occurrences awaiting that chapter's Gate-0 pass. NOT approvals.
+# 待办项：已知的 UN-AUDITED 出现项，等待该章节 Gate-0 检查；NOT approvals（不是批准）。
 DECODER_PENDING: dict[tuple[str, str, str], str] = {
     (
         "21_rl_execution_hedging/rl_calibration.py",
@@ -180,8 +157,7 @@ DECODER_PENDING: dict[tuple[str, str, str], str] = {
 
 
 def _decoder_occurrences(tree: ast.AST) -> set[tuple[str, str, str]]:
-    """(receiver_expr, method|attr) decoder uses: HMM-tainted or hint receivers, plus
-    ``smoothed_*`` attribute accesses. Returns keys without the relpath prefix."""
+    """解码器调用（receiver_expr、method|attr）：接收方受 HMM 污染或名称含提示词，另包括 ``smoothed_*`` 属性访问。返回的键不含相对路径前缀。"""
     tainted: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
@@ -212,8 +188,7 @@ def _decoder_occurrences(tree: ast.AST) -> set[tuple[str, str, str]]:
 
 
 def test_no_unallowlisted_global_decoder_features() -> None:
-    """No HMM/Markov global-decode or smoothed output may appear in a notebook unless
-    it is allowlisted (reviewed teaching/non-PIT use) or in the un-audited backlog."""
+    """笔记本中不得出现 HMM/Markov 全局解码或平滑输出，除非已列入 allowlist（经审查的教学用途或非 PIT 用途）或未审计待办项。"""
     live: set[tuple[str, str, str]] = set()
     for nb in _notebooks():
         try:
@@ -227,27 +202,22 @@ def test_no_unallowlisted_global_decoder_features() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Detector — hand-rolled random / shuffled split that bypasses the sanctioned CV
+# 检测器：手写随机/打乱切分，绕过已批准的交叉验证流程
 #
-# Purge + embargo are enforced *centrally* by ``generate_cv_splits`` (embargo =
-# ``label_buffer``, asserted by ``tests/test_cv_splits.py``). The per-notebook leak
-# surface is a notebook that *skips* that generator and cuts its own split with a random
-# shuffler — ``train_test_split``, ``ShuffleSplit``, ``StratifiedShuffleSplit``, or
-# ``KFold``/``StratifiedKFold`` with ``shuffle=True`` (shuffled KFold is ShuffleSplit in
-# a trenchcoat) — interleaving future and past across the boundary. Plain (contiguous)
-# KFold is intentionally NOT banned: it is a milder overlap problem the central policy
-# handles, and banning it is noisy.
+# 清除和隔离期由 ``generate_cv_splits`` 集中强制执行（隔离期 =
+# ``label_buffer``，由 ``tests/test_cv_splits.py`` 断言）。笔记本层面的泄漏风险是
+# 跳过该生成器，改用随机打乱器自行切分，例如 ``train_test_split``、``ShuffleSplit``、
+# ``StratifiedShuffleSplit``，或 ``shuffle=True`` 的 ``KFold``/``StratifiedKFold``
+#（打乱的 KFold 只是换了名字的 ShuffleSplit），从而在切分边界两侧混入未来与过去。
+# 普通（连续）的 KFold 有意不予禁止：它只是较轻的重叠问题，可由中心策略处理；禁止它会产生大量误报。
 #
-# Random splitting is legitimate only for genuinely i.i.d. data (per-document text
-# classification). Those uses are allowlisted after review; everything else must go
-# through ``generate_cv_splits``.
+# 只有真正 i.i.d. 的数据（例如逐文档文本分类）才可以随机切分。此类用途经审查后列入 allowlist；其他情况都必须使用 ``generate_cv_splits``。
 # --------------------------------------------------------------------------- #
 
 _RANDOM_SPLITTERS = {"train_test_split", "ShuffleSplit", "StratifiedShuffleSplit"}
 _KFOLD_SPLITTERS = {"KFold", "StratifiedKFold"}
 
-# key = notebook relpath; value = justification (the whole notebook is reviewed for this
-# class, so line moves within it don't churn the allowlist).
+# 键 = 笔记本相对路径；值 = 理由（此类别会审查整份笔记本，因此笔记本内部行号变动不会导致 allowlist 反复变化）。
 RANDOM_SPLIT_ALLOWLIST: dict[str, str] = {
     "06_strategy_definition/02_cv_foundations.py": "Ch06 teaching: KFold(shuffle=True) on "
     "np.arange(100) synthetic indices, plotted as fold bars to *demonstrate why shuffling "
@@ -262,7 +232,7 @@ RANDOM_SPLIT_ALLOWLIST: dict[str, str] = {
     "train_test_split of the NER corpus — i.i.d. sentences/tokens. Signed 2026-07-11.",
 }
 
-# Backlog: known, UN-AUDITED occurrences awaiting that chapter's Gate-0 pass. NOT approvals.
+# 待办项：已知的 UN-AUDITED 出现项，等待该章节 Gate-0 检查；NOT approvals（不是批准）。
 RANDOM_SPLIT_PENDING: dict[str, str] = {
     "23_knowledge_graphs/06_gnn_feature_engineering.py": "Ch23, UN-AUDITED: KFold(shuffle="
     "True) in GNN feature engineering. Resolve at the Ch23 Gate-0 pass. NOT approved.",
@@ -270,7 +240,7 @@ RANDOM_SPLIT_PENDING: dict[str, str] = {
 
 
 def _has_random_split(tree: ast.AST) -> bool:
-    """True if the notebook calls a random/shuffled splitter that bypasses the sanctioned CV."""
+    """若笔记本调用随机/打乱切分器并绕过已批准的交叉验证流程，则返回 True。"""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -290,8 +260,7 @@ def _has_random_split(tree: ast.AST) -> bool:
 
 
 def test_no_hand_rolled_random_time_split() -> None:
-    """Temporal notebooks must split via ``generate_cv_splits`` (purge+embargo), not a
-    random/shuffled splitter. Allowlist genuinely i.i.d. uses with a reason."""
+    """时序笔记本必须通过 ``generate_cv_splits``（清除+隔离）进行切分，不能使用随机/打乱切分器。真正 i.i.d. 的用途可在提供理由后列入 allowlist。"""
     live: set[str] = set()
     for nb in _notebooks():
         try:
@@ -304,27 +273,20 @@ def test_no_hand_rolled_random_time_split() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Detector — future-aware fill / centered window (a leak class the taxonomy omitted)
+# 检测器：面向未来的填充/居中窗口（分类体系此前遗漏的一类泄漏）
 #
-# ``bfill``/backward fill, ``rolling(center=True)``, and backward/bidirectional
-# interpolation pull *future* values into *past* rows. On a financial time series these
-# are almost never legitimate in feature code (a centered smoother is fine for an ex-post
-# plot, not for a model input). High precision, small allowlist — worth the ratchet.
+# ``bfill``/向后填充、``rolling(center=True)`` 以及向后/双向插值都会将*未来*值填入*过去*行。在金融时序特征代码中，这些操作几乎从不合理（居中平滑可用于事后图表，但不能用作模型输入）。该检测器精确率高，allowlist 很小，适合纳入棘轮检查。
 # --------------------------------------------------------------------------- #
 
 FUTURE_FILL_ALLOWLIST: dict[tuple[str, str], str] = {}
 
-# Backlog: known, UN-AUDITED occurrences awaiting that chapter's Gate-0 pass. NOT approvals.
-# Empty since 2026-07-31. Both entries were `bfill` in Ch17, parked UN-AUDITED
-# pending the Ch17 pass; #428's reviewed generation replaced both notebooks and
-# both now fill forward, so the occurrences are gone and the ratchet's own
-# dead-entry check requires the rows to go with them. The list had been stale -
-# and this test red on `main` - since that PR landed.
+# 待办项：已知的 UN-AUDITED 出现项，等待该章节 Gate-0 检查；NOT approvals（不是批准）。
+# 自 2026-07-31 起为空。此前两项都是 Ch17 中的 `bfill`，暂列为未审计，等待 Ch17 检查；#428 经审查的版本替换了这两个笔记本，现已都改为向前填充，因此这些用法已消失，棘轮自身的失效条目检查也要求同步删除对应行。该 PR 合入后，清单一直未更新，导致此测试在 `main` 上报错。
 FUTURE_FILL_PENDING: dict[tuple[str, str], str] = {}
 
 
 def _future_fill_occurrences(tree: ast.AST) -> set[tuple[str, str]]:
-    """(op-label,) future-aware fill / centered-window uses. Returns keys without relpath."""
+    """面向未来的填充/居中窗口用法（op-label）。返回的键不含相对路径。"""
     found: set[tuple[str, str]] = set()
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -360,8 +322,7 @@ def _future_fill_occurrences(tree: ast.AST) -> set[tuple[str, str]]:
 
 
 def test_no_future_aware_fill_or_centered_window() -> None:
-    """No backward fill / centered window in a notebook unless allowlisted (ex-post plot
-    or static-series fill) or in the un-audited backlog."""
+    """笔记本中不得使用向后填充/居中窗口，除非已列入 allowlist（事后绘图或静态序列填充）或未审计待办项。"""
     live: set[tuple[str, str]] = set()
     for nb in _notebooks():
         try:
